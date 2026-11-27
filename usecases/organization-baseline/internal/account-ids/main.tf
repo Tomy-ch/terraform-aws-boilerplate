@@ -5,6 +5,7 @@
 # メンバーの root が自分のアカウントの外のアカウントの ID を受ける経路（repository-wide/ADR-0605）。
 # 共有は advanced tier の parameter に限られる（Systems Manager User Guide「Working with shared parameters」）。
 resource "aws_ssm_parameter" "this" {
+  #checkov:skip=CKV2_AWS_34:値はアカウントの ID で秘密ではない。SecureString にすると CMK と、その鍵の組織への共有が要る（repository-wide/ADR-0605 決定2）。撤回: 秘密の値を載せるとき
   name        = "/${var.project}/organization-baseline/account-ids"
   description = "Member account IDs by env (JSON), shared read-only to the organization through AWS RAM."
   type        = "String"
