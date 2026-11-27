@@ -16,6 +16,9 @@ module "organization" {
 
   bootstrap_read_role_name = local.bootstrap_read_role_name
   bootstrap_read_role_path = local.bootstrap_read_path
+
+  # partition は data.aws_partition.current の postcondition が限る。
+  delegated_admin_regions = module.default_regions.by_partition[data.aws_partition.current.partition]
 }
 
 module "break_glass" {
@@ -42,4 +45,18 @@ module "account_ids" {
   project          = var.project
   account_ids      = module.organization.account_ids
   organization_arn = module.organization.arn
+}
+
+# partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。
+module "default_regions" {
+  source = "../../modules/default-regions"
+}
+
+data "aws_partition" "current" {
+  lifecycle {
+    postcondition {
+      condition     = contains(keys(module.default_regions.by_partition), self.partition)
+      error_message = "partition ${self.partition} は organization-baseline の対象の外です（README の unsupported）。"
+    }
+  }
 }
