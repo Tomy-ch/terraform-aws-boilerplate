@@ -42,37 +42,3 @@ module "organization_baseline" {
   # 立ち上げを終えたアカウントを外す PR で、OrganizationAccountAccessRole が使えなくなる（docs/setup/organization-baseline.md）。
   bootstrapping = []
 }
-
-# 立ち上げを閉じたメンバーアカウントの構成物は、そのアカウントの identity root（env/<env>/identity）が取り込んで持つ
-# （repository-wide/ADR-0604 決定6、docs/setup/member-bootstrap.md の 3.4）。管理から外すだけで、実体は消さない。
-removed {
-  from = module.state_backend_security
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.deployment_identity_security
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.state_backend_log_archive
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.deployment_identity_log_archive
-
-  lifecycle {
-    destroy = false
-  }
-}
