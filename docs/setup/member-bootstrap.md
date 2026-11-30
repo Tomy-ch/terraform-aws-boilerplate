@@ -68,8 +68,9 @@
 1. 1つの Pull Request で、`env/admin/identity` の次を同時に変える。`bootstrapping` から外すだけでは、provider と module が外したアカウントの ID を読めず、identity root の plan が落ちる
    - `bootstrapping` からそのアカウントの env を外す
    - そのアカウントの `module.state_backend_<env>`・`module.deployment_identity_<env>` を、`removed` block（`destroy = false`）に替える
-   - そのアカウントの provider を消す
+   - そのアカウントの provider から `assume_role` を外し、alias だけを残す。`removed` の管理からの除外にも、state に記録した元の provider の設定が要る。除外はメンバーの API を呼ばないので、引き受けは要らない
    - `conftest/plan/decl.json` の `state_backend.instances` の `admin-identity` から、そのアカウントの要素を消す。配列が空になるなら `admin-identity` のキーごと、`instances` が空になるなら `instances` ごと消す
    - `conftest/plan/decl.json` の `stateful_protection.allow` の `admin-identity`（形は [`conftest/plan/README.md`](../../conftest/plan/README.md) の `stateful_protection` の行）に、`removed` にした保護の型の resource の address と理由を足す。管理からの除外は、許可の宣言が無いと Policy Test（`plan.stateful_protection`）が落とす。閉じ終えた後の変更で、その項目を取り除く
-   - [`scripts/check-plan-bootstrapping.expected`](scripts/check-plan-bootstrapping.expected) から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す
+   - `docs/setup/scripts/check-plan-bootstrapping.expected` から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す。[`scripts/check-plan.expected`](scripts/check-plan.expected) には、そのアカウントへの `deny-bootstrap-role` の付与（`aws_organizations_policy_attachment.this["deny-bootstrap-role/<env>"]`）を足す
 2. その Pull Request の CI の `plan-admin-identity` が、そのアカウントの resource の削除を示さないことを確かめ、Pull Request に書く
+3. その Pull Request を admin へ昇格して apply した後、すぐに `removed` block、そのアカウントの provider と TFLint の抑止、`stateful_protection.allow` の `admin-identity` の項目を消す Pull Request を作る。apply で管理からの除外が済むと、許可の宣言がどの除外にも当たらず、すべての Pull Request の `plan-admin-identity` が `PLAN-STATE-02` で落ちる。その Pull Request の CI の `plan-admin-identity` が変更なしを示すことを確かめ、Pull Request に書く
