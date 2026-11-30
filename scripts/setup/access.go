@@ -192,7 +192,7 @@ func enableServiceAccess(o options, c *client, t *terminal) error {
 	return checkServiceAccess(c, t.out)
 }
 
-// checkRAMSharing は、3.10 の確認。RAM の組織との共有が有効で、管理アカウントにその service-linked role が在る。
+// checkRAMSharing は、3.11 の確認。RAM の組織との共有が有効で、管理アカウントにその service-linked role が在る。
 func checkRAMSharing(c *client, w io.Writer) error {
 	r := newReport(w, "RAM の組織との共有")
 
@@ -215,7 +215,7 @@ func checkRAMSharing(c *client, w io.Writer) error {
 	return r.result()
 }
 
-// enableRAMSharing は、3.10 の手順の実行。RAM の組織との共有を有効にする。
+// enableRAMSharing は、3.11 の手順の実行。RAM の組織との共有を有効にする。
 func enableRAMSharing(o options, c *client, t *terminal) error {
 	enabled, err := serviceAccessEnabled(c)
 	if err != nil {

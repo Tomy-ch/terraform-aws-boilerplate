@@ -23,7 +23,7 @@ resource "aws_ram_resource_association" "this" {
   resource_share_arn = aws_ram_resource_share.this.arn
 }
 
-# 組織を principal にするには、RAM の組織との共有を先に有効にしておく（docs/setup/organization-baseline.md 3.10）。
+# 組織を principal にするには、RAM の組織との共有を先に有効にしておく（docs/setup/organization-baseline.md 3.11）。
 resource "aws_ram_principal_association" "organization" {
   principal          = var.organization_arn
   resource_share_arn = aws_ram_resource_share.this.arn

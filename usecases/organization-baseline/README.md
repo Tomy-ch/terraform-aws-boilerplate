@@ -44,7 +44,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 - group の policy の `aws login` の2文（同じ端末の流れの `oauth2/public-client/localhost` に限る。[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定19 の期間だけ） <!-- v1.0.0 で削除: #141 -->
 - メンバーアカウント security と log-archive（Security OU）。env と OU の対応表は `internal/organization/accounts.tf` の1つの local が持つ。`OrganizationAccountAccessRole`・請求情報への IAM の到達・閉じない削除は書かず、AWS と Provider の既定に任せる（Provider の Read はこの3つを state に書かないので、書くと import の後に作り直しの差分が出る）。名前は `<project>-<env>` で変えない
 - 立ち上げを終えたメンバーアカウントに付ける `deny-bootstrap-role`（アカウントごと）
-- アカウントの ID の一覧の parameter（`/<project>/organization-baseline/account-ids`、advanced tier の String。env から ID への JSON）と、それを組織へ読み取りだけで共有する AWS RAM の共有（`<project>-account-ids`、組織の外の principal を許さない）。RAM の組織との共有の有効化は持たず、人が行う（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.10、[ADR-0605](../../docs/adr/0605-cross-account-values-via-shared-parameter.md)）
+- アカウントの ID の一覧の parameter（`/<project>/organization-baseline/account-ids`、advanced tier の String。env から ID への JSON）と、それを組織へ読み取りだけで共有する AWS RAM の共有（`<project>-account-ids`、組織の外の principal を許さない）。RAM の組織との共有の有効化は持たず、人が行う（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.11、[ADR-0605](../../docs/adr/0605-cross-account-values-via-shared-parameter.md)）
 - セキュリティのサービス（GuardDuty・Inspector・Security Hub・CloudTrail・AWS Config・IAM Access Analyzer）の委任管理者を security のアカウントにする指定（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1）。GuardDuty・Inspector・Security Hub はリージョンごとで、[repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の集合の各リージョンに置く。CloudTrail は CloudTrail の API で、Config と Access Analyzer は Organizations の API で登録する。委任管理者の側の設定（組織の trail、GuardDuty の組織の設定など）は `security-tooling`（#473）が持つ
 - メンバーアカウントの break-glass の role を配る CloudFormation の StackSet（service-managed、自動展開）と、組織の Root を対象にした stack instance（[organization-baseline/ADR-0202](docs/adr/0202-member-break-glass-via-stacksets.md)）
 - メンバーアカウントの立ち上げの読み取りの role（`<project>-bootstrap-read`、path `/bootstrap/`）を配る StackSet と stack instance（同じ形。[organization-baseline/ADR-0203](docs/adr/0203-member-bootstrap-read-role.md)）
@@ -108,7 +108,7 @@ unsupported:
 | 実 API が読み戻した policy の文書が宣言と違う | plan が毎回差分を出す | 昇格の後の plan |
 | RCP が想定しない AWS のサービスの経路を止める | 配送や連携が止まる | PolicyStaging での確認と、付けた直後の読み取りの確認 |
 | declarative policy が既存の EC2 の設定と衝突する | 起動や API が拒まれる | 付ける前の account status report |
-| RAM の組織との共有が無効なまま、共有の宛先を作る | 昇格の apply が共有の宛先の作成で落ちる（宛先は state に残らない） | 昇格の前の人の手順（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.10）と `make setup-organization-baseline-ram-sharing-check` |
+| RAM の組織との共有が無効なまま、共有の宛先を作る | 昇格の apply が共有の宛先の作成で落ちる（宛先は state に残らない） | 昇格の前の人の手順（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.11）と `make setup-organization-baseline-ram-sharing-check` |
 | メンバーアカウントから共有の parameter が見えない | メンバーの root の plan が parameter の読み取りで落ちる | メンバーの root の最初の CI の plan |
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）

@@ -81,7 +81,7 @@ ADR-0102 決定16 は、root をまたぐ識別子の受け渡しを remote stat
 
 - Policy Test: `plan.ram_resource_share`（`PLAN-RAM-01`）が、入力のすべての共有の `allow_external_principals` が plan で `false` に決まることを見る
 - Unit Test: `organization-baseline` の `internal/account-ids` が、parameter の名前・型・tier・値と、共有と宛先を固定する。`deployment-identity` の Unit Test が、管理アカウントの CI の role の parameter と共有の権限を固定する
-- 人の手順: RAM の組織との共有の有効化と確認（`docs/setup/organization-baseline.md` 3.10）
+- 人の手順: RAM の組織との共有の有効化と確認（`docs/setup/organization-baseline.md` 3.11）
 
 ## 影響
 
