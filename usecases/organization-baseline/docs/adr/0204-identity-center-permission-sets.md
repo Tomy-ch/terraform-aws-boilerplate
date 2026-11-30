@@ -41,7 +41,7 @@ repository-wide/ADR-0301 決定10 は、permission set に AWS managed policy �
 4. 管理アカウントへは USER で、メンバーアカウントへは GROUP で割り当てる。`organization_admin` は管理アカウントの USER にだけ割り当てる。管理アカウントについては IAM Identity Center User Guide の「Assign users only (not groups) to permission sets in the management account」を採り、Well-Architected FND02-BP03 の「Assign permission sets to groups rather than individual users」をメンバーにだけ採る。管理アカウントへ入る人を、group の membership の変更（Terraform の外）で増やせないようにするためである。
 5. 入力 `identity_center` は、Identity Center を有効にする前（bootstrap の段1-5）は null とし、null のとき permission set・付与・割当とインスタンスの data source を作らない。組織のインスタンスは組織の後でしか有効にできず、data source の件数の検査が段4 の plan を落とすからである。null でないときは、provider の region にインスタンスがちょうど1つ在ることを data source の postcondition で確かめる。
 6. permission set に `prevent_destroy` を付け、`conftest/plan/decl.json` の `stateful_protection.protected_types` に載せる。管理アカウントの CI の role に permission set の削除の権限を与えない（deployment-identity/ADR-0201）。割当は保護の型にせず、`identity_center.management_assignments` に `organization_admin` の割当が1つ以上在ることを入力の検査で強制する。人の入れ替えのたびに保護の許可の宣言を要さず、最後の管理者の割当を消す plan は plan の前に落とすためである。
-7. 人の手元の日常の入口には `read_only` の permission set を使う。`organization_admin` は日常の入口にせず、`terraform_plan` は state の出力の鍵の読み手になりうるので日常の端末に持たせない。手順は docs/setup/organization-baseline.md の 3.10 が持つ。
+7. 人の手元の日常の入口には `read_only` の permission set を使う。`organization_admin` は日常の入口にせず、`terraform_plan` は state の出力の鍵の読み手になりうるので日常の端末に持たせない。手順は docs/setup/organization-baseline.md の 3.12 が持つ。
 8. 割当の主体は、人が付けた label（英小文字で始まる短い識別子。人の名前とメールを使わない）で入力と resource の address に書き、Identity Store の user ID と group ID は、管理アカウントの SSM の String の parameter `/<project>/organization-baseline/identity-center-principals`（JSON の object。`users` と `groups` のそれぞれに label から ID へ）から読む。メンバーアカウントのメールの parameter と同じ経路である。parameter の形、`users` と `groups` のそれぞれの ID の形（Provider が `principal_id` に課す形）、同じ label が `users` と `groups` の両方に無いこと、割当が名指す label が在ることを、data source の postcondition で確かめる。同じ label を両方に許すと、片方の ID の誤りがもう片方に隠れる。user と group は Terraform で持たない（`aws_identitystore_*` を使わない）。
 9. 割当は、inline policy と managed policy の排他の付与の後に作る（`depends_on`）。`organization_admin` の割当が作る IAM role に、`sts:AssumeRoot` の Deny が無い瞬間を作らないためである。
 10. IAM Identity Center User Guide の「Dedicated permission sets for the management account」から外れる（repository-wide/ADR-0207 (default-value-policy) 決定11 の記録）。
@@ -106,7 +106,7 @@ bootstrap の構成物の誤った書き換えを止めない。CI の role の�
 - Unit Test: `internal/access/tests/access.tftest.hcl` が、permission set の一覧と名前とセッション、排他の付与、inline policy の文の完全一致と入力の境界での長さ、割当の種類と対象、インスタンスが1つでないとき・parameter の形が違うとき・`users` と `groups` に同じ label があるとき・label が無いとき・対応表に無いアカウントのとき・管理アカウントへの割当が空のときに plan が落ちることを固定する。`tests/validation.tftest.hcl` が入力の検査（決定1・2・4・6・8）を、`tests/contract.tftest.hcl` が出力 `identity_center_instance_arn` を固定する
 - Policy Test: `conftest/plan/organization_baseline_access.rego`（`PLAN-IDC-*`）。決定6 の保護は `plan.stateful_protection`
 - 決定9: `conftest/hcl/resource_order/decl.json` が、割当の `depends_on` を HCL のソースで検査する（`make resource-order-check`）
-- 決定7: 機械の検査は無い。手順書（docs/setup/organization-baseline.md の 3.10）の記述が保つ
+- 決定7: 機械の検査は無い。手順書（docs/setup/organization-baseline.md の 3.12）の記述が保つ
 - 実環境: 昇格の後に人が、AWS access portal から入れること、`organization_admin` の `sts:AssumeRoot` が拒まれること、次の CI の plan が変更を示さないことを確かめる。手順は docs/setup/organization-baseline.md が持つ
 
 ## 影響

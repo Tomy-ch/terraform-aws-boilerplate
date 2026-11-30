@@ -39,6 +39,14 @@ module "bootstrap_access" {
   organization_root_id  = module.organization.root_id
 }
 
+module "account_ids" {
+  source = "./internal/account-ids"
+
+  project          = var.project
+  account_ids      = module.organization.account_ids
+  organization_arn = module.organization.arn
+}
+
 # Identity Center を有効にする前は作らない（organization-baseline/ADR-0204 決定5）。
 module "access" {
   source = "./internal/access"

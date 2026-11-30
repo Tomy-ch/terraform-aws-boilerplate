@@ -125,6 +125,7 @@ hosts = [
   "iam.amazonaws.com",
   "kms.ap-northeast-1.amazonaws.com",
   "organizations.us-east-1.amazonaws.com",
+  "ram.ap-northeast-1.amazonaws.com",
   "*.s3-control.ap-northeast-1.amazonaws.com",
   "ssm.ap-northeast-1.amazonaws.com",
 ]
@@ -140,6 +141,15 @@ hosts = [
   "scheduler.ap-northeast-1.amazonaws.com",
   "scheduler.us-east-1.amazonaws.com",
   "chatbot.us-west-2.amazonaws.com",
+]
+
+# workload root の費用の監視の構成物（finops）の型の宛先。Budgets と Cost Explorer の API は、provider の region に依らず
+# この2つの endpoint を呼ぶ。identity root の job には持たせない。
+[class.aws-cost]
+includes = ["aws"]
+hosts = [
+  "budgets.amazonaws.com",
+  "ce.us-east-1.amazonaws.com",
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
@@ -165,15 +175,21 @@ regions = [
 
 # CI が Terraform を実行する root と、その root に触れるジョブ（scripts/README.md の egress/ の行）。
 [root."env/admin/identity"]
-jobs = ["terraform-gates.yaml:plan-admin-identity", "terraform-apply.yaml:apply-admin-identity", "terraform-unlock.yaml:unlock-admin-identity", "terraform-lock-hold.yaml:hold-admin-identity"]
+jobs = ["deploy-gate.yaml:plan-admin-identity", "terraform-plan.yaml:admin-identity", "terraform-apply.yaml:apply-admin-identity", "terraform-unlock.yaml:unlock-admin-identity", "terraform-lock-hold.yaml:hold-admin-identity", "terraform-drift.yaml:drift-admin-identity"]
 
 [root."env/admin"]
-jobs = ["terraform-gates.yaml:plan-admin-workload", "terraform-apply.yaml:apply-admin-workload", "terraform-unlock.yaml:unlock-admin-workload", "terraform-lock-hold.yaml:hold-admin-workload"]
+jobs = ["deploy-gate.yaml:plan-admin-workload", "terraform-plan.yaml:admin-workload", "terraform-apply.yaml:apply-admin-workload", "terraform-unlock.yaml:unlock-admin-workload", "terraform-lock-hold.yaml:hold-admin-workload", "terraform-drift.yaml:drift-admin-workload"]
 
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
 [type.aws_chatbot_]
 hosts = ["chatbot.us-west-2.amazonaws.com"]
+
+[type.aws_budgets_]
+hosts = ["budgets.amazonaws.com"]
+
+[type.aws_ce_]
+hosts = ["ce.us-east-1.amazonaws.com"]
 
 [type.aws_caller_identity]
 hosts = ["sts.ap-northeast-1.amazonaws.com"]
@@ -203,6 +219,9 @@ hosts = ["organizations.us-east-1.amazonaws.com"]
 
 [type.aws_partition]
 hosts = []
+
+[type.aws_ram_]
+hosts = ["ram.ap-northeast-1.amazonaws.com"]
 
 [type.aws_region]
 hosts = []
@@ -262,9 +281,6 @@ classes = ["mise"]
 [job."repo-settings.yaml:repo-settings-check"]
 classes = ["mise"]
 
-[job."repo-settings.yaml:deploy-source-check"]
-classes = ["mise"]
-
 [job."go-cooldown.yaml:go-cooldown"]
 classes = ["mise"]
 
@@ -322,7 +338,7 @@ extra = ["dl-cdn.alpinelinux.org"]
 [job."secret-scan.yaml:secret-scan"]
 classes = ["mise"]
 
-[job."secret-scan.yaml:trivy-secret"]
+[job."trivy-secret.yaml:trivy-secret"]
 classes = ["mise"]
 
 # --no-verification と --no-update で、走査そのものは外へ出ない。
@@ -346,9 +362,6 @@ classes = ["mise"]
 extra = ["registry.terraform.io"]
 
 # sample:begin
-[job."sonarcloud.yaml:preflight"]
-classes = []
-
 # 走査器の本体は binaries.sonarsource.com から、JRE と解析エンジンは scanner.sonarcloud.io から、
 # 解析の送り先は api.sonarcloud.io と sonarcloud.io。署名の検証鍵は keyserver.ubuntu.com から取り、
 # gpg がその SRV レコードを引くので配下も要る。keys.openpgp.org は scan-action の鍵の取得の代替先
@@ -395,11 +408,36 @@ classes = ["terraform"]
 [job."terraform-gates.yaml:infra-code-gate"]
 classes = ["mise"]
 
-[job."terraform-gates.yaml:plan-admin-identity"]
+# 宣言（checks.json と branches.json）と差分を git から読む。scripts/ci-gate は setup-go の Go で建てる。
+[job."pr-gate.yaml:changes"]
+classes = ["mise"]
+
+[job."pr-gate.yaml:gate"]
+classes = ["mise"]
+
+[job."line-verify.yaml:line-gate"]
+classes = ["mise"]
+
+[job."deploy-gate.yaml:deploy-source-check"]
+classes = ["mise"]
+
+[job."deploy-gate.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."deploy-gate.yaml:plan-admin-identity"]
 classes = ["terraform", "aws-governance"]
 
-[job."terraform-gates.yaml:plan-admin-workload"]
-classes = ["terraform", "aws-notify"]
+[job."deploy-gate.yaml:plan-admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost"]
+
+[job."terraform-plan.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan.yaml:admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."terraform-plan.yaml:admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost"]
 
 [job."terraform-apply.yaml:apply-infra-code-gate"]
 classes = ["mise"]
@@ -420,7 +458,7 @@ classes = ["mise"]
 classes = ["terraform", "aws-governance"]
 
 [job."terraform-apply.yaml:apply-admin-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-cost"]
 
 # apply-revert は scripts/ から go で建てる。GitHub API は base が許す。
 [job."terraform-apply.yaml:revert-plan"]
@@ -438,7 +476,29 @@ classes = ["mise"]
 classes = ["terraform", "aws-governance"]
 
 [job."terraform-lock-hold.yaml:hold-admin-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-cost"]
+
+# tf-local は scripts/ から go で建てる。デプロイブランチの先頭は git で github.com から取り、base が許す。
+[job."terraform-drift.yaml:drift-target-admin"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-admin"]
+classes = ["mise"]
+
+# 2つの drift の job は、plan の job と同じ root を同じ role で plan する。
+[job."terraform-drift.yaml:drift-admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."terraform-drift.yaml:drift-admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost"]
+
+# tf-local は scripts/ から go で建てる。issue の読み書きは GitHub API で、base が許す。
+[job."terraform-drift.yaml:report"]
+classes = ["mise"]
+
+# 道具を導入しない。issue の書き込みは GitHub API で、base が許す。
+[job."terraform-drift.yaml:mark-report"]
+classes = []
 
 [job."terraform-unlock.yaml:unlock-infra-code-gate"]
 classes = ["mise"]

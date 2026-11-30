@@ -16,6 +16,7 @@ mock_provider "aws" {
   mock_resource "aws_organizations_organization" {
     defaults = {
       id                = "o-exampleorg1"
+      arn               = "arn:aws:organizations::444444444444:organization/o-exampleorg1"
       master_account_id = "444444444444"
       roots             = [{ id = "r-exam", arn = "arn:aws:organizations::111111111111:root/o-exampleorg1/r-exam", name = "Root", policy_types = [] }]
     }
@@ -27,6 +28,13 @@ mock_provider "aws" {
   # 委任管理者の指定は、Provider がアカウントの ID を12桁の数字として検査する。
   mock_resource "aws_organizations_account" {
     defaults = { id = "111111111111" }
+  }
+  # RAM の関連付けは、Provider が resource と共有と principal を ARN として検査する。
+  mock_resource "aws_ssm_parameter" {
+    defaults = { arn = "arn:aws:ssm:ap-northeast-1:111111111111:parameter/tabp/organization-baseline/account-ids" }
+  }
+  mock_resource "aws_ram_resource_share" {
+    defaults = { arn = "arn:aws:ram:ap-northeast-1:111111111111:resource-share/00000000-0000-0000-0000-000000000000" }
   }
   # 付与と割当は、Provider が permission set の ARN の形を検査する。
   mock_resource "aws_ssoadmin_permission_set" {
@@ -90,6 +98,11 @@ run "outputs" {
   assert {
     condition     = output.account_ids == module.organization.account_ids && keys(output.account_ids) == ["log-archive", "security"]
     error_message = "account_ids が、メンバーアカウントの env から ID への map を返していません。"
+  }
+
+  assert {
+    condition     = output.account_ids_parameter_arn == module.account_ids.parameter_arn
+    error_message = "account_ids_parameter_arn が、アカウントの ID の一覧を持つ parameter の ARN を返していません。"
   }
 
   assert {
