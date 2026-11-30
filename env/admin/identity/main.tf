@@ -40,90 +40,39 @@ module "organization_baseline" {
   project                      = "tabp"
   bootstrap_read_principal_arn = module.deployment_identity.plan_role_arn
   # 立ち上げを終えたアカウントを外す PR で、OrganizationAccountAccessRole が使えなくなる（docs/setup/organization-baseline.md）。
-  bootstrapping = ["security", "log-archive"]
+  bootstrapping = []
 }
 
-module "state_backend_security" {
-  source = "../../../usecases/state-backend"
-  providers = {
-    aws = aws.security
-  }
+# 立ち上げを閉じたメンバーアカウントの構成物は、そのアカウントの identity root（env/<env>/identity）が取り込んで持つ
+# （repository-wide/ADR-0604 決定6、docs/setup/member-bootstrap.md の 3.4）。管理から外すだけで、実体は消さない。
+removed {
+  from = module.state_backend_security
 
-  project                                 = "tabp"
-  env                                     = "security"
-  state_noncurrent_version_retention_days = 90
-  ci_role_arns = {
-    plan            = module.deployment_identity_security.plan_role_arn
-    apply           = module.deployment_identity_security.apply_role_arn
-    apply_identity  = module.deployment_identity_security.apply_identity_role_arn
-    unlock_identity = module.deployment_identity_security.unlock_identity_role_arn
-    unlock          = module.deployment_identity_security.unlock_role_arn
+  lifecycle {
+    destroy = false
   }
 }
 
-module "deployment_identity_security" {
-  source = "../../../usecases/deployment-identity"
-  providers = {
-    aws = aws.security
-  }
+removed {
+  from = module.deployment_identity_security
 
-  project = "tabp"
-  env     = "security"
-  github = {
-    owner         = "Tomy-ch"
-    owner_id      = "182787471"
-    repository    = "terraform-aws-boilerplate"
-    repository_id = "1370808564"
-  }
-  state_bucket_arn        = module.state_backend_security.bucket_arn
-  state_key_arn           = module.state_backend_security.state_key_arn
-  plan_output_bucket_arn  = module.state_backend_security.plan_output_bucket_arn
-  apply_output_bucket_arn = module.state_backend_security.apply_output_bucket_arn
-  break_glass_arns        = [local.member_break_glass_arns["security"]]
-}
-
-module "state_backend_log_archive" {
-  source = "../../../usecases/state-backend"
-  providers = {
-    aws = aws.log_archive
-  }
-
-  project                                 = "tabp"
-  env                                     = "log-archive"
-  state_noncurrent_version_retention_days = 90
-  ci_role_arns = {
-    plan            = module.deployment_identity_log_archive.plan_role_arn
-    apply           = module.deployment_identity_log_archive.apply_role_arn
-    apply_identity  = module.deployment_identity_log_archive.apply_identity_role_arn
-    unlock_identity = module.deployment_identity_log_archive.unlock_identity_role_arn
-    unlock          = module.deployment_identity_log_archive.unlock_role_arn
+  lifecycle {
+    destroy = false
   }
 }
 
-module "deployment_identity_log_archive" {
-  source = "../../../usecases/deployment-identity"
-  providers = {
-    aws = aws.log_archive
-  }
+removed {
+  from = module.state_backend_log_archive
 
-  project = "tabp"
-  env     = "log-archive"
-  github = {
-    owner         = "Tomy-ch"
-    owner_id      = "182787471"
-    repository    = "terraform-aws-boilerplate"
-    repository_id = "1370808564"
+  lifecycle {
+    destroy = false
   }
-  state_bucket_arn        = module.state_backend_log_archive.bucket_arn
-  state_key_arn           = module.state_backend_log_archive.state_key_arn
-  plan_output_bucket_arn  = module.state_backend_log_archive.plan_output_bucket_arn
-  apply_output_bucket_arn = module.state_backend_log_archive.apply_output_bucket_arn
-  break_glass_arns        = [local.member_break_glass_arns["log-archive"]]
 }
 
-locals {
-  member_break_glass_arns = {
-    for env, id in module.organization_baseline.bootstrapping_account_ids :
-    env => "arn:${data.aws_partition.current.partition}:iam::${id}:role${module.organization_baseline.member_break_glass_role.path}${module.organization_baseline.member_break_glass_role.name}"
+removed {
+  from = module.deployment_identity_log_archive
+
+  lifecycle {
+    destroy = false
   }
 }
