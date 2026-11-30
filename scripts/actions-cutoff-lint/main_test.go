@@ -49,7 +49,6 @@ func Test_run(t *testing.T) {
 
 	t.Run("timeout-minutes が無ければ落ちる", func(t *testing.T) {
 		t.Parallel()
-		// 無いと GitHub 既定の360分まで走り、1つのハングが runner を6時間押さえる。
 		src := "jobs:\n  lint:\n    runs-on: x\n"
 		var out bytes.Buffer
 		err := run([]string{"-workflows", writeWorkflows(t, map[string]string{"a.yaml": src})}, &out)
@@ -68,8 +67,6 @@ func Test_run(t *testing.T) {
 
 	t.Run("コメント投稿ステップに if: が無ければ落ちる", func(t *testing.T) {
 		t.Parallel()
-		// Actions は status 関数を含まない if: に暗黙の success() を前置するため、
-		// 打ち切られた job はコメントステップを skip する。
 		src := "jobs:\n  lint:\n    timeout-minutes: 1\n    steps:\n      - uses: ./.github/actions/upsert-pr-comment\n        with:\n          title: \"## ⚠️ CUT OFF\"\n"
 		var out bytes.Buffer
 		err := run([]string{"-workflows", writeWorkflows(t, map[string]string{"a.yaml": src})}, &out)
@@ -79,7 +76,7 @@ func Test_run(t *testing.T) {
 
 	t.Run("if: が打ち切りに到達しなければ落ちる", func(t *testing.T) {
 		t.Parallel()
-		// failure() が cancelled で false になる理由は Test_reachesCancelled_式の書き方の差 を参照。
+		// 理由は main.go の reachesCancelled を参照。
 		src := "jobs:\n  lint:\n    timeout-minutes: 1\n    steps:\n      - if: failure()\n        uses: ./.github/actions/upsert-pr-comment\n        with:\n          title: \"## ⚠️ CUT OFF\"\n"
 		var out bytes.Buffer
 		err := run([]string{"-workflows", writeWorkflows(t, map[string]string{"a.yaml": src})}, &out)
@@ -89,7 +86,6 @@ func Test_run(t *testing.T) {
 
 	t.Run("title: に打ち切り見出しが無ければ落ちる", func(t *testing.T) {
 		t.Parallel()
-		// tee で書きかけのファイルが残ると、本文の有無では打ち切りを判別できない。
 		src := "jobs:\n  lint:\n    timeout-minutes: 1\n    steps:\n      - if: always()\n        uses: ./.github/actions/upsert-pr-comment\n        with:\n          title: \"## 結果\"\n"
 		var out bytes.Buffer
 		err := run([]string{"-workflows", writeWorkflows(t, map[string]string{"a.yaml": src})}, &out)
@@ -141,7 +137,6 @@ func Test_reachesCancelled(t *testing.T) {
 	assert.True(t, reachesCancelled.MatchString("always()"))
 	assert.True(t, reachesCancelled.MatchString("cancelled() || failure()"))
 	assert.True(t, reachesCancelled.MatchString("always( )"))
-	// failure() は cancelled で false になるため、単体では到達しない。
 	assert.False(t, reachesCancelled.MatchString("failure()"))
 	assert.False(t, reachesCancelled.MatchString("success()"))
 }
@@ -318,8 +313,11 @@ func Test_reachesCancelled_式の書き方の差(t *testing.T) {
 		"cancelled()":                   {cond: "cancelled()", want: true},
 		"空白入りの呼び出し":                     {cond: "always( )", want: true},
 		"failure() は cancelled で false": {cond: "failure()", want: false},
+		"関数名の大小を問わない":                   {cond: "Always()", want: true},
+		"大文字の cancelled":                {cond: "CANCELLED()", want: true},
+		"大文字の failure も到達しない":           {cond: "FAILURE()", want: false},
 		"success() だけ":                  {cond: "success()", want: false},
-		"条件を書かない（暗黙の success()）": {cond: "", want: false},
+		"条件を書かない（暗黙の success()）":        {cond: "", want: false},
 		// 接尾辞が一致するだけの識別子を関数呼び出しと見なさない。
 		// 見なすと、無関係な式が「打ち切りに到達する」ことになり検査が沈黙する。
 		"接尾辞一致の識別子": {cond: "myalways()", want: false},
