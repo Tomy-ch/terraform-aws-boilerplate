@@ -68,7 +68,7 @@ var (
 )
 
 func roleARN(project, env, role, account string) (string, error) {
-	if !tokenPattern.MatchString(project) || !tokenPattern.MatchString(env) ||
+	if !tokenPattern.MatchString(project) || !cientry.ValidEnv(env) ||
 		!slices.Contains(cientry.Roles(), role) || !accountPattern.MatchString(account) {
 		return "", errRole
 	}

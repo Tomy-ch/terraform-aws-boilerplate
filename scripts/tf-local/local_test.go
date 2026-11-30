@@ -185,13 +185,18 @@ func Test_localRoot(t *testing.T) {
 		got, err = localRoot("b", "admin", "workload")
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join("b", "env", "admin"), got)
+		got, err = localRoot("b", "log-archive", "identity")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join("b", "env", "log-archive", "identity"), got)
 	})
 
 	t.Run("形の違う env と root は失敗する", func(t *testing.T) {
 		t.Parallel()
-		_, err := localRoot("b", "Admin/..", "identity")
-		require.ErrorIs(t, err, errToken)
-		_, err = localRoot("b", "admin", "x")
+		for _, env := range []string{"Admin/..", "-x", "x-"} {
+			_, err := localRoot("b", env, "identity")
+			require.ErrorIs(t, err, errToken, env)
+		}
+		_, err := localRoot("b", "admin", "x")
 		require.ErrorIs(t, err, errUsage)
 	})
 }

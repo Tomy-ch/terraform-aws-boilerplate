@@ -164,7 +164,7 @@ type localState struct {
 
 // localRoot は、env と root（identity か workload）から root のディレクトリを返します（ADR-0604 決定5）。
 func localRoot(base, env, root string) (string, error) {
-	if !tokenPattern.MatchString(env) {
+	if !cientry.ValidEnv(env) {
 		return "", errToken
 	}
 	switch r := cientry.Root(root); r {
