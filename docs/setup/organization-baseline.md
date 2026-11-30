@@ -175,3 +175,15 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 
 1. `make setup-organization-baseline-ram-sharing PROFILE=<管理アカウントの profile>` を実行する。今の状態と差分を示し、project の名前の入力を受けてから有効にし、確かめ直す。既に有効なら何もしない
 2. `make setup-organization-baseline-ram-sharing-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く（`ram.amazonaws.com` の信頼アクセスが有効で、`AWSServiceRoleForResourceAccessManager` が在る）
+
+### 3.12 管理アカウントの2つの root を手元から apply する <!-- v1.0.0 で削除: #141 -->
+
+v1.0.0 まで、所有者は、管理アカウントの identity root と workload root を、昇格を待たずに手元から apply してよい。使うのは break-glass の role のセッションで、state Bucket と state の鍵はその role に2つの root の state と lock file の4つだけを許す（`state-backend` の `break_glass_role_arn`）。エージェントはこの入口を起動しない（[AGENTS.md](../../AGENTS.md) のトリップワイヤ 8）。 <!-- v1.0.0 で削除: #141 -->
+
+当てられるのは、origin のリリース線かデプロイブランチから到達できる commit（merge 済みの木）だけで、作業ツリーに commit していない変更があれば入口が落とす。手元で当てた変更は、昇格までデプロイブランチの宣言とずれるので、その間 drift の検出が issue を開くことがある。昇格の CI の apply が No changes になれば揃う。 <!-- v1.0.0 で削除: #141 -->
+
+1. 3.10 の 1-4 のとおり、break-glass の user で `aws login` し、`role_arn` に管理アカウントの break-glass の role、`source_profile` に break-glass の user の profile を持つ profile `tabp-admin-breakglass` を置く <!-- v1.0.0 で削除: #141 -->
+2. 当てる commit を checkout し、`make local-plan-admin-identity`（workload root は `make local-plan-admin-workload`）を実行する。CI の apply の前と同じ4つの検査（`infra-code-gate`・`resource-order-check`・`layer-check`・`root-check`）、木と呼び出し元の確かめ、plan、CI の apply と同じ Policy を順に通し、追加・変更・破棄の件数と変わる resource を表示する。plan の全文は `tmp/local/` にだけ残る <!-- v1.0.0 で削除: #141 -->
+3. 表示を読み、当ててよければ `make local-apply-admin-identity`（workload root は `make local-apply-admin-workload`）を実行する。2 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 2 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
+4. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
+5. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->
