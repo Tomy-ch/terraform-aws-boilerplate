@@ -37,11 +37,33 @@ scripts/repo-settings/                @Tomy-ch
 .makefiles/github/setting/repo-settings.mk @Tomy-ch
 .github/workflows/repo-settings.yaml  @Tomy-ch
 
+# Pull Request の gate と線の検証（ADR-0603 決定17・37）、役割ごとの ruleset の宣言（決定35）。検査の paths を狭めても、
+# required を false にしても、gate はその宣言どおりに判定して通る。deploy-gate.yaml の deploy-source-check は base の commit の
+# コードと宣言で判定するが、job の定義は Pull Request の側のものである（ADR-0603 の保証しないこと）。
+.github/settings/checks.json          @Tomy-ch
+.github/settings/rulesets/            @Tomy-ch
+scripts/lib/checksdecl/               @Tomy-ch
+scripts/ci-gate/                      @Tomy-ch
+.github/workflows/pr-gate.yaml        @Tomy-ch
+.github/workflows/line-verify.yaml    @Tomy-ch
+.github/workflows/deploy-gate.yaml    @Tomy-ch
+
+# Trivy の秘密の走査（gate の合否に数えない）と、走査の定期実行とその失敗と検出の通知。通知の job を通知の系統の宣言ごと
+# 外しても、検査は通る。
+.github/workflows/trivy-secret.yaml            @Tomy-ch
+.github/workflows/govulncheck-schedule.yaml    @Tomy-ch
+.github/workflows/secret-scan-schedule.yaml    @Tomy-ch
+.github/workflows/trivy-fs-schedule.yaml       @Tomy-ch
+.github/workflows/trivy-secret-schedule.yaml   @Tomy-ch
+.github/workflows/zizmor-schedule.yaml         @Tomy-ch
+
 # CI の plan・apply・lock の解除の経路（ADR-0602 決定13・14）。これを変える主体が、CI の role の資格情報がどこへ
 # 届くかと、terraform の全文が公開のログに出ないかと、何がいつ apply され、どの lock がいつ外されるかを決める。
 .makefiles/terraform/operation/ci.mk  @Tomy-ch
 scripts/tf-local/                     @Tomy-ch
 scripts/oidc-job-lint/                @Tomy-ch
+# drift の判定が resource_drift から外す組（ADR-0601 決定20 の一覧）の読み方。読み違えると、外すべきでない変化が drift から消える。
+scripts/lib/ownedattrs/               @Tomy-ch
 
 # 手順書の人の手順の入口。管理アカウントか bootstrap の一時 IAM user の資格情報で、どの aws・gh の書き込みをどの確かめの
 # 後に起動するかを決める（ADR-0702 決定26・27）。
@@ -93,9 +115,19 @@ scripts/tf-job-lint/                       @Tomy-ch
 .makefiles/terraform/resource-order.mk     @Tomy-ch
 .makefiles/terraform/layer.mk              @Tomy-ch
 .github/workflows/terraform-gates.yaml     @Tomy-ch
+.github/workflows/terraform-plan.yaml      @Tomy-ch
 .github/workflows/terraform-apply.yaml     @Tomy-ch
 .github/workflows/terraform-unlock.yaml    @Tomy-ch
 .github/workflows/terraform-lock-hold.yaml @Tomy-ch
+.github/workflows/terraform-drift.yaml     @Tomy-ch
+.github/workflows/terraform-plan-security.yaml         @Tomy-ch
+.github/workflows/terraform-plan-log-archive.yaml      @Tomy-ch
+.github/workflows/terraform-apply-security.yaml        @Tomy-ch
+.github/workflows/terraform-apply-log-archive.yaml     @Tomy-ch
+.github/workflows/terraform-unlock-security.yaml       @Tomy-ch
+.github/workflows/terraform-unlock-log-archive.yaml    @Tomy-ch
+.github/workflows/terraform-lock-hold-security.yaml    @Tomy-ch
+.github/workflows/terraform-lock-hold-log-archive.yaml @Tomy-ch
 .github/settings/branch-protection.json    @Tomy-ch
 .github/CODEOWNERS                         @Tomy-ch
 usecases/organization-baseline/internal/break-glass/templates/member-break-glass-role.json.tftpl @Tomy-ch

@@ -50,6 +50,10 @@ type toolFunc = toolrun.Func
 func command(ctx context.Context, dir string, env []string, step string, _ ...string) *exec.Cmd {
 	var cmd *exec.Cmd
 	switch step {
+	case stepCIPermissions:
+		// bootstrap-check の置き場はリポジトリ直下を知る commandAt が決める。
+		cmd = exec.CommandContext(ctx, bootstrapCheckBin)
+		cmd.Err = xerrors.New("bootstrap-check の置き場を決められません（commandAt を使ってください）")
 	case stepCallerIdentity:
 		cmd = exec.CommandContext(ctx, "aws", "sts", "get-caller-identity", "--query", "[Account,Arn]", "--output", "text")
 	case stepListAliases:
@@ -59,18 +63,20 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 	case stepAssumeRole:
 		cmd = exec.CommandContext(ctx, "aws", "sts", "assume-role-with-web-identity", "--cli-input-json", "file://input.json", "--output", "json")
 	case stepCIInit:
-		cmd = exec.CommandContext(ctx, "terraform", "init", "-input=false", "-no-color", "-lockfile=readonly")
+		cmd = exec.CommandContext(ctx, "terraform", "init", "-input=false", "-no-color", "-json", "-lockfile=readonly")
 	case stepCIPlanNoLock:
-		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color", "-detailed-exitcode")
+		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color", "-json", "-detailed-exitcode")
 	case stepCIPlanLock:
-		cmd = exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-detailed-exitcode")
+		cmd = exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-json", "-detailed-exitcode")
 	case stepCIShow:
+		cmd = exec.CommandContext(ctx, "terraform", "show")
+	case stepCIShowText:
 		cmd = exec.CommandContext(ctx, "terraform", "show")
 	case stepCIApply:
 		cmd = exec.CommandContext(ctx, "terraform", "apply")
 	case stepCIConftest:
 		cmd = exec.CommandContext(ctx, "conftest", "test", "--combine", "--all-namespaces", "--no-color", "-o", "json",
-			"--policy", "rego", "--data", "decl.json", "--data", "layer.json", "plan.json")
+			"--policy", "rego", "--data", "decl.json", "--data", "layer.json", policyInputDir)
 	case stepCIPutObject:
 		cmd = exec.CommandContext(ctx, "aws", "s3api", "put-object", "--cli-input-json", "file://input.json", "--body", "body.txt", "--output", "json")
 	case stepS3List:
@@ -83,6 +89,14 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 		cmd = exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-parallelism=1")
 	case stepLocalInit:
 		cmd = exec.CommandContext(ctx, "terraform", "init", "-input=false", "-lockfile=readonly")
+	case stepGitFetch:
+		// refspec は stdin の1行（refs/heads/<デプロイブランチ>）。hook を走らせない。
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--quiet", "--stdin", "origin")
+	case stepGitRevParse:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}")
+	case stepGitCatFile:
+		// object の名前は stdin の1行（<commit>:<path>）。
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "cat-file", "--batch")
 	default:
 		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color")
 	}
@@ -90,6 +104,38 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 	cmd.Env = env
 
 	return cmd
+}
+
+// commandAt は、root をリポジトリ直下とする toolFunc の実物です。bootstrap-check の段だけを permissionsCommand で組み、
+// ほかの段は command に渡します。
+func commandAt(root string) toolFunc {
+	return func(ctx context.Context, dir string, env []string, step string, operands ...string) *exec.Cmd {
+		if step != stepCIPermissions {
+			return command(ctx, dir, env, step, operands...)
+		}
+		cmd := permissionsCommand(ctx, root, operands)
+		cmd.Dir, cmd.Env = dir, env
+
+		return cmd
+	}
+}
+
+// permissionsCommand は、bootstrap-check の plan-permissions を起動するコマンドです。bootstrap-check は make が build した
+// root の tmp/bin の下のものです。operand は project と region で、option の値として `-<名前>=<値>` の1つの引数にし、
+// option と読ませません。組み立てられなければ、起動せずに道具を起動できない（toolrun.ErrTool）とするコマンドを返します。
+func permissionsCommand(ctx context.Context, root string, operands []string) *exec.Cmd {
+	bin, err := filepath.Abs(filepath.Join(root, bootstrapCheckBin))
+	if err == nil && len(operands) != 2 {
+		err = xerrors.Newf("bootstrap-check の operand は project と region の2つです（%d 個）", len(operands))
+	}
+	if err != nil {
+		cmd := exec.CommandContext(ctx, bootstrapCheckBin)
+		cmd.Err = err
+
+		return cmd
+	}
+
+	return exec.CommandContext(ctx, bin, "plan-permissions", "-plan", "plan.json", "-project="+operands[0], "-region="+operands[1]) //nolint:gosec // G204: 道具は tmp/bin の bootstrap-check、option はリテラルで、project と region は呼び出し側が形を確かめた値を option の値にだけ置く
 }
 
 // localEnv は、aws と terraform に渡す環境です。資格情報・引数・対象の state・provider を変える変数を外し
@@ -118,7 +164,7 @@ type localState struct {
 
 // localRoot は、env と root（identity か workload）から root のディレクトリを返します（ADR-0604 決定5）。
 func localRoot(base, env, root string) (string, error) {
-	if !tokenPattern.MatchString(env) {
+	if !cientry.ValidEnv(env) {
 		return "", errToken
 	}
 	switch r := cientry.Root(root); r {

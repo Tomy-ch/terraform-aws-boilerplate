@@ -8,6 +8,8 @@
       "exclude": [],
       "include": [
         "refs/heads/admin",
+        "refs/heads/security",
+        "refs/heads/log-archive",
         "refs/heads/production",
         "refs/heads/staging",
         "refs/heads/develop",
@@ -76,6 +78,10 @@
           },
           {
             "context": "egress-check",
+            "integration_id": 15368
+          },
+          {
+            "context": "go-cooldown",
             "integration_id": 15368
           },
           {

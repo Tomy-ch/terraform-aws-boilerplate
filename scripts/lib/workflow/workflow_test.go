@@ -191,3 +191,24 @@ func Test_UsesActionPattern(t *testing.T) {
 		assert.False(t, re.MatchString("        uses: ./.github/actions/notify-detail"))
 	})
 }
+
+func Test_StatusFunc(t *testing.T) {
+	t.Parallel()
+
+	for text, want := range map[string]bool{
+		"always()":        true,
+		"Always()":        true,
+		"!CANCELLED()":    true,
+		"failure ()":      true,
+		"success()":       false,
+		"not_always()":    false,
+		"steps.x.outcome": false,
+		// 文字列の中の呼び出しの形も拾う。違反の側へ倒れる誤検出で、検査は沈黙しない。
+		"contains('always(', x)": true,
+	} {
+		t.Run(text+" の判定", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, workflow.StatusFunc.MatchString(text))
+		})
+	}
+}
