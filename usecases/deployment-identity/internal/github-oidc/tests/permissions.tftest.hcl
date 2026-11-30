@@ -1264,8 +1264,23 @@ run "policies" {
       { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
+      { Sid = "RamGetResourceShareAssociations", Effect = "Allow", Action = "ram:GetResourceShareAssociations", Resource = "*" },
+      { Sid = "RamGetResourceShares", Effect = "Allow", Action = "ram:GetResourceShares", Resource = "*" },
+      { Sid = "SsmDescribeParameters", Effect = "Allow", Action = "ssm:DescribeParameters", Resource = "*" },
+      {
+        Sid      = "ReadAccountIdsParameter"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:ListTagsForResource"]
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+      },
+      {
+        Sid      = "ReadAccountIdsShare"
+        Effect   = "Allow"
+        Action   = "ram:ListResourceSharePermissions"
+        Resource = ["arn:aws:ram:ap-northeast-1:123456789012:resource-share/*"]
+      },
     ]
-    error_message = "統制の読み取りの policy の文が、統制の構成物と委任管理者の指定の読み取りになっていません。"
+    error_message = "統制の読み取りの policy の文が、統制の構成物と委任管理者の指定とアカウントの ID の一覧の読み取りになっていません。"
   }
 
   assert {
@@ -1483,6 +1498,34 @@ run "policies" {
         Action    = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
         Resource  = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
         Condition = { ArnEquals = { "iam:PolicyARN" = "arn:aws:iam::aws:policy/AdministratorAccess" } }
+      },
+      {
+        Sid    = "ManageAccountIdsParameter"
+        Effect = "Allow"
+        Action = [
+          "ssm:AddTagsToResource",
+          "ssm:DeleteParameter",
+          "ssm:DeleteResourcePolicy",
+          "ssm:GetResourcePolicies",
+          "ssm:PutParameter",
+          "ssm:PutResourcePolicy",
+          "ssm:RemoveTagsFromResource",
+        ]
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+      },
+      {
+        Sid    = "ManageAccountIdsShare"
+        Effect = "Allow"
+        Action = [
+          "ram:AssociateResourceShare",
+          "ram:CreateResourceShare",
+          "ram:DeleteResourceShare",
+          "ram:DisassociateResourceShare",
+          "ram:TagResource",
+          "ram:UntagResource",
+          "ram:UpdateResourceShare",
+        ]
+        Resource = ["arn:aws:ram:ap-northeast-1:123456789012:resource-share/*"]
       },
     ]
     error_message = "統制の customer managed policy の文書が、統制の構成物の作成と設定だけになっていません。"
