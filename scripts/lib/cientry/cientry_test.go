@@ -1,6 +1,7 @@
 package cientry
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -811,4 +812,26 @@ func Test_checkDefines(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestValidEnv(t *testing.T) {
+	t.Parallel()
+
+	for env, want := range map[string]bool{
+		"admin":         true,
+		"log-archive":   true,
+		"a1-b2-c3":      true,
+		"":              false,
+		"-x":            false,
+		"x-":            false,
+		"x--y":          false,
+		"Log-archive":   false,
+		"log_archive":   false,
+		"log-archive\n": false,
+	} {
+		t.Run(fmt.Sprintf("%q は %v", env, want), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, ValidEnv(env))
+		})
+	}
 }
