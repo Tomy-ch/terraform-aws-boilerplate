@@ -131,6 +131,12 @@ locals {
   # メンバーアカウントの ID は作るまで決まらない。
   org_account_arns                    = ["${local.org_arn_prefix}:account/o-*/*"]
   member_account_emails_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${local.regional_arn_suffix}:parameter/${trimsuffix(var.name_prefix, "-${var.env}")}/organization-baseline/member-account-emails"
+  # IAM Identity Center の割当の主体の ID（deployment-identity/ADR-0201 決定5）。
+  identity_center_principals_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${local.regional_arn_suffix}:parameter/${trimsuffix(var.name_prefix, "-${var.env}")}/organization-baseline/identity-center-principals"
+  # アカウントの ID の一覧は、organization-baseline が parameter に書き、RAM で組織へ共有する（repository-wide/ADR-0605）。
+  account_ids_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${local.regional_arn_suffix}:parameter/${trimsuffix(var.name_prefix, "-${var.env}")}/organization-baseline/account-ids"
+  # 共有の ARN の末尾の ID は作るまで決まらない。
+  account_ids_share_arns = ["arn:${data.aws_partition.current.partition}:ram:${local.regional_arn_suffix}:resource-share/*"]
 
   break_glass_user_arns  = [for a in var.break_glass_arns : a if strcontains(a, ":user/")]
   break_glass_group_arns = [for a in var.break_glass_arns : a if strcontains(a, ":group/")]
@@ -165,6 +171,8 @@ locals {
   # 統制の読み取りは、plan と apply-identity の role が共有する policy に置く（決定7・21）。
   governance_read_policy_name = "${var.name_prefix}-ci-governance-read"
   governance_read_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_policy_name}"] : a if local.management]
+  # 付与の条件にだけ先に登録し、policy を作るまで排他の attachment には載せない（決定21）。
+  governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${var.name_prefix}-ci-apply-identity-governance-3"] : a if local.management]
 
   managed_policy_arns = {
     apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns)
@@ -449,6 +457,7 @@ locals {
     "organizations:ListAWSServiceAccessForOrganization",
     "organizations:ListAccounts",
     "organizations:ListRoots",
+    "sso:ListInstances",
   ]
   governance_read_statements = [for s in concat(
     [for a in local.governance_wildcard_read_actions : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" }],
@@ -487,6 +496,15 @@ locals {
         ]
         Resource = local.stack_set_arns
       },
+    ],
+  ) : s if local.management]
+
+  # アカウントの ID の一覧の parameter と共有の読み（repository-wide/ADR-0605）。統制の読み取りの policy に置く（決定21）。
+  account_ids_read_statements = [for s in concat(
+    [for a in ["ram:GetResourceShareAssociations", "ram:GetResourceShares", "ssm:DescribeParameters"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" }],
+    [
+      { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = ["ssm:GetParameter", "ssm:ListTagsForResource"], Resource = local.account_ids_parameter_arn },
+      { Sid = "ReadAccountIdsShare", Effect = "Allow", Action = "ram:ListResourceSharePermissions", Resource = local.account_ids_share_arns },
     ],
   ) : s if local.management]
 
@@ -576,6 +594,19 @@ locals {
         Action    = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
         Resource  = local.break_glass_role_arns
         Condition = { ArnEquals = { "iam:PolicyARN" = local.administrator_access } }
+      },
+      # RAM の API を呼ぶ role には、共有する parameter の resource policy の読み書きが要る（Systems Manager User Guide「Working with shared parameters」）。
+      {
+        Sid      = "ManageAccountIdsParameter"
+        Effect   = "Allow"
+        Action   = ["ssm:AddTagsToResource", "ssm:DeleteParameter", "ssm:DeleteResourcePolicy", "ssm:GetResourcePolicies", "ssm:PutParameter", "ssm:PutResourcePolicy", "ssm:RemoveTagsFromResource"]
+        Resource = local.account_ids_parameter_arn
+      },
+      {
+        Sid      = "ManageAccountIdsShare"
+        Effect   = "Allow"
+        Action   = ["ram:AssociateResourceShare", "ram:CreateResourceShare", "ram:DeleteResourceShare", "ram:DisassociateResourceShare", "ram:TagResource", "ram:UntagResource", "ram:UpdateResourceShare"]
+        Resource = local.account_ids_share_arns
       },
     ],
   )
@@ -726,7 +757,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply_identity
-      Condition = { ArnEquals = { "iam:PolicyARN" = local.managed_policy_arns.apply_identity } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.managed_policy_arns.apply_identity, local.governance_3_policy_arns) } }
     },
   ]
 
@@ -777,7 +808,7 @@ locals {
   )
 
   # apply の role の Deny（deployment-identity/ADR-0201 決定5）。
-  bootstrap_deny_statements = [
+  bootstrap_deny_statements = concat([
     { Sid = "DenyIdentityChange", Effect = "Deny", Action = "*", Resource = concat(local.ci_arn_patterns, [aws_iam_openid_connect_provider.github.arn]) },
     { Sid = "DenyIdentityStateChange", Effect = "Deny", Action = "*", Resource = [local.identity_state_key, "${local.identity_state_key}.tflock"] },
     { Sid = "DenyStateBucketChange", Effect = "Deny", NotAction = ["s3:GetEncryptionConfiguration", "s3:ListBucket"], Resource = var.state_bucket_arn },
@@ -789,7 +820,9 @@ locals {
     { Sid = "DenyStateKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = var.state_key_arn },
     { Sid = "DenyGovernanceChange", Effect = "Deny", Action = local.governance_change_actions, Resource = "*" },
     { Sid = "DenyBreakGlassChange", Effect = "Deny", Action = "*", Resource = [for p in local.break_glass_arn_prefixes : "${p}*"] },
-  ]
+    ], [for s in [
+      { Sid = "DenyIdentityCenterPrincipalsChange", Effect = "Deny", Action = "*", Resource = local.identity_center_principals_parameter_arn },
+  ] : s if local.management])
 
   statements = {
     plan = concat(

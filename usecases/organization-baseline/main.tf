@@ -39,6 +39,14 @@ module "bootstrap_access" {
   organization_root_id  = module.organization.root_id
 }
 
+module "account_ids" {
+  source = "./internal/account-ids"
+
+  project          = var.project
+  account_ids      = module.organization.account_ids
+  organization_arn = module.organization.arn
+}
+
 # partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。
 module "default_regions" {
   source = "../../modules/default-regions"
