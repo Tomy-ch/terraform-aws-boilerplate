@@ -791,3 +791,85 @@ run "rejects_empty_bootstrap_read_role_name" {
 
   expect_failures = [var.bootstrap_read_role]
 }
+
+run "accepts_identity_center_instance_arn" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
+    identity_center_member_account_ids = { security = "222222222222", "log-archive" = "333333333333" }
+  }
+}
+
+run "rejects_identity_center_instance_arn_of_permission_set" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn = "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/ps-1234567890abcdef"
+  }
+
+  expect_failures = [var.identity_center_instance_arn]
+}
+
+run "rejects_identity_center_instance_arn_with_short_id" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn = "arn:aws:sso:::instance/ssoins-1234567890abcde"
+  }
+
+  expect_failures = [var.identity_center_instance_arn]
+}
+
+run "rejects_identity_center_instance_arn_with_wildcard" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn = "arn:aws:sso:::instance/*"
+  }
+
+  expect_failures = [var.identity_center_instance_arn]
+}
+
+run "rejects_identity_center_account_id_11_digits" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
+    identity_center_member_account_ids = { security = "22222222222" }
+  }
+
+  expect_failures = [var.identity_center_member_account_ids]
+}
+
+run "rejects_identity_center_account_unknown_env" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
+    identity_center_member_account_ids = { admin = "222222222222" }
+  }
+
+  expect_failures = [var.identity_center_member_account_ids]
+}
+
+run "rejects_identity_center_instance_arn_with_long_id" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn = "arn:aws:sso:::instance/ssoins-1234567890abcdef0"
+  }
+
+  expect_failures = [var.identity_center_instance_arn]
+}
+
+run "rejects_identity_center_account_id_13_digits" {
+  command = plan
+
+  variables {
+    identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
+    identity_center_member_account_ids = { security = "2222222222222" }
+  }
+
+  expect_failures = [var.identity_center_member_account_ids]
+}

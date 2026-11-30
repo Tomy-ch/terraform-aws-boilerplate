@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -17,7 +18,7 @@ const (
 	oidcPrefix = "module.deployment_identity.module.github_oidc."
 	planPath   = "tmp/ci-permissions/plan.json"
 	// planPermTotal は、前提の policy がすべて付いた plan の確認の件数。表と独立の定数から数える。
-	planPermTotal = permissionsBase + governanceGated + delegatedGated + workloadGatedCount + budgetsGatedCount
+	planPermTotal = permissionsBase + governanceGated + delegatedGated + identityCenterGated + workloadGatedCount + budgetsGatedCount
 )
 
 // testDoc は、name を Sid に持つ文書。role ごとに区別できる。
@@ -62,9 +63,10 @@ func identityPlanChanges() []map[string]any {
 	policy := func(name string) string { return "arn:aws:iam::" + testAccount + ":policy/" + name }
 	managed := map[string][]string{
 		"apply_identity": {policy("tabp-admin-ci-apply-identity-governance"), policy("tabp-admin-ci-apply-identity-governance-2"),
-			policy("tabp-admin-ci-apply-identity-manage"), policy("tabp-admin-ci-apply-identity-members")},
+			policy("tabp-admin-ci-apply-identity-manage"), policy("tabp-admin-ci-apply-identity-members"),
+			policy("tabp-admin-ci-apply-identity-governance-3"), policy("tabp-admin-ci-governance-read-2")},
 		"apply": {policy("tabp-admin-ci-apply-workload"), policy("tabp-admin-ci-apply-workload-2"), policy("tabp-admin-ci-apply-workload-read")},
-		"plan":  {policy("tabp-admin-ci-apply-workload-read")},
+		"plan":  {policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-governance-read-2")},
 	}
 
 	var out []map[string]any
@@ -94,6 +96,7 @@ func identityPlanChanges() []map[string]any {
 		"aws_iam_policy.governance_2[0]": "tabp-admin-ci-apply-identity-governance-2", "aws_iam_policy.members[0]": "tabp-admin-ci-apply-identity-members",
 		"aws_iam_policy.workload": "tabp-admin-ci-apply-workload", "aws_iam_policy.workload_2": "tabp-admin-ci-apply-workload-2",
 		"aws_iam_policy.workload_read": "tabp-admin-ci-apply-workload-read", `aws_iam_policy.boundary["ops-notification"]`: "tabp-admin-ci-boundary-ops-notification",
+		"aws_iam_policy.governance_3[0]": "tabp-admin-ci-apply-identity-governance-3", "aws_iam_policy.governance_read_2[0]": "tabp-admin-ci-governance-read-2",
 	} {
 		out = append(out, planRC(address, typeManagedPolicy, `["no-op"]`, jsonOf(map[string]any{"name": name, "path": "/", "arn": policy(name), "policy": testDoc(name)}), `{}`))
 	}
@@ -179,15 +182,15 @@ func Test_parsePlanPermArgs(t *testing.T) {
 func Test_readPlanChanges(t *testing.T) {
 	t.Parallel()
 
-	t.Run("resource_changes の各要素の address・type・after・before・after_unknown を読む", func(t *testing.T) {
+	t.Run("resource_changes の各要素の address・mode・type・after・before・after_unknown を読む", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := readPlanChanges([]byte(`{"resource_changes":[{"address":"a.b","type":"t","change":{"actions":["update"],"before":{"x":1},"after":{"x":2},"after_unknown":{"y":true}}},` +
+		got, err := readPlanChanges([]byte(`{"resource_changes":[{"address":"a.b","mode":"managed","type":"t","change":{"actions":["update"],"before":{"x":1},"after":{"x":2},"after_unknown":{"y":true}}},` +
 			`{"address":"c.d","type":"t","change":{"actions":["delete"],"before":{"x":1},"after":null}}]}`))
 
 		require.NoError(t, err)
 		require.Len(t, got, 2)
-		assert.Equal(t, planChange{address: "a.b", typ: "t", after: map[string]any{"x": 2.0}, before: map[string]any{"x": 1.0}, unknown: map[string]any{"y": true}}, got[0])
+		assert.Equal(t, planChange{address: "a.b", mode: "managed", typ: "t", after: map[string]any{"x": 2.0}, before: map[string]any{"x": 1.0}, unknown: map[string]any{"y": true}}, got[0])
 		assert.Nil(t, got[1].after)
 		assert.Equal(t, map[string]any{"x": 1.0}, got[1].before)
 	})
@@ -398,12 +401,15 @@ func Test_planDocuments(t *testing.T) {
 		got := planDocuments(mustChanges(t, identityPlanChanges()), n)
 
 		assert.Equal(t, map[string]rolePolicies{
-			"plan": {docs: []string{testDoc("plan"), testDoc("tabp-admin-ci-apply-workload-read")}, managed: []string{"tabp-admin-ci-apply-workload-read"}},
+			"plan": {docs: []string{testDoc("plan"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-governance-read-2")},
+				managed: []string{"tabp-admin-ci-apply-workload-read", "tabp-admin-ci-governance-read-2"}},
 			"apply": {docs: []string{testDoc("apply"), testDoc("tabp-admin-ci-apply-workload"), testDoc("tabp-admin-ci-apply-workload-2"), testDoc("tabp-admin-ci-apply-workload-read")},
 				managed: []string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read"}},
 			"apply-identity": {docs: []string{testDoc("apply_identity"), testDoc("tabp-admin-ci-apply-identity-governance"), testDoc("tabp-admin-ci-apply-identity-governance-2"),
-				testDoc("tabp-admin-ci-apply-identity-manage"), testDoc("tabp-admin-ci-apply-identity-members")},
-				managed: []string{"tabp-admin-ci-apply-identity-governance", "tabp-admin-ci-apply-identity-governance-2", "tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-apply-identity-members"}},
+				testDoc("tabp-admin-ci-apply-identity-manage"), testDoc("tabp-admin-ci-apply-identity-members"), testDoc("tabp-admin-ci-apply-identity-governance-3"),
+				testDoc("tabp-admin-ci-governance-read-2")},
+				managed: []string{"tabp-admin-ci-apply-identity-governance", "tabp-admin-ci-apply-identity-governance-2", "tabp-admin-ci-apply-identity-governance-3",
+					"tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-apply-identity-members", "tabp-admin-ci-governance-read-2"}},
 			"unlock-identity": {docs: []string{testDoc("unlock_identity")}},
 			"unlock":          {docs: []string{testDoc("unlock")}},
 		}, got)
@@ -460,12 +466,12 @@ func Test_roleDocuments(t *testing.T) {
 		"attachment が削除される": {withChange(identityPlanChanges(), `aws_iam_role_policy_attachments_exclusive.this["plan"]`, setAfter("null", "null")),
 			oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] が削除される`},
 		"policy_arns の policy が plan に無い": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, nil),
-			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
+			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
 		"policy_arns が policy の ARN でない": {withChange(identityPlanChanges(), `aws_iam_role_policy_attachments_exclusive.this["plan"]`, setAfter(`{"role_name":"tabp-admin-ci-plan","policy_arns":["arn:aws:iam::123456789012:role/x"]}`, `{}`)),
 			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
 		"同じ ARN の aws_iam_policy が2つ（ARN の無い方は name と path から組む）": {append(identityPlanChanges(),
 			planRC(`aws_iam_policy.dup`, typeManagedPolicy, `["no-op"]`, jsonOf(map[string]any{"name": "tabp-admin-ci-apply-workload-read", "policy": testDoc("dup")}), `{}`)),
-			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
+			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
 		"managed の文書が plan で決まらない": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, setAfter(`{"name":"tabp-admin-ci-apply-workload-read"}`, `{"policy":true}`)),
 			oidcPrefix + `aws_iam_policy.workload_read の文書が plan で決まらない`},
 		"managed の policy が削除される": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, setAfter("null", "null")),
@@ -479,13 +485,13 @@ func Test_roleDocuments(t *testing.T) {
 			setAfter(`{"role_name":"tabp-admin-ci-plan","policy_arns":["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read","arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"]}`, `{}`)),
 			oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns に同じ policy が2つある`},
 		"aws_iam_policy の name が plan で決まらず ARN も無い": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, setAfter(`{"policy":"{}"}`, `{"name":true,"arn":true}`)),
-			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
+			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
 		"名前は同じでも ARN が違う（path が違う）": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`,
 			setAfter(`{"name":"tabp-admin-ci-apply-workload-read","path":"/x/","arn":"arn:aws:iam::123456789012:policy/x/tabp-admin-ci-apply-workload-read","policy":"{}"}`, `{}`)),
-			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
+			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
 		"名前は同じでもアカウントが違う": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`,
 			setAfter(`{"name":"tabp-admin-ci-apply-workload-read","arn":"arn:aws:iam::210987654321:policy/tabp-admin-ci-apply-workload-read","policy":"{}"}`, `{}`)),
-			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
+			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
 		"inline も managed も0個": {withChange(withChange(withChange(identityPlanChanges(),
 			`aws_iam_role_policy.this["plan"]`, nil),
 			`aws_iam_role_policies_exclusive.this["plan"]`, setAfter(`{"role_name":"tabp-admin-ci-plan","policy_names":[]}`, `{}`)),
@@ -525,44 +531,132 @@ func Test_managedPolicyARN(t *testing.T) {
 	}
 }
 
+// identityCenterChange は、organization-baseline の plan の IAM Identity Center の resource の1件。
+func identityCenterChange(address, typ string) map[string]any {
+	return map[string]any{"address": address, "mode": "managed", "type": typ,
+		"change": map[string]any{"actions": []string{"no-op"}, "before": map[string]any{}, "after": map[string]any{}, "after_unknown": map[string]any{}}}
+}
+
+// withMode は、resource_changes の1件の mode を差し替えた写し。
+func withMode(change map[string]any, mode string) map[string]any {
+	out := maps.Clone(change)
+	out["mode"] = mode
+
+	return out
+}
+
+// deleteOnly は、resource_changes の1件を、削除だけの変更（after が nil）にした写し。
+func deleteOnly(change map[string]any) map[string]any {
+	out := maps.Clone(change)
+	out["change"] = map[string]any{"actions": []string{"delete"}, "before": map[string]any{}, "after": nil, "after_unknown": map[string]any{}}
+
+	return out
+}
+
+// withoutIdentityCenterPolicies は、apply-identity の排他の attachment から、Identity Center の policy のうち names を外した写し。
+func withoutIdentityCenterPolicies(changes []map[string]any, names ...string) []map[string]any {
+	arns := []string{}
+	for _, p := range []string{"tabp-admin-ci-apply-identity-governance", "tabp-admin-ci-apply-identity-governance-2", "tabp-admin-ci-apply-identity-manage",
+		"tabp-admin-ci-apply-identity-members", "tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read-2"} {
+		if !slices.Contains(names, p) {
+			arns = append(arns, "arn:aws:iam::"+testAccount+":policy/"+p)
+		}
+	}
+
+	return withChange(changes, `aws_iam_role_policy_attachments_exclusive.this["apply_identity"]`,
+		setAfter(jsonOf(map[string]any{"role_name": "tabp-admin-ci-apply-identity", "policy_arns": arns}), `{}`))
+}
+
+func Test_identityCenterPlanned(t *testing.T) {
+	t.Parallel()
+
+	access := "module.organization_baseline.module.access[0]."
+
+	for name, tc := range map[string]struct {
+		changes []map[string]any
+		want    bool
+	}{
+		"permission set が在れば true": {[]map[string]any{identityCenterChange(access+`aws_ssoadmin_permission_set.this["read_only"]`, typePermissionSet)}, true},
+		"割当が在れば true":              {[]map[string]any{identityCenterChange(access+`aws_ssoadmin_account_assignment.management["read_only/owner"]`, typeAccountAssignment)}, true},
+		"同じ型の data source だけなら false": {[]map[string]any{withMode(identityCenterChange("module.x.data.aws_ssoadmin_permission_set.this", typePermissionSet), "data"),
+			withMode(identityCenterChange("data.aws_ssoadmin_permission_set.this", typePermissionSet), "data")}, false},
+		"module の名前が data の managed resource なら true": {[]map[string]any{identityCenterChange("module.data.aws_ssoadmin_permission_set.this", typePermissionSet)}, true},
+		"削除だけの変更なら false":                             {[]map[string]any{deleteOnly(identityCenterChange(access+`aws_ssoadmin_account_assignment.management["read_only/owner"]`, typeAccountAssignment))}, false},
+		"ほかの Identity Center の型だけなら false":            {[]map[string]any{identityCenterChange(access+"aws_ssoadmin_permission_set_inline_policy.organization_admin", "aws_ssoadmin_permission_set_inline_policy")}, false},
+		"Identity Center の resource が無ければ false":      {identityPlanChanges(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, identityCenterPlanned(mustChanges(t, tc.changes)))
+		})
+	}
+}
+
 func Test_planGates(t *testing.T) {
 	t.Parallel()
 
 	n := testNames("")
 	resolved := planDocuments(mustChanges(t, identityPlanChanges()), n)
 
-	gateNames := map[gate]string{gateNone: "条件の無い区分", gateGovernance: "統制", gateDelegatedAdmin: "委任管理者", gateWorkload: "workload"}
+	gateNames := map[gate]string{gateNone: "条件の無い区分", gateGovernance: "統制", gateDelegatedAdmin: "委任管理者", gateIdentityCenter: "IAM Identity Center ", gateWorkload: "workload"}
 
 	for g, name := range gateNames {
 		t.Run("plan の managed policy の名前で、"+name+"の区分の付き方を attached と決める", func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, gateAttached, planGates(n, resolved)[g].state)
+			assert.Equal(t, gateAttached, planGates(n, resolved, true)[g].state)
 		})
 	}
 
 	absent := map[string]rolePolicies{n.applyIdentity: {docs: []string{"{}"}, managed: []string{"tabp-admin-ci-apply-identity-manage"}}, n.apply: {docs: []string{"{}"}}}
 
-	for _, g := range []gate{gateGovernance, gateDelegatedAdmin, gateWorkload} {
+	for _, g := range []gate{gateGovernance, gateDelegatedAdmin, gateIdentityCenter, gateWorkload} {
 		t.Run(gateNames[g]+"の policy が付いていなければ absent", func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, gateAbsent, planGates(n, absent)[g].state)
+			assert.Equal(t, gateAbsent, planGates(n, absent, false)[g].state)
 		})
 	}
+
+	t.Run("Identity Center の resource が plan に在るのに policy がどちらも付いていなければ、unknown で NG を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		got := planGates(n, absent, true)[gateIdentityCenter]
+
+		assert.Equal(t, gateUnknown, got.state)
+		require.NotNil(t, got.ng.eval)
+		assert.Equal(t, "apply-identity: plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みの policy と読み取りの policy がどちらも付いていない", got.ng.desc)
+
+		v, _ := got.ng.eval(nil)
+		assert.False(t, v.ok)
+	})
+
+	t.Run("Identity Center の resource も policy も plan に無ければ absent のまま", func(t *testing.T) {
+		t.Parallel()
+
+		got := planGates(n, absent, false)[gateIdentityCenter]
+
+		assert.Equal(t, gateAbsent, got.state)
+		assert.Nil(t, got.ng.eval)
+	})
 
 	t.Run("role の文書を決められなければ unknown で、NG は統制と workload の側が持つ", func(t *testing.T) {
 		t.Parallel()
 
 		p := map[string]rolePolicies{n.applyIdentity: {unresolved: "a"}, n.apply: {unresolved: "b"}}
-		got := planGates(n, p)
+		got := planGates(n, p, true)
 
 		assert.Equal(t, gateUnknown, got[gateGovernance].state)
 		assert.Equal(t, gateUnknown, got[gateDelegatedAdmin].state)
 		assert.Nil(t, got[gateDelegatedAdmin].ng.eval)
 		assert.Equal(t, gateUnknown, got[gateWorkload].state)
+		assert.Equal(t, gateUnknown, got[gateIdentityCenter].state)
 
 		v, _ := got[gateGovernance].ng.eval(nil)
+		assert.Equal(t, verdict{reason: "a"}, v)
+
+		v, _ = got[gateIdentityCenter].ng.eval(nil)
 		assert.Equal(t, verdict{reason: "a"}, v)
 
 		v, _ = got[gateWorkload].ng.eval(nil)
@@ -579,10 +673,10 @@ func Test_planPermissionGroups(t *testing.T) {
 	t.Run("前提の policy がすべて付けば、permissions の表のすべての行を role の文書で評価する", func(t *testing.T) {
 		t.Parallel()
 
-		groups := planPermissionGroups(n, resolved, testKeyARN, "")
+		groups := planPermissionGroups(n, resolved, true, testKeyARN, "", testInstance)
 
 		var headings []string
-		for _, s := range permissionSections(n, testKeyARN, "") {
+		for _, s := range permissionSections(n, testKeyARN, "", testInstance) {
 			headings = append(headings, s.heading)
 		}
 
@@ -612,9 +706,9 @@ func Test_planPermissionGroups(t *testing.T) {
 			p[k] = v
 		}
 
-		p[n.applyIdentity] = rolePolicies{docs: []string{"{}"}, managed: []string{"tabp-admin-ci-apply-identity-manage"}}
+		p[n.applyIdentity] = rolePolicies{docs: []string{"{}"}, managed: []string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-governance-read-2"}}
 
-		groups := planPermissionGroups(n, p, testKeyARN, "")
+		groups := planPermissionGroups(n, p, true, testKeyARN, "", testInstance)
 
 		var fixed []string
 
@@ -635,7 +729,71 @@ func Test_planPermissionGroups(t *testing.T) {
 		}, fixed)
 	})
 
-	t.Run("role の文書を決められなければ、その role の行は理由を持ち、統制の NG と委任管理者の NG を1件ずつ置く", func(t *testing.T) {
+	t.Run("Identity Center の policy が plan で付いていなければ、付けない構成として ok を1件置く", func(t *testing.T) {
+		t.Parallel()
+
+		p := map[string]rolePolicies{}
+		for k, v := range resolved {
+			p[k] = v
+		}
+
+		ai := p[n.applyIdentity]
+		ai.managed = slices.DeleteFunc(slices.Clone(ai.managed), func(m string) bool {
+			return m == "tabp-admin-ci-apply-identity-governance-3" || m == "tabp-admin-ci-governance-read-2"
+		})
+		p[n.applyIdentity] = ai
+
+		var got []string
+
+		for _, g := range planPermissionGroups(n, p, false, testKeyARN, "", unreadInstance) {
+			for _, it := range g.items {
+				if it.row == nil {
+					v, _ := it.check.eval(nil)
+					assert.True(t, v.ok, it.check.desc)
+
+					got = append(got, g.heading+" | "+it.check.desc)
+				}
+			}
+		}
+
+		assert.Equal(t, []string{
+			"# IAM Identity Center の permission set と割当（deployment-identity/ADR-0201 決定3・4・5・7・21） | この区分の前提の managed policy が plan で付いていない（付けない構成。条件つきの " + strconv.Itoa(identityCenterGated) + " 行を確かめない）",
+		}, got)
+	})
+
+	t.Run("Identity Center の resource が plan に在るのに policy がどちらも付いていなければ、Identity Center の区分に NG を1件置く", func(t *testing.T) {
+		t.Parallel()
+
+		p := map[string]rolePolicies{}
+		for k, v := range resolved {
+			p[k] = v
+		}
+
+		ai := p[n.applyIdentity]
+		ai.managed = slices.DeleteFunc(slices.Clone(ai.managed), func(m string) bool {
+			return m == "tabp-admin-ci-apply-identity-governance-3" || m == "tabp-admin-ci-governance-read-2"
+		})
+		p[n.applyIdentity] = ai
+
+		var got []string
+
+		for _, g := range planPermissionGroups(n, p, true, testKeyARN, "", unreadInstance) {
+			for _, it := range g.items {
+				if it.row == nil {
+					v, _ := it.check.eval(nil)
+					assert.False(t, v.ok, it.check.desc)
+
+					got = append(got, g.heading+" | "+it.check.desc)
+				}
+			}
+		}
+
+		assert.Equal(t, []string{
+			"# IAM Identity Center の permission set と割当（deployment-identity/ADR-0201 決定3・4・5・7・21） | apply-identity: plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みの policy と読み取りの policy がどちらも付いていない",
+		}, got)
+	})
+
+	t.Run("role の文書を決められなければ、その role の行は理由を持ち、統制・委任管理者・Identity Center の NG を1件ずつ置く", func(t *testing.T) {
 		t.Parallel()
 
 		p := map[string]rolePolicies{}
@@ -645,7 +803,7 @@ func Test_planPermissionGroups(t *testing.T) {
 
 		p[n.applyIdentity] = rolePolicies{unresolved: "x の文書が plan で決まらない"}
 
-		groups := planPermissionGroups(n, p, testKeyARN, "")
+		groups := planPermissionGroups(n, p, true, testKeyARN, "", testInstance)
 
 		var fixed []string
 
@@ -666,6 +824,7 @@ func Test_planPermissionGroups(t *testing.T) {
 		assert.Equal(t, []string{
 			"apply-identity: plan で managed policy を決められないので、統制の policy とメンバーの role の policy が付いているかを決められない",
 			"この区分の前提の managed policy の付き方を決められない（上の区分の NG。条件つきの " + strconv.Itoa(delegatedGated) + " 行を確かめない）",
+			"apply-identity: plan で managed policy を決められないので、IAM Identity Center の policy が付いているかを決められない",
 		}, fixed)
 	})
 
@@ -688,7 +847,7 @@ func Test_planPermissionGroups(t *testing.T) {
 
 			var got []int
 
-			for _, g := range planPermissionGroups(n, p, testKeyARN, "") {
+			for _, g := range planPermissionGroups(n, p, true, testKeyARN, "", testInstance) {
 				if !slices.Contains(workloadHeadings, g.heading) {
 					continue
 				}
@@ -714,7 +873,7 @@ func Test_planPermissionGroups(t *testing.T) {
 	t.Run("state の鍵を読めなければ、鍵の区分の先頭にその NG を置き、鍵の行は理由を持つ", func(t *testing.T) {
 		t.Parallel()
 
-		groups := planPermissionGroups(n, resolved, "arn:unknown", "呼び出しが失敗: x")
+		groups := planPermissionGroups(n, resolved, true, "arn:unknown", "呼び出しが失敗: x", testInstance)
 
 		require.Nil(t, groups[1].items[0].row)
 		assert.Equal(t, "state の鍵の ARN（alias/tabp-admin-tfstate）を読めない", groups[1].items[0].check.desc)
@@ -948,7 +1107,7 @@ func planSimHandler(t *testing.T, n names, changes []map[string]any, override fu
 	canary.docs = []string{canaryDocument(canary, n.region)}
 	wants := map[string]string{strings.Join(canary.args(n), " "): implicitDeny}
 
-	for _, g := range planPermissionGroups(n, planDocuments(mustChanges(t, changes), n), testKeyARN, "") {
+	for _, g := range planPermissionGroups(n, planDocuments(mustChanges(t, changes), n), true, testKeyARN, "", testInstance) {
 		for _, it := range g.items {
 			if it.row == nil {
 				continue
@@ -986,7 +1145,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 	opts := planPermOptions{plan: planPath, project: testProject, region: testRegion}
 	keyKey := jsonKey("kms", "describe-key", "--key-id", testAlias)
 	baseResponses := func() map[string]awsResult {
-		return map[string]awsResult{stsAccountKey: okResult(testAccount), keyKey: okResult(describeKeyBody)}
+		return map[string]awsResult{stsAccountKey: okResult(testAccount), keyKey: okResult(describeKeyBody), listInstancesKey: okResult(listInstancesBody)}
 	}
 	setup := func(t *testing.T, changes []map[string]any, override func(simRow) string) (*fakeAWS, deps) {
 		t.Helper()
@@ -1012,7 +1171,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 		assert.Equal(t, "# plan-permissions（profile: tabp-admin、region: "+testRegion+"）", got[0])
 		assert.Equal(t, "# 評価器の確認: 落ちるべき文書が NG になった", got[1])
 		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal)+" 件のうち NG 0 件", got[len(got)-1])
-		assert.Len(t, got, 3+len(permissionSections(n, testKeyARN, "")))
+		assert.Len(t, got, 3+len(permissionSections(n, testKeyARN, "", unreadInstance)))
 
 		for _, l := range got[2 : len(got)-1] {
 			assert.Regexp(t, `^# .+: ok [0-9]+ 件、NG 0 件$`, l)
@@ -1106,7 +1265,85 @@ func Test_checkPlanPermissions(t *testing.T) {
 		assert.Contains(t, lines(out), "NG  この区分の前提の managed policy が plan で付いていない（条件つきの "+strconv.Itoa(governanceGated)+" 行を確かめない）")
 		assert.Contains(t, lines(out), "NG  この区分の前提の managed policy が plan で付いていない（条件つきの "+strconv.Itoa(delegatedGated)+" 行を確かめない）")
 		assert.NotContains(t, out.String(), "確かめていない区分")
-		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal-governanceGated-delegatedGated+2)+" 件のうち NG 2 件", lines(out)[len(lines(out))-1])
+		// Identity Center の区分は、付けない構成の ok を1件置く。
+		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal-governanceGated-delegatedGated-identityCenterGated+3)+" 件のうち NG 2 件", lines(out)[len(lines(out))-1])
+	})
+
+	for name, r := range map[string]awsResult{
+		"インスタンスが 0 個": okResult(`{"Instances":[]}`),
+		"読み取りが拒まれる":   failed("denied"),
+	} {
+		t.Run("Identity Center の policy が付いたまま "+name+" なら、インスタンスを読めない NG と、インスタンスに当たる行の NG を数える", func(t *testing.T) {
+			t.Parallel()
+
+			f, d := setup(t, identityPlanChanges(), nil)
+			f.responses[listInstancesKey] = r
+
+			var out bytes.Buffer
+
+			require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
+			assert.True(t, slices.ContainsFunc(lines(out), func(l string) bool {
+				return strings.HasPrefix(l, "NG  IAM Identity Center のインスタンスの ARN を読めない（")
+			}))
+			assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal+1)+" 件のうち NG 7 件", lines(out)[len(lines(out))-1])
+			assert.Contains(t, f.calls, listInstancesKey)
+		})
+	}
+
+	t.Run("Identity Center の policy の片方だけが plan で付いていれば、NG を1件置き、インスタンスを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, withoutIdentityCenterPolicies(identityPlanChanges(), "tabp-admin-ci-governance-read-2"), nil)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
+		assert.Contains(t, lines(out), "NG  apply-identity に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている（tabp-admin-ci-apply-identity-governance、tabp-admin-ci-apply-identity-governance-2、tabp-admin-ci-apply-identity-governance-3、tabp-admin-ci-apply-identity-manage、tabp-admin-ci-apply-identity-members）")
+		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal-identityCenterGated+1)+" 件のうち NG 1 件", lines(out)[len(lines(out))-1])
+		assert.NotContains(t, f.calls, listInstancesKey)
+	})
+
+	t.Run("Identity Center の resource が plan に在るのに policy がどちらも付いていなければ、NG を1件置き、インスタンスを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		changes := append(withoutIdentityCenterPolicies(identityPlanChanges(), "tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read-2"),
+			identityCenterChange(`module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this["read_only"]`, typePermissionSet))
+		f, d := setup(t, changes, nil)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
+		assert.Contains(t, lines(out), "NG  apply-identity: plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みの policy と読み取りの policy がどちらも付いていない")
+		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal-identityCenterGated+1)+" 件のうち NG 1 件", lines(out)[len(lines(out))-1])
+		assert.NotContains(t, f.calls, listInstancesKey)
+	})
+
+	t.Run("Identity Center の resource も policy も plan に無ければ、付けない構成の ok を1件置き、インスタンスを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f, d := setup(t, withoutIdentityCenterPolicies(identityPlanChanges(), "tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read-2"), nil)
+
+		var out bytes.Buffer
+
+		require.NoError(t, checkPlanPermissions(opts, &out, d))
+		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal-identityCenterGated+1)+" 件のうち NG 0 件", lines(out)[len(lines(out))-1])
+		assert.NotContains(t, f.calls, listInstancesKey)
+	})
+
+	t.Run("apply-identity の managed policy を plan で決められなければ、インスタンスを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		changes := withChange(identityPlanChanges(), `aws_iam_role_policy_attachments_exclusive.this["apply_identity"]`,
+			setAfter(`{"role_name":"tabp-admin-ci-apply-identity"}`, `{"policy_arns":true}`))
+		f, d := setup(t, changes, nil)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
+		assert.True(t, slices.ContainsFunc(lines(out), func(l string) bool {
+			return strings.HasPrefix(l, "NG  apply-identity: plan で managed policy を決められないので、IAM Identity Center の policy が付いているかを決められない（")
+		}))
+		assert.NotContains(t, f.calls, listInstancesKey)
 	})
 
 	t.Run("落ちるべき文書が NG にならなければ、本走査をせずに errCanary", func(t *testing.T) {

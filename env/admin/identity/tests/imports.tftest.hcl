@@ -43,6 +43,35 @@ mock_provider "aws" {
   }
 }
 
+# admin_identity_center が、メンバーアカウントの ID を別々の値にして使う。
+mock_provider "aws" {
+  alias = "security_member"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "333333333333" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "log_archive_member"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 mock_provider "aws" {
   alias = "log_archive"
 
@@ -152,6 +181,13 @@ run "admin_break_glass_arns" {
 run "admin_identity_center" {
   command = plan
 
+  # メンバーの root は、そのアカウントの ID を返す provider で組む。
+  providers = {
+    aws             = aws
+    aws.security    = aws.security_member
+    aws.log_archive = aws.log_archive_member
+  }
+
   assert {
     condition     = module.organization_baseline.identity_center_instance_arn == "arn:aws:sso:::instance/ssoins-0000000000000000"
     error_message = "管理アカウントの identity root が、Identity Center の permission set と割当を組んでいません。"
@@ -160,6 +196,55 @@ run "admin_identity_center" {
   assert {
     condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 8
     error_message = "管理アカウントの割当は permission set 5つ、メンバー2つへの割当は organization_admin の外の4つずつです。"
+  }
+
+  # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
+  assert {
+    condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
+      "arn:aws:sso:::instance/ssoins-0000000000000000",
+      "arn:aws:sso:::permissionSet/ssoins-0000000000000000/*",
+      "arn:aws:sso:::account/123456789012",
+      "arn:aws:sso:::account/333333333333",
+      "arn:aws:sso:::account/444444444444",
+    ]
+    error_message = "organization-baseline の Identity Center のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限の Resource へ渡っていません。"
+  }
+
+  # メンバーアカウントの ID は作るまで決まらないので、plan で決まる値にする。
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["security"]
+    override_during = plan
+    values          = { id = "333333333333" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["log-archive"]
+    override_during = plan
+    values          = { id = "444444444444" }
+  }
+}
+
+# identity_center を null にした採用者（docs/setup/bootstrap.md 段3）の形。organization-baseline の出力だけを差し替え、
+# Identity Center のインスタンスが無くメンバーアカウントが在るとき、deployment-identity の precondition を通ることを見る。
+run "without_identity_center" {
+  command = plan
+
+  override_module {
+    target = module.organization_baseline
+    outputs = {
+      break_glass_arns          = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+      account_ids               = { security = "111111111111", "log-archive" = "222222222222" }
+      account_ids_parameter_arn = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+      # メンバーの provider の mock は、どちらのアカウントも 111111111111 を返す。
+      bootstrapping_account_ids    = { security = "111111111111", "log-archive" = "111111111111" }
+      bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
+      member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
+      identity_center_instance_arn = null
+    }
+  }
+
+  assert {
+    condition     = module.deployment_identity.identity_center_read_policy == null
+    error_message = "Identity Center のインスタンスが無いのに、deployment-identity が Identity Center の読み取りの policy を作っています。"
   }
 }
 
