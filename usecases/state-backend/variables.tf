@@ -57,7 +57,7 @@ variable "bootstrap_executor_user_name" {
 # 一時の例外。repository-wide/ADR-0602 決定11（state への書き込みを CI の role に限る）と食い違うことを、所有者が承知の
 # うえで置いている（2026-12-01）。v1.0.0 でこの入力と、main.tf の break-glass の書き手と鍵の文を消す。 v1.0.0 で削除: #141
 variable "break_glass_role_arn" {
-  description = "管理アカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。"
+  description = "管理アカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。鍵と同じアカウントの role でなければ、`modules/kms` の precondition が落とす。"
   type        = string
   default     = null
 

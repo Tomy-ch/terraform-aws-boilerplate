@@ -150,7 +150,8 @@ func (n names) roleARN(role string) string {
 	return "arn:aws:iam::" + n.account + ":role/" + n.roleName(role)
 }
 
-// breakGlassRoleARN は、管理アカウントの break-glass の role の ARN（organization-baseline の path と名前）。 v1.0.0 で削除: #141
+// breakGlassRoleARN は、管理アカウントの break-glass の role の ARN。path と名前の正本は usecases/organization-baseline/main.tf の
+// break_glass_path と break_glass_role_name。 v1.0.0 で削除: #141
 func (n names) breakGlassRoleARN() string {
 	return "arn:aws:iam::" + n.account + ":role/break-glass/" + n.project + "-break-glass"
 }

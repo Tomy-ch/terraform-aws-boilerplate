@@ -5,6 +5,7 @@
 メンバーアカウント（security・log-archive）に、その identity root の前提（`state-backend` と `deployment-identity`）を置く。resource は管理アカウントの identity root（`env/admin/identity`）が、立ち上げの中のアカウントへの provider で作り、admin への昇格で CI の apply-identity の role が apply する（[organization-baseline/ADR-0203](../../usecases/organization-baseline/docs/adr/0203-member-bootstrap-read-role.md)、[deployment-identity/ADR-0201](../../usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定22）。
 
 - メンバーの provider は、apply-identity の role の session では `OrganizationAccountAccessRole` を、それ以外の session では立ち上げの読み取りの role（`/bootstrap/<project>-bootstrap-read`）を引き受ける
+- 所有者が管理アカウントの root を手元から当てる break-glass の role の session でも、`OrganizationAccountAccessRole` を引き受ける（[organization-baseline の手順書](organization-baseline.md) の 3.12） <!-- v1.0.0 で削除: #141 -->
 - 立ち上げの中のアカウントは、`env/admin/identity/main.tf` の `bootstrapping` にあるものだけである。外したアカウントでは、SCP（`deny-bootstrap-role`）と管理アカウントの IAM の Allow の両方から引き受けが消える
 - デプロイブランチ `<env>` と environment は、`env/<env>/` の root とその apply の job が在るまで、CI の role の信頼条件の宛先であるだけで、merge しても何も apply しない
 - 立ち上げの module が `env/admin/identity` に在る間は、新しいリポジトリの bootstrap の段2-4 を行えない（[`bootstrap.md`](bootstrap.md) の 2-5）
