@@ -364,7 +364,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
    失敗したら[トラブルシューティング](#段4-の-apply-が失敗した)へ。
 
-   この apply は、StackSet（`aws_cloudformation_stack_set`）の作成で止まる。組織への信頼アクセスは組織ができた後でないと有効にできず、それが無いと StackSet を作れないためである。組織と他の resource は作られ、StackSet は state に残らない。同じ理由で、CloudTrail・AWS Config・IAM Access Analyzer の委任管理者の登録も、信頼アクセスが無いことで落ちる。止まったら [organization-baseline 手順書](organization-baseline.md) の 3.5 と 3.9 で信頼アクセスを有効にし、[トラブルシューティング](#段4-の-apply-が失敗した)に従って手順4 からやり直す。
+   この apply は、StackSet（`aws_cloudformation_stack_set`）の作成と、アカウントの ID の一覧の組織への共有（`aws_ram_principal_association`）で止まる。組織への信頼アクセスと RAM の組織との共有は組織ができた後でないと有効にできず、それが無いと StackSet を作れず、組織を共有の宛先にできないためである。組織と他の resource は作られ、StackSet と共有の宛先は state に残らない。同じ理由で、CloudTrail・AWS Config・IAM Access Analyzer の委任管理者の登録も、信頼アクセスが無いことで落ちる。止まったら [organization-baseline 手順書](organization-baseline.md) の 3.5 と 3.9 で信頼アクセスを、3.11 で RAM の組織との共有を有効にし、[トラブルシューティング](#段4-の-apply-が失敗した)に従って手順4 からやり直す。
 
 8. 作られたものを確かめる。1行目は backend の設定の控えだけを消す（state は消えない）。`TF_LOCAL_MISSING_STATE_KEY` は付けない
 
@@ -390,7 +390,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
 10. 実行の記録を Pull Request の本文に書く: 実行者（一時 IAM user）、日時、対象アカウント、適用した commit、手順8・9 の出力。アカウント ID は伏せる
 
-11. Pull Request の CI の plan（`terraform-gates.yaml` の `plan-admin-identity`）が変更なしを示してから merge する。変更なしでなければ merge しない
+11. Pull Request の CI の plan（リリース線宛では、gate が `call-terraform-plan-admin` で呼ぶ `terraform-plan.yaml` の `admin-identity`）が変更なしを示してから merge する。変更なしでなければ merge しない
 
 ### 段5. CI の apply に移る
 
@@ -423,7 +423,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
    3. 管理アカウントで Slack の workspace を認可し、team ID と channel ID を `env/admin/main.tf` に書いた変更をリリース線へ merge しておく。最初の run が workload root を apply するからである。手順は [`ops-notification.md`](ops-notification.md)
 
-2. リリース線から `admin` への最初の Pull Request を開き、`deploy-source-check` を含む必須検査が緑になってから merge する（[段5 の変更を適用する](#段5-の変更を適用する)の手順3 の 2 と同じ操作）。その merge の run を `admin` の最初の run とし、次をすべて確かめる。段4 の準備で `admin` を作った push の run（secret の不在で落ちたもの）はこれに当たらない。run の URL を issue に残す（アカウント ID を載せない）
+2. リリース線から `admin` への最初の Pull Request を開き、`deploy-source-check`・plan・`line-gate` を含む必須検査が緑になってから merge する（[段5 の変更を適用する](#段5-の変更を適用する)の手順3 の 2 と同じ操作）。その merge の run を `admin` の最初の run とし、次をすべて確かめる。段4 の準備で `admin` を作った push の run（secret の不在で落ちたもの）はこれに当たらない。run の URL を issue に残す（アカウント ID を載せない）
    - `apply-infra-code-gate`・`apply-resource-order-check`・`apply-layer-check`・`apply-root-check`・`apply-admin-identity`・`apply-admin-workload` が緑
    - `apply-admin-identity` のログの plan の要約が `No changes.`。`apply-admin-workload` は workload root の resource を作る
    - Policy の違反が無い
@@ -435,7 +435,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
 3. 変更を1つずつ当てる。1つごとに次を行う
    1. 変更の Pull Request をリリース線へ merge する
-   2. リリース線から `admin` への Pull Request を開く。`deploy-source-check` を含む必須検査が緑になってから merge し、`admin` の CI の apply が緑になるのを待つ
+   2. リリース線から `admin` への Pull Request を開く。`deploy-source-check`・plan・`line-gate` を含む必須検査が緑になってから merge し、`admin` の CI の apply が緑になるのを待つ
 
       ```bash
       gh pr create --base admin --head release/vX.Y.Z --fill
@@ -605,6 +605,7 @@ credential_process = aws configure export-credentials --profile tabp-bootstrap -
 | `EntityAlreadyExists` | 手順3 に戻る |
 | StackSet の作成が、組織への信頼アクセスが無いことで失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.5 を行い、commit を変えずに手順4 からやり直す |
 | 委任管理者の登録が `SERVICE_ACCESS_NOT_ENABLED` で失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.9 を行い、commit を変えずに手順4 からやり直す |
+| 共有の宛先（`aws_ram_principal_association`）の作成が、RAM の組織との共有が無効なことで失敗した | [organization-baseline 手順書](organization-baseline.md) の 3.11 を行い、commit を変えずに手順4 からやり直す |
 | その他のエラー | 原因を直した commit を同じ Pull Request に足し、手順4 からやり直す。記録も取り直す |
 | やり直しの手順6 で `before-apply` が NG を返す（Bucket Policy・lifecycle・state の鍵の alias・組織・break-glass の user・group・role など） | `terraform state list` で、前の apply が作ったものとして state に在るかを見る。在れば手順4 の plan の差分で確かめたことにする。無ければ、誰がなぜ置いたかを確かめるまで止まる |
 
