@@ -279,10 +279,10 @@ func policyMessages(entries []policyresult.Entry) string {
 
 // ciRunTool は、CI の段で aws を起動する runTool です。stderr は公開のログへそのまま流さず、失敗したときだけ、aws CLI
 // の error の文の許可の文法に当たる欄を stderr へ出す（ADR-0602 決定13）。
-func ciRunTool(tool toolFunc, dir string, env []string, step string, stderr io.Writer) ([]byte, error) {
+func ciRunTool(tool toolFunc, dir string, env []string, step string, stderr io.Writer, operands ...string) ([]byte, error) {
 	var buf bytes.Buffer
 
-	out, err := runTool(tool, dir, env, step, &buf)
+	out, err := runTool(tool, dir, env, step, &buf, operands...)
 	if err == nil {
 		return out, nil
 	}
