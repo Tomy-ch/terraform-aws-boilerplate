@@ -81,8 +81,13 @@ writer_names := array.concat([root.writer | some root in object.get(cfg, "roots"
 # 同じ role を2つの役割に宣言すると writers の key が重なり、評価そのものが落ちる。先に SBW-00 で止める。
 distinct_writers if count({n | some n in writer_names}) == count(writer_names)
 
-writer_entries(i) := array.concat(
-	[{"arn": arn, "keys": root_keys(i, root), "denied": {"s3:deleteobjectversion", "s3:replicatedelete", "s3:replicateobject"}} |
+root_writer_denied := {"s3:deleteobjectversion", "s3:replicatedelete", "s3:replicateobject"}
+
+# break-glass の書き手（ファイル末尾）を CI の書き手に足す。 v1.0.0 で削除: #141
+writer_entries(i) := array.concat(ci_writer_entries(i), [{"arn": arn, "keys": break_glass_keys(i), "denied": root_writer_denied} | arn := break_glass_writer(i)])
+
+ci_writer_entries(i) := array.concat(
+	[{"arn": arn, "keys": root_keys(i, root), "denied": root_writer_denied} |
 		distinct_writers
 		some root in object.get(cfg, "roots", [])
 		arn := writer_arn(i, root.writer)
@@ -566,6 +571,7 @@ deny contains msg if {
 	some a in denies(i)
 	some arn in principal_arn_values(a.statement, "arnequals")
 	arn != role_arn(i, root.writer)
+	not break_glass_root(i, root, arn) # v1.0.0 で削除: #141
 	object_arn(i, root.state) in not_resources(a.statement)
 	msg := sprintf("[PLAN-SBW-05] %s%s: %s が root の state の key %s に書けます", [lib.instance_tag(i), a.path, arn, object_arn(i, root.state)])
 }
@@ -619,7 +625,10 @@ aws_only(p) if {
 	object.keys(p) == {"AWS"}
 }
 
-declared_key_users(i) := {role_key(i, name) | some name in object.get(cfg, "key_user_roles", [])}
+ci_key_users(i) := {role_key(i, name) | some name in object.get(cfg, "key_user_roles", [])}
+
+# break-glass の鍵の利用者（ファイル末尾）を足す。 v1.0.0 で削除: #141
+declared_key_users(i) := ci_key_users(i) | {arn | arn := break_glass_writer(i)}
 
 deny contains msg if {
 	some i in lib.instances
@@ -826,20 +835,31 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SBW-10] %s%s: %s の IAM の policy %s の S3 の object の Allow が NotResource を使っています。Resource を列挙してください", [lib.instance_tag(i), a.path, name, iam_policy(i, name)])
 }
 
-key_role_grants(i, name) := {{"document": r.document, "statement": s} |
+key_role_grants(i, name) := key_arn_grants(i, role_key(i, name))
+
+key_arn_grants(i, arn) := {{"document": r.document, "statement": s} |
 	some r in key_policies(i)
 	some s in lib.statements(r.body)
 	s.Effect == "Allow"
 	is_object(s.Principal)
 	some p in lib.as_array(object.get(s.Principal, "AWS", []))
-	p == role_key(i, name)
+	p == arn
 }
 
-key_objects(i, name, action) := {v |
-	some g in key_role_grants(i, name)
+key_objects(i, name, action) := key_arn_objects(i, role_key(i, name), action)
+
+key_arn_objects(i, arn, action) := {v |
+	some g in key_arn_grants(i, arn)
 	allows_action(g.statement, action)
 	some v in lib.limiting_values(g.statement, "kms:encryptioncontext:aws:s3:arn")
 }
+
+# 文が kms:EncryptionContext:aws:s3:arn を置く演算子とキーの組の数。IAM は2つ以上を AND で読む。
+s3_arn_entries(s) := count([k |
+	some _, kv in object.get(s, "Condition", {})
+	some k, _ in kv
+	lower(k) == "kms:encryptioncontext:aws:s3:arn"
+])
 
 deny contains msg if {
 	some i in lib.instances
@@ -858,11 +878,7 @@ deny contains msg if {
 	some name in key_object_names
 	role_identified(i, name)
 	some g in key_role_grants(i, name)
-	count([k |
-		some _, kv in object.get(g.statement, "Condition", {})
-		some k, _ in kv
-		lower(k) == "kms:encryptioncontext:aws:s3:arn"
-	]) > 1
+	s3_arn_entries(g.statement) > 1
 	msg := sprintf("[PLAN-SBW-10] %s%s: %s の %s の role への文が kms:EncryptionContext:aws:s3:arn を2つ以上の演算子（かキー）に置いています", [lib.instance_tag(i), g.document.path, g.document.address, name])
 }
 
@@ -899,4 +915,150 @@ deny contains msg if {
 	iam := iam_objects(i, name, ["s3:putobject"])
 	keys != iam
 	msg := sprintf("[PLAN-SBW-10] %s%s の role %s に Key Policy が kms:GenerateDataKey を許す object %v が、IAM の s3:PutObject の Resource %v と一致しません", [lib.instance_tag(i), name, role_label(i, name), sort(keys), sort(iam)])
+}
+
+# 所有者が手元から apply するための、break-glass の role の書き手と鍵の利用者の例外。契約は conftest/plan/README.md の
+# plan.state_backend_write_deny の行。 v1.0.0 で削除: #141
+break_glass := object.get(cfg, "break_glass", null)
+
+writer_role_names := {root.writer | some root in object.get(cfg, "roots", [])}
+
+# v1.0.0 で削除: #141
+well_formed_break_glass if {
+	is_object(break_glass)
+	object.keys(break_glass) == {"root", "role", "roots"}
+	is_string(break_glass.root)
+	break_glass.root != ""
+	is_string(break_glass.role)
+	break_glass.role != ""
+	is_array(break_glass.roots)
+	count(break_glass.roots) > 0
+	count({r | some r in break_glass.roots}) == count(break_glass.roots)
+	every r in break_glass.roots {
+		r in writer_role_names
+	}
+}
+
+# v1.0.0 で削除: #141
+deny contains msg if {
+	"break_glass" in object.keys(cfg)
+	not well_formed_break_glass
+	msg := sprintf("[PLAN-SBW-00] data.policy_plan.state_backend.break_glass %v が、root（root の名前）と role（address）の空でない文字列と、roots（roots の writer の名前の、重ならない空でない配列）だけを持っていません", [break_glass])
+}
+
+# role は宣言した root のファイルからだけ引く。正規の instance は入力のどのファイルの resource も読むので、root で限らないと
+# 別の root の同じ address の role を拾う。 v1.0.0 で削除: #141
+break_glass_root_present if {
+	well_formed_break_glass
+	break_glass.root in lib.input_roots
+}
+
+break_glass_afters := [c.rc.change.after |
+	break_glass_root_present
+	some c in lib.changes
+	lib.root_name(c.path) == break_glass.root
+	c.rc.address == break_glass.role
+]
+
+# role を作る plan では ARN が決まらないので、plan の name・path と key_policy_account から組む。正規の instance の state
+# Bucket の ARN は plan で決まるので、instance_account と違い、Bucket の名前のアカウントとは突き合わせない。
+# v1.0.0 で削除: #141
+break_glass_arns[ikey(i)] := break_glass_afters[0].arn if {
+	some i in lib.instances
+	i.root == null
+	count(break_glass_afters) == 1
+	is_string(break_glass_afters[0].arn)
+}
+
+break_glass_arns[ikey(i)] := sprintf("arn:%s:iam::%s:role%s%s", [key_policy_account(i)[0], key_policy_account(i)[1], role_path(a), a.name]) if {
+	some i in lib.instances
+	i.root == null
+	count(break_glass_afters) == 1
+	a := break_glass_afters[0]
+	not is_string(object.get(a, "arn", null))
+	is_string(a.name)
+}
+
+break_glass_arn(i) := break_glass_arns[ikey(i)]
+
+# v1.0.0 で削除: #141
+deny contains msg if {
+	break_glass_root_present
+	count(break_glass_afters) == 0
+	msg := sprintf("[PLAN-SBW-00] break-glass の role %q（data.policy_plan.state_backend.break_glass.role）が %s の入力にありません。address が変わったなら宣言を直してください", [break_glass.role, break_glass.root])
+}
+
+# v1.0.0 で削除: #141
+deny contains msg if {
+	some i in lib.instances
+	i.root == null
+	count(break_glass_afters) > 0
+	not break_glass_arn(i)
+	msg := sprintf("[PLAN-SBW-00] break-glass の role %q の ARN を %s の入力から読めず、role の name と path と、state の鍵の Key Policy %q の委任のアカウント（arn:<partition>:iam::<account>:root がちょうど1つ）からも組めません", [break_glass.role, break_glass.root, declared(i, "key_policy")])
+}
+
+# 宣言の role は organization-baseline の break-glass の role と同じ address である。片方だけ変わると、別の role を例外に
+# 受けるか、例外を受けずに 00 で落ちるかが、宣言の読み手から見えなくなる。 v1.0.0 で削除: #141
+deny contains msg if {
+	well_formed_break_glass
+	ob_role := object.get(data.policy_plan, ["organization_baseline", "break_glass", "role"], null)
+	ob_role != break_glass.role
+	msg := sprintf("[PLAN-SBW-00] data.policy_plan.state_backend.break_glass.role %q が、data.policy_plan.organization_baseline.break_glass.role %v と同じではありません", [break_glass.role, ob_role])
+}
+
+# CI の role と同じ ARN なら、writers の key と鍵の利用者が重なって区別できない。 v1.0.0 で削除: #141
+ci_arns(i) := {e.arn | some e in ci_writer_entries(i)} | ci_key_users(i)
+
+deny contains msg if {
+	some i in lib.instances
+	i.root == null
+	break_glass_root_present
+	break_glass_arn(i) in ci_arns(i)
+	msg := sprintf("[PLAN-SBW-00] break-glass の role の ARN %s が CI の role の ARN と同じです", [break_glass_arn(i)])
+}
+
+break_glass_writer(i) := break_glass_arn(i) if {
+	i.root == null
+	break_glass_root_present
+	not break_glass_arn(i) in ci_arns(i)
+}
+
+break_glass_keys(i) := {k |
+	some root in object.get(cfg, "roots", [])
+	root.writer in break_glass.roots
+	some k in root_keys(i, root)
+}
+
+break_glass_root(i, root, arn) if {
+	arn == break_glass_writer(i)
+	root.writer in break_glass.roots
+}
+
+# IAM の側に突き合わせる S3 の object が無いので、宣言から組んだ object（break_glass_keys）と比べる。 v1.0.0 で削除: #141
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	some g in key_arn_grants(i, arn)
+	some action in ["kms:decrypt", "kms:generatedatakey"]
+	allows_action(g.statement, action)
+	count(lib.limiting_values(g.statement, "kms:encryptioncontext:aws:s3:arn")) == 0
+	msg := sprintf("[PLAN-SBW-10] %s: %s が break-glass の role %s に、暗号操作を object（kms:EncryptionContext:aws:s3:arn）で限らずに許しています", [g.document.path, g.document.address, arn])
+}
+
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	some g in key_arn_grants(i, arn)
+	s3_arn_entries(g.statement) > 1
+	msg := sprintf("[PLAN-SBW-10] %s: %s の break-glass の role %s への文が kms:EncryptionContext:aws:s3:arn を2つ以上の演算子（かキー）に置いています", [g.document.path, g.document.address, arn])
+}
+
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	count(key_policies(i)) > 0
+	some action in ["kms:decrypt", "kms:generatedatakey"]
+	objects := key_arn_objects(i, arn, action)
+	objects != break_glass_keys(i)
+	msg := sprintf("[PLAN-SBW-10] break-glass の role %s に Key Policy が %s を許す object %v が、宣言（data.policy_plan.state_backend.break_glass.roots）の state と lock file %v と一致しません", [arn, action, sort(objects), sort(break_glass_keys(i))])
 }
