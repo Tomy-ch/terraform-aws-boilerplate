@@ -957,7 +957,7 @@ action は次の順に進む。
 4. 復元が外れたときだけ保存する。保存は make より前に行い、job のコードが触れた後の内容を保存しない
 
 `deploy-gate.yaml` の `deploy-source-check` は base の commit を checkout するので、その木に action が在るとは
-限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。`make go-modules-lint` が、action の順と
+限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。値と本文が action と同じであることは検査が見る。`make go-modules-lint` が、action の順と
 中身、`setup-mise` からの呼び出し、`actions/setup-go` を使う job の呼び出しと、この例外の形を見る。
 
 ### キャッシュの安全性

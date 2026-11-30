@@ -90,11 +90,11 @@ runs:
         TOOLS: ${{ inputs.tools }}
       run: |
         set -euo pipefail
-        # 語として探す。contains() は golangci-lint にも当たる。
-        case " ${TOOLS} " in
-          *" go "*) echo "requested=true" >> "$GITHUB_OUTPUT" ;;
-          *) echo "requested=false" >> "$GITHUB_OUTPUT" ;;
-        esac
+        # 空白・改行で区切った語として探す。contains() は golangci-lint にも当たる。
+        requested=false
+        # shellcheck disable=SC2086
+        for t in $TOOLS; do [ "$t" != go ] || requested=true; done
+        echo "requested=${requested}" >> "$GITHUB_OUTPUT"
 
     - name: Fetch Go modules
       if: steps.go.outputs.requested == 'true'

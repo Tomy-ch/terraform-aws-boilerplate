@@ -16,12 +16,15 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -46,15 +49,22 @@ const (
 	downloadCmd = "go -C scripts mod download"
 	verifyCmd   = "go -C scripts mod verify"
 	sumKey      = "hashFiles('scripts/go.sum')"
-	goDetect    = `*" go "*)`
+	goDetect    = `[ "$t" != go ] || requested=true`
 	goIf        = "steps.go.outputs.requested == 'true'"
 	missIf      = "steps.restore.outputs.cache-hit != 'true'"
 	failClosed  = "exit 1"
-	retryLoop   = "ATTEMPTS"
+	attemptsEnv = "ATTEMPTS"
+	delayEnv    = "DELAY_SECONDS"
 )
 
-// swallowing は、run: の中で失敗を成功へ変えるか、後続の step の環境を替える書き方です。
-var swallowing = []string{"|| true", "|| :", "set +e", "GITHUB_ENV", "GITHUB_PATH"}
+var (
+	// swallowing は、run: の中で失敗を成功へ変えるか、後続の step の環境を替える書き方です。
+	swallowing = regexp.MustCompile(`\|\|\s*(?:true|:)|set\s+\+e|GITHUB_ENV|GITHUB_PATH`)
+	// makeCall は、run: の中の make の起動です。前置きの代入や && の後ろも数える。
+	makeCall = regexp.MustCompile(`(?m)(?:^|[\s;&|(])make(?:\s|$)`)
+	// setupGoText は、YAML の解釈とは別の経路で actions/setup-go の uses: を数えるための字面です。
+	setupGoText = regexp.MustCompile(`(?m)^[^#\n]*\buses\s*:\s*["']?actions/setup-go@`)
+)
 
 var (
 	errUnreadable = xerrors.New("検査対象を読み取れません")
@@ -68,6 +78,7 @@ type step struct {
 	uses            string
 	run             string
 	cond            string
+	hasIf           bool
 	with            map[string]string
 	env             map[string]string
 	continueOnError bool
@@ -75,12 +86,22 @@ type step struct {
 
 func main() {
 	log.SetFlags(0)
-	if err := run(os.Args[1:], os.Stdout); err != nil {
-		if xerrors.Is(err, errNoTarget) || xerrors.Is(err, errUnreadable) {
-			log.Printf("❌ go-modules-lint: %v", err)
-			os.Exit(2)
-		}
-		log.Fatalf("❌ go-modules-lint: %v", err)
+	err := run(os.Args[1:], os.Stdout)
+	if err != nil {
+		log.Printf("❌ go-modules-lint: %v", err)
+	}
+	os.Exit(exitCode(err))
+}
+
+// exitCode は、違反を 1、対象の0件と読めない入力を 2 で返します（ADR-0702 決定13）。
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case xerrors.Is(err, errNoTarget) || xerrors.Is(err, errUnreadable):
+		return 2
+	default:
+		return 1
 	}
 }
 
@@ -95,13 +116,17 @@ func run(args []string, out io.Writer) error {
 	}
 
 	var findings []lintreport.Finding
-	modulesSteps, err := readSteps(*modules, actionSteps)
+	modulesSteps, err := readSteps(*modules)
 	if err != nil {
 		return err
 	}
 	findings = append(findings, checkModulesAction(*modules, modulesSteps)...)
+	var download step
+	if len(modulesSteps) > 2 {
+		download = modulesSteps[2]
+	}
 
-	miseSteps, err := readSteps(*setupMise, actionSteps)
+	miseSteps, err := readSteps(*setupMise)
 	if err != nil {
 		return err
 	}
@@ -124,7 +149,7 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 		for _, id := range sortedKeys(jobs) {
-			target, f := checkJob(p, id, jobs[id])
+			target, f := checkJob(p, id, jobs[id], download)
 			if target {
 				targets++
 			}
@@ -145,31 +170,25 @@ func run(args []string, out io.Writer) error {
 	return nil
 }
 
-func actionSteps(doc *yaml.Node) (*yaml.Node, bool) {
-	_, runs := lookup(doc, "runs")
-	if runs == nil {
-		return nil, false
-	}
-	_, steps := lookup(runs, "steps")
-	return steps, steps != nil
-}
-
-func readSteps(path string, pick func(*yaml.Node) (*yaml.Node, bool)) ([]step, error) {
-	doc, err := readDoc(path)
+// readSteps は、composite action の runs.steps を読みます。
+func readSteps(path string) ([]step, error) {
+	doc, _, err := readDoc(path)
 	if err != nil {
 		return nil, err
 	}
-	seq, ok := pick(doc)
-	if !ok || seq.Kind != yaml.SequenceNode {
-		return nil, xerrors.Wrapf(errUnreadable, "%s: steps の一覧がありません", path)
+	_, runs := lookup(doc, "runs")
+	_, seq := lookup(runs, "steps")
+	if seq == nil || seq.Kind != yaml.SequenceNode {
+		return nil, xerrors.Wrapf(errUnreadable, "%s: runs.steps の一覧がありません", path)
 	}
-	return parseSteps(seq), nil
+	return parseSteps(path, seq)
 }
 
-// readJobs は、workflow の jobs を、job の id から steps への対応で返します。steps を持たない job（再利用
-// workflow の呼び出し）は含めません。
+// readJobs は、workflow の jobs の steps を job の id ごとに返します。steps を持たない job は、uses: で
+// 再利用 workflow を呼ぶものに限って除きます。YAML から読んだ actions/setup-go の数は、字面から数えた数と
+// 突き合わせます（ADR-0702 決定15）。
 func readJobs(path string) (map[string][]step, error) {
-	doc, err := readDoc(path)
+	doc, raw, err := readDoc(path)
 	if err != nil {
 		return nil, err
 	}
@@ -178,52 +197,99 @@ func readJobs(path string) (map[string][]step, error) {
 		return nil, xerrors.Wrapf(errUnreadable, "%s: jobs を読み取れません", path)
 	}
 	out := map[string][]step{}
+	extracted := 0
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
-		_, seq := lookup(jobs.Content[i+1], "steps")
+		id, body := jobs.Content[i].Value, jobs.Content[i+1]
+		if body.Kind != yaml.MappingNode {
+			return nil, xerrors.Wrapf(errUnreadable, "%s: job %s を mapping として読めません", path, id)
+		}
+		_, seq := lookup(body, "steps")
 		if seq == nil {
+			if scalar(body, "uses") == "" {
+				return nil, xerrors.Wrapf(errUnreadable, "%s: job %s は steps も uses: も持ちません", path, id)
+			}
 			continue
 		}
 		if seq.Kind != yaml.SequenceNode {
-			return nil, xerrors.Wrapf(errUnreadable, "%s: job %s の steps を読み取れません", path, jobs.Content[i].Value)
+			return nil, xerrors.Wrapf(errUnreadable, "%s: job %s の steps を読み取れません", path, id)
 		}
-		out[jobs.Content[i].Value] = parseSteps(seq)
+		steps, err := parseSteps(path, seq)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range steps {
+			if strings.HasPrefix(s.uses, setupGoUses) {
+				extracted++
+			}
+		}
+		out[id] = steps
+	}
+	if text := len(setupGoText.FindAllIndex(raw, -1)); text != extracted {
+		return nil, xerrors.Wrapf(errUnreadable, "%s: actions/setup-go の uses: が字面では %d 件、job の steps からは %d 件です", path, text, extracted)
 	}
 	return out, nil
 }
 
-func readDoc(path string) (*yaml.Node, error) {
+// readDoc は、path を1つの YAML の mapping として読みます。複数の文書、アンカー・エイリアス・マージキーは、
+// 検査が読む値と GitHub が読む値を食い違わせうるので読めないとします。
+func readDoc(path string) (*yaml.Node, []byte, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return nil, xerrors.Wrapf(errUnreadable, "%s: %v", path, err)
+		return nil, nil, xerrors.Wrapf(errUnreadable, "%s: %v", path, err)
 	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, xerrors.Wrapf(errUnreadable, "%s: %v", path, err)
+	if err := dec.Decode(&doc); err != nil {
+		return nil, nil, xerrors.Wrapf(errUnreadable, "%s: %v", path, err)
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, nil, xerrors.Wrapf(errUnreadable, "%s: YAML の文書が2つ以上あります", path)
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, xerrors.Wrapf(errUnreadable, "%s: mapping として読めません", path)
+		return nil, nil, xerrors.Wrapf(errUnreadable, "%s: mapping として読めません", path)
 	}
-	return doc.Content[0], nil
+	if line := aliasLine(doc.Content[0]); line > 0 {
+		return nil, nil, xerrors.Wrapf(errUnreadable, "%s:%d: アンカー・エイリアス・マージキーは使えません", path, line)
+	}
+	return doc.Content[0], raw, nil
 }
 
-// parseSteps は、steps の一覧を step へ写します。mapping でない要素は、どの検査にも当たらない空の step にします。
-func parseSteps(seq *yaml.Node) []step {
+// aliasLine は、アンカー・エイリアス・マージキーを持つ最初のノードの行を返します。無ければ 0 です。
+func aliasLine(n *yaml.Node) int {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || (n.Kind == yaml.ScalarNode && n.Tag == "!!merge") {
+		return n.Line
+	}
+	for _, c := range n.Content {
+		if line := aliasLine(c); line > 0 {
+			return line
+		}
+	}
+	return 0
+}
+
+// parseSteps は、steps を step へ写します。mapping でない要素は読めないとします。
+func parseSteps(path string, seq *yaml.Node) ([]step, error) {
 	out := make([]step, 0, len(seq.Content))
 	for _, n := range seq.Content {
-		s := step{line: n.Line}
-		if n.Kind == yaml.MappingNode {
-			s.id = scalar(n, "id")
-			s.uses = scalar(n, "uses")
-			s.run = scalar(n, "run")
-			s.cond = scalar(n, "if")
-			s.with = scalarMap(n, "with")
-			s.env = scalarMap(n, "env")
-			k, _ := lookup(n, "continue-on-error")
-			s.continueOnError = k != nil
+		if n.Kind != yaml.MappingNode {
+			return nil, xerrors.Wrapf(errUnreadable, "%s:%d: step を mapping として読めません", path, n.Line)
 		}
-		out = append(out, s)
+		ifKey, _ := lookup(n, "if")
+		coe, _ := lookup(n, "continue-on-error")
+		out = append(out, step{
+			line:            n.Line,
+			id:              scalar(n, "id"),
+			uses:            scalar(n, "uses"),
+			run:             scalar(n, "run"),
+			cond:            scalar(n, "if"),
+			hasIf:           ifKey != nil,
+			with:            scalarMap(n, "with"),
+			env:             scalarMap(n, "env"),
+			continueOnError: coe != nil,
+		})
 	}
-	return out
+	return out, nil
 }
 
 // checkModulesAction は、go-modules の action が 復元 → download → verify → 保存 の順を保つことを検査します。
@@ -247,11 +313,16 @@ func checkModulesAction(file string, steps []step) []lintreport.Finding {
 	if !strings.HasPrefix(restore.uses, restoreUses) || restore.id != "restore" {
 		add(restore.line, "2つ目の step は id: restore の %s にします", restoreUses)
 	}
-	if !strings.Contains(download.run, downloadCmd) || !strings.Contains(download.run, failClosed) || download.env[retryLoop] == "" {
-		add(download.line, "3つ目の step は、%s を env の %s 回まで試し、すべて落ちたら %s する run: にします", downloadCmd, retryLoop, failClosed)
+	if !strings.Contains(download.run, downloadCmd) || !strings.Contains(download.run, failClosed) || download.env[attemptsEnv] == "" || download.env[delayEnv] == "" {
+		add(download.line, "3つ目の step は、%s を env の %s 回まで %s 秒ずつ空けて試し、すべて落ちたら %s する run: にします", downloadCmd, attemptsEnv, delayEnv, failClosed)
 	}
 	if strings.TrimSpace(verify.run) != verifyCmd {
 		add(verify.line, "4つ目の step の run: は `%s` だけにします", verifyCmd)
+	}
+	for _, s := range []step{download, verify} {
+		if s.hasIf {
+			add(s.line, "download と verify の step に if: を置けません。走らなければ cache は go.sum と突き合わされません")
+		}
 	}
 	if !strings.HasPrefix(save.uses, saveUses) || !strings.Contains(save.cond, missIf) {
 		add(save.line, "5つ目の step は、if: に `%s` を持つ %s にします", missIf, saveUses)
@@ -281,14 +352,20 @@ func checkSetupMise(file string, steps []step) []lintreport.Finding {
 			call = i
 		}
 	}
-	if install < 0 || detect < 0 || call < 0 || install >= detect || detect >= call {
+	if install < 0 || detect < 0 || call < 0 {
 		return []lintreport.Finding{{File: file, Line: 1, Message: fmt.Sprintf(
-			"setup-mise は、mise install の後に tools から go を語として探す id: go の step（`%s`）と、その後に %s の呼び出しを持ちます", goDetect, modulesUses)}}
+			"setup-mise は、mise install の step、tools から go を語として探す id: go の step（`%s`）、%s の呼び出しを持ちます", goDetect, modulesUses)}}
+	}
+	if install > detect || detect > call {
+		return []lintreport.Finding{{File: file, Line: steps[call].line, Message: "setup-mise の step は、mise install → go の判定 → go-modules の呼び出しの順に並べます"}}
 	}
 	s := steps[call]
 	var findings []lintreport.Finding
 	if strings.TrimSpace(s.cond) != goIf {
 		findings = append(findings, lintreport.Finding{File: file, Line: s.line, Message: fmt.Sprintf("go-modules の呼び出しの if: は `%s` にします", goIf)})
+	}
+	if s.continueOnError {
+		findings = append(findings, lintreport.Finding{File: file, Line: s.line, Message: "go-modules の呼び出しに continue-on-error を置けません"})
 	}
 	if v, ok := s.with["cache"]; ok && v != "true" {
 		findings = append(findings, lintreport.Finding{File: file, Line: s.line, Message: "setup-mise からの go-modules の呼び出しは cache を切りません。mise の Go にはほかに module の cache がありません"})
@@ -297,12 +374,14 @@ func checkSetupMise(file string, steps []step) []lintreport.Finding {
 }
 
 // checkJob は、actions/setup-go を使う job が make より前にモジュールを取ることを検査し、対象かどうかを返します。
-func checkJob(file, id string, steps []step) (bool, []lintreport.Finding) {
+// PR の木ではない commit を checkout する job の inline の download は、action の download と env も本文も
+// 同じでなければなりません。
+func checkJob(file, id string, steps []step, download step) (bool, []lintreport.Finding) {
 	setup := slices.IndexFunc(steps, func(s step) bool { return strings.HasPrefix(s.uses, setupGoUses) })
 	if setup < 0 {
 		return false, nil
 	}
-	end := slices.IndexFunc(steps, func(s step) bool { return isMake(s.run) })
+	end := slices.IndexFunc(steps, func(s step) bool { return makeCall.MatchString(s.run) })
 	if end < 0 {
 		end = len(steps)
 	}
@@ -312,20 +391,40 @@ func checkJob(file, id string, steps []step) (bool, []lintreport.Finding) {
 	window := steps[setup+1 : end]
 	if checksOutOtherTree(steps) {
 		for _, s := range window {
-			if strings.Contains(s.run, downloadCmd) && strings.Contains(s.run, failClosed) && s.env[retryLoop] != "" && !s.continueOnError && !swallows(s.run) {
+			if sameDownload(s, download) && !s.hasIf && !s.continueOnError {
 				return true, nil
 			}
 		}
 		return true, []lintreport.Finding{{File: file, Line: steps[setup].line, Message: fmt.Sprintf(
-			"job %s は PR の木ではない commit を checkout するので、make より前に、%s を env の %s 回まで試して落ちたら %s する run: を置きます", id, downloadCmd, retryLoop, failClosed)}}
+			"job %s は PR の木ではない commit を checkout するので、make より前に、go-modules の action の download と env・本文の同じ run: を、if: も continue-on-error も無しに置きます", id)}}
 	}
 	for _, s := range window {
-		if s.uses == modulesUses && s.with["cache"] == "false" && !s.continueOnError {
+		if s.uses == modulesUses && s.with["cache"] == "false" && !s.hasIf && !s.continueOnError {
 			return true, nil
 		}
 	}
 	return true, []lintreport.Finding{{File: file, Line: steps[setup].line, Message: fmt.Sprintf(
-		"job %s は、actions/setup-go の後・make の前に %s を cache: \"false\" で呼びます（cache は setup-go が持ちます）", id, modulesUses)}}
+		"job %s は、actions/setup-go の後・make の前に %s を cache: \"false\" で、if: も continue-on-error も無しに呼びます（cache は setup-go が持ちます）", id, modulesUses)}}
+}
+
+// sameDownload は、s が action の download と同じ再試行の値と、コメントを除いて同じ本文を持つかを返します。
+func sameDownload(s, download step) bool {
+	if download.run == "" || !strings.Contains(download.run, downloadCmd) {
+		return false
+	}
+	return s.env[attemptsEnv] == download.env[attemptsEnv] && s.env[delayEnv] == download.env[delayEnv] &&
+		codeLines(s.run) == codeLines(download.run)
+}
+
+// codeLines は、シェルの本文からコメントの行と前後の空白を除いたものを返します。
+func codeLines(run string) string {
+	var out []string
+	for _, line := range strings.Split(run, "\n") {
+		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func checksOutOtherTree(steps []step) bool {
@@ -334,28 +433,15 @@ func checksOutOtherTree(steps []step) bool {
 	})
 }
 
-func isMake(run string) bool {
-	for _, line := range strings.Split(run, "\n") {
-		if f := strings.Fields(line); len(f) > 0 && f[0] == "make" {
-			return true
-		}
-	}
-	return false
-}
-
 func swallowFindings(file, scope string, s step) []lintreport.Finding {
 	var findings []lintreport.Finding
 	if s.continueOnError {
 		findings = append(findings, lintreport.Finding{File: file, Line: s.line, Message: scope + " の step に continue-on-error を置けません"})
 	}
-	if swallows(s.run) {
-		findings = append(findings, lintreport.Finding{File: file, Line: s.line, Message: fmt.Sprintf("%s の run: に %s を置けません", scope, strings.Join(swallowing, " / "))})
+	if m := swallowing.FindString(s.run); m != "" {
+		findings = append(findings, lintreport.Finding{File: file, Line: s.line, Message: fmt.Sprintf("%s の run: に `%s` を置けません", scope, m)})
 	}
 	return findings
-}
-
-func swallows(run string) bool {
-	return slices.ContainsFunc(swallowing, func(t string) bool { return strings.Contains(run, t) })
 }
 
 // lookup は、mapping の key と値を返します。無ければ nil を返します。
