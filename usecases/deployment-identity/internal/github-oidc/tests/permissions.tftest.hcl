@@ -136,6 +136,10 @@ run "policies" {
     values = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2" }
   }
   override_resource {
+    target = aws_iam_policy.governance_read[0]
+    values = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read" }
+  }
+  override_resource {
     target = aws_iam_policy.members[0]
     values = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members" }
   }
@@ -175,6 +179,7 @@ run "policies" {
           "s3:GetEncryptionConfiguration",
           "s3:GetLifecycleConfiguration",
           "s3:GetReplicationConfiguration",
+          "s3:ListTagsForResource",
         ]
         Resource = [
           "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an",
@@ -238,109 +243,12 @@ run "policies" {
         Action   = ["iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyTags", "iam:ListPolicyVersions"]
         Resource = "arn:aws:iam::123456789012:policy/tabp-admin-ci-*"
       },
-      { Sid = "IamGetAccountPasswordPolicy", Effect = "Allow", Action = "iam:GetAccountPasswordPolicy", Resource = "*" },
-      { Sid = "IamListOrganizationsFeatures", Effect = "Allow", Action = "iam:ListOrganizationsFeatures", Resource = "*" },
-      { Sid = "OrganizationsDescribeCreateAccountStatus", Effect = "Allow", Action = "organizations:DescribeCreateAccountStatus", Resource = "*" },
-      { Sid = "OrganizationsDescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" },
-      {
-        Sid      = "OrganizationsListAWSServiceAccessForOrganization"
-        Effect   = "Allow"
-        Action   = "organizations:ListAWSServiceAccessForOrganization"
-        Resource = "*"
-      },
-      { Sid = "OrganizationsListAccounts", Effect = "Allow", Action = "organizations:ListAccounts", Resource = "*" },
-      { Sid = "OrganizationsListRoots", Effect = "Allow", Action = "organizations:ListRoots", Resource = "*" },
-      {
-        Sid    = "ReadOrganizationalUnits"
-        Effect = "Allow"
-        Action = [
-          "organizations:DescribeOrganizationalUnit",
-          "organizations:ListAccountsForParent",
-          "organizations:ListParents",
-          "organizations:ListTagsForResource",
-        ]
-        Resource = ["arn:aws:organizations::123456789012:ou/o-*/ou-*"]
-      },
-      {
-        Sid    = "ReadOrganizationPolicies"
-        Effect = "Allow"
-        Action = [
-          "organizations:DescribePolicy",
-          "organizations:ListTagsForResource",
-          "organizations:ListTargetsForPolicy",
-        ]
-        Resource = "arn:aws:organizations::123456789012:policy/o-*/*/p-*"
-      },
-      {
-        Sid      = "ReadMemberAccounts"
-        Effect   = "Allow"
-        Action   = ["organizations:DescribeAccount", "organizations:ListParents", "organizations:ListTagsForResource"]
-        Resource = ["arn:aws:organizations::123456789012:account/o-*/*"]
-      },
-      {
-        Sid      = "ReadMemberAccountEmails"
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/member-account-emails"
-      },
-      {
-        Sid    = "ReadBreakGlassUsers"
-        Effect = "Allow"
-        Action = ["iam:GetUser", "iam:ListUserTags"]
-        Resource = [
-          "arn:aws:iam::123456789012:user/break-glass/break-glass-1",
-          "arn:aws:iam::123456789012:user/break-glass/break-glass-2",
-        ]
-      },
-      {
-        Sid      = "ReadBreakGlassGroup"
-        Effect   = "Allow"
-        Action   = ["iam:GetGroup", "iam:GetGroupPolicy"]
-        Resource = ["arn:aws:iam::123456789012:group/break-glass/break-glass"]
-      },
-      {
-        Sid    = "ReadBreakGlassRole"
-        Effect = "Allow"
-        Action = [
-          "iam:GetRole",
-          "iam:GetRolePolicy",
-          "iam:ListAttachedRolePolicies",
-          "iam:ListRolePolicies",
-          "iam:ListRoleTags",
-        ]
-        Resource = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
-      },
-      {
-        Sid    = "ReadMemberRoleStackSets"
-        Effect = "Allow"
-        Action = [
-          "cloudformation:DescribeStackInstance",
-          "cloudformation:DescribeStackSet",
-          "cloudformation:DescribeStackSetOperation",
-          "cloudformation:ListStackInstances",
-          "cloudformation:ListStackSetOperationResults",
-        ]
-        Resource = [
-          "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-break-glass:*",
-          "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-bootstrap-read:*",
-        ]
-      },
       {
         Sid      = "AssumeBootstrapReadRoles"
         Effect   = "Allow"
         Action   = "sts:AssumeRole"
         Resource = ["arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"]
       },
-      { Sid = "OrganizationsListDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
-      {
-        Sid      = "ReadCloudTrailServiceLinkedRoles"
-        Effect   = "Allow"
-        Action   = "iam:GetRole"
-        Resource = ["arn:aws:iam::123456789012:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail", "arn:aws:iam::123456789012:role/aws-service-role/context.cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrailEventContext"]
-      },
-      { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
-      { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
-      { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
       {
         Sid       = "DenyBaselineOutsideRegions"
         Effect    = "Deny"
@@ -534,6 +442,12 @@ run "policies" {
           "arn:aws:iam::123456789012:user/break-glass/*",
         ]
       },
+      {
+        Sid      = "DenyIdentityCenterPrincipalsChange"
+        Effect   = "Deny"
+        Action   = "*"
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/identity-center-principals"
+      },
       { Sid = "DenyBoundaryRemoval", Effect = "Deny", Action = "iam:DeleteRolePermissionsBoundary", Resource = "*" },
       {
         Sid       = "DenyLockoutSafetyBypass"
@@ -591,6 +505,7 @@ run "policies" {
           "s3:GetEncryptionConfiguration",
           "s3:GetLifecycleConfiguration",
           "s3:GetReplicationConfiguration",
+          "s3:ListTagsForResource",
         ]
         Resource = [
           "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an",
@@ -682,93 +597,6 @@ run "policies" {
         Action   = "s3:PutObject"
         Resource = "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/apply/*"
       },
-      { Sid = "IamGetAccountPasswordPolicy", Effect = "Allow", Action = "iam:GetAccountPasswordPolicy", Resource = "*" },
-      { Sid = "IamListOrganizationsFeatures", Effect = "Allow", Action = "iam:ListOrganizationsFeatures", Resource = "*" },
-      { Sid = "OrganizationsDescribeCreateAccountStatus", Effect = "Allow", Action = "organizations:DescribeCreateAccountStatus", Resource = "*" },
-      { Sid = "OrganizationsDescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" },
-      {
-        Sid      = "OrganizationsListAWSServiceAccessForOrganization"
-        Effect   = "Allow"
-        Action   = "organizations:ListAWSServiceAccessForOrganization"
-        Resource = "*"
-      },
-      { Sid = "OrganizationsListAccounts", Effect = "Allow", Action = "organizations:ListAccounts", Resource = "*" },
-      { Sid = "OrganizationsListRoots", Effect = "Allow", Action = "organizations:ListRoots", Resource = "*" },
-      {
-        Sid    = "ReadOrganizationalUnits"
-        Effect = "Allow"
-        Action = [
-          "organizations:DescribeOrganizationalUnit",
-          "organizations:ListAccountsForParent",
-          "organizations:ListParents",
-          "organizations:ListTagsForResource",
-        ]
-        Resource = ["arn:aws:organizations::123456789012:ou/o-*/ou-*"]
-      },
-      {
-        Sid    = "ReadOrganizationPolicies"
-        Effect = "Allow"
-        Action = [
-          "organizations:DescribePolicy",
-          "organizations:ListTagsForResource",
-          "organizations:ListTargetsForPolicy",
-        ]
-        Resource = "arn:aws:organizations::123456789012:policy/o-*/*/p-*"
-      },
-      {
-        Sid      = "ReadMemberAccounts"
-        Effect   = "Allow"
-        Action   = ["organizations:DescribeAccount", "organizations:ListParents", "organizations:ListTagsForResource"]
-        Resource = ["arn:aws:organizations::123456789012:account/o-*/*"]
-      },
-      {
-        Sid      = "ReadMemberAccountEmails"
-        Effect   = "Allow"
-        Action   = "ssm:GetParameter"
-        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/member-account-emails"
-      },
-      {
-        Sid    = "ReadBreakGlassUsers"
-        Effect = "Allow"
-        Action = ["iam:GetUser", "iam:ListUserTags"]
-        Resource = [
-          "arn:aws:iam::123456789012:user/break-glass/break-glass-1",
-          "arn:aws:iam::123456789012:user/break-glass/break-glass-2",
-        ]
-      },
-      {
-        Sid      = "ReadBreakGlassGroup"
-        Effect   = "Allow"
-        Action   = ["iam:GetGroup", "iam:GetGroupPolicy"]
-        Resource = ["arn:aws:iam::123456789012:group/break-glass/break-glass"]
-      },
-      {
-        Sid    = "ReadBreakGlassRole"
-        Effect = "Allow"
-        Action = [
-          "iam:GetRole",
-          "iam:GetRolePolicy",
-          "iam:ListAttachedRolePolicies",
-          "iam:ListRolePolicies",
-          "iam:ListRoleTags",
-        ]
-        Resource = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
-      },
-      {
-        Sid    = "ReadMemberRoleStackSets"
-        Effect = "Allow"
-        Action = [
-          "cloudformation:DescribeStackInstance",
-          "cloudformation:DescribeStackSet",
-          "cloudformation:DescribeStackSetOperation",
-          "cloudformation:ListStackInstances",
-          "cloudformation:ListStackSetOperationResults",
-        ]
-        Resource = [
-          "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-break-glass:*",
-          "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-bootstrap-read:*",
-        ]
-      },
       {
         Sid    = "ManageCiPolicies"
         Effect = "Allow"
@@ -779,16 +607,7 @@ run "policies" {
           "iam:DeletePolicyVersion",
           "iam:SetDefaultPolicyVersion",
         ]
-        Resource = [
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2",
-          "arn:aws:iam::123456789012:policy/tabp-admin-ci-boundary-ops-notification",
-        ]
+        Resource = "arn:aws:iam::123456789012:policy/tabp-admin-ci-*"
       },
       {
         Sid       = "AttachApplyWorkloadPolicy"
@@ -802,7 +621,7 @@ run "policies" {
         Effect    = "Allow"
         Action    = "iam:AttachRolePolicy"
         Resource  = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
-        Condition = { ArnEquals = { "iam:PolicyARN" = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read" } }
+        Condition = { ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read"] } }
       },
       {
         Sid      = "AttachApplyIdentityPolicies"
@@ -810,7 +629,7 @@ run "policies" {
         Action   = "iam:AttachRolePolicy"
         Resource = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
         Condition = {
-          ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"] }
+          ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"] }
         }
       },
       {
@@ -960,13 +779,13 @@ run "policies" {
       [aws_iam_role_policy_attachments_exclusive.this["unlock"].role_name, sort(tolist(aws_iam_role_policy_attachments_exclusive.this["unlock"].policy_arns))],
       [aws_iam_role_policy_attachments_exclusive.this["unlock_identity"].role_name, sort(tolist(aws_iam_role_policy_attachments_exclusive.this["unlock_identity"].policy_arns))],
       ]) == jsonencode([
-      [aws_iam_role.this["plan"].name, ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"]],
+      [aws_iam_role.this["plan"].name, ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read"]],
       [aws_iam_role.this["apply"].name, ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"]],
-      [aws_iam_role.apply_identity.name, ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"]],
+      [aws_iam_role.apply_identity.name, ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read"]],
       [aws_iam_role.this["unlock"].name, []],
       [aws_iam_role.this["unlock_identity"].name, []],
     ])
-    error_message = "managed policy が、plan の role の workload の読み取りの policy と、apply の role の workload の3つの policy と、apply-identity の role の manage の policy と、管理アカウントの apply-identity の role の統制の policy だけになっていません。"
+    error_message = "managed policy が、plan の role の workload の読み取りの policy と、apply の role の workload の3つの policy と、apply-identity の role の manage の policy と、管理アカウントの apply-identity の role の統制の policy と、管理アカウントの plan と apply-identity の role の統制の読み取りの policy だけになっていません。"
   }
 
   assert {
@@ -979,6 +798,8 @@ run "policies" {
       [aws_iam_role_policy_attachment.governance[0].role, aws_iam_role_policy_attachment.governance[0].policy_arn],
       [aws_iam_role_policy_attachment.governance_2[0].role, aws_iam_role_policy_attachment.governance_2[0].policy_arn],
       [aws_iam_role_policy_attachment.members[0].role, aws_iam_role_policy_attachment.members[0].policy_arn],
+      [aws_iam_role_policy_attachment.governance_read[0].role, aws_iam_role_policy_attachment.governance_read[0].policy_arn],
+      [aws_iam_role_policy_attachment.plan_governance_read[0].role, aws_iam_role_policy_attachment.plan_governance_read[0].policy_arn],
       ]) == jsonencode([
       [aws_iam_role.this["apply"].name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"],
       [aws_iam_role.this["apply"].name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"],
@@ -988,14 +809,17 @@ run "policies" {
       [aws_iam_role.apply_identity.name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"],
       [aws_iam_role.apply_identity.name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"],
       [aws_iam_role.apply_identity.name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"],
+      [aws_iam_role.apply_identity.name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read"],
+      [aws_iam_role.this["plan"].name, "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read"],
     ])
-    error_message = "workload の3つの policy と plan の role の読み取りの policy と manage と統制の policy を付けるのが、それぞれの role への attachment になっていません。"
+    error_message = "workload の3つの policy と plan の role の読み取りの policy と manage と統制の policy と統制の読み取りの policy を付けるのが、それぞれの role への attachment になっていません。"
   }
 
   assert {
     condition = alltrue(concat(
       [for r in concat(values(aws_iam_role.this), [aws_iam_role.apply_identity]) : startswith(r.name, "${var.name_prefix}-ci-")],
-      [for a in one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]) : startswith(a, "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-")],
+      [for a in flatten([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if contains(["AttachApplyWorkloadPolicy", "AttachPlanReadPolicy", "AttachApplyIdentityPolicies"], s.Sid)]) : startswith(a, "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-")],
+      [for p in values(aws_iam_policy.boundary) : startswith(p.name, "${var.name_prefix}-ci-")],
     ))
     error_message = "CI の role か customer managed policy の名前が `<name_prefix>-ci-` で始まらず、apply の role の DenyIdentityChange の pattern に入りません。"
   }
@@ -1316,8 +1140,8 @@ run "policies" {
   }
 
   assert {
-    condition     = length([for s in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : s if s.Effect == "Deny"]) == 10
-    error_message = "boundary の Deny の文が、apply の role の bootstrap の Deny の10文になっていません。"
+    condition     = length([for s in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : s if s.Effect == "Deny"]) == 11
+    error_message = "boundary の Deny の文が、apply の role の bootstrap の Deny の11文になっていません。"
   }
 
   # IAM の wildcard を正規表現へ訳し（metacharacter を escape してから * を .*、? を . に）、サービスの欄が大文字小文字を
@@ -1341,13 +1165,102 @@ run "policies" {
     error_message = "Identity Center の Read・List の Action の写しが 58 件ではありません。"
   }
 
+  # deployment-identity/ADR-0201 決定7・21。管理アカウントの plan と apply-identity の role が共有する統制の読み取り。
   assert {
-    condition     = aws_iam_policy.governance_2[0].name == "tabp-admin-ci-apply-identity-governance-2"
-    error_message = "委任管理者の customer managed policy の名前が <name_prefix>-ci-apply-identity-governance-2 になっていません。"
+    condition     = aws_iam_policy.governance_read[0].name == "tabp-admin-ci-governance-read"
+    error_message = "統制の読み取りの customer managed policy の名前が <name_prefix>-ci-governance-read になっていません。"
   }
 
   assert {
-    condition = jsondecode(aws_iam_policy.governance_2[0].policy).Statement == [
+    condition = jsondecode(aws_iam_policy.governance_read[0].policy).Statement == [
+      { Sid = "IamGetAccountPasswordPolicy", Effect = "Allow", Action = "iam:GetAccountPasswordPolicy", Resource = "*" },
+      { Sid = "IamListOrganizationsFeatures", Effect = "Allow", Action = "iam:ListOrganizationsFeatures", Resource = "*" },
+      { Sid = "OrganizationsDescribeCreateAccountStatus", Effect = "Allow", Action = "organizations:DescribeCreateAccountStatus", Resource = "*" },
+      { Sid = "OrganizationsDescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" },
+      {
+        Sid      = "OrganizationsListAWSServiceAccessForOrganization"
+        Effect   = "Allow"
+        Action   = "organizations:ListAWSServiceAccessForOrganization"
+        Resource = "*"
+      },
+      { Sid = "OrganizationsListAccounts", Effect = "Allow", Action = "organizations:ListAccounts", Resource = "*" },
+      { Sid = "OrganizationsListRoots", Effect = "Allow", Action = "organizations:ListRoots", Resource = "*" },
+      { Sid = "SsoListInstances", Effect = "Allow", Action = "sso:ListInstances", Resource = "*" },
+      {
+        Sid    = "ReadOrganizationalUnits"
+        Effect = "Allow"
+        Action = [
+          "organizations:DescribeOrganizationalUnit",
+          "organizations:ListAccountsForParent",
+          "organizations:ListParents",
+          "organizations:ListTagsForResource",
+        ]
+        Resource = ["arn:aws:organizations::123456789012:ou/o-*/ou-*"]
+      },
+      {
+        Sid    = "ReadOrganizationPolicies"
+        Effect = "Allow"
+        Action = [
+          "organizations:DescribePolicy",
+          "organizations:ListTagsForResource",
+          "organizations:ListTargetsForPolicy",
+        ]
+        Resource = "arn:aws:organizations::123456789012:policy/o-*/*/p-*"
+      },
+      {
+        Sid      = "ReadMemberAccounts"
+        Effect   = "Allow"
+        Action   = ["organizations:DescribeAccount", "organizations:ListParents", "organizations:ListTagsForResource"]
+        Resource = ["arn:aws:organizations::123456789012:account/o-*/*"]
+      },
+      {
+        Sid      = "ReadMemberAccountEmails"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/member-account-emails"
+      },
+      {
+        Sid    = "ReadBreakGlassUsers"
+        Effect = "Allow"
+        Action = ["iam:GetUser", "iam:ListUserTags"]
+        Resource = [
+          "arn:aws:iam::123456789012:user/break-glass/break-glass-1",
+          "arn:aws:iam::123456789012:user/break-glass/break-glass-2",
+        ]
+      },
+      {
+        Sid      = "ReadBreakGlassGroup"
+        Effect   = "Allow"
+        Action   = ["iam:GetGroup", "iam:GetGroupPolicy"]
+        Resource = ["arn:aws:iam::123456789012:group/break-glass/break-glass"]
+      },
+      {
+        Sid    = "ReadBreakGlassRole"
+        Effect = "Allow"
+        Action = [
+          "iam:GetRole",
+          "iam:GetRolePolicy",
+          "iam:ListAttachedRolePolicies",
+          "iam:ListRolePolicies",
+          "iam:ListRoleTags",
+        ]
+        Resource = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+      },
+      {
+        Sid    = "ReadMemberRoleStackSets"
+        Effect = "Allow"
+        Action = [
+          "cloudformation:DescribeStackInstance",
+          "cloudformation:DescribeStackSet",
+          "cloudformation:DescribeStackSetOperation",
+          "cloudformation:ListStackInstances",
+          "cloudformation:ListStackSetOperationResults",
+        ]
+        Resource = [
+          "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-break-glass:*",
+          "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-bootstrap-read:*",
+        ]
+      },
       { Sid = "OrganizationsListDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
       {
         Sid      = "ReadCloudTrailServiceLinkedRoles"
@@ -1358,6 +1271,32 @@ run "policies" {
       { Sid = "GuarddutyListOrganizationAdminAccounts", Effect = "Allow", Action = "guardduty:ListOrganizationAdminAccounts", Resource = "*" },
       { Sid = "Inspector2ListDelegatedAdminAccounts", Effect = "Allow", Action = "inspector2:ListDelegatedAdminAccounts", Resource = "*" },
       { Sid = "ReadSecurityHubAdminAccounts", Effect = "Allow", Action = ["securityhub:ListOrganizationAdminAccounts"], Resource = "arn:aws:securityhub:*:123456789012:hub/default" },
+      { Sid = "RamGetResourceShareAssociations", Effect = "Allow", Action = "ram:GetResourceShareAssociations", Resource = "*" },
+      { Sid = "RamGetResourceShares", Effect = "Allow", Action = "ram:GetResourceShares", Resource = "*" },
+      { Sid = "SsmDescribeParameters", Effect = "Allow", Action = "ssm:DescribeParameters", Resource = "*" },
+      {
+        Sid      = "ReadAccountIdsParameter"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:ListTagsForResource"]
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+      },
+      {
+        Sid      = "ReadAccountIdsShare"
+        Effect   = "Allow"
+        Action   = "ram:ListResourceSharePermissions"
+        Resource = ["arn:aws:ram:ap-northeast-1:123456789012:resource-share/*"]
+      },
+    ]
+    error_message = "統制の読み取りの policy の文が、統制の構成物と委任管理者の指定とアカウントの ID の一覧の読み取りになっていません。"
+  }
+
+  assert {
+    condition     = aws_iam_policy.governance_2[0].name == "tabp-admin-ci-apply-identity-governance-2"
+    error_message = "委任管理者の customer managed policy の名前が <name_prefix>-ci-apply-identity-governance-2 になっていません。"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.governance_2[0].policy).Statement == [
       {
         Sid       = "RegisterDelegatedAdministrators"
         Effect    = "Allow"
@@ -1566,6 +1505,34 @@ run "policies" {
         Action    = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
         Resource  = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
         Condition = { ArnEquals = { "iam:PolicyARN" = "arn:aws:iam::aws:policy/AdministratorAccess" } }
+      },
+      {
+        Sid    = "ManageAccountIdsParameter"
+        Effect = "Allow"
+        Action = [
+          "ssm:AddTagsToResource",
+          "ssm:DeleteParameter",
+          "ssm:DeleteResourcePolicy",
+          "ssm:GetResourcePolicies",
+          "ssm:PutParameter",
+          "ssm:PutResourcePolicy",
+          "ssm:RemoveTagsFromResource",
+        ]
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+      },
+      {
+        Sid    = "ManageAccountIdsShare"
+        Effect = "Allow"
+        Action = [
+          "ram:AssociateResourceShare",
+          "ram:CreateResourceShare",
+          "ram:DeleteResourceShare",
+          "ram:DisassociateResourceShare",
+          "ram:TagResource",
+          "ram:UntagResource",
+          "ram:UpdateResourceShare",
+        ]
+        Resource = ["arn:aws:ram:ap-northeast-1:123456789012:resource-share/*"]
       },
     ]
     error_message = "統制の customer managed policy の文書が、統制の構成物の作成と設定だけになっていません。"
@@ -1892,7 +1859,7 @@ run "policy_length" {
   assert {
     condition = (
       strcontains(aws_iam_policy.members[0].policy, format("stackset-target/r%063d:*", 4)) &&
-      strcontains(aws_iam_role_policy.apply_identity.policy, format("stackset/r%063d:*", 4))
+      strcontains(aws_iam_policy.governance_read[0].policy, format("stackset/r%063d:*", 4))
     )
     error_message = "長さを測る文書に、break-glass の StackSet の文が入っていません。"
   }
@@ -1903,7 +1870,7 @@ run "policy_length" {
   }
 
   assert {
-    condition     = alltrue([for a in one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]) : length(element(split("/", a), 1)) <= 128])
+    condition     = alltrue(concat([for a in flatten([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if contains(["AttachApplyWorkloadPolicy", "AttachPlanReadPolicy", "AttachApplyIdentityPolicies"], s.Sid)]) : length(element(split("/", a), 1)) <= 128], [for p in values(aws_iam_policy.boundary) : length(p.name) <= 128]))
     error_message = "境界の入力で、CI の customer managed policy の名前が IAM の上限の 128 文字を超えています。"
   }
 
@@ -1933,26 +1900,27 @@ run "policy_length" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1
-    error_message = "admin の統制とメンバーの role の customer managed policy の数が、それぞれ1つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1 && length(aws_iam_policy.governance_read) == 1
+    error_message = "admin の統制とメンバーの role と統制の読み取りの customer managed policy の数が、それぞれ1つではありません。測る policy を見直してください。"
   }
 
   assert {
-    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members) : length(p.policy) <= 6144])
-    error_message = "統制かメンバーの role の customer managed policy が 6,144 文字を超えています。"
+    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read) : length(p.policy) <= 6144])
+    error_message = "統制かメンバーの role か統制の読み取りの customer managed policy が 6,144 文字を超えています。"
   }
 
   assert {
     condition = alltrue([
       for m in [{
-        governance    = aws_iam_policy.governance
-        governance_2  = aws_iam_policy.governance_2
-        members       = aws_iam_policy.members
-        manage        = [aws_iam_policy.manage]
-        workload      = [aws_iam_policy.workload]
-        workload_read = [aws_iam_policy.workload_read]
-        workload_2    = [aws_iam_policy.workload_2]
-        boundary      = values(aws_iam_policy.boundary)
+        governance      = aws_iam_policy.governance
+        governance_2    = aws_iam_policy.governance_2
+        governance_read = aws_iam_policy.governance_read
+        members         = aws_iam_policy.members
+        manage          = [aws_iam_policy.manage]
+        workload        = [aws_iam_policy.workload]
+        workload_read   = [aws_iam_policy.workload_read]
+        workload_2      = [aws_iam_policy.workload_2]
+        boundary        = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2038,7 +2006,7 @@ run "policy_length_outside_admin" {
   }
 
   assert {
-    condition     = alltrue([for a in one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]) : length(element(split("/", a), 1)) <= 128])
+    condition     = alltrue(concat([for a in flatten([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if contains(["AttachApplyWorkloadPolicy", "AttachPlanReadPolicy", "AttachApplyIdentityPolicies"], s.Sid)]) : length(element(split("/", a), 1)) <= 128], [for p in values(aws_iam_policy.boundary) : length(p.name) <= 128]))
     error_message = "境界の入力で、CI の customer managed policy の名前が IAM の上限の 128 文字を超えています。"
   }
 
@@ -2070,14 +2038,15 @@ run "policy_length_outside_admin" {
   assert {
     condition = alltrue([
       for m in [{
-        governance    = aws_iam_policy.governance
-        governance_2  = aws_iam_policy.governance_2
-        members       = aws_iam_policy.members
-        manage        = [aws_iam_policy.manage]
-        workload      = [aws_iam_policy.workload]
-        workload_read = [aws_iam_policy.workload_read]
-        workload_2    = [aws_iam_policy.workload_2]
-        boundary      = values(aws_iam_policy.boundary)
+        governance      = aws_iam_policy.governance
+        governance_2    = aws_iam_policy.governance_2
+        governance_read = aws_iam_policy.governance_read
+        members         = aws_iam_policy.members
+        manage          = [aws_iam_policy.manage]
+        workload        = [aws_iam_policy.workload]
+        workload_read   = [aws_iam_policy.workload_read]
+        workload_2      = [aws_iam_policy.workload_2]
+        boundary        = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2177,7 +2146,7 @@ run "policy_length_aws" {
   assert {
     condition = (
       strcontains(aws_iam_policy.members[0].policy, format("stackset-target/r%063d:*", 4)) &&
-      strcontains(aws_iam_role_policy.apply_identity.policy, format("stackset/r%063d:*", 4))
+      strcontains(aws_iam_policy.governance_read[0].policy, format("stackset/r%063d:*", 4))
     )
     error_message = "長さを測る文書に、break-glass の StackSet の文が入っていません。"
   }
@@ -2188,7 +2157,7 @@ run "policy_length_aws" {
   }
 
   assert {
-    condition     = alltrue([for a in one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]) : length(element(split("/", a), 1)) <= 128])
+    condition     = alltrue(concat([for a in flatten([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if contains(["AttachApplyWorkloadPolicy", "AttachPlanReadPolicy", "AttachApplyIdentityPolicies"], s.Sid)]) : length(element(split("/", a), 1)) <= 128], [for p in values(aws_iam_policy.boundary) : length(p.name) <= 128]))
     error_message = "境界の入力で、CI の customer managed policy の名前が IAM の上限の 128 文字を超えています。"
   }
 
@@ -2218,13 +2187,13 @@ run "policy_length_aws" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1
-    error_message = "admin の統制とメンバーの role の customer managed policy の数が、それぞれ1つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1 && length(aws_iam_policy.governance_read) == 1
+    error_message = "admin の統制とメンバーの role と統制の読み取りの customer managed policy の数が、それぞれ1つではありません。測る policy を見直してください。"
   }
 
   assert {
-    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members) : length(p.policy) <= 6144])
-    error_message = "統制かメンバーの role の customer managed policy が 6,144 文字を超えています。"
+    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read) : length(p.policy) <= 6144])
+    error_message = "統制かメンバーの role か統制の読み取りの customer managed policy が 6,144 文字を超えています。"
   }
 
   assert {
@@ -2252,14 +2221,15 @@ run "policy_length_aws" {
   assert {
     condition = alltrue([
       for m in [{
-        governance    = aws_iam_policy.governance
-        governance_2  = aws_iam_policy.governance_2
-        members       = aws_iam_policy.members
-        manage        = [aws_iam_policy.manage]
-        workload      = [aws_iam_policy.workload]
-        workload_read = [aws_iam_policy.workload_read]
-        workload_2    = [aws_iam_policy.workload_2]
-        boundary      = values(aws_iam_policy.boundary)
+        governance      = aws_iam_policy.governance
+        governance_2    = aws_iam_policy.governance_2
+        governance_read = aws_iam_policy.governance_read
+        members         = aws_iam_policy.members
+        manage          = [aws_iam_policy.manage]
+        workload        = [aws_iam_policy.workload]
+        workload_read   = [aws_iam_policy.workload_read]
+        workload_2      = [aws_iam_policy.workload_2]
+        boundary        = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2354,7 +2324,7 @@ run "policy_length_outside_admin_aws" {
   }
 
   assert {
-    condition     = alltrue([for a in one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]) : length(element(split("/", a), 1)) <= 128])
+    condition     = alltrue(concat([for a in flatten([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if contains(["AttachApplyWorkloadPolicy", "AttachPlanReadPolicy", "AttachApplyIdentityPolicies"], s.Sid)]) : length(element(split("/", a), 1)) <= 128], [for p in values(aws_iam_policy.boundary) : length(p.name) <= 128]))
     error_message = "境界の入力で、CI の customer managed policy の名前が IAM の上限の 128 文字を超えています。"
   }
 
@@ -2400,14 +2370,15 @@ run "policy_length_outside_admin_aws" {
   assert {
     condition = alltrue([
       for m in [{
-        governance    = aws_iam_policy.governance
-        governance_2  = aws_iam_policy.governance_2
-        members       = aws_iam_policy.members
-        manage        = [aws_iam_policy.manage]
-        workload      = [aws_iam_policy.workload]
-        workload_read = [aws_iam_policy.workload_read]
-        workload_2    = [aws_iam_policy.workload_2]
-        boundary      = values(aws_iam_policy.boundary)
+        governance      = aws_iam_policy.governance
+        governance_2    = aws_iam_policy.governance_2
+        governance_read = aws_iam_policy.governance_read
+        members         = aws_iam_policy.members
+        manage          = [aws_iam_policy.manage]
+        workload        = [aws_iam_policy.workload]
+        workload_read   = [aws_iam_policy.workload_read]
+        workload_2      = [aws_iam_policy.workload_2]
+        boundary        = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2477,16 +2448,7 @@ run "role_arns_follow_data_sources" {
   assert {
     condition = [for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if contains(["ReadCiPolicies", "ManageCiPolicies"], s.Sid)] == [
       "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-*",
-      [
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-identity-manage",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-identity-governance",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-identity-governance-2",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-identity-members",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-workload",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-workload-read",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-apply-workload-2",
-        "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-boundary-ops-notification",
-      ],
+      "arn:aws-us-gov:iam::210987654321:policy/t4bp-dev-ci-*",
     ]
     error_message = "apply-identity の role の CI の policy の読み取りが name_prefix の CI の policy の pattern に、管理が apply-identity の role の3つの policy・apply の role の workload の policy・boundary の、partition・アカウント・name_prefix から組んだ ARN になっていません。"
   }
@@ -2822,14 +2784,11 @@ run "no_governance_in_dev" {
       one([for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]),
-      ] == ["arn:aws:iam::123456789012:policy/tabp-dev-ci-*", "arn:aws:iam::123456789012:policy/tabp-dev-ci-*", [
-        "arn:aws:iam::123456789012:policy/tabp-dev-ci-apply-identity-manage",
-        "arn:aws:iam::123456789012:policy/tabp-dev-ci-apply-workload",
-        "arn:aws:iam::123456789012:policy/tabp-dev-ci-apply-workload-read",
-        "arn:aws:iam::123456789012:policy/tabp-dev-ci-apply-workload-2",
-        "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-ops-notification",
-    ]]
-    error_message = "dev の CI の policy の読み取りが name_prefix の CI の policy の pattern に、管理が apply-identity の role の manage の policy・apply の role の workload の policy・boundary になっていません。"
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachPlanReadPolicy"]),
+      ] == ["arn:aws:iam::123456789012:policy/tabp-dev-ci-*", "arn:aws:iam::123456789012:policy/tabp-dev-ci-*", "arn:aws:iam::123456789012:policy/tabp-dev-ci-*",
+      { ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-dev-ci-apply-workload-read"] } },
+    ]
+    error_message = "dev の CI の policy の読み取りと管理が name_prefix の CI の policy の pattern に、plan の role へ付けてよい policy が workload の読み取りの policy になっていません。"
   }
 
   assert {
@@ -2843,7 +2802,7 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 0 && length(aws_iam_policy.governance_2) == 0 && length(aws_iam_policy.members) == 0
+    condition     = length(aws_iam_policy.governance) == 0 && length(aws_iam_policy.governance_2) == 0 && length(aws_iam_policy.members) == 0 && length(aws_iam_policy.governance_read) == 0
     error_message = "dev に、統制の customer managed policy が作られています。"
   }
 
@@ -2956,14 +2915,11 @@ run "no_governance_in_security" {
       one([for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]),
-      ] == ["arn:aws:iam::123456789012:policy/tabp-security-ci-*", "arn:aws:iam::123456789012:policy/tabp-security-ci-*", [
-        "arn:aws:iam::123456789012:policy/tabp-security-ci-apply-identity-manage",
-        "arn:aws:iam::123456789012:policy/tabp-security-ci-apply-workload",
-        "arn:aws:iam::123456789012:policy/tabp-security-ci-apply-workload-read",
-        "arn:aws:iam::123456789012:policy/tabp-security-ci-apply-workload-2",
-        "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-ops-notification",
-    ]]
-    error_message = "security の CI の policy の読み取りが name_prefix の CI の policy の pattern に、管理が apply-identity の role の manage の policy・apply の role の workload の policy・boundary になっていません。"
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachPlanReadPolicy"]),
+      ] == ["arn:aws:iam::123456789012:policy/tabp-security-ci-*", "arn:aws:iam::123456789012:policy/tabp-security-ci-*", "arn:aws:iam::123456789012:policy/tabp-security-ci-*",
+      { ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-security-ci-apply-workload-read"] } },
+    ]
+    error_message = "security の CI の policy の読み取りと管理が name_prefix の CI の policy の pattern に、plan の role へ付けてよい policy が workload の読み取りの policy になっていません。"
   }
 
   assert {
@@ -2977,7 +2933,7 @@ run "no_governance_in_security" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 0 && length(aws_iam_policy.governance_2) == 0 && length(aws_iam_policy.members) == 0
+    condition     = length(aws_iam_policy.governance) == 0 && length(aws_iam_policy.governance_2) == 0 && length(aws_iam_policy.members) == 0 && length(aws_iam_policy.governance_read) == 0
     error_message = "security に、統制の customer managed policy が作られています。"
   }
 
@@ -3072,14 +3028,11 @@ run "no_governance_in_log_archive" {
       one([for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]),
-      ] == ["arn:aws:iam::123456789012:policy/tabp-log-archive-ci-*", "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-*", [
-        "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-identity-manage",
-        "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-workload",
-        "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-workload-read",
-        "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-workload-2",
-        "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-ops-notification",
-    ]]
-    error_message = "log-archive の CI の policy の読み取りが name_prefix の CI の policy の pattern に、管理が apply-identity の role の manage の policy・apply の role の workload の policy・boundary になっていません。"
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachPlanReadPolicy"]),
+      ] == ["arn:aws:iam::123456789012:policy/tabp-log-archive-ci-*", "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-*", "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-*",
+      { ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-workload-read"] } },
+    ]
+    error_message = "log-archive の CI の policy の読み取りと管理が name_prefix の CI の policy の pattern に、plan の role へ付けてよい policy が workload の読み取りの policy になっていません。"
   }
 
   assert {
@@ -3093,7 +3046,7 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 0 && length(aws_iam_policy.governance_2) == 0 && length(aws_iam_policy.members) == 0
+    condition     = length(aws_iam_policy.governance) == 0 && length(aws_iam_policy.governance_2) == 0 && length(aws_iam_policy.members) == 0 && length(aws_iam_policy.governance_read) == 0
     error_message = "log-archive に、統制の customer managed policy が作られています。"
   }
 
@@ -3249,7 +3202,7 @@ run "governance_follows_data_sources" {
   }
 
   assert {
-    condition     = jsonencode(sort(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns))) == jsonencode(["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members"])
+    condition     = jsonencode(sort(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns))) == jsonencode(["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read"])
     error_message = "apply-identity の role に付く manage と統制とメンバーの role の policy の ARN が、partition・アカウント・name_prefix から組まれていません。"
   }
 
@@ -3269,21 +3222,30 @@ run "governance_follows_data_sources" {
 
   assert {
     condition = (
-      contains(one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]), "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance") &&
-      contains(one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]), "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members") &&
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ManageCiPolicies"]) == "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-*" &&
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ReadCiPolicies"]) == "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-*"
     )
     error_message = "apply-identity の統制の policy の読み取りと管理の Resource が、partition・アカウント・name_prefix から組まれていません。"
   }
 
   assert {
-    condition     = one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyIdentityPolicies"]) == { ArnEquals = { "iam:PolicyARN" = ["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members"] } }
-    error_message = "apply-identity が自分の role に付けてよい policy の ARN が、partition・アカウント・name_prefix から組んだ manage と統制とメンバーの role の policy になっていません。"
+    condition     = one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyIdentityPolicies"]) == { ArnEquals = { "iam:PolicyARN" = ["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-3"] } }
+    error_message = "apply-identity が自分の role に付けてよい policy の ARN が、partition・アカウント・name_prefix から組んだ manage と統制とメンバーの role の policy と統制の読み取りの policy と、作る前に登録する governance-3 の policy になっていません。"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s.Resource if s.Sid == "DenyIdentityCenterPrincipalsChange"]) == "arn:aws-us-gov:ssm:us-gov-west-1:210987654321:parameter/t4bp/organization-baseline/identity-center-principals"
+    error_message = "apply の role の、IAM Identity Center の割当の主体の parameter の Deny の Resource が、partition・region・アカウントと project から組まれていません。"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : s.Resource if s.Sid == "DenyIdentityCenterPrincipalsChange"]) == "arn:aws-us-gov:ssm:us-gov-west-1:210987654321:parameter/t4bp/organization-baseline/identity-center-principals"
+    error_message = "boundary の、IAM Identity Center の割当の主体の parameter の Deny の Resource が、partition・region・アカウントと project から組まれていません。"
   }
 
   assert {
     condition = [for s in jsondecode(aws_iam_policy.governance_2[0].policy).Statement : s.Sid] == [
-      "OrganizationsListDelegatedAdministrators", "ReadCloudTrailServiceLinkedRoles", "RegisterDelegatedAdministrators", "EnableSecurityServiceAccess",
+      "RegisterDelegatedAdministrators", "EnableSecurityServiceAccess",
       "CloudtrailRegisterOrganizationDelegatedAdmin", "CloudtrailDeregisterOrganizationDelegatedAdmin", "ReadAbsentCloudTrailServiceLinkedRoles", "CreateCloudTrailServiceLinkedRole",
       "CreateCloudTrailEventContextServiceLinkedRole",
     ]
@@ -3332,8 +3294,8 @@ run "governance_follows_data_sources" {
   }
 
   assert {
-    condition     = alltrue([for p in [aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.apply_identity.policy] : one([for s in jsondecode(p).Statement : s.Resource if s.Sid == "ReadMemberRoleStackSets"]) == ["arn:aws-us-gov:cloudformation:us-gov-west-1:210987654321:stackset/t4bp-break-glass:*", "arn:aws-us-gov:cloudformation:us-gov-west-1:210987654321:stackset/t4bp-bootstrap-read:*"]])
-    error_message = "plan と apply-identity のメンバーの role の StackSet の読み取りの Resource が、partition・region・アカウントと role の名前から組まれていません。"
+    condition     = alltrue([for p in [aws_iam_policy.governance_read[0].policy] : one([for s in jsondecode(p).Statement : s.Resource if s.Sid == "ReadMemberRoleStackSets"]) == ["arn:aws-us-gov:cloudformation:us-gov-west-1:210987654321:stackset/t4bp-break-glass:*", "arn:aws-us-gov:cloudformation:us-gov-west-1:210987654321:stackset/t4bp-bootstrap-read:*"]])
+    error_message = "plan と apply-identity が共有する統制の読み取りの policy の、メンバーの role の StackSet の読み取りの Resource が、partition・region・アカウントと role の名前から組まれていません。"
   }
 
   assert {
@@ -3627,14 +3589,14 @@ run "no_bootstrap_assume_without_accounts" {
 
   assert {
     condition = alltrue([
-      for p in [aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.apply_identity.policy, aws_iam_policy.members[0].policy, aws_iam_policy.governance[0].policy, aws_iam_policy.manage.policy] :
+      for p in [aws_iam_role_policy.this["plan"].policy, aws_iam_role_policy.apply_identity.policy, aws_iam_policy.members[0].policy, aws_iam_policy.governance[0].policy, aws_iam_policy.governance_read[0].policy, aws_iam_policy.manage.policy] :
       !strcontains(p, "sts:AssumeRole\"")
     ])
     error_message = "立ち上げの中のアカウントが無いのに、CI の role の権限に sts:AssumeRole があります。"
   }
 
   assert {
-    condition     = one([for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Resource if s.Sid == "ReadMemberRoleStackSets"]) == ["arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-break-glass:*", "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-bootstrap-read:*"]
+    condition     = one([for s in jsondecode(aws_iam_policy.governance_read[0].policy).Statement : s.Resource if s.Sid == "ReadMemberRoleStackSets"]) == ["arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-break-glass:*", "arn:aws:cloudformation:ap-northeast-1:123456789012:stackset/tabp-bootstrap-read:*"]
     error_message = "立ち上げの中のアカウントが無くても、plan の role は立ち上げの読み取りの StackSet を読めなければなりません。"
   }
 }
@@ -3667,4 +3629,86 @@ run "rejects_bootstrap_read_role_name_with_underscore_in_admin" {
   }
 
   expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+# deployment-identity/ADR-0201 決定21。governance-3 は、policy を作る前に付与の条件にだけ登録する。
+run "governance_3_registered_before_creation" {
+  command = apply
+
+  assert {
+    condition     = contains(one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if s.Sid == "AttachApplyIdentityPolicies"]), "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3")
+    error_message = "管理アカウントの apply-identity が自分の role に付けてよい policy に、governance-3 の ARN がありません。"
+  }
+
+  assert {
+    condition     = !contains(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns), "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3")
+    error_message = "まだ作らない governance-3 の policy が、apply-identity の role の排他の attachment に載っています。"
+  }
+}
+
+# deployment-identity/ADR-0201 決定21。sso:ListInstances は、管理アカウントの plan と apply-identity が共有する統制の読み取りに置く。
+run "sso_list_instances_in_governance_read" {
+  command = apply
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.governance_read[0].policy).Statement : s if contains(flatten([s.Action]), "sso:ListInstances")] == [{ Sid = "SsoListInstances", Effect = "Allow", Action = "sso:ListInstances", Resource = "*" }]
+    error_message = "統制の読み取りの policy の sso:ListInstances が、Resource \"*\" の1つの文になっていません。"
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.this["plan"].policy, "sso:ListInstances") && !strcontains(aws_iam_role_policy.apply_identity.policy, "sso:ListInstances")
+    error_message = "sso:ListInstances が、plan か apply-identity の role の inline policy にあります。"
+  }
+}
+
+# deployment-identity/ADR-0201 決定5・15。管理アカウントの apply の role と boundary が、割当の主体の parameter の変更を拒む。
+run "identity_center_principals_deny_in_admin" {
+  command = apply
+
+  assert {
+    condition = [
+      for p in [aws_iam_role_policy.this["apply"].policy, aws_iam_policy.boundary["ops-notification"].policy] :
+      [for s in jsondecode(p).Statement : s if s.Sid == "DenyIdentityCenterPrincipalsChange"]
+      ] == [for i in range(2) : [{
+        Sid      = "DenyIdentityCenterPrincipalsChange"
+        Effect   = "Deny"
+        Action   = "*"
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/identity-center-principals"
+    }]]
+    error_message = "管理アカウントの apply の role と boundary に、IAM Identity Center の割当の主体の parameter のすべての Action を拒む文がありません。"
+  }
+}
+
+# 管理アカウントの外には、Identity Center の読み取りも、governance-3 の登録も、割当の主体の parameter の Deny も置かない。
+run "identity_center_absent_outside_admin" {
+  command = apply
+
+  variables {
+    name_prefix                  = "tabp-dev"
+    env                          = "dev"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for p in concat(
+        [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy, aws_iam_policy.workload.policy, aws_iam_policy.workload_read.policy, aws_iam_policy.workload_2.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy],
+        [for b in values(aws_iam_policy.boundary) : b.policy],
+        ) : [
+        !strcontains(p, "sso:ListInstances"),
+        !strcontains(p, "-ci-apply-identity-governance-3"),
+        !strcontains(p, "DenyIdentityCenterPrincipalsChange"),
+        !strcontains(p, "identity-center-principals"),
+      ]
+    ]))
+    error_message = "管理アカウントの外の CI の policy に、sso:ListInstances か governance-3 の登録か、割当の主体の parameter の Deny があります。"
+  }
+
+  assert {
+    condition     = length(aws_iam_policy.governance) + length(aws_iam_policy.governance_2) + length(aws_iam_policy.governance_read) + length(aws_iam_policy.members) == 0 && length(aws_iam_role_policy.this) > 0 && length(aws_iam_policy.boundary) > 0
+    error_message = "管理アカウントの外に統制の policy があるか、上の検査が見る policy が無くなっています。"
+  }
 }

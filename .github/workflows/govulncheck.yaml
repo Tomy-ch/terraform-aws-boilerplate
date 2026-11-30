@@ -4,6 +4,8 @@ on:
   push:
     branches: # branch-set: ruleset
       - 'admin'
+      - 'security'
+      - 'log-archive'
       - 'production'
       - 'staging'
       - 'develop'
@@ -26,15 +28,26 @@ on:
       - 'scripts/**/*.go'
       - 'scripts/go.mod'
       - 'scripts/go.sum'
-  schedule:
-    - cron: '15 0 * * 1'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      called:
+        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
+        type: boolean
+        default: true
+    outputs:
+      count:
+        description: 到達できる脆弱性の件数。
+        value: ${{ jobs.govulncheck.outputs.count }}
+      detail:
+        description: 検出の通知に載せる、脆弱性の識別子の一覧（Markdown）。
+        value: ${{ jobs.govulncheck.outputs.detail }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: govulncheck-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -88,7 +101,13 @@ jobs:
             fulcio.sigstore.dev
             awscli.amazonaws.com
             vuln.go.dev
+      - name: Prepare to retry hardening the runner
+        if: steps.harden-runner.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: sleep 30 && sudo apt-get update
       - name: Harden the runner (retry)
+        id: harden-runner-retry
         if: steps.harden-runner.outcome != 'success'
         uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
         with:
@@ -190,7 +209,7 @@ jobs:
             govulncheck-summary.md
 
       - name: Comment govulncheck result on PR
-        if: always() && github.event_name == 'pull_request'
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && github.event_name == 'pull_request'
         continue-on-error: true
         uses: ./.github/actions/upsert-pr-comment
         with:
@@ -200,24 +219,3 @@ jobs:
           title: "${{ steps.summarize.outputs.title || '## ⚠️ Go Vulnerability Scan: CUT OFF (no result produced)' }}"
           body-file: govulncheck-summary.md
           details-summary: '📄 Summary'
-
-  # 報告のみの job なので、検出の通知はスケジュール実行だけが出す。理由は README.md の「通知の起動条件」。
-  notify-detection:
-    needs: govulncheck
-    if: ${{ github.event_name == 'schedule' && needs.govulncheck.outputs.count != '' && needs.govulncheck.outputs.count != '0' }}
-    uses: ./.github/workflows/notify.yaml
-    with:
-      detected: govulncheck found ${{ needs.govulncheck.outputs.count }} reachable vulnerabilities
-      details: ${{ needs.govulncheck.outputs.detail }}
-    secrets:
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_SECURITY }}
-
-  # 理由は README.md の「通知の起動条件」。
-  notify-failure:
-    needs: govulncheck
-    if: ${{ always() && github.event_name == 'schedule' && contains(fromJSON('["failure", "cancelled"]'), needs.govulncheck.result) }}
-    uses: ./.github/workflows/notify.yaml
-    with:
-      failed-job: govulncheck
-    secrets:
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_SECURITY }}

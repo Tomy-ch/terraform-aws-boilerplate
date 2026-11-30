@@ -6,14 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -24,9 +28,11 @@ import (
 const (
 	planSecret  = "PLAN-SECRET"
 	applySecret = "APPLY-SECRET"
-	// planLineOne は、偽の show の既定（create 1件）に合う terraform の「Plan:」の行。
-	planLineOne = "Plan: 1 to add, 0 to change, 0 to destroy.\n"
-	onePolicy   = "package plan.p\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n"
+	// summaryOne は、偽の show の既定（create 1件）に合う terraform の change_summary の行。
+	summaryOne = `{"@level":"info","type":"change_summary","changes":{"add":1,"change":0,"import":0,"remove":0,"operation":"plan"}}` + "\n"
+	// planLog は、plan の stream の、値を含む info の行。
+	planLog   = `{"@level":"info","@message":"` + planSecret + `","type":"log"}` + "\n"
+	onePolicy = "package plan.p\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n"
 )
 
 // fakeFlow は、CI の段の偽の道具を作る。起動ごとに「段 作業ディレクトリの名前 profile と TF_CLI_ARGS_*」を
@@ -40,15 +46,16 @@ func fakeFlow(t *testing.T, knobs map[string]string) (toolFunc, string) {
 		stepCallerIdentity + ".out":       callerIdentity,
 		stepListAliases + ".out":          withAlias,
 		stepBucketEncrypt + ".out":        encKMS(stateKeyARN),
-		stepCIPlanNoLock + ".out":         planSecret + "\n" + planLineOne,
+		stepCIPlanNoLock + ".out":         planLog + summaryOne,
 		stepCIPlanNoLock + ".rc":          "2",
-		stepCIPlanLock + ".out":           planSecret + "\n" + planLineOne,
+		stepCIPlanLock + ".out":           planLog + summaryOne,
 		stepCIPlanLock + ".rc":            "2",
 		stepCIShow + ".out":               planWith(change("a.b", `"create"`), ""),
 		stepCIConftest + ".out":           `[{"namespace":"plan.p","successes":1}]`,
-		stepCIApply + ".out":              applySecret + "\n",
+		stepCIApply + ".out":              `{"@level":"info","@message":"` + applySecret + `","type":"log"}` + "\n",
 		stepCIPutObject + ".out":          `{"VersionId":"v1","ETag":"e"}`,
 		stepCIInit + ".out":               "init\n",
+		stepCIPermissions + ".out":        "# 結果: 209 件のうち NG 0 件\n",
 		"sts-caller-identity.placeholder": "",
 	}
 	for name, body := range knobs {
@@ -69,20 +76,23 @@ s3api-put-object) cat input.json >> "$k/upload.log"; echo >> "$k/upload.log"; cp
 s3api-get-bucket-encryption) cat input.json >> "$k/encryption.log" ;;
 ci-terraform-plan*) out="${TF_CLI_ARGS_plan#-out=}"; echo tfplan > "$out" ;;
 ci-conftest) ls -R > "$k/conftest.ls" ;;
+bootstrap-check-plan-permissions) shift; echo "$*" > "$k/permissions.args"; cp plan.json "$k/permissions.plan"; pwd > "$k/permissions.pwd"; env > "$k/permissions.env" ;;
 ci-terraform-apply) if [ -e "$k/apply.sleep" ]; then trap 'echo interrupted; exit 1' INT; while :; do sleep 0.05; done; fi ;;
 s3api-get-object) cat input.json >> "$k/get.log"; echo >> "$k/get.log"; if [ -e "$k/lock.body" ]; then cp "$k/lock.body" lock.json; fi ;;
 s3api-delete-object) cat input.json >> "$k/delete.log"; echo >> "$k/delete.log" ;;
+git-*) cat > "$k/$step.stdin" ;;
 esac
 n=$(( $(cat "$k/$step.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$k/$step.n"
 if [ -e "$k/$step.$n.out" ]; then cat "$k/$step.$n.out"; elif [ -e "$k/$step.out" ]; then cat "$k/$step.out"; fi
 if [ -e "$k/$step.stderr" ]; then cat "$k/$step.stderr" >&2; fi
 if [ "$step" = ci-terraform-plan-hold ] && [ -e "$k/hold.sleep" ]; then while :; do sleep 0.05; done; fi
+if [ -e "$k/$step.signal" ]; then kill -KILL $$; fi
 rc=0; if [ -e "$k/$step.rc" ]; then rc=$(cat "$k/$step.rc"); fi
 exit "$rc"
 `
 	require.NoError(t, os.WriteFile(script, []byte(body), 0o600))
-	tool := func(ctx context.Context, d string, env []string, step string, _ ...string) *exec.Cmd {
-		c := exec.CommandContext(ctx, "/bin/sh", script, step)
+	tool := func(ctx context.Context, d string, env []string, step string, ops ...string) *exec.Cmd {
+		c := exec.CommandContext(ctx, "/bin/sh", append([]string{script, step}, ops...)...)
 		c.Dir, c.Env = d, env
 		return c
 	}
@@ -154,8 +164,12 @@ func (f *flow) step(name string, args ...string) error {
 	return err
 }
 
-// all は、mode の入口の段を root（identity か workload）について順に起動し、finish の結果を返す。
 func (f *flow) all(mode, root string) error {
+	return f.allSteps(mode, root, mode == ciModePlan && root == "identity")
+}
+
+// allSteps は all の段を起動する。permissions なら、ci-plan-admin-identity と同じく Policy の後に ci-permissions を起動する。
+func (f *flow) allSteps(mode, root string, permissions bool) error {
 	f.state = filepath.Join(filepath.Dir(f.state), "admin-"+root+".json")
 	if err := f.step("ci-prepare", "-mode", mode, "-project", "tabp", "-env", "admin", "-root", root,
 		"-profile", "tabp-admin-ci-"+mode, "-base", f.base, "-header", f.header, "-state", f.state); err != nil {
@@ -166,6 +180,9 @@ func (f *flow) all(mode, root string) error {
 	}
 	_ = f.step("ci-plan", "-state", f.state)
 	_ = f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(f.t, "{}"), "-layer", fileWith(f.t, "{}"), "-namespace", "plan.p")
+	if permissions {
+		_ = f.step("ci-permissions", "-state", f.state, "-work", "tmp/ci-permissions")
+	}
 	if mode == ciModeApply {
 		_ = f.step("ci-apply", "-state", f.state, "-timeout", "5s")
 	}
@@ -176,11 +193,17 @@ func (f *flow) all(mode, root string) error {
 
 func (f *flow) calls() string { return readKnob(f.t, f.k, "calls.log") }
 
-// public は、公開されるログに出ないはずの値が出ていないことを見る。
 func (f *flow) public() {
 	f.t.Helper()
+	summary := readKnob(f.t, filepath.Dir(f.summary), "summary")
+	for _, line := range strings.Split(f.stdout.String()+"\n"+html.UnescapeString(summary), "\n") {
+		if strings.HasPrefix(line, publicdiag.Prefix) {
+			assert.True(f.t, publicdiag.Valid(line), line)
+		}
+	}
 	for _, v := range []string{planSecret, applySecret, account} {
 		assert.NotContains(f.t, f.stdout.String(), v)
+		assert.NotContains(f.t, summary, v)
 		for _, err := range f.errs {
 			if err != nil {
 				assert.NotContains(f.t, err.Error(), v)
@@ -212,7 +235,8 @@ func Test_ciFinishStep(t *testing.T) {
 		assert.JSONEq(t, `{"Bucket":"tabp-admin-tfplan-`+account+`-ap-northeast-1-an","Key":"pr/12/8-1-admin-identity.txt","ChecksumSHA256":"`+mustSHA(t, readKnob(t, f.k, "body.txt"))+`","ExpectedBucketOwner":"`+account+`"}`, strings.TrimSpace(readKnob(t, f.k, "upload.log")))
 		body := readKnob(t, f.k, "body.txt")
 		assert.True(t, strings.HasPrefix(body, "commit: "+commitSHA+"\n"), body)
-		assert.Contains(t, body, "init\n"+planSecret+"\n")
+		assert.Contains(t, body, "init\n"+planLog)
+		assert.NotContains(t, f.stdout.String(), publicdiag.Prefix, "成功した plan（終了コード 2）は診断の行を出さない")
 		assert.Contains(t, readKnob(t, filepath.Dir(f.summary), "summary"), "### admin-identity\n\nPlan: 0 to import, 1 to add, 0 to change, 0 to destroy.\n")
 		assert.Empty(t, readKnob(t, filepath.Dir(f.output), "output"))
 		assert.Contains(t, f.stdout.String(), "plan の終了コード: 2\n")
@@ -228,7 +252,7 @@ func Test_ciFinishStep(t *testing.T) {
 		calls := f.calls()
 		assert.Contains(t, calls, stepCIPlanLock+" identity profile=tabp-admin-ci-apply")
 		assert.NotContains(t, calls, stepCIPlanNoLock)
-		assert.Contains(t, calls, stepCIApply+" identity profile=tabp-admin-ci-apply region= init= plan= show= apply=-input=false -no-color /")
+		assert.Contains(t, calls, stepCIApply+" identity profile=tabp-admin-ci-apply region= init= plan= show= apply=-input=false -no-color -json /")
 		assert.Less(t, strings.Index(calls, stepCIConftest), strings.Index(calls, stepCIApply))
 		assert.Contains(t, readKnob(t, f.k, "upload.log"), `"Bucket":"tabp-admin-tfplan-`)
 		assert.Contains(t, readKnob(t, f.k, "upload.log"), `"Key":"apply/8-1-admin-identity.txt"`)
@@ -312,6 +336,68 @@ func Test_ciFinishStep(t *testing.T) {
 			require.ErrorIs(t, err, errCINotEstablished)
 			assert.NotErrorIs(t, err, errCIFailed)
 			assert.Equal(t, 2, exitCode(err))
+		})
+	}
+
+	t.Run("管理アカウントの identity root の plan の入口は、Policy の後に権限を評価し、全文を置いて終わる", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		require.NoError(t, f.all(ciModePlan, "identity"))
+		calls := f.calls()
+		assert.Contains(t, calls, stepCIPermissions+" permissions-")
+		assert.Less(t, strings.Index(calls, stepCIConftest), strings.Index(calls, stepCIPermissions))
+		assert.Less(t, strings.Index(calls, stepCIPermissions), strings.Index(calls, stepCIPutObject))
+		assert.Contains(t, f.stdout.String(), "# 結果: 209 件のうち NG 0 件\n")
+		assert.Contains(t, f.stdout.String(), "✅ CI の role の権限が表と一致しました")
+		f.public()
+		f.leftovers()
+	})
+
+	t.Run("権限の段が要る入口で ci-permissions が走らなければ、finish が permissions の段で落とす", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		err := f.allSteps(ciModePlan, "identity", false)
+		require.ErrorIs(t, err, errCINotEstablished)
+		assert.Contains(t, err.Error(), "失敗の段: "+stagePermissions)
+		assert.Equal(t, 2, exitCode(err))
+		assert.NotEmpty(t, readKnob(t, f.k, "upload.log"), "upload は権限の段の成否に関わらず走る")
+	})
+
+	for name, c := range map[string]struct {
+		knobs map[string]string
+		want  error
+		code  int
+	}{
+		"権限が表と一致しなければ、全文を置いて permissions で落ち、判定として終了コード 1": {map[string]string{stepCIPermissions + ".rc": "1"}, errCIFailed, 1},
+		"権限を評価できなければ、全文を置いて permissions で落ち、判定に届かず終了コード 2": {map[string]string{stepCIPermissions + ".rc": "2"}, errCINotEstablished, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFlow(t, c.knobs)
+			err := f.all(ciModePlan, "identity")
+			require.ErrorIs(t, err, c.want)
+			assert.Contains(t, err.Error(), "失敗の段: "+stagePermissions)
+			assert.Equal(t, c.code, exitCode(err))
+			assert.NotEmpty(t, readKnob(t, f.k, "upload.log"))
+			f.leftovers()
+		})
+	}
+
+	for name, c := range map[string]struct {
+		knobs map[string]string
+		stage string
+	}{
+		"Policy の違反": {map[string]string{stepCIConftest + ".out": `[{"namespace":"plan.p","successes":0,"failures":[{"msg":"bad"}]}]`}, stagePolicy},
+		"plan の失敗":   {map[string]string{stepCIPlanNoLock + ".rc": "1"}, stagePlan},
+	} {
+		t.Run("権限の段が要る入口で"+name+"なら、bootstrap-check を起動せず、失敗の段は "+c.stage+" のまま終了コード 1", func(t *testing.T) {
+			t.Parallel()
+			f := newFlow(t, c.knobs)
+			err := f.all(ciModePlan, "identity")
+			require.ErrorIs(t, err, errCIFailed)
+			assert.Contains(t, err.Error(), "失敗の段: "+c.stage)
+			assert.Equal(t, 1, exitCode(err))
+			assert.NotContains(t, f.calls(), stepCIPermissions)
 		})
 	}
 
@@ -515,6 +601,67 @@ func Test_ciPrepareStep(t *testing.T) {
 		require.ErrorIs(t, prepare(f, "-mode", "x"), errUsage)
 		require.ErrorIs(t, f.step("ci-prepare", "-x"), errUsage)
 	})
+
+	for name, c := range map[string]struct {
+		extra []string
+		want  bool
+	}{
+		"管理アカウントの identity root の plan の入口": {[]string{"-mode", ciModePlan}, true},
+		"identity root の apply の入口":         {[]string{"-mode", ciModeApply}, false},
+		"identity root の lock を残す入口":        {[]string{"-mode", ciModeHold}, false},
+		"workload root の plan の入口":          {[]string{"-mode", ciModePlan, "-root", "workload"}, false},
+	} {
+		t.Run(name+"の権限の段が要るかを、入口の値から state に残す", func(t *testing.T) {
+			t.Parallel()
+			f := newFlow(t, nil)
+			require.NoError(t, prepare(f, c.extra...))
+			s, err := loadCIState(f.state)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, s.Permissions)
+			assert.Equal(t, "tabp", s.Project)
+		})
+	}
+
+	t.Run("-permissions のフラグは受けない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		require.ErrorIs(t, prepare(f, "-mode", ciModePlan, "-permissions"), errUsage)
+		assert.Empty(t, f.calls())
+	})
+
+	stale := func(t *testing.T, f *flow) string {
+		t.Helper()
+		bin := filepath.Join(f.d.root, filepath.FromSlash(bootstrapCheckBin))
+		require.NoError(t, os.MkdirAll(filepath.Dir(bin), 0o700))
+		require.NoError(t, os.WriteFile(bin, []byte("old"), 0o600))
+		return bin
+	}
+
+	t.Run("権限の段が要る入口は、前の build の bootstrap-check を消す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		bin := stale(t, f)
+		require.NoError(t, prepare(f, "-mode", ciModePlan))
+		assert.NoFileExists(t, bin)
+	})
+
+	t.Run("権限の段が要らない入口は、bootstrap-check を消さない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		bin := stale(t, f)
+		require.NoError(t, prepare(f, "-mode", ciModeApply))
+		assert.FileExists(t, bin)
+	})
+
+	t.Run("前の bootstrap-check を消せなければ、aws を起動せずに prepare が失敗する", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		bin := filepath.Join(f.d.root, filepath.FromSlash(bootstrapCheckBin))
+		require.NoError(t, os.MkdirAll(filepath.Join(bin, "x"), 0o700), "中身のあるディレクトリにして消せなくする")
+		require.ErrorIs(t, prepare(f, "-mode", ciModePlan), errCIState)
+		assert.NoFileExists(t, f.state)
+		assert.Empty(t, f.calls())
+	})
 }
 
 func Test_ciPrepareState(t *testing.T) {
@@ -567,7 +714,7 @@ func Test_ciRunInit(t *testing.T) {
 	t.Run("init が 0 以外なら errCIInit で、終了コード 2", func(t *testing.T) {
 		t.Parallel()
 		tool, _ := fakeFlow(t, map[string]string{stepCIInit + ".rc": "1"})
-		err := ciRunInit(prepared(t), deps{tool: tool})
+		err := ciRunInit(prepared(t), deps{tool: tool, stderr: &bytes.Buffer{}})
 		require.ErrorIs(t, err, errCIInit)
 		assert.Equal(t, 2, exitCode(err))
 	})
@@ -578,6 +725,19 @@ func Test_ciRunInit(t *testing.T) {
 		require.ErrorIs(t, err, toolrun.ErrTool)
 		assert.NotErrorIs(t, err, errCIInit)
 		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("init が失敗したら、許可の文法に当たる診断の行を stderr に出す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIInit + ".rc": "1", stepCIInit + ".out": `{"@level":"error","type":"diagnostic","diagnostic":` +
+			`{"severity":"error","summary":"Failed to get existing workspaces: operation error S3: ListObjectsV2, https response error StatusCode: 403, ` +
+			`RequestID: a, HostID: b, api error AccessDenied: arn:aws:iam::` + account + `:role/x","address":""}}` + "\n"})
+		require.NoError(t, f.step("ci-prepare", "-mode", ciModePlan, "-project", "tabp", "-env", "admin", "-root", "identity",
+			"-profile", "p", "-base", f.base, "-header", f.header, "-state", f.state))
+		require.ErrorIs(t, f.step("ci-init", "-state", f.state), errCIInit)
+		stderr := f.d.stderr.(*bytes.Buffer).String()
+		assert.Contains(t, stderr, "診断: kind=api-error; service=S3; operation=ListObjectsV2; status=403; code=AccessDenied\n")
+		assert.NotContains(t, stderr, account)
 	})
 }
 
@@ -617,12 +777,12 @@ func Test_ciRunPlan(t *testing.T) {
 			`{"address":"a.c[\"x<y\"]","change":{"actions":["update"],"before":{"v":"` + planSecret + `"}}}]}`
 		f := newFlow(t, map[string]string{
 			stepCIShow + ".out":       show,
-			stepCIPlanNoLock + ".out": planSecret + "\nPlan: 1 to add, 1 to change, 0 to destroy.\n",
+			stepCIPlanNoLock + ".out": planLog + summaryLine(1, 1),
 		})
 		require.NoError(t, f.all(ciModePlan, "identity"))
-		assert.Contains(t, f.stdout.String(), "変わる resource（2 件）:\n  create a.b[<伏せた key>]\n  update a.c[\"x<y\"]\n")
+		assert.Contains(t, f.stdout.String(), "変わる resource（2 件）:\n  create a.b[<伏せた key>]\n  update a.c[<伏せた key>]\n")
 		assert.Contains(t, readKnob(t, filepath.Dir(f.summary), "summary"),
-			"Plan: 0 to import, 1 to add, 1 to change, 0 to destroy.\n\n<pre>\ncreate a.b[&lt;伏せた key&gt;]\nupdate a.c[&#34;x&lt;y&#34;]\n</pre>\n\n- key:")
+			"Plan: 0 to import, 1 to add, 1 to change, 0 to destroy.\n\n<pre>\ncreate a.b[&lt;伏せた key&gt;]\nupdate a.c[&lt;伏せた key&gt;]\n</pre>\n\n- key:")
 		assert.NotContains(t, readKnob(t, filepath.Dir(f.summary), "summary"), planSecret)
 		assert.NotContains(t, readKnob(t, filepath.Dir(f.summary), "summary"), account)
 		f.public()
@@ -637,25 +797,77 @@ func Test_ciRunPlan(t *testing.T) {
 		assert.Contains(t, readKnob(t, filepath.Dir(f.output), "output"), "plan=Plan: 0 to import, 1 to add, 0 to change, 0 to destroy.\n")
 	})
 
-	t.Run("一覧の件数が「Plan:」の行と食い違えば plan の段で落ち、判定に届かないので終了コード 2", func(t *testing.T) {
+	t.Run("一覧の件数が change_summary と食い違えば plan の段で落ち、判定に届かないので終了コード 2", func(t *testing.T) {
 		t.Parallel()
-		f := newFlow(t, map[string]string{stepCIPlanNoLock + ".out": planSecret + "\nPlan: 2 to add, 0 to change, 0 to destroy.\n"})
+		f := newFlow(t, map[string]string{stepCIPlanNoLock + ".out": planLog + summaryLine(2, 0)})
 		err := f.all(ciModePlan, "identity")
 		require.ErrorIs(t, f.errs["ci-plan"], errPlanList)
 		require.ErrorIs(t, err, errCINotEstablished)
 		assert.Equal(t, 2, exitCode(err))
 		assert.NotContains(t, f.stdout.String(), "変わる resource")
-		assert.Empty(t, readKnob(t, filepath.Dir(f.summary), "summary"))
+		assert.Contains(t, readKnob(t, filepath.Dir(f.summary), "summary"), "失敗の段: plan", "失敗の経路でも job summary を書く")
 		assert.NotEmpty(t, readKnob(t, f.k, "body.txt"), "落ちても全文は置く")
 		f.public()
 		f.leftovers()
 	})
 
-	t.Run("変更があるのに「Plan:」の行が無ければ plan の段で落ちる", func(t *testing.T) {
+	t.Run("plan の stream に change_summary が無ければ plan の段で落ちる", func(t *testing.T) {
 		t.Parallel()
-		f := newFlow(t, map[string]string{stepCIPlanNoLock + ".out": planSecret + "\n"})
+		f := newFlow(t, map[string]string{stepCIPlanNoLock + ".out": planLog})
 		require.Error(t, f.all(ciModePlan, "identity"))
-		require.ErrorIs(t, f.errs["ci-plan"], errPlanList)
+		require.ErrorIs(t, f.errs["ci-plan"], errChangeSummary)
+	})
+
+	t.Run("plan の失敗の診断を、許可の文法に当たる欄だけでログと job summary に出す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIPlanNoLock + ".rc": "1", stepCIPlanNoLock + ".out": planLog + `{"@level":"error","@message":"Error: creating IAM Role","type":"diagnostic","diagnostic":{"severity":"error",` +
+			`"summary":"creating IAM Role (x): operation error IAM: CreateRole, https response error StatusCode: 403, RequestID: r, ` +
+			`api error AccessDenied: User: arn:aws:sts::` + account + `:assumed-role/tabp-admin-ci-apply-identity/gha is not authorized ` +
+			`to perform: iam:CreateRole on resource: x because no identity-based policy allows the iam:CreateRole action",` +
+			`"detail":"","address":"aws_iam_role.this[\"` + account + `\"]"}}` + "\n"})
+		require.Error(t, f.all(ciModePlan, "identity"))
+		want := "診断: kind=iam-deny; address=aws_iam_role.this[<伏せた key>]; service=IAM; operation=CreateRole; status=403; " +
+			"code=AccessDenied; action=iam:CreateRole; reason=implicit:identity-based"
+		assert.Contains(t, f.stdout.String(), want+"\n")
+		assert.Contains(t, readKnob(t, filepath.Dir(f.summary), "summary"), "失敗の段: plan")
+		assert.Contains(t, readKnob(t, filepath.Dir(f.summary), "summary"), html.EscapeString(want))
+		assert.Contains(t, readKnob(t, f.k, "body.txt"), "is not authorized", "全文は stream をそのまま持つ")
+		f.public()
+	})
+
+	t.Run("壊れた stream でも plan の失敗の種類は変わらない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIPlanNoLock + ".rc": "1", stepCIPlanNoLock + ".out": "{\"@level\":\"error\" broken\n"})
+		require.Error(t, f.all(ciModePlan, "identity"))
+		require.ErrorIs(t, f.errs["ci-plan"], errPlanFailed)
+		assert.Contains(t, f.stdout.String(), "診断: count=0; exit=1\n")
+		assert.Contains(t, f.stdout.String(), "診断: masked=1\n")
+		f.public()
+	})
+
+	t.Run("人の読む差分を全文に足す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIShowText + ".out": "Terraform will perform the following actions\n"})
+		require.NoError(t, f.all(ciModePlan, "identity"))
+		assert.Contains(t, f.calls(), stepCIShowText+" identity profile=tabp-admin-ci-plan region= init= plan= show=")
+		assert.Contains(t, readKnob(t, f.k, "body.txt"), "Terraform will perform the following actions")
+		assert.NotContains(t, f.stdout.String(), "Terraform will perform")
+	})
+
+	t.Run("診断は plan が書いた区間からだけ読み、init の行を数えない", func(t *testing.T) {
+		t.Parallel()
+		initErr := `{"@level":"error","type":"diagnostic","diagnostic":{"severity":"error","summary":"Error acquiring the state lock"}}` + "\n"
+		f := newFlow(t, map[string]string{stepCIInit + ".out": initErr, stepCIPlanNoLock + ".rc": "1", stepCIPlanNoLock + ".out": planLog})
+		require.Error(t, f.all(ciModePlan, "identity"))
+		assert.Contains(t, f.stdout.String(), "診断: count=0; exit=1\n")
+		assert.NotContains(t, f.stdout.String(), "summary=")
+	})
+
+	t.Run("人の読む差分を足せなければ、そのことを1行出して plan の判定は変えない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIShowText + ".rc": "1"})
+		require.NoError(t, f.all(ciModePlan, "identity"))
+		assert.Contains(t, f.stdout.String(), "⚠️ 人の読む差分を全文に足せません\n")
 	})
 }
 
@@ -670,6 +882,267 @@ func Test_changeList(t *testing.T) {
 	t.Run("件数と、1件ずつ字下げした行を書く", func(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, "変わる resource（2 件）:\n  create a.b\n  delete a.c\n", changeList([]string{"create a.b", "delete a.c"}))
+	})
+}
+
+func Test_ciPermissionsStep(t *testing.T) {
+	t.Parallel()
+
+	prepared := func(t *testing.T, mutate func(*ciState)) *flow {
+		t.Helper()
+		f := newFlow(t, nil)
+		require.NoError(t, f.step("ci-prepare", "-mode", ciModePlan, "-project", "tabp", "-env", "admin", "-root", "identity",
+			"-profile", "tabp-admin-ci-plan", "-base", f.base, "-header", f.header, "-state", f.state))
+		require.NoError(t, f.step("ci-init", "-state", f.state))
+		require.NoError(t, f.step("ci-plan", "-state", f.state))
+		s, err := loadCIState(f.state)
+		require.NoError(t, err)
+		s.Done = append(s.Done, stagePolicy)
+		if mutate != nil {
+			mutate(&s)
+		}
+		require.NoError(t, s.save(f.state))
+		return f
+	}
+
+	for name, mutate := range map[string]func(*ciState){
+		"Policy の段が終わっていない": func(s *ciState) { s.Done = slices.DeleteFunc(s.Done, func(d string) bool { return d == stagePolicy }) },
+		"前の段が失敗している":        func(s *ciState) { s.Stage = stagePolicy },
+	} {
+		t.Run(name+"なら、bootstrap-check を起動せず、段の失敗も残さない", func(t *testing.T) {
+			t.Parallel()
+			f := prepared(t, mutate)
+			got, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+			require.NoError(t, err)
+			assert.Equal(t, "前の段が終わっていないので権限を評価しません", got)
+			assert.NotContains(t, f.calls(), stepCIPermissions)
+			s, err := loadCIState(f.state)
+			require.NoError(t, err)
+			assert.NotContains(t, s.Done, stagePermissions)
+		})
+	}
+
+	for name, c := range map[string]struct {
+		knobs       map[string]string
+		want        error
+		established bool
+	}{
+		"終了コード 1 は判定":     {map[string]string{stepCIPermissions + ".rc": "1"}, errCIPermissions, true},
+		"終了コード 2 は評価できない": {map[string]string{stepCIPermissions + ".rc": "2"}, errCIPermissionsRun, false},
+	} {
+		t.Run(name+"として permissions の段の失敗を残す", func(t *testing.T) {
+			t.Parallel()
+			f := prepared(t, nil)
+			tool, _ := fakeFlow(t, c.knobs)
+			f.d.tool = tool
+			_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+			require.ErrorIs(t, err, c.want)
+			s, lerr := loadCIState(f.state)
+			require.NoError(t, lerr)
+			assert.Equal(t, stagePermissions, s.Stage)
+			assert.Equal(t, c.established, s.Established)
+			assert.NotContains(t, s.Done, stagePermissions)
+		})
+	}
+
+	t.Run("bootstrap-check が無ければ、評価できなかったとして permissions の段の失敗を残す", func(t *testing.T) {
+		t.Parallel()
+		f := prepared(t, nil)
+		f.d.tool = tooltest.Missing
+		_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+		require.ErrorIs(t, err, toolrun.ErrTool)
+		assert.Equal(t, 2, exitCode(err))
+		s, lerr := loadCIState(f.state)
+		require.NoError(t, lerr)
+		assert.Equal(t, stagePermissions, s.Stage)
+		assert.False(t, s.Established)
+	})
+
+	t.Run("成功すれば permissions の段を終わりに残す", func(t *testing.T) {
+		t.Parallel()
+		f := prepared(t, nil)
+		got, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+		require.NoError(t, err)
+		assert.Equal(t, "✅ CI の role の権限が表と一致しました", got)
+		s, err := loadCIState(f.state)
+		require.NoError(t, err)
+		assert.Contains(t, s.Done, stagePermissions)
+		assert.Empty(t, s.Stage)
+	})
+
+	t.Run("権限の段を要らない入口の state なら errUsage", func(t *testing.T) {
+		t.Parallel()
+		f := prepared(t, func(s *ciState) { s.Permissions = false })
+		_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+		require.ErrorIs(t, err, errUsage)
+		assert.NotContains(t, f.calls(), stepCIPermissions)
+	})
+
+	for name, args := range map[string][]string{
+		"-work が無い": {"-state", "s"},
+		"余分な引数がある":  {"-state", "s", "-work", "w", "x"},
+	} {
+		t.Run(name+"なら errUsage", func(t *testing.T) {
+			t.Parallel()
+			_, err := ciPermissionsStep(args, testDeps(nil), &bytes.Buffer{})
+			require.ErrorIs(t, err, errUsage)
+		})
+	}
+
+	t.Run("state を読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, err := ciPermissionsStep([]string{"-state", filepath.Join(t.TempDir(), "none.json"), "-work", "w"}, testDeps(nil), &bytes.Buffer{})
+		require.ErrorIs(t, err, errCIState)
+	})
+}
+
+func Test_ciRunPermissions(t *testing.T) {
+	t.Parallel()
+
+	state := func(t *testing.T) ciState {
+		t.Helper()
+		return ciState{Project: "tabp", Region: "ap-northeast-1", Profile: "tabp-admin-ci-plan", JSON: fileWith(t, `{"resource_changes":[]}`)}
+	}
+
+	t.Run("plan の JSON を tmp/ の下の作業ディレクトリへ写し、project と region を operand で渡し、出力をそのまま出す", func(t *testing.T) {
+		t.Parallel()
+		tool, k := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "# S3 と IAM: ok 28 件、NG 0 件\n"})
+		root := t.TempDir()
+		var out bytes.Buffer
+		require.NoError(t, ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: root, environ: []string{"PATH=" + os.Getenv("PATH"), "AWS_ACCESS_KEY_ID=outer"}}, &out, "tmp/ci-permissions"))
+		assert.Equal(t, "tabp ap-northeast-1\n", readKnob(t, k, "permissions.args"))
+		assert.JSONEq(t, `{"resource_changes":[]}`, readKnob(t, k, "permissions.plan"))
+		pwd := strings.TrimSpace(readKnob(t, k, "permissions.pwd"))
+		rootReal, err := filepath.EvalSymlinks(root)
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(pwd, filepath.Join(rootReal, "tmp", "ci-permissions", "permissions-")), pwd)
+		assert.NoDirExists(t, pwd, "作業ディレクトリは消す")
+		assert.Contains(t, readKnob(t, k, "calls.log"), stepCIPermissions+" "+filepath.Base(pwd)+" profile=tabp-admin-ci-plan ")
+		assert.Equal(t, "# S3 と IAM: ok 28 件、NG 0 件\n", out.String())
+	})
+
+	t.Run("静的な資格情報を外し、plan の role の profile だけを渡す", func(t *testing.T) {
+		t.Parallel()
+		tool, k := fakeFlow(t, nil)
+		environ := []string{"PATH=" + os.Getenv("PATH"), "AWS_ACCESS_KEY_ID=outer", "AWS_SECRET_ACCESS_KEY=s", "AWS_SESSION_TOKEN=t", "AWS_CONFIG_FILE=/x", "AWS_PROFILE=outer"}
+		require.NoError(t, ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir(), environ: environ}, &bytes.Buffer{}, "tmp/ci-permissions"))
+		env := strings.Split(readKnob(t, k, "permissions.env"), "\n")
+		for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE"} {
+			assert.False(t, slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name)
+		}
+		assert.Contains(t, env, "AWS_PROFILE=tabp-admin-ci-plan")
+		assert.NotContains(t, env, "AWS_PROFILE=outer")
+	})
+
+	t.Run("子の stdout と stderr の12桁の数字を伏せてから出す", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "out 123456789012\n", stepCIPermissions + ".stderr": "err 123456789012\n", stepCIPermissions + ".rc": "1"})
+		var out, stderr bytes.Buffer
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions")
+		require.ErrorIs(t, err, errCIPermissions)
+		assert.Equal(t, "out <account>\n", out.String())
+		assert.Equal(t, "err <account>\n", stderr.String())
+	})
+
+	t.Run("子がシグナルで終われば、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".signal": ""})
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		require.ErrorIs(t, err, toolrun.ErrTool)
+		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("bootstrap-check を組み立てられなければ、評価できなかったとして終了コード 2", func(t *testing.T) {
+		t.Parallel()
+		err := ciRunPermissions(state(t), deps{tool: command, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		assert.Equal(t, 2, exitCode(err))
+	})
+
+	for name, c := range map[string]struct {
+		mutate func(*ciState)
+		want   error
+	}{
+		"project の形が違う": {func(s *ciState) { s.Project = "-x" }, errToken},
+		"region の形が違う":  {func(s *ciState) { s.Region = "--region=x" }, errRegionMalformed},
+	} {
+		t.Run(name+"なら、bootstrap-check を起動しない", func(t *testing.T) {
+			t.Parallel()
+			tool, k := fakeFlow(t, nil)
+			s := state(t)
+			c.mutate(&s)
+			err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+			require.ErrorIs(t, err, c.want)
+			assert.Equal(t, 2, exitCode(err))
+			assert.Empty(t, readKnob(t, k, "calls.log"))
+		})
+	}
+
+	t.Run("作業ディレクトリが tmp/ の外なら errUsage", func(t *testing.T) {
+		t.Parallel()
+		tool, k := fakeFlow(t, nil)
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "../x")
+		require.ErrorIs(t, err, errUsage)
+		assert.Empty(t, readKnob(t, k, "calls.log"))
+	})
+
+	t.Run("plan の JSON が無ければ、起動せずに評価できない", func(t *testing.T) {
+		t.Parallel()
+		tool, k := fakeFlow(t, nil)
+		s := state(t)
+		s.JSON = filepath.Join(t.TempDir(), "none.json")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		assert.Equal(t, 2, exitCode(err))
+		assert.Empty(t, readKnob(t, k, "calls.log"))
+	})
+
+	for name, c := range map[string]struct {
+		rc   string
+		want error
+		code int
+	}{
+		"終了コード 1 は errCIPermissions で、終了コード 1":     {"1", errCIPermissions, 1},
+		"終了コード 2 は errCIPermissionsRun で、終了コード 2":  {"2", errCIPermissionsRun, 2},
+		"知らない終了コードは errCIPermissionsRun で、終了コード 2": {"3", errCIPermissionsRun, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": c.rc})
+			err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+			require.ErrorIs(t, err, c.want)
+			assert.Equal(t, c.code, exitCode(err))
+		})
+	}
+}
+
+func Test_permissionsRequired(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		mode, env, root string
+		want            bool
+	}{
+		"管理アカウントの identity root の plan": {ciModePlan, "admin", "identity", true},
+		"apply の入口":      {ciModeApply, "admin", "identity", false},
+		"lock を残す入口":     {ciModeHold, "admin", "identity", false},
+		"workload root":  {ciModePlan, "admin", "workload", false},
+		"管理アカウントでない env": {ciModePlan, "dev", "identity", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, permissionsRequired(c.mode, c.env, c.root))
+		})
+	}
+}
+
+func Test_maskDigits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("12桁の数字を伏せ、ほかは残す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "a <account> b 12345678901 <account>9", maskDigits("a 123456789012 b 12345678901 1234567890129"))
 	})
 }
 
@@ -691,9 +1164,19 @@ func Test_ciRunPolicy(t *testing.T) {
 		f := newFlow(t, nil)
 		require.NoError(t, f.all(ciModePlan, "identity"))
 		ls := readKnob(t, f.k, "conftest.ls")
-		for _, name := range []string{"rego", "decl.json", "layer.json", "plan.json", "p.rego"} {
+		for _, name := range []string{"rego", "decl.json", "layer.json", "p.rego", "admin-identity.json"} {
 			assert.Contains(t, ls, name)
 		}
+		assert.NotContains(t, ls, "plan.json")
+	})
+
+	t.Run("root の名前がファイル名の形でなければ、conftest を起動せずに失敗する", func(t *testing.T) {
+		t.Parallel()
+		tool, k := fakeFlow(t, nil)
+		s := ciState{Root: "../x", Out: fileWith(t, ""), JSON: fileWith(t, "{}")}
+		err := ciRunPolicy(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-policy", policyDirWith(t, map[string]string{"p.rego": onePolicy}), fileWith(t, "{}"), fileWith(t, "{}"), []string{"plan.p"})
+		require.ErrorIs(t, err, errPolicyJSON)
+		assert.NoFileExists(t, filepath.Join(k, "conftest.ls"))
 	})
 
 	for name, c := range map[string]struct {
@@ -714,7 +1197,7 @@ func Test_ciRunPolicy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tool, _ := fakeFlow(t, map[string]string{stepCIConftest + ".out": c.out})
-			s := ciState{Out: filepath.Join(t.TempDir(), "o.txt"), JSON: fileWith(t, "{}")}
+			s := ciState{Root: "admin-identity", Out: fileWith(t, ""), JSON: fileWith(t, "{}")}
 			err := ciRunPolicy(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-policy", policyDirWith(t, c.files), fileWith(t, "{}"), fileWith(t, "{}"), []string{c.ns})
 			require.ErrorIs(t, err, c.want)
 			if c.code != 0 {
@@ -726,7 +1209,7 @@ func Test_ciRunPolicy(t *testing.T) {
 	t.Run("違反の名前空間と評価できなかった名前空間が混ざれば、評価できなかった側を優先して終了コード 2", func(t *testing.T) {
 		t.Parallel()
 		tool, _ := fakeFlow(t, map[string]string{stepCIConftest + ".out": `[{"namespace":"plan.p","successes":0,"failures":[{"msg":"bad"}]}]`})
-		s := ciState{Out: filepath.Join(t.TempDir(), "o.txt"), JSON: fileWith(t, "{}")}
+		s := ciState{Root: "admin-identity", Out: fileWith(t, ""), JSON: fileWith(t, "{}")}
 		files := map[string]string{"p.rego": onePolicy, "q.rego": strings.Replace(onePolicy, "plan.p", "plan.q", 1)}
 		for _, order := range [][]string{{"plan.p", "plan.q"}, {"plan.q", "plan.p"}} {
 			err := ciRunPolicy(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-policy", policyDirWith(t, files), fileWith(t, "{}"), fileWith(t, "{}"), order)
@@ -740,10 +1223,44 @@ func Test_ciRunPolicy(t *testing.T) {
 
 	t.Run("conftest を起動できなければ ErrTool で、終了コード 2", func(t *testing.T) {
 		t.Parallel()
-		s := ciState{Out: filepath.Join(t.TempDir(), "o.txt"), JSON: fileWith(t, "{}")}
+		s := ciState{Root: "admin-identity", Out: fileWith(t, ""), JSON: fileWith(t, "{}")}
 		err := ciRunPolicy(s, deps{tool: tooltest.Missing, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-policy", policyDirWith(t, map[string]string{"p.rego": onePolicy}), fileWith(t, "{}"), fileWith(t, "{}"), []string{"plan.p"})
 		require.ErrorIs(t, err, toolrun.ErrTool)
 		assert.Equal(t, 2, exitCode(err))
+	})
+
+	t.Run("違反の文と conftest の stderr はログへ出さず全文へ置き、規則の ID と件数だけを出す", func(t *testing.T) {
+		t.Parallel()
+		tool, _ := fakeFlow(t, map[string]string{
+			stepCIConftest + ".out":    `[{"namespace":"plan.p","successes":0,"failures":[{"msg":"[PLAN-P-01] ` + account + ` が書ける"}]}]`,
+			stepCIConftest + ".stderr": "warn " + account + "\n",
+		})
+		s := ciState{Root: "admin-identity", Out: fileWith(t, ""), JSON: fileWith(t, "{}")}
+		var stdout, stderr bytes.Buffer
+		err := ciRunPolicy(s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &stdout, "tmp/ci-policy", policyDirWith(t, map[string]string{"p.rego": onePolicy}), fileWith(t, "{}"), fileWith(t, "{}"), []string{"plan.p"})
+		require.ErrorIs(t, err, errCIPolicy)
+		assert.Contains(t, stdout.String(), "診断: kind=policy; rule=[PLAN-P-01]; namespace=plan.p; count=1\n")
+		assert.Contains(t, stdout.String(), "conftest の stderr（1 行）は全文にあります")
+		assert.NotContains(t, stdout.String()+stderr.String()+err.Error(), account)
+		raw, rerr := os.ReadFile(s.Out)
+		require.NoError(t, rerr)
+		assert.Contains(t, string(raw), "warn "+account)
+		assert.Contains(t, string(raw), "plan.p: [PLAN-P-01] "+account+" が書ける")
+	})
+
+	t.Run("conftest の stderr の行数を数え、空白だけなら行数を出さない", func(t *testing.T) {
+		t.Parallel()
+		for stderrText, want := range map[string]string{"a\nb\nc\n": "conftest の stderr（3 行）は全文にあります", "\t\n": ""} {
+			tool, _ := fakeFlow(t, map[string]string{stepCIConftest + ".out": `[{"namespace":"plan.p","successes":1}]`, stepCIConftest + ".stderr": stderrText})
+			s := ciState{Root: "admin-identity", Out: fileWith(t, ""), JSON: fileWith(t, "{}")}
+			var stdout bytes.Buffer
+			require.NoError(t, ciRunPolicy(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &stdout, "tmp/ci-policy", policyDirWith(t, map[string]string{"p.rego": onePolicy}), fileWith(t, "{}"), fileWith(t, "{}"), []string{"plan.p"}))
+			if want == "" {
+				assert.NotContains(t, stdout.String(), "conftest の stderr")
+			} else {
+				assert.Contains(t, stdout.String(), want)
+			}
+		}
 	})
 }
 
@@ -805,6 +1322,19 @@ func Test_ciApplyStep(t *testing.T) {
 		t.Parallel()
 		_, err := ciApplyStep([]string{"-state", "s", "-timeout", "0s"}, testDeps(nil), &bytes.Buffer{})
 		require.ErrorIs(t, err, errUsage)
+	})
+
+	t.Run("apply の失敗の診断を、apply が書いた区間からだけ出す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIApply + ".rc": "1", stepCIApply + ".out": `{"@level":"error","@message":"Error: creating IAM Role","type":"diagnostic","diagnostic":{"severity":"error",` +
+			`"summary":"creating IAM Role (x): operation error IAM: CreateRole, https response error StatusCode: 403, RequestID: r, ` +
+			`api error AccessDenied: User: arn:aws:sts::` + account + `:assumed-role/tabp-admin-ci-apply-identity/gha is not authorized ` +
+			`to perform: iam:CreateRole on resource: x because no identity-based policy allows the iam:CreateRole action",` +
+			`"detail":"","address":"aws_iam_role.this[\"` + account + `\"]"}}` + "\n"})
+		require.Error(t, f.all(ciModeApply, "identity"))
+		assert.Equal(t, 1, strings.Count(f.stdout.String(), "診断: kind=iam-deny"), f.stdout.String())
+		assert.Contains(t, readKnob(t, filepath.Dir(f.output), "output"), "failure=apply\n")
+		f.public()
 	})
 }
 
@@ -870,6 +1400,17 @@ func Test_ciRunUpload(t *testing.T) {
 		s := ciState{Out: filepath.Join(t.TempDir(), "none.txt")}
 		require.ErrorIs(t, ciRunUpload(&s, deps{tool: tool}, &bytes.Buffer{}), errCIUpload)
 		assert.Empty(t, readKnob(t, k, "calls.log"))
+	})
+
+	t.Run("aws の stderr は、許可の文法に当たる欄だけをログへ出す", func(t *testing.T) {
+		t.Parallel()
+		denied := "\naws: [ERROR]: An error occurred (AccessDenied) when calling the PutObject operation: User: arn:aws:sts::" +
+			account + ":assumed-role/x is not authorized to perform: s3:PutObject\n"
+		tool, _ := fakeFlow(t, map[string]string{stepCIPutObject + ".rc": "254", stepCIPutObject + ".stderr": denied})
+		var stderr bytes.Buffer
+		s := ciState{Out: fileWith(t, "x"), OutBucket: "b", Key: "k", Account: account, Region: "ap-northeast-1"}
+		require.Error(t, ciRunUpload(&s, deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &bytes.Buffer{}))
+		assert.Equal(t, "診断: kind=cli; operation=PutObject; code=AccessDenied; action=s3:PutObject\n", stderr.String())
 	})
 }
 
@@ -944,11 +1485,19 @@ func Test_ciStatePaths(t *testing.T) {
 func Test_ciRequired(t *testing.T) {
 	t.Parallel()
 
-	t.Run("apply の入口だけが apply の段を要る", func(t *testing.T) {
-		t.Parallel()
-		assert.NotContains(t, ciRequired(ciModePlan), stageApply)
-		assert.Equal(t, []string{stagePrepare, stageInit, stagePlan, stagePolicy, stageApply, stageUpload}, ciRequired(ciModeApply))
-	})
+	for name, c := range map[string]struct {
+		s    ciState
+		want []string
+	}{
+		"plan の入口は apply の段を要らない":      {ciState{Mode: ciModePlan}, []string{stagePrepare, stageInit, stagePlan, stagePolicy, stageUpload}},
+		"apply の入口は apply の段を要る":       {ciState{Mode: ciModeApply}, []string{stagePrepare, stageInit, stagePlan, stagePolicy, stageApply, stageUpload}},
+		"権限の段が要る入口は、Policy の後に権限の段を要る": {ciState{Mode: ciModePlan, Permissions: true}, []string{stagePrepare, stageInit, stagePlan, stagePolicy, stagePermissions, stageUpload}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, ciRequired(c.s))
+		})
+	}
 }
 
 func Test_ciState_fail(t *testing.T) {
@@ -1149,4 +1698,9 @@ func Test_isVerdict(t *testing.T) {
 		assert.False(t, isVerdict(errCIInit))
 		assert.False(t, isVerdict(nil))
 	})
+}
+
+func summaryLine(add, chg int) string {
+	return `{"@level":"info","type":"change_summary","changes":{"add":` + strconv.Itoa(add) + `,"change":` + strconv.Itoa(chg) +
+		`,"import":0,"remove":0,"operation":"plan"}}` + "\n"
 }
