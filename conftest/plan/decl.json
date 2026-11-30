@@ -429,18 +429,6 @@
       ],
       "apply_output_bucket_policy_statements": 3,
       "instances": {
-        "admin-identity": [
-          {
-            "name": "security",
-            "state_backend": "module.state_backend_security.",
-            "deployment_identity": "module.deployment_identity_security."
-          },
-          {
-            "name": "log-archive",
-            "state_backend": "module.state_backend_log_archive.",
-            "deployment_identity": "module.deployment_identity_log_archive."
-          }
-        ],
         "state-backend": [
           {
             "name": "security",
@@ -584,7 +572,28 @@
         "aws_account_alternate_contact",
         "aws_iam_account_password_policy"
       ],
-      "allow": {},
+      "allow": {
+        "admin-identity": [
+          {"address": "module.state_backend_security.module.s3.aws_s3_bucket.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.s3.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.plan_output.aws_s3_bucket.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.plan_output.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.apply_output.aws_s3_bucket.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.apply_output.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.kms.aws_kms_key.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_security.module.kms.aws_kms_key_policy.this", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.deployment_identity_security.module.service_linked_roles.aws_iam_service_linked_role.chatbot[0]", "reason": "立ち上げを閉じる。security の identity root（env/security/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.s3.aws_s3_bucket.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.s3.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.plan_output.aws_s3_bucket.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.plan_output.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.apply_output.aws_s3_bucket.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.apply_output.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.kms.aws_kms_key.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_log_archive.module.kms.aws_kms_key_policy.this", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.deployment_identity_log_archive.module.service_linked_roles.aws_iam_service_linked_role.chatbot[0]", "reason": "立ち上げを閉じる。log-archive の identity root（env/log-archive/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"}
+        ]
+      },
       "shorten_allow": {}
     },
     "inline_arguments": {
