@@ -59,7 +59,8 @@
       "organizations:ListDelegatedAdministrators",
       "organizations:ListRoots",
       "s3:GetAccountPublicAccessBlock",
-      "s3:PutAccountPublicAccessBlock"
+      "s3:PutAccountPublicAccessBlock",
+      "sso:ListInstances"
     ],
     "documents": {
       "aws_iam_role": [
@@ -728,6 +729,7 @@
           {"action": "s3:PutObject", "reason": "plan の出力。管理アカウントの plan の出力の Bucket に書く"},
           {"action": "securityhub:ListOrganizationAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
           {"action": "ssm:GetParameter", "reason": "メンバーアカウントのメールの parameter（管理アカウント）"},
+          {"action": "sso:ListInstances", "reason": "IAM Identity Center のインスタンス（管理アカウントの API）"},
           {"action": "sts:AssumeRole", "reason": "管理アカウントの plan の role が、メンバーのこの role を引き受ける（deployment-identity/ADR-0201 決定22）"}
         ]
       }
