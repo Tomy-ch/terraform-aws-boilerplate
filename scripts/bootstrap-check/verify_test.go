@@ -28,7 +28,6 @@ func testNames(executor string) names {
 	return newNames(verifyOptions{project: testProject, region: testRegion, executor: executor}, testAccount)
 }
 
-// s3Key は、所有者を確かめる s3api の呼び出しの引数列。
 func s3Key(sub, bucket string, extra ...string) string {
 	return jsonKey(append([]string{"s3api", sub, "--bucket", bucket, "--expected-bucket-owner", testAccount}, extra...)...)
 }
@@ -204,6 +203,13 @@ func Test_names_roleARN(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", testNames("").roleARN("apply"))
+}
+
+// v1.0.0 で削除: #141
+func Test_names_breakGlassRoleARN(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass", testNames("").breakGlassRoleARN())
 }
 
 func Test_names_policyARN(t *testing.T) {

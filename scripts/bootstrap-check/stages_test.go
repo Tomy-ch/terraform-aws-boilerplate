@@ -54,7 +54,7 @@ var (
 	noExecutorDesc = "Bucket Policy に IAM user が無い（段3 で段4 の実行者を例外に入れていない）"
 	executorDesc   = "Bucket Policy の書き込みの例外（DenyObjectWriteByOthers）に、段4 の実行者 bob が在る"
 	lifecycleDesc  = "lifecycle が規則1つ（版の保持 90 日、delete marker の掃除、未完了の multipart の中止 1 日）"
-	keyPolicyDesc  = "Key Policy が、アカウントへの委任・plan と apply-identity と apply の読み書きする object に限った S3 経由の暗号操作・plan の state の復号・unlock-identity と unlock のそれぞれの lock file の復号の7文だけ"
+	keyPolicyDesc  = "Key Policy が、アカウントへの委任・plan と apply-identity と apply の読み書きする object に限った S3 経由の暗号操作・plan の state の復号・unlock-identity と unlock のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の8文だけ"
 	stage5Descs    = append(append([]string{}, encryptionDescs...),
 		"identity root の state が state の鍵の SSE-KMS で書かれている",
 		"Bucket Policy の例外に IAM user（段4 の実行者）が無い",
@@ -156,7 +156,7 @@ func encryptionResponses() map[string]awsResult {
 	}
 }
 
-// keyPolicyDoc は、state の鍵の Key Policy の7文。
+// keyPolicyDoc は、state の鍵の Key Policy の8文。8文目は break-glass の role の文。 v1.0.0 で削除: #141
 func keyPolicyDoc() string {
 	role := func(r string) string { return `"arn:aws:iam::123456789012:role/tabp-admin-ci-` + r + `"` }
 	sb, pb, ab := "arn:aws:s3:::"+testBucket, "arn:aws:s3:::"+testPlanBucket, "arn:aws:s3:::"+testApplyBucket
@@ -180,7 +180,8 @@ func keyPolicyDoc() string {
 		stmt(role("apply-identity"), rw, "StringLike", `["`+sb+`/identity/terraform.tfstate","`+sb+`/identity/terraform.tfstate.tflock","`+pb+`/apply/*"]`) + `,` +
 		stmt(role("apply"), rw, "StringLike", `["`+ab+`/*","`+sb+`/workload/terraform.tfstate","`+sb+`/workload/terraform.tfstate.tflock"]`) + `,` +
 		stmt(role("unlock-identity"), `["kms:Decrypt"]`, "StringEquals", `"`+sb+`/identity/terraform.tfstate.tflock"`) + `,` +
-		stmt(role("unlock"), `"kms:Decrypt"`, "StringEquals", `["`+sb+`/workload/terraform.tfstate.tflock"]`) +
+		stmt(role("unlock"), `"kms:Decrypt"`, "StringEquals", `["`+sb+`/workload/terraform.tfstate.tflock"]`) + `,` +
+		stmt(`"arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"`, rw, "StringLike", `["`+sb+`/identity/terraform.tfstate","`+sb+`/identity/terraform.tfstate.tflock","`+sb+`/workload/terraform.tfstate","`+sb+`/workload/terraform.tfstate.tflock"]`) +
 		`]}`
 }
 
@@ -799,23 +800,25 @@ func Test_keyPolicy(t *testing.T) {
 
 	assert.True(t, keyPolicy(doc(keyPolicyDoc()), n))
 
-	six := doc(keyPolicyDoc())
-	stmts, ok := six["Statement"].([]any)
+	seven := doc(keyPolicyDoc())
+	stmts, ok := seven["Statement"].([]any)
 	require.True(t, ok)
 
-	six["Statement"] = stmts[:6]
+	seven["Statement"] = stmts[:7]
 
 	for name, d := range map[string]map[string]any{
-		"文が6つ":                   six,
-		"委任の文が無い":                {"Statement": nil},
-		"委任の principal が違う":      swap(`"arn:aws:iam::123456789012:root"`, `"arn:aws:iam::123456789012:user/x"`),
-		"plan の書き込みに余分な action":  swap(`["kms:GenerateDataKey","kms:Decrypt"]`, `["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
-		"S3 を経由しない":              swap(`"s3.ap-northeast-1.amazonaws.com"`, `"s3.us-east-1.amazonaws.com"`),
-		"unlock の lock file が違う": swap(`"`+sb+`/identity/terraform.tfstate.tflock",`, `"`+sb+`/identity/terraform.tfstate",`),
-		"principal が2つ":          swap(`{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-apply"}`, `{"AWS":["arn:aws:iam::123456789012:role/tabp-admin-ci-apply","arn:aws:iam::123456789012:role/x"]}`),
-		"Allow でない":              swap(`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`, `{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`),
-		"復号に書き込みの演算子を使う":         swap(`"StringEquals":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"],`, `"StringLike":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals":{`),
-		"文が8つ":                   doc(strings.Replace(keyPolicyDoc(), `"Statement":[`, `"Statement":[{"Effect":"Deny","Principal":"*"},`, 1)),
+		"break-glass の文が無い（文が7つ）":        seven,
+		"break-glass の文が5つ目の object を許す": swap(`"`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals":{"kms:ViaService":"s3.ap-northeast-1.amazonaws.com"}}}]}`, `"`+sb+`/workload/terraform.tfstate.tflock","`+sb+`/other"]},"StringEquals":{"kms:ViaService":"s3.ap-northeast-1.amazonaws.com"}}}]}`),
+		"break-glass の role の名前が違う":      swap(`role/break-glass/tabp-break-glass"`, `role/break-glass/tabp-break-glass-x"`),
+		"委任の文が無い":                        {"Statement": nil},
+		"委任の principal が違う":              swap(`"arn:aws:iam::123456789012:root"`, `"arn:aws:iam::123456789012:user/x"`),
+		"plan の書き込みに余分な action":          swap(`["kms:GenerateDataKey","kms:Decrypt"]`, `["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
+		"S3 を経由しない":                      swap(`"s3.ap-northeast-1.amazonaws.com"`, `"s3.us-east-1.amazonaws.com"`),
+		"unlock の lock file が違う":         swap(`"`+sb+`/identity/terraform.tfstate.tflock",`, `"`+sb+`/identity/terraform.tfstate",`),
+		"principal が2つ":                  swap(`{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-apply"}`, `{"AWS":["arn:aws:iam::123456789012:role/tabp-admin-ci-apply","arn:aws:iam::123456789012:role/x"]}`),
+		"Allow でない":                      swap(`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`, `{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`),
+		"復号に書き込みの演算子を使う":                 swap(`"StringEquals":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"],`, `"StringLike":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals":{`),
+		"文が9つ": doc(strings.Replace(keyPolicyDoc(), `"Statement":[`, `"Statement":[{"Effect":"Deny","Principal":"*"},`, 1)),
 		"principal が文字列 * の文が在る": doc(strings.Replace(keyPolicyDoc(), `{"Sid":"root",`, `{"Effect":"Allow","Principal":"*"},{"Sid":"root",`, 1)),
 	} {
 		t.Run(name+"なら偽", func(t *testing.T) {
@@ -967,7 +970,7 @@ func Test_stage4Steps(t *testing.T) {
 		})
 	}
 
-	t.Run("Key Policy が7文でなければ NG", func(t *testing.T) {
+	t.Run("Key Policy が8文でなければ NG", func(t *testing.T) {
 		t.Parallel()
 
 		f := verifyFake(t, stage4Responses(t, stateBucketPolicy), map[string]awsResult{
