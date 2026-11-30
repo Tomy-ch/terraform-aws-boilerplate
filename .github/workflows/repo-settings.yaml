@@ -128,6 +128,11 @@ jobs:
           cache: true
           cache-dependency-path: scripts/go.sum
 
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
+
       - name: Check the settings declarations
         id: check
         shell: bash

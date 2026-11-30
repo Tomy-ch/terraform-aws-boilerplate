@@ -73,8 +73,7 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
-        # 道具を mise.lock の取得元と照合値からだけ入れる。lock に無い道具と宣言と違う版は入れずに落ちる。
-        # 版と取得元を GitHub の API に問い合わせないので、API の上限に当たらない（ADR-0503 決定2）。
+        # 道具を mise.lock の取得元と照合値からだけ入れる。API に問い合わせないので上限に当たらない（ADR-0503 決定2、README.md の「mise の導入」）。
         MISE_LOCKED: "1"
         TOOLS: ${{ inputs.tools }}
       run: |
@@ -83,3 +82,20 @@ runs:
         mise --version
         # shellcheck disable=SC2086
         mise install $TOOLS
+
+    - name: Detect Go in the requested tools
+      id: go
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        set -euo pipefail
+        # 語として探す。contains() は golangci-lint にも当たる。
+        case " ${TOOLS} " in
+          *" go "*) echo "requested=true" >> "$GITHUB_OUTPUT" ;;
+          *) echo "requested=false" >> "$GITHUB_OUTPUT" ;;
+        esac
+
+    - name: Fetch Go modules
+      if: steps.go.outputs.requested == 'true'
+      uses: ./.github/actions/go-modules
