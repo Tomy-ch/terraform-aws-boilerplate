@@ -33,3 +33,10 @@ output "member_break_glass_role" {
     path = local.break_glass_path
   }
 }
+
+# v1.0.0 まで、所有者が管理アカウントの identity root と workload root を手元から apply するための、state Bucket と鍵の
+# policy の例外（state-backend の break_glass_role_arn）が使う。 v1.0.0 で削除: #141
+output "break_glass_role_arn" {
+  description = "管理アカウントの break-glass の role の ARN。名前から組むので plan の時点で決まり、それを名指す policy は role の作成を待つ。"
+  value       = module.break_glass.role_arn
+}

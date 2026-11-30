@@ -13,8 +13,10 @@ data "aws_iam_session_context" "current" {
 }
 
 locals {
+  # break-glass の role は、v1.0.0 まで所有者が手元から apply するときの呼び出し元である。立ち上げの読み取りの role の
+  # 信頼条件は plan の role だけなので、apply-identity と同じく OrganizationAccountAccessRole を引き受ける。 v1.0.0 で削除: #141
   bootstrap_role = (
-    data.aws_iam_session_context.current.issuer_arn == module.deployment_identity.apply_identity_role_arn
+    contains([module.deployment_identity.apply_identity_role_arn, module.organization_baseline.break_glass_role_arn], data.aws_iam_session_context.current.issuer_arn)
     ? "role/OrganizationAccountAccessRole"
     : "role${module.organization_baseline.bootstrap_read_role.path}${module.organization_baseline.bootstrap_read_role.name}"
   )

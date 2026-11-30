@@ -128,6 +128,39 @@ run "apply_identity_assumes_organization_access_role" {
   }
 }
 
+# v1.0.0 で削除: #141
+run "break_glass_assumes_organization_access_role" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = { issuer_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass" }
+  }
+
+  assert {
+    condition = local.bootstrap_role_arns == {
+      security      = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
+      "log-archive" = "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"
+    }
+    error_message = "break-glass の role の session で、メンバーの provider がそのアカウントの OrganizationAccountAccessRole を引き受けていません。"
+  }
+}
+
+# break-glass の role と名前の先頭が同じ role が、OrganizationAccountAccessRole へ落ちないことを見る。 v1.0.0 で削除: #141
+run "near_break_glass_name_assumes_bootstrap_read_role" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_session_context.current
+    values = { issuer_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass-x" }
+  }
+
+  assert {
+    condition     = local.bootstrap_role_arns["security"] == "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
+    error_message = "break-glass の role でない session で、メンバーの provider が立ち上げの読み取りの role のほかを引き受けています。"
+  }
+}
+
 run "plan_assumes_bootstrap_read_role" {
   command = plan
 

@@ -53,6 +53,26 @@ variable "bootstrap_executor_user_name" {
   }
 }
 
+# v1.0.0 まで、所有者が管理アカウントの identity root と workload root を手元から apply して、昇格の待ちを縮めるための
+# 一時の例外。repository-wide/ADR-0602 決定11（state への書き込みを CI の role に限る）と食い違うことを、所有者が承知の
+# うえで置いている（2026-12-01）。v1.0.0 でこの入力と、main.tf の break-glass の書き手と鍵の文を消す。 v1.0.0 で削除: #141
+variable "break_glass_role_arn" {
+  description = "管理アカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.break_glass_role_arn == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.break_glass_role_arn))
+    error_message = "break_glass_role_arn は IAM role の ARN にしてください。user・root・ワイルドカードは受けません。"
+  }
+
+  # 管理アカウントの state Bucket にだけ置く。メンバーの state Bucket は break-glass の例外を持たない。
+  validation {
+    condition     = var.break_glass_role_arn == null || var.env == "admin"
+    error_message = "break_glass_role_arn は env が admin のときだけ渡してください。"
+  }
+}
+
 variable "state_noncurrent_version_retention_days" {
   description = "上書きされた state の版を残す日数。この日数を過ぎた版は消え、その版へは戻せない。現行版は失効させない（state-backend/ADR-0103）。"
   type        = number

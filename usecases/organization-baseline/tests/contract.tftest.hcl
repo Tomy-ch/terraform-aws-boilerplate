@@ -94,4 +94,10 @@ run "outputs" {
     condition     = output.member_break_glass_role == { name = "${var.project}-break-glass", path = "/break-glass/" }
     error_message = "member_break_glass_role が、メンバーへ配る break-glass の role の名前と path を返していません。"
   }
+
+  # v1.0.0 で削除: #141
+  assert {
+    condition     = output.break_glass_role_arn == "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass" && output.break_glass_role_arn == output.break_glass_arns[3]
+    error_message = "break_glass_role_arn が、break-glass の role の path と名前から組んだ ARN を返していません。"
+  }
 }
