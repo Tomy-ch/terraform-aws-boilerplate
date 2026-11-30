@@ -786,6 +786,11 @@ run "break_glass" {
     condition     = length(jsondecode(module.kms.key_policy).Statement) == 8
     error_message = "Key Policy が、7文に break-glass の role の1文を足した8文になっていません。"
   }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "出力の Bucket の書き手に break-glass の role が入っています。"
+  }
 }
 
 # v1.0.0 で削除: #141
@@ -816,6 +821,50 @@ run "break_glass_user" {
 
   variables {
     break_glass_role_arn = "arn:aws:iam::123456789012:user/break-glass/break-glass-1"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_empty" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = ""
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_root" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:root"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_wildcard" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/*"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# 鍵の利用者と書き手に、CI の role と同じ role を重ねない。 v1.0.0 で削除: #141
+run "break_glass_same_as_ci_role" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
   }
 
   expect_failures = [var.break_glass_role_arn]

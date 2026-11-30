@@ -71,6 +71,12 @@ variable "break_glass_role_arn" {
     condition     = var.break_glass_role_arn == null || var.env == "admin"
     error_message = "break_glass_role_arn は env が admin のときだけ渡してください。"
   }
+
+  # 同じ role を CI の役割と break-glass に渡すと、どちらの権限で走ったかを Bucket Policy と Key Policy から読めない。
+  validation {
+    condition     = var.break_glass_role_arn == null || !contains(values(var.ci_role_arns), coalesce(var.break_glass_role_arn, "-"))
+    error_message = "break_glass_role_arn に ci_role_arns の role を渡さないでください。"
+  }
 }
 
 variable "state_noncurrent_version_retention_days" {
