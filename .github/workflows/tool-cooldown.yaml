@@ -139,6 +139,11 @@ jobs:
           cache: true
           cache-dependency-path: scripts/go.sum
 
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
+
       # `mise registry` is what resolves a short name to its backend, so mise has to be present
       # even though no tool is installed here.
       - name: Setup mise

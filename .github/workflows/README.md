@@ -920,6 +920,7 @@ label を手で書き換えない —— check が拒む。
 | action | 役割 |
 | --- | --- |
 | `setup-mise` | digest を検証してから pin された mise を導入し、呼び出し側が名指しした道具を入れる |
+| `go-modules` | `scripts/go.sum` を鍵に Go のモジュールの cache を復元し、再試行つきで取得して検証し、外れたときだけ保存する |
 | `upsert-pr-comment` | マーカーによる PR コメントの upsert（既存を検出 → 更新 / 作成）。`status: success` は既存を更新するが新規は作らない |
 | `notify-detail` | 走査の Markdown 要約を所見の行だけへ削る。検出通知が、PR コメント向けの散文を運ばずに所見を名指しできる |
 | `upsert-report-issue` | 定期の報告を、title を同一性の鍵にした1件の issue へ書く。呼び出し側が `open`（作成・更新）・`close`・`keep`（何もしない）を選ぶ |
@@ -940,6 +941,26 @@ GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull R
 更新するときは、`mise.toml` の `min_version` を上げて `make pin-mise-resolve` を走らせる —— action と
 `docker/tools/Dockerfile` の版と照合値を書き、宣言とのずれは `make pin-mise-check` が落とす。
 
+### Go のモジュールの取得
+
+`scripts/` の Go の道具を建てる job は、make より前に [`go-modules`](../actions/go-modules/action.yaml) を通る。
+mise で Go を入れる job は、`setup-mise` が `tools` に `go` を語として含むときにそれを呼ぶので、workflow には
+書かない。`actions/setup-go` を使う job は、その直後に `cache: "false"` で呼ぶ —— cache は setup-go が持つ。
+
+action は次の順に進む。
+
+1. `scripts/go.sum` の hash を鍵に、module の cache を復元する。`restore-keys` は持たない —— Go は module を
+   消さないので、近い鍵から復元して保存すると、`go.sum` が変わるたびに cache が膨らむ
+2. `go -C scripts mod download` を、間を空けて最大4回試し、すべて落ちたら job を落とす。proxy.golang.org の
+   一時エラーを吸収するためで、download は cache に在る module も `go.sum` と突き合わせる
+3. `go -C scripts mod verify` で、cache の zip と展開先が download の時点から書き換わっていないことを見る。
+   verify は `go.sum` を読まないので、2 の後でなければ連鎖が閉じない
+4. 復元が外れたときだけ保存する。保存は make より前に行い、job のコードが触れた後の内容を保存しない
+
+`deploy-gate.yaml` の `deploy-source-check` は base の commit を checkout するので、その木に action が在るとは
+限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。値と本文が action と同じであることは検査が見る。`make go-modules-lint` が、action の順と
+中身、`setup-mise` からの呼び出し、`actions/setup-go` を使う job の呼び出しと、この例外の形を見る。
+
 ### キャッシュの安全性
 
 キャッシュはブランチ単位である —— run が復元するのは自分の ref のものと既定ブランチのものだけ ——
@@ -950,6 +971,9 @@ GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull R
 保存されるとき**である。`pull_request_target` と `workflow_run` は base ref の scope で走るので、そこで
 PR の head を checkout する workflow は、特権のある run が読む場所にキャッシュを残す。この2つを
 組み合わせない。信用できないコードを扱う workflow はキャッシュを切る。
+
+復元したキャッシュは、固定値と突き合わせてから使う（ADR-0103 決定11）。mise のバイナリは digest で、Go の
+module は `go.sum` で突き合わせる（[Go のモジュールの取得](#go-のモジュールの取得)）。
 
 ### PR コメントのフェンス
 

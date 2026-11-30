@@ -8,7 +8,7 @@
 ##   zizmor              zizmor.mk が持つ（lint に束ねない理由もそこにある）
 
 .PHONY: actions-lint ## GitHub Actions の定義を検査（actionlint + composite + シェル）
-actions-lint: actionlint actions-shellcheck shell-lint required-check-lint pr-comment-secret-lint actions-cutoff-lint pr-comment-fence-lint actions-mise-pin-lint tf-job-lint oidc-job-lint contents-write-lint notify-channel-lint
+actions-lint: actionlint actions-shellcheck shell-lint required-check-lint pr-comment-secret-lint actions-cutoff-lint pr-comment-fence-lint actions-mise-pin-lint go-modules-lint tf-job-lint oidc-job-lint contents-write-lint notify-channel-lint
 
 .PHONY: actionlint ## workflow の構文と run: のシェルを検査
 actionlint:
@@ -57,3 +57,7 @@ pr-comment-fence-lint:
 .PHONY: actions-mise-pin-lint ## mise 導入 action の版・digest・キャッシュキーの三点一致を検査
 actions-mise-pin-lint:
 	@$(call RUN_SCRIPT,actions-mise-pin-lint,)
+
+.PHONY: go-modules-lint ## Go のモジュールの取得が go-modules の action を通り、復元した cache を go.sum と突き合わせることを検査
+go-modules-lint:
+	@$(call RUN_SCRIPT,go-modules-lint,)

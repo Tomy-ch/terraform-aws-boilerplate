@@ -123,6 +123,27 @@ jobs:
           cache: true
           cache-dependency-path: scripts/go.sum
 
+      # base の commit の木に .github/actions/go-modules が在るとは限らないので、download は inline に持つ。
+      - name: Download Go modules
+        shell: bash
+        env:
+          ATTEMPTS: "4"
+          DELAY_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            if go -C scripts mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then
+              wait=$((DELAY_SECONDS * attempt))
+              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
+              sleep "$wait"
+            fi
+          done
+          echo "::error::go mod download failed ${ATTEMPTS} times"
+          exit 1
+
       - name: Check the source of the deploy branch
         env:
           BASE_REF: ${{ github.base_ref }}
