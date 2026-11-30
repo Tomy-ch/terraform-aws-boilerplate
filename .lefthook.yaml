@@ -99,6 +99,16 @@ pre-commit:
         - ".makefiles/host-tools.mk"
       run: make versions-check
 
+    # 何を見るかは scripts/README.md の pin-mise 行が持つ。
+    pin-mise-check:
+      glob:
+        - "mise.toml"
+        - "docker/tools/Dockerfile"
+        - ".github/actions/setup-mise/action.yaml"
+        - "scripts/pin-mise/*.go"
+        - "scripts/lib/misetoml/*.go"
+      run: make pin-mise-check
+
     # 何を見るかは scripts/README.md の pin-pnpm 行と .makefiles/docker/node-tools.mk が持つ。
     pin-pnpm-check:
       glob:

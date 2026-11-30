@@ -923,7 +923,8 @@ GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull R
 分け合い、上限に当たった job が落ちる（ADR-0503 決定2）。lock に無い道具と宣言と違う版は入れずに落ちる。
 版を変えたら `make mise-lock` で lock を書き直す。lock と宣言のずれは `make versions-check` が落とす。
 `make actions-mise-pin-lint` が、action の版・digest・キャッシュキーの三点の不一致を拒む。mise 自身を
-更新するときは、release の `SHASUMS256.txt` から checksum を取り、三点を同時に更新する。
+更新するときは、`mise.toml` の `min_version` を上げて `make pin-mise-resolve` を走らせる —— action と
+`docker/tools/Dockerfile` の版と照合値を書き、宣言とのずれは `make pin-mise-check` が落とす。
 
 ### キャッシュの安全性
 

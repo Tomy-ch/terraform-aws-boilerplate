@@ -1,4 +1,4 @@
-// Package misetoml は mise.toml の `[tools]` が宣言する版と、`[settings]` の `disable_tools` を読みます。
+// Package misetoml は mise.toml の `[tools]` が宣言する版と、`[settings]` の `disable_tools` と、最上位の `min_version` を読みます。
 //
 // **この宣言を読む実装をここ1つに保ちます。** 同じ表を複数の実装が各々の正規表現で読むと、
 // 一方だけが読める宣言が生まれ、もう一方は黙ってその道具を検査の対象から外します。落ちるのは
@@ -34,6 +34,8 @@ var (
 	ErrInvalidDisableTools = xerrors.New("mise.toml の [settings] の disable_tools を解釈できません")
 	// ErrInvalidLockfilePlatforms は `[settings]` の lockfile_platforms を読めない場合のエラー。
 	ErrInvalidLockfilePlatforms = xerrors.New("mise.toml の [settings] の lockfile_platforms を解釈できません")
+	// ErrInvalidMinVersion は最上位の min_version を読めない場合のエラー。
+	ErrInvalidMinVersion = xerrors.New("mise.toml の min_version を解釈できません")
 )
 
 var (
@@ -45,7 +47,8 @@ var (
 	tableRe = regexp.MustCompile(
 		`^(?:"([^"]+)"|(` + BareKeyPattern + `))\s*=\s*\{.*\bversion\s*=\s*"([^"]+)".*\}\s*(?:#.*)?$`,
 	)
-	// settingItemRe は `[settings]` の1行の配列の要素。
+	// minVersionRe は最上位の `min_version = "値"`。
+	minVersionRe  = regexp.MustCompile(`^(?:"min_version"|'min_version'|min_version)\s*=\s*"([^"]+)"\s*(?:#.*)?$`)
 	settingItemRe = regexp.MustCompile(`^"([^"]+)"$`)
 )
 
@@ -150,6 +153,56 @@ func LockfilePlatformsFile(path string) ([]string, bool, error) {
 	return settingListFile(path, LockfilePlatforms)
 }
 
+// MinVersion は、節の見出しより前に置いた最上位の min_version の値を返します。2つ目の戻り値は宣言が在ったかどうかです。
+//
+// 受け付けるのは `min_version = "値"` の1行だけです。表の形（`{ hard = ..., soft = ... }`）、dotted key、重複は
+// ErrInvalidMinVersion にします。節の中の同名のキーは別の宣言なので数えません。
+func MinVersion(content []byte) (string, bool, error) {
+	keyRe := regexp.MustCompile(`^(?:"min_version"|'min_version'|min_version)\s*[=.]`)
+
+	value, found, section := "", false, ""
+	sc := bufio.NewScanner(bytes.NewReader(content))
+	for lineNo := 1; sc.Scan(); lineNo++ {
+		line := strings.TrimSpace(sc.Text())
+		if m := sectionRe.FindStringSubmatch(line); m != nil {
+			section = sectionName(m[1])
+
+			continue
+		}
+		if section != "" || !keyRe.MatchString(line) {
+			continue
+		}
+		where := strconv.Itoa(lineNo) + "行目: " + line
+		if found {
+			return "", false, xerrors.Wrap(ErrInvalidMinVersion, "重複した宣言 "+where)
+		}
+		m := minVersionRe.FindStringSubmatch(line)
+		if m == nil {
+			return "", false, xerrors.Wrap(ErrInvalidMinVersion, where)
+		}
+		value, found = m[1], true
+	}
+	if err := sc.Err(); err != nil {
+		return "", false, xerrors.Wrap(err, "mise.toml の走査")
+	}
+
+	return value, found, nil
+}
+
+// MinVersionFile は path を読んで MinVersion します。
+func MinVersionFile(path string) (string, bool, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return "", false, xerrors.Wrap(err, path)
+	}
+	value, found, err := MinVersion(data)
+	if err != nil {
+		return "", false, xerrors.Wrap(err, path)
+	}
+
+	return value, found, nil
+}
+
 // settingList は `[settings]` の key が並べる文字列を、書かれた順で返します。
 //
 // 受け付けるのは `[settings]` の中の1行の文字列の配列だけです。複数行の配列、重複した宣言、
@@ -248,8 +301,7 @@ func parseSettingList(listRe *regexp.Regexp, line string) ([]string, bool) {
 //
 // **TOML は角括弧の内側の空白を許し、引用符付きの table 名も許す。** `[ tools ]` も `["tools"]`
 // も `[tools]` と同じ table である。正規化しないと、有効な別表記が「`[tools]` ではない節」に
-// なり、**その中身が丸ごと読み飛ばされたうえでエラーも出ない** —— 解釈できない行をエラーに
-// する本パッケージの規律が、節見出しの表記ゆれには及ばないまま抜ける。
+// なり、**その中身が丸ごと読み飛ばされたうえでエラーも出ない**。
 func sectionName(raw string) string {
 	name := strings.TrimSpace(raw)
 	for _, quote := range []string{`"`, `'`} {
