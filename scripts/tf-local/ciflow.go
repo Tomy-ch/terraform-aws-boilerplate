@@ -132,9 +132,15 @@ type ciState struct {
 	Drift   []driftItem `json:"drift"`
 	Count   int         `json:"count"`
 	Digest  string      `json:"digest"`
+	// 以下は手元の apply の入口（local）だけが使う。Commit は plan した HEAD、PlanSHA は Policy を通った plan の
+	// ファイルの SHA-256。 v1.0.0 で削除: #141
+	Commit  string `json:"commit"`
+	PlanSHA string `json:"plan_sha"`
 }
 
-var ciModes = []string{ciModePlan, ciModeApply, ciModeHold, ciModeDrift}
+var ciModes = []string{ciModePlan, ciModeApply, ciModeHold, ciModeDrift,
+	ciModeLocal, // v1.0.0 で削除: #141
+}
 
 func loadCIState(path string) (ciState, error) {
 	raw, err := readInRoot(path)
@@ -347,14 +353,19 @@ func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile,
 	if err != nil {
 		return s, err
 	}
-	if s.Account, err = accountOf(strings.TrimSpace(string(identity))); err != nil {
+	if mode == ciModeLocal { // v1.0.0 で削除: #141
+		s.Account, err = breakGlassAccount(strings.TrimSpace(string(identity)), project)
+	} else {
+		s.Account, err = accountOf(strings.TrimSpace(string(identity)))
+	}
+	if err != nil {
 		return s, err
 	}
 	bucket, err := bucketName(project, env, "tfstate", s.Account, s.Region)
 	if err != nil {
 		return s, err
 	}
-	if mode != ciModeHold {
+	if mode != ciModeHold && mode != ciModeLocal { // ciModeLocal は v1.0.0 で削除: #141
 		if s.OutBucket, err = bucketName(project, env, ciOutputBucketKind(mode, root), s.Account, s.Region); err != nil {
 			return s, err
 		}
@@ -436,6 +447,9 @@ func ciInitStep(args []string, d deps) (string, error) {
 func ciRunInit(s ciState, d deps) error {
 	if !slices.Contains(s.Done, stagePrepare) || len(s.InitArgs) == 0 {
 		return xerrors.Wrap(errCIState, "prepare が終わっていません")
+	}
+	if s.Mode == ciModeLocal && !slices.Contains(s.Done, stageTree) { // v1.0.0 で削除: #141
+		return xerrors.Wrap(errCIState, "作業ツリーの確認（local-tree）が終わっていません")
 	}
 	f, err := appendOut(s)
 	if err != nil {

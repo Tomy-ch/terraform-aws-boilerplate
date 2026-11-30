@@ -20,12 +20,7 @@ import (
 )
 
 // 人の手元の入口（local.mk）の段。1回の起動は1つの目的を持ち、その目的の道具だけを起動する（ADR-0702 決定24）。
-//
-//	local-prepare は aws だけを起動し、init に渡す値（Bucket 名と state の鍵）を算出して state のファイルに書く。
-//	local-init は terraform だけを起動し、state のファイルの値で init する。
-//	local-plan は terraform だけを起動し、lock を取らずに plan して、log を所有者だけが読める権限で作り直す。
-//
-// 起動の引数は段ごとに固定で、値は環境変数（AWS_REGION・TF_CLI_ARGS_init）と、aws の入力の JSON のファイルで渡す。
+// 段ごとの目的は localPrepare・localInit・localPlan の doc が、起動の引数と値の渡し方は command の doc が持つ。
 
 const (
 	stepCallerIdentity = "sts-caller-identity"
@@ -97,6 +92,18 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 	case stepGitCatFile:
 		// object の名前は stdin の1行（<commit>:<path>）。
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "cat-file", "--batch")
+	// 手元の apply の入口の git の段。 v1.0.0 で削除: #141
+	case stepLocalFetch:
+		// refspec は stdin の行（fetchRefspecs）。shallow にしない（HEAD から線へ辿れるかを見る）。
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "--no-recurse-submodules", "--prune", "--quiet", "--stdin", "origin")
+	case stepLocalStatus:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+	case stepLocalHead:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
+	case stepLocalRefs:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(refname)", originRefPrefix)
+	case stepLocalContains:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", originRefPrefix)
 	default:
 		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color")
 	}
@@ -106,8 +113,7 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 	return cmd
 }
 
-// commandAt は、root をリポジトリ直下とする toolFunc の実物です。bootstrap-check の段だけを permissionsCommand で組み、
-// ほかの段は command に渡します。
+// commandAt は、root をリポジトリ直下とする toolFunc の実物です。
 func commandAt(root string) toolFunc {
 	return func(ctx context.Context, dir string, env []string, step string, operands ...string) *exec.Cmd {
 		if step != stepCIPermissions {
@@ -191,7 +197,7 @@ func runTool(tool toolFunc, dir string, env []string, step string, stderr io.Wri
 	return out.Bytes(), nil
 }
 
-// localPrepare は、aws を起動して init に渡す値を算出し、out へ書きます。値を決められなければ何も書きません。
+// localPrepare は、aws を起動して init に渡す値（Bucket 名と state の鍵）を算出し、out へ書きます。値を決められなければ何も書きません。
 func localPrepare(args []string, d deps, stderr io.Writer) (string, error) {
 	fs := flag.NewFlagSet("local-prepare", flag.ContinueOnError)
 	fs.SetOutput(stderr)
