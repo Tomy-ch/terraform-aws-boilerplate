@@ -1,6 +1,6 @@
 # ADR-0204: IAM Identity Center の permission set を閉じた一覧で持ち、管理アカウントへは USER、メンバーへは GROUP で割り当てる
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-27
 - Scope: organization-baseline
 - Related: repository-wide/ADR-0207, repository-wide/ADR-0301, repository-wide/ADR-0602, repository-wide/ADR-0604, organization-baseline/ADR-0001, organization-baseline/ADR-0201, deployment-identity/ADR-0201
