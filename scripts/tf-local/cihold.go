@@ -78,7 +78,7 @@ func (l lockTarget) etag(d deps, work string) (string, error) {
 
 // read は、読んだ版の ETag を条件に lock file を読み、属性と中身を返します。
 func (l lockTarget) read(d deps, work, etag string) ([]byte, []byte, error) {
-	meta, err := s3Call(d, work, l.env, stepS3GetObject, map[string]string{"Bucket": l.bucket, "Key": l.key, "IfMatch": etag, "ExpectedBucketOwner": l.account})
+	meta, err := ciRunTool(d.tool, work, l.env, stepS3GetObject, d.stderr, l.bucket, l.key, etag, l.account)
 	if err != nil {
 		return nil, nil, err
 	}
