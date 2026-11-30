@@ -27,6 +27,18 @@
       },
       {
         "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_policy.governance_read_2",
+        "after": "aws_iam_role_policy.apply_identity",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_policy.governance_3",
+        "after": "aws_iam_role_policy.apply_identity",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
         "resource": "aws_iam_policy.members",
         "after": "aws_iam_role_policy.apply_identity",
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
@@ -76,6 +88,18 @@
       {
         "module": "usecases/deployment-identity/internal/github-oidc",
         "resource": "aws_iam_role_policy_attachments_exclusive.this",
+        "after": "aws_iam_role_policy_attachment.governance_read_2",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_role_policy_attachments_exclusive.this",
+        "after": "aws_iam_role_policy_attachment.governance_3",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_role_policy_attachments_exclusive.this",
         "after": "aws_iam_role_policy_attachment.members",
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
       },
@@ -101,6 +125,12 @@
         "module": "usecases/deployment-identity/internal/github-oidc",
         "resource": "aws_iam_role_policy_attachments_exclusive.this",
         "after": "aws_iam_role_policy_attachment.plan_workload_read",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_role_policy_attachments_exclusive.this",
+        "after": "aws_iam_role_policy_attachment.plan_governance_read_2",
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
       },
       {

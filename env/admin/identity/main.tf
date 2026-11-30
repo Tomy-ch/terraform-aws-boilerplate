@@ -32,6 +32,9 @@ module "deployment_identity" {
 
   bootstrap_read_role          = module.organization_baseline.bootstrap_read_role
   bootstrap_member_account_ids = module.organization_baseline.bootstrapping_account_ids
+
+  identity_center_instance_arn       = module.organization_baseline.identity_center_instance_arn
+  identity_center_member_account_ids = module.organization_baseline.identity_center_instance_arn == null ? {} : module.organization_baseline.account_ids
 }
 
 module "organization_baseline" {

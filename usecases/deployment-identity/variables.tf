@@ -128,3 +128,26 @@ variable "bootstrap_member_account_ids" {
     error_message = "bootstrap_member_account_ids は、メンバーの env（dev / stg / prd / sandbox / security / log-archive）から12桁のアカウント ID への対応にしてください。"
   }
 }
+
+variable "identity_center_instance_arn" {
+  description = "IAM Identity Center のインスタンスの ARN（`organization-baseline` の `identity_center_instance_arn`）。管理アカウント（`admin`）でだけ渡す。`null` なら Identity Center の権限を置かない。渡すと、plan と apply-identity の role に permission set・付与・割当の読み取りを、apply-identity の role にその作成と設定と、管理アカウントの Identity Center の role への書き込みを許す。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.identity_center_instance_arn == null || can(regex("^arn:aws[a-z-]*:sso:::instance/(sso)?ins-[a-zA-Z0-9.-]{16}$", var.identity_center_instance_arn))
+    error_message = "identity_center_instance_arn は IAM Identity Center のインスタンスの ARN（arn:<partition>:sso:::instance/ssoins-<16文字>）にしてください。"
+  }
+}
+
+variable "identity_center_member_account_ids" {
+  description = "メンバーアカウントの env から ID への対応（`organization-baseline` の `account_ids`）。`identity_center_instance_arn` を渡すときだけ空でない値を渡せる。Identity Center の割当の Resource を、管理アカウントとこのアカウントに限る。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for k, v in var.identity_center_member_account_ids : contains(["dev", "stg", "prd", "sandbox", "security", "log-archive"], k) && can(regex("^[0-9]{12}$", v))])
+    error_message = "identity_center_member_account_ids は、メンバーの env（dev / stg / prd / sandbox / security / log-archive）から12桁のアカウント ID への対応にしてください。"
+  }
+}
