@@ -849,22 +849,17 @@ func Test_checkJob(t *testing.T) {
 		})
 	}
 
-	t.Run("CI_ROLE の役割は usecases/deployment-identity の role と一致する", func(t *testing.T) {
+	t.Run("CI_ROLE の役割は登録簿の role と一致する", func(t *testing.T) {
 		t.Parallel()
 
-		tf, err := os.ReadFile(filepath.Join("..", "..", "usecases", "deployment-identity", "internal", "github-oidc", "main.tf"))
-		require.NoError(t, err)
-		var declared []string
-		for _, m := range regexp.MustCompile(`"\$\{var\.name_prefix\}-ci-([a-z-]+)"`).FindAllStringSubmatch(string(tf), -1) {
-			declared = append(declared, m[1])
-		}
+		roles := cientry.Roles()
+		require.NotEmpty(t, roles)
 		alt := regexp.MustCompile(`\(([a-z|-]+)\)`).FindStringSubmatch(ciRole.String())
 		require.NotNil(t, alt)
-		accepted := strings.Split(alt[1], "|")
-		slices.Sort(declared)
-		slices.Sort(accepted)
-		assert.NotEmpty(t, declared)
-		assert.Equal(t, declared, accepted)
+		assert.Equal(t, slices.Sorted(slices.Values(roles)), slices.Sorted(slices.Values(strings.Split(alt[1], "|"))))
+		for _, r := range roles {
+			assert.True(t, ciRole.MatchString("CI_ROLE="+r+" "), r)
+		}
 	})
 
 	t.Run("資格情報の step に RUNNER_MODE=host が無くても違反ではない", func(t *testing.T) {
