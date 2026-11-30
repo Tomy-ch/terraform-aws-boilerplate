@@ -6,7 +6,7 @@
 
 - メンバーの provider は、apply-identity の role の session では `OrganizationAccountAccessRole` を、それ以外の session では立ち上げの読み取りの role（`/bootstrap/<project>-bootstrap-read`）を引き受ける
 - 立ち上げの中のアカウントは、`env/admin/identity/main.tf` の `bootstrapping` にあるものだけである。外したアカウントでは、SCP（`deny-bootstrap-role`）と管理アカウントの IAM の Allow の両方から引き受けが消える
-- デプロイブランチ `<env>` と environment は、`env/<env>/` の root とその apply の job が在るまで、CI の role の信頼条件の宛先であるだけで、merge しても何も apply しない
+- メンバーアカウントの identity root（`env/<env>/identity`）は、立ち上げで作った構成物を `import` block で取り込む。デプロイブランチ `<env>` への昇格の merge で、その root の apply の job（`terraform-apply-<env>.yaml`）が取り込みを apply する
 - 立ち上げの module が `env/admin/identity` に在る間は、新しいリポジトリの bootstrap の段2-4 を行えない（[`bootstrap.md`](bootstrap.md) の 2-5）
 
 | 実施者 | 担当 |
@@ -47,15 +47,30 @@
 2. `make setup-organization-baseline-stack-instances-check PROFILE=<管理アカウントの profile>` で、立ち上げの読み取りの StackSet の stack instance が、立ち上げの中のアカウントで `CURRENT` であることを確かめる
 3. すぐに、`state_backend.instances` からそのアカウントの `creating` を外す Pull Request を作る。作成を終えた鍵に `creating` が残ると、すべての Pull Request の `plan-admin-identity` が `PLAN-SBW-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が、変更を示さず、`plan.state_backend_write_deny` をすべて通ることを確かめ、Pull Request に書く
 
-### 3.3 立ち上げを閉じる
+### 3.3 メンバーアカウントの identity root への取り込み
 
-メンバーアカウントの identity root（`env/<env>/identity`）が、そのアカウントの `state-backend`・`deployment-identity` を `import` block で取り込み、その root の CI の plan が変更なしを示した後に行う（[ADR-0604](../adr/0604-state-split-by-apply-role.md) 決定6）。
+`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認が歯止めである。
+
+その Pull Request の merge の後に、次を行う。`<env>` は `security` と `log-archive` のそれぞれである。
+
+1. リポジトリの管理者が `make apply-branch-protection` で、`deploy-<env>` の ruleset に `plan-<env>-identity` を足す
+2. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を昇格の Pull Request に書く
+3. release から `<env>` への昇格の Pull Request で、`plan-<env>-identity` が上と同じ件数を示すことを確かめてから merge する。merge の後の `apply-<env>-identity` の job が成功したことを確かめる
+4. 次の Pull Request の CI の `plan-<env>-identity` が変更なしを示すことを確かめ、Pull Request に書く
+5. lock の解除を一度試す。`gh workflow run terraform-lock-hold-<env>.yaml --ref <env>` の run が終わった後に `gh workflow run terraform-unlock-<env>.yaml --ref <env>` を走らせ、次の apply の run が変更なしで成功することを確かめる。run の URL を、立ち上げを閉じる Pull Request に書く
+
+取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
+
+### 3.4 立ち上げを閉じる
+
+3.3 の4（メンバーの identity root の plan が変更なし）と5（lock の解除の試行）の後に行う（[ADR-0604](../adr/0604-state-split-by-apply-role.md) 決定6）。
 
 1. 1つの Pull Request で、`env/admin/identity` の次を同時に変える。`bootstrapping` から外すだけでは、provider と module が外したアカウントの ID を読めず、identity root の plan が落ちる
    - `bootstrapping` からそのアカウントの env を外す
    - そのアカウントの `module.state_backend_<env>`・`module.deployment_identity_<env>` を、`removed` block（`destroy = false`）に替える
-   - そのアカウントの provider を消す
+   - そのアカウントの provider から `assume_role` を外し、alias だけを残す。`removed` の管理からの除外にも、state に記録した元の provider の設定が要る。除外はメンバーの API を呼ばないので、引き受けは要らない
    - `conftest/plan/decl.json` の `state_backend.instances` の `admin-identity` から、そのアカウントの要素を消す。配列が空になるなら `admin-identity` のキーごと、`instances` が空になるなら `instances` ごと消す
    - `conftest/plan/decl.json` の `stateful_protection.allow` の `admin-identity`（形は [`conftest/plan/README.md`](../../conftest/plan/README.md) の `stateful_protection` の行）に、`removed` にした保護の型の resource の address と理由を足す。管理からの除外は、許可の宣言が無いと Policy Test（`plan.stateful_protection`）が落とす。閉じ終えた後の変更で、その項目を取り除く
-   - [`scripts/check-plan-bootstrapping.expected`](scripts/check-plan-bootstrapping.expected) から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す
+   - `docs/setup/scripts/check-plan-bootstrapping.expected` から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す。[`scripts/check-plan.expected`](scripts/check-plan.expected) には、そのアカウントへの `deny-bootstrap-role` の付与（`aws_organizations_policy_attachment.this["deny-bootstrap-role/<env>"]`）を足す
 2. その Pull Request の CI の `plan-admin-identity` が、そのアカウントの resource の削除を示さないことを確かめ、Pull Request に書く
+3. その Pull Request を admin へ昇格して apply した後、`removed` block、そのアカウントの provider、`stateful_protection.allow` の `admin-identity` の項目を消す Pull Request を作る。その Pull Request の CI の `plan-admin-identity` が変更なしを示すことを確かめ、Pull Request に書く

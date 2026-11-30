@@ -849,22 +849,17 @@ func Test_checkJob(t *testing.T) {
 		})
 	}
 
-	t.Run("CI_ROLE の役割は usecases/deployment-identity の role と一致する", func(t *testing.T) {
+	t.Run("CI_ROLE の役割は登録簿の role と一致する", func(t *testing.T) {
 		t.Parallel()
 
-		tf, err := os.ReadFile(filepath.Join("..", "..", "usecases", "deployment-identity", "internal", "github-oidc", "main.tf"))
-		require.NoError(t, err)
-		var declared []string
-		for _, m := range regexp.MustCompile(`"\$\{var\.name_prefix\}-ci-([a-z-]+)"`).FindAllStringSubmatch(string(tf), -1) {
-			declared = append(declared, m[1])
-		}
+		roles := cientry.Roles()
+		require.NotEmpty(t, roles)
 		alt := regexp.MustCompile(`\(([a-z|-]+)\)`).FindStringSubmatch(ciRole.String())
 		require.NotNil(t, alt)
-		accepted := strings.Split(alt[1], "|")
-		slices.Sort(declared)
-		slices.Sort(accepted)
-		assert.NotEmpty(t, declared)
-		assert.Equal(t, declared, accepted)
+		assert.Equal(t, slices.Sorted(slices.Values(roles)), slices.Sorted(slices.Values(strings.Split(alt[1], "|"))))
+		for _, r := range roles {
+			assert.True(t, ciRole.MatchString("CI_ROLE="+r+" "), r)
+		}
 	})
 
 	t.Run("資格情報の step に RUNNER_MODE=host が無くても違反ではない", func(t *testing.T) {
@@ -1373,6 +1368,8 @@ func Test_checkDetection(t *testing.T) {
 			"always() だけ":    "always() && ",
 			"cancelled() だけ": "cancelled() && ",
 			"failure() だけ":   "failure() && ",
+			"Always() だけ":    "Always() && ",
+			"always ( ) だけ":  "always ( ) && ",
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -2571,6 +2568,32 @@ func Test_makeRun(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, c.want, re.MatchString(c.line))
+		})
+	}
+}
+
+func Test_escapesFailure(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		cond string
+		want bool
+	}{
+		"always()":      {"${{ always() && needs.g.result == 'success' }}", true},
+		"関数名の大小を問わない":   {"${{ Always() && needs.g.result == 'success' }}", true},
+		"名前と括弧の間の空白":    {"${{ CANCELLED ( ) && needs.g.result == 'success' }}", true},
+		"failure()":     {"failure() && needs.g.result == 'success'", true},
+		"論理和":           {"needs.g.result == 'success' || github.ref_name == 'x'", true},
+		"否定":            {"!github.event.repository.fork && needs.g.result == 'success'", true},
+		"!= の比較は否定ではない": {"needs.g.result == 'success' && github.ref_name != 'x'", false},
+		"関数名を含む別の識別子は呼び出しではない": {"needs.g.result == 'success' && needs.notalways.result == 'success'", false},
+		"success() だけ": {"success() && needs.g.result == 'success'", false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, escapesFailure(c.cond))
 		})
 	}
 }

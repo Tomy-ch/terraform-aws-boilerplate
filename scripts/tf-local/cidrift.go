@@ -174,7 +174,7 @@ func ciDriftTargetStep(args []string, d deps, stdout io.Writer) (string, error) 
 	if *env == "" || fs.NArg() > 0 {
 		return "", errUsage
 	}
-	if !tokenPattern.MatchString(*env) {
+	if !cientry.ValidEnv(*env) {
 		return "", errToken
 	}
 	branch, err := deployBranch(d.root, *env)

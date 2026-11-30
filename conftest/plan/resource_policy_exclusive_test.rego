@@ -284,6 +284,12 @@ test_violation_counted_policy_not_read_as_document if {
 }
 
 # メンバーアカウントの instance（decl.json の state_backend.instances）。宣言した root の名前のファイルでだけ数える。
+# メンバーの instance の宣言。decl.json の admin-identity の宣言は立ち上げを閉じて外したので、テストが持つ。
+member_instances := {"admin-identity": [
+	{"name": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
+	{"name": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
+]}
+
 member_of(x, prefix, account, env) := json.unmarshal(strings.replace_n(
 	{"module.state_backend.": prefix, "123456789012": account, "tabp-admin-": sprintf("tabp-%s-", [env]), "-id\"": sprintf("-%s-id\"", [env])},
 	json.marshal(x),
@@ -298,7 +304,7 @@ admin_identity(rcs) := [{"path": "input/admin-identity.json", "contents": {"plan
 members := array.concat(security(array.concat(targets, declared)), log_archive(array.concat(targets, declared)))
 
 member_messages(extra) := msgs if {
-	msgs := gate.deny with input as admin_identity(array.concat(array.concat(array.concat(targets, declared), members), extra))
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(array.concat(targets, declared), members), extra))
 }
 
 test_pass_member_policies_on_their_resources if {
@@ -313,19 +319,19 @@ test_violation_undeclared_policy_on_a_member_bucket if {
 test_violation_canonical_policy_on_a_member_bucket if {
 	moved := rc("aws_s3_bucket_policy", state_bucket_policy, {"bucket": "state-security-id"})
 	rcs := array.concat(array.concat(targets, [moved, declared[1], declared[2], declared[3]]), members)
-	msgs := gate.deny with input as admin_identity(rcs)
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(rcs)
 	fixture.has(sprintf("[PLAN-RPE-02] input/admin-identity.json: 宣言した %s が %s を指していません", [state_bucket_policy, state_bucket]), msgs)
 }
 
 test_violation_member_declaration_absent_from_its_root if {
-	msgs := gate.deny with input as admin_identity(array.concat(array.concat(targets, declared), security(array.concat(targets, declared))))
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), security(array.concat(targets, declared))))
 	fixture.has(sprintf("[PLAN-RPE-00] admin-identity の instance log-archive: 宣言の policy_plan.state_backend.key_policy の %s が入力にありません", [log_archive(key_policy)]), msgs)
 	not fixture.has("[PLAN-RPE-00] admin-identity の instance security:", msgs)
 }
 
 test_violation_member_declaration_only_in_another_file if {
 	inp := array.concat(admin_identity(array.concat(array.concat(targets, declared), security(array.concat(targets, declared)))), fixture.plan(log_archive(array.concat(targets, declared))))
-	fixture.has("[PLAN-RPE-00] admin-identity の instance log-archive: ", gate.deny) with input as inp
+	fixture.has("[PLAN-RPE-00] admin-identity の instance log-archive: ", gate.deny) with data.policy_plan.state_backend.instances as member_instances with input as inp
 }
 
 test_violation_undeclared_instance if {
@@ -362,18 +368,18 @@ creating(x) := created(x, {}, ["bucket", "policy"]) if x.type == "aws_s3_bucket_
 creating(x) := created(x, {}, ["key_id", "policy"]) if x.type == "aws_kms_key_policy"
 
 test_pass_member_policies_created_with_their_resources if {
-	count(gate.deny) == 0 with input as admin_identity(array.concat(array.concat(targets, declared), [creating(x) | some x in members]))
+	count(gate.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), [creating(x) | some x in members]))
 }
 
 # 作成の plan でも、宣言の外の policy が作る Bucket を指すかを読めなければ落とす。
 test_violation_undeclared_policy_with_unknown_target_while_creating if {
 	u := unknown("aws_s3_bucket_policy", "module.evil.aws_s3_bucket_policy.x", "bucket")
-	msgs := gate.deny with input as admin_identity(array.concat(array.concat(array.concat(targets, declared), [creating(x) | some x in members]), [u]))
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(array.concat(targets, declared), [creating(x) | some x in members]), [u]))
 	fixture.has("[PLAN-RPE-01] input/admin-identity.json: module.evil.aws_s3_bucket_policy.x がどの resource を指すかを plan で読めません", msgs)
 }
 
 member_statement_messages(plan_n, apply_n) := {m |
-	some m in gate.deny with input as admin_identity(array.concat(array.concat(targets, declared), array.concat(security(with_documents(plan_n, apply_n)), log_archive(array.concat(targets, declared)))))
+	some m in gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), array.concat(security(with_documents(plan_n, apply_n)), log_archive(array.concat(targets, declared)))))
 	startswith(m, "[PLAN-RPE-03]")
 }
 
@@ -387,7 +393,7 @@ test_violation_member_statement_counts if {
 }
 
 test_violation_member_counted_policy_not_read_as_document if {
-	msgs := gate.deny with input as admin_identity(array.concat(array.concat(targets, declared), members)) with data.policy_plan.documents as {}
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), members)) with data.policy_plan.documents as {}
 	fixture.has(sprintf("[PLAN-RPE-03] 文の数を宣言した %s が入力に在るのに、policy の文書として読まれていません", [security(apply_bucket_policy)]), msgs)
 	fixture.has(sprintf("[PLAN-RPE-03] 文の数を宣言した %s が入力に在るのに、policy の文書として読まれていません", [log_archive(output_bucket_policy)]), msgs)
 }
@@ -398,9 +404,11 @@ test_pass_removed_members_forgotten if {
 		{"op": "replace", "path": "/change/actions", "value": ["forget"]},
 		{"op": "add", "path": "/change/before", "value": x.change.after},
 		{"op": "replace", "path": "/change/after", "value": null},
-	]) | some x in members]
+	]) |
+		some x in members
+	]
 	d := json.patch(data.policy_plan, [{"op": "remove", "path": "/state_backend/instances"}])
-	count(gate.deny) == 0 with input as admin_identity(array.concat(array.concat(targets, declared), gone)) with data.policy_plan as d
+	count(gate.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), gone)) with data.policy_plan as d
 }
 
 test_violation_removed_member_still_written if {
