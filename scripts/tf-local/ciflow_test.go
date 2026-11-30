@@ -622,6 +622,31 @@ func Test_ciPrepareStep(t *testing.T) {
 		})
 	}
 
+	// 手元の apply の入口。 v1.0.0 で削除: #141
+	t.Run("手元の入口は、呼び出し元が break-glass の role でなければ state を書かずに errLocalCaller で落ち、init しない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCallerIdentity + ".out": account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-admin-ci-apply-identity/gha\n"})
+		err := prepare(f, "-mode", ciModeLocal)
+		require.ErrorIs(t, err, errLocalCaller)
+		assert.NoFileExists(t, f.state)
+		assert.NotContains(t, f.calls(), stepCIInit)
+		assert.NotContains(t, f.calls(), stepListAliases)
+		assert.Empty(t, readKnob(t, filepath.Dir(f.output), "output"))
+	})
+
+	t.Run("手元の入口は、break-glass の role なら出力の Bucket と key を求めずに state を書く", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCallerIdentity + ".out": account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-break-glass/owner\n"}, "GITHUB_RUN_ID=")
+		require.NoError(t, prepare(f, "-mode", ciModeLocal))
+		s, err := loadCIState(f.state)
+		require.NoError(t, err)
+		assert.Equal(t, ciModeLocal, s.Mode)
+		assert.Equal(t, account, s.Account)
+		assert.Empty(t, s.OutBucket)
+		assert.Empty(t, s.Key)
+		assert.False(t, s.Permissions)
+	})
+
 	t.Run("-permissions のフラグは受けない", func(t *testing.T) {
 		t.Parallel()
 		f := newFlow(t, nil)

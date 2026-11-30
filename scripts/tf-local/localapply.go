@@ -211,11 +211,11 @@ func localSameTree(d deps, gitEnv []string, want string) (string, error) {
 
 // ignoredInputs は、`git ls-files -z --others --ignored --exclude-standard` の出力から、Terraform が読む入力の名前の形
 // （*.tfvars・*.tfvars.json・override.tf・*_override.tf と、その .json）のパスを返します。.terraform/ の中と、tmp/ の下は
-// 除きます。 v1.0.0 で削除: #141
+// 除きます。区切りは NUL のほかに改行も受け、-z の無い出力でも見落としません。 v1.0.0 で削除: #141
 func ignoredInputs(out string) []string {
 	var found []string
-	for _, path := range strings.Split(out, "\x00") {
-		if path == "" || strings.HasPrefix(path, "tmp/") || slices.Contains(strings.Split(path, "/"), ".terraform") {
+	for _, path := range strings.FieldsFunc(out, func(r rune) bool { return r == 0 || r == '\n' }) {
+		if strings.HasPrefix(path, "tmp/") || slices.Contains(strings.Split(path, "/"), ".terraform") {
 			continue
 		}
 		name := strings.TrimSuffix(filepath.Base(path), ".json")
@@ -270,7 +270,8 @@ func breakGlassAccount(identity, project string) (string, error) {
 	return fields[0], nil
 }
 
-// localReady は、state が手元の入口のもので、失敗した段が無く、stages がすべて終わり、plan の SHA-256 を残していることです。
+// localReady は、state が手元の入口のもので、失敗した段が無く、stages がすべて終わっていることです。stages に tree が
+// あれば plan した commit を、seal があれば plan の SHA-256 を残していることも求めます。
 // v1.0.0 で削除: #141
 func localReady(s ciState, stages ...string) error {
 	if s.Mode != ciModeLocal {
@@ -283,6 +284,9 @@ func localReady(s ciState, stages ...string) error {
 		if !slices.Contains(s.Done, stage) {
 			return xerrors.Wrapf(errLocalNotReady, "%s の段が終わっていません", stage)
 		}
+	}
+	if slices.Contains(stages, stageTree) && s.Commit == "" {
+		return xerrors.Wrap(errLocalNotReady, "plan した commit がありません")
 	}
 	if slices.Contains(stages, stageSeal) && s.PlanSHA == "" {
 		return xerrors.Wrap(errLocalNotReady, "plan のファイルの SHA-256 がありません")
@@ -335,9 +339,9 @@ func localTreeStep(args []string, d deps, stdout io.Writer) (string, error) {
 	return "✅ 作業ツリーに未コミットの変更はありません", s.save(statePath)
 }
 
-// localSealStep は local-seal です。Policy を通った plan の後に、plan のファイルが ci-plan の残した SHA-256 のままで、
-// HEAD と作業ツリーが plan の前から変わっていないことを確かめ、apply の前に人が読む要約と全文の置き場を出します。
-// v1.0.0 で削除: #141
+// localSealStep は local-seal です。Policy を通った plan の後に、前の試みが残した seal の印を外してから、plan のファイルが
+// ci-plan の残した SHA-256 のままで、HEAD と作業ツリーが plan の前から変わっていないことを確かめ、apply の前に人が読む
+// 要約と全文の置き場を出します。 v1.0.0 で削除: #141
 func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	statePath, err := ciStepArgs("local-seal", args, d, nil)
 	if err != nil {
@@ -348,6 +352,10 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 		return "", err
 	}
 	if err := localReady(s, stageTree, stagePlan, stagePolicy); err != nil {
+		return "", err
+	}
+	s.Done = slices.DeleteFunc(s.Done, func(stage string) bool { return stage == stageSeal })
+	if err := s.save(statePath); err != nil {
 		return "", err
 	}
 	gitEnv, err := gitenv.Env(d.environ)

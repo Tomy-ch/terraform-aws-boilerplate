@@ -97,6 +97,13 @@ func Test_command(t *testing.T) {
 		stepCIShow:         {"terraform", "show"},
 		stepCIShowText:     {"terraform", "show"},
 		stepCIApply:        {"terraform", "apply"},
+		// 手元の apply の入口の git の段。 v1.0.0 で削除: #141
+		stepLocalFetch:    {"git", "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "--no-recurse-submodules", "--prune", "--quiet", "--stdin", "origin"},
+		stepLocalStatus:   {"git", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"},
+		stepLocalHead:     {"git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"},
+		stepLocalRefs:     {"git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"},
+		stepLocalContains: {"git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", "refs/remotes/origin/"},
+		stepLocalIgnored:  {"git", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--others", "--ignored", "--exclude-standard"},
 	} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()

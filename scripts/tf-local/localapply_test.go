@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 	"github.com/stretchr/testify/assert"
@@ -75,6 +78,25 @@ func (f *flow) localApply() error {
 	return f.step("local-apply", "-state", f.state, "-timeout", "5s")
 }
 
+// editState は、state を読んで fn で書き換え、書き戻す。
+func (f *flow) editState(fn func(*ciState)) {
+	f.t.Helper()
+	s := f.localState()
+	fn(&s)
+	require.NoError(f.t, s.save(f.state))
+}
+
+// withApplyTool は、apply の段だけを tool で起動する。ほかの段は偽の道具のまま。
+func (f *flow) withApplyTool(tool toolFunc) {
+	inner := f.d.tool
+	f.d.tool = func(ctx context.Context, dir string, env []string, step string, ops ...string) *exec.Cmd {
+		if step == stepCIApply {
+			return tool(ctx, dir, env, step, ops...)
+		}
+		return inner(ctx, dir, env, step, ops...)
+	}
+}
+
 func (f *flow) localState() ciState {
 	f.t.Helper()
 	s, err := loadCIState(f.state)
@@ -137,6 +159,23 @@ func Test_localDeploy(t *testing.T) {
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
 
+		for name, decl := range map[string]string{
+			"from が空": strings.Replace(branchesOK, `"from":["release/"]`, `"from":[]`, 1),
+			"from の接頭辞が / で終わらない": strings.Replace(branchesOK, `"from":["release/"]`, `"from":["release"]`, 1),
+			"from の接頭辞が ..":       strings.Replace(branchesOK, `"from":["release/"]`, `"from":["../"]`, 1),
+			"from の接頭辞が空白を含む":     strings.Replace(branchesOK, `"from":["release/"]`, `"from":["re lease/"]`, 1),
+			"デプロイブランチの名前が不正":      strings.Replace(branchesOK, `"branch":"admin"`, `"branch":"ad min"`, 1),
+			"宣言が JSON として壊れている":   branchesOK[:len(branchesOK)/2],
+		} {
+			t.Run(name+"なら errLocalRefs", func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				writeRepo(t, root, map[string]string{branchdecl.File: decl})
+				_, err := localDeploy(root, "admin")
+				require.ErrorIs(t, err, errLocalRefs)
+			})
+		}
+
 		t.Run("宣言が無ければ errLocalRefs", func(t *testing.T) {
 			t.Parallel()
 			_, err := localDeploy(t.TempDir(), "admin")
@@ -192,6 +231,22 @@ func Test_localTreeCheck(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("HEAD を含む ref に許可の外が混じっても、許可した ref だけから選ぶ", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalContains + ".out": "refs/remotes/origin/feature/x\n" + releaseRef + "\n"})
+			_, ref, err := localTreeCheck(f.d, "admin")
+			require.NoError(t, err)
+			assert.Equal(t, releaseRef, ref)
+		})
+
+		t.Run("HEAD が複数の許可した ref に含まれれば、git の出力の順で最初の ref を返す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalContains + ".out": "refs/remotes/origin/admin\n" + releaseRef + "\n"})
+			_, ref, err := localTreeCheck(f.d, "admin")
+			require.NoError(t, err)
+			assert.Equal(t, "refs/remotes/origin/admin", ref)
+		})
+
 		t.Run("線とデプロイブランチを fetch し、HEAD と辿れる ref を返す", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
@@ -214,6 +269,17 @@ func Test_localTreeCheck(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		for name, step := range map[string]string{"origin の ref の一覧": stepLocalRefs, "HEAD を含む ref の一覧": stepLocalContains} {
+			t.Run(name+"の git が落ちれば、辿れないとは言わずに errLocalGit", func(t *testing.T) {
+				t.Parallel()
+				f := newLocalFlow(t, map[string]string{step + ".rc": "128"})
+				_, _, err := localTreeCheck(f.d, "admin")
+				require.ErrorIs(t, err, errLocalGit)
+				assert.NotErrorIs(t, err, errLocalUnreachable)
+				assert.NotErrorIs(t, err, errLocalRefs)
+			})
+		}
 
 		t.Run("未コミットの変更があれば fetch せずに errLocalDirty で、終了コード 1", func(t *testing.T) {
 			t.Parallel()
@@ -283,6 +349,14 @@ func Test_localSameTree(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("want が空なら HEAD をそのまま返す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalHead + ".out": otherSHA + "\n"})
+			got, err := localSameTree(f.d, f.d.environ, "")
+			require.NoError(t, err)
+			assert.Equal(t, otherSHA, got)
+		})
+
 		t.Run("HEAD が want なら commit を返す", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
@@ -294,6 +368,18 @@ func Test_localSameTree(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		for name, step := range map[string]string{"status": stepLocalStatus, "rev-parse": stepLocalHead, "ls-files": stepLocalIgnored} {
+			t.Run(name+" が落ちれば、変更があるとは言わずに errLocalGit", func(t *testing.T) {
+				t.Parallel()
+				f := newLocalFlow(t, map[string]string{step + ".rc": "128"})
+				_, err := localSameTree(f.d, f.d.environ, commitSHA)
+				require.ErrorIs(t, err, errLocalGit)
+				assert.NotErrorIs(t, err, errLocalDirty)
+				assert.NotErrorIs(t, err, errLocalIgnored)
+				assert.NotErrorIs(t, err, errLocalStale)
+			})
+		}
 
 		t.Run("HEAD が want でなければ errLocalStale", func(t *testing.T) {
 			t.Parallel()
@@ -345,6 +431,19 @@ func Test_breakGlassAccount(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		for name, session := range map[string]string{
+			"2文字":       "ab",
+			"64文字":      strings.Repeat("a", 64),
+			"許可した記号を含む": "a+=,.@_-b",
+		} {
+			t.Run("session の名前が"+name+"なら受ける", func(t *testing.T) {
+				t.Parallel()
+				got, err := breakGlassAccount(account+"\tarn:aws:sts::"+account+":assumed-role/tabp-break-glass/"+session, "tabp")
+				require.NoError(t, err)
+				assert.Equal(t, account, got)
+			})
+		}
+
 		t.Run("同じアカウントの break-glass の role の session ならアカウント ID を返す", func(t *testing.T) {
 			t.Parallel()
 			got, err := breakGlassAccount(strings.TrimSpace(breakGlassIdentity), "tabp")
@@ -355,6 +454,31 @@ func Test_breakGlassAccount(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		for name, session := range map[string]string{
+			"1文字":        "a",
+			"65文字":       strings.Repeat("a", 65),
+			"許可の外の文字を含む": "a#b",
+			"コロンを含む":     "a:b",
+		} {
+			t.Run("session の名前が"+name+"なら errLocalCaller", func(t *testing.T) {
+				t.Parallel()
+				_, err := breakGlassAccount(account+"\tarn:aws:sts::"+account+":assumed-role/tabp-break-glass/"+session, "tabp")
+				require.ErrorIs(t, err, errLocalCaller)
+			})
+		}
+
+		t.Run("ARN のアカウントが呼び出し元のアカウントの欄と違えば errLocalCaller", func(t *testing.T) {
+			t.Parallel()
+			_, err := breakGlassAccount(account+"\tarn:aws:sts::111111111111:assumed-role/tabp-break-glass/owner", "tabp")
+			require.ErrorIs(t, err, errLocalCaller)
+		})
+
+		t.Run("project が空なら errToken", func(t *testing.T) {
+			t.Parallel()
+			_, err := breakGlassAccount(strings.TrimSpace(breakGlassIdentity), "")
+			require.ErrorIs(t, err, errToken)
+		})
 
 		for name, arn := range map[string]string{
 			"CI の role":              "arn:aws:sts::" + account + ":assumed-role/tabp-admin-ci-apply-identity/gha",
@@ -411,6 +535,11 @@ func Test_localReady(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("tree を求めれば commit を求める", func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, localReady(ciState{Mode: ciModeLocal, Done: []string{stageTree}, Commit: commitSHA}, stageTree))
+		})
+
 		t.Run("段がすべて終わっていれば成功する", func(t *testing.T) {
 			t.Parallel()
 			require.NoError(t, localReady(ready, stagePrepare, stageSeal))
@@ -428,6 +557,7 @@ func Test_localReady(t *testing.T) {
 			"失敗した段がある":                {ciState{Mode: ciModeLocal, Done: ready.Done, PlanSHA: "x", Stage: stagePolicy}, []string{stagePrepare}},
 			"終わっていない段がある":             {ready, []string{stagePrepare, stagePolicy}},
 			"seal を求めるのに SHA-256 が無い": {ciState{Mode: ciModeLocal, Done: ready.Done}, []string{stageSeal}},
+			"tree を求めるのに commit が無い":  {ciState{Mode: ciModeLocal, Done: []string{stageTree}}, []string{stageTree}},
 		} {
 			t.Run(name+"なら errLocalNotReady で、終了コード 2", func(t *testing.T) {
 				t.Parallel()
@@ -493,6 +623,15 @@ func Test_localTreeStep(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("workload root の state でも確かめる", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.step("ci-prepare", "-mode", ciModeLocal, "-project", "tabp", "-env", "admin", "-root", "workload",
+				"-profile", "tabp-admin-breakglass", "-base", f.base, "-header", f.header, "-state", f.state))
+			require.NoError(t, f.step("local-tree", "-state", f.state))
+			assert.Equal(t, commitSHA, f.localState().Commit)
+		})
+
 		t.Run("HEAD の commit を state に残し、辿れる ref を出す", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
@@ -507,6 +646,24 @@ func Test_localTreeStep(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("state の root の名前が <env>-<root> の形でなければ、git を起動せずに errCIState", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			prepare(f, ciModeLocal)
+			f.editState(func(s *ciState) { s.Root = "admin" })
+			require.ErrorIs(t, f.step("local-tree", "-state", f.state), errCIState)
+			assert.NotContains(t, f.calls(), "git-")
+		})
+
+		t.Run("宣言にデプロイブランチの無い env なら、git を起動せずに errLocalRefs", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			prepare(f, ciModeLocal)
+			f.editState(func(s *ciState) { s.Root = "sandbox-identity" })
+			require.ErrorIs(t, f.step("local-tree", "-state", f.state), errLocalRefs)
+			assert.NotContains(t, f.calls(), "git-")
+		})
 
 		t.Run("local-tree を飛ばせば init しない", func(t *testing.T) {
 			t.Parallel()
@@ -545,6 +702,18 @@ func Test_localSealStep(t *testing.T) {
 
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("変更の無い plan（終了コード 0）でも、ci-plan が SHA-256 を残す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCIPlanLock + ".rc": "0", stepCIPlanLock + ".out": planLog + summaryLine(0, 0),
+				stepCIShow + ".out": planWith(change("a.b", `"no-op"`), "")})
+			require.NoError(t, f.localPlan())
+			s := f.localState()
+			want, err := fileSHA256(s.TFPlan, os.ReadFile)
+			require.NoError(t, err)
+			assert.Equal(t, want, s.PlanSHA)
+			assert.Contains(t, s.Done, stageSeal)
+		})
 
 		t.Run("plan のファイルの SHA-256 を残し、件数・変わる resource・全文の置き場を出す", func(t *testing.T) {
 			t.Parallel()
@@ -604,6 +773,48 @@ func Test_localSealStep(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("plan が失敗（終了コード 1）すれば、ci-plan は SHA-256 を残さず、seal は errLocalNotReady", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCIPlanLock + ".rc": "1"})
+			require.ErrorIs(t, f.localPlan(), errPlanFailed)
+			assert.Empty(t, f.localState().PlanSHA)
+			require.ErrorIs(t, f.step("local-seal", "-state", f.state), errLocalNotReady)
+		})
+
+		t.Run("plan のファイルを読めなければ、ci-plan は errCIState", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			for _, step := range [][]string{
+				{"ci-prepare", "-mode", ciModeLocal, "-project", "tabp", "-env", "admin", "-root", "identity",
+					"-profile", "tabp-admin-breakglass", "-base", f.base, "-header", f.header, "-state", f.state},
+				{"local-tree", "-state", f.state},
+				{"ci-init", "-state", f.state},
+			} {
+				require.NoError(t, f.step(step[0], step[1:]...))
+			}
+			require.NoError(t, os.Mkdir(f.localState().TFPlan, 0o700), "plan のファイルの置き場をディレクトリにして読めなくする")
+			require.ErrorIs(t, f.step("ci-plan", "-state", f.state), errCIState)
+			assert.Empty(t, f.localState().PlanSHA)
+		})
+
+		t.Run("state に plan した commit が無ければ、git を起動せずに errLocalNotReady", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			f.editState(func(s *ciState) { s.Commit = "" })
+			require.ErrorIs(t, f.step("local-seal", "-state", f.state), errLocalNotReady)
+			assert.Equal(t, "2\n", readKnob(t, f.k, stepLocalStatus+".n"))
+		})
+
+		t.Run("seal をやり直して落ちれば、前の seal の印を外して保存し、apply の側へ進まない", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalStatus + ".3.out": " M main.tf\n"})
+			require.NoError(t, f.localPlan())
+			require.ErrorIs(t, f.step("local-seal", "-state", f.state), errLocalDirty)
+			assert.NotContains(t, f.localState().Done, stageSeal)
+			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errLocalNotReady)
+		})
 
 		t.Run("plan の間に HEAD が動けば errLocalStale", func(t *testing.T) {
 			t.Parallel()
@@ -665,6 +876,16 @@ func Test_localCallerStep(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("state の profile と region で sts を起動する", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			lines := strings.Split(strings.TrimSpace(f.calls()), "\n")
+			assert.Contains(t, lines[len(lines)-1], stepCallerIdentity+" ")
+			assert.Contains(t, lines[len(lines)-1], "profile=tabp-admin-breakglass region=ap-northeast-1 ")
+		})
+
 		t.Run("break-glass の role の session なら caller の段を残す", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
@@ -677,6 +898,23 @@ func Test_localCallerStep(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("state の region が不正なら、aws を起動せずに errRegionMalformed", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			f.editState(func(s *ciState) { s.Region = "ap-northeast-1;x" })
+			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errRegionMalformed)
+			assert.Equal(t, 1, strings.Count(f.calls(), stepCallerIdentity+" "))
+		})
+
+		t.Run("sts が何も返さなければ errIdentity", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCallerIdentity + ".2.out": ""})
+			require.NoError(t, f.localPlan())
+			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errIdentity)
+			assert.NotContains(t, f.localState().Done, stageCaller)
+		})
 
 		for name, identity := range map[string]string{
 			"CI の role":     account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-admin-ci-apply-identity/gha\n",
@@ -744,6 +982,26 @@ func Test_localVerifyStep(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("state に plan した commit が無ければ、git を起動せずに errLocalNotReady", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			f.editState(func(s *ciState) { s.Commit = "" })
+			require.ErrorIs(t, f.step("local-verify", "-state", f.state), errLocalNotReady)
+			assert.Equal(t, "2\n", readKnob(t, f.k, stepLocalStatus+".n"))
+		})
+
+		t.Run("やり直して HEAD が動いていれば、前の verify の印を外して保存する", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalHead + ".4.out": otherSHA + "\n"})
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.NoError(t, f.step("local-verify", "-state", f.state))
+			require.ErrorIs(t, f.step("local-verify", "-state", f.state), errLocalStale)
+			assert.NotContains(t, f.localState().Done, stageVerify)
+		})
 
 		for name, c := range map[string]struct {
 			knobs map[string]string
@@ -814,6 +1072,16 @@ func Test_localApplyStep(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("state の profile で apply を起動する", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.localApply())
+			lines := strings.Split(strings.TrimSpace(f.calls()), "\n")
+			assert.Contains(t, lines[len(lines)-1], stepCIApply+" ")
+			assert.Contains(t, lines[len(lines)-1], "profile=tabp-admin-breakglass ")
+		})
+
 		t.Run("保存した plan のファイルだけを apply し、state と plan を消して全文を残す", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
@@ -834,6 +1102,57 @@ func Test_localApplyStep(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("打ち切れば errApplyTimeout で、state を消し、やり直しは errLocalNotReady", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{"apply.sleep": ""})
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.NoError(t, f.step("local-verify", "-state", f.state))
+			require.ErrorIs(t, f.step("local-apply", "-state", f.state, "-timeout", "200ms"), errApplyTimeout)
+			assert.NoFileExists(t, f.state)
+			require.ErrorIs(t, f.localApply(), errLocalNotReady)
+		})
+
+		t.Run("apply が落ちても plan のファイルと plan の JSON を消す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCIApply + ".rc": "1"})
+			require.NoError(t, f.localPlan())
+			s := f.localState()
+			require.ErrorIs(t, f.localApply(), errApplyFailed)
+			assert.NoFileExists(t, s.TFPlan)
+			assert.NoFileExists(t, s.JSON)
+		})
+
+		t.Run("apply を起動できなければ ErrTool で、終了コード 2、state は残らない", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			f.withApplyTool(tooltest.Missing)
+			require.NoError(t, f.localPlan())
+			err := f.localApply()
+			require.ErrorIs(t, err, toolrun.ErrTool)
+			assert.Equal(t, 2, exitCode(err))
+			assert.NoFileExists(t, f.state)
+		})
+
+		t.Run("apply の間に全文が縮めば errCIState", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			out := f.localState().Out
+			f.withApplyTool(func(ctx context.Context, dir string, env []string, _ string, _ ...string) *exec.Cmd {
+				c := exec.CommandContext(ctx, "/bin/sh", "-c", `: > "$0"`, out)
+				c.Dir, c.Env = dir, env
+				return c
+			})
+			require.ErrorIs(t, f.localApply(), errCIState)
+		})
+
+		t.Run("負の timeout は errUsage", func(t *testing.T) {
+			t.Parallel()
+			_, err := localApplyStep([]string{"-state", "s", "-timeout", "-1s"}, testDeps(nil), &bytes.Buffer{})
+			require.ErrorIs(t, err, errUsage)
+		})
 
 		t.Run("同じ plan を2度目には当てない", func(t *testing.T) {
 			t.Parallel()
@@ -916,6 +1235,22 @@ func Test_ignoredInputs(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("リポジトリ直下の terraform.tfvars と override.tf も返す", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, []string{"terraform.tfvars", "override.tf"}, ignoredInputs("terraform.tfvars\x00override.tf\x00"))
+		})
+
+		t.Run(".terraform という名前のファイルは、入力の名前の形ではないので返さない", func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, ignoredInputs("x/.terraform\x00"))
+		})
+
+		t.Run("NUL ではなく改行で区切った出力でも見落とさない", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, []string{"env/admin/terraform.tfvars", "env/admin/override.tf"},
+				ignoredInputs("README.md\nenv/admin/terraform.tfvars\nenv/admin/override.tf\n"))
+		})
+
 		t.Run("Terraform の入力の名前の形のパスを、出力の順で返す", func(t *testing.T) {
 			t.Parallel()
 			in := strings.Join([]string{
@@ -980,6 +1315,22 @@ func Test_ensurePrivateDir(t *testing.T) {
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("親が無ければ errCIState", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, ensurePrivateDir(filepath.Join(t.TempDir(), "none", "apply")), errCIState)
+		})
+
+		t.Run("親を読めなければ errCIState", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "読めない親のディレクトリを作る")
+			parent := t.TempDir()
+			dir := filepath.Join(parent, "apply")
+			require.NoError(t, os.Mkdir(dir, 0o755))
+			require.NoError(t, os.Chmod(parent, 0))
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+			require.ErrorIs(t, ensurePrivateDir(dir), errCIState)
+		})
 
 		t.Run("symlink なら先の権限を変えずに errCIState", func(t *testing.T) {
 			t.Parallel()
