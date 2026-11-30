@@ -8,7 +8,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 
 ## 実行形態とネットワーク境界
 
-- AWS の上で動く処理は無い。管理アカウントの CI の apply-identity の role が、Organizations・IAM・Systems Manager・AWS RAM の API を呼ぶ。最初の作成だけは、bootstrap の段4 の一時 IAM user が呼ぶ（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1・9）
+- AWS の上で動く処理は無い。管理アカウントの CI の apply-identity の role が、Organizations・IAM・Systems Manager・AWS RAM・IAM Identity Center の API を呼ぶ。最初の作成だけは、bootstrap の段4 の一時 IAM user が呼ぶ（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1・9）
 - Organizations の API は global の endpoint（`organizations.us-east-1.amazonaws.com`）を、IAM は `iam.amazonaws.com` を、Systems Manager と RAM は provider のリージョンの endpoint を呼ぶ
 - 委任管理者の指定は、GuardDuty・Inspector・Security Hub の API を [repository-wide/ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の集合の各リージョンの endpoint で、CloudTrail の API を provider のリージョンの endpoint で呼ぶ。IAM Identity Center の permission set と割当は、SSO Admin の API を provider のリージョンの endpoint で呼ぶ。宛先は `.github/egress.toml` の `aws-governance` が持つ
 - 外への egress は無い
