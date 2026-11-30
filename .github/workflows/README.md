@@ -92,6 +92,7 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 | --- | --- |
 | `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。デプロイブランチ宛でない Pull Request では「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
+| `plan-security-identity`・`plan-log-archive-identity` | メンバーアカウントの env の identity root の plan（「plan の job」） |
 
 - `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
@@ -171,6 +172,8 @@ identity root と workload root を plan する。置き場は2つある。
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | すべての Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
+| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `deploy-gate.yaml` の `plan-<env>-identity` | すべての Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
 
@@ -217,6 +220,8 @@ identity root と workload root を plan する。置き場は2つある。
 `admin` への push で起動し、OIDC により role を assume して（ADR-0602 決定14）、管理アカウントの root を apply する。
 `apply-admin-identity` は environment `admin-apply-identity` の下で apply-identity の role を取って identity root を、
 `apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
+メンバーアカウントの identity root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` が、デプロイブランチ `<env>` への
+push で、environment `<env>-apply-identity` の下で同じ形に apply する（`<env>` は `security`・`log-archive`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
 
@@ -299,7 +304,8 @@ identity root と workload root を plan する。置き場は2つある。
   持つと、`on.push.branches` を1つのデプロイブランチに決められない（`make repo-settings-check`）。同じ env の
   identity root と workload root の apply の job は同じ workflow に置く。lock の解除の job と lock を残す job も、それぞれ env ごとの
   workflow にまとめる。workflow のファイル名は変えない —— `apply-revert` は最後に成功した run を workflow の
-  ファイル名で引くので、改名はその履歴を断つ
+  ファイル名で引くので、改名はその履歴を断つ。env `admin` の workflow は env の無い名前（`terraform-apply.yaml` など）の
+  まま置き、ほかの env の workflow は `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml` と名付ける
 - **workload root の apply の全文は、apply の出力の Bucket に置く。** identity root の全文は plan の出力の
   Bucket の `apply/` に置く。apply の role は plan の出力の Bucket に書けない（`scripts/tf-local` の `ci-prepare` が選ぶ）
 - job の形（environment、取る role、起動条件、検出・順序の検査・層の検査への依存、拒否の step、terraform の経路、concurrency、
@@ -325,6 +331,8 @@ identity root と workload root を plan する。置き場は2つある。
 ### lock の解除の job
 
 `terraform-unlock.yaml` の `unlock-admin-identity` と `unlock-admin-workload` は、人が `workflow_dispatch` で起動する。
+メンバーアカウントの identity root の lock は、`terraform-unlock-<env>.yaml` の `unlock-<env>-identity` が、environment
+`<env>-unlock-identity` の下で同じ形に外す。起動するブランチは `<env>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <env>`）。
 `unlock-admin-identity` は environment `admin-unlock-identity` の下で unlock-identity の role を assume して、管理アカウントの
 identity root の state に残った lock file（`identity/terraform.tfstate.tflock`）を外す。`unlock-admin-workload` は
 environment `admin-unlock` の下で unlock の role を assume して、workload root の lock file（`workload/terraform.tfstate.tflock`）を
@@ -397,6 +405,9 @@ environment `admin-unlock` の下で unlock の role を assume して、workloa
 
 ### lock を残す job
 
+メンバーアカウントの identity root では、`terraform-lock-hold-<env>.yaml` の `hold-<env>-identity` が、environment
+`<env>-apply-identity` の下で同じ形に lock を残す。起動するブランチは `<env>` である。
+
 `terraform-lock-hold.yaml` の `hold-admin-identity` と `hold-admin-workload` は、人が `workflow_dispatch` で起動し、
 それぞれの root の apply の job と同じ environment と role（identity root は `admin-apply-identity` と apply-identity、workload root は
 `admin-apply` と apply）を取って、管理アカウントの root の state に lock を取り、外さずに残す。1回の起動で両方の root に lock を
@@ -456,6 +467,8 @@ terraform は取り消しの信号（SIGINT・SIGTERM）で lock を外してか
 `terraform-drift.yaml` の `drift-admin-identity` と `drift-admin-workload` は、毎日の schedule と入力の無い
 `workflow_dispatch` で起動し、environment `admin-plan` の下で plan の role を取って、管理アカウントの identity root と
 workload root を plan し、drift を検出する（ADR-0601 決定12）。検出は通知であり、適用も自動修復もしない（同 決定13・14）。
+メンバーアカウントの identity root は、同じ workflow の `drift-target-<env>`・`drift-infra-code-gate-<env>`・`drift-<env>-identity` が、
+environment `<env>-plan` の下で同じ形に見る。
 新しい role も environment も持たない —— plan の role の信頼条件は environment の名前で job を限り、event と ref を見ない
 （ADR-0602 決定14）。
 
@@ -674,6 +687,7 @@ truthy 側へ置く。
 | `terraform-unlock.yaml` の3 job | 15 | 同上（新設）。apply の job と違い terraform を呼ばない |
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
+| `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
