@@ -259,6 +259,16 @@ func Test_checkLock(t *testing.T) {
 		sourceTables{short: lockTables.short, offGitHub: lockTables.offGitHub, unverified: lockTables.unverified, githubOwners: map[string]string{"terraform-linters": "x", "gone": "x"}},
 		"githubOwners の gone は mise.toml のどの github: の道具にも当たりません",
 	}
+	t.Run("githubOwners が空なら github: の道具を落とす", func(t *testing.T) {
+		t.Parallel()
+		tables := sourceTables{short: lockTables.short, offGitHub: lockTables.offGitHub, unverified: lockTables.unverified}
+
+		err := checkLock(lockRepo(t, lockMise, lockSound), tables)
+
+		require.ErrorIs(t, err, errLock)
+		assert.Contains(t, err.Error(), "owner terraform-linters は githubOwners にありません")
+	})
+
 	for name, tt := range orphans {
 		t.Run(name+"なら errLock で、そのエントリを名指す", func(t *testing.T) {
 			t.Parallel()
@@ -304,6 +314,34 @@ func Test_checkSources(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{"github:o/r の owner o は githubOwners にありません（足すなら理由とともに表へ）"}, checkSources("github:o/r", e, []string{"linux-x64"}, repoTables))
+	})
+
+	for name, key := range map[string]string{
+		"前方が一致するだけの owner": "github:terraform-linters-evil/r",
+		"大文字違いの owner":     "github:Terraform-Linters/r",
+	} {
+		t.Run("github: の"+name+"は落とす", func(t *testing.T) {
+			t.Parallel()
+			e := misetoml.LockEntry{
+				Key: key, Version: "1.0.0", Backend: key,
+				Platforms: map[string]misetoml.LockPlatform{"linux-x64": {URL: "https://github.com/" + strings.TrimPrefix(key, "github:") + "/releases/download/v1.0.0/r.zip", Checksum: sum}},
+			}
+
+			got := checkSources(key, e, []string{"linux-x64"}, repoTables)
+
+			require.Len(t, got, 1)
+			assert.Contains(t, got[0], "githubOwners にありません")
+		})
+	}
+
+	t.Run("owner が信頼外なら、url や照合値の問題を重ねて返さない", func(t *testing.T) {
+		t.Parallel()
+		e := misetoml.LockEntry{
+			Key: "github:o/r", Version: "1.0.0", Backend: "github:o/r",
+			Platforms: map[string]misetoml.LockPlatform{"linux-x64": {URL: "https://example.com/x", Checksum: "bad"}},
+		}
+
+		assert.Len(t, checkSources("github:o/r", e, []string{"linux-x64"}, repoTables), 1)
 	})
 
 	t.Run("aqua: の owner は githubOwners に依らない", func(t *testing.T) {

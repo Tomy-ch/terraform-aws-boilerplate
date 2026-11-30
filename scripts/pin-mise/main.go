@@ -199,15 +199,14 @@ func readDockerfile(content string) (dockerPins, error) {
 	return dockerPins{version: got[0], amd64: got[1], arm64: got[2]}, nil
 }
 
-// countAssignments は、コメント行を除いて `<名前>=` の出現を、書き方を問わず数えます。
+// countAssignments は、`#` より後ろを除いて `<名前>=` の出現を、書き方を問わず数えます。`#` で切るのは shellVarRe
+// と同じ範囲を数えるためです。
 func countAssignments(content, name string) int {
 	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `=`)
 	n := 0
 	for _, line := range strings.Split(content, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		n += len(re.FindAllStringIndex(line, -1))
+		code, _, _ := strings.Cut(line, "#")
+		n += len(re.FindAllStringIndex(code, -1))
 	}
 
 	return n
@@ -302,6 +301,10 @@ func fetchDigests(ctx context.Context, gh githubAPI, version string) (string, st
 	}
 	digests := map[string]string{}
 	for _, a := range rel.Assets {
+		// 同じ名前の配布物が2つある応答は、どちらが取られるかが決まらない。
+		if _, dup := digests[a.Name]; dup {
+			return "", "", xerrors.Wrap(errRelease, "同じ名前の配布物が2つあります: "+a.Name)
+		}
 		digests[a.Name] = a.Digest
 	}
 

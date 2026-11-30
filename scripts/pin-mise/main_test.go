@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 const (
@@ -138,7 +139,7 @@ func Test_shellVarRe(t *testing.T) {
 	t.Run("名前の一部が一致するだけの変数は取らない", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Empty(t, shellVarRe("mise_version").FindAllString(`x_mise_versions="1"`, -1))
+		assert.Empty(t, shellVarRe("mise_version").FindAllString(`x_mise_version="1"`, -1))
 	})
 }
 
@@ -184,16 +185,35 @@ func Test_run(t *testing.T) {
 		err := run(context.Background(), []string{"check"}, root, githubAPI{}, &out)
 
 		require.ErrorIs(t, err, errDrift)
+		assert.Contains(t, out.String(), "❌ pin-mise: ")
+		assert.Contains(t, out.String(), `mise_version="2026.11.6"（宣言は 2026.11.7）`)
 		assert.Contains(t, out.String(), "make pin-mise-resolve")
+	})
+
+	t.Run("check は複数のずれを1行に並べる", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t, soundMise,
+			strings.Replace(soundDockerfile, `mise_version="2026.11.7"`, `mise_version="2026.11.6"`, 1),
+			strings.Replace(soundAction, "MISE_VERSION: 2026.11.7", "MISE_VERSION: 2026.11.5", 1))
+		var out bytes.Buffer
+
+		err := run(context.Background(), []string{"check"}, root, githubAPI{}, &out)
+
+		require.ErrorIs(t, err, errDrift)
+		assert.Contains(t, out.String(), `mise_version="2026.11.6"（宣言は 2026.11.7）, `)
+		assert.Contains(t, out.String(), `MISE_VERSION="2026.11.5"`)
 	})
 
 	t.Run("check は setup-mise の版のずれを errDrift にする", func(t *testing.T) {
 		t.Parallel()
 		root := newRepo(t, soundMise, soundDockerfile, strings.Replace(soundAction, "MISE_VERSION: 2026.11.7", "MISE_VERSION: 2026.11.6", 1))
 
-		err := run(context.Background(), []string{"check"}, root, githubAPI{}, &bytes.Buffer{})
+		var out bytes.Buffer
+
+		err := run(context.Background(), []string{"check"}, root, githubAPI{}, &out)
 
 		require.ErrorIs(t, err, errDrift)
+		assert.Contains(t, out.String(), `MISE_VERSION="2026.11.6"（宣言は 2026.11.7）`)
 	})
 
 	t.Run("resolve は2つの写しを宣言の版と Release の digest で書く", func(t *testing.T) {
@@ -213,7 +233,89 @@ func Test_run(t *testing.T) {
 		assert.Contains(t, action, "        MISE_VERSION: 2026.12.0\n")
 		assert.Contains(t, action, "        MISE_SHA256: "+shaC+"\n")
 		assert.Contains(t, action, "-2026.12.0-11111111\n")
+		assert.Contains(t, out.String(), "書きました")
+		assert.NotContains(t, out.String(), "固定済み")
 		require.NoError(t, run(context.Background(), []string{"check"}, root, githubAPI{}, &bytes.Buffer{}))
+	})
+
+	t.Run("resolve は action だけがずれていれば、Dockerfile を変えずに action だけを書く", func(t *testing.T) {
+		t.Parallel()
+		stale := strings.Replace(soundAction, "MISE_VERSION: 2026.11.7", "MISE_VERSION: 2026.11.6", 1)
+		root := newRepo(t, soundMise, soundDockerfile, stale)
+		srv, _ := releaseServer(t, "v2026.11.7", bothAssets("2026.11.7", shaA, shaB))
+
+		require.NoError(t, run(context.Background(), []string{"resolve"}, root, ghFor(srv), &bytes.Buffer{}))
+
+		assert.Equal(t, soundDockerfile, readFile(t, root, dockerfile))
+		assert.Equal(t, soundAction, readFile(t, root, actionFile))
+	})
+
+	t.Run("resolve は Dockerfile だけがずれていれば、action を変えずに Dockerfile だけを書く", func(t *testing.T) {
+		t.Parallel()
+		stale := strings.Replace(soundDockerfile, `mise_version="2026.11.7"`, `mise_version="2026.11.6"`, 1)
+		root := newRepo(t, soundMise, stale, soundAction)
+		srv, _ := releaseServer(t, "v2026.11.7", bothAssets("2026.11.7", shaA, shaB))
+
+		require.NoError(t, run(context.Background(), []string{"resolve"}, root, ghFor(srv), &bytes.Buffer{}))
+
+		assert.Equal(t, soundDockerfile, readFile(t, root, dockerfile))
+		assert.Equal(t, soundAction, readFile(t, root, actionFile))
+	})
+
+	// rename はファイルの権限を見ないので、親ディレクトリを読み取り専用にする（Test Strategy）。
+	for name, dir := range map[string][]string{
+		"Dockerfile の置き場": {"docker", "tools"},
+		"setup-mise の置き場": {".github", "actions", "setup-mise"},
+	} {
+		t.Run("resolve は"+name+"に書けなければエラーにし、どちらのファイルも書き換えない", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "root は読み取り専用のディレクトリにも書ける")
+			root := newRepo(t, strings.Replace(soundMise, "2026.11.7", "2026.12.0", 1), soundDockerfile, soundAction)
+			srv, _ := releaseServer(t, "v2026.12.0", bothAssets("2026.12.0", shaC, shaD))
+			locked := filepath.Join(append([]string{root}, dir...)...)
+			require.NoError(t, os.Chmod(locked, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+			var out bytes.Buffer
+
+			err := run(context.Background(), []string{"resolve"}, root, ghFor(srv), &out)
+
+			require.Error(t, err)
+			assert.Equal(t, soundDockerfile, readFile(t, root, dockerfile))
+			assert.Equal(t, soundAction, readFile(t, root, actionFile))
+			assert.NotContains(t, out.String(), "✅")
+		})
+	}
+
+	t.Run("resolve は写しの形が崩れていれば Release を取らず、どちらのファイルも書かない", func(t *testing.T) {
+		t.Parallel()
+		broken := "ARG MISE_VERSION=v2026.11.7\n" + soundDockerfile
+		root := newRepo(t, soundMise, broken, soundAction)
+		srv, rec := releaseServer(t, "v2026.11.7", bothAssets("2026.11.7", shaA, shaB))
+
+		err := run(context.Background(), []string{"resolve"}, root, ghFor(srv), &bytes.Buffer{})
+
+		require.ErrorIs(t, err, errShape)
+		paths, _ := rec.snapshot()
+		assert.Empty(t, paths)
+		assert.Equal(t, broken, readFile(t, root, dockerfile))
+	})
+
+	t.Run("resolve は min_version が x.y.z でなければ Release を取らない", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t, strings.Replace(soundMise, "2026.11.7", "2026.11", 1), soundDockerfile, soundAction)
+		srv, rec := releaseServer(t, "v2026.11", nil)
+
+		err := run(context.Background(), []string{"resolve"}, root, ghFor(srv), &bytes.Buffer{})
+
+		require.ErrorIs(t, err, errShape)
+		paths, _ := rec.snapshot()
+		assert.Empty(t, paths)
+	})
+
+	t.Run("引数が2つなら errUsage", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, run(context.Background(), []string{"check", "extra"}, t.TempDir(), githubAPI{}, &bytes.Buffer{}), errUsage)
 	})
 
 	t.Run("resolve は変化が無ければ書かずに成功する", func(t *testing.T) {
@@ -352,6 +454,9 @@ func Test_declaredVersion(t *testing.T) {
 	for name, v := range map[string]string{
 		"2桁の版は errShape":    "2026.11",
 		"前置きの v は errShape": "v2026.11.7",
+		"4つ組の版は errShape":   "2026.11.7.1",
+		"接尾辞付きの版は errShape": "2026.11.7-rc1",
+		"下限の幅は errShape":    ">=2026.11.7",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -467,6 +572,24 @@ func Test_readDockerfile(t *testing.T) {
 		require.ErrorIs(t, err, errShape)
 	})
 
+	t.Run("引用符の無い唯一の代入は errShape で、一致 0 件を名指す", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readDockerfile(strings.Replace(soundDockerfile, `mise_version="2026.11.7"`, `mise_version=2026.11.7`, 1))
+
+		require.ErrorIs(t, err, errShape)
+		assert.Contains(t, err.Error(), "一致が 0 件")
+	})
+
+	t.Run("行末のコメントの中の代入は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readDockerfile(soundDockerfile + "RUN true # mise_version=\"1\"\n")
+
+		require.NoError(t, err)
+		assert.Equal(t, "2026.11.7", got.version)
+	})
+
 	t.Run("同じ変数が2件あれば errShape", func(t *testing.T) {
 		t.Parallel()
 
@@ -479,12 +602,22 @@ func Test_readDockerfile(t *testing.T) {
 func Test_countAssignments(t *testing.T) {
 	t.Parallel()
 
-	t.Run("書き方を問わず数え、コメント行と名前の一部の一致は数えない", func(t *testing.T) {
+	t.Run("書き方を問わず数える", func(t *testing.T) {
 		t.Parallel()
 
-		content := "# mise_version=\"0\"\nRUN mise_version=\"1\"; mise_version=2; x_mise_versions=3\n"
+		assert.Equal(t, 2, countAssignments("RUN mise_version=\"1\"; mise_version=2\n", "mise_version"))
+	})
 
-		assert.Equal(t, 2, countAssignments(content, "mise_version"))
+	t.Run("接頭辞付きの別名の代入は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, 0, countAssignments("RUN my_mise_version=2; x_mise_version=\"1\"\n", "mise_version"))
+	})
+
+	t.Run("コメント行と行末のコメントは数えない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, 0, countAssignments("# mise_version=\"0\"\nRUN true # mise_version=1\n", "mise_version"))
 	})
 }
 
@@ -499,6 +632,23 @@ func Test_readAction(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, actionPins{version: "2026.11.7", sha256: shaA, keyVersion: "2026.11.7", keyDigest: "0a3f8f12"}, got)
 	})
+
+	for name, body := range map[string]string{
+		"MISE_VERSION が2件": soundAction + "        MISE_VERSION: 2026.11.7\n",
+		"MISE_SHA256 が2件":  soundAction + "        MISE_SHA256: " + shaA + "\n",
+		"キャッシュキーが2件":       soundAction + "        key: mise-${{ runner.os }}-${{ runner.arch }}-2026.11.7-0a3f8f12\n",
+		"引用符付きのキー":         strings.Replace(soundAction, "MISE_VERSION: 2026.11.7", `"MISE_VERSION": 2026.11.7`, 1),
+		"引用符付きのキャッシュキー":    strings.Replace(soundAction, "key: mise-${{ runner.os }}-${{ runner.arch }}-2026.11.7-0a3f8f12", `key: "mise-${{ runner.os }}-${{ runner.arch }}-2026.11.7-0a3f8f12"`, 1),
+		"区切りの足りないキャッシュキー":  strings.Replace(soundAction, "mise-${{ runner.os }}-${{ runner.arch }}-2026.11.7-0a3f8f12", "mise-2026.11.7", 1),
+	} {
+		t.Run(name+"なら errShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := readAction(body)
+
+			require.ErrorIs(t, err, errShape)
+		})
+	}
 
 	for name, drop := range map[string]string{
 		"MISE_VERSION": "MISE_VERSION:",
@@ -545,6 +695,11 @@ func Test_check(t *testing.T) {
 		"arm64 が sha256 の形ではない":               {d: dockerPins{version: "2026.11.7", amd64: shaA, arm64: "abc"}, a: soundA, want: "mise_sha256_arm64"},
 		"Dockerfile の amd64 と action の照合値が違う": {d: dockerPins{version: "2026.11.7", amd64: shaC, arm64: shaB}, a: soundA, want: "同じ linux-x64 の配布物"},
 		"キャッシュキーが照合値の先頭ではない":                  {d: soundD, a: actionPins{version: "2026.11.7", sha256: shaA, keyVersion: "2026.11.7", keyDigest: "ffffffff"}, want: "先頭 8 桁"},
+		"照合値が 63 桁":                           {d: dockerPins{version: "2026.11.7", amd64: shaA[:63], arm64: shaB}, a: actionPins{version: "2026.11.7", sha256: shaA[:63], keyVersion: "2026.11.7", keyDigest: shaA[:8]}, want: "sha256 の形ではない"},
+		"照合値が 65 桁":                           {d: dockerPins{version: "2026.11.7", amd64: shaA + "0", arm64: shaB}, a: actionPins{version: "2026.11.7", sha256: shaA + "0", keyVersion: "2026.11.7", keyDigest: shaA[:8]}, want: "sha256 の形ではない"},
+		"照合値が大文字の hex":                        {d: dockerPins{version: "2026.11.7", amd64: strings.ToUpper(shaA), arm64: shaB}, a: actionPins{version: "2026.11.7", sha256: strings.ToUpper(shaA), keyVersion: "2026.11.7", keyDigest: strings.ToUpper(shaA)[:8]}, want: "sha256 の形ではない"},
+		"キャッシュキーが先頭 7 桁":                      {d: soundD, a: actionPins{version: "2026.11.7", sha256: shaA, keyVersion: "2026.11.7", keyDigest: shaA[:7]}, want: "先頭 8 桁"},
+		"キャッシュキーが先頭 9 桁":                      {d: soundD, a: actionPins{version: "2026.11.7", sha256: shaA, keyVersion: "2026.11.7", keyDigest: shaA[:9]}, want: "先頭 8 桁"},
 		"action の照合値が短い":                      {d: dockerPins{version: "2026.11.7", amd64: "ab", arm64: shaB}, a: actionPins{version: "2026.11.7", sha256: "ab", keyVersion: "2026.11.7", keyDigest: "ab"}, want: "MISE_SHA256=\"ab\""},
 	}
 	for name, tc := range cases {
@@ -553,7 +708,7 @@ func Test_check(t *testing.T) {
 
 			got := check("2026.11.7", tc.d, tc.a)
 
-			require.NotEmpty(t, got)
+			assert.NotEmpty(t, got)
 			assert.Contains(t, strings.Join(got, "\n"), tc.want)
 		})
 	}
@@ -562,7 +717,7 @@ func Test_check(t *testing.T) {
 func Test_fetchDigests(t *testing.T) {
 	t.Parallel()
 
-	t.Run("linux-x64 と linux-arm64 の digest を返し、token は base の宛先にだけ送る", func(t *testing.T) {
+	t.Run("linux-x64 と linux-arm64 の digest を返し、token を Bearer で送る", func(t *testing.T) {
 		t.Parallel()
 		srv, rec := releaseServer(t, "v2026.11.7", bothAssets("2026.11.7", shaA, shaB))
 		gh := ghFor(srv)
@@ -597,6 +752,36 @@ func Test_fetchDigests(t *testing.T) {
 
 		require.ErrorIs(t, err, errRelease)
 		assert.Contains(t, err.Error(), "HTTP 404")
+	})
+
+	for name, assets := range map[string]map[string]string{
+		"x64 の配布物が無ければ errRelease":               {"mise-v2026.11.7-linux-arm64": "sha256:" + shaB},
+		"配布物が0件なら errRelease":                    {},
+		"digest が空なら errRelease":                 {"mise-v2026.11.7-linux-x64": "", "mise-v2026.11.7-linux-arm64": "sha256:" + shaB},
+		"sha256: の後が 64 桁の hex でなければ errRelease": {"mise-v2026.11.7-linux-x64": "sha256:abc", "mise-v2026.11.7-linux-arm64": "sha256:" + shaB},
+		"sha256: の後が大文字の hex なら errRelease":      {"mise-v2026.11.7-linux-x64": "sha256:" + strings.ToUpper(shaA), "mise-v2026.11.7-linux-arm64": "sha256:" + shaB},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, _ := releaseServer(t, "v2026.11.7", assets)
+
+			_, _, err := fetchDigests(context.Background(), ghFor(srv), "2026.11.7")
+
+			require.ErrorIs(t, err, errRelease)
+		})
+	}
+
+	t.Run("同じ名前の配布物が2つあれば errRelease", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"assets":[{"name":"mise-v2026.11.7-linux-x64","digest":"sha256:%s"},{"name":"mise-v2026.11.7-linux-x64","digest":"sha256:%s"},{"name":"mise-v2026.11.7-linux-arm64","digest":"sha256:%s"}]}`, shaA, shaC, shaB)
+		}))
+		t.Cleanup(srv.Close)
+
+		_, _, err := fetchDigests(context.Background(), ghFor(srv), "2026.11.7")
+
+		require.ErrorIs(t, err, errRelease)
+		assert.Contains(t, err.Error(), "同じ名前")
 	})
 
 	t.Run("arm64 の配布物が無ければ errRelease", func(t *testing.T) {
@@ -660,6 +845,15 @@ func Test_detectReplaced(t *testing.T) {
 		t.Parallel()
 
 		require.NoError(t, detectReplaced(d, a, dockerPins{version: "2026.12.0", amd64: shaC, arm64: shaD}))
+	})
+
+	t.Run("同じ版で amd64 の digest が変われば errReplaced", func(t *testing.T) {
+		t.Parallel()
+
+		err := detectReplaced(d, a, dockerPins{version: "2026.11.7", amd64: shaC, arm64: shaB})
+
+		require.ErrorIs(t, err, errReplaced)
+		assert.Contains(t, err.Error(), "mise_sha256_amd64")
 	})
 
 	t.Run("同じ版で arm64 の digest が変われば errReplaced", func(t *testing.T) {
