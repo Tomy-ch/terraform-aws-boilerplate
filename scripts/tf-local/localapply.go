@@ -27,7 +27,8 @@ import (
 //
 //	plan の側は ci-prepare -mode local・local-tree・ci-init・ci-plan・ci-policy・local-seal の順で、CI の apply の入口と
 //	同じ段と Policy の名前空間を使う。ci-prepare は呼び出し元が break-glass の role の session でなければ init の前に落ちる。
-//	apply の側は local-verify・local-caller・local-apply の順で、保存した plan のファイルだけを apply する。
+//	apply の側は local-caller・local-verify・local-apply の順で、HEAD と作業ツリーの確認（git）を apply の直前に置き、
+//	保存した plan のファイルだけを apply する。plan のファイルの SHA-256 は ci-plan が plan を書いた段の中で残す。
 //	各段の確認は、それぞれの段の関数（localTreeStep・localSealStep・localVerifyStep・localCallerStep・localApplyStep）の doc が持つ。
 //
 // plan の全文は手元の state のディレクトリ（所有者だけが読める）にだけ残し、どこにも置かない。
@@ -47,9 +48,11 @@ const (
 	stepLocalHead     = "git-rev-parse-head"
 	stepLocalRefs     = "git-for-each-ref-origin"
 	stepLocalContains = "git-for-each-ref-contains-head"
+	stepLocalIgnored  = "git-ls-files-ignored"
 
 	originRefPrefix = "refs/remotes/origin/"
-	// breakGlassRoleSuffix は、usecases/organization-baseline の break_glass_role_name（`<project>-break-glass`）の末尾。
+	// breakGlassRoleSuffix は、break-glass の role 名 `<project>-break-glass` の末尾。正本は
+	// usecases/organization-baseline/main.tf の local.break_glass_role_name。
 	breakGlassRoleSuffix = "-break-glass"
 )
 
@@ -59,6 +62,7 @@ var (
 	sessionPattern = regexp.MustCompile(`^[A-Za-z0-9+=,.@_-]{2,64}$`)
 
 	errLocalDirty       = xerrors.New("❌ 作業ツリーに未コミットの変更があります（追跡していないファイルを含む）。commit してから plan してください")
+	errLocalIgnored     = xerrors.New("❌ git が無視する Terraform の入力（*.tfvars・*.tfvars.json・override.tf・*_override.tf と .json）があります。HEAD に無い設定が plan に入るので、消してから plan してください")
 	errLocalUnreachable = xerrors.New("❌ HEAD が origin の線にもデプロイブランチにも含まれていません。線に入った commit だけを当てます")
 	errLocalRefs        = xerrors.New("❌ origin の線とデプロイブランチの ref を決められません")
 	errLocalGit         = xerrors.New("❌ 作業ツリーと HEAD を git から決められません")
@@ -125,7 +129,8 @@ func allowedRef(dep branchdecl.DeployBranch, ref string) bool {
 
 // localTreeCheck は、作業ツリーに未コミットの変更が無く、HEAD が origin のデプロイブランチか線から辿れることを確かめ、
 // HEAD の commit と、辿れる ref の1つを返します。origin の ref は先に fetch し、当たる ref が1つも無ければ、辿れないとは
-// 言わずに決められないとします。 v1.0.0 で削除: #141
+// 言わずに決められないとします。辿れれば古い commit も通すので、それを当てると実環境を戻す差分になる。それは plan の
+// 要約で確かめる。 v1.0.0 で削除: #141
 func localTreeCheck(d deps, env string) (string, string, error) {
 	dep, err := localDeploy(d.root, env)
 	if err != nil {
@@ -171,8 +176,9 @@ func localTreeCheck(d deps, env string) (string, string, error) {
 	return commit, reached[0], nil
 }
 
-// localSameTree は、作業ツリーに未コミットの変更（追跡していないファイルを含む。無視するファイルは除く）が無いことを
-// 確かめ、HEAD の commit を返します。want が空でなければ、HEAD が want でなければ失敗します。 v1.0.0 で削除: #141
+// localSameTree は、作業ツリーに未コミットの変更（追跡していないファイルを含む）と、git が無視する Terraform の入力
+// （ignoredInputs）が無いことを確かめ、HEAD の commit を返します。want が空でなければ、HEAD が want でなければ失敗します。
+// v1.0.0 で削除: #141
 func localSameTree(d deps, gitEnv []string, want string) (string, error) {
 	status, err := localGit(d, gitEnv, stepLocalStatus, "")
 	if err != nil {
@@ -180,6 +186,13 @@ func localSameTree(d deps, gitEnv []string, want string) (string, error) {
 	}
 	if strings.TrimSpace(status) != "" {
 		return "", errLocalDirty
+	}
+	ignored, err := localGit(d, gitEnv, stepLocalIgnored, "")
+	if err != nil {
+		return "", err
+	}
+	if found := ignoredInputs(ignored); len(found) > 0 {
+		return "", xerrors.Wrap(errLocalIgnored, strings.Join(found, " "))
 	}
 	head, err := localGit(d, gitEnv, stepLocalHead, "")
 	if err != nil {
@@ -194,6 +207,49 @@ func localSameTree(d deps, gitEnv []string, want string) (string, error) {
 	}
 
 	return commit, nil
+}
+
+// ignoredInputs は、`git ls-files -z --others --ignored --exclude-standard` の出力から、Terraform が読む入力の名前の形
+// （*.tfvars・*.tfvars.json・override.tf・*_override.tf と、その .json）のパスを返します。.terraform/ の中と、tmp/ の下は
+// 除きます。 v1.0.0 で削除: #141
+func ignoredInputs(out string) []string {
+	var found []string
+	for _, path := range strings.Split(out, "\x00") {
+		if path == "" || strings.HasPrefix(path, "tmp/") || slices.Contains(strings.Split(path, "/"), ".terraform") {
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(path), ".json")
+		if strings.HasSuffix(name, ".tfvars") || name == "override.tf" || strings.HasSuffix(name, "_override.tf") {
+			found = append(found, path)
+		}
+	}
+
+	return found
+}
+
+// ensurePrivateDir は、dir が symlink でないディレクトリであることを確かめ、所有者のほかに権限があれば 0700 に直します。
+// v1.0.0 で削除: #141
+func ensurePrivateDir(dir string) error {
+	r, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return xerrors.Wrap(errCIState, err.Error())
+	}
+	defer func() { _ = r.Close() }()
+	name := filepath.Base(dir)
+	info, err := r.Lstat(name)
+	if err != nil {
+		return xerrors.Wrap(errCIState, err.Error())
+	}
+	if !info.IsDir() {
+		return xerrors.Wrapf(errCIState, "%s はディレクトリではありません", dir)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if err := r.Chmod(name, 0o700); err != nil {
+			return xerrors.Wrapf(errCIState, "%s を所有者だけが開ける権限にできません: %v", dir, err)
+		}
+	}
+
+	return nil
 }
 
 // breakGlassAccount は、`<account>\t<arn>` の形の呼び出し元から、それが同じアカウントの break-glass の role
@@ -235,7 +291,7 @@ func localReady(s ciState, stages ...string) error {
 	return nil
 }
 
-// localPlanIntact は、保存した plan のファイルの SHA-256 が、local-seal が残したものと同じことです。 v1.0.0 で削除: #141
+// localPlanIntact は、保存した plan のファイルの SHA-256 が、ci-plan が残したものと同じことです。 v1.0.0 で削除: #141
 func localPlanIntact(s ciState) error {
 	sha, err := fileSHA256(s.TFPlan, readInRoot)
 	if err != nil {
@@ -279,8 +335,9 @@ func localTreeStep(args []string, d deps, stdout io.Writer) (string, error) {
 	return "✅ 作業ツリーに未コミットの変更はありません", s.save(statePath)
 }
 
-// localSealStep は local-seal です。Policy を通った plan の後に、HEAD と作業ツリーが plan の前から変わっていないことを
-// 確かめ、保存した plan の SHA-256 を state に残して、apply の前に人が読む要約と全文の置き場を出します。 v1.0.0 で削除: #141
+// localSealStep は local-seal です。Policy を通った plan の後に、plan のファイルが ci-plan の残した SHA-256 のままで、
+// HEAD と作業ツリーが plan の前から変わっていないことを確かめ、apply の前に人が読む要約と全文の置き場を出します。
+// v1.0.0 で削除: #141
 func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	statePath, err := ciStepArgs("local-seal", args, d, nil)
 	if err != nil {
@@ -300,8 +357,11 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if _, err := localSameTree(d, gitEnv, s.Commit); err != nil {
 		return "", err
 	}
-	if s.PlanSHA, err = fileSHA256(s.TFPlan, readInRoot); err != nil {
-		return "", xerrors.Wrap(errLocalNotReady, "plan のファイルを読めません")
+	if s.PlanSHA == "" {
+		return "", xerrors.Wrap(errLocalNotReady, "ci-plan が plan のファイルの SHA-256 を残していません")
+	}
+	if err := localPlanIntact(s); err != nil {
+		return "", err
 	}
 	s.done(stageSeal)
 	if err := s.save(statePath); err != nil {
@@ -316,8 +376,8 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	return "✅ Policy を通った plan を残しました。読んでから local-apply で当てます", nil
 }
 
-// localVerifyStep は local-verify です。apply の側の最初の段で、plan の段がすべて終わったことを確かめ、前の apply の
-// 試みが残した確認の印を外してから、plan のファイルの SHA-256・HEAD・作業ツリーを確かめます。 v1.0.0 で削除: #141
+// localVerifyStep は local-verify です。apply の直前の段で、local-caller が終わったことを確かめ、前の試みが残した verify の
+// 印を外してから、plan のファイルの SHA-256・HEAD・作業ツリーを確かめます。 v1.0.0 で削除: #141
 func localVerifyStep(args []string, d deps) (string, error) {
 	statePath, err := ciStepArgs("local-verify", args, d, nil)
 	if err != nil {
@@ -327,10 +387,10 @@ func localVerifyStep(args []string, d deps) (string, error) {
 	if err != nil {
 		return "", xerrors.Wrap(errLocalNotReady, err.Error())
 	}
-	if err := localReady(s, stageTree, stagePolicy, stageSeal); err != nil {
+	if err := localReady(s, stageTree, stagePolicy, stageSeal, stageCaller); err != nil {
 		return "", err
 	}
-	s.Done = slices.DeleteFunc(s.Done, func(stage string) bool { return stage == stageVerify || stage == stageCaller })
+	s.Done = slices.DeleteFunc(s.Done, func(stage string) bool { return stage == stageVerify })
 	if err := s.save(statePath); err != nil {
 		return "", err
 	}
@@ -349,8 +409,9 @@ func localVerifyStep(args []string, d deps) (string, error) {
 	return "✅ HEAD・作業ツリー・plan のファイルは plan のときのままです", s.save(statePath)
 }
 
-// localCallerStep は local-caller です。呼び出し元が、plan したアカウントの break-glass の role の session であることを
-// 確かめます。 v1.0.0 で削除: #141
+// localCallerStep は local-caller です。apply の側の最初の段で、前の試みが残した確認の印を外してから、呼び出し元が
+// plan したアカウントの break-glass の role の session であることを確かめます。profile の role_arn を、この確認と apply の
+// 間に変えることは見ない（所有者の端末の設定である）。 v1.0.0 で削除: #141
 func localCallerStep(args []string, d deps) (string, error) {
 	statePath, err := ciStepArgs("local-caller", args, d, nil)
 	if err != nil {
@@ -360,7 +421,11 @@ func localCallerStep(args []string, d deps) (string, error) {
 	if err != nil {
 		return "", xerrors.Wrap(errLocalNotReady, err.Error())
 	}
-	if err := localReady(s, stageSeal, stageVerify); err != nil {
+	if err := localReady(s, stageSeal); err != nil {
+		return "", err
+	}
+	s.Done = slices.DeleteFunc(s.Done, func(stage string) bool { return stage == stageVerify || stage == stageCaller })
+	if err := s.save(statePath); err != nil {
 		return "", err
 	}
 	if !regionPattern.MatchString(s.Region) {
@@ -387,7 +452,8 @@ func localCallerStep(args []string, d deps) (string, error) {
 	return "✅ 呼び出し元は break-glass の role の session です", s.save(statePath)
 }
 
-// localApplyStep は local-apply です。確認の段がすべて終わった state の、保存した plan のファイルだけを apply します。
+// localApplyStep は local-apply です。確認の段がすべて終わり、最後に走った段が local-verify である state の、保存した
+// plan のファイルだけを apply します。
 // apply を起動する前に state を消し、apply の後に plan のファイルと plan の JSON を消すので、同じ plan を2度当てない。
 // 全文は人が読むために残します。 v1.0.0 で削除: #141
 func localApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
@@ -405,8 +471,11 @@ func localApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err != nil {
 		return "", xerrors.Wrap(errLocalNotReady, err.Error())
 	}
-	if err := localReady(s, stageTree, stagePolicy, stageSeal, stageVerify, stageCaller); err != nil {
+	if err := localReady(s, stageTree, stagePolicy, stageSeal, stageCaller, stageVerify); err != nil {
 		return "", err
+	}
+	if s.Done[len(s.Done)-1] != stageVerify {
+		return "", xerrors.Wrapf(errLocalNotReady, "local-verify の後に %s の段が走りました", s.Done[len(s.Done)-1])
 	}
 	if err := localPlanIntact(s); err != nil {
 		return "", err

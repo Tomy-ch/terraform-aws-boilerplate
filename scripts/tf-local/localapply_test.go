@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -65,10 +66,10 @@ func (f *flow) localPlan() error {
 
 // localApply は、local.mk の local-apply-admin-* と同じ順で段を起動し、落ちた段で止まる。
 func (f *flow) localApply() error {
-	if err := f.step("local-verify", "-state", f.state); err != nil {
+	if err := f.step("local-caller", "-state", f.state); err != nil {
 		return err
 	}
-	if err := f.step("local-caller", "-state", f.state); err != nil {
+	if err := f.step("local-verify", "-state", f.state); err != nil {
 		return err
 	}
 	return f.step("local-apply", "-state", f.state, "-timeout", "5s")
@@ -299,6 +300,24 @@ func Test_localSameTree(t *testing.T) {
 			f := newLocalFlow(t, map[string]string{stepLocalHead + ".out": otherSHA + "\n"})
 			_, err := localSameTree(f.d, f.d.environ, commitSHA)
 			require.ErrorIs(t, err, errLocalStale)
+		})
+
+		t.Run("git が無視する Terraform の入力があれば、HEAD を読まずに errLocalIgnored で、終了コード 1", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalIgnored + ".out": "env/admin/.terraform/x\x00env/admin/identity/terraform.tfvars\x00"})
+			_, err := localSameTree(f.d, f.d.environ, commitSHA)
+			require.ErrorIs(t, err, errLocalIgnored)
+			assert.Contains(t, err.Error(), "env/admin/identity/terraform.tfvars")
+			assert.NotContains(t, err.Error(), ".terraform/x")
+			assert.Equal(t, 1, exitCode(err))
+			assert.NotContains(t, f.calls(), stepLocalHead)
+		})
+
+		t.Run("無視するファイルの一覧を git から読めなければ errLocalGit", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalIgnored + ".rc": "128"})
+			_, err := localSameTree(f.d, f.d.environ, commitSHA)
+			require.ErrorIs(t, err, errLocalGit)
 		})
 
 		t.Run("未コミットの変更があれば HEAD を読まずに errLocalDirty", func(t *testing.T) {
@@ -548,6 +567,28 @@ func Test_localSealStep(t *testing.T) {
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 		})
 
+		t.Run("ci-plan が、plan を書いた段の中で plan のファイルの SHA-256 を残す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCIConftest + ".out": `[{"namespace":"plan.p","successes":0,"failures":[{"msg":"[P-1] x"}]}]`})
+			require.Error(t, f.localPlan())
+			s := f.localState()
+			want, err := fileSHA256(s.TFPlan, os.ReadFile)
+			require.NoError(t, err)
+			assert.Equal(t, want, s.PlanSHA)
+			assert.NotContains(t, s.Done, stagePolicy)
+		})
+
+		t.Run("既に在る全文の置き場の権限が広ければ、所有者だけが開ける権限に直す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, os.MkdirAll(filepath.Dir(f.state), 0o700))
+			require.NoError(t, os.Chmod(filepath.Dir(f.state), 0o755))
+			require.NoError(t, f.localPlan())
+			info, err := os.Stat(filepath.Dir(f.state))
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+		})
+
 		t.Run("CI の apply の入口と同じく lock を取って plan し、出力の Bucket に置かない", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
@@ -568,14 +609,14 @@ func Test_localSealStep(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, map[string]string{stepLocalHead + ".2.out": otherSHA + "\n"})
 			require.ErrorIs(t, f.localPlan(), errLocalStale)
-			assert.Empty(t, f.localState().PlanSHA)
+			assert.NotContains(t, f.localState().Done, stageSeal)
 		})
 
 		t.Run("plan の間に作業ツリーが変われば errLocalDirty", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, map[string]string{stepLocalStatus + ".2.out": "?? x\n"})
 			require.ErrorIs(t, f.localPlan(), errLocalDirty)
-			assert.Empty(t, f.localState().PlanSHA)
+			assert.NotContains(t, f.localState().Done, stageSeal)
 		})
 
 		t.Run("Policy を通らなければ ci-policy で止まり、seal は errLocalNotReady", func(t *testing.T) {
@@ -583,7 +624,103 @@ func Test_localSealStep(t *testing.T) {
 			f := newLocalFlow(t, map[string]string{stepCIConftest + ".out": `[{"namespace":"plan.p","successes":0,"failures":[{"msg":"[P-1] x"}]}]`})
 			require.Error(t, f.localPlan())
 			require.ErrorIs(t, f.step("local-seal", "-state", f.state), errLocalNotReady)
-			assert.Empty(t, f.localState().PlanSHA)
+			assert.NotContains(t, f.localState().Done, stageSeal)
+		})
+
+		t.Run("ci-plan の後に plan のファイルが差し替われば errLocalStale", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			for _, step := range [][]string{
+				{"ci-prepare", "-mode", ciModeLocal, "-project", "tabp", "-env", "admin", "-root", "identity",
+					"-profile", "tabp-admin-breakglass", "-base", f.base, "-header", f.header, "-state", f.state},
+				{"local-tree", "-state", f.state},
+				{"ci-init", "-state", f.state},
+				{"ci-plan", "-state", f.state},
+			} {
+				require.NoError(t, f.step(step[0], step[1:]...))
+			}
+			require.NoError(t, os.WriteFile(f.localState().TFPlan, []byte("other\n"), 0o600))
+			require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/local/policy", "-policy", f.policy,
+				"-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+			require.ErrorIs(t, f.step("local-seal", "-state", f.state), errLocalStale)
+			assert.NotContains(t, f.localState().Done, stageSeal)
+		})
+
+		t.Run("ci-plan が SHA-256 を残していなければ errLocalNotReady", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			s := f.localState()
+			s.PlanSHA = ""
+			s.Done = slices.DeleteFunc(s.Done, func(stage string) bool { return stage == stageSeal })
+			require.NoError(t, s.save(f.state))
+			require.ErrorIs(t, f.step("local-seal", "-state", f.state), errLocalNotReady)
+		})
+	})
+}
+
+func Test_localCallerStep(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("break-glass の role の session なら caller の段を残す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			assert.Contains(t, f.localState().Done, stageCaller)
+			assert.Equal(t, 2, strings.Count(f.calls(), stepCallerIdentity+" "))
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		for name, identity := range map[string]string{
+			"CI の role":     account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-admin-ci-apply-identity/gha\n",
+			"名前の末尾が違う role": account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-break-glass-x/owner\n",
+			"別のアカウントの role": "111111111111\tarn:aws:sts::111111111111:assumed-role/tabp-break-glass/owner\n",
+			"root":          account + "\tarn:aws:iam::" + account + ":root\n",
+		} {
+			t.Run("plan の後に呼び出し元が"+name+"なら errLocalCaller で、git も apply も起動しない", func(t *testing.T) {
+				t.Parallel()
+				f := newLocalFlow(t, map[string]string{stepCallerIdentity + ".2.out": identity})
+				require.NoError(t, f.localPlan())
+				require.ErrorIs(t, f.localApply(), errLocalCaller)
+				assert.NotContains(t, f.calls(), stepCIApply)
+				assert.Equal(t, "2\n", readKnob(t, f.k, stepLocalStatus+".n"), "local-verify は走らない")
+				assert.NotContains(t, f.localState().Done, stageCaller)
+			})
+		}
+
+		t.Run("seal の段が終わっていなければ aws を起動しない", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepLocalStatus + ".2.out": "?? x\n"})
+			require.Error(t, f.localPlan())
+			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errLocalNotReady)
+			assert.Equal(t, 1, strings.Count(f.calls(), stepCallerIdentity+" "))
+		})
+
+		t.Run("前の試みが残した確認の印を、確かめる前に外す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCallerIdentity + ".3.out": "x\n"})
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.NoError(t, f.step("local-verify", "-state", f.state))
+			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errIdentity)
+			done := f.localState().Done
+			assert.NotContains(t, done, stageCaller)
+			assert.NotContains(t, done, stageVerify)
+		})
+
+		t.Run("呼び出し元を取れなければ失敗する", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCallerIdentity + ".rc": "0"})
+			require.NoError(t, f.localPlan())
+			require.NoError(t, os.WriteFile(filepath.Join(f.k, stepCallerIdentity+".rc"), []byte("255"), 0o600))
+			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errLocalAWS)
 		})
 	})
 }
@@ -594,12 +731,14 @@ func Test_localVerifyStep(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("plan のときのままなら verify の段を残す", func(t *testing.T) {
+		t.Run("plan のときのままなら verify の段を最後に残す", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
 			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
 			require.NoError(t, f.step("local-verify", "-state", f.state))
-			assert.Contains(t, f.localState().Done, stageVerify)
+			done := f.localState().Done
+			assert.Equal(t, stageVerify, done[len(done)-1])
 		})
 	})
 
@@ -610,8 +749,9 @@ func Test_localVerifyStep(t *testing.T) {
 			knobs map[string]string
 			want  error
 		}{
-			"plan の後に HEAD が動けば": {map[string]string{stepLocalHead + ".3.out": otherSHA + "\n"}, errLocalStale},
-			"plan の後に作業ツリーが変われば": {map[string]string{stepLocalStatus + ".3.out": " M main.tf\n"}, errLocalDirty},
+			"plan の後に HEAD が動けば":   {map[string]string{stepLocalHead + ".3.out": otherSHA + "\n"}, errLocalStale},
+			"plan の後に作業ツリーが変われば":   {map[string]string{stepLocalStatus + ".3.out": " M main.tf\n"}, errLocalDirty},
+			"plan の後に無視する入力が置かれれば": {map[string]string{stepLocalIgnored + ".3.out": "env/admin/override.tf\x00"}, errLocalIgnored},
 		} {
 			t.Run(name+"、apply の段へ進まない", func(t *testing.T) {
 				t.Parallel()
@@ -627,8 +767,17 @@ func Test_localVerifyStep(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
 			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
 			require.NoError(t, os.WriteFile(f.localState().TFPlan, []byte("other\n"), 0o600))
 			require.ErrorIs(t, f.step("local-verify", "-state", f.state), errLocalStale)
+		})
+
+		t.Run("caller の段が終わっていなければ git を起動しない", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.ErrorIs(t, f.step("local-verify", "-state", f.state), errLocalNotReady)
+			assert.Equal(t, "2\n", readKnob(t, f.k, stepLocalStatus+".n"))
 		})
 
 		t.Run("state が無ければ errLocalNotReady", func(t *testing.T) {
@@ -645,73 +794,16 @@ func Test_localVerifyStep(t *testing.T) {
 			require.ErrorIs(t, f.step("local-verify", "-state", f.state), errLocalNotReady)
 		})
 
-		t.Run("前の試みが残した確認の印を、確かめ直せなければ残さない", func(t *testing.T) {
+		t.Run("前の試みが残した verify の印を、確かめ直せなければ残さない", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, map[string]string{stepLocalStatus + ".4.out": " M main.tf\n"})
 			require.NoError(t, f.localPlan())
-			require.NoError(t, f.step("local-verify", "-state", f.state))
 			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.NoError(t, f.step("local-verify", "-state", f.state))
 			require.ErrorIs(t, f.step("local-verify", "-state", f.state), errLocalDirty)
-			done := f.localState().Done
-			assert.NotContains(t, done, stageVerify)
-			assert.NotContains(t, done, stageCaller)
+			assert.NotContains(t, f.localState().Done, stageVerify)
 			require.ErrorIs(t, f.step("local-apply", "-state", f.state), errLocalNotReady)
 			assert.NotContains(t, f.calls(), stepCIApply)
-		})
-	})
-}
-
-func Test_localCallerStep(t *testing.T) {
-	t.Parallel()
-
-	t.Run("正常系", func(t *testing.T) {
-		t.Parallel()
-
-		t.Run("break-glass の role の session なら caller の段を残す", func(t *testing.T) {
-			t.Parallel()
-			f := newLocalFlow(t, nil)
-			require.NoError(t, f.localPlan())
-			require.NoError(t, f.step("local-verify", "-state", f.state))
-			require.NoError(t, f.step("local-caller", "-state", f.state))
-			assert.Contains(t, f.localState().Done, stageCaller)
-			assert.Equal(t, 2, strings.Count(f.calls(), stepCallerIdentity+" "))
-		})
-	})
-
-	t.Run("異常系", func(t *testing.T) {
-		t.Parallel()
-
-		for name, identity := range map[string]string{
-			"CI の role":     account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-admin-ci-apply-identity/gha\n",
-			"名前の末尾が違う role": account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-break-glass-x/owner\n",
-			"別のアカウントの role": "111111111111\tarn:aws:sts::111111111111:assumed-role/tabp-break-glass/owner\n",
-			"root":          account + "\tarn:aws:iam::" + account + ":root\n",
-		} {
-			t.Run("plan の後に呼び出し元が"+name+"なら errLocalCaller で、apply しない", func(t *testing.T) {
-				t.Parallel()
-				f := newLocalFlow(t, map[string]string{stepCallerIdentity + ".2.out": identity})
-				require.NoError(t, f.localPlan())
-				require.ErrorIs(t, f.localApply(), errLocalCaller)
-				assert.NotContains(t, f.calls(), stepCIApply)
-				assert.NotContains(t, f.localState().Done, stageCaller)
-			})
-		}
-
-		t.Run("verify の段が終わっていなければ aws を起動しない", func(t *testing.T) {
-			t.Parallel()
-			f := newLocalFlow(t, nil)
-			require.NoError(t, f.localPlan())
-			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errLocalNotReady)
-			assert.Equal(t, 1, strings.Count(f.calls(), stepCallerIdentity+" "))
-		})
-
-		t.Run("呼び出し元を取れなければ失敗する", func(t *testing.T) {
-			t.Parallel()
-			f := newLocalFlow(t, map[string]string{stepCallerIdentity + ".rc": "0"})
-			require.NoError(t, f.localPlan())
-			require.NoError(t, os.WriteFile(filepath.Join(f.k, stepCallerIdentity+".rc"), []byte("255"), 0o600))
-			require.NoError(t, f.step("local-verify", "-state", f.state))
-			require.ErrorIs(t, f.step("local-caller", "-state", f.state), errLocalAWS)
 		})
 	})
 }
@@ -768,8 +860,8 @@ func Test_localApplyStep(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
 			require.NoError(t, f.localPlan())
-			require.NoError(t, f.step("local-verify", "-state", f.state))
 			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.NoError(t, f.step("local-verify", "-state", f.state))
 			require.NoError(t, os.WriteFile(f.localState().TFPlan, []byte("other\n"), 0o600))
 			require.ErrorIs(t, f.step("local-apply", "-state", f.state), errLocalStale)
 			assert.NotContains(t, f.calls(), stepCIApply)
@@ -780,7 +872,32 @@ func Test_localApplyStep(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)
 			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.ErrorIs(t, f.step("local-apply", "-state", f.state), errLocalNotReady)
+			assert.NotContains(t, f.calls(), stepCIApply)
+		})
+
+		t.Run("local-verify の後に別の段が走れば apply しない", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
 			require.NoError(t, f.step("local-verify", "-state", f.state))
+			s := f.localState()
+			s.Done = append(s.Done, stageTree)
+			require.NoError(t, s.save(f.state))
+			require.ErrorIs(t, f.step("local-apply", "-state", f.state), errLocalNotReady)
+			assert.NotContains(t, f.calls(), stepCIApply)
+			assert.FileExists(t, f.state)
+		})
+
+		t.Run("local-verify の後に local-caller が走り直せば apply しない", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			require.NoError(t, f.localPlan())
+			require.NoError(t, f.step("local-caller", "-state", f.state))
+			require.NoError(t, f.step("local-verify", "-state", f.state))
+			require.NoError(t, f.step("local-caller", "-state", f.state))
 			require.ErrorIs(t, f.step("local-apply", "-state", f.state), errLocalNotReady)
 			assert.NotContains(t, f.calls(), stepCIApply)
 		})
@@ -789,6 +906,101 @@ func Test_localApplyStep(t *testing.T) {
 			t.Parallel()
 			_, err := localApplyStep([]string{"-state", "s", "-timeout", "0s"}, testDeps(nil), &bytes.Buffer{})
 			require.ErrorIs(t, err, errUsage)
+		})
+	})
+}
+
+func Test_ignoredInputs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("Terraform の入力の名前の形のパスを、出力の順で返す", func(t *testing.T) {
+			t.Parallel()
+			in := strings.Join([]string{
+				"env/admin/terraform.tfvars",
+				"env/admin/identity/x.auto.tfvars",
+				"env/admin/y.tfvars.json",
+				"env/admin/override.tf",
+				"env/admin/override.tf.json",
+				"env/admin/identity/main_override.tf",
+				"env/admin/identity/main_override.tf.json",
+				"usecases/state-backend/override.tf",
+			}, "\x00") + "\x00"
+			assert.Equal(t, strings.Split(strings.TrimSuffix(in, "\x00"), "\x00"), ignoredInputs(in))
+		})
+
+		for name, path := range map[string]string{
+			".terraform/ の中":     "env/admin/.terraform/modules/x/override.tf",
+			"直下の .terraform/ の中": ".terraform/terraform.tfvars",
+			"tmp/ の下":            "tmp/local/x.tfvars",
+			"名前の末尾が違う":           "env/admin/override.tf.bak",
+			"_ の無い override":     "env/admin/myoverride.tf",
+			"tfvars の例":          "env/admin/terraform.tfvars.example",
+			"tfvars の後ろに .txt":   "env/admin/terraform.tfvars.txt",
+		} {
+			t.Run(name+"のパスは返さない", func(t *testing.T) {
+				t.Parallel()
+				assert.Empty(t, ignoredInputs(path+"\x00"))
+			})
+		}
+
+		t.Run("tmp で始まる別のディレクトリの入力は返す", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, []string{"tmpdir/x.tfvars"}, ignoredInputs("tmpdir/x.tfvars\x00"))
+		})
+
+		t.Run("空の出力なら何も返さない", func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, ignoredInputs(""))
+		})
+	})
+}
+
+func Test_ensurePrivateDir(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		for name, perm := range map[string]os.FileMode{"0755": 0o755, "0750": 0o750, "0701": 0o701, "0700": 0o700} {
+			t.Run("権限が"+name+"なら 0700 にする", func(t *testing.T) {
+				t.Parallel()
+				dir := filepath.Join(t.TempDir(), "apply")
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				require.NoError(t, os.Chmod(dir, perm))
+				require.NoError(t, ensurePrivateDir(dir))
+				info, err := os.Stat(dir)
+				require.NoError(t, err)
+				assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+			})
+		}
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("symlink なら先の権限を変えずに errCIState", func(t *testing.T) {
+			t.Parallel()
+			target := t.TempDir()
+			require.NoError(t, os.Chmod(target, 0o755))
+			link := filepath.Join(t.TempDir(), "apply")
+			require.NoError(t, os.Symlink(target, link))
+			require.ErrorIs(t, ensurePrivateDir(link), errCIState)
+			info, err := os.Stat(target)
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+		})
+
+		t.Run("ファイルなら errCIState", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, ensurePrivateDir(fileWith(t, "")), errCIState)
+		})
+
+		t.Run("無ければ errCIState", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, ensurePrivateDir(filepath.Join(t.TempDir(), "none")), errCIState)
 		})
 	})
 }

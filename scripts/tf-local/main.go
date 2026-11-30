@@ -122,7 +122,7 @@ var verdicts = []error{
 	errLockFresh, errLockForeign, errLockExists,
 	errCIFailed, errCIUnfinish,
 	errDriftFound, errDriftInconclusive,
-	errLocalDirty, errLocalUnreachable, errLocalCaller, errLocalStale, // v1.0.0 で削除: #141
+	errLocalDirty, errLocalIgnored, errLocalUnreachable, errLocalCaller, errLocalStale, // v1.0.0 で削除: #141
 }
 
 func exitCode(err error) int {

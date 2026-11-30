@@ -334,6 +334,11 @@ func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile,
 	if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
 		return s, xerrors.Wrap(errCIState, err.Error())
 	}
+	if mode == ciModeLocal { // v1.0.0 で削除: #141
+		if err := ensurePrivateDir(filepath.Dir(out)); err != nil {
+			return s, err
+		}
+	}
 	if err := os.WriteFile(filepath.Clean(out), []byte(text), 0o600); err != nil {
 		return s, xerrors.Wrap(errCIState, err.Error())
 	}
@@ -550,6 +555,12 @@ func ciRunPlan(s *ciState, d deps, stdout io.Writer) (string, error) {
 	}
 	if _, err := fmt.Fprintf(stdout, "plan の終了コード: %d\n", code); err != nil {
 		return "", err
+	}
+	// 手元の apply の入口は、plan を書いた段の中で plan のファイルの SHA-256 を残し、後の段の差し替えを束ねる。 v1.0.0 で削除: #141
+	if s.Mode == ciModeLocal && code != 1 {
+		if s.PlanSHA, err = fileSHA256(s.TFPlan, readInRoot); err != nil {
+			return "", xerrors.Wrap(errCIState, "plan のファイルを読めません")
+		}
 	}
 	// plan の stream は plan の終わりで決まる。show の stderr が全文に足される前に読む。
 	out, err := readInRoot(s.Out)

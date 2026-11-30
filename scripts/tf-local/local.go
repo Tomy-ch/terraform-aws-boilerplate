@@ -102,6 +102,8 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
 	case stepLocalRefs:
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(refname)", originRefPrefix)
+	case stepLocalIgnored:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
 	case stepLocalContains:
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", originRefPrefix)
 	default:

@@ -107,8 +107,8 @@ endef
 
 # $(1)=env $(2)=root。local-apply は apply を起動する前に state を消す。 v1.0.0 で削除: #141
 define TF_LOCAL_APPLY
-@$(call TF_LOCAL,local-verify -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 @$(call TF_LOCAL,local-caller -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,local-verify -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 @$(call TF_LOCAL,local-apply -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 endef
 

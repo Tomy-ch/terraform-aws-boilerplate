@@ -819,10 +819,11 @@ func Test_exitCode(t *testing.T) {
 		"drift がある":         errDriftFound,
 		"apply と重なった drift": errDriftInconclusive,
 		// 手元の apply の入口。 v1.0.0 で削除: #141
-		"未コミットの変更":             errLocalDirty,
-		"線から辿れない HEAD":         errLocalUnreachable,
-		"break-glass でない呼び出し元": errLocalCaller,
-		"plan の後の変化":           errLocalStale,
+		"未コミットの変更":                errLocalDirty,
+		"git が無視する Terraform の入力": errLocalIgnored,
+		"線から辿れない HEAD":            errLocalUnreachable,
+		"break-glass でない呼び出し元":    errLocalCaller,
+		"plan の後の変化":              errLocalStale,
 	}
 	assert.Len(t, verdicts, len(want), "verdicts の件数が独立の一覧と合わない")
 	for name, err := range want {
