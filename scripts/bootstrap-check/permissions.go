@@ -447,6 +447,8 @@ func permissionSections(n names, sk, skReason string) []section {
 
 	gp := n.policyARN(ai + "-governance")
 	gp2 := n.policyARN(ai + "-governance-2")
+	gp3 := n.policyARN(ai + "-governance-3")
+	principals := "arn:aws:ssm:" + n.region + ":" + n.account + ":parameter/" + n.project + "/organization-baseline/identity-center-principals"
 	orgAccount := "arn:aws:organizations::" + n.account + ":account/o-exampleorg1/111111111111"
 	orgOU := "arn:aws:organizations::" + n.account + ":ou/o-exampleorg1/ou-ab12-exampl01"
 	principal := func(svc string) []string { return []string{ctxEntry("organizations:ServicePrincipal", svc, "string")} }
@@ -575,14 +577,17 @@ func permissionSections(n names, sk, skReason string) []section {
 				// plan の role は立ち上げの読み取りの role だけを引き受ける。apply の role は引き受けない（deployment-identity/ADR-0201 決定22）。
 				sim(implicitDeny, plan, oaar, "sts:AssumeRole"),
 				sim(implicitDeny, apply, oaar, "sts:AssumeRole"),
-				sim(allowed, plan, "*", "organizations:DescribeOrganization", "organizations:ListRoots", "organizations:ListAccounts", "iam:ListOrganizationsFeatures", "iam:GetAccountPasswordPolicy"),
+				sim(allowed, plan, "*", "organizations:DescribeOrganization", "organizations:ListRoots", "organizations:ListAccounts", "iam:ListOrganizationsFeatures", "iam:GetAccountPasswordPolicy", "sso:ListInstances"),
+				sim(allowed, ai, "*", "sso:ListInstances"),
 				sim(allowed, plan, gp, "iam:GetPolicy", "iam:GetPolicyVersion"),
 				sim(implicitDeny, plan, "*", "organizations:CreateOrganization", "iam:UpdateAccountPasswordPolicy"),
 				sim(explicitDeny, apply, "*", "organizations:CreateOrganization", "organizations:AttachPolicy", "organizations:LeaveOrganization", "account:CloseAccount",
 					"iam:EnableOrganizationsRootSessions", "iam:UpdateAccountPasswordPolicy", "sso:CreatePermissionSet", "sso:AttachManagedPolicyToPermissionSet",
 					"sso:DeleteAccountAssignment", "sso:PutPermissionsPolicy", "sts:AssumeRoot"),
-				sim(implicitDeny, apply, "*", "sso:DescribePermissionSet", "sso:GetPermissionSet", "sso:ListAccountAssignments"),
+				sim(implicitDeny, apply, "*", "sso:DescribePermissionSet", "sso:GetPermissionSet", "sso:ListAccountAssignments", "sso:ListInstances"),
+				simCtx(allowed, ai, n.roleARN(ai), policyARN(gp3), "iam:AttachRolePolicy"),
 				sim(explicitDeny, apply, bg, "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy"),
+				sim(explicitDeny, apply, principals, "ssm:PutParameter", "ssm:DeleteParameter"),
 				sim(explicitDeny, apply, gp, "iam:CreatePolicyVersion"),
 				sim(explicitDeny, apply, ss, "cloudformation:CreateStackInstances", "cloudformation:UpdateStackInstances", "cloudformation:DeleteStackInstances"),
 			},
