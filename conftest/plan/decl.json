@@ -62,7 +62,8 @@
       "ram:GetResourceShares",
       "s3:GetAccountPublicAccessBlock",
       "s3:PutAccountPublicAccessBlock",
-      "ssm:DescribeParameters"
+      "ssm:DescribeParameters",
+      "sso:ListInstances"
     ],
     "documents": {
       "aws_iam_role": [
@@ -736,6 +737,7 @@
           {"action": "ssm:DescribeParameters", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
           {"action": "ssm:GetParameter", "reason": "メンバーアカウントのメールの parameter とアカウントの ID の一覧の parameter（管理アカウント）"},
           {"action": "ssm:ListTagsForResource", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "sso:ListInstances", "reason": "IAM Identity Center のインスタンス（管理アカウントの API）"},
           {"action": "sts:AssumeRole", "reason": "管理アカウントの plan の role が、メンバーのこの role を引き受ける（deployment-identity/ADR-0201 決定22）"}
         ]
       }
