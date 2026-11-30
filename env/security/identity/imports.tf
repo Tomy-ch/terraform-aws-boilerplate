@@ -1,11 +1,12 @@
 # 管理アカウントの identity root が立ち上げで作った構成物を取り込む（repository-wide/ADR-0604 決定6）。ID は設定と data source から組む。
 locals {
-  name_prefix = "tabp-security"
+  name_prefix = "${local.project}-${local.env}"
   iam_arn     = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}"
   bucket_names = {
-    s3           = module.state_backend.bucket_name
-    plan_output  = module.state_backend.plan_output_bucket_name
-    apply_output = "${local.name_prefix}-tfapply-${data.aws_caller_identity.current.account_id}-ap-northeast-1-an"
+    s3          = module.state_backend.bucket_name
+    plan_output = module.state_backend.plan_output_bucket_name
+    # apply の出力の Bucket は plan の出力と同じ internal の module が、名前の tfplan を tfapply に替えて組む。名前の output は無い。
+    apply_output = replace(module.state_backend.plan_output_bucket_name, "-tfplan-", "-tfapply-")
   }
   role_names = {
     plan            = "${local.name_prefix}-ci-plan"

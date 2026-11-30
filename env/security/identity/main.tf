@@ -1,8 +1,13 @@
+locals {
+  project = "tabp"
+  env     = "security"
+}
+
 module "state_backend" {
   source = "../../../usecases/state-backend"
 
-  project                                 = "tabp"
-  env                                     = "security"
+  project                                 = local.project
+  env                                     = local.env
   state_noncurrent_version_retention_days = 90
   ci_role_arns = {
     plan            = module.deployment_identity.plan_role_arn
@@ -16,8 +21,8 @@ module "state_backend" {
 module "deployment_identity" {
   source = "../../../usecases/deployment-identity"
 
-  project = "tabp"
-  env     = "security"
+  project = local.project
+  env     = local.env
   github = {
     owner         = "Tomy-ch"
     owner_id      = "182787471"
@@ -33,5 +38,5 @@ module "deployment_identity" {
 
 # organization-baseline の member_break_glass_role（name と path）と同じ形。メンバーの root は organization-baseline を呼べない。
 locals {
-  break_glass_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/break-glass/tabp-break-glass"
+  break_glass_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/break-glass/${local.project}-break-glass"
 }

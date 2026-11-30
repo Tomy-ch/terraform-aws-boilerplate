@@ -806,7 +806,7 @@ jobs:
         id: target
         run: make ci-target-drift CI_ENV=security RUNNER_MODE=host
 
-  # terraform-apply.yaml の apply-infra-code-gate と同じ検出を、drift の job が plan する commit に掛ける（ADR-0601 決定9）。
+  # terraform-apply-security.yaml の apply-infra-code-gate と同じ検出を、drift の job が plan する commit に掛ける（ADR-0601 決定9）。
   drift-infra-code-gate-security:
     needs: drift-target-security
     runs-on: ubuntu-24.04
@@ -1193,7 +1193,7 @@ jobs:
         id: target
         run: make ci-target-drift CI_ENV=log-archive RUNNER_MODE=host
 
-  # terraform-apply.yaml の apply-infra-code-gate と同じ検出を、drift の job が plan する commit に掛ける（ADR-0601 決定9）。
+  # terraform-apply-log-archive.yaml の apply-infra-code-gate と同じ検出を、drift の job が plan する commit に掛ける（ADR-0601 決定9）。
   drift-infra-code-gate-log-archive:
     needs: drift-target-log-archive
     runs-on: ubuntu-24.04
