@@ -49,7 +49,7 @@
 
 ### 3.3 メンバーアカウントの identity root への取り込み
 
-`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）とその Key Policy（`...aws_kms_key_policy.this`）の2件だけである。この2件は、import が読み戻さない属性（鍵の `deletion_window_in_days` と、両者の `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。この2件のほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認が歯止めである。
+`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認が歯止めである。
 
 その Pull Request の merge の後に、次を行う。`<env>` は `security` と `log-archive` のそれぞれである。
 

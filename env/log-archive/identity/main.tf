@@ -1,3 +1,4 @@
+# module の project と env は repo-settings がリテラルとして読むので、ここに同じ値を書いて import の ID に使う。
 locals {
   project = "tabp"
   env     = "log-archive"
@@ -6,8 +7,8 @@ locals {
 module "state_backend" {
   source = "../../../usecases/state-backend"
 
-  project                                 = local.project
-  env                                     = local.env
+  project                                 = "tabp"
+  env                                     = "log-archive"
   state_noncurrent_version_retention_days = 90
   ci_role_arns = {
     plan            = module.deployment_identity.plan_role_arn
@@ -21,8 +22,8 @@ module "state_backend" {
 module "deployment_identity" {
   source = "../../../usecases/deployment-identity"
 
-  project = local.project
-  env     = local.env
+  project = "tabp"
+  env     = "log-archive"
   github = {
     owner         = "Tomy-ch"
     owner_id      = "182787471"
