@@ -783,8 +783,10 @@ Go には `min-release-age` に相当するものが無い。`go get` に「新�
 
 緊急の迂回は [`go-cooldown-bypass.toml`](../go-cooldown-bypass.toml) が持ち、全エントリが期限を持つ
 （[ADR-0702](../../docs/adr/0702-repository-operations-substrate.md) 決定18）。期限は `go.mod` が
-変わらなくても訪れる。**だからスケジュール実行が要る** —— Pull Request の起動だけでは、期限が切れる
-瞬間を誰も見ない。
+変わらなくても訪れる。**だからスケジュール実行が要る** —— Pull Request の gate が落とすバイパスの違反は、
+変更が触れた require に掛かるエントリと、変更が足すか書き換えたエントリのものに限る。日付が進んだだけの
+期限切れで全 Pull Request を落とさないためである（[ADR-0603](../../docs/adr/0603-branch-protection-and-required-checks.md)
+決定11）。それを落とすのはスケジュール実行の audit である。
 
 ## ランナーの封じ込め
 
@@ -842,6 +844,7 @@ job の先頭に並んでいないこと、本体と再試行の間が生成し�
 | `aws` | `aws-state` に加えて IAM・KMS・S3 Control の endpoint | Terraform で AWS の API を呼ぶ job |
 | `aws-notify` | `aws` に加えて SNS・EventBridge Scheduler・Chatbot の endpoint | 通知の構成物を持つ workload root を Terraform で扱う job |
 | `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
+| `aws-cost` | `aws` に加えて Budgets・Cost Explorer の endpoint | 費用の監視の構成物を持つ workload root を Terraform で扱う job |
 
 1つの job に固有のものは、その job の `extra` へ置く —— 走査のデータ源、通知先の `hooks.slack.com`。
 2つ目の job の `extra` に現れた宛先は、クラスへ移す。
