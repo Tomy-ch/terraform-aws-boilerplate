@@ -29,7 +29,6 @@ disable_tools = ["npm:markdownlint-cli2"]
 lockfile_platforms = ["linux-x64"]
 `
 
-// lockSound は lockMise と一致する mise.lock。
 const lockSound = `lockfile_version = 3
 
 [[tools.actionlint]]
@@ -62,9 +61,10 @@ backend = "go:golang.org/x/vuln/cmd/govulncheck"
 
 // lockTables は lockMise と lockSound に当てる表。孤児の検査が、fixture に無い本物の道具を名指さないように持つ。
 var lockTables = sourceTables{
-	short:      map[string]string{"actionlint": "aqua:rhysd/actionlint"},
-	offGitHub:  map[string]offGitHubSource{"aqua:aws/aws-cli": {"awscli.amazonaws.com", []string{"/awscli-exe-"}}},
-	unverified: map[string]string{"aqua:aws/aws-cli": "配布元が照合値を公開しない"},
+	short:        map[string]string{"actionlint": "aqua:rhysd/actionlint"},
+	offGitHub:    map[string]offGitHubSource{"aqua:aws/aws-cli": {"awscli.amazonaws.com", []string{"/awscli-exe-"}}},
+	unverified:   map[string]string{"aqua:aws/aws-cli": "配布元が照合値を公開しない"},
+	githubOwners: map[string]string{"terraform-linters": "x"},
 }
 
 // lockRepo は mise.toml と mise.lock を持つ一時リポジトリの root を返す。lock が空なら mise.lock を置かない。
@@ -240,17 +240,24 @@ func Test_checkLock(t *testing.T) {
 		say    string
 	}{
 		"shortBackends に宣言に無い道具がある": {
-			sourceTables{short: map[string]string{"actionlint": "aqua:rhysd/actionlint", "gone": "aqua:o/gone"}, offGitHub: lockTables.offGitHub, unverified: lockTables.unverified},
+			sourceTables{short: map[string]string{"actionlint": "aqua:rhysd/actionlint", "gone": "aqua:o/gone"}, offGitHub: lockTables.offGitHub, unverified: lockTables.unverified, githubOwners: lockTables.githubOwners},
 			"shortBackends の gone は mise.toml の [tools] にありません",
 		},
 		"offGitHubHosts に lock に無い backend がある": {
-			sourceTables{short: lockTables.short, offGitHub: map[string]offGitHubSource{"aqua:aws/aws-cli": {"awscli.amazonaws.com", []string{"/awscli-exe-"}}, "core:gone": {"example.com", []string{"/"}}}, unverified: lockTables.unverified},
+			sourceTables{short: lockTables.short, offGitHub: map[string]offGitHubSource{"aqua:aws/aws-cli": {"awscli.amazonaws.com", []string{"/awscli-exe-"}}, "core:gone": {"example.com", []string{"/"}}}, unverified: lockTables.unverified, githubOwners: lockTables.githubOwners},
 			"offGitHubHosts の core:gone は mise.lock のどの backend にも当たりません",
 		},
 		"unverifiedSources に lock に無い backend がある": {
-			sourceTables{short: lockTables.short, offGitHub: lockTables.offGitHub, unverified: map[string]string{"aqua:aws/aws-cli": "x", "aqua:o/gone": "x"}},
+			sourceTables{short: lockTables.short, offGitHub: lockTables.offGitHub, unverified: map[string]string{"aqua:aws/aws-cli": "x", "aqua:o/gone": "x"}, githubOwners: lockTables.githubOwners},
 			"unverifiedSources の aqua:o/gone は mise.lock のどの backend にも当たりません",
 		},
+	}
+	orphans["githubOwners に宣言の github: に当たらない owner がある"] = struct {
+		tables sourceTables
+		say    string
+	}{
+		sourceTables{short: lockTables.short, offGitHub: lockTables.offGitHub, unverified: lockTables.unverified, githubOwners: map[string]string{"terraform-linters": "x", "gone": "x"}},
+		"githubOwners の gone は mise.toml のどの github: の道具にも当たりません",
 	}
 	for name, tt := range orphans {
 		t.Run(name+"なら errLock で、そのエントリを名指す", func(t *testing.T) {
@@ -277,6 +284,33 @@ func Test_checkSources(t *testing.T) {
 		t.Parallel()
 
 		assert.Empty(t, checkSources("aqua:o/r", github, []string{"linux-x64"}, repoTables))
+	})
+
+	t.Run("github: の owner が githubOwners にあれば、取得元の検査へ進む", func(t *testing.T) {
+		t.Parallel()
+		e := misetoml.LockEntry{
+			Key: "github:terraform-linters/r", Version: "1.0.0", Backend: "github:terraform-linters/r",
+			Platforms: map[string]misetoml.LockPlatform{"linux-x64": {URL: "https://github.com/terraform-linters/r/releases/download/v1.0.0/r.zip", Checksum: sum}},
+		}
+
+		assert.Empty(t, checkSources("github:terraform-linters/r", e, []string{"linux-x64"}, repoTables))
+	})
+
+	t.Run("github: の owner が githubOwners に無ければ、url が宣言の repo を指していても落とす", func(t *testing.T) {
+		t.Parallel()
+		e := misetoml.LockEntry{
+			Key: "github:o/r", Version: "1.0.0", Backend: "github:o/r",
+			Platforms: map[string]misetoml.LockPlatform{"linux-x64": {URL: "https://github.com/o/r/releases/download/v1.0.0/r.zip", Checksum: sum}},
+		}
+
+		assert.Equal(t, []string{"github:o/r の owner o は githubOwners にありません（足すなら理由とともに表へ）"}, checkSources("github:o/r", e, []string{"linux-x64"}, repoTables))
+	})
+
+	t.Run("aqua: の owner は githubOwners に依らない", func(t *testing.T) {
+		t.Parallel()
+		tables := sourceTables{short: repoTables.short, offGitHub: repoTables.offGitHub, unverified: repoTables.unverified}
+
+		assert.Empty(t, checkSources("aqua:o/r", github, []string{"linux-x64"}, tables))
 	})
 
 	t.Run("lockfile_platforms の platform に url が無ければ名指す", func(t *testing.T) {
@@ -502,7 +536,6 @@ func Test_repoOf(t *testing.T) {
 	}
 }
 
-// soundAction は、mise install を走らせる step が MISE_LOCKED を持つ composite action。
 const soundAction = "" +
 	"runs:\n" +
 	"  using: composite\n" +
@@ -517,7 +550,6 @@ const soundAction = "" +
 	"      run: |\n" +
 	"        mise install $TOOLS\n"
 
-// soundToolsDockerfile は、最初の mise install より前に MISE_LOCKED を1つだけ代入する Dockerfile。
 const soundToolsDockerfile = "# MISE_LOCKED=0 はコメント\nENV A=1 \\\n    MISE_LOCKED=1\nRUN mise install x\n"
 
 func Test_checkLockedInstalls(t *testing.T) {
@@ -690,7 +722,7 @@ func Test_lockedDockerfile(t *testing.T) {
 func Test_orphanEntries(t *testing.T) {
 	t.Parallel()
 
-	tools := []misetoml.Entry{{Key: "actionlint", Version: "1"}}
+	tools := []misetoml.Entry{{Key: "actionlint", Version: "1"}, {Key: "github:terraform-linters/r", Version: "1"}}
 	locked := []misetoml.LockEntry{{Key: "actionlint", Backend: "aqua:rhysd/actionlint"}, {Key: "aqua:aws/aws-cli", Backend: "aqua:aws/aws-cli"}}
 
 	t.Run("どの表のエントリも宣言と lock に当たれば、問題を返さない", func(t *testing.T) {
@@ -699,17 +731,20 @@ func Test_orphanEntries(t *testing.T) {
 		assert.Empty(t, orphanEntries(tools, locked, lockTables))
 	})
 
-	t.Run("3つの表の孤児を、表ごとに名前の順で名指す", func(t *testing.T) {
+	t.Run("4つの表の孤児を、表ごとに名前の順で名指す", func(t *testing.T) {
 		t.Parallel()
 		tables := sourceTables{
-			short:      map[string]string{"zz": "aqua:o/zz", "actionlint": "aqua:rhysd/actionlint", "aa": "aqua:o/aa"},
-			offGitHub:  map[string]offGitHubSource{"core:gone": {"example.com", []string{"/"}}, "core:alsogone": {"example.com", []string{"/"}}},
-			unverified: map[string]string{"aqua:o/gone": "x", "aqua:o/alsogone": "x"},
+			short:        map[string]string{"zz": "aqua:o/zz", "actionlint": "aqua:rhysd/actionlint", "aa": "aqua:o/aa"},
+			offGitHub:    map[string]offGitHubSource{"core:gone": {"example.com", []string{"/"}}, "core:alsogone": {"example.com", []string{"/"}}},
+			unverified:   map[string]string{"aqua:o/gone": "x", "aqua:o/alsogone": "x"},
+			githubOwners: map[string]string{"zz": "x", "terraform-linters": "x", "aa": "x"},
 		}
 
 		assert.Equal(t, []string{
 			"shortBackends の aa は mise.toml の [tools] にありません",
 			"shortBackends の zz は mise.toml の [tools] にありません",
+			"githubOwners の aa は mise.toml のどの github: の道具にも当たりません",
+			"githubOwners の zz は mise.toml のどの github: の道具にも当たりません",
 			"offGitHubHosts の core:alsogone は mise.lock のどの backend にも当たりません",
 			"offGitHubHosts の core:gone は mise.lock のどの backend にも当たりません",
 			"unverifiedSources の aqua:o/alsogone は mise.lock のどの backend にも当たりません",
