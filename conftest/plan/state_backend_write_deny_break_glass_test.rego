@@ -54,8 +54,19 @@ test_pass_break_glass_declared_without_its_root if {
 	count(messages_for(input_with(valid_statements, valid_key_statements), bg_decl)) == 0
 }
 
-test_pass_break_glass_declared_root_without_the_exception if {
-	count(bg_messages(valid_statements, valid_key_statements, [], with_state_backend({}))) == 0
+# 宣言が無ければ、root のファイルに role が在っても例外を求めない。
+test_pass_break_glass_undeclared_without_the_exception if {
+	count(bg_messages(valid_statements, valid_key_statements, [bg_role], decl)) == 0
+}
+
+# 宣言が在って root のファイルが在るのに例外が無い（identity root が break_glass_role_arn を渡さない）。
+test_violation_break_glass_declared_without_the_exception if {
+	msgs := bg_messages(valid_statements, valid_key_statements, [bg_role], bg_decl)
+	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません", [bg]), msgs)
+	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません", [bg]), msgs)
+	only_bucket := bg_messages(bg_statements, valid_key_statements, [bg_role], bg_decl)
+	fixture.has("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵", only_bucket)
+	not fixture.has("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket", only_bucket)
 }
 
 test_violation_break_glass_undeclared if {
@@ -271,4 +282,71 @@ test_pass_break_glass_with_member_instance if {
 	member_rcs := member_noop(valid_statements, valid_key_statements)
 	inp := on_admin_identity(bg_statements, bg_key_statements, array.concat([bg_role], array.concat(member_rcs, markers)))
 	count(messages_for(inp, object.union(bg_decl, {"state_backend": object.union(bg_decl.state_backend, {"instances": {"admin-identity": [security]}})}))) == 0
+}
+
+# break-glass の role への Key Policy の文は、Action が kms:Decrypt と kms:GenerateDataKey の2つだけで、kms:ViaService が
+# state の鍵の region の S3 の StringEquals だけである。
+test_violation_break_glass_key_grant_extra_actions if {
+	every actions in [
+		["kms:Decrypt", "kms:GenerateDataKey", "kms:ReEncrypt*"],
+		["kms:Decrypt", "kms:GenerateDataKey", "kms:CreateGrant"],
+		["kms:Decrypt", "kms:GenerateDataKey", "kms:*"],
+		"kms:*",
+		["kms:Decrypt"],
+	] {
+		s := json.patch(read_write(bg, bg_keys), [{"op": "replace", "path": "/Action", "value": actions}])
+		fixture.has(sprintf("[PLAN-SBW-10] input/admin-identity.json: module.s.module.kms.aws_kms_key_policy.this の break-glass の role %s への文の Action", [bg]), bg_key_with(array.concat(valid_key_statements, [s])))
+	}
+	na := json.patch(read_write(bg, bg_keys), [{"op": "add", "path": "/NotAction", "value": "kms:Encrypt"}])
+	fixture.has(sprintf("[PLAN-SBW-10] input/admin-identity.json: module.s.module.kms.aws_kms_key_policy.this の break-glass の role %s への文の Action", [bg]), bg_key_with(array.concat(valid_key_statements, [na])))
+}
+
+test_pass_break_glass_key_grant_action_case_insensitive if {
+	s := json.patch(read_write(bg, bg_keys), [{"op": "replace", "path": "/Action", "value": ["KMS:GENERATEDATAKEY", "kms:decrypt"]}])
+	count(bg_key_with(array.concat(valid_key_statements, [s]))) == 0
+}
+
+test_violation_break_glass_key_grant_via_service if {
+	via_prefix := sprintf("[PLAN-SBW-10] input/admin-identity.json: module.s.module.kms.aws_kms_key_policy.this の break-glass の role %s への文が、kms:ViaService を StringEquals の s3.ap-northeast-1.amazonaws.com だけに限っていません", [bg])
+	without := json.patch(read_write(bg, bg_keys), [{"op": "remove", "path": "/Condition/StringEquals"}])
+	other_service := json.patch(read_write(bg, bg_keys), [{"op": "replace", "path": "/Condition/StringEquals", "value": {"kms:ViaService": "sns.ap-northeast-1.amazonaws.com"}}])
+	other_region := json.patch(read_write(bg, bg_keys), [{"op": "replace", "path": "/Condition/StringEquals", "value": {"kms:ViaService": "s3.us-east-1.amazonaws.com"}}])
+	two := json.patch(read_write(bg, bg_keys), [{"op": "replace", "path": "/Condition/StringEquals", "value": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "sns.ap-northeast-1.amazonaws.com"]}}])
+	like := json.patch(read_write(bg, bg_keys), [{"op": "add", "path": "/Condition/StringLike/kms:ViaService", "value": "*"}])
+	every s in [without, other_service, other_region, two, like] {
+		fixture.has(via_prefix, bg_key_with(array.concat(valid_key_statements, [s])))
+	}
+}
+
+# 出力の Bucket の Bucket Policy の書き込みの例外に break-glass の ARN を入れる形。出力の Bucket の文は、modules の
+# plan-output の Deny と同じく ArnNotEquals の例外を持つ。
+pb_policy_address := "module.s.module.plan_output.aws_s3_bucket_policy.this"
+
+ab_policy_address := "module.s.module.apply_output.aws_s3_bucket_policy.this"
+
+output_deny(bucket, exceptions) := {"Sid": "DenyObjectWriteByOthers", "Effect": "Deny", "Principal": "*", "Action": writes, "Resource": sprintf("%s/*", [bucket]), "Condition": {"ArnNotEquals": {"aws:PrincipalArn": exceptions}}}
+
+output_policies(pb_exceptions, ab_exceptions) := [
+	fixture.doc("aws_s3_bucket_policy", pb_policy_address, "policy", {"Statement": [output_deny(pb, pb_exceptions)]}),
+	fixture.doc("aws_s3_bucket_policy", ab_policy_address, "policy", {"Statement": [output_deny(ab, ab_exceptions)]}),
+]
+
+test_pass_break_glass_output_buckets_without_it if {
+	count(bg_messages(bg_statements, bg_key_statements, array.concat([bg_role], output_policies([plan_arn, ai], [a])), bg_decl)) == 0
+}
+
+test_violation_break_glass_in_output_bucket_policy if {
+	pb_msgs := bg_messages(bg_statements, bg_key_statements, array.concat([bg_role], output_policies([plan_arn, ai, bg], [a])), bg_decl)
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s が break-glass の role の ARN %s に当たる値 %s を持っています", [pb_policy_address, bg, bg]), pb_msgs)
+	pattern := "arn:aws:iam::123456789012:role/break-glass/*"
+	ab_msgs := bg_messages(bg_statements, bg_key_statements, array.concat([bg_role], output_policies([plan_arn, ai], [a, pattern])), bg_decl)
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s が break-glass の role の ARN %s に当たる値 %s を持っています", [ab_policy_address, bg, pattern]), ab_msgs)
+	not fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s", [pb_policy_address]), ab_msgs)
+}
+
+# 別の root のファイルの policy は見ない（宣言の root の外では例外そのものを足さず、01・04・06 が見る）。
+test_pass_break_glass_output_bucket_in_another_root if {
+	other := {"path": "input/other.json", "contents": {"plan_format_version": "1.2", "resource_changes": [fixture.doc("aws_s3_bucket_policy", "module.x.aws_s3_bucket_policy.this", "policy", {"Statement": [output_deny(pb, [bg])]})]}}
+	inp := array.concat(on_admin_identity(bg_statements, bg_key_statements, [bg_role]), [other])
+	not fixture.has("[PLAN-SBW-12]", messages_for(inp, bg_decl))
 }

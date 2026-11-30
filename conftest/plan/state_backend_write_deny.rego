@@ -1062,3 +1062,77 @@ deny contains msg if {
 	objects != break_glass_keys(i)
 	msg := sprintf("[PLAN-SBW-10] break-glass の role %s に Key Policy が %s を許す object %v が、宣言（data.policy_plan.state_backend.break_glass.roots）の state と lock file %v と一致しません", [arn, action, sort(objects), sort(break_glass_keys(i))])
 }
+
+# break-glass の role への文は、modules/kms の S3 経由の読み書きの文の形に限る。Action は2つだけで、経由は state の鍵の
+# region の S3 だけにする。object の一致（上の規則）だけでは、同じ文が ReEncrypt や CreateGrant を許すことを見ない。
+# v1.0.0 で削除: #141
+break_glass_crypto_actions := {"kms:decrypt", "kms:generatedatakey"}
+
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	some g in key_arn_grants(i, arn)
+	not break_glass_actions_exact(g.statement)
+	msg := sprintf("[PLAN-SBW-10] %s: %s の break-glass の role %s への文の Action %v が、kms:Decrypt と kms:GenerateDataKey の2つではありません（NotAction は受けません）", [g.document.path, g.document.address, arn, object.get(g.statement, "Action", null)])
+}
+
+break_glass_actions_exact(s) if {
+	not s.NotAction
+	{a | some a in lib.lower_all(object.get(s, "Action", []))} == break_glass_crypto_actions
+}
+
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	state_key_known(i)
+	via := sprintf("s3.%s.amazonaws.com", [split(state_key_arn(i), ":")[3]])
+	some g in key_arn_grants(i, arn)
+	not break_glass_via_exact(g.statement, via)
+	msg := sprintf("[PLAN-SBW-10] %s: %s の break-glass の role %s への文が、kms:ViaService を StringEquals の %s だけに限っていません", [g.document.path, g.document.address, arn, via])
+}
+
+break_glass_via_exact(s, via) if {
+	ops := {op | some op, kv in conditions(s); kv["kms:viaservice"]}
+	ops == {"stringequals"}
+	{v | some v in lib.as_array(conditions(s).stringequals["kms:viaservice"])} == {via}
+}
+
+# break-glass の例外は、宣言の root の state Bucket の Bucket Policy と state の鍵の Key Policy にだけ置く。出力の Bucket と
+# メンバーの instance の policy に、その ARN（か、それに当たる ARN の pattern）が現れれば落とす。出力の Bucket の Bucket
+# Policy の Deny の例外は、ほかの規則が文の数（PLAN-RPE-03）と Effect（PLAN-AIO-06）しか見ない。 v1.0.0 で削除: #141
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	some r in lib.readable
+	r.document.type in {"aws_s3_bucket_policy", "aws_kms_key_policy"}
+	lib.root_name(r.document.path) == break_glass.root
+	not r.document.address in {declared(i, "bucket_policy"), declared(i, "key_policy")}
+	walk(r.body, [_, v])
+	names_break_glass(v, arn)
+	msg := sprintf("[PLAN-SBW-12] %s: %s が break-glass の role の ARN %s に当たる値 %s を持っています。break-glass の例外は state Bucket の Bucket Policy と state の鍵の Key Policy にだけ置きます", [r.document.path, r.document.address, arn, v])
+}
+
+names_break_glass(v, arn) if {
+	is_string(v)
+	startswith(v, "arn:")
+	lib.iam_match(v, arn)
+}
+
+# 宣言 break_glass は例外と一緒に消すので、宣言が在る間は、宣言の root の正規の instance に例外が在ることを求める。identity
+# root が state-backend へ break_glass_role_arn を渡す配線が消えると、01・04・06 の集合の不一致だけでは原因が読めない。
+# v1.0.0 で削除: #141
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	count(bucket_policies(i)) > 0
+	not arn in {v | some a in denies(i); others(i, a); some v in principal_arn_values(a.statement, "arnnotequals")}
+	msg := sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません。%s の root が state-backend に break_glass_role_arn を渡しているかを確かめてください", [arn, break_glass.root])
+}
+
+deny contains msg if {
+	some i in lib.instances
+	arn := break_glass_writer(i)
+	count(key_policies(i)) > 0
+	not arn in key_users(i)
+	msg := sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません。%s の root が state-backend に break_glass_role_arn を渡しているかを確かめてください", [arn, break_glass.root])
+}
