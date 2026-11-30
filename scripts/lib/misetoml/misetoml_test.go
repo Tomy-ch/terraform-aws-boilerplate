@@ -492,6 +492,15 @@ func TestMinVersion(t *testing.T) {
 		assert.Empty(t, got)
 	})
 
+	t.Run("array of tables の要素の同名のキーは最上位の宣言として数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := misetoml.MinVersion([]byte("[[env]]\nmin_version = \"2026.11.7\"\n"))
+
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
 	t.Run("節の中の同名のキーは最上位の宣言として数えない", func(t *testing.T) {
 		t.Parallel()
 

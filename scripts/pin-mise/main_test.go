@@ -450,12 +450,41 @@ func Test_readDockerfile(t *testing.T) {
 		})
 	}
 
+	t.Run("引用符の無い後からの上書きがあれば errShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readDockerfile(soundDockerfile + "RUN mise_version=1.2.3; true\n")
+
+		require.ErrorIs(t, err, errShape)
+		assert.Contains(t, err.Error(), "代入が 2 件")
+	})
+
+	t.Run("同じ行の2つ目の代入があれば errShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readDockerfile(strings.Replace(soundDockerfile, `mise_version="2026.11.7"; \`, `mise_version="2026.11.7"; mise_version="1"; \`, 1))
+
+		require.ErrorIs(t, err, errShape)
+	})
+
 	t.Run("同じ変数が2件あれば errShape", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := readDockerfile(soundDockerfile + "RUN mise_sha256_arm64=\"" + shaC + "\"\n")
 
 		require.ErrorIs(t, err, errShape)
+	})
+}
+
+func Test_countAssignments(t *testing.T) {
+	t.Parallel()
+
+	t.Run("書き方を問わず数え、コメント行と名前の一部の一致は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		content := "# mise_version=\"0\"\nRUN mise_version=\"1\"; mise_version=2; x_mise_versions=3\n"
+
+		assert.Equal(t, 2, countAssignments(content, "mise_version"))
 	})
 }
 

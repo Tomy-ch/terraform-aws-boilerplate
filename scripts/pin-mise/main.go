@@ -185,6 +185,10 @@ func readDockerfile(content string) (dockerPins, error) {
 	}
 	var got [3]string
 	for i, name := range []string{"mise_version", "mise_sha256_amd64", "mise_sha256_arm64"} {
+		// 引用符の無い代入や同じ行の2つ目の代入は shellVarRe が数えないが、シェルは後勝ちでそちらを使う。
+		if n := countAssignments(content, name); n != 1 {
+			return dockerPins{}, xerrors.Wrap(errShape, fmt.Sprintf("%s の %s: 代入が %d 件、期待は 1 件", dockerfile, name, n))
+		}
 		m, err := findOne(shellVarRe(name), content, dockerfile+" の "+name)
 		if err != nil {
 			return dockerPins{}, err
@@ -193,6 +197,20 @@ func readDockerfile(content string) (dockerPins, error) {
 	}
 
 	return dockerPins{version: got[0], amd64: got[1], arm64: got[2]}, nil
+}
+
+// countAssignments は、コメント行を除いて `<名前>=` の出現を、書き方を問わず数えます。
+func countAssignments(content, name string) int {
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `=`)
+	n := 0
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		n += len(re.FindAllStringIndex(line, -1))
+	}
+
+	return n
 }
 
 func readAction(content string) (actionPins, error) {

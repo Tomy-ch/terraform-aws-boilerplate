@@ -35,7 +35,7 @@ RUN set -eu; \
       arm64) asset=arm64; sum="$mise_sha256_arm64" ;; \
       *) echo "mise の配布物が無いアーキテクチャです: '${TARGETARCH:-}'（BuildKit でビルドする）" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --retry-delay 2 --retry-all-errors \
       "https://github.com/jdx/mise/releases/download/v${mise_version}/mise-v${mise_version}-linux-${asset}" -o /tmp/mise; \
     echo "${sum}  /tmp/mise" | sha256sum -c -; \
     install -D -m 0755 /tmp/mise /root/.local/bin/mise; \

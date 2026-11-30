@@ -39,8 +39,9 @@ var (
 )
 
 var (
-	// sectionRe は TOML の table 見出し。名前は sectionName が正規化する。
-	sectionRe = regexp.MustCompile(`^\[([^\]]+)\]\s*(?:#.*)?$`)
+	// sectionRe は TOML の table 見出しと array of tables の見出し（`[[env]]`）。名前は sectionName が正規化する。
+	// `[[...]]` を見出しと読まないと、その要素のキーが直前の節のものとして読まれる。
+	sectionRe = regexp.MustCompile(`^\[\[?([^\]]+)\]\]?\s*(?:#.*)?$`)
 	// valueRe は `key = "版"`。キーは裸でも引用符付きでもよい。
 	valueRe = regexp.MustCompile(`^(?:"([^"]+)"|(` + BareKeyPattern + `))\s*=\s*"([^"]+)"\s*(?:#.*)?$`)
 	// tableRe は tool option 付きの1行宣言 `key = { version = "版", ... }`。
