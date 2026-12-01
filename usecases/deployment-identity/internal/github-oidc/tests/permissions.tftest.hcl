@@ -1955,6 +1955,7 @@ run "policy_length" {
         workload          = [aws_iam_policy.workload]
         workload_read     = [aws_iam_policy.workload_read]
         workload_2        = [aws_iam_policy.workload_2]
+        workload_read_2   = [aws_iam_policy.workload_read_2]
         boundary          = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2084,6 +2085,7 @@ run "policy_length_outside_admin" {
         workload          = [aws_iam_policy.workload]
         workload_read     = [aws_iam_policy.workload_read]
         workload_2        = [aws_iam_policy.workload_2]
+        workload_read_2   = [aws_iam_policy.workload_read_2]
         boundary          = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2272,6 +2274,7 @@ run "policy_length_aws" {
         workload          = [aws_iam_policy.workload]
         workload_read     = [aws_iam_policy.workload_read]
         workload_2        = [aws_iam_policy.workload_2]
+        workload_read_2   = [aws_iam_policy.workload_read_2]
         boundary          = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2424,6 +2427,7 @@ run "policy_length_outside_admin_aws" {
         workload          = [aws_iam_policy.workload]
         workload_read     = [aws_iam_policy.workload_read]
         workload_2        = [aws_iam_policy.workload_2]
+        workload_read_2   = [aws_iam_policy.workload_read_2]
         boundary          = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
