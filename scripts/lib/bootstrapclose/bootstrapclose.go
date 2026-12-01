@@ -12,6 +12,7 @@ package bootstrapclose
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"path"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -31,7 +33,10 @@ import (
 // DeclFile は、管理アカウントの env と bootstrap のユースケースの宣言の、リポジトリ直下からの位置。
 const DeclFile = "conftest/hcl/root/decl.json"
 
-const bootstrapRole = "bootstrap"
+const (
+	bootstrapRole = "bootstrap"
+	controlRole   = "control"
+)
 
 var (
 	// ErrInput は、宣言か管理アカウントの identity root か plan を読めないか、形が誤っていること。判定には届いていない。
@@ -64,8 +69,13 @@ func ParseDecl(raw []byte) (Decl, error) {
 	}
 	d := Decl{ManagementEnv: v.RootDecl.ManagementEnv}
 	for u, role := range v.RootDecl.Usecases {
-		if role == bootstrapRole {
+		switch role {
+		case bootstrapRole:
 			d.Usecases = append(d.Usecases, u)
+		case controlRole:
+		default:
+			// 知らない役割を bootstrap でないと読むと、そのユースケースの手放しが判定から黙って外れる。
+			return Decl{}, xerrors.Wrapf(ErrInput, "%s: usecases.%s の役割 %q を知りません", DeclFile, u, role)
 		}
 	}
 	slices.Sort(d.Usecases)
@@ -199,9 +209,9 @@ func target(b *hclsyntax.Block, file string, d Decl, envs []string) (Target, err
 		return Target{}, at("from が module 1つの address ではありません")
 	}
 	from := "module." + step.Name
-	t, ok := resolve(step.Name, d.Usecases, envs)
-	if !ok {
-		return Target{}, at("from（%s）が、bootstrap のユースケースと identity root を持つ env の module.<ユースケース>_<env> ではありません", from)
+	t, n := resolve(step.Name, d.Usecases, envs)
+	if n != 1 {
+		return Target{}, at("from（%s）が、bootstrap のユースケースと identity root を持つ env の module.<ユースケース>_<env> のちょうど1つに当たりません（%d 件）", from, n)
 	}
 	t.From, t.File = from, file
 	if !destroyFalse(b) {
@@ -211,7 +221,11 @@ func target(b *hclsyntax.Block, file string, d Decl, envs []string) (Target, err
 	return t, nil
 }
 
-func resolve(name string, usecases, envs []string) (Target, bool) {
+// resolve は、module の名前に当たるユースケースと env の組と、当たった組の数を返す。名前が2つ以上の組に読めるときは、
+// どちらを手放すのか決められない。
+func resolve(name string, usecases, envs []string) (Target, int) {
+	var found Target
+	n := 0
 	for _, u := range usecases {
 		rest, ok := strings.CutPrefix(name, snake(u)+"_")
 		if !ok {
@@ -219,12 +233,13 @@ func resolve(name string, usecases, envs []string) (Target, bool) {
 		}
 		for _, e := range envs {
 			if snake(e) == rest {
-				return Target{Env: e, Usecase: u}, true
+				found = Target{Env: e, Usecase: u}
+				n++
 			}
 		}
 	}
 
-	return Target{}, false
+	return found, n
 }
 
 func destroyFalse(b *hclsyntax.Block) bool {
@@ -306,9 +321,14 @@ func CheckMember(plan []byte, changed bool, env string, targets []Target) ([]str
 }
 
 // CheckManagement は、Target が名指す env ごとに、その env のメンバーの plan が gate に数えられることを確かめる。
-// 数えられるとは、checks.json に plan_env がその env の required の検査があり、それがリリース線の Pull Request で
-// 走り、removed block を持つファイルの変更で起動し、ci.mk にその env の identity root の plan の入口があること。
-func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry.Entry) ([]string, error) {
+// 数えられるとは、checks.json に plan_env がその env の required の検査があり、gate が removed block を持つファイルを
+// 変えたリリース線宛の Pull Request でそれを走らせ（checksdecl の Select と同じ規則）、ci.mk にその env の identity root
+// の plan の入口があること。
+func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry.Entry, b branchdecl.Branches) ([]string, error) {
+	line, ok := b.LineName(branchdecl.RoleRelease, branchdecl.Version{})
+	if !ok {
+		return nil, xerrors.Wrapf(ErrInput, "%s にリリース線がありません", branchdecl.File)
+	}
 	var lines, uncounted []string
 	seen := map[string]bool{}
 	for _, t := range targets {
@@ -317,13 +337,18 @@ func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry
 			continue
 		}
 		seen[key] = true
-		check, ok := counted(checks, t)
+		check, ok, err := counted(checks, t, line, b)
+		if err != nil {
+			return nil, errors.Join(ErrInput, err)
+		}
 		if ok && hasPlanEntry(entries, t.Env) {
-			lines = append(lines, t.Env+" のメンバーの plan は検査 "+check+" で gate に数えられます")
+			lines = append(lines, t.Env+" のメンバーの plan は検査 "+check+" で gate に数えられます（"+t.File+"）")
 
 			continue
 		}
-		uncounted = append(uncounted, t.Env)
+		if !slices.Contains(uncounted, t.Env) {
+			uncounted = append(uncounted, t.Env)
+		}
 	}
 	if len(uncounted) > 0 {
 		return lines, xerrors.Wrapf(ErrUncounted, "%s（%s の plan_env の required の検査と、%s の ci-plan-<env>-identity が要ります）", strings.Join(uncounted, "・"), checksdecl.File, cientry.Makefile)
@@ -332,19 +357,23 @@ func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry
 	return lines, nil
 }
 
-func counted(checks checksdecl.Decl, t Target) (string, bool) {
+// counted は、リリース線 line 宛で t.File を変えた Pull Request で、gate が t.Env の plan_env を持つ required の検査を
+// 走らせるかを返す。
+func counted(checks checksdecl.Decl, t Target, line string, b branchdecl.Branches) (string, bool, error) {
 	for _, c := range checks.Checks {
-		if !c.IsRequired() || c.PlanEnv != t.Env || (c.Bases != nil && !slices.Contains(c.Bases, checksdecl.BaseLine)) {
+		if !c.IsRequired() || c.PlanEnv != t.Env {
 			continue
 		}
-		for _, p := range c.Paths {
-			if checksdecl.MatchGlob(p, t.File) {
-				return c.Name, true
-			}
+		ok, err := c.Selected([]string{t.File}, line, b)
+		if err != nil {
+			return "", false, err
+		}
+		if ok {
+			return c.Name, true, nil
 		}
 	}
 
-	return "", false
+	return "", false, nil
 }
 
 func hasPlanEntry(entries []cientry.Entry, env string) bool {

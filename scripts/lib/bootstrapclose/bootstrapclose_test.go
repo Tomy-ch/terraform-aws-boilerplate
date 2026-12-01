@@ -1,6 +1,8 @@
 package bootstrapclose
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -9,11 +11,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 )
 
 var decl = Decl{ManagementEnv: "admin", Usecases: []string{"deployment-identity", "state-backend"}}
+
+// branches は、security と log-archive へはリリース線から、hotfix-only へは hotfix の線からだけ運ぶ分岐の宣言。
+var branches = branchdecl.Branches{
+	Deploy: []branchdecl.DeployBranch{
+		{Branch: "security", Env: "security", From: []string{"release/"}},
+		{Branch: "log-archive", Env: "log-archive", From: []string{"release/"}},
+		{Branch: "hotfix-only", Env: "hotfix-only", From: []string{"hotfix/"}},
+	},
+	Lines: branchdecl.Lines{Release: "release/", Hotfix: "hotfix/"},
+}
 
 const removedSB = `removed {
   from = module.state_backend_log_archive
@@ -68,6 +81,8 @@ func TestParseDecl(t *testing.T) {
 		"management_env が無い":      `{"root_decl": {"usecases": {"state-backend": "bootstrap"}}}`,
 		"bootstrap のユースケースが無い":    `{"root_decl": {"management_env": "admin", "usecases": {"organization-baseline": "control"}}}`,
 		"management_env の形が誤っている": `{"root_decl": {"management_env": "Admin", "usecases": {"state-backend": "bootstrap"}}}`,
+		"知らない役割がある":               `{"root_decl": {"management_env": "admin", "usecases": {"state-backend": "bootstrap", "deployment-identity": "Bootstrap"}}}`,
+		"root_decl が無い":           `{}`,
 	} {
 		t.Run(name+"なら読めない", func(t *testing.T) {
 			t.Parallel()
@@ -147,6 +162,12 @@ func TestRead(t *testing.T) {
 		require.ErrorIs(t, err, ErrInput)
 	})
 
+	t.Run("管理アカウント自身の module を手放す removed block は読めない", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := Read(repo("removed {\n  from = module.state_backend_admin\n  lifecycle {\n    destroy = false\n  }\n}\n"), decl)
+		require.ErrorIs(t, err, ErrInput)
+	})
+
 	t.Run("identity root を持たない env を手放す removed block は読めない", func(t *testing.T) {
 		t.Parallel()
 		_, _, err := Read(repo(`removed {
@@ -191,6 +212,13 @@ func Test_readFile(t *testing.T) {
 		require.ErrorIs(t, err, ErrInput)
 	})
 
+	t.Run("字下げした removed block は行頭の数と合わず読めない", func(t *testing.T) {
+		t.Parallel()
+		body := "  removed {\n    from = module.state_backend_log_archive\n    lifecycle {\n      destroy = false\n    }\n  }\n"
+		_, err := readFile(repo(body), "env/admin/identity/main.tf", decl, []string{"log-archive"})
+		require.ErrorIs(t, err, ErrInput)
+	})
+
 	t.Run("ファイルが無ければ読めない", func(t *testing.T) {
 		t.Parallel()
 		_, err := readFile(repo(""), "env/admin/identity/absent.tf", decl, []string{"log-archive"})
@@ -214,6 +242,8 @@ func Test_target(t *testing.T) {
 		"from が無い":                   "removed {\n  lifecycle {\n    destroy = false\n  }\n}\n",
 		"from が module の下の resource": "removed {\n  from = module.state_backend_security.module.s3.aws_s3_bucket.this\n  lifecycle {\n    destroy = false\n  }\n}\n",
 		"from が添字付きの module":         "removed {\n  from = module.state_backend_security[\"a\"]\n  lifecycle {\n    destroy = false\n  }\n}\n",
+		"from が module の添字の形":        "removed {\n  from = module[\"state_backend_security\"]\n  lifecycle {\n    destroy = false\n  }\n}\n",
+		"from が文字列":                  "removed {\n  from = \"module.state_backend_security\"\n  lifecycle {\n    destroy = false\n  }\n}\n",
 		"from が resource":            "removed {\n  from = aws_iam_role.x\n  lifecycle {\n    destroy = false\n  }\n}\n",
 		"from が規約の外の module の名前":     "removed {\n  from = module.sb_security\n  lifecycle {\n    destroy = false\n  }\n}\n",
 		"lifecycle が無い":              "removed {\n  from = module.state_backend_security\n}\n",
@@ -237,9 +267,15 @@ func Test_resolve(t *testing.T) {
 
 	t.Run("ユースケースと env の _ 形に分ける", func(t *testing.T) {
 		t.Parallel()
-		got, ok := resolve("deployment_identity_log_archive", usecases, envs)
-		require.True(t, ok)
+		got, n := resolve("deployment_identity_log_archive", usecases, envs)
+		require.Equal(t, 1, n)
 		assert.Equal(t, Target{Env: "log-archive", Usecase: "deployment-identity"}, got)
+	})
+
+	t.Run("2つの組に読める名前は、当たった数を返す", func(t *testing.T) {
+		t.Parallel()
+		_, n := resolve("a_b_c", []string{"a", "a-b"}, []string{"b-c", "c"})
+		assert.Equal(t, 2, n)
 	})
 
 	for name, in := range map[string]string{
@@ -250,8 +286,8 @@ func Test_resolve(t *testing.T) {
 	} {
 		t.Run(name+"なら解けない", func(t *testing.T) {
 			t.Parallel()
-			_, ok := resolve(in, usecases, envs)
-			assert.False(t, ok)
+			_, n := resolve(in, usecases, envs)
+			assert.Zero(t, n)
 		})
 	}
 }
@@ -337,7 +373,28 @@ func TestCheckMember(t *testing.T) {
 		lines, err := CheckMember([]byte(plan), false, "log-archive", targets)
 		require.ErrorIs(t, err, ErrOrder)
 		assert.Contains(t, err.Error(), "module.deployment_identity の resource を持ちません")
+		require.Len(t, lines, 2)
 		assert.Contains(t, lines[1], "変更の無い resource 0 件")
+	})
+
+	t.Run("手放す module の外の resource が変わる plan も落ちる", func(t *testing.T) {
+		t.Parallel()
+		plan := `{"resource_changes": [
+			{"address": "module.state_backend.module.s3.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["no-op"]}},
+			{"address": "module.deployment_identity.aws_iam_role.this", "mode": "managed", "change": {"actions": ["no-op"]}},
+			{"address": "aws_iam_role.other", "mode": "managed", "change": {"actions": ["delete", "create"]}}
+		]}`
+		_, err := CheckMember([]byte(plan), false, "log-archive", targets)
+		require.ErrorIs(t, err, ErrOrder)
+		assert.Contains(t, err.Error(), "変わる resource 1 件")
+	})
+
+	t.Run("data だけの plan は取り込んだ module を持たず落ちる", func(t *testing.T) {
+		t.Parallel()
+		plan := `{"resource_changes": [{"address": "data.aws_caller_identity.current", "mode": "data", "change": {"actions": ["read"]}}]}`
+		_, err := CheckMember([]byte(plan), false, "log-archive", targets)
+		require.ErrorIs(t, err, ErrOrder)
+		assert.Contains(t, err.Error(), "module.state_backend・module.deployment_identity の resource を持ちません")
 	})
 
 	t.Run("名前の接頭辞だけが同じ module は取り込んだ module に数えない", func(t *testing.T) {
@@ -348,11 +405,14 @@ func TestCheckMember(t *testing.T) {
 		]}`
 		_, err := CheckMember([]byte(plan), false, "log-archive", targets)
 		require.ErrorIs(t, err, ErrOrder)
+		assert.Contains(t, err.Error(), "module.state_backend の resource を持ちません")
 	})
 
 	for name, plan := range map[string]string{
-		"JSON として読めない":         `{`,
-		"resource_changes が無い": `{"format_version": "1.2"}`,
+		"JSON として読めない":            `{`,
+		"空":                       ``,
+		"resource_changes が null": `{"resource_changes": null}`,
+		"resource_changes が無い":    `{"format_version": "1.2"}`,
 	} {
 		t.Run(name+"なら読めない", func(t *testing.T) {
 			t.Parallel()
@@ -375,19 +435,63 @@ func TestCheckManagement(t *testing.T) {
 		{From: "module.deployment_identity_log_archive", File: "env/admin/identity/main.tf", Env: "log-archive", Usecase: "deployment-identity"},
 	}
 
-	t.Run("メンバーの plan が gate に数えられれば env ごとに1行で通る", func(t *testing.T) {
+	t.Run("メンバーの plan が gate に数えられれば env とファイルごとに1行で通る", func(t *testing.T) {
 		t.Parallel()
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, []string{checksdecl.BaseLine})}}
-		lines, err := CheckManagement(targets, checks, entries)
+		lines, err := CheckManagement(targets, checks, entries, branches)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"log-archive のメンバーの plan は検査 terraform-plan-log-archive で gate に数えられます"}, lines)
+		assert.Equal(t, []string{"log-archive のメンバーの plan は検査 terraform-plan-log-archive で gate に数えられます（env/admin/identity/main.tf）"}, lines)
+	})
+
+	t.Run("paths が空の検査は常に走るので数える", func(t *testing.T) {
+		t.Parallel()
+		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{}, nil)}}
+		_, err := CheckManagement(targets, checks, entries, branches)
+		require.NoError(t, err)
 	})
 
 	t.Run("Target が無ければ対象なし", func(t *testing.T) {
 		t.Parallel()
-		lines, err := CheckManagement(nil, checksdecl.Decl{}, nil)
+		lines, err := CheckManagement(nil, checksdecl.Decl{}, nil, branches)
 		require.NoError(t, err)
 		assert.Empty(t, lines)
+	})
+
+	t.Run("同じ env を手放す2つ目のファイルが gate の paths に当たらなければ、env を1度だけ挙げて落ちる", func(t *testing.T) {
+		t.Parallel()
+		two := append(slices.Clone(targets), Target{From: "module.state_backend_log_archive", File: "env/admin/identity/close.tf", Env: "log-archive", Usecase: "state-backend"})
+		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/admin/identity/main.tf"}, nil)}}
+		lines, err := CheckManagement(two, checks, entries, branches)
+		require.ErrorIs(t, err, ErrUncounted)
+		assert.Len(t, lines, 1)
+		assert.Equal(t, 1, strings.Count(err.Error(), "log-archive（"))
+	})
+
+	t.Run("2つの env のうち片方だけ数えられなければ、その env だけを挙げて落ちる", func(t *testing.T) {
+		t.Parallel()
+		two := append(slices.Clone(targets), Target{From: "module.state_backend_security", File: "env/admin/identity/main.tf", Env: "security", Usecase: "state-backend"})
+		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, nil)}}
+		lines, err := CheckManagement(two, checks, entries, branches)
+		require.ErrorIs(t, err, ErrUncounted)
+		assert.Len(t, lines, 1)
+		assert.Contains(t, err.Error(), "security（")
+		assert.NotContains(t, err.Error(), "log-archive（")
+	})
+
+	t.Run("リリース線の無い分岐の宣言は読めない", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckManagement(targets, checksdecl.Decl{}, entries, branchdecl.Branches{})
+		require.ErrorIs(t, err, ErrInput)
+	})
+
+	t.Run("plan_env の env を持つデプロイブランチが無ければ読めない", func(t *testing.T) {
+		t.Parallel()
+		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, nil)}}
+		b := branches
+		b.Deploy = nil
+		_, err := CheckManagement(targets, checks, entries, b)
+		require.ErrorIs(t, err, ErrInput)
+		require.ErrorIs(t, err, checksdecl.ErrPlanEnv)
 	})
 
 	for name, c := range map[string]struct {
@@ -395,6 +499,7 @@ func TestCheckManagement(t *testing.T) {
 		entries []cientry.Entry
 	}{
 		"plan_env の検査が無い":               {nil, entries},
+		"別の env の plan_env の検査だけがある":    {[]checksdecl.Check{planCheck("security", &yes, []string{"env/**"}, nil)}, entries},
 		"検査が required でない":              {[]checksdecl.Check{planCheck("log-archive", &no, []string{"env/**"}, nil)}, entries},
 		"検査がリリース線で走らない":                 {[]checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, []string{checksdecl.BaseDeploy})}, entries},
 		"検査が removed block のファイルで起動しない": {[]checksdecl.Check{planCheck("log-archive", &yes, []string{"env/log-archive/**"}, nil)}, entries},
@@ -402,9 +507,10 @@ func TestCheckManagement(t *testing.T) {
 	} {
 		t.Run(name+"なら落ちる", func(t *testing.T) {
 			t.Parallel()
-			_, err := CheckManagement(targets, checksdecl.Decl{Checks: c.checks}, c.entries)
+			lines, err := CheckManagement(targets, checksdecl.Decl{Checks: c.checks}, c.entries, branches)
 			require.ErrorIs(t, err, ErrUncounted)
-			assert.Contains(t, err.Error(), "log-archive")
+			assert.Contains(t, err.Error(), "log-archive（")
+			assert.Empty(t, lines)
 		})
 	}
 }
@@ -417,9 +523,30 @@ func Test_counted(t *testing.T) {
 	t.Run("bases が無い検査はリリース線でも走る", func(t *testing.T) {
 		t.Parallel()
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{{Name: "p", PlanEnv: "security", Required: &yes, Paths: []string{"env/**"}}}}
-		name, ok := counted(checks, Target{Env: "security", File: "env/admin/identity/main.tf"})
+		name, ok, err := counted(checks, Target{Env: "security", File: "env/admin/identity/main.tf"}, "release/v0.0.0", branches)
+		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, "p", name)
+	})
+
+	t.Run("別の env の検査を飛ばし、後の検査の2つ目の path で数える", func(t *testing.T) {
+		t.Parallel()
+		checks := checksdecl.Decl{Checks: []checksdecl.Check{
+			{Name: "other", PlanEnv: "log-archive", Required: &yes, Paths: []string{"env/**"}},
+			{Name: "p", PlanEnv: "security", Required: &yes, Paths: []string{"x/**", "env/**"}},
+		}}
+		name, ok, err := counted(checks, Target{Env: "security", File: "env/admin/identity/main.tf"}, "release/v0.0.0", branches)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "p", name)
+	})
+
+	t.Run("env へ hotfix の線からだけ運ぶ検査は、リリース線では数えない", func(t *testing.T) {
+		t.Parallel()
+		checks := checksdecl.Decl{Checks: []checksdecl.Check{{Name: "p", PlanEnv: "hotfix-only", Required: &yes, Paths: []string{"env/**"}}}}
+		_, ok, err := counted(checks, Target{Env: "hotfix-only", File: "env/admin/identity/main.tf"}, "release/v0.0.0", branches)
+		require.NoError(t, err)
+		assert.False(t, ok)
 	})
 }
 

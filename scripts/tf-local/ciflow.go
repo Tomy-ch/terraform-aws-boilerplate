@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
@@ -932,7 +933,13 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 	if !ok {
 		return "", xerrors.Wrapf(errCIState, "root の名前 %q", s.Root)
 	}
-	fsys := os.DirFS(d.root)
+	// 木は、ほかの読み取りと同じく root の外へ出ない形で読む。
+	r, err := os.OpenRoot(d.root)
+	if err != nil {
+		return "", xerrors.Wrapf(bootstrapclose.ErrInput, "リポジトリ直下: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	fsys := r.FS()
 	raw, err := fs.ReadFile(fsys, bootstrapclose.DeclFile)
 	if err != nil {
 		return "", xerrors.Wrapf(bootstrapclose.ErrInput, "%s: %v", bootstrapclose.DeclFile, err)
@@ -946,6 +953,7 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 		return "", err
 	}
 	var lines []string
+	all := len(targets)
 	if env == decl.ManagementEnv {
 		lines, err = ciCloseManagement(fsys, d.root, targets)
 	} else {
@@ -963,7 +971,7 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 		return "", err
 	}
 	if len(targets) == 0 {
-		return fmt.Sprintf("✅ 立ち上げを閉じる removed block はありません（%s の identity root の .tf %d 件を読みました）", decl.ManagementEnv, files), nil
+		return fmt.Sprintf("✅ %s を手放す removed block はありません（%s の identity root の .tf %d 件、removed block %d 件を読みました）", env, decl.ManagementEnv, files, all), nil
 	}
 
 	return fmt.Sprintf("✅ 立ち上げを閉じる順序を満たします（removed block %d 件）", len(targets)), nil
@@ -985,8 +993,12 @@ func ciCloseManagement(fsys fs.FS, root string, targets []bootstrapclose.Target)
 	if err != nil {
 		return nil, errors.Join(bootstrapclose.ErrInput, err)
 	}
+	branches, err := branchdecl.Read(filepath.Join(root, branchdecl.File))
+	if err != nil {
+		return nil, errors.Join(bootstrapclose.ErrInput, err)
+	}
 
-	return bootstrapclose.CheckManagement(targets, checks, entries)
+	return bootstrapclose.CheckManagement(targets, checks, entries, branches)
 }
 
 // ciApplyStep は ci-apply です。Policy を通った plan だけを apply し（ADR-0601 決定6、ADR-0604 決定11）、limit を

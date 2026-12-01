@@ -65,8 +65,8 @@
 
 3.3 の5（lock の解除の試行）の後に行う。3.3 の4（メンバーの identity root の plan が変更なし）は、この Pull Request の CI が求める（[ADR-0604](../adr/0604-state-split-by-apply-role.md) 決定6）。
 
-- 管理アカウントの identity root に `removed` block があると、メンバーの identity root の plan の入口の段 `ci-bootstrap-close` が、そのメンバーの plan が変更なしで、取り込んだ `module.state_backend`・`module.deployment_identity` の resource を持つことを求める。満たさなければ、リリース線の gate が `call-terraform-plan-<env>` で落ちる
-- 管理アカウントの plan の入口の同じ段は、手放す env のメンバーの plan が gate に数えられることを求める。`.github/settings/checks.json` に `plan_env` がその env の required の検査があり、`.makefiles/terraform/operation/ci.mk` に `ci-plan-<env>-identity` があること
+- 管理アカウントの identity root に `removed` block があると、メンバーの identity root の plan の入口の段 `ci-bootstrap-close` が、そのメンバーの plan が変更なしで、取り込んだ `module.state_backend`・`module.deployment_identity`（添字を付けずに呼ぶ）の resource を持つことを求める。満たさなければ、リリース線の gate が `call-terraform-plan-<env>` で落ちる
+- 管理アカウントの plan の入口の同じ段は、手放す env のメンバーの plan が gate に数えられることを求める。`removed` block のファイルを変えたリリース線宛の Pull Request で gate が走らせる（`.github/settings/checks.json` と `.github/settings/branches.json`）、`plan_env` がその env の required の検査があり、`.makefiles/terraform/operation/ci.mk` に `ci-plan-<env>-identity` があること
 - `removed` block の `from` は `module.<ユースケース>_<env>`（`-` は `_`）の module 1つ、`destroy` は `false` にする。管理アカウントの identity root のほかの形の `removed` block は、段が読めずに落とす
 - `removed` block がある間（この Pull Request の merge から、3 の後片付けの merge まで）は、そのメンバーの identity root に差分を出す Pull Request と、そのメンバーへの昇格の Pull Request も、同じ段で落ちる。release にそのメンバーへ昇格していない identity root の変更があれば、先に昇格してから閉じる。閉じた後に詰んだら、admin へ昇格する前ならこの Pull Request を revert し、apply の後なら 3 の後片付けを先に merge する
 
