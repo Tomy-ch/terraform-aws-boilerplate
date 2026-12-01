@@ -11,9 +11,11 @@
 //	    `conftest test -o json` の結果から、名前空間の規則の評価件数と違反を読む。違反が無いのに
 //	    評価が rego の `deny contains` の数でなければ失敗する。-policy は dir の下の rego を走査して、
 //	    package ごとに突き合わせる
+//	tf-local sso-login -profile <profile>
+//	    profile の IAM Identity Center の session を、aws sso login を人の端末につないで取り直す
 //
 // 入口の段は、1回の起動で1つの目的の道具（aws か terraform か conftest か bootstrap-check か git）だけを、固定の引数で
-// 起動する（ADR-0702 決定3・24）。人の手元の段は local.go、CI の資格情報の段は cicred.go、plan と apply の段は ciflow.go、
+// 起動する（ADR-0702 決定3・24）。人の手元の段は local.go と sso.go、CI の資格情報の段は cicred.go、plan と apply の段は ciflow.go、
 // lock の解除と lock を残す段は cihold.go、drift の検出の段は cidrift.go が持つ。値を決められない入力はすべて失敗し
 // （終了コードは下）、make はその時点で後の段を起動しない。make のレシピに分岐を置かず、判断はすべてここのテストで固定する。
 //
@@ -75,7 +77,7 @@ var (
 	unsetNames    = []string{"TF_WORKSPACE", "TF_DATA_DIR", "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS",
 		"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
-	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-permissions|ci-bootstrap-close|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ... | ci-drift-target|ci-drift-lock|ci-drift|ci-drift-report ...")
+	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | sso-login -profile <profile> | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-permissions|ci-bootstrap-close|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ... | ci-drift-target|ci-drift-lock|ci-drift|ci-drift-report ...")
 	errBackendMissing   = xerrors.New("❌ backend.tf がありません")
 	errProvidersMissing = xerrors.New("❌ providers.tf がありません")
 	errRegionMismatch   = xerrors.New("❌ provider と backend の region が違います")
@@ -99,6 +101,7 @@ type deps struct {
 	tool     toolFunc
 	fetch    fetchFunc
 	stderr   io.Writer
+	stdin    io.Reader
 	// root は、-work を検証するリポジトリ直下です。
 	root string
 }
@@ -107,7 +110,7 @@ func main() {
 	log.SetFlags(0)
 
 	const root = "."
-	if err := run(os.Args[1:], os.Stdout, deps{readFile: os.ReadFile, environ: os.Environ(), git: gitOutput, now: time.Now, alive: processAlive, sleep: time.Sleep, tool: commandAt(root), fetch: fetchOIDC, stderr: os.Stderr, root: root}); err != nil {
+	if err := run(os.Args[1:], os.Stdout, deps{readFile: os.ReadFile, environ: os.Environ(), git: gitOutput, now: time.Now, alive: processAlive, sleep: time.Sleep, tool: commandAt(root), fetch: fetchOIDC, stderr: os.Stderr, stdin: os.Stdin, root: root}); err != nil {
 		log.Printf("%v", err)
 		os.Exit(exitCode(err))
 	}
@@ -159,6 +162,8 @@ func run(args []string, out io.Writer, d deps) error {
 		value, err = planHeader(d.git)
 	case "policy-result":
 		value, err = runPolicyResult(args[1:], d.readFile)
+	case "sso-login":
+		value, err = ssoLogin(args[1:], d, out)
 	case "local-prepare":
 		value, err = localPrepare(args[1:], d, d.stderr)
 	case "local-init":

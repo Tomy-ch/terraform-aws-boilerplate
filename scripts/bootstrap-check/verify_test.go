@@ -123,7 +123,7 @@ func Test_parseVerifyArgs(t *testing.T) {
 		})
 	}
 
-	for _, stage := range []string{"before-apply", "permissions", "stage5"} {
+	for _, stage := range []string{"before-apply", "permissions", "stage5", "iam-users"} {
 		t.Run(stage+" を読む", func(t *testing.T) {
 			t.Parallel()
 
@@ -150,6 +150,7 @@ func Test_parseVerifyArgs(t *testing.T) {
 		"live に置き場":              append([]string{"-stage", "output-policy", "-policy-source", "live", "-reference-dir", "tmp/tf-policy/run"}, base...),
 		"出所の既定（live）に置き場":        append([]string{"-stage", "output-policy", "-reference-dir", "tmp/tf-policy/run"}, base...),
 		"output-policy でない段に置き場": append([]string{"-stage", "permissions", "-reference-dir", "tmp/tf-policy/run"}, base...),
+		"iam-users に実行者":         append([]string{"-stage", "iam-users", "-executor", "bob"}, base...),
 	} {
 		t.Run(name+"は使い方の誤り", func(t *testing.T) {
 			t.Parallel()
@@ -489,6 +490,7 @@ func Test_verifySteps(t *testing.T) {
 		"before-apply": beforeApplyDescs,
 		"stage4":       stage4Descs(noExecutorDesc),
 		"stage5":       stage5Descs,
+		"iam-users":    iamUsersDescs,
 	} {
 		t.Run(stage+" は aws を呼ばずに、その段の表を組む", func(t *testing.T) {
 			t.Parallel()
@@ -763,6 +765,7 @@ func Test_checkVerify(t *testing.T) {
 		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},
 		{verifyOptions{stage: "stage5"}, "# 結果: 5 件のうち NG 4 件"},
 		{verifyOptions{stage: "output-policy", policySource: "live"}, "# 結果: 13 件のうち NG 7 件"},
+		{verifyOptions{stage: "iam-users"}, "# 結果: 6 件のうち NG 6 件"},
 		{verifyOptions{stage: "output-policy", policySource: "reference", referenceDir: testReferenceDir}, "# 結果: 13 件のうち NG 7 件"},
 	} {
 		o := tc.o

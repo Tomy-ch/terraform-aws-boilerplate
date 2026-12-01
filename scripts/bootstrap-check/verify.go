@@ -19,6 +19,7 @@ const (
 	stagePermissions  = "permissions"
 	stageStage5       = "stage5"
 	stageOutputPolicy = "output-policy"
+	stageIAMUsers     = "iam-users"
 
 	sourceLive      = "live"
 	sourceReference = "reference"
@@ -64,7 +65,7 @@ func parseVerifyArgs(args []string) (verifyOptions, error) {
 		return verifyOptions{}, xerrors.Wrap(errUsage, err.Error())
 	}
 
-	stages := []string{stageStage1, stageBeforeApply, stageStage4, stagePermissions, stageStage5, stageOutputPolicy}
+	stages := []string{stageStage1, stageBeforeApply, stageStage4, stagePermissions, stageStage5, stageOutputPolicy, stageIAMUsers}
 
 	switch {
 	case fs.NArg() != 0 || o.project == "" || o.region == "" || !slices.Contains(stages, o.stage):
@@ -320,6 +321,8 @@ func verifySteps(stage string, e verifyEnv) ([]step, error) {
 		return stage5Steps(e.n), nil
 	case stageOutputPolicy:
 		return outputPolicySteps(e)
+	case stageIAMUsers:
+		return iamUsersSteps(), nil
 	}
 
 	return nil, errUsage

@@ -186,7 +186,7 @@ func beforeApplySteps(n names) []step {
 		checkStep(expectError("組織がまだ無い", "AWSOrganizationsNotInUseException", "organizations", "describe-organization")),
 	)
 
-	for _, u := range []string{"break-glass-1", "break-glass-2"} {
+	for _, u := range breakGlassUsers {
 		steps = append(steps, checkStep(expectError("IAM user "+u+" がまだ無い", "NoSuchEntity", "iam", "get-user", "--user-name", u)))
 	}
 
@@ -456,7 +456,7 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 	)
 
 	// 資格情報は organization-baseline.md の 3.4 で人が設定する。
-	for _, u := range []string{"break-glass-1", "break-glass-2"} {
+	for _, u := range breakGlassUsers {
 		steps = append(steps, checkStep(expectJSON("IAM user "+u+" がアクセスキーを持たない", func(v map[string]any) bool {
 			return arrayLen(v["AccessKeyMetadata"]) == 0
 		}, "iam", "list-access-keys", "--user-name", u)))
