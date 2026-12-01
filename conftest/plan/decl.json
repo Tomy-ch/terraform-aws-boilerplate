@@ -443,18 +443,6 @@
       ],
       "apply_output_bucket_policy_statements": 3,
       "instances": {
-        "admin-identity": [
-          {
-            "name": "security",
-            "state_backend": "module.state_backend_security.",
-            "deployment_identity": "module.deployment_identity_security."
-          },
-          {
-            "name": "log-archive",
-            "state_backend": "module.state_backend_log_archive.",
-            "deployment_identity": "module.deployment_identity_log_archive."
-          }
-        ],
         "state-backend": [
           {
             "name": "security",

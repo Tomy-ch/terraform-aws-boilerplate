@@ -527,6 +527,13 @@ func Test_bucketName(t *testing.T) {
 			assert.Equal(t, "tabp-admin-tfstate-123456789012-ap-northeast-1-an", got)
 		})
 
+		t.Run("ハイフンでつないだ env も名前に入る", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := bucketName("tabp", "log-archive", "tfstate", "123456789012", "ap-northeast-1")
+			require.NoError(t, err)
+			assert.Equal(t, "tabp-log-archive-tfstate-123456789012-ap-northeast-1-an", got)
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
@@ -597,7 +604,8 @@ func Test_bucketName(t *testing.T) {
 			"env が空なら失敗する":          {"tabp", ""},
 			"project にハイフンがあれば失敗する": {"ta-bp", "admin"},
 			"env に大文字があれば失敗する":      {"tabp", "Admin"},
-			"env にハイフンがあれば失敗する":     {"tabp", "ad-min"},
+			"env がハイフンで始まれば失敗する":    {"tabp", "-admin"},
+			"env がハイフンで終われば失敗する":    {"tabp", "admin-"},
 			"env に改行があれば失敗する":       {"tabp", "admin\n"},
 		} {
 			t.Run(name, func(t *testing.T) {

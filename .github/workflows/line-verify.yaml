@@ -274,6 +274,11 @@ jobs:
           go-version-file: scripts/go.mod
           cache: false
 
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
+
       - name: Judge the checks
         env:
           NEEDS: ${{ toJSON(needs) }}

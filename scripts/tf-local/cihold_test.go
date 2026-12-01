@@ -51,7 +51,9 @@ func Test_ciUnlockStep(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(calls, stepS3Delete+" "))
 		assert.NotContains(t, calls, "profile=outer")
 		want := `{"Bucket":"tabp-admin-tfstate-` + account + `-ap-northeast-1-an","Key":"` + lockKeyOK + `","IfMatch":` + `"\"0123456789abcdef0123456789abcdef\""` + `,"ExpectedBucketOwner":"` + account + `"}`
-		assert.JSONEq(t, want, strings.TrimSpace(readKnob(t, f.k, "get.log")))
+		// get-object は --cli-input-json を受けないので、値を operand で渡す（getObjectCommand）。
+		wantGet := "tabp-admin-tfstate-" + account + "-ap-northeast-1-an\n" + lockKeyOK + "\n" + `"0123456789abcdef0123456789abcdef"` + "\n" + account + "\n"
+		assert.Equal(t, wantGet, readKnob(t, f.k, "get.args"))
 		assert.JSONEq(t, want, strings.TrimSpace(readKnob(t, f.k, "delete.log")))
 		assert.Contains(t, f.stdout.String(), "ID="+lockID)
 		assert.Contains(t, f.stdout.String(), "✅ lock を外しました（delete marker の版 ID: marker-1）")

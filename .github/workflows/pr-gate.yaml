@@ -130,6 +130,11 @@ jobs:
           cache: true
           cache-dependency-path: scripts/go.sum
 
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
+
       - name: Select the checks to run
         id: changes
         env:
@@ -310,6 +315,26 @@ jobs:
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
 
+  call-terraform-plan-security:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'terraform-plan-security')) }}
+    uses: ./.github/workflows/terraform-plan-security.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+
+  call-terraform-plan-log-archive:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'terraform-plan-log-archive')) }}
+    uses: ./.github/workflows/terraform-plan-log-archive.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+
   call-checkov:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'checkov')) }}
@@ -430,6 +455,8 @@ jobs:
       - call-tidy-check
       - call-terraform-gates
       - call-terraform-plan-admin
+      - call-terraform-plan-security
+      - call-terraform-plan-log-archive
       - call-checkov
       - call-kics
       - call-semgrep
@@ -542,6 +569,11 @@ jobs:
           go-version-file: scripts/go.mod
           cache: true
           cache-dependency-path: scripts/go.sum
+
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
 
       - name: Judge the checks
         env:

@@ -1471,6 +1471,7 @@ run "policies" {
         Resource = [
           "arn:aws:organizations::123456789012:root/o-*/r-*",
           "arn:aws:organizations::123456789012:ou/o-*/ou-*",
+          "arn:aws:organizations::123456789012:account/o-*/*",
           "arn:aws:organizations::123456789012:policy/o-*/*/p-*",
         ]
       },

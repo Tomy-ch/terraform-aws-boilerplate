@@ -39,25 +39,6 @@ func TestGuard(t *testing.T) {
 	})
 }
 
-func TestStatusFunc(t *testing.T) {
-	t.Parallel()
-
-	for text, want := range map[string]bool{
-		"always()":        true,
-		"Always()":        true,
-		"!CANCELLED()":    true,
-		"failure ()":      true,
-		"success()":       false,
-		"not_always()":    false,
-		"steps.x.outcome": false,
-	} {
-		t.Run(text+" の判定", func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, want, StatusFunc.MatchString(text))
-		})
-	}
-}
-
 func TestRecovery(t *testing.T) {
 	t.Parallel()
 

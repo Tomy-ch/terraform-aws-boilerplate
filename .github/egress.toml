@@ -180,6 +180,12 @@ jobs = ["deploy-gate.yaml:plan-admin-identity", "terraform-plan.yaml:admin-ident
 [root."env/admin"]
 jobs = ["deploy-gate.yaml:plan-admin-workload", "terraform-plan.yaml:admin-workload", "terraform-apply.yaml:apply-admin-workload", "terraform-unlock.yaml:unlock-admin-workload", "terraform-lock-hold.yaml:hold-admin-workload", "terraform-drift.yaml:drift-admin-workload"]
 
+[root."env/security/identity"]
+jobs = ["deploy-gate.yaml:plan-security-identity", "terraform-plan-security.yaml:security-identity", "terraform-apply-security.yaml:apply-security-identity", "terraform-unlock-security.yaml:unlock-security-identity", "terraform-lock-hold-security.yaml:hold-security-identity", "terraform-drift.yaml:drift-security-identity"]
+
+[root."env/log-archive/identity"]
+jobs = ["deploy-gate.yaml:plan-log-archive-identity", "terraform-plan-log-archive.yaml:log-archive-identity", "terraform-apply-log-archive.yaml:apply-log-archive-identity", "terraform-unlock-log-archive.yaml:unlock-log-archive-identity", "terraform-lock-hold-log-archive.yaml:hold-log-archive-identity", "terraform-drift.yaml:drift-log-archive-identity"]
+
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
 [type.aws_chatbot_]
@@ -430,6 +436,12 @@ classes = ["terraform", "aws-governance"]
 [job."deploy-gate.yaml:plan-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost"]
 
+[job."deploy-gate.yaml:plan-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-log-archive-identity"]
+classes = ["terraform", "aws"]
+
 [job."terraform-plan.yaml:detect-infra-code"]
 classes = ["mise"]
 
@@ -438,6 +450,18 @@ classes = ["terraform", "aws-governance"]
 
 [job."terraform-plan.yaml:admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost"]
+
+[job."terraform-plan-security.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-security.yaml:security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-log-archive.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-log-archive.yaml:log-archive-identity"]
+classes = ["terraform", "aws"]
 
 [job."terraform-apply.yaml:apply-infra-code-gate"]
 classes = ["mise"]
@@ -468,6 +492,48 @@ classes = ["mise"]
 [job."terraform-apply.yaml:revert-push"]
 classes = []
 
+[job."terraform-apply-security.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-security.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:apply-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-security.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-log-archive.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-log-archive.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:apply-log-archive-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-log-archive.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:revert-push"]
+classes = []
+
 [job."terraform-lock-hold.yaml:hold-infra-code-gate"]
 classes = ["mise"]
 
@@ -477,6 +543,18 @@ classes = ["terraform", "aws-governance"]
 
 [job."terraform-lock-hold.yaml:hold-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost"]
+
+[job."terraform-lock-hold-security.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-security.yaml:hold-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-log-archive.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-log-archive.yaml:hold-log-archive-identity"]
+classes = ["terraform", "aws"]
 
 # tf-local は scripts/ から go で建てる。デプロイブランチの先頭は git で github.com から取り、base が許す。
 [job."terraform-drift.yaml:drift-target-admin"]
@@ -491,6 +569,24 @@ classes = ["terraform", "aws-governance"]
 
 [job."terraform-drift.yaml:drift-admin-workload"]
 classes = ["terraform", "aws-notify", "aws-cost"]
+
+[job."terraform-drift.yaml:drift-target-security"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-security"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-target-log-archive"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-log-archive"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-log-archive-identity"]
+classes = ["terraform", "aws"]
 
 # tf-local は scripts/ から go で建てる。issue の読み書きは GitHub API で、base が許す。
 [job."terraform-drift.yaml:report"]
@@ -507,6 +603,18 @@ classes = ["mise"]
 classes = ["mise", "aws-state"]
 
 [job."terraform-unlock.yaml:unlock-admin-workload"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-security.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-security.yaml:unlock-security-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-log-archive.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-log-archive.yaml:unlock-log-archive-identity"]
 classes = ["mise", "aws-state"]
 
 [job."trivy-config.yaml:changes"]

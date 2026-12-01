@@ -6,7 +6,6 @@
 package harden
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
@@ -24,13 +23,10 @@ const (
 	// RecoveryRun は回復の step の本文。bullfrog は apt の索引を update せずに install するので、待ってから更新する
 	// （ADR-0702 決定20）。秒数に根拠は無く、効き目は観測で確かめる。
 	RecoveryRun = "sleep 30 && sudo apt-get update"
-	// Guard は、三つ組の後ろで status の関数（always()・failure()・cancelled()）を持つ step の if: が先頭に持つ条件
+	// Guard は、三つ組の後ろで status の関数（workflow.StatusFunc）を持つ step の if: が先頭に持つ条件
 	// （ADR-0702 決定20）。
 	Guard = "(steps." + ID + ".outcome == 'success' || steps." + RetryID + ".outcome == 'success')"
 )
-
-// StatusFunc は、暗黙の success() を外す status の関数の呼び出し。式の関数名は大小を区別しないので、大小を問わない。
-var StatusFunc = regexp.MustCompile(`(?i)\b(?:always|failure|cancelled)\s*\(`)
 
 // Head は本体の step の、uses: の前の行です。
 func Head() []string {
