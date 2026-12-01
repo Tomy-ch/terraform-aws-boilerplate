@@ -7,7 +7,6 @@
 add module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.governance_3[0]
-add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.governance_read_2[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_governance_read_2[0]
 add module.organization_baseline.module.access[0].aws_ssoadmin_account_assignment.management["billing/owner"]
 add module.organization_baseline.module.access[0].aws_ssoadmin_account_assignment.management["organization_admin/owner"]

@@ -523,9 +523,9 @@ func Test_verifySteps(t *testing.T) {
 
 		assert.Equal(t, want, stepTexts(steps))
 		// 鍵 1、2つの role の managed policy の一覧 2、IAM Identity Center のインスタンス 1、5つの role の inline policy の一覧 5、
-		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の6つと apply の3つの managed
-		// policy の get-policy と get-policy-version 18。
-		assert.Len(t, f.calls, 1+2+1+5+3+18, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
+		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の5つと apply の3つの managed
+		// policy の get-policy と get-policy-version 16。
+		assert.Len(t, f.calls, 1+2+1+5+3+16, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
 	})
 
 	t.Run("output-policy は、文書を読んで、その段の表を組む", func(t *testing.T) {

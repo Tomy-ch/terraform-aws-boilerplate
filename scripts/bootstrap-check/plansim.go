@@ -366,7 +366,7 @@ func planGates(n names, policies map[string]rolePolicies, icPlanned bool) map[ga
 	}
 
 	if icPlanned && gates[gateIdentityCenter].state == gateAbsent {
-		gates[gateIdentityCenter] = gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みの policy と読み取りの policy がどちらも付いていない", verdict{})}
+		gates[gateIdentityCenter] = gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みと読み取りの policy が付いていない", verdict{})}
 	}
 
 	return gates

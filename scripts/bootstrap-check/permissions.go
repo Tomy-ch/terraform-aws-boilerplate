@@ -431,8 +431,8 @@ func governanceGateOf(n names, got []string) (gateResult, gateResult) {
 	}
 }
 
-// identityCenterGate は、apply-identity の role に IAM Identity Center の2つの policy（書き込みの governance-3 と、plan の role と
-// 共有する読み取りの governance-read-2）が付いているか。
+// identityCenterGate は、apply-identity の role に IAM Identity Center の書き込みと読み取りの policy（governance-3）が付いているか。
+// 読み取りの governance-read-2 は plan の role にだけ付く（deployment-identity/ADR-0201 決定21）。
 func identityCenterGate(q *query, n names) (gateResult, error) {
 	got, reason, err := attachedNames(q, n.roleName(n.applyIdentity))
 	if err != nil {
@@ -447,18 +447,18 @@ func identityCenterGate(q *query, n names) (gateResult, error) {
 }
 
 // identityCenterGateOf は、apply-identity の role に付く managed policy の名前の一覧 got から、Identity Center の側の付き方を
-// 決める。2つは Identity Center のインスタンスを受けたときだけ揃って在る。
+// 決める。governance-3 は Identity Center のインスタンスを受けたときだけ在り、governance-read-2 は apply-identity には付かない。
 func identityCenterGateOf(n names, got []string) gateResult {
 	write := slices.Contains(got, n.roleName(n.applyIdentity+"-governance-3"))
 	read := slices.Contains(got, n.roleName("governance-read-2"))
 
 	switch {
-	case write && read:
+	case read:
+		return gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+" に、plan の role にだけ付く IAM Identity Center の読み取りの policy が付いている", verdict{reason: strings.Join(got, "、")})}
+	case write:
 		return gateResult{state: gateAttached}
-	case !write && !read:
-		return gateResult{state: gateAbsent}
 	default:
-		return gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+" に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている", verdict{reason: strings.Join(got, "、")})}
+		return gateResult{state: gateAbsent}
 	}
 }
 
@@ -583,7 +583,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 		simCtx(allowed, ai, icRole, policyARN("arn:aws:iam::aws:policy/ReadOnlyAccess"), "iam:AttachRolePolicy"),
 		simCtx(implicitDeny, ai, icRole, policyARN("arn:aws:iam::aws:policy/IAMFullAccess"), "iam:AttachRolePolicy"),
 		sim(implicitDeny, ai, icOtherRole, "iam:CreateRole", "iam:PutRolePolicy"),
-		sim(allowed, ai, saml, "iam:GetSAMLProvider", "iam:UpdateSAMLProvider"),
+		sim(allowed, ai, saml, "iam:CreateSAMLProvider", "iam:GetSAMLProvider", "iam:UpdateSAMLProvider"),
 		sim(implicitDeny, ai, saml, "iam:DeleteSAMLProvider"),
 	}
 	for i := range icGated {
