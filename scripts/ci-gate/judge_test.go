@@ -368,3 +368,5 @@ func Test_callerJobs(t *testing.T) {
 		})
 	})
 }
+
+func boolp(v bool) *bool { return &v }

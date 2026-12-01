@@ -44,6 +44,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
@@ -75,7 +76,7 @@ var (
 	unsetNames    = []string{"TF_WORKSPACE", "TF_DATA_DIR", "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS",
 		"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
-	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-permissions|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ... | ci-drift-target|ci-drift-lock|ci-drift|ci-drift-report ...")
+	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-permissions|ci-bootstrap-close|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ... | ci-drift-target|ci-drift-lock|ci-drift|ci-drift-report ...")
 	errBackendMissing   = xerrors.New("❌ backend.tf がありません")
 	errProvidersMissing = xerrors.New("❌ providers.tf がありません")
 	errRegionMismatch   = xerrors.New("❌ provider と backend の region が違います")
@@ -118,7 +119,7 @@ func main() {
 var verdicts = []error{
 	errRootCredentials, errStateKeyMissing, errStateKeyMismatch,
 	errPlanFailed, errPlanErrored, errLocalPlan,
-	errCIPolicy, policyresult.ErrViolation, errCIPermissions,
+	errCIPolicy, policyresult.ErrViolation, errCIPermissions, bootstrapclose.ErrOrder, bootstrapclose.ErrUncounted,
 	errApplyFailed, errApplyTimeout, errAssumeSucceeded,
 	errLockFresh, errLockForeign, errLockExists,
 	errCIFailed, errCIUnfinish,
@@ -180,6 +181,8 @@ func run(args []string, out io.Writer, d deps) error {
 		value, err = ciPolicyStep(args[1:], d, out)
 	case "ci-permissions":
 		value, err = ciPermissionsStep(args[1:], d, out)
+	case "ci-bootstrap-close":
+		value, err = ciBootstrapCloseStep(args[1:], d, out)
 	case "ci-apply":
 		value, err = ciApplyStep(args[1:], d, out)
 	case "ci-upload":

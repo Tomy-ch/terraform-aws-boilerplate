@@ -12,7 +12,6 @@ pre-commit:
       glob:
         - ".github/workflows/*.{yml,yaml}"
         - ".github/actions/**/*.{yml,yaml}"
-        - ".github/settings/branch-protection.json"
         - ".github/settings/checks.json"
         - ".github/settings/rulesets/*.json"
         - ".github/notify-channels.toml"
@@ -239,9 +238,9 @@ pre-commit:
         - "scripts/hcl-tally/**"
         - "scripts/lib/**"
         - ".github/CODEOWNERS"
-        - ".github/settings/branch-protection.json"
         - ".github/settings/checks.json"
         - ".github/settings/rulesets/*.json"
+        - ".github/workflows/*.{yml,yaml}"
         - "mise.toml"
         - "Makefile"
         - ".makefiles/**"

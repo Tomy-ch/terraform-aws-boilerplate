@@ -7,9 +7,8 @@
 ## 値の算出と判定を持ち、段の間の値は CI_STATE のファイルで運ぶ（ADR-0702 決定3・24）。資格情報は ci-credentials が
 ## OIDC の token で role を1回だけ assume し、使い捨てのランナーの ~/.aws の profile に置く。後の段は AWS_* を外した
 ## 環境で、その profile だけを使う。plan と apply には、入口の CI_POLICY_NAMESPACES の Policy を掛ける。
-## 公開されるログに terraform の出力を出さない。全文は plan の出力の Bucket か apply の出力の Bucket に置き、ログには
-## 終了コード・件数・object の key・SHA-256・版 ID と、許可の文法に当たる診断の行だけを出す（ADR-0602 決定13）。drift の入口は、
-## 変わる resource の伏せた address と最上位の属性の名前を、ログではなく job summary にだけ出す。
+## 公開されるログに terraform の出力を出さない。全文は plan と apply の出力の Bucket に置き、ログと job summary に出す値は
+## 許可の文法に当たるものに限る（ADR-0602 決定13、.github/workflows/README.md）。
 ##
 ## 入力は環境変数で受ける。CI_ACCOUNT_ID（environment の secret）と CI_PR（Pull Request の番号）と CI_NEEDS（drift の報告の
 ## job が受ける needs の JSON）は workflow が渡し、
@@ -33,7 +32,7 @@ CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json
 
 # plan と apply の入口の段（tf-local の ci-*）。prepare と init が落ちればそこで止まる。それより後の段は `-` で続け、
 # 前の段の失敗を state で知って何もしない。upload は必ず走り、finish が state の判定で落とす。
-# CI_AFTER_POLICY は、Policy の後に足す段の macro の名前（入口の target が与える。空なら足さない）。
+# CI_AFTER_POLICY は、Policy の後に足す段の macro の名前の並び（入口の target が与える。空なら足さない）。
 # $(1)=plan|apply $(2)=env $(3)=root
 define CI_STEPS_PLAN
 @mkdir -p "$(CI_PLAN_DIR)"
@@ -41,7 +40,7 @@ define CI_STEPS_PLAN
 @$(call TF_LOCAL,ci-prepare -mode $(1) -project $(TF_LOCAL_PROJECT) -env $(2) -root $(3) -profile $(TF_LOCAL_PROFILE) -base $(TF_BASE) -header "$(CI_PLAN_DIR)/$(2)-$(3).header" -state "$(call CI_STATE,$(2),$(3))")
 @$(call TF_LOCAL,ci-init -state "$(call CI_STATE,$(2),$(3))")
 -@$(call TF_LOCAL,ci-plan -state "$(call CI_STATE,$(2),$(3))")
--@$(call TF_LOCAL,ci-policy -state "$(call CI_STATE,$(2),$(3))" -work tmp/ci-policy -policy $(POLICY_PLAN_DIR) -decl $(POLICY_PLAN_DECL) -layer $(POLICY_LAYER_DECL) $(foreach ns,$(CI_POLICY_NAMESPACES),-namespace $(ns)))$(call $(CI_AFTER_POLICY),$(2),$(3))
+-@$(call TF_LOCAL,ci-policy -state "$(call CI_STATE,$(2),$(3))" -work tmp/ci-policy -policy $(POLICY_PLAN_DIR) -decl $(POLICY_PLAN_DECL) -layer $(POLICY_LAYER_DECL) $(foreach ns,$(CI_POLICY_NAMESPACES),-namespace $(ns)))$(foreach m,$(CI_AFTER_POLICY),$(call $(m),$(2),$(3)))
 endef
 
 # $(1)=env $(2)=root。CI の role の権限を評価する段（tf-local の ci-permissions）。段が要るかは prepare が入口の値から
@@ -51,6 +50,14 @@ define CI_PERMISSIONS
 
 -@$(call BUILD_SCRIPT_HOST,bootstrap-check)
 -@$(call TF_LOCAL,ci-permissions -state "$(call CI_STATE,$(1),$(2))" -work tmp/ci-permissions)
+endef
+
+# $(1)=env $(2)=root。立ち上げを閉じる順序の段（tf-local の ci-bootstrap-close。ADR-0604 決定6）。木の
+# 管理アカウントの identity root の removed block に、メンバーの plan と、手放す env のメンバーの plan が gate に数えられる
+# ことを照らす。段が要るかは prepare が入口の値から決めて state に残し、finish がそれで落とす。
+define CI_BOOTSTRAP_CLOSE
+
+-@$(call TF_LOCAL,ci-bootstrap-close -state "$(call CI_STATE,$(1),$(2))")
 endef
 
 define CI_STEPS_FINISH
@@ -123,7 +130,7 @@ ci-report-drift:
 .PHONY: ci-plan-admin-identity ## [CI] 管理アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
 ci-plan-admin-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_IDENTITY)
 ci-plan-admin-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,plan)
-ci-plan-admin-identity: CI_AFTER_POLICY := CI_PERMISSIONS
+ci-plan-admin-identity: CI_AFTER_POLICY := CI_PERMISSIONS CI_BOOTSTRAP_CLOSE
 ci-plan-admin-identity:
 	@$(call CI_PLAN,admin,identity)
 
@@ -178,6 +185,7 @@ ci-drift-admin-workload:
 .PHONY: ci-plan-security-identity ## [CI] security アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
 ci-plan-security-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 ci-plan-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
+ci-plan-security-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-plan-security-identity:
 	@$(call CI_PLAN,security,identity)
 
@@ -205,6 +213,7 @@ ci-drift-security-identity:
 .PHONY: ci-plan-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
 ci-plan-log-archive-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 ci-plan-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
+ci-plan-log-archive-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-plan-log-archive-identity:
 	@$(call CI_PLAN,log-archive,identity)
 

@@ -100,7 +100,7 @@ func run(args []string, g gitReader, getenv func(string) string, out io.Writer) 
 		if err != nil {
 			return err
 		}
-		should, err := selectChecks(judged, files, o.baseRef, b)
+		should, err := judged.Select(files, o.baseRef, b)
 		if err != nil {
 			return err
 		}

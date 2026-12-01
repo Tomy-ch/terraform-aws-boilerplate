@@ -19,6 +19,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
@@ -26,8 +29,8 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// CI の plan と apply の入口の段（ci.mk の CI_PLAN と CI_APPLY）。1回の起動は1つの目的を持ち、その目的の道具だけを
-// 固定の引数で起動する（ADR-0702 決定3・24）。段の間の値は state のファイル（所有者だけが読める）が運ぶ。
+// CI の plan と apply の入口の段（ci.mk の CI_PLAN と CI_APPLY）。段ごとに起動する道具は ADR-0702 決定3・24 に従い、
+// 下に並べる。段の間の値は state のファイル（所有者だけが読める）が運ぶ。
 //
 //	ci-prepare は aws だけを起動し、init の値・出力の Bucket・key を求め、全文の1行目を書く。
 //	ci-init は terraform init、ci-plan は terraform plan と show、ci-apply は terraform apply を起動する。init・plan・apply は
@@ -36,14 +39,16 @@ import (
 //	ci-permissions は bootstrap-check を起動し、identity root の plan の CI の role の文書を、bootstrap の手順書の
 //	permissions と同じ表で simulate にかける。管理アカウントの identity root の plan の入口でだけ要る段で、要るかは
 //	ci-prepare が入口の値から決めて state に残す（permissionsRequired）。
+//	ci-bootstrap-close は道具を起動せず、identity root の plan を、管理アカウントの identity root の removed block に照らす
+//	（lib/bootstrapclose。ADR-0604 決定6）。identity root の plan の入口でだけ要る段で、要るかは ci-prepare が state に
+//	残す（closeRequired）。
 //	ci-upload は aws だけを起動し、全文を出力の Bucket に置く。
 //	ci-finish は道具を起動せず、job summary と GITHUB_OUTPUT を書いて、state の判定で終わる。
 //
 // prepare と init が落ちれば、make はそこで止まる（全文はランナーの外に出さない）。それより後の段は make の `-` で
 // 続き、前の段の失敗を state で知って何もしない。upload は必ず走り、finish が最後に落とす。全文は公開される
 // ログに出さない。ログと job summary へは、終了コード・件数・key・SHA-256・版 ID と、許可の文法に当たる診断の行
-// （scripts/lib/publicdiag）だけを出す。aws CLI の stderr も文法に当たる欄だけを出す。Policy の違反は規則の ID と
-// 件数だけを出し、違反の文と conftest の stderr は全文へ置く（ADR-0602 決定13）。
+// （scripts/lib/publicdiag）だけを出す。aws CLI の stderr も文法に当たる欄だけを出す（ADR-0602 決定13）。
 // plan と apply の段の失敗の種類（state の stage）は scripts/apply-revert の revertKinds と skipKinds が読む。
 // drift の入口（CI_DRIFT）の段は cidrift.go が持ち、prepare・init・plan・upload はここの段を使う。
 
@@ -73,6 +78,7 @@ const (
 	stageApply       = "apply"
 	stageUpload      = "upload"
 	stagePermissions = "permissions"
+	stageClose       = "bootstrap-close"
 
 	// applyTimeout は、apply を SIGINT で打ち切るまでの時間。apply の job の timeout-minutes（applyJobTimeout）より、
 	// init・plan と、打ち切りの後に terraform が state を書いて lock を外し、全文を置くまでの分だけ短くする。job の
@@ -111,6 +117,7 @@ type ciState struct {
 	TFPlan      string   `json:"tfplan"`
 	Done        []string `json:"done"`
 	Permissions bool     `json:"permissions"`
+	Close       bool     `json:"close"`
 	// Stage は失敗した段の種類。空なら失敗していない。
 	Stage string `json:"stage"`
 	// Established は、Stage の失敗が対象について否と言えた判定であることです。無ければ成り立たない側に倒します。
@@ -293,7 +300,7 @@ func ciPrepareStep(args []string, d deps, stdout io.Writer) (string, error) {
 func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile, base, header, statePath string) (ciState, error) {
 	out, jsonPath, tfplan := ciStatePaths(statePath)
 	s := ciState{Mode: mode, Project: project, Root: env + "-" + root, Profile: profile, Out: out, JSON: jsonPath, TFPlan: tfplan,
-		Permissions: permissionsRequired(mode, env, root)}
+		Permissions: permissionsRequired(mode, env, root), Close: closeRequired(mode, root)}
 	for _, p := range []string{out, jsonPath, tfplan} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return s, xerrors.Wrap(errCIState, err.Error())
@@ -746,8 +753,7 @@ func ciRunPolicy(s ciState, d deps, stdout io.Writer, parent, policy, decl, laye
 		mine := slices.DeleteFunc(slices.Clone(entries), func(e policyresult.Entry) bool { return e.Namespace != ns })
 		line, err := policyresult.Judge(map[string]int{ns: n}, mine)
 		if err != nil {
-			// 違反の文は plan の値を含むので、規則の ID と件数だけを出す。ほかの理由（評価の欠け・件数の食い違い）の
-			// 文は名前空間と件数だけを持つので、そのまま出す。
+			// ほかの理由（評価の欠け・件数の食い違い）の文は名前空間と件数だけを持つので、そのまま出す。
 			text := err.Error()
 			if xerrors.Is(err, policyresult.ErrViolation) {
 				text = policyresult.ErrViolation.Error() + "\n" + strings.Join(policyLines(mine), "\n")
@@ -907,6 +913,117 @@ func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent string) error 
 // maskDigits は、12桁の数字（アカウント ID）を伏せます。
 func maskDigits(s string) string {
 	return twelveDigits.ReplaceAllString(s, "<account>")
+}
+
+// closeRequired は、入口が立ち上げを閉じる順序の段（ADR-0604 決定6）を要ること。plan の入口でだけ要り、apply の入口では
+// 走らせない。
+func closeRequired(mode, root string) bool {
+	return mode == ciModePlan && root == string(cientry.RootIdentity)
+}
+
+// ciBootstrapCloseStep は ci-bootstrap-close です。前の段が終わっていなければ何もしません。順序の判定の失敗は判定、
+// 入力を読めない失敗は判定に届いていないとして段の失敗に残します。木はリポジトリ直下（d.root）から読む。
+func ciBootstrapCloseStep(args []string, d deps, stdout io.Writer) (string, error) {
+	statePath, err := ciStepArgs("ci-bootstrap-close", args, d, nil)
+	if err != nil {
+		return "", err
+	}
+	s, err := loadCIState(statePath)
+	if err != nil {
+		return "", err
+	}
+	if !s.Close {
+		return "", xerrors.Wrap(errUsage, "立ち上げを閉じる順序の段を要らない入口では、判定しません")
+	}
+	if s.Stage != "" || !slices.Contains(s.Done, stagePolicy) || (s.Permissions && !slices.Contains(s.Done, stagePermissions)) {
+		return "前の段が終わっていないので立ち上げを閉じる順序を判定しません", nil
+	}
+	msg, err := ciRunBootstrapClose(s, d, stdout)
+	if err != nil {
+		s.fail(stageClose)
+		s.Established = isVerdict(err)
+		if serr := s.save(statePath); serr != nil {
+			return "", errors.Join(err, serr)
+		}
+
+		return "", err
+	}
+	s.done(stageClose)
+
+	return msg, s.save(statePath)
+}
+
+func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
+	env, _, ok := cientry.SplitEnvRoot(s.Root)
+	if !ok {
+		return "", xerrors.Wrapf(errCIState, "root の名前 %q", s.Root)
+	}
+	// 木は、ほかの読み取りと同じく root の外へ出ない形で読む。
+	r, err := os.OpenRoot(d.root)
+	if err != nil {
+		return "", xerrors.Wrapf(bootstrapclose.ErrInput, "リポジトリ直下: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	fsys := r.FS()
+	raw, err := fs.ReadFile(fsys, bootstrapclose.DeclFile)
+	if err != nil {
+		return "", xerrors.Wrapf(bootstrapclose.ErrInput, "%s: %v", bootstrapclose.DeclFile, err)
+	}
+	decl, err := bootstrapclose.ParseDecl(raw)
+	if err != nil {
+		return "", err
+	}
+	targets, files, err := bootstrapclose.Read(fsys, decl)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	all := len(targets)
+	if env == decl.ManagementEnv {
+		lines, err = ciCloseManagement(fsys, d.root, targets)
+	} else {
+		var plan []byte
+		if plan, err = readInRoot(s.JSON); err != nil {
+			return "", xerrors.Wrap(bootstrapclose.ErrInput, "plan の JSON を読めません")
+		}
+		targets = bootstrapclose.ForEnv(targets, env)
+		lines, err = bootstrapclose.CheckMember(plan, s.PlanChanged, env, targets)
+	}
+	if werr := writeLines(stdout, lines); werr != nil {
+		return "", errors.Join(err, werr)
+	}
+	if err != nil {
+		return "", err
+	}
+	if len(targets) == 0 {
+		return fmt.Sprintf("✅ %s を手放す removed block はありません（%s の identity root の .tf %d 件、removed block %d 件を読みました）", env, decl.ManagementEnv, files, all), nil
+	}
+
+	return fmt.Sprintf("✅ 立ち上げを閉じる順序を満たします（removed block %d 件）", len(targets)), nil
+}
+
+func ciCloseManagement(fsys fs.FS, root string, targets []bootstrapclose.Target) ([]string, error) {
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	raw, err := fs.ReadFile(fsys, checksdecl.File)
+	if err != nil {
+		return nil, xerrors.Wrapf(bootstrapclose.ErrInput, "%s: %v", checksdecl.File, err)
+	}
+	checks, err := checksdecl.Parse(raw)
+	if err != nil {
+		return nil, errors.Join(bootstrapclose.ErrInput, err)
+	}
+	entries, err := cientry.ParseRepo(root)
+	if err != nil {
+		return nil, errors.Join(bootstrapclose.ErrInput, err)
+	}
+	branches, err := branchdecl.Read(filepath.Join(root, branchdecl.File))
+	if err != nil {
+		return nil, errors.Join(bootstrapclose.ErrInput, err)
+	}
+
+	return bootstrapclose.CheckManagement(targets, checks, entries, branches)
 }
 
 // ciApplyStep は ci-apply です。Policy を通った plan だけを apply し（ADR-0601 決定6、ADR-0604 決定11）、limit を
@@ -1090,11 +1207,15 @@ func ciRunUpload(s *ciState, d deps, stdout io.Writer) error {
 	return nil
 }
 
-// ciRequired は、入口ごとに終わっていなければならない段です。権限の段を要る入口（Permissions）は、その段も要る。
+// ciRequired は、入口ごとに終わっていなければならない段です。権限の段を要る入口（Permissions）と立ち上げを閉じる順序の
+// 段を要る入口（Close）は、その段も要る。
 func ciRequired(s ciState) []string {
 	steps := []string{stagePrepare, stageInit, stagePlan, stagePolicy}
 	if s.Permissions {
 		steps = append(steps, stagePermissions)
+	}
+	if s.Close {
+		steps = append(steps, stageClose)
 	}
 	if s.Mode == ciModeApply {
 		steps = append(steps, stageApply)

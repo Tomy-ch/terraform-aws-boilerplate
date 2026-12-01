@@ -138,6 +138,23 @@ locals {
   # 共有の ARN の末尾の ID は作るまで決まらない。
   account_ids_share_arns = ["arn:${data.aws_partition.current.partition}:ram:${local.regional_arn_suffix}:resource-share/*"]
 
+  # IAM Identity Center（deployment-identity/ADR-0201 決定3・4）。permission set の ID は作るまで決まらない。
+  identity_center              = local.management && var.identity_center_instance_arn != null
+  identity_center_instance_arn = coalesce(var.identity_center_instance_arn, "-")
+  identity_center_scope_arns = [
+    local.identity_center_instance_arn,
+    "arn:${data.aws_partition.current.partition}:sso:::permissionSet/${regex("[^/]+$", local.identity_center_instance_arn)}/*",
+  ]
+  identity_center_account_arns = [
+    for id in distinct(concat([data.aws_caller_identity.current.account_id], sort(values(var.identity_center_member_account_ids)))) :
+    "arn:${data.aws_partition.current.partition}:sso:::account/${id}"
+  ]
+  # 管理アカウントへの割当で Identity Center が呼び手の権限で作る role（IAM Identity Center User Guide「Referencing permission
+  # sets in resource policies」）。identity source が us-east-1 のとき path に region が無い。
+  identity_center_role_arn = "${local.iam_arn_prefix}:role/aws-reserved/sso.amazonaws.com/${data.aws_region.current.region == "us-east-1" ? "" : "${data.aws_region.current.region}/"}AWSReservedSSO_${trimsuffix(var.name_prefix, "-${var.env}")}-*"
+  # permission set に付ける AWS managed policy の閉じた一覧（organization-baseline/ADR-0204）。
+  identity_center_managed_policy_arns = [for p in ["ReadOnlyAccess", "job-function/Billing", "AWSSupportAccess", "AdministratorAccess"] : "arn:${data.aws_partition.current.partition}:iam::aws:policy/${p}"]
+
   break_glass_user_arns  = [for a in var.break_glass_arns : a if strcontains(a, ":user/")]
   break_glass_group_arns = [for a in var.break_glass_arns : a if strcontains(a, ":group/")]
   break_glass_role_arns  = [for a in var.break_glass_arns : a if strcontains(a, ":role/")]
@@ -171,13 +188,20 @@ locals {
   # 統制の読み取りは、plan と apply-identity の role が共有する policy に置く（決定7・21）。
   governance_read_policy_name = "${var.name_prefix}-ci-governance-read"
   governance_read_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_policy_name}"] : a if local.management]
-  # 付与の条件にだけ先に登録し、policy を作るまで排他の attachment には載せない（決定21）。
-  governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${var.name_prefix}-ci-apply-identity-governance-3"] : a if local.management]
+  # IAM Identity Center の読み取りは、plan の role には2つ目の読み取りの policy に置き、apply-identity の role には書き込みと
+  # 同じ governance-3 に置く（決定21）。付与の条件には管理アカウントで常に登録し、policy は Identity Center のインスタンスを
+  # 受けたときだけ作る。文を持たない policy は IAM が拒む。
+  governance_read_2_policy_name = "${var.name_prefix}-ci-governance-read-2"
+  governance_read_2_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_2_policy_name}"] : a if local.management]
+  shared_read_policy_arns       = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns)
+  # IAM Identity Center の permission set と割当の作成と設定と読み取り（決定7・21）。
+  governance_3_policy_name = "${var.name_prefix}-ci-apply-identity-governance-3"
+  governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_3_policy_name}"] : a if local.management]
 
   managed_policy_arns = {
-    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns)
+    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
     apply          = local.workload_policy_arns
-    plan           = concat([local.workload_read_policy_arn], local.governance_read_policy_arns)
+    plan           = concat([local.workload_read_policy_arn], local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
 
   regional_arn_suffix = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
@@ -476,6 +500,7 @@ locals {
       },
       { Sid = "ReadMemberAccounts", Effect = "Allow", Action = ["organizations:DescribeAccount", "organizations:ListParents", "organizations:ListTagsForResource"], Resource = local.org_account_arns },
       { Sid = "ReadMemberAccountEmails", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.member_account_emails_parameter_arn },
+      { Sid = "ReadIdentityCenterPrincipals", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.identity_center_principals_parameter_arn },
       { Sid = "ReadBreakGlassUsers", Effect = "Allow", Action = ["iam:GetUser", "iam:ListUserTags"], Resource = local.break_glass_user_arns },
       { Sid = "ReadBreakGlassGroup", Effect = "Allow", Action = ["iam:GetGroup", "iam:GetGroupPolicy"], Resource = local.break_glass_group_arns },
       {
@@ -498,6 +523,74 @@ locals {
       },
     ],
   ) : s if local.management]
+
+  identity_center_read_statements = [for s in [
+    {
+      Sid      = "ReadIdentityCenterPermissionSets"
+      Effect   = "Allow"
+      Action   = ["sso:DescribePermissionSet", "sso:GetInlinePolicyForPermissionSet", "sso:ListManagedPoliciesInPermissionSet", "sso:ListTagsForResource"]
+      Resource = local.identity_center_scope_arns
+    },
+    { Sid = "ReadIdentityCenterAssignments", Effect = "Allow", Action = "sso:ListAccountAssignments", Resource = concat(local.identity_center_scope_arns, local.identity_center_account_arns) },
+  ] : s if local.identity_center]
+
+  # permission set の削除は与えない（deployment-identity/ADR-0201 決定3）。
+  identity_center_manage_statements = [
+    {
+      Sid    = "ManageIdentityCenterPermissionSets"
+      Effect = "Allow"
+      Action = [
+        "sso:AttachManagedPolicyToPermissionSet",
+        "sso:CreatePermissionSet",
+        "sso:DeleteInlinePolicyFromPermissionSet",
+        "sso:DetachManagedPolicyFromPermissionSet",
+        "sso:PutInlinePolicyToPermissionSet",
+        "sso:UpdatePermissionSet",
+      ]
+      Resource = local.identity_center_scope_arns
+    },
+    {
+      Sid      = "ManageIdentityCenterAssignments"
+      Effect   = "Allow"
+      Action   = ["sso:CreateAccountAssignment", "sso:DeleteAccountAssignment", "sso:ProvisionPermissionSet"]
+      Resource = concat(local.identity_center_scope_arns, local.identity_center_account_arns)
+    },
+    {
+      Sid      = "ReadIdentityCenterOperationStatus"
+      Effect   = "Allow"
+      Action   = ["sso:DescribeAccountAssignmentCreationStatus", "sso:DescribeAccountAssignmentDeletionStatus", "sso:DescribePermissionSetProvisioningStatus"]
+      Resource = local.identity_center_instance_arn
+    },
+    # 付与と inline policy の書き込みが要る、resource 型を持たない Action（Service Authorization Reference）。
+    { Sid = "SsoPutPermissionsPolicy", Effect = "Allow", Action = "sso:PutPermissionsPolicy", Resource = "*" },
+    # aws:ViaAWSService は付けない（deployment-identity/ADR-0201 決定4）。
+    {
+      Sid    = "ManageIdentityCenterRoles"
+      Effect = "Allow"
+      Action = [
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:GetRole",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
+        "iam:PutRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+      ]
+      Resource = local.identity_center_role_arn
+    },
+    {
+      Sid       = "AttachIdentityCenterRolePolicies"
+      Effect    = "Allow"
+      Action    = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+      Resource  = local.identity_center_role_arn
+      Condition = { ArnEquals = { "iam:PolicyARN" = local.identity_center_managed_policy_arns } }
+    },
+    { Sid = "ManageIdentityCenterSamlProvider", Effect = "Allow", Action = ["iam:CreateSAMLProvider", "iam:GetSAMLProvider", "iam:UpdateSAMLProvider"], Resource = "${local.iam_arn_prefix}:saml-provider/AWSSSO_*_DO_NOT_DELETE" },
+    { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
+    { Sid = "IamListPolicies", Effect = "Allow", Action = "iam:ListPolicies", Resource = "*" },
+  ]
 
   # アカウントの ID の一覧の parameter と共有の読み（repository-wide/ADR-0605）。統制の読み取りの policy に置く（決定21）。
   account_ids_read_statements = [for s in concat(
@@ -751,14 +844,14 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.plan
-      Condition = { ArnEquals = { "iam:PolicyARN" = local.managed_policy_arns.plan } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat([local.workload_read_policy_arn], local.shared_read_policy_arns) } }
     },
     {
       Sid       = "AttachApplyIdentityPolicies"
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply_identity
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.managed_policy_arns.apply_identity, local.governance_3_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.apply_identity_policy_arns, local.shared_read_policy_arns, local.governance_3_policy_arns) } }
     },
   ]
 
@@ -823,6 +916,13 @@ locals {
     { Sid = "DenyBreakGlassChange", Effect = "Deny", Action = "*", Resource = [for p in local.break_glass_arn_prefixes : "${p}*"] },
     ], [for s in [
       { Sid = "DenyIdentityCenterPrincipalsChange", Effect = "Deny", Action = "*", Resource = local.identity_center_principals_parameter_arn },
+      # Identity Center が管理アカウントに作る role と SAML provider。path と名前の接頭辞は Identity Center が固定で付ける。
+      {
+        Sid      = "DenyIdentityCenterRoleChange"
+        Effect   = "Deny"
+        Action   = "*"
+        Resource = ["${local.iam_arn_prefix}:role/aws-reserved/sso.amazonaws.com/*", "${local.iam_arn_prefix}:saml-provider/AWSSSO_*"]
+      },
   ] : s if local.management])
 
   statements = {
@@ -927,6 +1027,15 @@ resource "aws_iam_role_policy" "apply_identity" {
     precondition {
       condition     = length(var.break_glass_arns) > 0 && alltrue([for a in var.break_glass_arns : anytrue([for p in local.break_glass_arn_prefixes : startswith(a, p)])])
       error_message = "break_glass_arns が空か、role と同じ partition・アカウントの、path が /break-glass/ の IAM user・group・role の ARN ではありません。"
+    }
+
+    precondition {
+      condition = (
+        (local.management || (var.identity_center_instance_arn == null && length(var.identity_center_member_account_ids) == 0)) &&
+        (var.identity_center_instance_arn != null || length(var.identity_center_member_account_ids) == 0) &&
+        (var.identity_center_instance_arn == null || startswith(local.identity_center_instance_arn, "arn:${data.aws_partition.current.partition}:sso:::instance/"))
+      )
+      error_message = "identity_center_instance_arn は管理アカウント（env が admin）でだけ、role と同じ partition のインスタンスの ARN を渡してください。identity_center_member_account_ids は identity_center_instance_arn を渡すときだけ空でない値にできます。"
     }
 
     # 管理アカウントでは種類ごとの文の Resource になる。空の Resource は IAM が拒む。

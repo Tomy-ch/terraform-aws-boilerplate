@@ -4,7 +4,7 @@
 
 ## 宣言と実態の突合
 
-保護設定 —— `rulesets/`（並行期間は `branch-protection.json` も）、`environments.json`、`private-vulnerability-reporting.json` —— は、宣言から適用し、実態と突き合わせます（ADR-0603 決定4-6）。判定は `scripts/repo-settings` が持ちます。
+保護設定 —— `rulesets/`、`environments.json`、`private-vulnerability-reporting.json` —— は、宣言から適用し、実態と突き合わせます（ADR-0603 決定4-6）。判定は `scripts/repo-settings` が持ちます。
 
 | 操作 | make | 書き換えるもの | 誰が |
 | --- | --- | --- | --- |
@@ -83,11 +83,9 @@
 | `lines.json` | 人。include の区間だけを生成する | `env` を持たないデプロイブランチと各線（ADR-0603 決定36） | `required_status_checks`（`gate`） |
 | `deploy-<branch>.json` | ファイル全体を、`branches.json` と `checks.json` から生成する | `env` を持つデプロイブランチ1つ | `required_status_checks`（`deploy-source-check`、`checks.json` でその env を `plan_env` に持つ検査の `contexts`、`line-gate` の順） |
 
-並行期間は、古い単一の ruleset の宣言 `branch-protection.json` も残ります。include の区間を同じく生成し、`rulesets/` と並べて適用し突き合わせます。この ruleset はすべての保護対象に、上の4つのルールと、検査ごとの context を required とする `required_status_checks` を課します。並行期間の形と外す条件は [`.github/workflows/README.md`](../workflows/README.md) の「必須検査はすべての Pull Request で報告される（並行期間）」が持ちます。
-
 生成する区間と `deploy-<branch>.json` を手で書き換えると `repo-settings-check` が落ちます。それ以外の値は手で書きます。`repo-settings-check` はあわせて次を落とします。
 
-- `name` がファイル名と違う、役割が持つべきルール（`common` は `deletion`・`non_fast_forward`・`pull_request`、`lines` と `deploy-<branch>` は `required_status_checks`、`branch-protection.json` は `deletion`・`non_fast_forward`・`pull_request`・`required_status_checks`）が無い。`code_quality` は持つことを課さない —— ADR-0603 決定23 が緩めないとする規則に含まれず、裏側の機能を有効にしていなければ全 Pull Request の merge を止めるので（下の「`code_quality` は裏側の機能が先に報告している必要がある」）、宣言に置くかは人が決める
+- `name` がファイル名と違う、役割が持つべきルール（`common` は `deletion`・`non_fast_forward`・`pull_request`、`lines` と `deploy-<branch>` は `required_status_checks`）が無い。`code_quality` は持つことを課さない —— ADR-0603 決定23 が緩めないとする規則に含まれず、裏側の機能を有効にしていなければ全 Pull Request の merge を止めるので（下の「`code_quality` は裏側の機能が先に報告している必要がある」）、宣言に置くかは人が決める
 - `common.json` の include が保護対象の全集合と一致しない、ほかの ruleset の include が `common.json` の include の外を含む
 - `rulesets/` に、宣言の ruleset のほかの `.json` が在る（適用も突合もされず、消えたはずの保護が宣言に在るように読める）
 - `checks.json` の `plan_env` が、`env` を持つデプロイブランチの無い env を名指す（その plan がどこでも required にならない）

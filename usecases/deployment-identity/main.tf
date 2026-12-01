@@ -12,6 +12,9 @@ module "github_oidc" {
 
   bootstrap_read_role          = var.bootstrap_read_role
   bootstrap_member_account_ids = var.bootstrap_member_account_ids
+
+  identity_center_instance_arn       = var.identity_center_instance_arn
+  identity_center_member_account_ids = var.identity_center_member_account_ids
 }
 
 module "service_linked_roles" {

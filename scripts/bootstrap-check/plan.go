@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -62,8 +63,8 @@ func checkPlan(o options, out io.Writer, d deps) error {
 		return err
 	}
 
-	if o.mock && d.bootstrapping != "" {
-		if expected, err = withBootstrapping(expected, d); err != nil {
+	if o.mock && d.conditional != "" {
+		if expected, err = withConditional(expected, d); err != nil {
 			return err
 		}
 	}
@@ -92,30 +93,50 @@ func checkPlan(o options, out io.Writer, d deps) error {
 	return compare(out, "plan", expected, actual, o.partial)
 }
 
-// withBootstrapping は、期待値に立ち上げの中のメンバーアカウントの分を足す。ファイルが無いことは、立ち上げの中の
-// アカウントが無いことを表す（plan にメンバーの resource が残れば余剰で落ちる）。2つのファイルにまたがる重複は拒む。
-func withBootstrapping(expected []string, d deps) ([]string, error) {
-	raw, err := d.readFile(d.bootstrapping)
-
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return expected, nil
-	case err != nil:
-		return nil, xerrors.Wrap(errExpectedUnreadable, d.bootstrapping)
-	}
-
-	extra, err := parseExpected(raw, d.bootstrapping)
+// withConditional は、期待値に、条件つきの期待値のファイル（d.conditional の glob に当たるもの）の行を足す。ファイルは
+// 条件が成り立つ構成でだけ置く（無ければその条件の resource が plan に残ったとき余剰で落ちる）。ファイルをまたぐ重複は拒む。
+func withConditional(expected []string, d deps) ([]string, error) {
+	paths, err := filepath.Glob(d.conditional)
 	if err != nil {
-		return nil, err
+		return nil, xerrors.Wrap(errExpectedUnreadable, d.conditional)
 	}
 
-	for _, line := range extra {
-		if _, found := slices.BinarySearch(expected, line); found {
-			return nil, xerrors.Wrapf(errExpectedDuplicate, "%s と %s の両方に %q", d.expected, d.bootstrapping, line)
+	// Glob は読めないディレクトリを0件として返すので、0件なら置き場を読めることを確かめる。
+	if len(paths) == 0 {
+		if _, err := os.ReadDir(filepath.Dir(d.conditional)); err != nil {
+			return nil, xerrors.Wrapf(errExpectedUnreadable, "%s: %v", filepath.Dir(d.conditional), err)
 		}
 	}
 
-	out := append(slices.Clone(expected), extra...)
+	owner := map[string]string{}
+	for _, line := range expected {
+		owner[line] = d.expected
+	}
+
+	out := slices.Clone(expected)
+
+	for _, path := range paths {
+		raw, err := d.readFile(path)
+		if err != nil {
+			return nil, xerrors.Wrap(errExpectedUnreadable, path)
+		}
+
+		extra, err := parseExpected(raw, path)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, line := range extra {
+			if first, found := owner[line]; found {
+				return nil, xerrors.Wrapf(errExpectedDuplicate, "%s と %s の両方に %q", first, path, line)
+			}
+
+			owner[line] = path
+		}
+
+		out = append(out, extra...)
+	}
+
 	sort.Strings(out)
 
 	return out, nil

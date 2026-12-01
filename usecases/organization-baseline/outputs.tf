@@ -40,3 +40,8 @@ output "break_glass_role_arn" {
   description = "管理アカウントの break-glass の role の ARN。名前から組むので plan の時点で決まり、それを名指す policy は role の作成を待つ。"
   value       = module.break_glass.role_arn
 }
+
+output "identity_center_instance_arn" {
+  description = "IAM Identity Center のインスタンスの ARN。`identity_center` が null なら null。`deployment-identity` が Identity Center の権限の Resource を組む。"
+  value       = var.identity_center == null ? null : module.access[0].instance_arn
+}
