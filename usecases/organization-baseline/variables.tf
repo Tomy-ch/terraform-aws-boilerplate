@@ -95,6 +95,17 @@ variable "identity_center" {
   }
 }
 
+variable "identity_center_manage_role_arn" {
+  description = "IAM Identity Center の permission set を作る管理アカウントの CI の role の ARN（`deployment-identity` の `identity_center_manage_role_arn`）。permission set の作成を、この値が決まった後に行う。`identity_center` が null でないときは null にできない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.identity_center_manage_role_arn == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", var.identity_center_manage_role_arn))
+    error_message = "identity_center_manage_role_arn は IAM の role の ARN にしてください。"
+  }
+}
+
 variable "state_bucket_arn" {
   description = "管理アカウントの state Bucket の ARN（`state-backend` の `bucket_arn`）。`organization_admin` の permission set に、この Bucket と object の書き込みを拒ませる。"
   type        = string

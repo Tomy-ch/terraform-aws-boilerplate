@@ -58,6 +58,12 @@ resource "aws_ssoadmin_permission_set" "this" {
 
   lifecycle {
     prevent_destroy = true
+
+    # 参照が、同じ apply で付ける書き込みの権限の後に作成を置く（organization-baseline/ADR-0204 決定11）。
+    precondition {
+      condition     = var.manage_role_arn != null && startswith(coalesce(var.manage_role_arn, "-"), "${local.iam_arn_prefix}:role/")
+      error_message = "identity_center を渡すときは、identity_center_manage_role_arn に deployment-identity の identity_center_manage_role_arn（管理アカウントの role の ARN）を渡してください。"
+    }
   }
 }
 
