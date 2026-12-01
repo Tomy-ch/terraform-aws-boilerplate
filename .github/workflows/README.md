@@ -92,6 +92,7 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 | --- | --- |
 | `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。デプロイブランチ宛でない Pull Request では「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
+| `plan-security-identity`・`plan-log-archive-identity` | メンバーアカウントの env の identity root の plan（「plan の job」） |
 
 - `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
@@ -171,6 +172,8 @@ identity root と workload root を plan する。置き場は2つある。
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | すべての Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
+| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `deploy-gate.yaml` の `plan-<env>-identity` | すべての Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
 
@@ -217,6 +220,8 @@ identity root と workload root を plan する。置き場は2つある。
 `admin` への push で起動し、OIDC により role を assume して（ADR-0602 決定14）、管理アカウントの root を apply する。
 `apply-admin-identity` は environment `admin-apply-identity` の下で apply-identity の role を取って identity root を、
 `apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
+メンバーアカウントの identity root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` が、デプロイブランチ `<env>` への
+push で、environment `<env>-apply-identity` の下で同じ形に apply する（`<env>` は `security`・`log-archive`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
 
@@ -299,7 +304,8 @@ identity root と workload root を plan する。置き場は2つある。
   持つと、`on.push.branches` を1つのデプロイブランチに決められない（`make repo-settings-check`）。同じ env の
   identity root と workload root の apply の job は同じ workflow に置く。lock の解除の job と lock を残す job も、それぞれ env ごとの
   workflow にまとめる。workflow のファイル名は変えない —— `apply-revert` は最後に成功した run を workflow の
-  ファイル名で引くので、改名はその履歴を断つ
+  ファイル名で引くので、改名はその履歴を断つ。env `admin` の workflow は env の無い名前（`terraform-apply.yaml` など）の
+  まま置き、ほかの env の workflow は `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml` と名付ける
 - **workload root の apply の全文は、apply の出力の Bucket に置く。** identity root の全文は plan の出力の
   Bucket の `apply/` に置く。apply の role は plan の出力の Bucket に書けない（`scripts/tf-local` の `ci-prepare` が選ぶ）
 - job の形（environment、取る role、起動条件、検出・順序の検査・層の検査への依存、拒否の step、terraform の経路、concurrency、
@@ -325,6 +331,8 @@ identity root と workload root を plan する。置き場は2つある。
 ### lock の解除の job
 
 `terraform-unlock.yaml` の `unlock-admin-identity` と `unlock-admin-workload` は、人が `workflow_dispatch` で起動する。
+メンバーアカウントの identity root の lock は、`terraform-unlock-<env>.yaml` の `unlock-<env>-identity` が、environment
+`<env>-unlock-identity` の下で同じ形に外す。起動するブランチは `<env>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <env>`）。
 `unlock-admin-identity` は environment `admin-unlock-identity` の下で unlock-identity の role を assume して、管理アカウントの
 identity root の state に残った lock file（`identity/terraform.tfstate.tflock`）を外す。`unlock-admin-workload` は
 environment `admin-unlock` の下で unlock の role を assume して、workload root の lock file（`workload/terraform.tfstate.tflock`）を
@@ -397,6 +405,9 @@ environment `admin-unlock` の下で unlock の role を assume して、workloa
 
 ### lock を残す job
 
+メンバーアカウントの identity root では、`terraform-lock-hold-<env>.yaml` の `hold-<env>-identity` が、environment
+`<env>-apply-identity` の下で同じ形に lock を残す。起動するブランチは `<env>` である。
+
 `terraform-lock-hold.yaml` の `hold-admin-identity` と `hold-admin-workload` は、人が `workflow_dispatch` で起動し、
 それぞれの root の apply の job と同じ environment と role（identity root は `admin-apply-identity` と apply-identity、workload root は
 `admin-apply` と apply）を取って、管理アカウントの root の state に lock を取り、外さずに残す。1回の起動で両方の root に lock を
@@ -456,6 +467,8 @@ terraform は取り消しの信号（SIGINT・SIGTERM）で lock を外してか
 `terraform-drift.yaml` の `drift-admin-identity` と `drift-admin-workload` は、毎日の schedule と入力の無い
 `workflow_dispatch` で起動し、environment `admin-plan` の下で plan の role を取って、管理アカウントの identity root と
 workload root を plan し、drift を検出する（ADR-0601 決定12）。検出は通知であり、適用も自動修復もしない（同 決定13・14）。
+メンバーアカウントの identity root は、同じ workflow の `drift-target-<env>`・`drift-infra-code-gate-<env>`・`drift-<env>-identity` が、
+environment `<env>-plan` の下で同じ形に見る。
 新しい role も environment も持たない —— plan の role の信頼条件は environment の名前で job を限り、event と ref を見ない
 （ADR-0602 決定14）。
 
@@ -674,6 +687,7 @@ truthy 側へ置く。
 | `terraform-unlock.yaml` の3 job | 15 | 同上（新設）。apply の job と違い terraform を呼ばない |
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
+| `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
@@ -906,6 +920,7 @@ label を手で書き換えない —— check が拒む。
 | action | 役割 |
 | --- | --- |
 | `setup-mise` | digest を検証してから pin された mise を導入し、呼び出し側が名指しした道具を入れる |
+| `go-modules` | `scripts/go.sum` を鍵に Go のモジュールの cache を復元し、再試行つきで取得して検証し、外れたときだけ保存する |
 | `upsert-pr-comment` | マーカーによる PR コメントの upsert（既存を検出 → 更新 / 作成）。`status: success` は既存を更新するが新規は作らない |
 | `notify-detail` | 走査の Markdown 要約を所見の行だけへ削る。検出通知が、PR コメント向けの散文を運ばずに所見を名指しできる |
 | `upsert-report-issue` | 定期の報告を、title を同一性の鍵にした1件の issue へ書く。呼び出し側が `open`（作成・更新）・`close`・`keep`（何もしない）を選ぶ |
@@ -923,7 +938,28 @@ GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull R
 分け合い、上限に当たった job が落ちる（ADR-0503 決定2）。lock に無い道具と宣言と違う版は入れずに落ちる。
 版を変えたら `make mise-lock` で lock を書き直す。lock と宣言のずれは `make versions-check` が落とす。
 `make actions-mise-pin-lint` が、action の版・digest・キャッシュキーの三点の不一致を拒む。mise 自身を
-更新するときは、release の `SHASUMS256.txt` から checksum を取り、三点を同時に更新する。
+更新するときは、`mise.toml` の `min_version` を上げて `make pin-mise-resolve` を走らせる —— action と
+`docker/tools/Dockerfile` の版と照合値を書き、宣言とのずれは `make pin-mise-check` が落とす。
+
+### Go のモジュールの取得
+
+`scripts/` の Go の道具を建てる job は、make より前に [`go-modules`](../actions/go-modules/action.yaml) を通る。
+mise で Go を入れる job は、`setup-mise` が `tools` に `go` を語として含むときにそれを呼ぶので、workflow には
+書かない。`actions/setup-go` を使う job は、その直後に `cache: "false"` で呼ぶ —— cache は setup-go が持つ。
+
+action は次の順に進む。
+
+1. `scripts/go.sum` の hash を鍵に、module の cache を復元する。`restore-keys` は持たない —— Go は module を
+   消さないので、近い鍵から復元して保存すると、`go.sum` が変わるたびに cache が膨らむ
+2. `go -C scripts mod download` を、間を空けて最大4回試し、すべて落ちたら job を落とす。proxy.golang.org の
+   一時エラーを吸収するためで、download は cache に在る module も `go.sum` と突き合わせる
+3. `go -C scripts mod verify` で、cache の zip と展開先が download の時点から書き換わっていないことを見る。
+   verify は `go.sum` を読まないので、2 の後でなければ連鎖が閉じない
+4. 復元が外れたときだけ保存する。保存は make より前に行い、job のコードが触れた後の内容を保存しない
+
+`deploy-gate.yaml` の `deploy-source-check` は base の commit を checkout するので、その木に action が在るとは
+限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。値と本文が action と同じであることは検査が見る。`make go-modules-lint` が、action の順と
+中身、`setup-mise` からの呼び出し、`actions/setup-go` を使う job の呼び出しと、この例外の形を見る。
 
 ### キャッシュの安全性
 
@@ -935,6 +971,9 @@ GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull R
 保存されるとき**である。`pull_request_target` と `workflow_run` は base ref の scope で走るので、そこで
 PR の head を checkout する workflow は、特権のある run が読む場所にキャッシュを残す。この2つを
 組み合わせない。信用できないコードを扱う workflow はキャッシュを切る。
+
+復元したキャッシュは、固定値と突き合わせてから使う（ADR-0103 決定11）。mise のバイナリは digest で、Go の
+module は `go.sum` で突き合わせる（[Go のモジュールの取得](#go-のモジュールの取得)）。
 
 ### PR コメントのフェンス
 

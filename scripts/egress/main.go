@@ -200,7 +200,7 @@ func main() {
 	}
 }
 
-// run はサブコマンドを解釈して apply / check へ振り分ける。wd は走査の基点の取得手段。
+// run の wd は走査の基点の取得手段。
 func run(args []string, wd func() (string, error)) error {
 	if len(args) != 1 {
 		return errUsage
@@ -529,7 +529,6 @@ func (s *ssot) validate() error {
 	return nil
 }
 
-// validateRoot は root のパスがリポジトリの外や別名を指さないこと、jobs が宣言済みのジョブであることを見る。
 func (s *ssot) validateRoot(name string, r *rootSpec) error {
 	if !filepath.IsLocal(name) || path.Clean(name) != name || name == "." || strings.Contains(name, `\`) {
 		return xerrors.Wrap(errSSOTRootPath, name)
@@ -588,7 +587,7 @@ func (s *ssot) hostsFor(key string) ([]string, error) {
 	return out.list, nil
 }
 
-// expandClass は includes を先に展開してからクラス自身の hosts を足す。visiting は循環検出用。
+// expandClass は includes を先に展開してからクラス自身の hosts を足す。
 func (s *ssot) expandClass(name string, out *orderedHosts, visiting map[string]bool) error {
 	if visiting[name] {
 		return xerrors.Wrap(errSSOTClassCycle, name)
@@ -740,7 +739,7 @@ func mentionsBullfrog(lines []workflow.Line) int {
 	return n
 }
 
-// checkGuards は、三つ組の後ろの step のうち if: が status の関数（harden.StatusFunc）を持つものが、
+// checkGuards は、三つ組の後ろの step のうち if: が status の関数（workflow.StatusFunc）を持つものが、
 // harden.Guard と ` && ` で始まり、残りに括弧の外の `||` を持たないことを確かめる。status の関数は暗黙の
 // success() を外すので、bullfrog が2つとも落ちた job で、通信の制限の無いまま step が走る。括弧の外の `||` は
 // `&&` より弱く結ぶので、Guard を迂回する。
@@ -756,10 +755,10 @@ func checkGuards(steps []workflow.Step) error {
 				outside = append(outside, strings.TrimSpace(sl.Text))
 			}
 		}
-		if harden.StatusFunc.MatchString(strings.Join(outside, " ")) {
+		if workflow.StatusFunc.MatchString(strings.Join(outside, " ")) {
 			return xerrors.Wrap(errStepGuard, fmt.Sprintf("%d 行目からの step: status の関数は、step の `if:` の式の中にだけ書けます", st.Number))
 		}
-		if !ok || !harden.StatusFunc.MatchString(cond) {
+		if !ok || !workflow.StatusFunc.MatchString(cond) {
 			continue
 		}
 		rest, found := strings.CutPrefix(cond, harden.Guard+" && ")

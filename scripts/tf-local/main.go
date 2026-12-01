@@ -44,6 +44,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -82,7 +83,7 @@ var (
 	errRegionMalformed  = xerrors.New("❌ region の形が不正です")
 	errIdentity         = xerrors.New("❌ アカウント ID を取得できません（make aws-login を実行してください）")
 	errRootCredentials  = xerrors.New("❌ root の資格情報では実行しません")
-	errToken            = xerrors.New("❌ project と env は英小文字と数字だけです")
+	errToken            = xerrors.New("❌ project は英小文字と数字だけ、env はその語をハイフンでつないだものだけです")
 	errBucketKind       = xerrors.New("❌ Bucket の種類は tfstate・tfplan・tfapply のどれかです")
 	errGit              = xerrors.New("❌ plan した commit を git から決められません")
 	errEnvName          = xerrors.New("❌ 外す環境変数の名前が不正です")
@@ -331,7 +332,7 @@ func callerAccount(identity string) (string, error) {
 }
 
 func bucketName(project, env, kind, account, region string) (string, error) {
-	if !tokenPattern.MatchString(project) || !tokenPattern.MatchString(env) {
+	if !tokenPattern.MatchString(project) || !cientry.ValidEnv(env) {
 		return "", xerrors.Wrap(errToken, fmt.Sprintf("project=%q env=%q", project, env))
 	}
 

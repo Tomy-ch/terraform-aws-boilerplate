@@ -76,12 +76,15 @@ var (
 		"apply $policy/apply-identity-members: 1 件が explicitDeny",
 		"plan $oaar: 1 件が implicitDeny",
 		"apply $oaar: 1 件が implicitDeny",
-		"plan *: 5 件が allowed",
+		"plan *: 6 件が allowed",
+		"apply-identity *: 1 件が allowed",
 		"plan $policy/apply-identity-governance: 2 件が allowed",
 		"plan *: 2 件が implicitDeny",
 		"apply *: 11 件が explicitDeny",
-		"apply *: 3 件が implicitDeny",
+		"apply *: 4 件が implicitDeny",
+		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-3]: 1 件が allowed",
 		"apply $bg: 2 件が explicitDeny",
+		"apply $principals: 2 件が explicitDeny",
 		"apply $policy/apply-identity-governance: 1 件が explicitDeny",
 		"apply $ss: 3 件が explicitDeny",
 	}
@@ -270,7 +273,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase     = 129
+	permissionsBase     = 132
 	governanceGated     = 31
 	delegatedGated      = 18
 	delegatedAbsent     = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
@@ -296,6 +299,7 @@ var permExpand = strings.NewReplacer(
 		"s3:GetBucketPublicAccessBlock s3:GetBucketOwnershipControls s3:ListTagsForResource",
 	"$manage", "iam:CreatePolicy iam:CreatePolicyVersion iam:DeletePolicyVersion iam:SetDefaultPolicyVersion iam:GetPolicy iam:GetPolicyVersion iam:ListPolicyVersions",
 	"$bg", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass",
+	"$principals", "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/identity-center-principals",
 	"$budget", "arn:aws:budgets::123456789012:budget/tabp-admin-x",
 	"$b", "arn:aws:s3:::"+testBucket,
 	"$key", "arn:aws:s3:::"+testBucket+"/identity/terraform.tfstate",
@@ -391,13 +395,16 @@ var permRowActions = []string{
 	"iam:CreatePolicyVersion",
 	"sts:AssumeRole",
 	"sts:AssumeRole",
-	"organizations:DescribeOrganization organizations:ListRoots organizations:ListAccounts iam:ListOrganizationsFeatures iam:GetAccountPasswordPolicy",
+	"organizations:DescribeOrganization organizations:ListRoots organizations:ListAccounts iam:ListOrganizationsFeatures iam:GetAccountPasswordPolicy sso:ListInstances",
+	"sso:ListInstances",
 	"iam:GetPolicy iam:GetPolicyVersion",
 	"organizations:CreateOrganization iam:UpdateAccountPasswordPolicy",
 	"organizations:CreateOrganization organizations:AttachPolicy organizations:LeaveOrganization account:CloseAccount iam:EnableOrganizationsRootSessions " +
 		"iam:UpdateAccountPasswordPolicy sso:CreatePermissionSet sso:AttachManagedPolicyToPermissionSet sso:DeleteAccountAssignment sso:PutPermissionsPolicy sts:AssumeRoot",
-	"sso:DescribePermissionSet sso:GetPermissionSet sso:ListAccountAssignments",
+	"sso:DescribePermissionSet sso:GetPermissionSet sso:ListAccountAssignments sso:ListInstances",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-3 (string)",
 	"iam:UpdateAssumeRolePolicy iam:AttachRolePolicy",
+	"ssm:PutParameter ssm:DeleteParameter",
 	"iam:CreatePolicyVersion",
 	"$inst cloudformation:DeleteStackInstances",
 	"organizations:CreateOrganization organizations:DescribeOrganization iam:UpdateAccountPasswordPolicy",

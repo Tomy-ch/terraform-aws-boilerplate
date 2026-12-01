@@ -759,7 +759,7 @@ func Test_checkVerify(t *testing.T) {
 	// 期待しない行の数を区分ごとに表と独立に数えた和。
 	permissionsNG := 15 + // S3 と IAM
 		8 + // state の鍵
-		13 + 19 + // 統制の構成物（条件つきを含む）
+		14 + 19 + // 統制の構成物（条件つきを含む）
 		5 + // 委任管理者の指定（条件つきは走らない）
 		3 + // Chatbot の service-linked role
 		12 + 15 + // workload（条件つきを含む）

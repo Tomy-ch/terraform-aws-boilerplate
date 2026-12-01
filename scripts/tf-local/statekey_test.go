@@ -157,7 +157,7 @@ func Test_stateKey(t *testing.T) {
 		t.Run("env の形が不正なら失敗する", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := stateKey("tabp", "ad-min", "ap-northeast-1", "123456789012", []byte(withAlias), []byte(encAES256), missingFail)
+			_, err := stateKey("tabp", "admin-", "ap-northeast-1", "123456789012", []byte(withAlias), []byte(encAES256), missingFail)
 			require.ErrorIs(t, err, errToken)
 		})
 

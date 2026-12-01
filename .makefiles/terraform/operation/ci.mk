@@ -1,6 +1,7 @@
-## CI が Terraform を動かす入口（.github/workflows/deploy-gate.yaml と terraform-plan.yaml の plan と、terraform-apply.yaml の
-## apply と、terraform-drift.yaml の drift の検出）と、state に残った lock を外す入口（terraform-unlock.yaml）と、lock を外さずに
-## 残す入口（terraform-lock-hold.yaml）
+## CI が Terraform を動かす入口（.github/workflows/deploy-gate.yaml と terraform-plan.yaml・terraform-plan-<env>.yaml の plan と、
+## terraform-apply.yaml・terraform-apply-<env>.yaml の apply と、terraform-drift.yaml の drift の検出）と、state に残った lock を
+## 外す入口（terraform-unlock.yaml・terraform-unlock-<env>.yaml）と、lock を外さずに残す入口（terraform-lock-hold.yaml・
+## terraform-lock-hold-<env>.yaml）。<env> はメンバーアカウントの identity root の env
 ##
 ## ここは scripts/tf-local の段を起動する順序だけを持つ。段は1回の起動で1つの目的の道具だけを固定の引数で起動し、
 ## 値の算出と判定を持ち、段の間の値は CI_STATE のファイルで運ぶ（ADR-0702 決定3・24）。資格情報は ci-credentials が
@@ -173,3 +174,57 @@ ci-drift-admin-identity:
 ci-drift-admin-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,plan)
 ci-drift-admin-workload:
 	@$(call CI_DRIFT,admin,workload)
+
+.PHONY: ci-plan-security-identity ## [CI] security アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-security-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-plan-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
+ci-plan-security-identity:
+	@$(call CI_PLAN,security,identity)
+
+.PHONY: ci-apply-security-identity ## [CI] security アカウントの identity root を plan し直し、Policy を通った plan を apply する
+ci-apply-security-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-apply-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply-identity)
+ci-apply-security-identity:
+	@$(call CI_APPLY,security,identity)
+
+.PHONY: ci-unlock-security-identity ## [CI] security アカウントの identity root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,unlock-identity)
+ci-unlock-security-identity:
+	@$(call CI_UNLOCK,security,identity)
+
+.PHONY: ci-hold-security-identity ## [CI] security アカウントの identity root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply-identity)
+ci-hold-security-identity:
+	@$(call CI_HOLD,security,identity)
+
+.PHONY: ci-drift-security-identity ## [CI] security アカウントの identity root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
+ci-drift-security-identity:
+	@$(call CI_DRIFT,security,identity)
+
+.PHONY: ci-plan-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-log-archive-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-plan-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
+ci-plan-log-archive-identity:
+	@$(call CI_PLAN,log-archive,identity)
+
+.PHONY: ci-apply-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し直し、Policy を通った plan を apply する
+ci-apply-log-archive-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-apply-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply-identity)
+ci-apply-log-archive-identity:
+	@$(call CI_APPLY,log-archive,identity)
+
+.PHONY: ci-unlock-log-archive-identity ## [CI] log-archive アカウントの identity root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,unlock-identity)
+ci-unlock-log-archive-identity:
+	@$(call CI_UNLOCK,log-archive,identity)
+
+.PHONY: ci-hold-log-archive-identity ## [CI] log-archive アカウントの identity root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply-identity)
+ci-hold-log-archive-identity:
+	@$(call CI_HOLD,log-archive,identity)
+
+.PHONY: ci-drift-log-archive-identity ## [CI] log-archive アカウントの identity root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
+ci-drift-log-archive-identity:
+	@$(call CI_DRIFT,log-archive,identity)

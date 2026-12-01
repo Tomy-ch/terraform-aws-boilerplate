@@ -36,6 +36,22 @@ func TestParse(t *testing.T) {
 			}, got)
 		})
 
+		t.Run("array of tables の要素のキーは、直前の [tools] の道具として数えない", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := misetoml.Parse([]byte("[tools]\nactionlint = \"1\"\n\n[[env]]\nfoo = \"2\"\n"))
+			require.NoError(t, err)
+			assert.Equal(t, []misetoml.Entry{{Key: "actionlint", Version: "1"}}, got)
+		})
+
+		t.Run("[[tools]] は [tools] の節として読まない", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := misetoml.Parse([]byte("[[tools]]\nfoo = \"2\"\n"))
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+
 		t.Run("tool option 付きの1行宣言から版を読む", func(t *testing.T) {
 			t.Parallel()
 
@@ -456,5 +472,152 @@ func TestBareKeyPattern(t *testing.T) {
 		for _, key := range []string{"aqua:aws/aws-cli", "npm:markdownlint-cli2", "foo.bar", "a b", ""} {
 			assert.False(t, re.MatchString(key), key)
 		}
+	})
+}
+
+func TestMinVersion(t *testing.T) {
+	t.Parallel()
+
+	t.Run("節の見出しより前の min_version を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := misetoml.MinVersion([]byte("# 冒頭\nmin_version = \"2026.11.7\" # 版\n\n[tools]\ngo = \"1\"\n"))
+
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, "2026.11.7", got)
+	})
+
+	t.Run("引用符付きのキーも読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := misetoml.MinVersion([]byte("\"min_version\" = \"2026.11.7\"\n"))
+
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, "2026.11.7", got)
+	})
+
+	t.Run("単引用符のキーも読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := misetoml.MinVersion([]byte("'min_version' = \"2026.11.7\"\n"))
+
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, "2026.11.7", got)
+	})
+
+	t.Run("コメント行と別名のキーは宣言として数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := misetoml.MinVersion([]byte("# min_version = \"2026.11.7\"\nmin_versions = \"1\"\n"))
+
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("宣言が無ければ found が false", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := misetoml.MinVersion([]byte("[tools]\ngo = \"1\"\n"))
+
+		require.NoError(t, err)
+		assert.False(t, found)
+		assert.Empty(t, got)
+	})
+
+	t.Run("array of tables の要素の同名のキーは最上位の宣言として数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := misetoml.MinVersion([]byte("[[env]]\nmin_version = \"2026.11.7\"\n"))
+
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	t.Run("節の中の同名のキーは最上位の宣言として数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := misetoml.MinVersion([]byte("[tools]\ngo = \"1\"\nmin_version = \"2026.11.7\"\n"))
+
+		require.NoError(t, err)
+		assert.False(t, found)
+	})
+
+	for name, content := range map[string]string{
+		"表の形は ErrInvalidMinVersion":         "min_version = { hard = \"2026.11.7\" }\n",
+		"dotted key は ErrInvalidMinVersion": "min_version.hard = \"2026.11.7\"\n",
+		"引用符の無い値は ErrInvalidMinVersion":     "min_version = 2026.11.7\n",
+		"重複は ErrInvalidMinVersion":          "min_version = \"2026.11.7\"\nmin_version = \"2026.11.8\"\n",
+		"形の違う重複は ErrInvalidMinVersion":      "\"min_version\" = \"2026.11.7\"\nmin_version = \"2026.11.8\"\n",
+		"単引用符の値は ErrInvalidMinVersion":      "min_version = '2026.11.7'\n",
+		"配列の値は ErrInvalidMinVersion":        "min_version = [\"2026.11.7\"]\n",
+		"空の値は ErrInvalidMinVersion":         "min_version = \"\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, found, err := misetoml.MinVersion([]byte(content))
+
+			require.ErrorIs(t, err, misetoml.ErrInvalidMinVersion)
+			assert.False(t, found)
+			assert.Empty(t, got)
+		})
+	}
+
+	t.Run("重複は2つ目の行を名指す", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := misetoml.MinVersion([]byte("min_version = \"2026.11.7\"\nmin_version = \"2026.11.8\"\n"))
+
+		require.ErrorIs(t, err, misetoml.ErrInvalidMinVersion)
+		assert.Contains(t, err.Error(), "2行目")
+	})
+
+	t.Run("読み切れない長さの行はエラーにし、宣言が無いと返さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, found, err := misetoml.MinVersion([]byte("# " + strings.Repeat("a", 70000) + "\nmin_version = \"2026.11.7\"\n"))
+
+		require.Error(t, err)
+		assert.False(t, found)
+	})
+}
+
+func TestMinVersionFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ファイルを読んで MinVersion の結果を返す", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "mise.toml")
+		require.NoError(t, os.WriteFile(path, []byte("min_version = \"2026.11.7\"\n"), 0o600))
+
+		got, found, err := misetoml.MinVersionFile(path)
+
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, "2026.11.7", got)
+	})
+
+	t.Run("読めない宣言は path を添えて ErrInvalidMinVersion", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "mise.toml")
+		require.NoError(t, os.WriteFile(path, []byte("min_version = 1\n"), 0o600))
+
+		_, _, err := misetoml.MinVersionFile(path)
+
+		require.ErrorIs(t, err, misetoml.ErrInvalidMinVersion)
+		assert.Contains(t, err.Error(), path)
+	})
+
+	t.Run("読めないファイルはエラーで、path を添える", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "mise.toml")
+
+		_, _, err := misetoml.MinVersionFile(path)
+
+		require.ErrorIs(t, err, os.ErrNotExist)
+		assert.Contains(t, err.Error(), path)
 	})
 }

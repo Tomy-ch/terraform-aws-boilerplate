@@ -56,6 +56,14 @@ func Test_roleARN(t *testing.T) {
 		})
 	}
 
+	t.Run("ハイフンでつないだ env の ARN を組む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := roleARN("tabp", "log-archive", "plan", account)
+		require.NoError(t, err)
+		assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-log-archive-ci-plan", got)
+	})
+
 	// 写しと正本のずれを検出する検査は、正本の実物を読んでよい（ADR-0702 決定17）。
 	t.Run("usecases/deployment-identity の role 名の規則と一致する", func(t *testing.T) {
 		t.Parallel()
@@ -84,6 +92,8 @@ func Test_roleARN(t *testing.T) {
 		"空のアカウント ID は失敗する":      {"tabp", "admin", "plan", ""},
 		"ハイフンを含む project は失敗する": {"ta-bp", "admin", "plan", account},
 		"空の env は失敗する":          {"tabp", "", "plan", account},
+		"ハイフンで始まる env は失敗する":    {"tabp", "-x", "plan", account},
+		"ハイフンで終わる env は失敗する":    {"tabp", "x-", "plan", account},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
