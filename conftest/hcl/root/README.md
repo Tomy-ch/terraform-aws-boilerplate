@@ -60,6 +60,10 @@ apply の job と Pull Request の必須検査が両方の検査を走らせる�
 - `usecases`: usecase のディレクトリ名から、それが持つ構成物の種類（[ADR-0602](../../../docs/adr/0602-bootstrap-and-ci-authentication.md)
   決定1 の `bootstrap` か `control`）へ。identity root が呼べるのは、ここに在る usecase だけである
 
+この宣言は Rego のほかに、CI の identity root の plan の段 `ci-bootstrap-close`（`scripts/lib/bootstrapclose`）も読む。
+管理アカウントの env と `bootstrap` の usecase から、立ち上げを閉じる `removed` block の `from` を解く。`bootstrap` と
+`control` のほかの種類があれば、その段は読めずに落ちる。
+
 ADR-0602 決定1 は構成物の種類を定義し、どの usecase がどれに当たるかはこの宣言が持つ。bootstrap か統制の構成物を
 持つ usecase を足す変更は、同じ変更でこの宣言に足す。宣言に在って実在しない usecase は `RT004` で落ちる。
 

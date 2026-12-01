@@ -177,6 +177,12 @@ identity root と workload root を plan する。置き場は2つある。
 
 線の検証は plan を呼ばない（「線の検証」）。
 
+- **identity root の plan は、立ち上げを閉じる順序も判定する（ADR-0604 決定6）。** 段 `ci-bootstrap-close` が
+  checkout した木の管理アカウントの identity root の `removed` block を読む。メンバーの plan は、その env を手放す
+  `removed` block があれば、変更なしで、取り込んだ module の resource を持つことを求める。管理アカウントの plan は、
+  手放す env のメンバーの plan が gate に数えられることを求める。リリース線へ立ち上げを閉じる Pull Request を
+  merge できるかは、同じ run の `call-terraform-plan-<env>` が決める
+
 - **公開されるログに plan の全文を出さない。** 全文は plan の出力の Bucket へ置き、ログと job summary
   には終了コード・件数・object の key・SHA-256・版 ID と、全文から導いた値のうち許可の文法
   （`scripts/lib/publicdiag`）に当たるものだけを出す（ADR-0602 決定13、`.makefiles/terraform/operation/ci.mk`）。
