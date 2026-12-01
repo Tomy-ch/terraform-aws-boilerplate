@@ -666,8 +666,9 @@ func scanJobs(name, data string) ([]target, error) {
 		case len(found) == 2 && found[1] == 1:
 			// 回復の step を持たない対。apply が三つ組へ書き直し、check は生成の形からのずれとして落とす。
 		case len(found) == 2 && found[1] == 2:
-			// 間の step は書き直す範囲に入るので、生成した回復の step と一字一句同じでなければ apply が黙って消す。
-			if !harden.IsRecovery(steps[1]) {
+			// 間の step は書き直す範囲に入るので、apply が黙って消す。生成した回復の step の name: を持つものだけを受け、
+			// 字面の違う回復は apply が書き直し、check は生成の形からのずれとして落とす。
+			if !generatedRecovery(steps[1]) {
 				return nil, xerrors.Wrap(errStepMalformed, fmt.Sprintf("%s %d 行目: 本体と再試行の間が生成した回復の step ではありません", key, steps[1].Number))
 			}
 		case len(found) == 2:
@@ -699,6 +700,18 @@ func scanJobs(name, data string) ([]target, error) {
 			fmt.Sprintf("%s: step の外で %s が名指しされています（step 内 %d 件 / 全体 %d 件）", name, bullfrogAction, inSteps, total))
 	}
 	return targets, nil
+}
+
+// generatedRecovery は、step が生成した回復の step の name: で始まり、空行とコメントの行を持たないかを返す。
+// 空行とコメントは生成器が書かないので、それを持つ step は人が手を入れたものであり、apply に消させない。
+func generatedRecovery(st workflow.Step) bool {
+	if len(st.Lines) == 0 || st.Lines[0].Text != harden.Recovery()[0] {
+		return false
+	}
+	return !slices.ContainsFunc(st.Lines, func(l workflow.Line) bool {
+		t := strings.TrimSpace(l.Text)
+		return t == "" || strings.HasPrefix(t, "#")
+	})
 }
 
 // unclaimedLine は、切り出しがどの job にも preamble にも割り当てなかった行のうち、`jobs:` の行・空行・
