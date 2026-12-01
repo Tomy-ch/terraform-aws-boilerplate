@@ -587,6 +587,8 @@ func permissionSections(n names, sk, skReason string) []section {
 				sim(implicitDeny, apply, "*", "sso:DescribePermissionSet", "sso:GetPermissionSet", "sso:ListAccountAssignments", "sso:ListInstances"),
 				simCtx(allowed, ai, n.roleARN(ai), policyARN(gp3), "iam:AttachRolePolicy"),
 				sim(explicitDeny, apply, bg, "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy"),
+				sim(allowed, plan, principals, "ssm:GetParameter"),
+				sim(allowed, ai, principals, "ssm:GetParameter"),
 				sim(explicitDeny, apply, principals, "ssm:PutParameter", "ssm:DeleteParameter"),
 				sim(explicitDeny, apply, gp, "iam:CreatePolicyVersion"),
 				sim(explicitDeny, apply, ss, "cloudformation:CreateStackInstances", "cloudformation:UpdateStackInstances", "cloudformation:DeleteStackInstances"),

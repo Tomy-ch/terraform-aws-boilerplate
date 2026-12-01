@@ -122,6 +122,11 @@ jobs:
           cache: true
           cache-dependency-path: scripts/go.sum
 
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
+
       - name: Check actions are pinned
         id: pin
         shell: bash
