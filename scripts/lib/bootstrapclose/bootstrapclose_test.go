@@ -28,23 +28,9 @@ var branches = branchdecl.Branches{
 	Lines: branchdecl.Lines{Release: "release/", Hotfix: "hotfix/"},
 }
 
-const removedSB = `removed {
-  from = module.state_backend_log_archive
+const removedSB = "removed {\n  from = module.state_backend_log_archive\n\n  lifecycle {\n    destroy = false\n  }\n}\n"
 
-  lifecycle {
-    destroy = false
-  }
-}
-`
-
-const removedDI = `removed {
-  from = module.deployment_identity_log_archive
-
-  lifecycle {
-    destroy = false
-  }
-}
-`
+const removedDI = "removed {\n  from = module.deployment_identity_log_archive\n\n  lifecycle {\n    destroy = false\n  }\n}\n"
 
 func repo(body string) fstest.MapFS {
 	return fstest.MapFS{
@@ -170,13 +156,7 @@ func TestRead(t *testing.T) {
 
 	t.Run("identity root を持たない env を手放す removed block は読めない", func(t *testing.T) {
 		t.Parallel()
-		_, _, err := Read(repo(`removed {
-  from = module.state_backend_dev
-  lifecycle {
-    destroy = false
-  }
-}
-`), decl)
+		_, _, err := Read(repo("removed {\n  from = module.state_backend_dev\n  lifecycle {\n    destroy = false\n  }\n}\n"), decl)
 		require.ErrorIs(t, err, ErrInput)
 	})
 }

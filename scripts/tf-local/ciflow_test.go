@@ -1168,14 +1168,7 @@ func Test_ciRunPermissions(t *testing.T) {
 	}
 }
 
-const closeRemoved = `removed {
-  from = module.state_backend_log_archive
-
-  lifecycle {
-    destroy = false
-  }
-}
-`
+const closeRemoved = "removed {\n  from = module.state_backend_log_archive\n\n  lifecycle {\n    destroy = false\n  }\n}\n"
 
 const closeHeld = `{"resource_changes": [{"address": "module.state_backend.module.s3.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["no-op"]}}]}`
 
