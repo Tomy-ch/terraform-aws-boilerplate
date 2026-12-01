@@ -15,7 +15,8 @@ module "organization_baseline" {
   apply_output_bucket_arn = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
 
-  identity_center = local.identity_center
+  identity_center                 = local.identity_center
+  identity_center_manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
 }
 
 locals {

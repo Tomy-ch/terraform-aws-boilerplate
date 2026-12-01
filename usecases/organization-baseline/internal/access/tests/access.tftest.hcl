@@ -11,6 +11,7 @@ variables {
   project               = "tabp"
   partition             = "aws"
   management_account_id = "111111111111"
+  manage_role_arn       = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
   member_account_ids    = { security = "222222222222", "log-archive" = "333333333333" }
   management_assignments = [
     { permission_set = "organization_admin", user = "owner" },
@@ -161,7 +162,8 @@ run "inline_policy_length" {
       "arn:aws-us-gov:s3:::${join("", [for i in range(63) : "b"])}",
       "arn:aws-us-gov:s3:::${join("", [for i in range(63) : "c"])}",
     ]
-    state_key_arn = "arn:aws-us-gov:kms:us-isof-south-1:999999999999:key/00000000-0000-0000-0000-000000000000"
+    state_key_arn   = "arn:aws-us-gov:kms:us-isof-south-1:999999999999:key/00000000-0000-0000-0000-000000000000"
+    manage_role_arn = "arn:aws-us-gov:iam::999999999999:role/abcdefghijklm-admin-ci-apply-identity"
   }
 
   assert {
@@ -617,4 +619,25 @@ run "rejects_null_principal_id" {
   }
 
   expect_failures = [data.aws_ssm_parameter.principals]
+}
+
+run "rejects_no_manage_role_arn" {
+  command = plan
+
+  variables {
+    manage_role_arn = null
+  }
+
+  expect_failures = [aws_ssoadmin_permission_set.this]
+}
+
+# 管理アカウントの外の role では、付与の後に作る順序が成り立たない。
+run "rejects_manage_role_arn_outside_management_account" {
+  command = plan
+
+  variables {
+    manage_role_arn = "arn:aws:iam::222222222222:role/tabp-admin-ci-apply-identity"
+  }
+
+  expect_failures = [aws_ssoadmin_permission_set.this]
 }
