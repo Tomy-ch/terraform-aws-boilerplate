@@ -218,6 +218,7 @@ const (
 	gateGovernance
 	gateDelegatedAdmin
 	gateWorkload
+	gateIdentityCenter
 )
 
 type gateState int
@@ -236,6 +237,7 @@ type gateResult struct {
 
 // section は、permissions の出力の1区分。gated は gate の policy が付いているときだけ評価する。付いていなければ
 // absentNote を出し、付き方を決められなければ、reportGate の区分では gate の NG を、それ以外では unknownNote を出す。
+// absentOK の区分は、gate の policy が無い構成も正しいので、plan の文書の評価でも付いていないことを NG にしない。
 type section struct {
 	heading     string
 	lead        []step
@@ -245,6 +247,44 @@ type section struct {
 	absentNote  string
 	unknownNote string
 	reportGate  bool
+	absentOK    bool
+}
+
+// instanceRef は、IAM Identity Center のインスタンスの ARN。reason が空でなければ読めなかった理由。
+type instanceRef struct {
+	arn    string
+	reason string
+}
+
+// unreadInstance は、Identity Center の区分を評価しないときに置くインスタンスの ARN。
+var unreadInstance = instanceRef{arn: "arn:aws:sso:::instance/ssoins-0000000000000000"}
+
+// identityCenterInstance は、region の IAM Identity Center のインスタンスの ARN。ちょうど1つでなければ、その理由を持つ。
+func identityCenterInstance(q *query) (instanceRef, error) {
+	v, reason, err := q.object("sso-admin", "list-instances")
+	if err != nil {
+		return instanceRef{}, err
+	}
+
+	if reason != "" {
+		return instanceRef{arn: unreadInstance.arn, reason: reason}, nil
+	}
+
+	list, ok := items(get(v, "Instances"))
+	if !ok {
+		return instanceRef{arn: unreadInstance.arn, reason: "応答を読めない"}, nil
+	}
+
+	if len(list) != 1 {
+		return instanceRef{arn: unreadInstance.arn, reason: fmt.Sprintf("インスタンスが %d 個", len(list))}, nil
+	}
+
+	arn, _ := at(list[0], "InstanceArn").(string)
+	if !strings.HasPrefix(arn, "arn:aws:sso:::instance/") {
+		return instanceRef{arn: unreadInstance.arn, reason: "応答を読めない"}, nil
+	}
+
+	return instanceRef{arn: arn}, nil
 }
 
 // attachedNames は、role に付く managed policy の名前（並べ替えたもの）。読めなければ理由を返す。
@@ -391,6 +431,37 @@ func governanceGateOf(n names, got []string) (gateResult, gateResult) {
 	}
 }
 
+// identityCenterGate は、apply-identity の role に IAM Identity Center の2つの policy（書き込みの governance-3 と、plan の role と
+// 共有する読み取りの governance-read-2）が付いているか。
+func identityCenterGate(q *query, n names) (gateResult, error) {
+	got, reason, err := attachedNames(q, n.roleName(n.applyIdentity))
+	if err != nil {
+		return gateResult{}, err
+	}
+
+	if reason != "" {
+		return gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": list-attached-role-policies を読めないので、IAM Identity Center の policy が付いているかを決められない", verdict{reason: reason})}, nil
+	}
+
+	return identityCenterGateOf(n, got), nil
+}
+
+// identityCenterGateOf は、apply-identity の role に付く managed policy の名前の一覧 got から、Identity Center の側の付き方を
+// 決める。2つは Identity Center のインスタンスを受けたときだけ揃って在る。
+func identityCenterGateOf(n names, got []string) gateResult {
+	write := slices.Contains(got, n.roleName(n.applyIdentity+"-governance-3"))
+	read := slices.Contains(got, n.roleName("governance-read-2"))
+
+	switch {
+	case write && read:
+		return gateResult{state: gateAttached}
+	case !write && !read:
+		return gateResult{state: gateAbsent}
+	default:
+		return gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+" に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている", verdict{reason: strings.Join(got, "、")})}
+	}
+}
+
 func workloadGate(q *query, n names) (gateResult, error) {
 	got, reason, err := attachedNames(q, n.roleName(n.apply))
 	if err != nil {
@@ -419,7 +490,8 @@ func workloadGateOf(n names, got []string) gateResult {
 }
 
 // permissionSections は、permissions の確認の表。sk は state の鍵の ARN で、skReason が空でなければ読めなかった理由。
-func permissionSections(n names, sk, skReason string) []section {
+// ic は IAM Identity Center のインスタンス（Identity Center の区分を評価するときだけ読む）。
+func permissionSections(n names, sk, skReason string, ic instanceRef) []section {
 	reads := []string{"s3:GetBucketAcl", "s3:GetBucketCORS", "s3:GetBucketWebsite", "s3:GetAccelerateConfiguration", "s3:GetBucketRequestPayment",
 		"s3:GetBucketLogging", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration", "s3:GetBucketObjectLockConfiguration",
 		"s3:GetBucketTagging", "s3:GetBucketPolicy", "s3:GetBucketVersioning", "s3:GetEncryptionConfiguration",
@@ -470,6 +542,55 @@ func permissionSections(n names, sk, skReason string) []section {
 	slr := iam + ":role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot"
 	serviceName := func(svc string) []string { return []string{ctxEntry("iam:AWSServiceName", svc, "string")} }
 	ss, _, _ := stackSetARNs(n, n.project+"-break-glass")
+
+	// IAM Identity Center（deployment-identity/ADR-0201 決定3・4・5・7・21）。permission set と管理アカウントの role の名前の
+	// 末尾の ID は作るまで決まらないので、ダミーにする。
+	gr2 := n.policyARN("governance-read-2")
+	var icLead []step
+	if ic.reason != "" {
+		icLead = []step{checkStep(fixedCheck("IAM Identity Center のインスタンスの ARN を読めない", verdict{reason: ic.reason}))}
+	}
+	instanceID := ic.arn[strings.LastIndex(ic.arn, "/")+1:]
+	permSet := "arn:aws:sso:::permissionSet/" + instanceID + "/ps-0123456789abcdef"
+	ssoAccount := "arn:aws:sso:::account/" + n.account
+	icPath := iam + ":role/aws-reserved/sso.amazonaws.com/"
+	if n.region != "us-east-1" {
+		icPath += n.region + "/"
+	}
+	icRole := icPath + "AWSReservedSSO_" + n.project + "-read-only_0123456789abcdef"
+	icOtherRole := icPath + "AWSReservedSSO_other-read-only_0123456789abcdef"
+	saml := iam + ":saml-provider/AWSSSO_0123456789abcdef_DO_NOT_DELETE"
+	psReads := []string{"sso:DescribePermissionSet", "sso:GetInlinePolicyForPermissionSet", "sso:ListManagedPoliciesInPermissionSet", "sso:ListTagsForResource"}
+	icGated := []simRow{
+		sim(allowed, plan, permSet, psReads...),
+		sim(allowed, plan, ssoAccount, "sso:ListAccountAssignments"),
+		sim(implicitDeny, plan, permSet, "sso:CreatePermissionSet", "sso:PutInlinePolicyToPermissionSet"),
+		sim(implicitDeny, plan, ssoAccount, "sso:CreateAccountAssignment"),
+		sim(implicitDeny, plan, principals, "ssm:PutParameter"),
+		sim(allowed, ai, permSet, psReads...),
+		sim(allowed, ai, ssoAccount, "sso:ListAccountAssignments"),
+		sim(implicitDeny, ai, principals, "ssm:PutParameter"),
+		sim(allowed, ai, permSet, "sso:CreatePermissionSet", "sso:UpdatePermissionSet", "sso:AttachManagedPolicyToPermissionSet",
+			"sso:DetachManagedPolicyFromPermissionSet", "sso:PutInlinePolicyToPermissionSet", "sso:DeleteInlinePolicyFromPermissionSet"),
+		sim(implicitDeny, ai, permSet, "sso:DeletePermissionSet"),
+		sim(allowed, ai, ssoAccount, "sso:CreateAccountAssignment", "sso:DeleteAccountAssignment", "sso:ProvisionPermissionSet"),
+		sim(implicitDeny, ai, "arn:aws:sso:::account/000000000000", "sso:CreateAccountAssignment"),
+		sim(allowed, ai, ic.arn, "sso:DescribeAccountAssignmentCreationStatus", "sso:DescribeAccountAssignmentDeletionStatus", "sso:DescribePermissionSetProvisioningStatus"),
+		sim(allowed, ai, "*", "sso:PutPermissionsPolicy", "iam:ListRoles", "iam:ListPolicies"),
+		sim(allowed, ai, icRole, "iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:GetRole", "iam:ListAttachedRolePolicies",
+			"iam:ListRolePolicies", "iam:PutRolePolicy", "iam:UpdateRole", "iam:UpdateRoleDescription"),
+		simCtx(allowed, ai, icRole, policyARN(admin), "iam:AttachRolePolicy", "iam:DetachRolePolicy"),
+		simCtx(allowed, ai, icRole, policyARN("arn:aws:iam::aws:policy/ReadOnlyAccess"), "iam:AttachRolePolicy"),
+		simCtx(implicitDeny, ai, icRole, policyARN("arn:aws:iam::aws:policy/IAMFullAccess"), "iam:AttachRolePolicy"),
+		sim(implicitDeny, ai, icOtherRole, "iam:CreateRole", "iam:PutRolePolicy"),
+		sim(allowed, ai, saml, "iam:GetSAMLProvider", "iam:UpdateSAMLProvider"),
+		sim(implicitDeny, ai, saml, "iam:DeleteSAMLProvider"),
+	}
+	for i := range icGated {
+		if ic.reason != "" && strings.Contains(icGated[i].resource, instanceID) {
+			icGated[i].unresolved = "IAM Identity Center のインスタンスの ARN を読めない"
+		}
+	}
 
 	wp := n.policyARN(apply + "-workload")
 	wrp := n.policyARN(apply + "-workload-read")
@@ -643,6 +764,26 @@ func permissionSections(n names, sk, skReason string) []section {
 			},
 			absentNote:  "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）",
 			unknownNote: "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない",
+		},
+		{
+			heading: "# IAM Identity Center の permission set と割当（deployment-identity/ADR-0201 決定3・4・5・7・21）",
+			lead:    icLead,
+			rows: []simRow{
+				sim(allowed, ai, gp3, manage...),
+				sim(allowed, ai, gr2, manage...),
+				simCtx(allowed, ai, n.roleARN(ai), policyARN(gr2), "iam:AttachRolePolicy"),
+				simCtx(allowed, ai, n.roleARN(plan), policyARN(gr2), "iam:AttachRolePolicy"),
+				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(gp3), "iam:AttachRolePolicy"),
+				sim(explicitDeny, apply, gp3, "iam:CreatePolicyVersion"),
+				sim(explicitDeny, apply, gr2, "iam:CreatePolicyVersion"),
+				sim(explicitDeny, apply, icRole, "iam:CreateRole", "iam:PutRolePolicy", "iam:AttachRolePolicy", "iam:DeleteRole"),
+				sim(explicitDeny, apply, saml, "iam:UpdateSAMLProvider", "iam:DeleteSAMLProvider"),
+			},
+			gate:       gateIdentityCenter,
+			gated:      icGated,
+			absentNote: "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない",
+			reportGate: true,
+			absentOK:   true,
 		},
 		{heading: "# Chatbot の service-linked role（deployment-identity/ADR-0201 決定3）", rows: []simRow{
 			simCtx(allowed, ai, slr, serviceName("management.chatbot.amazonaws.com"), "iam:CreateServiceLinkedRole"),
@@ -858,6 +999,17 @@ func permissionsSteps(q *query, n names) ([]step, error) {
 		return nil, err
 	}
 
+	if gates[gateIdentityCenter], err = identityCenterGate(q, n); err != nil {
+		return nil, err
+	}
+
+	ic := unreadInstance
+	if gates[gateIdentityCenter].state == gateAttached {
+		if ic, err = identityCenterInstance(q); err != nil {
+			return nil, err
+		}
+	}
+
 	var steps []step
 
 	// role の文書を読めなければ、その role の行は足りない context を絞らずに数え、読めないことを NG として数える。
@@ -892,7 +1044,7 @@ func permissionsSteps(q *query, n names) ([]step, error) {
 		}
 	}
 
-	for _, s := range permissionSections(n, sk, skReason) {
+	for _, s := range permissionSections(n, sk, skReason, ic) {
 		steps = append(append(steps, noteStep(s.heading)), s.lead...)
 		rowSteps(s.rows)
 

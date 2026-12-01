@@ -157,6 +157,40 @@ var (
 		"apply-identity $iam:role/aws-service-role/agentless.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Agentless [iam:AWSServiceName=agentless.inspector2.amazonaws.com]: 1 件が allowed",
 		"apply-identity $iam:role/aws-service-role/ami.inspector2.amazonaws.com/AWSServiceRoleForAmazonInspector2Ami [iam:AWSServiceName=ami.inspector2.amazonaws.com]: 1 件が allowed",
 	}
+	permIdentityCenterDescs = []string{
+		"apply-identity $policy/apply-identity-governance-3: 7 件が allowed",
+		"apply-identity $policy/governance-read-2: 7 件が allowed",
+		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/governance-read-2]: 1 件が allowed",
+		"apply-identity $role/plan [iam:PolicyARN=$policy/governance-read-2]: 1 件が allowed",
+		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-identity-governance-3]: 1 件が implicitDeny",
+		"apply $policy/apply-identity-governance-3: 1 件が explicitDeny",
+		"apply $policy/governance-read-2: 1 件が explicitDeny",
+		"apply $icrole: 4 件が explicitDeny",
+		"apply $icsaml: 2 件が explicitDeny",
+	}
+	permIdentityCenterGatedDescs = []string{
+		"plan $icps: 4 件が allowed",
+		"plan $icacct: 1 件が allowed",
+		"plan $icps: 2 件が implicitDeny",
+		"plan $icacct: 1 件が implicitDeny",
+		"plan $principals: 1 件が implicitDeny",
+		"apply-identity $icps: 4 件が allowed",
+		"apply-identity $icacct: 1 件が allowed",
+		"apply-identity $principals: 1 件が implicitDeny",
+		"apply-identity $icps: 6 件が allowed",
+		"apply-identity $icps: 1 件が implicitDeny",
+		"apply-identity $icacct: 3 件が allowed",
+		"apply-identity arn:aws:sso:::account/000000000000: 1 件が implicitDeny",
+		"apply-identity $icins: 3 件が allowed",
+		"apply-identity *: 3 件が allowed",
+		"apply-identity $icrole: 9 件が allowed",
+		"apply-identity $icrole [iam:PolicyARN=arn:aws:iam::aws:policy/AdministratorAccess]: 2 件が allowed",
+		"apply-identity $icrole [iam:PolicyARN=arn:aws:iam::aws:policy/ReadOnlyAccess]: 1 件が allowed",
+		"apply-identity $icrole [iam:PolicyARN=arn:aws:iam::aws:policy/IAMFullAccess]: 1 件が implicitDeny",
+		"apply-identity $icother: 2 件が implicitDeny",
+		"apply-identity $icsaml: 2 件が allowed",
+		"apply-identity $icsaml: 1 件が implicitDeny",
+	}
 	permSLRDescs = []string{
 		"apply-identity $slr [iam:AWSServiceName=management.chatbot.amazonaws.com]: 1 件が allowed",
 		"apply-identity $slr [iam:AWSServiceName=config.amazonaws.com]: 1 件が implicitDeny",
@@ -275,26 +309,39 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase     = 134
-	governanceGated     = 31
-	delegatedGated      = 18
-	delegatedAbsent     = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
-	delegatedUnknown    = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
-	workloadGatedCount  = 28
-	budgetsGatedCount   = 4
-	outputPolicyCount   = 13
-	governanceAbsent    = "  統制の policy とメンバーの role の policy がまだ付いていないので、作成と設定の権限は確かめない（2つの policy を作って付ける apply の後にもう一度走らせる）"
-	workloadAbsent      = "  workload の3つの policy がまだ付いていないので、apply の role の workload の権限は確かめない（3つの policy を作って付ける apply の後にもう一度走らせる）"
-	budgetsAbsent       = "  workload の3つの policy がまだ付いていないので、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない（3つの policy を作って付ける apply の後にもう一度走らせる）"
-	budgetsUnknown      = "  apply の role の managed policy を確かめられないので（上の NG）、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない"
-	attachedIdentityKey = "iam list-attached-role-policies --role-name tabp-admin-ci-apply-identity --output json --region " + testRegion
-	attachedApplyKey    = "iam list-attached-role-policies --role-name tabp-admin-ci-apply --output json --region " + testRegion
-	governanceAttached  = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"}]}`
-	workloadAttached    = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"}]}`
-	noneAttached        = `{"AttachedPolicies":[]}`
+	permissionsBase      = 143
+	identityCenterGated  = 21
+	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
+	governanceGated      = 31
+	delegatedGated       = 18
+	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
+	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
+	workloadGatedCount   = 28
+	budgetsGatedCount    = 4
+	outputPolicyCount    = 13
+	governanceAbsent     = "  統制の policy とメンバーの role の policy がまだ付いていないので、作成と設定の権限は確かめない（2つの policy を作って付ける apply の後にもう一度走らせる）"
+	workloadAbsent       = "  workload の3つの policy がまだ付いていないので、apply の role の workload の権限は確かめない（3つの policy を作って付ける apply の後にもう一度走らせる）"
+	budgetsAbsent        = "  workload の3つの policy がまだ付いていないので、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない（3つの policy を作って付ける apply の後にもう一度走らせる）"
+	budgetsUnknown       = "  apply の role の managed policy を確かめられないので（上の NG）、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない"
+	listInstancesKey     = "sso-admin list-instances --output json --region " + testRegion
+	listInstancesBody    = `{"Instances":[{"InstanceArn":"arn:aws:sso:::instance/ssoins-1234567890abcdef","IdentityStoreId":"d-1234567890"}]}`
+	attachedIdentityKey  = "iam list-attached-role-policies --role-name tabp-admin-ci-apply-identity --output json --region " + testRegion
+	attachedApplyKey     = "iam list-attached-role-policies --role-name tabp-admin-ci-apply --output json --region " + testRegion
+	governanceAttached   = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"},{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}]}`
+	workloadAttached     = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"}]}`
+	noneAttached         = `{"AttachedPolicies":[]}`
 )
 
+// testInstance は、permissions の表を組む IAM Identity Center のインスタンス。fake の sso-admin list-instances が返す。
+var testInstance = instanceRef{arn: "arn:aws:sso:::instance/ssoins-1234567890abcdef"}
+
 var permExpand = strings.NewReplacer(
+	"$icps", "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/ps-0123456789abcdef",
+	"$icacct", "arn:aws:sso:::account/123456789012",
+	"$icins", "arn:aws:sso:::instance/ssoins-1234567890abcdef",
+	"$icrole", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_0123456789abcdef",
+	"$icother", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_other-read-only_0123456789abcdef",
+	"$icsaml", "arn:aws:iam::123456789012:saml-provider/AWSSSO_0123456789abcdef_DO_NOT_DELETE",
 	"$reads", "s3:GetBucketAcl s3:GetBucketCORS s3:GetBucketWebsite s3:GetAccelerateConfiguration s3:GetBucketRequestPayment "+
 		"s3:GetBucketLogging s3:GetLifecycleConfiguration s3:GetReplicationConfiguration s3:GetBucketObjectLockConfiguration "+
 		"s3:GetBucketTagging s3:GetBucketPolicy s3:GetBucketVersioning s3:GetEncryptionConfiguration "+
@@ -473,6 +520,37 @@ var permRowActions = []string{
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = guardduty.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = agentless.inspector2.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = ami.inspector2.amazonaws.com (string)",
+	// IAM Identity Center
+	"$manage",
+	"$manage",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/governance-read-2 (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/governance-read-2 (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-3 (string)",
+	"iam:CreatePolicyVersion",
+	"iam:CreatePolicyVersion",
+	"iam:CreateRole iam:PutRolePolicy iam:AttachRolePolicy iam:DeleteRole",
+	"iam:UpdateSAMLProvider iam:DeleteSAMLProvider",
+	"sso:DescribePermissionSet sso:GetInlinePolicyForPermissionSet sso:ListManagedPoliciesInPermissionSet sso:ListTagsForResource",
+	"sso:ListAccountAssignments",
+	"sso:CreatePermissionSet sso:PutInlinePolicyToPermissionSet",
+	"sso:CreateAccountAssignment",
+	"ssm:PutParameter",
+	"sso:DescribePermissionSet sso:GetInlinePolicyForPermissionSet sso:ListManagedPoliciesInPermissionSet sso:ListTagsForResource",
+	"sso:ListAccountAssignments",
+	"ssm:PutParameter",
+	"sso:CreatePermissionSet sso:UpdatePermissionSet sso:AttachManagedPolicyToPermissionSet sso:DetachManagedPolicyFromPermissionSet sso:PutInlinePolicyToPermissionSet sso:DeleteInlinePolicyFromPermissionSet",
+	"sso:DeletePermissionSet",
+	"sso:CreateAccountAssignment sso:DeleteAccountAssignment sso:ProvisionPermissionSet",
+	"sso:CreateAccountAssignment",
+	"sso:DescribeAccountAssignmentCreationStatus sso:DescribeAccountAssignmentDeletionStatus sso:DescribePermissionSetProvisioningStatus",
+	"sso:PutPermissionsPolicy iam:ListRoles iam:ListPolicies",
+	"iam:CreateRole iam:DeleteRole iam:DeleteRolePolicy iam:GetRole iam:ListAttachedRolePolicies iam:ListRolePolicies iam:PutRolePolicy iam:UpdateRole iam:UpdateRoleDescription",
+	"iam:AttachRolePolicy iam:DetachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/AdministratorAccess (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/ReadOnlyAccess (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/IAMFullAccess (string)",
+	"iam:CreateRole iam:PutRolePolicy",
+	"iam:GetSAMLProvider iam:UpdateSAMLProvider",
+	"iam:DeleteSAMLProvider",
 	// Chatbot の service-linked role
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = management.chatbot.amazonaws.com (string)",
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = config.amazonaws.com (string)",
@@ -635,7 +713,7 @@ func tableHandler(n names, rows []simRow) func(args []string) (awsResult, bool) 
 
 func allRows(n names, sk string) []simRow {
 	var rows []simRow
-	for _, s := range permissionSections(n, sk, "") {
+	for _, s := range permissionSections(n, sk, "", testInstance) {
 		rows = append(append(rows, s.rows...), s.gated...)
 	}
 
@@ -701,6 +779,7 @@ func permFake(t *testing.T, identity, apply awsResult) *fakeAWS {
 
 	return &fakeAWS{t: t, responses: map[string]awsResult{
 		jsonKey("kms", "describe-key", "--key-id", testAlias): okResult(describeKeyBody),
+		listInstancesKey:    okResult(listInstancesBody),
 		attachedIdentityKey: identity,
 		attachedApplyKey:    apply,
 	}, handler: orElse(tableHandler(n, allRows(n, testKeyARN)), roleDocsHandler)}
@@ -711,9 +790,9 @@ func docsUnreadable(role, reason string) string {
 	return "NG  " + role + ": policy の文書を読めないので、足りない context を行に関わる文に絞れない（" + reason + "）"
 }
 
-// permExpected は、permissions の出力の行。governance・delegated・workload・budgets は条件つきの確認の区分の末尾の
-// 行（nil なら条件つきの確認をすべて ok とする）。
-func permExpected(governance, delegated, workload, budgets []string) []string {
+// permExpected は、permissions の出力の行。governance・delegated・identityCenter・workload・budgets は条件つきの確認の
+// 区分の末尾の行（nil なら条件つきの確認をすべて ok とする）。
+func permExpected(governance, delegated, identityCenter, workload, budgets []string) []string {
 	out := []string{"# S3 と IAM"}
 	out = append(out, expand(permS3Descs, "ok  ")...)
 	out = append(append(out, "# state の鍵"), expand(permKeyDescs, "ok  ")...)
@@ -730,7 +809,14 @@ func permExpected(governance, delegated, workload, budgets []string) []string {
 		delegated = expand(permDelegatedGatedDescs, "ok  ")
 	}
 
-	out = append(append(out, delegated...), "# Chatbot の service-linked role（deployment-identity/ADR-0201 決定3）")
+	out = append(append(out, delegated...), "# IAM Identity Center の permission set と割当（deployment-identity/ADR-0201 決定3・4・5・7・21）")
+	out = append(out, expand(permIdentityCenterDescs, "ok  ")...)
+
+	if identityCenter == nil {
+		identityCenter = expand(permIdentityCenterGatedDescs, "ok  ")
+	}
+
+	out = append(append(out, identityCenter...), "# Chatbot の service-linked role（deployment-identity/ADR-0201 決定3）")
 	out = append(append(out, expand(permSLRDescs, "ok  ")...), "# workload の権限の policy と permissions boundary（deployment-identity/ADR-0201 決定5・13-17）")
 	out = append(out, expand(permWorkloadDescs, "ok  ")...)
 
@@ -1393,7 +1479,7 @@ func Test_permissionSections(t *testing.T) {
 	t.Parallel()
 
 	n := testNames("")
-	sections := permissionSections(n, testKeyARN, "")
+	sections := permissionSections(n, testKeyARN, "", testInstance)
 
 	t.Run("context の型は ContextKeyType の enum の値だけを使う（arn を使うと simulate-custom-policy が ValidationError で拒む）", func(t *testing.T) {
 		t.Parallel()
@@ -1419,7 +1505,7 @@ func Test_permissionSections(t *testing.T) {
 
 		rows := allRows(n, testKeyARN)
 
-		require.Len(t, rows, permissionsBase+governanceGated+delegatedGated+workloadGatedCount+budgetsGatedCount)
+		require.Len(t, rows, permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)
 
 		for _, r := range rows {
 			assert.NotEmpty(t, r.actions, r.desc())
@@ -1452,7 +1538,8 @@ func Test_permissionSections(t *testing.T) {
 
 		var descs []string
 		for _, l := range [][]string{
-			permS3Descs, permKeyDescs, permGovernanceDescs, permGovernanceGatedDescs, permDelegatedDescs, permDelegatedGatedDescs, permSLRDescs, permWorkloadDescs, permWorkloadGatedDescs,
+			permS3Descs, permKeyDescs, permGovernanceDescs, permGovernanceGatedDescs, permDelegatedDescs, permDelegatedGatedDescs,
+			permIdentityCenterDescs, permIdentityCenterGatedDescs, permSLRDescs, permWorkloadDescs, permWorkloadGatedDescs,
 			permBudgetsDescs, permBudgetsGatedDescs, permUnlockIdentityDescs, permUnlockDescs,
 		} {
 			descs = append(descs, expand(l, "")...)
@@ -1519,7 +1606,7 @@ func Test_permissionSections(t *testing.T) {
 	t.Run("state の鍵を読めなければ、鍵の区分の先頭にその NG を置く", func(t *testing.T) {
 		t.Parallel()
 
-		got := permissionSections(n, "arn:unknown", "呼び出しが失敗: x")
+		got := permissionSections(n, "arn:unknown", "呼び出しが失敗: x", testInstance)
 
 		require.Len(t, got[1].lead, 1)
 		assert.Equal(t, "state の鍵の ARN（alias/tabp-admin-tfstate）を読めない", got[1].lead[0].check.desc)
@@ -1530,7 +1617,7 @@ func Test_permissionSections(t *testing.T) {
 		t.Parallel()
 
 		w := newNames(verifyOptions{project: testProject, region: "us-west-2"}, testAccount)
-		got := permissionSections(w, testKeyARN, "")
+		got := permissionSections(w, testKeyARN, "", testInstance)
 		byHeading := func(t *testing.T, prefix string) section {
 			t.Helper()
 
@@ -1593,6 +1680,28 @@ func Test_permissionSections(t *testing.T) {
 				{allowed, rss, ""}, {allowed, rst, ""}, {implicitDeny, zss, ""}, {implicitDeny, zst, ""},
 			}, rows)
 		})
+	})
+
+	t.Run("region が us-east-1 なら、Identity Center の role の path に region を置かない", func(t *testing.T) {
+		t.Parallel()
+
+		e := newNames(verifyOptions{project: testProject, region: "us-east-1"}, testAccount)
+
+		var got []string
+
+		for _, s := range permissionSections(e, testKeyARN, "", testInstance) {
+			for _, r := range append(slices.Clone(s.rows), s.gated...) {
+				if strings.Contains(r.resource, ":role/aws-reserved/") && !slices.Contains(got, r.resource) {
+					got = append(got, r.resource)
+				}
+			}
+		}
+
+		slices.Sort(got)
+		assert.Equal(t, []string{
+			"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_other-read-only_0123456789abcdef",
+			"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-read-only_0123456789abcdef",
+		}, got)
 	})
 }
 
@@ -1741,18 +1850,20 @@ func Test_permissionsSteps(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		identity, apply                        string
-		governance, delegated, workload, budgt []string
-		count                                  int
-		skipped                                string
+		identity, apply                                        string
+		governance, delegated, identityCenter, workload, budgt []string
+		count                                                  int
+		skipped                                                string
 	}{
-		"条件つきの確認がすべて走る":      {governanceAttached, workloadAttached, nil, nil, nil, nil, permissionsBase + governanceGated + delegatedGated + workloadGatedCount + budgetsGatedCount, ""},
-		"統制の policy が付いていない": {noneAttached, workloadAttached, []string{governanceAbsent}, []string{delegatedAbsent}, nil, nil, permissionsBase + workloadGatedCount + budgetsGatedCount, "（確かめていない区分 2）"},
+		"条件つきの確認がすべて走る":      {governanceAttached, workloadAttached, nil, nil, nil, nil, nil, permissionsBase + governanceGated + delegatedGated + identityCenterGated + workloadGatedCount + budgetsGatedCount, ""},
+		"統制の policy が付いていない": {noneAttached, workloadAttached, []string{governanceAbsent}, []string{delegatedAbsent}, []string{identityCenterAbsent}, nil, nil, permissionsBase + workloadGatedCount + budgetsGatedCount, "（確かめていない区分 3）"},
+		"Identity Center の policy だけが付いていない": {`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"}]}`, workloadAttached,
+			nil, nil, []string{identityCenterAbsent}, nil, nil, permissionsBase + governanceGated + delegatedGated + workloadGatedCount + budgetsGatedCount, "（確かめていない区分 1）"},
 		"委任管理者の policy だけが付いていない": {`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"}]}`, workloadAttached,
-			nil, []string{delegatedAbsent}, nil, nil, permissionsBase + governanceGated + workloadGatedCount + budgetsGatedCount, "（確かめていない区分 1）"},
-		"workload の policy が付いていない": {governanceAttached, noneAttached, nil, nil, []string{workloadAbsent}, []string{budgetsAbsent},
-			permissionsBase + governanceGated + delegatedGated, "（確かめていない区分 2）"},
-		"どちらも付いていない": {noneAttached, noneAttached, []string{governanceAbsent}, []string{delegatedAbsent}, []string{workloadAbsent}, []string{budgetsAbsent}, permissionsBase, "（確かめていない区分 4）"},
+			nil, []string{delegatedAbsent}, []string{identityCenterAbsent}, nil, nil, permissionsBase + governanceGated + workloadGatedCount + budgetsGatedCount, "（確かめていない区分 2）"},
+		"workload の policy が付いていない": {governanceAttached, noneAttached, nil, nil, nil, []string{workloadAbsent}, []string{budgetsAbsent},
+			permissionsBase + governanceGated + delegatedGated + identityCenterGated, "（確かめていない区分 2）"},
+		"どちらも付いていない": {noneAttached, noneAttached, []string{governanceAbsent}, []string{delegatedAbsent}, []string{identityCenterAbsent}, []string{workloadAbsent}, []string{budgetsAbsent}, permissionsBase, "（確かめていない区分 5）"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1760,7 +1871,71 @@ func Test_permissionsSteps(t *testing.T) {
 			lines, err := run(t, permFake(t, okResult(tc.identity), okResult(tc.apply)))
 
 			require.NoError(t, err)
-			assert.Equal(t, append(permExpected(tc.governance, tc.delegated, tc.workload, tc.budgt), "# 結果: "+strconv.Itoa(tc.count)+" 件のうち NG 0 件"+tc.skipped), lines)
+			assert.Equal(t, append(permExpected(tc.governance, tc.delegated, tc.identityCenter, tc.workload, tc.budgt), "# 結果: "+strconv.Itoa(tc.count)+" 件のうち NG 0 件"+tc.skipped), lines)
+		})
+	}
+
+	t.Run("Identity Center の policy の片方だけが付いていれば、名前を添えて NG とし、インスタンスを読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := permFake(t, okResult(strings.Replace(governanceAttached, `,{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}`, "", 1)), okResult(workloadAttached))
+		lines, err := run(t, f)
+
+		require.ErrorIs(t, err, errMismatch)
+		assert.Contains(t, lines, "NG  apply-identity に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている（tabp-admin-ci-apply-identity-governance、tabp-admin-ci-apply-identity-governance-2、tabp-admin-ci-apply-identity-governance-3、tabp-admin-ci-apply-identity-manage、tabp-admin-ci-apply-identity-members）")
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+1+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 1 件", lines[len(lines)-1])
+		assert.NotContains(t, f.calls, listInstancesKey)
+	})
+
+	t.Run("Identity Center のインスタンスを読めなければ NG を数え、インスタンスに当たる行も NG", func(t *testing.T) {
+		t.Parallel()
+
+		f := permFake(t, okResult(governanceAttached), okResult(workloadAttached))
+		f.responses[listInstancesKey] = okResult(`{"Instances":[]}`)
+
+		lines, err := run(t, f)
+
+		require.ErrorIs(t, err, errMismatch)
+
+		i := slices.Index(lines, "# IAM Identity Center の permission set と割当（deployment-identity/ADR-0201 決定3・4・5・7・21）")
+		require.GreaterOrEqual(t, i, 0)
+		assert.Equal(t, "NG  IAM Identity Center のインスタンスの ARN を読めない（インスタンスが 0 個）", lines[i+1])
+		// インスタンスを読めない NG 1 と、インスタンスに当たる行（permission set の plan の2行と apply-identity の3行、
+		// インスタンスの1行）。
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG 7 件", lines[len(lines)-1])
+
+		for _, c := range f.calls {
+			assert.NotContains(t, c, "ssoins-0000000000000000")
+		}
+	})
+
+	t.Run("Identity Center のインスタンスの読み取りが拒まれれば、理由を添えて NG を数え、インスタンスに当たる行も NG", func(t *testing.T) {
+		t.Parallel()
+
+		f := permFake(t, okResult(governanceAttached), okResult(workloadAttached))
+		f.responses[listInstancesKey] = failed("denied")
+
+		lines, err := run(t, f)
+
+		require.ErrorIs(t, err, errMismatch)
+
+		i := slices.Index(lines, "# IAM Identity Center の permission set と割当（deployment-identity/ADR-0201 決定3・4・5・7・21）")
+		require.GreaterOrEqual(t, i, 0)
+		assert.Equal(t, "NG  IAM Identity Center のインスタンスの ARN を読めない（呼び出しが失敗: denied）", lines[i+1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG 7 件", lines[len(lines)-1])
+	})
+
+	for name, identity := range map[string]awsResult{
+		"absent（どちらも付いていない）":            okResult(strings.NewReplacer(`,{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}`, "", `,{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"}`, "").Replace(governanceAttached)),
+		"unknown（managed policy を読めない）": failed("denied"),
+	} {
+		t.Run("Identity Center の gate が "+name+" なら、インスタンスを読まない", func(t *testing.T) {
+			t.Parallel()
+
+			f := permFake(t, identity, okResult(workloadAttached))
+			_, _ = run(t, f)
+
+			assert.NotContains(t, f.calls, listInstancesKey)
 		})
 	}
 
@@ -1774,9 +1949,10 @@ func Test_permissionsSteps(t *testing.T) {
 		assert.Equal(t, append(append([]string{docsUnreadable("apply", "呼び出しが失敗: denied"), docsUnreadable("apply-identity", "呼び出しが失敗: denied")}, permExpected(
 			[]string{"NG  apply-identity: list-attached-role-policies を読めないので、統制の policy とメンバーの role の policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{delegatedUnknown},
+			[]string{"NG  apply-identity: list-attached-role-policies を読めないので、IAM Identity Center の policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{"NG  apply: list-attached-role-policies を読めないので、workload の3つの policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{budgetsUnknown},
-		)...), "# 結果: "+strconv.Itoa(permissionsBase+4)+" 件のうち NG 4 件（確かめていない区分 2）"), lines)
+		)...), "# 結果: "+strconv.Itoa(permissionsBase+5)+" 件のうち NG 5 件（確かめていない区分 2）"), lines)
 	})
 
 	t.Run("統制の policy を読めなければ NG を数え、委任管理者の区分だけを確かめていない区分に数える", func(t *testing.T) {
@@ -1788,7 +1964,7 @@ func Test_permissionsSteps(t *testing.T) {
 		assert.Contains(t, lines, delegatedUnknown)
 		// 統制の NG と、同じ一覧を読めないので apply-identity の文書を読めない NG。
 		assert.Contains(t, lines, docsUnreadable("apply-identity", "呼び出しが失敗: denied"))
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+workloadGatedCount+budgetsGatedCount+2)+" 件のうち NG 2 件（確かめていない区分 1）", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+workloadGatedCount+budgetsGatedCount+3)+" 件のうち NG 3 件（確かめていない区分 1）", lines[len(lines)-1])
 	})
 
 	t.Run("workload の policy を読めなければ NG を数え、budgets の注記だけを確かめていない区分に数える", func(t *testing.T) {
@@ -1800,7 +1976,7 @@ func Test_permissionsSteps(t *testing.T) {
 		assert.Contains(t, lines, budgetsUnknown)
 		// workload の NG と、同じ一覧を読めないので apply の文書を読めない NG。
 		assert.Contains(t, lines, docsUnreadable("apply", "呼び出しが失敗: denied"))
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+2)+" 件のうち NG 2 件（確かめていない区分 1）", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+2)+" 件のうち NG 2 件（確かめていない区分 1）", lines[len(lines)-1])
 	})
 
 	t.Run("apply の managed policy が想定と違えば、名前を添えて NG", func(t *testing.T) {
@@ -1811,7 +1987,7 @@ func Test_permissionsSteps(t *testing.T) {
 		require.ErrorIs(t, err, errMismatch)
 		assert.Contains(t, lines, "NG  apply の role に付く managed policy が workload の3つの policy ではない（x）")
 		assert.Contains(t, lines, budgetsUnknown)
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+1)+" 件のうち NG 1 件（確かめていない区分 1）", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+1)+" 件のうち NG 1 件（確かめていない区分 1）", lines[len(lines)-1])
 	})
 
 	t.Run("state の鍵の ARN を読めなければ NG を数え、その鍵の行は aws を呼ばずに NG", func(t *testing.T) {
@@ -1829,7 +2005,7 @@ func Test_permissionsSteps(t *testing.T) {
 		assert.Equal(t, "NG  state の鍵の ARN（alias/tabp-admin-tfstate）を読めない（呼び出しが失敗: NotFoundException）", lines[i+1])
 		assert.Equal(t, "NG  apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/unknown: 6 件が allowed（state の鍵の ARN を読めない）", lines[i+2])
 		// 鍵を読めない NG 1 と、鍵を使う行（鍵の区分 6、unlock-identity と unlock の各 1）。
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG 9 件", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG 9 件", lines[len(lines)-1])
 
 		for _, c := range f.calls {
 			assert.NotContains(t, c, "key/unknown")
@@ -1883,7 +2059,7 @@ func Test_permissionsSteps(t *testing.T) {
 		}
 
 		assert.Equal(t, 1+planCtxRows, ng)
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG "+strconv.Itoa(1+planCtxRows)+" 件", lines[len(lines)-1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG "+strconv.Itoa(1+planCtxRows)+" 件", lines[len(lines)-1])
 	})
 
 	// plan の inline policy の、securityhub:ListOrganizationAdminAccounts に当たる文は aws:PrincipalTag/team を、
@@ -1922,7 +2098,7 @@ func Test_permissionsSteps(t *testing.T) {
 			lines, err := run(t, f)
 
 			assert.Contains(t, lines, tc.line)
-			assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG "+strconv.Itoa(tc.ng)+" 件", lines[len(lines)-1])
+			assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG "+strconv.Itoa(tc.ng)+" 件", lines[len(lines)-1])
 
 			if tc.ng == 0 {
 				require.NoError(t, err)
@@ -2479,4 +2655,118 @@ func Test_outputPolicyRows(t *testing.T) {
 		assert.Contains(t, []string{allowed, explicitDeny}, r.want, r.desc())
 		assert.Empty(t, r.context, "Bucket Policy の行の context は args が組む")
 	}
+}
+
+func Test_identityCenterGate(t *testing.T) {
+	t.Parallel()
+
+	n := testNames("")
+
+	for name, tc := range map[string]struct {
+		r     awsResult
+		state gateState
+	}{
+		"2つが付いていれば attached": {okResult(governanceAttached), gateAttached},
+		"付いていなければ absent":    {okResult(noneAttached), gateAbsent},
+		"一覧が配列でなければ unknown": {okResult(`{"AttachedPolicies":{"PolicyName":"tabp-admin-ci-governance-read-2"}}`), gateUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g, err := identityCenterGate(newQuery(verifyFake(t, map[string]awsResult{attachedIdentityKey: tc.r}, nil).fn, testRegion), n)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.state, g.state)
+		})
+	}
+
+	t.Run("読めなければ unknown で、NG の確認を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		g, err := identityCenterGate(newQuery(verifyFake(t, map[string]awsResult{attachedIdentityKey: failed("denied")}, nil).fn, testRegion), n)
+
+		require.NoError(t, err)
+		assert.Equal(t, gateUnknown, g.state)
+
+		v, _ := g.ng.eval(nil)
+		assert.Equal(t, "apply-identity: list-attached-role-policies を読めないので、IAM Identity Center の policy が付いているかを決められない", g.ng.desc)
+		assert.Equal(t, verdict{reason: "呼び出しが失敗: denied"}, v)
+	})
+
+	t.Run("aws を起動できなければ errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := identityCenterGate(newQuery(func(...string) awsResult { return awsResult{err: os.ErrNotExist} }, testRegion), n)
+
+		require.ErrorIs(t, err, errAWSStart)
+	})
+}
+
+func Test_identityCenterGateOf(t *testing.T) {
+	t.Parallel()
+
+	n := testNames("")
+
+	for name, tc := range map[string]struct {
+		got   []string
+		state gateState
+	}{
+		"書き込みと読み取りの2つが在れば attached": {[]string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read-2"}, gateAttached},
+		"どちらも無ければ absent":           {[]string{"tabp-admin-ci-apply-identity-manage"}, gateAbsent},
+		"空なら absent":                {nil, gateAbsent},
+		"書き込みだけなら unknown":          {[]string{"tabp-admin-ci-apply-identity-governance-3"}, gateUnknown},
+		"読み取りだけなら unknown":          {[]string{"tabp-admin-ci-governance-read-2"}, gateUnknown},
+		"1つ目の統制の読み取りは数えない":          {[]string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read"}, gateUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.state, identityCenterGateOf(n, tc.got).state)
+		})
+	}
+
+	t.Run("片方だけなら、付いている名前を理由に持つ NG", func(t *testing.T) {
+		t.Parallel()
+
+		g := identityCenterGateOf(n, []string{"tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-governance-read-2"})
+		v, _ := g.ng.eval(nil)
+
+		assert.Equal(t, "apply-identity に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている", g.ng.desc)
+		assert.Equal(t, verdict{reason: "tabp-admin-ci-apply-identity-manage、tabp-admin-ci-governance-read-2"}, v)
+	})
+}
+
+func Test_identityCenterInstance(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		r    awsResult
+		want instanceRef
+	}{
+		"1つなら、その ARN": {okResult(listInstancesBody), testInstance},
+		"0個なら理由を持つ":   {okResult(`{"Instances":[]}`), instanceRef{arn: unreadInstance.arn, reason: "インスタンスが 0 個"}},
+		"2つなら理由を持つ": {okResult(`{"Instances":[{"InstanceArn":"arn:aws:sso:::instance/ssoins-1111111111111111"},{"InstanceArn":"arn:aws:sso:::instance/ssoins-2222222222222222"}]}`),
+			instanceRef{arn: unreadInstance.arn, reason: "インスタンスが 2 個"}},
+		"一覧が配列でなければ理由を持つ":         {okResult(`{"Instances":{}}`), instanceRef{arn: unreadInstance.arn, reason: "応答を読めない"}},
+		"ARN が文字列でなければ理由を持つ":      {okResult(`{"Instances":[{"InstanceArn":1}]}`), instanceRef{arn: unreadInstance.arn, reason: "応答を読めない"}},
+		"ARN がインスタンスの形でなければ理由を持つ": {okResult(`{"Instances":[{"InstanceArn":"arn:aws:sso:::permissionSet/x"}]}`), instanceRef{arn: unreadInstance.arn, reason: "応答を読めない"}},
+		"呼び出しが失敗すれば理由を持つ":         {failed("denied"), instanceRef{arn: unreadInstance.arn, reason: "呼び出しが失敗: denied"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := identityCenterInstance(newQuery(verifyFake(t, map[string]awsResult{listInstancesKey: tc.r}, nil).fn, testRegion))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("aws を起動できなければ errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := identityCenterInstance(newQuery(func(...string) awsResult { return awsResult{err: os.ErrNotExist} }, testRegion))
+
+		require.ErrorIs(t, err, errAWSStart)
+	})
 }

@@ -25,7 +25,7 @@ repository-wide/ADR-0604 決定6 は、メンバーアカウントの立ち上�
    - IAM の CI の role と policy は `<project>-*-ci-*` の prefix pattern にする。S3 と同じく env を名指せないためである。OIDC provider は固定の ARN にする
    - `deployment-identity` が作るアカウントの前提の Chatbot の service-linked role は、固定の ARN（`role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot`）にする（deployment-identity/ADR-0002）。与えるのは `iam:GetRole` だけである
 
-   管理アカウントの plan の role の読みのうち、管理アカウントの構成物（組織、break-glass の user と group、StackSet、メールの parameter、password policy、IAM Identity Center のインスタンス）と state の object・plan の出力にだけ掛かるもののほかを、すべて持つ。除いた Action は、理由と組にして `conftest/plan/decl.json` の `organization_baseline.bootstrap_read.management_only_actions` に宣言する。
+   管理アカウントの plan の role の読みのうち、管理アカウントの構成物（組織、break-glass の user と group、StackSet、SSM の parameter（メンバーアカウントのメールと Identity Center の主体）、password policy、IAM Identity Center のインスタンス・permission set・割当）と state の object・plan の出力にだけ掛かるもののほかを、すべて持つ。除いた Action は、理由と組にして `conftest/plan/decl.json` の `organization_baseline.bootstrap_read.management_only_actions` に宣言する。
 
    加えて、メンバーの `state-backend` と `deployment-identity` の構成物の ARN ごとに、そのメンバーの `deployment-identity` の plan の role（inline policy と、付けた customer managed policy）がその ARN に Resource を限って許す読みのうち、除いた Action のほかを、その ARN に許す。要る読みは、型ごとに別に列挙せず、plan の role の文書から導く。
 5. 立ち上げの外では閉じる。`deny-bootstrap-role` は、`OrganizationAccountAccessRole` とこの role の両方の使用を拒む。`protect-governance-roles` は、StackSets の実行の role（`stacksets-exec-*`）のほかに、この role の変更を拒む（organization-baseline/ADR-0202 決定5 と同じ例外）。この usecase が持つのはメンバーの側の拒否だけである。管理アカウントの側で、この role の引き受けをどのアカウントに許すかは `deployment-identity` が決める（deployment-identity/ADR-0201 決定22）。
