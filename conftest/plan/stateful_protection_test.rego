@@ -11,6 +11,11 @@ change(address, type, actions) := {"address": address, "type": type, "change": {
 
 plan_at(path, rcs) := [{"path": path, "contents": {"resource_changes": rcs}}]
 
+plan_with_state(path, rcs, addresses) := [{"path": path, "contents": {
+	"resource_changes": rcs,
+	"prior_state": {"values": {"root_module": {"child_modules": [{"address": "module.state_backend", "resources": [{"address": a, "mode": "managed"} | some a in addresses]}]}}},
+}}]
+
 test_violation_delete_of_protected_type if {
 	msgs := stateful_protection.deny with input as fixture.plan([change(bucket, "aws_s3_bucket", ["delete"])]) with data.policy_plan.stateful_protection as decl
 	fixture.has("[PLAN-STATE-01]", msgs)
@@ -79,10 +84,32 @@ test_violation_allow_of_another_root_does_not_apply if {
 	fixture.has("[PLAN-STATE-01] tmp/ci-plan/admin-identity.json", msgs)
 }
 
-test_violation_unmatched_allow_entry if {
+test_violation_unmatched_allow_entry_in_state if {
 	d := {"protected_types": ["aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_ecr_lifecycle_policy"], "allow": {"admin-identity": [{"address": bucket, "reason": "作り直す"}]}}
-	msgs := stateful_protection.deny with input as plan_at("tmp/ci-plan/admin-identity.json", [change(bucket, "aws_s3_bucket", ["no-op"])]) with data.policy_plan.stateful_protection as d
+	msgs := stateful_protection.deny with input as plan_with_state("tmp/ci-plan/admin-identity.json", [change(bucket, "aws_s3_bucket", ["no-op"])], [bucket]) with data.policy_plan.stateful_protection as d
 	fixture.has("[PLAN-STATE-02]", msgs)
+	not fixture.has("[PLAN-STATE-11]", msgs)
+}
+
+test_violation_allow_entry_absent_from_state if {
+	d := {"protected_types": ["aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_ecr_lifecycle_policy"], "allow": {"admin-identity": [{"address": bucket, "reason": "手放す"}]}}
+	other := "module.state_backend.module.kms.aws_kms_key.this"
+	msgs := stateful_protection.deny with input as plan_with_state("tmp/ci-plan/admin-identity.json", [change(other, "aws_kms_key", ["no-op"])], [other]) with data.policy_plan.stateful_protection as d
+	fixture.has("[PLAN-STATE-11] tmp/ci-plan/admin-identity.json: 許可の宣言 module.state_backend.module.s3.aws_s3_bucket.this", msgs)
+	not fixture.has("[PLAN-STATE-02]", msgs)
+}
+
+test_violation_allow_entry_without_prior_state if {
+	d := {"protected_types": ["aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_ecr_lifecycle_policy"], "allow": {"admin-identity": [{"address": bucket, "reason": "作り直す"}]}}
+	msgs := stateful_protection.deny with input as plan_at("tmp/ci-plan/admin-identity.json", [change(bucket, "aws_s3_bucket", ["create"])]) with data.policy_plan.stateful_protection as d
+	fixture.has("[PLAN-STATE-11]", msgs)
+	not fixture.has("[PLAN-STATE-02]", msgs)
+}
+
+test_pass_allow_entry_matching_forget_in_state if {
+	d := {"protected_types": ["aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_ecr_lifecycle_policy"], "allow": {"admin-identity": [{"address": bucket, "reason": "手放す"}]}}
+	msgs := stateful_protection.deny with input as plan_with_state("tmp/ci-plan/admin-identity.json", [change(bucket, "aws_s3_bucket", ["forget"])], [bucket]) with data.policy_plan.stateful_protection as d
+	count(msgs) == 0
 }
 
 test_pass_allow_entry_of_absent_root_is_not_checked if {

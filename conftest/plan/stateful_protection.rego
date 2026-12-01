@@ -36,6 +36,15 @@ matched(root, address) if {
 	r.address == address
 }
 
+# plan の前の state に address の resource が在ること。state の無い root の plan は prior_state を持たず、どの address も
+# state に無いと読む（Terraform は state が空なら prior_state を出さない）。
+in_prior_state(f, address) if {
+	walk(object.get(f.contents, ["prior_state", "values", "root_module"], {}), [_, node])
+	is_object(node)
+	is_string(node.mode)
+	node.address == address
+}
+
 # 形の崩れた要素は removals にも許可の突き合わせにも現れないので、ここで落とす。
 well_formed_change(rc) if {
 	is_string(rc.address)
@@ -242,9 +251,7 @@ shorten_matched(root, address) if {
 	r.address == address
 }
 
-# image-registry/ADR-0203（保持件数の短縮）。保護の対象に宣言した ECR の lifecycle で、タグ付きのイメージを残す件数が
-# 変更の前より少なくなる変更を落とす。消えたイメージは戻らない。変更の前は同じ address の値か、同じ plan で外す
-# 同じ repository の lifecycle の値である。
+# image-registry/ADR-0203（保持件数の短縮）。タグ付きのイメージを残す件数が、変更の前より少なくなる変更を落とす。
 image_lifecycle_type := "aws_ecr_lifecycle_policy"
 
 retained(state) := n if {
@@ -374,7 +381,18 @@ deny contains msg if {
 	root := root_of(f.path)
 	some a in object.get(decl.allow, root, [])
 	not matched(root, a.address)
+	in_prior_state(f, a.address)
 	msg := sprintf("[PLAN-STATE-02] %s: 許可の宣言 %s が、この plan のどの削除・置換・管理からの除外にも当たりません", [f.path, a.address])
+}
+
+# 削除・除外を当て終えた後に残った許可の項目。外した後の同じ型の作成を許したままにしない。
+deny contains msg if {
+	some f in input
+	root := root_of(f.path)
+	some a in object.get(decl.allow, root, [])
+	not matched(root, a.address)
+	not in_prior_state(f, a.address)
+	msg := sprintf("[PLAN-STATE-11] %s: 許可の宣言 %s の address は state に在りません。当て終えた削除・管理からの除外の項目です。取り除いてください", [f.path, a.address])
 }
 
 deny contains msg if {
