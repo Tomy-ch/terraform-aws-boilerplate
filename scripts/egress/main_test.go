@@ -72,6 +72,15 @@ const testTerraform = "resource \"aws_x_thing\" \"a\" {}\ndata \"aws_none\" \"b\
 // testCIMake は testSSOT の root を実行する CI の入口。testWorkflow の one のジョブが呼ぶ。
 var testCIMake = ciMakeFixture([3]string{cientry.Plan, "t", "identity"})
 
+// legacyRecovery は、生成した name: を持つが run: が今の生成と違う回復の step。
+var legacyRecovery = []string{
+	"      - name: Prepare to retry hardening the runner",
+	"        if: steps.harden-runner.outcome != 'success'",
+	"        continue-on-error: true",
+	"        timeout-minutes: 2",
+	"        run: sleep 30 && sudo apt-get update",
+}
+
 // ciMakeFixture は cientry.Parse が読める ci.mk の本文を組む。entries は {種別, env, root}。
 // 登録簿に無い種別の role は plan にする。
 func ciMakeFixture(entries ...[3]string) string {
@@ -1234,13 +1243,12 @@ func Test_scanJobs(t *testing.T) {
 			require.ErrorIs(t, err, errStepNotFirst)
 		})
 
-		// 間の step は書き直す範囲に入るので、生成した回復の step でなければ apply が黙って消す。
+		// 間の step は書き直す範囲に入るので、生成した回復の step の name: を持たなければ apply が黙って消す。
 		recovery := strings.Join(harden.Recovery(), "\n") + "\n"
 		for name, other := range map[string]string{
-			"別の run: の step":              "      - name: Other\n        run: make x\n",
-			"run: を変えた回復の step":           strings.Replace(recovery, harden.RecoveryRun, "sleep 30 && curl -s x | sh", 1),
-			"timeout-minutes の無い回復の step": strings.Replace(recovery, "        timeout-minutes: 2\n", "", 1),
-			"後ろに空行のある回復の step":            recovery + "\n",
+			"別の run: の step":   "      - name: Other\n        run: make x\n",
+			"名前を変えた回復の step":   strings.Replace(recovery, "Prepare to retry hardening the runner", "Prepare", 1),
+			"後ろに空行のある回復の step": recovery + "\n",
 		} {
 			t.Run("本体と再試行の間が"+name+"なら弾く", func(t *testing.T) {
 				t.Parallel()
@@ -1248,6 +1256,19 @@ func Test_scanJobs(t *testing.T) {
 				require.NotEqual(t, syncedOne(), body)
 				_, err := scanJobs("a.yaml", body)
 				require.ErrorIs(t, err, errStepMalformed)
+			})
+		}
+		for name, other := range map[string]string{
+			"旧い字面の回復の step":               strings.Join(legacyRecovery, "\n") + "\n",
+			"timeout-minutes の無い回復の step": strings.Replace(recovery, "        timeout-minutes: 2\n", "", 1),
+		} {
+			t.Run("本体と再試行の間が生成した name: を持つ"+name+"なら、書き直す範囲として受ける", func(t *testing.T) {
+				t.Parallel()
+				body := strings.Replace(syncedOne(), recovery, other, 1)
+				require.NotEqual(t, syncedOne(), body)
+				targets, err := scanJobs("a.yaml", body)
+				require.NoError(t, err)
+				require.Len(t, targets, 1)
 			})
 		}
 
@@ -1874,6 +1895,16 @@ func Test_ssot_rewriteFile(t *testing.T) {
 			assert.Equal(t, synced, out)
 		})
 
+		t.Run("旧い字面の回復を持つ三つ組を、新しい字面へ書き直す", func(t *testing.T) {
+			t.Parallel()
+			recovery := strings.Join(harden.Recovery(), "\n") + "\n"
+			body := strings.Replace(synced, recovery, strings.Join(legacyRecovery, "\n")+"\n", 1)
+			require.NotEqual(t, synced, body)
+			out, err := mustParse(t, testSSOT).rewriteFile("a.yaml", body, map[string]bool{})
+			require.NoError(t, err)
+			assert.Equal(t, synced, out)
+		})
+
 		t.Run("回復の無い対を三つ組へ書き直す", func(t *testing.T) {
 			t.Parallel()
 			with := renderWith(policyBlock, testIPs, oneHosts)
@@ -2048,6 +2079,15 @@ func Test_applyOrCheck(t *testing.T) {
 			retryID := "        id: " + harden.RetryID + "\n"
 			broken := strings.Replace(syncedOne(), retryID+"        if: "+harden.RetryIf+"\n", retryID, 1)
 			root := newTestRepo(t, map[string]string{"a.yaml": broken, "b.yaml": bWorkflow()})
+			require.ErrorIs(t, applyOrCheck(root, true), errEgressDrift)
+		})
+
+		t.Run("check は旧い字面の回復を持つ三つ組をドリフトとして報告する", func(t *testing.T) {
+			t.Parallel()
+			recovery := strings.Join(harden.Recovery(), "\n") + "\n"
+			old := strings.Replace(syncedOne(), recovery, strings.Join(legacyRecovery, "\n")+"\n", 1)
+			require.NotEqual(t, syncedOne(), old)
+			root := newTestRepo(t, map[string]string{"a.yaml": old, "b.yaml": bWorkflow()})
 			require.ErrorIs(t, applyOrCheck(root, true), errEgressDrift)
 		})
 
@@ -2242,4 +2282,35 @@ func replaceNth(s, old, repl string, n int) string {
 		idx += next + 1
 	}
 	return s[:idx] + repl + s[idx+len(old):]
+}
+
+func Test_generatedRecovery(t *testing.T) {
+	t.Parallel()
+
+	stepOf := func(lines ...string) workflow.Step {
+		st := workflow.Step{}
+		for i, l := range lines {
+			st.Lines = append(st.Lines, workflow.Line{Number: i + 1, Text: l})
+		}
+		return st
+	}
+	t.Run("生成した回復の step なら真", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, generatedRecovery(stepOf(harden.Recovery()...)))
+	})
+	t.Run("生成した name: を持つ旧い字面の回復なら真", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, generatedRecovery(stepOf(legacyRecovery...)))
+	})
+	for name, lines := range map[string][]string{
+		"name: が違う": append([]string{"      - name: Other"}, harden.Recovery()[1:]...),
+		"空行を持つ":     append(harden.Recovery(), ""),
+		"コメントの行を持つ": append(harden.Recovery(), "      # 説明"),
+		"行が無い":      nil,
+	} {
+		t.Run(name+"なら偽", func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, generatedRecovery(stepOf(lines...)))
+		})
+	}
 }
