@@ -151,3 +151,14 @@ variable "identity_center_member_account_ids" {
     error_message = "identity_center_member_account_ids は、メンバーの env（dev / stg / prd / sandbox / security / log-archive）から12桁のアカウント ID への対応にしてください。"
   }
 }
+
+variable "log_archive_account_id" {
+  description = "log-archive のアカウントの ID（`organization-baseline` の `account_ids` の `log-archive`）。workload の plan と apply の role に、そのアカウントの鍵の `kms:DescribeKey` を与える。account-baseline が Config の配信先の鍵の ARN を alias の ARN から引くためである。null なら与えない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.log_archive_account_id == null || can(regex("^[0-9]{12}$", var.log_archive_account_id))
+    error_message = "log_archive_account_id は12桁のアカウント ID にしてください。"
+  }
+}

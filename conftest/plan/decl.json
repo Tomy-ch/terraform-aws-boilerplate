@@ -129,6 +129,7 @@
         ],
         "managed_policies": [
           "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
         ]
@@ -355,7 +356,8 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2",
-        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read"
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2"
       ],
       "unlock_roles": [
         "unlock_role",
@@ -376,6 +378,7 @@
       "workload": {
         "policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
         "read_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
+        "read_policy_2": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2",
         "policy_2": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2",
         "boundaries": {
           "ops-notification": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]"
