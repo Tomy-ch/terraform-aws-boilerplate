@@ -1,6 +1,7 @@
 ## 人が手元から Terraform を動かす入口
 ##
-## gates.mk の検査と違い、ホストの ~/.aws の tabp-bootstrap の profile の資格情報を使う（ADR-0504 決定1）。
+## gates.mk の検査と違い、ホストの ~/.aws の profile の資格情報を使う（ADR-0504 決定1）。段1-4 の入口は bootstrap の
+## profile（TF_BOOTSTRAP_PROFILE）を使い、段をまたぐ確認の入口は PROFILE= を受ける（ADR-0702 決定26）。
 ## 呼び出し元の環境変数の資格情報は使わない。apply と、-target を通せる
 ## 口は持たない（ADR-0601 決定3-5、ADR-0202 決定7）。root を足す変更が、その root の init / plan を足す。
 ##
@@ -11,7 +12,9 @@ AWS_BIN ?= aws
 TF_PLAN_LOG_DIR ?= tmp/plan
 TF_LOCAL_STATE_DIR = tmp/local
 TF_LOCAL_PROJECT := tabp
-TF_LOCAL_PROFILE := tabp-bootstrap
+TF_BOOTSTRAP_PROFILE := tabp-bootstrap
+# ci.mk が CI の入口ごとに上書きする。
+TF_LOCAL_PROFILE := $(TF_BOOTSTRAP_PROFILE)
 # state の鍵の alias が無いときに init を失敗させる（fail）か、鍵を渡さずに SSE-S3 で書く（sse-s3）か。
 # sse-s3 は段2-4 で人が明示して選び、Bucket の既定が AES256 のときだけ効く（docs/setup/bootstrap.md）。
 TF_LOCAL_MISSING_STATE_KEY ?= fail
@@ -33,7 +36,7 @@ endef
 
 .PHONY: aws-login ## bootstrap のプロファイル（tabp-bootstrap）で aws login する
 aws-login:
-	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); env $$unset_env $(AWS_BIN) login --profile $(TF_LOCAL_PROFILE)
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); env $$unset_env $(AWS_BIN) login --profile $(TF_BOOTSTRAP_PROFILE)
 
 .PHONY: init-admin-identity ## 管理アカウントの identity root を state Bucket の backend で init する（要 make aws-login）
 init-admin-identity:
@@ -45,7 +48,14 @@ plan-admin-identity: init-admin-identity
 
 .PHONY: bootstrap-check-account ## アカウントの準備（1-0 から 2-4）を一時 IAM user の資格情報で読んで確かめる（要 make aws-login）
 bootstrap-check-account:
-	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) account -project $(TF_LOCAL_PROJECT) -region "$$region"
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TF_BOOTSTRAP_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) account -project $(TF_LOCAL_PROJECT) -region "$$region"
+
+# 人が渡す profile はレシピの本文に埋めず、字面のまま環境変数で渡す。空なら運用機構が aws を起動せずに失敗する。
+sso-login bootstrap-verify ci-trail: export LOCAL_PROFILE = $(call literal_value,PROFILE)
+
+.PHONY: sso-login ## IAM Identity Center の profile で aws sso login する（PROFILE=<profile>）
+sso-login:
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); env $$unset_env $(call RUN_SCRIPT_HOST_ARGS,tf-local) sso-login -profile "$$LOCAL_PROFILE"
 
 # STAGE・BOOTSTRAP_EXECUTOR・POLICY_SOURCE と、下の RUN・ATTEMPT・MEMBER_PROFILE・RAW・PARTIAL は、環境変数から取らず、
 # コマンドラインで渡されたときだけ値を持つ。
@@ -53,22 +63,20 @@ STAGE :=
 BOOTSTRAP_EXECUTOR :=
 POLICY_SOURCE :=
 
-.PHONY: bootstrap-verify ## bootstrap の段の確認を実環境を読んで行う（STAGE=<stage1|before-apply|stage4|permissions|stage5|output-policy>、段4 は BOOTSTRAP_EXECUTOR=、output-policy は POLICY_SOURCE=）
+.PHONY: bootstrap-verify ## bootstrap の段の確認を実環境を読んで行う（PROFILE=<profile> STAGE=<stage1|before-apply|stage4|permissions|stage5|output-policy|iam-users>、段4 は BOOTSTRAP_EXECUTOR=、output-policy は POLICY_SOURCE=）
 bootstrap-verify:
-	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) verify -stage "$(STAGE)" -project $(TF_LOCAL_PROJECT) -region "$$region"$(if $(BOOTSTRAP_EXECUTOR), -executor "$(BOOTSTRAP_EXECUTOR)")$(if $(POLICY_SOURCE), -policy-source "$(POLICY_SOURCE)")$(if $(filter reference,$(POLICY_SOURCE)), -reference-dir "$(TF_POLICY_INPUT)/run")
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) verify -stage "$(STAGE)" -project $(TF_LOCAL_PROJECT) -region "$$region"$(if $(BOOTSTRAP_EXECUTOR), -executor "$(BOOTSTRAP_EXECUTOR)")$(if $(POLICY_SOURCE), -policy-source "$(POLICY_SOURCE)")$(if $(filter reference,$(POLICY_SOURCE)), -reference-dir "$(TF_POLICY_INPUT)/run")
 
-# ci-trail は root の資格情報を拒むので、TF_LOCAL_PROFILE と分けた読み取り専用の主体の profile で引く
-# （docs/setup/bootstrap.md の「CloudTrail で拒否を引く」）。RAW=1 の出力は人の端末だけで読む（会話・issue・Pull
-# Request へ写すのは既定の出力だけ）。
-TRAIL_PROFILE := tabp-trail
+# ci-trail は root の資格情報を拒むので、読み取り専用の主体の profile を PROFILE= で渡す（docs/setup/bootstrap.md の
+# 「CloudTrail で拒否を引く」）。RAW=1 の出力は人の端末だけで読む（会話・issue・Pull Request へ写すのは既定の出力だけ）。
 RUN :=
 ATTEMPT :=
 MEMBER_PROFILE :=
 RAW :=
 
-.PHONY: ci-trail ## CI の run が AWS で拒まれた・失敗した呼び出しを CloudTrail から引く（RUN=<run ID> ATTEMPT=<n>、メンバーは MEMBER_PROFILE=、読み取り専用の主体の profile tabp-trail で）
+.PHONY: ci-trail ## CI の run が AWS で拒まれた・失敗した呼び出しを CloudTrail から引く（PROFILE=<読み取り専用の主体の profile> RUN=<run ID> ATTEMPT=<n>、メンバーは MEMBER_PROFILE=）
 ci-trail:
-	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TRAIL_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,ci-trail) -run "$(RUN)" -attempt "$(ATTEMPT)" -root-region "$$region" -regions-file "$(TF_BASE)/modules/default-regions/outputs.tf"$(if $(MEMBER_PROFILE), -member-profile "$(MEMBER_PROFILE)")$(if $(filter 1,$(RAW)), -raw)
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,ci-trail) -run "$(RUN)" -attempt "$(ATTEMPT)" -root-region "$$region" -regions-file "$(TF_BASE)/modules/default-regions/outputs.tf"$(if $(MEMBER_PROFILE), -member-profile "$(MEMBER_PROFILE)")$(if $(filter 1,$(RAW)), -raw)
 
 # terraform show は AWS を呼ばないので、環境変数は引き継がず、
 # terraform が動くのに要る PATH と HOME だけを渡す。
