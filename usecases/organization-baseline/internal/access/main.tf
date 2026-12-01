@@ -13,11 +13,11 @@ locals {
 
   # 閉じた一覧（organization-baseline/ADR-0204 決定1）。
   permission_sets = {
-    read_only          = { policy = "ReadOnlyAccess", session = "PT8H" }
-    terraform_plan     = { policy = "ReadOnlyAccess", session = "PT1H" }
-    billing            = { policy = "job-function/Billing", session = "PT1H" }
-    support            = { policy = "AWSSupportAccess", session = "PT1H" }
-    organization_admin = { policy = "AdministratorAccess", session = "PT1H" }
+    read_only          = { managed_policy = "ReadOnlyAccess", session = "PT8H" }
+    terraform_plan     = { managed_policy = "ReadOnlyAccess", session = "PT1H" }
+    billing            = { managed_policy = "job-function/Billing", session = "PT1H" }
+    support            = { managed_policy = "AWSSupportAccess", session = "PT1H" }
+    organization_admin = { managed_policy = "AdministratorAccess", session = "PT1H" }
   }
 
   iam_arn_prefix = "arn:${var.partition}:iam::${var.management_account_id}"
@@ -63,7 +63,7 @@ resource "aws_ssoadmin_managed_policy_attachments_exclusive" "this" {
 
   instance_arn        = local.instance_arn
   permission_set_arn  = aws_ssoadmin_permission_set.this[each.key].arn
-  managed_policy_arns = ["arn:${var.partition}:iam::aws:policy/${each.value.policy}"]
+  managed_policy_arns = ["arn:${var.partition}:iam::aws:policy/${each.value.managed_policy}"]
 }
 
 resource "aws_ssoadmin_permission_set_inline_policy" "organization_admin" {
