@@ -38,12 +38,12 @@ Bail out if any of the following:
 - `gh auth status` fails → tell the user to run `gh auth login`.
 
 **保護対象のパターンを写さない**（ADR-0603 決定1-3、`AGENTS.md` *Git 規約*）。単一の宣言は
-`.github/settings/branches.json` で、保護設定の宣言の include はそこから生成され、`make repo-settings-check`
-が一致を見る。glob を組み直さずに済む生成側を読む:
+`.github/settings/branches.json` で、共通の ruleset（`.github/settings/rulesets/common.json`）の include は
+そこから生成され、保護対象の全集合と一致することを `make repo-settings-check` が見る。glob を組み直さずに済む生成側を読む:
 
 ```sh
 git rev-parse --abbrev-ref HEAD
-jq -r '.conditions.ref_name.include[]' .github/settings/branch-protection.json
+jq -r '.conditions.ref_name.include[]' .github/settings/rulesets/common.json
 ```
 
 現在のブランチが、その一覧のいずれか（`refs/heads/` を外し、`**/*` を glob として読む）に
@@ -304,7 +304,7 @@ Use `AskUserQuestion`:
 
 ## Constraints
 
-- ❌ Push to a protected branch（`.github/settings/branch-protection.json` が持つ一覧）
+- ❌ Push to a protected branch（`.github/settings/rulesets/common.json` の include が持つ一覧）
 - ❌ `git push --force` / `--force-with-lease` (only with explicit user instruction)
 - ❌ Auto-update an existing PR's title or body (only on explicit user request)
 - ❌ Push while the working tree has uncommitted changes
