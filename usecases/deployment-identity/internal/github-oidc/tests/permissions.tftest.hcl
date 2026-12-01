@@ -1220,6 +1220,12 @@ run "policies" {
         Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/member-account-emails"
       },
       {
+        Sid      = "ReadIdentityCenterPrincipals"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/identity-center-principals"
+      },
+      {
         Sid    = "ReadBreakGlassUsers"
         Effect = "Allow"
         Action = ["iam:GetUser", "iam:ListUserTags"]

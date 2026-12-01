@@ -84,6 +84,8 @@ var (
 		"apply *: 4 件が implicitDeny",
 		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-3]: 1 件が allowed",
 		"apply $bg: 2 件が explicitDeny",
+		"plan $principals: 1 件が allowed",
+		"apply-identity $principals: 1 件が allowed",
 		"apply $principals: 2 件が explicitDeny",
 		"apply $policy/apply-identity-governance: 1 件が explicitDeny",
 		"apply $ss: 3 件が explicitDeny",
@@ -273,7 +275,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase     = 132
+	permissionsBase     = 134
 	governanceGated     = 31
 	delegatedGated      = 18
 	delegatedAbsent     = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
@@ -404,6 +406,8 @@ var permRowActions = []string{
 	"sso:DescribePermissionSet sso:GetPermissionSet sso:ListAccountAssignments sso:ListInstances",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-3 (string)",
 	"iam:UpdateAssumeRolePolicy iam:AttachRolePolicy",
+	"ssm:GetParameter",
+	"ssm:GetParameter",
 	"ssm:PutParameter ssm:DeleteParameter",
 	"iam:CreatePolicyVersion",
 	"$inst cloudformation:DeleteStackInstances",
