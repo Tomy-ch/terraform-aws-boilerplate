@@ -95,16 +95,44 @@ deny contains msg if {
 }
 
 # arn:<partition>:logs:<region>:<account>:log-group:<name>（末尾の :* は付けても付けなくてもよい）
-log_group_arn(c) := trim_suffix(arn, ":*") if {
-	arn := object.get(after(c), "resource_arn", null)
-	is_string(arn)
+log_group_arn(c) := arn if {
+	raw := object.get(after(c), "resource_arn", null)
+	is_string(raw)
+	arn := trim_suffix(raw, ":*")
 	parts := split(arn, ":")
-	count(parts) >= 7
+	count(parts) == 7
+	parts[0] == "arn"
 	parts[2] == "logs"
 	parts[5] == "log-group"
+	parts[6] != ""
+	lib.fixed_value(arn)
 }
 
 arn_part(arn, i) := split(arn, ":")[i]
+
+# plan.input と別に掛けても、文を読めない policy を 02・03 が 0 文として通さない。
+readable_policy(c) if {
+	some d in lib.readable
+	d.document.address == c.rc.address
+	d.document.path == c.path
+	is_object(d.body)
+	"Statement" in object.keys(d.body)
+	every s in lib.statements(d.body) { well_formed_statement(s) }
+}
+
+well_formed_statement(s) if {
+	is_object(s)
+	s.Effect in {"Allow", "Deny"}
+	some k in {"Action", "NotAction"}
+	k in object.keys(s)
+}
+
+deny contains msg if {
+	some c in scoped_policies
+	not unknown(c, "resource_arn")
+	not readable_policy(c)
+	msg := sprintf("[PLAN-LOGS-04] %s: %s の policy_document が plan で決まらないか、JSON として読めません", [c.path, c.rc.address])
+}
 
 allows contains {"c": c, "s": s} if {
 	some c in scoped_policies
