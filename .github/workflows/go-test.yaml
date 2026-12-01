@@ -1,122 +1,13 @@
 name: Go Test
 
 on:
-  pull_request:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: go-test-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
-  changes:
-    if: github.event_name == 'pull_request' && !inputs.called
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      relevant: ${{ steps.filter.outputs.relevant }}
-    steps:
-      - name: Harden the runner
-        id: harden-runner
-        continue-on-error: true
-        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
-        with:
-          egress-policy: block
-          dns-policy: allowed-domains-only
-          enable-sudo: false
-          allowed-ips: |
-            127.0.0.100
-          allowed-domains: |
-            api.github.com
-            github.com
-            codeload.github.com
-            objects.githubusercontent.com
-            raw.githubusercontent.com
-            release-assets.githubusercontent.com
-            *.actions.githubusercontent.com
-            productionresultssa30.blob.core.windows.net
-            productionresultssa31.blob.core.windows.net
-            productionresultssa32.blob.core.windows.net
-      - name: Prepare to retry hardening the runner
-        if: steps.harden-runner.outcome != 'success'
-        continue-on-error: true
-        timeout-minutes: 2
-        run: sleep 30 && sudo apt-get update
-      - name: Harden the runner (retry)
-        id: harden-runner-retry
-        if: steps.harden-runner.outcome != 'success'
-        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
-        with:
-          egress-policy: block
-          dns-policy: allowed-domains-only
-          enable-sudo: false
-          allowed-ips: |
-            127.0.0.100
-          allowed-domains: |
-            api.github.com
-            github.com
-            codeload.github.com
-            objects.githubusercontent.com
-            raw.githubusercontent.com
-            release-assets.githubusercontent.com
-            *.actions.githubusercontent.com
-            productionresultssa30.blob.core.windows.net
-            productionresultssa31.blob.core.windows.net
-            productionresultssa32.blob.core.windows.net
-
-      # fetch-depth: 0 so the PR's base and head commits are present locally. The filter
-      # below compares them with `git diff`; the default shallow checkout fetches only the
-      # merge commit, so neither parent resolves.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Filter the changed paths
-        id: filter
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          # An empty token selects `git diff` over the compare API. The API refuses a
-          # large diff outright (`this diff is taking too long to generate`), and a filter
-          # that reaches no verdict runs every gated job instead of skipping it.
-          token: ''
-          # The tests under scripts/ read these files as the originals their copies are checked
-          # against: env/admin/identity, docs/setup/bootstrap.md, usecases/deployment-identity,
-          # conftest/plan/decl.json, mise.toml and the workflows. usecases/state-backend and
-          # modules/s3 are what those originals follow.
-          filters: |
-            relevant:
-              - '.github/workflows/**'
-              - '**/*.go'
-              - 'scripts/go.mod'
-              - 'scripts/go.sum'
-              - '.makefiles/**'
-              - 'Makefile'
-              - 'env/**'
-              - 'usecases/state-backend/**'
-              - 'usecases/deployment-identity/**'
-              - 'modules/s3/**'
-              - 'docs/setup/bootstrap.md'
-              - 'conftest/plan/decl.json'
-              - 'mise.toml'
-              - 'mise.lock'
-
   go-test:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -269,8 +160,7 @@ jobs:
         uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1
 
       # Coverage below the threshold is an ordinary outcome of an ordinary change, so it reaches
-      # the comment the way a failing test does rather than only turning the check red. The gate
-      # prints the measured total against the threshold, which is the whole of what a reader needs.
+      # the comment the way a failing test does rather than only turning the check red.
       - name: Coverage gate
         id: cover-gate
         if: steps.cover-test.outputs.exit_code == '0'
@@ -330,9 +220,7 @@ jobs:
           echo "title=## ❌ Go test: FAIL" >> "$GITHUB_OUTPUT"
           # Each opening answers the question its own case raises. Sections that are all clean on a
           # failing run otherwise read as the comment contradicting the check, and sections that all
-          # say "not run" read as the comment having lost them. In the ordinary case what was left
-          # out is stated here rather than only in the fold label, so a reader who finds nothing
-          # about a package knows it passed instead of wondering whether the comment dropped it.
+          # say "not run" read as the comment having lost them.
           if [ -z "$cover_code" ] && [ -z "$gate_code" ]; then
             echo 'No test run was reached: the job failed before it got there — see the run log.' > "$out"
           elif [ "$cover_code" = "0" ] && [ "$gate_code" = "0" ]; then
@@ -445,9 +333,6 @@ jobs:
 
   # 何を見るかと、なぜ go-test と別に要るかは scripts/README.md の test-mapping 行が持つ。
   test-mapping:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

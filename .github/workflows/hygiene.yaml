@@ -1,24 +1,14 @@
 name: Repository Hygiene
 
-# どちらもリポジトリ全体を読むので paths フィルタを置かない。lefthook の pre-commit にも
+# どちらもリポジトリ全体を読むので `.github/settings/checks.json` の paths を空にする。lefthook の pre-commit にも
 # 配線してあるが、--no-verify と Web UI の編集はそこを通らない。
 
 on:
-  pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: hygiene-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   typos:

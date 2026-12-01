@@ -3,130 +3,13 @@ name: Terraform Gates
 # 同じ make を .lefthook.yaml の pre-commit も呼ぶ。検査の定義は .makefiles/terraform/ だけが持つ。
 
 on:
-  pull_request:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: terraform-gates-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
-  changes:
-    if: github.event_name == 'pull_request' && !inputs.called
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      relevant: ${{ steps.filter.outputs.relevant }}
-    steps:
-      - name: Harden the runner
-        id: harden-runner
-        continue-on-error: true
-        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
-        with:
-          egress-policy: block
-          dns-policy: allowed-domains-only
-          enable-sudo: false
-          allowed-ips: |
-            127.0.0.100
-          allowed-domains: |
-            api.github.com
-            github.com
-            codeload.github.com
-            objects.githubusercontent.com
-            raw.githubusercontent.com
-            release-assets.githubusercontent.com
-            *.actions.githubusercontent.com
-            productionresultssa30.blob.core.windows.net
-            productionresultssa31.blob.core.windows.net
-            productionresultssa32.blob.core.windows.net
-      - name: Prepare to retry hardening the runner
-        if: steps.harden-runner.outcome != 'success'
-        continue-on-error: true
-        timeout-minutes: 2
-        run: sleep 30 && sudo apt-get update
-      - name: Harden the runner (retry)
-        id: harden-runner-retry
-        if: steps.harden-runner.outcome != 'success'
-        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
-        with:
-          egress-policy: block
-          dns-policy: allowed-domains-only
-          enable-sudo: false
-          allowed-ips: |
-            127.0.0.100
-          allowed-domains: |
-            api.github.com
-            github.com
-            codeload.github.com
-            objects.githubusercontent.com
-            raw.githubusercontent.com
-            release-assets.githubusercontent.com
-            *.actions.githubusercontent.com
-            productionresultssa30.blob.core.windows.net
-            productionresultssa31.blob.core.windows.net
-            productionresultssa32.blob.core.windows.net
-
-      # fetch-depth: 0 は、フィルタの `git diff` が PR の base と head の commit を手元で読むため。
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Filter the changed paths
-        id: filter
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          # 空の token で、大きな diff を拒む compare API ではなく `git diff` を使わせる。
-          token: ''
-          # scripts/: この workflow の job が走らせる道具は scripts/ のソースからビルドするので、ここを変えると走り直す。
-          filters: |
-            relevant:
-              - '.github/workflows/terraform-gates.yaml'
-              - '.github/actions/setup-mise/**'
-              - '.github/actions/go-modules/**'
-              - 'usecases/**'
-              - 'modules/**'
-              - 'env/**'
-              - '**/.terraform.lock.hcl'
-              - 'providers/**'
-              - '.tflint.hcl'
-              - '.tf-validate-ignore.yaml'
-              - 'mise.toml'
-              - 'mise.lock'
-              - '.makefiles/**'
-              - 'Makefile'
-              - 'scripts/tool-cooldown/**'
-              - 'scripts/infra-code-gate/**'
-              - 'scripts/tf-local/**'
-              - 'scripts/bootstrap-check/**'
-              - 'scripts/hcl-input/**'
-              - 'scripts/hcl-tally/**'
-              - 'scripts/provider-schema/**'
-              - 'scripts/tf-policy/**'
-              - 'scripts/tf-gates/**'
-              - 'scripts/lib/**'
-              - 'scripts/go.mod'
-              - 'scripts/go.sum'
-              - 'conftest/plan/**'
-              - 'conftest/hcl/**'
-              - 'docs/setup/scripts/check-plan.*'
-
   tf-fmt-check:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -238,9 +121,6 @@ jobs:
         run: make tf-fmt-check RUNNER_MODE=host
 
   tf-lint:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -363,9 +243,6 @@ jobs:
         run: make -k root-check RUNNER_MODE=host
 
   tf-validate-test:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -479,9 +356,6 @@ jobs:
         run: make -k tf-validate tf-test check-plan-expected RUNNER_MODE=host
 
   tf-policy:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -589,8 +463,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # go: Policy Test の段（scripts/tf-policy・provider-schema・tf-local）を scripts/ からビルドする。opa は Rego のテストを
-      # 走らせる。opa・conftest と terraform: tf-policy plan が本走査の前に走らせる canary は、ホストの PATH のものを起動する。落ちえないゲートは reference の
-      # root について何も言わないので、canary が落ちれば本走査を行わない。
+      # 走らせる。opa・conftest と terraform: tf-policy plan が本走査の前に走らせる canary は、ホストの PATH のものを起動する。
       # この step に secret を渡さない: plan は資格情報なしに mock_provider で走る。
       - name: Run the Policy Test
         run: make tf-policy RUNNER_MODE=host
