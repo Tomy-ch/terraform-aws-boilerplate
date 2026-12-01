@@ -65,8 +65,8 @@ func identityPlanChanges() []map[string]any {
 		"apply_identity": {policy("tabp-admin-ci-apply-identity-governance"), policy("tabp-admin-ci-apply-identity-governance-2"),
 			policy("tabp-admin-ci-apply-identity-manage"), policy("tabp-admin-ci-apply-identity-members"),
 			policy("tabp-admin-ci-apply-identity-governance-3")},
-		"apply": {policy("tabp-admin-ci-apply-workload"), policy("tabp-admin-ci-apply-workload-2"), policy("tabp-admin-ci-apply-workload-read")},
-		"plan":  {policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-governance-read-2")},
+		"apply": {policy("tabp-admin-ci-apply-workload"), policy("tabp-admin-ci-apply-workload-2"), policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-apply-workload-read-2")},
+		"plan":  {policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-apply-workload-read-2"), policy("tabp-admin-ci-governance-read-2")},
 	}
 
 	var out []map[string]any
@@ -95,7 +95,7 @@ func identityPlanChanges() []map[string]any {
 		"aws_iam_policy.manage": "tabp-admin-ci-apply-identity-manage", "aws_iam_policy.governance[0]": "tabp-admin-ci-apply-identity-governance",
 		"aws_iam_policy.governance_2[0]": "tabp-admin-ci-apply-identity-governance-2", "aws_iam_policy.members[0]": "tabp-admin-ci-apply-identity-members",
 		"aws_iam_policy.workload": "tabp-admin-ci-apply-workload", "aws_iam_policy.workload_2": "tabp-admin-ci-apply-workload-2",
-		"aws_iam_policy.workload_read": "tabp-admin-ci-apply-workload-read", `aws_iam_policy.boundary["ops-notification"]`: "tabp-admin-ci-boundary-ops-notification",
+		"aws_iam_policy.workload_read": "tabp-admin-ci-apply-workload-read", "aws_iam_policy.workload_read_2": "tabp-admin-ci-apply-workload-read-2", `aws_iam_policy.boundary["ops-notification"]`: "tabp-admin-ci-boundary-ops-notification",
 		"aws_iam_policy.governance_3[0]": "tabp-admin-ci-apply-identity-governance-3", "aws_iam_policy.governance_read_2[0]": "tabp-admin-ci-governance-read-2",
 	} {
 		out = append(out, planRC(address, typeManagedPolicy, `["no-op"]`, jsonOf(map[string]any{"name": name, "path": "/", "arn": policy(name), "policy": testDoc(name)}), `{}`))
@@ -401,10 +401,10 @@ func Test_planDocuments(t *testing.T) {
 		got := planDocuments(mustChanges(t, identityPlanChanges()), n)
 
 		assert.Equal(t, map[string]rolePolicies{
-			"plan": {docs: []string{testDoc("plan"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-governance-read-2")},
-				managed: []string{"tabp-admin-ci-apply-workload-read", "tabp-admin-ci-governance-read-2"}},
-			"apply": {docs: []string{testDoc("apply"), testDoc("tabp-admin-ci-apply-workload"), testDoc("tabp-admin-ci-apply-workload-2"), testDoc("tabp-admin-ci-apply-workload-read")},
-				managed: []string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read"}},
+			"plan": {docs: []string{testDoc("plan"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-apply-workload-read-2"), testDoc("tabp-admin-ci-governance-read-2")},
+				managed: []string{"tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2", "tabp-admin-ci-governance-read-2"}},
+			"apply": {docs: []string{testDoc("apply"), testDoc("tabp-admin-ci-apply-workload"), testDoc("tabp-admin-ci-apply-workload-2"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-apply-workload-read-2")},
+				managed: []string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2"}},
 			"apply-identity": {docs: []string{testDoc("apply_identity"), testDoc("tabp-admin-ci-apply-identity-governance"), testDoc("tabp-admin-ci-apply-identity-governance-2"),
 				testDoc("tabp-admin-ci-apply-identity-manage"), testDoc("tabp-admin-ci-apply-identity-members"), testDoc("tabp-admin-ci-apply-identity-governance-3")},
 				managed: []string{"tabp-admin-ci-apply-identity-governance", "tabp-admin-ci-apply-identity-governance-2", "tabp-admin-ci-apply-identity-governance-3",
@@ -465,12 +465,12 @@ func Test_roleDocuments(t *testing.T) {
 		"attachment が削除される": {withChange(identityPlanChanges(), `aws_iam_role_policy_attachments_exclusive.this["plan"]`, setAfter("null", "null")),
 			oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] が削除される`},
 		"policy_arns の policy が plan に無い": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, nil),
-			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
+			`managed policy の文書が 2 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 3 個と合わない`},
 		"policy_arns が policy の ARN でない": {withChange(identityPlanChanges(), `aws_iam_role_policy_attachments_exclusive.this["plan"]`, setAfter(`{"role_name":"tabp-admin-ci-plan","policy_arns":["arn:aws:iam::123456789012:role/x"]}`, `{}`)),
 			`managed policy の文書が 0 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 1 個と合わない`},
 		"同じ ARN の aws_iam_policy が2つ（ARN の無い方は name と path から組む）": {append(identityPlanChanges(),
 			planRC(`aws_iam_policy.dup`, typeManagedPolicy, `["no-op"]`, jsonOf(map[string]any{"name": "tabp-admin-ci-apply-workload-read", "policy": testDoc("dup")}), `{}`)),
-			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
+			`managed policy の文書が 2 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 3 個と合わない`},
 		"managed の文書が plan で決まらない": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, setAfter(`{"name":"tabp-admin-ci-apply-workload-read"}`, `{"policy":true}`)),
 			oidcPrefix + `aws_iam_policy.workload_read の文書が plan で決まらない`},
 		"managed の policy が削除される": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, setAfter("null", "null")),
@@ -484,13 +484,13 @@ func Test_roleDocuments(t *testing.T) {
 			setAfter(`{"role_name":"tabp-admin-ci-plan","policy_arns":["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read","arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"]}`, `{}`)),
 			oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns に同じ policy が2つある`},
 		"aws_iam_policy の name が plan で決まらず ARN も無い": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`, setAfter(`{"policy":"{}"}`, `{"name":true,"arn":true}`)),
-			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
+			`managed policy の文書が 2 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 3 個と合わない`},
 		"名前は同じでも ARN が違う（path が違う）": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`,
 			setAfter(`{"name":"tabp-admin-ci-apply-workload-read","path":"/x/","arn":"arn:aws:iam::123456789012:policy/x/tabp-admin-ci-apply-workload-read","policy":"{}"}`, `{}`)),
-			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
+			`managed policy の文書が 2 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 3 個と合わない`},
 		"名前は同じでもアカウントが違う": {withChange(identityPlanChanges(), `aws_iam_policy.workload_read`,
 			setAfter(`{"name":"tabp-admin-ci-apply-workload-read","arn":"arn:aws:iam::210987654321:policy/tabp-admin-ci-apply-workload-read","policy":"{}"}`, `{}`)),
-			`managed policy の文書が 1 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 2 個と合わない`},
+			`managed policy の文書が 2 個で、` + oidcPrefix + `aws_iam_role_policy_attachments_exclusive.this["plan"] の policy_arns の 3 個と合わない`},
 		"inline も managed も0個": {withChange(withChange(withChange(identityPlanChanges(),
 			`aws_iam_role_policy.this["plan"]`, nil),
 			`aws_iam_role_policies_exclusive.this["plan"]`, setAfter(`{"role_name":"tabp-admin-ci-plan","policy_names":[]}`, `{}`)),

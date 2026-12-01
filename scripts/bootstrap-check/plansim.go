@@ -354,7 +354,7 @@ func planGates(n names, policies map[string]rolePolicies, icPlanned bool) map[ga
 	}
 
 	if ap := policies[n.apply]; ap.unresolved != "" {
-		gates[gateWorkload] = gateResult{state: gateUnknown, ng: fixedCheck(n.apply+": plan で managed policy を決められないので、workload の3つの policy が付いているかを決められない", verdict{reason: ap.unresolved})}
+		gates[gateWorkload] = gateResult{state: gateUnknown, ng: fixedCheck(n.apply+": plan で managed policy を決められないので、workload の4つの policy が付いているかを決められない", verdict{reason: ap.unresolved})}
 	} else {
 		gates[gateWorkload] = workloadGateOf(n, ap.managed)
 	}
