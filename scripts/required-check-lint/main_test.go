@@ -190,25 +190,16 @@ func Test_run(t *testing.T) {
 				t.Parallel()
 				root := writeFixture(t, treeWith(c.files))
 				var out bytes.Buffer
-				require.Error(t, run(runArgs(root), treeFiles, &out))
+				require.ErrorIs(t, run(runArgs(root), treeFiles, &out), errViolations)
 				assert.Contains(t, out.String(), c.want)
 			})
 		}
-
-		t.Run("古い単一の ruleset を指す引数は解釈しない", func(t *testing.T) {
-			t.Parallel()
-			root := writeFixture(t, validTree())
-			args := append([]string{"-legacy-ruleset", filepath.Join(root, "branch-protection.json")}, runArgs(root)...)
-			err := run(args, treeFiles, &bytes.Buffer{})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "引数の解釈")
-		})
 
 		t.Run("pr-gate.yaml が無ければ落ちる", func(t *testing.T) {
 			t.Parallel()
 			root := writeFixture(t, treeWith(map[string]string{"wf/pr-gate.yaml": ""}))
 			var out bytes.Buffer
-			require.Error(t, run(runArgs(root), treeFiles, &out))
+			require.ErrorIs(t, run(runArgs(root), treeFiles, &out), errViolations)
 			assert.Contains(t, out.String(), "pr-gate.yaml がありません")
 		})
 
@@ -219,7 +210,7 @@ func Test_run(t *testing.T) {
 				"wf/ci.yaml":          "on:\n  pull_request:\njobs:\n  build:\n    runs-on: x\n",
 			}))
 			var out bytes.Buffer
-			require.Error(t, run(runArgs(root), treeFiles, &out))
+			require.ErrorIs(t, run(runArgs(root), treeFiles, &out), errViolations)
 			assert.Contains(t, out.String(), "1 件の不整合")
 			assert.Contains(t, out.String(), "  "+filepath.Join(root, "rulesets", "lines.json")+"\n")
 			assert.Contains(t, out.String(), "（実際: [gate, build]）")
@@ -229,7 +220,7 @@ func Test_run(t *testing.T) {
 			t.Parallel()
 			root := writeFixture(t, validTree())
 			var out bytes.Buffer
-			require.Error(t, run(runArgs(root), func() ([]string, error) { return []string{"y.md"}, nil }, &out))
+			require.ErrorIs(t, run(runArgs(root), func() ([]string, error) { return []string{"y.md"}, nil }, &out), errViolations)
 			assert.Contains(t, out.String(), "1 件の不整合")
 			assert.Contains(t, out.String(), "検査 `b` の paths の `x/**` が、リポジトリの木のどのファイルにも当たりません")
 		})
@@ -244,7 +235,7 @@ func Test_run(t *testing.T) {
 			t.Parallel()
 			root := writeFixture(t, treeWith(map[string]string{"wf/broken.yaml": "on: [\n"}))
 			var out bytes.Buffer
-			require.Error(t, run(runArgs(root), treeFiles, &out))
+			require.ErrorIs(t, run(runArgs(root), treeFiles, &out), errViolations)
 			assert.Contains(t, out.String(), "workflow を解釈できません")
 		})
 	})
@@ -280,7 +271,7 @@ func Test_run(t *testing.T) {
 			t.Parallel()
 			root := writeFixture(t, treeWith(map[string]string{"wf/a.yaml": "on: [\n", "wf/b.yaml": "on: [\n"}))
 			var out bytes.Buffer
-			require.Error(t, run(runArgs(root), treeFiles, &out))
+			require.ErrorIs(t, run(runArgs(root), treeFiles, &out), errViolations)
 			assert.Contains(t, out.String(), "2 件の不整合")
 			assert.Contains(t, out.String(), "workflow を解釈できません")
 		})

@@ -4041,6 +4041,16 @@ func Test_checkRequiredGateJobs(t *testing.T) {
 		}
 	})
 
+	t.Run("required の検査の workflow が on: を持たなければ、1行目へ違反", func(t *testing.T) {
+		t.Parallel()
+
+		n, f := checkRequiredGateJobs("wf/g.yaml", replaced(t, gatesWorkflow, "on:\n  workflow_call:\n", ""), required, orderGate)
+		assert.Zero(t, n)
+		require.Len(t, f, 1)
+		assert.Equal(t, 1, f[0].Line)
+		assert.Contains(t, f[0].Message, "workflow_call がありません")
+	})
+
 	t.Run("同じ workflow の別の id の job も数える", func(t *testing.T) {
 		t.Parallel()
 

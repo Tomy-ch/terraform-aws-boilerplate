@@ -44,8 +44,9 @@ const (
 
 var (
 	// errNoFiles は、リポジトリの木のファイルの一覧が空であることを表す。宣言の path が何にも当たらないことを確かめられない。
-	errNoFiles = xerrors.New("リポジトリの木のファイルが1件もありません")
-	errLsFiles = xerrors.New("git ls-files でファイルの一覧を得られません")
+	errNoFiles    = xerrors.New("リポジトリの木のファイルが1件もありません")
+	errLsFiles    = xerrors.New("git ls-files でファイルの一覧を得られません")
+	errViolations = xerrors.New("不整合があります")
 )
 
 func main() {
@@ -133,7 +134,7 @@ func run(args []string, files func() ([]string, error), out io.Writer) error {
 		lintreport.Sort(findings)
 		fmt.Fprintf(out, "❌ required-check-lint: %d 件の不整合\n\n", len(findings))
 		fmt.Fprintln(out, lintreport.Format(findings))
-		return xerrors.Newf("%d 件の不整合", len(findings))
+		return xerrors.Wrapf(errViolations, "%d 件", len(findings))
 	}
 
 	fmt.Fprintf(out, "✅ required-check-lint: ruleset の required context %d 件、検査 %d 件と workflow %d 件を確認しました\n",
