@@ -59,7 +59,7 @@ Log Group に resource policy が無いと、配送を作る主体が権限を�
 - AWS が resource policy を自動で作らないこと、Terraform の policy に AWS が文を足さないこと、`output_format` を置かないことで読み戻しに差分が出続けないことは、どのテストも確かめていない。最初の消費者の CI の apply の後の plan が `No changes.` を示すこと、`aws logs describe-resource-policies --resource-arn <Log Group の ARN> --policy-scope RESOURCE` が1件を返すことで確かめる
 - `aws:SourceArn` に delivery source の ARN が入ること。AWS の文書がそう述べるのは S3・X-Ray の宛先だけである。外れていると配送が届かないが、apply の後の plan の `No changes.` と resource policy の件数では見えない。最初の消費者の delivery を作った後に、Log Group へ event が届くことで確かめる
 - `delivery_sources` の件数の上限は validation が見ない。policy の文書の長さの上限（Provider の文書は 5120 文字、AWS は 51,200 bytes）に当たると apply が落ちる
-- resource policy の文の security invariant（principal と Condition）を Policy で見る検査は、Log Group を含む最初の reference の root と同じ変更で足す
+- resource policy の文の principal・Condition・Action・Resource は、`conftest/plan` の `plan.log_group`（`PLAN-LOGS-02`・`03`）が reference の root の plan で見る。CI の実 plan に掛けるかは `CI_POLICY_NAMESPACES` が決める
 - Security の4つの道具のうち KICS の3件（保持日数、IAM Access Analyzer、tag）は抑止している。理由と撤回条件は `main.tf` と `policy.tf` の先頭が持つ
 
 ## 版
