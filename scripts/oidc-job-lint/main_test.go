@@ -231,10 +231,10 @@ func checksOf(envFile string) string {
 	return filepath.Join(filepath.Dir(envFile), "checks.json")
 }
 
-const checksDecl = `{"checks": [
-  {"name": "gates", "workflow": "gates.yaml", "paths": [], "scope": "tree", "required": true},
-  {"name": "other", "workflow": "other.yaml", "paths": [], "scope": "change", "required": false}
-]}`
+const checksDecl = "{\"checks\": [\n" +
+	"  {\"name\": \"gates\", \"workflow\": \"gates.yaml\", \"paths\": [], \"scope\": \"tree\", \"required\": true},\n" +
+	"  {\"name\": \"other\", \"workflow\": \"other.yaml\", \"paths\": [], \"scope\": \"change\", \"required\": false}\n" +
+	"]}"
 
 // gatesWorkflow は、Pull Request の必須検査として順序の検査・層の検査・root の検査を走らせる、gate が呼ぶ workflow。
 // repoWith が既定で置く。

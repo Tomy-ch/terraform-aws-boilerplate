@@ -40,10 +40,10 @@ const declOK = `{"infra_code_decl": {` +
 
 // checksOK は、terraform-gates.yaml を required の検査の workflow、lint.yaml を required でない検査の workflow とする検査の
 // 宣言です。
-const checksOK = `{"checks": [
-  {"name": "terraform-gates", "workflow": "terraform-gates.yaml", "paths": [], "scope": "tree", "required": true},
-  {"name": "lint", "workflow": "lint.yaml", "paths": [], "scope": "change", "required": false}
-]}`
+const checksOK = "{\"checks\": [\n" +
+	"  {\"name\": \"terraform-gates\", \"workflow\": \"terraform-gates.yaml\", \"paths\": [], \"scope\": \"tree\", \"required\": true},\n" +
+	"  {\"name\": \"lint\", \"workflow\": \"lint.yaml\", \"paths\": [], \"scope\": \"change\", \"required\": false}\n" +
+	"]}"
 
 var gateWorkflowFixtures = map[string]string{
 	"terraform-gates.yaml":  "on:\n  workflow_call:\njobs:\n  infra-code-gate:\n    steps:\n      - run: make infra-code-gate RUNNER_MODE=host\n  python-test:\n    runs-on: x\n",
