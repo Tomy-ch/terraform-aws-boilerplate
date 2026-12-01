@@ -14,8 +14,9 @@
 //   - checkout は資格情報を作業ツリーに残さない —— `actions/checkout` が `persist-credentials: false` を持つこと。
 //     zizmor の artipacked もリポジトリ全体で同じことを見るが、その閾値の設定は code owner の対象の外にある
 //   - 復元するキャッシュは固定値と突き合わせてから使う —— uses: を閉じた集合に限る。その集合のうち
-//     キャッシュを持つ setup-mise の digest 照合は actions-mise-pin-lint が見る。キャッシュを復元する
-//     action を足した日に、ここが落ちる
+//     キャッシュを持つ setup-mise の digest 照合は actions-mise-pin-lint が、setup-mise の中で復元する Go の
+//     モジュールの cache の go.sum との突き合わせは go-modules-lint が見る。キャッシュを復元する action を
+//     job に足した日に、ここが落ちる
 //
 // outbound の許可リストは egress-check が持ちます。
 package main
@@ -174,7 +175,6 @@ func isTarget(job workflow.Job) bool {
 	return false
 }
 
-// terraformLines は、コメントでない行のうち terraform を走らせる行を数えます。
 func terraformLines(lines []workflow.Line) int {
 	n := 0
 	for _, l := range lines {
@@ -211,7 +211,6 @@ func jobsRegion(source string) []workflow.Line {
 	return out
 }
 
-// jobBodies は、切り出した job の本文の行を返します。
 func jobBodies(split workflow.Split) []workflow.Line {
 	var out []workflow.Line
 	for _, job := range split.Jobs {

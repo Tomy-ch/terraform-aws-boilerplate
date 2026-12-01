@@ -1,12 +1,16 @@
 name: Deploy Gate
 
-# デプロイブランチへ入る Pull Request の検査（ADR-0603 決定31）と、その env の plan。どれも ruleset が直接 required とする
-# context で、reusable workflow の中に置くと caller の名前が前に付くので、native の job として置く。
+# env を持つデプロイブランチへ入る Pull Request の検査（ADR-0603 決定31）と、その env の plan。どれも ruleset が直接
+# required とする context で、reusable workflow の中に置くと caller の名前が前に付くので、native の job として置く。
 
 on:
   # edited は base の付け替えを含む。deploy-source-check の判定は base に依るので、付け替えで走り直す。
   pull_request:
     types: [opened, synchronize, reopened, edited]
+    branches: # branch-set: deploy-env
+      - 'admin'
+      - 'security'
+      - 'log-archive'
 
 permissions:
   contents: read
@@ -122,6 +126,27 @@ jobs:
           go-version-file: scripts/go.mod
           cache: true
           cache-dependency-path: scripts/go.sum
+
+      # base の commit の木に .github/actions/go-modules が在るとは限らないので、download は inline に持つ。
+      - name: Download Go modules
+        shell: bash
+        env:
+          ATTEMPTS: "4"
+          DELAY_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            if go -C scripts mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then
+              wait=$((DELAY_SECONDS * attempt))
+              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
+              sleep "$wait"
+            fi
+          done
+          echo "::error::go mod download failed ${ATTEMPTS} times"
+          exit 1
 
       - name: Check the source of the deploy branch
         env:
@@ -351,6 +376,7 @@ jobs:
             securityhub.us-west-1.amazonaws.com
             securityhub.us-west-2.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            sso.ap-northeast-1.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -460,6 +486,7 @@ jobs:
             securityhub.us-west-1.amazonaws.com
             securityhub.us-west-2.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            sso.ap-northeast-1.amazonaws.com
 
       # skip ではなく失敗にする（ADR-0602 決定14）。fork と Dependabot の run は secret を受けない。
       - name: Refuse untrusted Pull Requests
@@ -1005,7 +1032,6 @@ jobs:
         run: make ci-plan-log-archive-identity RUNNER_MODE=host
 
   call-trivy-release-gate:
-    if: ${{ contains(fromJSON('["admin", "security", "log-archive", "production", "staging", "develop"]'), github.base_ref) }} # branch-set: deploy
     uses: ./.github/workflows/trivy-release-gate.yaml
     permissions:
       contents: read

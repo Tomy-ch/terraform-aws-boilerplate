@@ -9,8 +9,7 @@
 //
 // ruleset の宣言は役割ごとに .github/settings/rulesets/ に置きます（ADR-0603 決定35）。common.json と lines.json は
 // include の区間だけを branches.json から生成し、deploy-<branch>.json はファイル全体を branches.json と
-// .github/settings/checks.json から生成します。.github/settings/branch-protection.json は、在れば同じく include の
-// 区間を生成し、ほかの ruleset と並べて適用し突き合わせます。apply の environment を使う workflow は、
+// .github/settings/checks.json から生成します。apply の environment を使う workflow は、
 // on.push.branches をその env のデプロイブランチへ生成します。ほかの workflow は、印 `# branch-set: <集合>` を持つ
 // 行を生成します。environment のパターンはファイルへ書き出さず、適用と突合のたびに展開します。
 //
@@ -294,7 +293,6 @@ func loadDesired(root string) (desired, error) {
 	return want, nil
 }
 
-// driftedRulesets は、生成し直した内容がファイルの今の内容と異なる ruleset の宣言の path を返します。
 func driftedRulesets(decls []rulesetDecl) []string {
 	var out []string
 	for _, r := range decls {

@@ -1,8 +1,5 @@
-// Package requiredchecks は、保護設定の宣言（`.github/settings/branch-protection.json` と
-// `.github/settings/rulesets/*.json`）が required とする status check の context を読む。
-//
-// 読み手は required-check-lint、oidc-job-lint、infra-code-gate の3つである。同じ宣言を各々が読むと、一方だけが読める宣言が
-// 生まれ、もう一方は黙って検査の対象を失う。
+// Package requiredchecks は、保護設定の宣言（`.github/settings/rulesets/*.json`）が required とする status check の
+// context を読む。
 package requiredchecks
 
 import (
@@ -40,9 +37,9 @@ type Context struct {
 	File string
 }
 
-// Read は、required_status_checks の規則が名指す context を宣言の順に返します。context を欠くか空の項目は
+// read は、required_status_checks の規則が名指す context を宣言の順に返します。context を欠くか空の項目は
 // ErrRead にします。
-func Read(path string) ([]string, error) {
+func read(path string) ([]string, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, xerrors.Wrapf(ErrRead, "%s: %v", path, err)
@@ -90,7 +87,7 @@ func ReadDir(dir string) ([]Context, error) {
 	var out []Context
 	for _, n := range names {
 		path := filepath.Join(dir, n)
-		contexts, err := Read(path)
+		contexts, err := read(path)
 		if xerrors.Is(err, ErrNone) {
 			continue
 		}

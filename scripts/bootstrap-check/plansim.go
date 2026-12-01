@@ -19,6 +19,8 @@ const (
 	typeRolePolicies        = "aws_iam_role_policies_exclusive"
 	typeRoleAttachments     = "aws_iam_role_policy_attachments_exclusive"
 	typeManagedPolicy       = "aws_iam_policy"
+	typePermissionSet       = "aws_ssoadmin_permission_set"
+	typeAccountAssignment   = "aws_ssoadmin_account_assignment"
 	canaryTargetRegionKey   = "cloudformation:TargetRegion"
 	planPermissionsHeadline = "# plan-permissions"
 )
@@ -59,10 +61,11 @@ func parsePlanPermArgs(args []string) (planPermOptions, error) {
 	return o, nil
 }
 
-// planChange は、plan の resource_changes の1件のうち、文書を導くのに使う分。after は削除なら nil。unknown は
-// change.after_unknown（全体が未知なら true）。
+// planChange は、plan の resource_changes の1件のうち、文書を導くのに使う分。mode は managed か data。after は削除なら
+// nil。unknown は change.after_unknown（全体が未知なら true）。
 type planChange struct {
 	address string
+	mode    string
 	typ     string
 	after   map[string]any
 	before  map[string]any
@@ -101,9 +104,10 @@ func readPlanChanges(data []byte) ([]planChange, error) {
 			return nil, xerrors.Wrapf(errPlanPermJSON, "resource_changes の %d 番目に address か type が無い", i)
 		}
 
+		mode, _ := at(e, "mode").(string)
 		after, _ := at(e, "change", "after").(map[string]any)
 		before, _ := at(e, "change", "before").(map[string]any)
-		out = append(out, planChange{address: address, typ: typ, after: after, before: before, unknown: at(e, "change", "after_unknown")})
+		out = append(out, planChange{address: address, mode: mode, typ: typ, after: after, before: before, unknown: at(e, "change", "after_unknown")})
 	}
 
 	return out, nil
@@ -328,9 +332,18 @@ func roleDocuments(changes []planChange, n names, roleName string) rolePolicies 
 	return rolePolicies{docs: docs, managed: managed}
 }
 
+// identityCenterPlanned は、plan の後に IAM Identity Center の permission set か割当の resource（mode が managed）が
+// 在ること。削除だけの変更（after が nil）は数えない。
+func identityCenterPlanned(changes []planChange) bool {
+	return slices.ContainsFunc(changes, func(c planChange) bool {
+		return c.mode == "managed" && c.after != nil && (c.typ == typePermissionSet || c.typ == typeAccountAssignment)
+	})
+}
+
 // planGates は、plan の managed policy の名前から決めた、条件つきの区分の前提の付き方。role の文書を決められなければ
-// unknown で、NG は統制と workload の側が持つ。
-func planGates(n names, policies map[string]rolePolicies) map[gate]gateResult {
+// unknown で、NG は統制と workload の側が持つ。icPlanned は、plan に IAM Identity Center の permission set か割当が
+// 在ること。在るのに Identity Center の policy がどちらも付いていなければ、付けない構成とみなさずに NG にする。
+func planGates(n names, policies map[string]rolePolicies, icPlanned bool) map[gate]gateResult {
 	gates := map[gate]gateResult{gateNone: {state: gateAttached}}
 
 	if ai := policies[n.applyIdentity]; ai.unresolved != "" {
@@ -344,6 +357,16 @@ func planGates(n names, policies map[string]rolePolicies) map[gate]gateResult {
 		gates[gateWorkload] = gateResult{state: gateUnknown, ng: fixedCheck(n.apply+": plan で managed policy を決められないので、workload の3つの policy が付いているかを決められない", verdict{reason: ap.unresolved})}
 	} else {
 		gates[gateWorkload] = workloadGateOf(n, ap.managed)
+	}
+
+	if ai := policies[n.applyIdentity]; ai.unresolved != "" {
+		gates[gateIdentityCenter] = gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": plan で managed policy を決められないので、IAM Identity Center の policy が付いているかを決められない", verdict{reason: ai.unresolved})}
+	} else {
+		gates[gateIdentityCenter] = identityCenterGateOf(n, ai.managed)
+	}
+
+	if icPlanned && gates[gateIdentityCenter].state == gateAbsent {
+		gates[gateIdentityCenter] = gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みと読み取りの policy が付いていない", verdict{})}
 	}
 
 	return gates
@@ -361,10 +384,11 @@ type planGroup struct {
 }
 
 // planPermissionGroups は、permissions の表の行に plan の文書を与えた確認の表。条件つきの区分は、前提の policy が
-// plan で付いていなければ、注記で通さずに NG を1件置く。sk は state の鍵の ARN で、skReason が空でなければ読めなかった理由。
-func planPermissionGroups(n names, policies map[string]rolePolicies, sk, skReason string) []planGroup {
-	gates := planGates(n, policies)
-	sections := permissionSections(n, sk, skReason)
+// plan で付いていなければ、注記で通さずに NG を1件置く（absentOK の区分は ok を1件置く）。sk は state の鍵の ARN で、
+// skReason が空でなければ読めなかった理由。ic は IAM Identity Center のインスタンス。icPlanned は planGates と同じ。
+func planPermissionGroups(n names, policies map[string]rolePolicies, icPlanned bool, sk, skReason string, ic instanceRef) []planGroup {
+	gates := planGates(n, policies, icPlanned)
+	sections := permissionSections(n, sk, skReason, ic)
 	groups := make([]planGroup, 0, len(sections))
 
 	for _, s := range sections {
@@ -377,7 +401,10 @@ func planPermissionGroups(n names, policies map[string]rolePolicies, sk, skReaso
 		addRows := func(rows []simRow) {
 			for _, r := range rows {
 				p := policies[r.role]
-				r.docs, r.unresolved = p.docs, p.unresolved
+				r.docs = p.docs
+				if p.unresolved != "" {
+					r.unresolved = p.unresolved
+				}
 
 				if skReason != "" && r.resource == sk {
 					r.unresolved = "state の鍵の ARN を読めない"
@@ -393,6 +420,8 @@ func planPermissionGroups(n names, policies map[string]rolePolicies, sk, skReaso
 		case s.gate == gateNone:
 		case gr.state == gateAttached:
 			addRows(s.gated)
+		case gr.state == gateAbsent && s.absentOK:
+			g.items = append(g.items, planItem{check: fixedCheck(fmt.Sprintf("この区分の前提の managed policy が plan で付いていない（付けない構成。条件つきの %d 行を確かめない）", len(s.gated)), verdict{ok: true})})
 		case gr.state == gateAbsent:
 			g.items = append(g.items, planItem{check: fixedCheck(fmt.Sprintf("この区分の前提の managed policy が plan で付いていない（条件つきの %d 行を確かめない）", len(s.gated)), verdict{})})
 		case gr.ng.eval != nil:
@@ -580,7 +609,16 @@ func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
 
 	fmt.Fprintln(out, "# 評価器の確認: 落ちるべき文書が NG になった")
 
-	return runPlanChecks(q, out, planPermissionGroups(n, policies, sk, skReason))
+	icPlanned := identityCenterPlanned(changes)
+
+	ic := unreadInstance
+	if planGates(n, policies, icPlanned)[gateIdentityCenter].state == gateAttached {
+		if ic, err = identityCenterInstance(q); err != nil {
+			return err
+		}
+	}
+
+	return runPlanChecks(q, out, planPermissionGroups(n, policies, icPlanned, sk, skReason, ic))
 }
 
 // relevantMissing は、keys（simulate-custom-policy が返した足りない context）のうち、docs の文のうち action と

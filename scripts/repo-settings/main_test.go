@@ -502,17 +502,6 @@ func Test_loadDesired(t *testing.T) {
 		assert.ErrorContains(t, err, deployMainFile)
 	})
 
-	t.Run("branch-protection.json が在れば、最後の ruleset として含める", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, syncedLegacy)
-		want, err := loadDesired(root)
-		require.NoError(t, err)
-		require.Len(t, want.Rulesets, 4)
-		assert.Equal(t, "branch-protection", want.Rulesets[3].Name)
-		assert.Equal(t, "branch-protection", want.Rulesets[3].Body["name"])
-	})
-
 	t.Run("宣言を読めなければ失敗する", func(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, syncedCommon)
@@ -780,19 +769,6 @@ func Test_applyOrCheck(t *testing.T) {
 		assert.Equal(t, syncedLines, string(got))
 	})
 
-	t.Run("branch-protection.json が在れば、その include も生成し直し、件数に数える", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, rulesetFixture)
-		require.ErrorIs(t, applyOrCheck(root, true, &bytes.Buffer{}), errRulesetDrift)
-		var out bytes.Buffer
-		require.NoError(t, applyOrCheck(root, false, &out))
-		got, err := os.ReadFile(filepath.Join(root, legacyRulesetFile))
-		require.NoError(t, err)
-		assert.Equal(t, syncedLegacy, string(got))
-		assert.Contains(t, out.String(), "保護対象 3 件、ruleset 4 件、")
-	})
-
 	for _, dryRun := range []bool{false, true} {
 		t.Run(fmt.Sprintf("宣言に無い deploy-*.json があれば、dryRun=%t でも失敗し、何も書かない", dryRun), func(t *testing.T) {
 			t.Parallel()
@@ -954,19 +930,6 @@ func Test_drift(t *testing.T) {
 		routes[rulesetListPath(1)] = ok("[" + liveRulesetList + `, {"id": 10, "name": "lines", "source_type": "Repository"}]`)
 		_, c := newFakeGitHub(t, routes)
 		require.ErrorIs(t, drift(context.Background(), writeRepo(t, syncedCommon), c, repo, &bytes.Buffer{}), errAmbiguousRuleset)
-	})
-
-	t.Run("branch-protection.json が在れば、それも突き合わせる", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, syncedLegacy)
-		routes := liveRoutes(t)
-		routes[rulesetListPath(1)] = ok("[" + liveRulesetList + `, {"id": 6, "name": "branch-protection", "source_type": "Repository"}]`)
-		routes["GET /repos/o/r/rulesets/6"] = ok(liveBody(t, syncedLegacy, 6))
-		_, c := newFakeGitHub(t, routes)
-		var out bytes.Buffer
-		require.NoError(t, drift(context.Background(), root, c, repo, &out))
-		assert.Equal(t, "✅ repo-settings: o/r の ruleset 4 件と environment 6 件（実在 6 件）と Private Vulnerability Reporting が宣言どおりです\n", out.String())
 	})
 
 	t.Run("実態を読めなければ失敗する", func(t *testing.T) {

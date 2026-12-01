@@ -118,10 +118,8 @@ jobs:
       - name: Detect infrastructure code
         run: make -k infra-code-gate RUNNER_MODE=host
 
-  # 規則は README.md の「plan の job」.
   admin-identity:
     needs: detect-infra-code
-    if: ${{ needs.detect-infra-code.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: admin-plan
@@ -233,6 +231,7 @@ jobs:
             securityhub.us-west-1.amazonaws.com
             securityhub.us-west-2.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            sso.ap-northeast-1.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -342,6 +341,7 @@ jobs:
             securityhub.us-west-1.amazonaws.com
             securityhub.us-west-2.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            sso.ap-northeast-1.amazonaws.com
 
       # skip ではなく失敗にする（ADR-0602 決定14）。fork と Dependabot の run は secret を受けない。
       - name: Refuse untrusted Pull Requests
@@ -384,10 +384,8 @@ jobs:
           CI_PR: ${{ github.event.pull_request.number }}
         run: make ci-plan-admin-identity RUNNER_MODE=host
 
-  # 規則は README.md の「plan の job」.
   admin-workload:
     needs: detect-infra-code
-    if: ${{ needs.detect-infra-code.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: admin-plan

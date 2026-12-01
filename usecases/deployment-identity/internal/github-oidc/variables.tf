@@ -64,3 +64,16 @@ variable "bootstrap_member_account_ids" {
   default     = {}
   nullable    = false
 }
+
+variable "identity_center_instance_arn" {
+  description = "IAM Identity Center のインスタンスの ARN。管理アカウントでだけ渡す。null なら Identity Center の権限を置かない。"
+  type        = string
+  default     = null
+}
+
+variable "identity_center_member_account_ids" {
+  description = "Identity Center の割当の Resource に加えるメンバーアカウントの、env から ID への対応。identity_center_instance_arn を渡すときだけ空でない。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}

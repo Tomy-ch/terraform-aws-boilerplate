@@ -11,14 +11,8 @@ on:
       - 'develop'
       - 'release/**'
       - 'hotfix/**'
-  pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
     outputs:
       count:
         description: 修正版のある脆弱性の件数。
@@ -35,10 +29,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: trivy-fs-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   trivy-fs:

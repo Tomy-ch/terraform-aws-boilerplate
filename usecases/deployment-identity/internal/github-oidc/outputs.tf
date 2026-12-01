@@ -30,3 +30,16 @@ output "permissions_boundary_arns" {
   # 名前から組み、policy の作成を待つ。
   value = { for k, p in aws_iam_policy.boundary : k => local.boundary_policy_arns[k] if p.name == local.boundary_policy_names[k] }
 }
+
+output "governance_read_2_policy" {
+  description = "管理アカウントの plan の role に付ける、IAM Identity Center の読み取りの customer managed policy の文書（JSON）。apply-identity の role は同じ文を governance-3 で持つ。Identity Center のインスタンスを受けないときは null。"
+  value       = one(aws_iam_policy.governance_read_2[*].policy)
+}
+
+output "identity_center_manage_role_arn" {
+  description = "IAM Identity Center の permission set・付与・割当を書き込む role（apply-identity）の ARN。その書き込みと読み取りの policy を role に付けた後に決まる。Identity Center のインスタンスを受けないときは null。"
+  value       = local.identity_center ? local.role_arns["apply_identity"] : null
+
+  # 受け手の permission set の作成を付与の後に置く（organization-baseline/ADR-0204 決定11）。
+  depends_on = [aws_iam_role_policy_attachment.governance_3]
+}

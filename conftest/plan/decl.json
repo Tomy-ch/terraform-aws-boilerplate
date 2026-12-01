@@ -40,6 +40,8 @@
       "iam:EnableOrganizationsRootSessions",
       "iam:GetAccountPasswordPolicy",
       "iam:ListOrganizationsFeatures",
+      "iam:ListPolicies",
+      "iam:ListRoles",
       "iam:SimulateCustomPolicy",
       "iam:UpdateAccountPasswordPolicy",
       "inspector2:DisableDelegatedAdminAccount",
@@ -63,7 +65,8 @@
       "s3:GetAccountPublicAccessBlock",
       "s3:PutAccountPublicAccessBlock",
       "ssm:DescribeParameters",
-      "sso:ListInstances"
+      "sso:ListInstances",
+      "sso:PutPermissionsPolicy"
     ],
     "documents": {
       "aws_iam_role": [
@@ -95,6 +98,9 @@
       ],
       "aws_cloudwatch_log_resource_policy": [
         "policy_document"
+      ],
+      "aws_ssoadmin_permission_set_inline_policy": [
+        "inline_policy"
       ]
     },
     "required_documents": [
@@ -104,7 +110,8 @@
       "aws_s3_bucket_policy",
       "aws_ecr_repository_policy",
       "aws_sns_topic_policy",
-      "aws_cloudwatch_log_resource_policy"
+      "aws_cloudwatch_log_resource_policy",
+      "aws_ssoadmin_permission_set_inline_policy"
     ],
     "deployment_identity": {
       "module": "module.deployment_identity.",
@@ -122,7 +129,8 @@
         ],
         "managed_policies": [
           "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
         ]
       },
       "apply_role": {
@@ -321,6 +329,7 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
         ]
       },
@@ -328,6 +337,8 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
       ],
       "bootstrap_assume": {
@@ -337,7 +348,9 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.manage",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
@@ -570,7 +583,8 @@
         "aws_ssm_service_setting",
         "aws_emr_block_public_access_configuration",
         "aws_account_alternate_contact",
-        "aws_iam_account_password_policy"
+        "aws_iam_account_password_policy",
+        "aws_ssoadmin_permission_set"
       ],
       "allow": {},
       "shorten_allow": {}
@@ -686,7 +700,8 @@
         "stack_set": "module.organization_baseline.module.bootstrap_access.aws_cloudformation_stack_set.this",
         "stack_instances": "module.organization_baseline.module.bootstrap_access.aws_cloudformation_stack_instances.this",
         "plan_managed_policies": [
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
         ],
         "management_only_actions": [
           {"action": "cloudformation:DescribeStackInstance", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
@@ -723,10 +738,77 @@
           {"action": "s3:PutObject", "reason": "plan の出力。管理アカウントの plan の出力の Bucket に書く"},
           {"action": "securityhub:ListOrganizationAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
           {"action": "ssm:DescribeParameters", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
-          {"action": "ssm:GetParameter", "reason": "メンバーアカウントのメールの parameter とアカウントの ID の一覧の parameter（管理アカウント）"},
+          {"action": "ssm:GetParameter", "reason": "メンバーアカウントのメールの parameter とアカウントの ID の一覧の parameter と IAM Identity Center の割当の主体の parameter（管理アカウント）"},
           {"action": "ssm:ListTagsForResource", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "sso:DescribePermissionSet", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:GetInlinePolicyForPermissionSet", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:ListAccountAssignments", "reason": "IAM Identity Center の割当（管理アカウントの API。organization-baseline/ADR-0204）"},
           {"action": "sso:ListInstances", "reason": "IAM Identity Center のインスタンス（管理アカウントの API）"},
+          {"action": "sso:ListManagedPoliciesInPermissionSet", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:ListTagsForResource", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
           {"action": "sts:AssumeRole", "reason": "管理アカウントの plan の role が、メンバーのこの role を引き受ける（deployment-identity/ADR-0201 決定22）"}
+        ]
+      },
+      "access": {
+        "permission_sets": {
+          "read_only": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"read_only\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"read_only\"]",
+            "name_suffix": "read-only",
+            "session_duration": "PT8H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ]
+          },
+          "terraform_plan": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"terraform_plan\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"terraform_plan\"]",
+            "name_suffix": "terraform-plan",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ]
+          },
+          "billing": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"billing\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"billing\"]",
+            "name_suffix": "billing",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/job-function/Billing"
+            ]
+          },
+          "support": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"support\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"support\"]",
+            "name_suffix": "support",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/AWSSupportAccess"
+            ]
+          },
+          "organization_admin": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"organization_admin\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"organization_admin\"]",
+            "name_suffix": "organization-admin",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/AdministratorAccess"
+            ]
+          }
+        },
+        "inline_policy": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set_inline_policy.organization_admin",
+        "protected_resources": [
+          "arn:aws:iam::111111111111:role/tabp-admin-ci-*",
+          "arn:aws:iam::111111111111:policy/tabp-admin-ci-*",
+          "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+          "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an",
+          "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an/*",
+          "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an",
+          "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an/*",
+          "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an",
+          "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an/*",
+          "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
         ]
       }
     },
