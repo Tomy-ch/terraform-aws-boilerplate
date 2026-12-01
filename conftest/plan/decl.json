@@ -891,6 +891,10 @@
       "key_policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this",
       "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled"
     },
+    "log_group": {
+      "log_groups": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_group.this"],
+      "resource_policies": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_resource_policy.this"]
+    },
     "workload_role_boundary": {
       "modules": {
         "module.ops_notification.": {
