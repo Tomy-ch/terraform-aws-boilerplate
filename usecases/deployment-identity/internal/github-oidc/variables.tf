@@ -77,3 +77,9 @@ variable "identity_center_member_account_ids" {
   default     = {}
   nullable    = false
 }
+
+variable "log_archive_account_id" {
+  description = "log-archive のアカウントの ID。null なら、その鍵の DescribeKey を与えない。"
+  type        = string
+  default     = null
+}

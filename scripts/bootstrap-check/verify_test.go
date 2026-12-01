@@ -523,9 +523,9 @@ func Test_verifySteps(t *testing.T) {
 
 		assert.Equal(t, want, stepTexts(steps))
 		// 鍵 1、2つの role の managed policy の一覧 2、IAM Identity Center のインスタンス 1、5つの role の inline policy の一覧 5、
-		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の5つと apply の3つの managed
-		// policy の get-policy と get-policy-version 16。
-		assert.Len(t, f.calls, 1+2+1+5+3+16, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
+		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の5つと apply の4つの managed
+		// policy の get-policy と get-policy-version 18。
+		assert.Len(t, f.calls, 1+2+1+5+3+18, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
 	})
 
 	t.Run("output-policy は、文書を読んで、その段の表を組む", func(t *testing.T) {
@@ -598,7 +598,7 @@ func permissiveHandler(args []string) (awsResult, bool) {
 	case strings.Contains(joined, "list-attached-role-policies --role-name tabp-admin-ci-apply-identity "):
 		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"}]}`), true
 	case strings.Contains(joined, "list-attached-role-policies --role-name tabp-admin-ci-apply "):
-		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"}]}`), true
+		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read-2"}]}`), true
 	case strings.Contains(joined, "describe-key"):
 		return okResult(`{"KeyMetadata":{"Arn":"` + testKeyARN + `"}}`), true
 	case strings.Contains(joined, "get-bucket-policy"):
@@ -746,7 +746,7 @@ func Test_checkVerify(t *testing.T) {
 		5 + // 委任管理者の指定（条件つきは走らない）
 		5 + // IAM Identity Center（条件つきは走らない）
 		3 + // Chatbot の service-linked role
-		12 + 15 + // workload（条件つきを含む）
+		13 + 15 + // workload（条件つきを含む）
 		6 + 0 + // budgets（条件つきを含む）
 		4 + // unlock-identity
 		5 // unlock
@@ -757,7 +757,7 @@ func Test_checkVerify(t *testing.T) {
 		result string
 	}{
 		{verifyOptions{stage: "stage1"}, "# 結果: 4 件のうち NG 4 件"},
-		{verifyOptions{stage: "before-apply"}, "# 結果: 28 件のうち NG 28 件"},
+		{verifyOptions{stage: "before-apply"}, "# 結果: 29 件のうち NG 29 件"},
 		{verifyOptions{stage: "stage4"}, "# 結果: 25 件のうち NG 23 件"},
 		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 25 件のうち NG 24 件"},
 		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},

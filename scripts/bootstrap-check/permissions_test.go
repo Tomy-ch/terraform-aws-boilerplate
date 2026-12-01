@@ -203,16 +203,20 @@ var (
 		"apply-identity $policy/apply-workload: 7 件が allowed",
 		"apply-identity $policy/apply-workload-read: 7 件が allowed",
 		"apply-identity $policy/apply-workload-2: 7 件が allowed",
+		"apply-identity $policy/apply-workload-read-2: 7 件が allowed",
 		"apply-identity $policy/boundary-ops-notification: 7 件が allowed",
 		"apply-identity $role/apply [iam:PolicyARN=$policy/apply-workload]: 1 件が allowed",
 		"apply-identity $role/apply [iam:PolicyARN=$policy/apply-workload-read]: 1 件が allowed",
 		"apply-identity $role/apply [iam:PolicyARN=$policy/apply-workload-2]: 1 件が allowed",
+		"apply-identity $role/apply [iam:PolicyARN=$policy/apply-workload-read-2]: 1 件が allowed",
 		"apply-identity $role/apply [iam:PolicyARN=$policy/boundary-ops-notification]: 1 件が implicitDeny",
 		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-workload-read]: 1 件が allowed",
+		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-workload-read-2]: 1 件が allowed",
 		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-workload]: 1 件が implicitDeny",
 		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-workload-2]: 1 件が implicitDeny",
 		"plan $policy/apply-workload: 2 件が allowed",
 		"plan $policy/apply-workload-read: 2 件が allowed",
+		"plan $policy/apply-workload-read-2: 2 件が allowed",
 		"plan arn:aws:sns:us-east-1:123456789012:tabp-admin-ops-notification-us-east-1: 2 件が allowed",
 		"plan arn:aws:sns:us-west-2:123456789012:tabp-admin-ops-notification: 1 件が implicitDeny",
 		"plan $topic: 2 件が allowed",
@@ -221,12 +225,15 @@ var (
 		"plan $wk [kms:KeySpec=RSA_2048; kms:KeyUsage=SIGN_VERIFY; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false]: 1 件が implicitDeny",
 		"apply $policy/apply-workload: 2 件が explicitDeny",
 		"apply $policy/apply-workload-read: 2 件が explicitDeny",
+		"apply $policy/apply-workload-read-2: 2 件が explicitDeny",
 		"apply $policy/boundary-ops-notification: 2 件が explicitDeny",
 		"apply $role/other: 2 件が explicitDeny",
 		"apply *: 1 件が explicitDeny",
 		"apply * [kms:BypassPolicyLockoutSafetyCheck=true]: 2 件が explicitDeny",
 	}
 	permWorkloadGatedDescs = []string{
+		"plan arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/account-baseline/security-contact: 1 件が allowed",
+		"apply arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/account-baseline/security-contact: 1 件が allowed",
 		"apply $iam:role/tabp-admin-ops-heartbeat [iam:PermissionsBoundary=$policy/boundary-ops-notification]: 3 件が allowed",
 		"apply $iam:role/tabp-admin-ops-heartbeat: 2 件が implicitDeny",
 		"apply $iam:role/tabp-admin-OPS-heartbeat [iam:PermissionsBoundary=$policy/boundary-ops-notification]: 1 件が implicitDeny",
@@ -309,26 +316,26 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 143
+	permissionsBase      = 148
 	identityCenterGated  = 21
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 31
 	delegatedGated       = 18
 	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
 	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
-	workloadGatedCount   = 28
+	workloadGatedCount   = 30
 	budgetsGatedCount    = 4
 	outputPolicyCount    = 13
 	governanceAbsent     = "  統制の policy とメンバーの role の policy がまだ付いていないので、作成と設定の権限は確かめない（2つの policy を作って付ける apply の後にもう一度走らせる）"
-	workloadAbsent       = "  workload の3つの policy がまだ付いていないので、apply の role の workload の権限は確かめない（3つの policy を作って付ける apply の後にもう一度走らせる）"
-	budgetsAbsent        = "  workload の3つの policy がまだ付いていないので、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない（3つの policy を作って付ける apply の後にもう一度走らせる）"
+	workloadAbsent       = "  workload の4つの policy がまだ付いていないので、apply の role の workload の権限は確かめない（4つの policy を作って付ける apply の後にもう一度走らせる）"
+	budgetsAbsent        = "  workload の4つの policy がまだ付いていないので、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない（4つの policy を作って付ける apply の後にもう一度走らせる）"
 	budgetsUnknown       = "  apply の role の managed policy を確かめられないので（上の NG）、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない"
 	listInstancesKey     = "sso-admin list-instances --output json --region " + testRegion
 	listInstancesBody    = `{"Instances":[{"InstanceArn":"arn:aws:sso:::instance/ssoins-1234567890abcdef","IdentityStoreId":"d-1234567890"}]}`
 	attachedIdentityKey  = "iam list-attached-role-policies --role-name tabp-admin-ci-apply-identity --output json --region " + testRegion
 	attachedApplyKey     = "iam list-attached-role-policies --role-name tabp-admin-ci-apply --output json --region " + testRegion
 	governanceAttached   = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"}]}`
-	workloadAttached     = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"}]}`
+	workloadAttached     = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read-2"}]}`
 	noneAttached         = `{"AttachedPolicies":[]}`
 )
 
@@ -563,13 +570,17 @@ var permRowActions = []string{
 	"$manage",
 	"$manage",
 	"$manage",
+	"$manage",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload-read (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload-2 (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload-read-2 (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/boundary-ops-notification (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload-read (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload-read-2 (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-workload-2 (string)",
+	"iam:GetPolicy iam:GetPolicyVersion",
 	"iam:GetPolicy iam:GetPolicyVersion",
 	"iam:GetPolicy iam:GetPolicyVersion",
 	"sns:GetTopicAttributes sns:ListTagsForResource",
@@ -581,9 +592,12 @@ var permRowActions = []string{
 	"iam:CreatePolicyVersion iam:DeletePolicy",
 	"iam:CreatePolicyVersion iam:DeletePolicy",
 	"iam:CreatePolicyVersion iam:DeletePolicy",
+	"iam:CreatePolicyVersion iam:DeletePolicy",
 	"iam:CreateRole iam:PassRole",
 	"iam:DeleteRolePermissionsBoundary",
 	"kms:CreateKey kms:PutKeyPolicy ; kms:BypassPolicyLockoutSafetyCheck = true (boolean)",
+	"ssm:GetParameter",
+	"ssm:GetParameter",
 	"iam:CreateRole iam:PutRolePolicy iam:DeleteRole ; iam:PermissionsBoundary = $policy/boundary-ops-notification (string)",
 	"iam:CreateRole iam:PutRolePolicy",
 	"iam:CreateRole ; iam:PermissionsBoundary = $policy/boundary-ops-notification (string)",
@@ -1355,7 +1369,7 @@ func Test_workloadGate(t *testing.T) {
 		r     awsResult
 		state gateState
 	}{
-		"3つちょうどなら attached": {okResult(workloadAttached), gateAttached},
+		"4つちょうどなら attached": {okResult(workloadAttached), gateAttached},
 		"付いていなければ absent":   {okResult(noneAttached), gateAbsent},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1373,14 +1387,16 @@ func Test_workloadGate(t *testing.T) {
 		wantDesc   string
 		wantReason string
 	}{
-		"読めなければ unknown":    {failed("denied"), "apply: list-attached-role-policies を読めないので、workload の3つの policy が付いているかを決められない", "呼び出しが失敗: denied"},
-		"応答が読めなければ unknown": {okResult(`{"AttachedPolicies":"x"}`), "apply: list-attached-role-policies を読めないので、workload の3つの policy が付いているかを決められない", "応答を読めない"},
+		"読めなければ unknown":    {failed("denied"), "apply: list-attached-role-policies を読めないので、workload の4つの policy が付いているかを決められない", "呼び出しが失敗: denied"},
+		"応答が読めなければ unknown": {okResult(`{"AttachedPolicies":"x"}`), "apply: list-attached-role-policies を読めないので、workload の4つの policy が付いているかを決められない", "応答を読めない"},
 		"1つだけなら unknown": {okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"}]}`),
-			"apply の role に付く managed policy が workload の3つの policy ではない", "tabp-admin-ci-apply-workload"},
-		"workload-2 が無ければ unknown": {okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`),
-			"apply の role に付く managed policy が workload の3つの policy ではない", "tabp-admin-ci-apply-workload、tabp-admin-ci-apply-workload-read"},
-		"余分があれば unknown": {okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"x"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`),
-			"apply の role に付く managed policy が workload の3つの policy ではない", "tabp-admin-ci-apply-workload、tabp-admin-ci-apply-workload-read、x"},
+			"apply の role に付く managed policy が workload の4つの policy ではない", "tabp-admin-ci-apply-workload"},
+		"workload-2 が無ければ unknown": {okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"}]}`),
+			"apply の role に付く managed policy が workload の4つの policy ではない", "tabp-admin-ci-apply-workload、tabp-admin-ci-apply-workload-read、tabp-admin-ci-apply-workload-read-2"},
+		"workload-read-2 が無ければ unknown": {okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`),
+			"apply の role に付く managed policy が workload の4つの policy ではない", "tabp-admin-ci-apply-workload、tabp-admin-ci-apply-workload-2、tabp-admin-ci-apply-workload-read"},
+		"余分があれば unknown": {okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"x"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`),
+			"apply の role に付く managed policy が workload の4つの policy ではない", "tabp-admin-ci-apply-workload、tabp-admin-ci-apply-workload-2、tabp-admin-ci-apply-workload-read、tabp-admin-ci-apply-workload-read-2、x"},
 	} {
 		t.Run(name+"で、NG の確認を持つ", func(t *testing.T) {
 			t.Parallel()
@@ -1462,10 +1478,11 @@ func Test_workloadGateOf(t *testing.T) {
 		got   []string
 		state gateState
 	}{
-		"3つちょうどなら attached":  {[]string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read"}, gateAttached},
-		"並べ替えていなければ unknown": {[]string{"tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2"}, gateUnknown},
-		"空なら absent":         {nil, gateAbsent},
-		"1つだけなら unknown":     {[]string{"tabp-admin-ci-apply-workload"}, gateUnknown},
+		"4つちょうどなら attached":             {[]string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2"}, gateAttached},
+		"並べ替えていなければ unknown":            {[]string{"tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2", "tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2"}, gateUnknown},
+		"workload-read-2 が無ければ unknown": {[]string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read"}, gateUnknown},
+		"空なら absent":                    {nil, gateAbsent},
+		"1つだけなら unknown":                {[]string{"tabp-admin-ci-apply-workload"}, gateUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1950,7 +1967,7 @@ func Test_permissionsSteps(t *testing.T) {
 			[]string{"NG  apply-identity: list-attached-role-policies を読めないので、統制の policy とメンバーの role の policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{delegatedUnknown},
 			[]string{"NG  apply-identity: list-attached-role-policies を読めないので、IAM Identity Center の policy が付いているかを決められない（呼び出しが失敗: denied）"},
-			[]string{"NG  apply: list-attached-role-policies を読めないので、workload の3つの policy が付いているかを決められない（呼び出しが失敗: denied）"},
+			[]string{"NG  apply: list-attached-role-policies を読めないので、workload の4つの policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{budgetsUnknown},
 		)...), "# 結果: "+strconv.Itoa(permissionsBase+5)+" 件のうち NG 5 件（確かめていない区分 2）"), lines)
 	})
@@ -1985,7 +2002,7 @@ func Test_permissionsSteps(t *testing.T) {
 		lines, err := run(t, permFake(t, okResult(governanceAttached), okResult(`{"AttachedPolicies":[{"PolicyName":"x","PolicyArn":"arn:aws:iam::123456789012:policy/x"}]}`)))
 
 		require.ErrorIs(t, err, errMismatch)
-		assert.Contains(t, lines, "NG  apply の role に付く managed policy が workload の3つの policy ではない（x）")
+		assert.Contains(t, lines, "NG  apply の role に付く managed policy が workload の4つの policy ではない（x）")
 		assert.Contains(t, lines, budgetsUnknown)
 		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+1)+" 件のうち NG 1 件（確かめていない区分 1）", lines[len(lines)-1])
 	})

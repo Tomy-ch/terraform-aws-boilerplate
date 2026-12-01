@@ -47,8 +47,12 @@ locals {
   # account-baseline の管理は3つ目の policy に置く（決定17・21）。
   workload_2_policy_name = "${var.name_prefix}-ci-apply-workload-2"
   workload_2_policy_arn  = "${local.iam_arn_prefix}:policy/${local.workload_2_policy_name}"
-  workload_policy_arns   = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn]
-  boundary_policy_names  = { "ops-notification" = "${var.name_prefix}-ci-boundary-ops-notification" }
+  # env の root がユースケースへ渡す値の読み取りは2つ目の読み取りの policy に置く（決定17・21）。
+  workload_read_2_policy_name = "${var.name_prefix}-ci-apply-workload-read-2"
+  workload_read_2_policy_arn  = "${local.iam_arn_prefix}:policy/${local.workload_read_2_policy_name}"
+  workload_read_policy_arns   = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
+  workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn]
+  boundary_policy_names       = { "ops-notification" = "${var.name_prefix}-ci-boundary-ops-notification" }
   # 決定13。IAM の role と policy を書き込む Allow は、usecase が IAM の名前の先頭に置く小文字の接頭辞に限る。
   usecase_iam_prefixes = { "ops-notification" = "${var.name_prefix}-ops-" }
   boundary_policy_arns = { for k, n in local.boundary_policy_names : k => "${local.iam_arn_prefix}:policy/${n}" }
@@ -201,7 +205,7 @@ locals {
   managed_policy_arns = {
     apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
     apply          = local.workload_policy_arns
-    plan           = concat([local.workload_read_policy_arn], local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
+    plan           = concat(local.workload_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
 
   regional_arn_suffix = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
@@ -262,6 +266,14 @@ locals {
     { Sid = "ReadEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:GetBlockPublicAccessConfiguration", Resource = "*" },
   ]
   baseline_read_statements = concat(local.baseline_account_read_statements, [for s in local.baseline_regional_read_statements : s if local.baseline_supported])
+  # log-archive の鍵は、この provider のリージョンに在ることを前提にする。IAM の Resource に alias の ARN が効くかは公式に無いので、
+  # 鍵の ARN の pattern で限る（決定17）。
+  security_contact_parameter_arn = "arn:${data.aws_partition.current.partition}:ssm:${local.regional_arn_suffix}:parameter/${trimsuffix(var.name_prefix, "-${var.env}")}/account-baseline/security-contact"
+  workload_read_2_statements = concat(
+    [{ Sid = "ReadSecurityContactParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.security_contact_parameter_arn }],
+    [for s in [{ Sid = "ReadAccountIdsParameterForWorkload", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.account_ids_parameter_arn }] : s if local.management],
+    [for id in compact([var.log_archive_account_id]) : { Sid = "DescribeLogArchiveKeys", Effect = "Allow", Action = "kms:DescribeKey", Resource = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${id}:key/*" }],
+  )
   baseline_account_manage_statements = concat([
     { Sid = "PutAlternateContact", Effect = "Allow", Action = "account:PutAlternateContact", Resource = local.account_arn, Condition = { StringEquals = { "account:AlternateContactTypes" = "SECURITY" } } },
     { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
@@ -844,7 +856,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.plan
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat([local.workload_read_policy_arn], local.shared_read_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_read_policy_arns, local.shared_read_policy_arns) } }
     },
     {
       Sid       = "AttachApplyIdentityPolicies"
