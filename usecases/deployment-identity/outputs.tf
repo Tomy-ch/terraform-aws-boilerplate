@@ -34,7 +34,7 @@ output "permissions_boundary_arns" {
 }
 
 output "identity_center_read_policy" {
-  description = "管理アカウントの plan と apply-identity の role が共有する、IAM Identity Center の読み取りの customer managed policy（`<project>-admin-ci-governance-read-2`）の文書（JSON）。`identity_center_instance_arn` が null なら null。"
+  description = "管理アカウントの plan の role に付ける、IAM Identity Center の読み取りの customer managed policy（`<project>-admin-ci-governance-read-2`）の文書（JSON）。apply-identity の role は同じ文を `<project>-admin-ci-apply-identity-governance-3` で持つ。`identity_center_instance_arn` が null なら null。"
   value       = module.github_oidc.governance_read_2_policy
 }
 

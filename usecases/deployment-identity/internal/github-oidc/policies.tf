@@ -188,20 +188,20 @@ locals {
   # 統制の読み取りは、plan と apply-identity の role が共有する policy に置く（決定7・21）。
   governance_read_policy_name = "${var.name_prefix}-ci-governance-read"
   governance_read_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_policy_name}"] : a if local.management]
-  # IAM Identity Center の読み取りは2つ目の共有の policy に置く（決定21）。付与の条件には管理アカウントで常に登録し、
-  # policy は Identity Center のインスタンスを受けたときだけ作る。文を持たない policy は IAM が拒む。
-  governance_read_2_policy_name    = "${var.name_prefix}-ci-governance-read-2"
-  governance_read_2_policy_arns    = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_2_policy_name}"] : a if local.management]
-  shared_read_policy_arns          = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns)
-  attached_shared_read_policy_arns = concat(local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
-  # IAM Identity Center の permission set と割当の作成と設定（決定7）。
+  # IAM Identity Center の読み取りは、plan の role には2つ目の読み取りの policy に置き、apply-identity の role には書き込みと
+  # 同じ governance-3 に置く（決定21）。付与の条件には管理アカウントで常に登録し、policy は Identity Center のインスタンスを
+  # 受けたときだけ作る。文を持たない policy は IAM が拒む。
+  governance_read_2_policy_name = "${var.name_prefix}-ci-governance-read-2"
+  governance_read_2_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_read_2_policy_name}"] : a if local.management]
+  shared_read_policy_arns       = concat(local.governance_read_policy_arns, local.governance_read_2_policy_arns)
+  # IAM Identity Center の permission set と割当の作成と設定と読み取り（決定7・21）。
   governance_3_policy_name = "${var.name_prefix}-ci-apply-identity-governance-3"
   governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_3_policy_name}"] : a if local.management]
 
   managed_policy_arns = {
-    apply_identity = concat(local.apply_identity_policy_arns, local.attached_shared_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
+    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
     apply          = local.workload_policy_arns
-    plan           = concat([local.workload_read_policy_arn], local.attached_shared_read_policy_arns)
+    plan           = concat([local.workload_read_policy_arn], local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
 
   regional_arn_suffix = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
@@ -587,7 +587,7 @@ locals {
       Resource  = local.identity_center_role_arn
       Condition = { ArnEquals = { "iam:PolicyARN" = local.identity_center_managed_policy_arns } }
     },
-    { Sid = "ManageIdentityCenterSamlProvider", Effect = "Allow", Action = ["iam:GetSAMLProvider", "iam:UpdateSAMLProvider"], Resource = "${local.iam_arn_prefix}:saml-provider/AWSSSO_*_DO_NOT_DELETE" },
+    { Sid = "ManageIdentityCenterSamlProvider", Effect = "Allow", Action = ["iam:CreateSAMLProvider", "iam:GetSAMLProvider", "iam:UpdateSAMLProvider"], Resource = "${local.iam_arn_prefix}:saml-provider/AWSSSO_*_DO_NOT_DELETE" },
     { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
     { Sid = "IamListPolicies", Effect = "Allow", Action = "iam:ListPolicies", Resource = "*" },
   ]

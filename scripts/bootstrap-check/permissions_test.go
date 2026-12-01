@@ -188,7 +188,7 @@ var (
 		"apply-identity $icrole [iam:PolicyARN=arn:aws:iam::aws:policy/ReadOnlyAccess]: 1 件が allowed",
 		"apply-identity $icrole [iam:PolicyARN=arn:aws:iam::aws:policy/IAMFullAccess]: 1 件が implicitDeny",
 		"apply-identity $icother: 2 件が implicitDeny",
-		"apply-identity $icsaml: 2 件が allowed",
+		"apply-identity $icsaml: 3 件が allowed",
 		"apply-identity $icsaml: 1 件が implicitDeny",
 	}
 	permSLRDescs = []string{
@@ -327,7 +327,7 @@ const (
 	listInstancesBody    = `{"Instances":[{"InstanceArn":"arn:aws:sso:::instance/ssoins-1234567890abcdef","IdentityStoreId":"d-1234567890"}]}`
 	attachedIdentityKey  = "iam list-attached-role-policies --role-name tabp-admin-ci-apply-identity --output json --region " + testRegion
 	attachedApplyKey     = "iam list-attached-role-policies --role-name tabp-admin-ci-apply --output json --region " + testRegion
-	governanceAttached   = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"},{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}]}`
+	governanceAttached   = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"}]}`
 	workloadAttached     = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"}]}`
 	noneAttached         = `{"AttachedPolicies":[]}`
 )
@@ -549,7 +549,7 @@ var permRowActions = []string{
 	"iam:AttachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/ReadOnlyAccess (string)",
 	"iam:AttachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/IAMFullAccess (string)",
 	"iam:CreateRole iam:PutRolePolicy",
-	"iam:GetSAMLProvider iam:UpdateSAMLProvider",
+	"iam:CreateSAMLProvider iam:GetSAMLProvider iam:UpdateSAMLProvider",
 	"iam:DeleteSAMLProvider",
 	// Chatbot の service-linked role
 	"iam:CreateServiceLinkedRole ; iam:AWSServiceName = management.chatbot.amazonaws.com (string)",
@@ -1875,14 +1875,14 @@ func Test_permissionsSteps(t *testing.T) {
 		})
 	}
 
-	t.Run("Identity Center の policy の片方だけが付いていれば、名前を添えて NG とし、インスタンスを読まない", func(t *testing.T) {
+	t.Run("apply-identity に Identity Center の読み取りの policy が付いていれば、名前を添えて NG とし、インスタンスを読まない", func(t *testing.T) {
 		t.Parallel()
 
-		f := permFake(t, okResult(strings.Replace(governanceAttached, `,{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}`, "", 1)), okResult(workloadAttached))
+		f := permFake(t, okResult(strings.Replace(governanceAttached, `]}`, `,{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}]}`, 1)), okResult(workloadAttached))
 		lines, err := run(t, f)
 
 		require.ErrorIs(t, err, errMismatch)
-		assert.Contains(t, lines, "NG  apply-identity に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている（tabp-admin-ci-apply-identity-governance、tabp-admin-ci-apply-identity-governance-2、tabp-admin-ci-apply-identity-governance-3、tabp-admin-ci-apply-identity-manage、tabp-admin-ci-apply-identity-members）")
+		assert.Contains(t, lines, "NG  apply-identity に、plan の role にだけ付く IAM Identity Center の読み取りの policy が付いている（tabp-admin-ci-apply-identity-governance、tabp-admin-ci-apply-identity-governance-2、tabp-admin-ci-apply-identity-governance-3、tabp-admin-ci-apply-identity-manage、tabp-admin-ci-apply-identity-members、tabp-admin-ci-governance-read-2）")
 		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+1+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 1 件", lines[len(lines)-1])
 		assert.NotContains(t, f.calls, listInstancesKey)
 	})
@@ -1926,7 +1926,7 @@ func Test_permissionsSteps(t *testing.T) {
 	})
 
 	for name, identity := range map[string]awsResult{
-		"absent（どちらも付いていない）":            okResult(strings.NewReplacer(`,{"PolicyName":"tabp-admin-ci-governance-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2"}`, "", `,{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"}`, "").Replace(governanceAttached)),
+		"absent（governance-3 が付いていない）":  okResult(strings.Replace(governanceAttached, `,{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"}`, "", 1)),
 		"unknown（managed policy を読めない）": failed("denied"),
 	} {
 		t.Run("Identity Center の gate が "+name+" なら、インスタンスを読まない", func(t *testing.T) {
@@ -2666,9 +2666,9 @@ func Test_identityCenterGate(t *testing.T) {
 		r     awsResult
 		state gateState
 	}{
-		"2つが付いていれば attached": {okResult(governanceAttached), gateAttached},
-		"付いていなければ absent":    {okResult(noneAttached), gateAbsent},
-		"一覧が配列でなければ unknown": {okResult(`{"AttachedPolicies":{"PolicyName":"tabp-admin-ci-governance-read-2"}}`), gateUnknown},
+		"governance-3 が付いていれば attached": {okResult(governanceAttached), gateAttached},
+		"付いていなければ absent":               {okResult(noneAttached), gateAbsent},
+		"一覧が配列でなければ unknown":            {okResult(`{"AttachedPolicies":{"PolicyName":"tabp-admin-ci-governance-read-2"}}`), gateUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2711,12 +2711,12 @@ func Test_identityCenterGateOf(t *testing.T) {
 		got   []string
 		state gateState
 	}{
-		"書き込みと読み取りの2つが在れば attached": {[]string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read-2"}, gateAttached},
-		"どちらも無ければ absent":           {[]string{"tabp-admin-ci-apply-identity-manage"}, gateAbsent},
-		"空なら absent":                {nil, gateAbsent},
-		"書き込みだけなら unknown":          {[]string{"tabp-admin-ci-apply-identity-governance-3"}, gateUnknown},
-		"読み取りだけなら unknown":          {[]string{"tabp-admin-ci-governance-read-2"}, gateUnknown},
-		"1つ目の統制の読み取りは数えない":          {[]string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read"}, gateUnknown},
+		"governance-3 が在れば attached":     {[]string{"tabp-admin-ci-apply-identity-governance-3"}, gateAttached},
+		"1つ目の統制の読み取りは数えない":               {[]string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read"}, gateAttached},
+		"governance-3 が無ければ absent":      {[]string{"tabp-admin-ci-apply-identity-manage"}, gateAbsent},
+		"空なら absent":                     {nil, gateAbsent},
+		"governance-read-2 が在れば unknown": {[]string{"tabp-admin-ci-apply-identity-governance-3", "tabp-admin-ci-governance-read-2"}, gateUnknown},
+		"governance-read-2 だけでも unknown": {[]string{"tabp-admin-ci-governance-read-2"}, gateUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2725,13 +2725,13 @@ func Test_identityCenterGateOf(t *testing.T) {
 		})
 	}
 
-	t.Run("片方だけなら、付いている名前を理由に持つ NG", func(t *testing.T) {
+	t.Run("governance-read-2 が付いていれば、付いている名前を理由に持つ NG", func(t *testing.T) {
 		t.Parallel()
 
 		g := identityCenterGateOf(n, []string{"tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-governance-read-2"})
 		v, _ := g.ng.eval(nil)
 
-		assert.Equal(t, "apply-identity に、IAM Identity Center の書き込みの policy と読み取りの policy の片方だけが付いている", g.ng.desc)
+		assert.Equal(t, "apply-identity に、plan の role にだけ付く IAM Identity Center の読み取りの policy が付いている", g.ng.desc)
 		assert.Equal(t, verdict{reason: "tabp-admin-ci-apply-identity-manage、tabp-admin-ci-governance-read-2"}, v)
 	})
 }

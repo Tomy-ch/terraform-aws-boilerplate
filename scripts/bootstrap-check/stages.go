@@ -395,9 +395,9 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 
 		switch r {
 		case n.applyIdentity:
-			desc = "role " + n.roleName(r) + " に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りの policy）"
+			desc = "role " + n.roleName(r) + " に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"
 			want = []string{n.roleName(n.applyIdentity + "-governance"), n.roleName(n.applyIdentity + "-governance-2"), n.roleName(n.applyIdentity + "-manage"), n.roleName(n.applyIdentity + "-members"), n.roleName("governance-read")}
-			wantIC = slices.Sorted(slices.Values(append(slices.Clone(want), n.roleName(n.applyIdentity+"-governance-3"), n.roleName("governance-read-2"))))
+			wantIC = slices.Sorted(slices.Values(append(slices.Clone(want), n.roleName(n.applyIdentity+"-governance-3"))))
 		case n.apply:
 			desc = "role " + n.roleName(r) + " に付く managed policy が、workload の3つの policy だけ"
 			want = []string{n.roleName(n.apply + "-workload"), n.roleName(n.apply + "-workload-2"), n.roleName(n.apply + "-workload-read")}
