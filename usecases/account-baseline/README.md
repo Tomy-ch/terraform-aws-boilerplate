@@ -92,7 +92,7 @@ unsupported:
 
 - `audit-evidence`: `bucket_name` と `kms_key_arn` を `config_delivery` に受ける。`audit-evidence` の `writers.config_source_accounts` に、`sandbox` の外の各アカウントの ID が要る
 - `deployment-identity`: 各アカウントの apply の role が、このユースケースの resource を作る権限を持つ。管理は `<project>-<env>-ci-apply-workload-2`、読み取りは `<project>-<env>-ci-apply-workload-read`（plan の role にも付く）に置く。リージョンごとの Action は、repository-wide/ADR-0209 の集合（`modules/default-regions`）の外を `aws:RequestedRegion` の Deny で拒む。アカウントに1つの設定（S3 の Public Access Block・代替の連絡先・password policy）と service-linked role は、リージョンで限らない。password policy の更新は、`DenyGovernanceChange` が管理アカウントでだけ拒む（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定5・13・17）
-- 呼ぶ env の root: 管理アカウントは `env/admin/`、メンバーは #21・#330・#331 が配線する
+- 呼ぶ env の root: 各アカウントの workload root（`env/<env>/`）。呼ぶ配線は #22、dev・stg・prd の root は #330、sandbox の root は #331 が置く
 - リージョンの集合: `modules/default-regions`（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md)）
 - 全リージョンの egress の宣言: account-baseline を呼ぶ env の root を足す変更（#22 PR-6）が、`.github/egress.toml` の `region_set` で宣言する
 - 判断 Issue: #86（sandbox の Config を常駐させない）、#98（常駐層の完了条件）、#472（Chatbot の SLR の持ち主）

@@ -13,6 +13,7 @@
 | --- | --- |
 | リポジトリの管理者 | environment・デプロイブランチ・保護設定の適用、昇格の Pull Request |
 | 管理アカウントの管理者の資格情報（`organization_admin` の permission set か、それに代わるもの）を持つ人 | environment の secret `AWS_ACCOUNT_ID` の設定 |
+| そのメンバーアカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられる人 | workload root の書き込みの人手の作業（3.5） |
 
 [`organization-baseline.md`](organization-baseline.md) の 3.8 でアカウントを作り、3.5 の break-glass の role の確認を終えた後に行う。
 
@@ -21,6 +22,7 @@
 - 各メンバーアカウントに、state Bucket・state の鍵・plan と apply の出力の Bucket・GitHub の OIDC provider・CI の5つの role が在る
 - environment `<env>-plan`・`<env>-apply`・`<env>-apply-identity`・`<env>-unlock-identity`・`<env>-unlock` が在り、それぞれに secret `AWS_ACCOUNT_ID`（そのメンバーアカウントの ID）が在る
 - デプロイブランチ `<env>` が在り、ruleset が保護する
+- 各メンバーアカウントの workload root（`env/<env>`）が `ops-notification` を置き、通知が管理アカウントと同じ Slack の channel に届く
 
 ## 3. 手順
 
@@ -79,3 +81,49 @@
    - `docs/setup/scripts/check-plan-bootstrapping.expected` から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す。[`scripts/check-plan.expected`](scripts/check-plan.expected) には、そのアカウントへの `deny-bootstrap-role` の付与（`aws_organizations_policy_attachment.this["deny-bootstrap-role/<env>"]`）を足す
 2. その Pull Request の CI の `plan-admin-identity` が、そのアカウントの resource の削除を示さないことを確かめ、Pull Request に書く
 3. その Pull Request を admin へ昇格して apply した後、すぐに `removed` block、そのアカウントの provider と TFLint の抑止、`stateful_protection.allow` の `admin-identity` の項目を消す Pull Request を作る。apply で管理からの除外が済むと、許可の宣言の address が state から無くなり、すべての Pull Request の `plan-admin-identity` が `PLAN-STATE-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が変更なしを示すことを確かめ、Pull Request に書く
+
+### 3.5 workload root の経路
+
+メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` のそれぞれである。
+
+メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次の3つに限る。
+
+- Chatbot への Slack の workspace の認可（下の手順1。アカウントごとに1回）
+- 購読の張り直し（`make setup-ops-notification-resubscribe`。下の手順8）
+- 鍵と Topic の人手の削除。CI の apply の role はそれらの削除の権限を持たず、`plan.stateful_protection` も削除の plan を落とす。戻すときは、`conftest/plan/decl.json` の `stateful_protection.allow` に address と理由を足す Pull Request を経てから消す（鍵は削除の予約で、30日待つ）
+
+workload root を足す Pull Request の release への merge の前に行う。
+
+1. そのメンバーアカウントの break-glass の role で、Chatbot に Slack の workspace を認可する（[`ops-notification.md`](ops-notification.md) の 3.2）。workspace は管理アカウントと同じものを選ぶ。使ったことを記録する
+2. workspace と Chatbot の service-linked role を確かめる。workspace-check が出す team ID が、`env/<env>/main.tf` の `chat.slack` の `team_id` と同じであること
+
+   ```sh
+   make setup-ops-notification-workspace-check PROFILE=<そのアカウントの profile> ENV=<env>
+   make setup-ops-notification-chatbot-role-check PROFILE=<そのアカウントの profile> ENV=<env>
+   ```
+
+その Pull Request の release への merge の後に、リポジトリの管理者が次を行う。
+
+3. `<env>-apply`・`<env>-unlock` に secret `AWS_ACCOUNT_ID` が在ることを確かめる。無ければ 3.1 の手順4 の入口で置く（既に在る secret は書かない）
+
+   ```bash
+   make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=<env>-apply,<env>-unlock REPO=<owner>/<リポジトリ>
+   ```
+
+4. `make apply-branch-protection` で、`deploy-<env>` の ruleset に `plan-<env>-workload` を足す。`<env>` への昇格の Pull Request より前に行う
+5. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を昇格の Pull Request に書く
+
+`<env>` への昇格で、次を行う。
+
+6. 昇格の Pull Request の `plan-<env>-workload` が、`ops-notification` の作成だけを示すことを確かめてから merge する
+7. merge の後に、`apply-<env>-identity` と `apply-<env>-workload` がこの順に成功したことを確かめる
+8. 2つの Topic の購読を確かめる（[`ops-notification.md`](ops-notification.md) の 3.4 の手順1）。購読の無い Topic があれば、break-glass の role の profile で張り直し、使ったことを記録する
+
+   ```sh
+   make setup-ops-notification-subscriptions-check PROFILE=<そのアカウントの profile> ENV=<env>
+   make setup-ops-notification-resubscribe PROFILE=<break-glass の role の profile> ENV=<env>
+   ```
+
+9. 次の 9時（Asia/Tokyo）に、channel にそのアカウントの心拍が2通届くことを確かめ、結果を Pull Request に書く。管理アカウントの心拍とは、本文の `env:` で区別する
+10. lock の解除を一度試す。`gh workflow run terraform-lock-hold-<env>.yaml --ref <env>` の run が終わった後に `gh workflow run terraform-unlock-<env>.yaml --ref <env>` を走らせ、`hold-<env>-workload`・`unlock-<env>-workload` が成功し、次の apply の run が変更なしで成功することを確かめる
+11. 次の drift の run で、`drift-<env>-workload` が drift なしで終わることを確かめる

@@ -81,7 +81,7 @@ unsupported:
 
 - 書き手: 組織の trail（#22）、Config（#22）。trail の所有者と置き場が変わると `writers` の値が変わる
 - 通知の Topic: `ops-notification`（#25）
-- アカウント: log-archive のアカウント（#21）。workload root とその CI の経路が入るまで、このユースケースはどの root からも呼ばれない
+- アカウント: log-archive のアカウント。log-archive の workload root（`env/log-archive/`）から呼ぶ配線は #23
 - GuardDuty の finding の書き出し（#361）
 
 ## 検証方法
