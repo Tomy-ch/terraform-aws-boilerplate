@@ -13,7 +13,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      actions: read
     steps:
       - name: Harden the runner
         id: harden-runner
@@ -129,7 +128,7 @@ jobs:
       #
       # `tee` keeps the raw log for the comment step below, which reads it from disk. Nothing unique
       # is dropped from the console: the per-package percentages live in `coverage.out`, which
-      # octocov and `cover-gate` read, and the remaining pass/duration pairs go unused.
+      # `cover-gate` reads, and the remaining pass/duration pairs go unused.
       #
       # REQUIRE_SHELLCHECK turns actions-shellcheck's self-skip into a failure, and REQUIRE_NONROOT
       # does the same for the cases that drop a permission to make a write or a delete fail — those
@@ -152,13 +151,10 @@ jobs:
           exit 0
 
       # A profile written by a run that failed measures whichever packages happened to finish, so
-      # both the report and the gate are read as facts about a codebase that never passed. They are
-      # gated on the clean signal itself rather than on the job's state, which the recorded exit
-      # code above does not reflect.
-      - name: Report Test Coverage
-        if: steps.cover-test.outputs.exit_code == '0'
-        uses: k1LoW/octocov-action@a167dc0dee441b7ffc45e1b862ab55ec0d87f278 # v1
-
+      # the gate would be read as a fact about a codebase that never passed. It is gated on the
+      # clean signal itself rather than on the job's state, which the recorded exit code above does
+      # not reflect.
+      #
       # Coverage below the threshold is an ordinary outcome of an ordinary change, so it reaches
       # the comment the way a failing test does rather than only turning the check red.
       - name: Coverage gate
@@ -192,7 +188,7 @@ jobs:
           gate_code="${GATE_CODE-}"
 
           # The two steps above always exit 0 and every other step that can fail
-          # sits before this one, so `success` here means nothing else went wrong — octocov, a
+          # sits before this one, so `success` here means nothing else went wrong — a
           # `mise install`. Reading it keeps the verdict from claiming a pass on a job that is
           # already red, without enumerating steps whose only report is having failed.
           job_status="${JOB_STATUS-}"

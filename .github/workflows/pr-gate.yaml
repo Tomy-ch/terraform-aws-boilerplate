@@ -286,7 +286,6 @@ jobs:
     uses: ./.github/workflows/go-test.yaml
     permissions:
       contents: read
-      actions: read
       pull-requests: write
 
   call-tidy-check:
