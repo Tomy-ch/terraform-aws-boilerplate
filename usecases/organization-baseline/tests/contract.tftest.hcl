@@ -43,12 +43,13 @@ mock_provider "aws" {
 }
 
 variables {
-  project                      = "tabp"
-  bootstrap_read_principal_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
-  state_bucket_arn             = "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an"
-  plan_output_bucket_arn       = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
-  apply_output_bucket_arn      = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
-  state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  project                         = "tabp"
+  bootstrap_read_principal_arn    = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
+  state_bucket_arn                = "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an"
+  plan_output_bucket_arn          = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
+  apply_output_bucket_arn         = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
+  state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  identity_center_manage_role_arn = "arn:aws:iam::444444444444:role/tabp-admin-ci-apply-identity"
 }
 
 override_data {
@@ -182,6 +183,7 @@ run "identity_center_partition" {
     identity_center = {
       management_assignments = [{ permission_set = "organization_admin", user = "owner" }]
     }
+    identity_center_manage_role_arn = "arn:aws-us-gov:iam::444444444444:role/tabp-admin-ci-apply-identity"
   }
 
   override_module {

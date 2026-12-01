@@ -50,7 +50,8 @@ module "organization_baseline" {
   apply_output_bucket_arn = module.state_backend.apply_output_bucket_arn
   state_key_arn           = module.state_backend.state_key_arn
 
-  identity_center = local.identity_center
+  identity_center                 = local.identity_center
+  identity_center_manage_role_arn = module.deployment_identity.identity_center_manage_role_arn
 }
 
 locals {

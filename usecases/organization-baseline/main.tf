@@ -60,6 +60,7 @@ module "access" {
   member_assignments     = var.identity_center.member_assignments
   bootstrap_bucket_arns  = [var.state_bucket_arn, var.plan_output_bucket_arn, var.apply_output_bucket_arn]
   state_key_arn          = var.state_key_arn
+  manage_role_arn        = var.identity_center_manage_role_arn
 }
 
 # partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。
