@@ -13,25 +13,14 @@ name: Tool Cooldown
 # Short names are resolved by asking `mise registry`, because mise decides which backend a name
 # resolves to and a table kept here would drift silently the next time mise changes.
 
-# Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
 on:
-  pull_request:
   schedule:
     - cron: '45 4 * * 1'
   workflow_dispatch:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: tool-cooldown-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   tool-cooldown:
@@ -138,6 +127,11 @@ jobs:
           go-version-file: scripts/go.mod
           cache: true
           cache-dependency-path: scripts/go.sum
+
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
 
       # `mise registry` is what resolves a short name to its backend, so mise has to be present
       # even though no tool is installed here.

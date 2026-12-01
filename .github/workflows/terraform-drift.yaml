@@ -356,6 +356,7 @@ jobs:
             securityhub.us-west-1.amazonaws.com
             securityhub.us-west-2.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            sso.ap-northeast-1.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -465,6 +466,7 @@ jobs:
             securityhub.us-west-1.amazonaws.com
             securityhub.us-west-2.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            sso.ap-northeast-1.amazonaws.com
 
       # skip ではなく失敗にする（ADR-0602 決定14）。environment admin-plan は保護ブランチと Pull Request の ref を許すので、
       # 定期の起動と手動の起動のほかで、デフォルトブランチのほかの workflow の定義から plan の role を取らせない。

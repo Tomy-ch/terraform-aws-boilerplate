@@ -132,6 +132,34 @@ resource "aws_iam_policy" "governance_read" {
   })
 }
 
+# IAM Identity Center の permission set・付与・割当の読み取り。管理アカウントの plan の role に付ける
+# （deployment-identity/ADR-0201 決定7・21）。
+resource "aws_iam_policy" "governance_read_2" {
+  count = local.identity_center ? 1 : 0
+
+  name = local.governance_read_2_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.identity_center_read_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# IAM Identity Center の permission set・付与・割当の書き込みと読み取り。読みを同じ付与で届け、作成の直後の読み戻しを
+# 作成と同じ反映に揃える（deployment-identity/ADR-0201 決定21）。
+resource "aws_iam_policy" "governance_3" {
+  count = local.identity_center ? 1 : 0
+
+  name = local.governance_3_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = concat(local.identity_center_manage_statements, local.identity_center_read_statements)
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
 resource "aws_iam_policy" "members" {
   count = local.management ? 1 : 0
 
@@ -216,6 +244,13 @@ resource "aws_iam_role_policy_attachment" "governance_read" {
   policy_arn = aws_iam_policy.governance_read[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "governance_3" {
+  count = local.identity_center ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.governance_3[0].arn
+}
+
 resource "aws_iam_role_policy_attachment" "members" {
   count = local.management ? 1 : 0
 
@@ -251,6 +286,13 @@ resource "aws_iam_role_policy_attachment" "plan_governance_read" {
   policy_arn = aws_iam_policy.governance_read[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "plan_governance_read_2" {
+  count = local.identity_center ? 1 : 0
+
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.governance_read_2[0].arn
+}
+
 resource "aws_iam_role_policy_attachments_exclusive" "this" {
   for_each = local.roles
 
@@ -262,12 +304,14 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.governance,
     aws_iam_role_policy_attachment.governance_2,
     aws_iam_role_policy_attachment.governance_read,
+    aws_iam_role_policy_attachment.governance_3,
     aws_iam_role_policy_attachment.members,
     aws_iam_role_policy_attachment.workload,
     aws_iam_role_policy_attachment.workload_read,
     aws_iam_role_policy_attachment.workload_2,
     aws_iam_role_policy_attachment.plan_workload_read,
     aws_iam_role_policy_attachment.plan_governance_read,
+    aws_iam_role_policy_attachment.plan_governance_read_2,
   ]
 }
 

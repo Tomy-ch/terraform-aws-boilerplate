@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
@@ -807,25 +808,27 @@ func Test_exitCode(t *testing.T) {
 
 	// verdicts とは独立に書いた、判定（1）になる失敗の一覧。verdicts から抜けても、余計なものが入っても落ちる。
 	want := map[string]error{
-		"root の資格情報":        errRootCredentials,
-		"state の鍵が無い":       errStateKeyMissing,
-		"state の鍵の食い違い":     errStateKeyMismatch,
-		"plan の失敗":          errPlanFailed,
-		"plan のエラー":         errPlanErrored,
-		"手元の plan の失敗":      errLocalPlan,
-		"Policy の違反（CI）":    errCIPolicy,
-		"Policy の違反":        policyresult.ErrViolation,
-		"権限が表と一致しない":        errCIPermissions,
-		"apply の失敗":         errApplyFailed,
-		"apply の打ち切り":       errApplyTimeout,
-		"assume が通ってしまった":   errAssumeSucceeded,
-		"新しい lock":          errLockFresh,
-		"他人の lock":          errLockForeign,
-		"lock が在る":          errLockExists,
-		"CI の段の失敗":          errCIFailed,
-		"CI の段の未完":          errCIUnfinish,
-		"drift がある":         errDriftFound,
-		"apply と重なった drift": errDriftInconclusive,
+		"root の資格情報":             errRootCredentials,
+		"state の鍵が無い":            errStateKeyMissing,
+		"state の鍵の食い違い":          errStateKeyMismatch,
+		"plan の失敗":               errPlanFailed,
+		"plan のエラー":              errPlanErrored,
+		"手元の plan の失敗":           errLocalPlan,
+		"Policy の違反（CI）":         errCIPolicy,
+		"Policy の違反":             policyresult.ErrViolation,
+		"権限が表と一致しない":             errCIPermissions,
+		"立ち上げを閉じる順序":             bootstrapclose.ErrOrder,
+		"手放す env の plan が数えられない": bootstrapclose.ErrUncounted,
+		"apply の失敗":              errApplyFailed,
+		"apply の打ち切り":            errApplyTimeout,
+		"assume が通ってしまった":        errAssumeSucceeded,
+		"新しい lock":               errLockFresh,
+		"他人の lock":               errLockForeign,
+		"lock が在る":               errLockExists,
+		"CI の段の失敗":               errCIFailed,
+		"CI の段の未完":               errCIUnfinish,
+		"drift がある":              errDriftFound,
+		"apply と重なった drift":      errDriftInconclusive,
 	}
 	assert.Len(t, verdicts, len(want), "verdicts の件数が独立の一覧と合わない")
 	for name, err := range want {
@@ -835,23 +838,24 @@ func Test_exitCode(t *testing.T) {
 		})
 	}
 	for name, err := range map[string]error{
-		"道具を起動できないのは 2":         toolrun.ErrTool,
-		"init の失敗は 2":           errLocalInit,
-		"aws の失敗は 2":            errLocalAWS,
-		"state を読めないのは 2":       errLocalState,
-		"使い方の誤りは 2":             errUsage,
-		"作業ディレクトリの誤りは 2":        workdir.ErrInvalid,
-		"plan の JSON の誤りは 2":    errPlanJSON,
-		"plan が0件なのは 2":         errPlanEmpty,
-		"CI の init の失敗は 2":      errCIInit,
-		"region の不一致は 2":        errRegionMismatch,
-		"Policy の規則の評価が0件なのは 2": policyresult.ErrEmpty,
-		"Policy の評価の件数の食い違いは 2": policyresult.ErrCount,
-		"判定に届かない CI の段は 2":      errCINotEstablished,
-		"権限を評価できないのは 2":         errCIPermissionsRun,
-		"drift の木を決められないのは 2":   errDriftTarget,
-		"一覧を読めない drift の判定は 2":  errDriftOwned,
-		"drift の報告の入力を読めないのは 2": errDriftReport,
+		"道具を起動できないのは 2":          toolrun.ErrTool,
+		"立ち上げを閉じる順序の入力を読めないのは 2": bootstrapclose.ErrInput,
+		"init の失敗は 2":            errLocalInit,
+		"aws の失敗は 2":             errLocalAWS,
+		"state を読めないのは 2":        errLocalState,
+		"使い方の誤りは 2":              errUsage,
+		"作業ディレクトリの誤りは 2":         workdir.ErrInvalid,
+		"plan の JSON の誤りは 2":     errPlanJSON,
+		"plan が0件なのは 2":          errPlanEmpty,
+		"CI の init の失敗は 2":       errCIInit,
+		"region の不一致は 2":         errRegionMismatch,
+		"Policy の規則の評価が0件なのは 2":  policyresult.ErrEmpty,
+		"Policy の評価の件数の食い違いは 2":  policyresult.ErrCount,
+		"判定に届かない CI の段は 2":       errCINotEstablished,
+		"権限を評価できないのは 2":          errCIPermissionsRun,
+		"drift の木を決められないのは 2":    errDriftTarget,
+		"一覧を読めない drift の判定は 2":   errDriftOwned,
+		"drift の報告の入力を読めないのは 2":  errDriftReport,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

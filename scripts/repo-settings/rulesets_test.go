@@ -123,13 +123,10 @@ var (
 		"[\n        \"refs/heads/main\",\n        \"refs/heads/release/**/*\",\n        \"refs/heads/hotfix/**/*\"\n      ]", 1)
 	syncedLines = strings.Replace(linesFixture, oldInclude,
 		"[\n        \"refs/heads/release/**/*\",\n        \"refs/heads/hotfix/**/*\"\n      ]", 1)
-	syncedLegacy = strings.Replace(rulesetFixture, oldInclude,
-		"[\n        \"refs/heads/main\",\n        \"refs/heads/release/**/*\",\n        \"refs/heads/hotfix/**/*\"\n      ]", 1)
 
 	commonSpec = rulesetSpec{path: commonRulesetFile, name: "common", role: roleCommon}
 	linesSpec  = rulesetSpec{path: linesRulesetFile, name: "lines", role: roleLines}
 	deploySpec = rulesetSpec{path: deployMainFile, name: "deploy-main", role: roleDeploy}
-	legacySpec = rulesetSpec{path: legacyRulesetFile, name: "branch-protection", role: roleLegacy}
 )
 
 func lineBranches(deploy ...branchdecl.DeployBranch) branches {
@@ -142,7 +139,7 @@ func Test_specFor(t *testing.T) {
 	t.Run("name はファイル名から .json を除いたもの", func(t *testing.T) {
 		t.Parallel()
 		assert.Equal(t, deploySpec, specFor(deployMainFile, roleDeploy))
-		assert.Equal(t, legacySpec, specFor(legacyRulesetFile, roleLegacy))
+		assert.Equal(t, commonSpec, specFor(commonRulesetFile, roleCommon))
 	})
 }
 
@@ -183,16 +180,14 @@ func Test_readRulesets(t *testing.T) {
 		assert.Equal(t, deployMainFixture, string(got[2].rendered))
 	})
 
-	t.Run("branch-protection.json が在れば、最後に並べて include を生成し直す", func(t *testing.T) {
+	t.Run("古い単一の ruleset の宣言が在っても読まず、common・lines・deploy-* だけを返す", func(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, rulesetFixture)
+		writeFile(t, root, ".github/settings/branch-protection.json", strings.Replace(syncedCommon, `"name": "common"`, `"name": "branch-protection"`, 1))
 		got, err := read(t, root)
 		require.NoError(t, err)
-		require.Len(t, got, 4)
-		assert.Equal(t, legacySpec, got[3].spec)
-		assert.Equal(t, rulesetFixture, string(got[3].current))
-		assert.Equal(t, syncedLegacy, string(got[3].rendered))
+		require.Len(t, got, 3)
+		assert.Equal(t, []rulesetSpec{commonSpec, linesSpec, deploySpec}, []rulesetSpec{got[0].spec, got[1].spec, got[2].spec})
 	})
 
 	cases := []struct {
@@ -241,10 +236,6 @@ func Test_readRulesets(t *testing.T) {
 			t.Helper()
 			writeFile(t, root, linesRulesetFile, strings.Replace(syncedLines, `"include"`, `"included"`, 1))
 		}, errInclude, linesRulesetFile},
-		{"branch-protection.json が ADR-0603 を満たさなければ失敗する", func(t *testing.T, root string) {
-			t.Helper()
-			writeFile(t, root, legacyRulesetFile, strings.Replace(rulesetFixture, `"type": "required_status_checks"`, `"type": "other"`, 1))
-		}, errRulesetPolicy, legacyRulesetFile},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,16 +247,6 @@ func Test_readRulesets(t *testing.T) {
 			assert.ErrorContains(t, err, tc.message)
 		})
 	}
-
-	t.Run("branch-protection.json を読めなければ、無いとは扱わずに失敗する", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		require.NoError(t, os.MkdirAll(filepath.Join(root, legacyRulesetFile), 0o750))
-		_, err := read(t, root)
-		require.Error(t, err)
-		assert.NotErrorIs(t, err, os.ErrNotExist)
-		assert.ErrorContains(t, err, legacyRulesetFile+" の読み取り")
-	})
 
 	t.Run("deploy-* のファイルを読めなければ、無いとは扱わずに失敗する", func(t *testing.T) {
 		t.Parallel()

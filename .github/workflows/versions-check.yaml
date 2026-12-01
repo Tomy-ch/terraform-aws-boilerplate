@@ -1,22 +1,11 @@
 name: Versions Check
 
-# Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
 on:
-  pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: versions-check-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   versions-check:
@@ -134,6 +123,11 @@ jobs:
           go-version-file: scripts/go.mod
           cache: true
           cache-dependency-path: scripts/go.sum
+
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
 
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise

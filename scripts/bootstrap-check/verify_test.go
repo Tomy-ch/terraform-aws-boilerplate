@@ -516,16 +516,16 @@ func Test_verifySteps(t *testing.T) {
 
 		require.NoError(t, err)
 
-		want := permExpected(nil, nil, nil, nil)
+		want := permExpected(nil, nil, nil, nil, nil)
 		for i, l := range want {
 			want[i] = strings.TrimPrefix(l, "ok  ")
 		}
 
 		assert.Equal(t, want, stepTexts(steps))
-		// 鍵 1、2つの role の managed policy の一覧 2、5つの role の inline policy の一覧 5、残る3つの role の managed policy の
-		// 一覧 3（2つは読んだ一覧を使い回す）、apply-identity の4つと apply の3つの managed policy の get-policy と
-		// get-policy-version 14。
-		assert.Len(t, f.calls, 1+2+5+3+14, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書だけを読む")
+		// 鍵 1、2つの role の managed policy の一覧 2、IAM Identity Center のインスタンス 1、5つの role の inline policy の一覧 5、
+		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の5つと apply の3つの managed
+		// policy の get-policy と get-policy-version 16。
+		assert.Len(t, f.calls, 1+2+1+5+3+16, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
 	})
 
 	t.Run("output-policy は、文書を読んで、その段の表を組む", func(t *testing.T) {
@@ -738,12 +738,13 @@ func Test_checkVerify(t *testing.T) {
 		assert.Equal(t, []string{""}, lines)
 	})
 
-	// permissionsNG は、permissiveHandler（すべて allowed、委任管理者の policy は付いていない）に対して、allowed を
+	// permissionsNG は、permissiveHandler（すべて allowed、委任管理者と IAM Identity Center の policy は付いていない）に対して、allowed を
 	// 期待しない行の数を区分ごとに表と独立に数えた和。
 	permissionsNG := 15 + // S3 と IAM
 		8 + // state の鍵
 		14 + 19 + // 統制の構成物（条件つきを含む）
 		5 + // 委任管理者の指定（条件つきは走らない）
+		5 + // IAM Identity Center（条件つきは走らない）
 		3 + // Chatbot の service-linked role
 		12 + 15 + // workload（条件つきを含む）
 		6 + 0 + // budgets（条件つきを含む）
@@ -756,10 +757,10 @@ func Test_checkVerify(t *testing.T) {
 		result string
 	}{
 		{verifyOptions{stage: "stage1"}, "# 結果: 4 件のうち NG 4 件"},
-		{verifyOptions{stage: "before-apply"}, "# 結果: 26 件のうち NG 26 件"},
+		{verifyOptions{stage: "before-apply"}, "# 結果: 28 件のうち NG 28 件"},
 		{verifyOptions{stage: "stage4"}, "# 結果: 25 件のうち NG 23 件"},
 		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 25 件のうち NG 24 件"},
-		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 1）"},
+		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},
 		{verifyOptions{stage: "stage5"}, "# 結果: 5 件のうち NG 4 件"},
 		{verifyOptions{stage: "output-policy", policySource: "live"}, "# 結果: 13 件のうち NG 7 件"},
 		{verifyOptions{stage: "output-policy", policySource: "reference", referenceDir: testReferenceDir}, "# 結果: 13 件のうち NG 7 件"},

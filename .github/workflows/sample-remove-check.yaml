@@ -4,20 +4,10 @@ name: Sample Remove Check
 # 確かめる。印は取り除くときに初めて解釈されるので、壊れた印は派生リポジトリで初めて表に出る。
 
 on:
-  pull_request:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
 
 permissions:
   contents: read
-
-concurrency:
-  group: sample-remove-check-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   sample-remove-check:

@@ -21,6 +21,9 @@ module "deployment_identity" {
 
   bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
   bootstrap_member_account_ids = { security = "111111111111" }
+
+  identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-0000000000000000"
+  identity_center_member_account_ids = { security = "111111111111" }
 }
 
 provider "aws" {

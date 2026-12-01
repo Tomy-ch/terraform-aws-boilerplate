@@ -6,14 +6,8 @@ name: SonarCloud
 # Pull requests only: on the free plan, analysing a branch that is not the organisation's main
 # branch is refused, and reading its quality gate returns 403.
 on:
-  pull_request:
   workflow_dispatch:
   workflow_call:
-    inputs:
-      called:
-        description: workflow_call で呼ばれたこと。呼ばれたときは、走らせるかどうかを呼んだ側が決めます。
-        type: boolean
-        default: true
     secrets:
       SONAR_TOKEN:
         description: SonarCloud の token。未設定なら走査を省き、成功で終えます。
@@ -21,10 +15,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: sonarcloud-${{ github.event_name }}-${{ inputs.called && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   sonarcloud:
@@ -220,7 +210,7 @@ jobs:
   # Separate from the scan so the job that posts to the PR never holds SONAR_TOKEN.
   report:
     needs: sonarcloud
-    if: always() && github.event_name == 'pull_request'
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -317,7 +307,7 @@ jobs:
         shell: bash
 
       - name: Comment SonarCloud result on PR
-        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && github.event_name == 'pull_request'
         continue-on-error: true
         uses: ./.github/actions/upsert-pr-comment
         with:
