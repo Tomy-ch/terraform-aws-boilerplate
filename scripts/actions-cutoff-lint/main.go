@@ -35,7 +35,6 @@ const (
 )
 
 var (
-	// job 直下のキーだけを見ます。ステップの uses: を拾わないよう桁で絞ります。
 	jobLevelUses    = regexp.MustCompile(`^ {4}uses:\s*\S`)
 	jobLevelTimeout = regexp.MustCompile(`^ {4}timeout-minutes:\s*\S`)
 	// ステップのキーは列8に並びます。先頭キーだけは "      - " に続けて同じ列から始まります。
@@ -45,11 +44,10 @@ var (
 	commentUse    = workflow.UsesActionPattern(commentAction, true)
 	// 合格条件から failure() を外しているのは、それが cancelled で false になるためです。
 	// 「status 関数を持つか」で書くと、関数はあるのに打ち切り時は沈黙するステップを取り逃がします。
-	reachesCancelled = regexp.MustCompile(`\b(?:always|cancelled)\s*\(\s*\)`)
+	reachesCancelled = regexp.MustCompile(`(?i)\b(?:always|cancelled)\s*\(\s*\)`)
 	cutOffHeading    = regexp.MustCompile(`CUT OFF`)
 )
 
-// blockScalarHead は、値が次行以降にあることを示す if: の頭です。
 var blockScalarHead = map[string]bool{"": true, ">": true, ">-": true, "|": true, "|-": true}
 
 // 検査対象を1件も持たないまま成功で終えないための番兵。
@@ -159,8 +157,6 @@ func callsCommentAction(step workflow.Step) bool {
 	return false
 }
 
-// conditionOf はステップの if: を読みます。
-//
 // `if: >-` のような折り畳みスカラーでは値が次行以降にあります。ステップ内の後続の深い行を
 // 続きとみなして1つの式へ連結します。
 func conditionOf(step workflow.Step) (locatedValue, bool) {

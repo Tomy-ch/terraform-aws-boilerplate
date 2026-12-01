@@ -500,6 +500,7 @@ locals {
       },
       { Sid = "ReadMemberAccounts", Effect = "Allow", Action = ["organizations:DescribeAccount", "organizations:ListParents", "organizations:ListTagsForResource"], Resource = local.org_account_arns },
       { Sid = "ReadMemberAccountEmails", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.member_account_emails_parameter_arn },
+      { Sid = "ReadIdentityCenterPrincipals", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.identity_center_principals_parameter_arn },
       { Sid = "ReadBreakGlassUsers", Effect = "Allow", Action = ["iam:GetUser", "iam:ListUserTags"], Resource = local.break_glass_user_arns },
       { Sid = "ReadBreakGlassGroup", Effect = "Allow", Action = ["iam:GetGroup", "iam:GetGroupPolicy"], Resource = local.break_glass_group_arns },
       {
@@ -531,7 +532,6 @@ locals {
       Resource = local.identity_center_scope_arns
     },
     { Sid = "ReadIdentityCenterAssignments", Effect = "Allow", Action = "sso:ListAccountAssignments", Resource = concat(local.identity_center_scope_arns, local.identity_center_account_arns) },
-    { Sid = "ReadIdentityCenterPrincipals", Effect = "Allow", Action = "ssm:GetParameter", Resource = local.identity_center_principals_parameter_arn },
   ] : s if local.identity_center]
 
   # permission set の削除は与えない（deployment-identity/ADR-0201 決定3）。
@@ -652,11 +652,12 @@ locals {
         Action   = ["organizations:CreatePolicy", "organizations:DeletePolicy", "organizations:UpdatePolicy"]
         Resource = local.org_policy_arn
       },
+      # 付け先は Root・OU と、アカウントを名指す policy（deny-bootstrap-role は立ち上げを閉じたアカウントに付ける）の account。
       {
         Sid      = "AttachOrganizationPolicies"
         Effect   = "Allow"
         Action   = ["organizations:AttachPolicy", "organizations:DetachPolicy"]
-        Resource = concat(local.org_root_arns, local.org_ou_arns, [local.org_policy_arn])
+        Resource = concat(local.org_root_arns, local.org_ou_arns, local.org_account_arns, [local.org_policy_arn])
       },
       { Sid = "ManageBreakGlassUsers", Effect = "Allow", Action = ["iam:CreateUser", "iam:UpdateUser"], Resource = local.break_glass_user_arns },
       {

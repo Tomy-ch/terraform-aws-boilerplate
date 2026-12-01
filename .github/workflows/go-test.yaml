@@ -220,6 +220,11 @@ jobs:
           cache: true
           cache-dependency-path: scripts/go.sum
 
+      - name: Fetch Go modules
+        uses: ./.github/actions/go-modules
+        with:
+          cache: "false"
+
       # shellcheck: mise.toml holds the pinned version actions-shellcheck's tests are checked
       # against, so the runner's own build is not enough (scripts/README.md, Test Strategy).
       - name: Setup mise and required tools

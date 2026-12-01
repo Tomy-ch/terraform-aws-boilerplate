@@ -133,7 +133,13 @@ var (
 	callWordsRe = regexp.MustCompile(`^\t@\$\(call CI_[A-Z]+_[A-Z_]+,`)
 	profileRe   = regexp.MustCompile(`^(ci-[a-z0-9-]+): TF_LOCAL_PROFILE := \$\(call CI_PROFILE,(` + envWord + `),([a-z-]+)\)$`)
 	defineRe    = regexp.MustCompile(`^define CI_([A-Z_]+)$`)
+	envRe       = regexp.MustCompile(`^` + envWord + `$`)
 )
+
+// ValidEnv は、env が入口の名前の env の形（英小文字と数字の語をハイフンでつないだもの）かを返します。
+func ValidEnv(env string) bool {
+	return envRe.MatchString(env)
+}
 
 // callPrefix は入口の呼び出しの行の字面。読めた入口の件数と突き合わせる（ADR-0702 決定15）。
 const callPrefix = "\t@$(call CI_"

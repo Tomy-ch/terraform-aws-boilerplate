@@ -25,9 +25,7 @@ type toolFunc = toolrun.Func
 const stepMiseLock = "mise-lock"
 
 var (
-	// errLock は mise.lock が mise.toml の宣言と合わないことです。
-	errLock = xerrors.New("mise.lock が mise.toml の宣言と合いません")
-	// errLockFailed は mise lock が 0 以外で終わったことです。
+	errLock       = xerrors.New("mise.lock が mise.toml の宣言と合いません")
 	errLockFailed = xerrors.New("mise lock が失敗しました")
 )
 
@@ -37,8 +35,7 @@ type offGitHubSource struct {
 	prefixes []string
 }
 
-// offGitHubHosts は、GitHub Release の外から配布物を取る backend と、その配布元です。ほかの backend の url は
-// github.com の、backend が名指す owner/repo の Release でなければなりません。
+// offGitHubHosts は、GitHub Release の外から配布物を取る backend と、その配布元です。
 var offGitHubHosts = map[string]offGitHubSource{
 	"core:go":                  {"dl.google.com", []string{"/go/"}},
 	"core:node":                {"nodejs.org", []string{"/dist/"}},
@@ -55,8 +52,7 @@ func command(ctx context.Context, dir string, env []string, _ string, operands .
 }
 
 // lockTools は mise.toml の [tools] のうち、disable_tools に入らない道具のキーを、宣言の順で返します。
-// disable_tools の道具（npm:）は mise が入れないので lock に置かない。素の `mise lock` はそれも lock し、
-// .mise/locks/ に npm の lockfile まで書く。
+// 素の `mise lock` は disable_tools の道具も lock し、.mise/locks/ に npm の lockfile まで書く。
 func lockTools(root string) ([]misetoml.Entry, error) {
 	path := filepath.Join(root, miseFile)
 	entries, err := misetoml.ParseFile(path)
@@ -157,7 +153,7 @@ func checkLock(root string, tables sourceTables) error {
 
 // shortBackends は、mise.toml が短い名前で宣言する道具と、その名前が解決されるべき backend です。lock の backend を
 // 宣言の側から決めた値と突き合わせるために持ちます —— lock が書いた backend を信じると、backend と url を揃えて
-// 別の repo へ向けた lock が通ります。表に無い短い名前は落とします。
+// 別の repo へ向けた lock が通ります。
 var shortBackends = map[string]string{
 	"actionlint":    "aqua:rhysd/actionlint",
 	"golangci-lint": "aqua:golangci/golangci-lint",
@@ -172,20 +168,24 @@ var shortBackends = map[string]string{
 // ここに載る道具は TLS だけで配布元を信じて入る。
 var unverifiedSources = map[string]string{}
 
-// checksumRe は mise.lock の照合値の形です。
-var checksumRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-
-// sourceTables は、取得元の検査と孤児の検査が使う3つの表です。どの表で検めるかを呼び出し側から受けるために
-// 束ねます。
-type sourceTables struct {
-	short, unverified map[string]string
-	offGitHub         map[string]offGitHubSource
+// githubOwners は、github: の backend で取ってよい owner と、その理由です。github: は aqua の registry の定義を
+// 経ずに、名指した repo の Release を取る経路なので、新しい owner が mise.toml の1行だけで入らないようにします。
+var githubOwners = map[string]string{
+	"terraform-linters": "TFLint の公式の org。.tflint.hcl の plugin も同じ org に限る（scripts/tool-cooldown の tflintTrustedOrg）",
 }
 
-// repoTables は、このリポジトリの mise.toml と mise.lock に当てる表です。
-var repoTables = sourceTables{short: shortBackends, offGitHub: offGitHubHosts, unverified: unverifiedSources}
+var checksumRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// orphanEntries は、shortBackends・offGitHubHosts・unverifiedSources のうち、宣言のどの道具にも当たらない
+// sourceTables は、取得元の検査と孤児の検査が使う4つの表です。どの表で検めるかを呼び出し側から受けるために
+// 束ねます。
+type sourceTables struct {
+	short, unverified, githubOwners map[string]string
+	offGitHub                       map[string]offGitHubSource
+}
+
+var repoTables = sourceTables{short: shortBackends, offGitHub: offGitHubHosts, unverified: unverifiedSources, githubOwners: githubOwners}
+
+// orphanEntries は、shortBackends・offGitHubHosts・unverifiedSources・githubOwners のうち、宣言のどの道具にも当たらない
 // エントリを名指します。消えた道具のエントリが残ると、同じ名前の道具が戻ったとき、照合値の免除などが黙って
 // 掛かります。
 func orphanEntries(tools []misetoml.Entry, locked []misetoml.LockEntry, tables sourceTables) []string {
@@ -201,6 +201,17 @@ func orphanEntries(tools []misetoml.Entry, locked []misetoml.LockEntry, tables s
 	for _, key := range slices.Sorted(maps.Keys(tables.short)) {
 		if !declared[key] {
 			problems = append(problems, "shortBackends の "+key+" は mise.toml の [tools] にありません")
+		}
+	}
+	owners := map[string]bool{}
+	for _, t := range tools {
+		if name, ok := strings.CutPrefix(t.Key, "github:"); ok {
+			owners[strings.SplitN(name, "/", 2)[0]] = true
+		}
+	}
+	for _, owner := range slices.Sorted(maps.Keys(tables.githubOwners)) {
+		if !owners[owner] {
+			problems = append(problems, "githubOwners の "+owner+" は mise.toml のどの github: の道具にも当たりません")
 		}
 	}
 	for _, table := range []struct {
@@ -220,7 +231,6 @@ func orphanEntries(tools []misetoml.Entry, locked []misetoml.LockEntry, tables s
 	return problems
 }
 
-// expectedBackend は、mise.toml のキーが解決されるべき backend を返します。
 func expectedBackend(key string, tables sourceTables) (string, bool) {
 	if _, ok := repoOf(key); ok {
 		return key, true
@@ -249,6 +259,12 @@ func checkSources(key string, e misetoml.LockEntry, platforms []string, tables s
 		}
 
 		return nil
+	}
+	if name, ok := strings.CutPrefix(e.Backend, "github:"); ok {
+		owner := strings.SplitN(name, "/", 2)[0]
+		if _, trusted := tables.githubOwners[owner]; !trusted {
+			return []string{fmt.Sprintf("%s の owner %s は githubOwners にありません（足すなら理由とともに表へ）", key, owner)}
+		}
 	}
 
 	var problems []string
@@ -418,7 +434,6 @@ func lockedAction(content []byte) string {
 	return ""
 }
 
-// lockedAssignRe は、ENV と ARG の命令の中の MISE_LOCKED の代入です。
 var lockedAssignRe = regexp.MustCompile(`\bMISE_LOCKED=(\S*)`)
 
 // dockerInstructionRe は、Dockerfile の命令の行の頭です。継続行はこれに当たりません。

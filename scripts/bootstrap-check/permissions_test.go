@@ -84,6 +84,8 @@ var (
 		"apply *: 4 件が implicitDeny",
 		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-3]: 1 件が allowed",
 		"apply $bg: 2 件が explicitDeny",
+		"plan $principals: 1 件が allowed",
+		"apply-identity $principals: 1 件が allowed",
 		"apply $principals: 2 件が explicitDeny",
 		"apply $policy/apply-identity-governance: 1 件が explicitDeny",
 		"apply $ss: 3 件が explicitDeny",
@@ -169,13 +171,11 @@ var (
 	permIdentityCenterGatedDescs = []string{
 		"plan $icps: 4 件が allowed",
 		"plan $icacct: 1 件が allowed",
-		"plan $principals: 1 件が allowed",
 		"plan $icps: 2 件が implicitDeny",
 		"plan $icacct: 1 件が implicitDeny",
 		"plan $principals: 1 件が implicitDeny",
 		"apply-identity $icps: 4 件が allowed",
 		"apply-identity $icacct: 1 件が allowed",
-		"apply-identity $principals: 1 件が allowed",
 		"apply-identity $principals: 1 件が implicitDeny",
 		"apply-identity $icps: 6 件が allowed",
 		"apply-identity $icps: 1 件が implicitDeny",
@@ -309,8 +309,8 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 141
-	identityCenterGated  = 23
+	permissionsBase      = 143
+	identityCenterGated  = 21
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 31
 	delegatedGated       = 18
@@ -453,6 +453,8 @@ var permRowActions = []string{
 	"sso:DescribePermissionSet sso:GetPermissionSet sso:ListAccountAssignments sso:ListInstances",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-3 (string)",
 	"iam:UpdateAssumeRolePolicy iam:AttachRolePolicy",
+	"ssm:GetParameter",
+	"ssm:GetParameter",
 	"ssm:PutParameter ssm:DeleteParameter",
 	"iam:CreatePolicyVersion",
 	"$inst cloudformation:DeleteStackInstances",
@@ -530,13 +532,11 @@ var permRowActions = []string{
 	"iam:UpdateSAMLProvider iam:DeleteSAMLProvider",
 	"sso:DescribePermissionSet sso:GetInlinePolicyForPermissionSet sso:ListManagedPoliciesInPermissionSet sso:ListTagsForResource",
 	"sso:ListAccountAssignments",
-	"ssm:GetParameter",
 	"sso:CreatePermissionSet sso:PutInlinePolicyToPermissionSet",
 	"sso:CreateAccountAssignment",
 	"ssm:PutParameter",
 	"sso:DescribePermissionSet sso:GetInlinePolicyForPermissionSet sso:ListManagedPoliciesInPermissionSet sso:ListTagsForResource",
 	"sso:ListAccountAssignments",
-	"ssm:GetParameter",
 	"ssm:PutParameter",
 	"sso:CreatePermissionSet sso:UpdatePermissionSet sso:AttachManagedPolicyToPermissionSet sso:DetachManagedPolicyFromPermissionSet sso:PutInlinePolicyToPermissionSet sso:DeleteInlinePolicyFromPermissionSet",
 	"sso:DeletePermissionSet",

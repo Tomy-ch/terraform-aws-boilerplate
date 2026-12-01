@@ -1226,6 +1226,12 @@ run "policies" {
         Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/member-account-emails"
       },
       {
+        Sid      = "ReadIdentityCenterPrincipals"
+        Effect   = "Allow"
+        Action   = "ssm:GetParameter"
+        Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/identity-center-principals"
+      },
+      {
         Sid    = "ReadBreakGlassUsers"
         Effect = "Allow"
         Action = ["iam:GetUser", "iam:ListUserTags"]
@@ -1471,6 +1477,7 @@ run "policies" {
         Resource = [
           "arn:aws:organizations::123456789012:root/o-*/r-*",
           "arn:aws:organizations::123456789012:ou/o-*/ou-*",
+          "arn:aws:organizations::123456789012:account/o-*/*",
           "arn:aws:organizations::123456789012:policy/o-*/*/p-*",
         ]
       },
@@ -3234,7 +3241,7 @@ run "governance_follows_data_sources" {
         "arn:aws-us-gov:sso:::account/210987654321",
         "arn:aws-us-gov:sso:::account/111111111111",
       ] &&
-      one([for s in jsondecode(aws_iam_policy.governance_read_2[0].policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterPrincipals"]) == "arn:aws-us-gov:ssm:us-gov-west-1:210987654321:parameter/t4bp/organization-baseline/identity-center-principals" &&
+      one([for s in jsondecode(aws_iam_policy.governance_read[0].policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterPrincipals"]) == "arn:aws-us-gov:ssm:us-gov-west-1:210987654321:parameter/t4bp/organization-baseline/identity-center-principals" &&
       toset([for s in jsondecode(aws_iam_policy.governance_3[0].policy).Statement : s.Resource if contains(["ManageIdentityCenterRoles", "AttachIdentityCenterRolePolicies"], s.Sid)]) == toset(["arn:aws-us-gov:iam::210987654321:role/aws-reserved/sso.amazonaws.com/us-gov-west-1/AWSReservedSSO_t4bp-*"]) &&
       one([for s in jsondecode(aws_iam_policy.governance_3[0].policy).Statement : s.Resource if s.Sid == "ManageIdentityCenterSamlProvider"]) == "arn:aws-us-gov:iam::210987654321:saml-provider/AWSSSO_*_DO_NOT_DELETE" &&
       one([for s in jsondecode(aws_iam_policy.governance_3[0].policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if s.Sid == "AttachIdentityCenterRolePolicies"]) == [
@@ -3697,8 +3704,8 @@ run "identity_center_policies_registered_without_instance" {
   }
 
   assert {
-    condition     = !strcontains(aws_iam_policy.governance_read[0].policy, "sso:Describe") && !strcontains(aws_iam_policy.governance_read[0].policy, "identity-center-principals")
-    error_message = "Identity Center の permission set か主体の parameter の読み取りが、1つ目の統制の読み取りの policy にあります。"
+    condition     = !strcontains(aws_iam_policy.governance_read[0].policy, "sso:Describe")
+    error_message = "Identity Center の permission set の読み取りが、1つ目の統制の読み取りの policy にあります。"
   }
 }
 
@@ -3735,15 +3742,9 @@ run "identity_center_policies" {
             "arn:aws:sso:::account/333333333333",
           ]
         },
-        {
-          Sid      = "ReadIdentityCenterPrincipals"
-          Effect   = "Allow"
-          Action   = "ssm:GetParameter"
-          Resource = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/identity-center-principals"
-        },
       ]
     }
-    error_message = "Identity Center の読み取りの policy が、permission set と割当と主体の parameter の読み取りになっていません。"
+    error_message = "Identity Center の読み取りの policy が、permission set と割当の読み取りになっていません。"
   }
 
   assert {

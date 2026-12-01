@@ -95,6 +95,7 @@ jobs:
             relevant:
               - '.github/workflows/terraform-gates.yaml'
               - '.github/actions/setup-mise/**'
+              - '.github/actions/go-modules/**'
               - 'usecases/**'
               - 'modules/**'
               - 'env/**'

@@ -29,63 +29,6 @@ mock_provider "aws" {
   }
 }
 
-mock_provider "aws" {
-  alias = "security"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "111111111111" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
-# admin_identity_center が、メンバーアカウントの ID を別々の値にして使う。
-mock_provider "aws" {
-  alias = "security_member"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "333333333333" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
-mock_provider "aws" {
-  alias = "log_archive_member"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "444444444444" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
-mock_provider "aws" {
-  alias = "log_archive"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "111111111111" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
 # Identity Center のインスタンスと主体の ID は、人が有効にして置くもので、mock の provider は持たない。
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssoadmin_instances.this
@@ -181,13 +124,6 @@ run "admin_break_glass_arns" {
 run "admin_identity_center" {
   command = plan
 
-  # メンバーの root は、そのアカウントの ID を返す provider で組む。
-  providers = {
-    aws             = aws
-    aws.security    = aws.security_member
-    aws.log_archive = aws.log_archive_member
-  }
-
   assert {
     condition     = module.organization_baseline.identity_center_instance_arn == "arn:aws:sso:::instance/ssoins-0000000000000000"
     error_message = "管理アカウントの identity root が、Identity Center の permission set と割当を組んでいません。"
@@ -231,11 +167,10 @@ run "without_identity_center" {
   override_module {
     target = module.organization_baseline
     outputs = {
-      break_glass_arns          = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
-      account_ids               = { security = "111111111111", "log-archive" = "222222222222" }
-      account_ids_parameter_arn = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
-      # メンバーの provider の mock は、どちらのアカウントも 111111111111 を返す。
-      bootstrapping_account_ids    = { security = "111111111111", "log-archive" = "111111111111" }
+      break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+      account_ids                  = { security = "111111111111", "log-archive" = "222222222222" }
+      account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+      bootstrapping_account_ids    = {}
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null

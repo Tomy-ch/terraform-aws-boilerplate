@@ -108,6 +108,36 @@ func Test_command(t *testing.T) {
 	}
 }
 
+func Test_getObjectCommand(t *testing.T) {
+	t.Parallel()
+
+	t.Run("値を option の値にした引数で get-object を起動し、--cli-input-json を使わない", func(t *testing.T) {
+		t.Parallel()
+		c := command(context.Background(), "/x", []string{"A=1"}, stepS3GetObject, "b", "k.tflock", `"e"`, "123456789012")
+		require.NoError(t, c.Err)
+		assert.Equal(t, []string{"aws", "s3api", "get-object", "--bucket=b", "--key=k.tflock", `--if-match="e"`, "--expected-bucket-owner=123456789012", "--output", "json", "lock.json"}, c.Args)
+		assert.Equal(t, "/x", c.Dir)
+		assert.Equal(t, []string{"A=1"}, c.Env)
+	})
+
+	t.Run("operand が4つでなければ起動しない", func(t *testing.T) {
+		t.Parallel()
+		for _, ops := range [][]string{nil, {"b", "k", "e"}, {"b", "k", "e", "a", "x"}} {
+			c := command(context.Background(), "/x", nil, stepS3GetObject, ops...)
+			require.Error(t, c.Err, ops)
+		}
+	})
+
+	// option の値として1つの引数に置くので、- で始まる値も option と読まれない。
+	t.Run("- で始まる値も option の値のまま渡す", func(t *testing.T) {
+		t.Parallel()
+		c := command(context.Background(), "/x", nil, stepS3GetObject, "--b", "-k", "e", "a")
+		require.NoError(t, c.Err)
+		assert.Equal(t, "--bucket=--b", c.Args[3])
+		assert.Equal(t, "--key=-k", c.Args[4])
+	})
+}
+
 func Test_commandAt(t *testing.T) {
 	t.Parallel()
 
@@ -185,13 +215,18 @@ func Test_localRoot(t *testing.T) {
 		got, err = localRoot("b", "admin", "workload")
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join("b", "env", "admin"), got)
+		got, err = localRoot("b", "log-archive", "identity")
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join("b", "env", "log-archive", "identity"), got)
 	})
 
 	t.Run("形の違う env と root は失敗する", func(t *testing.T) {
 		t.Parallel()
-		_, err := localRoot("b", "Admin/..", "identity")
-		require.ErrorIs(t, err, errToken)
-		_, err = localRoot("b", "admin", "x")
+		for _, env := range []string{"Admin/..", "-x", "x-"} {
+			_, err := localRoot("b", env, "identity")
+			require.ErrorIs(t, err, errToken, env)
+		}
+		_, err := localRoot("b", "admin", "x")
 		require.ErrorIs(t, err, errUsage)
 	})
 }

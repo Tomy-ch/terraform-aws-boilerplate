@@ -67,6 +67,7 @@ supported:
 - 1つのアカウントに1つの plan の出力の Bucket を置き、そのアカウントの root の CI の plan と apply の全文を保持日数のあいだ残す構成
 - 1つのアカウントに1つの apply の出力の Bucket を置き、そのアカウントの workload root の CI の apply の全文を保持日数のあいだ残す構成
 - メンバーアカウントで、管理アカウントの identity root が、立ち上げの中のアカウント（`organization-baseline` の `bootstrapping`）への provider で呼ぶ構成（[メンバーアカウントの立ち上げ 手順書](../../docs/setup/member-bootstrap.md)）
+- メンバーアカウントの identity root（`env/<env>/identity`）が、管理アカウントの identity root が作った構成物を `import` block で取り込んで呼ぶ構成（同手順書の 3.3）
 
 unsupported:
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -60,7 +61,7 @@ func stateKey(project, env, region, account string, aliasesJSON, encryptionJSON 
 		return "", errStateKeyMissingArg
 	}
 
-	if !tokenPattern.MatchString(project) || !tokenPattern.MatchString(env) {
+	if !tokenPattern.MatchString(project) || !cientry.ValidEnv(env) {
 		return "", errToken
 	}
 

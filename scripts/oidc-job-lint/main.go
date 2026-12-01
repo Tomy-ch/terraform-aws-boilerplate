@@ -157,9 +157,9 @@ var (
 	orderCheck  = makeRun(`resource-order-check`)
 	layerCheck  = makeRun(`layer-check`)
 	rootCheck   = makeRun(`root-check`)
-	// status の関数・論理和・否定は、検出の失敗を越えて job を走らせうる。!= は比較なので除く。
-	statusEscape = regexp.MustCompile(`\b(?:always|cancelled|failure)\(\)|\|\||!(?:[^=]|$)`)
-	pushPaths    = regexp.MustCompile(`^\s+["']?paths(?:-ignore)?["']?[ \t]*:`)
+	// 論理和と否定は、status の関数（workflow.StatusFunc）と同じく、検出の失敗を越えて job を走らせうる。!= は比較なので除く。
+	orNot     = regexp.MustCompile(`\|\||!(?:[^=]|$)`)
+	pushPaths = regexp.MustCompile(`^\s+["']?paths(?:-ignore)?["']?[ \t]*:`)
 	// tf-job-lint と同じく、サブコマンドを列挙しない。terraform を入れる行（mise の tools）は起動ではないので含めない。
 	// local.mk の init-* / plan-* も terraform を走らせる。それ以外の名前の make のターゲットは字面からは選べない。
 	runsTerraform = regexp.MustCompile(`\bmake\b.*\s(?:tf|init|plan)-|(?:^|[\s;&|(/"'])(?:terraform|tofu)["']?(?:\s|$)`)
@@ -1347,7 +1347,7 @@ func checkDetection(job workflow.Job, jobs []workflow.Job, finding func(int, str
 	if !ok || drift {
 		return findings
 	}
-	if statusEscape.MatchString(cond) {
+	if escapesFailure(cond) {
 		findings = append(findings, finding(at, "job の if: に status の関数・|| ・! を置かないでください。検出の失敗を越えて走ります"))
 	}
 	if !slices.ContainsFunc(detectors, func(d workflow.Job) bool { return requiresSuccess(cond, d.ID) }) {
@@ -1847,6 +1847,11 @@ func makeRun(target string) *regexp.Regexp {
 	return regexp.MustCompile(`^ {6}(?:- | {2})["']?run["']?[ \t]*:[ \t]*make(?:\s+-k)?` + mode + `\s+` + target + mode + `[ \t]*$`)
 }
 
+// escapesFailure は、job の if: が status の関数・論理和・否定のどれかを持ち、検出の失敗を越えて走りうるかを返します。
+func escapesFailure(cond string) bool {
+	return workflow.StatusFunc.MatchString(cond) || orNot.MatchString(cond)
+}
+
 // requiresSuccess は、if: の式が && で結んだ項の1つとして、そのまま needs.<id>.result == 'success' を持つかを返します。
 // 括弧で包んだ比較は、別の比較に使われうるので認めません。
 func requiresSuccess(cond, id string) bool {
@@ -2193,7 +2198,7 @@ func checkDriftTree(job workflow.Job, env, envRoot string, jobs []workflow.Job, 
 	if !slices.ContainsFunc(strings.Split(ifExpression(cond), "&&"), func(term string) bool { return promoted.MatchString(strings.TrimSpace(term)) }) {
 		findings = append(findings, finding(at, "drift の job の if: に needs.%s.outputs.%s == 'true' を含めてください。昇格の前の木には drift の入口がありません", target, output))
 	}
-	if statusEscape.MatchString(cond) {
+	if escapesFailure(cond) {
 		findings = append(findings, finding(at, "drift の job の if: に status の関数・|| ・! を置かないでください。検出と木の解決の失敗を越えて走ります"))
 	}
 	for _, id := range []string{target, gateID} {
