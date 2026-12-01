@@ -3229,7 +3229,7 @@ run "governance_follows_data_sources" {
   }
 
   assert {
-    condition     = jsonencode(sort(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns))) == jsonencode(["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-3", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read-2"])
+    condition     = jsonencode(sort(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns))) == jsonencode(["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-3", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read"])
     error_message = "apply-identity の role に付く manage と統制とメンバーの role と Identity Center の policy の ARN が、partition・アカウント・name_prefix から組まれていません。"
   }
 
@@ -3687,7 +3687,7 @@ run "identity_center_policies_registered_without_instance" {
 
   assert {
     condition = (
-      length(aws_iam_policy.governance_3) + length(aws_iam_policy.governance_read_2) + length(aws_iam_role_policy_attachment.governance_3) + length(aws_iam_role_policy_attachment.governance_read_2) + length(aws_iam_role_policy_attachment.plan_governance_read_2) == 0 &&
+      length(aws_iam_policy.governance_3) + length(aws_iam_policy.governance_read_2) + length(aws_iam_role_policy_attachment.governance_3) + length(aws_iam_role_policy_attachment.plan_governance_read_2) == 0 &&
       contains(one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if s.Sid == "AttachApplyIdentityPolicies"]), "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3") &&
       contains(one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if s.Sid == "AttachApplyIdentityPolicies"]), "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2") &&
       contains(one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition.ArnEquals["iam:PolicyARN"] if s.Sid == "AttachPlanReadPolicy"]), "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2")
@@ -3709,8 +3709,8 @@ run "identity_center_policies_registered_without_instance" {
   }
 }
 
-# deployment-identity/ADR-0201 決定3・4・7・21 と表。Identity Center のインスタンスを受けると、読み取りを共有の
-# governance-read-2 に、書き込みを apply-identity の governance-3 に置き、両方を付ける。
+# deployment-identity/ADR-0201 決定3・4・7・21 と表。Identity Center のインスタンスを受けると、plan の role には読み取りを
+# governance-read-2 で、apply-identity の role には書き込みと同じ読み取りを governance-3 で付ける。
 run "identity_center_policies" {
   command = apply
 
@@ -3814,21 +3814,44 @@ run "identity_center_policies" {
         {
           Sid      = "ManageIdentityCenterSamlProvider"
           Effect   = "Allow"
-          Action   = ["iam:GetSAMLProvider", "iam:UpdateSAMLProvider"]
+          Action   = ["iam:CreateSAMLProvider", "iam:GetSAMLProvider", "iam:UpdateSAMLProvider"]
           Resource = "arn:aws:iam::123456789012:saml-provider/AWSSSO_*_DO_NOT_DELETE"
         },
         { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
         { Sid = "IamListPolicies", Effect = "Allow", Action = "iam:ListPolicies", Resource = "*" },
+        {
+          Sid      = "ReadIdentityCenterPermissionSets"
+          Effect   = "Allow"
+          Action   = ["sso:DescribePermissionSet", "sso:GetInlinePolicyForPermissionSet", "sso:ListManagedPoliciesInPermissionSet", "sso:ListTagsForResource"]
+          Resource = ["arn:aws:sso:::instance/ssoins-1234567890abcdef", "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/*"]
+        },
+        {
+          Sid    = "ReadIdentityCenterAssignments"
+          Effect = "Allow"
+          Action = "sso:ListAccountAssignments"
+          Resource = [
+            "arn:aws:sso:::instance/ssoins-1234567890abcdef",
+            "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/*",
+            "arn:aws:sso:::account/123456789012",
+            "arn:aws:sso:::account/111111111111",
+            "arn:aws:sso:::account/333333333333",
+          ]
+        },
       ]
     }
-    error_message = "governance-3 の文書が、permission set・付与・割当の作成と設定と、管理アカウントの Identity Center の role と SAML provider への書き込みになっていません。"
+    error_message = "governance-3 の文書が、permission set・付与・割当の作成と設定と読み取りと、管理アカウントの Identity Center の role と SAML provider への書き込みになっていません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.governance_3[0].policy).Statement : s if contains(["ReadIdentityCenterPermissionSets", "ReadIdentityCenterAssignments"], s.Sid)] == jsondecode(aws_iam_policy.governance_read_2[0].policy).Statement
+    error_message = "apply-identity の governance-3 の Identity Center の読み取りが、plan の role の governance-read-2 と同じ文になっていません。"
   }
 
   assert {
     condition = (
       aws_iam_policy.governance_3[0].name == "tabp-admin-ci-apply-identity-governance-3" &&
       aws_iam_policy.governance_read_2[0].name == "tabp-admin-ci-governance-read-2" &&
-      [for a in [aws_iam_role_policy_attachment.governance_3[0], aws_iam_role_policy_attachment.governance_read_2[0], aws_iam_role_policy_attachment.plan_governance_read_2[0]] : a.role] == [aws_iam_role.apply_identity.name, aws_iam_role.apply_identity.name, aws_iam_role.this["plan"].name]
+      [for a in [aws_iam_role_policy_attachment.governance_3[0], aws_iam_role_policy_attachment.plan_governance_read_2[0]] : a.role] == [aws_iam_role.apply_identity.name, aws_iam_role.this["plan"].name]
     )
     error_message = "governance-3 と governance-read-2 の名前か、付ける role が違います。"
   }
@@ -3841,7 +3864,6 @@ run "identity_center_policies" {
         "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2",
         "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members",
         "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read",
-        "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2",
         "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3",
       ]) &&
       aws_iam_role_policy_attachments_exclusive.this["plan"].policy_arns == toset([
@@ -3850,7 +3872,7 @@ run "identity_center_policies" {
         "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2",
       ])
     )
-    error_message = "governance-3 と governance-read-2 が排他の attachment に載っていません。"
+    error_message = "governance-3 が apply-identity の、governance-read-2 が plan の role の排他の attachment に載っていないか、governance-read-2 が apply-identity に載っています。"
   }
 }
 
