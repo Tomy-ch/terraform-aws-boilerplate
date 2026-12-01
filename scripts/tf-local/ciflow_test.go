@@ -1428,7 +1428,12 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		"root の宣言が壊れている": func(t *testing.T, root string) {
 			require.NoError(t, os.WriteFile(filepath.Join(root, bootstrapclose.DeclFile), []byte("{"), 0o600))
 		},
-		"管理アカウントの identity root が無い": func(t *testing.T, root string) { require.NoError(t, os.RemoveAll(filepath.Join(root, "env", "admin"))) },
+		"管理アカウントの identity root が無い": func(t *testing.T, root string) {
+			r, err := os.OpenRoot(root)
+			require.NoError(t, err)
+			defer func() { _ = r.Close() }()
+			require.NoError(t, r.RemoveAll(filepath.Join("env", "admin")))
+		},
 	} {
 		t.Run(name+"なら読めない", func(t *testing.T) {
 			t.Parallel()
