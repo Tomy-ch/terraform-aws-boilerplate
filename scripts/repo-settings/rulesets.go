@@ -15,15 +15,12 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// 役割ごとの ruleset の宣言の置き場（ADR-0603 決定35）。common.json と lines.json は人が書き、include の区間だけを
-// 生成する。deploy-<branch>.json はファイル全体を生成する。
+// 役割ごとの ruleset の宣言の置き場（ADR-0603 決定35）。生成する範囲は .github/settings/README.md の rulesets/ 節。
 const (
 	rulesetsDir       = ".github/settings/rulesets"
 	commonRulesetFile = rulesetsDir + "/common.json"
 	linesRulesetFile  = rulesetsDir + "/lines.json"
 	deployRulesetStem = "deploy-"
-	// legacyRulesetFile は、役割ごとの ruleset と並べて適用し突き合わせる単一の ruleset の宣言。在るときだけ読む。
-	legacyRulesetFile = ".github/settings/branch-protection.json"
 )
 
 // ruleset の役割。役割が、Static Analysis で課す規則と include の生成の仕方を決める。
@@ -31,7 +28,6 @@ const (
 	roleCommon = "common"
 	roleLines  = "lines"
 	roleDeploy = "deploy"
-	roleLegacy = "legacy"
 )
 
 // env を持つデプロイブランチの ruleset が、plan の前と後に required とする context（ADR-0603 決定31・37）。
@@ -64,7 +60,7 @@ type rulesetDecl struct {
 }
 
 // readRulesets は ruleset の宣言をすべて読み、検証し、生成し直します。順は common、lines、デプロイブランチの宣言の順の
-// deploy-*、在れば branch-protection です。書き込みはしません。
+// deploy-* です。書き込みはしません。
 func readRulesets(root string, b branches) ([]rulesetDecl, error) {
 	checks, err := readChecks(root)
 	if err != nil {
@@ -93,17 +89,6 @@ func readRulesets(root string, b branches) ([]rulesetDecl, error) {
 		return nil, err
 	}
 	out = append(out, deploys...)
-	legacy, err := os.ReadFile(filepath.Clean(filepath.Join(root, legacyRulesetFile)))
-	switch {
-	case err == nil:
-		d, err := renderAuthored(specFor(legacyRulesetFile, roleLegacy), legacy, rulesetIncludes(b))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	case !xerrors.Is(err, os.ErrNotExist):
-		return nil, xerrors.Wrapf(err, "%s の読み取り", legacyRulesetFile)
-	}
 	if err := checkStaleRulesets(root, out); err != nil {
 		return nil, err
 	}

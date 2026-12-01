@@ -186,7 +186,6 @@ var requiredRules = map[string][]string{
 	roleCommon: {"deletion", "non_fast_forward", "pull_request"},
 	roleLines:  {"required_status_checks"},
 	roleDeploy: {"required_status_checks"},
-	roleLegacy: {"deletion", "non_fast_forward", "pull_request", "required_status_checks"},
 }
 
 // checkRuleset は保護設定の宣言が、spec の役割について ADR-0603 決定21-23・34 の Static Analysis の項目を満たすかを

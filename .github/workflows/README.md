@@ -12,9 +12,9 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 | --- | --- | --- |
 | Pull Request の gate | 線と env を持たないデプロイブランチ宛の Pull Request | `pr-gate.yaml` が、その Pull Request で走るべき検査を呼び、lint / テスト / 宣言と実体のずれで merge を止める |
 | 線の検証 | 線への push | `line-verify.yaml` が、木だけで決まる検査を path で絞らずにすべて走らせる。デプロイブランチへの昇格はその成功を待つ |
-| デプロイブランチへの経路 | すべての Pull Request | `deploy-gate.yaml` が、デプロイブランチへ入る commit の出所と、env の plan を報告する |
-| 供給網のクールダウン | Pull Request と週次 | 公開直後のバージョンの採用を窓で止め、バイパスの期限を回収する |
-| 走査 | Pull Request と週次（`<x>-schedule.yaml`） | 秘密・誤設定・依存の脆弱性・workflow 自身の穴を報告する |
+| デプロイブランチへの経路 | env を持つデプロイブランチ宛の Pull Request | `deploy-gate.yaml` が、デプロイブランチへ入る commit の出所と、env の plan を報告する |
+| 供給網のクールダウン | Pull Request（gate が呼ぶ）と週次 | 公開直後のバージョンの採用を窓で止め、バイパスの期限を回収する |
+| 走査 | Pull Request（gate が呼ぶ）と週次（`<x>-schedule.yaml`） | 秘密・誤設定・依存の脆弱性・workflow 自身の穴を報告する |
 | リポジトリの衛生 | Pull Request（gate が呼ぶ） | 綴りと `.editorconfig` の宣言とのずれで merge を止める |
 | 供給網の衛生の報告 | 週次と既定ブランチ（線のどれか）への push | OpenSSF Scorecard の所見を code scanning へ送る。何も止めない |
 | 上流の報告 | 週次と手動 | 宣言より新しい版や、手で写した一覧と上流とのずれを issue へ書く。何も止めない |
@@ -85,12 +85,14 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 
 ### デプロイブランチへの経路
 
-`deploy-gate.yaml` は、env を持つデプロイブランチの ruleset が直接 required とする context を、native の job で
-報告する。reusable workflow の中の job の context には caller の名前が前に付き、required の名前と合わない。
+`deploy-gate.yaml` は、env を持つデプロイブランチ（印 `# branch-set: deploy-env`）宛の Pull Request で起動し、その
+ruleset（`deploy-<branch>`）が直接 required とする context を、native の job で報告する。reusable workflow の中の
+job の context には caller の名前が前に付き、required の名前と合わない。昇格の Pull Request はコードの検査を
+走らせ直さず、線の検証の `line-gate` を待つ（「線の検証」）。
 
 | job | 報告するもの |
 | --- | --- |
-| `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。デプロイブランチ宛でない Pull Request では「対象外」と出力して成功する |
+| `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。base が env を持つデプロイブランチでなければ「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
 | `plan-security-identity`・`plan-log-archive-identity` | メンバーアカウントの env の identity root の plan（「plan の job」） |
 
@@ -98,9 +100,12 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
   書き換えられない。job の定義そのものは Pull Request の側のもので、書き換えうる。`deploy-gate.yaml` と
   `scripts/repo-settings/` は code owner の対象に置く（ADR-0603 の保証しないこと）
-- 判定は base に依るので、`deploy-gate.yaml` は `pull_request` の `edited`（base の付け替えを含む）でも走り直す。
-  付け替える前の「対象外」の成功が、付け替えた後のデプロイブランチ宛の Pull Request を通さない
-- `call-trivy-release-gate` は、デプロイブランチ宛の Pull Request で `trivy-release-gate.yaml` を呼ぶ
+- 判定は base に依るので、`deploy-gate.yaml` は `pull_request` の `edited`（base の付け替えを含む）でも起動する。
+  env を持つデプロイブランチへ base を付け替えた Pull Request で、付け替えた後の base で判定する。`types` が
+  `opened`・`synchronize`・`reopened`・`edited` を含むことは `make required-check-lint` が見る
+- `call-trivy-release-gate` は `trivy-release-gate.yaml` を条件なしで呼ぶ。起動の `branches:` が base を env を持つ
+  デプロイブランチに限るためである。env を持たないデプロイブランチ宛の Pull Request では、gate が `checks.json` の
+  `bases` に従って呼ぶ
 
 ### 直接 required とする context は必ず報告される
 
@@ -115,7 +120,8 @@ ruleset が直接 required とする context は、merge の前に**報告され
 - 直接 required とする各 context を報告する job がちょうど1つあり、reusable workflow を呼ばず、`name:` を持たず、
   その workflow が `workflow_call` を持たず、`pull_request` が上の形であること。`branches:` を置くなら、その印の
   集合は context を required とする ruleset の対象と同じもの（`lines` は `gate`、`deploy-<branch>` は `deploy-env`）
-  であること。古い宣言にも在る context はフィルタ無しを求められるので、印の集合を課さない
+  であること。`deploy-<branch>` の ruleset が required とする context の workflow は、`pull_request` の `types` に
+  `opened`・`synchronize`・`reopened`・`edited` を持つこと
 - 線の ruleset の required が `gate` の1つだけであること
 - `pr-gate.yaml` と `line-verify.yaml` の `call-<name>` の job の集合が、それぞれが呼ぶべき宣言の検査と両方向で
   一致し、`gate`・`line-gate` の `needs` がそれらをすべて持ち、`if:` が `always()` であること
@@ -126,30 +132,26 @@ ruleset が直接 required とする context は、merge の前に**報告され
   `${{ secrets.<名前> }}` を渡す形に限ること。`pr-gate.yaml` では `needs: changes` と、自分の名前を
   `contains(fromJSON(needs.changes.outputs.run), '<name>')` で見る決まった形の `if:` を持ち、`line-verify.yaml`
   では `if:` を持たないこと
-- `checks.json` が名指す workflow が `workflow_call` を持ち、concurrency の group に `github.workflow`（索引の記法を含む）を含まないこと
-  —— 呼ばれた workflow の中では caller の名前になり、同じ gate が呼ぶ検査どうしが互いを取り消す
+- `checks.json` が名指す workflow が、下の「gate が呼ぶ workflow」の形であること
 - `line-verify.yaml` が push だけで起動し、job の id `gate`・`line-gate` がそれぞれの workflow の外に無く、
   `call-<name>` の id が required の context と同じ名前でないこと
 
-### 必須検査はすべての Pull Request で報告される（並行期間）
+### gate が呼ぶ workflow
 
-**この節は並行期間の間だけの形で、後の変更で外す。** 外す条件は、新しい ruleset の適用と、新旧の判定の照合が
-済んだときである。
+`checks.json` が名指す workflow は、`pr-gate.yaml`・`line-verify.yaml`・`<x>-schedule.yaml` から `workflow_call` で
+呼ばれる。走らせるかどうかは呼び手が決め、呼ばれた workflow は自身の条件で skip しない（ADR-0603 決定16・17・19）。
 
-- 古い単一の ruleset の宣言 [`branch-protection.json`](../settings/branch-protection.json) が残り、`rulesets/` と
-  並べて適用される。それが required とする context を報告するため、各検査の workflow は `pull_request` の起動を
-  残し、`workflow_call` の入力 `called` を持つ。呼ばれたときは、中の path の判定（job `changes`）を外す
-- 古い宣言の context を報告する workflow は `pull_request` を絞らず、起動条件を job の `if:` に置く —— `if:` で
-  skip された job は `skipped` を報告し、required check はそれを成功として数える。path で絞る workflow は
-  [`dorny/paths-filter`](https://github.com/dorny/paths-filter) の `changes` job で条件を計算し、報告する job を
-  fail open（`!cancelled() && needs.changes.outputs.relevant != 'false'`）でゲートする。`relevant` は、フィルタが
-  判定に届かなかったとき（呼ばれて `changes` が skip されたときを含む）空になり、空は `false` ではないので仕事は
-  走る。`push` 側の起動は自分の `paths:` を保つ
-- 古い宣言の `deploy-source-check`・`plan-admin-identity`・`plan-admin-workload` を報告する job は、`deploy-gate.yaml`
-  の同名の job である。この workflow は base で絞らずに起動し、その job も base で skip しない
-- `make required-check-lint` は、古い宣言の context ごとに報告する job がちょうど1つで、その workflow の
-  `pull_request` にフィルタが無いことを見る。呼ばれる workflow の `pull_request` の起動と job の `if:` は、古い宣言が
-  在る間は違反にせず、無くなれば違反にする
+- **`pull_request` で起動しない。** Pull Request の検査は gate の run の中で走り、検査ごとの run を持たない。
+  `push`（保護ブランチへの merge の後の code scanning など）と `schedule` の起動は、その workflow 自身が持ってよい
+- **job の `if:` は値がちょうど `always()` のものだけを置ける。** 呼ばれた workflow が job を自身の条件で skip
+  すると、検査しないまま呼び出しが成功で終わる。`always()` は job を走らせる側の条件で、skip を作らない
+  - `sonarcloud.yaml` の `report` がこれを持つ。走査の失敗も Pull Request へ書くためで、イベントは Pull Request へ書く step の `if:` で見る <!-- sample:line -->
+- **concurrency を持たない。** 呼ばれた workflow の concurrency の group は呼び手の `github` で評価されるので、
+  呼び手か、同じ ref のほかの呼び手（線への push の `line-verify.yaml` と、同じ workflow 自身の `push` の起動）と
+  取り消しの group を共有しうる。呼ばれた run の取り消しは呼び手の group が担う。単独の `push`・`schedule` の
+  run は、同じ ref の後の run に取り消されない
+
+形は `make required-check-lint` が見る。
 
 ## Terraform を実行する job
 
@@ -157,9 +159,10 @@ ruleset が直接 required とする context は、merge の前に**報告され
 
 `terraform` を AWS credentials 付きで実行する job は、インフラ内コードの検出の成功に依存させる
 （ADR-0601 決定9、ADR-0103）。`needs:` は workflow をまたげないので、その job を置く workflow の中に
-`make infra-code-gate` を走らせる job を置き、`needs:` で依存する。条件は
-`needs.<id>.result == 'success'` と書き、上の fail open の形を使わない —— fail open で書くと、検出が
-落ちても credentials を伴う job が走る。検出の job は、その workflow の中で path で絞らない。判定を変える入力
+`make infra-code-gate` を走らせる job を置き、`needs:` で依存する。job の `if:` を持つなら
+`needs.<id>.result == 'success'` を含め、status の関数（`always()`・`!cancelled()` など）・論理和・否定を置かない
+—— 置くと、検出が落ちても credentials を伴う job が走る。gate が呼ぶ workflow の job は `if:` を持たず、`needs`
+の暗黙の成功の条件で待つ。検出の job は、その workflow の中で path で絞らない。判定を変える入力
 （宣言、Rego、ADR、code owner の宣言）が広いためである。gate が呼ぶ workflow の中の検出は、gate がその workflow を
 呼んだときに走る。
 
@@ -171,9 +174,9 @@ identity root と workload root を plan する。置き場は2つある。
 | job | 起動 | 判定 |
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
-| `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | すべての Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
+| `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | env を持つデプロイブランチ宛の Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
 | `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
-| `deploy-gate.yaml` の `plan-<env>-identity` | すべての Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
+| `deploy-gate.yaml` の `plan-<env>-identity` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
 
@@ -236,7 +239,7 @@ push で、environment `<env>-apply-identity` の下で同じ形に apply する
   ブランチが apply すると、遅れたブランチの push が古い構成を apply し直す。environment `admin-apply-identity`
   と `admin-apply` の deployment branch policy は `admin` だけを許す
 - **変更は昇格で当てる。** 変更はまずリリース線へ merge し、そのリリース線から `admin` への Pull Request を
-  merge すると apply が走る。`admin` 宛の Pull Request でも必須検査と plan が走る。`admin` は Pull Request の
+  merge すると apply が走る。`admin` 宛の Pull Request では `deploy-gate.yaml` の出所の検査と plan が走る。`admin` は Pull Request の
   merge でだけ進む（ruleset）
 - **`admin` へ入れてよい commit は、ブランチ名ではなく到達性で決まる。** `deploy-admin` の ruleset が required とする
   `deploy-source-check`（`deploy-gate.yaml`）が、次をすべて満たす Pull Request だけを通す（ADR-0603 決定31）。head のブランチ名は見ない —— 保護パターンに
@@ -292,7 +295,7 @@ push で、environment `<env>-apply-identity` の下で同じ形に apply する
   `make resource-order-check`（[`conftest/hcl/resource_order/`](../../conftest/hcl/resource_order/README.md)）を、
   `apply-layer-check` が `make layer-check`（[`conftest/hcl/layer/`](../../conftest/hcl/layer/README.md)）を、
   `apply-root-check` が `make root-check`（[`conftest/hcl/root/`](../../conftest/hcl/root/README.md)）を
-  走らせ、apply の job はその成功を `needs` と `if:` で待つ。Pull Request では必須検査の `terraform-gates.yaml` の
+  走らせ、apply の job はその成功を `needs` と `if:` で待つ。Pull Request では gate が呼ぶ `terraform-gates.yaml`（`checks.json` で `required` が `true`）の
   `tf-lint` が同じ検査を走らせ、その配線が外れれば `make oidc-job-lint` が落ちる。ただし必須検査は base の
   更新を要求しないので、merge された木は検査されていないことがある。資格情報を取る job が `needs` に置ける job は、次に限る（`make oidc-job-lint`）。`revert-plan` の `needs` には
   検査の job を置かない —— revert は apply の job の結果だけで決まり、検査が落ちた apply の job は `skipped` で終わる
@@ -689,7 +692,7 @@ truthy 側へ置く。
 | `notify.yaml:notify`、`tool-outdated-report.yaml:report`、`partitions-drift-report.yaml:report` | 15 | 実測できる完了 run が無い |
 | `md-lint.yaml:adr-lint`、`md-lint.yaml:skill-lint`、`md-lint.yaml:ref-record-lint`、`go-test.yaml:test-mapping` | 15 | 同上（新設） |
 | `go-lint.yaml:go-lint`、`go-lint.yaml:go-fmt-check` | 15 | 同上（新設） |
-| `terraform-gates.yaml` の `changes` を除く5 job、`deploy-gate.yaml:detect-infra-code`、`terraform-plan.yaml:detect-infra-code`、`terraform-apply.yaml:apply-infra-code-gate`、`terraform-apply.yaml:apply-resource-order-check`、`terraform-apply.yaml:apply-layer-check`、`terraform-apply.yaml:apply-root-check` | 15 | 同上（新設） |
+| `terraform-gates.yaml` の5 job、`deploy-gate.yaml:detect-infra-code`、`terraform-plan.yaml:detect-infra-code`、`terraform-apply.yaml:apply-infra-code-gate`、`terraform-apply.yaml:apply-resource-order-check`、`terraform-apply.yaml:apply-layer-check`、`terraform-apply.yaml:apply-root-check` | 15 | 同上（新設） |
 | `terraform-unlock.yaml` の3 job | 15 | 同上（新設）。apply の job と違い terraform を呼ばない |
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |

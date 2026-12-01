@@ -76,7 +76,10 @@
 // CI の入口（登録簿の種別の `make ci-<種別>-*`）を走らせる job が対象でなければ違反にし、
 // 入口の行をファイル全体で別に数えて、job の行として読めない行があれば落とす。root の網羅も、対象の job だけを数える。
 //
-// 対象の job が1つも無ければ、違反とは別の終了コード 2 で失敗します（ADR-0702 決定13）。
+// Pull Request の必須検査の workflow は、検査の宣言（checks.json）の required: true の検査の workflow である。
+//
+// 対象の job が1つも無いときと、検査の宣言に required: true の検査が無いときは、違反とは別の終了コード 2 で
+// 失敗します（ADR-0702 決定13）。
 package main
 
 import (
@@ -93,10 +96,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -104,7 +107,6 @@ import (
 const (
 	defaultWorkflowsDir     = ".github/workflows"
 	defaultEnvironmentsFile = ".github/settings/environments.json"
-	defaultRulesetFile      = ".github/settings/branch-protection.json"
 	defaultRootsDir         = "env"
 	refuseUntrusted         = "refuse-untrusted"
 	refuseStale             = "refuse-stale"
@@ -221,8 +223,8 @@ var (
 
 func main() {
 	log.SetFlags(0)
-	if err := run(defaultWorkflowsDir, defaultEnvironmentsFile, defaultRulesetFile, defaultRootsDir, os.Stdout); err != nil {
-		if xerrors.Is(err, errNoTarget) {
+	if err := run(defaultWorkflowsDir, defaultEnvironmentsFile, checksdecl.File, defaultRootsDir, os.Stdout); err != nil {
+		if xerrors.Is(err, errNoTarget) || xerrors.Is(err, checksdecl.ErrNoChecks) {
 			log.Printf("❌ oidc-job-lint: %v", err)
 			os.Exit(2)
 		}
@@ -230,19 +232,29 @@ func main() {
 	}
 }
 
-// run は dir の workflow を検査します。rootsDir が空でなければ、その下の root ごとに CI の経路があることも見る。
-func run(dir, envFile, rulesetFile, rootsDir string, out io.Writer) error {
+// run は dir の workflow を検査します。checksFile は検査の宣言で、required: true の検査の workflow を Pull Request の
+// 必須検査の workflow とする。rootsDir が空でなければ、その下の root ごとに CI の経路があることも見る。
+func run(dir, envFile, checksFile, rootsDir string, out io.Writer) error {
 	envs, err := readEnvironments(envFile)
 	if err != nil {
 		return err
 	}
-	contexts, err := requiredchecks.Read(rulesetFile)
+	raw, err := os.ReadFile(filepath.Clean(checksFile))
 	if err != nil {
-		return xerrors.Wrap(err, "required の context の読み取り")
+		return xerrors.Wrapf(checksdecl.ErrDecl, "%s: %v", checksFile, err)
+	}
+	decl, err := checksdecl.Parse(raw)
+	if err != nil {
+		return xerrors.Wrapf(err, "%s", checksFile)
 	}
 	required := map[string]bool{}
-	for _, c := range contexts {
-		required[c] = true
+	for _, c := range decl.Checks {
+		if c.IsRequired() {
+			required[c.Workflow] = true
+		}
+	}
+	if len(required) == 0 {
+		return xerrors.Wrapf(checksdecl.ErrNoChecks, "%s: required の検査がありません", checksFile)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -294,6 +306,11 @@ func run(dir, envFile, rulesetFile, rootsDir string, out io.Writer) error {
 			}
 		}
 	}
+	for _, w := range slices.Sorted(maps.Keys(required)) {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(sources)), func(p string) bool { return filepath.Base(p) == w }) {
+			findings = append(findings, lintreport.Finding{File: checksFile, Line: 1, Message: fmt.Sprintf("required の検査の workflow `%s` が %s にありません", w, dir)})
+		}
+	}
 	findings = append(findings, checkCallees(dir, sources)...)
 	findings = append(findings, checkUnlockIsolation(groups)...)
 	findings = append(findings, checkHoldPairing(groups)...)
@@ -330,23 +347,22 @@ func run(dir, envFile, rulesetFile, rootsDir string, out io.Writer) error {
 	return nil
 }
 
-// prGateIf は、Pull Request の必須検査の job が置いてよい唯一の if: の式。changes の job が path から決めた
-// 条件で、フィルタが判定に届かなければ空になり、job は走る（.github/workflows/README.md の「必須検査は
-// すべての Pull Request で報告される」の fail open）。
-const prGateIf = "!cancelled() && needs.changes.outputs.relevant != 'false'"
-
-// checkRequiredGateJobs は、pull_request で起動する workflow のうち、required の context を報告し
-// g の検査（自己テストを持つ検査では、その両方）を走らせる job の数と、その job が検査を走らせずに成功を報告しうる形の違反を返します。
+// checkRequiredGateJobs は、workflow file が required の検査の workflow（required は検査の宣言の required: true の検査の
+// workflow の名前）なら、g の検査（自己テストを持つ検査では、その両方）を走らせる job の数と、その job が検査を
+// 走らせずに成功を報告しうる形の違反を返します。gate が workflow_call で呼べない workflow は違反にし、数えない。
 func checkRequiredGateJobs(file, source string, required map[string]bool, g gate) (int, []lintreport.Finding) {
-	split := workflow.SplitJobs(source)
-	on, _ := triggers(split.Preamble)
-	if _, ok := on["pull_request"]; !ok {
+	if !required[filepath.Base(file)] {
 		return 0, nil
+	}
+	split := workflow.SplitJobs(source)
+	on, at := triggers(split.Preamble)
+	if _, ok := on[eventWorkflowCall]; !ok {
+		return 0, []lintreport.Finding{{File: file, Line: max(at, 1), Message: "required の検査の workflow に workflow_call がありません。gate が呼べないので、merge の前に走りません"}}
 	}
 	n := 0
 	var findings []lintreport.Finding
 	for _, j := range split.Jobs {
-		if !required[j.ID] || !runsGate(j, g) {
+		if !runsGate(j, g) {
 			continue
 		}
 		n++
@@ -356,15 +372,15 @@ func checkRequiredGateJobs(file, source string, required map[string]bool, g gate
 }
 
 // checkRequiredGateJob は、必須検査の job と g の検査の step が、skip も失敗の無視も別の場所や別の shell
-// での実行もできないことを検査します。skip された必須検査は成功として数えられるので、job の if: は
-// prGateIf の形だけを認める。
+// での実行もできないことを検査します。走らせるかどうかは gate が決め、skip された job は成功として数えられる
+// ので、job に if: を置かせない。
 func checkRequiredGateJob(file string, job workflow.Job, preamble []workflow.Line, g gate) []lintreport.Finding {
 	finding := func(line int, format string, args ...any) lintreport.Finding {
 		return lintreport.Finding{File: file, Line: line, Message: fmt.Sprintf("job %s: ", job.ID) + fmt.Sprintf(format, args...)}
 	}
 	var findings []lintreport.Finding
-	if cond, at, ok := jobKey(job, "if"); ok && ifExpression(cond) != prGateIf {
-		findings = append(findings, finding(at, "検査を走らせる必須検査の job の if: は ${{ %s }} だけにしてください。定数・status の関数・|| ・! は、検査を走らせずに成功を報告させます", prGateIf))
+	if _, at, ok := jobKey(job, "if"); ok {
+		findings = append(findings, finding(at, "検査を走らせる必須検査の job に if: を置かないでください。走らせるかどうかは gate が決め、skip された job は成功を報告します"))
 	}
 	for _, key := range []string{"continue-on-error", "container", "services", "defaults", "env"} {
 		if _, at, ok := jobKey(job, key); ok {
@@ -414,7 +430,7 @@ func checkPullRequestGate(dir string, records []groupRecord, found int, g gate) 
 	if found > 0 || !slices.ContainsFunc(records, func(r groupRecord) bool { return r.kind == cientry.Apply }) {
 		return nil
 	}
-	return []lintreport.Finding{{File: dir, Line: 1, Message: fmt.Sprintf("pull_request で起動し保護設定が required とする job に、%s を走らせるものがありません。apply の job が待つ%sを、merge の前の必須検査にも置いてください", g.check, g.noun)}}
+	return []lintreport.Finding{{File: dir, Line: 1, Message: fmt.Sprintf("gate が呼ぶ required の検査の workflow の job に、%s を走らせるものがありません。apply の job が待つ%sを、merge の前の必須検査にも置いてください", g.check, g.noun)}}
 }
 
 // readEnvironments は、宣言された environment の名前を返します。0件の宣言は、どの job の environment も

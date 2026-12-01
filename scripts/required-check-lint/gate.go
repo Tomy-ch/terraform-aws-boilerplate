@@ -31,8 +31,7 @@ const (
 	gateRun    = "make ci-gate RUNNER_MODE=host"
 	lineRun    = "make ci-line-gate RUNNER_MODE=host"
 	changesRun = "make ci-changes RUNNER_MODE=host"
-	// needsEnv は、判定の step が needs を受け取る env の値。
-	needsEnv = "${{ toJSON(needs) }}"
+	needsEnv   = "${{ toJSON(needs) }}"
 
 	linesRulesetFile  = "lines.json"
 	deployRulesetStem = "deploy-"
@@ -46,15 +45,11 @@ const (
 var (
 	// branchSetMarker は、repo-settings が branches.json から生成する行の印（行末のコメント）。
 	branchSetMarker = regexp.MustCompile(`#\s*branch-set:\s*(\S+)\s*$`)
-	// callerWorkflowRef は、呼ばれた workflow の中では caller の workflow を指す context。Actions の式は大文字小文字を
-	// 区別せず、property は索引の記法（github['workflow']）でも書ける。
-	callerWorkflowRef = regexp.MustCompile(`(?i)\bgithub\s*(?:\.\s*workflow(?:_ref)?\b|\[\s*['"]workflow(?:_ref)?['"]\s*\])`)
 	// makeTarget は、run: のうち make の入口を起動する部分。判定の step を数えるのに使う。
 	makeTarget = regexp.MustCompile(`\bmake\s+(ci-gate|ci-line-gate|ci-changes)\b`)
 	// secretRef は、call-* の job の secrets: に置ける値。呼ぶ側の secret を1つ名指す。
 	secretRef = regexp.MustCompile(`^\$\{\{\s*secrets\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}$`)
 
-	// errEvents は、on: の値からイベントを読めないことを表す。
 	errEvents = xerrors.New("on: のイベントを読めません")
 
 	// 判定と changes の step の形。env は、make の入口が読む変数だけを置ける。ほかの変数（MAKEFLAGS など）は make の
@@ -63,15 +58,14 @@ var (
 	changesStep = stepSpec{run: changesRun, keys: []string{"name", "id", "env", "run"}, env: baseEnv}
 	gateStep    = stepSpec{run: gateRun, keys: []string{"name", "env", "run"}, env: append([]string{"NEEDS"}, baseEnv...), needs: true}
 	lineStep    = stepSpec{run: lineRun, keys: []string{"name", "env", "run"}, env: []string{"NEEDS"}, needs: true}
-	// prGateTypes は、gate の workflow の pull_request の types に要るもの。gate の判定は base に依るので、base の
-	// 付け替え（edited）でも走り直す。
-	prGateTypes = []string{"opened", "synchronize", "reopened", "edited"}
+	// baseTypes は、判定が base に依る workflow（gate の workflow と、env を持つデプロイブランチの ruleset の context
+	// の workflow）の pull_request の types に要るもの。base の付け替え（edited）でも走り直す。
+	baseTypes = []string{"opened", "synchronize", "reopened", "edited"}
 )
 
 // gateInput は、gate と線の検証の検査の入力。どれも宣言から読んだもので、検査が独自に持つ一覧は無い（決定20）。
 type gateInput struct {
 	contexts     []requiredchecks.Context
-	legacy       []string
 	decl         checksdecl.Decl
 	checksPath   string
 	workflowsDir string
@@ -141,11 +135,11 @@ func gateFindings(in gateInput, sources []Source) []lintreport.Finding {
 		byName[filepath.Base(d.file)] = d
 	}
 
-	findings = append(findings, directFindings(in.contexts, in.legacy, docs)...)
+	findings = append(findings, directFindings(in.contexts, docs)...)
 	findings = append(findings, linesRulesetFindings(in)...)
 
 	for _, g := range []gateSpec{
-		{file: prGateFile, job: gateJob, step: gateStep, fixed: []string{changesJob}, checks: in.decl.Checks, gated: true, types: prGateTypes},
+		{file: prGateFile, job: gateJob, step: gateStep, fixed: []string{changesJob}, checks: in.decl.Checks, gated: true, types: baseTypes},
 		{file: lineVerifyFile, job: lineGateJob, step: lineStep, checks: treeChecks(in.decl)},
 	} {
 		d, ok := byName[g.file]
@@ -169,9 +163,6 @@ func gateFindings(in gateInput, sources []Source) []lintreport.Finding {
 	contexts := map[string]bool{}
 	for _, c := range in.contexts {
 		contexts[c.Name] = true
-	}
-	for _, c := range in.legacy {
-		contexts[c] = true
 	}
 	findings = append(findings, collisionFindings(docs, contexts)...)
 
@@ -324,14 +315,11 @@ func treeChecks(d checksdecl.Decl) []checksdecl.Check {
 
 // directFindings は、ruleset が直接 required とする各 context について、報告する job がちょうど1つ在り、その job と
 // workflow が context を取りこぼさない形であることを検査します（決定16・19）。同じ context を複数の ruleset が
-// 名指すときは、最初に名指したファイルへ報告する。legacy は、役割ごとの ruleset と並べて適用する単一の ruleset の
-// context で、そこに在る context の起動条件は [check] がフィルタ無しを求めるので、印の集合を課さない。
-func directFindings(contexts []requiredchecks.Context, legacy []string, docs []wfDoc) []lintreport.Finding {
+// 名指すときは、最初に名指したファイルへ報告する。印の集合が deploy-env の context の workflow には、pull_request の
+// types に [baseTypes] を課す（workflow ごとに1度。線の検証の workflow は pull_request で起動しないので除く）。
+func directFindings(contexts []requiredchecks.Context, docs []wfDoc) []lintreport.Finding {
 	var findings []lintreport.Finding
-	inLegacy := map[string]bool{}
-	for _, c := range legacy {
-		inLegacy[c] = true
-	}
+	typed := map[string]bool{}
 	first := map[string]requiredchecks.Context{}
 	sets := map[string]map[string]bool{}
 	var order []string
@@ -346,14 +334,9 @@ func directFindings(contexts []requiredchecks.Context, legacy []string, docs []w
 	for _, name := range order {
 		c := first[name]
 		want, conflict := "", false
-		switch {
-		case inLegacy[name]:
-			// 並行期間は古い宣言が同じ context を required とし、[check] がフィルタ無しを求める。deploy-gate.yaml の
-			// context はここに当たり、印の集合を課さない（決定40）。
-			want = setAny
-		case len(sets[name]) > 1:
+		if len(sets[name]) > 1 {
 			conflict = true
-		default:
+		} else {
 			for set := range sets[name] {
 				want = set
 			}
@@ -374,6 +357,10 @@ func directFindings(contexts []requiredchecks.Context, legacy []string, docs []w
 				}
 				n++
 				findings = append(findings, directJobFindings(name, want, d, j)...)
+				if _, pr := d.event("pull_request"); pr && want == setDeployEnv && filepath.Base(d.file) != lineVerifyFile && !typed[d.file] {
+					typed[d.file] = true
+					findings = append(findings, typesFindings(d, baseTypes)...)
+				}
 			}
 		}
 		if n != 1 {
@@ -500,7 +487,7 @@ func gateWorkflowFindings(s gateSpec, d wfDoc, checksPath string, byName map[str
 		}
 	}
 	if len(s.types) > 0 {
-		findings = append(findings, typesFindings(s, d)...)
+		findings = append(findings, typesFindings(d, s.types)...)
 	}
 
 	want := make(map[string]checksdecl.Check, len(s.checks))
@@ -560,9 +547,9 @@ func gateWorkflowFindings(s gateSpec, d wfDoc, checksPath string, byName map[str
 	return append(findings, stepFindings(s.job, d, judges[0], s.step)...)
 }
 
-// typesFindings は、workflow の pull_request の types が s.types をすべて含むことを検査します。types を置かないと
+// typesFindings は、workflow d の pull_request の types が types をすべて含むことを検査します。types を置かないと
 // GitHub の既定（opened・synchronize・reopened）になる。
-func typesFindings(s gateSpec, d wfDoc) []lintreport.Finding {
+func typesFindings(d wfDoc, types []string) []lintreport.Finding {
 	line := 1
 	got := map[string]bool{}
 	if pr, ok := d.event("pull_request"); ok {
@@ -580,7 +567,7 @@ func typesFindings(s gateSpec, d wfDoc) []lintreport.Finding {
 		}
 	}
 	var missing []string
-	for _, t := range s.types {
+	for _, t := range types {
 		if !got[t] {
 			missing = append(missing, t)
 		}
@@ -591,7 +578,7 @@ func typesFindings(s gateSpec, d wfDoc) []lintreport.Finding {
 	return []lintreport.Finding{{
 		File: d.file, Line: line,
 		Message: fmt.Sprintf("%s の pull_request の types は %s を含めます（無いもの: %s）。判定は base に依るので、base の付け替え（edited）でも走り直します",
-			s.file, strings.Join(s.types, ", "), strings.Join(missing, ", ")),
+			filepath.Base(d.file), strings.Join(types, ", "), strings.Join(missing, ", ")),
 	}}
 }
 
@@ -874,12 +861,10 @@ func lineVerifyTriggerFindings(d wfDoc) []lintreport.Finding {
 	return findings
 }
 
-// calledFindings は、検査の宣言が名指す各 workflow を、宣言の順に1度ずつ検査します。
-// 役割ごとの ruleset と並べて適用する単一の ruleset の宣言（in.legacy）が在るときは、その context を報告するために
-// pull_request で起動し if: で skip する形が残るので、その2つの違反を課さない（final が偽）。
+// calledFindings は、検査の宣言が名指す各 workflow を、宣言の順に1度ずつ検査します。解釈できなかった workflow は
+// [gateFindings] が違反として返しているので、ここでは飛ばす。
 func calledFindings(in gateInput, byName map[string]wfDoc, failed map[string]bool) []lintreport.Finding {
 	var findings []lintreport.Finding
-	final := in.legacy == nil
 	seen := map[string]bool{}
 	for _, c := range in.decl.Checks {
 		if seen[c.Workflow] || failed[c.Workflow] {
@@ -894,14 +879,16 @@ func calledFindings(in gateInput, byName map[string]wfDoc, failed map[string]boo
 			})
 			continue
 		}
-		findings = append(findings, calledWorkflowFindings(d, final)...)
+		findings = append(findings, calledWorkflowFindings(d)...)
 	}
 	return findings
 }
 
-// calledWorkflowFindings は、gate が呼ぶ workflow 1つを検査します（決定16・17・19）。final のときだけ、
-// pull_request での起動と job の if: も違反にする（[calledFindings] が決める）。
-func calledWorkflowFindings(d wfDoc, final bool) []lintreport.Finding {
+// calledWorkflowFindings は、gate が呼ぶ workflow 1つを検査します（決定16・17・19）。走らせるかどうかは gate だけが
+// 決めるので、pull_request で起動せず、job は if: で skip しない。job の if: は、前の job の失敗でも走らせる
+// always() だけを許す。取り消しは呼び手の concurrency が担い、呼ばれる側の group は呼び手の github で評価されて
+// 呼び手と group を共有しうるので、workflow と job に concurrency を置かない。
+func calledWorkflowFindings(d wfDoc) []lintreport.Finding {
 	var findings []lintreport.Finding
 	add := func(line int, format string, args ...any) {
 		findings = append(findings, lintreport.Finding{File: d.file, Line: line, Message: "gate が呼ぶ workflow " + fmt.Sprintf(format, args...)})
@@ -910,49 +897,21 @@ func calledWorkflowFindings(d wfDoc, final bool) []lintreport.Finding {
 	if _, ok := d.event("workflow_call"); !ok {
 		add(1, "に workflow_call トリガーがありません")
 	}
-	if k, v := lookup(d.root, "concurrency"); k != nil {
-		findings = append(findings, concurrencyFindings(d.file, k, v, "workflow")...)
-	}
-	for _, j := range d.jobs {
-		if k, v := j.get("concurrency"); k != nil {
-			findings = append(findings, concurrencyFindings(d.file, k, v, fmt.Sprintf("job `%s`", j.id))...)
-		}
-	}
-
-	if !final {
-		return findings
-	}
 	if e, ok := d.event("pull_request"); ok {
 		add(e.line, "が pull_request で起動します。走らせるかどうかは gate だけが決めます")
 	}
+	if k, _ := lookup(d.root, "concurrency"); k != nil {
+		add(k.Line, "が concurrency を持っています。取り消しは呼び手の concurrency が担います")
+	}
 	for _, j := range d.jobs {
-		if k, _ := j.get("if"); k != nil {
-			add(k.Line, "の job `%s` が if: を持っています。gate が呼んだ検査は自身の条件で skip しません", j.id)
+		if k, v := j.get("if"); k != nil && !isAlways(v) {
+			add(k.Line, "の job `%s` の if: が always() ではありません。gate が呼んだ検査は自身の条件で skip しません", j.id)
+		}
+		if k, _ := j.get("concurrency"); k != nil {
+			add(k.Line, "の job `%s` が concurrency を持っています。取り消しは呼び手の concurrency が担います", j.id)
 		}
 	}
 	return findings
-}
-
-// concurrencyFindings は、呼ばれる workflow の concurrency の group が caller の workflow を指す context を含まないことを
-// 検査します。呼ばれた workflow の中では github.workflow が caller の名前になり、同じ gate が呼ぶ検査どうしが
-// 同じ group で互いを取り消す。where は報告に使う場所の名前。
-func concurrencyFindings(file string, key, value *yaml.Node, where string) []lintreport.Finding {
-	group := value
-	if value.Kind == yaml.MappingNode {
-		_, group = lookup(value, "group")
-	}
-	switch {
-	case group == nil:
-		return nil
-	case group.Kind != yaml.ScalarNode:
-		return []lintreport.Finding{{File: file, Line: key.Line, Message: where + " の concurrency の group を読めません"}}
-	case callerWorkflowRef.MatchString(group.Value):
-		return []lintreport.Finding{{
-			File: file, Line: group.Line,
-			Message: where + " の concurrency の group が github.workflow を含みます。呼ばれると caller の名前になり、同じ gate が呼ぶ検査どうしが互いを取り消します",
-		}}
-	}
-	return nil
 }
 
 // collisionFindings は、gate と線の検証の job の id がそれぞれの workflow の外に無く、call-* の job の id がどの

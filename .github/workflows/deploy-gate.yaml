@@ -1,12 +1,16 @@
 name: Deploy Gate
 
-# デプロイブランチへ入る Pull Request の検査（ADR-0603 決定31）と、その env の plan。どれも ruleset が直接 required とする
-# context で、reusable workflow の中に置くと caller の名前が前に付くので、native の job として置く。
+# env を持つデプロイブランチへ入る Pull Request の検査（ADR-0603 決定31）と、その env の plan。どれも ruleset が直接
+# required とする context で、reusable workflow の中に置くと caller の名前が前に付くので、native の job として置く。
 
 on:
   # edited は base の付け替えを含む。deploy-source-check の判定は base に依るので、付け替えで走り直す。
   pull_request:
     types: [opened, synchronize, reopened, edited]
+    branches: # branch-set: deploy-env
+      - 'admin'
+      - 'security'
+      - 'log-archive'
 
 permissions:
   contents: read
@@ -1028,7 +1032,6 @@ jobs:
         run: make ci-plan-log-archive-identity RUNNER_MODE=host
 
   call-trivy-release-gate:
-    if: ${{ contains(fromJSON('["admin", "security", "log-archive", "production", "staging", "develop"]'), github.base_ref) }} # branch-set: deploy
     uses: ./.github/workflows/trivy-release-gate.yaml
     permissions:
       contents: read
