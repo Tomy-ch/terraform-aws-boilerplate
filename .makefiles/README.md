@@ -123,7 +123,10 @@ CI（OIDC で role を assume しての plan と apply）。
 起動する。aws・terraform・conftest は段が起動し、make は段の順序だけを持つ。`ci-plan-admin-identity` だけは、Policy の段の後に
 `scripts/bootstrap-check` を build し、段 `ci-permissions` がそれを起動して、plan の CI の role の policy の文書を
 `bootstrap-check plan-permissions` で評価する。段が要るかは make ではなく `tf-local ci-prepare` が入口の値
-（plan・admin・identity）から決め、段が走らなければ `ci-finish` が落とす。
+（plan・admin・identity）から決め、段が走らなければ `ci-finish` が落とす。identity root の plan の入口
+（`ci-plan-<env>-identity`）は、その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が
+要るかは同じく `tf-local ci-prepare` が入口の値（plan・identity）から決める。Policy の後に足す段は、入口の target が
+`CI_AFTER_POLICY` に macro の名前の並びで与える。
 
 `bootstrap-check-plan` は、保存した plan を `terraform show -json` で読み、`scripts/bootstrap-check` へ標準入力で
 渡して段2-4 の期待値と突き合わせる。plan のパスと標準入力がホストのものなので `RUN_SCRIPT_HOST` で起動し、
