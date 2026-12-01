@@ -32,3 +32,8 @@ output "permissions_boundary_arns" {
   description = "IAM の role を作る workload root の usecase ごとの permissions boundary の ARN（usecase の名前を key にした map）。その usecase が作るすべての role に付ける（deployment-identity/ADR-0201 決定15）。"
   value       = module.github_oidc.permissions_boundary_arns
 }
+
+output "identity_center_read_policy" {
+  description = "管理アカウントの plan と apply-identity の role が共有する、IAM Identity Center の読み取りの customer managed policy（`<project>-admin-ci-governance-read-2`）の文書（JSON）。`identity_center_instance_arn` が null なら null。"
+  value       = module.github_oidc.governance_read_2_policy
+}

@@ -86,6 +86,39 @@ run "outputs" {
   }
 }
 
+run "identity_center_wiring" {
+  command = apply
+
+  variables {
+    identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
+    identity_center_member_account_ids = { security = "222222222222" }
+  }
+
+  assert {
+    condition = one([for s in jsondecode(module.github_oidc.governance_read_2_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
+      "arn:aws:sso:::instance/ssoins-1234567890abcdef",
+      "arn:aws:sso:::permissionSet/ssoins-1234567890abcdef/*",
+      "arn:aws:sso:::account/123456789012",
+      "arn:aws:sso:::account/222222222222",
+    ]
+    error_message = "identity_center_instance_arn と identity_center_member_account_ids が内部の module の権限へ渡っていません。"
+  }
+
+  assert {
+    condition     = output.identity_center_read_policy == module.github_oidc.governance_read_2_policy && output.identity_center_read_policy != null
+    error_message = "identity_center_read_policy が、Identity Center の読み取りの policy の文書を返していません。"
+  }
+}
+
+run "identity_center_read_policy_null_without_instance" {
+  command = plan
+
+  assert {
+    condition     = output.identity_center_read_policy == null
+    error_message = "identity_center_instance_arn が null なのに、identity_center_read_policy が null ではありません。"
+  }
+}
+
 # 取り違えが見えるよう、上の admin とは別の値を渡す。
 run "wiring" {
   command = apply

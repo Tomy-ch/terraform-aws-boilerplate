@@ -30,3 +30,8 @@ output "permissions_boundary_arns" {
   # 名前から組み、policy の作成を待つ。
   value = { for k, p in aws_iam_policy.boundary : k => local.boundary_policy_arns[k] if p.name == local.boundary_policy_names[k] }
 }
+
+output "governance_read_2_policy" {
+  description = "管理アカウントの plan と apply-identity の role が共有する、IAM Identity Center の読み取りの customer managed policy の文書（JSON）。Identity Center のインスタンスを受けないときは null。"
+  value       = one(aws_iam_policy.governance_read_2[*].policy)
+}
