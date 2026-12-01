@@ -290,17 +290,11 @@ classes = ["mise"]
 [job."go-cooldown.yaml:go-cooldown"]
 classes = ["mise"]
 
-[job."go-test.yaml:changes"]
-classes = []
-
 [job."go-test.yaml:go-test"]
 classes = ["mise"]
 
 [job."go-test.yaml:test-mapping"]
 classes = ["mise"]
-
-[job."go-lint.yaml:changes"]
-classes = []
 
 [job."go-lint.yaml:go-lint"]
 classes = ["mise"]
@@ -351,9 +345,6 @@ classes = ["mise"]
 [job."secret-scan.yaml:trufflehog"]
 classes = ["mise"]
 
-[job."tidy-check.yaml:changes"]
-classes = []
-
 [job."tidy-check.yaml:mod-tidy-check"]
 classes = ["mise"]
 
@@ -392,9 +383,6 @@ classes = []
 [job."sample-remove-check.yaml:sample-remove-check"]
 classes = ["mise"]
 # sample:end
-
-[job."terraform-gates.yaml:changes"]
-classes = []
 
 # terraform 本体は releases.hashicorp.com から入る（aqua registry の hashicorp/terraform）。
 [job."terraform-gates.yaml:tf-fmt-check"]
@@ -617,26 +605,14 @@ classes = ["mise"]
 [job."terraform-unlock-log-archive.yaml:unlock-log-archive-identity"]
 classes = ["mise", "aws-state"]
 
-[job."trivy-config.yaml:changes"]
-classes = []
-
 [job."trivy-config.yaml:trivy-config"]
 classes = ["trivy"]
-
-[job."checkov.yaml:changes"]
-classes = []
 
 [job."checkov.yaml:checkov"]
 classes = ["go", "docker-hub"]
 
-[job."kics.yaml:changes"]
-classes = []
-
 [job."kics.yaml:kics"]
 classes = ["go", "docker-hub"]
-
-[job."semgrep.yaml:changes"]
-classes = []
 
 # rule は codeload.github.com（base）から commit を固定して取る。走査そのものは network を持たない。
 [job."semgrep.yaml:semgrep"]
@@ -651,7 +627,6 @@ classes = ["trivy"]
 [job."trivy-release-gate.yaml:trivy-fs-release"]
 classes = ["trivy"]
 
-# Go の脆弱性 DB。
 [job."govulncheck.yaml:govulncheck"]
 classes = ["mise"]
 extra = [

@@ -180,6 +180,7 @@
       "workflow": "terraform-gates.yaml",
       "paths": [
         ".github/workflows/terraform-gates.yaml",
+        ".github/workflows/terraform-apply*.yaml",
         ".github/workflows/pr-gate.yaml",
         ".github/settings/checks.json",
         ".github/actions/setup-mise/**",

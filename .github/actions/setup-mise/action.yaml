@@ -74,13 +74,22 @@ runs:
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
-        # 道具を mise.lock の取得元と照合値からだけ入れる。lock に無い道具と版違いは落ちる。API に問い合わせないので上限に当たらない（ADR-0503 決定2、.github/workflows/README.md の「mise の導入」）。
+        # mise.lock の取得元と照合値からだけ入れる。外すと GitHub API の上限に当たる（.github/workflows/README.md の「mise の導入」）。
         MISE_LOCKED: "1"
         TOOLS: ${{ inputs.tools }}
+        ATTEMPTS: "4" # mise 2026.12.0 で削除: #694
+        DELAY_SECONDS: "15" # mise 2026.12.0 で削除: #694
       run: |
         set -euo pipefail
 
         mise --version
+        # 配布元の一時的な誤応答が照合で落ちたら、間を広げてやり直す。照合は試すたびに効く。最後の1回は下の mise install が持つ。 # mise 2026.12.0 で削除: #694
+        for attempt in $(seq 1 $((ATTEMPTS - 1))); do # mise 2026.12.0 で削除: #694
+          # shellcheck disable=SC2086 # mise 2026.12.0 で削除: #694
+          mise install $TOOLS && exit 0 # mise 2026.12.0 で削除: #694
+          echo "mise install failed (attempt ${attempt}/${ATTEMPTS}); retrying in $((DELAY_SECONDS * attempt))s" # mise 2026.12.0 で削除: #694
+          sleep $((DELAY_SECONDS * attempt)) # mise 2026.12.0 で削除: #694
+        done # mise 2026.12.0 で削除: #694
         # shellcheck disable=SC2086
         mise install $TOOLS
 

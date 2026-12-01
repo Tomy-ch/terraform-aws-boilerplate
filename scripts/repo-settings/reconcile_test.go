@@ -18,7 +18,7 @@ func decodeAny(t *testing.T, s string) map[string]any {
 // editorconfig-checker-disable -- raw string の fixture は埋め込んだ JSON の字下げを持つ。撤回: fixture を外部ファイルへ移したとき
 
 const wantRulesetJSON = `{
-  "name": "branch-protection",
+  "name": "lines",
   "enforcement": "active",
   "rules": [
     {"type": "deletion"},
@@ -30,7 +30,7 @@ const wantRulesetJSON = `{
 // liveRulesetJSON は wantRulesetJSON と一致する実態。応答にだけ在るキーと、順序の違いを含む。
 const liveRulesetJSON = `{
   "id": 7,
-  "name": "branch-protection",
+  "name": "lines",
   "enforcement": "active",
   "source": "o/r",
   "rules": [
@@ -81,9 +81,9 @@ func Test_diff_exceptions(t *testing.T) {
 		t.Parallel()
 		d := diff{Rulesets: []rulesetDiff{
 			{Name: "common", Findings: []string{"ほかのずれ"}, Exceptions: []string{"e1"}},
-			{Name: "branch-protection", Exceptions: []string{"e2"}},
+			{Name: "lines", Exceptions: []string{"e2"}},
 		}}
-		assert.Equal(t, []string{"ruleset common: e1", "ruleset branch-protection: e2"}, d.exceptions())
+		assert.Equal(t, []string{"ruleset common: e1", "ruleset lines: e2"}, d.exceptions())
 	})
 
 	t.Run("例外が無ければ空", func(t *testing.T) {
@@ -96,14 +96,14 @@ func Test_computeDiff(t *testing.T) {
 	t.Parallel()
 
 	want := desired{
-		Rulesets: []desiredRuleset{{Name: "branch-protection", Body: decodeAny(t, wantRulesetJSON)}},
+		Rulesets: []desiredRuleset{{Name: "lines", Body: decodeAny(t, wantRulesetJSON)}},
 		Envs: []desiredEnv{
 			{Name: "a-plan", Patterns: []string{"main", pullRequestRef}},
 			{Name: "copilot"},
 		},
 	}
 	matching := live{
-		Rulesets: map[string]liveRuleset{"branch-protection": {ID: 7, Body: decodeAny(t, liveRulesetJSON)}},
+		Rulesets: map[string]liveRuleset{"lines": {ID: 7, Body: decodeAny(t, liveRulesetJSON)}},
 		Envs: map[string]liveEnv{
 			"a-plan":  {CanAdminsBypass: boolPtr(false), Policy: &customOnly, Patterns: map[string]int64{"main": 1, pullRequestRef: 2}},
 			"copilot": {CanAdminsBypass: boolPtr(false)},
@@ -121,7 +121,7 @@ func Test_computeDiff(t *testing.T) {
 		t.Parallel()
 		d := computeDiff(want, matching)
 		require.Len(t, d.Rulesets, 1)
-		assert.Equal(t, "branch-protection", d.Rulesets[0].Name)
+		assert.Equal(t, "lines", d.Rulesets[0].Name)
 		assert.Equal(t, int64(7), d.Rulesets[0].ID)
 		assert.False(t, d.Rulesets[0].Missing)
 	})
@@ -130,11 +130,11 @@ func Test_computeDiff(t *testing.T) {
 		t.Parallel()
 		w := want
 		w.Rulesets = append([]desiredRuleset{}, want.Rulesets...)
-		w.Rulesets = append(w.Rulesets, desiredRuleset{Name: "lines", Body: decodeAny(t, wantRulesetJSON)})
+		w.Rulesets = append(w.Rulesets, desiredRuleset{Name: "common", Body: decodeAny(t, wantRulesetJSON)})
 		d := computeDiff(w, matching)
 		require.Len(t, d.Rulesets, 2)
 		assert.True(t, d.Rulesets[1].Missing)
-		assert.Equal(t, []string{"ruleset lines: 宣言の ruleset が実在しません"}, d.findings())
+		assert.Equal(t, []string{"ruleset common: 宣言の ruleset が実在しません"}, d.findings())
 	})
 
 	t.Run("宣言に無い ruleset を UndeclaredRulesets へ渡す", func(t *testing.T) {
@@ -159,10 +159,10 @@ func Test_computeDiff(t *testing.T) {
 		got := matching
 		body := decodeAny(t, liveRulesetJSON)
 		delete(body, "bypass_actors")
-		got.Rulesets = map[string]liveRuleset{"branch-protection": {ID: 7, Body: body}}
+		got.Rulesets = map[string]liveRuleset{"lines": {ID: 7, Body: body}}
 		d := computeDiff(want, got)
 		assert.Empty(t, d.findings())
-		assert.Equal(t, []string{"ruleset branch-protection の bypass_actors（write 権限の無い読み取りには返らない）"}, d.Unobserved)
+		assert.Equal(t, []string{"ruleset lines の bypass_actors（write 権限の無い読み取りには返らない）"}, d.Unobserved)
 	})
 
 	t.Run("environment の差分を集める", func(t *testing.T) {
