@@ -1148,7 +1148,7 @@ func Test_stepFindings(t *testing.T) {
 		"job が container:":               {"    container: alpine\n" + steps(judgeStep), gateStep, []string{"job `gate` に container: を置けません"}},
 		"判定の step より前の run:":             {steps("      - run: echo MAKEFLAGS=-n >> \"$GITHUB_ENV\"\n", judgeStep), gateStep, []string{"判定の step より前の step に run: を置けません"}},
 		"三つ組より前の run:":                   {steps("      - run: echo x\n", triple, judgeStep), gateStep, []string{"判定の step より前の step に run: を置けません", "判定の step より前の step に run: を置けません"}},
-		"生成と違う回復の step の run:":           {steps(strings.Replace(triple, harden.RecoveryRun, harden.RecoveryRun+" && echo MAKEFLAGS=-n >> \"$GITHUB_ENV\"", 1), judgeStep), gateStep, []string{"判定の step より前の step に run: を置けません"}},
+		"生成と違う回復の step の run:":           {steps(strings.Replace(triple, harden.RecoveryScript()[1], harden.RecoveryScript()[1]+" && echo MAKEFLAGS=-n >> \"$GITHUB_ENV\"", 1), judgeStep), gateStep, []string{"判定の step より前の step に run: を置けません"}},
 		"NEEDS が無い":                      {steps("      - run: make ci-gate RUNNER_MODE=host\n"), gateStep, []string{"NEEDS は `${{ toJSON(needs) }}` にします"}},
 		"NEEDS が別の値":                     {steps(strings.Replace(judgeStep, "toJSON(needs)", "'{}'", 1)), gateStep, []string{"NEEDS は `${{ toJSON(needs) }}` にします"}},
 	} {

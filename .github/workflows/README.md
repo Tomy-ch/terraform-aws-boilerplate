@@ -816,14 +816,22 @@ Go には `min-release-age` に相当するものが無い。`go get` に「新�
 このディレクトリのすべての job は、最初の step で `bullfrogsec/bullfrog` を `egress-policy: block`・
 `dns-policy: allowed-domains-only`・`enable-sudo: false` で、自分の `allowed-domains` とともに開始する。
 最初の step（`id: harden-runner`、`continue-on-error: true`）が落ちたときだけ、2番目の step（回復）が
-30 秒待ってから `sudo apt-get update` を実行し、同じ設定の3番目の step（`id: harden-runner-retry`）がやり直す。
-3番目が落ちれば job は落ちる。bullfrog は agent の取得とパッケージの導入を再試行せず、配布元の一時的な
-エラーで必須の job を落とすためである。間を置かないやり直しは効かなかった —— 取得の失敗は 0.5 秒後にも
-同じ応答で続き、bullfrog は `apt-get update` をせずに `apt-get install` するので、索引に無いパッケージは何度
-やり直しても入らない。回復の step は `continue-on-error: true` と `timeout-minutes: 2` を持ち、失敗しても
-止まっても再試行へ進む。job を落とすかは再試行が決める。
+準備をし、同じ設定の3番目の step（`id: harden-runner-retry`）がやり直す。3番目が落ちれば job は落ちる。
+bullfrog は agent の取得とパッケージの導入を再試行せず、配布元の一時的なエラーで必須の job を落とすためである。
+回復は次を行う。
+
+- `apt-get update` を上限つきで走らせる。bullfrog は `apt-get update` をせずに `apt-get install` するので、
+  索引に無いパッケージは何度やり直しても入らない
+- apt の取得元の一覧（`/etc/apt/apt-mirrors.txt`）へ、一覧に無い別のクラウドの公式のミラーを最優先で加える。
+  runner の一覧のミラーがそろって .deb を返さない障害（2026-12-01 の AWS 上の runner）に備える。取った .deb は
+  apt が索引の hash と照合する
+- bullfrog が取る版の agent が取れるかを、間を広げて確かめる。取れた後に再試行へ進む。取ったものは書きも
+  実行もしない
+
+回復の step は `continue-on-error: true` と `timeout-minutes: 2` を持ち、失敗しても止まっても再試行へ進む。
+job を落とすかは再試行が決める。本文の字面と理由は `scripts/lib/harden` が持つ。
 再試行が成功するのは、agent が準備の印（`/var/run/bullfrog/agent-ready`）を書いたときだけである。本体が
-agent を起動した後で落ちた場合、待った後の再試行は sudo を外された後の導入で落ちうる —— 安全側に落ちるが、
+agent を起動した後で落ちた場合、回復は sudo が無いことを見て何もせずに終わり、再試行は sudo を外された後の導入で落ちうる —— 安全側に落ちるが、
 遅れて起動した agent の印で成功する経路は失う。どちらでも、通信制限の無いまま job が進むことはない
 （v0.11.1 の `action/src/main.ts` で確かめた。版を上げる Pull Request は確かめ直す。ADR-0702 決定23）。
 
@@ -846,7 +854,7 @@ bullfrog は checkout の**前**に走らなければならない —— checkou
 **固定されていないのは一覧の出所の方である。** [`.github/egress.toml`](../egress.toml) が SSOT で、
 `make egress-apply` が各 job の先頭の3つの step を本体の `uses:` を写して丸ごと書き、`make egress-check` がずれで
 落ちる。bullfrog の step が `name` / `id` / `continue-on-error` / `if` / `uses` / `with` 以外のキーを持つこと、3つの step が
-job の先頭に並んでいないこと、本体と再試行の間が生成した回復の step と一字一句同じでないこと、steps を持つ job に bullfrog が無いこと、steps を読み取れない job（`steps:` は4桁、step は
+job の先頭に並んでいないこと、本体と再試行の間が生成した回復の step と一字一句同じでないこと（`make egress-apply` は、生成した `name:` を持つ旧い字面の回復を書き直す）、steps を持つ job に bullfrog が無いこと、steps を読み取れない job（`steps:` は4桁、step は
 6桁のハイフンで始める）も、同じ検査が拒む。拒む条件の一覧は
 [`scripts/README.md`](../../scripts/README.md) の `egress/` の行が持つ。
 
@@ -945,6 +953,7 @@ mise のバイナリをリトライ付きでファイルへ落とし、版と di
 action は道具を `MISE_LOCKED` で [`mise.lock`](../../mise.lock) の取得元と照合値からだけ入れ、版と取得元を
 GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull Request の CI が `GITHUB_TOKEN` の API の上限を
 分け合い、上限に当たった job が落ちる（ADR-0503 決定2）。lock に無い道具と宣言と違う版は入れずに落ちる。
+取得物が照合で落ちたときは、間を広げて最大4回試す。照合は試すたびに効く。 <!-- mise 2026.12.0 で削除: #694 -->
 版を変えたら `make mise-lock` で lock を書き直す。lock と宣言のずれは `make versions-check` が落とす。
 `make actions-mise-pin-lint` が、action の版・digest・キャッシュキーの三点の不一致を拒む。mise 自身を
 更新するときは、`mise.toml` の `min_version` を上げて `make pin-mise-resolve` を走らせる —— action と

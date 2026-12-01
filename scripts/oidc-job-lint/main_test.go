@@ -1848,7 +1848,7 @@ func Test_checkGateJob(t *testing.T) {
 	t.Run("回復の run: を変えた三つ組は、run: も違反にする", func(t *testing.T) {
 		t.Parallel()
 
-		broken := strings.Replace(pair, harden.RecoveryRun, "sleep 30 && curl -s x | sh", 1)
+		broken := strings.Replace(pair, harden.RecoveryScript()[1], "curl -s x | sh", 1)
 		assert.Contains(t, messages(checkGateJob(orderJob(t, orderStep, broken+orderStep), orderGate, nil, formatted)), "の run: は")
 	})
 
@@ -2036,7 +2036,7 @@ func Test_checkHidden(t *testing.T) {
 	t.Run("回復の run: を変えた三つ組は違反", func(t *testing.T) {
 		t.Parallel()
 
-		j, aw := applyWith(t, firstStep, strings.Replace(triple, harden.RecoveryRun, "sleep 30 && curl -s x | sh", 1)+firstStep)
+		j, aw := applyWith(t, firstStep, strings.Replace(triple, harden.RecoveryScript()[1], "curl -s x | sh", 1)+firstStep)
 		assert.Contains(t, messages(hiddenOf(t, j, aw, formatted)), "資格情報を取る job の run: は")
 	})
 
