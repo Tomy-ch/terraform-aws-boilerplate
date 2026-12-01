@@ -50,7 +50,7 @@ repository-wide/ADR-0301 決定10 は、permission set に AWS managed policy �
     - 影響: permission set の変更が、それを割り当てたすべてのアカウントへ同時に及ぶ
     - 代替案: 管理アカウント用の4つ（`read_only` など）を足して9つにする
     - 見直し条件: Identity Center の管理を委任するとき（organization-baseline/ADR-0001 の見直し条件と同じ）
-11. permission set の作成は、入力 `identity_center_manage_role_arn`（deployment-identity の出力 `identity_center_manage_role_arn`）を参照し、その値が決まった後に行う。その出力は、管理アカウントの CI の apply-identity の role に IAM Identity Center の書き込みと読み取りの policy（deployment-identity/ADR-0201 決定7 の `-governance-3` と `-governance-read-2`）を付けた後に決まる。`identity_center` を null から変える変更は、その付与と permission set の作成を1回の apply に入れるので、この順序が無いと作成が付与より先に走って拒まれる。`identity_center` が null でないときは、この入力を null にできない。
+11. permission set の作成は、入力 `identity_center_manage_role_arn`（deployment-identity の出力 `identity_center_manage_role_arn`）を参照し、その値が決まった後に行う。その出力は、管理アカウントの CI の apply-identity の role に IAM Identity Center の書き込みと読み取りを持つ policy（deployment-identity/ADR-0201 決定7 の `-governance-3`）を付けた後に決まる。`identity_center` を null から変える変更は、その付与と permission set の作成を1回の apply に入れるので、この順序が無いと作成が付与より先に走って拒まれる。`identity_center` が null でないときは、この入力を null にできない。
 
 ## 検討した代替案
 
