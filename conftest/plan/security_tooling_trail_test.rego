@@ -1,7 +1,7 @@
 package plan.security_tooling_test
 
 import data.plan.fixture
-import data.plan.security_tooling as p
+import data.plan.security_tooling_trail as p
 
 # usecases/security-tooling/reference の plan と同じ値。
 trail := rc(d.trail, "aws_cloudtrail", {
