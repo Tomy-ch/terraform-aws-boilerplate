@@ -6,7 +6,7 @@ locals {
 }
 
 resource "aws_cloudwatch_log_resource_policy" "this" {
-  resource_arn = local.log_group_arn
+  resource_arn = aws_cloudwatch_log_group.this.arn
   policy_document = jsonencode({
     Version = "2012-10-17"
     Statement = [{

@@ -24,17 +24,13 @@ variables {
   delivery_sources    = ["tabp-log-archive-audit"]
 }
 
-# conftest/plan の plan.log_group は作成の plan で resource policy の resource_arn を読むので、ARN は plan で決まる。
+# 送り側と conftest/plan は作成の plan で Log Group の ARN を読むので、出力は plan で決まる。
 run "log_group_arn_known_at_plan" {
   command = plan
 
   assert {
     condition     = output.log_group_arn == "arn:aws:logs:ap-northeast-1:111111111111:log-group:tabp-log-archive-audit-access-log"
     error_message = "log_group_arn が、plan の時点で partition・リージョン・アカウント・名前から組んだ ARN になっていません。"
-  }
-  assert {
-    condition     = aws_cloudwatch_log_resource_policy.this.resource_arn == output.log_group_arn
-    error_message = "resource policy の resource_arn が、plan の時点で log_group_arn と一致しません。"
   }
 }
 
@@ -48,6 +44,10 @@ run "outputs" {
   assert {
     condition     = output.log_group_arn == aws_cloudwatch_log_group.this.arn
     error_message = "log_group_arn が、API が返す Log Group の ARN（:* を除いた形）と違います。"
+  }
+  assert {
+    condition     = aws_cloudwatch_log_resource_policy.this.resource_arn == output.log_group_arn
+    error_message = "resource policy の resource_arn が log_group_arn と一致しません。"
   }
   assert {
     condition     = output.delivery_destination_arn == "arn:aws:logs:ap-northeast-1:111111111111:delivery-destination:tabp-log-archive-audit-access-log"
