@@ -131,6 +131,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-3" }
+}
+
+override_resource {
   target          = module.deployment_identity.module.github_oidc.aws_iam_policy.boundary["ops-notification"]
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-boundary-ops-notification" }
@@ -206,6 +212,12 @@ override_resource {
   target          = module.deployment_identity_security.module.github_oidc.aws_iam_policy.workload_read_2
   override_during = plan
   values          = { arn = "arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read-2" }
+}
+
+override_resource {
+  target          = module.deployment_identity_security.module.github_oidc.aws_iam_policy.workload_3
+  override_during = plan
+  values          = { arn = "arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-3" }
 }
 
 override_resource {
