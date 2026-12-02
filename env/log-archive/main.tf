@@ -26,8 +26,14 @@ data "aws_organizations_organization" "this" {
   return_organization_only = true
 }
 
+# ほかのメンバーアカウントの ID は、管理アカウントが RAM で組織へ共有するアカウントの ID の一覧から、完全な ARN で読む
+# （repository-wide/ADR-0605 決定2・5）。
+data "aws_ssm_parameter" "account_ids" {
+  name = "arn:${data.aws_partition.current.partition}:ssm:${data.aws_region.current.region}:${data.aws_organizations_organization.this.master_account_id}:parameter/tabp/organization-baseline/account-ids"
+}
+
 locals {
-  account_ids = { admin = data.aws_organizations_organization.this.master_account_id }
+  account_ids = merge(jsondecode(data.aws_ssm_parameter.account_ids.insecure_value), { admin = data.aws_organizations_organization.this.master_account_id })
   # Config の配信先にこの保管庫を使うアカウントの env。account-baseline を配線したメンバーの env を足す。
   config_source_envs = ["admin"]
 
@@ -36,8 +42,10 @@ locals {
     cloudtrail_organization_trail = {
       trail_name       = "tabp-organization"
       owner_account_id = data.aws_organizations_organization.this.master_account_id
-      organization_id  = data.aws_organizations_organization.this.id
-      region           = data.aws_region.current.region
+      # 組織の trail は、CloudTrail の委任管理者の security のアカウントが作る（security-tooling/ADR-0001 決定2）。
+      creator_account_id = local.account_ids["security"]
+      organization_id    = data.aws_organizations_organization.this.id
+      region             = data.aws_region.current.region
     }
     config_source_accounts = [for e in local.config_source_envs : local.account_ids[e]]
   }

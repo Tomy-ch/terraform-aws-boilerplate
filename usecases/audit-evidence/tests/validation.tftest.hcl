@@ -45,10 +45,11 @@ variables {
   retention_days = 731
   writers = {
     cloudtrail_organization_trail = {
-      trail_name       = "tabp-org"
-      owner_account_id = "111111111111"
-      organization_id  = "o-abcdefghij"
-      region           = "ap-northeast-1"
+      trail_name         = "tabp-org"
+      owner_account_id   = "111111111111"
+      creator_account_id = "111111111111"
+      organization_id    = "o-abcdefghij"
+      region             = "ap-northeast-1"
     }
     config_source_accounts = ["111111111111"]
   }
@@ -129,7 +130,15 @@ run "rejects_topic_name_only" {
 run "rejects_bad_trail_owner" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "1111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "1111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+  }
+  expect_failures = [var.writers]
+}
+
+run "rejects_bad_trail_creator" {
+  command = plan
+  variables {
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "1111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }
@@ -137,7 +146,7 @@ run "rejects_bad_trail_owner" {
 run "rejects_trail_name_ending_with_symbol" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org.", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org.", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }
@@ -145,7 +154,7 @@ run "rejects_trail_name_ending_with_symbol" {
 run "rejects_trail_name_as_ip_address" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "10.0.0.1", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "10.0.0.1", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }
@@ -153,14 +162,14 @@ run "rejects_trail_name_as_ip_address" {
 run "accepts_three_character_trail_name" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
 }
 
 run "rejects_bad_organization_id" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-ABC", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-ABC", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }
@@ -168,7 +177,7 @@ run "rejects_bad_organization_id" {
 run "rejects_bad_region" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "*" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "*" } }
   }
   expect_failures = [var.writers]
 }
@@ -176,7 +185,7 @@ run "rejects_bad_region" {
 run "rejects_bad_config_account" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }, config_source_accounts = ["*"] }
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }, config_source_accounts = ["*"] }
   }
   expect_failures = [var.writers]
 }
@@ -184,7 +193,7 @@ run "rejects_bad_config_account" {
 run "rejects_trail_name_with_consecutive_symbols" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "tabp-.org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-.org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }
@@ -192,7 +201,7 @@ run "rejects_trail_name_with_consecutive_symbols" {
 run "rejects_two_character_trail_name" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "ab", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "ab", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }
@@ -200,14 +209,14 @@ run "rejects_two_character_trail_name" {
 run "accepts_128_character_trail_name" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
 }
 
 run "rejects_129_character_trail_name" {
   command = plan
   variables {
-    writers = { cloudtrail_organization_trail = { trail_name = "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
+    writers = { cloudtrail_organization_trail = { trail_name = "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" } }
   }
   expect_failures = [var.writers]
 }

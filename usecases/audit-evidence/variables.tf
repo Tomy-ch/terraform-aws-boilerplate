@@ -32,13 +32,14 @@ variable "retention_days" {
 }
 
 variable "writers" {
-  description = "証跡を書き込むサービス。cloudtrail_organization_trail は組織の trail（名前・所有する管理アカウントの ID・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウントの ID。Bucket Policy と鍵の Key Policy の文は module が組む。"
+  description = "証跡を書き込むサービス。cloudtrail_organization_trail は組織の trail（名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウントの ID。Bucket Policy と鍵の Key Policy の文は module が組む。"
   type = object({
     cloudtrail_organization_trail = object({
-      trail_name       = string
-      owner_account_id = string
-      organization_id  = string
-      region           = string
+      trail_name         = string
+      owner_account_id   = string
+      creator_account_id = string
+      organization_id    = string
+      region             = string
     })
     config_source_accounts = optional(set(string), [])
   })
@@ -52,6 +53,11 @@ variable "writers" {
   validation {
     condition     = can(regex("^[0-9]{12}$", var.writers.cloudtrail_organization_trail.owner_account_id))
     error_message = "writers.cloudtrail_organization_trail.owner_account_id は12桁のアカウントの ID にしてください。"
+  }
+
+  validation {
+    condition     = can(regex("^[0-9]{12}$", var.writers.cloudtrail_organization_trail.creator_account_id))
+    error_message = "writers.cloudtrail_organization_trail.creator_account_id は12桁のアカウントの ID にしてください。"
   }
 
   validation {
