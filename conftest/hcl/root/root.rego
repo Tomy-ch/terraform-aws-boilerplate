@@ -1,4 +1,5 @@
-# root の構成と backend 設定の不変条件の検査（ADR-0604 決定2-4・7・8 と検証方法）。
+# root の構成と backend 設定の不変条件の検査（ADR-0604 決定2-4・7・8 と検証方法）と、1つの env の workload root だけが
+# 呼ぶと決めた usecase の呼び出し元の検査。
 #
 # deny contains は行頭に置く。tf-local policy-result が行頭の deny contains を数える（README の「検査」）。
 package root
@@ -71,6 +72,8 @@ management_env := object.get(decl, "management_env", null)
 
 declared := object.get(decl, "usecases", null)
 
+bound := object.get(decl, "workload_bound", null)
+
 artifact_kinds := {"bootstrap", "control"}
 
 default listed := set()
@@ -94,8 +97,8 @@ deny contains msg if {
 deny contains msg if {
 	is_object(raw_decl)
 	some k, _ in decl
-	not k in {"management_env", "usecases"}
-	msg := sprintf("RT001 [宣言の形] data.root_decl が未知の鍵 %s を持ちます（management_env と usecases だけ）", [k])
+	not k in {"management_env", "usecases", "workload_bound"}
+	msg := sprintf("RT001 [宣言の形] data.root_decl が未知の鍵 %s を持ちます（management_env と usecases と workload_bound だけ）", [k])
 }
 
 deny contains msg if {
@@ -126,6 +129,35 @@ deny contains msg if {
 	is_object(declared)
 	not "bootstrap" in {kind | some _, kind in declared}
 	msg := "RT001 [宣言の形] data.root_decl.usecases に bootstrap の usecase が1つもありません"
+}
+
+deny contains msg if {
+	is_object(raw_decl)
+	not is_object(bound)
+	msg := "RT001 [宣言の形] data.root_decl.workload_bound がオブジェクトではありません"
+}
+
+# 空の宣言は RT105 を黙って何も見なくする。
+deny contains msg if {
+	is_object(bound)
+	count(bound) == 0
+	msg := "RT001 [宣言の形] data.root_decl.workload_bound が空です"
+}
+
+deny contains msg if {
+	is_object(bound)
+	some u, e in bound
+	not env_token(e)
+	msg := sprintf("RT001 [宣言の形] workload_bound.%s が env の名前（英小文字・数字・ハイフン）ではありません", [u])
+}
+
+# identity root が呼ぶ usecase は workload root に縛れない。縛ると RT103 と RT105 が同じ呼び出しを両側から落とす。
+deny contains msg if {
+	is_object(bound)
+	is_object(declared)
+	some u, _ in bound
+	u in object.keys(declared)
+	msg := sprintf("RT001 [宣言の形] %s を usecases と workload_bound の両方に宣言しています", [u])
 }
 
 # --- 対象と件数 ---
@@ -193,6 +225,23 @@ deny contains msg if {
 	msg := sprintf("RT004 [宣言が実体を指さない] management_env の %s の identity root（env/%s/identity）に .tf がありません", [management_env, management_env])
 }
 
+deny contains msg if {
+	hcl.input_ok
+	is_object(bound)
+	some u, _ in bound
+	not concat("/", ["usecases", u]) in dirs
+	msg := sprintf("RT004 [宣言が実体を指さない] workload_bound.%s を宣言していますが、usecases/%s に .tf がありません", [u, u])
+}
+
+deny contains msg if {
+	hcl.input_ok
+	is_object(bound)
+	some u, e in bound
+	env_token(e)
+	not concat("/", ["env", e]) in dirs
+	msg := sprintf("RT004 [宣言が実体を指さない] workload_bound.%s の workload root（env/%s）に .tf がありません", [u, e])
+}
+
 # --- root が呼ぶ usecase（ADR-0604 決定3・4） ---
 
 root_calls := [c | some c in module_calls; root_kind(c.dir)]
@@ -229,6 +278,21 @@ deny contains msg if {
 }
 
 declared_kind(t) := declared[usecase_of(t)] if is_object(declared)
+
+# --- 1つの env の workload root だけが呼ぶ usecase（宣言 workload_bound） ---
+#
+# identity root からの呼び出しは、workload_bound の usecase が usecases に無いこと（RT001）により RT101 が落とす。
+
+deny contains msg if {
+	some c in root_calls
+	root_kind(c.dir) == "workload"
+	t := hcl.module_target(c.dir, c.source)
+	env := bound_env(t)
+	env_of(c.dir) != env
+	msg := sprintf("RT105 [呼べる workload root] %s の module.%s が %s を呼びます。呼べるのは env/%s/ の workload root だけです（宣言 workload_bound）", [c.path, c.name, t, env])
+}
+
+bound_env(t) := bound[usecase_of(t)] if is_object(bound)
 
 # --- backend（ADR-0604 決定7・8） ---
 

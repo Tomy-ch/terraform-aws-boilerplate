@@ -277,8 +277,9 @@ deny contains msg if {
 }
 
 # 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する
-# アカウントのうち鍵のアカウントの外だけに置く。鍵のアカウントは root への委任が DescribeKey を持つ（audit-evidence/ADR-0201
-# 決定5）。形は plan.kms_key_policy の PLAN-KMS-13 が見る。
+# アカウントのうち鍵のアカウントの外と、組織の trail を作るアカウントに置く。鍵のアカウントは root への委任が DescribeKey を
+# 持つ（audit-evidence/ADR-0201 決定5）。trail を作るアカウントは plan に現れないので、Config の外は1つまでを見る。どの
+# アカウントかは Unit Test が入力から固定する。形は plan.kms_key_policy の PLAN-KMS-13 が見る。
 describe_key_accounts := {split(r.arn, ":")[4] | some r in key_roots; r.describe_only}
 
 key_accounts := {split(r.arn, ":")[4] | some r in key_roots; not r.describe_only}
@@ -287,6 +288,23 @@ deny contains msg if {
 	bucket_policy
 	key_policy
 	bucket_config := service_sources(bucket_policy, "config.amazonaws.com", "aws:sourceaccount") - key_accounts
-	describe_key_accounts != bucket_config
-	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が kms:DescribeKey を許す外のアカウント %v が一致しません", [address("bucket_policy"), bucket_config, address("key_policy"), describe_key_accounts])
+	missing := bucket_config - describe_key_accounts
+	count(missing) > 0
+	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v の一部 %v に、%s が kms:DescribeKey を許していません", [address("bucket_policy"), bucket_config, missing, address("key_policy")])
+}
+
+deny contains msg if {
+	bucket_policy
+	key_policy
+	bucket_config := service_sources(bucket_policy, "config.amazonaws.com", "aws:sourceaccount")
+	extra := (describe_key_accounts - bucket_config) | (describe_key_accounts & key_accounts)
+	not one_trail_creator(extra)
+	msg := sprintf("[PLAN-AUDIT-05] %s が kms:DescribeKey を許す、Config の外のアカウント %v が、組織の trail を作る鍵の外の1つのアカウントに限られていません", [address("key_policy"), extra])
+}
+
+one_trail_creator(extra) if count(extra) == 0
+
+one_trail_creator(extra) if {
+	count(extra) == 1
+	count(extra & key_accounts) == 0
 }

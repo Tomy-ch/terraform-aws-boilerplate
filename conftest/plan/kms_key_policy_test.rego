@@ -556,6 +556,58 @@ test_violation_sns_role_without_topic if {
 	}
 }
 
+# modules/kms/tests/policy.tftest.hcl の logs_role の期待値と同じ形の文。
+via_logs := {
+	"Sid": "RolesViaLogs0",
+	"Effect": "Allow",
+	"Principal": {"AWS": ["arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs"]},
+	"Action": [
+		"kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair",
+		"kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo",
+	],
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com"},
+		"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ["arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs"]},
+	},
+}
+
+logs_role_with(arns) := with_condition(via_logs, {
+	"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com"},
+	"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": arns},
+})
+
+test_pass_logs_role_shape if {
+	count(ids([root, logs, via_logs])) == 0
+	count(ids([root, logs_role_with(["arn:aws:logs:ap-northeast-1:123456789012:log-group:a", "arn:aws:logs:ap-northeast-1:123456789012:log-group:/b/c"])])) == 0
+}
+
+test_violation_logs_role_without_via_service if {
+	"[PLAN-KMS-04]" in ids([root, with_condition(via_logs, {"ArnEquals": {"kms:EncryptionContext:aws:logs:arn": ["arn:aws:logs:ap-northeast-1:123456789012:log-group:x"]}})])
+}
+
+test_violation_logs_role_without_log_group if {
+	every s in [
+		with_condition(via_logs, {"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com"}}),
+		logs_role_with(["arn:aws:logs:ap-northeast-1:210987654321:log-group:x"]),
+		logs_role_with(["arn:aws:logs:ap-northeast-1:123456789012:log-group:*"]),
+		logs_role_with(["arn:aws:logs:us-east-1:123456789012:log-group:x"]),
+		logs_role_with(["arn:aws-cn:logs:ap-northeast-1:123456789012:log-group:x"]),
+		logs_role_with(["arn:aws:logs:ap-northeast-1:123456789012:log-group:"]),
+		logs_role_with(["arn:aws:logs:ap-northeast-1:123456789012:log-group:x:log-stream:y"]),
+		logs_role_with(["arn:aws:sns:ap-northeast-1:123456789012:x"]),
+		logs_role_with(["arn:aws:logs:ap-northeast-1:123456789012:log-group:x", "arn:aws:logs:ap-northeast-1:210987654321:log-group:y"]),
+		logs_role_with(["arn:aws:logs:ap-northeast-1:123456789012:log-group:${aws:PrincipalTag/t}"]),
+	] {
+		ids([root, s]) == {"[PLAN-KMS-14]"}
+	}
+}
+
+test_pass_logs_service_is_not_logs_role if {
+	count({i | some i in ids([root, logs]); i == "[PLAN-KMS-14]"}) == 0
+	count({i | some i in ids([root, via_sns]); i == "[PLAN-KMS-14]"}) == 0
+}
+
 test_pass_s3_role_is_not_sns if {
 	count(ids([root, via_s3])) == 0
 }

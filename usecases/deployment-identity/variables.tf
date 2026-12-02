@@ -152,8 +152,24 @@ variable "identity_center_member_account_ids" {
   }
 }
 
+variable "management_account_id" {
+  description = "管理アカウントの ID。メンバーアカウント（env が `admin` でない）の identity root が、組織の data source（DescribeOrganization）で読んで渡す。workload の plan と apply の role と apply-identity の role に、管理アカウントが RAM で共有するアカウントの ID の一覧の parameter の、完全な ARN の `ssm:GetParameter` を与える（repository-wide/ADR-0605 決定5）。null なら与えない。管理アカウントでは渡さない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.management_account_id == null || can(regex("^[0-9]{12}$", var.management_account_id))
+    error_message = "management_account_id は12桁のアカウント ID にしてください。"
+  }
+
+  validation {
+    condition     = var.env != "admin" || var.management_account_id == null
+    error_message = "management_account_id は管理アカウント（env が admin）では渡さないでください。"
+  }
+}
+
 variable "log_archive_account_id" {
-  description = "log-archive のアカウントの ID（`organization-baseline` の `account_ids` の `log-archive`）。workload の plan と apply の role に、そのアカウントの鍵の `kms:DescribeKey` を与える。account-baseline が Config の配信先の鍵の ARN を alias の ARN から引くためである。null なら与えない。"
+  description = "log-archive のアカウントの ID（`organization-baseline` の `account_ids` の `log-archive`）。workload の plan と apply の role に、そのアカウントの鍵の `kms:DescribeKey` を与える。account-baseline が Config の配信先の鍵の ARN を、security では security-tooling が組織の trail の配信先の鍵の ARN を、alias の ARN から引くためである。null なら与えない。"
   type        = string
   default     = null
 

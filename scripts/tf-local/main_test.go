@@ -156,6 +156,14 @@ func Test_run(t *testing.T) {
 			})
 		}
 
+		t.Run("sso-login は profile が無ければ aws を起動せずに errSSONoProfile で、何も出力しない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			require.ErrorIs(t, run([]string{"sso-login"}, &out, testDeps(nil)), errSSONoProfile)
+			assert.Empty(t, out.String())
+		})
+
 		t.Run("region を決められなければ何も出力しない", func(t *testing.T) {
 			t.Parallel()
 

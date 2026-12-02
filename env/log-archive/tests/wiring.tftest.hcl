@@ -13,6 +13,9 @@ mock_provider "aws" {
   mock_data "aws_organizations_organization" {
     defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
   }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"333333333333\"}" }
+  }
   mock_data "aws_iam_role" {
     defaults = {
       path = "/aws-service-role/management.chatbot.amazonaws.com/"
@@ -36,14 +39,21 @@ run "audit_evidence_writers" {
   assert {
     condition = local.audit_evidence_writers == {
       cloudtrail_organization_trail = {
-        trail_name       = "tabp-organization"
-        owner_account_id = "222222222222"
-        organization_id  = "o-abcdefghij"
-        region           = "ap-northeast-1"
+        trail_name         = "tabp-organization"
+        owner_account_id   = "222222222222"
+        creator_account_id = "333333333333"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
       }
       config_source_accounts = ["222222222222"]
     }
-    error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンになっていません。"
+    error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）になっていません。"
+  }
+
+  # ほかのメンバーの ID は、管理アカウントが共有する一覧を完全な ARN で読む（repository-wide/ADR-0605 決定5）。
+  assert {
+    condition     = data.aws_ssm_parameter.account_ids.name == "arn:aws:ssm:ap-northeast-1:222222222222:parameter/tabp/organization-baseline/account-ids"
+    error_message = "アカウントの ID の一覧の parameter を、管理アカウントの完全な ARN で読んでいません。"
   }
 
   assert {

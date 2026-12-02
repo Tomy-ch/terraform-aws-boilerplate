@@ -7,6 +7,7 @@
       "data.aws_iam_role": {"executes_code": false},
       "data.aws_iam_session_context": {"executes_code": false},
       "data.aws_kms_alias": {"executes_code": false},
+      "data.aws_kms_key": {"executes_code": false},
       "data.aws_lambda_invocation": {"executes_code": true},
       "data.aws_organizations_organization": {"executes_code": false},
       "data.aws_partition": {"executes_code": false},
