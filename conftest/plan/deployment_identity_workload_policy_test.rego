@@ -21,6 +21,8 @@ policy_2_address := sprintf("%saws_iam_policy.workload_2", [g])
 
 read_2_address := sprintf("%saws_iam_policy.workload_read_2", [g])
 
+policy_3_address := sprintf("%saws_iam_policy.workload_3", [g])
+
 boundary_address := sprintf("%saws_iam_policy.boundary[\"ops-notification\"]", [g])
 
 apply_address := sprintf("%saws_iam_role_policy.this[\"apply\"]", [g])
@@ -50,6 +52,11 @@ valid_policy_2 := [
 	{"Effect": "Allow", "Action": "config:PutDeliveryChannel", "Resource": "*"},
 ]
 
+valid_policy_3 := [
+	{"Effect": "Allow", "Action": "s3:CreateBucket", "Resource": "arn:aws:s3:::tabp-admin-*", "Condition": {"StringEquals": {"s3:x-amz-bucket-namespace": "account-regional"}}},
+	{"Effect": "Allow", "Action": "logs:PutResourcePolicy", "Resource": "*"},
+]
+
 valid_read_2 := [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/account-baseline/security-contact"}]
 
 valid_read := [{"Effect": "Allow", "Action": ["sns:GetTopicAttributes"], "Resource": ["arn:aws:sns:ap-northeast-1:123456789012:tabp-admin-*", "arn:aws:sns:us-east-1:123456789012:tabp-admin-*"]}]
@@ -73,11 +80,13 @@ read_2_rc(read) := res("aws_iam_policy", read_2_address, {"name": "tabp-admin-ci
 
 policy_2_rc(statements) := res("aws_iam_policy", policy_2_address, {"name": "tabp-admin-ci-apply-workload-2", "arn": sprintf("%s:policy/tabp-admin-ci-apply-workload-2", [iam]), "policy": json.marshal({"Statement": statements})})
 
+policy_3_rc(statements) := res("aws_iam_policy", policy_3_address, {"name": "tabp-admin-ci-apply-workload-3", "arn": sprintf("%s:policy/tabp-admin-ci-apply-workload-3", [iam]), "policy": json.marshal({"Statement": statements})})
+
 boundary_rc(boundary) := res("aws_iam_policy", boundary_address, {"name": "tabp-admin-ci-boundary-ops-notification", "arn": boundary_arn, "policy": json.marshal({"Statement": boundary})})
 
 apply_rc(apply) := res("aws_iam_role_policy", apply_address, {"name": "apply", "role": "tabp-admin-ci-apply", "policy": json.marshal({"Statement": apply})})
 
-world(workload, boundary, apply) := [workload_rc(workload), read_rc(valid_read), read_2_rc(valid_read_2), policy_2_rc(valid_policy_2), boundary_rc(boundary), apply_rc(apply)]
+world(workload, boundary, apply) := [workload_rc(workload), read_rc(valid_read), read_2_rc(valid_read_2), policy_2_rc(valid_policy_2), policy_3_rc(valid_policy_3), boundary_rc(boundary), apply_rc(apply)]
 
 valid_boundary := array.concat(boundary_allow, bootstrap_denies)
 
@@ -92,6 +101,7 @@ decl := {
 		"read_policy": read_address,
 		"read_policy_2": read_2_address,
 		"policy_2": policy_2_address,
+		"policy_3": policy_3_address,
 		"boundaries": {"ops-notification": boundary_address},
 		"usecase_iam_prefixes": ["ops-"],
 		"service_linked_roles": ["config.amazonaws.com", "management.chatbot.amazonaws.com"],
@@ -152,6 +162,10 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/read_policy_2", "value": ""}],
 		[{"op": "replace", "path": "/workload/read_policy_2", "value": read_address}],
 		[{"op": "replace", "path": "/workload/read_policy_2", "value": policy_2_address}],
+		[{"op": "remove", "path": "/workload/policy_3"}],
+		[{"op": "replace", "path": "/workload/policy_3", "value": ""}],
+		[{"op": "replace", "path": "/workload/policy_3", "value": workload_address}],
+		[{"op": "replace", "path": "/workload/policy_3", "value": policy_2_address}],
 		[{"op": "remove", "path": "/workload/account_iam_writes"}],
 		[{"op": "replace", "path": "/workload/account_iam_writes", "value": "iam:UpdateAccountPasswordPolicy"}],
 		[{"op": "replace", "path": "/workload/account_iam_writes", "value": ["iam:*"]}],
@@ -168,7 +182,7 @@ test_violation_declaration_malformed if {
 }
 
 test_violation_input_missing if {
-	every address in [workload_address, read_address, read_2_address, policy_2_address, boundary_address, apply_address] {
+	every address in [workload_address, read_address, read_2_address, policy_2_address, policy_3_address, boundary_address, apply_address] {
 		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), messages_for(without(valid_world, address), decl))
 	}
 }
@@ -208,6 +222,21 @@ test_violation_iam_write_in_read_policy_2 if {
 test_violation_read_policy_2_unknown_arn if {
 	bad := json.patch(read_2_rc(valid_read_2), [{"op": "remove", "path": "/change/after/arn"}])
 	fixture.has(sprintf("[PLAN-AWP-00] %s の ARN が plan で決まっていません", [read_2_address]), messages_for(array.concat(without(valid_world, read_2_address), [bad]), decl))
+}
+
+test_violation_policy_3_name if {
+	bad := res("aws_iam_policy", policy_3_address, {"name": "tabp-admin-ci-apply-workload-2", "arn": sprintf("%s:policy/tabp-admin-ci-apply-workload-2", [iam]), "policy": json.marshal({"Statement": valid_policy_3})})
+	fixture.has(sprintf("[PLAN-AWP-00] %s の名前", [policy_3_address]), messages_for(array.concat(without(valid_world, policy_3_address), [bad]), decl))
+}
+
+test_violation_iam_write_in_policy_3 if {
+	bad := policy_3_rc(array.concat(valid_policy_3, [{"Effect": "Allow", "Action": "iam:CreateRole", "Resource": sprintf("%s:role/tabp-admin-*", [iam]), "Condition": pb}]))
+	fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が", [policy_3_address]), messages_for(array.concat(without(valid_world, policy_3_address), [bad]), decl))
+}
+
+test_violation_policy_3_unknown_arn if {
+	bad := json.patch(policy_3_rc(valid_policy_3), [{"op": "remove", "path": "/change/after/arn"}])
+	fixture.has(sprintf("[PLAN-AWP-00] %s の ARN が plan で決まっていません", [policy_3_address]), messages_for(array.concat(without(valid_world, policy_3_address), [bad]), decl))
 }
 
 test_violation_read_policy_unknown_arn if {

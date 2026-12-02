@@ -27,6 +27,7 @@
 //	enable-workflows  disabled_fork の workflow を有効にする
 //	create-deploy-branch  env のデプロイブランチを、デフォルトブランチの先頭から作る（在れば失敗する）
 //	deploy-branch-exists  env のデプロイブランチが在ることを GET で確かめる（無ければ失敗する）
+//	delete-ruleset  宣言に無い名前の ruleset を、名前に当たるものがちょうど1件のときだけ消す
 package main
 
 import (
@@ -59,7 +60,7 @@ const (
 )
 
 var (
-	errUsage                             = xerrors.New("usage: repo-settings <apply|check|drift|sync|source|deploy-branch|delete-labels|create-labels|enable-workflows|create-deploy-branch|deploy-branch-exists> [-repo owner/name] [-only ruleset|environments|vulnerability-reporting] [-base <ref> -base-sha <sha> -head-sha <sha> -default <branch>] [-env <env>]")
+	errUsage                             = xerrors.New("usage: repo-settings <apply|check|drift|sync|source|deploy-branch|delete-labels|create-labels|enable-workflows|create-deploy-branch|deploy-branch-exists|delete-ruleset> [-repo owner/name] [-name <ruleset>] [-only ruleset|environments|vulnerability-reporting] [-base <ref> -base-sha <sha> -head-sha <sha> -default <branch>] [-env <env>]")
 	errRulesetDrift                      = xerrors.New("ruleset の宣言が branches.json・checks.json からずれています（make repo-settings-apply）")
 	errDrift                             = xerrors.New("宣言と実態がずれています")
 	errNoToken                           = xerrors.New("GITHUB_TOKEN がありません（gh auth login でログインするか、GITHUB_TOKEN を渡してください）")
@@ -90,6 +91,7 @@ func run(args []string, wd func() (string, error), c githubClient, out io.Writer
 	headSHA := fs.String("head-sha", "", "Pull Request の head の commit")
 	def := fs.String("default", "", "デフォルトブランチ")
 	env := fs.String("env", "", "env の token")
+	name := fs.String("name", "", "delete-ruleset が消す ruleset の名前")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return errUsage
 	}
@@ -99,6 +101,7 @@ func run(args []string, wd func() (string, error), c githubClient, out io.Writer
 		"deploy-branch": {"env": true},
 		"delete-labels": {"repo": true}, "create-labels": {"repo": true}, "enable-workflows": {"repo": true},
 		"create-deploy-branch": {"repo": true, "env": true}, "deploy-branch-exists": {"repo": true, "env": true},
+		"delete-ruleset": {"repo": true, "name": true},
 	}
 	unused := false
 	fs.Visit(func(f *flag.Flag) {
@@ -155,6 +158,17 @@ func run(args []string, wd func() (string, error), c githubClient, out io.Writer
 			return errNoRepo
 		}
 		return deployBranchExists(ctx, root, c, *repo, *env, out)
+	case "delete-ruleset":
+		if *name == "" {
+			return errUsage
+		}
+		if *repo == "" {
+			return errNoRepo
+		}
+		if c.token == "" {
+			return errNoToken
+		}
+		return deleteRuleset(ctx, root, c, *repo, *name, out)
 	case "delete-labels", "create-labels", "enable-workflows", "create-deploy-branch":
 		return runSetup(ctx, args[0], root, c, *repo, *env, out)
 	default:

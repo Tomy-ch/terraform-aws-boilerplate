@@ -13,6 +13,11 @@ output "kms_key_arn" {
   value       = module.archive_key.key_arn
 }
 
+output "kms_alias_name" {
+  description = "証跡の鍵の alias の名前（alias/<project>-<env>-audit）。Config の配信元のアカウントが、この alias の ARN への kms:DescribeKey で鍵の ARN を引く。名前は公開契約で、入力だけから決まる。"
+  value       = module.archive_key.alias_name
+}
+
 output "access_log_group_arn" {
   description = "Bucket の S3 サーバーアクセスログを受ける Log Group の ARN。"
   value       = module.access_log.log_group_arn

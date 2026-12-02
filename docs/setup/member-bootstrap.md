@@ -34,14 +34,14 @@
 
 1. `make apply-environments` で、宣言した environment を作る
 2. `make create-deploy-branch DEPLOY_ENV=<env>` で、デプロイブランチを作る
-3. `make apply-branch-protection` で、デプロイブランチを ruleset の保護に入れる
+3. `make apply-branch-protection` で、デプロイブランチを ruleset の保護に入れる。実態の承認者数を手で下げているなら、適用の後に下げ直す（[`.github/settings/README.md`](../../.github/settings/README.md) の「実態の承認者数だけを下げる」）
 4. 管理アカウントの資格情報で、各 environment に secret `AWS_ACCOUNT_ID` を置く。値は組織の `<project>-<env>` のアカウントの ID で、組織の一覧から読んで gh の標準入力へ渡すので、画面にも引数にも出ない。既に在る secret は書かず、置き直すときだけ `REPLACE=1` を付ける
 
    ```bash
    make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=<env>-plan,<env>-apply,<env>-apply-identity,<env>-unlock-identity,<env>-unlock REPO=<owner>/<リポジトリ>
    ```
 
-5. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を Pull Request に書く
+5. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を Pull Request に書く
 
 ### 3.2 admin への昇格の後
 
@@ -51,15 +51,20 @@
 
 ### 3.3 メンバーアカウントの identity root への取り込み
 
-`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認と、立ち上げを閉じる Pull Request の CI がメンバーの plan に変更なしを求めること（3.4）が歯止めである。
+`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く（読み方は [bootstrap 手順書](bootstrap.md#昇格の-pull-request-の-plan-を読む) の「昇格の Pull Request の plan を読む」）。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認と、立ち上げを閉じる Pull Request の CI がメンバーの plan に変更なしを求めること（3.4）が歯止めである。
 
 その Pull Request の merge の後に、次を行う。`<env>` は `security` と `log-archive` のそれぞれである。
 
-1. リポジトリの管理者が `make apply-branch-protection` で、`deploy-<env>` の ruleset に `plan-<env>-identity` を足す
-2. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を昇格の Pull Request に書く
+1. リポジトリの管理者が `make apply-branch-protection` で、`deploy-<env>` の ruleset に `plan-<env>-identity` を足す。実態の承認者数を手で下げているなら、適用の後に下げ直す（[`.github/settings/README.md`](../../.github/settings/README.md) の「実態の承認者数だけを下げる」）
+2. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を昇格の Pull Request に書く
 3. release から `<env>` への昇格の Pull Request で、`plan-<env>-identity` が上と同じ件数を示すことを確かめてから merge する。merge の後の `apply-<env>-identity` の job が成功したことを確かめる
 4. 次の Pull Request の CI の `plan-<env>-identity` が変更なしを示すことを確かめ、Pull Request に書く。立ち上げを閉じる Pull Request の CI も同じことを求める（3.4）
-5. lock の解除を一度試す。`gh workflow run terraform-lock-hold-<env>.yaml --ref <env>` の run が終わった後に `gh workflow run terraform-unlock-<env>.yaml --ref <env>` を走らせ、次の apply の run が変更なしで成功することを確かめる。run の URL を、立ち上げを閉じる Pull Request に書く
+5. lock の解除を一度試す。[bootstrap 手順書](bootstrap.md#lock-の解除を用意して試す) の段5 の手順6 と同じ順で行い、`admin` を `<env>` に、workflow を `terraform-lock-hold-<env>.yaml`・`terraform-unlock-<env>.yaml`・`terraform-apply-<env>.yaml` に、job を `hold-<env>-identity`・`unlock-<env>-identity` に読み替える。run の URL を、立ち上げを閉じる Pull Request に書く
+   1. `gh run list --workflow terraform-apply-<env>.yaml --branch <env> --limit 5` で、走っている apply の run と待っている run が無いことを確かめる
+   2. `gh workflow run terraform-lock-hold-<env>.yaml --ref <env>` の run が緑で、`hold-<env>-identity` のログに lock の ID と `Terraform Unlock が消せるのは <時刻> より後` の行が出ることを確かめる
+   3. その時刻を過ぎるまで待つ。待たずに起動すると、`Terraform Unlock` は新しすぎる lock として外さずに落ちる
+   4. `gh workflow run terraform-unlock-<env>.yaml --ref <env>` の run が緑で、`unlock-<env>-identity` のログに 2 と同じ lock の ID が出ることを確かめる。段5 の手順6 の 3（一時 IAM user で lock file を見る）は行わず、この ID の一致で lock が外れたことを確かめる
+   5. `<env>` の最新の apply の run を「Re-run all jobs」で再実行し、緑で plan の要約が `No changes.` であることを確かめる。3 の間に lock で落ちた run があれば、それも再実行する
 
 取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
 

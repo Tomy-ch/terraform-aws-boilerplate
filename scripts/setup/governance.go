@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -232,27 +231,12 @@ func checkIdentityCenter(o options, c *client, w io.Writer) error {
 // checkIdentityCenterUser は、3.3 手順4 の確かめ: user 名の user が在り、その user ID を出す。すべての user の名前が、
 // 環境の接尾辞（-admin と、メンバーアカウントの env）で終わらない。
 func checkIdentityCenterUser(o options, c *client, w io.Writer, org organization) error {
-	instances, err := readSSOInstances(c)
+	store, err := identityStoreID(o, c)
 	if err != nil {
 		return err
 	}
 
-	if len(instances) != 1 || instances[0].IdentityStoreID == "" || instances[0].Status != "ACTIVE" {
-		return xerrors.Wrapf(errPrecondition, "%s に ACTIVE の Identity Center のインスタンスがただ1つ在りません（%d 件）", o.region, len(instances))
-	}
-
-	store := instances[0].IdentityStoreID
-
-	id, err := json.Marshal(map[string]any{"UniqueAttribute": map[string]string{"AttributePath": "userName", "AttributeValue": o.user}})
-	if err != nil {
-		return err
-	}
-
-	var user struct {
-		UserID string `json:"UserId"`
-	}
-
-	found, err := c.readOptional("ResourceNotFoundException", &user, "identitystore", "get-user-id", "--identity-store-id", store, "--alternate-identifier", string(id))
+	userID, found, err := resolvePrincipal(c, store, false, o.user)
 	if err != nil {
 		return err
 	}
@@ -268,7 +252,7 @@ func checkIdentityCenterUser(o options, c *client, w io.Writer, org organization
 	}
 
 	r := newReport(w, "Identity Center の user（3.3 手順4）")
-	r.check(found && user.UserID != "", fmt.Sprintf("user %s が在る（user ID: %s）", o.user, map[bool]string{true: user.UserID, false: "無い"}[found && user.UserID != ""]))
+	r.check(found, fmt.Sprintf("user %s が在る（user ID: %s）", o.user, map[bool]string{true: userID, false: "無い"}[found]))
 
 	suffixes := append([]string{"admin"}, envs(org.members)...)
 

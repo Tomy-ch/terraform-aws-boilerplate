@@ -574,6 +574,68 @@ run "config_service" {
   }
 }
 
+run "describe_key_accounts" {
+  command = plan
+
+  variables {
+    users                 = { services = { config = ["222222222222", "111111111111"] } }
+    describe_key_accounts = ["222222222222", "111111111111"]
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "ConfigService"
+          Effect    = "Allow"
+          Principal = { Service = "config.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceAccount" = ["111111111111", "222222222222"] } }
+        },
+        {
+          Sid       = "CrossAccountDescribeKey"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::111111111111:root", "arn:aws:iam::222222222222:root"] }
+          Action    = "kms:DescribeKey"
+          Resource  = "*"
+          Condition = { StringEquals = { "kms:RequestAlias" = "alias/tabp-admin-tfstate" } }
+        },
+      ]
+    }
+    error_message = "describe_key_accounts を渡したときの Key Policy の末尾が、各アカウントの root に alias を指した DescribeKey だけを許す文になっていません。"
+  }
+}
+
+run "describe_key_single_account" {
+  command = plan
+
+  variables {
+    users                 = { services = { config = ["111111111111"] } }
+    describe_key_accounts = ["111111111111"]
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Principal if s.Sid == "CrossAccountDescribeKey"] == [{ AWS = ["arn:aws:iam::111111111111:root"] }]
+    error_message = "アカウントが1件のときも CrossAccountDescribeKey の Principal.AWS が配列になっていません。"
+  }
+}
+
+run "describe_key_accounts_absent" {
+  command = plan
+
+  variables {
+    users = { services = { config = ["111111111111"] } }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if s.Sid == "CrossAccountDescribeKey"]) == 0
+    error_message = "describe_key_accounts を渡さないのに、CrossAccountDescribeKey の文が出ています。"
+  }
+}
+
 run "services_without_cloudtrail_and_config" {
   command = plan
 
