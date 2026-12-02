@@ -113,7 +113,9 @@ log_group_arn(c) := derived_arn(c) if unknown(c, "resource_arn")
 
 # 作成の plan では Log Group の ARN が決まらない（plan.audit_evidence の Bucket の ARN と同じ）。configuration の
 # resource_arn が同じ module の Log Group 1つの arn だけを参照するときに限り、その Log Group の名前と、同じ module で
-# plan の前に読んだ data（aws_partition・aws_region・aws_caller_identity）から組む。どれかが1つに決まらなければ組まない。
+# Log Group と同じ provider の構成が plan の前に読んだ data（aws_partition・aws_region・aws_caller_identity）から組む。
+# どれかが1つに決まらなければ組まない（ADR-0402 決定11）。参照の一覧は式の形を持たないので、関数や文字列の結合で
+# 変形した式は、素の参照と見分けられない。
 derived_arn(c) := sprintf("arn:%s:logs:%s:%s:log-group:%s", [one_value(c, "aws_partition", "partition"), one_value(c, "aws_region", "region"), one_value(c, "aws_caller_identity", "account_id"), parent_name(c)]) if {
 	regex.match(`^aws[a-z-]*$`, one_value(c, "aws_partition", "partition"))
 	regex.match(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`, one_value(c, "aws_region", "region"))
@@ -154,22 +156,54 @@ parent_group(c) := g if {
 }
 
 parent_name(c) := name if {
-	g := parent_group(c)
-	want := concat("", [module_of(c), ".aws_cloudwatch_log_group.", g])
-	full := trim_prefix(want, ".")
-	matches := [lg | some lg in log_groups; lg.path == c.path; lib.strip_index(lg.rc.address) == full]
-	count(matches) == 1
-	name := object.get(after(matches[0]), "name", null)
+	lg := parent_change(c)
+	name := object.get(after(lg), "name", null)
 	is_string(name)
 	name != ""
 	lib.fixed_value(name)
 }
 
+parent_change(c) := lg if {
+	full := trim_prefix(concat("", [module_of(c), ".aws_cloudwatch_log_group.", parent_group(c)]), ".")
+	matches := [x | some x in log_groups; x.path == c.path; lib.strip_index(x.rc.address) == full]
+	count(matches) == 1
+	lg := matches[0]
+}
+
+config_resource(c, address) := r if {
+	rs := [x | some x in object.get(config_module(c), "resources", []); x.address == address]
+	count(rs) == 1
+	r := rs[0]
+}
+
+# Log Group を作る provider の構成と同じ構成で読む data だけを使う。別の alias の data は別のリージョンかアカウントを読む。
+parent_provider(c) := k if {
+	k := config_resource(c, concat("", ["aws_cloudwatch_log_group.", parent_group(c)])).provider_config_key
+	is_string(k)
+}
+
+data_name(c, type) := n if {
+	names := {object.get(r, "name", null) |
+		some r in object.get(config_module(c), "resources", [])
+		object.get(r, "mode", "") == "data"
+		r.type == type
+		object.get(r, "provider_config_key", null) == parent_provider(c)
+	}
+	count(names) == 1
+	some n in names
+	is_string(n)
+}
+
+# 同じ module の instance が2つ以上あれば、どの値を使うか決まらないので組まない。
 prior_module(c) := m if {
-	walk(object.get(contents(c), ["prior_state", "values", "root_module"], {}), [path, m])
-	prior_module_path(path)
-	is_object(m)
-	lib.strip_index(object.get(m, "address", "")) == module_of(c)
+	ms := [x |
+		walk(object.get(contents(c), ["prior_state", "values", "root_module"], {}), [path, x])
+		prior_module_path(path)
+		is_object(x)
+		lib.strip_index(object.get(x, "address", "")) == module_of(c)
+	]
+	count(ms) == 1
+	m := ms[0]
 }
 
 # root_module か、child_modules を辿った先の module だけを読む。resource の値の中の object を module と読まない。
@@ -187,15 +221,15 @@ prior_step(i, p) if {
 prior_step(i, _) if i % 2 == 1
 
 one_value(c, type, attr) := v if {
-	values := {x |
-		some m in [prior_module(c)]
-		some r in object.get(m, "resources", [])
+	address := trim_prefix(concat("", [module_of(c), ".data.", type, ".", data_name(c, type)]), ".")
+	values := [x |
+		some r in object.get(prior_module(c), "resources", [])
 		object.get(r, "mode", "") == "data"
-		r.type == type
+		r.address == address
 		x := object.get(object.get(r, "values", {}), attr, null)
-	}
+	]
 	count(values) == 1
-	some v in values
+	v := values[0]
 	is_string(v)
 }
 
