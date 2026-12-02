@@ -45,14 +45,15 @@ var (
 	profilePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	keyPattern     = regexp.MustCompile(`^ASIA[A-Z0-9]{12,124}$`)
 
-	errUsage    = xerrors.New("使い方: ci-trail -run <run ID> -attempt <n> -root-region <region> -regions-file <outputs.tf> [-since <期間>] [-member-profile <profile>] [-raw]")
-	errAWS      = xerrors.New("❌ aws の呼び出しが失敗しました")
-	errEnv      = xerrors.New("❌ 資格情報を変える環境変数が外されていません（make ci-trail から起動してください）")
-	errRoot     = xerrors.New("❌ root の資格情報では引きません（読み取り専用の主体の profile を使ってください）")
-	errRegions  = xerrors.New("❌ ADR-0209 のリージョンの集合を読めません")
-	errSession  = xerrors.New("❌ その run の CI の session が CloudTrail に見つかりません（run ID・attempt・-since と、event history への反映の遅れを確かめてください）")
-	errNoEvents = xerrors.New("❌ session の key の event が1件も見えません（event history への反映の遅れを待って、引き直してください）")
-	errEvents   = xerrors.New("❌ CloudTrail の応答を読めません")
+	errUsage     = xerrors.New("使い方: ci-trail -run <run ID> -attempt <n> -root-region <region> -regions-file <outputs.tf> [-since <期間>] [-member-profile <profile>] [-raw]")
+	errAWS       = xerrors.New("❌ aws の呼び出しが失敗しました")
+	errEnv       = xerrors.New("❌ 資格情報を変える環境変数が外されていません（make ci-trail から起動してください）")
+	errNoProfile = xerrors.New("❌ AWS_PROFILE が空です。make ci-trail PROFILE=<profile> から起動してください")
+	errRoot      = xerrors.New("❌ root の資格情報では引きません（読み取り専用の主体の profile を使ってください）")
+	errRegions   = xerrors.New("❌ ADR-0209 のリージョンの集合を読めません")
+	errSession   = xerrors.New("❌ その run の CI の session が CloudTrail に見つかりません（run ID・attempt・-since と、event history への反映の遅れを確かめてください）")
+	errNoEvents  = xerrors.New("❌ session の key の event が1件も見えません（event history への反映の遅れを待って、引き直してください）")
+	errEvents    = xerrors.New("❌ CloudTrail の応答を読めません")
 )
 
 // awsFunc は aws を起動します。profile が空なら AWS_PROFILE の資格情報を使う。
@@ -153,6 +154,11 @@ func run(args []string, out io.Writer, d deps) error {
 
 	if found := awsenv.Found(d.getenv); len(found) > 0 {
 		return xerrors.Wrap(errEnv, strings.Join(found, " "))
+	}
+
+	// 空なら aws は既定の資格情報で引くので、引く主体が呼び出しに見えない。
+	if d.getenv("AWS_PROFILE") == "" {
+		return errNoProfile
 	}
 
 	for _, profile := range slices.Compact([]string{"", o.memberProfile}) {
