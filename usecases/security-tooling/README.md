@@ -86,7 +86,7 @@ unsupported:
 | 層 | 見るもの |
 | --- | --- |
 | Unit | `tests/composition.tftest.hcl`: Log Group と鍵の名前、名前から組んだ Log Group の ARN が作られた Log Group の arn と一致すること、Key Policy の CloudWatch Logs と role の文が Log Group に限ること。`internal/cloudtrail-logs/tests/`: role の信頼と boundary、inline policy の完全一致。`internal/organization-trail/tests/`: trail の引数（組織・multi-region・global の事象・log file validation・配信先・`:*` 付きの Log Group）、selector・SNS・接頭辞・tag が無いこと。`tests/trail.tftest.hcl`: trail の名前 `<project>-organization` と `trail_arn`。`tests/validation.tftest.hcl`: 入力の境界と、alias の ARN を拒むこと |
-| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.workload_role_boundary` が role の boundary を、`plan.kms_key_policy` が Key Policy の形を見る |
+| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.workload_role_boundary` が role の boundary を見る。`plan.kms_key_policy` は Key Policy の形を reference の plan でだけ見る（security の workload の実 plan には掛けない。作成の plan で role の ARN が決まらないため） |
 | Static | `conftest/hcl/root` の規則が、このユースケースを呼ぶ root を `env/security/` に限る |
 | env | `env/security/tests/`: boundary の ARN の規則と送り側との一致、アカウントの ID の一覧の parameter の ARN、`audit-evidence` の鍵の alias の ARN |
 | 実環境 | 昇格の条件（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定6）。apply の後に人が、trail が logging で、配信と Log Group への配送の誤りが無く（`get-trail-status` の `LatestDeliveryError`・`LatestCloudWatchLogsDeliveryError`）、Bucket に object が在ることを確かめる |
