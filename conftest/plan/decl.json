@@ -668,6 +668,7 @@
         "deny-iam-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-iam-user\"]",
         "deny-baseline-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-baseline-stop\"]",
         "deny-enable-region": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-enable-region\"]",
+        "protect-log-vault": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-log-vault\"]",
         "data-perimeter-prod-resources": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-resources\"]",
         "data-perimeter-org-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-org-principals\"]",
         "data-perimeter-prod-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-principals\"]",
@@ -697,6 +698,9 @@
           "PolicyStaging"
         ],
         "deny-enable-region": [
+          "PolicyStaging"
+        ],
+        "protect-log-vault": [
           "PolicyStaging"
         ],
         "data-perimeter-prod-resources": [
