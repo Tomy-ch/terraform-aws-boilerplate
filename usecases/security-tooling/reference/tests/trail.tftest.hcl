@@ -1,4 +1,4 @@
-# 組織の trail の reference の値。#51505 で state から外すときに、このファイルごと外れる。
+# trail.tf を外すときに、このファイルごと外す。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
