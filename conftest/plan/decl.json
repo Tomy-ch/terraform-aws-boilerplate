@@ -470,6 +470,14 @@
         "unlock_role",
         "workload_unlock_role"
       ],
+      "break_glass": {
+        "root": "admin-identity",
+        "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",
+        "roots": [
+          "apply_identity_role",
+          "apply_role"
+        ]
+      },
       "apply_output_bucket_policy_statements": 3,
       "instances": {
         "state-backend": [

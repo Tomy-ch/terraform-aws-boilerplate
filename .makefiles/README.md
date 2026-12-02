@@ -128,6 +128,12 @@ CI（OIDC で role を assume しての plan と apply）。
 要るかは同じく `tf-local ci-prepare` が入口の値（plan・identity）から決める。Policy の後に足す段は、入口の target が
 `CI_AFTER_POLICY` に macro の名前の並びで与える。
 
+`local-plan-admin-*` と `local-apply-admin-*` は、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントの root を
+break-glass の role の session で手元から plan して apply する入口で、エージェントは起動しない。plan の入口は CI の apply の
+入口の前と同じ検査を前提に置き、`scripts/tf-local` の `ci-*` の段を `-mode local` で使い、`local-tree`・`local-seal` を足す。
+apply の入口は `local-caller`・`local-verify`・`local-apply` を起動する。Policy の名前空間は `ci.mk` の
+`POLICY_NAMESPACES_ADMIN_*` を CI の入口と共有する。 <!-- v1.0.0 で削除: #141 -->
+
 `bootstrap-check-plan` は、保存した plan を `terraform show -json` で読み、`scripts/bootstrap-check` へ標準入力で
 渡して段2-4 の期待値と突き合わせる。plan のパスと標準入力がホストのものなので `RUN_SCRIPT_HOST` で起動し、
 `terraform show` は `env -i` で起動して資格情報を渡さない。`PARTIAL` は make の引数でだけ渡せる。
