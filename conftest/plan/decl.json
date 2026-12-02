@@ -955,7 +955,6 @@
       "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled"
     },
     "security_tooling": {
-      "trail": "module.security_tooling.module.organization_trail.aws_cloudtrail.this",
       "log_group": "module.security_tooling.module.log_group.aws_cloudwatch_log_group.this",
       "role": "module.security_tooling.module.cloudtrail_logs.aws_iam_role.this",
       "role_policy": "module.security_tooling.module.cloudtrail_logs.aws_iam_role_policy.this",
