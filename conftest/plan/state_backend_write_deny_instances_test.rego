@@ -3,7 +3,7 @@ package plan.state_backend_write_deny_test
 
 import data.plan.lib
 
-inst_security := {"name": "security", "state_backend": "module.sm.", "deployment_identity": "module.dm.", "creating": {"reason": "作成の plan"}}
+inst_security := {"name": "security", "env": "security", "state_backend": "module.sm.", "deployment_identity": "module.dm.", "creating": {"reason": "作成の plan"}}
 
 inst_decl_with(instances) := {
 	"deployment_identity": {
@@ -66,6 +66,10 @@ test_malformed_instance_elements if {
 		"security",
 		object.remove(inst_security, ["name"]),
 		object.union(inst_security, {"name": ""}),
+		object.remove(inst_security, ["env"]),
+		object.union(inst_security, {"env": ""}),
+		object.union(inst_security, {"env": "Security"}),
+		object.union(inst_security, {"env": 5}),
 		object.union(inst_security, {"state_backend": "module.sm"}),
 		object.union(inst_security, {"deployment_identity": 5}),
 		object.union(inst_security, {"extra": true}),
@@ -109,9 +113,9 @@ test_root_name_is_the_basename_without_json if {
 	lib.root_name("/app/tmp/run/inputs/state-backend.json") == "state-backend"
 }
 
-canonical := {"name": "canonical", "root": null, "deployment_identity_root": null, "state_backend": "module.s.", "deployment_identity": "module.d.", "creating": null}
+canonical := {"name": "canonical", "env": null, "root": null, "deployment_identity_root": null, "state_backend": "module.s.", "deployment_identity": "module.d.", "creating": null}
 
-member := {"name": "security", "root": "admin-identity", "deployment_identity_root": "admin-identity", "state_backend": "module.sm.", "deployment_identity": "module.dm.", "creating": {"reason": "作成の plan"}}
+member := {"name": "security", "env": "security", "root": "admin-identity", "deployment_identity_root": "admin-identity", "state_backend": "module.sm.", "deployment_identity": "module.dm.", "creating": {"reason": "作成の plan"}}
 
 test_instances_count_declared_roots_present_in_the_input if {
 	lib.instances == {canonical} with data.policy_plan as inst_decl with input as [file("state-backend.json", [])]
@@ -249,7 +253,7 @@ cross := object.union(object.remove(inst_security, ["creating"]), {"deployment_i
 
 cross_decl := inst_decl_with({"state-backend": [cross]})
 
-cross_member := {"name": "security", "root": "state-backend", "deployment_identity_root": "deployment-identity", "state_backend": "module.sm.", "deployment_identity": "module.dm.", "creating": null}
+cross_member := {"name": "security", "env": "security", "root": "state-backend", "deployment_identity_root": "deployment-identity", "state_backend": "module.sm.", "deployment_identity": "module.dm.", "creating": null}
 
 test_cross_root_instance_counted_only_with_both_roots if {
 	lib.instances == {canonical, cross_member} with data.policy_plan as cross_decl with input as [file("state-backend.json", []), file("deployment-identity.json", [])]
@@ -305,11 +309,23 @@ test_member_view_rebases_the_instance_and_keeps_the_rest if {
 
 # 2つ目の instance の resource は、1つ目の付け替えた入力に残さない。
 test_member_view_drops_other_instances if {
-	two := inst_decl_with({"state-backend": [cross, object.union(cross, {"name": "log-archive", "state_backend": "module.sn.", "deployment_identity": "module.dn."})]})
-	other := {"name": "log-archive", "root": "state-backend", "deployment_identity_root": "deployment-identity", "state_backend": "module.sn.", "deployment_identity": "module.dn.", "creating": null}
+	two := inst_decl_with({"state-backend": [cross, object.union(cross, {"name": "log-archive", "env": "log-archive", "state_backend": "module.sn.", "deployment_identity": "module.dn."})]})
+	other := {"name": "log-archive", "env": "log-archive", "root": "state-backend", "deployment_identity_root": "deployment-identity", "state_backend": "module.sn.", "deployment_identity": "module.dn.", "creating": null}
 	inp := [file("state-backend.json", [rc("module.sm.module.kms.aws_kms_key.this", ["create"]), rc("module.sn.module.kms.aws_kms_key.this", ["create"])]), file("deployment-identity.json", [rc("module.dn.x.this", ["create"]), rc("module.other.x.this", ["create"])])]
 	got := lib.member_view(cross_member) with data.policy_plan as two with input as inp
 	[[rc.address | some rc in f.contents.resource_changes] | some f in got] == [["module.s.module.kms.aws_kms_key.this"], ["module.other.x.this"]]
 	got2 := lib.member_view(other) with data.policy_plan as two with input as inp
 	[[rc.address | some rc in f.contents.resource_changes] | some f in got2] == [["module.s.module.kms.aws_kms_key.this"], ["module.d.x.this", "module.other.x.this"]]
+}
+
+# env を限った policy は、評価している instance の env の分だけ求め、ほかの env の分を除く。
+test_env_only_policies_split_by_instance_env if {
+	d := object.union(inst_decl, {"deployment_identity": {"env_only_policies": {"security": ["module.d.aws_iam_policy.a[0]"], "log-archive": ["module.d.aws_iam_policy.b[0]"]}}})
+	lib.env_required == {"module.d.aws_iam_policy.a[0]"} with data.policy_plan as d with data.plan.lib.instance_env as "security"
+	lib.env_excluded == {"module.d.aws_iam_policy.b[0]"} with data.policy_plan as d with data.plan.lib.instance_env as "security"
+	lib.env_required == set() with data.policy_plan as d with data.plan.lib.instance_env as "dev"
+	lib.env_excluded == {"module.d.aws_iam_policy.a[0]", "module.d.aws_iam_policy.b[0]"} with data.policy_plan as d with data.plan.lib.instance_env as "dev"
+	lib.env_required == set() with data.policy_plan as d
+	lib.env_excluded == {"module.d.aws_iam_policy.a[0]", "module.d.aws_iam_policy.b[0]"} with data.policy_plan as d
+	lib.env_excluded == set() with data.policy_plan as inst_decl
 }

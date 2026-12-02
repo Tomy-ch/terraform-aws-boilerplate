@@ -725,7 +725,19 @@ policy_3_address := sprintf("%saws_iam_policy.workload_3", [g])
 
 policy_3_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-workload-3", [account])
 
-with_two_workload_decl := json.patch(with_type("aws_iam_policy", {"class": "target"}), [{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "policy_3": policy_3_address, "service_linked_roles": [slr_service]}}])
+security_tooling_address := sprintf("%saws_iam_policy.security_tooling[0]", [g])
+
+security_tooling_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-security-tooling", [account])
+
+security_tooling_read_address := sprintf("%saws_iam_policy.security_tooling_read[0]", [g])
+
+security_tooling_read_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-security-tooling-read", [account])
+
+# security-tooling の2つの policy は env security の instance にだけ在る（deployment_identity.env_only_policies）。
+with_two_workload_decl := json.patch(with_type("aws_iam_policy", {"class": "target"}), [
+	{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "policy_3": policy_3_address, "security_tooling": security_tooling_address, "security_tooling_read": security_tooling_read_address, "service_linked_roles": [slr_service]}},
+	{"op": "add", "path": "/deployment_identity/env_only_policies", "value": {"security": [security_tooling_address, security_tooling_read_address]}},
+])
 
 all_workload_arns := [workload_policy_arn, read_policy_arn, read_2_policy_arn, policy_2_arn, policy_3_arn]
 
@@ -740,6 +752,39 @@ two_workload_world(arns) := array.concat(
 		res("aws_iam_policy", policy_3_address, {"name": "ci-apply-workload-3", "arn": policy_3_arn, "policy": json.marshal({"Statement": []})}),
 	],
 )
+
+all_security_arns := array.concat(all_workload_arns, [security_tooling_arn, security_tooling_read_arn])
+
+security_world(arns) := array.concat(
+	with_after(world(array.concat(valid_statements, [full_deny(all_security_arns)])), exclusives[1].address, {"role_name": "ci-apply", "policy_arns": arns}),
+	array.concat([r | some r in two_workload_world(all_workload_arns); r.type == "aws_iam_policy"; startswith(r.address, g)], [
+		res("aws_iam_policy", security_tooling_address, {"name": "ci-apply-security-tooling", "arn": security_tooling_arn, "policy": json.marshal({"Statement": []})}),
+		res("aws_iam_policy", security_tooling_read_address, {"name": "ci-apply-security-tooling-read", "arn": security_tooling_read_arn, "policy": json.marshal({"Statement": []})}),
+	]),
+)
+
+security_messages_for(rcs) := msgs if {
+	msgs := messages_for(rcs, with_two_workload_decl) with data.plan.lib.instance_env as "security"
+}
+
+# env security の instance では、apply の role に security-tooling の2つの policy も付く。
+test_pass_security_instance_attaches_security_tooling if {
+	count(security_messages_for(security_world(all_security_arns))) == 0
+}
+
+test_violation_security_instance_without_security_tooling if {
+	fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), security_messages_for(security_world(all_workload_arns)))
+	world := [r | some r in security_world(all_security_arns); r.address != security_tooling_read_address]
+	fixture.has("[PLAN-APPLY-05] data.policy_plan.deployment_identity.workload.security_tooling_read", security_messages_for(world))
+}
+
+# 正規の instance と env の違う instance は、security-tooling の policy を apply の role に付けない。
+test_violation_security_tooling_attached_outside_security if {
+	every env in [null, "log-archive"] {
+		msgs := messages_for(security_world(all_security_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), msgs)
+	}
+}
 
 test_pass_two_workload_policies_attached_in_any_order if {
 	every arns in [all_workload_arns, [policy_3_arn, policy_2_arn, read_2_policy_arn, read_policy_arn, workload_policy_arn]] {
@@ -1425,7 +1470,7 @@ member_slr_address := "module.deployment_identity_m.module.service_linked_roles.
 member_slr_decl := json.patch(slr_decl, [
 	{"op": "add", "path": "/state_backend/module", "value": "module.state_backend."},
 	{"op": "add", "path": "/deployment_identity/module", "value": "module.deployment_identity."},
-	{"op": "add", "path": "/state_backend/instances", "value": {"p": [{"name": "m", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m."}]}},
+	{"op": "add", "path": "/state_backend/instances", "value": {"p": [{"name": "m", "env": "log-archive", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m."}]}},
 ])
 
 test_pass_prerequisite_in_member_instance if {
