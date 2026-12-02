@@ -3263,6 +3263,19 @@ run "security_tooling_in_security" {
     error_message = "security の共有の workload の policy と ops-notification の boundary の文書が、dev のものと name_prefix のほかで違います。"
   }
 
+  # 比べる文書の集合が縮むと、上の比較は縮んだまま通る。
+  assert {
+    condition = output.workload_policies == {
+      "apply-workload"            = aws_iam_policy.workload.policy
+      "apply-workload-read"       = aws_iam_policy.workload_read.policy
+      "apply-workload-2"          = aws_iam_policy.workload_2.policy
+      "apply-workload-read-2"     = aws_iam_policy.workload_read_2.policy
+      "apply-workload-3"          = aws_iam_policy.workload_3.policy
+      "boundary-ops-notification" = aws_iam_policy.boundary["ops-notification"].policy
+    } && alltrue([for d in values(run.no_governance_in_dev.workload_policies) : strcontains(d, "tabp-dev")])
+    error_message = "workload_policies が、env によらず付ける5つの workload の policy と ops-notification の boundary の文書を返していないか、dev の文書に name_prefix が現れず置換が空振りしています。"
+  }
+
   assert {
     condition = jsondecode(aws_iam_policy.security_tooling[0].policy).Statement == [
       {
