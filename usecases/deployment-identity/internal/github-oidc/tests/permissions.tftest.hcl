@@ -3128,8 +3128,14 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole"]
-    error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した6つの一覧と一致しません。"
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization"]
+    error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した7つの一覧と一致しません。"
+  }
+
+  # メンバーの identity root は管理アカウントの ID を data source で読む（deployment-identity/ADR-0201 の data.aws_organizations_organization の行）。
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s if s.Sid == "DescribeOrganization"] == [{ Sid = "DescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" }]
+    error_message = "dev の apply-identity の role の manage の policy に、Resource \"*\" の organizations:DescribeOrganization の文がありません。"
   }
 
   assert {
@@ -3404,8 +3410,8 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole"]
-    error_message = "log-archive の apply-identity の role の manage の policy の Sid が、固定した6つの一覧と一致しません。"
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization"]
+    error_message = "log-archive の apply-identity の role の manage の policy の Sid が、固定した7つの一覧と一致しません。"
   }
 
   assert {
