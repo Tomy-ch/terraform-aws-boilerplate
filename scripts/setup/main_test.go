@@ -76,6 +76,8 @@ func Test_entries(t *testing.T) {
 			"ops-workspace-check":        nil,
 			"ops-subscriptions-check":    nil,
 			"ops-resubscribe":            {"chatbot update-slack-channel-configuration"},
+			"audit-vault-check":          nil,
+			"audit-describe-key-check":   nil,
 			"dns-delegation-values":      nil,
 			"dns-signing-check":          nil,
 			"dns-ksk-activate":           {"route53 activate-key-signing-key"},
@@ -102,7 +104,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 17, checks)
+		assert.Equal(t, 19, checks)
 	})
 
 	runs := map[string]struct {
@@ -201,6 +203,12 @@ func Test_entries(t *testing.T) {
 
 			return newFakeAWS(t, m)
 		}, "tabp\n", listAccountsCall},
+		"audit-vault-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, vaultResponses(t))
+		}, "", describeDeliv},
+		"audit-describe-key-check": {nil, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, describeKeyResponses(t))
+		}, "", describeKeyARN},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -246,6 +254,7 @@ func Test_entries(t *testing.T) {
 		"ops-workspace-check": opsFiles(), "ops-subscriptions-check": opsFiles(), "ops-resubscribe": opsFiles(),
 		"dns-delegation-values": dnsFiles(), "dns-signing-check": dnsFiles(), "dns-ksk-activate": dnsFiles(),
 		"dns-registrar-ns": dnsFiles(), "dns-registrar-ds": dnsFiles(),
+		"audit-vault-check": auditFiles(auditRootTF, auditPolicyTF),
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
@@ -280,9 +289,13 @@ func Test_entries(t *testing.T) {
 			}
 			assert.Contains(t, append(f.joined(), f.writes()...), tc.want)
 
-			if len(entries[name].writes) > 0 {
+			switch {
+			case len(entries[name].writes) > 0:
 				assert.Equal(t, "sts get-caller-identity", f.joined()[0])
-			} else {
+			case strings.HasPrefix(name, "audit-"):
+				// 保管庫と鍵の名前は資格情報のアカウントと partition から組むので、書き込みの前提とは別に読む。
+				assert.Equal(t, "sts get-caller-identity", f.joined()[0])
+			default:
 				assert.NotContains(t, f.joined(), "sts get-caller-identity")
 			}
 		})

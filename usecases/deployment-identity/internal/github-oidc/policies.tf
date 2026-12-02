@@ -963,7 +963,7 @@ locals {
     },
   ]
 
-  # apply-identity の role の、核の外の書き込み（deployment-identity/ADR-0201 決定21）。
+  # apply-identity の role の、核の外の権限（deployment-identity/ADR-0201 決定21）。
   manage_statements = concat([
     # s3:PutLifecycleConfiguration は DeleteBucketLifecycle の権限も兼ねる。
     { Sid = "ConfigureBuckets", Effect = "Allow", Action = concat(local.bucket_configure_actions, ["s3:PutLifecycleConfiguration"]), Resource = local.bucket_arns },
@@ -991,7 +991,10 @@ locals {
         Condition = { StringEquals = { "iam:AWSServiceName" = "management.chatbot.amazonaws.com" } }
       },
       { Sid = "UpdateChatbotServiceLinkedRole", Effect = "Allow", Action = "iam:UpdateRole", Resource = local.chatbot_slr_arn },
-  ] : s if data.aws_partition.current.partition == "aws"])
+    ] : s if data.aws_partition.current.partition == "aws"],
+    # メンバーアカウントの identity root は、管理アカウントの ID を data source で読む（repository-wide/ADR-0605 決定1）。
+    [for s in [{ Sid = "DescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" }] : s if !local.management],
+  )
 
   # 決定1。apply-identity と apply の role に同じ文で置く。
   lockout_bypass_deny_statement = { Sid = "DenyLockoutSafetyBypass", Effect = "Deny", Action = ["kms:CreateKey", "kms:PutKeyPolicy"], Resource = "*", Condition = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } } }

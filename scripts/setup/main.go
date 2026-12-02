@@ -55,9 +55,18 @@
 //	dns-registrar-ns       3.4: Route 53 Domains の registrar の NS を zone の NS に替える（-env prd）
 //	dns-registrar-ds       3.4: Route 53 Domains の registrar に zone の KSK の DS を足す（-env prd。NS の後）
 //
+// 入口（audit-evidence の手順書。読み取りだけ）:
+//
+//	audit-vault-check        書き手の前の確認: log-archive の資格情報で、保管庫の Object Lock の既定の保持、Bucket Policy の文の
+//	                         Sid と Effect、配信の途絶の alarm、アクセスログの delivery（-usecase は保管庫を呼ぶ workload root の
+//	                         env/log-archive。Bucket Policy の文はその module の source の policy.tf から読む）
+//	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
+//	                         ARN では通り、key の ARN では拒まれる
+//
 // env の一覧、OU の階層、メールの形、break-glass の user と role と password policy、委任管理者のサービスの主体、
 // ops-notification の Topic と Chatbot の構成の名前と Chatbot の region、dns-zone の env の一覧と zone の名前と
-// 委任の NS と DS の形は、-usecase の Terraform から毎回読む。
+// 委任の NS と DS の形、audit-evidence の保管庫の保持の日数と Config の配信元の数と Bucket Policy の文は、-usecase の
+// Terraform から毎回読む。
 //
 // 終了コードは、0 が完了か確認の一致、1 が確認の NG か、実環境の状態が前提に合わず書かなかったこと（OU や
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
@@ -303,6 +312,17 @@ var entries = map[string]entry{
 		writes: []string{"chatbot update-slack-channel-configuration"}, terraform: true, needsEnv: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return resubscribeChatbot(o, c, t)
+		},
+	},
+	"audit-vault-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditVault(o, c, t.out)
+		},
+	},
+	"audit-describe-key-check": {
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditDescribeKey(o, c, t.out)
 		},
 	},
 	"dns-delegation-values": {

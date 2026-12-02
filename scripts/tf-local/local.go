@@ -78,6 +78,8 @@ func command(ctx context.Context, dir string, env []string, step string, operand
 		cmd = exec.CommandContext(ctx, "aws", "s3api", "list-objects-v2", "--cli-input-json", "file://input.json", "--no-paginate", "--output", "json")
 	case stepS3GetObject:
 		cmd = getObjectCommand(ctx, operands)
+	case stepSSOLogin:
+		cmd = ssoLoginCommand(ctx, operands)
 	case stepS3Delete:
 		cmd = exec.CommandContext(ctx, "aws", "s3api", "delete-object", "--cli-input-json", "file://input.json", "--output", "json")
 	case stepCIPlanHold:
