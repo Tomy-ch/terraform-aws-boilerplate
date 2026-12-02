@@ -39,22 +39,19 @@ locals {
   # break-glass の Deny は path の pattern で書く（deployment-identity/ADR-0201 決定5）。入力はこの prefix の下に限る。
   break_glass_arn_prefixes = [for t in ["group", "role", "user"] : "${local.iam_arn_prefix}:${t}/break-glass/"]
 
-  workload_policy_name      = "${var.name_prefix}-ci-apply-workload"
-  workload_policy_arn       = "${local.iam_arn_prefix}:policy/${local.workload_policy_name}"
-  workload_read_policy_name = "${var.name_prefix}-ci-apply-workload-read"
-  workload_read_policy_arn  = "${local.iam_arn_prefix}:policy/${local.workload_read_policy_name}"
-  # account-baseline の管理は3つ目の policy に置く（決定17・21）。
-  workload_2_policy_name = "${var.name_prefix}-ci-apply-workload-2"
-  workload_2_policy_arn  = "${local.iam_arn_prefix}:policy/${local.workload_2_policy_name}"
-  # env の root がユースケースへ渡す値の読み取りは2つ目の読み取りの policy に置く（決定17・21）。
+  workload_policy_name        = "${var.name_prefix}-ci-apply-workload"
+  workload_policy_arn         = "${local.iam_arn_prefix}:policy/${local.workload_policy_name}"
+  workload_read_policy_name   = "${var.name_prefix}-ci-apply-workload-read"
+  workload_read_policy_arn    = "${local.iam_arn_prefix}:policy/${local.workload_read_policy_name}"
+  workload_2_policy_name      = "${var.name_prefix}-ci-apply-workload-2"
+  workload_2_policy_arn       = "${local.iam_arn_prefix}:policy/${local.workload_2_policy_name}"
   workload_read_2_policy_name = "${var.name_prefix}-ci-apply-workload-read-2"
   workload_read_2_policy_arn  = "${local.iam_arn_prefix}:policy/${local.workload_read_2_policy_name}"
-  # S3 の Bucket・CloudWatch Logs・metric alarm の管理（決定13・17）。
-  workload_3_policy_name    = "${var.name_prefix}-ci-apply-workload-3"
-  workload_3_policy_arn     = "${local.iam_arn_prefix}:policy/${local.workload_3_policy_name}"
-  workload_read_policy_arns = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
-  workload_policy_arns      = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
-  boundary_policy_names     = { "ops-notification" = "${var.name_prefix}-ci-boundary-ops-notification" }
+  workload_3_policy_name      = "${var.name_prefix}-ci-apply-workload-3"
+  workload_3_policy_arn       = "${local.iam_arn_prefix}:policy/${local.workload_3_policy_name}"
+  workload_read_policy_arns   = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
+  workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
+  boundary_policy_names       = { "ops-notification" = "${var.name_prefix}-ci-boundary-ops-notification" }
   # 決定13。IAM の role と policy を書き込む Allow は、usecase が IAM の名前の先頭に置く小文字の接頭辞に限る。
   usecase_iam_prefixes = { "ops-notification" = "${var.name_prefix}-ops-" }
   boundary_policy_arns = { for k, n in local.boundary_policy_names : k => "${local.iam_arn_prefix}:policy/${n}" }

@@ -204,7 +204,7 @@ resource "aws_kms_key_policy" "this" {
       error_message = "users.roles[*].objects と object_prefixes は、この鍵と同じ partition の S3 の object にしてください。"
     }
 
-    # 所有は Bucket の名前の account regional namespace の接尾辞で読む。PLAN-KMS-12 と同じ判定なので、片方を変えたらもう片方も変える（README「公式実装の参照」）。
+    # 所有は Bucket の名前の account regional namespace の接尾辞で読む。PLAN-KMS-12 と同じ判定なので、片方を変えたらもう片方も変える（README「保証しないもの」）。
     precondition {
       condition     = alltrue(flatten([for r in var.users.roles : [for o in concat(r.objects, r.object_prefixes) : endswith(try(regex("^arn:[^:]+:s3:::([^/]+)/", o)[0], ""), "-${local.account}-${local.region}-an")]]))
       error_message = "users.roles[*].objects と object_prefixes は、この鍵のアカウントと region の account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）の object にしてください。"

@@ -193,7 +193,7 @@ resource "aws_iam_policy" "workload_read" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
-# env の root がユースケースへ渡す値の読み取り（deployment-identity/ADR-0201 決定17・21）。
+# env の root がユースケースへ渡す値と、S3 の Bucket・CloudWatch Logs・metric alarm の読み取り（deployment-identity/ADR-0201 決定17・21）。
 resource "aws_iam_policy" "workload_read_2" {
   name = local.workload_read_2_policy_name
   policy = jsonencode({
