@@ -169,7 +169,7 @@ variable "management_account_id" {
 }
 
 variable "log_archive_account_id" {
-  description = "log-archive のアカウントの ID（`organization-baseline` の `account_ids` の `log-archive`）。workload の plan と apply の role に、そのアカウントの鍵の `kms:DescribeKey` を与える。account-baseline が Config の配信先の鍵の ARN を alias の ARN から引くためである。null なら与えない。"
+  description = "log-archive のアカウントの ID（`organization-baseline` の `account_ids` の `log-archive`）。workload の plan と apply の role に、そのアカウントの鍵の `kms:DescribeKey` を与える。account-baseline が Config の配信先の鍵の ARN を、security では security-tooling が組織の trail の配信先の鍵の ARN を、alias の ARN から引くためである。null なら与えない。"
   type        = string
   default     = null
 

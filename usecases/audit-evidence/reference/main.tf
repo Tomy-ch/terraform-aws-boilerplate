@@ -10,10 +10,11 @@ module "audit_evidence" {
   retention_days = 731
   writers = {
     cloudtrail_organization_trail = {
-      trail_name       = "tabp-org"
-      owner_account_id = "111111111111"
-      organization_id  = "o-abcdefghij"
-      region           = "ap-northeast-1"
+      trail_name         = "tabp-org"
+      owner_account_id   = "111111111111"
+      creator_account_id = "333333333333"
+      organization_id    = "o-abcdefghij"
+      region             = "ap-northeast-1"
     }
     config_source_accounts = ["111111111111", "111111111111"]
   }

@@ -468,20 +468,33 @@ test_violation_bucket_name_unknown_on_create if {
 	said(replace(valid, rc), "の ARN が plan で決まらないので")
 }
 
-test_violation_describe_key_accounts_differ_from_config if {
+# Config の配信元のうち鍵の外のアカウントは、すべて DescribeKey を受ける。
+test_violation_describe_key_misses_config_account if {
 	every ks in [
 		[key_admin, key_trail, key_config],
-		[key_admin, key_trail, key_config, describe_key(["222222222222", "111111111111"])],
-		[key_admin, key_trail, key_config, describe_key(["111111111111"])],
+		[key_admin, key_trail, key_config, describe_key(["333333333333"])],
 	] {
-		said(replace(valid, key_policy(ks)), "が kms:DescribeKey を許す外のアカウント")
+		said(replace(valid, key_policy(ks)), "に、module.a.module.archive_key.aws_kms_key_policy.this が kms:DescribeKey を許していません")
 	}
 }
 
-test_violation_describe_key_without_config if {
-	rcs := replace(replace(valid, key_policy([key_admin, key_trail, describe_key(["222222222222"])])), bucket_policy(array.concat(denies, [trail_write])))
-	ids(rcs) == {"[PLAN-AUDIT-05] "}
-	said(rcs, "が kms:DescribeKey を許す外のアカウント")
+# Config の外は、組織の trail を作るアカウントの1つまで。どのアカウントかは Unit Test が入力から固定する。
+test_pass_describe_key_with_zero_or_one_outside_config if {
+	every ks in [
+		[key_admin, key_trail, key_config, describe_key(["222222222222"])],
+		[key_admin, key_trail, key_config, describe_key(["222222222222", "333333333333"])],
+	] {
+		count(msgs(replace(valid, key_policy(ks)))) == 0
+	}
+}
+
+test_pass_describe_key_only_trail_creator_without_config if {
+	rcs := replace(replace(valid, key_policy([key_admin, key_trail, describe_key(["333333333333"])])), bucket_policy(array.concat(denies, [trail_write])))
+	count(msgs(rcs)) == 0
+}
+
+test_violation_describe_key_with_two_outside_config if {
+	said(replace(valid, key_policy([key_admin, key_trail, key_config, describe_key(["222222222222", "333333333333", "444444444444"])])), "Config の外のアカウント")
 }
 
 test_pass_describe_key_accounts_match_config_on_create if {
@@ -497,9 +510,9 @@ test_violation_describe_key_accounts_with_own_config if {
 	kc := json.patch(key_config, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": ["111111111111", "222222222222"]}])
 	every ks in [
 		[key_admin, key_trail, kc, describe_key(["111111111111", "222222222222"])],
-		[key_admin, key_trail, kc],
+		[key_admin, key_trail, kc, describe_key(["111111111111"])],
 	] {
-		said(replace(bucket_policy_with(two), key_policy(ks)), "が kms:DescribeKey を許す外のアカウント")
+		said(replace(bucket_policy_with(two), key_policy(ks)), "[PLAN-AUDIT-05]")
 	}
 }
 
