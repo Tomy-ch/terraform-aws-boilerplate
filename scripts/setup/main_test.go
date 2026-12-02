@@ -64,6 +64,7 @@ func Test_entries(t *testing.T) {
 			"organization-check":         nil,
 			"identity-center-check":      nil,
 			"identity-center-user-check": nil,
+			"identity-center-principals": {"ssm put-parameter"},
 			"break-glass-login":          {"iam create-login-profile"},
 			"break-glass-check":          nil,
 			"break-glass-usage-check":    nil,
@@ -104,7 +105,6 @@ func Test_entries(t *testing.T) {
 		assert.Equal(t, 17, checks)
 	})
 
-	// 各入口を run から起動し、入口に固有の操作が起動されることで、entries の配線を固定する。
 	runs := map[string]struct {
 		args  []string
 		world func(t *testing.T) *fakeAWS
@@ -175,6 +175,12 @@ func Test_entries(t *testing.T) {
 		"identity-center-user-check": {[]string{"-usecase", testUsecase, "-user", "alice"}, func(t *testing.T) *fakeAWS {
 			return idcUserWorld(t, ok(`{"UserId":"u-1"}`), `{"UserName":"alice"}`)
 		}, "", getUserID},
+		"identity-center-principals": {[]string{"-users", "owner=alice", "-groups", "operators=ops"}, func(t *testing.T) *fakeAWS {
+			f := principalsWorld(t, "", wantPrincipals)
+			maps.Copy(f.responses, managementWorld("111111111111", "111111111111"))
+
+			return f
+		}, "tabp\n", putPrincipalsCall(wantPrincipals)},
 		"break-glass-login": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return loginWorld(t, map[string]bool{bg1: true})
 		}, "tabp\n", createLogin},
@@ -531,6 +537,9 @@ func Test_parseArgs(t *testing.T) {
 		"member-email-update に -env が無い":            {[]string{"member-email-update", "-project", "p", "-region", "r", "-usecase", "a"}, "-env は"},
 		"ほかの入口に -env":                               {[]string{"member-emails", "-project", "p", "-region", "r", "-usecase", "a", "-env", "x"}, "-env は"},
 		"identity-center-user-check に -user が無い":    {[]string{"identity-center-user-check", "-project", "p", "-region", "r", "-usecase", "a"}, "-user は"},
+		"identity-center-principals に -users が無い":   {[]string{"identity-center-principals", "-project", "p", "-region", "r", "-groups", "g=x"}, "-users は"},
+		"ほかの入口に -users":                             {[]string{"identity-center-user-check", "-project", "p", "-region", "r", "-usecase", "a", "-user", "x", "-users", "o=x"}, "-users は"},
+		"ほかの入口に -groups":                            {[]string{"stacksets-access", "-project", "p", "-region", "r", "-groups", "g=x"}, "-users は"},
 		"ほかの入口に -user":                              {[]string{"break-glass-check", "-project", "p", "-region", "r", "-usecase", "a", "-user", "x"}, "-user は"},
 		"bootstrap-env-secrets に -environments が無い": {[]string{"bootstrap-env-secrets", "-project", "p", "-region", "r"}, "-environments と -repo は"},
 		"ほかの入口に -environments":                      {[]string{"bootstrap-contacts", "-project", "p", "-region", "r", "-environments", "x"}, "-environments と -repo は"},
