@@ -1,19 +1,6 @@
 # security-tooling の組織の trail の不変条件（security-tooling/ADR-0101 決定1-4、deployment-identity/ADR-0201 決定18）。
-# 宣言と address の読み方は security_tooling.rego のものを使う。CI の実 plan の規則の数は名前空間の rego ファイルで数えるので、
-# package を分ける。
-package plan.security_tooling_trail
-
-import data.plan.security_tooling as st
-
-address(key) := st.address(key)
-
-after(key) := st.after(key)
-
-known_string(key, attr) := st.known_string(key, attr)
-
-unknown(key, attr) := st.unknown(key, attr)
-
-log_group_arn := st.log_group_arn
+# 宣言と address の読み方は security_tooling.rego と共有する。
+package plan.security_tooling
 
 deny contains msg if {
 	not address("trail")
