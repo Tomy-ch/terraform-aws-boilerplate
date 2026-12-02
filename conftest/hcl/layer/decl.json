@@ -2229,6 +2229,7 @@
       "aws_cloudformation_stack_instances": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_cloudformation_stack_set": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_cloudfront_distribution": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
+      "aws_cloudtrail": "親になる resource（自前の identity と lifecycle を持ち、配信先の Bucket・Log Group と鍵を参照するが、それらの設定を書き換えない）",
       "aws_cloudwatch_event_bus": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_cloudwatch_event_rule": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_cloudwatch_log_account_policy": "親を持たない（アカウントかリージョンの単位で設定する）",
