@@ -35,6 +35,12 @@ module "deployment_identity" {
   plan_output_bucket_arn  = module.state_backend.plan_output_bucket_arn
   apply_output_bucket_arn = module.state_backend.apply_output_bucket_arn
   break_glass_arns        = [local.break_glass_arn]
+  management_account_id   = data.aws_organizations_organization.this.master_account_id
+}
+
+# 管理アカウントの ID は、メンバーアカウントでも組織の読み取りで得る（repository-wide/ADR-0605 決定1）。
+data "aws_organizations_organization" "this" {
+  return_organization_only = true
 }
 
 # organization-baseline の member_break_glass_role（name と path）と同じ形。メンバーの root は organization-baseline を呼べない。
