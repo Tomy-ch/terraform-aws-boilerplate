@@ -193,7 +193,7 @@ resource "aws_iam_policy" "workload_read" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
-# env の root がユースケースへ渡す値の読み取り（deployment-identity/ADR-0201 決定17・21）。
+# env の root がユースケースへ渡す値と、S3 の Bucket・CloudWatch Logs・metric alarm の読み取り（deployment-identity/ADR-0201 決定17・21）。
 resource "aws_iam_policy" "workload_read_2" {
   name = local.workload_read_2_policy_name
   policy = jsonencode({
@@ -210,6 +210,42 @@ resource "aws_iam_policy" "workload_2" {
   policy = jsonencode({
     Version   = "2012-10-17"
     Statement = local.baseline_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# S3 の Bucket・CloudWatch Logs・metric alarm の管理（deployment-identity/ADR-0201 決定13・17）。
+resource "aws_iam_policy" "workload_3" {
+  name = local.workload_3_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.storage_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# security-tooling の管理と読み取り。security の apply の role と、読み取りは plan の role にも付ける（deployment-identity/ADR-0201 決定13・17）。
+resource "aws_iam_policy" "security_tooling" {
+  count = local.security ? 1 : 0
+
+  name = local.security_tooling_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.security_tooling_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+resource "aws_iam_policy" "security_tooling_read" {
+  count = local.security ? 1 : 0
+
+  name = local.security_tooling_read_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.security_tooling_read_statements
   })
 
   depends_on = [aws_iam_role_policy.apply_identity]
@@ -289,6 +325,25 @@ resource "aws_iam_role_policy_attachment" "workload_read_2" {
   policy_arn = aws_iam_policy.workload_read_2.arn
 }
 
+resource "aws_iam_role_policy_attachment" "workload_3" {
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.workload_3.arn
+}
+
+resource "aws_iam_role_policy_attachment" "security_tooling" {
+  count = local.security ? 1 : 0
+
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.security_tooling[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "security_tooling_read" {
+  count = local.security ? 1 : 0
+
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.security_tooling_read[0].arn
+}
+
 # plan の role は workload の読み取りを apply の role と同じ policy で受ける（deployment-identity/ADR-0201 決定17）。
 resource "aws_iam_role_policy_attachment" "plan_workload_read" {
   role       = aws_iam_role.this["plan"].name
@@ -298,6 +353,13 @@ resource "aws_iam_role_policy_attachment" "plan_workload_read" {
 resource "aws_iam_role_policy_attachment" "plan_workload_read_2" {
   role       = aws_iam_role.this["plan"].name
   policy_arn = aws_iam_policy.workload_read_2.arn
+}
+
+resource "aws_iam_role_policy_attachment" "plan_security_tooling_read" {
+  count = local.security ? 1 : 0
+
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.security_tooling_read[0].arn
 }
 
 resource "aws_iam_role_policy_attachment" "plan_governance_read" {
@@ -331,14 +393,17 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.workload_read,
     aws_iam_role_policy_attachment.workload_2,
     aws_iam_role_policy_attachment.workload_read_2,
+    aws_iam_role_policy_attachment.workload_3,
+    aws_iam_role_policy_attachment.security_tooling,
+    aws_iam_role_policy_attachment.security_tooling_read,
     aws_iam_role_policy_attachment.plan_workload_read,
     aws_iam_role_policy_attachment.plan_workload_read_2,
+    aws_iam_role_policy_attachment.plan_security_tooling_read,
     aws_iam_role_policy_attachment.plan_governance_read,
     aws_iam_role_policy_attachment.plan_governance_read_2,
   ]
 }
 
-# repository-wide/ADR-0209 の、partition ごとの既定で有効なリージョンの集合。
 module "default_regions" {
   source = "../../../../modules/default-regions"
 }

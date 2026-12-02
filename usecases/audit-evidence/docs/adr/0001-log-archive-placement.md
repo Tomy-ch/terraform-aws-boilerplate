@@ -61,7 +61,7 @@
 
 ## 影響
 
-log-archive のアカウントの workload root と、その CI の経路が無い間は、このユースケースはどの root からも呼ばれない。
+このユースケースは log-archive のアカウントの workload root（`env/log-archive`）が呼ぶ。証跡の書き手（組織の trail と各アカウントの Config）は、このアカウントの外から、Bucket Policy と Key Policy の許可で書く。
 
 ## 見直し条件
 

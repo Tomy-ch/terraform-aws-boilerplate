@@ -13,10 +13,12 @@ manage_address := "module.x.aws_iam_policy.workload_2"
 
 read_2_address := "module.x.aws_iam_policy.workload_read_2"
 
+manage_3_address := "module.x.aws_iam_policy.workload_3"
+
 di := {
 	"plan_role": {"policy": plan_address, "managed_policies": [read_address, read_2_address]},
 	"apply_role": {"policy": apply_address},
-	"workload": {"policy": "module.x.aws_iam_policy.workload", "read_policy": read_address, "read_policy_2": read_2_address, "policy_2": manage_address},
+	"workload": {"policy": "module.x.aws_iam_policy.workload", "read_policy": read_address, "read_policy_2": read_2_address, "policy_2": manage_address, "policy_3": manage_3_address},
 }
 
 regions := ["ap-northeast-1", "us-east-1"]
@@ -36,6 +38,7 @@ world(plan_statements, apply_statements) := [
 	fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow]}),
 	fixture.doc("aws_iam_policy", read_2_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/account-baseline/security-contact"}]}),
 	fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.workload", "policy", {"Statement": [{"Effect": "Allow", "Action": "sns:GetTopicAttributes", "Resource": "arn:aws:sns:ap-northeast-1:123456789012:t"}]}),
+	fixture.doc("aws_iam_policy", manage_3_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "logs:PutResourcePolicy", "Resource": "*"}]}),
 ]
 
 valid_world := world(
@@ -194,7 +197,51 @@ test_pass_deny_normalized_forms if {
 		fixture.doc("aws_iam_policy", read_address, "policy", {"Statement": [read_allow]}),
 		fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow]}),
 		fixture.doc("aws_iam_policy", read_2_address, "policy", {"Statement": []}),
+		fixture.doc("aws_iam_policy", manage_3_address, "policy", {"Statement": []}),
 		fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.workload", "policy", {"Statement": []}),
 	]
 	count(messages_for(rcs, di, one)) == 0
+}
+
+# --- env を限った policy（deployment_identity.env_only_policies）---
+
+security_tooling_address := "module.x.aws_iam_policy.security_tooling[0]"
+
+security_read_address := "module.x.aws_iam_policy.security_tooling_read[0]"
+
+security_di := json.patch(di, [
+	{"op": "add", "path": "/plan_role/managed_policies/-", "value": security_read_address},
+	{"op": "add", "path": "/workload/security_tooling", "value": security_tooling_address},
+	{"op": "add", "path": "/workload/security_tooling_read", "value": security_read_address},
+	{"op": "add", "path": "/env_only_policies", "value": {"security": [security_tooling_address, security_read_address]}},
+])
+
+trail := "arn:aws:cloudtrail:*:*:trail/tabp-organization"
+
+security_world(apply_actions) := array.concat(
+	world(
+		[region_deny(["config:DescribeConfigurationRecorders", "cloudtrail:GetTrailStatus"], regions)],
+		[region_deny(array.concat(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder", "cloudtrail:GetTrailStatus"], apply_actions), regions)],
+	),
+	[
+		fixture.doc("aws_iam_policy", security_tooling_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "cloudtrail:UpdateTrail", "Resource": trail}]}),
+		fixture.doc("aws_iam_policy", security_read_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "cloudtrail:GetTrailStatus", "Resource": trail}]}),
+	],
+)
+
+test_pass_env_limited_policies if {
+	count(messages_for(security_world(["cloudtrail:UpdateTrail"]), security_di, regions)) == 0 with data.plan.lib.instance_env as "security"
+	count(messages_for(valid_world, security_di, regions)) == 0
+}
+
+# env security の instance では、security-tooling の policy の region の * も apply の role の Deny で覆う。
+test_violation_env_limited_policy_not_covered if {
+	msgs := messages_for(security_world([]), security_di, regions) with data.plan.lib.instance_env as "security"
+	fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして cloudtrail:updatetrail を許していますが、apply の role", [security_tooling_address]), msgs)
+}
+
+test_violation_env_limited_policy_absent_in_its_env if {
+	msgs := messages_for(valid_world, security_di, regions) with data.plan.lib.instance_env as "security"
+	fixture.has(sprintf("[PLAN-REGION-03] plan の role の policy %q が入力に無いか", [security_read_address]), msgs)
+	fixture.has(sprintf("[PLAN-REGION-03] apply の role の policy %q が入力に無いか", [security_tooling_address]), msgs)
 }

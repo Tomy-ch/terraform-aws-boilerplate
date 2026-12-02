@@ -469,7 +469,7 @@ func workloadGate(q *query, n names) (gateResult, error) {
 	}
 
 	if reason != "" {
-		return gateResult{state: gateUnknown, ng: fixedCheck(n.apply+": list-attached-role-policies を読めないので、workload の4つの policy が付いているかを決められない", verdict{reason: reason})}, nil
+		return gateResult{state: gateUnknown, ng: fixedCheck(n.apply+": list-attached-role-policies を読めないので、workload の5つの policy が付いているかを決められない", verdict{reason: reason})}, nil
 	}
 
 	return workloadGateOf(n, got), nil
@@ -477,7 +477,7 @@ func workloadGate(q *query, n names) (gateResult, error) {
 
 // workloadGateOf は、apply の role に付く managed policy の名前（並べ替えたもの）got から、workload の側の付き方を決める。
 func workloadGateOf(n names, got []string) gateResult {
-	want := []string{n.roleName(n.apply + "-workload"), n.roleName(n.apply + "-workload-2"), n.roleName(n.apply + "-workload-read"), n.roleName(n.apply + "-workload-read-2")}
+	want := []string{n.roleName(n.apply + "-workload"), n.roleName(n.apply + "-workload-2"), n.roleName(n.apply + "-workload-3"), n.roleName(n.apply + "-workload-read"), n.roleName(n.apply + "-workload-read-2")}
 
 	switch {
 	case slices.Equal(got, want):
@@ -485,7 +485,7 @@ func workloadGateOf(n names, got []string) gateResult {
 	case len(got) == 0:
 		return gateResult{state: gateAbsent}
 	default:
-		return gateResult{state: gateUnknown, ng: fixedCheck("apply の role に付く managed policy が workload の4つの policy ではない", verdict{reason: strings.Join(got, "、")})}
+		return gateResult{state: gateUnknown, ng: fixedCheck("apply の role に付く managed policy が workload の5つの policy ではない", verdict{reason: strings.Join(got, "、")})}
 	}
 }
 
@@ -596,6 +596,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 	wrp := n.policyARN(apply + "-workload-read")
 	w2p := n.policyARN(apply + "-workload-2")
 	wr2p := n.policyARN(apply + "-workload-read-2")
+	w3p := n.policyARN(apply + "-workload-3")
 	contact := "arn:aws:ssm:" + n.region + ":" + n.account + ":parameter/" + n.project + "/account-baseline/security-contact"
 	bp := n.policyARN("boundary-ops-notification")
 	topic := "arn:aws:sns:" + n.region + ":" + n.account + ":" + n.prefix + "-ops-notification"
@@ -802,20 +803,24 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				sim(allowed, ai, wrp, manage...),
 				sim(allowed, ai, w2p, manage...),
 				sim(allowed, ai, wr2p, manage...),
+				sim(allowed, ai, w3p, manage...),
 				sim(allowed, ai, bp, manage...),
 				simCtx(allowed, ai, n.roleARN(apply), policyARN(wp), "iam:AttachRolePolicy"),
 				simCtx(allowed, ai, n.roleARN(apply), policyARN(wrp), "iam:AttachRolePolicy"),
 				simCtx(allowed, ai, n.roleARN(apply), policyARN(w2p), "iam:AttachRolePolicy"),
 				simCtx(allowed, ai, n.roleARN(apply), policyARN(wr2p), "iam:AttachRolePolicy"),
+				simCtx(allowed, ai, n.roleARN(apply), policyARN(w3p), "iam:AttachRolePolicy"),
 				simCtx(implicitDeny, ai, n.roleARN(apply), policyARN(bp), "iam:AttachRolePolicy"),
 				// plan の role に付けてよいのは読み取りの policy だけ。
 				simCtx(allowed, ai, n.roleARN(plan), policyARN(wrp), "iam:AttachRolePolicy"),
 				simCtx(allowed, ai, n.roleARN(plan), policyARN(wr2p), "iam:AttachRolePolicy"),
 				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(wp), "iam:AttachRolePolicy"),
 				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(w2p), "iam:AttachRolePolicy"),
+				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(w3p), "iam:AttachRolePolicy"),
 				sim(allowed, plan, wp, "iam:GetPolicy", "iam:GetPolicyVersion"),
 				sim(allowed, plan, wrp, "iam:GetPolicy", "iam:GetPolicyVersion"),
 				sim(allowed, plan, wr2p, "iam:GetPolicy", "iam:GetPolicyVersion"),
+				sim(allowed, plan, w3p, "iam:GetPolicy", "iam:GetPolicyVersion"),
 				sim(allowed, plan, "arn:aws:sns:us-east-1:"+n.account+":"+n.prefix+"-ops-notification-us-east-1", "sns:GetTopicAttributes", "sns:ListTagsForResource"),
 				sim(implicitDeny, plan, "arn:aws:sns:"+otherRegion(n)+":"+n.account+":"+n.prefix+"-ops-notification", "sns:GetTopicAttributes"),
 				sim(allowed, plan, topic, "sns:GetTopicAttributes", "sns:ListTagsForResource"),
@@ -825,6 +830,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				sim(explicitDeny, apply, wp, "iam:CreatePolicyVersion", "iam:DeletePolicy"),
 				sim(explicitDeny, apply, wrp, "iam:CreatePolicyVersion", "iam:DeletePolicy"),
 				sim(explicitDeny, apply, wr2p, "iam:CreatePolicyVersion", "iam:DeletePolicy"),
+				sim(explicitDeny, apply, w3p, "iam:CreatePolicyVersion", "iam:DeletePolicy"),
 				sim(explicitDeny, apply, bp, "iam:CreatePolicyVersion", "iam:DeletePolicy"),
 				sim(explicitDeny, apply, n.roleARN("other"), "iam:CreateRole", "iam:PassRole"),
 				sim(explicitDeny, apply, "*", "iam:DeleteRolePermissionsBoundary"),
@@ -865,7 +871,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				simCtx(allowed, plan, an, inCtx, "access-analyzer:GetAnalyzer"),
 				simCtx(implicitDeny, plan, an, inCtx, "access-analyzer:CreateAnalyzer"),
 			},
-			absentNote: "  workload の4つの policy がまだ付いていないので、apply の role の workload の権限は確かめない（4つの policy を作って付ける apply の後にもう一度走らせる）",
+			absentNote: "  workload の5つの policy がまだ付いていないので、apply の role の workload の権限は確かめない（5つの policy を作って付ける apply の後にもう一度走らせる）",
 			reportGate: true,
 		},
 		{
@@ -889,7 +895,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				sim(allowed, apply, monitor, "ce:UpdateAnomalyMonitor", "ce:DeleteAnomalyMonitor"),
 				sim(allowed, apply, subscription, "ce:UpdateAnomalySubscription", "ce:DeleteAnomalySubscription"),
 			},
-			absentNote:  "  workload の4つの policy がまだ付いていないので、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない（4つの policy を作って付ける apply の後にもう一度走らせる）",
+			absentNote:  "  workload の5つの policy がまだ付いていないので、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない（5つの policy を作って付ける apply の後にもう一度走らせる）",
 			unknownNote: "  apply の role の managed policy を確かめられないので（上の NG）、apply の role の budgets と Cost Anomaly Detection の作成と変更の権限は確かめない",
 		},
 		{heading: "# " + ui + " の role", rows: []simRow{

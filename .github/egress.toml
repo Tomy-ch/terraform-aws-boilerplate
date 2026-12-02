@@ -152,6 +152,15 @@ hosts = [
   "ce.us-east-1.amazonaws.com",
 ]
 
+# log-archive の workload root の証跡の保管庫の構成物（audit-evidence）の型の宛先。CloudWatch Logs の Log Group・配送・
+# resource policy と、配信の途絶の metric alarm。identity root の job には持たせない。
+[class.aws-audit]
+includes = ["aws"]
+hosts = [
+  "logs.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
+]
+
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
 # job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の集合の各リージョンに置き、CloudTrail と
 # Identity Center は provider の region の endpoint を呼ぶ。
@@ -183,8 +192,14 @@ jobs = ["deploy-gate.yaml:plan-admin-workload", "terraform-plan.yaml:admin-workl
 [root."env/security/identity"]
 jobs = ["deploy-gate.yaml:plan-security-identity", "terraform-plan-security.yaml:security-identity", "terraform-apply-security.yaml:apply-security-identity", "terraform-unlock-security.yaml:unlock-security-identity", "terraform-lock-hold-security.yaml:hold-security-identity", "terraform-drift.yaml:drift-security-identity"]
 
+[root."env/security"]
+jobs = ["deploy-gate.yaml:plan-security-workload", "terraform-plan-security.yaml:security-workload", "terraform-apply-security.yaml:apply-security-workload", "terraform-unlock-security.yaml:unlock-security-workload", "terraform-lock-hold-security.yaml:hold-security-workload", "terraform-drift.yaml:drift-security-workload"]
+
 [root."env/log-archive/identity"]
 jobs = ["deploy-gate.yaml:plan-log-archive-identity", "terraform-plan-log-archive.yaml:log-archive-identity", "terraform-apply-log-archive.yaml:apply-log-archive-identity", "terraform-unlock-log-archive.yaml:unlock-log-archive-identity", "terraform-lock-hold-log-archive.yaml:hold-log-archive-identity", "terraform-drift.yaml:drift-log-archive-identity"]
+
+[root."env/log-archive"]
+jobs = ["deploy-gate.yaml:plan-log-archive-workload", "terraform-plan-log-archive.yaml:log-archive-workload", "terraform-apply-log-archive.yaml:apply-log-archive-workload", "terraform-unlock-log-archive.yaml:unlock-log-archive-workload", "terraform-lock-hold-log-archive.yaml:hold-log-archive-workload", "terraform-drift.yaml:drift-log-archive-workload"]
 
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
@@ -203,6 +218,10 @@ hosts = ["sts.ap-northeast-1.amazonaws.com"]
 # 組織の委任管理者の登録だけを使う。CloudTrail の resource は global だが、provider の region の endpoint を呼ぶ。
 [type.aws_cloudtrail_]
 hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
+
+# CloudWatch Logs（Log Group・配送・resource policy）と metric alarm。
+[type.aws_cloudwatch_]
+hosts = ["logs.ap-northeast-1.amazonaws.com", "monitoring.ap-northeast-1.amazonaws.com"]
 
 [type.aws_cloudformation_]
 hosts = ["cloudformation.ap-northeast-1.amazonaws.com"]
@@ -427,8 +446,14 @@ classes = ["terraform", "aws-notify", "aws-cost"]
 [job."deploy-gate.yaml:plan-security-identity"]
 classes = ["terraform", "aws"]
 
+[job."deploy-gate.yaml:plan-security-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."deploy-gate.yaml:plan-log-archive-identity"]
 classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit"]
 
 [job."terraform-plan.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -445,11 +470,17 @@ classes = ["mise"]
 [job."terraform-plan-security.yaml:security-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-plan-security.yaml:security-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-plan-log-archive.yaml:detect-infra-code"]
 classes = ["mise"]
 
 [job."terraform-plan-log-archive.yaml:log-archive-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-plan-log-archive.yaml:log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit"]
 
 [job."terraform-apply.yaml:apply-infra-code-gate"]
 classes = ["mise"]
@@ -495,6 +526,9 @@ classes = ["mise"]
 [job."terraform-apply-security.yaml:apply-security-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-apply-security.yaml:apply-security-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-apply-security.yaml:revert-plan"]
 classes = ["mise"]
 
@@ -515,6 +549,9 @@ classes = ["mise"]
 
 [job."terraform-apply-log-archive.yaml:apply-log-archive-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-apply-log-archive.yaml:apply-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit"]
 
 [job."terraform-apply-log-archive.yaml:revert-plan"]
 classes = ["mise"]
@@ -538,11 +575,17 @@ classes = ["mise"]
 [job."terraform-lock-hold-security.yaml:hold-security-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-lock-hold-security.yaml:hold-security-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-lock-hold-log-archive.yaml:hold-infra-code-gate"]
 classes = ["mise"]
 
 [job."terraform-lock-hold-log-archive.yaml:hold-log-archive-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-log-archive.yaml:hold-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit"]
 
 # tf-local は scripts/ から go で建てる。デプロイブランチの先頭は git で github.com から取り、base が許す。
 [job."terraform-drift.yaml:drift-target-admin"]
@@ -567,6 +610,9 @@ classes = ["mise"]
 [job."terraform-drift.yaml:drift-security-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-drift.yaml:drift-security-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-drift.yaml:drift-target-log-archive"]
 classes = ["mise"]
 
@@ -575,6 +621,9 @@ classes = ["mise"]
 
 [job."terraform-drift.yaml:drift-log-archive-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit"]
 
 # tf-local は scripts/ から go で建てる。issue の読み書きは GitHub API で、base が許す。
 [job."terraform-drift.yaml:report"]
@@ -599,10 +648,16 @@ classes = ["mise"]
 [job."terraform-unlock-security.yaml:unlock-security-identity"]
 classes = ["mise", "aws-state"]
 
+[job."terraform-unlock-security.yaml:unlock-security-workload"]
+classes = ["mise", "aws-state"]
+
 [job."terraform-unlock-log-archive.yaml:unlock-infra-code-gate"]
 classes = ["mise"]
 
 [job."terraform-unlock-log-archive.yaml:unlock-log-archive-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-log-archive.yaml:unlock-log-archive-workload"]
 classes = ["mise", "aws-state"]
 
 [job."trivy-config.yaml:trivy-config"]

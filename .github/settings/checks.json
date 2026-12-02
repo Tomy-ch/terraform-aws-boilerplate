@@ -299,7 +299,8 @@
       "required": true,
       "plan_env": "security",
       "contexts": [
-        "plan-security-identity"
+        "plan-security-identity",
+        "plan-security-workload"
       ]
     },
     {
@@ -342,7 +343,8 @@
       "required": true,
       "plan_env": "log-archive",
       "contexts": [
-        "plan-log-archive-identity"
+        "plan-log-archive-identity",
+        "plan-log-archive-workload"
       ]
     },
     {

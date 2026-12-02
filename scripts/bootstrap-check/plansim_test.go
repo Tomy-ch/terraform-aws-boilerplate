@@ -65,7 +65,7 @@ func identityPlanChanges() []map[string]any {
 		"apply_identity": {policy("tabp-admin-ci-apply-identity-governance"), policy("tabp-admin-ci-apply-identity-governance-2"),
 			policy("tabp-admin-ci-apply-identity-manage"), policy("tabp-admin-ci-apply-identity-members"),
 			policy("tabp-admin-ci-apply-identity-governance-3")},
-		"apply": {policy("tabp-admin-ci-apply-workload"), policy("tabp-admin-ci-apply-workload-2"), policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-apply-workload-read-2")},
+		"apply": {policy("tabp-admin-ci-apply-workload"), policy("tabp-admin-ci-apply-workload-2"), policy("tabp-admin-ci-apply-workload-3"), policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-apply-workload-read-2")},
 		"plan":  {policy("tabp-admin-ci-apply-workload-read"), policy("tabp-admin-ci-apply-workload-read-2"), policy("tabp-admin-ci-governance-read-2")},
 	}
 
@@ -95,7 +95,7 @@ func identityPlanChanges() []map[string]any {
 		"aws_iam_policy.manage": "tabp-admin-ci-apply-identity-manage", "aws_iam_policy.governance[0]": "tabp-admin-ci-apply-identity-governance",
 		"aws_iam_policy.governance_2[0]": "tabp-admin-ci-apply-identity-governance-2", "aws_iam_policy.members[0]": "tabp-admin-ci-apply-identity-members",
 		"aws_iam_policy.workload": "tabp-admin-ci-apply-workload", "aws_iam_policy.workload_2": "tabp-admin-ci-apply-workload-2",
-		"aws_iam_policy.workload_read": "tabp-admin-ci-apply-workload-read", "aws_iam_policy.workload_read_2": "tabp-admin-ci-apply-workload-read-2", `aws_iam_policy.boundary["ops-notification"]`: "tabp-admin-ci-boundary-ops-notification",
+		"aws_iam_policy.workload_read": "tabp-admin-ci-apply-workload-read", "aws_iam_policy.workload_read_2": "tabp-admin-ci-apply-workload-read-2", "aws_iam_policy.workload_3": "tabp-admin-ci-apply-workload-3", `aws_iam_policy.boundary["ops-notification"]`: "tabp-admin-ci-boundary-ops-notification",
 		"aws_iam_policy.governance_3[0]": "tabp-admin-ci-apply-identity-governance-3", "aws_iam_policy.governance_read_2[0]": "tabp-admin-ci-governance-read-2",
 	} {
 		out = append(out, planRC(address, typeManagedPolicy, `["no-op"]`, jsonOf(map[string]any{"name": name, "path": "/", "arn": policy(name), "policy": testDoc(name)}), `{}`))
@@ -123,7 +123,6 @@ func withChange(changes []map[string]any, address string, f func(map[string]any)
 	return out
 }
 
-// setAfter は、resource_changes の1件の after と after_unknown を差し替える。
 func setAfter(after, unknown string) func(map[string]any) map[string]any {
 	return func(c map[string]any) map[string]any {
 		old := c["change"].(map[string]any)
@@ -403,8 +402,8 @@ func Test_planDocuments(t *testing.T) {
 		assert.Equal(t, map[string]rolePolicies{
 			"plan": {docs: []string{testDoc("plan"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-apply-workload-read-2"), testDoc("tabp-admin-ci-governance-read-2")},
 				managed: []string{"tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2", "tabp-admin-ci-governance-read-2"}},
-			"apply": {docs: []string{testDoc("apply"), testDoc("tabp-admin-ci-apply-workload"), testDoc("tabp-admin-ci-apply-workload-2"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-apply-workload-read-2")},
-				managed: []string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2"}},
+			"apply": {docs: []string{testDoc("apply"), testDoc("tabp-admin-ci-apply-workload"), testDoc("tabp-admin-ci-apply-workload-2"), testDoc("tabp-admin-ci-apply-workload-3"), testDoc("tabp-admin-ci-apply-workload-read"), testDoc("tabp-admin-ci-apply-workload-read-2")},
+				managed: []string{"tabp-admin-ci-apply-workload", "tabp-admin-ci-apply-workload-2", "tabp-admin-ci-apply-workload-3", "tabp-admin-ci-apply-workload-read", "tabp-admin-ci-apply-workload-read-2"}},
 			"apply-identity": {docs: []string{testDoc("apply_identity"), testDoc("tabp-admin-ci-apply-identity-governance"), testDoc("tabp-admin-ci-apply-identity-governance-2"),
 				testDoc("tabp-admin-ci-apply-identity-manage"), testDoc("tabp-admin-ci-apply-identity-members"), testDoc("tabp-admin-ci-apply-identity-governance-3")},
 				managed: []string{"tabp-admin-ci-apply-identity-governance", "tabp-admin-ci-apply-identity-governance-2", "tabp-admin-ci-apply-identity-governance-3",
@@ -530,13 +529,11 @@ func Test_managedPolicyARN(t *testing.T) {
 	}
 }
 
-// identityCenterChange は、organization-baseline の plan の IAM Identity Center の resource の1件。
 func identityCenterChange(address, typ string) map[string]any {
 	return map[string]any{"address": address, "mode": "managed", "type": typ,
 		"change": map[string]any{"actions": []string{"no-op"}, "before": map[string]any{}, "after": map[string]any{}, "after_unknown": map[string]any{}}}
 }
 
-// withMode は、resource_changes の1件の mode を差し替えた写し。
 func withMode(change map[string]any, mode string) map[string]any {
 	out := maps.Clone(change)
 	out["mode"] = mode
@@ -544,7 +541,6 @@ func withMode(change map[string]any, mode string) map[string]any {
 	return out
 }
 
-// deleteOnly は、resource_changes の1件を、削除だけの変更（after が nil）にした写し。
 func deleteOnly(change map[string]any) map[string]any {
 	out := maps.Clone(change)
 	out["change"] = map[string]any{"actions": []string{"delete"}, "before": map[string]any{}, "after": nil, "after_unknown": map[string]any{}}
@@ -552,7 +548,6 @@ func deleteOnly(change map[string]any) map[string]any {
 	return out
 }
 
-// withoutIdentityCenterPolicies は、apply-identity の排他の attachment から、policy のうち names を外した写し。
 func withoutIdentityCenterPolicies(changes []map[string]any, names ...string) []map[string]any {
 	return withApplyIdentityPolicies(changes, slices.DeleteFunc([]string{"tabp-admin-ci-apply-identity-governance", "tabp-admin-ci-apply-identity-governance-2",
 		"tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-apply-identity-members", "tabp-admin-ci-apply-identity-governance-3"}, func(p string) bool {
@@ -560,7 +555,6 @@ func withoutIdentityCenterPolicies(changes []map[string]any, names ...string) []
 	}))
 }
 
-// withApplyIdentityPolicies は、apply-identity の排他の attachment を names の policy にした写し。
 func withApplyIdentityPolicies(changes []map[string]any, names []string) []map[string]any {
 	arns := []string{}
 	for _, p := range names {

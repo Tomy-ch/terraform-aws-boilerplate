@@ -79,3 +79,23 @@ run "outputs" {
     error_message = "access_log_group_arn がアクセスログの Log Group の ARN を返していません。"
   }
 }
+
+# README「公開契約」の固定の名前。入力だけから決まるので作成の plan で読む。
+run "fixed_names" {
+  command = plan
+
+  assert {
+    condition     = output.kms_alias_name == "alias/tabp-log-archive-audit"
+    error_message = "kms_alias_name が alias/<project>-<env>-audit になっていません。Config の配信元のアカウントが鍵を引く名前です。"
+  }
+
+  assert {
+    condition     = output.kms_alias_name == module.archive_key.alias_name
+    error_message = "kms_alias_name が証跡の鍵の alias を返していません。"
+  }
+
+  assert {
+    condition     = output.bucket_arn == "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an"
+    error_message = "bucket_arn が plan の時点で arn:<partition>:s3:::<project>-<env>-audit-<account>-<region>-an になっていません。"
+  }
+}

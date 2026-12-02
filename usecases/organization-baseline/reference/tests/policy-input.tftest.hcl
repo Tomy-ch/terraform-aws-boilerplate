@@ -186,6 +186,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["protect-log-vault"]
+  override_during = plan
+  values          = { id = "p-protectlogvault" }
+}
+
+override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_policy.this["data-perimeter-prod-resources"]
   override_during = plan
   values          = { id = "p-dataperimeterprodres" }

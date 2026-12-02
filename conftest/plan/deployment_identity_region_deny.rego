@@ -26,15 +26,16 @@ well_formed_regions if {
 
 declared_regions := {r | some r in region_list} if well_formed_regions
 
-# role ごとの inline policy の address と、付けてよい customer managed policy の address。
+# role ごとの inline policy の address と、付けてよい customer managed policy の address。評価している instance の env でない
+# env に限った policy（lib.env_excluded）は除く。
 roles := {
 	"plan": {
 		"inline": object.get(object.get(di, "plan_role", {}), "policy", ""),
-		"managed": lib.as_array(object.get(object.get(di, "plan_role", {}), "managed_policies", [])),
+		"managed": [p | some p in lib.as_array(object.get(object.get(di, "plan_role", {}), "managed_policies", [])); not p in lib.env_excluded],
 	},
 	"apply": {
 		"inline": object.get(object.get(di, "apply_role", {}), "policy", ""),
-		"managed": [p | some k in ["policy", "read_policy", "read_policy_2", "policy_2"]; p := object.get(wl, k, ""); p != ""],
+		"managed": [p | some k in ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read"]; p := object.get(wl, k, ""); p != ""; not p in lib.env_excluded],
 	},
 }
 

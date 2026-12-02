@@ -69,6 +69,28 @@ run "names" {
     error_message = "アクセスログの鍵の alias が alias/<project>-<env>-audit-access-log になっていません。"
   }
 
+  assert {
+    condition     = output.bucket_arn == "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an"
+    error_message = "保管の Bucket の名前が <project>-<env>-audit-<account>-<region>-an になっていません。"
+  }
+}
+
+run "sandbox_names" {
+  command = plan
+
+  variables {
+    env = "sandbox"
+  }
+
+  assert {
+    condition     = output.kms_alias_name == "alias/tabp-sandbox-audit"
+    error_message = "sandbox の証跡の鍵の alias が alias/<project>-<env>-audit になっていません。"
+  }
+
+  assert {
+    condition     = output.bucket_arn == "arn:aws:s3:::tabp-sandbox-audit-123456789012-ap-northeast-1-an"
+    error_message = "sandbox の保管の Bucket の名前が <project>-<env>-audit-<account>-<region>-an になっていません。"
+  }
 }
 
 # 長すぎる名前は internal/archive-bucket の precondition が落とす（internal/archive-bucket/tests/bucket.tftest.hcl）。

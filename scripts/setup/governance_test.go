@@ -427,6 +427,14 @@ func Test_checkIdentityCenterUser(t *testing.T) {
 		assert.Equal(t, []string{listSSO}, f.ops())
 	})
 
+	t.Run("list-users が失敗すれば errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := idcUserWorld(t, found, "")
+		f.responses[listIDCUser] = fail(t, "AccessDeniedException")
+		require.ErrorIs(t, checkIdentityCenterUser(opts(), testClient(f), &bytes.Buffer{}, testOrg(t)), errAWSFailed)
+	})
+
 	t.Run("get-user-id のほかの失敗は errAWSFailed", func(t *testing.T) {
 		t.Parallel()
 

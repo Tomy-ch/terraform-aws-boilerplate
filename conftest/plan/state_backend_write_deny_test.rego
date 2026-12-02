@@ -86,7 +86,7 @@ writer_statements := [
 	outside(a, workload_keys), actions_of(a, workload_keys, apply_denied),
 ]
 
-# 位置で差し替えるテストがあるので、後から足した書き手の文は末尾に置く。
+# 位置で差し替えるテストがあるので、書き手の文は末尾に置く。
 valid_statements := array.concat(
 	array.concat(array.concat([tls, others([a, ai, u, wu])], writer_statements), [other_than_kms, other_key(key), managed_key]),
 	[outside(wu, workload_lock_keys), actions_of(wu, workload_lock_keys, unlock_denied)],
@@ -842,7 +842,7 @@ member_of(x) := json.unmarshal(strings.replace_n(member_map, json.marshal(x)))
 
 member_with(x, extra) := json.unmarshal(strings.replace_n(object.union(member_map, extra), json.marshal(x)))
 
-security := {"name": "security", "state_backend": "module.sm.", "deployment_identity": "module.dm."}
+security := {"name": "security", "env": "security", "state_backend": "module.sm.", "deployment_identity": "module.dm."}
 
 creating_security := object.union(security, {"creating": {"reason": "メンバーアカウントの立ち上げの作成の plan"}})
 

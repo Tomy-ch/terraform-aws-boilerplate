@@ -122,7 +122,7 @@ messages(rs) := msgs if {
 
 # --- メンバーの形の instance（reference の security）。state-backend と deployment-identity の側は別の root のファイルに在る ---
 
-member := {"name": "security", "state_backend": "module.s_m.", "deployment_identity": "module.d_m.", "deployment_identity_root": "di"}
+member := {"name": "security", "env": "security", "state_backend": "module.s_m.", "deployment_identity": "module.d_m.", "deployment_identity_root": "di"}
 
 member_account := "111111111111"
 
