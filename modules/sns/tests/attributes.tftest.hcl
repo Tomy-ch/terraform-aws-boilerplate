@@ -45,6 +45,16 @@ run "fixes_topic_attributes" {
   }
 }
 
+# 送り手は作成の plan で宛先を読むので、Topic の ARN は名前から組み、plan で決まる。
+run "topic_arn_known_at_plan" {
+  command = plan
+
+  assert {
+    condition     = output.topic_arn == "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-ops-notification"
+    error_message = "topic_arn が、plan の時点で partition・リージョン・アカウント・名前から組んだ ARN になっていません。"
+  }
+}
+
 run "outputs_topic_arn" {
   command = apply
 

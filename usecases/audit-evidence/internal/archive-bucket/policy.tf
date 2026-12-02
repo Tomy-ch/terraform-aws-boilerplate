@@ -3,7 +3,7 @@
 # 4bc4dd4c（HTTP の要求を受ける）: Statement を concat で組むので KICS が TLS の Deny を読めない。Deny の在ることは Policy Test の PLAN-AUDIT-03 が見る。撤回: KICS が concat を評価するか、Statement を literal の列で書けるようになったとき。
 
 locals {
-  objects = "${aws_s3_bucket.this.arn}/*"
+  objects = "${local.bucket_arn}/*"
   trail   = var.writers.cloudtrail_organization_trail
   # 組織の trail の aws:SourceArn は、管理アカウントが持つ trail の ARN（CloudTrail User Guide「Amazon S3 bucket policy for CloudTrail」）。
   trail_arn       = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.trail.region}:${local.trail.owner_account_id}:trail/${local.trail.trail_name}"
@@ -16,7 +16,7 @@ locals {
       Effect    = "Deny"
       Principal = "*"
       Action    = "s3:*"
-      Resource  = [aws_s3_bucket.this.arn, local.objects]
+      Resource  = [local.bucket_arn, local.objects]
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
     },
     {
@@ -87,7 +87,7 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "s3:GetBucketAcl"
-      Resource  = aws_s3_bucket.this.arn
+      Resource  = local.bucket_arn
       Condition = { StringEquals = { "aws:SourceArn" = local.trail_arn } }
     },
     {
@@ -95,7 +95,7 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${aws_s3_bucket.this.arn}/AWSLogs/${local.trail.owner_account_id}/*"
+      Resource  = "${local.bucket_arn}/AWSLogs/${local.trail.owner_account_id}/*"
       Condition = { StringEquals = {
         "s3:x-amz-acl"  = "bucket-owner-full-control"
         "aws:SourceArn" = local.trail_arn
@@ -106,7 +106,7 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${aws_s3_bucket.this.arn}/AWSLogs/${local.trail.organization_id}/*"
+      Resource  = "${local.bucket_arn}/AWSLogs/${local.trail.organization_id}/*"
       Condition = { StringEquals = {
         "s3:x-amz-acl"  = "bucket-owner-full-control"
         "aws:SourceArn" = local.trail_arn
@@ -122,7 +122,7 @@ locals {
         Effect    = "Allow"
         Principal = { Service = "config.amazonaws.com" }
         Action    = "s3:GetBucketAcl"
-        Resource  = aws_s3_bucket.this.arn
+        Resource  = local.bucket_arn
         Condition = { StringEquals = { "aws:SourceAccount" = local.config_accounts } }
       },
       {
@@ -130,7 +130,7 @@ locals {
         Effect    = "Allow"
         Principal = { Service = "config.amazonaws.com" }
         Action    = "s3:ListBucket"
-        Resource  = aws_s3_bucket.this.arn
+        Resource  = local.bucket_arn
         Condition = { StringEquals = { "aws:SourceAccount" = local.config_accounts } }
       },
     ] : check],
@@ -139,7 +139,7 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "config.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${aws_s3_bucket.this.arn}/AWSLogs/${a}/Config/*"
+      Resource  = "${local.bucket_arn}/AWSLogs/${a}/Config/*"
       Condition = { StringEquals = {
         "s3:x-amz-acl"      = "bucket-owner-full-control"
         "aws:SourceAccount" = a

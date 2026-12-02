@@ -4,8 +4,10 @@ output "bucket_name" {
 }
 
 output "bucket_arn" {
-  description = "Bucket の ARN。"
-  value       = aws_s3_bucket.this.arn
+  description = "Bucket の ARN。名前から組むので plan で決まる。"
+  value       = local.bucket_arn
+
+  depends_on = [aws_s3_bucket.this]
 }
 
 output "retention" {

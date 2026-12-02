@@ -873,3 +873,23 @@ run "rejects_identity_center_account_id_13_digits" {
 
   expect_failures = [var.identity_center_member_account_ids]
 }
+
+run "rejects_log_archive_account_id_11_digits" {
+  command = plan
+
+  variables {
+    log_archive_account_id = "33333333333"
+  }
+
+  expect_failures = [var.log_archive_account_id]
+}
+
+run "rejects_log_archive_account_id_13_digits" {
+  command = plan
+
+  variables {
+    log_archive_account_id = "3333333333333"
+  }
+
+  expect_failures = [var.log_archive_account_id]
+}
