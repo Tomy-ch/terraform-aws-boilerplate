@@ -867,6 +867,76 @@ run "users_rejects_sns_role_without_topics" {
   expect_failures = [var.users]
 }
 
+run "users_accepts_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-trail"] }]
+    }
+  }
+}
+
+run "users_rejects_logs_role_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read", log_groups = ["g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_logs_role_without_log_groups" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_groups_on_sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t"], log_groups = ["g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_arn_on_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["arn:aws:logs:ap-northeast-1:123456789012:log-group:g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_log_groups" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["g", "g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
 run "users_rejects_topics_on_s3_role" {
   command = plan
 
