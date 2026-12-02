@@ -18,10 +18,10 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 | リポジトリの衛生 | Pull Request（gate が呼ぶ） | 綴りと `.editorconfig` の宣言とのずれで merge を止める |
 | 供給網の衛生の報告 | 週次と既定ブランチ（線のどれか）への push | OpenSSF Scorecard の所見を code scanning へ送る。何も止めない |
 | 上流の報告 | 週次と手動 | 宣言より新しい版や、手で写した一覧と上流とのずれを issue へ書く。何も止めない |
-| apply | デプロイブランチ `admin` への push | 管理アカウントの identity root と workload root を、この順に apply する。失敗を通知し、失敗を戻す revert のブランチを用意する |
+| apply | env を持つデプロイブランチへの push | その env のアカウントの identity root と workload root を、この順に apply する。失敗を通知し、失敗を戻す revert のブランチを用意する |
 | lock の解除 | 人が手動で起動する | apply の job の timeout を超えて残った state の lock を外す |
 | lock を残す | 人が手動で起動する | lock の解除を障害の前に試すために、apply と同じ role で state の lock を取り、外さずに残す |
-| drift の検出 | 毎日と手動 | 管理アカウントの identity root と workload root を、デプロイブランチの先頭の木で plan し、drift を issue と通知に残す。適用しない |
+| drift の検出 | 毎日と手動 | env ごとのアカウントの identity root と workload root を、デプロイブランチの先頭の木で plan し、drift を issue と通知に残す。適用しない |
 | リリース昇格のゲート | デプロイブランチ宛の Pull Request | 修正版の無い脆弱性も含めて落とす |
 
 ブランチの名前は [`branches.json`](../settings/branches.json) から `make repo-settings-apply` が生成し、
@@ -94,7 +94,7 @@ job の context には caller の名前が前に付き、required の名前と�
 | --- | --- |
 | `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。base が env を持つデプロイブランチでなければ「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
-| `plan-security-identity`・`plan-log-archive-identity` | メンバーアカウントの env の identity root の plan（「plan の job」） |
+| `plan-<env>-identity`・`plan-<env>-workload`（`<env>` は `security`・`log-archive`） | メンバーアカウントの env の plan（「plan の job」） |
 
 - `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
@@ -175,8 +175,8 @@ identity root と workload root を plan する。置き場は2つある。
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | env を持つデプロイブランチ宛の Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
-| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
-| `deploy-gate.yaml` の `plan-<env>-identity` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
+| `terraform-plan-<env>.yaml` の `<env>-identity`・`<env>-workload`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `deploy-gate.yaml` の `plan-<env>-identity`・`plan-<env>-workload` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
 
@@ -229,8 +229,9 @@ identity root と workload root を plan する。置き場は2つある。
 `admin` への push で起動し、OIDC により role を assume して（ADR-0602 決定14）、管理アカウントの root を apply する。
 `apply-admin-identity` は environment `admin-apply-identity` の下で apply-identity の role を取って identity root を、
 `apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
-メンバーアカウントの identity root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` が、デプロイブランチ `<env>` への
-push で、environment `<env>-apply-identity` の下で同じ形に apply する（`<env>` は `security`・`log-archive`）。
+メンバーアカウントの root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` と `apply-<env>-workload` が、
+デプロイブランチ `<env>` への push で、それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に apply する
+（`<env>` は `security`・`log-archive`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
 
@@ -340,8 +341,8 @@ push で、environment `<env>-apply-identity` の下で同じ形に apply する
 ### lock の解除の job
 
 `terraform-unlock.yaml` の `unlock-admin-identity` と `unlock-admin-workload` は、人が `workflow_dispatch` で起動する。
-メンバーアカウントの identity root の lock は、`terraform-unlock-<env>.yaml` の `unlock-<env>-identity` が、environment
-`<env>-unlock-identity` の下で同じ形に外す。起動するブランチは `<env>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <env>`）。
+メンバーアカウントの root の lock は、`terraform-unlock-<env>.yaml` の `unlock-<env>-identity` と `unlock-<env>-workload` が、
+それぞれ environment `<env>-unlock-identity` と `<env>-unlock` の下で同じ形に外す。起動するブランチは `<env>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <env>`）。
 `unlock-admin-identity` は environment `admin-unlock-identity` の下で unlock-identity の role を assume して、管理アカウントの
 identity root の state に残った lock file（`identity/terraform.tfstate.tflock`）を外す。`unlock-admin-workload` は
 environment `admin-unlock` の下で unlock の role を assume して、workload root の lock file（`workload/terraform.tfstate.tflock`）を
@@ -414,8 +415,8 @@ environment `admin-unlock` の下で unlock の role を assume して、workloa
 
 ### lock を残す job
 
-メンバーアカウントの identity root では、`terraform-lock-hold-<env>.yaml` の `hold-<env>-identity` が、environment
-`<env>-apply-identity` の下で同じ形に lock を残す。起動するブランチは `<env>` である。
+メンバーアカウントの root では、`terraform-lock-hold-<env>.yaml` の `hold-<env>-identity` と `hold-<env>-workload` が、
+それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に lock を残す。起動するブランチは `<env>` である。
 
 `terraform-lock-hold.yaml` の `hold-admin-identity` と `hold-admin-workload` は、人が `workflow_dispatch` で起動し、
 それぞれの root の apply の job と同じ environment と role（identity root は `admin-apply-identity` と apply-identity、workload root は
@@ -476,8 +477,8 @@ terraform は取り消しの信号（SIGINT・SIGTERM）で lock を外してか
 `terraform-drift.yaml` の `drift-admin-identity` と `drift-admin-workload` は、毎日の schedule と入力の無い
 `workflow_dispatch` で起動し、environment `admin-plan` の下で plan の role を取って、管理アカウントの identity root と
 workload root を plan し、drift を検出する（ADR-0601 決定12）。検出は通知であり、適用も自動修復もしない（同 決定13・14）。
-メンバーアカウントの identity root は、同じ workflow の `drift-target-<env>`・`drift-infra-code-gate-<env>`・`drift-<env>-identity` が、
-environment `<env>-plan` の下で同じ形に見る。
+メンバーアカウントの root は、同じ workflow の `drift-target-<env>`・`drift-infra-code-gate-<env>`・`drift-<env>-identity`・
+`drift-<env>-workload` が、environment `<env>-plan` の下で同じ形に見る。
 新しい role も environment も持たない —— plan の role の信頼条件は environment の名前で job を限り、event と ref を見ない
 （ADR-0602 決定14）。
 
