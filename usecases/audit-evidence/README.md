@@ -91,7 +91,7 @@ unsupported:
 - 組織の trail の名前は `<project>-organization` とする（env の token を持たず、trail を作る root が管理アカウントでも security でも変わらない）。#473 はこの名前で作る。所有は管理アカウントで、`writers.cloudtrail_organization_trail` にこの名前と管理アカウントの ID を渡す。別の名前で作ると、Bucket Policy と Key Policy の `aws:SourceArn` に当たらず、直すまで trail の配信が落ちる
 - 鍵を引く側（Config の配信元のアカウント）: その IAM は `kms:DescribeKey` を、log-archive のアカウントの provider の region の鍵の ARN の pattern（`arn:<partition>:kms:<region>:<log-archive のアカウント>:key/*`）に許し、alias の ARN（`kms_alias_name` から組む）で呼ぶ。Key Policy は `kms:RequestAlias` で alias を介した呼び出しに限るので、key ARN での呼び出しは拒まれる。alias は1つの鍵を指し続ける。鍵の置換は `PLAN-STATE-*` が CI の plan で止める
 - 通知の Topic: `ops-notification`（#25）
-- アカウント: log-archive のアカウント。log-archive の workload root（`env/log-archive/`）から呼ぶ配線は #23
+- アカウント: log-archive のアカウント。log-archive の workload root（`env/log-archive/`）が呼ぶ
 - GuardDuty の finding の書き出し（#361）
 
 ## 検証方法
@@ -100,7 +100,7 @@ unsupported:
 | --- | --- | --- |
 | Unit | env からの mode・日数・`force_destroy` の導出、Bucket の不変条件、Bucket Policy と lifecycle の文書の完全一致、delivery と alarm の値、入力の検査 | `make tf-test`（`tests/`、`internal/archive-bucket/tests/`、`modules/kms/tests/`） |
 | Contract | 5つの output の値と配線、固定の名前（alias と Bucket の名前の規則）が plan で決まること | `tests/contract.tftest.hcl` |
-| Policy | `PLAN-AUDIT-00`-`05`（宣言した address と alarm、既定の保持と Bucket 全体に掛かる失効の一致、Allow の形、Deny の8文の Action・Resource・Condition と例外の不在、Object Lock、trail と Config のアカウントの一致、DescribeKey を許すアカウントと Config のアカウントの一致）、`PLAN-ALARM-01`、`PLAN-KMS-*`（宣言した鍵の外のアカウントの要求元と、`PLAN-KMS-13` の外のアカウントの DescribeKey の文の形を含む）、`PLAN-STATE-*`（Bucket・lifecycle・Object Lock の設定・鍵の削除と置換、lifecycle の失効の日数の短縮。保持の日数は失効と同じ入力から決まるので、保持の短縮はこの短縮として現れる。Object Lock の既定の保持だけを縮める変更は見ない） | `make tf-policy`（reference の root の plan）。CI の plan への適用は、log-archive の root を配線するときに足す |
+| Policy | `PLAN-AUDIT-00`-`05`（宣言した address と alarm、既定の保持と Bucket 全体に掛かる失効の一致、Allow の形、Deny の8文の Action・Resource・Condition と例外の不在、Object Lock、trail と Config のアカウントの一致、DescribeKey を許すアカウントと Config のアカウントの一致）、`PLAN-ALARM-01`、`PLAN-KMS-*`（宣言した鍵の外のアカウントの要求元と、`PLAN-KMS-13` の外のアカウントの DescribeKey の文の形を含む）、`PLAN-STATE-*`（Bucket・lifecycle・Object Lock の設定・鍵の削除と置換、lifecycle の失効の日数の短縮。保持の日数は失効と同じ入力から決まるので、保持の短縮はこの短縮として現れる。Object Lock の既定の保持だけを縮める変更は見ない） | `make tf-policy`（reference の root の plan）。CI では log-archive の workload root の plan と apply に `plan.audit_evidence`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`・`plan.metric_alarm_actions`・`plan.log_group` を掛ける |
 | Static | 層の規則、型の分類 | `make layer-check`、`make infra-code-gate` |
 | Integration（sandbox） | 下の故障モード | 未実施。sandbox の apply の経路と掃除の CI と apply の role の権限が揃った後に行う。破棄の後の期待残存は2つの鍵（識別子 = 鍵の ARN、状態 `PendingDeletion`、期限 = 削除の予定日） |
 
