@@ -930,8 +930,8 @@ test_pass_read_statement_single_operator if {
 
 # メンバーの instance の宣言。decl.json は admin-identity の宣言を持たないので、テストが持つ。
 member_instances := {"admin-identity": [
-	{"name": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
-	{"name": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
+	{"name": "security", "env": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
+	{"name": "log-archive", "env": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
 ]}
 
 # plan 一式のアカウントと env を置換して、メンバーアカウントの instance の形にする。
@@ -987,7 +987,7 @@ test_violation_instances_malformed if {
 		[],
 		{},
 		{"admin-identity": []},
-		{"admin-identity": [{"name": "security", "state_backend": "module.state_backend_security", "deployment_identity": "module.deployment_identity_security."}]},
+		{"admin-identity": [{"name": "security", "env": "security", "state_backend": "module.state_backend_security", "deployment_identity": "module.deployment_identity_security."}]},
 	] {
 		d := json.patch(data.policy_plan, [{"op": "replace", "path": "/state_backend/instances", "value": instances}])
 		msgs := p.deny with input as admin_identity([noop_key_policy, security_key_policy, log_archive_key_policy]) with data.policy_plan as d
@@ -1100,7 +1100,7 @@ test_pass_describer_in_declared_key_policy if {
 	}
 }
 
-# 除いた root を委任に数えないので、委任のアカウントで限るサービスの文（05）は従来どおり読める。
+# 除いた root を委任に数えないので、委任のアカウントで限るサービスの文（05）は読める。
 test_pass_describer_keeps_delegated_account if {
 	count(with_archive([own_root, config_service, describer])) == 0
 }

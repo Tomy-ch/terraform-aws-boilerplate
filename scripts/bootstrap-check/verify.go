@@ -32,8 +32,7 @@ var (
 	errNoAccount = xerrors.New("アカウント ID が12桁ではありません。make aws-login をやり直してください")
 	// errNoChecks は、確認が1件も無いこと（ADR-0702 決定13）。
 	errNoChecks = xerrors.New("確認が1件もありません")
-	// errBadStep は、確認の表に見出しも判定も持たない行があること。
-	errBadStep = xerrors.New("確認の表に、見出しも判定も持たない行があります")
+	errBadStep  = xerrors.New("確認の表に、見出しも判定も持たない行があります")
 )
 
 type verifyOptions struct {
@@ -151,6 +150,12 @@ func (n names) roleARN(role string) string {
 	return "arn:aws:iam::" + n.account + ":role/" + n.roleName(role)
 }
 
+// breakGlassRoleARN は、管理アカウントの break-glass の role の ARN。path と名前の正本は usecases/organization-baseline/main.tf の
+// break_glass_path と break_glass_role_name。 v1.0.0 で削除: #141
+func (n names) breakGlassRoleARN() string {
+	return "arn:aws:iam::" + n.account + ":role/break-glass/" + n.project + "-break-glass"
+}
+
 func (n names) policyARN(name string) string {
 	return "arn:aws:iam::" + n.account + ":policy/" + n.roleName(name)
 }
@@ -170,7 +175,6 @@ type step struct {
 
 func noteStep(s string) step { return step{note: s} }
 
-// skipStep は、確かめなかった区分の注記。
 func skipStep(s string) step { return step{note: s, skipped: true} }
 
 func checkStep(c check) step { return step{check: c} }
@@ -284,7 +288,6 @@ func (q *query) document(args ...string) (map[string]any, string, error) {
 	return doc, "", nil
 }
 
-// expectDocument は、応答の Policy の文書が pred を満たせば ok とする確認。
 func expectDocument(desc string, pred func(map[string]any) bool, args ...string) check {
 	return check{desc: desc, eval: func(q *query) (verdict, error) {
 		v, reason, err := q.document(args...)
@@ -296,7 +299,6 @@ func expectDocument(desc string, pred func(map[string]any) bool, args ...string)
 	}}
 }
 
-// verifyEnv は、段の確認の表を組むときに使うもの。
 type verifyEnv struct {
 	q            *query
 	n            names

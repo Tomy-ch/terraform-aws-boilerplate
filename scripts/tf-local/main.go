@@ -14,7 +14,8 @@
 //
 // 入口の段は、1回の起動で1つの目的の道具（aws か terraform か conftest か bootstrap-check か git）だけを、固定の引数で
 // 起動する（ADR-0702 決定3・24）。人の手元の段は local.go、CI の資格情報の段は cicred.go、plan と apply の段は ciflow.go、
-// lock の解除と lock を残す段は cihold.go、drift の検出の段は cidrift.go が持つ。値を決められない入力はすべて失敗し
+// lock の解除と lock を残す段は cihold.go、drift の検出の段は cidrift.go、所有者が手元から管理アカウントの root を
+// apply する段は localapply.go（v1.0.0 で削除: #141）が持つ。値を決められない入力はすべて失敗し
 // （終了コードは下）、make はその時点で後の段を起動しない。make のレシピに分岐を置かず、判断はすべてここのテストで固定する。
 //
 // 終了コードは lib/toolrun の取り決めで、対象について否と言えた失敗（plan の失敗、Policy の違反、apply の失敗、
@@ -123,6 +124,7 @@ var verdicts = []error{
 	errLockFresh, errLockForeign, errLockExists,
 	errCIFailed, errCIUnfinish,
 	errDriftFound, errDriftInconclusive,
+	errLocalDirty, errLocalIgnored, errLocalUnreachable, errLocalCaller, errLocalStale, // v1.0.0 で削除: #141
 }
 
 func exitCode(err error) int {
@@ -203,6 +205,17 @@ func run(args []string, out io.Writer, d deps) error {
 		value, err = ciDriftStep(args[1:], d, out)
 	case "ci-drift-report":
 		value, err = ciDriftReportStep(args[1:], d)
+	// 手元の apply の入口の段。 v1.0.0 で削除: #141
+	case "local-tree":
+		value, err = localTreeStep(args[1:], d, out)
+	case "local-seal":
+		value, err = localSealStep(args[1:], d, out)
+	case "local-verify":
+		value, err = localVerifyStep(args[1:], d)
+	case "local-caller":
+		value, err = localCallerStep(args[1:], d)
+	case "local-apply":
+		value, err = localApplyStep(args[1:], d, out)
 	default:
 		return xerrors.Wrap(errUsage, args[0])
 	}

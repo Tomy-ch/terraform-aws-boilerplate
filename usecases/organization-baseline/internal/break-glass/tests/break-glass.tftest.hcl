@@ -280,6 +280,12 @@ run "arns_known_at_plan" {
     ]
     error_message = "break-glass の ARN が、plan の時点で path と名前から組んだ値になっていません。"
   }
+
+  # v1.0.0 で削除: #141
+  assert {
+    condition     = output.role_arn == "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+    error_message = "role_arn が、plan の時点で path と名前から組んだ role の ARN になっていません。"
+  }
 }
 
 run "arns_match_resources" {
