@@ -741,7 +741,6 @@ run "ci_role_arns_same_role_plan_unlock_workload" {
   expect_failures = [var.ci_role_arns]
 }
 
-# break_glass_role_arn の範囲が、2つの root の state と lock file の4つに限られ、出力の Bucket に及ばないことを固定する。
 # v1.0.0 で削除: #141
 run "break_glass" {
   command = plan
@@ -804,11 +803,85 @@ run "break_glass_absent" {
 }
 
 # v1.0.0 で削除: #141
-run "break_glass_member_env" {
+run "break_glass_member" {
   command = plan
 
   variables {
     env                  = "security"
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  assert {
+    condition = module.s3.object_writers["breakGlass"] == {
+      principal_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+      keys = toset([
+        "identity/terraform.tfstate", "identity/terraform.tfstate.tflock",
+        "workload/terraform.tfstate", "workload/terraform.tfstate.tflock",
+      ])
+      access = "write"
+    }
+    error_message = "security の state Bucket で、break-glass の role が2つの root の state と lock file の4つに限った書き込みの例外に入っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]] == [[
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+    ]]
+    error_message = "security の state の鍵の Key Policy が、break-glass の role に security の state Bucket の4つの object だけを許す1文になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "security の出力の Bucket の書き手に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_log_archive" {
+  command = plan
+
+  variables {
+    env                  = "log-archive"
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  assert {
+    condition = module.s3.object_writers["breakGlass"] == {
+      principal_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+      keys = toset([
+        "identity/terraform.tfstate", "identity/terraform.tfstate.tflock",
+        "workload/terraform.tfstate", "workload/terraform.tfstate.tflock",
+      ])
+      access = "write"
+    }
+    error_message = "log-archive の state Bucket で、break-glass の role が2つの root の state と lock file の4つに限った書き込みの例外に入っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]] == [[
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+    ]]
+    error_message = "log-archive の state の鍵の Key Policy が、break-glass の role に log-archive の state Bucket の4つの object だけを許す1文になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "log-archive の出力の Bucket の書き手に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_other_env" {
+  command = plan
+
+  variables {
+    env                  = "sandbox"
     break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
   }
 
@@ -859,7 +932,7 @@ run "break_glass_wildcard" {
   expect_failures = [var.break_glass_role_arn]
 }
 
-# 鍵の利用者と書き手に、CI の role と同じ role を重ねない。 v1.0.0 で削除: #141
+# v1.0.0 で削除: #141
 run "break_glass_same_as_ci_role" {
   command = plan
 

@@ -394,6 +394,12 @@ func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile,
 		return s, xerrors.Wrap(err, "input.json")
 	}
 	encryption, err := ciRunTool(d.tool, work, awsEnv, stepBucketEncrypt, d.stderr)
+	if err != nil && mode == ciModeLocal { // v1.0.0 で削除: #141
+		// state Bucket の名前は account regional namespace で、そのアカウントにしか無い。break-glass の role は
+		// AdministratorAccess で読めるので、読めない原因の第一の候補は env と別のアカウントの profile である。aws の
+		// 一時の失敗とは区別できないので判定（1）にはせず、元の失敗を連鎖に残して終了コードを変えない。
+		return s, xerrors.Join(xerrors.Wrapf(errLocalAccount, "env %s の state Bucket %s", env, bucket), err)
+	}
 	if err != nil {
 		return s, err
 	}

@@ -471,8 +471,15 @@
         "workload_unlock_role"
       ],
       "break_glass": {
-        "root": "admin-identity",
+        "exception_roots": [
+          "admin-identity",
+          "security-identity",
+          "log-archive-identity"
+        ],
+        "role_root": "admin-identity",
         "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",
+        "name": "tabp-break-glass",
+        "path": "/break-glass/",
         "roots": [
           "apply_identity_role",
           "apply_role"
