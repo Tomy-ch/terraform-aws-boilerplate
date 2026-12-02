@@ -9,6 +9,9 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
+  mock_data "aws_organizations_organization" {
+    defaults = { master_account_id = "999999999999" }
+  }
   mock_data "aws_kms_alias" {
     defaults = { target_key_id = "1234abcd-12ab-34cd-56ef-1234567890ab" }
   }

@@ -78,6 +78,12 @@ variable "identity_center_member_account_ids" {
   nullable    = false
 }
 
+variable "management_account_id" {
+  description = "管理アカウントの ID。メンバーアカウントで、共有のアカウントの ID の一覧の parameter を完全な ARN で読む。null なら読みを与えない。"
+  type        = string
+  default     = null
+}
+
 variable "log_archive_account_id" {
   description = "log-archive のアカウントの ID。null なら、その鍵の DescribeKey を与えない。"
   type        = string
