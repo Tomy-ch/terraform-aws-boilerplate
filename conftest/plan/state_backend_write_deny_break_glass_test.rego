@@ -8,7 +8,19 @@ bg := "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
 
 bg_role_address := "module.organization_baseline.module.break_glass.aws_iam_role.this"
 
-bg_cfg := {"root": "admin-identity", "role": bg_role_address, "roots": ["apply_identity_role", "apply_role"]}
+bg_cfg := {
+	"exception_roots": ["admin-identity", "security-identity", "log-archive-identity"],
+	"role_root": "admin-identity",
+	"role": bg_role_address,
+	"name": "tabp-break-glass",
+	"path": "/break-glass/",
+	"roots": ["apply_identity_role", "apply_role"],
+}
+
+# 宣言の写し。実際の decl.json と同じでなければ落とす（宣言の typo を、Policy が黙って例外を求めない形で通さない）。
+test_decl_break_glass_is_the_fixture if {
+	data.policy_plan.state_backend.break_glass == bg_cfg
+}
 
 bg_decl_with(cfg) := with_state_backend({"break_glass": cfg})
 
@@ -16,7 +28,7 @@ bg_decl := bg_decl_with(bg_cfg)
 
 bg_keys := array.concat(identity_keys, workload_keys)
 
-bg_role_of(arn) := change(bg_role_address, "aws_iam_role", {"arn": arn})
+bg_role_of(arn) := change(bg_role_address, "aws_iam_role", {"arn": arn, "name": "tabp-break-glass", "path": "/break-glass/"})
 
 bg_role := bg_role_of(bg)
 
@@ -33,7 +45,9 @@ bg_key_statements_of(x, objects) := array.concat(valid_key_statements, [read_wri
 
 bg_key_statements := bg_key_statements_of(bg, bg_keys)
 
-on_admin_identity(statements, key_statements, extra) := [{"path": "input/admin-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": array.concat(canonical_rcs(statements, key_statements), extra)}}]
+on_root(root, statements, key_statements, extra) := [{"path": sprintf("input/%s.json", [root]), "contents": {"plan_format_version": "1.2", "resource_changes": array.concat(canonical_rcs(statements, key_statements), extra)}}]
+
+on_admin_identity(statements, key_statements, extra) := on_root("admin-identity", statements, key_statements, extra)
 
 bg_messages(statements, key_statements, extra, d) := messages_for(on_admin_identity(statements, key_statements, extra), d)
 
@@ -54,7 +68,6 @@ test_pass_break_glass_declared_without_its_root if {
 	count(messages_for(input_with(valid_statements, valid_key_statements), bg_decl)) == 0
 }
 
-# 宣言が無ければ、root のファイルに role が在っても例外を求めない。
 test_pass_break_glass_undeclared_without_the_exception if {
 	count(bg_messages(valid_statements, valid_key_statements, [bg_role], decl)) == 0
 }
@@ -77,22 +90,20 @@ test_violation_break_glass_undeclared if {
 }
 
 test_violation_break_glass_in_another_root if {
-	d := bg_decl_with(object.union(bg_cfg, {"root": "admin-workload"}))
+	d := bg_decl_with(object.union(bg_cfg, {"exception_roots": ["admin-workload"], "role_root": "admin-workload"}))
 	fixture.has("[PLAN-SBW-01] input/admin-identity.json: writer 以外の書き込みを拒否する文の例外", bg_messages(bg_statements, bg_key_statements, [bg_role], d))
 }
 
 test_violation_break_glass_role_absent if {
 	msgs := bg_messages(bg_statements, bg_key_statements, [], bg_decl)
 	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q（data.policy_plan.state_backend.break_glass.role）が admin-identity の入力にありません", [bg_role_address]), msgs)
-	fixture.has("[PLAN-SBW-01] input/admin-identity.json: writer 以外の書き込みを拒否する文の例外", msgs)
 }
 
 test_violation_break_glass_role_only_in_another_file if {
 	inp := array.concat(on_admin_identity(bg_statements, bg_key_statements, []), [{"path": "state-backend.json", "contents": {"plan_format_version": "1.2", "resource_changes": [bg_role]}}])
-	fixture.has("[PLAN-SBW-00] break-glass の role", messages_for(inp, bg_decl))
+	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q（data.policy_plan.state_backend.break_glass.role）が admin-identity の入力にありません", [bg_role_address]), messages_for(inp, bg_decl))
 }
 
-# role を作る plan の形。ARN は決まらず、name と path は決まる。
 bg_created(name, path) := json.patch(bg_role, [
 	{"op": "replace", "path": "/change/after", "value": {"name": name, "path": path}},
 	{"op": "replace", "path": "/change/after_unknown", "value": {"arn": true}},
@@ -102,34 +113,26 @@ test_pass_break_glass_role_created if {
 	count(bg_messages(bg_statements, bg_key_statements, [bg_created("tabp-break-glass", "/break-glass/")], bg_decl)) == 0
 }
 
-test_violation_break_glass_role_created_arn_differs if {
+# 宣言の name・path と、organization-baseline の role（StackSet がメンバーへ配る role と同じ name・path）が違う。
+test_violation_break_glass_role_differs_from_declaration if {
 	every created in [bg_created("tabp-break-glass-x", "/break-glass/"), bg_created("tabp-break-glass", "/")] {
 		msgs := bg_messages(bg_statements, bg_key_statements, [created], bg_decl)
-		fixture.has("[PLAN-SBW-01]", msgs)
-		fixture.has(sprintf("[PLAN-SBW-04] input/admin-identity.json: 宣言した writer でない %s を閉じ込める文があります", [bg]), msgs)
-		fixture.has("[PLAN-SBW-06] state の鍵の暗号操作を許す principal", msgs)
+		fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q の name", [bg_role_address]), msgs)
 	}
+	renamed := bg_decl_with(object.union(bg_cfg, {"name": "tabp-break-glass-x"}))
+	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q の name tabp-break-glass と path /break-glass/ が、宣言", [bg_role_address]), bg_messages(bg_statements, bg_key_statements, [bg_role], renamed))
+	unnamed := json.patch(bg_role, [{"op": "replace", "path": "/change/after", "value": {"arn": bg}}])
+	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q の name", [bg_role_address]), bg_messages(bg_statements, bg_key_statements, [unnamed], bg_decl))
 }
 
-test_violation_break_glass_role_created_other_account if {
+test_violation_break_glass_account_unresolved if {
 	other_admin := json.patch(admin, [{"op": "replace", "path": "/Principal/AWS", "value": "arn:aws:iam::111111111111:root"}])
 	keys := array.concat([other_admin], array.slice(bg_key_statements, 1, count(bg_key_statements)))
-	msgs := bg_messages(bg_statements, keys, [bg_created("tabp-break-glass", "/break-glass/")], bg_decl)
-	fixture.has(sprintf("[PLAN-SBW-04] input/admin-identity.json: 宣言した writer でない %s を閉じ込める文があります", [bg]), msgs)
-	fixture.has("[PLAN-SBW-04] arn:aws:iam::111111111111:role/break-glass/tabp-break-glass を、自分の key", msgs)
-	fixture.has("[PLAN-SBW-01]", msgs)
-}
-
-test_violation_break_glass_role_arn_unbuildable if {
-	unnamed := json.patch(bg_role, [
-		{"op": "replace", "path": "/change/after", "value": {}},
-		{"op": "replace", "path": "/change/after_unknown", "value": {"arn": true, "name": true}},
-	])
-	msgs := bg_messages(bg_statements, bg_key_statements, [unnamed], bg_decl)
-	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q の ARN を admin-identity の入力から読めず、role の name と path と、state の鍵の Key Policy \"module.s.module.kms.aws_kms_key_policy.this\" の委任のアカウント", [bg_role_address]), msgs)
+	msgs := bg_messages(bg_statements, keys, [bg_role], bg_decl)
+	fixture.has("[PLAN-SBW-00] admin-identity の break-glass の role の ARN を組めません", msgs)
 	fixture.has("[PLAN-SBW-01]", msgs)
 	no_root := array.slice(bg_key_statements, 1, count(bg_key_statements))
-	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q の ARN を", [bg_role_address]), bg_messages(bg_statements, no_root, [bg_created("tabp-break-glass", "/break-glass/")], bg_decl))
+	fixture.has("[PLAN-SBW-00] admin-identity の break-glass の role の ARN を組めません", bg_messages(bg_statements, no_root, [bg_role], bg_decl))
 }
 
 test_violation_break_glass_role_address_differs_from_organization_baseline if {
@@ -141,9 +144,11 @@ test_violation_break_glass_role_address_differs_from_organization_baseline if {
 }
 
 test_violation_break_glass_is_a_ci_role if {
-	msgs := bg_messages(valid_statements, valid_key_statements, [bg_role_of(ai)], bg_decl)
+	as_ci := bg_decl_with(object.union(bg_cfg, {"name": "tabp-admin-ci-apply-identity", "path": "/"}))
+	msgs := bg_messages(valid_statements, valid_key_statements, [bg_role_of(ai)], as_ci)
 	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role の ARN %s が CI の role の ARN と同じです", [ai]), msgs)
-	plan := bg_messages(valid_statements, valid_key_statements, [bg_role_of(plan_arn)], bg_decl)
+	as_plan := bg_decl_with(object.union(bg_cfg, {"name": "tabp-admin-ci-plan", "path": "/"}))
+	plan := bg_messages(valid_statements, valid_key_statements, [bg_role_of(plan_arn)], as_plan)
 	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role の ARN %s が CI の role の ARN と同じです", [plan_arn]), plan)
 }
 
@@ -151,11 +156,39 @@ test_violation_break_glass_declaration_malformed if {
 	every cfg in [
 		null,
 		"admin-identity",
-		object.remove(bg_cfg, ["root"]),
+		object.remove(bg_cfg, ["exception_roots"]),
+		object.remove(bg_cfg, ["role_root"]),
 		object.remove(bg_cfg, ["role"]),
+		object.remove(bg_cfg, ["name"]),
+		object.remove(bg_cfg, ["path"]),
 		object.remove(bg_cfg, ["roots"]),
-		object.union(bg_cfg, {"root": ""}),
+		object.union(bg_cfg, {"exception_roots": []}),
+		object.union(bg_cfg, {"exception_roots": ["admin-identity", "admin-identity"]}),
+		object.union(bg_cfg, {"exception_roots": "admin-identity"}),
+		object.union(bg_cfg, {"role_root": "admin-workload"}),
 		object.union(bg_cfg, {"role": 5}),
+		object.union(bg_cfg, {"role": ""}),
+		object.union(bg_cfg, {"exception_roots": [""]}),
+		object.union(bg_cfg, {"exception_roots": [5]}),
+	] {
+		msgs := bg_messages(bg_statements, bg_key_statements, [bg_role], bg_decl_with(cfg))
+		fixture.has("[PLAN-SBW-00] data.policy_plan.state_backend.break_glass", msgs)
+		fixture.has("[PLAN-SBW-01]", msgs)
+	}
+}
+
+test_violation_break_glass_declaration_malformed_name_path_roots if {
+	every cfg in [
+		object.union(bg_cfg, {"name": ""}),
+		object.union(bg_cfg, {"name": "break-glass/tabp-break-glass"}),
+		object.union(bg_cfg, {"path": "break-glass"}),
+		object.union(bg_cfg, {"path": "/break-glass"}),
+		object.union(bg_cfg, {"name": 5}),
+		object.union(bg_cfg, {"name": "tabp break-glass"}),
+		object.union(bg_cfg, {"path": ""}),
+		object.union(bg_cfg, {"path": "//"}),
+		object.union(bg_cfg, {"roots": [""]}),
+		object.union(bg_cfg, {"root": "admin-identity"}),
 		object.union(bg_cfg, {"roots": []}),
 		object.union(bg_cfg, {"roots": "apply_role"}),
 		object.union(bg_cfg, {"roots": ["apply_role", "apply_role"]}),
@@ -195,10 +228,9 @@ test_violation_break_glass_not_an_exact_role if {
 }
 
 test_violation_break_glass_role_arn_differs if {
-	x := "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass-x"
+	x := "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
 	msgs := bg_messages(bg_statements, bg_key_statements, [bg_role_of(x)], bg_decl)
-	fixture.has("[PLAN-SBW-01]", msgs)
-	fixture.has(sprintf("[PLAN-SBW-04] input/admin-identity.json: 宣言した writer でない %s を閉じ込める文があります", [bg]), msgs)
+	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role %q の ARN %s が、宣言の name・path と state のアカウントから組んだ ARN %s と同じではありません", [bg_role_address, x, bg]), msgs)
 }
 
 test_violation_break_glass_confinement_missing if {
@@ -349,4 +381,139 @@ test_pass_break_glass_output_bucket_in_another_root if {
 	other := {"path": "input/other.json", "contents": {"plan_format_version": "1.2", "resource_changes": [fixture.doc("aws_s3_bucket_policy", "module.x.aws_s3_bucket_policy.this", "policy", {"Statement": [output_deny(pb, [bg])]})]}}
 	inp := array.concat(on_admin_identity(bg_statements, bg_key_statements, [bg_role]), [other])
 	not fixture.has("[PLAN-SBW-12]", messages_for(inp, bg_decl))
+}
+
+# security・log-archive の identity root。role の resource は無く、ARN は宣言の name・path と state のアカウントから組む。
+test_pass_break_glass_member_roots if {
+	every root in ["security-identity", "log-archive-identity"] {
+		count(messages_for(on_root(root, bg_statements, bg_key_statements, []), bg_decl)) == 0
+	}
+}
+
+test_violation_break_glass_in_root_without_the_exception if {
+	msgs := messages_for(on_root("sandbox-identity", bg_statements, bg_key_statements, []), bg_decl)
+	fixture.has("[PLAN-SBW-01] input/sandbox-identity.json: writer 以外の書き込みを拒否する文の例外", msgs)
+	fixture.has(sprintf("[PLAN-SBW-04] input/sandbox-identity.json: 宣言した writer でない %s を閉じ込める文があります", [bg]), msgs)
+	fixture.has("[PLAN-SBW-06] state の鍵の暗号操作を許す principal", msgs)
+}
+
+test_violation_break_glass_member_root_without_the_exception if {
+	msgs := messages_for(on_root("security-identity", valid_statements, valid_key_statements, []), bg_decl)
+	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません", [bg]), msgs)
+	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません", [bg]), msgs)
+}
+
+test_violation_break_glass_member_other_account_role if {
+	x := "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+	msgs := messages_for(on_root("security-identity", bg_statements_of(x), bg_key_statements_of(x, bg_keys), []), bg_decl)
+	fixture.has("[PLAN-SBW-01]", msgs)
+	fixture.has(sprintf("[PLAN-SBW-04] input/security-identity.json: 宣言した writer でない %s を閉じ込める文があります", [x]), msgs)
+	fixture.has("[PLAN-SBW-06] state の鍵の暗号操作を許す principal", msgs)
+}
+
+bg_bucket_renamed(rcs, name) := [r |
+	some rc in rcs
+	r := bg_rename_bucket(rc, name)
+]
+
+bg_rename_bucket(rc, name) := json.patch(rc, [{"op": "replace", "path": "/change/after/arn", "value": sprintf("arn:aws:s3:::%s", [name])}]) if {
+	rc.address == "module.s.module.s3.aws_s3_bucket.this"
+}
+
+bg_rename_bucket(rc, _) := rc if rc.address != "module.s.module.s3.aws_s3_bucket.this"
+
+# Key Policy の委任・state Bucket の名前・break-glass の ARN が揃って別のアカウントを指し、CI の role だけが正しい。
+test_violation_break_glass_member_account_differs_from_ci_roles if {
+	other_admin := json.patch(admin, [{"op": "replace", "path": "/Principal/AWS", "value": "arn:aws:iam::111111111111:root"}])
+	keys := array.concat([other_admin], array.slice(bg_key_statements, 1, count(bg_key_statements)))
+	rcs := bg_bucket_renamed(canonical_rcs(bg_statements, keys), "tabp-security-tfstate-111111111111-ap-northeast-1-an")
+	inp := [{"path": "input/security-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}]
+	fixture.has("[PLAN-SBW-00] break-glass の role の ARN arn:aws:iam::111111111111:role/break-glass/tabp-break-glass のアカウントが、CI の role のアカウント [\"123456789012\"] と同じではありません", messages_for(inp, bg_decl))
+}
+
+test_violation_break_glass_in_member_output_bucket_policy if {
+	msgs := messages_for(on_root("log-archive-identity", bg_statements, bg_key_statements, output_policies([plan_arn, ai, bg], [a])), bg_decl)
+	fixture.has(sprintf("[PLAN-SBW-12] input/log-archive-identity.json: %s が break-glass の role の ARN %s に当たる値 %s を持っています", [pb_policy_address, bg, bg]), msgs)
+}
+
+test_violation_break_glass_other_account_in_member_instance if {
+	x := "arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"
+	member_rcs := [noop(rc) | some rc in member_with(canonical_rcs(bg_statements_of("BG_ARN"), bg_key_statements_of("BG_ARN", bg_keys)), {"BG_ARN": x})]
+	inp := on_admin_identity(bg_statements, bg_key_statements, array.concat([bg_role], array.concat(member_rcs, markers)))
+	msgs := messages_for(inp, object.union(bg_decl, {"state_backend": object.union(bg_decl.state_backend, {"instances": {"admin-identity": [security]}})}))
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: module.sm.module.s3.aws_s3_bucket_policy.this が break-glass の role の ARN %s に当たる値 %s を持っています", [bg, x]), msgs)
+}
+
+test_violation_break_glass_two_exception_roots_in_one_input if {
+	inp := array.concat(on_root("security-identity", bg_statements, bg_key_statements, []), [{"path": "input/log-archive-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": []}}])
+	fixture.has("[PLAN-SBW-00] break-glass の例外を持つ root [\"log-archive-identity\", \"security-identity\"] が1つの入力に2つ以上あります", messages_for(inp, bg_decl))
+}
+
+# 例外を持つ root が role_root だけでも通る。
+test_pass_break_glass_single_exception_root if {
+	d := bg_decl_with(object.union(bg_cfg, {"exception_roots": ["admin-identity"]}))
+	count(bg_messages(bg_statements, bg_key_statements, [bg_role], d)) == 0
+}
+
+# role_root でない例外の root では、同じ address の role が入力に在っても読まない（ARN は宣言とアカウントから組む）。
+test_pass_break_glass_member_root_ignores_role_resource if {
+	x := "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass-x"
+	count(messages_for(on_root("security-identity", bg_statements, bg_key_statements, [bg_role_of(x)]), bg_decl)) == 0
+}
+
+# 例外を持たない root のファイルが同じ入力に在っても、例外を持つ root が1つなら通る。
+test_pass_break_glass_with_another_non_exception_root if {
+	inp := array.concat(on_root("security-identity", bg_statements, bg_key_statements, []), [{"path": "input/admin-workload.json", "contents": {"plan_format_version": "1.2", "resource_changes": []}}])
+	not fixture.has("[PLAN-SBW-00] break-glass の例外を持つ root", messages_for(inp, bg_decl))
+}
+
+# state Bucket の ARN にアカウントが無ければ、アカウントを決めない。
+test_violation_break_glass_bucket_arn_without_account if {
+	rcs := [r | some rc in canonical_rcs(bg_statements, bg_key_statements); r := bg_rename_bucket_arn(rc, "arn:aws:s3:::tabp-security-tfstate")]
+	inp := [{"path": "input/security-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}]
+	fixture.has("[PLAN-SBW-00] security-identity の break-glass の role の ARN を組めません", messages_for(inp, bg_decl))
+}
+
+bg_rename_bucket_arn(rc, arn) := json.patch(rc, [{"op": "replace", "path": "/change/after/arn", "value": arn}]) if {
+	rc.address == "module.s.module.s3.aws_s3_bucket.this"
+}
+
+bg_rename_bucket_arn(rc, _) := rc if rc.address != "module.s.module.s3.aws_s3_bucket.this"
+
+# CI の role の ARN を差し替える。
+bg_ci_role_patched(address, arn) := [r |
+	some rc in canonical_rcs(bg_statements, bg_key_statements)
+	r := bg_patch_role(rc, address, arn)
+]
+
+bg_patch_role(rc, address, arn) := json.patch(rc, [{"op": "replace", "path": "/change/after/arn", "value": arn}]) if rc.address == address
+
+bg_patch_role(rc, address, _) := rc if rc.address != address
+
+# CI の role が2つのアカウントにまたがり、1つが break-glass のアカウントと同じ。
+test_violation_break_glass_ci_roles_span_accounts if {
+	rcs := bg_ci_role_patched("module.d.aws_iam_role.this[\"unlock\"]", "arn:aws:iam::111111111111:role/tabp-admin-ci-unlock")
+	inp := [{"path": "input/security-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}]
+	fixture.has(sprintf("[PLAN-SBW-00] break-glass の role の ARN %s のアカウントが、CI の role のアカウント [\"111111111111\", \"123456789012\"] と同じではありません", [bg]), messages_for(inp, bg_decl))
+}
+
+# アカウントを読めない CI の role の ARN は、捨てずに落とす。
+test_violation_break_glass_ci_role_account_unreadable if {
+	x := "arn:aws:iam::role/tabp-admin-ci-unlock"
+	rcs := bg_ci_role_patched("module.d.aws_iam_role.this[\"unlock\"]", x)
+	inp := [{"path": "input/security-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}]
+	fixture.has(sprintf("[PLAN-SBW-00] CI の role の ARN %s からアカウントを読めず", [x]), messages_for(inp, bg_decl))
+}
+
+# SBW-12 は、正規の Key Policy でない aws_kms_key_policy も見る。
+test_violation_break_glass_in_another_key_policy if {
+	other := fixture.doc("aws_kms_key_policy", "module.s.module.other_key.aws_kms_key_policy.this", "policy", {"Statement": [read_write(bg, bg_keys)]})
+	msgs := bg_messages(bg_statements, bg_key_statements, [bg_role, other], bg_decl)
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: module.s.module.other_key.aws_kms_key_policy.this が break-glass の role の ARN %s に当たる値 %s を持っています", [bg, bg]), msgs)
+}
+
+# どのアカウントでも当たる形は IAM の role の ARN に限る。STS の ARN は当たらない。
+test_pass_break_glass_sts_value_in_output_bucket_policy if {
+	sts := "arn:aws:sts::222222222222:role/break-glass/tabp-break-glass"
+	not fixture.has("[PLAN-SBW-12]", bg_messages(bg_statements, bg_key_statements, array.concat([bg_role], output_policies([plan_arn, ai, sts], [a])), bg_decl))
 }
