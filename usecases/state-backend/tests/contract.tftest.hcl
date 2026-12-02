@@ -740,3 +740,132 @@ run "ci_role_arns_same_role_plan_unlock_workload" {
 
   expect_failures = [var.ci_role_arns]
 }
+
+# break_glass_role_arn の範囲が、2つの root の state と lock file の4つに限られ、出力の Bucket に及ばないことを固定する。
+# v1.0.0 で削除: #141
+run "break_glass" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  assert {
+    condition = module.s3.object_writers["breakGlass"] == {
+      principal_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+      keys = toset([
+        "identity/terraform.tfstate", "identity/terraform.tfstate.tflock",
+        "workload/terraform.tfstate", "workload/terraform.tfstate.tflock",
+      ])
+      access = "write"
+    }
+    error_message = "break_glass_role_arn の role が、2つの root の state と lock file の4つに限った書き込みの例外に入っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]] == [{
+      Sid       = "RolesViaS3ReadWrite0"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"] }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+        ] }
+      }
+    }]
+    error_message = "Key Policy が break-glass の role に、2つの root の state と lock file の4つの object に限った復号と鍵の生成だけを許していません。"
+  }
+
+  assert {
+    condition     = length(jsondecode(module.kms.key_policy).Statement) == 8
+    error_message = "Key Policy が、7文に break-glass の role の1文を足した8文になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "出力の Bucket の書き手に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_absent" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(module.s3.object_writers), "breakGlass") && length(jsondecode(module.kms.key_policy).Statement) == 7
+    error_message = "break_glass_role_arn が null なのに、書き込みの例外か Key Policy に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_member_env" {
+  command = plan
+
+  variables {
+    env                  = "security"
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_user" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:user/break-glass/break-glass-1"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_empty" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = ""
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_root" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:root"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_wildcard" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/*"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# 鍵の利用者と書き手に、CI の role と同じ role を重ねない。 v1.0.0 で削除: #141
+run "break_glass_same_as_ci_role" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}

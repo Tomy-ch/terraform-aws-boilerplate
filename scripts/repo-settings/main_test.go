@@ -156,11 +156,33 @@ func Test_run(t *testing.T) {
 		{"enable-workflows に -only を渡せば usage で失敗する", []string{"enable-workflows", "-repo=o/r", "-only", "ruleset"}},
 		{"create-deploy-branch に -base を渡せば usage で失敗する", []string{"create-deploy-branch", "-repo=o/r", "-env", "x", "-base", "main"}},
 		{"deploy-branch-exists に -only を渡せば usage で失敗する", []string{"deploy-branch-exists", "-repo=o/r", "-env", "x", "-only", "ruleset"}},
+		{"delete-ruleset に -name が無ければ usage で失敗する", []string{"delete-ruleset", "-repo=o/r"}},
+		{"delete-ruleset に -env を渡せば usage で失敗する", []string{"delete-ruleset", "-repo=o/r", "-name", "old", "-env", "x"}},
+		{"ほかのサブコマンドに -name を渡せば usage で失敗する", []string{"drift", "-repo=o/r", "-name", "old"}},
 	}
 
 	t.Run("create-deploy-branch は -env が無ければ errDeployEnvArg", func(t *testing.T) {
 		t.Parallel()
 		require.ErrorIs(t, run([]string{"create-deploy-branch", "-repo=o/r"}, fixedWD(t.TempDir()), githubClient{token: "t"}, &bytes.Buffer{}), errDeployEnvArg)
+	})
+	t.Run("delete-ruleset は -repo が無ければ errNoRepo", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, run([]string{"delete-ruleset", "-name=old"}, fixedWD(t.TempDir()), githubClient{token: "t"}, &bytes.Buffer{}), errNoRepo)
+	})
+	t.Run("delete-ruleset は token が無ければ、問い合わせずに errNoToken", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, run([]string{"delete-ruleset", "-repo=o/r", "-name=old"}, fixedWD(t.TempDir()), githubClient{}, &bytes.Buffer{}), errNoToken)
+	})
+	t.Run("delete-ruleset は -repo と -name を受け付け、消すまで届く", func(t *testing.T) {
+		t.Parallel()
+		f, c := newFakeGitHub(t, map[string]fakeResponse{
+			rulesetListPath(1):              ok(`[{"id": 42, "name": "old", "source_type": "Repository"}]`),
+			"DELETE /repos/o/r/rulesets/42": {status: http.StatusNoContent},
+		})
+		var out bytes.Buffer
+		require.NoError(t, run([]string{"delete-ruleset", "-repo=o/r", "-name=old"}, fixedWD(writeRepo(t, syncedCommon)), c, &out))
+		require.Len(t, f.writes(), 1)
+		assert.Equal(t, http.MethodDelete, f.writes()[0].method)
 	})
 	t.Run("deploy-branch-exists は -env が無ければ errDeployEnvArg", func(t *testing.T) {
 		t.Parallel()
@@ -251,7 +273,7 @@ func Test_run(t *testing.T) {
 	})
 	t.Run("usage はすべてのサブコマンドを名指す", func(t *testing.T) {
 		t.Parallel()
-		for _, sub := range []string{"apply", "check", "drift", "sync", "source", "deploy-branch", "delete-labels", "create-labels", "enable-workflows", "create-deploy-branch", "deploy-branch-exists"} {
+		for _, sub := range []string{"apply", "check", "drift", "sync", "source", "deploy-branch", "delete-labels", "create-labels", "enable-workflows", "create-deploy-branch", "deploy-branch-exists", "delete-ruleset"} {
 			assert.Contains(t, errUsage.Error(), sub)
 		}
 	})

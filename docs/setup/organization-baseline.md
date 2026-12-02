@@ -29,6 +29,29 @@
 
 ## 3. 手順
 
+### 管理アカウントの資格情報
+
+この手順書の `PROFILE=<管理アカウントの profile>` と `--profile <管理アカウントの profile>` には、時期と操作に応じて次を渡す。root は break-glass と同じく、この手順書の作業に使わない。
+
+| 時期 | 読み取り（`-check` の入口と、読むだけの `aws`） | 書き込み（ほかの `setup-` の入口と、書く `aws`） |
+| --- | --- | --- |
+| bootstrap の段1-5（一時 IAM user が在る間） | 一時 IAM user の profile（[bootstrap 手順書](bootstrap.md#2-0b-aws-login-用のプロファイルを作る) の 2-0b） | 同じ |
+| 一時 IAM user を消した後、3.3 の手順7 の昇格の前 | break-glass の role の profile（break-glass の user で `aws login` した profile を `source_profile` に、管理アカウントの break-glass の role を `role_arn` に持つ profile）。break-glass の使用なので、使った日と目的を Pull Request に書く（3.6 の毎月の試験の記録とは別） | 同じ <!-- v1.0.0 で削除: #141 --> |
+| 3.3 の手順7 の昇格の後 | `<project>-read-only` の permission set の profile（3.12） | `organization_admin` の一時の profile（下） |
+
+#### organization_admin の一時の profile
+
+`organization_admin` は日常の profile にしない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。書き込む作業のたびに、AWS access portal の短期の資格情報から一時の profile を置き、終えたら消す。
+
+- `aws configure sso` で `organization_admin` の profile を作らない。`<project>-read-only` の profile と同じ SSO のセッションを使うので、毎日の `aws sso login` だけで `organization_admin` の資格情報も取れるようになる
+- ポータルの環境変数を貼ったシェルでは、`make` の `setup-` の入口は動かない。入口は資格情報の環境変数を外し、`PROFILE=` の profile だけを使う
+
+1. AWS access portal で、管理アカウントの `<project>-organization-admin` の「Access keys」を開き、`~/.aws/credentials` に貼る形の節（Option 2）を写す
+2. `~/.aws/credentials` に貼り、先頭の `[...]` の行を `[<project>-org-admin-temp]` に替える。名前はこの固定の名前にする。消し忘れを手順5 で見つけるためである
+3. 入口に `PROFILE=<project>-org-admin-temp` を渡す。`aws` を直に打つ手順では `--profile <project>-org-admin-temp` を付ける。資格情報は permission set のセッションの長さで切れるので、切れたら手順1・2 をやり直す
+4. 終えたら、`~/.aws/credentials` から `[<project>-org-admin-temp]` の節を消す。名前を替え忘れた節や、やり直しで残った前の節（ポータルの既定の `[<アカウント ID>_<permission set>]` の名前）も消す。ポータルからサインアウトしても、貼った資格情報はセッションの長さが過ぎるまで使えるので、節を消すことが後始末の本体である
+5. `aws configure list-profiles | grep -E '^[0-9]{12}_|org-admin-temp'` が何も出さないことを確かめる
+
 ### 3.1 段4 の前: 組織が無いことを確かめる
 
 この usecase は組織を作る。既に組織を持つ管理アカウントは unsupported である。組織と break-glass の IAM user・group・role がまだ無いことは、`bootstrap.md` の段2 と段4 の `make bootstrap-verify STAGE=before-apply` が確かめる。
@@ -64,16 +87,23 @@
    - MFA を求めるタイミング: 「サインインごと（常時オン）」
    - 使える MFA のタイプ: 「セキュリティキーと組み込みの認証子」。セキュリティキーも passkey も持たない間は「認証アプリ」も許してよい
    - MFA デバイスを持たないユーザー: 「サインイン時に MFA デバイスの登録を求める」
-4. 管理アカウントへ入る人の user をコンソールで作り、ID を控える。API（`identitystore create-user`）で作った user には招待のメールが届かず、パスワードの設定に別の手順が要るので、コンソールの「ユーザーを追加」で作る
+4. 管理アカウントへ入る人の user をコンソールで作る。API（`identitystore create-user`）で作った user には招待のメールが届かず、パスワードの設定に別の手順が要るので、コンソールの「ユーザーを追加」で作る
    - user は組織全体で1人につき1回だけ作る。どのアカウントへ入れるかは permission set の割当が決めるので、user の名前に環境の接尾辞（`-admin`・`-dev` など）を付けない
    - 「ユーザーを追加」では、ユーザー名・メールアドレス・名・姓・表示名だけを入れる。任意の「お問い合わせ方法」「ジョブ関連情報」「アドレス」「環境設定」「追加の属性」（日本語のコンソールでの表記）は空のままにする。追加の属性は属性で権限を分ける ABAC のためのもので、この構成は使わない。CIS AWS Foundations Benchmark 1.1・1.2 の連絡先は AWS アカウントの代替連絡先で、[`bootstrap.md`](bootstrap.md#2-1-連絡先を登録する) の 2-1 で登録する
    - 招待のメールから AWS access portal でパスワードと MFA を登録し、サインインできることを確かめる。割り当てたアカウントが無い間、ポータルには何も表示されない
-   - `make setup-organization-baseline-identity-center-user-check PROFILE=<管理アカウントの profile> IDC_USER=<user 名>` で user ID（`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` の形）を控える。同じ出力が、すべての user の名前が環境の接尾辞（`-admin` とメンバーアカウントの env）で終わらないことを確かめる
-5. メンバーアカウントへ入る人の group をコンソールの「グループを作成」で作り、手順4 の user を入れる。group の名前にも環境の接尾辞を付けない。group の詳細の画面で group ID を控える
+   - `make setup-organization-baseline-identity-center-user-check PROFILE=<管理アカウントの profile> IDC_USER=<user 名>` で user が在ることを確かめる（ID は手順6 の入口が名前から引く）。同じ出力が、すべての user の名前が環境の接尾辞（`-admin` とメンバーアカウントの env）で終わらないことを確かめる
+5. メンバーアカウントへ入る人の group をコンソールの「グループを作成」で作り、手順4 の user を入れる。group の名前にも環境の接尾辞を付けない。group の ID は手順6 の入口が名前から引く
 6. 割当の主体の parameter を置く。ID は repository・Pull Request・issue に書かない
    - user と group に label を付ける。label は `env/admin/identity/main.tf` の `identity_center` が user と group を名指す識別子で、英小文字で始まり英小文字・数字・ハイフンだけの32文字以内にする。resource の address と公開の CI のログに載るので、人の名前とメールを使わない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定8）。同じ label を user と group の両方に付けない
    - `env/admin/identity/main.tf` の `locals` の `identity_center` は、管理アカウントへ入る user の label を `owner`、メンバーアカウントへ入る group の label を `operators` として書いてある。ほかの label を使うなら、手順7 の同じ Pull Request で `env/admin/identity/main.tf` の label を直す
-   - `aws ssm put-parameter --profile <管理アカウントの profile> --region ap-northeast-1 --type String --name /<project>/organization-baseline/identity-center-principals --value '{"users":{"<user の label>":"<user ID>"},"groups":{"<group の label>":"<group ID>"}}'` で置く。key は `users` と `groups` だけにする。形が違うか、割当が名指す label が無ければ、次の plan が落ちる
+   - 次の入口で置く。user 名と group 名から ID を引き、今の値との差を示し、project の名前の入力を受けてから置き直し、読み直して確かめる。label と名前は `,` で区切って並べられる。`,` を含む名前は渡せない。入力に無い label は parameter から消える。user・group を足すとき、label を変えるときも、すべての label を渡して同じ入口で置き直す。形が違うか、割当が名指す label が無ければ、次の plan が落ちる
+
+     ```bash
+     make setup-organization-baseline-identity-center-principals PROFILE=<管理アカウントの profile> IDC_USERS=owner=<user 名> IDC_GROUPS=operators=<group 名>
+     ```
+
+     この出力は ID を伏せないので、Pull Request と issue に貼らない
+
 7. [bootstrap 手順書](bootstrap.md#段2-plan-で突合する) の段2 の最初の plan の前に消した、`env/admin/identity/main.tf` の `module "organization_baseline"` の `identity_center = local.identity_center` の行と `locals` の `identity_center` を戻す Pull Request を出す。割当は label で書き、管理アカウントへは user、メンバーアカウントへは group で入れる。`identity_center` が null の間は permission set を作らない。`organization_admin` の割当は1つ以上要る。昇格の apply は、CI の apply-identity の role に Identity Center の書き込みの権限を付けてから permission set を作る（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定11）。IAM の反映の遅れで `sso:CreatePermissionSet` が拒まれたら、失敗した job を走らせ直す。作成の直後の読み戻しが拒まれて permission set が tainted で残ると、次の plan は `prevent_destroy` で止まる。作ったばかりの permission set には割当も付与も無いので、permission set を消せる人の資格情報で IAM Identity Center のコンソールから、plan が置換を示す permission set を消し、失敗した job を走らせ直す。`organization_admin` が在るときは、代わりにその資格情報で `env/admin/identity` を `terraform init` し、`terraform untaint 'module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this["<key>"]'` で tainted を外してから走らせ直してもよい。昇格の後に 3.10 を行う
 
 ### 3.4 break-glass の資格情報を設定する
@@ -122,7 +152,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 1. break-glass の user でコンソールにサインインし、MFA を使う
 2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、そのうち1つの同じ名前の role へも切り替える
-3. サインインと role の引き受けの通知が届くことを確かめる
+3. サインインと role の引き受けの通知は確かめない。通知の経路は未配線である（#610）。手順4 の記録に、通知を確かめていないことを書く
 4. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
 
 ### 3.7 policy を広げる前に PolicyStaging で試す
@@ -198,7 +228,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 確かめること:
 
 1. AWS access portal で、管理アカウントに `<project>-organization-admin`・`<project>-read-only` などが見え、入れることを確かめる
-2. `organization_admin` のセッションで `aws sts assume-root --target-principal <メンバーアカウントの ID> --task-policy-arn arn=arn:aws:iam::aws:policy/root-task/IAMAuditRootUserCredentials` が、`explicit deny in an identity-based policy` で拒まれることを確かめる
+2. `organization_admin` のセッション（[organization_admin の一時の profile](#organization_admin-の一時の-profile)）で `aws sts assume-root --target-principal <メンバーアカウントの ID> --task-policy-arn arn=arn:aws:iam::aws:policy/root-task/IAMAuditRootUserCredentials` が、`explicit deny in an identity-based policy` で拒まれることを確かめる
 3. `organization_admin` のセッションで、state Bucket の `aws s3api get-bucket-policy` と state の鍵の `aws kms describe-key` が通ることを確かめる（読みは拒まない）
 4. メンバーアカウントへ、group の割当の `<project>-read-only` で入れることを確かめる
 5. `make setup-organization-baseline-identity-center-check PROFILE=<管理アカウントの profile>` が `✅` だけを出すことを確かめる
@@ -213,3 +243,15 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 2. IAM Identity Center の「ユーザー」→ その user →「MFA デバイス」で、失った装置を削除する
 3. user が次のサインインで MFA の装置を登録し直す（3.3 の手順3 の「サインイン時に MFA デバイスの登録を求める」）
 4. break-glass を使ったことを記録し、3.6 の手順4 の出力と一緒に残す
+
+### 3.14 管理アカウントの2つの root を手元から apply する <!-- v1.0.0 で削除: #141 -->
+
+v1.0.0 まで、所有者は、管理アカウントの identity root と workload root を、昇格を待たずに手元から apply してよい。使うのは break-glass の role のセッションで、state Bucket と state の鍵はその role に2つの root の state と lock file の4つだけを許す（`state-backend` の `break_glass_role_arn`）。エージェントはこの入口を起動しない（[AGENTS.md](../../AGENTS.md) のトリップワイヤ 8）。 <!-- v1.0.0 で削除: #141 -->
+
+当てられるのは、origin のリリース線かデプロイブランチから到達できる commit（merge 済みの木）だけで、作業ツリーに commit していない変更か、git が無視する Terraform の入力（`*.tfvars`・`override.tf` など）があれば入口が落とす。古い commit も到達できれば通るが、それは実環境を戻す差分になるので、plan の要約で確かめる。手元で当てた変更は、昇格までデプロイブランチの宣言とずれるので、その間 drift の検出が issue を開くことがある。昇格の CI の apply が No changes になれば揃う。 <!-- v1.0.0 で削除: #141 -->
+
+1. 3.10 の 1-4 のとおり、break-glass の user で `aws login` し、`role_arn` に管理アカウントの break-glass の role、`source_profile` に break-glass の user の profile を持つ profile `<project>-admin-breakglass`（`local.mk` の `TF_LOCAL_BREAKGLASS_PROFILE`）を置く <!-- v1.0.0 で削除: #141 -->
+2. 当てる commit を checkout し、`make local-plan-admin-identity`（workload root は `make local-plan-admin-workload`）を実行する。CI の apply の前と同じ4つの検査（`infra-code-gate`・`resource-order-check`・`layer-check`・`root-check`）、木と呼び出し元の確かめ、plan、CI の apply と同じ Policy を順に通し、追加・変更・破棄の件数と変わる resource を表示する。plan の全文は `tmp/local/` にだけ残る <!-- v1.0.0 で削除: #141 -->
+3. 表示を読み、当ててよければ `make local-apply-admin-identity`（workload root は `make local-apply-admin-workload`）を実行する。2 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 2 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
+4. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
+5. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->

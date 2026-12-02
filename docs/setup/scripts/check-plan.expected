@@ -169,6 +169,7 @@ add module.organization_baseline.module.organization.aws_organizations_policy.th
 add module.organization_baseline.module.organization.aws_organizations_policy.this["deny-state-write"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["ec2-defaults"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-governance-roles"]
+add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-log-vault"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-prod-principals/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging"]
@@ -183,3 +184,4 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-state-write/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/policy-staging"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-log-vault/policy-staging"]

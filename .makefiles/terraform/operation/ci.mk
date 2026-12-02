@@ -1,7 +1,7 @@
 ## CI が Terraform を動かす入口（.github/workflows/deploy-gate.yaml と terraform-plan.yaml・terraform-plan-<env>.yaml の plan と、
 ## terraform-apply.yaml・terraform-apply-<env>.yaml の apply と、terraform-drift.yaml の drift の検出）と、state に残った lock を
 ## 外す入口（terraform-unlock.yaml・terraform-unlock-<env>.yaml）と、lock を外さずに残す入口（terraform-lock-hold.yaml・
-## terraform-lock-hold-<env>.yaml）。<env> はメンバーアカウントの identity root の env
+## terraform-lock-hold-<env>.yaml）。<env> はメンバーアカウントの identity root と workload root の env
 ##
 ## ここは scripts/tf-local の段を起動する順序だけを持つ。段は1回の起動で1つの目的の道具だけを固定の引数で起動し、
 ## 値の算出と判定を持ち、段の間の値は CI_STATE のファイルで運ぶ（ADR-0702 決定3・24）。資格情報は ci-credentials が
@@ -22,6 +22,10 @@ CI_DRIFT_BODY ?= $(CI_PLAN_DIR)/drift-report.md
 CI_ROLE ?= plan
 # $(1)=env $(2)=役割。role 名と同じ形にする（tf-local ci-credentials が置く profile の名前）。
 CI_PROFILE = $(TF_LOCAL_PROJECT)-$(1)-ci-$(2)
+
+# root ごとに plan に掛ける Policy の名前空間。plan と apply の入口が同じ一覧を使う。
+POLICY_NAMESPACES_ADMIN_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_ADMIN_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json
@@ -124,14 +128,14 @@ ci-report-drift:
 	@$(call TF_LOCAL,ci-drift-report -issues "$(CI_DRIFT_ISSUES)" -body "$(CI_DRIFT_BODY)")
 
 .PHONY: ci-plan-admin-identity ## [CI] 管理アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-admin-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-plan-admin-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_IDENTITY)
 ci-plan-admin-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,plan)
 ci-plan-admin-identity: CI_AFTER_POLICY := CI_PERMISSIONS CI_BOOTSTRAP_CLOSE
 ci-plan-admin-identity:
 	@$(call CI_PLAN,admin,identity)
 
 .PHONY: ci-apply-admin-identity ## [CI] 管理アカウントの identity root を plan し直し、Policy を通った plan を apply する
-ci-apply-admin-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-apply-admin-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_IDENTITY)
 ci-apply-admin-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,apply-identity)
 ci-apply-admin-identity:
 	@$(call CI_APPLY,admin,identity)
@@ -147,13 +151,13 @@ ci-hold-admin-identity:
 	@$(call CI_HOLD,admin,identity)
 
 .PHONY: ci-plan-admin-workload ## [CI] 管理アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-admin-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-plan-admin-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_WORKLOAD)
 ci-plan-admin-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,plan)
 ci-plan-admin-workload:
 	@$(call CI_PLAN,admin,workload)
 
 .PHONY: ci-apply-admin-workload ## [CI] 管理アカウントの workload root を plan し直し、Policy を通った plan を apply する
-ci-apply-admin-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-apply-admin-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_WORKLOAD)
 ci-apply-admin-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,apply)
 ci-apply-admin-workload:
 	@$(call CI_APPLY,admin,workload)
@@ -206,6 +210,33 @@ ci-drift-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
 ci-drift-security-identity:
 	@$(call CI_DRIFT,security,identity)
 
+.PHONY: ci-plan-security-workload ## [CI] security アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-plan-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
+ci-plan-security-workload:
+	@$(call CI_PLAN,security,workload)
+
+.PHONY: ci-apply-security-workload ## [CI] security アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-apply-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply)
+ci-apply-security-workload:
+	@$(call CI_APPLY,security,workload)
+
+.PHONY: ci-unlock-security-workload ## [CI] security アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,unlock)
+ci-unlock-security-workload:
+	@$(call CI_UNLOCK,security,workload)
+
+.PHONY: ci-hold-security-workload ## [CI] security アカウントの workload root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply)
+ci-hold-security-workload:
+	@$(call CI_HOLD,security,workload)
+
+.PHONY: ci-drift-security-workload ## [CI] security アカウントの workload root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
+ci-drift-security-workload:
+	@$(call CI_DRIFT,security,workload)
+
 .PHONY: ci-plan-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
 ci-plan-log-archive-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 ci-plan-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
@@ -233,3 +264,30 @@ ci-hold-log-archive-identity:
 ci-drift-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
 ci-drift-log-archive-identity:
 	@$(call CI_DRIFT,log-archive,identity)
+
+.PHONY: ci-plan-log-archive-workload ## [CI] log-archive アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
+ci-plan-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
+ci-plan-log-archive-workload:
+	@$(call CI_PLAN,log-archive,workload)
+
+.PHONY: ci-apply-log-archive-workload ## [CI] log-archive アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
+ci-apply-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply)
+ci-apply-log-archive-workload:
+	@$(call CI_APPLY,log-archive,workload)
+
+.PHONY: ci-unlock-log-archive-workload ## [CI] log-archive アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,unlock)
+ci-unlock-log-archive-workload:
+	@$(call CI_UNLOCK,log-archive,workload)
+
+.PHONY: ci-hold-log-archive-workload ## [CI] log-archive アカウントの workload root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply)
+ci-hold-log-archive-workload:
+	@$(call CI_HOLD,log-archive,workload)
+
+.PHONY: ci-drift-log-archive-workload ## [CI] log-archive アカウントの workload root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
+ci-drift-log-archive-workload:
+	@$(call CI_DRIFT,log-archive,workload)

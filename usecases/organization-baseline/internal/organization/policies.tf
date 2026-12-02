@@ -17,6 +17,10 @@ locals {
   bootstrap_read_role_arn_pattern = "arn:aws:iam::*:role${var.bootstrap_read_role_path}${var.bootstrap_read_role_name}"
   baseline_apply_role_patterns    = [for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]
 
+  # audit-evidence の構成物の名前の先頭（`<project>-<env>-audit`）。
+  vault_prefix    = "${var.project}-log-archive-audit"
+  vault_exception = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/${var.project}-log-archive-ci-apply" } }
+
   service_control_policies = {
     deny-leave-and-close = {
       description = "メンバーが組織から離脱することと、アカウントを閉じることを拒む。"
@@ -118,6 +122,104 @@ locals {
           ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns }
         }
       }]
+    }
+    # 中身は audit-evidence が決める（audit-evidence/ADR-0105）。
+    protect-log-vault = {
+      description = "log-archive の証跡の保管庫の Bucket・鍵・配送・alarm を、log-archive の CI の apply の role の外が変えることを拒む。"
+      statements = [
+        {
+          Sid    = "DenyVaultBucketChange"
+          Effect = "Deny"
+          Action = [
+            "s3:AllowVendedLogDeliveryForResource",
+            "s3:DeleteBucket",
+            "s3:DeleteBucketPolicy",
+            "s3:DeleteBucketWebsite",
+            "s3:PutAccelerateConfiguration",
+            "s3:PutAnalyticsConfiguration",
+            "s3:PutBucketAcl",
+            "s3:PutBucketCORS",
+            "s3:PutBucketLogging",
+            "s3:PutBucketNotification",
+            "s3:PutBucketObjectLockConfiguration",
+            "s3:PutBucketOwnershipControls",
+            "s3:PutBucketPolicy",
+            "s3:PutBucketPublicAccessBlock",
+            "s3:PutBucketVersioning",
+            "s3:PutBucketWebsite",
+            "s3:PutEncryptionConfiguration",
+            "s3:PutIntelligentTieringConfiguration",
+            "s3:PutInventoryConfiguration",
+            "s3:PutLifecycleConfiguration",
+            "s3:PutMetricsConfiguration",
+            "s3:PutReplicationConfiguration",
+          ]
+          Resource = "arn:aws:s3:::${local.vault_prefix}-*"
+          # sts:AssumeRoot の root のセッションの回復（Bucket Policy の解除）は拒まない（organization-baseline/ADR-0101 決定8、PLAN-ORG-04）。
+          Condition = merge(local.vault_exception, { Null = { "aws:AssumedRoot" = "true" } })
+        },
+        {
+          Sid       = "DenyVaultKeyChange"
+          Effect    = "Deny"
+          Action    = ["kms:CreateGrant", "kms:DisableKey", "kms:DisableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+          Resource  = "arn:aws:kms:*:*:key/*"
+          Condition = merge(local.vault_exception, { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.vault_prefix}*" } })
+        },
+        {
+          Sid       = "DenyVaultAliasChange"
+          Effect    = "Deny"
+          Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"]
+          Resource  = "arn:aws:kms:*:*:alias/${local.vault_prefix}*"
+          Condition = local.vault_exception
+        },
+        {
+          Sid    = "DenyVaultLogChange"
+          Effect = "Deny"
+          Action = [
+            "logs:AssociateKmsKey",
+            "logs:CreateDelivery",
+            "logs:DeleteDataProtectionPolicy",
+            "logs:DeleteDelivery",
+            "logs:DeleteDeliveryDestination",
+            "logs:DeleteDeliveryDestinationPolicy",
+            "logs:DeleteDeliverySource",
+            "logs:DeleteLogGroup",
+            "logs:DeleteLogStream",
+            "logs:DeleteRetentionPolicy",
+            "logs:DisassociateKmsKey",
+            "logs:PutDeliveryDestination",
+            "logs:PutDeliveryDestinationPolicy",
+            "logs:PutDataProtectionPolicy",
+            "logs:PutDeliverySource",
+            "logs:PutLogGroupDeletionProtection",
+            "logs:PutRetentionPolicy",
+            "logs:PutSubscriptionFilter",
+            "logs:PutTransformer",
+            "logs:UpdateDeliveryConfiguration",
+          ]
+          Resource = [
+            "arn:aws:logs:*:*:delivery-destination:${local.vault_prefix}*",
+            "arn:aws:logs:*:*:delivery-source:${local.vault_prefix}*",
+            "arn:aws:logs:*:*:delivery:*",
+            "arn:aws:logs:*:*:log-group:${local.vault_prefix}*",
+          ]
+          Condition = local.vault_exception
+        },
+        {
+          Sid       = "DenyVaultLogResourcePolicyChange"
+          Effect    = "Deny"
+          Action    = ["logs:DeleteResourcePolicy", "logs:PutResourcePolicy"]
+          Resource  = "*"
+          Condition = merge(local.vault_exception, { StringEquals = { "aws:PrincipalAccount" = aws_organizations_account.this["log-archive"].id } })
+        },
+        {
+          Sid       = "DenyVaultAlarmChange"
+          Effect    = "Deny"
+          Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutLogAlarm", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
+          Resource  = "arn:aws:cloudwatch:*:*:alarm:${local.vault_prefix}*"
+          Condition = local.vault_exception
+        },
+      ]
     }
     # 中身は account-baseline が決める（account-baseline/ADR-0201 決定4）。
     deny-enable-region = {
@@ -264,6 +366,7 @@ locals {
       "deny-iam-user",
       "deny-baseline-stop",
       "deny-enable-region",
+      "protect-log-vault",
       "data-perimeter-prod-resources",
       "data-perimeter-org-principals",
       "data-perimeter-prod-principals",

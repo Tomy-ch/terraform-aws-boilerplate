@@ -24,8 +24,13 @@ plan_output(resource) if {
 	not lib.policy_variable(resource)
 }
 
-# plan の role に付けてよい customer managed policy の address（deployment-identity/ADR-0201 決定17）。
-managed_policies := object.get(cfg, "managed_policies", [])
+# plan の role に付けてよい customer managed policy の address（deployment-identity/ADR-0201 決定17）。評価している instance の
+# env でない env に限った policy（lib.env_excluded）は除く。
+raw_managed_policies := object.get(cfg, "managed_policies", [])
+
+managed_policies := [p | some p in raw_managed_policies; not p in lib.env_excluded] if is_array(raw_managed_policies)
+
+else := raw_managed_policies
 
 well_formed_managed if {
 	is_array(managed_policies)
