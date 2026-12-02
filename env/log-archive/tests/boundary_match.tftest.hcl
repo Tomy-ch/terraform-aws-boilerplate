@@ -14,6 +14,9 @@ mock_provider "aws" {
   mock_data "aws_organizations_organization" {
     defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
   }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"333333333333\"}" }
+  }
   mock_data "aws_iam_role" {
     defaults = {
       path = "/aws-service-role/management.chatbot.amazonaws.com/"
