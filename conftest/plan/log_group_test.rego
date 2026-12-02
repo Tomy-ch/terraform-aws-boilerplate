@@ -534,3 +534,21 @@ test_pass_unknown_resource_arn_at_the_root if {
 	msgs := p.deny with input as [{"path": "p.json", "contents": contents}] with data.policy_plan.log_group as {"log_groups": ["aws_cloudwatch_log_group.this"], "resource_policies": ["aws_cloudwatch_log_resource_policy.this"]}
 	count(msgs) == 0
 }
+
+test_violation_unknown_resource_arn_with_one_indexed_instance if {
+	indexed := [object.union(d, {"address": concat("", [module_address, "[0].data.", d.type, ".current"])}) | some d in known_data]
+	msgs := custom_messages([created_group, created_policy(statement)], config_resources(parent_refs, "aws"), [{"address": concat("", [module_address, "[0]"]), "resources": indexed}])
+	fixture.has("[PLAN-LOGS-04]", msgs)
+}
+
+test_violation_unknown_resource_arn_with_two_data_of_a_type if {
+	second := object.union(config_data("aws_region", "aws"), {"address": "data.aws_region.second", "name": "second"})
+	msgs := custom_messages([created_group, created_policy(statement)], array.concat(config_resources(parent_refs, "aws"), [second]), [{"address": module_address, "resources": known_data}])
+	fixture.has("[PLAN-LOGS-04]", msgs)
+}
+
+test_violation_unknown_resource_arn_without_provider_of_the_group if {
+	resources := array.concat([object.remove(config_resources(parent_refs, "aws")[0], ["provider_config_key"])], array.slice(config_resources(parent_refs, "aws"), 1, 5))
+	msgs := custom_messages([created_group, created_policy(statement)], resources, [{"address": module_address, "resources": known_data}])
+	fixture.has("[PLAN-LOGS-04]", msgs)
+}
