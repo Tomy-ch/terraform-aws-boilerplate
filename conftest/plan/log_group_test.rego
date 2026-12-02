@@ -360,3 +360,90 @@ test_violation_names_each_policy if {
 test_violation_resource_absent if {
 	only([group(["create"], retained, {}), policy(object.remove(statement, ["Resource"]))], "[PLAN-LOGS-03]")
 }
+
+# 作成の plan: resource_arn は未定で、configuration と plan の前に読んだ data から組む。
+module_address := "module.audit_evidence.module.access_log"
+
+created_group := object.union(group(["create"], {"retention_in_days": 365, "name": "tabp-x-access-log"}, {"arn": true}), {"module_address": module_address})
+
+created_policy(s) := object.union(policy_with({"policy_document": json.marshal({"Version": "2012-10-17", "Statement": [s]})}, {"resource_arn": true}), {"module_address": module_address})
+
+parent_refs := ["aws_cloudwatch_log_group.this.arn", "aws_cloudwatch_log_group.this"]
+
+data_source(type, values) := {"address": concat("", [module_address, ".data.", type, ".current"]), "mode": "data", "type": type, "values": values}
+
+known_data := [
+	data_source("aws_partition", {"partition": "aws"}),
+	data_source("aws_region", {"region": "ap-northeast-1"}),
+	data_source("aws_caller_identity", {"account_id": "111111111111"}),
+]
+
+created_plan(rcs, refs, data_sources) := [{"path": "p.json", "contents": {
+	"plan_format_version": "1.2",
+	"resource_changes": rcs,
+	"configuration": {"root_module": {"module_calls": {"audit_evidence": {"module": {"module_calls": {"access_log": {"module": {"resources": [
+		{"address": "aws_cloudwatch_log_group.this"},
+		{"address": "aws_cloudwatch_log_resource_policy.this", "expressions": {"resource_arn": {"references": refs}}},
+	]}}}}}}}},
+	"prior_state": {"values": {"root_module": {"child_modules": [{"address": "module.audit_evidence", "child_modules": [{"address": module_address, "resources": data_sources}]}]}}},
+}}]
+
+created_messages(s, refs, data_sources) := msgs if {
+	msgs := p.deny with input as created_plan([created_group, created_policy(s)], refs, data_sources)
+}
+
+test_pass_unknown_resource_arn_built_from_the_parent if {
+	count(created_messages(statement, parent_refs, known_data)) == 0
+}
+
+test_violation_unknown_resource_arn_with_other_reference if {
+	every refs in [
+		["aws_s3_bucket.this.arn", "aws_s3_bucket.this"],
+		["aws_cloudwatch_log_group.other.arn", "aws_cloudwatch_log_group.other"],
+		["aws_cloudwatch_log_group.this.arn", "aws_cloudwatch_log_group.this", "var.name"],
+		["aws_cloudwatch_log_group.this.arn", "aws_cloudwatch_log_group.this", "aws_cloudwatch_log_group.other.arn"],
+		["aws_cloudwatch_log_group.this.name", "aws_cloudwatch_log_group.this"],
+	] {
+		msgs := created_messages(statement, refs, known_data)
+		fixture.has("[PLAN-LOGS-04]", msgs)
+		every m in msgs { startswith(m, "[PLAN-LOGS-04]") }
+	}
+}
+
+test_violation_unknown_resource_arn_without_reference if {
+	every refs in [[], null] {
+		fixture.has("[PLAN-LOGS-04]", created_messages(statement, refs, known_data))
+	}
+	no_config := p.deny with input as fixture.plan([created_group, created_policy(statement)])
+	fixture.has("[PLAN-LOGS-04]", no_config)
+}
+
+test_violation_unknown_resource_arn_without_known_data if {
+	every data_sources in [
+		[],
+		[known_data[0], known_data[1]],
+		array.concat(known_data, [data_source("aws_caller_identity", {"account_id": "222222222222"})]),
+		[known_data[0], known_data[1], data_source("aws_caller_identity", {"account_id": null})],
+		[known_data[0], data_source("aws_region", {"name": "ap-northeast-1"}), known_data[2]],
+	] {
+		fixture.has("[PLAN-LOGS-04]", created_messages(statement, parent_refs, data_sources))
+	}
+}
+
+test_violation_unknown_resource_arn_checks_the_built_arn if {
+	other := with_element("Resource", "arn:aws:logs:ap-northeast-1:111111111111:log-group:tabp-y-access-log:log-stream:*")
+	fixture.has("[PLAN-LOGS-03]", created_messages(other, parent_refs, known_data))
+	account := with_element("Condition", {"StringEquals": {"aws:SourceAccount": "222222222222"}, "ArnLike": {"aws:SourceArn": [source]}})
+	fixture.has("[PLAN-LOGS-02]", created_messages(account, parent_refs, known_data))
+}
+
+test_pass_known_resource_arn_ignores_the_configuration if {
+	msgs := p.deny with input as created_plan([group(["create"], retained, {}), policy(statement)], ["aws_s3_bucket.this.arn"], [])
+	count(msgs) == 0
+}
+
+test_violation_known_resource_arn_is_still_checked if {
+	rc := policy_with({"resource_arn": "arn:aws:s3:::b", "policy_document": json.marshal({"Statement": [statement]})}, {})
+	msgs := p.deny with input as created_plan([group(["create"], retained, {}), rc], parent_refs, known_data)
+	fixture.has("[PLAN-LOGS-02] p.json: ", msgs)
+}

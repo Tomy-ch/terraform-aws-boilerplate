@@ -91,7 +91,8 @@ deny contains msg if {
 deny contains msg if {
 	some c in scoped_policies
 	unknown(c, "resource_arn")
-	msg := sprintf("[PLAN-LOGS-04] %s: %s の resource_arn が plan で決まりません", [c.path, c.rc.address])
+	not derived_arn(c)
+	msg := sprintf("[PLAN-LOGS-04] %s: %s の resource_arn が plan で決まらず、同じ module の Log Group の arn だけを参照する形で、その名前と plan の前に読んだ partition・region・account から組むこともできません", [c.path, c.rc.address])
 }
 
 # arn:<partition>:logs:<region>:<account>:log-group:<name>（末尾の :* は付けても付けなくてもよい）
@@ -106,6 +107,96 @@ log_group_arn(c) := arn if {
 	parts[5] == "log-group"
 	parts[6] != ""
 	lib.fixed_value(arn)
+}
+
+log_group_arn(c) := derived_arn(c) if unknown(c, "resource_arn")
+
+# 作成の plan では Log Group の ARN が決まらない（plan.audit_evidence の Bucket の ARN と同じ）。configuration の
+# resource_arn が同じ module の Log Group 1つの arn だけを参照するときに限り、その Log Group の名前と、同じ module で
+# plan の前に読んだ data（aws_partition・aws_region・aws_caller_identity）から組む。どれかが1つに決まらなければ組まない。
+derived_arn(c) := sprintf("arn:%s:logs:%s:%s:log-group:%s", [one_value(c, "aws_partition", "partition"), one_value(c, "aws_region", "region"), one_value(c, "aws_caller_identity", "account_id"), parent_name(c)]) if {
+	regex.match(`^aws[a-z-]*$`, one_value(c, "aws_partition", "partition"))
+	regex.match(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`, one_value(c, "aws_region", "region"))
+	regex.match(`^[0-9]{12}$`, one_value(c, "aws_caller_identity", "account_id"))
+}
+
+contents(c) := f.contents if {
+	some f in input
+	f.path == c.path
+}
+
+module_of(c) := lib.strip_index(object.get(c.rc, "module_address", ""))
+
+local_address(c) := lib.strip_index(c.rc.address) if module_of(c) == ""
+
+local_address(c) := trim_prefix(lib.strip_index(c.rc.address), concat("", [module_of(c), "."])) if module_of(c) != ""
+
+module_names(maddr) := [] if maddr == ""
+
+module_names(maddr) := [p | some i, p in split(maddr, "."); i % 2 == 1] if maddr != ""
+
+config_module(c) := object.get(contents(c), array.concat(["configuration", "root_module"], [s | some n in module_names(module_of(c)); some s in ["module_calls", n, "module"]]), null)
+
+parent_refs(c) := refs if {
+	some r in object.get(config_module(c), "resources", [])
+	r.address == local_address(c)
+	refs := object.get(r, ["expressions", "resource_arn", "references"], null)
+	is_array(refs)
+}
+
+parent_group(c) := g if {
+	refs := parent_refs(c)
+	groups := {m[1] | some x in refs; m := regex.find_all_string_submatch_n(`^aws_cloudwatch_log_group\.([A-Za-z0-9_-]+)(\.arn)?$`, x, 1)[0]}
+	count(groups) == 1
+	some g in groups
+	concat("", ["aws_cloudwatch_log_group.", g, ".arn"]) in refs
+	every x in refs { x in {concat("", ["aws_cloudwatch_log_group.", g, ".arn"]), concat("", ["aws_cloudwatch_log_group.", g])} }
+}
+
+parent_name(c) := name if {
+	g := parent_group(c)
+	want := concat("", [module_of(c), ".aws_cloudwatch_log_group.", g])
+	full := trim_prefix(want, ".")
+	matches := [lg | some lg in log_groups; lg.path == c.path; lib.strip_index(lg.rc.address) == full]
+	count(matches) == 1
+	name := object.get(after(matches[0]), "name", null)
+	is_string(name)
+	name != ""
+	lib.fixed_value(name)
+}
+
+prior_module(c) := m if {
+	walk(object.get(contents(c), ["prior_state", "values", "root_module"], {}), [path, m])
+	prior_module_path(path)
+	is_object(m)
+	lib.strip_index(object.get(m, "address", "")) == module_of(c)
+}
+
+# root_module か、child_modules を辿った先の module だけを読む。resource の値の中の object を module と読まない。
+prior_module_path(path) if {
+	every i, p in path {
+		prior_step(i, p)
+	}
+}
+
+prior_step(i, p) if {
+	i % 2 == 0
+	p == "child_modules"
+}
+
+prior_step(i, _) if i % 2 == 1
+
+one_value(c, type, attr) := v if {
+	values := {x |
+		some m in [prior_module(c)]
+		some r in object.get(m, "resources", [])
+		object.get(r, "mode", "") == "data"
+		r.type == type
+		x := object.get(object.get(r, "values", {}), attr, null)
+	}
+	count(values) == 1
+	some v in values
+	is_string(v)
 }
 
 arn_part(arn, i) := split(arn, ":")[i]
@@ -127,16 +218,20 @@ well_formed_statement(s) if {
 	k in object.keys(s)
 }
 
+resolved(c) if not unknown(c, "resource_arn")
+
+resolved(c) if derived_arn(c)
+
 deny contains msg if {
 	some c in scoped_policies
-	not unknown(c, "resource_arn")
+	resolved(c)
 	not readable_policy(c)
 	msg := sprintf("[PLAN-LOGS-04] %s: %s の policy_document が plan で決まらないか、JSON として読めません", [c.path, c.rc.address])
 }
 
 allows contains {"c": c, "s": s} if {
 	some c in scoped_policies
-	not unknown(c, "resource_arn")
+	resolved(c)
 	some d in lib.readable
 	d.document.address == c.rc.address
 	d.document.path == c.path
