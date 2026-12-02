@@ -45,19 +45,19 @@ const auditLocalsTF = "locals {\nconfig_source_envs = [\"admin\"]\n}\n"
 
 // auditPolicyTF は、policy.tf と同じ形の Bucket Policy の文の locals。入れ子の object（Principal）は Sid を持たない。
 const auditPolicyTF = `locals {
-  deny_statements = [
-    { Sid = "DenyA", Effect = "Deny", Principal = "*" },
-    { Sid = "DenyB", Effect = "Deny" },
-  ]
-  cloudtrail_statements = [
-    { Sid = "TrailWrite", Effect = "Allow", Principal = { Service = "cloudtrail.amazonaws.com" } },
-  ]
-  config_statements = concat(
-    [for check in length(local.config_accounts) == 0 ? [] : [
-      { Sid = "ConfigCheck", Effect = "Allow" },
-    ] : check],
-    [for a in local.config_accounts : { Sid = "AWSConfigBucketDelivery${a}", Effect = "Allow" }],
-  )
+	deny_statements = [
+		{ Sid = "DenyA", Effect = "Deny", Principal = "*" },
+		{ Sid = "DenyB", Effect = "Deny" },
+	]
+	cloudtrail_statements = [
+		{ Sid = "TrailWrite", Effect = "Allow", Principal = { Service = "cloudtrail.amazonaws.com" } },
+	]
+	config_statements = concat(
+		[for check in length(local.config_accounts) == 0 ? [] : [
+			{ Sid = "ConfigCheck", Effect = "Allow" },
+		] : check],
+		[for a in local.config_accounts : { Sid = "AWSConfigBucketDelivery${a}", Effect = "Allow" }],
+	)
 }
 `
 
@@ -388,7 +388,7 @@ func Test_readPolicySids(t *testing.T) {
 		t.Parallel()
 
 		_, config, err := read(t, strings.Replace(auditPolicyTF, `{ Sid = "ConfigCheck", Effect = "Allow" },`, `{ Sid = "ConfigCheck", Effect = "Allow" },
-      { Sid = "AWSConfigBucketDelivery*", Effect = "Allow" },`, 1))
+			{ Sid = "AWSConfigBucketDelivery*", Effect = "Allow" },`, 1))
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{"ConfigCheck": "Allow", "AWSConfigBucketDelivery*": "Allow"}, config)
 	})
@@ -407,7 +407,7 @@ func Test_readPolicySids(t *testing.T) {
 		"Sid を持たない文":           strings.Replace(auditPolicyTF, `{ Sid = "DenyB", Effect = "Deny" }`, `{ Effect = "Deny" }`, 1),
 		"引用符付きのキーの文の Sid が重なる": strings.Replace(auditPolicyTF, `{ Sid = "DenyB", Effect = "Deny" }`, `{ "Sid" = "DenyA", "Effect" = "Deny" }`, 1),
 		"Config の中で Sid が重なる": strings.Replace(auditPolicyTF, `{ Sid = "ConfigCheck", Effect = "Allow" },`, `{ Sid = "ConfigCheck", Effect = "Allow" },
-      { Sid = "ConfigCheck", Effect = "Allow" },`, 1),
+			{ Sid = "ConfigCheck", Effect = "Allow" },`, 1),
 		"cloudtrail_statements が無い": strings.Replace(auditPolicyTF, "cloudtrail_statements", "other_statements", 1),
 		"固定の文に配信元ごとの Sid":           strings.Replace(auditPolicyTF, `Sid = "DenyB"`, `Sid = "AWSConfigBucketDelivery${local.x}"`, 1),
 	}
