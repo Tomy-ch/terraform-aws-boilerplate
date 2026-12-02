@@ -52,9 +52,10 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-03] %s の %s が plan で決まりません", [address("trail"), k])
 }
 
+# provider は書いていない sns_topic_name を、AWS から読んだ state で空文字列にする（import と作成の後の plan）。
 deny contains msg if {
 	a := after("trail")
-	not object.get(a, "sns_topic_name", null) == null
+	not object.get(a, "sns_topic_name", null) in {null, ""}
 	msg := sprintf("[PLAN-SECTOOL-03] %s が sns_topic_name を書いています", [address("trail")])
 }
 

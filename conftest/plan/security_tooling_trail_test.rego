@@ -64,6 +64,10 @@ test_violation_trail_selectors if {
 		with_after(trail, "advanced_event_selector", [{"name": "x"}]),
 		with_after(trail, "insight_selector", [{"insight_type": "ApiCallRateInsight"}]),
 		with_after(trail, "sns_topic_name", "t"),
+		with_after(trail, "sns_topic_name", " "),
+		with_after(trail, "sns_topic_name", "arn:aws:sns:ap-northeast-1:222222222222:t"),
+		with_after(trail, "sns_topic_name", false),
+		with_after(trail, "sns_topic_name", {}),
 		with_after(trail, "enable_logging", false),
 		with_after(trail, "tags", {"k": "v"}),
 		with_after(trail, "event_selector", true),
@@ -84,10 +88,37 @@ test_pass_trail_unwritten_shapes if {
 		with_after(trail, "tags", {}),
 		without_after(trail, "event_selector"),
 		without_after(trail, "sns_topic_name"),
+		with_after(trail, "sns_topic_name", ""),
 		without_after(trail, "tags"),
 	] {
 		count(trail_ids(t)) == 0
 	}
+}
+
+# AWS から読んだ state の形（import の plan）。provider は書いていない sns_topic_name を空文字列で、tags を空の map で、
+# enable_logging を読んだ値で持つ。
+imported_trail := patch(trail, [
+	{"op": "replace", "path": "/change/actions", "value": ["no-op"]},
+	{"op": "add", "path": "/change/importing", "value": {"id": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-organization"}},
+	{"op": "replace", "path": "/change/after/sns_topic_name", "value": ""},
+	{"op": "replace", "path": "/change/after/tags", "value": {}},
+	{"op": "replace", "path": "/change/after/enable_logging", "value": true},
+])
+
+test_pass_trail_imported_shape if {
+	count(trail_ids(imported_trail)) == 0
+}
+
+test_violation_trail_imported_shape_written if {
+	every t in [
+		with_after(imported_trail, "sns_topic_name", "t"),
+		with_after(imported_trail, "enable_logging", false),
+		with_after(imported_trail, "tags", {"k": "v"}),
+		with_after(imported_trail, "event_selector", [{"read_write_type": "All"}]),
+	] {
+		trail_ids(t) == {"[PLAN-SECTOOL-03]"}
+	}
+	trail_msgs(unknown_after(imported_trail, "sns_topic_name")) == {sprintf("[PLAN-SECTOOL-03] %s の sns_topic_name が plan で決まりません", [d.trail])}
 }
 
 test_violation_trail_key_not_arn if {
