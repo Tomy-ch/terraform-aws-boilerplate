@@ -88,7 +88,7 @@ security-tooling/ADR-0101 の multi-region の組織の trail は、すべての
 
 ## 保証範囲
 
-- 保証すること: 無い。このユースケースは Terraform の実装を持たない
+- 保証すること: 無い。この ADR の metric filter と alarm は Terraform の実装を持たない（#610 が足す）
 - 保証しないこと: コンソールの `SwitchRole` の事象の欄の名前。AWS の文書に記載が無いので、filter を置く変更が実際の事象から取る
 
 ## 検証方法

@@ -26,6 +26,10 @@ CI_PROFILE = $(TF_LOCAL_PROJECT)-$(1)-ci-$(2)
 # root ごとに plan に掛ける Policy の名前空間。plan と apply の入口が同じ一覧を使う。
 POLICY_NAMESPACES_ADMIN_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_ADMIN_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace
+POLICY_NAMESPACES_SECURITY_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_SECURITY_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.workload_role_boundary
+POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json
@@ -183,14 +187,14 @@ ci-drift-admin-workload:
 	@$(call CI_DRIFT,admin,workload)
 
 .PHONY: ci-plan-security-identity ## [CI] security アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-security-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-plan-security-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SECURITY_IDENTITY)
 ci-plan-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
 ci-plan-security-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-plan-security-identity:
 	@$(call CI_PLAN,security,identity)
 
 .PHONY: ci-apply-security-identity ## [CI] security アカウントの identity root を plan し直し、Policy を通った plan を apply する
-ci-apply-security-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-apply-security-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SECURITY_IDENTITY)
 ci-apply-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply-identity)
 ci-apply-security-identity:
 	@$(call CI_APPLY,security,identity)
@@ -211,13 +215,13 @@ ci-drift-security-identity:
 	@$(call CI_DRIFT,security,identity)
 
 .PHONY: ci-plan-security-workload ## [CI] security アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-plan-security-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SECURITY_WORKLOAD)
 ci-plan-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
 ci-plan-security-workload:
 	@$(call CI_PLAN,security,workload)
 
 .PHONY: ci-apply-security-workload ## [CI] security アカウントの workload root を plan し直し、Policy を通った plan を apply する
-ci-apply-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-apply-security-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SECURITY_WORKLOAD)
 ci-apply-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply)
 ci-apply-security-workload:
 	@$(call CI_APPLY,security,workload)
@@ -238,14 +242,14 @@ ci-drift-security-workload:
 	@$(call CI_DRIFT,security,workload)
 
 .PHONY: ci-plan-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-log-archive-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-plan-log-archive-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY)
 ci-plan-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
 ci-plan-log-archive-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-plan-log-archive-identity:
 	@$(call CI_PLAN,log-archive,identity)
 
 .PHONY: ci-apply-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し直し、Policy を通った plan を apply する
-ci-apply-log-archive-identity: CI_POLICY_NAMESPACES := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+ci-apply-log-archive-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY)
 ci-apply-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply-identity)
 ci-apply-log-archive-identity:
 	@$(call CI_APPLY,log-archive,identity)
@@ -266,13 +270,13 @@ ci-drift-log-archive-identity:
 	@$(call CI_DRIFT,log-archive,identity)
 
 .PHONY: ci-plan-log-archive-workload ## [CI] log-archive アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
+ci-plan-log-archive-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD)
 ci-plan-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
 ci-plan-log-archive-workload:
 	@$(call CI_PLAN,log-archive,workload)
 
 .PHONY: ci-apply-log-archive-workload ## [CI] log-archive アカウントの workload root を plan し直し、Policy を通った plan を apply する
-ci-apply-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
+ci-apply-log-archive-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD)
 ci-apply-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply)
 ci-apply-log-archive-workload:
 	@$(call CI_APPLY,log-archive,workload)

@@ -16,8 +16,8 @@
 //
 // 入口の段は、1回の起動で1つの目的の道具（aws か terraform か conftest か bootstrap-check か git）だけを、固定の引数で
 // 起動する（ADR-0702 決定3・24）。人の手元の段は local.go と sso.go、CI の資格情報の段は cicred.go、plan と apply の段は ciflow.go、
-// lock の解除と lock を残す段は cihold.go、drift の検出の段は cidrift.go、所有者が手元から管理アカウントの root を
-// apply する段は localapply.go（v1.0.0 で削除: #141）が持つ。値を決められない入力はすべて失敗し
+// lock の解除と lock を残す段は cihold.go、drift の検出の段は cidrift.go、所有者が手元から管理アカウントと security・log-archive の
+// root を apply する段は localapply.go（v1.0.0 で削除: #141）が持つ。値を決められない入力はすべて失敗し
 // （終了コードは下）、make はその時点で後の段を起動しない。make のレシピに分岐を置かず、判断はすべてここのテストで固定する。
 //
 // 終了コードは lib/toolrun の取り決めで、対象について否と言えた失敗（plan の失敗、Policy の違反、apply の失敗、

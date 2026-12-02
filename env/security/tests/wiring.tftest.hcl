@@ -1,5 +1,5 @@
-# root が ops-notification に渡す permissions boundary の ARN を、deployment-identity の permissions_boundary_arns と
-# 同じ名前の規則（<project>-<env>-ci-boundary-<usecase>）で固定する。
+# root が各 usecase に渡す permissions boundary の ARN を、deployment-identity の permissions_boundary_arns と
+# 同じ名前の規則（<project>-<env>-ci-boundary-<usecase>）で固定し、組織とアカウントの一覧から組む値の配線も固定する。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -9,6 +9,15 @@ mock_provider "aws" {
   }
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
+  }
+  mock_data "aws_organizations_organization" {
+    defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"123456789012\"}" }
+  }
+  mock_data "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
   }
   mock_data "aws_iam_role" {
     defaults = {
@@ -25,4 +34,15 @@ run "boundary_arn_follows_the_naming_rule" {
     condition     = output.ops_notification_permissions_boundary_arn == "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-ops-notification"
     error_message = "permissions boundary の ARN が <project>-<env>-ci-boundary-ops-notification の規則と違います。"
   }
+}
+
+run "security_tooling_wiring" {
+  command = plan
+
+  assert {
+    condition     = output.security_tooling_permissions_boundary_arn == "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
+    error_message = "security-tooling の permissions boundary の ARN が <project>-<env>-ci-boundary-security-tooling の規則と違います。"
+  }
+
+
 }

@@ -307,6 +307,54 @@ run "sns_role" {
   }
 }
 
+run "logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-trail", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-trail", "tabp-security-sec-a"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-a", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-a"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "RolesViaLogs0"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-security-sec-a"] }
+          Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
+          Resource  = "*"
+          Condition = {
+            StringEquals = { "kms:ViaService" = "logs.ap-northeast-1.amazonaws.com" }
+            ArnEquals    = { "kms:EncryptionContext:aws:logs:arn" = ["arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-a"] }
+          }
+        },
+        {
+          Sid       = "RolesViaLogs1"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-security-sec-trail"] }
+          Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
+          Resource  = "*"
+          Condition = {
+            StringEquals = { "kms:ViaService" = "logs.ap-northeast-1.amazonaws.com" }
+            ArnEquals = { "kms:EncryptionContext:aws:logs:arn" = [
+              "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-a",
+              "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-trail",
+            ] }
+          }
+        },
+      ]
+    }
+    error_message = "via が logs の role の文が、ARN の昇順の Sid で、CloudWatch Logs を経由し名指した Log Group の暗号化コンテキストに限って、CloudWatch Logs User Guide の例の組を許していません。"
+  }
+}
+
 run "sns_services" {
   command = plan
 
