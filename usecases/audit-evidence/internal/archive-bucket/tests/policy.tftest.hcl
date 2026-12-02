@@ -156,7 +156,24 @@ run "without_config" {
   }
 }
 
-# 書き込みの文はアカウントごとに分かれ、並びは入力の順序に依らない。
+# 作成の plan で Policy Test が文書を読めるよう、Bucket の ARN は名前から組む。override_resource は既定で apply にだけ効く。
+run "document_known_at_plan" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
+      Version   = "2012-10-17"
+      Statement = concat(var.deny_statements, var.cloudtrail_statements)
+    }
+    error_message = "Bucket Policy の文書が plan の時点で決まっていないか、Bucket の名前から組んだ ARN を指していません。"
+  }
+
+  assert {
+    condition     = output.bucket_arn == var.bucket
+    error_message = "bucket_arn が plan の時点で Bucket の名前から組んだ ARN になっていません。"
+  }
+}
+
 run "with_config" {
   command = apply
 

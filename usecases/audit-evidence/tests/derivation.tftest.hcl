@@ -120,3 +120,52 @@ run "key_policy_wiring" {
     error_message = "アクセスログの鍵が、CloudWatch Logs の文だけを持っていません。"
   }
 }
+
+# Config の配信元のアカウントが、固定の alias の ARN から鍵の ARN を引く（audit-evidence/ADR-0201 決定5）。
+run "describe_key_wiring" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name       = "tabp-organization"
+        owner_account_id = "222222222222"
+        organization_id  = "o-abcdefghij"
+        region           = "ap-northeast-1"
+      }
+      config_source_accounts = ["222222222222", "111111111111"]
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.archive_key.key_policy).Statement : s if s.Sid == "CrossAccountDescribeKey"] == [{
+      Sid       = "CrossAccountDescribeKey"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::111111111111:root", "arn:aws:iam::222222222222:root"] }
+      Action    = "kms:DescribeKey"
+      Resource  = "*"
+      Condition = { StringEquals = { "kms:RequestAlias" = "alias/tabp-log-archive-audit" } }
+    }]
+    error_message = "証跡の鍵が、Config の配信元の各アカウントの root に、alias を指した DescribeKey だけを許していません。"
+  }
+}
+
+run "describe_key_absent_without_config" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name       = "tabp-organization"
+        owner_account_id = "222222222222"
+        organization_id  = "o-abcdefghij"
+        region           = "ap-northeast-1"
+      }
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if s.Sid == "CrossAccountDescribeKey"]) == 0
+    error_message = "Config の配信元が無いのに、証跡の鍵が DescribeKey を許しています。"
+  }
+}

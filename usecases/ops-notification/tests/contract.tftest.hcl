@@ -73,3 +73,13 @@ run "outputs" {
     error_message = "us_east_1_topic_arn が internal/us-east-1-topic の us-east-1 の Topic の ARN を返していません。"
   }
 }
+
+# override_resource は既定で apply にだけ効くので、plan の値は名前から組んだものである。
+run "topic_arn_known_at_plan" {
+  command = plan
+
+  assert {
+    condition     = output.topic_arn == "arn:aws:sns:ap-northeast-1:123456789012:tabp-sandbox-ops-notification"
+    error_message = "topic_arn が plan の時点で決まっていません。作成の plan で alarm の宛先を読む検査が値を読めなくなります。"
+  }
+}
