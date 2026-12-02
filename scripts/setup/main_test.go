@@ -48,39 +48,41 @@ func Test_entries(t *testing.T) {
 		t.Parallel()
 
 		want := map[string][]string{
-			"member-emails":              {"ssm put-parameter"},
-			"member-emails-check":        nil,
-			"member-email-update":        {"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
-			"account-quota-check":        nil,
-			"member-accounts-check":      nil,
-			"stacksets-access":           {"cloudformation activate-organizations-access"},
-			"stacksets-access-check":     nil,
-			"stack-instances-check":      nil,
-			"service-access":             {"organizations enable-aws-service-access"},
-			"service-access-check":       nil,
-			"ram-sharing":                {"ram enable-sharing-with-aws-organization"},
-			"ram-sharing-check":          nil,
-			"delegated-admin-check":      nil,
-			"organization-check":         nil,
-			"identity-center-check":      nil,
-			"identity-center-user-check": nil,
-			"identity-center-principals": {"ssm put-parameter"},
-			"break-glass-login":          {"iam create-login-profile"},
-			"break-glass-check":          nil,
-			"break-glass-usage-check":    nil,
-			"bootstrap-contacts":         {"account put-contact-information", "account put-alternate-contact"},
-			"bootstrap-anomaly-tag":      {"ce tag-resource"},
-			"bootstrap-env-secrets":      {"gh secret set"},
-			"member-env-secrets":         {"gh secret set"},
-			"ops-chatbot-role-check":     nil,
-			"ops-workspace-check":        nil,
-			"ops-subscriptions-check":    nil,
-			"ops-resubscribe":            {"chatbot update-slack-channel-configuration"},
-			"dns-delegation-values":      nil,
-			"dns-signing-check":          nil,
-			"dns-ksk-activate":           {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":           {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":           {"route53domains associate-delegation-signer-to-domain"},
+			"member-emails":                     {"ssm put-parameter"},
+			"member-emails-check":               nil,
+			"member-email-update":               {"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
+			"account-quota-check":               nil,
+			"member-accounts-check":             nil,
+			"stacksets-access":                  {"cloudformation activate-organizations-access"},
+			"stacksets-access-check":            nil,
+			"stack-instances-check":             nil,
+			"service-access":                    {"organizations enable-aws-service-access"},
+			"service-access-check":              nil,
+			"ram-sharing":                       {"ram enable-sharing-with-aws-organization"},
+			"ram-sharing-check":                 nil,
+			"delegated-admin-check":             nil,
+			"organization-check":                nil,
+			"identity-center-check":             nil,
+			"identity-center-user-check":        nil,
+			"identity-center-principals":        {"ssm put-parameter"},
+			"break-glass-login":                 {"iam create-login-profile"},
+			"break-glass-check":                 nil,
+			"break-glass-usage-check":           nil,
+			"bootstrap-contacts":                {"account put-contact-information", "account put-alternate-contact"},
+			"bootstrap-anomaly-tag":             {"ce tag-resource"},
+			"bootstrap-env-secrets":             {"gh secret set"},
+			"member-env-secrets":                {"gh secret set"},
+			"ops-chatbot-role-check":            nil,
+			"ops-workspace-check":               nil,
+			"ops-subscriptions-check":           nil,
+			"ops-resubscribe":                   {"chatbot update-slack-channel-configuration"},
+			"account-baseline-preflight-check":  nil,
+			"account-baseline-security-contact": {"ssm put-parameter"},
+			"dns-delegation-values":             nil,
+			"dns-signing-check":                 nil,
+			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -102,7 +104,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 17, checks)
+		assert.Equal(t, 18, checks)
 	})
 
 	runs := map[string]struct {
@@ -216,6 +218,15 @@ func Test_entries(t *testing.T) {
 
 			return f
 		}, "tabp\n", updateCall(opsUSTopicARN)},
+		"account-baseline-preflight-check": {[]string{"-usecase", testUsecase, "-env", "dev"}, func(t *testing.T) *fakeAWS {
+			return preflightWorld(t, nil)
+		}, "", describeChannel},
+		"account-baseline-security-contact": {[]string{"-usecase", testUsecase, "-env", "dev"}, func(t *testing.T) *fakeAWS {
+			f := contactWorld(t, fail(t, "An error occurred (ParameterNotFound)"), contactParamResponse(t, "String", securityContactJSON(t, desiredContact())))
+			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
+
+			return f
+		}, "tabp\n", putContactParam},
 		"dns-delegation-values": {[]string{"-usecase", testUsecase, "-env", "dev", "-zone", devZone}, func(t *testing.T) *fakeAWS {
 			return zoneWorld(t, devZone, serveSigning, testKSK(kskActive))
 		}, "", getZoneNS},
@@ -246,7 +257,15 @@ func Test_entries(t *testing.T) {
 		"ops-workspace-check": opsFiles(), "ops-subscriptions-check": opsFiles(), "ops-resubscribe": opsFiles(),
 		"dns-delegation-values": dnsFiles(), "dns-signing-check": dnsFiles(), "dns-ksk-activate": dnsFiles(),
 		"dns-registrar-ns": dnsFiles(), "dns-registrar-ds": dnsFiles(),
+		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 	}
+
+	runHidden := map[string]func() ([]byte, error){
+		"account-baseline-security-contact": contactHidden(contactValues()...),
+	}
+
+	// 読み取りの入口のうち、資格情報の partition を読むもの。
+	readsCaller := map[string]bool{"account-baseline-preflight-check": true}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
 		t.Parallel()
@@ -262,6 +281,10 @@ func Test_entries(t *testing.T) {
 			d := testDeps(f, tc.input, nil)
 			if files, found := runFiles[name]; found {
 				d.readFile = readFiles(files)
+			}
+
+			if hidden, found := runHidden[name]; found {
+				d.hidden = hidden
 			}
 
 			g := ghWorld(t)
@@ -282,7 +305,7 @@ func Test_entries(t *testing.T) {
 
 			if len(entries[name].writes) > 0 {
 				assert.Equal(t, "sts get-caller-identity", f.joined()[0])
-			} else {
+			} else if !readsCaller[name] {
 				assert.NotContains(t, f.joined(), "sts get-caller-identity")
 			}
 		})
@@ -569,6 +592,8 @@ func Test_parseArgs(t *testing.T) {
 		"ops- の Terraform を読む入口に -usecase が無い":      {[]string{"ops-subscriptions-check", "-project", "p", "-region", "r", "-env", "dev"}, "-usecase は"},
 		"ops-chatbot-role-check に -usecase":         {[]string{"ops-chatbot-role-check", "-project", "p", "-region", "r", "-env", "dev", "-usecase", "a"}, "-usecase は"},
 		"dns- の入口に -zone が無い":                       {[]string{"dns-signing-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-zone は"},
+		"account-baseline- の入口に -env が無い":           {[]string{"account-baseline-preflight-check", "-project", "p", "-region", "r", "-usecase", "a"}, "-env は"},
+		"account-baseline- の入口に -usecase が無い":       {[]string{"account-baseline-security-contact", "-project", "p", "-region", "r", "-env", "dev"}, "-usecase は"},
 		"ほかの入口に -zone":                              {[]string{"ops-subscriptions-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-zone", "z"}, "-zone は"},
 	}
 	for name, tc := range bad {
