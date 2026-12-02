@@ -9,6 +9,7 @@ include .makefiles/host-tools.mk
 include .makefiles/github/operation/release-branch.mk
 include .makefiles/github/operation/release-tag.mk
 include .makefiles/github/operation/apply-revert.mk
+include .makefiles/github/operation/pr-plan.mk
 include .makefiles/github/setting/github.mk
 include .makefiles/github/setting/repo-settings.mk
 include .makefiles/github/setting/label-setting.mk
