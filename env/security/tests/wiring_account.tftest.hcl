@@ -9,11 +9,25 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws-cn" }
   }
+  mock_data "aws_organizations_organization" {
+    defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"123456789012\"}" }
+  }
+  mock_data "aws_kms_key" {
+    defaults = { arn = "arn:aws-cn:kms:cn-north-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
+  }
 }
 
 # ops-notification は aws の partition の外では動かない（ops-notification/ADR-0001 決定1）ので、この root の配線だけを見る。
 override_module {
   target = module.ops_notification
+}
+
+# security-tooling の中身は usecases/security-tooling/tests/ が見るので、この root の配線だけを見る。
+override_module {
+  target = module.security_tooling
 }
 
 run "boundary_arn_is_built_from_the_account_and_partition" {
@@ -22,5 +36,18 @@ run "boundary_arn_is_built_from_the_account_and_partition" {
   assert {
     condition     = output.ops_notification_permissions_boundary_arn == "arn:aws-cn:iam::210987654321:policy/tabp-security-ci-boundary-ops-notification"
     error_message = "permissions boundary の ARN が、apply するアカウントと partition から組まれていません。"
+  }
+
+  assert {
+    condition     = output.security_tooling_permissions_boundary_arn == "arn:aws-cn:iam::210987654321:policy/tabp-security-ci-boundary-security-tooling"
+    error_message = "security-tooling の permissions boundary の ARN が、apply するアカウントと partition から組まれていません。"
+  }
+
+  assert {
+    condition = [data.aws_ssm_parameter.account_ids.name, data.aws_kms_key.archive.key_id] == [
+      "arn:aws-cn:ssm:cn-north-1:222222222222:parameter/tabp/organization-baseline/account-ids",
+      "arn:aws-cn:kms:cn-north-1:111111111111:alias/tabp-log-archive-audit",
+    ]
+    error_message = "アカウントの ID の一覧の parameter と audit-evidence の鍵の alias を、provider の partition と region と、組織と一覧から読んだアカウントで組んでいません。"
   }
 }

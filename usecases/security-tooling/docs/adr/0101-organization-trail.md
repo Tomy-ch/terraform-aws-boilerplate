@@ -19,7 +19,7 @@ Security Hub の CloudTrail.1（管理イベントの読み書きを記録する
 2. 記録するのは管理イベントの読みと書きだけとする。data events は、要るものを決めた変更が selector を足す。
 3. log file validation を有効にする。
 4. 配信先は、log-archive のアカウントの `audit-evidence` の Bucket とする。`kms_key_id` に `audit-evidence` の鍵を必ず設定する。trail の名前は、`audit-evidence` の `writers.cloudtrail_organization_trail.trail_name` に渡す値と同じ固定の名前とする。
-5. CloudWatch Logs へ送る。Log Group は security のアカウントに置き、保持を365日以上とし、このユースケースの customer managed key で暗号化する。CloudTrail が引き受ける role の権限は、その Log Group への `logs:CreateLogStream` と `logs:PutLogEvents` だけとする。
+5. CloudWatch Logs へ送る。Log Group は security のアカウントに置き、保持を365日以上とし、このユースケースの customer managed key で暗号化する。CloudTrail が引き受ける role の IAM の権限は、その Log Group への `logs:CreateLogStream` と `logs:PutLogEvents` だけとする。その Log Group の鍵の暗号操作は、鍵の Key Policy が role を名指し、条件 `kms:ViaService` を `logs.<region>.amazonaws.com` に、`kms:EncryptionContext:aws:logs:arn` をその Log Group に限って許す。Action は CloudWatch Logs User Guide の「Permissions for reading and writing encrypted log data」の例の組を列挙する。CloudWatch Logs は、customer managed key で暗号化した Log Group へ `PutLogEvents` する主体にこの権限を求める。CloudTrail User Guide の role の例はこれに触れない。
 
 ## 検討した代替案
 
@@ -53,12 +53,12 @@ data events の記録。S3 の object の読み書きと Lambda の起動は、s
 
 ## 保証範囲
 
-- 保証すること: 無い。このユースケースは Terraform の実装を持たない
-- 保証しないこと: CloudWatch Logs の取り込みの料金。量は trail を置いてから、Log Group の `IncomingBytes` で確かめる
+- 保証すること: 組織の trail の引数（決定1-4）と、Log Group の保持と暗号化と削除の保護と、CloudTrail が引き受ける role の IAM の権限（決定5）が、plan で決まった値であること（Unit Test と Policy Test `plan.security_tooling`）
+- 保証しないこと: CloudWatch Logs の取り込みの料金。量は trail を置いてから、Log Group の `IncomingBytes` で確かめる。trail が配信先へ実際に届くこと（実環境の観測。security-tooling/ADR-0001 決定6）
 
 ## 検証方法
 
-- trail を置く変更が、決定1-5 を固定する Unit Test と Policy Test を足す
+- 決定1-5 を、Unit Test（`usecases/security-tooling/tests/`）と Policy Test（`plan.security_tooling`、`plan.workload_role_boundary`、`plan.kms_key_policy`）が固定する
 - 配信は、security-tooling/ADR-0001 決定6 の昇格の条件として、実環境で確かめる
 
 ## 影響

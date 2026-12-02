@@ -1,6 +1,6 @@
-# root が組んだ permissions boundary の ARN が、送り側の deployment-identity が公開する
-# permissions_boundary_arns["ops-notification"] と一致することを、両方を同じテストで走らせて確かめる
-# （ADR-0102 決定16 のただし書き）。deployment-identity の入力は identity root（env/security/identity）と同じ project と env にする。
+# root が組んだ permissions boundary の ARN が、送り側の deployment-identity が公開する permissions_boundary_arns の
+# 同じ usecase の値と一致することを、両方を同じテストで走らせて確かめる（ADR-0102 決定16 のただし書き）。
+# deployment-identity の入力は identity root（env/security/identity）と同じ project と env にする。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -10,6 +10,15 @@ mock_provider "aws" {
   }
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
+  }
+  mock_data "aws_organizations_organization" {
+    defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"123456789012\"}" }
+  }
+  mock_data "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
   }
   mock_data "aws_iam_role" {
     defaults = {
@@ -49,5 +58,10 @@ run "receiver_matches_the_sender" {
   assert {
     condition     = output.ops_notification_permissions_boundary_arn == run.sender.permissions_boundary_arns["ops-notification"]
     error_message = "root が組んだ permissions boundary の ARN が、deployment-identity の permissions_boundary_arns[\"ops-notification\"] と一致しません。"
+  }
+
+  assert {
+    condition     = output.security_tooling_permissions_boundary_arn == run.sender.permissions_boundary_arns["security-tooling"]
+    error_message = "root が組んだ security-tooling の permissions boundary の ARN が、deployment-identity の permissions_boundary_arns[\"security-tooling\"] と一致しません。"
   }
 }
