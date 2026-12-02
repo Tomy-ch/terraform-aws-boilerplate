@@ -262,13 +262,13 @@ ci-drift-log-archive-identity:
 	@$(call CI_DRIFT,log-archive,identity)
 
 .PHONY: ci-plan-log-archive-workload ## [CI] log-archive アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-plan-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions
 ci-plan-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,plan)
 ci-plan-log-archive-workload:
 	@$(call CI_PLAN,log-archive,workload)
 
 .PHONY: ci-apply-log-archive-workload ## [CI] log-archive アカウントの workload root を plan し直し、Policy を通った plan を apply する
-ci-apply-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace
+ci-apply-log-archive-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions
 ci-apply-log-archive-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply)
 ci-apply-log-archive-workload:
 	@$(call CI_APPLY,log-archive,workload)
