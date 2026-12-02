@@ -471,6 +471,15 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
    `NG 0 件` で終了コード 0 であることを確かめ、出力を Pull Request に記録する。違えば merge しない。
 
+#### 昇格の Pull Request の plan を読む
+
+昇格の Pull Request の plan の件数と変わる resource は、plan の job のログの step「Plan the identity root」（workload root は「Plan the workload root」）に出る。`変わる resource（<件数> 件）:` の行に address と操作（`create`・`update`・`replace` など）が1行ずつ続き、`Plan: <n> to import, <n> to add, <n> to change, <n> to destroy.` の行で終わる。変更が無ければ `変わる resource はありません` と `No changes.` の2行である。`<PR>` は Pull Request の番号、`<check>` は plan の検査の名前（`plan-admin-identity`・`plan-<env>-identity` など）である。
+
+```bash
+job=$(gh pr checks <PR> --json name,link --jq '.[] | select(.name == "<check>") | .link | split("/") | last')
+gh run view --job "$job" --log | awk '/変わる resource/{p=1} p; /Plan: |No changes\./{p=0}'
+```
+
 #### lock の解除を用意して試す
 
 5. lock の解除の workflow（`terraform-unlock.yaml`）を足す Pull Request を **merge する前に**、管理者がそのブランチを checkout した手元で実行する
