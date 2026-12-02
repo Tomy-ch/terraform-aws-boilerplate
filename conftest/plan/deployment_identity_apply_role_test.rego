@@ -717,22 +717,27 @@ policy_2_address := sprintf("%saws_iam_policy.workload_2", [g])
 
 policy_2_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-workload-2", [account])
 
-with_two_workload_decl := json.patch(with_type("aws_iam_policy", {"class": "target"}), [{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "policy_2": policy_2_address, "service_linked_roles": [slr_service]}}])
+read_2_policy_address := sprintf("%saws_iam_policy.workload_read_2", [g])
 
-all_workload_arns := [workload_policy_arn, read_policy_arn, policy_2_arn]
+read_2_policy_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-workload-read-2", [account])
 
-# 宣言した型の aws_iam_policy は Deny で守る対象なので、3つの policy の ARN を Deny に載せる。
+with_two_workload_decl := json.patch(with_type("aws_iam_policy", {"class": "target"}), [{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "service_linked_roles": [slr_service]}}])
+
+all_workload_arns := [workload_policy_arn, read_policy_arn, read_2_policy_arn, policy_2_arn]
+
+# 宣言した型の aws_iam_policy は Deny で守る対象なので、4つの policy の ARN を Deny に載せる。
 two_workload_world(arns) := array.concat(
 	with_after(world(array.concat(valid_statements, [full_deny(all_workload_arns)])), exclusives[1].address, {"role_name": "ci-apply", "policy_arns": arns}),
 	[
 		res("aws_iam_policy", workload_policy_address, {"name": "ci-apply-workload", "arn": workload_policy_arn, "policy": json.marshal({"Statement": []})}),
 		res("aws_iam_policy", read_policy_address, {"name": "ci-apply-workload-read", "arn": read_policy_arn, "policy": json.marshal({"Statement": []})}),
+		res("aws_iam_policy", read_2_policy_address, {"name": "ci-apply-workload-read-2", "arn": read_2_policy_arn, "policy": json.marshal({"Statement": []})}),
 		res("aws_iam_policy", policy_2_address, {"name": "ci-apply-workload-2", "arn": policy_2_arn, "policy": json.marshal({"Statement": []})}),
 	],
 )
 
 test_pass_two_workload_policies_attached_in_any_order if {
-	every arns in [all_workload_arns, [policy_2_arn, read_policy_arn, workload_policy_arn]] {
+	every arns in [all_workload_arns, [policy_2_arn, read_2_policy_arn, read_policy_arn, workload_policy_arn]] {
 		count(messages_for(two_workload_world(arns), with_two_workload_decl)) == 0
 	}
 }
@@ -742,11 +747,17 @@ test_violation_declared_policy_2_absent if {
 	fixture.has("[PLAN-APPLY-05] data.policy_plan.deployment_identity.workload.policy_2", messages_for(world, with_two_workload_decl))
 }
 
+test_violation_declared_read_policy_2_absent if {
+	world := [r | some r in two_workload_world(all_workload_arns); r.address != read_2_policy_address]
+	fixture.has("[PLAN-APPLY-05] data.policy_plan.deployment_identity.workload.read_policy_2", messages_for(world, with_two_workload_decl))
+}
+
 test_violation_two_workload_policies_not_attached if {
 	every arns in [
 		[workload_policy_arn], [read_policy_arn], [],
 		[workload_policy_arn, read_policy_arn],
-		[workload_policy_arn, read_policy_arn, policy_2_arn, "arn:aws:iam::aws:policy/ReadOnlyAccess"],
+		[workload_policy_arn, read_policy_arn, policy_2_arn],
+		[workload_policy_arn, read_policy_arn, read_2_policy_arn, policy_2_arn, "arn:aws:iam::aws:policy/ReadOnlyAccess"],
 		[workload_policy_arn, "arn:aws:iam::aws:policy/ReadOnlyAccess"],
 		[read_policy_arn, "arn:aws:iam::aws:policy/ReadOnlyAccess"],
 		[workload_policy_arn, workload_policy_arn, policy_2_arn],
@@ -1286,6 +1297,7 @@ slr_world_2(apply_extra, workload, read, policy_2, boundary, roles) := array.con
 		[
 			managed_policy(workload_policy_address, "ci-apply-workload", workload_policy_arn, workload),
 			managed_policy(read_policy_address, "ci-apply-workload-read", read_policy_arn, read),
+			managed_policy(read_2_policy_address, "ci-apply-workload-read-2", read_2_policy_arn, []),
 			managed_policy(policy_2_address, "ci-apply-workload-2", policy_2_arn, policy_2),
 			managed_policy(boundary_address, "ci-boundary-ops-notification", boundary_arn, boundary),
 		],

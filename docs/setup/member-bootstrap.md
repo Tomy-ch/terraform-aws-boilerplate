@@ -81,6 +81,17 @@
    - `docs/setup/scripts/check-plan-bootstrapping.expected` から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す。[`scripts/check-plan.expected`](scripts/check-plan.expected) には、そのアカウントへの `deny-bootstrap-role` の付与（`aws_organizations_policy_attachment.this["deny-bootstrap-role/<env>"]`）を足す
 2. その Pull Request の CI の `plan-admin-identity` が、そのアカウントの resource の削除を示さないことを確かめ、Pull Request に書く
 3. その Pull Request を admin へ昇格して apply した後、すぐに `removed` block、そのアカウントの provider と TFLint の抑止、`stateful_protection.allow` の `admin-identity` の項目を消す Pull Request を作る。apply で管理からの除外が済むと、許可の宣言の address が state から無くなり、すべての Pull Request の `plan-admin-identity` が `PLAN-STATE-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が変更なしを示すことを確かめ、Pull Request に書く
+4. 1 の Pull Request の admin への昇格の apply の後に、外したアカウントで `OrganizationAccountAccessRole` を引き受けても API が拒まれることを確かめ、Pull Request に書く。break-glass の user は、group の policy が break-glass の role の引き受けだけを許すので、`OrganizationAccountAccessRole` を直に引き受けられない。そのため、管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`。AdministratorAccess を持つ）を経由する。アカウントの ID は [organization-baseline 手順書](organization-baseline.md) の 1 の調べ方で確かめる
+   1. 管理アカウントに break-glass の user でコンソールにサインインし、MFA を使う。「ロールの切り替え」で、管理アカウントの `break-glass/<project>-break-glass` へ切り替える
+   2. そのセッションで CloudShell を開き、外したアカウントの `OrganizationAccountAccessRole` を引き受ける。引き受けは管理アカウントの側の呼び出しなので、SCP が掛からず通る
+
+      ```sh
+      eval "$(aws sts assume-role --role-arn arn:aws:iam::<アカウントの ID>:role/OrganizationAccountAccessRole --role-session-name bootstrap-close-check --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text | awk '{print "export AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3}')"
+      ```
+
+   3. `aws sts get-caller-identity --query Arn --output text` が `assumed-role/OrganizationAccountAccessRole/bootstrap-close-check` を返すことを確かめる。`GetCallerIdentity` は SCP で拒めないので、引き受けたことの確かめになる
+   4. `aws iam list-account-aliases` が `AccessDenied` で拒まれ、文言に `with an explicit deny in a service control policy` が在ることを確かめる。拒むのは `deny-bootstrap-role` である
+   5. `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN` で資格情報を消す。Pull Request には 4 の文言の1行を、アカウントの ID を伏せて書く
 
 ### 3.5 workload root の経路
 
