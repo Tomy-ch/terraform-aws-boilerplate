@@ -18,7 +18,7 @@ AWS のサービスが CloudWatch Logs の V2 permissions の配送（delivery s
 
 | 出力 | 使う側 |
 | --- | --- |
-| `log_group_name`・`log_group_arn` | `modules/log-group` と同じ。`log_group_arn` と resource policy の `resource_arn` は partition・リージョン・アカウントと `name` から組むので、作成の plan でも値が決まる（`conftest/plan` の `plan.log_group` が作成の plan で resource policy を読める） |
+| `log_group_name`・`log_group_arn` | `modules/log-group` と同じ値。ただし `log_group_arn` と resource policy の `resource_arn` は resource の `arn` ではなく partition・リージョン・アカウントと `name` から組むので、作成の plan でも値が決まる（`conftest/plan` の `plan.log_group` が作成の plan で resource policy を読める） |
 | `delivery_destination_arn` | 送り側の module が置く `aws_cloudwatch_log_delivery` の宛先。resource policy の後に決まるので、それを名指す delivery も resource policy の後に作られる |
 
 保持日数の下限と削除の保護の扱いは `modules/log-group` の README が持つ。
