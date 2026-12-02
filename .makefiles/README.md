@@ -80,7 +80,7 @@ workflow と action の検査、commit message、egress の SSOT、action と ru
 
 ### `github/operation/`
 
-リリースブランチ・リリースタグ・リポジトリ初期化と、apply の失敗を戻す revert のブランチの操作。
+リリースブランチ・リリースタグ・リポジトリ初期化と、apply の失敗を戻す revert のブランチの操作と、Pull Request の plan の件数の読み出し（`pr-plan`。判定は `scripts/pr-plan` が持つ）。
 取り消しの効かない操作をホストの資格情報で行うので、`RELEASE_TOOL` / `REPO_SETUP` は `RUN_SCRIPT_HOST` で
 起動し、`RUNNER_MODE` を経由しない。理由は各 `.mk` のコメントが持つ。
 
