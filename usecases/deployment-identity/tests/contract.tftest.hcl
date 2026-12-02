@@ -237,3 +237,32 @@ run "log_archive_wiring" {
     error_message = "log_archive_account_id が、内部の module の log-archive の鍵の DescribeKey へ渡っていません。"
   }
 }
+
+# env が security のときだけ、security-tooling の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
+run "security_tooling_boundary_wiring" {
+  command = apply
+
+  variables {
+    env                          = "security"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    state_bucket_arn             = "arn:aws:s3:::tabp-security-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-security-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-security-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = module.github_oidc.data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = output.permissions_boundary_arns == module.github_oidc.permissions_boundary_arns && output.permissions_boundary_arns == {
+      "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-security-ci-boundary-ops-notification"
+      "security-tooling" = "arn:aws:iam::111111111111:policy/tabp-security-ci-boundary-security-tooling"
+    }
+    error_message = "env が security の permissions_boundary_arns が、ops-notification と security-tooling の boundary の ARN を返していません。"
+  }
+}

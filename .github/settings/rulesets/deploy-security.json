@@ -27,6 +27,10 @@
             "integration_id": 15368
           },
           {
+            "context": "plan-security-workload",
+            "integration_id": 15368
+          },
+          {
             "context": "line-gate",
             "integration_id": 15368
           }

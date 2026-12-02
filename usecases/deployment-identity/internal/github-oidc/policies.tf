@@ -51,10 +51,21 @@ locals {
   workload_3_policy_arn       = "${local.iam_arn_prefix}:policy/${local.workload_3_policy_name}"
   workload_read_policy_arns   = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
   workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
-  boundary_policy_names       = { "ops-notification" = "${var.name_prefix}-ci-boundary-ops-notification" }
-  # 決定13。IAM の role と policy を書き込む Allow は、usecase が IAM の名前の先頭に置く小文字の接頭辞に限る。
-  usecase_iam_prefixes = { "ops-notification" = "${var.name_prefix}-ops-" }
-  boundary_policy_arns = { for k, n in local.boundary_policy_names : k => "${local.iam_arn_prefix}:policy/${n}" }
+  # 決定13・14。role を作る usecase ごとの、IAM の名前の先頭に置く小文字の接頭辞と、その role を渡すサービス。IAM の書き込みの
+  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。security-tooling は security だけ。
+  security = var.env == "security"
+  usecase_iam_all = {
+    "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"] }
+    "security-tooling" = { prefix = "${var.name_prefix}-sec-", passed_to = ["cloudtrail.amazonaws.com"] }
+  }
+  usecase_iam           = { for k, u in local.usecase_iam_all : k => u if k != "security-tooling" || local.security }
+  boundary_policy_names = { for k in keys(local.usecase_iam) : k => "${var.name_prefix}-ci-boundary-${k}" }
+  boundary_policy_arns  = { for k, n in local.boundary_policy_names : k => "${local.iam_arn_prefix}:policy/${n}" }
+  # security-tooling の管理と読み取り（決定13・17）。
+  security_tooling_policy_name      = "${var.name_prefix}-ci-apply-security-tooling"
+  security_tooling_policy_arns      = [for a in ["${local.iam_arn_prefix}:policy/${local.security_tooling_policy_name}"] : a if local.security]
+  security_tooling_read_policy_name = "${var.name_prefix}-ci-apply-security-tooling-read"
+  security_tooling_read_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.security_tooling_read_policy_name}"] : a if local.security]
 
   bucket_read_actions = [
     "s3:GetAccelerateConfiguration",
@@ -202,8 +213,8 @@ locals {
 
   managed_policy_arns = {
     apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
-    apply          = local.workload_policy_arns
-    plan           = concat(local.workload_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
+    apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns)
+    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
 
   regional_arn_suffix = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
@@ -290,6 +301,7 @@ locals {
       Action   = ["logs:GetDelivery", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"]
       Resource = concat(local.workload_log_group_arns, local.workload_log_delivery_arns, local.workload_log_delivery_id_arns)
     },
+    { Sid = "DescribeWorkloadMetricFilters", Effect = "Allow", Action = "logs:DescribeMetricFilters", Resource = local.workload_log_group_arns },
     { Sid = "DescribeLogGroups", Effect = "Allow", Action = "logs:DescribeLogGroups", Resource = "*" },
     { Sid = "DescribeLogResourcePolicies", Effect = "Allow", Action = "logs:DescribeResourcePolicies", Resource = "*" },
     { Sid = "ReadWorkloadAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = local.workload_alarm_arns },
@@ -313,7 +325,7 @@ locals {
     {
       Sid      = "ManageWorkloadLogGroups"
       Effect   = "Allow"
-      Action   = ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy"]
+      Action   = ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteMetricFilter", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:PutLogGroupDeletionProtection", "logs:PutMetricFilter", "logs:PutRetentionPolicy"]
       Resource = local.workload_log_group_arns
     },
     {
@@ -397,9 +409,71 @@ locals {
     { Sid = "ReadAnomalyDetection", Effect = "Allow", Action = ["ce:GetAnomalyMonitors", "ce:GetAnomalySubscriptions", "ce:ListTagsForResource"], Resource = local.anomaly_detection_arns },
   ], local.chatbot_slr_read_statements, local.baseline_read_statements)
 
-  workload_role_write_arns   = [for p in values(local.usecase_iam_prefixes) : "${local.iam_arn_prefix}:role/${p}*"]
-  workload_policy_write_arns = [for p in values(local.usecase_iam_prefixes) : "${local.iam_arn_prefix}:policy/${p}*"]
-  boundary_condition         = { StringEquals = { "iam:PermissionsBoundary" = values(local.boundary_policy_arns) } }
+  # usecase ごとの IAM の書き込み（決定13・14）。
+  usecase_iam_statements = { for k, u in local.usecase_iam : k => {
+    manage_roles = {
+      Sid    = "ManageBoundedRoles"
+      Effect = "Allow"
+      Action = [
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+      ]
+      Resource  = ["${local.iam_arn_prefix}:role/${u.prefix}*"]
+      Condition = { StringEquals = { "iam:PermissionsBoundary" = [local.boundary_policy_arns[k]] } }
+    }
+    attach_policies = {
+      Sid      = "AttachWorkloadPolicies"
+      Effect   = "Allow"
+      Action   = "iam:AttachRolePolicy"
+      Resource = ["${local.iam_arn_prefix}:role/${u.prefix}*"]
+      Condition = {
+        StringEquals = { "iam:PermissionsBoundary" = [local.boundary_policy_arns[k]] }
+        ArnLike      = { "iam:PolicyARN" = ["${local.iam_arn_prefix}:policy/${u.prefix}*"] }
+      }
+    }
+    manage_policies = {
+      Sid    = "ManageWorkloadPolicies"
+      Effect = "Allow"
+      Action = [
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:ListPolicyVersions",
+        "iam:SetDefaultPolicyVersion",
+      ]
+      Resource = ["${local.iam_arn_prefix}:policy/${u.prefix}*"]
+    }
+    pass_roles = {
+      Sid       = "PassWorkloadRoles"
+      Effect    = "Allow"
+      Action    = "iam:PassRole"
+      Resource  = ["${local.iam_arn_prefix}:role/${u.prefix}*"]
+      Condition = { StringEquals = { "iam:PassedToService" = u.passed_to } }
+    }
+  } }
+  ops_notification_iam = local.usecase_iam_statements["ops-notification"]
+
+  # 組織の trail（決定13・18）。trail は管理アカウントが所有し、委任管理者の要求で評価される ARN のアカウントが公式の文書に無いので、
+  # アカウントの位置だけを `*` にする。名前は audit-evidence の公開契約。
+  organization_trail_arn = "arn:${data.aws_partition.current.partition}:cloudtrail:${data.aws_region.current.region}:*:trail/${trimsuffix(var.name_prefix, "-${var.env}")}-organization"
+  # trail の削除・logging の停止・selector と tag の書き込みは与えない（決定18）。CloudTrail が引き受ける role は inline policy
+  # だけを持つので、customer managed policy の書き込みを置かない。
+  security_tooling_manage_statements = concat(
+    [{ Sid = "ManageOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:CreateTrail", "cloudtrail:StartLogging", "cloudtrail:UpdateTrail"], Resource = local.organization_trail_arn }],
+    flatten([for k, s in local.usecase_iam_statements : [s.manage_roles, s.pass_roles] if k == "security-tooling"]),
+  )
+  security_tooling_read_statements = [
+    { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
+    { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
+  ]
 
   # apply の role の workload の管理（決定13・14・18）。鍵と Topic の削除は与えない。
   workload_manage_statements = [
@@ -446,52 +520,13 @@ locals {
       Action   = ["chatbot:DeleteSlackChannelConfiguration", "chatbot:UpdateSlackChannelConfiguration"]
       Resource = "arn:${data.aws_partition.current.partition}:chatbot::${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${var.name_prefix}-*"
     },
-    {
-      Sid    = "ManageBoundedRoles"
-      Effect = "Allow"
-      Action = [
-        "iam:CreateRole",
-        "iam:DeleteRole",
-        "iam:DeleteRolePolicy",
-        "iam:DetachRolePolicy",
-        "iam:PutRolePermissionsBoundary",
-        "iam:PutRolePolicy",
-        "iam:UpdateAssumeRolePolicy",
-        "iam:UpdateRole",
-        "iam:UpdateRoleDescription",
-      ]
-      Resource  = local.workload_role_write_arns
-      Condition = local.boundary_condition
-    },
-    {
-      Sid       = "AttachWorkloadPolicies"
-      Effect    = "Allow"
-      Action    = "iam:AttachRolePolicy"
-      Resource  = local.workload_role_write_arns
-      Condition = merge(local.boundary_condition, { ArnLike = { "iam:PolicyARN" = local.workload_policy_write_arns } })
-    },
+    # 共有の policy の文書を env で変えないために、ops-notification の組だけを使う（決定13・14・17）。
+    local.ops_notification_iam.manage_roles,
+    local.ops_notification_iam.attach_policies,
     # iam:PermissionsBoundary を受けないので、条件つきの文に入れない。
     { Sid = "ListWorkloadRoleInstanceProfiles", Effect = "Allow", Action = "iam:ListInstanceProfilesForRole", Resource = "${local.iam_arn_prefix}:role/${var.name_prefix}-*" },
-    {
-      Sid    = "ManageWorkloadPolicies"
-      Effect = "Allow"
-      Action = [
-        "iam:CreatePolicy",
-        "iam:CreatePolicyVersion",
-        "iam:DeletePolicy",
-        "iam:DeletePolicyVersion",
-        "iam:ListPolicyVersions",
-        "iam:SetDefaultPolicyVersion",
-      ]
-      Resource = local.workload_policy_write_arns
-    },
-    {
-      Sid       = "PassWorkloadRoles"
-      Effect    = "Allow"
-      Action    = "iam:PassRole"
-      Resource  = local.workload_role_write_arns
-      Condition = { StringEquals = { "iam:PassedToService" = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"] } }
-    },
+    local.ops_notification_iam.manage_policies,
+    local.ops_notification_iam.pass_roles,
     {
       Sid       = "CreateChatbotServiceLinkedRole"
       Effect    = "Allow"
@@ -515,7 +550,7 @@ locals {
   boundary_allow_statements = {
     "ops-notification" = concat(
       [
-        { Sid = "PublishTopics", Effect = "Allow", Action = "sns:Publish", Resource = [for x in local.workload_arn_suffixes : "arn:${data.aws_partition.current.partition}:sns:${x}:${local.usecase_iam_prefixes["ops-notification"]}*"] },
+        { Sid = "PublishTopics", Effect = "Allow", Action = "sns:Publish", Resource = [for x in local.workload_arn_suffixes : "arn:${data.aws_partition.current.partition}:sns:${x}:${local.usecase_iam["ops-notification"].prefix}*"] },
         {
           Sid       = "UseKeysViaSns"
           Effect    = "Allow"
@@ -533,6 +568,15 @@ locals {
       # boundary は 6,144 文字が上限なので、Sid に service の名前を入れない。
       [for a in ["cloudwatch:DescribeAlarmsForMetric", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:GetMetricWidgetImage", "cloudwatch:ListMetrics"] : { Sid = title(split(":", a)[1]), Effect = "Allow", Action = a, Resource = "*" }],
     )
+    # CloudTrail が引き受ける role の、provider の region の自分の Log Group への配送（security-tooling/ADR-0101 決定5）。
+    "security-tooling" = [
+      {
+        Sid      = "WriteTrailLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:${data.aws_partition.current.partition}:logs:${local.regional_arn_suffix}:log-group:${local.usecase_iam_all["security-tooling"].prefix}*:log-stream:*"
+      },
+    ]
   }
 
   # Resource "*" でしか与えられない Action は、Action ごとの別の文にする（deployment-identity/ADR-0201 決定1）。
@@ -900,7 +944,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply
-      Condition = { ArnEquals = { "iam:PolicyARN" = local.workload_policy_arns } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns) } }
     },
     # plan の role は workload の読み取りを apply の role と、統制の読み取りを apply-identity の role と同じ policy で受ける（決定7・17）。
     {
@@ -908,7 +952,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.plan
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_read_policy_arns, local.shared_read_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.shared_read_policy_arns) } }
     },
     {
       Sid       = "AttachApplyIdentityPolicies"

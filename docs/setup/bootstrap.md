@@ -17,7 +17,7 @@
 ## 2. 設定完了後の状態
 
 - identity root への変更は、リリース線へ merge し、デプロイブランチ `admin` へ昇格したときに CI が apply する。人は apply しない
-- state は state Bucket（`tabp-admin-tfstate-<アカウントID>-ap-northeast-1-an`）に暗号化して保存され、書き込めるのは CI だけである
+- state は state Bucket（`tabp-admin-tfstate-<アカウントID>-ap-northeast-1-an`）に暗号化して保存され、書き込めるのは CI だけである（加えて、所有者が手元から当てる break-glass の role が2つの root の state と lock file に書ける。[organization-baseline の手順書](organization-baseline.md) の 3.14 <!-- v1.0.0 で削除: #141 -->）
 - CI はアクセスキーを持たず、GitHub の OIDC で AWS に入る
 - 残った lock は GitHub Actions の `Terraform Unlock` で外す
 - アカウントは Paid plan で、連絡先・Cost Explorer・Cost Anomaly Detection が設定済みである
@@ -470,6 +470,14 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
    reference の plan は、`make tf-policy` の出力の置き場から読む。そこの `plans.txt` に state-backend の plan が無ければ（`make tf-policy` を走らせていないか、state-backend の plan が落ちた）、評価せずに NG にする。
 
    `NG 0 件` で終了コード 0 であることを確かめ、出力を Pull Request に記録する。違えば merge しない。
+
+#### 昇格の Pull Request の plan を読む
+
+昇格の Pull Request の plan の件数と変わる resource は、次の入口で読む。`<PR>` は Pull Request の番号、`<check>` は plan の検査の名前（`plan-admin-identity`・`plan-<env>-identity` など）である。検査の job のログから、`変わる resource（<件数> 件）:` の行と、address と操作（`create`・`update`・`replace` など）の行と、`Plan: <n> to import, <n> to add, <n> to change, <n> to destroy.` の行を出す。変更が無ければ `変わる resource はありません` と `No changes.` の2行である。行が見つからなければ失敗で終わる。
+
+```bash
+make pr-plan PR=<PR> CHECK=<check>
+```
 
 #### lock の解除を用意して試す
 

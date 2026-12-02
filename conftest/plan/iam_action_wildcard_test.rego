@@ -194,7 +194,7 @@ member_boundary_decl := {
 	},
 	"state_backend": {
 		"module": "module.state_backend.",
-		"instances": {"sb": [{"name": "m", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m.", "deployment_identity_root": "di"}]},
+		"instances": {"sb": [{"name": "m", "env": "log-archive", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m.", "deployment_identity_root": "di"}]},
 	},
 }
 

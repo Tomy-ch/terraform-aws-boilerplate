@@ -80,7 +80,7 @@ workflow と action の検査、commit message、egress の SSOT、action と ru
 
 ### `github/operation/`
 
-リリースブランチ・リリースタグ・リポジトリ初期化と、apply の失敗を戻す revert のブランチの操作。
+リリースブランチ・リリースタグ・リポジトリ初期化と、apply の失敗を戻す revert のブランチの操作と、Pull Request の plan の件数の読み出し（`pr-plan`。判定は `scripts/pr-plan` が持つ）。
 取り消しの効かない操作をホストの資格情報で行うので、`RELEASE_TOOL` / `REPO_SETUP` は `RUN_SCRIPT_HOST` で
 起動し、`RUNNER_MODE` を経由しない。理由は各 `.mk` のコメントが持つ。
 
@@ -127,6 +127,12 @@ CI（OIDC で role を assume しての plan と apply）。
 （`ci-plan-<env>-identity`）は、その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が
 要るかは同じく `tf-local ci-prepare` が入口の値（plan・identity）から決める。Policy の後に足す段は、入口の target が
 `CI_AFTER_POLICY` に macro の名前の並びで与える。
+
+`local-plan-admin-*` と `local-apply-admin-*` は、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントの root を
+break-glass の role の session で手元から plan して apply する入口で、エージェントは起動しない。plan の入口は CI の apply の
+入口の前と同じ検査を前提に置き、`scripts/tf-local` の `ci-*` の段を `-mode local` で使い、`local-tree`・`local-seal` を足す。
+apply の入口は `local-caller`・`local-verify`・`local-apply` を起動する。Policy の名前空間は `ci.mk` の
+`POLICY_NAMESPACES_ADMIN_*` を CI の入口と共有する。 <!-- v1.0.0 で削除: #141 -->
 
 `bootstrap-check-plan` は、保存した plan を `terraform show -json` で読み、`scripts/bootstrap-check` へ標準入力で
 渡して段2-4 の期待値と突き合わせる。plan のパスと標準入力がホストのものなので `RUN_SCRIPT_HOST` で起動し、
