@@ -17,7 +17,7 @@
 
 | 出力 | 使う側 |
 | --- | --- |
-| `topic_arn` | 送り手（alarm の通知先、EventBridge の rule と Scheduler の target、Budgets と Cost Anomaly Detection の通知先）、購読する側、role の IAM の `sns:Publish` の Resource。送り手が既定の Topic Policy の間に Topic を使わないよう、Topic Policy の置き換えの後に決まる（`depends_on`） |
+| `topic_arn` | 送り手（alarm の通知先、EventBridge の rule と Scheduler の target、Budgets と Cost Anomaly Detection の通知先）、購読する側、role の IAM の `sns:Publish` の Resource。partition・リージョン・アカウントと `name` から組むので、作成の plan でも値が決まる（`conftest/plan` が作成の plan で宛先を読める）。送り手が既定の Topic Policy の間に Topic を使わないよう、Topic Policy の置き換えの後に決まる（`depends_on`） |
 
 鍵の Key Policy は `modules/kms` が持つ。呼び出す usecase は、同じ `name` と `publishers` を `modules/kms` の `users.services.sns` へ、publish する role を `users.roles[*]`（`via = "sns"`、`topics` に `name`）へ渡す。Topic の暗号化に要る鍵の許可は、Topic を暗号化する SNS ではなく、publish する側（サービス principal と role）に要る（Amazon SNS Developer Guide「Managing Amazon SNS encryption keys and costs」）。
 

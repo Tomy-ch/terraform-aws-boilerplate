@@ -62,3 +62,25 @@ test_violation_action_not_sns_arn if {
 		contains(m, "SNS の Topic の ARN ではありません")
 	}
 }
+
+# 作成の plan の形。Topic と alarm を同じ plan で作っても、modules/sns の topic_arn は名前から組むので action は決まる。
+created_topic := {
+	"address": "module.ops_notification.module.sns.aws_sns_topic.this",
+	"type": "aws_sns_topic",
+	"change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ops-notification"}, "after_unknown": {"arn": true, "id": true}},
+}
+
+created_topic_arn := "arn:aws:sns:ap-northeast-1:111111111111:tabp-log-archive-ops-notification"
+
+test_pass_created_with_topic_arn_from_name if {
+	rc := alarm(actions([created_topic_arn], [created_topic_arn], [created_topic_arn]), {"arn": true, "id": true, "tags_all": true})
+	count(p.deny) == 0 with input as fixture.plan([created_topic, rc])
+}
+
+# Topic の arn を action に渡すと、作成の plan で3つとも決まらない。
+test_violation_created_with_topic_arn_attribute if {
+	rc := alarm({}, {"alarm_actions": true, "ok_actions": true, "insufficient_data_actions": true, "arn": true, "id": true})
+	found := p.deny with input as fixture.plan([created_topic, rc])
+	count(found) == 3
+	every m in found { startswith(m, "[PLAN-ALARM-01] p.json: module.x.aws_cloudwatch_metric_alarm.this の ") }
+}

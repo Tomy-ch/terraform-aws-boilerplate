@@ -32,12 +32,13 @@ well_formed_prefix(x) if {
 
 well_formed if {
 	is_object(wl)
-	object.keys(wl) == {"policy", "read_policy", "read_policy_2", "policy_2", "boundaries", "usecase_iam_prefixes", "service_linked_roles", "passed_to_services", "account_iam_writes", "apply_only_denies"}
+	object.keys(wl) == {"policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "boundaries", "usecase_iam_prefixes", "service_linked_roles", "passed_to_services", "account_iam_writes", "apply_only_denies"}
 	nonempty_string(wl.policy)
 	nonempty_string(wl.read_policy)
 	nonempty_string(wl.read_policy_2)
 	nonempty_string(wl.policy_2)
-	count({wl.policy, wl.read_policy, wl.read_policy_2, wl.policy_2}) == 4
+	nonempty_string(wl.policy_3)
+	count({wl.policy, wl.read_policy, wl.read_policy_2, wl.policy_2, wl.policy_3}) == 5
 	is_object(wl.boundaries)
 	count(wl.boundaries) > 0
 	every _, a in wl.boundaries {
@@ -97,12 +98,12 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・boundaries（usecase を key にした address の空でない object）・usecase_iam_prefixes（小文字で - で終わり、ci- で始まらない接頭辞の空でない配列）・service_linked_roles・passed_to_services（空でない）・account_iam_writes（アカウントの password policy か alias の作成・更新・削除の iam: の Action の配列）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・boundaries（usecase を key にした address の空でない object）・usecase_iam_prefixes（小文字で - で終わり、ci- で始まらない接頭辞の空でない配列）・service_linked_roles・passed_to_services（空でない）・account_iam_writes（アカウントの password policy か alias の作成・更新・削除の iam: の Action の配列）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {
 	well_formed
-	some address in array.concat([wl.policy, wl.read_policy, wl.read_policy_2, wl.policy_2, apply_policy], [a | some _, a in wl.boundaries])
+	some address in array.concat([wl.policy, wl.read_policy, wl.read_policy_2, wl.policy_2, wl.policy_3, apply_policy], [a | some _, a in wl.boundaries])
 	not doc(address)
 	msg := sprintf("[PLAN-AWP-00] %s が入力にありません。address が変わったなら data.policy_plan.deployment_identity を直してください", [address])
 }
@@ -140,7 +141,15 @@ deny contains msg if {
 
 deny contains msg if {
 	well_formed
-	some address in [wl.read_policy, wl.read_policy_2, wl.policy_2]
+	doc(wl.policy_3)
+	name_prefix
+	object.get(after(wl.policy_3), "name", null) != sprintf("%s-ci-apply-workload-3", [name_prefix])
+	msg := sprintf("[PLAN-AWP-00] %s の名前 %v が %s-ci-apply-workload-3 ではありません", [wl.policy_3, object.get(after(wl.policy_3), "name", null), name_prefix])
+}
+
+deny contains msg if {
+	well_formed
+	some address in [wl.read_policy, wl.read_policy_2, wl.policy_2, wl.policy_3]
 	doc(address)
 	not is_string(object.get(after(address), "arn", null))
 	msg := sprintf("[PLAN-AWP-00] %s の ARN が plan で決まっていません。tests/policy-input.tftest.hcl の override_resource で与えてください", [address])
@@ -171,7 +180,7 @@ deny contains msg if {
 
 workload_allows contains {"path": r.document.path, "address": address, "s": s} if {
 	well_formed
-	some address in [wl.policy, wl.read_policy, wl.read_policy_2, wl.policy_2]
+	some address in [wl.policy, wl.read_policy, wl.read_policy_2, wl.policy_2, wl.policy_3]
 	r := doc(address)
 	some s in lib.statements(r.body)
 	s.Effect == "Allow"
