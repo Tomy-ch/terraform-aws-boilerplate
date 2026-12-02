@@ -14,7 +14,7 @@ variable "name" {
 }
 
 variable "users" {
-  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。合わせて1件以上。"
+  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。合わせて1件以上。"
   type = object({
     roles = optional(list(object({
       arn             = string
@@ -23,6 +23,7 @@ variable "users" {
       objects         = optional(list(string), [])
       object_prefixes = optional(list(string), [])
       topics          = optional(list(string), [])
+      log_groups      = optional(list(string), [])
     })), [])
     services = optional(object({
       logs = optional(list(string), [])
@@ -48,8 +49,8 @@ variable "users" {
   }
 
   validation {
-    condition     = alltrue([for r in var.users.roles : contains(["s3", "sns", "ecr"], r.via)])
-    error_message = "users.roles[*].via は s3・sns・ecr のどれかにしてください。"
+    condition     = alltrue([for r in var.users.roles : contains(["s3", "sns", "ecr", "logs"], r.via)])
+    error_message = "users.roles[*].via は s3・sns・ecr・logs のどれかにしてください。"
   }
 
   validation {
@@ -106,6 +107,22 @@ variable "users" {
   validation {
     condition     = alltrue([for r in var.users.roles : length(distinct(r.topics)) == length(r.topics)])
     error_message = "users.roles[*].topics に同じ Topic を重ねないでください。"
+  }
+
+  # CloudWatch Logs を経た文は、Log Group の ARN の暗号化コンテキストに限る。
+  validation {
+    condition     = alltrue([for r in var.users.roles : r.via == "logs" ? r.access == "read-write" && length(r.log_groups) > 0 : length(r.log_groups) == 0])
+    error_message = "users.roles[*] は、via が logs なら access を read-write・log_groups を1件以上に、via が logs でなければ log_groups を空にしてください。"
+  }
+
+  validation {
+    condition     = alltrue(flatten([for r in var.users.roles : [for n in r.log_groups : can(regex("^[.\\-_/#A-Za-z0-9]{1,512}$", n))]]))
+    error_message = "users.roles[*].log_groups は Log Group の名前（ARN ではない）にしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : length(distinct(r.log_groups)) == length(r.log_groups)])
+    error_message = "users.roles[*].log_groups に同じ Log Group を重ねないでください。"
   }
 
   validation {

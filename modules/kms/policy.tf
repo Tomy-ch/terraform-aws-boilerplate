@@ -41,6 +41,7 @@ locals {
   describers = sort(tolist(var.describe_key_accounts))
 
   sns_roles      = { for r in var.users.roles : r.arn => sort(r.topics) if r.via == "sns" }
+  logs_roles     = { for r in var.users.roles : r.arn => sort(r.log_groups) if r.via == "logs" }
   sns_publishers = { for p in ["budgets", "cloudwatch", "costalerts", "events"] : p => sort([for t in var.users.services.sns : t.topic if contains(t.publishers, p)]) }
   topic_arn      = "arn:${local.partition}:sns:${local.region}:${local.account}"
 
@@ -119,6 +120,19 @@ locals {
         "kms:ViaService"                         = "sns.${local.region}.amazonaws.com"
         "kms:EncryptionContext:aws:sns:topicArn" = [for t in local.sns_roles[arn] : "${local.topic_arn}:${t}"]
       } }
+    }],
+    # CloudWatch Logs は、customer managed key で暗号化した Log Group へ書く主体にも鍵の権限を求める（CloudWatch Logs User Guide
+    # 「Encrypt log data in CloudWatch Logs using AWS KMS」の Step 3）。Action は例の組を、鍵の Resource を持つものに限って列挙する。
+    [for i, arn in sort(keys(local.logs_roles)) : {
+      Sid       = "RolesViaLogs${i}"
+      Effect    = "Allow"
+      Principal = { AWS = [arn] }
+      Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "logs.${local.region}.amazonaws.com" }
+        ArnEquals    = { "kms:EncryptionContext:aws:logs:arn" = [for n in local.logs_roles[arn] : "arn:${local.partition}:logs:${local.region}:${local.account}:log-group:${n}"] }
+      }
     }],
     # CloudWatch と Budgets は公式の例の aws:SourceArn のワイルドカードを置かず、アカウントの固定値だけで限る（README「公式推奨からの逸脱」）。
     [for p in ["budgets", "cloudwatch", "costalerts"] : {
