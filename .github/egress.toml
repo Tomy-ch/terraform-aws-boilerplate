@@ -160,6 +160,16 @@ hosts = [
   "monitoring.ap-northeast-1.amazonaws.com",
 ]
 
+# security の workload root の組織の trail と、それを受ける Log Group（security-tooling）の型の宛先。identity root の job には
+# 持たせない。
+[class.aws-trail]
+includes = ["aws"]
+hosts = [
+  "logs.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
+  "cloudtrail.ap-northeast-1.amazonaws.com",
+]
+
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
 # job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の集合の各リージョンに置き、CloudTrail と
 # Identity Center は provider の region の endpoint を呼ぶ。
@@ -228,7 +238,10 @@ hosts = ["ce.us-east-1.amazonaws.com"]
 [type.aws_caller_identity]
 hosts = ["sts.ap-northeast-1.amazonaws.com"]
 
-# 組織の委任管理者の登録だけを使う。CloudTrail の resource は global だが、provider の region の endpoint を呼ぶ。
+[type.aws_cloudtrail]
+hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
+
+# 組織の委任管理者の登録と、組織の trail（aws_cloudtrail）で使う。CloudTrail の resource は global だが、provider の region の endpoint を呼ぶ。
 [type.aws_cloudtrail_]
 hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
 
@@ -484,7 +497,7 @@ classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-security-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-trail"]
 
 [job."deploy-gate.yaml:plan-log-archive-identity"]
 classes = ["terraform", "aws"]
@@ -508,7 +521,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-plan-security.yaml:security-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-trail"]
 
 [job."terraform-plan-log-archive.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -564,7 +577,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-security.yaml:apply-security-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-trail"]
 
 [job."terraform-apply-security.yaml:revert-plan"]
 classes = ["mise"]
@@ -613,7 +626,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-security.yaml:hold-security-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-trail"]
 
 [job."terraform-lock-hold-log-archive.yaml:hold-infra-code-gate"]
 classes = ["mise"]
@@ -648,7 +661,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-security-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-trail"]
 
 [job."terraform-drift.yaml:drift-target-log-archive"]
 classes = ["mise"]

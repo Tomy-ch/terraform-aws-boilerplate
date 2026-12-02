@@ -35,6 +35,19 @@ module "deployment_identity" {
   plan_output_bucket_arn  = module.state_backend.plan_output_bucket_arn
   apply_output_bucket_arn = module.state_backend.apply_output_bucket_arn
   break_glass_arns        = [local.break_glass_arn]
+  management_account_id   = data.aws_organizations_organization.this.master_account_id
+  log_archive_account_id  = jsondecode(data.aws_ssm_parameter.account_ids.insecure_value)["log-archive"]
+}
+
+# 管理アカウントの ID は、メンバーアカウントでも組織の読み取りで得る（repository-wide/ADR-0605 決定1）。
+data "aws_organizations_organization" "this" {
+  return_organization_only = true
+}
+
+# log-archive の ID は、管理アカウントが RAM で組織へ共有するアカウントの ID の一覧から、完全な ARN で読む（repository-wide/ADR-0605
+# 決定2・5）。security-tooling の trail の配信先の鍵の ARN を、workload root が alias の ARN から引くためである。
+data "aws_ssm_parameter" "account_ids" {
+  name = "arn:${data.aws_partition.current.partition}:ssm:${data.aws_region.current.region}:${data.aws_organizations_organization.this.master_account_id}:parameter/${local.project}/organization-baseline/account-ids"
 }
 
 # organization-baseline の member_break_glass_role（name と path）と同じ形。メンバーの root は organization-baseline を呼べない。

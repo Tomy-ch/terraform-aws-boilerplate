@@ -55,13 +55,13 @@ security のアカウントの配線を待たずに、組織の trail と通知�
 
 ## 保証範囲
 
-- 保証すること: 無い。このユースケースは Terraform の実装を持たない
-- 保証しないこと: 組織の trail を委任管理者から Terraform で作れること（AWS Provider の `aws_cloudtrail` が、管理アカウントの所有する trail を委任管理者のアカウントから読み書きできるか）。trail を置く変更の着手時に確かめ、できなければこの ADR を見直す
+- 保証すること: `security-tooling` を呼ぶ root が、security のアカウントの workload root（`env/security/`）だけであること（Static Analysis。`conftest/hcl/root` の宣言した env の workload root だけが呼ぶ usecase の規則）
+- 保証しないこと: AWS Provider の `aws_cloudtrail` が、委任管理者のアカウントから作った組織の trail を、作成の直後に読めること（hashicorp/terraform-provider-aws#51505。最初の apply は trail を作ったまま失敗し、state から外して import し直す手順を `security-tooling` の README の失敗の表が持つ）
 
 ## 検証方法
 
 - 昇格の条件（決定6）は、実環境の観測で確かめる。どのテストも見ない
-- 決定1 の呼び出し元を見る検査は、実装を足す変更が置く
+- 決定1 の呼び出し元は、`conftest/hcl/root` の規則が見る（`make root-check`）
 
 ## 影響
 

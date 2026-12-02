@@ -2,61 +2,148 @@
 
 組織の検知を、security のアカウントの委任管理者で持つユースケース（[`docs/v1.0-plan/scope.md`](../../docs/v1.0-plan/scope.md) 第7節）。**experimental** であり、昇格と削除の条件は [security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) が持つ。
 
-このディレクトリは設計記録（この README と `docs/adr/`）だけを持ち、Terraform の実装を持たない。
-
 ## 解決する問題
 
 組織のすべてのアカウントの API の記録を、記録される側の主体が止めにくい場所で受け、平時には起きない事象を人へ知らせる。
 
-- 管理アカウントには trail が無い。CloudTrail の event history は90日で消えるので、それより古い監査の記録が組織のどこにも残らない。
+- CloudTrail の event history は90日で消える。組織の trail が無いと、それより古い監査の記録が組織のどこにも残らない。
 - break-glass の user のサインイン、break-glass の role の引き受け、root の使用、`sts:AssumeRoot` の呼び出しは、必ず通知すると決まっている（[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定19）。その通知の経路が無い。
 
-## 持つもの（設計）
+## 持つもの
 
-| 構成物 | 決定 |
-| --- | --- |
-| 組織の trail と、CloudWatch Logs への配送 | [security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) |
-| break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) |
+| 構成物 | 決定 | 実装 |
+| --- | --- | --- |
+| 組織の trail と、CloudWatch Logs への配送（Log Group・その鍵・CloudTrail が引き受ける role） | [security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) | 在る |
+| break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | まだ無い（#610） |
 
 GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、決定はまだ無い（#473）。
 
-## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
+## 実行形態とネットワーク境界
 
-参照日: 2026-11-27
+- AWS の上で動く処理は無い。CloudTrail が、AWS のサービスとして log-archive の Bucket と security の Log Group へ書く
+- 外への egress は無い。配信先は `audit-evidence` の Bucket（log-archive のアカウント）と、このユースケースの Log Group（security のアカウント）だけである
+- 組織の trail は、委任管理者の security のアカウントから作っても、所有者は管理アカウントになる（CloudTrail User Guide）。trail の ARN は管理アカウントの ID を持つ
 
-- 参照した一次資料: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)、CloudTrail User Guide（[Organization trails](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-trail-organization.html)、[Delegated administrator](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-delegated-administrator.html)、[Concepts](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-concepts.html)、[AWS console sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html)）、[IAM User Guide の CloudTrail との統合](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html)、Amazon EventBridge User Guide（[CloudTrail の事象](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-event-cloudtrail.html)、[リージョン越え](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html)）、[Amazon SNS の鍵の管理](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html)、[Security Hub の CloudTrail の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html)・[CloudWatch の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html)
-- AWS Provider 6.73.0（このリポジトリの lock の版）の `aws_cloudtrail`・`aws_cloudwatch_log_metric_filter`・`aws_cloudwatch_metric_alarm` の schema は、Terraform の実装を足す変更が確かめる。この README は Terraform の実装を持たない
+## 公開契約
 
-採用した知見:
+| 入力 | 型 | 意味 |
+| --- | --- | --- |
+| `project` | `string`（英小文字と数字の 1-35 文字） | 組織の trail の名前 `<project>-organization` と、security のアカウントに作る構成物の名前 `<project>-security-sec-cloudtrail-logs` を組む |
+| `archive` | `object({ bucket_name, kms_key_arn })` | 組織の trail の配信先。`audit-evidence` の出力 `bucket_name` と `kms_key_arn` の値。`kms_key_arn` は key の ARN だけを受ける（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける） |
+| `permissions_boundary_arn` | `string`（customer managed policy の ARN） | このユースケースが作る role に付ける permissions boundary（`deployment-identity` の `permissions_boundary_arns["security-tooling"]`）。同じアカウントの policy でなければ plan で落ちる |
+| `log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | 組織の trail を受ける Log Group の保持日数 |
 
-- 組織の trail を CloudTrail の委任管理者から管理する（SRA）。所有者は管理アカウントのまま（CloudTrail User Guide）
-- 管理イベントの読み書きを記録する multi-region の trail（Security Hub CloudTrail.1）、保管時の暗号化（CloudTrail.2）、log file validation（CloudTrail.4）、CloudWatch Logs との統合（CloudTrail.5）
-- root の使用の metric filter と alarm（Security Hub CloudWatch.1）
+すべての入力は既定値を持たない。`env` は持たない（security のアカウントだけが呼ぶ。[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定1）。
 
-採用しなかった知見と理由:
+固定の名前。ほかのユースケースと権限が名前から組んで指すので、変えるとその参照が切れる。
 
-- Amazon EventBridge の rule による通知: リージョンごとの rule と role と、`ops-notification` の鍵の契約の変更が要り、opt-in のリージョンが漏れる（[security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md)）
-- Security Hub CloudWatch.2-14 の metric filter と alarm: [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) の「公式推奨からの逸脱」
+| 名前 | 値 | 使う側 |
+| --- | --- | --- |
+| 組織の trail の名前 | `<project>-organization` | `audit-evidence` の `writers.cloudtrail_organization_trail.trail_name`（Bucket Policy と Key Policy の `aws:SourceArn`）、`deployment-identity` の security の apply の role の trail の Resource |
+| Log Group・鍵の alias・role の名前 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る |
+
+| 出力 | 使う側 |
+| --- | --- |
+| `trail_arn` | 組織の trail の ARN（管理アカウントの ID を持つ）。購読する消費者はまだ無い |
+| `log_group_arn` | 組織の trail を受ける Log Group の ARN（`:*` を除く）。#610 の metric filter が使う |
+
+- ログの所在: 組織のすべてのアカウントの管理イベントは、`log_group_arn` の Log Group と、`audit-evidence` の Bucket が持つ
+- 基盤系アラームの通知先 Topic ARN: まだ受けない（#610 が足す）
 
 ## supported / unsupported
 
 supported:
 
 - security のアカウントの workload root（`env/security/`）から1回だけ呼ぶ構成
+- 管理イベントの読みと書きを全リージョンで記録する、組織の trail 1本（global の事象と log file validation を含む）
+- `audit-evidence` の Bucket と鍵への配信と、このユースケースの鍵で暗号化した Log Group への配送
 
 unsupported:
 
-- 管理アカウントとメンバーアカウントの root から呼ぶこと（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md)）
+- 管理アカウントとほかのメンバーアカウントの root から呼ぶこと（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md)）
 - 組織を作らない構成（`organization-baseline` の unsupported に従う）
+- data events（[security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) 決定2）。足す変更は selector の書き込みの権限も足す
+- CloudTrail Insights と、trail の SNS の通知。security の apply の role が持たない Action（`PutInsightSelectors`・SNS の通知の設定）を呼ぶ
+- trail と Log Group の tag。security の apply の role は `cloudtrail:AddTags` を持たない
+- Log Group の鍵を、ほかの Log Group と共有すること（CloudWatch Logs は Log Group ごとに別の鍵を勧める）
 
 ## 所有者
 
 - 組織の trail の所有者は、AWS の仕様で管理アカウントである。このユースケースは、委任管理者の security のアカウントから作る
 - 委任管理者の指定は `organization-baseline` が持つ。CloudTrail の信頼アクセスは、人の手順で有効にする（organization-baseline/ADR-0001 決定5）
 - 証跡の保管庫（Bucket と鍵）は `audit-evidence` が持つ
-- 通知の Topic は、security のアカウントの `ops-notification` が持つ
+- 通知の Topic は、security のアカウントの `ops-notification` が持つ（#610 で使う）
+- 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は人が security の break-glass の role で消す。Log Group は削除の保護を外す変更の後に消せる。鍵は人が予定削除する。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
 
-## 依存するユースケースと判断 Issue
+## 依存するユースケースと apply の順序
 
-- ユースケース: `audit-evidence`（log-archive のアカウント）、`ops-notification`（security のアカウント）、`organization-baseline`（委任管理者の指定）、`deployment-identity`（security のアカウントの apply の role と permissions boundary）
+- ユースケース: `audit-evidence`（log-archive のアカウント）、`ops-notification`（security のアカウント）、`organization-baseline`（委任管理者の指定、アカウントの ID の一覧の共有）、`deployment-identity`（security のアカウントの apply の role と permissions boundary）
+- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す）、CloudTrail の信頼アクセス（人の手順 3.9）
 - 判断 Issue: #473（このユースケース）、#610（break-glass と root の通知）
+
+## 検証方法
+
+| 層 | 見るもの |
+| --- | --- |
+| Unit | `tests/composition.tftest.hcl`: Log Group と鍵の名前、名前から組んだ Log Group の ARN が作られた Log Group の arn と一致すること、Key Policy の CloudWatch Logs と role の文が Log Group に限ること。`internal/cloudtrail-logs/tests/`: role の信頼と boundary、inline policy の完全一致。`internal/organization-trail/tests/`: trail の引数（組織・multi-region・global の事象・log file validation・配信先・`:*` 付きの Log Group）、selector・SNS・接頭辞・tag が無いこと。`tests/trail.tftest.hcl`: trail の名前 `<project>-organization` と `trail_arn`。`tests/validation.tftest.hcl`: 入力の境界と、alias の ARN を拒むこと |
+| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.workload_role_boundary` が role の boundary を見る。`plan.kms_key_policy` は Key Policy の形を reference の plan でだけ見る（security の workload の実 plan には掛けない。作成の plan で role の ARN が決まらないため） |
+| Static | `conftest/hcl/root` の規則が、このユースケースを呼ぶ root を `env/security/` に限る |
+| env | `env/security/tests/`: boundary の ARN の規則と送り側との一致、アカウントの ID の一覧の parameter の ARN、`audit-evidence` の鍵の alias の ARN |
+| 実環境 | 昇格の条件（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定6）。apply の後に人が、trail が logging で、配信と Log Group への配送の誤りが無く（`get-trail-status` の `LatestDeliveryError`・`LatestCloudWatchLogsDeliveryError`）、Bucket に object が在ることを確かめる |
+
+mock では検出できない故障モード:
+
+- 委任管理者から作った組織の trail を、provider が作成の直後に読めないこと（下の失敗の表）
+- CloudTrail が実際に Bucket と Log Group へ配信できること（Bucket Policy・Key Policy・RCP と SCP・role の鍵の権限）
+- 委任管理者の配置で CloudTrail が付ける log stream の名前と、role を引き受けるときの `aws:SourceArn` の値
+- `DescribeTrails` が返す Log Group の ARN の形（`:*` の有無）で、plan に差分が残るか
+
+## 失敗の表
+
+| 事象 | 起きること | 戻し方 |
+| --- | --- | --- |
+| 最初の apply で、作成の直後の読み取りが `InvalidTrailNameException: ... Account number does not match caller's account` で落ちる（hashicorp/terraform-provider-aws#51505） | trail は作られて logging を始め、state には tainted で残る。security の workload root の plan は置換になり、`PLAN-STATE-01` で赤になる | CI が push する revert のブランチは使わない（戻すと trail・鍵・Log Group の削除の plan になる）。人がブランチを消す。trail を消さずに state から外す変更を昇格し、次に取り込み直す変更を昇格する。外す変更: trail の一式を入れた commit `f523e351`・`4085464a`・`ca8d3ece` を名指して revert する（`conftest/plan/README.md` の衝突は、trail の2行を落として解く）。入力 `archive` の宣言と validation と、それを渡す `env/security` と reference の側（log-archive の ID と鍵の読み）を外す。`removed { from = module.organization_trail` の `destroy = false` と、`stateful_protection.allow` に `module.security_tooling.module.organization_trail.aws_cloudtrail.this` を置く。戻す変更: 外す変更を revert し、`import`（同じ address へ、管理アカウントの ID を持つ trail の ARN で）を足し、`removed` と allow を消す |
+| import で戻す変更の Read が落ちる | trail は state の外のまま logging を続ける | 外したままの状態へ戻し、CloudTrail の event history で拒否を確かめる。権限なら identity root で足してやり直す。権限でなく読めないなら、人が security の break-glass の role で trail を消し、作成をやり直す（書かれた object は残る） |
+| CreateTrail が `InsufficientDependencyServiceAccessPermissionException` などの権限で落ちる | trail は作られない | CloudTrail の event history で不足を確かめ、identity root で足して再実行する |
+| apply は緑だが、`LatestCloudWatchLogsDeliveryError` が出る | Log Group へ届かない（Bucket には届く） | role の鍵の権限（Key Policy の `RolesViaLogs0` と boundary の `UseKeysViaLogs`）と、Log Group の鍵を確かめる |
+| 人がコンソールで selector を足す | 次の Read が `GetEventSelectors` の AccessDenied で落ち、drift の検出が赤になる | selector を外す。足すなら、権限と selector を足す変更を Pull Request で入れる |
+
+## 保証しないもの
+
+- CloudWatch Logs の取り込みの料金。量は trail を置いてから、Log Group の `IncomingBytes` で確かめる
+- trail が配信先へ実際に届くこと（実環境の観測）
+- `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
+
+## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
+
+参照日: 2026-12-03
+
+- 参照した一次資料: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)、CloudTrail User Guide（[Organization trails](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-trail-organization.html)、[Prepare for creating a trail for your organization](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-an-organizational-trail-prepare.html)、[Delegated administrator](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-delegated-administrator.html)、[Role policy document for CloudTrail to use CloudWatch Logs](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html)、[Concepts](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-concepts.html)、[AWS console sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html)）、[CloudWatch Logs User Guide の KMS による暗号化](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html)、[IAM User Guide の CloudTrail との統合](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html)、Amazon EventBridge User Guide（[CloudTrail の事象](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-event-cloudtrail.html)、[リージョン越え](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html)）、[Amazon SNS の鍵の管理](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html)、[Security Hub の CloudTrail の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html)・[CloudWatch の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html)、[Service Authorization Reference の AWS KMS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awskeymanagementservice.html)、hashicorp/terraform-provider-aws#51505
+- AWS Provider 6.73.0（このリポジトリの lock の版）の `aws_cloudtrail` の schema と `internal/service/cloudtrail/trail.go`（作成・読み取り・更新で呼ぶ API）
+
+採用した知見:
+
+- 組織の trail を CloudTrail の委任管理者から管理する（SRA）。所有者は管理アカウントのまま（CloudTrail User Guide）
+- 管理イベントの読み書きを記録する multi-region の trail（Security Hub CloudTrail.1）、保管時の暗号化（CloudTrail.2）、log file validation（CloudTrail.4）、CloudWatch Logs との統合（CloudTrail.5）。Log Group の保持は365日以上（CloudWatch.16）、鍵の rotation（KMS.4）
+- customer managed key で暗号化した Log Group へ書く主体に鍵の権限を与える（CloudWatch Logs User Guide の Step 3）。Key Policy が role を名指し、`kms:ViaService` と Log Group の暗号化コンテキストで限る
+- 組織の trail を作る主体の最小権限のうち、組織と CloudTrail の service-linked role の読み（CloudTrail User Guide「Prepare for creating a trail for your organization」）
+- Log Group ごとに別の鍵（CloudWatch Logs User Guide）
+- root の使用の metric filter と alarm（Security Hub CloudWatch.1。#610）
+
+採用しなかった知見と理由:
+
+- Amazon EventBridge の rule による通知: リージョンごとの rule と role と、`ops-notification` の鍵の契約の変更が要り、opt-in のリージョンが漏れる（[security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md)）
+- Security Hub CloudWatch.2-14 の metric filter と alarm: [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) の「公式推奨からの逸脱」
+- CloudTrail の role の例の log stream の名前（`<account>_CloudTrail_<region>*` と `<o-id>_*`）: 委任管理者の配置での名前が文書に無い。Log Group 1つの `log-stream:*` に限る。名前が分かったら、その形に狭める
+- CloudTrail が引き受ける role の信頼の `aws:SourceArn`・`aws:SourceAccount` の条件: 公式の role の例と SRA は条件を持たず、委任管理者の配置で渡る値が文書に無い。ほかの service role（`ops-notification` の心拍、`modules/vpc` の flow logs）は条件を持つ。値が分かったら足す
+- trail の `kms_key_id` に alias の ARN を渡すこと（API は受ける）: CloudTrail は key の ARN を返すので、plan に差分が残り続ける
+- provider の文書の「`is_organization_trail` は管理アカウントでだけ作れる」: AWS の文書（Delegated administrator）は委任管理者からの作成を認める。AWS の文書に従う
+- 組織の trail を作る主体の最小権限のうち4つ（信頼アクセスの有効化と無効化、service-linked role の作成、S3 の暗号化の設定）: deployment-identity/ADR-0201 の「公式推奨からの逸脱」
+
+## 公式推奨からの逸脱（[ADR-0207](../../docs/adr/0207-default-value-policy.md) 決定11）
+
+- 外れる推奨: Security Hub CloudTrail.9（CloudTrail の trail に tag を付ける）
+- 外れる理由: tag は共通の単一入力でだけ付ける（[ADR-0204](../../docs/adr/0204-no-generic-escape-hatch.md) 決定5）。その入力はまだ配線されていない。security の apply の role は `cloudtrail:AddTags` を持たない（deployment-identity/ADR-0201 決定18）
+- 影響: tag による費用の配分と、tag を条件にする権限の制御ができない。security と availability への影響は無い
+- 代替案: このユースケースに tag の入力を足す案。共通の単一入力の外で tag を付けることになり、採らない
+- 見直し条件: tag の単一入力が配線されたとき
