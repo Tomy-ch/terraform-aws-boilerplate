@@ -12,6 +12,7 @@
       "chatbot:DescribeSlackChannelConfigurations",
       "cloudformation:CreateStackSet",
       "cloudtrail:DeregisterOrganizationDelegatedAdmin",
+      "cloudtrail:DescribeTrails",
       "cloudtrail:RegisterOrganizationDelegatedAdmin",
       "cloudwatch:DescribeAlarmsForMetric",
       "cloudwatch:GetMetricData",
@@ -133,6 +134,7 @@
         "managed_policies": [
           "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
         ]
@@ -345,6 +347,13 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
       ],
+      "env_only_policies": {
+        "security": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]"
+        ]
+      },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
       },
@@ -357,6 +366,8 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.manage",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3",
@@ -385,20 +396,31 @@
         "read_policy_2": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2",
         "policy_2": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2",
         "policy_3": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3",
+        "security_tooling": "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling[0]",
+        "security_tooling_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]",
         "boundaries": {
-          "ops-notification": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]"
+          "ops-notification": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]",
+          "security-tooling": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]"
         },
-        "usecase_iam_prefixes": [
-          "ops-"
-        ],
+        "usecases": {
+          "ops-notification": {
+            "prefix": "ops-",
+            "passed_to_services": [
+              "chatbot.amazonaws.com",
+              "scheduler.amazonaws.com"
+            ]
+          },
+          "security-tooling": {
+            "prefix": "sec-",
+            "passed_to_services": [
+              "cloudtrail.amazonaws.com"
+            ]
+          }
+        },
         "service_linked_roles": [
           "access-analyzer.amazonaws.com",
           "config.amazonaws.com",
           "management.chatbot.amazonaws.com"
-        ],
-        "passed_to_services": [
-          "chatbot.amazonaws.com",
-          "scheduler.amazonaws.com"
         ],
         "account_iam_writes": [
           "iam:UpdateAccountPasswordPolicy"
@@ -453,8 +475,16 @@
         "state-backend": [
           {
             "name": "security",
+            "env": "security",
             "state_backend": "module.state_backend_security.",
             "deployment_identity": "module.deployment_identity_security.",
+            "deployment_identity_root": "deployment-identity"
+          },
+          {
+            "name": "log-archive",
+            "env": "log-archive",
+            "state_backend": "module.state_backend_log_archive.",
+            "deployment_identity": "module.deployment_identity_log_archive.",
             "deployment_identity_root": "deployment-identity"
           }
         ]
