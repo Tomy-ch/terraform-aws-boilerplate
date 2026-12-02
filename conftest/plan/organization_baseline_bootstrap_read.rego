@@ -317,12 +317,12 @@ members contains i if {
 member_classes := {"target", "key", "service_linked"}
 
 member_resources(i) := {r |
-	some r in di_apply_role.resources with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some r in di_apply_role.resources with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	di_apply_role.class_of(r.type) in member_classes
 }
 
 member_allows(i) := x if {
-	x := di_plan_role.allows with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	x := di_plan_role.allows with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 }
 
 concrete_arn(x) if {

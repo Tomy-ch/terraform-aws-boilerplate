@@ -1,7 +1,7 @@
 # deployment-identity の規則を、宣言した instance（lib/instances.rego。reference のメンバーの形の instance）ごとに評価し直す
 # （conftest/plan/README.md の plan.deployment_identity_instances）。入力は lib.member_view で instance を正規の接頭辞へ付け替え、
-# 宣言は lib.member_decl で管理アカウントにだけ在る policy を除き、lib.member_form を真にする。9つの package の規則は正規の
-# 形のまま、メンバーの instance にも効く。
+# 宣言は lib.member_decl で管理アカウントにだけ在る policy を除き、lib.member_form を真にし、lib.instance_env に instance の
+# env を与える。9つの package の規則は正規の形のまま、メンバーの instance にも効く。
 package plan.deployment_identity_instances
 
 import data.plan.lib
@@ -60,6 +60,26 @@ deny contains msg if {
 	msg := sprintf("[PLAN-DIM-00] instance %s が管理アカウントの形です（%s が入力に在ります）。メンバーの形の instance を宣言してください", [i.name, lib.rebase(a, i)])
 }
 
+# env を限った policy（deployment_identity.env_only_policies）は、その env の instance の評価でだけ在ることを求められる。
+deny contains msg if {
+	is_object(lib.env_only_policies)
+	some env, _ in lib.env_only_policies
+	count({i | some i in members; i.env == env}) == 0
+	msg := sprintf("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env %s の、メンバーの形の instance が入力にありません。その env の instance を reference に置いてください", [env])
+}
+
+workload_policy := object.get(object.get(di, "workload", {}), "policy", null)
+
+deny contains msg if {
+	some i in members
+	some f in input
+	some rc in f.contents.resource_changes
+	rc.address == lib.rebase(workload_policy, i)
+	name := object.get(object.get(object.get(rc, "change", {}), "after", {}), "name", null)
+	not endswith(name, sprintf("-%s-ci-apply-workload", [i.env]))
+	msg := sprintf("[PLAN-DIM-00] instance %s の env %s が、%s の名前 %v の env と一致しません", [i.name, i.env, rc.address, name])
+}
+
 # メンバーの形の instance が無ければ、下の規則はどれも何も見ていない。この package は reference の plan にだけ掛かる。
 deny contains msg if {
 	count(members) == 0
@@ -68,54 +88,54 @@ deny contains msg if {
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_trust.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_trust.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_plan_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_plan_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_apply_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_apply_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_apply_identity_output.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_apply_identity_output.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_unlock_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_unlock_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_bootstrap_assume.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_bootstrap_assume.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_workload_policy.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_workload_policy.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_region_deny.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_region_deny.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }
 
 deny contains msg if {
 	some i in members
-	some m in data.plan.deployment_identity_policy_inventory.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true
+	some m in data.plan.deployment_identity_policy_inventory.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }

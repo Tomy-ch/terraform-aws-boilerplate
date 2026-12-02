@@ -30,7 +30,7 @@ bootstrap_modules := object.get(instance_di_cfg, ["apply_role", "bootstrap", "mo
 
 raw_instances := object.get(instance_sb_cfg, "instances", {})
 
-instance_keys := {"name", "state_backend", "deployment_identity", "deployment_identity_root", "creating"}
+instance_keys := {"name", "env", "state_backend", "deployment_identity", "deployment_identity_root", "creating"}
 
 well_formed_instance(e) if {
 	is_object(e)
@@ -39,6 +39,8 @@ well_formed_instance(e) if {
 	}
 	is_string(e.name)
 	e.name != ""
+	is_string(e.env)
+	regex.match(`^[a-z][a-z0-9-]*$`, e.env)
 	module_prefix(e.state_backend)
 	module_prefix(e.deployment_identity)
 	di_root_shape(e)
@@ -101,7 +103,7 @@ instance_shape_errors contains msg if {
 	is_array(list)
 	some e in list
 	not well_formed_instance(e)
-	msg := sprintf("data.policy_plan.state_backend.instances[%q] の要素 %v が、name と state_backend・deployment_identity（module の address の接頭辞）の文字列と、任意の deployment_identity_root（空でない文字列）と creating（空でない reason の文字列だけを持つ object）だけを持っていません", [root, e])
+	msg := sprintf("data.policy_plan.state_backend.instances[%q] の要素 %v が、name と env（小文字の env の token）と state_backend・deployment_identity（module の address の接頭辞）の文字列と、任意の deployment_identity_root（空でない文字列）と creating（空でない reason の文字列だけを持つ object）だけを持っていません", [root, e])
 }
 
 instance_shape_errors contains msg if {
@@ -140,7 +142,7 @@ root_prefixes(root) := array.concat(
 ) if is_array(raw_instances[root])
 
 # deployment_identity_root は、deployment-identity の側が別の root に在る instance（reference）の、その root の名前。
-declared_members contains {"name": e.name, "root": root, "deployment_identity_root": object.get(e, "deployment_identity_root", root), "state_backend": e.state_backend, "deployment_identity": e.deployment_identity, "creating": object.get(e, "creating", null)} if {
+declared_members contains {"name": e.name, "env": e.env, "root": root, "deployment_identity_root": object.get(e, "deployment_identity_root", root), "state_backend": e.state_backend, "deployment_identity": e.deployment_identity, "creating": object.get(e, "creating", null)} if {
 	is_object(raw_instances)
 	some root, list in raw_instances
 	is_array(list)
@@ -154,8 +156,8 @@ root_name(path) := trim_suffix(regex.replace(path, `^.*[/\\]`, ""), ".json")
 input_roots := {root_name(f.path) | some f in input}
 
 # 正規の instance は root を持たず、結合した入力のどこかに在ればよい。宣言した instance は、その root のファイルが
-# 入力に在るときだけ数え、そのファイルの中に在ることを求める。
-instances contains {"name": "canonical", "root": null, "deployment_identity_root": null, "state_backend": sb_module, "deployment_identity": di_module, "creating": null}
+# 入力に在るときだけ数え、そのファイルの中に在ることを求める。正規の instance は管理アカウントの形で、メンバーの env を持たない。
+instances contains {"name": "canonical", "env": null, "root": null, "deployment_identity_root": null, "state_backend": sb_module, "deployment_identity": di_module, "creating": null}
 
 instances contains m if {
 	some m in declared_members
@@ -359,3 +361,29 @@ member_decl := object.union(object.remove(data.policy_plan, ["deployment_identit
 	}),
 	"state_backend": object.remove(instance_sb_cfg, ["instances"]),
 })
+
+# env を限った policy（宣言 deployment_identity.env_only_policies。key はメンバーの instance の env）。評価している instance の
+# env（plan.deployment_identity_instances が with で与える。正規の instance は null）の分は在ることを、ほかの env の分は
+# 無いことを、使う package が求める。形の誤りは plan.deployment_identity_policy_inventory が 00 で報告する。
+default instance_env := null
+
+env_only_policies := object.get(instance_di_cfg, "env_only_policies", {})
+
+env_policies(env) := {a |
+	list := env_only_policies[env]
+	is_array(list)
+	some a in list
+	is_string(a)
+} if is_object(env_only_policies)
+
+env_excluded := {a |
+	is_object(env_only_policies)
+	some env, _ in env_only_policies
+	env != instance_env
+	some a in env_policies(env)
+}
+
+env_required := x if {
+	is_string(instance_env)
+	x := env_policies(instance_env)
+} else := set()

@@ -39,3 +39,26 @@ module "state_backend_security" {
     unlock          = "arn:aws:iam::111111111111:role/tabp-security-ci-unlock"
   }
 }
+
+provider "aws" {
+  alias  = "log_archive"
+  region = "ap-northeast-1"
+}
+
+module "state_backend_log_archive" {
+  source = "../"
+  providers = {
+    aws = aws.log_archive
+  }
+
+  project                                 = "tabp"
+  env                                     = "log-archive"
+  state_noncurrent_version_retention_days = 90
+  ci_role_arns = {
+    plan            = "arn:aws:iam::222222222222:role/tabp-log-archive-ci-plan"
+    apply           = "arn:aws:iam::222222222222:role/tabp-log-archive-ci-apply"
+    apply_identity  = "arn:aws:iam::222222222222:role/tabp-log-archive-ci-apply-identity"
+    unlock_identity = "arn:aws:iam::222222222222:role/tabp-log-archive-ci-unlock-identity"
+    unlock          = "arn:aws:iam::222222222222:role/tabp-log-archive-ci-unlock"
+  }
+}

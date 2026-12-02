@@ -5,7 +5,7 @@ import data.plan.deployment_identity_instances as p
 import data.plan.fixture
 import data.plan.lib
 
-member := {"name": "m", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m.", "deployment_identity_root": "di"}
+member := {"name": "m", "env": "log-archive", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m.", "deployment_identity_root": "di"}
 
 decl := object.union(data.policy_plan, {"state_backend": object.union(data.policy_plan.state_backend, {"instances": {"sb": [member]}})})
 
@@ -36,15 +36,15 @@ messages(inp) := msgs if {
 # package を変数で引くと、このテスト自身の package を含んで再帰になるので、package ごとに書く。
 direct(inp) := msgs if {
 	md := lib.member_decl with data.policy_plan as decl
-	trust := data.plan.deployment_identity_trust.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	plan_role := data.plan.deployment_identity_plan_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	apply_role := data.plan.deployment_identity_apply_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	aio := data.plan.deployment_identity_apply_identity_output.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	unlock := data.plan.deployment_identity_unlock_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	assume := data.plan.deployment_identity_bootstrap_assume.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	awp := data.plan.deployment_identity_workload_policy.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	region := data.plan.deployment_identity_region_deny.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
-	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true
+	trust := data.plan.deployment_identity_trust.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	plan_role := data.plan.deployment_identity_plan_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	apply_role := data.plan.deployment_identity_apply_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	aio := data.plan.deployment_identity_apply_identity_output.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	unlock := data.plan.deployment_identity_unlock_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	assume := data.plan.deployment_identity_bootstrap_assume.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	awp := data.plan.deployment_identity_workload_policy.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	region := data.plan.deployment_identity_region_deny.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	all := ((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory)
 	msgs := {sprintf("[PLAN-DIM-01] instance m: %s", [m]) | some m in all}
 }
@@ -130,4 +130,38 @@ test_violation_member_form_requirement_governance_not_declared if {
 		d := json.patch(decl, [patch])
 		fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.apply_role.governance.management_policy", p.deny) with input as member_input([]) with data.policy_plan as d
 	}
+}
+
+# --- env を限った policy（deployment_identity.env_only_policies）---
+
+security_member := {"name": "s", "env": "security", "state_backend": "module.state_backend_s.", "deployment_identity": "module.deployment_identity_s.", "deployment_identity_root": "di"}
+
+security_tooling := data.policy_plan.deployment_identity.workload.security_tooling
+
+test_violation_env_only_policies_without_instance if {
+	fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env security の、メンバーの形の instance が入力にありません", messages(member_input([])))
+	d := json.patch(decl, [{"op": "add", "path": "/state_backend/instances/sb/-", "value": security_member}])
+	not fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env security", p.deny) with input as member_input([]) with data.policy_plan as d
+}
+
+test_violation_env_limited_policy_in_other_env_member if {
+	rogue := fixture.doc("aws_iam_policy", member_address(substring(security_tooling, count("module.deployment_identity."), -1)), "policy", {"Statement": []})
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-CMP-02] di.json: %s は env [\"security\"] に限った policy です", [security_tooling]), messages(member_input([rogue])))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-CMP-02]", messages(member_input([])))
+}
+
+test_violation_env_limited_policy_missing_in_its_env_member if {
+	d := json.patch(decl, [{"op": "add", "path": "/state_backend/instances/sb/-", "value": security_member}])
+	msgs := p.deny with input as member_input([]) with data.policy_plan as d
+	fixture.has(sprintf("[PLAN-DIM-01] instance s: [PLAN-CMP-02] env security に限った policy %s", [security_tooling]), msgs)
+}
+
+named(rc, name) := object.union(rc, {"change": {"after": {"name": name}}})
+
+test_violation_member_env_differs_from_names if {
+	rc := fixture.doc("aws_iam_policy", member_address(substring(data.policy_plan.deployment_identity.workload.policy, count("module.deployment_identity."), -1)), "policy", {"Statement": []})
+	inp := [file("sb.json", []), file("di.json", [named(rc, "tabp-security-ci-apply-workload")])]
+	fixture.has(sprintf("[PLAN-DIM-00] instance m の env log-archive が、%s の名前 tabp-security-ci-apply-workload の env と一致しません", [rc.address]), p.deny) with input as inp with data.policy_plan as decl
+	ok := [file("sb.json", []), file("di.json", [named(rc, "tabp-log-archive-ci-apply-workload")])]
+	not fixture.has("[PLAN-DIM-00] instance m の env", p.deny) with input as ok with data.policy_plan as decl
 }

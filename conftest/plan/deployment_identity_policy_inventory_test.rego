@@ -92,3 +92,61 @@ test_violation_declaration_malformed if {
 		fixture.has("[PLAN-CMP-00]", messages_for(valid, d))
 	}
 }
+
+# --- env を限った policy（deployment_identity.env_only_policies）---
+
+env_declared := array.concat(declared, [sprintf("%saws_iam_policy.security_tooling", [g])])
+
+env_only := {"security": [sprintf("%saws_iam_policy.security_tooling[0]", [g]), sprintf("%saws_iam_policy.boundary[\"security-tooling\"]", [g])]}
+
+env_decl(env_only_policies) := {"module": "module.deployment_identity.", "customer_managed_policies": env_declared, "env_only_policies": env_only_policies}
+
+env_messages(rcs, d, env) := msgs if {
+	msgs := p.deny with input as fixture.plan(rcs) with data.policy_plan as object.union(object.remove(data.policy_plan, ["deployment_identity"]), {"deployment_identity": d}) with data.plan.lib.instance_env as env
+}
+
+security_rcs := array.concat(valid, [policy("security_tooling[0]"), policy("boundary[\"security-tooling\"]")])
+
+test_pass_env_limited_policies_only_in_their_env if {
+	count(env_messages(security_rcs, env_decl(env_only), "security")) == 0
+	every env in [null, "log-archive"] {
+		count(env_messages(valid, env_decl(env_only), env)) == 0
+	}
+}
+
+test_violation_env_limited_policy_outside_its_env if {
+	every env in [null, "log-archive"] {
+		msgs := env_messages(security_rcs, env_decl(env_only), env)
+		every a in env_only.security {
+			fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"security\"] に限った policy です", [a]), msgs)
+		}
+	}
+}
+
+test_violation_env_limited_policy_missing_in_its_env if {
+	msgs := env_messages(valid, env_decl(env_only), "security")
+	every a in env_only.security {
+		fixture.has(sprintf("[PLAN-CMP-02] env security に限った policy %s（deployment_identity.env_only_policies）が、この instance の入力にありません", [a]), msgs)
+	}
+	fixture.has(sprintf("[PLAN-CMP-01] deployment_identity.customer_managed_policies の %saws_iam_policy.security_tooling が", [g]), msgs)
+}
+
+test_violation_env_only_declaration_malformed if {
+	every v in [
+		null, {}, [], "x",
+		{"security": []},
+		{"security": "x"},
+		{"Security": env_only.security},
+		{"": env_only.security},
+		{"security": [1]},
+		{"security": [env_only.security[0], env_only.security[0]]},
+		{"security": [env_only.security[0]], "log-archive": [env_only.security[0]]},
+		{"security": ["module.other.aws_iam_policy.x[0]"]},
+		{"security": [sprintf("%saws_iam_role.x", [g])]},
+		{"security": [sprintf("%saws_iam_policy.governance[0]", [g])]},
+	] {
+		d := object.union(env_decl(v), {"management_only_policies": [sprintf("%saws_iam_policy.governance[0]", [g])]})
+		fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(security_rcs, d, "security"))
+	}
+	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies", env_messages(valid, object.remove(env_decl(env_only), ["env_only_policies"]), null))
+}
