@@ -12,7 +12,6 @@ mock_provider "aws" {
 
 variables {
   project                  = "tabp"
-  archive                  = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
   log_retention_days       = 365
 }
@@ -56,35 +55,8 @@ run "rejects_project_with_hyphen" {
   expect_failures = [var.project]
 }
 
-run "rejects_alias_arn_for_archive_key" {
-  command = plan
 
-  variables {
-    archive = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:alias/tabp-log-archive-audit" }
-  }
 
-  expect_failures = [var.archive]
-}
-
-run "rejects_multi_region_key_for_archive" {
-  command = plan
-
-  variables {
-    archive = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/mrk-0123456789abcdef0123456789abcdef" }
-  }
-
-  expect_failures = [var.archive]
-}
-
-run "rejects_bucket_arn_for_archive" {
-  command = plan
-
-  variables {
-    archive = { bucket_name = "arn:aws:s3:::tabp-log-archive-audit", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
-  }
-
-  expect_failures = [var.archive]
-}
 
 run "rejects_aws_managed_boundary" {
   command = plan
