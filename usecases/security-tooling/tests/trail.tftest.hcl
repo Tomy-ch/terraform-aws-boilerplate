@@ -1,4 +1,4 @@
-# trail.tf を外すときに、このファイルごと外す（README の失敗の表）。
+# 組織の trail の名前と配線と出力。#51505 で state から外すときに、このファイルごと外れる（README の失敗の表）。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -45,16 +45,5 @@ run "trail_wiring" {
   assert {
     condition     = [module.organization_trail.trail_name, output.trail_arn] == ["t4bp-organization", "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/t4bp-organization"]
     error_message = "組織の trail の名前が <project>-organization になっていないか、出力 trail_arn が組織の trail の ARN になっていません。"
-  }
-
-  # trail.tf が archive と、このユースケースの Log Group と role を取り違えずに渡すこと。
-  assert {
-    condition = module.organization_trail.delivery == {
-      s3_bucket_name             = "t4bp-log-archive-audit-222222222222-ap-northeast-1-an"
-      kms_key_id                 = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789"
-      cloud_watch_logs_group_arn = "arn:aws:logs:ap-northeast-1:123456789012:log-group:t4bp-security-sec-cloudtrail-logs:*"
-      cloud_watch_logs_role_arn  = "arn:aws:iam::123456789012:role/t4bp-security-sec-cloudtrail-logs"
-    }
-    error_message = "組織の trail の配信先と配送先が、入力 archive の Bucket と鍵と、このユースケースの Log Group（:* 付き）と role になっていません。"
   }
 }

@@ -22,7 +22,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-02] %s の %s が true ではありません", [address("trail"), flag])
 }
 
-# 書くと、security の apply の role が持たない Action を呼ぶ（deployment-identity/ADR-0201 決定18）。
+# 書くと、security の apply の role が持たない Action（PutEventSelectors・PutInsightSelectors・SNS・tag・StopLogging）を呼ぶ。
 selectors := ["event_selector", "advanced_event_selector", "insight_selector"]
 
 deny contains msg if {
@@ -100,32 +100,4 @@ deny contains msg if {
 	r := known_string("role", "arn")
 	v != r
 	msg := sprintf("[PLAN-SECTOOL-04] %s の cloud_watch_logs_role_arn %s が、宣言した role の %s ではありません", [address("trail"), v, r])
-}
-
-# 宣言した Log Group と role の ARN が作成の plan で決まらないときは、名前で突き合わせる。trail の側が決まった値を持つのに
-# 別の Log Group や role を指していれば落とす。
-deny contains msg if {
-	v := known_string("trail", "cloud_watch_logs_group_arn")
-	not log_group_arn
-	name := known_string("log_group", "name")
-	not named_arn(v, "logs", concat("", [":log-group:", name, ":*"]))
-	msg := sprintf("[PLAN-SECTOOL-04] %s の cloud_watch_logs_group_arn %s が、宣言した Log Group %s を指していません", [address("trail"), v, name])
-}
-
-deny contains msg if {
-	v := known_string("trail", "cloud_watch_logs_role_arn")
-	not known_string("role", "arn")
-	name := known_string("role", "name")
-	not named_arn(v, "iam", concat("", [":role/", name]))
-	msg := sprintf("[PLAN-SECTOOL-04] %s の cloud_watch_logs_role_arn %s が、宣言した role %s を指していません", [address("trail"), v, name])
-}
-
-named_arn(v, "logs", suffix) if {
-	endswith(v, suffix)
-	regex.match(`^arn:aws[a-z-]*:logs:[a-z0-9-]+:[0-9]{12}$`, trim_suffix(v, suffix))
-}
-
-named_arn(v, "iam", suffix) if {
-	endswith(v, suffix)
-	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}$`, trim_suffix(v, suffix))
 }

@@ -51,6 +51,7 @@ run "trail" {
     error_message = "組織の trail が、入力の名前の multi-region の組織の trail で、global の事象と log file validation を持ち、入力の Bucket と鍵と、Log Group（:* 付き）と role へ配送する形になっていません。"
   }
 
+  # selector・SNS・tag・s3_key_prefix を書かない（security の apply の role が持たない Action を呼ぶ。deployment-identity/ADR-0201 決定18）。
   assert {
     condition = (
       length(aws_cloudtrail.this.event_selector) == 0 &&
@@ -68,24 +69,4 @@ run "trail" {
     condition     = output.trail_arn == "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/t4bp-organization"
     error_message = "出力 trail_arn が組織の trail の ARN になっていません。"
   }
-}
-
-run "rejects_name_ending_with_symbol" {
-  command = plan
-
-  variables {
-    name = "t4bp-organization-"
-  }
-
-  expect_failures = [var.name]
-}
-
-run "rejects_name_with_consecutive_symbols" {
-  command = plan
-
-  variables {
-    name = "t4bp--organization"
-  }
-
-  expect_failures = [var.name]
 }

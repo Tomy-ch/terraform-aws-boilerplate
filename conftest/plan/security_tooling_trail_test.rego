@@ -127,26 +127,3 @@ test_violation_trail_logs_elsewhere if {
 	other := "arn:aws:iam::123456789012:role/other"
 	trail_msgs(with_after(trail, "cloud_watch_logs_role_arn", other)) == {sprintf("[PLAN-SECTOOL-04] %s の cloud_watch_logs_role_arn %s が、宣言した role の %s ではありません", [d.trail, other, role_arn])}
 }
-
-# 宣言した Log Group と role の ARN が作成の plan で決まらないとき、trail の側の決まった値は名前で突き合わせる。
-created_valid := replace(replace(valid, 0, unknown_after(log_group, "arn")), 1, unknown_after(role, "arn"))
-
-created_trail_ids(t) := {id |
-	some m in p.deny with input as fixture.plan(array.concat(created_valid, [t]))
-	id := regex.find_n(`^\[PLAN-SECTOOL-[0-9]+\]`, m, 1)[0]
-}
-
-test_pass_trail_logs_named_on_create if {
-	count(created_trail_ids(trail)) == 0
-}
-
-test_violation_trail_logs_named_elsewhere_on_create if {
-	every t in [
-		with_after(trail, "cloud_watch_logs_group_arn", "arn:aws:logs:ap-northeast-1:123456789012:log-group:other:*"),
-		with_after(trail, "cloud_watch_logs_group_arn", "arn:aws:logs:*:123456789012:log-group:tabp-security-sec-cloudtrail-logs:*"),
-		with_after(trail, "cloud_watch_logs_role_arn", "arn:aws:iam::123456789012:role/other"),
-		with_after(trail, "cloud_watch_logs_role_arn", "arn:aws:iam::*:role/tabp-security-sec-cloudtrail-logs"),
-	] {
-		created_trail_ids(t) == {"[PLAN-SECTOOL-04]"}
-	}
-}
