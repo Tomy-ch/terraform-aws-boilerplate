@@ -204,7 +204,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 1. コンソールに break-glass の user で FIDO を使ってサインインしておく <!-- v1.0.0 で削除: #141 -->
 2. `aws login --profile <break-glass の user の profile> --region <管理アカウントの provider の region>` を実行し、ブラウザで break-glass の user のセッションを選ぶ。AccessDenied なら、CloudTrail の errorMessage を記録して止まる <!-- v1.0.0 で削除: #141 -->
 3. `aws sts assume-role --profile <break-glass の user の profile> --role-arn <管理アカウントの break-glass の role の ARN> --role-session-name <project>-breakglass-mfa-check --duration-seconds 900 --query AssumedRoleUser.Arn` が assumed-role の ARN を返すことを確かめる。role の信頼条件が MFA を要るので、成功すればセッションが MFA の印を持つ。資格情報を画面に出さないよう、`--query` で ARN だけを出す <!-- v1.0.0 で削除: #141 -->
-4. `role_arn` と `source_profile`（break-glass の user の profile）を持つ profile を置き、`aws sts get-caller-identity --profile <その profile>` が assumed-role の ARN を返すかを確かめる。落ちたら、`source_profile` の代わりに `credential_process = aws configure export-credentials --profile <break-glass の user の profile> --format process` を持つ profile を試す <!-- v1.0.0 で削除: #141 -->
+4. `role_arn` と `source_profile`（break-glass の user の profile）を持つ profile を置き、`aws sts get-caller-identity --profile <その profile>` が assumed-role の ARN を返すかを確かめる。落ちたら、`source_profile` の代わりに `credential_process = aws configure export-credentials --profile <break-glass の user の profile> --format process` を持つ profile を試す。terraform から使う profile（3.14）は、最初からこの形を挟む <!-- v1.0.0 で削除: #141 -->
 5. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
 6. CloudTrail の Event history で、3 と 4 の AssumeRole の `userIdentity.sessionContext.attributes.mfaAuthenticated` を読み、記録に添える <!-- v1.0.0 で削除: #141 -->
 
@@ -257,17 +257,19 @@ v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`�
 
 当てられるのは、origin のリリース線かデプロイブランチから到達できる commit（merge 済みの木）だけで、作業ツリーに commit していない変更か、git が無視する Terraform の入力（`*.tfvars`・`override.tf` など）があれば入口が落とす。古い commit も到達できれば通るが、それは実環境を戻す差分になるので、plan の要約で確かめる。手元で当てた変更は、昇格までデプロイブランチの宣言とずれるので、その間 drift の検出が issue を開くことがある。昇格の CI の apply が No changes になれば揃う。 <!-- v1.0.0 で削除: #141 -->
 
-1. 3.10 の 1-4 のとおり、break-glass の user で `aws login` する。当てる env ごとに、次を持つ profile `<project>-<env>-breakglass`（`local.mk` の `TF_LOCAL_BREAKGLASS_PROFILE`）を置く <!-- v1.0.0 で削除: #141 -->
+1. 3.10 の手順1-2 のとおり、break-glass の user で `aws login` する。`source_profile` に `aws login` の profile を直接置くと terraform init が落ちるので、その profile の資格情報を AWS CLI に出させる profile `<break-glass の user の profile>-process` を1つ置く <!-- v1.0.0 で削除: #141 -->
+   - `credential_process`: `aws configure export-credentials --profile <break-glass の user の profile> --format process` <!-- v1.0.0 で削除: #141 -->
+2. 当てる env ごとに、次を持つ profile `<project>-<env>-breakglass`（`local.mk` の `TF_LOCAL_BREAKGLASS_PROFILE`）を置く <!-- v1.0.0 で削除: #141 -->
    - `role_arn`: その env のアカウントの break-glass の role（`arn:aws:iam::<その env のアカウント ID>:role/break-glass/<project>-break-glass`）。security・log-archive の role は StackSet が配り、break-glass の user を直接信頼する。管理アカウントの role から引き受けるのではない <!-- v1.0.0 で削除: #141 -->
-   - `source_profile`: break-glass の user の profile（落ちたら 3.10 の手順4 の `credential_process`） <!-- v1.0.0 で削除: #141 -->
+   - `source_profile`: 1 の `<break-glass の user の profile>-process` <!-- v1.0.0 で削除: #141 -->
    - `role_session_name`: `<project>-<env>-local-apply`（CloudTrail で手元の apply の呼び出しを見分ける） <!-- v1.0.0 で削除: #141 -->
-2. `make local-check-<env>` で、profile がその env のアカウントの break-glass の role のセッションになり、そのアカウントの state Bucket と鍵を引けることを確かめる。別のアカウントの role を指していれば、ここで落ちる <!-- v1.0.0 で削除: #141 -->
-3. GitHub Actions で、その env の CI の apply（admin は `terraform-apply`、ほかは `terraform-apply-<env>`）が走っていないことを確かめる。重なると、後から lock を取りに来た側が落ちる <!-- v1.0.0 で削除: #141 -->
-4. 当てる commit を checkout し、`make local-plan-<env>-identity`（workload root は `make local-plan-<env>-workload`）を実行する。CI の apply の前と同じ4つの検査（`infra-code-gate`・`resource-order-check`・`layer-check`・`root-check`）、木と呼び出し元の確かめ、plan、CI の apply と同じ Policy を順に通し、追加・変更・破棄の件数と変わる resource を表示する。plan の全文は `tmp/local/` にだけ残る。全文はアカウント ID と policy の全文を含むので、会話・issue・Pull Request へ写さない <!-- v1.0.0 で削除: #141 -->
-5. 表示を読み、当ててよければ `make local-apply-<env>-identity`（workload root は `make local-apply-<env>-workload`）を実行する。4 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 4 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
-6. apply が途中で落ちて lock が残ったら、`LOCK_ID` を、端末に出た全文の置き場（`tmp/local/apply/` の下）の Lock Info から ID だけ拾い、`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=<root の dir> force-unlock <LOCK_ID>` を実行する（root の dir は identity root が `env/<env>/identity`、workload root が `env/<env>`。4 の init が残した backend の設定を使う）。その後に 4 からやり直す <!-- v1.0.0 で削除: #141 -->
-7. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
-8. 使った日・アカウント・目的を記録し、3.6 の手順4 の出力と一緒に残す。break-glass の使用の通知はまだ無い（#610） <!-- v1.0.0 で削除: #141 -->
-9. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->
+3. `make local-check-<env>` で、profile がその env のアカウントの break-glass の role のセッションになり、そのアカウントの state Bucket と鍵を引けることを確かめる。別のアカウントの role を指していれば、ここで落ちる <!-- v1.0.0 で削除: #141 -->
+4. GitHub Actions で、その env の CI の apply（admin は `terraform-apply`、ほかは `terraform-apply-<env>`）が走っていないことを確かめる。重なると、後から lock を取りに来た側が落ちる <!-- v1.0.0 で削除: #141 -->
+5. 当てる commit を checkout し、`make local-plan-<env>-identity`（workload root は `make local-plan-<env>-workload`）を実行する。CI の apply の前と同じ4つの検査（`infra-code-gate`・`resource-order-check`・`layer-check`・`root-check`）、木と呼び出し元の確かめ、plan、CI の apply と同じ Policy を順に通し、追加・変更・破棄の件数と変わる resource を表示する。plan の全文は `tmp/local/` にだけ残る。全文はアカウント ID と policy の全文を含むので、会話・issue・Pull Request へ写さない <!-- v1.0.0 で削除: #141 -->
+6. 表示を読み、当ててよければ `make local-apply-<env>-identity`（workload root は `make local-apply-<env>-workload`）を実行する。5 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 5 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
+7. apply が途中で落ちて lock が残ったら、`LOCK_ID` を、端末に出た全文の置き場（`tmp/local/apply/` の下）の Lock Info から ID だけ拾い、`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=<root の dir> force-unlock <LOCK_ID>` を実行する（root の dir は identity root が `env/<env>/identity`、workload root が `env/<env>`。5 の init が残した backend の設定を使う）。その後に 5 からやり直す <!-- v1.0.0 で削除: #141 -->
+8. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
+9. 使った日・アカウント・目的を記録し、3.6 の手順4 の出力と一緒に残す。break-glass の使用の通知はまだ無い（#610） <!-- v1.0.0 で削除: #141 -->
+10. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->
 
 SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付いた後は、break-glass の role によるそれらの resource の変更は拒まれる（AccessDenied）。その変更は CI の経路で当てる。 <!-- v1.0.0 で削除: #141 -->
