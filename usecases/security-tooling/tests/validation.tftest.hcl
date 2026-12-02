@@ -1,0 +1,98 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+variables {
+  project                  = "tabp"
+  archive                  = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
+  log_retention_days       = 365
+}
+
+run "accepts_boundary_inputs" {
+  command = plan
+
+  variables {
+    project            = "abcdefghijklmnopqrstuvwxyz0123456"
+    log_retention_days = 3653
+  }
+}
+
+run "rejects_project_34_chars" {
+  command = plan
+
+  variables {
+    project = "abcdefghijklmnopqrstuvwxyz01234567"
+  }
+
+  expect_failures = [var.project]
+}
+
+run "rejects_project_with_hyphen" {
+  command = plan
+
+  variables {
+    project = "ta-bp"
+  }
+
+  expect_failures = [var.project]
+}
+
+# CloudTrail は key の ARN を返すので、alias の ARN は plan の差分を残し続ける。
+run "rejects_alias_arn_for_archive_key" {
+  command = plan
+
+  variables {
+    archive = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:alias/tabp-log-archive-audit" }
+  }
+
+  expect_failures = [var.archive]
+}
+
+run "rejects_multi_region_key_for_archive" {
+  command = plan
+
+  variables {
+    archive = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/mrk-0123456789abcdef0123456789abcdef" }
+  }
+
+  expect_failures = [var.archive]
+}
+
+run "rejects_bucket_arn_for_archive" {
+  command = plan
+
+  variables {
+    archive = { bucket_name = "arn:aws:s3:::tabp-log-archive-audit", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+  }
+
+  expect_failures = [var.archive]
+}
+
+run "rejects_aws_managed_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::aws:policy/PowerUserAccess"
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
+}
+
+run "rejects_retention_below_365" {
+  command = plan
+
+  variables {
+    log_retention_days = 180
+  }
+
+  expect_failures = [var.log_retention_days]
+}
