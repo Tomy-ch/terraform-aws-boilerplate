@@ -306,6 +306,7 @@ fixture_cases := {
 	"RT104_deny_interpolated_source",
 	"RT104_deny_missing_source",
 	"RT104_deny_remote_source",
+	"RT105_allow_identity_call_of_other_env_left_to_rt101",
 	"RT105_deny_other_workload_calls_bound_usecase",
 	"RT201_allow_backend_outside_root_positions",
 	"RT201_allow_terraform_block_without_backend",

@@ -35,6 +35,11 @@ data "aws_ssm_parameter" "account_ids" {
 
 locals {
   log_archive_account_id = jsondecode(data.aws_ssm_parameter.account_ids.insecure_value)["log-archive"]
+  # audit-evidence の保管の Bucket の名前の規則（audit-evidence の README の公開契約）。
+  archive = {
+    bucket_name = "tabp-log-archive-audit-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
+    kms_key_arn = data.aws_kms_key.archive.arn
+  }
 }
 
 # audit-evidence の鍵の ARN は作るまで決まらないので、固定の alias の ARN から引く（audit-evidence/ADR-0201 決定5）。
@@ -45,12 +50,8 @@ data "aws_kms_key" "archive" {
 module "security_tooling" {
   source = "../../usecases/security-tooling"
 
-  project = "tabp"
-  # audit-evidence の保管の Bucket の名前の規則（audit-evidence の README の公開契約）。
-  archive = {
-    bucket_name = "tabp-log-archive-audit-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
-    kms_key_arn = data.aws_kms_key.archive.arn
-  }
+  project                  = "tabp"
+  archive                  = local.archive
   permissions_boundary_arn = local.security_tooling_boundary_arn
   log_retention_days       = 365
 }

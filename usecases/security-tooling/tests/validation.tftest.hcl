@@ -36,6 +36,16 @@ run "rejects_project_36_chars" {
   expect_failures = [var.project]
 }
 
+run "rejects_uppercase_project" {
+  command = plan
+
+  variables {
+    project = "Tabp"
+  }
+
+  expect_failures = [var.project]
+}
+
 run "rejects_project_with_hyphen" {
   command = plan
 

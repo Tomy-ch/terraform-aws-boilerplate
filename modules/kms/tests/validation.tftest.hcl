@@ -925,6 +925,64 @@ run "users_rejects_log_group_arn_on_logs_role" {
   expect_failures = [var.users]
 }
 
+run "users_rejects_log_group_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["*"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["a?b"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_empty_log_group_on_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [""] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_513_chars" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [format("/%0512d", 0)] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_log_group_512_chars" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [format("/%0511d", 0)] }]
+    }
+  }
+}
+
 run "users_rejects_duplicate_log_groups" {
   command = plan
 

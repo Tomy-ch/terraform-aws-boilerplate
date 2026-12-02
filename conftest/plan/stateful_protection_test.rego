@@ -776,6 +776,15 @@ test_violation_delete_replace_forget_of_topic_under_declaration if {
 	}
 }
 
+# 組織の trail の置換と削除と forget は、宣言の allow が無ければ落ちる（deployment-identity/ADR-0201 決定18）。
+test_violation_delete_replace_forget_of_trail_under_declaration if {
+	trail := "module.security_tooling.module.organization_trail.aws_cloudtrail.this"
+	every actions in [["delete"], ["delete", "create"], ["create", "delete"], ["forget"]] {
+		msgs := stateful_protection.deny with input as plan_at("tmp/ci-plan/security-workload.json", [change(trail, "aws_cloudtrail", actions)])
+		count({m | some m in msgs; contains(m, "[PLAN-STATE-01]")}) == 1
+	}
+}
+
 test_pass_declared_protected_types if {
 	every type in ["aws_sns_topic", "aws_kms_key", "aws_kms_key_policy"] {
 		type in data.policy_plan.stateful_protection.protected_types

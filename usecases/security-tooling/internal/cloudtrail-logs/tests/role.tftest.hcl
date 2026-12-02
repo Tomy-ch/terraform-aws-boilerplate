@@ -23,10 +23,12 @@ run "role" {
     condition = [
       aws_iam_role.this.name,
       aws_iam_role.this.permissions_boundary,
+      aws_iam_role.this.max_session_duration,
       jsondecode(aws_iam_role.this.assume_role_policy),
       ] == [
       "t4bp-security-sec-cloudtrail-logs",
       "arn:aws:iam::123456789012:policy/t4bp-security-ci-boundary-security-tooling",
+      3600,
       { Version = "2012-10-17", Statement = [{ Effect = "Allow", Principal = { Service = "cloudtrail.amazonaws.com" }, Action = "sts:AssumeRole" }] },
     ]
     error_message = "CloudTrail が引き受ける role が、入力の名前と boundary と、CloudTrail だけを信頼する形になっていません。"
