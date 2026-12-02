@@ -51,3 +51,29 @@ module "deployment_identity_security" {
   apply_output_bucket_arn = "arn:aws:s3:::tabp-security-tfapply-111111111111-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
 }
+
+provider "aws" {
+  alias  = "log_archive"
+  region = "ap-northeast-1"
+}
+
+module "deployment_identity_log_archive" {
+  source = "../"
+  providers = {
+    aws = aws.log_archive
+  }
+
+  project = "tabp"
+  env     = "log-archive"
+  github = {
+    owner         = "Tomy-ch"
+    owner_id      = "182787471"
+    repository    = "terraform-aws-boilerplate"
+    repository_id = "1370808564"
+  }
+  state_bucket_arn        = "arn:aws:s3:::tabp-log-archive-tfstate-222222222222-ap-northeast-1-an"
+  state_key_arn           = "arn:aws:kms:ap-northeast-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  plan_output_bucket_arn  = "arn:aws:s3:::tabp-log-archive-tfplan-222222222222-ap-northeast-1-an"
+  apply_output_bucket_arn = "arn:aws:s3:::tabp-log-archive-tfapply-222222222222-ap-northeast-1-an"
+  break_glass_arns        = ["arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"]
+}

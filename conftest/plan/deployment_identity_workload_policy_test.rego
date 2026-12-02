@@ -25,6 +25,12 @@ policy_3_address := sprintf("%saws_iam_policy.workload_3", [g])
 
 boundary_address := sprintf("%saws_iam_policy.boundary[\"ops-notification\"]", [g])
 
+security_tooling_address := sprintf("%saws_iam_policy.security_tooling[0]", [g])
+
+security_tooling_read_address := sprintf("%saws_iam_policy.security_tooling_read[0]", [g])
+
+sec_boundary_address := sprintf("%saws_iam_policy.boundary[\"security-tooling\"]", [g])
+
 apply_address := sprintf("%saws_iam_role_policy.this[\"apply\"]", [g])
 
 pb := {"StringEquals": {"iam:PermissionsBoundary": [boundary_arn]}}
@@ -94,6 +100,37 @@ valid_apply := array.concat(bootstrap_denies, apply_only)
 
 valid_world := world(valid_workload, valid_boundary, valid_apply)
 
+# env security の instance だけに在る security-tooling の policy と boundary（decl の env_only_policies）。
+sec_boundary_arn := sprintf("%s:policy/tabp-admin-ci-boundary-security-tooling", [iam])
+
+sec_pb := {"StringEquals": {"iam:PermissionsBoundary": [sec_boundary_arn]}}
+
+sec_roles := sprintf("%s:role/tabp-admin-sec-*", [iam])
+
+sec_policies := sprintf("%s:policy/tabp-admin-sec-*", [iam])
+
+to_cloudtrail := {"StringEquals": {"iam:PassedToService": ["cloudtrail.amazonaws.com"]}}
+
+valid_security_tooling := [
+	{"Effect": "Allow", "Action": ["cloudtrail:CreateTrail", "cloudtrail:UpdateTrail"], "Resource": "arn:aws:cloudtrail:ap-northeast-1:*:trail/tabp-organization"},
+	{"Effect": "Allow", "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRole"], "Resource": [sec_roles], "Condition": sec_pb},
+	{"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": to_cloudtrail},
+]
+
+valid_security_tooling_read := [{"Effect": "Allow", "Action": "cloudtrail:DescribeTrails", "Resource": "*"}]
+
+sec_boundary_allow := [{"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-admin-sec-*:log-stream:*"}]
+
+security_tooling_rc(statements) := res("aws_iam_policy", security_tooling_address, {"name": "tabp-admin-ci-apply-security-tooling", "arn": sprintf("%s:policy/tabp-admin-ci-apply-security-tooling", [iam]), "policy": json.marshal({"Statement": statements})})
+
+security_tooling_read_rc(statements) := res("aws_iam_policy", security_tooling_read_address, {"name": "tabp-admin-ci-apply-security-tooling-read", "arn": sprintf("%s:policy/tabp-admin-ci-apply-security-tooling-read", [iam]), "policy": json.marshal({"Statement": statements})})
+
+sec_boundary_rc(boundary) := res("aws_iam_policy", sec_boundary_address, {"name": "tabp-admin-ci-boundary-security-tooling", "arn": sec_boundary_arn, "policy": json.marshal({"Statement": boundary})})
+
+security_world(security_tooling) := array.concat(valid_world, [security_tooling_rc(security_tooling), security_tooling_read_rc(valid_security_tooling_read), sec_boundary_rc(array.concat(sec_boundary_allow, bootstrap_denies))])
+
+valid_security_world := security_world(valid_security_tooling)
+
 decl := {
 	"apply_role": {"policy": apply_address},
 	"workload": {
@@ -102,13 +139,18 @@ decl := {
 		"read_policy_2": read_2_address,
 		"policy_2": policy_2_address,
 		"policy_3": policy_3_address,
-		"boundaries": {"ops-notification": boundary_address},
-		"usecase_iam_prefixes": ["ops-"],
+		"security_tooling": security_tooling_address,
+		"security_tooling_read": security_tooling_read_address,
+		"boundaries": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address},
+		"usecases": {
+			"ops-notification": {"prefix": "ops-", "passed_to_services": ["chatbot.amazonaws.com", "scheduler.amazonaws.com"]},
+			"security-tooling": {"prefix": "sec-", "passed_to_services": ["cloudtrail.amazonaws.com"]},
+		},
 		"service_linked_roles": ["config.amazonaws.com", "management.chatbot.amazonaws.com"],
-		"passed_to_services": ["chatbot.amazonaws.com", "scheduler.amazonaws.com"],
 		"account_iam_writes": ["iam:UpdateAccountPasswordPolicy"],
 		"apply_only_denies": ["DenyBoundaryRemoval"],
 	},
+	"env_only_policies": {"security": [sec_boundary_address, security_tooling_address, security_tooling_read_address]},
 }
 
 messages_for(rcs, d) := msgs if {
@@ -116,6 +158,13 @@ messages_for(rcs, d) := msgs if {
 }
 
 messages(workload) := messages_for(world(workload, valid_boundary, valid_apply), decl)
+
+# env security の instance の評価（plan.deployment_identity_instances が lib.instance_env を与える）。
+security_messages_for(rcs, d) := msgs if {
+	msgs := messages_for(rcs, d) with data.plan.lib.instance_env as "security"
+}
+
+security_messages(security_tooling) := security_messages_for(security_world(security_tooling), decl)
 
 replace(xs, i, x) := array.concat(array.concat(array.slice(xs, 0, i), [x]), array.slice(xs, i + 1, count(xs)))
 
@@ -137,22 +186,43 @@ test_violation_declaration_missing if {
 
 test_violation_declaration_malformed if {
 	every patch in [
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": []}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["Ops-"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["ci-"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["ops"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["ops-X"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["ops-/x"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["-ops-"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["-"]}],
-		[{"op": "replace", "path": "/workload/usecase_iam_prefixes", "value": ["ops-\n"]}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "Ops-"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "ci-"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "ops"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "ops-X"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "ops-/x"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "-ops-"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "-"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": "ops-\n"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/prefix", "value": ["ops-"]}],
+		[{"op": "remove", "path": "/workload/usecases/ops-notification/prefix"}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/prefix", "value": "ops-"}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/prefix", "value": "ops-x-"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": []}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": "chatbot.amazonaws.com"}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": [""]}],
+		[{"op": "remove", "path": "/workload/usecases/ops-notification/passed_to_services"}],
+		[{"op": "add", "path": "/workload/usecases/ops-notification/boundary", "value": boundary_address}],
+		[{"op": "replace", "path": "/workload/usecases/ops-notification", "value": "ops-"}],
+		[{"op": "remove", "path": "/workload/usecases/security-tooling"}],
+		[{"op": "add", "path": "/workload/usecases/other", "value": {"prefix": "oth-", "passed_to_services": ["x.amazonaws.com"]}}],
+		[{"op": "replace", "path": "/workload/usecases", "value": {}}],
+		[{"op": "replace", "path": "/workload/usecases", "value": [{"prefix": "ops-", "passed_to_services": ["x.amazonaws.com"]}]}],
+		[{"op": "remove", "path": "/workload/usecases"}],
+		[{"op": "add", "path": "/workload/usecase_iam_prefixes", "value": ["ops-"]}],
+		[{"op": "add", "path": "/workload/passed_to_services", "value": ["chatbot.amazonaws.com"]}],
 		[{"op": "replace", "path": "/workload/boundaries", "value": {}}],
+		[{"op": "replace", "path": "/workload/boundaries", "value": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address, "other": boundary_address}}],
+		[{"op": "remove", "path": "/workload/security_tooling"}],
+		[{"op": "replace", "path": "/workload/security_tooling", "value": ""}],
+		[{"op": "replace", "path": "/workload/security_tooling", "value": security_tooling_read_address}],
+		[{"op": "remove", "path": "/workload/security_tooling_read"}],
+		[{"op": "replace", "path": "/workload/security_tooling_read", "value": workload_address}],
 		[{"op": "remove", "path": "/workload/apply_only_denies"}],
 		[{"op": "replace", "path": "/workload/apply_only_denies", "value": [1]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": "x"}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": [""]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": []}],
-		[{"op": "replace", "path": "/workload/passed_to_services", "value": []}],
 		[{"op": "add", "path": "/workload/extra", "value": 1}],
 		[{"op": "remove", "path": "/workload/policy_2"}],
 		[{"op": "replace", "path": "/workload/policy_2", "value": ""}],
@@ -184,6 +254,9 @@ test_violation_declaration_malformed if {
 test_violation_input_missing if {
 	every address in [workload_address, read_address, read_2_address, policy_2_address, policy_3_address, boundary_address, apply_address] {
 		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), messages_for(without(valid_world, address), decl))
+	}
+	every address in [workload_address, security_tooling_address, security_tooling_read_address, sec_boundary_address, boundary_address] {
+		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), security_messages_for(without(valid_security_world, address), decl))
 	}
 }
 
@@ -549,4 +622,118 @@ test_violation_pass_usecase_role_to_slr_service if {
 test_violation_pass_role_without_resource_not_exempt if {
 	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [], "Condition": {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}}
 	fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の Allow が iam:PassRole", [policy_2_address]), messages_2(array.concat(valid_policy_2, [s])))
+}
+
+# --- usecase ごとの組と env を限った policy（deployment-identity/ADR-0201 決定13・14・17）---
+
+test_pass_security_instance if {
+	count(security_messages(valid_security_tooling)) == 0
+}
+
+# 正規の instance（管理アカウントの形）と env の違う instance には、env security に限った boundary が無い。
+test_violation_security_boundary_outside_security if {
+	msgs := messages_for(valid_security_world, decl)
+	fixture.has("[PLAN-AWP-00] plan の boundary の instance", msgs)
+	fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:createrole を %s に許しています", [security_tooling_address, sec_roles]), msgs)
+}
+
+# env security でなければ、security-tooling の接頭辞は宣言した usecase の接頭辞に入らない。
+test_violation_security_prefix_write_outside_security if {
+	s := {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": [sec_roles], "Condition": sec_pb}
+	fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:putrolepolicy を %s に許しています", [workload_address, sec_roles]), messages(array.concat(valid_workload, [s])))
+}
+
+test_violation_security_policy_name if {
+	bad := res("aws_iam_policy", security_tooling_address, {"name": "tabp-admin-ci-apply-workload-4", "arn": sprintf("%s:policy/tabp-admin-ci-apply-workload-4", [iam]), "policy": json.marshal({"Statement": valid_security_tooling})})
+	fixture.has(sprintf("[PLAN-AWP-00] %s の名前", [security_tooling_address]), security_messages_for(array.concat(without(valid_security_world, security_tooling_address), [bad]), decl))
+}
+
+test_violation_security_policy_unknown_arn if {
+	bad := json.patch(security_tooling_read_rc(valid_security_tooling_read), [{"op": "remove", "path": "/change/after/arn"}])
+	fixture.has(sprintf("[PLAN-AWP-00] %s の ARN が plan で決まっていません", [security_tooling_read_address]), security_messages_for(array.concat(without(valid_security_world, security_tooling_read_address), [bad]), decl))
+}
+
+awp02_usecase(address, k, r) := sprintf("[PLAN-AWP-02] p.json: %s の Allow が usecase %s の role %s への", [address, k, r])
+
+# ほかの usecase の boundary で role を作れない。
+test_violation_role_write_with_other_usecase_boundary if {
+	every c in [
+		[security_tooling_address, "security-tooling", sec_roles, pb],
+		[security_tooling_address, "security-tooling", sec_roles, {"StringEquals": {"iam:PermissionsBoundary": [sec_boundary_arn, boundary_arn]}}],
+	] {
+		s := {"Effect": "Allow", "Action": "iam:CreateRole", "Resource": [c[2]], "Condition": c[3]}
+		fixture.has(awp02_usecase(c[0], c[1], c[2]), security_messages(replace(valid_security_tooling, 1, s)))
+	}
+	s := {"Effect": "Allow", "Action": "iam:CreateRole", "Resource": [ops_roles], "Condition": sec_pb}
+	msgs := security_messages_for(array.concat(without(valid_security_world, workload_address), [workload_rc(replace(valid_workload, 1, s))]), decl)
+	fixture.has(awp02_usecase(workload_address, "ops-notification", ops_roles), msgs)
+}
+
+test_violation_role_write_across_usecases_in_one_statement if {
+	s := {"Effect": "Allow", "Action": "iam:PutRolePolicy", "Resource": [ops_roles, sec_roles], "Condition": sec_pb}
+	fixture.has(awp02_usecase(security_tooling_address, "ops-notification", ops_roles), security_messages(replace(valid_security_tooling, 1, s)))
+}
+
+awp03_usecase(address, k, r) := sprintf("[PLAN-AWP-03] p.json: %s の Allow が usecase %s の role %s を、その usecase の渡し先", [address, k, r])
+
+# usecase の role は、その usecase の渡し先にだけ渡せる。
+test_violation_pass_role_to_other_usecase_service if {
+	every svc in ["chatbot.amazonaws.com", "scheduler.amazonaws.com"] {
+		s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": {"StringEquals": {"iam:PassedToService": [svc]}}}
+		fixture.has(awp03_usecase(security_tooling_address, "security-tooling", sec_roles), security_messages(replace(valid_security_tooling, 2, s)))
+	}
+	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [ops_roles], "Condition": to_cloudtrail}
+	msgs := security_messages_for(array.concat(without(valid_security_world, workload_address), [workload_rc(replace(valid_workload, 4, s))]), decl)
+	fixture.has(awp03_usecase(workload_address, "ops-notification", ops_roles), msgs)
+}
+
+# env security でない instance では、security-tooling の渡し先は宣言した渡し先に入らない。
+test_violation_pass_role_to_cloudtrail_outside_security if {
+	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [ops_roles], "Condition": to_cloudtrail}
+	fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の Allow が iam:PassRole を、条件 StringEquals の iam:PassedToService を宣言したサービス [\"chatbot.amazonaws.com\", \"scheduler.amazonaws.com\"] に限らずに", [workload_address]), messages(replace(valid_workload, 4, s)))
+}
+
+test_violation_attach_other_usecase_policy if {
+	every c in [
+		[ops_roles, sec_policies, "ops-notification", pb],
+		[sec_roles, ops_policies, "security-tooling", sec_pb],
+	] {
+		s := {"Effect": "Allow", "Action": "iam:AttachRolePolicy", "Resource": [c[0]], "Condition": object.union(c[3], {"ArnLike": {"iam:PolicyARN": [c[1]]}})}
+		msgs := security_messages_for(array.concat(without(valid_security_world, policy_3_address), [policy_3_rc(array.concat(valid_policy_3, [s]))]), decl)
+		fixture.has(sprintf("[PLAN-AWP-04] p.json: %s の Allow が usecase %s の role %s に、ほかの usecase の policy %s を", [policy_3_address, c[2], c[0], c[1]]), msgs)
+	}
+}
+
+# env を限った policy が無い env の instance では、正規の instance と同じに評価する。
+test_pass_member_instance_of_other_env if {
+	count(messages_for(valid_world, decl)) == 0 with data.plan.lib.instance_env as "log-archive"
+	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_security_world, decl)) with data.plan.lib.instance_env as "log-archive"
+}
+
+# env_only_policies が無いか空なら、どの policy と boundary も正規の instance に在ることを求める（fail-closed）。
+test_violation_env_only_policies_absent_requires_everything if {
+	every d in [object.remove(decl, ["env_only_policies"]), object.union(object.remove(decl, ["env_only_policies"]), {"env_only_policies": {}})] {
+		msgs := messages_for(valid_world, d)
+		every address in [security_tooling_address, security_tooling_read_address, sec_boundary_address] {
+			fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), msgs)
+		}
+	}
+}
+
+sec_awp05 := sprintf("[PLAN-AWP-05] p.json: %s の Deny が、apply の role %s の Deny", [sec_boundary_address, apply_address])
+
+security_boundary_messages(boundary) := security_messages_for(array.concat(without(valid_security_world, sec_boundary_address), [sec_boundary_rc(boundary)]), decl)
+
+test_violation_security_boundary_deny_differs if {
+	extra := {"Sid": "DenyOther", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:s3:::x"}
+	changed := json.patch(bootstrap_denies[1], [{"op": "replace", "path": "/Resource", "value": ["arn:aws:iam::123456789012:role/other"]}])
+	every boundary in [
+		array.concat(sec_boundary_allow, [bootstrap_denies[0]]),
+		array.concat(array.concat(sec_boundary_allow, bootstrap_denies), [extra]),
+		array.concat(sec_boundary_allow, [bootstrap_denies[0], changed]),
+		array.concat(array.concat(sec_boundary_allow, bootstrap_denies), apply_only),
+	] {
+		fixture.has(sec_awp05, security_boundary_messages(boundary))
+	}
+	not fixture.has(sec_awp05, security_boundary_messages(array.concat(sec_boundary_allow, bootstrap_denies)))
 }

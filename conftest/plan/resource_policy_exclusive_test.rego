@@ -286,8 +286,8 @@ test_violation_counted_policy_not_read_as_document if {
 # メンバーアカウントの instance（decl.json の state_backend.instances）。宣言した root の名前のファイルでだけ数える。
 # メンバーの instance の宣言。decl.json は admin-identity の宣言を持たないので、テストが持つ。
 member_instances := {"admin-identity": [
-	{"name": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
-	{"name": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
+	{"name": "security", "env": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
+	{"name": "log-archive", "env": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
 ]}
 
 member_of(x, prefix, account, env) := json.unmarshal(strings.replace_n(
