@@ -6,6 +6,7 @@
 // project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
 //
 //	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
+//	      [-users <label>=<user 名>[,...] [-groups <label>=<group 名>[,...]]]
 //	      [-environments <env>[,<env>...] -repo <owner>/<repo> [-replace]]
 //
 // 入口（organization-baseline の手順書。-usecase は usecases/organization-baseline）:
@@ -26,6 +27,7 @@
 //	organization-check     3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能（-usecase）
 //	identity-center-check  3.3 手順1 の確認: 組織の管理アカウントのインスタンスが ACTIVE でただ1つ在る
 //	identity-center-user-check 3.3 手順4 の確認: user が在り、その ID を出す。user の名前に環境の接尾辞が無い（-usecase・-user）
+//	identity-center-principals 3.3 手順6: 割当の主体の parameter を、label と user 名・group 名から ID を引いて置き直す（-users・-groups）
 //	break-glass-login      3.4 手順1: パスワードの無い break-glass の user に、伏せて打ち込んだパスワードを置く（-usecase）
 //	break-glass-check      3.4 の確認: パスワードと FIDO の MFA だけが在り、アクセスキーが無く、password policy が宣言どおり（-usecase）
 //	break-glass-usage-check 3.6 の忘れ: break-glass の user のサインインと role の引き受けが45日以内（-usecase）
@@ -79,7 +81,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -102,6 +104,8 @@ type options struct {
 	usecase string
 	env     string
 	user    string
+	users   string
+	groups  string
 	zone    string
 	showIDs bool
 
@@ -125,6 +129,7 @@ type entry struct {
 	terraform         bool
 	needsEnv          bool
 	needsUser         bool
+	needsPrincipals   bool
 	needsZone         bool
 	needsEnvironments bool
 	// ids は、その入口が -ids（12桁の数字を伏せない）を受けるか。
@@ -225,6 +230,12 @@ var entries = map[string]entry{
 		usecase: true, needsUser: true,
 		run: func(o options, c *client, t *terminal, org organization) error {
 			return checkIdentityCenterUser(o, c, t.out, org)
+		},
+	},
+	"identity-center-principals": {
+		writes: []string{"ssm put-parameter"}, needsPrincipals: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return putPrincipals(o, c, t)
 		},
 	},
 	"break-glass-login": {
@@ -475,6 +486,8 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.usecase, "usecase", "", "")
 	fs.StringVar(&o.env, "env", "", "")
 	fs.StringVar(&o.user, "user", "", "")
+	fs.StringVar(&o.users, "users", "", "")
+	fs.StringVar(&o.groups, "groups", "", "")
 	fs.StringVar(&o.zone, "zone", "", "")
 	fs.StringVar(&o.environments, "environments", "", "")
 	fs.StringVar(&o.repo, "repo", "", "")
@@ -496,6 +509,8 @@ func parseArgs(args []string) (options, entry, error) {
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・dns- の入口にだけ渡します")
 	case e.needsUser != (o.user != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-user は identity-center-user-check にだけ渡します")
+	case e.needsPrincipals != (o.users != ""), o.groups != "" && !e.needsPrincipals:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-users は identity-center-principals にだけ必ず渡し、-groups もそこにだけ渡します")
 	case e.needsZone != (o.zone != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-zone は dns- の入口にだけ渡します")
 	case e.needsEnvironments != (o.environments != ""), e.needsEnvironments != (o.repo != ""):

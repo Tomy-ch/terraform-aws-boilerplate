@@ -1300,7 +1300,6 @@ run "users_accepts_object_with_other_punctuation" {
   }
 }
 
-# 同じ role の read-write を、固定の object だけと接頭辞だけの2件に分けて渡さない。
 run "users_rejects_same_role_read_write_split" {
   command = plan
 
@@ -1311,6 +1310,66 @@ run "users_rejects_same_role_read_write_split" {
         { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
       ]
     }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "describe_key_accounts_accepts_other_accounts" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["111111111111", "222222222222"]
+  }
+}
+
+run "describe_key_accounts_rejects_own_account" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["111111111111", "123456789012"]
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "describe_key_accounts_rejects_non_account" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["1111"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "describe_key_accounts_rejects_root_arn" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["arn:aws:iam::111111111111:root"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "describe_key_accounts_rejects_wildcard" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["*"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+# DescribeKey は暗号操作ではないので、利用者の数に数えない。
+run "users_rejects_describe_key_accounts_only" {
+  command = plan
+
+  variables {
+    users                 = {}
+    describe_key_accounts = ["111111111111"]
   }
 
   expect_failures = [var.users]

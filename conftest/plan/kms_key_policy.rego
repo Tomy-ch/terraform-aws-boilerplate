@@ -21,13 +21,50 @@ service_principals(s) := [] if not is_object(s.Principal)
 
 account_root(arn) if regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:root$`, arn)
 
-roots(body) := [a | some s in allows(body); some a in aws_principals(s); account_root(a)]
+# 委任の Allow。宣言した Key Policy の、外のアカウントの DescribeKey だけの文（describer）の root は委任でないので数えない。
+roots(body) := [a | some s in allows(body); not describer(s, body); some a in aws_principals(s); account_root(a)]
+
+# 外のアカウントが固定の alias の名前から鍵の ARN を知るための文。宣言した Key Policy の、形がちょうど次の文に限る:
+# Effect Allow、Principal は AWS のアカウントの root だけ、Action は kms:DescribeKey だけ、Condition は StringEquals の
+# kms:RequestAlias の1つの固定の alias の名前だけ、Not* 無し。宣言の外の Key Policy のこの形の文と、kms:RequestAlias を
+# 条件に持つ形の違う文は 13 が、ほかの文が名指す外のアカウントの root は 02 が落とす。
+cross_account_describers := object.get(object.get(data.policy_plan, "kms_key_policy", {}), "cross_account_describers", [])
+
+describer_policy(address) if {
+	is_array(cross_account_describers)
+	address in cross_account_describers
+}
+
+describer_bodies := {r.body | some r in key_policies; describer_policy(r.document.address)}
+
+describer(s, body) if {
+	body in describer_bodies
+	describe_only(s)
+}
+
+describe_only(s) if {
+	s.Effect == "Allow"
+	count({"NotPrincipal", "NotAction", "NotResource"} & {k | some k, _ in s}) == 0
+	is_object(s.Principal)
+	object.keys(s.Principal) == {"AWS"}
+	count(aws_principals(s)) > 0
+	every a in aws_principals(s) {
+		is_string(a)
+		account_root(a)
+	}
+	lib.as_array(s.Action) == ["kms:DescribeKey"]
+	object.keys(object.get(s, "Condition", {})) == {"StringEquals"}
+	object.keys(s.Condition.StringEquals) == {"kms:RequestAlias"}
+	alias := s.Condition.StringEquals["kms:RequestAlias"]
+	lib.fixed_value(alias)
+	regex.match(`^alias/[A-Za-z0-9/_-]+$`, alias)
+}
 
 # Key Policy が無いことと読めないことは、ほかの規則が何も見ずに黙る形なのでここで落とす。instance ごとに見る
 # （lib/instances.rego）。
 declared_key_policy := data.policy_plan.state_backend.key_policy if is_string(data.policy_plan.state_backend.key_policy)
 
-declared_key_policies := {lib.rebase(declared_key_policy, i) | some i in lib.instances}
+declared_key_policies := {lib.rebase(declared_key_policy, i) | some i in lib.state_instances}
 
 deny contains msg if {
 	not declared_key_policy
@@ -45,7 +82,27 @@ deny contains msg if {
 }
 
 deny contains msg if {
-	some i in lib.instances
+	some e in lib.workload_root_errors
+	msg := sprintf("[PLAN-KMS-00] %s", [e])
+}
+
+# workload root では、宣言した組（workload_roots の resource_policies）の Key Policy を求める。
+deny contains msg if {
+	some w in lib.workload_pairs
+	w.type == "aws_kms_key_policy"
+	count({d | some d in lib.documents; d.type == "aws_kms_key_policy"; d.address == w.policy; lib.root_name(d.path) == w.root; d.change.actions != ["forget"]}) == 0
+	msg := sprintf("[PLAN-KMS-00] %s: 宣言した Key Policy %s が入力にありません", [w.root, w.policy])
+}
+
+deny contains msg if {
+	lib.workload_input
+	some root in lib.input_roots
+	count({w | some w in lib.workload_pairs; w.root == root; w.type == "aws_kms_key_policy"}) == 0
+	msg := sprintf("[PLAN-KMS-00] %s: 宣言 workload_roots[%q] に Key Policy の組が無く、見る Key Policy を決められません", [root, root])
+}
+
+deny contains msg if {
+	some i in lib.state_instances
 	address := lib.rebase(declared_key_policy, i)
 	count({d | some d in lib.documents; d.type == "aws_kms_key_policy"; d.address == address; lib.in_root(d.path, i); d.change.actions != ["forget"]}) == 0
 	msg := sprintf("[PLAN-KMS-00] %s宣言した state の鍵の Key Policy %s が入力にありません", [lib.instance_tag(i), address])
@@ -130,6 +187,7 @@ deny contains msg if {
 	some r in key_policies
 	acct := account(r.body)
 	some s in allows(r.body)
+	not describer(s, r.body)
 	some a in aws_principals(s)
 	a != "*"
 	not same_account(a, acct)
@@ -450,3 +508,47 @@ delegated_too_much(s) := {a |
 	some a in lib.lower_all(s.Action)
 	regex.match(`[*?]`, a)
 } | {"NotAction" | s.NotAction}
+
+# DescribeKey の文か、kms:RequestAlias を条件に持ってアカウントの root を名指す文。
+describer_attempt(s) if describe_only(s)
+
+describer_attempt(s) if {
+	some a in aws_principals(s)
+	account_root(a)
+	some _, kv in object.get(s, "Condition", {})
+	some k, _ in kv
+	lower(k) == "kms:requestalias"
+}
+
+deny contains msg if {
+	some r in key_policies
+	not describer_policy(r.document.address)
+	some s in allows(r.body)
+	describer_attempt(s)
+	msg := sprintf("[PLAN-KMS-13] %s: %s が DescribeKey の文の形（アカウントの root に kms:DescribeKey だけを許す文か、kms:RequestAlias を条件に持つ文）の %v を持ちますが、kms_key_policy.cross_account_describers に宣言していません", [r.document.path, r.document.address, object.get(s, "Sid", "(Sid なし)")])
+}
+
+deny contains msg if {
+	some r in key_policies
+	describer_policy(r.document.address)
+	some s in allows(r.body)
+	describer_attempt(s)
+	not describer(s, r.body)
+	msg := sprintf("[PLAN-KMS-13] %s: %s の文 %v が、Principal が AWS のアカウントの root だけ、Action が kms:DescribeKey だけ、Condition が StringEquals の kms:RequestAlias の1つの固定の alias の名前だけで、Not* を持たない形ではありません", [r.document.path, r.document.address, object.get(s, "Sid", "(Sid なし)")])
+}
+
+deny contains msg if {
+	some r in key_policies
+	acct := account(r.body)
+	some s in allows(r.body)
+	describer(s, r.body)
+	some a in aws_principals(s)
+	not foreign_root(a, r.body, acct)
+	msg := sprintf("[PLAN-KMS-13] %s: %s の DescribeKey の文が、委任と同じ partition の外のアカウントの root でない %s を名指しています", [r.document.path, r.document.address, a])
+}
+
+foreign_root(a, body, acct) if {
+	parts := split(a, ":")
+	parts[1] == split(roots(body)[0], ":")[1]
+	parts[4] != acct
+}

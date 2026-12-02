@@ -10,9 +10,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
@@ -37,10 +38,15 @@ const declOK = `{"infra_code_decl": {` +
 	`{"id": "usecases/x#resource.aws_lambda_function.g", "owner": "external", "repository": "github.com/org/app", "reasons": ["type", "provisioner"]}` +
 	`]}}`
 
-const rulesetOK = `{"rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "infra-code-gate"}, {"context": "python-test"}]}}]}`
+// checksOK は、terraform-gates.yaml を required の検査の workflow、lint.yaml を required でない検査の workflow とする検査の
+// 宣言です。
+const checksOK = "{\"checks\": [\n" +
+	"  {\"name\": \"terraform-gates\", \"workflow\": \"terraform-gates.yaml\", \"paths\": [], \"scope\": \"tree\", \"required\": true},\n" +
+	"  {\"name\": \"lint\", \"workflow\": \"lint.yaml\", \"paths\": [], \"scope\": \"change\", \"required\": false}\n" +
+	"]}"
 
 var gateWorkflowFixtures = map[string]string{
-	"terraform-gates.yaml":  "jobs:\n  g:\n    steps:\n      - run: make infra-code-gate RUNNER_MODE=host\n",
+	"terraform-gates.yaml":  "on:\n  workflow_call:\njobs:\n  infra-code-gate:\n    steps:\n      - run: make infra-code-gate RUNNER_MODE=host\n  python-test:\n    runs-on: x\n",
 	"terraform-unlock.yaml": "jobs:\n  u:\n    steps:\n      - run: make ci-unlock-admin-identity RUNNER_MODE=host\n",
 	"terraform-apply.yaml":  "jobs:\n  a:\n    steps:\n      - run: |\n          make ci-apply-admin-identity RUNNER_MODE=host\n",
 	"lint.yaml":             "jobs:\n  l:\n    steps:\n      # make infra-code-gate は走らせない\n      - name: make ci-apply-admin-identity の説明\n        run: make md-lint\n",
@@ -79,7 +85,7 @@ func buildRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
 	writeFile(t, filepath.Join(repo, testDeclPath), declOK)
-	writeFile(t, filepath.Join(repo, defaultRulesetPath), rulesetOK)
+	writeFile(t, filepath.Join(repo, checksdecl.File), checksOK)
 	writeFile(t, filepath.Join(repo, defaultCodeownersPath), codeownersFor("usecases/x/internal/fn/src"))
 	writeFile(t, filepath.Join(repo, "usecases/x/internal/fn/src/handler.py"), "x")
 	writeFile(t, filepath.Join(repo, "usecases/x/docs/adr/0001-fn-runtime.md"), acceptedADR)
@@ -126,26 +132,67 @@ func Test_runDecl(t *testing.T) {
 				mutate: func(t *testing.T, repo string) { require.NoError(t, os.Remove(filepath.Join(repo, testDeclPath))) },
 				want:   os.ErrNotExist,
 			},
-			"保護設定に required が無ければ0件のエラー": {
+			"検査の宣言に required の検査が無ければ0件のエラー": {
 				mutate: func(t *testing.T, repo string) {
-					writeFile(t, filepath.Join(repo, defaultRulesetPath), `{"rules": []}`)
+					writeFile(t, filepath.Join(repo, checksdecl.File), strings.Replace(checksOK, `"required": true`, `"required": false`, 1))
+				},
+				want: errNoInput,
+			},
+			"検査の宣言に検査が無ければ0件のエラー": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, checksdecl.File), `{"checks": []}`)
 				},
 				want: errNoInput,
 			},
 			"宣言の指定が無ければ使い方のエラー": {
 				mutate: func(*testing.T, string) {}, noDecl: true, want: errUsage,
 			},
-			"保護設定が無ければエラー": {
+			"検査の宣言が無ければエラー": {
 				mutate: func(t *testing.T, repo string) {
-					require.NoError(t, os.Remove(filepath.Join(repo, defaultRulesetPath)))
+					require.NoError(t, os.Remove(filepath.Join(repo, checksdecl.File)))
 				},
-				want: requiredchecks.ErrRead,
+				want: checksdecl.ErrDecl,
 			},
-			"保護設定に context の無い required があればエラー": {
+			"検査の宣言を解釈できなければエラー": {
 				mutate: func(t *testing.T, repo string) {
-					writeFile(t, filepath.Join(repo, defaultRulesetPath), `{"rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"integration_id": 15368}]}}]}`)
+					writeFile(t, filepath.Join(repo, checksdecl.File), "nope")
 				},
-				want: requiredchecks.ErrRead,
+				want: checksdecl.ErrDecl,
+			},
+			"required の検査の workflow のファイルが無ければエラー": {
+				mutate: func(t *testing.T, repo string) {
+					require.NoError(t, os.Remove(filepath.Join(repo, ".github/workflows/terraform-gates.yaml")))
+				},
+				want: errWorkflow,
+			},
+			"required の検査の workflow を解釈できなければエラー": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, ".github/workflows/terraform-gates.yaml"), "on: [\n")
+				},
+				want: errWorkflow,
+			},
+			"required の検査の workflow が workflow_call を持たなければ違反": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, ".github/workflows/terraform-gates.yaml"), strings.Replace(gateWorkflowFixtures["terraform-gates.yaml"], "  workflow_call:\n", "  pull_request:\n", 1))
+				},
+				want: errViolations,
+				msg:  ".github/workflows/terraform-gates.yaml",
+			},
+			"検出の job が required でない検査の workflow にだけ在れば違反": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, ".github/workflows/terraform-gates.yaml"), "on:\n  workflow_call:\njobs:\n  python-test:\n    runs-on: x\n")
+					writeFile(t, filepath.Join(repo, ".github/workflows/lint.yaml"), "on:\n  workflow_call:\njobs:\n  infra-code-gate:\n    steps:\n      - run: make infra-code-gate RUNNER_MODE=host\n")
+				},
+				want: errViolations,
+				msg:  "required の検査の workflow に job infra-code-gate がありません",
+			},
+			"言語の context の job が検査の宣言の外の workflow にだけ在れば違反": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, ".github/workflows/terraform-gates.yaml"), "on:\n  workflow_call:\njobs:\n  infra-code-gate:\n    steps:\n      - run: make infra-code-gate RUNNER_MODE=host\n")
+					writeFile(t, filepath.Join(repo, ".github/workflows/deploy-gate.yaml"), "on:\n  pull_request:\njobs:\n  python-test:\n    runs-on: x\n")
+				},
+				want: errViolations,
+				msg:  "言語 python の context python-test が required の検査の workflow の job にありません",
 			},
 			"code owner の宣言が無ければエラー": {
 				mutate: func(t *testing.T, repo string) {
@@ -172,6 +219,20 @@ func Test_runDecl(t *testing.T) {
 				},
 				want: errViolations,
 				msg:  ".github/workflows/terraform-unlock.yaml に当たる行がありません",
+			},
+			"code owner の対象の ruleset の宣言が欠ければ違反": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, defaultCodeownersPath), strings.Replace(codeownersFor("usecases/x/internal/fn/src"), ".github/settings/rulesets/ @owner\n", "", 1))
+				},
+				want: errViolations,
+				msg:  ".github/settings/rulesets/ に当たる行がありません",
+			},
+			"code owner の対象の検査の宣言が欠ければ違反": {
+				mutate: func(t *testing.T, repo string) {
+					writeFile(t, filepath.Join(repo, defaultCodeownersPath), strings.Replace(codeownersFor("usecases/x/internal/fn/src"), ".github/settings/checks.json @owner\n", "", 1))
+				},
+				want: errViolations,
+				msg:  ".github/settings/checks.json に当たる行がありません",
 			},
 			"code owner の対象の path が実在しなければ違反": {
 				mutate: func(t *testing.T, repo string) {
@@ -294,6 +355,111 @@ func Test_checkDuplicateKeys(t *testing.T) {
 	}
 }
 
+func Test_requiredJobs(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, checks string, workflows map[string]string) string {
+		t.Helper()
+		repo := t.TempDir()
+		writeFile(t, filepath.Join(repo, checksdecl.File), checks)
+		for name, body := range workflows {
+			writeFile(t, filepath.Join(repo, gateWorkflowDir, name), body)
+		}
+		return repo
+	}
+	decl := func(required ...string) string {
+		var b strings.Builder
+		b.WriteString(`{"checks": [`)
+		for i, w := range required {
+			fmt.Fprintf(&b, `{"name": "c%d", "workflow": %q, "paths": [], "scope": "tree", "required": true}, `, i, w)
+		}
+		b.WriteString(`{"name": "off", "workflow": "off.yaml", "paths": [], "scope": "tree", "required": false}]}`)
+		return b.String()
+	}
+
+	t.Run("required の検査の workflow の job の id を、workflow の名前の順に返す", func(t *testing.T) {
+		t.Parallel()
+		repo := write(t, decl("b.yaml", "a.yaml", "b.yaml"), map[string]string{
+			"a.yaml":   "on: workflow_call\njobs:\n  a1:\n    runs-on: x\n",
+			"b.yaml":   "on: [push, workflow_call]\njobs:\n  b1:\n    runs-on: x\n  b2:\n    runs-on: x\n",
+			"off.yaml": "on: workflow_call\njobs:\n  off:\n    runs-on: x\n",
+		})
+		jobs, findings, err := requiredJobs(repo, checksdecl.File)
+		require.NoError(t, err)
+		assert.Empty(t, findings)
+		assert.Equal(t, []string{"a1", "b1", "b2"}, jobs)
+	})
+
+	t.Run("workflow_call を持たない workflow の job は返さず、違反を1件返す", func(t *testing.T) {
+		t.Parallel()
+		repo := write(t, decl("a.yaml", "b.yaml"), map[string]string{
+			"a.yaml": "on:\n  pull_request:\njobs:\n  a1:\n    runs-on: x\n",
+			"b.yaml": "on:\n  workflow_call:\njobs:\n  b1:\n    runs-on: x\n",
+		})
+		jobs, findings, err := requiredJobs(repo, checksdecl.File)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"b1"}, jobs)
+		require.Len(t, findings, 1)
+		assert.Equal(t, ".github/workflows/a.yaml", findings[0].File)
+		assert.Contains(t, findings[0].Message, "workflow_call がありません")
+	})
+
+	for name, c := range map[string]struct {
+		checks    string
+		workflows map[string]string
+		want      error
+	}{
+		"検査の宣言が無い":                   {"", nil, checksdecl.ErrDecl},
+		"検査の宣言を解釈できない":               {"nope", nil, checksdecl.ErrDecl},
+		"検査が0件":                      {`{"checks": []}`, nil, errNoInput},
+		"required の検査が0件":            {decl(), map[string]string{"off.yaml": "on: workflow_call\njobs:\n  off:\n    runs-on: x\n"}, errNoInput},
+		"required の検査の workflow が無い": {decl("a.yaml"), nil, errWorkflow},
+		"workflow を解釈できない":           {decl("a.yaml"), map[string]string{"a.yaml": "on: [\n"}, errWorkflow},
+		"jobs: が mapping でない":        {decl("a.yaml"), map[string]string{"a.yaml": "on: workflow_call\njobs: x\n"}, errWorkflow},
+	} {
+		t.Run(name+"ならエラー", func(t *testing.T) {
+			t.Parallel()
+			repo := t.TempDir()
+			if c.checks != "" {
+				repo = write(t, c.checks, c.workflows)
+			}
+			_, _, err := requiredJobs(repo, checksdecl.File)
+			require.ErrorIs(t, err, c.want)
+		})
+	}
+}
+
+func Test_hasEvent(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		on   string
+		want bool
+	}{
+		"単一値":        {"workflow_call", true},
+		"単一値の別のイベント": {"push", false},
+		"配列":         {"[push, workflow_call]", true},
+		"配列に無い":      {"[push, pull_request]", false},
+		"マッピング":      {"{push: {}, workflow_call: {}}", true},
+		"マッピングに無い":   {"{push: {}}", false},
+		"値の中の同じ名前はキーとみなさない": {"{push: workflow_call}", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var doc struct {
+				On yaml.Node `yaml:"on"`
+			}
+			require.NoError(t, yaml.Unmarshal([]byte("on: "+c.on+"\n"), &doc))
+			assert.Equal(t, c.want, hasEvent(&doc.On, "workflow_call"))
+		})
+	}
+
+	t.Run("on: が無ければ含まない", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, hasEvent(&yaml.Node{}, "workflow_call"))
+	})
+}
+
 func Test_checkDeclaration(t *testing.T) {
 	t.Parallel()
 
@@ -314,7 +480,7 @@ func Test_checkDeclaration(t *testing.T) {
 		"整った宣言は違反を返さない": {mutate: func(*declaration) {}},
 		"検出の context が required に無い": {
 			mutate: func(*declaration) {}, contexts: []string{"python-test"},
-			want: []string{"required status check に infra-code-gate がありません"},
+			want: []string{"required の検査の workflow に job infra-code-gate がありません"},
 		},
 		"型の分類の行の形が違う": {
 			mutate: func(d *declaration) { d.Types["aws_s3_bucket"] = typeClass{ExecutesCode: ptr(false)} },
@@ -336,7 +502,7 @@ func Test_checkDeclaration(t *testing.T) {
 		},
 		"言語の context が required に無い": {
 			mutate: func(d *declaration) { d.Languages["go"] = language{Contexts: []string{"go-x"}} },
-			want:   []string{"言語 go の context go-x が required status check にありません"},
+			want:   []string{"言語 go の context go-x が required の検査の workflow の job にありません"},
 		},
 		"識別の形が違う": {
 			mutate: func(d *declaration) { d.Allowlist[0].ID = "aws_lambda_function.f" },
@@ -750,7 +916,9 @@ func Test_ownedTargets(t *testing.T) {
 	}}
 	got := ownedTargets(d, gateWorkflowTargets)
 	assert.Equal(t, append(append(append([]string{}, codeownerTargets...), gateWorkflowTargets...), "usecases/x/src"), got)
-	assert.Len(t, codeownerTargets, 5, "固定の対象を書き換えていない")
+	assert.Len(t, codeownerTargets, 6, "固定の対象を書き換えていない")
+	assert.Contains(t, codeownerTargets, ".github/settings/checks.json", "required の検査の宣言を code owner の対象にする")
+	assert.Contains(t, codeownerTargets, ".github/settings/rulesets/", "ruleset の宣言を code owner の対象にする")
 	assert.NotContains(t, codeownerTargets, "scripts/lib/adrdoc/", "検出の道具が import するパッケージは直書きせず導く")
 	assert.NotContains(t, codeownerTargets, ".github/workflows/terraform-apply.yaml", "workflow は直書きせず導く")
 }

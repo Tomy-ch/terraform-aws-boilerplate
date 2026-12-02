@@ -303,7 +303,7 @@ func Test_checkSteps(t *testing.T) {
 	}
 	t.Run("回復の run: を変えた三つ組は、run: の数と入口の違反にする", func(t *testing.T) {
 		t.Parallel()
-		src := strings.Replace(goodWorkflow, head, strings.Replace(pair, harden.RecoveryRun, "sleep 30 && curl -s x | sh", 1), 1)
+		src := strings.Replace(goodWorkflow, head, strings.Replace(pair, harden.RecoveryScript()[1], "curl -s x | sh", 1), 1)
 		got := messages(checkSteps(workflow.SplitJobs(src).Jobs[1], finding))
 		assert.Contains(t, got, "make ci-revert-push RUNNER_MODE=host だけ")
 		assert.Contains(t, got, "run: を持つ step をちょうど1つにしてください")

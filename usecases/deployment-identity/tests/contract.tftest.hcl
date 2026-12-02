@@ -161,7 +161,7 @@ run "wiring" {
     error_message = "permissions_boundary_arns の boundary の名前が、project と env から組まれていません。"
   }
 
-  # env の root が名前から組む ARN と比べるので、key（usecase の名前）と ARN の形を固定する。
+  # run "outputs" と同じ理由で、key と ARN の形を固定する。
   assert {
     condition = keys(output.permissions_boundary_arns) == ["ops-notification"] && alltrue([
       for k, v in output.permissions_boundary_arns : can(regex("^arn:aws:iam::123456789012:policy/${var.project}-${var.env}-ci-boundary-${k}$", v))
@@ -191,5 +191,49 @@ run "wiring" {
   assert {
     condition     = one([for s in jsondecode(module.github_oidc.role_policies["apply"]).Statement : s.Resource if s.Sid == "WriteWorkloadApplyOutput"]) == "arn:aws:s3:::t4bp-dev-tfapply-123456789012-ap-northeast-1-an/*"
     error_message = "apply の role が、apply_output_bucket_arn の Bucket の object に apply の出力を書けません。"
+  }
+
+  assert {
+    condition     = !strcontains(module.github_oidc.workload_3_policy, "s3:PutBucketObjectLockConfiguration")
+    error_message = "env が dev の apply の role に、Object Lock の既定の保持の書き込みが渡っています。"
+  }
+}
+
+# env は内部の module の Object Lock の既定の保持の書き込みの有無へ渡る（deployment-identity/ADR-0201 決定13）。
+run "object_lock_wiring" {
+  command = apply
+
+  variables {
+    env                          = "log-archive"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    state_bucket_arn             = "arn:aws:s3:::tabp-log-archive-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-log-archive-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-log-archive-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = module.github_oidc.data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.github_oidc.workload_3_policy).Statement : s.Resource if s.Sid == "PutWorkloadObjectLock"]) == "arn:aws:s3:::tabp-log-archive-*"
+    error_message = "env が log-archive の apply の role に、Object Lock の既定の保持の書き込みが渡っていません。"
+  }
+}
+
+run "log_archive_wiring" {
+  command = apply
+
+  variables {
+    log_archive_account_id = "333333333333"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.github_oidc.workload_read_2_policy).Statement : s.Resource if s.Sid == "DescribeLogArchiveKeys"]) == "arn:aws:kms:ap-northeast-1:333333333333:key/*"
+    error_message = "log_archive_account_id が、内部の module の log-archive の鍵の DescribeKey へ渡っていません。"
   }
 }

@@ -59,7 +59,7 @@ Do NOT read git history, run diffs, or write any file until both values are conf
 
 - `<FROM_TAG>` exists on `origin` and is reachable from `HEAD`.
 - The working tree may be dirty, but only changes that are committed (i.e., between `<FROM_TAG>` and `HEAD`) will appear in the release notes. If `git status --porcelain` is non-empty, mention this to the user once before writing.
-- Do NOT work directly on a protected branch when committing the generated file (see Git rules in AGENTS.md). The protected set is `conditions.ref_name.include` in `.github/settings/branch-protection.json`, generated from `.github/settings/branches.json`. Use the current branch as-is for *reading* git state, but instruct the user to commit on an appropriate feature branch if they are currently on a protected branch.
+- Do NOT work directly on a protected branch when committing the generated file (see Git rules in AGENTS.md). The protected set is `conditions.ref_name.include` in `.github/settings/rulesets/common.json`, generated from `.github/settings/branches.json`. Use the current branch as-is for *reading* git state, but instruct the user to commit on an appropriate feature branch if they are currently on a protected branch.
 
 ## 変更してよい範囲
 
@@ -208,7 +208,7 @@ Rules for the content:
 
 - **Do not paste raw commit subjects.** Summarize them in human-readable Japanese sentences.
 - **Group by theme**, not by chronology.
-- **Reference concrete file paths or component names** when they help readers locate the change（例: `scripts/versions/`、`.github/settings/branch-protection.json`）。
+- **Reference concrete file paths or component names** when they help readers locate the change（例: `scripts/versions/`、`.github/settings/checks.json`）。
 - **Be honest about scope.** If a section has no content (e.g., no bug fixes), write `- 該当なし` rather than fabricating items.
 - **既存のノートがあれば、その文体に合わせる。** 無いなら、この回が見本になる。
 - **本文は 100 行程度に収める。「対応した issue」の節はこの行数に数えない。** 読者がリリースの

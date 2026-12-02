@@ -156,11 +156,33 @@ func Test_run(t *testing.T) {
 		{"enable-workflows に -only を渡せば usage で失敗する", []string{"enable-workflows", "-repo=o/r", "-only", "ruleset"}},
 		{"create-deploy-branch に -base を渡せば usage で失敗する", []string{"create-deploy-branch", "-repo=o/r", "-env", "x", "-base", "main"}},
 		{"deploy-branch-exists に -only を渡せば usage で失敗する", []string{"deploy-branch-exists", "-repo=o/r", "-env", "x", "-only", "ruleset"}},
+		{"delete-ruleset に -name が無ければ usage で失敗する", []string{"delete-ruleset", "-repo=o/r"}},
+		{"delete-ruleset に -env を渡せば usage で失敗する", []string{"delete-ruleset", "-repo=o/r", "-name", "old", "-env", "x"}},
+		{"ほかのサブコマンドに -name を渡せば usage で失敗する", []string{"drift", "-repo=o/r", "-name", "old"}},
 	}
 
 	t.Run("create-deploy-branch は -env が無ければ errDeployEnvArg", func(t *testing.T) {
 		t.Parallel()
 		require.ErrorIs(t, run([]string{"create-deploy-branch", "-repo=o/r"}, fixedWD(t.TempDir()), githubClient{token: "t"}, &bytes.Buffer{}), errDeployEnvArg)
+	})
+	t.Run("delete-ruleset は -repo が無ければ errNoRepo", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, run([]string{"delete-ruleset", "-name=old"}, fixedWD(t.TempDir()), githubClient{token: "t"}, &bytes.Buffer{}), errNoRepo)
+	})
+	t.Run("delete-ruleset は token が無ければ、問い合わせずに errNoToken", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, run([]string{"delete-ruleset", "-repo=o/r", "-name=old"}, fixedWD(t.TempDir()), githubClient{}, &bytes.Buffer{}), errNoToken)
+	})
+	t.Run("delete-ruleset は -repo と -name を受け付け、消すまで届く", func(t *testing.T) {
+		t.Parallel()
+		f, c := newFakeGitHub(t, map[string]fakeResponse{
+			rulesetListPath(1):              ok(`[{"id": 42, "name": "old", "source_type": "Repository"}]`),
+			"DELETE /repos/o/r/rulesets/42": {status: http.StatusNoContent},
+		})
+		var out bytes.Buffer
+		require.NoError(t, run([]string{"delete-ruleset", "-repo=o/r", "-name=old"}, fixedWD(writeRepo(t, syncedCommon)), c, &out))
+		require.Len(t, f.writes(), 1)
+		assert.Equal(t, http.MethodDelete, f.writes()[0].method)
 	})
 	t.Run("deploy-branch-exists は -env が無ければ errDeployEnvArg", func(t *testing.T) {
 		t.Parallel()
@@ -251,7 +273,7 @@ func Test_run(t *testing.T) {
 	})
 	t.Run("usage はすべてのサブコマンドを名指す", func(t *testing.T) {
 		t.Parallel()
-		for _, sub := range []string{"apply", "check", "drift", "sync", "source", "deploy-branch", "delete-labels", "create-labels", "enable-workflows", "create-deploy-branch", "deploy-branch-exists"} {
+		for _, sub := range []string{"apply", "check", "drift", "sync", "source", "deploy-branch", "delete-labels", "create-labels", "enable-workflows", "create-deploy-branch", "deploy-branch-exists", "delete-ruleset"} {
 			assert.Contains(t, errUsage.Error(), sub)
 		}
 	})
@@ -500,17 +522,6 @@ func Test_loadDesired(t *testing.T) {
 		_, err := loadDesired(root)
 		require.ErrorIs(t, err, errRulesetDrift)
 		assert.ErrorContains(t, err, deployMainFile)
-	})
-
-	t.Run("branch-protection.json が在れば、最後の ruleset として含める", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, syncedLegacy)
-		want, err := loadDesired(root)
-		require.NoError(t, err)
-		require.Len(t, want.Rulesets, 4)
-		assert.Equal(t, "branch-protection", want.Rulesets[3].Name)
-		assert.Equal(t, "branch-protection", want.Rulesets[3].Body["name"])
 	})
 
 	t.Run("宣言を読めなければ失敗する", func(t *testing.T) {
@@ -780,19 +791,6 @@ func Test_applyOrCheck(t *testing.T) {
 		assert.Equal(t, syncedLines, string(got))
 	})
 
-	t.Run("branch-protection.json が在れば、その include も生成し直し、件数に数える", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, rulesetFixture)
-		require.ErrorIs(t, applyOrCheck(root, true, &bytes.Buffer{}), errRulesetDrift)
-		var out bytes.Buffer
-		require.NoError(t, applyOrCheck(root, false, &out))
-		got, err := os.ReadFile(filepath.Join(root, legacyRulesetFile))
-		require.NoError(t, err)
-		assert.Equal(t, syncedLegacy, string(got))
-		assert.Contains(t, out.String(), "保護対象 3 件、ruleset 4 件、")
-	})
-
 	for _, dryRun := range []bool{false, true} {
 		t.Run(fmt.Sprintf("宣言に無い deploy-*.json があれば、dryRun=%t でも失敗し、何も書かない", dryRun), func(t *testing.T) {
 			t.Parallel()
@@ -954,19 +952,6 @@ func Test_drift(t *testing.T) {
 		routes[rulesetListPath(1)] = ok("[" + liveRulesetList + `, {"id": 10, "name": "lines", "source_type": "Repository"}]`)
 		_, c := newFakeGitHub(t, routes)
 		require.ErrorIs(t, drift(context.Background(), writeRepo(t, syncedCommon), c, repo, &bytes.Buffer{}), errAmbiguousRuleset)
-	})
-
-	t.Run("branch-protection.json が在れば、それも突き合わせる", func(t *testing.T) {
-		t.Parallel()
-		root := writeRepo(t, syncedCommon)
-		writeFile(t, root, legacyRulesetFile, syncedLegacy)
-		routes := liveRoutes(t)
-		routes[rulesetListPath(1)] = ok("[" + liveRulesetList + `, {"id": 6, "name": "branch-protection", "source_type": "Repository"}]`)
-		routes["GET /repos/o/r/rulesets/6"] = ok(liveBody(t, syncedLegacy, 6))
-		_, c := newFakeGitHub(t, routes)
-		var out bytes.Buffer
-		require.NoError(t, drift(context.Background(), root, c, repo, &out))
-		assert.Equal(t, "✅ repo-settings: o/r の ruleset 4 件と environment 6 件（実在 6 件）と Private Vulnerability Reporting が宣言どおりです\n", out.String())
 	})
 
 	t.Run("実態を読めなければ失敗する", func(t *testing.T) {

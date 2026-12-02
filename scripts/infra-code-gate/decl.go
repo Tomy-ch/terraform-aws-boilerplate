@@ -19,17 +19,17 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/adrdoc"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 	"golang.org/x/mod/modfile"
+	"gopkg.in/yaml.v3"
 )
 
 const (
-	defaultRulesetPath    = ".github/settings/branch-protection.json"
 	defaultCodeownersPath = ".github/CODEOWNERS"
-	// gateContext は検出の job が報告する required context です（ADR-0103 決定14）。
+	// gateContext は、required の検査の workflow に在る検出の job の id です（ADR-0103 決定14）。
 	gateContext = "infra-code-gate"
 )
 
@@ -40,7 +40,8 @@ var codeownerTargets = []string{
 	"conftest/hcl/",
 	".makefiles/terraform/infra-code.mk",
 	".makefiles/terraform/hcl-input.mk",
-	".github/settings/branch-protection.json",
+	".github/settings/checks.json",
+	".github/settings/rulesets/",
 	".github/CODEOWNERS",
 }
 
@@ -72,6 +73,7 @@ var (
 	errDuplicateKey = xerrors.New("宣言に同じキーが2回現れます")
 	errCodeowners   = xerrors.New("code owner の宣言に解釈できない行があります")
 	errGoSource     = xerrors.New("検出の道具の Go のソースを読めません")
+	errWorkflow     = xerrors.New("required の検査の workflow を読めません")
 )
 
 type document struct {
@@ -119,7 +121,7 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	fset := flag.NewFlagSet("decl", flag.ContinueOnError)
 	fset.SetOutput(out)
 	declPath := fset.String("decl", "", "許可リストの宣言のパス。Conftest の --data に渡すものと同じファイル")
-	rulesetPath := fset.String("ruleset", defaultRulesetPath, "保護設定の宣言のパス")
+	checksPath := fset.String("checks", checksdecl.File, "gate が呼ぶ検査の宣言のパス")
 	codeownersPath := fset.String("codeowners", defaultCodeownersPath, "code owner の宣言のパス")
 	repoFlag := fset.String("repo", repo, "リポジトリの root")
 	if err := fset.Parse(args); err != nil {
@@ -134,10 +136,7 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	contexts, err := requiredchecks.Read(filepath.Join(repo, *rulesetPath))
-	if xerrors.Is(err, requiredchecks.ErrNone) {
-		return xerrors.Wrapf(errNoInput, "%v", err)
-	}
+	contexts, unreachable, err := requiredJobs(repo, *checksPath)
 	if err != nil {
 		return err
 	}
@@ -150,6 +149,7 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	findings = append(unreachable, findings...)
 	workflows, err := gateWorkflows(repo)
 	if err != nil {
 		return err
@@ -173,6 +173,81 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	fmt.Fprintf(out, "✅ infra-code-gate decl: 型の分類 %d 行、許可リスト %d 項目、言語 %d 件、code owner の対象 %d 件を確認しました\n",
 		len(d.Types), len(d.Allowlist), len(d.Languages), len(targets))
 	return nil
+}
+
+// requiredJobs は、検査の宣言 checksPath（repo からの path）の required: true の検査の workflow を読み、その job の id を
+// 返します。gate はこれらの workflow を Pull Request の必須検査として呼ぶので、その job が required の context に当たる。
+// workflow_call で起動しない workflow は gate が呼べないので、その job を返さずに違反として返す。宣言を読めないことと
+// workflow を読めないことはエラー、required: true の検査が無いことは errNoInput にします。
+func requiredJobs(repo, checksPath string) ([]string, []lintreport.Finding, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(repo, checksPath)))
+	if err != nil {
+		return nil, nil, xerrors.Wrapf(checksdecl.ErrDecl, "%s: %v", checksPath, err)
+	}
+	decl, err := checksdecl.Parse(raw)
+	if xerrors.Is(err, checksdecl.ErrNoChecks) {
+		return nil, nil, xerrors.Wrapf(errNoInput, "%s: %v", checksPath, err)
+	}
+	if err != nil {
+		return nil, nil, xerrors.Wrapf(err, "%s", checksPath)
+	}
+	var workflows []string
+	for _, c := range decl.Checks {
+		if c.IsRequired() && !slices.Contains(workflows, c.Workflow) {
+			workflows = append(workflows, c.Workflow)
+		}
+	}
+	if len(workflows) == 0 {
+		return nil, nil, xerrors.Wrapf(errNoInput, "%s: required の検査がありません", checksPath)
+	}
+	slices.Sort(workflows)
+
+	var (
+		jobs     []string
+		findings []lintreport.Finding
+	)
+	for _, w := range workflows {
+		p := gateWorkflowDir + "/" + w
+		b, err := os.ReadFile(filepath.Clean(filepath.Join(repo, p)))
+		if err != nil {
+			return nil, nil, xerrors.Wrapf(errWorkflow, "%s: %v", p, err)
+		}
+		var doc struct {
+			On   yaml.Node `yaml:"on"`
+			Jobs yaml.Node `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return nil, nil, xerrors.Wrapf(errWorkflow, "%s: %v", p, err)
+		}
+		if doc.Jobs.Kind != yaml.MappingNode {
+			return nil, nil, xerrors.Wrapf(errWorkflow, "%s: jobs: が mapping ではありません", p)
+		}
+		if !hasEvent(&doc.On, "workflow_call") {
+			findings = append(findings, lintreport.Finding{File: p, Line: 1, Message: "required の検査の workflow に workflow_call がありません。gate が呼べないので、その job は required の検査になりません"})
+			continue
+		}
+		for i := 0; i+1 < len(doc.Jobs.Content); i += 2 {
+			jobs = append(jobs, doc.Jobs.Content[i].Value)
+		}
+	}
+	return jobs, findings, nil
+}
+
+// hasEvent は、workflow の on: の値（単一値・配列・マッピング）が event を含むかを返します。
+func hasEvent(on *yaml.Node, event string) bool {
+	switch on.Kind {
+	case yaml.ScalarNode:
+		return on.Value == event
+	case yaml.SequenceNode:
+		return slices.ContainsFunc(on.Content, func(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Value == event })
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			if on.Content[i].Value == event {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readDeclaration は宣言を読みます。未知のキーと重複したキーはエラーにします。宣言の読み手は Rego と
@@ -260,7 +335,8 @@ func checkDuplicateKeys(raw []byte) error {
 	return walk()
 }
 
-// checkDeclaration は、宣言を ADR・ファイルシステム・保護設定と突き合わせます（ADR-0103 決定12-15・18）。
+// checkDeclaration は、宣言を ADR・ファイルシステム・required の検査の job（contexts）と突き合わせます
+// （ADR-0103 決定12-15・18）。
 func checkDeclaration(repo, declPath string, d *declaration, contexts []string) ([]lintreport.Finding, error) {
 	var findings []lintreport.Finding
 	add := func(format string, args ...any) {
@@ -268,7 +344,7 @@ func checkDeclaration(repo, declPath string, d *declaration, contexts []string) 
 	}
 
 	if !slices.Contains(contexts, gateContext) {
-		add("required status check に %s がありません（ADR-0103 決定14）", gateContext)
+		add("required の検査の workflow に job %s がありません（ADR-0103 決定14）", gateContext)
 	}
 
 	for _, k := range sortedKeys(d.Types) {
@@ -291,7 +367,7 @@ func checkDeclaration(repo, declPath string, d *declaration, contexts []string) 
 		}
 		for _, c := range d.Languages[name].Contexts {
 			if !slices.Contains(contexts, c) {
-				add("言語 %s の context %s が required status check にありません（ADR-0103 決定18）", name, c)
+				add("言語 %s の context %s が required の検査の workflow の job にありません（ADR-0103 決定18）", name, c)
 			}
 		}
 	}
