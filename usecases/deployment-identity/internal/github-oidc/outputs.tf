@@ -53,3 +53,15 @@ output "identity_center_manage_role_arn" {
   # 受け手の permission set の作成を付与の後に置く（organization-baseline/ADR-0204 決定11）。
   depends_on = [aws_iam_role_policy_attachment.governance_3]
 }
+
+output "workload_policies" {
+  description = "env によらず apply と plan の role に付ける workload の customer managed policy と、ops-notification の boundary の文書（JSON。policy の名前の `<name_prefix>-ci-` の後を key にした map）。"
+  value = {
+    "apply-workload"            = aws_iam_policy.workload.policy
+    "apply-workload-read"       = aws_iam_policy.workload_read.policy
+    "apply-workload-2"          = aws_iam_policy.workload_2.policy
+    "apply-workload-read-2"     = aws_iam_policy.workload_read_2.policy
+    "apply-workload-3"          = aws_iam_policy.workload_3.policy
+    "boundary-ops-notification" = aws_iam_policy.boundary["ops-notification"].policy
+  }
+}

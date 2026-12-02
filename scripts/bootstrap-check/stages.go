@@ -240,7 +240,6 @@ func policyNames(v map[string]any, key string) ([]string, bool) {
 	return names, true
 }
 
-// tlsDenyPolicy は、Bucket Policy の文がすべて Deny で、TLS でない要求を拒む文が在ること。
 func tlsDenyPolicy(v map[string]any) bool {
 	stmts, ok := items(get(v, "Statement"))
 
@@ -315,8 +314,6 @@ func retentionDays(readFile func(string) ([]byte, error)) (int, string) {
 	return days, ""
 }
 
-// lifecycleRule は、lifecycle が規則1つで、全体に掛かり、版の保持 days 日、delete marker の掃除、未完了の
-// multipart の中止 1 日であること。
 func lifecycleRule(v map[string]any, days int) bool {
 	rule, ok := singleRule(v, "Rules")
 	if !ok {
@@ -345,11 +342,12 @@ func lifecycleRule(v map[string]any, days int) bool {
 	return ok && m
 }
 
-// keyPolicy は、state の鍵の Key Policy が7文で、アカウントへの委任と、role ごとに限った S3 経由の暗号操作だけで
-// あること。
+// keyPolicy は、state の鍵の Key Policy が8文で、アカウントへの委任と、role ごとに限った S3 経由の暗号操作だけで
+// あること。8文目は break-glass の role の、2つの root の state と lock file に限った暗号操作である（v1.0.0 まで、
+// 所有者が管理アカウントの2つの root を手元から apply するための例外）。 v1.0.0 で削除: #141
 func keyPolicy(v map[string]any, n names) bool {
 	stmts, ok := items(get(v, "Statement"))
-	if !ok || len(stmts) != 7 {
+	if !ok || len(stmts) != 8 {
 		return false
 	}
 
@@ -373,7 +371,14 @@ func keyPolicy(v map[string]any, n names) bool {
 		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock", pb+"/apply/*") &&
 		grant(n.apply, rw, "StringLike", sb+"/workload/terraform.tfstate", sb+"/workload/terraform.tfstate.tflock", ab+"/*") &&
 		grant(n.unlockIdentity, rd, "StringEquals", sb+"/identity/terraform.tfstate.tflock") &&
-		grant(n.unlock, rd, "StringEquals", sb+"/workload/terraform.tfstate.tflock")
+		grant(n.unlock, rd, "StringEquals", sb+"/workload/terraform.tfstate.tflock") &&
+		anyStatement(stmts,
+			fieldEq("Allow", "Effect"),
+			arrEq([]string{n.breakGlassRoleARN()}, false, "Principal", "AWS"),
+			arrEq(rw, true, "Action"),
+			arrEq([]string{sb + "/identity/terraform.tfstate", sb + "/identity/terraform.tfstate.tflock", sb + "/workload/terraform.tfstate", sb + "/workload/terraform.tfstate.tflock"}, true, "Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"),
+			fieldEq(via, "Condition", "StringEquals", "kms:ViaService"),
+		)
 }
 
 func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
@@ -475,7 +480,7 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 		}, "kms", "get-key-rotation-status", "--key-id", n.keyAlias)),
 		checkStep(expectDocument("Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
 			" の読み書きする object に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
-			" のそれぞれの lock file の復号の7文だけ", func(v map[string]any) bool {
+			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の8文だけ", func(v map[string]any) bool {
 			return keyPolicy(v, n)
 		}, "kms", "get-key-policy", "--key-id", n.keyAlias, "--policy-name", "default")),
 		checkStep(expectJSON("Chatbot の service-linked role の path が "+chatbotSLRPath, func(v map[string]any) bool {

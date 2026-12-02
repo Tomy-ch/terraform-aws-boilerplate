@@ -1,6 +1,7 @@
 package plan.organization_baseline_scp_test
 
 import data.plan.fixture
+import data.plan.lib
 import data.plan.organization_baseline_scp as p
 
 m := "module.o."
@@ -12,6 +13,7 @@ decl := {
 		"PolicyStaging": "module.o.aws_organizations_organizational_unit.top[\"PolicyStaging\"]",
 		"Prod": "module.o.aws_organizations_organizational_unit.workloads[\"Prod\"]",
 	},
+	"accounts": {"log-archive": {"address": "module.o.aws_organizations_account.this[\"log-archive\"]", "ou": "PolicyStaging"}},
 	"policies": {k: sprintf("module.o.aws_organizations_policy.this[%q]", [k]) | some k in policy_keys},
 	"attachments": {
 		"deny-leave-and-close": ["Root"],
@@ -21,6 +23,7 @@ decl := {
 		"deny-guardduty-stop": ["PolicyStaging"],
 		"deny-baseline-stop": ["PolicyStaging"],
 		"deny-enable-region": ["PolicyStaging"],
+		"protect-log-vault": ["PolicyStaging"],
 		"data-perimeter-prod-resources": ["PolicyStaging"],
 		"data-perimeter-org-principals": ["PolicyStaging"],
 		"data-perimeter-prod-principals": ["PolicyStaging"],
@@ -31,8 +34,45 @@ decl := {
 
 policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
-	"deny-baseline-stop", "deny-enable-region",
+	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
+]
+
+vault_exception := {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/tabp-log-archive-ci-apply"}}
+
+vault_bucket_actions := [
+	"s3:AllowVendedLogDeliveryForResource", "s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:DeleteBucketWebsite",
+	"s3:PutAccelerateConfiguration", "s3:PutAnalyticsConfiguration", "s3:PutBucketAcl", "s3:PutBucketCORS",
+	"s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketObjectLockConfiguration",
+	"s3:PutBucketOwnershipControls", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock", "s3:PutBucketVersioning",
+	"s3:PutBucketWebsite", "s3:PutEncryptionConfiguration", "s3:PutIntelligentTieringConfiguration",
+	"s3:PutInventoryConfiguration", "s3:PutLifecycleConfiguration", "s3:PutMetricsConfiguration",
+	"s3:PutReplicationConfiguration",
+]
+
+vault_log_actions := [
+	"logs:AssociateKmsKey", "logs:CreateDelivery", "logs:DeleteDataProtectionPolicy", "logs:DeleteDelivery", "logs:DeleteDeliveryDestination",
+	"logs:DeleteDeliveryDestinationPolicy", "logs:DeleteDeliverySource", "logs:DeleteLogGroup", "logs:DeleteLogStream",
+	"logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:PutDeliveryDestination",
+	"logs:PutDeliveryDestinationPolicy", "logs:PutDataProtectionPolicy", "logs:PutDeliverySource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy", "logs:PutSubscriptionFilter", "logs:PutTransformer",
+	"logs:UpdateDeliveryConfiguration",
+]
+
+vault_log_resources := [
+	"arn:aws:logs:*:*:delivery-destination:tabp-log-archive-audit*",
+	"arn:aws:logs:*:*:delivery-source:tabp-log-archive-audit*",
+	"arn:aws:logs:*:*:delivery:*",
+	"arn:aws:logs:*:*:log-group:tabp-log-archive-audit*",
+]
+
+# policies.tf の6つの文と同じ形。
+vault_statements := [
+	{"Sid": "Bucket", "Effect": "Deny", "Action": vault_bucket_actions, "Resource": "arn:aws:s3:::tabp-log-archive-audit-*", "Condition": object.union(vault_exception, {"Null": {"aws:AssumedRoot": "true"}})},
+	{"Sid": "Key", "Effect": "Deny", "Action": ["kms:CreateGrant", "kms:DisableKey", "kms:DisableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"], "Resource": "arn:aws:kms:*:*:key/*", "Condition": object.union(vault_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/tabp-log-archive-audit*"}})},
+	{"Sid": "Alias", "Effect": "Deny", "Action": ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], "Resource": "arn:aws:kms:*:*:alias/tabp-log-archive-audit*", "Condition": vault_exception},
+	{"Sid": "Log", "Effect": "Deny", "Action": vault_log_actions, "Resource": vault_log_resources, "Condition": vault_exception},
+	{"Sid": "ResourcePolicy", "Effect": "Deny", "Action": ["logs:DeleteResourcePolicy", "logs:PutResourcePolicy"], "Resource": "*", "Condition": object.union(vault_exception, {"StringEquals": {"aws:PrincipalAccount": "222222222222"}})},
+	{"Sid": "Alarm", "Effect": "Deny", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutLogAlarm", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"], "Resource": "arn:aws:cloudwatch:*:*:alarm:tabp-log-archive-audit*", "Condition": vault_exception},
 ]
 
 baseline_actions := [
@@ -59,6 +99,7 @@ valid_docs := {
 	"deny-guardduty-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": ["guardduty:DeleteDetector"], "Resource": "*"}]},
 	"deny-baseline-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": baseline_actions, "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-dev-ci-apply"]}}}]},
 	"deny-enable-region": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*"}]},
+	"protect-log-vault": {"Type": "SERVICE_CONTROL_POLICY", "Statement": vault_statements},
 	"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}}]},
 	"data-perimeter-org-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Org", "Effect": "Deny", "Principal": "*", "Action": ["s3:*", "sts:AssumeRole"], "Resource": "*", "Condition": {"StringNotEqualsIfExists": {"aws:PrincipalOrgID": "o-exampleorg1"}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
 	"data-perimeter-prod-principals": {"Type": "RESOURCE_CONTROL_POLICY", "Statement": [{"Sid": "Prod", "Effect": "Deny", "Principal": "*", "Action": ["s3:*"], "Resource": "*", "Condition": {"ForAllValues:StringNotLike": {"aws:PrincipalOrgPaths": concat("", [prod_path, "*"])}, "BoolIfExists": {"aws:PrincipalIsAWSService": "false"}}}]},
@@ -72,6 +113,7 @@ base := [
 	ou("PolicyStaging", "top", "ou-exam-staginga"),
 	ou("Prod", "workloads", "ou-exam-prodprod"),
 	change("module.b.aws_iam_role.this", "aws_iam_role", {"name": "tabp-break-glass", "path": "/break-glass/"}),
+	change("module.o.aws_organizations_account.this[\"log-archive\"]", "aws_organizations_account", {"id": "222222222222", "parent_id": "ou-exam-staginga"}),
 ]
 
 policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]", [key]), "aws_organizations_policy", {
@@ -412,10 +454,9 @@ test_violation_baseline_stop_other_condition if {
 	fixture.has("[PLAN-ORG-09] deny-baseline-stop の条件 StringNotEquals", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
-# メンバーアカウント。立ち上げを終えたアカウントへの付け先は env の名前で読む。
 account_decl := object.union(decl, {
 	"organizational_units": object.union(decl.organizational_units, {"Security": "module.o.aws_organizations_organizational_unit.top[\"Security\"]"}),
-	"accounts": {"security": {"address": "module.o.aws_organizations_account.this[\"security\"]", "ou": "Security"}},
+	"accounts": object.union(decl.accounts, {"security": {"address": "module.o.aws_organizations_account.this[\"security\"]", "ou": "Security"}}),
 	"policies": object.union(decl.policies, {"deny-bootstrap-role": "module.o.aws_organizations_policy.this[\"deny-bootstrap-role\"]"}),
 	"attachments": object.union(decl.attachments, {"deny-bootstrap-role": ["security"]}),
 })
@@ -453,4 +494,153 @@ test_violation_account_ou_not_declared if {
 
 test_violation_declared_account_missing if {
 	fixture.has("[PLAN-ORG-00] 宣言した module.o.aws_organizations_account.this[\"security\"]", p.deny) with input as valid with data.policy_plan as {"organization_baseline": account_decl}
+}
+
+vault_with(i, statement) := object.union(valid_docs, {"protect-log-vault": {
+	"Type": "SERVICE_CONTROL_POLICY",
+	"Statement": [x | some j, s in vault_statements; x := {true: statement, false: s}[i == j]],
+}})
+
+# object.union は入れ子を混ぜるので、置き換えはこれで行う。
+with_key(o, k, v) := object.union(object.remove(o, [k]), {k: v})
+
+vault_has(docs, text) if {
+	fixture.has(text, p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_vault_missing_action if {
+	docs := object.union(valid_docs, {"protect-log-vault": {
+		"Type": "SERVICE_CONTROL_POLICY",
+		"Statement": [with_key(s, "Action", []) | some s in vault_statements],
+	}})
+	msgs := p.deny with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	every s in vault_statements {
+		every a in lib.as_array(s.Action) {
+			some m in msgs
+			startswith(m, sprintf("[PLAN-ORG-11] protect-log-vault が %s を", [lower(a)]))
+		}
+	}
+}
+
+test_violation_vault_allow if {
+	vault_has(vault_with(2, object.union(vault_statements[2], {"Effect": "Allow"})), "[PLAN-ORG-11] protect-log-vault が kms:deletealias を alias について")
+}
+
+test_violation_vault_narrow_resource if {
+	every i, r in {
+		0: "arn:aws:s3:::tabp-log-archive-audit-111111111111-ap-northeast-1-an",
+		2: "arn:aws:kms:*:*:alias/tabp-log-archive-audit",
+		5: "arn:aws:cloudwatch:*:*:alarm:tabp-log-archive-audit-111111111111-ap-northeast-1-an-delivery-stalled",
+	} {
+		vault_has(vault_with(i, object.union(vault_statements[i], {"Resource": r})), "[PLAN-ORG-11] protect-log-vault が")
+	}
+	vault_has(vault_with(3, object.union(vault_statements[3], {"Resource": [r | some r in vault_log_resources; r != "arn:aws:logs:*:*:delivery:*"]})), "[PLAN-ORG-11] protect-log-vault が logs:deletedelivery を delivery について")
+}
+
+test_violation_vault_other_project_prefix if {
+	vault_has(vault_with(0, object.union(vault_statements[0], {"Resource": "arn:aws:s3:::tabp-security-audit-*"})), "[PLAN-ORG-11] protect-log-vault が s3:deletebucket を bucket について")
+}
+
+test_violation_vault_exception if {
+	every v in [
+		bg_pattern, "arn:aws:iam::*:role/*", "arn:aws:iam::*:role/tabp-*-ci-apply",
+		"arn:aws:iam::*:role/tabp-security-ci-apply", "arn:aws:iam::*:role/tabp-log-archive-ci-apply-identity",
+	] {
+		vault_has(vault_with(5, object.union(vault_statements[5], {"Condition": {"ArnNotLike": {"aws:PrincipalArn": [v]}}})), "[PLAN-ORG-11] protect-log-vault の条件 ArnNotLike")
+	}
+}
+
+test_violation_vault_key_without_alias_condition if {
+	vault_has(vault_with(1, with_key(vault_statements[1], "Condition", vault_exception)), "[PLAN-ORG-11] protect-log-vault が kms:putkeypolicy を key について")
+}
+
+test_violation_vault_key_other_alias if {
+	c := object.union(vault_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/tabp-*"}})
+	vault_has(vault_with(1, object.union(vault_statements[1], {"Condition": c})), "[PLAN-ORG-11] protect-log-vault の条件 ForAnyValue:StringLike")
+}
+
+test_violation_vault_resource_policy_other_account if {
+	every c in [
+		object.union(vault_exception, {"StringEquals": {"aws:PrincipalAccount": "111111111111"}}),
+		object.union(vault_exception, {"StringEquals": {"aws:ResourceAccount": "222222222222"}}),
+	] {
+		vault_has(vault_with(4, object.union(vault_statements[4], {"Condition": c})), "[PLAN-ORG-11] protect-log-vault の条件 StringEquals")
+	}
+}
+
+test_violation_vault_resource_policy_without_account if {
+	vault_has(vault_with(4, with_key(vault_statements[4], "Condition", vault_exception)), "[PLAN-ORG-11] protect-log-vault が logs:putresourcepolicy を resource-policy について")
+}
+
+test_violation_vault_log_archive_account_unknown if {
+	d := with_key(decl, "accounts", {})
+	fixture.has("[PLAN-ORG-11] protect-log-vault の条件 StringEquals", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+}
+
+test_violation_vault_condition_narrows_statement if {
+	c := object.union(vault_statements[0].Condition, {"StringEquals": {"aws:PrincipalAccount": "222222222222"}})
+	vault_has(vault_with(0, object.union(vault_statements[0], {"Condition": c})), "[PLAN-ORG-11] protect-log-vault が s3:putbucketpolicy を bucket について")
+}
+
+test_violation_vault_null_other_key if {
+	c := object.union(vault_exception, {"Null": {"aws:MultiFactorAuthAge": "true"}})
+	vault_has(vault_with(0, object.union(vault_statements[0], {"Condition": c})), "[PLAN-ORG-11] protect-log-vault の条件 Null")
+}
+
+test_violation_vault_bucket_blocks_assume_root if {
+	vault_has(vault_with(0, with_key(vault_statements[0], "Condition", vault_exception)), "[PLAN-ORG-04] SCP protect-log-vault が、sts:AssumeRoot の回復の Action s3:putbucketpolicy")
+}
+
+test_violation_vault_not_declared if {
+	d := with_key(decl, "policies", object.remove(decl.policies, ["protect-log-vault"]))
+	fixture.has("[PLAN-ORG-00] 宣言の policies に protect-log-vault がありません", p.deny) with input as valid with data.policy_plan as {"organization_baseline": d}
+}
+
+test_violation_vault_without_exception if {
+	every i, s in vault_statements {
+		c := object.remove(s.Condition, ["ArnNotLike"])
+		vault_has(vault_with(i, with_key(s, "Condition", c)), "[PLAN-ORG-11] protect-log-vault が")
+	}
+}
+
+test_violation_vault_empty_condition_values if {
+	vault_has(vault_with(1, with_key(vault_statements[1], "Condition", object.union(vault_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": []}}))), "[PLAN-ORG-11] protect-log-vault の条件 ForAnyValue:StringLike")
+	vault_has(vault_with(5, with_key(vault_statements[5], "Condition", {"ArnNotLike": {"aws:PrincipalArn": []}})), "[PLAN-ORG-11] protect-log-vault の条件 ArnNotLike")
+}
+
+test_violation_vault_project_mismatch if {
+	vault_has(vault_with(0, with_key(vault_statements[0], "Resource", "arn:aws:s3:::a-log-archive-audit-*")), "[PLAN-ORG-11] protect-log-vault が s3:deletebucket を bucket について")
+	vault_has(vault_with(1, with_key(vault_statements[1], "Condition", object.union(vault_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/zzz-log-archive-audit*"}}))), "[PLAN-ORG-11] protect-log-vault の条件 ForAnyValue:StringLike")
+	vault_has(vault_with(5, with_key(vault_statements[5], "Condition", {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/zzz-log-archive-ci-apply"}})), "[PLAN-ORG-11] protect-log-vault の例外の role から project が1つに決まりません")
+}
+
+test_violation_vault_extra_operator_narrows if {
+	every i in [1, 2, 3, 4, 5] {
+		s := vault_statements[i]
+		c := object.union(s.Condition, {"Null": {"aws:AssumedRoot": "true"}})
+		vault_has(vault_with(i, with_key(s, "Condition", c)), "[PLAN-ORG-11] protect-log-vault が")
+	}
+	every i in [2, 3, 5] {
+		s := vault_statements[i]
+		c := object.union(s.Condition, {"StringEquals": {"aws:PrincipalAccount": "222222222222"}})
+		vault_has(vault_with(i, with_key(s, "Condition", c)), "[PLAN-ORG-11] protect-log-vault が")
+	}
+}
+
+test_violation_vault_condition_shapes if {
+	vault_has(vault_with(0, with_key(vault_statements[0], "Condition", object.union(vault_exception, {"Null": {"aws:AssumedRoot": "false"}}))), "[PLAN-ORG-11] protect-log-vault の条件 Null")
+	vault_has(vault_with(5, with_key(vault_statements[5], "Condition", {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/tabp-log-archive-ci-apply", "aws:SourceIp": "192.0.2.0/24"}})), "[PLAN-ORG-11] protect-log-vault の条件 ArnNotLike")
+	vault_has(vault_with(1, with_key(vault_statements[1], "Condition", object.union(vault_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/tabp-log-archive-audit*", "aws:TagKeys": "x"}}))), "[PLAN-ORG-11] protect-log-vault の条件 ForAnyValue:StringLike")
+	vault_has(vault_with(4, with_key(vault_statements[4], "Condition", object.union(vault_exception, {"StringEquals": {"aws:PrincipalAccount": ["222222222222", "111111111111"]}}))), "[PLAN-ORG-11] protect-log-vault の条件 StringEquals")
+}
+
+test_violation_vault_log_archive_id_not_known if {
+	account := "module.o.aws_organizations_account.this[\"log-archive\"]"
+	changes := array.concat([c | some c in base; c.address != account], [change(account, "aws_organizations_account", {"id": null, "parent_id": "ou-exam-staginga"})])
+	inp := fixture.plan(array.concat(array.concat(changes, [policy(k, d) | some k, d in valid_docs]), valid_attachments))
+	fixture.has("[PLAN-ORG-11] protect-log-vault の条件 StringEquals", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_vault_empty_statement if {
+	vault_has(with_key(valid_docs, "protect-log-vault", {"Type": "SERVICE_CONTROL_POLICY", "Statement": []}), "[PLAN-ORG-11] protect-log-vault が s3:deletebucket を bucket について")
 }

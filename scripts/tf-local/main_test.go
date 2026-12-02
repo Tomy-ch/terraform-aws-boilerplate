@@ -837,6 +837,12 @@ func Test_exitCode(t *testing.T) {
 		"CI の段の未完":               errCIUnfinish,
 		"drift がある":              errDriftFound,
 		"apply と重なった drift":      errDriftInconclusive,
+		// 手元の apply の入口。 v1.0.0 で削除: #141
+		"未コミットの変更":                errLocalDirty,
+		"git が無視する Terraform の入力": errLocalIgnored,
+		"線から辿れない HEAD":            errLocalUnreachable,
+		"break-glass でない呼び出し元":    errLocalCaller,
+		"plan の後の変化":              errLocalStale,
 	}
 	assert.Len(t, verdicts, len(want), "verdicts の件数が独立の一覧と合わない")
 	for name, err := range want {
@@ -846,24 +852,27 @@ func Test_exitCode(t *testing.T) {
 		})
 	}
 	for name, err := range map[string]error{
-		"道具を起動できないのは 2":          toolrun.ErrTool,
-		"立ち上げを閉じる順序の入力を読めないのは 2": bootstrapclose.ErrInput,
-		"init の失敗は 2":            errLocalInit,
-		"aws の失敗は 2":             errLocalAWS,
-		"state を読めないのは 2":        errLocalState,
-		"使い方の誤りは 2":              errUsage,
-		"作業ディレクトリの誤りは 2":         workdir.ErrInvalid,
-		"plan の JSON の誤りは 2":     errPlanJSON,
-		"plan が0件なのは 2":          errPlanEmpty,
-		"CI の init の失敗は 2":       errCIInit,
-		"region の不一致は 2":         errRegionMismatch,
-		"Policy の規則の評価が0件なのは 2":  policyresult.ErrEmpty,
-		"Policy の評価の件数の食い違いは 2":  policyresult.ErrCount,
-		"判定に届かない CI の段は 2":       errCINotEstablished,
-		"権限を評価できないのは 2":          errCIPermissionsRun,
-		"drift の木を決められないのは 2":    errDriftTarget,
-		"一覧を読めない drift の判定は 2":   errDriftOwned,
-		"drift の報告の入力を読めないのは 2":  errDriftReport,
+		"道具を起動できないのは 2":               toolrun.ErrTool,
+		"立ち上げを閉じる順序の入力を読めないのは 2":      bootstrapclose.ErrInput,
+		"init の失敗は 2":                 errLocalInit,
+		"aws の失敗は 2":                  errLocalAWS,
+		"state を読めないのは 2":             errLocalState,
+		"使い方の誤りは 2":                   errUsage,
+		"作業ディレクトリの誤りは 2":              workdir.ErrInvalid,
+		"plan の JSON の誤りは 2":          errPlanJSON,
+		"plan が0件なのは 2":               errPlanEmpty,
+		"CI の init の失敗は 2":            errCIInit,
+		"region の不一致は 2":              errRegionMismatch,
+		"Policy の規則の評価が0件なのは 2":       policyresult.ErrEmpty,
+		"Policy の評価の件数の食い違いは 2":       policyresult.ErrCount,
+		"判定に届かない CI の段は 2":            errCINotEstablished,
+		"権限を評価できないのは 2":               errCIPermissionsRun,
+		"drift の木を決められないのは 2":         errDriftTarget,
+		"一覧を読めない drift の判定は 2":        errDriftOwned,
+		"線とデプロイブランチの ref を決められないのは 2": errLocalRefs,     // v1.0.0 で削除: #141
+		"作業ツリーを git から決められないのは 2":     errLocalGit,      // v1.0.0 で削除: #141
+		"apply できる plan が無いのは 2":      errLocalNotReady, // v1.0.0 で削除: #141
+		"drift の報告の入力を読めないのは 2":       errDriftReport,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

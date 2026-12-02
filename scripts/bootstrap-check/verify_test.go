@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +29,6 @@ func testNames(executor string) names {
 	return newNames(verifyOptions{project: testProject, region: testRegion, executor: executor}, testAccount)
 }
 
-// s3Key は、所有者を確かめる s3api の呼び出しの引数列。
 func s3Key(sub, bucket string, extra ...string) string {
 	return jsonKey(append([]string{"s3api", sub, "--bucket", bucket, "--expected-bucket-owner", testAccount}, extra...)...)
 }
@@ -205,6 +205,23 @@ func Test_names_roleARN(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", testNames("").roleARN("apply"))
+}
+
+// v1.0.0 で削除: #141
+func Test_names_breakGlassRoleARN(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass", testNames("").breakGlassRoleARN())
+
+	// 写しと正本のずれを検出する検査は、正本の実物を読んでよい（ADR-0702 決定17）。
+	t.Run("usecases/organization-baseline の break-glass の path と名前の規則と一致する", func(t *testing.T) {
+		t.Parallel()
+
+		tf, err := os.ReadFile(filepath.Join("..", "..", "usecases", "organization-baseline", "main.tf"))
+		require.NoError(t, err)
+		assert.Regexp(t, `break_glass_path\s*=\s*"/break-glass/"`, string(tf))
+		assert.Regexp(t, `break_glass_role_name\s*=\s*"\$\{var\.project\}-break-glass"`, string(tf))
+	})
 }
 
 func Test_names_policyARN(t *testing.T) {

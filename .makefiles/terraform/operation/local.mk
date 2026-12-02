@@ -4,6 +4,8 @@
 ## profile（TF_BOOTSTRAP_PROFILE）を使い、段をまたぐ確認の入口は PROFILE= を受ける（ADR-0702 決定26）。
 ## 呼び出し元の環境変数の資格情報は使わない。apply と、-target を通せる
 ## 口は持たない（ADR-0601 決定3-5、ADR-0202 決定7）。root を足す変更が、その root の init / plan を足す。
+## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントの root を break-glass の role の session で
+## plan して apply する入口（local-plan-admin-*・local-apply-admin-*）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
 ##
 ## 値の算出と検証、aws と terraform の起動は scripts/tf-local が段ごとに持ち、ここは段を起動する順だけを持つ
 ## （ADR-0702 決定3・24・25）。段の間の値は tmp/local/ の state のファイルで渡す。
@@ -57,7 +59,7 @@ sso-login bootstrap-verify ci-trail: export LOCAL_PROFILE = $(call literal_value
 sso-login:
 	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); env $$unset_env $(call RUN_SCRIPT_HOST_ARGS,tf-local) sso-login -profile "$$LOCAL_PROFILE"
 
-# STAGE・BOOTSTRAP_EXECUTOR・POLICY_SOURCE と、下の RUN・ATTEMPT・MEMBER_PROFILE・RAW・PARTIAL は、環境変数から取らず、
+# STAGE・BOOTSTRAP_EXECUTOR・POLICY_SOURCE と、下の RUN・ATTEMPT・MEMBER_PROFILE・RAW・SINCE・PARTIAL は、環境変数から取らず、
 # コマンドラインで渡されたときだけ値を持つ。
 STAGE :=
 BOOTSTRAP_EXECUTOR :=
@@ -73,10 +75,12 @@ RUN :=
 ATTEMPT :=
 MEMBER_PROFILE :=
 RAW :=
+# 空なら -since を渡さず、ci-trail の既定（24時間）で引く。
+SINCE :=
 
-.PHONY: ci-trail ## CI の run が AWS で拒まれた・失敗した呼び出しを CloudTrail から引く（PROFILE=<読み取り専用の主体の profile> RUN=<run ID> ATTEMPT=<n>、メンバーは MEMBER_PROFILE=）
+.PHONY: ci-trail ## CI の run が AWS で拒まれた・失敗した呼び出しを CloudTrail から引く（PROFILE=<読み取り専用の主体の profile> RUN=<run ID> ATTEMPT=<n>、24時間より前の run は SINCE=<Go の期間。例 72h>、メンバーは MEMBER_PROFILE=）
 ci-trail:
-	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,ci-trail) -run "$(RUN)" -attempt "$(ATTEMPT)" -root-region "$$region" -regions-file "$(TF_BASE)/modules/default-regions/outputs.tf"$(if $(MEMBER_PROFILE), -member-profile "$(MEMBER_PROFILE)")$(if $(filter 1,$(RAW)), -raw)
+	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,ci-trail) -run "$(RUN)" -attempt "$(ATTEMPT)" -root-region "$$region" -regions-file "$(TF_BASE)/modules/default-regions/outputs.tf"$(if $(SINCE), -since "$(SINCE)")$(if $(MEMBER_PROFILE), -member-profile "$(MEMBER_PROFILE)")$(if $(filter 1,$(RAW)), -raw)
 
 # terraform show は AWS を呼ばないので、環境変数は引き継がず、
 # terraform が動くのに要る PATH と HOME だけを渡す。
@@ -91,3 +95,49 @@ bootstrap-check-plan:
 	@umask 077; mkdir -p "$(BOOTSTRAP_CHECK_OUT)"
 	@umask 077; $(call TF_LOCAL,plan-header) > "$(BOOTSTRAP_CHECK_OUT)/header.txt"
 	@set -o pipefail; env -i PATH="$$PATH" HOME="$$HOME" TF_CLI_CONFIG_FILE=/dev/null CHECKPOINT_DISABLE=1 $(TF_BIN) -chdir="$(TF_BASE)/env/admin/identity" show -json "$(abspath $(PLAN))" | $(call RUN_SCRIPT_HOST,bootstrap-check,plan $(PARTIAL) -header-file "$(BOOTSTRAP_CHECK_OUT)/header.txt" -)
+
+# 所有者だけが、昇格を待たずに管理アカウントの root を手元から当てる入口。profile は所有者が aws login の session から
+# break-glass の role を引き受けるように置き、呼び出し元がその role でなければ init の前に落ちる。plan の全文は
+# TF_LOCAL_APPLY_DIR（所有者だけが開ける）にだけ残す。 v1.0.0 で削除: #141
+TF_LOCAL_BREAKGLASS_PROFILE := $(TF_LOCAL_PROJECT)-admin-breakglass
+TF_LOCAL_APPLY_DIR = $(TF_LOCAL_STATE_DIR)/apply
+TF_LOCAL_APPLY_STATE = $(TF_LOCAL_APPLY_DIR)/$(1)-$(2).json
+
+# $(1)=env $(2)=root $(3)=Policy の名前空間。どの段が落ちても、そこで止まる。 v1.0.0 で削除: #141
+define TF_LOCAL_APPLY_PLAN
+@umask 077; mkdir -p "$(TF_LOCAL_APPLY_DIR)"
+@umask 077; $(call TF_LOCAL,plan-header) > "$(TF_LOCAL_APPLY_DIR)/$(1)-$(2).header"
+@$(call TF_LOCAL,ci-prepare -mode local -project $(TF_LOCAL_PROJECT) -env $(1) -root $(2) -profile $(TF_LOCAL_BREAKGLASS_PROFILE) -base "$(TF_BASE)" -header "$(TF_LOCAL_APPLY_DIR)/$(1)-$(2).header" -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,local-tree -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,ci-init -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,ci-plan -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,ci-policy -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))" -work $(TF_LOCAL_APPLY_DIR)/policy -policy $(POLICY_PLAN_DIR) -decl $(POLICY_PLAN_DECL) -layer $(POLICY_LAYER_DECL) $(foreach ns,$(3),-namespace $(ns)))
+@$(call TF_LOCAL,local-seal -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+endef
+
+# $(1)=env $(2)=root。local-apply は apply を起動する前に state を消す。 v1.0.0 で削除: #141
+define TF_LOCAL_APPLY
+@$(call TF_LOCAL,local-caller -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,local-verify -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,local-apply -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+endef
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-admin-identity ## [所有者] 管理アカウントの identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-admin-identity: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,admin,identity,$(POLICY_NAMESPACES_ADMIN_IDENTITY))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-admin-identity ## [所有者] local-plan-admin-identity が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-admin-identity:
+	$(call TF_LOCAL_APPLY,admin,identity)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-admin-workload ## [所有者] 管理アカウントの workload root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-admin-workload: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,admin,workload,$(POLICY_NAMESPACES_ADMIN_WORKLOAD))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-admin-workload ## [所有者] local-plan-admin-workload が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-admin-workload:
+	$(call TF_LOCAL_APPLY,admin,workload)

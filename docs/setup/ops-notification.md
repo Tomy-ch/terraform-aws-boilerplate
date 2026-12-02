@@ -31,7 +31,7 @@ make setup-ops-notification-chatbot-role-check PROFILE=<そのアカウントの
 
 ### 3.1 通知を受ける channel を用意する
 
-1. Slack で、通知を受ける channel を作る。アカウントごとに別の channel にする。通知はアカウントを越えない
+1. Slack で、通知を受ける channel を作る。channel はアカウントごとに分けても、複数のアカウントで1つを共有してもよい。共有するときは、各 env の root に同じ ID を書き、channel を作るのは最初の1回だけにする。Chatbot の構成はアカウントごとに作られ、アカウントを越えない
 2. 名前は `#<project>-aws-<env>-ops` を勧める。`<project>` は env の root が usecase に渡す `project` の値、`<env>` は env の名前（`admin`・`security`・`log-archive`・`sandbox`・`dev`・`stg`・`prd`）を略さずに書く
    - `aws` で、AWS からの通知の channel だとわかり、ほかの用途の channel と紛れない
    - `<project>` で始まるので、channel の一覧でまとまる
