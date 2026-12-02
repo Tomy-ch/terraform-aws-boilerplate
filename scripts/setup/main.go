@@ -62,6 +62,8 @@
 //	                         env/log-archive。Bucket Policy の文はその module の source の policy.tf から読む）
 //	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
 //	                         ARN では通り、key の ARN では拒まれる
+//	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
+//	                         （COMPLIANCE・retention_days の日数）で、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
 //
 // env の一覧、OU の階層、メールの形、break-glass の user と role と password policy、委任管理者のサービスの主体、
 // ops-notification の Topic と Chatbot の構成の名前と Chatbot の region、dns-zone の env の一覧と zone の名前と
@@ -318,6 +320,12 @@ var entries = map[string]entry{
 		terraform: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkAuditVault(o, c, t.out)
+		},
+	},
+	"audit-writer-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditWriter(o, c, t.out)
 		},
 	},
 	"audit-describe-key-check": {

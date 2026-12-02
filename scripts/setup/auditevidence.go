@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -36,6 +37,8 @@ var (
 	auditConfigSid = regexp.MustCompile(`^AWSConfigBucketDelivery[0-9]{12}$`)
 	auditPlainSid  = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
 	callerARN      = regexp.MustCompile(`^arn:([a-z-]+):[a-z]+::([0-9]{12}):(.+)$`)
+	// organizationID は組織の ID の形（writers.cloudtrail_organization_trail.organization_id の validation と同じ）。
+	organizationID = regexp.MustCompile(`^o-[a-z0-9]{10,32}$`)
 )
 
 type auditCaller struct {
@@ -336,7 +339,7 @@ func checkAuditVault(o options, c *client, w io.Writer) error {
 	steps := []func() error{
 		func() error { return checkAuditObjectLock(c, r, v, d.days) },
 		func() error { return checkAuditBucketPolicy(c, r, v, d) },
-		func() error { return checkAuditAlarm(c, r, v) },
+		func() error { return checkAuditAlarm(c, r, v, "ALARM", "書き手の配信の前") },
 		func() error { return checkAuditDelivery(c, r, v) },
 	}
 
@@ -468,7 +471,7 @@ func auditPublicSid(sid string) string {
 	return sid
 }
 
-func checkAuditAlarm(c *client, r *report, v auditVault) error {
+func checkAuditAlarm(c *client, r *report, v auditVault, state, when string) error {
 	var resp struct {
 		Alarms *[]struct {
 			Name         string   `json:"AlarmName"`
@@ -496,7 +499,7 @@ func checkAuditAlarm(c *client, r *report, v auditVault) error {
 	}
 
 	a := alarms[0]
-	r.check(a.State == "ALARM", "alarm の状態が ALARM（書き手の配信の前）")
+	r.check(a.State == state, "alarm の状態が "+state+"（"+when+"）")
 	topic := []string{v.topicARN}
 	r.check(a.Enabled && slices.Equal(a.Actions, topic) && slices.Equal(a.OKActions, topic) && slices.Equal(a.InsufActions, topic),
 		"alarm の action が有効で、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけ")
@@ -628,4 +631,136 @@ func checkAuditDescribeKey(o options, c *client, w io.Writer) error {
 	r.check(denied, "key の ARN の DescribeKey が AccessDeniedException で拒まれる（Key Policy と IAM の拒否は区別しない）")
 
 	return r.result()
+}
+
+// auditTrailPrefix は、組織の trail が組織の ID の下に配信する object の key の接頭辞（CloudTrail の組織の trail の
+// 配信先の形。Bucket Policy の AWSCloudTrailOrganizationWrite の文の Resource と同じ）。
+func auditTrailPrefix(orgID string) string {
+	return "AWSLogs/" + orgID + "/"
+}
+
+// auditRetentionSlack は、object の保持の期限と、作成の時刻に既定の保持の日数を足した時刻の、許す差。
+const auditRetentionSlack = time.Hour
+
+// checkAuditWriter は、log-archive のアカウントの資格情報で、書き手が配信を始めた後の保管庫を確かめる
+// （docs/setup/audit-evidence.md「書き手の後の確認」）。配信された object が無ければ NG にする（書き手がまだ配信して
+// いないことを確認に通さない）。
+func checkAuditWriter(o options, c *client, w io.Writer) error {
+	d, err := readAuditDecl(o)
+	if err != nil {
+		return err
+	}
+
+	la, err := readCaller(c)
+	if err != nil {
+		return err
+	}
+
+	var org struct {
+		Organization struct {
+			ID string `json:"Id"`
+		} `json:"Organization"`
+	}
+
+	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
+		return err
+	}
+
+	if !organizationID.MatchString(org.Organization.ID) {
+		return xerrors.Wrap(errAWSResponse, "organizations describe-organization: 組織の ID を読めません")
+	}
+
+	v := auditNames(o.project, o.region, la)
+	r := newReport(w, "log-archive の証跡の保管庫（書き手の後の確認）")
+
+	if err := checkAuditObjectRetention(c, r, v, auditTrailPrefix(org.Organization.ID), d.days); err != nil {
+		return err
+	}
+
+	if err := checkAuditAlarm(c, r, v, "OK", "書き手の配信の後"); err != nil {
+		return err
+	}
+
+	return r.result()
+}
+
+// checkAuditObjectRetention は、prefix の下の key の辞書順で最初の object を読み、その保持が既定の保持（COMPLIANCE・days
+// 日）であることを確かめる。object の key と組織の ID は出力に載せない（aws の失敗の文も、code と操作の名前だけにする）。
+func checkAuditObjectRetention(c *client, r *report, v auditVault, prefix string, days int) error {
+	var list struct {
+		KeyCount *int `json:"KeyCount"`
+		Contents []struct {
+			Key          string `json:"Key"`
+			LastModified string `json:"LastModified"`
+		} `json:"Contents"`
+	}
+
+	if err := c.read(&list, "s3api", "list-objects-v2", "--bucket", v.bucket, "--prefix", prefix, "--max-keys", "1", "--no-paginate"); err != nil {
+		return auditQuiet("s3api list-objects-v2", err)
+	}
+
+	if list.KeyCount == nil || *list.KeyCount != len(list.Contents) || *list.KeyCount > 1 {
+		return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: KeyCount と Contents を読めません")
+	}
+
+	r.check(len(list.Contents) == 1, "組織の trail が配信した object が在る（AWSLogs/<組織の ID>/ の下）")
+
+	if len(list.Contents) == 0 {
+		return nil
+	}
+
+	obj := list.Contents[0]
+
+	created, err := time.Parse(time.RFC3339Nano, obj.LastModified)
+	if err != nil || !strings.HasPrefix(obj.Key, prefix) || obj.Key == prefix {
+		return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: object の key か LastModified を読めません")
+	}
+
+	var ret struct {
+		Retention *struct {
+			Mode  string `json:"Mode"`
+			Until string `json:"RetainUntilDate"`
+		} `json:"Retention"`
+	}
+
+	found, err := c.readOptional("NoSuchObjectLockConfiguration", &ret, "s3api", "get-object-retention", "--bucket", v.bucket, "--key", obj.Key)
+	if err != nil {
+		return auditQuiet("s3api get-object-retention", err)
+	}
+
+	if found && ret.Retention == nil {
+		return xerrors.Wrap(errAWSResponse, "s3api get-object-retention: Retention がありません")
+	}
+
+	r.check(found, "object に保持が付く")
+
+	if !found {
+		return nil
+	}
+
+	until, err := time.Parse(time.RFC3339Nano, ret.Retention.Until)
+	if err != nil {
+		return xerrors.Wrap(errAWSResponse, "s3api get-object-retention: RetainUntilDate を読めません")
+	}
+
+	want := created.AddDate(0, 0, days)
+	r.check(ret.Retention.Mode == auditRetentionMode, "object の保持の mode が "+auditRetentionMode)
+	r.check(until.Sub(want).Abs() < auditRetentionSlack, fmt.Sprintf("object の保持の期限が、作成から %d 日（env の root の retention_days）", days))
+
+	return nil
+}
+
+// auditQuiet は、aws の失敗の文を code と操作の名前だけにする。S3 の AccessDenied の文は resource の ARN（object の key と
+// 組織の ID）を含み、12桁の伏せでは消えない。起動の失敗と読めない応答はそのまま返す。
+func auditQuiet(op string, err error) error {
+	if !xerrors.Is(err, errAWSFailed) {
+		return err
+	}
+
+	what := "code を読めません"
+	if fields, ok := publicdiag.CLI(err.Error()); ok {
+		what = fields[1].Value + "（" + fields[2].Value + "）"
+	}
+
+	return xerrors.Wrap(errAWSFailed, "aws "+op+": "+what)
 }

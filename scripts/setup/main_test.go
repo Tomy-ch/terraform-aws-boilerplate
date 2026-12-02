@@ -78,6 +78,7 @@ func Test_entries(t *testing.T) {
 			"ops-resubscribe":            {"chatbot update-slack-channel-configuration"},
 			"audit-vault-check":          nil,
 			"audit-describe-key-check":   nil,
+			"audit-writer-check":         nil,
 			"dns-delegation-values":      nil,
 			"dns-signing-check":          nil,
 			"dns-ksk-activate":           {"route53 activate-key-signing-key"},
@@ -104,7 +105,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 19, checks)
+		assert.Equal(t, 20, checks)
 	})
 
 	runs := map[string]struct {
@@ -206,6 +207,9 @@ func Test_entries(t *testing.T) {
 		"audit-vault-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, vaultResponses(t))
 		}, "", describeDeliv},
+		"audit-writer-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, writerResponses(t))
+		}, "", getRetention},
 		"audit-describe-key-check": {nil, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, describeKeyResponses(t))
 		}, "", describeKeyARN},
@@ -254,7 +258,7 @@ func Test_entries(t *testing.T) {
 		"ops-workspace-check": opsFiles(), "ops-subscriptions-check": opsFiles(), "ops-resubscribe": opsFiles(),
 		"dns-delegation-values": dnsFiles(), "dns-signing-check": dnsFiles(), "dns-ksk-activate": dnsFiles(),
 		"dns-registrar-ns": dnsFiles(), "dns-registrar-ds": dnsFiles(),
-		"audit-vault-check": auditFiles(auditRootTF, auditPolicyTF),
+		"audit-vault-check": auditFiles(auditRootTF, auditPolicyTF), "audit-writer-check": auditFiles(auditRootTF, auditPolicyTF),
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {

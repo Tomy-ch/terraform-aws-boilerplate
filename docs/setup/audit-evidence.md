@@ -38,4 +38,14 @@ log-archive のアカウントの証跡の保管庫（[`usecases/audit-evidence/
 
 ## 3. 書き手の後の確認
 
-書き手が配信を始めた後に、配信された object に既定の保持（ObjectLockMode と RetainUntilDate）が付くことと、配信の途絶の alarm が OK になることを確かめる。この確認の make の入口は、書き手を有効にする変更で足す。
+組織の trail（#473）を有効にする変更を security へ昇格する apply の後、trail の最初の object が保管庫に届いてから行う（届くまで数分から十数分かかる）。log-archive の profile で、入口は次を1行ずつ `✅`・`❌` で出す。
+
+- 組織の trail が配信した object が、`AWSLogs/<組織の ID>/` の下に在ること（key の辞書順で最初の1つを読む）。無ければ `❌` で、object の保持の行は出さない。届いていないなら時間を置いて実行し直す
+- その object に保持が付き、mode が COMPLIANCE で、期限が object の作成から `env/log-archive/main.tf` の `retention_days` の日数（差が1時間未満）であること
+- 配信の途絶の alarm がただ1つで OK であり、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけであること。alarm は1時間ごとに評価するので、最初の配信から1時間の評価を経るまでは ALARM のままでありうる。そのときは時間を置いて実行し直す
+
+```sh
+make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
+```
+
+終了コード、12桁の数字の伏せ、結果の写し方は2節と同じである。結果は組織の trail を有効にした issue に写す。Config（#22）の配信の確認は、Config を有効にする変更で足す。
