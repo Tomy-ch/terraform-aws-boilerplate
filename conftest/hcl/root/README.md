@@ -23,7 +23,7 @@ Rego のテスト（`root-verify`）と、`scripts/hcl-input`・`scripts/hcl-tal
 
 | ID | 意味 | 直し方 |
 | --- | --- | --- |
-| `RT001` | 宣言（`decl.json`）の形が違う。`management_env` が env の名前でない、`usecases` がオブジェクトでない、値が `bootstrap` と `control` のどちらでもない、`bootstrap` の usecase が無い、`workload_bound` がオブジェクトでないか値が env の名前でない、同じ usecase を `usecases` と `workload_bound` の両方に置く、未知の鍵を持つ | 宣言を直す |
+| `RT001` | 宣言（`decl.json`）の形が違う。`management_env` が env の名前でない、`usecases` がオブジェクトでない、値が `bootstrap` と `control` のどちらでもない、`bootstrap` の usecase が無い、`workload_bound` がオブジェクトでないか空か値が env の名前でない、同じ usecase を `usecases` と `workload_bound` の両方に置く、未知の鍵を持つ | 宣言を直す |
 | `RT002` | 構成ファイルか root が0件。入力（hcl-input）が読んだファイルと `hcl-tally` の一覧が違う。ファイルの `module` block の数が独立の数え方と違う | 差のファイルを実体のファイルにするか、行頭に `module "` が来ないように書く。symlink は hcl-input が先に落とす |
 | `RT003` | JSON の構成（`.tf.json`）か、root の中の override のファイル（`override.tf`、`*_override.tf`）が在る。検査はどちらも解釈しない | HCL（`.tf`）の元のファイルに書く |
 | `RT004` | 宣言の usecase の `usecases/<名前>/` に `.tf` が無い。`management_env` の identity root に `.tf` が無い。`workload_bound` の env の workload root（`env/<env>/`）に `.tf` が無い | 宣言を直す |

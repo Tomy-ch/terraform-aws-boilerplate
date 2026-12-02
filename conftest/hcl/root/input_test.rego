@@ -38,7 +38,6 @@ with_id(msgs, id) := {m | some m in msgs; startswith(m, concat("", [id, " "]))}
 
 import data.lib.hcl_input as hcl
 
-
 # --- RT001 ---
 
 test_RT001_allow_declared if {
@@ -98,6 +97,12 @@ test_RT001_deny_workload_bound_not_object if {
 		some m in with_id(denies_decl(d), "RT001")
 		contains(m, "workload_bound がオブジェクトではありません")
 	}
+}
+
+test_RT001_deny_workload_bound_empty if {
+	msgs := denies_decl(object.union(object.remove(fixture_decl, ["workload_bound"]), {"workload_bound": {}}))
+	some m in with_id(msgs, "RT001")
+	contains(m, "workload_bound が空です")
 }
 
 test_RT001_deny_workload_bound_env_not_token if {

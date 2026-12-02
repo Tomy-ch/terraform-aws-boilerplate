@@ -137,6 +137,13 @@ deny contains msg if {
 	msg := "RT001 [宣言の形] data.root_decl.workload_bound がオブジェクトではありません"
 }
 
+# 空の宣言は RT105 を黙って何も見なくする。
+deny contains msg if {
+	is_object(bound)
+	count(bound) == 0
+	msg := "RT001 [宣言の形] data.root_decl.workload_bound が空です"
+}
+
 deny contains msg if {
 	is_object(bound)
 	some u, e in bound
