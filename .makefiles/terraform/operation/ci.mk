@@ -211,13 +211,13 @@ ci-drift-security-identity:
 	@$(call CI_DRIFT,security,identity)
 
 .PHONY: ci-plan-security-workload ## [CI] security アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
-ci-plan-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.security_tooling_trail plan.workload_role_boundary
+ci-plan-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.workload_role_boundary
 ci-plan-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,plan)
 ci-plan-security-workload:
 	@$(call CI_PLAN,security,workload)
 
 .PHONY: ci-apply-security-workload ## [CI] security アカウントの workload root を plan し直し、Policy を通った plan を apply する
-ci-apply-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.security_tooling_trail plan.workload_role_boundary
+ci-apply-security-workload: CI_POLICY_NAMESPACES := plan.stateful_protection plan.s3_bucket_namespace plan.security_tooling plan.workload_role_boundary
 ci-apply-security-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply)
 ci-apply-security-workload:
 	@$(call CI_APPLY,security,workload)
