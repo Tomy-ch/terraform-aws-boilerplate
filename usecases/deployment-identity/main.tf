@@ -15,6 +15,8 @@ module "github_oidc" {
 
   identity_center_instance_arn       = var.identity_center_instance_arn
   identity_center_member_account_ids = var.identity_center_member_account_ids
+
+  log_archive_account_id = var.log_archive_account_id
 }
 
 module "service_linked_roles" {

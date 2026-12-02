@@ -35,6 +35,8 @@ module "deployment_identity" {
 
   identity_center_instance_arn       = module.organization_baseline.identity_center_instance_arn
   identity_center_member_account_ids = module.organization_baseline.identity_center_instance_arn == null ? {} : module.organization_baseline.account_ids
+
+  log_archive_account_id = lookup(module.organization_baseline.account_ids, "log-archive", null)
 }
 
 module "organization_baseline" {

@@ -928,13 +928,13 @@ test_pass_read_statement_single_operator if {
 	count({i | some i in ids([root, via_s3_read]); i == "[PLAN-KMS-12]"}) == 0
 }
 
-# メンバーの instance の宣言。decl.json の admin-identity の宣言は立ち上げを閉じて外したので、テストが持つ。
+# メンバーの instance の宣言。decl.json は admin-identity の宣言を持たないので、テストが持つ。
 member_instances := {"admin-identity": [
 	{"name": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
 	{"name": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
 ]}
 
-# メンバーアカウントの instance（decl.json の state_backend.instances）。宣言した root の名前のファイルでだけ数える。
+# plan 一式のアカウントと env を置換して、メンバーアカウントの instance の形にする。
 member_of(x, account, env) := json.unmarshal(strings.replace_n({"123456789012": account, "tabp-admin-": sprintf("tabp-%s-", [env])}, json.marshal(x)))
 
 security_key_policy_address := "module.state_backend_security.module.kms.aws_kms_key_policy.this"
@@ -1015,7 +1015,7 @@ test_violation_member_sns_role_with_foreign_topic if {
 	msgs == {sprintf("[PLAN-KMS-11] input/admin-identity.json: %s が SNS 経由の arn:aws:iam::111111111111:role/tabp-dev-heartbeat に、委任のアカウントの Topic の ARN（kms:EncryptionContext:aws:sns:topicArn）を限らずに許可しています", [security_key_policy_address])}
 }
 
-# 立ち上げを閉じる PR は、メンバーの instance を removed（destroy = false）で管理から外す。宣言を外したメンバーの Key Policy の forget は数えない。
+# 宣言を外したメンバーの Key Policy の forget は数えない（lib/instances.rego の instances が持つ前提）。
 test_pass_removed_member_key_policies_forgotten if {
 	gone := [json.patch(kp, [{"op": "replace", "path": "/change/actions", "value": ["forget"]}, {"op": "replace", "path": "/change/after", "value": null}]) | some kp in [security_key_policy, log_archive_key_policy]]
 	d := json.patch(data.policy_plan, [{"op": "remove", "path": "/state_backend/instances"}])
@@ -1034,4 +1034,201 @@ test_pass_undeclared_member_key_policy_is_not_a_declared_subject if {
 test_violation_undeclared_member_key_policy_typed_rules if {
 	other := fixture.doc("aws_kms_key_policy", "module.state_backend_other.module.kms.aws_kms_key_policy.this", "policy", {"Statement": member_of([root, json.patch(via_s3, [{"op": "replace", "path": "/Principal", "value": "*"}])], "111111111111", "security")})
 	fixture.has("[PLAN-KMS-01] input/admin-identity.json: module.state_backend_other.module.kms.aws_kms_key_policy.this", p.deny) with data.policy_plan.state_backend.instances as member_instances with input as admin_identity([noop_key_policy, security_key_policy, log_archive_key_policy, other])
+}
+
+# 外のアカウントの DescribeKey（kms_key_policy.cross_account_describers）と、workload root（workload_roots）の作成の plan の形。
+archive := "module.audit_evidence.module.archive_key.aws_kms_key_policy.this"
+
+own_root := json.patch(root, [{"op": "replace", "path": "/Principal/AWS", "value": "arn:aws:iam::111111111111:root"}])
+
+describer := {
+	"Sid": "CrossAccountDescribeKey",
+	"Effect": "Allow",
+	"Principal": {"AWS": ["arn:aws:iam::222222222222:root"]},
+	"Action": "kms:DescribeKey",
+	"Resource": "*",
+	"Condition": {"StringEquals": {"kms:RequestAlias": "alias/tabp-log-archive-audit"}},
+}
+
+config_service := {
+	"Sid": "ConfigService",
+	"Effect": "Allow",
+	"Principal": {"Service": "config.amazonaws.com"},
+	"Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+	"Resource": "*",
+	"Condition": {"StringEquals": {"aws:SourceAccount": ["111111111111", "222222222222"]}},
+}
+
+# 鍵と Key Policy を同じ plan で作ると、key_id と鍵の id・key_id・arn が plan で決まらない。
+created_key_policy(address, statements) := {
+	"address": address,
+	"type": "aws_kms_key_policy",
+	"change": {"actions": ["create"], "after": {"policy": json.marshal({"Version": "2012-10-17", "Statement": statements})}, "after_unknown": {"key_id": true, "id": true}},
+}
+
+created_key(address) := {"address": address, "type": "aws_kms_key", "change": {"actions": ["create"], "after": {}, "after_unknown": {"arn": true, "id": true, "key_id": true}}}
+
+with_archive(statements) := found if {
+	found := p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(archive, statements)])
+}
+
+workload_key_policies := [
+	"module.ops_notification.module.kms.aws_kms_key_policy.this",
+	"module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this",
+	"module.audit_evidence.module.access_log_key.aws_kms_key_policy.this",
+]
+
+workload_rcs := array.concat(
+	[created_key_policy(a, [own_root]) | some a in workload_key_policies],
+	[created_key_policy(archive, [own_root, config_service, describer]), created_key("module.audit_evidence.module.archive_key.aws_kms_key.this")],
+)
+
+file(path, rcs) := {"path": path, "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}
+
+workload(rcs) := [file("log-archive-workload.json", rcs)]
+
+# with で data.policy_plan の下の object を差し替えると既存の値と合わさるので、宣言を丸ごと組み直す。
+workload_roots_decl(d) := object.union(object.remove(data.policy_plan, ["workload_roots"]), {"workload_roots": d})
+
+test_pass_describer_in_declared_key_policy if {
+	every s in [
+		describer,
+		json.patch(describer, [{"op": "replace", "path": "/Principal/AWS", "value": "arn:aws:iam::222222222222:root"}]),
+		json.patch(describer, [{"op": "replace", "path": "/Action", "value": ["kms:DescribeKey"]}]),
+	] {
+		count(with_archive([own_root, s])) == 0
+	}
+}
+
+# 除いた root を委任に数えないので、委任のアカウントで限るサービスの文（05）は従来どおり読める。
+test_pass_describer_keeps_delegated_account if {
+	count(with_archive([own_root, config_service, describer])) == 0
+}
+
+test_violation_describer_does_not_widen_service_sources if {
+	s := json.patch(config_service, [{"op": "replace", "path": "/Principal/Service", "value": "logs.ap-northeast-1.amazonaws.com"}])
+	fixture.has("[PLAN-KMS-05]", with_archive([own_root, s, describer]))
+}
+
+test_violation_describer_in_undeclared_key_policy if {
+	other := created_key_policy("module.other.aws_kms_key_policy.this", [own_root, describer])
+	found := p.deny with input as fixture.plan([key_policy([root, via_s3]), other])
+	fixture.has("[PLAN-KMS-13] p.json: module.other.aws_kms_key_policy.this が DescribeKey の文の形", found)
+	fixture.has("[PLAN-KMS-02]", found)
+}
+
+test_violation_describer_declaration_malformed if {
+	every d in ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this", {archive: true}, null] {
+		found := with_archive([own_root, describer]) with data.policy_plan.kms_key_policy.cross_account_describers as d
+		fixture.has("[PLAN-KMS-13]", found)
+		fixture.has("[PLAN-KMS-02]", found)
+	}
+}
+
+test_violation_describer_shape_altered if {
+	every s in [
+		json.patch(describer, [{"op": "replace", "path": "/Action", "value": ["kms:DescribeKey", "kms:GetKeyPolicy"]}]),
+		json.patch(describer, [{"op": "replace", "path": "/Action", "value": "kms:*"}]),
+		json.patch(describer, [{"op": "replace", "path": "/Condition", "value": {"StringLike": {"kms:RequestAlias": "alias/tabp-log-archive-audit"}}}]),
+		json.patch(describer, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"kms:RequestAlias": "alias/*"}}}]),
+		json.patch(describer, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"kms:RequestAlias": ["alias/tabp-log-archive-audit"]}}}]),
+		json.patch(describer, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"kms:RequestAlias": "alias/${aws:PrincipalAccount}"}}}]),
+		json.patch(describer, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"kms:RequestAlias": "alias/tabp-log-archive-audit", "aws:SourceAccount": "222222222222"}}}]),
+		json.patch(describer, [{"op": "add", "path": "/Condition/Bool", "value": {"aws:SecureTransport": "true"}}]),
+		json.patch(describer, [{"op": "add", "path": "/NotResource", "value": "arn:aws:kms:ap-northeast-1:222222222222:key/x"}]),
+		json.patch(describer, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::222222222222:root", "arn:aws:iam::222222222222:role/x"]}]),
+		json.patch(describer, [{"op": "add", "path": "/Principal/Service", "value": "config.amazonaws.com"}]),
+	] {
+		fixture.has(sprintf("[PLAN-KMS-13] p.json: %s の文 CrossAccountDescribeKey が", [archive]), with_archive([own_root, s]))
+	}
+}
+
+# kms:RequestAlias を持たない外のアカウントの文は、委任として数えて 02 が落とす。
+test_violation_describer_without_alias_condition if {
+	found := with_archive([own_root, without(describer, "/Condition")])
+	fixture.has("[PLAN-KMS-02]", found)
+	not fixture.has("[PLAN-KMS-03]", found)
+}
+
+test_violation_describer_names_own_account_or_other_partition if {
+	every a in ["arn:aws:iam::111111111111:root", "arn:aws-cn:iam::222222222222:root"] {
+		s := json.patch(describer, [{"op": "replace", "path": "/Principal/AWS", "value": [a]}])
+		fixture.has(sprintf("[PLAN-KMS-13] p.json: %s の DescribeKey の文が、委任と同じ partition の外のアカウントの root でない %s", [archive, a]), with_archive([own_root, s]))
+	}
+}
+
+test_violation_describer_without_delegation if {
+	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s のアカウントへの委任の Allow が 0 件です", [archive]), with_archive([describer]))
+}
+
+test_pass_workload_root_create_plan if {
+	count(p.deny) == 0 with input as workload(workload_rcs)
+}
+
+test_violation_workload_root_create_plan_document_unknown if {
+	u := json.patch(created_key_policy(archive, []), [{"op": "replace", "path": "/change/after", "value": {}}, {"op": "add", "path": "/change/after_unknown/policy", "value": true}])
+	rcs := array.concat([x | some x in workload_rcs; x.address != archive], [u])
+	fixture.has(sprintf("[PLAN-KMS-09] log-archive-workload.json: %s の policy が plan で決まらないか", [archive]), p.deny) with input as workload(rcs)
+}
+
+test_violation_workload_root_key_policy_absent if {
+	every a in array.concat(workload_key_policies, [archive]) {
+		rcs := [x | some x in workload_rcs; x.address != a]
+		found := p.deny with input as workload(rcs)
+		found == {sprintf("[PLAN-KMS-00] log-archive-workload: 宣言した Key Policy %s が入力にありません", [a])}
+	}
+}
+
+test_violation_workload_root_key_policy_forgotten if {
+	f := json.patch(created_key_policy(archive, [own_root]), [{"op": "replace", "path": "/change/actions", "value": ["forget"]}])
+	rcs := array.concat([x | some x in workload_rcs; x.address != archive], [f])
+	fixture.has(sprintf("[PLAN-KMS-00] log-archive-workload: 宣言した Key Policy %s が入力にありません", [archive]), p.deny) with input as workload(rcs)
+}
+
+# 宣言の名前と CI のファイルの名前がずれれば、宣言の無い root として state の鍵の Key Policy を求める。
+test_violation_workload_root_name_mismatch if {
+	every path in ["log-archive-identity.json", "tmp/log-archive-workload.json.bak", "p.json"] {
+		fixture.has("[PLAN-KMS-00] 宣言した state の鍵の Key Policy", p.deny) with input as [file(path, workload_rcs)]
+	}
+}
+
+test_pass_workload_root_name_in_a_directory if {
+	count(p.deny) == 0 with input as [file("tmp/ci/policy/log-archive-workload.json", workload_rcs)]
+}
+
+# workload root と宣言の無い root を合わせた入力は、宣言の無い root の側で state の鍵を求める。
+test_violation_workload_root_with_other_root if {
+	found := p.deny with input as [file("log-archive-workload.json", workload_rcs), file("admin-identity.json", [])]
+	fixture.has("[PLAN-KMS-00] 宣言した state の鍵の Key Policy", found)
+}
+
+test_violation_workload_root_without_key_pairs if {
+	d := {"log-archive-workload": {"resource_policies": [{"target": "module.a.aws_s3_bucket.this", "policy": "module.a.aws_s3_bucket_policy.this"}]}}
+	found := p.deny with input as workload(workload_rcs) with data.policy_plan as workload_roots_decl(d)
+	fixture.has("[PLAN-KMS-00] log-archive-workload: 宣言 workload_roots[\"log-archive-workload\"] に Key Policy の組が無く", found)
+}
+
+test_violation_workload_roots_malformed if {
+	every d in [
+		[],
+		{"log-archive-workload": []},
+		{"log-archive-workload": {"resource_policies": []}},
+		{"log-archive-workload": {"resource_policies": [{"target": "module.a.aws_kms_key.this"}]}},
+		{"log-archive-workload": {"resource_policies": [{"target": "module.a.aws_s3_bucket.this", "policy": "module.a.aws_kms_key_policy.this"}]}},
+		{"log-archive-workload": {"resource_policies": [{"target": "module.a.aws_kms_key.this", "policy": "module.a.aws_iam_policy.this"}]}},
+		{"log-archive-workload": {"resource_policies": [{"target": "module.a.aws_kms_key.this", "policy": "module.a.aws_kms_key_policy.this", "extra": 1}]}},
+		{"log-archive-workload": {"resource_policies": [{"target": "module.a.aws_kms_key.this", "policy": "module.a.aws_kms_key_policy.this"}], "extra": 1}},
+		{"log-archive-workload": {"resource_policies": [
+			{"target": "module.a.aws_kms_key.this", "policy": "module.a.aws_kms_key_policy.this"},
+			{"target": "module.b.aws_kms_key.this", "policy": "module.a.aws_kms_key_policy.this"},
+		]}},
+		{"state-backend": {"resource_policies": [{"target": "module.a.aws_kms_key.this", "policy": "module.a.aws_kms_key_policy.this"}]}},
+	] {
+		found := p.deny with input as workload(workload_rcs) with data.policy_plan as workload_roots_decl(d)
+		fixture.has("[PLAN-KMS-00] data.policy_plan.workload_roots", found)
+	}
+}
+
+test_violation_workload_roots_empty if {
+	fixture.has("[PLAN-KMS-00] data.policy_plan.workload_roots が空の object です", p.deny) with input as workload(workload_rcs) with data.policy_plan as workload_roots_decl({})
 }

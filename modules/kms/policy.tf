@@ -38,6 +38,7 @@ locals {
   log_groups = sort(distinct(var.users.services.logs))
   trails     = sort(distinct(var.users.services.cloudtrail))
   config     = sort(distinct(var.users.services.config))
+  describers = sort(tolist(var.describe_key_accounts))
 
   sns_roles      = { for r in var.users.roles : r.arn => sort(r.topics) if r.via == "sns" }
   sns_publishers = { for p in ["budgets", "cloudwatch", "costalerts", "events"] : p => sort([for t in var.users.services.sns : t.topic if contains(t.publishers, p)]) }
@@ -169,6 +170,15 @@ locals {
       Resource  = "*"
       Condition = { StringEquals = { "aws:SourceAccount" = local.config } }
     }],
+    # 別のアカウントの鍵は key ARN か alias ARN でしか指せない（AWS KMS API Reference「DescribeKey」）。alias を介した呼び出しに限る。
+    length(local.describers) == 0 ? [] : [{
+      Sid       = "CrossAccountDescribeKey"
+      Effect    = "Allow"
+      Principal = { AWS = [for a in local.describers : "arn:${local.partition}:iam::${a}:root"] }
+      Action    = "kms:DescribeKey"
+      Resource  = "*"
+      Condition = { StringEquals = { "kms:RequestAlias" = local.alias_name } }
+    }],
   )
 
   policy = jsonencode({ Version = "2012-10-17", Statement = local.statements })
@@ -194,7 +204,7 @@ resource "aws_kms_key_policy" "this" {
       error_message = "users.roles[*].objects と object_prefixes は、この鍵と同じ partition の S3 の object にしてください。"
     }
 
-    # 所有は Bucket の名前の account regional namespace の接尾辞で読む。PLAN-KMS-12 と同じ判定なので、片方を変えたらもう片方も変える（README「公式実装の参照」）。
+    # 所有は Bucket の名前の account regional namespace の接尾辞で読む。PLAN-KMS-12 と同じ判定なので、片方を変えたらもう片方も変える（README「保証しないもの」）。
     precondition {
       condition     = alltrue(flatten([for r in var.users.roles : [for o in concat(r.objects, r.object_prefixes) : endswith(try(regex("^arn:[^:]+:s3:::([^/]+)/", o)[0], ""), "-${local.account}-${local.region}-an")]]))
       error_message = "users.roles[*].objects と object_prefixes は、この鍵のアカウントと region の account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）の object にしてください。"
@@ -203,6 +213,11 @@ resource "aws_kms_key_policy" "this" {
     precondition {
       condition     = alltrue([for a in var.users.services.cloudtrail : startswith(a, "arn:${local.partition}:cloudtrail:")])
       error_message = "users.services.cloudtrail は、この鍵と同じ partition の trail にしてください。"
+    }
+
+    precondition {
+      condition     = !contains(var.describe_key_accounts, local.account)
+      error_message = "describe_key_accounts に、この鍵のアカウント自身を渡さないでください。鍵のアカウントへの DescribeKey は管理の委任が持ちます。"
     }
 
     precondition {
