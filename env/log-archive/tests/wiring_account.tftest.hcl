@@ -12,6 +12,9 @@ mock_provider "aws" {
   mock_data "aws_organizations_organization" {
     defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
   }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"333333333333\"}" }
+  }
 }
 
 # ops-notification は aws の partition の外では動かない（ops-notification/ADR-0001 決定1）ので、この root の配線だけを見る。
@@ -38,10 +41,11 @@ run "trail_writer_follows_the_region_and_organization" {
 
   assert {
     condition = local.audit_evidence_writers.cloudtrail_organization_trail == {
-      trail_name       = "tabp-organization"
-      owner_account_id = "222222222222"
-      organization_id  = "o-abcdefghij"
-      region           = "cn-north-1"
+      trail_name         = "tabp-organization"
+      owner_account_id   = "222222222222"
+      creator_account_id = "333333333333"
+      organization_id    = "o-abcdefghij"
+      region             = "cn-north-1"
     }
     error_message = "組織の trail の書き手の region・管理アカウント・組織が、provider の region と組織の読み取りから組まれていません。"
   }
