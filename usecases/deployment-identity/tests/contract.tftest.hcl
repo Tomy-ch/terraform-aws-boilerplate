@@ -239,6 +239,32 @@ run "log_archive_wiring" {
 }
 
 # env が security のときだけ、security-tooling の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
+run "management_account_id_wiring" {
+  command = apply
+
+  variables {
+    env                          = "log-archive"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    state_bucket_arn             = "arn:aws:s3:::tabp-log-archive-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-log-archive-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-log-archive-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+    management_account_id        = "444444444444"
+  }
+
+  override_data {
+    target = module.github_oidc.data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.github_oidc.workload_read_2_policy).Statement : s.Resource if s.Sid == "ReadAccountIdsParameterForWorkload"]) == "arn:aws:ssm:ap-northeast-1:444444444444:parameter/tabp/organization-baseline/account-ids"
+    error_message = "management_account_id が、内部の module の共有の account-ids の parameter の GetParameter へ渡っていません。"
+  }
+}
+
 run "security_tooling_boundary_wiring" {
   command = apply
 

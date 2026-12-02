@@ -83,22 +83,32 @@ deny contains msg if {
 	msg := sprintf("[PLAN-IAM-04] %s: %s の %s が KMS の暗号操作 %s を IAM で許可しています。鍵の Key Policy で principal を名指してください", [r.document.path, r.document.address, r.document.attr, c])
 }
 
-# 宣言した permissions boundary の文書で、SNS を経た暗号化と復号だけを上限に置く文は外す。boundary は上限を置くだけで権限を
-# 与えず、暗号操作は Key Policy が名指す主体に限られる（deployment-identity/ADR-0201 決定16）。Action は kms:Decrypt と
-# kms:GenerateDataKey だけ、条件 StringEquals の kms:ViaService はすべて sns.<region>.amazonaws.com、Resource は鍵の ARN だけ。
+# 宣言した permissions boundary の文書で、SNS か CloudWatch Logs を経た暗号操作だけを上限に置く文は外す。boundary は上限を
+# 置くだけで権限を与えず、暗号操作は Key Policy が名指す主体に限られる（deployment-identity/ADR-0201 決定16）。条件
+# StringEquals の kms:ViaService はすべて同じ1つのサービスの <service>.<region>.amazonaws.com、Action はそのサービスの組だけ、
+# Resource は鍵の ARN だけ。SNS の組は SNS Developer Guide の例、logs の組は CloudWatch Logs User Guide の例を列挙したもの。
 # instance ごとの boundary は、宣言の address を instance の接頭辞へ付け替えて読む（lib/instances.rego）。
 boundary_addresses := {lib.rebase(a, i) | some _, a in object.get(object.get(object.get(data.policy_plan, "deployment_identity", {}), "workload", {}), "boundaries", {}); some i in lib.instances}
+
+via_service_actions := {
+	"sns": {"kms:decrypt", "kms:generatedatakey"},
+	"logs": {
+		"kms:decrypt", "kms:describekey", "kms:encrypt", "kms:generatedatakey", "kms:generatedatakeypair",
+		"kms:generatedatakeypairwithoutplaintext", "kms:generatedatakeywithoutplaintext", "kms:reencryptfrom", "kms:reencryptto",
+	},
+}
 
 boundary_via_service(r, s) if {
 	r.document.type == "aws_iam_policy"
 	r.document.address in boundary_addresses
-	every a in lib.lower_all(s.Action) {
-		a in {"kms:decrypt", "kms:generatedatakey"}
-	}
 	values := lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "StringEquals", {}), "kms:ViaService", []))
 	count(values) > 0
+	some service, allowed in via_service_actions
 	every v in values {
-		regex.match(`^sns\.[a-z0-9-]+\.amazonaws\.com$`, v)
+		regex.match(sprintf(`^%s\.[a-z0-9-]+\.amazonaws\.com$`, [service]), v)
+	}
+	every a in lib.lower_all(s.Action) {
+		a in allowed
 	}
 	resources := lib.as_array(object.get(s, "Resource", []))
 	count(resources) > 0
