@@ -15,6 +15,8 @@ import (
 var (
 	// labelPattern は、usecases/organization-baseline の identity_center の label の形（variables.tf の validation と同じ）。
 	labelPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	// idPattern は、Identity Store の ID の形（internal/access の postcondition と、Provider が principal_id に課す形）。
+	idPattern = regexp.MustCompile(`^([0-9a-f]{10}-|)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$`)
 
 	errPrincipalSpec    = xerrors.New("label=名前 を , で区切った並びにしてください")
 	errPrincipalMissing = xerrors.New("Identity Center に在りません")
@@ -156,6 +158,10 @@ func putPrincipals(o options, c *client, t *terminal) error {
 		return err
 	}
 
+	if len(users) == 0 {
+		return xerrors.Wrap(errPrincipalSpec, "user の label が1つも無い（organization_admin の割当が user を名指す）")
+	}
+
 	for label := range users {
 		if _, ok := groups[label]; ok {
 			return xerrors.Wrap(errPrincipalSpec, "label "+label+" が user と group の両方にあります")
@@ -186,6 +192,16 @@ func putPrincipals(o options, c *client, t *terminal) error {
 				return xerrors.Wrap(errPrecondition, kind+" "+side.names[label]+" は "+errPrincipalMissing.Error())
 			}
 
+			if !idPattern.MatchString(id) {
+				return xerrors.Wrap(errAWSResponse, "identitystore の ID の形が違います: "+id)
+			}
+
+			for other, v := range side.dst {
+				if v == id {
+					return xerrors.Wrap(errPrincipalSpec, "label "+other+" と "+label+" が同じ "+side.names[label]+" を指します")
+				}
+			}
+
 			side.dst[label] = id
 		}
 	}
@@ -206,6 +222,10 @@ func putPrincipals(o options, c *client, t *terminal) error {
 	}
 
 	printPrincipalsDiff(t.out, principalsParameter(o.project), current, desired)
+
+	if n := removed(current.Users, desired.Users) + removed(current.Groups, desired.Groups); n > 0 {
+		fmt.Fprintf(t.out, "⚠️ %d 件の label を parameter から消します。割当がその label を名指していれば、次の plan が落ちます\n", n)
+	}
 
 	if err := t.confirm(o.project); err != nil {
 		return err
@@ -274,4 +294,17 @@ func printPrincipalsDiff(w io.Writer, name string, current, desired principalIDs
 			}
 		}
 	}
+}
+
+// removed は、cur に在って want に無い key の数。
+func removed(cur, want map[string]string) int {
+	n := 0
+
+	for k := range cur {
+		if _, ok := want[k]; !ok {
+			n++
+		}
+	}
+
+	return n
 }

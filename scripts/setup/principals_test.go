@@ -12,8 +12,8 @@ import (
 const (
 	principalsName = "/tabp/organization-baseline/identity-center-principals"
 	getPrincipals  = "ssm get-parameter --name " + principalsName
-	aliceID        = "90676d1234-aaaa-bbbb-cccc-111111111111"
-	opsID          = "90676d1234-dddd-eeee-ffff-222222222222"
+	aliceID        = "90676d1234-11111111-aaaa-bbbb-cccc-111111111111"
+	opsID          = "22222222-dddd-eeee-ffff-222222222222"
 	wantPrincipals = `{"users":{"owner":"` + aliceID + `"},"groups":{"operators":"` + opsID + `"}}`
 	getOpsGroupID  = `identitystore get-group-id --identity-store-id d-1 --alternate-identifier {"UniqueAttribute":{"AttributePath":"displayName","AttributeValue":"ops"}}`
 )
@@ -79,6 +79,16 @@ func Test_principalIDs_equal(t *testing.T) {
 		assert.False(t, a.equal(principalIDs{Users: map[string]string{"owner": "u"}, Groups: map[string]string{"operators": "x"}}))
 	})
 
+	t.Run("users の値だけが違えば等しくない", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, a.equal(principalIDs{Users: map[string]string{"owner": "x"}, Groups: map[string]string{"operators": "g"}}))
+	})
+
+	t.Run("nil の map と空の map は等しい", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, principalIDs{}.equal(principalIDs{Users: map[string]string{}, Groups: map[string]string{}}))
+	})
+
 	t.Run("users の label が違えば等しくない", func(t *testing.T) {
 		t.Parallel()
 		assert.False(t, a.equal(principalIDs{Users: map[string]string{"admin": "u"}, Groups: map[string]string{"operators": "g"}}))
@@ -123,6 +133,9 @@ func Test_parsePrincipalSpec(t *testing.T) {
 		"label に _":      "own_er=alice",
 		"同じ label が2回":   "owner=alice,owner=bob",
 		"label が空":       "=alice",
+		"区切りだけ":          ",",
+		"途中の空の要素":        "owner=alice,,ops=bob",
+		"名前の後ろに空白":       "owner=alice ",
 	} {
 		t.Run(name+"なら errPrincipalSpec", func(t *testing.T) {
 			t.Parallel()
@@ -245,6 +258,13 @@ func Test_readPrincipals(t *testing.T) {
 		assert.Empty(t, got.Groups)
 	})
 
+	t.Run("ParameterNotFound 以外の失敗は errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := readPrincipals(testClient(newFakeAWS(t, map[string]awsResult{getPrincipals: fail(t, "AccessDeniedException")})), "tabp")
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
 	t.Run("無ければ found が false", func(t *testing.T) {
 		t.Parallel()
 
@@ -260,6 +280,9 @@ func Test_readPrincipals(t *testing.T) {
 		"users が null":       `{"users":null,"groups":{}}`,
 		"値が文字列でない":           `{"users":{"owner":1},"groups":{}}`,
 		"users が object でない": `{"users":[],"groups":{}}`,
+		"groups が null":      `{"users":{},"groups":null}`,
+		"値が object":          `{"users":{"owner":{}},"groups":{}}`,
+		"users だけで key が2つ":  `{"users":{},"x":{}}`,
 	} {
 		t.Run(name+"なら errParameterUnreadable", func(t *testing.T) {
 			t.Parallel()
@@ -304,7 +327,17 @@ func Test_putPrincipals(t *testing.T) {
 		assert.Contains(t, out, "  ~ users.owner: old → "+aliceID+"\n")
 		assert.Contains(t, out, "  - users.former: x\n")
 		assert.Contains(t, out, "    groups.operators: "+opsID+"\n")
+		assert.Contains(t, out, "⚠️ 1 件の label を parameter から消します")
 		assert.Equal(t, []string{putPrincipalsCall(wantPrincipals)}, f.writes())
+	})
+
+	t.Run("消す label が無ければ、消す警告を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := principalsWorld(t, "", wantPrincipals)
+		out, err := put(t, f, principalsOptions("owner=alice", "operators=ops"), "tabp\n")
+		require.NoError(t, err)
+		assert.NotContains(t, out, "消します")
 	})
 
 	t.Run("-groups が無ければ groups を空の object で置く", func(t *testing.T) {
@@ -360,6 +393,63 @@ func Test_putPrincipals(t *testing.T) {
 		"-users の形が違えば errPrincipalSpec":                 {"Owner=alice", "", "tabp\n", errPrincipalSpec},
 		"-groups の形が違えば errPrincipalSpec":                {"owner=alice", "operators", "tabp\n", errPrincipalSpec},
 	}
+	early := map[string]struct{ users, groups string }{
+		"-users が空":                   {"", "operators=ops"},
+		"-users の形が違う":                {"Owner=alice", ""},
+		"同じ label が user と group の両方": {"owner=alice", "owner=ops"},
+	}
+	for name, tc := range early {
+		t.Run(name+"なら、AWS を呼ばずに errPrincipalSpec", func(t *testing.T) {
+			t.Parallel()
+
+			f := principalsWorld(t, "", wantPrincipals)
+			_, err := put(t, f, principalsOptions(tc.users, tc.groups), "tabp\n")
+			require.ErrorIs(t, err, errPrincipalSpec)
+			assert.Empty(t, f.ops())
+		})
+	}
+
+	failing := map[string]struct {
+		key  string
+		resp func(t *testing.T) awsResult
+		want error
+	}{
+		"Identity Center のインスタンスが無ければ errPrecondition": {listSSO, func(*testing.T) awsResult { return ok(`{"Instances":[]}`) }, errPrecondition},
+		"user の引きが AccessDenied なら errAWSFailed":       {getUserID, func(t *testing.T) awsResult { return fail(t, "AccessDeniedException") }, errAWSFailed},
+		"今の parameter が AccessDenied なら errAWSFailed":  {getPrincipals, func(t *testing.T) awsResult { return fail(t, "AccessDeniedException") }, errAWSFailed},
+		"引いた ID の形が違えば errAWSResponse":                 {getUserID, func(*testing.T) awsResult { return ok(`{"UserId":"not-an-id"}`) }, errAWSResponse},
+	}
+	for name, tc := range failing {
+		t.Run(name+"、書かない", func(t *testing.T) {
+			t.Parallel()
+
+			f := principalsWorld(t, "", wantPrincipals)
+			f.responses[tc.key] = tc.resp(t)
+			_, err := put(t, f, principalsOptions("owner=alice", "operators=ops"), "tabp\n")
+			require.ErrorIs(t, err, tc.want)
+			assert.Empty(t, f.writes())
+		})
+	}
+
+	t.Run("2つの label が同じ user を指せば、書かずに errPrincipalSpec", func(t *testing.T) {
+		t.Parallel()
+
+		f := principalsWorld(t, "", wantPrincipals)
+		_, err := put(t, f, principalsOptions("owner=alice,second=alice", ""), "tabp\n")
+		require.ErrorIs(t, err, errPrincipalSpec)
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("欠けた主体が user か group かをエラーに含める", func(t *testing.T) {
+		t.Parallel()
+
+		f := principalsWorld(t, "", wantPrincipals)
+		f.responses[getOpsGroupID] = fail(t, "ResourceNotFoundException")
+		_, err := put(t, f, principalsOptions("owner=alice", "operators=ops"), "tabp\n")
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Contains(t, err.Error(), "group ops は")
+	})
+
 	for name, tc := range refused {
 		t.Run(name+"、書かない", func(t *testing.T) {
 			t.Parallel()
@@ -404,6 +494,14 @@ func Test_writePrincipals(t *testing.T) {
 		require.ErrorIs(t, writePrincipals(testClient(f, "ssm put-parameter"), "tabp", p), errAWSFailed)
 	})
 
+	t.Run("読み直しの値が読めなければ errParameterUnreadable", func(t *testing.T) {
+		t.Parallel()
+
+		f := principalsWorld(t, "", wantPrincipals)
+		f.onWrite(putPrincipalsCall(wantPrincipals), map[string]awsResult{getPrincipals: principalsResponse("broken")})
+		require.ErrorIs(t, writePrincipals(testClient(f, "ssm put-parameter"), "tabp", p), errParameterUnreadable)
+	})
+
 	t.Run("読み直しで無ければ errVerify", func(t *testing.T) {
 		t.Parallel()
 
@@ -434,5 +532,19 @@ func Test_printPrincipalsDiff(t *testing.T) {
 
 		printPrincipalsDiff(&out, "n", principalIDs{}, principalIDs{Users: map[string]string{"a": "0"}, Groups: map[string]string{"g": "1"}})
 		assert.Equal(t, "# n に書き込む差分\n  + users.a: 0\n  + groups.g: 1\n", out.String())
+	})
+}
+
+func Test_removed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cur に在って want に無い key だけを数える", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 2, removed(map[string]string{"a": "1", "b": "2", "c": "3"}, map[string]string{"a": "9", "d": "4"}))
+	})
+
+	t.Run("cur が nil なら0", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 0, removed(nil, map[string]string{"a": "1"}))
 	})
 }

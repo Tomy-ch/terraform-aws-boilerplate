@@ -84,7 +84,7 @@ setup-organization-baseline-identity-center-user-check:
 
 .PHONY: setup-organization-baseline-identity-center-principals ## 3.3 手順6: 割当の主体の parameter を、label と user 名・group 名から ID を引いて置き直す（PROFILE=<profile> IDC_USERS=<label>=<user 名>[,...] IDC_GROUPS=<label>=<group 名>[,...]）
 setup-organization-baseline-identity-center-principals:
-	$(call SETUP_RUN,identity-center-principals,-users "$$SETUP_IDC_USERS"$(if $(IDC_GROUPS), -groups "$$SETUP_IDC_GROUPS"))
+	$(call SETUP_RUN,identity-center-principals,-users "$$SETUP_IDC_USERS" -groups "$$SETUP_IDC_GROUPS")
 
 .PHONY: setup-organization-baseline-break-glass-login ## 3.4 手順1: パスワードの無い break-glass の user に、伏せて打ち込んだパスワードを置く（PROFILE=<profile>）
 setup-organization-baseline-break-glass-login:

@@ -522,6 +522,20 @@ func Test_parseArgs(t *testing.T) {
 		assert.True(t, o.showIDs)
 	})
 
+	t.Run("identity-center-principals は -users と -groups を受け、-groups は省ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, e, err := parseArgs([]string{"identity-center-principals", "-project", "p", "-region", "r", "-users", "owner=a", "-groups", "ops=g"})
+		require.NoError(t, err)
+		assert.Equal(t, "owner=a", o.users)
+		assert.Equal(t, "ops=g", o.groups)
+		assert.True(t, e.needsPrincipals)
+
+		o, _, err = parseArgs([]string{"identity-center-principals", "-project", "p", "-region", "r", "-users", "owner=a", "-groups", ""})
+		require.NoError(t, err)
+		assert.Empty(t, o.groups)
+	})
+
 	bad := map[string]struct {
 		args []string
 		msg  string
@@ -539,6 +553,7 @@ func Test_parseArgs(t *testing.T) {
 		"identity-center-user-check に -user が無い":    {[]string{"identity-center-user-check", "-project", "p", "-region", "r", "-usecase", "a"}, "-user は"},
 		"identity-center-principals に -users が無い":   {[]string{"identity-center-principals", "-project", "p", "-region", "r", "-groups", "g=x"}, "-users は"},
 		"ほかの入口に -users":                             {[]string{"identity-center-user-check", "-project", "p", "-region", "r", "-usecase", "a", "-user", "x", "-users", "o=x"}, "-users は"},
+		"identity-center-principals の -users が空文字":  {[]string{"identity-center-principals", "-project", "p", "-region", "r", "-users", ""}, "-users は"},
 		"ほかの入口に -groups":                            {[]string{"stacksets-access", "-project", "p", "-region", "r", "-groups", "g=x"}, "-users は"},
 		"ほかの入口に -user":                              {[]string{"break-glass-check", "-project", "p", "-region", "r", "-usecase", "a", "-user", "x"}, "-user は"},
 		"bootstrap-env-secrets に -environments が無い": {[]string{"bootstrap-env-secrets", "-project", "p", "-region", "r"}, "-environments と -repo は"},
