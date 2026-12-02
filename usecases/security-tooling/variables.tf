@@ -10,6 +10,25 @@ variable "project" {
   }
 }
 
+variable "archive" {
+  description = "組織の trail の配信先。log-archive のアカウントの audit-evidence の出力 bucket_name と kms_key_arn の値。kms_key_arn は key の ARN にする（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける）。"
+  type = object({
+    bucket_name = string
+    kms_key_arn = string
+  })
+  nullable = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.archive.bucket_name))
+    error_message = "archive.bucket_name は S3 の Bucket の名前にしてください。"
+  }
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive.kms_key_arn))
+    error_message = "archive.kms_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN と多リージョンの鍵は受けません。"
+  }
+}
+
 variable "permissions_boundary_arn" {
   description = "このユースケースが作る IAM role のすべてに付ける permissions boundary の customer managed policy の ARN。同じアカウントの policy にする。"
   type        = string

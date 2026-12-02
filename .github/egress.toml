@@ -167,6 +167,7 @@ includes = ["aws"]
 hosts = [
   "logs.ap-northeast-1.amazonaws.com",
   "monitoring.ap-northeast-1.amazonaws.com",
+  "cloudtrail.ap-northeast-1.amazonaws.com",
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
@@ -237,7 +238,10 @@ hosts = ["ce.us-east-1.amazonaws.com"]
 [type.aws_caller_identity]
 hosts = ["sts.ap-northeast-1.amazonaws.com"]
 
-# 組織の委任管理者の登録だけを使う。CloudTrail の resource は global だが、provider の region の endpoint を呼ぶ。
+[type.aws_cloudtrail]
+hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
+
+# 組織の委任管理者の登録と、組織の trail（aws_cloudtrail）で使う。CloudTrail の resource は global だが、provider の region の endpoint を呼ぶ。
 [type.aws_cloudtrail_]
 hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
 
