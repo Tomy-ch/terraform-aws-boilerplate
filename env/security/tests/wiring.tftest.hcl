@@ -10,6 +10,15 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
+  mock_data "aws_organizations_organization" {
+    defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"123456789012\"}" }
+  }
+  mock_data "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
+  }
   mock_data "aws_iam_role" {
     defaults = {
       path = "/aws-service-role/management.chatbot.amazonaws.com/"
@@ -24,5 +33,28 @@ run "boundary_arn_follows_the_naming_rule" {
   assert {
     condition     = output.ops_notification_permissions_boundary_arn == "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-ops-notification"
     error_message = "permissions boundary の ARN が <project>-<env>-ci-boundary-ops-notification の規則と違います。"
+  }
+}
+
+run "security_tooling_wiring" {
+  command = plan
+
+  assert {
+    condition     = output.security_tooling_permissions_boundary_arn == "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
+    error_message = "security-tooling の permissions boundary の ARN が <project>-<env>-ci-boundary-security-tooling の規則と違います。"
+  }
+
+  # 組織の trail の配信先は、共有の一覧から読んだ log-archive の ID で、audit-evidence の公開契約の名前を組む。
+  assert {
+    condition = [
+      data.aws_ssm_parameter.account_ids.name,
+      data.aws_kms_key.archive.key_id,
+      local.log_archive_account_id,
+      ] == [
+      "arn:aws:ssm:ap-northeast-1:222222222222:parameter/tabp/organization-baseline/account-ids",
+      "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit",
+      "111111111111",
+    ]
+    error_message = "アカウントの ID の一覧を管理アカウントの完全な ARN で読み、audit-evidence の鍵を log-archive の alias の ARN から引いていません。"
   }
 }
