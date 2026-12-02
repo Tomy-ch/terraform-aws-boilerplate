@@ -160,3 +160,15 @@ variable "users" {
     error_message = "users.services.config に同じアカウントを重ねないでください。"
   }
 }
+
+variable "describe_key_accounts" {
+  description = "鍵の外のアカウントの ID。各アカウントの root に、alias（alias/<name>）を指した kms:DescribeKey だけを許す。相手のアカウントが alias の ARN から鍵の ARN を引くための入力で、暗号操作を許さない。鍵のアカウント自身は受けない。users の「合わせて1件以上」には数えない。"
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for a in var.describe_key_accounts : can(regex("^[0-9]{12}$", a))])
+    error_message = "describe_key_accounts は12桁のアカウントの ID にしてください。"
+  }
+}

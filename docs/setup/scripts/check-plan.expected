@@ -46,6 +46,7 @@ add module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.manage
 add module.deployment_identity.module.github_oidc.aws_iam_policy.workload
 add module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2
+add module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3
 add module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read
 add module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2
 add module.deployment_identity.module.github_oidc.aws_iam_role_policies_exclusive.this["plan"]
@@ -68,6 +69,7 @@ add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_governance_read[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_2
+add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_3
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_read
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_read_2
 add module.deployment_identity.module.service_linked_roles.aws_iam_service_linked_role.chatbot[0]

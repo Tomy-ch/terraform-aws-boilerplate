@@ -22,8 +22,22 @@ pairs contains {"type": spec.type, "attr": spec.attr, "target": lib.rebase(targe
 	policy := object.get(data.policy_plan, spec.policy, null)
 	is_string(target)
 	is_string(policy)
-	some i in lib.instances
+	some i in lib.state_instances
 }
+
+# workload root（data.policy_plan.workload_roots）の組。その root の Bucket Policy と Key Policy をすべて宣言し、作成の plan で
+# 指す先が決まらない policy を宣言の外として落とさない。
+workload_specs := {
+	"aws_s3_bucket_policy": {"attr": "bucket", "refs": ["id", "bucket", "arn"]},
+	"aws_kms_key_policy": {"attr": "key_id", "refs": ["id", "key_id", "arn"]},
+}
+
+pairs contains {"type": w.type, "attr": spec.attr, "target": w.target, "policy": w.policy, "refs": spec.refs, "statements": [], "instance": workload_instance(w.root)} if {
+	some w in lib.workload_pairs
+	spec := workload_specs[w.type]
+}
+
+workload_instance(root) := {"name": "workload", "root": root, "deployment_identity_root": root}
 
 target_after(p) := c.rc.change.after if {
 	some c in lib.changes
@@ -38,7 +52,13 @@ on(c, p) if object.get(c.rc.change.after, p.attr, null) in refs(p)
 
 unknown_ref(c, p) if object.get(object.get(c.rc.change, "after_unknown", {}), p.attr, false) == true
 
-declared(type) := {p.policy | some p in pairs; p.type == type}
+# 宣言は、その組の root のファイルの中でだけ効く。
+declared(c) if {
+	some p in pairs
+	p.type == c.rc.type
+	p.policy == c.rc.address
+	lib.in_root(c.path, p.instance)
+}
 
 # 管理からの除外（forget）と削除は after を持たず、書かない。
 writes(c) if is_object(c.rc.change.after)
@@ -48,7 +68,7 @@ deny contains msg if {
 	some c in lib.changes
 	c.rc.type == p.type
 	writes(c)
-	not c.rc.address in declared(p.type)
+	not declared(c)
 	on(c, p)
 	msg := sprintf("[PLAN-RPE-01] %s: %s が %s を指します。その policy は %s だけに置いてください", [c.path, c.rc.address, p.target, p.policy])
 }
@@ -59,7 +79,7 @@ deny contains msg if {
 	some c in lib.changes
 	c.rc.type == type
 	writes(c)
-	not c.rc.address in declared(type)
+	not declared(c)
 	some p in pairs
 	p.type == type
 	unknown_ref(c, p)
@@ -115,10 +135,22 @@ deny contains msg if {
 deny contains msg if {
 	some path in declared_keys
 	declared_string(path)
-	some i in lib.instances
+	some i in lib.state_instances
 	address := lib.rebase(object.get(data.policy_plan, path, null), i)
 	not lib.present(address, i)
 	msg := sprintf("[PLAN-RPE-00] %s宣言の policy_plan.%s の %s が入力にありません。address が変わったなら宣言を直してください", [lib.instance_tag(i), concat(".", path), address])
+}
+
+deny contains msg if {
+	some e in lib.workload_root_errors
+	msg := sprintf("[PLAN-RPE-00] %s", [e])
+}
+
+deny contains msg if {
+	some w in lib.workload_pairs
+	some address in [w.target, w.policy]
+	not lib.present(address, workload_instance(w.root))
+	msg := sprintf("[PLAN-RPE-00] %s: 宣言の policy_plan.workload_roots[%q] の %s が入力にありません。address が変わったなら宣言を直してください", [w.root, w.root, address])
 }
 
 kind_name := {"state_backend": "state-backend", "deployment_identity": "deployment-identity"}
