@@ -4,8 +4,9 @@
 ## profile（TF_BOOTSTRAP_PROFILE）を使い、段をまたぐ確認の入口は PROFILE= を受ける（ADR-0702 決定26）。
 ## 呼び出し元の環境変数の資格情報は使わない。apply と、-target を通せる
 ## 口は持たない（ADR-0601 決定3-5、ADR-0202 決定7）。root を足す変更が、その root の init / plan を足す。
-## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントの root を break-glass の role の session で
-## plan して apply する入口（local-plan-admin-*・local-apply-admin-*）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
+## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントと security・log-archive の root を、
+## そのアカウントの break-glass の role の session で plan して apply する入口（local-plan-<env>-*・local-apply-<env>-*）と、
+## その session を確かめる入口（local-check-<env>）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
 ##
 ## 値の算出と検証、aws と terraform の起動は scripts/tf-local が段ごとに持ち、ここは段を起動する順だけを持つ
 ## （ADR-0702 決定3・24・25）。段の間の値は tmp/local/ の state のファイルで渡す。
@@ -96,10 +97,10 @@ bootstrap-check-plan:
 	@umask 077; $(call TF_LOCAL,plan-header) > "$(BOOTSTRAP_CHECK_OUT)/header.txt"
 	@set -o pipefail; env -i PATH="$$PATH" HOME="$$HOME" TF_CLI_CONFIG_FILE=/dev/null CHECKPOINT_DISABLE=1 $(TF_BIN) -chdir="$(TF_BASE)/env/admin/identity" show -json "$(abspath $(PLAN))" | $(call RUN_SCRIPT_HOST,bootstrap-check,plan $(PARTIAL) -header-file "$(BOOTSTRAP_CHECK_OUT)/header.txt" -)
 
-# 所有者だけが、昇格を待たずに管理アカウントの root を手元から当てる入口。profile は所有者が aws login の session から
-# break-glass の role を引き受けるように置き、呼び出し元がその role でなければ init の前に落ちる。plan の全文は
-# TF_LOCAL_APPLY_DIR（所有者だけが開ける）にだけ残す。 v1.0.0 で削除: #141
-TF_LOCAL_BREAKGLASS_PROFILE := $(TF_LOCAL_PROJECT)-admin-breakglass
+# profile は所有者が、aws login の session から env のアカウントの break-glass の role を引き受けるように置く。その role でないか、
+# そのアカウントに env の state Bucket が無ければ init の前に落ちる。 v1.0.0 で削除: #141
+# $(1)=env
+TF_LOCAL_BREAKGLASS_PROFILE = $(TF_LOCAL_PROJECT)-$(1)-breakglass
 TF_LOCAL_APPLY_DIR = $(TF_LOCAL_STATE_DIR)/apply
 TF_LOCAL_APPLY_STATE = $(TF_LOCAL_APPLY_DIR)/$(1)-$(2).json
 
@@ -107,7 +108,7 @@ TF_LOCAL_APPLY_STATE = $(TF_LOCAL_APPLY_DIR)/$(1)-$(2).json
 define TF_LOCAL_APPLY_PLAN
 @umask 077; mkdir -p "$(TF_LOCAL_APPLY_DIR)"
 @umask 077; $(call TF_LOCAL,plan-header) > "$(TF_LOCAL_APPLY_DIR)/$(1)-$(2).header"
-@$(call TF_LOCAL,ci-prepare -mode local -project $(TF_LOCAL_PROJECT) -env $(1) -root $(2) -profile $(TF_LOCAL_BREAKGLASS_PROFILE) -base "$(TF_BASE)" -header "$(TF_LOCAL_APPLY_DIR)/$(1)-$(2).header" -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
+@$(call TF_LOCAL,ci-prepare -mode local -project $(TF_LOCAL_PROJECT) -env $(1) -root $(2) -profile $(call TF_LOCAL_BREAKGLASS_PROFILE,$(1)) -base "$(TF_BASE)" -header "$(TF_LOCAL_APPLY_DIR)/$(1)-$(2).header" -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 @$(call TF_LOCAL,local-tree -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 @$(call TF_LOCAL,ci-init -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 @$(call TF_LOCAL,ci-plan -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
@@ -122,8 +123,20 @@ define TF_LOCAL_APPLY
 @$(call TF_LOCAL,local-apply -state "$(call TF_LOCAL_APPLY_STATE,$(1),$(2))")
 endef
 
+# $(1)=env。state も lock も触らない。 v1.0.0 で削除: #141
+define TF_LOCAL_CHECK
+@umask 077; mkdir -p "$(TF_LOCAL_APPLY_DIR)"
+@umask 077; $(call TF_LOCAL,plan-header) > "$(TF_LOCAL_APPLY_DIR)/check-$(1).header"
+@$(call TF_LOCAL,ci-prepare -mode local -project $(TF_LOCAL_PROJECT) -env $(1) -root identity -profile $(call TF_LOCAL_BREAKGLASS_PROFILE,$(1)) -base "$(TF_BASE)" -header "$(TF_LOCAL_APPLY_DIR)/check-$(1).header" -state "$(TF_LOCAL_APPLY_DIR)/check-$(1).json")
+endef
+
 # v1.0.0 で削除: #141
-.PHONY: local-plan-admin-identity ## [所有者] 管理アカウントの identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+.PHONY: local-check-admin ## [所有者] profile <project>-admin-breakglass が admin の break-glass の role の session になり、state Bucket と鍵を引けることを確かめる
+local-check-admin:
+	$(call TF_LOCAL_CHECK,admin)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-admin-identity ## [所有者] admin の identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
 local-plan-admin-identity: infra-code-gate resource-order-check layer-check root-check
 	$(call TF_LOCAL_APPLY_PLAN,admin,identity,$(POLICY_NAMESPACES_ADMIN_IDENTITY))
 
@@ -133,7 +146,7 @@ local-apply-admin-identity:
 	$(call TF_LOCAL_APPLY,admin,identity)
 
 # v1.0.0 で削除: #141
-.PHONY: local-plan-admin-workload ## [所有者] 管理アカウントの workload root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+.PHONY: local-plan-admin-workload ## [所有者] admin の workload root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
 local-plan-admin-workload: infra-code-gate resource-order-check layer-check root-check
 	$(call TF_LOCAL_APPLY_PLAN,admin,workload,$(POLICY_NAMESPACES_ADMIN_WORKLOAD))
 
@@ -141,3 +154,53 @@ local-plan-admin-workload: infra-code-gate resource-order-check layer-check root
 .PHONY: local-apply-admin-workload ## [所有者] local-plan-admin-workload が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
 local-apply-admin-workload:
 	$(call TF_LOCAL_APPLY,admin,workload)
+
+# v1.0.0 で削除: #141
+.PHONY: local-check-security ## [所有者] profile <project>-security-breakglass が security の break-glass の role の session になり、state Bucket と鍵を引けることを確かめる
+local-check-security:
+	$(call TF_LOCAL_CHECK,security)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-security-identity ## [所有者] security の identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-security-identity: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,security,identity,$(POLICY_NAMESPACES_SECURITY_IDENTITY))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-security-identity ## [所有者] local-plan-security-identity が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-security-identity:
+	$(call TF_LOCAL_APPLY,security,identity)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-security-workload ## [所有者] security の workload root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-security-workload: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,security,workload,$(POLICY_NAMESPACES_SECURITY_WORKLOAD))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-security-workload ## [所有者] local-plan-security-workload が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-security-workload:
+	$(call TF_LOCAL_APPLY,security,workload)
+
+# v1.0.0 で削除: #141
+.PHONY: local-check-log-archive ## [所有者] profile <project>-log-archive-breakglass が log-archive の break-glass の role の session になり、state Bucket と鍵を引けることを確かめる
+local-check-log-archive:
+	$(call TF_LOCAL_CHECK,log-archive)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-log-archive-identity ## [所有者] log-archive の identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-log-archive-identity: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,log-archive,identity,$(POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-log-archive-identity ## [所有者] local-plan-log-archive-identity が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-log-archive-identity:
+	$(call TF_LOCAL_APPLY,log-archive,identity)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-log-archive-workload ## [所有者] log-archive の workload root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-log-archive-workload: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,log-archive,workload,$(POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-log-archive-workload ## [所有者] local-plan-log-archive-workload が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-log-archive-workload:
+	$(call TF_LOCAL_APPLY,log-archive,workload)
