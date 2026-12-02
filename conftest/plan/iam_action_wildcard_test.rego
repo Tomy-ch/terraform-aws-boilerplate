@@ -129,6 +129,32 @@ test_violation_crypto_in_boundary_without_via_service if {
 	}
 }
 
+via_logs := {
+	"Effect": "Allow",
+	"Action": ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"],
+	"Resource": "arn:aws:kms:ap-northeast-1:123456789012:key/*",
+	"Condition": {"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com"}},
+}
+
+test_pass_crypto_via_logs_in_declared_boundary if {
+	rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [via_logs]})
+	count(p.deny) == 0 with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+}
+
+test_violation_crypto_via_logs_outside_its_actions if {
+	every s in [
+		object.union(object.remove(via_logs, ["Action"]), {"Action": array.concat(via_logs.Action, ["kms:CreateGrant"])}),
+		object.union(object.remove(via_logs, ["Action"]), {"Action": ["kms:GenerateDataKey*"]}),
+		object.union(object.remove(via_logs, ["Action"]), {"Action": ["kms:Sign"]}),
+		object.union(object.remove(via_logs, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": ["logs.ap-northeast-1.amazonaws.com", "sns.ap-northeast-1.amazonaws.com"]}}}),
+		object.union(object.remove(via_logs, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com.evil"}}}),
+		object.union(object.remove(via_logs, ["Resource"]), {"Resource": "*"}),
+	] {
+		rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [s]})
+		fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+	}
+}
+
 test_violation_crypto_via_service_outside_declared_boundary if {
 	every rc in [
 		fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.other", "policy", {"Statement": [via_sns]}),
