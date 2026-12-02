@@ -54,7 +54,7 @@
 
 ### 3.1 段4 の前: 組織が無いことを確かめる
 
-この usecase は組織を作る。既に組織を持つ管理アカウントは unsupported である。組織と break-glass の IAM user・group・role がまだ無いことは、`bootstrap.md` の段2 と段4 の `make bootstrap-verify STAGE=before-apply` が確かめる。
+この usecase は組織を作る。既に組織を持つ管理アカウントは unsupported である。組織と break-glass の IAM user・group・role がまだ無いことは、`bootstrap.md` の段2 と段4 の `make bootstrap-verify PROFILE=tabp-bootstrap STAGE=before-apply` が確かめる。
 
 段4 の apply はメンバーアカウントも作る。段4 の前に 3.8 の手順1-3 を行う。parameter が無いと、段4 の plan が落ちる。
 
@@ -135,7 +135,7 @@
 
 StackSet か stack instance の作成で昇格の apply が失敗したときは、失敗した resource が state に残ったかで直し方が分かれる。`prevent_destroy` を持つ resource が tainted で残ると、次の plan は作り直しを求めて止まる。CI の role は削除の権限を持たないので、tainted は人が外す。apply は人が行わず、CI の経路でやり直す。
 
-1. 原因を見る。作成の API が拒まれたなら CloudTrail に `AccessDenied` が残り（[段5 の CI の apply が失敗した](bootstrap.md#cloudtrail-で拒否を引く) の `make ci-trail` で引く）、resource は state に入らない。API が通って操作が失敗したなら、CloudFormation の「StackSets」で失敗した StackSet の「オペレーション」に失敗した操作とアカウントの理由が残り、resource は tainted で state に残る
+1. 原因を見る。作成の API が拒まれたなら CloudTrail に `AccessDenied` が残り（[段5 の CI の apply が失敗した](bootstrap.md#cloudtrail-で拒否を引く) の `make ci-trail PROFILE=<読み取り専用の主体の profile>` で引く）、resource は state に入らない。API が通って操作が失敗したなら、CloudFormation の「StackSets」で失敗した StackSet の「オペレーション」に失敗した操作とアカウントの理由が残り、resource は tainted で state に残る
 2. 作成の API が拒まれたとき（resource は state に無い）
    1. 拒否が、同じ apply の権限の更新の直後なら、IAM の反映の遅れである。失敗した job を走らせ直す（[bootstrap 手順書](bootstrap.md#段5-の-ci-の-apply-が失敗した) の `AccessDenied` の行）
    2. 走らせ直しも拒まれるなら、権限の不足である。権限を直す Pull Request を昇格する。resource は state に無いので、同じ apply で作られる
@@ -225,15 +225,22 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 - `<project>-organization-admin` は日常の profile にしない。要る作業のときだけ AWS access portal から入り、終えたらサインアウトする
 - `<project>-terraform-plan` の profile を日常の端末に置かない
 
+日常の profile は次で作る。値は AWS access portal の設定（「設定」の「AWS access portal URL」と、Identity Center の region）から取る。
+
+1. `aws configure sso --profile <project>-read-only` を実行し、SSO session name に `<project>`、start URL に `<start URL>`、region に Identity Center の region を入れる。ブラウザで許可した後、アカウントに管理アカウント（`<アカウントID>`）、role に `<project>-read-only` を選ぶ
+2. 次の日からは `make sso-login PROFILE=<project>-read-only` で入り直す
+3. `make bootstrap-verify`・`make ci-trail` の `PROFILE=` には、この profile を渡す
+
 確かめること:
 
 1. AWS access portal で、管理アカウントに `<project>-organization-admin`・`<project>-read-only` などが見え、入れることを確かめる
 2. `organization_admin` のセッション（[organization_admin の一時の profile](#organization_admin-の一時の-profile)）で `aws sts assume-root --target-principal <メンバーアカウントの ID> --task-policy-arn arn=arn:aws:iam::aws:policy/root-task/IAMAuditRootUserCredentials` が、`explicit deny in an identity-based policy` で拒まれることを確かめる
 3. `organization_admin` のセッションで、state Bucket の `aws s3api get-bucket-policy` と state の鍵の `aws kms describe-key` が通ることを確かめる（読みは拒まない）
 4. メンバーアカウントへ、group の割当の `<project>-read-only` で入れることを確かめる
-5. `make setup-organization-baseline-identity-center-check PROFILE=<管理アカウントの profile>` が `✅` だけを出すことを確かめる
+5. `make setup-organization-baseline-identity-center-check PROFILE=<project>-read-only` が `✅` だけを出すことを確かめる
 6. 次の CI の plan が変更を示さないことを確かめる
 7. 3.6 の試験を1回行う
+8. `make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` が `NG 0 件` を出すことを確かめる（[bootstrap 手順書](bootstrap.md#一時-iam-user-の削除)。CloudTrail を読む暫定の IAM user を作っていたなら、先に消す）
 
 ### 3.13 Identity Center の user が MFA を失ったとき
 
