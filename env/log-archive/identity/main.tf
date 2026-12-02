@@ -17,6 +17,8 @@ module "state_backend" {
     unlock_identity = module.deployment_identity.unlock_identity_role_arn
     unlock          = module.deployment_identity.unlock_role_arn
   }
+  # v1.0.0 で削除: #141
+  break_glass_role_arn = local.break_glass_arn
 }
 
 module "deployment_identity" {
@@ -38,7 +40,7 @@ module "deployment_identity" {
   management_account_id   = data.aws_organizations_organization.this.master_account_id
 }
 
-# 管理アカウントの ID は、メンバーアカウントでも組織の読み取りで得る（repository-wide/ADR-0605 決定1）。
+# repository-wide/ADR-0605 決定1。
 data "aws_organizations_organization" "this" {
   return_organization_only = true
 }
