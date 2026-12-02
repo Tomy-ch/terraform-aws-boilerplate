@@ -652,7 +652,13 @@ aws s3api list-objects-v2 --bucket "$BUCKET" --expected-bucket-owner "$ACCOUNT_I
 | 待ちの打ち切り、StackSets の中の失敗 | 診断の行の分類。StackSets はコンソールの「StackSets」のオペレーション |
 | init と prepare の失敗、打ち切り、全文の置き場への書き込みの失敗 | ログの診断の行。全文は残らない |
 
-引く主体は、CloudTrail を読むだけの主体である。`make ci-trail` は root の資格情報を拒み、主体の profile を `PROFILE=` で受ける。IAM Identity Center の permission set が配線された後は、`<project>-read-only` の permission set の profile（[organization-baseline.md](organization-baseline.md) 3.12）を渡す。配線されるまでは、管理アカウントに IAM user を1つ作り、`cloudtrail:LookupEvents`（Resource `"*"`）だけを許す inline policy を付け、アクセスキーを `aws configure --profile <その profile>` で手元に置く。permission set が配線されたら、その IAM user とアクセスキーを消し、`make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` で確かめる。
+引く主体は、CloudTrail を読むだけの主体である。`make ci-trail` は root の資格情報を拒み、主体の profile を `PROFILE=` で受ける。IAM Identity Center の permission set が配線された後は、`<project>-read-only` の permission set の profile（[organization-baseline.md](organization-baseline.md) 3.12）を渡す。配線されるまでは、管理アカウントに IAM user を1つ作り、`cloudtrail:LookupEvents`（Resource `"*"`）だけを許す inline policy を付け、アクセスキーを `aws configure --profile <その profile>` で手元に置く。permission set が配線され、`<project>-read-only` の profile で `make ci-trail` が引けることを確かめたら、その IAM user を次の順で消す。`<project>-organization-admin` で AWS access portal から入ったセッションのシェルで行う。user は、アクセスキーか inline policy が残っていると消せない（`DeleteConflict`）。
+
+1. `aws iam list-access-keys --user-name <その user>` が返すキーを、1つずつ `aws iam delete-access-key --user-name <その user> --access-key-id <キーの ID>` で消す
+2. `aws iam list-user-policies --user-name <その user>` が返す inline policy を、1つずつ `aws iam delete-user-policy --user-name <その user> --policy-name <policy の名前>` で消す
+3. `aws iam delete-user --user-name <その user>` で user を消す。`DeleteConflict` で拒まれたら、エラーが名指す残りを消してからやり直す
+4. 手元の `~/.aws/credentials` から、その profile の節（`[<その profile>]`）を消す。`~/.aws/config` に `[profile <その profile>]` の節が在れば、それも消す。同じ名前で SSO の profile を作るなら、その前に消す。同じ名前の profile が2つのファイルに別の資格情報を持つと、どちらが使われるかは確かめていない
+5. `make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` が `NG 0 件` を出すことを確かめる
 
 写してよいのは既定の出力（許可の文法に当たる欄だけの行。[ADR-0602](../adr/0602-bootstrap-and-ci-authentication.md) 決定13）に限る。`RAW=1` は errorMessage をそのまま出すので、人の端末だけで読み、エージェントは使わず、会話・issue・Pull Request へ写さない。保証しないこと: event history への反映は遅れることがあり、90日を過ぎた event は引けない。メンバーの経路は、メンバーを引ける主体が IAM Identity Center で配線されるまで、実 API で確かめていない。メンバーの role からさらに引き受けた role の呼び出しは追わない。
 
