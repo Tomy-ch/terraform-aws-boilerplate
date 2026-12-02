@@ -150,7 +150,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 1. break-glass の user でコンソールにサインインし、MFA を使う
 2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、そのうち1つの同じ名前の role へも切り替える
-3. サインインと role の引き受けの通知が届くことを確かめる
+3. サインインと role の引き受けの通知は確かめない。通知の経路は未配線である（#610）。手順4 の記録に、通知を確かめていないことを書く
 4. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
 
 ### 3.7 policy を広げる前に PolicyStaging で試す
