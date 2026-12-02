@@ -12,6 +12,9 @@ mock_provider "aws" {
   mock_data "aws_organizations_organization" {
     defaults = { master_account_id = "999999999999" }
   }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"333333333333\",\"security\":\"111111111111\"}" }
+  }
   mock_data "aws_kms_alias" {
     defaults = { target_key_id = "1234abcd-12ab-34cd-56ef-1234567890ab" }
   }
@@ -272,5 +275,15 @@ run "break_glass_arn" {
   assert {
     condition     = local.break_glass_arn == "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
     error_message = "break-glass の role の ARN が、organization-baseline の member_break_glass_role と同じ path と名前になっていません。"
+  }
+}
+
+# log-archive の ID は、管理アカウントが共有するアカウントの ID の一覧を、完全な ARN で読む（repository-wide/ADR-0605 決定5）。
+run "account_ids_parameter_arn" {
+  command = plan
+
+  assert {
+    condition     = data.aws_ssm_parameter.account_ids.name == "arn:aws:ssm:ap-northeast-1:999999999999:parameter/tabp/organization-baseline/account-ids"
+    error_message = "アカウントの ID の一覧の parameter を、管理アカウントの完全な ARN で読んでいません。"
   }
 }
