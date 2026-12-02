@@ -101,8 +101,27 @@ test_violation_role_policy_on_other_role if {
 	ids(replace(valid, 1, unknown_after(role, "name"))) == {"[PLAN-SECTOOL-05]"}
 }
 
-test_violation_log_group_arn_unknown if {
-	msgs(replace(valid, 0, unknown_after(log_group, "arn"))) == {sprintf("[PLAN-SECTOOL-05] %s の arn が plan で決まらないので、%s の Resource を確かめられません", [d.log_group, d.role_policy])}
+# 作成の plan では Log Group の arn が決まらない。名前で突き合わせて通す。
+test_pass_log_group_arn_unknown_on_create if {
+	count(msgs(replace(valid, 0, unknown_after(log_group, "arn")))) == 0
+}
+
+test_violation_log_group_arn_and_name_unknown if {
+	msgs(replace(valid, 0, unknown_after(unknown_after(log_group, "arn"), "name"))) == {sprintf("[PLAN-SECTOOL-05] %s の arn と name が plan で決まらないので、%s の Resource を確かめられません", [d.log_group, d.role_policy])}
+}
+
+test_violation_resource_names_another_log_group_on_create if {
+	created := replace(valid, 0, unknown_after(log_group, "arn"))
+	every r in [
+		"arn:aws:logs:ap-northeast-1:123456789012:log-group:other:log-stream:*",
+		"arn:aws:logs:ap-northeast-1:123456789012:log-group:x-tabp-security-sec-cloudtrail-logs:log-stream:*",
+		"arn:aws:logs:*:123456789012:log-group:tabp-security-sec-cloudtrail-logs:log-stream:*",
+		"arn:aws:logs:ap-northeast-1:*:log-group:tabp-security-sec-cloudtrail-logs:log-stream:*",
+		"arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs:*",
+	] {
+		bad := role_policy_with([json.patch(deliver, [{"op": "replace", "path": "/Resource", "value": r}])])
+		ids(replace(created, 2, bad)) == {"[PLAN-SECTOOL-05]"}
+	}
 }
 
 test_violation_role_policy_empty if {

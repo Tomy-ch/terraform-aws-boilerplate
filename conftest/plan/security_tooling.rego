@@ -43,6 +43,23 @@ known_string(key, attr) := v if {
 
 log_group_arn := known_string("log_group", "arn")
 
+log_group_name := known_string("log_group", "name")
+
+# 作成の plan では Log Group の arn が決まらないので、名前で突き合わせる。module は ARN を名前と provider の
+# partition・region・アカウントから組む。
+delivery_resource_ok(r) if r == concat("", [log_group_arn, ":log-stream:*"])
+
+delivery_resource_ok(r) if {
+	not log_group_arn
+	suffix := concat("", [":log-group:", log_group_name, ":log-stream:*"])
+	endswith(r, suffix)
+	regex.match(`^arn:aws[a-z-]*:logs:[a-z0-9-]+:[0-9]{12}$`, trim_suffix(r, suffix))
+}
+
+delivery_target := log_group_arn
+
+delivery_target := sprintf("Log Group %s", [log_group_name]) if not log_group_arn
+
 role_name := known_string("role", "name")
 
 deny contains msg if {
@@ -66,7 +83,8 @@ deny contains msg if {
 	role_policy
 	after("log_group")
 	not log_group_arn
-	msg := sprintf("[PLAN-SECTOOL-05] %s の arn が plan で決まらないので、%s の Resource を確かめられません", [address("log_group"), address("role_policy")])
+	not log_group_name
+	msg := sprintf("[PLAN-SECTOOL-05] %s の arn と name が plan で決まらないので、%s の Resource を確かめられません", [address("log_group"), address("role_policy")])
 }
 
 deny contains msg if {
@@ -83,14 +101,16 @@ deliver_statement(s) if {
 	actions := lib.lower_all(object.get(s, "Action", []))
 	count(actions) > 0
 	every a in actions { a in write_actions }
-	lib.as_array(object.get(s, "Resource", [])) == [concat("", [log_group_arn, ":log-stream:*"])]
+	resources := lib.as_array(object.get(s, "Resource", []))
+	count(resources) == 1
+	delivery_resource_ok(resources[0])
 }
 
 deny contains msg if {
-	log_group_arn
+	delivery_target
 	some s in lib.statements(role_policy)
 	not deliver_statement(s)
-	msg := sprintf("[PLAN-SECTOOL-05] %s の文 %v が、%s:log-stream:* への logs:CreateLogStream・logs:PutLogEvents の Allow だけではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), log_group_arn])
+	msg := sprintf("[PLAN-SECTOOL-05] %s の文 %v が、%s の log stream への logs:CreateLogStream・logs:PutLogEvents の Allow だけではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), delivery_target])
 }
 
 minimum_retention := 365
