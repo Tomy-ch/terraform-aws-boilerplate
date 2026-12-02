@@ -31,6 +31,7 @@ var canaryExcluded = []string{
 	"audit_evidence*.rego", "finops*.rego", "network_foundation*.rego", "dns_zone*.rego", "ops_notification*.rego",
 	"image_registry*.rego", "publisher_trust*.rego", "iam_role_attachment_pairing*.rego", "organization_baseline_*.rego",
 	"workload_role_boundary*.rego", "account_baseline*.rego", "security_group_ingress*.rego", "log_group*.rego",
+	"security_tooling*.rego",
 }
 
 // canaryData は、canary の Policy の宣言です。terraform_data の input を IAM の文書として読ませます。
