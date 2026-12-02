@@ -165,3 +165,9 @@ test_violation_member_env_differs_from_names if {
 	ok := [file("sb.json", []), file("di.json", [named(rc, "tabp-log-archive-ci-apply-workload")])]
 	not fixture.has("[PLAN-DIM-00] instance m の env", p.deny) with input as ok with data.policy_plan as decl
 }
+
+# 宣言に security の instance が在っても、その root のファイルが入力に無ければ数えない。
+test_violation_env_instance_root_absent_from_input if {
+	d := json.patch(decl, [{"op": "add", "path": "/state_backend/instances/other", "value": [object.union(security_member, {"deployment_identity_root": "other-di"})]}])
+	fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env security の、メンバーの形の instance が入力にありません", p.deny) with input as member_input([]) with data.policy_plan as d
+}

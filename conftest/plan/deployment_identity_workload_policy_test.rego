@@ -709,3 +709,31 @@ test_pass_member_instance_of_other_env if {
 	count(messages_for(valid_world, decl)) == 0 with data.plan.lib.instance_env as "log-archive"
 	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_security_world, decl)) with data.plan.lib.instance_env as "log-archive"
 }
+
+# env_only_policies が無いか空なら、どの policy と boundary も正規の instance に在ることを求める（fail-closed）。
+test_violation_env_only_policies_absent_requires_everything if {
+	every d in [object.remove(decl, ["env_only_policies"]), object.union(object.remove(decl, ["env_only_policies"]), {"env_only_policies": {}})] {
+		msgs := messages_for(valid_world, d)
+		every address in [security_tooling_address, security_tooling_read_address, sec_boundary_address] {
+			fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), msgs)
+		}
+	}
+}
+
+sec_awp05 := sprintf("[PLAN-AWP-05] p.json: %s の Deny が、apply の role %s の Deny", [sec_boundary_address, apply_address])
+
+security_boundary_messages(boundary) := security_messages_for(array.concat(without(valid_security_world, sec_boundary_address), [sec_boundary_rc(boundary)]), decl)
+
+test_violation_security_boundary_deny_differs if {
+	extra := {"Sid": "DenyOther", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:s3:::x"}
+	changed := json.patch(bootstrap_denies[1], [{"op": "replace", "path": "/Resource", "value": ["arn:aws:iam::123456789012:role/other"]}])
+	every boundary in [
+		array.concat(sec_boundary_allow, [bootstrap_denies[0]]),
+		array.concat(array.concat(sec_boundary_allow, bootstrap_denies), [extra]),
+		array.concat(sec_boundary_allow, [bootstrap_denies[0], changed]),
+		array.concat(array.concat(sec_boundary_allow, bootstrap_denies), apply_only),
+	] {
+		fixture.has(sec_awp05, security_boundary_messages(boundary))
+	}
+	not fixture.has(sec_awp05, security_boundary_messages(array.concat(sec_boundary_allow, bootstrap_denies)))
+}

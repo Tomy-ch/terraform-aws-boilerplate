@@ -99,7 +99,14 @@ env_declared := array.concat(declared, [sprintf("%saws_iam_policy.security_tooli
 
 env_only := {"security": [sprintf("%saws_iam_policy.security_tooling[0]", [g]), sprintf("%saws_iam_policy.boundary[\"security-tooling\"]", [g])]}
 
-env_decl(env_only_policies) := {"module": "module.deployment_identity.", "customer_managed_policies": env_declared, "env_only_policies": env_only_policies}
+env_workload := {
+	"policy_3": sprintf("%saws_iam_policy.workload_3", [g]),
+	"security_tooling": sprintf("%saws_iam_policy.security_tooling[0]", [g]),
+	"security_tooling_read": sprintf("%saws_iam_policy.security_tooling_read[0]", [g]),
+	"boundaries": {"ops-notification": sprintf("%saws_iam_policy.boundary[\"ops-notification\"]", [g]), "security-tooling": sprintf("%saws_iam_policy.boundary[\"security-tooling\"]", [g])},
+}
+
+env_decl(env_only_policies) := {"module": "module.deployment_identity.", "customer_managed_policies": env_declared, "workload": env_workload, "env_only_policies": env_only_policies}
 
 env_messages(rcs, d, env) := msgs if {
 	msgs := p.deny with input as fixture.plan(rcs) with data.policy_plan as object.union(object.remove(data.policy_plan, ["deployment_identity"]), {"deployment_identity": d}) with data.plan.lib.instance_env as env
@@ -144,9 +151,20 @@ test_violation_env_only_declaration_malformed if {
 		{"security": ["module.other.aws_iam_policy.x[0]"]},
 		{"security": [sprintf("%saws_iam_role.x", [g])]},
 		{"security": [sprintf("%saws_iam_policy.governance[0]", [g])]},
+		{"security": [env_workload.policy_3]},
+		{"security": array.concat(env_only.security, [env_workload.policy_3])},
+		{"security": [sprintf("%saws_iam_policy.security_tooling[1]", [g])]},
 	] {
 		d := object.union(env_decl(v), {"management_only_policies": [sprintf("%saws_iam_policy.governance[0]", [g])]})
 		fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(security_rcs, d, "security"))
 	}
 	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies", env_messages(valid, object.remove(env_decl(env_only), ["env_only_policies"]), null))
+}
+
+# 型の免除は、その型の env を限った address がすべて外れるときだけ。ops-notification の boundary は env によらず求める。
+test_violation_shared_type_still_required_outside_env if {
+	without_ops := [r | some r in valid; r.address != sprintf("%saws_iam_policy.boundary[\"ops-notification\"]", [g])]
+	every env in [null, "log-archive"] {
+		fixture.has(sprintf("[PLAN-CMP-01] deployment_identity.customer_managed_policies の %saws_iam_policy.boundary が、aws_iam_policy として入力にありません", [g]), env_messages(without_ops, env_decl(env_only), env))
+	}
 }
