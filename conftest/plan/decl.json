@@ -619,6 +619,7 @@
         "aws_ecr_registry_scanning_configuration",
         "aws_s3_bucket_object_lock_configuration",
         "aws_sns_topic",
+        "aws_cloudtrail",
         "aws_cloudformation_stack_set",
         "aws_cloudformation_stack_instances",
         "aws_route53_zone",
@@ -639,7 +640,7 @@
         "aws_iam_account_password_policy",
         "aws_ssoadmin_permission_set"
       ],
-      "allow": {},
+      "allow": {"security-workload": [{"address": "module.security_tooling.module.organization_trail.aws_cloudtrail.this", "reason": "#51505 で tainted になった trail を、消さずに state から外して import し直す"}]},
       "shorten_allow": {}
     },
     "inline_arguments": {
@@ -960,6 +961,12 @@
       "key_policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this",
       "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled"
     },
+    "security_tooling": {
+      "log_group": "module.security_tooling.module.log_group.aws_cloudwatch_log_group.this",
+      "role": "module.security_tooling.module.cloudtrail_logs.aws_iam_role.this",
+      "role_policy": "module.security_tooling.module.cloudtrail_logs.aws_iam_role_policy.this",
+      "key_policy": "module.security_tooling.module.log_key.aws_kms_key_policy.this"
+    },
     "log_group": {
       "log_groups": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_group.this"],
       "resource_policies": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_resource_policy.this"]
@@ -969,6 +976,10 @@
         "module.ops_notification.": {
           "usecase": "ops-notification",
           "iam_prefix": "ops-"
+        },
+        "module.security_tooling.": {
+          "usecase": "security-tooling",
+          "iam_prefix": "sec-"
         }
       }
     }

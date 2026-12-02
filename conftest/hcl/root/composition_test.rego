@@ -43,6 +43,24 @@ test_RT103_deny_workload_calls_control if {
 	contains(m, "control の構成物を持つ usecases/c")
 }
 
+# --- RT105 ---
+
+test_RT105_allow_bound_env_calls_bound_usecase if {
+	count(with_id(denies(ok_tree), "RT105")) == 0
+}
+
+test_RT105_deny_other_workload_calls_bound_usecase if {
+	msgs := with_id(denies(fx("RT105_deny_other_workload_calls_bound_usecase")), "RT105")
+	msgs == {"RT105 [呼べる workload root] env/mgmt/main.tf の module.w が usecases/w を呼びます。呼べるのは env/mem/ の workload root だけです（宣言 workload_bound）"}
+}
+
+# 束縛の env（mem）と違う env の identity root から呼ぶので、RT105 の workload root の限定が無ければ RT105 も出る。
+test_RT105_allow_identity_call_left_to_rt101 if {
+	msgs := denies(fx("RT105_allow_identity_call_of_other_env_left_to_rt101"))
+	count(with_id(msgs, "RT105")) == 0
+	count(with_id(msgs, "RT101")) == 1
+}
+
 # --- RT104 ---
 
 test_RT104_allow_relative_sources if {
@@ -81,7 +99,6 @@ test_RT102_deny_control_call_when_management_env_missing if {
 	contains(m, "管理アカウント（null）")
 }
 
-# RT102 は identity root だけを見る。workload root が統制の usecase を呼ぶことは RT103 が落とす。
 test_RT102_allow_workload_root_calls_control if {
 	msgs := denies(fx("RT102_allow_workload_root_calls_control"))
 	count(with_id(msgs, "RT102")) == 0
