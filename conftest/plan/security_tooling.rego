@@ -77,7 +77,6 @@ deny contains msg if {
 
 write_actions := {"logs:createlogstream", "logs:putlogevents"}
 
-# 文ごとに、Allow で、Action が書き込みの2つの部分集合で、Resource がこの Log Group の log stream だけであること。
 deliver_statement(s) if {
 	s.Effect == "Allow"
 	count({"NotAction", "NotResource", "Condition"} & {k | some k, _ in s}) == 0

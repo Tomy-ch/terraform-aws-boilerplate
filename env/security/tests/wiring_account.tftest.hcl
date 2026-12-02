@@ -25,7 +25,7 @@ override_module {
   target = module.ops_notification
 }
 
-# security-tooling は組織の trail を作るだけなので、この root の配線だけを見る。
+# security-tooling の中身は usecases/security-tooling/tests/ が見るので、この root の配線だけを見る。
 override_module {
   target = module.security_tooling
 }

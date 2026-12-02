@@ -32,7 +32,6 @@ run "role" {
     error_message = "CloudTrail が引き受ける role が、入力の名前と boundary と、CloudTrail だけを信頼する形になっていません。"
   }
 
-  # 作成の plan で文書が決まるよう、Log Group の ARN を名前から組む。鍵の権限を IAM に置かない（ADR-0301 決定12）。
   assert {
     condition = jsondecode(aws_iam_role_policy.this.policy) == {
       Version = "2012-10-17"

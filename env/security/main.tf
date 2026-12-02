@@ -38,7 +38,6 @@ locals {
 }
 
 # audit-evidence の鍵の ARN は作るまで決まらないので、固定の alias の ARN から引く（audit-evidence/ADR-0201 決定5）。
-# trail の kms_key_id に alias の ARN を渡すと、CloudTrail が返す key の ARN との差分が plan に残り続ける。
 data "aws_kms_key" "archive" {
   key_id = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${local.log_archive_account_id}:alias/tabp-log-archive-audit"
 }

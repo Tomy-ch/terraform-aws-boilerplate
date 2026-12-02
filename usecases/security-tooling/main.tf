@@ -1,6 +1,6 @@
 locals {
   # Log Group・鍵の alias・role で同じ名前。接頭辞 <project>-security-sec- は deployment-identity の security-tooling の組が
-  # role の書き込みと boundary の配送を限る範囲（deployment-identity/ADR-0201 決定13・15）。
+  # role の書き込みと boundary の配送を限る範囲（deployment-identity/ADR-0201 決定14・15）。
   name = "${var.project}-security-sec-cloudtrail-logs"
 }
 
@@ -11,7 +11,7 @@ module "cloudtrail_logs" {
   permissions_boundary_arn = var.permissions_boundary_arn
 }
 
-# 鍵の暗号操作は IAM で与えず、Log Group の鍵の Key Policy が role を名指す（ADR-0301 決定12、security-tooling/ADR-0101 決定5）。
+# role の鍵の権限は、この Key Policy が持つ（module.cloudtrail_logs の inline policy は kms の Action を持たない）。
 module "log_key" {
   source = "../../modules/kms"
 

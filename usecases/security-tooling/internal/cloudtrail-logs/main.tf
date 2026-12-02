@@ -37,7 +37,7 @@ resource "aws_iam_role" "this" {
   }
 }
 
-# 鍵の暗号操作は IAM で与えず、Log Group の鍵の Key Policy が role を名指す（ADR-0301 決定12）。
+# 鍵の暗号操作は IAM で与えず、Log Group の鍵の Key Policy（親の module.log_key）が role を名指す（ADR-0301 決定12、security-tooling/ADR-0101 決定5）。
 resource "aws_iam_role_policy" "this" {
   name = "deliver"
   role = aws_iam_role.this.name

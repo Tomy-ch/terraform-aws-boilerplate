@@ -1,5 +1,5 @@
-# root が ops-notification に渡す permissions boundary の ARN を、deployment-identity の permissions_boundary_arns と
-# 同じ名前の規則（<project>-<env>-ci-boundary-<usecase>）で固定する。
+# root が各 usecase に渡す permissions boundary の ARN を、deployment-identity の permissions_boundary_arns と
+# 同じ名前の規則（<project>-<env>-ci-boundary-<usecase>）で固定し、組織とアカウントの一覧から組む値の配線も固定する。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -44,7 +44,6 @@ run "security_tooling_wiring" {
     error_message = "security-tooling の permissions boundary の ARN が <project>-<env>-ci-boundary-security-tooling の規則と違います。"
   }
 
-  # 組織の trail の配信先は、共有の一覧から読んだ log-archive の ID で、audit-evidence の公開契約の名前を組む。
   assert {
     condition = [
       data.aws_ssm_parameter.account_ids.name,

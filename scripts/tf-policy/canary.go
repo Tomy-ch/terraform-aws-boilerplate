@@ -34,7 +34,7 @@ var canaryExcluded = []string{
 	"security_tooling*.rego",
 }
 
-// canaryData は、canary の Policy の宣言です。terraform_data の input を IAM の文書として読ませます。
+// canaryData は、terraform_data の input を IAM の文書として読ませる Policy の宣言です。
 const canaryData = `{"policy_plan": {"plan_format_version": "1.2", "provider_format_version": "1.0", "documents": {"terraform_data": ["input"]}, "required_documents": ["terraform_data"], "deployment_identity": {"roles": ["module.x.aws_iam_role.this"], "oidc_provider": "module.x.aws_iam_openid_connect_provider.this"}, "stateful_protection": {"protected_types": ["aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_ecr_lifecycle_policy", "terraform_data"], "allow": {}}, "inline_arguments": {"terraform_data": {"triggers_replace": null}}}}`
 
 const canaryLayer = `{"layer_decl": {"attachments": {"aws_x_policy": {"parents": {"x": ["aws_x"]}, "optional": false, "parent_arguments": {}, "whole_document": false}}, "unrelated_deprecated_arguments": {}, "inline_owned": {}}}`
@@ -206,7 +206,6 @@ func canaryCases(reference string, layerRaw []byte, nullValues string) []canaryC
 	}
 }
 
-// dig は、入れ子の map を keys の順にたどり、最後の map を返します。
 func dig(d map[string]any, keys ...string) (map[string]any, bool) {
 	cur := d
 	for _, k := range keys {

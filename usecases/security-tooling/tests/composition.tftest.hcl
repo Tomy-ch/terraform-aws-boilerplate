@@ -51,7 +51,6 @@ run "log_group" {
   }
 }
 
-# Key Policy は CloudWatch Logs のサービスと、CloudWatch Logs を経た role を、この Log Group に限って許す。
 run "key_policy" {
   command = apply
 

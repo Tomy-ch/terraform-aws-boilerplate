@@ -54,7 +54,6 @@ test_RT105_deny_other_workload_calls_bound_usecase if {
 	msgs == {"RT105 [呼べる workload root] env/mgmt/main.tf の module.w が usecases/w を呼びます。呼べるのは env/mem/ の workload root だけです（宣言 workload_bound）"}
 }
 
-# identity root からの呼び出しは RT101 が落とし、RT105 は重ねて報告しない。
 test_RT105_allow_identity_call_left_to_rt101 if {
 	msgs := denies(fx("RT101_deny_identity_calls_undeclared_usecase"))
 	count(with_id(msgs, "RT105")) == 0
@@ -99,7 +98,6 @@ test_RT102_deny_control_call_when_management_env_missing if {
 	contains(m, "管理アカウント（null）")
 }
 
-# RT102 は identity root だけを見る。workload root が統制の usecase を呼ぶことは RT103 が落とす。
 test_RT102_allow_workload_root_calls_control if {
 	msgs := denies(fx("RT102_allow_workload_root_calls_control"))
 	count(with_id(msgs, "RT102")) == 0
