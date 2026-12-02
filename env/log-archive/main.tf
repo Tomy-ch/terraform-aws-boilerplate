@@ -18,3 +18,38 @@ module "ops_notification" {
   }
   permissions_boundary_arn = local.ops_notification_boundary_arn
 }
+
+data "aws_region" "current" {}
+
+# 組織の ID と管理アカウントの ID は、メンバーアカウントでも組織の読み取りで得る（repository-wide/ADR-0605 決定1）。
+data "aws_organizations_organization" "this" {
+  return_organization_only = true
+}
+
+locals {
+  account_ids = { admin = data.aws_organizations_organization.this.master_account_id }
+  # Config の配信先にこの保管庫を使うアカウントの env。account-baseline を配線したメンバーの env を足す。
+  config_source_envs = ["admin"]
+
+  audit_evidence_writers = {
+    # 組織の trail の名前は audit-evidence の README の依存が持つ。
+    cloudtrail_organization_trail = {
+      trail_name       = "tabp-organization"
+      owner_account_id = data.aws_organizations_organization.this.master_account_id
+      organization_id  = data.aws_organizations_organization.this.id
+      region           = data.aws_region.current.region
+    }
+    config_source_accounts = [for e in local.config_source_envs : local.account_ids[e]]
+  }
+}
+
+module "audit_evidence" {
+  source = "../../usecases/audit-evidence"
+
+  project                   = "tabp"
+  env                       = "log-archive"
+  retention_days            = 365
+  writers                   = local.audit_evidence_writers
+  access_log_retention_days = 365
+  notify_topic_arn          = module.ops_notification.topic_arn
+}

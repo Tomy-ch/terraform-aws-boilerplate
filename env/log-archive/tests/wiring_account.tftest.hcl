@@ -9,11 +9,19 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws-cn" }
   }
+  mock_data "aws_organizations_organization" {
+    defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
+  }
 }
 
 # ops-notification は aws の partition の外では動かない（ops-notification/ADR-0001 決定1）ので、この root の配線だけを見る。
+# audit-evidence は ops-notification の Topic を受けるので、同じく置き換える。
 override_module {
   target = module.ops_notification
+}
+
+override_module {
+  target = module.audit_evidence
 }
 
 run "boundary_arn_is_built_from_the_account_and_partition" {
