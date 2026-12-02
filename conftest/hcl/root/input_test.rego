@@ -6,6 +6,7 @@ fx(name) := data.fixtures[name]
 fixture_decl := {
 	"management_env": "mgmt",
 	"usecases": {"b": "bootstrap", "c": "control"},
+	"workload_bound": {"w": "mem"},
 }
 
 ok_tree := fx("ok_tree")
@@ -92,6 +93,25 @@ test_RT001_deny_empty_usecases if {
 	contains(m, "bootstrap の usecase が1つもありません")
 }
 
+test_RT001_deny_workload_bound_not_object if {
+	every d in [object.remove(fixture_decl, ["workload_bound"]), object.union(fixture_decl, {"workload_bound": ["w"]})] {
+		some m in with_id(denies_decl(d), "RT001")
+		contains(m, "workload_bound がオブジェクトではありません")
+	}
+}
+
+test_RT001_deny_workload_bound_env_not_token if {
+	msgs := denies_decl(object.union(fixture_decl, {"workload_bound": {"w": "Mem/x"}}))
+	some m in with_id(msgs, "RT001")
+	contains(m, "workload_bound.w が env の名前")
+}
+
+test_RT001_deny_workload_bound_also_in_usecases if {
+	msgs := denies_decl(object.union(fixture_decl, {"workload_bound": {"w": "mem", "b": "mem"}}))
+	some m in with_id(msgs, "RT001")
+	contains(m, "b を usecases と workload_bound の両方に宣言しています")
+}
+
 # --- RT002 ---
 
 test_RT002_allow_counts_match if {
@@ -171,6 +191,18 @@ test_RT004_deny_declared_usecase_missing if {
 	msgs := denies_decl({"management_env": "mgmt", "usecases": {"b": "bootstrap", "c": "control", "typo": "control"}})
 	some m in with_id(msgs, "RT004")
 	contains(m, "usecases.typo")
+}
+
+test_RT004_deny_bound_usecase_missing if {
+	msgs := denies_decl(object.union(fixture_decl, {"workload_bound": {"w": "mem", "typo": "mem"}}))
+	some m in with_id(msgs, "RT004")
+	contains(m, "workload_bound.typo を宣言していますが、usecases/typo に .tf がありません")
+}
+
+test_RT004_deny_bound_env_missing if {
+	msgs := denies_decl(object.union(fixture_decl, {"workload_bound": {"w": "other"}}))
+	some m in with_id(msgs, "RT004")
+	contains(m, "workload_bound.w の workload root（env/other）に .tf がありません")
 }
 
 test_RT004_deny_management_identity_missing if {
@@ -274,6 +306,7 @@ fixture_cases := {
 	"RT104_deny_interpolated_source",
 	"RT104_deny_missing_source",
 	"RT104_deny_remote_source",
+	"RT105_deny_other_workload_calls_bound_usecase",
 	"RT201_allow_backend_outside_root_positions",
 	"RT201_allow_terraform_block_without_backend",
 	"RT201_deny_backend_missing",

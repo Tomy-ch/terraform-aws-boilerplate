@@ -5,6 +5,9 @@
       "deployment-identity": "bootstrap",
       "organization-baseline": "control",
       "state-backend": "bootstrap"
+    },
+    "workload_bound": {
+      "security-tooling": "security"
     }
   }
 }
