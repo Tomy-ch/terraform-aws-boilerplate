@@ -44,5 +44,21 @@ run "security_tooling_wiring" {
     error_message = "security-tooling の permissions boundary の ARN が <project>-<env>-ci-boundary-security-tooling の規則と違います。"
   }
 
+  assert {
+    condition = [
+      data.aws_ssm_parameter.account_ids.name,
+      data.aws_kms_key.archive.key_id,
+      local.log_archive_account_id,
+      ] == [
+      "arn:aws:ssm:ap-northeast-1:222222222222:parameter/tabp/organization-baseline/account-ids",
+      "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit",
+      "111111111111",
+    ]
+    error_message = "アカウントの ID の一覧を管理アカウントの完全な ARN で読み、audit-evidence の鍵を log-archive の alias の ARN から引いていません。"
+  }
 
+  assert {
+    condition     = local.archive == { bucket_name = "tabp-log-archive-audit-111111111111-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
+    error_message = "組織の trail の配信先が、audit-evidence の公開契約の Bucket の名前と、alias から引いた鍵の ARN になっていません。"
+  }
 }

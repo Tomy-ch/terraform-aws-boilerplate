@@ -43,4 +43,11 @@ run "boundary_arn_is_built_from_the_account_and_partition" {
     error_message = "security-tooling の permissions boundary の ARN が、apply するアカウントと partition から組まれていません。"
   }
 
+  assert {
+    condition = [data.aws_ssm_parameter.account_ids.name, data.aws_kms_key.archive.key_id] == [
+      "arn:aws-cn:ssm:cn-north-1:222222222222:parameter/tabp/organization-baseline/account-ids",
+      "arn:aws-cn:kms:cn-north-1:111111111111:alias/tabp-log-archive-audit",
+    ]
+    error_message = "アカウントの ID の一覧の parameter と audit-evidence の鍵の alias を、provider の partition と region と、組織と一覧から読んだアカウントで組んでいません。"
+  }
 }
