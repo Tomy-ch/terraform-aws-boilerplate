@@ -32,3 +32,17 @@ run "boundary_arn_is_built_from_the_account_and_partition" {
     error_message = "permissions boundary の ARN が、apply するアカウントと partition から組まれていません。"
   }
 }
+
+run "trail_writer_follows_the_region_and_organization" {
+  command = plan
+
+  assert {
+    condition = local.audit_evidence_writers.cloudtrail_organization_trail == {
+      trail_name       = "tabp-organization"
+      owner_account_id = "222222222222"
+      organization_id  = "o-abcdefghij"
+      region           = "cn-north-1"
+    }
+    error_message = "組織の trail の書き手の region・管理アカウント・組織が、provider の region と組織の読み取りから組まれていません。"
+  }
+}
