@@ -54,6 +54,11 @@ run "reference_values" {
   }
 
   assert {
+    condition     = module.audit_evidence.kms_alias_name == "alias/tabp-log-archive-audit"
+    error_message = "reference の kms_alias_name が証跡の鍵の alias を返していません。"
+  }
+
+  assert {
     condition     = module.audit_evidence.access_log_group_arn == "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-log-archive-audit-access-log"
     error_message = "reference の access_log_group_arn がアクセスログの Log Group を指していません。"
   }
