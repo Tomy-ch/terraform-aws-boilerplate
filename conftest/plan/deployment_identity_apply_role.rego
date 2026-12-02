@@ -646,7 +646,7 @@ service_linked_roles contains [arn, service] if {
 	service := object.get(r.change.after, "aws_service_name", null)
 }
 
-# apply の role が使う Allow の全体: inline policy、workload の3つの policy（deployment-identity/ADR-0201 決定17）、作る role の boundary。
+# apply の role が使う Allow の全体: inline policy、workload の4つの policy（deployment-identity/ADR-0201 決定17）、作る role の boundary。
 allow_sources contains a if {
 	some a in array.concat([target], [object.get(wl_decl, k, "") | some k in workload_keys])
 	a != ""
@@ -843,8 +843,8 @@ deny contains msg if {
 	msg := sprintf("[PLAN-APPLY-05] %s: %s の policy_names が %v ではありません", [a.path, a.address, [object.get(after(target), "name", null)]])
 }
 
-# apply の role に付いてよい managed policy は、宣言した workload の3つの policy だけ（deployment-identity/ADR-0201 決定17・21）。
-workload_keys := ["policy", "read_policy", "policy_2"]
+# apply の role に付いてよい managed policy は、宣言した workload の4つの policy だけ（deployment-identity/ADR-0201 決定17・21）。
+workload_keys := ["policy", "read_policy", "read_policy_2", "policy_2"]
 
 workload_policies := [p |
 	some key in workload_keys
@@ -854,7 +854,7 @@ workload_policies := [p |
 
 expected_managed := [object.get(after(p), "arn", null) | some p in workload_policies]
 
-# workload を宣言したら、3つの policy の address を持ち、どれも入力に在る。欠けると期待が黙って縮む。
+# workload を宣言したら、4つの policy の address を持ち、どれも入力に在る。欠けると期待が黙って縮む。
 deny contains msg if {
 	is_object(object.get(di, "workload", null))
 	some key in workload_keys

@@ -193,3 +193,16 @@ run "wiring" {
     error_message = "apply の role が、apply_output_bucket_arn の Bucket の object に apply の出力を書けません。"
   }
 }
+
+run "log_archive_wiring" {
+  command = apply
+
+  variables {
+    log_archive_account_id = "333333333333"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.github_oidc.workload_read_2_policy).Statement : s.Resource if s.Sid == "DescribeLogArchiveKeys"]) == "arn:aws:kms:ap-northeast-1:333333333333:key/*"
+    error_message = "log_archive_account_id が、内部の module の log-archive の鍵の DescribeKey へ渡っていません。"
+  }
+}
