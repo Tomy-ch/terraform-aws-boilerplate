@@ -16,7 +16,7 @@ state Bucket と2つの出力の Bucket の設定と object を変えられる�
 1. state Bucket と2つの出力の Bucket に、S3 サーバーアクセスログを持たせない。`aws_s3_bucket_logging` も、CloudWatch Logs への配送の構成物も置かない。
 2. 理由は、記録が、記録すべき主体に対して効かないことにある。3つの Bucket を改変できる主体は、同じ権限で記録を止められる。そのため、記録はその主体の改変に気づく手段にならない。
 3. 改変には、振る舞いの検知（Amazon GuardDuty）で気づく形を採る。検知はこのユースケースの外に置き、フェーズ1 で入れる（#256）。
-4. API の呼び出しの記録は CloudTrail が持つ。object の読み書き（data events）は組織の trail（`security-tooling`）が記録し、`audit-evidence` が保管する（`docs/v1.0-plan/scope.md` 第7節）。
+4. API の呼び出しの記録は CloudTrail が持つ。管理イベントは組織の trail（`security-tooling`）が記録し、`audit-evidence` が保管する。object の読み書き（data events）は、組織の trail に selector を足す変更が記録する（security-tooling/ADR-0101 決定2、`docs/v1.0-plan/scope.md` 第7節）。
 5. 決定1 を公式推奨からの逸脱として記録する（repository-wide/ADR-0207 (default-value-policy) 決定11）。Checkov の CKV_AWS_18 と KICS の f861041c を `modules/s3/main.tf` と `internal/plan-output/main.tf` で、SonarCloud の S6258 を `sonar-project.properties` で同じ2つの path に限って抑止する（repository-wide/ADR-0501 (development-tooling-composition) 決定13）。各抑止の理由の正本は本 ADR とする。外れる理由となるユースケース上の制約は、3つの Bucket を改変できる主体が、同じアカウントに置かれる配送の構成物も止められることである（Context）。
 
 ## 検討した代替案
