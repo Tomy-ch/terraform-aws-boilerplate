@@ -194,7 +194,7 @@ IAM Identity Center の文書の手順である。外部 IdP を前提とし、I
   - 排他の resource（`aws_iam_role_policy_attachments_exclusive`）が載せる policy ごとに、同じ role への attachment がちょうど1つ在ること。排他の resource に載らない attachment が無いこと（決定21。`plan.iam_role_attachment_pairing`、`PLAN-ATTACH-*`）
 - Security（ADR-0501 決定6 の道具）: 暗号化・public access block・secure transport 等の Secure by Default の設定が有効であること。道具の既定ルールが本リポジトリの書き方を検出しない設定は、ADR-0402 決定6 の表の下の文により Policy Test が持つ。
 - Unit Test: 権限語彙と入力の組合せに対する導出結果を検証する。
-- 人の手順: break-glass で実際にサインインして role を引き受け、通知が届くことを定期的に試す。手順と頻度は `organization-baseline` の README の検証方法が持つ。
+- 人の手順: break-glass で実際にサインインして role を引き受けることを定期的に試す。通知の確かめは、通知の経路（#610）を配線する変更が足す。手順と頻度は `organization-baseline` の README の検証方法が持つ。
 - Integration / E2E Test: 意図した通信のみが成立し、意図しない通信が拒否されることを実環境で検証する。
 - Static Analysis（Conftest、HCL のソース。`conftest/hcl/layer/` の `LY309`）: `aws_iam_role_policy_attachment` の `policy_arn` が、`local` と `each` を辿った先で同じ module の `aws_iam_policy` だけを参照するか、partition の部分だけを `data.aws_partition` から組む AWS managed policy の ARN であること（決定21）。Policy Test の入力は構成を持たないので、参照は HCL のソースで見る
 - Static Analysis: policy JSONを受け取るvariableが存在しないことを検査する（ADR-0204と共通）。

@@ -8,6 +8,8 @@ SETUP_USECASE = usecases/organization-baseline
 setup-organization-baseline-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
 setup-organization-baseline-%: export SETUP_MEMBER_ENV = $(call literal_value,MEMBER_ENV)
 setup-organization-baseline-%: export SETUP_IDC_USER = $(call literal_value,IDC_USER)
+setup-organization-baseline-%: export SETUP_IDC_USERS = $(call literal_value,IDC_USERS)
+setup-organization-baseline-%: export SETUP_IDC_GROUPS = $(call literal_value,IDC_GROUPS)
 setup-organization-baseline-%: export SETUP_ENVIRONMENTS = $(call literal_value,ENVIRONMENTS)
 setup-organization-baseline-%: export SETUP_REPO = $(call literal_value,REPO)
 
@@ -79,6 +81,10 @@ setup-organization-baseline-identity-center-check:
 .PHONY: setup-organization-baseline-identity-center-user-check ## 3.3 手順4 の確認: user が在り、その ID を出す。user の名前に環境の接尾辞が無い（PROFILE=<profile> IDC_USER=<user 名>）
 setup-organization-baseline-identity-center-user-check:
 	$(call SETUP_RUN,identity-center-user-check,-usecase "$(SETUP_USECASE)" -user "$$SETUP_IDC_USER")
+
+.PHONY: setup-organization-baseline-identity-center-principals ## 3.3 手順6: 割当の主体の parameter を、label と user 名・group 名から ID を引いて置き直す（PROFILE=<profile> IDC_USERS=<label>=<user 名>[,...] IDC_GROUPS=<label>=<group 名>[,...]）
+setup-organization-baseline-identity-center-principals:
+	$(call SETUP_RUN,identity-center-principals,-users "$$SETUP_IDC_USERS" -groups "$$SETUP_IDC_GROUPS")
 
 .PHONY: setup-organization-baseline-break-glass-login ## 3.4 手順1: パスワードの無い break-glass の user に、伏せて打ち込んだパスワードを置く（PROFILE=<profile>）
 setup-organization-baseline-break-glass-login:
