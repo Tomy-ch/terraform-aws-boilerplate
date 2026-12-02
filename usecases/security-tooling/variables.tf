@@ -3,10 +3,10 @@ variable "project" {
   type        = string
   nullable    = false
 
-  # IAM の role の名前は64文字まで。<project>-security-sec-cloudtrail-logs の固定部は 31 文字。
+  # IAM の role の名前は64文字まで。<project>-security-sec-cloudtrail-logs の固定部は 29 文字。
   validation {
-    condition     = can(regex("^[a-z0-9]{1,33}$", var.project))
-    error_message = "project は英小文字と数字だけの 1-33 文字にしてください。"
+    condition     = can(regex("^[a-z0-9]{1,35}$", var.project))
+    error_message = "project は英小文字と数字だけの 1-35 文字にしてください。"
   }
 }
 

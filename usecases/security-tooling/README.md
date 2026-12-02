@@ -28,7 +28,7 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 
 | 入力 | 型 | 意味 |
 | --- | --- | --- |
-| `project` | `string`（英小文字と数字の 1-33 文字） | 組織の trail の名前 `<project>-organization` と、security のアカウントに作る構成物の名前 `<project>-security-sec-cloudtrail-logs` を組む |
+| `project` | `string`（英小文字と数字の 1-35 文字） | 組織の trail の名前 `<project>-organization` と、security のアカウントに作る構成物の名前 `<project>-security-sec-cloudtrail-logs` を組む |
 | `archive` | `object({ bucket_name, kms_key_arn })` | 組織の trail の配信先。`audit-evidence` の出力 `bucket_name` と `kms_key_arn` の値。`kms_key_arn` は key の ARN だけを受ける（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける） |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | このユースケースが作る role に付ける permissions boundary（`deployment-identity` の `permissions_boundary_arns["security-tooling"]`）。同じアカウントの policy でなければ plan で落ちる |
 | `log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | 組織の trail を受ける Log Group の保持日数 |

@@ -21,16 +21,16 @@ run "accepts_boundary_inputs" {
   command = plan
 
   variables {
-    project            = "abcdefghijklmnopqrstuvwxyz0123456"
+    project            = "abcdefghijklmnopqrstuvwxyz012345678"
     log_retention_days = 3653
   }
 }
 
-run "rejects_project_34_chars" {
+run "rejects_project_36_chars" {
   command = plan
 
   variables {
-    project = "abcdefghijklmnopqrstuvwxyz01234567"
+    project = "abcdefghijklmnopqrstuvwxyz0123456789"
   }
 
   expect_failures = [var.project]
@@ -46,7 +46,6 @@ run "rejects_project_with_hyphen" {
   expect_failures = [var.project]
 }
 
-# CloudTrail は key の ARN を返すので、alias の ARN は plan の差分を残し続ける。
 run "rejects_alias_arn_for_archive_key" {
   command = plan
 
