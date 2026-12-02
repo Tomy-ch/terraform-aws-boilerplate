@@ -68,6 +68,24 @@ key_config := {
 	"Condition": {"StringEquals": {"aws:SourceAccount": ["222222222222"]}},
 }
 
+# modules/kms の AccountKeyAdministration と CrossAccountDescribeKey の形。
+key_admin := {
+	"Sid": "AccountKeyAdministration",
+	"Effect": "Allow",
+	"Principal": {"AWS": "arn:aws:iam::111111111111:root"},
+	"Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:PutKeyPolicy"],
+	"Resource": "*",
+}
+
+describe_key(accounts) := {
+	"Sid": "CrossAccountDescribeKey",
+	"Effect": "Allow",
+	"Principal": {"AWS": [sprintf("arn:aws:iam::%s:root", [a]) | some a in accounts]},
+	"Action": "kms:DescribeKey",
+	"Resource": "*",
+	"Condition": {"StringEquals": {"kms:RequestAlias": "alias/tabp-log-archive-audit"}},
+}
+
 change(address, after) := {"address": address, "type": "t", "change": {"actions": ["create"], "after": after, "after_unknown": {}}}
 
 lock(mode, days) := change(decl.object_lock_configuration, {"rule": [{"default_retention": [{"mode": mode, "days": days, "years": null}]}]})
@@ -88,7 +106,7 @@ valid := [
 	lock("COMPLIANCE", 731),
 	lifecycle(731),
 	bucket_policy(array.concat(denies, [trail_write, config_write])),
-	key_policy([key_trail, key_config]),
+	key_policy([key_admin, key_trail, key_config, describe_key(["222222222222"])]),
 	change(decl.metric_alarm, {"alarm_name": "a"}),
 ]
 
@@ -208,7 +226,7 @@ test_pass_trail_match_across_statements if {
 		"Resource": "*",
 		"Condition": {"StringEquals": {"aws:SourceArn": [trail]}},
 	}
-	count(msgs(replace(valid, key_policy([key_trail, describe, key_config])))) == 0
+	count(msgs(replace(valid, key_policy([key_admin, key_trail, describe, key_config, describe_key(["222222222222"])])))) == 0
 }
 
 test_violation_expiration_not_whole_bucket if {
@@ -400,7 +418,7 @@ test_violation_source_policy_variable if {
 	v := "arn:aws:cloudtrail:ap-northeast-1:${aws:SourceAccount}:trail/tabp-org"
 	s := json.patch(trail_write, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control", "aws:SourceArn": v}}}])
 	k := json.patch(key_trail, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"aws:SourceArn": [v], "kms:EncryptionContext:aws:cloudtrail:arn": [v]}}}])
-	both := replace(replace(valid, bucket_policy(array.concat(denies, [s, config_write]))), key_policy([k, key_config]))
+	both := replace(replace(valid, bucket_policy(array.concat(denies, [s, config_write]))), key_policy([key_admin, k, key_config, describe_key(["222222222222"])]))
 	ids(both) == {"[PLAN-AUDIT-02] "}
 	said(both, "wildcard と policy 変数の無い値に限っていません")
 
@@ -419,4 +437,56 @@ test_violation_source_question_wildcard if {
 test_violation_source_not_string if {
 	c := json.patch(config_write, [{"op": "replace", "path": "/Condition", "value": {"StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control", "aws:SourceAccount": 222222222222}}}])
 	said(replace(valid, bucket_policy(array.concat(denies, [trail_write, c]))), "wildcard と policy 変数の無い値に限っていません")
+}
+
+# 作成の plan の形（Bucket の arn・id が plan で決まらない）。
+created(address, after, unknown) := {"address": address, "type": "t", "change": {"actions": ["create"], "after": after, "after_unknown": unknown}}
+
+created_bucket := created(decl.bucket, {"object_lock_enabled": true, "bucket": "tabp-log-archive-audit-123456789012-ap-northeast-1-an"}, {"arn": true, "id": true})
+
+test_pass_bucket_arn_from_name_on_create if {
+	count(msgs(replace(valid, created_bucket))) == 0
+}
+
+test_violation_bucket_arn_from_name_differs_on_create if {
+	other := created(decl.bucket, {"object_lock_enabled": true, "bucket": "tabp-other-123456789012-ap-northeast-1-an"}, {"arn": true, "id": true})
+	said(replace(valid, other), "Deny DenyInsecureTransport が")
+}
+
+# 名前を組む partition は、鍵のアカウントへの委任から1つに決まらなければ組まない。
+test_violation_bucket_arn_partition_undetermined_on_create if {
+	every ks in [
+		[key_trail, key_config, describe_key(["222222222222"])],
+		[key_admin, json.patch(key_admin, [{"op": "replace", "path": "/Principal/AWS", "value": "arn:aws-cn:iam::111111111111:root"}]), key_trail, key_config, describe_key(["222222222222"])],
+	] {
+		said(replace(replace(valid, created_bucket), key_policy(ks)), "の ARN が plan で決まらないので")
+	}
+}
+
+test_violation_bucket_name_unknown_on_create if {
+	rc := created(decl.bucket, {"object_lock_enabled": true}, {"arn": true, "id": true, "bucket": true})
+	said(replace(valid, rc), "の ARN が plan で決まらないので")
+}
+
+test_violation_describe_key_accounts_differ_from_config if {
+	every ks in [
+		[key_admin, key_trail, key_config],
+		[key_admin, key_trail, key_config, describe_key(["222222222222", "111111111111"])],
+		[key_admin, key_trail, key_config, describe_key(["111111111111"])],
+	] {
+		said(replace(valid, key_policy(ks)), "が kms:DescribeKey を許す外のアカウント")
+	}
+}
+
+test_violation_describe_key_without_config if {
+	rcs := replace(replace(valid, key_policy([key_admin, key_trail, describe_key(["222222222222"])])), bucket_policy(array.concat(denies, [trail_write])))
+	ids(rcs) == {"[PLAN-AUDIT-05] "}
+	said(rcs, "が kms:DescribeKey を許す外のアカウント")
+}
+
+test_pass_describe_key_accounts_match_config_on_create if {
+	two := json.patch(config_write, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "111111111111"}, {"op": "replace", "path": "/Sid", "value": "AWSConfigBucketDelivery111111111111"}])
+	kc := json.patch(key_config, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": ["111111111111", "222222222222"]}])
+	rcs := replace(replace(replace(valid, created_bucket), bucket_policy(array.concat(denies, [trail_write, config_write, two]))), key_policy([key_admin, key_trail, kc, describe_key(["111111111111", "222222222222"])]))
+	count(msgs(rcs)) == 0
 }

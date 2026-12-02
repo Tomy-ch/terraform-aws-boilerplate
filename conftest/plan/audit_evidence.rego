@@ -153,6 +153,37 @@ deny contains msg if {
 # Deny は principal の例外を持たない。8文の形は Bucket の ARN と既定の保持から決まる（audit-evidence/ADR-0102 決定1）。
 bucket_arn := after("bucket").arn if is_string(object.get(after("bucket"), "arn", null))
 
+# 作成の plan では Bucket の ARN は決まらないが、名前は決まる。ARN を名前と、鍵の Key Policy のアカウントへの委任の
+# partition から組む（plan.state_backend_write_deny と同じ）。
+bucket_arn := sprintf("arn:%s:s3:::%s", [partition, after("bucket").bucket]) if {
+	bucket_arn_unknown
+	is_string(object.get(after("bucket"), "bucket", null))
+	partition
+}
+
+bucket_arn_unknown if {
+	some c in lib.changes
+	c.rc.address == address("bucket")
+	lib.unknown_value(object.get(object.get(c.rc.change, "after_unknown", {}), "arn", false))
+}
+
+key_roots contains {"arn": a, "describe_only": describe_only(s)} if {
+	some s in lib.statements(key_policy)
+	s.Effect == "Allow"
+	is_object(s.Principal)
+	some a in lib.as_array(object.get(s.Principal, "AWS", []))
+	is_string(a)
+	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:root$`, a)
+}
+
+describe_only(s) := {x | some x in lib.lower_all(object.get(s, "Action", []))} == {"kms:describekey"}
+
+partition := p if {
+	ps := {split(r.arn, ":")[1] | some r in key_roots; not r.describe_only}
+	count(ps) == 1
+	some p in ps
+}
+
 objects := sprintf("%s/*", [bucket_arn])
 
 expected_denies := {
@@ -243,4 +274,16 @@ deny contains msg if {
 	key_config := service_sources(key_policy, "config.amazonaws.com", "aws:sourceaccount")
 	bucket_config != key_config
 	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が暗号化を許すアカウント %v が一致しません", [address("bucket_policy"), bucket_config, address("key_policy"), key_config])
+}
+
+# 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する
+# アカウントだけに置く。形は plan.kms_key_policy の PLAN-KMS-13 が見る。
+describe_key_accounts := {split(r.arn, ":")[4] | some r in key_roots; r.describe_only}
+
+deny contains msg if {
+	bucket_policy
+	key_policy
+	bucket_config := service_sources(bucket_policy, "config.amazonaws.com", "aws:sourceaccount")
+	describe_key_accounts != bucket_config
+	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が kms:DescribeKey を許す外のアカウント %v が一致しません", [address("bucket_policy"), bucket_config, address("key_policy"), describe_key_accounts])
 }

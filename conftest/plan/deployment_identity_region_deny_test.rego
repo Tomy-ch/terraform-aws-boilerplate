@@ -13,10 +13,12 @@ manage_address := "module.x.aws_iam_policy.workload_2"
 
 read_2_address := "module.x.aws_iam_policy.workload_read_2"
 
+manage_3_address := "module.x.aws_iam_policy.workload_3"
+
 di := {
 	"plan_role": {"policy": plan_address, "managed_policies": [read_address, read_2_address]},
 	"apply_role": {"policy": apply_address},
-	"workload": {"policy": "module.x.aws_iam_policy.workload", "read_policy": read_address, "read_policy_2": read_2_address, "policy_2": manage_address},
+	"workload": {"policy": "module.x.aws_iam_policy.workload", "read_policy": read_address, "read_policy_2": read_2_address, "policy_2": manage_address, "policy_3": manage_3_address},
 }
 
 regions := ["ap-northeast-1", "us-east-1"]
@@ -36,6 +38,7 @@ world(plan_statements, apply_statements) := [
 	fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow]}),
 	fixture.doc("aws_iam_policy", read_2_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/account-baseline/security-contact"}]}),
 	fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.workload", "policy", {"Statement": [{"Effect": "Allow", "Action": "sns:GetTopicAttributes", "Resource": "arn:aws:sns:ap-northeast-1:123456789012:t"}]}),
+	fixture.doc("aws_iam_policy", manage_3_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "logs:PutResourcePolicy", "Resource": "*"}]}),
 ]
 
 valid_world := world(
@@ -194,6 +197,7 @@ test_pass_deny_normalized_forms if {
 		fixture.doc("aws_iam_policy", read_address, "policy", {"Statement": [read_allow]}),
 		fixture.doc("aws_iam_policy", manage_address, "policy", {"Statement": [manage_allow]}),
 		fixture.doc("aws_iam_policy", read_2_address, "policy", {"Statement": []}),
+		fixture.doc("aws_iam_policy", manage_3_address, "policy", {"Statement": []}),
 		fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.workload", "policy", {"Statement": []}),
 	]
 	count(messages_for(rcs, di, one)) == 0
