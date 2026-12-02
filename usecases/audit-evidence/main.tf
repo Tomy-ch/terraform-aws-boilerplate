@@ -1,3 +1,4 @@
+data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
@@ -19,8 +20,8 @@ module "archive_key" {
       config     = sort(var.writers.config_source_accounts)
     }
   }
-  # Config の配信元のアカウントが、alias の ARN から鍵の ARN を引く（audit-evidence/ADR-0201 決定5）。
-  describe_key_accounts = var.writers.config_source_accounts
+  # Config の配信元のアカウントが、alias の ARN から鍵の ARN を引く。鍵のアカウント自身は root への委任が持つ（audit-evidence/ADR-0201 決定5）。
+  describe_key_accounts = setsubtract(var.writers.config_source_accounts, [data.aws_caller_identity.current.account_id])
 }
 
 # CloudWatch Logs は Log Group ごとに別の鍵を勧める（CloudWatch Logs User Guide「Encrypt log data using AWS KMS」）。

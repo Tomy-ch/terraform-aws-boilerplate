@@ -487,6 +487,20 @@ test_violation_describe_key_without_config if {
 test_pass_describe_key_accounts_match_config_on_create if {
 	two := json.patch(config_write, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "111111111111"}, {"op": "replace", "path": "/Sid", "value": "AWSConfigBucketDelivery111111111111"}])
 	kc := json.patch(key_config, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": ["111111111111", "222222222222"]}])
-	rcs := replace(replace(replace(valid, created_bucket), bucket_policy(array.concat(denies, [trail_write, config_write, two]))), key_policy([key_admin, key_trail, kc, describe_key(["111111111111", "222222222222"])]))
+	rcs := replace(replace(replace(valid, created_bucket), bucket_policy(array.concat(denies, [trail_write, config_write, two]))), key_policy([key_admin, key_trail, kc, describe_key(["222222222222"])]))
 	count(msgs(rcs)) == 0
 }
+
+# 鍵のアカウント自身の Config の配信は、DescribeKey の文に数えない（root への委任が持つ）。
+test_violation_describe_key_accounts_with_own_config if {
+	two := json.patch(config_write, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": "111111111111"}, {"op": "replace", "path": "/Sid", "value": "AWSConfigBucketDelivery111111111111"}])
+	kc := json.patch(key_config, [{"op": "replace", "path": "/Condition/StringEquals/aws:SourceAccount", "value": ["111111111111", "222222222222"]}])
+	every ks in [
+		[key_admin, key_trail, kc, describe_key(["111111111111", "222222222222"])],
+		[key_admin, key_trail, kc],
+	] {
+		said(replace(bucket_policy_with(two), key_policy(ks)), "が kms:DescribeKey を許す外のアカウント")
+	}
+}
+
+bucket_policy_with(extra) := replace(valid, bucket_policy(array.concat(denies, [trail_write, config_write, extra])))

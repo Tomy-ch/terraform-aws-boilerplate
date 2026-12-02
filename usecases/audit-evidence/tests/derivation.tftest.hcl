@@ -150,6 +150,28 @@ run "describe_key_wiring" {
   }
 }
 
+# 鍵のアカウント（mock の caller）自身の Config の配信は、DescribeKey の文に入れない。
+run "describe_key_excludes_own_account" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name       = "tabp-organization"
+        owner_account_id = "222222222222"
+        organization_id  = "o-abcdefghij"
+        region           = "ap-northeast-1"
+      }
+      config_source_accounts = ["222222222222", "123456789012"]
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(module.archive_key.key_policy).Statement : s.Principal.AWS if s.Sid == "CrossAccountDescribeKey"] == [["arn:aws:iam::222222222222:root"]]
+    error_message = "証跡の鍵が、鍵のアカウント自身にも CrossAccountDescribeKey の文で DescribeKey を許しているか、外のアカウントに許していません。"
+  }
+}
+
 run "describe_key_absent_without_config" {
   command = plan
 

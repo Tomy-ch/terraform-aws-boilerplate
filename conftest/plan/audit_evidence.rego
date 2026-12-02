@@ -277,13 +277,16 @@ deny contains msg if {
 }
 
 # 外のアカウントが alias から鍵を知る DescribeKey の文（modules/kms の CrossAccountDescribeKey）は、Config が配信する
-# アカウントだけに置く。形は plan.kms_key_policy の PLAN-KMS-13 が見る。
+# アカウントのうち鍵のアカウントの外だけに置く。鍵のアカウントは root への委任が DescribeKey を持つ（audit-evidence/ADR-0201
+# 決定5）。形は plan.kms_key_policy の PLAN-KMS-13 が見る。
 describe_key_accounts := {split(r.arn, ":")[4] | some r in key_roots; r.describe_only}
+
+key_accounts := {split(r.arn, ":")[4] | some r in key_roots; not r.describe_only}
 
 deny contains msg if {
 	bucket_policy
 	key_policy
-	bucket_config := service_sources(bucket_policy, "config.amazonaws.com", "aws:sourceaccount")
+	bucket_config := service_sources(bucket_policy, "config.amazonaws.com", "aws:sourceaccount") - key_accounts
 	describe_key_accounts != bucket_config
 	msg := sprintf("[PLAN-AUDIT-05] %s が書き込みを許す Config のアカウント %v と、%s が kms:DescribeKey を許す外のアカウント %v が一致しません", [address("bucket_policy"), bucket_config, address("key_policy"), describe_key_accounts])
 }
