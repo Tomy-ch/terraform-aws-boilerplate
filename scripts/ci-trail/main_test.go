@@ -105,10 +105,19 @@ func fakeAWS(t *testing.T, responses map[string][]byte, calls *[]string) awsFunc
 	}
 }
 
+// profileEnv は、make が AWS_PROFILE だけを渡した環境。
+func profileEnv(k string) string {
+	if k == "AWS_PROFILE" {
+		return "reader"
+	}
+
+	return ""
+}
+
 func testDeps(t *testing.T, responses map[string][]byte, calls *[]string) deps {
 	t.Helper()
 
-	return deps{aws: fakeAWS(t, responses, calls), now: func() time.Time { return now }, readFile: os.ReadFile, getenv: func(string) string { return "" }}
+	return deps{aws: fakeAWS(t, responses, calls), now: func() time.Time { return now }, readFile: os.ReadFile, getenv: profileEnv}
 }
 
 func regionsFile(t *testing.T, body string) string {
@@ -415,9 +424,20 @@ func Test_run(t *testing.T) {
 				return "x"
 			}
 
-			return ""
+			return profileEnv(k)
 		}
 		require.ErrorIs(t, run(baseArgs(t), &bytes.Buffer{}, d), errEnv)
+		assert.Empty(t, calls)
+	})
+
+	t.Run("AWS_PROFILE が空なら aws を起動せずに errNoProfile", func(t *testing.T) {
+		t.Parallel()
+
+		var calls []string
+
+		d := testDeps(t, sessionFound(t), &calls)
+		d.getenv = func(string) string { return "" }
+		require.ErrorIs(t, run(baseArgs(t), &bytes.Buffer{}, d), errNoProfile)
 		assert.Empty(t, calls)
 	})
 
