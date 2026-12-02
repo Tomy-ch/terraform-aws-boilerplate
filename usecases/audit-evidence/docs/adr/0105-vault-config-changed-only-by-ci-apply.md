@@ -1,6 +1,6 @@
 # ADR-0105: 保管庫の Bucket・鍵・配送・alarm は、log-archive の CI の apply の role の外から変えさせない
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Scope: audit-evidence
 - Related: audit-evidence/ADR-0102, audit-evidence/ADR-0201, audit-evidence/ADR-0301, organization-baseline/ADR-0101, account-baseline/ADR-0201, deployment-identity/ADR-0201
