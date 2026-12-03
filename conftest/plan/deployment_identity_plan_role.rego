@@ -1,6 +1,7 @@
 # deployment-identity の plan の role の権限（ADR-0602 決定13、deployment-identity/ADR-0201 決定8・17）。
 package plan.deployment_identity_plan_role
 
+import data.plan.deployment_identity_bootstrap_assume as bootstrap_assume
 import data.plan.lib
 
 cfg := object.get(object.get(data.policy_plan, "deployment_identity", {}), "plan_role", {})
@@ -23,8 +24,13 @@ plan_output(resource) if {
 	not lib.policy_variable(resource)
 }
 
-# plan の role に付けてよい customer managed policy の address（deployment-identity/ADR-0201 決定17）。
-managed_policies := object.get(cfg, "managed_policies", [])
+# plan の role に付けてよい customer managed policy の address（deployment-identity/ADR-0201 決定17）。評価している instance の
+# env でない env に限った policy（lib.env_excluded）は除く。
+raw_managed_policies := object.get(cfg, "managed_policies", [])
+
+managed_policies := [p | some p in raw_managed_policies; not p in lib.env_excluded] if is_array(raw_managed_policies)
+
+else := raw_managed_policies
 
 well_formed_managed if {
 	is_array(managed_policies)
@@ -64,7 +70,7 @@ read_only(action) if {
 read_actions := object.get(cfg, "read_actions", [])
 
 # 宣言に許す動詞。ほかの動詞の書き込みを読み取りとして通さないよう、拒む動詞ではなく許す動詞を挙げる。
-declared_read_verbs := {"view"}
+declared_read_verbs := {"view", "simulate"}
 
 read_action_shaped(x) if {
 	is_string(x)
@@ -174,7 +180,18 @@ deny contains msg if {
 	some action in lib.lower_all(object.get(a.statement, "Action", []))
 	action != "s3:putobject"
 	not read_only(action)
+	not bootstrap_read_assume(a.statement, action)
 	msg := sprintf("[PLAN-ROLE-02] %s: plan の role の Allow に変更系の Action %s があります（ADR-0602 決定13）", [a.path, action])
+}
+
+# メンバーの立ち上げの読み取りの role の引き受けは、書き込みを与えない（organization-baseline/ADR-0203）。形は PLAN-ASSUME-01 が見る。
+bootstrap_read_assume(s, "sts:assumerole") if {
+	resources := lib.as_array(object.get(s, "Resource", []))
+	count(resources) > 0
+	every r in resources {
+		is_string(r)
+		regex.match(bootstrap_assume.bootstrap_read_role_arn, r)
+	}
 }
 
 deny contains msg if {

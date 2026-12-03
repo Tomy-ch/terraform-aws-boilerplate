@@ -271,6 +271,16 @@
         "parent_arguments": {},
         "whole_document": false
       },
+      "aws_cloudtrail_organization_delegated_admin_account": {
+        "parents": {
+          "account_id": [
+            "aws_organizations_account"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
       "aws_cloudwatch_event_archive": {
         "parents": {
           "event_source_arn": [
@@ -812,6 +822,16 @@
         "parent_arguments": {},
         "whole_document": false
       },
+      "aws_guardduty_organization_admin_account": {
+        "parents": {
+          "admin_account_id": [
+            "aws_organizations_account"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
       "aws_guardduty_publishing_destination": {
         "parents": {
           "detector_id": [
@@ -952,6 +972,16 @@
         "parents": {
           "user": [
             "aws_iam_user"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
+      "aws_inspector2_delegated_admin_account": {
+        "parents": {
+          "account_id": [
+            "aws_organizations_account"
           ]
         },
         "optional": false,
@@ -1345,6 +1375,26 @@
         "parents": {
           "resource_arn": [
             "*"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
+      "aws_ram_principal_association": {
+        "parents": {
+          "resource_share_arn": [
+            "aws_ram_resource_share"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
+      "aws_ram_resource_association": {
+        "parents": {
+          "resource_share_arn": [
+            "aws_ram_resource_share"
           ]
         },
         "optional": false,
@@ -1757,6 +1807,16 @@
         },
         "whole_document": false
       },
+      "aws_securityhub_organization_admin_account": {
+        "parents": {
+          "admin_account_id": [
+            "aws_organizations_account"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": false
+      },
       "aws_ses_active_receipt_rule_set": {
         "parents": {
           "rule_set_name": [
@@ -1989,6 +2049,16 @@
         "parent_arguments": {},
         "whole_document": false
       },
+      "aws_ssoadmin_managed_policy_attachments_exclusive": {
+        "parents": {
+          "permission_set_arn": [
+            "aws_ssoadmin_permission_set"
+          ]
+        },
+        "optional": false,
+        "parent_arguments": {},
+        "whole_document": true
+      },
       "aws_ssoadmin_permission_set_inline_policy": {
         "parents": {
           "permission_set_arn": [
@@ -2159,6 +2229,7 @@
       "aws_cloudformation_stack_instances": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_cloudformation_stack_set": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_cloudfront_distribution": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
+      "aws_cloudtrail": "親になる resource（自前の identity と lifecycle を持ち、配信先の Bucket・Log Group と鍵を参照するが、それらの設定を書き換えない）",
       "aws_cloudwatch_event_bus": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_cloudwatch_event_rule": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_cloudwatch_log_account_policy": "親を持たない（アカウントかリージョンの単位で設定する）",
@@ -2242,6 +2313,7 @@
       "aws_organizations_policy": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_organizations_resource_policy": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_pinpointsmsvoicev2_configuration_set": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
+      "aws_ram_resource_share": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_rds_cluster": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_rds_cluster_instance": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_redshiftserverless_endpoint_access": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
@@ -2267,6 +2339,7 @@
       "aws_sesv2_email_identity": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_sns_topic": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
       "aws_sqs_queue": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）",
+      "aws_ssm_parameter": "自前の identity と lifecycle を持ち、他の resource の設定を書き換えない",
       "aws_ssm_service_setting": "親を持たない（アカウントかリージョンの単位で設定する）",
       "aws_ssoadmin_application": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_ssoadmin_instance_access_control_attributes": "親の IAM Identity Center の instance を Terraform が作らない",

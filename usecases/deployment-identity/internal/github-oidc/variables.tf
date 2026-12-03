@@ -48,3 +48,44 @@ variable "break_glass_arns" {
   description = "break-glass の IAM user・group・role の ARN。apply の role の Deny と、管理アカウントの plan と apply-identity の role の読み取りの Resource に使う。"
   type        = list(string)
 }
+
+variable "bootstrap_read_role" {
+  description = "メンバーの立ち上げの読み取りの role の名前と path。管理アカウントでだけ渡す。"
+  type = object({
+    name = string
+    path = string
+  })
+  default = null
+}
+
+variable "bootstrap_member_account_ids" {
+  description = "立ち上げの中のメンバーアカウントの、env から ID への対応。管理アカウントでだけ空でない。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
+
+variable "identity_center_instance_arn" {
+  description = "IAM Identity Center のインスタンスの ARN。管理アカウントでだけ渡す。null なら Identity Center の権限を置かない。"
+  type        = string
+  default     = null
+}
+
+variable "identity_center_member_account_ids" {
+  description = "Identity Center の割当の Resource に加えるメンバーアカウントの、env から ID への対応。identity_center_instance_arn を渡すときだけ空でない。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
+
+variable "management_account_id" {
+  description = "管理アカウントの ID。メンバーアカウントで、共有のアカウントの ID の一覧の parameter を完全な ARN で読む。null なら読みを与えない。"
+  type        = string
+  default     = null
+}
+
+variable "log_archive_account_id" {
+  description = "log-archive のアカウントの ID。null なら、その鍵の DescribeKey を与えない。"
+  type        = string
+  default     = null
+}

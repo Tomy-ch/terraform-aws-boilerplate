@@ -1,5 +1,5 @@
 output "bucket_name" {
-  description = "証跡を保管する Bucket の名前。組織の trail の s3_bucket_name と、Config の delivery channel の s3_bucket_name に渡す。Bucket Policy の後に決まる。"
+  description = "証跡を保管する Bucket の名前。組織の trail の s3_bucket_name に渡す。Config の配信先は config_bucket_name。Bucket Policy の後に決まる。"
   value       = module.archive.bucket_name
 }
 
@@ -13,7 +13,22 @@ output "kms_key_arn" {
   value       = module.archive_key.key_arn
 }
 
+output "kms_alias_name" {
+  description = "証跡の鍵の alias の名前（alias/<project>-<env>-audit）。Config の配信元のアカウントが、この alias の ARN への kms:DescribeKey で鍵の ARN を引く。名前は公開契約で、入力だけから決まる。"
+  value       = module.archive_key.alias_name
+}
+
 output "access_log_group_arn" {
   description = "Bucket の S3 サーバーアクセスログを受ける Log Group の ARN。"
   value       = module.access_log.log_group_arn
+}
+
+output "config_bucket_name" {
+  description = "Config の配信を受ける Bucket の名前（<project>-<env>-audit-cfg-<account_id>-<region>-an）。Config の delivery channel の s3_bucket_name に渡す。writers.config_source_accounts が空のときは null。Bucket Policy と複製のルールの後に決まる。"
+  value       = one(module.config_landing[*].bucket_name)
+}
+
+output "config_batch_replication_role_arn" {
+  description = "複製に失敗した Config の版を保管庫へ運ぶ S3 Batch Replication の job に渡す role の ARN。writers.config_source_accounts が空のときは null。"
+  value       = one(module.config_landing[*].batch_replication_role_arn)
 }

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -61,6 +63,12 @@ func checkPlan(o options, out io.Writer, d deps) error {
 		return err
 	}
 
+	if o.mock && d.conditional != "" {
+		if expected, err = withConditional(expected, d); err != nil {
+			return err
+		}
+	}
+
 	if o.mock {
 		actual, err := checkMock(o, input, out, d)
 		if err != nil {
@@ -83,6 +91,55 @@ func checkPlan(o options, out io.Writer, d deps) error {
 	fmt.Fprintln(out, "# "+header)
 
 	return compare(out, "plan", expected, actual, o.partial)
+}
+
+// withConditional は、期待値に、条件つきの期待値のファイル（d.conditional の glob に当たるもの）の行を足す。ファイルは
+// 条件が成り立つ構成でだけ置く（無ければその条件の resource が plan に残ったとき余剰で落ちる）。ファイルをまたぐ重複は拒む。
+func withConditional(expected []string, d deps) ([]string, error) {
+	paths, err := filepath.Glob(d.conditional)
+	if err != nil {
+		return nil, xerrors.Wrap(errExpectedUnreadable, d.conditional)
+	}
+
+	// Glob は読めないディレクトリを0件として返すので、0件なら置き場を読めることを確かめる。
+	if len(paths) == 0 {
+		if _, err := os.ReadDir(filepath.Dir(d.conditional)); err != nil {
+			return nil, xerrors.Wrapf(errExpectedUnreadable, "%s: %v", filepath.Dir(d.conditional), err)
+		}
+	}
+
+	owner := map[string]string{}
+	for _, line := range expected {
+		owner[line] = d.expected
+	}
+
+	out := slices.Clone(expected)
+
+	for _, path := range paths {
+		raw, err := d.readFile(path)
+		if err != nil {
+			return nil, xerrors.Wrap(errExpectedUnreadable, path)
+		}
+
+		extra, err := parseExpected(raw, path)
+		if err != nil {
+			return nil, err
+		}
+
+		for _, line := range extra {
+			if first, found := owner[line]; found {
+				return nil, xerrors.Wrapf(errExpectedDuplicate, "%s と %s の両方に %q", first, path, line)
+			}
+
+			owner[line] = path
+		}
+
+		out = append(out, extra...)
+	}
+
+	sort.Strings(out)
+
+	return out, nil
 }
 
 func readInput(path string, d deps) ([]byte, error) {

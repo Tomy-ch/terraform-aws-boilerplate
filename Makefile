@@ -9,6 +9,7 @@ include .makefiles/host-tools.mk
 include .makefiles/github/operation/release-branch.mk
 include .makefiles/github/operation/release-tag.mk
 include .makefiles/github/operation/apply-revert.mk
+include .makefiles/github/operation/pr-plan.mk
 include .makefiles/github/setting/github.mk
 include .makefiles/github/setting/repo-settings.mk
 include .makefiles/github/setting/label-setting.mk
@@ -55,6 +56,10 @@ include .makefiles/terraform/operation/ci.mk
 # 手順書の人の手順
 include .makefiles/setup/bootstrap.mk
 include .makefiles/setup/organization-baseline.mk
+include .makefiles/setup/ops-notification.mk
+include .makefiles/setup/dns-zone.mk
+include .makefiles/setup/audit-evidence.mk
+include .makefiles/setup/account-baseline.mk
 # Docker関連
 include .makefiles/docker/lint.mk
 include .makefiles/docker/pin.mk

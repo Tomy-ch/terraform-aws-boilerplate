@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
@@ -155,6 +156,14 @@ func Test_run(t *testing.T) {
 			})
 		}
 
+		t.Run("sso-login は profile が無ければ aws を起動せずに errSSONoProfile で、何も出力しない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			require.ErrorIs(t, run([]string{"sso-login"}, &out, testDeps(nil)), errSSONoProfile)
+			assert.Empty(t, out.String())
+		})
+
 		t.Run("region を決められなければ何も出力しない", func(t *testing.T) {
 			t.Parallel()
 
@@ -231,6 +240,15 @@ func Test_rootRegion(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "ap-northeast-1", got)
 		})
+
+		t.Run("alias の provider が同じ region を持っても読む", func(t *testing.T) {
+			t.Parallel()
+
+			providers := providersOK + "provider \"aws\" {\n  alias  = \"security\"\n  region = \"ap-northeast-1\"\n}\n"
+			got, err := rootRegion(rootWith(t, backendOK, providers), os.ReadFile)
+			require.NoError(t, err)
+			assert.Equal(t, "ap-northeast-1", got)
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
@@ -290,6 +308,15 @@ func Test_rootRegion(t *testing.T) {
 			require.ErrorIs(t, err, errRegionMismatch)
 		})
 
+		t.Run("provider の region が食い違えば、どれも選ばずに providers.tf を名指しして失敗する", func(t *testing.T) {
+			t.Parallel()
+
+			root := rootWith(t, backendOK, providersOK+"provider \"aws\" {\n  alias  = \"security\"\n  region = \"us-east-1\"\n}\n")
+			_, err := rootRegion(root, os.ReadFile)
+			require.ErrorIs(t, err, errRegionNotOne)
+			assert.Contains(t, err.Error(), filepath.Join(root, "providers.tf"))
+		})
+
 		t.Run("provider の region を1つに決められなければ失敗する", func(t *testing.T) {
 			t.Parallel()
 
@@ -297,6 +324,36 @@ func Test_rootRegion(t *testing.T) {
 			require.ErrorIs(t, err, errRegionNotOne)
 		})
 	})
+}
+
+func Test_providersRegion(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		in   string
+		want string
+		err  error
+	}{
+		"1件を読む":             {"  region = \"ap-northeast-1\"\n", "ap-northeast-1", nil},
+		"同じ値の複数件を読む":        {"  region = \"ap-northeast-1\"\n  region = \"ap-northeast-1\"\n", "ap-northeast-1", nil},
+		"0件なら失敗する":          {"provider \"aws\" {}\n", "", errRegionNotOne},
+		"値が食い違えば失敗する":       {"  region = \"ap-northeast-1\"\n  region = \"us-east-1\"\n", "", errRegionNotOne},
+		"同じ値でも形が誤っていれば失敗する": {"  region = \"Tokyo\"\n  region = \"Tokyo\"\n", "", errRegionMalformed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := providersRegion(tc.in)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func Test_backendRegion(t *testing.T) {
@@ -479,6 +536,13 @@ func Test_bucketName(t *testing.T) {
 			assert.Equal(t, "tabp-admin-tfstate-123456789012-ap-northeast-1-an", got)
 		})
 
+		t.Run("ハイフンでつないだ env も名前に入る", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := bucketName("tabp", "log-archive", "tfstate", "123456789012", "ap-northeast-1")
+			require.NoError(t, err)
+			assert.Equal(t, "tabp-log-archive-tfstate-123456789012-ap-northeast-1-an", got)
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
@@ -549,7 +613,8 @@ func Test_bucketName(t *testing.T) {
 			"env が空なら失敗する":          {"tabp", ""},
 			"project にハイフンがあれば失敗する": {"ta-bp", "admin"},
 			"env に大文字があれば失敗する":      {"tabp", "Admin"},
-			"env にハイフンがあれば失敗する":     {"tabp", "ad-min"},
+			"env がハイフンで始まれば失敗する":    {"tabp", "-admin"},
+			"env がハイフンで終われば失敗する":    {"tabp", "admin-"},
 			"env に改行があれば失敗する":       {"tabp", "admin\n"},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -751,22 +816,33 @@ func Test_exitCode(t *testing.T) {
 
 	// verdicts とは独立に書いた、判定（1）になる失敗の一覧。verdicts から抜けても、余計なものが入っても落ちる。
 	want := map[string]error{
-		"root の資格情報":      errRootCredentials,
-		"state の鍵が無い":     errStateKeyMissing,
-		"state の鍵の食い違い":   errStateKeyMismatch,
-		"plan の失敗":        errPlanFailed,
-		"plan のエラー":       errPlanErrored,
-		"手元の plan の失敗":    errLocalPlan,
-		"Policy の違反（CI）":  errCIPolicy,
-		"Policy の違反":      policyresult.ErrViolation,
-		"apply の失敗":       errApplyFailed,
-		"apply の打ち切り":     errApplyTimeout,
-		"assume が通ってしまった": errAssumeSucceeded,
-		"新しい lock":        errLockFresh,
-		"他人の lock":        errLockForeign,
-		"lock が在る":        errLockExists,
-		"CI の段の失敗":        errCIFailed,
-		"CI の段の未完":        errCIUnfinish,
+		"root の資格情報":             errRootCredentials,
+		"state の鍵が無い":            errStateKeyMissing,
+		"state の鍵の食い違い":          errStateKeyMismatch,
+		"plan の失敗":               errPlanFailed,
+		"plan のエラー":              errPlanErrored,
+		"手元の plan の失敗":           errLocalPlan,
+		"Policy の違反（CI）":         errCIPolicy,
+		"Policy の違反":             policyresult.ErrViolation,
+		"権限が表と一致しない":             errCIPermissions,
+		"立ち上げを閉じる順序":             bootstrapclose.ErrOrder,
+		"手放す env の plan が数えられない": bootstrapclose.ErrUncounted,
+		"apply の失敗":              errApplyFailed,
+		"apply の打ち切り":            errApplyTimeout,
+		"assume が通ってしまった":        errAssumeSucceeded,
+		"新しい lock":               errLockFresh,
+		"他人の lock":               errLockForeign,
+		"lock が在る":               errLockExists,
+		"CI の段の失敗":               errCIFailed,
+		"CI の段の未完":               errCIUnfinish,
+		"drift がある":              errDriftFound,
+		"apply と重なった drift":      errDriftInconclusive,
+		// 手元の apply の入口。 v1.0.0 で削除: #141
+		"未コミットの変更":                errLocalDirty,
+		"git が無視する Terraform の入力": errLocalIgnored,
+		"線から辿れない HEAD":            errLocalUnreachable,
+		"break-glass でない呼び出し元":    errLocalCaller,
+		"plan の後の変化":              errLocalStale,
 	}
 	assert.Len(t, verdicts, len(want), "verdicts の件数が独立の一覧と合わない")
 	for name, err := range want {
@@ -776,19 +852,27 @@ func Test_exitCode(t *testing.T) {
 		})
 	}
 	for name, err := range map[string]error{
-		"道具を起動できないのは 2":         toolrun.ErrTool,
-		"init の失敗は 2":           errLocalInit,
-		"aws の失敗は 2":            errLocalAWS,
-		"state を読めないのは 2":       errLocalState,
-		"使い方の誤りは 2":             errUsage,
-		"作業ディレクトリの誤りは 2":        workdir.ErrInvalid,
-		"plan の JSON の誤りは 2":    errPlanJSON,
-		"plan が0件なのは 2":         errPlanEmpty,
-		"CI の init の失敗は 2":      errCIInit,
-		"region の不一致は 2":        errRegionMismatch,
-		"Policy の規則の評価が0件なのは 2": policyresult.ErrEmpty,
-		"Policy の評価の件数の食い違いは 2": policyresult.ErrCount,
-		"判定に届かない CI の段は 2":      errCINotEstablished,
+		"道具を起動できないのは 2":               toolrun.ErrTool,
+		"立ち上げを閉じる順序の入力を読めないのは 2":      bootstrapclose.ErrInput,
+		"init の失敗は 2":                 errLocalInit,
+		"aws の失敗は 2":                  errLocalAWS,
+		"state を読めないのは 2":             errLocalState,
+		"使い方の誤りは 2":                   errUsage,
+		"作業ディレクトリの誤りは 2":              workdir.ErrInvalid,
+		"plan の JSON の誤りは 2":          errPlanJSON,
+		"plan が0件なのは 2":               errPlanEmpty,
+		"CI の init の失敗は 2":            errCIInit,
+		"region の不一致は 2":              errRegionMismatch,
+		"Policy の規則の評価が0件なのは 2":       policyresult.ErrEmpty,
+		"Policy の評価の件数の食い違いは 2":       policyresult.ErrCount,
+		"判定に届かない CI の段は 2":            errCINotEstablished,
+		"権限を評価できないのは 2":               errCIPermissionsRun,
+		"drift の木を決められないのは 2":         errDriftTarget,
+		"一覧を読めない drift の判定は 2":        errDriftOwned,
+		"線とデプロイブランチの ref を決められないのは 2": errLocalRefs,     // v1.0.0 で削除: #141
+		"作業ツリーを git から決められないのは 2":     errLocalGit,      // v1.0.0 で削除: #141
+		"apply できる plan が無いのは 2":      errLocalNotReady, // v1.0.0 で削除: #141
+		"drift の報告の入力を読めないのは 2":       errDriftReport,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

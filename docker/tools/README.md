@@ -10,7 +10,7 @@
 
 | ターゲット | ベースイメージ | 担当範囲 |
 | --- | --- | --- |
-| `go_tools_builder` | `golang:*-bookworm` | mise を導入し、`mise.toml` が宣言する道具をビルドする段 |
+| `go_tools_builder` | `golang:*-bookworm` | 版と照合値を固定した mise 本体を導入し、`mise.toml` が宣言する道具をビルドする段。mise 本体の版と照合値は `make pin-mise-resolve` が `mise.toml` の `min_version` から書く写しである |
 | `go_tools` | `golang:*-bookworm` | ビルド済みの道具だけを持つ提供段。mise 本体と install のキャッシュを残さない |
 | `node_tools_builder` | `node:*-alpine` | pnpm を照合して導入し、道具を lockfile どおりに入れる段 |
 | `node_tools` | `node:*-alpine` | 入れた道具だけを持つ提供段。pnpm と curl を残さない |
@@ -29,7 +29,7 @@
 
 | 段 | 道具 |
 | --- | --- |
-| `go_tools` | `terraform` を除く mise 管理の道具 —— `tflint` / `trivy` / `gitleaks` / `trufflehog` / `typos` / `editorconfig-checker` / `zizmor` / `conftest` / `actionlint` / `shellcheck` / `hadolint` / `golangci-lint` / `govulncheck` / `lefthook` |
+| `go_tools` | `terraform` を除く mise 管理の道具 —— `tflint` / `trivy` / `gitleaks` / `trufflehog` / `typos` / `editorconfig-checker` / `zizmor` / `conftest` / `opa` / `actionlint` / `shellcheck` / `hadolint` / `golangci-lint` / `govulncheck` / `lefthook` |
 | `node_tools` | `markdownlint-cli2` / `@commitlint/cli` |
 
 **`terraform` はここに居ない。** 人と CI が最も頻繁に叩く単一の静的バイナリであり、資格情報の

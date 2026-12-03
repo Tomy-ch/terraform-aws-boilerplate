@@ -12,7 +12,8 @@ pre-commit:
       glob:
         - ".github/workflows/*.{yml,yaml}"
         - ".github/actions/**/*.{yml,yaml}"
-        - ".github/settings/branch-protection.json"
+        - ".github/settings/checks.json"
+        - ".github/settings/rulesets/*.json"
         - ".github/notify-channels.toml"
         - "scripts/**/*.go"
       run: make actions-lint
@@ -66,6 +67,7 @@ pre-commit:
     repo-settings-check:
       glob:
         - ".github/settings/*.json"
+        - ".github/settings/rulesets/*.json"
         - ".github/workflows/*.{yml,yaml}"
         - ".github/actions/**/action.{yml,yaml}"
         - "env/**/*.tf"
@@ -95,6 +97,17 @@ pre-commit:
         - "docker/tools/node/package.json"
         - ".makefiles/host-tools.mk"
       run: make versions-check
+
+    # 何を見るかは scripts/README.md の pin-mise 行が持つ。
+    pin-mise-check:
+      glob:
+        - "mise.toml"
+        - "docker/tools/Dockerfile"
+        - ".github/actions/setup-mise/action.yaml"
+        - "scripts/pin-mise/*.go"
+        - "scripts/lib/misetoml/*.go"
+        - ".makefiles/versions.mk"
+      run: make pin-mise-check
 
     # 何を見るかは scripts/README.md の pin-pnpm 行と .makefiles/docker/node-tools.mk が持つ。
     pin-pnpm-check:
@@ -194,6 +207,7 @@ pre-commit:
         - "modules/**"
         - "env/**"
         - "**/.terraform.lock.hcl"
+        - "providers/**"
         - "conftest/plan/**"
         - "conftest/hcl/layer/decl.json"
         - ".tf-validate-ignore.yaml"
@@ -224,7 +238,9 @@ pre-commit:
         - "scripts/hcl-tally/**"
         - "scripts/lib/**"
         - ".github/CODEOWNERS"
-        - ".github/settings/branch-protection.json"
+        - ".github/settings/checks.json"
+        - ".github/settings/rulesets/*.json"
+        - ".github/workflows/*.{yml,yaml}"
         - "mise.toml"
         - "Makefile"
         - ".makefiles/**"
@@ -256,6 +272,7 @@ pre-commit:
         - "scripts/hcl-tally/**"
         - "scripts/provider-schema/**"
         - "**/.terraform.lock.hcl"
+        - "providers/**"
         - "scripts/lib/**"
         - "mise.toml"
         - "Makefile"

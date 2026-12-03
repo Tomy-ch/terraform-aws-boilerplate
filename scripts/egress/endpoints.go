@@ -39,7 +39,7 @@ var (
 	// 使うかを読まないので、region ごとの宛先の過不足を判定できない。
 	errRegionNotOne = xerrors.New("root の aws の provider の region が 1 つではありません")
 	errBlockCount   = xerrors.New("Terraform のブロックの件数が字面と解析で一致しません")
-	// errNoReferenceRoots は usecase の reference の root が 1 件も無いエラー。region の解決を事前に見る対象が無い。
+	// errNoReferenceRoots は usecase の reference の root が 1 件も無いエラー。
 	errNoReferenceRoots = xerrors.New("usecases/*/reference の root が 1 件もありません")
 	// errReferenceMissing は reference の root を持たない usecase のエラー（ADR-0401 決定11）。持たない usecase は、
 	// region の解決の事前の検査から黙って外れる。
@@ -62,6 +62,8 @@ var (
 // provider の region に依らずこの宛先を呼ぶので、region の突き合わせから外す。
 var globalEndpoints = map[string]bool{
 	"organizations.us-east-1.amazonaws.com": true,
+	"ce.us-east-1.amazonaws.com":            true,
+	"account.us-east-1.amazonaws.com":       true,
 }
 
 // typeRegions は型ごとの、その型のブロックを置く region の集合。region 引数を持たないブロックは空文字列で
@@ -145,7 +147,7 @@ func (s *ssot) checkEndpoints(repo string, ran map[string]rootRuns) error {
 }
 
 // checkReferenceRegions は usecase の reference の root を辿り、どのブロックの region も読めることを確かめる。宛先は
-// 求めない。CI の root が usecase を呼ぶ前に、region を解けない形を、その usecase の変更で落とすためである。
+// 求めない（ADR-0702 決定20）。
 func checkReferenceRegions(repo string) error {
 	dirs, err := filepath.Glob(filepath.Join(repo, "usecases", "*", "reference"))
 	if err != nil {
@@ -204,7 +206,6 @@ func (s *ssot) requireRoots() error {
 	return nil
 }
 
-// matchType は型 t に当たる type のうち、最も長いものを返す。
 func (s *ssot) matchType(t string) (string, bool) {
 	best := ""
 	for _, name := range s.typeOrder {
@@ -334,7 +335,6 @@ func checkRegions(repo string, dirs []string, uses map[string]typeUse) (map[stri
 	return called, nil
 }
 
-// hostRegion は宛先のラベルのうち region の形のものを返す。無ければ空文字列。
 func hostRegion(h string) string {
 	for label := range strings.SplitSeq(h, ".") {
 		if m := regionSuffixRe.FindStringSubmatch(label); m != nil {
@@ -429,7 +429,6 @@ func regionLiteral(attr *hclsyntax.Attribute) (string, bool) {
 	return value.AsString(), true
 }
 
-// parsedFile は module のディレクトリの 1 つの *.tf の字面と解析の結果。
 type parsedFile struct {
 	name string
 	src  []byte

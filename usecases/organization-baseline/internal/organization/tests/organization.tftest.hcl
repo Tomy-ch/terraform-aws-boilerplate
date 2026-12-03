@@ -9,13 +9,20 @@ mock_provider "aws" {
       roots             = [{ id = "r-exam", arn = "arn:aws:organizations::111111111111:root/o-exampleorg1/r-exam", name = "Root", policy_types = [] }]
     }
   }
+  # 委任管理者の指定は、Provider がアカウントの ID を12桁の数字として検査する。
+  mock_resource "aws_organizations_account" {
+    defaults = { id = "111111111111" }
+  }
 }
 
 variables {
-  project               = "tabp"
-  break_glass_role_name = "tabp-break-glass"
-  break_glass_role_path = "/break-glass/"
-  bootstrapping         = ["security", "log-archive", "dev", "stg", "prd", "sandbox"]
+  project                  = "tabp"
+  break_glass_role_name    = "tabp-break-glass"
+  break_glass_role_path    = "/break-glass/"
+  bootstrap_read_role_name = "tabp-bootstrap-read"
+  bootstrap_read_role_path = "/bootstrap/"
+  bootstrapping            = ["security", "log-archive", "dev", "stg", "prd", "sandbox"]
+  delegated_admin_regions  = ["ap-northeast-1"]
 }
 
 override_resource {
@@ -76,6 +83,11 @@ run "organizational_units" {
   command = apply
 
   assert {
+    condition     = output.management_account_id == "111111111111"
+    error_message = "management_account_id が、組織の管理アカウントの ID を返していません。"
+  }
+
+  assert {
     condition     = toset(keys(aws_organizations_organizational_unit.top)) == toset(["Security", "Workloads", "Sandbox", "PolicyStaging"])
     error_message = "Root の直下の OU は Security・Workloads・Sandbox・PolicyStaging です。"
   }
@@ -110,6 +122,7 @@ run "policies" {
       deny-iam-user                  = "SERVICE_CONTROL_POLICY"
       deny-baseline-stop             = "SERVICE_CONTROL_POLICY"
       deny-enable-region             = "SERVICE_CONTROL_POLICY"
+      protect-log-vault              = "SERVICE_CONTROL_POLICY"
       data-perimeter-prod-resources  = "SERVICE_CONTROL_POLICY"
       data-perimeter-org-principals  = "RESOURCE_CONTROL_POLICY"
       data-perimeter-prod-principals = "RESOURCE_CONTROL_POLICY"
@@ -169,6 +182,18 @@ run "policies" {
     error_message = "例外にした StackSet の実行の role の名前を、メンバーの主体が作ったり変えたりすることを拒んでください。"
   }
 
+  # 立ち上げの読み取りの role も StackSet の実行の role のほかには変えさせない（organization-baseline/ADR-0203）。
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-governance-roles"].content).Statement[2] == {
+      Sid       = "DenyBootstrapReadRoleChange"
+      Effect    = "Deny"
+      Action    = ["iam:Attach*", "iam:Create*", "iam:Delete*", "iam:Detach*", "iam:PassRole", "iam:Put*", "iam:Tag*", "iam:Untag*", "iam:Update*"]
+      Resource  = "arn:aws:iam::*:role/bootstrap/tabp-bootstrap-read"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/stacksets-exec-*" } }
+    }
+    error_message = "立ち上げの読み取りの role の変更を、StackSet の実行の role のほかに拒んでください。"
+  }
+
   assert {
     condition     = output.root_id == "r-exam"
     error_message = "root_id は組織の Root の ID です。"
@@ -213,7 +238,7 @@ run "policies" {
       Effect    = "Deny"
       Action    = "*"
       Resource  = "*"
-      Condition = { ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/OrganizationAccountAccessRole" } }
+      Condition = { ArnLike = { "aws:PrincipalArn" = ["arn:aws:iam::*:role/OrganizationAccountAccessRole", "arn:aws:iam::*:role/bootstrap/tabp-bootstrap-read"] } }
     }]
     error_message = "立ち上げの role の拒否の文書が違います。"
   }
@@ -301,12 +326,19 @@ run "attachments" {
       "deny-iam-user",
       "deny-baseline-stop",
       "deny-enable-region",
+      "protect-log-vault",
       "data-perimeter-prod-resources",
       "data-perimeter-org-principals",
       "data-perimeter-prod-principals",
       "ec2-defaults",
     ])
     error_message = "PolicyStaging に付けるのは、試している policy のすべてです。"
+  }
+
+  # 付け先ごとに直接付く SCP は、外さない FullAWSAccess を含めて10まで（AWS Organizations の quota）。
+  assert {
+    condition     = length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == "ou-exam-staging" && aws_organizations_policy.this[split("/", k)[0]].type == "SERVICE_CONTROL_POLICY"]) + 1 <= 10
+    error_message = "PolicyStaging に直接付く SCP が、FullAWSAccess を含めて10を超えます。確かめ終えた SCP を最終の付け先へ広げてから足します。"
   }
 
   assert {
@@ -352,6 +384,237 @@ run "baseline_scps" {
   assert {
     condition     = jsondecode(aws_organizations_policy.this["deny-enable-region"].content).Statement == [{ Sid = "DenyEnableRegion", Effect = "Deny", Action = "account:EnableRegion", Resource = "*" }]
     error_message = "deny-enable-region が、例外なしに account:EnableRegion だけを拒む形になっていません。"
+  }
+}
+
+# 中身の正本は audit-evidence/ADR-0105。
+run "vault_scp" {
+  command = apply
+  # 前の run の state のアカウント（ID は mock の既定）を引き継がず、log-archive の ID を別にして作る。
+  state_key = "vault_scp"
+
+  override_resource {
+    target = aws_organizations_account.this["log-archive"]
+    values = { id = "222222222222" }
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[0] == {
+      Sid    = "DenyVaultBucketChange"
+      Effect = "Deny"
+      Action = [
+        "s3:AllowVendedLogDeliveryForResource",
+        "s3:DeleteBucket",
+        "s3:DeleteBucketPolicy",
+        "s3:DeleteBucketWebsite",
+        "s3:PutAccelerateConfiguration",
+        "s3:PutAnalyticsConfiguration",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCORS",
+        "s3:PutBucketLogging",
+        "s3:PutBucketNotification",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketPolicy",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:PutBucketVersioning",
+        "s3:PutBucketWebsite",
+        "s3:PutEncryptionConfiguration",
+        "s3:PutIntelligentTieringConfiguration",
+        "s3:PutLifecycleConfiguration",
+        "s3:PutMetricsConfiguration",
+        "s3:PutReplicationConfiguration",
+      ]
+      Resource = "arn:aws:s3:::tabp-log-archive-audit-*"
+      Condition = {
+        ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" }
+        Null       = { "aws:AssumedRoot" = "true" }
+      }
+    }
+    error_message = "protect-log-vault の DenyVaultBucketChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[1] == {
+      Sid      = "DenyVaultKeyChange"
+      Effect   = "Deny"
+      Action   = ["kms:CreateGrant", "kms:DisableKey", "kms:DisableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+      Resource = "arn:aws:kms:*:*:key/*"
+      Condition = {
+        ArnNotLike               = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" }
+        "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-log-archive-audit*" }
+      }
+    }
+    error_message = "protect-log-vault の DenyVaultKeyChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[2] == {
+      Sid       = "DenyVaultAliasChange"
+      Effect    = "Deny"
+      Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"]
+      Resource  = "arn:aws:kms:*:*:alias/tabp-log-archive-audit*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultAliasChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[3] == {
+      Sid    = "DenyVaultLogChange"
+      Effect = "Deny"
+      Action = [
+        "logs:AssociateKmsKey",
+        "logs:CreateDelivery",
+        "logs:DeleteDataProtectionPolicy",
+        "logs:DeleteDelivery",
+        "logs:DeleteDeliveryDestination",
+        "logs:DeleteDeliveryDestinationPolicy",
+        "logs:DeleteDeliverySource",
+        "logs:DeleteLogGroup",
+        "logs:DeleteLogStream",
+        "logs:DeleteRetentionPolicy",
+        "logs:DisassociateKmsKey",
+        "logs:PutDeliveryDestination",
+        "logs:PutDeliveryDestinationPolicy",
+        "logs:PutDataProtectionPolicy",
+        "logs:PutDeliverySource",
+        "logs:PutLogGroupDeletionProtection",
+        "logs:PutRetentionPolicy",
+        "logs:PutSubscriptionFilter",
+        "logs:PutTransformer",
+        "logs:UpdateDeliveryConfiguration",
+      ]
+      Resource = [
+        "arn:aws:logs:*:*:delivery-destination:tabp-log-archive-audit*",
+        "arn:aws:logs:*:*:delivery-source:tabp-log-archive-audit*",
+        "arn:aws:logs:*:*:delivery:*",
+        "arn:aws:logs:*:*:log-group:tabp-log-archive-audit*",
+      ]
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultLogChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  # 加えて log-archive のアカウントの主体に限り、security のアカウントの resource policy に当てない。
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[4] == {
+      Sid      = "DenyVaultLogResourcePolicyChange"
+      Effect   = "Deny"
+      Action   = ["logs:DeleteResourcePolicy", "logs:PutResourcePolicy"]
+      Resource = "*"
+      Condition = {
+        ArnNotLike   = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" }
+        StringEquals = { "aws:PrincipalAccount" = "222222222222" }
+      }
+    }
+    error_message = "protect-log-vault の DenyVaultLogResourcePolicyChange が、audit-evidence/ADR-0105 の Action・例外と、log-archive のアカウントの主体への限定と違います。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[5] == {
+      Sid       = "DenyVaultAlarmChange"
+      Effect    = "Deny"
+      Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutLogAlarm", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
+      Resource  = "arn:aws:cloudwatch:*:*:alarm:tabp-log-archive-audit*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultAlarmChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[6] == {
+      Sid      = "DenyVaultInventoryChange"
+      Effect   = "Deny"
+      Action   = "s3:PutInventoryConfiguration"
+      Resource = "arn:aws:s3:::tabp-log-archive-audit-*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::*:role/tabp-log-archive-ci-apply",
+        "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-batch-replication",
+      ] } }
+    }
+    error_message = "protect-log-vault の DenyVaultInventoryChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[7] == {
+      Sid    = "DenyVaultRoleChange"
+      Effect = "Deny"
+      Action = [
+        "iam:AttachRolePolicy",
+        "iam:DeleteRole",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+      ]
+      Resource  = "arn:aws:iam::*:role/tabp-log-archive-audit-*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultRoleChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[8] == {
+      Sid       = "DenyVaultReplicationRolePass"
+      Effect    = "Deny"
+      Action    = "iam:PassRole"
+      Resource  = "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultReplicationRolePass が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement) == 9
+    error_message = "protect-log-vault の文の数が audit-evidence/ADR-0105 と違います。"
+  }
+}
+
+run "vault_scp_project" {
+  command   = apply
+  state_key = "vault_scp_project"
+
+  variables {
+    project = "other"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement : s.Resource] == [
+      "arn:aws:s3:::other-log-archive-audit-*",
+      "arn:aws:kms:*:*:key/*",
+      "arn:aws:kms:*:*:alias/other-log-archive-audit*",
+      [
+        "arn:aws:logs:*:*:delivery-destination:other-log-archive-audit*",
+        "arn:aws:logs:*:*:delivery-source:other-log-archive-audit*",
+        "arn:aws:logs:*:*:delivery:*",
+        "arn:aws:logs:*:*:log-group:other-log-archive-audit*",
+      ],
+      "*",
+      "arn:aws:cloudwatch:*:*:alarm:other-log-archive-audit*",
+      "arn:aws:s3:::other-log-archive-audit-*",
+      "arn:aws:iam::*:role/other-log-archive-audit-*",
+      "arn:aws:iam::*:role/other-log-archive-audit-cfg-replication",
+    ]
+    error_message = "protect-log-vault の Resource が project から組まれていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement : s.Condition.ArnNotLike["aws:PrincipalArn"]] == concat(
+      [for i in range(6) : "arn:aws:iam::*:role/other-log-archive-ci-apply"],
+      [["arn:aws:iam::*:role/other-log-archive-ci-apply", "arn:aws:iam::*:role/other-log-archive-audit-cfg-batch-replication"]],
+      [for i in range(2) : "arn:aws:iam::*:role/other-log-archive-ci-apply"],
+    )
+    error_message = "protect-log-vault の例外が project から組まれていません。"
+  }
+
+  assert {
+    condition     = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[1].Condition["ForAnyValue:StringLike"] == { "kms:ResourceAliases" = "alias/other-log-archive-audit*" }
+    error_message = "protect-log-vault の鍵の alias の条件が project から組まれていません。"
   }
 }
 
@@ -430,4 +693,46 @@ run "emails_must_be_addresses" {
   }
 
   expect_failures = [aws_organizations_account.this["log-archive"]]
+}
+
+run "delegated_admin" {
+  command = apply
+
+  variables {
+    delegated_admin_regions = ["ap-northeast-1", "us-east-1", "us-west-2"]
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for k, a in aws_guardduty_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
+      [for k, a in aws_inspector2_delegated_admin_account.this : a.region == k && a.account_id == aws_organizations_account.this["security"].id],
+      [for k, a in aws_securityhub_organization_admin_account.this : a.region == k && a.admin_account_id == aws_organizations_account.this["security"].id],
+    )) && toset(keys(aws_guardduty_organization_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_inspector2_delegated_admin_account.this)) == var.delegated_admin_regions && toset(keys(aws_securityhub_organization_admin_account.this)) == var.delegated_admin_regions
+    error_message = "GuardDuty・Inspector・Security Hub の委任管理者が、各リージョンで security のアカウントに指定されていません。"
+  }
+
+  assert {
+    condition     = aws_cloudtrail_organization_delegated_admin_account.this.account_id == aws_organizations_account.this["security"].id
+    error_message = "CloudTrail の委任管理者が、CloudTrail の API で security のアカウントに登録されていません。"
+  }
+
+  assert {
+    condition     = { for k, a in aws_organizations_delegated_administrator.this : k => a.account_id } == { for k in ["access-analyzer.amazonaws.com", "config.amazonaws.com"] : k => aws_organizations_account.this["security"].id }
+    error_message = "AWS Config と IAM Access Analyzer の委任管理者が、Organizations の API で security のアカウントに登録されていません。"
+  }
+
+  assert {
+    condition     = jsonencode(output.delegated_admin.service_principals) == jsonencode(["access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "guardduty.amazonaws.com", "inspector2.amazonaws.com", "securityhub.amazonaws.com"])
+    error_message = "委任管理者を指定したサービスが、6つのサービスになっていません。"
+  }
+}
+
+run "delegated_admin_regions_not_empty" {
+  command = plan
+
+  variables {
+    delegated_admin_regions = []
+  }
+
+  expect_failures = [var.delegated_admin_regions]
 }

@@ -129,6 +129,57 @@ test_violation_crypto_in_boundary_without_via_service if {
 	}
 }
 
+via_logs := {
+	"Effect": "Allow",
+	"Action": ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"],
+	"Resource": "arn:aws:kms:ap-northeast-1:123456789012:key/*",
+	"Condition": {"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com"}},
+}
+
+test_pass_crypto_via_logs_in_declared_boundary if {
+	rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [via_logs]})
+	count(p.deny) == 0 with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+}
+
+test_violation_crypto_via_logs_outside_its_actions if {
+	every s in [
+		object.union(object.remove(via_logs, ["Action"]), {"Action": array.concat(via_logs.Action, ["kms:CreateGrant"])}),
+		object.union(object.remove(via_logs, ["Action"]), {"Action": ["kms:GenerateDataKey*"]}),
+		object.union(object.remove(via_logs, ["Action"]), {"Action": ["kms:Sign"]}),
+		object.union(object.remove(via_logs, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": ["logs.ap-northeast-1.amazonaws.com", "sns.ap-northeast-1.amazonaws.com"]}}}),
+		object.union(object.remove(via_logs, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "logs.ap-northeast-1.amazonaws.com.evil"}}}),
+		object.union(object.remove(via_logs, ["Resource"]), {"Resource": "*"}),
+	] {
+		rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [s]})
+		fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+	}
+}
+
+via_s3 := {
+	"Effect": "Allow",
+	"Action": ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"],
+	"Resource": ["arn:aws:kms:ap-northeast-1:123456789012:key/*", "arn:aws:kms:us-east-1:123456789012:key/*"],
+	"Condition": {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "s3.us-east-1.amazonaws.com"]}},
+}
+
+test_pass_crypto_via_s3_in_declared_boundary if {
+	rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [via_s3]})
+	count(p.deny) == 0 with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+}
+
+test_violation_crypto_via_s3_outside_its_actions if {
+	every s in [
+		object.union(object.remove(via_s3, ["Action"]), {"Action": array.concat(via_s3.Action, ["kms:ReEncryptFrom"])}),
+		object.union(object.remove(via_s3, ["Action"]), {"Action": ["kms:GenerateDataKey*"]}),
+		object.union(object.remove(via_s3, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "sns.ap-northeast-1.amazonaws.com"]}}}),
+		object.union(object.remove(via_s3, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "s3-control.ap-northeast-1.amazonaws.com"}}}),
+		object.union(object.remove(via_s3, ["Resource"]), {"Resource": "arn:aws:s3:::b"}),
+	] {
+		rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [s]})
+		fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+	}
+}
+
 test_violation_crypto_via_service_outside_declared_boundary if {
 	every rc in [
 		fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.other", "policy", {"Statement": [via_sns]}),
@@ -184,4 +235,38 @@ test_pass_deny_not_action if {
 test_pass_delete_only_change if {
 	gone := {"address": "module.x.aws_iam_role_policy.old", "type": "aws_iam_role_policy", "change": {"actions": ["delete"], "after": null, "before": {"policy": json.marshal({"Statement": [fixture.allow("*")]})}, "after_unknown": {}}}
 	count(p.deny) == 0 with input as fixture.plan([fixture.role_policy([fixture.allow("s3:GetObject")]), gone]) with data.policy_plan.resource_wildcard_actions as []
+}
+
+member_boundary_decl := {
+	"deployment_identity": {
+		"module": "module.deployment_identity.",
+		"apply_role": {"bootstrap": {"modules": ["module.state_backend.", "module.deployment_identity."]}},
+		"workload": {"boundaries": {"ops-notification": boundary_address}},
+	},
+	"state_backend": {
+		"module": "module.state_backend.",
+		"instances": {"sb": [{"name": "m", "env": "log-archive", "state_backend": "module.state_backend_m.", "deployment_identity": "module.deployment_identity_m.", "deployment_identity_root": "di"}]},
+	},
+}
+
+member_boundary(address) := fixture.doc("aws_iam_policy", address, "policy", {"Statement": [via_sns]})
+
+member_files(rcs) := [
+	{"path": "sb.json", "contents": {"plan_format_version": "1.2", "resource_changes": []}},
+	{"path": "di.json", "contents": {"plan_format_version": "1.2", "resource_changes": rcs}},
+]
+
+test_pass_crypto_via_service_in_member_instance_boundary if {
+	rc := member_boundary("module.deployment_identity_m.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]")
+	count(p.deny) == 0 with input as member_files([rc]) with data.policy_plan as object.union(data.policy_plan, member_boundary_decl) with data.policy_plan.resource_wildcard_actions as []
+}
+
+test_violation_crypto_via_service_in_undeclared_instance_boundary if {
+	rc := member_boundary("module.deployment_identity_x.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]")
+	fixture.has("[PLAN-IAM-04] di.json: module.deployment_identity_x.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"] の policy が KMS の暗号操作", p.deny) with input as member_files([rc]) with data.policy_plan as object.union(data.policy_plan, member_boundary_decl) with data.policy_plan.resource_wildcard_actions as []
+}
+
+test_violation_crypto_via_service_in_member_boundary_without_its_roots if {
+	rc := member_boundary("module.deployment_identity_m.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]")
+	fixture.has("[PLAN-IAM-04] p.json: module.deployment_identity_m.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"] の policy が KMS の暗号操作", p.deny) with input as fixture.plan([rc]) with data.policy_plan as object.union(data.policy_plan, member_boundary_decl) with data.policy_plan.resource_wildcard_actions as []
 }

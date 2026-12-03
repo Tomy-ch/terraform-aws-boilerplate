@@ -99,11 +99,19 @@ variables {
       Sid       = "DenyEventHold"
       Effect    = "Deny"
       Principal = "*"
-      Action    = ["s3:PutObject", "s3:PutObjectRetention"]
+      Action    = ["s3:PutObject", "s3:PutObjectRetention", "s3:ReplicateObject"]
       Resource  = "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/*"
       Condition = { Null = { "s3:object-lock-event-hold" = "false" } }
     },
   ]
+
+  deny_all_replication = {
+    Sid       = "DenyReplicationOutsideConfig"
+    Effect    = "Deny"
+    Principal = "*"
+    Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
+    Resource  = "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/*"
+  }
 
   cloudtrail_statements = [
     {
@@ -145,9 +153,9 @@ run "without_config" {
   assert {
     condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
       Version   = "2012-10-17"
-      Statement = concat(var.deny_statements, var.cloudtrail_statements)
+      Statement = concat(var.deny_statements, [var.deny_all_replication], var.cloudtrail_statements)
     }
-    error_message = "Bucket Policy が、Deny の8文と組織の trail の3文になっていません。"
+    error_message = "Bucket Policy が、Deny の9文（Config のアカウントが無いときの複製の Deny はすべての object）と組織の trail の3文になっていません。"
   }
 
   assert {
@@ -156,7 +164,24 @@ run "without_config" {
   }
 }
 
-# 書き込みの文はアカウントごとに分かれ、並びは入力の順序に依らない。
+# 作成の plan で Policy Test が文書を読めるよう、Bucket の ARN は名前から組む。override_resource は既定で apply にだけ効く。
+run "document_known_at_plan" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
+      Version   = "2012-10-17"
+      Statement = concat(var.deny_statements, [var.deny_all_replication], var.cloudtrail_statements)
+    }
+    error_message = "Bucket Policy の文書が plan の時点で決まっていないか、Bucket の名前から組んだ ARN を指していません。"
+  }
+
+  assert {
+    condition     = output.bucket_arn == var.bucket
+    error_message = "bucket_arn が plan の時点で Bucket の名前から組んだ ARN になっていません。"
+  }
+}
+
 run "with_config" {
   command = apply
 
@@ -168,55 +193,26 @@ run "with_config" {
         organization_id  = "o-abcdefghij"
         region           = "ap-northeast-1"
       }
-      config_source_accounts = ["333333333333", "222222222222"]
+      config_source_accounts = ["333333333333", "111111111111"]
     }
   }
 
+  # Config の配信は受けの Bucket が受け、保管庫は複製でだけ受ける（audit-evidence/ADR-0106）。
   assert {
     condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
       Version = "2012-10-17"
-      Statement = concat(var.deny_statements, var.cloudtrail_statements, [
-        {
-          Sid       = "AWSConfigBucketPermissionsCheck"
-          Effect    = "Allow"
-          Principal = { Service = "config.amazonaws.com" }
-          Action    = "s3:GetBucketAcl"
-          Resource  = var.bucket
-          Condition = { StringEquals = { "aws:SourceAccount" = ["222222222222", "333333333333"] } }
-        },
-        {
-          Sid       = "AWSConfigBucketExistenceCheck"
-          Effect    = "Allow"
-          Principal = { Service = "config.amazonaws.com" }
-          Action    = "s3:ListBucket"
-          Resource  = var.bucket
-          Condition = { StringEquals = { "aws:SourceAccount" = ["222222222222", "333333333333"] } }
-        },
-        {
-          Sid       = "AWSConfigBucketDelivery222222222222"
-          Effect    = "Allow"
-          Principal = { Service = "config.amazonaws.com" }
-          Action    = "s3:PutObject"
-          Resource  = "${var.bucket}/AWSLogs/222222222222/Config/*"
-          Condition = { StringEquals = {
-            "s3:x-amz-acl"      = "bucket-owner-full-control"
-            "aws:SourceAccount" = "222222222222"
-          } }
-        },
-        {
-          Sid       = "AWSConfigBucketDelivery333333333333"
-          Effect    = "Allow"
-          Principal = { Service = "config.amazonaws.com" }
-          Action    = "s3:PutObject"
-          Resource  = "${var.bucket}/AWSLogs/333333333333/Config/*"
-          Condition = { StringEquals = {
-            "s3:x-amz-acl"      = "bucket-owner-full-control"
-            "aws:SourceAccount" = "333333333333"
-          } }
-        },
-      ])
+      Statement = concat(var.deny_statements, [{
+        Sid       = "DenyReplicationOutsideConfig"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
+        NotResource = [
+          "${var.bucket}/AWSLogs/111111111111/Config/*",
+          "${var.bucket}/AWSLogs/333333333333/Config/*",
+        ]
+      }], var.cloudtrail_statements)
     }
-    error_message = "Config のアカウントを渡したときの Bucket Policy に、Config の確認の2文とアカウントごとの書き込みの文が並んでいません。"
+    error_message = "Config のアカウントを渡したときの Bucket Policy が、Config の prefix の外の複製を拒む Deny を持ち、Config の Allow を持たない形になっていません。"
   }
 }
 

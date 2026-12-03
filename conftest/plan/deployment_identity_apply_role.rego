@@ -379,15 +379,20 @@ management_role if {
 	c.rc.address == management_policy
 }
 
-# 入力は reference の plan で、管理アカウントの形である（conftest/plan/README.md）。address がずれて management_actions の
+# 正規の instance は管理アカウントの形である（conftest/plan/README.md）。address がずれて management_actions の
 # 検査が黙って外れないよう、宣言の address が入力に無ければ落とす。
 deny contains msg if {
+	not lib.member_form
 	well_formed_governance
 	not management_role
 	msg := sprintf("[PLAN-APPLY-00] data.policy_plan.deployment_identity.apply_role.governance.management_policy（%s）が入力にありません。address が変わったなら宣言を直してください", [management_policy])
 }
 
-required_governance_actions := array.concat(governance_actions, management_actions) if management_role
+# メンバーの形（lib.member_form）は管理アカウントの統制の印を持たないので、management_actions を求めない。
+required_governance_actions := array.concat(governance_actions, management_actions) if {
+	not lib.member_form
+	management_role
+}
 
 else := governance_actions
 
@@ -641,7 +646,7 @@ service_linked_roles contains [arn, service] if {
 	service := object.get(r.change.after, "aws_service_name", null)
 }
 
-# apply の role が使う Allow の全体: inline policy、workload の3つの policy（deployment-identity/ADR-0201 決定17）、作る role の boundary。
+# apply の role が使う Allow の全体: inline policy、workload の policy（deployment-identity/ADR-0201 決定17）、作る role の boundary。
 allow_sources contains a if {
 	some a in array.concat([target], [object.get(wl_decl, k, "") | some k in workload_keys])
 	a != ""
@@ -838,22 +843,25 @@ deny contains msg if {
 	msg := sprintf("[PLAN-APPLY-05] %s: %s の policy_names が %v ではありません", [a.path, a.address, [object.get(after(target), "name", null)]])
 }
 
-# apply の role に付いてよい managed policy は、宣言した workload の3つの policy だけ（deployment-identity/ADR-0201 決定17・21）。
-workload_keys := ["policy", "read_policy", "policy_2"]
+# apply の role に付いてよい managed policy は、宣言した workload の policy だけ（deployment-identity/ADR-0201 決定17・21）。
+# 評価している instance の env でない env に限った policy（lib.env_excluded）は除く。
+workload_keys := ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read", "audit_evidence"]
 
 workload_policies := [p |
 	some key in workload_keys
 	p := object.get(object.get(di, "workload", {}), key, "")
 	p != ""
+	not p in lib.env_excluded
 ]
 
 expected_managed := [object.get(after(p), "arn", null) | some p in workload_policies]
 
-# workload を宣言したら、3つの policy の address を持ち、どれも入力に在る。欠けると期待が黙って縮む。
+# workload を宣言したら、workload_keys の policy の address を持ち、どれも入力に在る。欠けると期待が黙って縮む。
 deny contains msg if {
 	is_object(object.get(di, "workload", null))
 	some key in workload_keys
 	address := object.get(di.workload, key, "")
+	not address in lib.env_excluded
 	not after_defined(address)
 	msg := sprintf("[PLAN-APPLY-05] data.policy_plan.deployment_identity.workload.%s（%v）が無いか、入力にありません", [key, address])
 }
@@ -932,7 +940,14 @@ prerequisites contains p if {
 	p.service in prerequisite_set
 }
 
-in_prerequisite_module(address) if startswith(address, prerequisite_module)
+# instance ごとの deployment-identity の module の下に置く（lib/instances.rego）。件数は正規の接頭辞で数える。ほかの
+# instance の件数は、付け替えた入力で評価し直す plan.deployment_identity_instances が見る。
+in_prerequisite_module(address) if {
+	some m in prerequisite_prefixes
+	startswith(address, m)
+}
+
+prerequisite_prefixes := {prerequisite_module} | {lib.rebase(prerequisite_module, i) | some i in lib.instances}
 
 deny contains msg if {
 	well_formed_bootstrap
@@ -960,7 +975,7 @@ deny contains msg if {
 deny contains msg if {
 	well_formed_bootstrap
 	some service in prerequisite_set
-	n := count({p | some p in prerequisites; p.service == service; in_prerequisite_module(p.address)})
+	n := count({p | some p in prerequisites; p.service == service; startswith(p.address, prerequisite_module)})
 	n != 1
 	msg := sprintf("[PLAN-APPLY-07] 宣言した前提の service-linked role（%s）が、%s の下に %d 件です（1件を期待）", [service, prerequisite_module, n])
 }

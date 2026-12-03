@@ -282,3 +282,270 @@ test_violation_counted_policy_not_read_as_document if {
 	fixture.has(sprintf("[PLAN-RPE-03] 文の数を宣言した %s が入力に在るのに、policy の文書として読まれていません", [apply_bucket_policy]), msgs)
 	fixture.has(sprintf("[PLAN-RPE-03] 文の数を宣言した %s が入力に在るのに、policy の文書として読まれていません", [output_bucket_policy]), msgs)
 }
+
+# メンバーアカウントの instance（decl.json の state_backend.instances）。宣言した root の名前のファイルでだけ数える。
+# メンバーの instance の宣言。decl.json は admin-identity の宣言を持たないので、テストが持つ。
+member_instances := {"admin-identity": [
+	{"name": "security", "env": "security", "state_backend": "module.state_backend_security.", "deployment_identity": "module.deployment_identity_security."},
+	{"name": "log-archive", "env": "log-archive", "state_backend": "module.state_backend_log_archive.", "deployment_identity": "module.deployment_identity_log_archive."},
+]}
+
+member_of(x, prefix, account, env) := json.unmarshal(strings.replace_n(
+	{"module.state_backend.": prefix, "123456789012": account, "tabp-admin-": sprintf("tabp-%s-", [env]), "-id\"": sprintf("-%s-id\"", [env])},
+	json.marshal(x),
+))
+
+security(x) := member_of(x, "module.state_backend_security.", "111111111111", "security")
+
+log_archive(x) := member_of(x, "module.state_backend_log_archive.", "222222222222", "log-archive")
+
+admin_identity(rcs) := [{"path": "input/admin-identity.json", "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}]
+
+members := array.concat(security(array.concat(targets, declared)), log_archive(array.concat(targets, declared)))
+
+member_messages(extra) := msgs if {
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(array.concat(targets, declared), members), extra))
+}
+
+test_pass_member_policies_on_their_resources if {
+	count(member_messages([])) == 0
+}
+
+test_violation_undeclared_policy_on_a_member_bucket if {
+	evil := rc("aws_s3_bucket_policy", "module.evil.aws_s3_bucket_policy.x", {"bucket": "state-security-id"})
+	fixture.has(sprintf("[PLAN-RPE-01] input/admin-identity.json: module.evil.aws_s3_bucket_policy.x が %s を指します", [security(state_bucket)]), member_messages([evil]))
+}
+
+test_violation_canonical_policy_on_a_member_bucket if {
+	moved := rc("aws_s3_bucket_policy", state_bucket_policy, {"bucket": "state-security-id"})
+	rcs := array.concat(array.concat(targets, [moved, declared[1], declared[2], declared[3]]), members)
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(rcs)
+	fixture.has(sprintf("[PLAN-RPE-02] input/admin-identity.json: 宣言した %s が %s を指していません", [state_bucket_policy, state_bucket]), msgs)
+}
+
+test_violation_member_declaration_absent_from_its_root if {
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), security(array.concat(targets, declared))))
+	fixture.has(sprintf("[PLAN-RPE-00] admin-identity の instance log-archive: 宣言の policy_plan.state_backend.key_policy の %s が入力にありません", [log_archive(key_policy)]), msgs)
+	not fixture.has("[PLAN-RPE-00] admin-identity の instance security:", msgs)
+}
+
+test_violation_member_declaration_only_in_another_file if {
+	inp := array.concat(admin_identity(array.concat(array.concat(targets, declared), security(array.concat(targets, declared)))), fixture.plan(log_archive(array.concat(targets, declared))))
+	fixture.has("[PLAN-RPE-00] admin-identity の instance log-archive: ", gate.deny) with data.policy_plan.state_backend.instances as member_instances with input as inp
+}
+
+test_violation_undeclared_instance if {
+	other := member_of(array.concat(targets, declared), "module.state_backend_other.", "111111111111", "other")
+	msgs := member_messages(other)
+	fixture.has("[PLAN-RPE-00] input/admin-identity.json: state-backend の instance（prefix \"module.state_backend_other.\"）が宣言にありません。data.policy_plan.state_backend.instances[\"admin-identity\"] に足してください", msgs)
+}
+
+test_violation_instances_malformed if {
+	every instances in [[], {}, {"admin-identity": []}, {"admin-identity": [{"name": "security"}]}] {
+		d := json.patch(data.policy_plan, [{"op": "replace", "path": "/state_backend/instances", "value": instances}])
+		msgs := gate.deny with input as admin_identity(array.concat(array.concat(targets, declared), members)) with data.policy_plan as d
+		fixture.has("[PLAN-RPE-00] data.policy_plan.state_backend.instances", msgs)
+	}
+}
+
+test_violation_declared_address_outside_the_module if {
+	d := json.patch(data.policy_plan, [{"op": "replace", "path": "/state_backend/bucket", "value": "module.other.aws_s3_bucket.this"}])
+	fixture.has("[PLAN-RPE-00] 宣言の policy_plan.state_backend.bucket が state_backend.module か deployment_identity.module で始まりません", gate.deny) with input as fixture.plan(array.concat(targets, declared)) with data.policy_plan as d
+}
+
+# メンバーの立ち上げの作成の plan。Bucket と鍵の id と arn、policy の参照先と文書が決まらない。
+created(x, after, unknown) := json.patch(x, [
+	{"op": "replace", "path": "/change/after", "value": after},
+	{"op": "replace", "path": "/change/after_unknown", "value": {a: true | some a in unknown}},
+])
+
+creating(x) := created(x, {"bucket": x.change.after.bucket}, ["id", "arn"]) if x.type == "aws_s3_bucket"
+
+creating(x) := created(x, {}, ["id", "key_id", "arn"]) if x.type == "aws_kms_key"
+
+creating(x) := created(x, {}, ["bucket", "policy"]) if x.type == "aws_s3_bucket_policy"
+
+creating(x) := created(x, {}, ["key_id", "policy"]) if x.type == "aws_kms_key_policy"
+
+test_pass_member_policies_created_with_their_resources if {
+	count(gate.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), [creating(x) | some x in members]))
+}
+
+# 作成の plan でも、宣言の外の policy が作る Bucket を指すかを読めなければ落とす。
+test_violation_undeclared_policy_with_unknown_target_while_creating if {
+	u := unknown("aws_s3_bucket_policy", "module.evil.aws_s3_bucket_policy.x", "bucket")
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(array.concat(targets, declared), [creating(x) | some x in members]), [u]))
+	fixture.has("[PLAN-RPE-01] input/admin-identity.json: module.evil.aws_s3_bucket_policy.x がどの resource を指すかを plan で読めません", msgs)
+}
+
+member_statement_messages(plan_n, apply_n) := {m |
+	some m in gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), array.concat(security(with_documents(plan_n, apply_n)), log_archive(array.concat(targets, declared)))))
+	startswith(m, "[PLAN-RPE-03]")
+}
+
+test_pass_member_statement_counts if {
+	count(member_statement_messages(5, 3)) == 0
+}
+
+test_violation_member_statement_counts if {
+	fixture.has(sprintf("[PLAN-RPE-03] input/admin-identity.json: %s の文が 4 件で、宣言（policy_plan.deployment_identity.apply_identity_role.output_bucket_policy_statements）の 5 件と一致しません", [security(output_bucket_policy)]), member_statement_messages(4, 3))
+	fixture.has(sprintf("[PLAN-RPE-03] input/admin-identity.json: %s の文が 4 件で、宣言（policy_plan.state_backend.apply_output_bucket_policy_statements）の 3 件と一致しません", [security(apply_bucket_policy)]), member_statement_messages(5, 4))
+}
+
+test_violation_member_counted_policy_not_read_as_document if {
+	msgs := gate.deny with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), members)) with data.policy_plan.documents as {}
+	fixture.has(sprintf("[PLAN-RPE-03] 文の数を宣言した %s が入力に在るのに、policy の文書として読まれていません", [security(apply_bucket_policy)]), msgs)
+	fixture.has(sprintf("[PLAN-RPE-03] 文の数を宣言した %s が入力に在るのに、policy の文書として読まれていません", [log_archive(output_bucket_policy)]), msgs)
+}
+
+# 宣言を外したメンバーの forget は数えない（lib/instances.rego の instances が持つ前提）。
+test_pass_removed_members_forgotten if {
+	gone := [json.patch(x, [
+		{"op": "replace", "path": "/change/actions", "value": ["forget"]},
+		{"op": "add", "path": "/change/before", "value": x.change.after},
+		{"op": "replace", "path": "/change/after", "value": null},
+	]) |
+		some x in members
+	]
+	d := json.patch(data.policy_plan, [{"op": "remove", "path": "/state_backend/instances"}])
+	count(gate.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat(array.concat(targets, declared), gone)) with data.policy_plan as d
+}
+
+test_violation_removed_member_still_written if {
+	d := json.patch(data.policy_plan, [{"op": "remove", "path": "/state_backend/instances"}])
+	msgs := gate.deny with input as admin_identity(array.concat(array.concat(targets, declared), members)) with data.policy_plan as d
+	fixture.has("[PLAN-RPE-00] input/admin-identity.json: state-backend の instance（prefix \"module.state_backend_security.\"）が宣言にありません", msgs)
+}
+
+test_violation_marker_without_change if {
+	broken := {"address": "module.state_backend_other.module.plan_output.aws_s3_bucket.this", "type": "aws_s3_bucket"}
+	fixture.has("[PLAN-RPE-00] input/admin-identity.json: module.state_backend_other.module.plan_output.aws_s3_bucket.this は宣言に無い instance を見つける印の address なのに、change を object で持っていません", member_messages([broken]))
+}
+
+# workload root（data.policy_plan.workload_roots）の作成の plan の形。鍵の id・key_id・arn と Bucket の id・arn が決まらず、
+# Key Policy の key_id と Bucket Policy の bucket も決まらない。
+workload_pairs := [
+	["module.ops_notification.module.kms.aws_kms_key.this", "module.ops_notification.module.kms.aws_kms_key_policy.this"],
+	["module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"],
+	["module.audit_evidence.module.archive_key.aws_kms_key.this", "module.audit_evidence.module.archive_key.aws_kms_key_policy.this"],
+	["module.audit_evidence.module.access_log_key.aws_kms_key.this", "module.audit_evidence.module.access_log_key.aws_kms_key_policy.this"],
+]
+
+archive_bucket := "module.audit_evidence.module.archive.aws_s3_bucket.this"
+
+archive_bucket_policy := "module.audit_evidence.module.archive.aws_s3_bucket_policy.this"
+
+landing_bucket := "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this"
+
+landing_bucket_policy := "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this"
+
+wcreated(type, address, after, unknown_attrs) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {a: true | some a in unknown_attrs}}}
+
+workload_created := array.concat(
+	[x |
+		some pair in workload_pairs
+		some x in [wcreated("aws_kms_key", pair[0], {}, ["id", "key_id", "arn"]), wcreated("aws_kms_key_policy", pair[1], {}, ["id", "key_id"])]
+	],
+	[
+		wcreated("aws_s3_bucket", archive_bucket, {"bucket": "tabp-log-archive-audit-111111111111-ap-northeast-1-an"}, ["id", "arn"]),
+		wcreated("aws_s3_bucket_policy", archive_bucket_policy, {}, ["id", "bucket"]),
+		wcreated("aws_s3_bucket", landing_bucket, {"bucket": "tabp-log-archive-audit-cfg-111111111111-ap-northeast-1-an"}, ["id", "arn"]),
+		wcreated("aws_s3_bucket_policy", landing_bucket_policy, {}, ["id", "bucket"]),
+	],
+)
+
+wfile(path, rcs) := {"path": path, "contents": {"plan_format_version": "1.2", "resource_changes": rcs}}
+
+workload_messages(rcs) := found if {
+	found := gate.deny with input as [wfile("log-archive-workload.json", rcs)]
+}
+
+test_pass_workload_root_create_plan if {
+	count(workload_messages(workload_created)) == 0
+}
+
+test_violation_workload_root_undeclared_policy_on_create if {
+	every u in [
+		wcreated("aws_kms_key_policy", "module.audit_evidence.module.archive_key.aws_kms_key_policy.dup", {}, ["key_id"]),
+		wcreated("aws_s3_bucket_policy", "module.evil.aws_s3_bucket_policy.x", {}, ["bucket"]),
+	] {
+		msgs := workload_messages(array.concat(workload_created, [u]))
+		msgs == {sprintf("[PLAN-RPE-01] log-archive-workload.json: %s がどの resource を指すかを plan で読めません。宣言した resource の policy は宣言した1つだけに置いてください", [u.address])}
+	}
+}
+
+# 既に在る root（id と bucket が決まる）で、宣言の外の policy が宣言した resource を指す。
+known_workload := array.concat(
+	[x |
+		some i, pair in workload_pairs
+		some x in [
+			rc("aws_kms_key", pair[0], {"id": sprintf("key-%d", [i]), "key_id": sprintf("key-%d", [i]), "arn": sprintf("arn:aws:kms:ap-northeast-1:111111111111:key/key-%d", [i])}),
+			rc("aws_kms_key_policy", pair[1], {"key_id": sprintf("key-%d", [i])}),
+		]
+	],
+	[
+		rc("aws_s3_bucket", archive_bucket, {"id": "audit", "bucket": "audit", "arn": "arn:aws:s3:::audit"}),
+		rc("aws_s3_bucket_policy", archive_bucket_policy, {"bucket": "audit"}),
+		rc("aws_s3_bucket", landing_bucket, {"id": "landing", "bucket": "landing", "arn": "arn:aws:s3:::landing"}),
+		rc("aws_s3_bucket_policy", landing_bucket_policy, {"bucket": "landing"}),
+	],
+)
+
+test_pass_workload_root_known if {
+	count(workload_messages(known_workload)) == 0
+}
+
+test_violation_workload_root_undeclared_policy_on_a_declared_target if {
+	every pair in [
+		["aws_s3_bucket_policy", {"bucket": "arn:aws:s3:::audit"}, archive_bucket],
+		["aws_s3_bucket_policy", {"bucket": "landing"}, landing_bucket],
+		["aws_kms_key_policy", {"key_id": "arn:aws:kms:ap-northeast-1:111111111111:key/key-2"}, workload_pairs[2][0]],
+	] {
+		evil := rc(pair[0], sprintf("module.evil.%s.x", [pair[0]]), pair[1])
+		fixture.has(sprintf("[PLAN-RPE-01] log-archive-workload.json: module.evil.%s.x が %s を指します", [pair[0], pair[2]]), workload_messages(array.concat(known_workload, [evil])))
+	}
+}
+
+test_violation_workload_root_declared_policy_on_another_target if {
+	moved := rc("aws_kms_key_policy", workload_pairs[0][1], {"key_id": "key-1"})
+	rcs := array.concat([x | some x in known_workload; x.address != moved.address], [moved])
+	fixture.has(sprintf("[PLAN-RPE-02] log-archive-workload.json: 宣言した %s が %s を指していません", [workload_pairs[0][1], workload_pairs[0][0]]), workload_messages(rcs))
+}
+
+# 宣言した root の宣言した address が1つも無い入力を黙って通さない。
+test_violation_workload_root_declared_address_absent if {
+	msgs := workload_messages([])
+	every pair in workload_pairs {
+		fixture.has(sprintf("[PLAN-RPE-00] log-archive-workload: 宣言の policy_plan.workload_roots[\"log-archive-workload\"] の %s が入力にありません", [pair[1]]), msgs)
+	}
+	every policy in [archive_bucket_policy, landing_bucket_policy] {
+		fixture.has(sprintf("[PLAN-RPE-00] log-archive-workload: 宣言の policy_plan.workload_roots[\"log-archive-workload\"] の %s が入力にありません", [policy]), msgs)
+	}
+	not fixture.has("[PLAN-RPE-00] 宣言の policy_plan.state_backend", msgs)
+}
+
+# 宣言の名前と CI のファイルの名前がずれれば、宣言の無い root として state-backend の組を求め、宣言の外の policy として読む。
+test_violation_workload_root_name_mismatch if {
+	msgs := gate.deny with input as [wfile("log-archive-identity.json", workload_created)]
+	fixture.has(sprintf("[PLAN-RPE-00] 宣言の policy_plan.state_backend.key_policy の %s が入力にありません", [key_policy]), msgs)
+	fixture.has(sprintf("[PLAN-RPE-01] log-archive-identity.json: %s がどの resource を指すかを plan で読めません", [workload_pairs[0][1]]), msgs)
+}
+
+# 宣言は、その root のファイルの中でだけ効く。
+test_violation_workload_declaration_outside_its_root if {
+	other := wfile("admin-workload.json", [wcreated("aws_kms_key_policy", workload_pairs[0][1], {}, ["key_id"])])
+	msgs := gate.deny with input as array.concat(fixture.plan(array.concat(targets, declared)), [other])
+	msgs == {sprintf("[PLAN-RPE-01] admin-workload.json: %s がどの resource を指すかを plan で読めません。宣言した resource の policy は宣言した1つだけに置いてください", [workload_pairs[0][1]])}
+}
+
+test_violation_workload_roots_malformed if {
+	every d in [
+		"x",
+		{"log-archive-workload": {"resource_policies": [{"target": archive_bucket, "policy": workload_pairs[0][1]}]}},
+		{"log-archive-workload": {"resource_policies": [{"target": "aws_kms_key.this", "policy": "aws_kms_key_policy.this"}]}},
+	] {
+		decl := object.union(object.remove(data.policy_plan, ["workload_roots"]), {"workload_roots": d})
+		msgs := gate.deny with input as [wfile("log-archive-workload.json", workload_created)] with data.policy_plan as decl
+		fixture.has("[PLAN-RPE-00] data.policy_plan.workload_roots", msgs)
+	}
+}

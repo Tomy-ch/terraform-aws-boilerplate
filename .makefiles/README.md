@@ -80,13 +80,14 @@ workflow と action の検査、commit message、egress の SSOT、action と ru
 
 ### `github/operation/`
 
-リリースブランチ・リリースタグ・リポジトリ初期化と、apply の失敗を戻す revert のブランチの操作。
+リリースブランチ・リリースタグ・リポジトリ初期化と、apply の失敗を戻す revert のブランチの操作と、Pull Request の plan の件数の読み出し（`pr-plan`。判定は `scripts/pr-plan` が持つ）。
 取り消しの効かない操作をホストの資格情報で行うので、`RELEASE_TOOL` / `REPO_SETUP` は `RUN_SCRIPT_HOST` で
 起動し、`RUNNER_MODE` を経由しない。理由は各 `.mk` のコメントが持つ。
 
 ### `github/setting/`
 
-ブランチ保護・ラベル・リポジトリ設定の適用。判定と GitHub への書き込みは `scripts/repo-settings` が持つ。
+ブランチ保護・ラベル・リポジトリ設定の適用と、Pull Request の gate と線の検証の判定の入口（`ci-changes`・`ci-gate`・
+`ci-line-gate`）。保護設定の判定と GitHub への書き込みは `scripts/repo-settings` が、gate と線の検証の判定は `scripts/ci-gate` が持つ。
 
 ### `go/`
 
@@ -107,7 +108,7 @@ secret scan、脆弱性・設定の走査、供給網のクールダウン。
 ### `terraform/`
 
 Terraform 側の検査（fmt / validate / TFLint / `terraform test` / Policy Test、インフラ内コードの検出、
-bootstrap の plan の期待値と identity root の一致）と、その検査自体の検査。Policy Test の conftest は
+bootstrap の plan の期待値と identity root の一致）と、その検査自体の検査。Policy Test の opa と conftest は
 `$(GO_TOOL)` を経由する。
 
 ### `terraform/operation/`
@@ -119,23 +120,44 @@ CI（OIDC で role を assume しての plan と apply）。
 `TF_ENV`（資格情報を外す）を経由しない。`local.mk` の init と plan は、`scripts/tf-local` の段
 （`local-prepare` が aws で init の値を算出し、`local-init` と `local-plan` が terraform を起動する）を順に起動する。
 `ci.mk` の資格情報・plan・apply・lock の解除・lock を残す入口も、`scripts/tf-local` の段（`ci-*`）を順に
-起動する。aws・terraform・conftest は段が起動し、make は段の順序だけを持つ。
+起動する。aws・terraform・conftest は段が起動し、make は段の順序だけを持つ。`ci-plan-admin-identity` だけは、Policy の段の後に
+`scripts/bootstrap-check` を build し、段 `ci-permissions` がそれを起動して、plan の CI の role の policy の文書を
+`bootstrap-check plan-permissions` で評価する。段が要るかは make ではなく `tf-local ci-prepare` が入口の値
+（plan・admin・identity）から決め、段が走らなければ `ci-finish` が落とす。identity root の plan の入口
+（`ci-plan-<env>-identity`）は、その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が
+要るかは同じく `tf-local ci-prepare` が入口の値（plan・identity）から決める。Policy の後に足す段は、入口の target が
+`CI_AFTER_POLICY` に macro の名前の並びで与える。
+
+`local-plan-<env>-*` と `local-apply-<env>-*`（env は `admin`・`security`・`log-archive`）は、v1.0.0 まで所有者（人）だけが、
+昇格を待たずにそのアカウントの root を、そのアカウントの break-glass の role の session（profile `<project>-<env>-breakglass`）で
+手元から plan して apply する入口で、エージェントは起動しない。`local-check-<env>` は `ci-prepare -mode local` だけを起動し、
+profile がその session になり、そのアカウントの state Bucket と鍵を引けることを、state と lock に触れずに確かめる。plan の入口は CI の apply の
+入口の前と同じ検査を前提に置き、`scripts/tf-local` の `ci-*` の段を `-mode local` で使い、`local-tree`・`local-seal` を足す。
+apply の入口は `local-caller`・`local-verify`・`local-apply` を起動する。Policy の名前空間は `ci.mk` の
+`POLICY_NAMESPACES_<ENV>_*` を CI の入口と共有する。 <!-- v1.0.0 で削除: #141 -->
 
 `bootstrap-check-plan` は、保存した plan を `terraform show -json` で読み、`scripts/bootstrap-check` へ標準入力で
 渡して段2-4 の期待値と突き合わせる。plan のパスと標準入力がホストのものなので `RUN_SCRIPT_HOST` で起動し、
 `terraform show` は `env -i` で起動して資格情報を渡さない。`PARTIAL` は make の引数でだけ渡せる。
 `bootstrap-check-account` は、`aws-login` と同じく `tf-local env-unset` の変数を外し、bootstrap の profile と
-identity root の region で `scripts/bootstrap-check account` を起動する。`bootstrap-verify` も同じ形で
-`scripts/bootstrap-check verify` を起動し、`STAGE` と、空でなければ `BOOTSTRAP_EXECUTOR`・`POLICY_SOURCE` を渡す。`POLICY_SOURCE=reference` のときは、`make tf-policy` の出力の置き場（`-out`）も `-reference-dir` で渡す。
+identity root の region で `scripts/bootstrap-check account` を起動する。bootstrap の profile は
+`TF_BOOTSTRAP_PROFILE` で、段1-4 にだけ意味を持つ入口（`aws-login`・`init-admin-identity`・`plan-admin-identity`・
+`bootstrap-check-account`・`setup/bootstrap.mk`）が使う。段をまたぐ入口（`bootstrap-verify`・`ci-trail`・`sso-login`）は
+既定の profile を持たず、`PROFILE` を字面のまま渡す。空なら運用機構が aws を起動せずに失敗する（ADR-0702 決定26）。
+`bootstrap-verify` は `scripts/bootstrap-check verify` を起動し、`STAGE` と、空でなければ `BOOTSTRAP_EXECUTOR`・`POLICY_SOURCE` を渡す。`POLICY_SOURCE=reference` のときは、`make tf-policy` の出力の置き場（`-out`）も `-reference-dir` で渡す。
 aws の起動は bootstrap-check が持つ。
+`check-plan-expected` は、`env/admin/identity` の run `check_plan` の mock の plan を、`check-plan.expected` に在るだけの `check-plan-*.expected`（条件つきの期待値）を足したものと `scripts/bootstrap-check plan -mock` で突き合わせる。
 
 ### `setup/`
 
 手順書の、人が実行する確認と手順の実行の入口。手順書ごとに `.mk` を1つ置き、入口の名前は
 `setup-<手順書>-<手順>` と、読み取りだけの `-check` とする。`local.mk` の `bootstrap-check-account` と同じく
 `tf-local env-unset` の変数を外し、`PROFILE`（`bootstrap.mk` は bootstrap の profile）と identity root の region で
-`scripts/setup` を起動する。
-人が渡す値（organization-baseline の `PROFILE`・`MEMBER_ENV`・`IDC_USER`、bootstrap の `ENVIRONMENTS`・`REPO`）はレシピの本文に埋めず、
+`scripts/setup` を起動する。`ops-notification.mk`・`dns-zone.mk`・`account-baseline.mk` は各アカウントで行う手順で、region は `ENV` の
+workload root（`env/<ENV>`）の provider の region とし、`ENV` を `-env` にも渡す。`audit-evidence.mk` は log-archive の保管庫と Config の受けの Bucket の読み取りだけの確認と、複製に失敗した版を運ぶ job の作成で、
+region と確認の `-usecase` を log-archive の workload root（`env/log-archive`）とし、`PROFILE` を入口ごとに log-archive か管理アカウントの profile にする。
+人が渡す値（organization-baseline の `PROFILE`・`MEMBER_ENV`・`IDC_USER`・`ENVIRONMENTS`・`REPO`、bootstrap の `ENVIRONMENTS`・`REPO`、
+ops-notification と account-baseline の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`）はレシピの本文に埋めず、
 `literal_value` で字面のまま環境変数にして渡す。
 `IDS` と `REPLACE` は `1` のときだけ効く。書き込みの前の確かめ・差分・確認の入力と aws・gh の起動は `scripts/setup` が持つ
 （0702 決定26・27）。端末からの入力を読むので、ホストで起動する。

@@ -25,7 +25,7 @@ infra-code-gate: infra-code-verify infra-code-decl-check infra-code-detect
 infra-code-verify:
 	$(call HCL_VERIFY,$(IC_OUT)/verify,$(IC_POLICY),$(IC_FIXTURES),$(IC_NS))
 
-.PHONY: infra-code-decl-check ## 許可リストの宣言を ADR・ソースの所在・code owner の宣言・保護設定と突き合わせる
+.PHONY: infra-code-decl-check ## 許可リストの宣言を ADR・ソースの所在・code owner の宣言・検査の宣言（checks.json）と突き合わせる
 infra-code-decl-check:
 	@$(call RUN_SCRIPT,infra-code-gate,decl -decl $(IC_DECL))
 

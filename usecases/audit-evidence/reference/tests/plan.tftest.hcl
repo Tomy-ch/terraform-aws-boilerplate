@@ -40,6 +40,19 @@ override_resource {
 }
 
 # 出力は Bucket Policy と Key Policy の後に決まるので、mock の apply で見る。
+override_resource {
+  target = module.audit_evidence.module.config_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+  }
+}
+
+override_resource {
+  target = module.audit_evidence.module.config_landing[0].aws_iam_role.replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication" }
+}
+
 run "reference_values" {
   command = apply
 
@@ -51,6 +64,11 @@ run "reference_values" {
   assert {
     condition     = module.audit_evidence.kms_key_arn == "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     error_message = "reference の kms_key_arn が証跡の鍵を指していません。"
+  }
+
+  assert {
+    condition     = module.audit_evidence.kms_alias_name == "alias/tabp-log-archive-audit"
+    error_message = "reference の kms_alias_name が証跡の鍵の alias を返していません。"
   }
 
   assert {

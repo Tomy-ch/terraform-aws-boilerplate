@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,7 +29,6 @@ func testNames(executor string) names {
 	return newNames(verifyOptions{project: testProject, region: testRegion, executor: executor}, testAccount)
 }
 
-// s3Key は、所有者を確かめる s3api の呼び出しの引数列。
 func s3Key(sub, bucket string, extra ...string) string {
 	return jsonKey(append([]string{"s3api", sub, "--bucket", bucket, "--expected-bucket-owner", testAccount}, extra...)...)
 }
@@ -122,7 +123,7 @@ func Test_parseVerifyArgs(t *testing.T) {
 		})
 	}
 
-	for _, stage := range []string{"before-apply", "permissions", "stage5"} {
+	for _, stage := range []string{"before-apply", "permissions", "stage5", "iam-users"} {
 		t.Run(stage+" を読む", func(t *testing.T) {
 			t.Parallel()
 
@@ -149,6 +150,7 @@ func Test_parseVerifyArgs(t *testing.T) {
 		"live に置き場":              append([]string{"-stage", "output-policy", "-policy-source", "live", "-reference-dir", "tmp/tf-policy/run"}, base...),
 		"出所の既定（live）に置き場":        append([]string{"-stage", "output-policy", "-reference-dir", "tmp/tf-policy/run"}, base...),
 		"output-policy でない段に置き場": append([]string{"-stage", "permissions", "-reference-dir", "tmp/tf-policy/run"}, base...),
+		"iam-users に実行者":         append([]string{"-stage", "iam-users", "-executor", "bob"}, base...),
 	} {
 		t.Run(name+"は使い方の誤り", func(t *testing.T) {
 			t.Parallel()
@@ -203,6 +205,23 @@ func Test_names_roleARN(t *testing.T) {
 	t.Parallel()
 
 	assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", testNames("").roleARN("apply"))
+}
+
+// v1.0.0 で削除: #141
+func Test_names_breakGlassRoleARN(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass", testNames("").breakGlassRoleARN())
+
+	// 写しと正本のずれを検出する検査は、正本の実物を読んでよい（ADR-0702 決定17）。
+	t.Run("usecases/organization-baseline の break-glass の path と名前の規則と一致する", func(t *testing.T) {
+		t.Parallel()
+
+		tf, err := os.ReadFile(filepath.Join("..", "..", "usecases", "organization-baseline", "main.tf"))
+		require.NoError(t, err)
+		assert.Regexp(t, `break_glass_path\s*=\s*"/break-glass/"`, string(tf))
+		assert.Regexp(t, `break_glass_role_name\s*=\s*"\$\{var\.project\}-break-glass"`, string(tf))
+	})
 }
 
 func Test_names_policyARN(t *testing.T) {
@@ -488,6 +507,7 @@ func Test_verifySteps(t *testing.T) {
 		"before-apply": beforeApplyDescs,
 		"stage4":       stage4Descs(noExecutorDesc),
 		"stage5":       stage5Descs,
+		"iam-users":    iamUsersDescs,
 	} {
 		t.Run(stage+" は aws を呼ばずに、その段の表を組む", func(t *testing.T) {
 			t.Parallel()
@@ -515,13 +535,16 @@ func Test_verifySteps(t *testing.T) {
 
 		require.NoError(t, err)
 
-		want := permExpected(nil, nil, nil)
+		want := permExpected(nil, nil, nil, nil, nil)
 		for i, l := range want {
 			want[i] = strings.TrimPrefix(l, "ok  ")
 		}
 
 		assert.Equal(t, want, stepTexts(steps))
-		assert.Len(t, f.calls, 3, "表を組むときは鍵と2つの role の managed policy だけを読む")
+		// 鍵 1、2つの role の managed policy の一覧 2、IAM Identity Center のインスタンス 1、5つの role の inline policy の一覧 5、
+		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の5つと apply の5つの managed
+		// policy の get-policy と get-policy-version 20。
+		assert.Len(t, f.calls, 1+2+1+5+3+20, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
 	})
 
 	t.Run("output-policy は、文書を読んで、その段の表を組む", func(t *testing.T) {
@@ -567,7 +590,6 @@ func Test_verifySteps(t *testing.T) {
 	}
 }
 
-// writeOps は、aws の操作名が読むだけのものでない呼び出し。
 func writeOps(calls []string) []string {
 	var out []string
 
@@ -584,7 +606,7 @@ func writeOps(calls []string) []string {
 }
 
 // permissiveHandler は、どの読み取りにも応答する。simulate は要求した action をすべて allowed で返し、
-// managed policy は条件つきの確認がすべて走る付き方で返す。
+// managed policy は条件つきの確認がすべて走る付き方で返し、policy の文書はどの role でも読める。
 func permissiveHandler(args []string) (awsResult, bool) {
 	joined := strings.Join(args, " ")
 
@@ -592,13 +614,20 @@ func permissiveHandler(args []string) (awsResult, bool) {
 	case slices.Contains(args, "simulate-principal-policy"):
 		return simResult(simActions(args), "allowed"), true
 	case strings.Contains(joined, "list-attached-role-policies --role-name tabp-admin-ci-apply-identity "):
-		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"}]}`), true
+		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"}]}`), true
 	case strings.Contains(joined, "list-attached-role-policies --role-name tabp-admin-ci-apply "):
-		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`), true
+		return okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-workload-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-3"}]}`), true
 	case strings.Contains(joined, "describe-key"):
 		return okResult(`{"KeyMetadata":{"Arn":"` + testKeyARN + `"}}`), true
 	case strings.Contains(joined, "get-bucket-policy"):
 		return okResult(`{"Policy":"{\"Statement\":[{\"Effect\":\"Deny\"}]}"}`), true
+	case slices.Contains(args, "list-attached-role-policies"):
+		// ほかの role の managed policy は、段4 の期待に当たらない1つ。
+		return okResult(`{"AttachedPolicies":[{"PolicyName":"x","PolicyArn":"arn:aws:iam::123456789012:policy/x"}]}`), true
+	}
+
+	if r, ok := roleDocsHandler(args); ok {
+		return r, true
 	}
 
 	return okResult(`{}`), true
@@ -727,18 +756,32 @@ func Test_checkVerify(t *testing.T) {
 		assert.Equal(t, []string{""}, lines)
 	})
 
+	// permissionsNG は、permissiveHandler（すべて allowed、委任管理者と IAM Identity Center の policy は付いていない）に対して、allowed を
+	// 期待しない行の数を区分ごとに表と独立に数えた和。
+	permissionsNG := 15 + // S3 と IAM
+		8 + // state の鍵
+		14 + 19 + // 統制の構成物（条件つきを含む）
+		5 + // 委任管理者の指定（条件つきは走らない）
+		5 + // IAM Identity Center（条件つきは走らない）
+		3 + // Chatbot の service-linked role
+		15 + 15 + // workload（条件つきを含む）
+		6 + 0 + // budgets（条件つきを含む）
+		4 + // unlock-identity
+		5 // unlock
+
 	// 結果の行は、permissiveHandler の応答に対して表と独立に数えたもの。
 	for _, tc := range []struct {
 		o      verifyOptions
 		result string
 	}{
 		{verifyOptions{stage: "stage1"}, "# 結果: 4 件のうち NG 4 件"},
-		{verifyOptions{stage: "before-apply"}, "# 結果: 22 件のうち NG 22 件"},
+		{verifyOptions{stage: "before-apply"}, "# 結果: 30 件のうち NG 30 件"},
 		{verifyOptions{stage: "stage4"}, "# 結果: 25 件のうち NG 23 件"},
 		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 25 件のうち NG 24 件"},
-		{verifyOptions{stage: "permissions"}, "# 結果: 165 件のうち NG 92 件"},
+		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},
 		{verifyOptions{stage: "stage5"}, "# 結果: 5 件のうち NG 4 件"},
 		{verifyOptions{stage: "output-policy", policySource: "live"}, "# 結果: 13 件のうち NG 7 件"},
+		{verifyOptions{stage: "iam-users"}, "# 結果: 6 件のうち NG 6 件"},
 		{verifyOptions{stage: "output-policy", policySource: "reference", referenceDir: testReferenceDir}, "# 結果: 13 件のうち NG 7 件"},
 	} {
 		o := tc.o

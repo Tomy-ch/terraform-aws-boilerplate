@@ -20,12 +20,7 @@ import (
 )
 
 // 人の手元の入口（local.mk）の段。1回の起動は1つの目的を持ち、その目的の道具だけを起動する（ADR-0702 決定24）。
-//
-//	local-prepare は aws だけを起動し、init に渡す値（Bucket 名と state の鍵）を算出して state のファイルに書く。
-//	local-init は terraform だけを起動し、state のファイルの値で init する。
-//	local-plan は terraform だけを起動し、lock を取らずに plan して、log を所有者だけが読める権限で作り直す。
-//
-// 起動の引数は段ごとに固定で、値は環境変数（AWS_REGION・TF_CLI_ARGS_init）と、aws の入力の JSON のファイルで渡す。
+// 段ごとの目的は localPrepare・localInit・localPlan の doc が、起動の引数と値の渡し方は command の doc が持つ。
 
 const (
 	stepCallerIdentity = "sts-caller-identity"
@@ -47,9 +42,13 @@ type toolFunc = toolrun.Func
 
 // command は toolFunc の実物です。aws の可変の値は、作業ディレクトリに置いた input.json（--cli-input-json）と
 // AWS_REGION で、terraform の可変の値は TF_CLI_ARGS_<サブコマンド> で渡します。
-func command(ctx context.Context, dir string, env []string, step string, _ ...string) *exec.Cmd {
+func command(ctx context.Context, dir string, env []string, step string, operands ...string) *exec.Cmd {
 	var cmd *exec.Cmd
 	switch step {
+	case stepCIPermissions:
+		// bootstrap-check の置き場はリポジトリ直下を知る commandAt が決める。
+		cmd = exec.CommandContext(ctx, bootstrapCheckBin)
+		cmd.Err = xerrors.New("bootstrap-check の置き場を決められません（commandAt を使ってください）")
 	case stepCallerIdentity:
 		cmd = exec.CommandContext(ctx, "aws", "sts", "get-caller-identity", "--query", "[Account,Arn]", "--output", "text")
 	case stepListAliases:
@@ -59,30 +58,56 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 	case stepAssumeRole:
 		cmd = exec.CommandContext(ctx, "aws", "sts", "assume-role-with-web-identity", "--cli-input-json", "file://input.json", "--output", "json")
 	case stepCIInit:
-		cmd = exec.CommandContext(ctx, "terraform", "init", "-input=false", "-no-color", "-lockfile=readonly")
+		cmd = exec.CommandContext(ctx, "terraform", "init", "-input=false", "-no-color", "-json", "-lockfile=readonly")
 	case stepCIPlanNoLock:
-		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color", "-detailed-exitcode")
+		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color", "-json", "-detailed-exitcode")
 	case stepCIPlanLock:
-		cmd = exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-detailed-exitcode")
+		cmd = exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-json", "-detailed-exitcode")
 	case stepCIShow:
+		cmd = exec.CommandContext(ctx, "terraform", "show")
+	case stepCIShowText:
 		cmd = exec.CommandContext(ctx, "terraform", "show")
 	case stepCIApply:
 		cmd = exec.CommandContext(ctx, "terraform", "apply")
 	case stepCIConftest:
 		cmd = exec.CommandContext(ctx, "conftest", "test", "--combine", "--all-namespaces", "--no-color", "-o", "json",
-			"--policy", "rego", "--data", "decl.json", "--data", "layer.json", "plan.json")
+			"--policy", "rego", "--data", "decl.json", "--data", "layer.json", policyInputDir)
 	case stepCIPutObject:
 		cmd = exec.CommandContext(ctx, "aws", "s3api", "put-object", "--cli-input-json", "file://input.json", "--body", "body.txt", "--output", "json")
 	case stepS3List:
 		cmd = exec.CommandContext(ctx, "aws", "s3api", "list-objects-v2", "--cli-input-json", "file://input.json", "--no-paginate", "--output", "json")
 	case stepS3GetObject:
-		cmd = exec.CommandContext(ctx, "aws", "s3api", "get-object", "--cli-input-json", "file://input.json", "--output", "json", "lock.json")
+		cmd = getObjectCommand(ctx, operands)
+	case stepSSOLogin:
+		cmd = ssoLoginCommand(ctx, operands)
 	case stepS3Delete:
 		cmd = exec.CommandContext(ctx, "aws", "s3api", "delete-object", "--cli-input-json", "file://input.json", "--output", "json")
 	case stepCIPlanHold:
 		cmd = exec.CommandContext(ctx, "terraform", "plan", "-input=false", "-no-color", "-parallelism=1")
 	case stepLocalInit:
 		cmd = exec.CommandContext(ctx, "terraform", "init", "-input=false", "-lockfile=readonly")
+	case stepGitFetch:
+		// refspec は stdin の1行（refs/heads/<デプロイブランチ>）。hook を走らせない。
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "--quiet", "--stdin", "origin")
+	case stepGitRevParse:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}")
+	case stepGitCatFile:
+		// object の名前は stdin の1行（<commit>:<path>）。
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "cat-file", "--batch")
+	// 手元の apply の入口の git の段。 v1.0.0 で削除: #141
+	case stepLocalFetch:
+		// refspec は stdin の行（fetchRefspecs）。shallow にしない（HEAD から線へ辿れるかを見る）。
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", "--no-recurse-submodules", "--prune", "--quiet", "--stdin", "origin")
+	case stepLocalStatus:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+	case stepLocalHead:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}")
+	case stepLocalRefs:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(refname)", originRefPrefix)
+	case stepLocalIgnored:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+	case stepLocalContains:
+		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", originRefPrefix)
 	default:
 		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color")
 	}
@@ -90,6 +115,51 @@ func command(ctx context.Context, dir string, env []string, step string, _ ...st
 	cmd.Env = env
 
 	return cmd
+}
+
+// commandAt は、root をリポジトリ直下とする toolFunc の実物です。
+func commandAt(root string) toolFunc {
+	return func(ctx context.Context, dir string, env []string, step string, operands ...string) *exec.Cmd {
+		if step != stepCIPermissions {
+			return command(ctx, dir, env, step, operands...)
+		}
+		cmd := permissionsCommand(ctx, root, operands)
+		cmd.Dir, cmd.Env = dir, env
+
+		return cmd
+	}
+}
+
+// getObjectCommand は、lock file を lock.json へ読む get-object です。aws CLI の get-object は、出力の file の引数を
+// 持つので --cli-input-json の Bucket と Key を必須の引数として受けず、引数の検査で落ちる。operand は Bucket・Key・
+// 読んだ版の ETag・Bucket の所有者のアカウントで、`--<名前>=<値>` の1つの引数にし、option と読ませません。
+func getObjectCommand(ctx context.Context, operands []string) *exec.Cmd {
+	if len(operands) != 4 {
+		cmd := exec.CommandContext(ctx, "aws")
+		cmd.Err = xerrors.Newf("get-object の operand は Bucket・Key・ETag・所有者の4つです（%d 個）", len(operands))
+
+		return cmd
+	}
+
+	return exec.CommandContext(ctx, "aws", "s3api", "get-object", "--bucket="+operands[0], "--key="+operands[1], "--if-match="+operands[2], "--expected-bucket-owner="+operands[3], "--output", "json", "lock.json") //nolint:gosec // G204: 道具は aws、option はリテラルで、値は option の値にだけ置く
+}
+
+// permissionsCommand は、bootstrap-check の plan-permissions を起動するコマンドです。bootstrap-check は make が build した
+// root の tmp/bin の下のものです。operand は project と region で、option の値として `-<名前>=<値>` の1つの引数にし、
+// option と読ませません。組み立てられなければ、起動せずに道具を起動できない（toolrun.ErrTool）とするコマンドを返します。
+func permissionsCommand(ctx context.Context, root string, operands []string) *exec.Cmd {
+	bin, err := filepath.Abs(filepath.Join(root, bootstrapCheckBin))
+	if err == nil && len(operands) != 2 {
+		err = xerrors.Newf("bootstrap-check の operand は project と region の2つです（%d 個）", len(operands))
+	}
+	if err != nil {
+		cmd := exec.CommandContext(ctx, bootstrapCheckBin)
+		cmd.Err = err
+
+		return cmd
+	}
+
+	return exec.CommandContext(ctx, bin, "plan-permissions", "-plan", "plan.json", "-project="+operands[0], "-region="+operands[1]) //nolint:gosec // G204: 道具は tmp/bin の bootstrap-check、option はリテラルで、project と region は呼び出し側が形を確かめた値を option の値にだけ置く
 }
 
 // localEnv は、aws と terraform に渡す環境です。資格情報・引数・対象の state・provider を変える変数を外し
@@ -118,7 +188,7 @@ type localState struct {
 
 // localRoot は、env と root（identity か workload）から root のディレクトリを返します（ADR-0604 決定5）。
 func localRoot(base, env, root string) (string, error) {
-	if !tokenPattern.MatchString(env) {
+	if !cientry.ValidEnv(env) {
 		return "", errToken
 	}
 	switch r := cientry.Root(root); r {
@@ -130,9 +200,9 @@ func localRoot(base, env, root string) (string, error) {
 }
 
 // runTool は、道具を起動して stdout を返します。stderr は人の端末へ出します。
-func runTool(tool toolFunc, dir string, env []string, step string, stderr io.Writer) ([]byte, error) {
+func runTool(tool toolFunc, dir string, env []string, step string, stderr io.Writer, operands ...string) ([]byte, error) {
 	var out bytes.Buffer
-	cmd := tool(context.Background(), dir, env, step)
+	cmd := tool(context.Background(), dir, env, step, operands...)
 	cmd.Stdout, cmd.Stderr = &out, stderr
 	code, err := toolrun.Exec(cmd)
 	if err != nil {
@@ -145,7 +215,7 @@ func runTool(tool toolFunc, dir string, env []string, step string, stderr io.Wri
 	return out.Bytes(), nil
 }
 
-// localPrepare は、aws を起動して init に渡す値を算出し、out へ書きます。値を決められなければ何も書きません。
+// localPrepare は、aws を起動して init に渡す値（Bucket 名と state の鍵）を算出し、out へ書きます。値を決められなければ何も書きません。
 func localPrepare(args []string, d deps, stderr io.Writer) (string, error) {
 	fs := flag.NewFlagSet("local-prepare", flag.ContinueOnError)
 	fs.SetOutput(stderr)

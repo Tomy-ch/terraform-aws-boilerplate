@@ -14,7 +14,7 @@ variable "name" {
 }
 
 variable "users" {
-  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。合わせて1件以上。"
+  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。via が s3-replication の role は S3 の複製の role で、access が read なら objects と object_prefixes の下の複製元の object の復号だけを、read-write なら複製先の object の暗号化と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。合わせて1件以上。"
   type = object({
     roles = optional(list(object({
       arn             = string
@@ -23,6 +23,7 @@ variable "users" {
       objects         = optional(list(string), [])
       object_prefixes = optional(list(string), [])
       topics          = optional(list(string), [])
+      log_groups      = optional(list(string), [])
     })), [])
     services = optional(object({
       logs = optional(list(string), [])
@@ -48,8 +49,8 @@ variable "users" {
   }
 
   validation {
-    condition     = alltrue([for r in var.users.roles : contains(["s3", "sns", "ecr"], r.via)])
-    error_message = "users.roles[*].via は s3・sns・ecr のどれかにしてください。"
+    condition     = alltrue([for r in var.users.roles : contains(["s3", "s3-replication", "sns", "ecr", "logs"], r.via)])
+    error_message = "users.roles[*].via は s3・s3-replication・sns・ecr・logs のどれかにしてください。"
   }
 
   validation {
@@ -59,10 +60,10 @@ variable "users" {
 
   # S3 経由の文は object の暗号化コンテキストで限る。限る object の無い文は、鍵で暗号化したすべての object に及ぶ。
   validation {
-    condition = alltrue([for r in var.users.roles : r.via == "s3" ? (
-      length(r.objects) + length(r.object_prefixes) > 0 && (r.access == "read-write" || length(r.object_prefixes) == 0)
+    condition = alltrue([for r in var.users.roles : contains(["s3", "s3-replication"], r.via) ? (
+      length(r.objects) + length(r.object_prefixes) > 0 && (r.access == "read-write" || r.via == "s3-replication" || length(r.object_prefixes) == 0)
     ) : length(r.objects) + length(r.object_prefixes) == 0])
-    error_message = "users.roles[*] は、via が s3 なら objects と object_prefixes を合わせて1件以上（object_prefixes は access が read-write のときだけ）に、via が s3 でなければ objects と object_prefixes を空にしてください。"
+    error_message = "users.roles[*] は、via が s3 か s3-replication なら objects と object_prefixes を合わせて1件以上（via が s3 の object_prefixes は access が read-write のときだけ）に、どちらでもなければ objects と object_prefixes を空にしてください。"
   }
 
   # read-write の objects は Key Policy の StringLike に置かれ、* と ? をワイルドカードとして読む。StringEquals と StringLike は
@@ -92,7 +93,6 @@ variable "users" {
     error_message = "users.roles[*].object_prefixes に同じ接頭辞を重ねないでください。"
   }
 
-  # SNS の文は publish に要る復号と鍵の生成を、topics の Topic の暗号化コンテキストに限って許す。
   validation {
     condition     = alltrue([for r in var.users.roles : r.via == "sns" ? r.access == "read-write" && length(r.topics) > 0 : length(r.topics) == 0])
     error_message = "users.roles[*] は、via が sns なら access を read-write・topics を1件以上に、via が sns でなければ topics を空にしてください。"
@@ -106,6 +106,21 @@ variable "users" {
   validation {
     condition     = alltrue([for r in var.users.roles : length(distinct(r.topics)) == length(r.topics)])
     error_message = "users.roles[*].topics に同じ Topic を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : r.via == "logs" ? r.access == "read-write" && length(r.log_groups) > 0 : length(r.log_groups) == 0])
+    error_message = "users.roles[*] は、via が logs なら access を read-write・log_groups を1件以上に、via が logs でなければ log_groups を空にしてください。"
+  }
+
+  validation {
+    condition     = alltrue(flatten([for r in var.users.roles : [for n in r.log_groups : can(regex("^[.\\-_/#A-Za-z0-9]{1,512}$", n))]]))
+    error_message = "users.roles[*].log_groups は Log Group の名前（ARN ではない）にしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : length(distinct(r.log_groups)) == length(r.log_groups)])
+    error_message = "users.roles[*].log_groups に同じ Log Group を重ねないでください。"
   }
 
   validation {
@@ -158,5 +173,17 @@ variable "users" {
   validation {
     condition     = length(distinct(var.users.services.config)) == length(var.users.services.config)
     error_message = "users.services.config に同じアカウントを重ねないでください。"
+  }
+}
+
+variable "describe_key_accounts" {
+  description = "鍵の外のアカウントの ID。各アカウントの root に、alias（alias/<name>）を指した kms:DescribeKey だけを許す。相手のアカウントが alias の ARN から鍵の ARN を引くための入力で、暗号操作を許さない。鍵のアカウント自身は受けない。users の「合わせて1件以上」には数えない。"
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for a in var.describe_key_accounts : can(regex("^[0-9]{12}$", a))])
+    error_message = "describe_key_accounts は12桁のアカウントの ID にしてください。"
   }
 }

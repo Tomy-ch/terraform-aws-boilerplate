@@ -3,7 +3,7 @@
 # 4bc4dd4c（HTTP の要求を受ける）: Statement を concat で組むので KICS が TLS の Deny を読めない。Deny の在ることは Policy Test の PLAN-AUDIT-03 が見る。撤回: KICS が concat を評価するか、Statement を literal の列で書けるようになったとき。
 
 locals {
-  objects = "${aws_s3_bucket.this.arn}/*"
+  objects = "${local.bucket_arn}/*"
   trail   = var.writers.cloudtrail_organization_trail
   # 組織の trail の aws:SourceArn は、管理アカウントが持つ trail の ARN（CloudTrail User Guide「Amazon S3 bucket policy for CloudTrail」）。
   trail_arn       = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.trail.region}:${local.trail.owner_account_id}:trail/${local.trail.trail_name}"
@@ -16,7 +16,7 @@ locals {
       Effect    = "Deny"
       Principal = "*"
       Action    = "s3:*"
-      Resource  = [aws_s3_bucket.this.arn, local.objects]
+      Resource  = [local.bucket_arn, local.objects]
       Condition = { Bool = { "aws:SecureTransport" = "false" } }
     },
     {
@@ -75,10 +75,22 @@ locals {
       Sid       = "DenyEventHold"
       Effect    = "Deny"
       Principal = "*"
-      Action    = ["s3:PutObject", "s3:PutObjectRetention"]
+      Action    = ["s3:PutObject", "s3:PutObjectRetention", "s3:ReplicateObject"]
       Resource  = local.objects
       Condition = { Null = { "s3:object-lock-event-hold" = "false" } }
     },
+    # 複製で書けるのは Config の受けの Bucket から届く prefix だけにする（audit-evidence/ADR-0102 決定1）。保持と mode の
+    # 条件キーは s3:ReplicateObject に無いので、replica が保持を運べないことは複製元が Object Lock を持たないことで保つ。
+    merge(concat(
+      [{
+        Sid       = "DenyReplicationOutsideConfig"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
+      }],
+      [for r in [local.objects] : { Resource = r } if length(local.config_accounts) == 0],
+      [for a in [local.config_accounts] : { NotResource = [for x in a : "${local.bucket_arn}/AWSLogs/${x}/Config/*"] } if length(a) > 0],
+    )...),
   ]
 
   cloudtrail_statements = [
@@ -87,7 +99,7 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "s3:GetBucketAcl"
-      Resource  = aws_s3_bucket.this.arn
+      Resource  = local.bucket_arn
       Condition = { StringEquals = { "aws:SourceArn" = local.trail_arn } }
     },
     {
@@ -95,7 +107,7 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${aws_s3_bucket.this.arn}/AWSLogs/${local.trail.owner_account_id}/*"
+      Resource  = "${local.bucket_arn}/AWSLogs/${local.trail.owner_account_id}/*"
       Condition = { StringEquals = {
         "s3:x-amz-acl"  = "bucket-owner-full-control"
         "aws:SourceArn" = local.trail_arn
@@ -106,46 +118,13 @@ locals {
       Effect    = "Allow"
       Principal = { Service = "cloudtrail.amazonaws.com" }
       Action    = "s3:PutObject"
-      Resource  = "${aws_s3_bucket.this.arn}/AWSLogs/${local.trail.organization_id}/*"
+      Resource  = "${local.bucket_arn}/AWSLogs/${local.trail.organization_id}/*"
       Condition = { StringEquals = {
         "s3:x-amz-acl"  = "bucket-owner-full-control"
         "aws:SourceArn" = local.trail_arn
       } }
     },
   ]
-
-  # 書き込みの文はアカウントごとに分ける（audit-evidence/ADR-0102 決定4）。
-  config_statements = concat(
-    [for check in length(local.config_accounts) == 0 ? [] : [
-      {
-        Sid       = "AWSConfigBucketPermissionsCheck"
-        Effect    = "Allow"
-        Principal = { Service = "config.amazonaws.com" }
-        Action    = "s3:GetBucketAcl"
-        Resource  = aws_s3_bucket.this.arn
-        Condition = { StringEquals = { "aws:SourceAccount" = local.config_accounts } }
-      },
-      {
-        Sid       = "AWSConfigBucketExistenceCheck"
-        Effect    = "Allow"
-        Principal = { Service = "config.amazonaws.com" }
-        Action    = "s3:ListBucket"
-        Resource  = aws_s3_bucket.this.arn
-        Condition = { StringEquals = { "aws:SourceAccount" = local.config_accounts } }
-      },
-    ] : check],
-    [for a in local.config_accounts : {
-      Sid       = "AWSConfigBucketDelivery${a}"
-      Effect    = "Allow"
-      Principal = { Service = "config.amazonaws.com" }
-      Action    = "s3:PutObject"
-      Resource  = "${aws_s3_bucket.this.arn}/AWSLogs/${a}/Config/*"
-      Condition = { StringEquals = {
-        "s3:x-amz-acl"      = "bucket-owner-full-control"
-        "aws:SourceAccount" = a
-      } }
-    }],
-  )
 }
 
 resource "aws_s3_bucket_policy" "this" {
@@ -153,7 +132,7 @@ resource "aws_s3_bucket_policy" "this" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.deny_statements, local.cloudtrail_statements, local.config_statements)
+    Statement = concat(local.deny_statements, local.cloudtrail_statements)
   })
 
   # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。

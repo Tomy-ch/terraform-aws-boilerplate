@@ -53,6 +53,30 @@ variable "bootstrap_executor_user_name" {
   }
 }
 
+# 所有者が手元から apply するための一時の例外。repository-wide/ADR-0602 決定11 と食い違う（README の break_glass_role_arn
+# の行）。 v1.0.0 で削除: #141
+variable "break_glass_role_arn" {
+  description = "state Bucket と同じアカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。鍵と同じアカウントの role でなければ、`modules/kms` の precondition が落とす。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.break_glass_role_arn == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.break_glass_role_arn))
+    error_message = "break_glass_role_arn は IAM role の ARN にしてください。user・root・ワイルドカードは受けません。"
+  }
+
+  validation {
+    condition     = var.break_glass_role_arn == null || contains(["admin", "security", "log-archive"], var.env)
+    error_message = "break_glass_role_arn は env が admin・security・log-archive のときだけ渡してください。"
+  }
+
+  # 同じ role を CI の役割と break-glass に渡すと、どちらの権限で走ったかを Bucket Policy と Key Policy から読めない。
+  validation {
+    condition     = var.break_glass_role_arn == null || !contains(values(var.ci_role_arns), coalesce(var.break_glass_role_arn, "-"))
+    error_message = "break_glass_role_arn に ci_role_arns の role を渡さないでください。"
+  }
+}
+
 variable "state_noncurrent_version_retention_days" {
   description = "上書きされた state の版を残す日数。この日数を過ぎた版は消え、その版へは戻せない。現行版は失効させない（state-backend/ADR-0103）。"
   type        = number

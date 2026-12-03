@@ -51,6 +51,9 @@ var (
 	comment   = regexp.MustCompile(`^\s*#`)
 )
 
+// StatusFunc は、暗黙の success() を外す status の関数（always()・failure()・cancelled()）の呼び出しに当たります。
+var StatusFunc = regexp.MustCompile(`(?i)\b(?:always|failure|cancelled)\s*\(`)
+
 // SelectFiles は、ディレクトリの読み取り結果から検査対象の workflow を選び出してパスへ組み立てます。
 //
 // 拡張子は .yaml / .yml の両方を採ります。GitHub がどちらも読むため、片方だけを見ると拡張子を

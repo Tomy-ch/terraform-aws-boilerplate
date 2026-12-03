@@ -16,6 +16,26 @@ override_module {
   target = module.ops_notification
 }
 
+# finops は ops_notification の Topic の ARN を受ける。上の override は出力を持たないので、finops も配線の外に置く。
+override_module {
+  target = module.finops
+}
+
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.account_ids
+  values = { insecure_value = "{\"log-archive\":\"210987654321\"}" }
+}
+
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 run "boundary_arn_is_built_from_the_account_and_partition" {
   command = plan
 

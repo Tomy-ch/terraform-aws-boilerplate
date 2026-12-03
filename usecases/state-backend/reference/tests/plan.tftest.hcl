@@ -10,6 +10,34 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "security"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "log_archive"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "222222222222" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 run "reference_bucket_name" {
   command = plan
 
@@ -26,6 +54,45 @@ run "reference_bucket_name" {
   assert {
     condition     = module.state_backend.state_key_alias_name == "alias/tabp-admin-tfstate"
     error_message = "reference の値から state の鍵の alias の名前が組まれていません。"
+  }
+}
+
+# policy-input.tftest.hcl はメンバーの形の instance の ARN を名前の規則どおりに与える。名前がずれれば、ここで落ちる。
+run "reference_member_bucket_name" {
+  command = plan
+
+  assert {
+    condition     = module.state_backend_security.bucket_name == "tabp-security-tfstate-111111111111-ap-northeast-1-an"
+    error_message = "メンバーの形の instance の値から state Bucket の名前が組まれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_security.plan_output_bucket_name == "tabp-security-tfplan-111111111111-ap-northeast-1-an"
+    error_message = "メンバーの形の instance の値から plan の出力の Bucket の名前が組まれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_security.state_key_alias_name == "alias/tabp-security-tfstate"
+    error_message = "メンバーの形の instance の値から state の鍵の alias の名前が組まれていません。"
+  }
+}
+
+run "reference_log_archive_bucket_name" {
+  command = plan
+
+  assert {
+    condition     = module.state_backend_log_archive.bucket_name == "tabp-log-archive-tfstate-222222222222-ap-northeast-1-an"
+    error_message = "メンバーの形の instance の値から state Bucket の名前が組まれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_log_archive.plan_output_bucket_name == "tabp-log-archive-tfplan-222222222222-ap-northeast-1-an"
+    error_message = "メンバーの形の instance の値から plan の出力の Bucket の名前が組まれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_log_archive.state_key_alias_name == "alias/tabp-log-archive-tfstate"
+    error_message = "メンバーの形の instance の値から state の鍵の alias の名前が組まれていません。"
   }
 }
 

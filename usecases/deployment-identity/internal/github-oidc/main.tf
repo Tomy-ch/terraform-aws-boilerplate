@@ -107,6 +107,71 @@ resource "aws_iam_policy" "governance" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
+# 委任管理者の指定と解除（deployment-identity/ADR-0201 決定7・21）。
+resource "aws_iam_policy" "governance_2" {
+  count = local.management ? 1 : 0
+
+  name = local.governance_2_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = concat(local.delegated_admin_manage_statements, local.delegated_admin_region_deny.apply)
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# 統制の構成物の読み取り。管理アカウントの plan と apply-identity の role に付ける（deployment-identity/ADR-0201 決定7・21）。
+# apply-identity の inline policy から文を受け取るので、inline policy の書き込みに依存させない（決定21）。
+resource "aws_iam_policy" "governance_read" {
+  count = local.management ? 1 : 0
+
+  name = local.governance_read_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = concat(local.governance_read_statements, local.delegated_admin_read_statements, local.account_ids_read_statements)
+  })
+}
+
+# IAM Identity Center の permission set・付与・割当の読み取り。管理アカウントの plan の role に付ける
+# （deployment-identity/ADR-0201 決定7・21）。
+resource "aws_iam_policy" "governance_read_2" {
+  count = local.identity_center ? 1 : 0
+
+  name = local.governance_read_2_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.identity_center_read_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# IAM Identity Center の permission set・付与・割当の書き込みと読み取り。読みを同じ付与で届け、作成の直後の読み戻しを
+# 作成と同じ反映に揃える（deployment-identity/ADR-0201 決定21）。
+resource "aws_iam_policy" "governance_3" {
+  count = local.identity_center ? 1 : 0
+
+  name = local.governance_3_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = concat(local.identity_center_manage_statements, local.identity_center_read_statements)
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+resource "aws_iam_policy" "members" {
+  count = local.management ? 1 : 0
+
+  name = local.members_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.members_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
 # apply の role の workload の権限（deployment-identity/ADR-0201 決定17）。
 resource "aws_iam_policy" "workload" {
   name = local.workload_policy_name
@@ -128,12 +193,72 @@ resource "aws_iam_policy" "workload_read" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
+# env の root がユースケースへ渡す値と、S3 の Bucket・CloudWatch Logs・metric alarm の読み取り（deployment-identity/ADR-0201 決定17・21）。
+resource "aws_iam_policy" "workload_read_2" {
+  name = local.workload_read_2_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.workload_read_2_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
 # account-baseline の管理（deployment-identity/ADR-0201 決定17・21）。
 resource "aws_iam_policy" "workload_2" {
   name = local.workload_2_policy_name
   policy = jsonencode({
     Version   = "2012-10-17"
     Statement = local.baseline_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# S3 の Bucket・CloudWatch Logs・metric alarm の管理（deployment-identity/ADR-0201 決定13・17）。
+resource "aws_iam_policy" "workload_3" {
+  name = local.workload_3_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.storage_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# security-tooling の管理と読み取り。security の apply の role と、読み取りは plan の role にも付ける（deployment-identity/ADR-0201 決定13・17）。
+resource "aws_iam_policy" "security_tooling" {
+  count = local.security ? 1 : 0
+
+  name = local.security_tooling_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.security_tooling_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+resource "aws_iam_policy" "security_tooling_read" {
+  count = local.security ? 1 : 0
+
+  name = local.security_tooling_read_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.security_tooling_read_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# audit-evidence の管理。log-archive と sandbox の apply の role に付ける（deployment-identity/ADR-0201 決定13・17）。
+resource "aws_iam_policy" "audit_evidence" {
+  count = local.object_lock_configurable ? 1 : 0
+
+  name = local.audit_evidence_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.audit_evidence_manage_statements
   })
 
   depends_on = [aws_iam_role_policy.apply_identity]
@@ -165,6 +290,34 @@ resource "aws_iam_role_policy_attachment" "governance" {
   policy_arn = aws_iam_policy.governance[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "governance_2" {
+  count = local.management ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.governance_2[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "governance_read" {
+  count = local.management ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.governance_read[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "governance_3" {
+  count = local.identity_center ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.governance_3[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "members" {
+  count = local.management ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.members[0].arn
+}
+
 resource "aws_iam_role_policy_attachment" "workload" {
   role       = aws_iam_role.this["apply"].name
   policy_arn = aws_iam_policy.workload.arn
@@ -180,10 +333,67 @@ resource "aws_iam_role_policy_attachment" "workload_2" {
   policy_arn = aws_iam_policy.workload_2.arn
 }
 
+resource "aws_iam_role_policy_attachment" "workload_read_2" {
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.workload_read_2.arn
+}
+
+resource "aws_iam_role_policy_attachment" "workload_3" {
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.workload_3.arn
+}
+
+resource "aws_iam_role_policy_attachment" "security_tooling" {
+  count = local.security ? 1 : 0
+
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.security_tooling[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "security_tooling_read" {
+  count = local.security ? 1 : 0
+
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.security_tooling_read[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "audit_evidence" {
+  count = local.object_lock_configurable ? 1 : 0
+
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.audit_evidence[0].arn
+}
+
 # plan の role は workload の読み取りを apply の role と同じ policy で受ける（deployment-identity/ADR-0201 決定17）。
 resource "aws_iam_role_policy_attachment" "plan_workload_read" {
   role       = aws_iam_role.this["plan"].name
   policy_arn = aws_iam_policy.workload_read.arn
+}
+
+resource "aws_iam_role_policy_attachment" "plan_workload_read_2" {
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.workload_read_2.arn
+}
+
+resource "aws_iam_role_policy_attachment" "plan_security_tooling_read" {
+  count = local.security ? 1 : 0
+
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.security_tooling_read[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "plan_governance_read" {
+  count = local.management ? 1 : 0
+
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.governance_read[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "plan_governance_read_2" {
+  count = local.identity_center ? 1 : 0
+
+  role       = aws_iam_role.this["plan"].name
+  policy_arn = aws_iam_policy.governance_read_2[0].arn
 }
 
 resource "aws_iam_role_policy_attachments_exclusive" "this" {
@@ -195,14 +405,26 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
   depends_on = [
     aws_iam_role_policy_attachment.manage,
     aws_iam_role_policy_attachment.governance,
+    aws_iam_role_policy_attachment.governance_2,
+    aws_iam_role_policy_attachment.governance_read,
+    aws_iam_role_policy_attachment.governance_3,
+    aws_iam_role_policy_attachment.members,
     aws_iam_role_policy_attachment.workload,
     aws_iam_role_policy_attachment.workload_read,
     aws_iam_role_policy_attachment.workload_2,
+    aws_iam_role_policy_attachment.workload_read_2,
+    aws_iam_role_policy_attachment.workload_3,
+    aws_iam_role_policy_attachment.security_tooling,
+    aws_iam_role_policy_attachment.security_tooling_read,
+    aws_iam_role_policy_attachment.audit_evidence,
     aws_iam_role_policy_attachment.plan_workload_read,
+    aws_iam_role_policy_attachment.plan_workload_read_2,
+    aws_iam_role_policy_attachment.plan_security_tooling_read,
+    aws_iam_role_policy_attachment.plan_governance_read,
+    aws_iam_role_policy_attachment.plan_governance_read_2,
   ]
 }
 
-# repository-wide/ADR-0209 の、partition ごとの既定で有効なリージョンの集合。
 module "default_regions" {
   source = "../../../../modules/default-regions"
 }

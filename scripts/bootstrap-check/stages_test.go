@@ -34,11 +34,19 @@ var (
 		"IAM group break-glass がまだ無い",
 		"role tabp-break-glass がまだ無い",
 		"StackSet tabp-break-glass がまだ無い",
+		"StackSet tabp-bootstrap-read がまだ無い",
 		"policy tabp-admin-ci-apply-identity-governance がまだ無い",
+		"policy tabp-admin-ci-apply-identity-governance-2 がまだ無い",
+		"policy tabp-admin-ci-apply-identity-members がまだ無い",
 		"policy tabp-admin-ci-apply-identity-manage がまだ無い",
 		"policy tabp-admin-ci-apply-workload がまだ無い",
 		"policy tabp-admin-ci-apply-workload-read がまだ無い",
+		"policy tabp-admin-ci-apply-workload-read-2 がまだ無い",
+		"policy tabp-admin-ci-apply-workload-3 がまだ無い",
 		"policy tabp-admin-ci-boundary-ops-notification がまだ無い",
+		"policy tabp-admin-ci-governance-read がまだ無い",
+		"policy tabp-admin-ci-governance-read-2 がまだ無い",
+		"policy tabp-admin-ci-apply-identity-governance-3 がまだ無い",
 		"account password policy がまだ無い",
 		"Chatbot の service-linked role がまだ無い",
 	}
@@ -50,23 +58,23 @@ var (
 	noExecutorDesc = "Bucket Policy に IAM user が無い（段3 で段4 の実行者を例外に入れていない）"
 	executorDesc   = "Bucket Policy の書き込みの例外（DenyObjectWriteByOthers）に、段4 の実行者 bob が在る"
 	lifecycleDesc  = "lifecycle が規則1つ（版の保持 90 日、delete marker の掃除、未完了の multipart の中止 1 日）"
-	keyPolicyDesc  = "Key Policy が、アカウントへの委任・plan と apply-identity と apply の読み書きする object に限った S3 経由の暗号操作・plan の state の復号・unlock-identity と unlock のそれぞれの lock file の復号の7文だけ"
+	keyPolicyDesc  = "Key Policy が、アカウントへの委任・plan と apply-identity と apply の読み書きする object に限った S3 経由の暗号操作・plan の state の復号・unlock-identity と unlock のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の8文だけ"
 	stage5Descs    = append(append([]string{}, encryptionDescs...),
 		"identity root の state が state の鍵の SSE-KMS で書かれている",
 		"Bucket Policy の例外に IAM user（段4 の実行者）が無い",
 	)
 )
 
-// stage4Descs は stage4 の desc。executor は Bucket Policy の例外の確認の desc。
+// executor は Bucket Policy の例外の確認の desc。
 func stage4Descs(executor string) []string {
 	return append(append([]string{}, encryptionDescs...),
 		"OIDC provider の ClientIDList が sts.amazonaws.com だけ",
 		"role tabp-admin-ci-plan の inline policy が plan だけ",
-		"role tabp-admin-ci-plan に付く managed policy が、workload の読み取りの policy だけ",
+		"role tabp-admin-ci-plan に付く managed policy が、workload の2つの読み取りの policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の読み取りの policy）",
 		"role tabp-admin-ci-apply の inline policy が apply だけ",
-		"role tabp-admin-ci-apply に付く managed policy が、workload の3つの policy だけ",
+		"role tabp-admin-ci-apply に付く managed policy が、workload の5つの policy だけ",
 		"role tabp-admin-ci-apply-identity の inline policy が apply_identity だけ",
-		"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と manage の policy だけ",
+		"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）",
 		"role tabp-admin-ci-unlock-identity の inline policy が unlock_identity だけ",
 		"role tabp-admin-ci-unlock-identity に managed policy が付いていない",
 		"role tabp-admin-ci-unlock の inline policy が unlock だけ",
@@ -87,7 +95,7 @@ func stage4Descs(executor string) []string {
 
 const (
 	stage1Count      = 4
-	beforeApplyCount = 22
+	beforeApplyCount = 30
 	stage4Count      = 25
 	stage5Count      = 5
 
@@ -115,16 +123,17 @@ func stage1Responses() map[string]awsResult {
 
 func beforeApplyResponses() map[string]awsResult {
 	r := map[string]awsResult{
-		jsonKey("iam", "list-open-id-connect-providers"):                                        okResult(`{"OpenIDConnectProviderList":[{"Arn":"arn:aws:iam::123456789012:oidc-provider/example.com"}]}`),
-		s3Key("get-bucket-policy", testBucket):                                                  awsError("NoSuchBucketPolicy"),
-		s3Key("get-bucket-lifecycle-configuration", testBucket):                                 awsError("NoSuchLifecycleConfiguration"),
-		jsonKey("kms", "list-aliases"):                                                          okResult(`{"Aliases":[{"AliasName":"alias/aws/s3"},{"AliasName":"alias/tabp-admin-tfstate-old"}]}`),
-		jsonKey("organizations", "describe-organization"):                                       awsError("AWSOrganizationsNotInUseException"),
-		jsonKey("iam", "get-group", "--group-name", "break-glass"):                              awsError("NoSuchEntity"),
-		jsonKey("iam", "get-role", "--role-name", "tabp-break-glass"):                           awsError("NoSuchEntity"),
-		jsonKey("iam", "get-account-password-policy"):                                           awsError("NoSuchEntity"),
-		jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"):                awsError("NoSuchEntity"),
-		jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-break-glass"): awsError("StackSetNotFoundException"),
+		jsonKey("iam", "list-open-id-connect-providers"):                                           okResult(`{"OpenIDConnectProviderList":[{"Arn":"arn:aws:iam::123456789012:oidc-provider/example.com"}]}`),
+		s3Key("get-bucket-policy", testBucket):                                                     awsError("NoSuchBucketPolicy"),
+		s3Key("get-bucket-lifecycle-configuration", testBucket):                                    awsError("NoSuchLifecycleConfiguration"),
+		jsonKey("kms", "list-aliases"):                                                             okResult(`{"Aliases":[{"AliasName":"alias/aws/s3"},{"AliasName":"alias/tabp-admin-tfstate-old"}]}`),
+		jsonKey("organizations", "describe-organization"):                                          awsError("AWSOrganizationsNotInUseException"),
+		jsonKey("iam", "get-group", "--group-name", "break-glass"):                                 awsError("NoSuchEntity"),
+		jsonKey("iam", "get-role", "--role-name", "tabp-break-glass"):                              awsError("NoSuchEntity"),
+		jsonKey("iam", "get-account-password-policy"):                                              awsError("NoSuchEntity"),
+		jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"):                   awsError("NoSuchEntity"),
+		jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-break-glass"):    awsError("StackSetNotFoundException"),
+		jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-bootstrap-read"): awsError("StackSetNotFoundException"),
 	}
 
 	for _, role := range []string{"plan", "apply", "apply-identity", "unlock-identity", "unlock"} {
@@ -135,7 +144,7 @@ func beforeApplyResponses() map[string]awsResult {
 		r[jsonKey("iam", "get-user", "--user-name", u)] = awsError("NoSuchEntity")
 	}
 
-	for _, p := range []string{"apply-identity-governance", "apply-identity-manage", "apply-workload", "apply-workload-read", "boundary-ops-notification"} {
+	for _, p := range []string{"apply-identity-governance", "apply-identity-governance-2", "apply-identity-members", "apply-identity-manage", "apply-workload", "apply-workload-read", "apply-workload-read-2", "apply-workload-3", "boundary-ops-notification", "governance-read", "governance-read-2", "apply-identity-governance-3"} {
 		r[jsonKey("iam", "get-policy", "--policy-arn", "arn:aws:iam::123456789012:policy/tabp-admin-ci-"+p)] = awsError("NoSuchEntity")
 	}
 
@@ -151,7 +160,7 @@ func encryptionResponses() map[string]awsResult {
 	}
 }
 
-// keyPolicyDoc は、state の鍵の Key Policy の7文。
+// keyPolicyDoc は、state の鍵の Key Policy の8文。8文目は break-glass の role の文。 v1.0.0 で削除: #141
 func keyPolicyDoc() string {
 	role := func(r string) string { return `"arn:aws:iam::123456789012:role/tabp-admin-ci-` + r + `"` }
 	sb, pb, ab := "arn:aws:s3:::"+testBucket, "arn:aws:s3:::"+testPlanBucket, "arn:aws:s3:::"+testApplyBucket
@@ -175,7 +184,8 @@ func keyPolicyDoc() string {
 		stmt(role("apply-identity"), rw, "StringLike", `["`+sb+`/identity/terraform.tfstate","`+sb+`/identity/terraform.tfstate.tflock","`+pb+`/apply/*"]`) + `,` +
 		stmt(role("apply"), rw, "StringLike", `["`+ab+`/*","`+sb+`/workload/terraform.tfstate","`+sb+`/workload/terraform.tfstate.tflock"]`) + `,` +
 		stmt(role("unlock-identity"), `["kms:Decrypt"]`, "StringEquals", `"`+sb+`/identity/terraform.tfstate.tflock"`) + `,` +
-		stmt(role("unlock"), `"kms:Decrypt"`, "StringEquals", `["`+sb+`/workload/terraform.tfstate.tflock"]`) +
+		stmt(role("unlock"), `"kms:Decrypt"`, "StringEquals", `["`+sb+`/workload/terraform.tfstate.tflock"]`) + `,` +
+		stmt(`"arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"`, rw, "StringLike", `["`+sb+`/identity/terraform.tfstate","`+sb+`/identity/terraform.tfstate.tflock","`+sb+`/workload/terraform.tfstate","`+sb+`/workload/terraform.tfstate.tflock"]`) +
 		`]}`
 }
 
@@ -188,9 +198,9 @@ func stage4Responses(t *testing.T, bucketPolicy string) map[string]awsResult {
 		okResult(`{"Url":"token.actions.githubusercontent.com","ClientIDList":["sts.amazonaws.com"]}`)
 
 	attached := map[string]string{
-		"apply-identity": `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-governance"}]}`,
-		"apply":          `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload"}]}`,
-		"plan":           `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`,
+		"apply-identity": `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-governance-read"}]}`,
+		"apply":          `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-3"},{"PolicyName":"tabp-admin-ci-apply-workload"}]}`,
+		"plan":           `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-governance-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`,
 	}
 
 	for _, role := range []string{"plan", "apply", "apply-identity", "unlock-identity", "unlock"} {
@@ -527,7 +537,7 @@ func Test_beforeApplySteps(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, steps, beforeApplyCount)
-		assert.Equal(t, append(okLines(beforeApplyDescs), "# 結果: 22 件のうち NG 0 件"), lines)
+		assert.Equal(t, append(okLines(beforeApplyDescs), "# 結果: 30 件のうち NG 0 件"), lines)
 	})
 
 	for name, tc := range map[string]struct {
@@ -556,6 +566,16 @@ func Test_beforeApplySteps(t *testing.T) {
 			"NG  StackSet tabp-break-glass がまだ無い（StackSetNotFoundException ではないエラー）"},
 		"policy が在る": {jsonKey("iam", "get-policy", "--policy-arn", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"), okResult(`{}`),
 			"NG  policy tabp-admin-ci-apply-workload がまだ無い（エラーが返らなかった）"},
+		"立ち上げの読み取りの StackSet が在る": {jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-bootstrap-read"), okResult(`{"StackSet":{}}`),
+			"NG  StackSet tabp-bootstrap-read がまだ無い（エラーが返らなかった）"},
+		"立ち上げの読み取りの StackSet の code を読めない": {jsonKey("cloudformation", "describe-stack-set", "--stack-set-name", "tabp-bootstrap-read"), failed("Could not connect"),
+			"NG  StackSet tabp-bootstrap-read がまだ無い（StackSetNotFoundException ではないエラー）"},
+		"メンバーの role の policy が在る": {jsonKey("iam", "get-policy", "--policy-arn", "arn:aws:iam::"+testAccount+":policy/tabp-admin-ci-apply-identity-members"), okResult(`{}`),
+			"NG  policy tabp-admin-ci-apply-identity-members がまだ無い（エラーが返らなかった）"},
+		"Identity Center の読み取りの policy が在る": {jsonKey("iam", "get-policy", "--policy-arn", "arn:aws:iam::"+testAccount+":policy/tabp-admin-ci-governance-read-2"), okResult(`{}`),
+			"NG  policy tabp-admin-ci-governance-read-2 がまだ無い（エラーが返らなかった）"},
+		"Identity Center の書き込みの policy が在る": {jsonKey("iam", "get-policy", "--policy-arn", "arn:aws:iam::"+testAccount+":policy/tabp-admin-ci-apply-identity-governance-3"), okResult(`{}`),
+			"NG  policy tabp-admin-ci-apply-identity-governance-3 がまだ無い（エラーが返らなかった）"},
 		"password policy が在る": {jsonKey("iam", "get-account-password-policy"), okResult(`{}`), "NG  account password policy がまだ無い（エラーが返らなかった）"},
 		"Chatbot の service-linked role が在る": {jsonKey("iam", "get-role", "--role-name", "AWSServiceRoleForAWSChatbot"), okResult(`{"Role":{}}`),
 			"NG  Chatbot の service-linked role がまだ無い（エラーが返らなかった）"},
@@ -567,7 +587,7 @@ func Test_beforeApplySteps(t *testing.T) {
 
 			require.ErrorIs(t, err, errMismatch)
 			assert.Contains(t, lines, tc.line)
-			assert.Equal(t, "# 結果: 22 件のうち NG 1 件", lines[len(lines)-1])
+			assert.Equal(t, "# 結果: 30 件のうち NG 1 件", lines[len(lines)-1])
 		})
 	}
 
@@ -788,23 +808,37 @@ func Test_keyPolicy(t *testing.T) {
 
 	assert.True(t, keyPolicy(doc(keyPolicyDoc()), n))
 
-	six := doc(keyPolicyDoc())
-	stmts, ok := six["Statement"].([]any)
+	seven := doc(keyPolicyDoc())
+	stmts, ok := seven["Statement"].([]any)
 	require.True(t, ok)
 
-	six["Statement"] = stmts[:6]
+	seven["Statement"] = stmts[:7]
+
+	dupUnlock := doc(keyPolicyDoc())
+	dup, ok := dupUnlock["Statement"].([]any)
+	require.True(t, ok)
+
+	dupUnlock["Statement"] = append(append([]any{}, dup[:7]...), dup[6])
 
 	for name, d := range map[string]map[string]any{
-		"文が6つ":                   six,
-		"委任の文が無い":                {"Statement": nil},
-		"委任の principal が違う":      swap(`"arn:aws:iam::123456789012:root"`, `"arn:aws:iam::123456789012:user/x"`),
-		"plan の書き込みに余分な action":  swap(`["kms:GenerateDataKey","kms:Decrypt"]`, `["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
-		"S3 を経由しない":              swap(`"s3.ap-northeast-1.amazonaws.com"`, `"s3.us-east-1.amazonaws.com"`),
-		"unlock の lock file が違う": swap(`"`+sb+`/identity/terraform.tfstate.tflock",`, `"`+sb+`/identity/terraform.tfstate",`),
-		"principal が2つ":          swap(`{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-apply"}`, `{"AWS":["arn:aws:iam::123456789012:role/tabp-admin-ci-apply","arn:aws:iam::123456789012:role/x"]}`),
-		"Allow でない":              swap(`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`, `{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`),
-		"復号に書き込みの演算子を使う":         swap(`"StringEquals":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"],`, `"StringLike":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals":{`),
-		"文が8つ":                   doc(strings.Replace(keyPolicyDoc(), `"Statement":[`, `"Statement":[{"Effect":"Deny","Principal":"*"},`, 1)),
+		"break-glass の文が無い（文が7つ）":                     seven,
+		"break-glass の文が5つ目の object を許す":              swap(`"`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals":{"kms:ViaService":"s3.ap-northeast-1.amazonaws.com"}}}]}`, `"`+sb+`/workload/terraform.tfstate.tflock","`+sb+`/other"]},"StringEquals":{"kms:ViaService":"s3.ap-northeast-1.amazonaws.com"}}}]}`),
+		"break-glass の role の名前が違う":                   swap(`role/break-glass/tabp-break-glass"`, `role/break-glass/tabp-break-glass-x"`),
+		"break-glass の文を unlock の文の複製に置き換える（文は8つのまま）": dupUnlock,
+		"break-glass の文が Deny":                        swap(`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"}`, `{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"}`),
+		"break-glass の principal が2つ":                 swap(`{"AWS":"arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"}`, `{"AWS":["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass","arn:aws:iam::123456789012:role/x"]}`),
+		"break-glass の object が1つ足りない":                swap(`"`+sb+`/workload/terraform.tfstate","`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals"`, `"`+sb+`/workload/terraform.tfstate"]},"StringEquals"`),
+		"break-glass の ViaService が違う":                swap(`/workload/terraform.tfstate.tflock"]},"StringEquals":{"kms:ViaService":"s3.ap-northeast-1.amazonaws.com"}}}]}`, `/workload/terraform.tfstate.tflock"]},"StringEquals":{"kms:ViaService":"s3.us-east-1.amazonaws.com"}}}]}`),
+		"break-glass の action に kms:Encrypt が入る":      swap(`tabp-break-glass"},"Action":["kms:GenerateDataKey","kms:Decrypt"]`, `tabp-break-glass"},"Action":["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
+		"委任の文が無い":                                     {"Statement": nil},
+		"委任の principal が違う":                           swap(`"arn:aws:iam::123456789012:root"`, `"arn:aws:iam::123456789012:user/x"`),
+		"plan の書き込みに余分な action":                       swap(`["kms:GenerateDataKey","kms:Decrypt"]`, `["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
+		"S3 を経由しない":                                   swap(`"s3.ap-northeast-1.amazonaws.com"`, `"s3.us-east-1.amazonaws.com"`),
+		"unlock の lock file が違う":                      swap(`"`+sb+`/identity/terraform.tfstate.tflock",`, `"`+sb+`/identity/terraform.tfstate",`),
+		"principal が2つ":                               swap(`{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-apply"}`, `{"AWS":["arn:aws:iam::123456789012:role/tabp-admin-ci-apply","arn:aws:iam::123456789012:role/x"]}`),
+		"Allow でない":                                   swap(`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`, `{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"}`),
+		"復号に書き込みの演算子を使う":                              swap(`"StringEquals":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"],`, `"StringLike":{"kms:EncryptionContext:aws:s3:arn":["`+sb+`/workload/terraform.tfstate.tflock"]},"StringEquals":{`),
+		"文が9つ": doc(strings.Replace(keyPolicyDoc(), `"Statement":[`, `"Statement":[{"Effect":"Deny","Principal":"*"},`, 1)),
 		"principal が文字列 * の文が在る": doc(strings.Replace(keyPolicyDoc(), `{"Sid":"root",`, `{"Effect":"Allow","Principal":"*"},{"Sid":"root",`, 1)),
 	} {
 		t.Run(name+"なら偽", func(t *testing.T) {
@@ -828,6 +862,19 @@ func Test_stage4Steps(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, steps, stage4Count)
+		assert.Equal(t, append(okLines(stage4Descs(noExecutorDesc)), "# 結果: 25 件のうち NG 0 件"), lines)
+	})
+
+	t.Run("IAM Identity Center の policy が apply-identity と plan に付いていても、すべて ok", func(t *testing.T) {
+		t.Parallel()
+
+		ic := map[string]awsResult{
+			jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply-identity"): okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3"},{"PolicyName":"tabp-admin-ci-governance-read"}]}`),
+			jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-plan"):           okResult(`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-governance-read-2"},{"PolicyName":"tabp-admin-ci-governance-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read"}]}`),
+		}
+		lines, err := runStepLines(t, verifyFake(t, stage4Responses(t, stateBucketPolicy), ic), stage4Steps(n, retentionReader(retentionFile)))
+
+		require.NoError(t, err)
 		assert.Equal(t, append(okLines(stage4Descs(noExecutorDesc)), "# 結果: 25 件のうち NG 0 件"), lines)
 	})
 
@@ -900,11 +947,29 @@ func Test_stage4Steps(t *testing.T) {
 		"inline policy が文字列": {jsonKey("iam", "list-role-policies", "--role-name", "tabp-admin-ci-plan"), `{"PolicyNames":"plan"}`,
 			"role tabp-admin-ci-plan の inline policy が plan だけ"},
 		"apply-identity に manage が無い": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply-identity"),
-			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"}]}`,
-			"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と manage の policy だけ"},
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-governance-read"}]}`,
+			"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"},
+		"apply-identity に members が無い": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply-identity"),
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-governance-read"}]}`,
+			"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"},
+		"apply-identity に余分な policy": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply-identity"),
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-governance-read"},{"PolicyName":"x"}]}`,
+			"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"},
+		"apply-identity に Identity Center の読み取りの policy も付く": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply-identity"),
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3"},{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-governance-read"},{"PolicyName":"tabp-admin-ci-governance-read-2"}]}`,
+			"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"},
+		"apply-identity に Identity Center の読み取りの policy だけ": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply-identity"),
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-governance-read"},{"PolicyName":"tabp-admin-ci-governance-read-2"}]}`,
+			"role tabp-admin-ci-apply-identity に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"},
+		"plan に Identity Center の書き込みの policy": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-plan"),
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3"},{"PolicyName":"tabp-admin-ci-governance-read"}]}`,
+			"role tabp-admin-ci-plan に付く managed policy が、workload の2つの読み取りの policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の読み取りの policy）"},
 		"apply に余分な policy": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-apply"),
-			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"x"}]}`,
-			"role tabp-admin-ci-apply に付く managed policy が、workload の3つの policy だけ"},
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"x"}]}`,
+			"role tabp-admin-ci-apply に付く managed policy が、workload の5つの policy だけ"},
+		"plan に統制の読み取りが無い": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-plan"),
+			`{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2"}]}`,
+			"role tabp-admin-ci-plan に付く managed policy が、workload の2つの読み取りの policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の読み取りの policy）"},
 		"unlock に policy が付く": {jsonKey("iam", "list-attached-role-policies", "--role-name", "tabp-admin-ci-unlock"),
 			`{"AttachedPolicies":[{"PolicyName":"x"}]}`, "role tabp-admin-ci-unlock に managed policy が付いていない"},
 		"鍵が無効": {jsonKey("kms", "describe-key", "--key-id", testAlias), strings.Replace(describeKeyBody, `"Enabled"`, `"Disabled"`, 1),
@@ -947,7 +1012,7 @@ func Test_stage4Steps(t *testing.T) {
 		})
 	}
 
-	t.Run("Key Policy が7文でなければ NG", func(t *testing.T) {
+	t.Run("Key Policy が8文でなければ NG", func(t *testing.T) {
 		t.Parallel()
 
 		f := verifyFake(t, stage4Responses(t, stateBucketPolicy), map[string]awsResult{

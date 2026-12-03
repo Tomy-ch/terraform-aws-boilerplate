@@ -12,14 +12,13 @@ on:
   push:
     branches: # branch-set: deploy
       - 'admin'
+      - 'security'
+      - 'log-archive'
       - 'production'
       - 'staging'
       - 'develop'
-  # 判定は base_ref に依るので、base の付け替え（edited）でも走り直す。付け替える前の skip が、
-  # 付け替えた後のデプロイブランチ宛の Pull Request に残らないようにする。
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
+  workflow_call:
 
 # workflow レベルは読み取りだけにする。書き込みが要るのは Pull Request へ結果を投稿する
 # job だけであり、そこへ降ろす。workflow レベルに置くと、後から足した job が要らない
@@ -27,14 +26,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   trivy-fs-release:
-    # Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ github.event_name != 'pull_request' || contains(fromJSON('["admin", "production", "staging", "develop"]'), github.base_ref) }} # branch-set: deploy
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -83,7 +76,33 @@ jobs:
             mirror.gcr.io
             ghcr.io
             pkg-containers.githubusercontent.com
+      - name: Prepare to retry hardening the runner
+        if: steps.harden-runner.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          sudo -n true 2>/dev/null || { echo "::warning::sudo is unavailable; skipping the preparation"; exit 0; }
+          sudo timeout --kill-after=5 20 apt-get update || echo "::warning::apt-get update did not finish; keeping the current index"
+          list=/etc/apt/apt-mirrors.txt
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          grep -qs "mirror+file:$list" "$sources" || echo "::warning::apt does not read $list; the fallback mirror has no effect"
+          if grep -qsE '^[^#]*azure\.archive\.ubuntu\.com' "$list"; then
+            fallback=http://us-east-1.ec2.archive.ubuntu.com/ubuntu/
+          else
+            fallback=http://azure.archive.ubuntu.com/ubuntu/
+          fi
+          if [ -n "$(tail -c1 "$list" 2>/dev/null)" ]; then echo | sudo tee -a "$list" >/dev/null || echo "::warning::could not end the apt mirror list with a newline"; fi
+          printf '%s\tpriority:0\n' "$fallback" | sudo tee -a "$list" >/dev/null || echo "::warning::could not add the fallback apt mirror"
+          for wait in 0 10 15 20; do
+            sleep "$wait"
+            if curl --fail --silent --show-error --location --max-time 8 https://github.com/bullfrogsec/agent/releases/download/v0.11.2/agent-amd64.tar.gz | gzip --test; then
+              exit 0
+            fi
+          done
+          echo "::warning::the agent download source did not respond; retrying anyway"
+          exit 1
       - name: Harden the runner (retry)
+        id: harden-runner-retry
         if: steps.harden-runner.outcome != 'success'
         uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
         with:
@@ -191,7 +210,7 @@ jobs:
             trivy-fs-release-summary.md
 
       - name: Comment Trivy FS release result on PR
-        if: always() && github.event_name == 'pull_request'
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && github.event_name == 'pull_request'
         continue-on-error: true
         uses: ./.github/actions/upsert-pr-comment
         with:
@@ -206,5 +225,5 @@ jobs:
       # including unfixed ones. It also fails when summarize did not run and count is empty, so a
       # failed scan / aggregation is never mistaken for a pass.
       - name: Fail if any vulnerability was found
-        if: always() && steps.summarize.outputs.count != '0'
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && steps.summarize.outputs.count != '0'
         run: exit 1

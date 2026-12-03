@@ -186,7 +186,7 @@ func beforeApplySteps(n names) []step {
 		checkStep(expectError("組織がまだ無い", "AWSOrganizationsNotInUseException", "organizations", "describe-organization")),
 	)
 
-	for _, u := range []string{"break-glass-1", "break-glass-2"} {
+	for _, u := range breakGlassUsers {
 		steps = append(steps, checkStep(expectError("IAM user "+u+" がまだ無い", "NoSuchEntity", "iam", "get-user", "--user-name", u)))
 	}
 
@@ -198,7 +198,10 @@ func beforeApplySteps(n names) []step {
 		checkStep(expectError("StackSet "+breakGlass+" がまだ無い", "StackSetNotFoundException", "cloudformation", "describe-stack-set", "--stack-set-name", breakGlass)),
 	)
 
-	for _, p := range []string{n.applyIdentity + "-governance", n.applyIdentity + "-manage", n.apply + "-workload", n.apply + "-workload-read", "boundary-ops-notification"} {
+	bootstrapRead := n.project + "-bootstrap-read"
+	steps = append(steps, checkStep(expectError("StackSet "+bootstrapRead+" がまだ無い", "StackSetNotFoundException", "cloudformation", "describe-stack-set", "--stack-set-name", bootstrapRead)))
+
+	for _, p := range []string{n.applyIdentity + "-governance", n.applyIdentity + "-governance-2", n.applyIdentity + "-members", n.applyIdentity + "-manage", n.apply + "-workload", n.apply + "-workload-read", n.apply + "-workload-read-2", n.apply + "-workload-3", "boundary-ops-notification", "governance-read", "governance-read-2", n.applyIdentity + "-governance-3"} {
 		steps = append(steps, checkStep(expectError("policy "+n.roleName(p)+" がまだ無い", "NoSuchEntity", "iam", "get-policy", "--policy-arn", n.policyARN(p))))
 	}
 
@@ -237,7 +240,6 @@ func policyNames(v map[string]any, key string) ([]string, bool) {
 	return names, true
 }
 
-// tlsDenyPolicy は、Bucket Policy の文がすべて Deny で、TLS でない要求を拒む文が在ること。
 func tlsDenyPolicy(v map[string]any) bool {
 	stmts, ok := items(get(v, "Statement"))
 
@@ -312,8 +314,6 @@ func retentionDays(readFile func(string) ([]byte, error)) (int, string) {
 	return days, ""
 }
 
-// lifecycleRule は、lifecycle が規則1つで、全体に掛かり、版の保持 days 日、delete marker の掃除、未完了の
-// multipart の中止 1 日であること。
 func lifecycleRule(v map[string]any, days int) bool {
 	rule, ok := singleRule(v, "Rules")
 	if !ok {
@@ -342,11 +342,12 @@ func lifecycleRule(v map[string]any, days int) bool {
 	return ok && m
 }
 
-// keyPolicy は、state の鍵の Key Policy が7文で、アカウントへの委任と、role ごとに限った S3 経由の暗号操作だけで
-// あること。
+// keyPolicy は、state の鍵の Key Policy が8文で、アカウントへの委任と、role ごとに限った S3 経由の暗号操作だけで
+// あること。8文目は break-glass の role の、2つの root の state と lock file に限った暗号操作である（v1.0.0 まで、
+// 所有者が管理アカウントの2つの root を手元から apply するための例外）。 v1.0.0 で削除: #141
 func keyPolicy(v map[string]any, n names) bool {
 	stmts, ok := items(get(v, "Statement"))
-	if !ok || len(stmts) != 7 {
+	if !ok || len(stmts) != 8 {
 		return false
 	}
 
@@ -370,7 +371,14 @@ func keyPolicy(v map[string]any, n names) bool {
 		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock", pb+"/apply/*") &&
 		grant(n.apply, rw, "StringLike", sb+"/workload/terraform.tfstate", sb+"/workload/terraform.tfstate.tflock", ab+"/*") &&
 		grant(n.unlockIdentity, rd, "StringEquals", sb+"/identity/terraform.tfstate.tflock") &&
-		grant(n.unlock, rd, "StringEquals", sb+"/workload/terraform.tfstate.tflock")
+		grant(n.unlock, rd, "StringEquals", sb+"/workload/terraform.tfstate.tflock") &&
+		anyStatement(stmts,
+			fieldEq("Allow", "Effect"),
+			arrEq([]string{n.breakGlassRoleARN()}, false, "Principal", "AWS"),
+			arrEq(rw, true, "Action"),
+			arrEq([]string{sb + "/identity/terraform.tfstate", sb + "/identity/terraform.tfstate.tflock", sb + "/workload/terraform.tfstate", sb + "/workload/terraform.tfstate.tflock"}, true, "Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"),
+			fieldEq(via, "Condition", "StringEquals", "kms:ViaService"),
+		)
 }
 
 func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
@@ -388,24 +396,26 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 			return ok && len(got) == 1 && got[0] == inline
 		}, "iam", "list-role-policies", "--role-name", n.roleName(r))))
 
-		desc, want := "role "+n.roleName(r)+" に managed policy が付いていない", []string{}
+		desc, want, wantIC := "role "+n.roleName(r)+" に managed policy が付いていない", []string{}, []string(nil)
 
 		switch r {
 		case n.applyIdentity:
-			desc = "role " + n.roleName(r) + " に付く managed policy が、統制の policy と manage の policy だけ"
-			want = []string{n.roleName(n.applyIdentity + "-governance"), n.roleName(n.applyIdentity + "-manage")}
+			desc = "role " + n.roleName(r) + " に付く managed policy が、統制の policy と委任管理者の policy と manage の policy とメンバーの role の policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の書き込みと読み取りを持つ policy）"
+			want = []string{n.roleName(n.applyIdentity + "-governance"), n.roleName(n.applyIdentity + "-governance-2"), n.roleName(n.applyIdentity + "-manage"), n.roleName(n.applyIdentity + "-members"), n.roleName("governance-read")}
+			wantIC = slices.Sorted(slices.Values(append(slices.Clone(want), n.roleName(n.applyIdentity+"-governance-3"))))
 		case n.apply:
-			desc = "role " + n.roleName(r) + " に付く managed policy が、workload の3つの policy だけ"
-			want = []string{n.roleName(n.apply + "-workload"), n.roleName(n.apply + "-workload-2"), n.roleName(n.apply + "-workload-read")}
+			desc = "role " + n.roleName(r) + " に付く managed policy が、workload の5つの policy だけ"
+			want = []string{n.roleName(n.apply + "-workload"), n.roleName(n.apply + "-workload-2"), n.roleName(n.apply + "-workload-3"), n.roleName(n.apply + "-workload-read"), n.roleName(n.apply + "-workload-read-2")}
 		case n.plan:
-			desc = "role " + n.roleName(r) + " に付く managed policy が、workload の読み取りの policy だけ"
-			want = []string{n.roleName(n.apply + "-workload-read")}
+			desc = "role " + n.roleName(r) + " に付く managed policy が、workload の2つの読み取りの policy と統制の読み取りの policy だけ（IAM Identity Center を有効にした後は、加えて Identity Center の読み取りの policy）"
+			want = []string{n.roleName(n.apply + "-workload-read"), n.roleName(n.apply + "-workload-read-2"), n.roleName("governance-read")}
+			wantIC = slices.Sorted(slices.Values(append(slices.Clone(want), n.roleName("governance-read-2"))))
 		}
 
 		steps = append(steps, checkStep(expectJSON(desc, func(v map[string]any) bool {
 			got, ok := policyNames(v, "AttachedPolicies")
 
-			return ok && slices.Equal(got, want)
+			return ok && (slices.Equal(got, want) || (wantIC != nil && slices.Equal(got, wantIC)))
 		}, "iam", "list-attached-role-policies", "--role-name", n.roleName(r))))
 	}
 
@@ -451,7 +461,7 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 	)
 
 	// 資格情報は organization-baseline.md の 3.4 で人が設定する。
-	for _, u := range []string{"break-glass-1", "break-glass-2"} {
+	for _, u := range breakGlassUsers {
 		steps = append(steps, checkStep(expectJSON("IAM user "+u+" がアクセスキーを持たない", func(v map[string]any) bool {
 			return arrayLen(v["AccessKeyMetadata"]) == 0
 		}, "iam", "list-access-keys", "--user-name", u)))
@@ -470,7 +480,7 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 		}, "kms", "get-key-rotation-status", "--key-id", n.keyAlias)),
 		checkStep(expectDocument("Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
 			" の読み書きする object に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
-			" のそれぞれの lock file の復号の7文だけ", func(v map[string]any) bool {
+			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の8文だけ", func(v map[string]any) bool {
 			return keyPolicy(v, n)
 		}, "kms", "get-key-policy", "--key-id", n.keyAlias, "--policy-name", "default")),
 		checkStep(expectJSON("Chatbot の service-linked role の path が "+chatbotSLRPath, func(v map[string]any) bool {

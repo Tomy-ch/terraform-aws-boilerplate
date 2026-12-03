@@ -250,7 +250,7 @@ test_violation_read_actions_malformed if {
 }
 
 test_violation_read_actions_verb_not_allowed if {
-	every x in ["iam:AttachRolePolicy", "kms:Decrypt", "budgets:ModifyBudget", "budgets:ExecuteBudgetAction", "ce:CreateAnomalyMonitor", "ce:TagResource", "s3:GetObject", "BUDGETS:MODIFYBUDGET", "budgets:XView"] {
+	every x in ["iam:AttachRolePolicy", "kms:Decrypt", "budgets:ModifyBudget", "budgets:ExecuteBudgetAction", "ce:CreateAnomalyMonitor", "ce:TagResource", "s3:GetObject", "BUDGETS:MODIFYBUDGET", "budgets:XView", "iam:XSimulate"] {
 		msgs := p.deny with input as with_role([fixture.allow(x), write_output], []) with data.policy_plan.deployment_identity as read_decl([x])
 		fixture.has(sprintf("[PLAN-ROLE-00] data.policy_plan.deployment_identity.plan_role.read_actions の %s の動詞が", [x]), msgs)
 		not lower(x) in p.declared_reads with data.policy_plan.deployment_identity as read_decl([x])
@@ -266,6 +266,18 @@ test_pass_declared_view_verb if {
 		count(p.deny) == 0 with input as with_role([fixture.allow(x), write_output], []) with data.policy_plan.deployment_identity as read_decl([x])
 		lower(x) in p.declared_reads with data.policy_plan.deployment_identity as read_decl([x])
 	}
+}
+
+test_pass_declared_simulate_verb if {
+	every x in ["iam:SimulateCustomPolicy", "IAM:SIMULATECUSTOMPOLICY", "iam:simulatecustompolicy"] {
+		count(p.deny) == 0 with input as with_role([fixture.allow(x), write_output], []) with data.policy_plan.deployment_identity as read_decl([x])
+		lower(x) in p.declared_reads with data.policy_plan.deployment_identity as read_decl([x])
+	}
+}
+
+test_violation_undeclared_simulate_action if {
+	msgs := p.deny with input as with_role([fixture.allow("iam:SimulateCustomPolicy"), write_output], []) with data.policy_plan.deployment_identity as read_decl([])
+	fixture.has("[PLAN-ROLE-02] p.json: plan の role の Allow に変更系の Action iam:simulatecustompolicy があります", msgs)
 }
 
 # with の data は decl.json と合わさってキーを消せないので、cfg を置き換える。
@@ -359,4 +371,71 @@ test_violation_attachment_without_policy_arn_while_managed_arn_unknown if {
 	bare := json.patch(read_attachment, [{"op": "remove", "path": "/change/after/policy_arn"}])
 	plan := fixture.plan([role, policies_exclusive, attached_exclusive, plan_policy([write_output]), unknown, bare])
 	fixture.has(sprintf("[PLAN-ROLE-04] p.json: %s が plan の role に付ける policy が", [read_attachment.address]), p.deny) with input as plan with data.policy_plan.deployment_identity as managed_decl
+}
+
+# 変更系の名前の Action のうち、メンバーの立ち上げの読み取りの role の引き受けだけを通す。
+test_pass_bootstrap_read_assume if {
+	s := {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": ["arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"]}
+	not fixture.has("[PLAN-ROLE-02]", p.deny) with input as with_role([s], []) with data.policy_plan.deployment_identity as decl
+}
+
+test_violation_assume_other_than_bootstrap_read if {
+	every resources in [
+		["arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"],
+		["arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read", "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"],
+		["arn:aws:iam::*:role/bootstrap/tabp-bootstrap-read"],
+		"*",
+		[],
+	] {
+		s := {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": resources}
+		fixture.has("[PLAN-ROLE-02] p.json: plan の role の Allow に変更系の Action sts:assumerole があります", p.deny) with input as with_role([s], []) with data.policy_plan.deployment_identity as decl
+	}
+}
+
+test_violation_bootstrap_read_assume_does_not_exempt_other_actions if {
+	s := {"Effect": "Allow", "Action": ["sts:AssumeRole", "iam:PassRole"], "Resource": ["arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"]}
+	msgs := p.deny with input as with_role([s], []) with data.policy_plan.deployment_identity as decl
+	fixture.has("[PLAN-ROLE-02] p.json: plan の role の Allow に変更系の Action iam:passrole があります", msgs)
+	not fixture.has("[PLAN-ROLE-02] p.json: plan の role の Allow に変更系の Action sts:assumerole があります", msgs)
+}
+
+test_violation_bootstrap_read_assume_not_action if {
+	s := {"Effect": "Allow", "NotAction": "s3:*", "Resource": ["arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"]}
+	fixture.has("[PLAN-ROLE-01]", p.deny) with input as with_role([s], []) with data.policy_plan.deployment_identity as decl
+}
+
+# --- env を限った policy（deployment_identity.env_only_policies。deployment-identity/ADR-0201 決定17）---
+
+security_read_address := "module.x.aws_iam_policy.security_tooling_read[0]"
+
+security_read_arn := "arn:aws:iam::123456789012:policy/ci-apply-security-tooling-read"
+
+security_decl := {
+	"plan_role": object.union(decl.plan_role, {"managed_policies": [read_policy_address, security_read_address]}),
+	"env_only_policies": {"security": [security_read_address]},
+}
+
+security_read := rc("aws_iam_policy", security_read_address, {"name": "ci-apply-security-tooling-read", "arn": security_read_arn, "policy": json.marshal({"Statement": [fixture.allow("cloudtrail:DescribeTrails")]})})
+
+security_read_attachment := rc("aws_iam_role_policy_attachment", "module.x.aws_iam_role_policy_attachment.plan_security_tooling_read[0]", {"role": "ci-plan", "policy_arn": security_read_arn})
+
+with_security(arns, others) := fixture.plan(array.concat([role, policies_exclusive, rc("aws_iam_role_policy_attachments_exclusive", attachments_exclusive.address, {"role_name": "ci-plan", "policy_arns": arns}), plan_policy([write_output]), read_policy([fixture.allow("s3:GetObject")]), read_attachment], others))
+
+test_pass_env_limited_policy_only_in_its_env if {
+	count(p.deny) == 0 with input as with_security([read_policy_arn, security_read_arn], [security_read, security_read_attachment]) with data.policy_plan.deployment_identity as security_decl with data.plan.lib.instance_env as "security"
+	every env in [null, "log-archive"] {
+		count(p.deny) == 0 with input as with_security([read_policy_arn], []) with data.policy_plan.deployment_identity as security_decl with data.plan.lib.instance_env as env
+	}
+}
+
+test_violation_env_limited_policy_missing_in_its_env if {
+	msgs := p.deny with input as with_security([read_policy_arn], []) with data.policy_plan.deployment_identity as security_decl with data.plan.lib.instance_env as "security"
+	fixture.has(sprintf("[PLAN-ROLE-00] plan の role に付ける policy %s が入力にないか", [security_read_address]), msgs)
+}
+
+test_violation_env_limited_policy_attached_outside_its_env if {
+	every env in [null, "log-archive"] {
+		msgs := p.deny with input as with_security([read_policy_arn, security_read_arn], [security_read, security_read_attachment]) with data.policy_plan.deployment_identity as security_decl with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-ROLE-04] p.json: %s が plan の role に付ける policy が", [security_read_attachment.address]), msgs)
+	}
 }

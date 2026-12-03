@@ -13,6 +13,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -20,11 +21,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/atomicwrite"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/markers"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -34,8 +37,6 @@ const (
 	// pinFile は、GitHub Actions の pin の SSOT。
 	pinFile    = ".github/actions-pin.toml"
 	gitTimeout = 60 * time.Second
-	// protectionFile は、必須検査の宣言。JSON なので印を置けない。
-	protectionFile = ".github/settings/branch-protection.json"
 )
 
 // domain は、まとめて取り除くサンプルの単位。
@@ -46,8 +47,8 @@ type domain struct {
 	// actions は、このサンプルが持ち込んだ pin の action の名前。消したあとどこからも参照されなければ、
 	// その action の pin をすべて外す。
 	actions []string
-	// contexts は、このサンプルが必須検査の宣言へ持ち込んだ context。
-	contexts []string
+	// checks は、このサンプルが gate の検査の宣言（checks.json）へ持ち込んだ検査の名前。
+	checks []string
 }
 
 // manifest の最後の domain は、このツール自身を消す。
@@ -56,11 +57,13 @@ var manifest = []domain{
 		name:    "sonarcloud",
 		paths:   []string{".github/workflows/sonarcloud.yaml", "sonar-project.properties"},
 		actions: []string{"SonarSource/sonarqube-scan-action"},
+		checks:  []string{"sonarcloud"},
 	},
 	{
 		name:    "dependency-review",
 		paths:   []string{".github/workflows/dependency-review.yaml"},
 		actions: []string{"actions/dependency-review-action"},
+		checks:  []string{"dependency-review"},
 	},
 	{
 		name: "sample-remove",
@@ -70,7 +73,7 @@ var manifest = []domain{
 			".github/workflows/sample-remove-check.yaml",
 			".makefiles/github/operation/sample-remove.mk",
 		},
-		contexts: []string{"sample-remove-check"},
+		checks: []string{"sample-remove-check"},
 	},
 }
 
@@ -84,22 +87,19 @@ var (
 	errMissingPin      = xerrors.New("❌ manifest の action の pin が " + pinFile + " にありません")
 	errVersionedAction = xerrors.New("❌ manifest の action に版を書いています（版は " + pinFile + " が持ちます）")
 	errBadMarker       = xerrors.New("❌ sample: の印を解釈できません")
-	errMissingContext  = xerrors.New("❌ manifest の context が " + protectionFile + " にありません")
+	errMissingCheck    = xerrors.New("❌ manifest の検査が " + checksdecl.File + " にありません")
 	errRead            = xerrors.New("❌ ファイルを読めません")
 )
-
-// integrationID は、必須検査の宣言で context の次に置く integration_id の行。
-var integrationID = regexp.MustCompile(`^"integration_id": [0-9]+$`)
 
 // plan は、apply が書き換えるものを書く前にすべて決めたもの。
 type plan struct {
 	// writes は、パス→新しい内容。
-	writes          map[string]string
-	deletes         []string
-	markerCount     int
-	markedFiles     []string
-	droppedPins     []string
-	droppedContexts []string
+	writes        map[string]string
+	deletes       []string
+	markerCount   int
+	markedFiles   []string
+	droppedPins   []string
+	droppedChecks []string
 }
 
 func main() {
@@ -113,7 +113,6 @@ func main() {
 	}
 }
 
-// gitLsFiles は、root で追跡されているファイルの一覧を返します。
 func gitLsFiles(root string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
@@ -132,7 +131,6 @@ func gitLsFiles(root string) ([]string, error) {
 	return files, nil
 }
 
-// run は、サブコマンドを選んで実行します。
 func run(args []string, root string, ds []domain, list func(string) ([]string, error), w io.Writer) error {
 	if len(args) == 0 {
 		return errUsage
@@ -162,7 +160,6 @@ func run(args []string, root string, ds []domain, list func(string) ([]string, e
 	}
 }
 
-// countActions は、manifest が宣言する pin の action の数を返します。
 func countActions(ds []domain) int {
 	n := 0
 	for _, d := range ds {
@@ -220,7 +217,7 @@ func build(root string, ds []domain, list func(string) ([]string, error)) (plan,
 	if err := prunePins(root, ds, files, &p); err != nil {
 		return plan{}, err
 	}
-	if err := dropContexts(root, ds, &p); err != nil {
+	if err := dropChecks(root, ds, &p); err != nil {
 		return plan{}, err
 	}
 	return p, nil
@@ -304,49 +301,59 @@ func pinReferenced(root, action string, files []string, p *plan) (bool, error) {
 	return false, nil
 }
 
-// dropContexts は、manifest の context を必須検査の宣言から外す書き換えを p へ加えます。
-//
-// 宣言は1つの context を `{` / `"context": "<名前>",` / `"integration_id": <数>` / `}` の4行で書く
-// （ADR-0603 決定34）。この形に当たらない context は、外したつもりで残ることになるのでエラーにする。
-func dropContexts(root string, ds []domain, p *plan) error {
+// dropChecks は、manifest の検査を gate の検査の宣言から外す書き換えを p へ加えます。宣言は lib/checksdecl で
+// 読み、外した後も同じ読み手で読め、線の検証が走らせる検査（TreeChecks）が残ることを確かめてから書く。宣言に
+// 無い名前は、外したつもりで残る経路になるのでエラーにする。複数の domain が名指す検査は1度だけ外す。
+func dropChecks(root string, ds []domain, p *plan) error {
 	var targets []string
 	for _, d := range ds {
-		targets = append(targets, d.contexts...)
+		for _, c := range d.checks {
+			if !slices.Contains(targets, c) {
+				targets = append(targets, c)
+			}
+		}
 	}
 	if len(targets) == 0 {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Clean(filepath.Join(root, protectionFile)))
+	b, err := os.ReadFile(filepath.Clean(filepath.Join(root, checksdecl.File)))
 	if err != nil {
-		return xerrors.Wrapf(errRead, "%s: %v", protectionFile, err)
+		return xerrors.Wrapf(errRead, "%s: %v", checksdecl.File, err)
 	}
-	lines := strings.Split(string(b), "\n")
-	for _, ctx := range targets {
-		key := `"context": "` + ctx + `",`
-		idx := -1
-		for i, line := range lines {
-			if strings.TrimSpace(line) == key {
-				idx = i
-				break
-			}
-		}
-		if idx < 1 || idx+2 >= len(lines) || strings.TrimSpace(lines[idx-1]) != "{" ||
-			!integrationID.MatchString(strings.TrimSpace(lines[idx+1])) || !strings.HasPrefix(strings.TrimSpace(lines[idx+2]), "}") {
-			return xerrors.Wrap(errMissingContext, ctx)
-		}
-		last := strings.TrimSpace(lines[idx+2]) == "}"
-		lines = append(lines[:idx-1], lines[idx+3:]...)
-		if last && idx-2 >= 0 && strings.TrimSpace(lines[idx-2]) == "}," {
-			lines[idx-2] = strings.TrimSuffix(lines[idx-2], ",")
-		}
-		for _, line := range lines {
-			if strings.TrimSpace(line) == key {
-				return xerrors.Wrap(errMissingContext, ctx+"（宣言に2回以上あります）")
-			}
-		}
-		p.droppedContexts = append(p.droppedContexts, ctx)
+	decl, err := checksdecl.Parse(b)
+	if err != nil {
+		return xerrors.Join(errRead, xerrors.Wrap(err, checksdecl.File))
 	}
-	p.writes[protectionFile] = strings.Join(lines, "\n")
+	drop := map[string]bool{}
+	for _, name := range targets {
+		if !slices.Contains(decl.Names(), name) {
+			return xerrors.Wrap(errMissingCheck, name)
+		}
+		drop[name] = true
+	}
+	kept := decl.Checks[:0:0]
+	for _, c := range decl.Checks {
+		if !drop[c.Name] {
+			kept = append(kept, c)
+		}
+	}
+	decl.Checks = kept
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(decl); err != nil {
+		return xerrors.Wrapf(errRead, "%s: %v", checksdecl.File, err)
+	}
+	after, err := checksdecl.Parse(buf.Bytes())
+	if err != nil {
+		return xerrors.Join(errRead, xerrors.Wrapf(err, "%s を外した後", checksdecl.File))
+	}
+	if len(after.TreeChecks()) == 0 {
+		return xerrors.Wrapf(checksdecl.ErrNoChecks, "❌ %s を外した後に scope が tree で required の検査がありません（線の検証が何も見ません）", checksdecl.File)
+	}
+	p.droppedChecks = append(p.droppedChecks, targets...)
+	p.writes[checksdecl.File] = buf.String()
 	return nil
 }
 
@@ -360,7 +367,6 @@ func under(path string, prefixes []string) bool {
 	return false
 }
 
-// report は、plan の内容を書き出します。
 func report(w io.Writer, p plan) {
 	fmt.Fprintf(w, "消すパス（%d 件）:\n", len(p.deletes))
 	for _, d := range p.deletes {
@@ -376,8 +382,8 @@ func report(w io.Writer, p plan) {
 	for _, k := range p.droppedPins {
 		fmt.Fprintf(w, "  - %s\n", k)
 	}
-	fmt.Fprintf(w, "必須検査から外す context（%d 件）:\n", len(p.droppedContexts))
-	for _, c := range p.droppedContexts {
+	fmt.Fprintf(w, "gate の検査から外すもの（%d 件）:\n", len(p.droppedChecks))
+	for _, c := range p.droppedChecks {
 		fmt.Fprintf(w, "  - %s\n", c)
 	}
 }

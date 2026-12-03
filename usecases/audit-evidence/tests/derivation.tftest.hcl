@@ -39,21 +39,31 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.config_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+  }
+}
+
 variables {
   project        = "tabp"
   env            = "log-archive"
   retention_days = 731
   writers = {
     cloudtrail_organization_trail = {
-      trail_name       = "tabp-org"
-      owner_account_id = "111111111111"
-      organization_id  = "o-abcdefghij"
-      region           = "ap-northeast-1"
+      trail_name         = "tabp-org"
+      owner_account_id   = "111111111111"
+      creator_account_id = "111111111111"
+      organization_id    = "o-abcdefghij"
+      region             = "ap-northeast-1"
     }
-    config_source_accounts = ["222222222222"]
+    config_source_accounts = ["111111111111"]
   }
   access_log_retention_days = 365
   notify_topic_arn          = "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-ops-notification"
+  permissions_boundary_arn  = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence"
 }
 
 run "log_archive" {
@@ -96,12 +106,13 @@ run "key_policy_wiring" {
   variables {
     writers = {
       cloudtrail_organization_trail = {
-        trail_name       = "tabp-org"
-        owner_account_id = "111111111111"
-        organization_id  = "o-abcdefghij"
-        region           = "us-west-2"
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "us-west-2"
       }
-      config_source_accounts = ["333333333333", "222222222222"]
+      config_source_accounts = ["333333333333", "111111111111"]
     }
   }
 
@@ -111,12 +122,101 @@ run "key_policy_wiring" {
   }
 
   assert {
-    condition     = [for s in jsondecode(module.archive_key.key_policy).Statement : s.Condition.StringEquals["aws:SourceAccount"] if s.Sid == "ConfigService"] == [["222222222222", "333333333333"]]
+    condition     = [for s in jsondecode(module.archive_key.key_policy).Statement : s.Condition.StringEquals["aws:SourceAccount"] if s.Sid == "ConfigService"] == [["111111111111", "333333333333"]]
     error_message = "証跡の鍵の Config の文が、Config のアカウントを昇順で要求元にしていません。"
+  }
+
+  assert {
+    condition = { for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => [s.Principal.AWS, s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"]] if startswith(s.Sid, "RolesViaS3Replication") } == {
+      RolesViaS3ReplicationRead0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"], ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"]]
+      RolesViaS3ReplicationWrite0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"], [
+        "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/111111111111/Config/*",
+        "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/333333333333/Config/*",
+      ]]
+    }
+    error_message = "証跡の鍵の複製の role の文が、受けの Bucket の AWSLogs/ の復号と、保管庫の Config のアカウントごとの prefix の暗号化になっていません。"
   }
 
   assert {
     condition     = [for s in jsondecode(module.access_log_key.key_policy).Statement : s.Sid] == ["AccountKeyAdministration", "LogsService"]
     error_message = "アクセスログの鍵が、CloudWatch Logs の文だけを持っていません。"
+  }
+}
+
+run "describe_key_wiring" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-organization"
+        owner_account_id   = "222222222222"
+        creator_account_id = "333333333333"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      config_source_accounts = ["222222222222", "111111111111"]
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.archive_key.key_policy).Statement : s if s.Sid == "CrossAccountDescribeKey"] == [{
+      Sid       = "CrossAccountDescribeKey"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::111111111111:root", "arn:aws:iam::222222222222:root", "arn:aws:iam::333333333333:root"] }
+      Action    = "kms:DescribeKey"
+      Resource  = "*"
+      Condition = { StringEquals = { "kms:RequestAlias" = "alias/tabp-log-archive-audit" } }
+    }]
+    error_message = "証跡の鍵が、Config の配信元の各アカウントと trail を作るアカウントの root に、alias を指した DescribeKey だけを許していません。"
+  }
+}
+
+# 123456789012 は mock の caller（鍵のアカウント）。
+run "describe_key_excludes_own_account" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-organization"
+        owner_account_id   = "222222222222"
+        creator_account_id = "123456789012"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+      config_source_accounts = ["222222222222", "123456789012"]
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(module.archive_key.key_policy).Statement : s.Principal.AWS if s.Sid == "CrossAccountDescribeKey"] == [["arn:aws:iam::222222222222:root"]]
+    error_message = "証跡の鍵が、鍵のアカウント自身にも CrossAccountDescribeKey の文で DescribeKey を許しているか、外のアカウントに許していません。"
+  }
+}
+
+run "describe_key_absent_without_outside_accounts" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-organization"
+        owner_account_id   = "222222222222"
+        creator_account_id = "123456789012"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if s.Sid == "CrossAccountDescribeKey"]) == 0
+    error_message = "Config の配信元が無く trail を鍵のアカウントで作るのに、証跡の鍵が DescribeKey を許しています。"
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if startswith(s.Sid, "RolesViaS3Replication")]) == 0
+    error_message = "受けの Bucket が無いのに、証跡の鍵が複製の role に暗号操作を許しています。"
   }
 }

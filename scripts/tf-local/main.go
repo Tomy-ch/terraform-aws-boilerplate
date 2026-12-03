@@ -11,16 +11,19 @@
 //	    `conftest test -o json` の結果から、名前空間の規則の評価件数と違反を読む。違反が無いのに
 //	    評価が rego の `deny contains` の数でなければ失敗する。-policy は dir の下の rego を走査して、
 //	    package ごとに突き合わせる
+//	tf-local sso-login -profile <profile>
+//	    profile の IAM Identity Center の session を、aws sso login を人の端末につないで取り直す
 //
-// 入口の段は、1回の起動で1つの目的の道具（aws か terraform か conftest）だけを、固定の引数で起動する
-// （ADR-0702 決定3・24）。人の手元の段は local.go、CI の資格情報の段は cicred.go、plan と apply の段は ciflow.go、
-// lock の解除と lock を残す段は cihold.go が持つ。値を決められない入力はすべて失敗し（終了コードは下）、make はその時点で
-// 後の段を起動しない。make のレシピに分岐を置かず、判断はすべてここのテストで固定する。
+// 入口の段は、1回の起動で1つの目的の道具（aws か terraform か conftest か bootstrap-check か git）だけを、固定の引数で
+// 起動する（ADR-0702 決定3・24）。人の手元の段は local.go と sso.go、CI の資格情報の段は cicred.go、plan と apply の段は ciflow.go、
+// lock の解除と lock を残す段は cihold.go、drift の検出の段は cidrift.go、所有者が手元から管理アカウントと security・log-archive の
+// root を apply する段は localapply.go（v1.0.0 で削除: #141）が持つ。値を決められない入力はすべて失敗し
+// （終了コードは下）、make はその時点で後の段を起動しない。make のレシピに分岐を置かず、判断はすべてここのテストで固定する。
 //
 // 終了コードは lib/toolrun の取り決めで、対象について否と言えた失敗（plan の失敗、Policy の違反、apply の失敗、
 // lock の衝突など。verdicts）を 1、道具を起動できない・値を決められない・入力を読めない・使い方の誤りを 2 にする。
 // ci-finish は、失敗した段が判定まで届いていなければ 2 で終わる。-work（ci-credentials・ci-assume-denied・
-// ci-policy）はリポジトリ直下の tmp/ の下に限り（lib/workdir）、その下に作る一時ディレクトリだけを消す。
+// ci-policy・ci-permissions）はリポジトリ直下の tmp/ の下に限り（lib/workdir）、その下に作る一時ディレクトリだけを消す。
 //
 // backend block は式を持てないので、Bucket 名・state の鍵の alias 名・role 名の規則をここに写す。Bucket 名と alias 名の正本は
 // modules/s3 と usecases/state-backend、role 名の正本は usecases/deployment-identity で、写しのずれはテストが
@@ -43,6 +46,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -61,6 +66,7 @@ var (
 	regionLine     = regexp.MustCompile(`^\s*region\s*=\s*"([^"]*)"`)
 	regionPattern  = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
 	accountPattern = regexp.MustCompile(`^[0-9]{12}$`)
+	twelveDigits   = regexp.MustCompile(`[0-9]{12}`)
 	tokenPattern   = regexp.MustCompile(`^[a-z0-9]+$`)
 	commitPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -72,7 +78,7 @@ var (
 	unsetNames    = []string{"TF_WORKSPACE", "TF_DATA_DIR", "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS",
 		"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
-	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ...")
+	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | sso-login -profile <profile> | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-permissions|ci-bootstrap-close|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ... | ci-drift-target|ci-drift-lock|ci-drift|ci-drift-report ...")
 	errBackendMissing   = xerrors.New("❌ backend.tf がありません")
 	errProvidersMissing = xerrors.New("❌ providers.tf がありません")
 	errRegionMismatch   = xerrors.New("❌ provider と backend の region が違います")
@@ -80,7 +86,7 @@ var (
 	errRegionMalformed  = xerrors.New("❌ region の形が不正です")
 	errIdentity         = xerrors.New("❌ アカウント ID を取得できません（make aws-login を実行してください）")
 	errRootCredentials  = xerrors.New("❌ root の資格情報では実行しません")
-	errToken            = xerrors.New("❌ project と env は英小文字と数字だけです")
+	errToken            = xerrors.New("❌ project は英小文字と数字だけ、env はその語をハイフンでつないだものだけです")
 	errBucketKind       = xerrors.New("❌ Bucket の種類は tfstate・tfplan・tfapply のどれかです")
 	errGit              = xerrors.New("❌ plan した commit を git から決められません")
 	errEnvName          = xerrors.New("❌ 外す環境変数の名前が不正です")
@@ -96,6 +102,7 @@ type deps struct {
 	tool     toolFunc
 	fetch    fetchFunc
 	stderr   io.Writer
+	stdin    io.Reader
 	// root は、-work を検証するリポジトリ直下です。
 	root string
 }
@@ -103,7 +110,8 @@ type deps struct {
 func main() {
 	log.SetFlags(0)
 
-	if err := run(os.Args[1:], os.Stdout, deps{readFile: os.ReadFile, environ: os.Environ(), git: gitOutput, now: time.Now, alive: processAlive, sleep: time.Sleep, tool: command, fetch: fetchOIDC, stderr: os.Stderr, root: "."}); err != nil {
+	const root = "."
+	if err := run(os.Args[1:], os.Stdout, deps{readFile: os.ReadFile, environ: os.Environ(), git: gitOutput, now: time.Now, alive: processAlive, sleep: time.Sleep, tool: commandAt(root), fetch: fetchOIDC, stderr: os.Stderr, stdin: os.Stdin, root: root}); err != nil {
 		log.Printf("%v", err)
 		os.Exit(exitCode(err))
 	}
@@ -114,13 +122,14 @@ func main() {
 var verdicts = []error{
 	errRootCredentials, errStateKeyMissing, errStateKeyMismatch,
 	errPlanFailed, errPlanErrored, errLocalPlan,
-	errCIPolicy, policyresult.ErrViolation,
+	errCIPolicy, policyresult.ErrViolation, errCIPermissions, bootstrapclose.ErrOrder, bootstrapclose.ErrUncounted,
 	errApplyFailed, errApplyTimeout, errAssumeSucceeded,
 	errLockFresh, errLockForeign, errLockExists,
 	errCIFailed, errCIUnfinish,
+	errDriftFound, errDriftInconclusive,
+	errLocalDirty, errLocalIgnored, errLocalUnreachable, errLocalCaller, errLocalStale, // v1.0.0 で削除: #141
 }
 
-// exitCode は err の終了コードです。
 func exitCode(err error) int {
 	return toolrun.ExitCode(err, verdicts...)
 }
@@ -155,6 +164,8 @@ func run(args []string, out io.Writer, d deps) error {
 		value, err = planHeader(d.git)
 	case "policy-result":
 		value, err = runPolicyResult(args[1:], d.readFile)
+	case "sso-login":
+		value, err = ssoLogin(args[1:], d, out)
 	case "local-prepare":
 		value, err = localPrepare(args[1:], d, d.stderr)
 	case "local-init":
@@ -173,6 +184,10 @@ func run(args []string, out io.Writer, d deps) error {
 		value, err = ciPlanStep(args[1:], d, out)
 	case "ci-policy":
 		value, err = ciPolicyStep(args[1:], d, out)
+	case "ci-permissions":
+		value, err = ciPermissionsStep(args[1:], d, out)
+	case "ci-bootstrap-close":
+		value, err = ciBootstrapCloseStep(args[1:], d, out)
 	case "ci-apply":
 		value, err = ciApplyStep(args[1:], d, out)
 	case "ci-upload":
@@ -187,6 +202,25 @@ func run(args []string, out io.Writer, d deps) error {
 		value, err = ciHoldPlanStep(args[1:], d)
 	case "ci-hold-verify":
 		value, err = ciHoldVerifyStep(args[1:], d, out)
+	case "ci-drift-target":
+		value, err = ciDriftTargetStep(args[1:], d, out)
+	case "ci-drift-lock":
+		value, err = ciDriftLockStep(args[1:], d, out)
+	case "ci-drift":
+		value, err = ciDriftStep(args[1:], d, out)
+	case "ci-drift-report":
+		value, err = ciDriftReportStep(args[1:], d)
+	// 手元の apply の入口の段。 v1.0.0 で削除: #141
+	case "local-tree":
+		value, err = localTreeStep(args[1:], d, out)
+	case "local-seal":
+		value, err = localSealStep(args[1:], d, out)
+	case "local-verify":
+		value, err = localVerifyStep(args[1:], d)
+	case "local-caller":
+		value, err = localCallerStep(args[1:], d)
+	case "local-apply":
+		value, err = localApplyStep(args[1:], d, out)
 	default:
 		return xerrors.Wrap(errUsage, args[0])
 	}
@@ -234,7 +268,7 @@ func rootRegion(root string, readFile func(string) ([]byte, error)) (string, err
 		return "", xerrors.Wrap(err, backendPath)
 	}
 
-	providerRegion, err := backendRegion(string(providers))
+	providerRegion, err := providersRegion(string(providers))
 	if err != nil {
 		return "", xerrors.Wrap(err, providersPath)
 	}
@@ -268,6 +302,28 @@ func backendRegion(content string) (string, error) {
 	return regions[0], nil
 }
 
+// providersRegion は、providers.tf の provider の region を返します。立ち上げの中のメンバーアカウントの alias の
+// provider も region を持つので、1件以上ですべて同じ値のときだけ受け、0件と食い違いはどれか1つを選ばずにエラーにします。
+func providersRegion(content string) (string, error) {
+	var regions []string
+
+	for line := range strings.Lines(content) {
+		if m := regionLine.FindStringSubmatch(line); m != nil {
+			regions = append(regions, m[1])
+		}
+	}
+
+	if len(regions) == 0 || slices.ContainsFunc(regions, func(r string) bool { return r != regions[0] }) {
+		return "", xerrors.Wrap(errRegionNotOne, fmt.Sprintf("%d 件（%s）", len(regions), strings.Join(regions, "・")))
+	}
+
+	if !regionPattern.MatchString(regions[0]) {
+		return "", xerrors.Wrap(errRegionMalformed, regions[0])
+	}
+
+	return regions[0], nil
+}
+
 // callerAccount は、`<account>\t<arn>` の形の出力からアカウント ID を取り出します。
 // root の資格情報（Arn が `:root` で終わる）は拒否します（docs/setup/bootstrap.md 2-0b）。
 func callerAccount(identity string) (string, error) {
@@ -284,7 +340,7 @@ func callerAccount(identity string) (string, error) {
 }
 
 func bucketName(project, env, kind, account, region string) (string, error) {
-	if !tokenPattern.MatchString(project) || !tokenPattern.MatchString(env) {
+	if !tokenPattern.MatchString(project) || !cientry.ValidEnv(env) {
 		return "", xerrors.Wrap(errToken, fmt.Sprintf("project=%q env=%q", project, env))
 	}
 

@@ -39,21 +39,41 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.config_landing[0].aws_iam_role.replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication" }
+}
+
+override_resource {
+  target = module.config_landing[0].aws_iam_role.batch_replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-batch-replication" }
+}
+
+override_resource {
+  target = module.config_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+  }
+}
+
 variables {
   project        = "tabp"
   env            = "log-archive"
   retention_days = 731
   writers = {
     cloudtrail_organization_trail = {
-      trail_name       = "tabp-org"
-      owner_account_id = "111111111111"
-      organization_id  = "o-abcdefghij"
-      region           = "ap-northeast-1"
+      trail_name         = "tabp-org"
+      owner_account_id   = "111111111111"
+      creator_account_id = "111111111111"
+      organization_id    = "o-abcdefghij"
+      region             = "ap-northeast-1"
     }
-    config_source_accounts = ["222222222222"]
+    config_source_accounts = ["111111111111"]
   }
   access_log_retention_days = 365
   notify_topic_arn          = "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-ops-notification"
+  permissions_boundary_arn  = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence"
 }
 
 run "outputs" {
@@ -77,5 +97,56 @@ run "outputs" {
   assert {
     condition     = output.access_log_group_arn == "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-log-archive-audit-access-log"
     error_message = "access_log_group_arn がアクセスログの Log Group の ARN を返していません。"
+  }
+
+  assert {
+    condition     = output.config_bucket_name == "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    error_message = "config_bucket_name が Config の受けの Bucket の完全な名前を返していません。"
+  }
+
+  assert {
+    condition     = output.config_batch_replication_role_arn == "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-batch-replication"
+    error_message = "config_batch_replication_role_arn が Batch Replication の role の ARN を返していません。"
+  }
+}
+
+run "outputs_without_config" {
+  command = plan
+
+  variables {
+    writers = {
+      cloudtrail_organization_trail = {
+        trail_name         = "tabp-org"
+        owner_account_id   = "111111111111"
+        creator_account_id = "111111111111"
+        organization_id    = "o-abcdefghij"
+        region             = "ap-northeast-1"
+      }
+    }
+  }
+
+  assert {
+    condition     = output.config_bucket_name == null && output.config_batch_replication_role_arn == null && length(module.config_landing) == 0
+    error_message = "Config の配信元が無いのに、受けの Bucket か Batch Replication の role を置いています。"
+  }
+}
+
+# README「公開契約」の固定の名前。入力だけから決まるので作成の plan で読む。
+run "fixed_names" {
+  command = plan
+
+  assert {
+    condition     = output.kms_alias_name == "alias/tabp-log-archive-audit"
+    error_message = "kms_alias_name が alias/<project>-<env>-audit になっていません。Config の配信元のアカウントが鍵を引く名前です。"
+  }
+
+  assert {
+    condition     = output.kms_alias_name == module.archive_key.alias_name
+    error_message = "kms_alias_name が証跡の鍵の alias を返していません。"
+  }
+
+  assert {
+    condition     = output.bucket_arn == "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an"
+    error_message = "bucket_arn が plan の時点で arn:<partition>:s3:::<project>-<env>-audit-<account>-<region>-an になっていません。"
   }
 }

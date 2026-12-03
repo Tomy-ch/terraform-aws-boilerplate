@@ -57,7 +57,7 @@ func s3Call(d deps, work string, env []string, step string, input map[string]str
 		return nil, xerrors.Wrap(err, "input.json")
 	}
 
-	return runTool(d.tool, work, env, step, d.stderr)
+	return ciRunTool(d.tool, work, env, step, d.stderr)
 }
 
 // lockTarget は、lock file のある Bucket と key と、aws の環境です。
@@ -78,7 +78,7 @@ func (l lockTarget) etag(d deps, work string) (string, error) {
 
 // read は、読んだ版の ETag を条件に lock file を読み、属性と中身を返します。
 func (l lockTarget) read(d deps, work, etag string) ([]byte, []byte, error) {
-	meta, err := s3Call(d, work, l.env, stepS3GetObject, map[string]string{"Bucket": l.bucket, "Key": l.key, "IfMatch": etag, "ExpectedBucketOwner": l.account})
+	meta, err := ciRunTool(d.tool, work, l.env, stepS3GetObject, d.stderr, l.bucket, l.key, etag, l.account)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,7 +105,7 @@ func ciLockTarget(d deps, work, project, env, root, profile, base string) (lockT
 		return lockTarget{}, err
 	}
 	l := lockTarget{root: env + "-" + root, key: key, env: localEnv(d.environ, profile, "AWS_REGION="+region)}
-	identity, err := runTool(d.tool, work, l.env, stepCallerIdentity, d.stderr)
+	identity, err := ciRunTool(d.tool, work, l.env, stepCallerIdentity, d.stderr)
 	if err != nil {
 		return lockTarget{}, err
 	}
@@ -119,7 +119,6 @@ func ciLockTarget(d deps, work, project, env, root, profile, base string) (lockT
 	return l, nil
 }
 
-// ciUnlockStep は ci-unlock です。
 func ciUnlockStep(args []string, d deps, stdout io.Writer) (string, error) {
 	fs := flag.NewFlagSet("ci-unlock", flag.ContinueOnError)
 	fs.SetOutput(d.stderr)

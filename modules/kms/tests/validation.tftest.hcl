@@ -867,6 +867,134 @@ run "users_rejects_sns_role_without_topics" {
   expect_failures = [var.users]
 }
 
+run "users_accepts_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-trail"] }]
+    }
+  }
+}
+
+run "users_rejects_logs_role_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read", log_groups = ["g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_logs_role_without_log_groups" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_groups_on_sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t"], log_groups = ["g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_arn_on_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["arn:aws:logs:ap-northeast-1:123456789012:log-group:g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["*"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["a?b"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_empty_log_group_on_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [""] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_513_chars" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [format("/%0512d", 0)] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_log_group_512_chars" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [format("/%0511d", 0)] }]
+    }
+  }
+}
+
+run "users_rejects_duplicate_log_groups" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["g", "g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
 run "users_rejects_topics_on_s3_role" {
   command = plan
 
@@ -1253,7 +1381,6 @@ run "users_rejects_read_write_via_ecr" {
   expect_failures = [var.users]
 }
 
-# Key Policy の StringEquals と StringLike は IAM の policy 変数を置き換えるので、固定の object にも policy 変数の文字を受けない。
 run "users_rejects_object_with_policy_variable" {
   command = plan
 
@@ -1300,7 +1427,6 @@ run "users_accepts_object_with_other_punctuation" {
   }
 }
 
-# 同じ role の read-write を、固定の object だけと接頭辞だけの2件に分けて渡さない。
 run "users_rejects_same_role_read_write_split" {
   command = plan
 
@@ -1310,6 +1436,111 @@ run "users_rejects_same_role_read_write_split" {
         { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"] },
         { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
       ]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "describe_key_accounts_accepts_other_accounts" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["111111111111", "222222222222"]
+  }
+}
+
+run "describe_key_accounts_rejects_own_account" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["111111111111", "123456789012"]
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "describe_key_accounts_rejects_non_account" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["1111"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "describe_key_accounts_rejects_root_arn" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["arn:aws:iam::111111111111:root"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "describe_key_accounts_rejects_wildcard" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["*"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "users_rejects_describe_key_accounts_only" {
+  command = plan
+
+  variables {
+    users                 = {}
+    describe_key_accounts = ["111111111111"]
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_object_prefixes_on_replication_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+}
+
+run "users_rejects_replication_without_objects" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_grant_on_replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "grant", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_topics_on_replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read", topics = ["t"], object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
     }
   }
 

@@ -4,8 +4,10 @@ output "log_group_name" {
 }
 
 output "log_group_arn" {
-  description = "Log Group の ARN。API が付ける :* を除いた形で、log stream への Action の Resource には <arn>:log-stream:* を付ける。"
-  value       = aws_cloudwatch_log_group.this.arn
+  description = "Log Group の ARN。API が付ける :* を除いた形で、log stream への Action の Resource には <arn>:log-stream:* を付ける。名前から組むので plan で決まる。"
+  value       = local.log_group_arn
+
+  depends_on = [aws_cloudwatch_log_group.this]
 }
 
 output "delivery_destination_arn" {

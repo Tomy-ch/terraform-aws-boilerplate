@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,6 +91,74 @@ func Test_checkPlan(t *testing.T) {
 		dir := t.TempDir()
 		d := osDepsExpected("", write(t, dir, "e", expectedBody))
 		o := options{mock: true, testExitFile: write(t, dir, "x", "0\n"), input: write(t, dir, "t", passingTestOutput(matchingChanges()...))}
+		require.NoError(t, checkPlan(o, &bytes.Buffer{}, d))
+	})
+
+	t.Run("mock は条件つきの期待値を足して判定し、その resource が足りなければ差分にする", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		d := osDepsExpected("", write(t, dir, "e", expectedBody))
+		d.conditional = filepath.Join(dir, "check-plan-*.expected")
+		write(t, dir, "check-plan-bootstrapping.expected", "# 立ち上げ\nadd m.x\n")
+		member := rc("m.x", `["create"]`, false)
+
+		o := options{mock: true, testExitFile: write(t, dir, "x", "0\n"), input: write(t, dir, "t", passingTestOutput(append(matchingChanges(), member)...))}
+		require.NoError(t, checkPlan(o, &bytes.Buffer{}, d))
+
+		o.input = write(t, dir, "t2", passingTestOutput(matchingChanges()...))
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlan(o, &out, d), errMismatch)
+		assert.Contains(t, out.String(), "NG  不足  add m.x")
+	})
+
+	t.Run("mock は条件つきの期待値が無ければ、その resource を余剰にする", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		d := osDepsExpected("", write(t, dir, "e", expectedBody))
+		d.conditional = filepath.Join(dir, "check-plan-*.expected")
+		member := rc("m.x", `["create"]`, false)
+		o := options{mock: true, testExitFile: write(t, dir, "x", "0\n"), input: write(t, dir, "t", passingTestOutput(append(matchingChanges(), member)...))}
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlan(o, &out, d), errMismatch)
+		assert.Contains(t, out.String(), "NG  余剰  add m.x")
+	})
+
+	t.Run("mock は条件つきの期待値を読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		d := osDepsExpected("", write(t, dir, "e", expectedBody))
+		d.conditional = filepath.Join(dir, "check-plan-*.expected")
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "check-plan-x.expected"), 0o700))
+		o := options{mock: true, testExitFile: write(t, dir, "x", "0\n"), input: write(t, dir, "t", passingTestOutput(matchingChanges()...))}
+		require.ErrorIs(t, checkPlan(o, &bytes.Buffer{}, d), errExpectedUnreadable)
+	})
+
+	t.Run("mock は期待値のファイルにまたがる重複を拒む", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		d := osDepsExpected("", write(t, dir, "e", expectedBody))
+		d.conditional = filepath.Join(dir, "check-plan-*.expected")
+		write(t, dir, "check-plan-x.expected", "add a.x\n")
+		o := options{mock: true, testExitFile: write(t, dir, "x", "0\n"), input: write(t, dir, "t", passingTestOutput(matchingChanges()...))}
+		require.ErrorIs(t, checkPlan(o, &bytes.Buffer{}, d), errExpectedDuplicate)
+	})
+
+	t.Run("実 plan は条件つきの期待値を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		d := osDepsExpected("", write(t, dir, "e", expectedBody))
+		d.conditional = filepath.Join(dir, "check-plan-*.expected")
+		write(t, dir, "check-plan-x.expected", "add m.x\n")
+		o := options{headerFile: write(t, dir, "h", headerClean), input: write(t, dir, "p", planJSON(matchingChanges()...))}
 		require.NoError(t, checkPlan(o, &bytes.Buffer{}, d))
 	})
 
@@ -961,5 +1030,115 @@ func Test_compare(t *testing.T) {
 		out, err := compareOut([]string{"add a"}, []string{"add a", "unknown(read) b"}, false)
 		require.ErrorIs(t, err, errMismatch)
 		assert.Contains(t, out, "NG  余剰  unknown(read) b\n")
+	})
+}
+
+func Test_withConditional(t *testing.T) {
+	t.Parallel()
+
+	conditional := func(dir string) deps {
+		d := osDepsExpected("", "e")
+		d.conditional = filepath.Join(dir, "check-plan-*.expected")
+
+		return d
+	}
+
+	t.Run("glob に当たるすべてのファイルの行を足し、整列して返す", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		write(t, dir, "check-plan-bootstrapping.expected", "# 立ち上げ\nadd c.z\nadd a.a\n")
+		write(t, dir, "check-plan-identity-center.expected", "# Identity Center\nadd e.v\n")
+		write(t, dir, "check-plan.expected", "add z.z\n")
+		write(t, dir, "other.expected", "add y.y\n")
+
+		got, err := withConditional([]string{"add b.y", "import d.w"}, conditional(dir))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"add a.a", "add b.y", "add c.z", "add e.v", "import d.w"}, got, "check-plan.expected と glob に当たらないファイルは足さない")
+	})
+
+	t.Run("当たるファイルが無ければ期待値をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := withConditional([]string{"add b.y"}, conditional(t.TempDir()))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"add b.y"}, got)
+	})
+
+	t.Run("当たるファイルが無く、置き場のディレクトリも無ければ、それを名指しして errExpectedUnreadable", func(t *testing.T) {
+		t.Parallel()
+
+		missing := filepath.Join(t.TempDir(), "missing")
+		_, err := withConditional([]string{"add b.y"}, conditional(missing))
+		require.ErrorIs(t, err, errExpectedUnreadable)
+		assert.Contains(t, err.Error(), missing)
+	})
+
+	t.Run("当たるファイルが無く、置き場がディレクトリでなければ errExpectedUnreadable", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		write(t, dir, "file", "x\n")
+		_, err := withConditional([]string{"add b.y"}, conditional(filepath.Join(dir, "file")))
+		require.ErrorIs(t, err, errExpectedUnreadable)
+	})
+
+	t.Run("glob の形が崩れていれば errExpectedUnreadable", func(t *testing.T) {
+		t.Parallel()
+
+		d := osDepsExpected("", "e")
+		d.conditional = "["
+		_, err := withConditional([]string{"add b.y"}, d)
+		require.ErrorIs(t, err, errExpectedUnreadable)
+	})
+
+	t.Run("当たるものを読めなければ、それを名指しして errExpectedUnreadable", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "check-plan-x.expected"), 0o700))
+		_, err := withConditional([]string{"add b.y"}, conditional(dir))
+		require.ErrorIs(t, err, errExpectedUnreadable)
+		assert.Contains(t, err.Error(), filepath.Join(dir, "check-plan-x.expected"))
+	})
+
+	t.Run("コメントだけなら errExpectedEmpty", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		write(t, dir, "check-plan-x.expected", "# だけ\n")
+		_, err := withConditional([]string{"add b.y"}, conditional(dir))
+		require.ErrorIs(t, err, errExpectedEmpty)
+	})
+
+	t.Run("形の崩れた行は、そのファイルを名指しして errExpectedMalformed", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := write(t, dir, "check-plan-x.expected", "create x.y\n")
+		_, err := withConditional([]string{"add b.y"}, conditional(dir))
+		require.ErrorIs(t, err, errExpectedMalformed)
+		assert.Contains(t, err.Error(), path+" の 1 行目")
+	})
+
+	t.Run("check-plan.expected との重複は、両方を名指しして errExpectedDuplicate", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := write(t, dir, "check-plan-x.expected", "add b.y\n")
+		_, err := withConditional([]string{"add b.y"}, conditional(dir))
+		require.ErrorIs(t, err, errExpectedDuplicate)
+		assert.Contains(t, err.Error(), "e と "+path)
+	})
+
+	t.Run("条件つきのファイルどうしの重複も、両方を名指しして errExpectedDuplicate", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		a := write(t, dir, "check-plan-a.expected", "add m.x\n")
+		b := write(t, dir, "check-plan-b.expected", "add m.x\n")
+		_, err := withConditional([]string{"add b.y"}, conditional(dir))
+		require.ErrorIs(t, err, errExpectedDuplicate)
+		assert.Contains(t, err.Error(), a+" と "+b)
 	})
 }

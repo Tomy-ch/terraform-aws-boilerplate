@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/markers"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -201,6 +201,18 @@ func Test_build(t *testing.T) {
 			assert.NotContains(t, p.markedFiles, "tool/main.go")
 		})
 
+		t.Run("manifest の検査を gate の検査の宣言から外す計画を加える", func(t *testing.T) {
+			t.Parallel()
+			root, list := fixtureTree(t)
+			writeTree(t, root, map[string]string{checksdecl.File: fixtureChecks})
+			ds := append(append([]domain{}, fixtureDomains...), domain{name: "scan-check", checks: []string{"scan-check"}})
+			p, err := build(root, ds, func(string) ([]string, error) { return list, nil })
+			require.NoError(t, err)
+			assert.Equal(t, []string{"scan-check"}, p.droppedChecks)
+			assert.Contains(t, p.writes, checksdecl.File)
+			assert.NotContains(t, p.writes[checksdecl.File], "scan-check")
+		})
+
 		t.Run("消すパスが0件でも印があれば通す", func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
@@ -279,15 +291,6 @@ func Test_build(t *testing.T) {
 			ds := append([]domain{{name: "x", actions: []string{"acme/none"}}}, fixtureDomains...)
 			_, err := build(root, ds, func(string) ([]string, error) { return list, nil })
 			require.ErrorIs(t, err, errMissingPin)
-		})
-
-		t.Run("context の不備を build のエラーとして返す", func(t *testing.T) {
-			t.Parallel()
-			root, list := fixtureTree(t)
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			ds := append([]domain{{name: "x", contexts: []string{"none"}}}, fixtureDomains...)
-			_, err := build(root, ds, func(string) ([]string, error) { return list, nil })
-			require.ErrorIs(t, err, errMissingContext)
 		})
 
 		t.Run("追跡ファイルを読めなければエラーにする", func(t *testing.T) {
@@ -509,198 +512,6 @@ func Test_pinReferenced(t *testing.T) {
 	})
 }
 
-// editorconfig-checker-disable -- raw string の fixture は埋め込んだ YAML / シェルの字下げを持つ。撤回: fixture を外部ファイルへ移したとき
-
-const fixtureProtection = `{
-  "required_status_checks": [
-    {
-      "context": "a",
-      "integration_id": 15368
-    },
-    {
-      "context": "scan",
-      "integration_id": 15368
-    },
-    {
-      "context": "z",
-      "integration_id": 15368
-    }
-  ]
-}
-`
-
-// editorconfig-checker-enable
-
-// contextNames は、必須検査の宣言の本文を JSON として読み、context の名前を順に返します。
-func contextNames(t *testing.T, s string) []string {
-	t.Helper()
-	var v struct {
-		Checks []struct {
-			Context string `json:"context"`
-		} `json:"required_status_checks"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(s), &v))
-	names := []string{}
-	for _, c := range v.Checks {
-		names = append(names, c.Context)
-	}
-	return names
-}
-
-func Test_dropContexts(t *testing.T) {
-	t.Parallel()
-
-	t.Run("正常系", func(t *testing.T) {
-		t.Parallel()
-
-		t.Run("途中の context を4行ごと外す", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &p))
-			assert.Equal(t, []string{"scan"}, p.droppedContexts)
-			assert.Equal(t, "{\n  \"required_status_checks\": [\n    {\n      \"context\": \"a\",\n      \"integration_id\": 15368\n    },\n    {\n      \"context\": \"z\",\n      \"integration_id\": 15368\n    }\n  ]\n}\n", p.writes[protectionFile])
-		})
-
-		// 末尾の要素を外したときに1つ前の `},` を残すと、JSON として読めなくなる。
-		t.Run("末尾の context を外すと1つ前の要素の , を外す", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(root, []domain{{name: "x", contexts: []string{"z"}}}, &p))
-			assert.Equal(t, []string{"a", "scan"}, contextNames(t, p.writes[protectionFile]))
-		})
-
-		t.Run("先頭の context を外す", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(root, []domain{{name: "x", contexts: []string{"a"}}}, &p))
-			assert.Equal(t, []string{"scan", "z"}, contextNames(t, p.writes[protectionFile]))
-		})
-
-		t.Run("唯一の context を外しても JSON として読める", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: "{\n  \"required_status_checks\": [\n    {\n      \"context\": \"scan\",\n      \"integration_id\": 15368\n    }\n  ]\n}\n"})
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &p))
-			assert.Empty(t, contextNames(t, p.writes[protectionFile]))
-		})
-
-		t.Run("2行目にある context を外す", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: "{\n\"context\": \"scan\",\n\"integration_id\": 15368\n}\n"})
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &p))
-			assert.Equal(t, []string{"scan"}, p.droppedContexts)
-			assert.Empty(t, p.writes[protectionFile])
-		})
-
-		// 1つ目を外した後の行の位置で2つ目を探すので、続けて外すと位置のずれが表に出る。
-		t.Run("複数の context を続けて外す", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(root, []domain{{name: "x", contexts: []string{"z", "a"}}}, &p))
-			assert.Equal(t, []string{"z", "a"}, p.droppedContexts)
-			assert.Equal(t, []string{"scan"}, contextNames(t, p.writes[protectionFile]))
-		})
-
-		t.Run("context が無ければ宣言を読まない", func(t *testing.T) {
-			t.Parallel()
-			p := plan{writes: map[string]string{}}
-			require.NoError(t, dropContexts(t.TempDir(), fixtureDomains, &p))
-			assert.Empty(t, p.writes)
-		})
-	})
-
-	t.Run("異常系", func(t *testing.T) {
-		t.Parallel()
-
-		t.Run("宣言に無い context はエラーにする", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			p := plan{writes: map[string]string{}}
-			err := dropContexts(root, []domain{{name: "x", contexts: []string{"none"}}}, &p)
-			require.ErrorIs(t, err, errMissingContext)
-			assert.NotContains(t, err.Error(), "2回以上")
-			assert.Empty(t, p.writes)
-		})
-
-		t.Run("宣言に2回ある context はエラーにする", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: strings.Replace(fixtureProtection, `"context": "a",`, `"context": "scan",`, 1)})
-			p := plan{writes: map[string]string{}}
-			err := dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &p)
-			require.ErrorIs(t, err, errMissingContext)
-			assert.Contains(t, err.Error(), "2回以上")
-			assert.Empty(t, p.writes)
-		})
-
-		t.Run("1行に畳んだ context はエラーにする", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: `[{"context": "scan", "integration_id": 15368}]`})
-			err := dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &plan{writes: map[string]string{}})
-			require.ErrorIs(t, err, errMissingContext)
-		})
-
-		// integration_id の行を残して消すと、宣言が JSON として読めなくなる。
-		t.Run("integration_id の無い context はエラーにする", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: "[\n  {\n    \"context\": \"scan\",\n    \"other\": 1\n  }\n]\n"})
-			err := dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &plan{writes: map[string]string{}})
-			require.ErrorIs(t, err, errMissingContext)
-		})
-
-		// 4行の形の外にあるものを4行ごと消すと、別のキーを落とすか JSON を壊す。
-		shapes := map[string]string{
-			"integration_id の後に別のキーがある":  "[\n  {\n    \"context\": \"scan\",\n    \"integration_id\": 15368,\n    \"other\": 1\n  }\n]\n",
-			"直前の行が { でない":                "[\n  {\"x\": 1,\n    \"context\": \"scan\",\n    \"integration_id\": 15368\n  }\n]\n",
-			"integration_id の次の行が } でない": "[\n  {\n    \"context\": \"scan\",\n    \"integration_id\": 15368\n    \"other\": 1\n  }\n]\n",
-			"context が先頭の行にある":           "\"context\": \"scan\",\n\"integration_id\": 15368\n}\n",
-			"ファイルが途中で切れている":              "[\n  {\n    \"context\": \"scan\",\n    \"integration_id\": 15368",
-		}
-		for name, src := range shapes {
-			t.Run("形の違う context はエラーにする（"+name+"）", func(t *testing.T) {
-				t.Parallel()
-				root := t.TempDir()
-				writeTree(t, root, map[string]string{protectionFile: src})
-				p := plan{writes: map[string]string{}}
-				err := dropContexts(root, []domain{{name: "x", contexts: []string{"scan"}}}, &p)
-				require.ErrorIs(t, err, errMissingContext)
-				assert.Empty(t, p.writes)
-			})
-		}
-
-		// 1つ目を外した後で2つ目が見つからなくても、1つ目を外した宣言を書いてはならない。
-		t.Run("途中の context で失敗したら何も書かない", func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			writeTree(t, root, map[string]string{protectionFile: fixtureProtection})
-			p := plan{writes: map[string]string{}}
-			err := dropContexts(root, []domain{{name: "x", contexts: []string{"a", "none"}}}, &p)
-			require.ErrorIs(t, err, errMissingContext)
-			assert.Empty(t, p.writes)
-		})
-
-		t.Run("宣言を読めなければエラーにする", func(t *testing.T) {
-			t.Parallel()
-			err := dropContexts(t.TempDir(), []domain{{name: "x", contexts: []string{"scan"}}}, &plan{writes: map[string]string{}})
-			require.ErrorIs(t, err, errRead)
-		})
-	})
-}
-
 func Test_under(t *testing.T) {
 	t.Parallel()
 
@@ -734,15 +545,15 @@ func Test_report(t *testing.T) {
 		t.Run("消すパス・印のファイル・外す pin を件数とともに書く", func(t *testing.T) {
 			t.Parallel()
 			var w bytes.Buffer
-			report(&w, plan{deletes: []string{"a"}, markedFiles: []string{"z.md", "b.md"}, markerCount: 3, droppedPins: []string{"acme/scan@v1"}, droppedContexts: []string{"scan"}})
-			assert.Equal(t, "消すパス（1 件）:\n  - a\n印を取り除くファイル（2 件、印 3 個）:\n  - b.md\n  - z.md\n外す pin（1 件）:\n  - acme/scan@v1\n必須検査から外す context（1 件）:\n  - scan\n", w.String())
+			report(&w, plan{deletes: []string{"a"}, markedFiles: []string{"z.md", "b.md"}, markerCount: 3, droppedPins: []string{"acme/scan@v1"}, droppedChecks: []string{"scan-check"}})
+			assert.Equal(t, "消すパス（1 件）:\n  - a\n印を取り除くファイル（2 件、印 3 個）:\n  - b.md\n  - z.md\n外す pin（1 件）:\n  - acme/scan@v1\ngate の検査から外すもの（1 件）:\n  - scan-check\n", w.String())
 		})
 
 		t.Run("空の plan でも各見出しを0件で書く", func(t *testing.T) {
 			t.Parallel()
 			var w bytes.Buffer
 			report(&w, plan{})
-			assert.Equal(t, "消すパス（0 件）:\n印を取り除くファイル（0 件、印 0 個）:\n外す pin（0 件）:\n必須検査から外す context（0 件）:\n", w.String())
+			assert.Equal(t, "消すパス（0 件）:\n印を取り除くファイル（0 件、印 0 個）:\n外す pin（0 件）:\ngate の検査から外すもの（0 件）:\n", w.String())
 		})
 	})
 }
@@ -821,6 +632,123 @@ func Test_apply(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, want, string(b), path)
 			}
+		})
+	})
+}
+
+const fixtureChecks = `{
+	"checks": [
+		{
+			"name": "a",
+			"workflow": "a.yaml",
+			"paths": [],
+			"scope": "tree",
+			"required": true
+		},
+		{
+			"name": "scan-check",
+			"workflow": "scan-check.yaml",
+			"paths": [
+				"x/**"
+			],
+			"scope": "tree",
+			"required": false
+		}
+	]
+}
+`
+
+func Test_dropChecks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("manifest の検査を外し、残りを同じ書式で書く", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{checksdecl.File: fixtureChecks})
+			p := plan{writes: map[string]string{}}
+			require.NoError(t, dropChecks(root, []domain{{name: "x", checks: []string{"scan-check"}}}, &p))
+			assert.Equal(t, []string{"scan-check"}, p.droppedChecks)
+			assert.Equal(t, "{\n  \"checks\": [\n    {\n      \"name\": \"a\",\n      \"workflow\": \"a.yaml\",\n      \"paths\": [],\n      \"scope\": \"tree\",\n      \"required\": true\n    }\n  ]\n}\n", p.writes[checksdecl.File])
+		})
+
+		t.Run("複数の domain が名指す検査は1度だけ外す", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{checksdecl.File: fixtureChecks})
+			p := plan{writes: map[string]string{}}
+			ds := []domain{{name: "x", checks: []string{"scan-check"}}, {name: "y", checks: []string{"scan-check"}}}
+			require.NoError(t, dropChecks(root, ds, &p))
+			assert.Equal(t, []string{"scan-check"}, p.droppedChecks)
+			assert.NotContains(t, p.writes[checksdecl.File], "scan-check")
+		})
+
+		t.Run("manifest に検査が無ければ宣言を読まない", func(t *testing.T) {
+			t.Parallel()
+			p := plan{writes: map[string]string{}}
+			require.NoError(t, dropChecks(t.TempDir(), []domain{{name: "x"}}, &p))
+			assert.Empty(t, p.writes)
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		// 宣言に無い名前を黙って飛ばすと、取り除いたつもりの検査が gate に残る。
+		t.Run("宣言に無い検査は誤りにする", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{checksdecl.File: fixtureChecks})
+			p := plan{writes: map[string]string{}}
+			require.ErrorIs(t, dropChecks(root, []domain{{name: "x", checks: []string{"gone"}}}, &p), errMissingCheck)
+			assert.Empty(t, p.writes)
+		})
+
+		t.Run("宣言を読めなければ誤りにする", func(t *testing.T) {
+			t.Parallel()
+			p := plan{writes: map[string]string{}}
+			require.ErrorIs(t, dropChecks(t.TempDir(), []domain{{name: "x", checks: []string{"a"}}}, &p), errRead)
+		})
+
+		t.Run("宣言を解釈できなければ誤りにする", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{checksdecl.File: "{"})
+			p := plan{writes: map[string]string{}}
+			err := dropChecks(root, []domain{{name: "x", checks: []string{"a"}}}, &p)
+			require.ErrorIs(t, err, errRead)
+			require.ErrorIs(t, err, checksdecl.ErrDecl)
+		})
+
+		// 唯一の検査を外すと、検査の無い宣言になり gate が何も見なくなる。
+		t.Run("外すと検査が0件になるなら誤りにする", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{checksdecl.File: `{"checks": [{"name": "a", "workflow": "a.yaml", "paths": [], "scope": "tree", "required": true}]}`})
+			p := plan{writes: map[string]string{}}
+			err := dropChecks(root, []domain{{name: "x", checks: []string{"a"}}}, &p)
+			require.ErrorIs(t, err, errRead)
+			require.ErrorIs(t, err, checksdecl.ErrNoChecks)
+			assert.Empty(t, p.writes)
+			assert.Empty(t, p.droppedChecks)
+		})
+
+		// required-check-lint と ci-gate line は、線の検証の検査が無い宣言を ErrNoChecks で落とす。
+		t.Run("外すと線の検証が走らせる検査が0件になるなら誤りにする", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{checksdecl.File: `{"checks": [
+	{"name": "a", "workflow": "a.yaml", "paths": [], "scope": "tree", "required": true},
+	{"name": "c", "workflow": "c.yaml", "paths": [], "scope": "change", "required": true},
+	{"name": "info", "workflow": "info.yaml", "paths": [], "scope": "tree", "required": false}
+]}`})
+			p := plan{writes: map[string]string{}}
+			err := dropChecks(root, []domain{{name: "x", checks: []string{"a"}}}, &p)
+			require.ErrorIs(t, err, checksdecl.ErrNoChecks)
+			assert.Empty(t, p.writes)
+			assert.Empty(t, p.droppedChecks)
 		})
 	})
 }
