@@ -1022,6 +1022,13 @@ func checkAuditWriter(o options, c *client, w io.Writer) error {
 		return err
 	}
 
+	// 受けの Bucket は、Config の配信元が在るときだけ在る（audit-evidence/ADR-0106 決定1）。
+	if d.configSources > 0 {
+		if err := checkConfigReplica(c, r, w, v, d.days); err != nil {
+			return err
+		}
+	}
+
 	if err := checkAuditAlarm(c, r, v, "OK", "書き手の配信の後"); err != nil {
 		return err
 	}
@@ -1091,6 +1098,89 @@ func checkAuditObjectRetention(c *client, r *report, v auditVault, prefix string
 	want := created.AddDate(0, 0, days)
 	r.check(ret.Retention.Mode == auditRetentionMode, "object の保持の mode が "+auditRetentionMode)
 	r.check(until.Sub(want).Abs() < auditRetentionSlack, fmt.Sprintf("object の保持の期限が、作成から %d 日（env の root の retention_days）", days))
+
+	return nil
+}
+
+// auditLandingPrefix は、受けの Bucket の複製のルールが保管庫へ送る key の接頭辞。
+const auditLandingPrefix = "AWSLogs/"
+
+// checkConfigReplica は、受けの Bucket の auditLandingPrefix の下の key の辞書順で最初の object を読み、保管庫の同じ key に
+// replica が在り、COMPLIANCE の保持が、受けの Bucket での作成から days 日以上付くことを確かめる。
+// 保持の起点は保証しないので（audit-evidence/ADR-0106 の検証方法）、受けの Bucket での作成からの差を確認にせず出す。
+// key とアカウント ID は出力に載せない。
+func checkConfigReplica(c *client, r *report, w io.Writer, v auditVault, days int) error {
+	var list struct {
+		KeyCount *int `json:"KeyCount"`
+		Contents []struct {
+			Key          string `json:"Key"`
+			LastModified string `json:"LastModified"`
+		} `json:"Contents"`
+	}
+
+	if err := c.read(&list, "s3api", "list-objects-v2", "--bucket", v.landing, "--prefix", auditLandingPrefix, "--max-keys", "1", "--no-paginate"); err != nil {
+		return auditQuiet("s3api list-objects-v2", err)
+	}
+
+	if list.KeyCount == nil || *list.KeyCount != len(list.Contents) || *list.KeyCount > 1 {
+		return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: KeyCount と Contents を読めません")
+	}
+
+	r.check(len(list.Contents) == 1, "Config が受けの Bucket に配信した object が在る（"+auditLandingPrefix+" の下）")
+
+	if len(list.Contents) == 0 {
+		return nil
+	}
+
+	obj := list.Contents[0]
+
+	created, err := time.Parse(time.RFC3339Nano, obj.LastModified)
+	if err != nil || !strings.HasPrefix(obj.Key, auditLandingPrefix) || obj.Key == auditLandingPrefix {
+		return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: object の key か LastModified を読めません")
+	}
+
+	var ret struct {
+		Retention *struct {
+			Mode  string `json:"Mode"`
+			Until string `json:"RetainUntilDate"`
+		} `json:"Retention"`
+	}
+
+	// replica が無ければ NoSuchKey、在って保持が無ければ NoSuchObjectLockConfiguration で失敗する。
+	err = c.read(&ret, "s3api", "get-object-retention", "--bucket", v.bucket, "--key", obj.Key)
+	absent := xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchKey")
+	unlocked := xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchObjectLockConfiguration")
+
+	if err != nil && !absent && !unlocked {
+		return auditQuiet("s3api get-object-retention", err)
+	}
+
+	r.check(!absent, "保管庫の同じ key に replica が在る")
+
+	if absent {
+		return nil
+	}
+
+	found := err == nil
+	if found && ret.Retention == nil {
+		return xerrors.Wrap(errAWSResponse, "s3api get-object-retention: Retention がありません")
+	}
+
+	r.check(found, "保管庫の同じ key の replica に保持が付く")
+
+	if !found {
+		return nil
+	}
+
+	until, err := time.Parse(time.RFC3339Nano, ret.Retention.Until)
+	if err != nil {
+		return xerrors.Wrap(errAWSResponse, "s3api get-object-retention: RetainUntilDate を読めません")
+	}
+
+	origin := until.AddDate(0, 0, -days).Sub(created)
+	r.check(ret.Retention.Mode == auditRetentionMode, "replica の保持の mode が "+auditRetentionMode)
+	r.check(origin > -auditRetentionSlack, fmt.Sprintf("replica の保持の期限が、受けの Bucket での作成から %d 日以上（env の root の retention_days）", days))
+	fmt.Fprintf(w, "  replica の保持の起点: 受けの Bucket での作成から %s\n", origin.Round(time.Second))
 
 	return nil
 }
