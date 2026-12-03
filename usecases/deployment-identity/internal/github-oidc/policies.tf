@@ -342,7 +342,17 @@ locals {
     { Sid = "ManageWorkloadAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:PutMetricAlarm"], Resource = local.workload_alarm_arns },
   ])
   baseline_account_manage_statements = concat([
-    { Sid = "PutAlternateContact", Effect = "Allow", Action = "account:PutAlternateContact", Resource = local.account_arn, Condition = { StringEquals = { "account:AlternateContactTypes" = "SECURITY" } } },
+    # AlternateContactTypes は一覧のキーで、StringEquals は成り立たない。ForAllValues は空の一覧にも成り立つので、Null を外さない（決定4）。
+    {
+      Sid      = "PutAlternateContact"
+      Effect   = "Allow"
+      Action   = "account:PutAlternateContact"
+      Resource = local.account_arn
+      Condition = {
+        "ForAllValues:StringEquals" = { "account:AlternateContactTypes" = "SECURITY" }
+        Null                        = { "account:AlternateContactTypes" = "false" }
+      }
+    },
     { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
     { Sid = "CreateAnalyzerServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.analyzer_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "access-analyzer.amazonaws.com" } } },
     # PutConfigurationRecorder は、recorder の role を渡す PassRole を要する（Service Authorization Reference の依存の Action）。
