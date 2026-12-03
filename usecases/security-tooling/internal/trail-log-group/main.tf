@@ -61,8 +61,8 @@ resource "aws_cloudwatch_metric_alarm" "this" {
 
   alarm_name          = each.value.name
   alarm_description   = "組織の trail の Log Group に、${each.key} の事象が記録されました。誰がどこで行ったかは CloudTrail で読みます。"
-  namespace           = each.value.metric_transformation[0].namespace
-  metric_name         = each.value.metric_transformation[0].name
+  namespace           = aws_cloudwatch_log_metric_filter.this[each.key].metric_transformation[0].namespace
+  metric_name         = aws_cloudwatch_log_metric_filter.this[each.key].metric_transformation[0].name
   statistic           = "Sum"
   period              = 60
   evaluation_periods  = 1
