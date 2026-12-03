@@ -797,3 +797,45 @@ run "read_write_objects_only" {
     error_message = "固定の object だけの read-write の文が、StringLike でその object に限っていません。"
   }
 }
+
+run "replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication", via = "s3-replication", access = "read", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication", via = "s3-replication", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "RolesViaS3ReplicationRead0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"] }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"] }
+        }
+      },
+      {
+        Sid       = "RolesViaS3ReplicationWrite0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"] }
+        Action    = ["kms:Encrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/*"] }
+        }
+      },
+    ]
+    error_message = "via が s3-replication の role の文が、複製元の接頭辞の復号と、複製先の接頭辞の暗号化と鍵の生成に分かれていません。"
+  }
+}

@@ -102,10 +102,11 @@
 
 メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` のそれぞれである。
 
-メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次の3つに限る。
+メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次に限る。
 
 - Chatbot への Slack の workspace の認可（下の手順1。アカウントごとに1回）
 - 購読の張り直し（`make setup-ops-notification-resubscribe`。下の手順8）
+- v1.0.0 まで、所有者が identity root と workload root を手元から plan して apply すること（[`organization-baseline.md`](organization-baseline.md) の 3.14） <!-- v1.0.0 で削除: #141 -->
 - 鍵と Topic の人手の削除。CI の apply の role はそれらの削除の権限を持たず、`plan.stateful_protection` も削除の plan を落とす。戻すときは、`conftest/plan/decl.json` の `stateful_protection.allow` に address と理由を足す Pull Request を経てから消す（鍵は削除の予約で、30日待つ）
 
 workload root を足す Pull Request の release への merge の前に行う。

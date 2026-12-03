@@ -21,12 +21,13 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// 管理アカウントの root を、所有者（人）が手元から break-glass の role の session で plan して apply する入口
-// （local.mk の local-plan-admin-* と local-apply-admin-*）の段。v1.0.0 まで、所有者だけが昇格を待たずに当てるための
-// 暫定の経路で、エージェントは起動しない。 v1.0.0 で削除: #141
+// 管理アカウントと security・log-archive の root を、所有者（人）が手元から、そのアカウントの break-glass の role の
+// session で plan して apply する入口（local.mk の local-plan-<env>-* と local-apply-<env>-*）の段。v1.0.0 まで、
+// 所有者だけが昇格を待たずに当てるための暫定の経路で、エージェントは起動しない。 v1.0.0 で削除: #141
 //
 //	plan の側は ci-prepare -mode local・local-tree・ci-init・ci-plan・ci-policy・local-seal の順で、CI の apply の入口と
-//	同じ段と Policy の名前空間を使う。ci-prepare は呼び出し元が break-glass の role の session でなければ init の前に落ちる。
+//	同じ段と Policy の名前空間を使う。ci-prepare は呼び出し元が break-glass の role の session でないか、そのアカウントに env の
+//	state Bucket が無ければ init の前に落ちる。
 //	apply の側は local-caller・local-verify・local-apply の順で、HEAD と作業ツリーの確認（git）を apply の直前に置き、
 //	保存した plan のファイルだけを apply する。plan のファイルの SHA-256 は ci-plan が plan を書いた段の中で残す。
 //	各段の確認は、それぞれの段の関数（localTreeStep・localSealStep・localVerifyStep・localCallerStep・localApplyStep）の doc が持つ。
@@ -68,7 +69,8 @@ var (
 	errLocalGit         = xerrors.New("❌ 作業ツリーと HEAD を git から決められません")
 	errLocalCaller      = xerrors.New("❌ 呼び出し元が、同じアカウントの break-glass の role の session ではありません")
 	errLocalStale       = xerrors.New("❌ plan の後に HEAD・作業ツリー・plan のファイルのどれかが変わりました。plan し直してください")
-	errLocalNotReady    = xerrors.New("❌ apply できる plan がありません（local-plan-admin-* を先に実行してください）")
+	errLocalNotReady    = xerrors.New("❌ apply できる plan がありません（local-plan-<env>-<root> を先に実行してください）")
+	errLocalAccount     = xerrors.New("❌ 呼び出し元のアカウントで、env の state Bucket を読めません。profile が env と別のアカウントの break-glass の role を指していないかと、上の aws の行を確かめてください")
 )
 
 // localGit は git の段を起動して stdout を返します。 v1.0.0 で削除: #141

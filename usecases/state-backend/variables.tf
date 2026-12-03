@@ -53,11 +53,10 @@ variable "bootstrap_executor_user_name" {
   }
 }
 
-# v1.0.0 まで、所有者が管理アカウントの identity root と workload root を手元から apply して、昇格の待ちを縮めるための
-# 一時の例外。repository-wide/ADR-0602 決定11（state への書き込みを CI の role に限る）と食い違うことを、所有者が承知の
-# うえで置いている（2026-12-01）。v1.0.0 でこの入力と、main.tf の break-glass の書き手と鍵の文を消す。 v1.0.0 で削除: #141
+# 所有者が手元から apply するための一時の例外。repository-wide/ADR-0602 決定11 と食い違う（README の break_glass_role_arn
+# の行）。 v1.0.0 で削除: #141
 variable "break_glass_role_arn" {
-  description = "管理アカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。鍵と同じアカウントの role でなければ、`modules/kms` の precondition が落とす。"
+  description = "state Bucket と同じアカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。鍵と同じアカウントの role でなければ、`modules/kms` の precondition が落とす。"
   type        = string
   default     = null
 
@@ -66,10 +65,9 @@ variable "break_glass_role_arn" {
     error_message = "break_glass_role_arn は IAM role の ARN にしてください。user・root・ワイルドカードは受けません。"
   }
 
-  # 管理アカウントの state Bucket にだけ置く。メンバーの state Bucket は break-glass の例外を持たない。
   validation {
-    condition     = var.break_glass_role_arn == null || var.env == "admin"
-    error_message = "break_glass_role_arn は env が admin のときだけ渡してください。"
+    condition     = var.break_glass_role_arn == null || contains(["admin", "security", "log-archive"], var.env)
+    error_message = "break_glass_role_arn は env が admin・security・log-archive のときだけ渡してください。"
   }
 
   # 同じ role を CI の役割と break-glass に渡すと、どちらの権限で走ったかを Bucket Policy と Key Policy から読めない。

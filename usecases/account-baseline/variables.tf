@@ -28,7 +28,7 @@ variable "env" {
 }
 
 variable "config_delivery" {
-  description = "AWS Config の配信先。ログ保管のアカウントの audit-evidence の `bucket_name` と、その鍵の ARN。sandbox では使わない。"
+  description = "AWS Config の配信先。ログ保管のアカウントの audit-evidence の Config の受けの Bucket の名前（`config_bucket_name`）と、証跡の鍵の ARN。sandbox では使わない。"
   type = object({
     bucket_name = string
     kms_key_arn = string

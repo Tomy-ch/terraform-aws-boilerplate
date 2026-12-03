@@ -481,7 +481,20 @@ vault_resources := {
 	"delivery": `^arn:aws:logs:\*:\*:delivery:\*$`,
 	"resource-policy": `^\*$`,
 	"alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-log-archive-audit\*$`, [vault_project]),
+	# Bucket と同じ pattern。例外の集合が違うので、種類を分ける。
+	"inventory": sprintf(`^arn:aws:s3:::%s-log-archive-audit-\*$`, [vault_project]),
+	"role": sprintf(`^arn:aws:iam::\*:role/%s-log-archive-audit-\*$`, [vault_project]),
+	"replication-role": sprintf(`^arn:aws:iam::\*:role/%s-log-archive-audit-cfg-replication$`, [vault_project]),
 }
+
+vault_ci_apply := sprintf("arn:aws:iam::*:role/%s-log-archive-ci-apply", [vault_project])
+
+vault_batch_replication := sprintf("arn:aws:iam::*:role/%s-log-archive-audit-cfg-batch-replication", [vault_project])
+
+# 例外にしてよい主体（audit-evidence/ADR-0105 決定2）。
+vault_exceptions(kind) := {vault_ci_apply, vault_batch_replication} if kind == "inventory"
+
+vault_exceptions(kind) := {vault_ci_apply} if kind != "inventory"
 
 vault_bucket_actions := {
 	"s3:allowvendedlogdeliveryforresource", "s3:deletebucket", "s3:deletebucketpolicy", "s3:deletebucketwebsite",
@@ -489,8 +502,7 @@ vault_bucket_actions := {
 	"s3:putbucketlogging", "s3:putbucketnotification", "s3:putbucketobjectlockconfiguration",
 	"s3:putbucketownershipcontrols", "s3:putbucketpolicy", "s3:putbucketpublicaccessblock", "s3:putbucketversioning",
 	"s3:putbucketwebsite", "s3:putencryptionconfiguration", "s3:putintelligenttieringconfiguration",
-	"s3:putinventoryconfiguration", "s3:putlifecycleconfiguration", "s3:putmetricsconfiguration",
-	"s3:putreplicationconfiguration",
+	"s3:putlifecycleconfiguration", "s3:putmetricsconfiguration", "s3:putreplicationconfiguration",
 }
 
 # Service Authorization Reference の resource の種類。DeleteDeliverySource は delivery-destination と載るので、両方で見る。
@@ -528,6 +540,18 @@ vault_required contains [a, "delivery"] if some a in {"logs:createdelivery", "lo
 
 vault_required contains [a, "resource-policy"] if some a in {"logs:deleteresourcepolicy", "logs:putresourcepolicy"}
 
+vault_required contains ["s3:putinventoryconfiguration", "inventory"]
+
+vault_required contains [a, "role"] if {
+	some a in {
+		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy",
+		"iam:detachrolepolicy", "iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
+		"iam:updaterole", "iam:updateroledescription",
+	}
+}
+
+vault_required contains ["iam:passrole", "replication-role"]
+
 vault_required contains [a, "alarm"] if {
 	some a in {
 		"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putlogalarm",
@@ -555,6 +579,9 @@ vault_denied contains [a, kind] if {
 	operators := object.keys(object.get(s, "Condition", {}))
 	count(operators - vault_operators(kind)) == 0
 	"ArnNotLike" in operators
+	every v in lib.as_array(s.Condition.ArnNotLike["aws:PrincipalArn"]) {
+		v in vault_exceptions(kind)
+	}
 	every op in {o | some k, o in vault_required_operator; k == kind} {
 		op in operators
 	}
@@ -573,14 +600,14 @@ deny contains msg if {
 	some s in statements("protect-log-vault")
 	some op, keys in object.get(s, "Condition", {})
 	not vault_condition_shape(op, keys)
-	msg := sprintf("[PLAN-ORG-11] protect-log-vault の条件 %s が、log-archive の CI の apply の role を外す形、保管庫の alias に限る形、log-archive のアカウントに限る形、sts:AssumeRoot の root のセッションを外す形のどれでもありません", [op])
+	msg := sprintf("[PLAN-ORG-11] protect-log-vault の条件 %s が、log-archive の CI の apply の role か Batch Replication の role を外す形、保管庫の alias に限る形、log-archive のアカウントに限る形、sts:AssumeRoot の root のセッションを外す形のどれでもありません", [op])
 }
 
 vault_condition_shape("ArnNotLike", keys) if {
 	object.keys(keys) == {"aws:PrincipalArn"}
 	count(lib.as_array(keys["aws:PrincipalArn"])) > 0
 	every v in lib.as_array(keys["aws:PrincipalArn"]) {
-		regex.match(`^arn:aws:iam::\*:role/[a-z0-9]+-log-archive-ci-apply$`, v)
+		vault_exception_shape(v)
 	}
 }
 
@@ -599,6 +626,10 @@ vault_condition_shape("StringEquals", keys) if {
 	is_string(log_archive_account_id)
 	lib.as_array(keys["aws:PrincipalAccount"]) == [log_archive_account_id]
 }
+
+vault_exception_shape(v) if regex.match(`^arn:aws:iam::\*:role/[a-z0-9]+-log-archive-ci-apply$`, v)
+
+vault_exception_shape(v) if v == vault_batch_replication
 
 deny contains msg if {
 	some env, a in accounts

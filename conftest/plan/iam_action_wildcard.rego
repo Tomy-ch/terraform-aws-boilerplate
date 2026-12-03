@@ -83,10 +83,11 @@ deny contains msg if {
 	msg := sprintf("[PLAN-IAM-04] %s: %s の %s が KMS の暗号操作 %s を IAM で許可しています。鍵の Key Policy で principal を名指してください", [r.document.path, r.document.address, r.document.attr, c])
 }
 
-# 宣言した permissions boundary の文書で、SNS か CloudWatch Logs を経た暗号操作だけを上限に置く文は外す。boundary は上限を
+# 宣言した permissions boundary の文書で、SNS か CloudWatch Logs か S3 を経た暗号操作だけを上限に置く文は外す。boundary は上限を
 # 置くだけで権限を与えず、暗号操作は Key Policy が名指す主体に限られる（deployment-identity/ADR-0201 決定16）。条件
 # StringEquals の kms:ViaService はすべて同じ1つのサービスの <service>.<region>.amazonaws.com、Action はそのサービスの組だけ、
-# Resource は鍵の ARN だけ。SNS の組は SNS Developer Guide の例、logs の組は CloudWatch Logs User Guide の例を列挙したもの。
+# Resource は鍵の ARN だけ。SNS の組は SNS Developer Guide の例、logs の組は CloudWatch Logs User Guide の例、s3 の組は
+# Amazon S3 User Guide「Troubleshooting replication」の複製の role の組（audit-evidence/ADR-0201 決定1）を列挙したもの。
 # instance ごとの boundary は、宣言の address を instance の接頭辞へ付け替えて読む（lib/instances.rego）。
 boundary_addresses := {lib.rebase(a, i) | some _, a in object.get(object.get(object.get(data.policy_plan, "deployment_identity", {}), "workload", {}), "boundaries", {}); some i in lib.instances}
 
@@ -96,6 +97,7 @@ via_service_actions := {
 		"kms:decrypt", "kms:describekey", "kms:encrypt", "kms:generatedatakey", "kms:generatedatakeypair",
 		"kms:generatedatakeypairwithoutplaintext", "kms:generatedatakeywithoutplaintext", "kms:reencryptfrom", "kms:reencryptto",
 	},
+	"s3": {"kms:decrypt", "kms:encrypt", "kms:generatedatakey"},
 }
 
 boundary_via_service(r, s) if {

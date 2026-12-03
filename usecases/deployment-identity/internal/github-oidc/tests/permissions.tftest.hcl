@@ -948,11 +948,14 @@ run "policies" {
   assert {
     condition = jsondecode(aws_iam_policy.workload_2.policy).Statement == [
       {
-        Sid       = "PutAlternateContact"
-        Effect    = "Allow"
-        Action    = "account:PutAlternateContact"
-        Resource  = "arn:aws:account::123456789012:account"
-        Condition = { StringEquals = { "account:AlternateContactTypes" = "SECURITY" } }
+        Sid      = "PutAlternateContact"
+        Effect   = "Allow"
+        Action   = "account:PutAlternateContact"
+        Resource = "arn:aws:account::123456789012:account"
+        Condition = {
+          "ForAllValues:StringEquals" = { "account:AlternateContactTypes" = "SECURITY" }
+          Null                        = { "account:AlternateContactTypes" = "false" }
+        }
       },
       {
         Sid       = "CreateConfigServiceLinkedRole"
@@ -1675,8 +1678,8 @@ run "policies" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.security_tooling) == 0 && length(aws_iam_policy.security_tooling_read) == 0 && keys(aws_iam_policy.boundary) == ["ops-notification"]
-    error_message = "admin に、security-tooling の policy か boundary が作られています。"
+    condition     = length(aws_iam_policy.security_tooling) == 0 && length(aws_iam_policy.security_tooling_read) == 0 && length(aws_iam_policy.audit_evidence) == 0 && keys(aws_iam_policy.boundary) == ["ops-notification"]
+    error_message = "admin に、security-tooling か audit-evidence の policy か boundary が作られています。"
   }
 }
 
@@ -1816,6 +1819,7 @@ run "accepts_single_letter_break_glass_role_name_in_admin" {
 run "policy_length" {
   command = apply
   # 前の run の state を引き継ぐと、作成済みの OIDC provider に override が効かず、mock の短い ARN で数えてしまう。
+  # 以降の policy_length* の run も、同じ理由で state_key を run ごとに分ける。
   state_key = "policy_length"
 
   variables {
@@ -1973,6 +1977,7 @@ run "policy_length" {
         workload_3            = [aws_iam_policy.workload_3]
         security_tooling      = aws_iam_policy.security_tooling
         security_tooling_read = aws_iam_policy.security_tooling_read
+        audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -1984,14 +1989,12 @@ run "policy_length" {
 }
 
 run "policy_length_outside_admin" {
-  command = apply
-  # state_key を分ける理由は policy_length と同じ。
+  command   = apply
   state_key = "policy_length_outside_admin"
 
-  # 最も長い組成（Object Lock の文と DescribeOrganization を持つ env）を測っていることを確かめる。
   assert {
-    condition     = contains([for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid], "PutWorkloadObjectLock") && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "DescribeOrganization")
-    error_message = "境界の入力の env で、workload-3 に Object Lock の文が、workload-read-2 に DescribeOrganization の文がありません。"
+    condition     = contains([for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid], "PutWorkloadObjectLock") && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "DescribeOrganization") && length(aws_iam_policy.audit_evidence) == 1 && keys(aws_iam_policy.boundary) == ["audit-evidence", "ops-notification"]
+    error_message = "境界の入力の env で、workload-3 に Object Lock の文が、workload-read-2 に DescribeOrganization の文が、audit-evidence の policy と boundary がありません。"
   }
 
   variables {
@@ -2086,8 +2089,8 @@ run "policy_length_outside_admin" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.boundary) == 1 && length(aws_iam_policy.workload.policy) <= 6144 && length(aws_iam_policy.workload_read.policy) <= 6144 && length(aws_iam_policy.workload_2.policy) <= 6144 && length(aws_iam_policy.workload_read_2.policy) <= 6144 && length(aws_iam_policy.workload_3.policy) <= 6144
-    error_message = "apply の role の workload の policy が 6,144 文字を超えているか、boundary の数が1つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_policy.boundary) == 2 && length(aws_iam_policy.workload.policy) <= 6144 && length(aws_iam_policy.workload_read.policy) <= 6144 && length(aws_iam_policy.workload_2.policy) <= 6144 && length(aws_iam_policy.workload_read_2.policy) <= 6144 && length(aws_iam_policy.workload_3.policy) <= 6144
+    error_message = "apply の role の workload の policy が 6,144 文字を超えているか、boundary の数が2つではありません。測る policy を見直してください。"
   }
 
   assert {
@@ -2112,6 +2115,7 @@ run "policy_length_outside_admin" {
         workload_3            = [aws_iam_policy.workload_3]
         security_tooling      = aws_iam_policy.security_tooling
         security_tooling_read = aws_iam_policy.security_tooling_read
+        audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2124,8 +2128,7 @@ run "policy_length_outside_admin" {
 
 # 既定と違う partition とアカウントを与え、入力を読んだかを区別する。
 run "policy_length_aws" {
-  command = apply
-  # state_key を分ける理由は policy_length と同じ。
+  command   = apply
   state_key = "policy_length_aws"
 
   variables {
@@ -2304,6 +2307,7 @@ run "policy_length_aws" {
         workload_3            = [aws_iam_policy.workload_3]
         security_tooling      = aws_iam_policy.security_tooling
         security_tooling_read = aws_iam_policy.security_tooling_read
+        audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2325,13 +2329,12 @@ run "policy_length_aws" {
 }
 
 run "policy_length_outside_admin_aws" {
-  command = apply
-  # state_key を分ける理由は policy_length と同じ。
+  command   = apply
   state_key = "policy_length_outside_admin_aws"
 
   assert {
-    condition     = contains([for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid], "PutWorkloadObjectLock") && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "DescribeOrganization")
-    error_message = "境界の入力の env で、workload-3 に Object Lock の文が、workload-read-2 に DescribeOrganization の文がありません。"
+    condition     = contains([for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid], "PutWorkloadObjectLock") && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "DescribeOrganization") && length(aws_iam_policy.audit_evidence) == 1 && keys(aws_iam_policy.boundary) == ["audit-evidence", "ops-notification"]
+    error_message = "境界の入力の env で、workload-3 に Object Lock の文が、workload-read-2 に DescribeOrganization の文が、audit-evidence の policy と boundary がありません。"
   }
 
   variables {
@@ -2425,8 +2428,8 @@ run "policy_length_outside_admin_aws" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.boundary) == 1 && length(aws_iam_policy.workload.policy) <= 6144 && length(aws_iam_policy.workload_read.policy) <= 6144 && length(aws_iam_policy.workload_2.policy) <= 6144 && length(aws_iam_policy.workload_read_2.policy) <= 6144 && length(aws_iam_policy.workload_3.policy) <= 6144
-    error_message = "apply の role の workload の policy が 6,144 文字を超えているか、boundary の数が1つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_policy.boundary) == 2 && length(aws_iam_policy.workload.policy) <= 6144 && length(aws_iam_policy.workload_read.policy) <= 6144 && length(aws_iam_policy.workload_2.policy) <= 6144 && length(aws_iam_policy.workload_read_2.policy) <= 6144 && length(aws_iam_policy.workload_3.policy) <= 6144
+    error_message = "apply の role の workload の policy が 6,144 文字を超えているか、boundary の数が2つではありません。測る policy を見直してください。"
   }
 
   assert {
@@ -2465,6 +2468,7 @@ run "policy_length_outside_admin_aws" {
         workload_3            = [aws_iam_policy.workload_3]
         security_tooling      = aws_iam_policy.security_tooling
         security_tooling_read = aws_iam_policy.security_tooling_read
+        audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2486,11 +2490,9 @@ run "policy_length_outside_admin_aws" {
 }
 
 run "policy_length_security" {
-  command = apply
-  # state_key を分ける理由は policy_length と同じ。
+  command   = apply
   state_key = "policy_length_security"
 
-  # security だけが持つ policy と boundary を測っていることを確かめる。
   assert {
     condition     = length(aws_iam_policy.security_tooling) == 1 && length(aws_iam_policy.security_tooling_read) == 1 && keys(aws_iam_policy.boundary) == ["ops-notification", "security-tooling"] && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "DescribeOrganization")
     error_message = "境界の入力の env で、security-tooling の2つの policy と boundary か、workload-read-2 の DescribeOrganization の文がありません。"
@@ -2614,6 +2616,7 @@ run "policy_length_security" {
         workload_3            = [aws_iam_policy.workload_3]
         security_tooling      = aws_iam_policy.security_tooling
         security_tooling_read = aws_iam_policy.security_tooling_read
+        audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -2625,11 +2628,9 @@ run "policy_length_security" {
 }
 
 run "policy_length_security_aws" {
-  command = apply
-  # state_key を分ける理由は policy_length と同じ。
+  command   = apply
   state_key = "policy_length_security_aws"
 
-  # security だけが持つ policy と boundary を測っていることを確かめる。
   assert {
     condition     = length(aws_iam_policy.security_tooling) == 1 && length(aws_iam_policy.security_tooling_read) == 1 && keys(aws_iam_policy.boundary) == ["ops-notification", "security-tooling"] && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "DescribeOrganization")
     error_message = "境界の入力の env で、security-tooling の2つの policy と boundary か、workload-read-2 の DescribeOrganization の文がありません。"
@@ -2766,6 +2767,7 @@ run "policy_length_security_aws" {
         workload_3            = [aws_iam_policy.workload_3]
         security_tooling      = aws_iam_policy.security_tooling
         security_tooling_read = aws_iam_policy.security_tooling_read
+        audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
@@ -3202,8 +3204,8 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.security_tooling) == 0 && length(aws_iam_policy.security_tooling_read) == 0 && keys(aws_iam_policy.boundary) == ["ops-notification"] && keys(output.permissions_boundary_arns) == ["ops-notification"]
-    error_message = "dev に、security-tooling の policy か boundary が作られています。"
+    condition     = length(aws_iam_policy.security_tooling) == 0 && length(aws_iam_policy.security_tooling_read) == 0 && length(aws_iam_policy.audit_evidence) == 0 && keys(aws_iam_policy.boundary) == ["ops-notification"] && keys(output.permissions_boundary_arns) == ["ops-notification"]
+    error_message = "dev に、security-tooling か audit-evidence の policy か boundary が作られています。"
   }
 
   assert {
@@ -3510,13 +3512,110 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.security_tooling) == 0 && length(aws_iam_policy.security_tooling_read) == 0 && keys(aws_iam_policy.boundary) == ["ops-notification"] && keys(output.permissions_boundary_arns) == ["ops-notification"]
-    error_message = "log-archive に、security-tooling の policy か boundary が作られています。"
+    condition     = length(aws_iam_policy.security_tooling) == 0 && length(aws_iam_policy.security_tooling_read) == 0 && keys(aws_iam_policy.boundary) == ["audit-evidence", "ops-notification"] && keys(output.permissions_boundary_arns) == ["audit-evidence", "ops-notification"]
+    error_message = "log-archive に、security-tooling の policy か boundary が作られているか、audit-evidence の boundary がありません。"
   }
 
   assert {
-    condition     = jsonencode(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns)) == jsonencode(["arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-identity-manage"]) && jsonencode(tolist(aws_iam_role_policy_attachments_exclusive.this["apply"].policy_arns)) == jsonencode(["arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-2", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-3", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-read", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-read-2"])
-    error_message = "log-archive の apply-identity の role の managed policy が manage の policy だけでないか、apply の role の managed policy が workload の policy だけになっていません。"
+    condition     = jsonencode(tolist(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns)) == jsonencode(["arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-identity-manage"]) && jsonencode(tolist(aws_iam_role_policy_attachments_exclusive.this["apply"].policy_arns)) == jsonencode(["arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-audit-evidence", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-2", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-3", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-read", "arn:aws:iam::123456789012:policy/${var.name_prefix}-ci-apply-workload-read-2"])
+    error_message = "log-archive の apply-identity の role の managed policy が manage の policy だけでないか、apply の role の managed policy が workload と audit-evidence の policy になっていません。"
+  }
+}
+
+# log-archive と sandbox だけが audit-evidence の policy と boundary を持つ（deployment-identity/ADR-0201 決定13-17、
+# audit-evidence/ADR-0106 決定4・8）。
+run "audit_evidence_in_log_archive" {
+  command = apply
+
+  variables {
+    name_prefix                  = "tabp-log-archive"
+    env                          = "log-archive"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.audit_evidence[0].policy).Statement == [
+      { Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = "arn:aws:s3:::tabp-log-archive-audit-cfg-*" },
+      {
+        Sid    = "ManageBoundedRoles"
+        Effect = "Allow"
+        Action = [
+          "iam:CreateRole",
+          "iam:DeleteRole",
+          "iam:DeleteRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:PutRolePermissionsBoundary",
+          "iam:PutRolePolicy",
+          "iam:UpdateAssumeRolePolicy",
+          "iam:UpdateRole",
+          "iam:UpdateRoleDescription",
+        ]
+        Resource  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-*"]
+        Condition = { StringEquals = { "iam:PermissionsBoundary" = ["arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence"] } }
+      },
+      {
+        Sid       = "PassWorkloadRoles"
+        Effect    = "Allow"
+        Action    = "iam:PassRole"
+        Resource  = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"]
+        Condition = { StringEquals = { "iam:PassedToService" = ["s3.amazonaws.com"] } }
+      },
+    ] && aws_iam_policy.audit_evidence[0].name == "tabp-log-archive-ci-apply-audit-evidence"
+    error_message = "audit-evidence の管理の policy が、受けの Bucket の複製のルールの書き込みと、audit-evidence の接頭辞と boundary に限った role の書き込みと、複製の role だけの S3 への PassRole になっていません。"
+  }
+
+  # 受けの Bucket の複製のルールの読み取りは、共有の読み取りの policy の Bucket の文が持つ。
+  assert {
+    condition = alltrue([
+      for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : contains(st.Action, "s3:GetReplicationConfiguration") && st.Resource == "arn:aws:s3:::tabp-log-archive-*" if st.Sid == "ReadWorkloadBuckets"
+    ]) && contains([for st in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : st.Sid], "ReadWorkloadBuckets")
+    error_message = "plan と apply の role の読み取りの policy が、name_prefix の Bucket の複製のルールの読み取りを持っていません。"
+  }
+
+  assert {
+    condition = (
+      { for k, p in aws_iam_policy.boundary : k => p.name } == { "audit-evidence" = "tabp-log-archive-ci-boundary-audit-evidence", "ops-notification" = "tabp-log-archive-ci-boundary-ops-notification" } &&
+      jsondecode(aws_iam_policy.boundary["audit-evidence"].policy).Statement == concat(
+        [
+          { Sid = "LandingBuckets", Effect = "Allow", Action = ["s3:GetReplicationConfiguration", "s3:ListBucket", "s3:PutInventoryConfiguration"], Resource = "arn:aws:s3:::tabp-log-archive-audit-cfg-*" },
+          {
+            Sid      = "LandingObjects"
+            Effect   = "Allow"
+            Action   = ["s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl", "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging", "s3:InitiateReplication"]
+            Resource = "arn:aws:s3:::tabp-log-archive-audit-cfg-*/*"
+          },
+          { Sid = "ReplicateToVault", Effect = "Allow", Action = ["s3:ReplicateObject", "s3:ReplicateTags"], Resource = "arn:aws:s3:::tabp-log-archive-audit-123456789012-*/AWSLogs/*/Config/*" },
+          {
+            Sid       = "UseKeysViaS3"
+            Effect    = "Allow"
+            Action    = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"]
+            Resource  = ["arn:aws:kms:ap-northeast-1:123456789012:key/*", "arn:aws:kms:us-east-1:123456789012:key/*"]
+            Condition = { StringEquals = { "kms:ViaService" = ["s3.ap-northeast-1.amazonaws.com", "s3.us-east-1.amazonaws.com"] } }
+          },
+        ],
+        [for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st if st.Effect == "Deny"],
+      ) &&
+      output.permissions_boundary_arns == { "audit-evidence" = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence", "ops-notification" = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-ops-notification" }
+    )
+    error_message = "log-archive の audit-evidence の boundary が、受けの Bucket の読み取りと inventory の書き込み、受けの object の複製の読み取りと Batch Replication の開始、保管庫の Config の prefix への複製、S3 を経た鍵の利用と、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
+  }
+
+  assert {
+    condition = [
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyWorkloadPolicy"]),
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachPlanReadPolicy"]),
+      ] == [
+      { ArnEquals = { "iam:PolicyARN" = [for n in ["workload", "workload-read", "workload-2", "workload-read-2", "workload-3", "audit-evidence"] : "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-${n}"] } },
+      { ArnEquals = { "iam:PolicyARN" = [for n in ["workload-read", "workload-read-2"] : "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-apply-${n}"] } },
+    ]
+    error_message = "log-archive で apply-identity が付けてよい policy に、audit-evidence の管理（apply だけ）が足されていないか、ほかの policy が変わっています。"
+  }
+
+  assert {
+    condition     = [aws_iam_role_policy_attachment.audit_evidence[0].role, aws_iam_role_policy_attachment.audit_evidence[0].policy_arn] == [aws_iam_role.this["apply"].name, aws_iam_policy.audit_evidence[0].arn]
+    error_message = "audit-evidence の管理の policy が apply の role に付いていません。"
   }
 }
 
@@ -3714,6 +3813,11 @@ run "storage_permissions_in_sandbox" {
   assert {
     condition     = [for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid] == ["CreateWorkloadBuckets", "ConfigureWorkloadBuckets", "PutWorkloadObjectLock", "ManageWorkloadLogGroups", "ManageWorkloadLogDeliveries", "PutLogResourcePolicies", "DeleteLogResourcePolicies", "ManageWorkloadAlarms"]
     error_message = "sandbox の workload-3 の文が、Object Lock の既定の保持の書き込みを含む S3 の Bucket・CloudWatch Logs・metric alarm の管理になっていません。"
+  }
+
+  assert {
+    condition     = aws_iam_policy.audit_evidence[0].name == "tabp-sandbox-ci-apply-audit-evidence" && { for k, p in aws_iam_policy.boundary : k => p.name } == { "audit-evidence" = "tabp-sandbox-ci-boundary-audit-evidence", "ops-notification" = "tabp-sandbox-ci-boundary-ops-notification" }
+    error_message = "sandbox に、audit-evidence の管理の policy と boundary がありません。"
   }
 }
 

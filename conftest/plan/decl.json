@@ -352,12 +352,17 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]"
+        ],
+        "log-archive": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]"
         ]
       },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
       },
       "customer_managed_policies": [
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2",
@@ -400,7 +405,8 @@
         "security_tooling_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]",
         "boundaries": {
           "ops-notification": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]",
-          "security-tooling": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]"
+          "security-tooling": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]",
+          "audit-evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]"
         },
         "usecases": {
           "ops-notification": {
@@ -414,6 +420,12 @@
             "prefix": "sec-",
             "passed_to_services": [
               "cloudtrail.amazonaws.com"
+            ]
+          },
+          "audit-evidence": {
+            "prefix": "audit-",
+            "passed_to_services": [
+              "s3.amazonaws.com"
             ]
           }
         },
@@ -430,7 +442,8 @@
           "DenyLockoutSafetyBypass",
           "DenyBootstrapAnomalyDetectionChange",
           "DenyBaselineOutsideRegions"
-        ]
+        ],
+        "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]"
       }
     },
     "security_group_ingress": {
@@ -471,8 +484,15 @@
         "workload_unlock_role"
       ],
       "break_glass": {
-        "root": "admin-identity",
+        "exception_roots": [
+          "admin-identity",
+          "security-identity",
+          "log-archive-identity"
+        ],
+        "role_root": "admin-identity",
         "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",
+        "name": "tabp-break-glass",
+        "path": "/break-glass/",
         "roots": [
           "apply_identity_role",
           "apply_role"
@@ -924,6 +944,7 @@
           {"target": "module.ops_notification.module.kms.aws_kms_key.this", "policy": "module.ops_notification.module.kms.aws_kms_key_policy.this"},
           {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
           {"target": "module.audit_evidence.module.archive.aws_s3_bucket.this", "policy": "module.audit_evidence.module.archive.aws_s3_bucket_policy.this"},
+          {"target": "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this", "policy": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this"},
           {"target": "module.audit_evidence.module.archive_key.aws_kms_key.this", "policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this"},
           {"target": "module.audit_evidence.module.access_log_key.aws_kms_key.this", "policy": "module.audit_evidence.module.access_log_key.aws_kms_key_policy.this"}
         ]
@@ -952,7 +973,10 @@
       "object_lock_configuration": "module.audit_evidence.module.archive.aws_s3_bucket_object_lock_configuration.this",
       "lifecycle_configuration": "module.audit_evidence.module.archive.aws_s3_bucket_lifecycle_configuration.this",
       "key_policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this",
-      "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled"
+      "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled",
+      "landing_bucket": "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this",
+      "landing_bucket_policy": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this",
+      "replication_configuration": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_replication_configuration.this"
     },
     "security_tooling": {
       "trail": "module.security_tooling.module.organization_trail.aws_cloudtrail.this",

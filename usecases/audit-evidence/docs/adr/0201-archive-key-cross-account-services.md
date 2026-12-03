@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Scope: audit-evidence
-- Related: repository-wide/ADR-0301, repository-wide/ADR-0402, audit-evidence/ADR-0102
+- Related: repository-wide/ADR-0301, repository-wide/ADR-0402, audit-evidence/ADR-0102, audit-evidence/ADR-0106
 
 ## Context
 
@@ -19,7 +19,7 @@ AWS KMS API Reference の DescribeKey は「To specify a KMS key in a different 
 
 ## Decision
 
-1. 証跡の鍵はこのユースケースが `modules/kms` で持つ。Key Policy の CloudTrail の文と Config の文は `modules/kms` の `users.services.cloudtrail`（trail の ARN）と `users.services.config`（アカウントの ID）が組む。
+1. 証跡の鍵はこのユースケースが `modules/kms` で持つ。Key Policy の CloudTrail の文と Config の文は `modules/kms` の `users.services.cloudtrail`（trail の ARN）と `users.services.config`（アカウントの ID）が組む。Config の複製の role（audit-evidence/ADR-0106 決定4）の文は `users.roles` の `via = "s3-replication"` が組み、`kms:ViaService` を S3 に限る。復号の `kms:Decrypt` は暗号化コンテキスト `kms:EncryptionContext:aws:s3:arn` を受けの Bucket の `AWSLogs/` の下に、暗号化の `kms:Encrypt`・`kms:GenerateDataKey` は保管庫の `AWSLogs/<Config のアカウント>/Config/` の下に限る。Action の組は Amazon S3 User Guide「Troubleshooting replication」に依る。
 2. CloudTrail の暗号化コンテキストの条件は、trail の ARN の完全一致にする。CloudTrail の文書の例（アカウント単位の wildcard）より狭い。
 3. `conftest/plan/decl.json` の `kms_key_policy.cross_account_sources` に、鍵の外のアカウントの要求元を受ける Key Policy の address と、受けるサービスを宣言する。`PLAN-KMS-05` は、宣言した Key Policy の、宣言したサービスだけを principal に持つ文に限って、固定の値（repository-wide/ADR-0402 決定20）の、アカウントの ID か、アカウントの欄を持つ同じ partition の ARN を受ける。
 4. アクセスログの Log Group は、証跡の鍵と別の鍵で暗号化する。
