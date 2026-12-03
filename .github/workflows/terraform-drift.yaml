@@ -650,6 +650,91 @@ jobs:
             chatbot.us-west-2.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
+            access-analyzer.ap-northeast-1.amazonaws.com
+            access-analyzer.ap-northeast-2.amazonaws.com
+            access-analyzer.ap-northeast-3.amazonaws.com
+            access-analyzer.ap-south-1.amazonaws.com
+            access-analyzer.ap-southeast-1.amazonaws.com
+            access-analyzer.ap-southeast-2.amazonaws.com
+            access-analyzer.ca-central-1.amazonaws.com
+            access-analyzer.eu-central-1.amazonaws.com
+            access-analyzer.eu-north-1.amazonaws.com
+            access-analyzer.eu-west-1.amazonaws.com
+            access-analyzer.eu-west-2.amazonaws.com
+            access-analyzer.eu-west-3.amazonaws.com
+            access-analyzer.sa-east-1.amazonaws.com
+            access-analyzer.us-east-1.amazonaws.com
+            access-analyzer.us-east-2.amazonaws.com
+            access-analyzer.us-west-1.amazonaws.com
+            access-analyzer.us-west-2.amazonaws.com
+            config.ap-northeast-1.amazonaws.com
+            config.ap-northeast-2.amazonaws.com
+            config.ap-northeast-3.amazonaws.com
+            config.ap-south-1.amazonaws.com
+            config.ap-southeast-1.amazonaws.com
+            config.ap-southeast-2.amazonaws.com
+            config.ca-central-1.amazonaws.com
+            config.eu-central-1.amazonaws.com
+            config.eu-north-1.amazonaws.com
+            config.eu-west-1.amazonaws.com
+            config.eu-west-2.amazonaws.com
+            config.eu-west-3.amazonaws.com
+            config.sa-east-1.amazonaws.com
+            config.us-east-1.amazonaws.com
+            config.us-east-2.amazonaws.com
+            config.us-west-1.amazonaws.com
+            config.us-west-2.amazonaws.com
+            ec2.ap-northeast-1.amazonaws.com
+            ec2.ap-northeast-2.amazonaws.com
+            ec2.ap-northeast-3.amazonaws.com
+            ec2.ap-south-1.amazonaws.com
+            ec2.ap-southeast-1.amazonaws.com
+            ec2.ap-southeast-2.amazonaws.com
+            ec2.ca-central-1.amazonaws.com
+            ec2.eu-central-1.amazonaws.com
+            ec2.eu-north-1.amazonaws.com
+            ec2.eu-west-1.amazonaws.com
+            ec2.eu-west-2.amazonaws.com
+            ec2.eu-west-3.amazonaws.com
+            ec2.sa-east-1.amazonaws.com
+            ec2.us-east-1.amazonaws.com
+            ec2.us-east-2.amazonaws.com
+            ec2.us-west-1.amazonaws.com
+            ec2.us-west-2.amazonaws.com
+            elasticmapreduce.ap-northeast-1.amazonaws.com
+            elasticmapreduce.ap-northeast-2.amazonaws.com
+            elasticmapreduce.ap-northeast-3.amazonaws.com
+            elasticmapreduce.ap-south-1.amazonaws.com
+            elasticmapreduce.ap-southeast-1.amazonaws.com
+            elasticmapreduce.ap-southeast-2.amazonaws.com
+            elasticmapreduce.ca-central-1.amazonaws.com
+            elasticmapreduce.eu-central-1.amazonaws.com
+            elasticmapreduce.eu-north-1.amazonaws.com
+            elasticmapreduce.eu-west-1.amazonaws.com
+            elasticmapreduce.eu-west-2.amazonaws.com
+            elasticmapreduce.eu-west-3.amazonaws.com
+            elasticmapreduce.sa-east-1.amazonaws.com
+            elasticmapreduce.us-east-1.amazonaws.com
+            elasticmapreduce.us-east-2.amazonaws.com
+            elasticmapreduce.us-west-1.amazonaws.com
+            elasticmapreduce.us-west-2.amazonaws.com
+            ssm.ap-northeast-2.amazonaws.com
+            ssm.ap-northeast-3.amazonaws.com
+            ssm.ap-south-1.amazonaws.com
+            ssm.ap-southeast-1.amazonaws.com
+            ssm.ap-southeast-2.amazonaws.com
+            ssm.ca-central-1.amazonaws.com
+            ssm.eu-central-1.amazonaws.com
+            ssm.eu-north-1.amazonaws.com
+            ssm.eu-west-1.amazonaws.com
+            ssm.eu-west-2.amazonaws.com
+            ssm.eu-west-3.amazonaws.com
+            ssm.sa-east-1.amazonaws.com
+            ssm.us-east-1.amazonaws.com
+            ssm.us-east-2.amazonaws.com
+            ssm.us-west-1.amazonaws.com
+            ssm.us-west-2.amazonaws.com
+            account.us-east-1.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -735,6 +820,91 @@ jobs:
             chatbot.us-west-2.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
+            access-analyzer.ap-northeast-1.amazonaws.com
+            access-analyzer.ap-northeast-2.amazonaws.com
+            access-analyzer.ap-northeast-3.amazonaws.com
+            access-analyzer.ap-south-1.amazonaws.com
+            access-analyzer.ap-southeast-1.amazonaws.com
+            access-analyzer.ap-southeast-2.amazonaws.com
+            access-analyzer.ca-central-1.amazonaws.com
+            access-analyzer.eu-central-1.amazonaws.com
+            access-analyzer.eu-north-1.amazonaws.com
+            access-analyzer.eu-west-1.amazonaws.com
+            access-analyzer.eu-west-2.amazonaws.com
+            access-analyzer.eu-west-3.amazonaws.com
+            access-analyzer.sa-east-1.amazonaws.com
+            access-analyzer.us-east-1.amazonaws.com
+            access-analyzer.us-east-2.amazonaws.com
+            access-analyzer.us-west-1.amazonaws.com
+            access-analyzer.us-west-2.amazonaws.com
+            config.ap-northeast-1.amazonaws.com
+            config.ap-northeast-2.amazonaws.com
+            config.ap-northeast-3.amazonaws.com
+            config.ap-south-1.amazonaws.com
+            config.ap-southeast-1.amazonaws.com
+            config.ap-southeast-2.amazonaws.com
+            config.ca-central-1.amazonaws.com
+            config.eu-central-1.amazonaws.com
+            config.eu-north-1.amazonaws.com
+            config.eu-west-1.amazonaws.com
+            config.eu-west-2.amazonaws.com
+            config.eu-west-3.amazonaws.com
+            config.sa-east-1.amazonaws.com
+            config.us-east-1.amazonaws.com
+            config.us-east-2.amazonaws.com
+            config.us-west-1.amazonaws.com
+            config.us-west-2.amazonaws.com
+            ec2.ap-northeast-1.amazonaws.com
+            ec2.ap-northeast-2.amazonaws.com
+            ec2.ap-northeast-3.amazonaws.com
+            ec2.ap-south-1.amazonaws.com
+            ec2.ap-southeast-1.amazonaws.com
+            ec2.ap-southeast-2.amazonaws.com
+            ec2.ca-central-1.amazonaws.com
+            ec2.eu-central-1.amazonaws.com
+            ec2.eu-north-1.amazonaws.com
+            ec2.eu-west-1.amazonaws.com
+            ec2.eu-west-2.amazonaws.com
+            ec2.eu-west-3.amazonaws.com
+            ec2.sa-east-1.amazonaws.com
+            ec2.us-east-1.amazonaws.com
+            ec2.us-east-2.amazonaws.com
+            ec2.us-west-1.amazonaws.com
+            ec2.us-west-2.amazonaws.com
+            elasticmapreduce.ap-northeast-1.amazonaws.com
+            elasticmapreduce.ap-northeast-2.amazonaws.com
+            elasticmapreduce.ap-northeast-3.amazonaws.com
+            elasticmapreduce.ap-south-1.amazonaws.com
+            elasticmapreduce.ap-southeast-1.amazonaws.com
+            elasticmapreduce.ap-southeast-2.amazonaws.com
+            elasticmapreduce.ca-central-1.amazonaws.com
+            elasticmapreduce.eu-central-1.amazonaws.com
+            elasticmapreduce.eu-north-1.amazonaws.com
+            elasticmapreduce.eu-west-1.amazonaws.com
+            elasticmapreduce.eu-west-2.amazonaws.com
+            elasticmapreduce.eu-west-3.amazonaws.com
+            elasticmapreduce.sa-east-1.amazonaws.com
+            elasticmapreduce.us-east-1.amazonaws.com
+            elasticmapreduce.us-east-2.amazonaws.com
+            elasticmapreduce.us-west-1.amazonaws.com
+            elasticmapreduce.us-west-2.amazonaws.com
+            ssm.ap-northeast-2.amazonaws.com
+            ssm.ap-northeast-3.amazonaws.com
+            ssm.ap-south-1.amazonaws.com
+            ssm.ap-southeast-1.amazonaws.com
+            ssm.ap-southeast-2.amazonaws.com
+            ssm.ca-central-1.amazonaws.com
+            ssm.eu-central-1.amazonaws.com
+            ssm.eu-north-1.amazonaws.com
+            ssm.eu-west-1.amazonaws.com
+            ssm.eu-west-2.amazonaws.com
+            ssm.eu-west-3.amazonaws.com
+            ssm.sa-east-1.amazonaws.com
+            ssm.us-east-1.amazonaws.com
+            ssm.us-east-2.amazonaws.com
+            ssm.us-west-1.amazonaws.com
+            ssm.us-west-2.amazonaws.com
+            account.us-east-1.amazonaws.com
 
       # 失敗にする理由は drift-admin-identity の Refuse runs outside the default branch と同じ。
       - name: Refuse runs outside the default branch
@@ -1307,6 +1477,7 @@ jobs:
             chatbot.us-west-2.amazonaws.com
             logs.ap-northeast-1.amazonaws.com
             monitoring.ap-northeast-1.amazonaws.com
+            cloudtrail.ap-northeast-1.amazonaws.com
       - name: Prepare to retry hardening the runner
         if: steps.harden-runner.outcome != 'success'
         continue-on-error: true
@@ -1392,6 +1563,7 @@ jobs:
             chatbot.us-west-2.amazonaws.com
             logs.ap-northeast-1.amazonaws.com
             monitoring.ap-northeast-1.amazonaws.com
+            cloudtrail.ap-northeast-1.amazonaws.com
 
       # 失敗にする理由は drift-admin-identity の Refuse runs outside the default branch と同じ。
       - name: Refuse runs outside the default branch

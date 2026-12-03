@@ -25,9 +25,23 @@ override_module {
   target = module.ops_notification
 }
 
-# security-tooling の中身は usecases/security-tooling/tests/ が見るので、この root の配線だけを見る。
-override_module {
-  target = module.security_tooling
+# security-tooling の中身は usecases/security-tooling/tests/ が見るので、この root の配線だけを見る。module ごと override すると
+# imports.tf の取り込み先が無くなるので、wiring.tftest.hcl と同じく取り込み先と、取り込む値を組む trail の設定が参照する
+# Log Group と role を override する。
+override_resource {
+  target          = module.security_tooling.module.cloudtrail_logs.aws_iam_role.this
+  override_during = plan
+  values          = { arn = "arn:aws-cn:iam::210987654321:role/tabp-security-sec-cloudtrail-logs" }
+}
+
+override_resource {
+  target          = module.security_tooling.module.log_group.aws_cloudwatch_log_group.this
+  override_during = plan
+  values          = { arn = "arn:aws-cn:logs:cn-north-1:210987654321:log-group:tabp-security-sec-cloudtrail-logs" }
+}
+
+override_resource {
+  target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
 run "boundary_arn_is_built_from_the_account_and_partition" {
@@ -43,4 +57,16 @@ run "boundary_arn_is_built_from_the_account_and_partition" {
     error_message = "security-tooling の permissions boundary の ARN が、apply するアカウントと partition から組まれていません。"
   }
 
+  assert {
+    condition = [data.aws_ssm_parameter.account_ids.name, data.aws_kms_key.archive.key_id] == [
+      "arn:aws-cn:ssm:cn-north-1:222222222222:parameter/tabp/organization-baseline/account-ids",
+      "arn:aws-cn:kms:cn-north-1:111111111111:alias/tabp-log-archive-audit",
+    ]
+    error_message = "アカウントの ID の一覧の parameter と audit-evidence の鍵の alias を、provider の partition と region と、組織と一覧から読んだアカウントで組んでいません。"
+  }
+
+  assert {
+    condition     = local.organization_trail_arn == "arn:aws-cn:cloudtrail:cn-north-1:222222222222:trail/tabp-organization"
+    error_message = "取り込む組織の trail の ARN を、provider の partition と region と、組織の管理アカウントで組んでいません。"
+  }
 }

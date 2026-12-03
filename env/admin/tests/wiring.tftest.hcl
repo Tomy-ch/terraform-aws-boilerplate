@@ -18,6 +18,21 @@ mock_provider "aws" {
   }
 }
 
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.account_ids
+  values = { insecure_value = "{\"log-archive\":\"210987654321\"}" }
+}
+
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 run "boundary_arn_follows_the_naming_rule" {
   command = plan
 

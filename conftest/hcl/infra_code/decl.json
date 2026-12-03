@@ -24,6 +24,7 @@
       "resource.aws_chatbot_slack_channel_configuration": {"executes_code": false},
       "resource.aws_cloudformation_stack_instances": {"executes_code": false},
       "resource.aws_cloudformation_stack_set": {"executes_code": true, "body_args": ["template_body"]},
+      "resource.aws_cloudtrail": {"executes_code": false},
       "resource.aws_cloudtrail_organization_delegated_admin_account": {"executes_code": false},
       "resource.aws_cloudwatch_log_delivery": {"executes_code": false},
       "resource.aws_cloudwatch_log_delivery_destination": {"executes_code": false},

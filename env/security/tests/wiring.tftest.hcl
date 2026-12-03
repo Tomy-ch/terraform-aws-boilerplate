@@ -27,6 +27,24 @@ mock_provider "aws" {
   }
 }
 
+# mock の provider からは import できないので、imports.tf の取り込み先を override する。取り込む値は trail の設定から組まれるので、
+# 設定が参照する Log Group と role の ARN を plan で既知にする。
+override_resource {
+  target          = module.security_tooling.module.cloudtrail_logs.aws_iam_role.this
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs" }
+}
+
+override_resource {
+  target          = module.security_tooling.module.log_group.aws_cloudwatch_log_group.this
+  override_during = plan
+  values          = { arn = "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs" }
+}
+
+override_resource {
+  target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
+}
+
 run "boundary_arn_follows_the_naming_rule" {
   command = plan
 
@@ -44,5 +62,26 @@ run "security_tooling_wiring" {
     error_message = "security-tooling の permissions boundary の ARN が <project>-<env>-ci-boundary-security-tooling の規則と違います。"
   }
 
+  assert {
+    condition = [
+      data.aws_ssm_parameter.account_ids.name,
+      data.aws_kms_key.archive.key_id,
+      local.log_archive_account_id,
+      ] == [
+      "arn:aws:ssm:ap-northeast-1:222222222222:parameter/tabp/organization-baseline/account-ids",
+      "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit",
+      "111111111111",
+    ]
+    error_message = "アカウントの ID の一覧を管理アカウントの完全な ARN で読み、audit-evidence の鍵を log-archive の alias の ARN から引いていません。"
+  }
 
+  assert {
+    condition     = local.archive == { bucket_name = "tabp-log-archive-audit-111111111111-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
+    error_message = "組織の trail の配信先が、audit-evidence の公開契約の Bucket の名前と、alias から引いた鍵の ARN になっていません。"
+  }
+
+  assert {
+    condition     = local.organization_trail_arn == "arn:aws:cloudtrail:ap-northeast-1:222222222222:trail/tabp-organization"
+    error_message = "取り込む組織の trail の ARN が、組織の管理アカウントの ID を持つ tabp-organization の ARN になっていません。"
+  }
 }
