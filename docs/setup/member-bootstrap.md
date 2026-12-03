@@ -31,10 +31,10 @@
 
 `env/admin/identity` にメンバーの `state-backend`・`deployment-identity` を足し、`.github/settings/` に environment とデプロイブランチを足す Pull Request は、`conftest/plan/decl.json` の `state_backend.instances` の `admin-identity` に、そのアカウントの2つの module の接頭辞と `creating`（理由）も足す。作成の plan では鍵の ARN が決まらず、`plan.state_backend_write_deny` が state Bucket の Bucket Policy と CI の role の IAM を読めないので、`creating` の間はその判定だけを止める（[`conftest/plan/README.md`](../../conftest/plan/README.md)）。
 
-その Pull Request の merge の前に、リポジトリの管理者が次を行う。`<env>` は立ち上げる env のそれぞれである。デプロイブランチが既に在り、`branches.json` の `env` を付ける変更が identity root を求める env（第2波の dev・stg・prd）では、environment とデプロイブランチの宣言を取り込みの Pull Request（3.3）に入れ、1 と 3-5 をその Pull Request の merge の前に行い、2 を行わない。
+その Pull Request の merge の前に、リポジトリの管理者が次を行う。`<env>` は立ち上げる env のそれぞれである。`repo-settings-check` は `env/` の下の `deployment-identity` の呼び出しから env を数えるので、environment とデプロイブランチの `env` の宣言は、メンバーの module を足すこの Pull Request に入る。
 
 1. `make apply-environments` で、宣言した environment を作る
-2. `make create-deploy-branch DEPLOY_ENV=<env>` で、デプロイブランチを作る
+2. `make deploy-branch-exists DEPLOY_ENV=<env>` で、デプロイブランチが在るかを確かめる。無ければ `make create-deploy-branch DEPLOY_ENV=<env>` で作る（在れば失敗する）。`release_base` のブランチ（`production`）は env を持つので初期化では作られず、ここで作るまで `make tag-*`・`make branch-*` は落ちる
 3. `make apply-branch-protection` で、デプロイブランチを ruleset の保護に入れる。実態の承認者数を手で下げているなら、適用の後に下げ直す（[`.github/settings/README.md`](../../.github/settings/README.md) の「実態の承認者数だけを下げる」）
 4. 管理アカウントの資格情報で、各 environment に secret `AWS_ACCOUNT_ID` を置く。値は組織の `<project>-<env>` のアカウントの ID で、組織の一覧から読んで gh の標準入力へ渡すので、画面にも引数にも出ない。既に在る secret は書かず、置き直すときだけ `REPLACE=1` を付ける
 
@@ -48,7 +48,7 @@
 
 1. 昇格の apply の job が成功したことを確かめる
 2. `make setup-organization-baseline-stack-instances-check PROFILE=<管理アカウントの profile>` で、立ち上げの読み取りの StackSet の stack instance が、立ち上げの中のアカウントで `CURRENT` であることを確かめる
-3. すぐに、`state_backend.instances` からそのアカウントの `creating` を外す Pull Request を作る。作成を終えた鍵に `creating` が残ると、すべての Pull Request の `plan-admin-identity` が `PLAN-SBW-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が、変更を示さず、`plan.state_backend_write_deny` をすべて通ることを確かめ、Pull Request に書く
+3. すぐに、`state_backend.instances` からそのアカウントの `creating` を外す Pull Request を作る。apply が途中で落ち、鍵を作り終えたアカウントと作っていないアカウントが混じったら、作り終えたアカウントの `creating` だけを先に外してから、残りを当て直す（作り終えた鍵に `creating` が残ると、当て直しの plan も下の理由で落ちる）。作成を終えた鍵に `creating` が残ると、すべての Pull Request の `plan-admin-identity` が `PLAN-SBW-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が、変更を示さず、`plan.state_backend_write_deny` をすべて通ることを確かめ、Pull Request に書く
 
 ### 3.3 メンバーアカウントの identity root への取り込み
 
