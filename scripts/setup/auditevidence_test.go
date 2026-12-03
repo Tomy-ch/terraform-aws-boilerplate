@@ -2647,7 +2647,7 @@ func Test_checkConfigReplica(t *testing.T) {
 		assert.Equal(t, []string{listLandingObj, getReplicaRet}, f.joined())
 	})
 
-	untils := map[string]struct {
+	expiries := map[string]struct {
 		until  string
 		ok     bool
 		origin string
@@ -2659,7 +2659,7 @@ func Test_checkConfigReplica(t *testing.T) {
 		"起点が作成の2時間後":     {"2027-12-04T03:00:00+00:00", true, "2h0m0s"},
 	}
 
-	for name, c := range untils {
+	for name, c := range expiries {
 		t.Run(name+"なら期限の行の判定と起点を出す", func(t *testing.T) {
 			t.Parallel()
 
