@@ -161,6 +161,11 @@ run "apply_identity_selects_organization_access_role" {
     }
     error_message = "apply-identity の role の session で、bootstrap_role_arns がそのアカウントの OrganizationAccountAccessRole を選んでいません。"
   }
+
+  assert {
+    condition     = local.bootstrap_session_kind == "apply"
+    error_message = "この session の立ち上げの session の名前の末尾が apply ではありません。"
+  }
 }
 
 run "break_glass_selects_organization_access_role" {
@@ -179,6 +184,11 @@ run "break_glass_selects_organization_access_role" {
     }
     error_message = "管理アカウントの break-glass の role の session で、bootstrap_role_arns が OrganizationAccountAccessRole を選んでいません。"
   }
+
+  assert {
+    condition     = local.bootstrap_session_kind == "local"
+    error_message = "この session の立ち上げの session の名前の末尾が local ではありません。"
+  }
 }
 
 run "plan_selects_bootstrap_read_role" {
@@ -191,6 +201,11 @@ run "plan_selects_bootstrap_read_role" {
       prd = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
     }
     error_message = "plan の role の session で、bootstrap_role_arns がそのアカウントの立ち上げの読み取りの role を選んでいません。"
+  }
+
+  assert {
+    condition     = local.bootstrap_session_kind == "plan"
+    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
   }
 }
 
@@ -212,6 +227,11 @@ run "near_name_selects_bootstrap_read_role" {
     }
     error_message = "apply-identity の role でない session で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
   }
+
+  assert {
+    condition     = local.bootstrap_session_kind == "plan"
+    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
+  }
 }
 
 run "break_glass_without_path_selects_bootstrap_read_role" {
@@ -230,6 +250,11 @@ run "break_glass_without_path_selects_bootstrap_read_role" {
     }
     error_message = "path の違う break-glass の名前の role の session で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
   }
+
+  assert {
+    condition     = local.bootstrap_session_kind == "plan"
+    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
+  }
 }
 
 run "other_principal_selects_bootstrap_read_role" {
@@ -247,6 +272,11 @@ run "other_principal_selects_bootstrap_read_role" {
       prd = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
     }
     error_message = "発行元を持たない主体で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
+  }
+
+  assert {
+    condition     = local.bootstrap_session_kind == "plan"
+    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
   }
 }
 

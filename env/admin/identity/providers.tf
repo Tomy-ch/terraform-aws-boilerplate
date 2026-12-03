@@ -20,6 +20,13 @@ locals {
     ? "role/OrganizationAccountAccessRole"
     : "role${module.organization_baseline.bootstrap_read_role.path}${module.organization_baseline.bootstrap_read_role.name}"
   )
+  # session の名前の末尾。CloudTrail で、メンバーでの操作がどの主体の立ち上げかを見分ける。
+  bootstrap_session_kind = (
+    data.aws_iam_session_context.current.issuer_arn == module.deployment_identity.apply_identity_role_arn ? "apply" :
+    # 手元の apply（docs/setup/organization-baseline.md 3.14）。 v1.0.0 で削除: #141
+    data.aws_iam_session_context.current.issuer_arn == module.organization_baseline.break_glass_role_arn ? "local" :
+    "plan"
+  )
   bootstrap_role_arns = {
     for env, id in module.organization_baseline.bootstrapping_account_ids :
     env => "arn:${data.aws_partition.current.partition}:iam::${id}:${local.bootstrap_role}"
@@ -31,7 +38,8 @@ provider "aws" {
   region = "ap-northeast-1"
 
   assume_role {
-    role_arn = local.bootstrap_role_arns["dev"]
+    role_arn     = local.bootstrap_role_arns["dev"]
+    session_name = "tabp-dev-bootstrap-${local.bootstrap_session_kind}"
   }
 }
 
@@ -40,7 +48,8 @@ provider "aws" {
   region = "ap-northeast-1"
 
   assume_role {
-    role_arn = local.bootstrap_role_arns["stg"]
+    role_arn     = local.bootstrap_role_arns["stg"]
+    session_name = "tabp-stg-bootstrap-${local.bootstrap_session_kind}"
   }
 }
 
@@ -49,6 +58,7 @@ provider "aws" {
   region = "ap-northeast-1"
 
   assume_role {
-    role_arn = local.bootstrap_role_arns["prd"]
+    role_arn     = local.bootstrap_role_arns["prd"]
+    session_name = "tabp-prd-bootstrap-${local.bootstrap_session_kind}"
   }
 }
