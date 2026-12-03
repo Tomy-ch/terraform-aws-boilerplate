@@ -29,6 +29,48 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "dev"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "stg"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "prd"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "222222222222" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 # Identity Center のインスタンスと主体の ID は、人が有効にして置くもので、mock の provider は持たない。
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssoadmin_instances.this
@@ -130,8 +172,8 @@ run "admin_identity_center" {
   }
 
   assert {
-    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 8
-    error_message = "管理アカウントの割当は permission set 5つ、メンバー2つへの割当は organization_admin の外の4つずつです。"
+    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 24
+    error_message = "管理アカウントの割当は permission set 5つ、メンバー6つへの割当は organization_admin の外の4つずつです。"
   }
 
   # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
@@ -190,9 +232,9 @@ run "without_identity_center" {
     target = module.organization_baseline
     outputs = {
       break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
-      account_ids                  = { security = "111111111111", "log-archive" = "222222222222" }
+      account_ids                  = { security = "111111111111", "log-archive" = "222222222222", dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
       account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
-      bootstrapping_account_ids    = {}
+      bootstrapping_account_ids    = { dev = "111111111111", stg = "111111111111", prd = "222222222222" }
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null

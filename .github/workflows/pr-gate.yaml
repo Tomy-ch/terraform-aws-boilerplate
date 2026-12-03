@@ -10,9 +10,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
     branches: # branch-set: gate
-      - 'production'
-      - 'staging'
-      - 'develop'
       - 'release/**'
       - 'hotfix/**'
 
