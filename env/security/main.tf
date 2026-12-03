@@ -56,7 +56,6 @@ module "security_tooling" {
   log_retention_days       = 365
 }
 
-# 予算はこのアカウントの費用に対するもの。
 module "finops" {
   source = "../../usecases/finops"
 

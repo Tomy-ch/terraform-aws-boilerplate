@@ -64,7 +64,6 @@ module "audit_evidence" {
   permissions_boundary_arn  = local.audit_evidence_boundary_arn
 }
 
-# 予算はこのアカウントの費用に対するもの。
 module "finops" {
   source = "../../usecases/finops"
 

@@ -1,5 +1,3 @@
-# root が ops-notification に渡す permissions boundary の ARN を、deployment-identity の permissions_boundary_arns と
-# 同じ名前の規則（<project>-<env>-ci-boundary-<usecase>）で固定する。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -60,7 +58,6 @@ run "audit_evidence_writers" {
     error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）と、Config を配信する管理・security・log-archive のアカウントになっていません。"
   }
 
-  # ほかのメンバーの ID は、管理アカウントが共有する一覧を完全な ARN で読む（repository-wide/ADR-0605 決定5）。
   assert {
     condition     = data.aws_ssm_parameter.account_ids.name == "arn:aws:ssm:ap-northeast-1:222222222222:parameter/tabp/organization-baseline/account-ids"
     error_message = "アカウントの ID の一覧の parameter を、管理アカウントの完全な ARN で読んでいません。"
