@@ -29,7 +29,7 @@ security-tooling/ADR-0101 の multi-region の組織の trail は、すべての
    - root の使用
    - break-glass の user の `ConsoleLogin`
    - break-glass の role の `AssumeRole`
-   - コンソールの `SwitchRole`
+   - break-glass の role への、コンソールの `SwitchRole`
    - `AssumeRoot`
 
    break-glass の user と role は、path `/break-glass/` で見分ける（organization-baseline/ADR-0201）。root の使用の filter は、Security Hub の CloudWatch.1 の文字列と一致させる。
@@ -88,13 +88,13 @@ security-tooling/ADR-0101 の multi-region の組織の trail は、すべての
 
 ## 保証範囲
 
-- 保証すること: 無い。この ADR の metric filter と alarm は Terraform の実装を持たない（#610 が足す）
-- 保証しないこと: コンソールの `SwitchRole` の事象の欄の名前。AWS の文書に記載が無いので、filter を置く変更が実際の事象から取る
+- 保証すること: 決定2 の5つの事象の metric filter と、その metric を見る alarm が組織の trail の Log Group に在ること。alarm の3つの action が、同じアカウントとリージョンの `ops-notification` の Topic だけを指すこと
+- 保証しないこと: filter が実際の事象に当たること。欄の名前は AWS の文書に無いか例が無く、管理アカウントの event history の事象から取った。CloudTrail の事象の形が変わると、filter は黙って当たらなくなる。break-glass の user のサインインの失敗（`userIdentity.arn` を持たない）
 
 ## 検証方法
 
 - filter と alarm を置く変更が、Unit Test を足す。filter の文字列、alarm の閾値・周期・`treat_missing_data`・3つの action を固定する
-- 3つの action が同じ Topic だけを指すことは、Policy Test（`PLAN-ALARM-01`）が見る
+- 宣言した filter と alarm が在り、filter が組織の trail の Log Group に置かれ、alarm がその metric を見ることは Policy Test（`PLAN-SECTOOL-07`）が、3つの action が同じ Topic だけを指すことは `PLAN-ALARM-01` が見る
 - Slack まで届くことは `set-alarm-state` で、事象に filter が当たることは毎月の break-glass の試験（`docs/setup/organization-baseline.md` 3.6）で、人が確かめる
 
 ## 影響
