@@ -27,7 +27,7 @@
 
 | 出力 | 使う側 |
 | --- | --- |
-| `topic_arn` | 同じアカウントの送り手を持つユースケース（alarm を持つ module、`security-tooling` の検知の rule と alarm、`finops` の Budgets と Cost Anomaly Detection）。env の root が渡す |
+| `topic_arn` | 同じアカウントの送り手を持つユースケース（alarm を持つ module、`security-tooling` の break-glass・root・`sts:AssumeRoot` の使用の alarm、`finops` の Budgets と Cost Anomaly Detection）。env の root が渡す |
 | `us_east_1_topic_arn` | us-east-1 にしか出ない metric の CloudWatch の alarm を持つユースケース（Route 53 の DNSSEC の alarm など）。送り手は CloudWatch だけ。env の root が渡す |
 
 - ログの所在: このユースケースはログを持たない。Chatbot の `logging_level` は `NONE`、SNS の配送状況のログ（delivery status logging）も持たない。API の呼び出しの記録は CloudTrail が持つ
@@ -206,7 +206,7 @@ role を CLI やコンソールで作らない。identity root の apply が名�
 - Chatbot の channel role の信頼（`chatbot.amazonaws.com` を `aws:SourceAccount` で限る）は、Chatbot の文書に例が無い（confused deputy の頁も無い）。principal は Chatbot の慣行に、条件は IAM の一般の指針に従う。この信頼で Chatbot が role を引き受けられることは、管理アカウントの実環境で心拍が Slack に届いたことで一度確かめた（2026-11-25）。これを続けて確かめる検査は無い
 - IAM で Topic へ publish できる role と Key Policy の SNS 経由の role の一致（`PLAN-NOTIFY-03`）は、inline policy（`aws_iam_role_policy`）だけを数える。attach した managed policy の `sns:Publish` は数えない
 - 心拍の role を同じ名前で作り直したとき、2つの Topic の鍵の Key Policy が書き直されず、KMS が古い role を名指し続けること。`plan.kms_key_policy` の `PLAN-KMS-10` は、宣言した state の鍵の Key Policy だけを見る
-- admin と security の workload root の CI の実 plan（plan と apply）には `plan.stateful_protection` と `plan.s3_bucket_namespace` を掛ける。security の workload root は `security-tooling` のために `plan.security_tooling`・`plan.security_tooling_trail`・`plan.workload_role_boundary` も掛け、この usecase の role の boundary もその入力に入る。log-archive の workload root は `audit-evidence` のために `plan.kms_key_policy`・`plan.resource_policy_exclusive` も掛け、この usecase の2つの鍵の Key Policy もその入力に入る（`conftest/plan/decl.json` の `workload_roots`）。Topic Policy の形（`plan.sns_topic_policy`）、合成の不変条件（`plan.ops_notification`）、Resource `"*"` の Action（`plan.iam_action_wildcard`）は mock の plan でだけ見て、Key Policy の形（`plan.kms_key_policy`）も log-archive の外では mock の plan でだけ見る。作成の plan では Topic と role の ARN が決まらず、`plan.kms_key_policy` と `plan.iam_action_wildcard` は identity root の宣言を入力に要るからである。CI の実 plan での守りは、permissions boundary と apply の role の権限の列挙が持つ
+- admin と security の workload root の CI の実 plan（plan と apply）には `plan.stateful_protection` と `plan.s3_bucket_namespace` を掛ける。security の workload root は `security-tooling` のために `plan.security_tooling`・`plan.security_tooling_trail`・`plan.security_tooling_alarms`・`plan.metric_alarm_actions`・`plan.workload_role_boundary` も掛け、この usecase の role の boundary もその入力に入る。log-archive の workload root は `audit-evidence` のために `plan.kms_key_policy`・`plan.resource_policy_exclusive` も掛け、この usecase の2つの鍵の Key Policy もその入力に入る（`conftest/plan/decl.json` の `workload_roots`）。Topic Policy の形（`plan.sns_topic_policy`）、合成の不変条件（`plan.ops_notification`）、Resource `"*"` の Action（`plan.iam_action_wildcard`）は mock の plan でだけ見て、Key Policy の形（`plan.kms_key_policy`）も log-archive の外では mock の plan でだけ見る。作成の plan では Topic と role の ARN が決まらず、`plan.kms_key_policy` と `plan.iam_action_wildcard` は identity root の宣言を入力に要るからである。CI の実 plan での守りは、permissions boundary と apply の role の権限の列挙が持つ
 - `env` の値と、Topic が実際に在るアカウントの対応。env の root が決める
 - 層検査・コード実行の検出・作成の順序の検査は HCL のソースの形だけを見る
 - Security の道具の抑止: KICS の e592a0c5（IAM Access Analyzer）・e38a8e0a（tag）を `internal/heartbeat/main.tf`・`internal/chat-slack/main.tf` の先頭で、Checkov の CKV_AWS_297 を `aws_scheduler_schedule.this` で抑止している。理由と撤回条件は各行が持つ
