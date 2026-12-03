@@ -983,7 +983,29 @@
       "log_group": "module.security_tooling.module.log_group.aws_cloudwatch_log_group.this",
       "role": "module.security_tooling.module.cloudtrail_logs.aws_iam_role.this",
       "role_policy": "module.security_tooling.module.cloudtrail_logs.aws_iam_role_policy.this",
-      "key_policy": "module.security_tooling.module.log_key.aws_kms_key_policy.this"
+      "key_policy": "module.security_tooling.module.log_key.aws_kms_key_policy.this",
+      "usage_alarms": {
+        "root-usage": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"root-usage\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"root-usage\"]"
+        },
+        "break-glass-sign-in": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"break-glass-sign-in\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"break-glass-sign-in\"]"
+        },
+        "break-glass-assume-role": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"break-glass-assume-role\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"break-glass-assume-role\"]"
+        },
+        "break-glass-switch-role": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"break-glass-switch-role\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"break-glass-switch-role\"]"
+        },
+        "assume-root": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"assume-root\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"assume-root\"]"
+        }
+      }
     },
     "log_group": {
       "log_groups": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_group.this"],

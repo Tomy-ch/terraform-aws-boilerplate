@@ -55,6 +55,20 @@ override_module {
   target = module.account_baseline
 }
 
+# security の ops-notification の Topic の ARN を作成の plan で決める。security-tooling の alarm の precondition が、
+# 渡された Topic が同じリージョンとアカウントであることをこの値で見る（us-east-1 の Topic を渡すと落ちる）。
+override_resource {
+  target          = module.ops_notification.module.sns.aws_sns_topic.this
+  override_during = plan
+  values          = { arn = "arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification" }
+}
+
+override_resource {
+  target          = module.ops_notification.module.us_east_1_topic.aws_sns_topic.this
+  override_during = plan
+  values          = { arn = "arn:aws:sns:us-east-1:123456789012:tabp-security-ops-notification-us-east-1" }
+}
+
 run "boundary_arn_follows_the_naming_rule" {
   command = plan
 

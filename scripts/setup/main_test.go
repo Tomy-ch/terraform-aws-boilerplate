@@ -78,6 +78,7 @@ func Test_entries(t *testing.T) {
 			"ops-resubscribe":                      {"chatbot update-slack-channel-configuration"},
 			"audit-vault-check":                    nil,
 			"audit-describe-key-check":             nil,
+			"audit-writer-check":                   nil,
 			"audit-config-replication-retry":       {"s3control create-job"},
 			"audit-config-replication-retry-check": nil,
 			"account-baseline-preflight-check":     nil,
@@ -108,7 +109,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 21, checks)
+		assert.Equal(t, 22, checks)
 	})
 
 	runs := map[string]struct {
@@ -210,6 +211,9 @@ func Test_entries(t *testing.T) {
 		"audit-vault-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, vaultResponses(t))
 		}, "", describeDeliv},
+		"audit-writer-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, writerResponses(t))
+		}, "", getRetention},
 		"audit-describe-key-check": {nil, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, describeKeyResponses(t))
 		}, "", describeKeyARN},
@@ -275,6 +279,7 @@ func Test_entries(t *testing.T) {
 		"dns-delegation-values": dnsFiles(), "dns-signing-check": dnsFiles(), "dns-ksk-activate": dnsFiles(),
 		"dns-registrar-ns": dnsFiles(), "dns-registrar-ds": dnsFiles(),
 		"audit-vault-check":                auditFiles(auditRootTF, auditPolicyTF),
+		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 	}
 

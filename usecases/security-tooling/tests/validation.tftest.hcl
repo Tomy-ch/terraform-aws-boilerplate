@@ -15,6 +15,7 @@ variables {
   archive                  = { bucket_name = "tabp-log-archive-audit-222222222222-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
   log_retention_days       = 365
+  notify_topic_arn         = "arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification"
 }
 
 run "accepts_boundary_inputs" {
@@ -104,4 +105,34 @@ run "rejects_retention_below_365" {
   }
 
   expect_failures = [var.log_retention_days]
+}
+
+run "rejects_notify_topic_not_sns_arn" {
+  command = plan
+
+  variables {
+    notify_topic_arn = "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-ops-notification"
+  }
+
+  expect_failures = [var.notify_topic_arn]
+}
+
+run "rejects_notify_topic_fifo" {
+  command = plan
+
+  variables {
+    notify_topic_arn = "arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification.fifo"
+  }
+
+  expect_failures = [var.notify_topic_arn]
+}
+
+run "rejects_empty_notify_topic" {
+  command = plan
+
+  variables {
+    notify_topic_arn = ""
+  }
+
+  expect_failures = [var.notify_topic_arn]
 }

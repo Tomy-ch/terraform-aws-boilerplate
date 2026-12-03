@@ -54,6 +54,7 @@ module "security_tooling" {
   archive                  = local.archive
   permissions_boundary_arn = local.security_tooling_boundary_arn
   log_retention_days       = 365
+  notify_topic_arn         = module.ops_notification.topic_arn
 }
 
 module "finops" {
