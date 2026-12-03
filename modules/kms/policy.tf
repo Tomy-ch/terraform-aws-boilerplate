@@ -31,14 +31,17 @@ locals {
     "kms:UpdateKeyDescription",
   ]
 
-  # S3 経由の role は文を分けて、暗号化コンテキストの object を role ごとに限る。接頭辞は末尾に * を付けて pattern にする。
+  # S3 経由の role は文を分けて、暗号化コンテキストの object を role ごとに限る。
   s3_writers = { for r in var.users.roles : r.arn => sort(concat(r.objects, [for p in r.object_prefixes : "${p}*"])) if r.via == "s3" && r.access == "read-write" }
   s3_readers = { for r in var.users.roles : r.arn => sort(r.objects) if r.via == "s3" && r.access == "read" }
-  ecr_roles  = sort([for r in var.users.roles : r.arn if r.via == "ecr"])
-  log_groups = sort(distinct(var.users.services.logs))
-  trails     = sort(distinct(var.users.services.cloudtrail))
-  config     = sort(distinct(var.users.services.config))
-  describers = sort(tolist(var.describe_key_accounts))
+  # 複製元の object の復号と、複製先の object の暗号化を、role ごとに別の文にする（Amazon S3 User Guide「Troubleshooting replication」）。
+  replication_readers = { for r in var.users.roles : r.arn => sort(concat(r.objects, [for p in r.object_prefixes : "${p}*"])) if r.via == "s3-replication" && r.access == "read" }
+  replication_writers = { for r in var.users.roles : r.arn => sort(concat(r.objects, [for p in r.object_prefixes : "${p}*"])) if r.via == "s3-replication" && r.access == "read-write" }
+  ecr_roles           = sort([for r in var.users.roles : r.arn if r.via == "ecr"])
+  log_groups          = sort(distinct(var.users.services.logs))
+  trails              = sort(distinct(var.users.services.cloudtrail))
+  config              = sort(distinct(var.users.services.config))
+  describers          = sort(tolist(var.describe_key_accounts))
 
   sns_roles      = { for r in var.users.roles : r.arn => sort(r.topics) if r.via == "sns" }
   logs_roles     = { for r in var.users.roles : r.arn => sort(r.log_groups) if r.via == "logs" }
@@ -54,7 +57,7 @@ locals {
       Resource  = "*"
     }],
     # object の ARN で限れるのは Bucket Key を使わない Bucket だけ（README「Key Policy の文書」）。
-    # 固定の object も StringLike に置く。同じキーを2つの演算子に分けると AND になり、どちらも満たす要求が無くなる。
+    # 固定の object も StringLike に置く。
     [for i, arn in sort(keys(local.s3_writers)) : {
       Sid       = "RolesViaS3ReadWrite${i}"
       Effect    = "Allow"
@@ -76,6 +79,28 @@ locals {
         "kms:ViaService"                   = "s3.${local.region}.amazonaws.com"
         "kms:EncryptionContext:aws:s3:arn" = local.s3_readers[arn]
       } }
+    }],
+    [for i, arn in sort(keys(local.replication_readers)) : {
+      Sid       = "RolesViaS3ReplicationRead${i}"
+      Effect    = "Allow"
+      Principal = { AWS = [arn] }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.${local.region}.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = local.replication_readers[arn] }
+      }
+    }],
+    [for i, arn in sort(keys(local.replication_writers)) : {
+      Sid       = "RolesViaS3ReplicationWrite${i}"
+      Effect    = "Allow"
+      Principal = { AWS = [arn] }
+      Action    = ["kms:Encrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.${local.region}.amazonaws.com" }
+        StringLike   = { "kms:EncryptionContext:aws:s3:arn" = local.replication_writers[arn] }
+      }
     }],
     # ECR は repository の作成者の権限で grant を作り、削除で廃止する（Amazon ECR User Guide「Encryption at rest」）。
     # 管理の委任は CreateGrant を含まないので、作成者の role を名指す。

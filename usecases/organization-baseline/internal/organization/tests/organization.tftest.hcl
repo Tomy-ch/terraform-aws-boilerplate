@@ -411,7 +411,6 @@ run "vault_scp" {
         "s3:PutBucketWebsite",
         "s3:PutEncryptionConfiguration",
         "s3:PutIntelligentTieringConfiguration",
-        "s3:PutInventoryConfiguration",
         "s3:PutLifecycleConfiguration",
         "s3:PutMetricsConfiguration",
         "s3:PutReplicationConfiguration",
@@ -514,7 +513,54 @@ run "vault_scp" {
   }
 
   assert {
-    condition     = length(jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement) == 6
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[6] == {
+      Sid      = "DenyVaultInventoryChange"
+      Effect   = "Deny"
+      Action   = "s3:PutInventoryConfiguration"
+      Resource = "arn:aws:s3:::tabp-log-archive-audit-*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::*:role/tabp-log-archive-ci-apply",
+        "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-batch-replication",
+      ] } }
+    }
+    error_message = "protect-log-vault の DenyVaultInventoryChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[7] == {
+      Sid    = "DenyVaultRoleChange"
+      Effect = "Deny"
+      Action = [
+        "iam:AttachRolePolicy",
+        "iam:DeleteRole",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+      ]
+      Resource  = "arn:aws:iam::*:role/tabp-log-archive-audit-*"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultRoleChange が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[8] == {
+      Sid       = "DenyVaultReplicationRolePass"
+      Effect    = "Deny"
+      Action    = "iam:PassRole"
+      Resource  = "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication"
+      Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/tabp-log-archive-ci-apply" } }
+    }
+    error_message = "protect-log-vault の DenyVaultReplicationRolePass が、audit-evidence/ADR-0105 の Action・Resource・例外と違います（break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement) == 9
     error_message = "protect-log-vault の文の数が audit-evidence/ADR-0105 と違います。"
   }
 }
@@ -540,12 +586,19 @@ run "vault_scp_project" {
       ],
       "*",
       "arn:aws:cloudwatch:*:*:alarm:other-log-archive-audit*",
+      "arn:aws:s3:::other-log-archive-audit-*",
+      "arn:aws:iam::*:role/other-log-archive-audit-*",
+      "arn:aws:iam::*:role/other-log-archive-audit-cfg-replication",
     ]
     error_message = "protect-log-vault の Resource が project から組まれていません。"
   }
 
   assert {
-    condition     = alltrue([for s in jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement : s.Condition.ArnNotLike == { "aws:PrincipalArn" = "arn:aws:iam::*:role/other-log-archive-ci-apply" }])
+    condition = [for s in jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement : s.Condition.ArnNotLike["aws:PrincipalArn"]] == concat(
+      [for i in range(6) : "arn:aws:iam::*:role/other-log-archive-ci-apply"],
+      [["arn:aws:iam::*:role/other-log-archive-ci-apply", "arn:aws:iam::*:role/other-log-archive-audit-cfg-batch-replication"]],
+      [for i in range(2) : "arn:aws:iam::*:role/other-log-archive-ci-apply"],
+    )
     error_message = "protect-log-vault の例外が project から組まれていません。"
   }
 

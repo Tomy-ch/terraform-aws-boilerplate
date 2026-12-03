@@ -48,43 +48,45 @@ func Test_entries(t *testing.T) {
 		t.Parallel()
 
 		want := map[string][]string{
-			"member-emails":                     {"ssm put-parameter"},
-			"member-emails-check":               nil,
-			"member-email-update":               {"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
-			"account-quota-check":               nil,
-			"member-accounts-check":             nil,
-			"stacksets-access":                  {"cloudformation activate-organizations-access"},
-			"stacksets-access-check":            nil,
-			"stack-instances-check":             nil,
-			"service-access":                    {"organizations enable-aws-service-access"},
-			"service-access-check":              nil,
-			"ram-sharing":                       {"ram enable-sharing-with-aws-organization"},
-			"ram-sharing-check":                 nil,
-			"delegated-admin-check":             nil,
-			"organization-check":                nil,
-			"identity-center-check":             nil,
-			"identity-center-user-check":        nil,
-			"identity-center-principals":        {"ssm put-parameter"},
-			"break-glass-login":                 {"iam create-login-profile"},
-			"break-glass-check":                 nil,
-			"break-glass-usage-check":           nil,
-			"bootstrap-contacts":                {"account put-contact-information", "account put-alternate-contact"},
-			"bootstrap-anomaly-tag":             {"ce tag-resource"},
-			"bootstrap-env-secrets":             {"gh secret set"},
-			"member-env-secrets":                {"gh secret set"},
-			"ops-chatbot-role-check":            nil,
-			"ops-workspace-check":               nil,
-			"ops-subscriptions-check":           nil,
-			"ops-resubscribe":                   {"chatbot update-slack-channel-configuration"},
-			"audit-vault-check":                 nil,
-			"audit-describe-key-check":          nil,
-			"account-baseline-preflight-check":  nil,
-			"account-baseline-security-contact": {"ssm put-parameter"},
-			"dns-delegation-values":             nil,
-			"dns-signing-check":                 nil,
-			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
+			"member-emails":                        {"ssm put-parameter"},
+			"member-emails-check":                  nil,
+			"member-email-update":                  {"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
+			"account-quota-check":                  nil,
+			"member-accounts-check":                nil,
+			"stacksets-access":                     {"cloudformation activate-organizations-access"},
+			"stacksets-access-check":               nil,
+			"stack-instances-check":                nil,
+			"service-access":                       {"organizations enable-aws-service-access"},
+			"service-access-check":                 nil,
+			"ram-sharing":                          {"ram enable-sharing-with-aws-organization"},
+			"ram-sharing-check":                    nil,
+			"delegated-admin-check":                nil,
+			"organization-check":                   nil,
+			"identity-center-check":                nil,
+			"identity-center-user-check":           nil,
+			"identity-center-principals":           {"ssm put-parameter"},
+			"break-glass-login":                    {"iam create-login-profile"},
+			"break-glass-check":                    nil,
+			"break-glass-usage-check":              nil,
+			"bootstrap-contacts":                   {"account put-contact-information", "account put-alternate-contact"},
+			"bootstrap-anomaly-tag":                {"ce tag-resource"},
+			"bootstrap-env-secrets":                {"gh secret set"},
+			"member-env-secrets":                   {"gh secret set"},
+			"ops-chatbot-role-check":               nil,
+			"ops-workspace-check":                  nil,
+			"ops-subscriptions-check":              nil,
+			"ops-resubscribe":                      {"chatbot update-slack-channel-configuration"},
+			"audit-vault-check":                    nil,
+			"audit-describe-key-check":             nil,
+			"audit-config-replication-retry":       {"s3control create-job"},
+			"audit-config-replication-retry-check": nil,
+			"account-baseline-preflight-check":     nil,
+			"account-baseline-security-contact":    {"ssm put-parameter"},
+			"dns-delegation-values":                nil,
+			"dns-signing-check":                    nil,
+			"dns-ksk-activate":                     {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                     {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                     {"route53domains associate-delegation-signer-to-domain"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -106,7 +108,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 20, checks)
+		assert.Equal(t, 21, checks)
 	})
 
 	runs := map[string]struct {
@@ -211,6 +213,13 @@ func Test_entries(t *testing.T) {
 		"audit-describe-key-check": {nil, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, describeKeyResponses(t))
 		}, "", describeKeyARN},
+		"audit-config-replication-retry": {nil, retryWorld, "tabp\n", createJob},
+		"audit-config-replication-retry-check": {nil, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, map[string]awsResult{
+				callerIdentity: callerOf(auditLA),
+				listJobs:       jobsOf(t, retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
+			})
+		}, "", listJobs},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -273,7 +282,6 @@ func Test_entries(t *testing.T) {
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
 
-	// 読み取りの入口のうち、資格情報の partition を読むもの。
 	readsCaller := map[string]bool{"account-baseline-preflight-check": true}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {

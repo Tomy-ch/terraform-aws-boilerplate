@@ -155,6 +155,31 @@ test_violation_crypto_via_logs_outside_its_actions if {
 	}
 }
 
+via_s3 := {
+	"Effect": "Allow",
+	"Action": ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"],
+	"Resource": ["arn:aws:kms:ap-northeast-1:123456789012:key/*", "arn:aws:kms:us-east-1:123456789012:key/*"],
+	"Condition": {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "s3.us-east-1.amazonaws.com"]}},
+}
+
+test_pass_crypto_via_s3_in_declared_boundary if {
+	rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [via_s3]})
+	count(p.deny) == 0 with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+}
+
+test_violation_crypto_via_s3_outside_its_actions if {
+	every s in [
+		object.union(object.remove(via_s3, ["Action"]), {"Action": array.concat(via_s3.Action, ["kms:ReEncryptFrom"])}),
+		object.union(object.remove(via_s3, ["Action"]), {"Action": ["kms:GenerateDataKey*"]}),
+		object.union(object.remove(via_s3, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": ["s3.ap-northeast-1.amazonaws.com", "sns.ap-northeast-1.amazonaws.com"]}}}),
+		object.union(object.remove(via_s3, ["Condition"]), {"Condition": {"StringEquals": {"kms:ViaService": "s3-control.ap-northeast-1.amazonaws.com"}}}),
+		object.union(object.remove(via_s3, ["Resource"]), {"Resource": "arn:aws:s3:::b"}),
+	] {
+		rc := fixture.doc("aws_iam_policy", boundary_address, "policy", {"Statement": [s]})
+		fixture.has("[PLAN-IAM-04]", p.deny) with input as fixture.plan([rc]) with data.policy_plan.resource_wildcard_actions as [] with data.policy_plan.deployment_identity as boundary_decl
+	}
+}
+
 test_violation_crypto_via_service_outside_declared_boundary if {
 	every rc in [
 		fixture.doc("aws_iam_policy", "module.x.aws_iam_policy.other", "policy", {"Statement": [via_sns]}),

@@ -292,3 +292,60 @@ run "security_tooling_boundary_wiring" {
     error_message = "env が security の permissions_boundary_arns が、ops-notification と security-tooling の boundary の ARN を返していません。"
   }
 }
+
+# env が log-archive か sandbox のときだけ、audit-evidence の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
+run "audit_evidence_boundary_wiring" {
+  command = apply
+
+  variables {
+    env                          = "log-archive"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    state_bucket_arn             = "arn:aws:s3:::tabp-log-archive-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-log-archive-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-log-archive-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = module.github_oidc.data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = output.permissions_boundary_arns == module.github_oidc.permissions_boundary_arns && output.permissions_boundary_arns == {
+      "audit-evidence"   = "arn:aws:iam::111111111111:policy/tabp-log-archive-ci-boundary-audit-evidence"
+      "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-log-archive-ci-boundary-ops-notification"
+    }
+    error_message = "env が log-archive の permissions_boundary_arns が、ops-notification と audit-evidence の boundary の ARN を返していません。"
+  }
+}
+
+run "audit_evidence_boundary_wiring_in_sandbox" {
+  command = apply
+
+  variables {
+    env                          = "sandbox"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    state_bucket_arn             = "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-sandbox-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-sandbox-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = module.github_oidc.data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = output.permissions_boundary_arns == {
+      "audit-evidence"   = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-audit-evidence"
+      "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"
+    }
+    error_message = "env が sandbox の permissions_boundary_arns が、ops-notification と audit-evidence の boundary の ARN を返していません。"
+  }
+}

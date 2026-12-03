@@ -39,6 +39,14 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.config_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+  }
+}
+
 variables {
   project        = "tabp"
   env            = "log-archive"
@@ -55,6 +63,7 @@ variables {
   }
   access_log_retention_days = 365
   notify_topic_arn          = "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-ops-notification"
+  permissions_boundary_arn  = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence"
 }
 
 run "rejects_project_with_hyphen" {
@@ -235,4 +244,14 @@ run "rejects_access_log_retention_off_list" {
     access_log_retention_days = 366
   }
   expect_failures = [var.access_log_retention_days]
+}
+
+run "rejects_aws_managed_permissions_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
 }

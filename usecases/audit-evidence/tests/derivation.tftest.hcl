@@ -39,6 +39,14 @@ override_resource {
   }
 }
 
+override_resource {
+  target = module.config_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+  }
+}
+
 variables {
   project        = "tabp"
   env            = "log-archive"
@@ -55,6 +63,7 @@ variables {
   }
   access_log_retention_days = 365
   notify_topic_arn          = "arn:aws:sns:ap-northeast-1:123456789012:tabp-log-archive-ops-notification"
+  permissions_boundary_arn  = "arn:aws:iam::123456789012:policy/tabp-log-archive-ci-boundary-audit-evidence"
 }
 
 run "log_archive" {
@@ -118,12 +127,22 @@ run "key_policy_wiring" {
   }
 
   assert {
+    condition = { for s in jsondecode(module.archive_key.key_policy).Statement : s.Sid => [s.Principal.AWS, s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"]] if startswith(s.Sid, "RolesViaS3Replication") } == {
+      RolesViaS3ReplicationRead0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"], ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"]]
+      RolesViaS3ReplicationWrite0 = [["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"], [
+        "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/111111111111/Config/*",
+        "arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/333333333333/Config/*",
+      ]]
+    }
+    error_message = "証跡の鍵の複製の role の文が、受けの Bucket の AWSLogs/ の復号と、保管庫の Config のアカウントごとの prefix の暗号化になっていません。"
+  }
+
+  assert {
     condition     = [for s in jsondecode(module.access_log_key.key_policy).Statement : s.Sid] == ["AccountKeyAdministration", "LogsService"]
     error_message = "アクセスログの鍵が、CloudWatch Logs の文だけを持っていません。"
   }
 }
 
-# Config の配信元のアカウントと trail を作るアカウントが、固定の alias の ARN から鍵の ARN を引く（audit-evidence/ADR-0201 決定5）。
 run "describe_key_wiring" {
   command = plan
 
@@ -153,7 +172,7 @@ run "describe_key_wiring" {
   }
 }
 
-# 鍵のアカウント（mock の caller）自身の Config の配信と trail の作成は、DescribeKey の文に入れない。
+# 123456789012 は mock の caller（鍵のアカウント）。
 run "describe_key_excludes_own_account" {
   command = plan
 
@@ -194,5 +213,10 @@ run "describe_key_absent_without_outside_accounts" {
   assert {
     condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if s.Sid == "CrossAccountDescribeKey"]) == 0
     error_message = "Config の配信元が無く trail を鍵のアカウントで作るのに、証跡の鍵が DescribeKey を許しています。"
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(module.archive_key.key_policy).Statement : s if startswith(s.Sid, "RolesViaS3Replication")]) == 0
+    error_message = "受けの Bucket が無いのに、証跡の鍵が複製の role に暗号操作を許しています。"
   }
 }

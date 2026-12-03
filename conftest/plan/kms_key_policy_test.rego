@@ -1018,7 +1018,6 @@ test_violation_member_key_policy_absent if {
 	msgs == {sprintf("[PLAN-KMS-00] admin-identity の instance log-archive: 宣言した state の鍵の Key Policy %s が入力にありません", [log_archive_key_policy_address])}
 }
 
-# 宣言した root の名前でないファイルには、メンバーの instance を求めない。
 test_pass_member_key_policy_not_required_outside_its_root if {
 	count(p.deny) == 0 with input as fixture.plan([noop_key_policy])
 }
@@ -1283,4 +1282,42 @@ test_violation_workload_roots_malformed if {
 
 test_violation_workload_roots_empty if {
 	fixture.has("[PLAN-KMS-00] data.policy_plan.workload_roots が空の object です", p.deny) with input as workload(workload_rcs) with data.policy_plan as workload_roots_decl({})
+}
+
+replication_role := "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"
+
+replication_read := {
+	"Sid": "RolesViaS3ReplicationRead0",
+	"Effect": "Allow",
+	"Principal": {"AWS": [replication_role]},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": object.union(via_s3_service, {"StringLike": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"]}}),
+}
+
+replication_write := {
+	"Sid": "RolesViaS3ReplicationWrite0",
+	"Effect": "Allow",
+	"Principal": {"AWS": [replication_role]},
+	"Action": ["kms:Encrypt", "kms:GenerateDataKey"],
+	"Resource": "*",
+	"Condition": object.union(via_s3_service, {"StringLike": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/*"]}}),
+}
+
+test_pass_replication_role if {
+	ids([root, replication_read, replication_write]) == set()
+}
+
+# 復号だけの文の接頭辞は、同じ role に S3 経由の暗号化を許す文があるときだけ受ける。
+test_violation_replication_read_prefix_without_writer if {
+	ids([root, replication_read]) == {"[PLAN-KMS-12]"}
+}
+
+test_violation_replication_read_prefix_with_writer_for_other_role if {
+	other := json.patch(replication_write, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::123456789012:role/other"]}])
+	ids([root, replication_read, other]) == {"[PLAN-KMS-12]"}
+}
+
+test_violation_encrypt_without_object_limit if {
+	ids([root, without(replication_write, "/Condition/StringLike")]) == {"[PLAN-KMS-12]"}
 }

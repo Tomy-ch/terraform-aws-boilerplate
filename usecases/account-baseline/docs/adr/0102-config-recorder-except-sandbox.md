@@ -3,13 +3,13 @@
 - Status: Accepted
 - Date: 2026-11-24
 - Scope: account-baseline
-- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0401, account-baseline/ADR-0001, account-baseline/ADR-0101, account-baseline/ADR-0103
+- Related: repository-wide/ADR-0204, repository-wide/ADR-0207, repository-wide/ADR-0401, account-baseline/ADR-0001, account-baseline/ADR-0101, account-baseline/ADR-0103, audit-evidence/ADR-0106
 
 ## Context
 
 Security Hub の Config.1（Critical）は、リージョンで Config が有効で、記録が有効な control の要求する resource を覆い、recorder が service-linked role を使うことを検査する。IAM のグローバルな resource の記録は1つのリージョンに限ることを勧める。CIS AWS Foundations Benchmark v3.0.0・v5.0.0 の 3.3 は、全リージョンで Config を有効にすることを求める。AWS SRA は、管理アカウントと各メンバーアカウントの、resource を持つ各リージョンで Config を有効にすることを求める。
 
-customer managed の recorder は、アカウント×リージョンに1つしか作れない。配信先は、log-archive のアカウントの `audit-evidence` の Bucket と鍵である。`audit-evidence` は Config の配信を、アカウントごとの文（`config.amazonaws.com` と `aws:SourceAccount`）で受ける。
+customer managed の recorder は、アカウント×リージョンに1つしか作れない。配信先は、log-archive のアカウントの `audit-evidence` の Config の受けの Bucket と証跡の鍵である。Config は Object Lock の既定の保持を持つ Bucket へ配信できない（AWS Config Developer Guide「Working with the delivery channel」）ので、`audit-evidence` は受けの Bucket で Config の配信をアカウントごとの文（`config.amazonaws.com` と `aws:SourceAccount`）で受け、保管庫へ複製する（audit-evidence/ADR-0106）。
 
 issue #86 は、sandbox の Config を常駐させないと決めた（選択肢 C。GuardDuty だけを常駐させる）。理由は次のとおりである。
 
@@ -22,7 +22,7 @@ issue #86 は、sandbox の Config を常駐させないと決めた（選択肢
 1. Config の recorder・delivery channel・recorder の status・retention を、account-baseline/ADR-0101 (default-regions-per-partition) の集合のすべてのリージョンに置く。
 2. recorder は service-linked role（`AWSServiceRoleForConfig`）を使う。SLR の持ち方は account-baseline/ADR-0103 (service-linked-roles-by-arn-reference) が持つ。
 3. 記録の範囲はすべての対応する resource とし、IAM のグローバルな resource は provider のリージョン（home）でだけ記録する。記録の頻度は `CONTINUOUS` とする。範囲と頻度は入力にしない。
-4. 配信先は入力 `config_delivery`（`audit-evidence` の `bucket_name` と `kms_key_arn`）で受ける。鍵は ARN で受け、alias を受けない。
+4. 配信先は入力 `config_delivery`（`audit-evidence` の Config の受けの Bucket の `bucket_name` と、証跡の鍵の `kms_key_arn`）で受ける。鍵は ARN で受け、alias を受けない。
 5. 構成の履歴の保持日数は入力 `config_history_retention_days`（30 以上 2557 以下の整数）で受ける。
 6. `env = "sandbox"` では Config を置かない。切り替えは `env` の token から導き、機能のフラグを置かない（repository-wide/ADR-0204 (no-generic-escape-hatch)）。
 7. 決定6 を公式推奨からの逸脱として下に記録する（repository-wide/ADR-0207 (default-value-policy) 決定11）。
@@ -65,7 +65,7 @@ Config.1 の SLR の検査で外れる。`audit-evidence` はアカウントご�
 ## 保証範囲
 
 - 保証すること: `sandbox` で Config の module が0件で、ほかの env で1件であること。reference の plan で、Config の4つの型が集合の各リージョンに在り、recorder の `role_arn` が Config の SLR の ARN の形で、status が有効で、グローバルな resource を記録する recorder がちょうど1つのリージョンであること。`config_delivery` が各リージョンの delivery channel に届くこと。provider のリージョンが集合の外にあるとき（グローバルな resource を記録する recorder が無くなるとき）と、集合が空のときに plan で落ちること
-- 保証しないこと: 別のアカウントの Bucket へ、SLR の主体で配信が届くこと。`config_history_retention_days` の範囲が API の受ける範囲と一致すること
+- 保証しないこと: 別のアカウントの Bucket へ、SLR の主体で配信が届くこと。配信された履歴が保管庫へ複製されること（audit-evidence/ADR-0106）。`config_history_retention_days` の範囲が API の受ける範囲と一致すること
 
 ## 検証方法
 

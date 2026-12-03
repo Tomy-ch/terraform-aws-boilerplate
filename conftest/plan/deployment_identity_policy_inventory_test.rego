@@ -161,6 +161,18 @@ test_violation_env_only_declaration_malformed if {
 	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies", env_messages(valid, object.remove(env_decl(env_only), ["env_only_policies"]), null))
 }
 
+# audit-evidence の policy も env を限ってよい（deployment-identity/ADR-0201 決定17）。
+test_pass_audit_evidence_policy_only_in_its_env if {
+	audit_only := object.union(env_only, {"log-archive": [sprintf("%saws_iam_policy.audit_evidence[0]", [g])]})
+	d := object.union(env_decl(audit_only), {
+		"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.audit_evidence", [g])]),
+		"workload": object.union(env_workload, {"audit_evidence": sprintf("%saws_iam_policy.audit_evidence[0]", [g])}),
+	})
+	count(env_messages(array.concat(valid, [policy("audit_evidence[0]")]), d, "log-archive")) == 0
+	fixture.has(sprintf("[PLAN-CMP-02] p.json: %saws_iam_policy.audit_evidence[0] は env [\"log-archive\"] に限った policy です", [g]), env_messages(array.concat(valid, [policy("audit_evidence[0]")]), d, null))
+	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies", env_messages(valid, d, null))
+}
+
 # 型の免除は、その型の env を限った address がすべて外れるときだけ。ops-notification の boundary は env によらず求める。
 test_violation_shared_type_still_required_outside_env if {
 	without_ops := [r | some r in valid; r.address != sprintf("%saws_iam_policy.boundary[\"ops-notification\"]", [g])]
