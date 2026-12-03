@@ -60,7 +60,7 @@ mock_provider "aws" {
   alias = "prd"
 
   mock_data "aws_caller_identity" {
-    defaults = { account_id = "111111111111" }
+    defaults = { account_id = "333333333333" }
   }
   mock_data "aws_region" {
     defaults = { region = "ap-northeast-1" }
@@ -124,7 +124,6 @@ override_resource {
   target = module.state_backend.module.s3.aws_s3_bucket_versioning.this
 }
 
-# テストのアカウントの ID は2つに限るので、prd は dev と同じ ID にする。stg とは違う ID で、env と provider の取り違えを見る。
 override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_account.this["dev"]
   override_during = plan
@@ -140,10 +139,13 @@ override_resource {
 override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_account.this["prd"]
   override_during = plan
-  values          = { id = "111111111111" }
+  values          = { id = "333333333333" }
 }
 
-run "apply_identity_assumes_organization_access_role" {
+# mock の provider は assume_role を評価しないので、provider の block が引く添字はここでは見えない。見るのは、
+# provider が引く local の値（env ごとに、そのアカウントの role を選んでいること）である。
+
+run "apply_identity_selects_organization_access_role" {
   command = plan
 
   override_data {
@@ -155,13 +157,13 @@ run "apply_identity_assumes_organization_access_role" {
     condition = local.bootstrap_role_arns == {
       dev = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
       stg = "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"
-      prd = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
+      prd = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"
     }
-    error_message = "apply-identity の role の session で、メンバーの provider がそのアカウントの OrganizationAccountAccessRole を引き受けていません。"
+    error_message = "apply-identity の role の session で、bootstrap_role_arns がそのアカウントの OrganizationAccountAccessRole を選んでいません。"
   }
 }
 
-run "break_glass_assumes_organization_access_role" {
+run "break_glass_selects_organization_access_role" {
   command = plan
 
   override_data {
@@ -170,27 +172,31 @@ run "break_glass_assumes_organization_access_role" {
   }
 
   assert {
-    condition     = local.bootstrap_role_arns["dev"] == "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
-    error_message = "管理アカウントの break-glass の role の session で、メンバーの provider が OrganizationAccountAccessRole を引き受けていません。"
+    condition = local.bootstrap_role_arns == {
+      dev = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
+      stg = "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"
+      prd = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"
+    }
+    error_message = "管理アカウントの break-glass の role の session で、bootstrap_role_arns が OrganizationAccountAccessRole を選んでいません。"
   }
 }
 
-run "plan_assumes_bootstrap_read_role" {
+run "plan_selects_bootstrap_read_role" {
   command = plan
 
   assert {
     condition = local.bootstrap_role_arns == {
       dev = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
       stg = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
-      prd = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
+      prd = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
     }
-    error_message = "plan の role の session で、メンバーの provider がそのアカウントの立ち上げの読み取りの role を引き受けていません。"
+    error_message = "plan の role の session で、bootstrap_role_arns がそのアカウントの立ち上げの読み取りの role を選んでいません。"
   }
 }
 
 # apply-identity と break-glass の role に名前の近い role や、role の session でない主体（発行元を持たない）が、
 # OrganizationAccountAccessRole へ落ちないことを見る。
-run "near_name_assumes_bootstrap_read_role" {
+run "near_name_selects_bootstrap_read_role" {
   command = plan
 
   override_data {
@@ -199,12 +205,16 @@ run "near_name_assumes_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_role_arns["dev"] == "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-    error_message = "apply-identity の role でない session で、メンバーの provider が立ち上げの読み取りの role のほかを引き受けています。"
+    condition = local.bootstrap_role_arns == {
+      dev = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
+      stg = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
+      prd = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
+    }
+    error_message = "apply-identity の role でない session で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
   }
 }
 
-run "break_glass_without_path_assumes_bootstrap_read_role" {
+run "break_glass_without_path_selects_bootstrap_read_role" {
   command = plan
 
   override_data {
@@ -213,12 +223,16 @@ run "break_glass_without_path_assumes_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_role_arns["dev"] == "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-    error_message = "path の違う break-glass の名前の role の session で、メンバーの provider が立ち上げの読み取りの role のほかを引き受けています。"
+    condition = local.bootstrap_role_arns == {
+      dev = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
+      stg = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
+      prd = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
+    }
+    error_message = "path の違う break-glass の名前の role の session で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
   }
 }
 
-run "other_principal_assumes_bootstrap_read_role" {
+run "other_principal_selects_bootstrap_read_role" {
   command = plan
 
   override_data {
@@ -227,11 +241,17 @@ run "other_principal_assumes_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_role_arns["dev"] == "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-    error_message = "発行元を持たない主体で、メンバーの provider が立ち上げの読み取りの role のほかを引き受けています。"
+    condition = local.bootstrap_role_arns == {
+      dev = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
+      stg = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
+      prd = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
+    }
+    error_message = "発行元を持たない主体で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
   }
 }
 
+# deployment-identity の break_glass_arns の precondition は、渡した ARN が provider と同じアカウントであることを見る。
+# env ごとに別の ID にしているので、module に別の env の provider か ARN を渡すと plan が落ちる。
 run "member_modules_use_member_accounts" {
   command = plan
 
@@ -239,13 +259,23 @@ run "member_modules_use_member_accounts" {
     condition = local.member_break_glass_arns == {
       dev = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
       stg = "arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"
-      prd = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+      prd = "arn:aws:iam::333333333333:role/break-glass/tabp-break-glass"
     }
     error_message = "メンバーの deployment-identity に渡す break-glass の ARN が、そのメンバーのアカウントの role の ARN になっていません。"
   }
 
   assert {
-    condition     = module.state_backend_dev.bucket_name == "tabp-dev-tfstate-111111111111-ap-northeast-1-an" && module.state_backend_stg.bucket_name == "tabp-stg-tfstate-222222222222-ap-northeast-1-an" && module.state_backend_prd.bucket_name == "tabp-prd-tfstate-111111111111-ap-northeast-1-an"
-    error_message = "メンバーの state-backend が、その env とメンバーのアカウントの provider で呼ばれていません。"
+    condition     = module.state_backend_dev.bucket_name == "tabp-dev-tfstate-111111111111-ap-northeast-1-an"
+    error_message = "dev の state-backend が、dev のアカウントの provider で呼ばれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_stg.bucket_name == "tabp-stg-tfstate-222222222222-ap-northeast-1-an"
+    error_message = "stg の state-backend が、stg のアカウントの provider で呼ばれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_prd.bucket_name == "tabp-prd-tfstate-333333333333-ap-northeast-1-an"
+    error_message = "prd の state-backend が、prd のアカウントの provider で呼ばれていません。"
   }
 }
