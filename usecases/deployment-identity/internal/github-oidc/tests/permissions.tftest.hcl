@@ -948,11 +948,14 @@ run "policies" {
   assert {
     condition = jsondecode(aws_iam_policy.workload_2.policy).Statement == [
       {
-        Sid       = "PutAlternateContact"
-        Effect    = "Allow"
-        Action    = "account:PutAlternateContact"
-        Resource  = "arn:aws:account::123456789012:account"
-        Condition = { StringEquals = { "account:AlternateContactTypes" = "SECURITY" } }
+        Sid      = "PutAlternateContact"
+        Effect   = "Allow"
+        Action   = "account:PutAlternateContact"
+        Resource = "arn:aws:account::123456789012:account"
+        Condition = {
+          "ForAllValues:StringEquals" = { "account:AlternateContactTypes" = "SECURITY" }
+          Null                        = { "account:AlternateContactTypes" = "false" }
+        }
       },
       {
         Sid       = "CreateConfigServiceLinkedRole"
