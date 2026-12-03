@@ -24,6 +24,16 @@ mock_provider "aws" {
   }
 }
 
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 run "boundary_arn_follows_the_naming_rule" {
   command = plan
 
@@ -45,9 +55,9 @@ run "audit_evidence_writers" {
         organization_id    = "o-abcdefghij"
         region             = "ap-northeast-1"
       }
-      config_source_accounts = ["222222222222"]
+      config_source_accounts = ["222222222222", "333333333333", "111111111111"]
     }
-    error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）になっていません。"
+    error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）と、Config を配信する管理・security・log-archive のアカウントになっていません。"
   }
 
   # ほかのメンバーの ID は、管理アカウントが共有する一覧を完全な ARN で読む（repository-wide/ADR-0605 決定5）。
