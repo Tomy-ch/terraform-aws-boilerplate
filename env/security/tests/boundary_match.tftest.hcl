@@ -28,6 +28,24 @@ mock_provider "aws" {
   }
 }
 
+# mock の provider からは import できないので、imports.tf の取り込み先を override する。取り込む値は trail の設定から組まれるので、
+# 設定が参照する Log Group と role の ARN を plan で既知にする。
+override_resource {
+  target          = module.security_tooling.module.cloudtrail_logs.aws_iam_role.this
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs" }
+}
+
+override_resource {
+  target          = module.security_tooling.module.log_group.aws_cloudwatch_log_group.this
+  override_during = plan
+  values          = { arn = "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs" }
+}
+
+override_resource {
+  target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
+}
+
 run "sender" {
   command = plan
 

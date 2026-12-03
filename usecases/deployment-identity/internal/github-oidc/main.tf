@@ -251,6 +251,19 @@ resource "aws_iam_policy" "security_tooling_read" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
+# audit-evidence の管理。log-archive と sandbox の apply の role に付ける（deployment-identity/ADR-0201 決定13・17）。
+resource "aws_iam_policy" "audit_evidence" {
+  count = local.object_lock_configurable ? 1 : 0
+
+  name = local.audit_evidence_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.audit_evidence_manage_statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
 # apply の role が作る role の permissions boundary。role を作る usecase ごとに1つ（deployment-identity/ADR-0201 決定15）。
 resource "aws_iam_policy" "boundary" {
   for_each = local.boundary_policy_names
@@ -344,6 +357,13 @@ resource "aws_iam_role_policy_attachment" "security_tooling_read" {
   policy_arn = aws_iam_policy.security_tooling_read[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "audit_evidence" {
+  count = local.object_lock_configurable ? 1 : 0
+
+  role       = aws_iam_role.this["apply"].name
+  policy_arn = aws_iam_policy.audit_evidence[0].arn
+}
+
 # plan の role は workload の読み取りを apply の role と同じ policy で受ける（deployment-identity/ADR-0201 決定17）。
 resource "aws_iam_role_policy_attachment" "plan_workload_read" {
   role       = aws_iam_role.this["plan"].name
@@ -396,6 +416,7 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.workload_3,
     aws_iam_role_policy_attachment.security_tooling,
     aws_iam_role_policy_attachment.security_tooling_read,
+    aws_iam_role_policy_attachment.audit_evidence,
     aws_iam_role_policy_attachment.plan_workload_read,
     aws_iam_role_policy_attachment.plan_workload_read_2,
     aws_iam_role_policy_attachment.plan_security_tooling_read,

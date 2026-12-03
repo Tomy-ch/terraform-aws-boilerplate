@@ -153,11 +153,11 @@ aws の起動は bootstrap-check が持つ。
 手順書の、人が実行する確認と手順の実行の入口。手順書ごとに `.mk` を1つ置き、入口の名前は
 `setup-<手順書>-<手順>` と、読み取りだけの `-check` とする。`local.mk` の `bootstrap-check-account` と同じく
 `tf-local env-unset` の変数を外し、`PROFILE`（`bootstrap.mk` は bootstrap の profile）と identity root の region で
-`scripts/setup` を起動する。`ops-notification.mk` と `dns-zone.mk` は各アカウントで行う手順で、region は `ENV` の
-workload root（`env/<ENV>`）の provider の region とし、`ENV` を `-env` にも渡す。`audit-evidence.mk` は log-archive の保管庫の読み取りだけの確認で、region と `-usecase` を
-log-archive の workload root（`env/log-archive`）とし、`PROFILE` を入口ごとに log-archive か管理アカウントの profile にする。
+`scripts/setup` を起動する。`ops-notification.mk`・`dns-zone.mk`・`account-baseline.mk` は各アカウントで行う手順で、region は `ENV` の
+workload root（`env/<ENV>`）の provider の region とし、`ENV` を `-env` にも渡す。`audit-evidence.mk` は log-archive の保管庫と Config の受けの Bucket の読み取りだけの確認と、複製に失敗した版を運ぶ job の作成で、
+region と確認の `-usecase` を log-archive の workload root（`env/log-archive`）とし、`PROFILE` を入口ごとに log-archive か管理アカウントの profile にする。
 人が渡す値（organization-baseline の `PROFILE`・`MEMBER_ENV`・`IDC_USER`・`ENVIRONMENTS`・`REPO`、bootstrap の `ENVIRONMENTS`・`REPO`、
-ops-notification の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`）はレシピの本文に埋めず、
+ops-notification と account-baseline の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`）はレシピの本文に埋めず、
 `literal_value` で字面のまま環境変数にして渡す。
 `IDS` と `REPLACE` は `1` のときだけ効く。書き込みの前の確かめ・差分・確認の入力と aws・gh の起動は `scripts/setup` が持つ
 （0702 決定26・27）。端末からの入力を読むので、ホストで起動する。

@@ -45,7 +45,7 @@ direct(inp) := msgs if {
 	awp := data.plan.deployment_identity_workload_policy.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	region := data.plan.deployment_identity_region_deny.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
-	all := ((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory)
+	all := (((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory
 	msgs := {sprintf("[PLAN-DIM-01] instance m: %s", [m]) | some m in all}
 }
 
@@ -144,10 +144,15 @@ test_violation_env_only_policies_without_instance if {
 	not fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env security", p.deny) with input as member_input([]) with data.policy_plan as d
 }
 
+# member の env（log-archive）に限った policy。在るべき env の policy が欠けた落ちと混ぜない。
+member_env_only := [fixture.doc("aws_iam_policy", member_address(substring(a, count("module.deployment_identity."), -1)), "policy", {"Statement": []}) |
+	some a in object.get(data.policy_plan.deployment_identity.env_only_policies, member.env, [])
+]
+
 test_violation_env_limited_policy_in_other_env_member if {
 	rogue := fixture.doc("aws_iam_policy", member_address(substring(security_tooling, count("module.deployment_identity."), -1)), "policy", {"Statement": []})
-	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-CMP-02] di.json: %s は env [\"security\"] に限った policy です", [security_tooling]), messages(member_input([rogue])))
-	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-CMP-02]", messages(member_input([])))
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-CMP-02] di.json: %s は env [\"security\"] に限った policy です", [security_tooling]), messages(member_input(array.concat(member_env_only, [rogue]))))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-CMP-02]", messages(member_input(member_env_only)))
 }
 
 test_violation_env_limited_policy_missing_in_its_env_member if {

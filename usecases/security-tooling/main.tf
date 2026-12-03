@@ -30,12 +30,3 @@ module "log_group" {
   kms_key_arn         = module.log_key.key_arn
   deletion_protection = true
 }
-
-# #51505 で tainted になった組織の trail を、消さずに state から外す（README の失敗の表）。取り込み直す変更が消す。
-removed {
-  from = module.organization_trail
-
-  lifecycle {
-    destroy = false
-  }
-}

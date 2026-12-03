@@ -478,6 +478,11 @@ s3_crypto(s) if {
 
 s3_crypto(s) if {
 	via_s3(s)
+	grants(s, "kms:encrypt")
+}
+
+s3_crypto(s) if {
+	via_s3(s)
 	not actions_readable(s)
 }
 
@@ -497,6 +502,25 @@ own_object_prefix(v, op, s, body) if {
 	is_string(v)
 	some region in s3_regions(s)
 	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)*\*$`, [split(roots(body)[0], ":")[1], account(body), region]), v)
+}
+
+# S3 の複製の role は、複製元の object を復号だけで読み、複製先へ暗号化して書く。複製元の key も実行ごとに決まるので、
+# 同じ Key Policy で同じ role に S3 経由の暗号化を許す文があるときに限り、復号だけの文の接頭辞の pattern を受ける。
+own_object_prefix(v, op, s, body) if {
+	op in {"stringlike", "arnlike"}
+	not grants(s, "kms:generatedatakey")
+	replication_reader(s, body)
+	is_string(v)
+	some region in s3_regions(s)
+	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)*\*$`, [split(roots(body)[0], ":")[1], account(body), region]), v)
+}
+
+replication_reader(s, body) if {
+	some a in aws_principals(s)
+	some w in allows(body)
+	a in aws_principals(w)
+	via_s3(w)
+	grants(w, "kms:encrypt")
 }
 
 # ForAllValues と kms:EncryptionContext の組は、暗号化コンテキストの無い要求も通す。Deny では拒む側に働くので見ない。

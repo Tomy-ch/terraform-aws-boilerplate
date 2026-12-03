@@ -29,7 +29,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
    | `deny-iam-user` | IAM user と長期の資格情報の作成 | Security・Workloads |
    | `deny-guardduty-stop` | GuardDuty の停止と削除 | Sandbox |
    | `deny-baseline-stop` | account-baseline のアカウント単位の安全側の設定の停止と変更（Config の recorder と delivery channel の停止と削除、Access Analyzer の analyzer の削除、EBS の既定の暗号化の無効化、アカウントの Public Access Block・VPC Block Public Access・EMR の block public access・SSM の設定の変更）。各アカウントの CI の apply の role を除く | Security・Workloads・Sandbox |
-   | `protect-log-vault` | log-archive の証跡の保管庫（audit-evidence）の Bucket・鍵と alias・CloudWatch Logs の配送と Log Group・alarm の変更。log-archive の CI の apply の role を除く | Security |
+   | `protect-log-vault` | log-archive の証跡の保管庫（audit-evidence）の Bucket・鍵と alias・CloudWatch Logs の配送と Log Group・alarm・複製の role の変更。log-archive の CI の apply の role を除く（Bucket の inventory の設定は Batch Replication の role も除く） | Security |
    | `deny-enable-region` | opt-in のリージョンの有効化（account:EnableRegion） | Security・Workloads・Sandbox |
    | `data-perimeter-prod-resources` | Prod の OU に在る resource への操作（role の引き受けを含む） | NonProd・Sandbox |
 
