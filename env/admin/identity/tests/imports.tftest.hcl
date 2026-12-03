@@ -176,6 +176,15 @@ run "admin_identity_center" {
     error_message = "管理アカウントの割当は permission set 5つ、メンバー6つへの割当は organization_admin の外の4つずつです。"
   }
 
+  assert {
+    condition = (
+      toset([for a in local.identity_center.member_assignments : a.account]) == toset(["security", "log-archive", "dev", "stg", "prd", "sandbox"]) &&
+      toset([for a in local.identity_center.member_assignments : a.permission_set]) == toset(["read_only", "terraform_plan", "billing", "support"]) &&
+      toset([for a in local.identity_center.member_assignments : a.group]) == toset(["operators"])
+    )
+    error_message = "メンバーへの割当が、6つのメンバーアカウントへ organization_admin の外の4つを operators の group で割り当てていません。"
+  }
+
   # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
   assert {
     condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
