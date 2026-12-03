@@ -169,6 +169,14 @@ func Test_setupFromDecl(t *testing.T) {
 		assert.Equal(t, "release/v0.1.0", got.base)
 	})
 
+	t.Run("最初のリリース線の版は initialTag の次の minor である", func(t *testing.T) {
+		t.Parallel()
+
+		tag, ok := branchdecl.ParseVersion(initialTag)
+		require.True(t, ok, "initialTag が版の形でないと、最初のリリース線の版が黙って v0.1.0 になる")
+		assert.Equal(t, branchdecl.Version{Major: tag.Major, Minor: tag.Minor + 1}, initialLine)
+	})
+
 	t.Run("リリース線の接頭辞が無ければ失敗する", func(t *testing.T) {
 		t.Parallel()
 
@@ -906,6 +914,7 @@ func Test_moveDefaultBranch(t *testing.T) {
 			require.NoError(t, moveDefaultBranch(f.runner(), testSetup))
 			assert.Equal(t, "git switch release/v0.1.0", f.calls[len(f.calls)-1])
 			assert.NotContains(t, f.calls, "git branch -D release/v0.1.0")
+			assert.NotContains(t, f.calls, "git push origin --delete release/v0.1.0")
 		})
 	})
 
@@ -1156,6 +1165,17 @@ func Test_start(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("release_base が env を持てば、それを作らずにリリース線をデフォルトにする", func(t *testing.T) {
+			t.Parallel()
+			f := bootstrappableRunner()
+			wd := withDecl(t, decl(`{"branch": "production", "env": "prd", "from": ["release/"], "release_base": true}`))
+
+			require.NoError(t, start(f.runner(), []string{"bootstrap"}, wd, wd))
+			assert.NotContains(t, f.calls, "git branch production")
+			assert.Contains(t, f.calls, "git push origin develop release/v0.1.0")
+			assert.Contains(t, f.calls, "gh api -X PATCH repos/example-org/example-api -f default_branch=release/v0.1.0")
+		})
+
 		t.Run("直下で宣言を読めれば execute へ進む", func(t *testing.T) {
 			t.Parallel()
 			f := &fakeRunner{}
@@ -1194,17 +1214,6 @@ func Test_start(t *testing.T) {
 
 			require.ErrorIs(t, start(f.runner(), []string{"bootstrap"}, bare, bare), os.ErrNotExist)
 			assert.Empty(t, f.calls)
-		})
-
-		t.Run("release_base が env を持てば、それを作らずにリリース線をデフォルトにする", func(t *testing.T) {
-			t.Parallel()
-			f := bootstrappableRunner()
-			wd := withDecl(t, decl(`{"branch": "production", "env": "prd", "from": ["release/"], "release_base": true}`))
-
-			require.NoError(t, start(f.runner(), []string{"bootstrap"}, wd, wd))
-			assert.NotContains(t, f.calls, "git branch production")
-			assert.Contains(t, f.calls, "git push origin develop release/v0.1.0")
-			assert.Contains(t, f.calls, "gh api -X PATCH repos/example-org/example-api -f default_branch=release/v0.1.0")
 		})
 
 		t.Run("直下を解決できなければ手順を 1 つも実行しない", func(t *testing.T) {

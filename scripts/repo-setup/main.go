@@ -42,7 +42,11 @@ const (
 )
 
 // initialLine は、初期化後のデフォルトブランチのリリース線の版。initialTag の次の minor。
-var initialLine = branchdecl.Version{Minor: 1}
+var initialLine = func() branchdecl.Version {
+	v, _ := branchdecl.ParseVersion(initialTag)
+
+	return branchdecl.Version{Major: v.Major, Minor: v.Minor + 1}
+}()
 
 var (
 	errInitialTagExists  = xerrors.New("があります。初期化を停止します")
