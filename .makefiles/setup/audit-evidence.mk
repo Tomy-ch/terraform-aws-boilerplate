@@ -1,6 +1,6 @@
 ## audit-evidence の手順書（docs/setup/audit-evidence.md）の、人が実行する確認と手順の実行
 ## （.makefiles/README.md の `setup/`、ADR-0702 決定26・27）。確認は log-archive の保管庫と Config の受けの Bucket を
-## 読み取りだけで確かめ、手順の実行は複製に失敗した版を運ぶ S3 Batch Replication の job を作る。
+## 読み取りだけで書き手の前と後に確かめ、手順の実行は複製に失敗した版を運ぶ S3 Batch Replication の job を作る。
 ## scripts/setup を起動するので、ホストで起動する（ADR-0504 決定1・3）。
 
 # 保管庫を呼ぶ workload root。region はその provider の region で、retention_days はその module の字面から読む。
@@ -21,6 +21,10 @@ setup-audit-evidence-vault-check:
 .PHONY: setup-audit-evidence-describe-key-check ## 書き手の前の確認: 管理アカウントから証跡の鍵の DescribeKey が alias の ARN では通り、key の ARN では拒まれる（PROFILE=<管理アカウントの read-only の profile>）
 setup-audit-evidence-describe-key-check:
 	$(call SETUP_AUDIT_RUN,audit-describe-key-check,)
+
+.PHONY: setup-audit-evidence-writer-check ## 書き手の後の確認: 組織の trail が配信した object と、Config の受けの Bucket の object の保管庫の replica の保持が既定の保持で、配信の途絶の alarm が OK（PROFILE=<log-archive の read-only の profile>）
+setup-audit-evidence-writer-check:
+	$(call SETUP_AUDIT_RUN,audit-writer-check, -usecase "$(SETUP_AUDIT_ROOT)")
 
 .PHONY: setup-audit-evidence-config-replication-retry ## 複製の失敗の後: 受けの Bucket の複製の状態が FAILED の版を保管庫へ運ぶ S3 Batch Replication の job を作る（PROFILE=<log-archive の break-glass の role の profile>）
 setup-audit-evidence-config-replication-retry:
