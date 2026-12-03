@@ -50,3 +50,14 @@ variable "log_retention_days" {
     error_message = "log_retention_days は 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 のいずれかにしてください。"
   }
 }
+
+variable "notify_topic_arn" {
+  description = "break-glass・root・sts:AssumeRoot の使用の alarm の通知先。security のアカウントの ops-notification の出力 topic_arn の値。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.notify_topic_arn))
+    error_message = "notify_topic_arn は SNS の Topic の ARN（arn:<partition>:sns:<region>:<account>:<name>）にしてください。FIFO の Topic は受けません。"
+  }
+}

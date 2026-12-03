@@ -64,7 +64,7 @@ Trivy・Checkov・KICS の既定のルールが、90日を超える有効期限�
 
 - Unit Test: `internal/break-glass/tests/break-glass.tftest.hcl` が user、group と membership、group の policy、role の信頼条件と、managed policy の attachment と排他、password policy を固定する
 - Policy Test: `conftest/plan/organization_baseline_break_glass.rego`（`PLAN-BG-*`）
-- 実環境: 人が45日より短い間隔（毎月）で、break-glass の user でサインインし、MFA を使って管理アカウントの break-glass の role を引き受ける。サインインと引き受けの通知の経路は未配線で（#610）、配線する変更がその確かめをこの行に足す。手順は README が持つ。`make setup-organization-baseline-break-glass-check` が、break-glass の user の MFA が FIDO の装置だけであることを確かめる
+- 実環境: 人が45日より短い間隔（毎月）で、break-glass の user でサインインし、MFA を使って管理アカウントの break-glass の role を引き受ける。その試験で、security のアカウントの Slack の channel に、サインインと role の切り替え（CLI なら引き受け）の通知が届くことを確かめる（security-tooling/ADR-0102）。手順は README が持つ。`make setup-organization-baseline-break-glass-check` が、break-glass の user の MFA が FIDO の装置だけであることを確かめる
 
 ## 影響
 

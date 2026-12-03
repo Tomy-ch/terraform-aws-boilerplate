@@ -22,7 +22,8 @@ mock_provider "aws" {
 
 # ops-notification は aws の partition の外では動かない（ops-notification/ADR-0001 決定1）ので、この root の配線だけを見る。
 override_module {
-  target = module.ops_notification
+  target  = module.ops_notification
+  outputs = { topic_arn = "arn:aws-cn:sns:cn-north-1:210987654321:tabp-security-ops-notification" }
 }
 
 # security-tooling の中身は usecases/security-tooling/tests/ が見るので、この root の配線だけを見る。module ごと override すると
@@ -42,11 +43,6 @@ override_resource {
 
 override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
-}
-
-# finops は ops_notification の Topic の ARN を受ける。上の override は出力を持たないので、finops も配線の外に置く。
-override_module {
-  target = module.finops
 }
 
 # account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。

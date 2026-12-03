@@ -22,11 +22,12 @@ module "log_key" {
   }
 }
 
+# Log Group と、break-glass・root・sts:AssumeRoot の使用の metric filter と alarm（security-tooling/ADR-0102）。
 module "log_group" {
-  source = "../../modules/log-group"
+  source = "./internal/trail-log-group"
 
-  name                = local.name
-  retention_days      = var.log_retention_days
-  kms_key_arn         = module.log_key.key_arn
-  deletion_protection = true
+  name             = local.name
+  retention_days   = var.log_retention_days
+  kms_key_arn      = module.log_key.key_arn
+  notify_topic_arn = var.notify_topic_arn
 }
