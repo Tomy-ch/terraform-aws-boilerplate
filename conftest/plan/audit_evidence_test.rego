@@ -712,7 +712,7 @@ test_violation_replication_rule_count if {
 }
 
 # Config の配信元が無い instance: 受けの Bucket の3つが無く、保管庫はすべての複製を拒み、鍵は Config に許さない。
-deny_all_replication := {
+replication_denied_for_all := {
 	"Sid": "DenyReplicationOutsideConfig",
 	"Effect": "Deny",
 	"Principal": "*",
@@ -721,7 +721,7 @@ deny_all_replication := {
 }
 
 without_landing := [x |
-	some x in replace(replace(valid, bucket_policy(array.concat(denies, [deny_all_replication, trail_write]))), key_policy([key_admin, key_trail, describe_key(["333333333333"])]))
+	some x in replace(replace(valid, bucket_policy(array.concat(denies, [replication_denied_for_all, trail_write]))), key_policy([key_admin, key_trail, describe_key(["333333333333"])]))
 	not x.address in {decl.landing_bucket, decl.landing_bucket_policy, decl.replication_configuration}
 ]
 
@@ -732,8 +732,8 @@ test_pass_without_landing if {
 test_violation_without_landing_replication_not_denied_for_all if {
 	every s in [
 		replication_deny(["222222222222"]),
-		json.patch(deny_all_replication, [{"op": "add", "path": "/Condition", "value": {"Bool": {"aws:SecureTransport": "true"}}}]),
-		json.patch(deny_all_replication, [{"op": "replace", "path": "/Action", "value": ["s3:ReplicateObject"]}]),
+		json.patch(replication_denied_for_all, [{"op": "add", "path": "/Condition", "value": {"Bool": {"aws:SecureTransport": "true"}}}]),
+		json.patch(replication_denied_for_all, [{"op": "replace", "path": "/Action", "value": ["s3:ReplicateObject"]}]),
 	] {
 		rcs := replace(without_landing, bucket_policy(array.concat(denies, [s, trail_write])))
 		said(rcs, "受けの Bucket が無いのに")
