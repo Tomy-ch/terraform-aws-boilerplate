@@ -698,6 +698,47 @@ func Test_ciPrepareStep(t *testing.T) {
 		assert.False(t, s.Permissions)
 	})
 
+	// v1.0.0 で削除: #141
+	t.Run("手元の入口は、呼び出し元のアカウントで env の state Bucket を読めなければ state を書かずに errLocalAccount で落ち、init しない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{
+			stepCallerIdentity + ".out": account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-break-glass/owner\n",
+			stepBucketEncrypt + ".rc":   "254",
+		}, "GITHUB_RUN_ID=")
+		err := prepare(f, "-mode", ciModeLocal)
+		require.ErrorIs(t, err, errLocalAccount)
+		require.ErrorIs(t, err, errLocalAWS, "元の aws の失敗を連鎖に残す")
+		assert.Equal(t, 2, exitCode(err), "aws の一時の失敗と区別できないので判定（1）にしない")
+		assert.NoFileExists(t, f.state)
+		assert.NotContains(t, f.calls(), stepCIInit)
+	})
+
+	// v1.0.0 で削除: #141
+	t.Run("CI の入口は、state Bucket を読めない失敗を errLocalAccount にしない", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepBucketEncrypt + ".rc": "254"})
+		err := prepare(f)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errLocalAccount)
+	})
+
+	// v1.0.0 で削除: #141
+	t.Run("手元の入口は、メンバーの env でも、そのアカウントの env の state Bucket を引く", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{
+			stepCallerIdentity + ".out": account + "\tarn:aws:sts::" + account + ":assumed-role/tabp-break-glass/owner\n",
+			stepListAliases + ".out":    aliasesJSON(managedAlias, aliasEntry("alias/tabp-security-tfstate", "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-security-tfstate", stateKeyID)),
+		}, "GITHUB_RUN_ID=")
+		require.NoError(t, os.MkdirAll(filepath.Join(f.base, "env", "security", "identity"), 0o700))
+		for name, text := range map[string]string{"backend.tf": backendOK, "providers.tf": providersOK} {
+			require.NoError(t, os.WriteFile(filepath.Join(f.base, "env", "security", "identity", name), []byte(text), 0o600))
+		}
+		require.NoError(t, prepare(f, "-mode", ciModeLocal, "-env", "security"))
+		assert.JSONEq(t, `{"Bucket":"tabp-security-tfstate-`+account+`-ap-northeast-1-an","ExpectedBucketOwner":"`+account+`"}`, readKnob(t, f.k, "encryption.log"))
+		_, err := loadCIState(f.state)
+		require.NoError(t, err)
+	})
+
 	t.Run("-permissions のフラグは受けない", func(t *testing.T) {
 		t.Parallel()
 		f := newFlow(t, nil)

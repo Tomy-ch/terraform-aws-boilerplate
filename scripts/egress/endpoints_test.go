@@ -1222,6 +1222,15 @@ func Test_checkRegions(t *testing.T) {
 			assert.NoError(t, regionsErr(repo, []string{"r"}, uses))
 		})
 
+		t.Run("Account Management の us-east-1 の宛先は provider の region と突き合わせない", func(t *testing.T) {
+			t.Parallel()
+			repo := endpointRepo(t, provider)
+			uses := map[string]typeUse{"aws_account_": atProvider("account.us-east-1.amazonaws.com")}
+			got, err := checkRegions(repo, []string{"r"}, uses)
+			require.NoError(t, err)
+			assert.Equal(t, map[string][]string{"aws_account_": {"account.us-east-1.amazonaws.com"}}, got)
+		})
+
 		t.Run("type を置かない region の宛先は、その root で呼ぶ宛先から外す", func(t *testing.T) {
 			t.Parallel()
 			repo := endpointRepo(t, provider)

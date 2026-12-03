@@ -330,6 +330,47 @@ own_topic_arn(v, body) if {
 	parts[5] != ""
 }
 
+# kms:ViaService は CloudWatch Logs 経由であることしか限らないので、Logs 経由の role は、CloudWatch Logs が渡す暗号化コンテキスト
+# で Log Group を名指す（CloudWatch Logs User Guide「Encrypt log data in CloudWatch Logs using AWS KMS」）。
+deny contains msg if {
+	some r in key_policies
+	some s in allows(r.body)
+	some a in aws_principals(s)
+	not account_root(a)
+	via_logs(s)
+	not log_group_limited(s, r.body)
+	msg := sprintf("[PLAN-KMS-14] %s: %s が CloudWatch Logs 経由の %s に、委任のアカウントの、kms:ViaService と同じ region の Log Group の ARN（kms:EncryptionContext:aws:logs:arn）を限らずに許可しています", [r.document.path, r.document.address, a])
+}
+
+via_logs(s) if {
+	some v in lib.limiting_values(s, "kms:viaservice")
+	is_string(v)
+	startswith(v, "logs.")
+}
+
+logs_regions(s) := {m[1] |
+	some v in lib.limiting_values(s, "kms:viaservice")
+	is_string(v)
+	some m in regex.find_all_string_submatch_n(`^logs\.([a-z0-9-]+)\.amazonaws\.com$`, v, 1)
+}
+
+log_group_limited(s, body) if {
+	vs := lib.limiting_values(s, "kms:encryptioncontext:aws:logs:arn")
+	count(vs) > 0
+	every v in vs { own_log_group_arn(v, s, body) }
+}
+
+own_log_group_arn(v, s, body) if {
+	own_partition_arn(v, body)
+	parts := split(v, ":")
+	count(parts) == 7
+	parts[2] == "logs"
+	parts[3] in logs_regions(s)
+	parts[4] == account(body)
+	parts[5] == "log-group"
+	parts[6] != ""
+}
+
 # kms:ViaService は S3 経由であることしか限らないので、S3 経由で暗号操作を許す文は、S3 が渡す暗号化コンテキストで object を名指す。
 # account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）は、そのアカウントにしか作れない（Amazon S3 User Guide
 # 「Namespaces for general purpose buckets」）。object の ARN はアカウントの欄が空なので、所有はこの接尾辞で読む。
