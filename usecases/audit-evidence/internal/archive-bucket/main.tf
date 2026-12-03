@@ -20,7 +20,7 @@ resource "aws_s3_bucket" "this" {
   #checkov:skip=CKV_AWS_144:リージョン間の複製を持たない（usecases/audit-evidence/docs/adr/0103-deviations-replication-mfa-delete-notifications.md）。撤回: 同 ADR が変わったとき
   bucket           = local.bucket_name
   bucket_namespace = "account-regional"
-  # Object Lock は Bucket の作成時にしか有効にできず、有効にした後は止められない（Amazon S3 User Guide「Object Lock considerations」）。
+  # Object Lock は有効にした後は止められない（Amazon S3 User Guide「Object Lock considerations」）。
   object_lock_enabled = true
   force_destroy       = var.force_destroy
 

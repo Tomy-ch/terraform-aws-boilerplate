@@ -17,7 +17,7 @@ S3 の複製は、Object Lock を持たない Bucket から Object Lock の既�
 2. 受けの Bucket の暗号化は証跡の鍵の SSE-KMS とし、Bucket Key を使わない。
 3. 受けの Bucket から保管庫へ、`AWSLogs/` の下の SSE-KMS の object を、同じリージョンの複製の1ルールで運ぶ。replica の鍵は証跡の鍵とする。delete marker を複製しない。複製の metrics を有効にし、S3 Replication Time Control を使わない。
 4. 複製の role はこのユースケースが持ち、名前を `<project>-<env>-audit-cfg-replication` とする。IAM の権限は、受けの Bucket の読み取りと、保管庫の `AWSLogs/<Config のアカウント>/Config/*` への `s3:ReplicateObject`・`s3:ReplicateTags` だけとする。鍵の暗号操作は IAM policy に書かず、証跡の鍵の Key Policy が role を名指して許す（repository-wide/ADR-0301 決定12、audit-evidence/ADR-0201 決定1）。role には deployment-identity の boundary を付ける。trust は `s3.amazonaws.com` で、条件を付けない（Amazon S3 User Guide「Setting up permissions for live replication」の例の形）。複製のルールに role を渡すには、同じアカウントで role への `iam:PassRole` が要る。
-5. 受けの Bucket の現行の版を1日で失効させ、非現行の版を1日で消し、中断した multipart upload を消す。複製が済んでいない版は S3 が失効させない。失効は複製されず、保管庫の版は残る。
+5. 受けの Bucket の現行の版を1日で失効させ、非現行の版を1日で消し、中断した multipart upload を消し、失効の後に残る期限切れの delete marker を消す。複製が済んでいない版は S3 が失効させない。失効は複製されず、保管庫の版は残る。
 6. 受けの Bucket Policy は、Principal `"*"` の Deny（TLS でない要求、サービスでない主体の `s3:PutObject`、`s3:DeleteObject`・`s3:DeleteObjectVersion`）と、Config の Allow（audit-evidence/ADR-0102 決定2・4 の形）だけを持つ。
 7. 複製の失敗（`OperationsFailedReplication` の5分の合計が1以上）と滞り（`ReplicationLatency` の最大が1時間を超える）を、audit-evidence/ADR-0301 と同じ Topic へ知らせる alarm を置く。欠けた data は `ignore` として扱う（Amazon S3 User Guide「Metrics and dimensions」）。OK への遷移は `FAILED` の版の解消を意味しない。
 8. `FAILED` の版を運ぶ S3 Batch Replication の role をこのユースケースが持ち、名前を `<project>-<env>-audit-cfg-batch-replication` とする。trust は `batchoperations.s3.amazonaws.com` とする。IAM の権限は、受けの Bucket の object への `s3:InitiateReplication` と、受けの Bucket への `s3:GetReplicationConfiguration`・`s3:PutInventoryConfiguration` だけとする（Amazon S3 User Guide「Configuring an IAM role for S3 Batch Replication」の生成した manifest の例から、manifest と完了の report の Bucket の文を除いた形）。複写は複製のルールの role（決定4）が行うので、鍵の権限を持たない。role には deployment-identity の boundary を付ける。job は、複製の状態が `FAILED` の版を対象に S3 が生成する manifest を使い、manifest と完了の report を保存しない。job の作成は人の手順とし、make の入口を持つ。
@@ -54,7 +54,7 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 
 ## 保証範囲
 
-- 保証すること: 受けの Bucket が Object Lock を持たず、versioning と証跡の鍵の SSE-KMS を持つこと。複製のルールが1つで、`AWSLogs/` を対象に、replica の鍵が証跡の鍵で、delete marker を複製せず、metrics が有効であること。複製の role と Batch Replication の role の IAM の権限が決定4・8 の集合に一致し、KMS の Action を持たないこと。受けの Bucket Policy の文書が決定6 に一致すること。2つの alarm の閾値・欠けた data の扱い・Topic
+- 保証すること: 受けの Bucket が Object Lock を持たず、versioning と証跡の鍵の SSE-KMS を持つこと。複製のルールが1つで、`AWSLogs/` を対象に、replica の鍵が証跡の鍵で、delete marker を複製せず、metrics が有効であること。複製の role と Batch Replication の role の IAM の権限が決定4・8 の集合に一致し、KMS の Action を持たないこと。受けの Bucket Policy の文書が決定6 に一致すること。2つの alarm の閾値・欠けた data の扱い・Topic が決定7 に一致すること
 - 保証しないこと: 複製される前に、受けの Bucket の版が消されないこと。Bucket Policy の Deny か複製のルールを外せる主体（`protect-log-vault` が Security の OU に付くまでは、log-archive で S3 の管理の権限を持つ主体）が、複製の前の版を消せる
 - 保証しないこと: replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、保管庫の lifecycle（audit-evidence/ADR-0101 決定4）が保持の切れる前に delete marker を置き、複製の遅れの分だけ現行の版が隠れる。版は消えない
 - 保証しないこと: 複製が実際に届くこと。どのテストも見ない。昇格の後に人が確かめる
