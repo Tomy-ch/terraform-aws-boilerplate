@@ -3,11 +3,11 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Scope: audit-evidence
-- Related: repository-wide/ADR-0207, repository-wide/ADR-0604, audit-evidence/ADR-0001, audit-evidence/ADR-0102
+- Related: repository-wide/ADR-0207, repository-wide/ADR-0604, audit-evidence/ADR-0001, audit-evidence/ADR-0102, audit-evidence/ADR-0106
 
 ## Context
 
-S3 Object Lock は、保持の期間のあいだ object の版の上書きと削除を禁じる。COMPLIANCE は root を含めて誰も期間を短縮できず、GOVERNANCE は `s3:BypassGovernanceRetention` を持つ主体が解除できる（Amazon S3 User Guide「Locking objects with Object Lock」）。CloudTrail と Config は配信する object に保持を指定しないので、Bucket の既定の保持が無いと、配信された証跡はすぐに消せる。Object Lock は Bucket の作成時にしか有効にできず、有効にした後は止められない。
+S3 Object Lock は、保持の期間のあいだ object の版の上書きと削除を禁じる。COMPLIANCE は root を含めて誰も期間を短縮できず、GOVERNANCE は `s3:BypassGovernanceRetention` を持つ主体が解除できる（Amazon S3 User Guide「Locking objects with Object Lock」）。CloudTrail は配信する object に保持を指定せず、Config の履歴は複製で保持を持たないまま届く（audit-evidence/ADR-0106）ので、Bucket の既定の保持が無いと、配信された証跡はすぐに消せる。Object Lock は Bucket の作成時にしか有効にできず、有効にした後は止められない。
 
 COMPLIANCE の object は保持が切れるまでアカウントを閉じる以外に消せず、sandbox で使うと掃除で消せない費用になる（`docs/v1.0-plan/scope.md` 第10.2節）。
 

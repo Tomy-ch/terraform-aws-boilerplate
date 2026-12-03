@@ -845,7 +845,7 @@ deny contains msg if {
 
 # apply の role に付いてよい managed policy は、宣言した workload の policy だけ（deployment-identity/ADR-0201 決定17・21）。
 # 評価している instance の env でない env に限った policy（lib.env_excluded）は除く。
-workload_keys := ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read"]
+workload_keys := ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read", "audit_evidence"]
 
 workload_policies := [p |
 	some key in workload_keys

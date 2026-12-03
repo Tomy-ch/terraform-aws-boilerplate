@@ -20,7 +20,7 @@ resource "aws_s3_bucket" "this" {
   #checkov:skip=CKV_AWS_144:リージョン間の複製を持たない（usecases/audit-evidence/docs/adr/0103-deviations-replication-mfa-delete-notifications.md）。撤回: 同 ADR が変わったとき
   bucket           = local.bucket_name
   bucket_namespace = "account-regional"
-  # Object Lock は Bucket の作成時にしか有効にできず、有効にした後は止められない（Amazon S3 User Guide「Object Lock considerations」）。
+  # Object Lock は有効にした後は止められない（Amazon S3 User Guide「Object Lock considerations」）。
   object_lock_enabled = true
   force_destroy       = var.force_destroy
 
@@ -58,7 +58,7 @@ resource "aws_s3_bucket_versioning" "this" {
   }
 }
 
-# 既定の保持は必須。CloudTrail・Config は保持を指定しない（audit-evidence/ADR-0101 決定2）。
+# 既定の保持は必須。CloudTrail は保持を指定せず、Config の履歴は複製で保持を持たないまま届く（audit-evidence/ADR-0101 決定2）。
 resource "aws_s3_bucket_object_lock_configuration" "this" {
   bucket = aws_s3_bucket.this.id
 

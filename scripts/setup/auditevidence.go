@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -19,15 +19,20 @@ import (
 )
 
 const (
-	// auditEnv は保管庫を置く env。
 	auditEnv = "log-archive"
 	// auditRetentionMode は、log-archive の既定の保持の mode（audit-evidence/ADR-0101 決定2）。
 	auditRetentionMode = "COMPLIANCE"
 	// auditRootFile は、-usecase（保管庫を呼ぶ workload root。env/log-archive）の中で module "audit_evidence" を持つファイル。
 	auditRootFile = "main.tf"
 	auditModule   = "audit_evidence"
-	// auditPolicyFile は、module の source の中で Bucket Policy の文を持つファイル。
-	auditPolicyFile = "internal/archive-bucket/policy.tf"
+	// auditPolicyFile と auditLandingPolicyFile は、module の source の中で、保管庫と Config の受けの Bucket の
+	// Bucket Policy の文を持つファイル。
+	auditPolicyFile        = "internal/archive-bucket/policy.tf"
+	auditLandingPolicyFile = "internal/config-landing/policy.tf"
+	// auditReplicationRule は、受けの Bucket から保管庫への複製のルールの ID（audit-evidence/ADR-0106 決定3）。
+	auditReplicationRule = "config-to-vault"
+	// auditRetryDescription は、複製に失敗した版を運ぶ job の Description。確認はこれで job を見分ける。
+	auditRetryDescription = auditReplicationRule + " FAILED retry"
 	// auditConfigDelivery は、Config の配信元のアカウントごとの文の Sid の接頭辞（Sid は接頭辞にアカウント ID を続ける）。
 	auditConfigDelivery = "AWSConfigBucketDelivery"
 )
@@ -43,15 +48,22 @@ type auditCaller struct {
 	partition string
 }
 
-// auditVault は、保管庫の構成物の名前。usecases/audit-evidence と ops-notification の公開の名前の規則で組む。
+// auditVault は、保管庫と Config の受けの Bucket の構成物の名前。usecases/audit-evidence と ops-notification の
+// 公開の名前の規則で組む。
 type auditVault struct {
 	bucket       string
+	bucketARN    string
 	alarm        string
 	topicARN     string
 	source       string
 	destARN      string
 	aliasARN     string
 	keyARNPrefix string
+
+	landing           string
+	landingARN        string
+	replicationAlarms []string
+	batchRoleARN      string
 }
 
 func readCaller(c *client) (auditCaller, error) {
@@ -72,17 +84,18 @@ func readCaller(c *client) (auditCaller, error) {
 	return auditCaller{account: resp.Account, partition: m[1]}, nil
 }
 
-// auditDecl は、Terraform の宣言から読む、保管庫が持つべき形。always は Config の配信元の有無によらない文、config は
-// 配信元が1つ以上のときだけ在る文（Sid と Effect）。configSources は配信元の env の数で、配信の文はその数だけ在る。
+// auditDecl は、Terraform の宣言から読む、保管庫と受けの Bucket が持つべき形。vault と landing は、保管庫と受けの
+// Bucket の Bucket Policy の、配信元ごとでない文の Sid と Effect。configSources は配信元の env の数で、受けの Bucket は
+// 1つ以上のときだけ在り、その Bucket Policy の配信の文は配信元の数だけ在る。
 type auditDecl struct {
 	days          int
 	configSources int
-	always        map[string]string
-	config        map[string]string
+	vault         map[string]string
+	landing       map[string]string
 }
 
 // readAuditDecl は、-usecase の workload root の module "audit_evidence" の retention_days と local.config_source_envs の
-// 字面、module の source の Bucket Policy の文の Sid と Effect を読む。project の字面が -project と違えば、別の宣言を
+// 字面、module の source の2つの Bucket Policy の文の Sid と Effect を読む。project の字面が -project と違えば、別の宣言を
 // 読んでいるので errDeclShape。
 func readAuditDecl(o options) (auditDecl, error) {
 	body, err := parseFile(o.readFile, path.Join(o.usecase, auditRootFile))
@@ -137,13 +150,22 @@ func readAuditDecl(o options) (auditDecl, error) {
 		return auditDecl{}, err
 	}
 
-	policy, err := parseFile(o.readFile, path.Join(o.usecase, source, auditPolicyFile))
+	vault, err := parseFile(o.readFile, path.Join(o.usecase, source, auditPolicyFile))
+	if err != nil {
+		return auditDecl{}, err
+	}
+
+	landing, err := parseFile(o.readFile, path.Join(o.usecase, source, auditLandingPolicyFile))
 	if err != nil {
 		return auditDecl{}, err
 	}
 
 	d := auditDecl{days: int(n), configSources: sources}
-	if d.always, d.config, err = readPolicySids(policy); err != nil {
+	if d.vault, err = readPolicySids(vault, "", "deny_statements", "cloudtrail_statements"); err != nil {
+		return auditDecl{}, err
+	}
+
+	if d.landing, err = readPolicySids(landing, "config_statements", "deny_statements", "config_statements"); err != nil {
 		return auditDecl{}, err
 	}
 
@@ -180,23 +202,18 @@ func configSourceCount(body *hclsyntax.Body) (int, error) {
 	return len(seen), nil
 }
 
-// readPolicySids は、Bucket Policy の locals の deny_statements・cloudtrail_statements（always）と config_statements
-// （config）の文の Sid と Effect を読む。文は Sid か Effect を持つ object で、入れ子の object（Principal・Condition）は
-// どちらも持たない。config_statements は、Sid が auditConfigDelivery に補間を続ける配信元ごとの文をただ1つ持たなければ
-// ならない。固定の文か Config の文が0件か、Sid か Effect が字面でないか、Sid が重なれば errDeclShape。
-func readPolicySids(body *hclsyntax.Body) (map[string]string, map[string]string, error) {
-	always, config := map[string]string{}, map[string]string{}
+// readPolicySids は、Bucket Policy の locals の names の文の、配信元ごとでない文の Sid と Effect を読む。文は Sid か
+// Effect を持つ object で、入れ子の object（Principal・Condition）はどちらも持たない。perAccountIn が空でなければ、その
+// local は Sid が auditConfigDelivery に補間を続ける配信元ごとの文をただ1つ持たなければならず、ほかの local は持てない。
+// 文を持たない local が在るか、Sid か Effect が字面でないか、Sid が重なれば errDeclShape。
+func readPolicySids(body *hclsyntax.Body, perAccountIn string, names ...string) (map[string]string, error) {
+	sids := map[string]string{}
 	perAccount := 0
 
-	for _, name := range []string{"deny_statements", "cloudtrail_statements", "config_statements"} {
+	for _, name := range names {
 		attr, err := singleLocal(body, name)
 		if err != nil {
-			return nil, nil, err
-		}
-
-		into := always
-		if name == "config_statements" {
-			into = config
+			return nil, err
 		}
 
 		var objs []*hclsyntax.ObjectConsExpr
@@ -209,28 +226,37 @@ func readPolicySids(body *hclsyntax.Body) (map[string]string, map[string]string,
 			return nil
 		})
 
+		statements := 0
+
 		for _, obj := range objs {
 			st := statementSid(obj)
 
 			switch {
 			case !st.found:
-			case st.effect == "" || st.perAccount == (st.sid != "") || st.perAccount && name != "config_statements":
-				return nil, nil, xerrors.Wrap(errDeclShape, "Bucket Policy の "+name+" の文の Sid か Effect が字面ではありません")
+				continue
+			case st.effect == "" || st.perAccount == (st.sid != "") || st.perAccount && name != perAccountIn:
+				return nil, xerrors.Wrap(errDeclShape, "Bucket Policy の "+name+" の文の Sid か Effect が字面ではありません")
 			case st.perAccount:
 				perAccount++
-			case always[st.sid] != "" || config[st.sid] != "":
-				return nil, nil, xerrors.Wrap(errDeclShape, "Bucket Policy の文の Sid "+st.sid+" が重なります")
+			case sids[st.sid] != "":
+				return nil, xerrors.Wrap(errDeclShape, "Bucket Policy の文の Sid "+st.sid+" が重なります")
 			default:
-				into[st.sid] = st.effect
+				sids[st.sid] = st.effect
 			}
+
+			statements++
+		}
+
+		if statements == 0 {
+			return nil, xerrors.Wrap(errDeclShape, "Bucket Policy の "+name+" に文がありません")
 		}
 	}
 
-	if len(always) == 0 || len(config) == 0 || perAccount != 1 {
-		return nil, nil, xerrors.Wrapf(errDeclShape, "Bucket Policy の文を読めません（固定 %d・Config %d・配信元ごと %d）", len(always), len(config), perAccount)
+	if perAccountIn != "" && perAccount != 1 {
+		return nil, xerrors.Wrapf(errDeclShape, "Bucket Policy の %s の配信元ごとの文が %d 件です", perAccountIn, perAccount)
 	}
 
-	return always, config, nil
+	return sids, nil
 }
 
 // policyStatement は、Bucket Policy の文の object から読んだ Sid と Effect。字面でないものは空。perAccount は、Sid が
@@ -299,20 +325,29 @@ func literalText(expr hclsyntax.Expression) string {
 // auditNames は、log-archive のアカウント la の保管庫の名前を組む。
 func auditNames(project, region string, la auditCaller) auditVault {
 	base := project + "-" + auditEnv + "-audit"
-	bucket := base + "-" + la.account + "-" + region + "-an"
+	landing := base + "-cfg"
+	suffix := "-" + la.account + "-" + region + "-an"
+	bucket := base + suffix
 	source := base + "-access-log"
 	prefix := func(service string) string {
 		return "arn:" + la.partition + ":" + service + ":" + region + ":" + la.account + ":"
 	}
+	s3ARN := "arn:" + la.partition + ":s3:::"
 
 	return auditVault{
 		bucket:       bucket,
+		bucketARN:    s3ARN + bucket,
 		alarm:        bucket + "-delivery-stalled",
 		topicARN:     prefix("sns") + project + "-" + auditEnv + "-ops-notification",
 		source:       source,
 		destARN:      prefix("logs") + "delivery-destination:" + source,
 		aliasARN:     prefix("kms") + "alias/" + base,
 		keyARNPrefix: prefix("kms") + "key/",
+
+		landing:           landing + suffix,
+		landingARN:        s3ARN + landing + suffix,
+		replicationAlarms: []string{landing + "-replication-failed", landing + "-replication-delayed"},
+		batchRoleARN:      "arn:" + la.partition + ":iam::" + la.account + ":role/" + landing + "-batch-replication",
 	}
 }
 
@@ -335,9 +370,21 @@ func checkAuditVault(o options, c *client, w io.Writer) error {
 
 	steps := []func() error{
 		func() error { return checkAuditObjectLock(c, r, v, d.days) },
-		func() error { return checkAuditBucketPolicy(c, r, v, d) },
+		func() error { return checkAuditBucketPolicy(c, r, v.bucket, "保管庫の Bucket Policy ", d.vault, 0) },
 		func() error { return checkAuditAlarm(c, r, v) },
 		func() error { return checkAuditDelivery(c, r, v) },
+	}
+
+	// 受けの Bucket は、Config の配信元が在るときだけ在る（audit-evidence/ADR-0106 決定1）。
+	if d.configSources > 0 {
+		steps = append(steps,
+			func() error { return checkLandingObjectLock(c, r, v) },
+			func() error {
+				return checkAuditBucketPolicy(c, r, v.landing, "受けの Bucket の Bucket Policy ", d.landing, d.configSources)
+			},
+			func() error { return checkLandingReplication(c, r, v) },
+			func() error { return checkReplicationAlarms(c, r, v) },
+		)
 	}
 
 	for _, step := range steps {
@@ -382,14 +429,15 @@ func checkAuditObjectLock(c *client, r *report, v auditVault, days int) error {
 	return nil
 }
 
-// checkAuditBucketPolicy は、Bucket Policy の文の Sid と Effect が宣言の文と一致することを確かめる。文の Action・
-// Principal・Condition は見ない（plan の Policy Test の PLAN-AUDIT-03 が見る）。
-func checkAuditBucketPolicy(c *client, r *report, v auditVault, d auditDecl) error {
+// checkAuditBucketPolicy は、bucket の Bucket Policy の文の Sid と Effect が、宣言の配信元ごとでない文 want と、
+// configSources 件の Config の配信元ごとの文（Allow）に一致することを確かめる。文の Action・Principal・Condition は
+// 見ない（plan の Policy Test の PLAN-AUDIT-03 が見る）。
+func checkAuditBucketPolicy(c *client, r *report, bucket, label string, want map[string]string, configSources int) error {
 	var resp struct {
 		Policy string `json:"Policy"`
 	}
 
-	if err := c.read(&resp, "s3api", "get-bucket-policy", "--bucket", v.bucket); err != nil {
+	if err := c.read(&resp, "s3api", "get-bucket-policy", "--bucket", bucket); err != nil {
 		return err
 	}
 
@@ -415,12 +463,7 @@ func checkAuditBucketPolicy(c *client, r *report, v auditVault, d auditDecl) err
 		effects[s.Sid] = s.Effect
 	}
 
-	r.check(unique, "Bucket Policy の文の Sid が空でなく重ならない")
-
-	want := maps.Clone(d.always)
-	if d.configSources > 0 {
-		maps.Copy(want, d.config)
-	}
+	r.check(unique, label+"の文の Sid が空でなく重ならない")
 
 	var missing, extra []string
 
@@ -435,7 +478,7 @@ func checkAuditBucketPolicy(c *client, r *report, v auditVault, d auditDecl) err
 	for sid, effect := range effects {
 		switch {
 		case want[sid] != "":
-		case auditConfigSid.MatchString(sid) && effect == "Allow":
+		case configSources > 0 && auditConfigSid.MatchString(sid) && effect == "Allow":
 			configs++
 		default:
 			extra = append(extra, auditPublicSid(sid))
@@ -444,9 +487,13 @@ func checkAuditBucketPolicy(c *client, r *report, v auditVault, d auditDecl) err
 
 	slices.Sort(missing)
 	slices.Sort(extra)
-	r.check(len(missing) == 0, "Bucket Policy に宣言の文が、宣言の Effect でそろう（Sid と Effect）"+listed(missing))
-	r.check(configs == d.configSources, fmt.Sprintf("Bucket Policy の Config の配信元ごとの文が、宣言の配信元の数だけ在る（%d 件、宣言 %d）", configs, d.configSources))
-	r.check(len(extra) == 0, "Bucket Policy に宣言に無い文が無い"+listed(extra))
+	r.check(len(missing) == 0, label+"に宣言の文が、宣言の Effect でそろう（Sid と Effect）"+listed(missing))
+
+	if configSources > 0 {
+		r.check(configs == configSources, fmt.Sprintf("%sの Config の配信元ごとの文が、宣言の配信元の数だけ在る（%d 件、宣言 %d）", label, configs, configSources))
+	}
+
+	r.check(len(extra) == 0, label+"に宣言に無い文が無い"+listed(extra))
 
 	return nil
 }
@@ -468,27 +515,46 @@ func auditPublicSid(sid string) string {
 	return sid
 }
 
-func checkAuditAlarm(c *client, r *report, v auditVault) error {
+// metricAlarm は、describe-alarms の MetricAlarms の1つ。
+type metricAlarm struct {
+	Name         string   `json:"AlarmName"`
+	State        string   `json:"StateValue"`
+	Enabled      bool     `json:"ActionsEnabled"`
+	Actions      []string `json:"AlarmActions"`
+	OKActions    []string `json:"OKActions"`
+	InsufActions []string `json:"InsufficientDataActions"`
+}
+
+// notifiesOnly は、alarm の action が有効で、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも topic だけであること。
+func (a metricAlarm) notifiesOnly(topic string) bool {
+	want := []string{topic}
+
+	return a.Enabled && slices.Equal(a.Actions, want) && slices.Equal(a.OKActions, want) && slices.Equal(a.InsufActions, want)
+}
+
+func readMetricAlarms(c *client, names ...string) ([]metricAlarm, error) {
 	var resp struct {
-		Alarms *[]struct {
-			Name         string   `json:"AlarmName"`
-			State        string   `json:"StateValue"`
-			Enabled      bool     `json:"ActionsEnabled"`
-			Actions      []string `json:"AlarmActions"`
-			OKActions    []string `json:"OKActions"`
-			InsufActions []string `json:"InsufficientDataActions"`
-		} `json:"MetricAlarms"`
+		Alarms *[]metricAlarm `json:"MetricAlarms"`
 	}
 
-	if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", v.alarm, "--alarm-types", "MetricAlarm"); err != nil {
-		return err
+	args := append(append([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, names...), "--alarm-types", "MetricAlarm")
+	if err := c.read(&resp, args...); err != nil {
+		return nil, err
 	}
 
 	if resp.Alarms == nil {
-		return xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: MetricAlarms がありません")
+		return nil, xerrors.Wrap(errAWSResponse, "cloudwatch describe-alarms: MetricAlarms がありません")
 	}
 
-	alarms := *resp.Alarms
+	return *resp.Alarms, nil
+}
+
+func checkAuditAlarm(c *client, r *report, v auditVault) error {
+	alarms, err := readMetricAlarms(c, v.alarm)
+	if err != nil {
+		return err
+	}
+
 	r.check(len(alarms) == 1 && alarms[0].Name == v.alarm, fmt.Sprintf("配信の途絶の alarm がただ1つ在る（%d 件）", len(alarms)))
 
 	if len(alarms) != 1 || alarms[0].Name != v.alarm {
@@ -497,9 +563,7 @@ func checkAuditAlarm(c *client, r *report, v auditVault) error {
 
 	a := alarms[0]
 	r.check(a.State == "ALARM", "alarm の状態が ALARM（書き手の配信の前）")
-	topic := []string{v.topicARN}
-	r.check(a.Enabled && slices.Equal(a.Actions, topic) && slices.Equal(a.OKActions, topic) && slices.Equal(a.InsufActions, topic),
-		"alarm の action が有効で、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけ")
+	r.check(a.notifiesOnly(v.topicARN), "alarm の action が有効で、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけ")
 
 	return nil
 }
@@ -537,6 +601,105 @@ func checkAuditDelivery(c *client, r *report, v auditVault) error {
 
 	r.check(matched == 1, fmt.Sprintf("Bucket の delivery source の delivery がただ1つ在る（%d 件）", matched))
 	r.check(matched == 1 && toLogGroup == 1, "delivery の送り先がアクセスログの Log Group の delivery destination")
+
+	return nil
+}
+
+// checkLandingObjectLock は、受けの Bucket が Object Lock を持たないことを確かめる。Config は Object Lock の既定の
+// 保持を持つ Bucket へ配信できない（audit-evidence/ADR-0106）。
+func checkLandingObjectLock(c *client, r *report, v auditVault) error {
+	var resp struct {
+		Config *struct {
+			Enabled string `json:"ObjectLockEnabled"`
+		} `json:"ObjectLockConfiguration"`
+	}
+
+	found, err := c.readOptional("ObjectLockConfigurationNotFoundError", &resp, "s3api", "get-object-lock-configuration", "--bucket", v.landing)
+	if err != nil {
+		return err
+	}
+
+	r.check(!found || resp.Config == nil || resp.Config.Enabled != "Enabled", "受けの Bucket の Object Lock が有効でない")
+
+	return nil
+}
+
+// replicationRule は、get-bucket-replication の Rules の1つ。
+type replicationRule struct {
+	ID          string `json:"ID"`
+	Status      string `json:"Status"`
+	Destination struct {
+		Bucket string `json:"Bucket"`
+	} `json:"Destination"`
+}
+
+// readLandingReplication は、受けの Bucket の複製のルール。複製の設定が無ければ空。受けの Bucket が無ければ
+// errAWSFailed（NoSuchBucket）。
+func readLandingReplication(c *client, v auditVault) ([]replicationRule, error) {
+	var resp struct {
+		Config *struct {
+			Rules []replicationRule `json:"Rules"`
+		} `json:"ReplicationConfiguration"`
+	}
+
+	found, err := c.readOptional("ReplicationConfigurationNotFoundError", &resp, "s3api", "get-bucket-replication", "--bucket", v.landing)
+	if err != nil || !found {
+		return nil, err
+	}
+
+	if resp.Config == nil {
+		return nil, xerrors.Wrap(errAWSResponse, "s3api get-bucket-replication: ReplicationConfiguration がありません")
+	}
+
+	return resp.Config.Rules, nil
+}
+
+// replicatesToVault は、複製のルールがただ1つの auditReplicationRule で、Enabled で保管庫へ送ること。
+func replicatesToVault(rules []replicationRule, v auditVault) bool {
+	return len(rules) == 1 && rules[0].ID == auditReplicationRule && rules[0].Status == "Enabled" && rules[0].Destination.Bucket == v.bucketARN
+}
+
+func checkLandingReplication(c *client, r *report, v auditVault) error {
+	rules, err := readLandingReplication(c, v)
+	if err != nil {
+		return err
+	}
+
+	one := len(rules) == 1 && rules[0].ID == auditReplicationRule
+	r.check(one, fmt.Sprintf("受けの Bucket の複製のルールがただ1つの %s（%d 件）", auditReplicationRule, len(rules)))
+
+	if one {
+		r.check(replicatesToVault(rules, v), "複製のルールが Enabled で、送り先が保管庫")
+	}
+
+	return nil
+}
+
+// checkReplicationAlarms は、複製の失敗と滞りの alarm がそれぞれただ1つ在り、通知先がどれも ops-notification の
+// Topic だけであることを確かめる。状態は見ない（複製の metrics は複製が無い間は出ず、欠落を ignore で読む）。
+func checkReplicationAlarms(c *client, r *report, v auditVault) error {
+	alarms, err := readMetricAlarms(c, v.replicationAlarms...)
+	if err != nil {
+		return err
+	}
+
+	labels := []string{"複製の失敗", "複製の滞り"}
+
+	for i, name := range v.replicationAlarms {
+		var got []metricAlarm
+
+		for _, a := range alarms {
+			if a.Name == name {
+				got = append(got, a)
+			}
+		}
+
+		r.check(len(got) == 1, fmt.Sprintf("%sの alarm がただ1つ在る（%d 件）", labels[i], len(got)))
+
+		if len(got) == 1 {
+			r.check(got[0].notifiesOnly(v.topicARN), labels[i]+"の alarm の action が有効で、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけ")
+		}
+	}
 
 	return nil
 }
@@ -626,6 +789,189 @@ func checkAuditDescribeKey(o options, c *client, w io.Writer) error {
 	}
 
 	r.check(denied, "key の ARN の DescribeKey が AccessDeniedException で拒まれる（Key Policy と IAM の拒否は区別しない）")
+
+	return r.result()
+}
+
+// retryConfigReplication は、log-archive のアカウントの資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
+// 運ぶ S3 Batch Replication の job を作る（audit-evidence/ADR-0106 決定8）。manifest は S3 が生成し、manifest と
+// 完了の report を保存しない。名前は資格情報のアカウントから組むので、受けの Bucket（アカウント ID を名前に持つ）と
+// 保管庫への複製のルールが読めることを、資格情報が log-archive のアカウントであることの確かめにする。FAILED の版が
+// 在るかは読まないので、確認を受ければ毎回 job を作る。
+func retryConfigReplication(o options, c *client, t *terminal) error {
+	la, err := readCaller(c)
+	if err != nil {
+		return err
+	}
+
+	v := auditNames(o.project, o.region, la)
+
+	rules, err := readLandingReplication(c, v)
+	if xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchBucket") {
+		return xerrors.Wrap(errPrecondition, "受けの Bucket "+v.landing+" がありません。資格情報が log-archive のアカウントのものか、env/log-archive の config_source_envs が空でないかを確かめてください")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if !replicatesToVault(rules, v) {
+		return xerrors.Wrap(errPrecondition, "受けの Bucket "+v.landing+" に、保管庫へ送る Enabled の複製のルール "+auditReplicationRule+" がただ1つ在る形ではありません。apply の状態を確かめてください")
+	}
+
+	role := v.batchRoleARN[strings.LastIndex(v.batchRoleARN, "/")+1:]
+
+	found, err := c.readOptional("NoSuchEntity", &struct{}{}, "iam", "get-role", "--role-name", role)
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		return xerrors.Wrap(errPrecondition, "Batch Replication の role "+role+" がありません")
+	}
+
+	fmt.Fprintf(t.out, "受けの Bucket %s の、複製の状態が FAILED の版を保管庫へ運ぶ S3 Batch Replication の job を作ります（role %s、"+
+		"manifest は S3 が生成して保存せず、完了の report も保存しません。job は確認を待たずに始まります）\n", v.landing, role)
+
+	if err := t.confirm(o.project); err != nil {
+		return err
+	}
+
+	id, err := createReplicationJob(o, c, v, la)
+	if err != nil {
+		return err
+	}
+
+	var status string
+
+	if err := reread(o, func() (bool, error) {
+		var resp struct {
+			Job *struct {
+				JobID  string `json:"JobId"`
+				Status string `json:"Status"`
+			} `json:"Job"`
+		}
+
+		if err := c.read(&resp, "s3control", "describe-job", "--account-id", la.account, "--job-id", id); err != nil {
+			return false, err
+		}
+
+		if resp.Job == nil || resp.Job.JobID != id {
+			return false, nil
+		}
+
+		status = resp.Job.Status
+
+		return true, nil
+	}); err != nil {
+		return xerrors.Wrap(err, "作った job "+id+" を読めません")
+	}
+
+	fmt.Fprintf(t.out, "✅ job %s を作りました（状態 %s）\n", id, status)
+
+	return nil
+}
+
+// createReplicationJob は、create-job を起動して job の ID を返す。ClientRequestToken は起動の時刻から組み、
+// 起動ごとに別の job にする。
+func createReplicationJob(o options, c *client, v auditVault, la auditCaller) (string, error) {
+	generator, err := json.Marshal(map[string]any{"S3JobManifestGenerator": map[string]any{
+		"ExpectedBucketOwner":  la.account,
+		"SourceBucket":         v.landingARN,
+		"EnableManifestOutput": false,
+		"Filter": map[string]any{
+			"EligibleForReplication":    true,
+			"ObjectReplicationStatuses": []string{"FAILED"},
+		},
+	}})
+	if err != nil {
+		return "", err
+	}
+
+	token := "config-replication-retry-" + o.now().UTC().Format("20060102T150405.000000000Z")
+
+	res, err := c.call("", "s3control", "create-job", "--account-id", la.account, "--no-confirmation-required",
+		"--operation", `{"S3ReplicateObject":{}}`, "--report", `{"Enabled":false}`, "--manifest-generator", string(generator),
+		"--priority", "10", "--role-arn", v.batchRoleARN, "--client-request-token", token,
+		"--description", auditRetryDescription)
+	if err != nil {
+		return "", err
+	}
+
+	var resp struct {
+		JobID string `json:"JobId"`
+	}
+
+	if err := json.Unmarshal(res.stdout, &resp); err != nil || resp.JobID == "" {
+		return "", xerrors.Wrap(errAWSResponse, "s3control create-job: JobId を読めません。job が作られたかは aws s3control list-jobs で確かめてください")
+	}
+
+	return resp.JobID, nil
+}
+
+// checkConfigReplicationRetry は、log-archive のアカウントの資格情報で、retryConfigReplication が作った job のうち
+// 最も新しいもの（list-jobs が返す90日以内）が Complete で、失敗した task が無いことを確かめる。job は完了の report を
+// 保存しないので、版ごとの失敗の理由は読めない（audit-evidence/ADR-0106 の保証範囲）。
+func checkConfigReplicationRetry(c *client, w io.Writer) error {
+	la, err := readCaller(c)
+	if err != nil {
+		return err
+	}
+
+	var resp struct {
+		Jobs []struct {
+			JobID       string `json:"JobId"`
+			Description string `json:"Description"`
+			Operation   string `json:"Operation"`
+			Status      string `json:"Status"`
+			Created     string `json:"CreationTime"`
+			Progress    *struct {
+				Total     int64 `json:"TotalNumberOfTasks"`
+				Succeeded int64 `json:"NumberOfTasksSucceeded"`
+				Failed    int64 `json:"NumberOfTasksFailed"`
+			} `json:"ProgressSummary"`
+		} `json:"Jobs"`
+	}
+
+	if err := c.read(&resp, "s3control", "list-jobs", "--account-id", la.account); err != nil {
+		return err
+	}
+
+	r := newReport(w, "Config の複製に失敗した版を運ぶ job")
+
+	latest := -1
+
+	var latestAt time.Time
+
+	for i, j := range resp.Jobs {
+		if j.Description != auditRetryDescription || j.Operation != "S3ReplicateObject" {
+			continue
+		}
+
+		at, err := time.Parse(time.RFC3339Nano, j.Created)
+		if err != nil {
+			return xerrors.Wrap(errAWSResponse, "s3control list-jobs: CreationTime を読めません")
+		}
+
+		if latest < 0 || at.After(latestAt) {
+			latest, latestAt = i, at
+		}
+	}
+
+	r.check(latest >= 0, "この入口が作った job が90日以内に在る")
+
+	if latest < 0 {
+		return r.result()
+	}
+
+	j := resp.Jobs[latest]
+	if j.Progress == nil {
+		return xerrors.Wrap(errAWSResponse, "s3control list-jobs: ProgressSummary がありません")
+	}
+
+	fmt.Fprintf(w, "  最新の job %s（作成 %s）: task 全 %d・成功 %d・失敗 %d\n", j.JobID, latestAt.UTC().Format(time.RFC3339), j.Progress.Total, j.Progress.Succeeded, j.Progress.Failed)
+	r.check(j.Status == "Complete", "最新の job の状態が Complete（"+j.Status+"）")
+	r.check(j.Progress.Failed == 0, fmt.Sprintf("最新の job の失敗した task が無い（%d 件）", j.Progress.Failed))
 
 	return r.result()
 }

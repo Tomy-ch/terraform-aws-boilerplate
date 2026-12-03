@@ -1381,7 +1381,6 @@ run "users_rejects_read_write_via_ecr" {
   expect_failures = [var.users]
 }
 
-# Key Policy の StringEquals と StringLike は IAM の policy 変数を置き換えるので、固定の object にも policy 変数の文字を受けない。
 run "users_rejects_object_with_policy_variable" {
   command = plan
 
@@ -1491,13 +1490,58 @@ run "describe_key_accounts_rejects_wildcard" {
   expect_failures = [var.describe_key_accounts]
 }
 
-# DescribeKey は暗号操作ではないので、利用者の数に数えない。
 run "users_rejects_describe_key_accounts_only" {
   command = plan
 
   variables {
     users                 = {}
     describe_key_accounts = ["111111111111"]
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_object_prefixes_on_replication_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+}
+
+run "users_rejects_replication_without_objects" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_grant_on_replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "grant", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_topics_on_replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read", topics = ["t"], object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
   }
 
   expect_failures = [var.users]

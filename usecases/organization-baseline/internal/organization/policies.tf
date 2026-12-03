@@ -125,7 +125,7 @@ locals {
     }
     # 中身は audit-evidence が決める（audit-evidence/ADR-0105）。
     protect-log-vault = {
-      description = "log-archive の証跡の保管庫の Bucket・鍵・配送・alarm を、log-archive の CI の apply の role の外が変えることを拒む。"
+      description = "log-archive の証跡の保管庫の Bucket・鍵・配送・alarm・role を、log-archive の CI の apply の role の外が変えることを拒む。"
       statements = [
         {
           Sid    = "DenyVaultBucketChange"
@@ -149,7 +149,6 @@ locals {
             "s3:PutBucketWebsite",
             "s3:PutEncryptionConfiguration",
             "s3:PutIntelligentTieringConfiguration",
-            "s3:PutInventoryConfiguration",
             "s3:PutLifecycleConfiguration",
             "s3:PutMetricsConfiguration",
             "s3:PutReplicationConfiguration",
@@ -217,6 +216,41 @@ locals {
           Effect    = "Deny"
           Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutLogAlarm", "cloudwatch:PutMetricAlarm", "cloudwatch:SetAlarmState"]
           Resource  = "arn:aws:cloudwatch:*:*:alarm:${local.vault_prefix}*"
+          Condition = local.vault_exception
+        },
+        {
+          Sid      = "DenyVaultInventoryChange"
+          Effect   = "Deny"
+          Action   = "s3:PutInventoryConfiguration"
+          Resource = "arn:aws:s3:::${local.vault_prefix}-*"
+          Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+            local.vault_exception.ArnNotLike["aws:PrincipalArn"],
+            "arn:aws:iam::*:role/${local.vault_prefix}-cfg-batch-replication",
+          ] } }
+        },
+        {
+          Sid    = "DenyVaultRoleChange"
+          Effect = "Deny"
+          Action = [
+            "iam:AttachRolePolicy",
+            "iam:DeleteRole",
+            "iam:DeleteRolePermissionsBoundary",
+            "iam:DeleteRolePolicy",
+            "iam:DetachRolePolicy",
+            "iam:PutRolePermissionsBoundary",
+            "iam:PutRolePolicy",
+            "iam:UpdateAssumeRolePolicy",
+            "iam:UpdateRole",
+            "iam:UpdateRoleDescription",
+          ]
+          Resource  = "arn:aws:iam::*:role/${local.vault_prefix}-*"
+          Condition = local.vault_exception
+        },
+        {
+          Sid       = "DenyVaultReplicationRolePass"
+          Effect    = "Deny"
+          Action    = "iam:PassRole"
+          Resource  = "arn:aws:iam::*:role/${local.vault_prefix}-cfg-replication"
           Condition = local.vault_exception
         },
       ]

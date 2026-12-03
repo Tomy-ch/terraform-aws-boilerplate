@@ -1,5 +1,5 @@
 variable "project" {
-  description = "AWS 資源の名前の先頭に置くプロジェクトの token。Bucket 名は `<project>-<env>-audit-<account_id>-<region>-an` になる。"
+  description = "AWS 資源の名前の先頭に置くプロジェクトの token。保管の Bucket 名は `<project>-<env>-audit-<account_id>-<region>-an`、Config の受けの Bucket 名は `<project>-<env>-audit-cfg-<account_id>-<region>-an` になる。Bucket 名は63文字までなので、log-archive の ap-northeast-1 では、受けの Bucket を作るとき project は10字まで、作らないとき14字まで。"
   type        = string
 
   # ハイフンを許すと `<project>-<env>` の境目を名前から読めなくなる。
@@ -32,7 +32,7 @@ variable "retention_days" {
 }
 
 variable "writers" {
-  description = "証跡を書き込むサービス。cloudtrail_organization_trail は組織の trail（名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウントの ID。Bucket Policy と鍵の Key Policy の文は module が組む。"
+  description = "証跡を書き込むサービス。cloudtrail_organization_trail は組織の trail（名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョン）、config_source_accounts は AWS Config が配信するアカウントの ID で、1件以上のとき Config の受けの Bucket と保管庫への複製を置く。Bucket Policy と鍵の Key Policy の文は module が組む。"
   type = object({
     cloudtrail_organization_trail = object({
       trail_name         = string
@@ -95,5 +95,16 @@ variable "notify_topic_arn" {
   validation {
     condition     = can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.notify_topic_arn))
     error_message = "notify_topic_arn は SNS の Topic の ARN にしてください。FIFO の Topic は受けません。"
+  }
+}
+
+variable "permissions_boundary_arn" {
+  description = "Config の複製の role と Batch Replication の role に付ける permissions boundary の customer managed policy の ARN。deployment-identity の出力 permissions_boundary_arns[\"audit-evidence\"] を渡す。writers.config_source_accounts が空のときは role を作らないので使わないが、同じ形の値を渡す。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn は customer managed policy の ARN（arn:<partition>:iam::<account>:policy/<name>）にしてください。AWS managed policy は受けません。"
   }
 }

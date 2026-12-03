@@ -52,13 +52,16 @@ locals {
   workload_read_policy_arns   = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
   workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
   # 決定13・14。role を作る usecase ごとの、IAM の名前の先頭に置く小文字の接頭辞と、その role を渡すサービス。IAM の書き込みの
-  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。security-tooling は security だけ。
+  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。security-tooling は security だけ、
+  # audit-evidence は log-archive と sandbox だけ。passed は渡してよい role の名前の pattern で、audit-evidence は複製の role
+  # だけを渡し、Batch Replication の role を渡さない（決定13）。
   security = var.env == "security"
   usecase_iam_all = {
-    "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"] }
-    "security-tooling" = { prefix = "${var.name_prefix}-sec-", passed_to = ["cloudtrail.amazonaws.com"] }
+    "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"], passed = "*", enabled = true }
+    "security-tooling" = { prefix = "${var.name_prefix}-sec-", passed_to = ["cloudtrail.amazonaws.com"], passed = "*", enabled = local.security }
+    "audit-evidence"   = { prefix = "${var.name_prefix}-audit-", passed_to = ["s3.amazonaws.com"], passed = "cfg-replication", enabled = local.object_lock_configurable }
   }
-  usecase_iam           = { for k, u in local.usecase_iam_all : k => u if k != "security-tooling" || local.security }
+  usecase_iam           = { for k, u in local.usecase_iam_all : k => u if u.enabled }
   boundary_policy_names = { for k in keys(local.usecase_iam) : k => "${var.name_prefix}-ci-boundary-${k}" }
   boundary_policy_arns  = { for k, n in local.boundary_policy_names : k => "${local.iam_arn_prefix}:policy/${n}" }
   # security-tooling の管理と読み取り（決定13・17）。
@@ -66,6 +69,9 @@ locals {
   security_tooling_policy_arns      = [for a in ["${local.iam_arn_prefix}:policy/${local.security_tooling_policy_name}"] : a if local.security]
   security_tooling_read_policy_name = "${var.name_prefix}-ci-apply-security-tooling-read"
   security_tooling_read_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.security_tooling_read_policy_name}"] : a if local.security]
+  # audit-evidence の管理（決定13・17）。読み取りは共有の workload の読み取りの policy が持つ。
+  audit_evidence_policy_name = "${var.name_prefix}-ci-apply-audit-evidence"
+  audit_evidence_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.audit_evidence_policy_name}"] : a if local.object_lock_configurable]
 
   bucket_read_actions = [
     "s3:GetAccelerateConfiguration",
@@ -215,7 +221,7 @@ locals {
 
   managed_policy_arns = {
     apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
-    apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns)
+    apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns)
     plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
 
@@ -342,7 +348,17 @@ locals {
     { Sid = "ManageWorkloadAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:PutMetricAlarm"], Resource = local.workload_alarm_arns },
   ])
   baseline_account_manage_statements = concat([
-    { Sid = "PutAlternateContact", Effect = "Allow", Action = "account:PutAlternateContact", Resource = local.account_arn, Condition = { StringEquals = { "account:AlternateContactTypes" = "SECURITY" } } },
+    # AlternateContactTypes は一覧のキーで、StringEquals は成り立たない。ForAllValues は空の一覧にも成り立つので、Null を外さない（決定4）。
+    {
+      Sid      = "PutAlternateContact"
+      Effect   = "Allow"
+      Action   = "account:PutAlternateContact"
+      Resource = local.account_arn
+      Condition = {
+        "ForAllValues:StringEquals" = { "account:AlternateContactTypes" = "SECURITY" }
+        Null                        = { "account:AlternateContactTypes" = "false" }
+      }
+    },
     { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
     { Sid = "CreateAnalyzerServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.analyzer_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "access-analyzer.amazonaws.com" } } },
     # PutConfigurationRecorder は、recorder の role を渡す PassRole を要する（Service Authorization Reference の依存の Action）。
@@ -458,7 +474,7 @@ locals {
       Sid       = "PassWorkloadRoles"
       Effect    = "Allow"
       Action    = "iam:PassRole"
-      Resource  = ["${local.iam_arn_prefix}:role/${u.prefix}*"]
+      Resource  = ["${local.iam_arn_prefix}:role/${u.prefix}${u.passed}"]
       Condition = { StringEquals = { "iam:PassedToService" = u.passed_to } }
     }
   } }
@@ -481,6 +497,14 @@ locals {
     { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
     { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
   ]
+
+  # Config の受けの Bucket の複製のルール（決定13）。受けの Bucket と複製の role の名前は audit-evidence/ADR-0106 決定1・4 が決める。
+  # audit-evidence の role は inline policy だけを持つので、customer managed policy の付与と書き込みを置かない。
+  audit_evidence_landing_bucket_arn = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}cfg-*"
+  audit_evidence_manage_statements = concat(
+    [{ Sid = "PutLandingReplication", Effect = "Allow", Action = "s3:PutReplicationConfiguration", Resource = local.audit_evidence_landing_bucket_arn }],
+    flatten([for k, s in local.usecase_iam_statements : [s.manage_roles, s.pass_roles] if k == "audit-evidence"]),
+  )
 
   # apply の role の workload の管理（決定13・14・18）。鍵と Topic の削除は与えない。
   workload_manage_statements = [
@@ -591,6 +615,30 @@ locals {
         Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
         Resource  = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
         Condition = { StringEquals = { "kms:ViaService" = "logs.${data.aws_region.current.region}.amazonaws.com" } }
+      },
+    ]
+    # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
+    # 保管庫の名前は受けの Bucket と違い、接頭辞の直後にアカウントの ID を置く。
+    "audit-evidence" = [
+      { Sid = "LandingBuckets", Effect = "Allow", Action = ["s3:GetReplicationConfiguration", "s3:ListBucket", "s3:PutInventoryConfiguration"], Resource = local.audit_evidence_landing_bucket_arn },
+      {
+        Sid      = "LandingObjects"
+        Effect   = "Allow"
+        Action   = ["s3:GetObjectLegalHold", "s3:GetObjectRetention", "s3:GetObjectVersionAcl", "s3:GetObjectVersionForReplication", "s3:GetObjectVersionTagging", "s3:InitiateReplication"]
+        Resource = "${local.audit_evidence_landing_bucket_arn}/*"
+      },
+      {
+        Sid      = "ReplicateToVault"
+        Effect   = "Allow"
+        Action   = ["s3:ReplicateObject", "s3:ReplicateTags"]
+        Resource = "arn:${data.aws_partition.current.partition}:s3:::${local.usecase_iam_all["audit-evidence"].prefix}${data.aws_caller_identity.current.account_id}-*/AWSLogs/*/Config/*"
+      },
+      {
+        Sid       = "UseKeysViaS3"
+        Effect    = "Allow"
+        Action    = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"]
+        Resource  = local.workload_key_arns
+        Condition = { StringEquals = { "kms:ViaService" = [for r in local.workload_regions : "s3.${r}.amazonaws.com"] } }
       },
     ]
   }
@@ -960,7 +1008,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns) } }
     },
     # plan の role は workload の読み取りを apply の role と、統制の読み取りを apply-identity の role と同じ policy で受ける（決定7・17）。
     {

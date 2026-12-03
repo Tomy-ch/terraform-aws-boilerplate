@@ -44,9 +44,10 @@ data "aws_ssm_parameter" "security_contact" {
 
 locals {
   log_archive_account_id = jsondecode(data.aws_ssm_parameter.account_ids.insecure_value)["log-archive"]
-  # 保管の Bucket と鍵の alias の名前は、audit-evidence の README の固定の名前の規則で組む。
+  # Config の受けの Bucket と鍵の alias の名前は、audit-evidence の README の固定の名前の規則で組む。Config は保管庫へ
+  # 直接は配信できず、受けの Bucket が複製で保管庫へ運ぶ（audit-evidence/ADR-0106）。
   audit_evidence_name           = "tabp-log-archive-audit"
-  config_delivery_bucket_name   = "${local.audit_evidence_name}-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
+  config_delivery_bucket_name   = "${local.audit_evidence_name}-cfg-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
   config_delivery_key_alias_arn = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${local.log_archive_account_id}:alias/${local.audit_evidence_name}"
   # account-baseline へ渡す値と出力を同じ local から作り、テストが出力で渡す値を固定する。
   config_delivery = {

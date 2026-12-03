@@ -40,6 +40,19 @@ override_resource {
 }
 
 # 出力は Bucket Policy と Key Policy の後に決まるので、mock の apply で見る。
+override_resource {
+  target = module.audit_evidence.module.config_landing[0].aws_s3_bucket.this
+  values = {
+    id  = "tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+    arn = "arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an"
+  }
+}
+
+override_resource {
+  target = module.audit_evidence.module.config_landing[0].aws_iam_role.replication
+  values = { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication" }
+}
+
 run "reference_values" {
   command = apply
 

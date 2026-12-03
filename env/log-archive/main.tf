@@ -6,6 +6,7 @@ data "aws_partition" "current" {}
 
 locals {
   ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-log-archive-ci-boundary-ops-notification"
+  audit_evidence_boundary_arn   = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-log-archive-ci-boundary-audit-evidence"
 }
 
 module "ops_notification" {
@@ -60,4 +61,5 @@ module "audit_evidence" {
   writers                   = local.audit_evidence_writers
   access_log_retention_days = 365
   notify_topic_arn          = module.ops_notification.topic_arn
+  permissions_boundary_arn  = local.audit_evidence_boundary_arn
 }
