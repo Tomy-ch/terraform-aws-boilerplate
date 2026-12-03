@@ -87,6 +87,12 @@
       },
       {
         "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_policy.audit_evidence",
+        "after": "aws_iam_role_policy.apply_identity",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
         "resource": "aws_iam_policy.boundary",
         "after": "aws_iam_role_policy.apply_identity",
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
@@ -161,6 +167,12 @@
         "module": "usecases/deployment-identity/internal/github-oidc",
         "resource": "aws_iam_role_policy_attachments_exclusive.this",
         "after": "aws_iam_role_policy_attachment.security_tooling_read",
+        "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
+      },
+      {
+        "module": "usecases/deployment-identity/internal/github-oidc",
+        "resource": "aws_iam_role_policy_attachments_exclusive.this",
+        "after": "aws_iam_role_policy_attachment.audit_evidence",
         "adr": "usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md"
       },
       {

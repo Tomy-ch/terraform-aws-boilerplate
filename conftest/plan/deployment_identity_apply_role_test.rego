@@ -733,10 +733,15 @@ security_tooling_read_address := sprintf("%saws_iam_policy.security_tooling_read
 
 security_tooling_read_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-security-tooling-read", [account])
 
-# security-tooling の2つの policy は env security の instance にだけ在る（deployment_identity.env_only_policies）。
+audit_evidence_address := sprintf("%saws_iam_policy.audit_evidence[0]", [g])
+
+audit_evidence_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-audit-evidence", [account])
+
+# security-tooling の2つの policy は env security の instance にだけ、audit-evidence の policy は env log-archive の
+# instance にだけ在る（deployment_identity.env_only_policies）。
 with_two_workload_decl := json.patch(with_type("aws_iam_policy", {"class": "target"}), [
-	{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "policy_3": policy_3_address, "security_tooling": security_tooling_address, "security_tooling_read": security_tooling_read_address, "service_linked_roles": [slr_service]}},
-	{"op": "add", "path": "/deployment_identity/env_only_policies", "value": {"security": [security_tooling_address, security_tooling_read_address]}},
+	{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "policy_3": policy_3_address, "security_tooling": security_tooling_address, "security_tooling_read": security_tooling_read_address, "audit_evidence": audit_evidence_address, "service_linked_roles": [slr_service]}},
+	{"op": "add", "path": "/deployment_identity/env_only_policies", "value": {"security": [security_tooling_address, security_tooling_read_address], "log-archive": [audit_evidence_address]}},
 ])
 
 all_workload_arns := [workload_policy_arn, read_policy_arn, read_2_policy_arn, policy_2_arn, policy_3_arn]
@@ -780,8 +785,40 @@ test_violation_security_instance_without_security_tooling if {
 
 # 正規の instance と env の違う instance は、security-tooling の policy を apply の role に付けない。
 test_violation_security_tooling_attached_outside_security if {
-	every env in [null, "log-archive"] {
+	every env in [null, "dev"] {
 		msgs := messages_for(security_world(all_security_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), msgs)
+	}
+}
+
+all_audit_arns := array.concat(all_workload_arns, [audit_evidence_arn])
+
+audit_world(arns) := array.concat(
+	with_after(world(array.concat(valid_statements, [full_deny(all_audit_arns)])), exclusives[1].address, {"role_name": "ci-apply", "policy_arns": arns}),
+	array.concat([r | some r in two_workload_world(all_workload_arns); r.type == "aws_iam_policy"; startswith(r.address, g)], [
+		res("aws_iam_policy", audit_evidence_address, {"name": "ci-apply-audit-evidence", "arn": audit_evidence_arn, "policy": json.marshal({"Statement": []})}),
+	]),
+)
+
+audit_messages_for(rcs) := msgs if {
+	msgs := messages_for(rcs, with_two_workload_decl) with data.plan.lib.instance_env as "log-archive"
+}
+
+# env log-archive の instance では、apply の role に audit-evidence の policy も付く。
+test_pass_log_archive_instance_attaches_audit_evidence if {
+	count(audit_messages_for(audit_world(all_audit_arns))) == 0
+}
+
+test_violation_log_archive_instance_without_audit_evidence if {
+	fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), audit_messages_for(audit_world(all_workload_arns)))
+	world := [r | some r in audit_world(all_audit_arns); r.address != audit_evidence_address]
+	fixture.has("[PLAN-APPLY-05] data.policy_plan.deployment_identity.workload.audit_evidence", audit_messages_for(world))
+}
+
+# 正規の instance と env の違う instance は、audit-evidence の policy を apply の role に付けない。
+test_violation_audit_evidence_attached_outside_log_archive if {
+	every env in [null, "security"] {
+		msgs := messages_for(audit_world(all_audit_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
 		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), msgs)
 	}
 }
