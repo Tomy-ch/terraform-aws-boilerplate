@@ -23,7 +23,7 @@ const (
 	ghRepoViewCall     = `gh repo view --json name,owner -q .owner.login + "/" + .name`
 	initialTagCall     = "git tag -a v0.0.0 -m Initial boilerplate tag"
 	initialTagPushCall = "git push origin v0.0.0"
-	branchPushCall     = "git push origin develop staging production"
+	branchPushCall     = "git push origin develop staging production release/v0.1.0"
 )
 
 var errFakeCommand = xerrors.New("fake command failed")
@@ -130,12 +130,15 @@ var testDecl = branchdecl.Branches{
 	Revert:      "revert/",
 }
 
-var testSetup = setup{branches: []string{"develop", "staging", "production"}, base: "production", decl: testDecl}
+// testDeployBranches は、宣言の env を持たないデプロイブランチ。
+var testDeployBranches = []string{"develop", "staging", "production"}
+
+var testSetup = setup{branches: []string{"develop", "staging", "production", "release/v0.1.0"}, base: "release/v0.1.0", decl: testDecl}
 
 func Test_setupFromDecl(t *testing.T) {
 	t.Parallel()
 
-	t.Run("env を持たないデプロイブランチを宣言の順に作り、release_base をデフォルトにする", func(t *testing.T) {
+	t.Run("env を持たないデプロイブランチを宣言の順に作り、最初のリリース線を足してデフォルトにする", func(t *testing.T) {
 		t.Parallel()
 
 		got, err := setupFromDecl(testDecl)
@@ -146,26 +149,31 @@ func Test_setupFromDecl(t *testing.T) {
 	t.Run("名前は宣言から読む", func(t *testing.T) {
 		t.Parallel()
 
-		decl := branchdecl.Branches{Deploy: []branchdecl.DeployBranch{{Branch: "main", ReleaseBase: true}, {Branch: "qa"}}}
+		decl := branchdecl.Branches{Deploy: []branchdecl.DeployBranch{{Branch: "main", ReleaseBase: true}, {Branch: "qa"}}, Lines: branchdecl.Lines{Release: "rel/", Hotfix: "fix/"}}
 		got, err := setupFromDecl(decl)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"main", "qa"}, got.branches)
-		assert.Equal(t, "main", got.base)
+		assert.Equal(t, []string{"main", "qa", "rel/v0.1.0"}, got.branches)
+		assert.Equal(t, "rel/v0.1.0", got.base)
 	})
 
-	t.Run("release_base が env を持てば失敗する", func(t *testing.T) {
+	t.Run("release_base が env を持てば、それを作らずにリリース線をデフォルトにする", func(t *testing.T) {
 		t.Parallel()
 
-		decl := branchdecl.Branches{Deploy: []branchdecl.DeployBranch{{Branch: "production", Env: "prd", From: []string{"release/"}, ReleaseBase: true}}}
-		_, err := setupFromDecl(decl)
-		require.ErrorIs(t, err, errBaseHasEnv)
+		decl := branchdecl.Branches{
+			Deploy: []branchdecl.DeployBranch{{Branch: "production", Env: "prd", From: []string{"release/"}, ReleaseBase: true}},
+			Lines:  branchdecl.Lines{Release: "release/", Hotfix: "hotfix/"},
+		}
+		got, err := setupFromDecl(decl)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"release/v0.1.0"}, got.branches)
+		assert.Equal(t, "release/v0.1.0", got.base)
 	})
 
-	t.Run("release_base が無ければ失敗する", func(t *testing.T) {
+	t.Run("リリース線の接頭辞が無ければ失敗する", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := setupFromDecl(branchdecl.Branches{Deploy: []branchdecl.DeployBranch{{Branch: "develop"}}})
-		require.ErrorIs(t, err, errNoReleaseBase)
+		require.ErrorIs(t, err, errNoReleaseLine)
 	})
 }
 
@@ -270,7 +278,7 @@ func Test_branchCreationSteps(t *testing.T) {
 
 		t.Run("既存ブランチが無ければ 3 本すべて作る", func(t *testing.T) {
 			t.Parallel()
-			steps, skipped := branchCreationSteps(testSetup.branches, nil)
+			steps, skipped := branchCreationSteps(testDeployBranches, nil)
 			assert.Equal(t, []string{
 				"git branch develop",
 				"git branch staging",
@@ -281,14 +289,14 @@ func Test_branchCreationSteps(t *testing.T) {
 
 		t.Run("既存ブランチは作らずスキップとして返す", func(t *testing.T) {
 			t.Parallel()
-			steps, skipped := branchCreationSteps(testSetup.branches, []string{"develop", "production"})
+			steps, skipped := branchCreationSteps(testDeployBranches, []string{"develop", "production"})
 			assert.Equal(t, []string{"git branch staging"}, commands(steps))
 			assert.Equal(t, []string{"develop", "production"}, skipped)
 		})
 
 		t.Run("すべて既存なら手順は空", func(t *testing.T) {
 			t.Parallel()
-			steps, skipped := branchCreationSteps(testSetup.branches, []string{"develop", "staging", "production"})
+			steps, skipped := branchCreationSteps(testDeployBranches, []string{"develop", "staging", "production"})
 			assert.Empty(t, steps)
 			assert.Len(t, skipped, 3)
 		})
@@ -303,7 +311,7 @@ func Test_branchPushStep(t *testing.T) {
 
 		t.Run("既存かどうかに関わらず 3 本まとめて push する", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, "git push origin develop staging production", branchPushStep(testSetup.branches).String())
+			assert.Equal(t, "git push origin develop staging production", branchPushStep(testDeployBranches).String())
 		})
 	})
 }
@@ -725,7 +733,7 @@ func Test_runBootstrap(t *testing.T) {
 			t.Parallel()
 			f := &fakeRunner{
 				outputs: map[string]string{ghRepoViewCall: "example-org/example-api\n"},
-				failOn:  "gh api -X PATCH repos/example-org/example-api -f default_branch=production",
+				failOn:  "gh api -X PATCH repos/example-org/example-api -f default_branch=release/v0.1.0",
 			}
 
 			require.ErrorIs(t, runBootstrap(f.runner(), testSetup), errFakeCommand)
@@ -799,7 +807,7 @@ func Test_resetTags(t *testing.T) {
 //nolint:paralleltest // ログの出力先はプロセス共通のため並列化できない
 func Test_createBranches(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
-		t.Run("既存ブランチが無ければ 3 本作ってからまとめて push する", func(t *testing.T) {
+		t.Run("既存ブランチが無ければリリース線まで作ってからまとめて push する", func(t *testing.T) {
 			f := &fakeRunner{}
 
 			require.NoError(t, createBranches(f.runner(), testSetup.branches))
@@ -807,6 +815,7 @@ func Test_createBranches(t *testing.T) {
 				"git branch develop",
 				"git branch staging",
 				"git branch production",
+				"git branch release/v0.1.0",
 				branchPushCall,
 			}, f.calls)
 		})
@@ -816,7 +825,7 @@ func Test_createBranches(t *testing.T) {
 			f := &fakeRunner{branches: map[string]bool{"develop": true}}
 
 			require.NoError(t, createBranches(f.runner(), testSetup.branches))
-			assert.Equal(t, []string{"git branch staging", "git branch production", branchPushCall}, f.calls)
+			assert.Equal(t, []string{"git branch staging", "git branch production", "git branch release/v0.1.0", branchPushCall}, f.calls)
 			assert.Contains(t, logged(), "ブランチ 【develop】 は既に存在します")
 		})
 	})
@@ -867,10 +876,10 @@ func Test_moveDefaultBranch(t *testing.T) {
 			require.NoError(t, moveDefaultBranch(f.runner(), testSetup))
 			assert.Equal(t, []string{
 				ghRepoViewCall,
-				"gh api -X PATCH repos/example-org/example-api -f default_branch=production",
+				"gh api -X PATCH repos/example-org/example-api -f default_branch=release/v0.1.0",
 				"git fetch --prune",
 				"git branch --show-current",
-				"git switch production",
+				"git switch release/v0.1.0",
 				"git branch -D release/v1.0.0",
 				"git push origin --delete release/v1.0.0",
 			}, f.calls)
@@ -884,7 +893,19 @@ func Test_moveDefaultBranch(t *testing.T) {
 			}}
 
 			require.NoError(t, moveDefaultBranch(f.runner(), testSetup))
-			assert.Equal(t, "git switch production", f.calls[len(f.calls)-1])
+			assert.Equal(t, "git switch release/v0.1.0", f.calls[len(f.calls)-1])
+		})
+
+		t.Run("元のブランチが最初のリリース線そのものなら消さない", func(t *testing.T) {
+			t.Parallel()
+			f := &fakeRunner{outputs: map[string]string{
+				ghRepoViewCall:              "example-org/example-api\n",
+				"git branch --show-current": "release/v0.1.0\n",
+			}}
+
+			require.NoError(t, moveDefaultBranch(f.runner(), testSetup))
+			assert.Equal(t, "git switch release/v0.1.0", f.calls[len(f.calls)-1])
+			assert.NotContains(t, f.calls, "git branch -D release/v0.1.0")
 		})
 	})
 
@@ -903,11 +924,11 @@ func Test_moveDefaultBranch(t *testing.T) {
 			t.Parallel()
 			f := &fakeRunner{
 				outputs: map[string]string{ghRepoViewCall: "example-org/example-api\n"},
-				failOn:  "gh api -X PATCH repos/example-org/example-api -f default_branch=production",
+				failOn:  "gh api -X PATCH repos/example-org/example-api -f default_branch=release/v0.1.0",
 			}
 
 			require.ErrorIs(t, moveDefaultBranch(f.runner(), testSetup), errFakeCommand)
-			assert.NotContains(t, f.calls, "git switch production")
+			assert.NotContains(t, f.calls, "git switch release/v0.1.0")
 		})
 
 		t.Run("fetch に失敗したら switch しない", func(t *testing.T) {
@@ -918,7 +939,7 @@ func Test_moveDefaultBranch(t *testing.T) {
 			}
 
 			require.ErrorIs(t, moveDefaultBranch(f.runner(), testSetup), errFakeCommand)
-			assert.NotContains(t, f.calls, "git switch production")
+			assert.NotContains(t, f.calls, "git switch release/v0.1.0")
 		})
 
 		t.Run("元のブランチ名を取得できなければ switch しない", func(t *testing.T) {
@@ -929,7 +950,7 @@ func Test_moveDefaultBranch(t *testing.T) {
 			}
 
 			require.ErrorIs(t, moveDefaultBranch(f.runner(), testSetup), errFakeCommand)
-			assert.NotContains(t, f.calls, "git switch production")
+			assert.NotContains(t, f.calls, "git switch release/v0.1.0")
 		})
 
 		t.Run("デフォルトブランチへ移れなければ元のブランチを消さない", func(t *testing.T) {
@@ -939,7 +960,7 @@ func Test_moveDefaultBranch(t *testing.T) {
 					ghRepoViewCall:              "example-org/example-api\n",
 					"git branch --show-current": "release/v1.0.0\n",
 				},
-				failOn: "git switch production",
+				failOn: "git switch release/v0.1.0",
 			}
 
 			require.ErrorIs(t, moveDefaultBranch(f.runner(), testSetup), errFakeCommand)
@@ -1017,7 +1038,6 @@ func Test_runPruneReleaseNotes(t *testing.T) {
 	})
 }
 
-// bootstrappableRunner は、bootstrap の手順を最後まで通せる出力を備えた実行器を返します。
 func bootstrappableRunner() *fakeRunner {
 	return &fakeRunner{outputs: map[string]string{
 		ghRepoViewCall:              "example-org/example-api\n",
@@ -1025,8 +1045,6 @@ func bootstrappableRunner() *fakeRunner {
 	}}
 }
 
-// writeReleaseNotes は、初期タグのノートと破棄対象のノートを持つ作業ディレクトリへ移り、
-// ノートの置き場所の絶対パスを返します。
 func writeReleaseNotes(t *testing.T) string {
 	t.Helper()
 
@@ -1178,13 +1196,15 @@ func Test_start(t *testing.T) {
 			assert.Empty(t, f.calls)
 		})
 
-		t.Run("release_base が env を持てばタグを消す前に止まる", func(t *testing.T) {
+		t.Run("release_base が env を持てば、それを作らずにリリース線をデフォルトにする", func(t *testing.T) {
 			t.Parallel()
 			f := bootstrappableRunner()
 			wd := withDecl(t, decl(`{"branch": "production", "env": "prd", "from": ["release/"], "release_base": true}`))
 
-			require.ErrorIs(t, start(f.runner(), []string{"bootstrap"}, wd, wd), errBaseHasEnv)
-			assert.Empty(t, f.calls)
+			require.NoError(t, start(f.runner(), []string{"bootstrap"}, wd, wd))
+			assert.NotContains(t, f.calls, "git branch production")
+			assert.Contains(t, f.calls, "git push origin develop release/v0.1.0")
+			assert.Contains(t, f.calls, "gh api -X PATCH repos/example-org/example-api -f default_branch=release/v0.1.0")
 		})
 
 		t.Run("直下を解決できなければ手順を 1 つも実行しない", func(t *testing.T) {
