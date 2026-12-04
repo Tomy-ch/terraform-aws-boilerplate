@@ -673,12 +673,46 @@ run "bootstrap_finished" {
   }
 }
 
+# env/admin/identity が渡す形（dev・stg・prd が立ち上げ中、sandbox は作った直後から閉じる）。
+run "bootstrap_member_envs" {
+  command = apply
+
+  variables {
+    bootstrapping = ["dev", "stg", "prd"]
+  }
+
+  assert {
+    condition = { for k, v in local.attachments : k => v.target_id if v.policy == "deny-bootstrap-role" } == {
+      "deny-bootstrap-role/security"    = aws_organizations_account.this["security"].id
+      "deny-bootstrap-role/log-archive" = aws_organizations_account.this["log-archive"].id
+      "deny-bootstrap-role/sandbox"     = aws_organizations_account.this["sandbox"].id
+    }
+    error_message = "立ち上げの外の security・log-archive・sandbox にだけ、そのアカウントを付け先にして deny-bootstrap-role を付けてください。"
+  }
+
+  assert {
+    condition     = keys(output.bootstrapping_account_ids) == ["dev", "prd", "stg"]
+    error_message = "bootstrapping_account_ids が、立ち上げ中の dev・stg・prd だけを返していません。"
+  }
+}
+
 run "emails_must_match_accounts" {
   command = plan
 
   override_data {
     target = data.aws_ssm_parameter.member_account_emails
     values = { value = "{\"security\":\"security@example.com\"}" }
+  }
+
+  expect_failures = [aws_organizations_account.this]
+}
+
+run "emails_must_not_misspell_accounts" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssm_parameter.member_account_emails
+    values = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\",\"dev\":\"dev@example.com\",\"stg\":\"stg@example.com\",\"prod\":\"prd@example.com\",\"sandbox\":\"sandbox@example.com\"}" }
   }
 
   expect_failures = [aws_organizations_account.this]
