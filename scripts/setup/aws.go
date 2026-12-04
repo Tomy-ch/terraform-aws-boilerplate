@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awsenv"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -241,4 +242,19 @@ func firstLine(s string) string {
 	}
 
 	return "不明"
+}
+
+// quietAWS は、aws の失敗の文を code と操作の名前だけにする。S3 の AccessDenied の文は resource の ARN（object の key と
+// 組織の ID）を含み、12桁の伏せでは消えない。起動の失敗と読めない応答はそのまま返す。
+func quietAWS(op string, err error) error {
+	if !xerrors.Is(err, errAWSFailed) {
+		return err
+	}
+
+	what := "code を読めません"
+	if fields, ok := publicdiag.CLI(err.Error()); ok {
+		what = fields[1].Value + "（" + fields[2].Value + "）"
+	}
+
+	return xerrors.Wrap(errAWSFailed, "aws "+op+": "+what)
 }

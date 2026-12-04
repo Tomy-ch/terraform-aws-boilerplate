@@ -14,14 +14,14 @@
 | 構成物 | 決定 | 実装 |
 | --- | --- | --- |
 | 組織の trail と、CloudWatch Logs への配送（Log Group・その鍵・CloudTrail が引き受ける role） | [security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) | 在る |
-| break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | まだ無い（#610） |
+| break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm（組織の trail の Log Group に置き、`ops-notification` の Topic へ送る） | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | 在る |
 
 GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、決定はまだ無い（#473）。
 
 ## 実行形態とネットワーク境界
 
 - AWS の上で動く処理は無い。CloudTrail が、AWS のサービスとして log-archive の Bucket と security の Log Group へ書く
-- 外への egress は無い。配信先は `audit-evidence` の Bucket（log-archive のアカウント）と、このユースケースの Log Group（security のアカウント）だけである
+- 外への egress は無い。配信先は `audit-evidence` の Bucket（log-archive のアカウント）と、このユースケースの Log Group（security のアカウント）だけである。alarm は CloudWatch が、同じアカウントの `ops-notification` の Topic へ送る
 - 組織の trail は、委任管理者の security のアカウントから作っても、所有者は管理アカウントになる（CloudTrail User Guide）。trail の ARN は管理アカウントの ID を持つ
 
 ## 公開契約
@@ -32,6 +32,7 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 | `archive` | `object({ bucket_name, kms_key_arn })` | 組織の trail の配信先。`audit-evidence` の出力 `bucket_name` と `kms_key_arn` の値。`kms_key_arn` は key の ARN だけを受ける（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける） |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | このユースケースが作る role に付ける permissions boundary（`deployment-identity` の `permissions_boundary_arns["security-tooling"]`）。同じアカウントの policy でなければ plan で落ちる |
 | `log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | 組織の trail を受ける Log Group の保持日数 |
+| `notify_topic_arn` | `string`（SNS の標準の Topic の ARN） | break-glass・root・`sts:AssumeRoot` の使用の alarm の通知先。security のアカウントの `ops-notification` の出力 `topic_arn`。Log Group と同じリージョン・アカウントの Topic でなければ plan で落ちる |
 
 すべての入力は既定値を持たない。`env` は持たない（security のアカウントだけが呼ぶ。[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定1）。
 
@@ -40,15 +41,15 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 | 名前 | 値 | 使う側 |
 | --- | --- | --- |
 | 組織の trail の名前 | `<project>-organization` | `audit-evidence` の `writers.cloudtrail_organization_trail.trail_name`（Bucket Policy と Key Policy の `aws:SourceArn`）、`deployment-identity` の security の apply の role の trail の Resource |
-| Log Group・鍵の alias・role の名前 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る |
+| Log Group・鍵の alias・role の名前、metric filter と alarm の名前の接頭辞 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける。filter と alarm は `-<事象>` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る |
 
 | 出力 | 使う側 |
 | --- | --- |
 | `trail_arn` | 組織の trail の ARN（管理アカウントの ID を持つ）。購読する消費者はまだ無い |
-| `log_group_arn` | 組織の trail を受ける Log Group の ARN（`:*` を除く）。#610 の metric filter が使う |
+| `log_group_arn` | 組織の trail を受ける Log Group の ARN（`:*` を除く）。購読する消費者はまだ無い |
 
 - ログの所在: 組織のすべてのアカウントの管理イベントは、`log_group_arn` の Log Group と、`audit-evidence` の Bucket が持つ
-- 基盤系アラームの通知先 Topic ARN: まだ受けない（#610 が足す）
+- 基盤系アラームの通知先 Topic ARN: `notify_topic_arn` で受ける
 
 ## supported / unsupported
 
@@ -72,7 +73,7 @@ unsupported:
 - 組織の trail の所有者は、AWS の仕様で管理アカウントである。このユースケースは、委任管理者の security のアカウントから作る
 - 委任管理者の指定は `organization-baseline` が持つ。CloudTrail の信頼アクセスは、人の手順で有効にする（organization-baseline/ADR-0001 決定5）
 - 証跡の保管庫（Bucket と鍵）は `audit-evidence` が持つ
-- 通知の Topic は、security のアカウントの `ops-notification` が持つ（#610 で使う）
+- 通知の Topic は、security のアカウントの `ops-notification` が持つ
 - 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は人が security の break-glass の role で消す。Log Group は削除の保護を外す変更の後に消せる。鍵は人が予定削除する。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
 
 ## 依存するユースケースと apply の順序
@@ -85,11 +86,11 @@ unsupported:
 
 | 層 | 見るもの |
 | --- | --- |
-| Unit | `tests/composition.tftest.hcl`: Log Group と鍵の名前、名前から組んだ Log Group の ARN が作られた Log Group の arn と一致すること、Key Policy の CloudWatch Logs と role の文が Log Group に限ること。`internal/cloudtrail-logs/tests/`: role の信頼と boundary、inline policy の完全一致。`internal/organization-trail/tests/`: trail の引数（組織・multi-region・global の事象・log file validation・配信先・`:*` 付きの Log Group）、selector・SNS・接頭辞・tag が無いこと。`tests/trail.tftest.hcl`: trail の名前 `<project>-organization` と `trail_arn`。`tests/validation.tftest.hcl`: 入力の境界と、alias の ARN を拒むこと |
-| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.workload_role_boundary` が role の boundary を見る。`plan.kms_key_policy` は Key Policy の形を reference の plan でだけ見る（security の workload の実 plan には掛けない。作成の plan で role の ARN が決まらないため） |
+| Unit | `tests/composition.tftest.hcl`: Log Group と鍵の名前、名前から組んだ Log Group の ARN が作られた Log Group の arn と一致すること、Key Policy の CloudWatch Logs と role の文が Log Group に限ること。`internal/cloudtrail-logs/tests/`: role の信頼と boundary、inline policy の完全一致。`internal/organization-trail/tests/`: trail の引数（組織・multi-region・global の事象・log file validation・配信先・`:*` 付きの Log Group）、selector・SNS・接頭辞・tag が無いこと。`tests/trail.tftest.hcl`: trail の名前 `<project>-organization` と `trail_arn`。`tests/validation.tftest.hcl`: 入力の境界と、alias の ARN を拒むこと。`internal/trail-log-group/tests/`: Log Group の値、5つの metric filter の文字列（root の使用は Security Hub の CloudWatch.1 と一致）と metric、alarm の閾値・周期・`treat_missing_data`・3つの action、別のアカウントかリージョンの Topic と鍵を拒むこと |
+| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.security_tooling_alarms`（`PLAN-SECTOOL-07`）が、宣言した metric filter と alarm が在り、filter が宣言した Log Group に置かれ、alarm がその metric を見ることを、`plan.metric_alarm_actions`（`PLAN-ALARM-01`）が alarm の3つの action が同じ Topic 1つだけを指すことを見る。`plan.workload_role_boundary` が role の boundary を見る。`plan.kms_key_policy` は Key Policy の形を reference の plan でだけ見る（security の workload の実 plan には掛けない。作成の plan で role の ARN が決まらないため） |
 | Static | `conftest/hcl/root` の規則が、このユースケースを呼ぶ root を `env/security/` に限る |
-| env | `env/security/tests/`: boundary の ARN の規則と送り側との一致、アカウントの ID の一覧の parameter の ARN、`audit-evidence` の鍵の alias の ARN |
-| 実環境 | 昇格の条件（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定6）。apply の後に人が、trail が logging で、配信と Log Group への配送の誤りが無く（`get-trail-status` の `LatestDeliveryError`・`LatestCloudWatchLogsDeliveryError`）、Bucket に object が在ることを確かめる |
+| env | `env/security/tests/`: boundary の ARN の規則と送り側との一致、アカウントの ID の一覧の parameter の ARN、`audit-evidence` の鍵の alias の ARN。alarm の宛先に `ops-notification` の us-east-1 の Topic を渡すと、alarm の precondition が落ちること |
+| 実環境 | 昇格の条件（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定6）。apply の後に人が、trail が logging で、配信と Log Group への配送の誤りが無く（`get-trail-status` の `LatestDeliveryError`・`LatestCloudWatchLogsDeliveryError`）、Bucket に object が在ることを確かめる。alarm は、`set-alarm-state` で security の Slack の channel まで届くことと、毎月の break-glass の試験（`docs/setup/organization-baseline.md` 3.6）でサインイン・引き受け・切り替えの alarm が鳴ることを、人が確かめる |
 
 mock では検出できない故障モード:
 
@@ -97,6 +98,7 @@ mock では検出できない故障モード:
 - CloudTrail が実際に Bucket と Log Group へ配信できること（Bucket Policy・Key Policy・RCP と SCP・role の鍵の権限）
 - 委任管理者の配置で CloudTrail が付ける log stream の名前と、role を引き受けるときの `aws:SourceArn` の値
 - `DescribeTrails` が返す Log Group の ARN の形（`:*` の有無）で、plan に差分が残るか
+- metric filter が実際の事象に当たること。5つの文字列は、管理アカウントの event history から取った事象の形（break-glass の user の `userIdentity.arn`・`requestParameters.roleArn`・`additionalEventData.SwitchTo` が path `/break-glass/` を含む）に合わせ、CloudWatch Logs の `TestMetricFilter` で、その形の事象にだけ当たることを確かめた（2026-12-03）。CloudTrail の事象の形が変わると、filter は黙って当たらなくなる
 
 ## 失敗の表
 
@@ -111,6 +113,9 @@ mock では検出できない故障モード:
 ## 保証しないもの
 
 - CloudWatch Logs の取り込みの料金。量は trail を置いてから、Log Group の `IncomingBytes` で確かめる
+- 通知の速さ。CloudTrail から CloudWatch Logs への配送は平均で約5分遅れ、保証は無い（[security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md)「意図的に捨てるもの」）
+- break-glass の user のサインインの失敗。失敗の `ConsoleLogin` は `userIdentity.arn` を持たないので、filter に当たらない
+- break-glass の role でない role へのコンソールの切り替えと引き受け。通知は path `/break-glass/` の role に限る
 - trail が配信先へ実際に届くこと（実環境の観測）
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
