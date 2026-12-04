@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -2283,6 +2284,16 @@ func Test_checkAuditWriter(t *testing.T) {
 		assert.Contains(t, out, "✅ alarm の状態が OK")
 	})
 
+	t.Run("受けの Bucket に object が無ければ行に出し、replica を読まず、alarm も確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		out, f, err := runWriter(t, with(writerResponses(t), listLandingObj, ok(`{"KeyCount":0}`)))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ Config が受けの Bucket に配信した object が在る（AWSLogs/ の下）")
+		assert.Contains(t, out, "✅ alarm の状態が OK")
+		assert.NotContains(t, f.joined(), getReplicaRet)
+	})
+
 	t.Run("replica の読み取りの失敗は確認に通さず、alarm を読まない", func(t *testing.T) {
 		t.Parallel()
 
@@ -2608,16 +2619,22 @@ func Test_checkAuditObjectRetention(t *testing.T) {
 func Test_checkConfigReplica(t *testing.T) {
 	t.Parallel()
 
-	run := func(t *testing.T, responses map[string]awsResult) (string, *fakeAWS, error, error) {
+	runDays := func(t *testing.T, responses map[string]awsResult, days int) (string, *fakeAWS, error, error) {
 		t.Helper()
 
 		var out bytes.Buffer
 
 		f := newFakeAWS(t, responses)
 		rep := newReport(&out, "t")
-		err := checkConfigReplica(testClient(f), rep, &out, auditTestNames(), 365)
+		err := checkConfigReplica(testClient(f), rep, &out, auditTestNames(), days)
 
 		return out.String(), f, err, rep.result()
+	}
+
+	run := func(t *testing.T, responses map[string]awsResult) (string, *fakeAWS, error, error) {
+		t.Helper()
+
+		return runDays(t, responses, 365)
 	}
 
 	good := func() map[string]awsResult {
@@ -2644,8 +2661,42 @@ func Test_checkConfigReplica(t *testing.T) {
 		assert.Equal(t, 5, strings.Count(out, "✅"))
 		assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から 5m0s\n")
 		assert.NotContains(t, out, "Config/")
+		assert.NotContains(t, out, auditAdmin)
+		assert.NotContains(t, out, auditLA)
+		assert.NotContains(t, out, "arn:")
 		assert.Equal(t, []string{listLandingObj, getReplicaRet}, f.joined())
 	})
+
+	days := map[string]struct {
+		days   int
+		ok     bool
+		origin string
+	}{
+		"保持の日数が30なら、365日の replica を通す":   {30, true, "8040h5m0s"},
+		"保持の日数が366なら、365日の replica を落とす": {366, false, "-23h55m0s"},
+	}
+
+	for name, c := range days {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out, _, err, res := runDays(t, good(), c.days)
+			require.NoError(t, err)
+
+			line := "replica の保持の期限が、受けの Bucket での作成から " + strconv.Itoa(c.days) + " 日以上"
+			assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から "+c.origin+"\n")
+
+			if c.ok {
+				require.NoError(t, res)
+				assert.Contains(t, out, "✅ "+line)
+
+				return
+			}
+
+			require.ErrorIs(t, res, errNG)
+			assert.Contains(t, out, "❌ "+line)
+		})
+	}
 
 	expiries := map[string]struct {
 		until  string
@@ -2713,6 +2764,8 @@ func Test_checkConfigReplica(t *testing.T) {
 		"key が接頭辞だけ":                with(good(), listLandingObj, objectsOf("AWSLogs/", replicaCreated)),
 		"Retention が null":          with(good(), getReplicaRet, ok(`{"Retention":null}`)),
 		"RetainUntilDate が時刻でない":    with(good(), getReplicaRet, retentionOf("COMPLIANCE", "later")),
+		"一覧の応答が JSON でない":           with(good(), listLandingObj, ok(`not-json`)),
+		"保持の応答が JSON でない":           with(good(), getReplicaRet, ok(`not-json`)),
 	}
 
 	for name, responses := range shapes {
@@ -2738,36 +2791,6 @@ func Test_checkConfigReplica(t *testing.T) {
 			assert.NotContains(t, err.Error(), auditAdmin)
 		})
 	}
-}
-
-func Test_auditQuiet(t *testing.T) {
-	t.Parallel()
-
-	t.Run("aws の失敗を code と操作の名前だけにする", func(t *testing.T) {
-		t.Parallel()
-
-		in := xerrorsWrapFailed("An error occurred (AccessDenied) when calling the ListObjectsV2 operation: on resource AWSLogs/" + auditOrgID + "/")
-		err := auditQuiet("s3api list-objects-v2", in)
-		require.ErrorIs(t, err, errAWSFailed)
-		assert.Contains(t, err.Error(), "aws s3api list-objects-v2: AccessDenied（ListObjectsV2）")
-		assert.NotContains(t, err.Error(), auditOrgID)
-	})
-
-	t.Run("code を読めなければ文を出さない", func(t *testing.T) {
-		t.Parallel()
-
-		err := auditQuiet("s3api list-objects-v2", xerrorsWrapFailed("AWSLogs/"+auditOrgID+"/"))
-		require.ErrorIs(t, err, errAWSFailed)
-		assert.Contains(t, err.Error(), "code を読めません")
-		assert.NotContains(t, err.Error(), auditOrgID)
-	})
-
-	t.Run("aws の失敗でなければそのまま返す", func(t *testing.T) {
-		t.Parallel()
-
-		in := errors.Join(errAWSStart, errors.New("AWSLogs/"+auditOrgID+"/"))
-		assert.Same(t, in, auditQuiet("s3api list-objects-v2", in))
-	})
 }
 
 func xerrorsWrapFailed(line string) error {

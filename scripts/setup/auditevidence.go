@@ -1048,7 +1048,7 @@ func checkAuditObjectRetention(c *client, r *report, v auditVault, prefix string
 	}
 
 	if err := c.read(&list, "s3api", "list-objects-v2", "--bucket", v.bucket, "--prefix", prefix, "--max-keys", "1", "--no-paginate"); err != nil {
-		return auditQuiet("s3api list-objects-v2", err)
+		return quietAWS("s3api list-objects-v2", err)
 	}
 
 	if list.KeyCount == nil || *list.KeyCount != len(list.Contents) || *list.KeyCount > 1 {
@@ -1077,7 +1077,7 @@ func checkAuditObjectRetention(c *client, r *report, v auditVault, prefix string
 
 	found, err := c.readOptional("NoSuchObjectLockConfiguration", &ret, "s3api", "get-object-retention", "--bucket", v.bucket, "--key", obj.Key)
 	if err != nil {
-		return auditQuiet("s3api get-object-retention", err)
+		return quietAWS("s3api get-object-retention", err)
 	}
 
 	if found && ret.Retention == nil {
@@ -1119,7 +1119,7 @@ func checkConfigReplica(c *client, r *report, w io.Writer, v auditVault, days in
 	}
 
 	if err := c.read(&list, "s3api", "list-objects-v2", "--bucket", v.landing, "--prefix", auditLandingPrefix, "--max-keys", "1", "--no-paginate"); err != nil {
-		return auditQuiet("s3api list-objects-v2", err)
+		return quietAWS("s3api list-objects-v2", err)
 	}
 
 	if list.KeyCount == nil || *list.KeyCount != len(list.Contents) || *list.KeyCount > 1 {
@@ -1152,7 +1152,7 @@ func checkConfigReplica(c *client, r *report, w io.Writer, v auditVault, days in
 	unlocked := xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchObjectLockConfiguration")
 
 	if err != nil && !absent && !unlocked {
-		return auditQuiet("s3api get-object-retention", err)
+		return quietAWS("s3api get-object-retention", err)
 	}
 
 	r.check(!absent, "保管庫の同じ key に replica が在る")
@@ -1183,19 +1183,4 @@ func checkConfigReplica(c *client, r *report, w io.Writer, v auditVault, days in
 	fmt.Fprintf(w, "  replica の保持の起点: 受けの Bucket での作成から %s\n", origin.Round(time.Second))
 
 	return nil
-}
-
-// auditQuiet は、aws の失敗の文を code と操作の名前だけにする。S3 の AccessDenied の文は resource の ARN（object の key と
-// 組織の ID）を含み、12桁の伏せでは消えない。起動の失敗と読めない応答はそのまま返す。
-func auditQuiet(op string, err error) error {
-	if !xerrors.Is(err, errAWSFailed) {
-		return err
-	}
-
-	what := "code を読めません"
-	if fields, ok := publicdiag.CLI(err.Error()); ok {
-		what = fields[1].Value + "（" + fields[2].Value + "）"
-	}
-
-	return xerrors.Wrap(errAWSFailed, "aws "+op+": "+what)
 }

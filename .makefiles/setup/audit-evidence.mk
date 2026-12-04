@@ -22,7 +22,7 @@ setup-audit-evidence-vault-check:
 setup-audit-evidence-describe-key-check:
 	$(call SETUP_AUDIT_RUN,audit-describe-key-check,)
 
-.PHONY: setup-audit-evidence-writer-check ## 書き手の後の確認: 組織の trail が配信した object と、Config の受けの Bucket の object の保管庫の replica の保持が既定の保持で、配信の途絶の alarm が OK（PROFILE=<log-archive の read-only の profile>）
+.PHONY: setup-audit-evidence-writer-check ## 書き手の後の確認: 組織の trail が配信した object と、Config の受けの Bucket の object の保管庫の replica の保持が COMPLIANCE で期限が作成から retention_days の日数以上で、配信の途絶の alarm が OK（PROFILE=<log-archive の read-only の profile>）
 setup-audit-evidence-writer-check:
 	$(call SETUP_AUDIT_RUN,audit-writer-check, -usecase "$(SETUP_AUDIT_ROOT)")
 

@@ -159,6 +159,7 @@ region と確認の `-usecase` を log-archive の workload root（`env/log-arch
 人が渡す値（organization-baseline の `PROFILE`・`MEMBER_ENV`・`IDC_USER`・`ENVIRONMENTS`・`REPO`、bootstrap の `ENVIRONMENTS`・`REPO`、
 ops-notification と account-baseline の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`）はレシピの本文に埋めず、
 `literal_value` で字面のまま環境変数にして渡す。
+organization-baseline の 3.7 の入口は、`staging-placement-check` が管理アカウントの profile、`staging-probe` が sandbox の break-glass の role の profile を受ける。
 `IDS` と `REPLACE` は `1` のときだけ効く。書き込みの前の確かめ・差分・確認の入力と aws・gh の起動は `scripts/setup` が持つ
 （0702 決定26・27）。端末からの入力を読むので、ホストで起動する。
 

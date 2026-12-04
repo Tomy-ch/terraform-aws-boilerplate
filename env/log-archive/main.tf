@@ -36,7 +36,7 @@ data "aws_ssm_parameter" "account_ids" {
 locals {
   account_ids = merge(jsondecode(data.aws_ssm_parameter.account_ids.insecure_value), { admin = data.aws_organizations_organization.this.master_account_id })
   # Config の配信先にこの保管庫を使うアカウントの env。account-baseline を配線したメンバーの env を足す。
-  config_source_envs = ["admin"]
+  config_source_envs = ["admin", "security", "log-archive"]
 
   audit_evidence_writers = {
     # 組織の trail の名前は audit-evidence の README の依存が持つ。
@@ -62,4 +62,38 @@ module "audit_evidence" {
   access_log_retention_days = 365
   notify_topic_arn          = module.ops_notification.topic_arn
   permissions_boundary_arn  = local.audit_evidence_boundary_arn
+}
+
+module "finops" {
+  source = "../../usecases/finops"
+
+  project                = "tabp"
+  env                    = "log-archive"
+  notification_topic_arn = module.ops_notification.topic_arn
+  monthly_budget_usd     = 30
+  anomaly_threshold_usd  = 30
+}
+
+# 代替の連絡先は個人の情報なので、人が置く parameter にだけ持つ（docs/setup/account-baseline.md）。
+data "aws_ssm_parameter" "security_contact" {
+  name = "/tabp/account-baseline/security-contact"
+}
+
+locals {
+  # このアカウント自身の Config は、同じ root の audit-evidence の出力を配信先にする。出力は Bucket Policy と Key Policy の後に
+  # 決まるので、config_source_envs を広げる更新が delivery channel の作成より先に走る。
+  config_delivery = {
+    bucket_name = module.audit_evidence.config_bucket_name
+    kms_key_arn = module.audit_evidence.kms_key_arn
+  }
+}
+
+module "account_baseline" {
+  source = "../../usecases/account-baseline"
+
+  project                       = "tabp"
+  env                           = "log-archive"
+  config_delivery               = local.config_delivery
+  config_history_retention_days = 2557
+  security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)
 }

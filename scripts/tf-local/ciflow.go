@@ -1133,9 +1133,15 @@ func ciRunApply(s ciState, d deps, limit time.Duration) (int, error) {
 	})
 	waitErr := cmd.Wait()
 	timer.Stop()
-	// 打ち切りの割り込みで終わったときだけ timeout とする。Wait が戻ってから timer を止めるまでに発火しても、0 で
-	// 終わった apply を timeout（revert の対象）に読み替えない。
-	if timedOut.Load() && waitErr != nil {
+
+	return applyCode(timedOut.Load(), waitErr)
+}
+
+// applyCode は、apply の Wait の結果を終了コードにします。打ち切りの割り込みを届けたうえで 0 以外で終わったとき
+// （割り込みで終われば終了コードは -1）だけ applyTimedOut を返す。Wait が戻ってから timer を止めるまでに発火しても、
+// 0 で終わった apply を timeout（revert の対象）に読み替えない。終わり方を読めない Wait の失敗は道具の失敗とする。
+func applyCode(interrupted bool, waitErr error) (int, error) {
+	if exit := (*exec.ExitError)(nil); interrupted && errors.As(waitErr, &exit) {
 		return applyTimedOut, nil
 	}
 	code, err := waitCode(waitErr)
