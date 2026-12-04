@@ -52,7 +52,7 @@ func Test_renderApplyTriggers(t *testing.T) {
 	t.Run("apply の environment を使う workflow だけを、その env のデプロイブランチへ生成する", func(t *testing.T) {
 		t.Parallel()
 		root := repo(t, map[string]string{"apply.yaml": drifted, "unlock.yml": unlockWorkflowFixture, "notes.txt": "x"})
-		edits, err := renderApplyTriggers(root, deployX)
+		edits, err := renderApplyTriggers(root, deployX, nil)
 		require.NoError(t, err)
 		require.Len(t, edits, 1)
 		assert.Equal(t, filepath.Join(workflowsDir, "apply.yaml"), edits[0].path)
@@ -61,7 +61,7 @@ func Test_renderApplyTriggers(t *testing.T) {
 	})
 	t.Run("生成したものはもう一度生成しても変わらない", func(t *testing.T) {
 		t.Parallel()
-		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": applyWorkflowFixture}), deployX)
+		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": applyWorkflowFixture}), deployX, nil)
 		require.NoError(t, err)
 		require.Len(t, edits, 1)
 		assert.Equal(t, edits[0].current, edits[0].rendered)
@@ -69,7 +69,7 @@ func Test_renderApplyTriggers(t *testing.T) {
 	t.Run("引用符で囲んだ environment も読む", func(t *testing.T) {
 		t.Parallel()
 		quoted := strings.Replace(drifted, "environment: x-apply-identity", `environment: "x-apply" # comment`, 1)
-		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": quoted}), deployX)
+		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": quoted}), deployX, nil)
 		require.NoError(t, err)
 		require.Len(t, edits, 1)
 		assert.Contains(t, edits[0].rendered, "    branches:\n      - main\n\n")
@@ -77,7 +77,7 @@ func Test_renderApplyTriggers(t *testing.T) {
 
 	t.Run(".yml の apply の workflow も生成する", func(t *testing.T) {
 		t.Parallel()
-		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yml": drifted}), deployX)
+		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yml": drifted}), deployX, nil)
 		require.NoError(t, err)
 		require.Len(t, edits, 1)
 		assert.Equal(t, filepath.Join(workflowsDir, "apply.yml"), edits[0].path)
@@ -85,7 +85,7 @@ func Test_renderApplyTriggers(t *testing.T) {
 	})
 	t.Run("サブディレクトリは workflow として読まない", func(t *testing.T) {
 		t.Parallel()
-		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": drifted, "sub.yaml/apply.yaml": drifted}), deployX)
+		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": drifted, "sub.yaml/apply.yaml": drifted}), deployX, nil)
 		require.NoError(t, err)
 		require.Len(t, edits, 1)
 		assert.Equal(t, filepath.Join(workflowsDir, "apply.yaml"), edits[0].path)
@@ -95,7 +95,7 @@ func Test_renderApplyTriggers(t *testing.T) {
 		t.Parallel()
 		root := repo(t, map[string]string{"apply.yaml": applyWorkflowFixture})
 		require.NoError(t, os.Symlink(filepath.Join(root, "none"), filepath.Join(root, workflowsDir, "x.yaml")))
-		edits, err := renderApplyTriggers(root, deployX)
+		edits, err := renderApplyTriggers(root, deployX, nil)
 		require.ErrorIs(t, err, os.ErrNotExist)
 		assert.Contains(t, err.Error(), "x.yaml")
 		assert.Nil(t, edits)
@@ -116,16 +116,35 @@ func Test_renderApplyTriggers(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := renderApplyTriggers(repo(t, tc.files), tc.b)
+			_, err := renderApplyTriggers(repo(t, tc.files), tc.b, nil)
 			require.ErrorIs(t, err, errTrigger)
 			assert.Contains(t, err.Error(), tc.file)
 			assert.Contains(t, err.Error(), tc.want)
 		})
 	}
 
+	t.Run("検証の器の env の apply の workflow は push の起動条件を生成しない", func(t *testing.T) {
+		t.Parallel()
+		sandbox := deployX
+		sandbox.Validation = &branchdecl.Validation{Env: "sandbox"}
+		pr := "on:\n  pull_request:\njobs:\n  a:\n    environment: sandbox-apply\n"
+		edits, err := renderApplyTriggers(repo(t, map[string]string{"apply.yaml": applyWorkflowFixture, "sandbox.yaml": pr}), sandbox, []environment{{Name: "sandbox-apply", DeployFrom: deployFromPullRequests}})
+		require.NoError(t, err)
+		require.Len(t, edits, 1)
+		assert.Equal(t, filepath.Join(workflowsDir, "apply.yaml"), edits[0].path)
+	})
+	t.Run("検証の器の env の apply の workflow だけなら、apply の workflow が無いとして失敗する", func(t *testing.T) {
+		t.Parallel()
+		sandbox := deployX
+		sandbox.Validation = &branchdecl.Validation{Env: "sandbox"}
+		pr := "on:\n  pull_request:\njobs:\n  a:\n    environment: sandbox-apply\n"
+		_, err := renderApplyTriggers(repo(t, map[string]string{"sandbox.yaml": pr}), sandbox, []environment{{Name: "sandbox-apply", DeployFrom: deployFromPullRequests}})
+		require.ErrorIs(t, err, errTrigger)
+	})
+
 	t.Run("workflow のディレクトリが無ければ失敗する", func(t *testing.T) {
 		t.Parallel()
-		_, err := renderApplyTriggers(t.TempDir(), deployX)
+		_, err := renderApplyTriggers(t.TempDir(), deployX, nil)
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 }
@@ -155,11 +174,39 @@ func Test_applyEnvs(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := applyEnvs(tc.src)
+			got, err := applyEnvs(tc.src, deployX, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
 	}
+
+	sandbox := deployX
+	sandbox.Validation = &branchdecl.Validation{Env: "sandbox"}
+	pullRequests := []environment{{Name: "sandbox-apply", DeployFrom: deployFromPullRequests}, {Name: "sandbox-apply-identity", DeployFrom: deployFromPullRequests}}
+	t.Run("検証の器の env の apply の job は数えない", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyEnvs("jobs:\n  a:\n    environment: sandbox-apply-identity\n  b:\n    environment: sandbox-apply\n  c:\n    environment: x-apply\n", sandbox, pullRequests)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x"}, got)
+	})
+	// 名前だけで外すと、push で起動する apply が起動条件の生成から外れる。
+	t.Run("検証の器の env の environment が pull-requests でなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyEnvs("jobs:\n  a:\n    environment: sandbox-apply\n", sandbox, []environment{{Name: "sandbox-apply", DeployFrom: deployFromDeployBranch}})
+		require.ErrorIs(t, err, errTrigger)
+		assert.Contains(t, err.Error(), "sandbox-apply")
+	})
+	t.Run("検証の器の env の environment が宣言に無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyEnvs("jobs:\n  a:\n    environment: sandbox-apply\n", sandbox, nil)
+		require.ErrorIs(t, err, errTrigger)
+	})
+	t.Run("validation が無ければ同じ名前の apply の job も数える", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyEnvs("jobs:\n  a:\n    environment: sandbox-apply\n", deployX, pullRequests)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sandbox"}, got)
+	})
 
 	// 読めない形を対象外と読むと、その workflow の起動条件が宣言から外れる。
 	unreadable := map[string]string{
@@ -180,7 +227,7 @@ func Test_applyEnvs(t *testing.T) {
 	for name, src := range unreadable {
 		t.Run("読めない environment: は失敗する（"+name+"）", func(t *testing.T) {
 			t.Parallel()
-			_, err := applyEnvs(src)
+			_, err := applyEnvs(src, deployX, nil)
 			require.ErrorIs(t, err, errTrigger)
 		})
 	}

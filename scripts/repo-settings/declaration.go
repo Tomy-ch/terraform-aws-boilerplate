@@ -23,10 +23,13 @@ const (
 	deployFromProtectedPR  = "protected-and-pull-requests"
 	deployFromDeployBranch = "deploy-branch"
 	deployFromAny          = "any"
+	// deployFromPullRequests は、Pull Request の ref だけを許す種類。検証の器の env（branches.json の validation）の
+	// apply の role の environment だけが使う（ADR-0602 決定14 の例外）。
+	deployFromPullRequests = "pull-requests"
 )
 
-// pullRequestRef は、plan の environment が Pull Request の job を通すために許す ref。
-// 宣言の値ではなく GitHub が Pull Request の run に与える ref の形である。
+// pullRequestRef は、plan の environment と検証の器の apply の environment が Pull Request の job を通すために許す
+// ref。宣言の値ではなく GitHub が Pull Request の run に与える ref の形である。
 const pullRequestRef = "refs/pull/*/merge"
 
 var (
@@ -55,19 +58,21 @@ func readVulnerabilityReporting(path string) (bool, error) {
 	return *v.Enabled, nil
 }
 
-func readEnvironments(path string) ([]environment, error) {
+// readEnvironments は environment の宣言を読み、検証します。validation は検証の器の env（無ければ空）。
+func readEnvironments(path, validation string) ([]environment, error) {
 	var envs []environment
 	if err := branchdecl.DecodeStrict(path, &envs, environmentKeys); err != nil {
 		return nil, err
 	}
-	if err := validateEnvironments(envs); err != nil {
+	if err := validateEnvironments(envs, validation); err != nil {
 		return nil, xerrors.Wrapf(err, "%s", path)
 	}
 	return envs, nil
 }
 
-// validateEnvironments は、名前の接尾辞と deploy_from の対応（ADR-0602 決定14）を宣言の側で固定します。
-func validateEnvironments(envs []environment) error {
+// validateEnvironments は、名前の接尾辞と deploy_from の対応（ADR-0602 決定14）を宣言の側で固定します。validation は
+// 検証の器の env で、pull-requests はその env の apply の role の environment だけが使える。
+func validateEnvironments(envs []environment, validation string) error {
 	if len(envs) == 0 {
 		return errEmptyDeclaration
 	}
@@ -82,7 +87,7 @@ func validateEnvironments(envs []environment) error {
 		seen[e.Name] = true
 		switch e.DeployFrom {
 		case deployFromProtected, deployFromProtectedPR, deployFromAny:
-		case deployFromDeployBranch:
+		case deployFromDeployBranch, deployFromPullRequests:
 			if _, ok := identityBase(e.Name); !ok {
 				return xerrors.Wrapf(errDeclaration, "environment %q は deployment-identity の env の名前ではないので deploy_from %q を使えません", e.Name, e.DeployFrom)
 			}
@@ -92,7 +97,7 @@ func validateEnvironments(envs []environment) error {
 		if e.CanAdminsBypass == nil || *e.CanAdminsBypass {
 			return xerrors.Wrapf(errDeclaration, "environment %q の can_admins_bypass は false でなければなりません", e.Name)
 		}
-		if want, ok := requiredDeployFrom(e.Name); ok && e.DeployFrom != want {
+		if want, ok := requiredDeployFrom(e.Name, validation); ok && e.DeployFrom != want {
 			return xerrors.Wrapf(errDeclaration, "environment %q の deploy_from は %q でなければなりません", e.Name, want)
 		}
 	}
@@ -100,14 +105,17 @@ func validateEnvironments(envs []environment) error {
 }
 
 // requiredDeployFrom は、deployment-identity の role が名指す environment の deploy_from を返します
-// （ADR-0602 決定14）。
-func requiredDeployFrom(name string) (string, bool) {
-	_, suffix, ok := splitIdentity(name)
+// （ADR-0602 決定14）。検証の器の env（validation）の、push で起動する種別の role の environment は、Pull Request の
+// ref だけを許す。例外は validation が名指す env に限り、デプロイブランチが無いことからは決めない。
+func requiredDeployFrom(name, validation string) (string, bool) {
+	base, suffix, ok := splitIdentity(name)
 	switch {
 	case !ok:
 		return "", false
 	case isPullRequestSuffix(suffix):
 		return deployFromProtectedPR, true
+	case validation != "" && base == validation && isApplySuffix(suffix):
+		return deployFromPullRequests, true
 	default:
 		return deployFromDeployBranch, true
 	}
@@ -186,11 +194,14 @@ func lineGlobs(b branches) []string {
 
 // environmentPatterns は、environment の deploy_from を deployment branch policy のパターンへ展開します。
 // any は policy を持たないので nil を返す。deploy-branch は、名前の env のデプロイブランチ1つだけを許す。
-// env のデプロイブランチが宣言に在ることは checkDeployEnvs が先に確かめる。
+// env のデプロイブランチが宣言に在ることは checkDeployEnvs が先に確かめる（検証の器の env は持たないので、
+// パターンは0件になる）。pull-requests は Pull Request の ref だけを許す。
 func environmentPatterns(b branches, e environment) []string {
 	switch e.DeployFrom {
 	case deployFromAny:
 		return nil
+	case deployFromPullRequests:
+		return []string{pullRequestRef}
 	case deployFromDeployBranch:
 		env, _ := identityBase(e.Name)
 		if d, ok := b.DeployForEnv(env); ok {
