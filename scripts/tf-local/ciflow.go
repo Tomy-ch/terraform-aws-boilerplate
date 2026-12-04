@@ -24,6 +24,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -39,9 +40,9 @@ import (
 //	ci-permissions は bootstrap-check を起動し、identity root の plan の CI の role の文書を、bootstrap の手順書の
 //	permissions と同じ表で simulate にかける。管理アカウントの identity root の plan の入口でだけ要る段で、要るかは
 //	ci-prepare が入口の値から決めて state に残す（permissionsRequired）。
-//	ci-bootstrap-close は道具を起動せず、identity root の plan を、管理アカウントの identity root の removed block に照らす
-//	（lib/bootstrapclose。ADR-0604 決定6）。identity root の plan の入口でだけ要る段で、要るかは ci-prepare が state に
-//	残す（closeRequired）。
+//	ci-bootstrap-close は道具を起動せず、identity root の plan を、管理アカウントの identity root の removed block と
+//	メンバーの identity root の import block に照らす（lib/bootstrapclose。ADR-0604 決定6）。identity root の plan の入口と
+//	メンバーの identity root の apply の入口で要る段で、要るかは ci-prepare が state に残す（closeRequired）。
 //	ci-upload は aws だけを起動し、全文を出力の Bucket に置く。
 //	ci-finish は道具を起動せず、job summary と GITHUB_OUTPUT を書いて、state の判定で終わる。
 //
@@ -302,7 +303,16 @@ func ciPrepareStep(args []string, d deps, stdout io.Writer) (string, error) {
 func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile, base, header, statePath string) (ciState, error) {
 	out, jsonPath, tfplan := ciStatePaths(statePath)
 	s := ciState{Mode: mode, Project: project, Root: env + "-" + root, Profile: profile, Out: out, JSON: jsonPath, TFPlan: tfplan,
-		Permissions: permissionsRequired(mode, env, root), Close: closeRequired(mode, root)}
+		Permissions: permissionsRequired(mode, env, root)}
+	if mode == ciModeApply && root == string(cientry.RootIdentity) {
+		decl, err := readCloseDecl(d.root)
+		if err != nil {
+			return s, err
+		}
+		s.Close = closeRequired(mode, env, root, decl.ManagementEnv)
+	} else {
+		s.Close = closeRequired(mode, env, root, "")
+	}
 	for _, p := range []string{out, jsonPath, tfplan} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return s, xerrors.Wrap(errCIState, err.Error())
@@ -923,10 +933,36 @@ func maskDigits(s string) string {
 	return twelveDigits.ReplaceAllString(s, "<account>")
 }
 
-// closeRequired は、入口が立ち上げを閉じる順序の段（ADR-0604 決定6）を要ること。plan の入口でだけ要り、apply の入口では
-// 走らせない。
-func closeRequired(mode, root string) bool {
-	return mode == ciModePlan && root == string(cientry.RootIdentity)
+// closeRequired は、入口が立ち上げを閉じる順序の段（ADR-0604 決定6）を要ること。identity root の plan の入口と、管理
+// アカウント（management）のほかの env の identity root の apply の入口で要る。メンバーの apply の入口は、当てる直前の
+// plan を判定する —— Pull Request の plan を持たない検証の器の env では、そこが判定の唯一の場所である。
+func closeRequired(mode, env, root, management string) bool {
+	if root != string(cientry.RootIdentity) {
+		return false
+	}
+	switch mode {
+	case ciModePlan:
+		return true
+	case ciModeApply:
+		return management != "" && env != management
+	}
+
+	return false
+}
+
+// readCloseDecl は、リポジトリ直下の root の宣言（管理アカウントの env と bootstrap のユースケース）を読みます。
+func readCloseDecl(root string) (bootstrapclose.Decl, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return bootstrapclose.Decl{}, xerrors.Wrapf(bootstrapclose.ErrInput, "リポジトリ直下: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	raw, err := fs.ReadFile(r.FS(), bootstrapclose.DeclFile)
+	if err != nil {
+		return bootstrapclose.Decl{}, xerrors.Wrapf(bootstrapclose.ErrInput, "%s: %v", bootstrapclose.DeclFile, err)
+	}
+
+	return bootstrapclose.ParseDecl(raw)
 }
 
 // ciBootstrapCloseStep は ci-bootstrap-close です。前の段が終わっていなければ何もしません。順序の判定の失敗は判定、
@@ -985,17 +1021,28 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	plan, err := readInRoot(s.JSON)
+	if err != nil {
+		return "", xerrors.Wrap(bootstrapclose.ErrInput, "plan の JSON を読めません")
+	}
 	var lines []string
 	all := len(targets)
 	if env == decl.ManagementEnv {
-		lines, err = ciCloseManagement(fsys, d.root, targets)
-	} else {
-		var plan []byte
-		if plan, err = readInRoot(s.JSON); err != nil {
-			return "", xerrors.Wrap(bootstrapclose.ErrInput, "plan の JSON を読めません")
+		// 取り込みの書き漏れは、手放す前から見る。手放した後、書き漏れた resource はどちらの state にも無くなる。
+		lines, err = bootstrapclose.CheckImports(fsys, plan, decl)
+		if err == nil {
+			var more []string
+			more, err = ciCloseManagement(fsys, d.root, decl, targets)
+			lines = append(lines, more...)
 		}
-		targets = bootstrapclose.ForEnv(targets, env)
-		lines, err = bootstrapclose.CheckMember(plan, s.PlanChanged, env, targets)
+	} else {
+		lines, err = bootstrapclose.CheckFirstImport(plan, decl)
+		if err == nil {
+			targets = bootstrapclose.ForEnv(targets, env)
+			var more []string
+			more, err = bootstrapclose.CheckMember(plan, s.PlanChanged, env, targets)
+			lines = append(lines, more...)
+		}
 	}
 	if werr := writeLines(stdout, lines); werr != nil {
 		return "", errors.Join(err, werr)
@@ -1010,7 +1057,7 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 	return fmt.Sprintf("✅ 立ち上げを閉じる順序を満たします（removed block %d 件）", len(targets)), nil
 }
 
-func ciCloseManagement(fsys fs.FS, root string, targets []bootstrapclose.Target) ([]string, error) {
+func ciCloseManagement(fsys fs.FS, root string, decl bootstrapclose.Decl, targets []bootstrapclose.Target) ([]string, error) {
 	if len(targets) == 0 {
 		return nil, nil
 	}
@@ -1031,7 +1078,36 @@ func ciCloseManagement(fsys fs.FS, root string, targets []bootstrapclose.Target)
 		return nil, errors.Join(bootstrapclose.ErrInput, err)
 	}
 
-	return bootstrapclose.CheckManagement(targets, checks, entries, branches)
+	contexts, err := managementContexts(root, decl, targets, branches)
+	if err != nil {
+		return nil, errors.Join(bootstrapclose.ErrInput, err)
+	}
+
+	return bootstrapclose.CheckManagement(targets, checks, entries, branches, contexts, requiredchecks.SandboxContext)
+}
+
+// managementContexts は、管理アカウントのデプロイブランチの ruleset の宣言が required とする context です。検証の器の env を
+// 手放す Target が無ければ読まない。
+func managementContexts(root string, decl bootstrapclose.Decl, targets []bootstrapclose.Target, b branchdecl.Branches) ([]string, error) {
+	if len(bootstrapclose.ForEnv(targets, b.ValidationEnv())) == 0 || b.ValidationEnv() == "" {
+		return nil, nil
+	}
+	dep, ok := b.DeployForEnv(decl.ManagementEnv)
+	if !ok {
+		return nil, xerrors.Newf("%s に管理アカウントの env %s のデプロイブランチがありません", branchdecl.File, decl.ManagementEnv)
+	}
+	all, err := requiredchecks.ReadDir(filepath.Join(root, requiredchecks.Dir))
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range all {
+		if filepath.Base(c.File) == "deploy-"+dep.Branch+".json" {
+			out = append(out, c.Name)
+		}
+	}
+
+	return out, nil
 }
 
 // ciApplyStep は ci-apply です。Policy を通った plan だけを apply し（ADR-0601 決定6、ADR-0604 決定11）、limit を
@@ -1054,7 +1130,8 @@ func ciApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if s.Mode != ciModeApply {
 		return "", xerrors.Wrap(errUsage, "plan の入口は apply しません")
 	}
-	if s.Stage != "" || !slices.Contains(s.Done, stagePolicy) {
+	// 立ち上げを閉じる順序の段を要る入口は、その判定を通った plan だけを当てる（ADR-0604 決定6）。
+	if s.Stage != "" || !slices.Contains(s.Done, stagePolicy) || (s.Close && !slices.Contains(s.Done, stageClose)) {
 		return "前の段が終わっていないので apply しません", nil
 	}
 	s.fail(stageApply)

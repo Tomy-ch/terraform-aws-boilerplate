@@ -124,11 +124,12 @@ var verdicts = []error{
 	errRootCredentials, errStateKeyMissing, errStateKeyMismatch,
 	errPlanFailed, errPlanErrored, errLocalPlan,
 	errCIPolicy, policyresult.ErrViolation, errCIPermissions, bootstrapclose.ErrOrder, bootstrapclose.ErrUncounted,
+	bootstrapclose.ErrImports, bootstrapclose.ErrFirstImport,
 	errApplyFailed, errApplyTimeout, errAssumeSucceeded,
 	errLockFresh, errLockForeign, errLockExists,
 	errCIFailed, errCIUnfinish,
 	errDriftFound, errDriftInconclusive,
-	errLocalDirty, errLocalIgnored, errLocalUnreachable, errLocalCaller, errLocalStale, // v1.0.0 で削除: #141
+	errLocalDirty, errLocalIgnored, errLocalUnreachable, errLocalCaller, errLocalStale, errLocalValidation, // v1.0.0 で削除: #141
 	errBPANotReady, errBPAState, // v1.0.0 で削除: #141
 }
 

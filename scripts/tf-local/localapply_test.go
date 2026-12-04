@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
@@ -1362,5 +1363,65 @@ func Test_ensurePrivateDir(t *testing.T) {
 			t.Parallel()
 			require.ErrorIs(t, ensurePrivateDir(filepath.Join(t.TempDir(), "none")), errCIState)
 		})
+	})
+}
+
+func Test_localValidationClose(t *testing.T) {
+	t.Parallel()
+
+	removedSandbox := "removed {\n  from = module.state_backend_sandbox\n\n  lifecycle {\n    destroy = false\n  }\n}\n"
+	withSandbox := func(t *testing.T, body string) string {
+		t.Helper()
+		root := closeRepo(t, body)
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "sandbox", "identity"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "env", "sandbox", "identity", "main.tf"), []byte("module \"state_backend\" {}\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(root, branchdecl.File), []byte(strings.Replace(closeBranches, `"revert": "revert/"`, `"revert": "revert/", "validation": {"env": "sandbox"}`, 1)), 0o600))
+		return root
+	}
+
+	t.Run("管理アカウントの identity root が検証の器の env を手放せば拒む", func(t *testing.T) {
+		t.Parallel()
+		err := localValidationClose(withSandbox(t, removedSandbox), "admin", "admin-identity")
+		require.ErrorIs(t, err, errLocalValidation)
+		assert.Equal(t, 1, exitCode(err))
+		assert.Contains(t, err.Error(), "env/admin/identity/main.tf（1 件）")
+	})
+
+	t.Run("ほかの env を手放すだけなら通る", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, localValidationClose(withSandbox(t, closeRemoved), "admin", "admin-identity"))
+	})
+
+	t.Run("validation の宣言が無ければ removed block を読まずに通る", func(t *testing.T) {
+		t.Parallel()
+		root := closeRepo(t, "removed {\n")
+		require.NoError(t, localValidationClose(root, "admin", "admin-identity"))
+	})
+
+	t.Run("管理アカウントでない env と workload root は何も読まない", func(t *testing.T) {
+		t.Parallel()
+		absent := filepath.Join(t.TempDir(), "absent")
+		require.NoError(t, localValidationClose(absent, "admin", "admin-workload"))
+		require.NoError(t, localValidationClose(withSandbox(t, removedSandbox), "security", "security-identity"))
+	})
+
+	t.Run("管理アカウントの identity root を読めなければ拒む", func(t *testing.T) {
+		t.Parallel()
+		err := localValidationClose(withSandbox(t, "removed {\n"), "admin", "admin-identity")
+		require.ErrorIs(t, err, bootstrapclose.ErrInput)
+	})
+
+	t.Run("root の宣言を読めなければ拒む", func(t *testing.T) {
+		t.Parallel()
+		err := localValidationClose(t.TempDir(), "admin", "admin-identity")
+		require.ErrorIs(t, err, bootstrapclose.ErrInput)
+	})
+
+	t.Run("分岐の宣言を読めなければ拒む", func(t *testing.T) {
+		t.Parallel()
+		root := closeRepo(t, "")
+		require.NoError(t, os.WriteFile(filepath.Join(root, branchdecl.File), []byte("{"), 0o600))
+		err := localValidationClose(root, "admin", "admin-identity")
+		require.ErrorIs(t, err, bootstrapclose.ErrInput)
 	})
 }
