@@ -94,7 +94,7 @@ security-tooling/ADR-0101 の multi-region の組織の trail は、すべての
 ## 検証方法
 
 - filter と alarm を置く変更が、Unit Test を足す。filter の文字列、alarm の閾値・周期・`treat_missing_data`・3つの action を固定する
-- 宣言した filter と alarm が在り、filter が組織の trail の Log Group に置かれ、alarm がその metric を見ることは Policy Test（`PLAN-SECTOOL-07`）が、3つの action が同じ Topic だけを指すことは `PLAN-ALARM-01` が見る
+- 宣言した filter と alarm が在り、filter が組織の trail の Log Group に置かれ、alarm がその metric を見ること、宣言の2つの事象が同じ filter や alarm を指さないこと、その Log Group に宣言の外の filter が無いこと（置き場所の Log Group が plan で決まらない filter も宣言の外として落とす）は Policy Test（`PLAN-SECTOOL-07`）が、3つの action が同じ Topic だけを指すことは `PLAN-ALARM-01` が見る
 - Slack まで届くことは `set-alarm-state` で、事象に filter が当たることは毎月の break-glass の試験（`docs/setup/organization-baseline.md` 3.6）で、人が確かめる
 
 ## 影響

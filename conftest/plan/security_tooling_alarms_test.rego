@@ -31,11 +31,6 @@ alarm_msgs(rcs) := got if {
 	got := pa.deny with input as fixture.plan(rcs)
 }
 
-alarm_ids(rcs) := {id |
-	some m in alarm_msgs(rcs)
-	id := regex.find_n(`^\[PLAN-SECTOOL-[0-9]+\]`, m, 1)[0]
-}
-
 # 入力の何番目を差し替えるか。valid の後ろに filter、その後ろに alarm が kinds の順で並ぶ。
 filter_index(kind) := count(valid) + i if {
 	some i, k in kinds
@@ -150,4 +145,42 @@ test_violation_usage_unknown if {
 test_pass_usage_imported_shape if {
 	noop := [patch(x, [{"op": "replace", "path": "/change/actions", "value": ["no-op"]}]) | some x in usage]
 	count(alarm_msgs(array.concat(valid, noop))) == 0
+}
+
+test_violation_usage_declaration_duplicated if {
+	every k in ["metric_filter", "metric_alarm"] {
+		v := object.union(ua["assume-root"], {k: ua["root-usage"][k]})
+		x := with_usage_alarms(object.union(object.remove(ua, ["assume-root"]), {"assume-root": v}))
+		got := pa.deny with input as fixture.plan(with_usage) with data.policy_plan as declaration(x)
+		sprintf("[PLAN-SECTOOL-07] 宣言 security_tooling.usage_alarms の %v が、同じ %s %s を指しています", [["assume-root", "root-usage"], k, ua["root-usage"][k]]) in got
+	}
+}
+
+undeclared_filter(log_group_name) := rc("module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"extra\"]", "aws_cloudwatch_log_metric_filter", {
+	"name": metric_name("extra"),
+	"log_group_name": log_group_name,
+	"metric_transformation": [{"name": metric_name("extra"), "namespace": "LogMetrics", "value": "1", "default_value": "0"}],
+})
+
+test_violation_undeclared_filter_on_the_log_group if {
+	got := alarm_msgs(array.concat(with_usage, [undeclared_filter("tabp-security-sec-cloudtrail-logs")]))
+	got == {"[PLAN-SECTOOL-07] 宣言した Log Group の metric filter module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"extra\"] が、宣言 security_tooling.usage_alarms にありません"}
+}
+
+test_pass_undeclared_filter_on_another_log_group if {
+	count(alarm_msgs(array.concat(with_usage, [undeclared_filter("other")]))) == 0
+}
+
+test_violation_undeclared_filter_on_an_unknown_log_group if {
+	f := unknown_after(undeclared_filter("tabp-security-sec-cloudtrail-logs"), "log_group_name")
+	got := alarm_msgs(array.concat(with_usage, [f]))
+	got == {"[PLAN-SECTOOL-07] 宣言した Log Group の metric filter module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"extra\"] が、宣言 security_tooling.usage_alarms にありません"}
+}
+
+# 宣言した Log Group の名前が plan で決まらないときは、宣言した filter が1つずつ落ちる。宣言の外の filter は数え足さない。
+test_violation_undeclared_filter_when_log_group_name_unknown if {
+	rcs := array.concat(replace(with_usage, 0, unknown_after(log_group, "name")), [undeclared_filter("tabp-security-sec-cloudtrail-logs")])
+	got := alarm_msgs(rcs)
+	count(got) == count(kinds)
+	every m in got { contains(m, "が、宣言した Log Group の名前 （plan で決まらない） ではありません") }
 }

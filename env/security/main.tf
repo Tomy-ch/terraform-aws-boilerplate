@@ -56,3 +56,37 @@ module "security_tooling" {
   log_retention_days       = 365
   notify_topic_arn         = module.ops_notification.topic_arn
 }
+
+module "finops" {
+  source = "../../usecases/finops"
+
+  project                = "tabp"
+  env                    = "security"
+  notification_topic_arn = module.ops_notification.topic_arn
+  monthly_budget_usd     = 30
+  anomaly_threshold_usd  = 30
+}
+
+# 代替の連絡先は個人の情報なので、人が置く parameter にだけ持つ（docs/setup/account-baseline.md）。
+data "aws_ssm_parameter" "security_contact" {
+  name = "/tabp/account-baseline/security-contact"
+}
+
+locals {
+  # Config の受けの Bucket の名前は audit-evidence の README の固定の名前の規則で組む。Config は保管庫へ直接は配信できず、
+  # 受けの Bucket が複製で保管庫へ運ぶ（audit-evidence/ADR-0106）。鍵は保管庫と同じ鍵である。
+  config_delivery = {
+    bucket_name = "tabp-log-archive-audit-cfg-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
+    kms_key_arn = data.aws_kms_key.archive.arn
+  }
+}
+
+module "account_baseline" {
+  source = "../../usecases/account-baseline"
+
+  project                       = "tabp"
+  env                           = "security"
+  config_delivery               = local.config_delivery
+  config_history_retention_days = 2557
+  security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)
+}

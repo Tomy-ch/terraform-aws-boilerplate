@@ -290,21 +290,27 @@ func Test_checkDeployEnvs(t *testing.T) {
 	t.Parallel()
 
 	admin := branchdecl.DeployBranch{Branch: "admin", Env: "admin", From: []string{"release/"}}
+	sandbox := &branchdecl.Validation{Env: "sandbox"}
 	cases := []struct {
-		name    string
-		envs    []string
-		deploy  []branchdecl.DeployBranch
-		wantErr string
+		name       string
+		envs       []string
+		deploy     []branchdecl.DeployBranch
+		validation *branchdecl.Validation
+		wantErr    string
 	}{
-		{"各 env にデプロイブランチが在れば通る", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "production"}}, ""},
-		{"env にデプロイブランチが無ければ拒む", []string{"admin", "dev"}, []branchdecl.DeployBranch{admin}, "env dev のデプロイブランチがありません"},
-		{"env を持たないデプロイブランチは env に数えない", []string{"admin"}, []branchdecl.DeployBranch{{Branch: "admin"}}, "env admin のデプロイブランチがありません"},
-		{"deployment-identity に無い env を指すデプロイブランチは拒む", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "develop", Env: "dev", From: []string{"release/"}}}, "デプロイブランチ develop の env dev を deployment-identity が持ちません"},
+		{"各 env にデプロイブランチが在れば通る", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "production"}}, nil, ""},
+		{"env にデプロイブランチが無ければ拒む", []string{"admin", "dev"}, []branchdecl.DeployBranch{admin}, nil, "env dev のデプロイブランチがありません"},
+		{"env を持たないデプロイブランチは env に数えない", []string{"admin"}, []branchdecl.DeployBranch{{Branch: "admin"}}, nil, "env admin のデプロイブランチがありません"},
+		{"deployment-identity に無い env を指すデプロイブランチは拒む", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "develop", Env: "dev", From: []string{"release/"}}}, nil, "デプロイブランチ develop の env dev を deployment-identity が持ちません"},
+		{"validation が名指す env はデプロイブランチが無くても通る", []string{"admin", "sandbox"}, []branchdecl.DeployBranch{admin}, sandbox, ""},
+		{"validation が名指す env の root が無くても通る", []string{"admin"}, []branchdecl.DeployBranch{admin}, sandbox, ""},
+		{"validation が名指さない env にデプロイブランチが無ければ拒む", []string{"admin", "dev", "sandbox"}, []branchdecl.DeployBranch{admin}, sandbox, "env dev のデプロイブランチがありません"},
+		{"validation が無ければ同じ名前の env もデプロイブランチを要る", []string{"admin", "sandbox"}, []branchdecl.DeployBranch{admin}, nil, "env sandbox のデプロイブランチがありません"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := checkDeployEnvs(tc.envs, branches{Deploy: tc.deploy, Lines: branchdecl.Lines{Release: "release/"}, Revert: "revert/"})
+			err := checkDeployEnvs(tc.envs, branches{Deploy: tc.deploy, Lines: branchdecl.Lines{Release: "release/"}, Revert: "revert/", Validation: tc.validation})
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return

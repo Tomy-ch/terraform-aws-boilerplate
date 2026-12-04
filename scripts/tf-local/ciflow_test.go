@@ -73,16 +73,18 @@ func fakeFlow(t *testing.T, knobs map[string]string) (toolFunc, string) {
 		require.NoError(t, os.WriteFile(filepath.Join(k, name), []byte(body), 0o600))
 	}
 	script := filepath.Join(k, "tool")
+	// 打ち切りの割り込みは、apply の段が何かを起動するより先に受けられるよう、先頭で trap を張る。
 	body := `#!/bin/sh
 step="$1"; k='` + k + `'
-echo "$step $(basename "$PWD") profile=${AWS_PROFILE:-} region=${AWS_REGION:-} init=${TF_CLI_ARGS_init:-} plan=${TF_CLI_ARGS_plan:-} show=${TF_CLI_ARGS_show:-} apply=${TF_CLI_ARGS_apply:-}" >> "$k/calls.log"
+if [ "$step" = ci-terraform-apply ] && [ -e "$k/apply.sleep" ]; then trap 'echo interrupted; exit 1' INT; fi
+echo "$step $(basename "$PWD") profile=${AWS_PROFILE:-} region=${AWS_REGION:-} init=${TF_CLI_ARGS_init:-} plan=${TF_CLI_ARGS_plan:-} show=${TF_CLI_ARGS_show:-} apply=${TF_CLI_ARGS_apply:-} rm=${TF_CLI_ARGS_state_rm:-} import=${TF_CLI_ARGS_import:-}" >> "$k/calls.log"
 case "$step" in
 s3api-put-object) cat input.json >> "$k/upload.log"; echo >> "$k/upload.log"; cp body.txt "$k/body.txt" ;;
 s3api-get-bucket-encryption) cat input.json >> "$k/encryption.log" ;;
 ci-terraform-plan*) out="${TF_CLI_ARGS_plan#-out=}"; echo tfplan > "$out" ;;
 ci-conftest) ls -R > "$k/conftest.ls" ;;
 bootstrap-check-plan-permissions) shift; echo "$*" > "$k/permissions.args"; cp plan.json "$k/permissions.plan"; pwd > "$k/permissions.pwd"; env > "$k/permissions.env" ;;
-ci-terraform-apply) if [ -e "$k/apply.sleep" ]; then trap 'echo interrupted; exit 1' INT; while :; do sleep 0.05; done; fi ;;
+ci-terraform-apply) if [ -e "$k/apply.sleep" ]; then while :; do sleep 0.05; done; fi ;;
 s3api-get-object) shift; printf '%s\n' "$@" >> "$k/get.args"; if [ -e "$k/lock.body" ]; then cp "$k/lock.body" lock.json; fi ;;
 s3api-delete-object) cat input.json >> "$k/delete.log"; echo >> "$k/delete.log" ;;
 git-*) cat > "$k/$step.stdin" ;;
@@ -1791,11 +1793,29 @@ func Test_ciApplyStep(t *testing.T) {
 		require.NoError(t, f.step("ci-init", "-state", f.state))
 		require.NoError(t, f.step("ci-plan", "-state", f.state))
 		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
-		require.ErrorIs(t, f.step("ci-apply", "-state", f.state, "-timeout", "200ms"), errApplyTimeout)
+		// 負荷で sh が trap を張る前に割り込みが届かないよう、打ち切りは起動の遅れより十分に長くする。
+		require.ErrorIs(t, f.step("ci-apply", "-state", f.state, "-timeout", "2s"), errApplyTimeout)
 		require.NoError(t, f.step("ci-upload", "-state", f.state))
 		require.Error(t, f.step("ci-finish", "-state", f.state))
 		assert.Equal(t, "failure=timeout\n", readKnob(t, filepath.Dir(f.output), "output"))
 		assert.Contains(t, readKnob(t, f.k, "body.txt"), "interrupted")
+	})
+
+	t.Run("VPC BPA の create が default-state で落ちれば、診断の後に env の回復の入口を名指す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIApply + ".out": diagLine(t, bpaDiag("us-west-2"), "") + "\n", stepCIApply + ".rc": "1"})
+		require.NoError(t, f.step("ci-prepare", "-mode", ciModeApply, "-project", "tabp", "-env", "admin", "-root", "identity",
+			"-profile", "p", "-base", f.base, "-header", f.header, "-state", f.state))
+		require.NoError(t, f.step("ci-init", "-state", f.state))
+		require.NoError(t, f.step("ci-plan", "-state", f.state))
+		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+		require.ErrorIs(t, f.step("ci-apply", "-state", f.state, "-timeout", "5s"), errApplyFailed)
+		out := f.stdout.String()
+		assert.Contains(t, out, "診断: kind=bpa-default-state; region=us-west-2; address=")
+		assert.Contains(t, out, "make local-bpa-reimport-admin REGIONS=us-west-2 で")
+		s, err := loadCIState(f.state)
+		require.NoError(t, err)
+		assert.Contains(t, s.Diag[len(s.Diag)-1], "make local-bpa-reimport-admin REGIONS=us-west-2 で")
 	})
 
 	t.Run("plan の入口の state は apply しない", func(t *testing.T) {
@@ -1852,13 +1872,6 @@ func Test_ciRunApply(t *testing.T) {
 		}
 	}
 
-	t.Run("打ち切りの割り込みを無視して 0 で終わった apply は timeout にせず 0 を返す", func(t *testing.T) {
-		t.Parallel()
-		code, err := ciRunApply(ciState{Dir: t.TempDir(), Out: fileWith(t, "")}, deps{tool: shTool(`trap '' INT; sleep 0.3; exit 0`)}, 50*time.Millisecond)
-		require.NoError(t, err)
-		assert.Zero(t, code)
-	})
-
 	t.Run("割り込みで落ちた apply は applyTimedOut を返す", func(t *testing.T) {
 		t.Parallel()
 		code, err := ciRunApply(ciState{Dir: t.TempDir(), Out: fileWith(t, "")}, deps{tool: shTool(`trap 'exit 1' INT; while :; do sleep 0.05; done`)}, 50*time.Millisecond)
@@ -1871,6 +1884,82 @@ func Test_ciRunApply(t *testing.T) {
 		code, err := ciRunApply(ciState{Dir: t.TempDir(), Out: fileWith(t, "")}, deps{tool: shTool(`exit 1`)}, time.Minute)
 		require.NoError(t, err)
 		assert.Equal(t, 1, code)
+	})
+}
+
+func Test_applyCode(t *testing.T) {
+	t.Parallel()
+
+	// 実物の終了コードを持つ ExitError。
+	exitWith := func(t *testing.T, code string) error {
+		t.Helper()
+		err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exit "+code).Run()
+		require.Error(t, err)
+		return err
+	}
+
+	t.Run("割り込みを届けても 0 で終わった apply は timeout にせず 0 を返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(true, nil)
+		require.NoError(t, err)
+		assert.Zero(t, code)
+	})
+
+	t.Run("割り込みを届けて 0 以外で終わった apply は applyTimedOut", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(true, exitWith(t, "1"))
+		require.NoError(t, err)
+		assert.Equal(t, applyTimedOut, code)
+	})
+
+	// signal で終わった ExitError（ExitCode が -1）。無視できない KILL で作る。
+	killed := func(t *testing.T) error {
+		t.Helper()
+		err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "kill -9 $$").Run()
+		require.Error(t, err)
+		return err
+	}
+
+	t.Run("割り込みを届けて signal で終わった apply も applyTimedOut", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(true, killed(t))
+		require.NoError(t, err)
+		assert.Equal(t, applyTimedOut, code)
+	})
+
+	t.Run("割り込みを届けずに signal で終わった apply は timeout にせず道具の失敗", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyCode(false, killed(t))
+		require.ErrorIs(t, err, toolrun.ErrTool)
+	})
+
+	t.Run("割り込みを届けずに 0 で終わった apply は 0 を返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(false, nil)
+		require.NoError(t, err)
+		assert.Zero(t, code)
+	})
+
+	t.Run("割り込みを届けずに 0 以外で終わった apply は、その終了コードを返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(false, exitWith(t, "3"))
+		require.NoError(t, err)
+		assert.Equal(t, 3, code)
+	})
+
+	t.Run("割り込みを届けずに 124 で終わった apply も、そのまま 124 を返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(false, exitWith(t, "124"))
+		require.NoError(t, err)
+		assert.Equal(t, 124, code)
+	})
+
+	t.Run("終わり方を読めない Wait の失敗は、割り込みを届けていても道具の失敗", func(t *testing.T) {
+		t.Parallel()
+		for _, interrupted := range []bool{false, true} {
+			_, err := applyCode(interrupted, os.ErrClosed)
+			require.ErrorIs(t, err, toolrun.ErrTool, interrupted)
+		}
 	})
 }
 

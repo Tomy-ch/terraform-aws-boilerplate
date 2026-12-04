@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 )
 
 var setDecl = branches{
@@ -168,7 +169,7 @@ func Test_renderBranchesItems(t *testing.T) {
 	t.Parallel()
 
 	lines := strings.Split("    branches: # branch-set: lines\n      - a\n    paths:", "\n")
-	code, _ := splitComment(lines[0])
+	code, _ := workflow.StripComment(lines[0])
 	items, next, err := renderBranchesItems(lines, 0, code, setDecl, setLines)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"      - 'rel/**'", "      - 'hot/**'"}, items)
@@ -177,7 +178,7 @@ func Test_renderBranchesItems(t *testing.T) {
 		t.Parallel()
 		b := branches{Deploy: []branchdecl.DeployBranch{{Branch: "null"}, {Branch: "123"}}}
 		lines := strings.Split("    branches: # branch-set: deploy\n      - a", "\n")
-		code, _ := splitComment(lines[0])
+		code, _ := workflow.StripComment(lines[0])
 		items, _, err := renderBranchesItems(lines, 0, code, b, setDeploy)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"      - 'null'", "      - '123'"}, items)
@@ -267,31 +268,6 @@ func Test_jsonArray(t *testing.T) {
 
 	_, err = jsonArray(nil)
 	require.ErrorIs(t, err, errBranchSet)
-}
-
-func Test_splitComment(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		line, code, comment string
-	}{
-		"行末のコメントを分ける":             {"    branches: # branch-set: deploy", "    branches:", " # branch-set: deploy"},
-		"行全体のコメント":                {"# c", "", "# c"},
-		"字下げしたコメント":               {"  # c", "", "  # c"},
-		"コメントが無ければ全体がコード":         {"    - main", "    - main", ""},
-		"単引用符の中の # はコメントでない":      {"run: echo '# x' # c", "run: echo '# x'", " # c"},
-		"二重引用符の中の # はコメントでない":     {`name: "a # b"`, `name: "a # b"`, ""},
-		"二重引用符の中の \\\" は引用符を閉じない": {`name: "a \" # b" # c`, `name: "a \" # b"`, " # c"},
-		"空白の前置の無い # はコメントでない":     {"url: a#b", "url: a#b", ""},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			code, comment := splitComment(tc.line)
-			assert.Equal(t, tc.code, code)
-			assert.Equal(t, tc.comment, comment)
-		})
-	}
 }
 
 func Test_triggerPatterns(t *testing.T) {
@@ -596,14 +572,6 @@ func Test_expressions(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
-}
-
-func Test_withoutGenerated(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, "true && x", withoutGenerated("contains(fromJSON('[\"a\"]'), github.base_ref) && x", setDeploy))
-	assert.Equal(t, "true && x", withoutGenerated("(startsWith(github.head_ref, 'a/')) && x", setLines))
-	assert.Equal(t, "y", withoutGenerated("y", setRuleset))
 }
 
 func Test_unquotedValue(t *testing.T) {

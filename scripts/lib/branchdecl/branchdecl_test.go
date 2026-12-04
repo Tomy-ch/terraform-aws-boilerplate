@@ -40,23 +40,28 @@ func TestRead(t *testing.T) {
 		body string
 		want error
 	}{
-		"解釈できなければ失敗する":          {`{"deploy": "production"}`, ErrDeclaration},
-		"名前だけの deploy は拒む":      {`{"deploy": ["production"], ` + lines + tail, ErrDeclaration},
-		"entry の未知のキーは拒む":       {`{"deploy": [{"branch": "a", "to": "b"}]` + tail, ErrDeclaration},
-		"規則に反すれば失敗する":           {`{"deploy": [], "lines": {}` + tail, ErrEmpty},
-		"null は0件として拒む":         {`null`, ErrEmpty},
-		"配列なら拒む":                {`["production"]`, ErrDeclaration},
-		"lines が配列なら拒む":         {`{"deploy": [{"branch": "production", "release_base": true}], "lines": ["release/"]` + tail, ErrDeclaration},
-		"lines の未知の役割は拒む":       {`{"deploy": [{"branch": "production", "release_base": true}], "lines": {"release": "release/", "hotfix": "hotfix/", "feature": "feature/"}` + tail, ErrDeclaration},
-		"revert が無ければ拒む":        {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "line_version": "v<major>.<minor>.<patch>"}`, ErrDeclaration},
-		"revert の字面が違えば拒む":      {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "line_version": "v<major>.<minor>.<patch>", "Revert": "revert/"}`, ErrDeclaration},
-		"revert が重複すれば拒む":       {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "line_version": "v<major>.<minor>.<patch>", "revert": "a/", "revert": "b/"}`, ErrDeclaration},
-		"line_version が無ければ拒む":  {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "revert": "revert/"}`, ErrDeclaration},
-		"environment のキーは拒む":    {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "name": "x"` + tail, ErrDeclaration},
-		"最上位の env は拒む":          {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "env": "x"` + tail, ErrDeclaration},
-		"最上位の from は拒む":         {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "from": ["release/"]` + tail, ErrDeclaration},
-		"最上位の branch は拒む":       {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "branch": "x"` + tail, ErrDeclaration},
-		"最上位の release_base は拒む": {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "release_base": true` + tail, ErrDeclaration},
+		"解釈できなければ失敗する":            {`{"deploy": "production"}`, ErrDeclaration},
+		"名前だけの deploy は拒む":        {`{"deploy": ["production"], ` + lines + tail, ErrDeclaration},
+		"entry の未知のキーは拒む":         {`{"deploy": [{"branch": "a", "to": "b"}]` + tail, ErrDeclaration},
+		"規則に反すれば失敗する":             {`{"deploy": [], "lines": {}` + tail, ErrEmpty},
+		"null は0件として拒む":           {`null`, ErrEmpty},
+		"配列なら拒む":                  {`["production"]`, ErrDeclaration},
+		"lines が配列なら拒む":           {`{"deploy": [{"branch": "production", "release_base": true}], "lines": ["release/"]` + tail, ErrDeclaration},
+		"lines の未知の役割は拒む":         {`{"deploy": [{"branch": "production", "release_base": true}], "lines": {"release": "release/", "hotfix": "hotfix/", "feature": "feature/"}` + tail, ErrDeclaration},
+		"revert が無ければ拒む":          {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "line_version": "v<major>.<minor>.<patch>"}`, ErrDeclaration},
+		"revert の字面が違えば拒む":        {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "line_version": "v<major>.<minor>.<patch>", "Revert": "revert/"}`, ErrDeclaration},
+		"revert が重複すれば拒む":         {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "line_version": "v<major>.<minor>.<patch>", "revert": "a/", "revert": "b/"}`, ErrDeclaration},
+		"line_version が無ければ拒む":    {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "revert": "revert/"}`, ErrDeclaration},
+		"environment のキーは拒む":      {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "name": "x"` + tail, ErrDeclaration},
+		"最上位の env は拒む":            {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "env": "x"` + tail, ErrDeclaration},
+		"最上位の from は拒む":           {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "from": ["release/"]` + tail, ErrDeclaration},
+		"最上位の branch は拒む":         {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "branch": "x"` + tail, ErrDeclaration},
+		"validation の未知のキーは拒む":    {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": {"env": "sandbox", "branch": "x"}` + tail, ErrDeclaration},
+		"validation が文字列なら拒む":     {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": "sandbox"` + tail, ErrDeclaration},
+		"validation の env が空なら拒む": {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": {}` + tail, ErrDeclaration},
+		"validation が null なら拒む":  {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": null` + tail, ErrDeclaration},
+		"validation の env が数なら拒む": {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": {"env": 5}` + tail, ErrDeclaration},
+		"最上位の release_base は拒む":   {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "release_base": true` + tail, ErrDeclaration},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -64,6 +69,19 @@ func TestRead(t *testing.T) {
 			require.ErrorIs(t, err, c.want)
 		})
 	}
+	t.Run("validation を読む", func(t *testing.T) {
+		t.Parallel()
+		body := strings.TrimSuffix(validBody, "}") + `, "validation": {"env": "sandbox"}}`
+		b, err := Read(writeFile(t, body))
+		require.NoError(t, err)
+		assert.Equal(t, &Validation{Env: "sandbox"}, b.Validation)
+	})
+	t.Run("validation の無い宣言は Validation が nil", func(t *testing.T) {
+		t.Parallel()
+		b, err := Read(writeFile(t, validBody))
+		require.NoError(t, err)
+		assert.Nil(t, b.Validation)
+	})
 	t.Run("拒む理由は確かめたい規則のもの", func(t *testing.T) {
 		t.Parallel()
 		tail := `, "line_version": "v<major>.<minor>.<patch>", "revert": "revert/"}`
@@ -149,6 +167,9 @@ func TestValidate(t *testing.T) {
 		{"line_version が空なら拒む", with(func(b *Branches) { b.LineVersion = "" }), ErrDeclaration},
 		{"line_version が別の形なら拒む", with(func(b *Branches) { b.LineVersion = "v<major>.<minor>" }), ErrDeclaration},
 		{"revert の接頭辞が無ければ拒む", with(func(b *Branches) { b.Revert = "" }), ErrDeclaration},
+		{"validation の env を持つ宣言は通る", with(func(b *Branches) { b.Validation = &Validation{Env: "sandbox"} }), nil},
+		{"validation の env がデプロイブランチの env なら拒む", with(func(b *Branches) { b.Deploy = append(b.Deploy, admin); b.Validation = &Validation{Env: "admin"} }), ErrDeclaration},
+		{"validation の env が空なら拒む", with(func(b *Branches) { b.Validation = &Validation{} }), ErrDeclaration},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,6 +182,77 @@ func TestValidate(t *testing.T) {
 			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
+}
+
+func Test_validateValidation(t *testing.T) {
+	t.Parallel()
+
+	envs := map[string]bool{"admin": true}
+	for name, tc := range map[string]struct {
+		in      *Validation
+		wantErr error
+	}{
+		"無ければ通る":                {nil, nil},
+		"env の形なら通る":            {&Validation{Env: "sandbox"}, nil},
+		"空の env は拒む":            {&Validation{}, ErrDeclaration},
+		"大文字の env は拒む":          {&Validation{Env: "Sandbox"}, ErrDeclaration},
+		"glob の文字を含む env は拒む":   {&Validation{Env: "sand*"}, ErrDeclaration},
+		"デプロイブランチの env と重なれば拒む": {&Validation{Env: "admin"}, ErrDeclaration},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := validateValidation(tc.in, envs)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+func Test_rejectNullValidation(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		body string
+		want error
+	}{
+		"validation が null なら拒む":          {`{"validation": null}`, ErrDeclaration},
+		"validation が空白を挟んだ null でも拒む":    {`{"validation":  null }`, ErrDeclaration},
+		"JSON でなければ拒む":                    {`{`, ErrDeclaration},
+		"validation が object なら通す":        {`{"validation": {"env": "sandbox"}}`, nil},
+		"validation が無ければ通す":              {`{"deploy": []}`, nil},
+		"最上位の null は通す（0件は Validate が拒む）": {`null`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := rejectNullValidation(writeFile(t, c.body))
+			if c.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, c.want)
+		})
+	}
+
+	t.Run("読めなければ誤りにする", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, rejectNullValidation(filepath.Join(t.TempDir(), "missing.json")), os.ErrNotExist)
+	})
+}
+
+func TestBranches_ValidationEnv(t *testing.T) {
+	t.Parallel()
+
+	t.Run("validation の env を返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "sandbox", Branches{Validation: &Validation{Env: "sandbox"}}.ValidationEnv())
+	})
+	t.Run("validation が無ければ空を返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, Branches{}.ValidationEnv())
+	})
 }
 
 func Test_validateRevert(t *testing.T) {
