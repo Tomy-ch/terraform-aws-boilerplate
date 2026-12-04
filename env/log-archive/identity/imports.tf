@@ -17,18 +17,29 @@ locals {
   }
   ci_role_names = { for k, n in local.role_names : k => n if k != "apply_identity" }
   policy_arns = {
-    manage        = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-identity-manage"
-    workload      = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload"
-    workload_read = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-read"
-    workload_2    = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-2"
+    manage          = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-identity-manage"
+    workload        = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload"
+    workload_read   = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-read"
+    workload_2      = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-2"
+    workload_read_2 = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-read-2"
+    workload_3      = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-3"
+    # Object Lock を置ける env だけに在る（deployment-identity の object_lock_configurable）。
+    audit_evidence = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-audit-evidence"
   }
-  boundary_policy_arns = { "ops-notification" = "${local.iam_arn}:policy/${local.name_prefix}-ci-boundary-ops-notification" }
+  boundary_policy_arns = {
+    "ops-notification" = "${local.iam_arn}:policy/${local.name_prefix}-ci-boundary-ops-notification"
+    "audit-evidence"   = "${local.iam_arn}:policy/${local.name_prefix}-ci-boundary-audit-evidence"
+  }
   attachments = {
-    manage             = "${local.role_names.apply_identity}/${local.policy_arns.manage}"
-    workload           = "${local.role_names.apply}/${local.policy_arns.workload}"
-    workload_read      = "${local.role_names.apply}/${local.policy_arns.workload_read}"
-    workload_2         = "${local.role_names.apply}/${local.policy_arns.workload_2}"
-    plan_workload_read = "${local.role_names.plan}/${local.policy_arns.workload_read}"
+    manage               = "${local.role_names.apply_identity}/${local.policy_arns.manage}"
+    workload             = "${local.role_names.apply}/${local.policy_arns.workload}"
+    workload_read        = "${local.role_names.apply}/${local.policy_arns.workload_read}"
+    workload_2           = "${local.role_names.apply}/${local.policy_arns.workload_2}"
+    workload_read_2      = "${local.role_names.apply}/${local.policy_arns.workload_read_2}"
+    workload_3           = "${local.role_names.apply}/${local.policy_arns.workload_3}"
+    plan_workload_read   = "${local.role_names.plan}/${local.policy_arns.workload_read}"
+    plan_workload_read_2 = "${local.role_names.plan}/${local.policy_arns.workload_read_2}"
+    audit_evidence       = "${local.role_names.apply}/${local.policy_arns.audit_evidence}"
   }
   # count の index は数なので、ARN を key に、index を値に持つ。aws のほかの partition では role を作らない。
   chatbot_slr = data.aws_partition.current.partition == "aws" ? { "${local.iam_arn}:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot" = 0 } : {}
@@ -213,6 +224,16 @@ import {
 }
 
 import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2
+  id = local.policy_arns.workload_read_2
+}
+
+import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3
+  id = local.policy_arns.workload_3
+}
+
+import {
   for_each = local.boundary_policy_arns
   to       = module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[each.key]
   id       = each.value
@@ -239,8 +260,23 @@ import {
 }
 
 import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_read_2
+  id = local.attachments.workload_read_2
+}
+
+import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_3
+  id = local.attachments.workload_3
+}
+
+import {
   to = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read
   id = local.attachments.plan_workload_read
+}
+
+import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read_2
+  id = local.attachments.plan_workload_read_2
 }
 
 import {
@@ -253,4 +289,14 @@ import {
   for_each = local.chatbot_slr
   to       = module.deployment_identity.module.service_linked_roles.aws_iam_service_linked_role.chatbot[each.value]
   id       = each.key
+}
+
+import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]
+  id = local.policy_arns.audit_evidence
+}
+
+import {
+  to = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.audit_evidence[0]
+  id = local.attachments.audit_evidence
 }

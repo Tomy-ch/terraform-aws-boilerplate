@@ -174,6 +174,26 @@ override_resource {
 }
 
 override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_policy.boundary
   values = { arn = "arn:aws:iam::111111111111:policy/mock" }
 }
@@ -196,6 +216,30 @@ override_resource {
 
 override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_read_2
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_3
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read_2
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.security_tooling
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.security_tooling_read
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_security_tooling_read
 }
 
 override_resource {
@@ -240,17 +284,26 @@ run "iam_import_ids" {
 
   assert {
     condition = local.attachments == {
-      manage             = "tabp-security-ci-apply-identity/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-identity-manage"
-      workload           = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload"
-      workload_read      = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read"
-      workload_2         = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-2"
-      plan_workload_read = "tabp-security-ci-plan/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read"
+      manage                     = "tabp-security-ci-apply-identity/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-identity-manage"
+      workload                   = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload"
+      workload_read              = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read"
+      workload_2                 = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-2"
+      workload_read_2            = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read-2"
+      workload_3                 = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-3"
+      plan_workload_read         = "tabp-security-ci-plan/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read"
+      plan_workload_read_2       = "tabp-security-ci-plan/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-workload-read-2"
+      security_tooling           = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-security-tooling"
+      security_tooling_read      = "tabp-security-ci-apply/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-security-tooling-read"
+      plan_security_tooling_read = "tabp-security-ci-plan/arn:aws:iam::111111111111:policy/tabp-security-ci-apply-security-tooling-read"
     }
     error_message = "取り込む attachment の ID（role の名前と policy の ARN）が、deployment-identity の付け方と一致しません。"
   }
 
   assert {
-    condition     = local.boundary_policy_arns == { "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-security-ci-boundary-ops-notification" }
+    condition = local.boundary_policy_arns == {
+      "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-security-ci-boundary-ops-notification"
+      "security-tooling" = "arn:aws:iam::111111111111:policy/tabp-security-ci-boundary-security-tooling"
+    }
     error_message = "取り込む boundary の policy の ARN が、deployment-identity の命名と一致しません。"
   }
 
