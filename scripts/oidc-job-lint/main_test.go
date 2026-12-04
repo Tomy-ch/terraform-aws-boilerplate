@@ -6438,7 +6438,7 @@ func Test_checkUntrustedBody(t *testing.T) {
 
 	const compares = "          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n"
 	const missing = "step refuse-untrusted は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1、test \"$ACTOR\" != \"dependabot[bot]\" || exit 1、test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1 で拒んでください\n"
-	const escape = "step refuse-untrusted に || true・set +e・exit 0 を書かないでください。拒否は失敗にします（ADR-0602 決定14）\n"
+	const other = "step refuse-untrusted の run: には、拒否の比較の3行のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）\n"
 	body := func(t *testing.T, src string) string {
 		t.Helper()
 
@@ -6458,14 +6458,19 @@ func Test_checkUntrustedBody(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct{ from, to, want string }{
-		"run: が echo だけ":                   {compares, "          echo \"$HEAD_REPO_ID\" \"$REPO_ID\" \"$ACTOR\" \"$AUTHOR\"\n", missing},
-		"fork の比較が || true で終わる":           {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || true", escape + missing},
-		"比較の後に || true を足す":                {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || exit 1 || true", escape},
-		"set +e を置く":                       {compares, "          set +e\n" + compares, escape},
-		"exit 0 で終える":                      {compares, compares + "          exit 0\n", escape},
+		"run: が echo だけ":                   {compares, "          echo \"$HEAD_REPO_ID\" \"$REPO_ID\" \"$ACTOR\" \"$AUTHOR\"\n", other + missing},
+		"fork の比較が || true で終わる":           {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || true", other + missing},
+		"比較の後に || true を足す":                {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || exit 1 || true", other + missing},
+		"set +e を置く":                       {compares, "          set +e\n" + compares, other},
+		"exit 0 で終える":                      {compares, compares + "          exit 0\n", other},
 		"PR を開いた主体の Dependabot を比べない":      {"          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "", missing},
-		"起動した主体の Dependabot の比較が exit しない": {"\"$ACTOR\" != \"dependabot[bot]\" || exit 1", "\"$ACTOR\" != \"dependabot[bot]\"", missing},
+		"起動した主体の Dependabot の比較が exit しない": {"\"$ACTOR\" != \"dependabot[bot]\" || exit 1", "\"$ACTOR\" != \"dependabot[bot]\"", other + missing},
 		"fork の比較をコメントにする":                 {"          test \"$HEAD_REPO_ID\"", "          # test \"$HEAD_REPO_ID\"", missing},
+		"fork の比較を echo の引数に埋める":           {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          echo 'test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1'\n", other + missing},
+		"fork の比較を subshell で包む":           {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          ( test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1 )\n", other + missing},
+		"fork の比較を通らない if で包む":             {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          if false; then test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1; fi\n", other + missing},
+		"fork の比較を行末のコメントに置く":              {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          : # test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", other + missing},
+		"exit 1 を { ...; exit 1; } で包む":    {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || { echo fork; exit 1; }", other + missing},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
@@ -6473,10 +6478,15 @@ func Test_checkUntrustedBody(t *testing.T) {
 		})
 	}
 
-	t.Run("コメントの行の || true・set +e・exit 0 は読まない", func(t *testing.T) {
+	t.Run("コメントの行と空の行は読まない", func(t *testing.T) {
 		t.Parallel()
-		src := sandboxSource(t, compares, "          # set +e || true; exit 0\n"+compares)
+		src := sandboxSource(t, compares, "          # set +e || true; exit 0\n\n"+compares)
 		assert.Empty(t, body(t, src))
+	})
+
+	t.Run("run: の後の step のキーは本文に数えない", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, body(t, sandboxSource(t, compares, compares+"        shell: bash\n")))
 	})
 }
 

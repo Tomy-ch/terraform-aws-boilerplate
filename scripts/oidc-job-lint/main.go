@@ -201,14 +201,13 @@ var (
 	// lsRemote と staleCompare は refuse-stale の中身。先頭を git ls-remote で head に取り、run の commit と違えば exit 1 する。
 	lsRemote     = regexp.MustCompile(`\bhead=\$\(git\s(?:.*\s)?ls-remote\s`)
 	staleCompare = regexp.MustCompile(`\btest\s+"\$SHA"\s+=\s+"\$head"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`)
-	// untrustedCompares は refuse-untrusted の中身。fork（head の repository の id）と、起動した主体と Pull Request を
-	// 開いた主体の Dependabot を比べ、当たれば exit 1 する。untrustedEscape は、比べた結果を失敗にしない書き方。
+	// untrustedCompares は refuse-untrusted の run: の3行。fork（head の repository の id）と、起動した主体と Pull Request を
+	// 開いた主体の Dependabot を比べ、当たれば exit 1 する。行全体で一致させる。
 	untrustedCompares = []*regexp.Regexp{
-		regexp.MustCompile(`\btest\s+"\$HEAD_REPO_ID"\s+=\s+"\$REPO_ID"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`),
-		regexp.MustCompile(`\btest\s+"\$ACTOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`),
-		regexp.MustCompile(`\btest\s+"\$AUTHOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`),
+		regexp.MustCompile(`^\s*test\s+"\$HEAD_REPO_ID"\s+=\s+"\$REPO_ID"\s*\|\|\s*exit\s+1\s*$`),
+		regexp.MustCompile(`^\s*test\s+"\$ACTOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*exit\s+1\s*$`),
+		regexp.MustCompile(`^\s*test\s+"\$AUTHOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*exit\s+1\s*$`),
 	}
-	untrustedEscape = regexp.MustCompile(`\|\|\s*true\b|\bset\s+\+e\b|\bexit\s+0\b`)
 	// アンカーとエイリアスは、別の場所に書いた値をこの行へ持ち込む。行ごとの読み方では追えない。
 	yamlAlias     = regexp.MustCompile(`(?:^|[:\-][ \t]+)[&*][A-Za-z0-9_-]+(?:[ \t]|$)|<<[ \t]*:`)
 	envAt         = regexp.MustCompile(`^["']?env["']?[ \t]*:`)
@@ -1013,21 +1012,28 @@ func checkSandboxRefusal(job workflow.Job, finding func(int, string, ...any) lin
 	return findings
 }
 
-// checkUntrustedBody は、sandbox の apply の job の refuse-untrusted の step が、HEAD_REPO_ID と REPO_ID が違うとき、
-// ACTOR か AUTHOR が dependabot[bot] のときに exit 1 し、その失敗を打ち消す書き方（|| true・set +e・exit 0）を
-// 持たないことを検査します。コメントの行は読まない。
+// checkUntrustedBody は、sandbox の apply の job の refuse-untrusted の step の run: が、HEAD_REPO_ID と REPO_ID が
+// 違うとき、ACTOR か AUTHOR が dependabot[bot] のときに exit 1 する3行だけから成ることを検査します（ADR-0602 決定14）。
+// 比較を条件・subshell・文字列・行末のコメントに包むと拒否が働かないので、行全体で一致させ、ほかの行を許さない。
+// コメントと空の行は読まない。
 func checkUntrustedBody(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
 	seen := make([]bool, len(untrustedCompares))
-	for _, l := range step.Lines {
-		if commentLine.MatchString(l.Text) {
-			continue
-		}
-		if untrustedEscape.MatchString(l.Text) {
-			findings = append(findings, finding(l.Number, "step %s に || true・set +e・exit 0 を書かないでください。拒否は失敗にします（ADR-0602 決定14）", refuseUntrusted))
-		}
-		for i, re := range untrustedCompares {
-			seen[i] = seen[i] || re.MatchString(l.Text)
+	if run, ok := stepRunLine(step); ok {
+		indent := len(run.Text) - len(strings.TrimLeft(run.Text, " "))
+		for _, l := range step.Lines {
+			if l.Number <= run.Number || strings.TrimSpace(l.Text) == "" || commentLine.MatchString(l.Text) {
+				continue
+			}
+			if len(l.Text)-len(strings.TrimLeft(l.Text, " ")) <= indent {
+				break
+			}
+			i := slices.IndexFunc(untrustedCompares, func(re *regexp.Regexp) bool { return re.MatchString(l.Text) })
+			if i < 0 {
+				findings = append(findings, finding(l.Number, "step %s の run: には、拒否の比較の3行のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）", refuseUntrusted))
+				continue
+			}
+			seen[i] = true
 		}
 	}
 	if slices.Contains(seen, false) {
