@@ -25,8 +25,10 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 )
 
-// untrustedRun と staleRun は、拒否の step の run: の決まった形。
+// untrustedEnv・untrustedRun と staleEnv・staleRun は、拒否の step の env: と run: の決まった形。
 const (
+	untrustedEnv = "        env:\n          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n          REPO_ID: ${{ github.repository_id }}\n          ACTOR: ${{ github.actor }}"
+	staleEnv     = "        env:\n          GH_TOKEN: ${{ github.token }}\n          REPO: ${{ github.repository }}\n          REF: ${{ github.ref_name }}\n          SHA: ${{ github.sha }}"
 	untrustedRun = "        run: |\n          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1"
 	staleRun     = "        run: |\n" +
 		"          auth=$(printf 'x-access-token:%s' \"$GH_TOKEN\" | base64 -w0)\n" +
@@ -74,6 +76,7 @@ var planWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse untrusted Pull Requests",
 	"        id: refuse-untrusted",
+	untrustedEnv,
 	untrustedRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
@@ -146,6 +149,7 @@ var applyWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
+	staleEnv,
 	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
@@ -1184,6 +1188,14 @@ func Test_checkPlan(t *testing.T) {
 		assert.Empty(t, checkPlan(job, credOf(job), w, formatted))
 	})
 
+	t.Run("refuse-untrusted の本文と env: を検査する", func(t *testing.T) {
+		t.Parallel()
+
+		got := messages(checkPlan(planWith(t, untrustedEnv+"\n"+untrustedRun, "        env:\n          ACTOR: x\n        run: |\n          exit 0"), credOf(jobOf(t, planWorkflow, "plan-admin-identity")), w, formatted))
+		assert.Contains(t, got, "拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください")
+		assert.Contains(t, got, "env: に `ACTOR: ${{ github.actor }}` をちょうど1つ置いて")
+	})
+
 	t.Run("pull_request 以外の起動は違反", func(t *testing.T) {
 		t.Parallel()
 
@@ -1269,6 +1281,13 @@ func Test_checkApply(t *testing.T) {
 		t.Parallel()
 
 		assert.Empty(t, checkApply(job, credOf(job), w, formatted))
+	})
+
+	t.Run("refuse-stale の env: を検査する", func(t *testing.T) {
+		t.Parallel()
+
+		j, aw := applyWith(t, "SHA: ${{ github.sha }}", "SHA: ${{ github.event.pull_request.head.sha }}")
+		assert.Contains(t, messages(checkApply(j, credOf(j), aw, formatted)), "env: に `SHA: ${{ github.sha }}` をちょうど1つ置いて")
 	})
 
 	t.Run("workflow 全体と job の両方が cancel-in-progress: false なら違反0件", func(t *testing.T) {
@@ -1839,6 +1858,7 @@ var fullWorkloadApplyJob = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
+	staleEnv,
 	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
@@ -2350,7 +2370,7 @@ func Test_checkRefusal(t *testing.T) {
 	t.Run("拒否の step が資格情報の後なら違反", func(t *testing.T) {
 		t.Parallel()
 
-		src := strings.Replace(planWorkflow, "      - name: Refuse untrusted Pull Requests\n        id: refuse-untrusted\n"+untrustedRun+"\n", "", 1)
+		src := strings.Replace(planWorkflow, "      - name: Refuse untrusted Pull Requests\n        id: refuse-untrusted\n"+untrustedEnv+"\n"+untrustedRun+"\n", "", 1)
 		src = strings.Replace(src, "      - run: make ci-plan-admin-identity", "      - id: refuse-untrusted\n        run: exit 1\n      - run: make ci-plan-admin-identity", 1)
 		job := jobOf(t, src, "plan-admin-identity")
 		assert.Contains(t, messages(checkRefusal(job, credOf(job), refuseUntrusted, formatted)), "資格情報を取る前に")
@@ -2525,6 +2545,41 @@ func Test_checkStaleBody(t *testing.T) {
 		run := strings.Replace(staleRun, "        run: |", "        env:\n          GH_TOKEN: ${{ github.token }}\n          NAME: high-gh-x\n        run: |", 1)
 		assert.Empty(t, body(t, run))
 	})
+
+	t.Run("run: の無い step は並びの欠けを返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, missing, body(t, "        shell: bash"))
+	})
+
+	t.Run("本文の無い run: | は並びの欠けを返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, missing, body(t, "        run: |"))
+	})
+
+	t.Run("引用符付きのスカラーの run: は違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, folded+missing, body(t, `        run: "true"`))
+	})
+
+	for name, line := range map[string]string{
+		"gh api":     `x=$(gh api "repos/$REPO/git/ref/heads/$REF" --jq .object.sha)`,
+		"逆引用符の中の gh": "x=`gh api rate_limit`",
+		"中括弧の後の gh":  "{ gh api rate_limit; }",
+		"既定値の gh":    "${GH:-gh} api rate_limit",
+		"代入の後の gh":   "G=gh",
+		"バックスラッシュを前置した gh": `\gh api rate_limit`,
+		"行を継ぐ gh":              "gh\\",
+		"wget":                 `wget -qO- "https://github.com/$REPO"`,
+		"api.github.com を引く道具": `python3 -c 'import urllib.request; urllib.request.urlopen("https://api.github.com/x")'`,
+		"GITHUB_API_URL を組み立てる道具": `python3 -c 'import os, urllib.request; urllib.request.urlopen(os.environ["GITHUB_API_URL"])'`,
+		"github-script": "node github-script.js",
+		"octokit":       "node -e 'require(\"octokit\")'",
+	} {
+		t.Run("REST を呼ぶ "+name+" は REST の違反と並びの外の違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, rest+other, body(t, staleRun+"\n          "+line))
+		})
+	}
 }
 
 func Test_checkTerraform(t *testing.T) {
@@ -3541,6 +3596,7 @@ var unlockWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
+	staleEnv,
 	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
@@ -3787,6 +3843,13 @@ func Test_checkUnlock(t *testing.T) {
 
 		job := jobOf(t, unlockWorkflow, "unlock-admin-identity")
 		assert.Empty(t, checkUnlock(job, credOf(job), infoOf(unlockWorkflow), formatted))
+	})
+
+	t.Run("refuse-stale の env: を検査する", func(t *testing.T) {
+		t.Parallel()
+
+		job := jobOf(t, replaced(t, unlockWorkflow, "REF: ${{ github.ref_name }}", "REF: other"), "unlock-admin-identity")
+		assert.Contains(t, messages(checkUnlock(job, credOf(job), infoOf(unlockWorkflow), formatted)), "env: に `REF: ${{ github.ref_name }}` をちょうど1つ置いて")
 	})
 
 	for name, c := range map[string]struct{ from, to, want string }{
@@ -5284,6 +5347,7 @@ var holdWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
+	staleEnv,
 	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
@@ -5442,6 +5506,13 @@ func Test_checkHold(t *testing.T) {
 
 		job := jobOf(t, holdWorkflow, "hold-admin-identity")
 		assert.Empty(t, checkHold(job, credOf(job), infoOf(holdWorkflow), formatted))
+	})
+
+	t.Run("refuse-stale の env: を検査する", func(t *testing.T) {
+		t.Parallel()
+
+		job := jobOf(t, replaced(t, holdWorkflow, "REF: ${{ github.ref_name }}", "REF: other"), "hold-admin-identity")
+		assert.Contains(t, messages(checkHold(job, credOf(job), infoOf(holdWorkflow), formatted)), "env: に `REF: ${{ github.ref_name }}` をちょうど1つ置いて")
 	})
 
 	t.Run("同じ workflow に lock を残す job が2つ並んでも互いを違反に数えない", func(t *testing.T) {
@@ -6409,9 +6480,11 @@ func Test_checkSandboxRefusal(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
 		"REF が base の branch":               {"REF: ${{ github.head_ref }}", "REF: ${{ github.base_ref }}", "REF: ${{ github.head_ref }}"},
 		"HEAD_REPO_ID を env に置かない":          {"          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", "", "HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}"},
-		"ACTOR を run: で見ない":                 {"test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", "true", "\"$ACTOR\""},
-		"SHA を run: で見ない":                   {"test \"$SHA\" = \"$head\" || exit 1", "true", "\"$SHA\""},
-		"REPO_ID の env をコメントにする":            {"          REPO_ID: ${{ github.repository_id }}\n", "          # REPO_ID: ${{ github.repository_id }}\n", "env: に `REPO_ID: ${{ github.repository_id }}` を置いて"},
+		"ACTOR を run: で見ない":                 {"test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", "true", "test \"$ACTOR\" != \"dependabot[bot]\""},
+		"PR を開いた主体を run: で比べない":             {"          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "", "test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き"},
+		"PR を開いた主体を env: に置かない":             {"          AUTHOR: ${{ github.event.pull_request.user.login }}\n", "", "env: に `AUTHOR: ${{ github.event.pull_request.user.login }}` をちょうど1つ置いて"},
+		"SHA を run の commit にする":            {"SHA: ${{ github.event.pull_request.head.sha }}", "SHA: ${{ github.sha }}", "env: に `SHA: ${{ github.event.pull_request.head.sha }}` をちょうど1つ置いて"},
+		"REPO_ID の env をコメントにする":            {"          REPO_ID: ${{ github.repository_id }}\n", "          # REPO_ID: ${{ github.repository_id }}\n", "env: に `REPO_ID: ${{ github.repository_id }}` をちょうど1つ置いて"},
 		"refuse-untrusted の run: が echo だけ": {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "          echo \"$HEAD_REPO_ID\" \"$REPO_ID\" \"$ACTOR\" \"$AUTHOR\"\n", "step refuse-untrusted は、test"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
@@ -6506,6 +6579,33 @@ func Test_checkUntrustedBody(t *testing.T) {
 		assert.Empty(t, body(t, sandboxSource(t, compares, compares+"        shell: bash\n")))
 	})
 
+	t.Run("run: の無い step は比較の欠けを返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, planMissing, plan(t, "        shell: bash"))
+	})
+
+	t.Run("本文の無い run: | は比較の欠けを返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, planMissing, plan(t, "        run: |"))
+	})
+
+	t.Run("引用符付きのスカラーの run: は違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, folded+planMissing, plan(t, `        run: "true"`))
+	})
+
+	t.Run("sandbox の本文に ACCOUNT_ID の有無の検査を置いてもよい", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, body(t, sandboxSource(t, compares, compares+"          test -n \"$ACCOUNT_ID\" || exit 1\n")))
+	})
+
+	t.Run("- run: | で始まる step の後ろのキーは本文に数えない", func(t *testing.T) {
+		t.Parallel()
+		src := replaced(t, planWorkflow, "      - name: Refuse untrusted Pull Requests\n        id: refuse-untrusted\n"+untrustedEnv+"\n"+untrustedRun+"\n",
+			"      - run: |\n          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n        id: refuse-untrusted\n"+untrustedEnv+"\n")
+		assert.Empty(t, bodyOf(t, src, "plan-admin-identity", false))
+	})
+
 	t.Run("plan の job は fork と起動した主体の比較で違反0件", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, plan(t, untrustedRun))
@@ -6537,25 +6637,99 @@ func Test_checkUntrustedBody(t *testing.T) {
 	}
 }
 
-func Test_checkUntrustedSteps(t *testing.T) {
+func Test_checkRefusalContent(t *testing.T) {
 	t.Parallel()
 
-	t.Run("refuse-untrusted の step それぞれに本文の検査を当てる", func(t *testing.T) {
+	planJob := func(t *testing.T, from, to string) workflow.Job {
+		t.Helper()
+		return jobOf(t, replaced(t, planWorkflow, from, to), "plan-admin-identity")
+	}
+	applyJob := func(t *testing.T, from, to string) workflow.Job {
+		t.Helper()
+		return jobOf(t, replaced(t, applyWorkflow, from, to), "apply-admin-identity")
+	}
+
+	t.Run("plan の refuse-untrusted と apply の refuse-stale が決まった形なら違反0件", func(t *testing.T) {
 		t.Parallel()
-		src := replaced(t, planWorkflow, untrustedRun, "        run: |\n          exit 0")
-		assert.Contains(t, messages(checkUntrustedSteps(jobOf(t, src, "plan-admin-identity"), false, formatted)), "拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください")
+		assert.Empty(t, checkRefusalContent(jobOf(t, planWorkflow, "plan-admin-identity"), refuseUntrusted, false, formatted))
+		assert.Empty(t, checkRefusalContent(jobOf(t, applyWorkflow, "apply-admin-identity"), refuseStale, false, formatted))
 	})
 
-	t.Run("refuse-untrusted の step が無ければ何も言わない（step の有無は checkRefusal が見る）", func(t *testing.T) {
+	t.Run("refuse-untrusted の本文も検査する", func(t *testing.T) {
 		t.Parallel()
-		src := replaced(t, planWorkflow, "id: refuse-untrusted", "id: other")
-		assert.Empty(t, checkUntrustedSteps(jobOf(t, src, "plan-admin-identity"), false, formatted))
+		job := planJob(t, untrustedRun, "        run: |\n          exit 0")
+		assert.Contains(t, messages(checkRefusalContent(job, refuseUntrusted, false, formatted)), "拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください")
 	})
 
-	t.Run("sandbox なら PR を開いた主体の比較も要る", func(t *testing.T) {
+	t.Run("refuse-stale の本文は見ない（checkRefusal が見る）", func(t *testing.T) {
 		t.Parallel()
-		assert.Contains(t, messages(checkUntrustedSteps(jobOf(t, planWorkflow, "plan-admin-identity"), true, formatted)), "test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き")
+		job := applyJob(t, staleRun, "        run: |\n          exit 0")
+		assert.Empty(t, checkRefusalContent(job, refuseStale, false, formatted))
 	})
+
+	t.Run("拒否の step が無ければ何も言わない（step の有無は checkRefusal が見る）", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, checkRefusalContent(planJob(t, "id: refuse-untrusted", "id: other"), refuseUntrusted, false, formatted))
+	})
+
+	t.Run("sandbox なら PR を開いた主体の env: と比較も要る", func(t *testing.T) {
+		t.Parallel()
+		got := messages(checkRefusalContent(jobOf(t, planWorkflow, "plan-admin-identity"), refuseUntrusted, true, formatted))
+		assert.Contains(t, got, "env: に `AUTHOR: ${{ github.event.pull_request.user.login }}` をちょうど1つ置いて")
+		assert.Contains(t, got, "test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き")
+	})
+
+	for name, c := range map[string]struct {
+		id, from, to, want string
+	}{
+		"fork の比較の値を消す":                   {refuseUntrusted, "          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n          REPO_ID: ${{ github.repository_id }}\n", "", "`HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}`"},
+		"REPO_ID を head の repository にする": {refuseUntrusted, "REPO_ID: ${{ github.repository_id }}", "REPO_ID: ${{ github.event.pull_request.head.repo.id }}", "`REPO_ID: ${{ github.repository_id }}`"},
+		"ACTOR を owner にする":               {refuseUntrusted, "ACTOR: ${{ github.actor }}", "ACTOR: ${{ github.repository_owner }}", "`ACTOR: ${{ github.actor }}`"},
+		"ACTOR を2つ置く":                     {refuseUntrusted, "          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          ACTOR: x", "`ACTOR: ${{ github.actor }}`"},
+		"値の後ろにコメントを置く":                    {refuseUntrusted, "ACTOR: ${{ github.actor }}", "ACTOR: ${{ github.actor }} # x", "`ACTOR: ${{ github.actor }}`"},
+		"値をコメントにする":                       {refuseUntrusted, "          ACTOR: ${{ github.actor }}", "          # ACTOR: ${{ github.actor }}", "`ACTOR: ${{ github.actor }}`"},
+		"SHA を Pull Request の head にする":   {refuseStale, "SHA: ${{ github.sha }}", "SHA: ${{ github.event.pull_request.head.sha }}", "`SHA: ${{ github.sha }}`"},
+		"REF を消す":                         {refuseStale, "          REF: ${{ github.ref_name }}\n", "", "`REF: ${{ github.ref_name }}`"},
+		"GH_TOKEN を別の secret にする":         {refuseStale, "GH_TOKEN: ${{ github.token }}", "GH_TOKEN: ${{ secrets.X }}", "`GH_TOKEN: ${{ github.token }}`"},
+		"REPO を別の repository にする":         {refuseStale, "REPO: ${{ github.repository }}", "REPO: other/repo", "`REPO: ${{ github.repository }}`"},
+	} {
+		t.Run(c.id+" の env: で"+name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			var job workflow.Job
+			if c.id == refuseUntrusted {
+				job = planJob(t, c.from, c.to)
+			} else {
+				job = applyJob(t, c.from, c.to)
+			}
+			assert.Contains(t, messages(checkRefusalContent(job, c.id, false, formatted)), "step "+c.id+" の env: に "+c.want+" をちょうど1つ置いてください")
+		})
+	}
+
+	t.Run("引用符付きの名前の env: も読む", func(t *testing.T) {
+		t.Parallel()
+		job := planJob(t, "          ACTOR: ${{ github.actor }}", "          \"ACTOR\": ${{ github.actor }}")
+		assert.Empty(t, checkRefusalContent(job, refuseUntrusted, false, formatted))
+	})
+}
+
+func Test_refusalEnv(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		id      string
+		sandbox bool
+		want    []string
+	}{
+		"plan の refuse-untrusted":    {refuseUntrusted, false, []string{"HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}", "REPO_ID: ${{ github.repository_id }}", "ACTOR: ${{ github.actor }}"}},
+		"sandbox の refuse-untrusted": {refuseUntrusted, true, []string{"HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}", "REPO_ID: ${{ github.repository_id }}", "ACTOR: ${{ github.actor }}", "AUTHOR: ${{ github.event.pull_request.user.login }}"}},
+		"線の refuse-stale":            {refuseStale, false, []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref_name }}", "SHA: ${{ github.sha }}"}},
+		"sandbox の refuse-stale":     {refuseStale, true, []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.head_ref }}", "SHA: ${{ github.event.pull_request.head.sha }}"}},
+	} {
+		t.Run(name+"の値", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, refusalEnv(c.id, c.sandbox))
+		})
+	}
 }
 
 func Test_runBody(t *testing.T) {
@@ -6591,8 +6765,22 @@ func Test_runBody(t *testing.T) {
 	})
 
 	for name, run := range map[string]string{
-		"畳む block scalar": "        run: >\n          a",
-		"plain scalar":    "        run: a\n          b",
+		"行末にコメントを置いた block scalar": "        run: | # c\n          a",
+		"末尾の改行を残す block scalar":    "        run: |+\n          a",
+	} {
+		t.Run("run: が"+name+"なら違反0件", func(t *testing.T) {
+			t.Parallel()
+			findings, body := runBody(stepOf(t, run), refuseUntrusted, formatted)
+			assert.Empty(t, findings)
+			assert.Len(t, body, 1)
+		})
+	}
+
+	for name, run := range map[string]string{
+		"畳む block scalar":     "        run: >\n          a",
+		"plain scalar":        "        run: a\n          b",
+		"字下げを指す block scalar": "        run: |2\n          a",
+		"引用符付きのスカラー":          "        run: \"a\"",
 	} {
 		t.Run("run: が"+name+"なら違反", func(t *testing.T) {
 			t.Parallel()
@@ -6606,9 +6794,16 @@ func Test_bodyLine(t *testing.T) {
 	t.Parallel()
 
 	re := bodyLine(`echo "::add-mask::$auth"`)
-	assert.True(t, re.MatchString(`    echo "::add-mask::$auth"`))
-	for _, l := range []string{`echo "::add-mask::$auth" `, `echo "::add-mask::$auth"; exit 0`, `x echo "::add-mask::$auth"`} {
-		t.Run(l+" には当たらない", func(t *testing.T) {
+	t.Run("前の空白だけを許して字面どおりの行に当たる", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, re.MatchString(`    echo "::add-mask::$auth"`))
+	})
+	for name, l := range map[string]string{
+		"後ろに空白":  `echo "::add-mask::$auth" `,
+		"後ろに別の文": `echo "::add-mask::$auth"; exit 0`,
+		"前に別の語":  `x echo "::add-mask::$auth"`,
+	} {
+		t.Run(name+"の行には当たらない", func(t *testing.T) {
 			t.Parallel()
 			assert.False(t, re.MatchString(l))
 		})
@@ -6619,14 +6814,28 @@ func Test_refusalLine(t *testing.T) {
 	t.Parallel()
 
 	re := refusalLine(`test -n "$auth"`)
-	for _, l := range []string{`test -n "$auth" || exit 1`, `  test -n "$auth" || { echo "❌ $REF は $x"; exit 1; }`} {
-		t.Run(l+" に当たる", func(t *testing.T) {
+	for name, l := range map[string]string{
+		"exit 1 で終わる":            `test -n "$auth" || exit 1`,
+		"引用符の中の echo の後で exit 1": `  test -n "$auth" || { echo "❌ $REF は $x"; exit 1; }`,
+		"閉じ括弧の前の ; の後に空白が無い":     `test -n "$auth" || { echo "x"; exit 1;}`,
+	} {
+		t.Run(name+"行に当たる", func(t *testing.T) {
 			t.Parallel()
 			assert.True(t, re.MatchString(l))
 		})
 	}
-	for _, l := range []string{`test -n "$auth"`, `test -n "$auth" || exit 1 || true`, `test -n "$auth" || exit 0`, `test -n "$auth" || { echo "${x}"; exit 1; }`, `test -n "$auth" || { echo "\"; exit 1; }`, `test -n "$auth" || { echo "x"; exit 1; } # c`} {
-		t.Run(l+" には当たらない", func(t *testing.T) {
+	for name, l := range map[string]string{
+		"失敗しない":            `test -n "$auth"`,
+		"exit の後に || true": `test -n "$auth" || exit 1 || true`,
+		"exit 0":           `test -n "$auth" || exit 0`,
+		"exit 10":          `test -n "$auth" || exit 10`,
+		"echo の中に ${}":     `test -n "$auth" || { echo "${x}"; exit 1; }`,
+		"echo の中に逆斜線":      `test -n "$auth" || { echo "\"; exit 1; }`,
+		"行末のコメント":          `test -n "$auth" || { echo "x"; exit 1; } # c`,
+		"開き括弧の後に空白が無い（bash の構文の誤り）":     `test -n "$auth" || {echo "x"; exit 1; }`,
+		"exit 1 の後に ; が無い（bash の構文の誤り）": `test -n "$auth" || { echo "x"; exit 1 }`,
+	} {
+		t.Run(name+"の行には当たらない", func(t *testing.T) {
 			t.Parallel()
 			assert.False(t, re.MatchString(l))
 		})

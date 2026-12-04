@@ -29,6 +29,9 @@
 //     step の env: は拒否の step と入口が読む名前（stepEnvKeys）に限り、run: を持つ step は資格情報より前の
 //     役割の拒否の step・資格情報を取る step・CI の入口に限る —— どれも
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
+//   - 拒否の step の run: は `run: |` の block scalar で、決まった形の行だけから成る（refuse-untrusted は
+//     untrustedCompares と untrustedOptional、sandbox は Pull Request を開いた主体の比較も要る。refuse-stale は
+//     staleLines の並び）。env: は比べる値の出所の行（refusalEnv）をちょうど1つずつ持つ
 //   - plan の job は、workflow の起動が workflow_call だけか、deploy-gate.yaml の pull_request だけで、id が refuse-untrusted で if: と continue-on-error: を持たない step を
 //     資格情報の取得より前に置き（ADR-0602 決定14）、terraform を `make ci-plan-*` でだけ、ちょうど1回走らせる
 //     （lock を取らない経路。ADR-0604 決定8）。資格情報を取った後で plan の入口より前に
@@ -199,7 +202,7 @@ var (
 	// 取る。字面を見るだけで、別の道具や組み立てた URL からの呼び出しまでは見えない。
 	restCall = regexp.MustCompile("(?:^|[\\s;&|(/\"'$`{=:\\-\\\\])(?:gh|curl|wget)(?:[\\s;&|)\"'`}\\\\]|$)|\\bapi\\.github\\.com\\b|\\bGITHUB_(?:API|GRAPHQL)_URL\\b|\\bgithub-script\\b|\\boctokit\\b")
 	// refusalFail は拒否の行の終わり。exit 1 するか、引用符の中に置換と逆引用符と逆斜線を持たない echo の後で exit 1 する。
-	refusalFail = `\|\|\s*(?:exit\s+1|\{\s*echo\s+"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"\s*;\s*exit\s+1\s*;\s*\})`
+	refusalFail = `\|\|\s*(?:exit\s+1|\{\s+echo\s+"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"\s*;\s*exit\s+1\s*;\s*\})`
 	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。fork（head の
 	// repository の id）と起動した主体の Dependabot を比べ、当たれば失敗する。sandbox は Pull Request を開いた主体も
 	// 比べる（checkSandboxRefusal）。
@@ -770,7 +773,7 @@ func checkPlan(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		findings = append(findings, finding(w.onLine, "plan の job を持つ workflow の起動は、workflow_call だけか、%s の pull_request だけにしてください（%s）", deployGateFile, strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseUntrusted, finding)...)
-	findings = append(findings, checkUntrustedSteps(job, false, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseUntrusted, false, finding)...)
 	findings = append(findings, checkDenied(job, cred, cientry.Plan, finding)...)
 	return append(findings, checkTerraform(job, cientry.Plan, finding)...)
 }
@@ -930,6 +933,7 @@ func checkApply(job workflow.Job, cred workflow.Line, w workflowInfo, finding fu
 	}
 	findings = append(findings, checkUpstream(job, w.jobs, finding)...)
 	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseStale, false, finding)...)
 	return append(findings, checkTerraform(job, cientry.Apply, finding)...)
 }
 
@@ -982,43 +986,55 @@ func checkSandboxApply(job workflow.Job, cred workflow.Line, w workflowInfo, fin
 
 // checkSandboxRefusal は、sandbox の apply の job の拒否の step が、Pull Request の payload の値を見ることを検査します。
 // refuse-untrusted は fork（head の repository の id）と、起動した主体と Pull Request を開いた主体の両方の Dependabot を、
-// refuse-stale は Pull Request の head の commit と head の branch の先頭を比べる。値の出所は env: の字面で決める
-// —— checkStaleBody は $SHA の出所を見ない。
+// refuse-stale は Pull Request の head の commit と head の branch の先頭を比べる。
 func checkSandboxRefusal(job workflow.Job, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
-	want := map[string][]string{
-		refuseUntrusted: {"HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}", "REPO_ID: ${{ github.repository_id }}", "ACTOR: ${{ github.actor }}", "AUTHOR: ${{ github.event.pull_request.user.login }}"},
-		refuseStale:     {"SHA: " + sandboxHeadSHA, "REF: ${{ github.head_ref }}"},
+	findings := checkRefusalContent(job, refuseUntrusted, true, finding)
+	return append(findings, checkRefusalContent(job, refuseStale, true, finding)...)
+}
+
+// refusalEnv は、拒否の step の env: に置く行です。拒否の run: は env: の値を比べるので、値の出所を字面で決める ——
+// 値を消すか同じ値にすれば、比較は "" = "" で通る。sandbox は Pull Request の payload の値で拒む。
+func refusalEnv(id string, sandbox bool) []string {
+	if id == refuseUntrusted {
+		env := []string{"HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}", "REPO_ID: ${{ github.repository_id }}", "ACTOR: ${{ github.actor }}"}
+		if sandbox {
+			env = append(env, "AUTHOR: ${{ github.event.pull_request.user.login }}")
+		}
+		return env
 	}
-	uses := map[string][]string{
-		refuseUntrusted: {`"$HEAD_REPO_ID"`, `"$REPO_ID"`, `"$ACTOR"`, `"$AUTHOR"`},
-		refuseStale:     {`"$SHA"`, `$REF`},
+	if sandbox {
+		return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.head_ref }}", "SHA: " + sandboxHeadSHA}
 	}
+	return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref_name }}", "SHA: ${{ github.sha }}"}
+}
+
+// checkRefusalContent は、job の id の拒否の step それぞれの env: が [refusalEnv] の行をちょうど1つずつ持つことを
+// 検査し、refuse-untrusted なら本文も [checkUntrustedBody] で検査します。refuse-stale の本文は checkRefusal が見る。
+// step の有無と位置は checkRefusal が見る。
+func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
 	for _, step := range workflow.SplitSteps(job) {
-		for _, id := range []string{refuseUntrusted, refuseStale} {
-			if !hasStepID(step, id) {
+		if !hasStepID(step, id) {
+			continue
+		}
+		_, body := runBody(step, id, finding)
+		values := map[string][]string{}
+		for _, l := range step.Lines {
+			if commentLine.MatchString(l.Text) || slices.ContainsFunc(body, func(b workflow.Line) bool { return b.Number == l.Number }) {
 				continue
 			}
-			var texts []string
-			for _, l := range step.Lines {
-				if !commentLine.MatchString(l.Text) {
-					texts = append(texts, strings.TrimSpace(l.Text))
-				}
+			if m := stepEnvKey.FindStringSubmatch(l.Text); m != nil {
+				values[m[1]] = append(values[m[1]], m[1]+": "+m[2])
 			}
-			for _, w := range want[id] {
-				if !slices.Contains(texts, w) {
-					findings = append(findings, finding(step.Number, "step %s の env: に `%s` を置いてください。sandbox の apply は Pull Request の payload の値で拒みます", id, w))
-				}
+		}
+		for _, want := range refusalEnv(id, sandbox) {
+			key, _, _ := strings.Cut(want, ":")
+			if !slices.Equal(values[key], []string{want}) {
+				findings = append(findings, finding(step.Number, "step %s の env: に `%s` をちょうど1つ置いてください。拒否の run: は env: の値を比べます", id, want))
 			}
-			body := strings.Join(texts, "\n")
-			for _, u := range uses[id] {
-				if !strings.Contains(body, u) {
-					findings = append(findings, finding(step.Number, "step %s の run: で %s を見てください", id, u))
-				}
-			}
-			if id == refuseUntrusted {
-				findings = append(findings, checkUntrustedBody(step, true, finding)...)
-			}
+		}
+		if id == refuseUntrusted {
+			findings = append(findings, checkUntrustedBody(step, sandbox, finding)...)
 		}
 	}
 	return findings
@@ -1058,17 +1074,6 @@ func checkUntrustedBody(step workflow.Step, sandbox bool, finding func(int, stri
 	return findings
 }
 
-// checkUntrustedSteps は、job の refuse-untrusted の step それぞれに checkUntrustedBody を当てます。
-func checkUntrustedSteps(job workflow.Job, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
-	var findings []lintreport.Finding
-	for _, step := range workflow.SplitSteps(job) {
-		if hasStepID(step, refuseUntrusted) {
-			findings = append(findings, checkUntrustedBody(step, sandbox, finding)...)
-		}
-	}
-	return findings
-}
-
 // runBody は、拒否の step の run: の本文の行を返します。空の行は返さない。run: が `|` の block scalar でなければ違反を
 // 返す —— `>` と、行を継ぐ plain scalar は、本文を1行に畳む。畳まれた `exit 1 test ...` の exit は、引数が多すぎて
 // 抜けない。
@@ -1082,6 +1087,9 @@ func runBody(step workflow.Step, id string, finding func(int, string, ...any) li
 		findings = append(findings, finding(run.Number, "step %s の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます", id))
 	}
 	indent := len(run.Text) - len(strings.TrimLeft(run.Text, " "))
+	if strings.HasPrefix(strings.TrimLeft(run.Text, " "), "- ") {
+		indent += 2
+	}
 	var body []workflow.Line
 	for _, l := range step.Lines {
 		if l.Number <= run.Number || strings.TrimSpace(l.Text) == "" {
@@ -1324,6 +1332,7 @@ func checkHold(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		}
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseStale, false, finding)...)
 	return append(findings, checkHoldEntry(job, finding)...)
 }
 
@@ -1365,6 +1374,7 @@ func checkUnlock(job workflow.Job, cred workflow.Line, w workflowInfo, finding f
 		}
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseStale, false, finding)...)
 	return append(findings, checkUnlockEntry(job, finding)...)
 }
 
