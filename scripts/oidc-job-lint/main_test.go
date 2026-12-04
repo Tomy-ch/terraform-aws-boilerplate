@@ -41,6 +41,21 @@ const (
 		"          test \"$SHA\" = \"$head\" || exit 1"
 )
 
+// offDefaultEnv と offDefaultRun は、drift の job の refuse-off-default の step の env: と run: の決まった形。
+const (
+	offDefaultEnv = "        env:\n          GH_TOKEN: ${{ github.token }}\n          REPO: ${{ github.repository }}\n          REF: ${{ github.ref }}\n          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}"
+	offDefaultRun = "        run: |\n" +
+		"          case \"$GITHUB_EVENT_NAME\" in schedule | workflow_dispatch) ;; *) echo \"❌ $GITHUB_EVENT_NAME では検出しません\"; exit 1 ;; esac\n" +
+		"          auth=$(printf 'x-access-token:%s' \"$GH_TOKEN\" | base64 -w0)\n" +
+		"          test -n \"$auth\" || exit 1\n" +
+		"          echo \"::add-mask::$auth\"\n" +
+		"          default=$(git -c \"http.https://github.com/.extraheader=AUTHORIZATION: basic $auth\" ls-remote --symref \"https://github.com/$REPO.git\" HEAD \\\n" +
+		"            | awk '$1 == \"ref:\" && $3 == \"HEAD\" { n++; ref = $2 } END { if (n != 1) exit 1; print ref }') \\\n" +
+		"            || exit 1\n" +
+		"          test \"$REF\" = \"$default\" || exit 1\n" +
+		"          test -n \"$ACCOUNT_ID\" || exit 1"
+)
+
 const envDecl = `[{"name":"admin-plan"},{"name":"admin-apply"},{"name":"admin-apply-identity"},{"name":"admin-unlock-identity"},{"name":"admin-unlock"}]`
 
 var envs = environments{
@@ -741,6 +756,36 @@ func Test_checkCanonical(t *testing.T) {
 		assert.Contains(t, got, "job plan-admin-identity の step を、行の検査は")
 	})
 
+	for name, c := range map[string]struct{ from, to, want string }{
+		"エスケープした引用符で閉じたように見せる":            {"        with:\n          persist-credentials: false\n", "        with:\n          x: \"a \\\"\n          persist-credentials: false\"\n", "引用符を同じ行で閉じてください"},
+		"一重引用符の '' で閉じたように見せる":            {"        with:\n          persist-credentials: false\n", "        with:\n          x: 'a ''\n          persist-credentials: false'\n", "引用符を同じ行で閉じてください"},
+		"with: を複数行のフロー形式で書く":             {"        with:\n          persist-credentials: false\n", "        with: {\n          ref: x,\n          persist-credentials: false }\n", "フロー形式の mapping を1行に収めて"},
+		"フロー形式の中の引用符を閉じない":                {"        with:\n          persist-credentials: false\n", "        with: {ref: \"a\n          persist-credentials: false\"}\n", "引用符を同じ行で閉じて"},
+		"needs: を複数行のフロー形式の列で書く":          {"    needs: infra-code-gate\n", "    needs: [infra-code-gate,\n      x]\n", "フロー形式の列を1行に収めて"},
+		"step のキーを大文字で書く":                 {entry, entry + "        If: false\n", "キー \"If\" を小文字で"},
+		"job の下の深い値をブロックスカラーで書く":          {"    runs-on: ubuntu-24.04\n    environment: admin-plan\n", "    runs-on: ubuntu-24.04\n    outputs:\n      x: |\n        a\n    environment: admin-plan\n", "job の中の深い値をブロックスカラーで"},
+		"checkout の name: を畳むブロックスカラーで書く": {"      - uses: actions/checkout@", "      - name: >\n          Checkout\n          persist-credentials: false\n        uses: actions/checkout@", "ブロックスカラーで書かないでください"},
+		"step の env: の直下を深い桁に置く":          {"        env:\n          CI_ACCOUNT_ID: x\n", "        env:\n            CI_ACCOUNT_ID: x\n", "11 桁目に置いてください（13 桁目）"},
+		"job の見出しのコロンの前に空白を置く":            {"  plan-admin-identity:\n", "  plan-admin-identity :\n", "job を、行の検査は"},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, messages(checkCanonical(replaced(t, planWorkflow, c.from, c.to))), c.want)
+		})
+	}
+
+	t.Run("引用符の中の # と後ろのコメントは違反0件", func(t *testing.T) {
+		t.Parallel()
+		src := replaced(t, planWorkflow, "      - name: Refuse untrusted Pull Requests\n", "      - name: \"Refuse # untrusted\" # c\n")
+		src = replaced(t, src, "      - uses: actions/checkout@", "      - name: 'it''s # x'\n        uses: actions/checkout@")
+		assert.Empty(t, checkCanonical(src))
+	})
+
+	t.Run("空の workflow は違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, messages(checkCanonical("")), "YAML として読めません")
+	})
+
 	t.Run("全体を字下げした workflow は桁の違反", func(t *testing.T) {
 		t.Parallel()
 		indented := "  " + strings.ReplaceAll(strings.TrimSuffix(planWorkflow, "\n"), "\n", "\n  ") + "\n"
@@ -826,8 +871,75 @@ func Test_checkCanonical(t *testing.T) {
 	t.Run("check を通して、エスケープした if: の入口の step は違反", func(t *testing.T) {
 		t.Parallel()
 		_, f := check(deployGateFile, replaced(t, planWorkflow, entry, entry+"        \"\\x69f\": false\n"), envs)
+		require.NotEmpty(t, f)
+		assert.Equal(t, deployGateFile, f[0].File)
 		assert.Contains(t, messages(f), "キー \"if\" は、引用符やブロックで書かず")
 	})
+}
+
+func Test_quotedEnd(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		s    string
+		want int
+	}{
+		"二重引用符":       {`"a" # c`, 3},
+		"逆斜線の引用符を飛ばす": {`"a \" b"`, 8},
+		"閉じない二重引用符":   {`"a \"`, -1},
+		"一重引用符":       {`'a'`, 3},
+		"'' を飛ばす":     {`'it''s'`, 7},
+		"閉じない一重引用符":   {`'a ''`, -1},
+		"空":           {``, -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, quotedEnd([]rune(c.s)))
+		})
+	}
+}
+
+func Test_onOneLine(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		src  string
+		want bool
+	}{
+		"1行のフロー形式":  {"a: {b: c, d: [e]}\n", true},
+		"複数行のフロー形式": {"a: {b: c,\n  d: e}\n", false},
+		"複数行の列":     {"a: [b,\n  c]\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var doc yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(c.src), &doc))
+			v := doc.Content[0].Content[1]
+			assert.Equal(t, c.want, onOneLine(v, v.Line))
+		})
+	}
+}
+
+func Test_deepBlocks(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		src  string
+		want int
+	}{
+		"mapping の中のブロックスカラー": {"a:\n  x: |\n    y\n", 1},
+		"列の中のブロックスカラー":        {"a:\n  - |\n    y\n", 1},
+		"素の値だけ":               {"a:\n  x: y\n  z: [w]\n", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var doc yaml.Node
+			require.NoError(t, yaml.Unmarshal([]byte(c.src), &doc))
+			var f []lintreport.Finding
+			deepBlocks(doc.Content[0].Content[1], &f, formatted)
+			assert.Len(t, f, c.want)
+		})
+	}
 }
 
 func Test_markColumns(t *testing.T) {
@@ -865,6 +977,7 @@ func Test_keyProblem(t *testing.T) {
 	for name, src := range map[string]string{
 		"素の名前":     "if: false\n",
 		"コロンの前の空白": "if : false\n",
+		"多バイトの名前":  "日本語: x\n",
 	} {
 		t.Run(name+"は問題なし", func(t *testing.T) {
 			t.Parallel()
@@ -2696,7 +2809,7 @@ func Test_checkStaleBody(t *testing.T) {
 		}
 		for _, step := range workflow.SplitSteps(jobOf(t, src, "apply-admin-identity")) {
 			if hasStepID(step, refuseStale) {
-				return messages(checkStaleBody(step, formatted))
+				return messages(checkStaleBody(step, refuseStale, formatted))
 			}
 		}
 		require.FailNow(t, "refuse-stale の step がありません")
@@ -3600,6 +3713,15 @@ func Test_checkSteps(t *testing.T) {
 
 		job := jobOf(t, planWorkflow, "plan-admin-identity")
 		assert.Empty(t, checkSteps(job, credOf(job), formatted))
+	})
+
+	t.Run("大文字で書いた checkout も persist-credentials: false を求める", func(t *testing.T) {
+		t.Parallel()
+
+		src := strings.Replace(planWorkflow, "actions/checkout@", "Actions/Checkout@", 1)
+		src = strings.Replace(src, "        with:\n          persist-credentials: false\n", "", 1)
+		job := jobOf(t, src, "plan-admin-identity")
+		assert.Contains(t, messages(checkSteps(job, credOf(job), formatted)), "persist-credentials: false を置いて")
 	})
 
 	t.Run("persist-credentials: false の無い checkout は違反", func(t *testing.T) {
@@ -6213,9 +6335,8 @@ var driftWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse runs outside the default branch",
 	"        id: refuse-off-default",
-	"        env:",
-	"          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}",
-	"        run: test -n \"$ACCOUNT_ID\"",
+	offDefaultEnv,
+	offDefaultRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
 	"          ref: ${{ needs.drift-target-admin.outputs.sha }}",
@@ -6308,19 +6429,21 @@ func Test_checkDrift(t *testing.T) {
 		t.Parallel()
 
 		for name, c := range map[string]struct{ from, to, want string }{
-			"pull_request でも起動する":   {"  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "起動は schedule と workflow_dispatch だけ"},
-			"push でも起動する":           {"  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n", "起動は schedule と workflow_dispatch だけ"},
-			"手動の起動が inputs を取る":     {"  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      ref:\n", "workflow_dispatch に inputs を置かないで"},
-			"concurrency が無い":       {"concurrency:\n  group: terraform-drift\n  cancel-in-progress: false\n", "", "cancel-in-progress: false の concurrency"},
-			"concurrency が実行中を取り消す": {"  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "cancel-in-progress: false の concurrency"},
-			"group が式":              {"  group: terraform-drift\n", "  group: ${{ github.workflow }}\n", "group を字面で書いて"},
-			"拒否の step が無い":          {"        id: refuse-off-default\n", "        id: refuse\n", "id が refuse-off-default の step"},
-			"拒否の step が skip できる":   {"        id: refuse-off-default\n", "        id: refuse-off-default\n        if: false\n", "step refuse-off-default に if: と continue-on-error: を置かないで"},
-			"拒否の確認が無い":              {"      - run: make ci-assume-denied CI_ENV=admin RUNNER_MODE=host\n", "", "drift の job に make ci-assume-denied を1回だけ"},
-			"拒否の確認が入口より後":           {"      - run: make ci-assume-denied CI_ENV=admin RUNNER_MODE=host\n      - id: drift\n        run: make ci-drift-admin-identity RUNNER_MODE=host\n", "      - id: drift\n        run: make ci-drift-admin-identity RUNNER_MODE=host\n      - run: make ci-assume-denied CI_ENV=admin RUNNER_MODE=host\n", "drift の入口より前"},
-			"plan の入口も走らせる":         {"        run: make ci-drift-admin-identity RUNNER_MODE=host\n", "        run: make ci-drift-admin-identity RUNNER_MODE=host\n      - run: make ci-plan-admin-identity RUNNER_MODE=host\n", "drift の job は terraform を make ci-drift-* でだけ"},
-			"apply の role を取る":      {"CI_ROLE=plan", "CI_ROLE=apply", "drift の job は plan の role を取って"},
-			"job の id が入口と違う":       {"  drift-admin-identity:\n", "  drift-identity:\n", "id を drift-admin-identity にして"},
+			"pull_request でも起動する":    {"  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "起動は schedule と workflow_dispatch だけ"},
+			"push でも起動する":            {"  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n", "起動は schedule と workflow_dispatch だけ"},
+			"手動の起動が inputs を取る":      {"  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      ref:\n", "workflow_dispatch に inputs を置かないで"},
+			"concurrency が無い":        {"concurrency:\n  group: terraform-drift\n  cancel-in-progress: false\n", "", "cancel-in-progress: false の concurrency"},
+			"concurrency が実行中を取り消す":  {"  cancel-in-progress: false\n", "  cancel-in-progress: true\n", "cancel-in-progress: false の concurrency"},
+			"group が式":               {"  group: terraform-drift\n", "  group: ${{ github.workflow }}\n", "group を字面で書いて"},
+			"拒否の step が無い":           {"        id: refuse-off-default\n", "        id: refuse\n", "id が refuse-off-default の step"},
+			"拒否の step が skip できる":    {"        id: refuse-off-default\n", "        id: refuse-off-default\n        if: false\n", "step refuse-off-default に if: と continue-on-error: を置かないで"},
+			"拒否の確認が無い":               {"      - run: make ci-assume-denied CI_ENV=admin RUNNER_MODE=host\n", "", "drift の job に make ci-assume-denied を1回だけ"},
+			"拒否の確認が入口より後":            {"      - run: make ci-assume-denied CI_ENV=admin RUNNER_MODE=host\n      - id: drift\n        run: make ci-drift-admin-identity RUNNER_MODE=host\n", "      - id: drift\n        run: make ci-drift-admin-identity RUNNER_MODE=host\n      - run: make ci-assume-denied CI_ENV=admin RUNNER_MODE=host\n", "drift の入口より前"},
+			"plan の入口も走らせる":          {"        run: make ci-drift-admin-identity RUNNER_MODE=host\n", "        run: make ci-drift-admin-identity RUNNER_MODE=host\n      - run: make ci-plan-admin-identity RUNNER_MODE=host\n", "drift の job は terraform を make ci-drift-* でだけ"},
+			"apply の role を取る":       {"CI_ROLE=plan", "CI_ROLE=apply", "drift の job は plan の role を取って"},
+			"job の id が入口と違う":        {"  drift-admin-identity:\n", "  drift-identity:\n", "id を drift-admin-identity にして"},
+			"拒否の step の本文を true にする": {offDefaultRun, "        run: |\n          true", "step refuse-off-default は、case"},
+			"拒否の step の REF を別の値にする": {"REF: ${{ github.ref }}", "REF: refs/heads/admin", "`REF: ${{ github.ref }}` をちょうど1つ"},
 		} {
 			t.Run(name+"なら違反", func(t *testing.T) {
 				t.Parallel()
@@ -6982,6 +7105,7 @@ func Test_checkRefusalContent(t *testing.T) {
 
 	for name, c := range map[string]struct{ from, to, want string }{
 		"シェルの関数を置く":                   {"          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          BASH_FUNC_test%%: \"() { return 0; }\"", "（BASH_FUNC_test%%）"},
+		"許した名前の前の部分だけの名前を置く":          {"          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          ACTO: x", "（ACTO）"},
 		"エスケープした env: に BASH_ENV を置く": {untrustedEnv, strings.Replace(untrustedEnv, "        env:", "        \"\\x65nv\":\n          BASH_ENV: /tmp/x", 1), "（BASH_ENV）"},
 		"ACCOUNT_ID を別の値にする":          {"          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          ACCOUNT_ID: x", "ACCOUNT_ID は `ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}` の1つ"},
 		"字面は同じで文字列でないタグの値を置く":         {"ACTOR: ${{ github.actor }}", "ACTOR: !!int ${{ github.actor }}", "`ACTOR: ${{ github.actor }}` をちょうど1つ、文字列の値で"},
@@ -7275,6 +7399,14 @@ func Test_checkRefusalKeys(t *testing.T) {
 			assert.Contains(t, keysOf(t, extra), "に置けるキーは name・id・env・run だけです")
 		})
 	}
+
+	t.Run("構造の id: が1つで値が違えば違反", func(t *testing.T) {
+		t.Parallel()
+		step := workflow.Step{Number: 1, Lines: []workflow.Line{{Number: 1, Text: "      - id: other"}, {Number: 2, Text: "        run: |"}}}
+		read, err := readStep(step)
+		require.NoError(t, err)
+		assert.Contains(t, messages(checkRefusalKeys(read, step, refuseUntrusted, formatted)), "id: を、YAML の構造でも refuse-untrusted の1つに")
+	})
 
 	t.Run("構造の id: が違えば違反", func(t *testing.T) {
 		t.Parallel()

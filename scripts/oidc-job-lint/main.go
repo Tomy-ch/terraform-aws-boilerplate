@@ -32,12 +32,13 @@
 //   - workflow は YAML の構造でも読み、行で読む検査が読む形と一致することを確かめる（checkCanonical）。キーは
 //     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。素の値は同じ行で終え、引用符の
 //     値は同じ行で閉じる。workflow・job・step・step の env: と with: の直下のキーは決まった桁に置き、その直下の値の
-//     ブロックスカラーは step の run: と job の if: に限る。step は `      - ` で始め、行の検査と YAML とで step の
+//     ブロックスカラーは step の run: と job の if: に限り、job の中のより深い値（step の env: と with: の下を除く）には
+//     置かない。フロー形式の mapping と列は1行に収め、workflow・job・step の直下のキーは小文字で書く。step は `      - ` で始め、行の検査と YAML とで step の
 //     始まりが一致する。BOM・CR・NEL・LS・PS と2つ目の文書を置かない —— これが無いと、YAML と GitHub が if: や
 //     run: と読むキーや、続きの行に書いた値や、引用符の中の step を、行の検査は違う形に読む
 //   - 拒否の step（refuse-untrusted・refuse-stale）は YAML の構造で読む。run: の値は literal の block scalar
 //     （`run: |`）で、決まった形の行だけから成る（refuse-untrusted は untrustedCompares と untrustedOptional、sandbox は
-//     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び）。env: はちょうど1つの mapping で、
+//     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び、drift の job の refuse-off-default は offDefaultLines の並び）。env: はちょうど1つの mapping で、
 //     比べる値の出所（refusalEnv）の名前と文字列の値をちょうど1つずつ持ち、ほかには ACCOUNT_ID の secret だけを持つ。
 //     step のキーは name・id・env・run だけ（refusalKeys）で、CR を含む行を持たない —— 行で読むと、ほかのキーの値や
 //     別の mapping に書いた行を env: と取り違え、エスケープや明示のキーで書いた if: を見落とす
@@ -213,7 +214,9 @@ var (
 	// 取る。字面を見るだけで、別の道具や組み立てた URL からの呼び出しまでは見えない。
 	restCall = regexp.MustCompile("(?:^|[\\s;&|(/\"'$`{=:\\-\\\\])(?:gh|curl|wget)(?:[\\s;&|)\"'`}\\\\]|$)|\\bapi\\.github\\.com\\b|\\bGITHUB_(?:API|GRAPHQL)_URL\\b|\\bgithub-script\\b|\\boctokit\\b")
 	// refusalFail は拒否の行の終わり。exit 1 するか、引用符の中に置換と逆引用符と逆斜線を持たない echo の後で exit 1 する。
-	refusalFail = `\|\|\s*(?:exit\s+1|\{\s+echo\s+"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"\s*;\s*exit\s+1\s*;\s*\})`
+	// echoText は、拒否の失敗の echo の引数。引用符の中に置換・逆引用符・逆斜線を持たない。
+	echoText    = `"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"`
+	refusalFail = `\|\|\s*(?:exit\s+1|\{\s+echo\s+` + echoText + `\s*;\s*exit\s+1\s*;\s*\})`
 	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。fork（head の
 	// repository の id）と起動した主体の Dependabot を比べ、当たれば失敗する。sandbox は Pull Request を開いた主体も
 	// 比べる（checkSandboxRefusal）。
@@ -231,6 +234,18 @@ var (
 		bodyLine(`| awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \`),
 		refusalLine(""),
 		refusalLine(`test "$SHA" = "$head"`),
+	}
+	// offDefaultLines は refuse-off-default の run: の行の並び。起動を schedule と workflow_dispatch に限り、デフォルト
+	// ブランチを git ls-remote --symref で1つに決めて、起動した ref と違えば失敗する。
+	offDefaultLines = []*regexp.Regexp{
+		regexp.MustCompile(`^\s*` + regexp.QuoteMeta(`case "$GITHUB_EVENT_NAME" in schedule | workflow_dispatch) ;; *) echo `) + echoText + regexp.QuoteMeta(`; exit 1 ;; esac`) + `$`),
+		bodyLine(`auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)`),
+		refusalLine(`test -n "$auth"`),
+		bodyLine(`echo "::add-mask::$auth"`),
+		bodyLine(`default=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote --symref "https://github.com/$REPO.git" HEAD \`),
+		bodyLine(`| awk '$1 == "ref:" && $3 == "HEAD" { n++; ref = $2 } END { if (n != 1) exit 1; print ref }') \`),
+		refusalLine(""),
+		refusalLine(`test "$REF" = "$default"`),
 	}
 	// アンカーとエイリアスは、別の場所に書いた値をこの行へ持ち込む。行ごとの読み方では追えない。
 	yamlAlias     = regexp.MustCompile(`(?:^|[:\-][ \t]+)[&*][A-Za-z0-9_-]+(?:[ \t]|$)|<<[ \t]*:`)
@@ -252,8 +267,8 @@ var (
 	stepIf        = regexp.MustCompile(`^ {6}(?:- | {2})["']?if["']?[ \t]*:`)
 	stepContinue  = regexp.MustCompile(`^ {6}(?:- | {2})["']?continue-on-error["']?[ \t]*:`)
 	stepUses      = regexp.MustCompile(`^ {6}(?:- | {2})uses:`)
-	anyUses       = regexp.MustCompile(`^\s+(?:-\s*)?["']?uses["']?\s*:|^\s+-?\s*\{[^}]*\buses\s*:`)
-	checkoutUses  = regexp.MustCompile(`^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
+	anyUses       = regexp.MustCompile(`(?i)^\s+(?:-\s*)?["']?uses["']?\s*:|^\s+-?\s*\{[^}]*\buses\s*:`)
+	checkoutUses  = regexp.MustCompile(`(?i)^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
 	noPersist     = regexp.MustCompile(`^ {10}persist-credentials:[ \t]*["']?false["']?[ \t]*(?:#.*)?$`)
 	commentLine   = regexp.MustCompile(`^\s*#`)
 	// trailingComment は、素の値の後ろのコメント。素の値は空白の後の # を持たない。
@@ -1020,6 +1035,9 @@ func refusalEnv(id string, sandbox bool) []string {
 		}
 		return env
 	}
+	if id == refuseOffDefault {
+		return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref }}"}
+	}
 	if sandbox {
 		return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.head_ref }}", "SHA: " + sandboxHeadSHA}
 	}
@@ -1189,15 +1207,24 @@ func checkCanonical(source string) []lintreport.Finding {
 	walk = func(n *yaml.Node) {
 		switch n.Kind {
 		case yaml.SequenceNode:
+			if n.Style&yaml.FlowStyle != 0 && !onOneLine(n, n.Line) {
+				findings = append(findings, finding(n.Line, "フロー形式の列を1行に収めてください。行の検査は続きの行をキーの行と読みます"))
+			}
 			for _, c := range n.Content {
 				walk(c)
 			}
 		case yaml.MappingNode:
+			if n.Style&yaml.FlowStyle != 0 && !onOneLine(n, n.Line) {
+				findings = append(findings, finding(n.Line, "フロー形式の mapping を1行に収めてください。行の検査は続きの行をキーの行と読みます"))
+			}
 			seen := map[string]bool{}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				k, v := n.Content[i], n.Content[i+1]
 				if problem := keyProblem(k, lines); problem != "" {
 					findings = append(findings, finding(k.Line, "キー %q は、%s。行の検査は素の名前を決まった桁で読みます", k.Value, problem))
+				}
+				if n.Style&yaml.FlowStyle != 0 && v.Kind == yaml.ScalarNode && v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 && v.Line >= 1 && v.Line <= len(lines) && v.Column >= 1 && v.Column <= len([]rune(lines[v.Line-1])) && quotedEnd([]rune(lines[v.Line-1])[v.Column-1:]) < 0 {
+					findings = append(findings, finding(v.Line, "キー %q の値は、引用符を同じ行で閉じてください。行の検査は値の最初の行だけを読みます", k.Value))
 				}
 				if problem := valueProblem(k, v, lines); n.Style&yaml.FlowStyle == 0 && problem != "" {
 					findings = append(findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
@@ -1212,6 +1239,7 @@ func checkCanonical(source string) []lintreport.Finding {
 	}
 	top := doc.Content[0]
 	starts := map[string][]int{}
+	var ids []string
 	for i := 0; i+1 < len(top.Content); i += 2 {
 		k, v := top.Content[i], top.Content[i+1]
 		if k.Value != "jobs" || v.Kind != yaml.MappingNode {
@@ -1249,11 +1277,37 @@ func checkCanonical(source string) []lintreport.Finding {
 				}
 			}
 			markColumns(job, jobKeyColumn, &findings, finding)
+			ids = append(ids, id)
+			for m := 0; m+1 < len(job.Content); m += 2 {
+				jk, jv := job.Content[m], job.Content[m+1]
+				switch {
+				case jk.Value != "steps":
+					if jv.Kind != yaml.ScalarNode {
+						deepBlocks(jv, &findings, finding)
+					}
+				case jv.Kind == yaml.SequenceNode:
+					for _, step := range jv.Content {
+						for n := 0; step.Kind == yaml.MappingNode && n+1 < len(step.Content); n += 2 {
+							if sk, sv := step.Content[n].Value, step.Content[n+1]; sk != "env" && sk != "with" && sv.Kind != yaml.ScalarNode {
+								deepBlocks(sv, &findings, finding)
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	markColumns(top, topColumn, &findings, finding)
 	walk(top)
-	for _, job := range workflow.SplitJobs(source).Jobs {
+	split := workflow.SplitJobs(source)
+	var splitIDs []string
+	for _, job := range split.Jobs {
+		splitIDs = append(splitIDs, job.ID)
+	}
+	if !slices.Equal(splitIDs, ids) {
+		findings = append(findings, finding(1, "job を、行の検査は %v、YAML は %v と読みます。行の検査が読む形で書いてください", splitIDs, ids))
+	}
+	for _, job := range split.Jobs {
 		var split []int
 		for _, step := range workflow.SplitSteps(job) {
 			split = append(split, step.Number)
@@ -1265,11 +1319,46 @@ func checkCanonical(source string) []lintreport.Finding {
 	return findings
 }
 
+// onOneLine は、n とその子孫がすべて line の行に在るかを返します。
+func onOneLine(n *yaml.Node, line int) bool {
+	if n.Line != line {
+		return false
+	}
+	for _, c := range n.Content {
+		if !onOneLine(c, line) {
+			return false
+		}
+	}
+	return true
+}
+
+// deepBlocks は、job の中で、job と step の直下より深い値（step の env: と with: の下を除く）にブロックスカラーが
+// 在れば違反を足します。job の中のブロックスカラーの中身は、決まった桁で読む行の検査に読まれる。
+func deepBlocks(n *yaml.Node, findings *[]lintreport.Finding, finding func(int, string, ...any) lintreport.Finding) {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+			*findings = append(*findings, finding(n.Line, "job の中の深い値をブロックスカラーで書かないでください（step の run:・env:・with: と job の if: のほか）。中身を行の検査が読みます"))
+		}
+	case yaml.MappingNode:
+		for i := 1; i < len(n.Content); i += 2 {
+			deepBlocks(n.Content[i], findings, finding)
+		}
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			deepBlocks(c, findings, finding)
+		}
+	}
+}
+
 // markColumns は、n の直下のキーが column の桁に在り、workflow・job・step の直下ならその値が置けるブロックスカラー
 // だけであることを検査します（[blockProblem]）。
 func markColumns(n *yaml.Node, column int, findings *[]lintreport.Finding, finding func(int, string, ...any) lintreport.Finding) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
+		if column != stepSubColumn && k.Value != strings.ToLower(k.Value) {
+			*findings = append(*findings, finding(k.Line, "キー %q を小文字で書いてください。行の検査は小文字の名前で読みます", k.Value))
+		}
 		if k.Column != column {
 			*findings = append(*findings, finding(k.Line, "キー %q を %d 桁目に置いてください（%d 桁目）。行の検査は決まった桁で読みます", k.Value, column, k.Column))
 		}
@@ -1297,16 +1386,43 @@ func valueProblem(k, v *yaml.Node, lines []string) string {
 	if v.Column < 1 || v.Column > len(rest) {
 		return "キーと同じ行に書いてください"
 	}
-	text := strings.TrimRight(trailingComment.ReplaceAllString(string(rest[v.Column-1:]), ""), " \t")
-	switch {
-	case v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0:
-		if len(text) < 2 || text[len(text)-1] != text[0] {
+	if v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		end := quotedEnd(rest[v.Column-1:])
+		if end < 0 {
 			return "引用符を同じ行で閉じてください"
 		}
-	case text != v.Value:
+		if after := strings.TrimLeft(string(rest[v.Column-1+end:]), " \t"); after != "" && !strings.HasPrefix(after, "#") {
+			return "引用符を同じ行で閉じてください"
+		}
+		return ""
+	}
+	if v.Anchor != "" || v.Style&yaml.TaggedStyle != 0 {
+		return "タグやアンカーを付けずに書いてください"
+	}
+	if text := strings.TrimRight(trailingComment.ReplaceAllString(string(rest[v.Column-1:]), ""), " \t"); text != v.Value {
 		return "同じ行で終えてください（続きの行に書かない）"
 	}
 	return ""
+}
+
+// quotedEnd は、引用符で始まる s の、閉じる引用符の次の位置を返します。閉じなければ -1 を返す。二重引用符は \ の
+// 次の1文字を、一重引用符は ” を、閉じる引用符と読まない。
+func quotedEnd(s []rune) int {
+	if len(s) == 0 {
+		return -1
+	}
+	q := s[0]
+	for i := 1; i < len(s); i++ {
+		switch {
+		case q == '"' && s[i] == '\\':
+			i++
+		case s[i] == q && q == '\'' && i+1 < len(s) && s[i+1] == '\'':
+			i++
+		case s[i] == q:
+			return i + 1
+		}
+	}
+	return -1
 }
 
 // blockProblem は、workflow・job・step の直下のキー k の値 v がブロックスカラーで、そこに置けないときの理由を返します。
@@ -2295,8 +2411,8 @@ func checkRefusal(job workflow.Job, cred workflow.Line, id string, finding func(
 				findings = append(findings, finding(l.Number, "step %s に if: と continue-on-error: を置かないでください。拒否は skip ではなく失敗にします（ADR-0602 決定14）", id))
 			}
 		}
-		if id == refuseStale {
-			findings = append(findings, checkStaleBody(step, finding)...)
+		if id == refuseStale || id == refuseOffDefault {
+			findings = append(findings, checkStaleBody(step, id, finding)...)
 		}
 	}
 	if !refused {
@@ -2305,31 +2421,35 @@ func checkRefusal(job workflow.Job, cred workflow.Line, id string, finding func(
 	return findings
 }
 
-// checkStaleBody は、refuse-stale の step の run: が [staleLines] の並びだけから成り、REST API を呼ぶ道具を書かないことを
-// 検査します。並びの後には ACCOUNT_ID の有無の検査だけを置ける。REST の上限は PR の CI と分け合う。行を継ぐ文の間の
-// コメントは文を切るので、コメントの行も並びの外として数える。
-func checkStaleBody(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+// checkStaleBody は、refuse-stale と refuse-off-default の step の run: が決まった並び（[staleLines]・[offDefaultLines]）
+// だけから成り、REST API を呼ぶ道具を書かないことを検査します。並びの後には ACCOUNT_ID の有無の検査だけを置ける。
+// REST の上限は PR の CI と分け合う。行を継ぐ文の間のコメントは文を切るので、コメントの行も並びの外として数える。
+func checkStaleBody(step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	seq, want := staleLines, "auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、head=$(git -c ... ls-remote ... | awk ...) と、test \"$SHA\" = \"$head\" の並びで、ブランチの先頭を1つに決めて run の commit と比べてください"
+	if id == refuseOffDefault {
+		seq, want = offDefaultLines, "case \"$GITHUB_EVENT_NAME\" in schedule | workflow_dispatch) ;; ...、auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、default=$(git -c ... ls-remote --symref ... | awk ...) と、test \"$REF\" = \"$default\" の並びで、起動とデフォルトブランチを確かめてください"
+	}
 	var findings []lintreport.Finding
 	for _, l := range step.Lines {
 		if !commentLine.MatchString(l.Text) && restCall.MatchString(l.Text) {
-			findings = append(findings, finding(l.Number, "step %s に REST API を呼ぶ道具を書かないでください（gh・curl・wget・api.github.com・GITHUB_API_URL・github-script）。ブランチの先頭は git ls-remote で取ります", refuseStale))
+			findings = append(findings, finding(l.Number, "step %s に REST API を呼ぶ道具を書かないでください（gh・curl・wget・api.github.com・GITHUB_API_URL・github-script）。ブランチの先頭は git ls-remote で取ります", id))
 		}
 	}
-	literal, body := runBody(step, refuseStale, finding)
+	literal, body := runBody(step, id, finding)
 	findings = append(findings, literal...)
 	next, account := 0, false
 	for _, l := range body {
 		switch {
-		case next < len(staleLines) && staleLines[next].MatchString(l.Text):
+		case next < len(seq) && seq[next].MatchString(l.Text):
 			next++
-		case next == len(staleLines) && !account && accountRefusal.MatchString(l.Text):
+		case next == len(seq) && !account && accountRefusal.MatchString(l.Text):
 			account = true
 		default:
-			findings = append(findings, finding(l.Number, "step %s の run: には、ブランチの先頭を取って比べる決まった並びの行のほかを書かないでください（ADR-0602 決定14）", refuseStale))
+			findings = append(findings, finding(l.Number, "step %s の run: には、ブランチの先頭を取って比べる決まった並びの行のほかを書かないでください（ADR-0602 決定14）", id))
 		}
 	}
-	if next < len(staleLines) {
-		findings = append(findings, finding(step.Number, "step %s は、auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、head=$(git -c ... ls-remote ... | awk ...) と、test \"$SHA\" = \"$head\" の並びで、ブランチの先頭を1つに決めて run の commit と比べてください。失敗は || exit 1 か || { echo \"...\"; exit 1; } にします", refuseStale))
+	if next < len(seq) {
+		findings = append(findings, finding(step.Number, "step %s は、%s。失敗は || exit 1 か || { echo \"...\"; exit 1; } にします", id, want))
 	}
 	return findings
 }
@@ -2893,6 +3013,7 @@ func checkDrift(job workflow.Job, cred workflow.Line, w workflowInfo, finding fu
 		findings = append(findings, finding(job.Number, "drift の job の concurrency の group を字面で書いてください。apply・lock の解除・lock を残す job の group と違うことを確かめられません"))
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseOffDefault, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseOffDefault, false, finding)...)
 	findings = append(findings, checkDenied(job, cred, cientry.Drift, finding)...)
 	findings = append(findings, checkTerraform(job, cientry.Drift, finding)...)
 	entries := kindEntries(job, cientry.Drift)
