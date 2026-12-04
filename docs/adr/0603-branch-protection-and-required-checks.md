@@ -242,8 +242,8 @@ apply を起動し、リリース線へ merge した commit はそのままそ�
 
     - 共通の ruleset は、すべての保護対象に決定21-26 の規則を課す
     - 線の ruleset は、各線と env を持たないデプロイブランチに gate を required とする
-    - env を持つデプロイブランチごとの ruleset は、決定31 の検査と、その env の plan と、線の検証を required
-      とする
+    - env を持つデプロイブランチごとの ruleset は、決定31 の検査と、その env の plan と、sandbox への apply
+      （決定33）と、線の検証を required とする
 
     どの ruleset の対象も、決定1 の宣言から生成する。
 36. env を持たないデプロイブランチには、決定31 の検査が効かない。このため線の ruleset に入れ、コードの検査を
