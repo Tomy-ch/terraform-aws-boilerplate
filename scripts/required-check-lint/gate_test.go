@@ -1448,7 +1448,6 @@ func Test_collisionFindings(t *testing.T) {
 	})
 }
 
-// sandboxDoc は、sandbox の木（lib/sandboxfixture）の apply の workflow の from を to に置き換えて読んだもの。
 func sandboxDoc(t *testing.T, from, to string) wfDoc {
 	t.Helper()
 	tree := sandboxfixture.New()

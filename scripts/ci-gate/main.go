@@ -145,7 +145,6 @@ func run(args []string, g gitReader, getenv func(string) string, out io.Writer) 
 	}
 }
 
-// readChecks は、rev の木から検査の宣言を読む。
 func readChecks(g gitReader, rev string) (checksdecl.Decl, error) {
 	raw, err := g.show(rev, checksdecl.File)
 	if err != nil {
@@ -158,7 +157,6 @@ func readChecks(g gitReader, rev string) (checksdecl.Decl, error) {
 	return d, nil
 }
 
-// readDecls は、rev の木から検査の宣言と分岐の宣言を読む。
 func readDecls(g gitReader, rev string) (checksdecl.Decl, branchdecl.Branches, error) {
 	d, err := readChecks(g, rev)
 	if err != nil {

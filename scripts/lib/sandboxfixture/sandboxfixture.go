@@ -29,9 +29,8 @@ const (
 	AdminIdentityRoot   = "env/admin/identity/main.tf"
 	SandboxIdentityRoot = "env/sandbox/identity/main.tf"
 	SandboxWorkloadRoot = "env/sandbox/main.tf"
-	// RulesetsDir と WorkflowsDir は、ruleset の宣言と workflow を置くディレクトリ。
-	RulesetsDir  = ".github/settings/rulesets"
-	WorkflowsDir = ".github/workflows"
+	RulesetsDir         = ".github/settings/rulesets"
+	WorkflowsDir        = ".github/workflows"
 )
 
 // Tree は、fixture の木（リポジトリの直下からの path と内容）である。

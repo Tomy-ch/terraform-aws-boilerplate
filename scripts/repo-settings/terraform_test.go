@@ -304,7 +304,6 @@ func Test_checkDeployEnvs(t *testing.T) {
 		{"deployment-identity に無い env を指すデプロイブランチは拒む", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "develop", Env: "dev", From: []string{"release/"}}}, nil, "デプロイブランチ develop の env dev を deployment-identity が持ちません"},
 		{"validation が名指す env はデプロイブランチが無くても通る", []string{"admin", "sandbox"}, []branchdecl.DeployBranch{admin}, sandbox, ""},
 		{"validation が名指す env の root が無くても通る", []string{"admin"}, []branchdecl.DeployBranch{admin}, sandbox, ""},
-		// 例外を不在から推論しない。名指しの無い env にデプロイブランチが無ければ、今日と同じく落ちる。
 		{"validation が名指さない env にデプロイブランチが無ければ拒む", []string{"admin", "dev", "sandbox"}, []branchdecl.DeployBranch{admin}, sandbox, "env dev のデプロイブランチがありません"},
 		{"validation が無ければ同じ名前の env もデプロイブランチを要る", []string{"admin", "sandbox"}, []branchdecl.DeployBranch{admin}, nil, "env sandbox のデプロイブランチがありません"},
 	}

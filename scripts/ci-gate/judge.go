@@ -23,7 +23,6 @@ func callerJobs(names []string) []string {
 }
 
 var (
-	// errNeeds は、needs の JSON を解釈できないか、宣言と job の集合が食い違うことを表す。
 	errNeeds  = xerrors.New("gate が受け取った job の集合が宣言と合いません")
 	errFailed = xerrors.New("gate の判定が合格ではありません")
 )
@@ -174,7 +173,6 @@ func judgePR(d checksdecl.Decl, removed, should []string, needs map[string]need)
 	return rows, nil
 }
 
-// removedResult は、宣言から外した検査の行の結果の欄。
 const removedResult = "宣言から外した"
 
 func treeChecks(d checksdecl.Decl) []string { return d.TreeChecks() }

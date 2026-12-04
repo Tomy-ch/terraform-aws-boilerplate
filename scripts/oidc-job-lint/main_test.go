@@ -361,7 +361,6 @@ func Test_run(t *testing.T) {
 			assert.Contains(t, out, "job 2 件")
 		})
 
-		// lock の解除と lock を残す経路は、sandbox についてまだ決まっていない。決まるまで root の網羅が実体を止める。
 		t.Run("root の網羅は sandbox の root の lock の解除と lock を残す job だけを欠く", func(t *testing.T) {
 			t.Parallel()
 			out, err := sandboxRun(t, sandboxfixture.New(), true)
@@ -4946,7 +4945,6 @@ func Test_checkRootCoverage(t *testing.T) {
 	four := []string{"admin-identity", "admin-workload", "security-identity", "security-workload"}
 	dirs := []string{"admin/identity", "admin", "security/identity", "security"}
 
-	// 検証の器の env の root は Pull Request の時点で apply し、比べるデプロイブランチの木を持たない。
 	t.Run("検証の器の env の root は Pull Request の plan と drift の job を持たずに違反0件", func(t *testing.T) {
 		t.Parallel()
 		jobs := rootJobs("sandbox-identity")

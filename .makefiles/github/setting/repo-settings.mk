@@ -41,11 +41,11 @@ apply-environments:
 apply-vulnerability-reporting:
 	@$(call REPO_SETTINGS_REMOTE,sync -only vulnerability-reporting)
 
-# 引数は RUN_SCRIPT_HOST の sh が環境変数から展開する。ci-changes・ci-gate・ci-line-gate・create-deploy-branch も同じ。
+# 引数は RUN_SCRIPT_HOST の sh が環境変数から展開する。以降の target も同じ。
 deploy-source-check:
 	@$(call RUN_SCRIPT_HOST,repo-settings,source -base "$${BASE_REF:-}" -base-sha "$${BASE_SHA:-}" -head-sha "$${HEAD_SHA:-}" -default "$${DEFAULT_BRANCH:-}")
 
-# 判定は scripts/ci-gate が持つ。git の履歴を読むので、ツールランナーを経由しない。宣言は base の commit（線の検証では push した commit）の木から読む。
+# 判定は scripts/ci-gate が持つ。git の履歴を読むので、ツールランナーを経由しない。
 ci-changes:
 	@$(call RUN_SCRIPT_HOST,ci-gate,changes --decl-rev "$${BASE_SHA:-}" --base "$${BASE_SHA:-}" --head "$${HEAD_SHA:-}" --base-ref "$${BASE_REF:-}" --output "$${GITHUB_OUTPUT:-}")
 
@@ -55,7 +55,7 @@ ci-gate:
 ci-line-gate:
 	@$(call RUN_SCRIPT_HOST,ci-gate,line --decl-rev "$${GITHUB_SHA:-}" --event "$${GITHUB_EVENT_NAME:-}" --ref "$${GITHUB_REF:-}" --summary "$${GITHUB_STEP_SUMMARY:-}")
 
-# NEEDS は ci-gate が環境変数から読む。宣言を読まないので --decl-rev を渡さない。
+# NEEDS は ci-gate が環境変数から読む。
 ci-needs-judge:
 	@$(call RUN_SCRIPT_HOST,ci-gate,needs --summary "$${GITHUB_STEP_SUMMARY:-}")
 

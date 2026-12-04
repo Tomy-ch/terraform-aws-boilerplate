@@ -71,7 +71,7 @@ func readEnvironments(path, validation string) ([]environment, error) {
 }
 
 // validateEnvironments は、名前の接尾辞と deploy_from の対応（ADR-0602 決定14）を宣言の側で固定します。validation は
-// 検証の器の env で、pull-requests はその env の apply の role の environment だけが使える。
+// 検証の器の env（[requiredDeployFrom]）。
 func validateEnvironments(envs []environment, validation string) error {
 	if len(envs) == 0 {
 		return errEmptyDeclaration
@@ -105,8 +105,8 @@ func validateEnvironments(envs []environment, validation string) error {
 }
 
 // requiredDeployFrom は、deployment-identity の role が名指す environment の deploy_from を返します
-// （ADR-0602 決定14）。検証の器の env（validation）の、push で起動する種別の role の environment は、Pull Request の
-// ref だけを許す。例外は validation が名指す env に限り、デプロイブランチが無いことからは決めない。
+// （ADR-0602 決定14）。検証の器の env（validation）の apply の role の environment だけが [deployFromPullRequests] を返し、
+// 例外は validation の名指しに限る（デプロイブランチが無いことからは決めない）。
 func requiredDeployFrom(name, validation string) (string, bool) {
 	base, suffix, ok := splitIdentity(name)
 	switch {
@@ -195,7 +195,7 @@ func lineGlobs(b branches) []string {
 // environmentPatterns は、environment の deploy_from を deployment branch policy のパターンへ展開します。
 // any は policy を持たないので nil を返す。deploy-branch は、名前の env のデプロイブランチ1つだけを許す。
 // env のデプロイブランチが宣言に在ることは checkDeployEnvs が先に確かめる（検証の器の env は持たないので、
-// パターンは0件になる）。pull-requests は Pull Request の ref だけを許す。
+// パターンは0件になる）。
 func environmentPatterns(b branches, e environment) []string {
 	switch e.DeployFrom {
 	case deployFromAny:

@@ -172,7 +172,6 @@ var std = func() registry {
 	return r
 }()
 
-// newRegistry は種別の一覧を検証して登録簿にします。
 func newRegistry(kinds ...Kind) (registry, error) {
 	if len(kinds) == 0 {
 		return nil, xerrors.Wrap(errRegistry, "種別が1件もありません")

@@ -98,9 +98,8 @@ type wfJob struct {
 	node *yaml.Node
 }
 
-// gateSpec は、宣言の検査を call-<name> の job で呼び、1つの job で判定する workflow の形。step は判定の step の形。
-// gated は、call-* の job が changes の job の出力で走るかを決める（gate の workflow）ことを表す。types は、
-// pull_request の types に要るもの。
+// gateSpec は、宣言の検査を call-<name> の job で呼び、1つの job で判定する workflow の形。
+// gated は、call-* の job が changes の job の出力で走るかを決める（gate の workflow）ことを表す。
 type gateSpec struct {
 	file   string
 	job    string

@@ -558,7 +558,6 @@ func Test_driftedRulesets(t *testing.T) {
 func Test_applyOrCheck(t *testing.T) {
 	t.Parallel()
 
-	// 3つの読み手が共有する sandbox の木（lib/sandboxfixture）。oidc-job-lint と required-check-lint のテストも同じ木を読む。
 	t.Run("sandbox の木", func(t *testing.T) {
 		t.Parallel()
 
@@ -583,7 +582,6 @@ func Test_applyOrCheck(t *testing.T) {
 			require.ErrorIs(t, applyOrCheck(sandboxfixture.Write(t, tree), true, &bytes.Buffer{}), errRulesetDrift)
 		})
 
-		// validation の宣言が在っても、検証の器の env の root が無い間は何も生成せず、何も要求しない。
 		t.Run("検証の器の root が無ければ、deploy-* に sandbox への apply を生成しない", func(t *testing.T) {
 			t.Parallel()
 			tree := sandboxfixture.New().
@@ -601,7 +599,6 @@ func Test_applyOrCheck(t *testing.T) {
 			assert.Contains(t, string(got), "\"context\": \"line-gate\"")
 		})
 
-		// 例外を名指しから決める。validation を外せば、検証の器の env にも今日と同じ規則が掛かる。
 		t.Run("validation を外せば、pull-requests の environment を拒む", func(t *testing.T) {
 			t.Parallel()
 			tree := sandboxfixture.New().Replace(t, sandboxfixture.BranchesFile, ",\n  \"validation\": { \"env\": \"sandbox\" }", "")

@@ -119,7 +119,6 @@ func treeWith(files map[string]string) map[string]string {
 	return tree
 }
 
-// treeFiles は、validTree の検査の paths に当たるリポジトリの木のファイルの一覧を返す。
 func treeFiles() ([]string, error) { return []string{"x/a.go", "y.md"}, nil }
 
 func runArgs(root string) []string {
@@ -130,7 +129,6 @@ func runArgs(root string) []string {
 	}
 }
 
-// sandboxArgs は、sandbox の木（lib/sandboxfixture）を書いて run へ渡す引数を返します。
 func sandboxArgs(t *testing.T, tree sandboxfixture.Tree) []string {
 	t.Helper()
 	root := sandboxfixture.Write(t, tree)
@@ -144,7 +142,7 @@ func sandboxArgs(t *testing.T, tree sandboxfixture.Tree) []string {
 func Test_run(t *testing.T) {
 	t.Parallel()
 
-	// 3つの読み手が共有する sandbox の木。repo-settings と oidc-job-lint のテストも同じ木を読む。
+	// 木は lib/sandboxfixture が持つ。
 	t.Run("sandbox の木", func(t *testing.T) {
 		t.Parallel()
 

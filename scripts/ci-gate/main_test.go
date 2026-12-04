@@ -33,7 +33,6 @@ const repoDecl = `{"checks": [
 	{"name": "go", "workflow": "go.yaml", "paths": ["**/*.go"], "scope": "tree", "required": true}
 ]}`
 
-// addedDecl は、repoDecl に、paths の無い required の検査 new を足した宣言。
 const addedDecl = `{"checks": [
 	{"name": "always", "workflow": "always.yaml", "paths": [], "scope": "change", "required": true},
 	{"name": "go", "workflow": "go.yaml", "paths": ["**/*.go"], "scope": "tree", "required": true},

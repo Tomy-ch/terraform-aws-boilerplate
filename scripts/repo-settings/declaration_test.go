@@ -232,7 +232,6 @@ func Test_requiredDeployFrom(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
-	// 例外は validation の名指しから決め、デプロイブランチが無いことからは推論しない。
 	t.Run("validation が無ければ同じ名前の apply もデプロイブランチを要る", func(t *testing.T) {
 		t.Parallel()
 		got, ok := requiredDeployFrom("sandbox-apply", "")

@@ -27,7 +27,6 @@ const File = ".github/settings/branches.json"
 
 // Branches は、分岐のパターンの宣言である。
 type Branches struct {
-	// Deploy は、デプロイブランチ（固定名で保護するブランチ）。
 	Deploy []DeployBranch `json:"deploy"`
 	// Lines は、接頭辞（`/` で終わる）で表す、保護するブランチの線。
 	Lines Lines `json:"lines"`

@@ -142,7 +142,7 @@ func linesIncludes(b branches) []string {
 
 // deployRulesets は、env を持つデプロイブランチごとの ruleset を生成し、今のファイルの内容と並べます。checks.json の
 // plan_env が、env を持つデプロイブランチの無い env を名指していれば失敗します —— その plan はどこでも required に
-// ならない。sandbox は [deployContexts] へ渡す。
+// ならない。
 func deployRulesets(root string, b branches, checks checksdecl.Decl, sandbox bool) ([]rulesetDecl, error) {
 	for _, c := range checks.Checks {
 		if c.PlanEnv == "" {
@@ -180,8 +180,7 @@ func deployRulesets(root string, b branches, checks checksdecl.Decl, sandbox boo
 
 // deployContexts は、env のデプロイブランチの ruleset が required とする context を、決定31 の検査、checks.json の
 // 宣言の順のその env の plan、sandbox への apply（sandbox が真のとき。ADR-0603 決定33）、線の検証の順に返します
-// （ADR-0603 決定12・35）。sandbox は、branches.json の validation が名指す env の root が在ることで、root が無い
-// 間は何も要求しない。plan の context が決定31 の検査か sandbox への apply か線の検証と同じ名前か、2つの plan の
+// （ADR-0603 決定12・35）。sandbox は、branches.json の validation が名指す env の root が在ること。plan の context が決定31 の検査か sandbox への apply か線の検証と同じ名前か、2つの plan の
 // 検査が同じ context を名指すときは失敗します —— 1つの check が2つの required を満たし、片方の検査が走らなくても
 // ruleset は通る。
 func deployContexts(env string, checks checksdecl.Decl, sandbox bool) ([]string, error) {
@@ -262,8 +261,7 @@ func renderDeployRuleset(name, branch string, contexts []string) ([]byte, error)
 	return buf.Bytes(), nil
 }
 
-// checkStaleRulesets は、rulesets/ にある .json が宣言の ruleset のファイルだけであることを確かめます。残ったファイルは
-// 適用も突合もされず、消えたはずの保護が宣言に在るように読める。
+// checkStaleRulesets は、rulesets/ にある .json が宣言の ruleset のファイルだけであることを確かめます。
 func checkStaleRulesets(root string, decls []rulesetDecl) error {
 	declared := map[string]bool{}
 	for _, d := range decls {
