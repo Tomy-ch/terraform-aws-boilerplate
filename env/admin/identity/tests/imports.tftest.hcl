@@ -190,7 +190,7 @@ run "admin_identity_center" {
     error_message = "管理アカウントの identity root が立ち上げに入れるのは dev・stg・prd だけです（sandbox は閉じたまま）。"
   }
 
-  # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
+  # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
   assert {
     condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
       "arn:aws:sso:::instance/ssoins-0000000000000000",
