@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -142,6 +144,38 @@ func literalString(body *hclsyntax.Body, name string) (string, error) {
 		return "", xerrors.Wrapf(errTerraform, "%s が空です", name)
 	}
 	return value.AsString(), nil
+}
+
+// hasIdentityRoot は、env の identity root（env/<env>/identity/）に .tf が在るかを返します。env が空なら偽です。
+// 検証の器の env は、その root が在るときにだけ environment と sandbox への apply の context を求める
+// （.github/settings/README.md の branches.json の節）。管理アカウントの root がその env の deployment-identity を
+// 呼んでいても、root はまだ無い（立ち上げの間）。
+func hasIdentityRoot(root, env string) (bool, error) {
+	if env == "" {
+		return false, nil
+	}
+	dir := filepath.Join(root, envDir, env, "identity")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, xerrors.Wrapf(err, "%s の読み取り", dir)
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".tf") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// environmentEnvs は、environment の宣言を求める env を返します。検証の器の env は、root が無い間は外す。
+func environmentEnvs(identity []string, validation string, hasRoot bool) []string {
+	if hasRoot {
+		return identity
+	}
+	return slices.DeleteFunc(slices.Clone(identity), func(e string) bool { return e == validation })
 }
 
 // checkIdentityEnvironments は、各 env について信頼条件が名指す environment がすべて宣言に在り、

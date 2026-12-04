@@ -320,3 +320,83 @@ func Test_checkDeployEnvs(t *testing.T) {
 		})
 	}
 }
+
+func Test_hasIdentityRoot(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		root := t.TempDir()
+		for path, body := range files {
+			full := filepath.Join(root, path)
+			require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+			require.NoError(t, os.WriteFile(full, []byte(body), 0o600))
+		}
+		return root
+	}
+
+	t.Run("identity root に .tf が在れば真を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
+	t.Run("ディレクトリが無ければ偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/admin/identity/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("テストと .tf でないファイルだけなら偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{
+			"env/sandbox/identity/tests/imports.tftest.hcl": "",
+			"env/sandbox/identity/README.md":                "",
+		}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("workload root だけでは偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("env が空なら木を読まずに偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(filepath.Join(t.TempDir(), "missing"), "")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("identity がファイルで読めなければエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		_, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity": ""}), "sandbox")
+		require.Error(t, err)
+	})
+}
+
+func Test_environmentEnvs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("検証の器の root が無ければ、その env を外す", func(t *testing.T) {
+		t.Parallel()
+		identity := []string{"admin", "sandbox", "security"}
+		assert.Equal(t, []string{"admin", "security"}, environmentEnvs(identity, "sandbox", false))
+		assert.Equal(t, []string{"admin", "sandbox", "security"}, identity, "元の一覧を書き換えない")
+	})
+
+	t.Run("検証の器の root が在れば、そのまま返す", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"admin", "sandbox"}, environmentEnvs([]string{"admin", "sandbox"}, "sandbox", true))
+	})
+
+	t.Run("validation が無ければ、どの env も外さない", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"admin", "security"}, environmentEnvs([]string{"admin", "security"}, "", false))
+	})
+}

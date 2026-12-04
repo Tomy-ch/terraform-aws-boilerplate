@@ -50,7 +50,7 @@
 
 - デプロイブランチへ入る Pull Request は、デフォルトブランチがその `from` の線のどれかであり、head の commit がデフォルトブランチから到達でき、merge の結果の木が head の木と一致するときだけ merge できます（ADR-0603 決定31）。これを見るのが required の `deploy-source-check` です（[`.github/workflows/README.md`](../workflows/README.md) の「apply の job」）。
 - `env` を持つ要素は、`env/` の root が `deployment-identity` へ渡す `env` とちょうど対応します。`env` ごとにデプロイブランチが1つ在り、`env` を持つ要素がどれも `deployment-identity` の `env` を指すことを `repo-settings-check` が見ます。例外は `validation.env` が名指す env だけで、デプロイブランチを持たず、env を持つデプロイブランチへ線から入る Pull Request の時点でその head の木を当てます（[`.github/workflows/README.md`](../workflows/README.md) の「sandbox の apply の job」）。例外はデプロイブランチが無いことからは決めず、名指しの無い env にデプロイブランチが無ければ落ちます。
-- `validation.env` の env の root（`env/<env>/identity/`）が在るとき、env を持つデプロイブランチの ruleset に context `sandbox-apply` を生成します（「rulesets/」）。root が無い間は、宣言が在っても何も生成せず、何も要求しません。
+- `validation.env` の env の root（`env/<env>/identity/` の `.tf`）が在るとき、env を持つデプロイブランチの ruleset に context `sandbox-apply` を生成し、その env の environment の宣言を求めます（「rulesets/」「environments.json」）。root が無い間は、管理アカウントの root がその env の `deployment-identity` を呼んでいても（立ち上げの間）、何も生成せず、何も要求せず、その env の environment を宣言すると落ちます。
 - `branch` の重複、`env` の重複、`lines` に無いか重複する `from`、`env` を持つ要素の空の `from`、`env` を持たない要素の `from`、`lines` の役割の欠けと役割どうしの接頭辞の重複、`v<major>.<minor>.<patch>` でない `line_version`、`release_base` が0件か2件以上であることは、`repo-settings-check` が落とします。
 
 読み手は次のとおりです。いずれも同じ読み手（`scripts/lib/branchdecl`）を通ります。
@@ -65,7 +65,7 @@
 
 | キー | 意味 |
 | --- | --- |
-| `name` | environment の名前。`<env>-<role>`（role は `scripts/lib/cientry` の登録簿の role）は `usecases/deployment-identity` の role の信頼条件が名指す名前の写し。`env/` の root が `deployment-identity` へ渡す `env` ごとに登録簿のすべての role の名前が揃い、どの `env` にも当たらない `<env>-<role>` の名前が無いことを `repo-settings-check` が見る（ADR-0501 決定5 の但し書き）。登録簿の role と `deployment-identity` が作る role の過不足の無い一致は `lib/cientry` のテストが見る |
+| `name` | environment の名前。`<env>-<role>`（role は `scripts/lib/cientry` の登録簿の role）は `usecases/deployment-identity` の role の信頼条件が名指す名前の写し。`env/` の root が `deployment-identity` へ渡す `env` ごとに登録簿のすべての role の名前が揃い、どの `env` にも当たらない `<env>-<role>` の名前が無いことを `repo-settings-check` が見る（ADR-0501 決定5 の但し書き）。`validation.env` の env は、その root が在るときだけ数える（「branches.json」）。登録簿の role と `deployment-identity` が作る role の過不足の無い一致は `lib/cientry` のテストが見る |
 | `deploy_from` | `protected`（保護対象のブランチだけ）、`protected-and-pull-requests`（同 + Pull Request の ref `refs/pull/*/merge`）、`deploy-branch`（名前の env のデプロイブランチ1つだけ。`deployment-identity` の `<env>-<role>` の名前にだけ使えます）、`pull-requests`（Pull Request の ref `refs/pull/*/merge` だけ。`branches.json` の `validation.env` の env の、`push` で起動する種別の role の名前にだけ使えます）、`deploy-env-branches`（env を持つデプロイブランチだけ。`validation.env` の env の lock の解除の role の名前にだけ使えます）、`any`（deployment branch policy を持たない） |
 | `can_admins_bypass` | 管理者による保護の迂回。`false` だけを受けます（ADR-0602 決定14） |
 
