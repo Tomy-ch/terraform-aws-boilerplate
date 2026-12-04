@@ -185,6 +185,11 @@ run "admin_identity_center" {
     error_message = "メンバーへの割当が、6つのメンバーアカウントへ organization_admin の外の4つを operators の group で割り当てていません。"
   }
 
+  assert {
+    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == ["dev", "prd", "stg"]
+    error_message = "管理アカウントの identity root が立ち上げに入れるのは dev・stg・prd だけです（sandbox は作った直後から閉じる）。"
+  }
+
   # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
   assert {
     condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [

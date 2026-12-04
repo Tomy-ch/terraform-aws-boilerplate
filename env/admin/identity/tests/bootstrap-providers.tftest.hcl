@@ -142,8 +142,8 @@ override_resource {
   values          = { id = "333333333333" }
 }
 
-# mock の provider は assume_role を評価しないので、provider の block が引く添字はここでは見えない。見るのは、
-# provider が引く local の値（env ごとに、そのアカウントの role を選んでいること）である。
+# mock の provider は assume_role を評価しないので、provider の block の role_arn と session_name が引く添字はここでは
+# 見えない。見るのは、provider が引く local の値（env ごとに、そのアカウントの role と session の名前を選んでいること）である。
 
 run "apply_identity_selects_organization_access_role" {
   command = plan
@@ -163,8 +163,12 @@ run "apply_identity_selects_organization_access_role" {
   }
 
   assert {
-    condition     = local.bootstrap_session_kind == "apply"
-    error_message = "この session の立ち上げの session の名前の末尾が apply ではありません。"
+    condition = local.bootstrap_session_names == {
+      dev = "tabp-dev-bootstrap-apply"
+      stg = "tabp-stg-bootstrap-apply"
+      prd = "tabp-prd-bootstrap-apply"
+    }
+    error_message = "apply-identity の role の sessionで、立ち上げの session の名前の末尾が apply ではありません。"
   }
 }
 
@@ -186,8 +190,12 @@ run "break_glass_selects_organization_access_role" {
   }
 
   assert {
-    condition     = local.bootstrap_session_kind == "local"
-    error_message = "この session の立ち上げの session の名前の末尾が local ではありません。"
+    condition = local.bootstrap_session_names == {
+      dev = "tabp-dev-bootstrap-local"
+      stg = "tabp-stg-bootstrap-local"
+      prd = "tabp-prd-bootstrap-local"
+    }
+    error_message = "管理アカウントの break-glass の role の sessionで、立ち上げの session の名前の末尾が local ではありません。"
   }
 }
 
@@ -204,8 +212,12 @@ run "plan_selects_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_session_kind == "plan"
-    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
+    condition = local.bootstrap_session_names == {
+      dev = "tabp-dev-bootstrap-plan"
+      stg = "tabp-stg-bootstrap-plan"
+      prd = "tabp-prd-bootstrap-plan"
+    }
+    error_message = "plan の role の sessionで、立ち上げの session の名前の末尾が plan ではありません。"
   }
 }
 
@@ -229,8 +241,12 @@ run "near_name_selects_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_session_kind == "plan"
-    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
+    condition = local.bootstrap_session_names == {
+      dev = "tabp-dev-bootstrap-plan"
+      stg = "tabp-stg-bootstrap-plan"
+      prd = "tabp-prd-bootstrap-plan"
+    }
+    error_message = "apply-identity の role に名前の近い role の sessionで、立ち上げの session の名前の末尾が plan ではありません。"
   }
 }
 
@@ -252,8 +268,12 @@ run "break_glass_without_path_selects_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_session_kind == "plan"
-    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
+    condition = local.bootstrap_session_names == {
+      dev = "tabp-dev-bootstrap-plan"
+      stg = "tabp-stg-bootstrap-plan"
+      prd = "tabp-prd-bootstrap-plan"
+    }
+    error_message = "path の違う break-glass の名前の role の sessionで、立ち上げの session の名前の末尾が plan ではありません。"
   }
 }
 
@@ -275,8 +295,12 @@ run "other_principal_selects_bootstrap_read_role" {
   }
 
   assert {
-    condition     = local.bootstrap_session_kind == "plan"
-    error_message = "この session の立ち上げの session の名前の末尾が plan ではありません。"
+    condition = local.bootstrap_session_names == {
+      dev = "tabp-dev-bootstrap-plan"
+      stg = "tabp-stg-bootstrap-plan"
+      prd = "tabp-prd-bootstrap-plan"
+    }
+    error_message = "発行元を持たない主体で、立ち上げの session の名前の末尾が plan ではありません。"
   }
 }
 
