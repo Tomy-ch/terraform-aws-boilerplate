@@ -125,8 +125,9 @@ CI（OIDC で role を assume しての plan と apply）。
 `scripts/bootstrap-check` を build し、段 `ci-permissions` がそれを起動して、plan の CI の role の policy の文書を
 `bootstrap-check plan-permissions` で評価する。段が要るかは make ではなく `tf-local ci-prepare` が入口の値
 （plan・admin・identity）から決め、段が走らなければ `ci-finish` が落とす。identity root の plan の入口
-（`ci-plan-<env>-identity`）は、その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が
-要るかは同じく `tf-local ci-prepare` が入口の値（plan・identity）から決める。Policy の後に足す段は、入口の target が
+（`ci-plan-<env>-identity`）と、管理アカウントのほかの env の identity root の apply の入口（`ci-apply-<env>-identity`）は、
+その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が要るかは同じく `tf-local ci-prepare` が
+入口の値（plan か apply・env・identity）から決め、apply の入口はその段を通った plan だけを当てる。Policy の後に足す段は、入口の target が
 `CI_AFTER_POLICY` に macro の名前の並びで与える。
 
 `local-plan-<env>-*` と `local-apply-<env>-*`（env は `admin`・`security`・`log-archive`）は、v1.0.0 まで所有者（人）だけが、
