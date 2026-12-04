@@ -1193,7 +1193,7 @@ func Test_checkPlan(t *testing.T) {
 
 		got := messages(checkPlan(planWith(t, untrustedEnv+"\n"+untrustedRun, "        env:\n          ACTOR: x\n        run: |\n          exit 0"), credOf(jobOf(t, planWorkflow, "plan-admin-identity")), w, formatted))
 		assert.Contains(t, got, "拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください")
-		assert.Contains(t, got, "env: に `ACTOR: ${{ github.actor }}` をちょうど1つ置いて")
+		assert.Contains(t, got, "env: の名前の桁に `ACTOR: ${{ github.actor }}` をちょうど1つ")
 	})
 
 	t.Run("pull_request 以外の起動は違反", func(t *testing.T) {
@@ -1287,7 +1287,7 @@ func Test_checkApply(t *testing.T) {
 		t.Parallel()
 
 		j, aw := applyWith(t, "SHA: ${{ github.sha }}", "SHA: ${{ github.event.pull_request.head.sha }}")
-		assert.Contains(t, messages(checkApply(j, credOf(j), aw, formatted)), "env: に `SHA: ${{ github.sha }}` をちょうど1つ置いて")
+		assert.Contains(t, messages(checkApply(j, credOf(j), aw, formatted)), "env: の名前の桁に `SHA: ${{ github.sha }}` をちょうど1つ")
 	})
 
 	t.Run("workflow 全体と job の両方が cancel-in-progress: false なら違反0件", func(t *testing.T) {
@@ -3849,7 +3849,7 @@ func Test_checkUnlock(t *testing.T) {
 		t.Parallel()
 
 		job := jobOf(t, replaced(t, unlockWorkflow, "REF: ${{ github.ref_name }}", "REF: other"), "unlock-admin-identity")
-		assert.Contains(t, messages(checkUnlock(job, credOf(job), infoOf(unlockWorkflow), formatted)), "env: に `REF: ${{ github.ref_name }}` をちょうど1つ置いて")
+		assert.Contains(t, messages(checkUnlock(job, credOf(job), infoOf(unlockWorkflow), formatted)), "env: の名前の桁に `REF: ${{ github.ref_name }}` をちょうど1つ")
 	})
 
 	for name, c := range map[string]struct{ from, to, want string }{
@@ -5512,7 +5512,7 @@ func Test_checkHold(t *testing.T) {
 		t.Parallel()
 
 		job := jobOf(t, replaced(t, holdWorkflow, "REF: ${{ github.ref_name }}", "REF: other"), "hold-admin-identity")
-		assert.Contains(t, messages(checkHold(job, credOf(job), infoOf(holdWorkflow), formatted)), "env: に `REF: ${{ github.ref_name }}` をちょうど1つ置いて")
+		assert.Contains(t, messages(checkHold(job, credOf(job), infoOf(holdWorkflow), formatted)), "env: の名前の桁に `REF: ${{ github.ref_name }}` をちょうど1つ")
 	})
 
 	t.Run("同じ workflow に lock を残す job が2つ並んでも互いを違反に数えない", func(t *testing.T) {
@@ -6482,9 +6482,9 @@ func Test_checkSandboxRefusal(t *testing.T) {
 		"HEAD_REPO_ID を env に置かない":          {"          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", "", "HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}"},
 		"ACTOR を run: で見ない":                 {"test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", "true", "test \"$ACTOR\" != \"dependabot[bot]\""},
 		"PR を開いた主体を run: で比べない":             {"          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "", "test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き"},
-		"PR を開いた主体を env: に置かない":             {"          AUTHOR: ${{ github.event.pull_request.user.login }}\n", "", "env: に `AUTHOR: ${{ github.event.pull_request.user.login }}` をちょうど1つ置いて"},
-		"SHA を run の commit にする":            {"SHA: ${{ github.event.pull_request.head.sha }}", "SHA: ${{ github.sha }}", "env: に `SHA: ${{ github.event.pull_request.head.sha }}` をちょうど1つ置いて"},
-		"REPO_ID の env をコメントにする":            {"          REPO_ID: ${{ github.repository_id }}\n", "          # REPO_ID: ${{ github.repository_id }}\n", "env: に `REPO_ID: ${{ github.repository_id }}` をちょうど1つ置いて"},
+		"PR を開いた主体を env: に置かない":             {"          AUTHOR: ${{ github.event.pull_request.user.login }}\n", "", "env: の名前の桁に `AUTHOR: ${{ github.event.pull_request.user.login }}` をちょうど1つ"},
+		"SHA を run の commit にする":            {"SHA: ${{ github.event.pull_request.head.sha }}", "SHA: ${{ github.sha }}", "env: の名前の桁に `SHA: ${{ github.event.pull_request.head.sha }}` をちょうど1つ"},
+		"REPO_ID の env をコメントにする":            {"          REPO_ID: ${{ github.repository_id }}\n", "          # REPO_ID: ${{ github.repository_id }}\n", "env: の名前の桁に `REPO_ID: ${{ github.repository_id }}` をちょうど1つ"},
 		"refuse-untrusted の run: が echo だけ": {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "          echo \"$HEAD_REPO_ID\" \"$REPO_ID\" \"$ACTOR\" \"$AUTHOR\"\n", "step refuse-untrusted は、test"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
@@ -6675,7 +6675,7 @@ func Test_checkRefusalContent(t *testing.T) {
 	t.Run("sandbox なら PR を開いた主体の env: と比較も要る", func(t *testing.T) {
 		t.Parallel()
 		got := messages(checkRefusalContent(jobOf(t, planWorkflow, "plan-admin-identity"), refuseUntrusted, true, formatted))
-		assert.Contains(t, got, "env: に `AUTHOR: ${{ github.event.pull_request.user.login }}` をちょうど1つ置いて")
+		assert.Contains(t, got, "env: の名前の桁に `AUTHOR: ${{ github.event.pull_request.user.login }}` をちょうど1つ")
 		assert.Contains(t, got, "test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き")
 	})
 
@@ -6701,15 +6701,96 @@ func Test_checkRefusalContent(t *testing.T) {
 			} else {
 				job = applyJob(t, c.from, c.to)
 			}
-			assert.Contains(t, messages(checkRefusalContent(job, c.id, false, formatted)), "step "+c.id+" の env: に "+c.want+" をちょうど1つ置いてください")
+			assert.Contains(t, messages(checkRefusalContent(job, c.id, false, formatted)), "step "+c.id+" の env: の名前の桁に "+c.want+" をちょうど1つ")
 		})
 	}
+
+	for name, to := range map[string]string{
+		"許した名前の block scalar の値に隠す":            "        env:\n          REF: |\n              HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n              REPO_ID: ${{ github.repository_id }}\n              ACTOR: ${{ github.actor }}",
+		"name: の block scalar に隠して env: を置かない": "        name: |\n              x\n              HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n              REPO_ID: ${{ github.repository_id }}\n              ACTOR: ${{ github.actor }}",
+		"env: を置かない":                           "",
+		"with: の下に置く":                          "        with:\n          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n          REPO_ID: ${{ github.repository_id }}\n          ACTOR: ${{ github.actor }}",
+	} {
+		t.Run("比べる値を"+name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			got := messages(checkRefusalContent(planJob(t, untrustedEnv+"\n", to+"\n"), refuseUntrusted, false, formatted))
+			for _, want := range refusalEnv(refuseUntrusted, false) {
+				assert.Contains(t, got, "`"+want+"` をちょうど1つ")
+			}
+		})
+	}
+
+	t.Run("同じ id の step が2つあれば、それぞれの env: を検査する", func(t *testing.T) {
+		t.Parallel()
+		second := "      - name: Refuse again\n        id: refuse-untrusted\n        env:\n          X: y\n" + untrustedRun + "\n"
+		job := planJob(t, "      - uses: actions/checkout@", second+"      - uses: actions/checkout@")
+		got := messages(checkRefusalContent(job, refuseUntrusted, false, formatted))
+		assert.Equal(t, 3, strings.Count(got, "をちょうど1つ、"))
+	})
+
+	t.Run("env: を2つ置けば違反", func(t *testing.T) {
+		t.Parallel()
+		job := planJob(t, untrustedEnv+"\n"+untrustedRun, untrustedEnv+"\n"+untrustedRun+"\n        env:\n          X: y")
+		assert.Contains(t, messages(checkRefusalContent(job, refuseUntrusted, false, formatted)), "ブロック形式の env: をちょうど1つ置いてください（2 件）")
+	})
+
+	t.Run("run: の後ろの env: も読む", func(t *testing.T) {
+		t.Parallel()
+		job := planJob(t, untrustedEnv+"\n"+untrustedRun, untrustedRun+"\n"+untrustedEnv)
+		assert.Empty(t, checkRefusalContent(job, refuseUntrusted, false, formatted))
+	})
+
+	t.Run("run: の本文の行は env: に数えない", func(t *testing.T) {
+		t.Parallel()
+		job := planJob(t, untrustedEnv+"\n"+untrustedRun, strings.Replace(untrustedEnv, "\n          ACTOR: ${{ github.actor }}", "", 1)+"\n"+untrustedRun+"\n          ACTOR: ${{ github.actor }}")
+		assert.Contains(t, messages(checkRefusalContent(job, refuseUntrusted, false, formatted)), "`ACTOR: ${{ github.actor }}` をちょうど1つ")
+	})
 
 	t.Run("引用符付きの名前の env: も読む", func(t *testing.T) {
 		t.Parallel()
 		job := planJob(t, "          ACTOR: ${{ github.actor }}", "          \"ACTOR\": ${{ github.actor }}")
 		assert.Empty(t, checkRefusalContent(job, refuseUntrusted, false, formatted))
 	})
+}
+
+func Test_stepEnvLines(t *testing.T) {
+	t.Parallel()
+
+	stepOf := func(t *testing.T, text string) workflow.Step {
+		t.Helper()
+		src := replaced(t, planWorkflow, untrustedEnv+"\n"+untrustedRun, text)
+		for _, step := range workflow.SplitSteps(jobOf(t, src, "plan-admin-identity")) {
+			if hasStepID(step, refuseUntrusted) {
+				return step
+			}
+		}
+		require.FailNow(t, "refuse-untrusted の step がありません")
+		return workflow.Step{}
+	}
+	kinds := func(lines []envLine) []string {
+		var got []string
+		for _, e := range lines {
+			got = append(got, fmt.Sprintf("%d %s=%s", e.kind, e.key, e.value))
+		}
+		return got
+	}
+
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"名前の桁の行を名前と値で返す":              {"        env:\n          A: x\n          B: y\n        run: |\n          C: z", []string{"0 =", "2 A=x", "2 B=y"}},
+		"block scalar の値の続きは返さない":     {"        env:\n          A: |\n            B: y\n          C: z", []string{"0 =", "2 A=|", "2 C=z"}},
+		"block scalar でない値より深い行は読めない": {"        env:\n          A: x\n            B: y", []string{"0 =", "2 A=x", "3 ="}},
+		"フロー形式の env:":                 {"        env: {A: x}", []string{"1 ="}},
+		"env: が無ければ何も返さない":            {"        name: |\n          A: x", nil},
+		"コメントと空の行は返さない":               {"        env:\n          # A: x\n\n          B: y", []string{"0 =", "2 B=y"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, kinds(stepEnvLines(stepOf(t, c.text))))
+		})
+	}
 }
 
 func Test_refusalEnv(t *testing.T) {
@@ -6818,6 +6899,7 @@ func Test_refusalLine(t *testing.T) {
 		"exit 1 で終わる":            `test -n "$auth" || exit 1`,
 		"引用符の中の echo の後で exit 1": `  test -n "$auth" || { echo "❌ $REF は $x"; exit 1; }`,
 		"閉じ括弧の前の ; の後に空白が無い":     `test -n "$auth" || { echo "x"; exit 1;}`,
+		"開き括弧の後がタブ":              "test -n \"$auth\" || {\techo \"x\"; exit 1; }",
 	} {
 		t.Run(name+"行に当たる", func(t *testing.T) {
 			t.Parallel()

@@ -31,7 +31,8 @@
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
 //   - 拒否の step の run: は `run: |` の block scalar で、決まった形の行だけから成る（refuse-untrusted は
 //     untrustedCompares と untrustedOptional、sandbox は Pull Request を開いた主体の比較も要る。refuse-stale は
-//     staleLines の並び）。env: は比べる値の出所の行（refusalEnv）をちょうど1つずつ持つ
+//     staleLines の並び）。ブロック形式の env: をちょうど1つ持ち、その名前の桁に比べる値の出所の行（refusalEnv）を
+//     ちょうど1つずつ持つ —— ほかのキーの値や別の mapping に書いた行は、run の環境に入らない
 //   - plan の job は、workflow の起動が workflow_call だけか、deploy-gate.yaml の pull_request だけで、id が refuse-untrusted で if: と continue-on-error: を持たない step を
 //     資格情報の取得より前に置き（ADR-0602 決定14）、terraform を `make ci-plan-*` でだけ、ちょうど1回走らせる
 //     （lock を取らない経路。ADR-0604 決定8）。資格情報を取った後で plan の入口より前に
@@ -1008,29 +1009,31 @@ func refusalEnv(id string, sandbox bool) []string {
 	return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref_name }}", "SHA: ${{ github.sha }}"}
 }
 
-// checkRefusalContent は、job の id の拒否の step それぞれの env: が [refusalEnv] の行をちょうど1つずつ持つことを
-// 検査し、refuse-untrusted なら本文も [checkUntrustedBody] で検査します。refuse-stale の本文は checkRefusal が見る。
-// step の有無と位置は checkRefusal が見る。
+// checkRefusalContent は、job の id の拒否の step それぞれが env: をちょうど1つ持ち、その名前の桁（[stepEnvLines]）に
+// [refusalEnv] の行をちょうど1つずつ持つことを検査し、refuse-untrusted なら本文も [checkUntrustedBody] で検査します。
+// refuse-stale の本文と、step の有無と位置は checkRefusal が見る。
 func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
 	for _, step := range workflow.SplitSteps(job) {
 		if !hasStepID(step, id) {
 			continue
 		}
-		_, body := runBody(step, id, finding)
-		values := map[string][]string{}
-		for _, l := range step.Lines {
-			if commentLine.MatchString(l.Text) || slices.ContainsFunc(body, func(b workflow.Line) bool { return b.Number == l.Number }) {
-				continue
+		values, blocks := map[string][]string{}, 0
+		for _, e := range stepEnvLines(step) {
+			switch e.kind {
+			case envBlock, envFlow:
+				blocks++
+			case envEntry:
+				values[e.key] = append(values[e.key], e.key+": "+e.value)
 			}
-			if m := stepEnvKey.FindStringSubmatch(l.Text); m != nil {
-				values[m[1]] = append(values[m[1]], m[1]+": "+m[2])
-			}
+		}
+		if blocks != 1 {
+			findings = append(findings, finding(step.Number, "step %s に、ブロック形式の env: をちょうど1つ置いてください（%d 件）。拒否の run: は env: の値を比べます", id, blocks))
 		}
 		for _, want := range refusalEnv(id, sandbox) {
 			key, _, _ := strings.Cut(want, ":")
 			if !slices.Equal(values[key], []string{want}) {
-				findings = append(findings, finding(step.Number, "step %s の env: に `%s` をちょうど1つ置いてください。拒否の run: は env: の値を比べます", id, want))
+				findings = append(findings, finding(step.Number, "step %s の env: の名前の桁に `%s` をちょうど1つ、後ろにコメントを置かずに書いてください。拒否の run: は env: の値を比べます", id, want))
 			}
 		}
 		if id == refuseUntrusted {
@@ -1889,6 +1892,40 @@ func checkStepEnv(step workflow.Step, finding func(int, string, ...any) lintrepo
 // 最初の名前の行で決め、それより深い行はブロックスカラーの値の続きとしてだけ認める。
 func stepEnvFindings(step workflow.Step, allowed []string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
+	for _, e := range stepEnvLines(step) {
+		switch {
+		case e.kind == envFlow:
+			findings = append(findings, finding(e.line.Number, "step の env: はブロック形式で書いてください。名前を読めません"))
+		case e.kind == envUnreadable:
+			findings = append(findings, finding(e.line.Number, "step の env: の名前を読めません。名前は同じ桁に、値の続きはブロックスカラー（| か >）で書いてください"))
+		case e.kind == envEntry && !slices.Contains(allowed, e.key):
+			findings = append(findings, finding(e.line.Number, "この step の env: に置けるのは %s だけです。ほかの名前は道具やシェルを替えます", strings.Join(allowed, "・")))
+		}
+	}
+	return findings
+}
+
+// envKind は、step の env: の行の読み方です。
+type envKind int
+
+const (
+	envBlock      envKind = iota // ブロック形式の env: の行
+	envFlow                      // 同じ行に値を持つ env: の行
+	envEntry                     // 名前の桁の名前と値の行
+	envUnreadable                // 名前の桁にない、または名前を読めない行
+)
+
+// envLine は、step の env: の行と、その読み方です。
+type envLine struct {
+	line       workflow.Line
+	kind       envKind
+	key, value string
+}
+
+// stepEnvLines は、step の env: の行を順に返します。名前の桁は env: の後の最初の行の桁で決め、それより深い行は、
+// 直前の名前の値がブロックスカラーのときだけ値の続きとして返さない。コメントと空の行は返さない。
+func stepEnvLines(step workflow.Step) []envLine {
+	var lines []envLine
 	in, keyIndent, inValue := false, 0, false
 	for _, l := range step.Lines {
 		if commentLine.MatchString(l.Text) || strings.TrimSpace(l.Text) == "" {
@@ -1896,9 +1933,11 @@ func stepEnvFindings(step workflow.Step, allowed []string, finding func(int, str
 		}
 		if m := stepEnv.FindStringSubmatch(l.Text); m != nil {
 			in, keyIndent, inValue = true, 0, false
+			kind := envBlock
 			if m[1] != "" && !strings.HasPrefix(m[1], "#") {
-				findings = append(findings, finding(l.Number, "step の env: はブロック形式で書いてください。名前を読めません"))
+				kind = envFlow
 			}
+			lines = append(lines, envLine{line: l, kind: kind})
 			continue
 		}
 		indent := len(l.Text) - len(strings.TrimLeft(l.Text, " "))
@@ -1914,15 +1953,13 @@ func stepEnvFindings(step workflow.Step, allowed []string, finding func(int, str
 		}
 		m := stepEnvKey.FindStringSubmatch(l.Text)
 		if indent != keyIndent || m == nil {
-			findings = append(findings, finding(l.Number, "step の env: の名前を読めません。名前は同じ桁に、値の続きはブロックスカラー（| か >）で書いてください"))
+			lines = append(lines, envLine{line: l, kind: envUnreadable})
 			continue
 		}
 		inValue = blockScalar.MatchString(m[2])
-		if !slices.Contains(allowed, m[1]) {
-			findings = append(findings, finding(l.Number, "この step の env: に置けるのは %s だけです。ほかの名前は道具やシェルを替えます", strings.Join(allowed, "・")))
-		}
+		lines = append(lines, envLine{line: l, kind: envEntry, key: m[1], value: m[2]})
 	}
-	return findings
+	return lines
 }
 
 func stepRunLine(step workflow.Step) (workflow.Line, bool) {
