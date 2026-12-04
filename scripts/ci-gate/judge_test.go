@@ -342,6 +342,36 @@ func Test_judgeLine(t *testing.T) {
 	})
 }
 
+func Test_judgeNeeds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("すべて success なら合格し、名前の順に並べる", func(t *testing.T) {
+		t.Parallel()
+		rows, err := judgeNeeds(map[string]need{"b": {Result: "success"}, "a": {Result: "success"}})
+		require.NoError(t, err)
+		assert.Equal(t, []row{
+			{Name: "a", Required: true, Should: true, Result: "success", OK: true},
+			{Name: "b", Required: true, Should: true, Result: "success", OK: true},
+		}, rows)
+	})
+
+	// skip は if: が偽か needs 先の失敗で、走らなかったことを表す。成功に数えると、apply しないまま合格する。
+	for name, b := range map[string]need{
+		"skipped":   {Result: "skipped"},
+		"failure":   {Result: "failure"},
+		"cancelled": {Result: "cancelled"},
+		"result が空": {},
+	} {
+		t.Run(name+"があれば不合格", func(t *testing.T) {
+			t.Parallel()
+			rows, err := judgeNeeds(map[string]need{"a": {Result: "success"}, "b": b})
+			require.ErrorIs(t, err, errFailed)
+			assert.Equal(t, row{Name: "b", Required: true, Should: true, Result: b.Result}, rows[1])
+			assert.True(t, rows[0].OK)
+		})
+	}
+}
+
 func Test_callerJob(t *testing.T) {
 	t.Parallel()
 

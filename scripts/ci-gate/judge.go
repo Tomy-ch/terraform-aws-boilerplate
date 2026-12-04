@@ -203,3 +203,28 @@ func judgeLine(d checksdecl.Decl, needs map[string]need) ([]row, error) {
 	}
 	return rows, nil
 }
+
+// judgeNeeds は、needs のすべての job の判定。どの job も success のときだけ合格する。skipped・failure・cancelled と
+// 空の result は、走らなかったか失敗したことを表すので不合格にする。行は job の名前の順に並べる。needs が空か
+// 読めないことは、呼び出し側の [parseNeeds] が errNeeds にする。
+func judgeNeeds(needs map[string]need) ([]row, error) {
+	names := make([]string, 0, len(needs))
+	for name := range needs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	rows := make([]row, 0, len(names))
+	failed := 0
+	for _, name := range names {
+		r := row{Name: name, Required: true, Should: true, Result: needs[name].Result}
+		r.OK = r.Result == "success"
+		if !r.OK {
+			failed++
+		}
+		rows = append(rows, r)
+	}
+	if failed > 0 {
+		return rows, xerrors.Wrapf(errFailed, "%d 件", failed)
+	}
+	return rows, nil
+}

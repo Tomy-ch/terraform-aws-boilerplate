@@ -3,6 +3,8 @@
 //	changes: 走るべき検査を決め、GITHUB_OUTPUT の run へ JSON の配列で書く。gate の workflow の caller の job が読む。
 //	judge:   Pull Request の gate の判定。走るべき検査を自分で決め直し、needs の結果と照らす。
 //	line:    線の検証の判定。線への push で、木の検査がすべて success であることを見る。
+//	needs:   needs のすべての job が success であることの判定。sandbox への apply の判定の job が使う（ADR-0603 決定33）。
+//	         宣言を読まない。
 //
 // 宣言（checks.json と branches.json）は、引数の rev の木から読む。gate は Pull Request の base の commit を渡す ——
 // Pull Request の木の宣言で判定すると、その Pull Request が宣言を1行変えるだけで自分の検査を省ける。changes と judge は
@@ -58,7 +60,7 @@ type options struct {
 
 func run(args []string, g gitReader, getenv func(string) string, out io.Writer) error {
 	if len(args) == 0 {
-		return xerrors.Wrap(errUsage, "ci-gate <changes|judge|line> [flags]")
+		return xerrors.Wrap(errUsage, "ci-gate <changes|judge|line|needs> [flags]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
@@ -71,9 +73,20 @@ func run(args []string, g gitReader, getenv func(string) string, out io.Writer) 
 	fs.StringVar(&o.event, "event", "", "line: 起動したイベント")
 	fs.StringVar(&o.ref, "ref", "", "line: 起動した ref")
 	fs.StringVar(&o.output, "output", "", "changes: 出力を追記するファイル（GITHUB_OUTPUT）")
-	fs.StringVar(&o.summary, "summary", "", "judge・line: 判定の表を追記するファイル（GITHUB_STEP_SUMMARY）")
+	fs.StringVar(&o.summary, "summary", "", "judge・line・needs: 判定の表を追記するファイル（GITHUB_STEP_SUMMARY）")
 	if err := fs.Parse(args[1:]); err != nil {
 		return xerrors.Wrapf(errUsage, "%v", err)
+	}
+	if sub == "needs" {
+		if o.declRev != "" || o.base != "" || o.head != "" || o.baseRef != "" || o.event != "" || o.ref != "" || o.output != "" {
+			return xerrors.Wrap(errUsage, "needs が受け取るのは --summary だけです")
+		}
+		needs, err := parseNeeds(getenv("NEEDS"))
+		if err != nil {
+			return err
+		}
+		rows, verdict := judgeNeeds(needs)
+		return report(o.summary, "needs", rows, verdict, out)
 	}
 	if o.declRev == "" {
 		return xerrors.Wrap(errUsage, "--decl-rev が要ります")
