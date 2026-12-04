@@ -35,8 +35,11 @@ module "deployment_identity" {
   bootstrap_read_role          = module.organization_baseline.bootstrap_read_role
   bootstrap_member_account_ids = module.organization_baseline.bootstrapping_account_ids
 
-  identity_center_instance_arn       = module.organization_baseline.identity_center_instance_arn
-  identity_center_member_account_ids = module.organization_baseline.identity_center_instance_arn == null ? {} : module.organization_baseline.account_ids
+  identity_center_instance_arn = module.organization_baseline.identity_center_instance_arn
+  # 割当を置くアカウントだけを渡す。作る変更の plan では新しいアカウントの ID が決まらず、渡すと CI の role の policy が決まらない。
+  identity_center_member_account_ids = module.organization_baseline.identity_center_instance_arn == null ? {} : {
+    for k, id in module.organization_baseline.account_ids : k => id if contains([for a in local.identity_center.member_assignments : a.account], k)
+  }
 
   log_archive_account_id = lookup(module.organization_baseline.account_ids, "log-archive", null)
 }
