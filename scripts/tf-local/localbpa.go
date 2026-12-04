@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -50,6 +51,9 @@ const (
 	bpaComplete = "update-complete"
 )
 
+// bpaEnvs は、local.mk が local-bpa-reimport-<env> を持つ env。 v1.0.0 で削除: #141
+var bpaEnvs = []string{"admin", "security", "log-archive"}
+
 var (
 	// bpaSummary と bpaDetail は、provider の waiter が default-state を見て create を失敗にした診断の summary と detail。
 	bpaSummary = regexp.MustCompile(`^waiting for VPC Block Public Access Options \(([a-z]{2}(?:-[a-z]+)+-[0-9])\) create$`)
@@ -60,6 +64,7 @@ var (
 	errBPAAWS       = xerrors.New("❌ VPC Block Public Access の設定を AWS から読めません")
 	errBPATerraform = xerrors.New("❌ terraform の state の操作が失敗しました")
 	errBPAState     = xerrors.New("❌ 取り込んだ state が、region と宣言の mode を持っていません")
+	errBPAShow      = xerrors.New("❌ terraform show -json の state を読めません")
 )
 
 // bpaRegions は、カンマでつないだ region の並びを返します。空・形の誤り・重複は失敗にします。 v1.0.0 で削除: #141
@@ -140,12 +145,18 @@ func bpaTerraform(d deps, s ciState, step string, extra ...string) ([]byte, erro
 	return out.Bytes(), nil
 }
 
-// bpaShowValues は、`terraform show -json` の state から、address ごとの resource の値を返します。 v1.0.0 で削除: #141
-func bpaShowValues(raw []byte) (map[string]map[string]any, error) {
+// bpaShown は、`terraform show -json` の state の resource のうち読む欄です。 v1.0.0 で削除: #141
+type bpaShown struct {
+	Values  map[string]any `json:"values"`
+	Tainted bool           `json:"tainted"`
+}
+
+// bpaShowValues は、`terraform show -json` の state から、address ごとの resource を返します。 v1.0.0 で削除: #141
+func bpaShowValues(raw []byte) (map[string]bpaShown, error) {
 	type module struct {
 		Resources []struct {
-			Address string         `json:"address"`
-			Values  map[string]any `json:"values"`
+			Address string `json:"address"`
+			bpaShown
 		} `json:"resources"`
 		ChildModules []json.RawMessage `json:"child_modules"`
 	}
@@ -155,18 +166,18 @@ func bpaShowValues(raw []byte) (map[string]map[string]any, error) {
 		} `json:"values"`
 	}
 	if err := json.Unmarshal(raw, &show); err != nil || show.Values == nil {
-		return nil, xerrors.Wrap(errBPAState, "terraform show -json の state を読めません")
+		return nil, errBPAShow
 	}
-	values := map[string]map[string]any{}
+	values := map[string]bpaShown{}
 	pending := []json.RawMessage{show.Values.RootModule}
 	for len(pending) > 0 {
 		var m module
 		if err := json.Unmarshal(pending[0], &m); err != nil {
-			return nil, xerrors.Wrap(errBPAState, "terraform show -json の module を読めません")
+			return nil, xerrors.Wrap(errBPAShow, "module")
 		}
 		pending = append(pending[1:], m.ChildModules...)
 		for _, r := range m.Resources {
-			values[r.Address] = r.Values
+			values[r.Address] = r.bpaShown
 		}
 	}
 
@@ -270,7 +281,7 @@ func localBPAImportStep(args []string, d deps, stdout io.Writer) (string, error)
 }
 
 // localBPAShowStep は local-bpa-show です。local-bpa-import の後の state で、region のそれぞれの resource の id と
-// region がその region で、internet_gateway_block_mode が bpaMode であることを確かめます。 v1.0.0 で削除: #141
+// region と aws_region がその region で、internet_gateway_block_mode が bpaMode であることを確かめます。 v1.0.0 で削除: #141
 func localBPAShowStep(args []string, d deps, stdout io.Writer) (string, error) {
 	statePath, err := ciStepArgs("local-bpa-show", args, d, nil)
 	if err != nil {
@@ -283,6 +294,9 @@ func localBPAShowStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err := localReady(s, stageBPACheck, stageBPAImport); err != nil {
 		return "", err
 	}
+	if len(s.BPARegions) == 0 {
+		return "", xerrors.Wrap(errLocalNotReady, "local-bpa-check が region を残していません")
+	}
 	raw, err := bpaTerraform(d, s, stepBPAShow)
 	if err != nil {
 		return "", err
@@ -292,12 +306,16 @@ func localBPAShowStep(args []string, d deps, stdout io.Writer) (string, error) {
 		return "", err
 	}
 	for _, r := range s.BPARegions {
-		v, ok := values[bpaAddress(r)]
+		shown, ok := values[bpaAddress(r)]
 		if !ok {
 			return "", xerrors.Wrapf(errBPAState, "%s が state にありません", r)
 		}
-		if v["id"] != r || v["region"] != r || v["internet_gateway_block_mode"] != bpaMode {
-			return "", xerrors.Wrapf(errBPAState, "%s: id %v、region %v、mode %v", r, v["id"], v["region"], v["internet_gateway_block_mode"])
+		if shown.Tainted {
+			return "", xerrors.Wrapf(errBPAState, "%s が taint されたままです", r)
+		}
+		v := shown.Values
+		if v["id"] != r || v["region"] != r || v["aws_region"] != r || v["internet_gateway_block_mode"] != bpaMode {
+			return "", xerrors.Wrapf(errBPAState, "%s: id %v、region %v、aws_region %v、mode %v", r, v["id"], v["region"], v["aws_region"], v["internet_gateway_block_mode"])
 		}
 		if _, err := fmt.Fprintf(stdout, "%s: id・region %s、mode %s\n", r, r, bpaMode); err != nil {
 			return "", err
@@ -314,7 +332,7 @@ func bpaDefaultState(diag streamDiagnostic) (string, bool) {
 		return "", false
 	}
 	m := bpaSummary.FindStringSubmatch(diag.Summary)
-	if m == nil {
+	if m == nil || !publicdiag.IsRegion(m[1]) {
 		return "", false
 	}
 
@@ -327,9 +345,13 @@ func bpaRecovery(d streamDiag, env string) []string {
 	if len(d.BPARegions) == 0 {
 		return nil
 	}
-	regions := slices.Sorted(slices.Values(d.BPARegions))
+	regions := strings.Join(slices.Compact(slices.Sorted(slices.Values(d.BPARegions))), ",")
+	if !slices.Contains(bpaEnvs, env) {
+		return []string{fmt.Sprintf("回復: apply を走らせ直さない（replace は別の region の BPA を off にする）。env %s には"+
+			"取り込み直す入口が無い。region %s の state の扱いは docs/setup/account-baseline.md 3.3 を見る", env, regions)}
+	}
 
 	return []string{fmt.Sprintf("回復: apply を走らせ直さない（replace は別の region の BPA を off にする）。AWS 側が update-complete に"+
 		"なってから、所有者が make local-bpa-reimport-%s REGIONS=%s で state を取り込み直す（docs/setup/account-baseline.md 3.3）",
-		env, strings.Join(slices.Compact(regions), ","))}
+		env, regions)}
 }
