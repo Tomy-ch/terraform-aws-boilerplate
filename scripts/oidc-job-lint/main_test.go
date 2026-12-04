@@ -774,6 +774,24 @@ func Test_checkCanonical(t *testing.T) {
 		})
 	}
 
+	for name, c := range map[string]struct{ from, to, want string }{
+		"workflow の直下のキーを大文字で書く":      {"\njobs:\n", "\nJobs:\n", "キー \"Jobs\" を小文字で"},
+		"job の直下のキーを大文字で書く":           {"    runs-on: ubuntu-24.04\n    environment: admin-plan\n", "    Runs-On: ubuntu-24.04\n    environment: admin-plan\n", "キー \"Runs-On\" を小文字で"},
+		"step のキーの途中を大文字で書く":          {entry, entry + "        iF: false\n", "キー \"iF\" を小文字で"},
+		"列の要素の引用符を閉じない":               {"    needs: infra-code-gate\n", "    needs:\n      - \"a\n        id: refuse-untrusted\"\n", "列の値は、引用符を同じ行で閉じて"},
+		"フロー形式の列の一重引用符を閉じない":          {"    needs: infra-code-gate\n", "    needs: ['a\n      b']\n", "列の値は、引用符を同じ行で閉じて"},
+		"フロー形式の列の素の値を続きの行に書く":         {"    needs: infra-code-gate\n", "    needs: [a b\n      c]\n", "列の値は、同じ行で終えて"},
+		"フロー形式の mapping の素の値を続きの行に書く": {"    needs: infra-code-gate\n", "    concurrency: {group: a\n      b}\n    needs: infra-code-gate\n", "同じ行で終えて"},
+		"タグを付けた引用符の値":                 {entry, entry + "        name: !!str \"a\"\n", "タグやアンカーを付けずに"},
+		"アンカーを付けた素の値":                 {entry, entry + "        name: &a x\n", "タグやアンカーを付けずに"},
+		"step の未知のキーの下のブロックスカラー":      {entry, entry + "        outputs:\n          a:\n            b: |\n              c\n", "job の中の深い値をブロックスカラーで"},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, messages(checkCanonical(replaced(t, planWorkflow, c.from, c.to))), c.want)
+		})
+	}
+
 	t.Run("引用符の中の # と後ろのコメントは違反0件", func(t *testing.T) {
 		t.Parallel()
 		src := replaced(t, planWorkflow, "      - name: Refuse untrusted Pull Requests\n", "      - name: \"Refuse # untrusted\" # c\n")
@@ -877,6 +895,47 @@ func Test_checkCanonical(t *testing.T) {
 	})
 }
 
+func Test_inlineProblem(t *testing.T) {
+	t.Parallel()
+
+	item := func(t *testing.T, src string) (*yaml.Node, []string) {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(src), &doc))
+		return doc.Content[0].Content[1].Content[0], strings.Split(src, "\n")
+	}
+	for name, src := range map[string]string{
+		"素の値":      "a: [x, y]\n",
+		"引用符の値":    "a: ['x, y', \"z\"]\n",
+		"ブロックスカラー": "a:\n  - |\n    x\n",
+		"空の値":      "a:\n  -\n",
+	} {
+		t.Run(name+"は問題なし", func(t *testing.T) {
+			t.Parallel()
+			v, lines := item(t, src)
+			assert.Empty(t, inlineProblem(v, lines))
+		})
+	}
+	for name, c := range map[string]struct{ src, want string }{
+		"続きの行の素の値": {"a: [x y\n  z]\n", "同じ行で終えて"},
+		"閉じない引用符":  {"a: ['x\n  y']\n", "引用符を同じ行で閉じて"},
+		"タグ":       {"a: [!!str x]\n", "タグやアンカーを付けずに"},
+		"アンカー":     {"a: [&q x]\n", "タグやアンカーを付けずに"},
+	} {
+		t.Run(name+"は問題あり", func(t *testing.T) {
+			t.Parallel()
+			v, lines := item(t, c.src)
+			assert.Contains(t, inlineProblem(v, lines), c.want)
+		})
+	}
+
+	t.Run("読める行に無い値は問題あり", func(t *testing.T) {
+		t.Parallel()
+		v, _ := item(t, "a: [x]\n")
+		assert.Contains(t, inlineProblem(v, nil), "読める行に")
+	})
+}
+
 func Test_quotedEnd(t *testing.T) {
 	t.Parallel()
 
@@ -891,6 +950,7 @@ func Test_quotedEnd(t *testing.T) {
 		"'' を飛ばす":     {`'it''s'`, 7},
 		"閉じない一重引用符":   {`'a ''`, -1},
 		"空":           {``, -1},
+		"一重引用符の逆斜線は飛ばさない": {`'a\'`, 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -930,6 +990,7 @@ func Test_deepBlocks(t *testing.T) {
 		"mapping の中のブロックスカラー": {"a:\n  x: |\n    y\n", 1},
 		"列の中のブロックスカラー":        {"a:\n  - |\n    y\n", 1},
 		"素の値だけ":               {"a:\n  x: y\n  z: [w]\n", 0},
+		"2つ目のキーのブロックスカラー":     {"a:\n  x: y\n  z: |\n    w\n", 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -3713,6 +3774,13 @@ func Test_checkSteps(t *testing.T) {
 
 		job := jobOf(t, planWorkflow, "plan-admin-identity")
 		assert.Empty(t, checkSteps(job, credOf(job), formatted))
+	})
+
+	t.Run("大文字の Uses: も action の呼び出しと数える", func(t *testing.T) {
+		t.Parallel()
+
+		job := jobOf(t, strings.Replace(planWorkflow, "      - run: make ci-plan-admin-identity RUNNER_MODE=host\n", "      - run: make ci-plan-admin-identity RUNNER_MODE=host\n      - Uses: x/y@v1\n", 1), "plan-admin-identity")
+		assert.Contains(t, messages(checkSteps(job, credOf(job), formatted)), "uses: を読み取れません")
 	})
 
 	t.Run("大文字で書いた checkout も persist-credentials: false を求める", func(t *testing.T) {
@@ -7517,6 +7585,7 @@ func Test_refusalLine(t *testing.T) {
 		"exit 1 で終わる":            `test -n "$auth" || exit 1`,
 		"引用符の中の echo の後で exit 1": `  test -n "$auth" || { echo "❌ $REF は $x"; exit 1; }`,
 		"閉じ括弧の前の ; の後に空白が無い":     `test -n "$auth" || { echo "x"; exit 1;}`,
+		"echo の中の ${VAR}":        `test -n "$auth" || { echo "${REF} は違います"; exit 1; }`,
 		"開き括弧の後がタブ":              "test -n \"$auth\" || {\techo \"x\"; exit 1; }",
 	} {
 		t.Run(name+"行に当たる", func(t *testing.T) {
@@ -7529,7 +7598,8 @@ func Test_refusalLine(t *testing.T) {
 		"exit の後に || true": `test -n "$auth" || exit 1 || true`,
 		"exit 0":           `test -n "$auth" || exit 0`,
 		"exit 10":          `test -n "$auth" || exit 10`,
-		"echo の中に ${}":     `test -n "$auth" || { echo "${x}"; exit 1; }`,
+		"echo の中に ${{ }}":  `test -n "$auth" || { echo "${{ x }}"; exit 1; }`,
+		"echo の中に $(...)":  `test -n "$auth" || { echo "$(x)"; exit 1; }`,
 		"echo の中に逆斜線":      `test -n "$auth" || { echo "\"; exit 1; }`,
 		"行末のコメント":          `test -n "$auth" || { echo "x"; exit 1; } # c`,
 		"開き括弧の後に空白が無い（bash の構文の誤り）":     `test -n "$auth" || {echo "x"; exit 1; }`,

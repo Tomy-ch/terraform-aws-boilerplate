@@ -30,7 +30,7 @@
 //     役割の拒否の step・資格情報を取る step・CI の入口に限る —— どれも
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
 //   - workflow は YAML の構造でも読み、行で読む検査が読む形と一致することを確かめる（checkCanonical）。キーは
-//     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。素の値は同じ行で終え、引用符の
+//     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。素の値は同じ行で終え（列の要素とフロー形式の中の値も）、引用符の
 //     値は同じ行で閉じる。workflow・job・step・step の env: と with: の直下のキーは決まった桁に置き、その直下の値の
 //     ブロックスカラーは step の run: と job の if: に限り、job の中のより深い値（step の env: と with: の下を除く）には
 //     置かない。フロー形式の mapping と列は1行に収め、workflow・job・step の直下のキーは小文字で書く。step は `      - ` で始め、行の検査と YAML とで step の
@@ -215,7 +215,7 @@ var (
 	restCall = regexp.MustCompile("(?:^|[\\s;&|(/\"'$`{=:\\-\\\\])(?:gh|curl|wget)(?:[\\s;&|)\"'`}\\\\]|$)|\\bapi\\.github\\.com\\b|\\bGITHUB_(?:API|GRAPHQL)_URL\\b|\\bgithub-script\\b|\\boctokit\\b")
 	// refusalFail は拒否の行の終わり。exit 1 するか、引用符の中に置換と逆引用符と逆斜線を持たない echo の後で exit 1 する。
 	// echoText は、拒否の失敗の echo の引数。引用符の中に置換・逆引用符・逆斜線を持たない。
-	echoText    = `"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"`
+	echoText    = `"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*"`
 	refusalFail = `\|\|\s*(?:exit\s+1|\{\s+echo\s+` + echoText + `\s*;\s*exit\s+1\s*;\s*\})`
 	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。fork（head の
 	// repository の id）と起動した主体の Dependabot を比べ、当たれば失敗する。sandbox は Pull Request を開いた主体も
@@ -1211,6 +1211,9 @@ func checkCanonical(source string) []lintreport.Finding {
 				findings = append(findings, finding(n.Line, "フロー形式の列を1行に収めてください。行の検査は続きの行をキーの行と読みます"))
 			}
 			for _, c := range n.Content {
+				if problem := inlineProblem(c, lines); problem != "" {
+					findings = append(findings, finding(c.Line, "列の値は、%s。行の検査は値の最初の行だけを読みます", problem))
+				}
 				walk(c)
 			}
 		case yaml.MappingNode:
@@ -1223,8 +1226,10 @@ func checkCanonical(source string) []lintreport.Finding {
 				if problem := keyProblem(k, lines); problem != "" {
 					findings = append(findings, finding(k.Line, "キー %q は、%s。行の検査は素の名前を決まった桁で読みます", k.Value, problem))
 				}
-				if n.Style&yaml.FlowStyle != 0 && v.Kind == yaml.ScalarNode && v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 && v.Line >= 1 && v.Line <= len(lines) && v.Column >= 1 && v.Column <= len([]rune(lines[v.Line-1])) && quotedEnd([]rune(lines[v.Line-1])[v.Column-1:]) < 0 {
-					findings = append(findings, finding(v.Line, "キー %q の値は、引用符を同じ行で閉じてください。行の検査は値の最初の行だけを読みます", k.Value))
+				if n.Style&yaml.FlowStyle != 0 {
+					if problem := inlineProblem(v, lines); problem != "" {
+						findings = append(findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
+					}
 				}
 				if problem := valueProblem(k, v, lines); n.Style&yaml.FlowStyle == 0 && problem != "" {
 					findings = append(findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
@@ -1386,6 +1391,9 @@ func valueProblem(k, v *yaml.Node, lines []string) string {
 	if v.Column < 1 || v.Column > len(rest) {
 		return "キーと同じ行に書いてください"
 	}
+	if v.Anchor != "" || v.Style&yaml.TaggedStyle != 0 {
+		return "タグやアンカーを付けずに書いてください"
+	}
 	if v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
 		end := quotedEnd(rest[v.Column-1:])
 		if end < 0 {
@@ -1396,10 +1404,32 @@ func valueProblem(k, v *yaml.Node, lines []string) string {
 		}
 		return ""
 	}
+	if text := strings.TrimRight(trailingComment.ReplaceAllString(string(rest[v.Column-1:]), ""), " \t"); text != v.Value {
+		return "同じ行で終えてください（続きの行に書かない）"
+	}
+	return ""
+}
+
+// inlineProblem は、列の要素とフロー形式の mapping の値の scalar v が、行の検査が読む形でない理由を返します。値は
+// 始まった行で終える —— 引用符は同じ行で閉じ、素の値は続きの行に書かない。ブロックスカラーと空の値は問わない。
+func inlineProblem(v *yaml.Node, lines []string) string {
+	if v.Kind != yaml.ScalarNode || v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 || v.Tag == "!!null" && v.Value == "" {
+		return ""
+	}
 	if v.Anchor != "" || v.Style&yaml.TaggedStyle != 0 {
 		return "タグやアンカーを付けずに書いてください"
 	}
-	if text := strings.TrimRight(trailingComment.ReplaceAllString(string(rest[v.Column-1:]), ""), " \t"); text != v.Value {
+	if v.Line < 1 || v.Line > len(lines) || v.Column < 1 || v.Column > len([]rune(lines[v.Line-1])) {
+		return "読める行に書いてください"
+	}
+	rest := []rune(lines[v.Line-1])[v.Column-1:]
+	if v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		if quotedEnd(rest) < 0 {
+			return "引用符を同じ行で閉じてください"
+		}
+		return ""
+	}
+	if !strings.HasPrefix(string(rest), v.Value) {
 		return "同じ行で終えてください（続きの行に書かない）"
 	}
 	return ""
