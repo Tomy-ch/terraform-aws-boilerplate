@@ -70,6 +70,20 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "sandbox"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 # Identity Center のインスタンスと主体の ID は、人が有効にして置くもので、mock の provider は持たない。
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssoadmin_instances.this
@@ -350,5 +364,10 @@ run "member_modules_use_member_accounts" {
   assert {
     condition     = module.state_backend_prd.bucket_name == "tabp-prd-tfstate-333333333333-ap-northeast-1-an"
     error_message = "prd の state-backend が、prd のアカウントの provider で呼ばれていません。"
+  }
+
+  assert {
+    condition     = module.state_backend_sandbox.bucket_name == "tabp-sandbox-tfstate-444444444444-ap-northeast-1-an"
+    error_message = "sandbox の state-backend が、sandbox のアカウントの provider で呼ばれていません。"
   }
 }
