@@ -673,7 +673,7 @@ run "bootstrap_finished" {
   }
 }
 
-# env/admin/identity が渡す形（dev・stg・prd が立ち上げ中、sandbox は作った直後から閉じる）。
+# 新しいアカウントのうち一部だけを立ち上げに入れた形（dev・stg・prd が立ち上げ中、sandbox は閉じたまま）。
 run "bootstrap_member_envs" {
   command = apply
 
