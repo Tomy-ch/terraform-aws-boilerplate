@@ -201,7 +201,9 @@ protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口�
 
 メールを変えるときは、`make setup-organization-baseline-member-email-update PROFILE=<管理アカウントの profile> MEMBER_ENV=<env>` を実行する。AWS の側で先に変え（新しいメールに届く確認コードを入力する）、その後に parameter を同じ値に合わせる。parameter だけを変えると、plan が作り直しを求め、`prevent_destroy` で止まる。`make setup-organization-baseline-member-emails` は、在るアカウントのメールを変える入力を拒む。
 
-作ったアカウントの立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。外したアカウントには `deny-bootstrap-role` が付き、`OrganizationAccountAccessRole` が使えなくなる。
+アカウントは `env/admin/identity/main.tf` の `bootstrapping` に入れずに作る。作る変更で入れると、CI の plan の role の policy に、まだ ID の決まらないアカウントへの引き受けが入り、作成の plan で文書が決まらず Policy Test が落ちる。作ったアカウントには作成の時から `deny-bootstrap-role` が付き、`OrganizationAccountAccessRole` と立ち上げの読み取りの role が使えない。
+
+立ち上げるアカウントは、作った後の別の Pull Request で `bootstrapping` に足して開く。立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。
 
 ### 3.9 セキュリティのサービスの信頼アクセスを有効にする
 
