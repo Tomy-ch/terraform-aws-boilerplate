@@ -50,6 +50,14 @@ run "log_group" {
     condition     = module.cloudtrail_logs.log_group_arn == module.log_group.log_group_arn
     error_message = "role の inline policy に組んだ Log Group の ARN が、作られた Log Group の arn と一致しません。"
   }
+
+  assert {
+    condition = module.log_group.alarm_actions == {
+      for k in ["root-usage", "break-glass-sign-in", "break-glass-assume-role", "break-glass-switch-role", "assume-root"] :
+      k => toset(["arn:aws:sns:ap-northeast-1:123456789012:t4bp-security-ops-notification"])
+    }
+    error_message = "5つの事象の alarm の宛先が、入力 notify_topic_arn の Topic だけになっていません。"
+  }
 }
 
 run "key_policy" {
