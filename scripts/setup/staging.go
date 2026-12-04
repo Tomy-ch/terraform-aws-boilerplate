@@ -30,9 +30,9 @@ const (
 	stagingDeliveryID = "0000000000000000"
 )
 
-// stagingDenyCodes は、拒否として受ける error code。IAM の Query API と S3 は AccessDenied、JSON の API は
-// AccessDeniedException、EC2 は UnauthorizedOperation を返す。
-var stagingDenyCodes = []string{"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
+// stagingDenyCodes は、拒否として受ける error code。IAM の Query API は AccessDenied、JSON の API は
+// AccessDeniedException を返す。
+var stagingDenyCodes = []string{"AccessDenied", "AccessDeniedException"}
 
 type stagingUntested struct {
 	name, reason string
@@ -143,7 +143,7 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 	var found []*hclsyntax.ForExpr
 
 	if d := hclsyntax.VisitAll(attr.Expr, func(n hclsyntax.Node) hcl.Diagnostics {
-		if f, ok := n.(*hclsyntax.ForExpr); ok && keyEndsWith(f.KeyExpr, "/policy-staging") {
+		if f, ok := n.(*hclsyntax.ForExpr); ok && f.KeyExpr != nil && keyEndsWith(f.KeyExpr, "/policy-staging") {
 			found = append(found, f)
 		}
 
@@ -154,6 +154,11 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 
 	if len(found) != 1 {
 		return nil, xerrors.Wrapf(errDeclShape, "locals の attachments に、PolicyStaging へ付ける for 式が %d 件", len(found))
+	}
+
+	// if で絞ると、一覧の一部だけが付く。一覧の全件を付け先として読む前提が崩れる。
+	if found[0].CondExpr != nil {
+		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける for 式が if で一覧を絞っています")
 	}
 
 	v, d := found[0].CollExpr.Value(nil)
@@ -466,11 +471,21 @@ var stagingProbes = []stagingProbe{
 		},
 	},
 	{
-		// --dry-run は、拒まれなければ DryRunOperation で終わり、既定の暗号化を変えない。
-		policy: "deny-baseline-stop", sid: "DenyBaselineStop", action: "ec2:DisableEbsEncryptionByDefault", operation: "DisableEbsEncryptionByDefault",
-		resource: func(n stagingNames) string { return n.arn("ec2", n.region, "*") },
-		args:     func(stagingNames) []string { return []string{"ec2", "disable-ebs-encryption-by-default", "--dry-run"} },
-		pre:      func(*client, stagingNames) (string, error) { return "", nil },
+		// EC2 の拒否（UnauthorizedOperation）は policy の種類を載せないので、同じ文の Config の Action で試す。
+		policy: "deny-baseline-stop", sid: "DenyBaselineStop", action: "config:StopConfigurationRecorder", operation: "StopConfigurationRecorder",
+		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-recorder/"+n.probeName()) },
+		args: func(n stagingNames) []string {
+			return []string{"config", "stop-configuration-recorder", "--configuration-recorder-name", n.probeName()}
+		},
+		pre: func(c *client, n stagingNames) (string, error) {
+			found, err := c.readOptional("NoSuchConfigurationRecorderException", &struct{}{},
+				"configservice", "describe-configuration-recorders", "--configuration-recorder-names", n.probeName())
+			if err != nil || !found {
+				return "", err
+			}
+
+			return "Config の recorder " + n.probeName() + " が在る", nil
+		},
 	},
 	{
 		// 既定で有効の region を有効にする要求は、拒まれなくても何も変えない。
@@ -551,7 +566,7 @@ var stagingProbes = []stagingProbe{
 				Composite []struct{} `json:"CompositeAlarms"`
 			}
 
-			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.vaultName()); err != nil {
+			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.vaultName(), "--alarm-types", "MetricAlarm", "CompositeAlarm"); err != nil {
 				return "", err
 			}
 
@@ -681,7 +696,7 @@ type probeVerdict struct {
 
 // classifyProbe は、試しの要求の結果を判定する。拒否として受けるのは、終了の失敗で、code が stagingDenyCodes に在り、
 // operation が要求のものと一致し、応答が Action を載せるならそれも一致し、応答が policy の種類を載せるならそれが SCP の
-// 明示の拒否であるときだけ。成功（dry-run の通過を含む）と、それ以外の失敗は拒否ではない。aws の起動の失敗は err で返す。
+// 明示の拒否であるときだけ。policy の種類を載せない拒否、成功、それ以外の失敗は拒否ではない。aws の起動の失敗は err で返す。
 func classifyProbe(p stagingProbe, res awsResult, err error) (probeVerdict, error) {
 	if err == nil {
 		return probeVerdict{what: "拒まれなかった"}, nil
@@ -702,8 +717,6 @@ func classifyProbe(p stagingProbe, res awsResult, err error) (probeVerdict, erro
 	}
 
 	switch {
-	case got["code"] == "DryRunOperation":
-		return probeVerdict{what: "拒まれなかった（dry-run が通った）"}, nil
 	case !slices.Contains(stagingDenyCodes, got["code"]) || got["operation"] != p.operation:
 		return probeVerdict{what: "拒否でない失敗 " + got["code"] + "（" + got["operation"] + "）"}, nil
 	case got["action"] != "" && !strings.EqualFold(got["action"], p.action):
@@ -715,7 +728,7 @@ func classifyProbe(p stagingProbe, res awsResult, err error) (probeVerdict, erro
 	case got["reason"] != "":
 		return probeVerdict{what: "SCP でない policy（" + got["reason"] + "）が拒んだ"}, nil
 	default:
-		return probeVerdict{denied: true, what: "拒まれた（応答が policy の種類を載せないので、SCP の拒否と区別しない）"}, nil
+		return probeVerdict{what: "拒まれたが、応答が policy の種類を載せないので、SCP の拒否と確かめられない"}, nil
 	}
 }
 
@@ -732,7 +745,7 @@ func requireSandboxBreakGlass(o options, c *client, profile string, w io.Writer)
 	}
 
 	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
-		return err
+		return quietAWS("sts get-caller-identity", err)
 	}
 
 	m := assumedRoleARN.FindStringSubmatch(caller.Arn)
@@ -746,7 +759,7 @@ func requireSandboxBreakGlass(o options, c *client, profile string, w io.Writer)
 	}
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
-		return err
+		return quietAWS("account get-account-information", err)
 	}
 
 	want := accountName(o.project, stagingEnv)
@@ -769,7 +782,7 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 
 	caller, err := readCaller(c)
 	if err != nil {
-		return err
+		return quietAWS("sts get-caller-identity", err)
 	}
 
 	n := stagingNames{partition: caller.partition, account: caller.account, region: c.region, project: o.project, decl: decl}
@@ -779,7 +792,7 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 	}
 
 	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です（存在しない名前への削除、"+
-		"既定で有効の region の有効化、dry-run）\n", len(stagingProbes))
+		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化）\n", len(stagingProbes))
 
 	for _, p := range stagingProbes {
 		fmt.Fprintf(t.out, "  %s / %s: aws %s\n", p.policy, p.sid, op(p.args(n)))

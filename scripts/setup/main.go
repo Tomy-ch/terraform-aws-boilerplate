@@ -90,7 +90,7 @@
 // 終了コードは、0 が完了か確認の一致、1 が確認の NG か、実環境の状態が前提に合わず書かなかったこと（OU や
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
 // zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
-// Batch Replication の role の状態）、2 がそれ以外（引数の誤り、宣言に無い
+// Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報）、2 がそれ以外（引数の誤り、宣言に無い
 // env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
@@ -373,7 +373,7 @@ var entries = map[string]entry{
 	},
 	"staging-probe": {
 		writes: []string{
-			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "ec2 disable-ebs-encryption-by-default",
+			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "config stop-configuration-recorder",
 			"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
 			"logs delete-delivery", "cloudwatch delete-alarms",
 		},
