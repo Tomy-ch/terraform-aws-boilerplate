@@ -46,6 +46,16 @@ override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 run "sender" {
   command = plan
 

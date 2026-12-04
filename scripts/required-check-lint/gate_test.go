@@ -13,6 +13,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/sandboxfixture"
 )
 
 func parsed(t *testing.T, file, src string) wfDoc {
@@ -1444,5 +1445,88 @@ func Test_collisionFindings(t *testing.T) {
 	t.Run("call- で始まらない job は context と同じ名前でも衝突にしない", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, collisionFindings([]wfDoc{jobs(t, "wf/ci.yaml", "x")}, map[string]bool{"x": true}))
+	})
+}
+
+func sandboxDoc(t *testing.T, from, to string) wfDoc {
+	t.Helper()
+	tree := sandboxfixture.New()
+	if from != "" {
+		tree = tree.Replace(t, sandboxfixture.SandboxWorkflow, from, to)
+	}
+	return parsed(t, sandboxfixture.SandboxWorkflow, tree[sandboxfixture.SandboxWorkflow])
+}
+
+func Test_sandboxJudgeFindings(t *testing.T) {
+	t.Parallel()
+
+	t.Run("判定の job が apply の job のすべてを待ち、make ci-needs-judge だけで判定すれば違反0件", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, "", "")})))
+	})
+
+	t.Run("判定の job の無い workflow は対象にしない", func(t *testing.T) {
+		t.Parallel()
+		d := sandboxDoc(t, "  sandbox-apply:\n", "  other-judge:\n")
+		assert.Empty(t, sandboxJudgeFindings([]wfDoc{d}))
+	})
+
+	for name, c := range map[string]struct{ from, to, want string }{
+		"needs から apply の job を1つ外す":      {"    needs: [apply-sandbox-identity, apply-sandbox-workload]\n    if: ${{ always() }}", "    needs: [apply-sandbox-workload]\n    if: ${{ always() }}", "の needs: に `apply-sandbox-identity` がありません"},
+		"needs に apply でない job を置く":       {"    needs: [apply-sandbox-identity, apply-sandbox-workload]\n    if: ${{ always() }}", "    needs: [apply-sandbox-identity, apply-sandbox-workload, sandbox-source-check]\n    if: ${{ always() }}", "の needs: の `sandbox-source-check` は宣言から導かれない job です"},
+		"if: が always() でない":              {"    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@0000000000000000000000000000000000000000\n        with:\n          ref: ${{ github.event.pull_request.base.sha }}", "    if: ${{ !cancelled() }}\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@0000000000000000000000000000000000000000\n        with:\n          ref: ${{ github.event.pull_request.base.sha }}", "の if: は always() にします"},
+		"判定の step が gate の入口を起動する":        {"run: make ci-needs-judge RUNNER_MODE=host", "run: make ci-gate RUNNER_MODE=host", "の判定の step の run: は `make ci-needs-judge RUNNER_MODE=host` にします"},
+		"判定の step に後続のコマンドを置く":            {"run: make ci-needs-judge RUNNER_MODE=host", "run: make ci-needs-judge RUNNER_MODE=host || true", "の判定の step の run: は"},
+		"判定の step が NEEDS を渡さない":          {"          NEEDS: ${{ toJSON(needs) }}\n        run: make ci-needs-judge", "          NEEDS: x\n        run: make ci-needs-judge", "の env の NEEDS は"},
+		"判定の job に continue-on-error を置く": {"  sandbox-apply:\n", "  sandbox-apply:\n    continue-on-error: true\n", "continue-on-error を置けません"},
+		"判定の job に if: が無い":               {"    needs: [apply-sandbox-identity, apply-sandbox-workload]\n    if: ${{ always() }}\n", "    needs: [apply-sandbox-identity, apply-sandbox-workload]\n", "に if: がありません"},
+		"判定の job に needs: が無い":            {"    needs: [apply-sandbox-identity, apply-sandbox-workload]\n    if: ${{ always() }}\n", "    if: ${{ always() }}\n", "に needs: がありません"},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, c.from, c.to)})), c.want)
+		})
+	}
+
+	// 判定する対象が無い判定の job は、何も見ずに合格を報告する。
+	t.Run("同じ workflow に apply の job が無ければ違反", func(t *testing.T) {
+		t.Parallel()
+		d := parsed(t, "x.yaml", "on:\n  pull_request:\njobs:\n  sandbox-apply:\n    if: ${{ always() }}\n    runs-on: x\n    steps:\n      - env:\n          NEEDS: ${{ toJSON(needs) }}\n        run: make ci-needs-judge RUNNER_MODE=host\n")
+		assert.Equal(t, "job `sandbox-apply` の workflow に apply の job（make ci-apply-*）がありません。判定する対象がありません", messages(sandboxJudgeFindings([]wfDoc{d})))
+	})
+}
+
+func Test_runsApply(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sandbox の木では apply の入口を起動する job だけが apply の job", func(t *testing.T) {
+		t.Parallel()
+		d := sandboxDoc(t, "", "")
+		got := map[string]bool{}
+		for _, j := range d.jobs {
+			got[j.id] = runsApply(j)
+		}
+		assert.Equal(t, map[string]bool{
+			"sandbox-source-check": false, "sandbox-infra-code-gate": false, "sandbox-resource-order-check": false, "sandbox-layer-check": false,
+			"sandbox-root-check": false, "apply-sandbox-identity": true, "apply-sandbox-workload": true, "sandbox-apply": false,
+		}, got)
+	})
+
+	t.Run("steps の無い job は apply の job でない", func(t *testing.T) {
+		t.Parallel()
+		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    uses: ./.github/workflows/x.yaml\n").jobs[0]
+		assert.False(t, runsApply(j))
+	})
+
+	t.Run("run: のシェルのコメントの行にだけ入口があれば apply の job でない", func(t *testing.T) {
+		t.Parallel()
+		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # make ci-apply-x\n          echo ok\n").jobs[0]
+		assert.False(t, runsApply(j))
+	})
+
+	t.Run("コメントの行の後に入口があれば apply の job", func(t *testing.T) {
+		t.Parallel()
+		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # apply\n          make ci-apply-x\n").jobs[0]
+		assert.True(t, runsApply(j))
 	})
 }

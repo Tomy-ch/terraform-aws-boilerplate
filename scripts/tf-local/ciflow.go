@@ -143,6 +143,8 @@ type ciState struct {
 	// ファイルの SHA-256。 v1.0.0 で削除: #141
 	Commit  string `json:"commit"`
 	PlanSHA string `json:"plan_sha"`
+	// BPARegions は、VPC BPA を取り込み直す入口で、local-bpa-check が確かめた region。 v1.0.0 で削除: #141
+	BPARegions []string `json:"bpa_regions"`
 }
 
 var ciModes = []string{ciModePlan, ciModeApply, ciModeHold, ciModeDrift,
@@ -1075,7 +1077,11 @@ func ciApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err != nil || len(out) < len(before) {
 		return "", xerrors.Wrap(errCIState, "全文")
 	}
-	s.Diag = diagReport(readStream(out[len(before):]), code)
+	stream := readStream(out[len(before):])
+	s.Diag = diagReport(stream, code)
+	if env, _, ok := cientry.SplitEnvRoot(s.Root); ok { // v1.0.0 で削除: #141
+		s.Diag = append(s.Diag, bpaRecovery(stream, env)...)
+	}
 	if err := writeLines(stdout, s.Diag); err != nil {
 		return "", err
 	}
@@ -1133,9 +1139,15 @@ func ciRunApply(s ciState, d deps, limit time.Duration) (int, error) {
 	})
 	waitErr := cmd.Wait()
 	timer.Stop()
-	// 打ち切りの割り込みで終わったときだけ timeout とする。Wait が戻ってから timer を止めるまでに発火しても、0 で
-	// 終わった apply を timeout（revert の対象）に読み替えない。
-	if timedOut.Load() && waitErr != nil {
+
+	return applyCode(timedOut.Load(), waitErr)
+}
+
+// applyCode は、apply の Wait の結果を終了コードにします。打ち切りの割り込みを届けたうえで 0 以外で終わったとき
+// （割り込みで終われば終了コードは -1）だけ applyTimedOut を返す。Wait が戻ってから timer を止めるまでに発火しても、
+// 0 で終わった apply を timeout（revert の対象）に読み替えない。終わり方を読めない Wait の失敗は道具の失敗とする。
+func applyCode(interrupted bool, waitErr error) (int, error) {
+	if exit := (*exec.ExitError)(nil); interrupted && errors.As(waitErr, &exit) {
 		return applyTimedOut, nil
 	}
 	code, err := waitCode(waitErr)

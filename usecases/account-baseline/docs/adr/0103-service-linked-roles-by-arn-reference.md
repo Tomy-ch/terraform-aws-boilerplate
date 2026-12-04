@@ -51,7 +51,7 @@ issue #472 で退けた。Chatbot の SLR を前提にする `ops-notification` 
 ## 保証範囲
 
 - 保証すること: Config の SLR の service 名が `config.amazonaws.com` であること。reference の plan で、recorder の `role_arn` が Config の SLR の ARN の形であること。`aws_iam_service_linked_role` が `stateful_protection.protected_types` に在ること
-- 保証しないこと: Config の SLR が既に在るアカウントで、SLR の作成が通ること。ARN を引数に渡さない SLR を、サービスが作ること。SLR の削除と置換を止めること。`plan.stateful_protection` は CI の実 plan に掛かり、reference の plan は作成しか持たないので、account-baseline を呼ぶ env の root が配線されるまで、どの plan も SLR の削除と置換を見ない。mock の SLR の ARN は手書きで、実 provider の値の形と一致することを、どの層も見ない
+- 保証しないこと: Config の SLR が既に在るアカウントで、SLR の作成が通ること。ARN を引数に渡さない SLR を、サービスが作ること。SLR の削除と置換を止めること。SLR の削除と置換は、account-baseline を呼ぶ env の root の CI の plan と apply と、所有者の手元の plan（`plan.stateful_protection`）だけが見る。reference の plan は作成しか持たないので見ない。mock の SLR の ARN は手書きで、実 provider の値の形と一致することを、どの層も見ない
 
 ## 検証方法
 

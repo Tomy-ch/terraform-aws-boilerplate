@@ -497,13 +497,13 @@ classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-security-workload"]
-classes = ["terraform", "aws-notify", "aws-trail"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 
 [job."deploy-gate.yaml:plan-log-archive-identity"]
 classes = ["terraform", "aws"]
 
 [job."deploy-gate.yaml:plan-log-archive-workload"]
-classes = ["terraform", "aws-notify", "aws-audit"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 [job."terraform-plan.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -521,7 +521,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-plan-security.yaml:security-workload"]
-classes = ["terraform", "aws-notify", "aws-trail"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 
 [job."terraform-plan-log-archive.yaml:detect-infra-code"]
 classes = ["mise"]
@@ -530,7 +530,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-plan-log-archive.yaml:log-archive-workload"]
-classes = ["terraform", "aws-notify", "aws-audit"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 [job."terraform-apply.yaml:apply-infra-code-gate"]
 classes = ["mise"]
@@ -577,7 +577,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-security.yaml:apply-security-workload"]
-classes = ["terraform", "aws-notify", "aws-trail"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 
 [job."terraform-apply-security.yaml:revert-plan"]
 classes = ["mise"]
@@ -601,7 +601,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-log-archive.yaml:apply-log-archive-workload"]
-classes = ["terraform", "aws-notify", "aws-audit"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 [job."terraform-apply-log-archive.yaml:revert-plan"]
 classes = ["mise"]
@@ -626,7 +626,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-security.yaml:hold-security-workload"]
-classes = ["terraform", "aws-notify", "aws-trail"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 
 [job."terraform-lock-hold-log-archive.yaml:hold-infra-code-gate"]
 classes = ["mise"]
@@ -635,7 +635,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-log-archive.yaml:hold-log-archive-workload"]
-classes = ["terraform", "aws-notify", "aws-audit"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 # tf-local は scripts/ から go で建てる。デプロイブランチの先頭は git で github.com から取り、base が許す。
 [job."terraform-drift.yaml:drift-target-admin"]
@@ -661,7 +661,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-security-workload"]
-classes = ["terraform", "aws-notify", "aws-trail"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 
 [job."terraform-drift.yaml:drift-target-log-archive"]
 classes = ["mise"]
@@ -673,7 +673,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-log-archive-workload"]
-classes = ["terraform", "aws-notify", "aws-audit"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
 
 # tf-local は scripts/ から go で建てる。issue の読み書きは GitHub API で、base が許す。
 [job."terraform-drift.yaml:report"]

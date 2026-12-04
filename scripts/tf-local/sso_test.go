@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func Test_ssoLoginCommand(t *testing.T) {
 
 		c := command(context.Background(), "/x", []string{"A=1"}, stepSSOLogin, "tabp-read-only")
 
-		require.NoError(t, c.Err)
+		requireBuilt(t, c)
 		assert.Equal(t, []string{"aws", "sso", "login", "--profile", "tabp-read-only"}, c.Args)
 		assert.Equal(t, "/x", c.Dir)
 		assert.Equal(t, []string{"A=1"}, c.Env)
@@ -38,6 +39,7 @@ func Test_ssoLoginCommand(t *testing.T) {
 			c := ssoLoginCommand(context.Background(), operands)
 
 			require.Error(t, c.Err)
+			assert.NotErrorIs(t, c.Err, exec.ErrNotFound)
 			_, err := toolrun.Exec(c)
 			require.ErrorIs(t, err, toolrun.ErrTool)
 		})

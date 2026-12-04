@@ -66,6 +66,7 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 - Unit Test: `internal/config-landing/tests/` が、Bucket の設定・複製のルール・role の policy・Bucket Policy・alarm を mock の apply で確かめる。`config_source_accounts` が空のとき受けの Bucket が0件であることを確かめる
 - Policy Test: `PLAN-AUDIT-*` に、受けの Bucket が Object Lock を持たないこと、複製のルールの形、Config の突き合わせを受けの Bucket で行うことを足す
 - 実環境: log-archive の workload の昇格の後、受けの Bucket と複製のルールが在ることを、admin の workload の昇格の後、受けの Bucket に Config の object が届き、保管庫に replica が在ること（trust に条件を付けない形と鍵の Action の組で複製が通ること）、replica の retain-until-date の起点と所有、`PutRequests` が replica を数えるかを、人が確かめる
+- 実環境（メンバー）: security と log-archive の workload を当てた後、書き手の後の確認（`make setup-audit-evidence-writer-check`、`docs/setup/audit-evidence.md` の 3）で、受けの Bucket の object の replica が保管庫に在り既定の保持が付くことを確かめる。この入口は受けの Bucket の object を1つだけ読むので、security と log-archive のそれぞれの `AWSLogs/<アカウント>/Config/` に Config の object が届いたことは、人がコンソールで確かめる
 
 ## 影響
 
