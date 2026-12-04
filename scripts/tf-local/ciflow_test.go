@@ -1852,13 +1852,6 @@ func Test_ciRunApply(t *testing.T) {
 		}
 	}
 
-	t.Run("打ち切りの割り込みを無視して 0 で終わった apply は timeout にせず 0 を返す", func(t *testing.T) {
-		t.Parallel()
-		code, err := ciRunApply(ciState{Dir: t.TempDir(), Out: fileWith(t, "")}, deps{tool: shTool(`trap '' INT; sleep 0.3; exit 0`)}, 50*time.Millisecond)
-		require.NoError(t, err)
-		assert.Zero(t, code)
-	})
-
 	t.Run("割り込みで落ちた apply は applyTimedOut を返す", func(t *testing.T) {
 		t.Parallel()
 		code, err := ciRunApply(ciState{Dir: t.TempDir(), Out: fileWith(t, "")}, deps{tool: shTool(`trap 'exit 1' INT; while :; do sleep 0.05; done`)}, 50*time.Millisecond)
@@ -1871,6 +1864,61 @@ func Test_ciRunApply(t *testing.T) {
 		code, err := ciRunApply(ciState{Dir: t.TempDir(), Out: fileWith(t, "")}, deps{tool: shTool(`exit 1`)}, time.Minute)
 		require.NoError(t, err)
 		assert.Equal(t, 1, code)
+	})
+}
+
+func Test_applyCode(t *testing.T) {
+	t.Parallel()
+
+	// 実物の終了コードを持つ ExitError。
+	exitWith := func(t *testing.T, code string) error {
+		t.Helper()
+		err := exec.CommandContext(context.Background(), "/bin/sh", "-c", "exit "+code).Run()
+		require.Error(t, err)
+		return err
+	}
+
+	t.Run("割り込みを届けても 0 で終わった apply は timeout にせず 0 を返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(true, nil)
+		require.NoError(t, err)
+		assert.Zero(t, code)
+	})
+
+	t.Run("割り込みを届けて 0 以外で終わった apply は applyTimedOut", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(true, exitWith(t, "1"))
+		require.NoError(t, err)
+		assert.Equal(t, applyTimedOut, code)
+	})
+
+	t.Run("割り込みを届けて signal で終わった apply も applyTimedOut", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(true, exec.CommandContext(context.Background(), "/bin/sh", "-c", "kill -INT $$").Run())
+		require.NoError(t, err)
+		assert.Equal(t, applyTimedOut, code)
+	})
+
+	t.Run("割り込みを届けずに 0 以外で終わった apply は、その終了コードを返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(false, exitWith(t, "3"))
+		require.NoError(t, err)
+		assert.Equal(t, 3, code)
+	})
+
+	t.Run("割り込みを届けずに 124 で終わった apply も、そのまま 124 を返す", func(t *testing.T) {
+		t.Parallel()
+		code, err := applyCode(false, exitWith(t, "124"))
+		require.NoError(t, err)
+		assert.Equal(t, 124, code)
+	})
+
+	t.Run("終わり方を読めない Wait の失敗は、割り込みを届けていても道具の失敗", func(t *testing.T) {
+		t.Parallel()
+		for _, interrupted := range []bool{false, true} {
+			_, err := applyCode(interrupted, os.ErrClosed)
+			require.ErrorIs(t, err, toolrun.ErrTool, interrupted)
+		}
 	})
 }
 
