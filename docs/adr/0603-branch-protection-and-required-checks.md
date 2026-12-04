@@ -374,7 +374,8 @@ path の skip で報告を埋める形が残る。
   ブランチが宣言の線であり、head がデフォルトブランチから到達でき、merge の結果の木が head の木と
   一致すること（決定31）
 - 整合の検査（make required-check-lint）: sandbox の apply の context を報告する job が実在し、その
-  workflow の pull_request にフィルタが無いこと（決定16・33）
+  workflow の pull_request が paths を持たず、branches を置くなら決定1 の宣言から生成した一覧であること
+  （決定16・33）
 - 整合の検査（make repo-settings-check）: 宣言の required の context が、すべて GitHub Actions の
   integration_id を持つこと（決定34）
 
