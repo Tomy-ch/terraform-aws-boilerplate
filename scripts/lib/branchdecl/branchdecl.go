@@ -257,10 +257,30 @@ func Read(path string) (Branches, error) {
 	if err := DecodeStrict(path, &b, branchKeys); err != nil {
 		return Branches{}, err
 	}
+	if err := rejectNullValidation(path); err != nil {
+		return Branches{}, err
+	}
 	if err := Validate(b); err != nil {
 		return Branches{}, xerrors.Wrapf(err, "%s", path)
 	}
 	return b, nil
+}
+
+// rejectNullValidation は、path の宣言の validation の値が null なら ErrDeclaration を返します。encoding/json は
+// null を省略と同じ nil にするので、検証の器を書いたつもりの宣言が、宣言なしとして通る。
+func rejectNullValidation(path string) error {
+	src, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return xerrors.Wrapf(err, "%s の読み取り", path)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(src, &top); err != nil {
+		return xerrors.Wrapf(ErrDeclaration, "%s: %v", path, err)
+	}
+	if v, ok := top["validation"]; ok && string(bytes.TrimSpace(v)) == "null" {
+		return xerrors.Wrapf(ErrDeclaration, "%s: validation が null です。検証の器を持たないなら validation を書かないでください", path)
+	}
+	return nil
 }
 
 // Validate は、固定名と接頭辞の形と重複、線の役割が揃っていること、版の形、release_base の印がちょうど1つで

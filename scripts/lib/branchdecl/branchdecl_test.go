@@ -59,6 +59,8 @@ func TestRead(t *testing.T) {
 		"validation の未知のキーは拒む":    {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": {"env": "sandbox", "branch": "x"}` + tail, ErrDeclaration},
 		"validation が文字列なら拒む":     {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": "sandbox"` + tail, ErrDeclaration},
 		"validation の env が空なら拒む": {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": {}` + tail, ErrDeclaration},
+		"validation が null なら拒む":  {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": null` + tail, ErrDeclaration},
+		"validation の env が数なら拒む": {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "validation": {"env": 5}` + tail, ErrDeclaration},
 		"最上位の release_base は拒む":   {`{"deploy": [{"branch": "production", "release_base": true}], ` + lines + `, "release_base": true` + tail, ErrDeclaration},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -207,6 +209,37 @@ func Test_validateValidation(t *testing.T) {
 			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
+}
+
+func Test_rejectNullValidation(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		body string
+		want error
+	}{
+		"validation が null なら拒む":          {`{"validation": null}`, ErrDeclaration},
+		"validation が空白を挟んだ null でも拒む":    {`{"validation":  null }`, ErrDeclaration},
+		"JSON でなければ拒む":                    {`{`, ErrDeclaration},
+		"validation が object なら通す":        {`{"validation": {"env": "sandbox"}}`, nil},
+		"validation が無ければ通す":              {`{"deploy": []}`, nil},
+		"最上位の null は通す（0件は Validate が拒む）": {`null`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			err := rejectNullValidation(writeFile(t, c.body))
+			if c.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, c.want)
+		})
+	}
+
+	t.Run("読めなければ誤りにする", func(t *testing.T) {
+		t.Parallel()
+		require.ErrorIs(t, rejectNullValidation(filepath.Join(t.TempDir(), "missing.json")), os.ErrNotExist)
+	})
 }
 
 func TestBranches_ValidationEnv(t *testing.T) {

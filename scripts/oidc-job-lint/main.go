@@ -125,8 +125,6 @@ const (
 	// の検査）。線の Pull Request の plan は、gate が workflow_call で呼ぶ workflow が持つ。
 	deployGateFile    = "deploy-gate.yaml"
 	eventWorkflowCall = "workflow_call"
-	// setDeployEnv は、env を持つデプロイブランチの集合の印（repo-settings が branches.json から生成する）。
-	setDeployEnv = "deploy-env"
 	// deployFromPullRequests は、Pull Request の ref だけを許す environment の種類（repo-settings の宣言の値）。
 	deployFromPullRequests = "pull-requests"
 	revertPlanJob          = "revert-plan"
@@ -203,6 +201,14 @@ var (
 	// lsRemote と staleCompare は refuse-stale の中身。先頭を git ls-remote で head に取り、run の commit と違えば exit 1 する。
 	lsRemote     = regexp.MustCompile(`\bhead=\$\(git\s(?:.*\s)?ls-remote\s`)
 	staleCompare = regexp.MustCompile(`\btest\s+"\$SHA"\s+=\s+"\$head"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`)
+	// untrustedCompares は refuse-untrusted の中身。fork（head の repository の id）と、起動した主体と Pull Request を
+	// 開いた主体の Dependabot を比べ、当たれば exit 1 する。untrustedEscape は、比べた結果を失敗にしない書き方。
+	untrustedCompares = []*regexp.Regexp{
+		regexp.MustCompile(`\btest\s+"\$HEAD_REPO_ID"\s+=\s+"\$REPO_ID"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`),
+		regexp.MustCompile(`\btest\s+"\$ACTOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`),
+		regexp.MustCompile(`\btest\s+"\$AUTHOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`),
+	}
+	untrustedEscape = regexp.MustCompile(`\|\|\s*true\b|\bset\s+\+e\b|\bexit\s+0\b`)
 	// アンカーとエイリアスは、別の場所に書いた値をこの行へ持ち込む。行ごとの読み方では追えない。
 	yamlAlias     = regexp.MustCompile(`(?:^|[:\-][ \t]+)[&*][A-Za-z0-9_-]+(?:[ \t]|$)|<<[ \t]*:`)
 	envAt         = regexp.MustCompile(`^["']?env["']?[ \t]*:`)
@@ -230,8 +236,6 @@ var (
 	// prBranches と branchesIgnore は、on.pull_request の branches と branches-ignore のキーの行。
 	prBranches     = regexp.MustCompile(`^ {4}["']?branches["']?[ \t]*:`)
 	branchesIgnore = regexp.MustCompile(`^ {4}["']?branches-ignore["']?[ \t]*:`)
-	// headRefGroup は、生成した前方一致の群が github.head_ref を比べること。
-	headRefGroup = regexp.MustCompile(`(?i)^\(startsWith\(github\.head_ref,`)
 	// shaRef は、actions/checkout の with: の ref: の値。
 	shaRef        = regexp.MustCompile(`^ {10}ref:[ \t]*["']?(\$\{\{[^}]*\}\})["']?[ \t]*(?:#.*)?$`)
 	localWorkflow = regexp.MustCompile(`^\./\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$`)
@@ -935,14 +939,14 @@ func checkSandboxApply(job workflow.Job, cred workflow.Line, w workflowInfo, fin
 			findings = append(findings, finding(l.Number, "sandbox の apply の workflow の pull_request に paths と branches-ignore を置かないでください。起動しなかった run は required の context を報告しません"))
 		case prBranches.MatchString(code):
 			m := workflow.SetMarker.FindStringSubmatch(comment)
-			if m == nil || m[1] != setDeployEnv {
-				findings = append(findings, finding(l.Number, "sandbox の apply の workflow の pull_request の branches は、印 `# branch-set: %s` で branches.json から生成してください", setDeployEnv))
+			if m == nil || m[1] != workflow.SetDeployEnv {
+				findings = append(findings, finding(l.Number, "sandbox の apply の workflow の pull_request の branches は、印 `# branch-set: %s` で branches.json から生成してください", workflow.SetDeployEnv))
 			}
 			marked = true
 		}
 	}
 	if !marked {
-		findings = append(findings, finding(w.onLine, "sandbox の apply の workflow の pull_request に、印 `# branch-set: %s` の branches を置いてください。env を持つデプロイブランチへの Pull Request だけで起動します", setDeployEnv))
+		findings = append(findings, finding(w.onLine, "sandbox の apply の workflow の pull_request に、印 `# branch-set: %s` の branches を置いてください。env を持つデプロイブランチへの Pull Request だけで起動します", workflow.SetDeployEnv))
 	}
 	if hasConcurrency(job.Lines, "    ") {
 		findings = append(findings, finding(job.Number, "sandbox の apply の job に concurrency を置かないでください。identity root と workload root が別々に押し出されます"))
@@ -1001,7 +1005,33 @@ func checkSandboxRefusal(job workflow.Job, finding func(int, string, ...any) lin
 					findings = append(findings, finding(step.Number, "step %s の run: で %s を見てください", id, u))
 				}
 			}
+			if id == refuseUntrusted {
+				findings = append(findings, checkUntrustedBody(step, finding)...)
+			}
 		}
+	}
+	return findings
+}
+
+// checkUntrustedBody は、sandbox の apply の job の refuse-untrusted の step が、HEAD_REPO_ID と REPO_ID が違うとき、
+// ACTOR か AUTHOR が dependabot[bot] のときに exit 1 し、その失敗を打ち消す書き方（|| true・set +e・exit 0）を
+// 持たないことを検査します。コメントの行は読まない。
+func checkUntrustedBody(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	seen := make([]bool, len(untrustedCompares))
+	for _, l := range step.Lines {
+		if commentLine.MatchString(l.Text) {
+			continue
+		}
+		if untrustedEscape.MatchString(l.Text) {
+			findings = append(findings, finding(l.Number, "step %s に || true・set +e・exit 0 を書かないでください。拒否は失敗にします（ADR-0602 決定14）", refuseUntrusted))
+		}
+		for i, re := range untrustedCompares {
+			seen[i] = seen[i] || re.MatchString(l.Text)
+		}
+	}
+	if slices.Contains(seen, false) {
+		findings = append(findings, finding(step.Number, "step %s は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1、test \"$ACTOR\" != \"dependabot[bot]\" || exit 1、test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1 で拒んでください", refuseUntrusted))
 	}
 	return findings
 }
@@ -1019,8 +1049,8 @@ func checkSandboxIf(job workflow.Job, finding func(int, string, ...any) lintrepo
 	if m := workflow.SetMarker.FindStringSubmatch(comment); m == nil || m[1] != workflow.SetLines {
 		findings = append(findings, finding(at, "sandbox の apply の job の if: の行末に印 `# branch-set: %s` を置いてください。head の branch の線を branches.json から生成します", workflow.SetLines))
 	}
-	groups := workflow.PrefixGroup.FindAllString(code, -1)
-	if len(groups) != 1 || !headRefGroup.MatchString(groups[0]) {
+	groups := workflow.PrefixGroup.FindAllStringSubmatch(code, -1)
+	if len(groups) != 1 || !strings.EqualFold(groups[0][1], "github.head_ref") {
 		findings = append(findings, finding(at, "sandbox の apply の job の if: に、github.head_ref の (startsWith(...) || ...) の群をちょうど1つ置いてください（%d 件）", len(groups)))
 	}
 	return findings

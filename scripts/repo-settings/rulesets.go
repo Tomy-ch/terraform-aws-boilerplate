@@ -180,9 +180,9 @@ func deployRulesets(root string, b branches, checks checksdecl.Decl, sandbox boo
 
 // deployContexts は、env のデプロイブランチの ruleset が required とする context を、決定31 の検査、checks.json の
 // 宣言の順のその env の plan、sandbox への apply（sandbox が真のとき。ADR-0603 決定33）、線の検証の順に返します
-// （ADR-0603 決定12・35）。sandbox は、branches.json の validation が名指す env の root が在ること。plan の context が決定31 の検査か sandbox への apply か線の検証と同じ名前か、2つの plan の
-// 検査が同じ context を名指すときは失敗します —— 1つの check が2つの required を満たし、片方の検査が走らなくても
-// ruleset は通る。
+// （ADR-0603 決定12・35）。sandbox は、branches.json の validation が名指す env の root が在ること。plan の
+// context が決定31 の検査か sandbox への apply か線の検証と同じ名前か、2つの plan の検査が同じ context を名指す
+// ときは失敗します —— 1つの check が2つの required を満たし、片方の検査が走らなくても ruleset は通る。
 func deployContexts(env string, checks checksdecl.Decl, sandbox bool) ([]string, error) {
 	owner := map[string]string{}
 	for _, c := range checks.Checks {

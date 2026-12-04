@@ -323,6 +323,7 @@ func Test_judgeLine(t *testing.T) {
 				t.Parallel()
 				rows, err := judgeLine(judgeDecl(), map[string]need{"call-a": {Result: "success"}, "call-b": b})
 				require.ErrorIs(t, err, errFailed)
+				require.Len(t, rows, 2)
 				assert.Equal(t, row{Name: "b", Required: true, Should: true, Result: b.Result}, rows[1])
 			})
 		}
@@ -366,8 +367,19 @@ func Test_judgeNeeds(t *testing.T) {
 			t.Parallel()
 			rows, err := judgeNeeds(map[string]need{"a": {Result: "success"}, "b": b})
 			require.ErrorIs(t, err, errFailed)
+			require.Len(t, rows, 2)
 			assert.Equal(t, row{Name: "b", Required: true, Should: true, Result: b.Result}, rows[1])
 			assert.True(t, rows[0].OK)
+		})
+	}
+
+	// 判定する job が無いのに合格すると、何も見ずに緑を報告する。
+	for name, needs := range map[string]map[string]need{"nil": nil, "空": {}} {
+		t.Run("needs が"+name+"なら誤りにする", func(t *testing.T) {
+			t.Parallel()
+			rows, err := judgeNeeds(needs)
+			require.ErrorIs(t, err, errNeeds)
+			assert.Empty(t, rows)
 		})
 	}
 }

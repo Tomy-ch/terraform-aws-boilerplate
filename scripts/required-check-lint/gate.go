@@ -977,7 +977,8 @@ func sandboxJudgeFindings(docs []wfDoc) []lintreport.Finding {
 	return findings
 }
 
-// runsApply は、job の steps に apply の CI の入口を起動する run: があるかを返します。
+// runsApply は、job の steps に apply の CI の入口を起動する run: があるかを返します。シェルのコメントの行
+// （空白を除いて # で始まる行）は読まない。
 func runsApply(j wfJob) bool {
 	_, steps := j.get("steps")
 	if steps == nil || steps.Kind != yaml.SequenceNode {
@@ -985,6 +986,14 @@ func runsApply(j wfJob) bool {
 	}
 	return slices.ContainsFunc(steps.Content, func(st *yaml.Node) bool {
 		_, r := lookup(st, "run")
-		return r != nil && r.Kind == yaml.ScalarNode && applyRun.MatchString(r.Value)
+		if r == nil || r.Kind != yaml.ScalarNode {
+			return false
+		}
+		for line := range strings.SplitSeq(r.Value, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") && applyRun.MatchString(line) {
+				return true
+			}
+		}
+		return false
 	})
 }

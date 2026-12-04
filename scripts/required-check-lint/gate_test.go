@@ -1479,6 +1479,8 @@ func Test_sandboxJudgeFindings(t *testing.T) {
 		"判定の step に後続のコマンドを置く":            {"run: make ci-needs-judge RUNNER_MODE=host", "run: make ci-needs-judge RUNNER_MODE=host || true", "の判定の step の run: は"},
 		"判定の step が NEEDS を渡さない":          {"          NEEDS: ${{ toJSON(needs) }}\n        run: make ci-needs-judge", "          NEEDS: x\n        run: make ci-needs-judge", "の env の NEEDS は"},
 		"判定の job に continue-on-error を置く": {"  sandbox-apply:\n", "  sandbox-apply:\n    continue-on-error: true\n", "continue-on-error を置けません"},
+		"判定の job に if: が無い":               {"    needs: [apply-sandbox-identity, apply-sandbox-workload]\n    if: ${{ always() }}\n", "    needs: [apply-sandbox-identity, apply-sandbox-workload]\n", "に if: がありません"},
+		"判定の job に needs: が無い":            {"    needs: [apply-sandbox-identity, apply-sandbox-workload]\n    if: ${{ always() }}\n", "    if: ${{ always() }}\n", "に needs: がありません"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
@@ -1497,19 +1499,34 @@ func Test_sandboxJudgeFindings(t *testing.T) {
 func Test_runsApply(t *testing.T) {
 	t.Parallel()
 
-	d := sandboxDoc(t, "", "")
-	got := map[string]bool{}
-	for _, j := range d.jobs {
-		got[j.id] = runsApply(j)
-	}
-	assert.Equal(t, map[string]bool{
-		"sandbox-source-check": false, "sandbox-infra-code-gate": false, "sandbox-resource-order-check": false, "sandbox-layer-check": false,
-		"sandbox-root-check": false, "apply-sandbox-identity": true, "apply-sandbox-workload": true, "sandbox-apply": false,
-	}, got)
+	t.Run("sandbox の木では apply の入口を起動する job だけが apply の job", func(t *testing.T) {
+		t.Parallel()
+		d := sandboxDoc(t, "", "")
+		got := map[string]bool{}
+		for _, j := range d.jobs {
+			got[j.id] = runsApply(j)
+		}
+		assert.Equal(t, map[string]bool{
+			"sandbox-source-check": false, "sandbox-infra-code-gate": false, "sandbox-resource-order-check": false, "sandbox-layer-check": false,
+			"sandbox-root-check": false, "apply-sandbox-identity": true, "apply-sandbox-workload": true, "sandbox-apply": false,
+		}, got)
+	})
 
 	t.Run("steps の無い job は apply の job でない", func(t *testing.T) {
 		t.Parallel()
 		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    uses: ./.github/workflows/x.yaml\n").jobs[0]
 		assert.False(t, runsApply(j))
+	})
+
+	t.Run("run: のシェルのコメントの行にだけ入口があれば apply の job でない", func(t *testing.T) {
+		t.Parallel()
+		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # make ci-apply-x\n          echo ok\n").jobs[0]
+		assert.False(t, runsApply(j))
+	})
+
+	t.Run("コメントの行の後に入口があれば apply の job", func(t *testing.T) {
+		t.Parallel()
+		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # apply\n          make ci-apply-x\n").jobs[0]
+		assert.True(t, runsApply(j))
 	})
 }

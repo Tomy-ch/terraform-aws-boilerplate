@@ -13,6 +13,9 @@ const (
 	SetLines = "lines"
 )
 
+// SetDeployEnv は、env を持つデプロイブランチの集合。印は if: の行ではなく on.pull_request の branches の行に置く。
+const SetDeployEnv = "deploy-env"
+
 // GeneratedRefPaths は、[RefContext] の github の下のパス。
 var GeneratedRefPaths = []string{
 	"ref_name", "ref", "base_ref", "head_ref", "event.ref", "event.pull_request.base.ref", "event.pull_request.head.ref",

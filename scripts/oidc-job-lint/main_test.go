@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
@@ -566,6 +567,26 @@ func Test_run(t *testing.T) {
 		require.ErrorIs(t, run(wf, env, checksOf(env), branchesOf(env), "", &out), errViolations)
 		assert.Contains(t, out.String(), "make layer-check を走らせるものがありません")
 	})
+
+	t.Run("分岐の宣言を読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		wf, env := repoWith(t, map[string]string{deployGateFile: planWorkflow}, envDecl)
+		require.ErrorIs(t, run(wf, env, checksOf(env), filepath.Join(t.TempDir(), "missing.json"), "", &bytes.Buffer{}), fs.ErrNotExist)
+	})
+
+	for name, decl := range map[string]string{
+		"分岐の宣言を解釈できなければ失敗する":                         "nope",
+		"分岐の宣言の validation がデプロイブランチの env と重なれば失敗する": strings.TrimSuffix(branchesDecl, "}") + `, "validation": {"env": "admin"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			wf, env := repoWith(t, map[string]string{deployGateFile: planWorkflow, "apply.yml": applyWorkflow}, envDecl)
+			require.NoError(t, os.WriteFile(branchesOf(env), []byte(decl), 0o600))
+			require.ErrorIs(t, run(wf, env, checksOf(env), branchesOf(env), "", &bytes.Buffer{}), branchdecl.ErrDeclaration)
+		})
+	}
 
 	t.Run("検査の宣言を読めなければ失敗する", func(t *testing.T) {
 		t.Parallel()
@@ -6392,10 +6413,12 @@ func Test_checkSandboxRefusal(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct{ from, to, want string }{
-		"REF が base の branch":      {"REF: ${{ github.head_ref }}", "REF: ${{ github.base_ref }}", "REF: ${{ github.head_ref }}"},
-		"HEAD_REPO_ID を env に置かない": {"          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", "", "HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}"},
-		"ACTOR を run: で見ない":        {"test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", "true", "\"$ACTOR\""},
-		"SHA を run: で見ない":          {"test \"$SHA\" = \"$head\" || exit 1", "true", "\"$SHA\""},
+		"REF が base の branch":               {"REF: ${{ github.head_ref }}", "REF: ${{ github.base_ref }}", "REF: ${{ github.head_ref }}"},
+		"HEAD_REPO_ID を env に置かない":          {"          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}\n", "", "HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}"},
+		"ACTOR を run: で見ない":                 {"test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", "true", "\"$ACTOR\""},
+		"SHA を run: で見ない":                   {"test \"$SHA\" = \"$head\" || exit 1", "true", "\"$SHA\""},
+		"REPO_ID の env をコメントにする":            {"          REPO_ID: ${{ github.repository_id }}\n", "          # REPO_ID: ${{ github.repository_id }}\n", "env: に `REPO_ID: ${{ github.repository_id }}` を置いて"},
+		"refuse-untrusted の run: が echo だけ": {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "          echo \"$HEAD_REPO_ID\" \"$REPO_ID\" \"$ACTOR\" \"$AUTHOR\"\n", "step refuse-untrusted は、test"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
@@ -6407,6 +6430,53 @@ func Test_checkSandboxRefusal(t *testing.T) {
 		t.Parallel()
 		src := sandboxSource(t, "id: refuse-", "id: other-")
 		assert.Empty(t, refusal(t, src))
+	})
+}
+
+func Test_checkUntrustedBody(t *testing.T) {
+	t.Parallel()
+
+	const compares = "          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n"
+	const missing = "step refuse-untrusted は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1、test \"$ACTOR\" != \"dependabot[bot]\" || exit 1、test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1 で拒んでください\n"
+	const escape = "step refuse-untrusted に || true・set +e・exit 0 を書かないでください。拒否は失敗にします（ADR-0602 決定14）\n"
+	body := func(t *testing.T, src string) string {
+		t.Helper()
+
+		for _, step := range workflow.SplitSteps(jobOf(t, src, "apply-sandbox-identity")) {
+			if hasStepID(step, refuseUntrusted) {
+				return messages(checkUntrustedBody(step, formatted))
+			}
+		}
+		require.FailNow(t, "refuse-untrusted の step がありません")
+
+		return ""
+	}
+
+	t.Run("fork と Dependabot を比べて exit 1 すれば違反0件", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, body(t, sandboxfixture.New()[sandboxfixture.SandboxWorkflow]))
+	})
+
+	for name, c := range map[string]struct{ from, to, want string }{
+		"run: が echo だけ":                   {compares, "          echo \"$HEAD_REPO_ID\" \"$REPO_ID\" \"$ACTOR\" \"$AUTHOR\"\n", missing},
+		"fork の比較が || true で終わる":           {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || true", escape + missing},
+		"比較の後に || true を足す":                {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || exit 1 || true", escape},
+		"set +e を置く":                       {compares, "          set +e\n" + compares, escape},
+		"exit 0 で終える":                      {compares, compares + "          exit 0\n", escape},
+		"PR を開いた主体の Dependabot を比べない":      {"          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "", missing},
+		"起動した主体の Dependabot の比較が exit しない": {"\"$ACTOR\" != \"dependabot[bot]\" || exit 1", "\"$ACTOR\" != \"dependabot[bot]\"", missing},
+		"fork の比較をコメントにする":                 {"          test \"$HEAD_REPO_ID\"", "          # test \"$HEAD_REPO_ID\"", missing},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, body(t, sandboxSource(t, c.from, c.to)))
+		})
+	}
+
+	t.Run("コメントの行の || true・set +e・exit 0 は読まない", func(t *testing.T) {
+		t.Parallel()
+		src := sandboxSource(t, compares, "          # set +e || true; exit 0\n"+compares)
+		assert.Empty(t, body(t, src))
 	})
 }
 
@@ -6424,10 +6494,11 @@ func Test_checkSandboxIf(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct{ from, to, want string }{
-		"印が無い":             {"}} # branch-set: lines", "}}", "印 `# branch-set: lines` を置いて"},
-		"群が base の branch": {"(startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))", "(startsWith(github.base_ref, 'release/') || startsWith(github.base_ref, 'hotfix/'))", "github.head_ref の (startsWith(...) || ...) の群をちょうど1つ"},
-		"群が無い":             {" && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))", "", "（0 件）"},
-		"if: が無い":          {"    if: ${{ needs.sandbox-source-check.result == 'success' && needs.sandbox-infra-code-gate.result == 'success' && needs.sandbox-resource-order-check.result == 'success' && needs.sandbox-layer-check.result == 'success' && needs.sandbox-root-check.result == 'success' && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/')) }} # branch-set: lines\n", "", "head の branch を線に限る if: を置いて"},
+		"印が無い":                {"}} # branch-set: lines", "}}", "印 `# branch-set: lines` を置いて"},
+		"群が base の branch":    {"(startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))", "(startsWith(github.base_ref, 'release/') || startsWith(github.base_ref, 'hotfix/'))", "github.head_ref の (startsWith(...) || ...) の群をちょうど1つ"},
+		"群が無い":                {" && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))", "", "（0 件）"},
+		"head の branch の群が2つ": {" && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))", " && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/')) && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/'))", "（2 件）"},
+		"if: が無い":             {"    if: ${{ needs.sandbox-source-check.result == 'success' && needs.sandbox-infra-code-gate.result == 'success' && needs.sandbox-resource-order-check.result == 'success' && needs.sandbox-layer-check.result == 'success' && needs.sandbox-root-check.result == 'success' && (startsWith(github.head_ref, 'release/') || startsWith(github.head_ref, 'hotfix/')) }} # branch-set: lines\n", "", "head の branch を線に限る if: を置いて"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()

@@ -207,13 +207,19 @@ func Test_run(t *testing.T) {
 			assert.Contains(t, out.String(), "| apply-sandbox-workload | はい | はい | skipped | ❌ |")
 		})
 
-		for name, raw := range map[string]string{"無い": "", "空": "{}", "JSON でない": "{"} {
+		for name, raw := range map[string]string{"無い": "", "空": "{}", "JSON でない": "{", "null": "null"} {
 			t.Run("needs は NEEDS が"+name+"なら誤りにする", func(t *testing.T) {
 				t.Parallel()
 				var out bytes.Buffer
 				require.ErrorIs(t, run([]string{"needs"}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": raw}), &out), errNeeds)
 			})
 		}
+
+		t.Run("needs は値が null の job を不合格にする", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			require.ErrorIs(t, run([]string{"needs"}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": `{"a": null}`}), &out), errFailed)
+		})
 
 		t.Run("needs は宣言の引数を受け取らない", func(t *testing.T) {
 			t.Parallel()
