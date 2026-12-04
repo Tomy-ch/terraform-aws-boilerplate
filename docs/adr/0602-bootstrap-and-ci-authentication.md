@@ -173,9 +173,12 @@ CI の権限については循環の性質が異なる。backend さえあれば
       apply の role と lock の解除の role の environment は、その env のデプロイブランチ（ADR-0601 決定4）
       だけを許す。deployment branch policy が Pull Request の ref をどう扱うかは、実装の前に一次資料で
       確かめ、当該 use-case の ADR に記録する。例外として、sandbox（ADR-0601 決定4 の例外）の apply の
-      role の environment は、Pull Request の ref を許す。sandbox への apply が Pull Request の時点で走る
-      ためである。deployment branch policy は Pull Request の head と base を区別しないので、head が線で
-      base がデプロイブランチであることは job の条件と ADR-0603 決定31 の検査で見る。
+      role と apply-identity の role の environment は、Pull Request の ref を許す。sandbox への apply が
+      Pull Request の時点で走るためである。deployment branch policy は Pull Request の head と base を区別しない
+      ので、head が線で base がデプロイブランチであることは job の条件と ADR-0603 決定31 の検査で見る。
+      sandbox の lock の解除の role の environment は、env を持つデプロイブランチ（sandbox への apply を起動する
+      Pull Request の base）だけを許す。sandbox はデプロイブランチを持たず、デプロイブランチは Pull Request の
+      merge でだけ進むためである。
     - fork からの Pull Request では、plan の job と sandbox の apply の job を role の assume の前に失敗させる。
       skip にしない（ADR-0603 決定17 により skip は成功として数えられる）。この限定は deployment branch
       policy に頼らず、job の条件で行う
