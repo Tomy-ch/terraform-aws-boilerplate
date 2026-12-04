@@ -678,7 +678,8 @@ func checkLandingReplication(c *client, r *report, v auditVault) error {
 }
 
 // checkReplicationAlarms は、複製の失敗と滞りの alarm がそれぞれただ1つ在り、通知先がどれも ops-notification の
-// Topic だけであることを確かめる。状態は見ない（複製の metrics は複製が無い間は出ず、欠落を ignore で読む）。
+// Topic だけであることを確かめる。状態は見ない（複製の metrics は複製が無い間は出ず、欠落を ignore で読む）。書き手の後の
+// 確認では checkReplicationAlarmStates が状態を見る。
 func checkReplicationAlarms(c *client, r *report, v auditVault) error {
 	return eachReplicationAlarm(c, r, v, func(label string, a metricAlarm) {
 		r.check(a.notifiesOnly(v.topicARN), label+"の alarm の action が有効で、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけ")
