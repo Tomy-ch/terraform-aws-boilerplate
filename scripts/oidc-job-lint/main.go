@@ -29,10 +29,11 @@
 //     step の env: は拒否の step と入口が読む名前（stepEnvKeys）に限り、run: を持つ step は資格情報より前の
 //     役割の拒否の step・資格情報を取る step・CI の入口に限る —— どれも
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
-//   - 拒否の step の run: は `run: |` の block scalar で、決まった形の行だけから成る（refuse-untrusted は
-//     untrustedCompares と untrustedOptional、sandbox は Pull Request を開いた主体の比較も要る。refuse-stale は
-//     staleLines の並び）。ブロック形式の env: をちょうど1つ持ち、その名前の桁に比べる値の出所の行（refusalEnv）を
-//     ちょうど1つずつ持つ —— ほかのキーの値や別の mapping に書いた行は、run の環境に入らない
+//   - 拒否の step（refuse-untrusted・refuse-stale）は YAML の構造で読む。run: の値は literal の block scalar
+//     （`run: |`）で、決まった形の行だけから成る（refuse-untrusted は untrustedCompares と untrustedOptional、sandbox は
+//     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び）。env: はちょうど1つの mapping で、
+//     比べる値の出所（refusalEnv）の名前と文字列の値をちょうど1つずつ持つ —— 行で読むと、ほかのキーの値や別の
+//     mapping に書いた行を env: と取り違える
 //   - plan の job は、workflow の起動が workflow_call だけか、deploy-gate.yaml の pull_request だけで、id が refuse-untrusted で if: と continue-on-error: を持たない step を
 //     資格情報の取得より前に置き（ADR-0602 決定14）、terraform を `make ci-plan-*` でだけ、ちょうど1回走らせる
 //     （lock を取らない経路。ADR-0604 決定8）。資格情報を取った後で plan の入口より前に
@@ -116,6 +117,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -229,7 +231,6 @@ var (
 	stepEnvKey    = regexp.MustCompile(`^ +["']?([^"':\s]+)["']?[ \t]*:[ \t]*(.*?)[ \t]*$`)
 	blockScalar   = regexp.MustCompile(`^[|>][-+0-9]*(?:[ \t]+#.*)?$`)
 	stepRun       = regexp.MustCompile(`^ {6}(?:- | {2})["']?run["']?[ \t]*:`)
-	runLiteral    = regexp.MustCompile(`^ {6}(?:- | {2})["']?run["']?[ \t]*:[ \t]*\|[-+]?[ \t]*(?:#.*)?$`)
 	stepWorkDir   = regexp.MustCompile(`^ {6}(?:- | {2})["']?working-directory["']?[ \t]*:`)
 	stepShell     = regexp.MustCompile(`^ {6}(?:- | {2})["']?shell["']?[ \t]*:`)
 	defaultsAt    = regexp.MustCompile(`^["']?defaults["']?[ \t]*:`)
@@ -267,6 +268,7 @@ var (
 	errKindMissing = xerrors.New("規則で名指す種別が lib/cientry の登録簿にありません")
 	errViolations  = xerrors.New("違反があります")
 	errEnvDecl     = xerrors.New("environments.json を読めません")
+	errStepShape   = xerrors.New("step が `- ` の1つの mapping ではありません")
 )
 
 func main() {
@@ -1009,8 +1011,8 @@ func refusalEnv(id string, sandbox bool) []string {
 	return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref_name }}", "SHA: ${{ github.sha }}"}
 }
 
-// checkRefusalContent は、job の id の拒否の step それぞれが env: をちょうど1つ持ち、その名前の桁（[stepEnvLines]）に
-// [refusalEnv] の行をちょうど1つずつ持つことを検査し、refuse-untrusted なら本文も [checkUntrustedBody] で検査します。
+// checkRefusalContent は、job の id の拒否の step それぞれを YAML の構造で読み（[readStep]）、env: をちょうど1つ持ち、
+// その mapping に [refusalEnv] の名前と文字列の値をちょうど1つずつ持つことを検査し、refuse-untrusted なら本文も [checkUntrustedBody] で検査します。
 // refuse-stale の本文と、step の有無と位置は checkRefusal が見る。
 func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
@@ -1018,22 +1020,36 @@ func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func
 		if !hasStepID(step, id) {
 			continue
 		}
-		values, blocks := map[string][]string{}, 0
-		for _, e := range stepEnvLines(step) {
-			switch e.kind {
-			case envBlock, envFlow:
-				blocks++
-			case envEntry:
-				values[e.key] = append(values[e.key], e.key+": "+e.value)
-			}
+		read, err := readStep(step)
+		if err != nil {
+			findings = append(findings, finding(step.Number, "step %s を YAML として読めません（%v）。拒否の step は YAML の構造で検査します", id, err))
+			continue
 		}
-		if blocks != 1 {
-			findings = append(findings, finding(step.Number, "step %s に、ブロック形式の env: をちょうど1つ置いてください（%d 件）。拒否の run: は env: の値を比べます", id, blocks))
+		envs := read.values("env")
+		if len(envs) != 1 {
+			findings = append(findings, finding(step.Number, "step %s に、env: をちょうど1つ置いてください（%d 件）。拒否の run: は env: の値を比べます", id, len(envs)))
+		}
+		values := map[string][]string{}
+		for _, env := range envs {
+			if env.Kind != yaml.MappingNode {
+				continue
+			}
+			for i := 0; i+1 < len(env.Content); i += 2 {
+				k, v := env.Content[i], env.Content[i+1]
+				if k.Kind != yaml.ScalarNode {
+					continue
+				}
+				value := "（文字列として読めない値）"
+				if v.Kind == yaml.ScalarNode && v.Tag == "!!str" {
+					value = v.Value
+				}
+				values[k.Value] = append(values[k.Value], k.Value+": "+value)
+			}
 		}
 		for _, want := range refusalEnv(id, sandbox) {
 			key, _, _ := strings.Cut(want, ":")
 			if !slices.Equal(values[key], []string{want}) {
-				findings = append(findings, finding(step.Number, "step %s の env: の名前の桁に `%s` をちょうど1つ、後ろにコメントを置かずに書いてください。拒否の run: は env: の値を比べます", id, want))
+				findings = append(findings, finding(step.Number, "step %s の env: に `%s` をちょうど1つ、文字列の値で置いてください。拒否の run: は env: の値を比べます", id, want))
 			}
 		}
 		if id == refuseUntrusted {
@@ -1077,33 +1093,75 @@ func checkUntrustedBody(step workflow.Step, sandbox bool, finding func(int, stri
 	return findings
 }
 
-// runBody は、拒否の step の run: の本文の行を返します。空の行は返さない。run: が `|` の block scalar でなければ違反を
-// 返す —— `>` と、行を継ぐ plain scalar は、本文を1行に畳む。畳まれた `exit 1 test ...` の exit は、引数が多すぎて
-// 抜けない。
+// runBody は、拒否の step の run: の本文の行を返します。step を YAML として読み（[readStep]）、run: の値の literal
+// block scalar（`|`）の行を、ファイルの行番号を付けて返す。空の行は返さない。`>` と plain scalar は本文を1行に畳み、
+// 畳まれた `exit 1 test ...` の exit は引数が多すぎて抜けないので違反にする。run: が無ければ本文も違反も無い。
 func runBody(step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) ([]lintreport.Finding, []workflow.Line) {
-	run, ok := stepRunLine(step)
-	if !ok {
+	read, err := readStep(step)
+	if err != nil {
+		return []lintreport.Finding{finding(step.Number, "step %s を YAML として読めません（%v）。拒否の step は YAML の構造で検査します", id, err)}, nil
+	}
+	runs := read.values("run")
+	if len(runs) == 0 {
 		return nil, nil
 	}
 	var findings []lintreport.Finding
-	if !runLiteral.MatchString(run.Text) {
-		findings = append(findings, finding(run.Number, "step %s の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます", id))
+	if len(runs) > 1 {
+		findings = append(findings, finding(step.Number, "step %s の run: を1つにしてください", id))
 	}
-	indent := len(run.Text) - len(strings.TrimLeft(run.Text, " "))
-	if strings.HasPrefix(strings.TrimLeft(run.Text, " "), "- ") {
-		indent += 2
+	run := runs[0]
+	if run.Kind != yaml.ScalarNode || run.Style != yaml.LiteralStyle {
+		return append(findings, finding(read.line(run), "step %s の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます", id)), nil
 	}
 	var body []workflow.Line
-	for _, l := range step.Lines {
-		if l.Number <= run.Number || strings.TrimSpace(l.Text) == "" {
-			continue
+	for i, text := range strings.Split(run.Value, "\n") {
+		if strings.TrimSpace(text) != "" {
+			body = append(body, workflow.Line{Number: read.line(run) + 1 + i, Text: text})
 		}
-		if len(l.Text)-len(strings.TrimLeft(l.Text, " ")) <= indent {
-			break
-		}
-		body = append(body, l)
 	}
 	return findings, body
+}
+
+// stepNode は、YAML として読んだ1つの step の mapping と、step の先頭のファイルの行番号です。
+type stepNode struct {
+	mapping *yaml.Node
+	offset  int
+}
+
+// readStep は、step の行を YAML の1つの文書として読み、step の mapping を返します。step は `- ` の1つの項目で
+// なければならない。アンカーとエイリアスは step の外を指せないので、読めないとして落とす。
+func readStep(step workflow.Step) (stepNode, error) {
+	if len(step.Lines) == 0 {
+		return stepNode{}, errStepShape
+	}
+	texts := make([]string, 0, len(step.Lines))
+	for _, l := range step.Lines {
+		texts = append(texts, l.Text)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(texts, "\n")), &doc); err != nil {
+		return stepNode{}, xerrors.Wrap(err, "YAML")
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.SequenceNode || len(doc.Content[0].Content) != 1 || doc.Content[0].Content[0].Kind != yaml.MappingNode {
+		return stepNode{}, errStepShape
+	}
+	return stepNode{mapping: doc.Content[0].Content[0], offset: step.Lines[0].Number - 1}, nil
+}
+
+// values は、step の mapping の key のキーの値を、現れた順にすべて返します。同じキーが2つあれば2つ返す。
+func (n stepNode) values(key string) []*yaml.Node {
+	var vs []*yaml.Node
+	for i := 0; i+1 < len(n.mapping.Content); i += 2 {
+		if k := n.mapping.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+			vs = append(vs, n.mapping.Content[i+1])
+		}
+	}
+	return vs
+}
+
+// line は、node のファイルの行番号です。
+func (n stepNode) line(node *yaml.Node) int {
+	return n.offset + node.Line
 }
 
 // bodyLine は、拒否の run: の、字面がちょうど text の行に当たる正規表現を返します。前の空白だけを許す。
