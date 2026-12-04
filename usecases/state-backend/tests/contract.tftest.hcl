@@ -877,6 +877,51 @@ run "break_glass_log_archive" {
 }
 
 # v1.0.0 で削除: #141
+run "break_glass_dev" {
+  command = plan
+
+  variables {
+    env                  = "dev"
+    break_glass_role_arn = replace(var.ci_role_arns.plan, "role/tabp-admin-ci-plan", "role/break-glass/tabp-break-glass")
+  }
+
+  assert {
+    condition     = module.s3.object_writers["breakGlass"].principal_arn == var.break_glass_role_arn
+    error_message = "dev の state Bucket で、break-glass の role が書き込みの例外に入っていません。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_stg" {
+  command = plan
+
+  variables {
+    env                  = "stg"
+    break_glass_role_arn = replace(var.ci_role_arns.plan, "role/tabp-admin-ci-plan", "role/break-glass/tabp-break-glass")
+  }
+
+  assert {
+    condition     = module.s3.object_writers["breakGlass"].principal_arn == var.break_glass_role_arn
+    error_message = "stg の state Bucket で、break-glass の role が書き込みの例外に入っていません。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_prd" {
+  command = plan
+
+  variables {
+    env                  = "prd"
+    break_glass_role_arn = replace(var.ci_role_arns.plan, "role/tabp-admin-ci-plan", "role/break-glass/tabp-break-glass")
+  }
+
+  assert {
+    condition     = module.s3.object_writers["breakGlass"].principal_arn == var.break_glass_role_arn
+    error_message = "prd の state Bucket で、break-glass の role が書き込みの例外に入っていません。"
+  }
+}
+
+# v1.0.0 で削除: #141
 run "break_glass_other_env" {
   command = plan
 

@@ -487,7 +487,10 @@
         "exception_roots": [
           "admin-identity",
           "security-identity",
-          "log-archive-identity"
+          "log-archive-identity",
+          "dev-identity",
+          "stg-identity",
+          "prd-identity"
         ],
         "role_root": "admin-identity",
         "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",

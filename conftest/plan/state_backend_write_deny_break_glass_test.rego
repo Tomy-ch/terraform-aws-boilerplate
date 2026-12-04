@@ -9,7 +9,7 @@ bg := "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
 bg_role_address := "module.organization_baseline.module.break_glass.aws_iam_role.this"
 
 bg_cfg := {
-	"exception_roots": ["admin-identity", "security-identity", "log-archive-identity"],
+	"exception_roots": ["admin-identity", "security-identity", "log-archive-identity", "dev-identity", "stg-identity", "prd-identity"],
 	"role_root": "admin-identity",
 	"role": bg_role_address,
 	"name": "tabp-break-glass",
@@ -383,9 +383,9 @@ test_pass_break_glass_output_bucket_in_another_root if {
 	not fixture.has("[PLAN-SBW-12]", messages_for(inp, bg_decl))
 }
 
-# security・log-archive の identity root。role の resource は無く、ARN は宣言の name・path と state のアカウントから組む。
+# メンバーの identity root。role の resource は無く、ARN は宣言の name・path と state のアカウントから組む。
 test_pass_break_glass_member_roots if {
-	every root in ["security-identity", "log-archive-identity"] {
+	every root in ["security-identity", "log-archive-identity", "dev-identity", "stg-identity", "prd-identity"] {
 		count(messages_for(on_root(root, bg_statements, bg_key_statements, []), bg_decl)) == 0
 	}
 }
