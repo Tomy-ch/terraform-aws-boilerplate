@@ -67,8 +67,13 @@ run "config_delivery_follows_the_audit_evidence_names" {
   }
 
   assert {
-    condition     = output.config_delivery.kms_key_arn == data.aws_kms_key.archive.arn && data.aws_kms_key.archive.key_id == "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit"
-    error_message = "account-baseline に、log-archive のアカウントの alias/<project>-log-archive-audit から DescribeKey で引いた鍵の ARN を渡していません。"
+    condition     = data.aws_kms_key.archive.key_id == "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit"
+    error_message = "鍵を、log-archive のアカウントの alias/<project>-log-archive-audit から引いていません。"
+  }
+
+  assert {
+    condition     = output.config_delivery.kms_key_arn == data.aws_kms_key.archive.arn
+    error_message = "account-baseline に、alias から DescribeKey で引いた鍵の ARN を渡していません。"
   }
 
   assert {

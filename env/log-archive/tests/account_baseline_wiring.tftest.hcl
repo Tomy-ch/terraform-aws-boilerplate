@@ -30,11 +30,12 @@ mock_provider "aws" {
   }
 }
 
+# 名前の規則からは組めない値にする。規則で組む形へ戻すと、この値と一致しなくなって落ちる。
 override_module {
   target = module.audit_evidence
   outputs = {
-    config_bucket_name = "tabp-log-archive-audit-cfg-111111111111-ap-northeast-1-an"
-    kms_key_arn        = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    config_bucket_name = "audit-evidence-config-bucket-output"
+    kms_key_arn        = "arn:aws:kms:ap-northeast-1:999999999999:key/99999999-9999-9999-9999-999999999999"
   }
 }
 
@@ -50,8 +51,8 @@ run "config_delivery_is_the_audit_evidence_output" {
 
   assert {
     condition = output.config_delivery == {
-      bucket_name = "tabp-log-archive-audit-cfg-111111111111-ap-northeast-1-an"
-      kms_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+      bucket_name = "audit-evidence-config-bucket-output"
+      kms_key_arn = "arn:aws:kms:ap-northeast-1:999999999999:key/99999999-9999-9999-9999-999999999999"
     }
     error_message = "account-baseline に渡す Config の配信先が、audit-evidence の config_bucket_name と kms_key_arn の出力になっていません。"
   }
