@@ -143,6 +143,8 @@ type ciState struct {
 	// ファイルの SHA-256。 v1.0.0 で削除: #141
 	Commit  string `json:"commit"`
 	PlanSHA string `json:"plan_sha"`
+	// BPARegions は、VPC BPA を取り込み直す入口で、local-bpa-check が確かめた region。 v1.0.0 で削除: #141
+	BPARegions []string `json:"bpa_regions"`
 }
 
 var ciModes = []string{ciModePlan, ciModeApply, ciModeHold, ciModeDrift,
@@ -1075,7 +1077,11 @@ func ciApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err != nil || len(out) < len(before) {
 		return "", xerrors.Wrap(errCIState, "全文")
 	}
-	s.Diag = diagReport(readStream(out[len(before):]), code)
+	stream := readStream(out[len(before):])
+	s.Diag = diagReport(stream, code)
+	if env, _, ok := cientry.SplitEnvRoot(s.Root); ok { // v1.0.0 で削除: #141
+		s.Diag = append(s.Diag, bpaRecovery(stream, env)...)
+	}
 	if err := writeLines(stdout, s.Diag); err != nil {
 		return "", err
 	}

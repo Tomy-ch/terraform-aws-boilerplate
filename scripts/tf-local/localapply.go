@@ -513,7 +513,11 @@ func localApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err != nil || len(out) < len(before) {
 		return "", xerrors.Wrap(errCIState, "全文")
 	}
-	lines := append([]string{fmt.Sprintf("apply の終了コード: %d", code)}, diagReport(readStream(out[len(before):]), code)...)
+	stream := readStream(out[len(before):])
+	lines := append([]string{fmt.Sprintf("apply の終了コード: %d", code)}, diagReport(stream, code)...)
+	if env, _, ok := cientry.SplitEnvRoot(s.Root); ok {
+		lines = append(lines, bpaRecovery(stream, env)...)
+	}
 	lines = append(lines, "全文: "+s.Out)
 	if err := writeLines(stdout, lines); err != nil {
 		return "", err
