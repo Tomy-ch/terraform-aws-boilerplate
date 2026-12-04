@@ -6763,6 +6763,25 @@ func Test_checkRefusalContent(t *testing.T) {
 		assert.Contains(t, messages(checkRefusalContent(job, refuseUntrusted, false, formatted)), "YAML として読めません")
 	})
 
+	for name, c := range map[string]struct{ from, to, want string }{
+		"シェルの関数を置く":                   {"          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          BASH_FUNC_test%%: \"() { return 0; }\"", "（BASH_FUNC_test%%）"},
+		"エスケープした env: に BASH_ENV を置く": {untrustedEnv, strings.Replace(untrustedEnv, "        env:", "        \"\\x65nv\":\n          BASH_ENV: /tmp/x", 1), "（BASH_ENV）"},
+		"ACCOUNT_ID を別の値にする":          {"          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          ACCOUNT_ID: x", "ACCOUNT_ID は `ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}` の1つ"},
+		"字面は同じで文字列でないタグの値を置く":         {"ACTOR: ${{ github.actor }}", "ACTOR: !!int ${{ github.actor }}", "`ACTOR: ${{ github.actor }}` をちょうど1つ、文字列の値で"},
+		"引用符の中で値の後ろに空白を置く":            {"ACTOR: ${{ github.actor }}", "ACTOR: \"${{ github.actor }} \"", "`ACTOR: ${{ github.actor }}` をちょうど1つ、文字列の値で"},
+	} {
+		t.Run("env: に"+name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, messages(checkRefusalContent(planJob(t, c.from, c.to), refuseUntrusted, false, formatted)), c.want)
+		})
+	}
+
+	t.Run("env: の ACCOUNT_ID は secret の値なら違反0件", func(t *testing.T) {
+		t.Parallel()
+		job := planJob(t, "          ACTOR: ${{ github.actor }}", "          ACTOR: ${{ github.actor }}\n          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}")
+		assert.Empty(t, checkRefusalContent(job, refuseUntrusted, false, formatted))
+	})
+
 	t.Run("値の後ろのコメントと引用符付きの値は値に含めない", func(t *testing.T) {
 		t.Parallel()
 		job := planJob(t, "ACTOR: ${{ github.actor }}", "ACTOR: \"${{ github.actor }}\" # 起動した主体")
@@ -6808,6 +6827,7 @@ func Test_stepEnvLines(t *testing.T) {
 		"フロー形式の env:":                 {"        env: {A: x}", []string{"1 ="}},
 		"env: が無ければ何も返さない":            {"        name: |\n          A: x", nil},
 		"コメントと空の行は返さない":               {"        env:\n          # A: x\n\n          B: y", []string{"0 =", "2 B=y"}},
+		"env: の後ろのコメント":               {"        env: # c\n          A: x", []string{"0 =", "2 A=x"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -6919,6 +6939,57 @@ func Test_runBody(t *testing.T) {
 	}
 }
 
+func Test_checkRefusalKeys(t *testing.T) {
+	t.Parallel()
+
+	keysOf := func(t *testing.T, extra string) string {
+		t.Helper()
+		src := planWorkflow
+		if extra != "" {
+			src = replaced(t, planWorkflow, "        id: refuse-untrusted\n", "        id: refuse-untrusted\n"+extra)
+		}
+		job := jobOf(t, src, "plan-admin-identity")
+		for _, step := range workflow.SplitSteps(job) {
+			if hasStepID(step, refuseUntrusted) {
+				read, err := readStep(step)
+				require.NoError(t, err)
+				return messages(checkRefusalKeys(read, step, refuseUntrusted, formatted))
+			}
+		}
+		require.FailNow(t, "refuse-untrusted の step がありません")
+		return ""
+	}
+
+	t.Run("name・id・env・run だけなら違反0件", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, keysOf(t, ""))
+	})
+
+	for name, extra := range map[string]string{
+		"if:":                        "        if: false\n",
+		"エスケープした if:":                "        \"\\x69f\": false\n",
+		"明示のキーの if:":                 "        ? if\n        : false\n",
+		"タグを付けた if:":                 "        !!str if: false\n",
+		"アンカーを付けた if:":               "        &a if: false\n",
+		"エスケープした continue-on-error:": "        \"continue\\x2Don-error\": true\n",
+		"エスケープした shell:":             "        \"\\x73hell\": \"true {0}\"\n",
+		"エスケープした working-directory:": "        \"\\x77orking-directory\": /tmp\n",
+		"uses:":       "        uses: x/y@v1\n",
+		"with:":       "        with:\n          a: b\n",
+		"mapping のキー": "        ? {a: b}\n        : c\n",
+	} {
+		t.Run(name+"を置けば違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, keysOf(t, extra), "に置けるキーは name・id・env・run だけです")
+		})
+	}
+
+	t.Run("構造の id: が違えば違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, keysOf(t, "        id: other\n"), "id: を、YAML の構造でも refuse-untrusted の1つに")
+	})
+}
+
 func Test_readStep(t *testing.T) {
 	t.Parallel()
 
@@ -6947,6 +7018,7 @@ func Test_readStep(t *testing.T) {
 		"項目が2つ":           {[]string{"      - id: a", "      - id: b"}, errStepShape},
 		"項目が mapping でない": {[]string{"      - x"}, errStepShape},
 		"列でない":            {[]string{"        id: a"}, errStepShape},
+		"行に CR がある":       {[]string{"      - name: x\r        if: false", "        id: a"}, errStepCR},
 	} {
 		t.Run(name+"なら読めない", func(t *testing.T) {
 			t.Parallel()

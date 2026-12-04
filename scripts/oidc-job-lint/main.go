@@ -32,8 +32,9 @@
 //   - 拒否の step（refuse-untrusted・refuse-stale）は YAML の構造で読む。run: の値は literal の block scalar
 //     （`run: |`）で、決まった形の行だけから成る（refuse-untrusted は untrustedCompares と untrustedOptional、sandbox は
 //     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び）。env: はちょうど1つの mapping で、
-//     比べる値の出所（refusalEnv）の名前と文字列の値をちょうど1つずつ持つ —— 行で読むと、ほかのキーの値や別の
-//     mapping に書いた行を env: と取り違える
+//     比べる値の出所（refusalEnv）の名前と文字列の値をちょうど1つずつ持ち、ほかには ACCOUNT_ID の secret だけを持つ。
+//     step のキーは name・id・env・run だけ（refusalKeys）で、CR を含む行を持たない —— 行で読むと、ほかのキーの値や
+//     別の mapping に書いた行を env: と取り違え、エスケープや明示のキーで書いた if: を見落とす
 //   - plan の job は、workflow の起動が workflow_call だけか、deploy-gate.yaml の pull_request だけで、id が refuse-untrusted で if: と continue-on-error: を持たない step を
 //     資格情報の取得より前に置き（ADR-0602 決定14）、terraform を `make ci-plan-*` でだけ、ちょうど1回走らせる
 //     （lock を取らない経路。ADR-0604 決定8）。資格情報を取った後で plan の入口より前に
@@ -269,6 +270,7 @@ var (
 	errViolations  = xerrors.New("違反があります")
 	errEnvDecl     = xerrors.New("environments.json を読めません")
 	errStepShape   = xerrors.New("step が `- ` の1つの mapping ではありません")
+	errStepCR      = xerrors.New("step の行に CR があります。行の検査と YAML の読みとで行の切れ目が違います")
 )
 
 func main() {
@@ -1025,6 +1027,7 @@ func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func
 			findings = append(findings, finding(step.Number, "step %s を YAML として読めません（%v）。拒否の step は YAML の構造で検査します", id, err))
 			continue
 		}
+		findings = append(findings, checkRefusalKeys(read, step, id, finding)...)
 		envs := read.values("env")
 		if len(envs) != 1 {
 			findings = append(findings, finding(step.Number, "step %s に、env: をちょうど1つ置いてください（%d 件）。拒否の run: は env: の値を比べます", id, len(envs)))
@@ -1044,7 +1047,13 @@ func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func
 					value = v.Value
 				}
 				values[k.Value] = append(values[k.Value], k.Value+": "+value)
+				if !slices.ContainsFunc(append(refusalEnv(id, sandbox), refusalAccountEnv), func(w string) bool { return strings.HasPrefix(w, k.Value+": ") }) {
+					findings = append(findings, finding(read.line(k), "step %s の env: に置けるのは、比べる値と ACCOUNT_ID だけです（%s）。ほかの名前は BASH_FUNC_* や BASH_ENV のようにシェルを替えます", id, k.Value))
+				}
 			}
+		}
+		if accounts := values["ACCOUNT_ID"]; len(accounts) > 0 && !slices.Equal(accounts, []string{refusalAccountEnv}) {
+			findings = append(findings, finding(step.Number, "step %s の env: の ACCOUNT_ID は `%s` の1つにしてください", id, refusalAccountEnv))
 		}
 		for _, want := range refusalEnv(id, sandbox) {
 			key, _, _ := strings.Cut(want, ":")
@@ -1122,6 +1131,29 @@ func runBody(step workflow.Step, id string, finding func(int, string, ...any) li
 	return findings, body
 }
 
+// refusalAccountEnv は、拒否の step の env: に置いてよい、比べる値のほかの行です。run: は secret の有無だけを見る。
+const refusalAccountEnv = "ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}"
+
+// refusalKeys は、拒否の step が持てるキーです。if:・continue-on-error: は拒否を skip や成功に替え、shell:・
+// working-directory: は run: の本文を実行させない。ほかのキーも拒否の役に立たない。
+var refusalKeys = []string{"name", "id", "env", "run"}
+
+// checkRefusalKeys は、拒否の step の mapping のキーが [refusalKeys] だけで、id: の値が id であることを、YAML の構造で
+// 検査します。明示のキー（`? if`）・タグ・アンカーを付けたキーも、構造では同じキーとして読む。
+func checkRefusalKeys(read stepNode, step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	for i := 0; i+1 < len(read.mapping.Content); i += 2 {
+		k := read.mapping.Content[i]
+		if k.Kind != yaml.ScalarNode || !slices.Contains(refusalKeys, k.Value) {
+			findings = append(findings, finding(read.line(k), "step %s に置けるキーは %s だけです（%s）。ほかのキーは拒否を skip するか、run: を実行させません（ADR-0602 決定14）", id, strings.Join(refusalKeys, "・"), k.Value))
+		}
+	}
+	if ids := read.values("id"); len(ids) != 1 || ids[0].Kind != yaml.ScalarNode || ids[0].Value != id {
+		findings = append(findings, finding(step.Number, "step %s の id: を、YAML の構造でも %s の1つにしてください", id, id))
+	}
+	return findings
+}
+
 // stepNode は、YAML として読んだ1つの step の mapping と、step の先頭のファイルの行番号です。
 type stepNode struct {
 	mapping *yaml.Node
@@ -1129,13 +1161,17 @@ type stepNode struct {
 }
 
 // readStep は、step の行を YAML の1つの文書として読み、step の mapping を返します。step は `- ` の1つの項目で
-// なければならない。アンカーとエイリアスは step の外を指せないので、読めないとして落とす。
+// なければならない。アンカーとエイリアスは step の外を指せないので、読めないとして落とす。CR を含む行も落とす ——
+// 行は LF だけで切るが、YAML は単独の CR でも行を切る。
 func readStep(step workflow.Step) (stepNode, error) {
 	if len(step.Lines) == 0 {
 		return stepNode{}, errStepShape
 	}
 	texts := make([]string, 0, len(step.Lines))
 	for _, l := range step.Lines {
+		if strings.Contains(l.Text, "\r") {
+			return stepNode{}, errStepCR
+		}
 		texts = append(texts, l.Text)
 	}
 	var doc yaml.Node
