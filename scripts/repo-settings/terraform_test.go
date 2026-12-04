@@ -1,8 +1,10 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 func identityModule(source, env string) string {
@@ -349,12 +352,28 @@ func Test_hasIdentityRoot(t *testing.T) {
 		assert.False(t, got)
 	})
 
+	t.Run("空のディレクトリなら偽を返す", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "sandbox", "identity"), 0o750))
+		got, err := hasIdentityRoot(root, "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
 	t.Run("テストと .tf でないファイルだけなら偽を返す", func(t *testing.T) {
 		t.Parallel()
 		got, err := hasIdentityRoot(write(t, map[string]string{
 			"env/sandbox/identity/tests/imports.tftest.hcl": "",
 			"env/sandbox/identity/README.md":                "",
 		}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("x.tf という名前のディレクトリは root とみなさない", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity/x.tf/main.tf": ""}), "sandbox")
 		require.NoError(t, err)
 		assert.False(t, got)
 	})
@@ -373,10 +392,39 @@ func Test_hasIdentityRoot(t *testing.T) {
 		assert.False(t, got)
 	})
 
-	t.Run("identity がファイルで読めなければエラーを返す", func(t *testing.T) {
+	t.Run("identity root の .tf が symlink ならエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		root := write(t, map[string]string{"env/sandbox/real.tf": ""})
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "sandbox", "identity"), 0o750))
+		require.NoError(t, os.Symlink(filepath.Join(root, "env", "sandbox", "real.tf"), filepath.Join(root, "env", "sandbox", "identity", "main.tf")))
+		_, err := hasIdentityRoot(root, "sandbox")
+		require.ErrorIs(t, err, errTerraform)
+		assert.Contains(t, err.Error(), "symlink")
+	})
+
+	t.Run("identity root に .tf.json が在ればエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		_, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity/main.tf.json": "{}"}), "sandbox")
+		require.ErrorIs(t, err, errTerraform)
+		assert.Contains(t, err.Error(), "JSON")
+	})
+
+	t.Run("identity がファイルなら ENOTDIR と読んだパスを返す", func(t *testing.T) {
 		t.Parallel()
 		_, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity": ""}), "sandbox")
-		require.Error(t, err)
+		require.ErrorIs(t, err, syscall.ENOTDIR)
+		assert.Contains(t, err.Error(), filepath.Join("env", "sandbox", "identity"))
+	})
+
+	t.Run("identity ディレクトリが読めなければエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では権限の無いディレクトリも読めるため検証できない")
+		root := write(t, map[string]string{"env/sandbox/identity/main.tf": ""})
+		dir := filepath.Join(root, "env", "sandbox", "identity")
+		require.NoError(t, os.Chmod(dir, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		_, err := hasIdentityRoot(root, "sandbox")
+		require.ErrorIs(t, err, fs.ErrPermission)
 	})
 }
 
@@ -386,17 +434,37 @@ func Test_environmentEnvs(t *testing.T) {
 	t.Run("検証の器の root が無ければ、その env を外す", func(t *testing.T) {
 		t.Parallel()
 		identity := []string{"admin", "sandbox", "security"}
-		assert.Equal(t, []string{"admin", "security"}, environmentEnvs(identity, "sandbox", false))
+		got, err := environmentEnvs(identity, "sandbox", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin", "security"}, got)
 		assert.Equal(t, []string{"admin", "sandbox", "security"}, identity, "元の一覧を書き換えない")
+	})
+
+	t.Run("同じ env が重複していても、すべて外す", func(t *testing.T) {
+		t.Parallel()
+		got, err := environmentEnvs([]string{"sandbox", "admin", "sandbox"}, "sandbox", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin"}, got)
 	})
 
 	t.Run("検証の器の root が在れば、そのまま返す", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"admin", "sandbox"}, environmentEnvs([]string{"admin", "sandbox"}, "sandbox", true))
+		got, err := environmentEnvs([]string{"admin", "sandbox"}, "sandbox", true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin", "sandbox"}, got)
+	})
+
+	t.Run("検証の器の root が在るのに、その env の deployment-identity が無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, err := environmentEnvs([]string{"admin"}, "sandbox", true)
+		require.ErrorIs(t, err, errValidationRoot)
+		assert.Contains(t, err.Error(), "env/sandbox/identity")
 	})
 
 	t.Run("validation が無ければ、どの env も外さない", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"admin", "security"}, environmentEnvs([]string{"admin", "security"}, "", false))
+		got, err := environmentEnvs([]string{"admin", "security"}, "", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin", "security"}, got)
 	})
 }

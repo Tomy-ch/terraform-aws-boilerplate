@@ -38,6 +38,7 @@ var identitySuffixes = func() []string {
 var (
 	errTerraform           = xerrors.New("Terraform のソースから deployment-identity の env を読めません")
 	errNoIdentityRoot      = xerrors.New("deployment-identity を呼ぶ root が1件もありません")
+	errValidationRoot      = xerrors.New("検証の器の env の root が在るのに、その env の deployment-identity を呼ぶ module がありません")
 	errEnvironmentMismatch = xerrors.New("environment の宣言が deployment-identity の信頼条件と一致しません")
 	errDeployMismatch      = xerrors.New("branches.json のデプロイブランチが deployment-identity の env と一致しません")
 )
@@ -162,20 +163,32 @@ func hasIdentityRoot(root, env string) (bool, error) {
 	if err != nil {
 		return false, xerrors.Wrapf(err, "%s の読み取り", dir)
 	}
+	found := false
 	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".tf") {
-			return true, nil
+		switch name := e.Name(); {
+		case strings.HasSuffix(name, ".tf.json"):
+			return false, xerrors.Wrapf(errTerraform, "%s: JSON の構成は読みません", filepath.Join(dir, name))
+		case !strings.HasSuffix(name, ".tf"):
+		case e.Type()&fs.ModeSymlink != 0:
+			return false, xerrors.Wrapf(errTerraform, "%s: symlink は読みません", filepath.Join(dir, name))
+		case e.Type().IsRegular():
+			found = true
 		}
 	}
-	return false, nil
+	return found, nil
 }
 
 // environmentEnvs は、environment の宣言を求める env を返します。検証の器の env は、root が無い間は外す。
-func environmentEnvs(identity []string, validation string, hasRoot bool) []string {
+// root が在るのに、その env の deployment-identity をどの root も呼ばなければ失敗する —— sandbox への apply の
+// context だけを求め、その environment を1つも求めない形になる。
+func environmentEnvs(identity []string, validation string, hasRoot bool) ([]string, error) {
 	if hasRoot {
-		return identity
+		if !slices.Contains(identity, validation) {
+			return nil, xerrors.Wrapf(errValidationRoot, "env/%s/identity", validation)
+		}
+		return identity, nil
 	}
-	return slices.DeleteFunc(slices.Clone(identity), func(e string) bool { return e == validation })
+	return slices.DeleteFunc(slices.Clone(identity), func(e string) bool { return e == validation }), nil
 }
 
 // checkIdentityEnvironments は、各 env について信頼条件が名指す environment がすべて宣言に在り、

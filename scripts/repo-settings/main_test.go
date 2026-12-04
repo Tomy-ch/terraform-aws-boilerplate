@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -629,6 +630,24 @@ func Test_applyOrCheck(t *testing.T) {
 			err := applyOrCheck(sandboxfixture.Write(t, bootstrapping(t)), true, &bytes.Buffer{})
 			require.ErrorIs(t, err, errEnvironmentMismatch)
 			assert.Contains(t, err.Error(), "environment sandbox-apply に当たる deployment-identity の env がありません")
+		})
+
+		t.Run("検証の器の identity が読めなければ、読めた root だけで判定せずに失敗する", func(t *testing.T) {
+			t.Parallel()
+			tree := bootstrapping(t)
+			for _, e := range sandboxEnvironments {
+				tree = tree.Replace(t, sandboxfixture.EnvironmentsFile, ",\n  { \"name\": \""+e[0]+"\", \"deploy_from\": \""+e[1]+"\", \"can_admins_bypass\": false }", "")
+			}
+			tree["env/sandbox/identity"] = ""
+			err := applyOrCheck(sandboxfixture.Write(t, tree), true, &bytes.Buffer{})
+			require.ErrorIs(t, err, syscall.ENOTDIR)
+		})
+
+		t.Run("検証の器の root が在るのに、その env の deployment-identity をどこも呼ばなければ拒む", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New().Replace(t, sandboxfixture.SandboxIdentityRoot, "module \"deployment_identity\" {\n  source = \"../../../usecases/deployment-identity\"\n  env    = \"sandbox\"\n}\n", "terraform {\n  required_version = \">= 1.0\"\n}\n")
+			err := applyOrCheck(sandboxfixture.Write(t, tree), true, &bytes.Buffer{})
+			require.ErrorIs(t, err, errValidationRoot)
 		})
 
 		t.Run("validation を外せば、pull-requests の environment を拒む", func(t *testing.T) {

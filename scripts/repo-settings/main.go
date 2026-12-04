@@ -239,7 +239,11 @@ func readDeclarations(root string) (declarations, error) {
 	if err != nil {
 		return declarations{}, err
 	}
-	if err := checkIdentityEnvironments(environmentEnvs(identity, b.ValidationEnv(), sandbox), envs); err != nil {
+	required, err := environmentEnvs(identity, b.ValidationEnv(), sandbox)
+	if err != nil {
+		return declarations{}, err
+	}
+	if err := checkIdentityEnvironments(required, envs); err != nil {
 		return declarations{}, xerrors.Wrapf(err, "%s", environmentsFile)
 	}
 	if err := checkDeployEnvs(identity, b); err != nil {
