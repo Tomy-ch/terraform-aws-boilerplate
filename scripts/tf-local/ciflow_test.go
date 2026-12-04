@@ -77,7 +77,7 @@ func fakeFlow(t *testing.T, knobs map[string]string) (toolFunc, string) {
 	body := `#!/bin/sh
 step="$1"; k='` + k + `'
 if [ "$step" = ci-terraform-apply ] && [ -e "$k/apply.sleep" ]; then trap 'echo interrupted; exit 1' INT; fi
-echo "$step $(basename "$PWD") profile=${AWS_PROFILE:-} region=${AWS_REGION:-} init=${TF_CLI_ARGS_init:-} plan=${TF_CLI_ARGS_plan:-} show=${TF_CLI_ARGS_show:-} apply=${TF_CLI_ARGS_apply:-}" >> "$k/calls.log"
+echo "$step $(basename "$PWD") profile=${AWS_PROFILE:-} region=${AWS_REGION:-} init=${TF_CLI_ARGS_init:-} plan=${TF_CLI_ARGS_plan:-} show=${TF_CLI_ARGS_show:-} apply=${TF_CLI_ARGS_apply:-} rm=${TF_CLI_ARGS_state_rm:-} import=${TF_CLI_ARGS_import:-}" >> "$k/calls.log"
 case "$step" in
 s3api-put-object) cat input.json >> "$k/upload.log"; echo >> "$k/upload.log"; cp body.txt "$k/body.txt" ;;
 s3api-get-bucket-encryption) cat input.json >> "$k/encryption.log" ;;
@@ -1799,6 +1799,23 @@ func Test_ciApplyStep(t *testing.T) {
 		require.Error(t, f.step("ci-finish", "-state", f.state))
 		assert.Equal(t, "failure=timeout\n", readKnob(t, filepath.Dir(f.output), "output"))
 		assert.Contains(t, readKnob(t, f.k, "body.txt"), "interrupted")
+	})
+
+	t.Run("VPC BPA の create が default-state で落ちれば、診断の後に env の回復の入口を名指す", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, map[string]string{stepCIApply + ".out": diagLine(t, bpaDiag("us-west-2"), "") + "\n", stepCIApply + ".rc": "1"})
+		require.NoError(t, f.step("ci-prepare", "-mode", ciModeApply, "-project", "tabp", "-env", "admin", "-root", "identity",
+			"-profile", "p", "-base", f.base, "-header", f.header, "-state", f.state))
+		require.NoError(t, f.step("ci-init", "-state", f.state))
+		require.NoError(t, f.step("ci-plan", "-state", f.state))
+		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+		require.ErrorIs(t, f.step("ci-apply", "-state", f.state, "-timeout", "5s"), errApplyFailed)
+		out := f.stdout.String()
+		assert.Contains(t, out, "診断: kind=bpa-default-state; region=us-west-2; address=")
+		assert.Contains(t, out, "make local-bpa-reimport-admin REGIONS=us-west-2 で")
+		s, err := loadCIState(f.state)
+		require.NoError(t, err)
+		assert.Contains(t, s.Diag[len(s.Diag)-1], "make local-bpa-reimport-admin REGIONS=us-west-2 で")
 	})
 
 	t.Run("plan の入口の state は apply しない", func(t *testing.T) {
