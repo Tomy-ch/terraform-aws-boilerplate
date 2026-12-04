@@ -5,7 +5,7 @@
 メンバーアカウント（第1波は security・log-archive、第2波は dev・stg・prd）に、その identity root の前提（`state-backend` と `deployment-identity`）を置く。resource は管理アカウントの identity root（`env/admin/identity`）が、立ち上げの中のアカウントへの provider で作り、admin への昇格で CI の apply-identity の role が apply する（[organization-baseline/ADR-0203](../../usecases/organization-baseline/docs/adr/0203-member-bootstrap-read-role.md)、[deployment-identity/ADR-0201](../../usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定22）。
 
 - メンバーの provider は、apply-identity の role の session では `OrganizationAccountAccessRole` を、それ以外の session では立ち上げの読み取りの role（`/bootstrap/<project>-bootstrap-read`）を引き受ける
-- 引き受けた session の名前は `<project>-<env>-bootstrap-<apply|local|plan>` である。CloudTrail で、メンバーでの操作が CI の apply・手元の apply・plan のどれによるものかを見分ける
+- 引き受けた session の名前は `tabp-<env>-bootstrap-<apply|local|plan>` である。CloudTrail で、メンバーでの操作が CI の apply・手元の apply・plan のどれによるものかを見分ける
 - v1.0.0 まで、管理アカウントの break-glass の role の session（[`organization-baseline.md`](organization-baseline.md) の 3.14 の手元の apply）でも `OrganizationAccountAccessRole` を引き受ける。立ち上げの作成と閉じる変更を、昇格を待たずに手元から当てるためである <!-- v1.0.0 で削除: #141 -->
 - 立ち上げの中のアカウントは、`env/admin/identity/main.tf` の `bootstrapping` にあるものだけである。外したアカウントでは、SCP（`deny-bootstrap-role`）と管理アカウントの IAM の Allow の両方から引き受けが消える
 - メンバーアカウントの identity root（`env/<env>/identity`）は、立ち上げで作った構成物を `import` block で取り込む。デプロイブランチ `<env>` への昇格の merge で、その root の apply の job（`terraform-apply-<env>.yaml`）が取り込みを apply する

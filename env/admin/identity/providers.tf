@@ -13,23 +13,26 @@ data "aws_iam_session_context" "current" {
 }
 
 locals {
-  # 管理アカウントの break-glass の role は、所有者が手元から apply する session（docs/setup/organization-baseline.md 3.14）。 v1.0.0 で削除: #141
-  bootstrap_writers = [module.deployment_identity.apply_identity_role_arn, module.organization_baseline.break_glass_role_arn]
-  bootstrap_role = (
-    contains(local.bootstrap_writers, data.aws_iam_session_context.current.issuer_arn)
-    ? "role/OrganizationAccountAccessRole"
-    : "role${module.organization_baseline.bootstrap_read_role.path}${module.organization_baseline.bootstrap_read_role.name}"
-  )
-  # session の名前の末尾。CloudTrail で、メンバーでの操作がどの主体の立ち上げかを見分ける。
+  # session の発行元で、引き受ける role と session の名前の末尾を1つの判定から決める。末尾は CloudTrail で、メンバーでの
+  # 操作がどの主体の立ち上げかを見分ける。
   bootstrap_session_kind = (
     data.aws_iam_session_context.current.issuer_arn == module.deployment_identity.apply_identity_role_arn ? "apply" :
-    # 手元の apply（docs/setup/organization-baseline.md 3.14）。 v1.0.0 で削除: #141
+    # 管理アカウントの break-glass の role は、所有者が手元から apply する session（docs/setup/organization-baseline.md 3.14）。 v1.0.0 で削除: #141
     data.aws_iam_session_context.current.issuer_arn == module.organization_baseline.break_glass_role_arn ? "local" :
     "plan"
+  )
+  bootstrap_role = (
+    local.bootstrap_session_kind == "plan"
+    ? "role${module.organization_baseline.bootstrap_read_role.path}${module.organization_baseline.bootstrap_read_role.name}"
+    : "role/OrganizationAccountAccessRole"
   )
   bootstrap_role_arns = {
     for env, id in module.organization_baseline.bootstrapping_account_ids :
     env => "arn:${data.aws_partition.current.partition}:iam::${id}:${local.bootstrap_role}"
+  }
+  bootstrap_session_names = {
+    for env in keys(module.organization_baseline.bootstrapping_account_ids) :
+    env => "tabp-${env}-bootstrap-${local.bootstrap_session_kind}"
   }
 }
 
@@ -39,7 +42,7 @@ provider "aws" {
 
   assume_role {
     role_arn     = local.bootstrap_role_arns["dev"]
-    session_name = "tabp-dev-bootstrap-${local.bootstrap_session_kind}"
+    session_name = local.bootstrap_session_names["dev"]
   }
 }
 
@@ -49,7 +52,7 @@ provider "aws" {
 
   assume_role {
     role_arn     = local.bootstrap_role_arns["stg"]
-    session_name = "tabp-stg-bootstrap-${local.bootstrap_session_kind}"
+    session_name = local.bootstrap_session_names["stg"]
   }
 }
 
@@ -59,6 +62,6 @@ provider "aws" {
 
   assume_role {
     role_arn     = local.bootstrap_role_arns["prd"]
-    session_name = "tabp-prd-bootstrap-${local.bootstrap_session_kind}"
+    session_name = local.bootstrap_session_names["prd"]
   }
 }
