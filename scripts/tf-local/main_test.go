@@ -843,6 +843,8 @@ func Test_exitCode(t *testing.T) {
 		"線から辿れない HEAD":            errLocalUnreachable,
 		"break-glass でない呼び出し元":    errLocalCaller,
 		"plan の後の変化":              errLocalStale,
+		"AWS 側の BPA の反映が終わっていない":  errBPANotReady,
+		"取り込んだ BPA の state が違う":   errBPAState,
 	}
 	assert.Len(t, verdicts, len(want), "verdicts の件数が独立の一覧と合わない")
 	for name, err := range want {

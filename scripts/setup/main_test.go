@@ -83,7 +83,7 @@ func Test_entries(t *testing.T) {
 			"audit-config-replication-retry-check": nil,
 			"staging-placement-check":              nil,
 			"staging-probe": {
-				"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "config stop-configuration-recorder",
+				"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "configservice stop-configuration-recorder",
 				"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
 				"logs delete-delivery", "cloudwatch delete-alarms",
 			},
@@ -235,7 +235,7 @@ func Test_entries(t *testing.T) {
 		}, "", "organizations list-parents --child-id " + stagingAccount},
 		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return stagingWorld(t, scpDenied(t))
-		}, "tabp\n", "config stop-configuration-recorder --configuration-recorder-name tabp-staging-probe"},
+		}, "tabp\n", "configservice stop-configuration-recorder --configuration-recorder-name tabp-staging-probe"},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},

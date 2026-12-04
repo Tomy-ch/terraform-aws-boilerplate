@@ -242,8 +242,8 @@ apply を起動し、リリース線へ merge した commit はそのままそ�
 
     - 共通の ruleset は、すべての保護対象に決定21-26 の規則を課す
     - 線の ruleset は、各線と env を持たないデプロイブランチに gate を required とする
-    - env を持つデプロイブランチごとの ruleset は、決定31 の検査と、その env の plan と、線の検証を required
-      とする
+    - env を持つデプロイブランチごとの ruleset は、決定31 の検査と、その env の plan と、sandbox への apply
+      （決定33）と、線の検証を required とする
 
     どの ruleset の対象も、決定1 の宣言から生成する。
 36. env を持たないデプロイブランチには、決定31 の検査が効かない。このため線の ruleset に入れ、コードの検査を
@@ -374,7 +374,8 @@ path の skip で報告を埋める形が残る。
   ブランチが宣言の線であり、head がデフォルトブランチから到達でき、merge の結果の木が head の木と
   一致すること（決定31）
 - 整合の検査（make required-check-lint）: sandbox の apply の context を報告する job が実在し、その
-  workflow の pull_request にフィルタが無いこと（決定16・33）
+  workflow の pull_request が paths を持たず、branches を置くなら決定1 の宣言から生成した一覧であること
+  （決定16・33）
 - 整合の検査（make repo-settings-check）: 宣言の required の context が、すべて GitHub Actions の
   integration_id を持つこと（決定34）
 

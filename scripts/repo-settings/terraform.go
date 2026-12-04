@@ -174,12 +174,16 @@ func checkIdentityEnvironments(envs []string, declared []environment) error {
 
 // checkDeployEnvs は、deployment-identity の各 env にデプロイブランチが1つ在り、env を持つデプロイブランチが
 // どれも deployment-identity の env を指すことを見ます。apply の environment は env のデプロイブランチだけを許す
-// （ADR-0602 決定14）ので、それが無い env の apply はどこからも起動できない。
+// （ADR-0602 決定14）ので、それが無い env の apply はどこからも起動できない。例外は branches.json の validation が
+// 名指す検証の器の env だけで、その apply は Pull Request から起動する（ADR-0601 決定4）。
 func checkDeployEnvs(envs []string, b branches) error {
 	known := map[string]bool{}
 	var problems []string
 	for _, env := range envs {
 		known[env] = true
+		if env == b.ValidationEnv() {
+			continue
+		}
 		if _, ok := b.DeployForEnv(env); !ok {
 			problems = append(problems, "env "+env+" のデプロイブランチがありません")
 		}

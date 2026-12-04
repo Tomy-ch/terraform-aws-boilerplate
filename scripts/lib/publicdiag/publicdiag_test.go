@@ -71,6 +71,21 @@ func TestFormat(t *testing.T) {
 		assert.Equal(t, 0, masked)
 	})
 
+	t.Run("kind は閉じた語彙の語だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed"} {
+			line, masked := Format(Field{"kind", kind})
+			assert.Equal(t, "診断: kind="+kind, line)
+			assert.Equal(t, 0, masked)
+		}
+		for _, kind := range []string{"bpa-default-state-x", "bpa", "BPA-default-state"} {
+			line, masked := Format(Field{"kind", kind})
+			assert.Empty(t, line, kind)
+			assert.Equal(t, 1, masked)
+		}
+	})
+
 	t.Run("文法に当たらない値と知らない欄と重なった欄を伏せて数える", func(t *testing.T) {
 		t.Parallel()
 
