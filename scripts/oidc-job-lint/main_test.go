@@ -685,6 +685,137 @@ func Test_run(t *testing.T) {
 	})
 }
 
+func Test_checkCanonical(t *testing.T) {
+	t.Parallel()
+
+	t.Run("行の検査が読む形の workflow は違反0件", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, checkCanonical(planWorkflow))
+		assert.Empty(t, checkCanonical(applyWorkflow))
+		assert.Empty(t, checkCanonical(sandboxfixture.New()[sandboxfixture.SandboxWorkflow]))
+	})
+
+	entry := "      - run: make ci-plan-admin-identity RUNNER_MODE=host\n"
+	for name, c := range map[string]struct{ from, to, want string }{
+		"入口の step の if: をエスケープする":  {entry, entry + "        \"\\x69f\": false\n", "引用符やブロックで書かず"},
+		"入口の step の if: を明示のキーで書く": {entry, entry + "        ? if\n        : false\n", "名前の直後に : を置いて"},
+		"入口の step の if: にタグを付ける":   {entry, entry + "        !!str if: false\n", "引用符やブロックで書かず"},
+		"入口の step の if: にアンカーを付ける": {entry, entry + "        &a if: false\n", "タグやアンカーを付けずに"},
+		"入口の step の if: を引用符で書く":   {entry, entry + "        \"if\": false\n", "引用符やブロックで書かず"},
+		"資格情報の後に run: をエスケープして置く":  {entry, entry + "      - \"\\x72un\": curl x\n", "引用符やブロックで書かず"},
+		"資格情報の後に uses: をエスケープして置く": {entry, entry + "      - \"\\x75ses\": evil/x@v1\n", "引用符やブロックで書かず"},
+		"step の env: をエスケープする":     {entry, entry + "        \"\\x65nv\":\n          BASH_ENV: /tmp/x\n", "引用符やブロックで書かず"},
+		"step の env: の名前をエスケープする":  {entry, entry + "        env:\n          \"\\x50ATH\": /tmp\n", "引用符やブロックで書かず"},
+		"job の env: をエスケープする":      {"    runs-on: ubuntu-24.04\n    environment: admin-plan\n", "    runs-on: ubuntu-24.04\n    \"\\x65nv\":\n      X: y\n    environment: admin-plan\n", "引用符やブロックで書かず"},
+		"workflow の env: をエスケープする": {"permissions:\n  contents: read\n", "permissions:\n  contents: read\n\"\\x65nv\":\n  PATH: /tmp\n", "引用符やブロックで書かず"},
+		"step のキーを深い桁に置く":          {entry, "      -   run: make ci-plan-admin-identity RUNNER_MODE=host\n          if: false\n", "9 桁目に置いて"},
+		"step を `-` だけの行で始める":      {entry, "      -\n        run: make ci-plan-admin-identity RUNNER_MODE=host\n", "`      - <キー>: ` で始めて"},
+		"step の with: をフロー形式で書く":   {"        with:\n          persist-credentials: false\n", "        with: {persist-credentials: false}\n", "11 桁目に置いて"},
+		"同じ step にキーを2つ置く":         {entry, entry + "        run: curl x\n", "キー \"run\" を2つ"},
+		"job の直下のキーを深い桁に置く":        {"    runs-on: ubuntu-24.04\n    environment: admin-plan\n", "    runs-on: ubuntu-24.04\n     environment: admin-plan\n", "workflow を YAML として読めません"},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, messages(checkCanonical(replaced(t, planWorkflow, c.from, c.to))), c.want)
+		})
+	}
+
+	t.Run("CR を置けば違反", func(t *testing.T) {
+		t.Parallel()
+		got := checkCanonical(strings.Replace(planWorkflow, entry, "      - run: make ci-plan-admin-identity RUNNER_MODE=host\r        if: false\n", 1))
+		require.Len(t, got, 1)
+		assert.Contains(t, got[0].Message, "CR を置かないで")
+	})
+
+	t.Run("2つ目の文書を置けば違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, messages(checkCanonical(planWorkflow+"---\nx: y\n")), "2つ目の文書を置かないで")
+	})
+
+	t.Run("最上位が mapping でなければ違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, messages(checkCanonical("- a\n")), "最上位が mapping ではありません")
+	})
+
+	t.Run("step が mapping でなければ違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, messages(checkCanonical(replaced(t, planWorkflow, entry, "      - make\n"))), "mapping で書いてください")
+	})
+
+	t.Run("check を通して、エスケープした if: の入口の step は違反", func(t *testing.T) {
+		t.Parallel()
+		_, f := check(deployGateFile, replaced(t, planWorkflow, entry, entry+"        \"\\x69f\": false\n"), envs)
+		assert.Contains(t, messages(f), "キー \"if\" は、引用符やブロックで書かず")
+	})
+}
+
+func Test_markColumns(t *testing.T) {
+	t.Parallel()
+
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("a: 1\nb:\n  c: 2\n"), &doc))
+	top := doc.Content[0]
+
+	t.Run("決まった桁のキーは違反0件", func(t *testing.T) {
+		t.Parallel()
+		var f []lintreport.Finding
+		markColumns(top, 1, &f, formatted)
+		assert.Empty(t, f)
+	})
+
+	t.Run("違う桁のキーは違反", func(t *testing.T) {
+		t.Parallel()
+		var f []lintreport.Finding
+		markColumns(top.Content[3], 5, &f, formatted)
+		assert.Equal(t, "キー \"c\" を 5 桁目に置いてください（3 桁目）。行の検査は決まった桁で読みます\n", messages(f))
+	})
+}
+
+func Test_keyProblem(t *testing.T) {
+	t.Parallel()
+
+	keyOf := func(t *testing.T, src string) (*yaml.Node, []string) {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(src), &doc))
+		return doc.Content[0].Content[0], strings.Split(src, "\n")
+	}
+
+	for name, src := range map[string]string{
+		"素の名前":     "if: false\n",
+		"コロンの前の空白": "if : false\n",
+	} {
+		t.Run(name+"は問題なし", func(t *testing.T) {
+			t.Parallel()
+			k, lines := keyOf(t, src)
+			assert.Empty(t, keyProblem(k, lines))
+		})
+	}
+
+	for name, c := range map[string]struct{ src, want string }{
+		"エスケープ":       {"\"\\x69f\": false\n", "引用符やブロックで書かず"},
+		"引用符":         {"'if': false\n", "引用符やブロックで書かず"},
+		"明示のキー":       {"? if\n: false\n", "名前の直後に : を置いて"},
+		"行を継ぐ明示のキー":   {"? if\n  x\n: false\n", "字面どおりの名前で"},
+		"タグ":          {"!!str if: false\n", "引用符やブロックで書かず"},
+		"アンカー":        {"&a if: false\n", "タグやアンカーを付けずに"},
+		"文字列でないキー":    {"1: false\n", "タグやアンカーを付けずに"},
+		"mapping のキー": {"? {a: b}\n: c\n", "scalar で書いて"},
+	} {
+		t.Run(name+"は問題あり", func(t *testing.T) {
+			t.Parallel()
+			k, lines := keyOf(t, c.src)
+			assert.Contains(t, keyProblem(k, lines), c.want)
+		})
+	}
+
+	t.Run("読める行に無いキーは問題あり", func(t *testing.T) {
+		t.Parallel()
+		k, _ := keyOf(t, "if: false\n")
+		assert.Contains(t, keyProblem(k, nil), "読める行に")
+	})
+}
+
 func Test_readEnvironments(t *testing.T) {
 	t.Parallel()
 
@@ -837,16 +968,21 @@ func Test_check(t *testing.T) {
 		assert.Contains(t, messages(f), "job plan-admin-identity は CI の入口")
 	})
 
-	for name, c := range map[string]struct{ from, to string }{
-		"jobs: より前のトップレベルのキーの入口は違反": {"\njobs:\n", "\nx-note: make ci-apply-admin-identity\njobs:\n"},
-		"jobs: と最初の job の間の入口は違反":   {"\njobs:\n", "\njobs:\n    make ci-apply-admin-identity\n"},
-		"桁0の name: の入口も数える":         {"\njobs:\n", "\nname: make ci-apply-admin-identity\njobs:\n"},
+	for name, c := range map[string]struct{ from, to, canonical string }{
+		"jobs: より前のトップレベルのキーの入口は違反": {"\njobs:\n", "\nx-note: make ci-apply-admin-identity\njobs:\n", ""},
+		"jobs: と最初の job の間の入口は違反":   {"\njobs:\n", "\njobs:\n    make ci-apply-admin-identity\n", "workflow を YAML として読めません"},
+		"桁0の name: の入口も数える":         {"\njobs:\n", "\nname: make ci-apply-admin-identity\njobs:\n", "同じ mapping にキー \"name\" を2つ置かないでください"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
 			n, f := check(deployGateFile, strings.Replace(planWorkflow, c.from, c.to, 1), envs)
 			assert.Equal(t, 1, n)
+			if c.canonical != "" {
+				require.Len(t, f, 2, messages(f))
+				assert.Contains(t, f[0].Message, c.canonical)
+				f = f[1:]
+			}
 			require.Len(t, f, 1, messages(f))
 			assert.Regexp(t, `^CI の入口（make ci-plan-\*・ci-apply-\*・ci-unlock-\*・ci-hold-\*・ci-drift-\*）を持つ行 \d+ 件のうち 1 件を、job の行として読めません$`, f[0].Message)
 		})

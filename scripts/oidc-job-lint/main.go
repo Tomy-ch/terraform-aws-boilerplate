@@ -29,6 +29,11 @@
 //     step の env: は拒否の step と入口が読む名前（stepEnvKeys）に限り、run: を持つ step は資格情報より前の
 //     役割の拒否の step・資格情報を取る step・CI の入口に限る —— どれも
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
+//   - workflow は YAML の構造でも読み、行で読む検査が読む形と一致することを確かめる（checkCanonical）。キーは
+//     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。workflow・job・step・step の
+//     env: と with: の直下のキーは決まった桁に置き、step は `      - ` で始める。CR と2つ目の文書を置かない ——
+//     エスケープ（"\x69f"）・引用符・明示のキー・タグ・アンカーで書いたキーを、YAML は if: や run: と読み、行の
+//     検査は読まない
 //   - 拒否の step（refuse-untrusted・refuse-stale）は YAML の構造で読む。run: の値は literal の block scalar
 //     （`run: |`）で、決まった形の行だけから成る（refuse-untrusted は untrustedCompares と untrustedOptional、sandbox は
 //     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び）。env: はちょうど1つの mapping で、
@@ -534,6 +539,10 @@ func check(file, source string, envs environments) (int, []lintreport.Finding) {
 			findings = append(findings, lintreport.Finding{File: file, Line: i + 1,
 				Message: "長期のアクセスキーを参照しています。OIDC で role を assume してください（ADR-0602 決定12）"})
 		}
+	}
+	for _, f := range checkCanonical(source) {
+		f.File = file
+		findings = append(findings, f)
 	}
 	split := workflow.SplitJobs(source)
 	// attributed は、token を得うる行のうち、下で job か workflow 全体の permissions として読めた行の数。
@@ -1129,6 +1138,137 @@ func runBody(step workflow.Step, id string, finding func(int, string, ...any) li
 		}
 	}
 	return findings, body
+}
+
+// canonicalColumn は、行で読む検査が決まった桁で読む mapping のキーの桁（1 始まり）です。workflow の直下、job の
+// 直下、step の直下、step の env: と with: の直下。
+const (
+	topColumn     = 1
+	jobKeyColumn  = 5
+	stepKeyColumn = 9
+	stepSubColumn = 11
+)
+
+// checkCanonical は、workflow を YAML の構造で読み、行で読む検査が読む形と構造が一致することを検査します。キーは
+// どこでも、デコードした名前と字面が同じ素の名前で（エスケープ・引用符・明示のキー・タグ・アンカーを使わない）、
+// 同じ mapping に2つ置かない。workflow・job・step・step の env: と with: の直下のキーは決まった桁に置き、step は
+// `      - ` で始める。行で読む検査は、この形の字面を見る —— 形が違えば、YAML は if: や run: と読むのに行の検査は
+// 読まない。CR と2つ目の文書も落とす。
+func checkCanonical(source string) []lintreport.Finding {
+	finding := func(line int, format string, args ...any) lintreport.Finding {
+		return lintreport.Finding{Line: line, Message: fmt.Sprintf(format, args...)}
+	}
+	if i := strings.Index(source, "\r"); i >= 0 {
+		return []lintreport.Finding{finding(strings.Count(source[:i], "\n")+1, "workflow に CR を置かないでください。行の検査は LF で切り、YAML は CR でも切ります")}
+	}
+	dec := yaml.NewDecoder(strings.NewReader(source))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return []lintreport.Finding{finding(1, "workflow を YAML として読めません（%v）", err)}
+	}
+	var extra yaml.Node
+	if err := dec.Decode(&extra); err == nil {
+		return []lintreport.Finding{finding(extra.Line, "workflow に2つ目の文書を置かないでください")}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return []lintreport.Finding{finding(1, "workflow の最上位が mapping ではありません")}
+	}
+	lines := strings.Split(source, "\n")
+	var findings []lintreport.Finding
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		switch n.Kind {
+		case yaml.SequenceNode:
+			for _, c := range n.Content {
+				walk(c)
+			}
+		case yaml.MappingNode:
+			seen := map[string]bool{}
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k, v := n.Content[i], n.Content[i+1]
+				if problem := keyProblem(k, lines); problem != "" {
+					findings = append(findings, finding(k.Line, "キー %q は、%s。行の検査は素の名前を決まった桁で読みます", k.Value, problem))
+				}
+				if seen[k.Value] {
+					findings = append(findings, finding(k.Line, "同じ mapping にキー %q を2つ置かないでください", k.Value))
+				}
+				seen[k.Value] = true
+				walk(v)
+			}
+		}
+	}
+	top := doc.Content[0]
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		k, v := top.Content[i], top.Content[i+1]
+		if k.Value != "jobs" || v.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(v.Content); j += 2 {
+			job := v.Content[j+1]
+			if job.Kind != yaml.MappingNode {
+				continue
+			}
+			for m := 0; m+1 < len(job.Content); m += 2 {
+				jk, jv := job.Content[m], job.Content[m+1]
+				if jk.Value != "steps" || jv.Kind != yaml.SequenceNode {
+					continue
+				}
+				for _, step := range jv.Content {
+					if step.Kind != yaml.MappingNode || len(step.Content) == 0 {
+						findings = append(findings, finding(step.Line, "step は `      - <キー>: ` の mapping で書いてください"))
+						continue
+					}
+					first := step.Content[0]
+					if first.Line > len(lines) || !strings.HasPrefix(lines[first.Line-1], "      - ") {
+						findings = append(findings, finding(first.Line, "step は `      - <キー>: ` で始めてください。行の検査は step をこの形で切ります"))
+					}
+					for n := 0; n+1 < len(step.Content); n += 2 {
+						sk, sv := step.Content[n], step.Content[n+1]
+						if (sk.Value == "env" || sk.Value == "with") && sv.Kind == yaml.MappingNode {
+							markColumns(sv, stepSubColumn, &findings, finding)
+						}
+					}
+					markColumns(step, stepKeyColumn, &findings, finding)
+				}
+			}
+			markColumns(job, jobKeyColumn, &findings, finding)
+		}
+	}
+	markColumns(top, topColumn, &findings, finding)
+	walk(top)
+	return findings
+}
+
+// markColumns は、n の直下のキーが column の桁に在ることを検査します。
+func markColumns(n *yaml.Node, column int, findings *[]lintreport.Finding, finding func(int, string, ...any) lintreport.Finding) {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; k.Column != column {
+			*findings = append(*findings, finding(k.Line, "キー %q を %d 桁目に置いてください（%d 桁目）。行の検査は決まった桁で読みます", k.Value, column, k.Column))
+		}
+	}
+}
+
+// keyProblem は、mapping のキー k が素の名前でない理由を返します。素の名前なら空を返す。
+func keyProblem(k *yaml.Node, lines []string) string {
+	switch {
+	case k.Kind != yaml.ScalarNode:
+		return "scalar で書いてください"
+	case k.Style != 0:
+		return "引用符やブロックで書かず、素の名前で書いてください"
+	case k.Anchor != "" || k.Tag != "!!str":
+		return "タグやアンカーを付けずに書いてください"
+	case k.Line < 1 || k.Line > len(lines):
+		return "読める行に書いてください"
+	}
+	line := lines[k.Line-1]
+	if k.Column < 1 || k.Column > len(line) || !strings.HasPrefix(line[k.Column-1:], k.Value) {
+		return "字面どおりの名前で書いてください（明示のキーとエスケープを使わない）"
+	}
+	rest := strings.TrimLeft(line[k.Column-1+len(k.Value):], " \t")
+	if !strings.HasPrefix(rest, ":") {
+		return "名前の直後に : を置いてください"
+	}
+	return ""
 }
 
 // refusalAccountEnv は、拒否の step の env: に置いてよい、比べる値のほかの行です。run: は secret の有無だけを見る。
