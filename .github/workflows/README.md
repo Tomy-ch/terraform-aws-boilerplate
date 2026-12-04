@@ -397,7 +397,7 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 - **同じリポジトリの Pull Request は、sandbox の apply の role を assume できる。** environment は
   `refs/pull/*/merge` だけを見るので、base と head の名前を問わず、同じリポジトリのどの Pull Request の run も
   通る。workflow は Pull Request の側のものなので、拒否の step と `needs` を外した job を書ける。
-  `make oidc-job-lint` の規則は merge された木のずれにしか効かない
+  `make oidc-job-lint` の規則は merge された木のずれにしか効かない（ADR-0602 の保証しないこと。決定14）
 - **後の run に押し出された run の扱い。** 待機中に同じ group の後の run に置き換わった run は、job が作られず
   context が報告されないと見込むが、確かめていない。実行中の run を手で取り消したとき、判定の job が `always()` で
   走って失敗を報告することも確かめていない
