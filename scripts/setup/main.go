@@ -31,6 +31,10 @@
 //	break-glass-login      3.4 手順1: パスワードの無い break-glass の user に、伏せて打ち込んだパスワードを置く（-usecase）
 //	break-glass-check      3.4 の確認: パスワードと FIDO の MFA だけが在り、アクセスキーが無く、password policy が宣言どおり（-usecase）
 //	break-glass-usage-check 3.6 の忘れ: break-glass の user のサインインと role の引き受けが45日以内（-usecase）
+//	staging-placement-check 3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
+//	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
+//	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
+//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る（-usecase）
 //	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
 //
 // 入口（bootstrap の手順書。資格情報は bootstrap の一時 IAM user）:
@@ -70,6 +74,9 @@
 //	                         module の source の2つの policy.tf から読む）
 //	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
 //	                         ARN では通り、key の ARN では拒まれる
+//	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
+//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば受けの Bucket の object の保管庫の replica
+//	                         の保持が既定の保持で、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
 //	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
 //	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
 //	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
@@ -83,7 +90,7 @@
 // 終了コードは、0 が完了か確認の一致、1 が確認の NG か、実環境の状態が前提に合わず書かなかったこと（OU や
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
 // zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
-// Batch Replication の role の状態）、2 がそれ以外（引数の誤り、宣言に無い
+// Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報）、2 がそれ以外（引数の誤り、宣言に無い
 // env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
@@ -162,6 +169,8 @@ type entry struct {
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
 	// （組織の管理アカウントであることを求めない）。
 	account bool
+	// sandbox は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを書き込みの前提にするか。
+	sandbox bool
 	run     func(o options, c *client, t *terminal, org organization) error
 }
 
@@ -334,6 +343,12 @@ var entries = map[string]entry{
 			return checkAuditVault(o, c, t.out)
 		},
 	},
+	"audit-writer-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditWriter(o, c, t.out)
+		},
+	},
 	"audit-describe-key-check": {
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkAuditDescribeKey(o, c, t.out)
@@ -348,6 +363,23 @@ var entries = map[string]entry{
 		writes: []string{"s3control create-job"}, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return retryConfigReplication(o, c, t)
+		},
+	},
+	"staging-placement-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkStagingPlacement(o, c, t.out)
+		},
+	},
+	"staging-probe": {
+		writes: []string{
+			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "config stop-configuration-recorder",
+			"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
+			"logs delete-delivery", "cloudwatch delete-alarms",
+		},
+		terraform: true, sandbox: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return probeStagingPolicies(o, c, t)
 		},
 	},
 	"account-baseline-preflight-check": {
@@ -614,6 +646,8 @@ func run(args []string, out io.Writer, d deps) error {
 			check = requireBootstrapUser
 		case e.account:
 			check = requireAccountCaller
+		case e.sandbox:
+			check = func(c *client, profile string, w io.Writer) error { return requireSandboxBreakGlass(o, c, profile, w) }
 		}
 
 		if err := check(c, profile, out); err != nil {

@@ -78,15 +78,22 @@ func Test_entries(t *testing.T) {
 			"ops-resubscribe":                      {"chatbot update-slack-channel-configuration"},
 			"audit-vault-check":                    nil,
 			"audit-describe-key-check":             nil,
+			"audit-writer-check":                   nil,
 			"audit-config-replication-retry":       {"s3control create-job"},
 			"audit-config-replication-retry-check": nil,
-			"account-baseline-preflight-check":     nil,
-			"account-baseline-security-contact":    {"ssm put-parameter"},
-			"dns-delegation-values":                nil,
-			"dns-signing-check":                    nil,
-			"dns-ksk-activate":                     {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":                     {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":                     {"route53domains associate-delegation-signer-to-domain"},
+			"staging-placement-check":              nil,
+			"staging-probe": {
+				"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "config stop-configuration-recorder",
+				"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
+				"logs delete-delivery", "cloudwatch delete-alarms",
+			},
+			"account-baseline-preflight-check":  nil,
+			"account-baseline-security-contact": {"ssm put-parameter"},
+			"dns-delegation-values":             nil,
+			"dns-signing-check":                 nil,
+			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -108,7 +115,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 21, checks)
+		assert.Equal(t, 23, checks)
 	})
 
 	runs := map[string]struct {
@@ -210,6 +217,9 @@ func Test_entries(t *testing.T) {
 		"audit-vault-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, vaultResponses(t))
 		}, "", describeDeliv},
+		"audit-writer-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, writerResponses(t))
+		}, "", getRetention},
 		"audit-describe-key-check": {nil, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, describeKeyResponses(t))
 		}, "", describeKeyARN},
@@ -220,6 +230,12 @@ func Test_entries(t *testing.T) {
 				listJobs:       jobsOf(t, retryJob("j", auditRetryDescription, "Complete", "2026-11-20T00:00:00+00:00", 1, 0)),
 			})
 		}, "", listJobs},
+		"staging-placement-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		}, "", "organizations list-parents --child-id " + stagingAccount},
+		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return stagingWorld(t, scpDenied(t))
+		}, "tabp\n", "config stop-configuration-recorder --configuration-recorder-name tabp-staging-probe"},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -275,7 +291,9 @@ func Test_entries(t *testing.T) {
 		"dns-delegation-values": dnsFiles(), "dns-signing-check": dnsFiles(), "dns-ksk-activate": dnsFiles(),
 		"dns-registrar-ns": dnsFiles(), "dns-registrar-ds": dnsFiles(),
 		"audit-vault-check":                auditFiles(auditRootTF, auditPolicyTF),
+		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
+		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
 	}
 
 	runHidden := map[string]func() ([]byte, error){

@@ -516,3 +516,33 @@ func Test_client_writeIn(t *testing.T) {
 		assert.Empty(t, f.calls)
 	})
 }
+
+func Test_quietAWS(t *testing.T) {
+	t.Parallel()
+
+	t.Run("aws の失敗を code と操作の名前だけにする", func(t *testing.T) {
+		t.Parallel()
+
+		in := xerrorsWrapFailed("An error occurred (AccessDenied) when calling the ListObjectsV2 operation: on resource AWSLogs/" + auditOrgID + "/")
+		err := quietAWS("s3api list-objects-v2", in)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "aws s3api list-objects-v2: AccessDenied（ListObjectsV2）")
+		assert.NotContains(t, err.Error(), auditOrgID)
+	})
+
+	t.Run("code を読めなければ文を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		err := quietAWS("s3api list-objects-v2", xerrorsWrapFailed("AWSLogs/"+auditOrgID+"/"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "code を読めません")
+		assert.NotContains(t, err.Error(), auditOrgID)
+	})
+
+	t.Run("aws の失敗でなければそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		in := xerrors.Join(errAWSStart, xerrors.New("AWSLogs/"+auditOrgID+"/"))
+		assert.Same(t, in, quietAWS("s3api list-objects-v2", in))
+	})
+}
