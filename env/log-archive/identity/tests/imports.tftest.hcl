@@ -171,6 +171,21 @@ override_resource {
 }
 
 override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence
+  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
+}
+
+override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_policy.boundary
   values = { arn = "arn:aws:iam::111111111111:policy/mock" }
 }
@@ -193,6 +208,22 @@ override_resource {
 
 override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_read_2
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.workload_3
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read_2
+}
+
+override_resource {
+  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.audit_evidence
 }
 
 override_resource {
@@ -237,17 +268,24 @@ run "iam_import_ids" {
 
   assert {
     condition = local.attachments == {
-      manage             = "tabp-log-archive-ci-apply-identity/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-identity-manage"
-      workload           = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload"
-      workload_read      = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-read"
-      workload_2         = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-2"
-      plan_workload_read = "tabp-log-archive-ci-plan/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-read"
+      manage               = "tabp-log-archive-ci-apply-identity/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-identity-manage"
+      workload             = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload"
+      workload_read        = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-read"
+      workload_2           = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-2"
+      workload_read_2      = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-read-2"
+      workload_3           = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-3"
+      plan_workload_read   = "tabp-log-archive-ci-plan/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-read"
+      plan_workload_read_2 = "tabp-log-archive-ci-plan/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-workload-read-2"
+      audit_evidence       = "tabp-log-archive-ci-apply/arn:aws:iam::111111111111:policy/tabp-log-archive-ci-apply-audit-evidence"
     }
     error_message = "取り込む attachment の ID（role の名前と policy の ARN）が、deployment-identity の付け方と一致しません。"
   }
 
   assert {
-    condition     = local.boundary_policy_arns == { "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-log-archive-ci-boundary-ops-notification" }
+    condition = local.boundary_policy_arns == {
+      "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-log-archive-ci-boundary-ops-notification"
+      "audit-evidence"   = "arn:aws:iam::111111111111:policy/tabp-log-archive-ci-boundary-audit-evidence"
+    }
     error_message = "取り込む boundary の policy の ARN が、deployment-identity の命名と一致しません。"
   }
 
