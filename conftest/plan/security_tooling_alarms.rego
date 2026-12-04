@@ -36,6 +36,16 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-07] 宣言 security_tooling.usage_alarms.%s が、metric_filter と metric_alarm の空でない文字列を持ちません", [kind])
 }
 
+# 2つの事象が同じ address を指すと、1組の filter と alarm で2つの事象を見たことになる。
+deny contains msg if {
+	is_object(decl)
+	some k in pair_keys
+	some addr in {a | some _, v in decl; is_object(v); a := object.get(v, k, null); is_string(a)}
+	dup := sort([kind | some kind, v in decl; is_object(v); object.get(v, k, null) == addr])
+	count(dup) > 1
+	msg := sprintf("[PLAN-SECTOOL-07] 宣言 security_tooling.usage_alarms の %v が、同じ %s %s を指しています", [dup, k, addr])
+}
+
 after_of(address) := c.rc.change.after if {
 	some c in lib.changes
 	c.rc.address == address
@@ -110,4 +120,19 @@ deny contains msg if {
 	some attr in ["log_group_name", "metric_transformation", "namespace", "metric_name", "actions_enabled"]
 	unknown(v[k], attr)
 	msg := sprintf("[PLAN-SECTOOL-07] %s の %s が plan で決まりません", [v[k], attr])
+}
+
+declared_filters := {v.metric_filter | some _, v in decl; well_formed_pair(v)}
+
+# 宣言した Log Group の filter は宣言と同じ集合にする。module と宣言の両方から事象を落とす変更を、宣言の外に残る filter で捕まえる
+# ことはできないが、module にだけ事象を足して宣言を直さない変更はここで落ちる。
+deny contains msg if {
+	is_object(decl)
+	count(decl) > 0
+	some c in lib.changes
+	c.rc.type == "aws_cloudwatch_log_metric_filter"
+	is_object(c.rc.change.after)
+	object.get(c.rc.change.after, "log_group_name", null) == st.log_group_name
+	not c.rc.address in declared_filters
+	msg := sprintf("[PLAN-SECTOOL-07] 宣言した Log Group の metric filter %s が、宣言 security_tooling.usage_alarms にありません", [c.rc.address])
 }
