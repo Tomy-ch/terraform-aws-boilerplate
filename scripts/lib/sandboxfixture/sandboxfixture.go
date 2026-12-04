@@ -7,7 +7,9 @@
 // sandbox の apply の workflow（[SandboxWorkflow]）は、repo-settings が生成した行（印 `# branch-set:` の行と
 // deploy-admin.json）を生成したとおりに持つ。admin の root は、repo-settings が env を持つデプロイブランチの env を
 // deployment-identity に求めるために在り、admin の apply・plan・lock の経路は持たない —— oidc-job-lint のテストは
-// [AdminIdentityRoot] を外して読む。sandbox の lock の解除と lock を残す job は持たない。
+// [AdminIdentityRoot] を外して読む。sandbox の lock の解除の workflow（[SandboxUnlockWorkflow]）は、env を持つ
+// デプロイブランチからの手動の起動で lock を外す（ADR-0602 決定14）。sandbox の root に lock を残す job は置かない
+// （ADR-0604 決定8）。
 //
 // workflow を YAML のファイルとして置かず Go の文字列で持つのは、.github/workflows を探す走査器に拾わせないためである。
 package sandboxfixture
@@ -22,15 +24,17 @@ import (
 
 // 木の中の位置（リポジトリの直下からの path）。
 const (
-	BranchesFile        = ".github/settings/branches.json"
-	EnvironmentsFile    = ".github/settings/environments.json"
-	ChecksFile          = ".github/settings/checks.json"
-	SandboxWorkflow     = ".github/workflows/terraform-apply-sandbox.yaml"
-	AdminIdentityRoot   = "env/admin/identity/main.tf"
-	SandboxIdentityRoot = "env/sandbox/identity/main.tf"
-	SandboxWorkloadRoot = "env/sandbox/main.tf"
-	RulesetsDir         = ".github/settings/rulesets"
-	WorkflowsDir        = ".github/workflows"
+	BranchesFile     = ".github/settings/branches.json"
+	EnvironmentsFile = ".github/settings/environments.json"
+	ChecksFile       = ".github/settings/checks.json"
+	SandboxWorkflow  = ".github/workflows/terraform-apply-sandbox.yaml"
+	// SandboxUnlockWorkflow は、sandbox の root の lock を外す workflow。
+	SandboxUnlockWorkflow = ".github/workflows/terraform-unlock-sandbox.yaml"
+	AdminIdentityRoot     = "env/admin/identity/main.tf"
+	SandboxIdentityRoot   = "env/sandbox/identity/main.tf"
+	SandboxWorkloadRoot   = "env/sandbox/main.tf"
+	RulesetsDir           = ".github/settings/rulesets"
+	WorkflowsDir          = ".github/workflows"
 )
 
 // Tree は、fixture の木（リポジトリの直下からの path と内容）である。
@@ -59,8 +63,8 @@ var files = Tree{
   { "name": "sandbox-plan", "deploy_from": "protected-and-pull-requests", "can_admins_bypass": false },
   { "name": "sandbox-apply", "deploy_from": "pull-requests", "can_admins_bypass": false },
   { "name": "sandbox-apply-identity", "deploy_from": "pull-requests", "can_admins_bypass": false },
-  { "name": "sandbox-unlock-identity", "deploy_from": "deploy-branch", "can_admins_bypass": false },
-  { "name": "sandbox-unlock", "deploy_from": "deploy-branch", "can_admins_bypass": false }
+  { "name": "sandbox-unlock-identity", "deploy_from": "deploy-env-branches", "can_admins_bypass": false },
+  { "name": "sandbox-unlock", "deploy_from": "deploy-env-branches", "can_admins_bypass": false }
 ]
 `,
 	ChecksFile: `{"checks": [
@@ -495,6 +499,91 @@ jobs:
     steps:
       - name: Check the source of the deploy branch
         run: make deploy-source-check RUNNER_MODE=host
+`,
+	SandboxUnlockWorkflow: `name: Terraform Unlock sandbox
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-unlock-sandbox
+  cancel-in-progress: false
+
+jobs:
+  unlock-infra-code-gate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Detect infrastructure code
+        run: make -k infra-code-gate RUNNER_MODE=host
+
+  unlock-sandbox-identity:
+    needs: unlock-infra-code-gate
+    if: ${{ needs.unlock-infra-code-gate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: sandbox-unlock-identity
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Refuse stale commits
+        id: refuse-stale
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          test -n "$auth" || exit 1
+          echo "::add-mask::$auth"
+          head=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" \
+            | awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \
+            || exit 1
+          test "$SHA" = "$head" || exit 1
+      - uses: actions/checkout@0000000000000000000000000000000000000000
+        with:
+          persist-credentials: false
+      - name: Assume the lock-release role
+        run: make ci-aws-credentials CI_ENV=sandbox CI_ROLE=unlock-identity RUNNER_MODE=host
+      - name: Release the lock
+        run: make ci-unlock-sandbox-identity RUNNER_MODE=host
+
+  unlock-sandbox-workload:
+    needs: unlock-infra-code-gate
+    if: ${{ needs.unlock-infra-code-gate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment: sandbox-unlock
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Refuse stale commits
+        id: refuse-stale
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          test -n "$auth" || exit 1
+          echo "::add-mask::$auth"
+          head=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" \
+            | awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \
+            || exit 1
+          test "$SHA" = "$head" || exit 1
+      - uses: actions/checkout@0000000000000000000000000000000000000000
+        with:
+          persist-credentials: false
+      - name: Assume the lock-release role
+        run: make ci-aws-credentials CI_ENV=sandbox CI_ROLE=unlock RUNNER_MODE=host
+      - name: Release the lock
+        run: make ci-unlock-sandbox-workload RUNNER_MODE=host
 `,
 	AdminIdentityRoot: `module "deployment_identity" {
   source = "../../../usecases/deployment-identity"

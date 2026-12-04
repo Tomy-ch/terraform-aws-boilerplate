@@ -20,6 +20,12 @@ func isApplySuffix(suffix string) bool {
 	return roleSuffixOf(suffix, cientry.EventPush)
 }
 
+// isUnlockSuffix は、lock の解除の role の environment の接尾辞かを返します。
+func isUnlockSuffix(suffix string) bool {
+	k, ok := cientry.Lookup(cientry.Unlock)
+	return ok && (suffix == "-"+k.Role(cientry.RootIdentity) || suffix == "-"+k.Role(cientry.RootWorkload))
+}
+
 // isPullRequestSuffix は、pull_request で起動する種別の role の environment の接尾辞かを返します。
 func isPullRequestSuffix(suffix string) bool {
 	return roleSuffixOf(suffix, cientry.EventPullRequest)

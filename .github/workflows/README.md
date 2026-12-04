@@ -377,11 +377,19 @@ sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決�
   apply の job のすべてで、`make ci-needs-judge` がすべての成功を判定する。apply の job を直接 required にすると、
   `if:` が偽の skip と needs 先の失敗の skip が成功として数えられる
 - **revert・Pull Request の plan・drift・lock を残す job を置かない。** sandbox には戻す先のデプロイブランチも、
-  比べるデプロイブランチの木も無い。sandbox の state は最後に当てた Pull Request の木である。plan の
+  比べるデプロイブランチの木も無い。apply の role は Pull Request の起動でだけ引き受けるので、手動の起動で lock を
+  取る job も作れない（ADR-0604 決定8）。sandbox の state は最後に当てた Pull Request の木である。plan の
   environment（`sandbox-plan`）は宣言だけ在り、assume する job は無い
 
-`make oidc-job-lint` が apply の job の形と、sandbox の root の網羅（apply 1、Pull Request の plan 0、drift 0。
-lock の解除と lock を残す job はほかの root と同じく1つずつ）を見る。`make required-check-lint` が判定の job の形を
+- **残った lock は env を持つデプロイブランチから外す。** `terraform-unlock-sandbox.yaml` の lock の解除の job は、
+  ほかの env と同じく `workflow_dispatch` だけで起動し、`refuse-stale` で起動したブランチの先頭に限る。environment
+  （`sandbox-unlock-identity`・`sandbox-unlock`）の `deploy_from` は `deploy-env-branches` で、env を持つデプロイ
+  ブランチ（sandbox への apply を起動する Pull Request の base）だけを許す（ADR-0602 決定14）。デプロイブランチは
+  Pull Request の merge でだけ進むので、起動する workflow はレビューを経た定義である。concurrency の group は
+  sandbox の apply と分ける
+
+`make oidc-job-lint` が apply の job の形と、sandbox の root の網羅（apply 1、lock の解除 1、Pull Request の plan 0、
+drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-env-branches` の environment を使うことを見る。`make required-check-lint` が判定の job の形を
 見る（「直接 required とする context は必ず報告される」）。
 
 保証しないこと:
@@ -398,9 +406,8 @@ lock の解除と lock を残す job はほかの root と同じく1つずつ）
   required の判定に使われうる。どの run の結果が使われるかは確かめていない
 - **人の再実行での `github.actor` の値。** `refuse-untrusted` は `github.actor` と `pull_request.user.login` の
   両方を見るので、どちらの値でも Dependabot を拒む
-- **残った lock を外す経路。** 手の取り消し・timeout・ランナーの停止で state の lock file は残りうる。sandbox の
-  lock の解除の environment はデプロイブランチが無いのでパターン0件で、外す経路はまだ決まっていない。決まるまで、
-  root の網羅（lock の解除と lock を残す job を1つずつ）が sandbox の実体を止める
+- **lock を残す job による事前の評価。** sandbox の lock の解除の role は、lock が残る障害が起きるまで実物で
+  評価されない（ADR-0604 決定8）
 
 ### lock の解除の job
 

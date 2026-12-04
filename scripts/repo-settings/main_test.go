@@ -588,7 +588,7 @@ func Test_applyOrCheck(t *testing.T) {
 				Without(t, sandboxfixture.SandboxIdentityRoot).
 				Without(t, sandboxfixture.SandboxWorkloadRoot).
 				Without(t, sandboxfixture.SandboxWorkflow)
-			for _, e := range [][2]string{{"sandbox-plan", "protected-and-pull-requests"}, {"sandbox-apply", "pull-requests"}, {"sandbox-apply-identity", "pull-requests"}, {"sandbox-unlock-identity", "deploy-branch"}, {"sandbox-unlock", "deploy-branch"}} {
+			for _, e := range [][2]string{{"sandbox-plan", "protected-and-pull-requests"}, {"sandbox-apply", "pull-requests"}, {"sandbox-apply-identity", "pull-requests"}, {"sandbox-unlock-identity", "deploy-env-branches"}, {"sandbox-unlock", "deploy-env-branches"}} {
 				tree = tree.Replace(t, sandboxfixture.EnvironmentsFile, ",\n  { \"name\": \""+e[0]+"\", \"deploy_from\": \""+e[1]+"\", \"can_admins_bypass\": false }", "")
 			}
 			root := sandboxfixture.Write(t, tree)
@@ -611,7 +611,8 @@ func Test_applyOrCheck(t *testing.T) {
 			t.Parallel()
 			tree := sandboxfixture.New().
 				Replace(t, sandboxfixture.BranchesFile, ",\n  \"validation\": { \"env\": \"sandbox\" }", "").
-				Replace(t, sandboxfixture.EnvironmentsFile, "\"pull-requests\"", "\"deploy-branch\"")
+				Replace(t, sandboxfixture.EnvironmentsFile, "\"pull-requests\"", "\"deploy-branch\"").
+				Replace(t, sandboxfixture.EnvironmentsFile, "\"deploy-env-branches\"", "\"deploy-branch\"")
 			err := applyOrCheck(sandboxfixture.Write(t, tree), true, &bytes.Buffer{})
 			require.ErrorIs(t, err, errDeployMismatch)
 			assert.Contains(t, err.Error(), "env sandbox のデプロイブランチがありません")

@@ -75,7 +75,8 @@
 //     commit で make deploy-source-check を走らせる job を持ち、if: は印 `# branch-set: lines` で head の branch を線に
 //     限り、apply する木を Pull Request の head の commit で checkout し、同じ workflow に revert-plan を置かない。名前
 //     （CI_ENV が validation の env）と種類（pull-requests）の片方だけを満たす apply の job と、pull-requests の
-//     environment を使う apply でない job は違反にする（ADR-0601 決定3・4、ADR-0602 決定14）
+//     environment を使う apply でない job は違反にする（ADR-0601 決定3・4、ADR-0602 決定14）。検証の器の env の lock の
+//     解除の job は deploy_from が deploy-env-branches の environment を使い、その environment はほかの job が使わない
 //   - plan と apply と lock を残す job は lock の解除の role を取らない —— lock file を消す権限は lock の解除の job だけが持つ
 //   - drift の job（`make ci-drift-*` を持つ job。ADR-0601 決定12）は、plan の role を取り、workflow の起動が schedule と
 //     入力の無い workflow_dispatch だけで、id が refuse-off-default で if: と continue-on-error: を持たない step を資格情報より
@@ -142,7 +143,10 @@ const (
 	eventWorkflowCall = "workflow_call"
 	// deployFromPullRequests は、Pull Request の ref だけを許す environment の種類（repo-settings の宣言の値）。
 	deployFromPullRequests = "pull-requests"
-	revertPlanJob          = "revert-plan"
+	// deployFromDeployEnvBranches は、env を持つデプロイブランチだけを許す environment の種類。検証の器の env の
+	// lock の解除の job だけが使う（ADR-0602 決定14）。
+	deployFromDeployEnvBranches = "deploy-env-branches"
+	revertPlanJob               = "revert-plan"
 	// sandboxHeadSHA と sandboxBaseSHA は、sandbox の apply の workflow が checkout する commit。apply する木は Pull
 	// Request の head、make deploy-source-check の検査のコードと宣言は base のものを使う（ADR-0601 決定6、ADR-0603 決定31）。
 	sandboxHeadSHA = "${{ github.event.pull_request.head.sha }}"
@@ -743,6 +747,9 @@ func checkJob(file string, job workflow.Job, permissions []string, envs environm
 		findings = append(findings, finding(envLine, "environment %s は Pull Request の ref だけを許す（deploy_from が %s）ので、apply の job のほかは使えません", env, deployFromPullRequests))
 	case kind == cientry.Apply && named != pullRequests:
 		findings = append(findings, finding(envLine, "検証の器の env（branches.json の validation）の apply の job は deploy_from が %s の environment を使い、その environment は検証の器の env の apply の job だけが使ってください（environment %s）", deployFromPullRequests, env))
+	}
+	if deployEnvBranches := env != "" && envs.deployFrom[env] == deployFromDeployEnvBranches; deployEnvBranches != (kind == cientry.Unlock && named) {
+		findings = append(findings, finding(envLine, "検証の器の env の lock の解除の job は deploy_from が %s の environment を使い、その environment は検証の器の env の lock の解除の job だけが使ってください（environment %s）。検証の器の env はデプロイブランチを持たないので、env を持つデプロイブランチから外します", deployFromDeployEnvBranches, env))
 	}
 	sandbox := kind == cientry.Apply && named && pullRequests
 	findings = append(findings, checkRole(job, cred, role, kind, finding)...)
@@ -2917,7 +2924,8 @@ func notifiesSuccess(j workflow.Job, apply string) bool {
 // にだけ在り、各 root に、Pull Request で起動する workflow の plan の job が1つ以上、apply の job と lock の解除の job と
 // lock を残す job と drift の job がちょうど1つずつあることを検査します。検証の器の env（validation）の root は、
 // Pull Request の時点で apply し、比べるデプロイブランチの木を持たないので、Pull Request の plan の job と drift の
-// job を0件とする（apply・lock の解除・lock を残す job はほかの root と同じ）。数えるのは対象の job（assumesRole）
+// job を0件とし、apply の role を手動で引き受けられないので lock を残す job も0件とする（ADR-0604 決定8。apply と
+// lock の解除の job はほかの root と同じ）。数えるのは対象の job（assumesRole）
 // だけである。見た root の数を返し、0件なら errNoTarget にする。
 func checkRootCoverage(rootsDir, validation string, sources map[string]string) (int, []lintreport.Finding, error) {
 	var findings []lintreport.Finding
@@ -2997,7 +3005,10 @@ func checkRootCoverage(rootsDir, validation string, sources map[string]string) (
 		if n := count(cientry.Unlock, false); n != 1 {
 			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s の lock を外す job が %d 件です（1件を期待）", root, n)})
 		}
-		if n := count(cientry.Hold, false); n != 1 {
+		switch n := count(cientry.Hold, false); {
+		case sandbox && n != 0:
+			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s は検証の器の env の root なので、lock を残す job を置かないでください（%d 件）。apply の role は Pull Request の起動でだけ引き受けます（ADR-0604 決定8）", root, n)})
+		case !sandbox && n != 1:
 			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s の lock を残す job が %d 件です（1件を期待）", root, n)})
 		}
 		switch n := count(cientry.Drift, false); {

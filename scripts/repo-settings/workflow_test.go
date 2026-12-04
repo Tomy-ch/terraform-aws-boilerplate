@@ -325,6 +325,25 @@ func Test_isApplySuffix(t *testing.T) {
 	})
 }
 
+func Test_isUnlockSuffix(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]bool{"-unlock-identity": true, "-unlock": true, "-plan": false, "-apply": false, "-apply-identity": false, "-other": false, "": false}
+	for suffix, w := range want {
+		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, w, isUnlockSuffix(suffix))
+		})
+	}
+	t.Run("登録簿の role の接尾辞はどれも期待値を持つ", func(t *testing.T) {
+		t.Parallel()
+		require.NotEmpty(t, identitySuffixes)
+		for _, suffix := range identitySuffixes {
+			assert.Contains(t, want, suffix)
+		}
+	})
+}
+
 func Test_isPullRequestSuffix(t *testing.T) {
 	t.Parallel()
 

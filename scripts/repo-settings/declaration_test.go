@@ -179,9 +179,13 @@ func Test_validateEnvironments(t *testing.T) {
 			env("sandbox-plan", deployFromProtectedPR, off),
 			env("sandbox-apply", deployFromPullRequests, off),
 			env("sandbox-apply-identity", deployFromPullRequests, off),
-			env("sandbox-unlock-identity", deployFromDeployBranch, off),
-			env("sandbox-unlock", deployFromDeployBranch, off),
+			env("sandbox-unlock-identity", deployFromDeployEnvBranches, off),
+			env("sandbox-unlock", deployFromDeployEnvBranches, off),
 		}, "sandbox", nil},
+		{"検証の器の env の lock の解除がその env のデプロイブランチを許す宣言は拒む", []environment{env("sandbox-unlock", deployFromDeployBranch, off)}, "sandbox", errDeclaration},
+		{"validation が名指さない env の lock の解除は deploy-env-branches を使えない", []environment{env("admin-unlock", deployFromDeployEnvBranches, off)}, "sandbox", errDeclaration},
+		{"検証の器の env の apply は deploy-env-branches を使えない", []environment{env("sandbox-apply", deployFromDeployEnvBranches, off)}, "sandbox", errDeclaration},
+		{"deployment-identity の名前でない environment は deploy-env-branches を使えない", []environment{env("copilot", deployFromDeployEnvBranches, off)}, "sandbox", errDeclaration},
 		{"検証の器の env の apply がデプロイブランチを許す宣言は拒む", []environment{env("sandbox-apply", deployFromDeployBranch, off)}, "sandbox", errDeclaration},
 		{"検証の器の env の lock の解除は pull-requests を使えない", []environment{env("sandbox-unlock", deployFromPullRequests, off)}, "sandbox", errDeclaration},
 		{"検証の器の env の plan は pull-requests を使えない", []environment{env("sandbox-plan", deployFromPullRequests, off)}, "sandbox", errDeclaration},
@@ -221,8 +225,8 @@ func Test_requiredDeployFrom(t *testing.T) {
 		{"sandbox-apply", deployFromPullRequests, true},
 		{"sandbox-apply-identity", deployFromPullRequests, true},
 		{"sandbox-plan", deployFromProtectedPR, true},
-		{"sandbox-unlock", deployFromDeployBranch, true},
-		{"sandbox-unlock-identity", deployFromDeployBranch, true},
+		{"sandbox-unlock", deployFromDeployEnvBranches, true},
+		{"sandbox-unlock-identity", deployFromDeployEnvBranches, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -333,6 +337,13 @@ func Test_environmentPatterns(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"sandbox-apply", "sandbox-apply-identity"} {
 			assert.Equal(t, []string{pullRequestRef}, environmentPatterns(b, env(name, deployFromPullRequests)), name)
+		}
+	})
+
+	t.Run("deploy-env-branches は env を持つデプロイブランチだけに展開する", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"sandbox-unlock", "sandbox-unlock-identity"} {
+			assert.Equal(t, []string{"admin"}, environmentPatterns(b, env(name, deployFromDeployEnvBranches)), name)
 		}
 	})
 

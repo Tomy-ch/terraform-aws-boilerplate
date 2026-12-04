@@ -26,6 +26,10 @@ const (
 	// deployFromPullRequests は、Pull Request の ref だけを許す種類。検証の器の env（branches.json の validation）の
 	// apply の role の environment だけが使う（ADR-0602 決定14 の例外）。
 	deployFromPullRequests = "pull-requests"
+	// deployFromDeployEnvBranches は、env を持つデプロイブランチ（sandbox への apply を起動する Pull Request の base）
+	// だけを許す種類。検証の器の env の lock の解除の role の environment だけが使う（ADR-0602 決定14）。検証の器の
+	// env はデプロイブランチを持たず、デプロイブランチは Pull Request の merge でだけ進む。
+	deployFromDeployEnvBranches = "deploy-env-branches"
 )
 
 // pullRequestRef は、plan の environment と検証の器の apply の environment が Pull Request の job を通すために許す
@@ -87,7 +91,7 @@ func validateEnvironments(envs []environment, validation string) error {
 		seen[e.Name] = true
 		switch e.DeployFrom {
 		case deployFromProtected, deployFromProtectedPR, deployFromAny:
-		case deployFromDeployBranch, deployFromPullRequests:
+		case deployFromDeployBranch, deployFromPullRequests, deployFromDeployEnvBranches:
 			if _, ok := identityBase(e.Name); !ok {
 				return xerrors.Wrapf(errDeclaration, "environment %q は deployment-identity の env の名前ではないので deploy_from %q を使えません", e.Name, e.DeployFrom)
 			}
@@ -105,8 +109,9 @@ func validateEnvironments(envs []environment, validation string) error {
 }
 
 // requiredDeployFrom は、deployment-identity の role が名指す environment の deploy_from を返します
-// （ADR-0602 決定14）。検証の器の env（validation）の apply の role の environment だけが [deployFromPullRequests] を返し、
-// 例外は validation の名指しに限る（デプロイブランチが無いことからは決めない）。
+// （ADR-0602 決定14）。検証の器の env（validation）の apply の role の environment だけが [deployFromPullRequests] を、
+// lock の解除の role の environment だけが [deployFromDeployEnvBranches] を返し、例外は validation の名指しに限る
+// （デプロイブランチが無いことからは決めない）。
 func requiredDeployFrom(name, validation string) (string, bool) {
 	base, suffix, ok := splitIdentity(name)
 	switch {
@@ -116,6 +121,8 @@ func requiredDeployFrom(name, validation string) (string, bool) {
 		return deployFromProtectedPR, true
 	case validation != "" && base == validation && isApplySuffix(suffix):
 		return deployFromPullRequests, true
+	case validation != "" && base == validation && isUnlockSuffix(suffix):
+		return deployFromDeployEnvBranches, true
 	default:
 		return deployFromDeployBranch, true
 	}
@@ -202,6 +209,8 @@ func environmentPatterns(b branches, e environment) []string {
 		return nil
 	case deployFromPullRequests:
 		return []string{pullRequestRef}
+	case deployFromDeployEnvBranches:
+		return deployNamesByEnv(b, true)
 	case deployFromDeployBranch:
 		env, _ := identityBase(e.Name)
 		if d, ok := b.DeployForEnv(env); ok {

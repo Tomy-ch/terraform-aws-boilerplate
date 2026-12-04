@@ -150,7 +150,7 @@ func Test_run(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
 			require.NoError(t, run(sandboxArgs(t, sandboxfixture.New()), treeFiles, &out))
-			assert.Contains(t, out.String(), "ruleset の required context 4 件、検査 1 件と workflow 6 件")
+			assert.Contains(t, out.String(), "ruleset の required context 4 件、検査 1 件と workflow 7 件")
 		})
 
 		t.Run("ruleset が sandbox への apply を required とするのに報告する job が無ければ落ちる", func(t *testing.T) {

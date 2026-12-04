@@ -26,7 +26,7 @@
   [0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定33）—— 仕組みだけが在る。`repo-settings` の
   `validation` と `pull-requests`、`oidc-job-lint`・`required-check-lint` の sandbox の規則、`make ci-needs-judge` は、
   sandbox の root が無い間は実物に対象を持たず、テストの fixture に対してだけ動く。job・environment・required
-  context・lock の解除の経路の実体は、`env/sandbox/identity/` を足す #351 の変更が置き、その変更が #331 を閉じる
+  context・lock の解除の workflow の実体は、`env/sandbox/identity/` を足す #351 の変更が置き、その変更が #331 を閉じる
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 

@@ -392,19 +392,37 @@ func Test_run(t *testing.T) {
 			t.Parallel()
 			out, err := sandboxRun(t, sandboxfixture.New(), false)
 			require.NoError(t, err)
-			assert.Contains(t, out, "job 2 件")
+			assert.Contains(t, out, "job 4 件")
 		})
 
-		t.Run("root の網羅は sandbox の root の lock の解除と lock を残す job だけを欠く", func(t *testing.T) {
+		t.Run("root の網羅は sandbox の root に apply と lock の解除の job を1つずつ持ち、lock を残す job を持たずに違反0件", func(t *testing.T) {
 			t.Parallel()
 			out, err := sandboxRun(t, sandboxfixture.New(), true)
+			require.NoError(t, err)
+			assert.Contains(t, out, "root 2 件")
+		})
+
+		t.Run("sandbox の lock の解除の workflow が無ければ違反", func(t *testing.T) {
+			t.Parallel()
+			out, err := sandboxRun(t, sandboxfixture.New().Without(t, sandboxfixture.SandboxUnlockWorkflow), true)
 			require.ErrorIs(t, err, errViolations)
-			assert.Contains(t, out, "4 件の違反")
 			for _, root := range []string{"sandbox-identity", "sandbox-workload"} {
 				assert.Contains(t, out, "root "+root+" の lock を外す job が 0 件です")
-				assert.Contains(t, out, "root "+root+" の lock を残す job が 0 件です")
 			}
+			assert.NotContains(t, out, "lock を残す job")
 		})
+
+		for name, c := range map[string]struct{ from, to, want string }{
+			"lock の解除の environment をその env のデプロイブランチの種類にする": {"\"sandbox-unlock\", \"deploy_from\": \"deploy-env-branches\"", "\"sandbox-unlock\", \"deploy_from\": \"deploy-branch\"", "検証の器の env の lock の解除の job は deploy_from が deploy-env-branches の environment を使い"},
+			"apply の environment を deploy-env-branches にする": {"\"sandbox-apply\", \"deploy_from\": \"pull-requests\"", "\"sandbox-apply\", \"deploy_from\": \"deploy-env-branches\"", "検証の器の env の lock の解除の job は deploy_from が deploy-env-branches の environment を使い"},
+		} {
+			t.Run(name+"なら違反", func(t *testing.T) {
+				t.Parallel()
+				out, err := sandboxRun(t, sandboxfixture.New().Replace(t, sandboxfixture.EnvironmentsFile, c.from, c.to), false)
+				require.ErrorIs(t, err, errViolations)
+				assert.Contains(t, out, c.want)
+			})
+		}
 
 		t.Run("sandbox の root が在るのに sandbox の apply の job が無ければ違反", func(t *testing.T) {
 			t.Parallel()
@@ -5431,32 +5449,33 @@ func Test_checkRootCoverage(t *testing.T) {
 	four := []string{"admin-identity", "admin-workload", "security-identity", "security-workload"}
 	dirs := []string{"admin/identity", "admin", "security/identity", "security"}
 
-	t.Run("検証の器の env の root は Pull Request の plan と drift の job を持たずに違反0件", func(t *testing.T) {
+	t.Run("検証の器の env の root は Pull Request の plan と drift と lock を残す job を持たずに違反0件", func(t *testing.T) {
 		t.Parallel()
 		jobs := rootJobs("sandbox-identity")
 		jobs[deployGateFile] = strings.Replace(jobs[deployGateFile], "make ci-plan-sandbox-identity", "echo", 1)
 		jobs["drift.yaml"] = strings.Replace(jobs["drift.yaml"], "make ci-drift-sandbox-identity", "echo", 1)
+		jobs["hold.yaml"] = strings.Replace(jobs["hold.yaml"], "make ci-hold-sandbox-identity", "echo", 1)
 		_, findings, err := checkRootCoverage(rootsWith(t, "sandbox/identity"), "sandbox", jobs)
 		require.NoError(t, err)
 		assert.Empty(t, messages(findings))
 	})
 
-	t.Run("検証の器の env の root に Pull Request の plan と drift の job があれば違反", func(t *testing.T) {
+	t.Run("検証の器の env の root に Pull Request の plan と lock を残す job と drift の job があれば違反", func(t *testing.T) {
 		t.Parallel()
 		_, findings, err := checkRootCoverage(rootsWith(t, "sandbox/identity"), "sandbox", rootJobs("sandbox-identity"))
 		require.NoError(t, err)
 		assert.Equal(t, "root sandbox-identity は検証の器の env の root なので、Pull Request で plan する job を置かないでください（1 件）。apply の job が当てる commit で plan し直します\n"+
+			"root sandbox-identity は検証の器の env の root なので、lock を残す job を置かないでください（1 件）。apply の role は Pull Request の起動でだけ引き受けます（ADR-0604 決定8）\n"+
 			"root sandbox-identity は検証の器の env の root なので、drift を検出する job を置かないでください（1 件）。比べるデプロイブランチの木がありません（ADR-0601 決定12）\n", messages(findings))
 	})
 
-	t.Run("検証の器の env の root も apply・lock の解除・lock を残す job を1つずつ要る", func(t *testing.T) {
+	t.Run("検証の器の env の root も apply と lock の解除の job を1つずつ要り、lock を残す job は要らない", func(t *testing.T) {
 		t.Parallel()
 		jobs := map[string]string{deployGateFile: "on:\n  pull_request:\njobs:\n"}
 		_, findings, err := checkRootCoverage(rootsWith(t, "sandbox"), "sandbox", jobs)
 		require.NoError(t, err)
 		assert.Equal(t, "root sandbox-workload を apply する job が 0 件です（1件を期待）\n"+
-			"root sandbox-workload の lock を外す job が 0 件です（1件を期待）\n"+
-			"root sandbox-workload の lock を残す job が 0 件です（1件を期待）\n", messages(findings))
+			"root sandbox-workload の lock を外す job が 0 件です（1件を期待）\n", messages(findings))
 	})
 
 	// 例外は validation の名指しから決める。名指しが無ければ、同じ名前の root にもほかの root と同じ規則が掛かる。
