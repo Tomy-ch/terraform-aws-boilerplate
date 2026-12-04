@@ -11,6 +11,9 @@ on:
       - 'admin'
       - 'security'
       - 'log-archive'
+      - 'production'
+      - 'staging'
+      - 'develop'
 
 permissions:
   contents: read
