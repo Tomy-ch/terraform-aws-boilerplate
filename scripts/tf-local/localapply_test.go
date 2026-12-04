@@ -648,6 +648,20 @@ func Test_localTreeStep(t *testing.T) {
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("管理アカウントの identity root が検証の器の env を手放せば、git を起動せずに errLocalValidation", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, nil)
+			prepare(f, ciModeLocal)
+			writeRepo(t, f.d.root, map[string]string{
+				branchdecl.File:                strings.Replace(branchesOK, `"lines"`, `"validation": {"env": "sandbox"}, "lines"`, 1),
+				"env/sandbox/identity/main.tf": "module \"state_backend\" {}\n",
+				"env/admin/identity/main.tf":   "removed {\n  from = module.state_backend_sandbox\n\n  lifecycle {\n    destroy = false\n  }\n}\n",
+			})
+			require.ErrorIs(t, f.step("local-tree", "-state", f.state), errLocalValidation)
+			assert.NotContains(t, f.calls(), "git-")
+			assert.Empty(t, f.localState().Commit)
+		})
+
 		t.Run("state の root の名前が <env>-<root> の形でなければ、git を起動せずに errCIState", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, nil)

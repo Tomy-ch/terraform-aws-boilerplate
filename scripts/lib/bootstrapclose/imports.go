@@ -46,15 +46,32 @@ type planState struct {
 		Address string `json:"address"`
 		Mode    string `json:"mode"`
 		Change  struct {
-			Actions []string `json:"actions"`
+			Actions   []string        `json:"actions"`
+			Importing json.RawMessage `json:"importing"`
 		} `json:"change"`
 	} `json:"resource_changes"`
 }
 
+// parsePlan は plan の JSON を読む。prior_state が state の resource を持たないのに、resource_changes が取り込みでない既存の
+// resource の操作（no-op・update・delete）を持てば、prior_state を読めていないので ErrInput —— 読めなかった state を空の
+// state と読むと、判定が何も見ずに通る。
 func parsePlan(plan []byte) (planState, error) {
 	var p planState
 	if err := json.Unmarshal(plan, &p); err != nil || p.ResourceChanges == nil {
 		return planState{}, xerrors.Wrapf(ErrInput, "plan の JSON の resource_changes を読めません")
+	}
+	if len(p.priorManaged()) > 0 {
+		return p, nil
+	}
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode != "managed" || len(rc.Change.Importing) > 0 {
+			continue
+		}
+		for _, a := range rc.Change.Actions {
+			if a == "no-op" || a == "update" || a == "delete" {
+				return planState{}, xerrors.Wrapf(ErrInput, "plan の JSON の prior_state に resource がありませんが、resource_changes の %s が既存の resource の操作（%s）です", rc.Address, a)
+			}
+		}
 	}
 
 	return p, nil
@@ -243,7 +260,8 @@ func CheckImports(fsys fs.FS, plan []byte, d Decl) ([]string, error) {
 
 // CheckFirstImport は、メンバーの identity root の plan（JSON）を確かめる。state が bootstrap の構成物の resource を1件も
 // 持たない（取り込みの前）なら、plan は作成も削除も含んではならない。取り込みの書き漏れは、既に在る構成物の作成になる。
-// state が構成物を持てば何も求めない。返す文は件数だけを持つ。
+// state が構成物を1件でも持てば何も求めない —— 取り込みが途中で落ちた後の作成は見ない（ADR-0604 決定6 の字義）。
+// 返す文は件数だけを持つ。
 func CheckFirstImport(plan []byte, d Decl) ([]string, error) {
 	p, err := parsePlan(plan)
 	if err != nil {

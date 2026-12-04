@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// prior は、prior_state に addresses を持つ plan の JSON。changes は resource_changes の操作の並び。
+// prior は、prior_state に addresses を持つ plan の JSON。changes は resource_changes の change の並び。
 func prior(addresses []string, changes ...string) []byte {
 	res := make([]string, 0, len(addresses))
 	for _, a := range addresses {
@@ -18,7 +18,7 @@ func prior(addresses []string, changes ...string) []byte {
 	}
 	rc := make([]string, 0, len(changes))
 	for _, c := range changes {
-		rc = append(rc, `{"address": "x.y", "mode": "managed", "change": {"actions": `+c+`}}`)
+		rc = append(rc, `{"address": "x.y", "mode": "managed", "change": `+c+`}`)
 	}
 	state := ""
 	if addresses != nil {
@@ -90,6 +90,32 @@ func TestCheckImports(t *testing.T) {
 		assert.Empty(t, lines)
 	})
 
+	t.Run("メンバーの identity root が1つも無ければ、メンバーの構成物があっても何も求めない", func(t *testing.T) {
+		t.Parallel()
+		fsys := fstest.MapFS{"env/admin/identity/main.tf": {Data: []byte("module \"state_backend\" {}\n")}}
+		lines, err := CheckImports(fsys, prior(state), decl)
+		require.NoError(t, err)
+		assert.Empty(t, lines)
+	})
+
+	t.Run("2つの env がともに欠ければ、env ごとに挙げる", func(t *testing.T) {
+		t.Parallel()
+		fsys := importsRepo("")
+		fsys["env/log-archive/identity/main.tf"] = &fstest.MapFile{Data: []byte("module \"state_backend\" {}\n")}
+		_, err := CheckImports(fsys, prior(append(state, "module.state_backend_log_archive.aws_kms_key.this")), decl)
+		require.ErrorIs(t, err, ErrImports)
+		assert.Contains(t, err.Error(), "log-archive の module.state_backend.aws_kms_key.this; sandbox の ")
+	})
+
+	t.Run("別の env の import にだけ在る構成物は、その env の取り込みに数えない", func(t *testing.T) {
+		t.Parallel()
+		fsys := importsRepo(importsSandbox)
+		fsys["env/log-archive/identity/main.tf"] = &fstest.MapFile{Data: []byte("module \"state_backend\" {}\n")}
+		_, err := CheckImports(fsys, prior([]string{"module.state_backend_log_archive.module.s3.aws_s3_bucket.this"}), decl)
+		require.ErrorIs(t, err, ErrImports)
+		assert.Contains(t, err.Error(), "log-archive の module.state_backend.module.s3.aws_s3_bucket.this")
+	})
+
 	t.Run("state が空なら何も求めない", func(t *testing.T) {
 		t.Parallel()
 		lines, err := CheckImports(importsRepo(""), prior(nil), decl)
@@ -107,6 +133,7 @@ func TestCheckImports(t *testing.T) {
 		t.Parallel()
 		_, err := CheckImports(importsRepo("import {\n  id = \"b\"\n}\n"), prior(state), decl)
 		require.ErrorIs(t, err, ErrInput)
+		assert.Contains(t, err.Error(), "env/sandbox/identity/imports.tf:1: import block の to がありません")
 	})
 }
 
@@ -115,34 +142,34 @@ func TestCheckFirstImport(t *testing.T) {
 
 	t.Run("state が空で、取り込みと変更だけなら通る", func(t *testing.T) {
 		t.Parallel()
-		lines, err := CheckFirstImport(prior(nil, `["no-op"]`, `["update"]`), decl)
+		lines, err := CheckFirstImport(prior(nil, `{"actions": ["no-op"], "importing": {"id": "i"}}`, `{"actions": ["update"], "importing": {"id": "i"}}`), decl)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"state に bootstrap の構成物がありません（取り込みの前）。作成 0 件、削除 0 件"}, lines)
 	})
 
 	t.Run("state が空で作成を含めば落ちる", func(t *testing.T) {
 		t.Parallel()
-		_, err := CheckFirstImport(prior(nil, `["no-op"]`, `["create"]`), decl)
+		_, err := CheckFirstImport(prior(nil, `{"actions": ["no-op"], "importing": {"id": "i"}}`, `{"actions": ["create"]}`), decl)
 		require.ErrorIs(t, err, ErrFirstImport)
 		assert.Contains(t, err.Error(), "作成 1 件、削除 0 件")
 	})
 
 	t.Run("state が空で作り直しを含めば、作成と削除に数えて落ちる", func(t *testing.T) {
 		t.Parallel()
-		_, err := CheckFirstImport(prior(nil, `["delete", "create"]`), decl)
+		_, err := CheckFirstImport(prior(nil, `{"actions": ["delete", "create"], "importing": {"id": "i"}}`), decl)
 		require.ErrorIs(t, err, ErrFirstImport)
 		assert.Contains(t, err.Error(), "作成 1 件、削除 1 件")
 	})
 
 	t.Run("state が bootstrap でない resource だけを持てば、取り込みの前として作成を拒む", func(t *testing.T) {
 		t.Parallel()
-		_, err := CheckFirstImport(prior([]string{"module.other.aws_s3_bucket.this"}, `["create"]`), decl)
+		_, err := CheckFirstImport(prior([]string{"module.other.aws_s3_bucket.this"}, `{"actions": ["create"]}`), decl)
 		require.ErrorIs(t, err, ErrFirstImport)
 	})
 
 	t.Run("state が bootstrap の構成物を持てば、作成を含んでも何も求めない", func(t *testing.T) {
 		t.Parallel()
-		lines, err := CheckFirstImport(prior([]string{`module.deployment_identity.module.github_oidc.aws_iam_role.this["plan"]`}, `["create"]`), decl)
+		lines, err := CheckFirstImport(prior([]string{`module.deployment_identity.module.github_oidc.aws_iam_role.this["plan"]`}, `{"actions": ["create"]}`), decl)
 		require.NoError(t, err)
 		assert.Empty(t, lines)
 	})
@@ -152,10 +179,44 @@ func TestCheckFirstImport(t *testing.T) {
 		_, err := CheckFirstImport([]byte(`{"prior_state": {}}`), decl)
 		require.ErrorIs(t, err, ErrInput)
 	})
+
+	t.Run("data の読み取りは作成に数えない", func(t *testing.T) {
+		t.Parallel()
+		lines, err := CheckFirstImport([]byte(`{"resource_changes": [{"address": "data.aws_region.this", "mode": "data", "change": {"actions": ["create"]}}]}`), decl)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"state に bootstrap の構成物がありません（取り込みの前）。作成 0 件、削除 0 件"}, lines)
+	})
+
+	t.Run("prior_state が無いのに、取り込みでない既存の resource の変更があれば、state を読めていないとして読めない", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckFirstImport(prior(nil, `{"actions": ["update"]}`), decl)
+		require.ErrorIs(t, err, ErrInput)
+		assert.Contains(t, err.Error(), "x.y が既存の resource の操作（update）")
+	})
 }
 
 func Test_parsePlan(t *testing.T) {
 	t.Parallel()
+
+	for _, action := range []string{"no-op", "update", "delete"} {
+		t.Run("prior_state が無いのに、取り込みでない "+action+" があれば読めない", func(t *testing.T) {
+			t.Parallel()
+			_, err := parsePlan(prior(nil, `{"actions": ["`+action+`"]}`))
+			require.ErrorIs(t, err, ErrInput)
+		})
+	}
+
+	t.Run("prior_state が無くても、取り込みと作成だけなら読める", func(t *testing.T) {
+		t.Parallel()
+		_, err := parsePlan(prior(nil, `{"actions": ["no-op"], "importing": {"id": "i"}}`, `{"actions": ["create"]}`))
+		require.NoError(t, err)
+	})
+
+	t.Run("prior_state に resource が在れば、変更の種類を問わず読める", func(t *testing.T) {
+		t.Parallel()
+		_, err := parsePlan(prior([]string{"a.b"}, `{"actions": ["update"]}`))
+		require.NoError(t, err)
+	})
 
 	t.Run("resource_changes が無ければ読めない", func(t *testing.T) {
 		t.Parallel()
@@ -276,6 +337,24 @@ func TestReadImports(t *testing.T) {
 		}, got)
 	})
 
+	t.Run(".tf の名前のディレクトリと .tf でないファイルは読まない", func(t *testing.T) {
+		t.Parallel()
+		fsys := importsRepo(importsSandbox)
+		fsys["env/sandbox/identity/x.tf/main.tf"] = &fstest.MapFile{Data: []byte("import {\n")}
+		fsys["env/sandbox/identity/x.tf.json/main.tf"] = &fstest.MapFile{Data: []byte("import {\n")}
+		fsys["env/sandbox/identity/README.md"] = &fstest.MapFile{Data: []byte("import {\n")}
+		got, err := ReadImports(fsys, "sandbox")
+		require.NoError(t, err)
+		assert.Len(t, got, 2)
+	})
+
+	t.Run("import block の無い root は空を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := ReadImports(importsRepo(""), "sandbox")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
 	t.Run("identity root が無ければ読めない", func(t *testing.T) {
 		t.Parallel()
 		_, err := ReadImports(importsRepo(""), "dev")
@@ -309,6 +388,8 @@ func Test_readImportFile(t *testing.T) {
 		"HCL として読めない":           "import {\n",
 		"to が無い":                "import {\n  id = \"i\"\n}\n",
 		"行頭の import { と読んだ数が違う": "locals {\n  x = <<EOT\nimport {\nEOT\n}\n",
+		"字下げした import {":        "  import {\n    to = module.x.a.b\n    id = \"i\"\n  }\n",
+		"ラベルの付いた import":        "import \"x\" {\n  to = module.x.a.b\n  id = \"i\"\n}\n",
 	} {
 		t.Run(name+"なら読めない", func(t *testing.T) {
 			t.Parallel()

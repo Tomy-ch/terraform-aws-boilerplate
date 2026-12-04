@@ -1089,7 +1089,7 @@ func ciCloseManagement(fsys fs.FS, root string, decl bootstrapclose.Decl, target
 // managementContexts は、管理アカウントのデプロイブランチの ruleset の宣言が required とする context です。検証の器の env を
 // 手放す Target が無ければ読まない。
 func managementContexts(root string, decl bootstrapclose.Decl, targets []bootstrapclose.Target, b branchdecl.Branches) ([]string, error) {
-	if len(bootstrapclose.ForEnv(targets, b.ValidationEnv())) == 0 || b.ValidationEnv() == "" {
+	if b.ValidationEnv() == "" || len(bootstrapclose.ForEnv(targets, b.ValidationEnv())) == 0 {
 		return nil, nil
 	}
 	dep, ok := b.DeployForEnv(decl.ManagementEnv)

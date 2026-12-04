@@ -179,6 +179,24 @@ func closeRepo(t *testing.T, body string) string {
 	return root
 }
 
+// memberFlow は、メンバーの env の root（env/<env>/<root>）を base に持ち、その env の state の鍵の alias を引ける flow。
+func memberFlow(t *testing.T, env, root string) *flow {
+	t.Helper()
+	f := newFlow(t, map[string]string{
+		stepListAliases + ".out": aliasesJSON(managedAlias, aliasEntry("alias/tabp-"+env+"-tfstate", "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-"+env+"-tfstate", stateKeyID)),
+	})
+	dir := filepath.Join(f.base, "env", env)
+	if root == "identity" {
+		dir = filepath.Join(dir, "identity")
+	}
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for name, text := range map[string]string{"backend.tf": backendOK, "providers.tf": providersOK} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600))
+	}
+	f.state = filepath.Join(filepath.Dir(f.state), env+"-"+root+".json")
+	return f
+}
+
 func slicesDeletePrefix(env []string, prefix string) []string {
 	out := env[:0:0]
 	for _, kv := range env {
@@ -798,15 +816,26 @@ func Test_ciPrepareState(t *testing.T) {
 
 	t.Run("メンバーの identity root の apply は、立ち上げを閉じる順序の段を要る", func(t *testing.T) {
 		t.Parallel()
-		f := newFlow(t, nil)
-		s, _ := ciPrepareState(f.d, &bytes.Buffer{}, ciModeApply, "tabp", "sandbox", "identity", "p", f.base, f.header, f.state)
+		f := memberFlow(t, "sandbox", "identity")
+		s, err := ciPrepareState(f.d, &bytes.Buffer{}, ciModeApply, "tabp", "sandbox", "identity", "p", f.base, f.header, f.state)
+		require.NoError(t, err)
 		assert.True(t, s.Close)
 	})
 
 	t.Run("管理アカウントの identity root の apply は、立ち上げを閉じる順序の段を要らない", func(t *testing.T) {
 		t.Parallel()
 		f := newFlow(t, nil)
-		s, _ := ciPrepareState(f.d, &bytes.Buffer{}, ciModeApply, "tabp", "admin", "identity", "p", f.base, f.header, f.state)
+		s, err := ciPrepareState(f.d, &bytes.Buffer{}, ciModeApply, "tabp", "admin", "identity", "p", f.base, f.header, f.state)
+		require.NoError(t, err)
+		assert.False(t, s.Close)
+	})
+
+	t.Run("workload root の apply は root の宣言を読まない", func(t *testing.T) {
+		t.Parallel()
+		f := memberFlow(t, "sandbox", "workload")
+		require.NoError(t, os.Remove(filepath.Join(f.d.root, bootstrapclose.DeclFile)))
+		s, err := ciPrepareState(f.d, &bytes.Buffer{}, ciModeApply, "tabp", "sandbox", "workload", "p", f.base, f.header, f.state)
+		require.NoError(t, err)
 		assert.False(t, s.Close)
 	})
 
@@ -1596,6 +1625,17 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n", out.String())
 	})
 
+	t.Run("管理アカウントの plan は、取り込みの行と手放す env の行を、この順に出す", func(t *testing.T) {
+		t.Parallel()
+		statePath, d := closeState(t, "admin-identity", closeRemoved, adminPlan, nil)
+		require.NoError(t, os.WriteFile(filepath.Join(d.root, "env", "log-archive", "identity", "imports.tf"), []byte("import {\n  to = module.state_backend.module.s3.aws_s3_bucket.this\n  id = \"b\"\n}\n"), 0o600))
+		var out bytes.Buffer
+		_, err := ciRunBootstrapClose(load(t, statePath), d, &out)
+		require.NoError(t, err)
+		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n"+
+			"log-archive のメンバーの plan は検査 terraform-plan-log-archive で gate に数えられます（env/admin/identity/main.tf）\n", out.String())
+	})
+
 	t.Run("管理アカウントの plan の JSON を読めなければ読めない", func(t *testing.T) {
 		t.Parallel()
 		statePath, d := closeState(t, "admin-identity", "", `{`, nil)
@@ -1854,6 +1894,37 @@ func Test_stringList_Set(t *testing.T) {
 
 func Test_ciApplyStep(t *testing.T) {
 	t.Parallel()
+
+	t.Run("立ち上げを閉じる順序の段を通ったメンバーの apply の入口は、その plan を apply して終わる", func(t *testing.T) {
+		t.Parallel()
+		f := memberFlow(t, "log-archive", "identity")
+		require.NoError(t, f.step("ci-prepare", "-mode", ciModeApply, "-project", "tabp", "-env", "log-archive", "-root", "identity",
+			"-profile", "p", "-base", f.base, "-header", f.header, "-state", f.state))
+		require.NoError(t, f.step("ci-init", "-state", f.state))
+		require.NoError(t, f.step("ci-plan", "-state", f.state))
+		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+		require.NoError(t, f.step("ci-bootstrap-close", "-state", f.state))
+		require.NoError(t, f.step("ci-apply", "-state", f.state, "-timeout", "5s"))
+		require.NoError(t, f.step("ci-upload", "-state", f.state))
+		require.NoError(t, f.step("ci-finish", "-state", f.state))
+		assert.Contains(t, f.calls(), stepCIApply)
+	})
+
+	t.Run("メンバーの apply の入口で立ち上げを閉じる順序の段が走らなければ、apply せず finish がその段で落とす", func(t *testing.T) {
+		t.Parallel()
+		f := memberFlow(t, "log-archive", "identity")
+		require.NoError(t, f.step("ci-prepare", "-mode", ciModeApply, "-project", "tabp", "-env", "log-archive", "-root", "identity",
+			"-profile", "p", "-base", f.base, "-header", f.header, "-state", f.state))
+		require.NoError(t, f.step("ci-init", "-state", f.state))
+		require.NoError(t, f.step("ci-plan", "-state", f.state))
+		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+		require.NoError(t, f.step("ci-apply", "-state", f.state, "-timeout", "5s"))
+		_ = f.step("ci-upload", "-state", f.state)
+		err := f.step("ci-finish", "-state", f.state)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "失敗の段: "+stageClose)
+		assert.NotContains(t, f.calls(), stepCIApply)
+	})
 
 	t.Run("立ち上げを閉じる順序の段を要る入口は、その段が終わっていなければ apply しない", func(t *testing.T) {
 		t.Parallel()
@@ -2436,6 +2507,19 @@ func Test_managementContexts(t *testing.T) {
 		_, err := managementContexts(write(t, nil), closeDecl, sandboxTargets, b)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "admin のデプロイブランチがありません")
+	})
+
+	t.Run("ruleset の置き場に宣言が1つも無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, err := managementContexts(write(t, nil), closeDecl, sandboxTargets, sandbox)
+		require.ErrorIs(t, err, requiredchecks.ErrNone)
+	})
+
+	t.Run("管理アカウントのデプロイブランチの ruleset が無ければ空を返す（後段が数えられないとして落とす）", func(t *testing.T) {
+		t.Parallel()
+		got, err := managementContexts(write(t, map[string]string{"deploy-security.json": ruleset("deploy-security", "sandbox-apply")}), closeDecl, sandboxTargets, sandbox)
+		require.NoError(t, err)
+		assert.Empty(t, got)
 	})
 
 	t.Run("ruleset の宣言を読めなければ失敗する", func(t *testing.T) {
