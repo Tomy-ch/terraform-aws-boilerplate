@@ -398,9 +398,11 @@ test_violation_break_glass_in_root_without_the_exception if {
 }
 
 test_violation_break_glass_member_root_without_the_exception if {
-	msgs := messages_for(on_root("security-identity", valid_statements, valid_key_statements, []), bg_decl)
-	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません", [bg]), msgs)
-	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません", [bg]), msgs)
+	every root in ["security-identity", "log-archive-identity", "dev-identity", "stg-identity", "prd-identity"] {
+		msgs := messages_for(on_root(root, valid_statements, valid_key_statements, []), bg_decl)
+		fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません", [bg]), msgs)
+		fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません", [bg]), msgs)
+	}
 }
 
 test_violation_break_glass_member_other_account_role if {
