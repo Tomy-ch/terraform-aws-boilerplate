@@ -159,12 +159,26 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 PolicyStaging に付けた policy の付け先を広げる変更の前に行う。
 
-1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する
-2. 拒まれるべき操作が拒まれること、Identity Center と GitHub の OIDC と break-glass の到達が通ることを確かめる
-3. sandbox のアカウントを Sandbox へ戻す変更を昇格する
-4. 結果を、付け先を広げる Pull Request に書く
+1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と一致することを確かめる
 
-declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+   ```sh
+   make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
+   ```
+
+2. sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに1つずつ打つ。入口は、資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前への削除、既定で有効の region の有効化、EC2 の dry-run）である。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 拒否の code（`AccessDenied`・`AccessDeniedException`・`UnauthorizedOperation`）と操作の名前が一致し、応答が拒まれた Action と policy の種類を載せるならそれが要求の Action と SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否は、SCP の拒否と区別せずに `✅` にし、行にそう書く。拒まれなかった要求と、拒否でない失敗は `❌` にする
+   - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
+
+   ```sh
+   make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile>
+   ```
+
+3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の apply の経路（#331）の後に、sandbox の CI の plan が通ることで確かめる
+4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
+5. 1 と 2 の `✅`・`❌` の行と 3 の結果を、付け先を広げる Pull Request に書く
+
+protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。PolicyStaging に付く RCP（`data-perimeter-prod-principals`）が sandbox の主体の S3・KMS の要求を先に拒み、SCP の文と分けられないからである。declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
