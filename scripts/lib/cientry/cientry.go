@@ -77,7 +77,10 @@ type Kind struct {
 	Name      string
 	Terraform bool
 	Lock      Lock
-	// Events は起動として許すイベント。入口を走らせる workflow の起動は、この空でない部分集合に限る。
+	// Events は起動として許すイベント。入口を走らせる workflow の起動は、この空でない部分集合に限る。例外は、
+	// branches.json の validation が名指す検証の器の env の apply の入口で、その job の environment が Pull Request の
+	// ref だけを許すとき、pull_request だけで起動する（ADR-0601 決定4、ADR-0602 決定14。oidc-job-lint の
+	// checkSandboxApply）。例外は登録簿の値ではなく、environment の env と種類で分ける。
 	Events []string
 	// IdentityRole と WorkloadRole は、identity root と workload root の入口が取る role
 	// （ADR-0604 決定3・4・8）。
@@ -169,7 +172,6 @@ var std = func() registry {
 	return r
 }()
 
-// newRegistry は種別の一覧を検証して登録簿にします。
 func newRegistry(kinds ...Kind) (registry, error) {
 	if len(kinds) == 0 {
 		return nil, xerrors.Wrap(errRegistry, "種別が1件もありません")

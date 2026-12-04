@@ -8,11 +8,11 @@
 | --- | --- |
 | リポジトリの管理者 | 昇格の Pull Request |
 | 管理アカウントの管理者の資格情報（`organization_admin` の permission set か、それに代わるもの）を持つ人。`organization_admin` の割当が作られるまでは、break-glass の role（3.4 が済み、3.6 の試験が45日以内のもの）か、それが使えなければ root | Identity Center の有効化の後の作業、break-glass の資格情報の設定、apply の後の確認、定期の試験の忘れの確認 |
-| break-glass の資格情報を持つ人 | 定期の試験 |
+| break-glass の資格情報を持つ人 | 定期の試験、policy を広げる前の PolicyStaging での試し（3.7 手順2） |
 
 [`bootstrap.md`](bootstrap.md) の段5 が終わった後に、3.2 から行う。
 
-確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
+確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
 
 メンバーアカウントの ID は、`make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で調べる。この出力はアカウントの ID を伏せないので、Pull Request と記録に貼らない。
 
@@ -23,7 +23,7 @@
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
-- Security OU にメンバーアカウント security と log-archive が在り、それぞれに break-glass の role が StackSet で置かれている
+- メンバーアカウント security と log-archive が Security OU に、dev と stg が NonProd OU に、prd が Prod OU に、sandbox が Sandbox OU に在り、それぞれに break-glass の role が StackSet で置かれている
 - IAM Identity Center の permission set（`<project>-read-only`・`-terraform-plan`・`-billing`・`-support`・`-organization-admin`）が在り、管理アカウントへは user で、メンバーアカウントへは group で割り当てられている。`organization_admin` のセッションは `sts:AssumeRoot` と bootstrap の構成物の書き込みを拒まれる
 - RAM の組織との共有が有効で、アカウントの ID の一覧の parameter（`/<project>/organization-baseline/account-ids`）が組織へ読み取りだけで共有されている
 
@@ -159,12 +159,32 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 PolicyStaging に付けた policy の付け先を広げる変更の前に行う。
 
-1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する
-2. 拒まれるべき操作が拒まれること、Identity Center と GitHub の OIDC と break-glass の到達が通ることを確かめる
-3. sandbox のアカウントを Sandbox へ戻す変更を昇格する
-4. 結果を、付け先を広げる Pull Request に書く
+1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く SCP・RCP・EC2 の declarative policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と一致することを確かめる
 
-declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+   ```sh
+   make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
+   ```
+
+2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
+   - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前への削除と停止、存在しない user へのアクセスキーの作成、既定で有効の region の有効化）である。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
+   - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
+
+   ```sh
+   make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile>
+   ```
+
+3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の apply の経路（#331）の後に、sandbox の CI の plan が通ることで確かめる。経路が無い間は確かめられないことを Pull Request に書く
+4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
+5. 1 と 2 の `✅`・`❌` の行、2 が出す試さない文と policy の一覧、3 の結果を、付け先を広げる Pull Request に書く
+6. protect-log-vault を Security へ広げる変更では、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、log-archive の read-only の profile で、書き手の配信が保管庫へ届き続けていること（[audit-evidence 手順書](audit-evidence.md) 3節。配信の途絶の alarm が OK）を確かめる。入口が読む object は広げる前から在るものなので、広げた後の配信はその alarm の行で見る。audit-evidence 手順書 2節の確認は alarm が ALARM（書き手の前）であることを求めるので、ここでは使わない。複製の到達は、複製の失敗と滞りの alarm の通知で見る。`❌` があるか alarm が鳴れば、protect-log-vault を外す変更を昇格する
+
+   ```sh
+   make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
+   ```
+
+protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。PolicyStaging に付く RCP（`data-perimeter-prod-principals`）が sandbox の主体の S3・KMS の要求を先に拒み、SCP の文と分けられないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
@@ -186,7 +206,9 @@ declarative policy は、付ける前に account status report で影響を見�
 
 メールを変えるときは、`make setup-organization-baseline-member-email-update PROFILE=<管理アカウントの profile> MEMBER_ENV=<env>` を実行する。AWS の側で先に変え（新しいメールに届く確認コードを入力する）、その後に parameter を同じ値に合わせる。parameter だけを変えると、plan が作り直しを求め、`prevent_destroy` で止まる。`make setup-organization-baseline-member-emails` は、在るアカウントのメールを変える入力を拒む。
 
-作ったアカウントの立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。外したアカウントには `deny-bootstrap-role` が付き、`OrganizationAccountAccessRole` が使えなくなる。
+アカウントは `env/admin/identity/main.tf` の `bootstrapping` に入れずに作る。作る変更で入れると、CI の plan の role の policy に、まだ ID の決まらないアカウントへの引き受けが入り、作成の plan で文書が決まらず Policy Test が落ちる。作ったアカウントには作成の時から `deny-bootstrap-role` が付き、`OrganizationAccountAccessRole` と立ち上げの読み取りの role が使えない。
+
+立ち上げるアカウントは、作った後の別の Pull Request で `bootstrapping` に足して開く。立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。
 
 ### 3.9 セキュリティのサービスの信頼アクセスを有効にする
 

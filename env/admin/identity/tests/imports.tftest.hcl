@@ -2,7 +2,7 @@
 # mock の provider からは import できないので、取り込み先をすべて override する。
 mock_provider "aws" {
   mock_data "aws_ssm_parameter" {
-    defaults = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\"}" }
+    defaults = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\",\"dev\":\"dev@example.com\",\"stg\":\"stg@example.com\",\"prd\":\"prd@example.com\",\"sandbox\":\"sandbox@example.com\"}" }
   }
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012", arn = "arn:aws:sts::123456789012:assumed-role/tabp-admin-ci-plan/session" }
@@ -134,7 +134,13 @@ run "admin_identity_center" {
     error_message = "管理アカウントの割当は permission set 5つ、メンバー2つへの割当は organization_admin の外の4つずつです。"
   }
 
-  # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
+  assert {
+    condition     = module.organization_baseline.bootstrapping_account_ids == {}
+    error_message = "アカウントを作る変更では、どのアカウントも立ち上げに入れません（作成の plan で plan の role の policy が決まらなくなる）。"
+  }
+
+  # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
+  # 作るアカウントの ID は override しないので、この文書が作成の plan で決まることも見る。
   assert {
     condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
       "arn:aws:sso:::instance/ssoins-0000000000000000",

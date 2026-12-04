@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 )
 
 // sexpr は、構文木を括弧で結合を示す字面にします。
@@ -408,7 +410,7 @@ func Test_refPath(t *testing.T) {
 	}
 	t.Run("生成する項の context はすべて ref と見分ける", func(t *testing.T) {
 		t.Parallel()
-		for _, p := range generatedRefPaths {
+		for _, p := range workflow.GeneratedRefPaths {
 			root, segs, ok := contextPath(mustParse(t, "github."+p))
 			require.True(t, ok, p)
 			assert.True(t, refPath(root, segs, false), p)

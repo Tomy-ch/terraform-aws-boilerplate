@@ -17,7 +17,7 @@ log-archive のアカウントの証跡の保管庫と Config の受けの Bucke
 
 ## 2. 書き手の前の確認
 
-組織の trail（#473）と管理アカウントの Config の配信（#22）を有効にする変更の前に行い、結果をその変更の着手の条件にする。
+組織の trail（#473）と、各アカウントの Config の配信（#22。配信元は `env/log-archive/main.tf` の `config_source_envs`）を有効にする変更の前に行い、結果をその変更の着手の条件にする。
 
 1. log-archive の profile で、保管庫を確かめる。入口は次を1行ずつ `✅`・`❌` で出す
    - Object Lock が有効で、既定の保持が COMPLIANCE・`env/log-archive/main.tf` の `retention_days` の日数であること
@@ -49,6 +49,7 @@ log-archive のアカウントの証跡の保管庫と Config の受けの Bucke
 - 組織の trail が配信した object が、`AWSLogs/<組織の ID>/` の下に在ること（key の辞書順で最初の1つを読む）。無ければ `❌` で、object の保持の行は出さない。届いていないなら時間を置いて実行し直す
 - その object に保持が付き、mode が COMPLIANCE で、期限が object の作成から `env/log-archive/main.tf` の `retention_days` の日数（差が1時間未満）であること
 - `env/log-archive/main.tf` の `config_source_envs` が空でなければ、Config の受けの Bucket の `AWSLogs/` の下の object を key の辞書順で1つ読み、保管庫の同じ key に replica が在り、保持が付き、mode が COMPLIANCE で、期限が受けの Bucket での作成から `retention_days` の日数以上（1時間未満の不足は許す）であること。replica が無ければ、複製が済むまで時間を置いて実行し直す（多くは15分以内）。保持の起点が受けの Bucket での作成から何分後かを、確認の行ではなく記録の行として出す（[audit-evidence/ADR-0106](../../usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md) の検証方法）
+- 同じく `config_source_envs` が空でなければ、複製の失敗と滞りの alarm（`<project>-log-archive-audit-cfg-replication-failed`・`-delayed`）がそれぞれただ1つで、状態が ALARM でないこと。alarm は欠けた data を前の状態のまま読み、複製の失敗が無い間は失敗の metrics が出ないので、INSUFFICIENT_DATA も通す。この行が見るのは、いま ALARM でないことだけである。INSUFFICIENT_DATA は、失敗が無いことと metrics が出ていないことを区別しない（metrics が出ることは「mock では検出できない故障モード」として [usecases/audit-evidence/README.md](../../usecases/audit-evidence/README.md) が挙げる）。ALARM の後に OK へ戻っても `FAILED` の版は残るので（4節）、過去の失敗が無いことも見ない。replica の行は key の辞書順で最初の object を読むので、その後の複製の失敗が ALARM のまま残っていれば、この行で見つかる
 - 配信の途絶の alarm がただ1つで OK であり、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけであること。alarm は1時間ごとに評価するので、最初の配信から1時間の評価を経るまでは ALARM のままでありうる。そのときは時間を置いて実行し直す
 
 ```sh

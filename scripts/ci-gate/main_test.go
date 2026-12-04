@@ -33,7 +33,6 @@ const repoDecl = `{"checks": [
 	{"name": "go", "workflow": "go.yaml", "paths": ["**/*.go"], "scope": "tree", "required": true}
 ]}`
 
-// addedDecl は、repoDecl に、paths の無い required の検査 new を足した宣言。
 const addedDecl = `{"checks": [
 	{"name": "always", "workflow": "always.yaml", "paths": [], "scope": "change", "required": true},
 	{"name": "go", "workflow": "go.yaml", "paths": ["**/*.go"], "scope": "tree", "required": true},
@@ -184,10 +183,50 @@ func Test_run(t *testing.T) {
 			require.NoError(t, run([]string{"line", "--decl-rev", "head", "--event", "push", "--ref", "refs/heads/release/v0.2.0"}, repoOf(repoDecl, nil).reader(), envOf(map[string]string{"NEEDS": needs}), &out))
 			assert.Contains(t, out.String(), "| go | はい | はい | success | ✅ |")
 		})
+
+		t.Run("needs は宣言を読まず、needs がすべて success なら合格し、表を summary へ書く", func(t *testing.T) {
+			t.Parallel()
+			summary := filepath.Join(t.TempDir(), "summary")
+			needs := `{"apply-sandbox-identity": {"result": "success"}, "apply-sandbox-workload": {"result": "success"}}`
+			var out bytes.Buffer
+			require.NoError(t, run([]string{"needs", "--summary", summary}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": needs}), &out))
+			got, err := os.ReadFile(summary) //nolint:gosec // t.TempDir の下
+			require.NoError(t, err)
+			assert.Contains(t, string(got), "| apply-sandbox-workload | はい | はい | success | ✅ |")
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
+
+		t.Run("needs は skipped の job があれば不合格", func(t *testing.T) {
+			t.Parallel()
+			needs := `{"apply-sandbox-identity": {"result": "success"}, "apply-sandbox-workload": {"result": "skipped"}}`
+			var out bytes.Buffer
+			require.ErrorIs(t, run([]string{"needs"}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": needs}), &out), errFailed)
+			assert.Contains(t, out.String(), "| apply-sandbox-workload | はい | はい | skipped | ❌ |")
+		})
+
+		for name, raw := range map[string]string{"無い": "", "空": "{}", "JSON でない": "{", "null": "null"} {
+			t.Run("needs は NEEDS が"+name+"なら誤りにする", func(t *testing.T) {
+				t.Parallel()
+				var out bytes.Buffer
+				require.ErrorIs(t, run([]string{"needs"}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": raw}), &out), errNeeds)
+			})
+		}
+
+		t.Run("needs は値が null の job を不合格にする", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			require.ErrorIs(t, run([]string{"needs"}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": `{"a": null}`}), &out), errFailed)
+		})
+
+		t.Run("needs は宣言の引数を受け取らない", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			err := run([]string{"needs", "--decl-rev", "base"}, fakeGit{}.reader(), envOf(map[string]string{"NEEDS": `{"a": {"result": "success"}}`}), &out)
+			require.ErrorIs(t, err, errUsage)
+		})
 
 		t.Run("PR の木で paths と required を緩めても base の宣言で判定する", func(t *testing.T) {
 			t.Parallel()
