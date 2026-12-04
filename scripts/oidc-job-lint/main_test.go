@@ -720,11 +720,92 @@ func Test_checkCanonical(t *testing.T) {
 		})
 	}
 
+	for name, c := range map[string]struct{ from, to, want string }{
+		"入口の run: の続きの行に || true を書く":           {entry, "      - run: make ci-plan-admin-identity RUNNER_MODE=host\n          || true\n", "同じ行で終えてください"},
+		"checkout の name: のブロックスカラーに with: を書く": {"      - uses: actions/checkout@", "      - name: |\n          Checkout\n          persist-credentials: false\n        uses: actions/checkout@", "ブロックスカラーで書かないでください"},
+		"env: の中に同じ名前を2つ置く":                     {"        env:\n          CI_ACCOUNT_ID: x\n", "        env:\n          CI_ACCOUNT_ID: x\n          CI_ACCOUNT_ID: y\n", "キー \"CI_ACCOUNT_ID\" を2つ"},
+		"空の mapping の step を置く":                 {entry, "      - {}\n" + entry, "mapping で書いてください"},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, messages(checkCanonical(replaced(t, planWorkflow, c.from, c.to))), c.want)
+		})
+	}
+
+	t.Run("引用符の値の中に拒否の step を隠せば違反", func(t *testing.T) {
+		t.Parallel()
+		src := replaced(t, planWorkflow, "      - name: Refuse untrusted Pull Requests\n", "      - name: 'decoy\n      - name: Refuse untrusted Pull Requests\n")
+		src = replaced(t, src, "      - uses: actions/checkout@", "        x'\n      - uses: actions/checkout@")
+		got := messages(checkCanonical(src))
+		assert.Contains(t, got, "引用符を同じ行で閉じてください")
+		assert.Contains(t, got, "job plan-admin-identity の step を、行の検査は")
+	})
+
+	t.Run("全体を字下げした workflow は桁の違反", func(t *testing.T) {
+		t.Parallel()
+		indented := "  " + strings.ReplaceAll(strings.TrimSuffix(planWorkflow, "\n"), "\n", "\n  ") + "\n"
+		assert.Contains(t, messages(checkCanonical(indented)), "を 1 桁目に置いてください（3 桁目）")
+	})
+
+	t.Run("job の直下のキーを深い桁に揃えれば桁の違反", func(t *testing.T) {
+		t.Parallel()
+		src := "on: push\njobs:\n  a:\n      runs-on: x\n      steps:\n        - run: y\n"
+		got := messages(checkCanonical(src))
+		assert.Contains(t, got, "キー \"runs-on\" を 5 桁目に置いてください（7 桁目）")
+	})
+
+	t.Run("行の検査と YAML とで step の始まりが違えば違反", func(t *testing.T) {
+		t.Parallel()
+		got := messages(checkCanonical(replaced(t, planWorkflow, entry, "      -\n        run: make ci-plan-admin-identity RUNNER_MODE=host\n")))
+		assert.Contains(t, got, "job plan-admin-identity の step を、行の検査は")
+	})
+
+	t.Run("BOM を置けば違反", func(t *testing.T) {
+		t.Parallel()
+		got := checkCanonical("\ufeff" + planWorkflow)
+		require.Len(t, got, 1)
+		assert.Contains(t, got[0].Message, "BOM を置かないで")
+	})
+
+	for name, sep := range map[string]string{"NEL": "\u0085", "LS": "\u2028", "PS": "\u2029"} {
+		t.Run(name+" を置けば違反", func(t *testing.T) {
+			t.Parallel()
+			got := checkCanonical(strings.Replace(planWorkflow, entry, "      - run: make ci-plan-admin-identity RUNNER_MODE=host"+sep+"        if: false\n", 1))
+			require.Len(t, got, 1)
+			assert.Contains(t, got[0].Message, "CR・NEL・LS・PS を置かないで")
+		})
+	}
+
+	t.Run("CR の違反は CR の行を指す", func(t *testing.T) {
+		t.Parallel()
+		got := checkCanonical("on: push\njobs:\r\n")
+		require.Len(t, got, 1)
+		assert.Equal(t, 2, got[0].Line)
+	})
+
+	t.Run("読めない2つ目の文書は違反", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, messages(checkCanonical(planWorkflow+"---\nfoo: [\n")), "2つ目の文書を YAML として読めません")
+	})
+
+	t.Run("キーの前に多バイト文字があるフロー形式のキーは桁で落ち、字面の誤りにしない", func(t *testing.T) {
+		t.Parallel()
+		got := messages(checkCanonical(replaced(t, planWorkflow, entry, "      - { name: 日本語, run: make ci-plan-admin-identity RUNNER_MODE=host }\n")))
+		assert.Contains(t, got, "9 桁目に置いて")
+		assert.NotContains(t, got, "字面どおり")
+	})
+
+	t.Run("空の値とフロー形式の値と inputs の説明のブロックスカラーは違反0件", func(t *testing.T) {
+		t.Parallel()
+		src := "on:\n  workflow_dispatch:\n  workflow_call:\n    inputs:\n      x:\n        description: >-\n          a\n          b\npermissions: {contents: read}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: |\n          a\n          b\n"
+		assert.Empty(t, checkCanonical(src))
+	})
+
 	t.Run("CR を置けば違反", func(t *testing.T) {
 		t.Parallel()
 		got := checkCanonical(strings.Replace(planWorkflow, entry, "      - run: make ci-plan-admin-identity RUNNER_MODE=host\r        if: false\n", 1))
 		require.Len(t, got, 1)
-		assert.Contains(t, got[0].Message, "CR を置かないで")
+		assert.Contains(t, got[0].Message, "CR・NEL・LS・PS を置かないで")
 	})
 
 	t.Run("2つ目の文書を置けば違反", func(t *testing.T) {
@@ -6970,6 +7051,81 @@ func Test_stepEnvLines(t *testing.T) {
 			assert.Equal(t, c.want, kinds(stepEnvLines(stepOf(t, c.text))))
 		})
 	}
+}
+
+func Test_checkRefusalContent_keys(t *testing.T) {
+	t.Parallel()
+
+	t.Run("checkRefusalContent は拒否の step のキーも検査する", func(t *testing.T) {
+		t.Parallel()
+		job := jobOf(t, replaced(t, planWorkflow, "        id: refuse-untrusted\n", "        id: refuse-untrusted\n        if: false\n"), "plan-admin-identity")
+		assert.Contains(t, messages(checkRefusalContent(job, refuseUntrusted, false, formatted)), "に置けるキーは name・id・env・run だけです（if）")
+	})
+}
+
+func Test_valueProblem(t *testing.T) {
+	t.Parallel()
+
+	pair := func(t *testing.T, src string) (*yaml.Node, *yaml.Node, []string) {
+		t.Helper()
+		var doc yaml.Node
+		require.NoError(t, yaml.Unmarshal([]byte(src), &doc))
+		m := doc.Content[0]
+		return m.Content[0], m.Content[1], strings.Split(src, "\n")
+	}
+	for name, src := range map[string]string{
+		"素の値":      "a: make x\n",
+		"後ろにコメント":  "a: make x # c\n",
+		"引用符の値":    "a: 'x y'\n",
+		"空の値":      "a:\n",
+		"ブロックスカラー": "a: |\n  x\n",
+	} {
+		t.Run(name+"は問題なし", func(t *testing.T) {
+			t.Parallel()
+			k, v, lines := pair(t, src)
+			assert.Empty(t, valueProblem(k, v, lines))
+		})
+	}
+	for name, c := range map[string]struct{ src, want string }{
+		"続きの行":    {"a: make x\n  || true\n", "同じ行で終えて"},
+		"次の行の値":   {"a:\n  x\n", "キーと同じ行に"},
+		"閉じない引用符": {"a: 'x\n  y'\n", "引用符を同じ行で閉じて"},
+	} {
+		t.Run(name+"は問題あり", func(t *testing.T) {
+			t.Parallel()
+			k, v, lines := pair(t, c.src)
+			assert.Contains(t, valueProblem(k, v, lines), c.want)
+		})
+	}
+}
+
+func Test_blockProblem(t *testing.T) {
+	t.Parallel()
+
+	block := &yaml.Node{Kind: yaml.ScalarNode, Style: yaml.LiteralStyle}
+	for name, c := range map[string]struct {
+		key    string
+		column int
+		ok     bool
+	}{
+		"step の run:":  {"run", stepKeyColumn, true},
+		"job の if:":    {"if", jobKeyColumn, true},
+		"step の name:": {"name", stepKeyColumn, false},
+		"step の if:":   {"if", stepKeyColumn, false},
+		"job の run:":   {"run", jobKeyColumn, false},
+		"workflow の名前": {"name", topColumn, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := blockProblem(&yaml.Node{Kind: yaml.ScalarNode, Value: c.key}, block, c.column)
+			assert.Equal(t, c.ok, got == "", got)
+		})
+	}
+
+	t.Run("ブロックスカラーでない値は問題なし", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, blockProblem(&yaml.Node{Value: "name"}, &yaml.Node{Kind: yaml.ScalarNode}, stepKeyColumn))
+	})
 }
 
 func Test_refusalEnv(t *testing.T) {

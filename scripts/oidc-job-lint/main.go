@@ -30,10 +30,11 @@
 //     役割の拒否の step・資格情報を取る step・CI の入口に限る —— どれも
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
 //   - workflow は YAML の構造でも読み、行で読む検査が読む形と一致することを確かめる（checkCanonical）。キーは
-//     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。workflow・job・step・step の
-//     env: と with: の直下のキーは決まった桁に置き、step は `      - ` で始める。CR と2つ目の文書を置かない ——
-//     エスケープ（"\x69f"）・引用符・明示のキー・タグ・アンカーで書いたキーを、YAML は if: や run: と読み、行の
-//     検査は読まない
+//     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。素の値は同じ行で終え、引用符の
+//     値は同じ行で閉じる。workflow・job・step・step の env: と with: の直下のキーは決まった桁に置き、その直下の値の
+//     ブロックスカラーは step の run: と job の if: に限る。step は `      - ` で始め、行の検査と YAML とで step の
+//     始まりが一致する。BOM・CR・NEL・LS・PS と2つ目の文書を置かない —— これが無いと、YAML と GitHub が if: や
+//     run: と読むキーや、続きの行に書いた値や、引用符の中の step を、行の検査は違う形に読む
 //   - 拒否の step（refuse-untrusted・refuse-stale）は YAML の構造で読む。run: の値は literal の block scalar
 //     （`run: |`）で、決まった形の行だけから成る（refuse-untrusted は untrustedCompares と untrustedOptional、sandbox は
 //     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び）。env: はちょうど1つの mapping で、
@@ -104,6 +105,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -254,6 +256,8 @@ var (
 	checkoutUses  = regexp.MustCompile(`^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
 	noPersist     = regexp.MustCompile(`^ {10}persist-credentials:[ \t]*["']?false["']?[ \t]*(?:#.*)?$`)
 	commentLine   = regexp.MustCompile(`^\s*#`)
+	// trailingComment は、素の値の後ろのコメント。素の値は空白の後の # を持たない。
+	trailingComment = regexp.MustCompile(`[ \t]+#.*$`)
 	// prBranches と branchesIgnore は、on.pull_request の branches と branches-ignore のキーの行。
 	prBranches     = regexp.MustCompile(`^ {4}["']?branches["']?[ \t]*:`)
 	branchesIgnore = regexp.MustCompile(`^ {4}["']?branches-ignore["']?[ \t]*:`)
@@ -1158,8 +1162,11 @@ func checkCanonical(source string) []lintreport.Finding {
 	finding := func(line int, format string, args ...any) lintreport.Finding {
 		return lintreport.Finding{Line: line, Message: fmt.Sprintf(format, args...)}
 	}
-	if i := strings.Index(source, "\r"); i >= 0 {
-		return []lintreport.Finding{finding(strings.Count(source[:i], "\n")+1, "workflow に CR を置かないでください。行の検査は LF で切り、YAML は CR でも切ります")}
+	if strings.HasPrefix(source, "\ufeff") {
+		return []lintreport.Finding{finding(1, "workflow の先頭に BOM を置かないでください。行の検査は BOM を名前の一部として読みます")}
+	}
+	if i := strings.IndexAny(source, "\r\u0085\u2028\u2029"); i >= 0 {
+		return []lintreport.Finding{finding(strings.Count(source[:i], "\n")+1, "workflow に CR・NEL・LS・PS を置かないでください。行の検査は LF だけで切り、YAML はこれらでも行を切ります")}
 	}
 	dec := yaml.NewDecoder(strings.NewReader(source))
 	var doc yaml.Node
@@ -1167,8 +1174,11 @@ func checkCanonical(source string) []lintreport.Finding {
 		return []lintreport.Finding{finding(1, "workflow を YAML として読めません（%v）", err)}
 	}
 	var extra yaml.Node
-	if err := dec.Decode(&extra); err == nil {
+	switch err := dec.Decode(&extra); {
+	case err == nil:
 		return []lintreport.Finding{finding(extra.Line, "workflow に2つ目の文書を置かないでください")}
+	case !errors.Is(err, io.EOF):
+		return []lintreport.Finding{finding(1, "workflow の2つ目の文書を YAML として読めません（%v）", err)}
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return []lintreport.Finding{finding(1, "workflow の最上位が mapping ではありません")}
@@ -1189,6 +1199,9 @@ func checkCanonical(source string) []lintreport.Finding {
 				if problem := keyProblem(k, lines); problem != "" {
 					findings = append(findings, finding(k.Line, "キー %q は、%s。行の検査は素の名前を決まった桁で読みます", k.Value, problem))
 				}
+				if problem := valueProblem(k, v, lines); n.Style&yaml.FlowStyle == 0 && problem != "" {
+					findings = append(findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
+				}
 				if seen[k.Value] {
 					findings = append(findings, finding(k.Line, "同じ mapping にキー %q を2つ置かないでください", k.Value))
 				}
@@ -1198,13 +1211,14 @@ func checkCanonical(source string) []lintreport.Finding {
 		}
 	}
 	top := doc.Content[0]
+	starts := map[string][]int{}
 	for i := 0; i+1 < len(top.Content); i += 2 {
 		k, v := top.Content[i], top.Content[i+1]
 		if k.Value != "jobs" || v.Kind != yaml.MappingNode {
 			continue
 		}
 		for j := 0; j+1 < len(v.Content); j += 2 {
-			job := v.Content[j+1]
+			id, job := v.Content[j].Value, v.Content[j+1]
 			if job.Kind != yaml.MappingNode {
 				continue
 			}
@@ -1214,6 +1228,9 @@ func checkCanonical(source string) []lintreport.Finding {
 					continue
 				}
 				for _, step := range jv.Content {
+					if step.Kind == yaml.MappingNode && len(step.Content) > 0 {
+						starts[id] = append(starts[id], step.Content[0].Line)
+					}
 					if step.Kind != yaml.MappingNode || len(step.Content) == 0 {
 						findings = append(findings, finding(step.Line, "step は `      - <キー>: ` の mapping で書いてください"))
 						continue
@@ -1236,16 +1253,73 @@ func checkCanonical(source string) []lintreport.Finding {
 	}
 	markColumns(top, topColumn, &findings, finding)
 	walk(top)
+	for _, job := range workflow.SplitJobs(source).Jobs {
+		var split []int
+		for _, step := range workflow.SplitSteps(job) {
+			split = append(split, step.Number)
+		}
+		if !slices.Equal(split, starts[job.ID]) {
+			findings = append(findings, finding(job.Number, "job %s の step を、行の検査は %v 行目から、YAML は %v 行目から始まると読みます。行の検査が読む形で書いてください", job.ID, split, starts[job.ID]))
+		}
+	}
 	return findings
 }
 
-// markColumns は、n の直下のキーが column の桁に在ることを検査します。
+// markColumns は、n の直下のキーが column の桁に在り、workflow・job・step の直下ならその値が置けるブロックスカラー
+// だけであることを検査します（[blockProblem]）。
 func markColumns(n *yaml.Node, column int, findings *[]lintreport.Finding, finding func(int, string, ...any) lintreport.Finding) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := n.Content[i]; k.Column != column {
+		k, v := n.Content[i], n.Content[i+1]
+		if k.Column != column {
 			*findings = append(*findings, finding(k.Line, "キー %q を %d 桁目に置いてください（%d 桁目）。行の検査は決まった桁で読みます", k.Value, column, k.Column))
 		}
+		if column != stepSubColumn {
+			if problem := blockProblem(k, v, column); problem != "" {
+				*findings = append(*findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
+			}
+		}
 	}
+}
+
+// valueProblem は、mapping のキー k の scalar の値 v が、行の検査が読む形でない理由を返します。素の値は同じ行で終わり
+// （続きの行に書いた `|| true` を行の検査は読まない）、引用符の値は同じ行で閉じる（続きの行に書いた `- name:` を行の
+// 検査は step と読む）。空の値とブロックスカラーはここでは問わない（[blockProblem]）。フロー形式の mapping の値は
+// 呼び出し側が問わない —— job・step・env: と with: の直下のフロー形式は桁の検査で落ち、ほかの行の検査はフロー形式を
+// 読めないとして落とすか、決まった行の字面を求める。
+func valueProblem(k, v *yaml.Node, lines []string) string {
+	if v.Kind != yaml.ScalarNode || v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 || v.Tag == "!!null" && v.Value == "" {
+		return ""
+	}
+	if v.Line != k.Line || v.Line < 1 || v.Line > len(lines) {
+		return "キーと同じ行に書いてください"
+	}
+	rest := []rune(lines[v.Line-1])
+	if v.Column < 1 || v.Column > len(rest) {
+		return "キーと同じ行に書いてください"
+	}
+	text := strings.TrimRight(trailingComment.ReplaceAllString(string(rest[v.Column-1:]), ""), " \t")
+	switch {
+	case v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0:
+		if len(text) < 2 || text[len(text)-1] != text[0] {
+			return "引用符を同じ行で閉じてください"
+		}
+	case text != v.Value:
+		return "同じ行で終えてください（続きの行に書かない）"
+	}
+	return ""
+}
+
+// blockProblem は、workflow・job・step の直下のキー k の値 v がブロックスカラーで、そこに置けないときの理由を返します。
+// ブロックスカラーは step の run: と job の if:（jobKey が続きの行を読む）にだけ置ける —— 浅い桁のブロックスカラーの
+// 中身は、決まった桁で読む行の検査（persist-credentials: や ref:）に読まれる。
+func blockProblem(k, v *yaml.Node, column int) string {
+	if v.Kind != yaml.ScalarNode || v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0 {
+		return ""
+	}
+	if column == stepKeyColumn && k.Value == "run" || column == jobKeyColumn && k.Value == "if" {
+		return ""
+	}
+	return "ブロックスカラーで書かないでください（step の run: と job の if: のほか）"
 }
 
 // keyProblem は、mapping のキー k が素の名前でない理由を返します。素の名前なら空を返す。
@@ -1260,11 +1334,11 @@ func keyProblem(k *yaml.Node, lines []string) string {
 	case k.Line < 1 || k.Line > len(lines):
 		return "読める行に書いてください"
 	}
-	line := lines[k.Line-1]
-	if k.Column < 1 || k.Column > len(line) || !strings.HasPrefix(line[k.Column-1:], k.Value) {
+	line := []rune(lines[k.Line-1])
+	if k.Column < 1 || k.Column > len(line) || !strings.HasPrefix(string(line[k.Column-1:]), k.Value) {
 		return "字面どおりの名前で書いてください（明示のキーとエスケープを使わない）"
 	}
-	rest := strings.TrimLeft(line[k.Column-1+len(k.Value):], " \t")
+	rest := strings.TrimLeft(string(line[k.Column-1+len([]rune(k.Value)):]), " \t")
 	if !strings.HasPrefix(rest, ":") {
 		return "名前の直後に : を置いてください"
 	}
