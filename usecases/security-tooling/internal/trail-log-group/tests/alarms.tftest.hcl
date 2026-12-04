@@ -73,6 +73,11 @@ run "alarms" {
   command = plan
 
   assert {
+    condition     = length(aws_cloudwatch_metric_alarm.this) == 5
+    error_message = "alarm が5つの事象の分だけありません。"
+  }
+
+  assert {
     condition     = keys(aws_cloudwatch_metric_alarm.this) == keys(aws_cloudwatch_log_metric_filter.this)
     error_message = "alarm が metric filter と1対1になっていません。"
   }
@@ -124,4 +129,77 @@ run "rejects_key_in_another_account" {
   }
 
   expect_failures = [aws_cloudwatch_log_group.this]
+}
+
+run "rejects_key_in_another_region" {
+  command = plan
+
+  variables {
+    kms_key_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_cloudwatch_log_group.this]
+}
+
+run "rejects_key_in_another_partition" {
+  command = plan
+
+  variables {
+    kms_key_arn = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_cloudwatch_log_group.this]
+}
+
+run "rejects_key_alias" {
+  command = plan
+
+  variables {
+    kms_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:alias/t4bp-security-sec-cloudtrail-logs"
+  }
+
+  expect_failures = [aws_cloudwatch_log_group.this]
+}
+
+run "rejects_topic_in_another_partition" {
+  command = plan
+
+  variables {
+    notify_topic_arn = "arn:aws-cn:sns:ap-northeast-1:123456789012:t4bp-security-ops-notification"
+  }
+
+  expect_failures = [aws_cloudwatch_metric_alarm.this]
+}
+
+run "rejects_name_out_of_charset" {
+  command = plan
+
+  variables {
+    name = "t4bp security"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "accepts_name_of_64" {
+  command = plan
+
+  variables {
+    name = "t4bp-security-sec-cloudtrail-logs-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this.name == "t4bp-security-sec-cloudtrail-logs-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    error_message = "64 文字の名前を受けていません。"
+  }
+}
+
+run "rejects_name_over_64" {
+  command = plan
+
+  variables {
+    name = "t4bp-security-sec-cloudtrail-logs-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  expect_failures = [var.name]
 }

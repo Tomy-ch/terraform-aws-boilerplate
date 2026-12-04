@@ -1103,6 +1103,15 @@ func Test_localApplyStep(t *testing.T) {
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("VPC BPA の create が default-state で落ちれば、env の回復の入口を名指す", func(t *testing.T) {
+			t.Parallel()
+			f := newLocalFlow(t, map[string]string{stepCIApply + ".out": diagLine(t, bpaDiag("us-east-1"), "") + "\n", stepCIApply + ".rc": "1"})
+			require.NoError(t, f.localPlan())
+			require.ErrorIs(t, f.localApply(), errApplyFailed)
+			assert.Contains(t, f.stdout.String(), "診断: kind=bpa-default-state; region=us-east-1; ")
+			assert.Contains(t, f.stdout.String(), "make local-bpa-reimport-admin REGIONS=us-east-1 で")
+		})
+
 		t.Run("打ち切れば errApplyTimeout で、state を消し、やり直しは errLocalNotReady", func(t *testing.T) {
 			t.Parallel()
 			f := newLocalFlow(t, map[string]string{"apply.sleep": ""})

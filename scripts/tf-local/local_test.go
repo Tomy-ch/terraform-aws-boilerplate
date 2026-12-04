@@ -104,6 +104,12 @@ func Test_command(t *testing.T) {
 		stepLocalRefs:     {"git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"},
 		stepLocalContains: {"git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", "refs/remotes/origin/"},
 		stepLocalIgnored:  {"git", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--others", "--ignored", "--exclude-standard"},
+		// VPC BPA を取り込み直す入口の段。 v1.0.0 で削除: #141
+		stepBPADescribe:  {"aws", "ec2", "describe-vpc-block-public-access-options", "--output", "json"},
+		stepBPAStateList: {"terraform", "state", "list"},
+		stepBPAStateRm:   {"terraform", "state", "rm"},
+		stepBPAImport:    {"terraform", "import"},
+		stepBPAShow:      {"terraform", "show", "-json", "-no-color"},
 	} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()
@@ -115,13 +121,22 @@ func Test_command(t *testing.T) {
 	}
 }
 
+// requireBuilt は、コマンドの組み立てが通ったことを確かめる。道具が PATH に無い環境（tools のコンテナの aws）では、
+// exec が組み立てのときに探して見つからない失敗だけを持つので、それは組み立ての失敗としない。
+func requireBuilt(t *testing.T, c *exec.Cmd) {
+	t.Helper()
+	if c.Err != nil {
+		require.ErrorIs(t, c.Err, exec.ErrNotFound)
+	}
+}
+
 func Test_getObjectCommand(t *testing.T) {
 	t.Parallel()
 
 	t.Run("値を option の値にした引数で get-object を起動し、--cli-input-json を使わない", func(t *testing.T) {
 		t.Parallel()
 		c := command(context.Background(), "/x", []string{"A=1"}, stepS3GetObject, "b", "k.tflock", `"e"`, "123456789012")
-		require.NoError(t, c.Err)
+		requireBuilt(t, c)
 		assert.Equal(t, []string{"aws", "s3api", "get-object", "--bucket=b", "--key=k.tflock", `--if-match="e"`, "--expected-bucket-owner=123456789012", "--output", "json", "lock.json"}, c.Args)
 		assert.Equal(t, "/x", c.Dir)
 		assert.Equal(t, []string{"A=1"}, c.Env)
@@ -132,6 +147,7 @@ func Test_getObjectCommand(t *testing.T) {
 		for _, ops := range [][]string{nil, {"b", "k", "e"}, {"b", "k", "e", "a", "x"}} {
 			c := command(context.Background(), "/x", nil, stepS3GetObject, ops...)
 			require.Error(t, c.Err, ops)
+			assert.NotErrorIs(t, c.Err, exec.ErrNotFound, ops)
 		}
 	})
 
@@ -139,7 +155,7 @@ func Test_getObjectCommand(t *testing.T) {
 	t.Run("- で始まる値も option の値のまま渡す", func(t *testing.T) {
 		t.Parallel()
 		c := command(context.Background(), "/x", nil, stepS3GetObject, "--b", "-k", "e", "a")
-		require.NoError(t, c.Err)
+		requireBuilt(t, c)
 		assert.Equal(t, "--bucket=--b", c.Args[3])
 		assert.Equal(t, "--key=-k", c.Args[4])
 	})

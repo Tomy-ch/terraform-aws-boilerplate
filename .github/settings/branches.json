@@ -9,5 +9,6 @@
   ],
   "lines": { "release": "release/", "hotfix": "hotfix/" },
   "line_version": "v<major>.<minor>.<patch>",
-  "revert": "revert/"
+  "revert": "revert/",
+  "validation": { "env": "sandbox" }
 }

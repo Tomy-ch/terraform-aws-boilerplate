@@ -45,6 +45,16 @@ override_resource {
   target = module.security_tooling.module.organization_trail.aws_cloudtrail.this
 }
 
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 # security の ops-notification の Topic の ARN を作成の plan で決める。security-tooling の alarm の precondition が、
 # 渡された Topic が同じリージョンとアカウントであることをこの値で見る（us-east-1 の Topic を渡すと落ちる）。
 override_resource {
