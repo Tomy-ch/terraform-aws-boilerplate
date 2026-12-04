@@ -135,6 +135,10 @@ ruleset が直接 required とする context は、merge の前に**報告され
 - `checks.json` が名指す workflow が、下の「gate が呼ぶ workflow」の形であること
 - `line-verify.yaml` が push だけで起動し、job の id `gate`・`line-gate` がそれぞれの workflow の外に無く、
   `call-<name>` の id が required の context と同じ名前でないこと
+- sandbox への apply の context `sandbox-apply` を報告する判定の job が、同じ workflow の apply の job
+  （`make ci-apply-*`）を `needs` に過不足なく持ち、`if:` が `always()` で、`make ci-needs-judge`（`RUNNER_MODE=host`）
+  だけを起動する step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること。同じ workflow に apply の job が
+  無いことも落とす（「sandbox の apply の job」）
 
 ### gate が呼ぶ workflow
 
@@ -252,7 +256,8 @@ identity root と workload root を plan する。置き場は2つある。
   これにより `admin` の木は、常にリリース線でレビューされた commit の木と一致する。feature のブランチと
   hotfix の線からは `admin` へ入れられない
 - **昇格は、線の検証が成功した commit だけを運ぶ。** `deploy-admin` の ruleset は `deploy-source-check`・plan・
-  `line-gate` を required とし、`gate` を required としない。昇格の Pull Request はコードの検査を走らせ直さず、
+  `line-gate` を required とし（検証の器の env の root が在れば `sandbox-apply` も。「sandbox の apply の job」）、
+  `gate` を required としない。昇格の Pull Request はコードの検査を走らせ直さず、
   head の commit の `line-gate`（「線の検証」）を待つ（ADR-0601 決定10）
 - **止めるときは、`admin` 宛の Pull Request を merge しない。** 後続の apply は `admin` への merge でだけ起きる
   （ADR-0601 決定19）。デフォルトブランチは動かさない
@@ -337,6 +342,66 @@ identity root と workload root を plan する。置き場は2つある。
 - **GitHub の merge の結果が、`deploy-source-check` が `git merge-tree` で求めた木と一致すること。** 必須検査は
   base の更新を要求しないので、検査の後に `admin` かデフォルトブランチが進むこともある。違えば、apply の失敗の
   revert の判定が `admin` の先頭とその第2親の木の不一致として検出し、revert を用意しない
+
+### sandbox の apply の job
+
+検証の器の env（`branches.json` の `validation.env`。sandbox。ADR-0601 決定4 の例外）は、デプロイブランチを持たない。
+env を持つデプロイブランチへ線（`release/`・`hotfix/`）から入る Pull Request の時点で、その head の commit の木を
+sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決定3・4・6、ADR-0602 決定14、ADR-0603 決定33）。
+
+**いま在るのは仕組みだけである。** 下の形を生成し検査する道具は在るが、sandbox の root（`env/sandbox/identity/`）が
+無い間は、実物に対象を持たない。実物の木では何も生成せず、何も要求せず、検査の規則はテストの fixture
+（`scripts/lib/sandboxfixture`）に対してだけ動く。workflow（`terraform-apply-sandbox.yaml`）・environment
+（`sandbox-*`）・ruleset の `sandbox-apply`・CI の入口・lock の解除の経路の実体は、`env/sandbox/identity/` を足す
+変更が置く。
+
+形は次のとおりである。
+
+- **起動は env を持つデプロイブランチ宛の Pull Request だけである。** `on.pull_request` の `branches:` は印
+  `# branch-set: deploy-env`、`types` は `opened`・`synchronize`・`reopened`・`edited` で、`paths:` を置かない。
+  head の branch は、apply の job の `if:` の `(startsWith(github.head_ref, ...) || ...)` の群（行末の印
+  `# branch-set: lines`）で線に限る。群は `make repo-settings-apply` が生成し、群の外の項は手で書く
+- **environment は Pull Request の ref だけを許す。** apply の job の environment（`sandbox-apply-identity`・
+  `sandbox-apply`）の `deploy_from` は `pull-requests`（`refs/pull/*/merge` だけ）で、`validation.env` の名前から
+  `repo-settings-check` が要求する。apply の workflow の `on.push.branches` の生成には数えない
+- **apply する木は Pull Request の head の commit である。** apply の job と、`needs` の検出・順序・層・root の
+  検査の job は `ref: ${{ github.event.pull_request.head.sha }}` を checkout する。出所の検査の job
+  （`sandbox-source-check`）は base の commit で `make deploy-source-check` を走らせ、head が `from` の線から
+  来たことを確かめる。`from` が `release/` だけの間は、`hotfix/` の head はここで落ちる
+- **拒否は資格情報より前の step の失敗にする。** `refuse-untrusted` は fork（`head.repo.id`）と、
+  `github.actor` と Pull Request を開いた主体（`pull_request.user.login`）の Dependabot を拒む。`refuse-stale` は
+  head の commit（`pull_request.head.sha`）を、`git ls-remote` で取り直した head の branch（`github.head_ref`）の
+  先頭と比べる
+- **identity root と workload root を同じ run で identity → workload の順に当てる。** concurrency は
+  workflow 全体に字面の group で1つ置き、`cancel-in-progress: false` とする。job には置かない
+- **required の context は判定の job `sandbox-apply` が報告する。** `if: ${{ always() }}`、`needs` は同じ workflow の
+  apply の job のすべてで、`make ci-needs-judge` がすべての成功を判定する。apply の job を直接 required にすると、
+  `if:` が偽の skip と needs 先の失敗の skip が成功として数えられる
+- **revert・Pull Request の plan・drift・lock を残す job を置かない。** sandbox には戻す先のデプロイブランチも、
+  比べるデプロイブランチの木も無い。sandbox の state は最後に当てた Pull Request の木である。plan の
+  environment（`sandbox-plan`）は宣言だけ在り、assume する job は無い
+
+`make oidc-job-lint` が apply の job の形と、sandbox の root の網羅（apply 1、Pull Request の plan 0、drift 0。
+lock の解除と lock を残す job はほかの root と同じく1つずつ）を見る。`make required-check-lint` が判定の job の形を
+見る（「直接 required とする context は必ず報告される」）。
+
+保証しないこと:
+
+- **同じリポジトリの Pull Request は、sandbox の apply の role を assume できる。** environment は
+  `refs/pull/*/merge` だけを見るので、base と head の名前を問わず、同じリポジトリのどの Pull Request の run も
+  通る。workflow は Pull Request の側のものなので、拒否の step と `needs` を外した job を書ける。
+  `make oidc-job-lint` の規則は merge された木のずれにしか効かない
+- **後の run に押し出された run の扱い。** 待機中に同じ group の後の run に置き換わった run は、job が作られず
+  context が報告されないと見込むが、確かめていない。実行中の run を手で取り消したとき、判定の job が `always()` で
+  走って失敗を報告することも確かめていない
+- **同じ head の複数の Pull Request。** 1つの線から複数のデプロイブランチへ昇格すると、同じ head の commit で
+  複数の run が起動する。check は commit に付くので、1つの run の `sandbox-apply` の結果が複数の Pull Request の
+  required の判定に使われうる。どの run の結果が使われるかは確かめていない
+- **人の再実行での `github.actor` の値。** `refuse-untrusted` は `github.actor` と `pull_request.user.login` の
+  両方を見るので、どちらの値でも Dependabot を拒む
+- **残った lock を外す経路。** 手の取り消し・timeout・ランナーの停止で state の lock file は残りうる。sandbox の
+  lock の解除の environment はデプロイブランチが無いのでパターン0件で、外す経路はまだ決まっていない。決まるまで、
+  root の網羅（lock の解除と lock を残す job を1つずつ）が sandbox の実体を止める
 
 ### lock の解除の job
 
@@ -743,7 +808,7 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、dev・stg と sandbox の apply の job を足す変更が配線し、その通知の job を宣言に足す
+- promotion と validation の系統は、dev・stg の apply の job と sandbox の apply の job の実体を足す変更が配線し、その通知の job を宣言に足す
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する

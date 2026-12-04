@@ -23,8 +23,10 @@
   配線済みは管理アカウントと security と log-archive の identity root と workload root の分だけである。
   dev・stg・prd は #330 が配線する
 - sandbox の apply の経路（[0601](docs/adr/0601-change-delivery-path.md) 決定3・4、
-  [0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定33）—— job・environment・required context と、
-  それらを見る検査が無い（#331）
+  [0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定33）—— 仕組みだけが在る。`repo-settings` の
+  `validation` と `pull-requests`、`oidc-job-lint`・`required-check-lint` の sandbox の規則、`make ci-needs-judge` は、
+  sandbox の root が無い間は実物に対象を持たず、テストの fixture に対してだけ動く。job・environment・required
+  context・lock の解除の経路の実体は、`env/sandbox/identity/` を足す #351 の変更が置き、その変更が #331 を閉じる
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 
