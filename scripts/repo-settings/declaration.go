@@ -210,7 +210,8 @@ func environmentPatterns(b branches, e environment) []string {
 	case deployFromPullRequests:
 		return []string{pullRequestRef}
 	case deployFromDeployEnvBranches:
-		return deployNamesByEnv(b, true)
+		// nil は policy を持たない（どの ref も通す）の意味になるので、0件は空の一覧で返す。
+		return append([]string{}, deployNamesByEnv(b, true)...)
 	case deployFromDeployBranch:
 		env, _ := identityBase(e.Name)
 		if d, ok := b.DeployForEnv(env); ok {

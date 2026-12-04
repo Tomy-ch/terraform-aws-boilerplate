@@ -347,6 +347,13 @@ func Test_environmentPatterns(t *testing.T) {
 		}
 	})
 
+	t.Run("deploy-env-branches は env を持つデプロイブランチが無ければ何も許さない", func(t *testing.T) {
+		t.Parallel()
+		got := environmentPatterns(branches{Deploy: []branchdecl.DeployBranch{{Branch: "production"}}}, env("sandbox-unlock", deployFromDeployEnvBranches))
+		assert.NotNil(t, got)
+		assert.Empty(t, got)
+	})
+
 	t.Run("deploy-branch は env のデプロイブランチが無ければ何も許さない", func(t *testing.T) {
 		t.Parallel()
 		got := environmentPatterns(b, env("prd-apply", deployFromDeployBranch))
