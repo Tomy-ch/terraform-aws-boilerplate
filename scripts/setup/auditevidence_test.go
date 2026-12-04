@@ -1834,6 +1834,29 @@ func Test_checkReplicationAlarmStates(t *testing.T) {
 		})
 	}
 
+	t.Run("失敗の alarm が ALARM で滞りの alarm が無ければ、失敗の状態の行と滞りの件数の行を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, replicationAlarmsIn(t, replicationAlarmNames[:1], []string{"ALARM"}, auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ "+failedState)
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+		assert.NotContains(t, out, delayedState)
+	})
+
+	t.Run("失敗の alarm が2つ（OK と ALARM）なら件数の行を NG にし、その状態の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		names := []string{replicationAlarmNames[0], replicationAlarmNames[0], replicationAlarmNames[1]}
+		out, err, res := run(t, replicationAlarmsIn(t, names, []string{"OK", "ALARM", "OK"}, auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm がただ1つ在る（2 件）")
+		assert.NotContains(t, out, failedState)
+		assert.Contains(t, out, "✅ "+delayedState)
+	})
+
 	t.Run("alarm が0件なら件数の行を NG にし、状態の行を出さない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1903,6 +1926,17 @@ func Test_eachReplicationAlarm(t *testing.T) {
 		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
 	})
 
+	t.Run("失敗の alarm だけが在れば、失敗だけを渡し、滞りの件数の行を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, seen, err, res := run(t, replicationAlarmsOf(t, replicationAlarmNames[:1], auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Equal(t, []string{"複製の失敗=" + replicationAlarmNames[0]}, seen)
+		assert.Contains(t, out, "✅ 複製の失敗の alarm がただ1つ在る（1 件）")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+	})
+
 	t.Run("読めない応答は渡さずに errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -1940,6 +1974,16 @@ func Test_checkReplicationAlarms(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Equal(t, 4, strings.Count(out, "✅"))
+	})
+
+	t.Run("2つの alarm が ALARM でも、状態を見ずに4行とも通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, replicationAlarmsIn(t, replicationAlarmNames, []string{"ALARM", "ALARM"}, auditTopicARN))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, 4, strings.Count(out, "✅"))
+		assert.NotContains(t, out, "状態が")
 	})
 
 	cases := map[string]struct {
@@ -2435,6 +2479,7 @@ func Test_checkAuditWriter(t *testing.T) {
 		out, _, err := runWriter(t, with(writerResponses(t), getReplicaRet, fail(t, "An error occurred (NoSuchKey) when calling the GetObjectRetention operation: The specified key does not exist.")))
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ 保管庫の同じ key に replica が在る")
+		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
 		assert.Contains(t, out, "✅ alarm の状態が OK")
 	})
 
@@ -2458,6 +2503,25 @@ func Test_checkAuditWriter(t *testing.T) {
 		assert.Contains(t, out, "✅ alarm の状態が OK（書き手の配信の後）")
 	})
 
+	t.Run("複製の滞りの alarm が ALARM なら NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := runWriter(t, with(writerResponses(t), describeReplAlarms, replicationAlarmsIn(t, replicationAlarmNames, []string{"OK", "ALARM"}, auditTopicARN)))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm の状態が ALARM でない")
+	})
+
+	t.Run("複製の alarm が0件なら件数の行を NG にし、配信の途絶の alarm も確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := runWriter(t, with(writerResponses(t), describeReplAlarms, ok(`{"MetricAlarms":[]}`)))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm がただ1つ在る（0 件）")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+		assert.Contains(t, out, "✅ alarm の状態が OK（書き手の配信の後）")
+	})
+
 	t.Run("複製の alarm の読み取りの失敗は確認に通さず、配信の途絶の alarm を読まない", func(t *testing.T) {
 		t.Parallel()
 
@@ -2471,6 +2535,7 @@ func Test_checkAuditWriter(t *testing.T) {
 
 		_, f, err := runWriter(t, with(writerResponses(t), getReplicaRet, fail(t, "An error occurred (AccessDenied)")))
 		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, f.joined(), describeReplAlarms)
 		assert.NotContains(t, f.joined(), describeAlarms)
 	})
 
