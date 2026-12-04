@@ -35,6 +35,22 @@ type Branches struct {
 	// Revert は、apply の失敗を戻す revert のブランチの接頭辞（`/` で終わる）。保護しないので、ruleset と
 	// environment のパターンには展開しない。
 	Revert string `json:"revert"`
+	// Validation は、デプロイブランチを持たない検証の器の env（ADR-0601 決定4 の例外）を名指す。省略できる。
+	Validation *Validation `json:"validation,omitempty"`
+}
+
+// Validation は、検証の器の宣言である。env を持つデプロイブランチへ線から入る Pull Request の時点で、
+// その木をこの env へ当てる。
+type Validation struct {
+	Env string `json:"env"`
+}
+
+// ValidationEnv は、検証の器の env を返します。宣言に validation が無ければ空を返す。
+func (b Branches) ValidationEnv() string {
+	if b.Validation == nil {
+		return ""
+	}
+	return b.Validation.Env
 }
 
 // Lines は、線の役割ごとの接頭辞である。役割は [Roles] に閉じ、どれも欠かせない。
@@ -230,7 +246,7 @@ var (
 )
 
 var branchKeys = map[string]bool{
-	"deploy": true, "lines": true, "line_version": true, "revert": true,
+	"deploy": true, "lines": true, "line_version": true, "revert": true, "validation": true,
 	"branch": true, "env": true, "from": true, "release_base": true,
 	RoleRelease: true, RoleHotfix: true,
 }
@@ -248,7 +264,8 @@ func Read(path string) (Branches, error) {
 }
 
 // Validate は、固定名と接頭辞の形と重複、線の役割が揃っていること、版の形、release_base の印がちょうど1つで
-// あること、デプロイブランチの env と from、revert の接頭辞の有無と、それが lines と重ならないことを確かめます。
+// あること、デプロイブランチの env と from、revert の接頭辞の有無と、それが lines と重ならないこと、validation の
+// env を確かめます。
 func Validate(b Branches) error {
 	if len(b.Deploy) == 0 && b.Lines == (Lines{}) {
 		return ErrEmpty
@@ -287,7 +304,25 @@ func Validate(b Branches) error {
 	if bases != 1 {
 		return xerrors.Wrapf(ErrDeclaration, "release_base の印を持つ deploy の entry が %d 件あります（ちょうど1件）", bases)
 	}
+	if err := validateValidation(b.Validation, envs); err != nil {
+		return err
+	}
 	return validateRevert(b)
+}
+
+// validateValidation は、validation が在るなら、その env が env の形で、デプロイブランチの env（envs）と
+// 重ならないことを確かめます。重なると、同じ env がデプロイブランチからも Pull Request からも当てられる。
+func validateValidation(v *Validation, envs map[string]bool) error {
+	if v == nil {
+		return nil
+	}
+	if !envRe.MatchString(v.Env) {
+		return xerrors.Wrapf(ErrDeclaration, "validation の env %q", v.Env)
+	}
+	if envs[v.Env] {
+		return xerrors.Wrapf(ErrDeclaration, "validation の env %q はデプロイブランチの env です", v.Env)
+	}
+	return nil
 }
 
 // validateDeployEnv は、env を持つデプロイブランチが1つ以上の from を持ち、その各々が lines の接頭辞であることと、
