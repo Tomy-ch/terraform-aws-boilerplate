@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -129,8 +130,8 @@ func rulesetIncludes(b branches) []string {
 const (
 	// setRuleset は、ruleset が保護する集合（デプロイブランチと各線）。
 	setRuleset = "ruleset"
-	setDeploy  = "deploy"
-	setLines   = "lines"
+	setDeploy  = workflow.SetDeploy
+	setLines   = workflow.SetLines
 	// setGate は、線の ruleset の対象（env を持たないデプロイブランチと各線。[linesIncludes] と同じ集合）。
 	setGate = "gate"
 	// setDeployEnv は、env を持つデプロイブランチの集合（ruleset deploy-<branch> の対象を合わせたもの）。
