@@ -17,7 +17,7 @@ log-archive のアカウントの証跡の保管庫と Config の受けの Bucke
 
 ## 2. 書き手の前の確認
 
-組織の trail（#473）と管理アカウントの Config の配信（#22）を有効にする変更の前に行い、結果をその変更の着手の条件にする。
+組織の trail（#473）と、各アカウントの Config の配信（#22。配信元は `env/log-archive/main.tf` の `config_source_envs`）を有効にする変更の前に行い、結果をその変更の着手の条件にする。
 
 1. log-archive の profile で、保管庫を確かめる。入口は次を1行ずつ `✅`・`❌` で出す
    - Object Lock が有効で、既定の保持が COMPLIANCE・`env/log-archive/main.tf` の `retention_days` の日数であること

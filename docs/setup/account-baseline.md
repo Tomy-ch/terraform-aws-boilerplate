@@ -12,7 +12,7 @@
 | そのアカウントの profile を持つ人 | 配線の前の確認と、parameter を置くこと |
 | リポジトリの管理者 | root が account-baseline を呼ぶ Pull Request と、apply の後の plan の確認 |
 
-各アカウント（admin・security・log-archive・sandbox・dev・stg・prd）のそれぞれで、そのアカウントの profile で行う。この手順書の make の入口は、region を `ENV` の workload root（`env/<ENV>`）の provider の region から読む。その root が無い env では動かない。
+各アカウント（admin・security・log-archive・sandbox・dev・stg・prd）のそれぞれで、そのアカウントの profile で行う。メンバーアカウントへの割当は書き込みの権限を持たないので、メンバーでの 3.2 は、そのアカウントの break-glass の role の profile で行い、使ったことを記録する（[`member-bootstrap.md`](member-bootstrap.md) の 3.5）。この手順書の make の入口は、region を `ENV` の workload root（`env/<ENV>`）の provider の region から読む。その root が無い env では動かない。
 
 そのアカウントの identity root が、workload root より先に apply されていること。CI の plan と apply の role が parameter を読む権限は、identity root の `deployment-identity` が持つ（`usecases/account-baseline/README.md` の「依存するユースケースと判断 Issue」）。
 
