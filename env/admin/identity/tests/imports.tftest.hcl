@@ -135,8 +135,8 @@ run "admin_identity_center" {
   }
 
   assert {
-    condition     = module.organization_baseline.bootstrapping_account_ids == {}
-    error_message = "アカウントを作る変更では、どのアカウントも立ち上げに入れません（作成の plan で plan の role の policy が決まらなくなる）。"
+    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == ["dev", "prd", "stg"]
+    error_message = "管理アカウントの identity root が立ち上げに入れるのは dev・stg・prd だけです（sandbox は閉じたまま）。"
   }
 
   # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。

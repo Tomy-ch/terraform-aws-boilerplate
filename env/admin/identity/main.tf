@@ -47,7 +47,7 @@ module "organization_baseline" {
   project                      = "tabp"
   bootstrap_read_principal_arn = module.deployment_identity.plan_role_arn
   # 立ち上げを終えたアカウントを外す PR で、OrganizationAccountAccessRole が使えなくなる（docs/setup/organization-baseline.md）。
-  bootstrapping = []
+  bootstrapping = ["dev", "stg", "prd"]
 
   state_bucket_arn        = module.state_backend.bucket_arn
   plan_output_bucket_arn  = module.state_backend.plan_output_bucket_arn
