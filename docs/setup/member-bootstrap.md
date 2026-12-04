@@ -71,6 +71,8 @@ import が読み戻さない属性（`deletion_window_in_days` と `bypass_polic
 
 取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
 
+v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）では、取り込みの apply がメンバーの state Bucket の Bucket Policy と state の鍵の Key Policy に break-glass の role の例外を足し、管理アカウントの state は同じ2つを例外なしで持ち続ける。この間の `plan-admin-identity` と drift はその2件ずつの update を示す。この間は、立ち上げを閉じる apply のほかに管理アカウントの identity root を当てない（昇格も手元の apply も）。当てると例外が外れ、メンバーの plan が変更ありになって、閉じる Pull Request の検査（3.4）が落ちる。当ててしまったら、メンバーへ release を昇格し直して例外を戻してから閉じる <!-- v1.0.0 で削除: #141 -->
+
 ### 3.4 立ち上げを閉じる
 
 3.3 の5（lock の解除の試行）の後に行う。3.3 の4（メンバーの identity root の plan が変更なし）は、この Pull Request の CI が求める（[ADR-0604](../adr/0604-state-split-by-apply-role.md) 決定6）。
