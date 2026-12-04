@@ -101,3 +101,11 @@ setup-organization-baseline-break-glass-usage-check:
 .PHONY: setup-organization-baseline-member-env-secrets ## メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を置く。在れば書かない（PROFILE=<管理アカウントの profile> ENVIRONMENTS=<env>[,<env>...] REPO=<owner>/<repo>、置き直すなら REPLACE=1）
 setup-organization-baseline-member-env-secrets:
 	$(call SETUP_RUN,member-env-secrets,-environments "$$SETUP_ENVIRONMENTS" -repo "$$SETUP_REPO"$(if $(REPLACE),$(if $(filter 1,$(REPLACE)), -replace,$(error REPLACE は 1 のときだけ効きます))))
+
+.PHONY: setup-organization-baseline-staging-placement-check ## 3.7 手順1 の後: sandbox のアカウントの親が PolicyStaging で、PolicyStaging に直接付く policy が宣言と一致する（PROFILE=<管理アカウントの profile>）
+setup-organization-baseline-staging-placement-check:
+	$(call SETUP_RUN,staging-placement-check,-usecase "$(SETUP_USECASE)")
+
+.PHONY: setup-organization-baseline-staging-probe ## 3.7 手順2: PolicyStaging の SCP の文が拒むべき要求を1つずつ打ち、拒まれたかを出す（PROFILE=<sandbox の break-glass の role の profile>）
+setup-organization-baseline-staging-probe:
+	$(call SETUP_RUN,staging-probe,-usecase "$(SETUP_USECASE)")

@@ -30,6 +30,7 @@
       "resource.aws_cloudwatch_log_delivery_destination": {"executes_code": false},
       "resource.aws_cloudwatch_log_delivery_source": {"executes_code": false},
       "resource.aws_cloudwatch_log_group": {"executes_code": false},
+      "resource.aws_cloudwatch_log_metric_filter": {"executes_code": false},
       "resource.aws_cloudwatch_log_resource_policy": {"executes_code": false},
       "resource.aws_cloudwatch_metric_alarm": {"executes_code": false},
       "resource.aws_config_configuration_recorder": {"executes_code": false},
