@@ -2662,6 +2662,8 @@ func Test_checkConfigReplica(t *testing.T) {
 		assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から 5m0s\n")
 		assert.NotContains(t, out, "Config/")
 		assert.NotContains(t, out, auditAdmin)
+		assert.NotContains(t, out, auditLA)
+		assert.NotContains(t, out, "arn:")
 		assert.Equal(t, []string{listLandingObj, getReplicaRet}, f.joined())
 	})
 

@@ -245,6 +245,7 @@ func Test_readStagingDecl(t *testing.T) {
 			files[path.Join(testUsecase, name)] = "locals {\n"
 			_, err := readStagingDecl(readFiles(files), testUsecase, testProject)
 			require.ErrorIs(t, err, errHCL)
+			assert.Contains(t, err.Error(), name)
 		})
 	}
 
@@ -365,6 +366,14 @@ func Test_readStagedPolicies(t *testing.T) {
 		t.Parallel()
 
 		err := staged(t, `merge({}, true ? { for k in ["a"] : "${k}/policy-staging" => {} } : {})`)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "attachments の式そのものでも merge の引数の直下でもありません")
+	})
+
+	t.Run("PolicyStaging へ付ける for 式を入れ子の merge で包めば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		err := staged(t, `merge({}, merge({ for k in ["a"] : "${k}/policy-staging" => {} }))`)
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "attachments の式そのものでも merge の引数の直下でもありません")
 	})
@@ -866,6 +875,7 @@ func Test_stagingProbes(t *testing.T) {
 			f := newFakeAWS(t, map[string]awsResult{c.args: c.missing})
 			_, err := p.pre(testClient(f), n)
 			require.NoError(t, err)
+			require.NotEmpty(t, f.joined())
 
 			for _, call := range f.joined() {
 				service, _, _ := strings.Cut(call, " ")
