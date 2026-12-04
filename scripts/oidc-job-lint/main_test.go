@@ -25,6 +25,19 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 )
 
+// untrustedRun と staleRun は、拒否の step の run: の決まった形。
+const (
+	untrustedRun = "        run: |\n          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1"
+	staleRun     = "        run: |\n" +
+		"          auth=$(printf 'x-access-token:%s' \"$GH_TOKEN\" | base64 -w0)\n" +
+		"          test -n \"$auth\" || exit 1\n" +
+		"          echo \"::add-mask::$auth\"\n" +
+		"          head=$(git -c \"http.https://github.com/.extraheader=AUTHORIZATION: basic $auth\" ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\" \\\n" +
+		"            | awk -v ref=\"refs/heads/$REF\" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \\\n" +
+		"            || exit 1\n" +
+		"          test \"$SHA\" = \"$head\" || exit 1"
+)
+
 const envDecl = `[{"name":"admin-plan"},{"name":"admin-apply"},{"name":"admin-apply-identity"},{"name":"admin-unlock-identity"},{"name":"admin-unlock"}]`
 
 var envs = environments{
@@ -61,7 +74,7 @@ var planWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse untrusted Pull Requests",
 	"        id: refuse-untrusted",
-	"        run: test \"$HEAD_REPO_ID\" = \"$REPO_ID\"",
+	untrustedRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
 	"          persist-credentials: false",
@@ -133,7 +146,7 @@ var applyWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
-	"        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1",
+	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
 	"          persist-credentials: false",
@@ -1826,7 +1839,7 @@ var fullWorkloadApplyJob = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
-	"        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1",
+	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
 	"          persist-credentials: false",
@@ -2238,8 +2251,8 @@ func Test_checkHidden(t *testing.T) {
 		"引用符付きの PATH は違反":                      {entry, entry + "        env:\n          \"PATH\": /tmp/evil\n", "PATH を替えない"},
 		"資格情報の step の if: は違反":                 {cred, "      - if: false\n        run: make ci-aws-credentials CI_ENV=admin CI_ROLE=apply-identity RUNNER_MODE=host\n", "資格情報を取る step と"},
 		"資格情報の step の shell: は違反":              {cred, cred + "        shell: sh -c true {0}\n", "資格情報を取る step と"},
-		"拒否の step の shell: は違反":                {"        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1", "        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\"\n        shell: sh -c true {0}", "拒否の step に shell:"},
-		"拒否の step の working-directory: は違反":    {"        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1", "        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\"\n        working-directory: /tmp", "拒否の step に shell:"},
+		"拒否の step の shell: は違反":                {staleRun, staleRun + "\n        shell: sh -c true {0}", "拒否の step に shell:"},
+		"拒否の step の working-directory: は違反":    {staleRun, staleRun + "\n        working-directory: /tmp", "拒否の step に shell:"},
 		"入口の step の continue-on-error: は違反":    {entry, entry + "        continue-on-error: true\n", "入口の step"},
 		"入口の step の if: は違反":                   {entry, "      - if: false\n        run: make ci-apply-admin-identity RUNNER_MODE=host\n", "入口の step"},
 		"入口の step の shell: は違反":                {entry, entry + "        shell: sh -c true {0}\n", "入口の step"},
@@ -2251,8 +2264,8 @@ func Test_checkHidden(t *testing.T) {
 		"入口の step のフロー形式の env: の PATH は違反":     {entry, entry + "        env: {PATH: /tmp/evil}\n", "PATH を替えない"},
 		"入口の step の env: の TF_BIN は違反":         {entry, entry + "        env:\n          TF_BIN: /bin/true\n", "env: に置けるのは"},
 		"資格情報の step の env: の BASH_ENV は違反":     {cred, cred + "        env:\n          BASH_ENV: ./x.sh\n", "env: に置けるのは"},
-		"拒否の step から GITHUB_PATH に書けば違反":       {"head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1", "echo /tmp/b >> \"$GITHUB_PATH\"", "GITHUB_PATH と GITHUB_ENV"},
-		"拒否の step から GITHUB_ENV に書けば違反":        {"head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1", "echo X=1 >> \"$GITHUB_ENV\"", "GITHUB_PATH と GITHUB_ENV"},
+		"拒否の step から GITHUB_PATH に書けば違反":       {"          test \"$SHA\" = \"$head\" || exit 1", "echo /tmp/b >> \"$GITHUB_PATH\"", "GITHUB_PATH と GITHUB_ENV"},
+		"拒否の step から GITHUB_ENV に書けば違反":        {"          test \"$SHA\" = \"$head\" || exit 1", "echo X=1 >> \"$GITHUB_ENV\"", "GITHUB_PATH と GITHUB_ENV"},
 		"ほかの run: の step は違反":                  {cred, "      - run: echo hi\n" + cred, "run: は、資格情報より前の拒否の step"},
 		"資格情報の後の拒否 id の step の run: は違反":       {entry, "      - id: refuse-stale\n        run: cat ~/.aws/credentials\n" + entry, "run: は、資格情報より前の拒否の step"},
 		"役割の違う拒否 id の step の run: は違反":         {cred, "      - id: refuse-untrusted\n        run: echo hi\n" + cred, "run: は、資格情報より前の拒否の step"},
@@ -2337,7 +2350,7 @@ func Test_checkRefusal(t *testing.T) {
 	t.Run("拒否の step が資格情報の後なら違反", func(t *testing.T) {
 		t.Parallel()
 
-		src := strings.Replace(planWorkflow, "      - name: Refuse untrusted Pull Requests\n        id: refuse-untrusted\n        run: test \"$HEAD_REPO_ID\" = \"$REPO_ID\"\n", "", 1)
+		src := strings.Replace(planWorkflow, "      - name: Refuse untrusted Pull Requests\n        id: refuse-untrusted\n"+untrustedRun+"\n", "", 1)
 		src = strings.Replace(src, "      - run: make ci-plan-admin-identity", "      - id: refuse-untrusted\n        run: exit 1\n      - run: make ci-plan-admin-identity", 1)
 		job := jobOf(t, src, "plan-admin-identity")
 		assert.Contains(t, messages(checkRefusal(job, credOf(job), refuseUntrusted, formatted)), "資格情報を取る前に")
@@ -2378,91 +2391,38 @@ func Test_checkRefusal(t *testing.T) {
 		assert.Contains(t, messages(checkRefusal(job, credOf(job), refuseStale, formatted)), "id が refuse-stale の step")
 	})
 
-	staleRun := "        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1"
-	fetchAnd := func(extra string) string {
-		return "        run: |\n          head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\")\n          test \"$SHA\" = \"$head\" || exit 1\n          " + extra
-	}
-	for name, run := range map[string]string{
-		"gh api":     fetchAnd(`x=$(gh api "repos/$REPO/git/ref/heads/$REF" --jq .object.sha)`),
-		"逆引用符の中の gh": fetchAnd("x=`gh api rate_limit`"),
-		"中括弧の後の gh":  fetchAnd("{ gh api rate_limit; }"),
-		"既定値の gh":    fetchAnd("${GH:-gh} api rate_limit"),
-		"代入の後の gh":   fetchAnd("G=gh"),
-		"バックスラッシュを前置した gh": fetchAnd(`\gh api rate_limit`),
-		"行を継ぐ gh":              fetchAnd("gh\\"),
-		"curl":                 fetchAnd(`curl -fsS "https://github.com/$REPO"`),
-		"wget":                 fetchAnd(`wget -qO- "https://github.com/$REPO"`),
-		"api.github.com を引く道具": fetchAnd(`python3 -c 'import urllib.request; urllib.request.urlopen("https://api.github.com/x")'`),
-		"GITHUB_API_URL を組み立てる道具": fetchAnd(`python3 -c 'import os, urllib.request; urllib.request.urlopen(os.environ["GITHUB_API_URL"])'`),
-		"github-script": fetchAnd("node github-script.js"),
-	} {
-		t.Run("refuse-stale の step で REST を呼ぶ "+name+" は違反", func(t *testing.T) {
-			t.Parallel()
+	t.Run("refuse-stale の step が決まった並びなら違反0件", func(t *testing.T) {
+		t.Parallel()
 
-			job := jobOf(t, replaced(t, applyWorkflow, staleRun, run), "apply-admin-identity")
-			got := checkRefusal(job, credOf(job), refuseStale, formatted)
-			assert.Len(t, got, 1)
-			assert.Contains(t, messages(got), "REST API を呼ぶ道具を書かないでください")
-		})
-	}
+		job := jobOf(t, applyWorkflow, "apply-admin-identity")
+		assert.Empty(t, checkRefusal(job, credOf(job), refuseStale, formatted))
+	})
 
-	for name, run := range map[string]string{
-		"先頭を取らない":               `        run: test "$SHA" = "$HEAD"`,
-		"比べない":                  `        run: head=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$REF")`,
-		"自分と比べる":                `        run: head=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$REF") && test "$SHA" = "$SHA"`,
-		"ls-remote をコメントに書く":    "        run: |\n          # git ls-remote\n          test \"$SHA\" = \"$head\"",
-		"何もしない":                 "        run: \"true\"",
-		"失敗の文にだけ ls-remote を書く": "        run: |\n          head=$SHA || { echo \"❌ git ls-remote で決められません\"; exit 1; }\n          test \"$SHA\" = \"$head\" || exit 1",
-		"比べた結果を握り潰す":            `        run: head=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$REF") && test "$SHA" = "$head" || true`,
-		"比べる文を echo する":         `        run: head=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$REF") && echo 'test "$SHA" = "$head"'`,
-	} {
-		t.Run("refuse-stale の step が "+name+"なら違反", func(t *testing.T) {
-			t.Parallel()
+	t.Run("refuse-stale の step で REST を呼べば違反", func(t *testing.T) {
+		t.Parallel()
 
-			job := jobOf(t, replaced(t, applyWorkflow, staleRun, run), "apply-admin-identity")
-			got := checkRefusal(job, credOf(job), refuseStale, formatted)
-			assert.Len(t, got, 1)
-			assert.Contains(t, messages(got), "ls-remote ...) で取り、test")
-		})
-	}
-
-	for name, run := range map[string]string{
-		"workflow と同じ形": "        run: |\n          auth=$(printf 'x-access-token:%s' \"$GH_TOKEN\" | base64 -w0)\n          test -n \"$auth\"\n          head=$(git -c \"http.https://github.com/.extraheader=AUTHORIZATION: basic $auth\" ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\" \\\n            | awk '{ print $1 }') \\\n            || { echo \"❌ git ls-remote で決められません\"; exit 1; }\n          test \"$SHA\" = \"$head\" || { echo \"❌ 古い\"; exit 1; }",
-		"コメントの gh":      fetchAnd("# gh api は使わない"),
-		"gh を含む語":       fetchAnd("echo high-gh-x"),
-		"GH_TOKEN":      fetchAnd(`test -n "$GH_TOKEN"`),
-	} {
-		t.Run("refuse-stale の step の "+name+" は違反0件", func(t *testing.T) {
-			t.Parallel()
-
-			job := jobOf(t, replaced(t, applyWorkflow, staleRun, run), "apply-admin-identity")
-			assert.Empty(t, checkRefusal(job, credOf(job), refuseStale, formatted))
-		})
-	}
+		job := jobOf(t, replaced(t, applyWorkflow, staleRun, staleRun+"\n          gh api rate_limit"), "apply-admin-identity")
+		assert.Contains(t, messages(checkRefusal(job, credOf(job), refuseStale, formatted)), "REST API を呼ぶ道具を書かないでください")
+	})
 
 	for name, c := range map[string]struct{ src, job string }{
 		"lock の保持": {holdWorkflow, "hold-admin-identity"},
 		"lock の解除": {unlockWorkflow, "unlock-admin-identity"},
 	} {
-		t.Run(name+"の job の refuse-stale も REST を呼べば違反", func(t *testing.T) {
+		t.Run(name+"の job の refuse-stale も本文を検査する", func(t *testing.T) {
 			t.Parallel()
 
-			job := jobOf(t, replaced(t, c.src, staleRun, fetchAnd("gh api rate_limit")), c.job)
-			assert.Contains(t, messages(checkRefusal(job, credOf(job), refuseStale, formatted)), "REST API を呼ぶ道具を書かないでください")
-		})
-
-		t.Run(name+"の job の refuse-stale が先頭を取らなければ違反", func(t *testing.T) {
-			t.Parallel()
-
-			job := jobOf(t, replaced(t, c.src, staleRun, `        run: test "$SHA" = "$HEAD"`), c.job)
-			assert.Contains(t, messages(checkRefusal(job, credOf(job), refuseStale, formatted)), "ls-remote ...) で取り、test")
+			job := jobOf(t, replaced(t, c.src, staleRun, `        run: |`+"\n"+`          test "$SHA" = "$HEAD" || exit 1`), c.job)
+			got := messages(checkRefusal(job, credOf(job), refuseStale, formatted))
+			assert.Contains(t, got, "決まった並びの行のほかを書かないでください")
+			assert.Contains(t, got, "ブランチの先頭を1つに決めて run の commit と比べてください")
 		})
 	}
 
 	t.Run("refuse-untrusted の step の gh は REST の検査の外", func(t *testing.T) {
 		t.Parallel()
 
-		job := planWith(t, "        run: test \"$HEAD_REPO_ID\" = \"$REPO_ID\"", "        run: gh api rate_limit")
+		job := planWith(t, untrustedRun, "        run: gh api rate_limit")
 		assert.Empty(t, checkRefusal(job, credOf(job), refuseUntrusted, formatted))
 	})
 
@@ -2484,8 +2444,12 @@ func Test_checkRefusal(t *testing.T) {
 func Test_checkStaleBody(t *testing.T) {
 	t.Parallel()
 
-	staleRun := "        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1"
-	stepOf := func(t *testing.T, run string) workflow.Step {
+	const other = "step refuse-stale の run: には、ブランチの先頭を取って比べる決まった並びの行のほかを書かないでください（ADR-0602 決定14）\n"
+	const missing = "step refuse-stale は、auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、head=$(git -c ... ls-remote ... | awk ...) と、test \"$SHA\" = \"$head\" の並びで、ブランチの先頭を1つに決めて run の commit と比べてください。失敗は || exit 1 か || { echo \"...\"; exit 1; } にします\n"
+	const rest = "step refuse-stale に REST API を呼ぶ道具を書かないでください（gh・curl・wget・api.github.com・GITHUB_API_URL・github-script）。ブランチの先頭は git ls-remote で取ります\n"
+	const folded = "step refuse-stale の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます\n"
+	const compare = "          test \"$SHA\" = \"$head\" || exit 1"
+	body := func(t *testing.T, run string) string {
 		t.Helper()
 
 		src := applyWorkflow
@@ -2494,42 +2458,72 @@ func Test_checkStaleBody(t *testing.T) {
 		}
 		for _, step := range workflow.SplitSteps(jobOf(t, src, "apply-admin-identity")) {
 			if hasStepID(step, refuseStale) {
-				return step
+				return messages(checkStaleBody(step, formatted))
 			}
 		}
 		require.FailNow(t, "refuse-stale の step がありません")
 
-		return workflow.Step{}
+		return ""
+	}
+	swap := func(t *testing.T, from, to string) string {
+		t.Helper()
+
+		require.Contains(t, staleRun, from)
+		return strings.Replace(staleRun, from, to, 1)
 	}
 
-	t.Run("先頭を git ls-remote で取って比べれば違反0件", func(t *testing.T) {
+	t.Run("決まった並びなら違反0件", func(t *testing.T) {
 		t.Parallel()
-
-		assert.Empty(t, checkStaleBody(stepOf(t, staleRun), formatted))
+		assert.Empty(t, body(t, staleRun))
 	})
 
-	t.Run("REST を呼ぶ行ごとに違反を返す", func(t *testing.T) {
+	t.Run("workflow の形（echo してから exit 1 し、ACCOUNT_ID の有無を最後に見る）は違反0件", func(t *testing.T) {
 		t.Parallel()
-
-		got := checkStaleBody(stepOf(t, "        run: |\n          gh api a\n          curl b\n          head=$(git ls-remote x y)\n          test \"$SHA\" = \"$head\" || exit 1"), formatted)
-		assert.Len(t, got, 2)
-		assert.Contains(t, messages(got), "REST API を呼ぶ道具を書かないでください")
+		run := strings.ReplaceAll(staleRun, "|| exit 1", `|| { echo "❌ $SHA は $REF の先頭（$head）ではありません"; exit 1; }`)
+		assert.Empty(t, body(t, run+"\n          test -n \"$ACCOUNT_ID\" || { echo \"❌ secret がありません\"; exit 1; }"))
 	})
 
-	t.Run("取るだけで比べなければ違反", func(t *testing.T) {
+	t.Run("空の行は読まない", func(t *testing.T) {
 		t.Parallel()
-
-		got := checkStaleBody(stepOf(t, `        run: head=$(git ls-remote x y)`), formatted)
-		assert.Len(t, got, 1)
-		assert.Contains(t, messages(got), "ls-remote ...) で取り、test")
+		assert.Empty(t, body(t, swap(t, "\n          echo", "\n\n          echo")))
 	})
 
-	t.Run("比べるだけで取らなければ違反", func(t *testing.T) {
+	t.Run("run: の後の step のキーは本文に数えない", func(t *testing.T) {
 		t.Parallel()
+		assert.Empty(t, body(t, staleRun+"\n        shell: bash"))
+	})
 
-		got := checkStaleBody(stepOf(t, `        run: test "$SHA" = "$head"`), formatted)
-		assert.Len(t, got, 1)
-		assert.Contains(t, messages(got), "ls-remote ...) で取り、test")
+	for name, c := range map[string]struct{ run, want string }{
+		"比べた結果を握り潰す":                {swap(t, compare, `          test "$SHA" = "$head" || true`), other + missing},
+		"比べる文を echo する":             {swap(t, compare, `          echo 'test "$SHA" = "$head" || exit 1'`), other + missing},
+		"比べる文を通らない if で包む":          {swap(t, compare, `          if false; then test "$SHA" = "$head" || exit 1; fi`), other + missing},
+		"比べる文を subshell で包む":        {swap(t, compare, `          ( test "$SHA" = "$head" || exit 1 )`), other + missing},
+		"自分と比べる":                    {swap(t, compare, `          test "$SHA" = "$SHA" || exit 1`), other + missing},
+		"比べる文をコメントにする":              {swap(t, compare, "          # "+strings.TrimSpace(compare)), other + missing},
+		"比べた後に exit 0 する":           {staleRun + "\n          exit 0", other},
+		"先頭を取る前に set +e を置く":        {swap(t, "          auth=", "          set +e\n          auth="), other},
+		"先頭を取らずに比べる":                {"        run: |\n" + compare, other + missing},
+		"失敗の echo で置換を呼ぶ":           {swap(t, compare, `          test "$SHA" = "$head" || { echo "$(true)"; exit 1; }`), other + missing},
+		"失敗の echo の後で exit しない":     {swap(t, compare, `          test "$SHA" = "$head" || { echo "x"; }`), other + missing},
+		"行を継ぐ文の間にコメントを挟む":           {swap(t, "\n            | awk", "\n          # x\n            | awk"), other},
+		"先頭を1つに決めない（awk を cut にする）": {swap(t, `| awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \`, `| cut -f1) \`), other + other + other + missing},
+		"行の継ぎの後ろに空白を置く":             {swap(t, `"refs/heads/$REF" \`, `"refs/heads/$REF" \ `), other + other + other + other + missing},
+		"ACCOUNT_ID の検査を並びの途中に置く":   {swap(t, compare, "          test -n \"$ACCOUNT_ID\" || exit 1\n"+compare), other},
+		"ACCOUNT_ID の検査を2回置く":       {staleRun + "\n          test -n \"$ACCOUNT_ID\" || exit 1\n          test -n \"$ACCOUNT_ID\" || exit 1", other},
+		"REST を呼ぶ行を足す":              {staleRun + "\n          curl b", rest + other},
+		"run: が畳む block scalar":     {swap(t, "run: |", "run: >"), folded},
+		"run: が plain scalar":       {"        run: test \"$SHA\" = \"$head\" || exit 1", folded + missing},
+	} {
+		t.Run(name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, body(t, c.run))
+		})
+	}
+
+	t.Run("env: の GH_TOKEN と、gh を含む語は REST の検査に当たらない", func(t *testing.T) {
+		t.Parallel()
+		run := strings.Replace(staleRun, "        run: |", "        env:\n          GH_TOKEN: ${{ github.token }}\n          NAME: high-gh-x\n        run: |", 1)
+		assert.Empty(t, body(t, run))
 	})
 }
 
@@ -3504,7 +3498,7 @@ func Test_stepRunLine(t *testing.T) {
 
 		l, ok := stepRunLine(steps[0])
 		require.True(t, ok)
-		assert.Contains(t, l.Text, "run: head=")
+		assert.Equal(t, "        run: |", l.Text)
 	})
 
 	t.Run("run: の無い step は false", func(t *testing.T) {
@@ -3547,7 +3541,7 @@ var unlockWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
-	"        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1",
+	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
 	"          persist-credentials: false",
@@ -5290,7 +5284,7 @@ var holdWorkflow = strings.Join([]string{
 	"    steps:",
 	"      - name: Refuse stale commits",
 	"        id: refuse-stale",
-	"        run: head=$(git ls-remote \"https://github.com/$REPO.git\" \"refs/heads/$REF\") && test \"$SHA\" = \"$head\" || exit 1",
+	staleRun,
 	"      - uses: actions/checkout@0000000000000000000000000000000000000000",
 	"        with:",
 	"          persist-credentials: false",
@@ -6437,19 +6431,33 @@ func Test_checkUntrustedBody(t *testing.T) {
 	t.Parallel()
 
 	const compares = "          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n"
-	const missing = "step refuse-untrusted は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1、test \"$ACTOR\" != \"dependabot[bot]\" || exit 1、test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1 で拒んでください\n"
-	const other = "step refuse-untrusted の run: には、拒否の比較の3行のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）\n"
-	body := func(t *testing.T, src string) string {
+	const missing = "step refuse-untrusted は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\"、test \"$ACTOR\" != \"dependabot[bot]\"、test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き、|| exit 1 か || { echo \"...\"; exit 1; } で拒んでください\n"
+	const planMissing = "step refuse-untrusted は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\"、test \"$ACTOR\" != \"dependabot[bot]\" を1行ずつ書き、|| exit 1 か || { echo \"...\"; exit 1; } で拒んでください\n"
+	const other = "step refuse-untrusted の run: には、拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）\n"
+	const folded = "step refuse-untrusted の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます\n"
+	bodyOf := func(t *testing.T, src, id string, sandbox bool) string {
 		t.Helper()
 
-		for _, step := range workflow.SplitSteps(jobOf(t, src, "apply-sandbox-identity")) {
+		for _, step := range workflow.SplitSteps(jobOf(t, src, id)) {
 			if hasStepID(step, refuseUntrusted) {
-				return messages(checkUntrustedBody(step, formatted))
+				return messages(checkUntrustedBody(step, sandbox, formatted))
 			}
 		}
 		require.FailNow(t, "refuse-untrusted の step がありません")
 
 		return ""
+	}
+	body := func(t *testing.T, src string) string {
+		t.Helper()
+		return bodyOf(t, src, "apply-sandbox-identity", true)
+	}
+	plan := func(t *testing.T, run string) string {
+		t.Helper()
+		src := planWorkflow
+		if run != untrustedRun {
+			src = replaced(t, planWorkflow, untrustedRun, run)
+		}
+		return bodyOf(t, src, "plan-admin-identity", false)
 	}
 
 	t.Run("fork と Dependabot を比べて exit 1 すれば違反0件", func(t *testing.T) {
@@ -6470,13 +6478,22 @@ func Test_checkUntrustedBody(t *testing.T) {
 		"fork の比較を subshell で包む":           {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          ( test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1 )\n", other + missing},
 		"fork の比較を通らない if で包む":             {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          if false; then test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1; fi\n", other + missing},
 		"fork の比較を行末のコメントに置く":              {"          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", "          : # test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1\n", other + missing},
-		"exit 1 を { ...; exit 1; } で包む":    {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || { echo fork; exit 1; }", other + missing},
+		"失敗の echo の引数を引用符で包まない":            {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || { echo fork; exit 1; }", other + missing},
+		"失敗の echo で置換を呼ぶ":                  {"\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || { echo \"`true`\"; exit 1; }", other + missing},
+		"失敗の echo に AUTHOR を書いて比較の代わりにする":  {"          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1\n", "          echo \"$AUTHOR\"\n", other + missing},
+		"run: が畳む block scalar":            {"        run: |\n          test \"$HEAD_REPO_ID\"", "        run: >\n          test \"$HEAD_REPO_ID\"", folded},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, c.want, body(t, sandboxSource(t, c.from, c.to)))
 		})
 	}
+
+	t.Run("失敗の前に引用符の中の echo を置いても違反0件", func(t *testing.T) {
+		t.Parallel()
+		src := sandboxSource(t, "\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || { echo \"❌ fork の $HEAD_REPO_ID は拒みます\"; exit 1; }")
+		assert.Empty(t, body(t, src))
+	})
 
 	t.Run("コメントの行と空の行は読まない", func(t *testing.T) {
 		t.Parallel()
@@ -6487,6 +6504,139 @@ func Test_checkUntrustedBody(t *testing.T) {
 	t.Run("run: の後の step のキーは本文に数えない", func(t *testing.T) {
 		t.Parallel()
 		assert.Empty(t, body(t, sandboxSource(t, compares, compares+"        shell: bash\n")))
+	})
+
+	t.Run("plan の job は fork と起動した主体の比較で違反0件", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, plan(t, untrustedRun))
+	})
+
+	t.Run("plan の job の workflow の形（echo と ACCOUNT_ID の有無）は違反0件", func(t *testing.T) {
+		t.Parallel()
+		run := strings.ReplaceAll(untrustedRun, "|| exit 1", `|| { echo "❌ plan の role を assume しません"; exit 1; }`)
+		assert.Empty(t, plan(t, run+"\n          test -n \"$ACCOUNT_ID\" || { echo \"❌ environment admin-plan の secret AWS_ACCOUNT_ID がありません\"; exit 1; }"))
+	})
+
+	t.Run("plan の job は PR を開いた主体の比較を置いてもよい", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, plan(t, untrustedRun+"\n          test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1"))
+	})
+
+	for name, c := range map[string]struct{ run, want string }{
+		"fork を比べない":          {"        run: |\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", planMissing},
+		"起動した主体を比べない":         {"        run: |\n          test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1", planMissing},
+		"比較を || true で握り潰す":   {strings.Replace(untrustedRun, "\"$REPO_ID\" || exit 1", "\"$REPO_ID\" || true", 1), other + planMissing},
+		"比較を echo の引数に埋める":    {"        run: |\n          echo 'test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1'\n          test \"$ACTOR\" != \"dependabot[bot]\" || exit 1", other + planMissing},
+		"exit 0 で終える":         {untrustedRun + "\n          exit 0", other},
+		"run: が plain scalar": {"        run: test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1", folded + planMissing},
+	} {
+		t.Run("plan の job の refuse-untrusted が"+name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, plan(t, c.run))
+		})
+	}
+}
+
+func Test_checkUntrustedSteps(t *testing.T) {
+	t.Parallel()
+
+	t.Run("refuse-untrusted の step それぞれに本文の検査を当てる", func(t *testing.T) {
+		t.Parallel()
+		src := replaced(t, planWorkflow, untrustedRun, "        run: |\n          exit 0")
+		assert.Contains(t, messages(checkUntrustedSteps(jobOf(t, src, "plan-admin-identity"), false, formatted)), "拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください")
+	})
+
+	t.Run("refuse-untrusted の step が無ければ何も言わない（step の有無は checkRefusal が見る）", func(t *testing.T) {
+		t.Parallel()
+		src := replaced(t, planWorkflow, "id: refuse-untrusted", "id: other")
+		assert.Empty(t, checkUntrustedSteps(jobOf(t, src, "plan-admin-identity"), false, formatted))
+	})
+
+	t.Run("sandbox なら PR を開いた主体の比較も要る", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, messages(checkUntrustedSteps(jobOf(t, planWorkflow, "plan-admin-identity"), true, formatted)), "test \"$AUTHOR\" != \"dependabot[bot]\" を1行ずつ書き")
+	})
+}
+
+func Test_runBody(t *testing.T) {
+	t.Parallel()
+
+	stepOf := func(t *testing.T, run string) workflow.Step {
+		t.Helper()
+		for _, step := range workflow.SplitSteps(jobOf(t, replaced(t, planWorkflow, untrustedRun, run), "plan-admin-identity")) {
+			if hasStepID(step, refuseUntrusted) {
+				return step
+			}
+		}
+		require.FailNow(t, "refuse-untrusted の step がありません")
+		return workflow.Step{}
+	}
+
+	t.Run("block scalar の本文の行を空の行を除いて返す", func(t *testing.T) {
+		t.Parallel()
+		findings, body := runBody(stepOf(t, "        run: |-\n          a\n\n          b\n        shell: bash"), refuseUntrusted, formatted)
+		assert.Empty(t, findings)
+		texts := make([]string, 0, len(body))
+		for _, l := range body {
+			texts = append(texts, strings.TrimSpace(l.Text))
+		}
+		assert.Equal(t, []string{"a", "b"}, texts)
+	})
+
+	t.Run("run: が無ければ本文も違反も無い", func(t *testing.T) {
+		t.Parallel()
+		findings, body := runBody(stepOf(t, "        shell: bash"), refuseUntrusted, formatted)
+		assert.Empty(t, findings)
+		assert.Empty(t, body)
+	})
+
+	for name, run := range map[string]string{
+		"畳む block scalar": "        run: >\n          a",
+		"plain scalar":    "        run: a\n          b",
+	} {
+		t.Run("run: が"+name+"なら違反", func(t *testing.T) {
+			t.Parallel()
+			findings, _ := runBody(stepOf(t, run), refuseUntrusted, formatted)
+			assert.Contains(t, messages(findings), "`run: |` の block scalar で書いてください")
+		})
+	}
+}
+
+func Test_bodyLine(t *testing.T) {
+	t.Parallel()
+
+	re := bodyLine(`echo "::add-mask::$auth"`)
+	assert.True(t, re.MatchString(`    echo "::add-mask::$auth"`))
+	for _, l := range []string{`echo "::add-mask::$auth" `, `echo "::add-mask::$auth"; exit 0`, `x echo "::add-mask::$auth"`} {
+		t.Run(l+" には当たらない", func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, re.MatchString(l))
+		})
+	}
+}
+
+func Test_refusalLine(t *testing.T) {
+	t.Parallel()
+
+	re := refusalLine(`test -n "$auth"`)
+	for _, l := range []string{`test -n "$auth" || exit 1`, `  test -n "$auth" || { echo "❌ $REF は $x"; exit 1; }`} {
+		t.Run(l+" に当たる", func(t *testing.T) {
+			t.Parallel()
+			assert.True(t, re.MatchString(l))
+		})
+	}
+	for _, l := range []string{`test -n "$auth"`, `test -n "$auth" || exit 1 || true`, `test -n "$auth" || exit 0`, `test -n "$auth" || { echo "${x}"; exit 1; }`, `test -n "$auth" || { echo "\"; exit 1; }`, `test -n "$auth" || { echo "x"; exit 1; } # c`} {
+		t.Run(l+" には当たらない", func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, re.MatchString(l))
+		})
+	}
+
+	t.Run("text が空なら前の行を継いだ失敗だけの行に当たる", func(t *testing.T) {
+		t.Parallel()
+		cont := refusalLine("")
+		assert.True(t, cont.MatchString(`            || { echo "❌ 決められません"; exit 1; }`))
+		assert.False(t, cont.MatchString(`            true || exit 1`))
 	})
 }
 

@@ -198,15 +198,25 @@ var (
 	// restCall は REST API を呼ぶ道具と、その host を指す名前。refuse-stale はブランチの先頭を REST ではなく git で
 	// 取る。字面を見るだけで、別の道具や組み立てた URL からの呼び出しまでは見えない。
 	restCall = regexp.MustCompile("(?:^|[\\s;&|(/\"'$`{=:\\-\\\\])(?:gh|curl|wget)(?:[\\s;&|)\"'`}\\\\]|$)|\\bapi\\.github\\.com\\b|\\bGITHUB_(?:API|GRAPHQL)_URL\\b|\\bgithub-script\\b|\\boctokit\\b")
-	// lsRemote と staleCompare は refuse-stale の中身。先頭を git ls-remote で head に取り、run の commit と違えば exit 1 する。
-	lsRemote     = regexp.MustCompile(`\bhead=\$\(git\s(?:.*\s)?ls-remote\s`)
-	staleCompare = regexp.MustCompile(`\btest\s+"\$SHA"\s+=\s+"\$head"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`)
-	// untrustedCompares は refuse-untrusted の run: の3行。fork（head の repository の id）と、起動した主体と Pull Request を
-	// 開いた主体の Dependabot を比べ、当たれば exit 1 する。行全体で一致させる。
-	untrustedCompares = []*regexp.Regexp{
-		regexp.MustCompile(`^\s*test\s+"\$HEAD_REPO_ID"\s+=\s+"\$REPO_ID"\s*\|\|\s*exit\s+1\s*$`),
-		regexp.MustCompile(`^\s*test\s+"\$ACTOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*exit\s+1\s*$`),
-		regexp.MustCompile(`^\s*test\s+"\$AUTHOR"\s+!=\s+"dependabot\[bot\]"\s*\|\|\s*exit\s+1\s*$`),
+	// refusalFail は拒否の行の終わり。exit 1 するか、引用符の中に置換と逆引用符と逆斜線を持たない echo の後で exit 1 する。
+	refusalFail = `\|\|\s*(?:exit\s+1|\{\s*echo\s+"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*)*"\s*;\s*exit\s+1\s*;\s*\})`
+	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。fork（head の
+	// repository の id）と起動した主体の Dependabot を比べ、当たれば失敗する。sandbox は Pull Request を開いた主体も
+	// 比べる（checkSandboxRefusal）。
+	untrustedCompares = []*regexp.Regexp{refusalLine(`test "$HEAD_REPO_ID" = "$REPO_ID"`), refusalLine(`test "$ACTOR" != "dependabot[bot]"`)}
+	untrustedAuthor   = refusalLine(`test "$AUTHOR" != "dependabot[bot]"`)
+	untrustedOptional = []*regexp.Regexp{untrustedAuthor, accountRefusal}
+	accountRefusal    = refusalLine(`test -n "$ACCOUNT_ID"`)
+	// staleLines は refuse-stale の run: の行の並び。ブランチの先頭を git ls-remote で1つに決めて head に取り、run の
+	// commit と違えば失敗する。行を継ぐ3行は1つの文なので、並びごと一致させる。
+	staleLines = []*regexp.Regexp{
+		bodyLine(`auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)`),
+		refusalLine(`test -n "$auth"`),
+		bodyLine(`echo "::add-mask::$auth"`),
+		bodyLine(`head=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" \`),
+		bodyLine(`| awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \`),
+		refusalLine(""),
+		refusalLine(`test "$SHA" = "$head"`),
 	}
 	// アンカーとエイリアスは、別の場所に書いた値をこの行へ持ち込む。行ごとの読み方では追えない。
 	yamlAlias     = regexp.MustCompile(`(?:^|[:\-][ \t]+)[&*][A-Za-z0-9_-]+(?:[ \t]|$)|<<[ \t]*:`)
@@ -215,6 +225,7 @@ var (
 	stepEnvKey    = regexp.MustCompile(`^ +["']?([^"':\s]+)["']?[ \t]*:[ \t]*(.*?)[ \t]*$`)
 	blockScalar   = regexp.MustCompile(`^[|>][-+0-9]*(?:[ \t]+#.*)?$`)
 	stepRun       = regexp.MustCompile(`^ {6}(?:- | {2})["']?run["']?[ \t]*:`)
+	runLiteral    = regexp.MustCompile(`^ {6}(?:- | {2})["']?run["']?[ \t]*:[ \t]*\|[-+]?[ \t]*(?:#.*)?$`)
 	stepWorkDir   = regexp.MustCompile(`^ {6}(?:- | {2})["']?working-directory["']?[ \t]*:`)
 	stepShell     = regexp.MustCompile(`^ {6}(?:- | {2})["']?shell["']?[ \t]*:`)
 	defaultsAt    = regexp.MustCompile(`^["']?defaults["']?[ \t]*:`)
@@ -759,6 +770,7 @@ func checkPlan(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		findings = append(findings, finding(w.onLine, "plan の job を持つ workflow の起動は、workflow_call だけか、%s の pull_request だけにしてください（%s）", deployGateFile, strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseUntrusted, finding)...)
+	findings = append(findings, checkUntrustedSteps(job, false, finding)...)
 	findings = append(findings, checkDenied(job, cred, cientry.Plan, finding)...)
 	return append(findings, checkTerraform(job, cientry.Plan, finding)...)
 }
@@ -1005,41 +1017,93 @@ func checkSandboxRefusal(job workflow.Job, finding func(int, string, ...any) lin
 				}
 			}
 			if id == refuseUntrusted {
-				findings = append(findings, checkUntrustedBody(step, finding)...)
+				findings = append(findings, checkUntrustedBody(step, true, finding)...)
 			}
 		}
 	}
 	return findings
 }
 
-// checkUntrustedBody は、sandbox の apply の job の refuse-untrusted の step の run: が、HEAD_REPO_ID と REPO_ID が
-// 違うとき、ACTOR か AUTHOR が dependabot[bot] のときに exit 1 する3行だけから成ることを検査します（ADR-0602 決定14）。
-// 比較を条件・subshell・文字列・行末のコメントに包むと拒否が働かないので、行全体で一致させ、ほかの行を許さない。
-// コメントと空の行は読まない。
-func checkUntrustedBody(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
-	var findings []lintreport.Finding
-	seen := make([]bool, len(untrustedCompares))
-	if run, ok := stepRunLine(step); ok {
-		indent := len(run.Text) - len(strings.TrimLeft(run.Text, " "))
-		for _, l := range step.Lines {
-			if l.Number <= run.Number || strings.TrimSpace(l.Text) == "" || commentLine.MatchString(l.Text) {
-				continue
-			}
-			if len(l.Text)-len(strings.TrimLeft(l.Text, " ")) <= indent {
-				break
-			}
-			i := slices.IndexFunc(untrustedCompares, func(re *regexp.Regexp) bool { return re.MatchString(l.Text) })
-			if i < 0 {
-				findings = append(findings, finding(l.Number, "step %s の run: には、拒否の比較の3行のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）", refuseUntrusted))
-				continue
-			}
+// checkUntrustedBody は、refuse-untrusted の step の run: が、HEAD_REPO_ID と REPO_ID が違うとき、ACTOR が
+// dependabot[bot] のときに失敗する行を持ち、ほかに AUTHOR の比較と ACCOUNT_ID の有無の検査の行だけを持つことを
+// 検査します（ADR-0602 決定14）。sandbox は AUTHOR の比較も要る。比較を条件・subshell・文字列・行末のコメントに
+// 包むと拒否が働かないので、行全体で一致させる。コメントと空の行は読まない。
+func checkUntrustedBody(step workflow.Step, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	findings, body := runBody(step, refuseUntrusted, finding)
+	required := untrustedCompares
+	if sandbox {
+		required = append(slices.Clip(required), untrustedAuthor)
+	}
+	seen := make([]bool, len(required))
+	for _, l := range body {
+		if commentLine.MatchString(l.Text) {
+			continue
+		}
+		matches := func(re *regexp.Regexp) bool { return re.MatchString(l.Text) }
+		if i := slices.IndexFunc(required, matches); i >= 0 {
 			seen[i] = true
+			continue
+		}
+		if !slices.ContainsFunc(untrustedOptional, matches) {
+			findings = append(findings, finding(l.Number, "step %s の run: には、拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）", refuseUntrusted))
 		}
 	}
 	if slices.Contains(seen, false) {
-		findings = append(findings, finding(step.Number, "step %s は、test \"$HEAD_REPO_ID\" = \"$REPO_ID\" || exit 1、test \"$ACTOR\" != \"dependabot[bot]\" || exit 1、test \"$AUTHOR\" != \"dependabot[bot]\" || exit 1 で拒んでください", refuseUntrusted))
+		want := `test "$HEAD_REPO_ID" = "$REPO_ID"、test "$ACTOR" != "dependabot[bot]"`
+		if sandbox {
+			want += `、test "$AUTHOR" != "dependabot[bot]"`
+		}
+		findings = append(findings, finding(step.Number, "step %s は、%s を1行ずつ書き、|| exit 1 か || { echo \"...\"; exit 1; } で拒んでください", refuseUntrusted, want))
 	}
 	return findings
+}
+
+// checkUntrustedSteps は、job の refuse-untrusted の step それぞれに checkUntrustedBody を当てます。
+func checkUntrustedSteps(job workflow.Job, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	for _, step := range workflow.SplitSteps(job) {
+		if hasStepID(step, refuseUntrusted) {
+			findings = append(findings, checkUntrustedBody(step, sandbox, finding)...)
+		}
+	}
+	return findings
+}
+
+// runBody は、拒否の step の run: の本文の行を返します。空の行は返さない。run: が `|` の block scalar でなければ違反を
+// 返す —— `>` と、行を継ぐ plain scalar は、本文を1行に畳む。畳まれた `exit 1 test ...` の exit は、引数が多すぎて
+// 抜けない。
+func runBody(step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) ([]lintreport.Finding, []workflow.Line) {
+	run, ok := stepRunLine(step)
+	if !ok {
+		return nil, nil
+	}
+	var findings []lintreport.Finding
+	if !runLiteral.MatchString(run.Text) {
+		findings = append(findings, finding(run.Number, "step %s の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます", id))
+	}
+	indent := len(run.Text) - len(strings.TrimLeft(run.Text, " "))
+	var body []workflow.Line
+	for _, l := range step.Lines {
+		if l.Number <= run.Number || strings.TrimSpace(l.Text) == "" {
+			continue
+		}
+		if len(l.Text)-len(strings.TrimLeft(l.Text, " ")) <= indent {
+			break
+		}
+		body = append(body, l)
+	}
+	return findings, body
+}
+
+// bodyLine は、拒否の run: の、字面がちょうど text の行に当たる正規表現を返します。前の空白だけを許す。
+func bodyLine(text string) *regexp.Regexp {
+	return regexp.MustCompile(`^\s*` + regexp.QuoteMeta(text) + `$`)
+}
+
+// refusalLine は、text の後に [refusalFail] を置いた行に当たる正規表現を返します。text が空なら、前の行を継いだ
+// 失敗だけの行に当たる。
+func refusalLine(text string) *regexp.Regexp {
+	return regexp.MustCompile(`^\s*` + regexp.QuoteMeta(text) + `\s*` + refusalFail + `\s*$`)
 }
 
 // checkSandboxIf は、sandbox の apply の job の if: が、印 `# branch-set: lines` の付いた、Pull Request の head の
@@ -1886,23 +1950,31 @@ func checkRefusal(job workflow.Job, cred workflow.Line, id string, finding func(
 	return findings
 }
 
-// checkStaleBody は、refuse-stale の step がブランチの先頭を git ls-remote で取って run の commit と比べ、REST API を
-// 呼ぶ道具を書かないことを検査します。REST の上限は PR の CI と分け合います。
+// checkStaleBody は、refuse-stale の step の run: が [staleLines] の並びだけから成り、REST API を呼ぶ道具を書かないことを
+// 検査します。並びの後には ACCOUNT_ID の有無の検査だけを置ける。REST の上限は PR の CI と分け合う。行を継ぐ文の間の
+// コメントは文を切るので、コメントの行も並びの外として数える。
 func checkStaleBody(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
-	fetches, compares := false, false
 	for _, l := range step.Lines {
-		if commentLine.MatchString(l.Text) {
-			continue
-		}
-		if restCall.MatchString(l.Text) {
+		if !commentLine.MatchString(l.Text) && restCall.MatchString(l.Text) {
 			findings = append(findings, finding(l.Number, "step %s に REST API を呼ぶ道具を書かないでください（gh・curl・wget・api.github.com・GITHUB_API_URL・github-script）。ブランチの先頭は git ls-remote で取ります", refuseStale))
 		}
-		fetches = fetches || lsRemote.MatchString(l.Text)
-		compares = compares || staleCompare.MatchString(l.Text)
 	}
-	if !fetches || !compares {
-		findings = append(findings, finding(step.Number, "step %s は、ブランチの先頭を head=$(git ... ls-remote ...) で取り、test \"$SHA\" = \"$head\" || exit 1 で run の commit と比べてください", refuseStale))
+	literal, body := runBody(step, refuseStale, finding)
+	findings = append(findings, literal...)
+	next, account := 0, false
+	for _, l := range body {
+		switch {
+		case next < len(staleLines) && staleLines[next].MatchString(l.Text):
+			next++
+		case next == len(staleLines) && !account && accountRefusal.MatchString(l.Text):
+			account = true
+		default:
+			findings = append(findings, finding(l.Number, "step %s の run: には、ブランチの先頭を取って比べる決まった並びの行のほかを書かないでください（ADR-0602 決定14）", refuseStale))
+		}
+	}
+	if next < len(staleLines) {
+		findings = append(findings, finding(step.Number, "step %s は、auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、head=$(git -c ... ls-remote ... | awk ...) と、test \"$SHA\" = \"$head\" の並びで、ブランチの先頭を1つに決めて run の commit と比べてください。失敗は || exit 1 か || { echo \"...\"; exit 1; } にします", refuseStale))
 	}
 	return findings
 }

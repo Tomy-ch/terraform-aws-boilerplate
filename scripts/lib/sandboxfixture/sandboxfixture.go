@@ -299,11 +299,17 @@ jobs:
       - name: Refuse stale commits
         id: refuse-stale
         env:
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           REF: ${{ github.head_ref }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          head=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" | cut -f1)
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          test -n "$auth" || exit 1
+          echo "::add-mask::$auth"
+          head=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" \
+            | awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \
+            || exit 1
           test "$SHA" = "$head" || exit 1
       - uses: actions/checkout@0000000000000000000000000000000000000000
         with:
@@ -337,11 +343,17 @@ jobs:
       - name: Refuse stale commits
         id: refuse-stale
         env:
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           REF: ${{ github.head_ref }}
           SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          head=$(git ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" | cut -f1)
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          test -n "$auth" || exit 1
+          echo "::add-mask::$auth"
+          head=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" \
+            | awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \
+            || exit 1
           test "$SHA" = "$head" || exit 1
       - uses: actions/checkout@0000000000000000000000000000000000000000
         with:
