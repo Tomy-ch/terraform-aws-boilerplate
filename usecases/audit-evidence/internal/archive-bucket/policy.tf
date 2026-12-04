@@ -75,10 +75,22 @@ locals {
       Sid       = "DenyEventHold"
       Effect    = "Deny"
       Principal = "*"
-      Action    = ["s3:PutObject", "s3:PutObjectRetention"]
+      Action    = ["s3:PutObject", "s3:PutObjectRetention", "s3:ReplicateObject"]
       Resource  = local.objects
       Condition = { Null = { "s3:object-lock-event-hold" = "false" } }
     },
+    # 複製で書けるのは Config の受けの Bucket から届く prefix だけにする（audit-evidence/ADR-0102 決定1）。保持と mode の
+    # 条件キーは s3:ReplicateObject に無いので、replica が保持を運べないことは複製元が Object Lock を持たないことで保つ。
+    merge(concat(
+      [{
+        Sid       = "DenyReplicationOutsideConfig"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:ReplicateDelete", "s3:ReplicateObject", "s3:ReplicateTags"]
+      }],
+      [for r in [local.objects] : { Resource = r } if length(local.config_accounts) == 0],
+      [for a in [local.config_accounts] : { NotResource = [for x in a : "${local.bucket_arn}/AWSLogs/${x}/Config/*"] } if length(a) > 0],
+    )...),
   ]
 
   cloudtrail_statements = [
@@ -113,39 +125,6 @@ locals {
       } }
     },
   ]
-
-  # 書き込みの文はアカウントごとに分ける（audit-evidence/ADR-0102 決定4）。
-  config_statements = concat(
-    [for check in length(local.config_accounts) == 0 ? [] : [
-      {
-        Sid       = "AWSConfigBucketPermissionsCheck"
-        Effect    = "Allow"
-        Principal = { Service = "config.amazonaws.com" }
-        Action    = "s3:GetBucketAcl"
-        Resource  = local.bucket_arn
-        Condition = { StringEquals = { "aws:SourceAccount" = local.config_accounts } }
-      },
-      {
-        Sid       = "AWSConfigBucketExistenceCheck"
-        Effect    = "Allow"
-        Principal = { Service = "config.amazonaws.com" }
-        Action    = "s3:ListBucket"
-        Resource  = local.bucket_arn
-        Condition = { StringEquals = { "aws:SourceAccount" = local.config_accounts } }
-      },
-    ] : check],
-    [for a in local.config_accounts : {
-      Sid       = "AWSConfigBucketDelivery${a}"
-      Effect    = "Allow"
-      Principal = { Service = "config.amazonaws.com" }
-      Action    = "s3:PutObject"
-      Resource  = "${local.bucket_arn}/AWSLogs/${a}/Config/*"
-      Condition = { StringEquals = {
-        "s3:x-amz-acl"      = "bucket-owner-full-control"
-        "aws:SourceAccount" = a
-      } }
-    }],
-  )
 }
 
 resource "aws_s3_bucket_policy" "this" {
@@ -153,7 +132,7 @@ resource "aws_s3_bucket_policy" "this" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.deny_statements, local.cloudtrail_statements, local.config_statements)
+    Statement = concat(local.deny_statements, local.cloudtrail_statements)
   })
 
   # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。

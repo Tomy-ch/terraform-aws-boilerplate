@@ -31,6 +31,10 @@ security_tooling_read_address := sprintf("%saws_iam_policy.security_tooling_read
 
 sec_boundary_address := sprintf("%saws_iam_policy.boundary[\"security-tooling\"]", [g])
 
+audit_evidence_address := sprintf("%saws_iam_policy.audit_evidence[0]", [g])
+
+audit_boundary_address := sprintf("%saws_iam_policy.boundary[\"audit-evidence\"]", [g])
+
 apply_address := sprintf("%saws_iam_role_policy.this[\"apply\"]", [g])
 
 pb := {"StringEquals": {"iam:PermissionsBoundary": [boundary_arn]}}
@@ -131,6 +135,33 @@ security_world(security_tooling) := array.concat(valid_world, [security_tooling_
 
 valid_security_world := security_world(valid_security_tooling)
 
+# env log-archive の instance だけに在る audit-evidence の policy と boundary（decl の env_only_policies）。
+audit_boundary_arn := sprintf("%s:policy/tabp-admin-ci-boundary-audit-evidence", [iam])
+
+audit_pb := {"StringEquals": {"iam:PermissionsBoundary": [audit_boundary_arn]}}
+
+audit_roles := sprintf("%s:role/tabp-admin-audit-*", [iam])
+
+replication_role := sprintf("%s:role/tabp-admin-audit-cfg-replication", [iam])
+
+to_s3 := {"StringEquals": {"iam:PassedToService": ["s3.amazonaws.com"]}}
+
+valid_audit_evidence := [
+	{"Effect": "Allow", "Action": "s3:PutReplicationConfiguration", "Resource": "arn:aws:s3:::tabp-admin-audit-cfg-*"},
+	{"Effect": "Allow", "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRole"], "Resource": [audit_roles], "Condition": audit_pb},
+	{"Effect": "Allow", "Action": "iam:PassRole", "Resource": [replication_role], "Condition": to_s3},
+]
+
+audit_boundary_allow := [{"Effect": "Allow", "Action": ["s3:ReplicateObject", "s3:ReplicateTags"], "Resource": "arn:aws:s3:::tabp-admin-audit-123456789012-*/AWSLogs/*/Config/*"}]
+
+audit_evidence_rc(statements) := res("aws_iam_policy", audit_evidence_address, {"name": "tabp-admin-ci-apply-audit-evidence", "arn": sprintf("%s:policy/tabp-admin-ci-apply-audit-evidence", [iam]), "policy": json.marshal({"Statement": statements})})
+
+audit_boundary_rc(boundary) := res("aws_iam_policy", audit_boundary_address, {"name": "tabp-admin-ci-boundary-audit-evidence", "arn": audit_boundary_arn, "policy": json.marshal({"Statement": boundary})})
+
+audit_world(audit_evidence) := array.concat(valid_world, [audit_evidence_rc(audit_evidence), audit_boundary_rc(array.concat(audit_boundary_allow, bootstrap_denies))])
+
+valid_audit_world := audit_world(valid_audit_evidence)
+
 decl := {
 	"apply_role": {"policy": apply_address},
 	"workload": {
@@ -141,16 +172,21 @@ decl := {
 		"policy_3": policy_3_address,
 		"security_tooling": security_tooling_address,
 		"security_tooling_read": security_tooling_read_address,
-		"boundaries": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address},
+		"audit_evidence": audit_evidence_address,
+		"boundaries": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address, "audit-evidence": audit_boundary_address},
 		"usecases": {
 			"ops-notification": {"prefix": "ops-", "passed_to_services": ["chatbot.amazonaws.com", "scheduler.amazonaws.com"]},
 			"security-tooling": {"prefix": "sec-", "passed_to_services": ["cloudtrail.amazonaws.com"]},
+			"audit-evidence": {"prefix": "audit-", "passed_to_services": ["s3.amazonaws.com"]},
 		},
 		"service_linked_roles": ["config.amazonaws.com", "management.chatbot.amazonaws.com"],
 		"account_iam_writes": ["iam:UpdateAccountPasswordPolicy"],
 		"apply_only_denies": ["DenyBoundaryRemoval"],
 	},
-	"env_only_policies": {"security": [sec_boundary_address, security_tooling_address, security_tooling_read_address]},
+	"env_only_policies": {
+		"security": [sec_boundary_address, security_tooling_address, security_tooling_read_address],
+		"log-archive": [audit_boundary_address, audit_evidence_address],
+	},
 }
 
 messages_for(rcs, d) := msgs if {
@@ -165,6 +201,13 @@ security_messages_for(rcs, d) := msgs if {
 }
 
 security_messages(security_tooling) := security_messages_for(security_world(security_tooling), decl)
+
+# env log-archive の instance の評価。
+audit_messages_for(rcs, d) := msgs if {
+	msgs := messages_for(rcs, d) with data.plan.lib.instance_env as "log-archive"
+}
+
+audit_messages(audit_evidence) := audit_messages_for(audit_world(audit_evidence), decl)
 
 replace(xs, i, x) := array.concat(array.concat(array.slice(xs, 0, i), [x]), array.slice(xs, i + 1, count(xs)))
 
@@ -218,6 +261,11 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/security_tooling", "value": security_tooling_read_address}],
 		[{"op": "remove", "path": "/workload/security_tooling_read"}],
 		[{"op": "replace", "path": "/workload/security_tooling_read", "value": workload_address}],
+		[{"op": "remove", "path": "/workload/audit_evidence"}],
+		[{"op": "replace", "path": "/workload/audit_evidence", "value": ""}],
+		[{"op": "replace", "path": "/workload/audit_evidence", "value": security_tooling_address}],
+		[{"op": "replace", "path": "/workload/usecases/audit-evidence/prefix", "value": "audit"}],
+		[{"op": "remove", "path": "/workload/usecases/audit-evidence"}],
 		[{"op": "remove", "path": "/workload/apply_only_denies"}],
 		[{"op": "replace", "path": "/workload/apply_only_denies", "value": [1]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": "x"}],
@@ -257,6 +305,9 @@ test_violation_input_missing if {
 	}
 	every address in [workload_address, security_tooling_address, security_tooling_read_address, sec_boundary_address, boundary_address] {
 		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), security_messages_for(without(valid_security_world, address), decl))
+	}
+	every address in [workload_address, audit_evidence_address, audit_boundary_address, boundary_address] {
+		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), audit_messages_for(without(valid_audit_world, address), decl))
 	}
 }
 
@@ -706,15 +757,15 @@ test_violation_attach_other_usecase_policy if {
 
 # env を限った policy が無い env の instance では、正規の instance と同じに評価する。
 test_pass_member_instance_of_other_env if {
-	count(messages_for(valid_world, decl)) == 0 with data.plan.lib.instance_env as "log-archive"
-	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_security_world, decl)) with data.plan.lib.instance_env as "log-archive"
+	count(messages_for(valid_world, decl)) == 0 with data.plan.lib.instance_env as "dev"
+	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_security_world, decl)) with data.plan.lib.instance_env as "dev"
 }
 
 # env_only_policies が無いか空なら、どの policy と boundary も正規の instance に在ることを求める（fail-closed）。
 test_violation_env_only_policies_absent_requires_everything if {
 	every d in [object.remove(decl, ["env_only_policies"]), object.union(object.remove(decl, ["env_only_policies"]), {"env_only_policies": {}})] {
 		msgs := messages_for(valid_world, d)
-		every address in [security_tooling_address, security_tooling_read_address, sec_boundary_address] {
+		every address in [security_tooling_address, security_tooling_read_address, sec_boundary_address, audit_evidence_address, audit_boundary_address] {
 			fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), msgs)
 		}
 	}
@@ -736,4 +787,42 @@ test_violation_security_boundary_deny_differs if {
 		fixture.has(sec_awp05, security_boundary_messages(boundary))
 	}
 	not fixture.has(sec_awp05, security_boundary_messages(array.concat(sec_boundary_allow, bootstrap_denies)))
+}
+
+# --- audit-evidence（log-archive と sandbox。deployment-identity/ADR-0201 決定13-17）---
+
+test_pass_log_archive_instance if {
+	count(audit_messages(valid_audit_evidence)) == 0
+}
+
+# 正規の instance と env の違う instance には、env log-archive に限った boundary が無く、audit-evidence の接頭辞へ書けない。
+test_violation_audit_evidence_outside_log_archive if {
+	msgs := messages_for(valid_audit_world, decl)
+	fixture.has("[PLAN-AWP-00] plan の boundary の instance", msgs)
+	fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:createrole を %s に許しています", [audit_evidence_address, audit_roles]), msgs)
+	fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の Allow が iam:PassRole を、条件 StringEquals の iam:PassedToService を宣言したサービス", [audit_evidence_address]), security_messages_for(valid_audit_world, decl))
+}
+
+test_violation_audit_evidence_policy_name if {
+	bad := res("aws_iam_policy", audit_evidence_address, {"name": "tabp-admin-ci-apply-workload-4", "arn": sprintf("%s:policy/tabp-admin-ci-apply-workload-4", [iam]), "policy": json.marshal({"Statement": valid_audit_evidence})})
+	fixture.has(sprintf("[PLAN-AWP-00] %s の名前", [audit_evidence_address]), audit_messages_for(array.concat(without(valid_audit_world, audit_evidence_address), [bad]), decl))
+}
+
+test_violation_audit_evidence_role_write_with_other_boundary if {
+	s := {"Effect": "Allow", "Action": "iam:CreateRole", "Resource": [audit_roles], "Condition": pb}
+	fixture.has(awp02_usecase(audit_evidence_address, "audit-evidence", audit_roles), audit_messages(replace(valid_audit_evidence, 1, s)))
+}
+
+test_violation_audit_evidence_pass_role_to_other_service if {
+	every svc in ["batchoperations.s3.amazonaws.com", "scheduler.amazonaws.com"] {
+		s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [replication_role], "Condition": {"StringEquals": {"iam:PassedToService": [svc]}}}
+		fixture.has(awp03_usecase(audit_evidence_address, "audit-evidence", replication_role), audit_messages(replace(valid_audit_evidence, 2, s)))
+	}
+}
+
+audit_awp05 := sprintf("[PLAN-AWP-05] p.json: %s の Deny が、apply の role %s の Deny", [audit_boundary_address, apply_address])
+
+test_violation_audit_boundary_deny_differs if {
+	msgs := audit_messages_for(array.concat(without(valid_audit_world, audit_boundary_address), [audit_boundary_rc(array.concat(audit_boundary_allow, [bootstrap_denies[0]]))]), decl)
+	fixture.has(audit_awp05, msgs)
 }

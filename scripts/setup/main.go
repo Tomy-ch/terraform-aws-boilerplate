@@ -2,7 +2,7 @@
 // 起動する道具は aws と、environment の secret を置く入口に限り gh で、資格情報を変える環境変数の外し方と
 // AWS_PROFILE は make が整える。
 // 手順の実行は、資格情報が組織の管理アカウント（bootstrap の手順では一時 IAM user、ops-notification・dns-zone・
-// account-baseline の手順では IAM user か role で、そのアカウントを出すだけ）のものであることと前提と現状を読み取りで確かめ、差分を示し、
+// account-baseline・audit-evidence の手順では IAM user か role で、そのアカウントを出すだけ）のものであることと前提と現状を読み取りで確かめ、差分を示し、
 // project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
 //
 //	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
@@ -61,13 +61,22 @@
 //	dns-registrar-ns       3.4: Route 53 Domains の registrar の NS を zone の NS に替える（-env prd）
 //	dns-registrar-ds       3.4: Route 53 Domains の registrar に zone の KSK の DS を足す（-env prd。NS の後）
 //
-// 入口（audit-evidence の手順書。読み取りだけ）:
+// 入口（audit-evidence の手順書）:
 //
 //	audit-vault-check        書き手の前の確認: log-archive の資格情報で、保管庫の Object Lock の既定の保持、Bucket Policy の文の
-//	                         Sid と Effect、配信の途絶の alarm、アクセスログの delivery（-usecase は保管庫を呼ぶ workload root の
-//	                         env/log-archive。Bucket Policy の文はその module の source の policy.tf から読む）
+//	                         Sid と Effect、配信の途絶の alarm、アクセスログの delivery と、Config の配信元が在れば受けの Bucket の
+//	                         Object Lock が無いこと、Bucket Policy の文の Sid と Effect、保管庫への複製のルール、複製の失敗と
+//	                         滞りの alarm（-usecase は保管庫を呼ぶ workload root の env/log-archive。Bucket Policy の文はその
+//	                         module の source の2つの policy.tf から読む）
 //	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
 //	                         ARN では通り、key の ARN では拒まれる
+//	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
+//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば受けの Bucket の object の保管庫の replica
+//	                         の保持が既定の保持で、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
+//	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
+//	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
+//	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
+//	                         job が Complete で、失敗した task が無い
 //
 // env の一覧、OU の階層、メールの形、break-glass の user と role と password policy、委任管理者のサービスの主体、
 // ops-notification の Topic と Chatbot の構成の名前と Chatbot の region、dns-zone の env の一覧と zone の名前と
@@ -76,7 +85,8 @@
 //
 // 終了コードは、0 が完了か確認の一致、1 が確認の NG か、実環境の状態が前提に合わず書かなかったこと（OU や
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
-// zone や KSK や registrar の状態、String でない代替の連絡先の parameter）、2 がそれ以外（引数の誤り、宣言に無い
+// zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
+// Batch Replication の role の状態）、2 がそれ以外（引数の誤り、宣言に無い
 // env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
@@ -327,9 +337,26 @@ var entries = map[string]entry{
 			return checkAuditVault(o, c, t.out)
 		},
 	},
+	"audit-writer-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditWriter(o, c, t.out)
+		},
+	},
 	"audit-describe-key-check": {
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkAuditDescribeKey(o, c, t.out)
+		},
+	},
+	"audit-config-replication-retry-check": {
+		run: func(_ options, c *client, t *terminal, _ organization) error {
+			return checkConfigReplicationRetry(c, t.out)
+		},
+	},
+	"audit-config-replication-retry": {
+		writes: []string{"s3control create-job"}, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return retryConfigReplication(o, c, t)
 		},
 	},
 	"account-baseline-preflight-check": {

@@ -152,7 +152,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 1. break-glass の user でコンソールにサインインし、MFA を使う
 2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、そのうち1つの同じ名前の role へも切り替える
-3. サインインと role の引き受けの通知は確かめない。通知の経路は未配線である（#610）。手順4 の記録に、通知を確かめていないことを書く
+3. security のアカウントの `ops-notification` の Slack の channel に、サインインと role の切り替えの alarm（`<project>-security-sec-cloudtrail-logs-break-glass-sign-in`・`-break-glass-switch-role`）の ALARM が届き、数分後に OK が届くことを確かめる。CloudTrail から CloudWatch Logs への配送の遅れで、届くまで5分から10分ほどかかる。CLI で role を引き受けたときは `-break-glass-assume-role` が鳴る。通知は事象の種類だけを持つので、誰がどのアカウントで使ったかは CloudTrail（security のアカウントの Log Group `<project>-security-sec-cloudtrail-logs`）で読む。届かなければ手順4 の記録に書く
 4. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
 
 ### 3.7 policy を広げる前に PolicyStaging で試す
@@ -269,7 +269,7 @@ v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`�
 6. 表示を読み、当ててよければ `make local-apply-<env>-identity`（workload root は `make local-apply-<env>-workload`）を実行する。5 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 5 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
 7. apply が途中で落ちて lock が残ったら、`LOCK_ID` を、端末に出た全文の置き場（`tmp/local/apply/` の下）の Lock Info から ID だけ拾い、`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=<root の dir> force-unlock <LOCK_ID>` を実行する（root の dir は identity root が `env/<env>/identity`、workload root が `env/<env>`。5 の init が残した backend の設定を使う）。その後に 5 からやり直す <!-- v1.0.0 で削除: #141 -->
 8. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
-9. 使った日・アカウント・目的を記録し、3.6 の手順4 の出力と一緒に残す。break-glass の使用の通知はまだ無い（#610） <!-- v1.0.0 で削除: #141 -->
+9. 使った日・アカウント・目的を記録し、3.6 の手順4 の出力と一緒に残す。break-glass の user のサインインと role の引き受けは、security の Slack の channel に通知される（3.6 の手順3） <!-- v1.0.0 で削除: #141 -->
 10. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->
 
 SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付いた後は、break-glass の role によるそれらの resource の変更は拒まれる（AccessDenied）。その変更は CI の経路で当てる。 <!-- v1.0.0 で削除: #141 -->

@@ -19,6 +19,7 @@
 | [0103](0103-deviations-replication-mfa-delete-notifications.md) | 保管の Bucket に、リージョン間の複製・MFA delete・event notification を持たせない | Accepted |
 | [0104](0104-server-access-logs-to-cloudwatch.md) | 保管の Bucket の S3 サーバーアクセスログを、CloudWatch Logs へ配送する | Accepted |
 | [0105](0105-vault-config-changed-only-by-ci-apply.md) | 保管庫の Bucket・鍵・配送・alarm は、log-archive の CI の apply の role の外から変えさせない | Accepted |
+| [0106](0106-config-landing-bucket-and-replication.md) | Config の配信は受けの Bucket で受け、同じリージョンの複製で保管庫へ運ぶ | Accepted |
 
 ### 02 鍵
 

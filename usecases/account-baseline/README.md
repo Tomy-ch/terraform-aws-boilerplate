@@ -9,7 +9,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 ## 実行形態とネットワーク境界
 
 - AWS の上で動く処理は無い。アカウントとリージョンの設定だけを持つ
-- 外への egress は無い。AWS Config は、AWS のサービスとして log-archive のアカウントの `audit-evidence` の Bucket へ配信する
+- 外への egress は無い。AWS Config は、AWS のサービスとして log-archive のアカウントの `audit-evidence` の Config の受けの Bucket へ配信する
 - リージョンごとの設定は、partition ごとの既定で有効な全リージョン（aws では17）に置く。provider は1つで、resource の `region` 引数で置く（[account-baseline/ADR-0101](docs/adr/0101-default-regions-per-partition.md)）
 
 ## 公開契約
@@ -18,7 +18,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | --- | --- | --- |
 | `project` | `string`（英小文字で始まり、英小文字と数字だけ、234文字以内） | 名前の先頭に置くプロジェクトの token |
 | `env` | `admin` / `security` / `log-archive` / `sandbox` / `dev` / `stg` / `prd` | 置くアカウントの env の token。`sandbox` では AWS Config を置かず、`admin` では IAM の password policy を置かない |
-| `config_delivery` | `object({ bucket_name = string, kms_key_arn = string })` | Config の配信先。log-archive の `audit-evidence` の `bucket_name` と `kms_key_arn`。鍵は単一リージョンの鍵の ARN だけを受け、alias と multi-Region key（`mrk-`）を受けない。`sandbox` では使わない |
+| `config_delivery` | `object({ bucket_name = string, kms_key_arn = string })` | Config の配信先。log-archive の `audit-evidence` の `config_bucket_name`（Config の受けの Bucket）と `kms_key_arn`。鍵は単一リージョンの鍵の ARN だけを受け、alias と multi-Region key（`mrk-`）を受けない。`sandbox` では使わない |
 | `config_history_retention_days` | `number`（30 以上 2557 以下の整数） | Config の構成の履歴を保持する日数。`sandbox` では使わない |
 | `security_contact` | `object({ name, title, email_address, phone_number })`（すべて `string`、`sensitive`） | セキュリティの代替の連絡先。長さと形は PutAlternateContact の API の制約に合わせる。`name` は1文字以上64文字以内、`title` は1文字以上50文字以内、`email_address` は254文字以内のメールアドレス、`phone_number` は `+` と数字で始まる国際形式で25文字以内 |
 
@@ -28,7 +28,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 
 出力は無い。
 
-- ログの所在: 無い。Config の配信物は `audit-evidence` の Bucket が、設定の変更の記録は組織の trail が持つ
+- ログの所在: 無い。Config の配信物は `audit-evidence` の Config の受けの Bucket が受け、保管庫へ複製する（audit-evidence/ADR-0106）。設定の変更の記録は組織の trail が持つ
 - 基盤系アラームの通知先 Topic ARN: 受けない。通知に値する metric を出す resource を持たない（`docs/v1.0-plan/scope.md` 第7節）
 
 ## 持つもの
@@ -90,7 +90,7 @@ unsupported:
 
 ## 依存するユースケースと判断 Issue
 
-- `audit-evidence`: `bucket_name` と `kms_key_arn` を `config_delivery` に受ける。`audit-evidence` の `writers.config_source_accounts` に、`sandbox` の外の各アカウントの ID が要る
+- `audit-evidence`: `config_bucket_name` と `kms_key_arn` を `config_delivery` に受ける。`audit-evidence` の `writers.config_source_accounts` に、`sandbox` の外の各アカウントの ID が要る
 - `deployment-identity`: 各アカウントの apply の role が、このユースケースの resource を作る権限を持つ。管理は `<project>-<env>-ci-apply-workload-2`、読み取りは `<project>-<env>-ci-apply-workload-read`（plan の role にも付く）に置く。env の root がこのユースケースへ渡す値（代替の連絡先の parameter と Config の配信先の鍵）の読み取りは `<project>-<env>-ci-apply-workload-read-2`（plan の role にも付く）に置く。リージョンごとの Action は、repository-wide/ADR-0209 の集合（`modules/default-regions`）の外を `aws:RequestedRegion` の Deny で拒む。アカウントに1つの設定（S3 の Public Access Block・代替の連絡先・password policy）と service-linked role は、リージョンで限らない。password policy の更新は、`DenyGovernanceChange` が管理アカウントでだけ拒む（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定5・13・17）
 - 呼ぶ env の root: 各アカウントの workload root（`env/<env>/`）。配線済みは管理アカウントの `env/admin/` だけで、security・log-archive の配線は #22、dev・stg・prd の root は #330、sandbox の root は #331 が置く。root は Config の配信先を、log-archive のアカウントの ID と audit-evidence の固定の名前から組み、鍵の ARN を alias の ARN から `kms:DescribeKey` で引く。代替の連絡先は、人が置く parameter `/<project>/account-baseline/security-contact` から読む（[`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md)）
 - リージョンの集合: `modules/default-regions`（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md)）
@@ -119,7 +119,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 | 公開の ACL の要求や暗号化を指定しない EBS volume が、実際には拒まれないか暗号化されない | 設定は在るが効かない | apply の後の人の確認（未実施） |
 | Config の SLR が既に在るアカウントで、SLR の作成が失敗する | apply が落ちる | 配線の前の人の確認（`make setup-account-baseline-preflight-check`） |
 | 既存の代替の連絡先と password policy に対する作成が、上書きでなく失敗する | apply が落ちる | apply の失敗 |
-| SLR の主体での、別のアカウントの Bucket と鍵への配信が拒まれる | Config の配信が届かない | 無い。`audit-evidence` の配信の途絶の alarm は、組織の trail が書き込んでいる間は鳴らない |
+| SLR の主体での、別のアカウントの Bucket と鍵への配信が拒まれる | Config の配信が届かない | 無い。`audit-evidence` の配信の途絶の alarm は、組織の trail が書き込んでいる間は鳴らない。複製の alarm は受けの Bucket に届いた版の複製しか見ない |
 | 実 API が読み戻す設定の値が宣言と違う | plan が毎回差分を出す | 配線の後の plan |
 | SSM の `setting_id` を `/ssm/...` の形で書いたのに、実 API が ARN の形で読み戻す（未確認） | plan が毎回差分を出す | 配線の後の plan |
 | 別の経路（Security Hub の central configuration、Control Tower など）が先に recorder か delivery channel を作っている | 作成が止まり、apply が落ちる | 配線の前の人の確認（`make setup-account-baseline-preflight-check`。全リージョンの recorder と delivery channel） |

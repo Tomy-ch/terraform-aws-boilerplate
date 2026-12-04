@@ -45,8 +45,8 @@ run "config_delivery_follows_the_audit_evidence_names" {
   command = plan
 
   assert {
-    condition     = output.config_delivery.bucket_name == "tabp-log-archive-audit-210987654321-ap-northeast-1-an"
-    error_message = "Config の配信先の Bucket の名前が、audit-evidence の <project>-log-archive-audit-<log-archive のアカウント>-<region>-an と違います。"
+    condition     = output.config_delivery.bucket_name == "tabp-log-archive-audit-cfg-210987654321-ap-northeast-1-an"
+    error_message = "Config の配信先の Bucket の名前が、audit-evidence の受けの Bucket の <project>-log-archive-audit-cfg-<log-archive のアカウント>-<region>-an と違います。"
   }
 
   assert {

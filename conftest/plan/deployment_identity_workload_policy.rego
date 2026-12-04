@@ -41,6 +41,7 @@ policy_suffixes := {
 	"policy_3": "-ci-apply-workload-3",
 	"security_tooling": "-ci-apply-security-tooling",
 	"security_tooling_read": "-ci-apply-security-tooling-read",
+	"audit_evidence": "-ci-apply-audit-evidence",
 }
 
 # usecase ごとの組: IAM の名前の接頭辞と、その role を渡してよいサービス。boundary は boundaries の同じ key が持つ。
@@ -146,7 +147,7 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の空でない配列）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy か alias の作成・更新・削除の iam: の Action の配列）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の空でない配列）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy か alias の作成・更新・削除の iam: の Action の配列）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {

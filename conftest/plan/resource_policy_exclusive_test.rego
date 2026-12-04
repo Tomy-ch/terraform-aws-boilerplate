@@ -435,6 +435,10 @@ archive_bucket := "module.audit_evidence.module.archive.aws_s3_bucket.this"
 
 archive_bucket_policy := "module.audit_evidence.module.archive.aws_s3_bucket_policy.this"
 
+landing_bucket := "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this"
+
+landing_bucket_policy := "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this"
+
 wcreated(type, address, after, unknown_attrs) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {a: true | some a in unknown_attrs}}}
 
 workload_created := array.concat(
@@ -445,6 +449,8 @@ workload_created := array.concat(
 	[
 		wcreated("aws_s3_bucket", archive_bucket, {"bucket": "tabp-log-archive-audit-111111111111-ap-northeast-1-an"}, ["id", "arn"]),
 		wcreated("aws_s3_bucket_policy", archive_bucket_policy, {}, ["id", "bucket"]),
+		wcreated("aws_s3_bucket", landing_bucket, {"bucket": "tabp-log-archive-audit-cfg-111111111111-ap-northeast-1-an"}, ["id", "arn"]),
+		wcreated("aws_s3_bucket_policy", landing_bucket_policy, {}, ["id", "bucket"]),
 	],
 )
 
@@ -480,6 +486,8 @@ known_workload := array.concat(
 	[
 		rc("aws_s3_bucket", archive_bucket, {"id": "audit", "bucket": "audit", "arn": "arn:aws:s3:::audit"}),
 		rc("aws_s3_bucket_policy", archive_bucket_policy, {"bucket": "audit"}),
+		rc("aws_s3_bucket", landing_bucket, {"id": "landing", "bucket": "landing", "arn": "arn:aws:s3:::landing"}),
+		rc("aws_s3_bucket_policy", landing_bucket_policy, {"bucket": "landing"}),
 	],
 )
 
@@ -490,6 +498,7 @@ test_pass_workload_root_known if {
 test_violation_workload_root_undeclared_policy_on_a_declared_target if {
 	every pair in [
 		["aws_s3_bucket_policy", {"bucket": "arn:aws:s3:::audit"}, archive_bucket],
+		["aws_s3_bucket_policy", {"bucket": "landing"}, landing_bucket],
 		["aws_kms_key_policy", {"key_id": "arn:aws:kms:ap-northeast-1:111111111111:key/key-2"}, workload_pairs[2][0]],
 	] {
 		evil := rc(pair[0], sprintf("module.evil.%s.x", [pair[0]]), pair[1])
@@ -509,7 +518,9 @@ test_violation_workload_root_declared_address_absent if {
 	every pair in workload_pairs {
 		fixture.has(sprintf("[PLAN-RPE-00] log-archive-workload: 宣言の policy_plan.workload_roots[\"log-archive-workload\"] の %s が入力にありません", [pair[1]]), msgs)
 	}
-	fixture.has(sprintf("[PLAN-RPE-00] log-archive-workload: 宣言の policy_plan.workload_roots[\"log-archive-workload\"] の %s が入力にありません", [archive_bucket_policy]), msgs)
+	every policy in [archive_bucket_policy, landing_bucket_policy] {
+		fixture.has(sprintf("[PLAN-RPE-00] log-archive-workload: 宣言の policy_plan.workload_roots[\"log-archive-workload\"] の %s が入力にありません", [policy]), msgs)
+	}
 	not fixture.has("[PLAN-RPE-00] 宣言の policy_plan.state_backend", msgs)
 }
 
