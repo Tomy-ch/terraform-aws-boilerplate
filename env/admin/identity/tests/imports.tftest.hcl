@@ -191,12 +191,13 @@ run "admin_identity_center" {
   }
 
   # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
-  # 作るアカウントの ID は override しないので、この文書が作成の plan で決まることも見る。
   assert {
     condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
       "arn:aws:sso:::instance/ssoins-0000000000000000",
       "arn:aws:sso:::permissionSet/ssoins-0000000000000000/*",
       "arn:aws:sso:::account/123456789012",
+      "arn:aws:sso:::account/111111111111",
+      "arn:aws:sso:::account/222222222222",
       "arn:aws:sso:::account/333333333333",
       "arn:aws:sso:::account/444444444444",
     ]
@@ -213,6 +214,26 @@ run "admin_identity_center" {
     target          = module.organization_baseline.module.organization.aws_organizations_account.this["log-archive"]
     override_during = plan
     values          = { id = "444444444444" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["dev"]
+    override_during = plan
+    values          = { id = "111111111111" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["stg"]
+    override_during = plan
+    values          = { id = "111111111111" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["prd"]
+    override_during = plan
+    values          = { id = "222222222222" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["sandbox"]
+    override_during = plan
+    values          = { id = "222222222222" }
   }
 }
 
