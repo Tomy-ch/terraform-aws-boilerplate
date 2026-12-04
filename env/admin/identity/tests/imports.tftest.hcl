@@ -187,7 +187,7 @@ run "admin_identity_center" {
 
   assert {
     condition     = keys(module.organization_baseline.bootstrapping_account_ids) == ["dev", "prd", "stg"]
-    error_message = "管理アカウントの identity root が立ち上げに入れるのは dev・stg・prd だけです（sandbox は作った直後から閉じる）。"
+    error_message = "管理アカウントの identity root が立ち上げに入れるのは dev・stg・prd だけです（sandbox は閉じたまま）。"
   }
 
   # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
