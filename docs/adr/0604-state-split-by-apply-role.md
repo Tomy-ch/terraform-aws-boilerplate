@@ -34,7 +34,7 @@ state を細かく分ける利点は、誤った apply と state の破損の範
 7. 各 root の state は、そのアカウントの state Bucket に、root ごとに固定した1つの key で置く。identity root は `identity/terraform.tfstate`、workload root は `workload/terraform.tfstate` とする。CLI の workspace を使わない。backend は state を暗号化する設定（`encrypt = true`）とし、鍵の指定（`kms_key_id`）はソースに書かず init で渡す。
 8. lock は、S3 backend が state の key の隣に置く lock file（`<key>.tflock`）で取る。plan の role は state にも lock file にも書き込まない（ADR-0602 決定13）。したがって plan は lock を取らずに実行する。apply は lock を取る（ADR-0601 決定16）。apply が途中で止まって残った lock file を CI から消すのは、lock の解除の role（ADR-0602 決定13）だけとする。消してよいのは、apply の job の実行時間の上限を超えて残った lock だけであり、読んだ版と同じ版であることを条件に消す。lock の解除の実行は、apply の実行を待たせず、取り消さない。消すのは、CI のランナーが apply の job か lock を残す job で取った lock だけである。
 
-   lock の解除の role の権限は、lock が残る障害が起きるまで使われない。障害の前に実物で一度評価できるように、root ごとに、lock を残す job を1つ置く。lock を残す job は、その root の apply の job と同じ role・environment・concurrency の group で、その root の lock を取る。state と AWS の resource を変えず、apply せず、lock を外さずに終わる。起動は手動の起動だけとする（ADR-0602 決定14）。
+   lock の解除の role の権限は、lock が残る障害が起きるまで使われない。障害の前に実物で一度評価できるように、root ごとに、lock を残す job を1つ置く。lock を残す job は、その root の apply の job と同じ role・environment・concurrency の group で、その root の lock を取る。state と AWS の resource を変えず、apply せず、lock を外さずに終わる。起動は手動の起動だけとする（ADR-0602 決定14）。sandbox（ADR-0601 決定4 の例外）の root には置かない。sandbox の apply の role は Pull Request の起動でだけ引き受ける（ADR-0602 決定14）ので、手動の起動で lock を取れない。sandbox の lock の解除の role は、lock が残る障害が起きるまで実物で評価されない。
 
 ### 書き込みの分離
 
