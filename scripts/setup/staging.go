@@ -51,10 +51,10 @@ var stagingUntestedSids = []stagingUntested{
 	{"DenyProdResources", "Prod の OU に在る resource が要る"},
 	{"DenyVaultLogResourcePolicyChange", "aws:PrincipalAccount を log-archive のアカウントに限るので、sandbox では当たらない（audit-evidence/ADR-0105）"},
 	{"DenyVaultReplicationRolePass", "iam:PassRole を単独で起こす要求が無く、渡す要求は Bucket の文にも当たって、どちらが拒んだかを分けられない"},
-	{"DenyVaultBucketChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない"},
-	{"DenyVaultInventoryChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない"},
-	{"DenyVaultKeyChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない"},
-	{"DenyVaultAliasChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない"},
+	{"DenyVaultBucketChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultInventoryChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultKeyChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultAliasChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
 }
 
 // stagingUntestedPolicies は、PolicyStaging に付く SCP でない policy と、staging-probe が試さない理由。
