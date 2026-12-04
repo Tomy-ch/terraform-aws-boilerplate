@@ -41,6 +41,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -223,7 +224,7 @@ func readDeclarations(root string) (declarations, error) {
 	if err != nil {
 		return declarations{}, err
 	}
-	envs, err := readEnvironments(filepath.Join(root, environmentsFile))
+	envs, err := readEnvironments(filepath.Join(root, environmentsFile), b.ValidationEnv())
 	if err != nil {
 		return declarations{}, err
 	}
@@ -241,7 +242,7 @@ func readDeclarations(root string) (declarations, error) {
 	if err := checkDeployEnvs(identity, b); err != nil {
 		return declarations{}, xerrors.Wrapf(err, "%s", branchesFile)
 	}
-	workflows, err := renderApplyTriggers(root, b)
+	workflows, err := renderApplyTriggers(root, b, envs)
 	if err != nil {
 		return declarations{}, err
 	}
@@ -276,7 +277,7 @@ func readDeclarations(root string) (declarations, error) {
 	if err != nil {
 		return declarations{}, err
 	}
-	rulesets, err := readRulesets(root, b)
+	rulesets, err := readRulesets(root, b, slices.Contains(identity, b.ValidationEnv()))
 	if err != nil {
 		return declarations{}, err
 	}

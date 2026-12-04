@@ -31,7 +31,9 @@ const (
 	gateRun    = "make ci-gate RUNNER_MODE=host"
 	lineRun    = "make ci-line-gate RUNNER_MODE=host"
 	changesRun = "make ci-changes RUNNER_MODE=host"
-	needsEnv   = "${{ toJSON(needs) }}"
+	// needsJudgeRun は、sandbox への apply の判定の job の step の run:（ADR-0603 決定33）。
+	needsJudgeRun = "make ci-needs-judge RUNNER_MODE=host"
+	needsEnv      = "${{ toJSON(needs) }}"
 
 	linesRulesetFile  = "lines.json"
 	deployRulesetStem = "deploy-"
@@ -46,7 +48,9 @@ var (
 	// branchSetMarker は、repo-settings が branches.json から生成する行の印（行末のコメント）。
 	branchSetMarker = regexp.MustCompile(`#\s*branch-set:\s*(\S+)\s*$`)
 	// makeTarget は、run: のうち make の入口を起動する部分。判定の step を数えるのに使う。
-	makeTarget = regexp.MustCompile(`\bmake\s+(ci-gate|ci-line-gate|ci-changes)\b`)
+	makeTarget = regexp.MustCompile(`\bmake\s+(ci-gate|ci-line-gate|ci-changes|ci-needs-judge)\b`)
+	// applyRun は、run: のうち apply の CI の入口（make ci-apply-<env>-<root>）を起動する部分。
+	applyRun = regexp.MustCompile(`\bmake\b.*\bci-apply-[a-z0-9-]+`)
 	// secretRef は、call-* の job の secrets: に置ける値。呼ぶ側の secret を1つ名指す。
 	secretRef = regexp.MustCompile(`^\$\{\{\s*secrets\.[A-Za-z_][A-Za-z0-9_]*\s*\}\}$`)
 
@@ -58,6 +62,7 @@ var (
 	changesStep = stepSpec{run: changesRun, keys: []string{"name", "id", "env", "run"}, env: baseEnv}
 	gateStep    = stepSpec{run: gateRun, keys: []string{"name", "env", "run"}, env: append([]string{"NEEDS"}, baseEnv...), needs: true}
 	lineStep    = stepSpec{run: lineRun, keys: []string{"name", "env", "run"}, env: []string{"NEEDS"}, needs: true}
+	judgeStep   = stepSpec{run: needsJudgeRun, keys: []string{"name", "env", "run"}, env: []string{"NEEDS"}, needs: true}
 	// baseTypes は、判定が base に依る workflow（gate の workflow と、env を持つデプロイブランチの ruleset の context
 	// の workflow）の pull_request の types に要るもの。base の付け替え（edited）でも走り直す。
 	baseTypes = []string{"opened", "synchronize", "reopened", "edited"}
@@ -93,9 +98,8 @@ type wfJob struct {
 	node *yaml.Node
 }
 
-// gateSpec は、宣言の検査を call-<name> の job で呼び、1つの job で判定する workflow の形。step は判定の step の形。
-// gated は、call-* の job が changes の job の出力で走るかを決める（gate の workflow）ことを表す。types は、
-// pull_request の types に要るもの。
+// gateSpec は、宣言の検査を call-<name> の job で呼び、1つの job で判定する workflow の形。
+// gated は、call-* の job が changes の job の出力で走るかを決める（gate の workflow）ことを表す。
 type gateSpec struct {
 	file   string
 	job    string
@@ -159,6 +163,7 @@ func gateFindings(in gateInput, sources []Source) []lintreport.Finding {
 	}
 
 	findings = append(findings, calledFindings(in, byName, failed)...)
+	findings = append(findings, sandboxJudgeFindings(docs)...)
 
 	contexts := map[string]bool{}
 	for _, c := range in.contexts {
@@ -937,4 +942,58 @@ func collisionFindings(docs []wfDoc, contexts map[string]bool) []lintreport.Find
 		}
 	}
 	return findings
+}
+
+// sandboxJudgeFindings は、sandbox への apply の context（requiredchecks.SandboxContext）を報告する判定の job を検査します
+// （ADR-0603 決定18・33）。判定の job は、同じ workflow の apply の job（make ci-apply-* を走らせる job）を needs に
+// 過不足なく持ち、if: を always() にし、make ci-needs-judge だけで needs のすべての成功を判定する。apply の job を
+// required の context にすると、if: が偽の skip と needs 先の失敗の skip が成功として数えられる。同じ workflow に
+// apply の job が無ければ、判定する対象が無いので違反にする。ruleset がこの context を required としているのに報告する
+// job が無いことは [directFindings] が見る。
+func sandboxJudgeFindings(docs []wfDoc) []lintreport.Finding {
+	var findings []lintreport.Finding
+	for _, d := range docs {
+		for _, j := range d.jobs {
+			if j.id != requiredchecks.SandboxContext {
+				continue
+			}
+			var applies []string
+			for _, other := range d.jobs {
+				if other.id != j.id && runsApply(other) {
+					applies = append(applies, other.id)
+				}
+			}
+			if len(applies) == 0 {
+				findings = append(findings, lintreport.Finding{
+					File: d.file, Line: j.line,
+					Message: fmt.Sprintf("job `%s` の workflow に apply の job（make ci-apply-*）がありません。判定する対象がありません", j.id),
+				})
+				continue
+			}
+			findings = append(findings, judgeFindings(j.id, d.file, j, applies)...)
+			findings = append(findings, stepFindings(j.id, d, j, judgeStep)...)
+		}
+	}
+	return findings
+}
+
+// runsApply は、job の steps に apply の CI の入口を起動する run: があるかを返します。シェルのコメントの行
+// （空白を除いて # で始まる行）は読まない。
+func runsApply(j wfJob) bool {
+	_, steps := j.get("steps")
+	if steps == nil || steps.Kind != yaml.SequenceNode {
+		return false
+	}
+	return slices.ContainsFunc(steps.Content, func(st *yaml.Node) bool {
+		_, r := lookup(st, "run")
+		if r == nil || r.Kind != yaml.ScalarNode {
+			return false
+		}
+		for line := range strings.SplitSeq(r.Value, "\n") {
+			if !strings.HasPrefix(strings.TrimSpace(line), "#") && applyRun.MatchString(line) {
+				return true
+			}
+		}
+		return false
+	})
 }

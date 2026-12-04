@@ -13,6 +13,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/sandboxfixture"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -118,7 +119,6 @@ func treeWith(files map[string]string) map[string]string {
 	return tree
 }
 
-// treeFiles は、validTree の検査の paths に当たるリポジトリの木のファイルの一覧を返す。
 func treeFiles() ([]string, error) { return []string{"x/a.go", "y.md"}, nil }
 
 func runArgs(root string) []string {
@@ -129,8 +129,62 @@ func runArgs(root string) []string {
 	}
 }
 
+func sandboxArgs(t *testing.T, tree sandboxfixture.Tree) []string {
+	t.Helper()
+	root := sandboxfixture.Write(t, tree)
+	return []string{
+		"-rulesets", filepath.Join(root, sandboxfixture.RulesetsDir),
+		"-checks", filepath.Join(root, sandboxfixture.ChecksFile),
+		"-workflows", filepath.Join(root, sandboxfixture.WorkflowsDir),
+	}
+}
+
 func Test_run(t *testing.T) {
 	t.Parallel()
+
+	// 木は lib/sandboxfixture が持つ。
+	t.Run("sandbox の木", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("ruleset の sandbox への apply を報告する判定の job が形を満たす", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			require.NoError(t, run(sandboxArgs(t, sandboxfixture.New()), treeFiles, &out))
+			assert.Contains(t, out.String(), "ruleset の required context 4 件、検査 1 件と workflow 7 件")
+		})
+
+		t.Run("ruleset が sandbox への apply を required とするのに報告する job が無ければ落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New().Replace(t, sandboxfixture.SandboxWorkflow, "  sandbox-apply:\n", "  sandbox-judge:\n")
+			var out bytes.Buffer
+			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &out), errViolations)
+			assert.Contains(t, out.String(), "required context `sandbox-apply` を報告する job は 1 件必要です（実際: 0）")
+		})
+
+		t.Run("判定の job が apply の job を1つ待たなければ落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New().Replace(t, sandboxfixture.SandboxWorkflow, "    needs: [apply-sandbox-identity, apply-sandbox-workload]\n", "    needs: [apply-sandbox-workload]\n")
+			var out bytes.Buffer
+			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &out), errViolations)
+			assert.Contains(t, out.String(), "の needs: に `apply-sandbox-identity` がありません")
+		})
+
+		t.Run("sandbox の apply の workflow の pull_request に paths を置けば落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New().Replace(t, sandboxfixture.SandboxWorkflow, "    branches: # branch-set: deploy-env", "    paths:\n      - 'env/**'\n    branches: # branch-set: deploy-env")
+			var out bytes.Buffer
+			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &out), errViolations)
+			assert.Contains(t, out.String(), "の pull_request に `paths` が残っています")
+		})
+
+		t.Run("sandbox の apply の workflow の types が edited を欠けば落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New().Replace(t, sandboxfixture.SandboxWorkflow, "types: [opened, synchronize, reopened, edited]", "types: [opened, synchronize, reopened]")
+			var out bytes.Buffer
+			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &out), errViolations)
+			assert.Contains(t, out.String(), "terraform-apply-sandbox.yaml の pull_request の types は")
+		})
+	})
 
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
