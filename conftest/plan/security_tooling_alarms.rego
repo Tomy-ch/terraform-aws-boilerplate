@@ -125,14 +125,19 @@ deny contains msg if {
 declared_filters := {v.metric_filter | some _, v in decl; well_formed_pair(v)}
 
 # 宣言した Log Group の filter は宣言と同じ集合にする。module と宣言の両方から事象を落とす変更を、宣言の外に残る filter で捕まえる
-# ことはできないが、module にだけ事象を足して宣言を直さない変更はここで落ちる。
+# ことはできないが、module にだけ事象を足して宣言を直さない変更はここで落ちる。置き場所が plan で決まらない filter は、
+# 宣言した Log Group に置かれうるので同じに扱う。
+may_be_on_declared_log_group(c) if object.get(c.rc.change.after, "log_group_name", null) == st.log_group_name
+
+may_be_on_declared_log_group(c) if lib.unknown_value(object.get(object.get(c.rc.change, "after_unknown", {}), "log_group_name", false))
+
 deny contains msg if {
 	is_object(decl)
 	count(decl) > 0
 	some c in lib.changes
 	c.rc.type == "aws_cloudwatch_log_metric_filter"
 	is_object(c.rc.change.after)
-	object.get(c.rc.change.after, "log_group_name", null) == st.log_group_name
+	may_be_on_declared_log_group(c)
 	not c.rc.address in declared_filters
 	msg := sprintf("[PLAN-SECTOOL-07] 宣言した Log Group の metric filter %s が、宣言 security_tooling.usage_alarms にありません", [c.rc.address])
 }

@@ -181,6 +181,19 @@ run "rejects_name_out_of_charset" {
   expect_failures = [var.name]
 }
 
+run "accepts_name_of_64" {
+  command = plan
+
+  variables {
+    name = "t4bp-security-sec-cloudtrail-logs-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this.name == "t4bp-security-sec-cloudtrail-logs-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    error_message = "64 文字の名前を受けていません。"
+  }
+}
+
 run "rejects_name_over_64" {
   command = plan
 

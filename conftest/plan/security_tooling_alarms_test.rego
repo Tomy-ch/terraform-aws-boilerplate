@@ -170,3 +170,17 @@ test_violation_undeclared_filter_on_the_log_group if {
 test_pass_undeclared_filter_on_another_log_group if {
 	count(alarm_msgs(array.concat(with_usage, [undeclared_filter("other")]))) == 0
 }
+
+test_violation_undeclared_filter_on_an_unknown_log_group if {
+	f := unknown_after(undeclared_filter("tabp-security-sec-cloudtrail-logs"), "log_group_name")
+	got := alarm_msgs(array.concat(with_usage, [f]))
+	got == {"[PLAN-SECTOOL-07] 宣言した Log Group の metric filter module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"extra\"] が、宣言 security_tooling.usage_alarms にありません"}
+}
+
+# 宣言した Log Group の名前が plan で決まらないときは、宣言した filter が1つずつ落ちる。宣言の外の filter は数え足さない。
+test_violation_undeclared_filter_when_log_group_name_unknown if {
+	rcs := array.concat(replace(with_usage, 0, unknown_after(log_group, "name")), [undeclared_filter("tabp-security-sec-cloudtrail-logs")])
+	got := alarm_msgs(rcs)
+	count(got) == count(kinds)
+	every m in got { contains(m, "が、宣言した Log Group の名前 （plan で決まらない） ではありません") }
+}
