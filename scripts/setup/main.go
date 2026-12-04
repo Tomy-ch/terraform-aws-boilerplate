@@ -373,7 +373,7 @@ var entries = map[string]entry{
 	},
 	"staging-probe": {
 		writes: []string{
-			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "config stop-configuration-recorder",
+			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", configCLI + " stop-configuration-recorder",
 			"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
 			"logs delete-delivery", "cloudwatch delete-alarms",
 		},

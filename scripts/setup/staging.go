@@ -28,6 +28,8 @@ const (
 	// CloudWatch Logs の delivery の ID。
 	stagingDetectorID = "00000000000000000000000000000000"
 	stagingDeliveryID = "0000000000000000"
+	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
+	configCLI = "configservice"
 )
 
 // stagingDenyCodes は、拒否として受ける error code。IAM の Query API は AccessDenied、JSON の API は
@@ -133,11 +135,16 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 }
 
 // readStagedPolicies は、locals の attachments の、key が "<policy>/policy-staging" の for 式の policy の一覧。
-// その for 式がただ1つ在り、一覧が空でなければ返す。
+// その for 式がただ1つ、attachments の式そのものか merge の引数の直下に在り、一覧が空でなければ返す。
 func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 	attr, err := singleLocal(body, "attachments")
 	if err != nil {
 		return nil, err
+	}
+
+	top := []hclsyntax.Expression{attr.Expr}
+	if call, ok := attr.Expr.(*hclsyntax.FunctionCallExpr); ok && call.Name == "merge" {
+		top = call.Args
 	}
 
 	var found []*hclsyntax.ForExpr
@@ -154,6 +161,11 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 
 	if len(found) != 1 {
 		return nil, xerrors.Wrapf(errDeclShape, "locals の attachments に、PolicyStaging へ付ける for 式が %d 件", len(found))
+	}
+
+	// 条件式などで包むと、for 式が付くかどうかを読めない。一覧の全件を付け先として読む前提が崩れる。
+	if !slices.Contains(top, hclsyntax.Expression(found[0])) {
+		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける for 式が、attachments の式そのものでも merge の引数の直下でもありません")
 	}
 
 	// if で絞ると、一覧の一部だけが付く。一覧の全件を付け先として読む前提が崩れる。
@@ -475,11 +487,13 @@ var stagingProbes = []stagingProbe{
 		policy: "deny-baseline-stop", sid: "DenyBaselineStop", action: "config:StopConfigurationRecorder", operation: "StopConfigurationRecorder",
 		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-recorder/"+n.probeName()) },
 		args: func(n stagingNames) []string {
-			return []string{"config", "stop-configuration-recorder", "--configuration-recorder-name", n.probeName()}
+			return []string{configCLI, "stop-configuration-recorder", "--configuration-recorder-name", n.probeName()}
 		},
+		// 名前を指定した describe は、recorder が無ければ NoSuchConfigurationRecorderException で失敗する。空の一覧の
+		// 応答は、無いと確かめられないので在るとして扱う。
 		pre: func(c *client, n stagingNames) (string, error) {
 			found, err := c.readOptional("NoSuchConfigurationRecorderException", &struct{}{},
-				"configservice", "describe-configuration-recorders", "--configuration-recorder-names", n.probeName())
+				configCLI, "describe-configuration-recorders", "--configuration-recorder-names", n.probeName())
 			if err != nil || !found {
 				return "", err
 			}
@@ -791,7 +805,7 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return err
 	}
 
-	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です（存在しない名前への削除、"+
+	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です（存在しない名前への削除と停止、"+
 		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化）\n", len(stagingProbes))
 
 	for _, p := range stagingProbes {
