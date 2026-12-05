@@ -29,14 +29,14 @@ func prior(addresses []string, changes ...string) []byte {
 }
 
 const importsSandbox = `import {
-  to = module.state_backend.module.s3.aws_s3_bucket.this
-  id = "b"
+	to = module.state_backend.module.s3.aws_s3_bucket.this
+	id = "b"
 }
 
 import {
-  for_each = local.names
-  to       = module.deployment_identity.module.github_oidc.aws_iam_role.this[each.key]
-  id       = each.value
+	for_each = local.names
+	to       = module.deployment_identity.module.github_oidc.aws_iam_role.this[each.key]
+	id       = each.value
 }
 `
 
@@ -415,10 +415,10 @@ func Test_planState_priorManaged(t *testing.T) {
 	t.Run("入れ子の module の managed の resource を集め、data を除く", func(t *testing.T) {
 		t.Parallel()
 		p, err := parsePlan([]byte(`{"prior_state": {"values": {"root_module": {
-  "resources": [{"address": "aws_s3_bucket.root", "mode": "managed"}, {"address": "data.aws_region.this", "mode": "data"}],
-  "child_modules": [{"resources": [{"address": "module.a.aws_iam_role.this", "mode": "managed"}],
-    "child_modules": [{"resources": [{"address": "module.a.module.b.aws_kms_key.this", "mode": "managed"}]}]}]}}},
-  "resource_changes": []}`))
+	"resources": [{"address": "aws_s3_bucket.root", "mode": "managed"}, {"address": "data.aws_region.this", "mode": "data"}],
+	"child_modules": [{"resources": [{"address": "module.a.aws_iam_role.this", "mode": "managed"}],
+		"child_modules": [{"resources": [{"address": "module.a.module.b.aws_kms_key.this", "mode": "managed"}]}]}]}}},
+	"resource_changes": []}`))
 		require.NoError(t, err)
 		assert.Equal(t, []string{"aws_s3_bucket.root", "module.a.aws_iam_role.this", "module.a.module.b.aws_kms_key.this"}, p.priorManaged())
 	})
