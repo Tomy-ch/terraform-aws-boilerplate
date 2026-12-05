@@ -336,17 +336,17 @@ run "attachments" {
   # 最終の付け先へ広げた policy は、organization-baseline/ADR-0101 決定5〜7 の表の付け先にだけ付く。
   assert {
     condition = {
-      for p in ["data-perimeter-org-principals", "data-perimeter-prod-principals"] :
-      p => toset([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p])
+      for p, policy in aws_organizations_policy.this :
+      p => toset([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p]) if policy.type == "RESOURCE_CONTROL_POLICY"
       } == {
       data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx"])
       data-perimeter-prod-principals = toset(["ou-exam-prodprod"])
     }
-    error_message = "RCP の付け先が、organization-baseline/ADR-0101 決定6 の最終の付け先（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。"
+    error_message = "RCP とその付け先が、organization-baseline/ADR-0101 決定6 の表（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。RCP を足すなら、この表にも足します。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
-  # （AWS Organizations の quota）。
+  # （AWS Organizations User Guide「Quotas and service limits」。RCPFullAWSAccess が5に数えられることはそこが述べる）。
   assert {
     condition = alltrue([for t in distinct([for a in aws_organizations_policy_attachment.this : a.target_id]) : alltrue([
       for type, limit in { SERVICE_CONTROL_POLICY = 10, RESOURCE_CONTROL_POLICY = 5 } :

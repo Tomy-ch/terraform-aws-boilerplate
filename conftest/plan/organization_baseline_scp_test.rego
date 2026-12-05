@@ -141,7 +141,7 @@ attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_att
 
 target_ids := {
 	"Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
-	"PolicyStaging": "ou-exam-staginga", "Prod": "ou-exam-prodprod",
+	"PolicyStaging": "ou-exam-staginga", "Prod": "ou-exam-prodprod", "NonProd": "ou-exam-nonprodx",
 }
 
 valid_attachments := [attachment(k, target_ids[n]) |
@@ -176,6 +176,24 @@ test_violation_extra_attachment_target if {
 test_violation_missing_attachment if {
 	inp := plan_with(valid_docs, [a | some a in valid_attachments; a.change.after.policy_id != "p-deny-root-user"])
 	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。
+test_violation_rcp_prod_principals_on_nonprod if {
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-prod-principals", target_ids.NonProd)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_rcp_left_on_policy_staging if {
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-org-principals", target_ids.PolicyStaging)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_rcp_target_swapped if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-data-perimeter-org-principals", "target_id": target_ids.Sandbox}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, array.concat(kept, [attachment("data-perimeter-org-principals", target_ids.NonProd)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_other_policy_on_root if {
@@ -474,14 +492,13 @@ test_violation_baseline_stop_other_condition if {
 }
 
 account_decl := object.union(decl, {
-	"organizational_units": object.union(decl.organizational_units, {"Security": "module.o.aws_organizations_organizational_unit.top[\"Security\"]"}),
 	"accounts": object.union(decl.accounts, {"security": {"address": "module.o.aws_organizations_account.this[\"security\"]", "ou": "Security"}}),
 	"policies": object.union(decl.policies, {"deny-bootstrap-role": "module.o.aws_organizations_policy.this[\"deny-bootstrap-role\"]"}),
 	"attachments": object.union(decl.attachments, {"deny-bootstrap-role": ["security"]}),
 })
 
 account_plan(parent) := fixture.plan(array.concat(
-	array.concat(array.concat(base, [ou("Security", "top", "ou-exam-security")]), [policy(k, d) | some k, d in object.union(valid_docs, {"deny-bootstrap-role": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}}}]}})]),
+	array.concat(base, [policy(k, d) | some k, d in object.union(valid_docs, {"deny-bootstrap-role": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}}}]}})]),
 	array.concat(valid_attachments, [
 		change("module.o.aws_organizations_account.this[\"security\"]", "aws_organizations_account", {"id": "123456789012", "parent_id": parent}),
 		attachment("deny-bootstrap-role", "123456789012"),
