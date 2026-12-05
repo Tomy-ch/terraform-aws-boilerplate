@@ -167,7 +167,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 
 2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
    - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
-   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前への削除と停止、存在しない user へのアクセスキーの作成、既定で有効の region の有効化）である。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前への削除と停止、存在しない user へのアクセスキーの作成、既定で有効の region の有効化、prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter から読む。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
    - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
    - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
 
