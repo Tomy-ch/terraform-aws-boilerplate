@@ -39,7 +39,7 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
 
 ### レイヤーと道具の割当
 
-4. ADR-0401 決定4 のレイヤーへ、次のとおり道具を割り当てる。各レイヤーの権威を1つとする。ただし Static Analysis は決定5 のとおり範囲で2つに分け、Security は決定6 のとおり複数の道具をそれぞれゲートとして併用する。
+4. ADR-0401 決定4 のレイヤーへ、次のとおり道具を割り当てる。各レイヤーの権威を1つとする。ただし Static Analysis は決定5 のとおり、Integration は決定10 のとおり範囲で2つに分け、Security は決定6 のとおり複数の道具をそれぞれゲートとして併用する。
 
    | レイヤー | 道具 | 実 AWS |
    | --- | --- | --- |
@@ -49,8 +49,8 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
    | Unit | `terraform test`（mock provider。`command = plan` を基本とし、plan で値が決まらない値の検査に限って `command = apply` を用いる） | 不要 |
    | Contract | `terraform test` | 不要 |
    | Policy | Conftest / OPA（入力は plan の JSON 表現の `resource_changes`。決定8。Policy のテストは OPA の CLI（`opa test`）が、適用は Conftest が持ち、OPA の版は Conftest の内蔵に揃える） | 不要 |
-   | Integration | `terraform test`（実 provider） | 必要 |
-   | E2E | Terratest（Go） | 必要 |
+   | Integration | `terraform test`（実 provider）。検証の fixture（ADR-0102 決定12）を apply と destroy の間で調べる検証は、検証の driver（`scripts/replica-test`。決定10）が terraform を exec する | 必要 |
+   | E2E | 検証の driver が AWS CLI を exec する（決定10） | 必要 |
    | Cost | Infracost | 不要 |
    | Drift | `terraform plan -detailed-exitcode`（判定は plan の JSON の `resource_changes` と `resource_drift`。ADR-0601 決定12） | 必要 |
 
@@ -100,7 +100,7 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
 7. Static Analysis / Security / Unit / Contract / Policy は AWS credentials なしで完了すること（ADR-0401 決定6）。Unit Test では `mock_provider` / `mock_resource` / `mock_data` を用い、実 AWS API へ依存しない。
 8. Policy Test の入力を、plan の JSON 表現の `resource_changes` とする（例外は ADR-0402 決定11）。資格情報なしでは mock provider の下の `terraform test -json -verbose` の `test_plan`、実 plan では `terraform show -json` の出力から得る。前者は版付きで文書化された形式ではないので、Policy が `plan_format_version` を検査する。これにより ADR-0401 決定19 の要件を満たす。
 9. Unit Test と Policy Test を混同しない。入力から構成を導出するロジックの検証（既定値、条件分岐、`for_each`、ARN 組み立て）は Unit、アーキテクチャ invariant の強制（public access 禁止、wildcard 禁止、暗号化必須）は Policy とする。同一の性質を両方へ書かない。
-10. 実システムの振る舞いの検証は、`terraform test` で表現できないものに限り Terratest へ移す。Terraform 内部の構造検証のために Terratest を使用しない。
+10. 実システムの振る舞いの検証は、`terraform test` で表現できないものに限り、検証の driver へ移す。Terraform 内部の構造検証のために検証の driver を使用しない。検証の driver は運用機構（ADR-0702 決定1）として `scripts/` に置く。検証の driver が持つのは、検証の fixture の local の state での apply と destroy、その間の terraform（読み戻しの plan）と AWS CLI（Terraform の外からの要求）の exec、destroy の後の残存の照合（ADR-0401 決定16）である。`terraform test` は、manifest が pin する版（決定19）では、apply と destroy の間に外の検証を挟めない。run の後片付けを止める機構（run の `skip_cleanup`、`terraform test cleanup`）は experimental の build にしか無い。Terratest は採らない。検証の driver が持つのは、terraform と AWS CLI の起動の順序と出力の判定であり、運用機構の形（ADR-0702 決定3）に収まる。公開の面へ出す値を許可の文法に限る部品（ADR-0602 決定13）も運用機構が既に持つ。Terratest を足すと、同じ起動と判定を、別の依存の上で持ち直すことになる。
 
 ### テストの配置
 
@@ -197,7 +197,7 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
 ### 導入順序
 
 31. 初期導入を Terraform CLI / TFLint / `terraform test` / Trivy / Checkov / KICS / Semgrep CE / Dependabot / Terraform MCP Server とする。
-32. 次段階を Conftest（OPA）/ Infracost / tfautomv / Terratest / ローカル hook とする。
+32. 次段階を Conftest（OPA）/ Infracost / tfautomv / ローカル hook とする。
 33. terraform-docs / Rover / Inframap は必要が生じた時点で導入する。未使用の道具を pin だけ置かない。
 
 ## 検討した代替案
@@ -242,8 +242,8 @@ Terraform Cloud / Spacelift 等が提供する検証と実行に統合する。�
 
 ## 保証範囲
 
-- 保証すること: ADR-0401 の各レイヤーに実行可能な道具が割り当てられ、各範囲の権威が1つであること（Static Analysis は決定5 の範囲で2つ、Security は決定6 の道具がそれぞれゲートであること）。抑止が理由とともに記録されていること
-- 保証しないこと: 各道具が検出する範囲の網羅性と、Security の道具の和集合の網羅性。道具が報告しない誤りが存在しないこと
+- 保証すること: ADR-0401 の各レイヤーに実行可能な道具が割り当てられ、各範囲の権威が1つであること（Static Analysis は決定5 の範囲で2つ、Integration は決定10 の範囲で2つ、Security は決定6 の道具がそれぞれゲートであること）。抑止が理由とともに記録されていること
+- 保証しないこと: 各道具が検出する範囲の網羅性と、Security の道具の和集合の網羅性。道具が報告しない誤りが存在しないこと。Release の契機（ADR-0401 決定8）で Integration と E2E が走ること。その配線は #816 が持つ
 
 ## 検証方法
 
@@ -265,10 +265,13 @@ Terraform Cloud / Spacelift 等が提供する検証と実行に統合する。�
 - 決定4 の表が、ADR-0401 のレイヤーについて、どの検査を誰が持つかの唯一の記述になる。同表のレイヤーに属さない検査の割当は、それを定める ADR が持つ（Secret Scan は ADR-0302 決定2）。
 - 検出結果の抑止が、道具ごとの設定ファイルか、決定13 の inline の形か、ゲートが読む宣言で、理由付きで残る。Security の同じ誤設定の抑止は、道具の数だけ置かれる。
 - 実 AWS を必要とする検証は Integration / E2E に限られ、それ以外は credentials なしで完結する。
+- apply と destroy の間に Terraform の外の検証を挟むユースケースは、`terraform test` ではなく、検証の fixture と検証の driver で検証する。検証の driver は運用機構として、`scripts/` の Unit Test の対象になる。
+- Release の契機（ADR-0401 決定8）で Integration と E2E を走らせる配線は #816 が持つ。それまで、Release の前に E2E が走ったことは保証されない。
 
 ## 見直し条件
 
 - `terraform test` が Policy Test 相当の表明を、外部 policy engine なしで表現できるようになった場合
+- `terraform test` の、run の後片付けを止めて外の検証を挟む機構が、experimental の build の外で使えるようになった場合（決定10）
 - 割り当てた道具のいずれかが保守されなくなった場合
 - Security 以外の同一レイヤーに2つ目の道具が必要という判断が反復して発生した場合
 - Security の道具のいずれかが、他の道具と同じ規則集合を取り込むようになった場合（出どころの基準を満たさなくなる）
