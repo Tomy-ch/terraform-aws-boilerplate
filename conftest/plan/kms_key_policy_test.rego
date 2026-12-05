@@ -1237,6 +1237,7 @@ test_pass_every_ops_notification_root_create_plan if {
 
 test_violation_every_ops_notification_root_key_policy_absent if {
 	every r in ops_notification_roots {
+		count(declared_key_policies(r)) == 2
 		every a in declared_key_policies(r) {
 			rcs := [created_key_policy(x, [own_root]) | some x in declared_key_policies(r); x != a]
 			found := p.deny with input as [file(sprintf("%s.json", [r]), rcs)]
