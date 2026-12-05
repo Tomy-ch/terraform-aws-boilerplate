@@ -1044,6 +1044,8 @@ jobs:
     if: ${{ always() && (contains(fromJSON('["failure", "cancelled"]'), needs.sandbox-source-check.result) || contains(fromJSON('["failure", "cancelled"]'), needs.sandbox-infra-code-gate.result) || contains(fromJSON('["failure", "cancelled"]'), needs.sandbox-resource-order-check.result) || contains(fromJSON('["failure", "cancelled"]'), needs.sandbox-layer-check.result) || contains(fromJSON('["failure", "cancelled"]'), needs.sandbox-root-check.result) || contains(fromJSON('["failure", "cancelled"]'), needs.apply-sandbox-identity.result)) }}
     uses: ./.github/workflows/notify.yaml
     with:
+      commit: ${{ github.event.pull_request.head.sha }}
+      ref: ${{ github.head_ref }}
       failed-job: ${{ needs.apply-sandbox-identity.result != 'skipped' && 'apply-sandbox-identity' || (needs.sandbox-source-check.result != 'success' && 'sandbox-source-check' || (needs.sandbox-infra-code-gate.result != 'success' && 'sandbox-infra-code-gate' || (needs.sandbox-resource-order-check.result != 'success' && 'sandbox-resource-order-check' || (needs.sandbox-layer-check.result != 'success' && 'sandbox-layer-check' || 'sandbox-root-check')))) }}
     secrets:
       slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_VALIDATION }}
@@ -1053,6 +1055,8 @@ jobs:
     if: ${{ needs.apply-sandbox-identity.result == 'success' }}
     uses: ./.github/workflows/notify.yaml
     with:
+      commit: ${{ github.event.pull_request.head.sha }}
+      ref: ${{ github.head_ref }}
       succeeded-job: apply-sandbox-identity
       details: ${{ needs.apply-sandbox-identity.outputs.plan }}
     secrets:
