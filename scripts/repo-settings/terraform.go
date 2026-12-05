@@ -149,8 +149,7 @@ func literalString(body *hclsyntax.Body, name string) (string, error) {
 
 // hasIdentityRoot は、env の identity root（env/<env>/identity/）に .tf が在るかを返します。env が空なら偽です。
 // 検証の器の env は、その root が在るときにだけ environment と sandbox への apply の context を求める
-// （.github/settings/README.md の branches.json の節）。管理アカウントの root がその env の deployment-identity を
-// 呼んでいても、root はまだ無い（立ち上げの間）。
+// （.github/settings/README.md の branches.json の節）。
 func hasIdentityRoot(root, env string) (bool, error) {
 	if env == "" {
 		return false, nil
@@ -191,8 +190,9 @@ func environmentEnvs(identity []string, validation string, hasRoot bool) ([]stri
 	return slices.DeleteFunc(slices.Clone(identity), func(e string) bool { return e == validation }), nil
 }
 
-// checkIdentityEnvironments は、各 env について信頼条件が名指す environment がすべて宣言に在り、
-// 宣言の identitySuffixes の environment がどれもいずれかの env に当たることを見ます。
+// checkIdentityEnvironments は、各 env について、その env を対象とする種別の role（cientry.RolesFor）の信頼条件が
+// 名指す environment がすべて宣言に在り、宣言の identitySuffixes の environment がどれも、その role を作る env に
+// 当たることを見ます（deployment-identity/ADR-0001 決定1）。
 func checkIdentityEnvironments(envs []string, declared []environment) error {
 	names := map[string]bool{}
 	for _, e := range declared {
@@ -202,15 +202,20 @@ func checkIdentityEnvironments(envs []string, declared []environment) error {
 	var problems []string
 	for _, env := range envs {
 		known[env] = true
-		for _, suffix := range identitySuffixes {
-			if !names[env+suffix] {
-				problems = append(problems, "environment "+env+suffix+" が宣言にありません")
+		for _, role := range cientry.RolesFor(env) {
+			if !names[env+"-"+role] {
+				problems = append(problems, "environment "+env+"-"+role+" が宣言にありません")
 			}
 		}
 	}
 	for _, e := range declared {
-		if base, ok := identityBase(e.Name); ok && !known[base] {
+		base, suffix, ok := splitIdentity(e.Name)
+		switch {
+		case !ok:
+		case !known[base]:
 			problems = append(problems, "environment "+e.Name+" に当たる deployment-identity の env がありません")
+		case !slices.Contains(cientry.RolesFor(base), strings.TrimPrefix(suffix, "-")):
+			problems = append(problems, "environment "+e.Name+" の role を env "+base+" には作りません")
 		}
 	}
 	if len(problems) > 0 {

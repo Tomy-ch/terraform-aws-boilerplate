@@ -10,3 +10,12 @@ variable "project" {
     error_message = "project は it で始め、実行の識別子（英小文字・数字の6-35文字）を続けてください。"
   }
 }
+
+terraform {
+  required_version = ">= 1.7.0, < 2.0.0"
+}
+
+output "project" {
+  description = "検査を通った複製の project。"
+  value       = var.project
+}

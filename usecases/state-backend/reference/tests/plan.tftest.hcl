@@ -38,6 +38,20 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "sandbox"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "333333333333" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 run "reference_bucket_name" {
   command = plan
 
