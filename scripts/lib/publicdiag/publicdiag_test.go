@@ -71,6 +71,14 @@ func TestFormat(t *testing.T) {
 		assert.Equal(t, 0, masked)
 	})
 
+	t.Run("照合の欄は kind の直後に resource・state の順で並べる", func(t *testing.T) {
+		t.Parallel()
+
+		line, masked := Format(Field{"count", "1"}, Field{"state", "Enabled"}, Field{"resource", "kms-key"}, Field{"kind", "residue"})
+		assert.Equal(t, "診断: kind=residue; resource=kms-key; state=Enabled; count=1", line)
+		assert.Equal(t, 0, masked)
+	})
+
 	t.Run("kind は閉じた語彙の語だけを出す", func(t *testing.T) {
 		t.Parallel()
 
@@ -277,6 +285,28 @@ func Test_allowed(t *testing.T) {
 
 		assert.True(t, allowed("status", "403"))
 	})
+
+	for name, words := range map[string][]string{
+		"resource": {"s3-bucket", "kms-key", "kms-alias", "iam-role"},
+		"state":    {"Creating", "Enabled", "Disabled", "PendingDeletion", "PendingImport", "PendingReplicaDeletion", "Unavailable", "Updating"},
+	} {
+		t.Run(name+" は語彙のすべての語を受ける", func(t *testing.T) {
+			t.Parallel()
+
+			for _, w := range words {
+				assert.True(t, allowed(name, w), w)
+			}
+		})
+
+		t.Run(name+" は語彙の語に前後を足したものを受けない", func(t *testing.T) {
+			t.Parallel()
+
+			for _, w := range words {
+				assert.False(t, allowed(name, w+"x"), w)
+				assert.False(t, allowed(name, "x"+w), w)
+			}
+		})
+	}
 
 	t.Run("知らない欄は受けない", func(t *testing.T) {
 		t.Parallel()

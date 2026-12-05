@@ -167,7 +167,7 @@ func assertPublic(t *testing.T, out string) {
 		}
 	}
 
-	for _, s := range []string{"111111111111", ownKey, otherKey, pastKey, residentKey, thisRun, pastRun, "tfstate", "alias/"} {
+	for _, s := range []string{"111111111111", ownKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "alias/"} {
 		assert.NotContains(t, out, s)
 	}
 }

@@ -170,7 +170,7 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 		} `json:"KeyMetadata"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil || body.KeyMetadata == nil || body.KeyMetadata.KeyID == "" ||
-		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" {
+		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key")
 	}
 
@@ -184,6 +184,9 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, deletion: deletion}, nil
 }
 
+// maxEpoch は、秒の数として読む上限（9999-12-31T23:59:59Z）。超える値は int64 の秒へ移すと溢れうる。
+const maxEpoch = 253402300799
+
 // parseDate は、欠けた欄を零値の時刻に、aws CLI の既定の ISO 8601 の文字列と秒の数を時刻に読みます。
 func parseDate(raw json.RawMessage) (time.Time, error) {
 	if len(raw) == 0 || string(raw) == "null" {
@@ -192,11 +195,16 @@ func parseDate(raw json.RawMessage) (time.Time, error) {
 
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
-		return time.Parse(time.RFC3339Nano, s)
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			return time.Time{}, errResponse
+		}
+
+		return t, nil
 	}
 
 	f, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil || f <= 0 || math.IsInf(f, 0) {
+	if err != nil || f <= 0 || f > maxEpoch {
 		return time.Time{}, errResponse
 	}
 
@@ -316,7 +324,7 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 		r.fail("過去の run の鍵が、削除の予定日を過ぎて残っている", residueFields("kms-key", d.ResidueKey.State, expired)...)
 	}
 
-	if len(surplus) == 0 && expired == 0 {
+	if len(surplus) == 0 && expired == 0 && len(unparsed) == 0 {
 		r.ok("過去の run の鍵は、run ごとに削除待ちの1本以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, len(pending))...)
 	}
 }

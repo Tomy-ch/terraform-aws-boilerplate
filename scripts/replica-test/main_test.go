@@ -60,20 +60,34 @@ func Test_execute(t *testing.T) {
 
 		assert.Equal(t, 1, execute(residueArgs(otherKey), &out, d))
 		assert.Contains(t, out.String(), errNG.Error())
+		assertPublic(t, out.String())
 	})
 
-	t.Run("読めないときは2で、その文を書く", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct {
+		edit func(args []string, r map[string]result)
+		want error
+	}{
+		"aws の失敗":      {func(_ []string, r map[string]result) { r["kms list-keys"] = result{err: errAWS} }, errAWS},
+		"読めない応答":       {func(_ []string, r map[string]result) { r["iam list-roles"] = result{out: `{}`} }, errResponse},
+		"読めない宣言":       {func(args []string, _ map[string]result) { args[2] = "absent.json" }, errDeclaration},
+		"引数の誤り":        {func(args []string, _ map[string]result) { args[4] = "tokyo" }, errUsage},
+		"接頭辞の形でない run": {func(args []string, _ map[string]result) { args[6] = "tabp" }, errUsage},
+	} {
+		t.Run(name+"は2で、その文を公開の面の形で書く", func(t *testing.T) {
+			t.Parallel()
 
-		r := destroyed(t)
-		r["kms list-keys"] = result{err: errAWS}
-		d, _ := testDeps(t, r)
+			r := destroyed(t)
+			args := residueArgs(ownKey)
+			c.edit(args, r)
+			d, _ := testDeps(t, r)
 
-		var out bytes.Buffer
+			var out bytes.Buffer
 
-		assert.Equal(t, 2, execute(residueArgs(ownKey), &out, d))
-		assert.Contains(t, out.String(), errAWS.Error())
-	})
+			assert.Equal(t, 2, execute(args, &out, d))
+			assert.Contains(t, out.String(), c.want.Error())
+			assertPublic(t, out.String())
+		})
+	}
 
 	t.Run("書けなければ2", func(t *testing.T) {
 		t.Parallel()
@@ -129,14 +143,18 @@ func Test_hostAWS(t *testing.T) {
 func Test_parseArgs(t *testing.T) {
 	t.Parallel()
 
-	t.Run("present と residue の引数を読む", func(t *testing.T) {
+	t.Run("present の引数を読む", func(t *testing.T) {
 		t.Parallel()
 
 		o, err := parseArgs([]string{"present", "-decl", "d.json", "-region", region, "-run", thisRun})
 		require.NoError(t, err)
 		assert.Equal(t, options{mode: "present", decl: "d.json", region: region, run: thisRun}, o)
+	})
 
-		o, err = parseArgs(residueArgs(ownKey))
+	t.Run("residue の引数を読む", func(t *testing.T) {
+		t.Parallel()
+
+		o, err := parseArgs(residueArgs(ownKey))
 		require.NoError(t, err)
 		assert.Equal(t, options{mode: "residue", decl: "decl.json", region: region, run: thisRun, keyID: ownKey}, o)
 	})
@@ -192,6 +210,10 @@ func Test_run(t *testing.T) {
 
 		err := run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun}, &out, d)
 		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 3, strings.Count(out.String(), "❌"))
+		assert.Contains(t, out.String(), "診断: kind=residue; resource=s3-bucket; count=0")
+		assert.Contains(t, out.String(), "診断: kind=residue; resource=kms-alias; count=0")
+		assert.Contains(t, out.String(), "診断: kind=residue; resource=kms-key; count=0")
 	})
 
 	t.Run("residue は記録と違う鍵 ID を期待残存の欠けにする", func(t *testing.T) {
@@ -224,7 +246,9 @@ func Test_run(t *testing.T) {
 		args := residueArgs(ownKey)
 		args[6] = "tabp"
 
-		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errUsage)
+		err := run(args, &bytes.Buffer{}, d)
+		require.ErrorIs(t, err, errUsage)
+		assert.Contains(t, err.Error(), "-run が宣言の接頭辞")
 		assert.Empty(t, f.calls)
 	})
 
@@ -301,13 +325,18 @@ func Test_report_line(t *testing.T) {
 func Test_report_result(t *testing.T) {
 	t.Parallel()
 
-	t.Run("NG の行が無ければ nil、あれば errNG", func(t *testing.T) {
+	t.Run("NG の行が無ければ nil", func(t *testing.T) {
 		t.Parallel()
 
 		r := &report{out: &bytes.Buffer{}}
 		r.ok("a")
 		require.NoError(t, r.result())
+	})
 
+	t.Run("NG の行が1つでもあれば、後に ✅ が続いても errNG", func(t *testing.T) {
+		t.Parallel()
+
+		r := &report{out: &bytes.Buffer{}}
 		r.fail("b")
 		r.ok("c")
 		require.ErrorIs(t, r.result(), errNG)

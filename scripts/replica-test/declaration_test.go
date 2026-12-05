@@ -36,14 +36,24 @@ func Test_readDeclaration(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"知らない欄":    strings.Replace(declJSON, `"usecase"`, `"extra":1,"usecase"`, 1),
-		"2つ目の値":    declJSON + `{}`,
-		"JSON でない": `x`,
-		"空":        ``,
-		"欄の欠け":     `{"usecase":"state-backend"}`,
+		"知らない欄":            strings.Replace(declJSON, `"usecase"`, `"extra":1,"usecase"`, 1),
+		"2つ目の値":            declJSON + `{}`,
+		"JSON でない":         `x`,
+		"空":                ``,
+		"null だけ":          `null`,
+		"配列":               `[]`,
+		"usecase のほかの欄の欠け": `{"usecase":"state-backend"}`,
+		"residue_key の欠け": strings.Replace(declJSON, `,
+"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}`, "", 1),
+		"present の欠け": strings.Replace(declJSON, `
+"present":{"s3-bucket":3,"kms-key":1,"kms-alias":1},`, "", 1),
+		"present の数が整数でない": strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":3.5`, 1),
+		"present の数が文字列":   strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":"3"`, 1),
 	} {
 		t.Run(name+"は errDeclaration", func(t *testing.T) {
 			t.Parallel()
+
+			require.NotEqual(t, declJSON, body, "置き換えが当たっていない")
 
 			_, err := readDeclaration(read(body), "decl.json")
 			require.ErrorIs(t, err, errDeclaration)
@@ -60,71 +70,101 @@ func Test_declaration_invalid(t *testing.T) {
 		assert.Empty(t, testDecl(t).invalid())
 	})
 
+	const (
+		tags    = "run_tag と usecase_tag"
+		days    = "residue_key.deletion_after_days は 7 から 30（KMS の削除の猶予の範囲）"
+		hours   = "residue_key.tolerance_hours は 1 から 72"
+		pending = "residue_key.state は PendingDeletion だけを受けます"
+	)
+
 	for name, c := range map[string]struct {
 		edit   func(d *declaration)
 		reason string
 	}{
-		"usecase が空":         {func(d *declaration) { d.Usecase = "" }, "usecase"},
-		"接頭辞が1文字":            {func(d *declaration) { d.NamePrefix = "i" }, "name_prefix"},
-		"接頭辞が9文字":            {func(d *declaration) { d.NamePrefix = "itsbabcde" }, "name_prefix"},
-		"接頭辞が数字を含む":          {func(d *declaration) { d.NamePrefix = "it1" }, "name_prefix"},
-		"run の tag が形に当たらない": {func(d *declaration) { d.RunTag = "run" }, "run_tag"},
-		"2つの tag が同じ":        {func(d *declaration) { d.UsecaseTag = d.RunTag }, "run_tag"},
-		"present が空":         {func(d *declaration) { d.Present = nil }, "present が空"},
-		"present の知らない種類":    {func(d *declaration) { d.Present = map[string]int{"s3-object": 1} }, "present の s3-object"},
-		"present の数が0":       {func(d *declaration) { d.Present = map[string]int{"kms-key": 0} }, "present の kms-key"},
-		"present の数が100":     {func(d *declaration) { d.Present = map[string]int{"kms-key": 100} }, "present の kms-key"},
-		"期待残存の状態が Enabled":   {func(d *declaration) { d.ResidueKey.State = "Enabled" }, "residue_key.state"},
-		"削除の日数が6":            {func(d *declaration) { d.ResidueKey.DeletionAfterDays = 6 }, "deletion_after_days"},
-		"削除の日数が31":           {func(d *declaration) { d.ResidueKey.DeletionAfterDays = 31 }, "deletion_after_days"},
-		"窓が0時間":              {func(d *declaration) { d.ResidueKey.ToleranceHours = 0 }, "tolerance_hours"},
-		"窓が73時間":             {func(d *declaration) { d.ResidueKey.ToleranceHours = 73 }, "tolerance_hours"},
+		"usecase が空":             {func(d *declaration) { d.Usecase = "" }, "usecase"},
+		"usecase が65文字":          {func(d *declaration) { d.Usecase = "a" + strings.Repeat("b", 64) }, "usecase"},
+		"usecase の先頭が数字":         {func(d *declaration) { d.Usecase = "1state" }, "usecase"},
+		"usecase が大文字を含む":        {func(d *declaration) { d.Usecase = "State" }, "usecase"},
+		"接頭辞が1文字":                {func(d *declaration) { d.NamePrefix = "i" }, "name_prefix"},
+		"接頭辞が9文字":                {func(d *declaration) { d.NamePrefix = "itsbabcde" }, "name_prefix"},
+		"接頭辞が数字を含む":              {func(d *declaration) { d.NamePrefix = "it1" }, "name_prefix"},
+		"run の tag が形に当たらない":     {func(d *declaration) { d.RunTag = "run" }, tags},
+		"usecase の tag が形に当たらない": {func(d *declaration) { d.UsecaseTag = "usecase" }, tags},
+		"2つの tag が同じ":            {func(d *declaration) { d.UsecaseTag = d.RunTag }, tags},
+		"present が空":             {func(d *declaration) { d.Present = nil }, "present が空です（正の対照が何も見ません）"},
+		"present の知らない種類":        {func(d *declaration) { d.Present = map[string]int{"s3-object": 1} }, "present の s3-object"},
+		"present の数が0":           {func(d *declaration) { d.Present = map[string]int{"kms-key": 0} }, "present の kms-key"},
+		"present の数が100":         {func(d *declaration) { d.Present = map[string]int{"kms-key": 100} }, "present の kms-key"},
+		"期待残存の状態が Enabled":       {func(d *declaration) { d.ResidueKey.State = "Enabled" }, pending},
+		"削除の日数が6":                {func(d *declaration) { d.ResidueKey.DeletionAfterDays = 6 }, days},
+		"削除の日数が31":               {func(d *declaration) { d.ResidueKey.DeletionAfterDays = 31 }, days},
+		"窓が0時間":                  {func(d *declaration) { d.ResidueKey.ToleranceHours = 0 }, hours},
+		"窓が73時間":                 {func(d *declaration) { d.ResidueKey.ToleranceHours = 73 }, hours},
 	} {
-		t.Run(name+"なら理由を返す", func(t *testing.T) {
+		t.Run(name+"なら、その理由を返す", func(t *testing.T) {
 			t.Parallel()
 
 			d := testDecl(t)
 			c.edit(&d)
-			assert.Contains(t, d.invalid(), c.reason)
+			assert.Equal(t, c.reason, d.invalid())
 		})
 	}
 
-	t.Run("範囲の端は通す", func(t *testing.T) {
-		t.Parallel()
+	for name, edit := range map[string]func(d *declaration){
+		"usecase が64文字": func(d *declaration) { d.Usecase = "a" + strings.Repeat("b", 63) },
+		"接頭辞が2文字":       func(d *declaration) { d.NamePrefix = "it" },
+		"接頭辞が8文字":       func(d *declaration) { d.NamePrefix = "itsbabcd" },
+		"present の数が99": func(d *declaration) { d.Present = map[string]int{"kms-key": 1, "iam-role": 99} },
+		"削除の日数が7":       func(d *declaration) { d.ResidueKey.DeletionAfterDays = 7 },
+		"削除の日数が30":      func(d *declaration) { d.ResidueKey.DeletionAfterDays = 30 },
+		"窓が1時間":         func(d *declaration) { d.ResidueKey.ToleranceHours = 1 },
+		"窓が72時間":        func(d *declaration) { d.ResidueKey.ToleranceHours = 72 },
+	} {
+		t.Run(name+"は範囲の端として通す", func(t *testing.T) {
+			t.Parallel()
 
-		for _, edit := range []func(d *declaration){
-			func(d *declaration) { d.NamePrefix = "it" },
-			func(d *declaration) { d.NamePrefix = "itsbabcd" },
-			func(d *declaration) { d.Present = map[string]int{"kms-key": 1, "iam-role": 99} },
-			func(d *declaration) { d.ResidueKey.DeletionAfterDays = 7 },
-			func(d *declaration) { d.ResidueKey.ToleranceHours = 1 },
-			func(d *declaration) { d.ResidueKey.ToleranceHours = 72 },
-		} {
 			d := testDecl(t)
 			edit(&d)
 			assert.Empty(t, d.invalid())
-		}
-	})
+		})
+	}
 }
 
 func Test_declaration_runPattern(t *testing.T) {
 	t.Parallel()
 
-	p := testDecl(t).runPattern()
+	match := func(t *testing.T, prefix, s string) bool {
+		t.Helper()
 
-	t.Run("接頭辞の後に2文字から、全体で16文字までを受ける", func(t *testing.T) {
-		t.Parallel()
+		d := testDecl(t)
+		d.NamePrefix = prefix
 
-		for _, s := range []string{"itsbab", "itsb" + strings.Repeat("a", 12), thisRun} {
-			assert.True(t, p.MatchString(s), s)
-		}
-	})
+		return d.runPattern().MatchString(s)
+	}
 
-	t.Run("短すぎる・長すぎる・別の接頭辞・大文字と記号を受けない", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct {
+		prefix, s string
+		want      bool
+	}{
+		"接頭辞の後の2文字":       {"itsb", "itsbab", true},
+		"全体で16文字":         {"itsb", "itsb" + strings.Repeat("a", 12), true},
+		"複製の project の見本": {"itsb", thisRun, true},
+		"接頭辞の後の1文字":       {"itsb", "itsba", false},
+		"全体で17文字":         {"itsb", "itsb" + strings.Repeat("a", 13), false},
+		"別の接頭辞":           {"itsb", "it12345", false},
+		"大文字":             {"itsb", "itsbAB", false},
+		"記号":              {"itsb", "itsb-ab", false},
+		"接頭辞の前の文字":        {"itsb", "xitsbab", false},
+		"空":               {"itsb", "", false},
+		"2文字の接頭辞で全体16文字":  {"it", "it" + strings.Repeat("a", 14), true},
+		"2文字の接頭辞で全体17文字":  {"it", "it" + strings.Repeat("a", 15), false},
+		"8文字の接頭辞で全体16文字":  {"itsbabcd", "itsbabcd" + strings.Repeat("a", 8), true},
+		"8文字の接頭辞で全体17文字":  {"itsbabcd", "itsbabcd" + strings.Repeat("a", 9), false},
+	} {
+		t.Run(name+"の判定", func(t *testing.T) {
+			t.Parallel()
 
-		for _, s := range []string{"itsba", "itsb" + strings.Repeat("a", 13), "it12345", "itsbAB", "itsb-ab", "xitsbab", ""} {
-			assert.False(t, p.MatchString(s), s)
-		}
-	})
+			assert.Equal(t, c.want, match(t, c.prefix, c.s))
+		})
+	}
 }

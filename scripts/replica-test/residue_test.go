@@ -19,20 +19,44 @@ func Test_enumerate(t *testing.T) {
 
 		r := destroyed(t)
 		r["s3api list-buckets"] = names(t, "Buckets", "Name", thisRun+"-sandbox-tfstate-111111111111-ap-northeast-1-an", "tabp-sandbox-tfplan")
+		r["iam list-roles"] = names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply", thisRun+"-sandbox-ci-plan")
 		f := newFakeAWS(t, r)
 
 		inv, err := enumerate(f.aws, testDecl(t), region)
 		require.NoError(t, err)
 		assert.Equal(t, []string{thisRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, inv.buckets)
 		assert.Empty(t, inv.aliases)
-		assert.Empty(t, inv.roles)
+		assert.Equal(t, []string{thisRun + "-sandbox-ci-plan"}, inv.roles)
 		require.Len(t, inv.keys, 2)
 		assert.Equal(t, replicaKey{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(30 * 24 * time.Hour)}, inv.keys[0])
 		assert.Equal(t, pastRun, inv.keys[1].run)
-		assert.Contains(t, f.calls, "s3api list-buckets --output json")
-		assert.Contains(t, f.calls, "kms list-aliases --region ap-northeast-1 --output json")
-		assert.NotContains(t, strings.Join(f.calls, "\n"), "list-resource-tags --region ap-northeast-1 --key-id "+awsKey)
+		// 引数列そのものを固定する。--region が落ちれば、aws は既定の region を読み、別の region の空を「残っていない」と読む。
+		assert.Equal(t, []string{
+			"s3api list-buckets --output json",
+			"kms list-aliases --region ap-northeast-1 --output json",
+			"iam list-roles --output json",
+			"kms list-keys --region ap-northeast-1 --output json",
+			"kms describe-key --region ap-northeast-1 --key-id " + ownKey + " --output json",
+			"kms list-resource-tags --region ap-northeast-1 --key-id " + ownKey + " --output json",
+			"kms describe-key --region ap-northeast-1 --key-id " + pastKey + " --output json",
+			"kms list-resource-tags --region ap-northeast-1 --key-id " + pastKey + " --output json",
+			"kms describe-key --region ap-northeast-1 --key-id " + residentKey + " --output json",
+			"kms list-resource-tags --region ap-northeast-1 --key-id " + residentKey + " --output json",
+			"kms describe-key --region ap-northeast-1 --key-id " + awsKey + " --output json",
+		}, f.calls)
 	})
+
+	for call, list := range map[string]string{"s3api list-buckets": "Buckets", "kms list-aliases": "Aliases", "iam list-roles": "Roles", "kms list-keys": "Keys"} {
+		t.Run(call+" の応答が空なら、0件の列挙を成功にせず errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			r := destroyed(t)
+			r[call] = result{out: `{"` + list + `":[]}`}
+
+			_, err := enumerate(newFakeAWS(t, r).aws, testDecl(t), region)
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
 
 	for _, call := range []string{"s3api list-buckets", "kms list-aliases", "iam list-roles", "kms list-keys"} {
 		t.Run(call+" の失敗は0件と読まずに返す", func(t *testing.T) {
@@ -85,6 +109,7 @@ func Test_listNames(t *testing.T) {
 		"list の欄が配列でない":  `{"Buckets":"x"}`,
 		"name の欄が無い要素":   `{"Buckets":[{"Other":"itsbx"}]}`,
 		"JSON でない":       `not json`,
+		"空の出力":           ``,
 		"name の欄が文字列でない": `{"Buckets":[{"Name":1}]}`,
 	} {
 		t.Run(name+"なら errResponse", func(t *testing.T) {
@@ -161,7 +186,7 @@ func Test_readKeys(t *testing.T) {
 		})
 	}
 
-	for name, body := range map[string]string{"Keys の欄が無い": `{}`, "Keys が空": `{"Keys":[]}`, "JSON でない": `x`} {
+	for name, body := range map[string]string{"Keys の欄が無い": `{}`, "Keys が空": `{"Keys":[]}`, "JSON でない": `x`, "空の出力": ``} {
 		t.Run("list-keys の応答の"+name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()
 
@@ -201,9 +226,12 @@ func Test_describeKey(t *testing.T) {
 	for name, body := range map[string]string{
 		"KeyMetadata が無い": `{}`,
 		"KeyId が空":        `{"KeyMetadata":{"KeyManager":"CUSTOMER","KeyState":"Enabled"}}`,
-		"KeyManager が空":   `{"KeyMetadata":{"KeyId":"x","KeyState":"Enabled"}}`,
-		"KeyState が空":     `{"KeyMetadata":{"KeyId":"x","KeyManager":"CUSTOMER"}}`,
-		"削除の予定日が読めない":     `{"KeyMetadata":{"KeyId":"x","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","DeletionDate":"tomorrow"}}`,
+		"KeyId が要求した鍵と違う": `{"KeyMetadata":{"KeyId":"` + otherKey + `","KeyManager":"CUSTOMER","KeyState":"Enabled"}}`,
+		"KeyManager が空":   `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyState":"Enabled"}}`,
+		"KeyState が空":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER"}}`,
+		"削除の予定日が読めない":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","DeletionDate":"tomorrow"}}`,
+		"削除の予定日が範囲の外":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","DeletionDate":1e30}}`,
+		"空の出力":            ``,
 	} {
 		t.Run(name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()
@@ -220,11 +248,21 @@ func Test_parseDate(t *testing.T) {
 	t.Run("欠けた欄と null は零値", func(t *testing.T) {
 		t.Parallel()
 
-		for _, raw := range []string{"", "null"} {
-			got, err := parseDate(json.RawMessage(raw))
-			require.NoError(t, err)
-			assert.True(t, got.IsZero())
-		}
+		got, err := parseDate(nil)
+		require.NoError(t, err)
+		assert.True(t, got.IsZero())
+
+		got, err = parseDate(json.RawMessage("null"))
+		require.NoError(t, err)
+		assert.True(t, got.IsZero())
+	})
+
+	t.Run("秒の数は 9999-12-31T23:59:59Z まで読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := parseDate(json.RawMessage(`253402300799`))
+		require.NoError(t, err)
+		assert.Equal(t, time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), got)
 	})
 
 	t.Run("ISO 8601 の文字列と秒の数を同じ時刻に読む", func(t *testing.T) {
@@ -241,12 +279,12 @@ func Test_parseDate(t *testing.T) {
 		assert.True(t, want.Equal(n), n)
 	})
 
-	for _, raw := range []string{`"tomorrow"`, `0`, `-1`, `true`, `1e999`} {
-		t.Run(raw+" は読まない", func(t *testing.T) {
+	for _, raw := range []string{`"tomorrow"`, `0`, `-1`, `true`, `1e999`, `253402300800`, `1e30`} {
+		t.Run(raw+" は読まず errResponse", func(t *testing.T) {
 			t.Parallel()
 
 			_, err := parseDate(json.RawMessage(raw))
-			require.Error(t, err)
+			require.ErrorIs(t, err, errResponse)
 		})
 	}
 }
@@ -264,12 +302,14 @@ func Test_keyTags(t *testing.T) {
 		assert.Equal(t, map[string]string{"tabp:run": thisRun}, got)
 	})
 
-	t.Run("Tags の欄が無ければ errResponse", func(t *testing.T) {
-		t.Parallel()
+	for name, body := range map[string]string{"Tags の欄が無い": `{}`, "空の出力": ``} {
+		t.Run(name+"なら errResponse", func(t *testing.T) {
+			t.Parallel()
 
-		_, err := keyTags(newFakeAWS(t, map[string]result{"kms list-resource-tags " + ownKey: {out: `{}`}}).aws, region, ownKey)
-		require.ErrorIs(t, err, errResponse)
-	})
+			_, err := keyTags(newFakeAWS(t, map[string]result{"kms list-resource-tags " + ownKey: {out: body}}).aws, region, ownKey)
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
 
 	t.Run("aws の失敗はそのまま返す", func(t *testing.T) {
 		t.Parallel()
@@ -320,6 +360,44 @@ func Test_checkPresent(t *testing.T) {
 
 		_, err := runCheck(t, func(r *report) { checkPresent(r, testDecl(t), inv, thisRun) })
 		require.NoError(t, err)
+	})
+
+	t.Run("run の値が接頭辞になる別の run の alias と role を数えない", func(t *testing.T) {
+		t.Parallel()
+
+		d := testDecl(t)
+		d.Present = map[string]int{"kms-alias": 1, "iam-role": 1}
+		inv := applied()
+		inv.aliases = append(inv.aliases, "alias/"+thisRun+"0-sandbox-tfstate")
+		inv.roles = []string{thisRun + "-sandbox-ci-plan", thisRun + "0-sandbox-ci-plan"}
+
+		out, err := runCheck(t, func(r *report) { checkPresent(r, d, inv, thisRun) })
+		require.NoError(t, err)
+		assert.Contains(t, out, "resource=kms-alias; count=1")
+		assert.Contains(t, out, "resource=iam-role; count=1")
+	})
+
+	t.Run("過去の run の Enabled の鍵を、この run の鍵として数えない", func(t *testing.T) {
+		t.Parallel()
+
+		inv := applied()
+		inv.keys = append(inv.keys, replicaKey{id: otherKey, run: pastRun, state: "Enabled"})
+
+		out, err := runCheck(t, func(r *report) { checkPresent(r, testDecl(t), inv, thisRun) })
+		require.NoError(t, err)
+		assert.Contains(t, out, "resource=kms-key; count=1")
+	})
+
+	t.Run("宣言に無い種類は照らさず、行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		d := testDecl(t)
+		d.Present = map[string]int{"kms-key": 1}
+
+		out, err := runCheck(t, func(r *report) { checkPresent(r, d, applied(), thisRun) })
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(out, "✅"))
+		assert.NotContains(t, out, "s3-bucket")
 	})
 
 	t.Run("何も見えなければ宣言のすべての種類を NG にする", func(t *testing.T) {
@@ -470,6 +548,27 @@ func Test_checkResidue(t *testing.T) {
 		assert.Contains(t, out, "❌ 過去の run の鍵が、削除の予定日を過ぎて残っている")
 	})
 
+	t.Run("過去の run の鍵の予定日がいまの1秒後なら、過ぎていないと読む", func(t *testing.T) {
+		t.Parallel()
+
+		inv := clean()
+		inv.keys[1].deletion = now.Add(time.Second)
+
+		_, err := check(t, inv)
+		require.NoError(t, err)
+	})
+
+	t.Run("過去の run の削除待ちの鍵の予定日が無ければ、過ぎたと読んで NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		inv := clean()
+		inv.keys[1].deletion = time.Time{}
+
+		out, err := check(t, inv)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 過去の run の鍵が、削除の予定日を過ぎて残っている")
+	})
+
 	t.Run("run の tag が形に当たらない鍵は、削除待ちでも余剰にする", func(t *testing.T) {
 		t.Parallel()
 
@@ -484,6 +583,7 @@ func Test_checkResidue(t *testing.T) {
 		assert.Equal(t, 2, strings.Count(out, "❌ 余剰: usecase の tag を持つが、run の tag が"))
 		assert.Contains(t, out, "診断: kind=residue; resource=kms-key; state=Enabled; count=1")
 		assert.Contains(t, out, "診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1")
+		assert.NotContains(t, out, "✅ 過去の run の鍵は")
 	})
 
 	t.Run("鍵が1本も見えなければ期待残存の欠けで NG にする", func(t *testing.T) {
@@ -506,23 +606,41 @@ func Test_checkOwnKey(t *testing.T) {
 		return runCheck(t, func(r *report) { checkOwnKey(r, testDecl(t), own, ownKey, now) })
 	}
 
-	t.Run("予定日の窓の両端を受ける", func(t *testing.T) {
-		t.Parallel()
+	for name, d := range map[string]time.Time{"窓の前の端": due.Add(-24 * time.Hour), "窓の後の端": due.Add(24 * time.Hour)} {
+		t.Run(name+"の予定日を受ける", func(t *testing.T) {
+			t.Parallel()
 
-		for _, d := range []time.Time{due.Add(-24 * time.Hour), due.Add(24 * time.Hour)} {
 			_, err := check(t, replicaKey{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: d})
-			require.NoError(t, err, d)
-		}
-	})
+			require.NoError(t, err)
+		})
+	}
 
-	t.Run("予定日の窓の1秒外を受けない", func(t *testing.T) {
+	for name, d := range map[string]time.Time{
+		"窓の前の端の1秒前": due.Add(-24*time.Hour - time.Second), "窓の後の端の1秒後": due.Add(24*time.Hour + time.Second), "予定日が無い（零値）": {},
+	} {
+		t.Run(name+"の予定日を、窓の外として NG にする", func(t *testing.T) {
+			t.Parallel()
+
+			out, err := check(t, replicaKey{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: d})
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "❌ この run の鍵の削除の予定日が、宣言の日数の窓の外")
+		})
+	}
+
+	t.Run("窓の幅は宣言の時間に従う（1時間の窓は2時間ずれた予定日を受けない）", func(t *testing.T) {
 		t.Parallel()
 
-		for _, d := range []time.Time{due.Add(-24*time.Hour - time.Second), due.Add(24*time.Hour + time.Second)} {
-			out, err := check(t, replicaKey{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: d})
-			require.ErrorIs(t, err, errNG, d)
-			assert.Contains(t, out, "窓の外")
-		}
+		d := testDecl(t)
+		d.ResidueKey.ToleranceHours = 1
+		d.ResidueKey.DeletionAfterDays = 7
+		own := []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(7*24*time.Hour + 2*time.Hour)}}
+
+		_, err := runCheck(t, func(r *report) { checkOwnKey(r, d, own, ownKey, now) })
+		require.ErrorIs(t, err, errNG)
+
+		own[0].deletion = now.Add(7*24*time.Hour + time.Hour)
+		_, err = runCheck(t, func(r *report) { checkOwnKey(r, d, own, ownKey, now) })
+		require.NoError(t, err)
 	})
 
 	t.Run("記録した鍵が削除待ちでなければ余剰にする", func(t *testing.T) {
@@ -595,6 +713,11 @@ func Test_countPrefix(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, 2, countPrefix([]string{"a-1", "a-2", "b-a-3", "a"}, "a-"))
+	})
+
+	t.Run("名前が無ければ0", func(t *testing.T) {
+		t.Parallel()
+
 		assert.Equal(t, 0, countPrefix(nil, "a-"))
 	})
 }
