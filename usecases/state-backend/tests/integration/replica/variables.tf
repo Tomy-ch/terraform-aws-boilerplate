@@ -31,14 +31,3 @@ variable "permissions_boundary_arn" {
     error_message = "permissions_boundary_arn は path を持たない <project>-sandbox-ci-integration-boundary の customer managed policy の ARN にしてください。"
   }
 }
-
-variable "region" {
-  description = "複製を作る region。検証の driver が、検証の器の env の region を渡す。"
-  type        = string
-  nullable    = false
-
-  validation {
-    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
-    error_message = "region はリージョンの名前（例: ap-northeast-1）にしてください。"
-  }
-}

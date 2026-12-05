@@ -20,7 +20,7 @@ const (
 )
 
 var tfVarFlags = []string{
-	"-var=project=" + thisRun, "-var=region=" + region, "-var=integration_role_arn=" + roleARN, "-var=permissions_boundary_arn=" + boundaryARN,
+	"-var=project=" + thisRun, "-var=integration_role_arn=" + roleARN, "-var=permissions_boundary_arn=" + boundaryARN,
 }
 
 func tfOpts(mode string) options {
