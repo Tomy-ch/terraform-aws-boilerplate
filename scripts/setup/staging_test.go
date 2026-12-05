@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +22,11 @@ import (
 
 const (
 	stagingAccount = "444444444444"
-	stagingCaller  = `{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/tabp-break-glass/alice"}`
+	// stagingProdAccount と stagingManagement は、prd と管理アカウントの ID。
+	stagingProdAccount = "555555555555"
+	stagingManagement  = "123456789012"
+	stagingAccountIDs  = "ssm get-parameter --name arn:aws:ssm:" + testRegion + ":" + stagingManagement + ":parameter/tabp/organization-baseline/account-ids"
+	stagingCaller      = `{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/tabp-break-glass/alice"}`
 
 	stagingMainTF = `locals {
 	break_glass_path         = "/break-glass/"
@@ -142,7 +150,8 @@ func stagingDeclOf(t *testing.T, policies string) stagingDecl {
 func stagingNamesOf(t *testing.T) stagingNames {
 	t.Helper()
 
-	return stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, decl: stagingDeclOf(t, stagingPoliciesTF)}
+	return stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, prodAccount: stagingProdAccount,
+		decl: stagingDeclOf(t, stagingPoliciesTF)}
 }
 
 // deniedBy は、p の要求が、reason の種類の policy の明示の拒否で拒まれた aws CLI の stderr。reason が空なら種類を載せない。
@@ -161,17 +170,19 @@ func stagingWorld(t *testing.T, respond func(p stagingProbe) awsResult) *fakeAWS
 	t.Helper()
 
 	m := map[string]awsResult{
-		"sts get-caller-identity":         ok(stagingCaller),
-		"account get-account-information": ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
-		"iam list-role-policies":          fail(t, "An error occurred (NoSuchEntity) when calling the ListRolePolicies operation: x"),
-		"iam get-user":                    fail(t, "An error occurred (NoSuchEntity) when calling the GetUser operation: x"),
-		"guardduty list-detectors":        ok(`{"DetectorIds":[]}`),
-		"account get-region-opt-status":   ok(`{"RegionName":"` + testRegion + `","RegionOptStatus":"ENABLED_BY_DEFAULT"}`),
-		"logs describe-log-groups":        ok(`{"logGroups":[]}`),
-		"logs get-delivery-source":        fail(t, "An error occurred (ResourceNotFoundException) when calling the GetDeliverySource operation: x"),
-		"logs get-delivery-destination":   fail(t, "An error occurred (ResourceNotFoundException) when calling the GetDeliveryDestination operation: x"),
-		"logs get-delivery":               fail(t, "An error occurred (ResourceNotFoundException) when calling the GetDelivery operation: x"),
-		"cloudwatch describe-alarms":      ok(`{"MetricAlarms":[],"CompositeAlarms":[]}`),
+		"sts get-caller-identity":             ok(stagingCaller),
+		"organizations describe-organization": ok(`{"Organization":{"MasterAccountId":"` + stagingManagement + `"}}`),
+		stagingAccountIDs:                     ok(`{"Parameter":{"Value":"{\"prd\":\"` + stagingProdAccount + `\",\"sandbox\":\"` + stagingAccount + `\"}"}}`),
+		"account get-account-information":     ok(`{"AccountName":"tabp-sandbox","AccountState":"ACTIVE"}`),
+		"iam list-role-policies":              fail(t, "An error occurred (NoSuchEntity) when calling the ListRolePolicies operation: x"),
+		"iam get-user":                        fail(t, "An error occurred (NoSuchEntity) when calling the GetUser operation: x"),
+		"guardduty list-detectors":            ok(`{"DetectorIds":[]}`),
+		"account get-region-opt-status":       ok(`{"RegionName":"` + testRegion + `","RegionOptStatus":"ENABLED_BY_DEFAULT"}`),
+		"logs describe-log-groups":            ok(`{"logGroups":[]}`),
+		"logs get-delivery-source":            fail(t, "An error occurred (ResourceNotFoundException) when calling the GetDeliverySource operation: x"),
+		"logs get-delivery-destination":       fail(t, "An error occurred (ResourceNotFoundException) when calling the GetDeliveryDestination operation: x"),
+		"logs get-delivery":                   fail(t, "An error occurred (ResourceNotFoundException) when calling the GetDelivery operation: x"),
+		"cloudwatch describe-alarms":          ok(`{"MetricAlarms":[],"CompositeAlarms":[]}`),
 		"configservice describe-configuration-recorders": fail(t,
 			"An error occurred (NoSuchConfigurationRecorderException) when calling the DescribeConfigurationRecorders operation: x"),
 	}
@@ -649,6 +660,120 @@ func Test_untested(t *testing.T) {
 	})
 }
 
+func Test_prodFunctionARN(t *testing.T) {
+	t.Parallel()
+
+	t.Run("prd のアカウントの、存在しないはずの名前の関数の ARN を組む", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "arn:aws:lambda:"+testRegion+":"+stagingProdAccount+":function:tabp-staging-probe", prodFunctionARN(stagingNamesOf(t)))
+	})
+
+	t.Run("資格情報の partition で組む", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		n.partition = "aws-cn"
+		assert.Equal(t, "arn:aws-cn:lambda:"+testRegion+":"+stagingProdAccount+":function:tabp-staging-probe", prodFunctionARN(n))
+	})
+}
+
+func Test_readProdAccount(t *testing.T) {
+	t.Parallel()
+
+	org := ok(`{"Organization":{"MasterAccountId":"` + stagingManagement + `"}}`)
+	param := func(value string) awsResult {
+		b, err := json.Marshal(map[string]any{"Parameter": map[string]string{"Value": value}})
+		require.NoError(t, err)
+
+		return ok(string(b))
+	}
+
+	t.Run("管理アカウントが共有する parameter から prd のアカウントの ID を読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"organizations describe-organization": org,
+			stagingAccountIDs:                     param(`{"prd":"` + stagingProdAccount + `","dev":"111111111111"}`),
+		})
+		got, err := readProdAccount(testClient(f), "aws", testProject)
+		require.NoError(t, err)
+		assert.Equal(t, stagingProdAccount, got)
+	})
+
+	t.Run("組織の読み取りが拒まれれば、失敗の文は code と操作の名前だけにする", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": fail(t,
+			"An error occurred (AccessDeniedException) when calling the DescribeOrganization operation: User: arn:aws:sts::"+stagingAccount+":assumed-role/x/y is not authorized")})
+		_, err := readProdAccount(testClient(f), "aws", testProject)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, err.Error(), stagingAccount)
+	})
+
+	for name, body := range map[string]string{
+		"管理アカウントの ID が無い":     `{"Organization":{}}`,
+		"管理アカウントの ID が12桁でない": `{"Organization":{"MasterAccountId":"123"}}`,
+		"組織の応答が null":         `null`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": ok(body)})
+			_, err := readProdAccount(testClient(f), "aws", testProject)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	t.Run("parameter の ARN は資格情報の partition で組む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"organizations describe-organization":                            org,
+			strings.Replace(stagingAccountIDs, "arn:aws:", "arn:aws-cn:", 1): param(`{"prd":"` + stagingProdAccount + `"}`),
+		})
+		got, err := readProdAccount(testClient(f), "aws-cn", testProject)
+		require.NoError(t, err)
+		assert.Equal(t, stagingProdAccount, got)
+	})
+
+	t.Run("parameter の応答が null なら errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": org, stagingAccountIDs: ok(`null`)})
+		_, err := readProdAccount(testClient(f), "aws", testProject)
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
+	t.Run("parameter の読み取りが拒まれれば、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"organizations describe-organization": org,
+			stagingAccountIDs:                     fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x"),
+		})
+		_, err := readProdAccount(testClient(f), "aws", testProject)
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	for name, value := range map[string]string{
+		"値が JSON でない":      `not json`,
+		"値が空":              ``,
+		"値が null":          `null`,
+		"prd の値が文字列でない":    `{"prd":555555555555}`,
+		"prd が無い":          `{"dev":"111111111111"}`,
+		"prd の ID が12桁でない": `{"prd":"55555"}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": org, stagingAccountIDs: param(value)})
+			_, err := readProdAccount(testClient(f), "aws", testProject)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+}
+
 func Test_roleARN(t *testing.T) {
 	t.Parallel()
 
@@ -829,15 +954,34 @@ func Test_stagingProbes(t *testing.T) {
 	t.Run("前提の表が、試しの要求のすべてを覆う", func(t *testing.T) {
 		t.Parallel()
 
+		n := stagingNamesOf(t)
+
 		keys := make([]string, 0, len(stagingProbes))
 		for _, p := range stagingProbes {
-			keys = append(keys, key(p))
+			if !isRead(p.args(n)) {
+				keys = append(keys, key(p))
+			}
 		}
 
 		assert.ElementsMatch(t, slices.Collect(maps.Keys(pres)), keys)
 	})
 
 	for _, p := range stagingProbes {
+		// 読み取りの要求は、拒まれなくても何も変えないので、前提を読まない。
+		if isRead(p.args(stagingNamesOf(t))) {
+			t.Run(key(p)+" は読み取りなので、前提で aws を起動しない", func(t *testing.T) {
+				t.Parallel()
+
+				f := newFakeAWS(t, map[string]awsResult{})
+				skip, err := p.pre(testClient(f), stagingNamesOf(t))
+				require.NoError(t, err)
+				assert.Empty(t, skip)
+				assert.Empty(t, f.joined())
+			})
+
+			continue
+		}
+
 		t.Run(key(p)+" の前提は、対象が在れば理由を添えて試さない", func(t *testing.T) {
 			t.Parallel()
 
@@ -929,6 +1073,7 @@ func Test_stagingProbes(t *testing.T) {
 			"logs delete-delivery-destination --name tabp-log-archive-audit-staging-probe",
 			"logs delete-delivery --id " + stagingDeliveryID,
 			"cloudwatch delete-alarms --alarm-names tabp-log-archive-audit-staging-probe",
+			"lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe",
 		}
 
 		got := make([]string, 0, len(stagingProbes))
@@ -948,6 +1093,22 @@ func Test_stagingProbes(t *testing.T) {
 
 func Test_stagingProbeWrites(t *testing.T) {
 	t.Parallel()
+
+	t.Run("読み取りの要求は書き込みに数えない", func(t *testing.T) {
+		t.Parallel()
+
+		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyProdResources" })
+		require.GreaterOrEqual(t, i, 0)
+		assert.Empty(t, stagingProbeWrites(stagingProbes[i:i+1], stagingNamesOf(t)))
+	})
+
+	t.Run("読み取りと書き込みが混ざれば、書き込みだけを返す", func(t *testing.T) {
+		t.Parallel()
+
+		got := stagingProbeWrites(stagingProbes, stagingNamesOf(t))
+		assert.NotContains(t, got, "lambda get-function")
+		assert.ElementsMatch(t, entries["staging-probe"].writes, got)
+	})
 
 	t.Run("同じ操作は1つにまとめる", func(t *testing.T) {
 		t.Parallel()
@@ -999,6 +1160,38 @@ func Test_checkStagingCoverage(t *testing.T) {
 		t.Parallel()
 
 		require.ErrorIs(t, checkStagingCoverage(n.decl, nil, n), errDeclShape)
+	})
+
+	// ADR-0702 決定17 の但し書き: 試しの一覧は policies.tf の SCP の文の写しなので、そのずれを見る検査は実物を読む。
+	t.Run("試しの一覧は、実際の organization-baseline の宣言と合う", func(t *testing.T) {
+		t.Parallel()
+
+		_, self, _, ok := runtime.Caller(0)
+		require.True(t, ok)
+
+		dir := filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline")
+		d, err := readStagingDecl(os.ReadFile, dir, testProject)
+		require.NoError(t, err)
+		require.NotEmpty(t, d.staged)
+		require.NotEmpty(t, d.statements)
+
+		names := stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, prodAccount: stagingProdAccount, decl: d}
+		assert.NoError(t, checkStagingCoverage(d, stagingProbes, names))
+	})
+
+	// ADR-0702 決定17 の但し書き: readProdAccount が名指す parameter の名前は、account-ids の宣言の写し。
+	t.Run("prd のアカウントの ID を読む parameter の名前は、実際の account-ids の宣言と合う", func(t *testing.T) {
+		t.Parallel()
+
+		_, self, _, ok := runtime.Caller(0)
+		require.True(t, ok)
+
+		src, err := os.ReadFile(filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline", "internal", "account-ids", "main.tf"))
+		require.NoError(t, err)
+
+		names := regexp.MustCompile(`(?m)^\s*name\s*=\s*"/\$\{var\.project\}([^"]*)"`).FindAllStringSubmatch(string(src), -1)
+		require.Len(t, names, 1)
+		assert.Equal(t, accountIDsParameter, names[0][1])
 	})
 
 	cases := map[string]struct {
@@ -1269,7 +1462,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 
 		out, err := runProbe(t, stagingWorld(t, scpDenied(t)), stagingPoliciesTF, "tabp\n")
 		require.NoError(t, err)
-		assert.Contains(t, out, "要求を 13 件打ちます")
+		assert.Contains(t, out, "要求を 14 件打ちます")
 
 		n := stagingNamesOf(t)
 		for _, p := range stagingProbes {
@@ -1312,7 +1505,19 @@ func Test_probeStagingPolicies(t *testing.T) {
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.NoError(t, err)
 		assert.Equal(t, len(stagingProbes), strings.Count(out, "✅"))
-		assert.Len(t, f.writes(), len(stagingProbes))
+		n := stagingNamesOf(t)
+		writes := 0
+
+		for _, p := range stagingProbes {
+			if !isRead(p.args(n)) {
+				writes++
+			}
+		}
+
+		lambda := "lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe"
+		assert.Len(t, f.writes(), writes)
+		assert.NotContains(t, f.writes(), lambda)
+		assert.Contains(t, f.joined(), lambda)
 		assert.Contains(t, out, "DenyVaultKeyChange: PolicyStaging の RCP")
 		assert.Contains(t, out, "ec2-defaults: 付ける前に account status report")
 	})
@@ -1381,6 +1586,40 @@ func Test_probeStagingPolicies(t *testing.T) {
 		f := stagingWorld(t, scpDenied(t))
 		err := probeStagingPolicies(stagingOptions(stagingPoliciesTF), stagingClient(f), newTerminal(strings.NewReader("tabp\n"), &bytes.Buffer{}, false))
 		require.ErrorIs(t, err, errNotTerminal)
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("prd のアカウントの ID を読めなければ、prd を名指す要求だけを打たずに errNG で、ほかの要求は打つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses[stagingAccountIDs] = fail(t, "An error occurred (ParameterNotFound) when calling the GetParameter operation: x")
+		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "lambda get-function")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function を試していない（prd のアカウントの ID を読めない: aws ssm get-parameter: ParameterNotFound（GetParameter）")
+		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
+	})
+
+	t.Run("parameter に prd のアカウントの ID が無ければ、prd を名指す要求だけを打たずに errNG で、ほかの要求は打つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses[stagingAccountIDs] = ok(`{"Parameter":{"Value":"{\"dev\":\"111111111111\"}"}}`)
+		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "lambda get-function")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function を試していない（prd のアカウントの ID を読めない: ssm get-parameter: ")
+		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
+	})
+
+	t.Run("prd のアカウントの ID を読む aws を起動できなければ、その失敗を返して何も打たない", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses["organizations describe-organization"] = awsResult{err: errAWSStart}
+		_, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errAWSStart)
 		assert.Empty(t, f.writes())
 	})
 
