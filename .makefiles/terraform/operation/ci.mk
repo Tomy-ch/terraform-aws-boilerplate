@@ -34,6 +34,7 @@ POLICY_NAMESPACES_DEV_IDENTITY := plan.stateful_protection plan.kms_key_policy p
 POLICY_NAMESPACES_STG_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_PRD_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_SANDBOX_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json
@@ -405,3 +406,14 @@ ci-apply-sandbox-identity:
 ci-unlock-sandbox-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,unlock-identity)
 ci-unlock-sandbox-identity:
 	@$(call CI_UNLOCK,sandbox,identity)
+
+.PHONY: ci-apply-sandbox-workload ## [CI] sandbox アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-sandbox-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SANDBOX_WORKLOAD)
+ci-apply-sandbox-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,apply)
+ci-apply-sandbox-workload:
+	@$(call CI_APPLY,sandbox,workload)
+
+.PHONY: ci-unlock-sandbox-workload ## [CI] sandbox アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-sandbox-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,unlock)
+ci-unlock-sandbox-workload:
+	@$(call CI_UNLOCK,sandbox,workload)

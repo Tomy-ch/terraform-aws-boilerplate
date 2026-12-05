@@ -237,6 +237,9 @@ jobs = ["deploy-gate.yaml:plan-prd-identity", "terraform-plan-prd.yaml:prd-ident
 [root."env/sandbox/identity"]
 jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-identity", "terraform-unlock-sandbox.yaml:unlock-sandbox-identity"]
 
+[root."env/sandbox"]
+jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-workload", "terraform-unlock-sandbox.yaml:unlock-sandbox-workload"]
+
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
 [type.aws_chatbot_]
@@ -876,6 +879,9 @@ classes = ["mise"]
 [job."terraform-apply-sandbox.yaml:apply-sandbox-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-apply-sandbox.yaml:apply-sandbox-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-apply-sandbox.yaml:sandbox-apply"]
 classes = ["mise"]
 
@@ -883,6 +889,9 @@ classes = ["mise"]
 classes = ["mise"]
 
 [job."terraform-unlock-sandbox.yaml:unlock-sandbox-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-sandbox.yaml:unlock-sandbox-workload"]
 classes = ["mise", "aws-state"]
 
 [job."terraform-unlock-stg.yaml:unlock-stg-identity"]

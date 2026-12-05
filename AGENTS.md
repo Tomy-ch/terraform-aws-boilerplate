@@ -12,19 +12,16 @@
 
 ## 現在の配線状態
 
-**Terraform の実装は、ユースケースの `usecases/state-backend/` と `usecases/deployment-identity/`（bootstrap の段1-4 の分）と `usecases/finops/`・`usecases/network-foundation/`・`usecases/dns-zone/`・`usecases/audit-evidence/`・`usecases/ops-notification/`・`usecases/image-registry/`・`usecases/organization-baseline/`・`usecases/account-baseline/`・`usecases/security-tooling/`、管理アカウントの identity root の `env/admin/identity/` と workload root の `env/admin/`、security と log-archive の identity root の `env/security/identity/`・`env/log-archive/identity/` と workload root の `env/security/`・`env/log-archive/`、dev と stg と prd と sandbox の identity root の `env/dev/identity/`・`env/stg/identity/`・`env/prd/identity/`・`env/sandbox/identity/`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/`・`modules/sns/`・`modules/vpc/`・`modules/default-regions/` だけである。** 決定（`docs/adr/`）と、それを守る機構
+**Terraform の実装は、ユースケースの `usecases/state-backend/` と `usecases/deployment-identity/`（bootstrap の段1-4 の分）と `usecases/finops/`・`usecases/network-foundation/`・`usecases/dns-zone/`・`usecases/audit-evidence/`・`usecases/ops-notification/`・`usecases/image-registry/`・`usecases/organization-baseline/`・`usecases/account-baseline/`・`usecases/security-tooling/`、管理アカウントの identity root の `env/admin/identity/` と workload root の `env/admin/`、security と log-archive の identity root の `env/security/identity/`・`env/log-archive/identity/` と workload root の `env/security/`・`env/log-archive/`、dev と stg と prd と sandbox の identity root の `env/dev/identity/`・`env/stg/identity/`・`env/prd/identity/`・`env/sandbox/identity/`、sandbox の workload root の `env/sandbox/`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/`・`modules/sns/`・`modules/vpc/`・`modules/default-regions/` だけである。** 決定（`docs/adr/`）と、それを守る機構
 （`.github/` / `.makefiles/` / `scripts/` / `docker/`）は配線済みである。次はいずれも未配線とする。
 
-- `usecases/` / `env/` —— `state-backend`・`deployment-identity`・`organization-baseline`・`finops`・`network-foundation`・`dns-zone`・`audit-evidence`・`ops-notification`・`image-registry`・`account-baseline`・`security-tooling` と管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd と sandbox の identity root のほかに、ユースケースと環境が無い。`account-baseline` と `finops` を呼ぶ env は管理・security・log-archive の workload root だけで、`network-foundation`・`dns-zone`・`image-registry` を呼ぶ env は無い
+- `usecases/` / `env/` —— `state-backend`・`deployment-identity`・`organization-baseline`・`finops`・`network-foundation`・`dns-zone`・`audit-evidence`・`ops-notification`・`image-registry`・`account-baseline`・`security-tooling` と管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd と sandbox の identity root と、sandbox の workload root のほかに、ユースケースと環境が無い。`account-baseline` と `finops` を呼ぶ env は管理・security・log-archive の workload root だけで、`network-foundation`・`dns-zone`・`image-registry` を呼ぶ env は無い
 - 発火側が所有する状態の検査（[0601](docs/adr/0601-change-delivery-path.md) 決定20-23 の検証方法）—— `lifecycle.ignore_changes`
   を決定20 の一覧に限る HCL の検査、発火側の role の PassRole と Service の更新の Policy Test、元にする revision の
   Contract Test は未作成である。決定20 の一覧を使う最初のユースケースを足す変更が作る
 - 管理アカウントのほかの apply の経路 —— [0601](docs/adr/0601-change-delivery-path.md) が定める CI の経路のうち、
-  配線済みは管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd と sandbox の
+  配線済みは管理アカウントと security と log-archive と sandbox の identity root と workload root と、dev と stg と prd の
   identity root の分だけである。dev・stg・prd の workload root は #330 が配線する
-- sandbox の workload root の apply の経路（[0601](docs/adr/0601-change-delivery-path.md) 決定3・4、
-  [0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定33）—— sandbox の identity root の apply と lock の
-  解除の job・environment・required context は配線済みで、workload root（`env/sandbox/`）とその job は #351 が配線する
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 
