@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
@@ -75,6 +76,9 @@ type gateInput struct {
 	checksPath   string
 	workflowsDir string
 	rulesetsDir  string
+	// download は、sandbox への apply の判定の job が判定の step より前に置ける、go-modules の action の download と
+	// 同じ step の正本（[stepSpec] の inline）。ゼロ値は何にも当たらない。
+	download gomodules.Download
 }
 
 type wfDoc struct {
@@ -117,6 +121,10 @@ type stepSpec struct {
 	keys  []string
 	env   []string
 	needs bool
+	// inline は、判定の step より前に、run: を持つ step のうち正本の download と同じ step だけを置けるようにする。base の
+	// commit を checkout する判定の job は、その木に go-modules の action が在るとは限らないので、同じ step を inline で
+	// 持つ（go-modules-lint）。
+	inline gomodules.Download
 }
 
 // gateFindings は、ruleset の宣言・検査の宣言・workflow を突き合わせ、決定16・19・38 の不変条件の違反を返します。
@@ -163,7 +171,7 @@ func gateFindings(in gateInput, sources []Source) []lintreport.Finding {
 	}
 
 	findings = append(findings, calledFindings(in, byName, failed)...)
-	findings = append(findings, sandboxJudgeFindings(docs)...)
+	findings = append(findings, sandboxJudgeFindings(docs, in.download)...)
 
 	contexts := map[string]bool{}
 	for _, c := range in.contexts {
@@ -702,6 +710,9 @@ func stepFindings(id string, d wfDoc, j wfJob, s stepSpec) []lintreport.Finding 
 	}
 	generated := hardenLines(d, j.id)
 	for _, st := range steps.Content[:at] {
+		if s.inline.MatchNode(st) {
+			continue
+		}
 		if k, _ := lookup(st, "run"); k != nil && !generated[k.Line] {
 			add(k.Line, "の判定の step より前の step に run: を置けません。$GITHUB_ENV などで判定の step の環境を替えます")
 		}
@@ -950,7 +961,7 @@ func collisionFindings(docs []wfDoc, contexts map[string]bool) []lintreport.Find
 // required の context にすると、if: が偽の skip と needs 先の失敗の skip が成功として数えられる。同じ workflow に
 // apply の job が無ければ、判定する対象が無いので違反にする。ruleset がこの context を required としているのに報告する
 // job が無いことは [directFindings] が見る。
-func sandboxJudgeFindings(docs []wfDoc) []lintreport.Finding {
+func sandboxJudgeFindings(docs []wfDoc, download gomodules.Download) []lintreport.Finding {
 	var findings []lintreport.Finding
 	for _, d := range docs {
 		for _, j := range d.jobs {
@@ -971,7 +982,9 @@ func sandboxJudgeFindings(docs []wfDoc) []lintreport.Finding {
 				continue
 			}
 			findings = append(findings, judgeFindings(j.id, d.file, j, applies)...)
-			findings = append(findings, stepFindings(j.id, d, j, judgeStep)...)
+			spec := judgeStep
+			spec.inline = download
+			findings = append(findings, stepFindings(j.id, d, j, spec)...)
 		}
 	}
 	return findings

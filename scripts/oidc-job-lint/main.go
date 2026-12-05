@@ -123,6 +123,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
@@ -325,6 +326,9 @@ func run(dir, envFile, checksFile, branchesFile, rootsDir string, out io.Writer)
 		return err
 	}
 	envs.validation = b.ValidationEnv()
+	if envs.download, err = readDownload(dir); err != nil {
+		return err
+	}
 	raw, err := os.ReadFile(filepath.Clean(checksFile))
 	if err != nil {
 		return xerrors.Wrapf(checksdecl.ErrDecl, "%s: %v", checksFile, err)
@@ -433,6 +437,18 @@ func run(dir, envFile, checksFile, branchesFile, rootsDir string, out io.Writer)
 	return nil
 }
 
+// readDownload は、workflow のディレクトリ（dir）の隣の .github/actions/go-modules の action から、download の step の
+// 正本を読みます。action が無ければゼロ値を返し、出所の検査の job はその step を置けない（落ちる側）。在るのに読めない
+// のは誤りにする。
+func readDownload(dir string) (gomodules.Download, error) {
+	path := filepath.Join(dir, "..", "actions", "go-modules", "action.yaml")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return gomodules.Download{}, nil
+	}
+
+	return gomodules.Read(path)
+}
+
 // checkRequiredGateJobs は、workflow file が required の検査の workflow（required は検査の宣言の required: true の検査の
 // workflow の名前）なら、g の検査（自己テストを持つ検査では、その両方）を走らせる job の数と、その job が検査を
 // 走らせずに成功を報告しうる形の違反を返します。gate が workflow_call で呼べない workflow は違反にし、数えない。
@@ -519,11 +535,13 @@ func checkPullRequestGate(dir string, records []groupRecord, found int, g gate) 
 	return []lintreport.Finding{{File: dir, Line: 1, Message: fmt.Sprintf("gate が呼ぶ required の検査の workflow の job に、%s を走らせるものがありません。apply の job が待つ%sを、merge の前の必須検査にも置いてください", g.check, g.noun)}}
 }
 
-// environments は、宣言された environment の名前と deploy_from と、分岐の宣言が名指す検証の器の env（無ければ空）。
+// environments は、宣言された environment の名前と deploy_from と、分岐の宣言が名指す検証の器の env（無ければ空）と、
+// 出所の検査の job が置ける go-modules の download の step の正本（[gate] の inline）。
 type environments struct {
 	names      []string
 	deployFrom map[string]string
 	validation string
+	download   gomodules.Download
 }
 
 // readEnvironments は、宣言された environment の名前と deploy_from を返します。検証の器の env は読まない（run が
@@ -754,7 +772,7 @@ func checkJob(file string, job workflow.Job, permissions []string, envs environm
 	sandbox := kind == cientry.Apply && named && pullRequests
 	findings = append(findings, checkRole(job, cred, role, kind, finding)...)
 	findings = append(findings, checkSteps(job, cred, finding)...)
-	findings = append(findings, checkDetection(job, w.jobs, sandbox, finding)...)
+	findings = append(findings, checkDetection(job, w.jobs, sandbox, envs.download, finding)...)
 	refusal := refuseStale
 	switch kind {
 	case cientry.Plan:
@@ -2089,6 +2107,10 @@ type gate struct {
 	marks              *regexp.Regexp
 	// env は、検査の step が env: に置ける名前。空なら env: を置けない。
 	env []string
+	// inline は、検査の job が検査の step のほかに置ける、go-modules の action の download と同じ step の正本。PR の木
+	// ではない commit を checkout する検査の job は、その木に action が在るとは限らないので、同じ step を inline で持つ
+	// （go-modules-lint）。ゼロ値は何にも当たらない。
+	inline gomodules.Download
 }
 
 var (
@@ -2110,7 +2132,7 @@ var (
 // job に限り、同じ env の identity root の apply の job も置ける（upstreamApply）。sandbox の apply の job（sandbox が
 // 真）に限り、出所の検査の job（sourceGate）も置ける。job の if: は、status の関数で失敗を越えないよう、検出の成功と、
 // needs のすべての検査と identity root の apply の成功を含むときだけ認めます。if: は [ifCondition] で読む。
-func checkDetection(job workflow.Job, jobs []workflow.Job, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+func checkDetection(job workflow.Job, jobs []workflow.Job, sandbox bool, download gomodules.Download, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	type gated struct {
 		job  workflow.Job
 		gate gate
@@ -2134,7 +2156,9 @@ func checkDetection(job workflow.Job, jobs []workflow.Job, sandbox bool, finding
 			continue
 		}
 		if i >= 0 && sandbox && runsGate(jobs[i], sourceGate) {
-			checks = append(checks, gated{jobs[i], sourceGate})
+			g := sourceGate
+			g.inline = download
+			checks = append(checks, gated{jobs[i], g})
 			continue
 		}
 		k := slices.IndexFunc(applyGates, func(g gate) bool { return i >= 0 && runsGate(jobs[i], g) })
@@ -2221,8 +2245,15 @@ func allowedNeeds() string {
 // allowed が空でなければ、検査の job は needs にちょうど allowed の job（資格情報を持たない drift の木の job）を置ける。
 func checkGateJob(d workflow.Job, g gate, allowed []string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
-	// egress が生成した bullfrog の三つ組は見逃す（harden.GeneratedLines。ADR-0702 決定20）。
-	generated := harden.GeneratedLines(d)
+	// egress が生成した bullfrog の三つ組は見逃す（harden.GeneratedLines。ADR-0702 決定20）。正本と同じ go-modules の
+	// download の step も見逃す（[gate] の inline）。
+	generated := maps.Clone(harden.GeneratedLines(d))
+	if generated == nil {
+		generated = map[int]bool{}
+	}
+	for n := range g.inline.StepLines(d) {
+		generated[n] = true
+	}
 	// 依存先が skip すると検査の job も skip され、後続は走らないまま失敗も報告されない。drift の木の job の skip は、
 	// drift の job の skip を経て、報告の job が失敗として読む（checkDriftWiring）。
 	if _, at, ok := jobKey(d, "needs"); ok {
@@ -2248,6 +2279,9 @@ func checkGateJob(d workflow.Job, g gate, allowed []string, finding func(int, st
 		findings = append(findings, checkIndirect(l, finding)...)
 	}
 	for _, step := range workflow.SplitSteps(d) {
+		if g.inline.MatchStep(step) {
+			continue
+		}
 		if runs, ok := stepRunLine(step); ok && !generated[runs.Number] && !g.marks.MatchString(runs.Text) {
 			findings = append(findings, finding(runs.Number, "%s %s の run: は %s だけにしてください。ほかの run: は後続の step の PATH と環境を替えます", g.label, d.ID, g.check))
 		}

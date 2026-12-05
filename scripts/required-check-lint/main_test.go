@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/sandboxfixture"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
@@ -411,5 +412,32 @@ func Test_readWorkflows(t *testing.T) {
 		t.Parallel()
 		_, err := readWorkflows(filepath.Join(t.TempDir(), "missing"))
 		require.Error(t, err)
+	})
+}
+
+func Test_readDownload(t *testing.T) {
+	t.Parallel()
+
+	t.Run("workflow の隣の go-modules の action から download の step の正本を読む", func(t *testing.T) {
+		t.Parallel()
+		root := sandboxfixture.Write(t, sandboxfixture.New())
+		got, err := readDownload(filepath.Join(root, sandboxfixture.WorkflowsDir))
+		require.NoError(t, err)
+		assert.Equal(t, fixtureDownload(t), got)
+	})
+
+	t.Run("action が無ければゼロ値で、何にも当たらない", func(t *testing.T) {
+		t.Parallel()
+		got, err := readDownload(filepath.Join(t.TempDir(), ".github", "workflows"))
+		require.NoError(t, err)
+		assert.Equal(t, gomodules.Download{}, got)
+	})
+
+	t.Run("action が在るのに読めなければ読めない", func(t *testing.T) {
+		t.Parallel()
+		root := sandboxfixture.Write(t, sandboxfixture.New())
+		require.NoError(t, os.WriteFile(filepath.Join(root, sandboxfixture.GoModulesAction), []byte("runs: [\n"), 0o600))
+		_, err := readDownload(filepath.Join(root, sandboxfixture.WorkflowsDir))
+		require.ErrorIs(t, err, gomodules.ErrUnreadable)
 	})
 }

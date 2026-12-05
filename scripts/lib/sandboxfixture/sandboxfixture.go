@@ -33,8 +33,10 @@ const (
 	AdminIdentityRoot     = "env/admin/identity/main.tf"
 	SandboxIdentityRoot   = "env/sandbox/identity/main.tf"
 	SandboxWorkloadRoot   = "env/sandbox/main.tf"
-	RulesetsDir           = ".github/settings/rulesets"
-	WorkflowsDir          = ".github/workflows"
+	// GoModulesAction は、出所の検査と判定の job が inline で持つ download の step の正本（lib/gomodules）。
+	GoModulesAction = ".github/actions/go-modules/action.yaml"
+	RulesetsDir     = ".github/settings/rulesets"
+	WorkflowsDir    = ".github/workflows"
 )
 
 // Tree は、fixture の木（リポジトリの直下からの path と内容）である。
@@ -66,6 +68,70 @@ var files = Tree{
   { "name": "sandbox-unlock-identity", "deploy_from": "deploy-env-branches", "can_admins_bypass": false },
   { "name": "sandbox-unlock", "deploy_from": "deploy-env-branches", "can_admins_bypass": false }
 ]
+`,
+	GoModulesAction: `name: Go modules
+description: Restore the Go module cache keyed on scripts/go.sum, download the modules with retries, verify them, and save the cache on a miss
+
+inputs:
+  cache:
+    required: false
+    default: "true"
+    description: Whether to restore and save the module cache here; "false" for jobs whose actions/setup-go already caches it
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the module cache path
+      id: paths
+      shell: bash
+      run: |
+        set -euo pipefail
+        # go.sum が無いと hashFiles が空になり、どの go.sum とも同じ鍵に縮む。
+        if [ ! -f scripts/go.sum ]; then
+          echo "::error::scripts/go.sum not found; the module cache key needs it"
+          exit 1
+        fi
+        echo "modcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Go module cache
+      id: restore
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.modcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/go.sum') }}
+
+    - name: Download Go modules
+      shell: bash
+      env:
+        ATTEMPTS: "4"
+        DELAY_SECONDS: "15"
+      run: |
+        set -euo pipefail
+        # download は cache に在る module も go.sum と突き合わせる。下の verify は go.sum を読まない。
+        for attempt in $(seq 1 "$ATTEMPTS"); do
+          if go -C scripts mod download; then
+            exit 0
+          fi
+          if [ "$attempt" -lt "$ATTEMPTS" ]; then
+            wait=$((DELAY_SECONDS * attempt))
+            echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
+            sleep "$wait"
+          fi
+        done
+        echo "::error::go mod download failed ${ATTEMPTS} times"
+        exit 1
+
+    - name: Verify Go modules
+      shell: bash
+      run: go -C scripts mod verify
+
+    - name: Save Go module cache
+      if: inputs.cache == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.modcache }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/go.sum') }}
 `,
 	ChecksFile: `{"checks": [
   {"name": "gates", "workflow": "gates.yaml", "paths": [], "scope": "tree", "required": true}
@@ -228,6 +294,29 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      - uses: actions/setup-go@0000000000000000000000000000000000000000
+        with:
+          go-version-file: scripts/go.mod
+          cache: false
+      - name: Download Go modules
+        shell: bash
+        env:
+          ATTEMPTS: "4"
+          DELAY_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            if go -C scripts mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then
+              wait=$((DELAY_SECONDS * attempt))
+              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
+              sleep "$wait"
+            fi
+          done
+          echo "::error::go mod download failed ${ATTEMPTS} times"
+          exit 1
       - name: Check the source of the deploy branch
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -379,6 +468,29 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
+      - uses: actions/setup-go@0000000000000000000000000000000000000000
+        with:
+          go-version-file: scripts/go.mod
+          cache: false
+      - name: Download Go modules
+        shell: bash
+        env:
+          ATTEMPTS: "4"
+          DELAY_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            if go -C scripts mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then
+              wait=$((DELAY_SECONDS * attempt))
+              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
+              sleep "$wait"
+            fi
+          done
+          echo "::error::go mod download failed ${ATTEMPTS} times"
+          exit 1
       - name: Judge the sandbox apply
         env:
           NEEDS: ${{ toJSON(needs) }}

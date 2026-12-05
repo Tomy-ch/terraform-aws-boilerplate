@@ -137,8 +137,9 @@ ruleset が直接 required とする context は、merge の前に**報告され
   `call-<name>` の id が required の context と同じ名前でないこと
 - sandbox への apply の context `sandbox-apply` を報告する判定の job が、同じ workflow の apply の job
   （`make ci-apply-*`）を `needs` に過不足なく持ち、`if:` が `always()` で、`make ci-needs-judge`（`RUNNER_MODE=host`）
-  だけを起動する step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること。同じ workflow に apply の job が
-  無いことも落とす（「sandbox の apply の job」）
+  だけを起動する step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること。判定の step より前の `run:` は、
+  egress の生成した step と、`go-modules` の action と同じ download の step（「Go のモジュールの取得」）だけで
+  あること。同じ workflow に apply の job が無いことも落とす（「sandbox の apply の job」）
 
 ### gate が呼ぶ workflow
 
@@ -368,7 +369,8 @@ sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決�
 - **apply する木は Pull Request の head の commit である。** apply の job と、`needs` の検出・順序・層・root の
   検査の job は `ref: ${{ github.event.pull_request.head.sha }}` を checkout する。出所の検査の job
   （`sandbox-source-check`）は base の commit で `make deploy-source-check` を走らせ、head が `from` の線から
-  来たことを確かめる。`from` が `release/` だけの間は、`hotfix/` の head はここで落ちる
+  来たことを確かめる。その job の `run:` は、`make deploy-source-check` と、`go-modules` の action と同じ download の
+  step（「Go のモジュールの取得」）だけである。`from` が `release/` だけの間は、`hotfix/` の head はここで落ちる
 - **拒否は資格情報より前の step の失敗にする。** `refuse-untrusted` は fork（`head.repo.id`）と、
   `github.actor` と Pull Request を開いた主体（`pull_request.user.login`）の Dependabot を拒む。`refuse-stale` は
   head の commit（`pull_request.head.sha`）を、`git ls-remote` で取り直した head の branch（`github.head_ref`）の
@@ -1052,8 +1054,10 @@ action は次の順に進む。
    verify は `go.sum` を読まないので、2 の後でなければ連鎖が閉じない
 4. 復元が外れたときだけ保存する。保存は make より前に行い、job のコードが触れた後の内容を保存しない
 
-`deploy-gate.yaml` の `deploy-source-check` は base の commit を checkout するので、その木に action が在るとは
-限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。値と本文が action と同じであることは検査が見る。`make go-modules-lint` が、action の順と
+base の commit を checkout する job（`deploy-gate.yaml` の `deploy-source-check` と、sandbox の apply の出所の検査の
+job と判定の job）は、その木に action が在るとは限らない。これらの job だけは 2 と同じ再試行を inline の `run:` で
+持つ。env の名前と値と本文が action と同じであることは検査が見る。出所の検査の job と判定の job の `run:` を閉じた
+集合に限る検査も、この step だけはちょうど同じときに認める（`scripts/lib/gomodules`）。`make go-modules-lint` が、action の順と
 中身、`setup-mise` からの呼び出し、`actions/setup-go` を使う job の呼び出しと、この例外の形を見る。
 
 ### キャッシュの安全性
