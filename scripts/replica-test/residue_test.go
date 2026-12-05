@@ -627,20 +627,29 @@ func Test_checkOwnKey(t *testing.T) {
 		})
 	}
 
-	t.Run("窓の幅は宣言の時間に従う（1時間の窓は2時間ずれた予定日を受けない）", func(t *testing.T) {
-		t.Parallel()
+	narrow := func(t *testing.T, offset time.Duration) error {
+		t.Helper()
 
 		d := testDecl(t)
 		d.ResidueKey.ToleranceHours = 1
 		d.ResidueKey.DeletionAfterDays = 7
-		own := []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(7*24*time.Hour + 2*time.Hour)}}
+		own := []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(7*24*time.Hour + offset)}}
 
 		_, err := runCheck(t, func(r *report) { checkOwnKey(r, d, own, ownKey, now) })
-		require.ErrorIs(t, err, errNG)
 
-		own[0].deletion = now.Add(7*24*time.Hour + time.Hour)
-		_, err = runCheck(t, func(r *report) { checkOwnKey(r, d, own, ownKey, now) })
-		require.NoError(t, err)
+		return err
+	}
+
+	t.Run("宣言の窓が1時間なら、7日後の1時間後（端）を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, narrow(t, time.Hour))
+	})
+
+	t.Run("宣言の窓が1時間なら、7日後の2時間後を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, narrow(t, 2*time.Hour), errNG)
 	})
 
 	t.Run("記録した鍵が削除待ちでなければ余剰にする", func(t *testing.T) {

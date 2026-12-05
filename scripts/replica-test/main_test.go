@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,16 @@ func testDeps(t *testing.T, responses map[string]result) (deps, *fakeAWS) {
 			return []byte(declJSON), nil
 		},
 	}, f
+}
+
+// setFlag は、args の flag の直後の値を value に替える。flag が無ければテストを失敗させる。
+func setFlag(t *testing.T, args []string, flag, value string) {
+	t.Helper()
+
+	i := slices.Index(args, flag)
+	require.True(t, i >= 0 && i+1 < len(args), flag)
+
+	args[i+1] = value
 }
 
 func residueArgs(keyID string) []string {
@@ -69,9 +80,9 @@ func Test_execute(t *testing.T) {
 	}{
 		"aws の失敗":      {func(_ []string, r map[string]result) { r["kms list-keys"] = result{err: errAWS} }, errAWS},
 		"読めない応答":       {func(_ []string, r map[string]result) { r["iam list-roles"] = result{out: `{}`} }, errResponse},
-		"読めない宣言":       {func(args []string, _ map[string]result) { args[2] = "absent.json" }, errDeclaration},
-		"引数の誤り":        {func(args []string, _ map[string]result) { args[4] = "tokyo" }, errUsage},
-		"接頭辞の形でない run": {func(args []string, _ map[string]result) { args[6] = "tabp" }, errUsage},
+		"読めない宣言":       {func(args []string, _ map[string]result) { setFlag(t, args, "-decl", "absent.json") }, errDeclaration},
+		"引数の誤り":        {func(args []string, _ map[string]result) { setFlag(t, args, "-region", "tokyo") }, errUsage},
+		"接頭辞の形でない run": {func(args []string, _ map[string]result) { setFlag(t, args, "-run", "tabp") }, errUsage},
 	} {
 		t.Run(name+"は2で、その文を公開の面の形で書く", func(t *testing.T) {
 			t.Parallel()
@@ -233,7 +244,7 @@ func Test_run(t *testing.T) {
 
 		d, f := testDeps(t, nil)
 		args := residueArgs(ownKey)
-		args[2] = "absent.json"
+		setFlag(t, args, "-decl", "absent.json")
 
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errDeclaration)
 		assert.Empty(t, f.calls)
@@ -244,7 +255,7 @@ func Test_run(t *testing.T) {
 
 		d, f := testDeps(t, nil)
 		args := residueArgs(ownKey)
-		args[6] = "tabp"
+		setFlag(t, args, "-run", "tabp")
 
 		err := run(args, &bytes.Buffer{}, d)
 		require.ErrorIs(t, err, errUsage)

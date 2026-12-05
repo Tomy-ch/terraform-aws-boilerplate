@@ -32,8 +32,9 @@ type replicaKey struct {
 }
 
 // enumerate は、宣言の接頭辞で始まる Bucket・alias・role と、readKeys が選ぶ鍵を列挙します。aws の失敗と読めない
-// 応答は error で返し、0件と読まない。sandbox には常駐の Bucket・alias・role・鍵が必ず在るので、絞る前の一覧が空なら
-// 列挙が壊れているとして errResponse にする（residue の「残っていない」を空の列挙で通さない）。
+// 応答は error で返し、0件と読まない。絞る前の一覧は空にならない —— Bucket と role は sandbox の常駐のものが在り、
+// alias は KMS が region ごとに用意する alias/aws/ の alias を鍵が無くても返し、鍵は residue の時点でもこの run の鍵が
+// 削除待ちで残る。そのため空なら列挙が壊れているとして errResponse にする（「残っていない」を空の列挙で通さない）。
 func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 	var inv inventory
 
