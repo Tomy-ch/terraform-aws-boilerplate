@@ -415,6 +415,31 @@ func Test_ciFinishStep(t *testing.T) {
 		assert.Equal(t, 2, exitCode(err))
 	})
 
+	t.Run("管理アカウントの identity root の apply の入口で ci-bootstrap-close が走らなければ、apply せず、finish が bootstrap-close の段で落とす", func(t *testing.T) {
+		t.Parallel()
+		f := newFlow(t, nil)
+		f.skipClose = true
+		err := f.all(ciModeApply, "identity")
+		require.ErrorIs(t, err, errCINotEstablished)
+		assert.Contains(t, err.Error(), "失敗の段: "+stageClose)
+		assert.Equal(t, 2, exitCode(err))
+		assert.NotContains(t, readKnob(t, f.k, "calls.log"), stepCIApply)
+	})
+
+	t.Run("管理アカウントの identity root の apply の入口は、メンバーの構成物の削除を含む plan を当てず、bootstrap-close で落ち判定として終了コード 1", func(t *testing.T) {
+		t.Parallel()
+		summaryDelete := `{"@level":"info","type":"change_summary","changes":{"add":0,"change":0,"import":0,"remove":1,"operation":"plan"}}` + "\n"
+		f := newFlow(t, map[string]string{stepCIPlanLock + ".out": planLog + summaryDelete, stepCIPlanNoLock + ".out": planLog + summaryDelete, stepCIShow + ".out": `{"format_version":"1.2",` +
+			`"prior_state":{"values":{"root_module":{"child_modules":[{"resources":[{"address":"module.state_backend_dev.aws_s3_bucket.this","mode":"managed"}]}]}}},` +
+			`"resource_changes":[{"address":"module.state_backend_dev.aws_s3_bucket.this","mode":"managed","change":{"actions":["delete"]}}],"output_changes":{}}`})
+		err := f.all(ciModeApply, "identity")
+		require.ErrorIs(t, err, errCIFailed)
+		assert.Contains(t, err.Error(), "失敗の段: "+stageClose)
+		assert.Equal(t, 1, exitCode(err))
+		assert.NotContains(t, readKnob(t, f.k, "calls.log"), stepCIApply)
+		assert.Contains(t, f.stdout.String(), "メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n")
+	})
+
 	t.Run("立ち上げを閉じる順序が守られていなければ、全文を置いて bootstrap-close で落ち、判定として終了コード 1", func(t *testing.T) {
 		t.Parallel()
 		f := newFlow(t, nil)
@@ -1674,6 +1699,7 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		statePath, d := closeState(t, "admin-identity", "", plan, nil)
 		s := load(t, statePath)
 		s.Mode = ciModeApply
+		s.Permissions = false
 		var out bytes.Buffer
 		_, err := ciRunBootstrapClose(s, d, &out)
 		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
@@ -1681,17 +1707,66 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		assert.Equal(t, "メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n", out.String())
 	})
 
-	t.Run("管理アカウントの apply は、取り込みの書き漏れと手放しの順序を見ず、削除が無ければ通る", func(t *testing.T) {
-		t.Parallel()
-		// import block が無く（plan の入口なら ErrImports）、gate の宣言も無い（plan の入口なら順序の判定が読めない）。
+	// import block が無く、gate の宣言も無い木。plan の入口なら取り込みの書き漏れで落ちる。
+	applyOnlyDelete := func(t *testing.T, mode string) (string, error) {
+		t.Helper()
 		statePath, d := closeState(t, "admin-identity", closeRemoved, adminPlan, nil)
 		require.NoError(t, os.Remove(filepath.Join(d.root, checksdecl.File)))
 		s := load(t, statePath)
+		s.Mode = mode
+		s.Permissions = mode == ciModePlan
+		var out bytes.Buffer
+		got, err := ciRunBootstrapClose(s, d, &out)
+		return got + "\n" + out.String(), err
+	}
+
+	t.Run("管理アカウントの apply は、取り込みの書き漏れと手放しの順序を見ず、削除が無ければ通る", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyOnlyDelete(t, ciModeApply)
+		require.NoError(t, err)
+		assert.Equal(t, "✅ 当てる直前の plan に、メンバーの bootstrap の構成物の削除と移動はありません\nメンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件\n", got)
+	})
+
+	t.Run("同じ木の管理アカウントの plan は、取り込みの書き漏れで落ちる", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyOnlyDelete(t, ciModePlan)
+		require.ErrorIs(t, err, bootstrapclose.ErrImports)
+	})
+
+	t.Run("import を足した同じ木の管理アカウントの plan は、gate の宣言を読めずに落ちる", func(t *testing.T) {
+		t.Parallel()
+		statePath, d := closeState(t, "admin-identity", closeRemoved, adminPlan, nil)
+		require.NoError(t, os.WriteFile(filepath.Join(d.root, "env", "log-archive", "identity", "imports.tf"), []byte("import {\n  to = module.state_backend.module.s3.aws_s3_bucket.this\n  id = \"b\"\n}\n"), 0o600))
+		require.NoError(t, os.Remove(filepath.Join(d.root, checksdecl.File)))
+		_, err := ciRunBootstrapClose(load(t, statePath), d, &bytes.Buffer{})
+		require.ErrorIs(t, err, bootstrapclose.ErrInput)
+	})
+
+	t.Run("管理アカウントの apply は removed block を読まないので、読めない removed block があっても削除と移動だけで判定する", func(t *testing.T) {
+		t.Parallel()
+		statePath, d := closeState(t, "admin-identity", "removed {\n", `{"resource_changes": []}`, nil)
+		s := load(t, statePath)
 		s.Mode = ciModeApply
+		s.Permissions = false
+		_, err := ciRunBootstrapClose(s, d, &bytes.Buffer{})
+		require.NoError(t, err)
+		s.Mode = ciModePlan
+		_, err = ciRunBootstrapClose(s, d, &bytes.Buffer{})
+		require.ErrorIs(t, err, bootstrapclose.ErrInput)
+	})
+
+	t.Run("管理アカウントの apply は、メンバーの構成物の module の外への移動でも落ちる", func(t *testing.T) {
+		t.Parallel()
+		plan := `{"prior_state": {"values": {"root_module": {"child_modules": [{"resources": [{"address": "module.state_backend_log_archive.aws_s3_bucket.this", "mode": "managed"}]}]}}}, ` +
+			`"resource_changes": [{"address": "module.sbd.aws_s3_bucket.this", "previous_address": "module.state_backend_log_archive.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["no-op"]}}]}`
+		statePath, d := closeState(t, "admin-identity", "", plan, nil)
+		s := load(t, statePath)
+		s.Mode = ciModeApply
+		s.Permissions = false
 		var out bytes.Buffer
 		_, err := ciRunBootstrapClose(s, d, &out)
-		require.NoError(t, err)
-		assert.Equal(t, "メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件\n", out.String())
+		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
+		assert.Equal(t, "メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 1 件\n", out.String())
 	})
 
 	t.Run("管理アカウントの plan の JSON を読めなければ読めない", func(t *testing.T) {

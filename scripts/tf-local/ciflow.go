@@ -1018,21 +1018,31 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	targets, files, err := bootstrapclose.Read(fsys, decl)
-	if err != nil {
-		return "", err
-	}
 	plan, err := readInRoot(s.JSON)
 	if err != nil {
 		return "", xerrors.Wrap(bootstrapclose.ErrInput, "plan の JSON を読めません")
 	}
+	if env == decl.ManagementEnv && s.Mode == ciModeApply {
+		// 当てる直前の plan では、削除と移動だけを見る。取り込みと順序は、同じ木の Pull Request の plan の入口が見たので、
+		// removed block も読まない。
+		lines, err := bootstrapclose.CheckMemberDelete(plan, decl)
+		if werr := writeLines(stdout, lines); werr != nil {
+			return "", errors.Join(err, werr)
+		}
+		if err != nil {
+			return "", err
+		}
+
+		return "✅ 当てる直前の plan に、メンバーの bootstrap の構成物の削除と移動はありません", nil
+	}
+	targets, files, err := bootstrapclose.Read(fsys, decl)
+	if err != nil {
+		return "", err
+	}
 	var lines []string
 	all := len(targets)
-	switch {
-	case env == decl.ManagementEnv && s.Mode == ciModeApply:
-		// 当てる直前の plan では、削除と移動だけを見る。取り込みと順序は、同じ木の Pull Request の plan の入口が見た。
-		lines, err = bootstrapclose.CheckMemberDelete(plan, decl)
-	case env == decl.ManagementEnv:
+	switch env {
+	case decl.ManagementEnv:
 		// 取り込みの書き漏れは、手放す前から見る。手放した後、書き漏れた resource はどちらの state にも無くなる。
 		lines, err = bootstrapclose.CheckImports(fsys, plan, decl)
 		if err == nil {

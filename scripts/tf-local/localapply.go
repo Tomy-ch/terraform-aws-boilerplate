@@ -379,6 +379,9 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err := localPlanIntact(s); err != nil {
 		return "", err
 	}
+	if err := localMemberDelete(d.root, s, stdout); err != nil {
+		return "", err
+	}
 	s.done(stageSeal)
 	if err := s.save(statePath); err != nil {
 		return "", err
@@ -390,6 +393,35 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	}
 
 	return "✅ Policy を通った plan を残しました。読んでから local-apply で当てます", nil
+}
+
+// localMemberDelete は、管理アカウントの identity root の手元の plan に、CI の plan と apply の入口と同じく、メンバーの
+// bootstrap の構成物の削除と移動を拒む（ADR-0604 決定6）。ほかの root では何もしない。 v1.0.0 で削除: #141
+func localMemberDelete(root string, s ciState, stdout io.Writer) error {
+	env, kind, ok := cientry.SplitEnvRoot(s.Root)
+	if !ok {
+		return xerrors.Wrapf(errCIState, "root の名前 %q", s.Root)
+	}
+	if kind != cientry.RootIdentity {
+		return nil
+	}
+	decl, err := readCloseDecl(root)
+	if err != nil {
+		return err
+	}
+	if env != decl.ManagementEnv {
+		return nil
+	}
+	plan, err := readInRoot(s.JSON)
+	if err != nil {
+		return xerrors.Wrap(bootstrapclose.ErrInput, "plan の JSON を読めません")
+	}
+	lines, err := bootstrapclose.CheckMemberDelete(plan, decl)
+	if werr := writeLines(stdout, lines); werr != nil {
+		return errors.Join(err, werr)
+	}
+
+	return err
 }
 
 // localVerifyStep は local-verify です。apply の直前の段で、local-caller が終わったことを確かめ、前の試みが残した verify の
