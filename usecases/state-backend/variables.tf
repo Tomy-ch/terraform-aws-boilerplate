@@ -66,8 +66,8 @@ variable "break_glass_role_arn" {
   }
 
   validation {
-    condition     = var.break_glass_role_arn == null || contains(["admin", "security", "log-archive"], var.env)
-    error_message = "break_glass_role_arn は env が admin・security・log-archive のときだけ渡してください。"
+    condition     = var.break_glass_role_arn == null || contains(["admin", "security", "log-archive", "dev", "stg", "prd"], var.env)
+    error_message = "break_glass_role_arn は env が admin・security・log-archive・dev・stg・prd のときだけ渡してください。"
   }
 
   # 同じ role を CI の役割と break-glass に渡すと、どちらの権限で走ったかを Bucket Policy と Key Policy から読めない。

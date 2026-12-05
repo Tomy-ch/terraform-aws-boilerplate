@@ -1010,7 +1010,7 @@ test_pass_member_key_policies_created if {
 		{"address": "module.deployment_identity_security.module.github_oidc.aws_iam_role.this[\"plan\"]", "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-security-ci-plan", "path": "/"}, "after_unknown": {"arn": true}}},
 		{"address": "module.deployment_identity_log_archive.module.github_oidc.aws_iam_role.this[\"plan\"]", "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-plan", "path": "/"}, "after_unknown": {"arn": true}}},
 	]
-	count(p.deny) == 0 with input as admin_identity(array.concat([noop_key_policy, security_key_policy, log_archive_key_policy], roles))
+	count(p.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as admin_identity(array.concat([noop_key_policy, security_key_policy, log_archive_key_policy], roles))
 }
 
 test_violation_member_key_policy_absent if {
@@ -1054,7 +1054,7 @@ test_violation_declared_key_policy_outside_the_module if {
 security_key_policy_with(statements) := fixture.doc("aws_kms_key_policy", security_key_policy_address, "policy", {"Version": "2012-10-17", "Statement": member_of(statements, "111111111111", "security")})
 
 test_pass_member_sns_role if {
-	count(p.deny) == 0 with input as admin_identity([noop_key_policy, security_key_policy_with([root, via_sns]), log_archive_key_policy])
+	count(p.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as admin_identity([noop_key_policy, security_key_policy_with([root, via_sns]), log_archive_key_policy])
 }
 
 test_violation_member_sns_role_with_foreign_topic if {

@@ -23,7 +23,7 @@
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
-- Security OU にメンバーアカウント security と log-archive が在り、それぞれに break-glass の role が StackSet で置かれている
+- メンバーアカウント security と log-archive が Security OU に、dev と stg が NonProd OU に、prd が Prod OU に、sandbox が Sandbox OU に在り、それぞれに break-glass の role が StackSet で置かれている
 - IAM Identity Center の permission set（`<project>-read-only`・`-terraform-plan`・`-billing`・`-support`・`-organization-admin`）が在り、管理アカウントへは user で、メンバーアカウントへは group で割り当てられている。`organization_admin` のセッションは `sts:AssumeRoot` と bootstrap の構成物の書き込みを拒まれる
 - RAM の組織との共有が有効で、アカウントの ID の一覧の parameter（`/<project>/organization-baseline/account-ids`）が組織へ読み取りだけで共有されている
 
@@ -175,11 +175,16 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
    make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile>
    ```
 
-3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の apply の経路（#331）の後に、sandbox の CI の plan が通ることで確かめる
+3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の `sandbox-apply` が緑になることで確かめる（[member-bootstrap 手順書](member-bootstrap.md) の 3.3）
 4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
-5. 1 と 2 の `✅`・`❌` の行と 3 の結果を、付け先を広げる Pull Request に書く
+5. 1 と 2 の `✅`・`❌` の行、2 が出す試さない文と policy の一覧、3 の結果を、付け先を広げる Pull Request に書く
+6. protect-log-vault を Security へ広げる変更では、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、log-archive の read-only の profile で、書き手の配信が保管庫へ届き続けていること（[audit-evidence 手順書](audit-evidence.md) 3節。配信の途絶の alarm が OK）を確かめる。入口が読む object は広げる前から在るものなので、広げた後の配信はその alarm の行で見る。audit-evidence 手順書 2節の確認は alarm が ALARM（書き手の前）であることを求めるので、ここでは使わない。複製の到達は、複製の失敗と滞りの alarm の通知で見る。`❌` があるか alarm が鳴れば、protect-log-vault を外す変更を昇格する
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。PolicyStaging に付く RCP（`data-perimeter-prod-principals`）が sandbox の主体の S3・KMS の要求を先に拒み、SCP の文と分けられないからである。declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+   ```sh
+   make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
+   ```
+
+protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。PolicyStaging に付く RCP（`data-perimeter-prod-principals`）が sandbox の主体の S3・KMS の要求を先に拒み、SCP の文と分けられないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
@@ -201,7 +206,9 @@ protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口�
 
 メールを変えるときは、`make setup-organization-baseline-member-email-update PROFILE=<管理アカウントの profile> MEMBER_ENV=<env>` を実行する。AWS の側で先に変え（新しいメールに届く確認コードを入力する）、その後に parameter を同じ値に合わせる。parameter だけを変えると、plan が作り直しを求め、`prevent_destroy` で止まる。`make setup-organization-baseline-member-emails` は、在るアカウントのメールを変える入力を拒む。
 
-作ったアカウントの立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。外したアカウントには `deny-bootstrap-role` が付き、`OrganizationAccountAccessRole` が使えなくなる。
+アカウントは `env/admin/identity/main.tf` の `bootstrapping` に入れずに作る。作る変更で入れると、CI の plan の role の policy に、まだ ID の決まらないアカウントへの引き受けが入り、作成の plan で文書が決まらず Policy Test が落ちる。作ったアカウントには作成の時から `deny-bootstrap-role` が付き、`OrganizationAccountAccessRole` と立ち上げの読み取りの role が使えない。
+
+立ち上げるアカウントは、作った後の別の Pull Request で `bootstrapping` に足して開く。立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。
 
 ### 3.9 セキュリティのサービスの信頼アクセスを有効にする
 
@@ -266,16 +273,16 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 3. user が次のサインインで MFA の装置を登録し直す（3.3 の手順3 の「サインイン時に MFA デバイスの登録を求める」）
 4. break-glass を使ったことを記録し、3.6 の手順4 の出力と一緒に残す
 
-### 3.14 管理アカウントと security・log-archive の root を手元から apply する <!-- v1.0.0 で削除: #141 -->
+### 3.14 管理アカウントと security・log-archive の root と dev・stg・prd の identity root を手元から apply する <!-- v1.0.0 で削除: #141 -->
 
-v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`・`log-archive` のそれぞれの identity root と workload root を、昇格を待たずに手元から apply してよい。使うのは、そのアカウントの break-glass の role のセッションで、state Bucket と state の鍵はその role に2つの root の state と lock file の4つだけを許す（`state-backend` の `break_glass_role_arn`）。エージェントはこの入口を起動しない（[AGENTS.md](../../AGENTS.md) のトリップワイヤ 8）。 <!-- v1.0.0 で削除: #141 -->
+v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`・`log-archive` のそれぞれの identity root と workload root と、`dev`・`stg`・`prd` の identity root を、昇格を待たずに手元から apply してよい。dev・stg・prd の workload root の入口は無い。dev・stg・prd の state の例外は、その identity root の取り込み（[`member-bootstrap.md`](member-bootstrap.md) の 3.3）の CI の apply が当て、入口はその後から使える。使うのは、そのアカウントの break-glass の role のセッションで、state Bucket と state の鍵はその role に2つの root の state と lock file の4つだけを許す（`state-backend` の `break_glass_role_arn`）。エージェントはこの入口を起動しない（[AGENTS.md](../../AGENTS.md) のトリップワイヤ 8）。 <!-- v1.0.0 で削除: #141 -->
 
 当てられるのは、origin のリリース線かデプロイブランチから到達できる commit（merge 済みの木）だけで、作業ツリーに commit していない変更か、git が無視する Terraform の入力（`*.tfvars`・`override.tf` など）があれば入口が落とす。古い commit も到達できれば通るが、それは実環境を戻す差分になるので、plan の要約で確かめる。手元で当てた変更は、昇格までデプロイブランチの宣言とずれるので、その間 drift の検出が issue を開くことがある。昇格の CI の apply が No changes になれば揃う。 <!-- v1.0.0 で削除: #141 -->
 
 1. 3.10 の手順1-2 のとおり、break-glass の user で `aws login` する。`source_profile` に `aws login` の profile を直接置くと terraform init が落ちるので、その profile の資格情報を AWS CLI に出させる profile `<break-glass の user の profile>-process` を1つ置く <!-- v1.0.0 で削除: #141 -->
    - `credential_process`: `aws configure export-credentials --profile <break-glass の user の profile> --format process` <!-- v1.0.0 で削除: #141 -->
 2. 当てる env ごとに、次を持つ profile `<project>-<env>-breakglass`（`local.mk` の `TF_LOCAL_BREAKGLASS_PROFILE`）を置く <!-- v1.0.0 で削除: #141 -->
-   - `role_arn`: その env のアカウントの break-glass の role（`arn:aws:iam::<その env のアカウント ID>:role/break-glass/<project>-break-glass`）。security・log-archive の role は StackSet が配り、break-glass の user を直接信頼する。管理アカウントの role から引き受けるのではない <!-- v1.0.0 で削除: #141 -->
+   - `role_arn`: その env のアカウントの break-glass の role（`arn:aws:iam::<その env のアカウント ID>:role/break-glass/<project>-break-glass`）。管理アカウントのほかの role は StackSet が配り、break-glass の user を直接信頼する。管理アカウントの role から引き受けるのではない <!-- v1.0.0 で削除: #141 -->
    - `source_profile`: 1 の `<break-glass の user の profile>-process` <!-- v1.0.0 で削除: #141 -->
    - `role_session_name`: `<project>-<env>-local-apply`（CloudTrail で手元の apply の呼び出しを見分ける） <!-- v1.0.0 で削除: #141 -->
 3. `make local-check-<env>` で、profile がその env のアカウントの break-glass の role のセッションになり、そのアカウントの state Bucket と鍵を引けることを確かめる。別のアカウントの role を指していれば、ここで落ちる <!-- v1.0.0 で削除: #141 -->

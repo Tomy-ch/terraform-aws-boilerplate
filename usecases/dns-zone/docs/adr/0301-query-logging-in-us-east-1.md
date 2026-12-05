@@ -43,7 +43,7 @@ delivery destination を使わない経路で、resource policy の形も違う�
 ## 保証範囲
 
 - Log Group の名前、resource policy の文書は `internal/query-log/tests/` が見る。region・鍵・保持日数の下限・resource policy の形は PLAN-DNS-02 が見る。
-- Route 53 が、鍵で暗号化した Log Group と、絞った resource policy と `aws:SourceAccount` の条件を受けることは確かめていない（#331）。
+- Route 53 が、鍵で暗号化した Log Group と、絞った resource policy と `aws:SourceAccount` の条件を受けることは確かめていない。sandbox の workload root（`env/sandbox/`）がこのユースケースを呼んだときに、その apply の経路（`sandbox-apply`）で確かめる。
 
 ## 検証方法
 

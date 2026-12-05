@@ -207,10 +207,22 @@ var goodRule = [3]string{"config-to-vault", "Enabled", "arn:aws:s3:::" + auditBu
 func replicationAlarmsOf(t *testing.T, names []string, actions ...string) awsResult {
 	t.Helper()
 
+	states := make([]string, len(names))
+	for i := range states {
+		states[i] = "INSUFFICIENT_DATA"
+	}
+
+	return replicationAlarmsIn(t, names, states, actions...)
+}
+
+// replicationAlarmsIn は、names[i] の alarm を states[i] の状態で返す describe-alarms の応答。
+func replicationAlarmsIn(t *testing.T, names, states []string, actions ...string) awsResult {
+	t.Helper()
+
 	bodies := []map[string]any{}
-	for _, n := range names {
+	for i, n := range names {
 		bodies = append(bodies, map[string]any{
-			"AlarmName": n, "StateValue": "INSUFFICIENT_DATA", "ActionsEnabled": true,
+			"AlarmName": n, "StateValue": states[i], "ActionsEnabled": true,
 			"AlarmActions": actions, "OKActions": actions, "InsufficientDataActions": actions,
 		})
 	}
@@ -1763,6 +1775,177 @@ func Test_checkLandingReplication(t *testing.T) {
 	})
 }
 
+func Test_checkReplicationAlarmStates(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, r awsResult) (string, error, error) {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		rep := newReport(&out, "t")
+		err := checkReplicationAlarmStates(testClient(newFakeAWS(t, map[string]awsResult{describeReplAlarms: r})), rep, auditTestNames())
+
+		return out.String(), err, rep.result()
+	}
+
+	const (
+		failedState  = "複製の失敗の alarm の状態が ALARM でない（OK か INSUFFICIENT_DATA）"
+		delayedState = "複製の滞りの alarm の状態が ALARM でない（OK か INSUFFICIENT_DATA）"
+	)
+
+	passes := map[string][]string{
+		"どちらも OK":                {"OK", "OK"},
+		"どちらも INSUFFICIENT_DATA": {"INSUFFICIENT_DATA", "INSUFFICIENT_DATA"},
+	}
+
+	for name, states := range passes {
+		t.Run(name+"なら4行とも通す", func(t *testing.T) {
+			t.Parallel()
+
+			out, err, res := run(t, replicationAlarmsIn(t, replicationAlarmNames, states, auditTopicARN))
+			require.NoError(t, err)
+			require.NoError(t, res)
+			assert.Equal(t, 4, strings.Count(out, "✅"))
+			assert.Contains(t, out, "✅ "+failedState)
+			assert.Contains(t, out, "✅ "+delayedState)
+		})
+	}
+
+	cases := map[string]struct {
+		states []string
+		ng, ok string
+	}{
+		"失敗の alarm が ALARM":   {[]string{"ALARM", "OK"}, failedState, delayedState},
+		"滞りの alarm が ALARM":   {[]string{"OK", "ALARM"}, delayedState, failedState},
+		"失敗の alarm の状態が空":     {[]string{"", "OK"}, failedState, delayedState},
+		"滞りの alarm の状態が知らない値": {[]string{"OK", "UNKNOWN"}, delayedState, failedState},
+	}
+
+	for name, c := range cases {
+		t.Run(name+"なら、その行だけを NG にする", func(t *testing.T) {
+			t.Parallel()
+
+			out, err, res := run(t, replicationAlarmsIn(t, replicationAlarmNames, c.states, auditTopicARN))
+			require.NoError(t, err)
+			require.ErrorIs(t, res, errNG)
+			assert.Contains(t, out, "❌ "+c.ng)
+			assert.Contains(t, out, "✅ "+c.ok)
+		})
+	}
+
+	t.Run("失敗の alarm が ALARM で滞りの alarm が無ければ、失敗の状態の行と滞りの件数の行を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, replicationAlarmsIn(t, replicationAlarmNames[:1], []string{"ALARM"}, auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ "+failedState)
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+		assert.NotContains(t, out, delayedState)
+	})
+
+	t.Run("失敗の alarm が2つ（OK と ALARM）なら件数の行を NG にし、その状態の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		names := []string{replicationAlarmNames[0], replicationAlarmNames[0], replicationAlarmNames[1]}
+		out, err, res := run(t, replicationAlarmsIn(t, names, []string{"OK", "ALARM", "OK"}, auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm がただ1つ在る（2 件）")
+		assert.NotContains(t, out, failedState)
+		assert.Contains(t, out, "✅ "+delayedState)
+	})
+
+	t.Run("alarm が0件なら件数の行を NG にし、状態の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, ok(`{"MetricAlarms":[]}`))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm がただ1つ在る（0 件）")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+		assert.NotContains(t, out, "状態が")
+	})
+
+	t.Run("読めない応答は errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, err, _ := run(t, ok(`{}`))
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
+	t.Run("aws の失敗は errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		_, err, _ := run(t, fail(t, "An error occurred (AccessDenied)"))
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+}
+
+func Test_eachReplicationAlarm(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, r awsResult) (string, []string, error, error) {
+		t.Helper()
+
+		var (
+			out  bytes.Buffer
+			seen []string
+		)
+
+		f := newFakeAWS(t, map[string]awsResult{describeReplAlarms: r})
+		rep := newReport(&out, "t")
+		err := eachReplicationAlarm(testClient(f), rep, auditTestNames(), func(label string, a metricAlarm) {
+			seen = append(seen, label+"="+a.Name)
+		})
+
+		assert.Equal(t, []string{describeReplAlarms}, f.joined(), "2つの alarm を1回で読む")
+
+		return out.String(), seen, err, rep.result()
+	}
+
+	t.Run("ただ1つずつ在れば、失敗・滞りの順にラベルと alarm を渡す", func(t *testing.T) {
+		t.Parallel()
+
+		out, seen, err, res := run(t, replicationAlarmsOf(t, []string{replicationAlarmNames[1], replicationAlarmNames[0]}, auditTopicARN))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, []string{"複製の失敗=" + replicationAlarmNames[0], "複製の滞り=" + replicationAlarmNames[1]}, seen)
+		assert.Equal(t, 2, strings.Count(out, "✅"))
+	})
+
+	t.Run("2つ在る alarm と無い alarm は渡さず、件数の行を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, seen, err, res := run(t, replicationAlarmsOf(t, []string{replicationAlarmNames[0], replicationAlarmNames[0]}, auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Empty(t, seen)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm がただ1つ在る（2 件）")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+	})
+
+	t.Run("失敗の alarm だけが在れば、失敗だけを渡し、滞りの件数の行を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, seen, err, res := run(t, replicationAlarmsOf(t, replicationAlarmNames[:1], auditTopicARN))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Equal(t, []string{"複製の失敗=" + replicationAlarmNames[0]}, seen)
+		assert.Contains(t, out, "✅ 複製の失敗の alarm がただ1つ在る（1 件）")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+	})
+
+	t.Run("読めない応答は渡さずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, seen, err, _ := run(t, ok(`{}`))
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Empty(t, seen)
+	})
+}
+
 func Test_checkReplicationAlarms(t *testing.T) {
 	t.Parallel()
 
@@ -1791,6 +1974,16 @@ func Test_checkReplicationAlarms(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Equal(t, 4, strings.Count(out, "✅"))
+	})
+
+	t.Run("2つの alarm が ALARM でも、状態を見ずに4行とも通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, replicationAlarmsIn(t, replicationAlarmNames, []string{"ALARM", "ALARM"}, auditTopicARN))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, 4, strings.Count(out, "✅"))
+		assert.NotContains(t, out, "状態が")
 	})
 
 	cases := map[string]struct {
@@ -2211,13 +2404,14 @@ func writerResponses(t *testing.T) map[string]awsResult {
 	t.Helper()
 
 	return map[string]awsResult{
-		callerIdentity: callerOf(auditLA),
-		describeOrg:    ok(`{"Organization":{"Id":"` + auditOrgID + `","MasterAccountId":"` + auditAdmin + `"}}`),
-		listTrailObj:   objectsOf(auditTrailKey, auditCreated),
-		getRetention:   retentionOf("COMPLIANCE", auditRetainEnd),
-		listLandingObj: objectsOf(auditConfigKey, replicaCreated),
-		getReplicaRet:  retentionOf("COMPLIANCE", replicaRetainEnd),
-		describeAlarms: alarmOf(t, "OK", true, auditTopicARN),
+		callerIdentity:     callerOf(auditLA),
+		describeOrg:        ok(`{"Organization":{"Id":"` + auditOrgID + `","MasterAccountId":"` + auditAdmin + `"}}`),
+		listTrailObj:       objectsOf(auditTrailKey, auditCreated),
+		getRetention:       retentionOf("COMPLIANCE", auditRetainEnd),
+		listLandingObj:     objectsOf(auditConfigKey, replicaCreated),
+		getReplicaRet:      retentionOf("COMPLIANCE", replicaRetainEnd),
+		describeAlarms:     alarmOf(t, "OK", true, auditTopicARN),
+		describeReplAlarms: replicationAlarmsIn(t, replicationAlarmNames, []string{"OK", "INSUFFICIENT_DATA"}, auditTopicARN),
 	}
 }
 
@@ -2251,8 +2445,10 @@ func Test_checkAuditWriter(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, out, "# log-archive の証跡の保管庫（書き手の後の確認）")
 		assert.NotContains(t, out, "❌")
-		assert.Equal(t, 12, strings.Count(out, "✅"))
+		assert.Equal(t, 16, strings.Count(out, "✅"))
 		assert.Contains(t, out, "✅ alarm の状態が OK（書き手の配信の後）")
+		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
+		assert.Contains(t, out, "✅ 複製の滞りの alarm の状態が ALARM でない")
 		assert.Contains(t, out, "✅ replica の保持の mode が COMPLIANCE")
 		assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から 5m0s")
 		assert.NotContains(t, out, auditOrgID, "組織の ID を出さない")
@@ -2269,6 +2465,8 @@ func Test_checkAuditWriter(t *testing.T) {
 		require.NoError(t, checkAuditWriter(auditOptions(root), testClient(f), &out))
 		assert.Equal(t, 7, strings.Count(out.String(), "✅"))
 		assert.NotContains(t, out.String(), "replica")
+		assert.NotContains(t, out.String(), "複製の")
+		assert.NotContains(t, f.joined(), describeReplAlarms)
 
 		for _, call := range f.joined() {
 			assert.NotContains(t, call, auditLanding)
@@ -2281,6 +2479,7 @@ func Test_checkAuditWriter(t *testing.T) {
 		out, _, err := runWriter(t, with(writerResponses(t), getReplicaRet, fail(t, "An error occurred (NoSuchKey) when calling the GetObjectRetention operation: The specified key does not exist.")))
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ 保管庫の同じ key に replica が在る")
+		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
 		assert.Contains(t, out, "✅ alarm の状態が OK")
 	})
 
@@ -2294,11 +2493,49 @@ func Test_checkAuditWriter(t *testing.T) {
 		assert.NotContains(t, f.joined(), getReplicaRet)
 	})
 
+	t.Run("複製の失敗の alarm が ALARM なら NG にし、配信の途絶の alarm も確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := runWriter(t, with(writerResponses(t), describeReplAlarms, replicationAlarmsIn(t, replicationAlarmNames, []string{"ALARM", "OK"}, auditTopicARN)))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm の状態が ALARM でない")
+		assert.Contains(t, out, "✅ 複製の滞りの alarm の状態が ALARM でない")
+		assert.Contains(t, out, "✅ alarm の状態が OK（書き手の配信の後）")
+	})
+
+	t.Run("複製の滞りの alarm が ALARM なら NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := runWriter(t, with(writerResponses(t), describeReplAlarms, replicationAlarmsIn(t, replicationAlarmNames, []string{"OK", "ALARM"}, auditTopicARN)))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm の状態が ALARM でない")
+	})
+
+	t.Run("複製の alarm が0件なら件数の行を NG にし、配信の途絶の alarm も確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := runWriter(t, with(writerResponses(t), describeReplAlarms, ok(`{"MetricAlarms":[]}`)))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 複製の失敗の alarm がただ1つ在る（0 件）")
+		assert.Contains(t, out, "❌ 複製の滞りの alarm がただ1つ在る（0 件）")
+		assert.Contains(t, out, "✅ alarm の状態が OK（書き手の配信の後）")
+	})
+
+	t.Run("複製の alarm の読み取りの失敗は確認に通さず、配信の途絶の alarm を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		_, f, err := runWriter(t, with(writerResponses(t), describeReplAlarms, fail(t, "An error occurred (AccessDenied)")))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, f.joined(), describeAlarms)
+	})
+
 	t.Run("replica の読み取りの失敗は確認に通さず、alarm を読まない", func(t *testing.T) {
 		t.Parallel()
 
 		_, f, err := runWriter(t, with(writerResponses(t), getReplicaRet, fail(t, "An error occurred (AccessDenied)")))
 		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, f.joined(), describeReplAlarms)
 		assert.NotContains(t, f.joined(), describeAlarms)
 	})
 

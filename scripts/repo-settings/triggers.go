@@ -15,33 +15,18 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// generatedRefPaths は、[refContext] の github の下のパス。
-var generatedRefPaths = []string{
-	"ref_name", "ref", "base_ref", "head_ref", "event.ref", "event.pull_request.base.ref", "event.pull_request.head.ref",
-	"event.workflow_run.head_branch",
-}
-
 var (
 	errBranchSet  = xerrors.New("workflow の分岐の集合を生成できません")
 	errRefLiteral = xerrors.New("workflow の式が ref を宣言から生成していない文字列と比べています（印 `# branch-set:` で生成してください）")
 	errExpression = xerrors.New("workflow の式を読めません")
 	errSetDrift   = xerrors.New("workflow の印 `# branch-set:` の行が branches.json からずれています（make repo-settings-apply）")
 
-	// setMarker は、生成する行の印。行末のコメントとして置く。
-	setMarker = regexp.MustCompile(`#\s*branch-set:\s*(\S+)\s*$`)
 	// branchesLine は、起動条件の branches / branches-ignore のキーの行。
 	branchesLine = regexp.MustCompile(`^(\s*)(?:"branches(?:-ignore)?"|'branches(?:-ignore)?'|branches(?:-ignore)?)[ \t]*:(.*)$`)
 	// branchesLoose は、branchesLine が読めない書き方も拾う。数が食い違えば、読めない形がある。
 	branchesLoose = regexp.MustCompile(`branches(?:-ignore)?["']?\s*:`)
 	ifLine        = regexp.MustCompile(`^(\s*)(?:-\s+)?(?:"if"|'if'|if)[ \t]*:(.*)$`)
-	// refContext は、生成する項（[renderIfLine]）が名指せる ref の context。Actions の式は context と property の
-	// 名前の大文字小文字を区別しないので、ここも区別しない。
-	refContext = regexp.MustCompile(`(?i:github\.(?:` + strings.ReplaceAll(strings.Join(generatedRefPaths, "|"), ".", `\.`) + `))\b`)
-	// containsSet は、完全一致の集合を名指す項 contains(fromJSON('[...]'), <ref>)。
-	containsSet = regexp.MustCompile(`contains\(fromJSON\('(\[[^']*\])'\),\s*(` + refContext.String() + `)\)`)
-	// prefixGroup は、前方一致の集合を名指す項 (startsWith(<ref>, '<prefix>') || ...)。
-	prefixGroup = regexp.MustCompile(`\(startsWith\((` + refContext.String() + `),\s*'[^']*'\)(?:\s*\|\|\s*startsWith\((?:` + refContext.String() + `),\s*'[^']*'\))*\)`)
-	startsCtx   = regexp.MustCompile(`startsWith\((` + refContext.String() + `),`)
+	startsCtx     = regexp.MustCompile(`startsWith\((` + workflow.RefContext.String() + `),`)
 )
 
 // renderBranchSets は、印 `# branch-set: <集合>` を持つ行を、分岐のパターンの宣言から生成し直します
@@ -103,12 +88,12 @@ func renderSetLines(src string, b branches, isApply bool) (string, int, error) {
 	)
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
-		code, comment := splitComment(l)
+		code, comment := workflow.StripComment(l)
 		if branchesLoose.MatchString(code) {
 			loose++
 		}
 		mark := ""
-		if m := setMarker.FindStringSubmatch(comment); m != nil && strings.TrimSpace(code) != "" {
+		if m := workflow.SetMarker.FindStringSubmatch(comment); m != nil && strings.TrimSpace(code) != "" {
 			mark = m[1]
 		}
 		if mark != "" && isApply {
@@ -182,7 +167,7 @@ func renderBranchesItems(lines []string, at int, code string, b branches, set st
 	}
 	// 一覧は丸ごと生成し直すので、中のコメントは残せない。黙って消さずに止める。
 	for j := at + 1; j < end; j++ {
-		if _, comment := splitComment(lines[j]); comment != "" {
+		if _, comment := workflow.StripComment(lines[j]); comment != "" {
 			return nil, 0, xerrors.Wrapf(errBranchSet, "%d 行目: 印の付いた branches の一覧の中にはコメントを置けません", j+1)
 		}
 	}
@@ -205,7 +190,7 @@ func renderIfLine(code string, b branches, set string) (string, error) {
 	}
 	switch set {
 	case setDeploy:
-		found := containsSet.FindAllStringSubmatchIndex(code, -1)
+		found := workflow.ContainsSet.FindAllStringSubmatchIndex(code, -1)
 		if len(found) != 1 {
 			return "", xerrors.Wrapf(errBranchSet, "印 deploy の行には contains(fromJSON('[...]'), <ref>) がちょうど1つ要ります（%d 件）", len(found))
 		}
@@ -216,7 +201,7 @@ func renderIfLine(code string, b branches, set string) (string, error) {
 		f := found[0]
 		return code[:f[2]] + array + code[f[3]:], nil
 	case setLines:
-		found := prefixGroup.FindAllStringIndex(code, -1)
+		found := workflow.PrefixGroup.FindAllStringIndex(code, -1)
 		if len(found) != 1 {
 			return "", xerrors.Wrapf(errBranchSet, "印 lines の行には (startsWith(<ref>, '<接頭辞>') || ...) の群がちょうど1つ要ります（%d 件）", len(found))
 		}
@@ -258,36 +243,6 @@ func jsonArray(names []string) (string, error) {
 		quoted = append(quoted, `"`+n+`"`)
 	}
 	return "[" + strings.Join(quoted, ", ") + "]", nil
-}
-
-// splitComment は、YAML の1行をコードと行末のコメント（空白と `#` から始まる部分）へ分けます。引用符の中の
-// `#` はコメントにしない。二重引用符の中の `\` は次の1文字をエスケープする。
-func splitComment(line string) (code, comment string) {
-	var (
-		quote   rune
-		escaped bool
-	)
-	for i, r := range line {
-		switch {
-		case escaped:
-			escaped = false
-		case quote == '"' && r == '\\':
-			escaped = true
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			}
-		case r == '\'' || r == '"':
-			quote = r
-		case r == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
-			j := i
-			for j > 0 && (line[j-1] == ' ' || line[j-1] == '\t') {
-				j--
-			}
-			return line[:j], line[j:]
-		}
-	}
-	return line, ""
 }
 
 const actionsDir = ".github/actions"
@@ -398,7 +353,7 @@ func expressions(src string) ([]expression, error) {
 		readIfs    int
 	)
 	for i := 0; i < len(lines); i++ {
-		code, comment := splitComment(lines[i])
+		code, comment := workflow.StripComment(lines[i])
 		if strings.TrimSpace(code) == "" {
 			continue
 		}
@@ -459,8 +414,8 @@ func expressions(src string) ([]expression, error) {
 			readOpens += len(exprSpans(value))
 			i = next - 1
 		}
-		if mark := setMarker.FindStringSubmatch(comment); mark != nil {
-			value = withoutGenerated(value, mark[1])
+		if mark := workflow.SetMarker.FindStringSubmatch(comment); mark != nil {
+			value = workflow.WithoutGenerated(value, mark[1])
 		}
 		out = append(out, expression{line: at, text: value})
 	}
@@ -549,7 +504,7 @@ func foldedScalar(lines []string, at int, first string, col int) (string, int, e
 			break
 		}
 		if quote == "" {
-			l, _ = splitComment(l)
+			l, _ = workflow.StripComment(l)
 		}
 		parts = append(parts, strings.TrimSpace(l))
 		next = j + 1
@@ -559,15 +514,4 @@ func foldedScalar(lines []string, at int, first string, col int) (string, int, e
 		return "", 0, xerrors.Wrap(errExpression, "引用符の if: の値が閉じていません")
 	}
 	return value, next, nil
-}
-
-// withoutGenerated は、印 set の if: の値から、[renderIfLine] が生成した項を除きます。
-func withoutGenerated(value, set string) string {
-	switch set {
-	case setDeploy:
-		return containsSet.ReplaceAllString(value, "true")
-	case setLines:
-		return prefixGroup.ReplaceAllString(value, "true")
-	}
-	return value
 }

@@ -76,8 +76,8 @@
 //	                         ARN では通り、key の ARN では拒まれる
 //	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
 //	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば受けの Bucket の object の保管庫の replica
-//	                         の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、配信の途絶の
-//	                         alarm が OK（-usecase は audit-vault-check と同じ）
+//	                         の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、複製の失敗と
+//	                         滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
 //	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
 //	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
 //	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の

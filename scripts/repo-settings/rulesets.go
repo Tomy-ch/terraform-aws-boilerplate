@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -60,8 +61,8 @@ type rulesetDecl struct {
 }
 
 // readRulesets は ruleset の宣言をすべて読み、検証し、生成し直します。順は common、lines、デプロイブランチの宣言の順の
-// deploy-* です。書き込みはしません。
-func readRulesets(root string, b branches) ([]rulesetDecl, error) {
+// deploy-* です。sandbox は、検証の器の env の root が在ること（[deployContexts]）。書き込みはしません。
+func readRulesets(root string, b branches, sandbox bool) ([]rulesetDecl, error) {
 	checks, err := readChecks(root)
 	if err != nil {
 		return nil, err
@@ -84,7 +85,7 @@ func readRulesets(root string, b branches) ([]rulesetDecl, error) {
 		}
 		out = append(out, d)
 	}
-	deploys, err := deployRulesets(root, b, checks)
+	deploys, err := deployRulesets(root, b, checks, sandbox)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +143,7 @@ func linesIncludes(b branches) []string {
 // deployRulesets は、env を持つデプロイブランチごとの ruleset を生成し、今のファイルの内容と並べます。checks.json の
 // plan_env が、env を持つデプロイブランチの無い env を名指していれば失敗します —— その plan はどこでも required に
 // ならない。
-func deployRulesets(root string, b branches, checks checksdecl.Decl) ([]rulesetDecl, error) {
+func deployRulesets(root string, b branches, checks checksdecl.Decl, sandbox bool) ([]rulesetDecl, error) {
 	for _, c := range checks.Checks {
 		if c.PlanEnv == "" {
 			continue
@@ -157,7 +158,7 @@ func deployRulesets(root string, b branches, checks checksdecl.Decl) ([]rulesetD
 			continue
 		}
 		spec := specFor(rulesetsDir+"/"+deployRulesetStem+d.Branch+".json", roleDeploy)
-		contexts, err := deployContexts(d.Env, checks)
+		contexts, err := deployContexts(d.Env, checks, sandbox)
 		if err != nil {
 			return nil, xerrors.Wrapf(err, "%s", spec.path)
 		}
@@ -178,15 +179,16 @@ func deployRulesets(root string, b branches, checks checksdecl.Decl) ([]rulesetD
 }
 
 // deployContexts は、env のデプロイブランチの ruleset が required とする context を、決定31 の検査、checks.json の
-// 宣言の順のその env の plan、線の検証の順に返します（ADR-0603 決定12・35）。plan の context が決定31 の検査か
-// 線の検証と同じ名前か、2つの plan の検査が同じ context を名指すときは失敗します —— 1つの check が2つの
-// required を満たし、片方の検査が走らなくても ruleset は通る。
-func deployContexts(env string, checks checksdecl.Decl) ([]string, error) {
+// 宣言の順のその env の plan、sandbox への apply（sandbox が真のとき。ADR-0603 決定33）、線の検証の順に返します
+// （ADR-0603 決定12・35）。sandbox は、branches.json の validation が名指す env の root が在ること。plan の
+// context が決定31 の検査か sandbox への apply か線の検証と同じ名前か、2つの plan の検査が同じ context を名指す
+// ときは失敗します —— 1つの check が2つの required を満たし、片方の検査が走らなくても ruleset は通る。
+func deployContexts(env string, checks checksdecl.Decl, sandbox bool) ([]string, error) {
 	owner := map[string]string{}
 	for _, c := range checks.Checks {
 		for _, ctx := range c.Contexts {
 			switch prev, ok := owner[ctx]; {
-			case ctx == contextDeploySource || ctx == contextLineGate:
+			case ctx == contextDeploySource || ctx == contextLineGate || ctx == requiredchecks.SandboxContext:
 				return nil, xerrors.Wrapf(errDeployRuleset, "%s の %s の context %q は、デプロイブランチの ruleset が別に required とする名前です", checksdecl.File, c.Name, ctx)
 			case ok && prev != c.Name:
 				return nil, xerrors.Wrapf(errDeployRuleset, "%s の %s と %s が同じ context %q を名指しています", checksdecl.File, prev, c.Name, ctx)
@@ -199,6 +201,9 @@ func deployContexts(env string, checks checksdecl.Decl) ([]string, error) {
 		if c.PlanEnv == env {
 			out = append(out, c.Contexts...)
 		}
+	}
+	if sandbox {
+		out = append(out, requiredchecks.SandboxContext)
 	}
 	return append(out, contextLineGate), nil
 }
@@ -256,8 +261,7 @@ func renderDeployRuleset(name, branch string, contexts []string) ([]byte, error)
 	return buf.Bytes(), nil
 }
 
-// checkStaleRulesets は、rulesets/ にある .json が宣言の ruleset のファイルだけであることを確かめます。残ったファイルは
-// 適用も突合もされず、消えたはずの保護が宣言に在るように読める。
+// checkStaleRulesets は、rulesets/ にある .json が宣言の ruleset のファイルだけであることを確かめます。
 func checkStaleRulesets(root string, decls []rulesetDecl) error {
 	declared := map[string]bool{}
 	for _, d := range decls {

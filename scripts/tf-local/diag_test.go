@@ -55,6 +55,17 @@ func Test_readStream(t *testing.T) {
 		assert.NotContains(t, strings.Join(d.Lines, "\n"), "111111111111")
 	})
 
+	t.Run("VPC BPA の default-state の診断の region を、診断の順に集める", func(t *testing.T) {
+		t.Parallel()
+
+		stream := diagLine(t, bpaDiag("us-west-2"), "") + "\n" + diagLine(t, streamDiagnostic{Severity: "error", Summary: "something", Address: "aws_x.this"}, "") +
+			"\n" + diagLine(t, bpaDiag("us-east-1"), "") + "\n"
+		d := readStream([]byte(stream))
+		assert.Equal(t, []string{"us-west-2", "us-east-1"}, d.BPARegions)
+		assert.Len(t, d.Lines, 3)
+		assert.True(t, d.reconciled())
+	})
+
 	t.Run("読めない行を落とさず、伏せた数と読めない error の行に数える", func(t *testing.T) {
 		t.Parallel()
 
@@ -174,6 +185,15 @@ func Test_diagnosticLine(t *testing.T) {
 
 		line, _ := diagnosticLine(streamDiagnostic{Severity: "error", Summary: "waiting for X: timeout while waiting for state", Address: "aws_x.this"})
 		assert.Equal(t, "診断: kind=waiter; address=aws_x.this", line)
+	})
+
+	t.Run("VPC BPA の create が default-state で落ちた診断は、分類と region を出す", func(t *testing.T) {
+		t.Parallel()
+
+		line, masked := diagnosticLine(bpaDiag("us-west-2"))
+		assert.Equal(t, `診断: kind=bpa-default-state; region=us-west-2; address=`+bpaAddress("us-west-2"), line)
+		assert.Zero(t, masked)
+		assert.True(t, publicdiag.Valid(line))
 	})
 
 	t.Run("AWS の error が読めない provider の診断は unparsed にする", func(t *testing.T) {

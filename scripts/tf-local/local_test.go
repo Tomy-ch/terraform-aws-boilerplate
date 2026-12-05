@@ -104,6 +104,12 @@ func Test_command(t *testing.T) {
 		stepLocalRefs:     {"git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(refname)", "refs/remotes/origin/"},
 		stepLocalContains: {"git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", "refs/remotes/origin/"},
 		stepLocalIgnored:  {"git", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--others", "--ignored", "--exclude-standard"},
+		// VPC BPA を取り込み直す入口の段。 v1.0.0 で削除: #141
+		stepBPADescribe:  {"aws", "ec2", "describe-vpc-block-public-access-options", "--output", "json"},
+		stepBPAStateList: {"terraform", "state", "list"},
+		stepBPAStateRm:   {"terraform", "state", "rm"},
+		stepBPAImport:    {"terraform", "import"},
+		stepBPAShow:      {"terraform", "show", "-json", "-no-color"},
 	} {
 		t.Run(step, func(t *testing.T) {
 			t.Parallel()

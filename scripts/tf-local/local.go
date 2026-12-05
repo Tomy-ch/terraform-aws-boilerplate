@@ -108,6 +108,19 @@ func command(ctx context.Context, dir string, env []string, step string, operand
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
 	case stepLocalContains:
 		cmd = exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--contains=HEAD", "--format=%(refname)", originRefPrefix)
+	// VPC BPA を取り込み直す入口の段。region は AWS_REGION で、address と import の ID は TF_CLI_ARGS_state_rm と
+	// TF_CLI_ARGS_import で渡す（bpaCLIArgs）。 v1.0.0 で削除: #141
+	case stepBPADescribe:
+		cmd = exec.CommandContext(ctx, "aws", "ec2", "describe-vpc-block-public-access-options", "--output", "json")
+	case stepBPAStateList:
+		cmd = exec.CommandContext(ctx, "terraform", "state", "list")
+	case stepBPAStateRm:
+		cmd = exec.CommandContext(ctx, "terraform", "state", "rm")
+	case stepBPAImport:
+		// terraform は TF_CLI_ARGS_import をサブコマンドの直後へ差し込むので、option も値の側に置く。
+		cmd = exec.CommandContext(ctx, "terraform", "import")
+	case stepBPAShow:
+		cmd = exec.CommandContext(ctx, "terraform", "show", "-json", "-no-color")
 	default:
 		cmd = exec.CommandContext(ctx, "terraform", "plan", "-lock=false", "-input=false", "-no-color")
 	}

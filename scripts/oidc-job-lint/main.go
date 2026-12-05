@@ -29,6 +29,19 @@
 //     step の env: は拒否の step と入口が読む名前（stepEnvKeys）に限り、run: を持つ step は資格情報より前の
 //     役割の拒否の step・資格情報を取る step・CI の入口に限る —— どれも
 //     入口を実行させないか、道具を替えるか、失敗を成功として報告させる
+//   - workflow は YAML の構造でも読み、行で読む検査が読む形と一致することを確かめる（checkCanonical）。キーは
+//     どこでも、デコードした名前と字面が同じ素の名前で、同じ mapping に2つ置かない。素の値は同じ行で終え（列の要素とフロー形式の中の値も）、引用符の
+//     値は同じ行で閉じる。workflow・job・step・step の env: と with: の直下のキーは決まった桁に置き、その直下の値の
+//     ブロックスカラーは step の run: と job の if: に限り、job の中のより深い値（step の env: と with: の下を除く）には
+//     置かない。フロー形式の mapping と列は1行に収め、workflow・job・step の直下のキーは小文字で書く。step は `      - ` で始め、行の検査と YAML とで step の
+//     始まりが一致する。BOM・CR・NEL・LS・PS と2つ目の文書を置かない —— これが無いと、YAML と GitHub が if: や
+//     run: と読むキーや、続きの行に書いた値や、引用符の中の step を、行の検査は違う形に読む
+//   - 拒否の step（refuse-untrusted・refuse-stale）は YAML の構造で読む。run: の値は literal の block scalar
+//     （`run: |`）で、決まった形の行だけから成る（refuse-untrusted は untrustedCompares と untrustedOptional、sandbox は
+//     Pull Request を開いた主体の比較も要る。refuse-stale は staleLines の並び、drift の job の refuse-off-default は offDefaultLines の並び）。env: はちょうど1つの mapping で、
+//     比べる値の出所（refusalEnv）の名前と文字列の値をちょうど1つずつ持ち、ほかには ACCOUNT_ID の secret だけを持つ。
+//     step のキーは name・id・env・run だけ（refusalKeys）で、CR を含む行を持たない —— 行で読むと、ほかのキーの値や
+//     別の mapping に書いた行を env: と取り違え、エスケープや明示のキーで書いた if: を見落とす
 //   - plan の job は、workflow の起動が workflow_call だけか、deploy-gate.yaml の pull_request だけで、id が refuse-untrusted で if: と continue-on-error: を持たない step を
 //     資格情報の取得より前に置き（ADR-0602 決定14）、terraform を `make ci-plan-*` でだけ、ちょうど1回走らせる
 //     （lock を取らない経路。ADR-0604 決定8）。資格情報を取った後で plan の入口より前に
@@ -54,6 +67,16 @@
 //     1回走らせ、同じ workflow に他の CI の入口を持つ job を置かない。environment と concurrency の group は
 //     字面で書き、`make ci-hold-<env>-<root>` に対して `make ci-apply-<env>-<root>` を走らせるただ1つの apply の job の
 //     environment と、字面の group に一致する —— 同じ group なので apply と並んで lock を奪い合わない（ADR-0604 決定8）
+//   - 検証の器の env（branches.json の validation）の apply の job（sandbox の apply の job。environment の deploy_from が
+//     pull-requests）は、上の apply の job の規則の代わりに checkSandboxApply の規則を受ける。起動は pull_request だけで、
+//     branches は印 `# branch-set: deploy-env` の一覧に限り、workflow 全体に字面の group の cancel-in-progress: false の
+//     concurrency を1つ置いて job には置かず、資格情報の前に refuse-untrusted と refuse-stale の step を置き（refuse-stale は
+//     Pull Request の head の branch の先頭と head の commit を比べる）、needs に検出・順序・層・root の検査と、base の
+//     commit で make deploy-source-check を走らせる job を持ち、if: は印 `# branch-set: lines` で head の branch を線に
+//     限り、apply する木を Pull Request の head の commit で checkout し、同じ workflow に revert-plan を置かない。名前
+//     （CI_ENV が validation の env）と種類（pull-requests）の片方だけを満たす apply の job と、pull-requests の
+//     environment を使う apply でない job は違反にする（ADR-0601 決定3・4、ADR-0602 決定14）。検証の器の env の lock の
+//     解除の job は deploy_from が deploy-env-branches の environment を使い、その environment はほかの job が使わない
 //   - plan と apply と lock を残す job は lock の解除の role を取らない —— lock file を消す権限は lock の解除の job だけが持つ
 //   - drift の job（`make ci-drift-*` を持つ job。ADR-0601 決定12）は、plan の role を取り、workflow の起動が schedule と
 //     入力の無い workflow_dispatch だけで、id が refuse-off-default で if: と continue-on-error: を持たない step を資格情報より
@@ -84,6 +107,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -96,12 +120,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/harden"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -115,6 +142,16 @@ const (
 	// の検査）。線の Pull Request の plan は、gate が workflow_call で呼ぶ workflow が持つ。
 	deployGateFile    = "deploy-gate.yaml"
 	eventWorkflowCall = "workflow_call"
+	// deployFromPullRequests は、Pull Request の ref だけを許す environment の種類（repo-settings の宣言の値）。
+	deployFromPullRequests = "pull-requests"
+	// deployFromDeployEnvBranches は、env を持つデプロイブランチだけを許す environment の種類。検証の器の env の
+	// lock の解除の job だけが使う（ADR-0602 決定14）。
+	deployFromDeployEnvBranches = "deploy-env-branches"
+	revertPlanJob               = "revert-plan"
+	// sandboxHeadSHA と sandboxBaseSHA は、sandbox の apply の workflow が checkout する commit。apply する木は Pull
+	// Request の head、make deploy-source-check の検査のコードと宣言は base のものを使う（ADR-0601 決定6、ADR-0603 決定31）。
+	sandboxHeadSHA = "${{ github.event.pull_request.head.sha }}"
+	sandboxBaseSHA = "${{ github.event.pull_request.base.sha }}"
 )
 
 var (
@@ -159,6 +196,7 @@ var (
 	orderCheck  = makeRun(`resource-order-check`)
 	layerCheck  = makeRun(`layer-check`)
 	rootCheck   = makeRun(`root-check`)
+	sourceCheck = makeRun(`deploy-source-check`)
 	// 論理和と否定は、status の関数（workflow.StatusFunc）と同じく、検出の失敗を越えて job を走らせうる。!= は比較なので除く。
 	orNot     = regexp.MustCompile(`\|\||!(?:[^=]|$)`)
 	pushPaths = regexp.MustCompile(`^\s+["']?paths(?:-ignore)?["']?[ \t]*:`)
@@ -180,9 +218,40 @@ var (
 	// restCall は REST API を呼ぶ道具と、その host を指す名前。refuse-stale はブランチの先頭を REST ではなく git で
 	// 取る。字面を見るだけで、別の道具や組み立てた URL からの呼び出しまでは見えない。
 	restCall = regexp.MustCompile("(?:^|[\\s;&|(/\"'$`{=:\\-\\\\])(?:gh|curl|wget)(?:[\\s;&|)\"'`}\\\\]|$)|\\bapi\\.github\\.com\\b|\\bGITHUB_(?:API|GRAPHQL)_URL\\b|\\bgithub-script\\b|\\boctokit\\b")
-	// lsRemote と staleCompare は refuse-stale の中身。先頭を git ls-remote で head に取り、run の commit と違えば exit 1 する。
-	lsRemote     = regexp.MustCompile(`\bhead=\$\(git\s(?:.*\s)?ls-remote\s`)
-	staleCompare = regexp.MustCompile(`\btest\s+"\$SHA"\s+=\s+"\$head"\s*\|\|\s*(?:\{[^}]*;\s*)?exit\s+1\b`)
+	// refusalFail は拒否の行の終わり。exit 1 するか、引用符の中に置換と逆引用符と逆斜線を持たない echo の後で exit 1 する。
+	// echoText は、拒否の失敗の echo の引数。引用符の中に置換・逆引用符・逆斜線を持たない。
+	echoText    = `"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*"`
+	refusalFail = `\|\|\s*(?:exit\s+1|\{\s+echo\s+` + echoText + `\s*;\s*exit\s+1\s*;\s*\})`
+	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。fork（head の
+	// repository の id）と起動した主体の Dependabot を比べ、当たれば失敗する。sandbox は Pull Request を開いた主体も
+	// 比べる（checkSandboxRefusal）。
+	untrustedCompares = []*regexp.Regexp{refusalLine(`test "$HEAD_REPO_ID" = "$REPO_ID"`), refusalLine(`test "$ACTOR" != "dependabot[bot]"`)}
+	untrustedAuthor   = refusalLine(`test "$AUTHOR" != "dependabot[bot]"`)
+	untrustedOptional = []*regexp.Regexp{untrustedAuthor, accountRefusal}
+	accountRefusal    = refusalLine(`test -n "$ACCOUNT_ID"`)
+	// staleLines は refuse-stale の run: の行の並び。ブランチの先頭を git ls-remote で1つに決めて head に取り、run の
+	// commit と違えば失敗する。行を継ぐ3行は1つの文なので、並びごと一致させる。
+	staleLines = []*regexp.Regexp{
+		bodyLine(`auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)`),
+		refusalLine(`test -n "$auth"`),
+		bodyLine(`echo "::add-mask::$auth"`),
+		bodyLine(`head=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote "https://github.com/$REPO.git" "refs/heads/$REF" \`),
+		bodyLine(`| awk -v ref="refs/heads/$REF" '$2 == ref { n++; sha = $1 } END { if (n != 1) exit 1; print sha }') \`),
+		refusalLine(""),
+		refusalLine(`test "$SHA" = "$head"`),
+	}
+	// offDefaultLines は refuse-off-default の run: の行の並び。起動を schedule と workflow_dispatch に限り、デフォルト
+	// ブランチを git ls-remote --symref で1つに決めて、起動した ref と違えば失敗する。
+	offDefaultLines = []*regexp.Regexp{
+		regexp.MustCompile(`^\s*` + regexp.QuoteMeta(`case "$GITHUB_EVENT_NAME" in schedule | workflow_dispatch) ;; *) echo `) + echoText + regexp.QuoteMeta(`; exit 1 ;; esac`) + `$`),
+		bodyLine(`auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)`),
+		refusalLine(`test -n "$auth"`),
+		bodyLine(`echo "::add-mask::$auth"`),
+		bodyLine(`default=$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" ls-remote --symref "https://github.com/$REPO.git" HEAD \`),
+		bodyLine(`| awk '$1 == "ref:" && $3 == "HEAD" { n++; ref = $2 } END { if (n != 1) exit 1; print ref }') \`),
+		refusalLine(""),
+		refusalLine(`test "$REF" = "$default"`),
+	}
 	// アンカーとエイリアスは、別の場所に書いた値をこの行へ持ち込む。行ごとの読み方では追えない。
 	yamlAlias     = regexp.MustCompile(`(?:^|[:\-][ \t]+)[&*][A-Za-z0-9_-]+(?:[ \t]|$)|<<[ \t]*:`)
 	envAt         = regexp.MustCompile(`^["']?env["']?[ \t]*:`)
@@ -203,27 +272,39 @@ var (
 	stepIf        = regexp.MustCompile(`^ {6}(?:- | {2})["']?if["']?[ \t]*:`)
 	stepContinue  = regexp.MustCompile(`^ {6}(?:- | {2})["']?continue-on-error["']?[ \t]*:`)
 	stepUses      = regexp.MustCompile(`^ {6}(?:- | {2})uses:`)
-	anyUses       = regexp.MustCompile(`^\s+(?:-\s*)?["']?uses["']?\s*:|^\s+-?\s*\{[^}]*\buses\s*:`)
-	checkoutUses  = regexp.MustCompile(`^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
+	anyUses       = regexp.MustCompile(`(?i)^\s+(?:-\s*)?["']?uses["']?\s*:|^\s+-?\s*\{[^}]*\buses\s*:`)
+	checkoutUses  = regexp.MustCompile(`(?i)^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
 	noPersist     = regexp.MustCompile(`^ {10}persist-credentials:[ \t]*["']?false["']?[ \t]*(?:#.*)?$`)
 	commentLine   = regexp.MustCompile(`^\s*#`)
+	// trailingComment は、素の値の後ろのコメント。素の値は空白の後の # を持たない。
+	trailingComment = regexp.MustCompile(`[ \t]+#.*$`)
+	// prBranches と branchesIgnore は、on.pull_request の branches と branches-ignore のキーの行。
+	prBranches     = regexp.MustCompile(`^ {4}["']?branches["']?[ \t]*:`)
+	branchesIgnore = regexp.MustCompile(`^ {4}["']?branches-ignore["']?[ \t]*:`)
+	// shaRef は、actions/checkout の with: の ref: の値。
+	shaRef        = regexp.MustCompile(`^ {10}ref:[ \t]*["']?(\$\{\{[^}]*\}\})["']?[ \t]*(?:#.*)?$`)
 	localWorkflow = regexp.MustCompile(`^\./\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$`)
 )
 
 // stepEnvKeys は、資格情報を取る job の step が env: に置いてよい名前です。拒否の step が読む値と、
 // 入口が読む値に限る。ほかの名前を拒む理由は scripts/README.md の oidc-job-lint の行が持つ。
-var stepEnvKeys = []string{"GH_TOKEN", "REPO", "REF", "SHA", "ACCOUNT_ID", "HEAD_REPO_ID", "REPO_ID", "ACTOR", "CI_ACCOUNT_ID", "CI_PR"}
+var stepEnvKeys = []string{"GH_TOKEN", "REPO", "REF", "SHA", "ACCOUNT_ID", "HEAD_REPO_ID", "REPO_ID", "ACTOR", "AUTHOR", "CI_ACCOUNT_ID", "CI_PR"}
+
+// sourceEnvKeys は、make deploy-source-check を走らせる job の step が env: に置ける名前。入口が読む値に限る。
+var sourceEnvKeys = []string{"BASE_REF", "BASE_SHA", "HEAD_SHA", "DEFAULT_BRANCH"}
 
 var (
 	errNoTarget    = xerrors.New("OIDC で role を assume する job が1つもありません")
 	errKindMissing = xerrors.New("規則で名指す種別が lib/cientry の登録簿にありません")
 	errViolations  = xerrors.New("違反があります")
 	errEnvDecl     = xerrors.New("environments.json を読めません")
+	errStepShape   = xerrors.New("step が `- ` の1つの mapping ではありません")
+	errStepCR      = xerrors.New("step の行に CR があります。行の検査と YAML の読みとで行の切れ目が違います")
 )
 
 func main() {
 	log.SetFlags(0)
-	if err := run(defaultWorkflowsDir, defaultEnvironmentsFile, checksdecl.File, defaultRootsDir, os.Stdout); err != nil {
+	if err := run(defaultWorkflowsDir, defaultEnvironmentsFile, checksdecl.File, branchdecl.File, defaultRootsDir, os.Stdout); err != nil {
 		if xerrors.Is(err, errNoTarget) || xerrors.Is(err, checksdecl.ErrNoChecks) {
 			log.Printf("❌ oidc-job-lint: %v", err)
 			os.Exit(2)
@@ -233,10 +314,19 @@ func main() {
 }
 
 // run は dir の workflow を検査します。checksFile は検査の宣言で、required: true の検査の workflow を Pull Request の
-// 必須検査の workflow とする。rootsDir が空でなければ、その下の root ごとに CI の経路があることも見る。
-func run(dir, envFile, checksFile, rootsDir string, out io.Writer) error {
+// 必須検査の workflow とする。branchesFile は分岐の宣言で、validation が名指す検証の器の env を読む。rootsDir が
+// 空でなければ、その下の root ごとに CI の経路があることも見る。
+func run(dir, envFile, checksFile, branchesFile, rootsDir string, out io.Writer) error {
 	envs, err := readEnvironments(envFile)
 	if err != nil {
+		return err
+	}
+	b, err := branchdecl.Read(branchesFile)
+	if err != nil {
+		return err
+	}
+	envs.validation = b.ValidationEnv()
+	if envs.download, err = gomodules.ReadBeside(dir); err != nil {
 		return err
 	}
 	raw, err := os.ReadFile(filepath.Clean(checksFile))
@@ -288,7 +378,7 @@ func run(dir, envFile, checksFile, rootsDir string, out io.Writer) error {
 		n, f := check(p, string(raw), envs)
 		targets += n
 		findings = append(findings, f...)
-		_, f = checkRevertWiring(p, string(raw))
+		_, f = checkRevertWiring(p, string(raw), envs)
 		findings = append(findings, f...)
 		_, f = checkDriftWiring(p, string(raw))
 		findings = append(findings, f...)
@@ -322,7 +412,7 @@ func run(dir, envFile, checksFile, rootsDir string, out io.Writer) error {
 	// root が1つも無いときも、違反を先に出してから errNoTarget を返す（targets == 0 と同じ順序）。
 	var noRoots error
 	if rootsDir != "" {
-		n, f, err := checkRootCoverage(rootsDir, sources)
+		n, f, err := checkRootCoverage(rootsDir, envs.validation, sources)
 		roots = n
 		switch {
 		case xerrors.Is(err, errNoTarget):
@@ -433,39 +523,55 @@ func checkPullRequestGate(dir string, records []groupRecord, found int, g gate) 
 	return []lintreport.Finding{{File: dir, Line: 1, Message: fmt.Sprintf("gate が呼ぶ required の検査の workflow の job に、%s を走らせるものがありません。apply の job が待つ%sを、merge の前の必須検査にも置いてください", g.check, g.noun)}}
 }
 
-// readEnvironments は、宣言された environment の名前を返します。0件の宣言は、どの job の environment も
-// 宣言に無いと判定させてしまうので、読めないのと同じに扱います。
-func readEnvironments(path string) ([]string, error) {
+// environments は、宣言された environment の名前と deploy_from と、分岐の宣言が名指す検証の器の env（無ければ空）と、
+// 出所の検査の job が置ける go-modules の download の step の正本（[gate] の inline）。
+type environments struct {
+	names      []string
+	deployFrom map[string]string
+	validation string
+	download   gomodules.Download
+}
+
+// readEnvironments は、宣言された environment の名前と deploy_from を返します。検証の器の env は読まない（run が
+// 分岐の宣言から入れる）。0件の宣言は、どの job の environment も宣言に無いと判定させてしまうので、読めないのと
+// 同じに扱います。
+func readEnvironments(path string) (environments, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return nil, xerrors.Wrapf(errEnvDecl, "%s: %v", path, err)
+		return environments{}, xerrors.Wrapf(errEnvDecl, "%s: %v", path, err)
 	}
 	var decl []struct {
-		Name string `json:"name"`
+		Name       string `json:"name"`
+		DeployFrom string `json:"deploy_from"`
 	}
 	if err := json.Unmarshal(raw, &decl); err != nil {
-		return nil, xerrors.Wrapf(errEnvDecl, "%s: %v", path, err)
+		return environments{}, xerrors.Wrapf(errEnvDecl, "%s: %v", path, err)
 	}
-	names := make([]string, 0, len(decl))
+	out := environments{names: make([]string, 0, len(decl)), deployFrom: map[string]string{}}
 	for _, d := range decl {
 		if d.Name != "" {
-			names = append(names, d.Name)
+			out.names = append(out.names, d.Name)
+			out.deployFrom[d.Name] = d.DeployFrom
 		}
 	}
-	if len(names) == 0 {
-		return nil, xerrors.Wrapf(errEnvDecl, "%s: environment が1つもありません", path)
+	if len(out.names) == 0 {
+		return environments{}, xerrors.Wrapf(errEnvDecl, "%s: environment が1つもありません", path)
 	}
-	return names, nil
+	return out, nil
 }
 
 // check は1つの workflow を検査し、対象の job の数と違反を返します。
-func check(file, source string, envs []string) (int, []lintreport.Finding) {
+func check(file, source string, envs environments) (int, []lintreport.Finding) {
 	var findings []lintreport.Finding
 	for i, text := range strings.Split(source, "\n") {
 		if !commentLine.MatchString(text) && longKey.MatchString(text) {
 			findings = append(findings, lintreport.Finding{File: file, Line: i + 1,
 				Message: "長期のアクセスキーを参照しています。OIDC で role を assume してください（ADR-0602 決定12）"})
 		}
+	}
+	for _, f := range checkCanonical(source) {
+		f.File = file
+		findings = append(findings, f)
 	}
 	split := workflow.SplitJobs(source)
 	// attributed は、token を得うる行のうち、下で job か workflow 全体の permissions として読めた行の数。
@@ -483,7 +589,7 @@ func check(file, source string, envs []string) (int, []lintreport.Finding) {
 		}
 	}
 	on, onLine := triggers(split.Preamble)
-	w := workflowInfo{file: file, on: on, onLine: onLine, preamble: split.Preamble, jobs: split.Jobs}
+	w := workflowInfo{file: file, on: on, onLine: onLine, preamble: split.Preamble, jobs: split.Jobs, envs: envs}
 	targets := 0
 	// entries は、CI の入口の行のうち、job の行として読めた行の数。
 	entries := 0
@@ -596,9 +702,10 @@ type workflowInfo struct {
 	onLine   int
 	preamble []workflow.Line
 	jobs     []workflow.Job
+	envs     environments
 }
 
-func checkJob(file string, job workflow.Job, permissions, envs []string, w workflowInfo) []lintreport.Finding {
+func checkJob(file string, job workflow.Job, permissions []string, envs environments, w workflowInfo) []lintreport.Finding {
 	finding := func(line int, format string, args ...any) lintreport.Finding {
 		return lintreport.Finding{File: file, Line: line, Message: fmt.Sprintf("job %s: ", job.ID) + fmt.Sprintf(format, args...)}
 	}
@@ -614,7 +721,7 @@ func checkJob(file string, job workflow.Job, permissions, envs []string, w workf
 	switch {
 	case env == "":
 		findings = append(findings, finding(job.Number, "environment を字面で宣言してください。role の信頼条件は environment の名前で job を限ります（ADR-0602 決定14）"))
-	case !slices.Contains(envs, env):
+	case !slices.Contains(envs.names, env):
 		findings = append(findings, finding(envLine, "environment %s が environments.json にありません", env))
 	}
 
@@ -640,9 +747,20 @@ func checkJob(file string, job workflow.Job, permissions, envs []string, w workf
 		findings = append(findings, finding(cred.Number, "environment %s と、取る role の %s-%s が一致しません", env, e[1], role))
 	}
 	kind := jobKind(job, role)
+	named, pullRequests := sandboxEnv(job, cred, envs)
+	switch {
+	case pullRequests && kind != cientry.Apply:
+		findings = append(findings, finding(envLine, "environment %s は Pull Request の ref だけを許す（deploy_from が %s）ので、apply の job のほかは使えません", env, deployFromPullRequests))
+	case kind == cientry.Apply && named != pullRequests:
+		findings = append(findings, finding(envLine, "検証の器の env（branches.json の validation）の apply の job は deploy_from が %s の environment を使い、その environment は検証の器の env の apply の job だけが使ってください（environment %s）", deployFromPullRequests, env))
+	}
+	if deployEnvBranches := env != "" && envs.deployFrom[env] == deployFromDeployEnvBranches; deployEnvBranches != (kind == cientry.Unlock && named) {
+		findings = append(findings, finding(envLine, "検証の器の env の lock の解除の job は deploy_from が %s の environment を使い、その environment は検証の器の env の lock の解除の job だけが使ってください（environment %s）。検証の器の env はデプロイブランチを持たないので、env を持つデプロイブランチから外します", deployFromDeployEnvBranches, env))
+	}
+	sandbox := kind == cientry.Apply && named && pullRequests
 	findings = append(findings, checkRole(job, cred, role, kind, finding)...)
 	findings = append(findings, checkSteps(job, cred, finding)...)
-	findings = append(findings, checkDetection(job, w.jobs, finding)...)
+	findings = append(findings, checkDetection(job, w.jobs, sandbox, envs.download, finding)...)
 	refusal := refuseStale
 	switch kind {
 	case cientry.Plan:
@@ -662,7 +780,20 @@ func checkJob(file string, job workflow.Job, permissions, envs []string, w workf
 	case cientry.Plan:
 		return append(findings, checkPlan(job, cred, w, finding)...)
 	}
+	if sandbox {
+		return append(findings, checkSandboxApply(job, cred, w, finding)...)
+	}
 	return append(findings, checkApply(job, cred, w, finding)...)
+}
+
+// sandboxEnv は、資格情報 cred の CI_ENV が検証の器の env（envs の validation）か（named）と、job の environment の
+// deploy_from が pull-requests か（pullRequests）を返します。
+func sandboxEnv(job workflow.Job, cred workflow.Line, envs environments) (named, pullRequests bool) {
+	if m := ciEnv.FindStringSubmatch(cred.Text); m != nil && envs.validation != "" && m[1] == envs.validation {
+		named = true
+	}
+	env, _ := environment(job)
+	return named, env != "" && envs.deployFrom[env] == deployFromPullRequests
 }
 
 // jobKind は、資格情報を取る job の種別を、走らせる入口と取る role から決めます。lock の解除の入口を先に、
@@ -688,6 +819,7 @@ func checkPlan(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		findings = append(findings, finding(w.onLine, "plan の job を持つ workflow の起動は、workflow_call だけか、%s の pull_request だけにしてください（%s）", deployGateFile, strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseUntrusted, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseUntrusted, false, finding)...)
 	findings = append(findings, checkDenied(job, cred, cientry.Plan, finding)...)
 	return append(findings, checkTerraform(job, cientry.Plan, finding)...)
 }
@@ -847,7 +979,669 @@ func checkApply(job workflow.Job, cred workflow.Line, w workflowInfo, finding fu
 	}
 	findings = append(findings, checkUpstream(job, w.jobs, finding)...)
 	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseStale, false, finding)...)
 	return append(findings, checkTerraform(job, cientry.Apply, finding)...)
+}
+
+// checkSandboxApply は、sandbox の apply の job（検証の器の env の apply の job。checkJob が名前と種類の両方で決める）を、
+// checkApply の代わりに検査します（ADR-0601 決定3・4・6、ADR-0602 決定14、ADR-0603 決定33）。起動は env を持つ
+// デプロイブランチへの Pull Request だけで、head の branch を線に限り、Pull Request の head の commit を当てる。
+// 実行中の apply を取り消さず、2つの root を別々に押し出さないよう、concurrency は workflow 全体の1つに置く。
+func checkSandboxApply(job workflow.Job, cred workflow.Line, w workflowInfo, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	if keys := triggerNames(w.on); !slices.Equal(keys, []string{cientry.EventPullRequest}) {
+		findings = append(findings, finding(w.onLine, "sandbox の apply の job を持つ workflow の起動は pull_request だけにしてください（%s）。ほかの起動は Pull Request の木を当てません", strings.Join(keys, ", ")))
+	}
+	marked := false
+	for _, l := range w.on[cientry.EventPullRequest] {
+		code, comment := workflow.StripComment(l.Text)
+		switch {
+		case pushPaths.MatchString(code) || branchesIgnore.MatchString(code):
+			findings = append(findings, finding(l.Number, "sandbox の apply の workflow の pull_request に paths と branches-ignore を置かないでください。起動しなかった run は required の context を報告しません"))
+		case prBranches.MatchString(code):
+			m := workflow.SetMarker.FindStringSubmatch(comment)
+			if m == nil || m[1] != workflow.SetDeployEnv {
+				findings = append(findings, finding(l.Number, "sandbox の apply の workflow の pull_request の branches は、印 `# branch-set: %s` で branches.json から生成してください", workflow.SetDeployEnv))
+			}
+			marked = true
+		}
+	}
+	if !marked {
+		findings = append(findings, finding(w.onLine, "sandbox の apply の workflow の pull_request に、印 `# branch-set: %s` の branches を置いてください。env を持つデプロイブランチへの Pull Request だけで起動します", workflow.SetDeployEnv))
+	}
+	if hasConcurrency(job.Lines, "    ") {
+		findings = append(findings, finding(job.Number, "sandbox の apply の job に concurrency を置かないでください。identity root と workload root が別々に押し出されます"))
+	}
+	if !hasConcurrency(w.preamble, "") || !cancelsNothing(w.preamble, "") || !isLiteral(concurrencyGroup(w.preamble, "")) {
+		findings = append(findings, finding(job.Number, "sandbox の apply の workflow 全体に、字面の group で cancel-in-progress: false の concurrency を置いてください。実行中の apply を取り消さず、同時に2つの Pull Request の木を当てません"))
+	}
+	for _, g := range append([]gate{sourceGate}, applyGates...) {
+		findings = append(findings, checkApplyGate(job, w.jobs, g, finding)...)
+	}
+	findings = append(findings, checkUpstream(job, w.jobs, finding)...)
+	findings = append(findings, checkRefusal(job, cred, refuseUntrusted, finding)...)
+	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkSandboxRefusal(job, finding)...)
+	findings = append(findings, checkSandboxIf(job, finding)...)
+	findings = append(findings, checkSandboxCheckout(job, w.jobs, finding)...)
+	if i := slices.IndexFunc(w.jobs, func(j workflow.Job) bool { return j.ID == revertPlanJob }); i >= 0 {
+		findings = append(findings, finding(w.jobs[i].Number, "sandbox の apply の workflow に %s を置かないでください。sandbox には戻す先のデプロイブランチがありません", revertPlanJob))
+	}
+	return append(findings, checkTerraform(job, cientry.Apply, finding)...)
+}
+
+// checkSandboxRefusal は、sandbox の apply の job の拒否の step が、Pull Request の payload の値を見ることを検査します。
+// refuse-untrusted は fork（head の repository の id）と、起動した主体と Pull Request を開いた主体の両方の Dependabot を、
+// refuse-stale は Pull Request の head の commit と head の branch の先頭を比べる。
+func checkSandboxRefusal(job workflow.Job, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	findings := checkRefusalContent(job, refuseUntrusted, true, finding)
+	return append(findings, checkRefusalContent(job, refuseStale, true, finding)...)
+}
+
+// refusalEnv は、拒否の step の env: に置く行です。拒否の run: は env: の値を比べるので、値の出所を字面で決める ——
+// 値を消すか同じ値にすれば、比較は "" = "" で通る。sandbox は Pull Request の payload の値で拒む。
+func refusalEnv(id string, sandbox bool) []string {
+	if id == refuseUntrusted {
+		env := []string{"HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}", "REPO_ID: ${{ github.repository_id }}", "ACTOR: ${{ github.actor }}"}
+		if sandbox {
+			env = append(env, "AUTHOR: ${{ github.event.pull_request.user.login }}")
+		}
+		return env
+	}
+	if id == refuseOffDefault {
+		return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref }}"}
+	}
+	if sandbox {
+		return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.head_ref }}", "SHA: " + sandboxHeadSHA}
+	}
+	return []string{"GH_TOKEN: ${{ github.token }}", "REPO: ${{ github.repository }}", "REF: ${{ github.ref_name }}", "SHA: ${{ github.sha }}"}
+}
+
+// checkRefusalContent は、job の id の拒否の step それぞれを YAML の構造で読み（[readStep]）、env: をちょうど1つ持ち、
+// その mapping に [refusalEnv] の名前と文字列の値をちょうど1つずつ持つことを検査し、refuse-untrusted なら本文も [checkUntrustedBody] で検査します。
+// refuse-stale の本文と、step の有無と位置は checkRefusal が見る。
+func checkRefusalContent(job workflow.Job, id string, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	for _, step := range workflow.SplitSteps(job) {
+		if !hasStepID(step, id) {
+			continue
+		}
+		read, err := readStep(step)
+		if err != nil {
+			findings = append(findings, finding(step.Number, "step %s を YAML として読めません（%v）。拒否の step は YAML の構造で検査します", id, err))
+			continue
+		}
+		findings = append(findings, checkRefusalKeys(read, step, id, finding)...)
+		envs := read.values("env")
+		if len(envs) != 1 {
+			findings = append(findings, finding(step.Number, "step %s に、env: をちょうど1つ置いてください（%d 件）。拒否の run: は env: の値を比べます", id, len(envs)))
+		}
+		values := map[string][]string{}
+		for _, env := range envs {
+			if env.Kind != yaml.MappingNode {
+				continue
+			}
+			for i := 0; i+1 < len(env.Content); i += 2 {
+				k, v := env.Content[i], env.Content[i+1]
+				if k.Kind != yaml.ScalarNode {
+					continue
+				}
+				value := "（文字列として読めない値）"
+				if v.Kind == yaml.ScalarNode && v.Tag == "!!str" {
+					value = v.Value
+				}
+				values[k.Value] = append(values[k.Value], k.Value+": "+value)
+				if !slices.ContainsFunc(append(refusalEnv(id, sandbox), refusalAccountEnv), func(w string) bool { return strings.HasPrefix(w, k.Value+": ") }) {
+					findings = append(findings, finding(read.line(k), "step %s の env: に置けるのは、比べる値と ACCOUNT_ID だけです（%s）。ほかの名前は BASH_FUNC_* や BASH_ENV のようにシェルを替えます", id, k.Value))
+				}
+			}
+		}
+		if accounts := values["ACCOUNT_ID"]; len(accounts) > 0 && !slices.Equal(accounts, []string{refusalAccountEnv}) {
+			findings = append(findings, finding(step.Number, "step %s の env: の ACCOUNT_ID は `%s` の1つにしてください", id, refusalAccountEnv))
+		}
+		for _, want := range refusalEnv(id, sandbox) {
+			key, _, _ := strings.Cut(want, ":")
+			if !slices.Equal(values[key], []string{want}) {
+				findings = append(findings, finding(step.Number, "step %s の env: に `%s` をちょうど1つ、文字列の値で置いてください。拒否の run: は env: の値を比べます", id, want))
+			}
+		}
+		if id == refuseUntrusted {
+			findings = append(findings, checkUntrustedBody(step, sandbox, finding)...)
+		}
+	}
+	return findings
+}
+
+// checkUntrustedBody は、refuse-untrusted の step の run: が、HEAD_REPO_ID と REPO_ID が違うとき、ACTOR が
+// dependabot[bot] のときに失敗する行を持ち、ほかに AUTHOR の比較と ACCOUNT_ID の有無の検査の行だけを持つことを
+// 検査します（ADR-0602 決定14）。sandbox は AUTHOR の比較も要る。比較を条件・subshell・文字列・行末のコメントに
+// 包むと拒否が働かないので、行全体で一致させる。コメントと空の行は読まない。
+func checkUntrustedBody(step workflow.Step, sandbox bool, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	findings, body := runBody(step, refuseUntrusted, finding)
+	required := untrustedCompares
+	if sandbox {
+		required = append(slices.Clip(required), untrustedAuthor)
+	}
+	seen := make([]bool, len(required))
+	for _, l := range body {
+		if commentLine.MatchString(l.Text) {
+			continue
+		}
+		matches := func(re *regexp.Regexp) bool { return re.MatchString(l.Text) }
+		if i := slices.IndexFunc(required, matches); i >= 0 {
+			seen[i] = true
+			continue
+		}
+		if !slices.ContainsFunc(untrustedOptional, matches) {
+			findings = append(findings, finding(l.Number, "step %s の run: には、拒否の比較と ACCOUNT_ID の有無の検査のほかを書かないでください。拒否は失敗にします（ADR-0602 決定14）", refuseUntrusted))
+		}
+	}
+	if slices.Contains(seen, false) {
+		want := `test "$HEAD_REPO_ID" = "$REPO_ID"、test "$ACTOR" != "dependabot[bot]"`
+		if sandbox {
+			want += `、test "$AUTHOR" != "dependabot[bot]"`
+		}
+		findings = append(findings, finding(step.Number, "step %s は、%s を1行ずつ書き、|| exit 1 か || { echo \"...\"; exit 1; } で拒んでください", refuseUntrusted, want))
+	}
+	return findings
+}
+
+// runBody は、拒否の step の run: の本文の行を返します。step を YAML として読み（[readStep]）、run: の値の literal
+// block scalar（`|`）の行を、ファイルの行番号を付けて返す。空の行は返さない。`>` と plain scalar は本文を1行に畳み、
+// 畳まれた `exit 1 test ...` の exit は引数が多すぎて抜けないので違反にする。run: が無ければ本文も違反も無い。
+func runBody(step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) ([]lintreport.Finding, []workflow.Line) {
+	read, err := readStep(step)
+	if err != nil {
+		return []lintreport.Finding{finding(step.Number, "step %s を YAML として読めません（%v）。拒否の step は YAML の構造で検査します", id, err)}, nil
+	}
+	runs := read.values("run")
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	var findings []lintreport.Finding
+	if len(runs) > 1 {
+		findings = append(findings, finding(step.Number, "step %s の run: を1つにしてください", id))
+	}
+	run := runs[0]
+	if run.Kind != yaml.ScalarNode || run.Style != yaml.LiteralStyle {
+		return append(findings, finding(read.line(run), "step %s の run: は `run: |` の block scalar で書いてください。`>` と plain scalar は行を1行に畳みます", id)), nil
+	}
+	var body []workflow.Line
+	for i, text := range strings.Split(run.Value, "\n") {
+		if strings.TrimSpace(text) != "" {
+			body = append(body, workflow.Line{Number: read.line(run) + 1 + i, Text: text})
+		}
+	}
+	return findings, body
+}
+
+// canonicalColumn は、行で読む検査が決まった桁で読む mapping のキーの桁（1 始まり）です。workflow の直下、job の
+// 直下、step の直下、step の env: と with: の直下。
+const (
+	topColumn     = 1
+	jobKeyColumn  = 5
+	stepKeyColumn = 9
+	stepSubColumn = 11
+)
+
+// checkCanonical は、workflow を YAML の構造で読み、行で読む検査が読む形と構造が一致することを検査します。キーは
+// どこでも、デコードした名前と字面が同じ素の名前で（エスケープ・引用符・明示のキー・タグ・アンカーを使わない）、
+// 同じ mapping に2つ置かない。workflow・job・step・step の env: と with: の直下のキーは決まった桁に置き、step は
+// `      - ` で始める。行で読む検査は、この形の字面を見る —— 形が違えば、YAML は if: や run: と読むのに行の検査は
+// 読まない。CR と2つ目の文書も落とす。
+func checkCanonical(source string) []lintreport.Finding {
+	finding := func(line int, format string, args ...any) lintreport.Finding {
+		return lintreport.Finding{Line: line, Message: fmt.Sprintf(format, args...)}
+	}
+	if strings.HasPrefix(source, "\ufeff") {
+		return []lintreport.Finding{finding(1, "workflow の先頭に BOM を置かないでください。行の検査は BOM を名前の一部として読みます")}
+	}
+	if i := strings.IndexAny(source, "\r\u0085\u2028\u2029"); i >= 0 {
+		return []lintreport.Finding{finding(strings.Count(source[:i], "\n")+1, "workflow に CR・NEL・LS・PS を置かないでください。行の検査は LF だけで切り、YAML はこれらでも行を切ります")}
+	}
+	dec := yaml.NewDecoder(strings.NewReader(source))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		return []lintreport.Finding{finding(1, "workflow を YAML として読めません（%v）", err)}
+	}
+	var extra yaml.Node
+	switch err := dec.Decode(&extra); {
+	case err == nil:
+		return []lintreport.Finding{finding(extra.Line, "workflow に2つ目の文書を置かないでください")}
+	case !errors.Is(err, io.EOF):
+		return []lintreport.Finding{finding(1, "workflow の2つ目の文書を YAML として読めません（%v）", err)}
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return []lintreport.Finding{finding(1, "workflow の最上位が mapping ではありません")}
+	}
+	lines := strings.Split(source, "\n")
+	var findings []lintreport.Finding
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		switch n.Kind {
+		case yaml.SequenceNode:
+			if n.Style&yaml.FlowStyle != 0 && !onOneLine(n, n.Line) {
+				findings = append(findings, finding(n.Line, "フロー形式の列を1行に収めてください。行の検査は続きの行をキーの行と読みます"))
+			}
+			for _, c := range n.Content {
+				if problem := inlineProblem(c, lines); problem != "" {
+					findings = append(findings, finding(c.Line, "列の値は、%s。行の検査は値の最初の行だけを読みます", problem))
+				}
+				walk(c)
+			}
+		case yaml.MappingNode:
+			if n.Style&yaml.FlowStyle != 0 && !onOneLine(n, n.Line) {
+				findings = append(findings, finding(n.Line, "フロー形式の mapping を1行に収めてください。行の検査は続きの行をキーの行と読みます"))
+			}
+			seen := map[string]bool{}
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k, v := n.Content[i], n.Content[i+1]
+				if problem := keyProblem(k, lines); problem != "" {
+					findings = append(findings, finding(k.Line, "キー %q は、%s。行の検査は素の名前を決まった桁で読みます", k.Value, problem))
+				}
+				if n.Style&yaml.FlowStyle != 0 {
+					if problem := inlineProblem(v, lines); problem != "" {
+						findings = append(findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
+					}
+				}
+				if problem := valueProblem(k, v, lines); n.Style&yaml.FlowStyle == 0 && problem != "" {
+					findings = append(findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
+				}
+				if seen[k.Value] {
+					findings = append(findings, finding(k.Line, "同じ mapping にキー %q を2つ置かないでください", k.Value))
+				}
+				seen[k.Value] = true
+				walk(v)
+			}
+		}
+	}
+	top := doc.Content[0]
+	starts := map[string][]int{}
+	var ids []string
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		k, v := top.Content[i], top.Content[i+1]
+		if k.Value != "jobs" || v.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(v.Content); j += 2 {
+			id, job := v.Content[j].Value, v.Content[j+1]
+			if job.Kind != yaml.MappingNode {
+				continue
+			}
+			for m := 0; m+1 < len(job.Content); m += 2 {
+				jk, jv := job.Content[m], job.Content[m+1]
+				if jk.Value != "steps" || jv.Kind != yaml.SequenceNode {
+					continue
+				}
+				for _, step := range jv.Content {
+					if step.Kind == yaml.MappingNode && len(step.Content) > 0 {
+						starts[id] = append(starts[id], step.Content[0].Line)
+					}
+					if step.Kind != yaml.MappingNode || len(step.Content) == 0 {
+						findings = append(findings, finding(step.Line, "step は `      - <キー>: ` の mapping で書いてください"))
+						continue
+					}
+					first := step.Content[0]
+					if first.Line > len(lines) || !strings.HasPrefix(lines[first.Line-1], "      - ") {
+						findings = append(findings, finding(first.Line, "step は `      - <キー>: ` で始めてください。行の検査は step をこの形で切ります"))
+					}
+					for n := 0; n+1 < len(step.Content); n += 2 {
+						sk, sv := step.Content[n], step.Content[n+1]
+						if (sk.Value == "env" || sk.Value == "with") && sv.Kind == yaml.MappingNode {
+							markColumns(sv, stepSubColumn, &findings, finding)
+						}
+					}
+					markColumns(step, stepKeyColumn, &findings, finding)
+				}
+			}
+			markColumns(job, jobKeyColumn, &findings, finding)
+			ids = append(ids, id)
+			for m := 0; m+1 < len(job.Content); m += 2 {
+				jk, jv := job.Content[m], job.Content[m+1]
+				switch {
+				case jk.Value != "steps":
+					if jv.Kind != yaml.ScalarNode {
+						deepBlocks(jv, &findings, finding)
+					}
+				case jv.Kind == yaml.SequenceNode:
+					for _, step := range jv.Content {
+						for n := 0; step.Kind == yaml.MappingNode && n+1 < len(step.Content); n += 2 {
+							if sk, sv := step.Content[n].Value, step.Content[n+1]; sk != "env" && sk != "with" && sv.Kind != yaml.ScalarNode {
+								deepBlocks(sv, &findings, finding)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	markColumns(top, topColumn, &findings, finding)
+	walk(top)
+	split := workflow.SplitJobs(source)
+	var splitIDs []string
+	for _, job := range split.Jobs {
+		splitIDs = append(splitIDs, job.ID)
+	}
+	if !slices.Equal(splitIDs, ids) {
+		findings = append(findings, finding(1, "job を、行の検査は %v、YAML は %v と読みます。行の検査が読む形で書いてください", splitIDs, ids))
+	}
+	for _, job := range split.Jobs {
+		var split []int
+		for _, step := range workflow.SplitSteps(job) {
+			split = append(split, step.Number)
+		}
+		if !slices.Equal(split, starts[job.ID]) {
+			findings = append(findings, finding(job.Number, "job %s の step を、行の検査は %v 行目から、YAML は %v 行目から始まると読みます。行の検査が読む形で書いてください", job.ID, split, starts[job.ID]))
+		}
+	}
+	return findings
+}
+
+// onOneLine は、n とその子孫がすべて line の行に在るかを返します。
+func onOneLine(n *yaml.Node, line int) bool {
+	if n.Line != line {
+		return false
+	}
+	for _, c := range n.Content {
+		if !onOneLine(c, line) {
+			return false
+		}
+	}
+	return true
+}
+
+// deepBlocks は、job の中で、job と step の直下より深い値（step の env: と with: の下を除く）にブロックスカラーが
+// 在れば違反を足します。job の中のブロックスカラーの中身は、決まった桁で読む行の検査に読まれる。
+func deepBlocks(n *yaml.Node, findings *[]lintreport.Finding, finding func(int, string, ...any) lintreport.Finding) {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+			*findings = append(*findings, finding(n.Line, "job の中の深い値をブロックスカラーで書かないでください（step の run:・env:・with: と job の if: のほか）。中身を行の検査が読みます"))
+		}
+	case yaml.MappingNode:
+		for i := 1; i < len(n.Content); i += 2 {
+			deepBlocks(n.Content[i], findings, finding)
+		}
+	case yaml.SequenceNode:
+		for _, c := range n.Content {
+			deepBlocks(c, findings, finding)
+		}
+	}
+}
+
+// markColumns は、n の直下のキーが column の桁に在り、workflow・job・step の直下ならその値が置けるブロックスカラー
+// だけであることを検査します（[blockProblem]）。
+func markColumns(n *yaml.Node, column int, findings *[]lintreport.Finding, finding func(int, string, ...any) lintreport.Finding) {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		if column != stepSubColumn && k.Value != strings.ToLower(k.Value) {
+			*findings = append(*findings, finding(k.Line, "キー %q を小文字で書いてください。行の検査は小文字の名前で読みます", k.Value))
+		}
+		if k.Column != column {
+			*findings = append(*findings, finding(k.Line, "キー %q を %d 桁目に置いてください（%d 桁目）。行の検査は決まった桁で読みます", k.Value, column, k.Column))
+		}
+		if column != stepSubColumn {
+			if problem := blockProblem(k, v, column); problem != "" {
+				*findings = append(*findings, finding(v.Line, "キー %q の値は、%s。行の検査は値の最初の行だけを読みます", k.Value, problem))
+			}
+		}
+	}
+}
+
+// valueProblem は、mapping のキー k の scalar の値 v が、行の検査が読む形でない理由を返します。素の値は同じ行で終わり
+// （続きの行に書いた `|| true` を行の検査は読まない）、引用符の値は同じ行で閉じる（続きの行に書いた `- name:` を行の
+// 検査は step と読む）。空の値とブロックスカラーはここでは問わない（[blockProblem]）。フロー形式の mapping の値は
+// 呼び出し側が問わない —— job・step・env: と with: の直下のフロー形式は桁の検査で落ち、ほかの行の検査はフロー形式を
+// 読めないとして落とすか、決まった行の字面を求める。
+func valueProblem(k, v *yaml.Node, lines []string) string {
+	if v.Kind != yaml.ScalarNode || v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 || v.Tag == "!!null" && v.Value == "" {
+		return ""
+	}
+	if v.Line != k.Line || v.Line < 1 || v.Line > len(lines) {
+		return "キーと同じ行に書いてください"
+	}
+	rest := []rune(lines[v.Line-1])
+	if v.Column < 1 || v.Column > len(rest) {
+		return "キーと同じ行に書いてください"
+	}
+	if v.Anchor != "" || v.Style&yaml.TaggedStyle != 0 {
+		return "タグやアンカーを付けずに書いてください"
+	}
+	if v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		end := quotedEnd(rest[v.Column-1:])
+		if end < 0 {
+			return "引用符を同じ行で閉じてください"
+		}
+		if after := strings.TrimLeft(string(rest[v.Column-1+end:]), " \t"); after != "" && !strings.HasPrefix(after, "#") {
+			return "引用符を同じ行で閉じてください"
+		}
+		return ""
+	}
+	if text := strings.TrimRight(trailingComment.ReplaceAllString(string(rest[v.Column-1:]), ""), " \t"); text != v.Value {
+		return "同じ行で終えてください（続きの行に書かない）"
+	}
+	return ""
+}
+
+// inlineProblem は、列の要素とフロー形式の mapping の値の scalar v が、行の検査が読む形でない理由を返します。値は
+// 始まった行で終える —— 引用符は同じ行で閉じ、素の値は続きの行に書かない。ブロックスカラーと空の値は問わない。
+func inlineProblem(v *yaml.Node, lines []string) string {
+	if v.Kind != yaml.ScalarNode || v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 || v.Tag == "!!null" && v.Value == "" {
+		return ""
+	}
+	if v.Anchor != "" || v.Style&yaml.TaggedStyle != 0 {
+		return "タグやアンカーを付けずに書いてください"
+	}
+	if v.Line < 1 || v.Line > len(lines) || v.Column < 1 || v.Column > len([]rune(lines[v.Line-1])) {
+		return "読める行に書いてください"
+	}
+	rest := []rune(lines[v.Line-1])[v.Column-1:]
+	if v.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0 {
+		if quotedEnd(rest) < 0 {
+			return "引用符を同じ行で閉じてください"
+		}
+		return ""
+	}
+	if !strings.HasPrefix(string(rest), v.Value) {
+		return "同じ行で終えてください（続きの行に書かない）"
+	}
+	return ""
+}
+
+// quotedEnd は、引用符で始まる s の、閉じる引用符の次の位置を返します。閉じなければ -1 を返す。二重引用符は \ の
+// 次の1文字を、一重引用符は ” を、閉じる引用符と読まない。
+func quotedEnd(s []rune) int {
+	if len(s) == 0 {
+		return -1
+	}
+	q := s[0]
+	for i := 1; i < len(s); i++ {
+		switch {
+		case q == '"' && s[i] == '\\':
+			i++
+		case s[i] == q && q == '\'' && i+1 < len(s) && s[i+1] == '\'':
+			i++
+		case s[i] == q:
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// blockProblem は、workflow・job・step の直下のキー k の値 v がブロックスカラーで、そこに置けないときの理由を返します。
+// ブロックスカラーは step の run: と job の if:（jobKey が続きの行を読む）にだけ置ける —— 浅い桁のブロックスカラーの
+// 中身は、決まった桁で読む行の検査（persist-credentials: や ref:）に読まれる。
+func blockProblem(k, v *yaml.Node, column int) string {
+	if v.Kind != yaml.ScalarNode || v.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0 {
+		return ""
+	}
+	if column == stepKeyColumn && k.Value == "run" || column == jobKeyColumn && k.Value == "if" {
+		return ""
+	}
+	return "ブロックスカラーで書かないでください（step の run: と job の if: のほか）"
+}
+
+// keyProblem は、mapping のキー k が素の名前でない理由を返します。素の名前なら空を返す。
+func keyProblem(k *yaml.Node, lines []string) string {
+	switch {
+	case k.Kind != yaml.ScalarNode:
+		return "scalar で書いてください"
+	case k.Style != 0:
+		return "引用符やブロックで書かず、素の名前で書いてください"
+	case k.Anchor != "" || k.Tag != "!!str":
+		return "タグやアンカーを付けずに書いてください"
+	case k.Line < 1 || k.Line > len(lines):
+		return "読める行に書いてください"
+	}
+	line := []rune(lines[k.Line-1])
+	if k.Column < 1 || k.Column > len(line) || !strings.HasPrefix(string(line[k.Column-1:]), k.Value) {
+		return "字面どおりの名前で書いてください（明示のキーとエスケープを使わない）"
+	}
+	rest := strings.TrimLeft(string(line[k.Column-1+len([]rune(k.Value)):]), " \t")
+	if !strings.HasPrefix(rest, ":") {
+		return "名前の直後に : を置いてください"
+	}
+	return ""
+}
+
+// refusalAccountEnv は、拒否の step の env: に置いてよい、比べる値のほかの行です。run: は secret の有無だけを見る。
+const refusalAccountEnv = "ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}"
+
+// refusalKeys は、拒否の step が持てるキーです。if:・continue-on-error: は拒否を skip や成功に替え、shell:・
+// working-directory: は run: の本文を実行させない。ほかのキーも拒否の役に立たない。
+var refusalKeys = []string{"name", "id", "env", "run"}
+
+// checkRefusalKeys は、拒否の step の mapping のキーが [refusalKeys] だけで、id: の値が id であることを、YAML の構造で
+// 検査します。明示のキー（`? if`）・タグ・アンカーを付けたキーも、構造では同じキーとして読む。
+func checkRefusalKeys(read stepNode, step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	for i := 0; i+1 < len(read.mapping.Content); i += 2 {
+		k := read.mapping.Content[i]
+		if k.Kind != yaml.ScalarNode || !slices.Contains(refusalKeys, k.Value) {
+			findings = append(findings, finding(read.line(k), "step %s に置けるキーは %s だけです（%s）。ほかのキーは拒否を skip するか、run: を実行させません（ADR-0602 決定14）", id, strings.Join(refusalKeys, "・"), k.Value))
+		}
+	}
+	if ids := read.values("id"); len(ids) != 1 || ids[0].Kind != yaml.ScalarNode || ids[0].Value != id {
+		findings = append(findings, finding(step.Number, "step %s の id: を、YAML の構造でも %s の1つにしてください", id, id))
+	}
+	return findings
+}
+
+// stepNode は、YAML として読んだ1つの step の mapping と、step の先頭のファイルの行番号です。
+type stepNode struct {
+	mapping *yaml.Node
+	offset  int
+}
+
+// readStep は、step の行を YAML の1つの文書として読み、step の mapping を返します。step は `- ` の1つの項目で
+// なければならない。アンカーとエイリアスは step の外を指せないので、読めないとして落とす。CR を含む行も落とす ——
+// 行は LF だけで切るが、YAML は単独の CR でも行を切る。
+func readStep(step workflow.Step) (stepNode, error) {
+	if len(step.Lines) == 0 {
+		return stepNode{}, errStepShape
+	}
+	texts := make([]string, 0, len(step.Lines))
+	for _, l := range step.Lines {
+		if strings.Contains(l.Text, "\r") {
+			return stepNode{}, errStepCR
+		}
+		texts = append(texts, l.Text)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(strings.Join(texts, "\n")), &doc); err != nil {
+		return stepNode{}, xerrors.Wrap(err, "YAML")
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.SequenceNode || len(doc.Content[0].Content) != 1 || doc.Content[0].Content[0].Kind != yaml.MappingNode {
+		return stepNode{}, errStepShape
+	}
+	return stepNode{mapping: doc.Content[0].Content[0], offset: step.Lines[0].Number - 1}, nil
+}
+
+// values は、step の mapping の key のキーの値を、現れた順にすべて返します。同じキーが2つあれば2つ返す。
+func (n stepNode) values(key string) []*yaml.Node {
+	var vs []*yaml.Node
+	for i := 0; i+1 < len(n.mapping.Content); i += 2 {
+		if k := n.mapping.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+			vs = append(vs, n.mapping.Content[i+1])
+		}
+	}
+	return vs
+}
+
+// line は、node のファイルの行番号です。
+func (n stepNode) line(node *yaml.Node) int {
+	return n.offset + node.Line
+}
+
+// bodyLine は、拒否の run: の、字面がちょうど text の行に当たる正規表現を返します。前の空白だけを許す。
+func bodyLine(text string) *regexp.Regexp {
+	return regexp.MustCompile(`^\s*` + regexp.QuoteMeta(text) + `$`)
+}
+
+// refusalLine は、text の後に [refusalFail] を置いた行に当たる正規表現を返します。text が空なら、前の行を継いだ
+// 失敗だけの行に当たる。
+func refusalLine(text string) *regexp.Regexp {
+	return regexp.MustCompile(`^\s*` + regexp.QuoteMeta(text) + `\s*` + refusalFail + `\s*$`)
+}
+
+// checkSandboxIf は、sandbox の apply の job の if: が、印 `# branch-set: lines` の付いた、Pull Request の head の
+// branch（github.head_ref）の前方一致の群をちょうど1つ持つことを検査します。群は repo-settings が branches.json から
+// 生成し、群の外の項は checkDetection が見る。
+func checkSandboxIf(job workflow.Job, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	v, at, ok := jobKey(job, "if")
+	if !ok {
+		return []lintreport.Finding{finding(job.Number, "sandbox の apply の job に、印 `# branch-set: %s` で head の branch を線に限る if: を置いてください", workflow.SetLines)}
+	}
+	code, comment := workflow.StripComment(v)
+	var findings []lintreport.Finding
+	if m := workflow.SetMarker.FindStringSubmatch(comment); m == nil || m[1] != workflow.SetLines {
+		findings = append(findings, finding(at, "sandbox の apply の job の if: の行末に印 `# branch-set: %s` を置いてください。head の branch の線を branches.json から生成します", workflow.SetLines))
+	}
+	groups := workflow.PrefixGroup.FindAllStringSubmatch(code, -1)
+	if len(groups) != 1 || !strings.EqualFold(groups[0][1], "github.head_ref") {
+		findings = append(findings, finding(at, "sandbox の apply の job の if: に、github.head_ref の (startsWith(...) || ...) の群をちょうど1つ置いてください（%d 件）", len(groups)))
+	}
+	return findings
+}
+
+// checkSandboxCheckout は、sandbox の apply の job と、その needs の検出・順序・層・root の検査の job が Pull Request の
+// head の commit を、出所の検査の job が base の commit を checkout することを検査します。apply する木と検査する木を
+// 揃え、出所の検査のコードと宣言を Pull Request に書き換えさせない。
+func checkSandboxCheckout(job workflow.Job, jobs []workflow.Job, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	findings := checkoutAt(job, sandboxHeadSHA, finding)
+	for _, n := range needs(job) {
+		i := slices.IndexFunc(jobs, func(j workflow.Job) bool { return j.ID == n })
+		switch {
+		case i < 0 || upstreamApply(job, jobs[i]):
+		case runsGate(jobs[i], sourceGate):
+			findings = append(findings, checkoutAt(jobs[i], sandboxBaseSHA, finding)...)
+		default:
+			findings = append(findings, checkoutAt(jobs[i], sandboxHeadSHA, finding)...)
+		}
+	}
+	return findings
+}
+
+// checkoutAt は、job の actions/checkout がすべて ref: <sha> を持ち、1つ以上あることを検査します。
+func checkoutAt(job workflow.Job, sha string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	seen := 0
+	for _, step := range workflow.SplitSteps(job) {
+		if !slices.ContainsFunc(step.Lines, func(l workflow.Line) bool { return checkoutUses.MatchString(l.Text) }) {
+			continue
+		}
+		seen++
+		if !slices.ContainsFunc(step.Lines, func(l workflow.Line) bool {
+			m := shaRef.FindStringSubmatch(l.Text)
+			return m != nil && m[1] == sha
+		}) {
+			findings = append(findings, finding(step.Number, "job %s の actions/checkout に ref: %s を置いてください", job.ID, sha))
+		}
+	}
+	if seen == 0 {
+		findings = append(findings, finding(job.Number, "job %s に、ref: %s の actions/checkout を置いてください", job.ID, sha))
+	}
+	return findings
 }
 
 // checkTriggerForm は、push と workflow_dispatch の起動条件がブロック形式で、workflow_dispatch が inputs を
@@ -1008,6 +1802,7 @@ func checkHold(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		}
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseStale, false, finding)...)
 	return append(findings, checkHoldEntry(job, finding)...)
 }
 
@@ -1049,6 +1844,7 @@ func checkUnlock(job workflow.Job, cred workflow.Line, w workflowInfo, finding f
 		}
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseStale, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseStale, false, finding)...)
 	return append(findings, checkUnlockEntry(job, finding)...)
 }
 
@@ -1297,6 +2093,12 @@ func hasLine(job workflow.Job, re *regexp.Regexp) bool {
 type gate struct {
 	noun, label, check string
 	marks              *regexp.Regexp
+	// env は、検査の step が env: に置ける名前。空なら env: を置けない。
+	env []string
+	// inline は、検査の job が検査の step のほかに置ける、go-modules の action の download と同じ step の正本。PR の木
+	// ではない commit を checkout する検査の job は、その木に action が在るとは限らないので、同じ step を inline で持つ
+	// （go-modules-lint）。ゼロ値は何にも当たらない。
+	inline gomodules.Download
 }
 
 var (
@@ -1308,13 +2110,17 @@ var (
 	targetGate = gate{noun: "drift の木の解決", label: "drift の木の job", check: "make ci-target-drift CI_ENV=<env>", marks: targetRun}
 	// applyGates は、apply の job が検出に加えて必ず待ち、Pull Request の必須検査も走らせる検査である。
 	applyGates = []gate{orderGate, layerGate, rootGate}
+	// sourceGate は、sandbox の apply の job が待つ、Pull Request の head が線から来たことの検査（ADR-0603 決定31）。
+	// base の commit の検査のコードと宣言で走らせる。
+	sourceGate = gate{noun: "Pull Request の出所の検査", label: "出所の検査の job", check: "make deploy-source-check", marks: sourceCheck, env: sourceEnvKeys}
 )
 
 // checkDetection は、job が同じ workflow の検出の job の成功を待つことを検査します（ADR-0601 決定9）。
 // needs に置けるのは検出の job と applyGates の検査の job で、どれも同じ形の規則で見ます。workload root の apply の
-// job に限り、同じ env の identity root の apply の job も置ける（upstreamApply）。job の if: は、status の関数で
-// 失敗を越えないよう、検出の成功と、needs のすべての検査と identity root の apply の成功を含むときだけ認めます。
-func checkDetection(job workflow.Job, jobs []workflow.Job, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+// job に限り、同じ env の identity root の apply の job も置ける（upstreamApply）。sandbox の apply の job（sandbox が
+// 真）に限り、出所の検査の job（sourceGate）も置ける。job の if: は、status の関数で失敗を越えないよう、検出の成功と、
+// needs のすべての検査と identity root の apply の成功を含むときだけ認めます。if: は [ifCondition] で読む。
+func checkDetection(job workflow.Job, jobs []workflow.Job, sandbox bool, download gomodules.Download, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	type gated struct {
 		job  workflow.Job
 		gate gate
@@ -1335,6 +2141,12 @@ func checkDetection(job workflow.Job, jobs []workflow.Job, finding func(int, str
 		}
 		if i >= 0 && upstreamApply(job, jobs[i]) {
 			upstream = append(upstream, jobs[i])
+			continue
+		}
+		if i >= 0 && sandbox && runsGate(jobs[i], sourceGate) {
+			g := sourceGate
+			g.inline = download
+			checks = append(checks, gated{jobs[i], g})
 			continue
 		}
 		k := slices.IndexFunc(applyGates, func(g gate) bool { return i >= 0 && runsGate(jobs[i], g) })
@@ -1359,7 +2171,7 @@ func checkDetection(job workflow.Job, jobs []workflow.Job, finding func(int, str
 		findings = append(findings, checkGateJob(c.job, c.gate, nil, finding)...)
 	}
 	// drift の job の if: は、木の job と検出の job の成功と昇格の済みを checkDriftTree が見る（if: を欠けば違反にする）。
-	cond, at, ok := jobKey(job, "if")
+	cond, at, ok := ifCondition(job)
 	if !ok || drift {
 		return findings
 	}
@@ -1406,13 +2218,14 @@ func checkUpstream(job workflow.Job, jobs []workflow.Job, finding func(int, stri
 
 // allowedNeeds は、資格情報を取る job の needs に置ける job の形を、違反の文のために並べます。
 func allowedNeeds() string {
-	parts := make([]string, 0, 3+len(applyGates))
+	parts := make([]string, 0, 4+len(applyGates))
 	parts = append(parts, fmt.Sprintf("%s（%s）", detectionGate.label, detectionGate.check))
 	for _, g := range applyGates {
 		parts = append(parts, fmt.Sprintf("%s（%s）", g.label, g.check))
 	}
 	parts = append(parts, "workload root の apply の job に限り同じ env の identity root の apply の job（make ci-apply-<env>-identity）")
 	parts = append(parts, fmt.Sprintf("drift の job に限り %s（%s）", targetGate.label, targetGate.check))
+	parts = append(parts, fmt.Sprintf("sandbox の apply の job に限り%s（%s）", sourceGate.label, sourceGate.check))
 	return strings.Join(parts, "・")
 }
 
@@ -1420,8 +2233,15 @@ func allowedNeeds() string {
 // allowed が空でなければ、検査の job は needs にちょうど allowed の job（資格情報を持たない drift の木の job）を置ける。
 func checkGateJob(d workflow.Job, g gate, allowed []string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
-	// egress が生成した bullfrog の三つ組は見逃す（harden.GeneratedLines。ADR-0702 決定20）。
-	generated := harden.GeneratedLines(d)
+	// egress が生成した bullfrog の三つ組は見逃す（harden.GeneratedLines。ADR-0702 決定20）。正本と同じ go-modules の
+	// download の step も見逃す（[gate] の inline）。
+	generated := maps.Clone(harden.GeneratedLines(d))
+	if generated == nil {
+		generated = map[int]bool{}
+	}
+	for n := range g.inline.StepLines(d) {
+		generated[n] = true
+	}
 	// 依存先が skip すると検査の job も skip され、後続は走らないまま失敗も報告されない。drift の木の job の skip は、
 	// drift の job の skip を経て、報告の job が失敗として読む（checkDriftWiring）。
 	if _, at, ok := jobKey(d, "needs"); ok {
@@ -1434,6 +2254,10 @@ func checkGateJob(d workflow.Job, g gate, allowed []string, finding func(int, st
 		if commentLine.MatchString(l.Text) {
 			continue
 		}
+		// g.env を持つ検査は step の env: を置ける。名前は下の stepEnvFindings が見る。
+		if len(g.env) > 0 && stepEnv.MatchString(l.Text) {
+			continue
+		}
 		if skipsOrHides.MatchString(l.Text) && !generated[l.Number] {
 			findings = append(findings, finding(l.Number, "%s %s に if:・continue-on-error:・working-directory:・defaults:・env:・shell:・container:・services: を置かないでください。skip も失敗の無視も別の場所や別の shell での実行も、成功と同じく後続を止めません", g.label, d.ID))
 		}
@@ -1443,8 +2267,14 @@ func checkGateJob(d workflow.Job, g gate, allowed []string, finding func(int, st
 		findings = append(findings, checkIndirect(l, finding)...)
 	}
 	for _, step := range workflow.SplitSteps(d) {
+		if g.inline.MatchStep(step) {
+			continue
+		}
 		if runs, ok := stepRunLine(step); ok && !generated[runs.Number] && !g.marks.MatchString(runs.Text) {
 			findings = append(findings, finding(runs.Number, "%s %s の run: は %s だけにしてください。ほかの run: は後続の step の PATH と環境を替えます", g.label, d.ID, g.check))
+		}
+		if len(g.env) > 0 {
+			findings = append(findings, stepEnvFindings(step, g.env, finding)...)
 		}
 	}
 	return findings
@@ -1489,6 +2319,8 @@ func checkHidden(job workflow.Job, cred workflow.Line, refusal string, w workflo
 	}
 	// egress が生成した回復の step の run: は見逃す（harden.GeneratedLines。ADR-0702 決定20）。
 	generated := harden.GeneratedLines(job)
+	named, pullRequests := sandboxEnv(job, cred, w.envs)
+	sandbox := refusal == refuseStale && named && pullRequests
 	for _, step := range workflow.SplitSteps(job) {
 		findings = append(findings, checkStepEnv(step, finding)...)
 		runs, ok := stepRunLine(step)
@@ -1504,7 +2336,8 @@ func checkHidden(job workflow.Job, cred workflow.Line, refusal string, w workflo
 			entry = deniedRun.MatchString(runs.Text)
 		}
 		// 拒否の step と認めるのは、役割の id を持ち資格情報より前に在るものだけ。後ろの run: は資格情報を読める。
-		refuses := hasStepID(step, refusal) && step.Number < cred.Number
+		// sandbox の apply の job は refuse-untrusted も持つ（checkSandboxApply）。
+		refuses := (hasStepID(step, refusal) || (sandbox && hasStepID(step, refuseUntrusted))) && step.Number < cred.Number
 		if !entry && !credStep && !refuses {
 			findings = append(findings, finding(runs.Number, "資格情報を取る job の run: は、資格情報より前の拒否の step・make ci-aws-credentials・CI の入口・plan と drift の job の make ci-assume-denied だけにしてください。ほかの run: は後続の step の PATH と環境を替えるか、資格情報を読みます"))
 		}
@@ -1533,10 +2366,49 @@ func checkIndirect(l workflow.Line, finding func(int, string, ...any) lintreport
 	return findings
 }
 
-// checkStepEnv は、step の env: が stepEnvKeys の名前だけを、ブロック形式で持つことを検査します。名前の桁は
-// 最初の名前の行で決め、それより深い行はブロックスカラーの値の続きとしてだけ認める。
+// checkStepEnv は、step の env: が stepEnvKeys の名前だけを、ブロック形式で持つことを検査します（[stepEnvFindings]）。
 func checkStepEnv(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	return stepEnvFindings(step, stepEnvKeys, finding)
+}
+
+// stepEnvFindings は、step の env: が allowed の名前だけを、ブロック形式で持つことを検査します。名前の桁は
+// 最初の名前の行で決め、それより深い行はブロックスカラーの値の続きとしてだけ認める。
+func stepEnvFindings(step workflow.Step, allowed []string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	var findings []lintreport.Finding
+	for _, e := range stepEnvLines(step) {
+		switch {
+		case e.kind == envFlow:
+			findings = append(findings, finding(e.line.Number, "step の env: はブロック形式で書いてください。名前を読めません"))
+		case e.kind == envUnreadable:
+			findings = append(findings, finding(e.line.Number, "step の env: の名前を読めません。名前は同じ桁に、値の続きはブロックスカラー（| か >）で書いてください"))
+		case e.kind == envEntry && !slices.Contains(allowed, e.key):
+			findings = append(findings, finding(e.line.Number, "この step の env: に置けるのは %s だけです。ほかの名前は道具やシェルを替えます", strings.Join(allowed, "・")))
+		}
+	}
+	return findings
+}
+
+// envKind は、step の env: の行の読み方です。
+type envKind int
+
+const (
+	envBlock      envKind = iota // ブロック形式の env: の行
+	envFlow                      // 同じ行に値を持つ env: の行
+	envEntry                     // 名前の桁の名前と値の行
+	envUnreadable                // 名前の桁にない、または名前を読めない行
+)
+
+// envLine は、step の env: の行と、その読み方です。
+type envLine struct {
+	line       workflow.Line
+	kind       envKind
+	key, value string
+}
+
+// stepEnvLines は、step の env: の行を順に返します。名前の桁は env: の後の最初の行の桁で決め、それより深い行は、
+// 直前の名前の値がブロックスカラーのときだけ値の続きとして返さない。コメントと空の行は返さない。
+func stepEnvLines(step workflow.Step) []envLine {
+	var lines []envLine
 	in, keyIndent, inValue := false, 0, false
 	for _, l := range step.Lines {
 		if commentLine.MatchString(l.Text) || strings.TrimSpace(l.Text) == "" {
@@ -1544,9 +2416,11 @@ func checkStepEnv(step workflow.Step, finding func(int, string, ...any) lintrepo
 		}
 		if m := stepEnv.FindStringSubmatch(l.Text); m != nil {
 			in, keyIndent, inValue = true, 0, false
+			kind := envBlock
 			if m[1] != "" && !strings.HasPrefix(m[1], "#") {
-				findings = append(findings, finding(l.Number, "step の env: はブロック形式で書いてください。名前を読めません"))
+				kind = envFlow
 			}
+			lines = append(lines, envLine{line: l, kind: kind})
 			continue
 		}
 		indent := len(l.Text) - len(strings.TrimLeft(l.Text, " "))
@@ -1562,15 +2436,13 @@ func checkStepEnv(step workflow.Step, finding func(int, string, ...any) lintrepo
 		}
 		m := stepEnvKey.FindStringSubmatch(l.Text)
 		if indent != keyIndent || m == nil {
-			findings = append(findings, finding(l.Number, "step の env: の名前を読めません。名前は同じ桁に、値の続きはブロックスカラー（| か >）で書いてください"))
+			lines = append(lines, envLine{line: l, kind: envUnreadable})
 			continue
 		}
 		inValue = blockScalar.MatchString(m[2])
-		if !slices.Contains(stepEnvKeys, m[1]) {
-			findings = append(findings, finding(l.Number, "資格情報を取る job の step の env: に置けるのは %s だけです。ほかの名前は道具やシェルを替えます", strings.Join(stepEnvKeys, "・")))
-		}
+		lines = append(lines, envLine{line: l, kind: envEntry, key: m[1], value: m[2]})
 	}
-	return findings
+	return lines
 }
 
 func stepRunLine(step workflow.Step) (workflow.Line, bool) {
@@ -1598,8 +2470,8 @@ func checkRefusal(job workflow.Job, cred workflow.Line, id string, finding func(
 				findings = append(findings, finding(l.Number, "step %s に if: と continue-on-error: を置かないでください。拒否は skip ではなく失敗にします（ADR-0602 決定14）", id))
 			}
 		}
-		if id == refuseStale {
-			findings = append(findings, checkStaleBody(step, finding)...)
+		if id == refuseStale || id == refuseOffDefault {
+			findings = append(findings, checkStaleBody(step, id, finding)...)
 		}
 	}
 	if !refused {
@@ -1608,23 +2480,35 @@ func checkRefusal(job workflow.Job, cred workflow.Line, id string, finding func(
 	return findings
 }
 
-// checkStaleBody は、refuse-stale の step がブランチの先頭を git ls-remote で取って run の commit と比べ、REST API を
-// 呼ぶ道具を書かないことを検査します。REST の上限は PR の CI と分け合います。
-func checkStaleBody(step workflow.Step, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
-	var findings []lintreport.Finding
-	fetches, compares := false, false
-	for _, l := range step.Lines {
-		if commentLine.MatchString(l.Text) {
-			continue
-		}
-		if restCall.MatchString(l.Text) {
-			findings = append(findings, finding(l.Number, "step %s に REST API を呼ぶ道具を書かないでください（gh・curl・wget・api.github.com・GITHUB_API_URL・github-script）。ブランチの先頭は git ls-remote で取ります", refuseStale))
-		}
-		fetches = fetches || lsRemote.MatchString(l.Text)
-		compares = compares || staleCompare.MatchString(l.Text)
+// checkStaleBody は、refuse-stale と refuse-off-default の step の run: が決まった並び（[staleLines]・[offDefaultLines]）
+// だけから成り、REST API を呼ぶ道具を書かないことを検査します。並びの後には ACCOUNT_ID の有無の検査だけを置ける。
+// REST の上限は PR の CI と分け合う。行を継ぐ文の間のコメントは文を切るので、コメントの行も並びの外として数える。
+func checkStaleBody(step workflow.Step, id string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	seq, want := staleLines, "auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、head=$(git -c ... ls-remote ... | awk ...) と、test \"$SHA\" = \"$head\" の並びで、ブランチの先頭を1つに決めて run の commit と比べてください"
+	if id == refuseOffDefault {
+		seq, want = offDefaultLines, "case \"$GITHUB_EVENT_NAME\" in schedule | workflow_dispatch) ;; ...、auth=$(printf ...)、test -n \"$auth\"、echo \"::add-mask::$auth\"、default=$(git -c ... ls-remote --symref ... | awk ...) と、test \"$REF\" = \"$default\" の並びで、起動とデフォルトブランチを確かめてください"
 	}
-	if !fetches || !compares {
-		findings = append(findings, finding(step.Number, "step %s は、ブランチの先頭を head=$(git ... ls-remote ...) で取り、test \"$SHA\" = \"$head\" || exit 1 で run の commit と比べてください", refuseStale))
+	var findings []lintreport.Finding
+	for _, l := range step.Lines {
+		if !commentLine.MatchString(l.Text) && restCall.MatchString(l.Text) {
+			findings = append(findings, finding(l.Number, "step %s に REST API を呼ぶ道具を書かないでください（gh・curl・wget・api.github.com・GITHUB_API_URL・github-script）。ブランチの先頭は git ls-remote で取ります", id))
+		}
+	}
+	literal, body := runBody(step, id, finding)
+	findings = append(findings, literal...)
+	next, account := 0, false
+	for _, l := range body {
+		switch {
+		case next < len(seq) && seq[next].MatchString(l.Text):
+			next++
+		case next == len(seq) && !account && accountRefusal.MatchString(l.Text):
+			account = true
+		default:
+			findings = append(findings, finding(l.Number, "step %s の run: には、ブランチの先頭を取って比べる決まった並びの行のほかを書かないでください（ADR-0602 決定14）", id))
+		}
+	}
+	if next < len(seq) {
+		findings = append(findings, finding(step.Number, "step %s は、%s。失敗は || exit 1 か || { echo \"...\"; exit 1; } にします", id, want))
 	}
 	return findings
 }
@@ -1909,6 +2793,20 @@ func jobKey(job workflow.Job, key string) (string, int, bool) {
 	return "", 0, false
 }
 
+// ifCondition は、job の if: の値を、行末のコメントを落とし、印 `# branch-set:` の付いた行では生成した項を true に
+// 置き換えて返します（[workflow.WithoutGenerated]）。生成した項は branches.json が所有し、手書きの項だけを読む。
+func ifCondition(job workflow.Job) (string, int, bool) {
+	v, at, ok := jobKey(job, "if")
+	if !ok {
+		return "", 0, false
+	}
+	code, comment := workflow.StripComment(v)
+	if m := workflow.SetMarker.FindStringSubmatch(comment); m != nil {
+		code = workflow.WithoutGenerated(code, m[1])
+	}
+	return strings.TrimSpace(code), at, true
+}
+
 var (
 	revertResults    = regexp.MustCompile(`([a-z0-9-]+)=\$\{\{ needs\.([a-z0-9-]+)\.result \}\}:\$\{\{ needs\.([a-z0-9-]+)\.outputs\.apply-outcome \}\}:\$\{\{ needs\.([a-z0-9-]+)\.outputs\.failure \}\}`)
 	revertWorkflow   = regexp.MustCompile(`^\s+APPLY_REVERT_WORKFLOW:[ \t]*(\S+)[ \t]*(?:#.*)?$`)
@@ -1920,14 +2818,15 @@ var (
 
 // checkRevertWiring は、make ci-apply-* を走らせる job を持つ workflow で、revert-plan と通知が、その
 // workflow の apply の job のすべてを過不足なく名指していることを検査します（README.md の「apply の失敗の
-// revert」）。apply の job を持つかを返す。
-func checkRevertWiring(file, source string) (bool, []lintreport.Finding) {
+// revert」）。apply の job を持つかを返す。sandbox の apply の job（[isSandboxApply]）は数えない —— 戻す先の
+// デプロイブランチが無く、失敗は Pull Request の required の context が報告する。
+func checkRevertWiring(file, source string, envs environments) (bool, []lintreport.Finding) {
 	split := workflow.SplitJobs(source)
 	byID := map[string]workflow.Job{}
 	var apply []string
 	for _, job := range split.Jobs {
 		byID[job.ID] = job
-		if hasLine(job, ciApply) {
+		if hasLine(job, ciApply) && !isSandboxApply(job, envs) {
 			apply = append(apply, job.ID)
 		}
 	}
@@ -2021,6 +2920,18 @@ func checkRevertPlan(rp workflow.Job, apply []string, base string, finding func(
 	return findings
 }
 
+// isSandboxApply は、job が資格情報を取り、その CI_ENV が検証の器の env で、environment の deploy_from が
+// pull-requests であるかを返します（[sandboxEnv]）。
+func isSandboxApply(job workflow.Job, envs environments) bool {
+	for _, l := range job.Lines {
+		if !commentLine.MatchString(l.Text) && !nameLine.MatchString(l.Text) && credentials.MatchString(l.Text) {
+			named, pullRequests := sandboxEnv(job, l, envs)
+			return named && pullRequests
+		}
+	}
+	return false
+}
+
 func notifiesSuccess(j workflow.Job, apply string) bool {
 	if !slices.Contains(needs(j), apply) {
 		return false
@@ -2033,8 +2944,12 @@ func notifiesSuccess(j workflow.Job, apply string) bool {
 
 // checkRootCoverage は、rootsDir の下で *.tf を持つディレクトリが ADR-0604 決定5 の配置（<env>/ と <env>/identity/）
 // にだけ在り、各 root に、Pull Request で起動する workflow の plan の job が1つ以上、apply の job と lock の解除の job と
-// lock を残す job と drift の job がちょうど1つずつあることを検査します。数えるのは対象の job（assumesRole）だけである。見た root の数を返し、0件なら errNoTarget にする。
-func checkRootCoverage(rootsDir string, sources map[string]string) (int, []lintreport.Finding, error) {
+// lock を残す job と drift の job がちょうど1つずつあることを検査します。検証の器の env（validation）の root は、
+// Pull Request の時点で apply し、比べるデプロイブランチの木を持たないので、Pull Request の plan の job と drift の
+// job を0件とし、apply の role を手動で引き受けられないので lock を残す job も0件とする（ADR-0604 決定8。apply と
+// lock の解除の job はほかの root と同じ）。数えるのは対象の job（assumesRole）
+// だけである。見た root の数を返し、0件なら errNoTarget にする。
+func checkRootCoverage(rootsDir, validation string, sources map[string]string) (int, []lintreport.Finding, error) {
 	var findings []lintreport.Finding
 	var roots []string
 	err := filepath.WalkDir(rootsDir, func(path string, d fs.DirEntry, err error) error {
@@ -2099,7 +3014,11 @@ func checkRootCoverage(rootsDir string, sources map[string]string) (int, []lintr
 			}
 			return n
 		}
-		if count(cientry.Plan, true) == 0 {
+		sandbox := validation != "" && (root == validation+"-identity" || root == validation+"-workload")
+		switch n := count(cientry.Plan, true); {
+		case sandbox && n != 0:
+			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s は検証の器の env の root なので、Pull Request で plan する job を置かないでください（%d 件）。apply の job が当てる commit で plan し直します", root, n)})
+		case !sandbox && n == 0:
 			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s を Pull Request で plan する job がありません", root)})
 		}
 		if n := count(cientry.Apply, false); n != 1 {
@@ -2108,10 +3027,16 @@ func checkRootCoverage(rootsDir string, sources map[string]string) (int, []lintr
 		if n := count(cientry.Unlock, false); n != 1 {
 			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s の lock を外す job が %d 件です（1件を期待）", root, n)})
 		}
-		if n := count(cientry.Hold, false); n != 1 {
+		switch n := count(cientry.Hold, false); {
+		case sandbox && n != 0:
+			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s は検証の器の env の root なので、lock を残す job を置かないでください（%d 件）。apply の role は Pull Request の起動でだけ引き受けます（ADR-0604 決定8）", root, n)})
+		case !sandbox && n != 1:
 			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s の lock を残す job が %d 件です（1件を期待）", root, n)})
 		}
-		if n := count(cientry.Drift, false); n != 1 {
+		switch n := count(cientry.Drift, false); {
+		case sandbox && n != 0:
+			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s は検証の器の env の root なので、drift を検出する job を置かないでください（%d 件）。比べるデプロイブランチの木がありません（ADR-0601 決定12）", root, n)})
+		case !sandbox && n != 1:
 			findings = append(findings, lintreport.Finding{File: rootsDir, Line: 1, Message: fmt.Sprintf("root %s の drift を検出する job が %d 件です（1件を期待。ADR-0601 決定12）", root, n)})
 		}
 	}
@@ -2151,6 +3076,7 @@ func checkDrift(job workflow.Job, cred workflow.Line, w workflowInfo, finding fu
 		findings = append(findings, finding(job.Number, "drift の job の concurrency の group を字面で書いてください。apply・lock の解除・lock を残す job の group と違うことを確かめられません"))
 	}
 	findings = append(findings, checkRefusal(job, cred, refuseOffDefault, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseOffDefault, false, finding)...)
 	findings = append(findings, checkDenied(job, cred, cientry.Drift, finding)...)
 	findings = append(findings, checkTerraform(job, cientry.Drift, finding)...)
 	entries := kindEntries(job, cientry.Drift)

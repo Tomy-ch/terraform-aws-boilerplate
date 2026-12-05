@@ -100,7 +100,7 @@
 | Unit | `internal/*/tests/`、`tests/composition.tftest.hcl` | zone の名前の導出、`force_destroy` と accelerated recovery の固定、委任の NS と DS の名前・型・TTL、DNSSEC の鍵の種別と region と Key Policy、クエリログの Log Group の名前と resource policy と、保持日数と削除の保護が Log Group に届くこと、alarm の metric と region と通知先、prd のほかの環境が委任を持てないこと（`tests/composition.tftest.hcl`） |
 | Contract | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` | 出力の配線、入力の許容値 |
 | Policy | `conftest/plan/dns_zone.rego` と `conftest/plan/stateful_protection.rego`（入力は `reference/tests/policy-input.tftest.hcl` の plan） | 下の表 |
-| Integration / E2E | sandbox の apply の経路（#331）で行う | 下の「保証しないもの」の各項 |
+| Integration / E2E | sandbox の workload root（`env/sandbox/`）の apply の経路で行う | 下の「保証しないもの」の各項 |
 
 | Policy | 何を見るか |
 | --- | --- |
@@ -124,7 +124,7 @@ alias は destroy で消えるので、destroy の前に key ID を控えて照�
 
 ## 保証しないもの
 
-- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを apply する経路が無い（dev・stg・prd は #330、sandbox は #331）
+- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを呼ぶ env の root が無い（dev・stg・prd は #330。sandbox の workload root（`env/sandbox/`）は在るが呼ばない）
 - Route 53 が、鍵で暗号化した Log Group と、Resource を1つの Log Group に絞った resource policy と `aws:SourceAccount` の条件を受けて、クエリログを書けること
 - DNSSEC の Key Policy の2つの文に `aws:SourceAccount` を置いても、KSK の作成と署名が通ること。KSK を作る role に鍵の権限が要らないこと（AWS の文書は要求を書いていない）
 - CloudWatch の alarm が us-east-1 の Topic へ通知できること（#421）

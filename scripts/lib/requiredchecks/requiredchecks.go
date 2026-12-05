@@ -12,6 +12,9 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
+// Dir は、ruleset の宣言の置き場の、リポジトリ直下からの位置。
+const Dir = ".github/settings/rulesets"
+
 var (
 	// ErrRead は、宣言を読めないか解釈できないことを表します。
 	ErrRead = xerrors.New("保護設定の宣言を読めません")
@@ -103,3 +106,8 @@ func ReadDir(dir string) ([]Context, error) {
 	}
 	return out, nil
 }
+
+// SandboxContext は、env を持つデプロイブランチへ線から入る Pull Request の時点で、その head の木を検証の器の env へ
+// 当てた結果を報告する判定の job の context（ADR-0603 決定33）。repo-settings がデプロイブランチの ruleset へ
+// 生成し、required-check-lint が報告する job の形を検査する。
+const SandboxContext = "sandbox-apply"

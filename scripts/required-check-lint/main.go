@@ -11,6 +11,9 @@
 // 検査を走らせるかどうかの条件は gate だけが持ち、gate が呼ぶ検査は call-<name> の job として同じ run に並びます。
 // gate の needs と call-* の集合が宣言からずれると、gate は呼ばれなかった検査を見ないまま判定します。
 //
+// sandbox への apply の context は、apply の job ではなく、同じ workflow の apply の job のすべてを待つ判定の job が
+// 報告します（ADR-0603 決定33）。apply の job を直接 required にすると、skip された job が成功として数えられます。
+//
 // 検査の入力は保護設定の宣言と検査の宣言そのものです。検査が独自の一覧を持つと、宣言を変えたときに片方だけが
 // 動きます。
 package main
@@ -30,6 +33,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitenv"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
@@ -126,8 +130,13 @@ func run(args []string, files func() ([]string, error), out io.Writer) error {
 		return err
 	}
 
+	download, err := gomodules.ReadBeside(*workflowsDir)
+	if err != nil {
+		return err
+	}
 	findings := gateFindings(gateInput{
 		contexts: contexts, decl: decl, checksPath: *checksPath, workflowsDir: *workflowsDir, rulesetsDir: *rulesetsDir,
+		download: download,
 	}, sources)
 	findings = append(findings, pathFindings(decl, *checksPath, tree)...)
 	if len(findings) > 0 {

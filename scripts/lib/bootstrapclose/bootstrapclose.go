@@ -4,7 +4,9 @@
 // そのメンバーの identity root の plan が変更なしで、取り込んだ構成物を持っていなければならない。管理アカウントの
 // plan の job はメンバーの state を読めず、`removed` block は plan の JSON に出ないので、判定はメンバーの plan の
 // 入口が、checkout した木の管理アカウントの identity root を読んで行う。管理アカウントの plan の入口は、`removed`
-// block が名指す env のメンバーの plan が gate に数えられることを確かめる。
+// block が名指す env のメンバーの plan が gate に数えられること（検証の器の env では、管理アカウントのデプロイブランチの
+// sandbox への apply が判定すること）と、管理アカウントの state のメンバーの構成物がメンバーの identity root の
+// `import` block に書かれていることを確かめる。メンバーの入口は、取り込みの前の plan が作成と削除を含まないことも見る。
 //
 // 手放す module の名前は module.<bootstrap のユースケースの _ 形>_<env の _ 形>、メンバーの identity root での名前は
 // module.<bootstrap のユースケースの _ 形> とする（docs/setup/member-bootstrap.md）。
@@ -324,7 +326,12 @@ func CheckMember(plan []byte, changed bool, env string, targets []Target) ([]str
 // 数えられるとは、checks.json に plan_env がその env の required の検査があり、gate が removed block を持つファイルを
 // 変えたリリース線宛の Pull Request でそれを走らせ（checksdecl の Select と同じ規則）、ci.mk にその env の identity root
 // の plan の入口があること。
-func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry.Entry, b branchdecl.Branches) ([]string, error) {
+//
+// 検証の器の env（branches.json の validation）は Pull Request の plan を持たない（ADR-0604 決定8）。その env では代わりに、
+// 管理アカウントのデプロイブランチの ruleset の宣言（managementContexts）が sandbox への apply（sandboxContext）を required と
+// し、ci.mk にその env の identity root の apply の入口があることを求める。手放しは管理アカウントのデプロイブランチへの
+// merge の後に当たり、その Pull Request の sandbox への apply が、apply の前にメンバーの plan を判定する（ADR-0604 決定6）。
+func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry.Entry, b branchdecl.Branches, managementContexts []string, sandboxContext string) ([]string, error) {
 	line, ok := b.LineName(branchdecl.RoleRelease, branchdecl.Version{})
 	if !ok {
 		return nil, xerrors.Wrapf(ErrInput, "%s にリリース線がありません", branchdecl.File)
@@ -337,21 +344,29 @@ func CheckManagement(targets []Target, checks checksdecl.Decl, entries []cientry
 			continue
 		}
 		seen[key] = true
-		check, ok, err := counted(checks, t, line, b)
-		if err != nil {
-			return nil, errors.Join(ErrInput, err)
-		}
-		if ok && hasPlanEntry(entries, t.Env) {
-			lines = append(lines, t.Env+" のメンバーの plan は検査 "+check+" で gate に数えられます（"+t.File+"）")
+		if t.Env == b.ValidationEnv() {
+			if slices.Contains(managementContexts, sandboxContext) && hasEntry(entries, cientry.Apply, t.Env) {
+				lines = append(lines, t.Env+" のメンバーの plan は、管理アカウントのデプロイブランチの required の "+sandboxContext+" が apply の前に判定します（"+t.File+"）")
 
-			continue
+				continue
+			}
+		} else {
+			check, ok, err := counted(checks, t, line, b)
+			if err != nil {
+				return nil, errors.Join(ErrInput, err)
+			}
+			if ok && hasEntry(entries, cientry.Plan, t.Env) {
+				lines = append(lines, t.Env+" のメンバーの plan は検査 "+check+" で gate に数えられます（"+t.File+"）")
+
+				continue
+			}
 		}
 		if !slices.Contains(uncounted, t.Env) {
 			uncounted = append(uncounted, t.Env)
 		}
 	}
 	if len(uncounted) > 0 {
-		return lines, xerrors.Wrapf(ErrUncounted, "%s（%s の plan_env の required の検査と、%s の ci-plan-<env>-identity が要ります）", strings.Join(uncounted, "・"), checksdecl.File, cientry.Makefile)
+		return lines, xerrors.Wrapf(ErrUncounted, "%s（%s の plan_env の required の検査と %s の ci-plan-<env>-identity が要ります。検証の器の env は、管理アカウントのデプロイブランチの ruleset の required の %s と %s の ci-apply-<env>-identity が要ります）", strings.Join(uncounted, "・"), checksdecl.File, cientry.Makefile, sandboxContext, cientry.Makefile)
 	}
 
 	return lines, nil
@@ -376,8 +391,8 @@ func counted(checks checksdecl.Decl, t Target, line string, b branchdecl.Branche
 	return "", false, nil
 }
 
-func hasPlanEntry(entries []cientry.Entry, env string) bool {
+func hasEntry(entries []cientry.Entry, kind, env string) bool {
 	return slices.ContainsFunc(entries, func(e cientry.Entry) bool {
-		return e.Kind.Name == cientry.Plan && e.Env == env && e.Root == cientry.RootIdentity
+		return e.Kind.Name == kind && e.Env == env && e.Root == cientry.RootIdentity
 	})
 }

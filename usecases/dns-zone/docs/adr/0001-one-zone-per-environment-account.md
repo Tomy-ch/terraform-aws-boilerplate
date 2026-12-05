@@ -39,7 +39,7 @@ zone の持ち主が2つになり、`force_destroy` と置換の保護を二重�
 ## 保証範囲
 
 - zone の名前の導出は `tests/composition.tftest.hcl` と `tests/contract.tftest.hcl` が mock の plan で見る。
-- 複製での apply → 検証 → destroy は sandbox の apply の経路（#331）が無い間は行えない。
+- 複製での apply → 検証 → destroy は、sandbox の workload root（`env/sandbox/`）がこのユースケースを呼んだときに、その apply の経路（`sandbox-apply`）で行う。
 
 ## 検証方法
 

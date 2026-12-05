@@ -87,7 +87,8 @@ workflow と action の検査、commit message、egress の SSOT、action と ru
 ### `github/setting/`
 
 ブランチ保護・ラベル・リポジトリ設定の適用と、Pull Request の gate と線の検証の判定の入口（`ci-changes`・`ci-gate`・
-`ci-line-gate`）。保護設定の判定と GitHub への書き込みは `scripts/repo-settings` が、gate と線の検証の判定は `scripts/ci-gate` が持つ。
+`ci-line-gate`）と、needs のすべての成功の判定の入口（`ci-needs-judge`。sandbox への apply の判定の job が使う）。
+保護設定の判定と GitHub への書き込みは `scripts/repo-settings` が、gate と線の検証と needs の判定は `scripts/ci-gate` が持つ。
 
 ### `go/`
 
@@ -124,11 +125,13 @@ CI（OIDC で role を assume しての plan と apply）。
 `scripts/bootstrap-check` を build し、段 `ci-permissions` がそれを起動して、plan の CI の role の policy の文書を
 `bootstrap-check plan-permissions` で評価する。段が要るかは make ではなく `tf-local ci-prepare` が入口の値
 （plan・admin・identity）から決め、段が走らなければ `ci-finish` が落とす。identity root の plan の入口
-（`ci-plan-<env>-identity`）は、その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が
-要るかは同じく `tf-local ci-prepare` が入口の値（plan・identity）から決める。Policy の後に足す段は、入口の target が
+（`ci-plan-<env>-identity`）と apply の入口（`ci-apply-<env>-identity`）は、
+その後に段 `ci-bootstrap-close` を起動して、立ち上げを閉じる順序を判定する。段が要るかは同じく `tf-local ci-prepare` が
+入口の値（plan か apply・env・identity）から決め、apply の入口はその段を通った plan だけを当てる。Policy の後に足す段は、入口の target が
 `CI_AFTER_POLICY` に macro の名前の並びで与える。
 
-`local-plan-<env>-*` と `local-apply-<env>-*`（env は `admin`・`security`・`log-archive`）は、v1.0.0 まで所有者（人）だけが、
+`local-plan-<env>-*` と `local-apply-<env>-*`（env は `admin`・`security`・`log-archive` と、identity root だけの
+`dev`・`stg`・`prd`）は、v1.0.0 まで所有者（人）だけが、
 昇格を待たずにそのアカウントの root を、そのアカウントの break-glass の role の session（profile `<project>-<env>-breakglass`）で
 手元から plan して apply する入口で、エージェントは起動しない。`local-check-<env>` は `ci-prepare -mode local` だけを起動し、
 profile がその session になり、そのアカウントの state Bucket と鍵を引けることを、state と lock に触れずに確かめる。plan の入口は CI の apply の

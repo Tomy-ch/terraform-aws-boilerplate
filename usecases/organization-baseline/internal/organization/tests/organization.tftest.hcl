@@ -1,6 +1,6 @@
 mock_provider "aws" {
   mock_data "aws_ssm_parameter" {
-    defaults = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\"}" }
+    defaults = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\",\"dev\":\"dev@example.com\",\"stg\":\"stg@example.com\",\"prd\":\"prd@example.com\",\"sandbox\":\"sandbox@example.com\"}" }
   }
   mock_resource "aws_organizations_organization" {
     defaults = {
@@ -21,7 +21,7 @@ variables {
   break_glass_role_path    = "/break-glass/"
   bootstrap_read_role_name = "tabp-bootstrap-read"
   bootstrap_read_role_path = "/bootstrap/"
-  bootstrapping            = ["security", "log-archive"]
+  bootstrapping            = ["security", "log-archive", "dev", "stg", "prd", "sandbox"]
   delegated_admin_regions  = ["ap-northeast-1"]
 }
 
@@ -37,7 +37,17 @@ override_resource {
 
 override_resource {
   target = aws_organizations_organizational_unit.workloads["Prod"]
-  values = { id = "ou-exam-prod" }
+  values = { id = "ou-exam-prodprod" }
+}
+
+override_resource {
+  target = aws_organizations_organizational_unit.workloads["NonProd"]
+  values = { id = "ou-exam-nonprodx" }
+}
+
+override_resource {
+  target = aws_organizations_organizational_unit.top["Sandbox"]
+  values = { id = "ou-exam-sandboxx" }
 }
 
 override_resource {
@@ -190,7 +200,7 @@ run "policies" {
   }
 
   assert {
-    condition     = jsondecode(aws_organizations_policy.this["data-perimeter-prod-resources"].content).Statement[0].Condition["ForAnyValue:StringLike"]["aws:ResourceOrgPaths"] == "o-exampleorg1/r-exam/ou-exam-workload/ou-exam-prod/*"
+    condition     = jsondecode(aws_organizations_policy.this["data-perimeter-prod-resources"].content).Statement[0].Condition["ForAnyValue:StringLike"]["aws:ResourceOrgPaths"] == "o-exampleorg1/r-exam/ou-exam-workload/ou-exam-prodprod/*"
     error_message = "下位の環境の SCP は Prod の OU の path の resource を拒んでください。"
   }
 
@@ -276,7 +286,7 @@ run "policies" {
       Action    = ["kms:*", "s3:*", "secretsmanager:*"]
       Resource  = "*"
       Condition = {
-        "ForAllValues:StringNotLike" = { "aws:PrincipalOrgPaths" = "o-exampleorg1/r-exam/ou-exam-workload/ou-exam-prod/*" }
+        "ForAllValues:StringNotLike" = { "aws:PrincipalOrgPaths" = "o-exampleorg1/r-exam/ou-exam-workload/ou-exam-prodprod/*" }
         BoolIfExists                 = { "aws:PrincipalIsAWSService" = "false" }
       }
     }
@@ -621,6 +631,10 @@ run "member_accounts" {
     condition = { for k, a in aws_organizations_account.this : k => [a.name, a.email, a.parent_id] } == {
       security      = ["tabp-security", "security@example.com", "ou-exam-security"]
       "log-archive" = ["tabp-log-archive", "log-archive@example.com", "ou-exam-security"]
+      dev           = ["tabp-dev", "dev@example.com", "ou-exam-nonprodx"]
+      stg           = ["tabp-stg", "stg@example.com", "ou-exam-nonprodx"]
+      prd           = ["tabp-prd", "prd@example.com", "ou-exam-prodprod"]
+      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-sandboxx"]
     }
     error_message = "メンバーアカウントの名前・メール・所属の OU が、対応表と parameter から組まれていません。"
   }
@@ -631,7 +645,7 @@ run "member_accounts" {
   }
 
   assert {
-    condition     = keys(output.account_ids) == ["log-archive", "security"] && output.bootstrapping_account_ids == output.account_ids
+    condition     = keys(output.account_ids) == ["dev", "log-archive", "prd", "sandbox", "security", "stg"] && output.bootstrapping_account_ids == output.account_ids
     error_message = "account_ids と、すべてが立ち上げ中のときの bootstrapping_account_ids が、作ったアカウントの ID を返していません。"
   }
 
@@ -645,7 +659,7 @@ run "bootstrap_finished" {
   command = apply
 
   variables {
-    bootstrapping = ["log-archive"]
+    bootstrapping = ["log-archive", "dev", "stg", "prd", "sandbox"]
   }
 
   assert {
@@ -654,8 +668,31 @@ run "bootstrap_finished" {
   }
 
   assert {
-    condition     = keys(output.bootstrapping_account_ids) == ["log-archive"]
+    condition     = keys(output.bootstrapping_account_ids) == ["dev", "log-archive", "prd", "sandbox", "stg"]
     error_message = "bootstrapping_account_ids が、立ち上げ中のアカウントだけを返していません。"
+  }
+}
+
+# 新しいアカウントのうち一部だけを立ち上げに入れた形（dev・stg・prd が立ち上げ中、sandbox は閉じたまま）。
+run "bootstrap_member_envs" {
+  command = apply
+
+  variables {
+    bootstrapping = ["dev", "stg", "prd"]
+  }
+
+  assert {
+    condition = { for k, v in local.attachments : k => v.target_id if v.policy == "deny-bootstrap-role" } == {
+      "deny-bootstrap-role/security"    = aws_organizations_account.this["security"].id
+      "deny-bootstrap-role/log-archive" = aws_organizations_account.this["log-archive"].id
+      "deny-bootstrap-role/sandbox"     = aws_organizations_account.this["sandbox"].id
+    }
+    error_message = "立ち上げの外の security・log-archive・sandbox にだけ、そのアカウントを付け先にして deny-bootstrap-role を付けてください。"
+  }
+
+  assert {
+    condition     = keys(output.bootstrapping_account_ids) == ["dev", "prd", "stg"]
+    error_message = "bootstrapping_account_ids が、立ち上げ中の dev・stg・prd だけを返していません。"
   }
 }
 
@@ -670,12 +707,23 @@ run "emails_must_match_accounts" {
   expect_failures = [aws_organizations_account.this]
 }
 
+run "emails_must_not_misspell_accounts" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssm_parameter.member_account_emails
+    values = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\",\"dev\":\"dev@example.com\",\"stg\":\"stg@example.com\",\"prod\":\"prd@example.com\",\"sandbox\":\"sandbox@example.com\"}" }
+  }
+
+  expect_failures = [aws_organizations_account.this]
+}
+
 run "emails_must_be_addresses" {
   command = plan
 
   override_data {
     target = data.aws_ssm_parameter.member_account_emails
-    values = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"not-an-address\"}" }
+    values = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"not-an-address\",\"dev\":\"dev@example.com\",\"stg\":\"stg@example.com\",\"prd\":\"prd@example.com\",\"sandbox\":\"sandbox@example.com\"}" }
   }
 
   expect_failures = [aws_organizations_account.this["log-archive"]]
