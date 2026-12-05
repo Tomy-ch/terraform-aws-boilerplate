@@ -9,7 +9,9 @@ m := "module.o."
 decl := {
 	"organization": "module.o.aws_organizations_organization.this",
 	"organizational_units": {
+		"Security": "module.o.aws_organizations_organizational_unit.top[\"Security\"]",
 		"Workloads": "module.o.aws_organizations_organizational_unit.top[\"Workloads\"]",
+		"Sandbox": "module.o.aws_organizations_organizational_unit.top[\"Sandbox\"]",
 		"PolicyStaging": "module.o.aws_organizations_organizational_unit.top[\"PolicyStaging\"]",
 		"Prod": "module.o.aws_organizations_organizational_unit.workloads[\"Prod\"]",
 	},
@@ -25,8 +27,8 @@ decl := {
 		"deny-enable-region": ["PolicyStaging"],
 		"protect-log-vault": ["PolicyStaging"],
 		"data-perimeter-prod-resources": ["PolicyStaging"],
-		"data-perimeter-org-principals": ["PolicyStaging"],
-		"data-perimeter-prod-principals": ["PolicyStaging"],
+		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox"],
+		"data-perimeter-prod-principals": ["Prod"],
 	},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
 	"break_glass": {"role": "module.b.aws_iam_role.this"},
@@ -119,7 +121,9 @@ ou(name, key, id) := change(sprintf("module.o.aws_organizations_organizational_u
 
 base := [
 	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}]}),
+	ou("Security", "top", "ou-exam-security"),
 	ou("Workloads", "top", "ou-exam-workload"),
+	ou("Sandbox", "top", "ou-exam-sandboxx"),
 	ou("PolicyStaging", "top", "ou-exam-staginga"),
 	ou("Prod", "workloads", "ou-exam-prodprod"),
 	change("module.b.aws_iam_role.this", "aws_iam_role", {"name": "tabp-break-glass", "path": "/break-glass/"}),
@@ -132,12 +136,17 @@ policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]",
 	"content": json.marshal({"Version": "2012-10-17", "Statement": doc.Statement}),
 })
 
-attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_attachment.this[\"%s/x\"]", [key]), "aws_organizations_policy_attachment", {"policy_id": sprintf("p-%s", [key]), "target_id": target})
+# address は policies.tf と同じく「<policy>/<付け先>」にし、付け先が複数の policy で address が重ならないようにする。
+attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_attachment.this[\"%s/%s\"]", [key, target]), "aws_organizations_policy_attachment", {"policy_id": sprintf("p-%s", [key]), "target_id": target})
 
-valid_attachments := [attachment(k, t) |
+target_ids := {
+	"Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
+	"PolicyStaging": "ou-exam-staginga", "Prod": "ou-exam-prodprod",
+}
+
+valid_attachments := [attachment(k, target_ids[n]) |
 	some k, names in decl.attachments
 	some n in names
-	t := {"Root": "r-exam", "PolicyStaging": "ou-exam-staginga"}[n]
 ]
 
 plan_with(docs, attachments) := fixture.plan(array.concat(array.concat(base, [policy(k, d) | some k, d in docs]), attachments))

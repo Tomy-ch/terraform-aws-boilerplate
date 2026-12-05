@@ -755,10 +755,12 @@
           "PolicyStaging"
         ],
         "data-perimeter-org-principals": [
-          "PolicyStaging"
+          "Security",
+          "Workloads",
+          "Sandbox"
         ],
         "data-perimeter-prod-principals": [
-          "PolicyStaging"
+          "Prod"
         ],
         "ec2-defaults": [
           "PolicyStaging"

@@ -328,17 +328,31 @@ run "attachments" {
       "deny-enable-region",
       "protect-log-vault",
       "data-perimeter-prod-resources",
-      "data-perimeter-org-principals",
-      "data-perimeter-prod-principals",
       "ec2-defaults",
     ])
-    error_message = "PolicyStaging に付けるのは、試している policy のすべてです。"
+    error_message = "PolicyStaging に付けるのは、試している policy のすべてです。最終の付け先へ広げた policy は外します。"
   }
 
-  # 付け先ごとに直接付く SCP は、外さない FullAWSAccess を含めて10まで（AWS Organizations の quota）。
+  # 最終の付け先へ広げた policy は、organization-baseline/ADR-0101 決定5〜7 の表の付け先にだけ付く。
   assert {
-    condition     = length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == "ou-exam-staging" && aws_organizations_policy.this[split("/", k)[0]].type == "SERVICE_CONTROL_POLICY"]) + 1 <= 10
-    error_message = "PolicyStaging に直接付く SCP が、FullAWSAccess を含めて10を超えます。確かめ終えた SCP を最終の付け先へ広げてから足します。"
+    condition = {
+      for p in ["data-perimeter-org-principals", "data-perimeter-prod-principals"] :
+      p => toset([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p])
+      } == {
+      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx"])
+      data-perimeter-prod-principals = toset(["ou-exam-prodprod"])
+    }
+    error_message = "RCP の付け先が、organization-baseline/ADR-0101 決定6 の最終の付け先（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。"
+  }
+
+  # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
+  # （AWS Organizations の quota）。
+  assert {
+    condition = alltrue([for t in distinct([for a in aws_organizations_policy_attachment.this : a.target_id]) : alltrue([
+      for type, limit in { SERVICE_CONTROL_POLICY = 10, RESOURCE_CONTROL_POLICY = 5 } :
+      length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == t && aws_organizations_policy.this[split("/", k)[0]].type == type]) + 1 <= limit
+    ])])
+    error_message = "付け先に直接付く SCP が FullAWSAccess を含めて10を、RCP が RCPFullAWSAccess を含めて5を超えます。確かめ終えた policy を最終の付け先へ広げ、PolicyStaging から外してから足します。"
   }
 
   assert {
