@@ -7,9 +7,6 @@
     "ref_name": {
       "exclude": [],
       "include": [
-        "refs/heads/production",
-        "refs/heads/staging",
-        "refs/heads/develop",
         "refs/heads/release/**/*",
         "refs/heads/hotfix/**/*"
       ]

@@ -2,12 +2,13 @@
 // git / gh 操作を担うツール。
 //
 //	preflight           初期化してよい状態かを確かめる（v0.0.0 タグか、宛先を上書きする環境変数があれば中止）
-//	bootstrap           gh の宛先を origin に固定し、タグを作り直し、env を持たないデプロイブランチを用意して
-//	                    デフォルトブランチを移す
+//	bootstrap           gh の宛先を origin に固定し、タグを作り直し、env を持たないデプロイブランチと最初のリリース線を
+//	                    用意してデフォルトブランチを移す
 //
-// 作るブランチ（branches.json の deploy のうち env を持たないもの）と初期のデフォルトブランチ（release_base）、
+// 作るブランチ（branches.json の deploy のうち env を持たないもの）と初期のデフォルトブランチ（最初のリリース線）、
 // 初期化前に居たら消す線は、分岐のパターンの宣言（`.github/settings/branches.json`、ADR-0603 決定1）を直下から読む。
 // env を持つデプロイブランチは、そこへの merge が apply を起動するので作らない（make create-deploy-branch が作る）。
+// release_base も env を持ちうるので、初期のデフォルトブランチにはしない。
 //
 //	prune-release-notes v0.0.0.md 以外のリリースノートを削除する
 //
@@ -40,12 +41,18 @@ const (
 	commandTimeout = 120 * time.Second
 )
 
+// initialLine は、初期化後のデフォルトブランチのリリース線の版。initialTag の次の minor。
+var initialLine = func() branchdecl.Version {
+	v, _ := branchdecl.ParseVersion(initialTag)
+
+	return branchdecl.Version{Major: v.Major, Minor: v.Minor + 1}
+}()
+
 var (
 	errInitialTagExists  = xerrors.New("があります。初期化を停止します")
 	errUsage             = xerrors.New("❌ usage: repo-setup <preflight|bootstrap|prune-release-notes>")
 	errUnknownSubcommand = xerrors.New("❌ unknown subcommand (preflight / bootstrap / prune-release-notes)")
-	errNoReleaseBase     = xerrors.New("❌ 宣言に release_base の印を持つブランチがありません")
-	errBaseHasEnv        = xerrors.New("は env を持つデプロイブランチです。初期化では作れないので、初期のデフォルトブランチにできません")
+	errNoReleaseLine     = xerrors.New("❌ 宣言にリリース線の接頭辞がありません")
 	errDryRun            = xerrors.New("❌ setup-repo は DRY_RUN 未対応です（ローカル/リモートを破壊的に変更します）。DRY_RUN を外して実行してください。")
 	errTargetOverridden  = xerrors.New("が環境にあると、gh と make の宛先が origin に固定されません。外してから実行してください（例: env -u GH_REPO -u REPO_SETTINGS_REPO -u GITHUB_REPOSITORY make setup-repo）")
 )
@@ -53,24 +60,18 @@ var (
 type setup struct {
 	// branches は、初期化で作るブランチ（env を持たないデプロイブランチ。宣言の順）。
 	branches []string
-	// base は、初期化後のデフォルトブランチ（release_base）。
+	// base は、初期化後のデフォルトブランチ（最初のリリース線）。branches の末尾にも在り、初期化で作る。
 	base string
 	decl branchdecl.Branches
 }
 
-// setupFromDecl は、release_base が env を持てば失敗する —— 初期化はそれを作らないので、
-// デフォルトブランチを無いブランチへ移すことになる。
 func setupFromDecl(decl branchdecl.Branches) (setup, error) {
-	base, ok := decl.ReleaseBase()
+	line, ok := decl.LineName(branchdecl.RoleRelease, initialLine)
 	if !ok {
-		return setup{}, errNoReleaseBase
+		return setup{}, errNoReleaseLine
 	}
 
-	if base.Env != "" {
-		return setup{}, xerrors.Wrap(errBaseHasEnv, "❌ release_base の "+base.Branch)
-	}
-
-	branches := make([]string, 0, len(decl.Deploy))
+	branches := make([]string, 0, len(decl.Deploy)+1)
 
 	for _, d := range decl.Deploy {
 		if d.Env == "" {
@@ -78,7 +79,7 @@ func setupFromDecl(decl branchdecl.Branches) (setup, error) {
 		}
 	}
 
-	return setup{branches: branches, base: base.Branch, decl: decl}, nil
+	return setup{branches: append(branches, line), base: line, decl: decl}, nil
 }
 
 // step は、実行する 1 コマンド。allowFail はリモートに対象が無い場合など、
@@ -378,8 +379,11 @@ func moveDefaultBranch(r runner, s setup) error {
 		return err
 	}
 
-	if err := r.runAll(originalBranchCleanupSteps(s.decl, strings.TrimSpace(original))); err != nil {
-		return err
+	// 初期化前に居たのが最初のリリース線そのものなら、そこが移した先なので消さない。
+	if o := strings.TrimSpace(original); o != s.base {
+		if err := r.runAll(originalBranchCleanupSteps(s.decl, o)); err != nil {
+			return err
+		}
 	}
 
 	log.Printf("✅ デフォルトブランチを %s に設定しました。", s.base)

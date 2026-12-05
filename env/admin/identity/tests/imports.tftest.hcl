@@ -2,7 +2,7 @@
 # mock の provider からは import できないので、取り込み先をすべて override する。
 mock_provider "aws" {
   mock_data "aws_ssm_parameter" {
-    defaults = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\"}" }
+    defaults = { value = "{\"security\":\"security@example.com\",\"log-archive\":\"log-archive@example.com\",\"dev\":\"dev@example.com\",\"stg\":\"stg@example.com\",\"prd\":\"prd@example.com\",\"sandbox\":\"sandbox@example.com\"}" }
   }
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012", arn = "arn:aws:sts::123456789012:assumed-role/tabp-admin-ci-plan/session" }
@@ -26,6 +26,20 @@ mock_provider "aws" {
   }
   mock_resource "aws_organizations_organizational_unit" {
     defaults = { id = "ou-exam-abcdefgh" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "sandbox"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "222222222222" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
   }
 }
 
@@ -130,16 +144,32 @@ run "admin_identity_center" {
   }
 
   assert {
-    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 8
-    error_message = "管理アカウントの割当は permission set 5つ、メンバー2つへの割当は organization_admin の外の4つずつです。"
+    condition     = length(local.identity_center.management_assignments) == 5 && length(local.identity_center.member_assignments) == 24
+    error_message = "管理アカウントの割当は permission set 5つ、メンバー6つへの割当は organization_admin の外の4つずつです。"
   }
 
-  # organization-baseline のインスタンスとメンバーアカウントが、deployment-identity の Identity Center の権限へ届くこと。
+  assert {
+    condition = (
+      toset([for a in local.identity_center.member_assignments : a.account]) == toset(["security", "log-archive", "dev", "stg", "prd", "sandbox"]) &&
+      toset([for a in local.identity_center.member_assignments : a.permission_set]) == toset(["read_only", "terraform_plan", "billing", "support"]) &&
+      toset([for a in local.identity_center.member_assignments : a.group]) == toset(["operators"])
+    )
+    error_message = "メンバーへの割当が、6つのメンバーアカウントへ organization_admin の外の4つを operators の group で割り当てていません。"
+  }
+
+  assert {
+    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == ["sandbox"]
+    error_message = "管理アカウントの identity root が立ち上げに入れるのは sandbox だけです（security・log-archive・dev・stg・prd は閉じたまま）。"
+  }
+
+  # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
   assert {
     condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
       "arn:aws:sso:::instance/ssoins-0000000000000000",
       "arn:aws:sso:::permissionSet/ssoins-0000000000000000/*",
       "arn:aws:sso:::account/123456789012",
+      "arn:aws:sso:::account/111111111111",
+      "arn:aws:sso:::account/222222222222",
       "arn:aws:sso:::account/333333333333",
       "arn:aws:sso:::account/444444444444",
     ]
@@ -157,6 +187,26 @@ run "admin_identity_center" {
     override_during = plan
     values          = { id = "444444444444" }
   }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["dev"]
+    override_during = plan
+    values          = { id = "111111111111" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["stg"]
+    override_during = plan
+    values          = { id = "111111111111" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["prd"]
+    override_during = plan
+    values          = { id = "222222222222" }
+  }
+  override_resource {
+    target          = module.organization_baseline.module.organization.aws_organizations_account.this["sandbox"]
+    override_during = plan
+    values          = { id = "222222222222" }
+  }
 }
 
 # identity_center を null にした採用者（docs/setup/bootstrap.md 段3）の形。organization-baseline の出力だけを差し替え、
@@ -168,9 +218,9 @@ run "without_identity_center" {
     target = module.organization_baseline
     outputs = {
       break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
-      account_ids                  = { security = "111111111111", "log-archive" = "222222222222" }
+      account_ids                  = { security = "111111111111", "log-archive" = "222222222222", dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
       account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
-      bootstrapping_account_ids    = {}
+      bootstrapping_account_ids    = { sandbox = "222222222222" }
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null

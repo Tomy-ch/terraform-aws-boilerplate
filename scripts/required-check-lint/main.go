@@ -33,6 +33,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitenv"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
@@ -129,8 +130,13 @@ func run(args []string, files func() ([]string, error), out io.Writer) error {
 		return err
 	}
 
+	download, err := gomodules.ReadBeside(*workflowsDir)
+	if err != nil {
+		return err
+	}
 	findings := gateFindings(gateInput{
 		contexts: contexts, decl: decl, checksPath: *checksPath, workflowsDir: *workflowsDir, rulesetsDir: *rulesetsDir,
+		download: download,
 	}, sources)
 	findings = append(findings, pathFindings(decl, *checksPath, tree)...)
 	if len(findings) > 0 {

@@ -62,6 +62,19 @@ on:
         required: false
         type: string
         default: ''
+      commit:
+        description: >-
+          通知に載せる、適用した commit。空なら起動の commit（github.sha）。Pull Request の起動で head の木を
+          当てる呼び出し側（sandbox の apply）は、merge の commit ではなく head の commit を渡す。
+        required: false
+        type: string
+        default: ''
+      ref:
+        description: >-
+          通知に載せる ref。空なら起動の ref（github.ref_name）。Pull Request の起動の呼び出し側は head の branch を渡す。
+        required: false
+        type: string
+        default: ''
     secrets:
       slack-webhook-url:
         description: >-
@@ -167,9 +180,9 @@ jobs:
           DETAILS: ${{ inputs.details }}
           SUCCEEDED_JOB: ${{ inputs.succeeded-job }}
           ACTOR: ${{ github.actor }}
-          COMMIT: ${{ github.sha }}
+          COMMIT: ${{ inputs.commit || github.sha }}
           REPOSITORY: ${{ github.repository }}
-          REF_NAME: ${{ github.ref_name }}
+          REF_NAME: ${{ inputs.ref || github.ref_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

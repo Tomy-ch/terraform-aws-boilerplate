@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -111,5 +113,22 @@ func TestTree_Without(t *testing.T) {
 		f := &fatalTB{TB: t}
 		Tree{"a": "x"}.Without(f, "b")
 		assert.Contains(t, f.fatal, "木に b がありません")
+	})
+}
+
+func TestDownload(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fixture の action の正本は、出所の検査と判定の job の download の step に当たる", func(t *testing.T) {
+		t.Parallel()
+		d := Download(t)
+		n := 0
+		for _, j := range workflow.SplitJobs(New()[SandboxWorkflow]).Jobs {
+			if j.ID == "sandbox-source-check" || j.ID == "sandbox-apply" {
+				n++
+				assert.NotEmpty(t, d.StepLines(j), "job %s", j.ID)
+			}
+		}
+		assert.Equal(t, 2, n, "出所の検査と判定の job が fixture に在ること")
 	})
 }
