@@ -42,7 +42,7 @@ import (
 //	ci-prepare が入口の値から決めて state に残す（permissionsRequired）。
 //	ci-bootstrap-close は道具を起動せず、identity root の plan を、管理アカウントの identity root の removed block と
 //	メンバーの identity root の import block に照らす（lib/bootstrapclose。ADR-0604 決定6）。identity root の plan の入口と
-//	メンバーの identity root の apply の入口で要る段で、要るかは ci-prepare が state に残す（closeRequired）。
+//	apply の入口で要る段で、要るかは ci-prepare が state に残す（closeRequired）。
 //	ci-upload は aws だけを起動し、全文を出力の Bucket に置く。
 //	ci-finish は道具を起動せず、job summary と GITHUB_OUTPUT を書いて、state の判定で終わる。
 //
@@ -309,9 +309,9 @@ func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile,
 		if err != nil {
 			return s, err
 		}
-		s.Close = closeRequired(mode, env, root, decl.ManagementEnv)
+		s.Close = closeRequired(mode, root, decl.ManagementEnv)
 	} else {
-		s.Close = closeRequired(mode, env, root, "")
+		s.Close = closeRequired(mode, root, "")
 	}
 	for _, p := range []string{out, jsonPath, tfplan} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -933,10 +933,11 @@ func maskDigits(s string) string {
 	return twelveDigits.ReplaceAllString(s, "<account>")
 }
 
-// closeRequired は、入口が立ち上げを閉じる順序の段（ADR-0604 決定6）を要ること。identity root の plan の入口と、管理
-// アカウント（management）のほかの env の identity root の apply の入口で要る。メンバーの apply の入口は、当てる直前の
-// plan を判定する —— Pull Request の plan を持たない検証の器の env では、そこが判定の唯一の場所である。
-func closeRequired(mode, env, root, management string) bool {
+// closeRequired は、入口が立ち上げを閉じる順序の段（ADR-0604 決定6）を要ること。identity root の plan の入口と apply の
+// 入口で要る。apply の入口は、当てる直前の plan を判定する —— Pull Request の plan を持たない検証の器の env では、そこが
+// 判定の唯一の場所であり、管理アカウントでは Pull Request の plan の後の state の変化を見る場所である。management が空なら
+// 要らない —— apply の入口では、ciPrepareState が root の宣言を読めずに先に落ちる。
+func closeRequired(mode, root, management string) bool {
 	if root != string(cientry.RootIdentity) {
 		return false
 	}
@@ -944,7 +945,7 @@ func closeRequired(mode, env, root, management string) bool {
 	case ciModePlan:
 		return true
 	case ciModeApply:
-		return management != "" && env != management
+		return management != ""
 	}
 
 	return false
@@ -1027,7 +1028,11 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 	}
 	var lines []string
 	all := len(targets)
-	if env == decl.ManagementEnv {
+	switch {
+	case env == decl.ManagementEnv && s.Mode == ciModeApply:
+		// 当てる直前の plan では、削除と移動だけを見る。取り込みと順序は、同じ木の Pull Request の plan の入口が見た。
+		lines, err = bootstrapclose.CheckMemberDelete(plan, decl)
+	case env == decl.ManagementEnv:
 		// 取り込みの書き漏れは、手放す前から見る。手放した後、書き漏れた resource はどちらの state にも無くなる。
 		lines, err = bootstrapclose.CheckImports(fsys, plan, decl)
 		if err == nil {
@@ -1040,7 +1045,7 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 			more, err = ciCloseManagement(fsys, d.root, decl, targets)
 			lines = append(lines, more...)
 		}
-	} else {
+	default:
 		lines, err = bootstrapclose.CheckFirstImport(plan, decl)
 		if err == nil {
 			targets = bootstrapclose.ForEnv(targets, env)

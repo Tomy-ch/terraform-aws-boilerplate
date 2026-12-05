@@ -231,7 +231,7 @@ func (f *flow) allSteps(mode, root string, permissions bool) error {
 	if permissions {
 		_ = f.step("ci-permissions", "-state", f.state, "-work", "tmp/ci-permissions")
 	}
-	if closeRequired(mode, "admin", root, "admin") && !f.skipClose {
+	if closeRequired(mode, root, "admin") && !f.skipClose {
 		_ = f.step("ci-bootstrap-close", "-state", f.state)
 	}
 	if mode == ciModeApply {
@@ -678,11 +678,12 @@ func Test_ciPrepareStep(t *testing.T) {
 	for name, c := range map[string]struct {
 		extra []string
 		want  bool
+		close bool
 	}{
-		"管理アカウントの identity root の plan の入口": {[]string{"-mode", ciModePlan}, true},
-		"identity root の apply の入口":         {[]string{"-mode", ciModeApply}, false},
-		"identity root の lock を残す入口":        {[]string{"-mode", ciModeHold}, false},
-		"workload root の plan の入口":          {[]string{"-mode", ciModePlan, "-root", "workload"}, false},
+		"管理アカウントの identity root の plan の入口": {[]string{"-mode", ciModePlan}, true, true},
+		"identity root の apply の入口":         {[]string{"-mode", ciModeApply}, false, true},
+		"identity root の lock を残す入口":        {[]string{"-mode", ciModeHold}, false, false},
+		"workload root の plan の入口":          {[]string{"-mode", ciModePlan, "-root", "workload"}, false, false},
 	} {
 		t.Run(name+"の権限の段と立ち上げを閉じる順序の段が要るかを、入口の値から state に残す", func(t *testing.T) {
 			t.Parallel()
@@ -691,7 +692,7 @@ func Test_ciPrepareStep(t *testing.T) {
 			s, err := loadCIState(f.state)
 			require.NoError(t, err)
 			assert.Equal(t, c.want, s.Permissions)
-			assert.Equal(t, c.want, s.Close)
+			assert.Equal(t, c.close, s.Close)
 			assert.Equal(t, "tabp", s.Project)
 		})
 	}
@@ -822,12 +823,12 @@ func Test_ciPrepareState(t *testing.T) {
 		assert.True(t, s.Close)
 	})
 
-	t.Run("管理アカウントの identity root の apply は、立ち上げを閉じる順序の段を要らない", func(t *testing.T) {
+	t.Run("管理アカウントの identity root の apply も、立ち上げを閉じる段を要る", func(t *testing.T) {
 		t.Parallel()
 		f := newFlow(t, nil)
 		s, err := ciPrepareState(f.d, &bytes.Buffer{}, ciModeApply, "tabp", "admin", "identity", "p", f.base, f.header, f.state)
 		require.NoError(t, err)
-		assert.False(t, s.Close)
+		assert.True(t, s.Close)
 	})
 
 	t.Run("workload root の apply は root の宣言を読まない", func(t *testing.T) {
@@ -1339,22 +1340,21 @@ func Test_closeRequired(t *testing.T) {
 	t.Parallel()
 
 	for name, c := range map[string]struct {
-		mode, env, root, management string
-		want                        bool
+		mode, root, management string
+		want                   bool
 	}{
-		"管理アカウントの identity root の plan":  {ciModePlan, "admin", "identity", "admin", true},
-		"メンバーの identity root の plan":     {ciModePlan, "security", "identity", "", true},
-		"管理アカウントの identity root の apply": {ciModeApply, "admin", "identity", "admin", false},
-		"メンバーの identity root の apply":    {ciModeApply, "sandbox", "identity", "admin", true},
-		"管理アカウントの env を決められない apply":     {ciModeApply, "sandbox", "identity", "", false},
-		"メンバーの identity root の drift":    {ciModeDrift, "security", "identity", "admin", false},
-		"メンバーの identity root の local":    {ciModeLocal, "security", "identity", "admin", false},
-		"メンバーの workload root の plan":     {ciModePlan, "security", "workload", "admin", false},
-		"メンバーの workload root の apply":    {ciModeApply, "sandbox", "workload", "admin", false},
+		"identity root の plan":       {ciModePlan, "identity", "admin", true},
+		"管理アカウントの env を読まない plan":    {ciModePlan, "identity", "", true},
+		"identity root の apply":      {ciModeApply, "identity", "admin", true},
+		"管理アカウントの env を決められない apply": {ciModeApply, "identity", "", false},
+		"identity root の drift":      {ciModeDrift, "identity", "admin", false},
+		"identity root の local":      {ciModeLocal, "identity", "admin", false},
+		"workload root の plan":       {ciModePlan, "workload", "admin", false},
+		"workload root の apply":      {ciModeApply, "workload", "admin", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, c.want, closeRequired(c.mode, c.env, c.root, c.management))
+			assert.Equal(t, c.want, closeRequired(c.mode, c.root, c.management))
 		})
 	}
 }
@@ -1665,6 +1665,33 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		assert.Equal(t, 1, exitCode(err))
 		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n"+
 			"メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n", out.String())
+	})
+
+	t.Run("管理アカウントの apply は、当てる直前の plan のメンバーの構成物の削除で落ちる", func(t *testing.T) {
+		t.Parallel()
+		plan := `{"prior_state": {"values": {"root_module": {"child_modules": [{"resources": [{"address": "module.state_backend_log_archive.module.s3.aws_s3_bucket.this", "mode": "managed"}]}]}}}, ` +
+			`"resource_changes": [{"address": "module.state_backend_log_archive.module.s3.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["delete"]}}]}`
+		statePath, d := closeState(t, "admin-identity", "", plan, nil)
+		s := load(t, statePath)
+		s.Mode = ciModeApply
+		var out bytes.Buffer
+		_, err := ciRunBootstrapClose(s, d, &out)
+		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
+		assert.Equal(t, 1, exitCode(err))
+		assert.Equal(t, "メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n", out.String())
+	})
+
+	t.Run("管理アカウントの apply は、取り込みの書き漏れと手放しの順序を見ず、削除が無ければ通る", func(t *testing.T) {
+		t.Parallel()
+		// import block が無く（plan の入口なら ErrImports）、gate の宣言も無い（plan の入口なら順序の判定が読めない）。
+		statePath, d := closeState(t, "admin-identity", closeRemoved, adminPlan, nil)
+		require.NoError(t, os.Remove(filepath.Join(d.root, checksdecl.File)))
+		s := load(t, statePath)
+		s.Mode = ciModeApply
+		var out bytes.Buffer
+		_, err := ciRunBootstrapClose(s, d, &out)
+		require.NoError(t, err)
+		assert.Equal(t, "メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件\n", out.String())
 	})
 
 	t.Run("管理アカウントの plan の JSON を読めなければ読めない", func(t *testing.T) {
@@ -1983,6 +2010,7 @@ func Test_ciApplyStep(t *testing.T) {
 		require.NoError(t, f.step("ci-init", "-state", f.state))
 		require.NoError(t, f.step("ci-plan", "-state", f.state))
 		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+		require.NoError(t, f.step("ci-bootstrap-close", "-state", f.state))
 		// 負荷で sh が trap を張る前に割り込みが届かないよう、打ち切りは起動の遅れより十分に長くする。
 		require.ErrorIs(t, f.step("ci-apply", "-state", f.state, "-timeout", "2s"), errApplyTimeout)
 		require.NoError(t, f.step("ci-upload", "-state", f.state))
@@ -1999,6 +2027,7 @@ func Test_ciApplyStep(t *testing.T) {
 		require.NoError(t, f.step("ci-init", "-state", f.state))
 		require.NoError(t, f.step("ci-plan", "-state", f.state))
 		require.NoError(t, f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(t, "{}"), "-layer", fileWith(t, "{}"), "-namespace", "plan.p"))
+		require.NoError(t, f.step("ci-bootstrap-close", "-state", f.state))
 		require.ErrorIs(t, f.step("ci-apply", "-state", f.state, "-timeout", "5s"), errApplyFailed)
 		out := f.stdout.String()
 		assert.Contains(t, out, "診断: kind=bpa-default-state; region=us-west-2; address=")

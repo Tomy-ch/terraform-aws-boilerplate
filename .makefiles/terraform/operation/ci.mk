@@ -146,6 +146,7 @@ ci-plan-admin-identity:
 .PHONY: ci-apply-admin-identity ## [CI] 管理アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-admin-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_IDENTITY)
 ci-apply-admin-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,apply-identity)
+ci-apply-admin-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-admin-identity:
 	@$(call CI_APPLY,admin,identity)
 
