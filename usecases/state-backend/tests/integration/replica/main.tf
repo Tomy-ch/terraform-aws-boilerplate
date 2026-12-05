@@ -1,3 +1,6 @@
+# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370
+# e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持ち、この fixture の空の role を親に取らない。撤回: KICS がファイルの外の宣言を数えるようになったとき。
+
 locals {
   # 検証の role が apply の席に入るので、残りの4つの席を空の role で埋める。
   empty_roles = {
