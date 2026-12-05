@@ -45,7 +45,7 @@
 
 5. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を Pull Request に書く
 
-検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment と secret は、`env/<env>/identity` を足す Pull Request の merge の前に用意する。ruleset の `sandbox-apply` は、`sandbox-apply` が一度緑になった後に当てる（3.3 の検証の器の env の読み替え）（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
+検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment と secret は、`env/<env>/identity` を足す Pull Request の merge の前に用意する。ruleset の `sandbox-apply` は、3.3 の検証の器の env の読み替えの手順4 の条件（一度緑になり、判定の入口が env を持つデプロイブランチのすべてに届いたこと）を満たした後に当てる（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
 
 ### 3.2 admin への昇格の後
 
