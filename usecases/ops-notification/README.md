@@ -89,7 +89,7 @@ unsupported:
 
 - ユースケース: `deployment-identity` の permissions boundary の ARN を受ける。workload root の apply の role がこのユースケースの resource と role を作る権限は、`deployment-identity` が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13-17）。Chatbot の service-linked role は `deployment-identity` が identity root で先に作り、このユースケースはその存在を前提にする（[deployment-identity/ADR-0002](../deployment-identity/docs/adr/0002-account-prerequisite-service-linked-roles.md)）
 - 判断 Issue: #97（アカウントごとの Topic と心拍）、#109（alarm を持たない）、#110（`modules/sns`・`modules/kms` の SNS の文）、#256（宛先を Chatbot にする）、#254（作る role の範囲。permissions boundary）
-- env の配線: 管理アカウント・security・log-archive は、それぞれの workload root（`env/admin/`・`env/security/`・`env/log-archive/`）が呼ぶ。dev・stg・prd は #330 が配線する
+- env の配線: 管理アカウント・security・log-archive・sandbox は、それぞれの workload root（`env/admin/`・`env/security/`・`env/log-archive/`・`env/sandbox/`）が呼ぶ。dev・stg・prd は #330 が配線する
 
 ## 検証方法
 

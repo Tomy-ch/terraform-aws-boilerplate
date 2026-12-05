@@ -118,7 +118,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 
 ### 3.5 workload root の経路
 
-メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` のそれぞれである。
+メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `sandbox` のそれぞれである。sandbox は下の手順を節の末尾のとおりに読み替える。
 
 メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次に限る。
 
@@ -163,3 +163,12 @@ workload root を足す Pull Request の release への merge の前に行う。
 9. 次の 9時（Asia/Tokyo）に、channel にそのアカウントの心拍が2通届くことを確かめ、結果を Pull Request に書く。管理アカウントの心拍とは、本文の `env:` で区別する
 10. lock の解除を一度試す。`gh workflow run terraform-lock-hold-<env>.yaml --ref <branch>` の run が終わった後に `gh workflow run terraform-unlock-<env>.yaml --ref <branch>` を走らせ、`hold-<env>-workload`・`unlock-<env>-workload` が成功し、次の apply の run が変更なしで成功することを確かめる
 11. 次の drift の run で、`drift-<env>-workload` が drift なしで終わることを確かめる
+
+検証の器の env（sandbox）は Pull Request の plan もデプロイブランチも lock を残す job も持たず、workload root は昇格の Pull Request の `sandbox-apply` が merge の前に当てる（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。上の手順を次に読み替える。
+
+- 手順1・2 は、`env/sandbox` を足す Pull Request の merge の前に行う。`sandbox-apply` が required になった後は、`apply-sandbox-workload` が落ちるとどの昇格も merge できない
+- 手順3 の environment は `sandbox-apply`・`sandbox-unlock` で、3.3 の検証の器の env の読み替えの手順1 で secret を置いてある。在ることだけを確かめる
+- 手順4・5 は行わない。required の context は `sandbox-apply` のままで、判定の job が workload root の apply の job も待つ
+- 手順6・7 は、merge の後の最初の昇格の Pull Request で、`apply-sandbox-identity` に続いて `apply-sandbox-workload` が `ops-notification` の作成だけを示して成功したことを、merge の前に確かめる
+- 手順8・9 はそのまま行う
+- 手順10・11 は行わない。lock を残す job も drift の job も無い。apply が lock を残したら、3.3 の読み替えの手順6 と同じく `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す
