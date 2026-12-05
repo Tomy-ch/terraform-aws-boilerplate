@@ -723,7 +723,7 @@ test_violation_vault_empty_statement if {
 	vault_has(with_key(valid_docs, "protect-log-vault", {"Type": "SERVICE_CONTROL_POLICY", "Statement": []}), "[PLAN-ORG-11] protect-log-vault が s3:deletebucket を bucket について")
 }
 
-# policies.tf の deny-detection-stop と同じ形。security のアカウントの ID は account_plan の 123456789012。
+# policies.tf の deny-detection-stop と同じ形。
 detection_exception := {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/tabp-security-ci-apply"}}
 
 detection_prefix := "tabp-security-sec-cloudtrail-logs"

@@ -25,7 +25,7 @@ locals {
   organization_trail_name = "${var.project}-organization"
   detection_prefix        = "${var.project}-security-sec-cloudtrail-logs"
   guardduty_notification  = "${var.project}-security-sec-guardduty"
-  # 名前だけで当てると、ほかのアカウントの主体が同じ名前の role を作って例外に入れるので、security のアカウントの ID で限る。
+  # 例外は名前だけでなく security のアカウントの ID で限る（security-tooling/ADR-0201 決定2）。
   detection_exception = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::${aws_organizations_account.this["security"].id}:role/${var.project}-security-ci-apply" } }
 
   service_control_policies = {
@@ -181,7 +181,7 @@ locals {
           Condition = local.detection_exception
         },
         {
-          # security の CI の apply の role もこの2つを持たない（deployment-identity/ADR-0201 決定18）。trail は管理アカウントの主体が消す。
+          # 例外を置かない（security-tooling/ADR-0201 決定3）。
           Sid      = "DenyOrganizationTrailStop"
           Effect   = "Deny"
           Action   = ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"]

@@ -633,7 +633,7 @@ run "vault_scp_project" {
   }
 }
 
-# 中身の正本は security-tooling/ADR-0201。例外の role は security のアカウントの ID で限る。
+# 中身の正本は security-tooling/ADR-0201。
 run "detection_scp" {
   command   = apply
   state_key = "detection_scp"
