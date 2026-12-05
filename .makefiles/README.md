@@ -130,7 +130,8 @@ CI（OIDC で role を assume しての plan と apply）。
 入口の値（plan か apply・env・identity）から決め、apply の入口はその段を通った plan だけを当てる。Policy の後に足す段は、入口の target が
 `CI_AFTER_POLICY` に macro の名前の並びで与える。
 
-`local-plan-<env>-*` と `local-apply-<env>-*`（env は `admin`・`security`・`log-archive`）は、v1.0.0 まで所有者（人）だけが、
+`local-plan-<env>-*` と `local-apply-<env>-*`（env は `admin`・`security`・`log-archive` と、identity root だけの
+`dev`・`stg`・`prd`）は、v1.0.0 まで所有者（人）だけが、
 昇格を待たずにそのアカウントの root を、そのアカウントの break-glass の role の session（profile `<project>-<env>-breakglass`）で
 手元から plan して apply する入口で、エージェントは起動しない。`local-check-<env>` は `ci-prepare -mode local` だけを起動し、
 profile がその session になり、そのアカウントの state Bucket と鍵を引けることを、state と lock に触れずに確かめる。plan の入口は CI の apply の

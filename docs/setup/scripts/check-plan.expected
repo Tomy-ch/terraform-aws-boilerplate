@@ -179,7 +179,6 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-baseline-stop/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/log-archive"]
-add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/security"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-enable-region/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-guardduty-stop/policy-staging"]

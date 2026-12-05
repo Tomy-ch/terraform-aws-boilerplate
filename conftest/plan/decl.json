@@ -487,7 +487,10 @@
         "exception_roots": [
           "admin-identity",
           "security-identity",
-          "log-archive-identity"
+          "log-archive-identity",
+          "dev-identity",
+          "stg-identity",
+          "prd-identity"
         ],
         "role_root": "admin-identity",
         "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",
@@ -518,6 +521,12 @@
             "env": "prd",
             "state_backend": "module.state_backend_prd.",
             "deployment_identity": "module.deployment_identity_prd."
+          },
+          {
+            "name": "sandbox",
+            "env": "sandbox",
+            "state_backend": "module.state_backend_sandbox.",
+            "deployment_identity": "module.deployment_identity_sandbox."
           }
         ],
         "state-backend": [

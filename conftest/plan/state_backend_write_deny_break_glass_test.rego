@@ -9,7 +9,7 @@ bg := "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
 bg_role_address := "module.organization_baseline.module.break_glass.aws_iam_role.this"
 
 bg_cfg := {
-	"exception_roots": ["admin-identity", "security-identity", "log-archive-identity"],
+	"exception_roots": ["admin-identity", "security-identity", "log-archive-identity", "dev-identity", "stg-identity", "prd-identity"],
 	"role_root": "admin-identity",
 	"role": bg_role_address,
 	"name": "tabp-break-glass",
@@ -383,9 +383,13 @@ test_pass_break_glass_output_bucket_in_another_root if {
 	not fixture.has("[PLAN-SBW-12]", messages_for(inp, bg_decl))
 }
 
-# security・log-archive の identity root。role の resource は無く、ARN は宣言の name・path と state のアカウントから組む。
+# 例外を置くメンバーの identity root（宣言の exception_roots から role_root を除いたもの）。
+member_exception_roots := [r | some r in bg_cfg.exception_roots; r != bg_cfg.role_root]
+
+# メンバーの identity root。role の resource は無く、ARN は宣言の name・path と state のアカウントから組む。
 test_pass_break_glass_member_roots if {
-	every root in ["security-identity", "log-archive-identity"] {
+	count(member_exception_roots) == 5
+	every root in member_exception_roots {
 		count(messages_for(on_root(root, bg_statements, bg_key_statements, []), bg_decl)) == 0
 	}
 }
@@ -398,9 +402,12 @@ test_violation_break_glass_in_root_without_the_exception if {
 }
 
 test_violation_break_glass_member_root_without_the_exception if {
-	msgs := messages_for(on_root("security-identity", valid_statements, valid_key_statements, []), bg_decl)
-	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません", [bg]), msgs)
-	fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません", [bg]), msgs)
+	count(member_exception_roots) == 5
+	every root in member_exception_roots {
+		msgs := messages_for(on_root(root, valid_statements, valid_key_statements, []), bg_decl)
+		fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state Bucket の Bucket Policy の書き手の例外に break-glass の role %s がありません", [bg]), msgs)
+		fixture.has(sprintf("[PLAN-SBW-00] 宣言 data.policy_plan.state_backend.break_glass が在るのに、state の鍵の Key Policy の暗号操作の利用者に break-glass の role %s がありません", [bg]), msgs)
+	}
 }
 
 test_violation_break_glass_member_other_account_role if {

@@ -65,3 +65,13 @@ provider "aws" {
     session_name = local.bootstrap_session_names["prd"]
   }
 }
+
+provider "aws" {
+  alias  = "sandbox"
+  region = "ap-northeast-1"
+
+  assume_role {
+    role_arn     = local.bootstrap_role_arns["sandbox"]
+    session_name = local.bootstrap_session_names["sandbox"]
+  }
+}
