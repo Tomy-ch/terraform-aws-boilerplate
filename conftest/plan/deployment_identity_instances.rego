@@ -80,7 +80,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-DIM-00] instance %s の env %s が、%s の名前 %v の env と一致しません", [i.name, i.env, rc.address, name])
 }
 
-# メンバーの形の instance が無ければ、下の規則はどれも何も見ていない。この package は reference の plan にだけ掛かる。
+# メンバーの形の instance が無ければ、下の規則はどれも何も見ていない。
 deny contains msg if {
 	count(members) == 0
 	msg := "[PLAN-DIM-00] 入力に、宣言したメンバーの形の instance（state_backend.instances）がありません。reference に置いてください"

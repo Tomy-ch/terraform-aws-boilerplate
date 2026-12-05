@@ -237,7 +237,6 @@ func (o options) invalid() string {
 	return ""
 }
 
-// job は、1回の起動が目的の関数へ渡すもの。
 type job struct {
 	o    options
 	decl declaration

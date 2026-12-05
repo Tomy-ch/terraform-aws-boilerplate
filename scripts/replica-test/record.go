@@ -62,7 +62,6 @@ func projectName(d declaration, runID, attempt string) (string, error) {
 	return name, nil
 }
 
-// buckets は、記録した3つの Bucket の名前を返します。
 func (rec record) buckets() []string {
 	return []string{rec.StateBucket, rec.PlanOutputBucket, rec.ApplyOutputBucket}
 }

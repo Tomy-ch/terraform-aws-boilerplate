@@ -31,7 +31,6 @@ func withVars(args ...string) []string {
 	return append(args, tfVarFlags...)
 }
 
-// notEmptyDiag は、版の残る Bucket の削除の失敗の diagnostic。
 func notEmptyDiag() tfDiagnostic {
 	return tfDiagnostic{
 		Severity: "error", Summary: "deleting S3 Bucket (" + stateBucket + "): " + sdkError("S3", "DeleteBucket", 409, "BucketNotEmpty"),

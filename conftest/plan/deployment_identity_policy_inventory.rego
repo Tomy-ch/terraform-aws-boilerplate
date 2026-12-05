@@ -41,8 +41,7 @@ di_decl := object.get(data.policy_plan, "deployment_identity", {})
 
 workload_decl := object.get(di_decl, "workload", {})
 
-# env を限ってよい address: security-tooling の2つの policy と audit-evidence の policy と、usecase ごとの boundary
-# （deployment-identity/ADR-0201 決定13・15・17）と、検証の role が作る複製の role の boundary（決定23）。
+# env を限ってよい address（deployment-identity/ADR-0201 決定13・15・17・23）。
 env_limitable := ({a |
 	some k in ["security_tooling", "security_tooling_read", "audit_evidence"]
 	a := object.get(workload_decl, k, null)

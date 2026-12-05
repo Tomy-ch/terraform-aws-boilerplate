@@ -250,7 +250,6 @@ func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *har
 	return h
 }
 
-// withRecord は、作業ディレクトリに記録を置く。
 func (h *harness) withRecord(t *testing.T, rec record) *harness {
 	t.Helper()
 
@@ -259,7 +258,6 @@ func (h *harness) withRecord(t *testing.T, rec record) *harness {
 	return h
 }
 
-// job は、mode の options と宣言で job を組む。
 func (h *harness) job(t *testing.T, o options, out *bytes.Buffer) *job {
 	t.Helper()
 
@@ -352,7 +350,6 @@ func assertPublic(t *testing.T, out string) {
 	}
 }
 
-// testRecord は、apply が書く、この run の記録。
 func testRecord() record {
 	return record{
 		Project: thisRun, Region: region, StateBucket: stateBucket, PlanOutputBucket: planBucket, ApplyOutputBucket: applyBucket,
@@ -361,7 +358,6 @@ func testRecord() record {
 	}
 }
 
-// outputsJSON は、fixture の `terraform output -json` の応答。
 func outputsJSON(t *testing.T) string {
 	t.Helper()
 
@@ -379,7 +375,6 @@ func outputsJSON(t *testing.T) string {
 	})
 }
 
-// diagLine は、terraform の -json の error の diagnostic の1行。
 func diagLine(t *testing.T, summary, detail, address string) string {
 	t.Helper()
 
@@ -389,7 +384,6 @@ func diagLine(t *testing.T, summary, detail, address string) string {
 	})
 }
 
-// sdkError は、aws-sdk-go-v2 の OperationError の文。
 func sdkError(service, operation string, status int, code string) string {
 	return fmt.Sprintf("operation error %s: %s, https response error StatusCode: %d, RequestID: R, HostID: H, api error %s: x", service, operation, status, code)
 }

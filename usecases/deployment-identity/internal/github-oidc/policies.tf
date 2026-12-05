@@ -52,9 +52,8 @@ locals {
   workload_read_policy_arns   = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
   workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
   # 決定13・14。role を作る usecase ごとの、IAM の名前の先頭に置く小文字の接頭辞と、その role を渡すサービス。IAM の書き込みの
-  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。security-tooling は security だけ、
-  # audit-evidence は log-archive と sandbox だけ。passed は渡してよい role の名前の pattern で、audit-evidence は複製の role
-  # だけを渡し、Batch Replication の role を渡さない（決定13）。
+  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。passed は渡してよい role の名前の
+  # pattern で、audit-evidence は複製の role だけを渡し、Batch Replication の role を渡さない（決定13）。
   security = var.env == "security"
   usecase_iam_all = {
     "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"], passed = "*", enabled = true }

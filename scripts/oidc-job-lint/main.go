@@ -1582,7 +1582,6 @@ func (n stepNode) values(key string) []*yaml.Node {
 	return vs
 }
 
-// line は、node のファイルの行番号です。
 func (n stepNode) line(node *yaml.Node) int {
 	return n.offset + node.Line
 }

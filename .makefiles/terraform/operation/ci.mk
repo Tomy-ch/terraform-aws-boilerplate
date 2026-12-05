@@ -117,9 +117,8 @@ CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 # 段の終了コードは 0 が期待どおり、1 が期待と違う、2 が判定できない。落ちた段の後も続け、最も悪い値を w に残す。
 CI_TEST_KEEP = || w=$$(( $$? > w ? $$? : w ))
 
-# $(1)=env $(2)=use case。複製の名前を replica-test project が run の番号から決め、その名前で複製を apply し、照らし、消し、
-# 残りを宣言と照らす。project が落ちれば何も作らずに止める。apply 以降はどの段が落ちても、消す段と照合の段まで必ず走らせ、
-# 最も悪い終了コードで終わる。段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
+# $(1)=env $(2)=use case。project が落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせる。
+# 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
 # 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
