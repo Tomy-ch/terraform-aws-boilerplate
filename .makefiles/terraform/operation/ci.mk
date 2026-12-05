@@ -33,6 +33,8 @@ POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD := plan.stateful_protection plan.s3_bucke
 POLICY_NAMESPACES_DEV_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_STG_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_PRD_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_SANDBOX_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json
@@ -61,7 +63,9 @@ endef
 
 # $(1)=env $(2)=root。立ち上げを閉じる順序の段（tf-local の ci-bootstrap-close。ADR-0604 決定6）。木の
 # 管理アカウントの identity root の removed block に、メンバーの plan と、手放す env のメンバーの plan が gate に数えられる
-# ことを照らす。段が要るかは prepare が入口の値から決めて state に残し、finish がそれで落とす。
+# ことを照らし、管理アカウントの plan では取り込みの書き漏れ、メンバーの plan では取り込みの前の作成と削除も見る。
+# identity root の plan の入口と、メンバーの identity root の apply の入口が持つ。段が要るかは prepare が入口の値から
+# 決めて state に残し、apply はその段を通った plan だけを当て、finish がそれで落とす。
 define CI_BOOTSTRAP_CLOSE
 
 -@$(call TF_LOCAL,ci-bootstrap-close -state "$(call CI_STATE,$(1),$(2))")
@@ -144,6 +148,7 @@ ci-plan-admin-identity:
 .PHONY: ci-apply-admin-identity ## [CI] 管理アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-admin-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_ADMIN_IDENTITY)
 ci-apply-admin-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,admin,apply-identity)
+ci-apply-admin-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-admin-identity:
 	@$(call CI_APPLY,admin,identity)
 
@@ -199,6 +204,7 @@ ci-plan-security-identity:
 .PHONY: ci-apply-security-identity ## [CI] security アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-security-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SECURITY_IDENTITY)
 ci-apply-security-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,security,apply-identity)
+ci-apply-security-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-security-identity:
 	@$(call CI_APPLY,security,identity)
 
@@ -254,6 +260,7 @@ ci-plan-log-archive-identity:
 .PHONY: ci-apply-log-archive-identity ## [CI] log-archive アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-log-archive-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY)
 ci-apply-log-archive-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,log-archive,apply-identity)
+ci-apply-log-archive-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-log-archive-identity:
 	@$(call CI_APPLY,log-archive,identity)
 
@@ -309,6 +316,7 @@ ci-plan-dev-identity:
 .PHONY: ci-apply-dev-identity ## [CI] dev アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-dev-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_DEV_IDENTITY)
 ci-apply-dev-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,apply-identity)
+ci-apply-dev-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-dev-identity:
 	@$(call CI_APPLY,dev,identity)
 
@@ -337,6 +345,7 @@ ci-plan-stg-identity:
 .PHONY: ci-apply-stg-identity ## [CI] stg アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-stg-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_STG_IDENTITY)
 ci-apply-stg-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,apply-identity)
+ci-apply-stg-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-stg-identity:
 	@$(call CI_APPLY,stg,identity)
 
@@ -365,6 +374,7 @@ ci-plan-prd-identity:
 .PHONY: ci-apply-prd-identity ## [CI] prd アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-prd-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_PRD_IDENTITY)
 ci-apply-prd-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,apply-identity)
+ci-apply-prd-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-prd-identity:
 	@$(call CI_APPLY,prd,identity)
 
@@ -382,3 +392,28 @@ ci-hold-prd-identity:
 ci-drift-prd-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,plan)
 ci-drift-prd-identity:
 	@$(call CI_DRIFT,prd,identity)
+
+# sandbox は Pull Request の plan と drift と lock を残す入口を持たない（ADR-0601 決定4、ADR-0604 決定8）。apply は
+# デプロイブランチへの昇格の Pull Request の上で走る。
+.PHONY: ci-apply-sandbox-identity ## [CI] sandbox アカウントの identity root を plan し直し、Policy を通った plan を apply する
+ci-apply-sandbox-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SANDBOX_IDENTITY)
+ci-apply-sandbox-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,apply-identity)
+ci-apply-sandbox-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
+ci-apply-sandbox-identity:
+	@$(call CI_APPLY,sandbox,identity)
+
+.PHONY: ci-unlock-sandbox-identity ## [CI] sandbox アカウントの identity root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-sandbox-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,unlock-identity)
+ci-unlock-sandbox-identity:
+	@$(call CI_UNLOCK,sandbox,identity)
+
+.PHONY: ci-apply-sandbox-workload ## [CI] sandbox アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-sandbox-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SANDBOX_WORKLOAD)
+ci-apply-sandbox-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,apply)
+ci-apply-sandbox-workload:
+	@$(call CI_APPLY,sandbox,workload)
+
+.PHONY: ci-unlock-sandbox-workload ## [CI] sandbox アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-sandbox-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,unlock)
+ci-unlock-sandbox-workload:
+	@$(call CI_UNLOCK,sandbox,workload)

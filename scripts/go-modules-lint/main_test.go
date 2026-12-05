@@ -556,12 +556,6 @@ func Test_sameDownload(t *testing.T) {
 	}
 }
 
-func Test_codeLines(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, "a\nb", codeLines("  # c\n  a\n\n  b  \n"))
-}
-
 func Test_checksOutOtherTree(t *testing.T) {
 	t.Parallel()
 

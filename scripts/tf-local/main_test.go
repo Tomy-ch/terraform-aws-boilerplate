@@ -827,6 +827,9 @@ func Test_exitCode(t *testing.T) {
 		"権限が表と一致しない":             errCIPermissions,
 		"立ち上げを閉じる順序":             bootstrapclose.ErrOrder,
 		"手放す env の plan が数えられない": bootstrapclose.ErrUncounted,
+		"取り込みの書き漏れ":              bootstrapclose.ErrImports,
+		"取り込みの前の作成と削除":           bootstrapclose.ErrFirstImport,
+		"メンバーの構成物の削除":            bootstrapclose.ErrMemberDelete,
 		"apply の失敗":              errApplyFailed,
 		"apply の打ち切り":            errApplyTimeout,
 		"assume が通ってしまった":        errAssumeSucceeded,
@@ -843,6 +846,7 @@ func Test_exitCode(t *testing.T) {
 		"線から辿れない HEAD":            errLocalUnreachable,
 		"break-glass でない呼び出し元":    errLocalCaller,
 		"plan の後の変化":              errLocalStale,
+		"検証の器の env の手放しを手元で当てる":   errLocalValidation,
 		"AWS 側の BPA の反映が終わっていない":  errBPANotReady,
 		"取り込んだ BPA の state が違う":   errBPAState,
 	}
