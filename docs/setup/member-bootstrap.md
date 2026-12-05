@@ -127,7 +127,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 
 ### 3.5 workload root の経路
 
-メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `sandbox` のそれぞれである。sandbox は下の手順を節の末尾のとおりに読み替える。
+メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `dev` と `stg` と `prd` と `sandbox` のそれぞれで、`<branch>` はその env のデプロイブランチ（`.github/settings/branches.json`。dev・stg・prd は `develop`・`staging`・`production`）である。sandbox は下の手順を節の末尾のとおりに読み替える。dev・stg・prd は dev → stg → prd の順に1つずつ昇格し、前の env の手順7-9 を確かめてから次の env の昇格を開く。この順は手順で守り、強制する検査は無い（ADR-0601 決定4）。
 
 メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次に限る。
 
@@ -140,7 +140,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 workload root を足す Pull Request の release への merge の前に行う。
 
 1. そのメンバーアカウントの break-glass の role で、Chatbot に Slack の workspace を認可する（[`ops-notification.md`](ops-notification.md) の 3.2）。workspace は管理アカウントと同じものを選ぶ。使ったことを記録する
-2. workspace と Chatbot の service-linked role を確かめる。workspace-check が出す team ID が、`env/<env>/main.tf` の `chat.slack` の `team_id` と同じであること
+2. workspace と Chatbot の service-linked role を確かめる。workspace-check が出す team ID が、`env/<env>/main.tf` の `chat.slack` の `team_id` と同じであること。2つの入口は region を `env/<env>` の provider から読むので、`env/<env>` が在る木（workload root を足す Pull Request の branch）で走らせる。`ops-notification` は Chatbot の service-linked role を data source で読むので、手順1・2 はその Pull Request の CI の plan より前に済ませる（role が無いと `<env>-workload` の plan が落ちる）
 
    ```sh
    make setup-ops-notification-workspace-check PROFILE=<そのアカウントの profile> ENV=<env>
@@ -155,7 +155,7 @@ workload root を足す Pull Request の release への merge の前に行う。
    make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=<env>-apply,<env>-unlock REPO=<owner>/<リポジトリ>
    ```
 
-4. `make apply-branch-protection` で、`deploy-<branch>` の ruleset に `plan-<env>-workload` を足す。`<branch>` への昇格の Pull Request より前に行う
+4. `make apply-branch-protection` で、`deploy-<branch>` の ruleset に `plan-<env>-workload` を足す。`<branch>` への昇格の Pull Request より前に行う。適用の前に開いた昇格は `plan-<env>-workload` が赤でも merge でき、その merge が apply を起動する。この順を強制する検査は無いので、昇格の Pull Request を開いたら `gh pr checks <番号> --required` の一覧に `plan-<env>-workload` が在ることを確かめ、その出力を Pull Request に書く
 5. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を昇格の Pull Request に書く
 
 `<branch>` への昇格で、次を行う。

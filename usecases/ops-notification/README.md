@@ -89,7 +89,7 @@ unsupported:
 
 - ユースケース: `deployment-identity` の permissions boundary の ARN を受ける。workload root の apply の role がこのユースケースの resource と role を作る権限は、`deployment-identity` が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13-17）。Chatbot の service-linked role は `deployment-identity` が identity root で先に作り、このユースケースはその存在を前提にする（[deployment-identity/ADR-0002](../deployment-identity/docs/adr/0002-account-prerequisite-service-linked-roles.md)）
 - 判断 Issue: #97（アカウントごとの Topic と心拍）、#109（alarm を持たない）、#110（`modules/sns`・`modules/kms` の SNS の文）、#256（宛先を Chatbot にする）、#254（作る role の範囲。permissions boundary）
-- env の配線: 管理アカウント・security・log-archive・sandbox は、それぞれの workload root（`env/admin/`・`env/security/`・`env/log-archive/`・`env/sandbox/`）が呼ぶ。dev・stg・prd は #330 が配線する
+- env の配線: 管理アカウント・security・log-archive・dev・stg・prd・sandbox の、それぞれの workload root（`env/<env>/`）が呼ぶ
 
 ## 検証方法
 
@@ -119,7 +119,7 @@ destroy の失敗と残存（Chatbot の構成の削除で外れない SNS の�
 | schedule の停止、心拍の role の権限の欠落 | publish されず、届かない |
 | us-east-1 の Topic・鍵・Key Policy・schedule の同じ故障と、Chatbot の us-east-1 の Topic の購読の解除 | us-east-1 の心拍（本文の region が `us-east-1`）だけが届かない |
 
-心拍が見ない故障: 4つのサービスの経路（Topic Policy と Key Policy の各送り手の文）だけが壊れること、Chatbot が alarm や GuardDuty の event を描けないこと、Topic Policy の TLS の Deny の欠落。これらは Policy Test が宣言を、sandbox の Integration Test が作った時点を見る。実行時の変化は、`terraform-drift.yaml` の定期の plan（管理アカウントの workload root）が見る。
+心拍が見ない故障: 4つのサービスの経路（Topic Policy と Key Policy の各送り手の文）だけが壊れること、Chatbot が alarm や GuardDuty の event を描けないこと、Topic Policy の TLS の Deny の欠落。これらは Policy Test が宣言を、sandbox の Integration Test が作った時点を見る。実行時の変化は、`terraform-drift.yaml` の定期の plan（sandbox の外の各アカウントの workload root）が見る。
 
 ### 心拍が来なかったときに見るもの
 
@@ -206,7 +206,7 @@ role を CLI やコンソールで作らない。identity root の apply が名�
 - Chatbot の channel role の信頼（`chatbot.amazonaws.com` を `aws:SourceAccount` で限る）は、Chatbot の文書に例が無い（confused deputy の頁も無い）。principal は Chatbot の慣行に、条件は IAM の一般の指針に従う。この信頼で Chatbot が role を引き受けられることは、管理アカウントの実環境で心拍が Slack に届いたことで一度確かめた（2026-11-25）。これを続けて確かめる検査は無い
 - IAM で Topic へ publish できる role と Key Policy の SNS 経由の role の一致（`PLAN-NOTIFY-03`）は、inline policy（`aws_iam_role_policy`）だけを数える。attach した managed policy の `sns:Publish` は数えない
 - 心拍の role を同じ名前で作り直したとき、2つの Topic の鍵の Key Policy が書き直されず、KMS が古い role を名指し続けること。`plan.kms_key_policy` の `PLAN-KMS-10` は、宣言した state の鍵の Key Policy だけを見る
-- workload root の CI の実 plan（plan と apply）に掛ける package は、`.makefiles/terraform/operation/ci.mk` の `POLICY_NAMESPACES_<ENV>_WORKLOAD` が並べる。security では `plan.workload_role_boundary` がこの usecase の role の boundary を、log-archive では `plan.kms_key_policy` がこの usecase の2つの鍵の Key Policy を見る（`conftest/plan/decl.json` の `workload_roots`）。admin と sandbox では、この usecase に掛かる package は `plan.stateful_protection` と `plan.s3_bucket_namespace` だけである。Topic Policy の形（`plan.sns_topic_policy`）、合成の不変条件（`plan.ops_notification`）、Resource `"*"` の Action（`plan.iam_action_wildcard`）は mock の plan でだけ見て、Key Policy の形（`plan.kms_key_policy`）も log-archive の外では mock の plan でだけ見る。作成の plan では Topic と role の ARN が決まらず、`plan.kms_key_policy` と `plan.iam_action_wildcard` は identity root の宣言を入力に要るからである。CI の実 plan での守りは、permissions boundary と apply の role の権限の列挙が持つ
+- workload root の CI の実 plan（plan と apply）に掛ける package は、`.makefiles/terraform/operation/ci.mk` の `POLICY_NAMESPACES_<ENV>_WORKLOAD` が並べる。security では `plan.workload_role_boundary` がこの usecase の role の boundary を、log-archive・dev・stg・prd では `plan.kms_key_policy` がこの usecase の2つの鍵の Key Policy を見る（`conftest/plan/decl.json` の `workload_roots`）。admin と sandbox では、この usecase に掛かる package は `plan.stateful_protection` と `plan.s3_bucket_namespace` だけである。Topic Policy の形（`plan.sns_topic_policy`）、合成の不変条件（`plan.ops_notification`）、Resource `"*"` の Action（`plan.iam_action_wildcard`）は mock の plan でだけ見て、Key Policy の形（`plan.kms_key_policy`）も、`workload_roots` に宣言した root の外では mock の plan でだけ見る。作成の plan では Topic と role の ARN が決まらず、`plan.kms_key_policy` と `plan.iam_action_wildcard` は identity root の宣言を入力に要るからである。CI の実 plan での守りは、permissions boundary と apply の role の権限の列挙が持つ
 - `env` の値と、Topic が実際に在るアカウントの対応。env の root が決める
 - 層検査・コード実行の検出・作成の順序の検査は HCL のソースの形だけを見る
 - Security の道具の抑止: KICS の e592a0c5（IAM Access Analyzer）・e38a8e0a（tag）を `internal/heartbeat/main.tf`・`internal/chat-slack/main.tf` の先頭で、Checkov の CKV_AWS_297 を `aws_scheduler_schedule.this` で抑止している。理由と撤回条件は各行が持つ
