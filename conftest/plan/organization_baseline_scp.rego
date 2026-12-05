@@ -674,6 +674,7 @@ detection_resources := {
 	"alias": sprintf(`^arn:aws:kms:\*:\*:alias/%s\*$`, [detection_prefix]),
 	"role": sprintf(`^arn:aws:iam::\*:role/%s\*$`, [detection_prefix]),
 	"notification-rule": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty$`, [detection_project]),
+	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-failed$`, [detection_project]),
 	"notification-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-fwd$`, [detection_project]),
 }
 
@@ -730,6 +731,10 @@ detection_required contains [a, "role"] if {
 
 detection_required contains [a, "notification-rule"] if {
 	some a in {"events:deleterule", "events:disablerule", "events:putrule", "events:puttargets", "events:removetargets"}
+}
+
+detection_required contains [a, "notification-alarm"] if {
+	some a in {"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putmetricalarm"}
 }
 
 detection_required contains [a, "notification-role"] if {

@@ -255,6 +255,10 @@ locals {
           Sid    = "DenyGuardDutyNotificationChange"
           Effect = "Deny"
           Action = [
+            "cloudwatch:DeleteAlarms",
+            "cloudwatch:DisableAlarmActions",
+            "cloudwatch:PutAlarmMuteRule",
+            "cloudwatch:PutMetricAlarm",
             "events:DeleteRule",
             "events:DisableRule",
             "events:PutRule",
@@ -268,6 +272,7 @@ locals {
             "iam:UpdateAssumeRolePolicy",
           ]
           Resource = [
+            "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-failed",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}",
             "arn:aws:iam::*:role/${local.guardduty_notification}-fwd",
           ]
