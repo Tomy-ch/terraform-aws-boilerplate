@@ -144,16 +144,26 @@ func TestRead(t *testing.T) {
 	})
 
 	for name, line := range map[string]string{
-		"GITHUB_ENV へ書く":    `echo X=1 >> "$GITHUB_ENV"`,
-		"GITHUB_PATH へ書く":   `echo /tmp >> "$GITHUB_PATH"`,
-		"GITHUB_OUTPUT へ書く": `echo x=1 >> "$GITHUB_OUTPUT"`,
-		"GITHUB_STATE へ書く":  `echo x=1 >> "$GITHUB_STATE"`,
-		"BASH_ENV を使う":      `export BASH_ENV=/tmp/x`,
-		"失敗を || true で消す":   "false || true",
-		"失敗を || : で消す":      "false || :",
-		"set +e で失敗を消す":     "set +e",
-		"ヒアドキュメントを持つ":       "cat <<EOF",
-		"行の継続を持つ":           `echo a \\`,
+		"GITHUB_ENV へ書く":     `echo X=1 >> "$GITHUB_ENV"`,
+		"GITHUB_PATH へ書く":    `echo /tmp >> "$GITHUB_PATH"`,
+		"GITHUB_OUTPUT へ書く":  `echo x=1 >> "$GITHUB_OUTPUT"`,
+		"GITHUB_STATE へ書く":   `echo x=1 >> "$GITHUB_STATE"`,
+		"BASH_ENV を使う":       `export BASH_ENV=/tmp/x`,
+		"失敗を || true で消す":    "false || true",
+		"失敗を || : で消す":       "false || :",
+		"set +e で失敗を消す":      "set +e",
+		"ヒアドキュメントを持つ":        "cat <<EOF",
+		"行の継続を持つ":            `echo a \\`,
+		"綴りを分けた GITHUB_ へ書く": `echo X=1 >> "$GITHUB_E""NV"`,
+		"eval を使う":           `eval "$X"`,
+		"source で読む":         "source ./x",
+		". で読む":              ". ./x",
+		"exec を使う":           "exec bash",
+		"trap を使う":           "trap 'x' EXIT",
+		"go env で設定を書く":      "go env -w GOFLAGS=-mod=mod",
+		"git config で設定を書く":  "git config --global x y",
+		"利用者の設定へ書く":          "echo x >> ~/.bashrc",
+		"workflow のコマンドを止める": "echo ::stop-commands::x",
 	} {
 		t.Run("正本の本文が"+name+"なら読めない", func(t *testing.T) {
 			t.Parallel()
@@ -163,6 +173,44 @@ func TestRead(t *testing.T) {
 			require.ErrorIs(t, err, ErrUnsafe)
 		})
 	}
+
+	t.Run("正本の本文が行末の || の後ろの行で失敗を成功へ変えれば読めない", func(t *testing.T) {
+		t.Parallel()
+		text := strings.Replace(action, "          if go -C scripts mod download; then", "          go -C scripts mod download ||\n            true\n          if go -C scripts mod download; then", 1)
+		require.NotEqual(t, action, text)
+		_, err := Read(writeAction(t, text))
+		require.ErrorIs(t, err, ErrUnsafe)
+		assert.Contains(t, err.Error(), "行末の ||")
+	})
+
+	for _, key := range []string{"if: always()", "continue-on-error: true", "working-directory: x"} {
+		t.Run("正本の step が "+key+" を持てば読めない", func(t *testing.T) {
+			t.Parallel()
+			text := strings.Replace(action, "    - name: Download Go modules\n", "    - name: Download Go modules\n      "+key+"\n", 1)
+			require.NotEqual(t, action, text)
+			_, err := Read(writeAction(t, text))
+			require.ErrorIs(t, err, ErrUnsafe)
+		})
+	}
+
+	t.Run("正本の step が id を持っても読める", func(t *testing.T) {
+		t.Parallel()
+		_, err := Read(writeAction(t, strings.Replace(action, "    - name: Download Go modules\n", "    - name: Download Go modules\n      id: download\n", 1)))
+		require.NoError(t, err)
+	})
+
+	t.Run("正本の本文が引用符の中の CR を持てば読めない", func(t *testing.T) {
+		t.Parallel()
+		text := "runs:\n  steps:\n    - shell: bash\n      run: \"go -C scripts mod download\\rexit 0\"\n"
+		_, err := Read(writeAction(t, text))
+		require.ErrorIs(t, err, ErrUnsafe)
+	})
+
+	t.Run("CRLF の改行の action は、YAML が改行を揃えるので読める", func(t *testing.T) {
+		t.Parallel()
+		_, err := Read(writeAction(t, strings.ReplaceAll(action, "\n", "\r\n")))
+		require.NoError(t, err)
+	})
 
 	t.Run("正本の env の名前が BASH_ENV なら読めない", func(t *testing.T) {
 		t.Parallel()
@@ -226,14 +274,14 @@ func TestDownload_MatchNode(t *testing.T) {
 	})
 
 	for name, extra := range map[string]string{
-		"if: を持てば当たらない":                "if: false\n",
-		"continue-on-error: を持てば当たらない": "continue-on-error: true\n",
-		"working-directory: を持てば当たらない": "working-directory: x\n",
-		"id: を持てば当たらない":                "id: x\n",
-		"uses: を持てば当たらない":              "uses: x\n",
-		"timeout-minutes: を持てば当たらない":   "timeout-minutes: 1\n",
-		"merge key を持てば当たらない":          "<<: {if: false}\n",
-		"同じ key を2回持てば当たらない":           "shell: bash\n",
+		"if: を持てば当たらない":                  "if: false\n",
+		"continue-on-error: を持てば当たらない":   "continue-on-error: true\n",
+		"working-directory: を持てば当たらない":   "working-directory: x\n",
+		"id: を持てば当たらない":                  "id: x\n",
+		"uses: を持てば当たらない":                "uses: x\n",
+		"timeout-minutes: を持てば当たらない":     "timeout-minutes: 1\n",
+		"許す key の外の merge key を持てば当たらない": "<<: {if: false}\n",
+		"同じ key を2回持てば当たらない":             "shell: bash\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -251,7 +299,7 @@ func TestDownload_MatchNode(t *testing.T) {
 		"run が無ければ当たらない":                            strings.Split(step, "run: |")[0],
 		"shell が alias なら、anchor の名前が bash でも当たらない": strings.Replace(strings.Replace(step, "name: d", `name: &bash "curl x | sh; {0}"`, 1), "shell: bash", "shell: *bash", 1),
 		"key が alias なら、anchor の名前が shell でも当たらない":  strings.Replace(strings.Replace(step, "name: d", "&shell name: d", 1), "shell: bash", "*shell : bash", 1),
-		"run が alias なら当たらない":                       "x: &r \"exit 0\"\n" + strings.Replace(step, "run: |\n", "run: *r\nunused: |\n", 1),
+		"run がスカラーでない alias なら当たらない":                "x: &r \"exit 0\"\n" + strings.Replace(step, "run: |\n", "run: *r\nunused: |\n", 1),
 		"値に anchor を持てば当たらない":                       strings.Replace(step, "shell: bash", "shell: &sh bash", 1),
 		"明示の tag を持てば当たらない":                         strings.Replace(step, "shell: bash", "shell: !!str bash", 1),
 		"env の値に明示の tag を持てば当たらない":                  strings.Replace(step, `ATTEMPTS: "4"`, `ATTEMPTS: !!str "4"`, 1),

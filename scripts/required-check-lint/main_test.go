@@ -161,6 +161,11 @@ func Test_run(t *testing.T) {
 			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &bytes.Buffer{}), gomodules.ErrUnreadable)
 		})
 
+		t.Run("go-modules の action の正本が環境を替える形を持てば、判定せずに落ちる", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, run(sandboxArgs(t, sandboxfixture.New().Replace(t, sandboxfixture.GoModulesAction, "        set -euo pipefail\n        # download", "        set -euo pipefail\n        echo X=1 >> \"$GITHUB_ENV\"\n        # download")), treeFiles, &bytes.Buffer{}), gomodules.ErrUnsafe)
+		})
+
 		t.Run("go-modules の action が無ければ、判定の job の download の step も run: として落ちる", func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer

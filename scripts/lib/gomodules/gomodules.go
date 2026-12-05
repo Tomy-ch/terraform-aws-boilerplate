@@ -31,9 +31,17 @@ var (
 	// run: の閉じた集合の外に置けるので、正本そのものがその書き方を持てば、閉じた集合を通り抜ける。
 	ErrUnsafe = xerrors.New("go-modules の action の download の step が、後続の step の環境を替えるか失敗を成功へ変えます")
 
-	// unsafeBody は、正本の本文と env の名前に置けない書き方。後続の step の環境と PATH を替えるファイルと変数、失敗を
-	// 成功へ変える形、字面と実行が食い違うヒアドキュメントと行の継続と CR。
-	unsafeBody = regexp.MustCompile(`GITHUB_ENV|GITHUB_PATH|GITHUB_OUTPUT|GITHUB_STATE|BASH_ENV|\|\|\s*(?:true|:)|set\s+\+e|<<|\\\s*$|\r`)
+	// unsafeBody は、正本の本文と env の名前に置けない書き方。後続の step の環境と PATH を替えるファイルと変数（綴りを
+	// 分けた GITHUB_ も拒む）と、go・シェル・git の利用者の設定、ほかのコードを読み込んで走らせる形、workflow の
+	// コマンド、失敗を成功へ変える形、字面と実行が食い違うヒアドキュメントと行の継続と CR。拒否の一覧であり、
+	// 正本と比べ方の書き換えは code owner の承認を要する（.github/CODEOWNERS）。
+	unsafeBody = regexp.MustCompile(`GITHUB_|BASH_ENV|\b(?:eval|source|exec|trap)\b|(?:^|[;&|(]\s*)\.\s|\bgo\s+env\b|\bgit\s+config\b|~|::(?:stop-commands|add-mask|add-path|set-env|set-output)|\|\|\s*(?:true|:)|set\s+\+e|<<|\\\s*$|\r`)
+	// unsafeJoined は、行を越えて失敗を成功へ変える形（行末の || の後ろの行）。
+	unsafeJoined = regexp.MustCompile(`\|\|\s*\n\s*(?:true|:)\b`)
+
+	// actionKeys は、正本の step が持てる key。if・continue-on-error・working-directory を持つ正本は、失敗か skip を成功と
+	// して扱うので読まない。
+	actionKeys = map[string]bool{"name": true, "id": true, "shell": true, "env": true, "run": true}
 )
 
 // Download は、正本の download の step の env と、コメントと前後の空白を除いた本文。
@@ -52,6 +60,7 @@ type actionStep struct {
 	Shell string            `yaml:"shell"`
 	Env   map[string]string `yaml:"env"`
 	Run   string            `yaml:"run"`
+	keys  []string
 }
 
 // Read は、action の定義の runs.steps から、本文に go -C scripts mod download を持つ step をちょうど1つ読む。その本文か
@@ -63,14 +72,21 @@ func Read(path string) (Download, error) {
 	}
 	var doc struct {
 		Runs struct {
-			Steps []actionStep `yaml:"steps"`
+			Steps []yaml.Node `yaml:"steps"`
 		} `yaml:"runs"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: %v", path, err)
 	}
 	var found []actionStep
-	for _, s := range doc.Runs.Steps {
+	for _, n := range doc.Runs.Steps {
+		var s actionStep
+		if err := n.Decode(&s); err != nil {
+			return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: %v", path, err)
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			s.keys = append(s.keys, n.Content[i].Value)
+		}
 		// コメントの行に書いたコマンドは数えない。
 		if strings.Contains(CodeLines(s.Run), DownloadCmd) {
 			found = append(found, s)
@@ -81,6 +97,14 @@ func Read(path string) (Download, error) {
 	}
 	if found[0].Shell != "bash" {
 		return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: download の step の shell が bash ではありません（%q）", path, found[0].Shell)
+	}
+	for _, k := range found[0].keys {
+		if !actionKeys[k] {
+			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: download の step の %s:", path, k)
+		}
+	}
+	if unsafeJoined.MatchString(found[0].Run) {
+		return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: 行末の || の後ろの行で失敗を成功へ変えます", path)
 	}
 	for _, line := range strings.Split(found[0].Run, "\n") {
 		if unsafeBody.MatchString(line) {
