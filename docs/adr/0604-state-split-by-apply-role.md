@@ -104,7 +104,7 @@ identity root を bootstrap の構成物に限ったまま、統制を workload 
   - 対象の Bucket が plan で決まらない lifecycle を作るときに、同じ Bucket の既存の lifecycle と突き合わせること
   - 宣言した引数に、実体から読み戻す値と同じ値を書くこと（差分が出ない）と、作成と置換で plan で決まらない値を書くこと。後者は、書かない引数も作成では plan で決まらないので区別できず、apply の後は前者として残る。module が書く引数は、reference の plan で書かないときの値でなければ ADR-0402 決定18 の Policy Test が落とす
   - 検証の器の env の構成物の手放しの順序を、宣言した ruleset が実態に適用される前に保証すること（ADR-0603 決定30 により、適用は人が行う）
-  - 管理アカウントの identity root の state にだけ在り、メンバーアカウントの identity root の設定に無い構成物。手放すと、どちらの state も持たない（メンバーの設定に在って取り込みが漏れた構成物は、作成として plan に出るので検査が止める）
+  - 管理アカウントの identity root の state にだけ在り、メンバーアカウントの identity root の設定に無い構成物のうち、resource の block の単位で import block に書かれたものの instance の欠けと、メンバーアカウントの identity root を足す前のもの。手放すと、どちらの state も持たない（メンバーの設定に在って取り込みが漏れた構成物は、作成として plan に出るので検査が止める）
 
 ## 検証方法
 
