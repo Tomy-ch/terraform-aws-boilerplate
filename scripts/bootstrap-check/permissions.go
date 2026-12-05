@@ -619,6 +619,11 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			ctxEntry("kms:KeyOrigin", "AWS_KMS", "string"), ctxEntry("kms:MultiRegion", "false", "boolean"),
 		}
 	}
+	// 鍵の作成の要求には lockout の安全チェックの迂回の値も載る（Provider は偽でも送る）。与えないと、それを条件に持つ Deny の文を
+	// simulate-custom-policy が評価できず、Allow の文に当たる要求も allowed と出ない。
+	createCtx := func(spec, usage string) []string {
+		return append(keyCtx(spec, usage), ctxEntry("kms:BypassPolicyLockoutSafetyCheck", "false", "boolean"))
+	}
 	or := iam + ":role/" + n.prefix + "-ops-heartbeat"
 	boundary := []string{ctxEntry("iam:PermissionsBoundary", bp, "string")}
 	passed := func(svc string) []string { return []string{ctxEntry("iam:PassedToService", svc, "string")} }
@@ -672,8 +677,8 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(allowed, plan, "*", "kms:ListAliases"),
 			sim(allowed, apply, "*", "kms:ListAliases"),
 			sim(implicitDeny, ai, "*", "kms:CreateKey"),
-			simCtx(allowed, ai, "*", keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
-			simCtx(implicitDeny, ai, "*", keyCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
+			simCtx(allowed, ai, "*", createCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
+			simCtx(implicitDeny, ai, "*", createCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
 			simCtx(allowed, ai, other, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
 			simCtx(allowed, ai, sk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateAlias"),
 			sim(allowed, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-tfoutput", "kms:CreateAlias"),
