@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -22,6 +23,11 @@ const (
 	policiesFile = "internal/organization/policies.tf"
 	stagingOU    = "PolicyStaging"
 	stagingEnv   = "sandbox"
+	// stagingProdEnv は、DenyProdResources の試しの要求が名指す resource を持つ、Prod の OU のアカウントの env。
+	stagingProdEnv = "prd"
+	// accountIDsParameter は、メンバーアカウントの ID の parameter の名前の、project の後ろ（organization-baseline の
+	// internal/account-ids）。
+	accountIDsParameter = "/organization-baseline/account-ids"
 	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
 	stagingSuffix = "-staging-probe"
 	// stagingDetectorID と stagingDeliveryID は、試しの要求が名指す、存在しないはずの GuardDuty の detector と
@@ -48,7 +54,6 @@ func untested(list []stagingUntested, name string) bool {
 var stagingUntestedSids = []stagingUntested{
 	{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
 	{"DenyRootUser", "aws:AssumedRoot を持たない root のセッションが要り、メンバーは root の資格情報を持たない"},
-	{"DenyProdResources", "Prod の OU に在る resource が要る"},
 	{"DenyVaultLogResourcePolicyChange", "aws:PrincipalAccount を log-archive のアカウントに限るので、sandbox では当たらない（audit-evidence/ADR-0105）"},
 	{"DenyVaultReplicationRolePass", "iam:PassRole を単独で起こす要求が無く、渡す要求は Bucket の文にも当たって、どちらが拒んだかを分けられない"},
 	{"DenyVaultBucketChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
@@ -341,7 +346,9 @@ func stringList(v cty.Value) ([]string, error) {
 // stagingNames は、試しの要求が名指す名前を組むのに使う、資格情報と宣言の値。
 type stagingNames struct {
 	partition, account, region, project string
-	decl                                stagingDecl
+	// prodAccount は、Prod の OU に在る prd のアカウントの ID。prodUnread は、それを読めなかった理由。
+	prodAccount, prodUnread string
+	decl                    stagingDecl
 }
 
 func (n stagingNames) arn(service, region, resource string) string {
@@ -366,6 +373,11 @@ type stagingProbe struct {
 	args              func(n stagingNames) []string
 	// pre は、要求が何も変えないことの前提を読む。空でない文字列は、試さない理由。
 	pre func(c *client, n stagingNames) (string, error)
+}
+
+// prodFunctionARN は、prd のアカウントの、存在しないはずの Lambda の関数の ARN。
+func prodFunctionARN(n stagingNames) string {
+	return "arn:" + n.partition + ":lambda:" + n.region + ":" + n.prodAccount + ":function:" + n.probeName()
 }
 
 func roleARN(n stagingNames, rolePath, role string) string {
@@ -591,13 +603,34 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
+	{
+		// Prod のアカウントに在るのは S3・KMS・IAM と role の引き受けで、S3・KMS と role の引き受けは Prod に付く RCP も拒み、
+		// 応答はどちらか一方の種類しか載せない。RCP に当たらない Lambda の、存在しない関数の読み取りで試す。
+		policy: "data-perimeter-prod-resources", sid: "DenyProdResources", action: "lambda:GetFunction", operation: "GetFunction",
+		resource: prodFunctionARN,
+		args: func(n stagingNames) []string {
+			return []string{"lambda", "get-function", "--function-name", prodFunctionARN(n)}
+		},
+		// 読み取りなので、拒まれなくても何も変えない。前提は prd のアカウントの ID を読めたことだけ。
+		pre: func(_ *client, n stagingNames) (string, error) {
+			if n.prodUnread != "" {
+				return "prd のアカウントの ID を読めない: " + n.prodUnread, nil
+			}
+
+			return "", nil
+		},
+	},
 }
 
-// stagingProbeWrites は、stagingProbes の要求の操作（"<service> <operation>"）の重複の無い一覧。
+// stagingProbeWrites は、stagingProbes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。
 func stagingProbeWrites(probes []stagingProbe, n stagingNames) []string {
 	var out []string
 
 	for _, p := range probes {
+		if isRead(p.args(n)) {
+			continue
+		}
+
 		if o := op(p.args(n)); !slices.Contains(out, o) {
 			out = append(out, o)
 		}
@@ -805,8 +838,16 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return err
 	}
 
+	// 読めなければ、prd の resource を名指す要求だけを打たずに ❌ とし、ほかの要求は打つ。
+	n.prodAccount, err = readProdAccount(c, caller.partition, o.project)
+	if xerrors.Is(err, errAWSFailed) || xerrors.Is(err, errAWSResponse) {
+		n.prodUnread = err.Error()
+	} else if err != nil {
+		return err
+	}
+
 	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です（存在しない名前への削除と停止、"+
-		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化）\n", len(stagingProbes))
+		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化、読み取り）\n", len(stagingProbes))
 
 	for _, p := range stagingProbes {
 		fmt.Fprintf(t.out, "  %s / %s: aws %s\n", p.policy, p.sid, op(p.args(n)))
@@ -835,6 +876,43 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 	}
 
 	return r.result()
+}
+
+// readProdAccount は、管理アカウントが RAM で組織へ共有する、メンバーアカウントの ID の parameter から、prd のアカウントの
+// ID を読む（organization-baseline の internal/account-ids）。
+func readProdAccount(c *client, partition, project string) (string, error) {
+	var org struct {
+		Organization struct {
+			MasterAccountID string `json:"MasterAccountId"`
+		} `json:"Organization"`
+	}
+
+	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
+		return "", quietAWS("organizations describe-organization", err)
+	}
+
+	if !accountID.MatchString(org.Organization.MasterAccountID) {
+		return "", xerrors.Wrap(errAWSResponse, "organizations describe-organization: 管理アカウントの ID を読めません")
+	}
+
+	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + accountIDsParameter
+
+	var param struct {
+		Parameter struct {
+			Value string `json:"Value"`
+		} `json:"Parameter"`
+	}
+
+	if err := c.read(&param, "ssm", "get-parameter", "--name", name); err != nil {
+		return "", quietAWS("ssm get-parameter", err)
+	}
+
+	var ids map[string]string
+	if err := json.Unmarshal([]byte(param.Parameter.Value), &ids); err != nil || !accountID.MatchString(ids[stagingProdEnv]) {
+		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter から "+stagingProdEnv+" のアカウントの ID を読めません")
+	}
+
+	return ids[stagingProdEnv], nil
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
