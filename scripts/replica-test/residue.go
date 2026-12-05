@@ -32,13 +32,14 @@ type replicaKey struct {
 }
 
 // enumerate は、宣言の接頭辞で始まる Bucket・alias・role と、readKeys が選ぶ鍵を列挙します。aws の失敗と読めない
-// 応答は error で返し、0件と読まない。
+// 応答は error で返し、0件と読まない。sandbox には常駐の Bucket・alias・role・鍵が必ず在るので、絞る前の一覧が空なら
+// 列挙が壊れているとして errResponse にする（residue の「残っていない」を空の列挙で通さない）。
 func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 	var inv inventory
 
 	var err error
 
-	if inv.buckets, err = listNames(aws, "Buckets", "Name", d.NamePrefix, "s3api", "list-buckets", "--prefix", d.NamePrefix, "--output", "json"); err != nil {
+	if inv.buckets, err = listNames(aws, "Buckets", "Name", d.NamePrefix, "s3api", "list-buckets", "--output", "json"); err != nil {
 		return inventory{}, err
 	}
 
@@ -58,7 +59,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
-// 無い応答と、name の欄が文字列でない要素は errResponse にする。
+// 無いか空の応答と、name の欄が文字列でない要素は errResponse にする。
 func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string, error) {
 	raw, err := aws(args...)
 	if err != nil {
@@ -73,6 +74,10 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 	var items []map[string]any
 	if err := json.Unmarshal(body[list], &items); err != nil || items == nil {
 		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": "+list+" がありません")
+	}
+
+	if len(items) == 0 {
+		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": "+list+" が1件も無い")
 	}
 
 	var names []string
@@ -91,8 +96,8 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 	return names, nil
 }
 
-// readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag と、複製の project の形の run の tag を持つものを
-// 返します。AWS 管理の鍵は tag を読まない。
+// readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag を持つものを返します。run の tag が複製の project の
+// 形に当たらない鍵は run を空にして返し、checkResidue が余剰に数える。AWS 管理の鍵は tag を読まない。
 func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 	raw, err := aws("kms", "list-keys", "--region", region, "--output", "json")
 	if err != nil {
@@ -104,7 +109,7 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 			KeyID string `json:"KeyId"`
 		} `json:"Keys"`
 	}
-	if err := json.Unmarshal(raw, &listed); err != nil || listed.Keys == nil {
+	if err := json.Unmarshal(raw, &listed); err != nil || listed.Keys == nil || len(*listed.Keys) == 0 {
 		return nil, xerrors.Wrap(errResponse, "kms list-keys")
 	}
 
@@ -127,11 +132,16 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 			return nil, err
 		}
 
-		if tags[d.UsecaseTag] != d.Usecase || !pattern.MatchString(tags[d.RunTag]) {
+		if tags[d.UsecaseTag] != d.Usecase {
 			continue
 		}
 
-		keys = append(keys, replicaKey{id: meta.id, run: tags[d.RunTag], state: meta.state, deletion: meta.deletion})
+		run := tags[d.RunTag]
+		if !pattern.MatchString(run) {
+			run = ""
+		}
+
+		keys = append(keys, replicaKey{id: meta.id, run: run, state: meta.state, deletion: meta.deletion})
 	}
 
 	return keys, nil
@@ -270,8 +280,12 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 	surplus := map[string]int{}
 	expired := 0
 
+	unparsed := map[string]int{}
+
 	for _, k := range inv.keys {
 		switch {
+		case k.run == "":
+			unparsed[k.state]++
 		case k.run == run:
 			own = append(own, k)
 		case k.state != d.ResidueKey.State:
@@ -292,6 +306,10 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 
 	for _, state := range slices.Sorted(maps.Keys(surplus)) {
 		r.fail("余剰: 過去の run の鍵が、削除待ちの1本を超えるか、削除待ちでない", residueFields("kms-key", state, surplus[state])...)
+	}
+
+	for _, state := range slices.Sorted(maps.Keys(unparsed)) {
+		r.fail("余剰: usecase の tag を持つが、run の tag が複製の project の形に当たらない鍵", residueFields("kms-key", state, unparsed[state])...)
 	}
 
 	if expired > 0 {

@@ -29,7 +29,7 @@ func Test_enumerate(t *testing.T) {
 		require.Len(t, inv.keys, 2)
 		assert.Equal(t, replicaKey{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(30 * 24 * time.Hour)}, inv.keys[0])
 		assert.Equal(t, pastRun, inv.keys[1].run)
-		assert.Contains(t, f.calls, "s3api list-buckets --prefix itsb --output json")
+		assert.Contains(t, f.calls, "s3api list-buckets --output json")
 		assert.Contains(t, f.calls, "kms list-aliases --region ap-northeast-1 --output json")
 		assert.NotContains(t, strings.Join(f.calls, "\n"), "list-resource-tags --region ap-northeast-1 --key-id "+awsKey)
 	})
@@ -64,12 +64,19 @@ func Test_listNames(t *testing.T) {
 		assert.Equal(t, []string{"itsbx-a", "itsby-b"}, got)
 	})
 
-	t.Run("空の list は0件を返す", func(t *testing.T) {
+	t.Run("接頭辞の名前が無ければ0件を返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := call(t, result{out: `{"Buckets":[]}`})
+		got, err := call(t, names(t, "Buckets", "Name", "tabp-a"))
 		require.NoError(t, err)
 		assert.Empty(t, got)
+	})
+
+	t.Run("空の list は、常駐の資源も見えない列挙の退化として errResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := call(t, result{out: `{"Buckets":[]}`})
+		require.ErrorIs(t, err, errResponse)
 	})
 
 	for name, body := range map[string]string{
@@ -99,7 +106,7 @@ func Test_listNames(t *testing.T) {
 func Test_readKeys(t *testing.T) {
 	t.Parallel()
 
-	t.Run("usecase の tag が違う鍵と、run の tag が複製の形でない鍵を数えない", func(t *testing.T) {
+	t.Run("usecase の tag が違う鍵を数えず、run の tag が複製の形でない鍵は run を空にして返す", func(t *testing.T) {
 		t.Parallel()
 
 		r := map[string]result{"kms list-keys": listKeys(t, ownKey, otherKey, pastKey)}
@@ -109,8 +116,20 @@ func Test_readKeys(t *testing.T) {
 
 		got, err := readKeys(newFakeAWS(t, r).aws, testDecl(t), region)
 		require.NoError(t, err)
-		require.Len(t, got, 1)
-		assert.Equal(t, pastKey, got[0].id)
+		require.Len(t, got, 2)
+		assert.Equal(t, replicaKey{id: otherKey, run: "", state: "Enabled"}, got[0])
+		assert.Equal(t, replicaKey{id: pastKey, run: pastRun, state: "Enabled"}, got[1])
+	})
+
+	t.Run("run の tag が無い鍵も run を空にして返す", func(t *testing.T) {
+		t.Parallel()
+
+		r := map[string]result{"kms list-keys": listKeys(t, otherKey)}
+		key(t, r, otherKey, "CUSTOMER", "Enabled", time.Time{}, map[string]string{"tabp:usecase": "state-backend"})
+
+		got, err := readKeys(newFakeAWS(t, r).aws, testDecl(t), region)
+		require.NoError(t, err)
+		assert.Equal(t, []replicaKey{{id: otherKey, run: "", state: "Enabled"}}, got)
 	})
 
 	t.Run("AWS 管理の鍵は tag を読まない", func(t *testing.T) {
@@ -142,7 +161,7 @@ func Test_readKeys(t *testing.T) {
 		})
 	}
 
-	for name, body := range map[string]string{"Keys の欄が無い": `{}`, "JSON でない": `x`} {
+	for name, body := range map[string]string{"Keys の欄が無い": `{}`, "Keys が空": `{"Keys":[]}`, "JSON でない": `x`} {
 		t.Run("list-keys の応答の"+name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()
 
@@ -449,6 +468,22 @@ func Test_checkResidue(t *testing.T) {
 		out, err := check(t, inv)
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ 過去の run の鍵が、削除の予定日を過ぎて残っている")
+	})
+
+	t.Run("run の tag が形に当たらない鍵は、削除待ちでも余剰にする", func(t *testing.T) {
+		t.Parallel()
+
+		inv := clean()
+		inv.keys = append(inv.keys,
+			replicaKey{id: otherKey, run: "", state: "PendingDeletion", deletion: now.Add(time.Hour)},
+			replicaKey{id: residentKey, run: "", state: "Enabled"},
+		)
+
+		out, err := check(t, inv)
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 2, strings.Count(out, "❌ 余剰: usecase の tag を持つが、run の tag が"))
+		assert.Contains(t, out, "診断: kind=residue; resource=kms-key; state=Enabled; count=1")
+		assert.Contains(t, out, "診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1")
 	})
 
 	t.Run("鍵が1本も見えなければ期待残存の欠けで NG にする", func(t *testing.T) {

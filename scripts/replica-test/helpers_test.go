@@ -150,7 +150,7 @@ func destroyed(t *testing.T) map[string]result {
 
 	key(t, r, ownKey, "CUSTOMER", "PendingDeletion", now.Add(30*24*time.Hour), replicaTags(thisRun))
 	key(t, r, pastKey, "CUSTOMER", "PendingDeletion", now.Add(29*24*time.Hour), replicaTags(pastRun))
-	key(t, r, residentKey, "CUSTOMER", "Enabled", time.Time{}, map[string]string{"tabp:usecase": "state-backend"})
+	key(t, r, residentKey, "CUSTOMER", "Enabled", time.Time{}, map[string]string{"tabp:bootstrap": "true"})
 	key(t, r, awsKey, "AWS", "Enabled", time.Time{}, nil)
 
 	return r
