@@ -1,0 +1,921 @@
+# 各 job の先頭にある bullfrog の allowed-domains / allowed-ips の SSOT。
+# クラスの意味・書式・追加手順・反映と検査のコマンドは .github/workflows/README.md の「ランナーの封じ込め」節。
+
+[class.base]
+# hosted runner の一部では、egress proxy が /etc/resolv.conf の先頭の nameserver を
+# 127.0.0.100 のローカル転送役へ書き換える（actions/runner-images#14925）。bullfrog は既定でこれを
+# DNS サーバとして信用しないので、許さないと名前解決が止まる。転送先の問い合わせも bullfrog の
+# DNS 判定を通るため、許すドメインは広がらない。外す条件は、runner の resolv.conf が 127.0.0.53
+# だけを指すようになること。
+ips = ["127.0.0.100"]
+hosts = [
+  "api.github.com",
+  "github.com",
+  "codeload.github.com",
+  "objects.githubusercontent.com",
+  "raw.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "*.actions.githubusercontent.com",
+  # 結果と cache の置き場（productionresultssa<N>.blob.core.windows.net）のうち、bullfrog の agent が
+  # 既定で許すのは sa0〜sa19 だけである（bullfrogsec/agent の pkg/agent/types.go）。それより後の番号は、
+  # GitHub が実際に割り当てたものだけを1つずつ足す。`*.blob.core.windows.net` や番号の範囲は、誰でも
+  # 作れる Azure Storage のアカウントへの持ち出し口になる。
+  "productionresultssa30.blob.core.windows.net",
+  "productionresultssa31.blob.core.windows.net",
+  "productionresultssa32.blob.core.windows.net",
+]
+
+[class.mise]
+hosts = [
+  "mise.jdx.dev",
+  "mise-versions.jdx.dev",
+  "mise.run",
+  "mise.en.dev",
+  "aquaproj.github.io",
+  "proxy.golang.org",
+  "sum.golang.org",
+  "index.golang.org",
+  "storage.googleapis.com",
+  "dl.google.com",
+  "go.dev",
+  "golang.org",
+  "nodejs.org",
+  "registry.npmjs.org",
+  "tuf-repo-cdn.sigstore.dev",
+  "rekor.sigstore.dev",
+  "fulcio.sigstore.dev",
+  # GitHub Release を持たない aqua パッケージ（`type: http`）の配布元。cooldown は公開時刻を
+  # ここが配布物へ付けた Last-Modified から取り、遮断されると窓を満たさないのではなく
+  # **確認できない**として落ちる。
+  "awscli.amazonaws.com",
+]
+
+[class.go]
+# setup-mise の `tools: go` で Go だけを入れ、scripts/ の道具を go build する job。mise の他の backend は引かない。
+hosts = [
+  # mise が go の版の一覧を引く先。
+  "mise-versions.jdx.dev",
+  # mise の core の go が toolchain の配布物と checksum を取る先（go_download_mirror の既定）。
+  "dl.google.com",
+  # go build が module を取る先。go.sum が全件を持つので sum.golang.org は引かない。
+  "proxy.golang.org",
+]
+
+[class.terraform]
+includes = ["mise"]
+hosts = [
+  # provider と module の解決。ADR-0205 により module は取りに行かないが、
+  # registry の discovery は provider の解決経路と同じ入口を通る。
+  "registry.terraform.io",
+  "releases.hashicorp.com",
+  # provider のバイナリの実体。registry が指す先。
+  "github-releases.githubusercontent.com",
+]
+
+[class.trivy]
+includes = ["mise"]
+hosts = [
+  # 脆弱性 DB と checks バンドルは OCI artifact として配布される。取れないと trivy は
+  # 「所見なし」ではなく FATAL で落ちる —— 検査が働かなかったことが緑に化けない。
+  "mirror.gcr.io",
+  "ghcr.io",
+  "pkg-containers.githubusercontent.com",
+]
+
+[class.docker-hub]
+# 上流のイメージで実行する Security の道具（ADR-0503 決定4）の pull。layer の実体は Cloudflare の R2 か
+# S3 のどちらかから配られ、どちらになるかは要求ごとに変わる。この2つの Bucket のホストは Docker の許可
+# リストの文書に載っておらず、CI で名前解決に失敗したときの名前である。`*.r2.cloudflarestorage.com` や
+# `*.s3.amazonaws.com` は誰でも作れる Bucket への持ち出し口になるので、Docker Hub の Bucket のホストだけを
+# 許す。ただし bullfrog は名前解決の結果の IP で判定するので（ADR-0702 の保証範囲）、正確な名前を書いても
+# 実効の持ち出し口は狭まらない。
+hosts = [
+  "registry-1.docker.io",
+  "auth.docker.io",
+  "production.cloudfront.docker.com",
+  "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
+  "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+]
+
+[class.deps-dev]
+hosts = [
+  "api.deps.dev",
+]
+
+[class.aws-state]
+# OIDC で role を assume し、state の Bucket に触れる job（ADR-0602 決定12）。region は env/*/providers.tf の
+# region に合わせる。
+# S3 の Bucket の名前はアカウント ID を含み、公開の宣言に置けないので、virtual-hosted-style の endpoint を
+# wildcard で許す。IP 判定のため正確な名前を書いても狭まらない点は docker-hub と同じ（ADR-0702 の保証範囲）。
+# 外す条件は、Bucket を path-style で呼ぶか、bullfrog が名前そのもので判定するようになること。
+hosts = [
+  "sts.ap-northeast-1.amazonaws.com",
+  "s3.ap-northeast-1.amazonaws.com",
+  "*.s3.ap-northeast-1.amazonaws.com",
+]
+
+[class.aws]
+# iam は global の endpoint だけを持つ。
+# S3 Control の endpoint はアカウント ID を前に付けるので wildcard で許す。aws provider は Bucket の tag を
+# S3 Control の ListTagsForResource で先に読み、権限が無いと返ったときだけ GetBucketTagging へ移る
+# （internal/service/s3/tags.go）。名前解決で落ちると移らず、再試行が job の時間切れまで続く。
+includes = ["aws-state"]
+hosts = [
+  "cloudformation.ap-northeast-1.amazonaws.com",
+  "iam.amazonaws.com",
+  "kms.ap-northeast-1.amazonaws.com",
+  "organizations.us-east-1.amazonaws.com",
+  "ram.ap-northeast-1.amazonaws.com",
+  "*.s3-control.ap-northeast-1.amazonaws.com",
+  "ssm.ap-northeast-1.amazonaws.com",
+]
+
+# workload root の通知の構成物（ops-notification）の型の宛先。identity root の job には持たせない。
+# us-east-1 は、us-east-1 にしか出ない metric の alarm の通知先を置く region（repository-wide/ADR-0208）。
+[class.aws-notify]
+includes = ["aws"]
+hosts = [
+  "sns.ap-northeast-1.amazonaws.com",
+  "sns.us-east-1.amazonaws.com",
+  "kms.us-east-1.amazonaws.com",
+  "scheduler.ap-northeast-1.amazonaws.com",
+  "scheduler.us-east-1.amazonaws.com",
+  "chatbot.us-west-2.amazonaws.com",
+]
+
+# workload root の費用の監視の構成物（finops）の型の宛先。Budgets と Cost Explorer の API は、provider の region に依らず
+# この2つの endpoint を呼ぶ。identity root の job には持たせない。
+[class.aws-cost]
+includes = ["aws"]
+hosts = [
+  "budgets.amazonaws.com",
+  "ce.us-east-1.amazonaws.com",
+]
+
+# log-archive の workload root の証跡の保管庫の構成物（audit-evidence）の型の宛先。identity root の job には持たせない。
+[class.aws-audit]
+includes = ["aws"]
+hosts = [
+  "logs.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
+]
+
+# security の workload root の組織の trail と、それを受ける Log Group（security-tooling）の型の宛先。identity root の job には
+# 持たせない。
+[class.aws-trail]
+includes = ["aws"]
+hosts = [
+  "logs.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
+  "cloudtrail.ap-northeast-1.amazonaws.com",
+]
+
+# 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
+# job には持たせない。GuardDuty・Inspector・Security Hub は repository-wide/ADR-0209 の集合の各リージョンに置き、CloudTrail と
+# Identity Center は provider の region の endpoint を呼ぶ。
+[class.aws-governance]
+includes = ["aws"]
+hosts = [
+  "guardduty.{default-regions}.amazonaws.com",
+  "inspector2.{default-regions}.amazonaws.com",
+  "securityhub.{default-regions}.amazonaws.com",
+  "cloudtrail.ap-northeast-1.amazonaws.com",
+  "sso.ap-northeast-1.amazonaws.com",
+]
+
+# workload root のアカウントとリージョンの安全側の設定（account-baseline）の型の宛先。リージョンごとの設定は
+# repository-wide/ADR-0209 の集合の各リージョンに置き、代替の連絡先は us-east-1 の Account の endpoint を呼ぶ。
+# identity root の job には持たせない。
+[class.aws-baseline]
+includes = ["aws"]
+hosts = [
+  "access-analyzer.{default-regions}.amazonaws.com",
+  "config.{default-regions}.amazonaws.com",
+  "ec2.{default-regions}.amazonaws.com",
+  "elasticmapreduce.{default-regions}.amazonaws.com",
+  "ssm.{default-regions}.amazonaws.com",
+  "account.us-east-1.amazonaws.com",
+]
+
+# repository-wide/ADR-0209 の集合（modules/default-regions の aws）の写し。ずれると egress-check が落とす。
+[region_set.default-regions]
+regions = [
+  "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1",
+  "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1",
+  "us-west-2",
+]
+
+# CI が Terraform を実行する root と、その root に触れるジョブ（scripts/README.md の egress/ の行）。
+[root."env/admin/identity"]
+jobs = ["deploy-gate.yaml:plan-admin-identity", "terraform-plan.yaml:admin-identity", "terraform-apply.yaml:apply-admin-identity", "terraform-unlock.yaml:unlock-admin-identity", "terraform-lock-hold.yaml:hold-admin-identity", "terraform-drift.yaml:drift-admin-identity"]
+
+[root."env/admin"]
+jobs = ["deploy-gate.yaml:plan-admin-workload", "terraform-plan.yaml:admin-workload", "terraform-apply.yaml:apply-admin-workload", "terraform-unlock.yaml:unlock-admin-workload", "terraform-lock-hold.yaml:hold-admin-workload", "terraform-drift.yaml:drift-admin-workload"]
+
+[root."env/security/identity"]
+jobs = ["deploy-gate.yaml:plan-security-identity", "terraform-plan-security.yaml:security-identity", "terraform-apply-security.yaml:apply-security-identity", "terraform-unlock-security.yaml:unlock-security-identity", "terraform-lock-hold-security.yaml:hold-security-identity", "terraform-drift.yaml:drift-security-identity"]
+
+[root."env/security"]
+jobs = ["deploy-gate.yaml:plan-security-workload", "terraform-plan-security.yaml:security-workload", "terraform-apply-security.yaml:apply-security-workload", "terraform-unlock-security.yaml:unlock-security-workload", "terraform-lock-hold-security.yaml:hold-security-workload", "terraform-drift.yaml:drift-security-workload"]
+
+[root."env/log-archive/identity"]
+jobs = ["deploy-gate.yaml:plan-log-archive-identity", "terraform-plan-log-archive.yaml:log-archive-identity", "terraform-apply-log-archive.yaml:apply-log-archive-identity", "terraform-unlock-log-archive.yaml:unlock-log-archive-identity", "terraform-lock-hold-log-archive.yaml:hold-log-archive-identity", "terraform-drift.yaml:drift-log-archive-identity"]
+
+[root."env/log-archive"]
+jobs = ["deploy-gate.yaml:plan-log-archive-workload", "terraform-plan-log-archive.yaml:log-archive-workload", "terraform-apply-log-archive.yaml:apply-log-archive-workload", "terraform-unlock-log-archive.yaml:unlock-log-archive-workload", "terraform-lock-hold-log-archive.yaml:hold-log-archive-workload", "terraform-drift.yaml:drift-log-archive-workload"]
+
+[root."env/dev/identity"]
+jobs = ["deploy-gate.yaml:plan-dev-identity", "terraform-plan-dev.yaml:dev-identity", "terraform-apply-dev.yaml:apply-dev-identity", "terraform-unlock-dev.yaml:unlock-dev-identity", "terraform-lock-hold-dev.yaml:hold-dev-identity", "terraform-drift.yaml:drift-dev-identity"]
+
+[root."env/stg/identity"]
+jobs = ["deploy-gate.yaml:plan-stg-identity", "terraform-plan-stg.yaml:stg-identity", "terraform-apply-stg.yaml:apply-stg-identity", "terraform-unlock-stg.yaml:unlock-stg-identity", "terraform-lock-hold-stg.yaml:hold-stg-identity", "terraform-drift.yaml:drift-stg-identity"]
+
+[root."env/prd/identity"]
+jobs = ["deploy-gate.yaml:plan-prd-identity", "terraform-plan-prd.yaml:prd-identity", "terraform-apply-prd.yaml:apply-prd-identity", "terraform-unlock-prd.yaml:unlock-prd-identity", "terraform-lock-hold-prd.yaml:hold-prd-identity", "terraform-drift.yaml:drift-prd-identity"]
+
+# resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
+# API を呼ばない型は、型名そのもので hosts を空にする。
+[type.aws_chatbot_]
+hosts = ["chatbot.us-west-2.amazonaws.com"]
+
+[type.aws_budgets_]
+hosts = ["budgets.amazonaws.com"]
+
+[type.aws_ce_]
+hosts = ["ce.us-east-1.amazonaws.com"]
+
+[type.aws_caller_identity]
+hosts = ["sts.ap-northeast-1.amazonaws.com"]
+
+[type.aws_cloudtrail]
+hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
+
+# 組織の委任管理者の登録と、組織の trail（aws_cloudtrail）で使う。CloudTrail の resource は global だが、provider の region の endpoint を呼ぶ。
+[type.aws_cloudtrail_]
+hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
+
+# CloudWatch Logs（Log Group・配送・resource policy）と metric alarm。
+[type.aws_cloudwatch_]
+hosts = ["logs.ap-northeast-1.amazonaws.com", "monitoring.ap-northeast-1.amazonaws.com"]
+
+[type.aws_cloudformation_]
+hosts = ["cloudformation.ap-northeast-1.amazonaws.com"]
+
+[type.aws_guardduty_]
+hosts = ["guardduty.{default-regions}.amazonaws.com"]
+
+[type.aws_iam_]
+hosts = ["iam.amazonaws.com"]
+
+[type.aws_inspector2_]
+hosts = ["inspector2.{default-regions}.amazonaws.com"]
+
+[type.aws_kms_]
+hosts = ["kms.ap-northeast-1.amazonaws.com", "kms.us-east-1.amazonaws.com"]
+
+# Organizations は global の endpoint だけを持ち、商用の partition では us-east-1 に在る。
+[type.aws_organizations_]
+hosts = ["organizations.us-east-1.amazonaws.com"]
+
+[type.aws_partition]
+hosts = []
+
+[type.aws_ram_]
+hosts = ["ram.ap-northeast-1.amazonaws.com"]
+
+[type.aws_region]
+hosts = []
+
+[type.aws_s3_]
+hosts = [
+  "s3.ap-northeast-1.amazonaws.com",
+  "*.s3.ap-northeast-1.amazonaws.com",
+  "*.s3-control.ap-northeast-1.amazonaws.com",
+]
+
+[type.aws_scheduler_]
+hosts = ["scheduler.ap-northeast-1.amazonaws.com", "scheduler.us-east-1.amazonaws.com"]
+
+[type.aws_securityhub_]
+hosts = ["securityhub.{default-regions}.amazonaws.com"]
+
+[type.aws_ssm_]
+hosts = ["ssm.ap-northeast-1.amazonaws.com"]
+
+[type.aws_ssoadmin_]
+hosts = ["sso.ap-northeast-1.amazonaws.com"]
+
+[type.aws_sns_]
+hosts = ["sns.ap-northeast-1.amazonaws.com", "sns.us-east-1.amazonaws.com"]
+
+[type.aws_accessanalyzer_]
+hosts = ["access-analyzer.{default-regions}.amazonaws.com"]
+
+[type.aws_account_]
+hosts = ["account.us-east-1.amazonaws.com"]
+
+[type.aws_config_]
+hosts = ["config.{default-regions}.amazonaws.com"]
+
+[type.aws_ebs_]
+hosts = ["ec2.{default-regions}.amazonaws.com"]
+
+[type.aws_emr_]
+hosts = ["elasticmapreduce.{default-regions}.amazonaws.com"]
+
+[type.aws_regions]
+hosts = ["ec2.ap-northeast-1.amazonaws.com"]
+
+[type.aws_ssm_service_setting]
+hosts = ["ssm.{default-regions}.amazonaws.com"]
+
+[type.aws_vpc_]
+hosts = ["ec2.{default-regions}.amazonaws.com"]
+
+[job."api-budget.yaml:api-budget"]
+classes = []
+
+[job."actions-lint.yaml:actions-lint"]
+classes = ["mise"]
+
+[job."commitlint.yaml:commitlint"]
+classes = ["mise"]
+
+# sample:begin
+[job."dependency-review.yaml:dependency-review"]
+classes = ["deps-dev"]
+# OpenSSF Scorecard の要約（show-openssf-scorecard は既定で有効）が引くデータ源。
+# 呼ぶのは「その PR が新しく足した依存」がある時だけなので、依存を増やさない PR では
+# 一度も出ていかない。そのため、この宛先と deps-dev が欠けていても依存を足す PR が現れるまで
+# 誰も気づかず、現れた瞬間にその PR だけが fetch failed で落ちる。
+extra = [
+  "api.securityscorecards.dev",
+]
+# sample:end
+
+[job."docker-lint.yaml:docker-lint"]
+classes = ["mise"]
+
+[job."egress-check.yaml:egress-check"]
+classes = ["mise"]
+
+[job."pin-runners-check.yaml:pin-runners-check"]
+classes = ["mise"]
+
+[job."repo-settings.yaml:repo-settings-check"]
+classes = ["mise"]
+
+[job."go-cooldown.yaml:go-cooldown"]
+classes = ["mise"]
+
+[job."go-test.yaml:go-test"]
+classes = ["mise"]
+
+[job."go-test.yaml:test-mapping"]
+classes = ["mise"]
+
+[job."go-lint.yaml:go-lint"]
+classes = ["mise"]
+
+[job."go-lint.yaml:go-fmt-check"]
+classes = ["mise"]
+
+[job."md-lint.yaml:md-lint"]
+classes = ["mise"]
+
+[job."md-lint.yaml:adr-lint"]
+classes = ["mise"]
+
+[job."md-lint.yaml:skill-lint"]
+classes = ["mise"]
+
+[job."md-lint.yaml:ref-record-lint"]
+classes = ["mise"]
+
+[job."notify.yaml:notify"]
+classes = []
+extra = [
+  "hooks.slack.com",
+]
+
+# 比べる provider の版は正本の lock から読み、registry は引かない。Terraform は実行しない。
+[job."partitions-drift-report.yaml:report"]
+classes = ["mise"]
+
+[job."pin-actions-check.yaml:pin-actions-check"]
+classes = ["mise"]
+
+[job."pin-images-check.yaml:pin-images-check"]
+classes = ["mise"]
+
+[job."versions-check.yaml:versions-check"]
+classes = ["mise", "docker-hub"]
+# node_tools のイメージを組むとき、alpine の apk が取るパッケージの配布元。
+extra = ["dl-cdn.alpinelinux.org"]
+
+[job."secret-scan.yaml:secret-scan"]
+classes = ["mise"]
+
+[job."trivy-secret.yaml:trivy-secret"]
+classes = ["mise"]
+
+# --no-verification と --no-update で、走査そのものは外へ出ない。
+[job."secret-scan.yaml:trufflehog"]
+classes = ["mise"]
+
+[job."tidy-check.yaml:mod-tidy-check"]
+classes = ["mise"]
+
+[job."tool-cooldown.yaml:tool-cooldown"]
+classes = ["mise"]
+# provider の版の公開時刻と一覧を Terraform Registry の API から引く。
+extra = ["registry.terraform.io"]
+
+[job."tool-outdated-report.yaml:report"]
+classes = ["mise"]
+# provider の版の公開時刻と一覧を Terraform Registry の API から引く。
+extra = ["registry.terraform.io"]
+
+# sample:begin
+# 走査器の本体は binaries.sonarsource.com から、JRE と解析エンジンは scanner.sonarcloud.io から、
+# 解析の送り先は api.sonarcloud.io と sonarcloud.io。署名の検証鍵は keyserver.ubuntu.com から取り、
+# gpg がその SRV レコードを引くので配下も要る。keys.openpgp.org は scan-action の鍵の取得の代替先
+# （src/main/gpg-verification.js）。
+# 解析のキャッシュと architecture の報告が向かう S3（analysis-sensorcache-*、dna-visualization-*）は
+# 許可しない。遮断されても解析は完了し、quality gate を読める。
+[job."sonarcloud.yaml:sonarcloud"]
+classes = []
+extra = [
+  "sonarcloud.io",
+  "api.sonarcloud.io",
+  "scanner.sonarcloud.io",
+  "binaries.sonarsource.com",
+  "keyserver.ubuntu.com",
+  "*.keyserver.ubuntu.com",
+  "keys.openpgp.org",
+]
+
+[job."sonarcloud.yaml:report"]
+classes = []
+
+[job."sample-remove-check.yaml:sample-remove-check"]
+classes = ["mise"]
+# sample:end
+
+# terraform 本体は releases.hashicorp.com から入る（aqua registry の hashicorp/terraform）。
+[job."terraform-gates.yaml:tf-fmt-check"]
+classes = ["terraform"]
+
+# ruleset は GitHub Release から取る。層の検査は lock した AWS Provider の schema を取る（provider の取得）。
+[job."terraform-gates.yaml:tf-lint"]
+classes = ["terraform"]
+
+[job."terraform-gates.yaml:tf-validate-test"]
+classes = ["terraform"]
+
+[job."terraform-gates.yaml:tf-policy"]
+classes = ["terraform"]
+
+# conftest は GitHub Release から入る。Rego と宣言はリポジトリ内に在り、実行時に取りに行かない。
+[job."terraform-gates.yaml:infra-code-gate"]
+classes = ["mise"]
+
+# 宣言（checks.json と branches.json）と差分を git から読む。scripts/ci-gate は setup-go の Go で建てる。
+[job."pr-gate.yaml:changes"]
+classes = ["mise"]
+
+[job."pr-gate.yaml:gate"]
+classes = ["mise"]
+
+[job."line-verify.yaml:line-gate"]
+classes = ["mise"]
+
+[job."deploy-gate.yaml:deploy-source-check"]
+classes = ["mise"]
+
+[job."deploy-gate.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."deploy-gate.yaml:plan-admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."deploy-gate.yaml:plan-admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+
+[job."deploy-gate.yaml:plan-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-prd-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-security-workload"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+
+[job."deploy-gate.yaml:plan-log-archive-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+
+[job."terraform-plan.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan.yaml:admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."terraform-plan.yaml:admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+
+[job."terraform-plan-security.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-dev.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-stg.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-prd.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-security.yaml:security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-dev.yaml:dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-stg.yaml:stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-prd.yaml:prd-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-security.yaml:security-workload"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+
+[job."terraform-plan-log-archive.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-log-archive.yaml:log-archive-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-log-archive.yaml:log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+
+[job."terraform-apply.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+# conftest の入手は apply-infra-code-gate と同じ。
+[job."terraform-apply.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+# conftest の入手は apply-infra-code-gate と同じ。層の検査は lock した AWS Provider の schema を取る（provider の取得）。
+[job."terraform-apply.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+# conftest の入手は apply-infra-code-gate と同じ。
+[job."terraform-apply.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply.yaml:apply-admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."terraform-apply.yaml:apply-admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+
+# apply-revert は scripts/ から go で建てる。GitHub API は base が許す。
+[job."terraform-apply.yaml:revert-plan"]
+classes = ["mise"]
+
+# git だけを使い、道具を導入しない。github.com への push は base が許す。
+[job."terraform-apply.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-security.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-dev.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-dev.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-dev.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-stg.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-prd.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-security.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-dev.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:apply-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-dev.yaml:apply-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-stg.yaml:apply-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-prd.yaml:apply-prd-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-security.yaml:apply-security-workload"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+
+[job."terraform-apply-security.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-dev.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-security.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-dev.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-stg.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-prd.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-log-archive.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-log-archive.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:apply-log-archive-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-log-archive.yaml:apply-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+
+[job."terraform-apply-log-archive.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-log-archive.yaml:revert-push"]
+classes = []
+
+[job."terraform-lock-hold.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+# 2つの lock を残す job は、apply の job と同じく init と plan の refresh を走らせる。
+[job."terraform-lock-hold.yaml:hold-admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."terraform-lock-hold.yaml:hold-admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+
+[job."terraform-lock-hold-security.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-dev.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-stg.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-prd.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-security.yaml:hold-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-dev.yaml:hold-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-stg.yaml:hold-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-prd.yaml:hold-prd-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-security.yaml:hold-security-workload"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+
+[job."terraform-lock-hold-log-archive.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-log-archive.yaml:hold-log-archive-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-log-archive.yaml:hold-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+
+# tf-local は scripts/ から go で建てる。デプロイブランチの先頭は git で github.com から取り、base が許す。
+[job."terraform-drift.yaml:drift-target-admin"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-admin"]
+classes = ["mise"]
+
+# 2つの drift の job は、plan の job と同じ root を同じ role で plan する。
+[job."terraform-drift.yaml:drift-admin-identity"]
+classes = ["terraform", "aws-governance"]
+
+[job."terraform-drift.yaml:drift-admin-workload"]
+classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
+
+[job."terraform-drift.yaml:drift-target-security"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-target-dev"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-target-stg"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-target-prd"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-security"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-dev"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-stg"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-prd"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-prd-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-security-workload"]
+classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
+
+[job."terraform-drift.yaml:drift-target-log-archive"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-log-archive"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-log-archive-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-log-archive-workload"]
+classes = ["terraform", "aws-notify", "aws-audit", "aws-cost", "aws-baseline"]
+
+# tf-local は scripts/ から go で建てる。issue の読み書きは GitHub API で、base が許す。
+[job."terraform-drift.yaml:report"]
+classes = ["mise"]
+
+# 道具を導入しない。issue の書き込みは GitHub API で、base が許す。
+[job."terraform-drift.yaml:mark-report"]
+classes = []
+
+[job."terraform-unlock.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock.yaml:unlock-admin-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock.yaml:unlock-admin-workload"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-security.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-dev.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-stg.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-prd.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-security.yaml:unlock-security-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-dev.yaml:unlock-dev-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-stg.yaml:unlock-stg-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-prd.yaml:unlock-prd-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-security.yaml:unlock-security-workload"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-log-archive.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-log-archive.yaml:unlock-log-archive-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-log-archive.yaml:unlock-log-archive-workload"]
+classes = ["mise", "aws-state"]
+
+[job."trivy-config.yaml:trivy-config"]
+classes = ["trivy"]
+
+[job."checkov.yaml:checkov"]
+classes = ["go", "docker-hub"]
+
+[job."kics.yaml:kics"]
+classes = ["go", "docker-hub"]
+
+# rule は codeload.github.com（base）から commit を固定して取る。走査そのものは network を持たない。
+[job."semgrep.yaml:semgrep"]
+classes = ["go", "docker-hub"]
+
+[job."trivy-fs.yaml:trivy-fs"]
+classes = ["trivy"]
+
+[job."trivy-fs.yaml:trivy-license"]
+classes = ["trivy"]
+
+[job."trivy-release-gate.yaml:trivy-fs-release"]
+classes = ["trivy"]
+
+[job."govulncheck.yaml:govulncheck"]
+classes = ["mise"]
+extra = [
+  "vuln.go.dev",
+]
+
+[job."zizmor.yaml:zizmor"]
+classes = ["mise"]
+
+[job."hygiene.yaml:typos"]
+classes = ["mise"]
+
+[job."hygiene.yaml:editorconfig-check"]
+classes = ["mise"]
+
+# Scorecard のデータ源（Vulnerabilities・CII-Best-Practices・Fuzzing・パッケージの情報）。publish しないので
+# api.scorecard.dev は要らない。Fuzzing は OSS-Fuzz の build log の Bucket を読み、届かないと check が
+# 内部エラーになって job が落ちる。
+[job."scorecard.yaml:scorecard"]
+classes = ["mise", "deps-dev"]
+extra = [
+  "api.osv.dev",
+  "www.bestpractices.dev",
+  "oss-fuzz-build-logs.storage.googleapis.com",
+]

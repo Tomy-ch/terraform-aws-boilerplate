@@ -1,0 +1,189 @@
+variable "name" {
+  description = "alias の名前の後半。module が `alias/` を付ける。"
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-zA-Z0-9/_-]{1,250}$", var.name))
+    error_message = "name は英数字・/・_・- だけで、1 文字以上 250 文字以下にしてください（alias/<name> が 256 文字まで）。"
+  }
+
+  validation {
+    condition     = !startswith(var.name, "aws/")
+    error_message = "name を aws/ で始めないでください。AWS 管理鍵の alias に予約されています。"
+  }
+}
+
+variable "users" {
+  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。via が s3-replication の role は S3 の複製の role で、access が read なら objects と object_prefixes の下の複製元の object の復号だけを、read-write なら複製先の object の暗号化と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。合わせて1件以上。"
+  type = object({
+    roles = optional(list(object({
+      arn             = string
+      via             = string
+      access          = string
+      objects         = optional(list(string), [])
+      object_prefixes = optional(list(string), [])
+      topics          = optional(list(string), [])
+      log_groups      = optional(list(string), [])
+    })), [])
+    services = optional(object({
+      logs = optional(list(string), [])
+      sns = optional(list(object({
+        topic      = string
+        publishers = set(string)
+      })), [])
+      cloudtrail = optional(list(string), [])
+      config     = optional(list(string), [])
+    }), {})
+  })
+  nullable = false
+
+  # 誰も暗号操作できない鍵は作る意味が無い。管理の委任は暗号操作を含まない。
+  validation {
+    condition     = length(var.users.roles) + length(var.users.services.logs) + length(var.users.services.sns) + length(var.users.services.cloudtrail) + length(var.users.services.config) > 0
+    error_message = "users に roles・services.logs・services.sns・services.cloudtrail・services.config のいずれかを1件以上渡してください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", r.arn))])
+    error_message = "users.roles[*].arn は IAM role の ARN にしてください。user・root・ワイルドカードは受けません。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : contains(["s3", "s3-replication", "sns", "ecr", "logs"], r.via)])
+    error_message = "users.roles[*].via は s3・s3-replication・sns・ecr・logs のどれかにしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : contains(r.via == "ecr" ? ["grant"] : ["read", "read-write"], r.access)])
+    error_message = "users.roles[*].access は、via が ecr のとき grant、それ以外のとき read か read-write にしてください。"
+  }
+
+  # S3 経由の文は object の暗号化コンテキストで限る。限る object の無い文は、鍵で暗号化したすべての object に及ぶ。
+  validation {
+    condition = alltrue([for r in var.users.roles : contains(["s3", "s3-replication"], r.via) ? (
+      length(r.objects) + length(r.object_prefixes) > 0 && (r.access == "read-write" || r.via == "s3-replication" || length(r.object_prefixes) == 0)
+    ) : length(r.objects) + length(r.object_prefixes) == 0])
+    error_message = "users.roles[*] は、via が s3 か s3-replication なら objects と object_prefixes を合わせて1件以上（via が s3 の object_prefixes は access が read-write のときだけ）に、どちらでもなければ objects と object_prefixes を空にしてください。"
+  }
+
+  # read-write の objects は Key Policy の StringLike に置かれ、* と ? をワイルドカードとして読む。StringEquals と StringLike は
+  # IAM の policy 変数（${...}）も置き換えるので、固定の object の ARN に閉じる。
+  validation {
+    condition = alltrue(flatten([for r in var.users.roles : [
+      for o in r.objects : can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*[a-z0-9]/[^*?\\$\\{\\}]+$", o))
+    ]]))
+    error_message = "users.roles[*].objects は S3 の object の ARN（arn:<partition>:s3:::<bucket>/<key>）にしてください。* と ? と、IAM の policy 変数の文字（$ と { と }）は受けません。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : length(distinct(r.objects)) == length(r.objects)])
+    error_message = "users.roles[*].objects に同じ object を重ねないでください。"
+  }
+
+  # module が末尾に * を付けて StringLike に置くので、接頭辞の中の wildcard と IAM の policy 変数の文字を閉じる。
+  validation {
+    condition = alltrue(flatten([for r in var.users.roles : [
+      for p in r.object_prefixes : can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*[a-z0-9]/([^/*?\\$\\{\\}]+/)*$", p))
+    ]]))
+    error_message = "users.roles[*].object_prefixes は、S3 の Bucket の ARN に / と、空か / で終わる key の接頭辞を続けた値（arn:<partition>:s3:::<bucket>/<prefix>）にしてください。接頭辞は / で始めず、空の区切り（//）を作らず、* と ? と $ と { と } を含めないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : length(distinct(r.object_prefixes)) == length(r.object_prefixes)])
+    error_message = "users.roles[*].object_prefixes に同じ接頭辞を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : r.via == "sns" ? r.access == "read-write" && length(r.topics) > 0 : length(r.topics) == 0])
+    error_message = "users.roles[*] は、via が sns なら access を read-write・topics を1件以上に、via が sns でなければ topics を空にしてください。"
+  }
+
+  validation {
+    condition     = alltrue(flatten([for r in var.users.roles : [for t in r.topics : can(regex("^[A-Za-z0-9_-]{1,256}$", t))]]))
+    error_message = "users.roles[*].topics は SNS の Topic の名前（ARN ではない。英数字・_・- の 1-256 文字。FIFO の Topic は受けません）にしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : length(distinct(r.topics)) == length(r.topics)])
+    error_message = "users.roles[*].topics に同じ Topic を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : r.via == "logs" ? r.access == "read-write" && length(r.log_groups) > 0 : length(r.log_groups) == 0])
+    error_message = "users.roles[*] は、via が logs なら access を read-write・log_groups を1件以上に、via が logs でなければ log_groups を空にしてください。"
+  }
+
+  validation {
+    condition     = alltrue(flatten([for r in var.users.roles : [for n in r.log_groups : can(regex("^[.\\-_/#A-Za-z0-9]{1,512}$", n))]]))
+    error_message = "users.roles[*].log_groups は Log Group の名前（ARN ではない）にしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for r in var.users.roles : length(distinct(r.log_groups)) == length(r.log_groups)])
+    error_message = "users.roles[*].log_groups に同じ Log Group を重ねないでください。"
+  }
+
+  validation {
+    condition     = length(distinct([for r in var.users.roles : "${r.via} ${r.arn} ${r.access}"])) == length(var.users.roles)
+    error_message = "users.roles に同じ role と via と access の組を重ねないでください。"
+  }
+
+  # Key Policy の ArnEquals は * と ? をワイルドカードとして読むので、名前の文字をここで閉じる。
+  validation {
+    condition     = alltrue([for n in var.users.services.logs : can(regex("^[.\\-_/#A-Za-z0-9]{1,512}$", n))])
+    error_message = "users.services.logs は Log Group の名前（ARN ではない）にしてください。"
+  }
+
+  validation {
+    condition     = length(distinct(var.users.services.logs)) == length(var.users.services.logs)
+    error_message = "users.services.logs に同じ Log Group を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for t in var.users.services.sns : can(regex("^[A-Za-z0-9_-]{1,256}$", t.topic))])
+    error_message = "users.services.sns[*].topic は SNS の Topic の名前（ARN ではない。英数字・_・- の 1-256 文字。FIFO の Topic は受けません）にしてください。"
+  }
+
+  validation {
+    condition     = length(distinct([for t in var.users.services.sns : t.topic])) == length(var.users.services.sns)
+    error_message = "users.services.sns に同じ Topic を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for t in var.users.services.sns : t.publishers != null && length(t.publishers) > 0 && length(setsubtract(t.publishers, ["budgets", "cloudwatch", "costalerts", "events"])) == 0])
+    error_message = "users.services.sns[*].publishers は budgets・cloudwatch・costalerts・events から1つ以上にしてください。"
+  }
+
+  # Key Policy の StringEquals は * と ? をワイルドカードとして読まないが、要求元を名指す値なので閉じる。
+  validation {
+    condition     = alltrue([for a in var.users.services.cloudtrail : can(regex("^arn:aws[a-z-]*:cloudtrail:[a-z0-9-]+:[0-9]{12}:trail/[A-Za-z0-9][A-Za-z0-9._-]{2,127}$", a))])
+    error_message = "users.services.cloudtrail は CloudTrail の trail の ARN（arn:<partition>:cloudtrail:<region>:<account>:trail/<name>）にしてください。"
+  }
+
+  validation {
+    condition     = length(distinct(var.users.services.cloudtrail)) == length(var.users.services.cloudtrail)
+    error_message = "users.services.cloudtrail に同じ trail を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for a in var.users.services.config : can(regex("^[0-9]{12}$", a))])
+    error_message = "users.services.config は12桁のアカウントの ID にしてください。"
+  }
+
+  validation {
+    condition     = length(distinct(var.users.services.config)) == length(var.users.services.config)
+    error_message = "users.services.config に同じアカウントを重ねないでください。"
+  }
+}
+
+variable "describe_key_accounts" {
+  description = "鍵の外のアカウントの ID。各アカウントの root に、alias（alias/<name>）を指した kms:DescribeKey だけを許す。相手のアカウントが alias の ARN から鍵の ARN を引くための入力で、暗号操作を許さない。鍵のアカウント自身は受けない。users の「合わせて1件以上」には数えない。"
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for a in var.describe_key_accounts : can(regex("^[0-9]{12}$", a))])
+    error_message = "describe_key_accounts は12桁のアカウントの ID にしてください。"
+  }
+}

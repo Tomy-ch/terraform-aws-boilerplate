@@ -1,0 +1,1072 @@
+{
+  "policy_plan": {
+    "default_regions": {
+      "aws": ["ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"]
+    },
+    "plan_format_version": "1.2",
+    "provider_format_version": "1.0",
+    "resource_wildcard_actions": [
+      "ce:CreateAnomalyMonitor",
+      "ce:CreateAnomalySubscription",
+      "chatbot:CreateSlackChannelConfiguration",
+      "chatbot:DescribeSlackChannelConfigurations",
+      "cloudformation:CreateStackSet",
+      "cloudtrail:DeregisterOrganizationDelegatedAdmin",
+      "cloudtrail:DescribeTrails",
+      "cloudtrail:RegisterOrganizationDelegatedAdmin",
+      "cloudwatch:DescribeAlarmsForMetric",
+      "cloudwatch:GetMetricData",
+      "cloudwatch:GetMetricStatistics",
+      "cloudwatch:GetMetricWidgetImage",
+      "cloudwatch:ListMetrics",
+      "config:DescribeDeliveryChannels",
+      "config:DescribeRetentionConfigurations",
+      "config:PutDeliveryChannel",
+      "config:PutRetentionConfiguration",
+      "ec2:DescribeRegions",
+      "ec2:DescribeVpcBlockPublicAccessOptions",
+      "ec2:EnableEbsEncryptionByDefault",
+      "ec2:GetEbsEncryptionByDefault",
+      "ec2:ModifyVpcBlockPublicAccessOptions",
+      "ecr:GetAuthorizationToken",
+      "elasticmapreduce:GetBlockPublicAccessConfiguration",
+      "elasticmapreduce:PutBlockPublicAccessConfiguration",
+      "guardduty:DisableOrganizationAdminAccount",
+      "guardduty:EnableOrganizationAdminAccount",
+      "guardduty:ListOrganizationAdminAccounts",
+      "iam:DeleteAccountPasswordPolicy",
+      "iam:DisableOrganizationsRootCredentialsManagement",
+      "iam:DisableOrganizationsRootSessions",
+      "iam:EnableOrganizationsRootCredentialsManagement",
+      "iam:EnableOrganizationsRootSessions",
+      "iam:GetAccountPasswordPolicy",
+      "iam:ListOrganizationsFeatures",
+      "iam:ListPolicies",
+      "iam:ListRoles",
+      "iam:SimulateCustomPolicy",
+      "iam:UpdateAccountPasswordPolicy",
+      "inspector2:DisableDelegatedAdminAccount",
+      "inspector2:EnableDelegatedAdminAccount",
+      "inspector2:ListDelegatedAdminAccounts",
+      "kms:CreateKey",
+      "kms:ListAliases",
+      "logs:DeleteResourcePolicy",
+      "logs:DescribeLogGroups",
+      "logs:DescribeResourcePolicies",
+      "logs:PutResourcePolicy",
+      "organizations:CreateAccount",
+      "organizations:CreateOrganization",
+      "organizations:DescribeCreateAccountStatus",
+      "organizations:DescribeOrganization",
+      "organizations:DisableAWSServiceAccess",
+      "organizations:EnableAWSServiceAccess",
+      "organizations:ListAWSServiceAccessForOrganization",
+      "organizations:ListAccounts",
+      "organizations:ListDelegatedAdministrators",
+      "organizations:ListRoots",
+      "ram:GetResourceShareAssociations",
+      "ram:GetResourceShares",
+      "s3:GetAccountPublicAccessBlock",
+      "s3:PutAccountPublicAccessBlock",
+      "ssm:DescribeParameters",
+      "sso:ListInstances",
+      "sso:PutPermissionsPolicy"
+    ],
+    "documents": {
+      "aws_iam_role": [
+        "assume_role_policy"
+      ],
+      "aws_iam_role_policy": [
+        "policy"
+      ],
+      "aws_iam_user_policy": [
+        "policy"
+      ],
+      "aws_iam_group_policy": [
+        "policy"
+      ],
+      "aws_iam_policy": [
+        "policy"
+      ],
+      "aws_s3_bucket_policy": [
+        "policy"
+      ],
+      "aws_kms_key_policy": [
+        "policy"
+      ],
+      "aws_ecr_repository_policy": [
+        "policy"
+      ],
+      "aws_sns_topic_policy": [
+        "policy"
+      ],
+      "aws_cloudwatch_log_resource_policy": [
+        "policy_document"
+      ],
+      "aws_ssoadmin_permission_set_inline_policy": [
+        "inline_policy"
+      ]
+    },
+    "required_documents": [
+      "aws_iam_role",
+      "aws_iam_role_policy",
+      "aws_kms_key_policy",
+      "aws_s3_bucket_policy",
+      "aws_ecr_repository_policy",
+      "aws_sns_topic_policy",
+      "aws_cloudwatch_log_resource_policy",
+      "aws_ssoadmin_permission_set_inline_policy"
+    ],
+    "deployment_identity": {
+      "module": "module.deployment_identity.",
+      "roles": [
+        "module.deployment_identity.module.github_oidc.aws_iam_role.this",
+        "module.deployment_identity.module.github_oidc.aws_iam_role.apply_identity"
+      ],
+      "oidc_provider": "module.deployment_identity.module.github_oidc.aws_iam_openid_connect_provider.github",
+      "plan_role": {
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"plan\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"plan\"]",
+        "read_actions": [
+          "budgets:ViewBudget",
+          "iam:SimulateCustomPolicy"
+        ],
+        "managed_policies": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
+        ]
+      },
+      "apply_role": {
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"apply\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"apply\"]",
+        "governance": {
+          "actions": [
+            "organizations:Accept*",
+            "organizations:Attach*",
+            "organizations:Cancel*",
+            "organizations:Close*",
+            "organizations:Create*",
+            "organizations:Decline*",
+            "organizations:Delete*",
+            "organizations:Deregister*",
+            "organizations:Detach*",
+            "organizations:Disable*",
+            "organizations:Enable*",
+            "organizations:Invite*",
+            "organizations:Leave*",
+            "organizations:Move*",
+            "organizations:Put*",
+            "organizations:Register*",
+            "organizations:Remove*",
+            "organizations:Tag*",
+            "organizations:Terminate*",
+            "organizations:Untag*",
+            "organizations:Update*",
+            "account:CloseAccount",
+            "iam:DeleteAccountPasswordPolicy",
+            "iam:DisableOrganizationsRoot*",
+            "iam:EnableOrganizationsRoot*",
+            "sso:AttachCustomerManagedPolicyReferenceToPermissionSet",
+            "sso:AttachManagedPolicyToPermissionSet",
+            "sso:CreateAccountAssignment",
+            "sso:CreatePermissionSet",
+            "sso:DeleteAccountAssignment",
+            "sso:DeleteInlinePolicyFromPermissionSet",
+            "sso:DeletePermissionSet",
+            "sso:DeletePermissionsBoundaryFromPermissionSet",
+            "sso:DetachCustomerManagedPolicyReferenceFromPermissionSet",
+            "sso:DetachManagedPolicyFromPermissionSet",
+            "sso:ProvisionPermissionSet",
+            "sso:PutInlinePolicyToPermissionSet",
+            "sso:PutPermissionsBoundaryToPermissionSet",
+            "sso:PutPermissionsPolicy",
+            "sso:UpdatePermissionSet",
+            "cloudformation:ActivateOrganizationsAccess",
+            "cloudformation:CreateStackInstances",
+            "cloudformation:CreateStackSet",
+            "cloudformation:DeactivateOrganizationsAccess",
+            "cloudformation:DeleteStackInstances",
+            "cloudformation:DeleteStackSet",
+            "cloudformation:ImportStacksToStackSet",
+            "cloudformation:StopStackSetOperation",
+            "cloudformation:UpdateStackInstances",
+            "cloudformation:UpdateStackSet",
+            "sts:AssumeRoot"
+          ],
+          "management_actions": [
+            "iam:UpdateAccountPasswordPolicy"
+          ],
+          "management_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]"
+        },
+        "bootstrap": {
+          "modules": [
+            "module.state_backend.",
+            "module.deployment_identity."
+          ],
+          "prerequisite_module": "module.deployment_identity.",
+          "prerequisite_services": [
+            "management.chatbot.amazonaws.com"
+          ],
+          "types": {
+            "aws_iam_openid_connect_provider": {
+              "class": "target"
+            },
+            "aws_iam_policy": {
+              "class": "target"
+            },
+            "aws_iam_role": {
+              "class": "target"
+            },
+            "aws_iam_role_policies_exclusive": {
+              "class": "covered_by",
+              "parent": "aws_iam_role",
+              "ref": "role_name",
+              "parent_ref": "name"
+            },
+            "aws_iam_role_policy": {
+              "class": "covered_by",
+              "parent": "aws_iam_role",
+              "ref": "role",
+              "parent_ref": "name"
+            },
+            "aws_iam_role_policy_attachment": {
+              "class": "covered_by",
+              "parent": "aws_iam_role",
+              "ref": "role",
+              "parent_ref": "name"
+            },
+            "aws_iam_role_policy_attachments_exclusive": {
+              "class": "covered_by",
+              "parent": "aws_iam_role",
+              "ref": "role_name",
+              "parent_ref": "name"
+            },
+            "aws_iam_service_linked_role": {
+              "class": "service_linked"
+            },
+            "aws_kms_alias": {
+              "class": "covered_by",
+              "parent": "aws_kms_key",
+              "ref": "target_key_id",
+              "parent_ref": "key_id"
+            },
+            "aws_kms_key": {
+              "class": "key"
+            },
+            "aws_kms_key_policy": {
+              "class": "covered_by",
+              "parent": "aws_kms_key",
+              "ref": "key_id",
+              "parent_ref": "id"
+            },
+            "aws_s3_bucket": {
+              "class": "target",
+              "children": true
+            },
+            "aws_s3_bucket_lifecycle_configuration": {
+              "class": "covered_by",
+              "parent": "aws_s3_bucket",
+              "ref": "bucket",
+              "parent_ref": "id"
+            },
+            "aws_s3_bucket_ownership_controls": {
+              "class": "covered_by",
+              "parent": "aws_s3_bucket",
+              "ref": "bucket",
+              "parent_ref": "id"
+            },
+            "aws_s3_bucket_policy": {
+              "class": "covered_by",
+              "parent": "aws_s3_bucket",
+              "ref": "bucket",
+              "parent_ref": "id"
+            },
+            "aws_s3_bucket_public_access_block": {
+              "class": "covered_by",
+              "parent": "aws_s3_bucket",
+              "ref": "bucket",
+              "parent_ref": "id"
+            },
+            "aws_s3_bucket_server_side_encryption_configuration": {
+              "class": "covered_by",
+              "parent": "aws_s3_bucket",
+              "ref": "bucket",
+              "parent_ref": "id"
+            },
+            "aws_s3_bucket_versioning": {
+              "class": "covered_by",
+              "parent": "aws_s3_bucket",
+              "ref": "bucket",
+              "parent_ref": "id"
+            }
+          },
+          "children": {
+            "module.state_backend.module.s3.aws_s3_bucket.this": {
+              "roots": true,
+              "version_deletion": true
+            },
+            "module.state_backend.module.plan_output.aws_s3_bucket.this": {
+              "suffixes": [
+                "/*"
+              ]
+            },
+            "module.state_backend.module.apply_output.aws_s3_bucket.this": {
+              "suffixes": [
+                "/*"
+              ],
+              "writes": [
+                "s3:PutObject"
+              ]
+            }
+          }
+        }
+      },
+      "apply_identity_role": {
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.apply_identity",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.apply_identity",
+        "output_bucket": "module.state_backend.module.plan_output.aws_s3_bucket.this",
+        "output_bucket_policy": "module.state_backend.module.plan_output.aws_s3_bucket_policy.this",
+        "output_bucket_policy_statements": 5,
+        "managed_policies": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.manage",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
+        ]
+      },
+      "management_only_policies": [
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
+      ],
+      "env_only_policies": {
+        "security": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]"
+        ],
+        "log-archive": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]"
+        ]
+      },
+      "bootstrap_assume": {
+        "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
+      },
+      "customer_managed_policies": [
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.manage",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.members",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2"
+      ],
+      "unlock_roles": [
+        "unlock_role",
+        "workload_unlock_role"
+      ],
+      "unlock_role": {
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"unlock_identity\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"unlock_identity\"]",
+        "lock_key": "identity/terraform.tfstate.tflock",
+        "state_bucket": "module.state_backend.module.s3.aws_s3_bucket.this"
+      },
+      "workload_unlock_role": {
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"unlock\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"unlock\"]",
+        "lock_key": "workload/terraform.tfstate.tflock",
+        "state_bucket": "module.state_backend.module.s3.aws_s3_bucket.this"
+      },
+      "workload": {
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
+        "read_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read",
+        "read_policy_2": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_read_2",
+        "policy_2": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_2",
+        "policy_3": "module.deployment_identity.module.github_oidc.aws_iam_policy.workload_3",
+        "security_tooling": "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling[0]",
+        "security_tooling_read": "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read[0]",
+        "boundaries": {
+          "ops-notification": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]",
+          "security-tooling": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"security-tooling\"]",
+          "audit-evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]"
+        },
+        "usecases": {
+          "ops-notification": {
+            "prefix": "ops-",
+            "passed_to_services": [
+              "chatbot.amazonaws.com",
+              "scheduler.amazonaws.com"
+            ]
+          },
+          "security-tooling": {
+            "prefix": "sec-",
+            "passed_to_services": [
+              "cloudtrail.amazonaws.com"
+            ]
+          },
+          "audit-evidence": {
+            "prefix": "audit-",
+            "passed_to_services": [
+              "s3.amazonaws.com"
+            ]
+          }
+        },
+        "service_linked_roles": [
+          "access-analyzer.amazonaws.com",
+          "config.amazonaws.com",
+          "management.chatbot.amazonaws.com"
+        ],
+        "account_iam_writes": [
+          "iam:UpdateAccountPasswordPolicy"
+        ],
+        "apply_only_denies": [
+          "DenyBoundaryRemoval",
+          "DenyLockoutSafetyBypass",
+          "DenyBootstrapAnomalyDetectionChange",
+          "DenyBaselineOutsideRegions"
+        ],
+        "audit_evidence": "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]"
+      }
+    },
+    "security_group_ingress": {
+      "public_entrypoints": []
+    },
+    "state_backend": {
+      "module": "module.state_backend.",
+      "bucket": "module.state_backend.module.s3.aws_s3_bucket.this",
+      "bucket_policy": "module.state_backend.module.s3.aws_s3_bucket_policy.this",
+      "state_key": "module.state_backend.module.kms.aws_kms_key.this",
+      "key_policy": "module.state_backend.module.kms.aws_kms_key_policy.this",
+      "apply_output_bucket": "module.state_backend.module.apply_output.aws_s3_bucket.this",
+      "apply_output_bucket_policy": "module.state_backend.module.apply_output.aws_s3_bucket_policy.this",
+      "roots": [
+        {
+          "writer": "apply_identity_role",
+          "state": "identity/terraform.tfstate",
+          "unlocker": "unlock_role"
+        },
+        {
+          "writer": "apply_role",
+          "state": "workload/terraform.tfstate",
+          "unlocker": "workload_unlock_role"
+        }
+      ],
+      "key_user_roles": [
+        "plan_role",
+        "apply_identity_role",
+        "unlock_role",
+        "apply_role",
+        "workload_unlock_role"
+      ],
+      "key_object_roles": [
+        "plan_role",
+        "apply_identity_role",
+        "apply_role",
+        "unlock_role",
+        "workload_unlock_role"
+      ],
+      "break_glass": {
+        "exception_roots": [
+          "admin-identity",
+          "security-identity",
+          "log-archive-identity",
+          "dev-identity",
+          "stg-identity",
+          "prd-identity"
+        ],
+        "role_root": "admin-identity",
+        "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",
+        "name": "tabp-break-glass",
+        "path": "/break-glass/",
+        "roots": [
+          "apply_identity_role",
+          "apply_role"
+        ]
+      },
+      "apply_output_bucket_policy_statements": 3,
+      "instances": {
+        "admin-identity": [
+          {
+            "name": "dev",
+            "env": "dev",
+            "state_backend": "module.state_backend_dev.",
+            "deployment_identity": "module.deployment_identity_dev."
+          },
+          {
+            "name": "stg",
+            "env": "stg",
+            "state_backend": "module.state_backend_stg.",
+            "deployment_identity": "module.deployment_identity_stg."
+          },
+          {
+            "name": "prd",
+            "env": "prd",
+            "state_backend": "module.state_backend_prd.",
+            "deployment_identity": "module.deployment_identity_prd."
+          },
+          {
+            "name": "sandbox",
+            "env": "sandbox",
+            "state_backend": "module.state_backend_sandbox.",
+            "deployment_identity": "module.deployment_identity_sandbox."
+          }
+        ],
+        "state-backend": [
+          {
+            "name": "security",
+            "env": "security",
+            "state_backend": "module.state_backend_security.",
+            "deployment_identity": "module.deployment_identity_security.",
+            "deployment_identity_root": "deployment-identity"
+          },
+          {
+            "name": "log-archive",
+            "env": "log-archive",
+            "state_backend": "module.state_backend_log_archive.",
+            "deployment_identity": "module.deployment_identity_log_archive.",
+            "deployment_identity_root": "deployment-identity"
+          }
+        ]
+      }
+    },
+    "image_registry": {
+      "repository": "module.image_registry.module.repository.aws_ecr_repository.this",
+      "lifecycle_policy": "module.image_registry.module.repository.aws_ecr_lifecycle_policy.this",
+      "repository_policy": "module.image_registry.module.repository.aws_ecr_repository_policy.this",
+      "registry_scanning": "module.image_registry.module.registry_scanning.aws_ecr_registry_scanning_configuration.this",
+      "publisher": {
+        "role": "module.image_registry.module.repository.aws_iam_role.publisher",
+        "policy": "module.image_registry.module.repository.aws_iam_role_policy.publisher",
+        "policies_exclusive": "module.image_registry.module.repository.aws_iam_role_policies_exclusive.publisher",
+        "attachments_exclusive": "module.image_registry.module.repository.aws_iam_role_policy_attachments_exclusive.publisher"
+      }
+    },
+    "iam_role_attachment_pairing": {
+      "exclusives": [
+        "module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachments_exclusive.this[\"apply\"]",
+        "module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachments_exclusive.this[\"apply_identity\"]",
+        "module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachments_exclusive.this[\"plan\"]",
+        "module.ops_notification.module.chat.aws_iam_role_policy_attachments_exclusive.this",
+        "module.organization_baseline.module.break_glass.aws_iam_role_policy_attachments_exclusive.this"
+      ]
+    },
+    "publisher_trust": {
+      "roles": [
+        "module.image_registry.module.repository.aws_iam_role.publisher"
+      ]
+    },
+    "finops": {
+      "budget": "aws_budgets_budget",
+      "budget_action": "aws_budgets_budget_action",
+      "anomaly_subscription": "aws_ce_anomaly_subscription"
+    },
+    "network_foundation": {
+      "vpc": "module.network_foundation.module.vpc.aws_vpc.this",
+      "default_security_group": "module.network_foundation.module.vpc.aws_default_security_group.this",
+      "default_route_table": "module.network_foundation.module.vpc.aws_default_route_table.this",
+      "flow_log": "module.network_foundation.module.vpc.aws_flow_log.this",
+      "flow_logs_role": "module.network_foundation.module.vpc.aws_iam_role.flow_logs",
+      "flow_logs_log_group": "module.network_foundation.module.flow_logs.aws_cloudwatch_log_group.this",
+      "flow_logs_key": "module.network_foundation.module.kms.aws_kms_key.this",
+      "route_tables": {
+        "address": "module.network_foundation.module.subnet_tiers.aws_route_table.this",
+        "count": 6
+      },
+      "module_prefix": "module.network_foundation.",
+      "allowed_types": [
+        "aws_cloudwatch_log_group",
+        "aws_default_route_table",
+        "aws_default_security_group",
+        "aws_flow_log",
+        "aws_iam_role",
+        "aws_iam_role_policies_exclusive",
+        "aws_iam_role_policy",
+        "aws_iam_role_policy_attachments_exclusive",
+        "aws_kms_alias",
+        "aws_kms_key",
+        "aws_kms_key_policy",
+        "aws_route_table",
+        "aws_route_table_association",
+        "aws_subnet",
+        "aws_vpc"
+      ]
+    },
+    "dns_zone": {
+      "zone": "module.dns_zone.module.zone.aws_route53_zone.this",
+      "query_log": "module.dns_zone.module.zone.aws_route53_query_log.this",
+      "query_log_group": "module.dns_zone.module.query_log.aws_cloudwatch_log_group.this",
+      "query_log_key": "module.dns_zone.module.query_log.aws_kms_key.this",
+      "query_log_resource_policy": "module.dns_zone.module.query_log.aws_cloudwatch_log_resource_policy.this",
+      "dnssec_key": "module.dns_zone.module.dnssec_key.aws_kms_key.this",
+      "dnssec_key_policy": "module.dns_zone.module.dnssec_key.aws_kms_key_policy.this",
+      "key_signing_key": "module.dns_zone.module.zone.aws_route53_key_signing_key.this",
+      "hosted_zone_dnssec": "module.dns_zone.module.zone.aws_route53_hosted_zone_dnssec.this",
+      "alarms": {
+        "address": "module.dns_zone.module.zone.aws_cloudwatch_metric_alarm.dnssec",
+        "count": 2
+      },
+      "delegation_ns": {
+        "address": "module.dns_zone.module.zone.aws_route53_record.delegation_ns",
+        "count": 2
+      },
+      "delegation_ds": {
+        "address": "module.dns_zone.module.zone.aws_route53_record.delegation_ds",
+        "count": 1
+      },
+      "module_prefix": "module.dns_zone.",
+      "allowed_types": [
+        "aws_cloudwatch_log_group",
+        "aws_cloudwatch_log_resource_policy",
+        "aws_cloudwatch_metric_alarm",
+        "aws_kms_alias",
+        "aws_kms_key",
+        "aws_kms_key_policy",
+        "aws_route53_hosted_zone_dnssec",
+        "aws_route53_key_signing_key",
+        "aws_route53_query_log",
+        "aws_route53_record",
+        "aws_route53_zone"
+      ]
+    },
+    "stateful_protection": {
+      "protected_types": [
+        "aws_s3_bucket",
+        "aws_s3_bucket_lifecycle_configuration",
+        "aws_kms_key",
+        "aws_kms_key_policy",
+        "aws_organizations_organization",
+        "aws_organizations_organizational_unit",
+        "aws_organizations_account",
+        "aws_iam_user",
+        "aws_ecr_repository",
+        "aws_ecr_lifecycle_policy",
+        "aws_ecr_registry_scanning_configuration",
+        "aws_s3_bucket_object_lock_configuration",
+        "aws_sns_topic",
+        "aws_cloudtrail",
+        "aws_cloudformation_stack_set",
+        "aws_cloudformation_stack_instances",
+        "aws_route53_zone",
+        "aws_route53_key_signing_key",
+        "aws_route53_hosted_zone_dnssec",
+        "aws_s3_account_public_access_block",
+        "aws_ebs_encryption_by_default",
+        "aws_accessanalyzer_analyzer",
+        "aws_config_configuration_recorder",
+        "aws_config_delivery_channel",
+        "aws_iam_service_linked_role",
+        "aws_config_configuration_recorder_status",
+        "aws_config_retention_configuration",
+        "aws_vpc_block_public_access_options",
+        "aws_ssm_service_setting",
+        "aws_emr_block_public_access_configuration",
+        "aws_account_alternate_contact",
+        "aws_iam_account_password_policy",
+        "aws_ssoadmin_permission_set"
+      ],
+      "allow": {},
+      "shorten_allow": {}
+    },
+    "inline_arguments": {
+      "aws_s3_bucket_object_lock_configuration": {
+        "expected_bucket_owner": null
+      },
+      "aws_sns_topic": {
+        "policy": null
+      },
+      "aws_organizations_organization": {
+        "aws_service_access_principals": null
+      }
+    },
+    "organization_baseline": {
+      "organization": "module.organization_baseline.module.organization.aws_organizations_organization.this",
+      "organizational_units": {
+        "Security": "module.organization_baseline.module.organization.aws_organizations_organizational_unit.top[\"Security\"]",
+        "Workloads": "module.organization_baseline.module.organization.aws_organizations_organizational_unit.top[\"Workloads\"]",
+        "Sandbox": "module.organization_baseline.module.organization.aws_organizations_organizational_unit.top[\"Sandbox\"]",
+        "PolicyStaging": "module.organization_baseline.module.organization.aws_organizations_organizational_unit.top[\"PolicyStaging\"]",
+        "Prod": "module.organization_baseline.module.organization.aws_organizations_organizational_unit.workloads[\"Prod\"]",
+        "NonProd": "module.organization_baseline.module.organization.aws_organizations_organizational_unit.workloads[\"NonProd\"]"
+      },
+      "accounts": {
+        "security": {
+          "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"security\"]",
+          "ou": "Security"
+        },
+        "log-archive": {
+          "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"log-archive\"]",
+          "ou": "Security"
+        },
+        "dev": {
+          "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"dev\"]",
+          "ou": "NonProd"
+        },
+        "stg": {
+          "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"stg\"]",
+          "ou": "NonProd"
+        },
+        "prd": {
+          "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"prd\"]",
+          "ou": "Prod"
+        },
+        "sandbox": {
+          "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"sandbox\"]",
+          "ou": "Sandbox"
+        }
+      },
+      "policies": {
+        "deny-leave-and-close": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-leave-and-close\"]",
+        "deny-bootstrap-role": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-bootstrap-role\"]",
+        "deny-state-write": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-state-write\"]",
+        "protect-governance-roles": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-governance-roles\"]",
+        "deny-guardduty-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-guardduty-stop\"]",
+        "deny-root-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-root-user\"]",
+        "deny-iam-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-iam-user\"]",
+        "deny-baseline-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-baseline-stop\"]",
+        "deny-enable-region": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-enable-region\"]",
+        "protect-log-vault": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-log-vault\"]",
+        "data-perimeter-prod-resources": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-resources\"]",
+        "data-perimeter-org-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-org-principals\"]",
+        "data-perimeter-prod-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-principals\"]",
+        "ec2-defaults": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"ec2-defaults\"]"
+      },
+      "attachments": {
+        "deny-leave-and-close": [
+          "Root"
+        ],
+        "deny-bootstrap-role": [],
+        "deny-state-write": [
+          "PolicyStaging"
+        ],
+        "protect-governance-roles": [
+          "PolicyStaging"
+        ],
+        "deny-guardduty-stop": [
+          "PolicyStaging"
+        ],
+        "deny-root-user": [
+          "PolicyStaging"
+        ],
+        "deny-iam-user": [
+          "PolicyStaging"
+        ],
+        "deny-baseline-stop": [
+          "PolicyStaging"
+        ],
+        "deny-enable-region": [
+          "PolicyStaging"
+        ],
+        "protect-log-vault": [
+          "PolicyStaging"
+        ],
+        "data-perimeter-prod-resources": [
+          "PolicyStaging"
+        ],
+        "data-perimeter-org-principals": [
+          "PolicyStaging"
+        ],
+        "data-perimeter-prod-principals": [
+          "PolicyStaging"
+        ],
+        "ec2-defaults": [
+          "PolicyStaging"
+        ]
+      },
+      "assume_root_task_actions": [
+        "s3:DeleteBucketPolicy",
+        "s3:GetBucketPolicy",
+        "s3:ListAllMyBuckets",
+        "s3:PutBucketPolicy",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:ListQueues",
+        "sqs:SetQueueAttributes"
+      ],
+      "break_glass": {
+        "users": [
+          "module.organization_baseline.module.break_glass.aws_iam_user.this[\"break-glass-1\"]",
+          "module.organization_baseline.module.break_glass.aws_iam_user.this[\"break-glass-2\"]"
+        ],
+        "group_policy": "module.organization_baseline.module.break_glass.aws_iam_group_policy.this",
+        "role": "module.organization_baseline.module.break_glass.aws_iam_role.this",
+        "role_attachments": "module.organization_baseline.module.break_glass.aws_iam_role_policy_attachments_exclusive.this",
+        "role_policy_attachment": "module.organization_baseline.module.break_glass.aws_iam_role_policy_attachment.administrator_access",
+        "stack_set": "module.organization_baseline.module.break_glass.aws_cloudformation_stack_set.this",
+        "stack_instances": "module.organization_baseline.module.break_glass.aws_cloudformation_stack_instances.this"
+      },
+      "bootstrap_read": {
+        "stack_set": "module.organization_baseline.module.bootstrap_access.aws_cloudformation_stack_set.this",
+        "stack_instances": "module.organization_baseline.module.bootstrap_access.aws_cloudformation_stack_instances.this",
+        "plan_managed_policies": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]"
+        ],
+        "management_only_actions": [
+          {"action": "cloudformation:DescribeStackInstance", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
+          {"action": "cloudformation:DescribeStackSet", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
+          {"action": "cloudformation:DescribeStackSetOperation", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
+          {"action": "cloudformation:ListStackInstances", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
+          {"action": "cloudformation:ListStackSetOperationResults", "reason": "管理アカウントの break-glass の StackSet（organization-baseline/ADR-0202）"},
+          {"action": "guardduty:ListOrganizationAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
+          {"action": "iam:GetAccountPasswordPolicy", "reason": "管理アカウントの password policy（organization-baseline/ADR-0201）"},
+          {"action": "iam:GetGroup", "reason": "管理アカウントの break-glass の group（organization-baseline/ADR-0201）"},
+          {"action": "iam:GetGroupPolicy", "reason": "管理アカウントの break-glass の group（organization-baseline/ADR-0201）"},
+          {"action": "iam:GetUser", "reason": "管理アカウントの break-glass の user（organization-baseline/ADR-0201）"},
+          {"action": "iam:ListOrganizationsFeatures", "reason": "組織の root の資格情報の中央管理（organization-baseline/ADR-0001）"},
+          {"action": "iam:ListUserTags", "reason": "管理アカウントの break-glass の user（organization-baseline/ADR-0201）"},
+          {"action": "iam:SimulateCustomPolicy", "reason": "管理アカウントの plan の job の bootstrap-check の simulate（deployment-identity/ADR-0201 決定8）。メンバーの refresh には要らない（organization-baseline/ADR-0203 決定4）"},
+          {"action": "inspector2:ListDelegatedAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
+          {"action": "organizations:DescribeAccount", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:DescribeCreateAccountStatus", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:DescribeOrganization", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:DescribeOrganizationalUnit", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:DescribePolicy", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListAWSServiceAccessForOrganization", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListAccounts", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListAccountsForParent", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListDelegatedAdministrators", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
+          {"action": "organizations:ListParents", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListRoots", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListTagsForResource", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "organizations:ListTargetsForPolicy", "reason": "組織・OU・policy・メンバーアカウント（管理アカウントの API）"},
+          {"action": "ram:GetResourceShareAssociations", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "ram:GetResourceShares", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "ram:ListResourceSharePermissions", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "s3:GetObject", "reason": "state の object。立ち上げの plan は管理アカウントの state Bucket から読む（organization-baseline/ADR-0203 決定4）"},
+          {"action": "s3:PutObject", "reason": "plan の出力。管理アカウントの plan の出力の Bucket に書く"},
+          {"action": "securityhub:ListOrganizationAdminAccounts", "reason": "管理アカウントのセキュリティのサービスの委任管理者の指定（repository-wide/ADR-0602 決定1）"},
+          {"action": "ssm:DescribeParameters", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "ssm:GetParameter", "reason": "メンバーアカウントのメールの parameter とアカウントの ID の一覧の parameter と IAM Identity Center の割当の主体の parameter（管理アカウント）"},
+          {"action": "ssm:ListTagsForResource", "reason": "アカウントの ID の一覧の parameter と共有（管理アカウント。repository-wide/ADR-0605）"},
+          {"action": "sso:DescribePermissionSet", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:GetInlinePolicyForPermissionSet", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:ListAccountAssignments", "reason": "IAM Identity Center の割当（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:ListInstances", "reason": "IAM Identity Center のインスタンス（管理アカウントの API）"},
+          {"action": "sso:ListManagedPoliciesInPermissionSet", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sso:ListTagsForResource", "reason": "IAM Identity Center の permission set（管理アカウントの API。organization-baseline/ADR-0204）"},
+          {"action": "sts:AssumeRole", "reason": "管理アカウントの plan の role が、メンバーのこの role を引き受ける（deployment-identity/ADR-0201 決定22）"}
+        ]
+      },
+      "access": {
+        "permission_sets": {
+          "read_only": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"read_only\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"read_only\"]",
+            "name_suffix": "read-only",
+            "session_duration": "PT8H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ]
+          },
+          "terraform_plan": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"terraform_plan\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"terraform_plan\"]",
+            "name_suffix": "terraform-plan",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/ReadOnlyAccess"
+            ]
+          },
+          "billing": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"billing\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"billing\"]",
+            "name_suffix": "billing",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/job-function/Billing"
+            ]
+          },
+          "support": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"support\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"support\"]",
+            "name_suffix": "support",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/AWSSupportAccess"
+            ]
+          },
+          "organization_admin": {
+            "address": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this[\"organization_admin\"]",
+            "exclusive": "module.organization_baseline.module.access[0].aws_ssoadmin_managed_policy_attachments_exclusive.this[\"organization_admin\"]",
+            "name_suffix": "organization-admin",
+            "session_duration": "PT1H",
+            "managed_policy_arns": [
+              "arn:aws:iam::aws:policy/AdministratorAccess"
+            ]
+          }
+        },
+        "inline_policy": "module.organization_baseline.module.access[0].aws_ssoadmin_permission_set_inline_policy.organization_admin",
+        "protected_resources": [
+          "arn:aws:iam::111111111111:role/tabp-admin-ci-*",
+          "arn:aws:iam::111111111111:policy/tabp-admin-ci-*",
+          "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com",
+          "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an",
+          "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an/*",
+          "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an",
+          "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an/*",
+          "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an",
+          "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an/*",
+          "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+        ]
+      }
+    },
+    "ops_notification": {
+      "module": "module.ops_notification.",
+      "topic": "module.ops_notification.module.sns.aws_sns_topic.this",
+      "topic_policy": "module.ops_notification.module.sns.aws_sns_topic_policy.this",
+      "key_policy": "module.ops_notification.module.kms.aws_kms_key_policy.this",
+      "publishers": [
+        "budgets.amazonaws.com",
+        "cloudwatch.amazonaws.com",
+        "costalerts.amazonaws.com",
+        "events.amazonaws.com"
+      ],
+      "us_east_1": {
+        "topic": "module.ops_notification.module.us_east_1_topic.aws_sns_topic.this",
+        "topic_policy": "module.ops_notification.module.us_east_1_topic.aws_sns_topic_policy.this",
+        "key": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this",
+        "alias": "module.ops_notification.module.us_east_1_topic.aws_kms_alias.this",
+        "key_policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this",
+        "publishers": [
+          "cloudwatch.amazonaws.com"
+        ]
+      },
+      "heartbeat": {
+        "role": "module.ops_notification.module.heartbeat.aws_iam_role.this",
+        "policy": "module.ops_notification.module.heartbeat.aws_iam_role_policy.this",
+        "schedule_group": "module.ops_notification.module.heartbeat.aws_scheduler_schedule_group.this",
+        "schedule": "module.ops_notification.module.heartbeat.aws_scheduler_schedule.this",
+        "us_east_1_schedule_group": "module.ops_notification.module.heartbeat.aws_scheduler_schedule_group.us_east_1",
+        "us_east_1_schedule": "module.ops_notification.module.heartbeat.aws_scheduler_schedule.us_east_1"
+      },
+      "chat": {
+        "role": "module.ops_notification.module.chat.aws_iam_role.this",
+        "policy": "module.ops_notification.module.chat.aws_iam_policy.read",
+        "attachments": "module.ops_notification.module.chat.aws_iam_role_policy_attachments_exclusive.this",
+        "configuration": "module.ops_notification.module.chat.aws_chatbot_slack_channel_configuration.this",
+        "read_actions": [
+          "cloudwatch:DescribeAlarmHistory",
+          "cloudwatch:DescribeAlarms",
+          "cloudwatch:DescribeAlarmsForMetric",
+          "cloudwatch:GetMetricData",
+          "cloudwatch:GetMetricStatistics",
+          "cloudwatch:GetMetricWidgetImage",
+          "cloudwatch:ListMetrics",
+          "cloudwatch:ListTagsForResource"
+        ]
+      }
+    },
+    "kms_key_policy": {
+      "cross_account_sources": {
+        "module.audit_evidence.module.archive_key.aws_kms_key_policy.this": [
+          "cloudtrail.amazonaws.com",
+          "config.amazonaws.com"
+        ]
+      },
+      "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"]
+    },
+    "workload_roots": {
+      "log-archive-workload": {
+        "resource_policies": [
+          {"target": "module.ops_notification.module.kms.aws_kms_key.this", "policy": "module.ops_notification.module.kms.aws_kms_key_policy.this"},
+          {"target": "module.ops_notification.module.us_east_1_topic.aws_kms_key.this", "policy": "module.ops_notification.module.us_east_1_topic.aws_kms_key_policy.this"},
+          {"target": "module.audit_evidence.module.archive.aws_s3_bucket.this", "policy": "module.audit_evidence.module.archive.aws_s3_bucket_policy.this"},
+          {"target": "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this", "policy": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this"},
+          {"target": "module.audit_evidence.module.archive_key.aws_kms_key.this", "policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this"},
+          {"target": "module.audit_evidence.module.access_log_key.aws_kms_key.this", "policy": "module.audit_evidence.module.access_log_key.aws_kms_key_policy.this"}
+        ]
+      }
+    },
+    "account_baseline": {
+      "regional": {
+        "ebs_encryption": "aws_ebs_encryption_by_default",
+        "analyzer": "aws_accessanalyzer_analyzer",
+        "emr_block_public_access": "aws_emr_block_public_access_configuration",
+        "ssm_service_setting": "aws_ssm_service_setting",
+        "vpc_block_public_access": "aws_vpc_block_public_access_options"
+      },
+      "config": {
+        "recorder": "aws_config_configuration_recorder",
+        "delivery": "aws_config_delivery_channel",
+        "status": "aws_config_configuration_recorder_status",
+        "retention": "aws_config_retention_configuration"
+      },
+      "public_access_block": "aws_s3_account_public_access_block",
+      "password_policy_keys": ["minimum_password_length", "password_reuse_prevention", "require_lowercase_characters", "require_uppercase_characters", "require_numbers", "require_symbols", "allow_users_to_change_password", "max_password_age", "hard_expiry"]
+    },
+    "audit_evidence": {
+      "bucket": "module.audit_evidence.module.archive.aws_s3_bucket.this",
+      "bucket_policy": "module.audit_evidence.module.archive.aws_s3_bucket_policy.this",
+      "object_lock_configuration": "module.audit_evidence.module.archive.aws_s3_bucket_object_lock_configuration.this",
+      "lifecycle_configuration": "module.audit_evidence.module.archive.aws_s3_bucket_lifecycle_configuration.this",
+      "key_policy": "module.audit_evidence.module.archive_key.aws_kms_key_policy.this",
+      "metric_alarm": "module.audit_evidence.module.archive.aws_cloudwatch_metric_alarm.delivery_stalled",
+      "landing_bucket": "module.audit_evidence.module.config_landing[0].aws_s3_bucket.this",
+      "landing_bucket_policy": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_policy.this",
+      "replication_configuration": "module.audit_evidence.module.config_landing[0].aws_s3_bucket_replication_configuration.this"
+    },
+    "security_tooling": {
+      "trail": "module.security_tooling.module.organization_trail.aws_cloudtrail.this",
+      "log_group": "module.security_tooling.module.log_group.aws_cloudwatch_log_group.this",
+      "role": "module.security_tooling.module.cloudtrail_logs.aws_iam_role.this",
+      "role_policy": "module.security_tooling.module.cloudtrail_logs.aws_iam_role_policy.this",
+      "key_policy": "module.security_tooling.module.log_key.aws_kms_key_policy.this",
+      "usage_alarms": {
+        "root-usage": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"root-usage\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"root-usage\"]"
+        },
+        "break-glass-sign-in": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"break-glass-sign-in\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"break-glass-sign-in\"]"
+        },
+        "break-glass-assume-role": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"break-glass-assume-role\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"break-glass-assume-role\"]"
+        },
+        "break-glass-switch-role": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"break-glass-switch-role\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"break-glass-switch-role\"]"
+        },
+        "assume-root": {
+          "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"assume-root\"]",
+          "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"assume-root\"]"
+        }
+      }
+    },
+    "log_group": {
+      "log_groups": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_group.this"],
+      "resource_policies": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_resource_policy.this"]
+    },
+    "workload_role_boundary": {
+      "modules": {
+        "module.ops_notification.": {
+          "usecase": "ops-notification",
+          "iam_prefix": "ops-"
+        },
+        "module.security_tooling.": {
+          "usecase": "security-tooling",
+          "iam_prefix": "sec-"
+        }
+      }
+    }
+  }
+}
