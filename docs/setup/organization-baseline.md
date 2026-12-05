@@ -275,7 +275,7 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 4. `openssl dgst -sha256 -binary tmp/full-output.txt | base64` が、ログの `sha256=` の値と同じであることを確かめる
 5. 読み終えたら `tmp/full-output.txt` を消し、`~/.aws/credentials` から `[<project>-terraform-plan-temp]` の節を消す。`aws configure list-profiles | grep -E '^[0-9]{12}_|terraform-plan-temp'` が何も出さないことを確かめる
 
-出力の鍵へ切り替える前に state の鍵で書かれた object は、この profile でも読めない。保持日数で消える。
+出力の鍵のほかの鍵で暗号化された object は、この profile でも読めない。
 
 ### 3.13 Identity Center の user が MFA を失ったとき
 
