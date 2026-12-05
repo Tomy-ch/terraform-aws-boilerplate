@@ -74,56 +74,6 @@ locals {
   }
 }
 
-# 立ち上げを閉じたメンバーアカウントの構成物は、そのアカウントの identity root（env/<env>/identity）が取り込んで持つ
-# （repository-wide/ADR-0604 決定6、docs/setup/member-bootstrap.md の 3.4）。管理から外すだけで、実体は消さない。
-removed {
-  from = module.state_backend_dev
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.deployment_identity_dev
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.state_backend_stg
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.deployment_identity_stg
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.state_backend_prd
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.deployment_identity_prd
-
-  lifecycle {
-    destroy = false
-  }
-}
-
 module "state_backend_sandbox" {
   source = "../../../usecases/state-backend"
   providers = {
