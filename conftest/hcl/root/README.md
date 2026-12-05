@@ -66,7 +66,7 @@ apply の job と Pull Request の必須検査が両方の検査を走らせる�
   1つの env の workload root に限ると決めたものを置く。ほかの workload root からの呼び出しは `RT105` が、identity root からの
   呼び出しは `RT101` が落とす（ここに置く usecase は `usecases` に置けないので、identity root は呼べない）
 
-この宣言は Rego のほかに、CI の identity root の plan の段 `ci-bootstrap-close`（`scripts/lib/bootstrapclose`）も読む。
+この宣言は Rego のほかに、CI の identity root の plan の入口と apply の入口の段 `ci-bootstrap-close`（`scripts/lib/bootstrapclose`）も読む。
 管理アカウントの env と `bootstrap` の usecase から、立ち上げを閉じる `removed` block の `from` を解く。`bootstrap` と
 `control` のほかの種類があれば、その段は読めずに落ちる。
 

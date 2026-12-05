@@ -503,32 +503,6 @@
       },
       "apply_output_bucket_policy_statements": 3,
       "instances": {
-        "admin-identity": [
-          {
-            "name": "dev",
-            "env": "dev",
-            "state_backend": "module.state_backend_dev.",
-            "deployment_identity": "module.deployment_identity_dev."
-          },
-          {
-            "name": "stg",
-            "env": "stg",
-            "state_backend": "module.state_backend_stg.",
-            "deployment_identity": "module.deployment_identity_stg."
-          },
-          {
-            "name": "prd",
-            "env": "prd",
-            "state_backend": "module.state_backend_prd.",
-            "deployment_identity": "module.deployment_identity_prd."
-          },
-          {
-            "name": "sandbox",
-            "env": "sandbox",
-            "state_backend": "module.state_backend_sandbox.",
-            "deployment_identity": "module.deployment_identity_sandbox."
-          }
-        ],
         "state-backend": [
           {
             "name": "security",
@@ -781,10 +755,13 @@
           "PolicyStaging"
         ],
         "data-perimeter-org-principals": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ],
         "data-perimeter-prod-principals": [
-          "PolicyStaging"
+          "Prod"
         ],
         "ec2-defaults": [
           "PolicyStaging"

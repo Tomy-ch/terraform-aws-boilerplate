@@ -7,9 +7,6 @@ mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012", arn = "arn:aws:sts::123456789012:assumed-role/tabp-admin-ci-plan/session" }
   }
-  mock_data "aws_iam_session_context" {
-    defaults = { issuer_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan" }
-  }
   mock_data "aws_region" {
     defaults = { region = "ap-northeast-1" }
   }
@@ -26,62 +23,6 @@ mock_provider "aws" {
   }
   mock_resource "aws_organizations_organizational_unit" {
     defaults = { id = "ou-exam-abcdefgh" }
-  }
-}
-
-mock_provider "aws" {
-  alias = "dev"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "111111111111" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
-mock_provider "aws" {
-  alias = "stg"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "111111111111" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
-mock_provider "aws" {
-  alias = "prd"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "222222222222" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
-mock_provider "aws" {
-  alias = "sandbox"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "222222222222" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
   }
 }
 
@@ -200,8 +141,8 @@ run "admin_identity_center" {
   }
 
   assert {
-    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == ["dev", "prd", "sandbox", "stg"]
-    error_message = "管理アカウントの identity root が立ち上げに入れるのは dev・stg・prd・sandbox です（security・log-archive は閉じたまま）。"
+    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == []
+    error_message = "管理アカウントの identity root が、立ち上げにアカウントを入れています（6つのメンバーアカウントはすべて閉じたまま）。"
   }
 
   # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
@@ -262,7 +203,7 @@ run "without_identity_center" {
       break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
       account_ids                  = { security = "111111111111", "log-archive" = "222222222222", dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
       account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
-      bootstrapping_account_ids    = { dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
+      bootstrapping_account_ids    = {}
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null

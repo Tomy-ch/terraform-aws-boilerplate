@@ -91,13 +91,13 @@ subnet の CIDR は、VPC を 16 に分けた4つずつの slot から、tier �
 | Unit | `internal/subnet-tiers/tests/`、`tests/composition.tftest.hcl` | CIDR の割り付け、AZ を末尾に足しても既存の CIDR が動かないこと、subnet の属性、Route Table の経路の空、関連付け、名前 |
 | Contract | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` | 出力の配線と型、入力の許容値 |
 | Policy | `conftest/plan/network_foundation.rego`（入力は `reference/tests/policy-input.tftest.hcl` の plan） | 既定の Security Group の規則の空、Flow Logs の `ALL`、配送 role の trust、Route Table の経路と経路の伝播の空、ユースケースの下に宣言の外の型が無いこと、Flow Logs の Log Group がこのユースケースの鍵で暗号化されること |
-| Integration / E2E | sandbox の apply の経路（#331）で行う | 下の「保証しないもの」の各項 |
+| Integration / E2E | sandbox の workload root（`env/sandbox/`）の apply の経路で行う | 下の「保証しないもの」の各項 |
 
 sandbox の destroy の後の期待残存: Flow Logs の鍵（alias `<project>-sandbox-network-flow-logs`、状態は削除待ち、期限は 30 日）。
 
 ## 保証しないもの
 
-- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを apply する経路が無い（dev・stg・prd は #330、sandbox は #331）
+- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを呼ぶ env の root が無い（dev・stg・prd は #330。sandbox の workload root（`env/sandbox/`）は在るが呼ばない）
 - `logs:CreateLogGroup` を持たない配送 role で Flow Logs が Log Group に届くこと（`modules/vpc` の逸脱）
 - 帯域外で足した経路と既定の Security Group の規則が、次の plan の差分に出ること
 - AZ の ID が実際の API で受け付けられること（Provider の `aws_subnet` の文書は、`availability_zone_id` が一部のリージョンで使えないとする）
