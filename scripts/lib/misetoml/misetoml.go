@@ -1,4 +1,4 @@
-// Package misetoml は mise.toml の `[tools]` が宣言する版を読みます。
+// Package misetoml は mise.toml の `[tools]` が宣言する版と、`[settings]` の `disable_tools` と、最上位の `min_version` を読みます。
 //
 // **この宣言を読む実装をここ1つに保ちます。** 同じ表を複数の実装が各々の正規表現で読むと、
 // 一方だけが読める宣言が生まれ、もう一方は黙ってその道具を検査の対象から外します。落ちるのは
@@ -30,17 +30,28 @@ var (
 	ErrInvalidLine = xerrors.New("mise.toml の [tools] に解釈できない行があります")
 	// ErrDuplicateKey は `[tools]` で同一キーが複数回現れた場合のエラー。
 	ErrDuplicateKey = xerrors.New("mise.toml の [tools] にキーの重複があります")
+	// ErrInvalidDisableTools は `[settings]` の disable_tools を読めない場合のエラー。
+	ErrInvalidDisableTools = xerrors.New("mise.toml の [settings] の disable_tools を解釈できません")
+	// ErrInvalidLockfilePlatforms は `[settings]` の lockfile_platforms を読めない場合のエラー。
+	ErrInvalidLockfilePlatforms = xerrors.New("mise.toml の [settings] の lockfile_platforms を解釈できません")
+	// ErrInvalidMinVersion は最上位の min_version を読めない場合のエラー。
+	ErrInvalidMinVersion = xerrors.New("mise.toml の min_version を解釈できません")
 )
 
 var (
-	// sectionRe は TOML の table 見出し。名前は sectionName が正規化する。
-	sectionRe = regexp.MustCompile(`^\[([^\]]+)\]\s*(?:#.*)?$`)
+	// sectionRe は TOML の table 見出しと array of tables の見出し（`[[env]]`）。名前は sectionName が正規化する。
+	// `[[...]]` を見出しと読まないと、その要素のキーが直前の節のものとして読まれる。array of tables の名前は
+	// 内側の角括弧ごと取るので（`[env]`）、`[[tools]]` が `[tools]` の節として読まれることもない。
+	sectionRe = regexp.MustCompile(`^\[(\[?[^\]]+\]?)\]\s*(?:#.*)?$`)
 	// valueRe は `key = "版"`。キーは裸でも引用符付きでもよい。
 	valueRe = regexp.MustCompile(`^(?:"([^"]+)"|(` + BareKeyPattern + `))\s*=\s*"([^"]+)"\s*(?:#.*)?$`)
 	// tableRe は tool option 付きの1行宣言 `key = { version = "版", ... }`。
 	tableRe = regexp.MustCompile(
 		`^(?:"([^"]+)"|(` + BareKeyPattern + `))\s*=\s*\{.*\bversion\s*=\s*"([^"]+)".*\}\s*(?:#.*)?$`,
 	)
+	// minVersionRe は最上位の `min_version = "値"`。
+	minVersionRe  = regexp.MustCompile(`^(?:"min_version"|'min_version'|min_version)\s*=\s*"([^"]+)"\s*(?:#.*)?$`)
+	settingItemRe = regexp.MustCompile(`^"([^"]+)"$`)
 )
 
 // Entry は `[tools]` の宣言1件です。
@@ -122,14 +133,177 @@ func Lookup(entries []Entry, key string) (string, bool) {
 	return "", false
 }
 
+// DisableTools は `[settings]` の disable_tools が並べる道具を、書かれた順で返します。2つ目の
+// 戻り値は宣言が在ったかどうかです。
+func DisableTools(content []byte) ([]string, bool, error) {
+	return settingList(content, "disable_tools", ErrInvalidDisableTools)
+}
+
+// DisableToolsFile は path を読んで DisableTools します。
+func DisableToolsFile(path string) ([]string, bool, error) {
+	return settingListFile(path, DisableTools)
+}
+
+// LockfilePlatforms は `[settings]` の lockfile_platforms が並べる platform を、書かれた順で返します。2つ目の
+// 戻り値は宣言が在ったかどうかです。
+func LockfilePlatforms(content []byte) ([]string, bool, error) {
+	return settingList(content, "lockfile_platforms", ErrInvalidLockfilePlatforms)
+}
+
+// LockfilePlatformsFile は path を読んで LockfilePlatforms します。
+func LockfilePlatformsFile(path string) ([]string, bool, error) {
+	return settingListFile(path, LockfilePlatforms)
+}
+
+// MinVersion は、節の見出しより前に置いた最上位の min_version の値を返します。2つ目の戻り値は宣言が在ったかどうかです。
+//
+// 受け付けるのは `min_version = "値"` の1行だけです。表の形（`{ hard = ..., soft = ... }`）、dotted key、重複は
+// ErrInvalidMinVersion にします。節の中の同名のキーは別の宣言なので数えません。
+func MinVersion(content []byte) (string, bool, error) {
+	keyRe := regexp.MustCompile(`^(?:"min_version"|'min_version'|min_version)\s*[=.]`)
+
+	value, found, section := "", false, ""
+	sc := bufio.NewScanner(bytes.NewReader(content))
+	for lineNo := 1; sc.Scan(); lineNo++ {
+		line := strings.TrimSpace(sc.Text())
+		if m := sectionRe.FindStringSubmatch(line); m != nil {
+			section = sectionName(m[1])
+
+			continue
+		}
+		if section != "" || !keyRe.MatchString(line) {
+			continue
+		}
+		where := strconv.Itoa(lineNo) + "行目: " + line
+		if found {
+			return "", false, xerrors.Wrap(ErrInvalidMinVersion, "重複した宣言 "+where)
+		}
+		m := minVersionRe.FindStringSubmatch(line)
+		if m == nil {
+			return "", false, xerrors.Wrap(ErrInvalidMinVersion, where)
+		}
+		value, found = m[1], true
+	}
+	if err := sc.Err(); err != nil {
+		return "", false, xerrors.Wrap(err, "mise.toml の走査")
+	}
+
+	return value, found, nil
+}
+
+// MinVersionFile は path を読んで MinVersion します。
+func MinVersionFile(path string) (string, bool, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return "", false, xerrors.Wrap(err, path)
+	}
+	value, found, err := MinVersion(data)
+	if err != nil {
+		return "", false, xerrors.Wrap(err, path)
+	}
+
+	return value, found, nil
+}
+
+// settingList は `[settings]` の key が並べる文字列を、書かれた順で返します。
+//
+// 受け付けるのは `[settings]` の中の1行の文字列の配列だけです。複数行の配列、重複した宣言、
+// 節の外の dotted key や inline table は invalid でエラーにします —— 読めない宣言を「無い」と返すと、
+// 呼び手は書き忘れと区別できません。
+func settingList(content []byte, key string, invalid error) ([]string, bool, error) {
+	q := regexp.QuoteMeta(key)
+	// 左辺は右辺の形を問わずに当て、読めない右辺をエラーにする。単引用符のキーも当てる。
+	keyRe := regexp.MustCompile(`^(?:"` + q + `"|'` + q + `'|` + q + `)\s*=`)
+	// 節の外から [settings] の key を書く形（dotted key と inline table）。行内で閉じない inline table は
+	// 中身を1行では読めないので、key の有無を問わず当てる。
+	outsideRe := regexp.MustCompile(
+		`^(?:settings|"settings"|'settings')\s*(?:(?:\.|=\s*\{).*\b` + q + `\b|=\s*\{[^}]*$)`)
+	listRe := settingListRe(key)
+
+	var items []string
+	found := false
+	section := ""
+
+	sc := bufio.NewScanner(bytes.NewReader(content))
+	for lineNo := 1; sc.Scan(); lineNo++ {
+		line := strings.TrimSpace(sc.Text())
+		if m := sectionRe.FindStringSubmatch(line); m != nil {
+			section = sectionName(m[1])
+
+			continue
+		}
+		where := strconv.Itoa(lineNo) + "行目: " + line
+		if section == "" && outsideRe.MatchString(line) {
+			return nil, false, xerrors.Wrap(invalid, "[settings] の外の宣言 "+where)
+		}
+		if section != "settings" || !keyRe.MatchString(line) {
+			continue
+		}
+		if found {
+			return nil, false, xerrors.Wrap(invalid, "重複した宣言 "+where)
+		}
+		got, ok := parseSettingList(listRe, line)
+		if !ok {
+			return nil, false, xerrors.Wrap(invalid, where)
+		}
+		items, found = got, true
+	}
+	if err := sc.Err(); err != nil {
+		return nil, false, xerrors.Wrap(err, "mise.toml の走査")
+	}
+
+	return items, found, nil
+}
+
+func settingListFile(path string, read func([]byte) ([]string, bool, error)) ([]string, bool, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return nil, false, xerrors.Wrap(err, path)
+	}
+
+	items, found, err := read(data)
+	if err != nil {
+		return nil, false, xerrors.Wrap(err, path)
+	}
+
+	return items, found, nil
+}
+
+// settingListRe は `key = ["a", "b"]` の1行の配列。
+func settingListRe(key string) *regexp.Regexp {
+	q := regexp.QuoteMeta(key)
+
+	return regexp.MustCompile(`^(?:"` + q + `"|` + q + `)\s*=\s*\[([^\]#]*)\]\s*(?:#.*)?$`)
+}
+
+// parseSettingList は1行の配列を要素へ割ります。末尾のカンマは許します。
+func parseSettingList(listRe *regexp.Regexp, line string) ([]string, bool) {
+	m := listRe.FindStringSubmatch(line)
+	if m == nil {
+		return nil, false
+	}
+	items := []string{}
+	parts := strings.Split(m[1], ",")
+	for i, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" && i == len(parts)-1 {
+			break
+		}
+		im := settingItemRe.FindStringSubmatch(part)
+		if im == nil {
+			return nil, false
+		}
+		items = append(items, im[1])
+	}
+
+	return items, true
+}
+
 // sectionName は table 見出しの名前を正規化します。
 //
 // **TOML は角括弧の内側の空白を許し、引用符付きの table 名も許す。** `[ tools ]` も `["tools"]`
 // も `[tools]` と同じ table である。正規化しないと、有効な別表記が「`[tools]` ではない節」に
-// なり、**その中身が丸ごと読み飛ばされたうえでエラーも出ない** —— 解釈できない行をエラーに
-// する本パッケージの規律が、節見出しの表記ゆれには及ばないまま抜ける。
-//
-// `[tools.foo]` のような dotted key は正規化しても `tools` にはならず、別の節のままである。
+// なり、**その中身が丸ごと読み飛ばされたうえでエラーも出ない**。
 func sectionName(raw string) string {
 	name := strings.TrimSpace(raw)
 	for _, quote := range []string{`"`, `'`} {
@@ -151,7 +325,7 @@ func parseLine(line string) (key, version string, ok bool) {
 		return "", "", false
 	}
 
-	// 引用符付きなら m[1]、裸なら m[2] に入る。両方が空になる経路は正規表現が持たない。
+	// 両方の群が空になる経路は正規表現が持たない。
 	key = m[1]
 	if key == "" {
 		key = m[2]

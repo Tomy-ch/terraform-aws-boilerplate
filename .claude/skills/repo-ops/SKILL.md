@@ -57,7 +57,7 @@ description: >-
 | 答えたいこと | 読む先 | 権威に見えるが違うもの |
 | --- | --- | --- |
 | どの make target が何を走らせるか | `.makefiles/**/*.mk`、一覧は `make help` | `.makefiles/README.md`。**ターゲットの一覧は持たない** |
-| なぜそう決まっているか | `docs/adr/`（一覧は `docs/adr/README.md` —— **一覧が存在する唯一の場所**） | supersede 済みの ADR。Status を見る |
+| なぜそう決まっているか | `docs/adr/`（repository-wide の一覧は `docs/adr/README.md`、use-case の一覧は `usecases/<use-case>/docs/adr/README.md` —— **それぞれが、その scope の一覧が存在する唯一の場所**） | supersede 済みの ADR。Status を見る |
 | ユースケースの責務境界・公開契約 | `usecases/<use-case>/README.md`（**未作成**） | — |
 | そのユースケース固有の判断 | `usecases/<use-case>/docs/adr/`（**未作成**） | root の ADR。上書きしない（ADR-0001 決定17-19） |
 | 運用機構の各ツールが何を解いているか | `scripts/README.md` | ツールのコードだけ。**なぜ**はここに無い |
@@ -65,7 +65,7 @@ description: >-
 | workflow の規則・必須検査の考え方 | `.github/workflows/README.md` | — |
 | ゲートや hook が実際に何を見るか | `.github/workflows/*.yaml`、`.lefthook.yaml` | スキルの本文。スキルは README に従う、逆ではない |
 | 道具とランタイムの版 | `mise.toml`（他はすべて写し —— §8） | `scripts/go.mod`、Dockerfile —— どちらも写し |
-| 保護設定 | `.github/settings/branch-protection.json` と `.github/settings/README.md` | GitHub の管理画面。宣言が正本（ADR-0603 決定4-7） |
+| 保護設定 | `.github/settings/rulesets/`・`.github/settings/checks.json` と `.github/settings/README.md` | GitHub の管理画面。宣言が正本（ADR-0603 決定4-7） |
 | 変更してよい範囲・保護された文書 | `AGENTS.md` | — |
 
 ### 生成された写しを権威として引かない

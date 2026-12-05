@@ -1,6 +1,12 @@
 variable "name_prefix" {
   description = "role の名前の前半。role 名は `<name_prefix>-ci-<役割>` になる。"
   type        = string
+
+  # 最初の `-` の前を project として tag の key `<project>:bootstrap` を組む。
+  validation {
+    condition     = can(regex("^[a-z0-9]+-.+$", var.name_prefix))
+    error_message = "name_prefix は `<project>-<env>` の形（project は英小文字と数字だけ、env は空でない）にしてください。"
+  }
 }
 
 variable "env" {
@@ -31,4 +37,55 @@ variable "state_key_arn" {
 variable "plan_output_bucket_arn" {
   description = "plan の出力の Bucket の ARN。plan の role の書き込みと、Bucket の設定の Resource をこの Bucket に絞る。"
   type        = string
+}
+
+variable "apply_output_bucket_arn" {
+  description = "workload root の apply の出力の Bucket の ARN。apply-identity の作成と設定、plan の読み取り、apply の書き込みの Resource をこの Bucket に絞る。"
+  type        = string
+}
+
+variable "break_glass_arns" {
+  description = "break-glass の IAM user・group・role の ARN。apply の role の Deny と、管理アカウントの plan と apply-identity の role の読み取りの Resource に使う。"
+  type        = list(string)
+}
+
+variable "bootstrap_read_role" {
+  description = "メンバーの立ち上げの読み取りの role の名前と path。管理アカウントでだけ渡す。"
+  type = object({
+    name = string
+    path = string
+  })
+  default = null
+}
+
+variable "bootstrap_member_account_ids" {
+  description = "立ち上げの中のメンバーアカウントの、env から ID への対応。管理アカウントでだけ空でない。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
+
+variable "identity_center_instance_arn" {
+  description = "IAM Identity Center のインスタンスの ARN。管理アカウントでだけ渡す。null なら Identity Center の権限を置かない。"
+  type        = string
+  default     = null
+}
+
+variable "identity_center_member_account_ids" {
+  description = "Identity Center の割当の Resource に加えるメンバーアカウントの、env から ID への対応。identity_center_instance_arn を渡すときだけ空でない。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
+
+variable "management_account_id" {
+  description = "管理アカウントの ID。メンバーアカウントで、共有のアカウントの ID の一覧の parameter を完全な ARN で読む。null なら読みを与えない。"
+  type        = string
+  default     = null
+}
+
+variable "log_archive_account_id" {
+  description = "log-archive のアカウントの ID。null なら、その鍵の DescribeKey を与えない。"
+  type        = string
+  default     = null
 }

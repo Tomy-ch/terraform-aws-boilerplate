@@ -11,32 +11,6 @@ import (
 
 // editorconfig-checker-disable -- raw string の fixture は埋め込んだ JSON の字下げを持つ。撤回: fixture を外部ファイルへ移したとき
 
-const rulesetFixture = `{
-  "name": "branch-protection",
-  "target": "branch",
-  "enforcement": "active",
-  "conditions": {
-    "ref_name": {
-      "exclude": [],
-      "include": [
-        "refs/heads/old"
-      ]
-    }
-  },
-  "rules": [
-    {"type": "deletion"},
-    {"type": "non_fast_forward"},
-    {"type": "pull_request", "parameters": {
-      "require_code_owner_review": true,
-      "required_review_thread_resolution": true,
-      "allowed_merge_methods": ["merge"]
-    }},
-    {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "go-test", "integration_id": 15368}]}}
-  ],
-  "bypass_actors": []
-}
-`
-
 // editorconfig-checker-enable
 
 func Test_locateInclude(t *testing.T) {
@@ -44,9 +18,9 @@ func Test_locateInclude(t *testing.T) {
 
 	t.Run("include の配列の範囲と字下げを返す", func(t *testing.T) {
 		t.Parallel()
-		span, err := locateInclude([]byte(rulesetFixture))
+		span, err := locateInclude([]byte(commonFixture))
 		require.NoError(t, err)
-		assert.Equal(t, "[\n        \"refs/heads/old\"\n      ]", rulesetFixture[span.start:span.end])
+		assert.Equal(t, "[\n        \"refs/heads/old\"\n      ]", commonFixture[span.start:span.end])
 		assert.Equal(t, "      ", span.indent)
 	})
 
@@ -119,9 +93,9 @@ func Test_readInclude(t *testing.T) {
 		t.Parallel()
 		src := []byte("{\n\t\"include\": []\n}")
 		dec := newDecoder(src)
-		_, err := dec.Token() // {
+		_, err := dec.Token()
 		require.NoError(t, err)
-		_, err = dec.Token() // "include"
+		_, err = dec.Token()
 		require.NoError(t, err)
 		span, err := readInclude(dec, src)
 		require.NoError(t, err)
@@ -145,9 +119,9 @@ func Test_renderInclude(t *testing.T) {
 
 	t.Run("区間だけを書き換え、区間の外のバイトを変えない", func(t *testing.T) {
 		t.Parallel()
-		got, err := renderInclude([]byte(rulesetFixture), []string{"refs/heads/a", "refs/heads/b/**/*"})
+		got, err := renderInclude([]byte(commonFixture), []string{"refs/heads/a", "refs/heads/b/**/*"})
 		require.NoError(t, err)
-		want := strings.Replace(rulesetFixture,
+		want := strings.Replace(commonFixture,
 			"[\n        \"refs/heads/old\"\n      ]",
 			"[\n        \"refs/heads/a\",\n        \"refs/heads/b/**/*\"\n      ]", 1)
 		assert.Equal(t, want, string(got))
@@ -155,9 +129,9 @@ func Test_renderInclude(t *testing.T) {
 
 	t.Run("同じパターンなら入力と同じバイト列を返す", func(t *testing.T) {
 		t.Parallel()
-		got, err := renderInclude([]byte(rulesetFixture), []string{"refs/heads/old"})
+		got, err := renderInclude([]byte(commonFixture), []string{"refs/heads/old"})
 		require.NoError(t, err)
-		assert.Equal(t, rulesetFixture, string(got))
+		assert.Equal(t, commonFixture, string(got))
 	})
 
 	t.Run("区間を定められなければ失敗する", func(t *testing.T) {
@@ -172,12 +146,12 @@ func Test_verifyInclude(t *testing.T) {
 
 	t.Run("include が一致すれば通る", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, verifyInclude([]byte(rulesetFixture), []string{"refs/heads/old"}))
+		require.NoError(t, verifyInclude([]byte(commonFixture), []string{"refs/heads/old"}))
 	})
 
 	t.Run("include の件数や値が違えば失敗する", func(t *testing.T) {
 		t.Parallel()
-		err := verifyInclude([]byte(rulesetFixture), []string{"refs/heads/old", "refs/heads/new"})
+		err := verifyInclude([]byte(commonFixture), []string{"refs/heads/old", "refs/heads/new"})
 		require.ErrorIs(t, err, errInclude)
 		assert.Contains(t, err.Error(), "1 件で、宣言の 2 件")
 	})
@@ -193,55 +167,111 @@ func Test_checkRuleset(t *testing.T) {
 
 	t.Run("ADR-0603 の項目をすべて持つ宣言は通る", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, checkRuleset([]byte(rulesetFixture)))
+		require.NoError(t, checkRuleset([]byte(commonFixture), commonSpec))
+		require.NoError(t, checkRuleset([]byte(syncedLines), linesSpec))
 	})
 
+	// 役割に共通の項目と pull_request の項目は common で、required_status_checks の項目は lines で見る。
 	cases := []struct {
 		name    string
 		from    string
 		to      string
 		message string
+		lines   bool
 	}{
-		{"bypass の列挙は拒む", `"bypass_actors": []`, `"bypass_actors": [{"actor_id": 5}]`, "bypass_actors"},
-		{"bypass_actors の省略は拒む", ",\n  \"bypass_actors\": []", ``, "bypass_actors"},
-		{"削除の禁止が無ければ拒む", `{"type": "deletion"},`, ``, "deletion"},
-		{"fast-forward でない更新の禁止が無ければ拒む", `{"type": "non_fast_forward"},`, ``, "non_fast_forward"},
-		{"required status check が無ければ拒む", `"type": "required_status_checks"`, `"type": "other"`, "required_status_checks"},
-		{"スレッドの解決が無ければ拒む", `"required_review_thread_resolution": true`, `"required_review_thread_resolution": false`, "required_review_thread_resolution"},
-		{"code owner の review が無ければ拒む", `"require_code_owner_review": true`, `"require_code_owner_review": false`, "require_code_owner_review"},
-		{"merge 方式が merge だけでなければ拒む", `["merge"]`, `["merge", "squash"]`, "allowed_merge_methods"},
-		{"name が無ければ拒む", `"name": "branch-protection",`, ``, "name"},
-		{"target が branch でなければ拒む", `"target": "branch"`, `"target": "tag"`, "target"},
-		{"enforcement が active でなければ拒む", `"enforcement": "active"`, `"enforcement": "disabled"`, "enforcement"},
-		{"exclude に値があれば拒む", `"exclude": []`, `"exclude": ["refs/heads/production"]`, "exclude"},
-		{"同じ type のルールが2件あれば拒む", `{"type": "deletion"},`, `{"type": "deletion"}, {"type": "deletion"},`, "deletion が2件以上"},
-		{"required status check の context が0件なら拒む", `[{"context": "go-test", "integration_id": 15368}]`, `[]`, "context が1件も"},
-		{"required status check の parameters が無ければ拒む", `{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "go-test", "integration_id": 15368}]}}`, `{"type": "required_status_checks"}`, "context が1件も"},
-		// 報告元を限らない context は、書き込み権限で投稿できる commit status でも満たせる（ADR-0603 決定34）。
-		{"required status check の報告元が無ければ拒む", `{"context": "go-test", "integration_id": 15368}`, `{"context": "go-test"}`, "go-test の integration_id"},
-		{"required status check の報告元が GitHub Actions でなければ拒む", `"integration_id": 15368`, `"integration_id": 1`, "go-test の integration_id"},
+		{"bypass の列挙は拒む", `"bypass_actors": []`, `"bypass_actors": [{"actor_id": 5}]`, "bypass_actors", false},
+		{"bypass_actors の省略は拒む", ",\n  \"bypass_actors\": []", ``, "bypass_actors", false},
+		{"削除の禁止が無ければ拒む", `{"type": "deletion"},`, ``, "deletion", false},
+		{"fast-forward でない更新の禁止が無ければ拒む", `{"type": "non_fast_forward"},`, ``, "non_fast_forward", false},
+		{"required status check が無ければ拒む", `"type": "required_status_checks"`, `"type": "other"`, "required_status_checks", true},
+		{"スレッドの解決が無ければ拒む", `"required_review_thread_resolution": true`, `"required_review_thread_resolution": false`, "required_review_thread_resolution", false},
+		{"code owner の review が無ければ拒む", `"require_code_owner_review": true`, `"require_code_owner_review": false`, "require_code_owner_review", false},
+		{"承認者数が0なら拒む", `"required_approving_review_count": 1`, `"required_approving_review_count": 0`, "required_approving_review_count", false},
+		{"承認者数が無ければ拒む", `"required_approving_review_count": 1,`, ``, "required_approving_review_count", false},
+		{"承認者数が整数でなければ拒む", `"required_approving_review_count": 1`, `"required_approving_review_count": 1.5`, "required_approving_review_count", false},
+		{"承認者数が数でなければ拒む", `"required_approving_review_count": 1`, `"required_approving_review_count": "1"`, "required_approving_review_count", false},
+		{"pull_request のルールに parameters が無ければ拒む", "{\"type\": \"pull_request\", \"parameters\": {\n      \"require_code_owner_review\": true,\n      \"required_review_thread_resolution\": true,\n      \"required_approving_review_count\": 1,\n      \"allowed_merge_methods\": [\"merge\"]\n    }}", `{"type": "pull_request"}`, "required_approving_review_count", false},
+		{"merge 方式が merge だけでなければ拒む", `["merge"]`, `["merge", "squash"]`, "allowed_merge_methods", false},
+		{"name が無ければ拒む", `"name": "common",`, ``, "name", false},
+		{"target が branch でなければ拒む", `"target": "branch"`, `"target": "tag"`, "target", false},
+		{"enforcement が active でなければ拒む", `"enforcement": "active"`, `"enforcement": "disabled"`, "enforcement", false},
+		{"exclude に値があれば拒む", `"exclude": []`, `"exclude": ["refs/heads/production"]`, "exclude", false},
+		{"同じ type のルールが2件あれば拒む", `{"type": "deletion"},`, `{"type": "deletion"}, {"type": "deletion"},`, "deletion が2件以上", false},
+		{"required status check の context が0件なら拒む", `[{"context": "gate", "integration_id": 15368}]`, `[]`, "context が1件も", true},
+		{"required status check の parameters が無ければ拒む", `{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "gate", "integration_id": 15368}]}}`, `{"type": "required_status_checks"}`, "context が1件も", true},
+		{"required status check の報告元が無ければ拒む", `{"context": "gate", "integration_id": 15368}`, `{"context": "gate"}`, "gate の integration_id", true},
+		{"required status check の報告元が GitHub Actions でなければ拒む", `"integration_id": 15368`, `"integration_id": 1`, "gate の integration_id", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			src := strings.Replace(rulesetFixture, tc.from, tc.to, 1)
-			require.NotEqual(t, rulesetFixture, src)
-			err := checkRuleset([]byte(src))
+			fixture, spec := commonFixture, commonSpec
+			if tc.lines {
+				fixture, spec = syncedLines, linesSpec
+			}
+			src := strings.Replace(fixture, tc.from, tc.to, 1)
+			require.NotEqual(t, fixture, src)
+			err := checkRuleset([]byte(src), spec)
 			require.ErrorIs(t, err, errRulesetPolicy)
 			assert.Contains(t, err.Error(), tc.message)
 		})
 	}
 
+	roleCases := []struct {
+		name    string
+		src     string
+		spec    rulesetSpec
+		message string
+	}{
+		{"common は required_status_checks を持たなくても通る", commonFixture, commonSpec, ""},
+		{"lines は required_status_checks だけで通る", syncedLines, linesSpec, ""},
+		{"生成した deploy-* は通る", deployMainFixture, deploySpec, ""},
+		{"common に pull_request が無ければ拒む", strings.Replace(commonFixture, `"type": "pull_request"`, `"type": "other"`, 1), commonSpec, "ルール pull_request がありません"},
+		{"common に deletion が無ければ拒む", strings.Replace(commonFixture, `{"type": "deletion"},`, ``, 1), commonSpec, "ルール deletion がありません"},
+		{"common に non_fast_forward が無ければ拒む", strings.Replace(commonFixture, `{"type": "non_fast_forward"},`, ``, 1), commonSpec, "ルール non_fast_forward がありません"},
+		{"common の bypass の列挙は拒む", strings.Replace(commonFixture, `"bypass_actors": []`, `"bypass_actors": [{"actor_id": 5}]`, 1), commonSpec, "bypass_actors"},
+		{"lines に required_status_checks が無ければ拒む", strings.Replace(syncedLines, `"type": "required_status_checks"`, `"type": "other"`, 1), linesSpec, "ルール required_status_checks がありません"},
+		{"lines の context が0件なら拒む", strings.Replace(syncedLines, `[{"context": "gate", "integration_id": 15368}]`, `[]`, 1), linesSpec, "context が1件も"},
+		{"lines の報告元が GitHub Actions でなければ拒む", strings.Replace(syncedLines, `"integration_id": 15368`, `"integration_id": 1`, 1), linesSpec, "gate の integration_id"},
+		{"lines の enforcement が active でなければ拒む", strings.Replace(syncedLines, `"enforcement": "active"`, `"enforcement": "evaluate"`, 1), linesSpec, "enforcement"},
+		{"lines の exclude に値があれば拒む", strings.Replace(syncedLines, `"exclude": []`, `"exclude": ["refs/heads/x"]`, 1), linesSpec, "exclude"},
+		{"lines の target が branch でなければ拒む", strings.Replace(syncedLines, `"target": "branch"`, `"target": "tag"`, 1), linesSpec, "target"},
+		{"deploy-* に required_status_checks が無ければ拒む", strings.Replace(deployMainFixture, `"type": "required_status_checks"`, `"type": "other"`, 1), deploySpec, "ルール required_status_checks がありません"},
+		{"deploy-* の bypass の列挙は拒む", strings.Replace(deployMainFixture, `"bypass_actors": []`, `"bypass_actors": [{"actor_id": 5}]`, 1), deploySpec, "bypass_actors"},
+		{"lines の pull_request も、在れば決定23 の項目を課す", strings.Replace(syncedLines, `"rules": [`, `"rules": [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}},`, 1), linesSpec, "required_review_thread_resolution"},
+		{"name がファイル名と違えば拒む", syncedLines, commonSpec, `name が "common" ではありません`},
+		{"未知の役割は拒む", commonFixture, rulesetSpec{path: commonRulesetFile, name: "common", role: "other"}, `未知の役割 "other"`},
+	}
+	for _, tc := range roleCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkRuleset([]byte(tc.src), tc.spec)
+			if tc.message == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, errRulesetPolicy)
+			assert.Contains(t, err.Error(), tc.message)
+		})
+	}
+
+	t.Run("承認者数が2以上でも通る", func(t *testing.T) {
+		t.Parallel()
+		src := strings.Replace(commonFixture, `"required_approving_review_count": 1`, `"required_approving_review_count": 2`, 1)
+		require.NotEqual(t, commonFixture, src)
+		require.NoError(t, checkRuleset([]byte(src), commonSpec))
+	})
+
 	t.Run("pull_request のルールが無ければ拒む", func(t *testing.T) {
 		t.Parallel()
-		err := checkRuleset([]byte(`{"bypass_actors": [], "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "required_status_checks"}]}`))
+		err := checkRuleset([]byte(`{"bypass_actors": [], "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}, {"type": "required_status_checks"}]}`), commonSpec)
 		require.ErrorIs(t, err, errRulesetPolicy)
 		assert.Contains(t, err.Error(), "pull_request")
 	})
 
 	t.Run("JSON でなければ拒む", func(t *testing.T) {
 		t.Parallel()
-		require.ErrorIs(t, checkRuleset([]byte(`x`)), errRulesetPolicy)
+		require.ErrorIs(t, checkRuleset([]byte(`x`), commonSpec), errRulesetPolicy)
 	})
 }
 

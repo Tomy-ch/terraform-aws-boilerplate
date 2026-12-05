@@ -1,0 +1,77 @@
+# account-baseline 手順書
+
+## 1. 設定の概要
+
+アカウントごとに、アカウントとリージョンに1つしか置けない安全側の設定を常駐させる（[`usecases/account-baseline/README.md`](../../usecases/account-baseline/README.md)）。設定は、そのアカウントの workload root が account-baseline を呼び、CI が apply して作る。人が行うのは、その root が account-baseline を呼ぶ変更の merge より前の2つである。
+
+1. AWS Config を置くアカウントで、apply の作成を止めるものが無いことを確かめる
+2. セキュリティの代替の連絡先を、Terraform の外の parameter に置く。連絡先は個人の情報なので、リポジトリには置かない
+
+| 実施者 | 担当 |
+| --- | --- |
+| そのアカウントの profile を持つ人 | 配線の前の確認と、parameter を置くこと |
+| リポジトリの管理者 | root が account-baseline を呼ぶ Pull Request と、apply の後の plan の確認 |
+
+各アカウント（admin・security・log-archive・sandbox・dev・stg・prd）のそれぞれで、そのアカウントの profile で行う。メンバーアカウントへの割当は書き込みの権限を持たないので、メンバーでの 3.2 は、そのアカウントの break-glass の role の profile で行い、使ったことを記録する（[`member-bootstrap.md`](member-bootstrap.md) の 3.5）。この手順書の make の入口は、region を `ENV` の workload root（`env/<ENV>`）の provider の region から読む。その root が無い env では動かない。
+
+そのアカウントの identity root が、workload root より先に apply されていること。CI の plan と apply の role が parameter を読む権限は、identity root の `deployment-identity` が持つ（`usecases/account-baseline/README.md` の「依存するユースケースと判断 Issue」）。
+
+## 2. 設定完了後の状態
+
+- Config を置くアカウントで、Config の service-linked role（`AWSServiceRoleForConfig`）が無く、既定のリージョンのそれぞれに configuration recorder と delivery channel が無い。どれも account-baseline の apply が作る
+- parameter `/<project>/account-baseline/security-contact` が、そのアカウントの workload root の provider の region に、型 String で在る。値は key `name`・`title`・`email_address`・`phone_number` だけを持つ JSON の object で、それぞれが account-baseline の variable `security_contact` の validation に通る
+
+## 3. 手順
+
+### 3.1 配線の前に、Config の作成を止めるものが無いことを確かめる
+
+1. 次の入口が、1回で2つを確かめ、すべての項目を `✅`・`❌` で出す。1つでも NG なら NG で終わる
+
+   ```sh
+   make setup-account-baseline-preflight-check PROFILE=<そのアカウントの profile> ENV=<env>
+   ```
+
+   - Config の service-linked role が無いこと。account-baseline はこの role を作るので、在れば作成が落ちる
+   - 既定のリージョンのそれぞれに、configuration recorder と delivery channel が無いこと。Security Hub の central configuration や Control Tower などが先に作っていれば、作成が落ちる
+
+   既定のリージョンの集合と、Config を置く env は、入口が `usecases/account-baseline` の Terraform（`modules/default-regions` の集合と、module `config_recorder` の `count`）から毎回読む。sandbox では account-baseline が Config を置かないので、この入口は対象の外として失敗で終わる。sandbox ではこの手順を飛ばす
+
+2. NG なら配線しない。何が作ったかを確かめ、扱いを決めてから 1 をやり直す。recorder と delivery channel はリージョンに1つしか置けず、account-baseline は既存のものを取り込まない（[`usecases/account-baseline/README.md`](../../usecases/account-baseline/README.md) の故障モードの表）
+
+### 3.2 代替の連絡先の parameter を置く
+
+1. 次の入口で、parameter `/<project>/account-baseline/security-contact` を置く。sandbox を含むすべてのアカウントで行う
+
+   ```sh
+   make setup-account-baseline-security-contact PROFILE=<そのアカウントの profile> ENV=<env>
+   ```
+
+   - 4つの値（氏名・役職・メール・電話番号）を、表示せずに2回ずつ打ち込む。2回が一致しないか、account-baseline の variable `security_contact` の validation（入口が `usecases/account-baseline/variables.tf` から毎回読む）に通らなければ、書かずに終わる。そのときのメッセージは key だけを名指し、値を出さない
+   - 書く前に、置くか置き直すかと、変わる key を示し、project の名前の打ち込みを求める。値は示さない
+   - 置いた後に読み直し、打ち込んだ値と一致することを確かめる
+   - 既に打ち込んだとおりなら書かない。型が String でない parameter が在れば、書かずに終わる。置き直すかは人が決める
+
+2. 連絡先を変えるときも、1 をやり直す。parameter が在れば、変わる key を示して置き直す。workload root の次の apply が、アカウントの代替の連絡先を置き直す
+
+値は parameter にだけ置く。リポジトリ、Pull Request、issue、CI のログに書かない。入口は値を出力にもエラーにも出さず、aws へは引数でなく、所有者だけが読める一時ファイルで渡す。
+
+型は String とする。CI の plan と apply の role は、この parameter を `ssm:GetParameter` で読む（`deployment-identity`）。env の root は値を account-baseline の `security_contact` へ渡し、variable は `sensitive` なので plan の表示には出ないが、Terraform の state には平文で残る。state の保護は state の Bucket と鍵が持つ（[`usecases/state-backend/README.md`](../../usecases/state-backend/README.md)）。
+
+### 3.3 VPC Block Public Access の作成が taint されたときに、state を取り込み直す <!-- v1.0.0 で削除: #141 -->
+
+初めて VPC Block Public Access を設定するアカウントとリージョンでは、AWS 側の設定は進むのに、provider の待ちが作成を失敗にして taint することがある。apply の診断の行は `kind=bpa-default-state` で、その後の `回復:` の行が、この節の入口と region を名指す。原因と回復の要否の判断は [`usecases/account-baseline/README.md`](../../usecases/account-baseline/README.md) の故障モードの表が持つ。 <!-- v1.0.0 で削除: #141 -->
+
+1. CI の apply を走らせ直さない。taint された resource の replace は、削除の側で provider の既定のリージョンの設定を外す。replace は `PLAN-STATE-*` が止める <!-- v1.0.0 で削除: #141 -->
+2. その env の CI の apply が走っていないことを確かめ、デプロイブランチか線に含まれる commit を checkout してから、`回復:` の行が名指す入口を、そのアカウントの break-glass の role の profile（[`organization-baseline.md`](organization-baseline.md) の 3.14）で実行する <!-- v1.0.0 で削除: #141 -->
+
+   ```sh
+   make local-bpa-reimport-<env> REGIONS=<region>,<region>
+   ```
+
+   - 呼び出し元と作業ツリーと HEAD を、手元の apply の入口（`make local-plan-<env>-*`）と同じく確かめてから init する
+   - 名指した region のそれぞれで、AWS 側の設定が宣言の mode（`block-bidirectional`）で `update-complete` であることを読み取りで確かめる。1つでも違えば state に触らずに止まる。反映を待ってからやり直す
+   - region のそれぞれで、resource が state に在れば外し、`<region>@<region>` で import する。region を付けない import は provider の既定のリージョンを state に書く
+   - 取り込んだ state の id と region がその region で、mode が宣言のとおりであることを確かめる
+3. `make local-plan-<env>-workload` で、取り込み直した resource に差分が無いことを確かめる。その後の CI の apply は、昇格か、その env の apply の入口から走らせ直す <!-- v1.0.0 で削除: #141 -->
+
+途中で落ちても、2 をやり直せばよい。state から外したが import できていない region は、import だけをする。 <!-- v1.0.0 で削除: #141 -->

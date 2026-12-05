@@ -1,9 +1,10 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
+	"syscall"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 func identityModule(source, env string) string {
@@ -194,25 +196,41 @@ func Test_checkIdentityEnvironments(t *testing.T) {
 		return out
 	}
 
-	t.Run("各 env の4つが宣言に在り、宣言の4つがどれも env に当たれば通る", func(t *testing.T) {
+	t.Run("各 env の5つが宣言に在り、宣言の5つがどれも env に当たれば通る", func(t *testing.T) {
 		t.Parallel()
 		require.NoError(t, checkIdentityEnvironments([]string{"admin"},
-			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "copilot")))
+			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock", "copilot")))
+	})
+
+	t.Run("2つの env がそれぞれ5つを持てば通る", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, checkIdentityEnvironments([]string{"admin", "security"},
+			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock",
+				"security-plan", "security-apply", "security-apply-identity", "security-unlock-identity", "security-unlock")))
+	})
+
+	t.Run("2つ目の env の unlock が宣言に無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		err := checkIdentityEnvironments([]string{"admin", "security"},
+			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock",
+				"security-plan", "security-apply", "security-apply-identity", "security-unlock-identity"))
+		require.ErrorIs(t, err, errEnvironmentMismatch)
+		assert.Contains(t, err.Error(), "environment security-unlock が宣言にありません")
 	})
 
 	t.Run("信頼条件が名指す environment が宣言に無ければ失敗する", func(t *testing.T) {
 		t.Parallel()
 		// 宣言に無い名前を workflow が参照すると、GitHub は保護なしの environment を作る。
 		err := checkIdentityEnvironments([]string{"admin", "dev"},
-			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity"))
+			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock"))
 		require.ErrorIs(t, err, errEnvironmentMismatch)
-		assert.Contains(t, err.Error(), "environment dev-plan が宣言にありません; environment dev-apply が宣言にありません; environment dev-apply-identity が宣言にありません; environment dev-unlock-identity が宣言にありません")
+		assert.Contains(t, err.Error(), "environment dev-plan が宣言にありません; environment dev-apply-identity が宣言にありません; environment dev-apply が宣言にありません; environment dev-unlock-identity が宣言にありません; environment dev-unlock が宣言にありません")
 	})
 
 	t.Run("どの env にも当たらない宣言は失敗する", func(t *testing.T) {
 		t.Parallel()
 		err := checkIdentityEnvironments([]string{"admin"},
-			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "old-apply"))
+			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock", "old-apply"))
 		require.ErrorIs(t, err, errEnvironmentMismatch)
 		assert.Contains(t, err.Error(), "environment old-apply に当たる deployment-identity の env がありません")
 	})
@@ -230,6 +248,7 @@ func Test_identityBase(t *testing.T) {
 		{"admin-apply", "admin", true},
 		{"admin-apply-identity", "admin", true},
 		{"admin-unlock-identity", "admin", true},
+		{"admin-unlock", "admin", true},
 		{"x-identity-apply", "x-identity", true},
 		{"copilot", "", false},
 		{"-plan", "", false},
@@ -255,7 +274,8 @@ func Test_splitIdentity(t *testing.T) {
 		{"admin-apply", "admin", "-apply", true},
 		{"admin-apply-identity", "admin", "-apply-identity", true},
 		{"admin-unlock-identity", "admin", "-unlock-identity", true},
-		{"admin-unlock", "", "", false},
+		{"admin-unlock", "admin", "-unlock", true},
+		{"admin-unlocker", "", "", false},
 		{"-plan", "", "", false},
 	}
 	for _, tc := range cases {
@@ -267,40 +287,33 @@ func Test_splitIdentity(t *testing.T) {
 			assert.Equal(t, tc.suffix, suffix)
 		})
 	}
-
-	t.Run("写しと正本のずれ", func(t *testing.T) {
-		t.Parallel()
-
-		src, err := os.ReadFile(filepath.Join("..", "..", identityUseCaseDir, "internal", "github-oidc", "main.tf"))
-		require.NoError(t, err)
-		var declared []string
-		for _, m := range regexp.MustCompile(`environment\s*=\s*"\$\{var\.env\}(-[a-z0-9-]+)"`).FindAllStringSubmatch(string(src), -1) {
-			declared = append(declared, m[1])
-		}
-		require.NotEmpty(t, declared, "github-oidc の main.tf から role の environment を1つも読めません")
-		assert.ElementsMatch(t, identitySuffixes, declared, "identitySuffixes は github-oidc の role の environment の接尾辞と過不足なく一致する")
-	})
 }
 
 func Test_checkDeployEnvs(t *testing.T) {
 	t.Parallel()
 
 	admin := branchdecl.DeployBranch{Branch: "admin", Env: "admin", From: []string{"release/"}}
+	sandbox := &branchdecl.Validation{Env: "sandbox"}
 	cases := []struct {
-		name    string
-		envs    []string
-		deploy  []branchdecl.DeployBranch
-		wantErr string
+		name       string
+		envs       []string
+		deploy     []branchdecl.DeployBranch
+		validation *branchdecl.Validation
+		wantErr    string
 	}{
-		{"各 env にデプロイブランチが在れば通る", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "production"}}, ""},
-		{"env にデプロイブランチが無ければ拒む", []string{"admin", "dev"}, []branchdecl.DeployBranch{admin}, "env dev のデプロイブランチがありません"},
-		{"env を持たないデプロイブランチは env に数えない", []string{"admin"}, []branchdecl.DeployBranch{{Branch: "admin"}}, "env admin のデプロイブランチがありません"},
-		{"deployment-identity に無い env を指すデプロイブランチは拒む", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "develop", Env: "dev", From: []string{"release/"}}}, "デプロイブランチ develop の env dev を deployment-identity が持ちません"},
+		{"各 env にデプロイブランチが在れば通る", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "production"}}, nil, ""},
+		{"env にデプロイブランチが無ければ拒む", []string{"admin", "dev"}, []branchdecl.DeployBranch{admin}, nil, "env dev のデプロイブランチがありません"},
+		{"env を持たないデプロイブランチは env に数えない", []string{"admin"}, []branchdecl.DeployBranch{{Branch: "admin"}}, nil, "env admin のデプロイブランチがありません"},
+		{"deployment-identity に無い env を指すデプロイブランチは拒む", []string{"admin"}, []branchdecl.DeployBranch{admin, {Branch: "develop", Env: "dev", From: []string{"release/"}}}, nil, "デプロイブランチ develop の env dev を deployment-identity が持ちません"},
+		{"validation が名指す env はデプロイブランチが無くても通る", []string{"admin", "sandbox"}, []branchdecl.DeployBranch{admin}, sandbox, ""},
+		{"validation が名指す env の root が無くても通る", []string{"admin"}, []branchdecl.DeployBranch{admin}, sandbox, ""},
+		{"validation が名指さない env にデプロイブランチが無ければ拒む", []string{"admin", "dev", "sandbox"}, []branchdecl.DeployBranch{admin}, sandbox, "env dev のデプロイブランチがありません"},
+		{"validation が無ければ同じ名前の env もデプロイブランチを要る", []string{"admin", "sandbox"}, []branchdecl.DeployBranch{admin}, nil, "env sandbox のデプロイブランチがありません"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := checkDeployEnvs(tc.envs, branches{Deploy: tc.deploy, Lines: []string{"release/"}, Revert: "revert/"})
+			err := checkDeployEnvs(tc.envs, branches{Deploy: tc.deploy, Lines: branchdecl.Lines{Release: "release/"}, Revert: "revert/", Validation: tc.validation})
 			if tc.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -309,4 +322,149 @@ func Test_checkDeployEnvs(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.wantErr)
 		})
 	}
+}
+
+func Test_hasIdentityRoot(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		root := t.TempDir()
+		for path, body := range files {
+			full := filepath.Join(root, path)
+			require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o750))
+			require.NoError(t, os.WriteFile(full, []byte(body), 0o600))
+		}
+		return root
+	}
+
+	t.Run("identity root に .tf が在れば真を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
+	t.Run("ディレクトリが無ければ偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/admin/identity/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("空のディレクトリなら偽を返す", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "sandbox", "identity"), 0o750))
+		got, err := hasIdentityRoot(root, "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("テストと .tf でないファイルだけなら偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{
+			"env/sandbox/identity/tests/imports.tftest.hcl": "",
+			"env/sandbox/identity/README.md":                "",
+		}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("x.tf という名前のディレクトリは root とみなさない", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity/x.tf/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("workload root だけでは偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/main.tf": ""}), "sandbox")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("env が空なら木を読まずに偽を返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := hasIdentityRoot(filepath.Join(t.TempDir(), "missing"), "")
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("identity root の .tf が symlink ならエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		root := write(t, map[string]string{"env/sandbox/real.tf": ""})
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "env", "sandbox", "identity"), 0o750))
+		require.NoError(t, os.Symlink(filepath.Join(root, "env", "sandbox", "real.tf"), filepath.Join(root, "env", "sandbox", "identity", "main.tf")))
+		_, err := hasIdentityRoot(root, "sandbox")
+		require.ErrorIs(t, err, errTerraform)
+		assert.Contains(t, err.Error(), "symlink")
+	})
+
+	t.Run("identity root に .tf.json が在ればエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		_, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity/main.tf.json": "{}"}), "sandbox")
+		require.ErrorIs(t, err, errTerraform)
+		assert.Contains(t, err.Error(), "JSON")
+	})
+
+	t.Run("identity がファイルなら ENOTDIR と読んだパスを返す", func(t *testing.T) {
+		t.Parallel()
+		_, err := hasIdentityRoot(write(t, map[string]string{"env/sandbox/identity": ""}), "sandbox")
+		require.ErrorIs(t, err, syscall.ENOTDIR)
+		assert.Contains(t, err.Error(), filepath.Join("env", "sandbox", "identity"))
+	})
+
+	t.Run("identity ディレクトリが読めなければエラーを返す", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では権限の無いディレクトリも読めるため検証できない")
+		root := write(t, map[string]string{"env/sandbox/identity/main.tf": ""})
+		dir := filepath.Join(root, "env", "sandbox", "identity")
+		require.NoError(t, os.Chmod(dir, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		_, err := hasIdentityRoot(root, "sandbox")
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
+}
+
+func Test_environmentEnvs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("検証の器の root が無ければ、その env を外す", func(t *testing.T) {
+		t.Parallel()
+		identity := []string{"admin", "sandbox", "security"}
+		got, err := environmentEnvs(identity, "sandbox", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin", "security"}, got)
+		assert.Equal(t, []string{"admin", "sandbox", "security"}, identity, "元の一覧を書き換えない")
+	})
+
+	t.Run("同じ env が重複していても、すべて外す", func(t *testing.T) {
+		t.Parallel()
+		got, err := environmentEnvs([]string{"sandbox", "admin", "sandbox"}, "sandbox", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin"}, got)
+	})
+
+	t.Run("検証の器の root が在れば、そのまま返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := environmentEnvs([]string{"admin", "sandbox"}, "sandbox", true)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin", "sandbox"}, got)
+	})
+
+	t.Run("検証の器の root が在るのに、その env の deployment-identity が無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, err := environmentEnvs([]string{"admin"}, "sandbox", true)
+		require.ErrorIs(t, err, errValidationRoot)
+		assert.Contains(t, err.Error(), "env/sandbox/identity")
+	})
+
+	t.Run("validation が無ければ、どの env も外さない", func(t *testing.T) {
+		t.Parallel()
+		got, err := environmentEnvs([]string{"admin", "security"}, "", false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"admin", "security"}, got)
+	})
 }

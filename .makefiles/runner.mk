@@ -8,9 +8,14 @@
 
 RUNNER_MODE ?= container
 
+## npm 側の道具をホストで起動する前置き（ADR-0503 決定7・17）。lockfile を frozen で入れてから、
+## 入れた先の道具を起動する。排他・install・起動は scripts/node-tools の exec が持つ。
+NODE_TOOLS_DIR := docker/tools/node
+NODE_INSTALL_LOCK := tmp/node-tools-install.lock
+
 ifeq ($(RUNNER_MODE),host)
 GO_TOOL :=
-NODE_TOOL :=
+NODE_TOOL = $(call RUN_SCRIPT_HOST_ARGS,node-tools) exec -dir "$(CURDIR)/$(NODE_TOOLS_DIR)" -lock "$(CURDIR)/$(NODE_INSTALL_LOCK)"
 else
 # ホストの gh からトークンを借りる。未認証の GitHub API は 60 req/hour・IP 単位で、
 # イメージの install 群を賄えず 403 になる。
@@ -23,65 +28,27 @@ GO_TOOL := $(COMPOSE_RUN) go_tool_runner
 NODE_TOOL := $(COMPOSE_RUN) node_tool_runner
 endif
 
-## 上流がイメージとして配布する道具の起動（ADR-0503 決定4・7）。RUNNER_MODE に依らず、手元も CI もここを通る。
-##
-## ホストのパスを mount しない。入力を複写で渡し、結果を複写で取り出す（理由は ADR-0503 決定7）。
-## 走査は外へ出ないので network も与えない。
-## 版と digest は docker-compose.yaml の service が持つ。
-##
-##   $(1) service 名
-##   $(2) コンテナの /work へ複写するホストのディレクトリ
-##   $(3) コンテナの /tmp/out を取り出すホストのディレクトリ
-##   $(4) docker create の追加の引数
-##   $(5) 道具の引数
-##
-## 道具の終了コードを返す。結果を取り出せなければ、道具が 0 で終わっていても失敗にする。
-IMAGE_RUN = sh -c 'set -eu; \
-	img=$$(docker compose config --images $(1)); \
-	id=$$(docker create --network none $(4) "$$img" $(5)); \
-	trap "docker rm -f $$id >/dev/null 2>&1 || true" EXIT; \
-	docker cp "$(2)/." "$$id:/work"; \
-	rc=0; docker start -a "$$id" || rc=$$?; \
-	mkdir -p "$(3)"; \
-	docker cp "$$id:/tmp/out/." "$(3)" || { echo "❌ $(1): 結果を取り出せませんでした" >&2; [ "$$rc" -ne 0 ] || rc=1; }; \
-	exit $$rc'
-
-## IMAGE_RUN が取り出した SARIF $(1) を code scanning が読める形にする。パスは /work/src/ を外して
-## リポジトリの相対パスへ戻し、source の中で抑止した result（suppressions を持つもの）は落とす ——
-## code scanning は suppressions を見ずに open の alert として載せる。
-define SARIF_NORMALIZE
-if [ -f "$(1)" ]; then \
-	jq '(.runs[].results) |= map(select((.suppressions // []) | length == 0)) \
-		| (.. | objects | select(has("artifactLocation")) | .artifactLocation.uri) |= sub("^(\\.\\./)*/?work/src/"; "")' \
-		"$(1)" > "$(1).tmp"; \
-	mv "$(1).tmp" "$(1)"; \
-fi
-endef
-
-## IMAGE_RUN へ渡す Terraform の走査の対象（TF_SCAN_DIRS）を $(1)/src へ写す。.terraform は写さない。
-define TF_SCAN_STAGE
-mkdir -p "$(1)/src"; scan=""; \
-for d in $(TF_SCAN_DIRS); do if [ -d "$$d" ]; then scan="$$scan $$d"; fi; done; \
-if [ -z "$$scan" ]; then echo "❌ $@: 走査の対象が0件です（$(TF_SCAN_DIRS)）" >&2; exit 1; fi; \
-tar --exclude .terraform -cf "$(1)/stage.tar" $$scan; \
-tar -xf "$(1)/stage.tar" -C "$(1)/src"; \
-rm -f "$(1)/stage.tar"
-endef
-
-## 運用機構（scripts/）の起動
-##
-## go.mod は scripts/ をモジュールルートとするため、`go -C scripts run` は cwd をそこへ移す。
-## 一方で各ツールはリポジトリ直下を基準にパスを解決する（.github/egress.toml など）。
-## そのままでは scripts/.github/... を探して落ちる。ビルドしてから直下で実行する。
+## 運用機構（scripts/）の起動。`go run` にせず、ビルドしてからリポジトリ直下で実行する（理由は .makefiles/README.md）。
 SCRIPT_BIN := tmp/bin
 RUN_SCRIPT = $(GO_TOOL) sh -c 'set -eu; mkdir -p $(SCRIPT_BIN); \
 	go -C scripts build -o "$$PWD/$(SCRIPT_BIN)/$(1)" ./$(1); \
 	exec "./$(SCRIPT_BIN)/$(1)" $(2)'
 
-## version manager 自身を入力とする道具の起動。
+## 道具をビルドだけする（起動しない）。同じ置き場の別の道具が、ビルドしたものを起動する。
+BUILD_SCRIPT_HOST = sh -c 'set -eu; mkdir -p $(SCRIPT_BIN); go -C scripts build -o "$$PWD/$(SCRIPT_BIN)/$(1)" ./$(1)'
+
+## 提供段のコンテナに無い前提を要する道具の起動。RUN_SCRIPT と同じく直下で実行する。
 ##
-## 検査の入力が version manager であるため、提供段に version manager を持たないツールランナーでは
-## 成立しない（ADR-0503 決定11）。ホストで実行する。
+## どの前提に当たるかは呼び出し元の .mk のコメントが持つ（.makefiles/README.md）。
 RUN_SCRIPT_HOST = sh -c 'set -eu; mkdir -p $(SCRIPT_BIN); \
 	go -C scripts build -o "$$PWD/$(SCRIPT_BIN)/$(1)" ./$(1); \
 	exec "./$(SCRIPT_BIN)/$(1)" $(2)'
+
+## RUN_SCRIPT_HOST の、前置きとして使う形。引数はすべて後ろに続けて渡す（sh -c の本文に埋めない）。
+RUN_SCRIPT_HOST_ARGS = sh -c 'set -eu; mkdir -p $(SCRIPT_BIN); \
+	go -C scripts build -o "$$PWD/$(SCRIPT_BIN)/$(1)" ./$(1); \
+	exec "./$(SCRIPT_BIN)/$(1)" "$$@"' $(1)
+
+## literal_value は、変数 $(1) の値を返す。コマンドラインと環境から来た値は make に展開させず字面のまま返す
+## （ref の名前は $ を含みうる）。Makefile の中の既定は展開する。
+literal_value = $(if $(filter command environment,$(firstword $(origin $(1)))),$(value $(1)),$($(1)))

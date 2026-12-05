@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 )
 
 const (
@@ -41,36 +43,10 @@ func change(address, actions string) string {
 	return `{"address":"` + address + `","change":{"actions":[` + actions + `]}}`
 }
 
-func Test_runRoleARN(t *testing.T) {
-	t.Parallel()
-
-	t.Run("フラグから role の ARN を組む", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := runRoleARN([]string{"-project", "tabp", "-env", "admin", "-role", "apply-identity", "-account", account})
-		require.NoError(t, err)
-		assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity", got)
-	})
-
-	t.Run("知らないフラグは失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runRoleARN([]string{"-region", "x"})
-		require.ErrorIs(t, err, errUsage)
-	})
-
-	t.Run("余分な引数は失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runRoleARN([]string{"-project", "tabp", "-env", "admin", "-role", "plan", "-account", account, "x"})
-		require.ErrorIs(t, err, errUsage)
-	})
-}
-
 func Test_roleARN(t *testing.T) {
 	t.Parallel()
 
-	for _, role := range []string{"plan", "apply", "apply-identity", "unlock-identity"} {
+	for _, role := range cientry.Roles() {
 		t.Run(role+" の役割の ARN を組む", func(t *testing.T) {
 			t.Parallel()
 
@@ -80,6 +56,15 @@ func Test_roleARN(t *testing.T) {
 		})
 	}
 
+	t.Run("ハイフンでつないだ env の ARN を組む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := roleARN("tabp", "log-archive", "plan", account)
+		require.NoError(t, err)
+		assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-log-archive-ci-plan", got)
+	})
+
+	// 写しと正本のずれを検出する検査は、正本の実物を読んでよい（ADR-0702 決定17）。
 	t.Run("usecases/deployment-identity の role 名の規則と一致する", func(t *testing.T) {
 		t.Parallel()
 
@@ -87,14 +72,16 @@ func Test_roleARN(t *testing.T) {
 		require.NoError(t, err)
 		assert.Regexp(t, `name_prefix\s*=\s*"\$\{var\.project\}-\$\{var\.env\}"`, string(uc))
 
-		roles, err := os.ReadFile(filepath.Join("..", "..", "usecases", "deployment-identity", "internal", "github-oidc", "main.tf"))
+		// 行の role と name の対応、および role の集合と登録簿の一致は lib/cientry の CheckTerraformRoles が見る。
+		rows, err := cientry.TerraformRolesRepo(filepath.Join("..", ".."))
 		require.NoError(t, err)
-		var declared []string
-		for _, m := range regexp.MustCompile(`"\$\{var\.name_prefix\}-ci-([a-z0-9-]+)"`).FindAllStringSubmatch(string(roles), -1) {
-			declared = append(declared, m[1])
+		require.NotEmpty(t, rows)
+		for _, row := range rows {
+			got, err := roleARN("tabp", "admin", row.Role, account)
+			require.NoError(t, err, row.Role)
+			name := strings.Replace(row.Name, cientry.TerraformNamePrefix, "tabp-admin", 1)
+			assert.Equal(t, "arn:aws:iam::123456789012:role/"+name, got, row.Role)
 		}
-		require.NotEmpty(t, declared, "github-oidc の main.tf から role 名を1つも読めません")
-		assert.ElementsMatch(t, roleNames, declared, "tf-local の役割と github-oidc の role は過不足なく一致する")
 	})
 
 	cases := map[string][4]string{
@@ -105,6 +92,8 @@ func Test_roleARN(t *testing.T) {
 		"空のアカウント ID は失敗する":      {"tabp", "admin", "plan", ""},
 		"ハイフンを含む project は失敗する": {"ta-bp", "admin", "plan", account},
 		"空の env は失敗する":          {"tabp", "", "plan", account},
+		"ハイフンで始まる env は失敗する":    {"tabp", "-x", "plan", account},
+		"ハイフンで終わる env は失敗する":    {"tabp", "x-", "plan", account},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -128,73 +117,6 @@ const (
 	deniedStderr = "\naws: [ERROR]: An error occurred (AccessDenied) when calling the AssumeRoleWithWebIdentity operation: Not authorized to perform sts:AssumeRoleWithWebIdentity\n"
 	invalidToken = "\naws: [ERROR]: An error occurred (InvalidIdentityToken) when calling the AssumeRoleWithWebIdentity operation: Incorrect token audience\n"
 )
-
-func Test_runAssumeDenied(t *testing.T) {
-	t.Parallel()
-
-	t.Run("終了コードが非0で AccessDenied なら拒否の行を出す", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := runAssumeDenied([]string{"-role", "apply", "-exitcode", "254", fileWith(t, deniedStderr)}, os.ReadFile)
-		require.NoError(t, err)
-		assert.Equal(t, "✅ apply の role の assume は拒否されました（AccessDenied）", got)
-	})
-
-	t.Run("終了コード 0 は stderr が AccessDenied でも assume が通ったとして失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runAssumeDenied([]string{"-role", "apply-identity", "-exitcode", "0", fileWith(t, deniedStderr)}, os.ReadFile)
-		require.ErrorIs(t, err, errAssumeSucceeded)
-	})
-
-	t.Run("終了コード 0 は stderr のファイルが無くても失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runAssumeDenied([]string{"-role", "apply", "-exitcode", "0", filepath.Join(t.TempDir(), "none")}, os.ReadFile)
-		require.ErrorIs(t, err, errAssumeSucceeded)
-	})
-
-	t.Run("終了コードが非0で AccessDenied でなければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runAssumeDenied([]string{"-role", "apply", "-exitcode", "254", fileWith(t, invalidToken)}, os.ReadFile)
-		require.ErrorIs(t, err, errAssumeNotDenied)
-	})
-
-	t.Run("STS のエラーを読めなければ aws の終了コードを文に入れて失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runAssumeDenied([]string{"-role", "apply", "-exitcode", "255", fileWith(t, "Could not connect to the endpoint URL\n")}, os.ReadFile)
-		require.ErrorIs(t, err, errAssumeUnreadable)
-		assert.Contains(t, err.Error(), "aws の終了コード 255")
-	})
-
-	t.Run("stderr のファイルを読めなければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runAssumeDenied([]string{"-role", "apply", "-exitcode", "254", filepath.Join(t.TempDir(), "none")}, os.ReadFile)
-		require.ErrorIs(t, err, errAssumeUnreadable)
-	})
-
-	for name, args := range map[string][]string{
-		"知らない役割は失敗する":           {"-role", "admin", "-exitcode", "254", "f"},
-		"役割が無ければ失敗する":           {"-exitcode", "254", "f"},
-		"終了コードが無ければ失敗する":        {"-role", "apply", "f"},
-		"数でない終了コードは失敗する":        {"-role", "apply", "-exitcode", "x", "f"},
-		"負の終了コードは失敗する":          {"-role", "apply", "-exitcode", "-1", "f"},
-		"256 以上の終了コードは失敗する":     {"-role", "apply", "-exitcode", "256", "f"},
-		"stderr のファイルが無ければ失敗する": {"-role", "apply", "-exitcode", "254"},
-		"余分な引数は失敗する":            {"-role", "apply", "-exitcode", "254", "f", "g"},
-		"知らないフラグは失敗する":          {"-rc", "254", "f"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := runAssumeDenied(args, os.ReadFile)
-			require.ErrorIs(t, err, errUsage)
-		})
-	}
-}
 
 func Test_assumeDenied(t *testing.T) {
 	t.Parallel()
@@ -261,7 +183,7 @@ func Test_oidcSub(t *testing.T) {
 	t.Run("payload の sub を返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := oidcSub(fileWith(t, jwtWith(`{"sub":"`+immutable+`","aud":"sts.amazonaws.com"}`)+"\n"), os.ReadFile)
+		got, err := oidcSub(jwtWith(`{"sub":"`+immutable+`","aud":"sts.amazonaws.com"}`) + "\n")
 		require.NoError(t, err)
 		assert.Equal(t, immutable, got)
 	})
@@ -271,7 +193,7 @@ func Test_oidcSub(t *testing.T) {
 
 		parts := strings.Split(jwtWith(`{"sub":"`+immutable+`"}`), ".")
 		padded := base64.URLEncoding.EncodeToString([]byte(`{"sub":"` + immutable + `"}`))
-		got, err := oidcSub(fileWith(t, parts[0]+"."+padded+"."+parts[2]), os.ReadFile)
+		got, err := oidcSub(parts[0] + "." + padded + "." + parts[2])
 		require.NoError(t, err)
 		assert.Equal(t, immutable, got)
 	})
@@ -294,7 +216,7 @@ func Test_oidcSub(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := oidcSub(fileWith(t, c.token), os.ReadFile)
+			_, err := oidcSub(c.token)
 			require.ErrorIs(t, err, errOIDCToken)
 			assert.Contains(t, err.Error(), c.why)
 		})
@@ -303,23 +225,16 @@ func Test_oidcSub(t *testing.T) {
 	t.Run("上限ちょうどの token は大きさでは失敗しない", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := oidcSub(fileWith(t, sized(maxTokenSize)), os.ReadFile)
+		_, err := oidcSub(sized(maxTokenSize))
 		require.ErrorIs(t, err, errOIDCToken)
 		assert.NotContains(t, err.Error(), "大きすぎます")
-	})
-
-	t.Run("token のファイルが無ければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := oidcSub(filepath.Join(t.TempDir(), "missing"), os.ReadFile)
-		require.ErrorIs(t, err, errOIDCToken)
 	})
 
 	t.Run("エラーの文に token を入れない", func(t *testing.T) {
 		t.Parallel()
 
 		token := jwtWith(`{"sub":"secret-looking-value"}`)
-		_, err := oidcSub(fileWith(t, token), os.ReadFile)
+		_, err := oidcSub(token)
 		require.ErrorIs(t, err, errOIDCToken)
 		assert.NotContains(t, err.Error(), "secret-looking-value")
 		assert.NotContains(t, err.Error(), strings.Split(token, ".")[1])
@@ -375,53 +290,6 @@ func Test_planCounts_String(t *testing.T) {
 
 		got := planCounts{read: 1, outputs: 2}.String()
 		assert.Equal(t, "Plan: 0 to import, 0 to add, 0 to change, 0 to destroy. 1 to read. 2 output changes.", got)
-	})
-}
-
-func Test_runPlanSummary(t *testing.T) {
-	t.Parallel()
-
-	t.Run("ファイルの JSON を要約する", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := runPlanSummary([]string{"-exitcode", "0", fileWith(t, planWith(change("a.b", `"no-op"`), ""))}, os.ReadFile)
-		require.NoError(t, err)
-		assert.Equal(t, "No changes.", got)
-	})
-
-	t.Run("ファイルが無ければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runPlanSummary([]string{"-exitcode", "0", filepath.Join(t.TempDir(), "missing")}, os.ReadFile)
-		require.ErrorIs(t, err, errPlanJSON)
-	})
-
-	t.Run("終了コードが1なら、ファイルを読まずに plan の失敗として落ちる", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runPlanSummary([]string{"-exitcode", "1", filepath.Join(t.TempDir(), "missing")}, os.ReadFile)
-		require.ErrorIs(t, err, errPlanFailed)
-	})
-
-	t.Run("終了コードが1なら、JSON が読めても plan の失敗として落ちる", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runPlanSummary([]string{"-exitcode", "1", fileWith(t, planWith(change("a.b", `"no-op"`), ""))}, os.ReadFile)
-		require.ErrorIs(t, err, errPlanFailed)
-	})
-
-	t.Run("ファイルが1つでなければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runPlanSummary([]string{"-exitcode", "0"}, os.ReadFile)
-		require.ErrorIs(t, err, errUsage)
-	})
-
-	t.Run("知らないフラグは失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runPlanSummary([]string{"-x", "0", "f"}, os.ReadFile)
-		require.ErrorIs(t, err, errUsage)
 	})
 }
 
@@ -610,60 +478,60 @@ func Test_countChanges(t *testing.T) {
 	})
 }
 
-func Test_runPlanKey(t *testing.T) {
-	t.Parallel()
+// policyObjectPatterns は、deployment-identity の inline policy の宣言の、line に当たるただ1つの行から、
+// Bucket の変数 bucketVar の object の Resource の key の pattern（`pr/*` など）を取り出します。
+func policyObjectPatterns(t *testing.T, line *regexp.Regexp, bucketVar string) []string {
+	t.Helper()
 
-	t.Run("フラグから key を組む", func(t *testing.T) {
-		t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "usecases", "deployment-identity", "internal", "github-oidc", "policies.tf"))
+	require.NoError(t, err)
 
-		got, err := runPlanKey([]string{"-pr", "12", "-run", "345", "-attempt", "1", "-root", "admin-identity"})
-		require.NoError(t, err)
-		assert.Equal(t, "pr/12/345-1-admin-identity.txt", got)
-	})
+	var hits []string
+	for l := range strings.Lines(string(raw)) {
+		if line.MatchString(l) {
+			hits = append(hits, l)
+		}
+	}
+	require.Len(t, hits, 1, "policies.tf の %s に当たる行", line)
 
-	t.Run("知らないフラグは失敗する", func(t *testing.T) {
-		t.Parallel()
+	var patterns []string
+	for _, m := range regexp.MustCompile(`"\$\{var\.`+regexp.QuoteMeta(bucketVar)+`\}/([^"]*)"`).FindAllStringSubmatch(hits[0], -1) {
+		patterns = append(patterns, m[1])
+	}
+	require.NotEmpty(t, patterns, "policies.tf の %q から %s の object の Resource を読めない", hits[0], bucketVar)
 
-		_, err := runPlanKey([]string{"-sha", "x"})
-		require.ErrorIs(t, err, errUsage)
-	})
-
-	t.Run("余分な引数は失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runPlanKey([]string{"-pr", "1", "-run", "1", "-attempt", "1", "-root", "a", "x"})
-		require.ErrorIs(t, err, errUsage)
-	})
+	return patterns
 }
 
-func Test_runApplyKey(t *testing.T) {
-	t.Parallel()
+// iamMatches は、IAM の Resource の pattern（* は / も越える）が key に当たるかを返します。
+func iamMatches(patterns []string, key string) bool {
+	for _, p := range patterns {
+		if regexp.MustCompile("^" + strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*") + "$").MatchString(key) {
+			return true
+		}
+	}
 
-	t.Run("フラグから key を組む", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := runApplyKey([]string{"-run", "345", "-attempt", "1", "-root", "admin-identity"})
-		require.NoError(t, err)
-		assert.Equal(t, "apply/345-1-admin-identity.txt", got)
-	})
-
-	t.Run("知らないフラグは失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runApplyKey([]string{"-pr", "1", "-run", "1", "-attempt", "1", "-root", "a"})
-		require.ErrorIs(t, err, errUsage)
-	})
-
-	t.Run("余分な引数は失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runApplyKey([]string{"-run", "1", "-attempt", "1", "-root", "a", "x"})
-		require.ErrorIs(t, err, errUsage)
-	})
+	return false
 }
 
 func Test_applyKey(t *testing.T) {
 	t.Parallel()
+
+	t.Run("写しと正本のずれ", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := applyKey("1", "1", "admin-identity")
+		require.NoError(t, err)
+
+		identity := policyObjectPatterns(t, regexp.MustCompile(`Sid = "WriteApplyOutput"`), "plan_output_bucket_arn")
+		assert.True(t, iamMatches(identity, got), "apply の全文の key %s が、apply-identity の role が plan の出力の Bucket に書ける Resource %v に当たる", got, identity)
+
+		workload := policyObjectPatterns(t, regexp.MustCompile(`Sid = "WriteWorkloadApplyOutput"`), "apply_output_bucket_arn")
+		assert.True(t, iamMatches(workload, got), "apply の全文の key %s が、apply の role が apply の出力の Bucket に書ける Resource %v に当たる", got, workload)
+
+		plan := policyObjectPatterns(t, regexp.MustCompile(`^\s*plan_output_keys\s*=`), "plan_output_bucket_arn")
+		assert.False(t, iamMatches(plan, got), "apply の全文の key %s が、plan の role の Resource %v に当たらない", got, plan)
+	})
 
 	t.Run("apply の全文は apply/ の下に置く", func(t *testing.T) {
 		t.Parallel()
@@ -701,127 +569,25 @@ func Test_applyKey(t *testing.T) {
 	}
 }
 
-func Test_runApplyResult(t *testing.T) {
-	t.Parallel()
-
-	t.Run("終了コード 0 なら成功の行を出す", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := runApplyResult([]string{"-exitcode", "0"})
-		require.NoError(t, err)
-		assert.Equal(t, "✅ apply が終わりました", got)
-	})
-
-	t.Run("終了コード 124 は打ち切りとして失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := runApplyResult([]string{"-exitcode", "124"})
-		require.ErrorIs(t, err, errApplyTimeout)
-		assert.NotErrorIs(t, err, errApplyFailed)
-	})
-
-	for _, code := range []string{"1", "2", "123", "125", "130", "137", "255"} {
-		t.Run("終了コード "+code+" は apply の失敗として失敗する", func(t *testing.T) {
-			t.Parallel()
-
-			_, err := runApplyResult([]string{"-exitcode", code})
-			require.ErrorIs(t, err, errApplyFailed)
-			assert.NotErrorIs(t, err, errApplyTimeout)
-		})
-	}
-
-	for name, args := range map[string][]string{
-		"終了コードが無ければ失敗する":    {},
-		"空の終了コードは失敗する":      {"-exitcode", ""},
-		"数でない終了コードは失敗する":    {"-exitcode", "x"},
-		"負の終了コードは失敗する":      {"-exitcode", "-1"},
-		"256 以上の終了コードは失敗する": {"-exitcode", "256"},
-		"余分な引数は失敗する":        {"-exitcode", "0", "x"},
-		"知らないフラグは失敗する":      {"-rc", "0"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			_, err := runApplyResult(args)
-			require.ErrorIs(t, err, errUsage)
-		})
-	}
-}
-
-func Test_runFailureKind(t *testing.T) {
-	t.Parallel()
-
-	files := map[string][]byte{
-		"lock.txt":  []byte("plan\n\nError: Error acquiring the state lock\n\nLock Info:\n"),
-		"plan.txt":  []byte("plan\n\nError: Invalid reference\n"),
-		"empty.txt": {},
-	}
-	readFile := func(path string) ([]byte, error) {
-		if b, ok := files[path]; ok {
-			return b, nil
-		}
-		return nil, os.ErrNotExist
-	}
-
-	for name, c := range map[string]struct {
-		args []string
-		want string
-	}{
-		"plan が lock の取得で落ちれば lock":        {[]string{"-step", "plan", "-exitcode", "1", "lock.txt"}, "lock"},
-		"plan がほかの理由で落ちれば plan":            {[]string{"-step", "plan", "-exitcode", "1", "plan.txt"}, "plan"},
-		"全文が空でも、読めれば plan":                 {[]string{"-step", "plan", "-exitcode", "1", "empty.txt"}, "plan"},
-		"plan が通った後の失敗は、全文を読まずに plan":      {[]string{"-step", "plan", "-exitcode", "2", "missing.txt"}, "plan"},
-		"終了コード 0 の plan の後の失敗も plan":       {[]string{"-step", "plan", "-exitcode", "0", "lock.txt"}, "plan"},
-		"apply が lock の取得で落ちれば lock":       {[]string{"-step", "apply", "-exitcode", "1", "lock.txt"}, "lock"},
-		"apply がほかの理由で落ちれば apply":          {[]string{"-step", "apply", "-exitcode", "1", "plan.txt"}, "apply"},
-		"apply の打ち切りは、全文を読まずに timeout":     {[]string{"-step", "apply", "-exitcode", "124", "missing.txt"}, "timeout"},
-		"apply の打ち切りの1つ手前は apply":          {[]string{"-step", "apply", "-exitcode", "123", "lock.txt"}, "apply"},
-		"apply の打ち切りの1つ後は apply":           {[]string{"-step", "apply", "-exitcode", "125", "lock.txt"}, "apply"},
-		"apply が終わった後の失敗は、全文を読まずに applied": {[]string{"-step", "apply", "-exitcode", "0", "missing.txt"}, "applied"},
-		"apply の終了コードの上限 255 は apply":      {[]string{"-step", "apply", "-exitcode", "255", "missing.txt"}, "apply"},
-		"plan の 124 は timeout にせず plan":    {[]string{"-step", "plan", "-exitcode", "124", "missing.txt"}, "plan"},
-		"apply の 2 は、全文を読まずに apply":        {[]string{"-step", "apply", "-exitcode", "2", "missing.txt"}, "apply"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			got, err := runFailureKind(c.args, readFile)
-			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
-
-	for _, step := range []string{"plan", "apply"} {
-		t.Run(step+" が落ちたのに全文を読めなければ失敗する", func(t *testing.T) {
-			t.Parallel()
-
-			_, err := runFailureKind([]string{"-step", step, "-exitcode", "1", "missing.txt"}, readFile)
-			require.ErrorIs(t, err, errFailureKind)
-		})
-	}
-
-	for name, args := range map[string][]string{
-		"段が無い":       {"-exitcode", "1", "plan.txt"},
-		"知らない段":      {"-step", "init", "-exitcode", "1", "plan.txt"},
-		"終了コードが無い":   {"-step", "apply", "plan.txt"},
-		"終了コードが範囲の外": {"-step", "apply", "-exitcode", "256", "plan.txt"},
-		"終了コードが負":    {"-step", "apply", "-exitcode", "-1", "plan.txt"},
-		"終了コードが数でない": {"-step", "apply", "-exitcode", "x", "plan.txt"},
-		"全文が無い":      {"-step", "apply", "-exitcode", "1"},
-		"余分な引数がある":   {"-step", "plan", "-exitcode", "1", "plan.txt", "x"},
-		"知らない flag":  {"-x"},
-	} {
-		t.Run(name+"なら失敗する", func(t *testing.T) {
-			t.Parallel()
-
-			_, err := runFailureKind(args, readFile)
-			require.ErrorIs(t, err, errUsage)
-		})
-	}
-}
-
 func Test_planKey(t *testing.T) {
 	t.Parallel()
+
+	t.Run("写しと正本のずれ", func(t *testing.T) {
+		t.Parallel()
+
+		pr, err := planKey("1", "", "1", "1", "admin-identity")
+		require.NoError(t, err)
+		branch, err := planKey("", "release/v0.1.0", "1", "1", "admin-identity")
+		require.NoError(t, err)
+
+		patterns := policyObjectPatterns(t, regexp.MustCompile(`^\s*plan_output_keys\s*=`), "plan_output_bucket_arn")
+		for _, key := range []string{pr, branch} {
+			assert.True(t, iamMatches(patterns, key), "plan の全文の key %s が、plan の role が書ける Resource %v に当たる", key, patterns)
+		}
+		for _, p := range patterns {
+			assert.True(t, iamMatches([]string{p}, pr) || iamMatches([]string{p}, branch), "plan の role の Resource %s に当たる plan の全文の key が無い", p)
+		}
+	})
 
 	t.Run("Pull Request の plan は pr/ の下に置く", func(t *testing.T) {
 		t.Parallel()
@@ -919,11 +685,67 @@ func Test_runPolicyResult(t *testing.T) {
 		require.ErrorIs(t, err, errPolicyCount)
 	})
 
+	t.Run("-namespace のときは、ほかの名前空間の評価を見ない", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := runPolicyResult([]string{"-namespace", "plan.p", "-rego", regoWith(t, 1), fileWith(t, `[{"namespace":"plan.p","successes":1},{"namespace":"plan.q","successes":5}]`)}, os.ReadFile)
+		require.NoError(t, err)
+		assert.Equal(t, "✅ plan.p: 規則 1 件を評価し、違反はありません", got)
+	})
+
+	t.Run("-policy のときは、走査した全名前空間の件数と突き合わせる", func(t *testing.T) {
+		t.Parallel()
+
+		dir := policyDirWith(t, map[string]string{"p.rego": "package plan.p\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n"})
+		got, err := runPolicyResult([]string{"-policy", dir, fileWith(t, `[{"namespace":"plan.p","successes":1}]`)}, os.ReadFile)
+		require.NoError(t, err)
+		assert.Equal(t, "✅ plan.p: 規則 1 件を評価し、違反はありません", got)
+	})
+
+	t.Run("-policy のときに宣言の無い名前空間の評価があれば失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		dir := policyDirWith(t, map[string]string{"p.rego": "package plan.p\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n"})
+		_, err := runPolicyResult([]string{"-policy", dir, fileWith(t, `[{"namespace":"plan.p","successes":1},{"namespace":"plan.q","successes":1}]`)}, os.ReadFile)
+		require.ErrorIs(t, err, errPolicyCount)
+	})
+
+	t.Run("-namespace の結果が他の名前空間だけなら、評価されていないとして失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := runPolicyResult([]string{"-namespace", "plan.p", "-rego", regoWith(t, 1), fileWith(t, `[{"namespace":"plan.q","successes":1}]`)}, os.ReadFile)
+		require.ErrorIs(t, err, errPolicyEmpty)
+		assert.Contains(t, err.Error(), "plan.p")
+	})
+
+	t.Run("-policy のとき、走査した名前空間が結果に無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		dir := policyDirWith(t, map[string]string{
+			"p.rego": "package plan.p\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n",
+			"q.rego": "package plan.q\n\ndeny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n",
+		})
+		_, err := runPolicyResult([]string{"-policy", dir, fileWith(t, `[{"namespace":"plan.p","successes":1}]`)}, os.ReadFile)
+		require.ErrorIs(t, err, errPolicyEmpty)
+		assert.Contains(t, err.Error(), "plan.q")
+	})
+
+	t.Run("-policy の下に規則が1つも無ければ、結果を読まずに失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		dir := policyDirWith(t, map[string]string{"lib/plan.rego": "package plan.lib\n"})
+		_, err := runPolicyResult([]string{"-policy", dir, filepath.Join(t.TempDir(), "missing")}, os.ReadFile)
+		require.ErrorIs(t, err, errPolicyRules)
+	})
+
 	cases := map[string][]string{
-		"名前空間が無ければ失敗する":    {"-rego", "r", "f"},
-		"rego が無ければ使い方の誤り": {"-namespace", "plan.p", "f"},
-		"ファイルが1つでなければ失敗する": {"-namespace", "plan.p", "-rego", "r"},
-		"知らないフラグは失敗する":     {"-x", "plan.p", "f"},
+		"名前空間が無ければ失敗する":                {"-rego", "r", "f"},
+		"rego が無ければ使い方の誤り":             {"-namespace", "plan.p", "f"},
+		"ファイルが1つでなければ失敗する":             {"-namespace", "plan.p", "-rego", "r"},
+		"知らないフラグは失敗する":                 {"-x", "plan.p", "f"},
+		"-policy と -rego は併用できない":      {"-policy", "d", "-rego", "r", "f"},
+		"-policy と -namespace は併用できない": {"-policy", "d", "-namespace", "plan.p", "f"},
+		"-policy も -rego も無ければ失敗する":    {"f"},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -939,28 +761,6 @@ func regoWith(t *testing.T, n int) string {
 	t.Helper()
 
 	return fileWith(t, "package plan.p\n\n"+strings.Repeat("deny contains msg if {\n\tfalse\n\tmsg := \"x\"\n}\n\n", n))
-}
-
-func Test_countRules(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]struct {
-		rego string
-		want int
-	}{
-		"行頭の deny contains を数える":    {"package p\n\ndeny contains msg if {\n}\n\ndeny contains msg if {\n}\n", 2},
-		"字下げした deny contains は数えない": {"package p\n\n  deny contains msg if {\n}\n", 0},
-		"コメントの deny contains は数えない": {"package p\n# deny contains msg\n", 0},
-		"規則が無ければ0":                  {"package p\n", 0},
-		"空なら0":                      {"", 0},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, c.want, countRules([]byte(c.rego)))
-		})
-	}
 }
 
 func Test_oidcURL(t *testing.T) {
@@ -1036,7 +836,7 @@ func Test_oidcToken(t *testing.T) {
 		t.Parallel()
 
 		token := "a.b." + strings.Repeat("c", maxTokenSize-4)
-		got, err := oidcToken(fileWith(t, `{"value":"`+token+`"}`), os.ReadFile)
+		got, err := oidcToken([]byte(`{"value":"` + token + `"}`))
 		require.NoError(t, err)
 		assert.Equal(t, token, got)
 	})
@@ -1044,7 +844,7 @@ func Test_oidcToken(t *testing.T) {
 	t.Run("応答の value を返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := oidcToken(fileWith(t, `{"count":1,"value":"a.b.c"}`), os.ReadFile)
+		got, err := oidcToken([]byte(`{"count":1,"value":"a.b.c"}`))
 		require.NoError(t, err)
 		assert.Equal(t, "a.b.c", got)
 	})
@@ -1067,110 +867,24 @@ func Test_oidcToken(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := oidcToken(fileWith(t, body), os.ReadFile)
+			_, err := oidcToken([]byte(body))
 			require.ErrorIs(t, err, errOIDCResponse)
 			assert.NotContains(t, err.Error(), "a.b")
 		})
 	}
-
-	t.Run("ファイルが無ければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := oidcToken(filepath.Join(t.TempDir(), "missing"), os.ReadFile)
-		require.ErrorIs(t, err, errOIDCResponse)
-	})
 }
 
-func Test_policyResult(t *testing.T) {
-	t.Parallel()
+func policyDirWith(t *testing.T, files map[string]string) string {
+	t.Helper()
 
-	t.Run("宣言した数の規則が評価され違反が無ければ件数を出す", func(t *testing.T) {
-		t.Parallel()
+	dir := t.TempDir()
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	}
 
-		got, err := policyResult("plan.p", 3, []byte(`[{"filename":"Combined","namespace":"plan.p","successes":2,"warnings":[{"msg":"w"}]}]`))
-		require.NoError(t, err)
-		assert.Equal(t, "✅ plan.p: 規則 3 件を評価し、違反はありません", got)
-	})
-
-	t.Run("同じ名前空間の複数の結果を合算する", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.p","successes":1},{"namespace":"plan.p","successes":2}]`))
-		require.NoError(t, err)
-		assert.Equal(t, "✅ plan.p: 規則 3 件を評価し、違反はありません", got)
-	})
-
-	t.Run("例外も評価として数える", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := policyResult("plan.p", 2, []byte(`[{"namespace":"plan.p","successes":1,"exceptions":[{"msg":"e"}]}]`))
-		require.NoError(t, err)
-		assert.Equal(t, "✅ plan.p: 規則 2 件を評価し、違反はありません", got)
-	})
-
-	t.Run("違反があれば、その文を持って失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.p","successes":2,"failures":[{"msg":"[PLAN-STATE-01] x"}]}]`))
-		require.ErrorIs(t, err, errPolicyViolation)
-		assert.Contains(t, err.Error(), "[PLAN-STATE-01] x")
-	})
-
-	t.Run("違反だけの結果は、0件の評価ではなく違反として失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.p","successes":0,"failures":[{"msg":"a"}]}]`))
-		require.ErrorIs(t, err, errPolicyViolation)
-	})
-
-	t.Run("評価された規則が宣言より少なければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.p","successes":1}]`))
-		require.ErrorIs(t, err, errPolicyCount)
-	})
-
-	t.Run("評価された規則が宣言より多ければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.p","successes":4}]`))
-		require.ErrorIs(t, err, errPolicyCount)
-	})
-
-	t.Run("名前空間の規則が0件の評価なら失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.p","successes":0}]`))
-		require.ErrorIs(t, err, errPolicyEmpty)
-	})
-
-	t.Run("別の名前空間の評価は数えない", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[{"namespace":"plan.q","successes":3}]`))
-		require.ErrorIs(t, err, errPolicyEmpty)
-	})
-
-	t.Run("結果が空の配列なら失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(`[]`))
-		require.ErrorIs(t, err, errPolicyEmpty)
-	})
-
-	t.Run("空の入力なら失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte(""))
-		require.ErrorIs(t, err, errPolicyJSON)
-	})
-
-	t.Run("JSON でなければ失敗する", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := policyResult("plan.p", 3, []byte("FAIL - x"))
-		require.ErrorIs(t, err, errPolicyJSON)
-	})
+	return dir
 }
 
 func Test_fileSHA256(t *testing.T) {
@@ -1198,4 +912,147 @@ func Test_fileSHA256(t *testing.T) {
 		_, err := fileSHA256(filepath.Join(t.TempDir(), "missing"), os.ReadFile)
 		require.ErrorIs(t, err, errDigest)
 	})
+}
+
+func Test_planChanges(t *testing.T) {
+	t.Parallel()
+
+	t.Run("変わる resource の address と操作だけを、JSON の順に返す", func(t *testing.T) {
+		t.Parallel()
+
+		changes := strings.Join([]string{
+			change("a.none", `"no-op"`),
+			change("a.create", `"create"`),
+			change("a.update", `"update"`),
+			change("a.delete", `"delete"`),
+			change("a.replace", `"delete","create"`),
+			change("a.replace2", `"create","delete"`),
+			change("data.a.read", `"read"`),
+			change("a.forget", `"forget"`),
+			`{"address":"a.imported","change":{"actions":["no-op"],"importing":{"id":"x"}}}`,
+			`{"address":"a.imported2","change":{"actions":["update"],"importing":{"id":"x"}}}`,
+			`{"address":"a.to","previous_address":"a.from","change":{"actions":["no-op"]}}`,
+			`{"address":"a.to2","previous_address":"a.from2","change":{"actions":["update"]}}`,
+			`{"address":"a.same","previous_address":"a.same","change":{"actions":["no-op"]}}`,
+		}, ",")
+		got, err := planChanges([]byte(planWith(changes, "")), summaryOf(2, 3, 3, 3))
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"create a.create", "update a.update", "delete a.delete", "replace a.replace", "replace a.replace2",
+			"read data.a.read", "forget a.forget", "import a.imported", "import+update a.imported2",
+			"move a.from -> a.to", "move+update a.from2 -> a.to2",
+		}, got)
+	})
+
+	t.Run("属性の値は一覧に入らない", func(t *testing.T) {
+		t.Parallel()
+
+		data := `{"format_version":"1.2","resource_changes":[{"address":"a.b","change":{"actions":["update"],` +
+			`"before":{"v":"BEFORE-VALUE"},"after":{"v":"AFTER-VALUE"},"after_unknown":{"v":"UNKNOWN-VALUE"},` +
+			`"before_sensitive":{"v":"SENSITIVE-VALUE"}}}]}`
+		got, err := planChanges([]byte(data), summaryOf(0, 0, 1, 0))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"update a.b"}, got)
+		for _, v := range []string{"BEFORE-VALUE", "AFTER-VALUE", "UNKNOWN-VALUE", "SENSITIVE-VALUE"} {
+			assert.NotContains(t, strings.Join(got, "\n"), v)
+		}
+	})
+
+	t.Run("アカウント ID とメールを含む key は、移動元の address でも伏せる", func(t *testing.T) {
+		t.Parallel()
+
+		changes := `{"address":"module.m[\"acct-` + account + `\"].a.b[\"x@example.com\"]","previous_address":"a.b[\"` + account + `\"]","change":{"actions":["create"]}}`
+		got, err := planChanges([]byte(planWith(changes, "")), summaryOf(0, 1, 0, 0))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"move+create a.b[<伏せた key>] -> module.m[<伏せた key>].a.b[<伏せた key>]"}, got)
+	})
+
+	t.Run("変更が無く change_summary が0件ずつなら空の一覧を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := planChanges([]byte(planWith(change("a.b", `"no-op"`), "")), summaryOf(0, 0, 0, 0))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("move と forget だけなら change_summary は0件で一致する", func(t *testing.T) {
+		t.Parallel()
+
+		changes := change("a.forget", `"forget"`) + `,{"address":"a.to","previous_address":"a.from","change":{"actions":["no-op"]}}`
+		got, err := planChanges([]byte(planWith(changes, "")), summaryOf(0, 0, 0, 0))
+		require.NoError(t, err)
+		assert.Len(t, got, 2)
+	})
+
+	type mismatch struct {
+		name    string
+		changes string
+		summary streamDiag
+	}
+
+	for _, c := range []mismatch{
+		{
+			name:    "件数が change_summary と違えば失敗する",
+			changes: change("a.b", `"create"`),
+			summary: summaryOf(0, 2, 0, 0),
+		},
+		{
+			name:    "置き換えを add と remove の両方に数える",
+			changes: change("a.b", `"delete","create"`),
+			summary: summaryOf(0, 1, 0, 0),
+		},
+		{
+			name:    "import の件数が違えば失敗する",
+			changes: change("a.b", `"create"`),
+			summary: summaryOf(1, 1, 0, 0),
+		},
+		{
+			name:    "変更が無いのに change_summary に件数があれば失敗する",
+			changes: change("a.b", `"no-op"`),
+			summary: summaryOf(0, 0, 1, 0),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := planChanges([]byte(planWith(c.changes, "")), c.summary)
+			require.ErrorIs(t, err, errPlanList)
+			assert.Equal(t, 2, exitCode(err))
+		})
+	}
+
+	t.Run("change_summary が無ければ、変更が無くても失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := planChanges([]byte(planWith(change("a.b", `"no-op"`), "")), streamDiag{})
+		require.ErrorIs(t, err, errChangeSummary)
+	})
+
+	t.Run("change_summary が2つなら失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		two := streamDiag{Summaries: append(summaryOf(0, 1, 0, 0).Summaries, summaryOf(0, 1, 0, 0).Summaries...)}
+		_, err := planChanges([]byte(planWith(change("a.b", `"create"`), "")), two)
+		require.ErrorIs(t, err, errChangeSummary)
+	})
+
+	t.Run("JSON を読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := planChanges([]byte("x"), streamDiag{})
+		require.ErrorIs(t, err, errPlanJSON)
+	})
+
+	t.Run("知らない actions は失敗する", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := planChanges([]byte(planWith(change("a.b", `"create","update"`), "")), streamDiag{})
+		require.ErrorIs(t, err, errPlanJSON)
+	})
+}
+
+func summaryOf(imports, add, chg, remove int) streamDiag {
+	return streamDiag{Summaries: []map[string]any{{
+		"import": float64(imports), "add": float64(add), "change": float64(chg), "remove": float64(remove), "operation": "plan",
+	}}}
 }

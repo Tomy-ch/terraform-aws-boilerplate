@@ -138,10 +138,29 @@ func Test_githubClient_do(t *testing.T) {
 		assert.NotContains(t, err.Error(), "...")
 	})
 
-	t.Run("5xx も失敗する", func(t *testing.T) {
+	t.Run("5xx も失敗し、errNotFound にはならない", func(t *testing.T) {
 		t.Parallel()
 		_, c := newFakeGitHub(t, map[string]fakeResponse{"GET /x": {status: http.StatusBadGateway, body: "bad"}})
-		require.ErrorIs(t, c.do(context.Background(), http.MethodGet, "/x", nil, nil), errHTTP)
+		err := c.do(context.Background(), http.MethodGet, "/x", nil, nil)
+		require.ErrorIs(t, err, errHTTP)
+		assert.NotErrorIs(t, err, errNotFound)
+	})
+
+	t.Run("404 は errNotFound で、errHTTP でもある", func(t *testing.T) {
+		t.Parallel()
+		_, c := newFakeGitHub(t, map[string]fakeResponse{})
+		err := c.do(context.Background(), http.MethodGet, "/x", nil, nil)
+		require.ErrorIs(t, err, errNotFound)
+		require.ErrorIs(t, err, errHTTP)
+		assert.Contains(t, err.Error(), "GET /x: 404 ")
+	})
+
+	t.Run("403 は errNotFound にならない", func(t *testing.T) {
+		t.Parallel()
+		_, c := newFakeGitHub(t, map[string]fakeResponse{"GET /x": {status: http.StatusForbidden, body: "no"}})
+		err := c.do(context.Background(), http.MethodGet, "/x", nil, nil)
+		require.ErrorIs(t, err, errHTTP)
+		assert.NotErrorIs(t, err, errNotFound)
 	})
 
 	t.Run("JSON でない応答は失敗する", func(t *testing.T) {
@@ -166,10 +185,30 @@ func Test_githubClient_do(t *testing.T) {
 
 	t.Run("接続できなければ失敗する", func(t *testing.T) {
 		t.Parallel()
-		srv := httptest.NewServer(http.NotFoundHandler())
-		srv.Close()
-		c := githubClient{base: srv.URL, http: http.DefaultClient}
-		require.ErrorIs(t, c.do(context.Background(), http.MethodGet, "/x", nil, nil), errRequest)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}))
+		t.Cleanup(srv.Close)
+		c := githubClient{base: srv.URL, http: srv.Client()}
+		err := c.do(context.Background(), http.MethodGet, "/x", nil, nil)
+		require.ErrorIs(t, err, errRequest)
+		assert.Contains(t, err.Error(), `Get "`+srv.URL)
+	})
+
+	t.Run("2xx 以外でも本文を読み切れなければ、状態ではなく読み取りの失敗にする", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "short")
+		}))
+		t.Cleanup(srv.Close)
+		c := githubClient{base: srv.URL, http: srv.Client()}
+		err := c.do(context.Background(), http.MethodGet, "/x", nil, nil)
+		require.ErrorIs(t, err, errRequest)
+		assert.NotErrorIs(t, err, errHTTP)
 	})
 
 	t.Run("応答の本文を読み切れなければ失敗する", func(t *testing.T) {
@@ -204,14 +243,14 @@ func Test_fetchLive(t *testing.T) {
 	t.Run("ruleset と environment をまとめて読む", func(t *testing.T) {
 		t.Parallel()
 		f, c := newFakeGitHub(t, map[string]fakeResponse{
-			rulesetListPath(1):          ok(`[{"id": 7, "name": "bp", "source_type": "Repository"}]`),
+			rulesetListPath(1):          ok(`[{"id": 7, "name": "bp", "source_type": "Repository"}, {"id": 8, "name": "zz", "source_type": "Repository"}]`),
 			"GET /repos/o/r/rulesets/7": ok(`{"name": "bp"}`),
 			envListPath(1):              ok(`{"total_count": 1, "environments": [{"name": "copilot", "protection_rules": [], "can_admins_bypass": true, "deployment_branch_policy": null}]}`),
 		})
-		got, err := fetchLive(context.Background(), c, repo, "bp")
+		got, err := fetchLive(context.Background(), c, repo, []string{"bp"})
 		require.NoError(t, err)
-		assert.Equal(t, int64(7), got.RulesetID)
-		assert.Equal(t, map[string]any{"name": "bp"}, got.Ruleset)
+		assert.Equal(t, map[string]liveRuleset{"bp": {ID: 7, Body: map[string]any{"name": "bp"}}}, got.Rulesets)
+		assert.Equal(t, []string{"zz"}, got.UndeclaredRulesets)
 		require.Contains(t, got.Envs, "copilot")
 		assert.Empty(t, f.writes())
 	})
@@ -219,26 +258,127 @@ func Test_fetchLive(t *testing.T) {
 	t.Run("ruleset を読めなければ失敗する", func(t *testing.T) {
 		t.Parallel()
 		_, c := newFakeGitHub(t, map[string]fakeResponse{})
-		_, err := fetchLive(context.Background(), c, repo, "bp")
+		_, err := fetchLive(context.Background(), c, repo, []string{"bp"})
 		require.ErrorIs(t, err, errHTTP)
+	})
+
+	t.Run("ruleset の宣言が0件なら、何も問わずに失敗する", func(t *testing.T) {
+		t.Parallel()
+		f, c := newFakeGitHub(t, map[string]fakeResponse{})
+		_, err := fetchLive(context.Background(), c, repo, nil)
+		require.ErrorIs(t, err, errNoRulesets)
+		assert.Empty(t, f.requests)
 	})
 
 	t.Run("environment を読めなければ失敗する", func(t *testing.T) {
 		t.Parallel()
 		_, c := newFakeGitHub(t, map[string]fakeResponse{rulesetListPath(1): ok(`[]`)})
-		_, err := fetchLive(context.Background(), c, repo, "bp")
+		_, err := fetchLive(context.Background(), c, repo, []string{"bp"})
 		require.ErrorIs(t, err, errHTTP)
 		assert.Contains(t, err.Error(), "GET /repos/o/r/environments")
 	})
 }
 
-func Test_fetchRuleset(t *testing.T) {
+func Test_vulnerabilityReportingPath(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "/repos/o/r/private-vulnerability-reporting", vulnerabilityReportingPath("o/r"))
+}
+
+func Test_fetchVulnerabilityReporting(t *testing.T) {
+	t.Parallel()
+
+	pvrGet := "GET /repos/o/r/private-vulnerability-reporting"
+
+	readCases := []struct {
+		name    string
+		enabled string
+		want    liveVulnerabilityReporting
+	}{
+		{"公開のリポジトリで有効なら、それを返す", `{"enabled": true}`, liveVulnerabilityReporting{Public: true, Enabled: true}},
+		{"公開のリポジトリで無効なら、それを返す", `{"enabled": false}`, liveVulnerabilityReporting{Public: true, Enabled: false}},
+	}
+	for _, tc := range readCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, c := newFakeGitHub(t, map[string]fakeResponse{
+				"GET /repos/o/r": ok(`{"visibility": "public"}`),
+				pvrGet:           ok(tc.enabled),
+			})
+			got, err := fetchVulnerabilityReporting(context.Background(), c, repo)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.Empty(t, f.writes())
+		})
+	}
+
+	for _, visibility := range []string{"private", "internal"} {
+		t.Run(visibility+" のリポジトリでは PVR を問わない", func(t *testing.T) {
+			t.Parallel()
+			f, c := newFakeGitHub(t, map[string]fakeResponse{"GET /repos/o/r": ok(`{"visibility": "` + visibility + `"}`)})
+			got, err := fetchVulnerabilityReporting(context.Background(), c, repo)
+			require.NoError(t, err)
+			assert.Equal(t, liveVulnerabilityReporting{}, got)
+			require.Len(t, f.requests, 1)
+			assert.Equal(t, "/repos/o/r", f.requests[0].target)
+		})
+	}
+
+	visibilityCases := []struct {
+		name string
+		body string
+	}{
+		{"visibility が無ければ失敗する", `{}`},
+		{"visibility が未知の値なら失敗する", `{"visibility": "secret"}`},
+	}
+	for _, tc := range visibilityCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, c := newFakeGitHub(t, map[string]fakeResponse{"GET /repos/o/r": ok(tc.body)})
+			_, err := fetchVulnerabilityReporting(context.Background(), c, repo)
+			require.ErrorIs(t, err, errUnexpectedResponse)
+			assert.Len(t, f.requests, 1)
+		})
+	}
+
+	t.Run("リポジトリを読めなければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, c := newFakeGitHub(t, map[string]fakeResponse{})
+		_, err := fetchVulnerabilityReporting(context.Background(), c, repo)
+		require.ErrorIs(t, err, errHTTP)
+	})
+
+	// 403 は権限の不足のほかに rate limit や SAML でも返る。どれも突合の対象外に丸めない。
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity} {
+		t.Run(fmt.Sprintf("PVR の GET が %d なら失敗する", status), func(t *testing.T) {
+			t.Parallel()
+			_, c := newFakeGitHub(t, map[string]fakeResponse{
+				"GET /repos/o/r": ok(`{"visibility": "public"}`),
+				pvrGet:           {status: status, body: `{"message": "x"}`},
+			})
+			_, err := fetchVulnerabilityReporting(context.Background(), c, repo)
+			require.ErrorIs(t, err, errHTTP)
+		})
+	}
+
+	t.Run("PVR の応答に enabled が無ければ失敗する", func(t *testing.T) {
+		t.Parallel()
+		_, c := newFakeGitHub(t, map[string]fakeResponse{
+			"GET /repos/o/r": ok(`{"visibility": "public"}`),
+			pvrGet:           ok(`{}`),
+		})
+		_, err := fetchVulnerabilityReporting(context.Background(), c, repo)
+		require.ErrorIs(t, err, errUnexpectedResponse)
+	})
+}
+
+func Test_fetchRulesets(t *testing.T) {
 	t.Parallel()
 
 	full := make([]string, 0, perPage)
 	for i := range perPage {
-		full = append(full, fmt.Sprintf(`{"id": %d, "name": "other%d", "source_type": "Repository"}`, i+100, i))
+		full = append(full, fmt.Sprintf(`{"id": %d, "name": "other%d", "source_type": "Organization"}`, i+100, i))
 	}
+	bp := []string{"bp"}
 
 	t.Run("2ページ目まで読んで同名の ruleset を見つける", func(t *testing.T) {
 		t.Parallel()
@@ -247,10 +387,45 @@ func Test_fetchRuleset(t *testing.T) {
 			rulesetListPath(2):          ok(`[{"id": 7, "name": "bp", "source_type": "Repository"}]`),
 			"GET /repos/o/r/rulesets/7": ok(`{"name": "bp", "rules": []}`),
 		})
-		got, id, err := fetchRuleset(context.Background(), c, repo, "bp")
+		got, undeclared, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.NoError(t, err)
-		assert.Equal(t, int64(7), id)
-		assert.Equal(t, "bp", got["name"])
+		require.Contains(t, got, "bp")
+		assert.Equal(t, int64(7), got["bp"].ID)
+		assert.Equal(t, "bp", got["bp"].Body["name"])
+		assert.Empty(t, undeclared)
+	})
+
+	t.Run("宣言の名前ごとに本体を読み、実在しない名前は持たない", func(t *testing.T) {
+		t.Parallel()
+		f, c := newFakeGitHub(t, map[string]fakeResponse{
+			rulesetListPath(1):          ok(`[{"id": 8, "name": "b", "source_type": "Repository"}, {"id": 7, "name": "a", "source_type": "Repository"}]`),
+			"GET /repos/o/r/rulesets/7": ok(`{"name": "a"}`),
+			"GET /repos/o/r/rulesets/8": ok(`{"name": "b"}`),
+		})
+		got, undeclared, err := fetchRulesets(context.Background(), c, repo, []string{"a", "b", "c"})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]liveRuleset{"a": {ID: 7, Body: map[string]any{"name": "a"}}, "b": {ID: 8, Body: map[string]any{"name": "b"}}}, got)
+		assert.Empty(t, undeclared)
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("宣言に無い名前のリポジトリの ruleset を、重複を除いて昇順で返す", func(t *testing.T) {
+		t.Parallel()
+		_, c := newFakeGitHub(t, map[string]fakeResponse{
+			rulesetListPath(1): ok(`[{"id": 1, "name": "zz", "source_type": "Repository"}, {"id": 2, "name": "aa", "source_type": "Repository"}, {"id": 3, "name": "zz", "source_type": "Repository"}, {"id": 4, "name": "org", "source_type": "Organization"}]`),
+		})
+		got, undeclared, err := fetchRulesets(context.Background(), c, repo, bp)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, []string{"aa", "zz"}, undeclared)
+	})
+
+	t.Run("宣言の名前が0件なら、何も問わずに失敗する", func(t *testing.T) {
+		t.Parallel()
+		f, c := newFakeGitHub(t, map[string]fakeResponse{})
+		_, _, err := fetchRulesets(context.Background(), c, repo, []string{})
+		require.ErrorIs(t, err, errNoRulesets)
+		assert.Empty(t, f.requests)
 	})
 
 	t.Run("ちょうど100件のページの次が空なら、そこで終える", func(t *testing.T) {
@@ -259,9 +434,9 @@ func Test_fetchRuleset(t *testing.T) {
 			rulesetListPath(1): ok("[" + strings.Join(full, ",") + "]"),
 			rulesetListPath(2): ok(`[]`),
 		})
-		got, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		got, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.NoError(t, err)
-		assert.Nil(t, got)
+		assert.Empty(t, got)
 		assert.Len(t, f.requests, 2)
 	})
 
@@ -270,7 +445,7 @@ func Test_fetchRuleset(t *testing.T) {
 		f, c := newFakeGitHub(t, map[string]fakeResponse{
 			rulesetListPath(1): ok("[" + strings.Join(full[:perPage-1], ",") + "]"),
 		})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.NoError(t, err)
 		assert.Len(t, f.requests, 1)
 	})
@@ -282,8 +457,20 @@ func Test_fetchRuleset(t *testing.T) {
 			rulesetListPath(1): ok("[" + strings.Join(page1, ",") + "]"),
 			rulesetListPath(2): ok(`[{"id": 8, "name": "bp", "source_type": "Repository"}]`),
 		})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.ErrorIs(t, err, errAmbiguousRuleset)
+	})
+
+	t.Run("2つ目の宣言の名前が同名2件でも、どの本体も読まずに失敗する", func(t *testing.T) {
+		t.Parallel()
+		f, c := newFakeGitHub(t, map[string]fakeResponse{
+			rulesetListPath(1):          ok(`[{"id": 7, "name": "a", "source_type": "Repository"}, {"id": 8, "name": "b", "source_type": "Repository"}, {"id": 9, "name": "b", "source_type": "Repository"}]`),
+			"GET /repos/o/r/rulesets/7": ok(`{"name": "a"}`),
+		})
+		_, _, err := fetchRulesets(context.Background(), c, repo, []string{"a", "b"})
+		require.ErrorIs(t, err, errAmbiguousRuleset)
+		assert.ErrorContains(t, err, "b: 2 件")
+		assert.Len(t, f.requests, 1)
 	})
 
 	t.Run("本体が null なら、無いとは扱わずに失敗する", func(t *testing.T) {
@@ -292,19 +479,19 @@ func Test_fetchRuleset(t *testing.T) {
 			rulesetListPath(1):          ok(`[{"id": 7, "name": "bp", "source_type": "Repository"}]`),
 			"GET /repos/o/r/rulesets/7": ok(`null`),
 		})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.ErrorIs(t, err, errUnexpectedResponse)
 	})
 
-	t.Run("組織から継いだ同名の ruleset は数えない", func(t *testing.T) {
+	t.Run("組織から継いだ同名の ruleset は数えず、宣言に無い名前にも数えない", func(t *testing.T) {
 		t.Parallel()
 		_, c := newFakeGitHub(t, map[string]fakeResponse{
 			rulesetListPath(1): ok(`[{"id": 7, "name": "bp", "source_type": "Organization"}]`),
 		})
-		got, id, err := fetchRuleset(context.Background(), c, repo, "bp")
+		got, undeclared, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.NoError(t, err)
-		assert.Nil(t, got)
-		assert.Zero(t, id)
+		assert.Empty(t, got)
+		assert.Empty(t, undeclared)
 	})
 
 	t.Run("source_type の無い要素があれば失敗する", func(t *testing.T) {
@@ -312,7 +499,7 @@ func Test_fetchRuleset(t *testing.T) {
 		_, c := newFakeGitHub(t, map[string]fakeResponse{
 			rulesetListPath(1): ok(`[{"id": 7, "name": "bp"}]`),
 		})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.ErrorIs(t, err, errUnexpectedResponse)
 	})
 
@@ -321,14 +508,14 @@ func Test_fetchRuleset(t *testing.T) {
 		_, c := newFakeGitHub(t, map[string]fakeResponse{
 			rulesetListPath(1): ok(`[{"id": 7, "name": "bp", "source_type": "Repository"}, {"id": 8, "name": "bp", "source_type": "Repository"}]`),
 		})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.ErrorIs(t, err, errAmbiguousRuleset)
 	})
 
 	t.Run("一覧を読めなければ失敗する", func(t *testing.T) {
 		t.Parallel()
 		_, c := newFakeGitHub(t, map[string]fakeResponse{rulesetListPath(1): {status: http.StatusInternalServerError}})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.ErrorIs(t, err, errHTTP)
 	})
 
@@ -337,7 +524,7 @@ func Test_fetchRuleset(t *testing.T) {
 		_, c := newFakeGitHub(t, map[string]fakeResponse{
 			rulesetListPath(1): ok(`[{"id": 7, "name": "bp", "source_type": "Repository"}]`),
 		})
-		_, _, err := fetchRuleset(context.Background(), c, repo, "bp")
+		_, _, err := fetchRulesets(context.Background(), c, repo, bp)
 		require.ErrorIs(t, err, errHTTP)
 	})
 }

@@ -1,28 +1,16 @@
 name: Dependency Review
 
-# Blocks a PR before merge when it introduces a dependency with a known vulnerability. Scoped to
-# the files that can change the dependency graph: the Go module under `scripts/` and the GitHub
-# Actions referenced by `uses:` under `.github/`.
-# Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
+# Blocks a PR before merge when it introduces a dependency with a known vulnerability.
 on:
-  pull_request:
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   dependency-review:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The action diffs the base ref against the head ref, so it only has the
-    # required context on a pull request. Skip it on workflow_dispatch instead
-    # of letting the run fail.
-    if: github.event_name == 'pull_request'
     permissions:
       contents: read
       # Required by comment-summary-in-pr.
@@ -30,6 +18,56 @@ jobs:
 
     steps:
       - name: Harden the runner
+        id: harden-runner
+        continue-on-error: true
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
+        with:
+          egress-policy: block
+          dns-policy: allowed-domains-only
+          enable-sudo: false
+          allowed-ips: |
+            127.0.0.100
+          allowed-domains: |
+            api.github.com
+            github.com
+            codeload.github.com
+            objects.githubusercontent.com
+            raw.githubusercontent.com
+            release-assets.githubusercontent.com
+            *.actions.githubusercontent.com
+            productionresultssa30.blob.core.windows.net
+            productionresultssa31.blob.core.windows.net
+            productionresultssa32.blob.core.windows.net
+            api.deps.dev
+            api.securityscorecards.dev
+      - name: Prepare to retry hardening the runner
+        if: steps.harden-runner.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          sudo -n true 2>/dev/null || { echo "::warning::sudo is unavailable; skipping the preparation"; exit 0; }
+          sudo timeout --kill-after=5 20 apt-get update || echo "::warning::apt-get update did not finish; keeping the current index"
+          list=/etc/apt/apt-mirrors.txt
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          grep -qs "mirror+file:$list" "$sources" || echo "::warning::apt does not read $list; the fallback mirror has no effect"
+          if grep -qsE '^[^#]*azure\.archive\.ubuntu\.com' "$list"; then
+            fallback=http://us-east-1.ec2.archive.ubuntu.com/ubuntu/
+          else
+            fallback=http://azure.archive.ubuntu.com/ubuntu/
+          fi
+          if [ -n "$(tail -c1 "$list" 2>/dev/null)" ]; then echo | sudo tee -a "$list" >/dev/null || echo "::warning::could not end the apt mirror list with a newline"; fi
+          printf '%s\tpriority:0\n' "$fallback" | sudo tee -a "$list" >/dev/null || echo "::warning::could not add the fallback apt mirror"
+          for wait in 0 10 15 20; do
+            sleep "$wait"
+            if curl --fail --silent --show-error --location --max-time 8 https://github.com/bullfrogsec/agent/releases/download/v0.11.2/agent-amd64.tar.gz | gzip --test; then
+              exit 0
+            fi
+          done
+          echo "::warning::the agent download source did not respond; retrying anyway"
+          exit 1
+      - name: Harden the runner (retry)
+        id: harden-runner-retry
+        if: steps.harden-runner.outcome != 'success'
         uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
         with:
           egress-policy: block

@@ -10,7 +10,7 @@
 
 | ターゲット | ベースイメージ | 担当範囲 |
 | --- | --- | --- |
-| `go_tools_builder` | `golang:*-bookworm` | mise を導入し、`mise.toml` が宣言する道具をビルドする段 |
+| `go_tools_builder` | `golang:*-bookworm` | 版と照合値を固定した mise 本体を導入し、`mise.toml` が宣言する道具をビルドする段。mise 本体の版と照合値は `make pin-mise-resolve` が `mise.toml` の `min_version` から書く写しである |
 | `go_tools` | `golang:*-bookworm` | ビルド済みの道具だけを持つ提供段。mise 本体と install のキャッシュを残さない |
 | `node_tools_builder` | `node:*-alpine` | pnpm を照合して導入し、道具を lockfile どおりに入れる段 |
 | `node_tools` | `node:*-alpine` | 入れた道具だけを持つ提供段。pnpm と curl を残さない |
@@ -29,7 +29,7 @@
 
 | 段 | 道具 |
 | --- | --- |
-| `go_tools` | `terraform` を除く mise 管理の道具 —— `tflint` / `trivy` / `gitleaks` / `trufflehog` / `typos` / `editorconfig-checker` / `zizmor` / `conftest` / `actionlint` / `shellcheck` / `hadolint` / `golangci-lint` / `govulncheck` / `lefthook` |
+| `go_tools` | `terraform` を除く mise 管理の道具 —— `tflint` / `trivy` / `gitleaks` / `trufflehog` / `typos` / `editorconfig-checker` / `zizmor` / `conftest` / `opa` / `actionlint` / `shellcheck` / `hadolint` / `golangci-lint` / `govulncheck` / `lefthook` |
 | `node_tools` | `markdownlint-cli2` / `@commitlint/cli` |
 
 **`terraform` はここに居ない。** 人と CI が最も頻繁に叩く単一の静的バイナリであり、資格情報の
@@ -90,7 +90,7 @@ lockfile の推移的な依存の脆弱性のうち、修正版が無く許容�
 
 ```sh
 make md-lint                    # RUNNER_MODE=container（既定）—— コンテナで実行
-make md-lint RUNNER_MODE=host   # ホストの mise が入れたもので実行
+make md-lint RUNNER_MODE=host   # ホストで実行。npm の道具はこの lockfile から docker/tools/node へ入れる
 ```
 
 検査の定義は `.makefiles/` が1箇所で持ち、実行環境の差は前置きだけで表す。**同じ検査に対して
@@ -102,5 +102,6 @@ make md-lint RUNNER_MODE=host   # ホストの mise が入れたもので実行
 2. `Dockerfile` の当該段が、その道具を含む形になっているかを確かめる。
 3. 供給網のクールダウンが掛かる（`make tool-cooldown-gate`）。公開直後の版は窓に入る。
 
-GitHub API を未認証で叩くとこの install 群は 60 req/hour の制限に当たり 403 になる。トークンは
+この install 群は `MISE_LOCKED` で `mise.lock` の取得元と照合値からだけ入れ、版と取得元を GitHub API に
+問い合わせない（ADR-0503 決定2）。lock に無い道具と宣言と違う版は入れずに落ちる。トークンを渡すときは
 build 引数ではなく secret で渡す（ADR-0503 決定12）—— build 引数はイメージの履歴に残る。

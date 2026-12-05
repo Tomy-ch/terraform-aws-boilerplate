@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,18 +32,23 @@ var (
 	errJobNoRoot       = xerrors.New("type の宛先を許すジョブが、どの root にも名指されていません")
 	errSymlink         = xerrors.New("Terraform の設定に symlink があります")
 	errRegionUnknown   = xerrors.New("root の aws の provider の region をリテラルとして読めません")
-	errRegionMismatch  = xerrors.New("type の宛先の region が、root の aws の provider の region にありません")
+	errRegionMismatch  = xerrors.New("type を置く region に、その region の宛先がありません")
+	errHostUnplaced    = xerrors.New("type の宛先の region に、どの root もその type を置きません")
+	errBlockRegion     = xerrors.New("ブロックの region 引数が region の形のリテラルではありません")
 	// errRegionNotOne は aws の provider の region が 2 つ以上の root のエラー。resource がどの provider を
 	// 使うかを読まないので、region ごとの宛先の過不足を判定できない。
 	errRegionNotOne = xerrors.New("root の aws の provider の region が 1 つではありません")
-	// errBlockCount は、解析で数えたブロックと字面で数えたブロックの件数が食い違う場合のエラー（ADR-0702 決定15）。
-	errBlockCount = xerrors.New("Terraform のブロックの件数が字面と解析で一致しません")
+	errBlockCount   = xerrors.New("Terraform のブロックの件数が字面と解析で一致しません")
+	// errNoReferenceRoots は usecase の reference の root が 1 件も無いエラー。
+	errNoReferenceRoots = xerrors.New("usecases/*/reference の root が 1 件もありません")
+	// errReferenceMissing は reference の root を持たない usecase のエラー（ADR-0401 決定11）。持たない usecase は、
+	// region の解決の事前の検査から黙って外れる。
+	errReferenceMissing = xerrors.New("reference の root を持たない usecase があります")
 )
 
-// typeBlocks は provider の型をラベルの先頭に持つブロック。
 var typeBlocks = map[string]bool{"resource": true, "data": true, "ephemeral": true, "action": true}
 
-// blockLineRe は型を持つブロックと module の開始行。check の中の data を数えるため字下げを許す。
+// blockLineRe は check の中の data を数えるため、字下げを許す。
 var blockLineRe = regexp.MustCompile(`(?m)^[ \t]*(?:resource|data|ephemeral|action|module)[ \t]+"`)
 
 // regionLabelRe は AWS の region の形。regionSuffixRe は宛先のラベルの末尾にある region で、
@@ -52,15 +58,34 @@ var (
 	regionSuffixRe = regexp.MustCompile(`(?:^|-)([a-z]{2}(?:-[a-z]+)+-[0-9]+)$`)
 )
 
-// checkEndpoints は各 root が module を辿って使う resource / data source の型を集め、型が呼ぶ宛先が、
-// その root で Terraform を実行するジョブ（ran が plan / apply の入口を呼ぶと言うジョブ）の許可リストに
-// あることを確かめる。lock の解除の入口だけを呼ぶジョブには型の宛先を求めない。欠けたときの症状は
-// .github/workflows/README.md の「ランナーの封じ込め」節が持つ。
+// globalEndpoints は、名前に region を含むが、AWS がその region に固定した global のサービスの宛先。
+// provider の region に依らずこの宛先を呼ぶので、region の突き合わせから外す。
+var globalEndpoints = map[string]bool{
+	"organizations.us-east-1.amazonaws.com": true,
+	"ce.us-east-1.amazonaws.com":            true,
+	"account.us-east-1.amazonaws.com":       true,
+}
+
+// typeRegions は型ごとの、その型のブロックを置く region の集合。region 引数を持たないブロックは空文字列で
+// 表し、root の aws の provider の region に置かれる。
+type typeRegions map[string]map[string]bool
+
+// typeUse は root が使う 1 つの type の宛先と、その type に当たる型のブロックを置く region の集合。
+type typeUse struct {
+	hosts   []string
+	regions map[string]bool
+}
+
+// checkEndpoints は各 root が module を辿って使う resource / data source の型を集め、その root で型が呼ぶ宛先が、
+// その root で Terraform を実行するジョブ（ran が plan / apply / lock を残す入口を呼ぶと言うジョブ）の許可リストに
+// あることを確かめる。呼ぶ宛先の決め方は checkRegions が持つ。lock の解除の入口だけを呼ぶジョブには型の宛先を求めない。
+// 欠けたときの症状は .github/workflows/README.md の「ランナーの封じ込め」節が持つ。
 func (s *ssot) checkEndpoints(repo string, ran map[string]rootRuns) error {
 	if len(s.rootOrder) == 0 {
 		return errNoRoots
 	}
 	used := map[string]bool{}
+	called := map[string]bool{}
 	for _, name := range s.rootOrder {
 		r := s.roots[name]
 		if len(r.jobs) == 0 {
@@ -74,20 +99,39 @@ func (s *ssot) checkEndpoints(repo string, ran map[string]rootRuns) error {
 		if err != nil {
 			return xerrors.Wrap(err, "root "+name)
 		}
-		var hosts []string
-		for _, t := range types {
+		uses := map[string]typeUse{}
+		for _, t := range sortedKeys(types) {
 			prefix, ok := s.matchType(t)
 			if !ok {
 				return xerrors.Wrap(errTypeUnmapped, fmt.Sprintf("root %s: %s（%s へ type を追加してください）", name, t, ssotFile))
 			}
 			used[prefix] = true
-			if err := s.requireHosts(runners, s.types[prefix].hosts); err != nil {
-				return xerrors.Wrap(err, fmt.Sprintf("root %s: %s", name, t))
+			u, ok := uses[prefix]
+			if !ok {
+				u = typeUse{hosts: s.types[prefix].hosts, regions: map[string]bool{}}
+				uses[prefix] = u
 			}
-			hosts = append(hosts, s.types[prefix].hosts...)
+			maps.Copy(u.regions, types[t])
 		}
-		if err := checkRegions(repo, dirs, hosts); err != nil {
+		hosts, err := checkRegions(repo, dirs, uses)
+		if err != nil {
 			return xerrors.Wrap(err, "root "+name)
+		}
+		for _, prefix := range sortedKeys(hosts) {
+			if err := s.requireHosts(runners, hosts[prefix]); err != nil {
+				return xerrors.Wrap(err, fmt.Sprintf("root %s: %s", name, prefix))
+			}
+			for _, h := range hosts[prefix] {
+				called[prefix+" "+h] = true
+			}
+		}
+	}
+	// どの root も呼ばない宛先を、許可リストに残さない。
+	for _, name := range s.typeOrder {
+		for _, h := range s.types[name].hosts {
+			if used[name] && !called[name+" "+h] {
+				return xerrors.Wrap(errHostUnplaced, fmt.Sprintf("%s: %s（%s の該当の宛先を削除してください）", name, h, ssotFile))
+			}
 		}
 	}
 	var orphans []string
@@ -100,6 +144,38 @@ func (s *ssot) checkEndpoints(repo string, ran map[string]rootRuns) error {
 		return xerrors.Wrap(errTypeOrphan, strings.Join(orphans, ", ")+"（"+ssotFile+" の該当エントリを削除してください）")
 	}
 	return s.requireRoots()
+}
+
+// checkReferenceRegions は usecase の reference の root を辿り、どのブロックの region も読めることを確かめる。宛先は
+// 求めない（ADR-0702 決定20）。
+func checkReferenceRegions(repo string) error {
+	dirs, err := filepath.Glob(filepath.Join(repo, "usecases", "*", "reference"))
+	if err != nil {
+		return xerrors.Wrap(err, "glob reference")
+	}
+	if len(dirs) == 0 {
+		return errNoReferenceRoots
+	}
+	usecases, err := filepath.Glob(filepath.Join(repo, "usecases", "*", "*.tf"))
+	if err != nil {
+		return xerrors.Wrap(err, "glob usecases")
+	}
+	has := map[string]bool{}
+	for _, d := range dirs {
+		has[filepath.Dir(d)] = true
+	}
+	for _, f := range usecases {
+		if u := filepath.Dir(f); !has[u] {
+			return xerrors.Wrap(errReferenceMissing, filepath.ToSlash(relTo(repo, u)))
+		}
+	}
+	for _, d := range dirs {
+		rel := filepath.ToSlash(filepath.Join("usecases", filepath.Base(filepath.Dir(d)), "reference"))
+		if _, _, err := collectTypes(repo, rel); err != nil {
+			return xerrors.Wrap(err, "reference "+rel)
+		}
+	}
+	return nil
 }
 
 // requireRoots は、いずれかの type の宛先を許すジョブが、どれかの root に名指されていることを見る。
@@ -130,7 +206,6 @@ func (s *ssot) requireRoots() error {
 	return nil
 }
 
-// matchType は型 t に当たる type のうち、最も長いものを返す。
 func (s *ssot) matchType(t string) (string, bool) {
 	best := ""
 	for _, name := range s.typeOrder {
@@ -172,25 +247,30 @@ func (s *ssot) requireHosts(jobs, hosts []string) error {
 	return nil
 }
 
-// collectTypes は root から相対パスの module を辿り、使われる resource / data source の型と、読んだ
-// ディレクトリを整列して返す。読み取りは repo の中に閉じる。型が 1 件も無い root は拒む（ADR-0702 決定13）。
-func collectTypes(repo, root string) ([]string, []string, error) {
+// collectTypes は root から相対パスの module を辿り、使われる resource / data source の型とそれを置く region、
+// 読んだディレクトリを整列して返す。読み取りは repo の中に閉じる。型が 1 件も無い root は拒む（ADR-0702 決定13）。
+func collectTypes(repo, root string) (typeRegions, []string, error) {
 	r, err := os.OpenRoot(repo)
 	if err != nil {
 		return nil, nil, xerrors.Wrap(err, "open "+repo)
 	}
 	defer func() { _ = r.Close() }()
-	found, visited := map[string]bool{}, map[string]bool{}
-	if err := walkModule(r, root, found, visited); err != nil {
+	w := newWalker(r, root)
+	found, visited := typeRegions{}, map[string]bool{}
+	rootMod, err := w.load(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := w.walk(&scope{mod: rootMod}, found, visited, map[string]bool{}); err != nil {
 		return nil, nil, err
 	}
 	if len(found) == 0 {
 		return nil, nil, errNoTypes
 	}
-	return sortedKeys(found), sortedKeys(visited), nil
+	return found, sortedKeys(visited), nil
 }
 
-func sortedKeys(m map[string]bool) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)
@@ -199,34 +279,62 @@ func sortedKeys(m map[string]bool) []string {
 	return keys
 }
 
-// checkRegions は hosts のうち region を含む宛先の region が、dirs の aws の provider のただ 1 つの region と
-// 一致することを見る。region を含む宛先が無ければ provider を読まない。
-func checkRegions(repo string, dirs, hosts []string) error {
-	var regional []string
-	for _, h := range hosts {
-		if hostRegion(h) != "" {
-			regional = append(regional, h)
+// checkRegions は root が使う type ごとに、type を置くどの region にもその region の宛先があることを確かめ、
+// その root で type が呼ぶ宛先を返す。返すのは、region を持たない宛先、AWS が region を固定した global の宛先、
+// type を置く region の宛先である。type を置かない region の宛先は、別の root が呼ぶので、ここでは返さない。
+// region 引数を持たないブロックは dirs の aws の provider のただ 1 つの region に置かれる。provider は、その region が
+// 要る type があるときだけ読む。
+func checkRegions(repo string, dirs []string, uses map[string]typeUse) (map[string][]string, error) {
+	provider := ""
+	called := map[string][]string{}
+	for _, name := range sortedKeys(uses) {
+		u := uses[name]
+		hosts := map[string]string{}
+		for _, h := range u.hosts {
+			if r := hostRegion(h); r != "" && !globalEndpoints[h] {
+				hosts[h] = r
+			}
+		}
+		if len(hosts) == 0 {
+			called[name] = u.hosts
+			continue
+		}
+		placed := map[string]bool{}
+		for r := range u.regions {
+			if r == "" {
+				if provider == "" {
+					regions, err := providerRegions(repo, dirs)
+					if err != nil {
+						return nil, err
+					}
+					if len(regions) != 1 {
+						return nil, xerrors.Wrap(errRegionNotOne, strings.Join(regions, ", "))
+					}
+					provider = regions[0]
+				}
+				r = provider
+			}
+			placed[r] = true
+		}
+		declared := map[string]bool{}
+		for _, h := range u.hosts {
+			r, regional := hosts[h]
+			if !regional || placed[r] {
+				called[name] = append(called[name], h)
+			}
+			if regional {
+				declared[r] = true
+			}
+		}
+		for _, r := range sortedKeys(placed) {
+			if !declared[r] {
+				return nil, xerrors.Wrap(errRegionMismatch, fmt.Sprintf("%s: %s の宛先がありません（宛先の region: %s）", name, r, strings.Join(sortedKeys(declared), ", ")))
+			}
 		}
 	}
-	if len(regional) == 0 {
-		return nil
-	}
-	regions, err := providerRegions(repo, dirs)
-	if err != nil {
-		return err
-	}
-	if len(regions) != 1 {
-		return xerrors.Wrap(errRegionNotOne, strings.Join(regions, ", "))
-	}
-	for _, h := range regional {
-		if hostRegion(h) != regions[0] {
-			return xerrors.Wrap(errRegionMismatch, fmt.Sprintf("%s（provider: %s）", h, regions[0]))
-		}
-	}
-	return nil
+	return called, nil
 }
 
-// hostRegion は宛先のラベルのうち region の形のものを返す。無ければ空文字列。
 func hostRegion(h string) string {
 	for label := range strings.SplitSeq(h, ".") {
 		if m := regionSuffixRe.FindStringSubmatch(label); m != nil {
@@ -246,14 +354,8 @@ func providerRegions(repo string, dirs []string) ([]string, error) {
 	defer func() { _ = r.Close() }()
 	found := map[string]bool{}
 	for _, dir := range dirs {
-		files, err := fs.Glob(r.FS(), path.Join(dir, "*.tf"))
-		if err != nil {
-			return nil, xerrors.Wrap(err, "glob "+dir)
-		}
-		for _, f := range files {
-			if err := fileRegions(r, f, found); err != nil {
-				return nil, xerrors.Wrap(err, f)
-			}
+		if err := dirRegions(r, dir, found); err != nil {
+			return nil, err
 		}
 	}
 	if len(found) == 0 {
@@ -262,7 +364,32 @@ func providerRegions(repo string, dirs []string) ([]string, error) {
 	return sortedKeys(found), nil
 }
 
-// fileRegions は 1 ファイルの aws の provider の region を found へ足す。
+// dirRegions は dir の *.tf にある aws の provider の region を found へ足す。
+func dirRegions(repo *os.Root, dir string, found map[string]bool) error {
+	files, err := fs.Glob(repo.FS(), path.Join(dir, "*.tf"))
+	if err != nil {
+		return xerrors.Wrap(err, "glob "+dir)
+	}
+	for _, f := range files {
+		if err := fileRegions(repo, f, found); err != nil {
+			return xerrors.Wrap(err, f)
+		}
+	}
+	return nil
+}
+
+// fileRegionsIn は dir の *.tf にある aws の provider の region を整列して返す。
+func fileRegionsIn(repo *os.Root, dir string) ([]string, error) {
+	found := map[string]bool{}
+	if err := dirRegions(repo, dir, found); err != nil {
+		return nil, err
+	}
+	if len(found) == 0 {
+		return nil, xerrors.Wrap(errRegionUnknown, dir+": aws の provider がありません")
+	}
+	return sortedKeys(found), nil
+}
+
 func fileRegions(repo *os.Root, file string, found map[string]bool) error {
 	src, err := repo.ReadFile(file)
 	if err != nil {
@@ -285,53 +412,138 @@ func fileRegions(repo *os.Root, file string, found map[string]bool) error {
 		if !ok {
 			return xerrors.Wrap(errRegionUnknown, line+": region がありません")
 		}
-		value, diags := attr.Expr.Value(nil)
-		if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String || !regionLabelRe.MatchString(value.AsString()) {
+		region, ok := regionLiteral(attr)
+		if !ok {
 			return xerrors.Wrap(errRegionUnknown, line+": region が region の形のリテラルではありません")
 		}
-		found[value.AsString()] = true
+		found[region] = true
 	}
 	return nil
 }
 
-// walkModule は dir の *.tf を読み、型を found へ足し、呼ぶ module へ降りる。dir は repo 直下からの
-// スラッシュ区切りのパス。*.tf.json は読まないので、在れば拒む。symlink は宣言した木の外を読ませるので拒む。
-func walkModule(repo *os.Root, dir string, found, visited map[string]bool) error {
-	if visited[dir] {
-		return nil
+func regionLiteral(attr *hclsyntax.Attribute) (string, bool) {
+	value, diags := attr.Expr.Value(nil)
+	if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String || !regionLabelRe.MatchString(value.AsString()) {
+		return "", false
 	}
-	visited[dir] = true
-	if err := rejectSymlink(repo, dir); err != nil {
-		return xerrors.Wrap(err, dir)
+	return value.AsString(), true
+}
+
+type parsedFile struct {
+	name string
+	src  []byte
+	body *hclsyntax.Body
+}
+
+// walker は module のディレクトリを 1 回だけ読み、呼び出しごとに辿る。同じ module を別の引数で呼ぶと、
+// for_each の集合が呼び出しごとに違いうるからである。
+type walker struct {
+	repo   *os.Root
+	files  map[string][]parsedFile
+	mods   map[string]*moduleInfo
+	region regionEvaluator
+}
+
+func newWalker(repo *os.Root, root string) *walker {
+	w := &walker{repo: repo, files: map[string][]parsedFile{}, mods: map[string]*moduleInfo{}}
+	provider := ""
+	w.region = regionEvaluator{
+		load:   w.load,
+		active: map[string]bool{},
+		rootRegion: func() (string, error) {
+			if provider != "" {
+				return provider, nil
+			}
+			regions, err := fileRegionsIn(repo, root)
+			if err != nil {
+				return "", err
+			}
+			if len(regions) != 1 {
+				return "", xerrors.Wrap(errRegionNotOne, strings.Join(regions, ", "))
+			}
+			provider = regions[0]
+			return provider, nil
+		},
 	}
-	jsons, err := fs.Glob(repo.FS(), path.Join(dir, "*.tf.json"))
+	return w
+}
+
+// load は dir の *.tf を読んで解析する。dir は repo 直下からのスラッシュ区切りのパス。*.tf.json は読まないので、
+// 在れば拒む。symlink は宣言した木の外を読ませるので拒む。
+func (w *walker) load(dir string) (*moduleInfo, error) {
+	if m, ok := w.mods[dir]; ok {
+		return m, nil
+	}
+	if !filepath.IsLocal(dir) {
+		return nil, xerrors.Wrap(errModuleSource, dir+"（リポジトリの外を指します）")
+	}
+	if err := rejectSymlink(w.repo, dir); err != nil {
+		return nil, xerrors.Wrap(err, dir)
+	}
+	jsons, err := fs.Glob(w.repo.FS(), path.Join(dir, "*.tf.json"))
 	if err != nil {
-		return xerrors.Wrap(err, "glob "+dir)
+		return nil, xerrors.Wrap(err, "glob "+dir)
 	}
 	if len(jsons) > 0 {
-		return xerrors.Wrap(errTerraformSyntax, jsons[0]+"（*.tf.json は読めません）")
+		return nil, xerrors.Wrap(errTerraformSyntax, jsons[0]+"（*.tf.json は読めません）")
 	}
-	files, err := fs.Glob(repo.FS(), path.Join(dir, "*.tf"))
+	names, err := fs.Glob(w.repo.FS(), path.Join(dir, "*.tf"))
 	if err != nil {
-		return xerrors.Wrap(err, "glob "+dir)
+		return nil, xerrors.Wrap(err, "glob "+dir)
 	}
-	if len(files) == 0 {
-		return xerrors.Wrap(errNoTerraform, dir)
+	if len(names) == 0 {
+		return nil, xerrors.Wrap(errNoTerraform, dir)
 	}
-	for _, f := range files {
-		if err := rejectSymlink(repo, f); err != nil {
-			return xerrors.Wrap(err, f)
+	var files []parsedFile
+	var bodies []*hclsyntax.Body
+	for _, f := range names {
+		if err := rejectSymlink(w.repo, f); err != nil {
+			return nil, xerrors.Wrap(err, f)
 		}
-		sources, err := scanTerraformFile(repo, f, found)
+		src, err := w.repo.ReadFile(f)
 		if err != nil {
-			return xerrors.Wrap(err, f)
+			return nil, xerrors.Wrap(err, f+": read")
 		}
-		for _, src := range sources {
-			next := path.Join(dir, src)
-			if !filepath.IsLocal(next) {
-				return xerrors.Wrap(errModuleSource, f+": "+src+"（リポジトリの外を指します）")
+		parsed, diags := hclsyntax.ParseConfig(src, f, hcl.InitialPos)
+		if diags.HasErrors() {
+			return nil, xerrors.Wrap(errTerraformSyntax, f+": "+diags.Error())
+		}
+		body, ok := parsed.Body.(*hclsyntax.Body)
+		if !ok {
+			return nil, xerrors.Wrap(errTerraformSyntax, f+": 本体を読めません")
+		}
+		files = append(files, parsedFile{name: f, src: src, body: body})
+		bodies = append(bodies, body)
+	}
+	m, err := readModuleInfo(dir, bodies)
+	if err != nil {
+		return nil, err
+	}
+	w.files[dir], w.mods[dir] = files, m
+	return m, nil
+}
+
+// walk は sc の module の型を found へ足し、呼ぶ module へ呼び出しの文脈ごとに降りる。stack は呼び出しの循環を拒む。
+func (w *walker) walk(sc *scope, found typeRegions, visited, stack map[string]bool) error {
+	dir := sc.mod.dir
+	if stack[dir] {
+		return xerrors.Wrap(errModuleSource, dir+"（module の呼び出しが循環しています）")
+	}
+	stack[dir] = true
+	defer delete(stack, dir)
+	visited[dir] = true
+	for _, f := range w.files[dir] {
+		calls, err := w.scanFile(f, sc, found)
+		if err != nil {
+			return xerrors.Wrap(err, f.name)
+		}
+		for _, name := range calls {
+			call := sc.mod.calls[name]
+			child, err := w.load(path.Join(dir, call.source))
+			if err != nil {
+				return xerrors.Wrap(err, f.name)
 			}
-			if err := walkModule(repo, next, found, visited); err != nil {
+			if err := w.walk(&scope{mod: child, args: call.args, caller: sc}, found, visited, stack); err != nil {
 				return err
 			}
 		}
@@ -360,27 +572,15 @@ func rejectSymlink(repo *os.Root, name string) error {
 	return nil
 }
 
-// scanTerraformFile は 1 ファイルの resource / data / ephemeral / action の型（check の中の data を含む）を
-// found へ足し、module の source を返す。解析で数えたブロックを字面の件数と突き合わせる。
-func scanTerraformFile(repo *os.Root, file string, found map[string]bool) ([]string, error) {
-	src, err := repo.ReadFile(file)
-	if err != nil {
-		return nil, xerrors.Wrap(err, "read")
-	}
-	parsed, diags := hclsyntax.ParseConfig(src, file, hcl.InitialPos)
-	if diags.HasErrors() {
-		return nil, xerrors.Wrap(errTerraformSyntax, diags.Error())
-	}
-	body, ok := parsed.Body.(*hclsyntax.Body)
-	if !ok {
-		return nil, xerrors.Wrap(errTerraformSyntax, "本体を読めません")
-	}
-	var sources []string
+// scanFile は 1 ファイルの resource / data / ephemeral / action の型（check の中の data を含む）を found へ足し、
+// module の呼び出しの名前を返す。解析で数えたブロックを字面の件数と突き合わせる。
+func (w *walker) scanFile(f parsedFile, sc *scope, found typeRegions) ([]string, error) {
+	var calls []string
 	counted := 0
-	for _, b := range body.Blocks {
+	for _, b := range f.body.Blocks {
 		switch {
 		case typeBlocks[b.Type]:
-			if err := addType(b, found); err != nil {
+			if err := w.addType(b, sc, found); err != nil {
 				return nil, err
 			}
 			counted++
@@ -389,33 +589,84 @@ func scanTerraformFile(repo *os.Root, file string, found map[string]bool) ([]str
 				if nested.Type != "data" {
 					continue
 				}
-				if err := addType(nested, found); err != nil {
+				if err := w.addType(nested, sc, found); err != nil {
 					return nil, err
 				}
 				counted++
 			}
 		case b.Type == "module":
-			source, err := moduleSource(b.Body)
-			if err != nil {
-				return nil, xerrors.Wrap(err, fmt.Sprintf("%d 行目: module %q", b.TypeRange.Start.Line, strings.Join(b.Labels, ".")))
+			if len(b.Labels) != 1 || sc.mod.calls[b.Labels[0]] == nil {
+				return nil, xerrors.Wrap(errModuleSource, fmt.Sprintf("%d 行目: module %q", b.TypeRange.Start.Line, strings.Join(b.Labels, ".")))
 			}
-			sources = append(sources, source)
+			calls = append(calls, b.Labels[0])
 			counted++
 		}
 	}
-	if lines := len(blockLineRe.FindAllIndex(src, -1)); lines != counted {
+	if lines := len(blockLineRe.FindAllIndex(f.src, -1)); lines != counted {
 		return nil, xerrors.Wrap(errBlockCount, fmt.Sprintf("解析 %d 件 / 字面 %d 件", counted, lines))
 	}
-	return sources, nil
+	return calls, nil
 }
 
-// addType は型を持つブロックのラベルの先頭を found へ足す。
-func addType(b *hclsyntax.Block, found map[string]bool) error {
+// addType は型を持つブロックのラベルの先頭と、ブロックを置く region を found へ足す。region は region 引数の
+// リテラルで、無ければ空文字列。`region = each.key` だけは、for_each を解いた集合の各 region とする。
+func (w *walker) addType(b *hclsyntax.Block, sc *scope, found typeRegions) error {
 	if len(b.Labels) != 2 {
 		return xerrors.Wrap(errTerraformSyntax, fmt.Sprintf("%d 行目: %s のラベルが 2 つではありません", b.TypeRange.Start.Line, b.Type))
 	}
-	found[b.Labels[0]] = true
+	at := fmt.Sprintf("%d 行目: %s.%s", b.TypeRange.Start.Line, b.Labels[0], b.Labels[1])
+	attr, ok, err := regionAttribute(b)
+	if err != nil {
+		return xerrors.Wrap(err, at)
+	}
+	regions := []string{""}
+	switch {
+	case ok && isEachKey(attr.Expr):
+		if regions, err = w.region.forEachRegions(b, sc); err != nil {
+			return xerrors.Wrap(err, at)
+		}
+	case ok:
+		region, literal := regionLiteral(attr)
+		if !literal {
+			return xerrors.Wrap(errBlockRegion, at)
+		}
+		regions = []string{region}
+	}
+	if found[b.Labels[0]] == nil {
+		found[b.Labels[0]] = map[string]bool{}
+	}
+	for _, r := range regions {
+		found[b.Labels[0]][r] = true
+	}
 	return nil
+}
+
+// regionAttribute はブロックの region 引数を返す。action は引数を config ブロックの中に持つので、config の外の
+// region、2 つ以上の config、dynamic の config は、置く region を読めない形として拒む。
+func regionAttribute(b *hclsyntax.Block) (*hclsyntax.Attribute, bool, error) {
+	if b.Type != "action" {
+		attr, ok := b.Body.Attributes["region"]
+		return attr, ok, nil
+	}
+	if _, ok := b.Body.Attributes["region"]; ok {
+		return nil, false, xerrors.Wrap(errBlockRegion, "action の region が config の外にあります")
+	}
+	var config *hclsyntax.Block
+	for _, nested := range b.Body.Blocks {
+		switch {
+		case nested.Type == "dynamic" && len(nested.Labels) == 1 && nested.Labels[0] == "config":
+			return nil, false, xerrors.Wrap(errBlockRegion, "action の config が dynamic です")
+		case nested.Type == "config" && config != nil:
+			return nil, false, xerrors.Wrap(errBlockRegion, "action の config が 2 つ以上あります")
+		case nested.Type == "config":
+			config = nested
+		}
+	}
+	if config == nil {
+		return nil, false, nil
+	}
+	attr, ok := config.Body.Attributes["region"]
+	return attr, ok, nil
 }
 
 // moduleSource は module の source を、`./` か `../` で始まるリテラルの文字列として読む。

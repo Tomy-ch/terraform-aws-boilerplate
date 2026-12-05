@@ -11,9 +11,9 @@
 
 TOOL_COOLDOWN_ENV = GITHUB_TOKEN="$${GITHUB_TOKEN:-$$(gh auth token 2>/dev/null)}"
 
-.PHONY: tool-cooldown-gate ## 宣言の差分で追加/更新したツールが cooldown を満たすか検査（違反で fail）
+.PHONY: tool-cooldown-gate ## 宣言の差分で追加/更新したツールと provider が cooldown を満たすか検査（違反で fail。バイパスの違反は、この差分が足したか変えたものだけ）
 tool-cooldown-gate:
-	@test -n "$(BASE)" || { echo "❌ BASE が要ります: make tool-cooldown-gate BASE=origin/release/vX.Y.0"; exit 1; }
+	@test -n "$(BASE)" || { echo "❌ BASE が要ります: make tool-cooldown-gate BASE=origin/<make -s base-branch の出力>"; exit 1; }
 	@$(TOOL_COOLDOWN_ENV) $(call RUN_SCRIPT_HOST,tool-cooldown,gate --base=$(BASE) $(COOLDOWN_REPORT))
 
 .PHONY: tool-cooldown-audit ## 宣言全件の cooldown 状況を棚卸し（警告のみ・ゲートしない）
@@ -28,6 +28,6 @@ tool-cooldown-outdated:
 	@$(TOOL_COOLDOWN_ENV) $(call RUN_SCRIPT_HOST,tool-cooldown,outdated $(if $(OUT),--summary-out=$(OUT),))
 
 .PHONY: tool-cooldown-check ## 宣言を読めるかだけを検査（上流に問い合わせない）
-## tf-lint が tflint --init の前に呼ぶ。読めない記述と許さない取得元は、取得より前にここで止まる。
+## tf-lint が TFLint を起動する前に呼ぶ。読めない記述と許さない取得元は、そこで止まる。
 tool-cooldown-check:
 	@$(call RUN_SCRIPT,tool-cooldown,check)

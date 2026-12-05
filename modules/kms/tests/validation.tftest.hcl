@@ -13,7 +13,7 @@ mock_provider "aws" {
 variables {
   name = "tabp-admin-tfstate"
   users = {
-    roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write" }]
+    roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
   }
 }
 
@@ -80,7 +80,7 @@ run "users_rejects_unknown_via" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "sns", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "sqs", access = "read-write" }]
     }
   }
 
@@ -92,7 +92,7 @@ run "users_rejects_user_arn" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:user/bootstrap", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::123456789012:user/bootstrap", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
     }
   }
 
@@ -104,7 +104,7 @@ run "users_rejects_wildcard_arn" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/*", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/*", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
     }
   }
 
@@ -116,7 +116,7 @@ run "users_rejects_account_root" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:root", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::123456789012:root", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
     }
   }
 
@@ -129,8 +129,8 @@ run "users_rejects_duplicate_role" {
   variables {
     users = {
       roles = [
-        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write" },
-        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write" },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
       ]
     }
   }
@@ -155,7 +155,7 @@ run "users_rejects_role_arn_without_name" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
     }
   }
 
@@ -262,7 +262,7 @@ run "users_rejects_other_account_role" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::210987654321:role/r", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::210987654321:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
     }
   }
 
@@ -274,14 +274,13 @@ run "users_rejects_other_partition_role" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws-cn:iam::123456789012:role/r", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws-cn:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
     }
   }
 
   expect_failures = [aws_kms_key_policy.this]
 }
 
-# 57 個の 501 文字の名前と 196 文字の名前で、文書がちょうど 32768 文字になる。
 run "policy_accepts_32768_characters" {
   command = plan
 
@@ -345,16 +344,287 @@ run "users_rejects_read_without_objects" {
   expect_failures = [var.users]
 }
 
-run "users_rejects_objects_on_read_write" {
+run "users_rejects_read_write_without_objects" {
   command = plan
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::bkt/k"] }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write" }]
     }
   }
 
   expect_failures = [var.users]
+}
+
+run "users_accepts_read_write_objects_only" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate"] }]
+    }
+  }
+}
+
+run "users_accepts_read_write_prefixes" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = [
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/",
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/a/b.c/",
+      ] }]
+    }
+  }
+}
+
+run "users_accepts_read_write_bucket_wide_prefix" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+}
+
+run "users_rejects_malformed_object_prefix" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = [
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr",
+      ] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_asterisk" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/p?/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_policy_variable" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/$${aws:username}/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_dollar" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/a$b/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_brace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/a{b}/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_empty_segment" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr//"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefix_with_leading_slash" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an//"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_bucket_arn_as_object_prefix" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_object_prefix" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = [
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/",
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/",
+      ] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+# read の object は事前に決まるので、接頭辞を受けない。
+run "users_rejects_object_prefixes_on_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{
+        arn             = "arn:aws:iam::123456789012:role/r"
+        via             = "s3"
+        access          = "read"
+        objects         = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"]
+        object_prefixes = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/pr/"]
+      }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefixes_on_sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t"], object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_objects_on_ecr_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "ecr", access = "grant", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_prefixes_on_ecr_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "ecr", access = "grant", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_ecr_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "ecr", access = "grant" }]
+    }
+  }
+}
+
+run "users_rejects_object_prefix_in_other_partition" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws-cn:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_object_prefix_in_other_account_namespace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_object_prefix_in_global_namespace_bucket" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan/pr/"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_read_write_object_outside_namespace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
 }
 
 run "users_rejects_bucket_arn_as_object" {
@@ -417,14 +687,27 @@ run "users_rejects_duplicate_object" {
   expect_failures = [var.users]
 }
 
-run "users_rejects_same_role_with_other_access" {
+run "users_accepts_same_role_with_read_and_read_write" {
   command = plan
 
   variables {
     users = {
       roles = [
-        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write" },
-        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::bkt/k"] },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"] },
+      ]
+    }
+  }
+}
+
+run "users_rejects_duplicate_role_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/a"] },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/b"] },
       ]
     }
   }
@@ -437,9 +720,829 @@ run "users_rejects_object_in_other_partition" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws-cn:s3:::bkt/k"] }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws-cn:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"] }]
     }
   }
 
   expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_object_in_global_namespace_bucket" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_object_in_other_account_namespace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_object_in_other_region_namespace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-us-east-1-an/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_object_without_an_suffix" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_namespace_suffix_without_separator" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate123456789012-ap-northeast-1-an/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_namespace_suffix_inside_bucket_name" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an-x/k"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_namespace_suffix_only_in_key" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate/x-123456789012-ap-northeast-1-an"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_one_object_outside_namespace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/a", "arn:aws:s3:::tabp-admin-tfstate/b"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_accepts_object_in_own_namespace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"] }]
+    }
+  }
+}
+
+run "users_accepts_sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["tabp-dev-ops-notification"] }]
+    }
+  }
+}
+
+run "users_rejects_sns_role_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read", topics = ["t"], objects = ["arn:aws:s3:::bkt/k"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sns_role_without_topics" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-trail"] }]
+    }
+  }
+}
+
+run "users_rejects_logs_role_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read", log_groups = ["g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_logs_role_without_log_groups" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_groups_on_sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t"], log_groups = ["g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_arn_on_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["arn:aws:logs:ap-northeast-1:123456789012:log-group:g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["*"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["a?b"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_empty_log_group_on_logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [""] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_log_group_513_chars" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [format("/%0512d", 0)] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_log_group_512_chars" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = [format("/%0511d", 0)] }]
+    }
+  }
+}
+
+run "users_rejects_duplicate_log_groups" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/trail", via = "logs", access = "read-write", log_groups = ["g", "g"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_topics_on_s3_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "s3", access = "read-write", topics = ["t"], object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_fifo_topic" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t.fifo"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_topic_arn" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["arn:aws:sns:ap-northeast-1:123456789012:t"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_topic_with_asterisk" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t*"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_256_character_topic" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = [format("%0256d", 0)] }]
+    }
+  }
+}
+
+run "users_rejects_257_character_topic" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = [format("%0257d", 0)] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_topic" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["t", "t"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_only_sns_service" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "tabp-dev-ops-notification", publishers = ["cloudwatch"] }] }
+    }
+  }
+}
+
+run "users_rejects_sns_service_without_publishers" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t", publishers = [] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_unknown_sns_publisher" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t", publishers = ["ses"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_sns_service_topic" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t", publishers = ["events"] }, { topic = "t", publishers = ["budgets"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sns_service_fifo_topic" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t.fifo", publishers = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sns_service_topic_arn" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "arn:aws:sns:ap-northeast-1:123456789012:t", publishers = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["a"] },
+        { arn = "arn:aws:iam::123456789012:role/heartbeat", via = "sns", access = "read-write", topics = ["b"] },
+      ]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_empty_sns_services_only" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sns_service_null_publishers" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t", publishers = null }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sns_publisher_wrong_case" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t", publishers = ["Events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sns_topic_trailing_newline" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "t\n", publishers = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_256_character_sns_service_topic" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = format("%0256d", 0), publishers = ["events"] }] }
+    }
+  }
+}
+
+run "users_rejects_257_character_sns_service_topic" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = format("%0257d", 0), publishers = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_cloudtrail_only" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org"] } }
+  }
+}
+
+run "users_accepts_config_only" {
+  command = plan
+
+  variables {
+    users = { services = { config = ["111111111111"] } }
+  }
+}
+
+run "users_rejects_cloudtrail_wildcard" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_cloudtrail_non_trail_arn" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:eventdatastore/abc"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_cloudtrail_short_name" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/ab"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_cloudtrail" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = [
+      "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org",
+      "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org",
+    ] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_other_partition_cloudtrail" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws-cn:cloudtrail:cn-north-1:111111111111:trail/tabp-org"] } }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_config_non_account" {
+  command = plan
+
+  variables {
+    users = { services = { config = ["1111"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_config_wildcard" {
+  command = plan
+
+  variables {
+    users = { services = { config = ["*"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_config" {
+  command = plan
+
+  variables {
+    users = { services = { config = ["111111111111", "111111111111"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_three_character_trail_name" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/abc"] } }
+  }
+}
+
+run "users_accepts_128_character_trail_name" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaz"] } }
+  }
+}
+
+run "users_rejects_129_character_trail_name" {
+  command = plan
+
+  variables {
+    users = { services = { cloudtrail = ["arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaazx"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_grant_via_s3" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "grant" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_read_write_via_ecr" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "ecr", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_object_with_policy_variable" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/$${aws:username}"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_read_write_object_with_dollar" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/a$b"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_read_write_object_with_brace" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/a{b}"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_object_with_other_punctuation" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/a-b_c.d/e:f=g"] }]
+    }
+  }
+}
+
+run "users_rejects_same_role_read_write_split" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/k"] },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
+      ]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "describe_key_accounts_accepts_other_accounts" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["111111111111", "222222222222"]
+  }
+}
+
+run "describe_key_accounts_rejects_own_account" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["111111111111", "123456789012"]
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "describe_key_accounts_rejects_non_account" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["1111"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "describe_key_accounts_rejects_root_arn" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["arn:aws:iam::111111111111:root"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "describe_key_accounts_rejects_wildcard" {
+  command = plan
+
+  variables {
+    describe_key_accounts = ["*"]
+  }
+
+  expect_failures = [var.describe_key_accounts]
+}
+
+run "users_rejects_describe_key_accounts_only" {
+  command = plan
+
+  variables {
+    users                 = {}
+    describe_key_accounts = ["111111111111"]
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_object_prefixes_on_replication_read" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+}
+
+run "users_rejects_replication_without_objects" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read-write" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_grant_on_replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "grant", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_topics_on_replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3-replication", access = "read", topics = ["t"], object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
 }

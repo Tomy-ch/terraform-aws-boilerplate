@@ -12,20 +12,21 @@
 
 ## 現在の状態
 
-**Terraform の実装は、bootstrap のユースケースの `state-backend` と `deployment-identity`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/` だけである。** ユースケースはどちらも bootstrap の段1-4 の分だけを持ち、`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/` を呼ぶユースケースは無い。そのほかに存在するのは、決定（`docs/adr/`）と、それを守るための機構である。
+**Terraform の実装は、bootstrap のユースケースの `state-backend` と `deployment-identity`、ユースケースの `finops` と `network-foundation`、公開の Hosted Zone の `dns-zone`、組織の証跡を保管する `audit-evidence`、通知の `ops-notification`、常駐層のユースケースの `image-registry`、アカウントとリージョンの安全側の設定の `account-baseline`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/`・`modules/sns/`・`modules/vpc/`・`modules/default-regions/` だけである。** `state-backend` と `deployment-identity` はどちらも bootstrap の段1-4 の分だけを持ち、`modules/s3/`・`modules/kms/` は `state-backend` が呼び、`modules/kms/`・`modules/log-group/`・`modules/vpc/` は `network-foundation` が呼び、`modules/kms/`・`modules/vended-log-group/` は `audit-evidence` が、`modules/kms/`・`modules/sns/` は `ops-notification` が、`modules/kms/` は `image-registry` が呼ぶ。`modules/default-regions/` は `account-baseline` と `deployment-identity` が呼ぶ。`audit-evidence` は log-archive の workload root が、`finops` と `account-baseline` は管理・security・log-archive の workload root が呼び、`network-foundation`・`dns-zone`・`image-registry` を呼ぶ env は無い。そのほかに存在するのは、決定（`docs/adr/`）と、それを守るための機構である。
 
 | 区分 | 状態 |
 | --- | --- |
 | `docs/adr/` | repository-wide の Accepted ADR。一覧は `docs/adr/README.md` が持ち、`make adr-lint` が構造と相互参照を検査する |
-| `.github/workflows/` | CI の定義。必須検査の一覧は `.github/settings/branch-protection.json` が持つ |
+| `.github/workflows/` | CI の定義。必須検査は `.github/settings/rulesets/` と `.github/settings/checks.json` が持つ |
 | `.makefiles/` | 検査の定義。`RUNNER_MODE` でホストとコンテナを切り替える |
 | `scripts/` | リポジトリ運用機構（Go）。ゲートそのものをテストで固定する |
 | `docker/` | 道具を提供するイメージ。版の出所は `mise.toml` だけ |
 | `conftest/` | Conftest の Rego と宣言。`plan/` が Policy Test（[`conftest/plan/README.md`](conftest/plan/README.md)） |
-| `modules/` | 一般 module の `s3/`・`kms/`・`log-group/`・`vended-log-group/` だけ |
-| `usecases/` | `state-backend/` と `deployment-identity/` だけ（bootstrap の段1-4 の分） |
-| `env/` | 管理アカウントの identity root の `admin/identity/` だけ |
-| Terraform 側の検査 | fmt / validate / TFLint / `terraform test` / Policy Test（Conftest、入力は plan）と、Conftest によるインフラ内コードの検出（入力は HCL のソース）は `make`・pre-commit・CI に配線済み。HCL のソースの検査のうち層検査は未配線 |
+| `modules/` | 一般 module の `s3/`・`kms/`・`log-group/`・`vended-log-group/`・`sns/`・`vpc/` だけ |
+| `usecases/` | `state-backend/` と `deployment-identity/`（bootstrap の段1-4 の分）と、各アカウントの workload root（`admin/`・`security/`・`log-archive/`）が呼ぶ `ops-notification/` と、管理・security・log-archive の workload root が呼ぶ `finops/` と `account-baseline/` と、log-archive の workload root が呼ぶ `audit-evidence/` と、security の workload root が呼ぶ `security-tooling/` と、`network-foundation/`・`dns-zone/`・`image-registry/`（どの root からも呼ばれない）だけ |
+| `env/` | 管理アカウントと、メンバーアカウントの `security`・`log-archive` の、identity root（`<env>/identity/`）と workload root（`<env>/`）と、`dev`・`stg`・`prd` の identity root だけ |
+| `providers/` | provider の版の正本（`providers.toml` と、そこから作る `.terraform.lock.hcl`）。root の lock はその写し（[`providers/README.md`](providers/README.md)） |
+| Terraform 側の検査 | fmt / validate / TFLint / `terraform test` / Policy Test（Conftest、入力は plan）と、Conftest によるインフラ内コードの検出・resource の作成の順序の検査・層の規則の検査・root の構成と backend 設定の不変条件の検査（入力は HCL のソースから作る JSON）は `make`・pre-commit・CI に配線済み |
 
 ## 使い方
 
@@ -33,11 +34,11 @@
 （[ADR-0503](docs/adr/0503-tool-execution-form.md) 決定1）。
 
 ```sh
-mise install                 # ホストへ道具を導入する（mise.toml の全エントリ）
-make host-tools-install      # うち、手元での実行がホストのものだけ（terraform / AWS CLI）
+mise install                 # ホストへ道具を導入する（mise.toml の全エントリ。npm: の道具は除く）
+make host-tools-install      # うち、手元での実行がホストのものだけ（terraform / AWS CLI / pnpm）
 make help                    # 検査とターゲットの一覧
 make md-lint                 # 既定は RUNNER_MODE=container（docker compose 経由）
-make md-lint RUNNER_MODE=host  # ホストの mise が入れたもので実行する
+make md-lint RUNNER_MODE=host  # ホストで実行する（npm の道具は起動のたびに lockfile から入れる）
 ```
 
 同じ検査に対して実行環境ごとの定義は作らない。定義は `.makefiles/` が1箇所で持ち、実行環境の差は
@@ -56,7 +57,7 @@ make md-lint RUNNER_MODE=host  # ホストの mise が入れたもので実行�
 ## このリポジトリから派生する
 
 ```sh
-make setup-repo    # タグ・ブランチ・ラベル・ルールセット・environment を初期化する
+make setup-repo    # タグ・ブランチ・ラベル・ルールセット・environment・Private Vulnerability Reporting を初期化する
 ```
 
 **取り消しの効かない操作を含む**（タグの一括削除、デフォルトブランチの移動）。実行前に

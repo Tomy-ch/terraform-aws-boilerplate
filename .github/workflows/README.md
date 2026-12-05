@@ -10,80 +10,197 @@ CI の workflow 定義。Pull Request を止めるゲート、供給網のクー
 
 | 群 | いつ走るか | 何をするか |
 | --- | --- | --- |
-| Pull Request のゲート | すべての Pull Request | lint / テスト / 宣言と実体のずれで merge を止める |
-| 供給網のクールダウン | Pull Request と週次 | 公開直後のバージョンの採用を窓で止め、バイパスの期限を回収する |
-| 走査 | Pull Request と週次 | 秘密・誤設定・依存の脆弱性・workflow 自身の穴を報告する |
-| リポジトリの衛生 | すべての Pull Request | 綴りと `.editorconfig` の宣言とのずれで merge を止める |
-| 供給網の衛生の報告 | 週次と既定ブランチへの push | OpenSSF Scorecard の所見を code scanning へ送る。何も止めない |
-| apply | デプロイブランチ `admin` への push | 管理アカウントの identity root を apply する。失敗を通知し、失敗を戻す revert のブランチを用意する |
+| Pull Request の gate | 線と env を持たないデプロイブランチ宛の Pull Request | `pr-gate.yaml` が、その Pull Request で走るべき検査を呼び、lint / テスト / 宣言と実体のずれで merge を止める |
+| 線の検証 | 線への push | `line-verify.yaml` が、木だけで決まる検査を path で絞らずにすべて走らせる。デプロイブランチへの昇格はその成功を待つ |
+| デプロイブランチへの経路 | env を持つデプロイブランチ宛の Pull Request | `deploy-gate.yaml` が、デプロイブランチへ入る commit の出所と、env の plan を報告する |
+| 供給網のクールダウン | Pull Request（gate が呼ぶ）と週次 | 公開直後のバージョンの採用を窓で止め、バイパスの期限を回収する |
+| 走査 | Pull Request（gate が呼ぶ）と週次（`<x>-schedule.yaml`） | 秘密・誤設定・依存の脆弱性・workflow 自身の穴を報告する |
+| リポジトリの衛生 | Pull Request（gate が呼ぶ） | 綴りと `.editorconfig` の宣言とのずれで merge を止める |
+| 供給網の衛生の報告 | 週次と既定ブランチ（線のどれか）への push | OpenSSF Scorecard の所見を code scanning へ送る。何も止めない |
+| 上流の報告 | 週次と手動 | 宣言より新しい版や、手で写した一覧と上流とのずれを issue へ書く。何も止めない |
+| apply | env を持つデプロイブランチへの push | その env のアカウントの identity root と workload root を、この順に apply する。失敗を通知し、失敗を戻す revert のブランチを用意する |
 | lock の解除 | 人が手動で起動する | apply の job の timeout を超えて残った state の lock を外す |
-| リリース昇格のゲート | `develop`・`staging`・`production` 宛の Pull Request | 修正版の無い脆弱性も含めて落とす |
+| lock を残す | 人が手動で起動する | lock の解除を障害の前に試すために、apply と同じ role で state の lock を取り、外さずに残す |
+| drift の検出 | 毎日と手動 | env ごとのアカウントの identity root と workload root を、デプロイブランチの先頭の木で plan し、drift を issue と通知に残す。適用しない |
+| リリース昇格のゲート | デプロイブランチ宛の Pull Request | 修正版の無い脆弱性も含めて落とす |
 
-apply の起動条件（`on.push.branches`）は、[`branches.json`](../settings/branches.json) の `deploy` から
-`make repo-settings-apply` が生成する。走査の workflow とリリース昇格のゲートは、ブランチの名前を字面で持ち、
-デプロイブランチ `admin` を含まない。`admin` への push と `admin` 宛の Pull Request の push は走査されない（#204）。
+ブランチの名前は [`branches.json`](../settings/branches.json) から `make repo-settings-apply` が生成し、
+`repo-settings-check` がずれを落とす。apply の起動条件（`on.push.branches`）は、job の `environment:` の env の
+デプロイブランチ1つになる。ほかの workflow は、生成する行の末尾に印 `# branch-set: <集合>` を置く。
 
-## 必須検査はすべての Pull Request で報告される
+| 集合 | 展開 | 置ける行 |
+| --- | --- | --- |
+| `ruleset` | デプロイブランチと各線（`<接頭辞>**`）。ruleset が保護する集合と同じ | `branches:` |
+| `deploy` | デプロイブランチ | `branches:`、`contains(fromJSON('[...]'), <ref>)` を持つ `if:` |
+| `lines` | 各線（`<接頭辞>**`） | `branches:`、`(startsWith(<ref>, '<接頭辞>') \|\| ...)` を持つ `if:` |
+| `gate` | env を持たないデプロイブランチと各線（`<接頭辞>**`）。線の ruleset（`lines`）の対象と同じ | `branches:` |
+| `deploy-env` | env を持つデプロイブランチ。その ruleset（`deploy-<branch>`）の対象を合わせたものと同じ | `branches:` |
 
-[`branch-protection.json`](../settings/branch-protection.json) が名指しする context は、merge の前に
-**報告されなければならない。** GitHub は報告の無い check を「該当しない」とは読まず、待ち続ける ——
-その Pull Request は恒久的に merge 可能にならない。
+印の無い `branches:` / `branches-ignore:` の一覧（apply の workflow のものを除く）と、ブランチの名前か ref を値に持つ
+値（`github` と `inputs` の下の値と、それを関数や演算で加工した値）を式の中で作った文字列と比べる式（印の行で生成した
+項を除く）と、式として読めない式は、`repo-settings-check` が落とす。見分ける規則は検査が持つ（[`scripts/README.md`](../../scripts/README.md)
+の `repo-settings/` の行）。`env:` や step・job の出力へ移した値の比較と、シェルの中の比較は見ない。
 
-したがって、必須 context を報告する workflow は `pull_request` の起動を**一切絞らない。**
-`paths:` も `branches:` も、そこでは「run が起きるかどうか」を決めてしまい、起きなかった run は
-何も報告しない。
+## Pull Request の gate
 
-起動条件は代わりに job の `if:` に置く。GitHub はそこでは逆の結論を出す ——
-**`if:` で skip された job は `skipped` を報告し、required check はそれを成功として数える。**
-path で絞る workflow は [`dorny/paths-filter`](https://github.com/dorny/paths-filter) を使う
-`changes` job で条件を計算し、報告する job をその出力でゲートする。リリース昇格のゲートは
-`github.base_ref` を `if:` で直接読む —— 条件がブランチ名であり、ファイル一覧を要さない。
+線と env を持たないデプロイブランチ（印 `# branch-set: gate`）宛の Pull Request の検査は、`pr-gate.yaml` が1つの run で呼び、job `gate` が1つの context で
+判定する（ADR-0603 決定17・18）。線と env を持たないデプロイブランチの ruleset（`lines`）が required とするのは
+`gate` だけである。どの検査をどの path で走らせるかは [`checks.json`](../settings/checks.json) が持つ（キーの意味は
+[`.github/settings/README.md`](../settings/README.md) の「checks.json」）。判定は `scripts/ci-gate` が持つ。
 
-`repo-settings.yaml` の `deploy-source-check` は、対象かどうかを job の中で決める。デプロイブランチ宛でない
-Pull Request では「対象外」と出力して成功する（ADR-0603 決定31-32）。判定は base に依るので、`repo-settings.yaml` は
-`pull_request` の `edited`（base の付け替えを含む）でも走り直す。付け替える前の「対象外」の成功が、付け替えた後の
-デプロイブランチ宛の Pull Request を通さない。この job は Pull Request の base の
-commit を checkout し（`ref: github.event.pull_request.base.sha`、`fetch-depth: 0`）、そこにある宣言と
-`scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を書き換えられない。job の定義そのものは
-Pull Request の側のもので、書き換えうる。`repo-settings.yaml` と `scripts/repo-settings/` は code owner の
-対象に置く（ADR-0603 の保証しないこと）。
+- **走らせる条件は gate だけが持つ。** job `changes`（`make ci-changes`）が、宣言と Pull Request の差分（base と
+  head の merge-base から head まで）から走るべき検査を決め、検査ごとの job `call-<name>` がそれに当たるものだけを
+  reusable workflow として呼ぶ。呼ばれる workflow は `workflow_call` で起動し、走らせるかどうかを自分で決めない
+- **宣言は base の commit から読む。** `changes` と `gate` は、`checks.json` と `branches.json` を Pull Request の
+  base の commit の木から読み、両方に在る検査を base の値で判定する。Pull Request の木で判定すると、その Pull Request
+  が宣言を1行変えるだけで自分の検査を省ける
+- **検査の増減だけは Pull Request の木の宣言から読む。** Pull Request の木の `checks.json` にだけ在る検査（足した
+  検査）は、その値で走らせて判定し、`needs` に在ることを求める。base にだけ在る検査（外した検査）はその Pull Request
+  では判定せず、`needs` に無くてよく、表に「宣言から外した」と載せる。どちらの宣言にも無い `call-<name>` が `needs` に
+  在れば失敗する。外したことは宣言の差分に現れ、code owner の review が受け止める（ADR-0603 の保証しないこと）
+- **gate は走るべき検査を決め直す。** job `gate`（`make ci-gate`）は、走るべき検査を `changes` と同じ規則で決め直し、
+  `changes` の出力と照らす。走るべき検査の `success` と、走るべきでない検査の `skipped` か `success` だけを合格とし、
+  `changes` が成功しなかったこと、`needs` の job の集合が宣言と食い違うことも失敗とする。`required` が `false` の
+  検査は判定の表に載せるが、合否に数えない。合否に数える検査が1件も無ければ失敗する。表は job summary に全件を出す
+- **`changes` が成功しなければ、検査は省かれない。** `call-<name>` の `if:` は
+  `!cancelled() && (needs.changes.result != 'success' || ...)` で、判定に届かなかった `changes` は検査を呼ばせる。
+  そのとき gate は失敗する
+- **gate は取り消されても判定を報告する。** job `gate` の `if:` は `always()` で、取り消された run では失敗を報告する
+- **`edited` でも起動する。** 判定は base に依るので、base の付け替えで走り直す。title だけの編集を job の `if:` で飛ばすと、`gate` が skipped（成功と数える）になり失敗した `gate` を上書きできるので、飛ばさない。同じ SHA に `gate` の check が並ぶことは受け入れる（ADR-0603 の保証しないこと）
 
-ゲートは **fail open** で書く。
+### 線の検証
 
-```yaml
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
-```
+`line-verify.yaml` は、線（印 `# branch-set: lines`）への push ごとに、その commit の木に対して、`checks.json` の
+検査のうち `scope` が `tree` で `required` が `true`、`plan_env` を持たないものを path で絞らずにすべて呼ぶ。job
+`line-gate`（`make ci-line-gate`）が1つの context で報告する（ADR-0603 決定37・38）。宣言は push した commit の
+木から読む。
 
-`relevant` はフィルタが判定に到達しなかった場所では空になる（pull_request 以外のイベントで skip
-された、あるいは失敗した）。空は `false` ではないので、仕事は走る。逆に書くと静かに壊れる ——
-skip が誰も稼いでいない緑を必須 context へ渡し、**フィルタが壊れた瞬間こそがそれの起きる瞬間**である。
+- 合格は、呼んだ検査がすべて `success` のときだけである。push 以外のイベントと、線でない ref では失敗する
+- env を持つデプロイブランチの ruleset（`deploy-<branch>`）は `line-gate` を required とし、`gate` を required と
+  しない。昇格の Pull Request の head は線の先頭の commit で、その push の `line-gate` を待つ。線の先頭に
+  ならなかった commit は `line-gate` を持たず、デプロイブランチへ入らない
+- plan は呼ばない。AWS の状態に依って木だけでは決まらず、Pull Request でだけ走る（「plan の job」）
+- `line-verify.yaml` は push だけで起動し、push を path で絞らない。job の id `line-gate` はこの workflow の外に
+  置かない —— skip された job の check は、同じ commit の同じ名前の required の context を成功として満たす
 
-`push` 側の起動は自分の `paths:` を保つ。そちらは context を報告しないので、絞っても何も塞がない。
+### デプロイブランチへの経路
 
-`make required-check-lint` が、すべての必須 context がちょうど1つの job から宣言されていることと、
-その workflow の `pull_request` にフィルタが無いことを見る。**後半がこの行き止まりを閉じている。**
-そして条件が1箇所にしか書かれていないからこそ検査できる。フィルタとその否定へ割ると、不変条件は
-2つの一覧の一致へ移り、それを突き合わせられるものはここに無い。
+`deploy-gate.yaml` は、env を持つデプロイブランチ（印 `# branch-set: deploy-env`）宛の Pull Request で起動し、その
+ruleset（`deploy-<branch>`）が直接 required とする context を、native の job で報告する。reusable workflow の中の
+job の context には caller の名前が前に付き、required の名前と合わない。昇格の Pull Request はコードの検査を
+走らせ直さず、線の検証の `line-gate` を待つ（「線の検証」）。
+
+| job | 報告するもの |
+| --- | --- |
+| `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。base が env を持つデプロイブランチでなければ「対象外」と出力して成功する |
+| `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
+| `plan-<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`plan-<env>-workload`（`<env>` は `security`・`log-archive`） | メンバーアカウントの env の plan（「plan の job」） |
+
+- `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
+  `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
+  書き換えられない。job の定義そのものは Pull Request の側のもので、書き換えうる。`deploy-gate.yaml` と
+  `scripts/repo-settings/` は code owner の対象に置く（ADR-0603 の保証しないこと）
+- 判定は base に依るので、`deploy-gate.yaml` は `pull_request` の `edited`（base の付け替えを含む）でも起動する。
+  env を持つデプロイブランチへ base を付け替えた Pull Request で、付け替えた後の base で判定する。`types` が
+  `opened`・`synchronize`・`reopened`・`edited` を含むことは `make required-check-lint` が見る
+- `call-trivy-release-gate` は `trivy-release-gate.yaml` を条件なしで呼ぶ。起動の `branches:` が base を env を持つ
+  デプロイブランチに限るためである。env を持たないデプロイブランチ宛の Pull Request では、gate が `checks.json` の
+  `bases` に従って呼ぶ
+
+### 直接 required とする context は必ず報告される
+
+ruleset が直接 required とする context は、merge の前に**報告されなければならない。** GitHub は報告の無い check を
+「該当しない」とは読まず、待ち続ける —— その Pull Request は恒久的に merge 可能にならない。そこで、その context を
+報告する workflow の `pull_request` に `paths:` を置かず、`branches:` は印 `# branch-set: <集合>` で `branches.json`
+から生成した一覧に限る（ADR-0603 決定16）。`line-gate` は push で報告する。
+
+`make required-check-lint` が、`rulesets/` の宣言と `checks.json` を入力に次を見る（ADR-0603 決定19・20。規則の
+全体は [`scripts/README.md`](../../scripts/README.md) の `required-check-lint/` の行）。
+
+- 直接 required とする各 context を報告する job がちょうど1つあり、reusable workflow を呼ばず、`name:` を持たず、
+  その workflow が `workflow_call` を持たず、`pull_request` が上の形であること。`branches:` を置くなら、その印の
+  集合は context を required とする ruleset の対象と同じもの（`lines` は `gate`、`deploy-<branch>` は `deploy-env`）
+  であること。`deploy-<branch>` の ruleset が required とする context の workflow は、`pull_request` の `types` に
+  `opened`・`synchronize`・`reopened`・`edited` を持つこと
+- 線の ruleset の required が `gate` の1つだけであること
+- `pr-gate.yaml` と `line-verify.yaml` の `call-<name>` の job の集合が、それぞれが呼ぶべき宣言の検査と両方向で
+  一致し、`gate`・`line-gate` の `needs` がそれらをすべて持ち、`if:` が `always()` であること
+- `gate`・`line-gate`・`changes` の job の steps に、`make ci-gate`・`make ci-line-gate`・`make ci-changes`
+  （`RUNNER_MODE=host`）をそのまま起動する step がちょうど1つあり、その step と job が `continue-on-error` を、
+  step が `if:` を持たず、判定の step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること
+- `call-<name>` の job が `with:` を持たず、`secrets:` は呼ばれる側の `workflow_call.secrets` の名前へ
+  `${{ secrets.<名前> }}` を渡す形に限ること。`pr-gate.yaml` では `needs: changes` と、自分の名前を
+  `contains(fromJSON(needs.changes.outputs.run), '<name>')` で見る決まった形の `if:` を持ち、`line-verify.yaml`
+  では `if:` を持たないこと
+- `checks.json` が名指す workflow が、下の「gate が呼ぶ workflow」の形であること
+- `line-verify.yaml` が push だけで起動し、job の id `gate`・`line-gate` がそれぞれの workflow の外に無く、
+  `call-<name>` の id が required の context と同じ名前でないこと
+- sandbox への apply の context `sandbox-apply` を報告する判定の job が、同じ workflow の apply の job
+  （`make ci-apply-*`）を `needs` に過不足なく持ち、`if:` が `always()` で、`make ci-needs-judge`（`RUNNER_MODE=host`）
+  だけを起動する step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること。同じ workflow に apply の job が
+  無いことも落とす（「sandbox の apply の job」）
+
+### gate が呼ぶ workflow
+
+`checks.json` が名指す workflow は、`pr-gate.yaml`・`line-verify.yaml`・`<x>-schedule.yaml` から `workflow_call` で
+呼ばれる。走らせるかどうかは呼び手が決め、呼ばれた workflow は自身の条件で skip しない（ADR-0603 決定16・17・19）。
+
+- **`pull_request` で起動しない。** Pull Request の検査は gate の run の中で走り、検査ごとの run を持たない。
+  `push`（保護ブランチへの merge の後の code scanning など）と `schedule` の起動は、その workflow 自身が持ってよい
+- **job の `if:` は値がちょうど `always()` のものだけを置ける。** 呼ばれた workflow が job を自身の条件で skip
+  すると、検査しないまま呼び出しが成功で終わる。`always()` は job を走らせる側の条件で、skip を作らない
+  - `sonarcloud.yaml` の `report` がこれを持つ。走査の失敗も Pull Request へ書くためで、イベントは Pull Request へ書く step の `if:` で見る <!-- sample:line -->
+- **concurrency を持たない。** 呼ばれた workflow の concurrency の group は呼び手の `github` で評価されるので、
+  呼び手か、同じ ref のほかの呼び手（線への push の `line-verify.yaml` と、同じ workflow 自身の `push` の起動）と
+  取り消しの group を共有しうる。呼ばれた run の取り消しは呼び手の group が担う。単独の `push`・`schedule` の
+  run は、同じ ref の後の run に取り消されない
+
+形は `make required-check-lint` が見る。
+
+## Terraform を実行する job
 
 ### インフラ内コードの検出への依存
 
 `terraform` を AWS credentials 付きで実行する job は、インフラ内コードの検出の成功に依存させる
 （ADR-0601 決定9、ADR-0103）。`needs:` は workflow をまたげないので、その job を置く workflow の中に
-`make infra-code-gate` を走らせる job を置き、`needs:` で依存する。条件は
-`needs.<id>.result == 'success'` と書き、上の fail open の形を使わない —— fail open で書くと、検出が
-落ちても credentials を伴う job が走る。検出の job は path で絞らない。判定を変える入力（宣言、Rego、
-ADR、code owner の宣言）が広く、skip された required check は成功として数えられるためである。
+`make infra-code-gate` を走らせる job を置き、`needs:` で依存する。job の `if:` を持つなら
+`needs.<id>.result == 'success'` を含め、status の関数（`always()`・`!cancelled()` など）・論理和・否定を置かない
+—— 置くと、検出が落ちても credentials を伴う job が走る。gate が呼ぶ workflow の job は `if:` を持たず、`needs`
+の暗黙の成功の条件で待つ。検出の job は、その workflow の中で path で絞らない。判定を変える入力
+（宣言、Rego、ADR、code owner の宣言）が広いためである。gate が呼ぶ workflow の中の検出は、gate がその workflow を
+呼んだときに走る。
 
 ### plan の job
 
-`terraform-gates.yaml` の `plan-admin-identity` は、environment `admin-plan` の下で OIDC により plan の
-role を assume し（ADR-0602 決定14）、管理アカウントの identity root を plan する。path で絞らない
-—— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える。
+plan の job は、environment `admin-plan` の下で OIDC により plan の role を assume し（ADR-0602 決定14）、管理アカウントの
+identity root と workload root を plan する。置き場は2つある。
+
+| job | 起動 | 判定 |
+| --- | --- | --- |
+| `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | env を持つデプロイブランチ宛の Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
+| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`<env>-workload`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `deploy-gate.yaml` の `plan-<env>-identity`・`plan-<env>-workload` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
+
+線の検証は plan を呼ばない（「線の検証」）。
+
+- **identity root の plan は、立ち上げを閉じる順序も判定する（ADR-0604 決定6）。** 段 `ci-bootstrap-close` が
+  checkout した木の管理アカウントの identity root の `removed` block を読む。メンバーの plan は、その env を手放す
+  `removed` block があれば、変更なしで、取り込んだ module の resource を持つことを求める。管理アカウントの plan は、
+  手放す env のメンバーの plan が gate に数えられることを求める。リリース線へ立ち上げを閉じる Pull Request を
+  merge できるかは、同じ run の `call-terraform-plan-<env>` が決める
 
 - **公開されるログに plan の全文を出さない。** 全文は plan の出力の Bucket へ置き、ログと job summary
-  には終了コード・件数・object の key・SHA-256・版 ID と、Policy の違反の文（resource の address）だけを
-  出す（ADR-0602 決定13、`.makefiles/terraform/operation/ci.mk`）
+  には終了コード・件数・object の key・SHA-256・版 ID と、全文から導いた値のうち許可の文法
+  （`scripts/lib/publicdiag`）に当たるものだけを出す（ADR-0602 決定13、`.makefiles/terraform/operation/ci.mk`）。
+  失敗の診断（AWS の service・operation・error code・拒否された Action、条件の失敗のファイルと行）、変わる
+  resource の address、Policy の違反の規則の ID と件数がそれに当たり、違反の文は全文へ置く。全文は、
+  init・plan・apply の `-json` の stream と、plan の人の読む差分（`terraform show`）を順に持つ。identity root の plan の、CI の role の policy の
+  文書の評価（`scripts/bootstrap-check` の `plan-permissions`）も、区分ごとの件数と期待と違う行の要約だけを出す
+- **失敗の診断は、ログと job summary の診断の行、`make ci-trail`（CloudTrail）の順に読む。** `make ci-trail` は
+  人の手元の入口で、主体は CloudTrail を読むだけの IAM Identity Center の permission set である。permission set が
+  配線されるまでは、CloudTrail を読むだけの IAM user で走らせ、root の資格情報では走らせない
+  （`docs/setup/bootstrap.md` の「CloudTrail で拒否を引く」）
 - **全文は、ログの版 ID で読み、SHA-256 を確かめる。** plan の role は `pr/*`・`branch/*` のどの key にも
   書けるので、版を指定せずに読んだ最新の版は、別の run が書いたものでありうる（ADR-0602 の保証しないこと）。
   `aws s3api get-object --bucket <Bucket> --key <key> --version-id <版 ID> plan.txt` の後、
@@ -96,7 +213,8 @@ role を assume し（ADR-0602 決定14）、管理アカウントの identity r
   （ADR-0602 決定14）。Copilot coding agent の Pull Request は、人が workflow の実行を承認したときだけ走る。
   この承認を省くリポジトリの設定を有効にしないこと（設定を突き合わせる検査は無い）
 - **plan の role を assume した後、plan の前に、apply 系の role の assume が拒否されることを確かめる。**
-  `make ci-assume-denied` が同じ job の OIDC token で apply・apply-identity・unlock-identity の role を assume し、
+  `make ci-assume-denied` が同じ job の OIDC token で、`pull_request` で起動する種別のほかのすべての role
+  （`scripts/lib/cientry` の `DeniedRoles` が登録簿から求める）を assume し、
   すべてが STS の `AccessDenied` でなければ落ちる。資格情報は置かない。plan の job のこの step は skip できず、
   欠ければ `make oidc-job-lint` が落ちる。失敗した assume は run ごとに CloudTrail に残る（session 名は `gha-denied-` で始まる）
 - **リリース線宛の plan は、管理アカウントの今の状態に対する差分である。** 管理アカウントへ当たっているのは
@@ -104,24 +222,33 @@ role を assume し（ADR-0602 決定14）、管理アカウントの identity r
   （ADR-0603 決定13）。その差分は、リリース線の Pull Request が足す変更より大きいことがある
 - job の形（environment、取る role、起動条件、拒否の step、拒否の確認、terraform の経路、`run:` と `env:` に置けるもの）は
   `make oidc-job-lint` が見る。拒否の step の本文はシェルなので字面からは選べず、code owner のレビューが持つ
+- **plan の job を持つ workflow の起動は、`workflow_call` だけか、`deploy-gate.yaml` の `pull_request` だけである。**
+  `id-token: write` を渡して reusable workflow を呼ぶ job（`call-terraform-plan-admin`）は、このリポジトリの
+  `./.github/workflows/` の下の、`workflow_call` だけで起動する workflow を呼び、permissions を `contents: read` と
+  `id-token: write` に限る。呼ばれた側の job は、それ自身として plan の job の規則を受ける（`make oidc-job-lint`）
 
 ### apply の job
 
-`terraform-apply.yaml` の `apply-admin-identity` は、管理アカウント（env `admin`）のデプロイブランチ
-`admin` への push で起動し、environment `admin-apply-identity` の下で OIDC により apply-identity の role を
-assume して（ADR-0602 決定14）、管理アカウントの identity root を apply する。path で絞らない。
+`terraform-apply.yaml` の `apply-admin-identity` と `apply-admin-workload` は、管理アカウント（env `admin`）のデプロイブランチ
+`admin` への push で起動し、OIDC により role を assume して（ADR-0602 決定14）、管理アカウントの root を apply する。
+`apply-admin-identity` は environment `admin-apply-identity` の下で apply-identity の role を取って identity root を、
+`apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
+メンバーアカウントの root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` と `apply-<env>-workload` が、
+env のデプロイブランチへの push で、それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に apply する
+（`<env>` は `security`・`log-archive`。`dev`・`stg`・`prd` は identity root の `apply-<env>-identity` だけを持つ）。デプロイブランチの名前は
+`branches.json` が env に対応づける（`security`・`log-archive` は env と同じ、`dev`・`stg`・`prd` は `develop`・`staging`・`production`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
 
 - **管理アカウントへ apply するのは `admin` だけである**（ADR-0601 決定4）。リリース線（`release/*`）と
   hotfix の線（`hotfix/*`）は変更を集める線で、その push は apply を起動しない。1つの state に複数の
   ブランチが apply すると、遅れたブランチの push が古い構成を apply し直す。environment `admin-apply-identity`
-  の deployment branch policy は `admin` だけを許す
+  と `admin-apply` の deployment branch policy は `admin` だけを許す
 - **変更は昇格で当てる。** 変更はまずリリース線へ merge し、そのリリース線から `admin` への Pull Request を
-  merge すると apply が走る。`admin` 宛の Pull Request でも必須検査と plan が走る。`admin` は Pull Request の
+  merge すると apply が走る。`admin` 宛の Pull Request では `deploy-gate.yaml` の出所の検査と plan が走る。`admin` は Pull Request の
   merge でだけ進む（ruleset）
-- **`admin` へ入れてよい commit は、ブランチ名ではなく到達性で決まる。** required の `deploy-source-check` が、
-  次をすべて満たす Pull Request だけを通す（ADR-0603 決定31）。head のブランチ名は見ない —— 保護パターンに
+- **`admin` へ入れてよい commit は、ブランチ名ではなく到達性で決まる。** `deploy-admin` の ruleset が required とする
+  `deploy-source-check`（`deploy-gate.yaml`）が、次をすべて満たす Pull Request だけを通す（ADR-0603 決定31）。head のブランチ名は見ない —— 保護パターンに
   当たるブランチは書き込み権限で作れるが、デフォルトブランチを変えられるのは管理者だけである
   - デフォルトブランチが `admin` の `from` の線（`release/`）のどれかであり、デプロイブランチ自身でない
   - head の commit が `origin/<デフォルトブランチ>` の祖先である
@@ -129,50 +256,84 @@ assume して（ADR-0602 決定14）、管理アカウントの identity root �
 
   これにより `admin` の木は、常にリリース線でレビューされた commit の木と一致する。feature のブランチと
   hotfix の線からは `admin` へ入れられない
+- **昇格は、線の検証が成功した commit だけを運ぶ。** `deploy-admin` の ruleset は `deploy-source-check`・plan・
+  `line-gate` を required とし（検証の器の env の root が在れば `sandbox-apply` も。「sandbox の apply の job」）、
+  `gate` を required としない。昇格の Pull Request はコードの検査を走らせ直さず、
+  head の commit の `line-gate`（「線の検証」）を待つ（ADR-0601 決定10）
 - **止めるときは、`admin` 宛の Pull Request を merge しない。** 後続の apply は `admin` への merge でだけ起きる
   （ADR-0601 決定19）。デフォルトブランチは動かさない
+- **昇格は開くときに承認し、緑ならすぐ merge する。** どのデプロイブランチでも同じである。CI が緑で、plan の行と
+  変わる resource の一覧が本文の見込みと一致すれば、すぐ merge する。merge の前に止めるのは ADR-0601 決定10 の
+  場合だけである。リリース線への merge は止めない。昇格の Pull Request の CI の間に merge すると、head が進んで
+  その CI が走り直すだけで、確かめていない木は入らない（`deploy-source-check`、ADR-0603 決定31）。リリース線への
+  merge は次の昇格まで実環境に当たらず、apply の失敗は後続の apply で直る（ADR-0601 決定19）ので、apply の
+  終わりも待たない
 - **hotfix の間は `admin` へ昇格できない。** `scripts/release` がデフォルトブランチを `hotfix/*` へ移すと、
   デフォルトブランチが `from` の線でないので `deploy-source-check` が落ちる。hotfix を閉じたら、管理者が
   デフォルトブランチをリリース線へ戻し（`gh repo edit --default-branch release/vX.Y.Z`）、hotfix の修正を
   リリース線へ merge してから昇格する
 - **Pull Request の plan を持ち越さない。** job が push の commit で plan し直し、その plan に Policy
-  （`plan.stateful_protection`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`）を掛け、通った plan だけを apply する（ADR-0601 決定6、ADR-0604 決定11、
+  （identity root は `plan.stateful_protection`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`・`plan.s3_bucket_namespace`・
+  `plan.state_backend_write_deny`、workload root は `plan.stateful_protection`・`plan.s3_bucket_namespace`。ほかの Policy が workload root の実 plan に掛からない理由は `usecases/ops-notification/README.md` の
+  保証しないもの）を掛け、通った plan だけを apply する（ADR-0601 決定6、ADR-0604 決定11、
   `.makefiles/terraform/operation/ci.mk` の `CI_APPLY`）。plan は lock を取る。変更の無い plan も apply する
 - **古い commit を apply しない。** 再実行は元の run の commit と payload を使うので、job の `if:` は古い
-  run を止めない。資格情報を取る前の step（`refuse-stale`）が、起動したブランチの先頭の commit を API から
-  取り直し、run の commit と違えば失敗する。どのブランチから起動できるかは environment が限る
+  run を止めない。資格情報を取る前の step（`refuse-stale`）が、起動したブランチの先頭の commit を
+  `git ls-remote` で取り直し、run の commit と違えば失敗する。先頭を1つに決められなくても失敗する。lint
+  （`make oidc-job-lint`）は、その step の `run:` がこの並びの行だけから成り、REST API を呼ぶ道具（`gh`・
+  `curl`・`wget`・`api.github.com`）を字面に持たないことを見る —— REST の上限は PR の CI と分け合う。
+  並びの形は `scripts/README.md` の `oidc-job-lint/` の行が持つ。どのブランチから起動できるかは environment が限る
 - **concurrency は workflow 全体に1つ置き、実行中の apply を止めない。** 待っている run は後から来た
   run に置き換わるので、線の途中の commit は apply されず、最新の commit だけが apply される
-- **公開されるログに terraform の出力を出さない。** ログには plan の終了コード・件数・Policy の違反の文と
-  apply の終了コード、全文を置いた object の key・SHA-256・版 ID だけを出し、job summary には件数と apply の
-  成否と同じ key・SHA-256・版 ID だけを出す。apply の全文は、plan の全文と同じ Bucket の `apply/` の下へ
-  apply-identity の role が置く（ADR-0602 決定13）。Bucket の名前と key を得た後は、plan・Policy・apply の
+- **公開されるログに terraform の出力を出さない。** ログには plan と apply の終了コード・件数と、全文を置いた
+  object の key・SHA-256・版 ID と、許可の文法に当たる診断の行だけを出し、job summary には件数と apply の成否と
+  同じ key・SHA-256・版 ID と診断の行だけを出す（plan の job と同じ。失敗の経路でも job summary を書く）。apply の全文は、identity root なら plan の全文と同じ Bucket の
+  `apply/` の下へ apply-identity の role が置き、workload root なら apply の出力の Bucket へ apply の role が
+  置く（ADR-0602 決定13）。Bucket の名前と key を得た後は、plan・Policy・apply の
   どこで失敗しても全文を置いてから失敗する。apply には job の `timeout-minutes` より短い時間
-  （`ci.mk` の `CI_APPLY_TIMEOUT`）で SIGINT を送り、terraform がそれで止まれば全文を置いてから失敗する。
+  （`scripts/tf-local` の `applyTimeout`）で SIGINT を送り、terraform がそれで止まれば全文を置いてから失敗する。
   job の cancel か `timeout-minutes` の到達で止まったときと、置き場への書き込みが失敗したときは、全文を置けない
-- **AWS のアカウント ID は environment `admin-apply-identity` の secret `AWS_ACCOUNT_ID` に置く。**
+- **AWS のアカウント ID は environment `admin-apply-identity` と `admin-apply` の secret `AWS_ACCOUNT_ID` に置く。**
   無ければ拒否の step で失敗する。置いてから「Re-run failed jobs」で再実行する（先頭の commit のままなら通る）
 - 検出の job は `apply-infra-code-gate` として、この workflow に置く。`terraform-gates.yaml` の
   `infra-code-gate` と同名にすると、必須 context を報告する job が2つになる（`make required-check-lint`）
-- **apply する木で、resource の作成の順序を確かめる。** `apply-resource-order-check` が
-  `make resource-order-check`（[`conftest/hcl/resource_order/`](../../conftest/hcl/resource_order/README.md)）を
-  走らせ、apply の job はその成功を `needs` と `if:` で待つ。Pull Request では必須検査の `terraform-gates.yaml` の
+- **apply する木で、resource の作成の順序と層の規則と root の構成を確かめる。** `apply-resource-order-check` が
+  `make resource-order-check`（[`conftest/hcl/resource_order/`](../../conftest/hcl/resource_order/README.md)）を、
+  `apply-layer-check` が `make layer-check`（[`conftest/hcl/layer/`](../../conftest/hcl/layer/README.md)）を、
+  `apply-root-check` が `make root-check`（[`conftest/hcl/root/`](../../conftest/hcl/root/README.md)）を
+  走らせ、apply の job はその成功を `needs` と `if:` で待つ。Pull Request では gate が呼ぶ `terraform-gates.yaml`（`checks.json` で `required` が `true`）の
   `tf-lint` が同じ検査を走らせ、その配線が外れれば `make oidc-job-lint` が落ちる。ただし必須検査は base の
-  更新を要求しないので、merge された木は検査されていないことがある。資格情報を取る job が `needs` に置ける job は、検出の job とこの順序の検査の job だけで、どちらも
-  決めた make だけを走らせ、skip も失敗の無視もできない形に限る（`make oidc-job-lint`）
-- workload root（`env/<env>/*.tf`）の apply の job と lock の解除の job、`make ci-apply-<env>` と
-  `make ci-unlock-<env>`、environment `admin-apply` の secret、workload root の lock を外す role と
-  その environment は、workload root を足す変更が足す
-- job の形（environment、取る role、起動条件、検出と順序の検査への依存、拒否の step、terraform の経路、concurrency、
+  更新を要求しないので、merge された木は検査されていないことがある。資格情報を取る job が `needs` に置ける job は、次に限る（`make oidc-job-lint`）。`revert-plan` の `needs` には
+  検査の job を置かない —— revert は apply の job の結果だけで決まり、検査が落ちた apply の job は `skipped` で終わる
+  - 検出の job と、この3つの検査の job。どれも決めた make だけを走らせ、skip も失敗の無視もできない形に限る
+  - workload root の apply の job に限り、同じ workflow で同じ env の identity root の apply の job。待つ側の `if:` は、
+    その `result == 'success'` を含む。identity root の apply が apply の role の権限と permissions boundary を書き、
+    workload root の apply がそれを使うので、同じ run の中で順に当てる
+- **root ごとに、plan・apply・lock の解除・lock を残す job を1つずつ置く。** root は `env/<env>/identity/`（identity root）と
+  `env/<env>/`（workload root）に限り（ADR-0604 決定5）、それぞれに Pull Request で起動する plan の job が1つ以上、
+  apply の job と lock の解除の job と lock を残す job がちょうど1つずつ要る。make の入口は `ci-<種別>-<env>-<root>`
+  （種別は `scripts/lib/cientry` の登録簿の種別、`<root>` は `identity` か `workload`）。root を足す変更は、同じ変更でその job を足す。
+  検証の器の env（sandbox）の root は例外で、Pull Request の plan と lock を残す job を置かない（「sandbox の apply」の節）
+  配置と job の過不足は `make oidc-job-lint` が、root が呼ぶ usecase と backend の設定（key が ADR-0604 決定7 の値で、
+  lock file を使う）は `make root-check` が落とす
+- **env ごとに、apply の workflow と lock の解除の workflow と lock を残す workflow を1つずつ置く。** 1つの workflow が複数の env の apply を
+  持つと、`on.push.branches` を1つのデプロイブランチに決められない（`make repo-settings-check`）。同じ env の
+  identity root と workload root の apply の job は同じ workflow に置く。lock の解除の job と lock を残す job も、それぞれ env ごとの
+  workflow にまとめる（sandbox は lock を残す workflow を持たない）。workflow のファイル名は変えない —— `apply-revert` は最後に成功した run を workflow の
+  ファイル名で引くので、改名はその履歴を断つ。env `admin` の workflow は env の無い名前（`terraform-apply.yaml` など）の
+  まま置き、ほかの env の workflow は `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml` と名付ける
+- **workload root の apply の全文は、apply の出力の Bucket に置く。** identity root の全文は plan の出力の
+  Bucket の `apply/` に置く。apply の role は plan の出力の Bucket に書けない（`scripts/tf-local` の `ci-prepare` が選ぶ）
+- job の形（environment、取る role、起動条件、検出・順序の検査・層の検査への依存、拒否の step、terraform の経路、concurrency、
   `run:` と `env:` に置けるもの）は
-  `make oidc-job-lint` が、`CI_APPLY` が plan の失敗・終了コードと JSON の食い違い・Policy の違反と評価の欠け
-  のどれでも apply を呼ばずに非ゼロで終わることは、`scripts/tf-local` の `TestCiRecipes` が偽物の
-  terraform・aws・conftest でレシピを走らせて見る
+  `make oidc-job-lint` が、apply の入口が plan の失敗・終了コードと JSON の食い違い・Policy の違反と評価の欠け
+  のどれでも apply を呼ばずに非ゼロで終わることは、`scripts/tf-local` の段のテストが偽物の
+  terraform・aws・conftest で段を順に起動して見る
 
 保証しないこと:
 
 - **Pull Request の plan と、apply の plan が同じであること。** 必須検査は base の更新を要求しない
-  （`branch-protection.json` の `strict_required_status_checks_policy: false`）ので、merge された木は
+  （ruleset の宣言の `strict_required_status_checks_policy: false`）ので、merge された木は
   最後に plan された木と違いうる。apply の job の plan と Policy が最後の関門である
 - **新しいリリース線を、そのまま `admin` へ昇格できること。** 新しい線は `production` から切る。`admin` が
   新しい線に無い変更を持つと（古い線をリリースする前に新しい線を切った、など）、merge の結果の木が head の木と
@@ -183,18 +344,89 @@ assume して（ADR-0602 決定14）、管理アカウントの identity root �
   base の更新を要求しないので、検査の後に `admin` かデフォルトブランチが進むこともある。違えば、apply の失敗の
   revert の判定が `admin` の先頭とその第2親の木の不一致として検出し、revert を用意しない
 
+### sandbox の apply の job
+
+検証の器の env（`branches.json` の `validation.env`。sandbox。ADR-0601 決定4 の例外）は、デプロイブランチを持たない。
+env を持つデプロイブランチへ線（`release/`・`hotfix/`）から入る Pull Request の時点で、その head の commit の木を
+sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決定3・4・6、ADR-0602 決定14、ADR-0603 決定33）。
+
+**いま在るのは仕組みだけである。** 下の形を生成し検査する道具は在るが、sandbox の root（`env/sandbox/identity/`）が
+無い間は、実物に対象を持たない。実物の木では何も生成せず、何も要求せず、検査の規則はテストの fixture
+（`scripts/lib/sandboxfixture`）に対してだけ動く。workflow（`terraform-apply-sandbox.yaml`）・environment
+（`sandbox-*`）・ruleset の `sandbox-apply`・CI の入口・lock の解除の経路の実体は、`env/sandbox/identity/` を足す
+変更が置く。
+
+形は次のとおりである。
+
+- **起動は env を持つデプロイブランチ宛の Pull Request だけである。** `on.pull_request` の `branches:` は印
+  `# branch-set: deploy-env`、`types` は `opened`・`synchronize`・`reopened`・`edited` で、`paths:` を置かない。
+  head の branch は、apply の job の `if:` の `(startsWith(github.head_ref, ...) || ...)` の群（行末の印
+  `# branch-set: lines`）で線に限る。群は `make repo-settings-apply` が生成し、群の外の項は手で書く
+- **environment は Pull Request の ref だけを許す。** apply の job の environment（`sandbox-apply-identity`・
+  `sandbox-apply`）の `deploy_from` は `pull-requests`（`refs/pull/*/merge` だけ）で、`validation.env` の名前から
+  `repo-settings-check` が要求する。apply の workflow の `on.push.branches` の生成には数えない
+- **apply する木は Pull Request の head の commit である。** apply の job と、`needs` の検出・順序・層・root の
+  検査の job は `ref: ${{ github.event.pull_request.head.sha }}` を checkout する。出所の検査の job
+  （`sandbox-source-check`）は base の commit で `make deploy-source-check` を走らせ、head が `from` の線から
+  来たことを確かめる。`from` が `release/` だけの間は、`hotfix/` の head はここで落ちる
+- **拒否は資格情報より前の step の失敗にする。** `refuse-untrusted` は fork（`head.repo.id`）と、
+  `github.actor` と Pull Request を開いた主体（`pull_request.user.login`）の Dependabot を拒む。`refuse-stale` は
+  head の commit（`pull_request.head.sha`）を、`git ls-remote` で取り直した head の branch（`github.head_ref`）の
+  先頭と比べる
+- **identity root と workload root を同じ run で identity → workload の順に当てる。** concurrency は
+  workflow 全体に字面の group で1つ置き、`cancel-in-progress: false` とする。job には置かない
+- **required の context は判定の job `sandbox-apply` が報告する。** `if: ${{ always() }}`、`needs` は同じ workflow の
+  apply の job のすべてで、`make ci-needs-judge` がすべての成功を判定する。apply の job を直接 required にすると、
+  `if:` が偽の skip と needs 先の失敗の skip が成功として数えられる
+- **revert・Pull Request の plan・drift・lock を残す job を置かない。** sandbox には戻す先のデプロイブランチも、
+  比べるデプロイブランチの木も無い。apply の role は Pull Request の起動でだけ引き受けるので、手動の起動で lock を
+  取る job も作れない（ADR-0604 決定8）。sandbox の state は最後に当てた Pull Request の木である。plan の
+  environment（`sandbox-plan`）は宣言だけ在り、assume する job は無い
+
+- **残った lock は env を持つデプロイブランチから外す。** `terraform-unlock-sandbox.yaml` の lock の解除の job は、
+  ほかの env と同じく `workflow_dispatch` だけで起動し、`refuse-stale` で起動したブランチの先頭に限る。environment
+  （`sandbox-unlock-identity`・`sandbox-unlock`）の `deploy_from` は `deploy-env-branches` で、env を持つデプロイ
+  ブランチ（sandbox への apply を起動する Pull Request の base）だけを許す（ADR-0602 決定14）。デプロイブランチは
+  Pull Request の merge でだけ進むので、起動する workflow はレビューを経た定義である。concurrency の group は
+  sandbox の apply と分ける
+
+`make oidc-job-lint` が apply の job の形と、sandbox の root の網羅（apply 1、lock の解除 1、Pull Request の plan 0、
+drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-env-branches` の environment を使うことを見る。`make required-check-lint` が判定の job の形を
+見る（「直接 required とする context は必ず報告される」）。
+
+保証しないこと:
+
+- **同じリポジトリの Pull Request は、sandbox の apply の role を assume できる。** environment は
+  `refs/pull/*/merge` だけを見るので、base と head の名前を問わず、同じリポジトリのどの Pull Request の run も
+  通る。workflow は Pull Request の側のものなので、拒否の step と `needs` を外した job を書ける。
+  `make oidc-job-lint` の規則は merge された木のずれにしか効かない（ADR-0602 の保証しないこと。決定14）
+- **後の run に押し出された run の扱い。** 待機中に同じ group の後の run に置き換わった run は、job が作られず
+  context が報告されないと見込むが、確かめていない。実行中の run を手で取り消したとき、判定の job が `always()` で
+  走って失敗を報告することも確かめていない
+- **同じ head の複数の Pull Request。** 1つの線から複数のデプロイブランチへ昇格すると、同じ head の commit で
+  複数の run が起動する。check は commit に付くので、1つの run の `sandbox-apply` の結果が複数の Pull Request の
+  required の判定に使われうる。どの run の結果が使われるかは確かめていない
+- **人の再実行での `github.actor` の値。** `refuse-untrusted` は `github.actor` と `pull_request.user.login` の
+  両方を見るので、どちらの値でも Dependabot を拒む
+- **lock を残す job による事前の評価。** sandbox の lock の解除の role は、lock が残る障害が起きるまで実物で
+  評価されない（ADR-0604 決定8）
+
 ### lock の解除の job
 
-`terraform-unlock.yaml` の `unlock-admin-identity` は、人が `workflow_dispatch` で起動し、environment
-`admin-unlock-identity` の下で unlock-identity の role を assume して、管理アカウントの identity root の
-state に残った lock file（`identity/terraform.tfstate.tflock`）を外す。apply の job が timeout・cancel・
+`terraform-unlock.yaml` の `unlock-admin-identity` と `unlock-admin-workload` は、人が `workflow_dispatch` で起動する。
+メンバーアカウントの root の lock は、`terraform-unlock-<env>.yaml` の `unlock-<env>-identity` と `unlock-<env>-workload` が、
+それぞれ environment `<env>-unlock-identity` と `<env>-unlock` の下で同じ形に外す。起動するブランチは env のデプロイブランチ `<branch>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <branch>`）。
+`unlock-admin-identity` は environment `admin-unlock-identity` の下で unlock-identity の role を assume して、管理アカウントの
+identity root の state に残った lock file（`identity/terraform.tfstate.tflock`）を外す。`unlock-admin-workload` は
+environment `admin-unlock` の下で unlock の role を assume して、workload root の lock file（`workload/terraform.tfstate.tflock`）を
+外す。1回の起動で両方の root を見て、lock の無い root では何もしない。apply の job が timeout・cancel・
 ランナーの障害で止まると lock file が残り、以後の apply は lock の取得で落ちる。書き込みの拒否
 （ADR-0604 決定9）が入り、bootstrap の一時 IAM user の例外が外れた後は、state Bucket に書ける IAM の主体は CI の role だけなので、人はこの job で外す。
 
-- **unlock-identity の role は、この lock file を外すことしかできない。** 持つのは、prefix を lock file の
+- **unlock-identity と unlock の role は、それぞれの root の lock file を外すことしかできない。** 持つのは、prefix を lock file の
   key に限った state Bucket の一覧と、lock file の読み取りと削除だけである。復号は、state の鍵の Key Policy が
   同じ lock file の object に限って許す。`s3:PutObject` と `s3:DeleteObjectVersion` は持たない
-  （deployment-identity/ADR-0201 決定9）。environment は apply の environment と分け、デプロイブランチ
+  （deployment-identity/ADR-0201 決定9・11）。environment は apply の environment と分け、デプロイブランチ
   `admin` だけを許す（ADR-0602 決定13-14）
 - **apply の concurrency の group に入らない。** この workflow は自分の group を `cancel-in-progress: false`
   で持つ。apply の run を待たせも取り消しもせず、lock の解除の run どうしは直列になる。apply に対する安全性は
@@ -204,8 +436,8 @@ state に残った lock file（`identity/terraform.tfstate.tflock`）を外す�
     lock file の `LastModified` で測る。閾値は `scripts/tf-local` の定数で、apply の job の
     `timeout-minutes` とのずれは tf-local のテストが見る
   - **読んだ版の条件**: 読んで判定した版だけを、その ETag を条件にした削除（`delete-object --if-match`）で
-    消す。判定の後に lock file が置き換わっていれば、削除は失敗する。レシピがこの形で消すことは
-    `TestCiRecipes` が見る
+    消す。判定の後に lock file が置き換わっていれば、削除は失敗する。`ci-unlock` がこの形で消すことは
+    `scripts/tf-local` の段のテストが見る
   - **Terraform の lock の取得**: Terraform v1.17.1（版は `mise.toml`。`scripts/tf-local` の `lockFormatTerraform`
     との一致は tf-local のテストが見る）の S3 backend は、lock file を `If-None-Match: *` の
     条件付きの書き込みで作る（`lockWithFile`）。lock file が在る間は apply の lock の取得が失敗するので、
@@ -213,8 +445,8 @@ state に残った lock file（`identity/terraform.tfstate.tflock`）を外す�
 
   group が同じ root の apply の job の group と違うことは、`make oidc-job-lint` が workflow をまたいで照合する
 - **新しい lock は消さない。** ID などを出して失敗する。lock が無ければ何も消さずに成功する
-- **CI のランナーが apply の job で取った lock だけを消す。** apply の job は plan で lock を取ってから apply
-  するので、`Operation` が `OperationTypePlan` と `OperationTypeApply` の lock を消す。`Who` が `runner@` で
+- **CI のランナーが apply の job か lock を残す job で取った lock だけを消す。** apply の job は plan で lock を取ってから apply
+  し、lock を残す job は plan で lock を取って止まるので、`Operation` が `OperationTypePlan` と `OperationTypeApply` の lock を消す。`Who` が `runner@` で
   始まらない lock と、`Operation` がそのどちらでもない lock は、古くても ID などを出して失敗する（ADR-0604 決定8）。人の手元の apply の
   lock は、その apply を実行した人が `terraform force-unlock` で外す
 - **版を指定せずに消す。** 版管理の下で delete marker になり、消した lock の版は lifecycle の日数
@@ -232,27 +464,168 @@ state に残った lock file（`identity/terraform.tfstate.tflock`）を外す�
   commit のままなら `refuse-stale` を通る
 - **`admin` から起動する**（`gh workflow run terraform-unlock.yaml --ref admin`）。hotfix の間も同じである。
   古い commit の拒否（`refuse-stale`）と検出への依存（`unlock-infra-code-gate`）は、apply の job と同じで
-  ある。job の `if:` は ref で絞らず、起動できるブランチは environment `admin-unlock-identity` が `admin` だけに
+  ある。job の `if:` は ref で絞らず、起動できるブランチは environment `admin-unlock-identity` と `admin-unlock` が `admin` だけに
   限る。`admin` 以外から起動した run を environment が失敗にするか skip にするかを、GitHub の文書は述べていない
-- **AWS のアカウント ID は environment `admin-unlock-identity` の secret `AWS_ACCOUNT_ID` に置く。** 無ければ
+- **AWS のアカウント ID は environment `admin-unlock-identity` と `admin-unlock` の secret `AWS_ACCOUNT_ID` に置く。** 無ければ
   拒否の step で失敗する
 - 通知は持たない。人が起動し、結果を画面で見る
 - 許す AWS の宛先は `aws-state` クラス（STS と S3）だけである。egress の `root` はこの job も名指すが、
   型の宛先は `ci-unlock-*` だけを呼ぶ job に求めない（「ランナーの封じ込め」節）
-- job の形は `make oidc-job-lint` が、`CI_UNLOCK` が lock の無いとき以外は lock を消すか非ゼロで終わり、
-  新しい lock・置き換わった lock・読めない lock・人の手元の apply の lock を消さないことは `scripts/tf-local` の `TestCiRecipes` が
-  偽物の aws でレシピを走らせて見る
+- job の形は `make oidc-job-lint` が、`ci-unlock` が lock の無いとき以外は lock を消すか非ゼロで終わり、
+  新しい lock・置き換わった lock・読めない lock・人の手元の apply の lock を消さないことは `scripts/tf-local` の段のテストが
+  偽物の aws で見る
 
 保証しないこと:
 
-- **CI のランナーの plan と apply の lock が、apply の job のものであること。** `Who` と `Operation` は lock の
-  書き手が書く値で、`runner@` で始まる利用者が apply の job の外で取った plan と apply の lock も、閾値を超えれば消す
+- **CI のランナーの plan と apply の lock が、apply の job か lock を残す job のものであること。** `Who` と `Operation` は lock の
+  書き手が書く値で、`runner@` で始まる利用者がそれらの job の外で取った plan と apply の lock も、閾値を超えれば消す
 - **読めない lock file を外すこと。** 中身を Terraform の lock として読めない lock file と、版 ID の無い
   lock file は、消さずに失敗する。一時 IAM user の書き込みが拒否された後は、
   それを外す手順がこのリポジトリに無い（ADR-0602 決定9）
 - **起動できる人を絞ること。** write 権限を持つ人なら起動できる。environment の reviewer は置かない ——
   障害のときに人が1人しか居なくても外せるようにする。実行されるのは `admin` の先頭の workflow と
   コードだけで、できることは閾値を超えた lock file 1つを消すことに限られる
+
+### lock を残す job
+
+メンバーアカウントの root では、`terraform-lock-hold-<env>.yaml` の `hold-<env>-identity` と `hold-<env>-workload` が、
+それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に lock を残す。起動するブランチは `<env>` である。
+
+`terraform-lock-hold.yaml` の `hold-admin-identity` と `hold-admin-workload` は、人が `workflow_dispatch` で起動し、
+それぞれの root の apply の job と同じ environment と role（identity root は `admin-apply-identity` と apply-identity、workload root は
+`admin-apply` と apply）を取って、管理アカウントの root の state に lock を取り、外さずに残す。1回の起動で両方の root に lock を
+残すので、閾値を過ぎて外すまで、両方の root の apply が止まる。lock の解除の role の権限（lock file の一覧・読み取り・削除と、その復号）は
+lock が残る障害が起きるまで使われないので、bootstrap の段5 でこの job が残した lock を `Terraform Unlock` で外し、
+障害の前に一度実物で評価する（ADR-0604 決定8）。Actions の画面で apply の run を取り消しても lock は残らない ——
+terraform は取り消しの信号（SIGINT・SIGTERM）で lock を外してから止まる。
+
+- **lock は terraform 自身に取らせる。** `CI_HOLD`（`.makefiles/terraform/operation/ci.mk`）は init の後、lock が
+  無いことを確かめてから、lock を取る `terraform plan`（`-parallelism=1`）を裏で起動する。plan の全文に lock を
+  取った後の行（resource の `Refreshing state...` か data source の `Reading...`）が現れたら SIGKILL で止める。
+  lock file は Terraform の S3 backend が書くので、`Terraform Unlock` が相手にするのは障害で残る lock と同じ形の
+  lock である。待つ判定は `scripts/tf-local` の `ci-hold-plan` が持つ
+- **残った lock を確かめてから成功する。** 止めた後に lock file の一覧を取り直し、lock が残っていて、`Who` が
+  `runner@`・`Operation` が `OperationTypePlan` の、lock の解除が消す形であることを `tf-local ci-hold-verify` で確かめる。
+  ログに lock の説明と、`Terraform Unlock` が消せるようになる時刻（`LastModified` に閾値を足した時刻）を出す。
+  plan が行を出す前に終わった、止めた後に lock が無い、消せない形の lock が残った、のどれでも失敗する。どの段で
+  終わっても、裏の terraform は `ci-hold-plan` が止める
+- **起動の前に lock が無いことを確かめる。** 前の apply が残した lock を、この job が残した lock と取り違えない。
+  lock が在れば plan を起動せずに失敗する
+- **apply しない。** state と AWS の resource を変えず、plan の出力も保存しない。plan の全文はランナーの外に出さない
+- **apply の concurrency の group に入る。** workflow 全体の group を、apply の job と字面で同じ
+  `terraform-apply-admin` にし、`cancel-in-progress: false` で持つ。apply と並んで走って lock を奪い合わず、
+  実行中の apply の後ろで待つ。ただし GitHub は、同じ group で待っている run を後から来た run で置き換える。
+  apply の run が待っている間にこの job を起動すると、その apply の run は走らずに取り消され、通知も出ない。
+  起動の前に、`admin` で走っている apply の run と待っている run が無いことを確かめる（`docs/setup/bootstrap.md` 段5 手順6）
+- **lock を残している間、その root の apply は lock の取得で落ちる。** 落ちた apply は通知され、lock の失敗は
+  revert しない（「apply の失敗の revert」）。`Terraform Unlock` が消せるのは閾値を超えた後なので、それまでは
+  apply が止まる。外した後、`admin` の先頭の commit の apply の run を再実行する
+- **`timeout-minutes` は閾値の apply の job の時間を超えない。** この job が閾値より長く生きると、生きている
+  plan が持つ lock を lock の解除が消しうる。`make ci-hold-*` を走らせる job の `timeout-minutes` が
+  `scripts/tf-local` の閾値以下であることは、tf-local のテストが見る
+- **lock を残す workflow に、ほかの CI の入口を持つ job を置かない。** lock の解除の workflow にも lock を残す job を
+  置かない。同じ run の中で、lock を残す処理と apply か lock の解除が並んで走る（`make oidc-job-lint`）
+- **`admin` から起動する**（`gh workflow run terraform-lock-hold.yaml --ref admin`）。古い commit の拒否
+  （`refuse-stale`）と検出への依存（`hold-infra-code-gate`）は apply の job と同じである。順序・層・root の
+  検査には依存しない —— apply しないからである
+- **AWS のアカウント ID は environment `admin-apply-identity` と `admin-apply` の secret `AWS_ACCOUNT_ID` を読む。** apply の job と
+  同じ secret である
+- 通知は持たない。人が起動し、結果を画面で見る
+- 許す AWS の宛先は、その root の apply の job と同じクラスである。`ci-hold-*` は terraform を
+  呼ぶ入口なので、egress の `root` に名指され、型の宛先を求められる（「ランナーの封じ込め」節）
+- job の形（role・environment・concurrency の group の apply の job との一致、起動条件、拒否の step、入口）は
+  `make oidc-job-lint` が、lock を残す入口の段が apply も削除も書き込みもせず、lock を確かめるまで成功しないことは
+  `scripts/tf-local` の段のテストが偽物の terraform と aws で見る
+
+保証しないこと:
+
+- **plan が lock を持つ時間が、待つ判定と SIGKILL に間に合うこと。** plan が lock を取った後の行を出してから
+  終わるまでの間に止められなければ、lock は残らず job は失敗する。起動し直せば足りるが、繰り返し失敗するなら
+  root の plan が速すぎる
+- **SIGKILL で止めた terraform の provider のプロセスが、すぐに止まること。** 片付けはランナーの job の終わりに
+  任せる
+
+### drift の job
+
+`terraform-drift.yaml` の `drift-admin-identity` と `drift-admin-workload` は、毎日の schedule と入力の無い
+`workflow_dispatch` で起動し、environment `admin-plan` の下で plan の role を取って、管理アカウントの identity root と
+workload root を plan し、drift を検出する（ADR-0601 決定12）。検出は通知であり、適用も自動修復もしない（同 決定13・14）。
+メンバーアカウントの root は、同じ workflow の `drift-target-<env>`・`drift-infra-code-gate-<env>`・`drift-<env>-identity`・
+`drift-<env>-workload` が、environment `<env>-plan` の下で同じ形に見る。
+新しい role も environment も持たない —— plan の role の信頼条件は environment の名前で job を限り、event と ref を見ない
+（ADR-0602 決定14）。
+
+- **plan する木は、デプロイブランチ `admin` の先頭の commit である。** AWS に当たっているのはデプロイブランチの木なので、
+  schedule が走るデフォルトブランチの木を plan すると、昇格していない変更がいつも差分に出て drift と区別できない。
+  資格情報を持たない `drift-target-admin` が `make ci-target-drift` で先頭の commit を git から取り（ブランチの名前は
+  `branches.json` から導く）、検出の job `drift-infra-code-gate-admin` と drift の job は、その commit を checkout する
+  （ADR-0601 決定9 を同じ commit で満たす）。手動の起動もデフォルトブランチから行い、plan する木は起動した ref ではなく
+  デプロイブランチの先頭である
+- **昇格の前の root は判定しない。** 昇格は root の単位で見る。`drift-target-admin` は、デフォルトブランチの木の drift の
+  入口ごとに、デプロイブランチの木の `ci.mk` が同じ入口を持つかを `promoted-<env>-<root>` に出し、持たない root（入口を
+  足した変更が merge されてから昇格するまで）の drift の job は走らない。報告は昇格の前の root を除いた集合で判定し、
+  昇格の前の root の件数を job summary に出す。昇格済みの root が1つも無い回だけ、issue を動かさず通知もしない。
+  木の job と検出の job の失敗は、昇格の済みに依らず失敗である
+- **判定は1回の `terraform plan -detailed-exitcode` と、plan の JSON の2つの欄による**（ADR-0501 決定4）。
+  `resource_changes`（宣言との差）が1件でもあるか終了コードが 2 なら drift、`resource_drift`（前回の state と refresh した
+  実態の差）は、変わった最上位の属性がすべて ADR-0601 決定20 の一覧の組（resource type と属性）である項目だけを外し、
+  残りがあれば drift とする。一覧は ADR の表から `scripts/lib/ownedattrs` が読み、読めなければ判定しない。
+  削除・置換は一覧の resource type でも外さない。`check` block（ADR-0601 決定23）の結果は読まない。plan は lock を
+  取らず（ADR-0604 決定8）、Policy も掛けない —— 適用の判断をしないからである
+- **apply と重なった回は判定しない。** plan の前と後に state の lock file の有無を見て、在れば未確定とする。apply の
+  途中の実態を drift と取り違えて issue を開かないためである。未確定は失敗として通知し、issue は動かさない
+- **結果は3値で、肯定側から読む。** drift の job は GITHUB_OUTPUT の `result` に `clean`・`drift`・`inconclusive` を書き、
+  `drift` と `inconclusive` では job を赤にする。報告の job `report` は `result == 'clean'` で成功した job だけを
+  clean と読み、`drift` で落ちた job を drift と読む。それ以外（空の result、skip、取り消し、検出の job や木の job の失敗）は
+  すべて失敗である。drift を赤にするのは、outputs が届かなかった回を、緑のまま黙って消さずに失敗の通知へ倒すためである
+- **issue に出すのは root ごとの件数と run の URL だけである。** issue「Terraform Drift Report」は drift がある間は開き、
+  無くなったら閉じる。本文には、drift の集合の SHA-256 の印も置き、次の回が集合の変化を見分ける。前回の報告として読むのは、
+  題名が同じで、`GITHUB_TOKEN` で作られ（作者が `app/github-actions`）、本文が upsert-report-issue の印で始まる開いた issue だけで
+  ある（`gh issue list --author` と `ci-drift-report` の両方で確かめる）。誰でも開ける issue の本文の印で通知を止めさせない。
+  開いた issue の一覧が `--limit` の件数に達した回は、前回の報告を見落としうるので報告の job が落ちる。変わる resource の
+  address（plan の job と同じく `lib/publicdiag` が、role の名前・リージョン・整数の index のほかの key を伏せる）と
+  変わった最上位の属性の名前は、drift の job の job summary にだけ書く。属性の値はどこにも書かない。plan が失敗した回の
+  job summary には、plan の job と同じく許可の文法の欄だけの診断を書く。plan の全文は plan の job と同じく plan の出力の
+  Bucket の `branch/admin/` の下に置き、ログには key・SHA-256・版 ID と診断の行だけを出す
+- **通知は critical の deploy の系統へ、drift の集合が変わったときだけ送る。** 新しく出たとき・変わったとき・解消したときに
+  `notify-drift` が検出のモードで送り、同じ集合が続く間は送らない。失敗・取り消し・未確定は毎回 `notify-failure` が送る。
+  報告の job が走らなかった run（取り消し）も失敗として送る
+- **印は通知が届いた後に書く。** `report` は issue を、印を前回のまま保った本文で書く（新しく開く issue は印を持たない。
+  解消した回は issue を閉じない）。`notify-drift` が成功した後にだけ、`mark-report` が印を今回の集合の値にする（解消した
+  回は閉じる）。通知が届かなかった回は印が前回のまま残り、次の回も同じ集合を通知する
+- **apply の concurrency の group に入らない。** workflow 全体の group は `terraform-drift`（`cancel-in-progress: false`）で、
+  apply・lock の解除・lock を残す workflow の group と違う。同じ group では、待っている drift の run と apply の run が互いを
+  取り消しうる
+- **AWS のアカウント ID は environment `admin-plan` の secret `AWS_ACCOUNT_ID` を読む。** plan の job と同じ secret である。
+  資格情報を取る前の `refuse-off-default` が、起動が schedule か手動であることと、ref がデフォルトブランチであることを
+  確かめ、違えば失敗する。`*-plan` の environment は承認者と待機時間を持たない（`make repo-settings-check` が実態を突き合わせる）。
+  持たせると定期の job が承認待ちで止まる
+- 許す AWS の宛先は、その root の plan の job と同じクラスである。`ci-drift-*` は terraform を呼ぶ入口なので、egress の
+  `root` に名指され、型の宛先を求められる（「ランナーの封じ込め」節）
+- root を足す変更は、その root の drift の job（`make ci-drift-<env>-<root>`）と、その系統の通知の宣言を同じ変更に含める。
+  `make oidc-job-lint` の root の網羅が、root ごとに drift の job がちょうど1つあることを求める
+- job の形（起動条件、environment と role、拒否の step、拒否の確認、待つ job、checkout する commit、`if:`、concurrency の
+  group、報告と2つの通知と印を書く job の存在と `if:`）は `make oidc-job-lint` が、判定と、値を出さないことは `scripts/tf-local` の
+  段のテストが偽物の terraform と aws で見る
+
+保証しないこと:
+
+- **drift の定期実行が走ること。** GitHub の schedule は高負荷で遅れ、落とされることがあり、public のリポジトリでは
+  60 日の無活動で無効になる（GitHub の文書の「Events that trigger workflows」）。欠けた回は次の回が拾う。無効になったときは
+  push で起動する見張りも同時に止まるので、GitHub の中に見張りを置いても失敗の形が移るだけである。気づき方は、issue の
+  更新と run の一覧である
+- **Terraform の外で作られ、宣言にも state にも無い resource を検出すること**（import 漏れを含む）。plan はそれを扱わない
+  （ADR-0601 の保証しないこと）
+- **plan の間だけ走って終わった apply と重なったこと。** lock file は plan の前と後にしか見ないので、その間に始まって
+  終わった apply は見えない。その回の drift は、次の回が apply の後の実態で確かめ直す
+- **schedule の run の OIDC token の `sub` が environment の形になること。** GitHub の文書は environment を参照する job の
+  `sub` を environment の形とし、例は `workflow_dispatch` である。schedule は名指されていない
+- **リポジトリが private のとき、`drift-target-admin` がデプロイブランチを取れること。** checkout は資格情報を残さず
+  （`persist-credentials: false`）、この job の git は認証を持たない
+- **書く issue が前回の報告であること。** upsert-report-issue は開いた issue を題名だけで選ぶ（ほかの報告の workflow と同じ
+  既存の流儀）。同じ題名の issue を別の主体が先に開けば、報告と印はその issue に書かれうる。前回の報告として読む側は、上の
+  作者と印で絞る
+- **`mark-report` が落ちた回に、そのことが通知されること。** 印が前回のまま残るので、次の回が同じ集合をもう一度通知する
 
 ### apply の失敗の revert
 
@@ -263,10 +636,10 @@ apply）で戻す。CI は Pull Request を
 作らず、merge もしない。前の commit を apply し直すことはしない。決定は ADR-0601 決定17-19 が持ち、ここは
 その運用の細則を持つ。
 
-- **戻すのは、commit の中身が原因でありうる失敗だけである。** `CI_APPLY`（`.makefiles/terraform/operation/ci.mk`）が
-  失敗した段を apply の job の outputs の `failure` に書き、`scripts/apply-revert` が読む。plan・Policy・apply・
+- **戻すのは、commit の中身が原因でありうる失敗だけである。** apply の入口（`.makefiles/terraform/operation/ci.mk` の `CI_APPLY` が起動する
+  `scripts/tf-local` の段）が失敗した段を apply の job の outputs の `failure` に書き、`scripts/apply-revert` が読む。plan・Policy・apply・
   apply の打ち切りは戻す。init までの準備、plan と apply の lock の取得、apply が終わった後（全文の置き場への
-  書き込みを含む）の失敗と、`refuse-stale` の拒否・資格情報の失敗・検出と順序の検査の失敗（どれも apply の step に
+  書き込みを含む）の失敗と、`refuse-stale` の拒否・資格情報の失敗・検出・順序の検査・層の検査の失敗（どれも apply の step に
   届かない）は戻さない。先に失敗した段は、その後に全文を置けなくても書き換えない。
   apply の step の結果か失敗の段を受け取れなければ、対象外と読まずに `revert-plan` が失敗する
 - **戻す範囲は、最後に成功した apply の commit から失敗した commit までの first-parent の merge のすべてである。**
@@ -288,12 +661,20 @@ apply）で戻す。CI は Pull Request を
 - **`admin` の最初の apply が失敗したときは、revert を用意しない。** 成功した apply の run が無いので、
   `revert-plan` は理由を通知する。人は、リリース線で直して昇格するか、リリース線の先頭の上で
   `git revert -m 1 <失敗した admin の merge>` を行う Pull Request を開き、merge してから昇格する
+- **identity root の apply が、同じ apply で足した権限の反映の遅れで落ちたときは、revert を使わずに再実行する。**
+  role や Bucket を足す変更は、apply-identity の inline policy を書いてから作るが、その書き込みが IAM の評価へ
+  反映される前に作成が評価されると `AccessDenied` で落ちる（usecases/deployment-identity/README.md の検証方法）。
+  失敗の段は `apply` なので revert のブランチが用意されて通知が来るが、その Pull Request は開かない。run の画面の
+  「Re-run failed jobs」で再実行し（`admin` の先頭が同じ commit なら `refuse-stale` を通る）、緑になったら
+  用意された `revert/apply-<run>` のブランチを消す。再実行も同じ `AccessDenied` で落ちるなら反映の遅れではないので、
+  止まって通知の revert を使うかを判断する
 - **判定は `revert-plan` が持ち、書き込みの token を持つのは `revert-push` だけである。** `revert-plan` は
   `contents: read` と `actions: read` で、範囲を一時の worktree で実際に revert して木の一致を確かめ、同じ名前の
-  ブランチの有無も見る。`revert-push` は `contents: write` だけを持ち、道具を導入せず、決まった commit を同じ順に
-  git で revert して force せずに push する。同じ名前のブランチが違う commit を持てば、push は拒まれる。token は
-  argv に置かず、push の1回に環境変数で渡す。job の形は `make contents-write-lint` が、push の入口の振る舞いは
-  `scripts/apply-revert` の `TestPushRecipes` が一時のリポジトリで見る
+  ブランチの有無も見る。`revert-push` は `contents: write` だけを持ち、道具を導入せず、決まった commit を `revert-plan` が確かめたのと
+  同じ順で1回の `git revert` に渡し、`--force` を付けずに push する。token は gh の credential helper が
+  `GH_TOKEN` から push の1回にだけ渡す。job の形は `make contents-write-lint` が、revert の範囲・順序・`-m 1` は
+  `scripts/apply-revert` のテストが `revert-plan` の側で見る。push の入口（`apply-revert.mk`）は git と gh を
+  決まった順に呼ぶだけで、テストを持たない（ADR-0702 決定25）
 - **ブランチの名前は `branches.json` の `revert` の接頭辞と run の番号から決める**（`revert/apply-<run>`）。
   同じ run の再実行は同じ名前になり、同じ木のブランチが在れば push せずに通知だけを出す。宣言は `repo-settings` と
   `apply-revert` が同じ読み手（`scripts/lib/branchdecl`）で読み、接頭辞が無いか `lines` と重なれば、どちらも落ちる
@@ -307,10 +688,13 @@ apply）で戻す。CI は Pull Request を
 - **通知は失敗の通知と別に届く。** `notify-revert` が critical の deploy の系統へ、Pull Request を開く URL か、
   手元のコマンドか、用意しなかった理由を、検出のモードで送る。失敗の通知（`notify-failure`）は revert の job を
   待たない。revert の対象でない失敗では送らない
-- **root を足したら、その apply の job を revert の判定へ足す。** `APPLY_REVERT_JOBS`
-  （`.makefiles/github/operation/apply-revert.mk`）に `-job <apply の job>` を足し、`revert-plan` の `needs` に足す。
-  最後に成功した commit は、名指したすべての apply の job が成功した run の commit になる。revert は commit 単位
-  なので、片方の root だけが失敗しても、成功した側の変更も戻す
+- **root を足したら、その apply の job を revert の判定へ足す。** `revert-plan` の `needs`・`if:` の
+  `needs.<job>.result == 'failure'`・step の `APPLY_REVERT_RESULTS`（job ごとの result・apply の step の結果・失敗の段）に
+  足し、`notify-failure` の `needs` と、その job の成功を通知する job を足す。`APPLY_REVERT_WORKFLOW` は
+  その workflow 自身のファイル名である。過不足は `make oidc-job-lint` が workflow ごとに落とす。最後に成功した
+  commit は、名指したすべての apply の job が成功した run の commit になる。skipped の job（identity root の
+  apply が失敗して待っていた workload root の job など）は戻す対象なしに数え、ほかの job の失敗で判定する。
+  revert は commit 単位なので、片方の root だけが失敗しても、成功した側の変更も戻す
 - 古い revert のブランチは自動では消えない。後の apply が成功したら、人が消す
 
 保証しないこと:
@@ -323,6 +707,9 @@ apply）で戻す。CI は Pull Request を
   イベントの run は承認を要するが、Pull Request を開くのは人である。この経路を通した実例はまだ無い
 - **失敗した job の outputs が後続の job へ渡ること。** 渡らなければ apply の step の結果が空になり、`revert-plan`
   が失敗して通知へ出る。黙って働かなくはならない
+- **apply の job を足した後の最初の run が失敗したときに、revert のブランチを用意すること。** 最後に成功した commit は、
+  名指したすべての apply の job が成功した run から探すので、足した job が一度も成功していなければ戻す先が無く、
+  用意しなかった理由を通知する。その run の失敗は、通知の後に人が直す
 - **`contents: write` の token がタグと保護されていないブランチへ書けないこと。** 書けるのは `revert-push` の間だけで、
   走るのは `admin` に merge された木の `make ci-revert-push` だけである
 
@@ -376,18 +763,21 @@ truthy 側へ置く。
 | job | 分 | 式から外れる理由 |
 | --- | --- | --- |
 | `go-test.yaml:go-test` | 20 | 実測 約5分 |
-| `notify.yaml:notify`、`tool-outdated-report.yaml:report` | 15 | 実測できる完了 run が無い |
-| `md-lint.yaml:adr-lint`、`md-lint.yaml:skill-lint`、`go-test.yaml:test-mapping` | 15 | 同上（新設） |
+| `notify.yaml:notify`、`tool-outdated-report.yaml:report`、`partitions-drift-report.yaml:report` | 15 | 実測できる完了 run が無い |
+| `md-lint.yaml:adr-lint`、`md-lint.yaml:skill-lint`、`md-lint.yaml:ref-record-lint`、`go-test.yaml:test-mapping` | 15 | 同上（新設） |
 | `go-lint.yaml:go-lint`、`go-lint.yaml:go-fmt-check` | 15 | 同上（新設） |
-| `terraform-gates.yaml` の `changes` と `plan-admin-identity` を除く6 job、`terraform-apply.yaml:apply-infra-code-gate`、`terraform-apply.yaml:apply-resource-order-check` | 15 | 同上（新設） |
-| `terraform-unlock.yaml` の2 job | 15 | 同上（新設）。apply の job と違い terraform を呼ばない |
+| `terraform-gates.yaml` の5 job、`deploy-gate.yaml:detect-infra-code`、`terraform-plan.yaml:detect-infra-code`、`terraform-apply.yaml:apply-infra-code-gate`、`terraform-apply.yaml:apply-resource-order-check`、`terraform-apply.yaml:apply-layer-check`、`terraform-apply.yaml:apply-root-check` | 15 | 同上（新設） |
+| `terraform-unlock.yaml` の3 job | 15 | 同上（新設）。apply の job と違い terraform を呼ばない |
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
-| `terraform-gates.yaml:plan-admin-identity`、`terraform-apply.yaml:apply-admin-identity` | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
-| `sonarcloud.yaml` の3 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
-| `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep` | 15 | 実測できる完了 run が無い（新設） |
-| `secret-scan.yaml` | 15 | 実測は Pull Request のみ。週次は履歴全体を走査し、完了 run が無い |
+| `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
+| `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
+| `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
+| `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
+| `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
+| `secret-scan.yaml` | 15 | 実測は Pull Request のみ。週次（`secret-scan-schedule.yaml` が呼ぶ）は履歴全体を走査し、完了 run が無い |
 | `hygiene.yaml` の2 job、`scorecard.yaml:scorecard` | 15 | 実測できる完了 run が無い（新設） |
-| `repo-settings.yaml:repo-settings-check`、`repo-settings.yaml:deploy-source-check` | 15 | 同上（新設） |
+| `repo-settings.yaml:repo-settings-check`、`deploy-gate.yaml:deploy-source-check` | 15 | 同上（新設） |
+| `api-budget.yaml:api-budget` | 15 | 同上（新設） |
 
 限界に触れ始めた job は実測を追い越している。数字を小突かず、測り直して式を当て直す。
 再利用可能 workflow を呼ぶ job は `timeout-minutes` を持てない（キーが無効）ので、検査は除外し、
@@ -399,14 +789,15 @@ truthy 側へ置く。
 
 ## 通知の起動条件
 
-通知は受け手ごとに4つの系統に分かれる。deploy の3つは、環境の役割（`docs/v1.0-plan/scope.md` 第10節）で分ける。
+通知は受け手ごとに5つの系統に分かれる。deploy の3つは、環境の役割（`docs/v1.0-plan/scope.md` 第10節）で分ける。
 
 | 系統 | 送るもの |
 | --- | --- |
-| セキュリティ | 走査（`govulncheck.yaml`・`secret-scan.yaml`・`trivy-fs.yaml`・`zizmor.yaml`・`scorecard.yaml`）の失敗と検出 |
-| critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗 |
+| セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
+| critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
 | promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
 | validation の deploy | 検証の器（sandbox）の apply の成功と失敗 |
+| 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
 critical は、壊れると他の環境へ響く環境である。本番は利用者へ、管理アカウントは state backend と CI の
 role を通じてすべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
@@ -425,10 +816,12 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、dev・stg と sandbox の apply の job を足す変更が配線し、その通知の job を宣言に足す
+- promotion と validation の系統は、dev・stg の apply の job と sandbox の apply の job の実体を足す変更が配線し、その通知の job を宣言に足す
 
-スケジュール（週次）を持つ走査は、job が `failure` または `cancelled` で終わったとき `notify.yaml` を
-呼ぶ。Pull Request の失敗は作者に見えている。**スケジュールの失敗は誰にも見えない** —— それが
+走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
+workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する
+ならそれ、空なら呼んだ job 全体の result）が `failure` または `cancelled` のとき、schedule の起動に限って
+`notify.yaml` を呼ぶ。Pull Request の失敗は作者に見えている。**スケジュールの失敗は誰にも見えない** —— それが
 通知の存在理由である。`cancelled` を含めるのは、timeout やランナー障害で殺された job が `failure`
 ではなくそちらを報告するため。
 
@@ -443,16 +836,25 @@ webhook の secret が未設定なら配信を省いて run を緑のままに�
 
 | workflow | 発火条件 | 起動 |
 | --- | --- | --- |
-| `trivy-fs.yaml` | 修正版のある CRITICAL / HIGH / MEDIUM | schedule |
-| `govulncheck.yaml` | 運用機構（`scripts/`）の Go のコードの呼び出し経路が届く既知脆弱性 | schedule |
+| `trivy-fs-schedule.yaml` | 修正版のある CRITICAL / HIGH / MEDIUM | schedule |
+| `govulncheck-schedule.yaml` | 運用機構（`scripts/`）の Go のコードの呼び出し経路が届く既知脆弱性 | schedule |
 
 `tool-outdated-report.yaml` は `notify.yaml` を呼ばず、宣言より新しい版が上流に在ることを issue へ書く。
+`partitions-drift-report.yaml` は、写しと上流のずれと、上流と比べられなかったことを issue へ書き、比べられなかった回は
+job も落とす。issue へ書く前の段（setup・egress・checkout）で落ちた回は issue に現れないので、スケジュールの失敗を
+保守の系統へ通知する。
+
+`terraform-drift.yaml` は、drift の集合が前回の issue の印と変わったときに検出のモードで、失敗・取り消し・未確定のときに
+failure モードで、critical の deploy の系統へ送る（「drift の job」）。印は検出の通知が届いた後にだけ今回の値にするので、
+届かなかった通知は次の回にもう一度送られる。drift は管理アカウントの実態が Git からずれたことで、
+apply の失敗と同じ受け手が直す。
 
 `terraform-apply.yaml` は push で起動するが、スケジュールと同じ理由で failure モードを持つ —— merge の後の
-失敗は誰にも見えず、merge したのに apply されない状態を黙って作る。検出の job か順序の検査の job が落ちると
-apply の job は `skipped` で終わるので、3つの job のどれの `failure` / `cancelled` でも通知する。通知が名指す
-job は、apply の job が走ったならそれ、走らなければ成功しなかった検査の job（検出の job を先に見る）である。
-apply の job が `success` で終わったときは、`notify-success` が成功のモードで通知する。revert の結果は
+失敗は誰にも見えず、merge したのに apply されない状態を黙って作る。検出・順序の検査・層の検査の job が落ちると
+apply の job は `skipped` で終わるので、検査と apply のどの job の `failure` / `cancelled` でも通知する。通知が名指す
+job は、workload root の apply が失敗か取り消しならそれ、次に identity root の apply が走ったならそれ、どちらも走らなければ
+成功しなかった検査の job（検出の job を先に見る）である。
+apply の job が `success` で終わったときは、apply の job ごとの `notify-success-<env>-<root>` が成功のモードで通知する。revert の結果は
 `notify-revert` が検出のモードで別に送る（「apply の失敗の revert」）。`terraform-unlock.yaml` は
 通知を持たない —— 人が起動し、結果を画面で見ている。
 
@@ -478,13 +880,41 @@ Go には `min-release-age` に相当するものが無い。`go get` に「新�
 
 緊急の迂回は [`go-cooldown-bypass.toml`](../go-cooldown-bypass.toml) が持ち、全エントリが期限を持つ
 （[ADR-0702](../../docs/adr/0702-repository-operations-substrate.md) 決定18）。期限は `go.mod` が
-変わらなくても訪れる。**だからスケジュール実行が要る** —— Pull Request の起動だけでは、期限が切れる
-瞬間を誰も見ない。
+変わらなくても訪れる。**だからスケジュール実行が要る** —— Pull Request の gate が落とすバイパスの違反は、
+変更が触れた require に掛かるエントリと、変更が足すか書き換えたエントリのものに限る。日付が進んだだけの
+期限切れで全 Pull Request を落とさないためである（[ADR-0603](../../docs/adr/0603-branch-protection-and-required-checks.md)
+決定11）。それを落とすのはスケジュール実行の audit である。
 
 ## ランナーの封じ込め
 
 このディレクトリのすべての job は、最初の step で `bullfrogsec/bullfrog` を `egress-policy: block`・
 `dns-policy: allowed-domains-only`・`enable-sudo: false` で、自分の `allowed-domains` とともに開始する。
+最初の step（`id: harden-runner`、`continue-on-error: true`）が落ちたときだけ、2番目の step（回復）が
+準備をし、同じ設定の3番目の step（`id: harden-runner-retry`）がやり直す。3番目が落ちれば job は落ちる。
+bullfrog は agent の取得とパッケージの導入を再試行せず、配布元の一時的なエラーで必須の job を落とすためである。
+回復は次を行う。
+
+- `apt-get update` を上限つきで走らせる。bullfrog は `apt-get update` をせずに `apt-get install` するので、
+  索引に無いパッケージは何度やり直しても入らない
+- apt の取得元の一覧（`/etc/apt/apt-mirrors.txt`）へ、一覧に無い別のクラウドの公式のミラーを最優先で加える。
+  runner の一覧のミラーがそろって .deb を返さない障害（2026-12-01 の AWS 上の runner）に備える。取った .deb は
+  apt が索引の hash と照合する
+- bullfrog が取る版の agent が取れるかを、間を広げて確かめる。取れた後に再試行へ進む。取ったものは書きも
+  実行もしない
+
+回復の step は `continue-on-error: true` と `timeout-minutes: 2` を持ち、失敗しても止まっても再試行へ進む。
+job を落とすかは再試行が決める。本文の字面と理由は `scripts/lib/harden` が持つ。
+再試行が成功するのは、agent が準備の印（`/var/run/bullfrog/agent-ready`）を書いたときだけである。本体が
+agent を起動した後で落ちた場合、回復は sudo が無いことを見て何もせずに終わり、再試行は sudo を外された後の導入で落ちうる —— 安全側に落ちるが、
+遅れて起動した agent の印で成功する経路は失う。どちらでも、通信制限の無いまま job が進むことはない
+（v0.11.1 の `action/src/main.ts` で確かめた。版を上げる Pull Request は確かめ直す。ADR-0702 決定23）。
+
+**status の関数（`always()`・`failure()`・`cancelled()`）を持つ step は、bullfrog の成功を条件の先頭に持つ。**
+status の関数は暗黙の `success()` を外すので、本体と再試行が2つとも落ちた job でも走り、そのとき通信制限は
+無い。`if:` は `(steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()` のように、この条件と `&&` で始め、その後ろで `||` を使うなら括弧で囲む
+（`&&` より弱く結ぶので、先頭の条件を迂回する）。`make egress-check` がこの形を求め、`make egress-apply` は
+書き換えない（式は人が書く）。status の関数は step の `if:` の式の中にだけ書く —— `- if:` の書き出し、引用符で囲んだキー、
+フロースタイル、`run:` の中に現れると、読めない形として落ちる。YAML のアンカーとエイリアスも同じ理由で使わない。job の `if:` は別の job を決めるもので、その job の bullfrog が守るので対象外である。
 外向きの接続と名前解決を一覧に照らし、それ以外を拒む —— 侵害された action や道具のダウンロードが、
 その job に用の無い宛先へ持ち出せない。sudo を外すのは、sudo が残る job では step の中から通信制限
 そのものを外せるからである。決定と受け入れた限界は [ADR-0702](../../docs/adr/0702-repository-operations-substrate.md)
@@ -496,9 +926,9 @@ bullfrog は checkout の**前**に走らなければならない —— checkou
 それを守ることが目的だからである。括り出すと、塞ぐために置いた窓が開く。
 
 **固定されていないのは一覧の出所の方である。** [`.github/egress.toml`](../egress.toml) が SSOT で、
-`make egress-apply` が各 job の `with:` を丸ごと書き、`make egress-check` がずれで落ちる。step が
-`name` / `uses` / `with` 以外のキー（`if:` や `continue-on-error:`）を持つこと、job の最初の step で
-ないこと、steps を持つ job に bullfrog が無いこと、steps を読み取れない job（`steps:` は4桁、step は
+`make egress-apply` が各 job の先頭の3つの step を本体の `uses:` を写して丸ごと書き、`make egress-check` がずれで
+落ちる。bullfrog の step が `name` / `id` / `continue-on-error` / `if` / `uses` / `with` 以外のキーを持つこと、3つの step が
+job の先頭に並んでいないこと、本体と再試行の間が生成した回復の step と一字一句同じでないこと（`make egress-apply` は、生成した `name:` を持つ旧い字面の回復を書き直す）、steps を持つ job に bullfrog が無いこと、steps を読み取れない job（`steps:` は4桁、step は
 6桁のハイフンで始める）も、同じ検査が拒む。拒む条件の一覧は
 [`scripts/README.md`](../../scripts/README.md) の `egress/` の行が持つ。
 
@@ -509,13 +939,20 @@ bullfrog は checkout の**前**に走らなければならない —— checkou
 | クラス | 宛先 | 当たるもの |
 | --- | --- | --- |
 | `base` | GitHub API / web / codeload、`objects` / `raw` / `release-assets.githubusercontent.com`、`*.actions.githubusercontent.com`、結果と cache の置き場のうち bullfrog の agent が既定で許さない番号の `productionresultssa<N>.blob.core.windows.net`（足し方は宣言のコメント）。IP は `127.0.0.100`（理由と外す条件は宣言のコメント。IP はドメインの判定を経ずに通すので、宣言の検査が `127.0.0.0/8` の外を拒む） | **すべての job に暗黙に適用される。** `classes` に書かない |
-| `mise` | mise 自身の配布元と、`mise.toml` が解決するすべての backend —— aqua / GitHub releases、Go の toolchain と module proxy、npm レジストリ、および Sigstore（mise が artifact attestation を検証する） | 道具を導入するすべての job |
+| `mise` | mise 自身の配布元と、`mise.toml` が解決するすべての backend —— aqua / GitHub releases、Go の toolchain と module proxy、node の配布元、npm レジストリ（npm の道具を lockfile から入れる pnpm と、`npm:` の宣言の公開時刻を引く tool-cooldown が使う）、Terraform Registry（provider の公開時刻と一覧を引く tool-cooldown の job が `extra` で足す）、および Sigstore（mise が artifact attestation を検証する） | 道具を導入するすべての job。`setup-go` で Go を入れて `scripts/` の道具を建てる gate・線の検証・`deploy-source-check` の job も、このクラスを宣言する |
+| `go` | mise が Go の版の一覧を引く先、Go の toolchain の配布元、module proxy（`mise` の部分集合） | Go だけを入れて `scripts/` の道具をビルドし、他の道具を入れない job（Checkov / KICS / Semgrep） |
 | `terraform` | Terraform Registry と provider の配布元 | Terraform を実行する job（[ADR-0205](../../docs/adr/0205-module-dependency-policy.md) により外部 module は引かない） |
 | `trivy` | 脆弱性 DB と checks バンドルの OCI の配布元 | Trivy を実行する job |
 | `docker-hub` | Docker Hub の registry・認証・layer の配布元（R2 と S3 は Docker Hub の Bucket のホストだけ） | 上流のイメージで道具を実行する job（Checkov / KICS / Semgrep）、docker/tools のイメージを組む job（Versions Check） |
 | `deps-dev` | deps.dev（パッケージの供給網の情報） | 依存を評価する job（Dependency Review、Scorecard） |
 | `aws-state` | STS・S3 の endpoint（region と wildcard の理由は宣言のコメント） | OIDC で role を assume し、state の Bucket に触れる job（lock の解除の job） |
 | `aws` | `aws-state` に加えて IAM・KMS・S3 Control の endpoint | Terraform で AWS の API を呼ぶ job |
+| `aws-notify` | `aws` に加えて SNS・EventBridge Scheduler・Chatbot の endpoint | 通知の構成物を持つ workload root を Terraform で扱う job |
+| `aws-governance` | `aws` に加えて GuardDuty・Inspector・Security Hub（`default-regions` の集合の各 region）と CloudTrail の endpoint | 委任管理者の指定を持つ identity root を Terraform で扱う job（identity root の plan・apply・lock を残す job） |
+| `aws-cost` | `aws` に加えて Budgets・Cost Explorer の endpoint | 費用の監視の構成物を持つ workload root を Terraform で扱う job |
+| `aws-audit` | `aws` に加えて CloudWatch Logs・monitoring の endpoint | 証跡の保管庫を持つ workload root を Terraform で扱う job |
+| `aws-trail` | `aws` に加えて CloudWatch Logs・monitoring・CloudTrail の endpoint | 組織の trail と、それを受ける Log Group を持つ workload root を Terraform で扱う job |
+| `aws-baseline` | `aws` に加えて IAM Access Analyzer・Config・EC2・EMR・SSM（`default-regions` の集合の各 region）と Account の endpoint | アカウントとリージョンの安全側の設定（account-baseline）を持つ workload root を Terraform で扱う job |
 
 1つの job に固有のものは、その job の `extra` へ置く —— 走査のデータ源、通知先の `hooks.slack.com`。
 2つ目の job の `extra` に現れた宛先は、クラスへ移す。
@@ -533,14 +970,21 @@ bullfrog は checkout の**前**に走らなければならない —— checkou
 CI の実行する root とそれを実行する job を、`type` が resource / data source の型の呼ぶ宛先を持つ。
 `make egress-check` は root から相対パスの module を辿って型を集め、どの `type` にも当たらない型と、
 `type` の宛先を持たない job と、`type` の宛先を許すのにどの root にも名指されていない job で落ちる。
-job が実際に実行する root は、job が呼ぶ `make ci-plan-*` / `ci-apply-*` / `ci-unlock-*` を `.makefiles/terraform/operation/ci.mk`
-の呼び出しの引数から読み（配置は ADR-0604 決定5）、`root` の名指しと食い違えば落ちる。`type` の宛先を
-求めるのは、その root の `ci-plan-*` か `ci-apply-*` を呼ぶ job だけである —— `ci-unlock-*` は terraform を
-呼ばないので、それだけを呼ぶ job には求めない。区別は呼ぶ入口から導くので、lock の解除の job が plan か
-apply の入口も呼べば、その job は型の宛先を求められる。root を名指す job のどれも `ci-plan-*` / `ci-apply-*`
-を呼ばなければ落ちる。region を含む
-`type` の宛先を使う root では、辿る aws の provider の `region` がただ 1 つでなければならず、宛先の region が
-それに一致しなければ落ちる。job の外（`jobs:` より前の `env:` など）に入口の名前が在っても落ちる。
+job が実際に実行する root は、job が呼ぶ CI の入口 `make ci-<種別>-*`（種別は `scripts/lib/cientry` の登録簿の種別）を
+`.makefiles/terraform/operation/ci.mk` の呼び出しの引数から読み（配置は ADR-0604 決定5）、`root` の名指しと食い違えば落ちる。
+`type` の宛先を求めるのは、その root で Terraform を実行する種別（登録簿の `Terraform`）の入口を呼ぶ job だけである ——
+Terraform を実行しない種別の入口だけを呼ぶ job には求めない。区別は呼ぶ入口から導くので、lock の解除の job が
+Terraform を実行する種別の入口も呼べば、その job は型の宛先を求められる。root を名指す job のどれも Terraform を
+実行する種別の入口を呼ばなければ落ちる。region を含む
+`type` の宛先の region の集合が、その `type` に当たる型のブロックを置く region の集合（ブロックの `region`
+引数のリテラル。持たないブロックは、辿る aws の provider のただ 1 つの `region`）と一致しなければ落ち、
+ブロックの `region` 引数（`action` は `config` の中）が region の形のリテラルでなくても、`action` の `region` を
+読めない形（`config` の外の `region`、2 つ以上の `config`、dynamic の `config`）でも落ちる。`region = each.key` だけは、
+ブロックの `for_each` を module の呼び出しの文脈で解いた集合の各 region として読み、解けない形・空の集合・region の形でない
+要素で落ちる（解ける形は `scripts/README.md` の `egress/` の行）。region の集合の宛先は、宣言の `region_set` の集合と
+宛先の `{<set>}` で書く（`[region_set.<name>]` の `regions = ["us-east-1", ...]` と、宛先の `"ec2.{<name>}.amazonaws.com"`。
+1つの宛先に `{}` は1つで、どの宛先も使わない集合は落ちる）。`usecases/*/reference` の root も辿り、ブロックの `region` を解けなければ落ちる（宛先は求めない）。
+AWS が region を固定した global のサービスの宛先は、`scripts/egress` の閉じた一覧が突き合わせから外す。job の外（`jobs:` より前の `env:` など）に入口の名前が在っても落ちる。
 新しい AWS のサービスの型を足す変更は、その `type` と、クラスへの宛先の追加を同じ変更に含める。
 Terraform を実行する job を足す変更は、その root の `root` の宣言を同じ変更に含める。接頭辞の `type` は、
 当たる型がすべて同じ宛先を呼ぶと言える範囲に限る —— 同じサービス名の下で別の endpoint を呼ぶ型
@@ -570,8 +1014,10 @@ label を手で書き換えない —— check が拒む。
 | action | 役割 |
 | --- | --- |
 | `setup-mise` | digest を検証してから pin された mise を導入し、呼び出し側が名指しした道具を入れる |
+| `go-modules` | `scripts/go.sum` を鍵に Go のモジュールの cache を復元し、再試行つきで取得して検証し、外れたときだけ保存する |
 | `upsert-pr-comment` | マーカーによる PR コメントの upsert（既存を検出 → 更新 / 作成）。`status: success` は既存を更新するが新規は作らない |
 | `notify-detail` | 走査の Markdown 要約を所見の行だけへ削る。検出通知が、PR コメント向けの散文を運ばずに所見を名指しできる |
+| `upsert-report-issue` | 定期の報告を、title を同一性の鍵にした1件の issue へ書く。呼び出し側が `open`（作成・更新）・`close`・`keep`（何もしない）を選ぶ |
 
 ### mise の導入
 
@@ -581,8 +1027,34 @@ mise のバイナリをリトライ付きでファイルへ落とし、版と di
 不一致で job を落とす。
 
 道具の版は [`mise.toml`](../../mise.toml) に残る。呼び出し側が渡すのは、必要な道具の指定だけである。
+action は道具を `MISE_LOCKED` で [`mise.lock`](../../mise.lock) の取得元と照合値からだけ入れ、版と取得元を
+GitHub API に問い合わせない —— 問い合わせると、並ぶ Pull Request の CI が `GITHUB_TOKEN` の API の上限を
+分け合い、上限に当たった job が落ちる（ADR-0503 決定2）。lock に無い道具と宣言と違う版は入れずに落ちる。
+取得物が照合で落ちたときは、間を広げて最大4回試す。照合は試すたびに効く。 <!-- mise 2026.12.0 で削除: #694 -->
+版を変えたら `make mise-lock` で lock を書き直す。lock と宣言のずれは `make versions-check` が落とす。
 `make actions-mise-pin-lint` が、action の版・digest・キャッシュキーの三点の不一致を拒む。mise 自身を
-更新するときは、release の `SHASUMS256.txt` から checksum を取り、三点を同時に更新する。
+更新するときは、`mise.toml` の `min_version` を上げて `make pin-mise-resolve` を走らせる —— action と
+`docker/tools/Dockerfile` の版と照合値を書き、宣言とのずれは `make pin-mise-check` が落とす。
+
+### Go のモジュールの取得
+
+`scripts/` の Go の道具を建てる job は、make より前に [`go-modules`](../actions/go-modules/action.yaml) を通る。
+mise で Go を入れる job は、`setup-mise` が `tools` に `go` を語として含むときにそれを呼ぶので、workflow には
+書かない。`actions/setup-go` を使う job は、その直後に `cache: "false"` で呼ぶ —— cache は setup-go が持つ。
+
+action は次の順に進む。
+
+1. `scripts/go.sum` の hash を鍵に、module の cache を復元する。`restore-keys` は持たない —— Go は module を
+   消さないので、近い鍵から復元して保存すると、`go.sum` が変わるたびに cache が膨らむ
+2. `go -C scripts mod download` を、間を空けて最大4回試し、すべて落ちたら job を落とす。proxy.golang.org の
+   一時エラーを吸収するためで、download は cache に在る module も `go.sum` と突き合わせる
+3. `go -C scripts mod verify` で、cache の zip と展開先が download の時点から書き換わっていないことを見る。
+   verify は `go.sum` を読まないので、2 の後でなければ連鎖が閉じない
+4. 復元が外れたときだけ保存する。保存は make より前に行い、job のコードが触れた後の内容を保存しない
+
+`deploy-gate.yaml` の `deploy-source-check` は base の commit を checkout するので、その木に action が在るとは
+限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。値と本文が action と同じであることは検査が見る。`make go-modules-lint` が、action の順と
+中身、`setup-mise` からの呼び出し、`actions/setup-go` を使う job の呼び出しと、この例外の形を見る。
 
 ### キャッシュの安全性
 
@@ -594,6 +1066,9 @@ mise のバイナリをリトライ付きでファイルへ落とし、版と di
 保存されるとき**である。`pull_request_target` と `workflow_run` は base ref の scope で走るので、そこで
 PR の head を checkout する workflow は、特権のある run が読む場所にキャッシュを残す。この2つを
 組み合わせない。信用できないコードを扱う workflow はキャッシュを切る。
+
+復元したキャッシュは、固定値と突き合わせてから使う（ADR-0103 決定11）。mise のバイナリは digest で、Go の
+module は `go.sum` で突き合わせる（[Go のモジュールの取得](#go-のモジュールの取得)）。
 
 ### PR コメントのフェンス
 

@@ -10,22 +10,23 @@ variable "project" {
 }
 
 variable "env" {
-  description = "state Bucket を置くアカウントの env の token。管理アカウントは `admin`。"
+  description = "state Bucket を置くアカウントの env の token。管理アカウントは `admin`、統制のメンバーアカウントは `security` と `log-archive`。"
   type        = string
 
   validation {
-    condition     = contains(["dev", "stg", "prd", "sandbox", "admin"], var.env)
-    error_message = "env は dev / stg / prd / sandbox / admin のいずれかにしてください。"
+    condition     = contains(["dev", "stg", "prd", "sandbox", "admin", "security", "log-archive"], var.env)
+    error_message = "env は dev / stg / prd / sandbox / admin / security / log-archive のいずれかにしてください。"
   }
 }
 
 variable "ci_role_arns" {
-  description = "CI の role の ARN。plan は CI の plan、apply は workload root の apply、apply_identity は identity root の apply、unlock_identity は identity root の lock を外す role。state の鍵は、plan と apply_identity に復号と鍵の生成を、unlock_identity に identity root の lock file の復号だけを許す。state Bucket は、apply に workload root の state と lock file の書き込みを、apply_identity に identity root の state と lock file の書き込みを、unlock_identity に identity root の lock file の削除だけを許し、ほかの主体の object の書き込みを拒否する。どれも鍵と同じアカウントの role にする。"
+  description = "CI の role の ARN。plan は CI の plan、apply は workload root の apply、apply_identity は identity root の apply、unlock_identity は identity root の lock を外す role、unlock は workload root の lock を外す role。state の鍵は、plan と apply と apply_identity に復号と鍵の生成を、unlock_identity と unlock にそれぞれの root の lock file の復号だけを許す。state Bucket は、apply に workload root の state と lock file の書き込みを、apply_identity に identity root の state と lock file の書き込みを、unlock_identity と unlock にそれぞれの root の lock file の削除だけを許し、ほかの主体の object の書き込みを拒否する。plan の出力の Bucket は plan に pr/ と branch/ の、apply_identity に apply/ の書き込みを、apply の出力の Bucket は apply に書き込みを許し、ほかの書き込みとすべての主体の削除を拒否する。どれも鍵と同じアカウントの role にする。"
   type = object({
     plan            = string
     apply           = string
     apply_identity  = string
     unlock_identity = string
+    unlock          = string
   })
   nullable = false
 
@@ -37,7 +38,7 @@ variable "ci_role_arns" {
   # 同じ role を2つの役割に渡すと、ある役割が別の役割の権限で走っても気づけない。
   validation {
     condition     = length(distinct(values(var.ci_role_arns))) == length(values(var.ci_role_arns))
-    error_message = "ci_role_arns の plan・apply・apply_identity・unlock_identity に同じ role を渡さないでください。"
+    error_message = "ci_role_arns の plan・apply・apply_identity・unlock_identity・unlock に同じ role を渡さないでください。"
   }
 }
 
@@ -49,6 +50,30 @@ variable "bootstrap_executor_user_name" {
   validation {
     condition     = var.bootstrap_executor_user_name == null ? true : can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.bootstrap_executor_user_name))
     error_message = "bootstrap_executor_user_name は path を持たない IAM user の名前（英数字と +=,.@_- の64文字まで）にしてください。ARN は受けません。"
+  }
+}
+
+# 所有者が手元から apply するための一時の例外。repository-wide/ADR-0602 決定11 と食い違う（README の break_glass_role_arn
+# の行）。 v1.0.0 で削除: #141
+variable "break_glass_role_arn" {
+  description = "state Bucket と同じアカウントの break-glass の role の ARN。値が在れば、この role は identity root と workload root の state と lock file の4つの key に書き込め（`s3:PutObject`・`s3:DeleteObject`）、state の鍵で同じ4つの object の復号と鍵の生成ができる。出力の Bucket の object には許さない。鍵と同じアカウントの role でなければ、`modules/kms` の precondition が落とす。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.break_glass_role_arn == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.break_glass_role_arn))
+    error_message = "break_glass_role_arn は IAM role の ARN にしてください。user・root・ワイルドカードは受けません。"
+  }
+
+  validation {
+    condition     = var.break_glass_role_arn == null || contains(["admin", "security", "log-archive", "dev", "stg", "prd"], var.env)
+    error_message = "break_glass_role_arn は env が admin・security・log-archive・dev・stg・prd のときだけ渡してください。"
+  }
+
+  # 同じ role を CI の役割と break-glass に渡すと、どちらの権限で走ったかを Bucket Policy と Key Policy から読めない。
+  validation {
+    condition     = var.break_glass_role_arn == null || !contains(values(var.ci_role_arns), coalesce(var.break_glass_role_arn, "-"))
+    error_message = "break_glass_role_arn に ci_role_arns の role を渡さないでください。"
   }
 }
 

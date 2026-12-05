@@ -44,25 +44,34 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
    | レイヤー | 道具 | 実 AWS |
    | --- | --- | --- |
    | Syntax | `terraform fmt` / `terraform validate` | 不要 |
-   | Static Analysis | TFLint（AWS Provider 利用時は tflint-ruleset-aws を併用）。本リポジトリのソースの構造の規約は Conftest / OPA（入力は HCL のソース） | 不要 |
+   | Static Analysis | TFLint（AWS Provider 利用時は tflint-ruleset-aws を併用）。本リポジトリのソースの構造の規約は Conftest / OPA（入力は HCL のソースから作る JSON。決定5） | 不要 |
    | Security | Trivy / Checkov / KICS / Semgrep CE（決定6） | 不要 |
    | Unit | `terraform test`（mock provider。`command = plan` を基本とし、plan で値が決まらない値の検査に限って `command = apply` を用いる） | 不要 |
    | Contract | `terraform test` | 不要 |
-   | Policy | Conftest / OPA（入力は plan の JSON 表現の `resource_changes`。決定8） | 不要 |
+   | Policy | Conftest / OPA（入力は plan の JSON 表現の `resource_changes`。決定8。Policy のテストは OPA の CLI（`opa test`）が、適用は Conftest が持ち、OPA の版は Conftest の内蔵に揃える） | 不要 |
    | Integration | `terraform test`（実 provider） | 必要 |
    | E2E | Terratest（Go） | 必要 |
    | Cost | Infracost | 不要 |
-   | Drift | `terraform plan -refresh-only` | 必要 |
+   | Drift | `terraform plan -detailed-exitcode`（判定は plan の JSON の `resource_changes` と `resource_drift`。ADR-0601 決定12） | 必要 |
 
 5. TFLint は `terraform validate` の代替ではなく補完として置く。
 
    Static Analysis の権威を範囲で分ける。TFLint は一般的な誤設定と書式外の規約を持つ。Conftest は、本リポジトリの
-   ソースの構造の規約を持つ —— ADR-0102 決定14・17・18 の層の規則、backend 設定の不変条件、resource の作成の順序（`depends_on`。当該ユースケースの ADR が決めるもの）、ADR-0103 決定9-11 のコード実行の検出。同じ規約を両方に
-   書かない。この用途の Conftest の入力は HCL のソース（パーサは拡張子で選び、JSON の構成は ADR-0103 決定11 のとおり未対応として落とす）とし、Policy 層の入力（決定8、ADR-0402
+   ソースの構造の規約を持つ —— ADR-0102 決定14・17・18 の層の規則、ADR-0604 決定2-4 の root が呼ぶ usecase の構成、backend 設定の不変条件（ADR-0604 決定7・8 の key と lock file を含む）、resource の作成の順序（`depends_on`。当該ユースケースの ADR が決めるもの）、ADR-0103 決定9-11 のコード実行の検出。root の配置（ADR-0604 決定5 の、`env/` の下で `*.tf` を持つディレクトリの位置）は、root ごとの CI の job の網羅とあわせてリポジトリ運用機構（ADR-0702 決定1）が持つ。同じ規約を両方に
+   書かない。この用途の Conftest の入力は、HCL のソースから作る JSON とし、Policy 層の入力（決定8、ADR-0402
    決定11）とは分ける。これらの規約は `terraform show -json` の出力に現れないか（backend 設定、resource の作成の順序）、plan した root から
    届く module に検査が限られるためである。コード実行の検出をこの入力に置くのは、plan の中で実行される構成要素が
-   あり、`terraform show -json` を入力とすると判定より先に実行を許すためである（ADR-0103 決定11）。Conftest は
-   Policy 層で既に用いており、道具は増えない。
+   あり、`terraform show -json` を入力とすると判定より先に実行を許すためである（ADR-0103 決定11）。
+
+   その JSON は、運用機構（ADR-0702 決定1）が HCL のソースを構文の木として読んで作る。block の構造に加え、属性の式
+   ごとに、リテラルの値か、参照の列か、関数の呼び出しかを持つ。運用機構は規則の知識（宣言、層、親の型）を持たず、
+   規則の判定は Rego が持つ。Conftest の HCL のパーサは式を文字列として返し、その文字列からは、参照と、引用符の中の
+   文字・コメント・テンプレートの指示子とを区別できない形が残るためである。運用機構は、読んだファイルの集合を
+   独立の走査と突き合わせ、入力が0件のとき、構文として解析できないファイルがあるときにエラーとする（ADR-0702
+   決定13-15）。JSON の構成（`.tf.json` 等）は、ADR-0103 決定11 のとおり未対応の入力として落とす。この運用機構は
+   決定3 の3条件を満たす —— 既存の道具（Conftest の HCL のパーサ）は式を構文の木として渡さない、規則が本リポジトリ
+   固有である、Static Analysis の毎回の検査で使う。Conftest と HCL の構文の木を読むライブラリは既に用いており、
+   道具は増えない。
 
    ただし、保護設定の宣言（ADR-0603 決定4）が Terraform のソースの**値**と一致することを見る検査は、リポジトリ
    運用機構（ADR-0702 決定1）が持つ。対象は、environment の宣言と、`deployment-identity` の role の信頼条件が名指す
@@ -89,7 +98,7 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
 
    OpenSSF Scorecard は、リポジトリの供給網の衛生（参照の固定、token の権限、危険な workflow など）を定期的に報告するために、権威を持たない補助として併用する。必須検査にせず、スコアで Pull Request を止めない。結果は code scanning へ SARIF で送り、OpenSSF の公開 API へ送らない —— 公開は job の step を特定の action に限る API の条件を要し、runner の封じ込め（ADR-0702 決定20-23）を先頭に置く本リポジトリの job はそれを満たさない。上流の action は docker で動き、runner の封じ込めの下では daemon によるホストのパスの mount が拒まれるので、CLI を直接実行する（ADR-0503 決定7）。所見が zizmor・Trivy・参照の固定の検査と重なる場合、判定はそれらに従う。
 7. Static Analysis / Security / Unit / Contract / Policy は AWS credentials なしで完了すること（ADR-0401 決定6）。Unit Test では `mock_provider` / `mock_resource` / `mock_data` を用い、実 AWS API へ依存しない。
-8. Policy Test の入力を、plan の JSON 表現の `resource_changes` とする。資格情報なしでは mock provider の下の `terraform test -json -verbose` の `test_plan`、実 plan では `terraform show -json` の出力から得る。前者は版付きで文書化された形式ではないので、Policy が `plan_format_version` を検査する。これにより ADR-0401 決定19 の要件を満たす。
+8. Policy Test の入力を、plan の JSON 表現の `resource_changes` とする（例外は ADR-0402 決定11）。資格情報なしでは mock provider の下の `terraform test -json -verbose` の `test_plan`、実 plan では `terraform show -json` の出力から得る。前者は版付きで文書化された形式ではないので、Policy が `plan_format_version` を検査する。これにより ADR-0401 決定19 の要件を満たす。
 9. Unit Test と Policy Test を混同しない。入力から構成を導出するロジックの検証（既定値、条件分岐、`for_each`、ARN 組み立て）は Unit、アーキテクチャ invariant の強制（public access 禁止、wildcard 禁止、暗号化必須）は Policy とする。同一の性質を両方へ書かない。
 10. 実システムの振る舞いの検証は、`terraform test` で表現できないものに限り Terratest へ移す。Terraform 内部の構造検証のために Terratest を使用しない。
 
@@ -123,6 +132,7 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
     - 各エントリに「なぜ許容できるか」を記述する。理由を書けないものは抑止せず、値そのものを直す
     - 条件が変われば削除する。恒久 allowlist にしない
     - 道具が検出 ID と対象パスの組を外部の設定ファイルで表せない場合は、対象のファイルか resource に付ける inline の抑止を用いる。inline の抑止も検出 ID を名指し、理由と撤回条件を同じ箇所に書く。ID を取らない形（パスだけ、ブロックだけを外すもの）と、ID も対象も読めない形（結果のハッシュ）は用いない
+    - 道具が検出 ID も inline の抑止も持たない場合（Terraform の warning）は、その検出を判定するゲートが読む宣言に抑止を置く。診断の見出し（`summary`）を検出 ID とし、対象をファイルのパスと、それを囲むブロックと、診断の本文で名指す。行番号は対象にしない。宣言ごとに、当たる件数と、理由と撤回条件を書き、当たった件数が合わない宣言（0件を含む）はゲートを落とす
     - 同じ誤設定を複数の道具が報告し、値を直さずに許容する場合は、報告した道具それぞれに抑止を置き、理由は同じものとする。理由の正本を1箇所（use-case ADR か module の `README.md`）に置き、各抑止はそこを指す
 
 14. 検査を無条件に skip しない。テストや開発を容易にする目的で、安全側の設定（public access の遮断、暗号化、IAM の限定、security group の限定、`validation`）を弱めない。必要な場合は設計変更として扱う（ADR-0102 決定5）。
@@ -135,8 +145,8 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
 
 ### 依存の更新
 
-16. Terraform 本体・provider・GitHub Actions・ツール pin の更新を Renovate で継続的に提案する。
-17. Renovate の terraform module manager は無効化する。ADR-0205 決定1-3 により外部 module への依存が存在せず、有効なまま置くと常に0件の検査になる。
+16. GitHub Actions・Docker image（Dockerfile と compose）・Go module の更新を Dependabot で継続的に提案する。Terraform 本体と、manifest（決定19）が pin するそのほかの道具は Dependabot の対象に無いので、`make tool-cooldown-outdated` が上流の新版を報告し、人が取り込む。provider の版（ADR-0205 決定9 の正本）も Dependabot に載せず、`make tool-cooldown-outdated` が報告する。正本から root の lock を作り直す段を、Dependabot は走らせないためである。
+17. 更新の提案に cooldown を置く。その日数を、その ecosystem の更新を取り込むときに掛かる窓（digest / SHA を解決し直す窓と、Go module の取り込みの gate の窓）より短くしない。短いと、取り込めない提案が先に開く。
 18. 更新 PR を自動 merge しない。ADR-0601 決定2 の検証を通すことを条件とする。
 
 ### version の固定と実行
@@ -186,7 +196,7 @@ Security は事情が違う。誤設定の規則は道具ごとに独立に書�
 
 ### 導入順序
 
-31. 初期導入を Terraform CLI / TFLint / `terraform test` / Trivy / Checkov / KICS / Semgrep CE / Renovate / Terraform MCP Server とする。
+31. 初期導入を Terraform CLI / TFLint / `terraform test` / Trivy / Checkov / KICS / Semgrep CE / Dependabot / Terraform MCP Server とする。
 32. 次段階を Conftest（OPA）/ Infracost / tfautomv / Terratest / ローカル hook とする。
 33. terraform-docs / Rover / Inframap は必要が生じた時点で導入する。未使用の道具を pin だけ置かない。
 
@@ -239,19 +249,21 @@ Terraform Cloud / Spacelift 等が提供する検証と実行に統合する。�
 
 - Static Analysis: 決定4 の各レイヤーに対応する CI ジョブが存在すること
 - Static Analysis: 決定5 の構造の規約の Rego が、違反する入力と違反しない入力の両方のテストを持つこと（ADR-0402 決定8 と同じ規律）
+- Static Analysis: 決定5 の入力を作る運用機構のテストが、入力が0件のとき、構文として解析できないファイルがあるとき、
+  読んだファイルの集合が独立の走査と食い違うときに、エラーとなることを固定すること（ADR-0702 決定13-15）
 - Static Analysis: 抑止エントリが、検出 ID と対象の組かつ理由付きであること（決定13）
 - Static Analysis: CI の必須検査で用いる道具が、すべて manifest に pin されているか、イメージの digest が lockfile に固定されていること（決定19）
 - Static Analysis: 決定6 の各道具に、本走査と同じ条件で落ちることを示す canary があること
 - Static Analysis: 決定6 の各道具のジョブが required context として宣言されていること
 - Static Analysis: `<manager> exec` を含む recipe / hook 定義が存在しないこと（決定20）
-- Static Analysis: Renovate 設定で terraform module manager が無効化されていること（決定17）
+- Static Analysis: `.github/dependabot.yml` の各 ecosystem の cooldown が、その ecosystem を取り込むときの解決の窓を下回らないこと（決定17）
 - レビュー: 決定28 の実行結果を Pull Request に記録すること
 - レビュー: 検査の削除または閾値の緩和を含む Pull Request が、本 ADR の変更を伴うこと（決定14）
 
 ## 影響
 
 - 決定4 の表が、ADR-0401 のレイヤーについて、どの検査を誰が持つかの唯一の記述になる。同表のレイヤーに属さない検査の割当は、それを定める ADR が持つ（Secret Scan は ADR-0302 決定2）。
-- 検出結果の抑止が、道具ごとの設定ファイルか、決定13 の inline の形で、理由付きで残る。Security の同じ誤設定の抑止は、道具の数だけ置かれる。
+- 検出結果の抑止が、道具ごとの設定ファイルか、決定13 の inline の形か、ゲートが読む宣言で、理由付きで残る。Security の同じ誤設定の抑止は、道具の数だけ置かれる。
 - 実 AWS を必要とする検証は Integration / E2E に限られ、それ以外は credentials なしで完結する。
 
 ## 見直し条件

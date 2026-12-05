@@ -16,12 +16,6 @@ override_resource {
   values = { arn = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
 }
 
-# unlock_identity の復号を限る lock file の ARN（modules/kms の objects の validation）を通すため、state Bucket の ARN も形のある値にする。
-override_resource {
-  target = module.s3.aws_s3_bucket.this
-  values = { arn = "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an" }
-}
-
 variables {
   project                                 = "tabp"
   env                                     = "admin"
@@ -31,6 +25,7 @@ variables {
     apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
     apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
     unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+    unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
   }
 }
 
@@ -63,6 +58,21 @@ run "outputs" {
   }
 
   assert {
+    condition     = output.apply_output_bucket_arn == module.apply_output.bucket_arn
+    error_message = "apply_output_bucket_arn が apply の出力の Bucket の ARN を返していません。"
+  }
+
+  assert {
+    condition     = module.apply_output.bucket_name == "tabp-admin-tfapply-123456789012-ap-northeast-1-an"
+    error_message = "apply の出力の Bucket の名前が <project>-<env>-tfapply-<account_id>-<region>-an になっていません。"
+  }
+
+  assert {
+    condition     = length(toset([output.bucket_arn, output.plan_output_bucket_arn, output.apply_output_bucket_arn])) == 3
+    error_message = "apply の出力の Bucket が state Bucket と plan の出力の Bucket と分かれていません。"
+  }
+
+  assert {
     condition     = output.state_key_arn == module.kms.key_arn_for_iam
     error_message = "state_key_arn が、Key Policy の置き換えを待たない state の鍵の ARN を返していません。"
   }
@@ -76,6 +86,11 @@ run "outputs" {
     condition     = module.plan_output.kms_key_arn == output.state_key_arn
     error_message = "plan の出力の Bucket の既定の暗号化が state の鍵を名指していません。"
   }
+
+  assert {
+    condition     = module.apply_output.kms_key_arn == output.state_key_arn
+    error_message = "apply の出力の Bucket の既定の暗号化が state の鍵を名指していません。"
+  }
 }
 
 run "ci_role_arns_role_with_path" {
@@ -87,6 +102,7 @@ run "ci_role_arns_role_with_path" {
       apply           = "arn:aws:iam::123456789012:role/ci/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/ci/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/ci/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/ci/tabp-admin-ci-unlock"
     }
   }
 
@@ -105,6 +121,7 @@ run "ci_role_arns_same_role" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -120,6 +137,7 @@ run "ci_role_arns_same_role_plan_unlock" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -135,6 +153,7 @@ run "ci_role_arns_same_role_apply_identity_unlock" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -150,6 +169,7 @@ run "ci_role_arns_unlock_identity_user" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:user/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -165,6 +185,7 @@ run "ci_role_arns_plan_user" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -180,6 +201,7 @@ run "ci_role_arns_apply_identity_root" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:root"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -195,6 +217,7 @@ run "ci_role_arns_wildcard" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -210,6 +233,7 @@ run "ci_role_arns_apply_identity_no_name" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -277,6 +301,11 @@ run "plan_output_retention_days_wiring" {
     condition     = module.plan_output.retention_days == { current = 3, noncurrent = 3 }
     error_message = "plan_output_retention_days が plan の出力の lifecycle の日数に届いていません。"
   }
+
+  assert {
+    condition     = module.apply_output.retention_days == { current = 3, noncurrent = 3 }
+    error_message = "plan_output_retention_days が apply の出力の lifecycle の日数に届いていません。"
+  }
 }
 
 # ファイル先頭の 90 とは別の値を渡す。同じ値では、配線が切れていても通る。
@@ -335,6 +364,7 @@ run "ci_role_arns_same_role_apply_apply_identity" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -350,6 +380,7 @@ run "ci_role_arns_same_role_apply_unlock" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -365,6 +396,7 @@ run "ci_role_arns_apply_user" {
       apply           = "arn:aws:iam::123456789012:user/tabp-admin-ci-apply"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
@@ -392,8 +424,13 @@ run "object_writers" {
         keys          = toset(["workload/terraform.tfstate", "workload/terraform.tfstate.tflock"])
         access        = "write"
       }
+      workloadUnlock = {
+        principal_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
+        keys          = toset(["workload/terraform.tfstate.tflock"])
+        access        = "delete"
+      }
     }
-    error_message = "ci_role_arns の apply・apply_identity・unlock_identity が、modules/s3 の object_writers へ自分の key と操作で渡っていません。"
+    error_message = "ci_role_arns の apply・apply_identity・unlock_identity・unlock が、modules/s3 の object_writers へ自分の key と操作で渡っていません。"
   }
 }
 
@@ -452,8 +489,501 @@ run "ci_role_arns_same_role_plan_apply" {
       apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
       apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
       unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"
     }
   }
 
   expect_failures = [var.ci_role_arns]
+}
+
+# 書き手の割当は state-backend/ADR-0201 決定8。
+run "output_bucket_writers" {
+  command = plan
+
+  assert {
+    condition = module.plan_output.writers == toset([
+      { role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", key_prefix = "pr/" },
+      { role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", key_prefix = "branch/" },
+      { role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity", key_prefix = "apply/" },
+    ])
+    error_message = "plan の出力の Bucket の書き手が、plan の role の pr/・branch/ と apply_identity の role の apply/ になっていません。"
+  }
+
+  assert {
+    condition     = module.apply_output.writers == toset([{ role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", key_prefix = "" }])
+    error_message = "apply の出力の Bucket の書き手が、apply の role だけになっていません。"
+  }
+}
+
+run "ci_role_arns_same_role_unlock_identity_unlock" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+run "ci_role_arns_same_role_apply_unlock_workload" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+run "ci_role_arns_unlock_user" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:user/tabp-admin-ci-unlock"
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+# Key Policy の割当は state-backend/ADR-0201 決定9。state Bucket の ARN は名前から組むので、Bucket を作る plan でも文書が決まる。
+# 出力の2つの Bucket の ARN は override しない。その ARN を待つと、apply の出力の Bucket を CI が作る plan で文書が決まらない。
+# object の key は backend.tf の key と lock file、scripts/tf-local の planKey・applyKey が組む key の接頭辞と同じ文字列である。
+run "key_policy_apply_and_unlock" {
+  command = plan
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s.Sid] == [
+      "AccountKeyAdministration",
+      "RolesViaS3ReadWrite0", "RolesViaS3ReadWrite1", "RolesViaS3ReadWrite2",
+      "RolesViaS3Read0", "RolesViaS3Read1", "RolesViaS3Read2",
+    ]
+    error_message = "Key Policy が、委任と、read-write の3文（apply・apply_identity・plan）と、read の3文（plan・unlock・unlock_identity）の7文になっていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if startswith(s.Sid, "RolesViaS3ReadWrite")] == [
+      {
+        Sid       = "RolesViaS3ReadWrite0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-apply"] }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+            "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*",
+            "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+            "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+          ] }
+        }
+      },
+      {
+        Sid       = "RolesViaS3ReadWrite1"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"] }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/apply/*",
+            "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+            "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+          ] }
+        }
+      },
+      {
+        Sid       = "RolesViaS3ReadWrite2"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/*",
+            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*",
+          ] }
+        }
+      },
+    ]
+    error_message = "Key Policy の read-write の文が、apply に workload root の state と lock file と apply の出力の Bucket、apply_identity に identity root の state と lock file と plan の出力の apply/、plan に plan の出力の pr/・branch/ の復号と鍵の生成だけを許していません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if s.Sid == "RolesViaS3Read0"] == [{
+      Sid       = "RolesViaS3Read0"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = { StringEquals = {
+        "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com"
+        "kms:EncryptionContext:aws:s3:arn" = [
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+        ]
+      } }
+    }]
+    error_message = "Key Policy が plan の role に、2つの root の state の object に限った復号だけを許していません（plan は state に書かない）。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"]] == [{
+      Sid       = "RolesViaS3Read1"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-unlock"] }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = { StringEquals = {
+        "kms:ViaService"                   = "s3.ap-northeast-1.amazonaws.com"
+        "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock"]
+      } }
+    }]
+    error_message = "Key Policy が unlock の role に、workload root の lock file の object に限った復号だけを許していません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"]] == [{
+      Sid       = "RolesViaS3Read2"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"] }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = { StringEquals = {
+        "kms:ViaService"                   = "s3.ap-northeast-1.amazonaws.com"
+        "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock"]
+      } }
+    }]
+    error_message = "Key Policy が unlock_identity の role に、identity root の lock file の object に限った復号だけを許していません。"
+  }
+}
+
+run "ci_role_arns_unlock_empty" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = ""
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+run "ci_role_arns_unlock_wildcard" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-*"
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+run "ci_role_arns_unlock_no_name" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/"
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+run "ci_role_arns_same_role_plan_unlock_workload" {
+  command = plan
+
+  variables {
+    ci_role_arns = {
+      plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+      apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+      apply_identity  = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+      unlock_identity = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
+      unlock          = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+    }
+  }
+
+  expect_failures = [var.ci_role_arns]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  assert {
+    condition = module.s3.object_writers["breakGlass"] == {
+      principal_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+      keys = toset([
+        "identity/terraform.tfstate", "identity/terraform.tfstate.tflock",
+        "workload/terraform.tfstate", "workload/terraform.tfstate.tflock",
+      ])
+      access = "write"
+    }
+    error_message = "break_glass_role_arn の role が、2つの root の state と lock file の4つに限った書き込みの例外に入っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]] == [{
+      Sid       = "RolesViaS3ReadWrite0"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"] }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+        ] }
+      }
+    }]
+    error_message = "Key Policy が break-glass の role に、2つの root の state と lock file の4つの object に限った復号と鍵の生成だけを許していません。"
+  }
+
+  assert {
+    condition     = length(jsondecode(module.kms.key_policy).Statement) == 8
+    error_message = "Key Policy が、7文に break-glass の role の1文を足した8文になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "出力の Bucket の書き手に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_absent" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(module.s3.object_writers), "breakGlass") && length(jsondecode(module.kms.key_policy).Statement) == 7
+    error_message = "break_glass_role_arn が null なのに、書き込みの例外か Key Policy に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_member" {
+  command = plan
+
+  variables {
+    env                  = "security"
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  assert {
+    condition = module.s3.object_writers["breakGlass"] == {
+      principal_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+      keys = toset([
+        "identity/terraform.tfstate", "identity/terraform.tfstate.tflock",
+        "workload/terraform.tfstate", "workload/terraform.tfstate.tflock",
+      ])
+      access = "write"
+    }
+    error_message = "security の state Bucket で、break-glass の role が2つの root の state と lock file の4つに限った書き込みの例外に入っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]] == [[
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+      "arn:aws:s3:::tabp-security-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+    ]]
+    error_message = "security の state の鍵の Key Policy が、break-glass の role に security の state Bucket の4つの object だけを許す1文になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "security の出力の Bucket の書き手に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_log_archive" {
+  command = plan
+
+  variables {
+    env                  = "log-archive"
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  assert {
+    condition = module.s3.object_writers["breakGlass"] == {
+      principal_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+      keys = toset([
+        "identity/terraform.tfstate", "identity/terraform.tfstate.tflock",
+        "workload/terraform.tfstate", "workload/terraform.tfstate.tflock",
+      ])
+      access = "write"
+    }
+    error_message = "log-archive の state Bucket で、break-glass の role が2つの root の state と lock file の4つに限った書き込みの例外に入っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(module.kms.key_policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if try(s.Principal.AWS, null) == ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]] == [[
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+      "arn:aws:s3:::tabp-log-archive-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
+    ]]
+    error_message = "log-archive の state の鍵の Key Policy が、break-glass の role に log-archive の state Bucket の4つの object だけを許す1文になっていません。"
+  }
+
+  assert {
+    condition     = alltrue([for w in setunion(module.plan_output.writers, module.apply_output.writers) : w.role_arn != var.break_glass_role_arn])
+    error_message = "log-archive の出力の Bucket の書き手に break-glass の role が入っています。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_dev" {
+  command = plan
+
+  variables {
+    env                  = "dev"
+    break_glass_role_arn = replace(var.ci_role_arns.plan, "role/tabp-admin-ci-plan", "role/break-glass/tabp-break-glass")
+  }
+
+  assert {
+    condition     = module.s3.object_writers["breakGlass"].principal_arn == var.break_glass_role_arn
+    error_message = "dev の state Bucket で、break-glass の role が書き込みの例外に入っていません。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_stg" {
+  command = plan
+
+  variables {
+    env                  = "stg"
+    break_glass_role_arn = replace(var.ci_role_arns.plan, "role/tabp-admin-ci-plan", "role/break-glass/tabp-break-glass")
+  }
+
+  assert {
+    condition     = module.s3.object_writers["breakGlass"].principal_arn == var.break_glass_role_arn
+    error_message = "stg の state Bucket で、break-glass の role が書き込みの例外に入っていません。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_prd" {
+  command = plan
+
+  variables {
+    env                  = "prd"
+    break_glass_role_arn = replace(var.ci_role_arns.plan, "role/tabp-admin-ci-plan", "role/break-glass/tabp-break-glass")
+  }
+
+  assert {
+    condition     = module.s3.object_writers["breakGlass"].principal_arn == var.break_glass_role_arn
+    error_message = "prd の state Bucket で、break-glass の role が書き込みの例外に入っていません。"
+  }
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_other_env" {
+  command = plan
+
+  variables {
+    env                  = "sandbox"
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_user" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:user/break-glass/break-glass-1"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_empty" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = ""
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_root" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:root"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_wildcard" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/break-glass/*"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+# v1.0.0 で削除: #141
+run "break_glass_same_as_ci_role" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
 }

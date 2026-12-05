@@ -47,7 +47,7 @@ The orchestrator gives you:
   - 抽出件数を独立した経路と突き合わせていない検査（数えた数が正しいことを誰も確かめていない）。
   - 同じ検査の定義が2箇所にあり、片方だけ更新できてしまう構造（`.makefiles/` と workflow、
     `.lefthook.yaml` と CI）。
-  - 理由と撤回条件の無い抑止（`nolint`、`# trivy:ignore`、`tflint-ignore`、allowlist への追記）。
+  - 理由と撤回条件の無い抑止（`nolint`、`# trivy:ignore`、`#checkov:skip`、`# kics-scan disable`、`# nosemgrep`、`tflint-ignore`、allowlist への追記）。
 - **security** — 資格情報とその到達範囲。ハードコードされた秘密、`persist-credentials` の既定への
   復帰、`GITHUB_TOKEN` の過剰な `permissions:`、`pull_request_target` と checkout の組み合わせ、
   未固定の `uses:` / `image:`、egress の allowlist へ理由の無いホスト追加、ログ・PR コメント・成果物
@@ -58,7 +58,7 @@ The orchestrator gives you:
   見ていない、部分的な書き込みで中断したときに壊れた成果物が残る。
 - **declaration-drift** — 宣言と実体のずれ。宣言が1箇所にある建て付け（`mise.toml` が版の SSOT、
   `.github/egress.toml` が bullfrog の with: の SSOT、`*-pin.toml` が固定の lockfile、
-  `.github/settings/branch-protection.json` が required check の SSOT）に対し、生成先・利用先の
+  `.github/settings/rulesets/` と `.github/settings/checks.json` が required check の SSOT）に対し、生成先・利用先の
   どちらかだけが動いていないか。**宣言を増やしたのに、それが実体と一致しているかを確かめる経路が
   無い**場合もこのレンズが拾う。文書が「存在する」と述べている機構が実際には配線されていない、も
   同じ欠陥である。

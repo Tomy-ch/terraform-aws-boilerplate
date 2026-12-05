@@ -1,0 +1,660 @@
+// Package main は、手順書の手順のうち人が実行するものの、確認と手順の実行を持つツール（ADR-0702 決定1・26・27）。
+// 起動する道具は aws と、environment の secret を置く入口に限り gh で、資格情報を変える環境変数の外し方と
+// AWS_PROFILE は make が整える。
+// 手順の実行は、資格情報が組織の管理アカウント（bootstrap の手順では一時 IAM user、ops-notification・dns-zone・
+// account-baseline・audit-evidence の手順では IAM user か role で、そのアカウントを出すだけ）のものであることと前提と現状を読み取りで確かめ、差分を示し、
+// project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
+//
+//	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
+//	      [-users <label>=<user 名>[,...] [-groups <label>=<group 名>[,...]]]
+//	      [-environments <env>[,<env>...] -repo <owner>/<repo> [-replace]]
+//
+// 入口（organization-baseline の手順書。-usecase は usecases/organization-baseline）:
+//
+//	member-emails          3.8 手順3: メンバーアカウントのメールの parameter を置く（-usecase）
+//	member-emails-check    3.8 手順3 の確認（-usecase）
+//	member-email-update    3.8 末尾: アカウントのメールを AWS の側で変え、parameter を合わせる（-usecase・-env）
+//	account-quota-check    3.8 手順2: アカウント数の上限の確認（-usecase）
+//	member-accounts-check  3.8 手順4.1: メンバーアカウントが期待する OU に ACTIVE で在る（-usecase。-ids でアカウントの ID も出す）
+//	stacksets-access       3.5: StackSets の信頼アクセスを有効にする
+//	stacksets-access-check 3.5 の確認
+//	stack-instances-check  3.5 の昇格の後: break-glass の StackSet が在り、project の StackSet がメンバーアカウントのそれぞれに CURRENT の stack instance を持つ（-usecase）
+//	service-access         3.9: セキュリティのサービスの信頼アクセスを有効にする
+//	service-access-check   3.9 の確認
+//	delegated-admin-check  3.9 の昇格の後: サービスの主体のそれぞれで、委任管理者が security のアカウントだけ（-usecase）
+//	ram-sharing            3.11: RAM の組織との共有を有効にする
+//	ram-sharing-check      3.11 の確認
+//	organization-check     3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能（-usecase）
+//	identity-center-check  3.3 手順1 の確認: 組織の管理アカウントのインスタンスが ACTIVE でただ1つ在る
+//	identity-center-user-check 3.3 手順4 の確認: user が在り、その ID を出す。user の名前に環境の接尾辞が無い（-usecase・-user）
+//	identity-center-principals 3.3 手順6: 割当の主体の parameter を、label と user 名・group 名から ID を引いて置き直す（-users・-groups）
+//	break-glass-login      3.4 手順1: パスワードの無い break-glass の user に、伏せて打ち込んだパスワードを置く（-usecase）
+//	break-glass-check      3.4 の確認: パスワードと FIDO の MFA だけが在り、アクセスキーが無く、password policy が宣言どおり（-usecase）
+//	break-glass-usage-check 3.6 の忘れ: break-glass の user のサインインと role の引き受けが45日以内（-usecase）
+//	staging-placement-check 3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
+//	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
+//	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
+//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る（-usecase）
+//	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
+//
+// 入口（bootstrap の手順書。資格情報は bootstrap の一時 IAM user）:
+//
+//	bootstrap-contacts     2-1: 主の連絡先と、BILLING・OPERATIONS・SECURITY の代替連絡先を置く
+//	bootstrap-anomaly-tag  2-4: AWS services monitor とその subscription に tag <project>:bootstrap を付ける
+//	bootstrap-env-secrets  段4・段5: admin の environment に secret AWS_ACCOUNT_ID を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
+//
+// 入口（ops-notification の手順書。-env はそのアカウントの env、-region はその workload root の provider の region、
+// -usecase は usecases/ops-notification）:
+//
+//	ops-chatbot-role-check   1 の前提: Chatbot の service-linked role が在る
+//	ops-workspace-check      3.2 手順4・3.3 手順1: ENABLED の Slack の workspace が在り、その team ID を出す（-usecase）
+//	ops-subscriptions-check  3.4 手順1: 2つの Topic のそれぞれに Chatbot の購読がちょうど1つ在る（-usecase）
+//	ops-resubscribe          3.4 手順2: 購読の無い Topic を Chatbot の構成から外して保存し、足し直して保存する（-usecase）
+//
+// 入口（account-baseline の手順書。-env はそのアカウントの env、-region はその workload root の provider の region、
+// -usecase は usecases/account-baseline）:
+//
+//	account-baseline-preflight-check  配線の前: Config の service-linked role が無く、既定のリージョンのそれぞれに recorder と delivery channel が無い（Config を置かない env は対象の外）
+//	account-baseline-security-contact 配線の前: 代替の連絡先の parameter を、伏せて打ち込んだ値で置く（値は出さない）
+//
+// 入口（dns-zone の手順書。-env は zone を置くアカウントの env、-zone は zone の名前、-usecase は usecases/dns-zone）:
+//
+//	dns-delegation-values  3.2: 子の zone の NS と DS を、prd の delegations に書く形で出す（-env は dev か stg。DS に12桁続く数字が在れば -ids）
+//	dns-signing-check      3.5・4 の確認: 署名が SIGNING で、KSK がただ1つ ACTIVE で、その KMS の鍵が要件に合う
+//	dns-ksk-activate       4 手順3: ACTION_NEEDED の KSK を有効に戻す
+//	dns-registrar-ns       3.4: Route 53 Domains の registrar の NS を zone の NS に替える（-env prd）
+//	dns-registrar-ds       3.4: Route 53 Domains の registrar に zone の KSK の DS を足す（-env prd。NS の後）
+//
+// 入口（audit-evidence の手順書）:
+//
+//	audit-vault-check        書き手の前の確認: log-archive の資格情報で、保管庫の Object Lock の既定の保持、Bucket Policy の文の
+//	                         Sid と Effect、配信の途絶の alarm、アクセスログの delivery と、Config の配信元が在れば受けの Bucket の
+//	                         Object Lock が無いこと、Bucket Policy の文の Sid と Effect、保管庫への複製のルール、複製の失敗と
+//	                         滞りの alarm（-usecase は保管庫を呼ぶ workload root の env/log-archive。Bucket Policy の文はその
+//	                         module の source の2つの policy.tf から読む）
+//	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
+//	                         ARN では通り、key の ARN では拒まれる
+//	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
+//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば受けの Bucket の object の保管庫の replica
+//	                         の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、複製の失敗と
+//	                         滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
+//	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
+//	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
+//	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
+//	                         job が Complete で、失敗した task が無い
+//
+// env の一覧、OU の階層、メールの形、break-glass の user と role と password policy、委任管理者のサービスの主体、
+// ops-notification の Topic と Chatbot の構成の名前と Chatbot の region、dns-zone の env の一覧と zone の名前と
+// 委任の NS と DS の形、audit-evidence の保管庫の保持の日数と Config の配信元の数と Bucket Policy の文、account-baseline の
+// Config を置く env と既定のリージョンの集合と代替の連絡先の key と validation は、-usecase の Terraform から毎回読む。
+//
+// 終了コードは、0 が完了か確認の一致、1 が確認の NG か、実環境の状態が前提に合わず書かなかったこと（OU や
+// Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
+// zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
+// Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報）、2 がそれ以外（引数の誤り、宣言に無い
+// env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
+// 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
+package main
+
+import (
+	"flag"
+	"io"
+	"os"
+	"regexp"
+	"sync"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+var (
+	accountPattern = regexp.MustCompile(`[0-9]{12}`)
+
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ids]（入口は scripts/setup/main.go の冒頭）")
+)
+
+type deps struct {
+	aws      awsFunc
+	getenv   func(string) string
+	readFile func(string) ([]byte, error)
+	stdin    io.Reader
+	isTTY    bool
+	hidden   func() ([]byte, error)
+	begin    func() (func(), error)
+	gh       ghFunc
+	now      func() time.Time
+	sleep    func(time.Duration)
+}
+
+type options struct {
+	entry   string
+	project string
+	region  string
+	usecase string
+	env     string
+	user    string
+	users   string
+	groups  string
+	zone    string
+	showIDs bool
+
+	environments string
+	repo         string
+	replace      bool
+
+	readFile func(string) ([]byte, error)
+	getenv   func(string) string
+	gh       ghFunc
+	now      func() time.Time
+	sleep    func(time.Duration)
+}
+
+// entry は、1つの入口。writes はその入口が起動してよい書き込みの操作（"<service> <operation>"）で、確認は空。
+// usecase は、その入口が organization-baseline の Terraform を読むか。terraform は、その入口がほかのユースケースの
+// Terraform を -usecase から自分で読むか（run は読まない）。
+type entry struct {
+	writes            []string
+	usecase           bool
+	terraform         bool
+	needsEnv          bool
+	needsUser         bool
+	needsPrincipals   bool
+	needsZone         bool
+	needsEnvironments bool
+	// ids は、その入口が -ids（12桁の数字を伏せない）を受けるか。
+	ids bool
+	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
+	bootstrap bool
+	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
+	// （組織の管理アカウントであることを求めない）。
+	account bool
+	// sandbox は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを書き込みの前提にするか。
+	sandbox bool
+	run     func(o options, c *client, t *terminal, org organization) error
+}
+
+var entries = map[string]entry{
+	"member-emails": {
+		writes: []string{"ssm put-parameter"}, usecase: true,
+		run: putMemberEmails,
+	},
+	"member-emails-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkMemberEmails(o, c, t.out, org)
+		},
+	},
+	"member-email-update": {
+		writes:  []string{"organizations enable-aws-service-access", "account start-primary-email-update", "account accept-primary-email-update", "ssm put-parameter"},
+		usecase: true, needsEnv: true,
+		run: updateMemberEmail,
+	},
+	"account-quota-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkAccountQuota(o, c, t.out, org)
+		},
+	},
+	"member-accounts-check": {
+		usecase: true, ids: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkMemberAccounts(o, c, t.out, org)
+		},
+	},
+	"stacksets-access": {
+		writes: []string{"cloudformation activate-organizations-access"},
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return enableStackSetsAccess(o, c, t)
+		},
+	},
+	"stacksets-access-check": {
+		run: func(_ options, c *client, t *terminal, _ organization) error {
+			return checkStackSetsAccess(c, t.out)
+		},
+	},
+	"stack-instances-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkStackInstances(o, c, t.out, org)
+		},
+	},
+	"service-access": {
+		writes: []string{"organizations enable-aws-service-access"},
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return enableServiceAccess(o, c, t)
+		},
+	},
+	"service-access-check": {
+		run: func(_ options, c *client, t *terminal, _ organization) error {
+			return checkServiceAccess(c, t.out)
+		},
+	},
+	"ram-sharing": {
+		writes: []string{"ram enable-sharing-with-aws-organization"},
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return enableRAMSharing(o, c, t)
+		},
+	},
+	"ram-sharing-check": {
+		run: func(_ options, c *client, t *terminal, _ organization) error {
+			return checkRAMSharing(c, t.out)
+		},
+	},
+	"delegated-admin-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkDelegatedAdmin(o, c, t.out)
+		},
+	},
+	"organization-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkOrganization(o, c, t.out)
+		},
+	},
+	"identity-center-check": {
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkIdentityCenter(o, c, t.out)
+		},
+	},
+	"identity-center-user-check": {
+		usecase: true, needsUser: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkIdentityCenterUser(o, c, t.out, org)
+		},
+	},
+	"identity-center-principals": {
+		writes: []string{"ssm put-parameter"}, needsPrincipals: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return putPrincipals(o, c, t)
+		},
+	},
+	"break-glass-login": {
+		writes: []string{"iam create-login-profile"}, usecase: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return setBreakGlassLogin(o, c, t)
+		},
+	},
+
+	"break-glass-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkBreakGlass(o, c, t.out)
+		},
+	},
+	"bootstrap-contacts": {
+		writes: []string{"account put-contact-information", "account put-alternate-contact"}, bootstrap: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return setContacts(o, c, t)
+		},
+	},
+	"bootstrap-anomaly-tag": {
+		writes: []string{"ce tag-resource"}, bootstrap: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return tagAnomaly(o, c, t)
+		},
+	},
+	"bootstrap-env-secrets": {
+		writes: []string{"gh secret set"}, bootstrap: true, needsEnvironments: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return setEnvSecrets(o, c, t, o.gh, false)
+		},
+	},
+	"member-env-secrets": {
+		writes: []string{"gh secret set"}, needsEnvironments: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return setEnvSecrets(o, c, t, o.gh, true)
+		},
+	},
+	"break-glass-usage-check": {
+		usecase: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkBreakGlassUsage(o, c, t.out)
+		},
+	},
+	"ops-chatbot-role-check": {
+		needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkChatbotRole(o, c, t.out)
+		},
+	},
+	"ops-workspace-check": {
+		terraform: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkSlackWorkspaces(o, c, t.out)
+		},
+	},
+	"ops-subscriptions-check": {
+		terraform: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkChatbotSubscriptions(o, c, t.out)
+		},
+	},
+	"ops-resubscribe": {
+		writes: []string{"chatbot update-slack-channel-configuration"}, terraform: true, needsEnv: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return resubscribeChatbot(o, c, t)
+		},
+	},
+	"audit-vault-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditVault(o, c, t.out)
+		},
+	},
+	"audit-writer-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditWriter(o, c, t.out)
+		},
+	},
+	"audit-describe-key-check": {
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAuditDescribeKey(o, c, t.out)
+		},
+	},
+	"audit-config-replication-retry-check": {
+		run: func(_ options, c *client, t *terminal, _ organization) error {
+			return checkConfigReplicationRetry(c, t.out)
+		},
+	},
+	"audit-config-replication-retry": {
+		writes: []string{"s3control create-job"}, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return retryConfigReplication(o, c, t)
+		},
+	},
+	"staging-placement-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkStagingPlacement(o, c, t.out)
+		},
+	},
+	"staging-probe": {
+		writes: []string{
+			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", configCLI + " stop-configuration-recorder",
+			"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
+			"logs delete-delivery", "cloudwatch delete-alarms",
+		},
+		terraform: true, sandbox: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return probeStagingPolicies(o, c, t)
+		},
+	},
+	"account-baseline-preflight-check": {
+		terraform: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAccountBaselinePreflight(o, c, t.out)
+		},
+	},
+	"account-baseline-security-contact": {
+		writes: []string{"ssm put-parameter"}, terraform: true, needsEnv: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return putSecurityContact(o, c, t)
+		},
+	},
+	"dns-delegation-values": {
+		terraform: true, needsEnv: true, needsZone: true, ids: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return printDelegationValues(o, c, t.out)
+		},
+	},
+	"dns-signing-check": {
+		terraform: true, needsEnv: true, needsZone: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkSigning(o, c, t.out)
+		},
+	},
+	"dns-ksk-activate": {
+		writes: []string{"route53 activate-key-signing-key"}, terraform: true, needsEnv: true, needsZone: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return activateKSK(o, c, t)
+		},
+	},
+	"dns-registrar-ns": {
+		writes: []string{"route53domains update-domain-nameservers"}, terraform: true, needsEnv: true, needsZone: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return updateRegistrarNS(o, c, t)
+		},
+	},
+	"dns-registrar-ds": {
+		writes: []string{"route53domains associate-delegation-signer-to-domain"}, terraform: true, needsEnv: true, needsZone: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return associateRegistrarDS(o, c, t)
+		},
+	},
+}
+
+func main() {
+	begin, hidden := passwordReader(os.Stdin)
+
+	os.Exit(execute(os.Args[1:], os.Stdout, deps{
+		aws: hostAWS("aws"), getenv: os.Getenv, readFile: os.ReadFile, stdin: os.Stdin, isTTY: isTerminal(os.Stdin),
+		hidden: hidden, begin: begin, now: time.Now, sleep: time.Sleep, gh: hostGH("gh"),
+	}))
+}
+
+var errTerminalState = xerrors.New("端末の状態を読めません")
+
+func passwordReader(f *os.File) (func() (func(), error), func() ([]byte, error)) {
+	fd := int(f.Fd())
+
+	return newHiddenReader(
+		func() (func() error, error) {
+			state, err := term.GetState(fd)
+			if err != nil {
+				return nil, err
+			}
+
+			return func() error { return term.Restore(fd, state) }, nil
+		},
+		func() ([]byte, error) { return term.ReadPassword(fd) },
+	)
+}
+
+// newHiddenReader は、端末の状態を控えて戻す関数を返す begin と、打ち込みを表示せずに1行を読む read を組む。
+// 戻した後の read は読まない（中断の後に表示を止め直さない）。read が戻されていないことを確かめてから
+// readPassword が表示を止めるまでの間に中断が済むと、表示は止まったまま残る。readPassword の中を挟めないので、
+// その窓は閉じられない。
+func newHiddenReader(getState func() (func() error, error), readPassword func() ([]byte, error)) (func() (func(), error), func() ([]byte, error)) {
+	var (
+		mu      sync.Mutex
+		stopped bool
+	)
+
+	begin := func() (func(), error) {
+		restoreState, err := getState()
+		if err != nil {
+			return nil, xerrors.Join(errTerminalState, err)
+		}
+
+		mu.Lock()
+		stopped = false
+		mu.Unlock()
+
+		return func() {
+			mu.Lock()
+			stopped = true
+			mu.Unlock()
+
+			// 中断の後始末で、戻せなくても続きの終了は止めない。
+			_ = restoreState()
+		}, nil
+	}
+
+	read := func() ([]byte, error) {
+		mu.Lock()
+		s := stopped
+		mu.Unlock()
+
+		if s {
+			return nil, errInterrupted
+		}
+
+		return readPassword()
+	}
+
+	return begin, read
+}
+
+// isTerminal は、f が端末か。文字デバイスでも /dev/null は端末として扱わない（< /dev/null で起動した書き込みを
+// 端末からの入力と取り違えない）。
+func isTerminal(f *os.File) bool {
+	stat, err := f.Stat()
+	if err != nil || stat.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+
+	null, err := os.Stat(os.DevNull)
+
+	return err == nil && !os.SameFile(stat, null)
+}
+
+// execute は、出力を伏せて stdout へ書き、終了コードを返す。問いは入力を待つ前に人へ見えるよう、
+// 伏せる処理を通して書いたものから順に出す。
+func execute(args []string, stdout io.Writer, d deps) int {
+	o, _, perr := parseArgs(args)
+	w := &maskWriter{w: stdout, mask: perr != nil || !o.showIDs}
+
+	err := run(args, w, d)
+	if err != nil {
+		_, _ = io.WriteString(w, "❌ "+err.Error()+"\n")
+	}
+
+	return exitCode(err)
+}
+
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case xerrors.Is(err, errNG), xerrors.Is(err, errPrecondition), xerrors.Is(err, errEmailInUse), xerrors.Is(err, errEmailChangeNeedsUpdate),
+		xerrors.Is(err, errAccountName), xerrors.Is(err, errOUNotFound), xerrors.Is(err, errNoRoot):
+		return 1
+	default:
+		return 2
+	}
+}
+
+// maskWriter は、書かれたものの12桁の数字を伏せる。問いの行は改行で終わらないので、行に分けずにそのまま伏せる。
+type maskWriter struct {
+	w    io.Writer
+	mask bool
+}
+
+func (m *maskWriter) Write(p []byte) (int, error) {
+	out := p
+	if m.mask {
+		out = accountPattern.ReplaceAll(p, []byte("<account>"))
+	}
+
+	if _, err := m.w.Write(out); err != nil {
+		return 0, err
+	}
+
+	return len(p), nil
+}
+
+func parseArgs(args []string) (options, entry, error) {
+	if len(args) == 0 {
+		return options{}, entry{}, errUsage
+	}
+
+	o := options{entry: args[0]}
+
+	e, ok := entries[o.entry]
+	if !ok {
+		return options{}, entry{}, xerrors.Wrap(errUsage, "入口 "+o.entry+" はありません")
+	}
+
+	fs := flag.NewFlagSet(o.entry, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.project, "project", "", "")
+	fs.StringVar(&o.region, "region", "", "")
+	fs.StringVar(&o.usecase, "usecase", "", "")
+	fs.StringVar(&o.env, "env", "", "")
+	fs.StringVar(&o.user, "user", "", "")
+	fs.StringVar(&o.users, "users", "", "")
+	fs.StringVar(&o.groups, "groups", "", "")
+	fs.StringVar(&o.zone, "zone", "", "")
+	fs.StringVar(&o.environments, "environments", "", "")
+	fs.StringVar(&o.repo, "repo", "", "")
+	fs.BoolVar(&o.replace, "replace", false, "")
+	fs.BoolVar(&o.showIDs, "ids", false, "")
+
+	if err := fs.Parse(args[1:]); err != nil {
+		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
+	}
+
+	switch {
+	case fs.NArg() != 0:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "余分な引数があります")
+	case o.project == "", o.region == "":
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-project と -region は必須です")
+	case (e.usecase || e.terraform) != (o.usecase != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-usecase は Terraform を読む入口にだけ渡します")
+	case e.needsEnv != (o.env != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns- の入口にだけ渡します")
+	case e.needsUser != (o.user != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-user は identity-center-user-check にだけ渡します")
+	case e.needsPrincipals != (o.users != ""), o.groups != "" && !e.needsPrincipals:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-users は identity-center-principals にだけ必ず渡し、-groups もそこにだけ渡します")
+	case e.needsZone != (o.zone != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-zone は dns- の入口にだけ渡します")
+	case e.needsEnvironments != (o.environments != ""), e.needsEnvironments != (o.repo != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-environments と -repo は bootstrap-env-secrets と member-env-secrets にだけ、両方を渡します")
+	case o.replace && !e.needsEnvironments:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-replace は bootstrap-env-secrets と member-env-secrets にだけ渡します")
+	case o.showIDs && !e.ids:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values にだけ渡します")
+	}
+
+	return o, e, nil
+}
+
+func run(args []string, out io.Writer, d deps) error {
+	o, e, err := parseArgs(args)
+	if err != nil {
+		return err
+	}
+
+	profile, err := awsProfile(d.getenv)
+	if err != nil {
+		return err
+	}
+
+	o.readFile, o.getenv, o.gh, o.now, o.sleep = d.readFile, d.getenv, d.gh, d.now, d.sleep
+
+	var org organization
+
+	if e.usecase {
+		if org, err = readOrganization(d.readFile, o.usecase, o.project); err != nil {
+			return err
+		}
+	}
+
+	c := &client{aws: d.aws, region: o.region, writes: e.writes}
+	t := newTerminal(d.stdin, out, d.isTTY)
+	t.hidden, t.begin = d.hidden, d.begin
+
+	if len(e.writes) > 0 {
+		check := requireManagementAccount
+
+		switch {
+		case e.bootstrap:
+			check = requireBootstrapUser
+		case e.account:
+			check = requireAccountCaller
+		case e.sandbox:
+			check = func(c *client, profile string, w io.Writer) error { return requireSandboxBreakGlass(o, c, profile, w) }
+		}
+
+		if err := check(c, profile, out); err != nil {
+			return err
+		}
+	}
+
+	return e.run(o, c, t, org)
+}

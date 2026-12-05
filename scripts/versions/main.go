@@ -55,7 +55,7 @@ const (
 )
 
 var (
-	errUsage = xerrors.New("usage: versions <apply|check>")
+	errUsage = xerrors.New("usage: versions <apply|check|lock|lock-check>")
 	errDrift = xerrors.New("版の写しが mise.toml からずれています")
 	errShape = xerrors.New("版の宣言または写しの形が想定と異なります")
 )
@@ -68,7 +68,7 @@ var (
 const versionPattern = `\d+(?:\.\d+){0,2}`
 
 var (
-	// goDirectiveRe は go.mod の `go` ディレクティブ。行全体に錨を打つ。
+	// goDirectiveRe は go.mod の `go` ディレクティブ。
 	goDirectiveRe = regexp.MustCompile(`(?m)^(go )` + versionPattern + `$`)
 	// versionRe は、宣言側から読んだ版がその形をしているかを見る。検める理由は applyRule の
 	// 当該チェックが持つ。
@@ -144,6 +144,32 @@ func checkNodeToolsDeps(path string) error {
 	return nil
 }
 
+// checkDisableTools は、mise.toml の [settings] の disable_tools が npm の道具とちょうど同じ集合で
+// あることを検めます。**npm の道具が外れていないと、mise がリポジトリの lockfile を読まずに
+// 推移的な依存を解決し直して入れる**（ADR-0503 決定1）。余りは、宣言した道具を mise の外へ
+// 黙って落とす。
+func checkDisableTools(path string) error {
+	tools, found, err := misetoml.DisableToolsFile(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return xerrors.Wrap(errShape, miseFile+" の [settings] に disable_tools がありません")
+	}
+	got := append([]string(nil), tools...)
+	sort.Strings(got)
+	want := make([]string, 0, len(npmPkgs()))
+	for _, p := range npmPkgs() {
+		want = append(want, "npm:"+p)
+	}
+	sort.Strings(want)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		return xerrors.Wrap(errShape, fmt.Sprintf("%s: disable_tools が %v、npm の道具は %v", miseFile, got, want))
+	}
+
+	return nil
+}
+
 // excludeBlock は、package.json へ版を書く npm の道具を窓から外す一覧を返します。名前を
 // package.json の写しと同じ定数から作るので、依存を足し外ししたとき一覧だけが取り残されない。
 func excludeBlock() string {
@@ -197,8 +223,8 @@ func yamlValueSpans(content, key string) [][2]int {
 	return spans
 }
 
-// shellVarRe は Dockerfile のレシピが焼き込んだ `<名前>="<版>"` を捉えます。ARG ではなく
-// シェル変数なのは、`--build-arg` で差し替えられる値では照合にならないため。
+// shellVarRe は Dockerfile のレシピが焼き込んだ `<名前>="<版>"` を捉えます。ARG でなくシェル変数で
+// ある理由は scripts/README.md の versions/ の行が持つ。
 func shellVarRe(name string) *regexp.Regexp {
 	return bakedRe(name+`="`, `"`)
 }
@@ -229,18 +255,16 @@ type rule struct {
 	block    string
 }
 
-// main は判断を持ちません。分岐は run に置きます（scripts/README.md の Test Strategy）。
 func main() {
 	log.SetFlags(0)
 
-	if err := run(os.Args[1:], ".", os.Stdout); err != nil {
+	if err := run(os.Args[1:], ".", os.Stdout, command, repoTables); err != nil {
 		log.Fatalf("%v", err)
 	}
 }
 
-// run は、サブコマンドを解釈して固定処理へ振り分けます。root を引数で受けるのは、分岐を
-// テストから到達可能にするためです（scripts/README.md の Test Strategy）。
-func run(args []string, root string, out io.Writer) error {
+// run は、サブコマンドを解釈して固定処理へ振り分けます（scripts/README.md の Test Strategy）。
+func run(args []string, root string, out io.Writer, tool toolFunc, tables sourceTables) error {
 	if len(args) != 1 {
 		return errUsage
 	}
@@ -250,6 +274,18 @@ func run(args []string, root string, out io.Writer) error {
 		return applyAll(root, false, out)
 	case "check":
 		return applyAll(root, true, out)
+	case "lock":
+		return writeLock(root, out, tool, tables)
+	case "lock-check":
+		if err := checkLock(root, tables); err != nil {
+			return err
+		}
+		if err := checkLockedInstalls(root); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "✅ versions: %s が %s の宣言と一致し、取得元が配布元を指しています\n", misetoml.LockFile, miseFile)
+
+		return nil
 	default:
 		return xerrors.Wrap(errUsage, "unknown subcommand: "+args[0])
 	}
@@ -267,6 +303,9 @@ func applyAll(root string, dryRun bool, out io.Writer) error {
 	if err := checkNodeToolsDeps(filepath.Join(root, nodeToolsPkg)); err != nil {
 		return err
 	}
+	if err := checkDisableTools(filepath.Join(root, miseFile)); err != nil {
+		return err
+	}
 
 	changes, err := plan(rules(v), root)
 	if err != nil {
@@ -278,8 +317,8 @@ func applyAll(root string, dryRun bool, out io.Writer) error {
 		// **照合した宣言をすべて名乗る。** 一部しか挙げないと、表から落ちた宣言があっても
 		// 報告は同じ形で緑を返す。
 		fmt.Fprintf(out,
-			"✅ versions: go %s / node %s / terraform %s / aws-cli %s / pnpm %s（host-tools.mk） / markdownlint %s / commitlint %s / pnpm の窓 %d 日 の写しが宣言と一致しています\n",
-			v.Go, v.Node, v.Terraform, v.AWSCLI, v.Pnpm, v.Markdownlint, v.Commitlint, cooldown.RegistryWindowDays)
+			"✅ versions: go %s / node %s / terraform %s / aws-cli %s / pnpm %s（host-tools.mk） / markdownlint %s / commitlint %s / pnpm の窓 %d 日 の写しが宣言と一致し、npm の道具 %d 件を mise の install から外しています\n",
+			v.Go, v.Node, v.Terraform, v.AWSCLI, v.Pnpm, v.Markdownlint, v.Commitlint, cooldown.RegistryWindowDays, len(npmPkgs()))
 
 		return nil
 	}
@@ -417,8 +456,7 @@ func applyRule(r rule, content string) (string, error) {
 
 // parseMise は mise.toml の [tools] が宣言する版のうち、rules が写し先を持つものを返します。
 //
-// **[tools] の読み取りそのものは misetoml が持つ。** 同じ宣言を読む実装をリポジトリに2つ置くと、
-// 一方だけが読める宣言が生まれる。ここが決めるのは、どのキーを要求するかだけである。
+// [tools] の読み取りそのものは misetoml が持ち、ここが決めるのはどのキーを要求するかだけである。
 func parseMise(path string) (declared, error) {
 	entries, err := misetoml.ParseFile(path)
 	if err != nil {
@@ -455,7 +493,6 @@ func parseMise(path string) (declared, error) {
 	return v, nil
 }
 
-// planNames は書き換え先の名前を、並びを決めて返します。
 func planNames(changes map[string]string) []string {
 	names := make([]string, 0, len(changes))
 	for path := range changes {

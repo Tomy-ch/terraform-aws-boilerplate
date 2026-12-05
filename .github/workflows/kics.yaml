@@ -2,16 +2,19 @@ name: KICS
 
 # KICS over the Terraform tree, one of the Security layer's gates (ADR-0501 decision 6).
 # Any finding fails regardless of severity; accepted exceptions are file-level
-# `kics-scan disable` comments. The tool runs from its upstream image without a bind mount,
-# which the runner's egress agent refuses (.makefiles/runner.mk IMAGE_RUN).
+# `kics-scan disable` comments. How the tool is run: ADR-0503 決定7, scripts/iac-scan.
 
 on:
   push:
-    branches:
-      - 'release/*'
-      - develop
-      - staging
-      - production
+    branches: # branch-set: ruleset
+      - 'admin'
+      - 'security'
+      - 'log-archive'
+      - 'production'
+      - 'staging'
+      - 'develop'
+      - 'release/**'
+      - 'hotfix/**'
     paths:
       - '.github/workflows/kics.yaml'
       - '.makefiles/security/kics.mk'
@@ -20,79 +23,25 @@ on:
       - 'Makefile'
       - 'docker-compose.yaml'
       - 'docker/images-pin.toml'
+      - 'scripts/iac-scan/**'
+      - 'scripts/lib/**'
+      - 'scripts/go.mod'
+      - 'scripts/go.sum'
+      - '.github/actions/setup-mise/**'
+      - '.github/actions/go-modules/**'
+      - 'mise.toml'
+      - 'mise.lock'
       - 'usecases/**'
       - 'modules/**'
       - 'env/**'
-  pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  # Why the trigger condition lives in a job: README.md の「必須検査はすべての Pull Request で報告される」.
-  changes:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    outputs:
-      relevant: ${{ steps.filter.outputs.relevant }}
-    steps:
-      - name: Harden the runner
-        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
-        with:
-          egress-policy: block
-          dns-policy: allowed-domains-only
-          enable-sudo: false
-          allowed-ips: |
-            127.0.0.100
-          allowed-domains: |
-            api.github.com
-            github.com
-            codeload.github.com
-            objects.githubusercontent.com
-            raw.githubusercontent.com
-            release-assets.githubusercontent.com
-            *.actions.githubusercontent.com
-            productionresultssa30.blob.core.windows.net
-            productionresultssa31.blob.core.windows.net
-            productionresultssa32.blob.core.windows.net
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Filter the changed paths
-        id: filter
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
-        with:
-          # An empty token selects `git diff` over the compare API, which refuses a large diff.
-          token: ''
-          filters: |
-            relevant:
-              - '.github/workflows/kics.yaml'
-              - '.makefiles/security/kics.mk'
-              - '.makefiles/runner.mk'
-              - '.makefiles/terraform/gates.mk'
-              - 'Makefile'
-              - 'docker-compose.yaml'
-              - 'docker/images-pin.toml'
-              - 'usecases/**'
-              - 'modules/**'
-              - 'env/**'
-
   kics:
-    needs: changes
-    # Fail open — README.md の「必須検査はすべての Pull Request で報告される」.
-    if: ${{ !cancelled() && needs.changes.outputs.relevant != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -103,6 +52,8 @@ jobs:
 
     steps:
       - name: Harden the runner
+        id: harden-runner
+        continue-on-error: true
         uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
         with:
           egress-policy: block
@@ -121,6 +72,63 @@ jobs:
             productionresultssa30.blob.core.windows.net
             productionresultssa31.blob.core.windows.net
             productionresultssa32.blob.core.windows.net
+            mise-versions.jdx.dev
+            dl.google.com
+            proxy.golang.org
+            registry-1.docker.io
+            auth.docker.io
+            production.cloudfront.docker.com
+            docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
+      - name: Prepare to retry hardening the runner
+        if: steps.harden-runner.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          sudo -n true 2>/dev/null || { echo "::warning::sudo is unavailable; skipping the preparation"; exit 0; }
+          sudo timeout --kill-after=5 20 apt-get update || echo "::warning::apt-get update did not finish; keeping the current index"
+          list=/etc/apt/apt-mirrors.txt
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          grep -qs "mirror+file:$list" "$sources" || echo "::warning::apt does not read $list; the fallback mirror has no effect"
+          if grep -qsE '^[^#]*azure\.archive\.ubuntu\.com' "$list"; then
+            fallback=http://us-east-1.ec2.archive.ubuntu.com/ubuntu/
+          else
+            fallback=http://azure.archive.ubuntu.com/ubuntu/
+          fi
+          if [ -n "$(tail -c1 "$list" 2>/dev/null)" ]; then echo | sudo tee -a "$list" >/dev/null || echo "::warning::could not end the apt mirror list with a newline"; fi
+          printf '%s\tpriority:0\n' "$fallback" | sudo tee -a "$list" >/dev/null || echo "::warning::could not add the fallback apt mirror"
+          for wait in 0 10 15 20; do
+            sleep "$wait"
+            if curl --fail --silent --show-error --location --max-time 8 https://github.com/bullfrogsec/agent/releases/download/v0.11.2/agent-amd64.tar.gz | gzip --test; then
+              exit 0
+            fi
+          done
+          echo "::warning::the agent download source did not respond; retrying anyway"
+          exit 1
+      - name: Harden the runner (retry)
+        id: harden-runner-retry
+        if: steps.harden-runner.outcome != 'success'
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
+        with:
+          egress-policy: block
+          dns-policy: allowed-domains-only
+          enable-sudo: false
+          allowed-ips: |
+            127.0.0.100
+          allowed-domains: |
+            api.github.com
+            github.com
+            codeload.github.com
+            objects.githubusercontent.com
+            raw.githubusercontent.com
+            release-assets.githubusercontent.com
+            *.actions.githubusercontent.com
+            productionresultssa30.blob.core.windows.net
+            productionresultssa31.blob.core.windows.net
+            productionresultssa32.blob.core.windows.net
+            mise-versions.jdx.dev
+            dl.google.com
+            proxy.golang.org
             registry-1.docker.io
             auth.docker.io
             production.cloudfront.docker.com
@@ -131,6 +139,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Setup mise and required tools
+        uses: ./.github/actions/setup-mise
+        with:
+          tools: go
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # The gate exits non-zero on a finding, which would skip the summary below; the exit
       # code is recorded instead and judged by the last step.
@@ -176,7 +190,7 @@ jobs:
         shell: bash
 
       - name: Upload KICS report
-        if: always()
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: kics
@@ -185,7 +199,7 @@ jobs:
             kics-summary.md
 
       - name: Comment KICS result on PR
-        if: always() && github.event_name == 'pull_request'
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && github.event_name == 'pull_request'
         continue-on-error: true
         uses: ./.github/actions/upsert-pr-comment
         with:
@@ -197,17 +211,17 @@ jobs:
           details-summary: '📄 Summary'
 
       - name: Upload KICS SARIF to code scanning
-        if: always() && hashFiles('tmp/kics/out/results.sarif') != ''
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && hashFiles('tmp/kics/out/results.sarif') != ''
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: tmp/kics/out/results.sarif
           category: kics
 
-      # The verdict is make's exit code: the threshold lives in .makefiles/security/kics.mk
-      # alone, and results.json lists findings of every severity. The count only reports.
+      # The verdict is make's exit code: .makefiles/security/kics.mk passes the threshold and
+      # scripts/iac-scan validates it. The count only reports.
       - name: Fail if the gate failed
-        if: always()
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()
         shell: bash
         env:
           SCAN_CODE: ${{ steps.scan.outputs.exit_code }}

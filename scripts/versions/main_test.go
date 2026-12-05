@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 )
 
 const soundMise = `min_version = "2026.6.0"
@@ -27,6 +28,9 @@ node = "24.21.0"
 "aqua:pnpm/pnpm" = "12.17.0"
 "npm:markdownlint-cli2" = "0.23.2"
 "npm:@commitlint/cli" = "21.2.2"
+
+[settings]
+disable_tools = ["npm:@commitlint/cli", "npm:markdownlint-cli2"]
 `
 
 // soundHostTools は、焼き込んだ版を両方持つレシピ。**行頭の `\t@` を含める** —— 置換で前置きが
@@ -161,13 +165,62 @@ func Test_run(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		// lockRunRepo は lock-check が読む4つのファイルを持つ一時リポジトリ。
+		lockRunRepo := func(t *testing.T, lock, action string) string {
+			t.Helper()
+			root := lockRepo(t, lockMise, lock)
+			for p, content := range map[string]string{setupMiseAction: action, toolsDockerfile: soundToolsDockerfile} {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(root, p), []byte(content), 0o600))
+			}
+			return root
+		}
+
+		t.Run("lock-check は lock と MISE_LOCKED が揃えば成功を報告する", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+
+			require.NoError(t, run([]string{"lock-check"}, lockRunRepo(t, lockSound, soundAction), &out, nil, lockTables))
+			assert.Contains(t, out.String(), "✅ versions: mise.lock")
+		})
+
+		t.Run("lock-check は lock がずれれば errLock で、成功を報告しない", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			root := lockRunRepo(t, strings.Replace(lockSound, `version = "1.7.12"`, `version = "1.7.11"`, 1), soundAction)
+
+			require.ErrorIs(t, run([]string{"lock-check"}, root, &out, nil, lockTables), errLock)
+			assert.NotContains(t, out.String(), "✅")
+		})
+
+		t.Run("lock-check は lock が揃っていても MISE_LOCKED が外れれば errLock", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			root := lockRunRepo(t, lockSound, strings.Replace(soundAction, `MISE_LOCKED: "1"`, `MISE_LOCKED: "0"`, 1))
+
+			err := run([]string{"lock-check"}, root, &out, nil, lockTables)
+
+			require.ErrorIs(t, err, errLock)
+			assert.Contains(t, err.Error(), setupMiseAction)
+			assert.NotContains(t, out.String(), "✅")
+		})
+
+		t.Run("lock は道具を名指して mise lock を起動する", func(t *testing.T) {
+			t.Parallel()
+			f := tooltest.New(t, tooltest.WithPrelude(`cp "$ctl/lock.src" ./mise.lock`))
+			f.Set("lock", "src", lockSound)
+
+			require.NoError(t, run([]string{"lock"}, lockRepo(t, lockMise, ""), &bytes.Buffer{}, f.Tool(), lockTables))
+			assert.Equal(t, []string{"mise-lock actionlint aqua:aws/aws-cli github:terraform-linters/tflint-ruleset-aws go:golang.org/x/vuln/cmd/govulncheck"}, f.Args())
+		})
+
 		t.Run("check は書き換えず errDrift を返す", func(t *testing.T) {
 			t.Parallel()
 			drifted := strings.ReplaceAll(soundDockerfile, "golang:1.27.1", "golang:1.26.0")
 			root := newRepo(t, soundMise, drifted, soundGoMod)
 			var out bytes.Buffer
 
-			require.ErrorIs(t, run([]string{"check"}, root, &out), errDrift)
+			require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errDrift)
 			assert.Equal(t, drifted, readAt(t, root, "docker", "tools", "Dockerfile"))
 			// 出力そのものが契約である —— CI ログを読む人が、どの写しがずれたかを知る唯一の手掛かり。
 			assert.Contains(t, out.String(), "Dockerfile")
@@ -179,7 +232,7 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, drifted, soundGoMod)
 			var out bytes.Buffer
 
-			require.NoError(t, run([]string{"apply"}, root, &out))
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 			assert.Equal(t, soundDockerfile, readAt(t, root, "docker", "tools", "Dockerfile"))
 			assert.Contains(t, out.String(), "Dockerfile")
 		})
@@ -190,7 +243,7 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, soundDockerfile, soundGoMod, driftedHostTools)
 			var out bytes.Buffer
 
-			require.ErrorIs(t, run([]string{"check"}, root, &out), errDrift)
+			require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errDrift)
 			assert.Equal(t, driftedHostTools, readAt(t, root, ".makefiles", "host-tools.mk"))
 			assert.Contains(t, out.String(), "host-tools.mk")
 		})
@@ -200,7 +253,7 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, soundDockerfile, soundGoMod, driftedHostTools)
 			var out bytes.Buffer
 
-			require.NoError(t, run([]string{"apply"}, root, &out))
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 			assert.Equal(t, soundHostTools, readAt(t, root, ".makefiles", "host-tools.mk"))
 		})
 
@@ -216,8 +269,8 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, drifted, soundGoMod)
 			var out bytes.Buffer
 
-			require.ErrorIs(t, run([]string{"check"}, root, &out), errDrift)
-			require.NoError(t, run([]string{"apply"}, root, &out))
+			require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errDrift)
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 			assert.Equal(t, soundDockerfile, readAt(t, root, "docker", "tools", "Dockerfile"))
 		})
 
@@ -236,10 +289,10 @@ func Test_run(t *testing.T) {
 				require.NoError(t, os.WriteFile(ws, []byte(drifted), 0o600))
 				var out bytes.Buffer
 
-				require.ErrorIs(t, run([]string{"check"}, root, &out), errDrift)
+				require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errDrift)
 				assert.Contains(t, out.String(), "pnpm-workspace.yaml")
 				assert.Equal(t, drifted, readAt(t, root, "docker", "tools", "node", "pnpm-workspace.yaml"))
-				require.NoError(t, run([]string{"apply"}, root, &out))
+				require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 				assert.Equal(t, soundWorkspace, readAt(t, root, "docker", "tools", "node", "pnpm-workspace.yaml"))
 			})
 		}
@@ -256,10 +309,10 @@ func Test_run(t *testing.T) {
 			require.NoError(t, os.WriteFile(pkg, []byte(drifted), 0o600))
 			var out bytes.Buffer
 
-			require.ErrorIs(t, run([]string{"check"}, root, &out), errDrift)
+			require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errDrift)
 			assert.Equal(t, drifted, readAt(t, root, "docker", "tools", "node", "package.json"))
 			assert.Contains(t, out.String(), "package.json")
-			require.NoError(t, run([]string{"apply"}, root, &out))
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 			assert.Equal(t, soundPackageJSON, readAt(t, root, "docker", "tools", "node", "package.json"))
 		})
 
@@ -269,7 +322,7 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, drifted, soundGoMod, driftedHostTools)
 			var out bytes.Buffer
 
-			require.NoError(t, run([]string{"apply"}, root, &out))
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 			assert.Equal(t, soundDockerfile, readAt(t, root, "docker", "tools", "Dockerfile"))
 			assert.Equal(t, soundHostTools, readAt(t, root, ".makefiles", "host-tools.mk"))
 		})
@@ -279,14 +332,14 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, strings.ReplaceAll(soundDockerfile, "1.27.1", "1.26.0"), soundGoMod)
 			var out bytes.Buffer
 
-			require.NoError(t, run([]string{"apply"}, root, &out))
-			require.NoError(t, run([]string{"check"}, root, &out))
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
+			require.NoError(t, run([]string{"check"}, root, &out, nil, repoTables))
 		})
 
 		t.Run("一致していれば宣言の値を報告する", func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			require.NoError(t, run([]string{"check"}, newRepo(t, soundMise, soundDockerfile, soundGoMod), &out))
+			require.NoError(t, run([]string{"check"}, newRepo(t, soundMise, soundDockerfile, soundGoMod), &out, nil, repoTables))
 			assert.Contains(t, out.String(), "1.27.1")
 			assert.Contains(t, out.String(), "1.16.2")
 			assert.Contains(t, out.String(), "2.36.40")
@@ -295,6 +348,7 @@ func Test_run(t *testing.T) {
 			assert.Contains(t, out.String(), "markdownlint 0.23.2")
 			assert.Contains(t, out.String(), "commitlint 21.2.2")
 			assert.Contains(t, out.String(), "窓 7 日")
+			assert.Contains(t, out.String(), "npm の道具 2 件を mise の install から外しています")
 		})
 
 		// 起点にする理由は driftedHostTools の宣言と同じ。
@@ -304,8 +358,8 @@ func Test_run(t *testing.T) {
 			root := newRepo(t, soundMise, soundDockerfile, soundGoMod, drifted)
 			var out bytes.Buffer
 
-			require.ErrorIs(t, run([]string{"check"}, root, &out), errDrift)
-			require.NoError(t, run([]string{"apply"}, root, &out))
+			require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errDrift)
+			require.NoError(t, run([]string{"apply"}, root, &out, nil, repoTables))
 			assert.Equal(t, soundHostTools, readAt(t, root, ".makefiles", "host-tools.mk"))
 		})
 	})
@@ -321,7 +375,7 @@ func Test_run(t *testing.T) {
 			t.Run(name+"ならエラーにする", func(t *testing.T) {
 				t.Parallel()
 				var out bytes.Buffer
-				require.ErrorIs(t, run(args, t.TempDir(), &out), errUsage)
+				require.ErrorIs(t, run(args, t.TempDir(), &out, nil, repoTables), errUsage)
 			})
 		}
 
@@ -329,11 +383,23 @@ func Test_run(t *testing.T) {
 		t.Run("写しの1つが壊れていれば他も書き換えない", func(t *testing.T) {
 			t.Parallel()
 			drifted := strings.ReplaceAll(soundDockerfile, "golang:1.27.1", "golang:1.26.0")
-			// go ディレクティブを失った go.mod。
 			root := newRepo(t, soundMise, drifted, "module example\n")
 			var out bytes.Buffer
 
-			require.Error(t, run([]string{"apply"}, root, &out))
+			require.Error(t, run([]string{"apply"}, root, &out, nil, repoTables))
+			assert.Equal(t, drifted, readAt(t, root, "docker", "tools", "Dockerfile"))
+		})
+
+		// 外す宣言が npm の道具と食い違うと、mise が lockfile を読まずに入れる（ADR-0503 決定1）。
+		t.Run("disable_tools が npm の道具と食い違えば errShape を返し、写しを書き換えない", func(t *testing.T) {
+			t.Parallel()
+			mise := strings.ReplaceAll(soundMise, `"npm:@commitlint/cli", `, "")
+			drifted := strings.ReplaceAll(soundDockerfile, "golang:1.27.1", "golang:1.26.0")
+			root := newRepo(t, mise, drifted, soundGoMod)
+			var out bytes.Buffer
+
+			require.ErrorIs(t, run([]string{"check"}, root, &out, nil, repoTables), errShape)
+			require.ErrorIs(t, run([]string{"apply"}, root, &out, nil, repoTables), errShape)
 			assert.Equal(t, drifted, readAt(t, root, "docker", "tools", "Dockerfile"))
 		})
 
@@ -344,7 +410,7 @@ func Test_run(t *testing.T) {
 				require.NoError(t, os.Remove(filepath.Join(root, "docker", "tools", "node", name)))
 				var out bytes.Buffer
 
-				err := run([]string{"check"}, root, &out)
+				err := run([]string{"check"}, root, &out, nil, repoTables)
 				require.ErrorIs(t, err, os.ErrNotExist)
 				assert.Contains(t, err.Error(), name)
 			})
@@ -371,7 +437,7 @@ func Test_run(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, []byte(after), 0o600))
 				var out bytes.Buffer
 
-				require.ErrorIs(t, run([]string{"apply"}, root, &out), errShape)
+				require.ErrorIs(t, run([]string{"apply"}, root, &out, nil, repoTables), errShape)
 				assert.Contains(t, readAt(t, root, "docker", "tools", "Dockerfile"), "golang:1.26.0")
 			})
 		}
@@ -410,8 +476,8 @@ func Test_goDirectiveRe(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		// 桁の並びは versionPattern が持つ。3桁だけを試していると、そこが絞られても気づけない
-		// —— 同じ理由で dockerFromRe と miseInstallRe のテストも1〜3桁を確かめる。
+		// 桁の並びは versionPattern が持つ。3桁だけを試していると、そこが絞られても気づけない。
+		// versionPattern を使う正規表現のテストは、どれも1〜3桁を確かめる。
 		t.Run("1〜3桁の版に一致する", func(t *testing.T) {
 			t.Parallel()
 			assert.Len(t, goDirectiveRe.FindAllString("go 1\ngo 1.27\ngo 1.27.1\n", -1), 3)
@@ -673,8 +739,7 @@ func Test_dockerFromRe(t *testing.T) {
 			assert.Empty(t, dockerFromRe("golang").FindAllString("FROM docker.io/library/golang:1.0.0-a\n", -1))
 		})
 
-		// 3桁だけを試すと絞られても気づけない理由は Test_goDirectiveRe の
-		// 「1〜3桁の版に一致する」ケースが持つ。
+		// 桁の並びを確かめる理由は Test_goDirectiveRe の「1〜3桁の版に一致する」ケースが持つ。
 		t.Run("1桁・2桁の版にも一致する", func(t *testing.T) {
 			t.Parallel()
 			src := "FROM golang:1-bookworm\nFROM golang:1.27-bookworm\n"
@@ -716,8 +781,7 @@ func Test_miseInstallRe(t *testing.T) {
 			assert.Empty(t, re.FindAllString("\t@mise install \"aqua:aws/aws-cli@2.36.40\"\n", -1))
 		})
 
-		// 3桁だけを試すと絞られても気づけない理由は Test_goDirectiveRe の
-		// 「1〜3桁の版に一致する」ケースが持つ。
+		// 桁の並びを確かめる理由は Test_goDirectiveRe の「1〜3桁の版に一致する」ケースが持つ。
 		t.Run("1桁・2桁の版にも一致する", func(t *testing.T) {
 			t.Parallel()
 			src := "\t@mise install \"aqua:hashicorp/terraform@1\"\n\t@mise install \"aqua:hashicorp/terraform@1.16\"\n"
@@ -953,6 +1017,76 @@ func Test_checkNodeToolsDeps(t *testing.T) {
 	})
 }
 
+func Test_checkDisableTools(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, body string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "mise.toml")
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+		return path
+	}
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("npm の道具とちょうど同じ集合なら、並びに依らず通す", func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, checkDisableTools(write(t,
+				"[settings]\ndisable_tools = [\"npm:markdownlint-cli2\", \"npm:@commitlint/cli\"]\n")))
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		for name, tt := range map[string]struct {
+			body string
+			want string
+		}{
+			"npm の道具が欠けている": {
+				body: "[settings]\ndisable_tools = [\"npm:@commitlint/cli\"]\n",
+				want: "disable_tools が [npm:@commitlint/cli]",
+			},
+			"npm の道具でないものが余る": {
+				body: "[settings]\ndisable_tools = [\"npm:@commitlint/cli\", \"npm:markdownlint-cli2\", \"go\"]\n",
+				want: "disable_tools が [go npm:@commitlint/cli npm:markdownlint-cli2]",
+			},
+			"同じ道具が重複している": {
+				body: "[settings]\ndisable_tools = [\"npm:@commitlint/cli\", \"npm:@commitlint/cli\"]\n",
+				want: "disable_tools が [npm:@commitlint/cli npm:@commitlint/cli]",
+			},
+			"空の配列": {
+				body: "[settings]\ndisable_tools = []\n",
+				want: "disable_tools が []",
+			},
+			"disable_tools が無い": {
+				body: "[settings]\nexperimental = true\n",
+				want: "disable_tools がありません",
+			},
+		} {
+			t.Run(name+"なら errShape", func(t *testing.T) {
+				t.Parallel()
+				err := checkDisableTools(write(t, tt.body))
+				require.ErrorIs(t, err, errShape)
+				assert.Contains(t, err.Error(), tt.want)
+			})
+		}
+
+		t.Run("解釈できなければ misetoml のエラー", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, checkDisableTools(write(t, "[settings]\ndisable_tools = npm\n")),
+				misetoml.ErrInvalidDisableTools)
+		})
+
+		t.Run("読めなければエラー", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, checkDisableTools(filepath.Join(t.TempDir(), "mise.toml")), os.ErrNotExist)
+		})
+	})
+}
+
 func Test_excludeBlock(t *testing.T) {
 	t.Parallel()
 
@@ -1144,8 +1278,7 @@ func Test_bakedRe(t *testing.T) {
 			assert.Equal(t, "\t@v=\"1.27.1\"; \\\n", got)
 		})
 
-		// 3桁だけを試すと絞られても気づけない理由は Test_goDirectiveRe の
-		// 「1〜3桁の版に一致する」ケースが持つ。
+		// 桁の並びを確かめる理由は Test_goDirectiveRe の「1〜3桁の版に一致する」ケースが持つ。
 		t.Run("1〜3桁の版に一致する", func(t *testing.T) {
 			t.Parallel()
 			assert.Len(t, re.FindAllString("v=\"1\"\nv=\"1.27\"\nv=\"1.27.1\"\n", -1), 3)

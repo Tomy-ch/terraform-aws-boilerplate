@@ -7,20 +7,72 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const workflowsDir = ".github/workflows"
 
-// isApplySuffix は、push で起動する apply の job が使う environment の接尾辞かを返します。plan は
-// Pull Request で、lock の解除は workflow_dispatch だけで起動するので、push の起動条件を持たない。
+// isApplySuffix は、push で起動する種別の role の environment の接尾辞かを返します。push で起動しない種別が
+// 同じ role を使う job は、接尾辞ではなく入口（sharedEnvEntry）で除く。
 func isApplySuffix(suffix string) bool {
-	return suffix != planSuffix && suffix != unlockIdentitySuffix
+	return roleSuffixOf(suffix, cientry.EventPush)
+}
+
+// isUnlockSuffix は、lock の解除の role の environment の接尾辞かを返します。
+func isUnlockSuffix(suffix string) bool {
+	k, ok := cientry.Lookup(cientry.Unlock)
+	return ok && (suffix == "-"+k.Role(cientry.RootIdentity) || suffix == "-"+k.Role(cientry.RootWorkload))
+}
+
+// isPullRequestSuffix は、pull_request で起動する種別の role の environment の接尾辞かを返します。
+func isPullRequestSuffix(suffix string) bool {
+	return roleSuffixOf(suffix, cientry.EventPullRequest)
+}
+
+// roleSuffixOf は、suffix が、起動として event を許す種別のどれかの role の接尾辞 `-<role>` かを返します。
+func roleSuffixOf(suffix, event string) bool {
+	return slices.ContainsFunc(cientry.Kinds(), func(k cientry.Kind) bool {
+		return slices.Contains(k.Events, event) &&
+			(suffix == "-"+k.Role(cientry.RootIdentity) || suffix == "-"+k.Role(cientry.RootWorkload))
+	})
+}
+
+// sharedEnvKinds は、push で起動しない種別のうち、push で起動する種別と role を共有するもの。その入口を走らせる
+// job は push で起動する種別と同じ environment を使うが、push の起動条件の生成から除く。otherKinds はそのほかの種別。
+var sharedEnvKinds, otherKinds = func() ([]cientry.Kind, []cientry.Kind) {
+	shared, other, err := splitEnvKinds(cientry.Kinds())
+	if err != nil {
+		panic(err)
+	}
+	return shared, other
+}()
+
+// splitEnvKinds は kinds を、push で起動せず push で起動する種別と role を共有する種別と、そのほかの種別に分けます。
+// どちらかが空なら、その側の入口の照合を組めないので失敗します。
+func splitEnvKinds(kinds []cientry.Kind) ([]cientry.Kind, []cientry.Kind, error) {
+	var shared, other []cientry.Kind
+	for _, k := range kinds {
+		if !slices.Contains(k.Events, cientry.EventPush) &&
+			(isApplySuffix("-"+k.Role(cientry.RootIdentity)) || isApplySuffix("-"+k.Role(cientry.RootWorkload))) {
+			shared = append(shared, k)
+		} else {
+			other = append(other, k)
+		}
+	}
+	if len(shared) == 0 {
+		return nil, nil, xerrors.Wrap(errKindSplit, "push で起動せず、push で起動する種別と role を共有する種別がありません")
+	}
+	if len(other) == 0 {
+		return nil, nil, xerrors.Wrap(errKindSplit, "push で起動する種別と role を共有しない種別がありません")
+	}
+	return shared, other, nil
 }
 
 var (
 	errTrigger      = xerrors.New("apply の workflow の起動条件を生成できません")
+	errKindSplit    = xerrors.New("repo-settings: lib/cientry の登録簿の種別を、apply と environment を共有するものとそのほかに分けられません")
 	errTriggerDrift = xerrors.New("apply の workflow の on.push.branches が branches.json からずれています（make repo-settings-apply）")
 
 	anyEnvironment = regexp.MustCompile(`^\s+["']?environment["']?\s*:`)
@@ -30,6 +82,9 @@ var (
 	branchesKey    = regexp.MustCompile(`^ {4}branches:[ \t]*(?:#.*)?$`)
 	branchItem     = regexp.MustCompile(`^ {6}- `)
 	blankOrComment = regexp.MustCompile(`^\s*(?:#.*)?$`)
+	sharedEnvEntry = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, sharedEnvKinds...)
+	otherEntry     = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, otherKinds...)
+	skipLine       = regexp.MustCompile(`^\s*#|^\s+(?:- )?name:`)
 )
 
 type workflowEdit struct {
@@ -40,9 +95,10 @@ type workflowEdit struct {
 
 // renderApplyTriggers は、apply の environment を使う job を持つ workflow の on.push.branches を、その env の
 // デプロイブランチ1つへ生成し直します（ADR-0603 決定2-3）。env は job の environment の名前から決めるので、
-// workflow に印は要らない。対象が1件も無いとき、1つの workflow が複数の env の apply を持つとき、env の
-// デプロイブランチが無いとき、on.push.branches をブロック形式の一覧で持たないときは失敗する。書き込みはしない。
-func renderApplyTriggers(root string, b branches) ([]workflowEdit, error) {
+// workflow に印は要らない。検証の器の env の apply の job は Pull Request で起動するので数えない（[applyEnvs]）。
+// 対象が1件も無いとき、1つの workflow が複数の env の apply を持つとき、env のデプロイブランチが無いとき、
+// on.push.branches をブロック形式の一覧で持たないときは失敗する。書き込みはしない。declared は environment の宣言。
+func renderApplyTriggers(root string, b branches, declared []environment) ([]workflowEdit, error) {
 	dir := filepath.Join(root, workflowsDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -61,7 +117,7 @@ func renderApplyTriggers(root string, b branches) ([]workflowEdit, error) {
 			return nil, xerrors.Wrapf(err, "%s の読み取り", path)
 		}
 		rel, _ := filepath.Rel(root, path)
-		envs, err := applyEnvs(string(src))
+		envs, err := applyEnvs(string(src), b, declared)
 		if err != nil {
 			return nil, xerrors.Wrapf(err, "%s", rel)
 		}
@@ -90,10 +146,18 @@ func renderApplyTriggers(root string, b branches) ([]workflowEdit, error) {
 // applyEnvs は、workflow の job が使う apply の environment の env を、重複を除いて返します。job の
 // environment: を字下げ4桁のスカラー以外（mapping、式、アンカー、別の字下げ）で書いた行があれば失敗する
 // —— 読めない形を対象外と読むと、その workflow の起動条件が宣言から外れる（ADR-0702 決定14）。job の
-// steps: の列（[workflow.StepsSpan]）の中の行は step の入力なので読まない。
-func applyEnvs(src string) ([]string, error) {
+// steps: の列（[workflow.StepsSpan]）の中の行は step の入力なので読まない。sharedEnvKinds の入口を走らせる
+// job の environment は、読めることだけを確かめて数えない。その入口とほかの CI の入口を併せ持つ job は失敗する
+// —— 数えないと apply の environment が起動条件の生成から黙って外れる。検証の器の env（b の validation）の
+// environment は数えず、その deploy_from が pull-requests でなければ失敗する —— 名前だけで外すと、push で起動する
+// apply が起動条件の生成から外れる。declared は environment の宣言。
+func applyEnvs(src string, b branches, declared []environment) ([]string, error) {
 	var envs []string
 	for _, job := range workflow.SplitJobs(src).Jobs {
+		shared := isSharedEnvJob(job)
+		if shared && hasEntry(job, otherEntry) {
+			return nil, xerrors.Wrapf(errTrigger, "job %s が lock を残す入口とほかの CI の入口を併せ持ちます。lock を残す job か apply の job かを決められません", job.ID)
+		}
 		from, to, hasSteps := workflow.StepsSpan(job)
 		for i, l := range job.Lines {
 			if (hasSteps && i >= from && i < to) || !anyEnvironment.MatchString(l.Text) {
@@ -103,13 +167,34 @@ func applyEnvs(src string) ([]string, error) {
 			if m == nil {
 				return nil, xerrors.Wrapf(errTrigger, "%d 行目の environment: を読めません。job の直下に名前1つで書いてください", l.Number)
 			}
-			env, suffix, ok := splitIdentity(m[1] + m[2] + m[3])
-			if ok && isApplySuffix(suffix) && !slices.Contains(envs, env) {
+			name := m[1] + m[2] + m[3]
+			env, suffix, ok := splitIdentity(name)
+			if !ok || shared || !isApplySuffix(suffix) {
+				continue
+			}
+			if env == b.ValidationEnv() {
+				if i := slices.IndexFunc(declared, func(e environment) bool { return e.Name == name }); i < 0 || declared[i].DeployFrom != deployFromPullRequests {
+					return nil, xerrors.Wrapf(errTrigger, "job %s の environment %s は検証の器の env のものですが、deploy_from が %s ではありません", job.ID, name, deployFromPullRequests)
+				}
+				continue
+			}
+			if !slices.Contains(envs, env) {
 				envs = append(envs, env)
 			}
 		}
 	}
 	return envs, nil
+}
+
+// isSharedEnvJob はコメントと step の name: の行を数えない。
+func isSharedEnvJob(job workflow.Job) bool {
+	return hasEntry(job, sharedEnvEntry)
+}
+
+func hasEntry(job workflow.Job, re *regexp.Regexp) bool {
+	return slices.ContainsFunc(job.Lines, func(l workflow.Line) bool {
+		return !skipLine.MatchString(l.Text) && re.MatchString(l.Text)
+	})
 }
 
 // renderPushBranches は、on.push.branches のブロック形式の一覧を branch 1つへ置き換えた本文を返します。

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/misetoml"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 )
@@ -91,69 +92,46 @@ func Test_lockKey(t *testing.T) {
 	t.Run("写しと正本のずれ", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := lockKey(filepath.Join("..", "..", "env", "admin", "identity"), os.ReadFile)
+		identity, err := lockKey(filepath.Join("..", "..", "env", "admin", "identity"), os.ReadFile)
+		require.NoError(t, err)
+		workload, err := lockKey(filepath.Join("..", "..", "env", "admin"), os.ReadFile)
 		require.NoError(t, err)
 
 		raw, err := os.ReadFile(filepath.Join("..", "..", "conftest", "plan", "decl.json"))
 		require.NoError(t, err)
 
+		type role struct {
+			LockKey string `json:"lock_key"`
+		}
+		type root struct {
+			Writer string `json:"writer"`
+			State  string `json:"state"`
+		}
 		var decl struct {
 			PolicyPlan struct {
 				DeploymentIdentity struct {
-					UnlockRole struct {
-						LockKey string `json:"lock_key"`
-					} `json:"unlock_role"`
+					UnlockRole         role `json:"unlock_role"`
+					WorkloadUnlockRole role `json:"workload_unlock_role"`
 				} `json:"deployment_identity"`
+				StateBackend struct {
+					Roots []root `json:"roots"`
+				} `json:"state_backend"`
 			} `json:"policy_plan"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &decl))
-		assert.Equal(t, got, decl.PolicyPlan.DeploymentIdentity.UnlockRole.LockKey,
+		assert.Equal(t, identity, decl.PolicyPlan.DeploymentIdentity.UnlockRole.LockKey,
 			"env/admin/identity の lock file の key が、Policy Test の宣言 unlock_role.lock_key と一致する")
-	})
-}
+		assert.Equal(t, workload, decl.PolicyPlan.DeploymentIdentity.WorkloadUnlockRole.LockKey,
+			"env/admin の lock file の key が、Policy Test の宣言 workload_unlock_role.lock_key と一致する")
 
-func Test_runLockETag(t *testing.T) {
-	t.Parallel()
-
-	write := func(t *testing.T, body string) string {
-		t.Helper()
-
-		path := filepath.Join(t.TempDir(), "list.json")
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-
-		return path
-	}
-
-	t.Run("正常系", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := runLockETag([]string{"-key", lockKeyOK, write(t, lockList(lockKeyOK, false, 1, lockObject(lockKeyOK, lockETagA)))}, os.ReadFile)
-		require.NoError(t, err)
-		assert.Equal(t, lockETagA, got)
-	})
-
-	t.Run("異常系", func(t *testing.T) {
-		t.Parallel()
-
-		t.Run("ファイルを読めなければ errLockList", func(t *testing.T) {
-			t.Parallel()
-
-			_, err := runLockETag([]string{"-key", lockKeyOK, filepath.Join(t.TempDir(), "none")}, os.ReadFile)
-			require.ErrorIs(t, err, errLockList)
-		})
-
-		for name, args := range map[string][]string{
-			"位置引数が無い": {"-key", lockKeyOK},
-			"位置引数が2つ": {"-key", lockKeyOK, "a", "b"},
-			"未知のフラグ":  {"-nope", "a"},
-		} {
-			t.Run(name+"なら errUsage", func(t *testing.T) {
-				t.Parallel()
-
-				_, err := runLockETag(args, os.ReadFile)
-				require.ErrorIs(t, err, errUsage)
-			})
+		states := map[string]string{}
+		for _, r := range decl.PolicyPlan.StateBackend.Roots {
+			states[r.Writer] = r.State
 		}
+		assert.Equal(t, map[string]string{
+			"apply_identity_role": strings.TrimSuffix(identity, lockSuffix),
+			"apply_role":          strings.TrimSuffix(workload, lockSuffix),
+		}, states, "env/admin/identity と env/admin の backend.tf の state の key が、Policy Test の宣言 state_backend.roots の state と一致する")
 	})
 }
 
@@ -212,56 +190,6 @@ func Test_lockETag(t *testing.T) {
 			_, err := lockETag("", []byte(lockList("", false, 0)))
 			require.ErrorIs(t, err, errLockList)
 		})
-	})
-}
-
-func Test_runLockStale(t *testing.T) {
-	t.Parallel()
-
-	files := func(t *testing.T, meta, body string) (string, string) {
-		t.Helper()
-
-		dir := t.TempDir()
-		m, b := filepath.Join(dir, "meta.json"), filepath.Join(dir, "lock.json")
-		require.NoError(t, os.WriteFile(m, []byte(meta), 0o600))
-		require.NoError(t, os.WriteFile(b, []byte(body), 0o600))
-
-		return m, b
-	}
-	d := deps{readFile: os.ReadFile, now: func() time.Time { return lockNow }}
-
-	t.Run("正常系", func(t *testing.T) {
-		t.Parallel()
-
-		m, b := files(t, lockMeta(lockETagA, lockNow.Add(-time.Hour)), lockBody(lockID, "runner@fv-az1-2"))
-		got, err := runLockStale([]string{"-etag", lockETagA, "-meta", m, b}, d)
-		require.NoError(t, err)
-		assert.Contains(t, got, "ID="+lockID)
-		assert.Contains(t, got, "経過=60 分", "時刻は deps.now から読む")
-	})
-
-	t.Run("異常系", func(t *testing.T) {
-		t.Parallel()
-
-		m, b := files(t, lockMeta(lockETagA, lockNow.Add(-time.Hour)), lockBody(lockID, "runner@fv-az1-2"))
-		none := filepath.Join(t.TempDir(), "none")
-
-		for name, c := range map[string]struct {
-			args []string
-			want error
-		}{
-			"位置引数が無ければ errUsage":            {[]string{"-etag", lockETagA, "-meta", m}, errUsage},
-			"未知のフラグなら errUsage":             {[]string{"-nope", b}, errUsage},
-			"属性のファイルを読めなければ errLockMeta":    {[]string{"-etag", lockETagA, "-meta", none, b}, errLockMeta},
-			"lock file を読めなければ errLockInfo": {[]string{"-etag", lockETagA, "-meta", m, none}, errLockInfo},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-
-				_, err := runLockStale(c.args, d)
-				require.ErrorIs(t, err, c.want)
-			})
-		}
 	})
 }
 
@@ -372,12 +300,40 @@ func Test_lockStale(t *testing.T) {
 	t.Run("写しと正本のずれ", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("閾値の timeout は apply の job の timeout-minutes と一致する", func(t *testing.T) {
+		t.Run("入口を走らせる job の timeout-minutes は、種別の lock の扱いが求める上限に従う", func(t *testing.T) {
 			t.Parallel()
 
-			got, n := applyTimeout(t, filepath.Join("..", "..", ".github", "workflows"))
-			require.Positive(t, n, "make ci-apply- を走らせる job が見つかりません。検査の対象が0件です")
-			assert.Equal(t, applyJobTimeout, got)
+			entries, err := cientry.ParseRepo(filepath.Join("..", ".."))
+			require.NoError(t, err)
+			want := map[string]int{}
+			for _, e := range entries {
+				want[e.Kind.Name]++
+			}
+			workflows := filepath.Join("..", "..", ".github", "workflows")
+			for _, k := range cientry.Kinds() {
+				t.Run("種別 "+k.Name, func(t *testing.T) {
+					t.Parallel()
+
+					require.Positive(t, want[k.Name], "ci.mk に種別 %s の入口がありません。検査の対象が0件です", k.Name)
+					switch k.Lock {
+					case cientry.LockRelease:
+						// 入口を走らせる job を読みそこねると、その job の timeout は検査から黙って外れる。
+						got, n := entryTimeout(t, workflows, "make ci-"+k.Name+"-")
+						assert.Equal(t, want[k.Name], n, "入口を走らせる job の数が ci.mk の入口の数と違います")
+						assert.Equal(t, applyJobTimeout, got, "閾値の timeout は lock を外す job の timeout-minutes と一致する")
+					case cientry.LockKeep:
+						got, n := entryTimeout(t, workflows, "make ci-"+k.Name+"-")
+						assert.Equal(t, want[k.Name], n, "入口を走らせる job の数が ci.mk の入口の数と違います")
+						assert.LessOrEqual(t, got, applyJobTimeout, "lock を残す job が閾値より長く生きると、生きている lock を lock の解除が消す")
+					case cientry.LockSkip:
+						// lock を取らないので、閾値と比べる timeout は無い。
+					case cientry.LockRemove:
+						// 残った lock を外す側であり、閾値と比べる timeout は無い。
+					default:
+						t.Fatalf("種別 %s の lock の扱い %d を知りません", k.Name, k.Lock)
+					}
+				})
+			}
 		})
 
 		t.Run("lock の形を確かめた版は mise.toml の Terraform の版と一致する", func(t *testing.T) {
@@ -468,9 +424,9 @@ func Test_logSafe(t *testing.T) {
 	}
 }
 
-// applyTimeout は、dir の workflow のうち `make ci-apply-` を走らせる job の timeout-minutes の最大値と、
+// entryTimeout は、dir の workflow のうち entry（`make ci-apply-` など）を走らせる job の timeout-minutes の最大値と、
 // その job の数を返す。
-func applyTimeout(t *testing.T, dir string) (time.Duration, int) {
+func entryTimeout(t *testing.T, dir, entry string) (time.Duration, int) {
 	t.Helper()
 
 	entries, err := os.ReadDir(dir)
@@ -493,7 +449,7 @@ func applyTimeout(t *testing.T, dir string) (time.Duration, int) {
 		require.NoError(t, err)
 
 		for _, job := range workflow.SplitJobs(string(content)).Jobs {
-			minutes, applies := jobApplyTimeout(job, timeoutLine)
+			minutes, applies := jobEntryTimeout(job, timeoutLine, entry)
 			if !applies {
 				continue
 			}
@@ -508,14 +464,13 @@ func applyTimeout(t *testing.T, dir string) (time.Duration, int) {
 	return time.Duration(maxMinutes) * time.Minute, n
 }
 
-// skippedLine は、apply の job を数えないコメントと step の name: の行。
 var skippedLine = regexp.MustCompile(`^\s*#|^\s+(?:- )?name:`)
 
-func jobApplyTimeout(job workflow.Job, timeoutLine *regexp.Regexp) (int, bool) {
+func jobEntryTimeout(job workflow.Job, timeoutLine *regexp.Regexp, entry string) (int, bool) {
 	minutes, applies := 0, false
 
 	for _, l := range job.Lines {
-		if strings.Contains(l.Text, "make ci-apply-") && !skippedLine.MatchString(l.Text) {
+		if strings.Contains(l.Text, entry) && !skippedLine.MatchString(l.Text) {
 			applies = true
 		}
 
@@ -527,7 +482,7 @@ func jobApplyTimeout(job workflow.Job, timeoutLine *regexp.Regexp) (int, bool) {
 	return minutes, applies
 }
 
-func Test_applyTimeout(t *testing.T) {
+func Test_entryTimeout(t *testing.T) {
 	t.Parallel()
 
 	write := func(t *testing.T, files map[string]string) string {
@@ -551,7 +506,7 @@ func Test_applyTimeout(t *testing.T) {
 			"apply.yaml":  "jobs:\n" + job("apply", "30", "make ci-apply-admin-identity RUNNER_MODE=host"),
 			"unlock.yaml": "jobs:\n" + job("unlock", "15", "make ci-unlock-admin-identity RUNNER_MODE=host"),
 		})
-		got, n := applyTimeout(t, dir)
+		got, n := entryTimeout(t, dir, "make ci-apply-")
 		assert.Equal(t, 30*time.Minute, got)
 		assert.Equal(t, 1, n)
 	})
@@ -559,22 +514,33 @@ func Test_applyTimeout(t *testing.T) {
 	t.Run("apply の job が無ければ0件と返す", func(t *testing.T) {
 		t.Parallel()
 
-		_, n := applyTimeout(t, write(t, map[string]string{"unlock.yaml": "jobs:\n" + job("unlock", "15", "make ci-unlock-admin-identity")}))
+		_, n := entryTimeout(t, write(t, map[string]string{"unlock.yaml": "jobs:\n" + job("unlock", "15", "make ci-unlock-admin-identity")}), "make ci-apply-")
 		assert.Zero(t, n)
 	})
 
 	t.Run("複数の apply の job は最大値を返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, n := applyTimeout(t, write(t, map[string]string{
+		got, n := entryTimeout(t, write(t, map[string]string{
 			"a.yaml": "jobs:\n" + job("a", "30", "make ci-apply-admin-identity") + job("b", "45", "make ci-apply-admin"),
-		}))
+		}), "make ci-apply-")
 		assert.Equal(t, 45*time.Minute, got)
 		assert.Equal(t, 2, n)
 	})
+
+	t.Run("lock を残す入口は lock を残す job だけを数える", func(t *testing.T) {
+		t.Parallel()
+
+		got, n := entryTimeout(t, write(t, map[string]string{
+			"apply.yaml": "jobs:\n" + job("apply", "30", "make ci-apply-admin-identity"),
+			"hold.yaml":  "jobs:\n" + job("hold", "20", "make ci-hold-admin-identity"),
+		}), "make ci-hold-")
+		assert.Equal(t, 20*time.Minute, got)
+		assert.Equal(t, 1, n)
+	})
 }
 
-func Test_jobApplyTimeout(t *testing.T) {
+func Test_jobEntryTimeout(t *testing.T) {
 	t.Parallel()
 
 	re := regexp.MustCompile(`^ {4}timeout-minutes:\s*([0-9]+)\s*$`)
@@ -601,7 +567,7 @@ func Test_jobApplyTimeout(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			minutes, applies := jobApplyTimeout(c.job, re)
+			minutes, applies := jobEntryTimeout(c.job, re, "make ci-apply-")
 			assert.Equal(t, c.minutes, minutes)
 			assert.Equal(t, c.applies, applies)
 		})
@@ -642,5 +608,281 @@ func Test_readLockMeta(t *testing.T) {
 				require.ErrorIs(t, err, c.want)
 			})
 		}
+	})
+}
+
+func lockBodyOp(id, who, operation string) string {
+	return strings.Replace(lockBody(id, who), `"OperationTypeApply"`, strconv.Quote(operation), 1)
+}
+
+func Test_wantLock(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		want, etag string
+		err        error
+	}{
+		"指定が無ければ lock が在っても ETag を返す":         {"", lockETagA, nil},
+		"指定が無ければ lock が無くても空を返す":              {"", "", nil},
+		"absent で lock が無ければ空を返す":             {"absent", "", nil},
+		"absent で lock が在れば errLockExists":    {"absent", lockETagA, errLockExists},
+		"present で lock が在れば ETag を返す":        {"present", lockETagA, nil},
+		"present で lock が無ければ errLockMissing": {"present", "", errLockMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := wantLock(c.want, c.etag)
+			if c.err != nil {
+				require.ErrorIs(t, err, c.err)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, c.etag, got)
+		})
+	}
+}
+
+func Test_ciLock(t *testing.T) {
+	t.Parallel()
+
+	modified := lockNow.Add(-time.Minute)
+
+	t.Run("CI のランナーの Plan と Apply の lock は説明と LastModified を返す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, op := range []string{planOperation, applyOperation} {
+			line, got, err := ciLock(lockETagA, []byte(lockMeta(lockETagA, modified)), []byte(lockBodyOp(lockID, "runner@fv-az1-2", op)), lockNow)
+			require.NoError(t, err)
+			assert.Contains(t, line, "Operation="+op)
+			assert.True(t, got.Equal(modified))
+		}
+	})
+
+	t.Run("古さでは失敗しない", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := ciLock(lockETagA, []byte(lockMeta(lockETagA, lockNow)), []byte(lockBody(lockID, "runner@fv-az1-2")), lockNow)
+		require.NoError(t, err)
+	})
+
+	for name, c := range map[string]struct {
+		meta, body string
+		want       error
+	}{
+		"人の手元の lock は errLockForeign":     {lockMeta(lockETagA, modified), lockBody(lockID, "alice@laptop"), errLockForeign},
+		"Plan と Apply 以外は errLockForeign": {lockMeta(lockETagA, modified), lockBodyOp(lockID, "runner@fv-az1-2", "OperationTypeRefresh"), errLockForeign},
+		"ETag が違えば errLockChanged":        {lockMeta(`"ffffffffffffffffffffffffffffffff"`, modified), lockBody(lockID, "runner@fv-az1-2"), errLockChanged},
+		"ID の形が違えば errLockInfo":           {lockMeta(lockETagA, modified), lockBody("not-a-uuid", "runner@fv-az1-2"), errLockInfo},
+		"JSON でなければ errLockInfo":          {lockMeta(lockETagA, modified), "nope", errLockInfo},
+		"空なら errLockInfo":                 {lockMeta(lockETagA, modified), "", errLockInfo},
+		"属性が JSON でなければ errLockMeta":      {"nope", lockBody(lockID, "runner@fv-az1-2"), errLockMeta},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := ciLock(lockETagA, []byte(c.meta), []byte(c.body), lockNow)
+			require.ErrorIs(t, err, c.want)
+		})
+	}
+}
+
+func Test_lockHeld(t *testing.T) {
+	t.Parallel()
+
+	t.Run("消せる時刻は LastModified に apply の job の timeout と余裕を足した時刻", func(t *testing.T) {
+		t.Parallel()
+
+		modified := time.Date(2026, 11, 12, 11, 59, 0, 0, time.UTC)
+		got, err := lockHeld(lockETagA, []byte(lockMeta(lockETagA, modified)), []byte(lockBodyOp(lockID, "runner@fv-az1-2", planOperation)), lockNow)
+		require.NoError(t, err)
+		assert.Contains(t, got, "ID="+lockID)
+		assert.Contains(t, got, "Terraform Unlock が消せるのは 2026-11-12T12:34:00Z より後")
+	})
+
+	t.Run("消せる時刻は lockStale が消し始める境界と一致する", func(t *testing.T) {
+		t.Parallel()
+
+		modified := lockNow.Add(-(applyJobTimeout + staleLockMargin))
+		meta, body := []byte(lockMeta(lockETagA, modified)), []byte(lockBody(lockID, "runner@fv-az1-2"))
+
+		_, err := lockStale(lockETagA, meta, body, lockNow)
+		require.ErrorIs(t, err, errLockFresh, "境界の時刻ちょうどでは消さない")
+
+		_, err = lockStale(lockETagA, meta, body, lockNow.Add(time.Second))
+		require.NoError(t, err, "境界を過ぎれば消す")
+
+		got, err := lockHeld(lockETagA, meta, body, lockNow)
+		require.NoError(t, err)
+		assert.Contains(t, got, lockNow.UTC().Format(time.RFC3339)+" より後")
+	})
+
+	t.Run("lock の解除が消さない形なら errLockForeign", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := lockHeld(lockETagA, []byte(lockMeta(lockETagA, lockNow)), []byte(lockBody(lockID, "alice@laptop")), lockNow)
+		require.ErrorIs(t, err, errLockForeign)
+	})
+}
+
+// waitDeps は、alive の値を使い切った後は最後の値を返す。
+func waitDeps(alive []bool, sleeps *int) deps {
+	d, _, _ := recordingDeps(alive)
+	n := 0
+	sleep := d.sleep
+	d.sleep = func(v time.Duration) { sleep(v); n++; *sleeps = n }
+
+	return d
+}
+
+// recordingDeps は、waitDeps と同じ alive を返し、alive が受けた pid と sleep が受けた時間を記録する。
+func recordingDeps(alive []bool) (deps, *[]int, *[]time.Duration) {
+	i := 0
+	pids, slept := &[]int{}, &[]time.Duration{}
+
+	return deps{
+		readFile: os.ReadFile,
+		alive: func(pid int) bool {
+			*pids = append(*pids, pid)
+			v := alive[min(i, len(alive)-1)]
+			i++
+
+			return v
+		},
+		sleep: func(v time.Duration) { *slept = append(*slept, v) },
+	}, pids, slept
+}
+
+func Test_lockWait(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, body string) string {
+		t.Helper()
+
+		path := filepath.Join(t.TempDir(), "out.txt")
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+		return path
+	}
+	header := "plan: commit=0123 dirty=false\nInitializing the backend...\n"
+
+	for name, line := range map[string]string{
+		"resource の refresh":  `aws_iam_role.apply: Refreshing state... [id=apply]`,
+		"data source の読み取り":   `data.aws_caller_identity.current: Reading...`,
+		"空白を含む key の address": `module.ci.aws_iam_role.this["a b"]: Refreshing state... [id=x]`,
+	} {
+		t.Run(name+"の行が在れば held を返す", func(t *testing.T) {
+			t.Parallel()
+
+			sleeps := 0
+			got, err := lockWait(write(t, header+line+"\n"), 1, time.Second, time.Minute, waitDeps([]bool{true}, &sleeps))
+			require.NoError(t, err)
+			assert.Equal(t, "held", got)
+			assert.Zero(t, sleeps)
+		})
+	}
+
+	t.Run("plan が終わった後に書かれた行も読む", func(t *testing.T) {
+		t.Parallel()
+
+		sleeps := 0
+		got, err := lockWait(write(t, header+"aws_iam_role.apply: Refreshing state... [id=apply]\n"), 1, time.Second, time.Minute, waitDeps([]bool{false}, &sleeps))
+		require.NoError(t, err)
+		assert.Equal(t, "held", got)
+	})
+
+	t.Run("行が現れずに plan が終われば空を返す", func(t *testing.T) {
+		t.Parallel()
+
+		sleeps := 0
+		got, err := lockWait(write(t, header+"Acquiring state lock. This may take a few moments...\n"), 1, time.Second, time.Minute, waitDeps([]bool{true, true, false}, &sleeps))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Equal(t, 2, sleeps)
+	})
+
+	t.Run("行に似た文の途中の一致は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		sleeps := 0
+		got, err := lockWait(write(t, header+"  note: Refreshing state... is printed later\n"), 1, time.Second, time.Minute, waitDeps([]bool{false}, &sleeps))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("limit を過ぎれば errLockWait", func(t *testing.T) {
+		t.Parallel()
+
+		sleeps := 0
+		_, err := lockWait(write(t, header), 1, time.Second, 3*time.Second, waitDeps([]bool{true}, &sleeps))
+		require.ErrorIs(t, err, errLockWait)
+		assert.Equal(t, 3, sleeps, "limit ちょうどの回まで読む")
+	})
+
+	t.Run("plan が終わったかを全文を読む前に確かめ、その間に書かれた行を取りこぼさない", func(t *testing.T) {
+		t.Parallel()
+
+		path := write(t, header)
+		d, _, _ := recordingDeps([]bool{false})
+		alive := d.alive
+		d.alive = func(pid int) bool {
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+			require.NoError(t, err)
+			_, err = f.WriteString("aws_iam_role.apply: Refreshing state... [id=apply]\n")
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			return alive(pid)
+		}
+
+		got, err := lockWait(path, 1, time.Second, time.Minute, d)
+		require.NoError(t, err)
+		assert.Equal(t, "held", got, "plan が終わる直前に書いた行は、終わったと知った後の読み取りで見える")
+	})
+
+	for name, c := range map[string]struct {
+		appearAt int
+		want     string
+		err      error
+	}{
+		"limit ちょうどの読み取りで行が現れれば held": {4, "held", nil},
+		"limit を過ぎた後の読み取りでは間に合わない":    {5, "", errLockWait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			reads := 0
+			d, _, slept := recordingDeps([]bool{true})
+			d.readFile = func(string) ([]byte, error) {
+				reads++
+				if reads >= c.appearAt {
+					return []byte(header + "a.b: Reading...\n"), nil
+				}
+
+				return []byte(header), nil
+			}
+
+			got, err := lockWait("out.txt", 1, time.Second, 3*time.Second, d)
+			if c.err != nil {
+				require.ErrorIs(t, err, c.err)
+				assert.Equal(t, 4, reads)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, c.want, got)
+			assert.Len(t, *slept, 3)
+		})
+	}
+
+	t.Run("全文を読めなければ errLockWait", func(t *testing.T) {
+		t.Parallel()
+
+		sleeps := 0
+		_, err := lockWait(filepath.Join(t.TempDir(), "none"), 1, time.Second, time.Minute, waitDeps([]bool{true}, &sleeps))
+		require.ErrorIs(t, err, errLockWait)
 	})
 }

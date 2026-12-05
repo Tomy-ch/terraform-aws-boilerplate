@@ -82,7 +82,7 @@ a precedent is not an authorization.
 
 **Look for that decision by concern, not by keyword.** `AGENTS.md` states plainly that searching the
 index for your feature's words is not enough, because a document is named for the concern it owns.
-Read the entries in `docs/adr/README.md` —— **ADR の一覧が存在する唯一の場所** —— and pick by what
+Read the entries in `docs/adr/README.md` —— **repository-wide の ADR の一覧が存在する唯一の場所** —— and pick by what
 each one governs. 触っているユースケースがあるなら `usecases/<use-case>/docs/adr/` も同じ拘束力を
 持つ（ADR-0001 決定12-14）。 A decision missed this way does not
 surface as an error — it surfaces as a comparison that re-litigates something already settled, which
@@ -229,6 +229,10 @@ unresearched. A precise partial comparison beats a complete-looking one.
 Every external claim carries publisher, title, URL, and access date. Prefer primary and official
 material — the project's own documentation, a specification, a release note — over secondary
 summaries.
+
+AWS の構成を比べる問いでは、[ADR-0206](../../../docs/adr/0206-official-implementations-as-reference.md) 決定3 が「公式」と定める情報源から当たり、
+評価軸の根拠もそこへ置く。情報源の間の優先順位は [ADR-0207](../../../docs/adr/0207-default-value-policy.md) 決定3 が持つ。
+それ以外の解説は、決定の根拠として単独で使わない（ADR-0206 決定4）。
 
 When lookup is unavailable, or a claim cannot be confirmed, **say it is unverified and lower the
 confidence of anything resting on it**. Never produce a benchmark figure, a version number, a

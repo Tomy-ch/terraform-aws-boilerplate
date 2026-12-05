@@ -4,8 +4,8 @@
 //
 // サブコマンド:
 //
-//	decl        許可リストの宣言を、ファイルシステム・ADR・code owner の宣言・保護設定と突き合わせる
-//	count       Conftest が読んだファイルの集合を、独立に走査した集合と突き合わせる
+//	decl        許可リストの宣言を、ファイルシステム・ADR・code owner の宣言・検査の宣言（checks.json）と突き合わせる
+//	count       検出の規則が評価されたこと、root の外と .terraform の下に構成ファイルを追跡していないことを確かめる
 //	rego-tests  Rego の deny の ID ごとに違反と非違反のテストが在り、それが走って通ったことを確かめる
 //
 // 検査対象が0件のときは、違反（1）とは別の終了コード（2）で終えます。「ゲートが外れた」と「合格した」を
@@ -23,9 +23,10 @@ import (
 )
 
 var (
-	errUsage      = xerrors.New("使い方: infra-code-gate {decl|count|rego-tests} [flags]")
-	errNoInput    = xerrors.New("検査の対象が0件です")
-	errViolations = xerrors.New("違反があります")
+	errUsage          = xerrors.New("使い方: infra-code-gate {decl|count|rego-tests} [flags]")
+	errNoInput        = xerrors.New("検査の対象が0件です")
+	errNoGateWorkflow = xerrors.New("検出の job か CI の入口を走らせる workflow が1つもありません")
+	errViolations     = xerrors.New("違反があります")
 )
 
 func main() {

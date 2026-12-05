@@ -1,10 +1,14 @@
 {
   "deploy": [
     { "branch": "admin", "env": "admin", "from": ["release/"] },
-    { "branch": "production" },
-    { "branch": "staging" },
-    { "branch": "develop" }
+    { "branch": "security", "env": "security", "from": ["release/"] },
+    { "branch": "log-archive", "env": "log-archive", "from": ["release/"] },
+    { "branch": "production", "env": "prd", "from": ["release/"], "release_base": true },
+    { "branch": "staging", "env": "stg", "from": ["release/"] },
+    { "branch": "develop", "env": "dev", "from": ["release/"] }
   ],
-  "lines": ["release/", "hotfix/"],
-  "revert": "revert/"
+  "lines": { "release": "release/", "hotfix": "hotfix/" },
+  "line_version": "v<major>.<minor>.<patch>",
+  "revert": "revert/",
+  "validation": { "env": "sandbox" }
 }

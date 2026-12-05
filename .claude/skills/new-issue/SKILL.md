@@ -89,6 +89,10 @@ Then establish, for each thing you intend to assert:
 `AGENTS.md` の *正典となる文書* と `scripts/README.md` を読んで該当箇所を特定する。
 **パスを推測しない。**
 
+AWS の構成を扱う問いでは、AWS の外の事実（推奨値、制約、Security Hub のコントロール）を
+[ADR-0206](../../../docs/adr/0206-official-implementations-as-reference.md) 決定3 の情報源から確かめ、
+前提の各行に出典を添える。どの情報源が優先するかは [ADR-0207](../../../docs/adr/0207-default-value-policy.md) 決定3 が持つ。
+
 ## Step 3 — Five blockers
 
 A draft does not proceed to Step 4 while any of these is true. They are deliberately mechanical: an
@@ -210,8 +214,8 @@ gh label list --limit 40          # 実在するラベルだけを使う
 gh issue create --title "<title>" --label <label> --body-file <file>
 ```
 
-**issue テンプレートはこのリポジトリに無い**（.github/ISSUE_TEMPLATE/ が存在しない）。
-上の節構成がそのまま本文になる。**title と body は日本語**（ADR-0701 決定9）。
+**`gh issue create --body-file` は `.github/ISSUE_TEMPLATE/` の issue form を通らない。**
+上の節構成がそのまま本文になる。`type:usecase` / `type:scenario` / `type:decision` の節は、その種別の form（`.github/ISSUE_TEMPLATE/<種別>.yml`）が正本である。**title と body は日本語**（ADR-0701 決定9）。
 
 Report the URL, and say which premises were verified at runtime and which only statically.
 

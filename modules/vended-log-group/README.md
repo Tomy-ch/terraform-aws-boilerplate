@@ -18,7 +18,7 @@ AWS のサービスが CloudWatch Logs の V2 permissions の配送（delivery s
 
 | 出力 | 使う側 |
 | --- | --- |
-| `log_group_name`・`log_group_arn` | `modules/log-group` と同じ |
+| `log_group_name`・`log_group_arn` | `modules/log-group` と同じ値。ただし `log_group_arn` と resource policy の文の Resource は resource の `arn` ではなく partition・リージョン・アカウントと `name` から組むので、作成の plan でも値が決まる。resource policy の `resource_arn` は親の Log Group の `arn` を参照する（ADR-0102 決定18）ので作成の plan では決まらず、`conftest/plan` の `plan.log_group` は、その参照と Log Group の名前と plan の前に読んだ data から ARN を組んで見る |
 | `delivery_destination_arn` | 送り側の module が置く `aws_cloudwatch_log_delivery` の宛先。resource policy の後に決まるので、それを名指す delivery も resource policy の後に作られる |
 
 保持日数の下限と削除の保護の扱いは `modules/log-group` の README が持つ。
@@ -44,7 +44,8 @@ Log Group に resource policy が無いと、配送を作る主体が権限を�
 | 持たないもの | 行き先 |
 | --- | --- |
 | delivery source と delivery | 送り側の resource（Bucket など）を持つ module に置く。delivery source は送り側の resource を親に取る（ADR-0102 決定18） |
-| V1 permissions の配送（AWS WAF）と、Route 53 の公開 DNS のクエリログ | delivery destination を使わず、resource policy の形も違う（WAF はアカウント単位、Route 53 は `route53.amazonaws.com`）。要る usecase の着手時に見直す |
+| V1 permissions の配送（AWS WAF） | delivery destination を使わず、resource policy の形も違う（アカウント単位）。要る usecase の着手時に見直す |
+| Route 53 の公開 DNS のクエリログ | delivery destination を使わず、us-east-1 のアカウント単位の resource policy（`route53.amazonaws.com`）を使う。`dns-zone` の `internal/query-log` が持つ |
 | S3 や Firehose など CloudWatch Logs 以外の宛先 | 宛先の種類が違う。要る usecase の着手時に見直す |
 | 別のアカウントからの配送（`PutDeliveryDestinationPolicy`） | 責務外（ADR-0301 決定18） |
 | delivery destination の `output_format` | 置かない。受けられる形式は送り側の log type で決まり、AWS の S3 の例も省いている。一般 module は送り側の log type を知らない |
@@ -52,13 +53,14 @@ Log Group に resource policy が無いと、配送を作る主体が権限を�
 
 ## 保証しないもの
 
-- `modules/log-group` の「保証しないもの」の各項（鍵の Key Policy、対称鍵、`kms:DescribeKey`、鍵の無効化、保持日数の短縮、`0` の拒否、`null`、層検査）
+- `modules/log-group` の「保証しないもの」の各項（鍵の Key Policy、対称鍵、`kms:DescribeKey`、鍵の無効化、保持日数の短縮、`0` の拒否、`null`）
 - resource policy の文書と delivery destination の宛先は `tests/` が mock の apply で見る。Unit Test に属する（ADR-0501 決定9）
-- delivery destination が resource policy の後に作られる順序は `depends_on` が持つ。mock の plan と apply には順序が現れないので、どのテストも見ていない
+- 出力の名前と意味、`log_group_arn` が plan で決まることは `tests/contract.tftest.hcl` が見る
+- resource policy が Log Group の後に、delivery destination が resource policy の後に作られる順序は `depends_on` が持つ。mock の plan と apply には順序が現れないので、どのテストも見ていない
 - AWS が resource policy を自動で作らないこと、Terraform の policy に AWS が文を足さないこと、`output_format` を置かないことで読み戻しに差分が出続けないことは、どのテストも確かめていない。最初の消費者の CI の apply の後の plan が `No changes.` を示すこと、`aws logs describe-resource-policies --resource-arn <Log Group の ARN> --policy-scope RESOURCE` が1件を返すことで確かめる
 - `aws:SourceArn` に delivery source の ARN が入ること。AWS の文書がそう述べるのは S3・X-Ray の宛先だけである。外れていると配送が届かないが、apply の後の plan の `No changes.` と resource policy の件数では見えない。最初の消費者の delivery を作った後に、Log Group へ event が届くことで確かめる
 - `delivery_sources` の件数の上限は validation が見ない。policy の文書の長さの上限（Provider の文書は 5120 文字、AWS は 51,200 bytes）に当たると apply が落ちる
-- resource policy の文の security invariant（principal と Condition）を Policy で見る検査は、Log Group を含む最初の reference の root と同じ変更で足す
+- resource policy の文の principal・Condition・Action・Resource は、`conftest/plan` の `plan.log_group`（`PLAN-LOGS-02`・`03`）が reference の root の plan で見る。CI の実 plan に掛けるかは `CI_POLICY_NAMESPACES` が決める
 - Security の4つの道具のうち KICS の3件（保持日数、IAM Access Analyzer、tag）は抑止している。理由と撤回条件は `main.tf` と `policy.tf` の先頭が持つ
 
 ## 版

@@ -37,6 +37,33 @@ statements(body) := as_array(body.Statement)
 # IAM は Action の大文字小文字を区別しない。
 lower_all(xs) := [lower(x) | some x in as_array(xs)]
 
+# IAM の Action と Resource の * と ? は ":" や "/" も越え、ほかの文字は文字そのものである。glob.match は [ と { を
+# 構文として読み、閉じていないと評価が未定義になって規則が黙るので使わない。
+iam_regex(p) := strings.replace_n({"?": ".", "*": ".*"}, regex.replace(p, `[.+()\[\]{}|^$\\]`, `\${0}`))
+
+# IAM の policy 変数（${...}）は要求の時点で置き換わる。
+policy_variable(v) if contains(v, "${")
+
+# policy 変数を任意の文字列と読んだ IAM の pattern。最初の ${ から最後の } まで（閉じなければ末尾まで）を * に置くので、
+# 入れ子や既定値の中の } と改行でも、当たりうる範囲を狭めない（ADR-0402 決定21）。
+policy_variable_as_wildcard(p) := regex.replace(p, `(?s)\$\{(.*\}|.*$)`, "*")
+
+# wildcard を持たない pattern は文字列そのものと比べる。正規表現を組み立てて評価するより安い。
+iam_match(pattern, value) if {
+	is_string(pattern)
+	not iam_wildcard(pattern)
+	pattern == value
+}
+
+iam_match(pattern, value) if {
+	iam_wildcard(pattern)
+	regex.match(sprintf("^%s$", [iam_regex(pattern)]), value)
+}
+
+iam_wildcard(p) if contains(p, "*")
+
+iam_wildcard(p) if contains(p, "?")
+
 # 鍵の暗号操作と grant。Key Policy のアカウントへの委任と IAM の Allow に置かない（ADR-0301 決定12）。
 crypto_actions := {
 	"kms:creategrant", "kms:decapsulate", "kms:decrypt", "kms:derivesharedsecret", "kms:encapsulate", "kms:encrypt", "kms:generatedatakey",
@@ -53,8 +80,73 @@ unknown_value(x) if {
 	v == true
 }
 
-# ADR-0402 決定17 の宣言 inline_arguments の形。型ごとに空でない object で、値は書かないときの値（null か []）、
-# documents の型と属性と重ならない。CI の実 plan は plan.input を掛けないので、plan.stateful_protection も同じ形を見る。
+# ADR-0402 決定17 の実効の宣言。Policy Test が持つ宣言（data.policy_plan.inline_arguments）と、ADR-0102 決定18 の
+# 宣言（data.layer_decl。conftest/hcl/layer/decl.json）から導いた分の和である。inline_owned の引数は導かない。
+default layer_decl_ok := false
+
+layer_decl_ok if {
+	is_object(data.layer_decl.attachments)
+	count(data.layer_decl.attachments) > 0
+	is_object(data.layer_decl.unrelated_deprecated_arguments)
+	is_object(data.layer_decl.inline_owned)
+}
+
+# attachments を1回だけ回し、型ごとに引ける形にする。保護の対象の型ごとに attachments を回し直すと、評価のたびに
+# 型の数 × attachments の数を払う。
+parent_argument_entries := [[t, arg, v] |
+	some _, a in data.layer_decl.attachments
+	some t, args in object.get(a, "parent_arguments", {})
+	some arg, v in args
+]
+
+parent_arguments_by_type := {t: {e[1]: e[2] | some e in parent_argument_entries; e[0] == t} |
+	some e0 in parent_argument_entries
+	t := e0[0]
+}
+
+derived_inline_arguments := {t: args |
+	some t in data.policy_plan.stateful_protection.protected_types
+	args := object.union(
+		{arg: v |
+			some arg, v in object.get(parent_arguments_by_type, t, {})
+			not owned(t, arg)
+		},
+		{arg: e.unwritten |
+			some arg, e in object.get(data.layer_decl.unrelated_deprecated_arguments, t, {})
+			not owned(t, arg)
+		},
+	)
+	count(args) > 0
+} if layer_decl_ok
+
+default derived_inline_arguments := {}
+
+owned(t, arg) if data.layer_decl.inline_owned[t][arg]
+
+layer_parent_types := {t | some _, a in data.layer_decl.attachments; some _, ts in a.parents; some t in ts} if layer_decl_ok
+
+default layer_parent_types := set()
+
+inline_arguments := object.union(derived_inline_arguments, data.policy_plan.inline_arguments) if is_object(data.policy_plan.inline_arguments)
+
+default inline_arguments := null
+
+effective_policy_plan := object.union(data.policy_plan, {"inline_arguments": inline_arguments}) if is_object(data.policy_plan)
+
+# Policy Test が持つ宣言そのもの（導く前）の形。導く分が在るので空でもよい。documents との排他は、導いた後の
+# 実効の宣言に inline_arguments_shape が見る（実効の宣言は導く前の引数を含む）。
+raw_inline_shape(decl) if {
+	is_object(decl.inline_arguments)
+	every _, args in decl.inline_arguments {
+		is_object(args)
+		count(args) > 0
+		every _, empty in args {
+			empty in [null, []]
+		}
+	}
+}
+
+# ADR-0402 決定17 の宣言 inline_arguments の形。CI の実 plan は plan.input を掛けないので、plan.stateful_protection も同じ形を見る。
 inline_arguments_shape(decl) if {
 	is_object(decl.inline_arguments)
 	count(decl.inline_arguments) > 0

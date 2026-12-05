@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"os"
@@ -13,35 +15,40 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/adrdoc"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"golang.org/x/mod/modfile"
+	"gopkg.in/yaml.v3"
 )
 
 const (
-	defaultRulesetPath    = ".github/settings/branch-protection.json"
 	defaultCodeownersPath = ".github/CODEOWNERS"
-	// gateContext は検出の job が報告する required context です（ADR-0103 決定14）。
+	// gateContext は、required の検査の workflow に在る検出の job の id です（ADR-0103 決定14）。
 	gateContext = "infra-code-gate"
 )
 
 // codeownerTargets は、code owner の宣言が持たなければならない対象です（ADR-0103 決定14）。
-// 本リポジトリ所有の項目が指すソースの所在は、宣言から足します。
+// 検出の道具とそれが import するパッケージは goTargets が、検出の job を実行する workflow は gateWorkflows が、
+// 本リポジトリ所有の項目が指すソースの所在は宣言が足します。
 var codeownerTargets = []string{
 	"conftest/hcl/",
-	"scripts/infra-code-gate/",
-	"scripts/lib/adrdoc/",
-	"scripts/tf-job-lint/",
 	".makefiles/terraform/infra-code.mk",
-	".makefiles/terraform/infra-code-test.mk",
-	".github/workflows/terraform-gates.yaml",
-	".github/workflows/terraform-apply.yaml",
-	".github/settings/branch-protection.json",
+	".makefiles/terraform/hcl-input.mk",
+	".github/settings/checks.json",
+	".github/settings/rulesets/",
 	".github/CODEOWNERS",
 }
+
+// detectionTools は、検出の検査を実装する Go のパッケージのディレクトリです。
+var detectionTools = []string{"scripts/infra-code-gate", "scripts/hcl-input", "scripts/hcl-tally", "scripts/tf-job-lint"}
+
+const goModPath = "scripts/go.mod"
 
 // requiredHeadings は、本リポジトリ所有の項目が参照する ADR が持つ見出しです（ADR-0103 決定13）。
 var requiredHeadings = []string{
@@ -65,6 +72,8 @@ var (
 	errDeclShape    = xerrors.New("宣言を解釈できません")
 	errDuplicateKey = xerrors.New("宣言に同じキーが2回現れます")
 	errCodeowners   = xerrors.New("code owner の宣言に解釈できない行があります")
+	errGoSource     = xerrors.New("検出の道具の Go のソースを読めません")
+	errWorkflow     = xerrors.New("required の検査の workflow を読めません")
 )
 
 type document struct {
@@ -93,12 +102,13 @@ type language struct {
 }
 
 type item struct {
-	ID         string `json:"id"`
-	Owner      string `json:"owner"`
-	Source     string `json:"source"`
-	Language   string `json:"language"`
-	ADR        string `json:"adr"`
-	Repository string `json:"repository"`
+	ID         string   `json:"id"`
+	Owner      string   `json:"owner"`
+	Source     string   `json:"source"`
+	Language   string   `json:"language"`
+	ADR        string   `json:"adr"`
+	Repository string   `json:"repository"`
+	Reasons    []string `json:"reasons"`
 }
 
 type ownerRule struct {
@@ -111,7 +121,7 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	fset := flag.NewFlagSet("decl", flag.ContinueOnError)
 	fset.SetOutput(out)
 	declPath := fset.String("decl", "", "許可リストの宣言のパス。Conftest の --data に渡すものと同じファイル")
-	rulesetPath := fset.String("ruleset", defaultRulesetPath, "保護設定の宣言のパス")
+	checksPath := fset.String("checks", checksdecl.File, "gate が呼ぶ検査の宣言のパス")
 	codeownersPath := fset.String("codeowners", defaultCodeownersPath, "code owner の宣言のパス")
 	repoFlag := fset.String("repo", repo, "リポジトリの root")
 	if err := fset.Parse(args); err != nil {
@@ -126,10 +136,7 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	contexts, err := requiredchecks.Read(filepath.Join(repo, *rulesetPath))
-	if xerrors.Is(err, requiredchecks.ErrNone) {
-		return xerrors.Wrapf(errNoInput, "%v", err)
-	}
+	contexts, unreachable, err := requiredJobs(repo, *checksPath)
 	if err != nil {
 		return err
 	}
@@ -142,14 +149,105 @@ func runDecl(args []string, repo string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	findings = append(findings, checkCodeowners(*codeownersPath, rules, ownedTargets(d))...)
+	findings = append(unreachable, findings...)
+	workflows, err := gateWorkflows(repo)
+	if err != nil {
+		return err
+	}
+	goDirs, err := goTargets(repo, detectionTools)
+	if err != nil {
+		return err
+	}
+	derived := slices.Concat(goDirs, workflows)
+	targets := ownedTargets(d, derived)
+	missing, err := checkTargets(repo, *codeownersPath, append(slices.Clone(codeownerTargets), derived...))
+	if err != nil {
+		return err
+	}
+	findings = append(findings, missing...)
+	findings = append(findings, checkCodeowners(*codeownersPath, rules, targets)...)
 	if err := report(out, "decl", findings); err != nil {
 		return err
 	}
 
 	fmt.Fprintf(out, "✅ infra-code-gate decl: 型の分類 %d 行、許可リスト %d 項目、言語 %d 件、code owner の対象 %d 件を確認しました\n",
-		len(d.Types), len(d.Allowlist), len(d.Languages), len(ownedTargets(d)))
+		len(d.Types), len(d.Allowlist), len(d.Languages), len(targets))
 	return nil
+}
+
+// requiredJobs は、検査の宣言 checksPath（repo からの path）の required: true の検査の workflow を読み、その job の id を
+// 返します。gate はこれらの workflow を Pull Request の必須検査として呼ぶので、その job が required の context に当たる。
+// workflow_call で起動しない workflow は gate が呼べないので、その job を返さずに違反として返す。宣言を読めないことと
+// workflow を読めないことはエラー、required: true の検査が無いことは errNoInput にします。
+func requiredJobs(repo, checksPath string) ([]string, []lintreport.Finding, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(repo, checksPath)))
+	if err != nil {
+		return nil, nil, xerrors.Wrapf(checksdecl.ErrDecl, "%s: %v", checksPath, err)
+	}
+	decl, err := checksdecl.Parse(raw)
+	if xerrors.Is(err, checksdecl.ErrNoChecks) {
+		return nil, nil, xerrors.Wrapf(errNoInput, "%s: %v", checksPath, err)
+	}
+	if err != nil {
+		return nil, nil, xerrors.Wrapf(err, "%s", checksPath)
+	}
+	var workflows []string
+	for _, c := range decl.Checks {
+		if c.IsRequired() && !slices.Contains(workflows, c.Workflow) {
+			workflows = append(workflows, c.Workflow)
+		}
+	}
+	if len(workflows) == 0 {
+		return nil, nil, xerrors.Wrapf(errNoInput, "%s: required の検査がありません", checksPath)
+	}
+	slices.Sort(workflows)
+
+	var (
+		jobs     []string
+		findings []lintreport.Finding
+	)
+	for _, w := range workflows {
+		p := gateWorkflowDir + "/" + w
+		b, err := os.ReadFile(filepath.Clean(filepath.Join(repo, p)))
+		if err != nil {
+			return nil, nil, xerrors.Wrapf(errWorkflow, "%s: %v", p, err)
+		}
+		var doc struct {
+			On   yaml.Node `yaml:"on"`
+			Jobs yaml.Node `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(b, &doc); err != nil {
+			return nil, nil, xerrors.Wrapf(errWorkflow, "%s: %v", p, err)
+		}
+		if doc.Jobs.Kind != yaml.MappingNode {
+			return nil, nil, xerrors.Wrapf(errWorkflow, "%s: jobs: が mapping ではありません", p)
+		}
+		if !hasEvent(&doc.On, "workflow_call") {
+			findings = append(findings, lintreport.Finding{File: p, Line: 1, Message: "required の検査の workflow に workflow_call がありません。gate が呼べないので、その job は required の検査になりません"})
+			continue
+		}
+		for i := 0; i+1 < len(doc.Jobs.Content); i += 2 {
+			jobs = append(jobs, doc.Jobs.Content[i].Value)
+		}
+	}
+	return jobs, findings, nil
+}
+
+// hasEvent は、workflow の on: の値（単一値・配列・マッピング）が event を含むかを返します。
+func hasEvent(on *yaml.Node, event string) bool {
+	switch on.Kind {
+	case yaml.ScalarNode:
+		return on.Value == event
+	case yaml.SequenceNode:
+		return slices.ContainsFunc(on.Content, func(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Value == event })
+	case yaml.MappingNode:
+		for i := 0; i < len(on.Content); i += 2 {
+			if on.Content[i].Value == event {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readDeclaration は宣言を読みます。未知のキーと重複したキーはエラーにします。宣言の読み手は Rego と
@@ -237,7 +335,8 @@ func checkDuplicateKeys(raw []byte) error {
 	return walk()
 }
 
-// checkDeclaration は、宣言を ADR・ファイルシステム・保護設定と突き合わせます（ADR-0103 決定12-15・18）。
+// checkDeclaration は、宣言を ADR・ファイルシステム・required の検査の job（contexts）と突き合わせます
+// （ADR-0103 決定12-15・18）。
 func checkDeclaration(repo, declPath string, d *declaration, contexts []string) ([]lintreport.Finding, error) {
 	var findings []lintreport.Finding
 	add := func(format string, args ...any) {
@@ -245,7 +344,7 @@ func checkDeclaration(repo, declPath string, d *declaration, contexts []string) 
 	}
 
 	if !slices.Contains(contexts, gateContext) {
-		add("required status check に %s がありません（ADR-0103 決定14）", gateContext)
+		add("required の検査の workflow に job %s がありません（ADR-0103 決定14）", gateContext)
 	}
 
 	for _, k := range sortedKeys(d.Types) {
@@ -268,7 +367,7 @@ func checkDeclaration(repo, declPath string, d *declaration, contexts []string) 
 		}
 		for _, c := range d.Languages[name].Contexts {
 			if !slices.Contains(contexts, c) {
-				add("言語 %s の context %s が required status check にありません（ADR-0103 決定18）", name, c)
+				add("言語 %s の context %s が required の検査の workflow の job にありません（ADR-0103 決定18）", name, c)
 			}
 		}
 	}
@@ -408,7 +507,13 @@ func checkADR(repo, id string) ([]string, error) {
 	if status, _ := adrdoc.Status(string(raw)); status != "Accepted" {
 		msgs = append(msgs, fmt.Sprintf("ADR %s の Status が Accepted ではありません（%q）", id, status))
 	}
-	headings := adrdoc.Headings(raw)
+	headings, err := adrdoc.Headings(raw)
+	if err != nil {
+		if !xerrors.Is(err, mdscan.ErrUnclosedComment) {
+			return nil, xerrors.Wrapf(err, "%s の見出し", p)
+		}
+		return append(msgs, fmt.Sprintf("ADR %s: %v。見出しを読めません（ADR-0103 決定13）", id, err)), nil
+	}
 	for _, h := range requiredHeadings {
 		if !slices.Contains(headings, h) {
 			msgs = append(msgs, fmt.Sprintf("ADR %s に見出し「%s」がありません（ADR-0103 決定13）", id, h))
@@ -417,14 +522,147 @@ func checkADR(repo, id string) ([]string, error) {
 	return msgs, nil
 }
 
-func ownedTargets(d *declaration) []string {
-	targets := slices.Clone(codeownerTargets)
+func ownedTargets(d *declaration, derived []string) []string {
+	targets := append(slices.Clone(codeownerTargets), derived...)
 	for _, it := range d.Allowlist {
 		if it.Owner == "repository" && it.Source != "" {
 			targets = append(targets, it.Source)
 		}
 	}
 	return targets
+}
+
+// goTargets は、roots と、roots がテストを含めて推移的に import する同じモジュールのパッケージのディレクトリを、
+// 末尾に `/` を付けて昇順で返します。どの道具の振る舞いも、それが import するパッケージで変わるためです。Go の
+// ソースを持たないディレクトリ、解釈できないソース、モジュールの宣言の無いことはエラーにします。
+func goTargets(repo string, roots []string) ([]string, error) {
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		return nil, xerrors.Wrapf(errGoSource, "%s を開く: %v", repo, err)
+	}
+	defer func() { _ = root.Close() }()
+	fsys := root.FS()
+	module, err := modulePath(fsys)
+	if err != nil {
+		return nil, err
+	}
+	modDir := path.Dir(goModPath)
+	seen := map[string]bool{}
+	queue := slices.Clone(roots)
+	for _, r := range roots {
+		seen[r] = true
+	}
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		imports, err := dirImports(fsys, dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, imp := range imports {
+			dep := modDir
+			if imp != module {
+				rest, ok := strings.CutPrefix(imp, module+"/")
+				if !ok {
+					continue
+				}
+				dep = path.Join(modDir, rest)
+			}
+			if !seen[dep] {
+				seen[dep] = true
+				queue = append(queue, dep)
+			}
+		}
+	}
+	if len(seen) == len(roots) {
+		return nil, xerrors.Wrapf(errGoSource, "%s の import に module %s のパッケージがありません", strings.Join(roots, "・"), module)
+	}
+	out := make([]string, 0, len(seen))
+	for dir := range seen {
+		out = append(out, dir+"/")
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// modulePath は、goModPath の module 行のパスを返します。
+func modulePath(fsys fs.FS) (string, error) {
+	raw, err := fs.ReadFile(fsys, goModPath)
+	if err != nil {
+		return "", xerrors.Wrapf(errGoSource, "%s: %v", goModPath, err)
+	}
+	f, err := modfile.ParseLax(goModPath, raw, nil)
+	if err != nil {
+		return "", xerrors.Wrapf(errGoSource, "%v", err)
+	}
+	if f.Module == nil || f.Module.Mod.Path == "" {
+		return "", xerrors.Wrapf(errGoSource, "%s に module 行がありません", goModPath)
+	}
+	return f.Module.Mod.Path, nil
+}
+
+// dirImports は、dir の直下の Go のソース（テストを含む）が import するパスを返します。
+func dirImports(fsys fs.FS, dir string) ([]string, error) {
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return nil, xerrors.Wrapf(errGoSource, "%s: %v", dir, err)
+	}
+	var out []string
+	files := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		files++
+		p := path.Join(dir, e.Name())
+		src, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return nil, xerrors.Wrapf(errGoSource, "%s: %v", p, err)
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), p, src, parser.ImportsOnly)
+		if err != nil {
+			return nil, xerrors.Wrapf(errGoSource, "%s: %v", p, err)
+		}
+		for _, imp := range f.Imports {
+			// ParseFile が受けた文字列リテラルなので外れないが、外れたら import を1つ落として読むより止める。
+			v, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return nil, xerrors.Wrapf(errGoSource, "%s: %v", p, err)
+			}
+			out = append(out, v)
+		}
+	}
+	if files == 0 {
+		return nil, xerrors.Wrapf(errGoSource, "%s に Go のソースがありません", dir)
+	}
+	return out, nil
+}
+
+// checkTargets は、code owner の対象が実在することを検査します。末尾が `/` の対象はディレクトリ、それ以外は通常の
+// ファイルでなければならない。改名で対象が消えると、CODEOWNERS と一覧が一致したまま何も所有しない状態になるためです。
+// symlink は実体として数えない。許可リストの項目のソースの所在は checkSource が見るので、ここには渡さない。
+func checkTargets(repo, file string, targets []string) ([]lintreport.Finding, error) {
+	root, err := os.OpenRoot(repo)
+	if err != nil {
+		return nil, xerrors.Wrapf(err, "%s を開く", repo)
+	}
+	defer func() { _ = root.Close() }()
+	var findings []lintreport.Finding
+	for _, target := range targets {
+		wantDir := strings.HasSuffix(target, "/")
+		info, err := root.Lstat(strings.TrimSuffix(target, "/"))
+		switch {
+		case xerrors.Is(err, fs.ErrNotExist):
+			findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("対象 %s が実在しません（ADR-0103 決定14）", target)})
+		case err != nil:
+			return nil, xerrors.Wrapf(err, "%s の確認", target)
+		case wantDir && !info.IsDir():
+			findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("対象 %s はディレクトリではありません（ADR-0103 決定14）", target)})
+		case !wantDir && !info.Mode().IsRegular():
+			findings = append(findings, lintreport.Finding{File: file, Line: 1, Message: fmt.Sprintf("対象 %s は通常のファイルではありません（ADR-0103 決定14）", target)})
+		}
+	}
+	return findings, nil
 }
 
 // readCodeowners は code owner の宣言を、閉じた文法で読みます。GitHub は解釈できない行を黙って無視するので、
@@ -556,4 +794,44 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+const gateWorkflowDir = ".github/workflows"
+
+// gateRun は、検出の job か、資格情報で Terraform を動かす CI の入口を走らせる行です。`run: |` の本文の行も
+// 当たるよう、run: の有無を問わない。gateSkip の行（コメントと name:）は数えない。
+var (
+	gateRun  = regexp.MustCompile(`\bmake\b.*\b(?:infra-code-gate|ci-[a-z0-9-]+)\b`)
+	gateSkip = regexp.MustCompile(`^\s*(?:#|(?:-\s+)?name:)`)
+)
+
+// gateWorkflows は、検出の job か CI の入口を走らせる workflow を返します（ADR-0103 決定14、ADR-0601 決定9）。
+// workflow を足しても code owner の対象から漏れないよう、直書きせず workflow から導く。1つも無ければエラーにする。
+func gateWorkflows(repo string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(repo, gateWorkflowDir))
+	if err != nil {
+		return nil, xerrors.Wrapf(err, "%s の読み取り", gateWorkflowDir)
+	}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || (!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml")) {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Clean(filepath.Join(repo, gateWorkflowDir, name)))
+		if err != nil {
+			return nil, xerrors.Wrapf(err, "%s の読み取り", name)
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if !gateSkip.MatchString(line) && gateRun.MatchString(line) {
+				out = append(out, gateWorkflowDir+"/"+name)
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, xerrors.Wrapf(errNoGateWorkflow, "%s", gateWorkflowDir)
+	}
+	slices.Sort(out)
+	return out, nil
 }

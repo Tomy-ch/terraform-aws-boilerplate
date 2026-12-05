@@ -6,29 +6,27 @@
 
 すべての作業に3つの制約が掛かる。
 
-1. **決定的な検査が在るなら、それがあなたの判断より上位に立つ。** `terraform validate`、TFLint、Trivy、`terraform test`、Policy Test、CI の実行。結論したことではなく、それが何と言ったかを報告し、行や件数を落とすフィルタ越しに報告しない。検査を持たない安全性の主張は、保証として扱わない（[0301](docs/adr/0301-least-privilege-policy.md) 決定20、[0401](docs/adr/0401-testing-policy.md) 決定3）。
+1. **決定的な検査が在るなら、それがあなたの判断より上位に立つ。** `terraform validate`、TFLint、Security の道具（[0501](docs/adr/0501-development-tooling-composition.md) 決定6）、`terraform test`、Policy Test、CI の実行。結論したことではなく、それが何と言ったかを報告し、行や件数を落とすフィルタ越しに報告しない。検査を持たない安全性の主張は、保証として扱わない（[0301](docs/adr/0301-least-privilege-policy.md) 決定20、[0401](docs/adr/0401-testing-policy.md) 決定3）。
 2. **アーキテクチャと方針の決定は、人のゲートを残す。** 決定と選択肢を差し出すのであって、選ばない。どこがそれに当たるかは *手を止めてよい場所* が閉じた一覧として持ち、その外では決めて、決定を Pull Request へ記録する。
 3. **インフラは AI に依存しない。** `terraform validate` / `terraform test` / `terraform plan` / `terraform apply` と CI の必須検査は、エージェントが1つも居ない状態で通らなければならない。必須検査の経路へ自らを差し込む道具は、ここに置かない。
 
 ## 現在の配線状態
 
-**Terraform の実装は、ユースケースの `usecases/state-backend/` と `usecases/deployment-identity/`（bootstrap の段1-4 の分）と、管理アカウントの identity root の `env/admin/identity/`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/` だけである。** 決定（`docs/adr/`）と、それを守る機構
+**Terraform の実装は、ユースケースの `usecases/state-backend/` と `usecases/deployment-identity/`（bootstrap の段1-4 の分）と `usecases/finops/`・`usecases/network-foundation/`・`usecases/dns-zone/`・`usecases/audit-evidence/`・`usecases/ops-notification/`・`usecases/image-registry/`・`usecases/organization-baseline/`・`usecases/account-baseline/`・`usecases/security-tooling/`、管理アカウントの identity root の `env/admin/identity/` と workload root の `env/admin/`、security と log-archive の identity root の `env/security/identity/`・`env/log-archive/identity/` と workload root の `env/security/`・`env/log-archive/`、dev と stg と prd の identity root の `env/dev/identity/`・`env/stg/identity/`・`env/prd/identity/`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/`・`modules/sns/`・`modules/vpc/`・`modules/default-regions/` だけである。** 決定（`docs/adr/`）と、それを守る機構
 （`.github/` / `.makefiles/` / `scripts/` / `docker/`）は配線済みである。次はいずれも未配線とする。
 
-- `usecases/` / `env/` —— `state-backend`・`deployment-identity` と管理アカウントの identity root のほかに、ユースケースと環境が無い
-- HCL のソースの検査のうち層検査 —— 未作成で、`make` にも配線されていない
-  （[0501](docs/adr/0501-development-tooling-composition.md) 決定4 が割り当てた道具のうち、
-  Terraform に掛かるものが揃っていない）。HCL のソースの検査のうちコード実行の検出は
-  `make infra-code-gate` に、resource の作成の順序の検査は `make resource-order-check` に配線済み
-- workload root の apply の経路 —— [0601](docs/adr/0601-change-delivery-path.md) が定める CI の経路のうち、
-  配線済みは管理アカウントの identity root の分だけである（plan は `terraform-gates.yaml` の
-  `plan-admin-identity`、apply は `terraform-apply.yaml` の `apply-admin-identity`）
+- `usecases/` / `env/` —— `state-backend`・`deployment-identity`・`organization-baseline`・`finops`・`network-foundation`・`dns-zone`・`audit-evidence`・`ops-notification`・`image-registry`・`account-baseline`・`security-tooling` と管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd の identity root のほかに、ユースケースと環境が無い。`account-baseline` と `finops` を呼ぶ env は管理・security・log-archive の workload root だけで、`network-foundation`・`dns-zone`・`image-registry` を呼ぶ env は無い
+- 発火側が所有する状態の検査（[0601](docs/adr/0601-change-delivery-path.md) 決定20-23 の検証方法）—— `lifecycle.ignore_changes`
+  を決定20 の一覧に限る HCL の検査、発火側の role の PassRole と Service の更新の Policy Test、元にする revision の
+  Contract Test は未作成である。決定20 の一覧を使う最初のユースケースを足す変更が作る
+- 管理アカウントのほかの apply の経路 —— [0601](docs/adr/0601-change-delivery-path.md) が定める CI の経路のうち、
+  配線済みは管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd の identity root
+  の分だけである。dev・stg・prd の workload root は #330 が配線する
 - sandbox の apply の経路（[0601](docs/adr/0601-change-delivery-path.md) 決定3・4、
-  [0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定33）—— job・environment・required context と、
-  それらを見る検査が無い（#222）
-- 分岐のパターンの単一宣言（[0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定1）の読み手 ——
-  宣言は `.github/settings/branches.json` に在り、ruleset と environment と apply の workflow の起動条件はそこから生成するが、
-  `scripts/` のブランチ操作とほかの workflow の起動条件はまだパターンを自分で持ち、デプロイブランチを含まない（同 決定2-3）
+  [0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定33）—— 仕組みだけが在る。`repo-settings` の
+  `validation` と `pull-requests`、`oidc-job-lint`・`required-check-lint` の sandbox の規則、`make ci-needs-judge` は、
+  sandbox の root が無い間は実物に対象を持たず、テストの fixture に対してだけ動く。job・environment・required
+  context・lock の解除の workflow の実体は、`env/sandbox/identity/` を足す #351 の変更が置き、その変更が #331 を閉じる
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 
@@ -105,7 +103,7 @@
 
 ## 禁止事項をここに列挙しない
 
-機械的に判定できるものはゲートが捕まえる —— `terraform fmt` / `terraform validate`、TFLint、Trivy、Policy Test、Contract Test（[0501](docs/adr/0501-development-tooling-composition.md) 決定4）。残りは、触っているユースケースの `README.md` と ADR が述べる。
+機械的に判定できるものはゲートが捕まえる —— `terraform fmt` / `terraform validate`、TFLint、Security の道具、Policy Test、Contract Test（[0501](docs/adr/0501-development-tooling-composition.md) 決定4・6）。残りは、触っているユースケースの `README.md` と ADR が述べる。
 
 **ここに禁止が書かれていないことは、本書についての情報であって、その禁止についての情報ではない。**
 
@@ -142,6 +140,7 @@
 6. **文書が、検査手段を持たない主張を述べようとしている**（[0401](docs/adr/0401-testing-policy.md) 決定3、[0701](docs/adr/0701-documentation-ownership-and-language.md) 決定12）。
 7. **次の一手が履歴を書き換えるか、保護ブランチへ触れる** —— force push、rebase、amend してからの push、保護ブランチの checkout。
 8. **次の一手が実環境へ直接 apply する**（[0601](docs/adr/0601-change-delivery-path.md) 決定3・5・13）。bootstrap の初回と回復の apply も含む —— [0602](docs/adr/0602-bootstrap-and-ci-authentication.md) 決定9 の例外は人が実行するものであり、エージェントがこのワイヤを越える根拠にならない。
+   v1.0.0 より前は、このリポジトリそのものの開発のために、所有者（人）だけが手元から apply してよい（[0601](docs/adr/0601-change-delivery-path.md) 決定3・5 の例外）。エージェントは apply せず、手元の apply の入口（`make local-plan-<env>-*`・`make local-apply-<env>-*`・`make local-check-<env>`・`make local-bpa-reimport-<env>`）も起動しない。管理アカウントと security・log-archive の2つずつの root と、dev・stg・prd の identity root への手元の apply の手順は [organization-baseline の手順書](docs/setup/organization-baseline.md) の 3.14 が持つ。 <!-- v1.0.0 で削除: #141 -->
 
 ### それ以外
 
@@ -205,7 +204,7 @@ v1.0.0 より前では次を解除する。
 - **force push、rebase、amend、保護ブランチの checkout を行わない。** 修正は**新しい commit** として積む。同じ禁止はサーバ側の宣言としても置かれるが（[0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定26）、片方が在ることを理由にもう片方を省かない。
 - amend したうえで既存の Pull Request ブランチへ push する場合、**push の前に確認する**。文言はこれを使う: 「変更はローカルにコミット済みです。これらの変更をプルリクエストにプッシュしますか？」
 - **commit message に課す検査は `commitlint.config.js` が持ち、そこに「なぜその3つだけか」も書いてある。** ここへ再掲しない。**形式を細かく規定しない** —— 守られなくても何も壊れない規定は置かない。
-- **ブランチ名と保護対象のパターンは単一の宣言が持つ**（[0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定1-3）。同じパターンを2箇所へ書かない。宣言は `.github/settings/branches.json` であり、まだ読まない読み手が残る（*現在の配線状態*）。
+- **ブランチ名と保護対象のパターンは単一の宣言が持つ**（[0603](docs/adr/0603-branch-protection-and-required-checks.md) 決定1-3）。同じパターンを2箇所へ書かない。宣言は `.github/settings/branches.json` である。
 - **Pull Request の title と body は日本語**（[0701](docs/adr/0701-documentation-ownership-and-language.md) 決定9）。body には *手を止めてよい場所* の「それ以外」で下した決定を書く。
 - **デプロイブランチへの merge の可否は、実環境への適用の可否と同義である。リリース線へ merge した commit も、昇格でそのまま適用される**（[0601](docs/adr/0601-change-delivery-path.md) 決定10）。検証が失敗している Pull Request を merge しない。
 

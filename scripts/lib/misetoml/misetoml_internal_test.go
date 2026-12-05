@@ -1,9 +1,12 @@
 package misetoml
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_sectionName(t *testing.T) {
@@ -18,8 +21,7 @@ func Test_sectionName(t *testing.T) {
 		}{
 			"装飾が無い場合、そのまま返す": {raw: "tools", want: "tools"},
 
-			// 正規化を落とすと、これらが「[tools] ではない節」になり、中身が丸ごと
-			// 読み飛ばされたうえでエラーも出ません。
+			// 正規化を落とすと下の表記が別の節になる（理由は sectionName の宣言）。
 			"前後に空白がある場合、空白を落とす":        {raw: " tools ", want: "tools"},
 			"二重引用符付きの場合、引用符を外す":        {raw: `"tools"`, want: "tools"},
 			"単引用符付きの場合、引用符を外す":         {raw: `'tools'`, want: "tools"},
@@ -121,5 +123,212 @@ func Test_parseLine(t *testing.T) {
 				assert.Empty(t, version)
 			})
 		}
+	})
+}
+
+func Test_parseSettingList(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			line string
+			want []string
+		}{
+			"要素を並べた場合、書かれた順で返す":     {line: `disable_tools = ["npm:a", "npm:b"]`, want: []string{"npm:a", "npm:b"}},
+			"末尾にカンマがある場合、要素だけを返す":   {line: `disable_tools = ["npm:a",]`, want: []string{"npm:a"}},
+			"空の配列の場合、空を返す":          {line: `disable_tools = []`, want: []string{}},
+			"引用符付きキーの場合、裸のキーと同じに読む": {line: `"disable_tools" = ["npm:a"]`, want: []string{"npm:a"}},
+			"空白だけの配列の場合、空を返す":       {line: `disable_tools = [ ]`, want: []string{}},
+			"行末コメントがある場合、コメントを無視する": {line: `disable_tools = ["npm:a"] # 理由`, want: []string{"npm:a"}},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				got, ok := parseSettingList(settingListRe("disable_tools"), tt.line)
+
+				assert.True(t, ok)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]string{
+			"配列が閉じていない場合、ok が false になる":      `disable_tools = [`,
+			"要素が引用符で囲まれていない場合、ok が false になる": `disable_tools = [npm:a]`,
+			"空の要素を挟む場合、ok が false になる":        `disable_tools = [, "npm:a"]`,
+			"単引用符の要素の場合、ok が false になる":       `disable_tools = ['npm:a']`,
+			"要素の間が空の場合、ok が false になる":        `disable_tools = ["npm:a",,"npm:b"]`,
+			"カンマだけの場合、ok が false になる":         `disable_tools = [,]`,
+			"空の文字列の要素の場合、ok が false になる":      `disable_tools = [""]`,
+			"配列の後に余りがある場合、ok が false になる":     `disable_tools = ["npm:a"] x`,
+		}
+
+		for name, line := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				got, ok := parseSettingList(settingListRe("disable_tools"), line)
+
+				assert.False(t, ok)
+				assert.Nil(t, got)
+			})
+		}
+	})
+}
+
+func Test_settingList(t *testing.T) {
+	t.Parallel()
+
+	t.Run("[settings] の key の配列を返し、ほかの key と節を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := settingList([]byte("[tools]\nkey = [\"t\"]\n[settings]\nother = [\"x\"]\nkey = [\"a\", \"b\"]\n"), "key", ErrInvalidLine)
+
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, []string{"a", "b"}, got)
+	})
+
+	t.Run("重複した宣言は、渡したエラーで返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := settingList([]byte("[settings]\nkey = [\"a\"]\nkey = [\"b\"]\n"), "key", ErrInvalidLine)
+
+		require.ErrorIs(t, err, ErrInvalidLine)
+	})
+
+	t.Run("節の外の dotted key は、渡したエラーで返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := settingList([]byte("settings.key = [\"a\"]\n"), "key", ErrInvalidLine)
+
+		require.ErrorIs(t, err, ErrInvalidLine)
+	})
+
+	t.Run("key の名前に正規表現の記号があっても、その字面にだけ当てる", func(t *testing.T) {
+		t.Parallel()
+
+		got, found, err := settingList([]byte("[settings]\naxb = [\"x\"]\n"), "a.b", ErrInvalidLine)
+
+		require.NoError(t, err)
+		assert.False(t, found)
+		assert.Nil(t, got)
+	})
+}
+
+func Test_settingListFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ファイルを読んで渡した読み手の結果を返す", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "mise.toml")
+		require.NoError(t, os.WriteFile(path, []byte("[settings]\nlockfile_platforms = [\"linux-x64\"]\n"), 0o600))
+
+		got, found, err := settingListFile(path, LockfilePlatforms)
+
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, []string{"linux-x64"}, got)
+	})
+
+	t.Run("読み手のエラーに path を添える", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "mise.toml")
+		require.NoError(t, os.WriteFile(path, []byte("[settings]\nlockfile_platforms = [x]\n"), 0o600))
+
+		_, _, err := settingListFile(path, LockfilePlatforms)
+
+		require.ErrorIs(t, err, ErrInvalidLockfilePlatforms)
+		assert.Contains(t, err.Error(), path)
+	})
+}
+
+func Test_settingListRe(t *testing.T) {
+	t.Parallel()
+
+	re := settingListRe("lockfile_platforms")
+	for line, want := range map[string]bool{
+		`lockfile_platforms = ["linux-x64"]`: true,
+		`"lockfile_platforms" = []`:          true,
+		`'lockfile_platforms' = []`:          false,
+		`disable_tools = ["npm:a"]`:          false,
+		`lockfile_platforms = "linux-x64"`:   false,
+	} {
+		t.Run(line, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, re.MatchString(line))
+		})
+	}
+}
+
+func Test_lockField(t *testing.T) {
+	t.Parallel()
+
+	t.Run("entry の version と backend を書き、specifiers を読み飛ばす", func(t *testing.T) {
+		t.Parallel()
+		e := &LockEntry{Platforms: map[string]LockPlatform{}}
+		fields := map[string]bool{}
+
+		require.NoError(t, lockField(e, "", `version = "1"`, fields))
+		require.NoError(t, lockField(e, "", `backend = "aqua:o/a"`, fields))
+		require.NoError(t, lockField(e, "", `specifiers = ["1"]`, fields))
+
+		assert.Equal(t, "1", e.Version)
+		assert.Equal(t, "aqua:o/a", e.Backend)
+	})
+
+	t.Run("platform の url と checksum を書き、url_api と provenance を読み飛ばす", func(t *testing.T) {
+		t.Parallel()
+		e := &LockEntry{Platforms: map[string]LockPlatform{"linux-x64": {}}}
+		fields := map[string]bool{}
+
+		for _, line := range []string{`url = "https://x/1"`, `checksum = "sha256:a"`, `url_api = "https://api/1"`, `provenance = "github-attestations"`} {
+			require.NoError(t, lockField(e, "linux-x64", line, fields))
+		}
+
+		assert.Equal(t, LockPlatform{URL: "https://x/1", Checksum: "sha256:a"}, e.Platforms["linux-x64"])
+	})
+
+	for name, tt := range map[string]struct{ platform, line string }{
+		"entry の中の url":          {"", `url = "https://x/1"`},
+		"platform の中の version":   {"linux-x64", `version = "1"`},
+		"entry の中の inline table": {"", `options = { a = 1 }`},
+	} {
+		t.Run(name+"は ErrInvalidLock", func(t *testing.T) {
+			t.Parallel()
+			e := &LockEntry{Platforms: map[string]LockPlatform{"linux-x64": {}}}
+			fields := map[string]bool{}
+
+			require.ErrorIs(t, lockField(e, tt.platform, tt.line, fields), ErrInvalidLock)
+		})
+	}
+}
+
+func Test_markSeen(t *testing.T) {
+	t.Parallel()
+
+	t.Run("初めての key は控え、同じ所の2度目は ErrInvalidLock", func(t *testing.T) {
+		t.Parallel()
+		seen := map[string]bool{}
+
+		require.NoError(t, markSeen(seen, "", "version"))
+		require.ErrorIs(t, markSeen(seen, "", "version"), ErrInvalidLock)
+	})
+
+	t.Run("entry と platform、platform どうしは別に数える", func(t *testing.T) {
+		t.Parallel()
+		seen := map[string]bool{}
+
+		require.NoError(t, markSeen(seen, "", "url"))
+		require.NoError(t, markSeen(seen, "linux-x64", "url"))
+		require.NoError(t, markSeen(seen, "linux-arm64", "url"))
 	})
 }

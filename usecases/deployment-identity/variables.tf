@@ -8,20 +8,20 @@ variable "project" {
     error_message = "project は英小文字と数字だけにしてください。"
   }
 
-  # 最も長い role 名 `<project>-sandbox-ci-unlock-identity` を IAM の上限の64文字に収める。
+  # 最も長い role 名 `<project>-log-archive-ci-unlock-identity` を IAM の上限の64文字に収める。
   validation {
-    condition     = length(var.project) <= 37
-    error_message = "project は37文字以内にしてください。"
+    condition     = length(var.project) <= 33
+    error_message = "project は33文字以内にしてください。"
   }
 }
 
 variable "env" {
-  description = "role を置くアカウントの env の token。管理アカウントは `admin`。GitHub の environment 名は `<env>-plan` / `<env>-apply` / `<env>-apply-identity` / `<env>-unlock-identity` になる。"
+  description = "role を置くアカウントの env の token。管理アカウントは `admin`、統制のメンバーアカウントは `security` と `log-archive`。GitHub の environment 名は `<env>-<役割>` になる。役割はこのユースケースの README の role の表が持つ。"
   type        = string
 
   validation {
-    condition     = contains(["dev", "stg", "prd", "sandbox", "admin"], var.env)
-    error_message = "env は dev / stg / prd / sandbox / admin のいずれかにしてください。"
+    condition     = contains(["dev", "stg", "prd", "sandbox", "admin", "security", "log-archive"], var.env)
+    error_message = "env は dev / stg / prd / sandbox / admin / security / log-archive のいずれかにしてください。"
   }
 }
 
@@ -77,7 +77,104 @@ variable "plan_output_bucket_arn" {
   type        = string
 
   validation {
-    condition     = can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*[a-z0-9]$", var.plan_output_bucket_arn))
-    error_message = "plan_output_bucket_arn は S3 Bucket の ARN（arn:<partition>:s3:::<bucket>）にしてください。"
+    condition     = can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*-[0-9]{12}-[a-z0-9-]+-an$", var.plan_output_bucket_arn))
+    error_message = "plan_output_bucket_arn は account-regional の S3 Bucket の ARN（arn:<partition>:s3:::<bucket>-<account>-<region>-an）にしてください。"
+  }
+}
+
+variable "apply_output_bucket_arn" {
+  description = "このアカウントの workload root の apply の出力の Bucket の ARN（`state-backend` の `apply_output_bucket_arn`）。apply-identity の role の作成と設定の Action と、plan の role の読み取りと、apply の role の書き込みをこの Bucket に絞る。"
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*-[0-9]{12}-[a-z0-9-]+-an$", var.apply_output_bucket_arn))
+    error_message = "apply_output_bucket_arn は account-regional の S3 Bucket の ARN（arn:<partition>:s3:::<bucket>-<account>-<region>-an）にしてください。"
+  }
+}
+
+variable "break_glass_arns" {
+  description = "このアカウントの break-glass の IAM user・group・role の ARN（`organization-baseline` の `break_glass_arns`）。apply の role はこれらへのすべての Action を拒む。管理アカウント（`admin`）では、apply-identity の role の break-glass の作成と設定、plan の role の読み取りの Resource にもなる。"
+  type        = list(string)
+
+  validation {
+    condition     = length(var.break_glass_arns) > 0 && length(var.break_glass_arns) <= 4 && alltrue([for a in var.break_glass_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:((user|role)/break-glass/[A-Za-z0-9+=,.@_-]{1,64}|group/break-glass/[A-Za-z0-9+=,.@_-]{1,128})$", a))])
+    error_message = "break_glass_arns は、path が /break-glass/ の IAM user・group・role の ARN（名前は IAM の上限の長さまで）の、1つ以上4つ以下の一覧にしてください。"
+  }
+}
+
+variable "bootstrap_read_role" {
+  description = "メンバーアカウントの立ち上げの plan に使う読み取りの role の名前と path（`organization-baseline` の `bootstrap_read_role`）。管理アカウント（`admin`）でだけ渡す。apply-identity の role の、その role を配る StackSet の作成と更新、plan の role のその StackSet の読み取りと、その role の引き受けの Resource になる。"
+  type = object({
+    name = string
+    path = string
+  })
+  default = null
+
+  # 名前は StackSet の名前にもなるので、IAM と StackSet の両方が許す名前に限る。
+  validation {
+    condition     = var.bootstrap_read_role == null || (can(regex("^[A-Za-z][-A-Za-z0-9]{0,63}$", var.bootstrap_read_role.name)) && can(regex("^/[A-Za-z0-9+=,.@_-]{1,64}/$", var.bootstrap_read_role.path)))
+    error_message = "bootstrap_read_role の name は英字で始まり英数字とハイフンだけの64文字以内に、path は / で挟んだ64文字以内の1段の path にしてください。"
+  }
+}
+
+variable "bootstrap_member_account_ids" {
+  description = "立ち上げの中のメンバーアカウントの、env から ID への対応（`organization-baseline` の `bootstrapping_account_ids`）。管理アカウント（`admin`）でだけ渡す。apply-identity の role はそのアカウントの `OrganizationAccountAccessRole` を、plan の role はそのアカウントの `bootstrap_read_role` を引き受けられる。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for k, v in var.bootstrap_member_account_ids : contains(["dev", "stg", "prd", "sandbox", "security", "log-archive"], k) && can(regex("^[0-9]{12}$", v))])
+    error_message = "bootstrap_member_account_ids は、メンバーの env（dev / stg / prd / sandbox / security / log-archive）から12桁のアカウント ID への対応にしてください。"
+  }
+}
+
+variable "identity_center_instance_arn" {
+  description = "IAM Identity Center のインスタンスの ARN（`organization-baseline` の `identity_center_instance_arn`）。管理アカウント（`admin`）でだけ渡す。`null` なら Identity Center の権限を置かない。渡すと、plan と apply-identity の role に permission set・付与・割当の読み取りを、apply-identity の role にその作成と設定と、管理アカウントの Identity Center の role への書き込みを許す。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.identity_center_instance_arn == null || can(regex("^arn:aws[a-z-]*:sso:::instance/(sso)?ins-[a-zA-Z0-9.-]{16}$", var.identity_center_instance_arn))
+    error_message = "identity_center_instance_arn は IAM Identity Center のインスタンスの ARN（arn:<partition>:sso:::instance/ssoins-<16文字>）にしてください。"
+  }
+}
+
+variable "identity_center_member_account_ids" {
+  description = "メンバーアカウントの env から ID への対応（`organization-baseline` の `account_ids`）。`identity_center_instance_arn` を渡すときだけ空でない値を渡せる。Identity Center の割当の Resource を、管理アカウントとこのアカウントに限る。"
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for k, v in var.identity_center_member_account_ids : contains(["dev", "stg", "prd", "sandbox", "security", "log-archive"], k) && can(regex("^[0-9]{12}$", v))])
+    error_message = "identity_center_member_account_ids は、メンバーの env（dev / stg / prd / sandbox / security / log-archive）から12桁のアカウント ID への対応にしてください。"
+  }
+}
+
+variable "management_account_id" {
+  description = "管理アカウントの ID。メンバーアカウント（env が `admin` でない）の identity root が、組織の data source（DescribeOrganization）で読んで渡す。workload の plan と apply の role と apply-identity の role に、管理アカウントが RAM で共有するアカウントの ID の一覧の parameter の、完全な ARN の `ssm:GetParameter` を与える（repository-wide/ADR-0605 決定5）。null なら与えない。管理アカウントでは渡さない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.management_account_id == null || can(regex("^[0-9]{12}$", var.management_account_id))
+    error_message = "management_account_id は12桁のアカウント ID にしてください。"
+  }
+
+  validation {
+    condition     = var.env != "admin" || var.management_account_id == null
+    error_message = "management_account_id は管理アカウント（env が admin）では渡さないでください。"
+  }
+}
+
+variable "log_archive_account_id" {
+  description = "log-archive のアカウントの ID（`organization-baseline` の `account_ids` の `log-archive`）。workload の plan と apply の role に、そのアカウントの鍵の `kms:DescribeKey` を与える。account-baseline が Config の配信先の鍵の ARN を、security では security-tooling が組織の trail の配信先の鍵の ARN を、alias の ARN から引くためである。null なら与えない。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.log_archive_account_id == null || can(regex("^[0-9]{12}$", var.log_archive_account_id))
+    error_message = "log_archive_account_id は12桁のアカウント ID にしてください。"
   }
 }

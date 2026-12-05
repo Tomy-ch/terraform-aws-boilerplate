@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
 	"sort"
@@ -9,9 +10,16 @@ import (
 )
 
 type desired struct {
-	// Ruleset は保護設定の宣言そのもの（GitHub へ送る body でもある）。
-	Ruleset map[string]any
-	Envs    []desiredEnv
+	// Rulesets は ruleset の宣言の順。
+	Rulesets               []desiredRuleset
+	Envs                   []desiredEnv
+	VulnerabilityReporting bool
+}
+
+type desiredRuleset struct {
+	Name string
+	// Body は宣言そのもの（GitHub へ送る body でもある）。
+	Body map[string]any
 }
 
 // Patterns が nil なら deployment branch policy を持たない。
@@ -21,10 +29,16 @@ type desiredEnv struct {
 }
 
 type live struct {
-	// Ruleset は同名の ruleset の内容。無ければ nil。
-	Ruleset   map[string]any
-	RulesetID int64
-	Envs      map[string]liveEnv
+	// Rulesets は宣言の名前から、同名でリポジトリが持つ ruleset を引く。実在しない名前は持たない。
+	Rulesets map[string]liveRuleset
+	// UndeclaredRulesets は、宣言に無い名前でリポジトリが持つ ruleset の名前（昇順）。
+	UndeclaredRulesets []string
+	Envs               map[string]liveEnv
+}
+
+type liveRuleset struct {
+	ID   int64
+	Body map[string]any
 }
 
 type liveEnv struct {
@@ -40,6 +54,12 @@ type liveEnv struct {
 	Patterns map[string]int64
 }
 
+// liveVulnerabilityReporting は Private Vulnerability Reporting の実態。Public が偽なら Enabled は観測していない。
+type liveVulnerabilityReporting struct {
+	Public  bool
+	Enabled bool
+}
+
 type branchPolicy struct {
 	ProtectedBranches    bool `json:"protected_branches"`
 	CustomBranchPolicies bool `json:"custom_branch_policies"`
@@ -47,10 +67,12 @@ type branchPolicy struct {
 
 var customOnly = branchPolicy{ProtectedBranches: false, CustomBranchPolicies: true}
 
-// diff は宣言と実態の差分。
 type diff struct {
-	Ruleset rulesetDiff
-	Envs    []envDiff
+	// Rulesets は宣言の ruleset ごとの差分。宣言の順で、差分の無いものも持つ。
+	Rulesets []rulesetDiff
+	// UndeclaredRulesets は実態にだけ在る ruleset。sync は消さない。
+	UndeclaredRulesets []string
+	Envs               []envDiff
 	// Extra は実態にだけ在る environment。sync は消さない（消すと secret ごと失われる）。
 	Extra []string
 	// Unobserved は読み取りの権限で観測できず、突合しなかったもの。
@@ -58,9 +80,12 @@ type diff struct {
 }
 
 type rulesetDiff struct {
+	Name     string
 	Missing  bool
 	ID       int64
 	Findings []string
+	// Exceptions は ADR-0603 決定7 の例外に当たる差分（pull_request のルールの承認者数）。Findings とは分けて報せる。
+	Exceptions []string
 }
 
 type envDiff struct {
@@ -73,8 +98,13 @@ type envDiff struct {
 
 func (d diff) findings() []string {
 	var out []string
-	for _, f := range d.Ruleset.Findings {
-		out = append(out, "ruleset: "+f)
+	for _, r := range d.Rulesets {
+		for _, f := range r.Findings {
+			out = append(out, fmt.Sprintf("ruleset %s: %s", r.Name, f))
+		}
+	}
+	for _, name := range d.UndeclaredRulesets {
+		out = append(out, fmt.Sprintf("ruleset %s: 宣言に無い ruleset が実在します", name))
 	}
 	for _, e := range d.Envs {
 		for _, f := range e.Findings {
@@ -87,11 +117,28 @@ func (d diff) findings() []string {
 	return out
 }
 
+// exceptions は、ADR-0603 決定7 の例外に当たる ruleset の差分を、findings と同じ形で返します。
+func (d diff) exceptions() []string {
+	var out []string
+	for _, r := range d.Rulesets {
+		for _, f := range r.Exceptions {
+			out = append(out, fmt.Sprintf("ruleset %s: %s", r.Name, f))
+		}
+	}
+	return out
+}
+
 func computeDiff(want desired, got live) diff {
-	d := diff{Ruleset: diffRuleset(want.Ruleset, got)}
-	if got.Ruleset != nil {
-		if _, ok := got.Ruleset["bypass_actors"]; !ok {
-			d.Unobserved = append(d.Unobserved, "ruleset の bypass_actors（write 権限の無い読み取りには返らない）")
+	d := diff{UndeclaredRulesets: got.UndeclaredRulesets}
+	for _, w := range want.Rulesets {
+		g := got.Rulesets[w.Name]
+		rd := diffRuleset(w.Body, g)
+		rd.Name = w.Name
+		d.Rulesets = append(d.Rulesets, rd)
+		if g.Body != nil {
+			if _, ok := g.Body["bypass_actors"]; !ok {
+				d.Unobserved = append(d.Unobserved, "ruleset "+w.Name+" の bypass_actors（write 権限の無い読み取りには返らない）")
+			}
 		}
 	}
 	declared := map[string]bool{}
@@ -111,12 +158,13 @@ func computeDiff(want desired, got live) diff {
 	return d
 }
 
-// diffRuleset は ruleset の差分を計算します。宣言が持つキーだけを比べ、応答にだけ在るキー（id 等）は見ません。
-func diffRuleset(want map[string]any, got live) rulesetDiff {
-	if got.Ruleset == nil {
+// diffRuleset は ruleset 1件の差分を計算します。got.Body が nil なら実在しない。宣言が持つキーだけを比べ、応答に
+// だけ在るキー（id 等）は見ません。
+func diffRuleset(want map[string]any, got liveRuleset) rulesetDiff {
+	if got.Body == nil {
 		return rulesetDiff{Missing: true, Findings: []string{"宣言の ruleset が実在しません"}}
 	}
-	rd := rulesetDiff{ID: got.RulesetID}
+	rd := rulesetDiff{ID: got.ID}
 	keys := make([]string, 0, len(want))
 	for k := range want {
 		keys = append(keys, k)
@@ -125,13 +173,15 @@ func diffRuleset(want map[string]any, got live) rulesetDiff {
 	for _, k := range keys {
 		switch k {
 		case "rules":
-			rd.Findings = append(rd.Findings, diffRules(want[k], got.Ruleset[k])...)
+			findings, exceptions := diffRules(want[k], got.Body[k])
+			rd.Findings = append(rd.Findings, findings...)
+			rd.Exceptions = append(rd.Exceptions, exceptions...)
 		case "bypass_actors":
-			if v, ok := got.Ruleset[k]; ok && !subsetMatch(want[k], v) {
+			if v, ok := got.Body[k]; ok && !subsetMatch(want[k], v) {
 				rd.Findings = append(rd.Findings, "bypass_actors が宣言と異なります")
 			}
 		default:
-			if !subsetMatch(want[k], got.Ruleset[k]) {
+			if !subsetMatch(want[k], got.Body[k]) {
 				rd.Findings = append(rd.Findings, k+" が宣言と異なります")
 			}
 		}
@@ -140,10 +190,11 @@ func diffRuleset(want map[string]any, got live) rulesetDiff {
 }
 
 // diffRules はルールを type で照合して比べます。順序は問いません。
-func diffRules(want, got any) []string {
+// pull_request のルールの承認者数の相違は、ほかの差分と分けて2つ目の戻り値で返します。
+func diffRules(want, got any) ([]string, []string) {
 	wantRules, _ := rulesByType(want)
 	gotRules, dups := rulesByType(got)
-	var out []string
+	var out, exceptions []string
 	for _, t := range dups {
 		out = append(out, "ルール "+t+" が実態に2件以上あります")
 	}
@@ -153,8 +204,18 @@ func diffRules(want, got any) []string {
 			out = append(out, "ルール "+t+" が実在しません")
 			continue
 		}
-		if !subsetMatch(wantRules[t], g) {
+		if subsetMatch(wantRules[t], g) {
+			continue
+		}
+		approval, others := true, true
+		if t == "pull_request" {
+			approval, others = splitApprovalCount(wantRules[t], g)
+		}
+		if others {
 			out = append(out, "ルール "+t+" が宣言と異なります"+contextDelta(wantRules[t], g))
+		}
+		if t == "pull_request" && approval {
+			exceptions = append(exceptions, "ルール pull_request の "+approvalCountKey+" が宣言と異なります")
 		}
 	}
 	for _, t := range sortedKeys(gotRules) {
@@ -162,7 +223,29 @@ func diffRules(want, got any) []string {
 			out = append(out, "宣言に無いルール "+t+" が実在します")
 		}
 	}
-	return out
+	return out, exceptions
+}
+
+const approvalCountKey = "required_approving_review_count"
+
+// splitApprovalCount は pull_request のルールどうしについて、ADR-0603 決定7 の例外に当たる承認者数のずれかと、
+// それ以外の相違があるかを返します。例外に当たるのは、宣言と実態の承認者数がともに数で、実態が宣言より少ない
+// ときだけです。実態が多い、承認者数を持たない、数でないときは、承認者数の相違もそれ以外の相違に数えます。
+func splitApprovalCount(want, got any) (approval, others bool) {
+	w, _ := want.(map[string]any)
+	wp, _ := w["parameters"].(map[string]any)
+	g, _ := got.(map[string]any)
+	gp, _ := g["parameters"].(map[string]any)
+	wv, wok := wp[approvalCountKey].(float64)
+	gv, gok := gp[approvalCountKey].(float64)
+	if !wok || !gok || gv >= wv {
+		return false, !subsetMatch(want, got)
+	}
+	rest := maps.Clone(wp)
+	delete(rest, approvalCountKey)
+	stripped := maps.Clone(w)
+	stripped["parameters"] = rest
+	return true, !subsetMatch(stripped, got)
 }
 
 // contextDelta は、required_status_checks のルールどうしの context の過不足を文にします。
@@ -343,6 +426,35 @@ func diffEnv(want desiredEnv, gotEnvs map[string]liveEnv) envDiff {
 	return ed
 }
 
+type vulnerabilityReportingDiff struct {
+	Findings []string
+	// Unobserved は突合しなかった理由。空なら突合した。
+	Unobserved string
+	// Method は差分を解消する要求。空なら送る要求は無い。
+	Method string
+	// Unavailable は、宣言が有効にするのに、リポジトリが PVR を提供しないこと。
+	Unavailable bool
+}
+
+const vulnerabilityReportingName = "Private Vulnerability Reporting"
+
+func diffVulnerabilityReporting(want bool, got liveVulnerabilityReporting) vulnerabilityReportingDiff {
+	if !got.Public {
+		if want {
+			return vulnerabilityReportingDiff{Findings: []string{"公開でないリポジトリでは使えません"}, Unavailable: true}
+		}
+		return vulnerabilityReportingDiff{Unobserved: vulnerabilityReportingName + "（公開でないリポジトリには提供されない）"}
+	}
+	if got.Enabled == want {
+		return vulnerabilityReportingDiff{}
+	}
+	method := "DELETE"
+	if want {
+		method = "PUT"
+	}
+	return vulnerabilityReportingDiff{Findings: []string{fmt.Sprintf("enabled が宣言の %t と異なります", want)}, Method: method}
+}
+
 type request struct {
 	Method string
 	Path   string
@@ -350,22 +462,35 @@ type request struct {
 }
 
 const (
-	onlyRuleset      = "ruleset"
-	onlyEnvironments = "environments"
+	onlyRuleset                = "ruleset"
+	onlyEnvironments           = "environments"
+	onlyVulnerabilityReporting = "vulnerability-reporting"
 )
 
-// planRequests は差分を、それを解消する要求列へ変えます。差分が無ければ空を返します。
+// planRequests は ruleset か environment の差分を、only が指す側について、それを解消する要求列へ変えます。
+// 差分が無いか、only がその2つのどちらでもなければ空を返します。ruleset は宣言の順に、無ければ POST、ずれていれば
+// PUT を組みます。宣言に無い ruleset と environment を消す要求は組みません。
 func planRequests(d diff, want desired, repo, only string) []request {
 	var out []request
 	base := "/repos/" + repo
-	if only == onlyRuleset {
-		switch {
-		case d.Ruleset.Missing:
-			out = append(out, request{Method: "POST", Path: base + "/rulesets", Body: want.Ruleset})
-		case len(d.Ruleset.Findings) > 0:
-			out = append(out, request{Method: "PUT", Path: fmt.Sprintf("%s/rulesets/%d", base, d.Ruleset.ID), Body: want.Ruleset})
+	switch only {
+	case onlyRuleset:
+		bodies := map[string]map[string]any{}
+		for _, r := range want.Rulesets {
+			bodies[r.Name] = r.Body
+		}
+		for _, rd := range d.Rulesets {
+			switch {
+			case rd.Missing:
+				out = append(out, request{Method: "POST", Path: base + "/rulesets", Body: bodies[rd.Name]})
+			case len(rd.Findings) > 0 || len(rd.Exceptions) > 0:
+				out = append(out, request{Method: "PUT", Path: fmt.Sprintf("%s/rulesets/%d", base, rd.ID), Body: bodies[rd.Name]})
+			}
 		}
 		return out
+	case onlyEnvironments:
+	default:
+		return nil
 	}
 	patterns := map[string][]string{}
 	for _, e := range want.Envs {

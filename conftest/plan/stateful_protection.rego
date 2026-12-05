@@ -36,6 +36,30 @@ matched(root, address) if {
 	r.address == address
 }
 
+# plan の前の state に address の resource が在ること。state の無い root の plan は prior_state を持たず、どの address も
+# state に無いと読む（Terraform は state が空なら prior_state を出さない）。
+in_prior_state(f, address) if {
+	walk(object.get(f.contents, ["prior_state", "values", "root_module"], {}), [path, m])
+	module_path(path)
+	is_object(m)
+	some r in object.get(m, "resources", [])
+	r.address == address
+}
+
+# root_module か、child_modules を辿った先の module だけを読む。resource の値の中の object を resource と読まない。
+module_path(path) if {
+	every i, p in path {
+		module_step(i, p)
+	}
+}
+
+module_step(i, p) if {
+	i % 2 == 0
+	p == "child_modules"
+}
+
+module_step(i, _) if i % 2 == 1
+
 # 形の崩れた要素は removals にも許可の突き合わせにも現れないので、ここで落とす。
 well_formed_change(rc) if {
 	is_string(rc.address)
@@ -44,8 +68,7 @@ well_formed_change(rc) if {
 }
 
 # state-backend/ADR-0103 決定7（保持日数の短縮）。保護の対象に宣言した lifecycle で、有効な規則が版を消す
-# 日数の最小か失効の日付の最早が、変更の前より早くなる変更を落とす。前に無ければ、どの値も早くなったと読む。
-# 変更の前は、同じ address の値か、同じ plan で外す同じ型の値である（address を替えた作成）。
+# 日数の最小か失効の日付の最早が、変更の前（priors）より早くなる変更を落とす。前に無ければ、どの値も早くなったと読む。
 lifecycle_type := "aws_s3_bucket_lifecycle_configuration"
 
 default shorten_allow := {}
@@ -101,7 +124,7 @@ protected_lifecycle(rc) if {
 	rc.type in decl.protected_types
 }
 
-# 変更の前の値を持つ組。同じ address の更新と置換のほか、同じ plan で外した同じ型と、作った同じ型を組にする。
+# 変更の前の値を持つ組。同じ address の更新と置換のほか、同じ plan で外した同じ型（address を替えた作成）と、作った同じ型を組にする。
 priors contains {"f": f, "rc": rc, "before": rc.change.before} if {
 	some f in input
 	some rc in f.contents.resource_changes
@@ -190,10 +213,10 @@ shared_buckets contains {"path": a.f.path, "bucket": a.bucket, "addresses": sort
 	a.address < b.address
 }
 
-# 宣言は policy_plan.inline_arguments（型 → 引数 → 書かないときの値）。無ければ null にして PLAN-STATE-00 で落とす。
+# 宣言が無ければ null にして、PLAN-STATE-00 で落とす。
 default inline_decl := null
 
-inline_decl := data.policy_plan.inline_arguments
+inline_decl := lib.inline_arguments
 
 # 更新の前の値は、別の resource が書いた設定を読み戻したもの。
 inline_writes contains {"path": f.path, "address": rc.address, "arg": arg} if {
@@ -237,6 +260,75 @@ shorten_matched(root, address) if {
 	r.address == address
 }
 
+shorten_matched(root, address) if {
+	some r in image_reductions
+	r.root == root
+	r.address == address
+}
+
+# image-registry/ADR-0203（保持件数の短縮）。タグ付きのイメージを残す件数が、変更の前より少なくなる変更を落とす。
+image_lifecycle_type := "aws_ecr_lifecycle_policy"
+
+retained(state) := n if {
+	is_object(state)
+	is_string(state.policy)
+	body := json.unmarshal(state.policy)
+	ns := [r.selection.countNumber | some r in body.rules; r.selection.countType == "imageCountMoreThan"; is_number(r.selection.countNumber)]
+	count(ns) > 0
+	n := min(ns)
+}
+
+protected_image_lifecycle(rc) if {
+	object.get(rc, "mode", "managed") == "managed"
+	rc.type == image_lifecycle_type
+	rc.type in decl.protected_types
+}
+
+image_priors contains {"f": f, "rc": rc, "before": rc.change.before} if {
+	some f in input
+	some rc in f.contents.resource_changes
+	protected_image_lifecycle(rc)
+	is_object(rc.change.before)
+	is_object(rc.change.after)
+}
+
+image_priors contains {"f": f, "rc": rc, "before": gone.change.before} if {
+	some f in input
+	some rc in f.contents.resource_changes
+	protected_image_lifecycle(rc)
+	rc.change.actions == ["create"]
+	is_object(rc.change.after)
+	some gone in f.contents.resource_changes
+	protected_image_lifecycle(gone)
+	gone.address != rc.address
+	some a in gone.change.actions
+	a in {"delete", "forget"}
+	is_object(gone.change.before)
+	gone.change.before.repository == rc.change.after.repository
+}
+
+image_reductions contains {"root": root_of(p.f.path), "path": p.f.path, "address": p.rc.address} if {
+	some p in image_priors
+	retained(p.rc.change.after) < retained(p.before)
+}
+
+# 変更の後の件数を読めなければ、減るかを plan で読めない。
+unknown_image_lifecycles contains {"path": p.f.path, "address": p.rc.address} if {
+	some p in image_priors
+	retained(p.before)
+	not retained(p.rc.change.after)
+}
+
+# 作る lifecycle の repository が決まらなければ、同じ plan で外す lifecycle と組にできない。
+unknown_image_lifecycles contains {"path": f.path, "address": rc.address} if {
+	some f in input
+	some rc in f.contents.resource_changes
+	protected_image_lifecycle(rc)
+	rc.change.actions == ["create"]
+	is_object(rc.change.after)
+	not is_string(object.get(rc.change.after, "repository", null))
+}
+
 verb(actions) := "置換" if count(actions) > 1
 
 verb(actions) := "削除" if actions == ["delete"]
@@ -248,6 +340,7 @@ well_formed(d) if {
 	is_array(d.protected_types)
 	"aws_s3_bucket" in d.protected_types
 	lifecycle_type in d.protected_types
+	image_lifecycle_type in d.protected_types
 	every t in d.protected_types {
 		is_string(t)
 	}
@@ -272,13 +365,23 @@ well_formed(d) if {
 }
 
 deny contains msg if {
-	not lib.inline_arguments_shape(data.policy_plan)
+	not inline_shape_ok
 	msg := "[PLAN-STATE-00] 宣言の policy_plan.inline_arguments が、型ごとに空でない object（引数 → 書かないときの値 null か []）で documents と重ならない形ではありません"
+}
+
+inline_shape_ok if {
+	lib.raw_inline_shape(data.policy_plan)
+	lib.inline_arguments_shape(lib.effective_policy_plan)
+}
+
+deny contains msg if {
+	not lib.layer_decl_ok
+	msg := "[PLAN-STATE-00] 層の宣言 data.layer_decl（conftest/hcl/layer/decl.json）を読めていません。inline_arguments の一部はそこから導きます"
 }
 
 deny contains msg if {
 	not well_formed(decl)
-	msg := "[PLAN-STATE-00] 宣言の policy_plan.stateful_protection が、protected_types（aws_s3_bucket と aws_s3_bucket_lifecycle_configuration を含む）と allow・shorten_allow（root ごとの address と空でない reason の並び）の形を満たしていません"
+	msg := "[PLAN-STATE-00] 宣言の policy_plan.stateful_protection が、protected_types（aws_s3_bucket と aws_s3_bucket_lifecycle_configuration と aws_ecr_lifecycle_policy を含む）と allow・shorten_allow（root ごとの address と空でない reason の並び）の形を満たしていません"
 }
 
 deny contains msg if {
@@ -293,13 +396,35 @@ deny contains msg if {
 	root := root_of(f.path)
 	some a in object.get(decl.allow, root, [])
 	not matched(root, a.address)
+	in_prior_state(f, a.address)
 	msg := sprintf("[PLAN-STATE-02] %s: 許可の宣言 %s が、この plan のどの削除・置換・管理からの除外にも当たりません", [f.path, a.address])
+}
+
+# 削除・除外を当て終えた後に残った許可の項目。外した後の同じ型の作成を許したままにしない。
+deny contains msg if {
+	some f in input
+	root := root_of(f.path)
+	some a in object.get(decl.allow, root, [])
+	not matched(root, a.address)
+	not in_prior_state(f, a.address)
+	msg := sprintf("[PLAN-STATE-11] %s: 許可の宣言 %s の address が、この plan の前の state に在りません。当て終えた削除・管理からの除外の項目なら取り除き、まだ作っていない resource の項目なら、作る変更が当たった後に足してください", [f.path, a.address])
 }
 
 deny contains msg if {
 	some r in reductions
 	not shorten_allowed(r.root, r.address)
 	msg := sprintf("[PLAN-STATE-04] %s: %s が版を消す日数か日付を早めます。日数を過ぎた版はすぐに消えます。意図した変更なら、root %s の短縮の許可の宣言に address と理由を足してください", [r.path, r.address, r.root])
+}
+
+deny contains msg if {
+	some u in unknown_image_lifecycles
+	msg := sprintf("[PLAN-STATE-10] %s: %s がタグ付きのイメージを残す件数（imageCountMoreThan の countNumber）を plan で決めないか、読めない形にします。減るかを読めません。plan で決まる件数の規則にしてください", [u.path, u.address])
+}
+
+deny contains msg if {
+	some r in image_reductions
+	not shorten_allowed(r.root, r.address)
+	msg := sprintf("[PLAN-STATE-09] %s: %s がタグ付きのイメージを残す件数を減らします。超えた分のイメージはすぐに消えます。意図した変更なら、root %s の短縮の許可の宣言に address と理由を足してください", [r.path, r.address, r.root])
 }
 
 deny contains msg if {

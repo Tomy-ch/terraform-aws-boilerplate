@@ -43,17 +43,36 @@ variables {
     Resource = "*"
   }
 
-  roles_via_s3 = {
-    Sid    = "RolesViaS3ReadWrite"
-    Effect = "Allow"
-    Principal = { AWS = [
-      "arn:aws:iam::123456789012:role/tabp-admin-ci-apply",
-      "arn:aws:iam::123456789012:role/tabp-admin-ci-plan",
-    ] }
-    Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
-    Resource  = "*"
-    Condition = { StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" } }
-  }
+  roles_via_s3 = [
+    {
+      Sid       = "RolesViaS3ReadWrite0"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-apply"] }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+          "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*",
+          "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+        ] }
+      }
+    },
+    {
+      Sid       = "RolesViaS3ReadWrite1"
+      Effect    = "Allow"
+      Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = {
+        StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+        StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+          "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/*",
+          "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*",
+        ] }
+      }
+    },
+  ]
 
   logs_service = {
     Sid       = "LogsService"
@@ -75,8 +94,8 @@ run "roles_via_s3" {
   variables {
     users = {
       roles = [
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write" },
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", via = "s3", access = "read-write" },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate"], object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] },
       ]
     }
   }
@@ -84,9 +103,9 @@ run "roles_via_s3" {
   assert {
     condition = jsondecode(aws_kms_key_policy.this.policy) == {
       Version   = "2012-10-17"
-      Statement = [var.administration, var.roles_via_s3]
+      Statement = concat([var.administration], var.roles_via_s3)
     }
-    error_message = "role だけを渡したときの Key Policy が、管理の委任と、S3 経由の利用の2文になっていません。"
+    error_message = "read-write の role だけを渡したときの Key Policy が、管理の委任と、role ごとに ARN の昇順の Sid で object を StringLike で限った S3 経由の文になっていません。"
   }
 }
 
@@ -95,7 +114,7 @@ run "single_role" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write" }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] }]
     }
   }
 
@@ -112,8 +131,8 @@ run "roles_order_does_not_matter" {
   variables {
     users = {
       roles = [
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", via = "s3", access = "read-write" },
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write" },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate"], object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] },
       ]
     }
   }
@@ -121,9 +140,9 @@ run "roles_order_does_not_matter" {
   assert {
     condition = jsondecode(aws_kms_key_policy.this.policy) == {
       Version   = "2012-10-17"
-      Statement = [var.administration, var.roles_via_s3]
+      Statement = concat([var.administration], var.roles_via_s3)
     }
-    error_message = "role の並びを入れ替えると Key Policy が変わります。"
+    error_message = "role と object の並びを入れ替えると Key Policy が変わります。"
   }
 }
 
@@ -151,8 +170,8 @@ run "roles_and_logs" {
   variables {
     users = {
       roles = [
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", via = "s3", access = "read-write" },
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write" },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate"], object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
       ]
       services = { logs = ["/tabp/admin/s3-access/plan", "/tabp/admin/s3-access/state"] }
     }
@@ -161,7 +180,7 @@ run "roles_and_logs" {
   assert {
     condition = jsondecode(aws_kms_key_policy.this.policy) == {
       Version   = "2012-10-17"
-      Statement = [var.administration, var.roles_via_s3, var.logs_service]
+      Statement = concat([var.administration], var.roles_via_s3, [var.logs_service])
     }
     error_message = "role と Log Group を渡したときの Key Policy が3文になっていません。"
   }
@@ -173,7 +192,7 @@ run "read_roles" {
   variables {
     users = {
       roles = [
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write" },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
         {
           arn    = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock-identity"
           via    = "s3"
@@ -183,7 +202,7 @@ run "read_roles" {
             "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/a.tflock",
           ]
         },
-        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-reader", via = "s3", access = "read", objects = ["arn:aws:s3:::bkt/k"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-reader", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp.admin-reader-123456789012-ap-northeast-1-an/k"] },
       ]
     }
   }
@@ -193,14 +212,7 @@ run "read_roles" {
       Version = "2012-10-17"
       Statement = [
         var.administration,
-        {
-          Sid       = "RolesViaS3ReadWrite"
-          Effect    = "Allow"
-          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
-          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
-          Resource  = "*"
-          Condition = { StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" } }
-        },
+        merge(var.roles_via_s3[1], { Sid = "RolesViaS3ReadWrite0" }),
         {
           Sid       = "RolesViaS3Read0"
           Effect    = "Allow"
@@ -209,7 +221,7 @@ run "read_roles" {
           Resource  = "*"
           Condition = { StringEquals = {
             "kms:ViaService"                   = "s3.ap-northeast-1.amazonaws.com"
-            "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::bkt/k"]
+            "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp.admin-reader-123456789012-ap-northeast-1-an/k"]
           } }
         },
         {
@@ -237,12 +249,593 @@ run "read_role_only" {
 
   variables {
     users = {
-      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::bkt/k"] }]
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp.admin-reader-123456789012-ap-northeast-1-an/k"] }]
     }
   }
 
   assert {
     condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "RolesViaS3Read0"]
     error_message = "read の role だけを渡したときの Key Policy が、管理の委任と read の1文になっていません。"
+  }
+}
+
+run "sns_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-dev-heartbeat", via = "sns", access = "read-write", topics = ["tabp-dev-ops-notification", "tabp-dev-alerts"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-dev-ci-apply", via = "sns", access = "read-write", topics = ["tabp-dev-alerts"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "RolesViaSns0"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-dev-ci-apply"] }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+          Resource  = "*"
+          Condition = { StringEquals = {
+            "kms:ViaService"                         = "sns.ap-northeast-1.amazonaws.com"
+            "kms:EncryptionContext:aws:sns:topicArn" = ["arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-alerts"]
+          } }
+        },
+        {
+          Sid       = "RolesViaSns1"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-dev-heartbeat"] }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+          Resource  = "*"
+          Condition = { StringEquals = {
+            "kms:ViaService" = "sns.ap-northeast-1.amazonaws.com"
+            "kms:EncryptionContext:aws:sns:topicArn" = [
+              "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-alerts",
+              "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-ops-notification",
+            ]
+          } }
+        },
+      ]
+    }
+    error_message = "via が sns の role の文が、ARN の昇順の Sid で、SNS を経由し名指した Topic の暗号化コンテキストに限って許していません。"
+  }
+}
+
+run "logs_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-trail", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-trail", "tabp-security-sec-a"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-a", via = "logs", access = "read-write", log_groups = ["tabp-security-sec-a"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "RolesViaLogs0"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-security-sec-a"] }
+          Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
+          Resource  = "*"
+          Condition = {
+            StringEquals = { "kms:ViaService" = "logs.ap-northeast-1.amazonaws.com" }
+            ArnEquals    = { "kms:EncryptionContext:aws:logs:arn" = ["arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-a"] }
+          }
+        },
+        {
+          Sid       = "RolesViaLogs1"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-security-sec-trail"] }
+          Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
+          Resource  = "*"
+          Condition = {
+            StringEquals = { "kms:ViaService" = "logs.ap-northeast-1.amazonaws.com" }
+            ArnEquals = { "kms:EncryptionContext:aws:logs:arn" = [
+              "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-a",
+              "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-trail",
+            ] }
+          }
+        },
+      ]
+    }
+    error_message = "via が logs の role の文が、ARN の昇順の Sid で、CloudWatch Logs を経由し名指した Log Group の暗号化コンテキストに限って、CloudWatch Logs User Guide の例の組を許していません。"
+  }
+}
+
+run "sns_services" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [
+        { topic = "tabp-dev-ops-notification", publishers = ["events", "costalerts", "cloudwatch", "budgets"] },
+        { topic = "tabp-dev-alerts", publishers = ["events"] },
+      ] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "SnsPublisherBudgets"
+          Effect    = "Allow"
+          Principal = { Service = "budgets.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+        },
+        {
+          Sid       = "SnsPublisherCloudWatch"
+          Effect    = "Allow"
+          Principal = { Service = "cloudwatch.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+        },
+        {
+          Sid       = "SnsPublisherCostAlerts"
+          Effect    = "Allow"
+          Principal = { Service = "costalerts.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+        },
+        {
+          Sid       = "SnsPublisherEvents"
+          Effect    = "Allow"
+          Principal = { Service = "events.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey*"]
+          Resource  = "*"
+          Condition = { StringEquals = { "kms:EncryptionContext:aws:sns:topicArn" = [
+            "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-alerts",
+            "arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-ops-notification",
+          ] } }
+        },
+      ]
+    }
+    error_message = "SNS へ publish するサービスの文が、Budgets・CloudWatch・Cost Anomaly Detection はアカウント、EventBridge は Topic の暗号化コンテキストに限った4文になっていません。"
+  }
+}
+
+run "sns_services_only_named_publishers" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "tabp-dev-ops-notification", publishers = ["cloudwatch"] }] }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "SnsPublisherCloudWatch"]
+    error_message = "publishers に無いサービスの文が出ています。"
+  }
+}
+
+run "sns_events_only_for_topics_that_name_it" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [
+        { topic = "tabp-dev-a", publishers = ["events"] },
+        { topic = "tabp-dev-b", publishers = ["cloudwatch"] },
+      ] }
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition if s.Sid == "SnsPublisherEvents"] == [
+      { StringEquals = { "kms:EncryptionContext:aws:sns:topicArn" = ["arn:aws:sns:ap-northeast-1:123456789012:tabp-dev-a"] } },
+    ]
+    error_message = "EventBridge の文が、events を名指さない Topic の ARN を含んでいます。"
+  }
+}
+
+run "sns_services_budgets_only" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "tabp-dev-ops-notification", publishers = ["budgets"] }] }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "SnsPublisherBudgets"]
+    error_message = "publishers に無いサービスの文が出ています。"
+  }
+}
+
+run "sns_services_events_only" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "tabp-dev-ops-notification", publishers = ["events"] }] }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "SnsPublisherEvents"]
+    error_message = "publishers に無いサービスの文が出ています。"
+  }
+}
+
+run "sns_services_costalerts_only" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sns = [{ topic = "tabp-dev-ops-notification", publishers = ["costalerts"] }] }
+    }
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "SnsPublisherCostAlerts"]
+    error_message = "publishers に無いサービスの文が出ています。"
+  }
+}
+
+run "all_users" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
+        { arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp.admin-reader-123456789012-ap-northeast-1-an/k"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "sns", access = "read-write", topics = ["t"] },
+      ]
+      services = {
+        logs = ["/tabp/admin/s3-access/plan"]
+        sns  = [{ topic = "t", publishers = ["budgets", "cloudwatch", "costalerts", "events"] }]
+      }
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == [
+      "AccountKeyAdministration", "RolesViaS3ReadWrite0", "RolesViaS3Read0", "LogsService",
+      "RolesViaSns0", "SnsPublisherBudgets", "SnsPublisherCloudWatch", "SnsPublisherCostAlerts", "SnsPublisherEvents",
+    ]
+    error_message = "利用者の種類をすべて渡したときの文の並びが変わっています。"
+  }
+}
+
+run "key_policy_output" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-unlock", via = "s3", access = "read", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock"] },
+      ]
+    }
+  }
+
+  assert {
+    condition     = output.key_policy == aws_kms_key_policy.this.policy
+    error_message = "key_policy が、Key Policy の resource の文書を返していません。"
+  }
+
+  assert {
+    condition     = length(jsondecode(output.key_policy).Statement) == 3
+    error_message = "key_policy が、委任・read-write・read の3文の文書になっていません。"
+  }
+}
+
+# 組織の trail は鍵の外のアカウント（管理アカウント）が持つ。値は ARN の文字列のまま、要求元と暗号化コンテキストの両方を限る。
+run "cloudtrail_service" {
+  command = plan
+
+  variables {
+    users = {
+      services = { cloudtrail = [
+        "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org",
+        "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-another",
+      ] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "CloudTrailEncrypt"
+          Effect    = "Allow"
+          Principal = { Service = "cloudtrail.amazonaws.com" }
+          Action    = "kms:GenerateDataKey*"
+          Resource  = "*"
+          Condition = { StringEquals = {
+            "aws:SourceArn" = [
+              "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-another",
+              "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org",
+            ]
+            "kms:EncryptionContext:aws:cloudtrail:arn" = [
+              "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-another",
+              "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org",
+            ]
+          } }
+        },
+        {
+          Sid       = "CloudTrailDescribeKey"
+          Effect    = "Allow"
+          Principal = { Service = "cloudtrail.amazonaws.com" }
+          Action    = "kms:DescribeKey"
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceArn" = [
+            "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-another",
+            "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/tabp-org",
+          ] } }
+        },
+      ]
+    }
+    error_message = "trail だけを渡したときの Key Policy が、管理の委任と CloudTrail の2文になっていません。"
+  }
+}
+
+run "config_service" {
+  command = plan
+
+  variables {
+    users = {
+      services = { config = ["333333333333", "222222222222"] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "ConfigService"
+          Effect    = "Allow"
+          Principal = { Service = "config.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceAccount" = ["222222222222", "333333333333"] } }
+        },
+      ]
+    }
+    error_message = "Config のアカウントだけを渡したときの Key Policy が、管理の委任と Config の文になっていません。"
+  }
+}
+
+run "describe_key_accounts" {
+  command = plan
+
+  variables {
+    users                 = { services = { config = ["222222222222", "111111111111"] } }
+    describe_key_accounts = ["222222222222", "111111111111"]
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        {
+          Sid       = "ConfigService"
+          Effect    = "Allow"
+          Principal = { Service = "config.amazonaws.com" }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "*"
+          Condition = { StringEquals = { "aws:SourceAccount" = ["111111111111", "222222222222"] } }
+        },
+        {
+          Sid       = "CrossAccountDescribeKey"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::111111111111:root", "arn:aws:iam::222222222222:root"] }
+          Action    = "kms:DescribeKey"
+          Resource  = "*"
+          Condition = { StringEquals = { "kms:RequestAlias" = "alias/tabp-admin-tfstate" } }
+        },
+      ]
+    }
+    error_message = "describe_key_accounts を渡したときの Key Policy の末尾が、各アカウントの root に alias を指した DescribeKey だけを許す文になっていません。"
+  }
+}
+
+run "describe_key_single_account" {
+  command = plan
+
+  variables {
+    users                 = { services = { config = ["111111111111"] } }
+    describe_key_accounts = ["111111111111"]
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Principal if s.Sid == "CrossAccountDescribeKey"] == [{ AWS = ["arn:aws:iam::111111111111:root"] }]
+    error_message = "アカウントが1件のときも CrossAccountDescribeKey の Principal.AWS が配列になっていません。"
+  }
+}
+
+run "describe_key_accounts_absent" {
+  command = plan
+
+  variables {
+    users = { services = { config = ["111111111111"] } }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if s.Sid == "CrossAccountDescribeKey"]) == 0
+    error_message = "describe_key_accounts を渡さないのに、CrossAccountDescribeKey の文が出ています。"
+  }
+}
+
+run "services_without_cloudtrail_and_config" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] }]
+    }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if contains(["CloudTrailEncrypt", "CloudTrailDescribeKey", "ConfigService"], s.Sid)]) == 0
+    error_message = "trail と Config を渡さないのに、その文が出ています。"
+  }
+}
+
+run "roles_via_ecr" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-dev-ci-apply", via = "ecr", access = "grant" }]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [var.administration, {
+        Sid       = "RolesViaEcrGrant"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-dev-ci-apply"] }
+        Action    = "kms:CreateGrant"
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "ecr.ap-northeast-1.amazonaws.com" }
+          Bool         = { "kms:GrantIsForAWSResource" = "true" }
+        }
+        }, {
+        Sid       = "RolesViaEcr"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-dev-ci-apply"] }
+        Action    = ["kms:DescribeKey", "kms:RetireGrant"]
+        Resource  = "*"
+        Condition = { StringEquals = { "kms:ViaService" = "ecr.ap-northeast-1.amazonaws.com" } }
+      }]
+    }
+    error_message = "via = ecr の role の Key Policy が、管理の委任と、ECR 経由の grant の作成（AWS の resource 向けに限る）と、鍵の参照・grant の廃止の3文になっていません。"
+  }
+}
+
+run "read_and_read_write_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
+        {
+          arn    = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
+          via    = "s3"
+          access = "read"
+          objects = [
+            "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+            "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+          ]
+        },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        var.administration,
+        merge(var.roles_via_s3[1], { Sid = "RolesViaS3ReadWrite0" }),
+        {
+          Sid       = "RolesViaS3Read0"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
+          Action    = "kms:Decrypt"
+          Resource  = "*"
+          Condition = { StringEquals = {
+            "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com"
+            "kms:EncryptionContext:aws:s3:arn" = [
+              "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
+              "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
+            ]
+          } }
+        },
+      ]
+    }
+    error_message = "read と read-write を併せ持つ role の文が、書く object の復号と鍵の生成の文と、読むだけの object の復号の文に分かれていません。"
+  }
+}
+
+run "read_write_objects_only" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/r", via = "s3", access = "read-write", objects = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate"] }]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement[1].Condition == {
+      StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+      StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate"] }
+    }
+    error_message = "固定の object だけの read-write の文が、StringLike でその object に限っていません。"
+  }
+}
+
+run "replication_role" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [
+        { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication", via = "s3-replication", access = "read", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/"] },
+        { arn = "arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication", via = "s3-replication", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "RolesViaS3ReplicationRead0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"] }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-log-archive-audit-cfg-123456789012-ap-northeast-1-an/AWSLogs/*"] }
+        }
+      },
+      {
+        Sid       = "RolesViaS3ReplicationWrite0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-log-archive-audit-cfg-replication"] }
+        Action    = ["kms:Encrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-log-archive-audit-123456789012-ap-northeast-1-an/AWSLogs/222222222222/Config/*"] }
+        }
+      },
+    ]
+    error_message = "via が s3-replication の role の文が、複製元の接頭辞の復号と、複製先の接頭辞の暗号化と鍵の生成に分かれていません。"
   }
 }

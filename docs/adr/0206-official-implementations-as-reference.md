@@ -37,9 +37,10 @@
 
    1. AWS または HashiCorp が publisher である Terraform Registry module
    2. AWS公式ドキュメント（サービスのUser Guide、API Reference、Security Guide、Best Practices）
-   3. AWS Well-Architected Framework を含む公式設計指針
+   3. AWS Well-Architected Framework、AWS Security Reference Architecture（AWS Prescriptive Guidance）を含む公式設計指針
    4. Terraform AWS Provider の公式ドキュメントおよびソース
    5. AWSまたはHashiCorpが公開するsecurity advisory / bulletin
+   6. AWS Security Hub が提供するセキュリティ標準（AWS Foundational Security Best Practices、CIS AWS Foundations Benchmark）と、そのコントロールの文書。CIS の Benchmark の本文は第三者の文書だが、Security Hub が標準として実装し AWS が文書にしているので、その経路で公式として扱う
 
 4. 上記以外（community module、ブログ、第三者の解説）は参照してもよいが、決定の根拠として単独で採用しない。
 
@@ -58,6 +59,7 @@
    - AWS API上の制約
    - version差分への対応
    - security関連設定
+   - AWS Well-Architected の Security Pillar と、Security Hub の標準（AWS Foundational Security Best Practices、CIS AWS Foundations Benchmark）のコントロールに照らしたときの所見
 
 ### 取り込み手順
 
@@ -73,12 +75,13 @@
 
 ### 記録
 
-8. 参照記録は、対象ユースケース配下のドキュメント（設計ノートまたは当該use-case ADR）へ残す。記録項目は以下とする。
+8. 参照記録は、ユースケースでは `usecases/<use-case>/README.md` へ、一般 module（`modules/`）ではその module の README へ残す。記録項目は以下とする。
 
    - 参照した公式ドキュメントまたはmoduleと、その version / 日付
    - 参照時点の AWS Provider version
    - 採用した設定とその根拠
    - 採用しなかった設定と、その理由
+   - 照らした Security Hub のコントロールのうち、従わないものと、その理由（従わないことは ADR-0207 決定11 の逸脱として記録する）
 
 9. 参照元をコードコメントとして残すことを原則としない。コードコメントは、値が非自明である理由の説明に限って記述する。参照元の一覧はコードから分離し、陳腐化を局所化する。
 10. 参照した公式実装のversionを、利用者への公開契約として露出しない（ADR-0207 決定7と同様）。これはboilerplate内部の実装判断の根拠として扱う。
@@ -132,7 +135,7 @@
 
 ## 検証方法
 
-- Static Analysis: 各ユースケースに参照記録のドキュメントが存在することを検査する。
+- Static Analysis（`make ref-record-lint`）: 各ユースケースと各一般 module（`modules/`）の README が「公式実装の参照」の節をちょうど1つ持ち、その節が、日付として読める参照日、AWS Provider の version、1件以上の採用した知見、理由を伴う1件以上の採用しなかった知見を持つことを検査する。記録の中身と公式実装との一致は検査せず、下のレビューが持つ。
 - レビュー: ADR-0101 決定8の確認事項12・13（最新の公式実装を確認したか、何を採用し何を捨てたか）を、実装レビューの必須項目とする。
 - Policy Test: 参照から採用したsecurity関連設定を、invariantとして機械検証する（ADR-0301、ADR-0401）。
 
@@ -146,3 +149,4 @@
 
 - 定期レビューの周期では追従できないほど、公式推奨の変化が速いサービスを扱う場合
 - security advisory の発生頻度が、契機ベースのレビューでは処理しきれなくなった場合
+- Security Hub が CIS AWS Foundations Benchmark の新しい版を標準として提供した場合、または標準を廃止した場合（照らす版を改める）

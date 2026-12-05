@@ -26,6 +26,22 @@ output_bucket := declared("output_bucket")
 
 output_bucket_policy := declared("output_bucket_policy")
 
+# apply-identity の role に付けてよい customer managed policy の address（deployment-identity/ADR-0201 決定7）。
+raw_managed := object.get(cfg, "managed_policies", null)
+
+managed_declared := {m | some m in raw_managed} if is_array(raw_managed)
+
+managed_declared := set() if not is_array(raw_managed)
+
+managed_present contains m if {
+	some m in managed_declared
+	some c in lib.changes
+	c.rc.address == m
+	c.rc.type == "aws_iam_policy"
+}
+
+managed_arns contains after(m).arn if some m in managed_present
+
 after(address) := c.rc.change.after if {
 	some c in lib.changes
 	c.rc.address == address
@@ -47,6 +63,14 @@ statements contains {"path": r.document.path, "statement": s} if {
 	some s in lib.statements(r.body)
 }
 
+statements contains {"path": r.document.path, "statement": s} if {
+	some r in lib.readable
+	r.document.type == "aws_iam_policy"
+	r.document.attr == "policy"
+	r.document.address in managed_present
+	some s in lib.statements(r.body)
+}
+
 allows contains a if {
 	some a in statements
 	a.statement.Effect == "Allow"
@@ -56,17 +80,13 @@ actions(s) := lib.lower_all(object.get(s, "Action", []))
 
 resources(s) := lib.as_array(object.get(s, "Resource", []))
 
-# IAM の Action と Resource の * と ? は ":" や "/" も越え、ほかの文字は文字そのものである。glob.match は [ と { を
-# 構文として読み、閉じていないと評価が未定義になって規則が黙るので使わない。
-iam_regex(p) := strings.replace_n({"?": ".", "*": ".*"}, regex.replace(p, `[.+()\[\]{}|^$\\]`, `\${0}`))
-
 # service の名前に wildcard を含む Action（"*"、"s?:*" など）も S3 の Action に当たる。
-s3_action(a) if regex.match(sprintf("^%s$", [iam_regex(split(a, ":")[0])]), "s3")
+s3_action(a) if lib.iam_match(split(a, ":")[0], "s3")
 
 # Resource のある接頭辞が "<Bucket の ARN>/" に一致すれば、その Resource は Bucket のある object に一致する。
 reaches_objects(resource) if {
 	some k in numbers.range(1, count(resource))
-	regex.match(sprintf("^%s$", [iam_regex(substring(resource, 0, k))]), sprintf("%s/", [bucket_arn]))
+	lib.iam_match(substring(resource, 0, k), sprintf("%s/", [bucket_arn]))
 }
 
 role_known if is_string(role_name)
@@ -82,6 +102,34 @@ deny contains msg if {
 	some k in ["role", "policy", "output_bucket", "output_bucket_policy"]
 	declared(k) == ""
 	msg := sprintf("[PLAN-AIO-00] data.policy_plan.deployment_identity.apply_identity_role.%s が宣言にありません", [k])
+}
+
+deny contains msg if {
+	not well_formed_managed
+	msg := "[PLAN-AIO-00] data.policy_plan.deployment_identity.apply_identity_role.managed_policies が、空でない文字列の配列ではありません"
+}
+
+well_formed_managed if {
+	is_array(raw_managed)
+	every m in raw_managed {
+		is_string(m)
+		m != ""
+	}
+}
+
+managed_arn_known(m) if is_string(after(m).arn)
+
+# 宣言の address が入力に無いと、その policy の文書を下の規則が読まない。
+deny contains msg if {
+	some m in managed_declared
+	not m in managed_present
+	msg := sprintf("[PLAN-AIO-00] data.policy_plan.deployment_identity.apply_identity_role.managed_policies の %q が、aws_iam_policy として入力にありません。address が変わったなら宣言を直してください", [m])
+}
+
+deny contains msg if {
+	some m in managed_present
+	not managed_arn_known(m)
+	msg := sprintf("[PLAN-AIO-00] customer managed policy %s の ARN が plan で決まっていません。tests/policy-input.tftest.hcl の override_resource で与えてください", [m])
 }
 
 deny contains msg if {
@@ -121,7 +169,7 @@ deny contains msg if {
 deny contains msg if {
 	some a in allows
 	some resource in resources(a.statement)
-	contains(resource, "${")
+	lib.policy_variable(resource)
 	msg := sprintf("[PLAN-AIO-01] %s: apply-identity の role の Allow の Resource %s が policy 変数を使っています。値を書いてください", [a.path, resource])
 }
 
@@ -176,10 +224,27 @@ exclusive(type) := {a | some a in attached; a.type == type; on_role(a)}
 deny contains msg if {
 	role_known
 	some a in attached
-	a.type in {"aws_iam_role_policy", "aws_iam_role_policy_attachment"}
+	a.type == "aws_iam_role_policy"
 	on_role(a)
 	a.address != target
 	msg := sprintf("[PLAN-AIO-05] %s: %s が apply-identity の role に権限を足しています。この role の権限は %s だけに置いてください", [a.path, a.address, target])
+}
+
+deny contains msg if {
+	some a in attached
+	a.type == "aws_iam_role_policy_attachment"
+	on_role(a)
+	object.get(a.unknown, "policy_arn", false) != true
+	not object.get(a.after, "policy_arn", null) in managed_arns
+	msg := sprintf("[PLAN-AIO-05] %s: %s が apply-identity の role に付ける policy が、宣言した customer managed policy の ARN %v のどれでもありません", [a.path, a.address, sort([p | some p in managed_arns])])
+}
+
+deny contains msg if {
+	some a in attached
+	a.type == "aws_iam_role_policy_attachment"
+	on_role(a)
+	object.get(a.unknown, "policy_arn", false) == true
+	msg := sprintf("[PLAN-AIO-05] %s: %s の policy_arn を plan で読めません", [a.path, a.address])
 }
 
 deny contains msg if {
@@ -203,8 +268,22 @@ deny contains msg if {
 
 deny contains msg if {
 	some a in exclusive("aws_iam_role_policy_attachments_exclusive")
-	object.get(a.after, "policy_arns", null) != []
-	msg := sprintf("[PLAN-AIO-05] %s: %s の policy_arns が空ではありません", [a.path, a.address])
+	{p | some p in object.get(a.after, "policy_arns", [])} != managed_arns
+	msg := sprintf("[PLAN-AIO-05] %s: %s の policy_arns が、宣言した customer managed policy の ARN %v ではありません", [a.path, a.address, sort([p | some p in managed_arns])])
+}
+
+deny contains msg if {
+	some a in exclusive("aws_iam_role_policy_attachments_exclusive")
+	not is_array(object.get(a.after, "policy_arns", null))
+	not is_set(object.get(a.after, "policy_arns", null))
+	msg := sprintf("[PLAN-AIO-05] %s: %s の policy_arns を plan で読めません", [a.path, a.address])
+}
+
+# 要素の一部が unknown なら、after は読めた要素だけを持ち、上の比較は残りを見ない。
+deny contains msg if {
+	some a in exclusive("aws_iam_role_policy_attachments_exclusive")
+	unknown_any(object.get(a.unknown, "policy_arns", false))
+	msg := sprintf("[PLAN-AIO-05] %s: %s の policy_arns に plan で決まらない ARN があります", [a.path, a.address])
 }
 
 # role の引数で付ける policy は、上の型を通らない。
