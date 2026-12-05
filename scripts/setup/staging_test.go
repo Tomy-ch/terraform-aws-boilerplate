@@ -1601,6 +1601,18 @@ func Test_probeStagingPolicies(t *testing.T) {
 		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
 	})
 
+	t.Run("parameter に prd のアカウントの ID が無ければ、prd を名指す要求だけを打たずに errNG で、ほかの要求は打つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses[stagingAccountIDs] = ok(`{"Parameter":{"Value":"{\"dev\":\"111111111111\"}"}}`)
+		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "lambda get-function")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function を試していない（prd のアカウントの ID を読めない: ssm get-parameter: ")
+		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
+	})
+
 	t.Run("prd のアカウントの ID を読む aws を起動できなければ、その失敗を返して何も打たない", func(t *testing.T) {
 		t.Parallel()
 
