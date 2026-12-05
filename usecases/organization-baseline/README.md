@@ -46,7 +46,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 
 - 組織（all features。SCP・RCP・EC2 の declarative policy を有効にする）と、IAM の信頼アクセス、root の資格情報の中央管理（`RootCredentialsManagement`・`RootSessions`）
 - OU の木: Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md)）
-- SCP 11個・RCP 2つ・EC2 の declarative policy 1つと、その付け先。Root には組織からの離脱とアカウントの閉鎖の拒否だけを付け、ほかは PolicyStaging に付ける。最終の付け先は [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定5-7 が持つ。PolicyStaging に直接付く SCP は、外さない既定の `FullAWSAccess` を含めて10で、付け先ごとの上限の10（[AWS Organizations の quota](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html)）に達している（`internal/organization/tests/organization.tftest.hcl` の `attachments` が上限を見る）。PolicyStaging に SCP を足す変更（`security-tooling` の拒否。#473）は、その前に、確かめ終えた SCP を最終の付け先へ広げる変更を要する
+- SCP 11個・RCP 2つ・EC2 の declarative policy 1つと、その付け先。Root には組織からの離脱とアカウントの閉鎖の拒否だけを付け、RCP 2つは最終の付け先に、ほかは PolicyStaging に付ける。最終の付け先は [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定5-7 が持ち、広げた policy は PolicyStaging から外す（同 決定4）。PolicyStaging に直接付く SCP は、外さない既定の `FullAWSAccess` を含めて10で、付け先ごとの上限の10（[AWS Organizations の quota](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html)）に達している（`internal/organization/tests/organization.tftest.hcl` の `attachments` が、すべての付け先の SCP と、外せない `RCPFullAWSAccess` を含めて5の RCP の上限を見る）。PolicyStaging に SCP を足す変更（`security-tooling` の拒否。#473）は、その前に、確かめ終えた SCP を最終の付け先へ広げる変更を要する
 - 管理アカウントの break-glass の IAM user 2つ、group とその policy、break-glass の role（`AdministratorAccess`）、IAM の password policy（[organization-baseline/ADR-0201](docs/adr/0201-break-glass.md)）
 - group の policy の `aws login` の2文（同じ端末の流れの `oauth2/public-client/localhost` に限る。[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定19 の期間だけ） <!-- v1.0.0 で削除: #141 -->
 - メンバーアカウント security と log-archive（Security OU）、dev と stg（NonProd OU）、prd（Prod OU）、sandbox（Sandbox OU）。env と OU の対応表は `internal/organization/accounts.tf` の1つの local が持つ。`OrganizationAccountAccessRole`・請求情報への IAM の到達・閉じない削除は書かず、AWS と Provider の既定に任せる（Provider の Read はこの3つを state に書かないので、書くと import の後に作り直しの差分が出る）。名前は `<project>-<env>` で変えない
@@ -119,7 +119,7 @@ unsupported:
 | 立ち上げの読み取りの role の読み取りが、立ち上げの plan に足りない | 立ち上げの CI の plan が `AccessDenied` で落ちる（書き込みには広がらない） | `PLAN-BR-04`（plan の role の読みとの突き合わせ）と `PLAN-BR-07`（reference のメンバーの形の instance の構成物の ARN ごとの、Action と Resource の組）と、最初の立ち上げの CI の plan |
 | `aws:PrincipalArn` の条件が、assumed-role のセッションや root のセッションに一致しない | SCP が拒まない、または回復の経路を拒む | Policy Test は文書の形までしか見ない。PolicyStaging での人の確認 |
 | 実 API が読み戻した policy の文書が宣言と違う | plan が毎回差分を出す | 昇格の後の plan |
-| RCP が想定しない AWS のサービスの経路を止める | 配送や連携が止まる | PolicyStaging での確認と、付けた直後の読み取りの確認 |
+| RCP が想定しない AWS のサービスの経路を止める | 配送や連携が止まる | 付けた直後の読み取りの確認（RCP は PolicyStaging では本番の文を試せない。organization-baseline/ADR-0101 決定4） |
 | declarative policy が既存の EC2 の設定と衝突する | 起動や API が拒まれる | 付ける前の account status report |
 | 管理アカウントへの割当で、Identity Center が呼び手の資格情報で行う IAM の操作が、CI の role に与えた権限の外になる | 初回の apply が `AccessDenied` で落ち、permission set は在るのに割当が無い | 昇格の後の CloudTrail（拒否の Action と Resource）。再実行で割当が作られる |
 | 割当の provision が失敗し、割当が tainted で残る | 次の plan が割当の作り直しを示す | 割当は保護の型でないので、次の apply が作り直す |

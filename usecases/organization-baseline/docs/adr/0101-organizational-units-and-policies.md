@@ -16,7 +16,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 1. OU の木を内部で固定する。Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd を置く。管理アカウントは OU に入れない。
 2. policy の中身と付け先は内部で生成し、入力にしない（repository-wide/ADR-0204 (no-generic-escape-hatch) 決定1、repository-wide/ADR-0301 決定6）。`FullAWSAccess` と `RCPFullAWSAccess` に触らない（deny-list の方式）。
 3. Root に付ける policy は、組織からの離脱とアカウントの閉鎖の拒否（`deny-leave-and-close`）だけとする。AWS が API で作った組織には付かない既定の統制と同じ文である。
-4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
+4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
 5. SCP の一覧と最終の付け先を次とする。
 
    | policy | 拒むもの | 最終の付け先 |
@@ -46,7 +46,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 8. `deny-root-user` は、IAM の条件キーの文書が示す形（`ArnLike aws:PrincipalArn = arn:aws:iam::*:root` と `Null aws:AssumedRoot = true`）で書く。`sts:AssumeRoot` の特権のセッションは break-glass が使えないときの回復の経路（repository-wide/ADR-0301 決定19）であり、どの SCP も、その task policy（S3UnlockBucketPolicy・SQSUnlockQueuePolicy）の Action を root のセッションに拒まない。
 9. break-glass の role を SCP の例外にするのは `deny-state-write` だけとする（repository-wide/ADR-0301 決定19）。
 10. `deny-state-write` の例外は、メンバーの env（security・log-archive・sandbox・dev・stg・prd）ごとの CI の apply 系と lock の解除の role の名前を、env を固定して名指す。名前の一部だけが一致する role を例外にしない。メンバーの state Bucket は、立ち上げの間は管理アカウントから書かれるので、`deny-state-write` を最終の付け先へ広げるのは、そのアカウントの立ち上げが終わった後とする。
-11. 決定4 で SCP の効き目を試す主体は、sandbox のアカウントの break-glass の role（organization-baseline/ADR-0202）とする。この role は `AdministratorAccess` を持つので、試す要求の拒否は IAM の不許可ではなく SCP の拒否として応答に出る。SCP の例外になるのは `deny-state-write` だけなので（決定9）、ほかの SCP の文を試せる。sandbox で Identity Center から入れる permission set は、SCP の文が拒む Action（IAM・Config・GuardDuty・CloudWatch Logs など）を許さないので（organization-baseline/ADR-0204 決定1）、拒否が SCP によるものか IAM の不許可かを分けられない。CI の apply の role は GitHub の OIDC からだけ引き受けられ、人が引き受ける role ではなく、`deny-baseline-stop` の例外でもある（account-baseline/ADR-0201 決定2）。どちらも試しの主体にしない。試す要求は、拒まれなければ何も変えない形に限る（repository-wide/ADR-0702 決定27）。試しは break-glass の使用なので、使った日と目的を Pull Request に書く。PolicyStaging に付く RCP が先に拒む要求でしか試せない SCP の文は、PolicyStaging では試さず、最終の付け先へ広げた後に、到達の断を見る alarm が評価を経て OK であることを読み取りで確かめ、その後の断は alarm の通知で見る。通らなければ外す変更を昇格する。
+11. 決定4 で SCP の効き目を試す主体は、sandbox のアカウントの break-glass の role（organization-baseline/ADR-0202）とする。この role は `AdministratorAccess` を持つので、試す要求の拒否は IAM の不許可ではなく SCP の拒否として応答に出る。SCP の例外になるのは `deny-state-write` だけなので（決定9）、ほかの SCP の文を試せる。sandbox で Identity Center から入れる permission set は、SCP の文が拒む Action（IAM・Config・GuardDuty・CloudWatch Logs など）を許さないので（organization-baseline/ADR-0204 決定1）、拒否が SCP によるものか IAM の不許可かを分けられない。CI の apply の role は GitHub の OIDC からだけ引き受けられ、人が引き受ける role ではなく、`deny-baseline-stop` の例外でもある（account-baseline/ADR-0201 決定2）。どちらも試しの主体にしない。試す要求は、拒まれなければ何も変えない形に限る（repository-wide/ADR-0702 決定27）。試しは break-glass の使用なので、使った日と目的を Pull Request に書く。保管庫の名前の仮の resource が在って初めて当たる SCP の文（鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できない）は、PolicyStaging では試さず、最終の付け先へ広げた後に、到達の断を見る alarm が評価を経て OK であることを読み取りで確かめ、その後の断は alarm の通知で見る。通らなければ外す変更を昇格する。
 
 ## 検討した代替案
 
