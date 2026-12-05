@@ -19,9 +19,10 @@ const (
 )
 
 var (
-	// securityServicePrincipals は、3.9 で信頼アクセスを有効にするサービス。委任管理者の指定の API が
-	// 信頼アクセスを有効にするサービス（GuardDuty・Inspector・Security Hub）は含めない。
-	securityServicePrincipals = []string{"access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com"}
+	// serviceAccessPrincipals は、3.9 で信頼アクセスを有効にするサービス。委任管理者の指定の API が
+	// 信頼アクセスを有効にするサービス（GuardDuty・Inspector・Security Hub）は含めない。EC2 は、declarative policy の
+	// account status report の作成に要る（organization-baseline/ADR-0101 決定7）。
+	serviceAccessPrincipals = []string{"access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com", "ec2.amazonaws.com"}
 
 	errQuotaNotFound = xerrors.New("Organizations のアカウント数の quota がただ1つに決まりません")
 )
@@ -134,7 +135,7 @@ func serviceAccessEnabled(c *client) ([]string, error) {
 func missingPrincipals(enabled []string) []string {
 	var out []string
 
-	for _, p := range securityServicePrincipals {
+	for _, p := range serviceAccessPrincipals {
 		if !slices.Contains(enabled, p) {
 			out = append(out, p)
 		}
@@ -143,23 +144,23 @@ func missingPrincipals(enabled []string) []string {
 	return out
 }
 
-// checkServiceAccess は、3.9 の確認。セキュリティのサービスの信頼アクセスがすべて有効である。
+// checkServiceAccess は、3.9 の確認。serviceAccessPrincipals の信頼アクセスがすべて有効である。
 func checkServiceAccess(c *client, w io.Writer) error {
-	r := newReport(w, "セキュリティのサービスの信頼アクセス")
+	r := newReport(w, "サービスの信頼アクセス（3.9）")
 
 	enabled, err := serviceAccessEnabled(c)
 	if err != nil {
 		return err
 	}
 
-	for _, p := range securityServicePrincipals {
+	for _, p := range serviceAccessPrincipals {
 		r.check(slices.Contains(enabled, p), p+" の信頼アクセスが有効である")
 	}
 
 	return r.result()
 }
 
-// enableServiceAccess は、3.9 の手順の実行。無効なセキュリティのサービスの信頼アクセスを有効にする。
+// enableServiceAccess は、3.9 の手順の実行。serviceAccessPrincipals のうち無効な信頼アクセスを有効にする。
 func enableServiceAccess(o options, c *client, t *terminal) error {
 	enabled, err := serviceAccessEnabled(c)
 	if err != nil {
@@ -168,7 +169,7 @@ func enableServiceAccess(o options, c *client, t *terminal) error {
 
 	missing := missingPrincipals(enabled)
 	if len(missing) == 0 {
-		fmt.Fprintln(t.out, "✅ セキュリティのサービスの信頼アクセスは既にすべて有効です。書き込みません")
+		fmt.Fprintln(t.out, "✅ 3.9 の信頼アクセスは既にすべて有効です。書き込みません")
 
 		return nil
 	}

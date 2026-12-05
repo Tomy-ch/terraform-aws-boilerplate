@@ -50,11 +50,11 @@ setup-organization-baseline-stacksets-access-check:
 setup-organization-baseline-stack-instances-check:
 	$(call SETUP_RUN,stack-instances-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-service-access ## 3.9: セキュリティのサービスの信頼アクセスを有効にする（PROFILE=<profile>）
+.PHONY: setup-organization-baseline-service-access ## 3.9: サービスの信頼アクセス（CloudTrail・Config・Access Analyzer・EC2）を有効にする（PROFILE=<profile>）
 setup-organization-baseline-service-access:
 	$(call SETUP_RUN,service-access,)
 
-.PHONY: setup-organization-baseline-service-access-check ## 3.9 の確認: セキュリティのサービスの信頼アクセスがすべて有効である（PROFILE=<profile>）
+.PHONY: setup-organization-baseline-service-access-check ## 3.9 の確認: サービスの信頼アクセス（CloudTrail・Config・Access Analyzer・EC2）がすべて有効である（PROFILE=<profile>）
 setup-organization-baseline-service-access-check:
 	$(call SETUP_RUN,service-access-check,)
 
