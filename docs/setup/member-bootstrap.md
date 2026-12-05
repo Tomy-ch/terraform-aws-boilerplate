@@ -4,9 +4,11 @@
 
 メンバーアカウント（第1波は security・log-archive、第2波は dev・stg・prd、第3波は sandbox）に、その identity root の前提（`state-backend` と `deployment-identity`）を置く。resource は管理アカウントの identity root（`env/admin/identity`）が、立ち上げの中のアカウントへの provider で作り、admin への昇格で CI の apply-identity の role が apply する（[organization-baseline/ADR-0203](../../usecases/organization-baseline/docs/adr/0203-member-bootstrap-read-role.md)、[deployment-identity/ADR-0201](../../usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定22）。
 
-- メンバーの provider は、apply-identity の role の session では `OrganizationAccountAccessRole` を、それ以外の session では立ち上げの読み取りの role（`/bootstrap/<project>-bootstrap-read`）を引き受ける
+立ち上げの中のアカウントが在る間だけ、`env/admin/identity/providers.tf` がそのアカウントの provider と、引き受ける role を選ぶ仕組みを持つ。立ち上げの中のアカウントが無い間は、provider も仕組みも無い。新しいアカウントを立ち上げる変更が、次の規則で戻す。
+
+- メンバーの provider は、呼び出し元の session の発行元（`aws_iam_session_context` の `issuer_arn`）が apply-identity の role の ARN と完全に一致するときだけ `OrganizationAccountAccessRole` を、それ以外の session（名前の近い role、path の違う role、発行元の無い主体を含む）では立ち上げの読み取りの role（`/bootstrap/<project>-bootstrap-read`）を引き受ける。分岐は `tests/bootstrap-providers.tftest.hcl` で固定する
 - 引き受けた session の名前は `tabp-<env>-bootstrap-<apply|local|plan>` である。CloudTrail で、メンバーでの操作が CI の apply・手元の apply・plan のどれによるものかを見分ける
-- v1.0.0 まで、管理アカウントの break-glass の role の session（[`organization-baseline.md`](organization-baseline.md) の 3.14 の手元の apply）でも `OrganizationAccountAccessRole` を引き受ける。立ち上げの作成と閉じる変更を、昇格を待たずに手元から当てるためである <!-- v1.0.0 で削除: #141 -->
+- v1.0.0 まで、発行元が管理アカウントの break-glass の role の ARN と完全に一致する session（[`organization-baseline.md`](organization-baseline.md) の 3.14 の手元の apply）でも `OrganizationAccountAccessRole` を引き受ける。立ち上げの作成と閉じる変更を、昇格を待たずに手元から当てるためである <!-- v1.0.0 で削除: #141 -->
 - 立ち上げの中のアカウントは、`env/admin/identity/main.tf` の `bootstrapping` にあるものだけである。外したアカウントでは、SCP（`deny-bootstrap-role`）と管理アカウントの IAM の Allow の両方から引き受けが消える
 - メンバーアカウントの identity root（`env/<env>/identity`）は、立ち上げで作った構成物を `import` block で取り込む。env のデプロイブランチ（`<branch>`）への昇格の merge で、その root の apply の job（`terraform-apply-<env>.yaml`）が取り込みを apply する
 - 立ち上げの module が `env/admin/identity` に在る間は、新しいリポジトリの bootstrap の段2-4 を行えない（[`bootstrap.md`](bootstrap.md) の 2-5）
@@ -45,7 +47,7 @@
 
 5. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を Pull Request に書く
 
-検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment と secret は、`env/<env>/identity` を足す Pull Request の merge の前に用意する。ruleset の `sandbox-apply` は、`sandbox-apply` が一度緑になった後に当てる（3.3 の検証の器の env の読み替え）（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
+検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment と secret は、`env/<env>/identity` を足す Pull Request の merge の前に用意する。ruleset の `sandbox-apply` は、3.3 の検証の器の env の読み替えの手順4 の条件（一度緑になり、判定の入口が env を持つデプロイブランチのすべてに届いたこと）を満たした後に当てる（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
 
 ### 3.2 admin への昇格の後
 
@@ -76,9 +78,15 @@ import が読み戻さない属性（`deletion_window_in_days` と `bypass_polic
 1. `env/sandbox/identity` を足す Pull Request の merge の前に、その Pull Request のブランチで `make apply-environments` を、続けて `make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=sandbox-apply,sandbox-apply-identity,sandbox-unlock,sandbox-unlock-identity REPO=<owner>/<リポジトリ>` を行う。validation の deploy の系統のリポジトリの secret `SLACK_WEBHOOK_URL_DEPLOY_VALIDATION` が無ければ、sandbox の apply の成功と失敗は通知されない（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「通知の起動条件」）。Pull Request の CI の `plan-admin-identity` が、管理アカウントの state の sandbox の構成物がすべて `env/sandbox/identity` の `import` block に在ることを示すことを確かめる
 2. merge の後の最初の昇格の Pull Request で、`sandbox-apply` の `apply-sandbox-identity` が取り込みだけ（add と destroy は0、update は state の鍵の1件）を示して緑になることを確かめ、件数と address をその Pull Request に書く。この時点では `sandbox-apply` はまだ required ではなく、落ちても昇格は止まらない
 3. 次の昇格の Pull Request の `sandbox-apply` が `No changes.` で緑になることを確かめ、その run の URL を立ち上げを閉じる Pull Request に書く
-4. 2 で `sandbox-apply` が一度緑になった後に、リポジトリの管理者が `make apply-branch-protection` で `deploy-*` の ruleset に `sandbox-apply` を足す。緑になる前に足すと、初回の失敗がすべての昇格を止める
+4. 2 で `sandbox-apply` が一度緑になり、かつ env を持つデプロイブランチのすべてに判定の入口 `ci-needs-judge` を持つ木が昇格で届いた後に、リポジトリの管理者が `make apply-branch-protection` で `deploy-*` の ruleset に `sandbox-apply` を足す。緑になる前に足すと、初回の失敗がすべての昇格を止める。判定の job は Pull Request の base（デプロイブランチ）の木で走るので、入口の無いデプロイブランチへの昇格では `sandbox-apply` が `No rule to make target 'ci-needs-judge'` で落ち、その昇格を merge できない。届いたことは、ブランチごとに次で確かめる（`❌` のブランチがあれば、まだ足さない）
+
+   ```sh
+   git fetch origin
+   for b in $(jq -r '.deploy[] | select(.env) | .branch' .github/settings/branches.json); do git grep -q '^ci-needs-judge:' "origin/$b" -- .makefiles && echo "$b: ✅" || echo "$b: ❌"; done
+   ```
+
 5. `make repo-settings-drift` で、宣言と実態に承認者数の例外のほかにずれが無いことを確かめ、その出力を立ち上げを閉じる Pull Request に書く。4 の前は、宣言の `sandbox-apply` が実態に無いという差が出る
-6. lock を残す job は無いので、lock の解除の試行は行わない。apply が lock を残したら、35 分の後に、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す。lock の解除の workflow は起動するブランチの木に要るので、最初の昇格の apply が残した lock は、その昇格を merge して木がデプロイブランチに届いてから外す（2 のとおり、この時点の失敗は昇格を止めない）
+6. lock を残す job は無いので、lock の解除は lock の無い状態で試す。sandbox の apply が走っていないときに、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` を起動し、`unlock-sandbox-identity` と `unlock-sandbox-workload` が成功して「Remove a stale state lock」に「✅ lock はありません。何も消しません」が出ることを確かめ、run の URL を立ち上げを閉じる Pull Request に書く。古い lock の読み取りと削除は、lock が残る障害が起きるまで sandbox の role では試せない（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」の保証しないこと）。apply が lock を残したら、35 分の後に、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す。lock の解除の workflow は起動するブランチの木に要るので、最初の昇格の apply が残した lock は、その昇格を merge して木がデプロイブランチに届いてから外す（2 のとおり、この時点の失敗は昇格を止めない）
 
 取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
 
@@ -99,11 +107,12 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
    - `bootstrapping` からそのアカウントの env を外す
    - そのアカウントの `module.state_backend_<env>`・`module.deployment_identity_<env>` を、`removed` block（`destroy = false`）に替える
    - そのアカウントの provider から `assume_role` を外し、alias だけを残す。`removed` の管理からの除外にも、state に記録した元の provider の設定が要る。除外はメンバーの API を呼ばないので、引き受けは要らない
+   - 立ち上げの中のアカウントが無くなるなら、立ち上げの provider の仕組み（`env/admin/identity/providers.tf` の `bootstrap_role_arns`・`bootstrap_session_names` と、`main.tf` の `member_break_glass_arns`）を使う先が無くなる。TFLint が未使用と報告するこの3つに、未使用の検出の抑止を、理由と、3 の後片付けで消すことを添えて付ける。`tests/bootstrap-providers.tftest.hcl` は、organization-baseline の出力を差し替えて立ち上げの中のアカウントを置き、分岐を見続ける
    - `conftest/plan/decl.json` の `state_backend.instances` の `admin-identity` から、そのアカウントの要素を消す。配列が空になるなら `admin-identity` のキーごと、`instances` が空になるなら `instances` ごと消す
    - `conftest/plan/decl.json` の `stateful_protection.allow` の `admin-identity`（形は [`conftest/plan/README.md`](../../conftest/plan/README.md) の `stateful_protection` の行）に、`removed` にした保護の型の resource の address と理由を足す。管理からの除外は、許可の宣言が無いと Policy Test（`plan.stateful_protection`）が落とす。閉じ終えた後の変更で、その項目を取り除く
    - `docs/setup/scripts/check-plan-bootstrapping.expected` から、そのアカウントの行を消す。立ち上げの中のアカウントが無くなれば、ファイルごと消す。[`scripts/check-plan.expected`](scripts/check-plan.expected) には、そのアカウントへの `deny-bootstrap-role` の付与（`aws_organizations_policy_attachment.this["deny-bootstrap-role/<env>"]`）を足す
 2. その Pull Request の CI の `plan-admin-identity` が、そのアカウントの resource の削除を示さないことを確かめ、Pull Request に書く（削除と置換が出れば、上の段が落とす）
-3. その Pull Request を admin へ昇格して apply した後、すぐに `removed` block、そのアカウントの provider と TFLint の抑止、`stateful_protection.allow` の `admin-identity` の項目を消す Pull Request を作る。apply で管理からの除外が済むと、許可の宣言の address が state から無くなり、すべての Pull Request の `plan-admin-identity` が `PLAN-STATE-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が変更なしを示すことを確かめ、Pull Request に書く
+3. その Pull Request を admin へ昇格して apply した後、すぐに `removed` block、そのアカウントの provider と TFLint の抑止、`stateful_protection.allow` の `admin-identity` の項目を消す Pull Request を作る。最後のアカウントを閉じたときは、立ち上げの provider の仕組み（`providers.tf` の locals の `bootstrap_session_kind`・`bootstrap_role`・`bootstrap_role_arns`・`bootstrap_session_names` と、それが読む data source の `aws_caller_identity`・`aws_partition`・`aws_iam_session_context`、`main.tf` の `member_break_glass_arns`）と `tests/bootstrap-providers.tftest.hcl` も消す。新しいメンバーアカウントを立ち上げる変更が、仕組みとテストを戻す（[organization-baseline/ADR-0203](../../usecases/organization-baseline/docs/adr/0203-member-bootstrap-read-role.md)、[deployment-identity/ADR-0201](../../usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定22）。apply で管理からの除外が済むと、許可の宣言の address が state から無くなり、すべての Pull Request の `plan-admin-identity` が `PLAN-STATE-11` で落ちる。その Pull Request の CI の `plan-admin-identity` が変更なしを示すことを確かめ、Pull Request に書く
 4. 1 の Pull Request の admin への昇格の apply の後に、外したアカウントで `OrganizationAccountAccessRole` を引き受けても API が拒まれることを確かめ、Pull Request に書く。break-glass の user は、group の policy が break-glass の role の引き受けだけを許すので、`OrganizationAccountAccessRole` を直に引き受けられない。そのため、管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`。AdministratorAccess を持つ）を経由する。アカウントの ID は [organization-baseline 手順書](organization-baseline.md) の 1 の調べ方で確かめる
    1. 管理アカウントに break-glass の user でコンソールにサインインし、MFA を使う。「ロールの切り替え」で、管理アカウントの `break-glass/<project>-break-glass` へ切り替える
    2. そのセッションで CloudShell を開き、外したアカウントの `OrganizationAccountAccessRole` を引き受ける。引き受けは管理アカウントの側の呼び出しなので、SCP が掛からず通る

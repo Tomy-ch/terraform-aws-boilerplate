@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -22,6 +23,11 @@ const (
 	policiesFile = "internal/organization/policies.tf"
 	stagingOU    = "PolicyStaging"
 	stagingEnv   = "sandbox"
+	// stagingProdEnv は、DenyProdResources の試しの要求が名指す resource を持つ、Prod の OU のアカウントの env。
+	stagingProdEnv = "prd"
+	// accountIDsParameter は、メンバーアカウントの ID の parameter の名前の、project の後ろ（organization-baseline の
+	// internal/account-ids）。
+	accountIDsParameter = "/organization-baseline/account-ids"
 	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
 	stagingSuffix = "-staging-probe"
 	// stagingDetectorID と stagingDeliveryID は、試しの要求が名指す、存在しないはずの GuardDuty の detector と
@@ -48,19 +54,16 @@ func untested(list []stagingUntested, name string) bool {
 var stagingUntestedSids = []stagingUntested{
 	{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
 	{"DenyRootUser", "aws:AssumedRoot を持たない root のセッションが要り、メンバーは root の資格情報を持たない"},
-	{"DenyProdResources", "Prod の OU に在る resource が要る"},
 	{"DenyVaultLogResourcePolicyChange", "aws:PrincipalAccount を log-archive のアカウントに限るので、sandbox では当たらない（audit-evidence/ADR-0105）"},
 	{"DenyVaultReplicationRolePass", "iam:PassRole を単独で起こす要求が無く、渡す要求は Bucket の文にも当たって、どちらが拒んだかを分けられない"},
-	{"DenyVaultBucketChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultInventoryChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultKeyChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultAliasChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultBucketChange", "保管庫の名前の仮の Bucket が在って初めて当たり、試しは仮の resource を作らない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultInventoryChange", "保管庫の名前の仮の Bucket が在って初めて当たり、試しは仮の resource を作らない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultKeyChange", "PolicyStaging の中では alias を付けられず、保管庫の名前の仮の鍵を用意できない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultAliasChange", "PolicyStaging の中では alias を付けられず、保管庫の名前の仮の鍵を用意できない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
 }
 
 // stagingUntestedPolicies は、PolicyStaging に付く SCP でない policy と、staging-probe が試さない理由。
 var stagingUntestedPolicies = []stagingUntested{
-	{"data-perimeter-org-principals", "RCP は PolicyStaging では本番の文を試せない。付けた直後に読み取りで確かめる（organization-baseline/ADR-0101 決定4）"},
-	{"data-perimeter-prod-principals", "RCP は PolicyStaging では本番の文を試せない。付けた直後に読み取りで確かめる（organization-baseline/ADR-0101 決定4）"},
 	{"ec2-defaults", "付ける前に account status report で影響を見る（organization-baseline/ADR-0101 決定7）"},
 }
 
@@ -73,8 +76,11 @@ type stagingStatement struct {
 
 // stagingDecl は、organization-baseline の Terraform から読む、試しが前提にする宣言。
 type stagingDecl struct {
-	// staged は、PolicyStaging に付く policy の key。
+	// staged は、PolicyStaging に付けて試している policy の key。
 	staged []string
+	// mirrored は、最終の付け先へ広げた policy のうち、Sandbox を含むので PolicyStaging にも付けたままにする policy の key
+	// （organization-baseline/ADR-0101 決定4）。試す要求を持たない。
+	mirrored []string
 	// statements は、SCP の文を Sid で引く。
 	statements map[string]stagingStatement
 	// sids は、SCP の key ごとの文の Sid。
@@ -121,13 +127,22 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		return stagingDecl{}, err
 	}
 
+	mirrored, err := readSandboxMirror(policies)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	if both := slices.DeleteFunc(slices.Clone(staged), func(k string) bool { return !slices.Contains(mirrored, k) }); len(both) > 0 {
+		return stagingDecl{}, xerrors.Wrap(errDeclShape, "PolicyStaging で試している policy が、最終の付け先にも広げてあります: "+strings.Join(both, "、"))
+	}
+
 	statements, sids, err := readSCPStatements(policies, ctx)
 	if err != nil {
 		return stagingDecl{}, err
 	}
 
 	return stagingDecl{
-		staged: staged, statements: statements, sids: sids,
+		staged: staged, mirrored: mirrored, statements: statements, sids: sids,
 		breakGlassPath: roles["break_glass_path"], breakGlassRole: roles["break_glass_role_name"],
 		bootstrapReadPath: roles["bootstrap_read_path"], bootstrapReadRole: roles["bootstrap_read_role_name"],
 		vaultPrefix: locals["vault_prefix"],
@@ -184,6 +199,98 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 	}
 
 	return staged, nil
+}
+
+// readSandboxMirror は、locals の final_targets のうち、最終の付け先に Sandbox を含む policy の key を整列して返す。
+// attachments に、final_targets から PolicyStaging へ付ける for 式（key が "<policy>/policy-staging-sandbox"）がただ1つ、
+// merge の引数の直下に在ることも確かめる。
+func readSandboxMirror(body *hclsyntax.Body) ([]string, error) {
+	targets, err := singleLocal(body, "final_targets")
+	if err != nil {
+		return nil, err
+	}
+
+	v, d := targets.Expr.Value(nil)
+	if d.HasErrors() || v.IsNull() || !v.Type().IsObjectType() {
+		return nil, xerrors.Wrap(errDeclShape, "locals の final_targets が、policy から OU の名前の並びへの literal の object ではありません")
+	}
+
+	var mirrored []string
+
+	for k, ous := range v.AsValueMap() {
+		names, err := stringList(ous)
+		if err != nil || len(names) == 0 {
+			return nil, xerrors.Wrap(errDeclShape, "locals の final_targets の "+k+" が、空でない OU の名前の並びではありません")
+		}
+
+		if slices.Contains(names, "Sandbox") {
+			mirrored = append(mirrored, k)
+		}
+	}
+
+	slices.Sort(mirrored)
+
+	attr, err := singleLocal(body, "attachments")
+	if err != nil {
+		return nil, err
+	}
+
+	call, ok := attr.Expr.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "merge" {
+		return nil, xerrors.Wrap(errDeclShape, "locals の attachments が merge の式ではありません")
+	}
+
+	var found []*hclsyntax.ForExpr
+
+	for _, a := range call.Args {
+		if f, ok := a.(*hclsyntax.ForExpr); ok && f.KeyExpr != nil && keyEndsWith(f.KeyExpr, "/policy-staging-sandbox") {
+			found = append(found, f)
+		}
+	}
+
+	if len(found) != 1 {
+		return nil, xerrors.Wrapf(errDeclShape, "locals の attachments の merge の引数に、Sandbox を含む policy を PolicyStaging へ付ける for 式が %d 件", len(found))
+	}
+
+	if !traversesLocal(found[0].CollExpr, "final_targets") {
+		return nil, xerrors.Wrap(errDeclShape, "Sandbox を含む policy を PolicyStaging へ付ける for 式が、local.final_targets を回していません")
+	}
+
+	// 読み手は「付け先に Sandbox を含む」を前提に写しを数えるので、for 式の条件がちょうどそれであることを確かめる。
+	if !containsSandbox(found[0].CondExpr, found[0].ValVar) {
+		return nil, xerrors.Wrap(errDeclShape, `Sandbox を含む policy を PolicyStaging へ付ける for 式の条件が、contains(<付け先>, "Sandbox") ではありません`)
+	}
+
+	return mirrored, nil
+}
+
+// containsSandbox は、e が contains(<v>, "Sandbox") そのものであるか。
+func containsSandbox(e hclsyntax.Expression, v string) bool {
+	call, ok := e.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "contains" || len(call.Args) != 2 {
+		return false
+	}
+
+	list, ok := call.Args[0].(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(list.Traversal) != 1 || list.Traversal.RootName() != v {
+		return false
+	}
+
+	val, d := call.Args[1].Value(nil)
+
+	return !d.HasErrors() && val.Type() == cty.String && !val.IsNull() && val.AsString() == "Sandbox"
+}
+
+// traversesLocal は、e が local.<name> そのものであるか。
+func traversesLocal(e hclsyntax.Expression, name string) bool {
+	t, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(t.Traversal) != 2 || t.Traversal.RootName() != "local" {
+		return false
+	}
+
+	attr, ok := t.Traversal[1].(hcl.TraverseAttr)
+
+	return ok && attr.Name == name
 }
 
 func keyEndsWith(e hclsyntax.Expression, suffix string) bool {
@@ -341,7 +448,9 @@ func stringList(v cty.Value) ([]string, error) {
 // stagingNames は、試しの要求が名指す名前を組むのに使う、資格情報と宣言の値。
 type stagingNames struct {
 	partition, account, region, project string
-	decl                                stagingDecl
+	// prodAccount は、Prod の OU に在る prd のアカウントの ID。prodUnread は、それを読めなかった理由。
+	prodAccount, prodUnread string
+	decl                    stagingDecl
 }
 
 func (n stagingNames) arn(service, region, resource string) string {
@@ -366,6 +475,11 @@ type stagingProbe struct {
 	args              func(n stagingNames) []string
 	// pre は、要求が何も変えないことの前提を読む。空でない文字列は、試さない理由。
 	pre func(c *client, n stagingNames) (string, error)
+}
+
+// prodFunctionARN は、prd のアカウントの、存在しないはずの Lambda の関数の ARN。
+func prodFunctionARN(n stagingNames) string {
+	return "arn:" + n.partition + ":lambda:" + n.region + ":" + n.prodAccount + ":function:" + n.probeName()
 }
 
 func roleARN(n stagingNames, rolePath, role string) string {
@@ -591,13 +705,34 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
+	{
+		// Prod のアカウントに在るのは S3・KMS・IAM と role の引き受けで、S3・KMS と role の引き受けは Prod に付く RCP も拒み、
+		// 応答はどちらか一方の種類しか載せない。RCP に当たらない Lambda の、存在しない関数の読み取りで試す。
+		policy: "data-perimeter-prod-resources", sid: "DenyProdResources", action: "lambda:GetFunction", operation: "GetFunction",
+		resource: prodFunctionARN,
+		args: func(n stagingNames) []string {
+			return []string{"lambda", "get-function", "--function-name", prodFunctionARN(n)}
+		},
+		// 読み取りなので、拒まれなくても何も変えない。前提は prd のアカウントの ID を読めたことだけ。
+		pre: func(_ *client, n stagingNames) (string, error) {
+			if n.prodUnread != "" {
+				return "prd のアカウントの ID を読めない: " + n.prodUnread, nil
+			}
+
+			return "", nil
+		},
+	},
 }
 
-// stagingProbeWrites は、stagingProbes の要求の操作（"<service> <operation>"）の重複の無い一覧。
+// stagingProbeWrites は、stagingProbes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。
 func stagingProbeWrites(probes []stagingProbe, n stagingNames) []string {
 	var out []string
 
 	for _, p := range probes {
+		if isRead(p.args(n)) {
+			continue
+		}
+
 		if o := op(p.args(n)); !slices.Contains(out, o) {
 			out = append(out, o)
 		}
@@ -805,8 +940,16 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return err
 	}
 
+	// 読めなければ、prd の resource を名指す要求だけを打たずに ❌ とし、ほかの要求は打つ。
+	n.prodAccount, err = readProdAccount(c, caller.partition, o.project)
+	if xerrors.Is(err, errAWSFailed) || xerrors.Is(err, errAWSResponse) {
+		n.prodUnread = err.Error()
+	} else if err != nil {
+		return err
+	}
+
 	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です（存在しない名前への削除と停止、"+
-		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化）\n", len(stagingProbes))
+		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化、読み取り）\n", len(stagingProbes))
 
 	for _, p := range stagingProbes {
 		fmt.Fprintf(t.out, "  %s / %s: aws %s\n", p.policy, p.sid, op(p.args(n)))
@@ -835,6 +978,43 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 	}
 
 	return r.result()
+}
+
+// readProdAccount は、管理アカウントが RAM で組織へ共有する、メンバーアカウントの ID の parameter から、prd のアカウントの
+// ID を読む（organization-baseline の internal/account-ids）。
+func readProdAccount(c *client, partition, project string) (string, error) {
+	var org struct {
+		Organization struct {
+			MasterAccountID string `json:"MasterAccountId"`
+		} `json:"Organization"`
+	}
+
+	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
+		return "", quietAWS("organizations describe-organization", err)
+	}
+
+	if !accountID.MatchString(org.Organization.MasterAccountID) {
+		return "", xerrors.Wrap(errAWSResponse, "organizations describe-organization: 管理アカウントの ID を読めません")
+	}
+
+	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + accountIDsParameter
+
+	var param struct {
+		Parameter struct {
+			Value string `json:"Value"`
+		} `json:"Parameter"`
+	}
+
+	if err := c.read(&param, "ssm", "get-parameter", "--name", name); err != nil {
+		return "", quietAWS("ssm get-parameter", err)
+	}
+
+	var ids map[string]string
+	if err := json.Unmarshal([]byte(param.Parameter.Value), &ids); err != nil || !accountID.MatchString(ids[stagingProdEnv]) {
+		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter から "+stagingProdEnv+" のアカウントの ID を読めません")
+	}
+
+	return ids[stagingProdEnv], nil
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
@@ -936,13 +1116,14 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 		}
 	}
 
-	want := make([]string, 0, len(decl.staged))
-	for _, k := range decl.staged {
+	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
+	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
 		want = append(want, o.project+"-"+k)
 	}
 
 	missing, extra := setDiff(want, attached)
-	r.check(len(missing) == 0 && len(extra) == 0, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+" 個と一致する")
+	r.check(len(missing) == 0 && len(extra) == 0, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+
+		" 個（試している "+strconv.Itoa(len(decl.staged))+" 個と、最終の付け先に Sandbox を含む "+strconv.Itoa(len(decl.mirrored))+" 個）と一致する")
 
 	for _, m := range missing {
 		fmt.Fprintf(w, "  付いていない: %s\n", m)
