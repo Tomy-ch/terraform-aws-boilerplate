@@ -800,6 +800,10 @@ run "detection_scp" {
         Sid    = "DenyGuardDutyNotificationChange"
         Effect = "Deny"
         Action = [
+          "cloudwatch:DeleteAlarms",
+          "cloudwatch:DisableAlarmActions",
+          "cloudwatch:PutAlarmMuteRule",
+          "cloudwatch:PutMetricAlarm",
           "events:DeleteRule",
           "events:DisableRule",
           "events:PutRule",
@@ -813,6 +817,7 @@ run "detection_scp" {
           "iam:UpdateAssumeRolePolicy",
         ]
         Resource = [
+          "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-failed",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
           "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
         ]
@@ -849,7 +854,7 @@ run "detection_scp_project" {
       "arn:aws:kms:*:*:key/*",
       "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
       "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
-      ["arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd"],
+      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-failed", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd"],
     ]
     error_message = "deny-detection-stop の Resource が project から組まれていません。"
   }

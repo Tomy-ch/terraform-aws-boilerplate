@@ -784,11 +784,17 @@ detection_statements := [
 	},
 	{
 		"Sid": "Notification", "Effect": "Deny", "Action": [
+			"cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm",
 			"events:DeleteRule", "events:DisableRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets",
 			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:DetachRolePolicy", "iam:PutRolePolicy",
 			"iam:UpdateAssumeRolePolicy",
 		],
-		"Resource": ["arn:aws:events:*:*:rule/tabp-security-sec-guardduty", "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd"], "Condition": detection_exception,
+		"Resource": [
+			"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-failed",
+			"arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
+			"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
+		],
+		"Condition": detection_exception,
 	},
 ]
 
@@ -885,6 +891,8 @@ test_violation_detection_narrow_resource if {
 	detection_has(detection_with(4, with_key(detection_statements[4], "Resource", "arn:aws:cloudtrail:*:*:trail/tabp-organization-x")), "[PLAN-ORG-12] deny-detection-stop が cloudtrail:deletetrail を trail について条件なしに拒んでいません")
 	detection_has(detection_with(6, with_key(detection_statements[6], "Resource", "arn:aws:logs:*:*:log-group:tabp-security-sec-cloudtrail-logs")), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について")
 	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が iam:deleterole を notification-role について")
+	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を notification-alarm について")
+	detection_has(detection_with(7, with_key(detection_statements[7], "Resource", "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-failed")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を alarm について")
 }
 
 test_violation_detection_project_mismatch if {
