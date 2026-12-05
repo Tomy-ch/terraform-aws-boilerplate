@@ -48,8 +48,10 @@ type planState struct {
 	} `json:"prior_state"`
 	ResourceChanges []struct {
 		Address string `json:"address"`
-		Mode    string `json:"mode"`
-		Change  struct {
+		// PreviousAddress は、moved block で移した resource の移す前の address。
+		PreviousAddress string `json:"previous_address"`
+		Mode            string `json:"mode"`
+		Change          struct {
 			Actions   []string        `json:"actions"`
 			Importing json.RawMessage `json:"importing"`
 		} `json:"change"`
@@ -299,35 +301,53 @@ func CheckFirstImport(plan []byte, d Decl) ([]string, error) {
 }
 
 // CheckMemberDelete は、管理アカウントの identity root の plan（JSON）が、メンバーの bootstrap の構成物の resource
-// （module.<ユースケース>_<env> の下）の削除（置換を含む）を1件も持たないことを確かめる。identity root の有無を問わず、
-// 立ち上げの中のメンバーも対象にする。管理アカウント自身の module.<ユースケース> は対象にしない。返す文は件数だけを持つ。
+// （名前が <ユースケース>_ で始まる module の下）の削除（置換を含む）と、その module の外への移動（moved block）を1件も
+// 持たないことを確かめる。移した先の名前はこの形に当たらず、後の削除を見逃す。identity root の有無を問わず、立ち上げの中のメンバーも
+// 対象にする。管理アカウント自身の module.<ユースケース> は対象にしない。返す文は件数だけを持つ。
 func CheckMemberDelete(plan []byte, d Decl) ([]string, error) {
 	p, err := parsePlan(plan)
 	if err != nil {
 		return nil, err
 	}
-	var deleted []string
+	var deleted, moved []string
 	for _, rc := range p.ResourceChanges {
-		if rc.Mode != "managed" || !slices.Contains(rc.Change.Actions, "delete") {
+		if rc.Mode != "managed" {
 			continue
 		}
-		first, rest, _ := strings.Cut(stripIndex(rc.Address), ".")
-		if first != "module" {
+		name, member := memberModule(rc.Address, d)
+		if member && slices.Contains(rc.Change.Actions, "delete") {
+			deleted = append(deleted, rc.Address)
+		}
+		if rc.PreviousAddress == "" {
 			continue
 		}
-		name, _, _ := strings.Cut(rest, ".")
-		for _, u := range d.Usecases {
-			if strings.HasPrefix(name, snake(u)+"_") {
-				deleted = append(deleted, rc.Address)
-				break
-			}
+		if from, ok := memberModule(rc.PreviousAddress, d); ok && from != name {
+			moved = append(moved, rc.PreviousAddress+" → "+rc.Address)
 		}
 	}
-	lines := []string{"メンバーの bootstrap の構成物の削除 " + strconv.Itoa(len(deleted)) + " 件"}
-	if len(deleted) > 0 {
+	lines := []string{"メンバーの bootstrap の構成物の削除 " + strconv.Itoa(len(deleted)) + " 件、その module の外への移動 " + strconv.Itoa(len(moved)) + " 件"}
+	if len(deleted)+len(moved) > 0 {
 		slices.Sort(deleted)
-		return lines, xerrors.Wrapf(ErrMemberDelete, "%s。手放すなら removed block（destroy = false）で外してください", strings.Join(deleted, "・"))
+		slices.Sort(moved)
+		return lines, xerrors.Wrapf(ErrMemberDelete, "%s。手放すなら removed block（destroy = false）で外してください", strings.Join(append(deleted, moved...), "・"))
 	}
 
 	return lines, nil
+}
+
+// memberModule は、address の先頭の module の名前と、それがメンバーの bootstrap の構成物の module（<ユースケース>_<env>）か
+// を返す。
+func memberModule(addr string, d Decl) (string, bool) {
+	first, rest, _ := strings.Cut(stripIndex(addr), ".")
+	if first != "module" {
+		return "", false
+	}
+	name, _, _ := strings.Cut(rest, ".")
+	for _, u := range d.Usecases {
+		if strings.HasPrefix(name, snake(u)+"_") {
+			return name, true
+		}
+	}
+
+	return name, false
 }

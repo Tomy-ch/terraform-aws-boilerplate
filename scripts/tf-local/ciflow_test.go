@@ -1623,7 +1623,7 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		_, err := ciRunBootstrapClose(load(t, statePath), d, &out)
 		require.NoError(t, err)
 		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n"+
-			"メンバーの bootstrap の構成物の削除 0 件\n", out.String())
+			"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件\n", out.String())
 	})
 
 	t.Run("管理アカウントの plan は、取り込みの行と削除の行と手放す env の行を、この順に出す", func(t *testing.T) {
@@ -1634,7 +1634,7 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		_, err := ciRunBootstrapClose(load(t, statePath), d, &out)
 		require.NoError(t, err)
 		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n"+
-			"メンバーの bootstrap の構成物の削除 0 件\n"+
+			"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件\n"+
 			"log-archive のメンバーの plan は検査 terraform-plan-log-archive で gate に数えられます（env/admin/identity/main.tf）\n", out.String())
 	})
 
@@ -1650,7 +1650,19 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
 		assert.Equal(t, 1, exitCode(err))
 		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n"+
-			"メンバーの bootstrap の構成物の削除 1 件\n", out.String())
+			"メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n", out.String())
+	})
+
+	t.Run("管理アカウントの plan は、removed block が無くても、メンバーの構成物の削除があれば落ちる", func(t *testing.T) {
+		t.Parallel()
+		plan := `{"prior_state": {"values": {"root_module": {"child_modules": [{"resources": [{"address": "module.state_backend_log_archive.module.s3.aws_s3_bucket.this", "mode": "managed"}]}]}}}, ` +
+			`"resource_changes": [{"address": "module.state_backend_log_archive.module.s3.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["delete"]}}]}`
+		statePath, d := closeState(t, "admin-identity", "", plan, nil)
+		require.NoError(t, os.WriteFile(filepath.Join(d.root, "env", "log-archive", "identity", "imports.tf"), []byte("import {\n  to = module.state_backend.module.s3.aws_s3_bucket.this\n  id = \"b\"\n}\n"), 0o600))
+		var out bytes.Buffer
+		_, err := ciRunBootstrapClose(load(t, statePath), d, &out)
+		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
+		assert.Equal(t, 1, exitCode(err))
 	})
 
 	t.Run("管理アカウントの plan の JSON を読めなければ読めない", func(t *testing.T) {
@@ -1667,7 +1679,7 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		got, err := ciRunBootstrapClose(load(t, statePath), d, &out)
 		require.NoError(t, err)
 		assert.Equal(t, "✅ 立ち上げを閉じる順序を満たします（removed block 1 件）", got)
-		assert.Equal(t, "メンバーの bootstrap の構成物の削除 0 件\n"+
+		assert.Equal(t, "メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件\n"+
 			"log-archive のメンバーの plan は検査 terraform-plan-log-archive で gate に数えられます（env/admin/identity/main.tf）\n", out.String())
 	})
 

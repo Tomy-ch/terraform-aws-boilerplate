@@ -205,17 +205,19 @@ func TestCheckMemberDelete(t *testing.T) {
 	}
 
 	for name, c := range map[string]struct{ addr, actions string }{
-		"メンバーの構成物の削除は落ちる":                    {"module.state_backend_sandbox.module.s3.aws_s3_bucket.this", `["delete"]`},
-		"メンバーの構成物の置換は削除を含むので落ちる":             {"module.state_backend_dev.module.kms.aws_kms_key.this", `["create", "delete"]`},
-		"for_each の instance の削除も落ちる":        {`module.deployment_identity_log_archive.module.github_oidc.aws_iam_role.this["plan"]`, `["delete"]`},
-		"identity root を持たないメンバーの構成物の削除も落ちる": {"module.state_backend_stg.module.s3.aws_s3_bucket.this", `["delete"]`},
+		"メンバーの構成物の削除は落ちる":                      {"module.state_backend_sandbox.module.s3.aws_s3_bucket.this", `["delete"]`},
+		"メンバーの構成物の置換は削除を含むので落ちる":               {"module.state_backend_dev.module.kms.aws_kms_key.this", `["create", "delete"]`},
+		"for_each の instance の削除も落ちる":          {`module.deployment_identity_log_archive.module.github_oidc.aws_iam_role.this["plan"]`, `["delete"]`},
+		"identity root を持たないメンバーの構成物の削除も落ちる":   {"module.state_backend_stg.module.s3.aws_s3_bucket.this", `["delete"]`},
+		"削除が先の置換も落ちる":                          {"module.state_backend_dev.module.kms.aws_kms_key.this", `["delete", "create"]`},
+		"module の for_each の instance の削除も落ちる": {`module.state_backend_dev["a.b"].aws_s3_bucket.this`, `["delete"]`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			lines, err := CheckMemberDelete(plan(c.addr, c.actions), decl)
 			require.ErrorIs(t, err, ErrMemberDelete)
 			assert.Contains(t, err.Error(), c.addr)
-			assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 1 件"}, lines)
+			assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件"}, lines)
 		})
 	}
 
@@ -230,7 +232,7 @@ func TestCheckMemberDelete(t *testing.T) {
 			t.Parallel()
 			lines, err := CheckMemberDelete(plan(c.addr, c.actions), decl)
 			require.NoError(t, err)
-			assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件"}, lines)
+			assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件"}, lines)
 		})
 	}
 
@@ -239,7 +241,7 @@ func TestCheckMemberDelete(t *testing.T) {
 		raw := []byte(`{"resource_changes": [{"address": "module.state_backend_dev.data.aws_region.this", "mode": "data", "change": {"actions": ["delete"]}}]}`)
 		lines, err := CheckMemberDelete(raw, decl)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件"}, lines)
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件"}, lines)
 	})
 
 	t.Run("削除が2件なら address を並べて数える", func(t *testing.T) {
@@ -250,7 +252,53 @@ func TestCheckMemberDelete(t *testing.T) {
 		lines, err := CheckMemberDelete(raw, decl)
 		require.ErrorIs(t, err, ErrMemberDelete)
 		assert.Contains(t, err.Error(), "module.deployment_identity_dev.aws_iam_role.this・module.state_backend_stg.aws_s3_bucket.this")
-		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 2 件"}, lines)
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 2 件、その module の外への移動 0 件"}, lines)
+	})
+
+	moved := func(from, to string) []byte {
+		return []byte(`{"prior_state": {"values": {"root_module": {"resources": [{"address": ` + strconv.Quote(from) + `, "mode": "managed"}]}}}, ` +
+			`"resource_changes": [{"address": ` + strconv.Quote(to) + `, "previous_address": ` + strconv.Quote(from) + `, "mode": "managed", "change": {"actions": ["no-op"]}}]}`)
+	}
+
+	t.Run("メンバーの構成物を module の外へ移せば、後の削除を見逃すので落ちる", func(t *testing.T) {
+		t.Parallel()
+		lines, err := CheckMemberDelete(moved("module.state_backend_dev.aws_s3_bucket.this", "module.sbd.aws_s3_bucket.this"), decl)
+		require.ErrorIs(t, err, ErrMemberDelete)
+		assert.Contains(t, err.Error(), "module.state_backend_dev.aws_s3_bucket.this → module.sbd.aws_s3_bucket.this")
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 1 件"}, lines)
+	})
+
+	t.Run("メンバーの構成物を別のメンバーの module へ移しても落ちる", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckMemberDelete(moved("module.state_backend_dev.aws_s3_bucket.this", "module.state_backend_stg.aws_s3_bucket.this"), decl)
+		require.ErrorIs(t, err, ErrMemberDelete)
+	})
+
+	t.Run("同じ module の中の移動は通る", func(t *testing.T) {
+		t.Parallel()
+		lines, err := CheckMemberDelete(moved(`module.state_backend_dev.aws_s3_bucket.this`, `module.state_backend_dev.aws_s3_bucket.that`), decl)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件"}, lines)
+	})
+
+	t.Run("メンバーでない module からの移動はこの判定の外", func(t *testing.T) {
+		t.Parallel()
+		lines, err := CheckMemberDelete(moved("module.old.aws_s3_bucket.this", "module.new.aws_s3_bucket.this"), decl)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件"}, lines)
+	})
+
+	t.Run("空の resource_changes は0件で通る", func(t *testing.T) {
+		t.Parallel()
+		lines, err := CheckMemberDelete([]byte(`{"resource_changes": []}`), decl)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 0 件"}, lines)
+	})
+
+	t.Run("resource_changes が無ければ読めない", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckMemberDelete([]byte(`{}`), decl)
+		require.ErrorIs(t, err, ErrInput)
 	})
 
 	t.Run("plan の JSON を読めなければ読めない", func(t *testing.T) {
@@ -264,6 +312,28 @@ func TestCheckMemberDelete(t *testing.T) {
 		_, err := CheckMemberDelete([]byte(`{"resource_changes": [{"address": "module.state_backend_dev.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["delete"]}}]}`), decl)
 		require.ErrorIs(t, err, ErrInput)
 	})
+}
+
+func Test_memberModule(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		addr, want string
+		member     bool
+	}{
+		"メンバーの module の名前を返す":           {"module.state_backend_dev.module.s3.aws_s3_bucket.this", "state_backend_dev", true},
+		"module の添字を外して名前を返す":           {`module.deployment_identity_log_archive["a.b"].aws_iam_role.this`, "deployment_identity_log_archive", true},
+		"管理アカウント自身の module はメンバーでない":    {"module.state_backend.aws_s3_bucket.this", "state_backend", false},
+		"bootstrap でない module はメンバーでない": {"module.organization_baseline.aws_s3_bucket.this", "organization_baseline", false},
+		"module の外の resource は名前を持たない":  {"aws_s3_bucket.state_backend_dev", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, member := memberModule(c.addr, decl)
+			assert.Equal(t, c.want, got)
+			assert.Equal(t, c.member, member)
+		})
+	}
 }
 
 func Test_parsePlan(t *testing.T) {
