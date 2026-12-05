@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -478,11 +479,21 @@ func Test_job_checkLockVersions(t *testing.T) {
 		require.ErrorIs(t, res, errNG)
 	})
 
-	t.Run("読めない応答は errResponse", func(t *testing.T) {
+	for name, raw := range map[string]string{"Key の無い版": `{"Versions":[{"Key":""}]}`, "空の stdout（在るはずの版を空と読まない）": ""} {
+		t.Run(name+"は errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err, _ := check(t, map[string]result{listKey: {out: raw}})
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
+
+	t.Run("aws を起動できなければ errAWS で、NG にしない", func(t *testing.T) {
 		t.Parallel()
 
-		_, err, _ := check(t, map[string]result{listKey: {out: `{"Versions":[{"Key":""}]}`}})
-		require.ErrorIs(t, err, errResponse)
+		_, err, res := check(t, map[string]result{listKey: {err: errAWS}})
+		require.ErrorIs(t, err, errAWS)
+		require.NoError(t, res)
 	})
 }
 
@@ -562,6 +573,23 @@ func Test_job_multipart(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, out, "❌ 途中で失敗した multipart の upload を中断できない")
 	})
+
+	for name, edit := range map[string]func(r map[string]result){
+		"作成":       func(r map[string]result) { r[k("create-multipart-upload")] = result{err: errAWS} },
+		"part の送信": func(r map[string]result) { r[k("upload-part")] = result{err: errAWS} },
+		"完了":       func(r map[string]result) { r[k("complete-multipart-upload")] = result{err: errAWS} },
+		"中断": func(r map[string]result) {
+			r[k("upload-part")] = s3Denied("UploadPart", "s3:PutObject")
+			r[k("abort-multipart-upload")] = result{err: errAWS}
+		},
+	} {
+		t.Run(name+"で aws を起動できなければ errAWS", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err, _ := check(t, edit)
+			require.ErrorIs(t, err, errAWS)
+		})
+	}
 
 	for name, edit := range map[string]func(r map[string]result){
 		"UploadId の無い作成の応答":   func(r map[string]result) { r[k("create-multipart-upload")] = result{out: `{}`} },
@@ -713,6 +741,27 @@ func Test_job_deny(t *testing.T) {
 		})
 	}
 
+	for name, k := range map[string]string{
+		"この run の鍵の状態の読み取り": "kms describe-key " + ownKey,
+		"常駐の鍵への要求":          "kms untag-resource " + residentKey,
+		"この run の鍵への対照":     "kms untag-resource " + ownKey,
+		"常駐の Bucket の読み取り":  "s3api get-bucket-tagging " + residentBucket,
+		"常駐の role の読み取り":    "iam get-role tabp-sandbox-ci-plan",
+	} {
+		t.Run(name+"で aws を起動できなければ errAWS で、後の要求を打たない", func(t *testing.T) {
+			t.Parallel()
+
+			r := denyResponses(t)
+			r[k] = result{err: errAWS}
+			h := newHarness(t, r).withRecord(t, testRecord())
+
+			_, err, res := runJob(t, h, denyOpts(), (*job).deny)
+			require.ErrorIs(t, err, errAWS)
+			require.NoError(t, res)
+			assert.Contains(t, h.aws.calls[len(h.aws.calls)-1], strings.Fields(k)[1])
+		})
+	}
+
 	t.Run("記録が無ければ aws を起動せず errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
@@ -778,7 +827,7 @@ func Test_parseVersions(t *testing.T) {
 	t.Run("版と delete marker を分けて返す", func(t *testing.T) {
 		t.Parallel()
 
-		v, m, err := parseVersions([]byte(`{"Versions":[{"Key":"a","VersionId":"1"}],"DeleteMarkers":[{"Key":"b","VersionId":"2"}]}`))
+		v, m, err := parseVersions([]byte(`{"Versions":[{"Key":"a","VersionId":"1"}],"DeleteMarkers":[{"Key":"b","VersionId":"2"}]}`), false)
 		require.NoError(t, err)
 		assert.Equal(t, []objectVersion{{"a", "1"}}, v)
 		assert.Equal(t, []objectVersion{{"b", "2"}}, m)
@@ -787,7 +836,7 @@ func Test_parseVersions(t *testing.T) {
 	t.Run("欄が無ければ空", func(t *testing.T) {
 		t.Parallel()
 
-		v, m, err := parseVersions([]byte(`{"RequestCharged":null}`))
+		v, m, err := parseVersions([]byte(`{"RequestCharged":null}`), false)
 		require.NoError(t, err)
 		assert.Empty(t, v)
 		assert.Empty(t, m)
@@ -797,13 +846,20 @@ func Test_parseVersions(t *testing.T) {
 		"空の stdout":    ``,
 		"空白だけの stdout": " \n",
 	} {
-		t.Run(name+"は空", func(t *testing.T) {
+		t.Run(name+"は、allowEmpty なら空", func(t *testing.T) {
 			t.Parallel()
 
-			v, m, err := parseVersions([]byte(raw))
+			v, m, err := parseVersions([]byte(raw), true)
 			require.NoError(t, err)
 			assert.Empty(t, v)
 			assert.Empty(t, m)
+		})
+
+		t.Run(name+"は、allowEmpty でなければ errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := parseVersions([]byte(raw), false)
+			require.ErrorIs(t, err, errResponse)
 		})
 	}
 
@@ -815,7 +871,7 @@ func Test_parseVersions(t *testing.T) {
 		t.Run(name+"は errResponse", func(t *testing.T) {
 			t.Parallel()
 
-			_, _, err := parseVersions([]byte(raw))
+			_, _, err := parseVersions([]byte(raw), true)
 			require.ErrorIs(t, err, errResponse)
 		})
 	}
@@ -953,26 +1009,47 @@ func Test_job_emptyBucket(t *testing.T) {
 		}, h.aws.calls)
 	})
 
-	t.Run("1000件ごとに delete-objects を分ける", func(t *testing.T) {
-		t.Parallel()
+	deleted := func(n int) result {
+		return result{out: `{"Deleted":[` + strings.TrimSuffix(strings.Repeat(`{},`, n), ",") + `]}`}
+	}
 
-		var versions []objectVersion
-		for i := range 1001 {
-			versions = append(versions, objectVersion{"k", "v" + strings.Repeat("1", i%3+1)})
-		}
+	for name, c := range map[string]struct {
+		n     int
+		sizes []int
+	}{
+		"ちょうど1000件は1回の delete-objects": {1000, []int{1000}},
+		"1001件は1000件と1件の2回に分ける":        {1001, []int{1000, 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		h := newHarness(t, nil)
-		emptied(t, h, stateBucket, versionList(t, versions, nil), result{out: `{}`})
-		h.aws.queue["s3api delete-objects "+stateBucket] = []result{
-			{out: `{"Deleted":[` + strings.TrimSuffix(strings.Repeat(`{},`, 1000), ",") + `]}`},
-			{out: `{"Deleted":[{}]}`},
-		}
+			var versions []objectVersion
+			for i := range c.n {
+				versions = append(versions, objectVersion{"k", "v" + strings.Repeat("1", i%3+1)})
+			}
 
-		out, err, res := empty(t, h)
-		require.NoError(t, err)
-		require.NoError(t, res)
-		assert.Contains(t, out, "count=1001")
-	})
+			h := newHarness(t, nil)
+			emptied(t, h, stateBucket, versionList(t, versions, nil), result{out: `{}`})
+
+			for _, size := range c.sizes {
+				h.aws.queue["s3api delete-objects "+stateBucket] = append(h.aws.queue["s3api delete-objects "+stateBucket], deleted(size))
+			}
+
+			out, err, res := empty(t, h)
+			require.NoError(t, err)
+			require.NoError(t, res)
+			assert.Contains(t, out, "count="+strconv.Itoa(c.n))
+
+			var got []int
+			for _, call := range h.aws.calls {
+				if strings.Contains(call, "delete-objects") {
+					got = append(got, strings.Count(call, `"VersionId"`))
+				}
+			}
+
+			assert.Equal(t, c.sizes, got)
+		})
+	}
 
 	t.Run("Bucket が既に無ければ、何も消さずに通す", func(t *testing.T) {
 		t.Parallel()
@@ -1029,6 +1106,28 @@ func Test_job_emptyBucket(t *testing.T) {
 
 		_, err, _ := empty(t, h)
 		require.ErrorIs(t, err, errResponse)
+	})
+
+	t.Run("列挙で aws を起動できなければ errAWS で、消さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]result{"s3api list-object-versions " + stateBucket: {err: errAWS}})
+
+		_, err, res := empty(t, h)
+		require.ErrorIs(t, err, errAWS)
+		require.NoError(t, res)
+		assert.Len(t, h.aws.calls, 1)
+	})
+
+	t.Run("読み直しで aws を起動できなければ errAWS", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		emptied(t, h, stateBucket, result{out: `{}`}, result{err: errAWS})
+
+		_, err, res := empty(t, h)
+		require.ErrorIs(t, err, errAWS)
+		require.NoError(t, res)
 	})
 }
 
@@ -1124,6 +1223,38 @@ func Test_job_abortUploads(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.ErrorIs(t, res, errNG)
+	})
+
+	t.Run("1つ目の中断が拒まれても、2つ目の中断を打ち、NG", func(t *testing.T) {
+		t.Parallel()
+
+		h, _, err, res := abort(t, map[string]result{
+			listKey: {out: `{"Uploads":[{"Key":"k1","UploadId":"u1"},{"Key":"k2","UploadId":"u2"}]}`},
+			"s3api abort-multipart-upload " + stateBucket + " k1": s3Denied("AbortMultipartUpload", "s3:AbortMultipartUpload"),
+			"s3api abort-multipart-upload " + stateBucket + " k2": {out: ``},
+		})
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Len(t, h.aws.calls, 3)
+		assert.Contains(t, h.aws.calls[2], "--key k2 --upload-id u2")
+	})
+
+	t.Run("列挙で aws を起動できなければ errAWS で、NG にしない", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err, res := abort(t, map[string]result{listKey: {err: errAWS}})
+		require.ErrorIs(t, err, errAWS)
+		require.NoError(t, res)
+	})
+
+	t.Run("中断で aws を起動できなければ errAWS", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err, _ := abort(t, map[string]result{
+			listKey: {out: `{"Uploads":[{"Key":"k","UploadId":"u"}]}`},
+			"s3api abort-multipart-upload " + stateBucket + " k": {err: errAWS},
+		})
+		require.ErrorIs(t, err, errAWS)
 	})
 
 	t.Run("列挙が拒まれれば NG", func(t *testing.T) {

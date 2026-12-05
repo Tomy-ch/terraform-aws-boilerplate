@@ -97,14 +97,16 @@ func listDirs(s scan) ([]target, error) {
 	return targets, nil
 }
 
-// requireDirs は listDirs の結果が0件なら errNoTargets にします。root を全部飛ばした結果の0件も同じです。
+// requireDirs は listDirs の結果に検証の fixture でないディレクトリが1件も無ければ errNoTargets にします。root を
+// 全部飛ばした結果の0件と、fixture だけが見つかった結果も同じです —— fixture は root でも module でもないので、それだけを
+// 検査しても、走査が本来の対象を失ったことと合格が区別できない。
 func requireDirs(s scan) ([]target, error) {
 	targets, err := listDirs(s)
 	if err != nil {
 		return nil, err
 	}
-	if len(targets) == 0 {
-		return nil, xerrors.Wrapf(errNoTargets, "Terraform の対象ディレクトリが0件です（走査: %s）", strings.Join(s.roots, " "))
+	if !slices.ContainsFunc(targets, func(t target) bool { return !isFixture(t.rel) }) {
+		return nil, xerrors.Wrapf(errNoTargets, "Terraform の対象ディレクトリが0件です（検証の fixture を除く。走査: %s）", strings.Join(s.roots, " "))
 	}
 
 	return targets, nil

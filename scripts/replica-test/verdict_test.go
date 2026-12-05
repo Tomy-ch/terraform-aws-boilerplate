@@ -40,16 +40,25 @@ func Test_options_step(t *testing.T) {
 		})
 	}
 
-	t.Run("make が起動するどの段も steps に在る", func(t *testing.T) {
+	t.Run("modeFlags の段の入口が結果を置く段と steps が過不足なく一致する", func(t *testing.T) {
 		t.Parallel()
 
-		for _, mode := range []string{"apply", "present", "drift", "backend-write", "e2e", "deny", "empty-versions", "residue"} {
-			assert.Contains(t, steps, options{mode: mode}.step())
+		var got []string
+
+		for mode := range modeFlags {
+			switch {
+			case options{mode: mode}.step() == "":
+				continue
+			case mode == "destroy":
+				for _, expect := range []string{expectNotEmpty, expectClean} {
+					got = append(got, options{mode: mode, expect: expect}.step())
+				}
+			default:
+				got = append(got, options{mode: mode}.step())
+			}
 		}
 
-		for _, expect := range []string{expectNotEmpty, expectClean} {
-			assert.Contains(t, steps, options{mode: "destroy", expect: expect}.step())
-		}
+		assert.ElementsMatch(t, steps, got)
 	})
 }
 
@@ -66,39 +75,17 @@ func Test_writeResult(t *testing.T) {
 		assert.Equal(t, []string{filepath.Join(work, resultsDir)}, h.fs.dirs)
 	})
 
-	t.Run("apply は、前の run の結果をほかの段から消し、判定できないで置き直す", func(t *testing.T) {
+	t.Run("apply も、ほかの段の結果を変えない", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
-		for _, s := range steps {
-			h.fs.files[resultPath(s)] = []byte("0\n")
-		}
+		allResults(h, "0")
 
-		require.NoError(t, writeResult(h.d, work, "apply", 0))
-		assert.Equal(t, "0\n", string(h.fs.files[resultPath("apply")]))
+		require.NoError(t, writeResult(h.d, work, "apply", 1))
 
 		for _, s := range steps[1:] {
-			assert.Equal(t, "2\n", string(h.fs.files[resultPath(s)]), s)
+			assert.Equal(t, "0\n", string(h.fs.files[resultPath(s)]), s)
 		}
-	})
-
-	t.Run("apply でない段は、ほかの段の結果を変えない", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.files[resultPath("present")] = []byte("0\n")
-
-		require.NoError(t, writeResult(h.d, work, "e2e", 1))
-		assert.Equal(t, "0\n", string(h.fs.files[resultPath("present")]))
-	})
-
-	t.Run("apply がほかの段を置き直せなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failWrite[resultPath("residue")] = true
-
-		require.ErrorIs(t, writeResult(h.d, work, "apply", 0), errPrecondition)
 	})
 
 	t.Run("置き場を作れなければ errPrecondition", func(t *testing.T) {
@@ -117,6 +104,32 @@ func Test_writeResult(t *testing.T) {
 		h.fs.failWrite[resultPath("e2e")] = true
 
 		require.ErrorIs(t, writeResult(h.d, work, "e2e", 0), errPrecondition)
+	})
+}
+
+func Test_resetResults(t *testing.T) {
+	t.Parallel()
+
+	t.Run("前の run の結果を、すべての段で2に置き直す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		allResults(h, "0")
+
+		require.NoError(t, resetResults(h.d, work))
+
+		for _, s := range steps {
+			assert.Equal(t, "2\n", string(h.fs.files[resultPath(s)]), s)
+		}
+	})
+
+	t.Run("1つでも置き直せなければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.failWrite[resultPath("residue")] = true
+
+		require.ErrorIs(t, resetResults(h.d, work), errPrecondition)
 	})
 }
 
@@ -173,6 +186,33 @@ func Test_verdict(t *testing.T) {
 
 		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ destroy-clean: 結果が無い（2 と読む）\n")
+	})
+
+	t.Run("段の名前でない結果が置き場に在れば、すべての段が0でも2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		allResults(h, "0")
+		h.fs.files[resultPath("destroy")] = []byte("0\n")
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		assert.Contains(t, out.String(), "❌ 段の名前でない結果が 1 個在る（2 と読む）\n")
+		assertPublic(t, out.String())
+	})
+
+	t.Run("置き場を読めなければ、すべての段が0でも2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		allResults(h, "0")
+		h.fs.failRead[filepath.Join(work, resultsDir)] = true
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		assert.Contains(t, out.String(), "❌ 段の結果の置き場を読めない（2 と読む）\n")
 	})
 
 	t.Run("結果が1つも無ければ2", func(t *testing.T) {

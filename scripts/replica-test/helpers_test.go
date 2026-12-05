@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,6 +113,11 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 		return nil, errAWS
 	}
 
+	var ae *awsError
+	if errors.As(r.err, &ae) {
+		return nil, &awsError{call: strings.Join(args[:2], " "), fields: ae.fields}
+	}
+
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -119,11 +125,12 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 	return []byte(r.out), nil
 }
 
-// cliFailure は、aws CLI が stderr に stderr を書いて失敗したときの、hostAWS と同じ形の応答。
+// cliFailure は、aws CLI が stderr に stderr を書いて失敗したときの応答。call は fakeAWS が hostAWS と同じく呼び出しの
+// 最初の2語で埋める。
 func cliFailure(stderr string) result {
 	fields, _ := publicdiag.CLI(stderr)
 
-	return result{err: &awsError{call: "s3api put-object", fields: fields}}
+	return result{err: &awsError{fields: fields}}
 }
 
 // explicitDenyStderr は、operation が action の明示の Deny（policy の種類は kind）で拒まれた aws CLI の stderr。
@@ -196,6 +203,40 @@ func (f *fakeFS) readFile(path string) ([]byte, error) {
 	return b, nil
 }
 
+// readDir は、files のうち path の直下に在るものを名前の順に返す。1つも無ければ os.ErrNotExist にする。
+func (f *fakeFS) readDir(path string) ([]os.DirEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failRead[path] {
+		return nil, os.ErrPermission
+	}
+
+	var entries []os.DirEntry
+
+	for p := range f.files {
+		if filepath.Dir(p) == path {
+			entries = append(entries, fakeDirEntry(filepath.Base(p)))
+		}
+	}
+
+	if len(entries) == 0 {
+		return nil, os.ErrNotExist
+	}
+
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+
+	return entries, nil
+}
+
+// fakeDirEntry は、名前だけを持つ通常のファイルの os.DirEntry。
+type fakeDirEntry string
+
+func (e fakeDirEntry) Name() string             { return string(e) }
+func (fakeDirEntry) IsDir() bool                { return false }
+func (fakeDirEntry) Type() os.FileMode          { return 0 }
+func (fakeDirEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
+
 func (f *fakeFS) writeFile(path string, data []byte, perm os.FileMode) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -241,7 +282,7 @@ func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *har
 	}
 	h.d = deps{
 		aws: h.aws.aws, terraform: h.tf.terraform, now: func() time.Time { return now },
-		readFile: h.fs.readFile, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll,
+		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll,
 		getenv: func(string) string { return "" },
 	}
 

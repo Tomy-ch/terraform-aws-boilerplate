@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -377,7 +376,7 @@ func ciAssumeDenied(args []string, d deps, stdout io.Writer) (string, error) {
 	if *project == "" || *base == "" || *workParent == "" || fs.NArg() > 0 {
 		return "", errUsage
 	}
-	roles := cientry.DeniedRoles(*env)
+	roles := d.deniedRoles(*env)
 	if len(roles) == 0 {
 		// 確かめる role が無いまま成功すれば、拒否の確認が外れたことと区別できない。
 		return "", xerrors.Wrap(errUsage, "拒否を確かめる role が登録簿に1つもありません")

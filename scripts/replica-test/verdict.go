@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -34,21 +36,22 @@ func (o options) step() string {
 	return o.mode
 }
 
+// resetResults は、steps のすべての段の結果を2（判定できない）で置き直します。
+func resetResults(d deps, work string) error {
+	for _, s := range steps {
+		if err := writeResult(d, work, s, 2); err != nil {
+			return xerrors.Wrap(errPrecondition, "段の結果を置き直せません")
+		}
+	}
+
+	return nil
+}
+
 // writeResult は、段の終了コードを作業ディレクトリの results/<段> へ書きます。
 func writeResult(d deps, work, step string, code int) error {
 	dir := filepath.Join(work, resultsDir)
 	if err := d.mkdirAll(dir, 0o700); err != nil {
 		return xerrors.Wrap(errPrecondition, "段の結果の置き場を作れません")
-	}
-
-	// apply は run の最初の段なので、ほかの段の結果を「判定できない」で置き直す。使い回した作業ディレクトリに前の run の
-	// 結果が残っていても、この run で起動しなかった段を verdict が通さない。
-	if step == steps[0] {
-		for _, s := range steps[1:] {
-			if err := d.writeFile(filepath.Join(dir, s), []byte(strconv.Itoa(2)+"\n"), 0o600); err != nil {
-				return xerrors.Wrap(errPrecondition, "段の結果を置き直せません")
-			}
-		}
 	}
 
 	if err := d.writeFile(filepath.Join(dir, step), []byte(strconv.Itoa(code)+"\n"), 0o600); err != nil {
@@ -59,9 +62,23 @@ func writeResult(d deps, work, step string, code int) error {
 }
 
 // verdict は、steps のすべての段の結果を読み、段ごとの行を出し、最も悪い終了コードに当たる error を返します。結果が
-// 無いか 0・1・2 でない段は2（判定できない）と読む。
+// 無いか 0・1・2 でない段は2（判定できない）と読む。置き場を読めないか、段の名前でない結果が置き場に在れば2と読む
+// （steps と書き手の段の名前がずれたことを、通さない）。
 func verdict(d deps, work string, out io.Writer) error {
 	worst := 0
+
+	entries, err := d.readDir(filepath.Join(work, resultsDir))
+	if err != nil {
+		fmt.Fprintln(out, "❌ 段の結果の置き場を読めない（2 と読む）")
+
+		worst = 2
+	}
+
+	if n := len(slices.DeleteFunc(entries, func(e os.DirEntry) bool { return slices.Contains(steps, e.Name()) })); n > 0 {
+		fmt.Fprintf(out, "❌ 段の名前でない結果が %d 個在る（2 と読む）\n", n)
+
+		worst = 2
+	}
 
 	for _, s := range steps {
 		code := 2

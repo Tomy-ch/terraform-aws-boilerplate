@@ -214,7 +214,7 @@ func (j *job) checkLockVersions(rec record) error {
 		return nil
 	}
 
-	versions, _, err := parseVersions(out)
+	versions, _, err := parseVersions(out, false)
 	if err != nil {
 		return err
 	}
@@ -393,11 +393,17 @@ type objectVersion struct {
 	VersionID string `json:"VersionId"`
 }
 
-// parseVersions は、list-object-versions の応答の版と delete marker を返します。空の stdout と欄の無い応答は空とし
-// （aws は該当の無い応答を何も出さずに終えうる）、Key か VersionId の無い要素は errResponse にする。
-func parseVersions(raw []byte) ([]objectVersion, []objectVersion, error) {
+// parseVersions は、list-object-versions の応答の版と delete marker を返します。欄の無い応答は空とし、Key か VersionId
+// の無い要素は errResponse にする。空の stdout は、allowEmpty なら空とし、そうでなければ errResponse にする。aws が
+// 該当の無い列挙を何も出さずに終えるかは確かめていないので、空を許すのは、空になりうる Bucket を消す側の列挙
+// （emptyBucket）に限り、在るはずの版を読む側（checkLockVersions）は読めない応答として落とす。
+func parseVersions(raw []byte, allowEmpty bool) ([]objectVersion, []objectVersion, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, nil, nil
+		if allowEmpty {
+			return nil, nil, nil
+		}
+
+		return nil, nil, xerrors.Wrap(errResponse, "s3api list-object-versions: 空の応答")
 	}
 
 	var body struct {
@@ -474,7 +480,7 @@ func (j *job) emptyBucket(b string) error {
 		return nil
 	}
 
-	versions, markers, err := parseVersions(out)
+	versions, markers, err := parseVersions(out, true)
 	if err != nil {
 		return err
 	}
@@ -502,7 +508,7 @@ func (j *job) emptyBucket(b string) error {
 		return nil
 	}
 
-	versions, markers, err = parseVersions(out)
+	versions, markers, err = parseVersions(out, true)
 	if err != nil {
 		return err
 	}
@@ -560,7 +566,7 @@ func (j *job) deleteVersions(b string, batch []objectVersion) error {
 }
 
 // abortUploads は、Bucket の途中の multipart の upload を中断します（残ると Bucket を消せない）。列挙の空の stdout は、
-// upload が無いと読む（aws は該当の無い応答を何も出さずに終えうる）。
+// emptyBucket の列挙と同じく upload が無いと読む（parseVersions の allowEmpty）。
 func (j *job) abortUploads(b string) error {
 	out, ae, err := try(j.d.aws, s3args("list-multipart-uploads", b, j.o.region)...)
 

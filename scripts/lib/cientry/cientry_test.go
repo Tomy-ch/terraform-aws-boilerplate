@@ -1091,6 +1091,11 @@ func Test_checkTargets(t *testing.T) {
 			assert.Equal(t, "plan", got[0].Role)
 		})
 
+		t.Run(".PHONY の ci- で始まらないターゲットは数えない", func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, checkTargets([]string{".PHONY: ci-plan-t-identity ci-aws-credentials plan-t-identity ## x", profile, "ci-plan-t-identity:", "ci-aws-credentials: SHELL := /bin/bash"}, entries()))
+		})
+
 		t.Run("use case の入口には use case の role を埋める", func(t *testing.T) {
 			t.Parallel()
 			test, _ := Lookup(Test)

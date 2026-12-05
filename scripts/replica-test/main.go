@@ -3,7 +3,7 @@
 // 起動する（ADR-0702 決定24）。目的の間の順序は make が持ち、前の目的が失敗しても後片付けの目的（destroy・
 // empty-versions・destroy・residue）まで呼び、最後に verdict を呼ぶ。
 //
-//	replica-test project -decl <宣言> [-run-id <run の ID>] [-run-attempt <run の試行>]
+//	replica-test project -decl <宣言> -work <作業> [-run-id <run の ID>] [-run-attempt <run の試行>]
 //	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
 //	replica-test present -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
@@ -15,8 +15,10 @@
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test verdict -work <作業>
 //
-// project は複製の project（`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。-run-id と -run-attempt を
-// 省くと GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。apply は fixture を作業ディレクトリの local の state で apply し、
+// project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
+// （`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。使い回した作業ディレクトリに前の run の結果が残っていても、
+// この run で結果を書かなかった段を verdict が通さない。-run-id と -run-attempt を省くと GITHUB_RUN_ID と
+// GITHUB_RUN_ATTEMPT を読む。apply は fixture を作業ディレクトリの local の state で apply し、
 // `terraform output` から記録（作業ディレクトリの record.json）を書く。後の目的は記録を読み、記録が無ければ（apply が
 // 失敗した）、確かめる目的は何も起動せずに2で終え、後片付けの目的は -run から導ける範囲で続け、そのことを出す。
 //
@@ -27,7 +29,7 @@
 // べき要求が通った・差分がある・destroy が期待と違う理由で止まった）、2 が判定できない（引数の誤り、記録が無い、
 // terraform と aws を起動できないか要求が失敗した、読めない応答と宣言）。project と verdict のほかの入口は、-work を
 // 読めたら終了コードを作業ディレクトリの results/<段>（destroy は destroy-<-expect>）へ書く。verdict はすべての段の
-// 結果を読み、結果の無い段を2と読み、最も悪い値で終える。
+// 結果を読み、結果の無い段と、段の名前でない結果が置き場に在ることを2と読み、最も悪い値で終える。
 package main
 
 import (
@@ -61,7 +63,7 @@ var (
 
 // modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
 var modeFlags = map[string][]string{
-	"project":        {"decl", "run-id", "run-attempt"},
+	"project":        {"decl", "work", "run-id", "run-attempt"},
 	"apply":          {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
 	"present":        {"decl", "region", "run", "work"},
 	"drift":          {"decl", "region", "run", "work", "fixture", "role-arn"},
@@ -92,6 +94,7 @@ type deps struct {
 	terraform terraformFunc
 	now       func() time.Time
 	readFile  func(string) ([]byte, error)
+	readDir   func(string) ([]os.DirEntry, error)
 	writeFile func(string, []byte, os.FileMode) error
 	mkdirAll  func(string, os.FileMode) error
 	getenv    func(string) string
@@ -115,12 +118,12 @@ type options struct {
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
 		aws: hostAWS("aws"), terraform: hostTerraform("terraform"), now: time.Now,
-		readFile: os.ReadFile, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, getenv: os.Getenv,
+		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, getenv: os.Getenv,
 	}))
 }
 
 // execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。段の入口は、
-// 引数を読めたら終了コードを作業ディレクトリへ書き、書けなければ2で終える。
+// 引数を読めたら終了コードを作業ディレクトリへ書き、書けなければ2で終える。出力を書けなければ、段の結果も2にする。
 func execute(args []string, stdout io.Writer, d deps) int {
 	var out bytes.Buffer
 
@@ -143,16 +146,16 @@ func execute(args []string, stdout io.Writer, d deps) int {
 		code = 2
 	}
 
+	if _, werr := io.WriteString(stdout, out.String()); werr != nil {
+		code = 2
+	}
+
 	if step := o.step(); step != "" {
 		if werr := writeResult(d, o.work, step, code); werr != nil {
-			fmt.Fprintln(&out, werr)
+			fmt.Fprintln(stdout, werr)
 
 			code = 2
 		}
-	}
-
-	if _, werr := io.WriteString(stdout, out.String()); werr != nil {
-		return 2
 	}
 
 	return code
@@ -276,6 +279,10 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	if o.mode == "project" {
 		name, err := projectName(decl, o.runID, o.runAttempt)
 		if err != nil {
+			return o, err
+		}
+
+		if err := resetResults(d, o.work); err != nil {
 			return o, err
 		}
 

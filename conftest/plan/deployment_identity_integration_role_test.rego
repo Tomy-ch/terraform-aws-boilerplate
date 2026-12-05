@@ -64,6 +64,20 @@ replaced(statements, sid, x) := array.concat(without(statements, sid), [x])
 # 宣言は丸ごと差し替える（理由は lib/fixture.rego の inline_declaration）。
 with_decl(d) := object.union(object.remove(data.policy_plan, ["deployment_identity"]), {"deployment_identity": d})
 
+policy_address := policy(valid).address
+
+boundary_address := boundary([blanket_denial]).address
+
+declaration_message := "[PLAN-INTEG-00] data.policy_plan.deployment_identity.integration_role が"
+
+missing_message(a) := sprintf("[PLAN-INTEG-00] env sandbox の instance に、検証の role の宣言の %s がありません", [a])
+
+resource_message(r) := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が", [policy_address, r])
+
+create_role_message := sprintf("[PLAN-INTEG-05] %s: 検証の role の iam:CreateRole の Allow が", [policy_address])
+
+boundary_message := sprintf("[PLAN-INTEG-05] %s: 複製の role の boundary が", [boundary_address])
+
 messages_for(inp) := msgs if {
 	msgs := p.deny with input as inp with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as "sandbox"
 }
@@ -81,10 +95,10 @@ test_pass_absent_outside_its_env if {
 }
 
 test_violation_present_outside_its_env if {
-	every env in [null, "log-archive"] {
-		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as env
-		every a in [role.address, policy(valid).address, boundary([blanket_denial]).address] {
-			fixture.has(sprintf("[PLAN-INTEG-06] %s は env sandbox にだけ置く", [a]), msgs)
+	every c in [[null, "正規の instance（管理アカウントの形）"], ["log-archive", "env log-archive の instance"]] {
+		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as c[0]
+		every a in [role.address, policy_address, boundary_address] {
+			sprintf("[PLAN-INTEG-06] %s は env sandbox にだけ置く検証の role の構成物です。%sには置かないでください", [a, c[1]]) in msgs
 		}
 		not fixture.has("[PLAN-INTEG-01]", msgs)
 	}
@@ -92,40 +106,70 @@ test_violation_present_outside_its_env if {
 
 test_violation_declaration_missing if {
 	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl({"module": "module.deployment_identity."}) with data.plan.lib.instance_env as "sandbox"
-	fixture.has("[PLAN-INTEG-00]", msgs)
+	fixture.has(declaration_message, msgs)
 }
 
 test_violation_declaration_outside_module if {
 	d := object.union(decl, {"integration_role": object.union(decl.integration_role, {"role": "module.other.aws_iam_role.this[\"integration\"]"})})
 	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
-	fixture.has("[PLAN-INTEG-00]", msgs)
+	fixture.has(declaration_message, msgs)
+}
+
+test_violation_declaration_extra_key if {
+	d := object.union(decl, {"integration_role": object.union(decl.integration_role, {"extra": "x"})})
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+	fixture.has(declaration_message, msgs)
+}
+
+test_violation_declaration_env_malformed if {
+	every env in ["Sandbox", "-sandbox", 1] {
+		d := object.union(decl, {"integration_role": object.union(decl.integration_role, {"env": env})})
+		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+		fixture.has(declaration_message, msgs)
+	}
 }
 
 test_violation_role_missing if {
-	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([policy(valid), boundary([blanket_denial])])))
+	missing_message(role.address) in messages_for(fixture.plan([policy(valid), boundary([blanket_denial])]))
 }
 
 test_violation_policy_missing if {
-	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([role, boundary([blanket_denial])])))
+	missing_message(policy_address) in messages_for(fixture.plan([role, boundary([blanket_denial])]))
 }
 
 test_violation_boundary_missing if {
-	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([role, policy(valid)])))
+	missing_message(boundary_address) in messages_for(fixture.plan([role, policy(valid)]))
 }
 
 test_violation_role_arn_unknown if {
 	r := change(role.address, "aws_iam_role", {"name": "tabp-sandbox-ci-integration"})
-	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+	fixture.has(sprintf("[PLAN-INTEG-00] %s の arn が plan で決まっていません", [role.address]), messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+}
+
+test_violation_role_arn_malformed if {
+	every arn in ["tabp-sandbox-ci-integration", "arn:aws:iam::1111:role/tabp-sandbox-ci-integration", "arn:aws:s3:::tabp-sandbox-ci-integration"] {
+		r := change(role.address, "aws_iam_role", {"name": "tabp-sandbox-ci-integration", "arn": arn})
+		fixture.has(sprintf("[PLAN-INTEG-00] %s の arn が IAM の role の ARN の形ではありません", [role.address]), messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+	}
 }
 
 test_violation_role_name_unknown if {
 	r := change(role.address, "aws_iam_role", {"arn": "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"})
-	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+	fixture.has(sprintf("[PLAN-INTEG-00] %s の name が plan で文字列に決まっていません", [role.address]), messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
 }
 
 test_violation_role_name_not_string if {
 	r := change(role.address, "aws_iam_role", {"name": 1, "arn": "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"})
-	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+	fixture.has(sprintf("[PLAN-INTEG-00] %s の name が plan で文字列に決まっていません", [role.address]), messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+}
+
+test_violation_policy_document_empty if {
+	sprintf("[PLAN-INTEG-00] %s の文書が読めないか、文を持ちません", [policy_address]) in messages_for(fixture.plan([role, policy([]), boundary([blanket_denial])]))
+}
+
+test_violation_policy_document_unparseable if {
+	broken := change(policy_address, "aws_iam_role_policy", {"name": "integration", "policy": "{\"Statement\": ["})
+	sprintf("[PLAN-INTEG-00] %s の文書が読めないか、文を持ちません", [policy_address]) in messages_for(fixture.plan([role, broken, boundary([blanket_denial])]))
 }
 
 test_violation_s3_deny_missing if {
@@ -197,50 +241,81 @@ test_violation_key_deny_without_condition if {
 
 test_violation_allow_reaches_resident_bucket if {
 	x := object.union(s3_allow, {"Resource": ["arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"]})
-	fixture.has("[PLAN-INTEG-04]", messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
+	fixture.has(resource_message("arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"), messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
 }
 
 test_violation_allow_wildcard_reaches_resident_bucket if {
 	x := object.union(s3_allow, {"Resource": ["arn:aws:s3:::*-sandbox-tfstate-*"]})
-	fixture.has("[PLAN-INTEG-04]", messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
+	fixture.has(resource_message("arn:aws:s3:::*-sandbox-tfstate-*"), messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
 }
 
 test_violation_allow_reaches_resident_alias if {
 	x := object.union(alias_allow, {"Resource": ["arn:aws:kms:*:111111111111:alias/*"]})
-	fixture.has("[PLAN-INTEG-04]", messages_for(input_with(replaced(valid, "ManageReplicaKeyAliases", x))))
+	fixture.has(resource_message("arn:aws:kms:*:111111111111:alias/*"), messages_for(input_with(replaced(valid, "ManageReplicaKeyAliases", x))))
 }
 
 test_violation_allow_reaches_resident_role if {
 	x := object.union(create_role, {"Resource": "arn:aws:iam::111111111111:role/t*"})
-	fixture.has("[PLAN-INTEG-04]", messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
+	fixture.has(resource_message("arn:aws:iam::111111111111:role/t*"), messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
 }
 
 test_violation_allow_not_arn if {
 	x := object.union(s3_allow, {"Resource": "tabp-*"})
-	fixture.has("[PLAN-INTEG-04]", messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
+	fixture.has(resource_message("tabp-*"), messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
 }
 
 test_violation_allow_not_resource if {
 	x := {"Sid": "ManageReplicaBuckets", "Effect": "Allow", "Action": "s3:ListBucket", "NotResource": "arn:aws:s3:::tabp-*"}
-	fixture.has("[PLAN-INTEG-04]", messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
+	sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow が NotResource を使っています。届く範囲を Resource の pattern で読めません", [policy_address]) in messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x)))
+}
+
+test_violation_allow_not_action if {
+	x := {"Sid": "ManageReplicaBuckets", "Effect": "Allow", "NotAction": "iam:*", "Resource": replica_buckets}
+	sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow が NotAction を使っています。届く範囲を Resource の pattern で読めません", [policy_address]) in messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x)))
+}
+
+test_violation_allow_reaches_resident_policy if {
+	x := {"Sid": "ManageReplicaPolicies", "Effect": "Allow", "Action": "iam:DeletePolicy", "Resource": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary"}
+	fixture.has(resource_message("arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary"), messages_for(input_with(array.concat(valid, [x]))))
+}
+
+# ? は * と違って1文字だけに当たるので、* を持たない pattern の側（may_start_with の2つめ）で読む。
+test_violation_allow_question_mark_reaches_resident_bucket if {
+	x := object.union(s3_allow, {"Resource": ["arn:aws:s3:::t?bp-sandbox-tfstate-111111111111-ap-northeast-1-an"]})
+	fixture.has(resource_message("arn:aws:s3:::t?bp-sandbox-tfstate-111111111111-ap-northeast-1-an"), messages_for(input_with(replaced(valid, "ManageReplicaBuckets", x))))
 }
 
 test_violation_boundary_allows if {
 	inp := fixture.plan([role, policy(valid), boundary([{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}])])
-	fixture.has("[PLAN-INTEG-05]", messages_for(inp))
+	fixture.has(boundary_message, messages_for(inp))
+}
+
+test_violation_boundary_allow_mixed_with_blanket_deny if {
+	inp := fixture.plan([role, policy(valid), boundary([blanket_denial, {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}])])
+	fixture.has(boundary_message, messages_for(inp))
+}
+
+test_violation_boundary_empty_statements if {
+	fixture.has(boundary_message, messages_for(fixture.plan([role, policy(valid), boundary([])])))
 }
 
 test_violation_boundary_conditioned if {
 	inp := fixture.plan([role, policy(valid), boundary([object.union(blanket_denial, {"Condition": {"Bool": {"aws:MultiFactorAuthPresent": "false"}}})])])
-	fixture.has("[PLAN-INTEG-05]", messages_for(inp))
+	fixture.has(boundary_message, messages_for(inp))
 }
 
 test_violation_create_role_unbounded if {
 	x := object.remove(create_role, ["Condition"])
-	fixture.has("[PLAN-INTEG-05]", messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
+	fixture.has(create_role_message, messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
+}
+
+# boundary の ARN が plan で決まらなければ、iam:CreateRole の Allow を限る値を確かめられない。
+test_violation_create_role_boundary_arn_unknown if {
+	b := change(boundary_address, "aws_iam_policy", {"name": "tabp-sandbox-ci-integration-boundary", "policy": json.marshal({"Statement": [blanket_denial]})})
+	fixture.has(create_role_message, messages_for(fixture.plan([role, policy(valid), b])))
 }
 
 test_violation_create_role_other_boundary if {
 	x := object.union(create_role, {"Condition": {"StringEquals": {"iam:PermissionsBoundary": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"}}})
-	fixture.has("[PLAN-INTEG-05]", messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
+	fixture.has(create_role_message, messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
 }

@@ -17,7 +17,7 @@
 // 対象のディレクトリは、走査の root の下の `.tf` を持つディレクトリで、段に `.terraform` を持つものと、検証の
 // fixture（usecases/<x>/tests/integration/<名前>、ADR-0102 決定12）でなく段に `tests` を持つものを除きます（tests の
 // 下の setup module は親の terraform test が読む）。fixture は root ではなく、lock は root でないディレクトリと同じく
-// 正本から写して追跡しません。宣言した root が1つでも無いときと、対象が
+// 正本から写して追跡しません。宣言した root が1つでも無いときと、fixture を除いた対象が
 // 0件のときは成功させません（ADR-0702 決定13）。-allow-missing-roots を渡したときだけ、無い root を名指して
 // 飛ばします（root の一部だけを持つ canary の fixture のため）。terraform と TFLint には AWS_ で始まる環境変数を渡さず、
 // 資格情報を持つ手元でも、持たない CI と同じ条件で走らせます（ADR-0401 決定6）。

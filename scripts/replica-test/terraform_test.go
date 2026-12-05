@@ -118,9 +118,10 @@ func Test_tfErrors(t *testing.T) {
 	})
 
 	for name, out := range map[string]string{
-		"JSON でない行":     "Error: x",
-		"type の無い行":     `{"diagnostic":{"severity":"error"}}`,
-		"途中の JSON でない行": diagLine(t, "s", "", "") + "\npanic: x",
+		"JSON でない行":             "Error: x",
+		"type の無い行":             `{"diagnostic":{"severity":"error"}}`,
+		"途中の JSON でない行":         diagLine(t, "s", "", "") + "\npanic: x",
+		"読める長さの上限（16MiB）を超える1行": `{"type":"version","pad":"` + strings.Repeat("x", 1<<24) + `"}`,
 	} {
 		t.Run(name+"は errResponse", func(t *testing.T) {
 			t.Parallel()
