@@ -21,6 +21,12 @@ key_policy := "module.state_backend.module.kms.aws_kms_key_policy.this"
 
 key_arn := "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
 
+output_key := "module.state_backend.module.output_kms.aws_kms_key.this"
+
+output_key_policy := "module.state_backend.module.output_kms.aws_kms_key_policy.this"
+
+output_key_arn := "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+
 # mock の plan と同じく、id は名前や key_id と別の値になる。
 rc(type, address, after) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {}}}
 
@@ -29,6 +35,7 @@ targets := [
 	rc("aws_s3_bucket", output_bucket, {"id": "plan-id", "bucket": "tabp-admin-tfplan", "arn": "arn:aws:s3:::tabp-admin-tfplan"}),
 	rc("aws_kms_key", state_key, {"id": "key-id", "key_id": "key-key-id", "arn": key_arn}),
 	rc("aws_s3_bucket", apply_bucket, {"id": "apply-id", "bucket": "tabp-admin-tfapply", "arn": "arn:aws:s3:::tabp-admin-tfapply"}),
+	rc("aws_kms_key", output_key, {"id": "output-key-id", "key_id": "output-key-key-id", "arn": output_key_arn}),
 ]
 
 declared := [
@@ -36,6 +43,7 @@ declared := [
 	rc("aws_s3_bucket_policy", output_bucket_policy, {"bucket": "plan-id", "policy": json.marshal({"Statement": statements(5)})}),
 	rc("aws_kms_key_policy", key_policy, {"key_id": "key-id"}),
 	rc("aws_s3_bucket_policy", apply_bucket_policy, {"bucket": "apply-id", "policy": json.marshal({"Statement": statements(3)})}),
+	rc("aws_kms_key_policy", output_key_policy, {"key_id": "output-key-id"}),
 ]
 
 messages(extra) := msgs if {
@@ -68,6 +76,18 @@ test_violation_undeclared_key_policy_on_the_state_key if {
 		evil := rc("aws_kms_key_policy", "module.evil.aws_kms_key_policy.x", {"key_id": ref})
 		fixture.has(sprintf("[PLAN-RPE-01] p.json: module.evil.aws_kms_key_policy.x が %s を指します", [state_key]), messages([evil]))
 	}
+}
+
+test_violation_undeclared_key_policy_on_the_output_key if {
+	every ref in ["output-key-id", "output-key-key-id", output_key_arn] {
+		evil := rc("aws_kms_key_policy", "module.evil.aws_kms_key_policy.x", {"key_id": ref})
+		fixture.has(sprintf("[PLAN-RPE-01] p.json: module.evil.aws_kms_key_policy.x が %s を指します", [output_key]), messages([evil]))
+	}
+}
+
+test_violation_output_key_policy_absent if {
+	msgs := gate.deny with input as fixture.plan(array.concat(targets, [d | some d in declared; d.address != output_key_policy]))
+	fixture.has(sprintf("[PLAN-RPE-00] 宣言の policy_plan.state_backend.output_key_policy の %s が入力にありません", [output_key_policy]), msgs)
 }
 
 # bootstrap の module の下の2つ目の Key Policy は PLAN-APPLY-00 も落とす。ここでも落とす。
@@ -124,13 +144,13 @@ test_violation_declared_policy_unknown_on_a_known_target if {
 # 名前を決めて作る Bucket は、bucket は決まり、id と arn が plan で決まらない。
 test_pass_declared_bucket_policy_created_with_its_bucket if {
 	new_bucket := {"address": state_bucket, "type": "aws_s3_bucket", "change": {"actions": ["create"], "after": {"bucket": "tabp-admin-tfstate"}, "after_unknown": {"id": true, "arn": true}}}
-	inp := fixture.plan([new_bucket, unknown("aws_s3_bucket_policy", state_bucket_policy, "bucket"), targets[1], targets[2], targets[3], declared[1], declared[2], declared[3]])
+	inp := fixture.plan([new_bucket, unknown("aws_s3_bucket_policy", state_bucket_policy, "bucket"), targets[1], targets[2], targets[3], targets[4], declared[1], declared[2], declared[3], declared[4]])
 	count(gate.deny) == 0 with input as inp
 }
 
 test_pass_declared_policy_created_with_its_target if {
 	new_key := {"address": state_key, "type": "aws_kms_key", "change": {"actions": ["create"], "after": {}, "after_unknown": {"id": true, "key_id": true, "arn": true}}}
-	inp := fixture.plan([new_key, unknown("aws_kms_key_policy", key_policy, "key_id"), targets[0], targets[1], targets[3], declared[0], declared[1], declared[3]])
+	inp := fixture.plan([new_key, unknown("aws_kms_key_policy", key_policy, "key_id"), targets[0], targets[1], targets[3], targets[4], declared[0], declared[1], declared[3], declared[4]])
 	count(gate.deny) == 0 with input as inp
 }
 
@@ -162,7 +182,7 @@ test_pass_declared_policy_forgotten if {
 		{"address": state_bucket_policy, "type": "aws_s3_bucket_policy", "change": {"actions": ["forget"], "before": {"bucket": "state-id"}, "after": null, "after_unknown": {"bucket": true}}},
 		{"address": key_policy, "type": "aws_kms_key_policy", "change": {"actions": ["forget"], "before": {"key_id": "key-id"}, "after": null, "after_unknown": {"key_id": true}}},
 	]
-	count(gate.deny) == 0 with input as fixture.plan(array.concat(array.concat(targets, gone), [declared[1], declared[3]]))
+	count(gate.deny) == 0 with input as fixture.plan(array.concat(array.concat(targets, gone), [declared[1], declared[3], declared[4]]))
 }
 
 # 既存の root に apply の出力の Bucket と Bucket Policy を足す plan（CI の plan-admin-identity の形）。
@@ -179,7 +199,7 @@ ci_new_apply_bucket_policy := {"address": apply_bucket_policy, "type": "aws_s3_b
 }}
 
 test_pass_apply_output_policy_created_with_its_bucket if {
-	inp := fixture.plan(array.concat(array.slice(targets, 0, 3), array.concat(array.slice(declared, 0, 3), [ci_new_apply_bucket, ci_new_apply_bucket_policy])))
+	inp := fixture.plan(array.concat(array.slice(targets, 0, 3), array.concat(array.slice(declared, 0, 3), [ci_new_apply_bucket, ci_new_apply_bucket_policy, targets[4], declared[4]])))
 	count(gate.deny) == 0 with input as inp
 }
 
