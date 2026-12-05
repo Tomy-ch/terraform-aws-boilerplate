@@ -503,14 +503,6 @@
       },
       "apply_output_bucket_policy_statements": 3,
       "instances": {
-        "admin-identity": [
-          {
-            "name": "sandbox",
-            "env": "sandbox",
-            "state_backend": "module.state_backend_sandbox.",
-            "deployment_identity": "module.deployment_identity_sandbox."
-          }
-        ],
         "state-backend": [
           {
             "name": "security",
@@ -664,7 +656,19 @@
         "aws_iam_account_password_policy",
         "aws_ssoadmin_permission_set"
       ],
-      "allow": {},
+      "allow": {
+        "admin-identity": [
+          {"address": "module.state_backend_sandbox.module.s3.aws_s3_bucket.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.s3.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.plan_output.aws_s3_bucket.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.plan_output.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.apply_output.aws_s3_bucket.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.apply_output.aws_s3_bucket_lifecycle_configuration.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.kms.aws_kms_key.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.state_backend_sandbox.module.kms.aws_kms_key_policy.this", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"},
+          {"address": "module.deployment_identity_sandbox.module.service_linked_roles.aws_iam_service_linked_role.chatbot[0]", "reason": "立ち上げを閉じる。sandbox の identity root（env/sandbox/identity）が取り込んで持つ（repository-wide/ADR-0604 決定6）"}
+        ]
+      },
       "shorten_allow": {}
     },
     "inline_arguments": {
