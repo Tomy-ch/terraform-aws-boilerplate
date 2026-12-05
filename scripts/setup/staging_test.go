@@ -668,6 +668,14 @@ func Test_prodFunctionARN(t *testing.T) {
 
 		assert.Equal(t, "arn:aws:lambda:"+testRegion+":"+stagingProdAccount+":function:tabp-staging-probe", prodFunctionARN(stagingNamesOf(t)))
 	})
+
+	t.Run("資格情報の partition で組む", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		n.partition = "aws-cn"
+		assert.Equal(t, "arn:aws-cn:lambda:"+testRegion+":"+stagingProdAccount+":function:tabp-staging-probe", prodFunctionARN(n))
+	})
 }
 
 func Test_readProdAccount(t *testing.T) {
@@ -703,10 +711,36 @@ func Test_readProdAccount(t *testing.T) {
 		assert.NotContains(t, err.Error(), stagingAccount)
 	})
 
-	t.Run("管理アカウントの ID を読めなければ errAWSResponse", func(t *testing.T) {
+	for name, body := range map[string]string{
+		"管理アカウントの ID が無い":     `{"Organization":{}}`,
+		"管理アカウントの ID が12桁でない": `{"Organization":{"MasterAccountId":"123"}}`,
+		"組織の応答が null":         `null`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": ok(body)})
+			_, err := readProdAccount(testClient(f), "aws", testProject)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	t.Run("parameter の ARN は資格情報の partition で組む", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": ok(`{"Organization":{}}`)})
+		f := newFakeAWS(t, map[string]awsResult{
+			"organizations describe-organization":                            org,
+			strings.Replace(stagingAccountIDs, "arn:aws:", "arn:aws-cn:", 1): param(`{"prd":"` + stagingProdAccount + `"}`),
+		})
+		got, err := readProdAccount(testClient(f), "aws-cn", testProject)
+		require.NoError(t, err)
+		assert.Equal(t, stagingProdAccount, got)
+	})
+
+	t.Run("parameter の応答が null なら errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"organizations describe-organization": org, stagingAccountIDs: ok(`null`)})
 		_, err := readProdAccount(testClient(f), "aws", testProject)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
@@ -724,6 +758,9 @@ func Test_readProdAccount(t *testing.T) {
 
 	for name, value := range map[string]string{
 		"値が JSON でない":      `not json`,
+		"値が空":              ``,
+		"値が null":          `null`,
+		"prd の値が文字列でない":    `{"prd":555555555555}`,
 		"prd が無い":          `{"dev":"111111111111"}`,
 		"prd の ID が12桁でない": `{"prd":"55555"}`,
 	} {
@@ -1065,6 +1102,14 @@ func Test_stagingProbeWrites(t *testing.T) {
 		assert.Empty(t, stagingProbeWrites(stagingProbes[i:i+1], stagingNamesOf(t)))
 	})
 
+	t.Run("読み取りと書き込みが混ざれば、書き込みだけを返す", func(t *testing.T) {
+		t.Parallel()
+
+		got := stagingProbeWrites(stagingProbes, stagingNamesOf(t))
+		assert.NotContains(t, got, "lambda get-function")
+		assert.ElementsMatch(t, entries["staging-probe"].writes, got)
+	})
+
 	t.Run("同じ操作は1つにまとめる", func(t *testing.T) {
 		t.Parallel()
 
@@ -1128,9 +1173,25 @@ func Test_checkStagingCoverage(t *testing.T) {
 		d, err := readStagingDecl(os.ReadFile, dir, testProject)
 		require.NoError(t, err)
 		require.NotEmpty(t, d.staged)
+		require.NotEmpty(t, d.statements)
 
 		names := stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, prodAccount: stagingProdAccount, decl: d}
 		assert.NoError(t, checkStagingCoverage(d, stagingProbes, names))
+	})
+
+	// ADR-0702 決定17 の但し書き: readProdAccount が名指す parameter の名前は、account-ids の宣言の写し。
+	t.Run("prd のアカウントの ID を読む parameter の名前は、実際の account-ids の宣言と合う", func(t *testing.T) {
+		t.Parallel()
+
+		_, self, _, ok := runtime.Caller(0)
+		require.True(t, ok)
+
+		src, err := os.ReadFile(filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline", "internal", "account-ids", "main.tf"))
+		require.NoError(t, err)
+
+		names := regexp.MustCompile(`(?m)^\s*name\s*=\s*"/\$\{var\.project\}([^"]*)"`).FindAllStringSubmatch(string(src), -1)
+		require.Len(t, names, 1)
+		assert.Equal(t, accountIDsParameter, names[0][1])
 	})
 
 	cases := map[string]struct {
@@ -1444,9 +1505,19 @@ func Test_probeStagingPolicies(t *testing.T) {
 		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.NoError(t, err)
 		assert.Equal(t, len(stagingProbes), strings.Count(out, "✅"))
-		// DenyProdResources の要求は読み取りなので、書き込みに数えない。
-		assert.Len(t, f.writes(), len(stagingProbes)-1)
-		assert.Contains(t, f.joined(), "lambda get-function --function-name arn:aws:lambda:"+testRegion+":"+stagingProdAccount+":function:tabp-staging-probe")
+		n := stagingNamesOf(t)
+		writes := 0
+
+		for _, p := range stagingProbes {
+			if !isRead(p.args(n)) {
+				writes++
+			}
+		}
+
+		lambda := "lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe"
+		assert.Len(t, f.writes(), writes)
+		assert.NotContains(t, f.writes(), lambda)
+		assert.Contains(t, f.joined(), lambda)
 		assert.Contains(t, out, "DenyVaultKeyChange: PolicyStaging の RCP")
 		assert.Contains(t, out, "ec2-defaults: 付ける前に account status report")
 	})
@@ -1518,15 +1589,26 @@ func Test_probeStagingPolicies(t *testing.T) {
 		assert.Empty(t, f.writes())
 	})
 
-	t.Run("prd のアカウントの ID を読めなければ、試しの要求を打たない", func(t *testing.T) {
+	t.Run("prd のアカウントの ID を読めなければ、prd を名指す要求だけを打たずに errNG で、ほかの要求は打つ", func(t *testing.T) {
 		t.Parallel()
 
 		f := stagingWorld(t, scpDenied(t))
 		f.responses[stagingAccountIDs] = fail(t, "An error occurred (ParameterNotFound) when calling the GetParameter operation: x")
-		_, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
-		require.ErrorIs(t, err, errAWSFailed)
-		assert.Empty(t, f.writes())
+		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errNG)
 		assert.NotContains(t, strings.Join(f.joined(), "\n"), "lambda get-function")
+		assert.Contains(t, out, "❌ data-perimeter-prod-resources / DenyProdResources: aws lambda get-function を試していない（prd のアカウントの ID を読めない: aws ssm get-parameter: ParameterNotFound（GetParameter）")
+		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
+	})
+
+	t.Run("prd のアカウントの ID を読む aws を起動できなければ、その失敗を返して何も打たない", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses["organizations describe-organization"] = awsResult{err: errAWSStart}
+		_, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errAWSStart)
+		assert.Empty(t, f.writes())
 	})
 
 	t.Run("試しの一覧が宣言と合わなければ、試しの要求を打たない", func(t *testing.T) {

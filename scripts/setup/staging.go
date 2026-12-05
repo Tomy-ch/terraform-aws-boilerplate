@@ -25,6 +25,9 @@ const (
 	stagingEnv   = "sandbox"
 	// stagingProdEnv は、DenyProdResources の試しの要求が名指す resource を持つ、Prod の OU のアカウントの env。
 	stagingProdEnv = "prd"
+	// accountIDsParameter は、メンバーアカウントの ID の parameter の名前の、project の後ろ（organization-baseline の
+	// internal/account-ids）。
+	accountIDsParameter = "/organization-baseline/account-ids"
 	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
 	stagingSuffix = "-staging-probe"
 	// stagingDetectorID と stagingDeliveryID は、試しの要求が名指す、存在しないはずの GuardDuty の detector と
@@ -343,9 +346,9 @@ func stringList(v cty.Value) ([]string, error) {
 // stagingNames は、試しの要求が名指す名前を組むのに使う、資格情報と宣言の値。
 type stagingNames struct {
 	partition, account, region, project string
-	// prodAccount は、Prod の OU に在る prd のアカウントの ID。
-	prodAccount string
-	decl        stagingDecl
+	// prodAccount は、Prod の OU に在る prd のアカウントの ID。prodUnread は、それを読めなかった理由。
+	prodAccount, prodUnread string
+	decl                    stagingDecl
 }
 
 func (n stagingNames) arn(service, region, resource string) string {
@@ -608,8 +611,14 @@ var stagingProbes = []stagingProbe{
 		args: func(n stagingNames) []string {
 			return []string{"lambda", "get-function", "--function-name", prodFunctionARN(n)}
 		},
-		// 読み取りなので、拒まれなくても何も変えない。
-		pre: func(*client, stagingNames) (string, error) { return "", nil },
+		// 読み取りなので、拒まれなくても何も変えない。前提は prd のアカウントの ID を読めたことだけ。
+		pre: func(_ *client, n stagingNames) (string, error) {
+			if n.prodUnread != "" {
+				return "prd のアカウントの ID を読めない: " + n.prodUnread, nil
+			}
+
+			return "", nil
+		},
 	},
 }
 
@@ -829,7 +838,11 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return err
 	}
 
-	if n.prodAccount, err = readProdAccount(c, caller.partition, o.project); err != nil {
+	// 読めなければ、prd の resource を名指す要求だけを打たずに ❌ とし、ほかの要求は打つ。
+	n.prodAccount, err = readProdAccount(c, caller.partition, o.project)
+	if xerrors.Is(err, errAWSFailed) || xerrors.Is(err, errAWSResponse) {
+		n.prodUnread = err.Error()
+	} else if err != nil {
 		return err
 	}
 
@@ -882,7 +895,7 @@ func readProdAccount(c *client, partition, project string) (string, error) {
 		return "", xerrors.Wrap(errAWSResponse, "organizations describe-organization: 管理アカウントの ID を読めません")
 	}
 
-	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + "/organization-baseline/account-ids"
+	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + accountIDsParameter
 
 	var param struct {
 		Parameter struct {
