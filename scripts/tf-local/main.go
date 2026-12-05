@@ -104,6 +104,8 @@ type deps struct {
 	fetch    fetchFunc
 	stderr   io.Writer
 	stdin    io.Reader
+	// deniedRoles は、ci-assume-denied が拒否を確かめる env の role（cientry.DeniedRoles）を返します。
+	deniedRoles func(env string) []string
 	// root は、-work を検証するリポジトリ直下です。
 	root string
 }
@@ -112,7 +114,7 @@ func main() {
 	log.SetFlags(0)
 
 	const root = "."
-	if err := run(os.Args[1:], os.Stdout, deps{readFile: os.ReadFile, environ: os.Environ(), git: gitOutput, now: time.Now, alive: processAlive, sleep: time.Sleep, tool: commandAt(root), fetch: fetchOIDC, stderr: os.Stderr, stdin: os.Stdin, root: root}); err != nil {
+	if err := run(os.Args[1:], os.Stdout, deps{readFile: os.ReadFile, environ: os.Environ(), git: gitOutput, now: time.Now, alive: processAlive, sleep: time.Sleep, tool: commandAt(root), fetch: fetchOIDC, stderr: os.Stderr, stdin: os.Stdin, deniedRoles: cientry.DeniedRoles, root: root}); err != nil {
 		log.Printf("%v", err)
 		os.Exit(exitCode(err))
 	}

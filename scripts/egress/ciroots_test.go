@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -108,6 +110,16 @@ func Test_ciEntries(t *testing.T) {
 		t.Parallel()
 
 		for _, k := range cientry.Kinds() {
+			if k.Usecase() {
+				t.Run(k.Name+" の入口を use case の検証の fixture のパスと、その種別が Terraform を実行するかに写す", func(t *testing.T) {
+					t.Parallel()
+					got := ciEntries([]cientry.Entry{{Target: "ci-" + k.Name + "-t-uc", Kind: k, Env: "t", Usecase: "uc"}})
+					assert.Equal(t, map[string]ciEntry{
+						"ci-" + k.Name + "-t-uc": {root: "usecases/uc/tests/integration/replica", terraform: k.Terraform},
+					}, got)
+				})
+				continue
+			}
 			t.Run(k.Name+" の入口を root のパスと、その種別が Terraform を実行するかに写す", func(t *testing.T) {
 				t.Parallel()
 				got := ciEntries([]cientry.Entry{
@@ -134,14 +146,45 @@ func Test_rootPath(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
+		apply, ok := cientry.Lookup(cientry.Apply)
+		require.True(t, ok)
+		test, ok := cientry.Lookup(cientry.Test)
+		require.True(t, ok)
+
 		t.Run("identity は env の下の identity を返す", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, "env/admin/identity", rootPath("admin", cientry.RootIdentity))
+			assert.Equal(t, "env/admin/identity", rootPath(cientry.Entry{Kind: apply, Env: "admin", Root: cientry.RootIdentity}))
 		})
 
 		t.Run("workload は env の直下を返す", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, "env/admin", rootPath("admin", cientry.RootWorkload))
+			assert.Equal(t, "env/admin", rootPath(cientry.Entry{Kind: apply, Env: "admin", Root: cientry.RootWorkload}))
+		})
+
+		t.Run("use case を対象とする入口は、env を問わず use case の検証の fixture を返す", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, "usecases/state-backend/tests/integration/replica", rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "state-backend"}))
+		})
+
+		t.Run("use case を対象とする入口は Root を読まない", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, "usecases/uc/tests/integration/replica", rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "uc", Root: cientry.RootIdentity}))
+		})
+
+		// 写しと正本のずれを検出する検査は、正本の実物を読んでよい（ADR-0702 決定17 の但し書き）。replicaFixture は、
+		// 実物の ci.mk の CI_TEST が apply と destroy に渡す -fixture の写し。
+		t.Run("写しと正本のずれ: 実物の ci.mk の CI_TEST の -fixture と同じ fixture を返す", func(t *testing.T) {
+			t.Parallel()
+			_, self, _, ok := runtime.Caller(0)
+			require.True(t, ok)
+			raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "..", "..", filepath.FromSlash(cientry.Makefile)))
+			require.NoError(t, err)
+			define := regexp.MustCompile(`(?ms)^define CI_TEST$(.*?)^endef$`).FindSubmatch(raw)
+			require.NotNil(t, define, "ci.mk に define CI_TEST がありません")
+			fixtures := regexp.MustCompile(`(?m)^\s*fixture="-fixture \$\(abspath usecases/\$\(2\)/tests/integration/([a-z0-9-]+)\)";`).FindAllSubmatch(define[1], -1)
+			require.Len(t, fixtures, 1, "CI_TEST の -fixture を1つに読めません")
+			assert.Equal(t, replicaFixture, string(fixtures[0][1]))
+			assert.Equal(t, "usecases/uc/tests/integration/"+string(fixtures[0][1]), rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "uc"}))
 		})
 
 	})

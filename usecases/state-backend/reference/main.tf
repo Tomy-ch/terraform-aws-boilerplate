@@ -62,3 +62,26 @@ module "state_backend_log_archive" {
     unlock          = "arn:aws:iam::222222222222:role/tabp-log-archive-ci-unlock"
   }
 }
+
+provider "aws" {
+  alias  = "sandbox"
+  region = "ap-northeast-1"
+}
+
+module "state_backend_sandbox" {
+  source = "../"
+  providers = {
+    aws = aws.sandbox
+  }
+
+  project                                 = "tabp"
+  env                                     = "sandbox"
+  state_noncurrent_version_retention_days = 90
+  ci_role_arns = {
+    plan            = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-plan"
+    apply           = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-apply"
+    apply_identity  = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-apply-identity"
+    unlock_identity = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-unlock-identity"
+    unlock          = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-unlock"
+  }
+}
