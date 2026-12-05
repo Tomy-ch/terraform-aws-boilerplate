@@ -1,0 +1,236 @@
+name: Semgrep
+
+# Semgrep CE over the Terraform tree, one of the Security layer's gates (ADR-0501 decision 6).
+# Rules are fetched at run time from a pinned semgrep-rules commit and never committed here
+# (.makefiles/security/semgrep.mk). Any finding fails; accepted exceptions are `nosemgrep`
+# comments. The tool runs from its upstream image with the target copied in, not bind-mounted
+# (ADR-0503 決定7; scripts/iac-scan).
+
+on:
+  push:
+    branches: # branch-set: ruleset
+      - 'admin'
+      - 'security'
+      - 'log-archive'
+      - 'production'
+      - 'staging'
+      - 'develop'
+      - 'release/**'
+      - 'hotfix/**'
+    paths:
+      - '.github/workflows/semgrep.yaml'
+      - '.makefiles/security/semgrep.mk'
+      - '.makefiles/runner.mk'
+      - '.makefiles/terraform/gates.mk'
+      - 'Makefile'
+      - 'docker-compose.yaml'
+      - 'docker/images-pin.toml'
+      - 'scripts/iac-scan/**'
+      - 'scripts/lib/**'
+      - 'scripts/go.mod'
+      - 'scripts/go.sum'
+      - '.github/actions/setup-mise/**'
+      - '.github/actions/go-modules/**'
+      - 'mise.toml'
+      - 'mise.lock'
+      - 'usecases/**'
+      - 'modules/**'
+      - 'env/**'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+      pull-requests: write
+
+    steps:
+      - name: Harden the runner
+        id: harden-runner
+        continue-on-error: true
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
+        with:
+          egress-policy: block
+          dns-policy: allowed-domains-only
+          enable-sudo: false
+          allowed-ips: |
+            127.0.0.100
+          allowed-domains: |
+            api.github.com
+            github.com
+            codeload.github.com
+            objects.githubusercontent.com
+            raw.githubusercontent.com
+            release-assets.githubusercontent.com
+            *.actions.githubusercontent.com
+            productionresultssa30.blob.core.windows.net
+            productionresultssa31.blob.core.windows.net
+            productionresultssa32.blob.core.windows.net
+            mise-versions.jdx.dev
+            dl.google.com
+            proxy.golang.org
+            registry-1.docker.io
+            auth.docker.io
+            production.cloudfront.docker.com
+            docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
+      - name: Prepare to retry hardening the runner
+        if: steps.harden-runner.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          sudo -n true 2>/dev/null || { echo "::warning::sudo is unavailable; skipping the preparation"; exit 0; }
+          sudo timeout --kill-after=5 20 apt-get update || echo "::warning::apt-get update did not finish; keeping the current index"
+          list=/etc/apt/apt-mirrors.txt
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          grep -qs "mirror+file:$list" "$sources" || echo "::warning::apt does not read $list; the fallback mirror has no effect"
+          if grep -qsE '^[^#]*azure\.archive\.ubuntu\.com' "$list"; then
+            fallback=http://us-east-1.ec2.archive.ubuntu.com/ubuntu/
+          else
+            fallback=http://azure.archive.ubuntu.com/ubuntu/
+          fi
+          if [ -n "$(tail -c1 "$list" 2>/dev/null)" ]; then echo | sudo tee -a "$list" >/dev/null || echo "::warning::could not end the apt mirror list with a newline"; fi
+          printf '%s\tpriority:0\n' "$fallback" | sudo tee -a "$list" >/dev/null || echo "::warning::could not add the fallback apt mirror"
+          for wait in 0 10 15 20; do
+            sleep "$wait"
+            if curl --fail --silent --show-error --location --max-time 8 https://github.com/bullfrogsec/agent/releases/download/v0.11.2/agent-amd64.tar.gz | gzip --test; then
+              exit 0
+            fi
+          done
+          echo "::warning::the agent download source did not respond; retrying anyway"
+          exit 1
+      - name: Harden the runner (retry)
+        id: harden-runner-retry
+        if: steps.harden-runner.outcome != 'success'
+        uses: bullfrogsec/bullfrog@7dee337d4575320b6d8cbe9a56d48d2fb765963a # v0.11.1
+        with:
+          egress-policy: block
+          dns-policy: allowed-domains-only
+          enable-sudo: false
+          allowed-ips: |
+            127.0.0.100
+          allowed-domains: |
+            api.github.com
+            github.com
+            codeload.github.com
+            objects.githubusercontent.com
+            raw.githubusercontent.com
+            release-assets.githubusercontent.com
+            *.actions.githubusercontent.com
+            productionresultssa30.blob.core.windows.net
+            productionresultssa31.blob.core.windows.net
+            productionresultssa32.blob.core.windows.net
+            mise-versions.jdx.dev
+            dl.google.com
+            proxy.golang.org
+            registry-1.docker.io
+            auth.docker.io
+            production.cloudfront.docker.com
+            docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise and required tools
+        uses: ./.github/actions/setup-mise
+        with:
+          tools: go
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The gate exits non-zero on a finding, which would skip the summary below; the exit
+      # code is recorded instead and judged by the last step.
+      - name: Semgrep scan
+        id: scan
+        run: |
+          set +e
+          make -s semgrep
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+        shell: bash
+
+      - name: Create Semgrep summary (Markdown)
+        id: summarize
+        env:
+          SCAN_CODE: ${{ steps.scan.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          out=tmp/semgrep/out/results.json
+          COUNT=$(jq '(.results // []) | length' "$out")
+          echo "count=${COUNT}" >> "$GITHUB_OUTPUT"
+
+          # make can fail with no finding (the canary, the coverage check, a parse failure).
+          if [ "$COUNT" -eq 0 ] && [ "${SCAN_CODE-}" != "0" ]; then
+            echo "title=## ❌ Semgrep: GATE FAILED (make semgrep exited ${SCAN_CODE:-without a code})" >> "$GITHUB_OUTPUT"
+            echo "The gate failed without a finding; read the Semgrep scan step log." > semgrep-summary.md
+            exit 0
+          fi
+
+          if [ "$COUNT" -eq 0 ]; then
+            echo "title=## ✅ Semgrep: PASS (no finding)" >> "$GITHUB_OUTPUT"
+            echo "No Semgrep finding." > semgrep-summary.md
+            exit 0
+          fi
+
+          echo "title=## 🚨 Semgrep: FOUND (${COUNT})" >> "$GITHUB_OUTPUT"
+          jq -r '
+            (.results // [])[]
+            | "- [\(.extra.severity)] `\(.path):\(.start.line)` \(.check_id)\n  - \(.extra.message)"
+          ' "$out" > semgrep-summary.md
+        shell: bash
+
+      - name: Upload Semgrep report
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: semgrep
+          path: |
+            tmp/semgrep/out/
+            semgrep-summary.md
+
+      - name: Comment Semgrep result on PR
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: ./.github/actions/upsert-pr-comment
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          marker: '<!-- semgrep-result -->'
+          status: "${{ steps.summarize.outputs.count == '0' && steps.scan.outputs.exit_code == '0' && 'success' || 'findings' }}"
+          title: "${{ steps.summarize.outputs.title || '## ⚠️ Semgrep: CUT OFF (no result produced)' }}"
+          body-file: semgrep-summary.md
+          details-summary: '📄 Summary'
+
+      - name: Upload Semgrep SARIF to code scanning
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always() && hashFiles('tmp/semgrep/out/results.sarif') != ''
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: tmp/semgrep/out/results.sarif
+          category: semgrep
+
+      # The verdict is make's exit code, judged by scripts/iac-scan. The count only reports.
+      - name: Fail if the gate failed
+        if: (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && always()
+        shell: bash
+        env:
+          SCAN_CODE: ${{ steps.scan.outputs.exit_code }}
+          COUNT: ${{ steps.summarize.outputs.count }}
+        run: |
+          if [ -z "${COUNT-}" ]; then
+            echo "no Semgrep result was counted"
+            exit 1
+          fi
+          if [ "${SCAN_CODE-}" != "0" ]; then
+            echo "make semgrep exited with ${SCAN_CODE:-no exit code} (findings counted: ${COUNT})"
+            exit 1
+          fi

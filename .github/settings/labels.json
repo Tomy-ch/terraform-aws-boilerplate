@@ -1,0 +1,77 @@
+[
+  {
+    "name": "bug",
+    "description": "バグ・不具合",
+    "color": "d73a4a"
+  },
+  {
+    "name": "enhancement",
+    "description": "既存機能の改善",
+    "color": "c5def5"
+  },
+  {
+    "name": "question",
+    "description": "質問・ディスカッション用",
+    "color": "d876e3"
+  },
+  {
+    "name": "documentation",
+    "description": "ドキュメント修正・改善",
+    "color": "0075ca"
+  },
+  {
+    "name": "wontfix",
+    "description": "対応なし",
+    "color": "ffffff"
+  },
+  {
+    "name": "type:usecase",
+    "description": "ユースケース（usecases/<use-case>/）の追加と契約の変更",
+    "color": "1d76db"
+  },
+  {
+    "name": "type:scenario",
+    "description": "複数のユースケースをつなぐ接続例",
+    "color": "0e8a16"
+  },
+  {
+    "name": "type:module",
+    "description": "独立させる必要のあるmodule",
+    "color": "5319e7"
+  },
+  {
+    "name": "type:cross-cutting",
+    "description": "usecaseに属さない横断作業",
+    "color": "fbca04"
+  },
+  {
+    "name": "type:decision",
+    "description": "実装の前に決める設計判断",
+    "color": "b60205"
+  },
+  {
+    "name": "dependencies",
+    "description": "依存の更新（Dependabot）",
+    "color": "0366d6"
+  },
+  {
+    "name": "go",
+    "description": "Go modules の更新（Dependabot）",
+    "color": "16e2e2"
+  },
+  {
+    "name": "docker",
+    "description": "Dockerfile のイメージの更新（Dependabot）",
+    "color": "21ceff"
+  },
+  {
+    "name": "docker_compose",
+    "description": "docker-compose.yaml のイメージの更新（Dependabot）",
+    "color": "e5f2fc"
+  },
+  {
+    "name": "github_actions",
+    "description": "GitHub Actions の更新（Dependabot）",
+    "color": "000000"
+  }
+]
