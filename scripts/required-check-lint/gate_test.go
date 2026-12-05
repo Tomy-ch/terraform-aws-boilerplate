@@ -1084,6 +1084,19 @@ func Test_stepFindings(t *testing.T) {
 	}
 	steps := func(extra ...string) string { return "    steps:\n" + strings.Join(extra, "") }
 
+	t.Run("inline の無い stepSpec は、正本と同じ download の step も run: として拒む", func(t *testing.T) {
+		t.Parallel()
+		f := find(t, steps(sandboxfixture.DownloadStep, judgeStep), gateStep)
+		assert.Contains(t, messages(f), "判定の step より前の step に run: を置けません")
+	})
+
+	t.Run("inline を持つ stepSpec は、正本と同じ download の step を認める", func(t *testing.T) {
+		t.Parallel()
+		spec := gateStep
+		spec.inline = sandboxfixture.Download(t)
+		assert.Empty(t, messages(find(t, steps(sandboxfixture.DownloadStep, judgeStep), spec)))
+	})
+
 	t.Run("違反は違反の key の行と、step の行に付く", func(t *testing.T) {
 		t.Parallel()
 		got := find(t, "    env:\n      A: b\n"+steps("      - shell: sh\n        env:\n          NEEDS: x\n        run: make ci-gate RUNNER_MODE=host\n"), gateStep)
@@ -1463,20 +1476,22 @@ func Test_sandboxJudgeFindings(t *testing.T) {
 
 	t.Run("判定の job が apply の job のすべてを待ち、make ci-needs-judge だけで判定すれば違反0件", func(t *testing.T) {
 		t.Parallel()
-		assert.Empty(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, "", "")}, fixtureDownload(t))))
+		assert.Empty(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, "", "")}, sandboxfixture.Download(t))))
 	})
 
 	// 判定の step より前に置ける run: は、go-modules の action の正本とちょうど同じ download の step だけである。
+	judgeDownload := sandboxfixture.DownloadStep + "      - name: Judge the sandbox apply"
+	judgeWith := func(step string) string { return step + "      - name: Judge the sandbox apply" }
 	for name, c := range map[string]struct{ from, to string }{
-		"download の step の本文を1文字変える":   {"          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply", "          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 0\n      - name: Judge the sandbox apply"},
-		"download の step の env の値を変える": {"          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply", "          DELAY_SECONDS: \"1\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply"},
-		"download の step の env に名前を足す": {"          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply", "          DELAY_SECONDS: \"15\"\n          BASH_ENV: /tmp/x\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply"},
-		"download の step に if: を置く":    {"        shell: bash\n        env:\n          ATTEMPTS: \"4\"\n          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply", "        if: false\n        shell: bash\n        env:\n          ATTEMPTS: \"4\"\n          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Judge the sandbox apply"},
+		"download の step の本文を1文字変える":   {judgeDownload, judgeWith(strings.Replace(sandboxfixture.DownloadStep, "exit 0", "exit 1", 1))},
+		"download の step の env の値を変える": {judgeDownload, judgeWith(strings.Replace(sandboxfixture.DownloadStep, `DELAY_SECONDS: "15"`, `DELAY_SECONDS: "1"`, 1))},
+		"download の step の env に名前を足す": {judgeDownload, judgeWith(strings.Replace(sandboxfixture.DownloadStep, `          DELAY_SECONDS: "15"`+"\n", `          DELAY_SECONDS: "15"`+"\n          BASH_ENV: /tmp/x\n", 1))},
+		"download の step に if: を置く":    {judgeDownload, judgeWith(strings.Replace(sandboxfixture.DownloadStep, "        shell: bash\n", "        if: false\n        shell: bash\n", 1))},
 		"判定の step より前に別の run: を足す":     {"      - name: Judge the sandbox apply", "      - run: echo x >> \"$GITHUB_ENV\"\n      - name: Judge the sandbox apply"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
-			assert.Contains(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, c.from, c.to)}, fixtureDownload(t))), "判定の step より前の step に run: を置けません")
+			assert.Contains(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, c.from, c.to)}, sandboxfixture.Download(t))), "判定の step より前の step に run: を置けません")
 		})
 	}
 
@@ -1488,7 +1503,7 @@ func Test_sandboxJudgeFindings(t *testing.T) {
 	t.Run("判定の job の無い workflow は対象にしない", func(t *testing.T) {
 		t.Parallel()
 		d := sandboxDoc(t, "  sandbox-apply:\n", "  other-judge:\n")
-		assert.Empty(t, sandboxJudgeFindings([]wfDoc{d}, fixtureDownload(t)))
+		assert.Empty(t, sandboxJudgeFindings([]wfDoc{d}, sandboxfixture.Download(t)))
 	})
 
 	for name, c := range map[string]struct{ from, to, want string }{
@@ -1504,7 +1519,7 @@ func Test_sandboxJudgeFindings(t *testing.T) {
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
-			assert.Contains(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, c.from, c.to)}, fixtureDownload(t))), c.want)
+			assert.Contains(t, messages(sandboxJudgeFindings([]wfDoc{sandboxDoc(t, c.from, c.to)}, sandboxfixture.Download(t))), c.want)
 		})
 	}
 
@@ -1512,7 +1527,7 @@ func Test_sandboxJudgeFindings(t *testing.T) {
 	t.Run("同じ workflow に apply の job が無ければ違反", func(t *testing.T) {
 		t.Parallel()
 		d := parsed(t, "x.yaml", "on:\n  pull_request:\njobs:\n  sandbox-apply:\n    if: ${{ always() }}\n    runs-on: x\n    steps:\n      - env:\n          NEEDS: ${{ toJSON(needs) }}\n        run: make ci-needs-judge RUNNER_MODE=host\n")
-		assert.Equal(t, "job `sandbox-apply` の workflow に apply の job（make ci-apply-*）がありません。判定する対象がありません", messages(sandboxJudgeFindings([]wfDoc{d}, fixtureDownload(t))))
+		assert.Equal(t, "job `sandbox-apply` の workflow に apply の job（make ci-apply-*）がありません。判定する対象がありません", messages(sandboxJudgeFindings([]wfDoc{d}, sandboxfixture.Download(t))))
 	})
 }
 
@@ -1549,13 +1564,4 @@ func Test_runsApply(t *testing.T) {
 		j := parsed(t, "x.yaml", "on:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # apply\n          make ci-apply-x\n").jobs[0]
 		assert.True(t, runsApply(j))
 	})
-}
-
-// fixtureDownload は、共有の fixture の go-modules の action から download の step の正本を読む。
-func fixtureDownload(t *testing.T) gomodules.Download {
-	t.Helper()
-	root := sandboxfixture.Write(t, sandboxfixture.New())
-	d, err := gomodules.Read(filepath.Join(root, sandboxfixture.GoModulesAction))
-	require.NoError(t, err)
-	return d
 }

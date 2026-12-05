@@ -21,7 +21,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -131,7 +130,7 @@ func run(args []string, files func() ([]string, error), out io.Writer) error {
 		return err
 	}
 
-	download, err := readDownload(*workflowsDir)
+	download, err := gomodules.ReadBeside(*workflowsDir)
 	if err != nil {
 		return err
 	}
@@ -197,16 +196,4 @@ func readWorkflows(dir string) ([]Source, error) {
 		out = append(out, Source{File: p, Source: string(raw)})
 	}
 	return out, nil
-}
-
-// readDownload は、workflow のディレクトリ（dir）の隣の .github/actions/go-modules の action から、download の step の
-// 正本を読みます。action が無ければゼロ値を返し、判定の job はその step を置けない（落ちる側）。在るのに読めないのは
-// 誤りにする。
-func readDownload(dir string) (gomodules.Download, error) {
-	path := filepath.Join(dir, "..", "actions", "go-modules", "action.yaml")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return gomodules.Download{}, nil
-	}
-
-	return gomodules.Read(path)
 }

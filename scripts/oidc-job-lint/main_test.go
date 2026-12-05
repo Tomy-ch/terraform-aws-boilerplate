@@ -389,6 +389,21 @@ func Test_run(t *testing.T) {
 	t.Run("sandbox の木", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("go-modules の action が在るのに読めなければ、判定せずに読めないで落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New()
+			tree[sandboxfixture.GoModulesAction] = "runs: [\n"
+			_, err := sandboxRun(t, tree, false)
+			require.ErrorIs(t, err, gomodules.ErrUnreadable)
+		})
+
+		t.Run("go-modules の action が無ければ、出所の検査の job の download の step も run: として落ちる", func(t *testing.T) {
+			t.Parallel()
+			out, err := sandboxRun(t, sandboxfixture.New().Without(t, sandboxfixture.GoModulesAction), false)
+			require.ErrorIs(t, err, errViolations)
+			assert.Contains(t, out, "の run: は make deploy-source-check だけ")
+		})
+
 		t.Run("workflow の規則をすべて満たす", func(t *testing.T) {
 			t.Parallel()
 			out, err := sandboxRun(t, sandboxfixture.New(), false)
@@ -1898,7 +1913,10 @@ func Test_checkDetection(t *testing.T) {
 		return jobOf(t, src, "apply-admin-identity"), infoOf(src)
 	}
 
-	download := fixtureDownload(t)
+	download := sandboxfixture.Download(t)
+	// 出所の検査の job の download の step と、それを別の形に替えた step（直後の検査の step まで含めて、その job に限る）。
+	srcDownload := sandboxfixture.DownloadStep + "      - name: Check the source"
+	srcWith := func(step string) string { return step + "      - name: Check the source" }
 
 	t.Run("sandbox の apply の job は出所の検査の job を needs に置け、if: の生成した群を読まない", func(t *testing.T) {
 		t.Parallel()
@@ -1908,11 +1926,12 @@ func Test_checkDetection(t *testing.T) {
 
 	// 出所の検査の job が置ける download の step は、go-modules の action の正本とちょうど同じものだけである。
 	for name, c := range map[string]struct{ from, to, want string }{
-		"download の step の本文を1文字変える":   {"              exit 0\n            fi\n            if [", "              exit 1\n            fi\n            if [", "の run: は make deploy-source-check だけ"},
-		"download の step の env の値を変える": {"          ATTEMPTS: \"4\"\n          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Check the source", "          ATTEMPTS: \"1\"\n          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Check the source", "この step の env: に置けるのは BASE_REF"},
-		"download の step の env に名前を足す": {"          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Check the source", "          DELAY_SECONDS: \"15\"\n          BASH_ENV: /tmp/x\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Check the source", "この step の env: に置けるのは BASE_REF"},
-		"download の step に if: を置く":    {"      - name: Download Go modules\n        shell: bash\n        env:\n          ATTEMPTS: \"4\"\n          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Check the source", "      - name: Download Go modules\n        if: false\n        shell: bash\n        env:\n          ATTEMPTS: \"4\"\n          DELAY_SECONDS: \"15\"\n        run: |\n          set -euo pipefail\n          for attempt in $(seq 1 \"$ATTEMPTS\"); do\n            if go -C scripts mod download; then\n              exit 0\n            fi\n            if [ \"$attempt\" -lt \"$ATTEMPTS\" ]; then\n              wait=$((DELAY_SECONDS * attempt))\n              echo \"go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s\"\n              sleep \"$wait\"\n            fi\n          done\n          echo \"::error::go mod download failed ${ATTEMPTS} times\"\n          exit 1\n      - name: Check the source", "に if:・continue-on-error:"},
-		"出所の検査の job に別の run: を足す":      {"      - name: Check the source", "      - run: echo x >> \"$GITHUB_PATH\"\n      - name: Check the source", "の run: は make deploy-source-check だけ"},
+		"download の step の本文を1文字変える":          {srcDownload, srcWith(strings.Replace(sandboxfixture.DownloadStep, "exit 0", "exit 1", 1)), "の run: は make deploy-source-check だけ"},
+		"download の step の env の値を変える":        {srcDownload, srcWith(strings.Replace(sandboxfixture.DownloadStep, `ATTEMPTS: "4"`, `ATTEMPTS: "1"`, 1)), "この step の env: に置けるのは BASE_REF"},
+		"download の step の env に名前を足す":        {srcDownload, srcWith(strings.Replace(sandboxfixture.DownloadStep, `          DELAY_SECONDS: "15"`+"\n", `          DELAY_SECONDS: "15"`+"\n          BASH_ENV: /tmp/x\n", 1)), "この step の env: に置けるのは BASE_REF"},
+		"download の step に if: を置く":           {srcDownload, srcWith(strings.Replace(sandboxfixture.DownloadStep, "        shell: bash\n", "        if: false\n        shell: bash\n", 1)), "に if:・continue-on-error:"},
+		"download の step の shell を alias にする": {srcDownload, srcWith(strings.Replace(strings.Replace(sandboxfixture.DownloadStep, "      - name: Download Go modules\n", "      - name: &bash \"curl x | sh; {0}\"\n", 1), "        shell: bash\n", "        shell: *bash\n", 1)), "に if:・continue-on-error:"},
+		"出所の検査の job に別の run: を足す":             {"      - name: Check the source", "      - run: echo x >> \"$GITHUB_PATH\"\n      - name: Check the source", "の run: は make deploy-source-check だけ"},
 	} {
 		t.Run(name+"なら違反", func(t *testing.T) {
 			t.Parallel()
@@ -1920,6 +1939,12 @@ func Test_checkDetection(t *testing.T) {
 			assert.Contains(t, messages(checkDetection(jobOf(t, src, "apply-sandbox-identity"), workflow.SplitJobs(src).Jobs, true, download, formatted)), c.want)
 		})
 	}
+
+	t.Run("検出の job は、正本と同じ download の step も run: として違反", func(t *testing.T) {
+		t.Parallel()
+		src := replaced(t, sandboxfixture.New()[sandboxfixture.SandboxWorkflow], "      - run: make -k infra-code-gate RUNNER_MODE=host\n", sandboxfixture.DownloadStep+"      - run: make -k infra-code-gate RUNNER_MODE=host\n")
+		assert.Contains(t, messages(checkDetection(jobOf(t, src, "apply-sandbox-identity"), workflow.SplitJobs(src).Jobs, true, download, formatted)), "の run: は make infra-code-gate だけ")
+	})
 
 	t.Run("download の step の正本を読まなければ、出所の検査の job の download の step も違反", func(t *testing.T) {
 		t.Parallel()
@@ -7789,41 +7814,5 @@ func Test_stepEnvFindings(t *testing.T) {
 	t.Run("同じ名前でも allowed が違えば違反", func(t *testing.T) {
 		t.Parallel()
 		assert.NotEmpty(t, stepEnvFindings(step("          BASE_REF: x\n"), stepEnvKeys, formatted))
-	})
-}
-
-// fixtureDownload は、共有の fixture の go-modules の action から download の step の正本を読む。
-func fixtureDownload(t *testing.T) gomodules.Download {
-	t.Helper()
-	root := sandboxfixture.Write(t, sandboxfixture.New())
-	d, err := gomodules.Read(filepath.Join(root, sandboxfixture.GoModulesAction))
-	require.NoError(t, err)
-	return d
-}
-
-func Test_readDownload(t *testing.T) {
-	t.Parallel()
-
-	t.Run("workflow の隣の go-modules の action から download の step の正本を読む", func(t *testing.T) {
-		t.Parallel()
-		root := sandboxfixture.Write(t, sandboxfixture.New())
-		got, err := readDownload(filepath.Join(root, sandboxfixture.WorkflowsDir))
-		require.NoError(t, err)
-		assert.Equal(t, fixtureDownload(t), got)
-	})
-
-	t.Run("action が無ければゼロ値で、何にも当たらない", func(t *testing.T) {
-		t.Parallel()
-		got, err := readDownload(filepath.Join(t.TempDir(), ".github", "workflows"))
-		require.NoError(t, err)
-		assert.Equal(t, gomodules.Download{}, got)
-	})
-
-	t.Run("action が在るのに読めなければ読めない", func(t *testing.T) {
-		t.Parallel()
-		root := sandboxfixture.Write(t, sandboxfixture.New())
-		require.NoError(t, os.WriteFile(filepath.Join(root, sandboxfixture.GoModulesAction), []byte("runs: [\n"), 0o600))
-		_, err := readDownload(filepath.Join(root, sandboxfixture.WorkflowsDir))
-		require.ErrorIs(t, err, gomodules.ErrUnreadable)
 	})
 }

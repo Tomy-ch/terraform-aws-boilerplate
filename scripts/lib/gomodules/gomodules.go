@@ -6,8 +6,10 @@ package gomodules
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
@@ -19,12 +21,19 @@ import (
 // ActionFile は、リポジトリ直下からの go-modules の action の定義の位置。
 const ActionFile = ".github/actions/go-modules/action.yaml"
 
-// downloadCmd は、download の step の本文が持つコマンド。これを持つ step が正本である。
-const downloadCmd = "go -C scripts mod download"
+// DownloadCmd は、download の step の本文が持つコマンド。これを持つ step が正本である。
+const DownloadCmd = "go -C scripts mod download"
 
 var (
 	// ErrUnreadable は、action の定義を読めないか、download の step がちょうど1つでないこと。
 	ErrUnreadable = xerrors.New("go-modules の action の download の step を読めません")
+	// ErrUnsafe は、正本の本文が後続の step の環境を替えるか、失敗を成功へ変える書き方を持つこと。正本と同じ step は
+	// run: の閉じた集合の外に置けるので、正本そのものがその書き方を持てば、閉じた集合を通り抜ける。
+	ErrUnsafe = xerrors.New("go-modules の action の download の step が、後続の step の環境を替えるか失敗を成功へ変えます")
+
+	// unsafeBody は、正本の本文と env の名前に置けない書き方。後続の step の環境と PATH を替えるファイルと変数、失敗を
+	// 成功へ変える形、字面と実行が食い違うヒアドキュメントと行の継続と CR。
+	unsafeBody = regexp.MustCompile(`GITHUB_ENV|GITHUB_PATH|GITHUB_OUTPUT|GITHUB_STATE|BASH_ENV|\|\|\s*(?:true|:)|set\s+\+e|<<|\\\s*$|\r`)
 )
 
 // Download は、正本の download の step の env と、コメントと前後の空白を除いた本文。
@@ -38,7 +47,15 @@ func New(env map[string]string, run string) Download {
 	return Download{env: env, code: CodeLines(run)}
 }
 
-// Read は、action の定義の runs.steps から、本文に go -C scripts mod download を持つ step をちょうど1つ読む。
+// actionStep は、action の runs.steps の step のうち、正本の判定が読む値。
+type actionStep struct {
+	Shell string            `yaml:"shell"`
+	Env   map[string]string `yaml:"env"`
+	Run   string            `yaml:"run"`
+}
+
+// Read は、action の定義の runs.steps から、本文に go -C scripts mod download を持つ step をちょうど1つ読む。その本文か
+// env の名前が後続の step の環境を替えるか失敗を成功へ変える書き方（unsafeBody）を持てば ErrUnsafe。
 func Read(path string) (Download, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -46,31 +63,54 @@ func Read(path string) (Download, error) {
 	}
 	var doc struct {
 		Runs struct {
-			Steps []struct {
-				Env map[string]string `yaml:"env"`
-				Run string            `yaml:"run"`
-			} `yaml:"steps"`
+			Steps []actionStep `yaml:"steps"`
 		} `yaml:"runs"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: %v", path, err)
 	}
-	var found []Download
+	var found []actionStep
 	for _, s := range doc.Runs.Steps {
-		if strings.Contains(s.Run, downloadCmd) {
-			found = append(found, New(s.Env, s.Run))
+		// コメントの行に書いたコマンドは数えない。
+		if strings.Contains(CodeLines(s.Run), DownloadCmd) {
+			found = append(found, s)
 		}
 	}
 	if len(found) != 1 {
 		return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: download の step が %d 件です", path, len(found))
 	}
+	if found[0].Shell != "bash" {
+		return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: download の step の shell が bash ではありません（%q）", path, found[0].Shell)
+	}
+	for _, line := range strings.Split(found[0].Run, "\n") {
+		if unsafeBody.MatchString(line) {
+			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: %q", path, strings.TrimSpace(line))
+		}
+	}
+	for k := range found[0].Env {
+		if unsafeBody.MatchString(k) {
+			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: env の %s", path, k)
+		}
+	}
 
-	return found[0], nil
+	return New(found[0].Env, found[0].Run), nil
+}
+
+// ReadBeside は、workflow のディレクトリ（workflowsDir）の隣の actions/go-modules の action から正本を読む。action が
+// 無ければゼロ値を返し、正本と同じ step を何も認めない（落ちる側）。在るのに読めないのは Read の誤り。
+func ReadBeside(workflowsDir string) (Download, error) {
+	path := filepath.Join(workflowsDir, "..", "actions", "go-modules", "action.yaml")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return Download{}, nil
+	}
+
+	return Read(path)
 }
 
 // Same は、env がちょうど正本の名前と値を持ち、本文がコメントと前後の空白を除いて正本と同じかを返す。
 func (d Download) Same(env map[string]string, run string) bool {
-	if d.code == "" || len(env) != len(d.env) {
+	// CR は行の切れ目の読みを替え、CodeLines の空白の除去で消えるので、持つ本文は同じとみなさない。
+	if d.code == "" || len(env) != len(d.env) || strings.Contains(run, "\r") {
 		return false
 	}
 	for k, v := range d.env {
@@ -89,7 +129,7 @@ var stepKeys = map[string]bool{"name": true, "shell": true, "env": true, "run": 
 // MatchNode は、step の mapping の node が正本の download と同じかを返す。key は name・shell・env・run だけで、
 // shell は bash、env と run は Same で比べる。
 func (d Download) MatchNode(n *yaml.Node) bool {
-	if n == nil || n.Kind != yaml.MappingNode {
+	if n == nil || n.Kind != yaml.MappingNode || !plain(n) {
 		return false
 	}
 	var shell, run string
@@ -121,6 +161,31 @@ func (d Download) MatchNode(n *yaml.Node) bool {
 	}
 
 	return shell == "bash" && d.Same(env, run)
+}
+
+// plain は、node とその下が anchor・alias・merge key・明示の tag・重複した key を持たないことを返す。alias の node の
+// Value は参照先の値ではなく anchor の名前で、GitHub は参照先の値として読むので、字面の比べ方と実行が食い違う。
+func plain(n *yaml.Node) bool {
+	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Style&yaml.TaggedStyle != 0 {
+		return false
+	}
+	if n.Kind == yaml.MappingNode {
+		seen := map[string]bool{}
+		for i := 0; i < len(n.Content); i += 2 {
+			k := n.Content[i]
+			if k.Kind != yaml.ScalarNode || k.Value == "<<" || seen[k.Value] {
+				return false
+			}
+			seen[k.Value] = true
+		}
+	}
+	for _, c := range n.Content {
+		if !plain(c) {
+			return false
+		}
+	}
+
+	return true
 }
 
 // MatchStep は、workflow の step（行の並び）が正本の download と同じかを返す。読めない step は同じとみなさない。

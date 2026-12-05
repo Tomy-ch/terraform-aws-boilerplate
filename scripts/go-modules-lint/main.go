@@ -47,7 +47,7 @@ const (
 	restoreUses  = "actions/cache/restore@"
 	saveUses     = "actions/cache/save@"
 
-	downloadCmd = "go -C scripts mod download"
+	downloadCmd = gomodules.DownloadCmd
 	verifyCmd   = "go -C scripts mod verify"
 	sumKey      = "hashFiles('scripts/go.sum')"
 	goDetect    = `[ "$t" != go ] || requested=true`

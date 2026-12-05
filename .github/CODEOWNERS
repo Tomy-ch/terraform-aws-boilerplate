@@ -62,6 +62,10 @@ scripts/ci-gate/                      @Tomy-ch
 .makefiles/terraform/operation/ci.mk  @Tomy-ch
 scripts/tf-local/                     @Tomy-ch
 scripts/oidc-job-lint/                @Tomy-ch
+# 出所の検査と判定の job が run: の閉じた集合の外に置ける download の step の正本と、その比べ方。書き換えると、閉じた集合の
+# 外の run: を正本として通せる。
+.github/actions/go-modules/           @Tomy-ch
+scripts/lib/gomodules/                @Tomy-ch
 # drift の判定が resource_drift から外す組（ADR-0601 決定20 の一覧）の読み方。読み違えると、外すべきでない変化が drift から消える。
 scripts/lib/ownedattrs/               @Tomy-ch
 

@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 )
 
 // 木の中の位置（リポジトリの直下からの path）。
@@ -34,7 +36,7 @@ const (
 	SandboxIdentityRoot   = "env/sandbox/identity/main.tf"
 	SandboxWorkloadRoot   = "env/sandbox/main.tf"
 	// GoModulesAction は、出所の検査と判定の job が inline で持つ download の step の正本（lib/gomodules）。
-	GoModulesAction = ".github/actions/go-modules/action.yaml"
+	GoModulesAction = gomodules.ActionFile
 	RulesetsDir     = ".github/settings/rulesets"
 	WorkflowsDir    = ".github/workflows"
 )
@@ -43,6 +45,29 @@ const (
 type Tree map[string]string
 
 // editorconfig-checker-disable -- raw string の fixture は埋め込んだ YAML・JSON・HCL の字下げを持つ。撤回: fixture を外部ファイルへ移したとき
+
+// DownloadStep は、出所の検査と判定の job が inline で持つ、go-modules の action の download と同じ step（job の steps の
+// 字下げ）。
+const DownloadStep = `      - name: Download Go modules
+        shell: bash
+        env:
+          ATTEMPTS: "4"
+          DELAY_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 "$ATTEMPTS"); do
+            if go -C scripts mod download; then
+              exit 0
+            fi
+            if [ "$attempt" -lt "$ATTEMPTS" ]; then
+              wait=$((DELAY_SECONDS * attempt))
+              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
+              sleep "$wait"
+            fi
+          done
+          echo "::error::go mod download failed ${ATTEMPTS} times"
+          exit 1
+`
 
 var files = Tree{
 	BranchesFile: `{
@@ -298,26 +323,7 @@ jobs:
         with:
           go-version-file: scripts/go.mod
           cache: false
-      - name: Download Go modules
-        shell: bash
-        env:
-          ATTEMPTS: "4"
-          DELAY_SECONDS: "15"
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 "$ATTEMPTS"); do
-            if go -C scripts mod download; then
-              exit 0
-            fi
-            if [ "$attempt" -lt "$ATTEMPTS" ]; then
-              wait=$((DELAY_SECONDS * attempt))
-              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
-              sleep "$wait"
-            fi
-          done
-          echo "::error::go mod download failed ${ATTEMPTS} times"
-          exit 1
-      - name: Check the source of the deploy branch
+` + DownloadStep + `      - name: Check the source of the deploy branch
         env:
           BASE_REF: ${{ github.base_ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -472,26 +478,7 @@ jobs:
         with:
           go-version-file: scripts/go.mod
           cache: false
-      - name: Download Go modules
-        shell: bash
-        env:
-          ATTEMPTS: "4"
-          DELAY_SECONDS: "15"
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 "$ATTEMPTS"); do
-            if go -C scripts mod download; then
-              exit 0
-            fi
-            if [ "$attempt" -lt "$ATTEMPTS" ]; then
-              wait=$((DELAY_SECONDS * attempt))
-              echo "go mod download failed (attempt ${attempt}/${ATTEMPTS}); retrying in ${wait}s"
-              sleep "$wait"
-            fi
-          done
-          echo "::error::go mod download failed ${ATTEMPTS} times"
-          exit 1
-      - name: Judge the sandbox apply
+` + DownloadStep + `      - name: Judge the sandbox apply
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: make ci-needs-judge RUNNER_MODE=host
@@ -773,4 +760,14 @@ func (tr Tree) Without(t testing.TB, path string) Tree {
 	delete(out, path)
 
 	return out
+}
+
+// Download は、fixture の go-modules の action から download の step の正本を読む。
+func Download(t testing.TB) gomodules.Download {
+	t.Helper()
+	d, err := gomodules.Read(filepath.Join(Write(t, New()), GoModulesAction))
+	if err != nil {
+		t.Fatalf("fixture の go-modules の action を読めません: %v", err)
+	}
+	return d
 }

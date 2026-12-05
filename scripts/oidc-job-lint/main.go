@@ -326,7 +326,7 @@ func run(dir, envFile, checksFile, branchesFile, rootsDir string, out io.Writer)
 		return err
 	}
 	envs.validation = b.ValidationEnv()
-	if envs.download, err = readDownload(dir); err != nil {
+	if envs.download, err = gomodules.ReadBeside(dir); err != nil {
 		return err
 	}
 	raw, err := os.ReadFile(filepath.Clean(checksFile))
@@ -435,18 +435,6 @@ func run(dir, envFile, checksFile, branchesFile, rootsDir string, out io.Writer)
 	}
 	fmt.Fprintf(out, "✅ oidc-job-lint: OIDC で role を assume する job %d 件の environment・役割・起動条件と、root %d 件の CI の経路を確認しました\n", targets, roots)
 	return nil
-}
-
-// readDownload は、workflow のディレクトリ（dir）の隣の .github/actions/go-modules の action から、download の step の
-// 正本を読みます。action が無ければゼロ値を返し、出所の検査の job はその step を置けない（落ちる側）。在るのに読めない
-// のは誤りにする。
-func readDownload(dir string) (gomodules.Download, error) {
-	path := filepath.Join(dir, "..", "actions", "go-modules", "action.yaml")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return gomodules.Download{}, nil
-	}
-
-	return gomodules.Read(path)
 }
 
 // checkRequiredGateJobs は、workflow file が required の検査の workflow（required は検査の宣言の required: true の検査の

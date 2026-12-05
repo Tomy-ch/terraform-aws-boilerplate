@@ -154,6 +154,20 @@ func Test_run(t *testing.T) {
 			assert.Contains(t, out.String(), "ruleset の required context 4 件、検査 1 件と workflow 7 件")
 		})
 
+		t.Run("go-modules の action が在るのに読めなければ、判定せずに読めないで落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New()
+			tree[sandboxfixture.GoModulesAction] = "runs: [\n"
+			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &bytes.Buffer{}), gomodules.ErrUnreadable)
+		})
+
+		t.Run("go-modules の action が無ければ、判定の job の download の step も run: として落ちる", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			require.ErrorIs(t, run(sandboxArgs(t, sandboxfixture.New().Without(t, sandboxfixture.GoModulesAction)), treeFiles, &out), errViolations)
+			assert.Contains(t, out.String(), "判定の step より前の step に run: を置けません")
+		})
+
 		t.Run("ruleset が sandbox への apply を required とするのに報告する job が無ければ落ちる", func(t *testing.T) {
 			t.Parallel()
 			tree := sandboxfixture.New().Replace(t, sandboxfixture.SandboxWorkflow, "  sandbox-apply:\n", "  sandbox-judge:\n")
@@ -412,32 +426,5 @@ func Test_readWorkflows(t *testing.T) {
 		t.Parallel()
 		_, err := readWorkflows(filepath.Join(t.TempDir(), "missing"))
 		require.Error(t, err)
-	})
-}
-
-func Test_readDownload(t *testing.T) {
-	t.Parallel()
-
-	t.Run("workflow の隣の go-modules の action から download の step の正本を読む", func(t *testing.T) {
-		t.Parallel()
-		root := sandboxfixture.Write(t, sandboxfixture.New())
-		got, err := readDownload(filepath.Join(root, sandboxfixture.WorkflowsDir))
-		require.NoError(t, err)
-		assert.Equal(t, fixtureDownload(t), got)
-	})
-
-	t.Run("action が無ければゼロ値で、何にも当たらない", func(t *testing.T) {
-		t.Parallel()
-		got, err := readDownload(filepath.Join(t.TempDir(), ".github", "workflows"))
-		require.NoError(t, err)
-		assert.Equal(t, gomodules.Download{}, got)
-	})
-
-	t.Run("action が在るのに読めなければ読めない", func(t *testing.T) {
-		t.Parallel()
-		root := sandboxfixture.Write(t, sandboxfixture.New())
-		require.NoError(t, os.WriteFile(filepath.Join(root, sandboxfixture.GoModulesAction), []byte("runs: [\n"), 0o600))
-		_, err := readDownload(filepath.Join(root, sandboxfixture.WorkflowsDir))
-		require.ErrorIs(t, err, gomodules.ErrUnreadable)
 	})
 }
