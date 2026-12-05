@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/lintreport"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -407,24 +408,13 @@ func checkJob(file, id string, steps []step, download step) (bool, []lintreport.
 		"job %s は、actions/setup-go の後・make の前に %s を cache: \"false\" で、if: も continue-on-error も無しに呼びます（cache は setup-go が持ちます）", id, modulesUses)}}
 }
 
-// sameDownload は、s が action の download と同じ再試行の値と、コメントを除いて同じ本文を持つかを返します。
+// sameDownload は、s が action の download とちょうど同じ env（名前と値）と、コメントを除いて同じ本文を持つかを返します。
+// 比べ方は gomodules が持ち、出所の検査と判定の job でこの step だけを認める検査と共有する。
 func sameDownload(s, download step) bool {
-	if download.run == "" || !strings.Contains(download.run, downloadCmd) {
+	if !strings.Contains(download.run, downloadCmd) {
 		return false
 	}
-	return s.env[attemptsEnv] == download.env[attemptsEnv] && s.env[delayEnv] == download.env[delayEnv] &&
-		codeLines(s.run) == codeLines(download.run)
-}
-
-// codeLines は、シェルの本文からコメントの行と前後の空白を除いたものを返します。
-func codeLines(run string) string {
-	var out []string
-	for _, line := range strings.Split(run, "\n") {
-		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
-			out = append(out, t)
-		}
-	}
-	return strings.Join(out, "\n")
+	return gomodules.New(download.env, download.run).Same(s.env, s.run)
 }
 
 func checksOutOtherTree(steps []step) bool {

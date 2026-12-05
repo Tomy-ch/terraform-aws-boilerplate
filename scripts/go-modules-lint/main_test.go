@@ -546,6 +546,8 @@ func Test_sameDownload(t *testing.T) {
 		"コメントと字下げを除いて同じなら真":          {step{run: "  if go -C scripts mod download; then exit 0; fi\n  exit 1", env: env}, download, true},
 		"本文が違えば偽":                    {step{run: "exit 0", env: env}, download, false},
 		"再試行の値が違えば偽":                 {step{run: download.run, env: map[string]string{"ATTEMPTS": "1", "DELAY_SECONDS": "15"}}, download, false},
+		"env に正本に無い名前があれば偽":          {step{run: download.run, env: map[string]string{"ATTEMPTS": "4", "DELAY_SECONDS": "15", "GOFLAGS": "-mod=mod"}}, download, false},
+		"env の名前が欠けていれば偽":            {step{run: download.run, env: map[string]string{"ATTEMPTS": "4"}}, download, false},
 		"action の download が読めなければ偽": {step{}, step{}, false},
 	}
 	for name, tc := range tests {
@@ -554,12 +556,6 @@ func Test_sameDownload(t *testing.T) {
 			assert.Equal(t, tc.want, sameDownload(tc.s, tc.download))
 		})
 	}
-}
-
-func Test_codeLines(t *testing.T) {
-	t.Parallel()
-
-	assert.Equal(t, "a\nb", codeLines("  # c\n  a\n\n  b  \n"))
 }
 
 func Test_checksOutOtherTree(t *testing.T) {
