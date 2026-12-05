@@ -94,6 +94,9 @@ func Test_entries(t *testing.T) {
 			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
 			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
 			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
+			"ec2-report":                        {"ec2 start-declarative-policies-report"},
+			"ec2-report-check":                  nil,
+			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -115,7 +118,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 23, checks)
+		assert.Equal(t, 24, checks)
 	})
 
 	runs := map[string]struct {
@@ -284,6 +287,21 @@ func Test_entries(t *testing.T) {
 
 			return f
 		}, "tabp\n", dsWrite()},
+		"ec2-report": {[]string{"-usecase", testUsecase, "-env", "security"}, func(t *testing.T) *fakeAWS {
+			f := ec2World(t)
+			f.responses[ec2StartWrite] = ok(`{"ReportId":"` + ec2ReportID + `"}`)
+
+			return f
+		}, "tabp\n", ec2StartWrite},
+		"ec2-report-check": {[]string{"-usecase", testUsecase, "-env", "security", "-report-id", ec2ReportID}, ec2World, "", ec2SummaryCall},
+		"ec2-report-cancel": {nil, func(t *testing.T) *fakeAWS {
+			f := ec2World(t)
+			f.responses[ec2DescribeAll] = ec2Reports(ec2ReportJSON("running", ec2Bucket, ec2Member))
+			f.responses[ec2CancelWrite] = ok(`{}`)
+			f.onWrite(ec2CancelWrite, map[string]awsResult{ec2DescribeOne: ec2Reports(ec2ReportJSON("cancelled", ec2Bucket, ec2Member))})
+
+			return f
+		}, "tabp\n", ec2CancelWrite},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -294,13 +312,15 @@ func Test_entries(t *testing.T) {
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
+		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
 
-	readsCaller := map[string]bool{"account-baseline-preflight-check": true}
+	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。
+	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "ec2-report-check": true}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
 		t.Parallel()
@@ -634,6 +654,12 @@ func Test_parseArgs(t *testing.T) {
 		"account-baseline- の入口に -env が無い":           {[]string{"account-baseline-preflight-check", "-project", "p", "-region", "r", "-usecase", "a"}, "-env は"},
 		"account-baseline- の入口に -usecase が無い":       {[]string{"account-baseline-security-contact", "-project", "p", "-region", "r", "-env", "dev"}, "-usecase は"},
 		"ほかの入口に -zone":                              {[]string{"ops-subscriptions-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-zone", "z"}, "-zone は"},
+		"ec2-report に -env も -ou も無い":               {[]string{"ec2-report", "-project", "p", "-region", "r", "-usecase", "a"}, "-env か -ou のちょうど1つ"},
+		"ec2-report に -env と -ou の両方":               {[]string{"ec2-report", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-ou", "Sandbox"}, "-env か -ou のちょうど1つ"},
+		"ほかの入口に -ou":                                {[]string{"member-emails", "-project", "p", "-region", "r", "-usecase", "a", "-ou", "Sandbox"}, "-ou は"},
+		"ec2-report-cancel に -env":                  {[]string{"ec2-report-cancel", "-project", "p", "-region", "r", "-env", "dev"}, "-env は"},
+		"ec2-report-check に -report-id が無い":         {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-ou", "Sandbox"}, "-report-id は"},
+		"ec2-report に -report-id":                   {[]string{"ec2-report", "-project", "p", "-region", "r", "-usecase", "a", "-ou", "Sandbox", "-report-id", "x"}, "-report-id は"},
 	}
 	for name, tc := range bad {
 		t.Run(name+"なら errUsage", func(t *testing.T) {
@@ -644,6 +670,23 @@ func Test_parseArgs(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.msg)
 		})
 	}
+
+	t.Run("ec2-report-check は -ou と -report-id と -ids を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, e, err := parseArgs([]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "u", "-ou", "Sandbox", "-report-id", "dpr-1", "-ids"})
+		require.NoError(t, err)
+		assert.Equal(t, options{entry: "ec2-report-check", project: "p", region: "r", usecase: "u", ou: "Sandbox", reportID: "dpr-1", showIDs: true}, o)
+		assert.True(t, e.ec2Report)
+	})
+
+	t.Run("ec2-report は -env を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, _, err := parseArgs([]string{"ec2-report", "-project", "p", "-region", "r", "-usecase", "u", "-env", "sandbox", "-ou", ""})
+		require.NoError(t, err)
+		assert.Equal(t, "sandbox", o.env)
+	})
 
 	t.Run("dns- の入口は -usecase・-env・-zone を受ける", func(t *testing.T) {
 		t.Parallel()
@@ -799,6 +842,31 @@ func Test_run(t *testing.T) {
 
 		require.NoError(t, run([]string{"service-access-check", "-project", testProject, "-region", testRegion}, &bytes.Buffer{}, testDeps(f, "", &read)))
 		assert.Empty(t, read)
+	})
+
+	t.Run("report の入口は、書き込まない check でも、report の role のセッションでなければ入口を走らせずに errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		maps.Copy(f.responses, callerResult(ec2Mgmt, "arn:aws:sts::111111111111:assumed-role/tabp-organization-admin/s"))
+		d := testDeps(f, "", nil)
+		d.readFile = readFiles(ec2Files())
+
+		args := []string{"ec2-report-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "security", "-report-id", ec2ReportID}
+		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("report の入口は、ec2-defaults と対応の表がずれていれば aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		d := testDeps(f, "tabp\n", nil)
+		d.readFile = readFiles(withFile(ec2Files(), policiesFile, "locals {\n  ec2_declarative_policy = {}\n}\n"))
+
+		args := []string{"ec2-report", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-ou", "Sandbox"}
+		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errDeclShape)
+		assert.Empty(t, f.calls)
 	})
 
 	t.Run("伏せた入力の begin と read を terminal へ渡す", func(t *testing.T) {
