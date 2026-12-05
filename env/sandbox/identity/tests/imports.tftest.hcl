@@ -10,7 +10,7 @@ mock_provider "aws" {
     defaults = { partition = "aws" }
   }
   mock_data "aws_organizations_organization" {
-    defaults = { master_account_id = "222222222222" }
+    defaults = { master_account_id = "999999999999" }
   }
   mock_data "aws_ssm_parameter" {
     defaults = { insecure_value = "{\"log-archive\":\"222222222222\",\"sandbox\":\"111111111111\"}" }
@@ -267,6 +267,12 @@ run "iam_import_ids" {
       unlock          = "tabp-sandbox-ci-unlock"
     }
     error_message = "取り込む role の名前が、deployment-identity の命名と一致しません。"
+  }
+
+  # 名前の IAM role（apply_identity を除く4つ）を取り込む for_each の鍵。
+  assert {
+    condition     = keys(local.ci_role_names) == ["apply", "plan", "unlock", "unlock_identity"]
+    error_message = "for_each で取り込む role が、apply_identity を除く4つになっていません。"
   }
 
   assert {
