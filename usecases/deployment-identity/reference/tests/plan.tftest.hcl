@@ -51,6 +51,24 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "sandbox"
+
+  # 値を与える理由は、上の無名の mock_provider "aws" と同じ。
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::333333333333:policy/mock" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "333333333333" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 # role の ARN は plan では決まらないので、mock の apply で見る。
 run "reference_roles" {
   command = apply

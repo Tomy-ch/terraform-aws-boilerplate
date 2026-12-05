@@ -55,7 +55,7 @@ denies_raw(doc, listed, d, parsed, counts) := result if {
 
 denies_with(doc, listed, d) := denies_raw(doc, listed, d, parsed_of(doc), counts_of(doc))
 
-# listed_of は、find が列挙する構成ファイル（.tf と .tf.json）の一覧を返す。.tftest.hcl は入らない。
+# .tftest.hcl は入らない。
 listed_of(doc) := [f.path | some f in doc.files; is_listed(f.path)]
 
 is_listed(p) if hcl.is_tf(p)
@@ -66,7 +66,6 @@ denies(doc) := denies_with(doc, listed_of(doc), fixture_decl)
 
 with_id(msgs, id) := {m | some m in msgs; startswith(m, concat("", [id, " "]))}
 
-# only_with は、msgs がちょうど1つで、その文言が s を含むかを返す。
 only_with(msgs, s) if {
 	count(msgs) == 1
 	some m in msgs
@@ -248,14 +247,13 @@ test_LY004_deny_missing_independent_counts if {
 	contains(m2, "hcl_block_counts（行頭の数え）がオブジェクトではありません")
 }
 
-# 構文として読んだファイルの集合を、find の一覧と両向きに突き合わせる。
 test_LY004_deny_parsed_set_mismatch if {
 	doc := fx("ok_module")
 	only_ly004(denies_raw(doc, listed_of(doc), fixture_decl, ["modules/m/main.tf", "modules/m/extra.tf"], counts_of(doc)), "modules/m/extra.tf を構文として読んでいません")
 	only_ly004(denies_raw(doc, listed_of(doc), fixture_decl, [], counts_of(doc)), "modules/m/main.tf を構文として読みましたが、find の一覧にありません")
 }
 
-# only_ly004 は、deny がちょうど1つで、それが s を含む LY004 かを返す。独立の数と食い違う入力の上では、ほかの規則を評価しない。
+# 独立の数と食い違う入力の上では、ほかの規則を評価しないので、deny は LY004 の1つだけになる。
 only_ly004(msgs, s) if {
 	only_with(msgs, s)
 	count(with_id(msgs, "LY004")) == 1
@@ -285,7 +283,6 @@ test_LY004_deny_broken_refs if {
 	}
 }
 
-# 形の崩れた入力の上では、それを読む規則（LY002 の読んだ向き・LY1xx・LY2xx・LY3xx）を評価しない。
 test_LY004_deny_alone_on_broken_input if {
 	doc := json.patch(fx("refs_shapes"), [{"op": "replace", "path": "/blocks/1/attributes/0/refs/0/root", "value": ""}])
 	msgs := denies_raw(doc, listed_of(doc), fixture_decl, parsed_of(doc), counts_of(doc))
@@ -319,22 +316,34 @@ fixture_cases := {
 	"LY201_deny_url_source",
 	"LY201_deny_variable_source",
 	"LY202_deny_outside_root",
+	"LY203_allow_fixture_to_own_usecase",
 	"LY203_deny_env_to_env",
+	"LY203_deny_env_to_fixture",
 	"LY203_deny_env_to_identity_root",
 	"LY203_deny_env_to_internal",
 	"LY203_deny_env_to_local_module",
 	"LY203_deny_env_to_module",
 	"LY203_deny_env_to_reference",
 	"LY203_deny_env_to_repository_root",
+	"LY203_deny_fixture_extra_call",
+	"LY203_deny_fixture_to_module",
+	"LY203_deny_fixture_to_other_fixture",
+	"LY203_deny_fixture_to_other_usecase",
+	"LY203_deny_fixture_to_own_internal",
+	"LY203_deny_fixture_to_own_reference",
+	"LY203_deny_internal_to_fixture",
 	"LY203_deny_internal_to_other_usecase_internal",
 	"LY203_deny_internal_to_usecase",
+	"LY203_deny_module_to_fixture",
 	"LY203_deny_module_to_internal",
 	"LY203_deny_module_to_unplaced_dir",
 	"LY203_deny_module_to_usecase",
+	"LY203_deny_reference_to_fixture",
 	"LY203_deny_reference_to_module",
 	"LY203_deny_reference_to_other_usecase",
 	"LY203_deny_reference_to_own_internal",
 	"LY203_deny_usecase_to_env",
+	"LY203_deny_usecase_to_fixture",
 	"LY203_deny_usecase_to_other_internal",
 	"LY203_deny_usecase_to_other_usecase",
 	"LY203_deny_usecase_to_reference",
@@ -342,9 +351,13 @@ fixture_cases := {
 	"LY204_deny_missing_target",
 	"LY204_deny_source_dir_with_only_tftest",
 	"LY205_allow_resource_only_in_unplaced_dir",
+	"LY205_deny_call_from_deep_fixture",
 	"LY205_deny_call_from_deep_internal",
 	"LY205_deny_call_from_env_dir_itself",
 	"LY205_deny_call_from_nested_module_dir",
+	"LY205_deny_call_from_non_integration_test_dir",
+	"LY205_deny_call_from_shallow_fixture_1",
+	"LY205_deny_call_from_shallow_fixture_2",
 	"LY206_allow_chain",
 	"LY206_deny_internal_cycle",
 	"LY206_deny_module_cycle",

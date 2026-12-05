@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -361,7 +360,7 @@ func writeFileAtomic(path string, data []byte) error {
 	return r.Rename(tmp, name)
 }
 
-// ciAssumeDenied は、同じ job の OIDC token で、cientry.DeniedRoles の role を1つずつ assume し、すべてが
+// ciAssumeDenied は、同じ job の OIDC token で、env の cientry.DeniedRoles の role を1つずつ assume し、すべてが
 // AccessDenied で拒否されることを確かめます。最初の拒否されなかった role で失敗し、後の role を試しません。
 // assume の応答（資格情報）は stdout ごと捨て、stderr はアカウント ID を含みうるのでログへ出しません。
 func ciAssumeDenied(args []string, d deps, stdout io.Writer) (string, error) {
@@ -377,7 +376,7 @@ func ciAssumeDenied(args []string, d deps, stdout io.Writer) (string, error) {
 	if *project == "" || *base == "" || *workParent == "" || fs.NArg() > 0 {
 		return "", errUsage
 	}
-	roles := cientry.DeniedRoles()
+	roles := d.deniedRoles(*env)
 	if len(roles) == 0 {
 		// 確かめる role が無いまま成功すれば、拒否の確認が外れたことと区別できない。
 		return "", xerrors.Wrap(errUsage, "拒否を確かめる role が登録簿に1つもありません")

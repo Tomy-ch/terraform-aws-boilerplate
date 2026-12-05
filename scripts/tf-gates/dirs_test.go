@@ -33,6 +33,40 @@ func Test_listDirs(t *testing.T) {
 		assert.Equal(t, []string{"env/dev", "env/dev/identity", "modules/a", "usecases/b"}, rels)
 	})
 
+	t.Run("検証の fixture（usecases/<x>/tests/integration/<名前>）を含め、ほかの tests の下と fixture の .terraform は除く", func(t *testing.T) {
+		t.Parallel()
+		base := tree(t, map[string]string{
+			"usecases/b/main.tf":                                     "",
+			"usecases/b/tests/integration/replica/main.tf":           "",
+			"usecases/b/tests/integration/backend-write/backend.tf":  "",
+			"usecases/b/tests/integration/replica/.terraform/m/x.tf": "",
+			"usecases/b/tests/integration/replica/sub/main.tf":       "",
+			"usecases/b/tests/integration/replica/tests/main.tf":     "",
+			"usecases/b/tests/integration/main.tf":                   "",
+			"usecases/b/tests/setup/main.tf":                         "",
+			"usecases/b/tests/other/f/main.tf":                       "",
+			"usecases/b/internal/i/tests/integration/f/main.tf":      "",
+			"modules/a/tests/integration/f/main.tf":                  "",
+			"env/dev/tests/integration/f/main.tf":                    "",
+		})
+		got, err := listDirs(scan{base: base, roots: roots3, log: io.Discard})
+		require.NoError(t, err)
+		var rels []string
+		for _, g := range got {
+			rels = append(rels, g.rel)
+		}
+		assert.Equal(t, []string{"usecases/b", "usecases/b/tests/integration/backend-write", "usecases/b/tests/integration/replica"}, rels)
+	})
+
+	t.Run("走査の root が usecases の下でも、fixture を基点からの相対パスで判定する", func(t *testing.T) {
+		t.Parallel()
+		base := tree(t, map[string]string{"usecases/b/tests/integration/f/main.tf": "", "usecases/b/tests/setup/main.tf": ""})
+		got, err := listDirs(scan{base: base, roots: []string{"usecases/b"}, log: io.Discard})
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "usecases/b/tests/integration/f", got[0].rel)
+	})
+
 	t.Run("setup module だけなら0件", func(t *testing.T) {
 		t.Parallel()
 		base := tree(t, map[string]string{"modules/a/tests/setup/main.tf": "", "usecases/.keep": "", "env/.keep": ""})
@@ -97,6 +131,25 @@ func Test_requireDirs(t *testing.T) {
 		require.ErrorIs(t, err, errNoTargets)
 	})
 
+	t.Run("検証の fixture だけが見つかれば errNoTargets", func(t *testing.T) {
+		t.Parallel()
+		base := tree(t, map[string]string{"usecases/u/tests/integration/f/main.tf": ""})
+		targets, err := listDirs(scan{base: base, roots: []string{"usecases"}, log: io.Discard})
+		require.NoError(t, err)
+		require.Len(t, targets, 1)
+		_, err = requireDirs(scan{base: base, roots: []string{"usecases"}, log: io.Discard})
+		require.ErrorIs(t, err, errNoTargets)
+	})
+
+	t.Run("fixture でないディレクトリが1件でもあれば、fixture も含めて返す", func(t *testing.T) {
+		t.Parallel()
+		base := tree(t, map[string]string{"usecases/u/main.tf": "", "usecases/u/tests/integration/f/main.tf": ""})
+		got, err := requireDirs(scan{base: base, roots: []string{"usecases"}, log: io.Discard})
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		assert.Equal(t, []string{"usecases/u", "usecases/u/tests/integration/f"}, []string{got[0].rel, got[1].rel})
+	})
+
 	t.Run("0件は errNoTargets", func(t *testing.T) {
 		t.Parallel()
 		base := tree(t, map[string]string{"modules/a/README.md": ""})
@@ -131,6 +184,43 @@ func Test_isRoot(t *testing.T) {
 		t.Run(rel, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, want, isRoot(rel))
+		})
+	}
+}
+
+func Test_isFixture(t *testing.T) {
+	t.Parallel()
+
+	for rel, want := range map[string]bool{
+		"usecases/x/tests/integration/f":        true,
+		"usecases/x/tests/integration":          false,
+		"usecases/x/tests/integration/f/sub":    false,
+		"usecases/x/tests/setup/f":              false,
+		"usecases/x/internal/tests/integration": false,
+		"modules/x/tests/integration/f":         false,
+		"env/x/tests/integration/f":             false,
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, isFixture(rel))
+		})
+	}
+}
+
+func Test_isFixtureParent(t *testing.T) {
+	t.Parallel()
+
+	for rel, want := range map[string]bool{
+		"usecases/x/tests":             true,
+		"usecases/x/internal/i/tests":  false,
+		"usecases/x/tests/integration": false,
+		"modules/x/tests":              false,
+		"env/x/tests":                  false,
+		"usecases/tests":               false,
+	} {
+		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, isFixtureParent(rel))
 		})
 	}
 }
