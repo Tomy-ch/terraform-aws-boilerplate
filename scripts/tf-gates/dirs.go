@@ -30,9 +30,9 @@ type scan struct {
 	log          io.Writer
 }
 
-// listDirs は、roots の下の `.tf` を持つディレクトリを、相対パスの辞書順で返します。段に `tests` か `.terraform`
-// を持つディレクトリは除きます。無い root は allowMissing のときだけ飛ばし、飛ばした root を log に名指します。
-// ディレクトリでない root は errMissingRoot です。
+// listDirs は、roots の下の `.tf` を持つディレクトリを、相対パスの辞書順で返します。段に `.terraform` を持つ
+// ディレクトリと、検証の fixture（[isFixture]）でなく段に `tests` を持つディレクトリは除きます。無い root は
+// allowMissing のときだけ飛ばし、飛ばした root を log に名指します。ディレクトリでない root は errMissingRoot です。
 func listDirs(s scan) ([]target, error) {
 	base, roots := s.base, s.roots
 	seen := map[string]bool{}
@@ -53,8 +53,18 @@ func listDirs(s scan) ([]target, error) {
 			switch {
 			case err != nil:
 				return err
-			case e.IsDir() && (e.Name() == ".terraform" || e.Name() == "tests"):
+			case e.IsDir() && e.Name() == ".terraform":
 				return filepath.SkipDir
+			case e.IsDir() && e.Name() == "tests":
+				rel, err := filepath.Rel(base, p)
+				if err != nil {
+					return err
+				}
+				if !isFixtureParent(filepath.ToSlash(rel)) {
+					return filepath.SkipDir
+				}
+
+				return nil
 			case e.IsDir() || !strings.HasSuffix(e.Name(), ".tf"):
 				return nil
 			}
@@ -62,7 +72,11 @@ func listDirs(s scan) ([]target, error) {
 			if err != nil {
 				return err
 			}
-			seen[filepath.ToSlash(rel)] = true
+			rel = filepath.ToSlash(rel)
+			if slices.Contains(strings.Split(rel, "/"), "tests") && !isFixture(rel) {
+				return nil
+			}
+			seen[rel] = true
 
 			return nil
 		})
@@ -110,6 +124,21 @@ func isRoot(rel string) bool {
 	}
 
 	return false
+}
+
+// isFixture は、相対パスの形が検証の fixture（usecases/<x>/tests/integration/<名前>）かを返します（ADR-0102 決定12）。
+// fixture は root ではなく、lock を追跡しません。
+func isFixture(rel string) bool {
+	seg := strings.Split(rel, "/")
+
+	return len(seg) == 5 && seg[0] == "usecases" && seg[2] == "tests" && seg[3] == "integration"
+}
+
+// isFixtureParent は、相対パスが検証の fixture を下に持ちうる tests（usecases/<x>/tests）かを返します。
+func isFixtureParent(rel string) bool {
+	seg := strings.Split(rel, "/")
+
+	return len(seg) == 3 && seg[0] == "usecases" && seg[2] == "tests"
 }
 
 // hasTests は、ディレクトリが直下か tests/ に *.tftest.hcl を持つかを返します。
