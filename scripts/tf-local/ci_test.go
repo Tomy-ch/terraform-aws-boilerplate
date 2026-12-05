@@ -46,7 +46,7 @@ func change(address, actions string) string {
 func Test_roleARN(t *testing.T) {
 	t.Parallel()
 
-	for _, role := range cientry.Roles() {
+	for _, role := range cientry.RolesFor("admin") {
 		t.Run(role+" の役割の ARN を組む", func(t *testing.T) {
 			t.Parallel()
 
@@ -55,6 +55,14 @@ func Test_roleARN(t *testing.T) {
 			assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-admin-ci-"+role, got)
 		})
 	}
+
+	t.Run("env を限る種別の役割は、その env の ARN を組む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := roleARN("tabp", "sandbox", "integration", account)
+		require.NoError(t, err)
+		assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-sandbox-ci-integration", got)
+	})
 
 	t.Run("ハイフンでつないだ env の ARN を組む", func(t *testing.T) {
 		t.Parallel()
@@ -77,15 +85,20 @@ func Test_roleARN(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, rows)
 		for _, row := range rows {
-			got, err := roleARN("tabp", "admin", row.Role, account)
+			env := "admin"
+			if len(row.Envs) > 0 {
+				env = row.Envs[0]
+			}
+			got, err := roleARN("tabp", env, row.Role, account)
 			require.NoError(t, err, row.Role)
-			name := strings.Replace(row.Name, cientry.TerraformNamePrefix, "tabp-admin", 1)
+			name := strings.Replace(row.Name, cientry.TerraformNamePrefix, "tabp-"+env, 1)
 			assert.Equal(t, "arn:aws:iam::123456789012:role/"+name, got, row.Role)
 		}
 	})
 
 	cases := map[string][4]string{
 		"知らない役割は失敗する":           {"tabp", "admin", "admin", account},
+		"env を対象としない種別の役割は失敗する": {"tabp", "admin", "integration", account},
 		"下線の役割名は失敗する":           {"tabp", "admin", "apply_identity", account},
 		"11桁のアカウント ID は失敗する":    {"tabp", "admin", "plan", "12345678901"},
 		"13桁のアカウント ID は失敗する":    {"tabp", "admin", "plan", "1234567890123"},

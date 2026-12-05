@@ -203,11 +203,11 @@ func serviceWorld(t *testing.T, before, after string) *fakeAWS {
 	t.Helper()
 
 	f := newFakeAWS(t, map[string]awsResult{"organizations list-aws-service-access-for-organization": ok(before)})
-	for _, p := range securityServicePrincipals {
+	for _, p := range serviceAccessPrincipals {
 		f.responses[enablePrincipal(p)] = ok("")
 	}
 
-	for _, p := range securityServicePrincipals {
+	for _, p := range serviceAccessPrincipals {
 		f.onWrite(enablePrincipal(p), map[string]awsResult{"organizations list-aws-service-access-for-organization": ok(after)})
 	}
 
@@ -251,12 +251,12 @@ func Test_missingPrincipals(t *testing.T) {
 
 	t.Run("一覧のうち有効でないものを返す", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, []string{"access-analyzer.amazonaws.com", "config.amazonaws.com"}, missingPrincipals([]string{"cloudtrail.amazonaws.com", "x"}))
+		assert.Equal(t, []string{"access-analyzer.amazonaws.com", "config.amazonaws.com", "ec2.amazonaws.com"}, missingPrincipals([]string{"cloudtrail.amazonaws.com", "x"}))
 	})
 
 	t.Run("すべて有効なら空", func(t *testing.T) {
 		t.Parallel()
-		assert.Empty(t, missingPrincipals(securityServicePrincipals))
+		assert.Empty(t, missingPrincipals(serviceAccessPrincipals))
 	})
 }
 
@@ -267,8 +267,9 @@ func Test_checkServiceAccess(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
-		require.NoError(t, checkServiceAccess(testClient(serviceWorld(t, principals(securityServicePrincipals...), "")), &out))
-		assert.Equal(t, 3, strings.Count(out.String(), "✅"))
+		require.NoError(t, checkServiceAccess(testClient(serviceWorld(t, principals(serviceAccessPrincipals...), "")), &out))
+		assert.Equal(t, len(serviceAccessPrincipals), strings.Count(out.String(), "✅"))
+		assert.Contains(t, out.String(), "✅ ec2.amazonaws.com の信頼アクセスが有効である")
 	})
 
 	t.Run("1つでも無効なら NG", func(t *testing.T) {
@@ -277,6 +278,15 @@ func Test_checkServiceAccess(t *testing.T) {
 		var out bytes.Buffer
 		require.ErrorIs(t, checkServiceAccess(testClient(serviceWorld(t, principals("cloudtrail.amazonaws.com"), "")), &out), errNG)
 		assert.Contains(t, out.String(), "❌ config.amazonaws.com の信頼アクセスが有効である")
+	})
+
+	t.Run("EC2 だけが無効でも NG", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		f := serviceWorld(t, principals("access-analyzer.amazonaws.com", "cloudtrail.amazonaws.com", "config.amazonaws.com"), "")
+		require.ErrorIs(t, checkServiceAccess(testClient(f), &out), errNG)
+		assert.Contains(t, out.String(), "❌ ec2.amazonaws.com の信頼アクセスが有効である")
 	})
 }
 
@@ -288,10 +298,10 @@ func Test_enableServiceAccess(t *testing.T) {
 	t.Run("無効なものだけを、確認を受けてそれぞれ有効にし、確かめ直す", func(t *testing.T) {
 		t.Parallel()
 
-		f := serviceWorld(t, principals("cloudtrail.amazonaws.com"), principals(securityServicePrincipals...))
+		f := serviceWorld(t, principals("cloudtrail.amazonaws.com"), principals(serviceAccessPrincipals...))
 		term, out := tty("tabp\n")
 		require.NoError(t, enableServiceAccess(testOptions(), testClient(f, writes...), term))
-		assert.Equal(t, []string{enablePrincipal("access-analyzer.amazonaws.com"), enablePrincipal("config.amazonaws.com")}, f.writes())
+		assert.Equal(t, []string{enablePrincipal("access-analyzer.amazonaws.com"), enablePrincipal("config.amazonaws.com"), enablePrincipal("ec2.amazonaws.com")}, f.writes())
 		assert.Contains(t, out.String(), "  + access-analyzer.amazonaws.com の信頼アクセスを有効にする\n")
 		assert.NotContains(t, out.String(), "+ cloudtrail")
 		assert.Contains(t, out.String(), "✅ config.amazonaws.com の信頼アクセスが有効である")
@@ -309,7 +319,7 @@ func Test_enableServiceAccess(t *testing.T) {
 	t.Run("既にすべて有効なら書かない", func(t *testing.T) {
 		t.Parallel()
 
-		f := serviceWorld(t, principals(securityServicePrincipals...), "")
+		f := serviceWorld(t, principals(serviceAccessPrincipals...), "")
 		term, _ := tty("")
 		require.NoError(t, enableServiceAccess(testOptions(), testClient(f, writes...), term))
 		assert.Empty(t, f.writes())

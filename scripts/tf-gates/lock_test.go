@@ -459,6 +459,31 @@ func Test_runLockSync(t *testing.T) {
 		assert.Equal(t, before, snapshot(t, base))
 	})
 
+	t.Run("検証の fixture は root でなく、その lock が追跡されていれば、どちらも書かずに落とす", func(t *testing.T) {
+		t.Parallel()
+		const fixture = "usecases/u/tests/integration/f"
+		base, args := lockRepo(t, testLock, map[string]string{fixture + "/main.tf": "", fixture + "/.terraform.lock.hcl": "old\n"})
+		before := snapshot(t, base)
+		lsFiles := tracked("env/admin/.terraform.lock.hcl", "usecases/u/reference/.terraform.lock.hcl", "providers/.terraform.lock.hcl", fixture+"/.terraform.lock.hcl")
+		for _, write := range []bool{false, true} {
+			err := runLockSync("lock-sync", write, args, &bytes.Buffer{}, lsFiles)
+			require.ErrorIs(t, err, errLock)
+			assert.Contains(t, err.Error(), "root でないディレクトリの lock が追跡されています: "+fixture)
+		}
+		assert.Equal(t, before, snapshot(t, base))
+	})
+
+	t.Run("検証の fixture の追跡されていない lock は、check で求めず apply で写さない", func(t *testing.T) {
+		t.Parallel()
+		const fixture = "usecases/u/tests/integration/f"
+		base, args := lockRepo(t, testLock, map[string]string{fixture + "/main.tf": ""})
+		var out bytes.Buffer
+		require.NoError(t, runLockSync("lock-check", false, args, &out, rootLocks))
+		require.NoError(t, runLockSync("lock-apply", true, args, &out, rootLocks))
+		assert.NoFileExists(t, filepath.Join(base, filepath.FromSlash(fixture), tflock.LockFile))
+		assert.Contains(t, out.String(), "root 2 件の lock が正本と同じです")
+	})
+
 	t.Run("1つの root に書けなければ、ほかの root の lock も書き換えない", func(t *testing.T) {
 		t.Parallel()
 		testenv.RequireNonRoot(t, "root はディレクトリの書き込みの権限を無視する")
