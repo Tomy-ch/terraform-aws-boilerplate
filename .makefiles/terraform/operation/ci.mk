@@ -313,6 +313,7 @@ ci-plan-dev-identity:
 .PHONY: ci-apply-dev-identity ## [CI] dev アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-dev-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_DEV_IDENTITY)
 ci-apply-dev-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,apply-identity)
+ci-apply-dev-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-dev-identity:
 	@$(call CI_APPLY,dev,identity)
 
@@ -341,6 +342,7 @@ ci-plan-stg-identity:
 .PHONY: ci-apply-stg-identity ## [CI] stg アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-stg-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_STG_IDENTITY)
 ci-apply-stg-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,apply-identity)
+ci-apply-stg-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-stg-identity:
 	@$(call CI_APPLY,stg,identity)
 
@@ -369,6 +371,7 @@ ci-plan-prd-identity:
 .PHONY: ci-apply-prd-identity ## [CI] prd アカウントの identity root を plan し直し、Policy を通った plan を apply する
 ci-apply-prd-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_PRD_IDENTITY)
 ci-apply-prd-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,apply-identity)
+ci-apply-prd-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
 ci-apply-prd-identity:
 	@$(call CI_APPLY,prd,identity)
 
