@@ -169,6 +169,6 @@ workload root を足す Pull Request の release への merge の前に行う。
 - 手順1・2 は、`env/sandbox` を足す Pull Request の merge の前に行う。`sandbox-apply` が required になった後は、`apply-sandbox-workload` が落ちるとどの昇格も merge できない
 - 手順3 の environment は `sandbox-apply`・`sandbox-unlock` で、3.3 の検証の器の env の読み替えの手順1 で secret を置いてある。在ることだけを確かめる
 - 手順4・5 は行わない。required の context は `sandbox-apply` のままで、判定の job が workload root の apply の job も待つ
-- 手順6・7 は、merge の後の最初の昇格の Pull Request で、`apply-sandbox-identity` に続いて `apply-sandbox-workload` が `ops-notification` の作成だけを示して成功したことを、merge の前に確かめる
+- 手順6・7 は、merge の後の最初の昇格の Pull Request で、`apply-sandbox-identity` に続いて `apply-sandbox-workload` が成功し、その apply の job のログで作成が `ops-notification` の resource だけで destroy が0であることを merge の前に確かめ、件数をその Pull Request に書く
 - 手順8・9 はそのまま行う
 - 手順10・11 は行わない。lock を残す job も drift の job も無い。apply が lock を残したら、3.3 の読み替えの手順6 と同じく `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す
