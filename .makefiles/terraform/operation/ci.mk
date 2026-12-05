@@ -115,7 +115,7 @@ endef
 CI_TEST_WORK = $(abspath $(CI_PLAN_DIR)/test-$(1)-$(2))
 CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 
-# $(1)=env $(2)=use case。project が落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
+# $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
 # 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
@@ -123,7 +123,7 @@ define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 @$(call BUILD_SCRIPT_HOST,replica-test)
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
-	run=$$(./$(SCRIPT_BIN)/replica-test project -decl "$(call CI_TEST_DECL,$(2))"); \
+	run=$$(./$(SCRIPT_BIN)/replica-test project -decl "$(call CI_TEST_DECL,$(2))" -work "$(call CI_TEST_WORK,$(1),$(2))"); \
 	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
 	common="-decl $(call CI_TEST_DECL,$(2)) -run $$run -work $(call CI_TEST_WORK,$(1),$(2))"; \
 	fixture="-fixture $(abspath usecases/$(2)/tests/integration/replica)"; \

@@ -131,6 +131,25 @@ func Test_requireDirs(t *testing.T) {
 		require.ErrorIs(t, err, errNoTargets)
 	})
 
+	t.Run("検証の fixture だけが見つかれば errNoTargets", func(t *testing.T) {
+		t.Parallel()
+		base := tree(t, map[string]string{"usecases/u/tests/integration/f/main.tf": ""})
+		targets, err := listDirs(scan{base: base, roots: []string{"usecases"}, log: io.Discard})
+		require.NoError(t, err)
+		require.Len(t, targets, 1)
+		_, err = requireDirs(scan{base: base, roots: []string{"usecases"}, log: io.Discard})
+		require.ErrorIs(t, err, errNoTargets)
+	})
+
+	t.Run("fixture でないディレクトリが1件でもあれば、fixture も含めて返す", func(t *testing.T) {
+		t.Parallel()
+		base := tree(t, map[string]string{"usecases/u/main.tf": "", "usecases/u/tests/integration/f/main.tf": ""})
+		got, err := requireDirs(scan{base: base, roots: []string{"usecases"}, log: io.Discard})
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		assert.Equal(t, []string{"usecases/u", "usecases/u/tests/integration/f"}, []string{got[0].rel, got[1].rel})
+	})
+
 	t.Run("0件は errNoTargets", func(t *testing.T) {
 		t.Parallel()
 		base := tree(t, map[string]string{"modules/a/README.md": ""})

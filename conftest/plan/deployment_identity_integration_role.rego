@@ -49,6 +49,8 @@ role_name_known if is_string(role_name)
 
 role_arn_known if is_string(role_arn)
 
+role_arn_shaped if regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/`, role_arn)
+
 arn_parts := split(role_arn, ":") if role_arn_known
 
 partition := arn_parts[1]
@@ -132,6 +134,14 @@ deny contains msg if {
 	after(cfg.role)
 	not role_arn_known
 	msg := sprintf("[PLAN-INTEG-00] %s の arn が plan で決まっていません。tests/policy-input.tftest.hcl の override_resource で与えてください", [cfg.role])
+}
+
+# partition と account は role の ARN から取るので、ARN の形でなければ 01-03 の常駐の名前を組めず、何も見ずに通る。
+deny contains msg if {
+	active
+	role_arn_known
+	not role_arn_shaped
+	msg := sprintf("[PLAN-INTEG-00] %s の arn が IAM の role の ARN の形ではありません。常駐の名前の ARN を組めません", [cfg.role])
 }
 
 deny contains msg if {
@@ -280,11 +290,12 @@ boundary_arn := after(cfg.boundary).arn
 deny contains msg if {
 	some s in allows
 	covers(s, "iam:CreateRole")
-	not bounded_by(s, boundary_arn)
+	not bounded(s)
 	msg := sprintf("[PLAN-INTEG-05] %s: 検証の role の iam:CreateRole の Allow が、条件 StringEquals の iam:PermissionsBoundary を boundary（%s）だけに限っていません", [cfg.policy, cfg.boundary])
 }
 
-bounded_by(s, arn) if {
-	is_string(arn)
-	s.Condition == {"StringEquals": {"iam:PermissionsBoundary": arn}}
+# boundary の ARN を引数で渡すと、ARN が plan で決まらないときに呼び出しごと未定義になり、not が評価されずに通る。
+bounded(s) if {
+	is_string(boundary_arn)
+	s.Condition == {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
 }

@@ -70,19 +70,34 @@ func Test_record_invalid(t *testing.T) {
 		assert.Empty(t, testRecord().invalid(thisRun))
 	})
 
+	t.Run("ちょうど63文字の Bucket を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		rec := testRecord()
+		rec.StateBucket = thisRun + "-sandbox-tfstate-" + strings.Repeat("1", 15) + "-ap-northeast-1-an"
+		require.Len(t, rec.StateBucket, 63)
+		assert.Empty(t, rec.invalid(thisRun))
+	})
+
 	for name, c := range map[string]struct {
 		edit func(r *record)
 		want string
 	}{
-		"別の run の project":      {func(r *record) { r.Project = pastRun }, "project"},
-		"region の形でない":          {func(r *record) { r.Region = "tokyo" }, "tfstate の Bucket"},
-		"別の run の state Bucket": {func(r *record) { r.StateBucket = pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an" }, "tfstate の Bucket"},
-		"plan の Bucket の種類の違い":  {func(r *record) { r.PlanOutputBucket = applyBucket }, "tfplan の Bucket"},
+		"別の run の project": {func(r *record) { r.Project = pastRun }, "project"},
+		"region の形でない": {func(r *record) {
+			r.Region = "tokyo"
+			r.StateBucket = thisRun + "-sandbox-tfstate-111111111111-tokyo-an"
+			r.PlanOutputBucket = thisRun + "-sandbox-tfplan-111111111111-tokyo-an"
+			r.ApplyOutputBucket = thisRun + "-sandbox-tfapply-111111111111-tokyo-an"
+		}, "region"},
+		"Bucket の region が記録の region と違う": {func(r *record) { r.Region = "us-east-1" }, "tfstate の Bucket"},
+		"別の run の state Bucket":           {func(r *record) { r.StateBucket = pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an" }, "tfstate の Bucket"},
+		"plan の Bucket の種類の違い":            {func(r *record) { r.PlanOutputBucket = applyBucket }, "tfplan の Bucket"},
 		"apply の Bucket の region の違い": {
 			func(r *record) { r.ApplyOutputBucket = thisRun + "-sandbox-tfapply-111111111111-us-east-1-an" }, "tfapply の Bucket",
 		},
-		"63文字を超える Bucket": {func(r *record) {
-			r.StateBucket = thisRun + "-sandbox-tfstate-" + strings.Repeat("1", 30) + "-ap-northeast-1-an"
+		"64文字の Bucket": {func(r *record) {
+			r.StateBucket = thisRun + "-sandbox-tfstate-" + strings.Repeat("1", 16) + "-ap-northeast-1-an"
 		}, "tfstate の Bucket"},
 		"鍵 ID の形でない":        {func(r *record) { r.StateKeyID = "alias/x" }, "state_key_id"},
 		"鍵の ARN が別の鍵":       {func(r *record) { r.StateKeyARN = "arn:aws:kms:ap-northeast-1:111111111111:key/" + otherKey }, "state_key_arn"},
@@ -203,14 +218,31 @@ func Test_recordFromOutputs(t *testing.T) {
 		})
 	}
 
+	for _, name := range []string{
+		"region", "state_bucket_name", "plan_output_bucket_name", "apply_output_bucket_name", "state_key_arn", "state_key_id",
+		"state_key_alias_name",
+	} {
+		for kind, value := range map[string]any{"文字列でない": 1, "空の": ""} {
+			t.Run(kind+" "+name+" は errOutputs", func(t *testing.T) {
+				t.Parallel()
+
+				var outputs map[string]any
+				require.NoError(t, json.Unmarshal([]byte(outputsJSON(t)), &outputs))
+				outputs[name] = map[string]any{"value": value}
+
+				_, err := recordFromOutputs([]byte(toJSON(t, outputs)), thisRun)
+				require.ErrorIs(t, err, errOutputs)
+				assert.Contains(t, err.Error(), name)
+			})
+		}
+	}
+
 	for name, c := range map[string]struct {
 		output string
 		value  any
 	}{
-		"文字列でない region": {"region", 1},
-		"空の region":     {"region", ""},
-		"map でない role":  {"empty_role_names", []string{thisRun + "-sandbox-ci-plan"}},
-		"role が3つ":      {"empty_role_names", map[string]string{"a": thisRun + "-sandbox-ci-a", "b": thisRun + "-sandbox-ci-b", "c": thisRun + "-sandbox-ci-c"}},
+		"map でない role": {"empty_role_names", []string{thisRun + "-sandbox-ci-plan"}},
+		"role が3つ":     {"empty_role_names", map[string]string{"a": thisRun + "-sandbox-ci-a", "b": thisRun + "-sandbox-ci-b", "c": thisRun + "-sandbox-ci-c"}},
 	} {
 		t.Run(name+"は errOutputs", func(t *testing.T) {
 			t.Parallel()

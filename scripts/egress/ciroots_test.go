@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -167,6 +169,22 @@ func Test_rootPath(t *testing.T) {
 		t.Run("use case を対象とする入口は Root を読まない", func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, "usecases/uc/tests/integration/replica", rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "uc", Root: cientry.RootIdentity}))
+		})
+
+		// 写しと正本のずれを検出する検査は、正本の実物を読んでよい（ADR-0702 決定17 の但し書き）。replicaFixture は、
+		// 実物の ci.mk の CI_TEST が apply と destroy に渡す -fixture の写し。
+		t.Run("写しと正本のずれ: 実物の ci.mk の CI_TEST の -fixture と同じ fixture を返す", func(t *testing.T) {
+			t.Parallel()
+			_, self, _, ok := runtime.Caller(0)
+			require.True(t, ok)
+			raw, err := os.ReadFile(filepath.Join(filepath.Dir(self), "..", "..", filepath.FromSlash(cientry.Makefile)))
+			require.NoError(t, err)
+			define := regexp.MustCompile(`(?ms)^define CI_TEST$(.*?)^endef$`).FindSubmatch(raw)
+			require.NotNil(t, define, "ci.mk に define CI_TEST がありません")
+			fixtures := regexp.MustCompile(`(?m)^\s*fixture="-fixture \$\(abspath usecases/\$\(2\)/tests/integration/([a-z0-9-]+)\)";`).FindAllSubmatch(define[1], -1)
+			require.Len(t, fixtures, 1, "CI_TEST の -fixture を1つに読めません")
+			assert.Equal(t, replicaFixture, string(fixtures[0][1]))
+			assert.Equal(t, "usecases/uc/tests/integration/"+string(fixtures[0][1]), rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "uc"}))
 		})
 
 	})

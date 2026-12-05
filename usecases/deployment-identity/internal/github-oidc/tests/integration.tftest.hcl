@@ -187,7 +187,7 @@ run "integration_role_in_sandbox" {
         "s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ListAllMyBuckets",
         "kms:DescribeKey", "kms:ListResourceTags", "kms:ListKeys", "kms:ListAliases", "kms:UntagResource",
         "iam:ListRoles",
-      ] : anytrue([for st in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : contains(flatten([st.Action]), a) if st.Effect == "Allow"])
+      ] : anytrue([for st in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : contains([for x in flatten([st.Action]) : lower(x)], lower(a)) if st.Effect == "Allow"])
     ])
     error_message = "検証の role の Allow が、検証の driver が複製へ送る要求の Action のどれかを持っていません。"
   }

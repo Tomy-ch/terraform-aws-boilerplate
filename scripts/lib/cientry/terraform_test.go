@@ -12,6 +12,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zclconf/go-cty/cty"
 )
 
 func roleRow(key, nameRole, envRole string) string {
@@ -309,6 +310,17 @@ func Test_envList(t *testing.T) {
 				assert.False(t, ok)
 			})
 		}
+
+		t.Run("引用符の template の部分が文字列でない値なら読まない", func(t *testing.T) {
+			t.Parallel()
+			src := []byte(`["1"]`)
+			tmpl := &hclsyntax.TemplateExpr{
+				Parts:    []hclsyntax.Expression{&hclsyntax.LiteralValueExpr{Val: cty.NumberIntVal(1)}},
+				SrcRange: hcl.Range{Start: hcl.Pos{Byte: 1}, End: hcl.Pos{Byte: 4}},
+			}
+			_, ok := envList(src, &hclsyntax.TupleConsExpr{Exprs: []hclsyntax.Expression{tmpl}})
+			assert.False(t, ok)
+		})
 
 		t.Run("ソースの範囲の外を指す式を読まない", func(t *testing.T) {
 			t.Parallel()
