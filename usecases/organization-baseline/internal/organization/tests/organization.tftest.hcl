@@ -52,7 +52,7 @@ override_resource {
 
 override_resource {
   target = aws_organizations_organizational_unit.top["PolicyStaging"]
-  values = { id = "ou-exam-staging" }
+  values = { id = "ou-exam-stagingx" }
 }
 
 run "organization" {
@@ -318,7 +318,7 @@ run "attachments" {
   }
 
   assert {
-    condition = toset([for k, a in aws_organizations_policy_attachment.this : split("/", k)[0] if a.target_id == "ou-exam-staging"]) == toset([
+    condition = toset([for k, a in aws_organizations_policy_attachment.this : split("/", k)[0] if a.target_id == "ou-exam-stagingx"]) == toset([
       "deny-state-write",
       "protect-governance-roles",
       "deny-guardduty-stop",
@@ -343,7 +343,7 @@ run "attachments" {
 
   assert {
     condition = alltrue([
-      for p, policy in aws_organizations_policy.this : contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-staging")
+      for p, policy in aws_organizations_policy.this : contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-stagingx")
       if contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-sandboxx")
     ])
     error_message = "Sandbox に付く policy が、PolicyStaging に付いていません。"
@@ -355,7 +355,7 @@ run "attachments" {
       for p, policy in aws_organizations_policy.this :
       p => toset([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p]) if policy.type == "RESOURCE_CONTROL_POLICY"
       } == {
-      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx", "ou-exam-staging"])
+      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx", "ou-exam-stagingx"])
       data-perimeter-prod-principals = toset(["ou-exam-prodprod"])
     }
     error_message = "RCP とその付け先が、organization-baseline/ADR-0101 決定6 の表（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。RCP を足すなら、この表にも足します。"
@@ -664,7 +664,7 @@ run "member_accounts" {
       dev           = ["tabp-dev", "dev@example.com", "ou-exam-nonprodx"]
       stg           = ["tabp-stg", "stg@example.com", "ou-exam-nonprodx"]
       prd           = ["tabp-prd", "prd@example.com", "ou-exam-prodprod"]
-      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-sandboxx"]
+      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-stagingx"]
     }
     error_message = "メンバーアカウントの名前・メール・所属の OU が、対応表と parameter から組まれていません。"
   }
