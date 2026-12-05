@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、RCP の `data-perimeter-org-principals` は Security・Workloads・Sandbox に、`data-perimeter-prod-principals` は Prod に付き、ほかの policy は PolicyStaging に付いている
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、RCP の `data-perimeter-org-principals` は Security・Workloads・Sandbox に、`data-perimeter-prod-principals` は Prod に付き、ほかの policy は PolicyStaging に付いている。最終の付け先に Sandbox を含む policy（いまは `data-perimeter-org-principals`）は、PolicyStaging にも付いている
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -159,7 +159,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 PolicyStaging に付けた policy の付け先を広げる変更の前に行う。
 
-1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く SCP・RCP・EC2 の declarative policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と一致することを確かめる
+1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く SCP・RCP・EC2 の declarative policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
 
    ```sh
    make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
