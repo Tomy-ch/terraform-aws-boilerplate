@@ -41,7 +41,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -236,7 +235,15 @@ func readDeclarations(root string) (declarations, error) {
 	if err != nil {
 		return declarations{}, err
 	}
-	if err := checkIdentityEnvironments(identity, envs); err != nil {
+	sandbox, err := hasIdentityRoot(root, b.ValidationEnv())
+	if err != nil {
+		return declarations{}, err
+	}
+	required, err := environmentEnvs(identity, b.ValidationEnv(), sandbox)
+	if err != nil {
+		return declarations{}, err
+	}
+	if err := checkIdentityEnvironments(required, envs); err != nil {
 		return declarations{}, xerrors.Wrapf(err, "%s", environmentsFile)
 	}
 	if err := checkDeployEnvs(identity, b); err != nil {
@@ -277,7 +284,7 @@ func readDeclarations(root string) (declarations, error) {
 	if err != nil {
 		return declarations{}, err
 	}
-	rulesets, err := readRulesets(root, b, slices.Contains(identity, b.ValidationEnv()))
+	rulesets, err := readRulesets(root, b, sandbox)
 	if err != nil {
 		return declarations{}, err
 	}
