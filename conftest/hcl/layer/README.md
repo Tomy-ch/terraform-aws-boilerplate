@@ -60,7 +60,9 @@ symlink は実体のファイルで書く）。
 
 層はディレクトリの位置で決める（決定12）。`env/` の下のディレクトリは env、`usecases/<use-case>` は usecase、
 `usecases/<use-case>/internal/<module>` は usecase の module、`usecases/<use-case>/reference` は reference、
-`modules/<module>` は一般 module である。`source` はディレクトリと結んで `.` と `..` を字面で解いた後のパスで判定し、
+`modules/<module>` は一般 module、`usecases/<use-case>/tests/integration/<名前>` は検証の fixture である。fixture は
+それを持つユースケースの root（`usecases/<use-case>`）だけを呼び、どの層からも呼ばれない（`LY203`）。その上下の深さの
+ディレクトリは層の置き場でない（`LY205`）。`source` はディレクトリと結んで `.` と `..` を字面で解いた後のパスで判定し、
 先の実在は読んだ `.tf` のディレクトリの集合で判定する。
 
 ## 親を指す引数の辿り方
