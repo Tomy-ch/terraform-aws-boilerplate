@@ -1,0 +1,366 @@
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+var errResponse = xerrors.New("❌ aws の応答を読めません")
+
+// inventory は、宣言の接頭辞と tag で見つけた複製の資源。
+type inventory struct {
+	buckets []string
+	aliases []string
+	roles   []string
+	keys    []replicaKey
+}
+
+// replicaKey は、readKeys が選んだ複製の鍵。
+type replicaKey struct {
+	id       string
+	run      string
+	state    string
+	deletion time.Time
+}
+
+// enumerate は、宣言の接頭辞で始まる Bucket・alias・role と、readKeys が選ぶ鍵を列挙します。aws の失敗と読めない
+// 応答は error で返し、0件と読まない。
+func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
+	var inv inventory
+
+	var err error
+
+	if inv.buckets, err = listNames(aws, "Buckets", "Name", d.NamePrefix, "s3api", "list-buckets", "--prefix", d.NamePrefix, "--output", "json"); err != nil {
+		return inventory{}, err
+	}
+
+	if inv.aliases, err = listNames(aws, "Aliases", "AliasName", "alias/"+d.NamePrefix, "kms", "list-aliases", "--region", region, "--output", "json"); err != nil {
+		return inventory{}, err
+	}
+
+	if inv.roles, err = listNames(aws, "Roles", "RoleName", d.NamePrefix, "iam", "list-roles", "--output", "json"); err != nil {
+		return inventory{}, err
+	}
+
+	if inv.keys, err = readKeys(aws, d, region); err != nil {
+		return inventory{}, err
+	}
+
+	return inv, nil
+}
+
+// listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
+// 無い応答と、name の欄が文字列でない要素は errResponse にする。
+func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string, error) {
+	raw, err := aws(args...)
+	if err != nil {
+		return nil, err
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1])
+	}
+
+	var items []map[string]any
+	if err := json.Unmarshal(body[list], &items); err != nil || items == nil {
+		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": "+list+" がありません")
+	}
+
+	var names []string
+
+	for _, item := range items {
+		n, ok := item[name].(string)
+		if !ok {
+			return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": "+name+" がありません")
+		}
+
+		if strings.HasPrefix(n, prefix) {
+			names = append(names, n)
+		}
+	}
+
+	return names, nil
+}
+
+// readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag と、複製の project の形の run の tag を持つものを
+// 返します。AWS 管理の鍵は tag を読まない。
+func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
+	raw, err := aws("kms", "list-keys", "--region", region, "--output", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var listed struct {
+		Keys *[]struct {
+			KeyID string `json:"KeyId"`
+		} `json:"Keys"`
+	}
+	if err := json.Unmarshal(raw, &listed); err != nil || listed.Keys == nil {
+		return nil, xerrors.Wrap(errResponse, "kms list-keys")
+	}
+
+	pattern := d.runPattern()
+
+	var keys []replicaKey
+
+	for _, k := range *listed.Keys {
+		meta, err := describeKey(aws, region, k.KeyID)
+		if err != nil {
+			return nil, err
+		}
+
+		if meta.manager != "CUSTOMER" {
+			continue
+		}
+
+		tags, err := keyTags(aws, region, k.KeyID)
+		if err != nil {
+			return nil, err
+		}
+
+		if tags[d.UsecaseTag] != d.Usecase || !pattern.MatchString(tags[d.RunTag]) {
+			continue
+		}
+
+		keys = append(keys, replicaKey{id: meta.id, run: tags[d.RunTag], state: meta.state, deletion: meta.deletion})
+	}
+
+	return keys, nil
+}
+
+type keyMetadata struct {
+	id       string
+	manager  string
+	state    string
+	deletion time.Time
+}
+
+// describeKey は、鍵の ID・管理者・状態・削除の予定日を読みます（予定日の形は parseDate）。
+func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
+	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", id, "--output", "json")
+	if err != nil {
+		return keyMetadata{}, err
+	}
+
+	var body struct {
+		KeyMetadata *struct {
+			KeyID        string          `json:"KeyId"`
+			KeyManager   string          `json:"KeyManager"`
+			KeyState     string          `json:"KeyState"`
+			DeletionDate json.RawMessage `json:"DeletionDate"`
+		} `json:"KeyMetadata"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || body.KeyMetadata == nil || body.KeyMetadata.KeyID == "" ||
+		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" {
+		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key")
+	}
+
+	m := body.KeyMetadata
+
+	deletion, err := parseDate(m.DeletionDate)
+	if err != nil {
+		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key: DeletionDate")
+	}
+
+	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, deletion: deletion}, nil
+}
+
+// parseDate は、欠けた欄を零値の時刻に、aws CLI の既定の ISO 8601 の文字列と秒の数を時刻に読みます。
+func parseDate(raw json.RawMessage) (time.Time, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return time.Time{}, nil
+	}
+
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return time.Parse(time.RFC3339Nano, s)
+	}
+
+	f, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil || f <= 0 || math.IsInf(f, 0) {
+		return time.Time{}, errResponse
+	}
+
+	sec, frac := math.Modf(f)
+
+	return time.Unix(int64(sec), int64(frac*1e9)).UTC(), nil
+}
+
+func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
+	raw, err := aws("kms", "list-resource-tags", "--region", region, "--key-id", id, "--output", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var body struct {
+		Tags *[]struct {
+			TagKey   string `json:"TagKey"`
+			TagValue string `json:"TagValue"`
+		} `json:"Tags"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || body.Tags == nil {
+		return nil, xerrors.Wrap(errResponse, "kms list-resource-tags")
+	}
+
+	tags := map[string]string{}
+	for _, t := range *body.Tags {
+		tags[t.TagKey] = t.TagValue
+	}
+
+	return tags, nil
+}
+
+// checkPresent は、apply の後に、この run の資源が宣言の数だけ見えることを確かめます（正の対照）。鍵は Enabled の
+// ものだけを数える。
+func checkPresent(r *report, d declaration, inv inventory, run string) {
+	got := map[string]int{
+		"s3-bucket": countPrefix(inv.buckets, run+"-"),
+		"kms-alias": countPrefix(inv.aliases, "alias/"+run+"-"),
+		"iam-role":  countPrefix(inv.roles, run+"-"),
+	}
+
+	for _, k := range inv.keys {
+		if k.run == run && k.state == "Enabled" {
+			got["kms-key"]++
+		}
+	}
+
+	for _, t := range resourceTypes {
+		want, ok := d.Present[t]
+		if !ok {
+			continue
+		}
+
+		fields := []publicdiag.Field{{Name: "kind", Value: "residue"}, {Name: "resource", Value: t}, {Name: "count", Value: strconv.Itoa(got[t])}}
+
+		if got[t] == want {
+			r.ok("この run の資源が宣言の数だけ見える", fields...)
+		} else {
+			r.fail("この run の資源の数が宣言と違う（列挙が壊れているか、apply が宣言どおりに作っていない）", fields...)
+		}
+	}
+}
+
+// checkResidue は、destroy の後に、宣言の接頭辞の Bucket・alias・role が残っていないこと、この run の鍵（checkOwnKey）、
+// 過去の run の鍵が run ごとに削除待ちの1本以下で、予定日を過ぎていないことを確かめます。
+func checkResidue(r *report, d declaration, inv inventory, run, keyID string, now time.Time) {
+	named := map[string][]string{"s3-bucket": inv.buckets, "kms-alias": inv.aliases, "iam-role": inv.roles}
+	for _, t := range resourceTypes {
+		if len(named[t]) > 0 {
+			r.fail("余剰: 複製の接頭辞の資源が destroy の後に残っている", residueFields(t, "", len(named[t]))...)
+		}
+	}
+
+	if len(inv.buckets)+len(inv.aliases)+len(inv.roles) == 0 {
+		r.ok("複製の接頭辞の Bucket・alias・role は残っていない")
+	}
+
+	var own []replicaKey
+
+	pending := map[string]int{}
+	surplus := map[string]int{}
+	expired := 0
+
+	for _, k := range inv.keys {
+		switch {
+		case k.run == run:
+			own = append(own, k)
+		case k.state != d.ResidueKey.State:
+			surplus[k.state]++
+		default:
+			pending[k.run]++
+			if pending[k.run] > 1 {
+				surplus[k.state]++
+			}
+
+			if !k.deletion.After(now) {
+				expired++
+			}
+		}
+	}
+
+	checkOwnKey(r, d, own, keyID, now)
+
+	for _, state := range slices.Sorted(maps.Keys(surplus)) {
+		r.fail("余剰: 過去の run の鍵が、削除待ちの1本を超えるか、削除待ちでない", residueFields("kms-key", state, surplus[state])...)
+	}
+
+	if expired > 0 {
+		r.fail("過去の run の鍵が、削除の予定日を過ぎて残っている", residueFields("kms-key", d.ResidueKey.State, expired)...)
+	}
+
+	if len(surplus) == 0 && expired == 0 {
+		r.ok("過去の run の鍵は、run ごとに削除待ちの1本以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, len(pending))...)
+	}
+}
+
+// checkOwnKey は、この run の鍵が keyID の1本だけで、宣言の状態にあり、削除の予定日が now から宣言の日数の後の窓の
+// 内側にあることを確かめます。
+func checkOwnKey(r *report, d declaration, own []replicaKey, keyID string, now time.Time) {
+	var found *replicaKey
+
+	others := map[string]int{}
+
+	for i, k := range own {
+		if k.id == keyID {
+			found = &own[i]
+		} else {
+			others[k.state]++
+		}
+	}
+
+	for _, state := range slices.Sorted(maps.Keys(others)) {
+		r.fail("余剰: この run の鍵が、記録した鍵のほかにも残っている", residueFields("kms-key", state, others[state])...)
+	}
+
+	if found == nil {
+		// destroy は鍵を消さずに削除待ちにするので、記録した鍵が見えないのは、列挙が壊れているか、記録が違う。
+		r.fail("この run の記録した鍵が見えない（期待残存の欠け）", residueFields("kms-key", "", 0)...)
+
+		return
+	}
+
+	if found.state != d.ResidueKey.State {
+		r.fail("余剰: この run の鍵が削除待ちになっていない", residueFields("kms-key", found.state, 1)...)
+
+		return
+	}
+
+	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
+	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
+
+	if found.deletion.Before(due.Add(-tolerance)) || found.deletion.After(due.Add(tolerance)) {
+		r.fail("この run の鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", found.state, 1)...)
+
+		return
+	}
+
+	r.ok("この run の鍵は記録した1本だけで、削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", found.state, 1)...)
+}
+
+func residueFields(resource, state string, n int) []publicdiag.Field {
+	return []publicdiag.Field{
+		{Name: "kind", Value: "residue"}, {Name: "resource", Value: resource}, {Name: "state", Value: state}, {Name: "count", Value: strconv.Itoa(n)},
+	}
+}
+
+func countPrefix(names []string, prefix string) int {
+	n := 0
+
+	for _, name := range names {
+		if strings.HasPrefix(name, prefix) {
+			n++
+		}
+	}
+
+	return n
+}

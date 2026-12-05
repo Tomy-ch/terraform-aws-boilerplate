@@ -23,7 +23,10 @@ type Field struct {
 
 // grammars の欄の名前は、この一覧に閉じる。
 var grammars = map[string]*regexp.Regexp{
-	"kind": regexp.MustCompile(`^(?:iam-deny|api-error|waiter|bpa-default-state|condition|core|cli|policy|unparsed)$`),
+	"kind": regexp.MustCompile(`^(?:iam-deny|api-error|waiter|bpa-default-state|condition|core|cli|policy|unparsed|residue)$`),
+	// 資源の種類と、KMS の鍵の状態（AWS の KeyState の語彙）。
+	"resource": regexp.MustCompile(`^(?:s3-bucket|kms-key|kms-alias|iam-role)$`),
+	"state":    regexp.MustCompile(`^(?:Creating|Enabled|Disabled|PendingDeletion|PendingImport|PendingReplicaDeletion|Unavailable|Updating)$`),
 	// CloudTrail の event の時刻・リージョン・event の出どころ。
 	"time":   regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z$`),
 	"region": regexp.MustCompile(`^[a-z]{2}(?:-gov|-iso[a-z]?)?-[a-z]+-[0-9]$`),
@@ -51,7 +54,7 @@ var grammars = map[string]*regexp.Regexp{
 }
 
 // order は、Format が欄を並べる順です。Valid はこの順を要求しない。
-var order = []string{"kind", "time", "region", "source", "address", "file", "line", "summary", "service", "operation", "status", "code", "action", "reason", "rule", "namespace", "elapsed", "count", "exit", "masked"}
+var order = []string{"kind", "resource", "state", "time", "region", "source", "address", "file", "line", "summary", "service", "operation", "status", "code", "action", "reason", "rule", "namespace", "elapsed", "count", "exit", "masked"}
 
 var (
 	// identifierPattern は、文法に当たった後でも出さない識別子（12桁の数字のアカウント ID と、`@` を含むメール）。

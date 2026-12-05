@@ -39,7 +39,7 @@ func adversarial(r *rand.Rand) string {
 
 // samples は、欄ごとの文法に当たる見本の値。
 var samples = map[string]string{
-	"kind": "iam-deny", "address": "aws_iam_role.this", "file": "main.tf", "line": "3", "summary": "Resource postcondition failed",
+	"kind": "iam-deny", "resource": "kms-key", "state": "PendingDeletion", "address": "aws_iam_role.this", "file": "main.tf", "line": "3", "summary": "Resource postcondition failed",
 	"service": "IAM", "operation": "CreateRole", "status": "403", "code": "AccessDenied", "action": "iam:CreateRole",
 	"reason": "implicit:scp", "time": "2026-11-27T04:37:21Z", "region": "us-east-1", "source": "iam.amazonaws.com", "rule": "[PLAN-SBW-10]", "namespace": "plan.p", "elapsed": "3s", "count": "1", "exit": "1", "masked": "2",
 }
@@ -74,7 +74,7 @@ func TestFormat(t *testing.T) {
 	t.Run("kind は閉じた語彙の語だけを出す", func(t *testing.T) {
 		t.Parallel()
 
-		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed"} {
+		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed", "residue"} {
 			line, masked := Format(Field{"kind", kind})
 			assert.Equal(t, "診断: kind="+kind, line)
 			assert.Equal(t, 0, masked)
@@ -180,6 +180,10 @@ func TestValid(t *testing.T) {
 			line: `診断: kind=core; address=module.ci["plan"].aws_iam_role.this[0]`,
 		},
 		{
+			name: "照合の資源の種類と鍵の状態と件数",
+			line: "診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1",
+		},
+		{
 			name: "規則の ID と件数",
 			line: "診断: kind=policy; rule=[PLAN-SBW-10]; namespace=plan.state_backend_write_deny; count=2",
 		},
@@ -235,6 +239,22 @@ func TestValid(t *testing.T) {
 		{
 			name: "空の値",
 			line: "診断: kind=",
+		},
+		{
+			name: "閉じた語彙の外の資源の種類",
+			line: "診断: kind=residue; resource=s3-object",
+		},
+		{
+			name: "資源の名前",
+			line: "診断: kind=residue; resource=itsb1a2b3c4d1-sandbox-tfstate",
+		},
+		{
+			name: "閉じた語彙の外の鍵の状態",
+			line: "診断: kind=residue; state=pendingdeletion",
+		},
+		{
+			name: "鍵 ID",
+			line: "診断: kind=residue; state=1234abcd-12ab-34cd-56ef-1234567890ab",
 		},
 		{
 			name: "自由文の summary",
