@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -22,6 +23,10 @@ const (
 
 	probeFile = "probe.txt"
 	partFile  = "part.bin"
+	// identityDeny と resourceDeny は、publicdiag.CLI が明示の Deny を書いた policy の種類として取る reason。
+	identityDeny = "explicit:identity-based"
+	resourceDeny = "explicit:resource-based"
+
 	// partSize は、multipart の part の大きさ。S3 の最後でない part の下限の 5MiB。
 	partSize = 5 * 1024 * 1024
 	// deleteBatch は、delete-objects の1回の要求の上限。
@@ -49,15 +54,17 @@ func try(aws awsFunc, args ...string) ([]byte, *rejection, error) {
 	return out, nil, nil
 }
 
-// explicitDeny は、要求の失敗の欄が、明示の Deny による AccessDenied かを返します。
-func explicitDeny(fields []publicdiag.Field) bool {
+// explicitDeny は、要求の失敗の欄が、reason が接頭辞の明示の Deny による AccessDenied かを返します。reason は "explicit:"
+// か、identityDeny・resourceDeny。
+func explicitDeny(fields []publicdiag.Field, reason string) bool {
 	code := field(fields, "code")
 
-	return (code == "AccessDenied" || code == "AccessDeniedException") && strings.HasPrefix(field(fields, "reason"), "explicit:")
+	return (code == "AccessDenied" || code == "AccessDeniedException") && strings.HasPrefix(field(fields, "reason"), reason)
 }
 
-// expectDenied は、要求が明示の Deny で拒まれることを確かめます。
-func expectDenied(r *report, aws awsFunc, what string, args ...string) error {
+// expectDenied は、要求が reason（identityDeny か resourceDeny）の policy の明示の Deny で拒まれることを確かめます。
+// 別の種類の policy（SCP・boundary など）の明示の Deny は、確かめたい文が効いた証拠にならないので NG にする。
+func expectDenied(r *report, aws awsFunc, what, reason string, args ...string) error {
 	_, ae, err := try(aws, args...)
 
 	switch {
@@ -65,8 +72,10 @@ func expectDenied(r *report, aws awsFunc, what string, args ...string) error {
 		return err
 	case ae == nil:
 		r.fail(what + "が、拒まれなかった")
-	case explicitDeny(ae.fields):
+	case explicitDeny(ae.fields, reason):
 		r.ok(what+"が、明示の Deny で拒まれた", ae.fields...)
+	case explicitDeny(ae.fields, "explicit:"):
+		r.fail(what+"が、期待と違う種類の policy の明示の Deny で拒まれた", ae.fields...)
 	default:
 		r.fail(what+"が、明示の Deny でない理由で失敗した", ae.fields...)
 	}
@@ -102,7 +111,7 @@ func s3args(op, bucket, region string, extra ...string) []string {
 }
 
 // e2e は、backend-write が書いた state と lock file の暗号化と、複製の state Bucket の Bucket Policy の拒否（席の外の
-// key と TLS でない要求。どちらも対照を置く）と、5MiB の part の multipart を確かめます。
+// key と TLS でない要求が resource-based policy の明示の Deny で拒まれること。どちらも対照を置く）と、5MiB の part の multipart を確かめます。
 func (j *job) e2e() error {
 	rec, err := j.requireRecord()
 	if err != nil {
@@ -126,7 +135,7 @@ func (j *job) e2e() error {
 		},
 		func() error { return j.checkLockVersions(rec) },
 		func() error {
-			return expectDenied(j.r, aws, "席の外の key（identity）への put-object の要求",
+			return expectDenied(j.r, aws, "席の外の key（identity）への put-object の要求", resourceDeny,
 				s3args("put-object", b, region, "--key", identityStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.StateKeyARN)...)
 		},
 		func() error {
@@ -136,7 +145,7 @@ func (j *job) e2e() error {
 			return err
 		},
 		func() error {
-			return expectDenied(j.r, aws, "TLS でない（http の endpoint の）put-object の要求",
+			return expectDenied(j.r, aws, "TLS でない（http の endpoint の）put-object の要求", resourceDeny,
 				s3args("put-object", b, region, "--key", workloadStateKey, "--body", probe, "--endpoint-url", "http://s3."+region+".amazonaws.com")...)
 		},
 		func() error {
@@ -288,8 +297,9 @@ func (j *job) multipart(rec record, part string) error {
 }
 
 // deny は、検証の role の常駐への Deny（deployment-identity/ADR-0201 決定23）が実際の要求で効くことを確かめます。
-// 常駐の state の鍵への、その鍵が持たない tag の key の kms:UntagResource が明示の Deny で拒まれ、対照としてこの run の
-// 鍵への同じ要求が通ること、常駐の state Bucket の tag と常駐の role の読み取りが明示の Deny で拒まれること。
+// 常駐の state の鍵への、その鍵が持たない tag の key の kms:UntagResource が identity-based policy の明示の Deny で
+// 拒まれ、対照としてこの run の鍵への同じ要求が通ること、常駐の state Bucket の tag と常駐の role の読み取りが
+// identity-based policy の明示の Deny で拒まれること。
 func (j *job) deny() error {
 	rec, err := j.requireRecord()
 	if err != nil {
@@ -332,7 +342,7 @@ func (j *job) deny() error {
 		return []string{"kms", "untag-resource", "--region", region, "--key-id", id, "--tag-keys", probeTagKey}
 	}
 
-	if err := expectDenied(j.r, aws, "常駐の state の鍵への kms:UntagResource の要求", untag(residentID)...); err != nil {
+	if err := expectDenied(j.r, aws, "常駐の state の鍵への kms:UntagResource の要求", identityDeny, untag(residentID)...); err != nil {
 		return err
 	}
 
@@ -341,11 +351,11 @@ func (j *job) deny() error {
 	}
 
 	bucket := j.o.resident + "-sandbox-tfstate-" + account + "-" + region + "-an"
-	if err := expectDenied(j.r, aws, "常駐の state Bucket の s3:GetBucketTagging の要求", s3args("get-bucket-tagging", bucket, region)...); err != nil {
+	if err := expectDenied(j.r, aws, "常駐の state Bucket の s3:GetBucketTagging の要求", identityDeny, s3args("get-bucket-tagging", bucket, region)...); err != nil {
 		return err
 	}
 
-	return expectDenied(j.r, aws, "常駐の role の iam:GetRole の要求", "iam", "get-role", "--role-name", j.o.resident+"-sandbox-ci-plan", "--output", "json")
+	return expectDenied(j.r, aws, "常駐の role の iam:GetRole の要求", identityDeny, "iam", "get-role", "--role-name", j.o.resident+"-sandbox-ci-plan", "--output", "json")
 }
 
 // resolveAlias は、alias が指す鍵の ID と、鍵のアカウントを返します。応答の鍵の ARN が region の鍵の形でなければ
@@ -383,9 +393,13 @@ type objectVersion struct {
 	VersionID string `json:"VersionId"`
 }
 
-// parseVersions は、list-object-versions の応答の版と delete marker を返します。欄が無ければ空とし、Key か VersionId
-// の無い要素は errResponse にする。
+// parseVersions は、list-object-versions の応答の版と delete marker を返します。空の stdout と欄の無い応答は空とし
+// （aws は該当の無い応答を何も出さずに終えうる）、Key か VersionId の無い要素は errResponse にする。
 func parseVersions(raw []byte) ([]objectVersion, []objectVersion, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil, nil
+	}
+
 	var body struct {
 		Versions      []objectVersion `json:"Versions"`
 		DeleteMarkers []objectVersion `json:"DeleteMarkers"`
@@ -545,7 +559,8 @@ func (j *job) deleteVersions(b string, batch []objectVersion) error {
 	return nil
 }
 
-// abortUploads は、Bucket の途中の multipart の upload を中断します（残ると Bucket を消せない）。
+// abortUploads は、Bucket の途中の multipart の upload を中断します（残ると Bucket を消せない）。列挙の空の stdout は、
+// upload が無いと読む（aws は該当の無い応答を何も出さずに終えうる）。
 func (j *job) abortUploads(b string) error {
 	out, ae, err := try(j.d.aws, s3args("list-multipart-uploads", b, j.o.region)...)
 
@@ -555,6 +570,10 @@ func (j *job) abortUploads(b string) error {
 	case ae != nil:
 		j.r.fail("途中の multipart の upload を列挙できない", ae.fields...)
 
+		return nil
+	}
+
+	if len(bytes.TrimSpace(out)) == 0 {
 		return nil
 	}
 

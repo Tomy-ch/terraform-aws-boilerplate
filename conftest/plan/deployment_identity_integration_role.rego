@@ -45,6 +45,8 @@ project := split(role_name, "-")[0] if {
 	is_string(role_name)
 }
 
+role_name_known if is_string(role_name)
+
 role_arn_known if is_string(role_arn)
 
 arn_parts := split(role_arn, ":") if role_arn_known
@@ -116,6 +118,14 @@ deny contains msg if {
 instance_label := "正規の instance（管理アカウントの形）" if lib.instance_env == null
 
 else := sprintf("env %s の instance", [lib.instance_env])
+
+# 常駐の名前の接頭辞は role の名前から組むので、名前が文字列でなければ 01-04 が何も見ずに通る。
+deny contains msg if {
+	active
+	after(cfg.role)
+	not role_name_known
+	msg := sprintf("[PLAN-INTEG-00] %s の name が plan で文字列に決まっていません。常駐の名前の接頭辞を組めません", [cfg.role])
+}
 
 deny contains msg if {
 	active

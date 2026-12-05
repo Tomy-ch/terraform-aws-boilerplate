@@ -68,7 +68,7 @@
     | usecase | `usecases/<use-case>/` | 公開契約（決定2）と、module の合成 |
     | 一般 module | `modules/<module>/` | どのユースケースでも同じ形で成立する機構の resource と、その不変条件。resource を持たず、repository-wide の ADR が定める不変の値だけを出力する module を含む（例: ADR-0209 の `modules/default-regions`） |
     | usecase の module | `usecases/<use-case>/internal/<module>/` | 一般 module で表せない、そのユースケースに固有の機構 |
-    | 検証の fixture | `usecases/<use-case>/tests/integration/<名前>/` | 実環境テスト（ADR-0401 決定14）が使う構成。そのユースケースの root だけを呼べ、provider と、実行の識別子とユースケースの tag（`tabp:run`・`tabp:usecase`。ADR-0401 決定15）の `default_tags` を持てる。そのユースケースの入力が名指す前提の resource（空の role 等）を持てる。env から呼ばれない。root として apply するときは local の state で行う |
+    | 検証の fixture | `usecases/<use-case>/tests/integration/<名前>/` | 実環境テスト（ADR-0401 決定14）が使う構成。そのユースケースの root だけを呼べ、provider と、実行の識別子とユースケースの tag（ADR-0401 決定15 の tag）の `default_tags` を持てる。そのユースケースの入力が名指す前提の resource（空の role 等）を持てる。env から呼ばれない。root として apply するときは local の state で行う。そのユースケースの backend への書き込みを確かめる fixture は、local の state でなく、同じ run が作った複製の backend を指す |
 
     `internal/` は必要なときにだけ置く。ユースケースの推奨構成は `usecases/<use-case>/reference/` に置く（ADR-0401 決定11-13）。リポジトリ直下に置かない。
 

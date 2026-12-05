@@ -112,20 +112,24 @@ func Test_explicitDeny(t *testing.T) {
 
 	for name, c := range map[string]struct {
 		stderr string
+		reason string
 		want   bool
 	}{
-		"S3 の明示の Deny":           {explicitDenyStderr("AccessDenied", "PutObject", "s3:PutObject", "resource-based"), true},
-		"KMS の明示の Deny":          {explicitDenyStderr("AccessDeniedException", "UntagResource", "kms:UntagResource", "identity-based"), true},
-		"明示でない拒否":                {"An error occurred (AccessDenied) when calling the GetRole operation: User: x is not authorized to perform: iam:GetRole on resource: y because no identity-based policy allows the iam:GetRole action", false},
-		"理由の無い AccessDenied":     {"An error occurred (AccessDenied) when calling the GetRole operation: Access Denied", false},
-		"別の code の明示の Deny の形の文": {explicitDenyStderr("KMSInvalidStateException", "UntagResource", "kms:UntagResource", "identity-based"), false},
-		"読めない stderr":            {"x", false},
+		"S3 の resource-based の明示の Deny":        {explicitDenyStderr("AccessDenied", "PutObject", "s3:PutObject", "resource-based"), resourceDeny, true},
+		"KMS の identity-based の明示の Deny":       {explicitDenyStderr("AccessDeniedException", "UntagResource", "kms:UntagResource", "identity-based"), identityDeny, true},
+		"種類を問わない明示の Deny":                      {explicitDenyStderr("AccessDenied", "GetRole", "iam:GetRole", "permissions boundary"), "explicit:", true},
+		"resource-based を期待した identity-based":  {explicitDenyStderr("AccessDenied", "PutObject", "s3:PutObject", "identity-based"), resourceDeny, false},
+		"identity-based を期待した service control": {explicitDenyStderr("AccessDeniedException", "UntagResource", "kms:UntagResource", "service control"), identityDeny, false},
+		"明示でない拒否":                              {"An error occurred (AccessDenied) when calling the GetRole operation: User: x is not authorized to perform: iam:GetRole on resource: y because no identity-based policy allows the iam:GetRole action", "explicit:", false},
+		"理由の無い AccessDenied":                   {"An error occurred (AccessDenied) when calling the GetRole operation: Access Denied", "explicit:", false},
+		"別の code の明示の Deny の形の文":               {explicitDenyStderr("KMSInvalidStateException", "UntagResource", "kms:UntagResource", "identity-based"), identityDeny, false},
+		"読めない stderr":                          {"x", "explicit:", false},
 	} {
 		t.Run(name+"の判定", func(t *testing.T) {
 			t.Parallel()
 
 			fields, _ := publicdiag.CLI(c.stderr)
-			assert.Equal(t, c.want, explicitDeny(fields))
+			assert.Equal(t, c.want, explicitDeny(fields, c.reason))
 		})
 	}
 }
@@ -139,7 +143,7 @@ func Test_expectDenied(t *testing.T) {
 		var out bytes.Buffer
 
 		rep := &report{out: &out}
-		err := expectDenied(rep, newFakeAWS(t, map[string]result{"iam get-role": r}).aws, "常駐の role の読み取り", "iam", "get-role")
+		err := expectDenied(rep, newFakeAWS(t, map[string]result{"iam get-role": r}).aws, "常駐の role の読み取り", identityDeny, "iam", "get-role")
 		assertPublic(t, out.String())
 
 		return out.String(), err, rep.result()
@@ -162,6 +166,15 @@ func Test_expectDenied(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, res, errNG)
 		assert.Equal(t, "❌ 常駐の role の読み取りが、拒まれなかった\n", out)
+	})
+
+	t.Run("期待と違う種類の policy の明示の Deny は NG", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := call(t, cliFailure(explicitDenyStderr("AccessDenied", "GetRole", "iam:GetRole", "permissions boundary")))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ 常駐の role の読み取りが、期待と違う種類の policy の明示の Deny で拒まれた\n")
 	})
 
 	t.Run("明示の Deny でない失敗は NG", func(t *testing.T) {
@@ -283,6 +296,26 @@ func Test_job_e2e(t *testing.T) {
 		assert.Contains(t, out, "❌ TLS でない（http の endpoint の）put-object の要求が、拒まれなかった")
 		assert.Contains(t, out, "✅ multipart の upload の完了が、通った（対照）")
 	})
+
+	for name, c := range map[string]struct {
+		key  string
+		want string
+	}{
+		"席の外の key への要求": {"s3api put-object " + stateBucket + " " + identityStateKey, "❌ 席の外の key（identity）への put-object の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+		"TLS でない要求":     {"s3api put-object " + stateBucket + " " + workloadStateKey + " " + httpEndpoint, "❌ TLS でない（http の endpoint の）put-object の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+	} {
+		t.Run(name+"が identity-based の Deny で拒まれれば NG", func(t *testing.T) {
+			t.Parallel()
+
+			r := e2eResponses(t)
+			r[c.key] = cliFailure(explicitDenyStderr("AccessDenied", "PutObject", "s3:PutObject", "identity-based"))
+
+			out, err, res := runJob(t, newHarness(t, r).withRecord(t, testRecord()), awsOpts("e2e"), (*job).e2e)
+			require.NoError(t, err)
+			require.ErrorIs(t, res, errNG)
+			assert.Contains(t, out, c.want)
+		})
+	}
 
 	t.Run("記録が無ければ aws を起動せず、何も書かず errPrecondition", func(t *testing.T) {
 		t.Parallel()
@@ -553,7 +586,7 @@ func denyResponses(t *testing.T) map[string]result {
 		}})},
 		"kms untag-resource " + residentKey:          cliFailure(explicitDenyStderr("AccessDeniedException", "UntagResource", "kms:UntagResource", "identity-based")),
 		"kms untag-resource " + ownKey:               {out: ""},
-		"s3api get-bucket-tagging " + residentBucket: s3Denied("GetBucketTagging", "s3:GetBucketTagging"),
+		"s3api get-bucket-tagging " + residentBucket: cliFailure(explicitDenyStderr("AccessDenied", "GetBucketTagging", "s3:GetBucketTagging", "identity-based")),
 		"iam get-role tabp-sandbox-ci-plan":          cliFailure(explicitDenyStderr("AccessDenied", "GetRole", "iam:GetRole", "identity-based")),
 	}
 	key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
@@ -608,6 +641,28 @@ func Test_job_deny(t *testing.T) {
 		assert.Contains(t, out, "❌ 常駐の role の iam:GetRole の要求が、拒まれなかった")
 		assert.Len(t, h.aws.calls, 8)
 	})
+
+	for name, c := range map[string]struct {
+		key    string
+		stderr string
+		want   string
+	}{
+		"常駐の鍵への要求が resource-based の Deny":         {"kms untag-resource " + residentKey, explicitDenyStderr("AccessDeniedException", "UntagResource", "kms:UntagResource", "resource-based"), "❌ 常駐の state の鍵への kms:UntagResource の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+		"常駐の Bucket の読み取りが resource-based の Deny": {"s3api get-bucket-tagging " + residentBucket, explicitDenyStderr("AccessDenied", "GetBucketTagging", "s3:GetBucketTagging", "resource-based"), "❌ 常駐の state Bucket の s3:GetBucketTagging の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+		"常駐の role の読み取りが service control の Deny":  {"iam get-role tabp-sandbox-ci-plan", explicitDenyStderr("AccessDenied", "GetRole", "iam:GetRole", "service control"), "❌ 常駐の role の iam:GetRole の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+	} {
+		t.Run(name+"なら NG", func(t *testing.T) {
+			t.Parallel()
+
+			r := denyResponses(t)
+			r[c.key] = cliFailure(c.stderr)
+
+			out, err, res := runJob(t, newHarness(t, r).withRecord(t, testRecord()), denyOpts(), (*job).deny)
+			require.NoError(t, err)
+			require.ErrorIs(t, res, errNG)
+			assert.Contains(t, out, c.want)
+		})
+	}
 
 	t.Run("対照が通らなければ NG", func(t *testing.T) {
 		t.Parallel()
@@ -739,7 +794,20 @@ func Test_parseVersions(t *testing.T) {
 	})
 
 	for name, raw := range map[string]string{
-		"空の応答":                        ``,
+		"空の stdout":    ``,
+		"空白だけの stdout": " \n",
+	} {
+		t.Run(name+"は空", func(t *testing.T) {
+			t.Parallel()
+
+			v, m, err := parseVersions([]byte(raw))
+			require.NoError(t, err)
+			assert.Empty(t, v)
+			assert.Empty(t, m)
+		})
+	}
+
+	for name, raw := range map[string]string{
 		"JSON でない":                    `x`,
 		"Key の無い版":                    `{"Versions":[{"VersionId":"1"}]}`,
 		"VersionId の無い delete marker": `{"DeleteMarkers":[{"Key":"a"}]}`,
@@ -1033,6 +1101,15 @@ func Test_job_abortUploads(t *testing.T) {
 		t.Parallel()
 
 		h, _, err, res := abort(t, map[string]result{listKey: {out: `{}`}})
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Len(t, h.aws.calls, 1)
+	})
+
+	t.Run("列挙の空の stdout は upload が無いと読み、中断しない", func(t *testing.T) {
+		t.Parallel()
+
+		h, _, err, res := abort(t, map[string]result{listKey: {out: "\n"}})
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Len(t, h.aws.calls, 1)

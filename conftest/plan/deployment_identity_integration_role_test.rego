@@ -118,6 +118,16 @@ test_violation_role_arn_unknown if {
 	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
 }
 
+test_violation_role_name_unknown if {
+	r := change(role.address, "aws_iam_role", {"arn": "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"})
+	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+}
+
+test_violation_role_name_not_string if {
+	r := change(role.address, "aws_iam_role", {"name": 1, "arn": "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"})
+	fixture.has("[PLAN-INTEG-00]", messages_for(fixture.plan([r, policy(valid), boundary([blanket_denial])])))
+}
+
 test_violation_s3_deny_missing if {
 	fixture.has("[PLAN-INTEG-01]", messages_for(input_with(without(valid, "DenyResidentBuckets"))))
 }

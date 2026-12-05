@@ -114,10 +114,9 @@ endef
 # 検証の入口の作業の置き場（replica-test の -work。絶対パス）。$(1)=env $(2)=use case
 CI_TEST_WORK = $(abspath $(CI_PLAN_DIR)/test-$(1)-$(2))
 CI_TEST_DECL = scripts/replica-test/expected/$(1).json
-# 段の終了コードは 0 が期待どおり、1 が期待と違う、2 が判定できない。落ちた段の後も続け、最も悪い値を w に残す。
-CI_TEST_KEEP = || w=$$(( $$? > w ? $$? : w ))
 
-# $(1)=env $(2)=use case。project が落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせる。
+# $(1)=env $(2)=use case。project が落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
+# 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
 # 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
 define CI_TEST
@@ -129,18 +128,17 @@ define CI_TEST
 	common="-decl $(call CI_TEST_DECL,$(2)) -run $$run -work $(call CI_TEST_WORK,$(1),$(2))"; \
 	fixture="-fixture $(abspath usecases/$(2)/tests/integration/replica)"; \
 	role="-role-arn arn:aws:iam::$$CI_ACCOUNT_ID:role/$(TF_LOCAL_PROFILE)"; \
-	w=0; \
-	$$rt apply $$common $$fixture -lock $(abspath usecases/$(2)/reference/.terraform.lock.hcl) $$role $(CI_TEST_KEEP); \
-	$$rt present $$common -region "$$region" $(CI_TEST_KEEP); \
-	$$rt drift $$common $$fixture $$role $(CI_TEST_KEEP); \
-	$$rt backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) $(CI_TEST_KEEP); \
-	$$rt e2e $$common -region "$$region" $(CI_TEST_KEEP); \
-	$$rt deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) $(CI_TEST_KEEP); \
-	$$rt destroy $$common $$fixture $$role -expect not-empty $(CI_TEST_KEEP); \
-	$$rt empty-versions $$common -region "$$region" $(CI_TEST_KEEP); \
-	$$rt destroy $$common $$fixture $$role -expect clean $(CI_TEST_KEEP); \
-	$$rt residue $$common -region "$$region" $(CI_TEST_KEEP); \
-	exit $$w
+	$$rt apply $$common -region "$$region" $$fixture -lock $(abspath usecases/$(2)/reference/.terraform.lock.hcl) $$role || true; \
+	$$rt present $$common -region "$$region" || true; \
+	$$rt drift $$common -region "$$region" $$fixture $$role || true; \
+	$$rt backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
+	$$rt e2e $$common -region "$$region" || true; \
+	$$rt deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true; \
+	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
+	$$rt empty-versions $$common -region "$$region" || true; \
+	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
+	$$rt residue $$common -region "$$region" || true; \
+	./$(SCRIPT_BIN)/replica-test verdict -work $(call CI_TEST_WORK,$(1),$(2))
 endef
 
 # $(1)=env $(2)=root。lock の解除を障害の前に試すために、apply の role で root の lock を取り、外さずに残す

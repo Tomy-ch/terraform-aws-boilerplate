@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -118,6 +119,73 @@ func Test_execute(t *testing.T) {
 
 		assert.Equal(t, 2, execute(residueArgs(), failWriter{}, h.d))
 	})
+
+	t.Run("段の終了コードを作業ディレクトリへ書く", func(t *testing.T) {
+		t.Parallel()
+
+		rec := testRecord()
+		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		h := newHarness(t, destroyed(t)).withRecord(t, rec)
+
+		assert.Equal(t, 1, execute(residueArgs(), &bytes.Buffer{}, h.d))
+		assert.Equal(t, "1\n", string(h.fs.files[resultPath("residue")]))
+	})
+
+	t.Run("引数を読めた後の誤りも2として書く", func(t *testing.T) {
+		t.Parallel()
+
+		args := residueArgs()
+		setFlag(t, args, "-run", "tabp")
+		h := newHarness(t, nil)
+
+		assert.Equal(t, 2, execute(args, &bytes.Buffer{}, h.d))
+		assert.Equal(t, "2\n", string(h.fs.files[resultPath("residue")]))
+	})
+
+	t.Run("引数を読めなければ結果を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		assert.Equal(t, 2, execute([]string{"residue", "-work", work}, &bytes.Buffer{}, h.d))
+		assert.NotContains(t, h.fs.files, resultPath("residue"))
+	})
+
+	t.Run("結果を書けなければ2で、その文を書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, destroyed(t)).withRecord(t, testRecord())
+		h.fs.failWrite[resultPath("residue")] = true
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(residueArgs(), &out, h.d))
+		assert.Contains(t, out.String(), errPrecondition.Error())
+	})
+
+	t.Run("project と verdict は結果を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		allResults(h, "0")
+
+		assert.Equal(t, 0, execute([]string{"project", "-decl", "decl.json", "-run-id", "12345678901", "-run-attempt", "1"}, &bytes.Buffer{}, h.d))
+		assert.Equal(t, 0, execute([]string{"verdict", "-work", work}, &bytes.Buffer{}, h.d))
+		assert.Empty(t, h.fs.dirs)
+	})
+
+	t.Run("verdict は最も悪い段の値で終える", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		allResults(h, "0")
+		h.fs.files[resultPath("apply")] = []byte("2\n")
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute([]string{"verdict", "-work", work}, &out, h.d))
+		assert.Contains(t, out.String(), errUndecided.Error())
+	})
 }
 
 type failWriter struct{}
@@ -220,16 +288,16 @@ func Test_parseArgs(t *testing.T) {
 			options{mode: "project", decl: "d", runID: "12", runAttempt: "1"},
 		},
 		"apply": {
-			[]string{"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
-			options{mode: "apply", decl: "d", run: thisRun, work: work, fixture: fixture, lock: lockPath, roleARN: roleARN},
+			[]string{"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
+			options{mode: "apply", decl: "d", region: region, run: thisRun, work: work, fixture: fixture, lock: lockPath, roleARN: roleARN},
 		},
 		"present": {
 			[]string{"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
 			options{mode: "present", decl: "d", region: region, run: thisRun, work: work},
 		},
 		"drift": {
-			[]string{"drift", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
-			options{mode: "drift", decl: "d", run: thisRun, work: work, fixture: fixture, roleARN: roleARN},
+			[]string{"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
+			options{mode: "drift", decl: "d", region: region, run: thisRun, work: work, fixture: fixture, roleARN: roleARN},
 		},
 		"backend-write": {
 			[]string{"backend-write", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", bwFixture},
@@ -244,14 +312,15 @@ func Test_parseArgs(t *testing.T) {
 			options{mode: "deny", decl: "d", region: region, run: thisRun, work: work, resident: residentName},
 		},
 		"destroy": {
-			[]string{"destroy", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", "not-empty"},
-			options{mode: "destroy", decl: "d", run: thisRun, work: work, fixture: fixture, roleARN: roleARN, expect: "not-empty"},
+			[]string{"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", "not-empty"},
+			options{mode: "destroy", decl: "d", region: region, run: thisRun, work: work, fixture: fixture, roleARN: roleARN, expect: "not-empty"},
 		},
 		"empty-versions": {
 			[]string{"empty-versions", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
 			options{mode: "empty-versions", decl: "d", region: region, run: thisRun, work: work},
 		},
 		"residue": {residueArgs(), options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}},
+		"verdict": {[]string{"verdict", "-work", work}, options{mode: "verdict", work: work}},
 	} {
 		t.Run(name+" の引数を読む", func(t *testing.T) {
 			t.Parallel()
@@ -301,7 +370,9 @@ func Test_parseArgs(t *testing.T) {
 		"余分な引数":                  append(residueArgs(), "x"),
 		"知らない flag":              append(residueArgs(), "-force"),
 		"region の形でない":           {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
-		"destroy に -expect が無い":  {"destroy", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
+		"destroy に -expect が無い":  {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
+		"apply に -region が無い":    {"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
+		"verdict に -decl":        {"verdict", "-decl", "d", "-work", work},
 	} {
 		t.Run(name+"は errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -350,6 +421,13 @@ func Test_options_invalid(t *testing.T) {
 	}
 }
 
+// runErr は、run の error だけを返す。
+func runErr(args []string, out io.Writer, d deps) error {
+	_, err := run(args, out, d)
+
+	return err
+}
+
 func Test_run(t *testing.T) {
 	t.Parallel()
 
@@ -360,7 +438,7 @@ func Test_run(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.NoError(t, run([]string{"project", "-decl", "decl.json", "-run-id", "12345678901", "-run-attempt", "1"}, &out, h.d))
+		require.NoError(t, runErr([]string{"project", "-decl", "decl.json", "-run-id", "12345678901", "-run-attempt", "1"}, &out, h.d))
 		assert.Equal(t, "itsb5o6aqt11\n", out.String())
 		assert.Empty(t, h.aws.calls)
 	})
@@ -372,7 +450,7 @@ func Test_run(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, run([]string{"project", "-decl", "decl.json", "-run-id", "18446744073709551615", "-run-attempt", "1"}, &out, h.d), errUsage)
+		require.ErrorIs(t, runErr([]string{"project", "-decl", "decl.json", "-run-id", "18446744073709551615", "-run-attempt", "1"}, &out, h.d), errUsage)
 		assert.Empty(t, out.String())
 	})
 
@@ -389,7 +467,7 @@ func Test_run(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.NoError(t, run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d))
+		require.NoError(t, runErr([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d))
 		assert.Equal(t, 4, strings.Count(out.String(), "✅"))
 		assert.Contains(t, out.String(), "✅ 記録した資源が、すべてこの run の資源として見える")
 		assertPublic(t, out.String())
@@ -402,7 +480,7 @@ func Test_run(t *testing.T) {
 
 		var out bytes.Buffer
 
-		err := run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d)
+		err := runErr([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d)
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, 3, strings.Count(out.String(), "❌"))
 		assert.Contains(t, out.String(), "診断: kind=residue; resource=s3-bucket; count=0")
@@ -418,7 +496,7 @@ func Test_run(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, run(residueArgs(), &out, h.d), errNG)
+		require.ErrorIs(t, runErr(residueArgs(), &out, h.d), errNG)
 		assert.Contains(t, out.String(), "❌ この run の記録した鍵が見えない")
 		assertPublic(t, out.String())
 	})
@@ -430,7 +508,7 @@ func Test_run(t *testing.T) {
 		args := residueArgs()
 		setFlag(t, args, "-decl", "absent.json")
 
-		require.ErrorIs(t, run(args, &bytes.Buffer{}, h.d), errDeclaration)
+		require.ErrorIs(t, runErr(args, &bytes.Buffer{}, h.d), errDeclaration)
 		assert.Empty(t, h.aws.calls)
 	})
 
@@ -441,7 +519,7 @@ func Test_run(t *testing.T) {
 		args := residueArgs()
 		setFlag(t, args, "-run", "tabp")
 
-		err := run(args, &bytes.Buffer{}, h.d)
+		err := runErr(args, &bytes.Buffer{}, h.d)
 		require.ErrorIs(t, err, errUsage)
 		assert.Contains(t, err.Error(), "-run が宣言の接頭辞")
 		assert.Empty(t, h.aws.calls)
@@ -452,9 +530,37 @@ func Test_run(t *testing.T) {
 
 		h := newHarness(t, nil).withRecord(t, testRecord())
 
-		err := run([]string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", "itsbx"}, &bytes.Buffer{}, h.d)
+		err := runErr([]string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", "itsbx"}, &bytes.Buffer{}, h.d)
 		require.ErrorIs(t, err, errUsage)
 		assert.Contains(t, err.Error(), "-resident が複製の接頭辞")
+		assert.Empty(t, h.aws.calls)
+	})
+
+	t.Run("読めた引数を返し、引数を読めなければ空の options を返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, destroyed(t)).withRecord(t, testRecord())
+
+		o, err := run(residueArgs(), &bytes.Buffer{}, h.d)
+		require.NoError(t, err)
+		assert.Equal(t, options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}, o)
+
+		o, err = run([]string{"residue"}, &bytes.Buffer{}, h.d)
+		require.ErrorIs(t, err, errUsage)
+		assert.Equal(t, options{}, o)
+	})
+
+	t.Run("verdict は宣言を読まずに段の結果を照らす", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		delete(h.fs.files, "decl.json")
+
+		for _, s := range steps {
+			h.fs.files[filepath.Join(work, resultsDir, s)] = []byte("0\n")
+		}
+
+		require.NoError(t, runErr([]string{"verdict", "-work", work}, &bytes.Buffer{}, h.d))
 		assert.Empty(t, h.aws.calls)
 	})
 
@@ -467,7 +573,7 @@ func Test_run(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, run(residueArgs(), &out, h.d), errResponse)
+		require.ErrorIs(t, runErr(residueArgs(), &out, h.d), errResponse)
 		assert.Empty(t, out.String())
 	})
 }

@@ -1,6 +1,6 @@
-# 検証の fixture は backend を持たない。state は検証の driver の一時ディレクトリの local に置く。
+# この fixture は backend を持たない。state は検証の driver の一時ディレクトリの local に置く。
 provider "aws" {
-  region = "ap-northeast-1"
+  region = var.region
 
   # 照合（scripts/replica-test の present・residue）は、この2つの tag で複製を数える。
   default_tags {
