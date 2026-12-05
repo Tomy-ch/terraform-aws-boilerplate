@@ -45,7 +45,7 @@
 
 5. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を Pull Request に書く
 
-検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment と secret は、`env/<env>/identity` を足す Pull Request の merge の前に用意する。ruleset の `sandbox-apply` は、`sandbox-apply` が一度緑になった後に当てる（3.3 の検証の器の env の読み替え）（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
+検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment と secret は、`env/<env>/identity` を足す Pull Request の merge の前に用意する。ruleset の `sandbox-apply` は、3.3 の検証の器の env の読み替えの手順4 の条件（一度緑になり、判定の入口が env を持つデプロイブランチのすべてに届いたこと）を満たした後に当てる（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
 
 ### 3.2 admin への昇格の後
 
@@ -76,9 +76,15 @@ import が読み戻さない属性（`deletion_window_in_days` と `bypass_polic
 1. `env/sandbox/identity` を足す Pull Request の merge の前に、その Pull Request のブランチで `make apply-environments` を、続けて `make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=sandbox-apply,sandbox-apply-identity,sandbox-unlock,sandbox-unlock-identity REPO=<owner>/<リポジトリ>` を行う。validation の deploy の系統のリポジトリの secret `SLACK_WEBHOOK_URL_DEPLOY_VALIDATION` が無ければ、sandbox の apply の成功と失敗は通知されない（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「通知の起動条件」）。Pull Request の CI の `plan-admin-identity` が、管理アカウントの state の sandbox の構成物がすべて `env/sandbox/identity` の `import` block に在ることを示すことを確かめる
 2. merge の後の最初の昇格の Pull Request で、`sandbox-apply` の `apply-sandbox-identity` が取り込みだけ（add と destroy は0、update は state の鍵の1件）を示して緑になることを確かめ、件数と address をその Pull Request に書く。この時点では `sandbox-apply` はまだ required ではなく、落ちても昇格は止まらない
 3. 次の昇格の Pull Request の `sandbox-apply` が `No changes.` で緑になることを確かめ、その run の URL を立ち上げを閉じる Pull Request に書く
-4. 2 で `sandbox-apply` が一度緑になった後に、リポジトリの管理者が `make apply-branch-protection` で `deploy-*` の ruleset に `sandbox-apply` を足す。緑になる前に足すと、初回の失敗がすべての昇格を止める
+4. 2 で `sandbox-apply` が一度緑になり、かつ env を持つデプロイブランチのすべてに判定の入口 `ci-needs-judge` を持つ木が昇格で届いた後に、リポジトリの管理者が `make apply-branch-protection` で `deploy-*` の ruleset に `sandbox-apply` を足す。緑になる前に足すと、初回の失敗がすべての昇格を止める。判定の job は Pull Request の base（デプロイブランチ）の木で走るので、入口の無いデプロイブランチへの昇格では `sandbox-apply` が `No rule to make target 'ci-needs-judge'` で落ち、その昇格を merge できない。届いたことは、ブランチごとに次で確かめる（`❌` のブランチがあれば、まだ足さない）
+
+   ```sh
+   git fetch origin
+   for b in $(jq -r '.deploy[] | select(.env) | .branch' .github/settings/branches.json); do git grep -q '^ci-needs-judge:' "origin/$b" -- .makefiles && echo "$b: ✅" || echo "$b: ❌"; done
+   ```
+
 5. `make repo-settings-drift` で、宣言と実態に承認者数の例外のほかにずれが無いことを確かめ、その出力を立ち上げを閉じる Pull Request に書く。4 の前は、宣言の `sandbox-apply` が実態に無いという差が出る
-6. lock を残す job は無いので、lock の解除の試行は行わない。apply が lock を残したら、35 分の後に、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す。lock の解除の workflow は起動するブランチの木に要るので、最初の昇格の apply が残した lock は、その昇格を merge して木がデプロイブランチに届いてから外す（2 のとおり、この時点の失敗は昇格を止めない）
+6. lock を残す job は無いので、lock の解除は lock の無い状態で試す。sandbox の apply が走っていないときに、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` を起動し、`unlock-sandbox-identity` と `unlock-sandbox-workload` が成功して「Remove a stale state lock」に「✅ lock はありません。何も消しません」が出ることを確かめ、run の URL を立ち上げを閉じる Pull Request に書く。古い lock の読み取りと削除は、lock が残る障害が起きるまで sandbox の role では試せない（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」の保証しないこと）。apply が lock を残したら、35 分の後に、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す。lock の解除の workflow は起動するブランチの木に要るので、最初の昇格の apply が残した lock は、その昇格を merge して木がデプロイブランチに届いてから外す（2 のとおり、この時点の失敗は昇格を止めない）
 
 取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
 

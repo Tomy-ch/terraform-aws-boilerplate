@@ -158,8 +158,8 @@ run "admin_identity_center" {
   }
 
   assert {
-    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == ["sandbox"]
-    error_message = "管理アカウントの identity root が立ち上げに入れるのは sandbox だけです（security・log-archive・dev・stg・prd は閉じたまま）。"
+    condition     = keys(module.organization_baseline.bootstrapping_account_ids) == []
+    error_message = "管理アカウントの identity root が、立ち上げにアカウントを入れています（6つのメンバーアカウントはすべて閉じたまま）。"
   }
 
   # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
@@ -220,7 +220,7 @@ run "without_identity_center" {
       break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
       account_ids                  = { security = "111111111111", "log-archive" = "222222222222", dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
       account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
-      bootstrapping_account_ids    = { sandbox = "222222222222" }
+      bootstrapping_account_ids    = {}
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null

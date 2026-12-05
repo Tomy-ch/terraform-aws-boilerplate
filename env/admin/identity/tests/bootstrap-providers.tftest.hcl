@@ -42,15 +42,20 @@ mock_provider "aws" {
   }
 }
 
-# Identity Center のインスタンスと主体の ID は、人が有効にして置くもので、mock の provider は持たない。
-override_data {
-  target = module.organization_baseline.module.access[0].data.aws_ssoadmin_instances.this
-  values = { arns = ["arn:aws:sso:::instance/ssoins-0000000000000000"], identity_store_ids = ["d-0000000000"] }
-}
-
-override_data {
-  target = module.organization_baseline.module.access[0].data.aws_ssm_parameter.principals
-  values = { value = "{\"users\":{\"owner\":\"00000000-0000-0000-0000-000000000001\"},\"groups\":{\"operators\":\"00000000-0000-0000-0000-000000000002\"}}" }
+# 立ち上げの中のアカウントが無い間も、立ち上げの provider の仕組みが env ごとに role と session の名前を選ぶ分岐を見るため、
+# organization-baseline の出力を差し替えて sandbox を立ち上げの中に置く。仕組みは member-bootstrap.md 3.4 の3 の後片付けで消す。
+override_module {
+  target = module.organization_baseline
+  outputs = {
+    break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+    break_glass_role_arn         = "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"
+    account_ids                  = { security = "111111111111", "log-archive" = "222222222222", dev = "111111111111", stg = "222222222222", prd = "333333333333", sandbox = "444444444444" }
+    account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
+    bootstrapping_account_ids    = { sandbox = "444444444444" }
+    bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
+    member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
+    identity_center_instance_arn = null
+  }
 }
 
 # state の鍵の Key Policy の precondition（同じアカウントの role）を plan で評価させるため、role の ARN を既知の値にする。
@@ -96,32 +101,7 @@ override_resource {
   target = module.state_backend.module.s3.aws_s3_bucket_versioning.this
 }
 
-override_resource {
-  target          = module.organization_baseline.module.organization.aws_organizations_account.this["dev"]
-  override_during = plan
-  values          = { id = "111111111111" }
-}
-
-override_resource {
-  target          = module.organization_baseline.module.organization.aws_organizations_account.this["stg"]
-  override_during = plan
-  values          = { id = "222222222222" }
-}
-
-override_resource {
-  target          = module.organization_baseline.module.organization.aws_organizations_account.this["prd"]
-  override_during = plan
-  values          = { id = "333333333333" }
-}
-
-override_resource {
-  target          = module.organization_baseline.module.organization.aws_organizations_account.this["sandbox"]
-  override_during = plan
-  values          = { id = "444444444444" }
-}
-
-# mock の provider は assume_role を評価しないので、provider の block の role_arn と session_name が引く添字はここでは
-# 見えない。見るのは、provider が引く local の値（env ごとに、そのアカウントの role と session の名前を選んでいること）である。
+# 見るのは、立ち上げの provider が引く local の値（env ごとに、そのアカウントの role と session の名前を選んでいること）である。
 
 run "apply_identity_selects_organization_access_role" {
   command = plan
@@ -258,9 +238,7 @@ run "other_principal_selects_bootstrap_read_role" {
   }
 }
 
-# deployment-identity の break_glass_arns の precondition は、渡した ARN が provider と同じアカウントであることを見る。
-# sandbox の ID はほかの provider の mock と別なので、sandbox の module に別の provider か ARN を渡すと plan が落ちる。
-run "member_modules_use_member_accounts" {
+run "member_break_glass_arns_use_member_accounts" {
   command = plan
 
   assert {
@@ -268,10 +246,5 @@ run "member_modules_use_member_accounts" {
       sandbox = "arn:aws:iam::444444444444:role/break-glass/tabp-break-glass"
     }
     error_message = "メンバーの deployment-identity に渡す break-glass の ARN が、そのメンバーのアカウントの role の ARN になっていません。"
-  }
-
-  assert {
-    condition     = module.state_backend_sandbox.bucket_name == "tabp-sandbox-tfstate-444444444444-ap-northeast-1-an"
-    error_message = "sandbox の state-backend が、sandbox のアカウントの provider で呼ばれていません。"
   }
 }

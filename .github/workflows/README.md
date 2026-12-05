@@ -377,7 +377,10 @@ fixture（`scripts/lib/sandboxfixture`）の両方に対して動く。
   workflow 全体に字面の group で1つ置き、`cancel-in-progress: false` とする。job には置かない
 - **required の context は判定の job `sandbox-apply` が報告する。** `if: ${{ always() }}`、`needs` は同じ workflow の
   apply の job のすべてで、`make ci-needs-judge` がすべての成功を判定する。apply の job を直接 required にすると、
-  `if:` が偽の skip と needs 先の失敗の skip が成功として数えられる
+  `if:` が偽の skip と needs 先の失敗の skip が成功として数えられる。判定の job は Pull Request の base の commit を
+  checkout して `make ci-needs-judge` を走らせるので、base のデプロイブランチの木に `ci-needs-judge` の入口が無ければ
+  `No rule to make target` で落ちる。`sandbox-apply` を required にするのは、env を持つデプロイブランチのすべてに
+  その入口を持つ木が昇格で届いた後である
 - **revert・Pull Request の plan・drift・lock を残す job を置かない。** sandbox には戻す先のデプロイブランチも、
   比べるデプロイブランチの木も無い。apply の role は Pull Request の起動でだけ引き受けるので、手動の起動で lock を
   取る job も作れない（ADR-0604 決定8）。sandbox の state は最後に当てた Pull Request の木である。plan の

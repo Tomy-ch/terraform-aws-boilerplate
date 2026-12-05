@@ -26,22 +26,22 @@ locals {
     ? "role${module.organization_baseline.bootstrap_read_role.path}${module.organization_baseline.bootstrap_read_role.name}"
     : "role/OrganizationAccountAccessRole"
   )
+  # tflint-ignore: terraform_unused_declarations # 立ち上げの中のアカウントが無く、引き受ける provider が無い。member-bootstrap.md 3.4 の3 の後片付けで消す
   bootstrap_role_arns = {
     for env, id in module.organization_baseline.bootstrapping_account_ids :
     env => "arn:${data.aws_partition.current.partition}:iam::${id}:${local.bootstrap_role}"
   }
+  # tflint-ignore: terraform_unused_declarations # 立ち上げの中のアカウントが無く、引き受ける provider が無い。member-bootstrap.md 3.4 の3 の後片付けで消す
   bootstrap_session_names = {
     for env in keys(module.organization_baseline.bootstrapping_account_ids) :
     env => "tabp-${env}-bootstrap-${local.bootstrap_session_kind}"
   }
 }
 
+# 管理から外す（removed の forget）にも、state に記録した元の provider の設定が要る。forget はメンバーの API を
+# 呼ばないので、メンバーの role を引き受けない。
+# tflint-ignore: terraform_unused_declarations # forget に要り、resource が使わない。member-bootstrap.md 3.4 の3 の後片付けで消す
 provider "aws" {
   alias  = "sandbox"
   region = "ap-northeast-1"
-
-  assume_role {
-    role_arn     = local.bootstrap_role_arns["sandbox"]
-    session_name = local.bootstrap_session_names["sandbox"]
-  }
 }
