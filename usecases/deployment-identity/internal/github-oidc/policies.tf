@@ -1027,7 +1027,8 @@ locals {
     },
   ]
 
-  # 出力の鍵と alias を、既に在るアカウントで CI が作るための作成の権限（deployment-identity/ADR-0201 決定3）。
+  # 出力の鍵と alias を、既に在るアカウントで CI が作るための作成の権限（deployment-identity/ADR-0201 決定3 の「作成の権限を足す変更を先に merge する」）。
+  # 出力の鍵を作り終えたアカウントでは要らず、#734 で外す。
   # 新しい鍵の ARN は作るまで決まらないので、Resource は provider の region の key/* を鍵の性質の条件で限る。
   # kms:ResourceAliases は alias の作成から認可に届くまで遅れるので使わない（決定13）。
   output_key_arns = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:key/*"
@@ -1075,7 +1076,7 @@ locals {
       ]
       Resource = aws_iam_openid_connect_provider.github.arn
     },
-    # 鍵と alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
+    # state の鍵と alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
     { Sid = "ManageStateKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.state_key_arn },
     ], local.output_key_create_statements, [for s in [
       {

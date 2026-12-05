@@ -3173,6 +3173,11 @@ run "no_governance_in_dev" {
     error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した10の一覧と一致しません。"
   }
 
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "CreateOutputKeyAlias"]) == "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-dev-tfoutput"
+    error_message = "dev の出力の鍵の alias の作成の Resource が、name_prefix から組んだ alias になっていません。"
+  }
+
   # メンバーの identity root は管理アカウントの ID を data source で読む（deployment-identity/ADR-0201 の data.aws_organizations_organization の行）。
   assert {
     condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s if s.Sid == "DescribeOrganization"] == [{ Sid = "DescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" }]
