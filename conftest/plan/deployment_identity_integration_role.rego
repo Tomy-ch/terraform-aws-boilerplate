@@ -24,7 +24,6 @@ well_formed if {
 	in_module(cfg.boundary)
 }
 
-# 評価している instance が、検証の role を置く env のものか。
 active if {
 	well_formed
 	lib.instance_env == cfg.env
@@ -188,10 +187,9 @@ deny contains msg if {
 
 # --- 04: Allow が常駐の名前に届かないこと ---
 
-# Resource の pattern の resource の部分が、常駐の名前で始まる文字列のどれかに当たりうるか。IAM と同じく * と ? は任意の
-# 文字（* は任意の長さ）と読む。最初の * までを、常駐の名前の接頭辞と1文字ずつ突き合わせる。
 resident_kinds := {"s3": ["%s-"], "iam": ["role/%s-", "policy/%s-"], "kms": ["alias/%s-"]}
 
+# Resource の pattern の resource の部分が、常駐の名前で始まる文字列のどれかに当たりうるか。* と ? は IAM と同じく任意の文字と読む。
 may_start_with(pattern, prefix) if {
 	head := regex.replace(pattern, `\*.*$`, "")
 	contains(pattern, "*")

@@ -2,7 +2,7 @@ package layer
 
 call(name, source) := sprintf("module %q {\n  source = %q\n}\n", [name, source])
 
-# tree は、ADR-0102 決定17 の許可をすべて使う最小の木である。
+# LY206_allow_chain は、ADR-0102 決定17 の許可をすべて使う最小の木である。
 test_LY201_allow_relative_paths if {
 	count(with_id(denies(fx("LY206_allow_chain")), "LY201")) == 0
 }

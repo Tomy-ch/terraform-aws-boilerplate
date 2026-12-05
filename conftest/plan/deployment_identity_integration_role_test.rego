@@ -61,7 +61,7 @@ without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
 replaced(statements, sid, x) := array.concat(without(statements, sid), [x])
 
-# with で data.policy_plan の下の object を差し替えると、decl.json の値と合わさる。宣言を丸ごと置き換える。
+# 宣言は丸ごと差し替える（理由は lib/fixture.rego の inline_declaration）。
 with_decl(d) := object.union(object.remove(data.policy_plan, ["deployment_identity"]), {"deployment_identity": d})
 
 messages_for(inp) := msgs if {

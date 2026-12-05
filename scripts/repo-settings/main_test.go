@@ -600,7 +600,7 @@ func Test_applyOrCheck(t *testing.T) {
 			assert.Contains(t, string(got), "\"context\": \"line-gate\"")
 		})
 
-		// 立ち上げの間は、管理アカウントの root が検証の器の env の deployment-identity を呼ぶが、その env の root はまだ無い。
+		// 管理アカウントの root は検証の器の env の deployment-identity を呼ぶが、その env の root は無い。
 		bootstrapping := func(t *testing.T) sandboxfixture.Tree {
 			t.Helper()
 			tree := sandboxfixture.New().

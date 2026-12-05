@@ -23,7 +23,6 @@ type inventory struct {
 	keys    []replicaKey
 }
 
-// replicaKey は、readKeys が選んだ複製の鍵。
 type replicaKey struct {
 	id       string
 	run      string

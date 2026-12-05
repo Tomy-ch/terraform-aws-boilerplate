@@ -773,7 +773,6 @@ func Test_countPrefix(t *testing.T) {
 func Test_checkRecorded(t *testing.T) {
 	t.Parallel()
 
-	// recorded は、記録した名前がすべて見える在庫。
 	recorded := func() inventory {
 		rec := testRecord()
 

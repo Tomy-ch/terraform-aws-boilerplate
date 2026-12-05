@@ -61,7 +61,6 @@ test_violation_policy_attached_from_outside_the_member_module if {
 	fixture.has("[PLAN-DIM-01] instance m: [PLAN-APPLY-05] di.json: module.audit_evidence.aws_iam_role_policy.rogue が apply の role に policy を付けています", messages(member_input([rogue])))
 }
 
-# 正規の instance の resource は付け替えた入力に入らない。正規の instance の違反を二重に報告しない。
 test_pass_canonical_resources_are_not_reported_again if {
 	inp := [file("sb.json", []), file("di.json", array.concat(rcs, [moved(rc) | some rc in rcs]))]
 	view := lib.member_view(member) with data.policy_plan as decl with input as inp
@@ -122,7 +121,6 @@ test_violation_member_policy_inventory if {
 	fixture.has("[PLAN-DIM-01] instance m: [PLAN-CMP-01] di.json: module.deployment_identity.module.github_oidc.aws_iam_policy.rogue が deployment_identity.customer_managed_policies の宣言にありません", messages(member_input([rogue_policy])))
 }
 
-# 検証の role は宣言の env（sandbox）の instance にだけ置く。log-archive の member に在れば、その instance の違反として報告する。
 test_violation_member_integration_role if {
 	address := data.policy_plan.deployment_identity.integration_role.role
 	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-integration"}, "after_unknown": {}}}
@@ -130,7 +128,6 @@ test_violation_member_integration_role if {
 	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-INTEG-06]", messages(member_input([])))
 }
 
-# メンバーの形の評価が外す要求の根拠は、2つとも宣言に在ることを求める。
 test_violation_member_form_requirement_governance_not_declared if {
 	every patch in [
 		{"op": "replace", "path": "/deployment_identity/apply_role/governance/management_policy", "value": "module.deployment_identity.module.github_oidc.aws_iam_policy.manage"},
@@ -180,7 +177,6 @@ test_violation_member_env_differs_from_names if {
 	not fixture.has("[PLAN-DIM-00] instance m の env", p.deny) with input as ok with data.policy_plan as decl
 }
 
-# 宣言に security の instance が在っても、その root のファイルが入力に無ければ数えない。
 test_violation_env_instance_root_absent_from_input if {
 	d := json.patch(decl, [{"op": "add", "path": "/state_backend/instances/other", "value": [object.union(security_member, {"deployment_identity_root": "other-di"})]}])
 	fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env security の、メンバーの形の instance が入力にありません", p.deny) with input as member_input([]) with data.policy_plan as d

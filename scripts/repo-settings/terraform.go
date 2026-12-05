@@ -149,8 +149,7 @@ func literalString(body *hclsyntax.Body, name string) (string, error) {
 
 // hasIdentityRoot は、env の identity root（env/<env>/identity/）に .tf が在るかを返します。env が空なら偽です。
 // 検証の器の env は、その root が在るときにだけ environment と sandbox への apply の context を求める
-// （.github/settings/README.md の branches.json の節）。管理アカウントの root がその env の deployment-identity を
-// 呼んでいても、root はまだ無い（立ち上げの間）。
+// （.github/settings/README.md の branches.json の節）。
 func hasIdentityRoot(root, env string) (bool, error) {
 	if env == "" {
 		return false, nil

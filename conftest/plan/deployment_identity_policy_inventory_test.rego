@@ -160,7 +160,6 @@ test_violation_env_only_declaration_malformed if {
 	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies", env_messages(valid, object.remove(env_decl(env_only), ["env_only_policies"]), null))
 }
 
-# audit-evidence の policy も env を限ってよい（deployment-identity/ADR-0201 決定17）。
 test_pass_audit_evidence_policy_only_in_its_env if {
 	audit_only := object.union(env_only, {"log-archive": [sprintf("%saws_iam_policy.audit_evidence[0]", [g])]})
 	d := object.union(env_decl(audit_only), {
@@ -180,7 +179,6 @@ test_violation_shared_type_still_required_outside_env if {
 	}
 }
 
-# 検証の role が作る複製の role の boundary も env を限ってよい（deployment-identity/ADR-0201 決定23）。
 test_pass_integration_boundary_only_in_its_env if {
 	boundary := sprintf("%saws_iam_policy.integration_boundary[0]", [g])
 	d := object.union(env_decl(object.union(env_only, {"sandbox": [boundary]})), {
@@ -192,14 +190,12 @@ test_pass_integration_boundary_only_in_its_env if {
 	fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"sandbox\"] に限った policy です", [boundary]), env_messages(array.concat(valid, [policy("integration_boundary[0]")]), d, null))
 }
 
-# integration_role の宣言が無ければ、複製の role の boundary は env を限れない。
 test_violation_integration_boundary_without_declaration if {
 	boundary := sprintf("%saws_iam_policy.integration_boundary[0]", [g])
 	d := object.union(env_decl(object.union(env_only, {"sandbox": [boundary]})), {"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.integration_boundary", [g])])})
 	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, d, null))
 }
 
-# 同じ policy を複数の env に限れる。どちらの env の instance にも在ることを求め、ほかの instance では無いことを求める。
 test_pass_policy_limited_to_two_envs if {
 	two := {"security": env_only.security, "sandbox": [env_only.security[0]]}
 	count(env_messages(security_rcs, env_decl(two), "security")) == 0
