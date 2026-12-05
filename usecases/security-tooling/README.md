@@ -15,6 +15,7 @@
 | --- | --- | --- |
 | 組織の trail と、CloudWatch Logs への配送（Log Group・その鍵・CloudTrail が引き受ける role） | [security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) | 在る |
 | break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm（組織の trail の Log Group に置き、`ops-notification` の Topic へ送る） | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | 在る |
+| 組織の検知を止める操作と隠す操作の拒否の中身（`organization-baseline` の SCP `deny-detection-stop`。付け先は `organization-baseline` が持つ） | [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) | 在る |
 
 GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、決定はまだ無い（#473）。
 
@@ -40,8 +41,8 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 
 | 名前 | 値 | 使う側 |
 | --- | --- | --- |
-| 組織の trail の名前 | `<project>-organization` | `audit-evidence` の `writers.cloudtrail_organization_trail.trail_name`（Bucket Policy と Key Policy の `aws:SourceArn`）、`deployment-identity` の security の apply の role の trail の Resource |
-| Log Group・鍵の alias・role の名前、metric filter と alarm の名前の接頭辞 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける。filter と alarm は `-<事象>` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る |
+| 組織の trail の名前 | `<project>-organization` | `audit-evidence` の `writers.cloudtrail_organization_trail.trail_name`（Bucket Policy と Key Policy の `aws:SourceArn`）、`deployment-identity` の security の apply の role の trail の Resource、`organization-baseline` の SCP `deny-detection-stop` の trail の Resource |
+| Log Group・鍵の alias・role の名前、metric filter と alarm の名前の接頭辞 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける。filter と alarm は `-<事象>` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る。`organization-baseline` の SCP `deny-detection-stop` が、この接頭辞の Log Group・alarm・鍵の alias・role の変更を拒む |
 
 | 出力 | 使う側 |
 | --- | --- |
@@ -74,7 +75,7 @@ unsupported:
 - 委任管理者の指定は `organization-baseline` が持つ。CloudTrail の信頼アクセスは、人の手順で有効にする（organization-baseline/ADR-0001 決定5）
 - 証跡の保管庫（Bucket と鍵）は `audit-evidence` が持つ
 - 通知の Topic は、security のアカウントの `ops-notification` が持つ
-- 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は人が security の break-glass の role で消す。Log Group は削除の保護を外す変更の後に消せる。鍵は人が予定削除する。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
+- 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は管理アカウントの主体が消す（`deny-detection-stop` は security の break-glass の role にも trail の削除を拒む。[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定3）。Log Group は削除の保護を外す変更の後に消せる。鍵は、`deny-detection-stop` の鍵の文を外す変更を昇格してから、人が予定削除する（同 決定5）。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
 
 ## 依存するユースケースと apply の順序
 
@@ -105,7 +106,7 @@ mock では検出できない故障モード:
 | 事象 | 起きること | 戻し方 |
 | --- | --- | --- |
 | 最初の apply で、作成の直後の読み取りが `InvalidTrailNameException: ... Account number does not match caller's account` で落ちる（hashicorp/terraform-provider-aws#51505） | trail は作られて logging を始め、state には tainted で残る。security の workload root の plan は置換になり、`PLAN-STATE-01` で赤になる | CI が push する revert のブランチは使わない（戻すと trail・鍵・Log Group の削除の plan になる）。人がブランチを消す。trail を消さずに state から外す変更を昇格し、次に取り込み直す変更を昇格する。外す変更: trail の一式を入れた commit `f523e351`・`4085464a`・`ca8d3ece` を名指して revert する（`conftest/plan/README.md` の衝突は、trail の2行を落として解く）。入力 `archive` の宣言と validation と、それを渡す `env/security` と reference の側（log-archive の ID と鍵の読み）を外す。`removed { from = module.organization_trail` の `destroy = false` と、`stateful_protection.allow` に `module.security_tooling.module.organization_trail.aws_cloudtrail.this` を置く。戻す変更: 外す変更を revert し、`import`（同じ address へ、管理アカウントの ID を持つ trail の ARN で）を足し、`removed` と allow を消す |
-| import で戻す変更の Read が落ちる | trail は state の外のまま logging を続ける | 外したままの状態へ戻し、CloudTrail の event history で拒否を確かめる。権限なら identity root で足してやり直す。権限でなく読めないなら、人が security の break-glass の role で trail を消し、作成をやり直す（書かれた object は残る） |
+| import で戻す変更の Read が落ちる | trail は state の外のまま logging を続ける | 外したままの状態へ戻し、CloudTrail の event history で拒否を確かめる。権限なら identity root で足してやり直す。権限でなく読めないなら、人が管理アカウントの主体で trail を消し、作成をやり直す（書かれた object は残る） |
 | CreateTrail が `InsufficientDependencyServiceAccessPermissionException` などの権限で落ちる | trail は作られない | CloudTrail の event history で不足を確かめ、identity root で足して再実行する |
 | apply は緑だが、`LatestCloudWatchLogsDeliveryError` が出る | Log Group へ届かない（Bucket には届く） | role の鍵の権限（Key Policy の `RolesViaLogs0` と boundary の `UseKeysViaLogs`）と、Log Group の鍵を確かめる |
 | 人がコンソールで selector を足す | 次の Read が `GetEventSelectors` の AccessDenied で落ち、drift の検出が赤になる | selector を外す。足すなら、権限と selector を足す変更を Pull Request で入れる |
@@ -117,6 +118,7 @@ mock では検出できない故障モード:
 - break-glass の user のサインインの失敗。失敗の `ConsoleLogin` は `userIdentity.arn` を持たないので、filter に当たらない
 - break-glass の role でない role へのコンソールの切り替えと引き受け。通知は path `/break-glass/` の role に限る
 - trail が配信先へ実際に届くこと（実環境の観測）
+- 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）

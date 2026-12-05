@@ -9,7 +9,7 @@
 
 このユースケースが置く設定は、アカウントかリージョンに1つしか置けず、メンバーの中で権限を持つ主体なら誰でも止められる。止めた後の apply が戻すまで、Security Hub の EC2.7・IAM.28・Config.1・S3.1・EC2.172・SSM.6・SSM.7・EMR.2 は外れたままになる。Well-Architected の FND01-BP01・FND02-BP01 は、検知と統制の停止を SCP で拒むことを勧める。
 
-SCP の付け先は `organization-baseline` が持つ（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定5）。何を拒むかは、守る設定の持ち主が決める。組織の trail・GuardDuty・Inspector は `security-tooling` が、監査ログの保管庫と鍵は `audit-evidence` が持ち、このユースケースが決めるのは自分の設定の分である。
+SCP の付け先は `organization-baseline` が持つ（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定5）。何を拒むかは、守る設定の持ち主が決める。組織の trail・GuardDuty・Inspector・Security Hub・Config の集約は `security-tooling` が（security-tooling/ADR-0201 (detection-stop-denied-by-scp)）、監査ログの保管庫と鍵は `audit-evidence` が持ち、このユースケースが決めるのは自分の設定の分である。
 
 account-baseline/ADR-0101 (default-regions-per-partition) 決定4 は、リージョンの集合を閉じるために opt-in のリージョンの有効化を SCP で拒むとした。
 
