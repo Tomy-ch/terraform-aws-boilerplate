@@ -127,7 +127,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 
 ### 3.5 workload root の経路
 
-メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `dev` と `stg` と `prd` と `sandbox` のそれぞれで、`<branch>` はその env のデプロイブランチ（`.github/settings/branches.json`。dev・stg・prd は `develop`・`staging`・`production`）である。sandbox は下の手順を節の末尾のとおりに読み替える。dev・stg・prd は dev → stg → prd の順に1つずつ昇格し、前の env の手順7-9 を確かめてから次の env の昇格を開く。この順は手順で守り、強制する検査は無い（ADR-0601 決定4）。
+メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `dev` と `stg` と `prd` と `sandbox` のそれぞれで、`<branch>` はその env のデプロイブランチ（`.github/settings/branches.json`。dev・stg・prd は `develop`・`staging`・`production`）である。sandbox は下の手順を節の末尾のとおりに読み替える。dev・stg・prd は dev → stg → prd の順に1つずつ昇格し、前の env の手順7-9 を確かめてから次の env の昇格を開く。この順は手順で守り、強制する検査は無い。
 
 メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次に限る。
 

@@ -801,7 +801,7 @@ truthy 側へ置く。
 | --- | --- |
 | セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
 | critical の deploy | 管理アカウント（admin）・security・log-archive と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
-| promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
+| promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗。drift は env を問わず critical へ送る |
 | validation の deploy | 検証の器（sandbox）の apply の成功と失敗 |
 | 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
