@@ -301,7 +301,7 @@ run "other_principal_selects_bootstrap_read_role" {
 }
 
 # deployment-identity の break_glass_arns の precondition は、渡した ARN が provider と同じアカウントであることを見る。
-# env ごとに別の ID にしているので、module に別の env の provider か ARN を渡すと plan が落ちる。
+# sandbox の ID はほかの provider の mock と別なので、sandbox の module に別の provider か ARN を渡すと plan が落ちる。
 run "member_modules_use_member_accounts" {
   command = plan
 
