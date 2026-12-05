@@ -50,7 +50,7 @@ module "organization_baseline" {
   project                      = "tabp"
   bootstrap_read_principal_arn = module.deployment_identity.plan_role_arn
   # 立ち上げを終えたアカウントを外す PR で、OrganizationAccountAccessRole が使えなくなる（docs/setup/organization-baseline.md）。
-  bootstrapping = ["dev", "stg", "prd", "sandbox"]
+  bootstrapping = ["sandbox"]
 
   state_bucket_arn        = module.state_backend.bucket_arn
   plan_output_bucket_arn  = module.state_backend.plan_output_bucket_arn
@@ -74,127 +74,54 @@ locals {
   }
 }
 
-module "state_backend_dev" {
-  source = "../../../usecases/state-backend"
-  providers = {
-    aws = aws.dev
-  }
+# 立ち上げを閉じたメンバーアカウントの構成物は、そのアカウントの identity root（env/<env>/identity）が取り込んで持つ
+# （repository-wide/ADR-0604 決定6、docs/setup/member-bootstrap.md の 3.4）。管理から外すだけで、実体は消さない。
+removed {
+  from = module.state_backend_dev
 
-  project                                 = "tabp"
-  env                                     = "dev"
-  state_noncurrent_version_retention_days = 90
-  ci_role_arns = {
-    plan            = module.deployment_identity_dev.plan_role_arn
-    apply           = module.deployment_identity_dev.apply_role_arn
-    apply_identity  = module.deployment_identity_dev.apply_identity_role_arn
-    unlock_identity = module.deployment_identity_dev.unlock_identity_role_arn
-    unlock          = module.deployment_identity_dev.unlock_role_arn
+  lifecycle {
+    destroy = false
   }
 }
 
-module "deployment_identity_dev" {
-  source = "../../../usecases/deployment-identity"
-  providers = {
-    aws = aws.dev
-  }
+removed {
+  from = module.deployment_identity_dev
 
-  project = "tabp"
-  env     = "dev"
-  github = {
-    owner         = "Tomy-ch"
-    owner_id      = "182787471"
-    repository    = "terraform-aws-boilerplate"
-    repository_id = "1370808564"
-  }
-  state_bucket_arn        = module.state_backend_dev.bucket_arn
-  state_key_arn           = module.state_backend_dev.state_key_arn
-  plan_output_bucket_arn  = module.state_backend_dev.plan_output_bucket_arn
-  apply_output_bucket_arn = module.state_backend_dev.apply_output_bucket_arn
-  break_glass_arns        = [local.member_break_glass_arns["dev"]]
-  management_account_id   = data.aws_caller_identity.current.account_id
-  log_archive_account_id  = module.organization_baseline.account_ids["log-archive"]
-}
-
-module "state_backend_stg" {
-  source = "../../../usecases/state-backend"
-  providers = {
-    aws = aws.stg
-  }
-
-  project                                 = "tabp"
-  env                                     = "stg"
-  state_noncurrent_version_retention_days = 90
-  ci_role_arns = {
-    plan            = module.deployment_identity_stg.plan_role_arn
-    apply           = module.deployment_identity_stg.apply_role_arn
-    apply_identity  = module.deployment_identity_stg.apply_identity_role_arn
-    unlock_identity = module.deployment_identity_stg.unlock_identity_role_arn
-    unlock          = module.deployment_identity_stg.unlock_role_arn
+  lifecycle {
+    destroy = false
   }
 }
 
-module "deployment_identity_stg" {
-  source = "../../../usecases/deployment-identity"
-  providers = {
-    aws = aws.stg
-  }
+removed {
+  from = module.state_backend_stg
 
-  project = "tabp"
-  env     = "stg"
-  github = {
-    owner         = "Tomy-ch"
-    owner_id      = "182787471"
-    repository    = "terraform-aws-boilerplate"
-    repository_id = "1370808564"
-  }
-  state_bucket_arn        = module.state_backend_stg.bucket_arn
-  state_key_arn           = module.state_backend_stg.state_key_arn
-  plan_output_bucket_arn  = module.state_backend_stg.plan_output_bucket_arn
-  apply_output_bucket_arn = module.state_backend_stg.apply_output_bucket_arn
-  break_glass_arns        = [local.member_break_glass_arns["stg"]]
-  management_account_id   = data.aws_caller_identity.current.account_id
-  log_archive_account_id  = module.organization_baseline.account_ids["log-archive"]
-}
-
-module "state_backend_prd" {
-  source = "../../../usecases/state-backend"
-  providers = {
-    aws = aws.prd
-  }
-
-  project                                 = "tabp"
-  env                                     = "prd"
-  state_noncurrent_version_retention_days = 90
-  ci_role_arns = {
-    plan            = module.deployment_identity_prd.plan_role_arn
-    apply           = module.deployment_identity_prd.apply_role_arn
-    apply_identity  = module.deployment_identity_prd.apply_identity_role_arn
-    unlock_identity = module.deployment_identity_prd.unlock_identity_role_arn
-    unlock          = module.deployment_identity_prd.unlock_role_arn
+  lifecycle {
+    destroy = false
   }
 }
 
-module "deployment_identity_prd" {
-  source = "../../../usecases/deployment-identity"
-  providers = {
-    aws = aws.prd
-  }
+removed {
+  from = module.deployment_identity_stg
 
-  project = "tabp"
-  env     = "prd"
-  github = {
-    owner         = "Tomy-ch"
-    owner_id      = "182787471"
-    repository    = "terraform-aws-boilerplate"
-    repository_id = "1370808564"
+  lifecycle {
+    destroy = false
   }
-  state_bucket_arn        = module.state_backend_prd.bucket_arn
-  state_key_arn           = module.state_backend_prd.state_key_arn
-  plan_output_bucket_arn  = module.state_backend_prd.plan_output_bucket_arn
-  apply_output_bucket_arn = module.state_backend_prd.apply_output_bucket_arn
-  break_glass_arns        = [local.member_break_glass_arns["prd"]]
-  management_account_id   = data.aws_caller_identity.current.account_id
-  log_archive_account_id  = module.organization_baseline.account_ids["log-archive"]
+}
+
+removed {
+  from = module.state_backend_prd
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = module.deployment_identity_prd
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 module "state_backend_sandbox" {

@@ -175,9 +175,6 @@ run "apply_identity_selects_organization_access_role" {
 
   assert {
     condition = local.bootstrap_role_arns == {
-      dev     = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
-      stg     = "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"
-      prd     = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"
       sandbox = "arn:aws:iam::444444444444:role/OrganizationAccountAccessRole"
     }
     error_message = "apply-identity の role の session で、bootstrap_role_arns がそのアカウントの OrganizationAccountAccessRole を選んでいません。"
@@ -185,9 +182,6 @@ run "apply_identity_selects_organization_access_role" {
 
   assert {
     condition = local.bootstrap_session_names == {
-      dev     = "tabp-dev-bootstrap-apply"
-      stg     = "tabp-stg-bootstrap-apply"
-      prd     = "tabp-prd-bootstrap-apply"
       sandbox = "tabp-sandbox-bootstrap-apply"
     }
     error_message = "apply-identity の role の sessionで、立ち上げの session の名前の末尾が apply ではありません。"
@@ -204,9 +198,6 @@ run "break_glass_selects_organization_access_role" {
 
   assert {
     condition = local.bootstrap_role_arns == {
-      dev     = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
-      stg     = "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"
-      prd     = "arn:aws:iam::333333333333:role/OrganizationAccountAccessRole"
       sandbox = "arn:aws:iam::444444444444:role/OrganizationAccountAccessRole"
     }
     error_message = "管理アカウントの break-glass の role の session で、bootstrap_role_arns が OrganizationAccountAccessRole を選んでいません。"
@@ -214,9 +205,6 @@ run "break_glass_selects_organization_access_role" {
 
   assert {
     condition = local.bootstrap_session_names == {
-      dev     = "tabp-dev-bootstrap-local"
-      stg     = "tabp-stg-bootstrap-local"
-      prd     = "tabp-prd-bootstrap-local"
       sandbox = "tabp-sandbox-bootstrap-local"
     }
     error_message = "管理アカウントの break-glass の role の sessionで、立ち上げの session の名前の末尾が local ではありません。"
@@ -228,9 +216,6 @@ run "plan_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_role_arns == {
-      dev     = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-      stg     = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
-      prd     = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
       sandbox = "arn:aws:iam::444444444444:role/bootstrap/tabp-bootstrap-read"
     }
     error_message = "plan の role の session で、bootstrap_role_arns がそのアカウントの立ち上げの読み取りの role を選んでいません。"
@@ -238,9 +223,6 @@ run "plan_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_session_names == {
-      dev     = "tabp-dev-bootstrap-plan"
-      stg     = "tabp-stg-bootstrap-plan"
-      prd     = "tabp-prd-bootstrap-plan"
       sandbox = "tabp-sandbox-bootstrap-plan"
     }
     error_message = "plan の role の sessionで、立ち上げの session の名前の末尾が plan ではありません。"
@@ -259,9 +241,6 @@ run "near_name_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_role_arns == {
-      dev     = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-      stg     = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
-      prd     = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
       sandbox = "arn:aws:iam::444444444444:role/bootstrap/tabp-bootstrap-read"
     }
     error_message = "apply-identity の role でない session で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
@@ -269,9 +248,6 @@ run "near_name_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_session_names == {
-      dev     = "tabp-dev-bootstrap-plan"
-      stg     = "tabp-stg-bootstrap-plan"
-      prd     = "tabp-prd-bootstrap-plan"
       sandbox = "tabp-sandbox-bootstrap-plan"
     }
     error_message = "apply-identity の role に名前の近い role の sessionで、立ち上げの session の名前の末尾が plan ではありません。"
@@ -288,9 +264,6 @@ run "break_glass_without_path_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_role_arns == {
-      dev     = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-      stg     = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
-      prd     = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
       sandbox = "arn:aws:iam::444444444444:role/bootstrap/tabp-bootstrap-read"
     }
     error_message = "path の違う break-glass の名前の role の session で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
@@ -298,9 +271,6 @@ run "break_glass_without_path_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_session_names == {
-      dev     = "tabp-dev-bootstrap-plan"
-      stg     = "tabp-stg-bootstrap-plan"
-      prd     = "tabp-prd-bootstrap-plan"
       sandbox = "tabp-sandbox-bootstrap-plan"
     }
     error_message = "path の違う break-glass の名前の role の sessionで、立ち上げの session の名前の末尾が plan ではありません。"
@@ -317,9 +287,6 @@ run "other_principal_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_role_arns == {
-      dev     = "arn:aws:iam::111111111111:role/bootstrap/tabp-bootstrap-read"
-      stg     = "arn:aws:iam::222222222222:role/bootstrap/tabp-bootstrap-read"
-      prd     = "arn:aws:iam::333333333333:role/bootstrap/tabp-bootstrap-read"
       sandbox = "arn:aws:iam::444444444444:role/bootstrap/tabp-bootstrap-read"
     }
     error_message = "発行元を持たない主体で、bootstrap_role_arns が立ち上げの読み取りの role のほかを選んでいます。"
@@ -327,9 +294,6 @@ run "other_principal_selects_bootstrap_read_role" {
 
   assert {
     condition = local.bootstrap_session_names == {
-      dev     = "tabp-dev-bootstrap-plan"
-      stg     = "tabp-stg-bootstrap-plan"
-      prd     = "tabp-prd-bootstrap-plan"
       sandbox = "tabp-sandbox-bootstrap-plan"
     }
     error_message = "発行元を持たない主体で、立ち上げの session の名前の末尾が plan ではありません。"
@@ -343,27 +307,9 @@ run "member_modules_use_member_accounts" {
 
   assert {
     condition = local.member_break_glass_arns == {
-      dev     = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
-      stg     = "arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"
-      prd     = "arn:aws:iam::333333333333:role/break-glass/tabp-break-glass"
       sandbox = "arn:aws:iam::444444444444:role/break-glass/tabp-break-glass"
     }
     error_message = "メンバーの deployment-identity に渡す break-glass の ARN が、そのメンバーのアカウントの role の ARN になっていません。"
-  }
-
-  assert {
-    condition     = module.state_backend_dev.bucket_name == "tabp-dev-tfstate-111111111111-ap-northeast-1-an"
-    error_message = "dev の state-backend が、dev のアカウントの provider で呼ばれていません。"
-  }
-
-  assert {
-    condition     = module.state_backend_stg.bucket_name == "tabp-stg-tfstate-222222222222-ap-northeast-1-an"
-    error_message = "stg の state-backend が、stg のアカウントの provider で呼ばれていません。"
-  }
-
-  assert {
-    condition     = module.state_backend_prd.bucket_name == "tabp-prd-tfstate-333333333333-ap-northeast-1-an"
-    error_message = "prd の state-backend が、prd のアカウントの provider で呼ばれていません。"
   }
 
   assert {
