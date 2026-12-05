@@ -829,6 +829,7 @@ func Test_exitCode(t *testing.T) {
 		"手放す env の plan が数えられない": bootstrapclose.ErrUncounted,
 		"取り込みの書き漏れ":              bootstrapclose.ErrImports,
 		"取り込みの前の作成と削除":           bootstrapclose.ErrFirstImport,
+		"メンバーの構成物の削除":            bootstrapclose.ErrMemberDelete,
 		"apply の失敗":              errApplyFailed,
 		"apply の打ち切り":            errApplyTimeout,
 		"assume が通ってしまった":        errAssumeSucceeded,

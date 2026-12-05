@@ -1032,6 +1032,11 @@ func ciRunBootstrapClose(s ciState, d deps, stdout io.Writer) (string, error) {
 		lines, err = bootstrapclose.CheckImports(fsys, plan, decl)
 		if err == nil {
 			var more []string
+			more, err = bootstrapclose.CheckMemberDelete(plan, decl)
+			lines = append(lines, more...)
+		}
+		if err == nil {
+			var more []string
 			more, err = ciCloseManagement(fsys, d.root, decl, targets)
 			lines = append(lines, more...)
 		}

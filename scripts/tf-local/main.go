@@ -124,7 +124,7 @@ var verdicts = []error{
 	errRootCredentials, errStateKeyMissing, errStateKeyMismatch,
 	errPlanFailed, errPlanErrored, errLocalPlan,
 	errCIPolicy, policyresult.ErrViolation, errCIPermissions, bootstrapclose.ErrOrder, bootstrapclose.ErrUncounted,
-	bootstrapclose.ErrImports, bootstrapclose.ErrFirstImport,
+	bootstrapclose.ErrImports, bootstrapclose.ErrFirstImport, bootstrapclose.ErrMemberDelete,
 	errApplyFailed, errApplyTimeout, errAssumeSucceeded,
 	errLockFresh, errLockForeign, errLockExists,
 	errCIFailed, errCIUnfinish,

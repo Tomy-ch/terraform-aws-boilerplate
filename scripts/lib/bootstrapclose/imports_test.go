@@ -195,6 +195,77 @@ func TestCheckFirstImport(t *testing.T) {
 	})
 }
 
+func TestCheckMemberDelete(t *testing.T) {
+	t.Parallel()
+
+	// change は1件の resource_changes。prior_state には同じ address を置き、既存の resource の操作として読ませる。
+	plan := func(addr, actions string) []byte {
+		return []byte(`{"prior_state": {"values": {"root_module": {"resources": [{"address": ` + strconv.Quote(addr) + `, "mode": "managed"}]}}}, ` +
+			`"resource_changes": [{"address": ` + strconv.Quote(addr) + `, "mode": "managed", "change": {"actions": ` + actions + `}}]}`)
+	}
+
+	for name, c := range map[string]struct{ addr, actions string }{
+		"メンバーの構成物の削除は落ちる":                    {"module.state_backend_sandbox.module.s3.aws_s3_bucket.this", `["delete"]`},
+		"メンバーの構成物の置換は削除を含むので落ちる":             {"module.state_backend_dev.module.kms.aws_kms_key.this", `["create", "delete"]`},
+		"for_each の instance の削除も落ちる":        {`module.deployment_identity_log_archive.module.github_oidc.aws_iam_role.this["plan"]`, `["delete"]`},
+		"identity root を持たないメンバーの構成物の削除も落ちる": {"module.state_backend_stg.module.s3.aws_s3_bucket.this", `["delete"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := CheckMemberDelete(plan(c.addr, c.actions), decl)
+			require.ErrorIs(t, err, ErrMemberDelete)
+			assert.Contains(t, err.Error(), c.addr)
+			assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 1 件"}, lines)
+		})
+	}
+
+	for name, c := range map[string]struct{ addr, actions string }{
+		"removed block の手放し（forget）は削除でないので通る": {"module.state_backend_sandbox.module.s3.aws_s3_bucket.this", `["forget"]`},
+		"メンバーの構成物の変更は通る":                       {"module.state_backend_sandbox.module.s3.aws_s3_bucket.this", `["update"]`},
+		"管理アカウント自身の構成物の削除はこの判定の外":              {"module.state_backend.module.s3.aws_s3_bucket.this", `["delete"]`},
+		"bootstrap でない module の削除はこの判定の外":      {"module.organization_baseline.aws_organizations_account.this", `["delete"]`},
+		"module の外の resource の削除はこの判定の外":       {"aws_s3_bucket.state_backend_dev", `["delete"]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := CheckMemberDelete(plan(c.addr, c.actions), decl)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件"}, lines)
+		})
+	}
+
+	t.Run("data の削除は数えない", func(t *testing.T) {
+		t.Parallel()
+		raw := []byte(`{"resource_changes": [{"address": "module.state_backend_dev.data.aws_region.this", "mode": "data", "change": {"actions": ["delete"]}}]}`)
+		lines, err := CheckMemberDelete(raw, decl)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 0 件"}, lines)
+	})
+
+	t.Run("削除が2件なら address を並べて数える", func(t *testing.T) {
+		t.Parallel()
+		raw := []byte(`{"prior_state": {"values": {"root_module": {"resources": [{"address": "a.b", "mode": "managed"}]}}}, "resource_changes": [` +
+			`{"address": "module.state_backend_stg.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["delete"]}},` +
+			`{"address": "module.deployment_identity_dev.aws_iam_role.this", "mode": "managed", "change": {"actions": ["delete"]}}]}`)
+		lines, err := CheckMemberDelete(raw, decl)
+		require.ErrorIs(t, err, ErrMemberDelete)
+		assert.Contains(t, err.Error(), "module.deployment_identity_dev.aws_iam_role.this・module.state_backend_stg.aws_s3_bucket.this")
+		assert.Equal(t, []string{"メンバーの bootstrap の構成物の削除 2 件"}, lines)
+	})
+
+	t.Run("plan の JSON を読めなければ読めない", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckMemberDelete([]byte(`{`), decl)
+		require.ErrorIs(t, err, ErrInput)
+	})
+
+	t.Run("prior_state が無いのに削除があれば、state を読めていないとして読めない", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckMemberDelete([]byte(`{"resource_changes": [{"address": "module.state_backend_dev.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["delete"]}}]}`), decl)
+		require.ErrorIs(t, err, ErrInput)
+	})
+}
+
 func Test_parsePlan(t *testing.T) {
 	t.Parallel()
 

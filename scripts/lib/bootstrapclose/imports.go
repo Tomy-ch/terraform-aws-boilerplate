@@ -24,6 +24,10 @@ var (
 	// 取り込みの書き漏れが、既に在る構成物の作り直しになる。
 	ErrFirstImport = xerrors.New("❌ bootstrap の構成物を state に持たないメンバーの identity root の plan が、作成か削除を含みます")
 
+	// ErrMemberDelete は、管理アカウントの identity root の plan が、メンバーの bootstrap の構成物の resource を削除すること。
+	// 手放しは removed block（destroy = false）の forget であり、削除ではない。removed block を落とすと削除になる。
+	ErrMemberDelete = xerrors.New("❌ 管理アカウントの identity root の plan が、メンバーの bootstrap の構成物を削除します")
+
 	importLine = regexp.MustCompile(`(?m)^import\s*\{`)
 )
 
@@ -289,6 +293,40 @@ func CheckFirstImport(plan []byte, d Decl) ([]string, error) {
 	lines := []string{"state に bootstrap の構成物がありません（取り込みの前）。作成 " + strconv.Itoa(creates) + " 件、削除 " + strconv.Itoa(deletes) + " 件"}
 	if creates > 0 || deletes > 0 {
 		return lines, xerrors.Wrapf(ErrFirstImport, "作成 %d 件、削除 %d 件。import block の書き漏れを直してください", creates, deletes)
+	}
+
+	return lines, nil
+}
+
+// CheckMemberDelete は、管理アカウントの identity root の plan（JSON）が、メンバーの bootstrap の構成物の resource
+// （module.<ユースケース>_<env> の下）の削除（置換を含む）を1件も持たないことを確かめる。identity root の有無を問わず、
+// 立ち上げの中のメンバーも対象にする。管理アカウント自身の module.<ユースケース> は対象にしない。返す文は件数だけを持つ。
+func CheckMemberDelete(plan []byte, d Decl) ([]string, error) {
+	p, err := parsePlan(plan)
+	if err != nil {
+		return nil, err
+	}
+	var deleted []string
+	for _, rc := range p.ResourceChanges {
+		if rc.Mode != "managed" || !slices.Contains(rc.Change.Actions, "delete") {
+			continue
+		}
+		first, rest, _ := strings.Cut(stripIndex(rc.Address), ".")
+		if first != "module" {
+			continue
+		}
+		name, _, _ := strings.Cut(rest, ".")
+		for _, u := range d.Usecases {
+			if strings.HasPrefix(name, snake(u)+"_") {
+				deleted = append(deleted, rc.Address)
+				break
+			}
+		}
+	}
+	lines := []string{"メンバーの bootstrap の構成物の削除 " + strconv.Itoa(len(deleted)) + " 件"}
+	if len(deleted) > 0 {
+		slices.Sort(deleted)
+		return lines, xerrors.Wrapf(ErrMemberDelete, "%s。手放すなら removed block（destroy = false）で外してください", strings.Join(deleted, "・"))
 	}
 
 	return lines, nil
