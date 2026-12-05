@@ -1077,6 +1077,7 @@ locals {
     },
     # state の鍵と alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
     { Sid = "ManageStateKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.state_key_arn },
+    { Sid = "ManageOutputKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.output_key_arn },
     ], local.output_key_create_statements, [for s in [
       {
         Sid       = "CreateChatbotServiceLinkedRole"
@@ -1212,6 +1213,7 @@ locals {
     { Sid = "DenyApplyOutputChange", Effect = "Deny", NotAction = ["s3:PutObject"], Resource = "${var.apply_output_bucket_arn}/*" },
     # kms:* にすると、Key Policy が role を名指して許す暗号操作まで塞ぐ。
     { Sid = "DenyStateKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = var.state_key_arn },
+    { Sid = "DenyOutputKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = var.output_key_arn },
     { Sid = "DenyGovernanceChange", Effect = "Deny", Action = local.governance_change_actions, Resource = "*" },
     { Sid = "DenyBreakGlassChange", Effect = "Deny", Action = "*", Resource = [for p in local.break_glass_arn_prefixes : "${p}*"] },
     ], [for s in [
@@ -1232,6 +1234,7 @@ locals {
         { Sid = "ReadState", Effect = "Allow", Action = "s3:GetObject", Resource = [local.identity_state_key, local.workload_state_key] },
         { Sid = "WritePlanOutput", Effect = "Allow", Action = "s3:PutObject", Resource = local.plan_output_keys },
         { Sid = "ReadStateKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.state_key_arn },
+        { Sid = "ReadOutputKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.output_key_arn },
         # 決定8。resource type を持たない global の Action なので、DenyBaselineOutsideRegions の列挙に入れない。
         { Sid = "SimulatePolicyDocuments", Effect = "Allow", Action = "iam:SimulateCustomPolicy", Resource = "*" },
       ],
@@ -1283,6 +1286,7 @@ locals {
           Resource = local.identity_role_arns
         },
         { Sid = "ReadStateKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.state_key_arn },
+        { Sid = "ReadOutputKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.output_key_arn },
         local.lockout_bypass_deny_statement,
       ],
       local.identity_read_statements,
@@ -1323,6 +1327,11 @@ resource "aws_iam_role_policy" "apply_identity" {
     precondition {
       condition     = startswith(var.state_key_arn, local.state_key_arn_prefix)
       error_message = "state_key_arn が、role と同じ partition・リージョン・アカウントの鍵ではありません。"
+    }
+
+    precondition {
+      condition     = startswith(var.output_key_arn, local.state_key_arn_prefix)
+      error_message = "output_key_arn が、role と同じ partition・リージョン・アカウントの鍵ではありません。"
     }
 
     # apply の role の DenyBreakGlassChange は path の pattern なので、その外の ARN には効かない。

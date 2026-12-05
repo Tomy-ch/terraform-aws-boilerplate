@@ -12,6 +12,7 @@ specs := [
 	{"type": "aws_s3_bucket_policy", "attr": "bucket", "target": ["deployment_identity", "apply_identity_role", "output_bucket"], "policy": ["deployment_identity", "apply_identity_role", "output_bucket_policy"], "refs": ["id", "bucket", "arn"], "statements": ["deployment_identity", "apply_identity_role", "output_bucket_policy_statements"]},
 	{"type": "aws_s3_bucket_policy", "attr": "bucket", "target": ["state_backend", "apply_output_bucket"], "policy": ["state_backend", "apply_output_bucket_policy"], "refs": ["id", "bucket", "arn"], "statements": ["state_backend", "apply_output_bucket_policy_statements"]},
 	{"type": "aws_kms_key_policy", "attr": "key_id", "target": ["state_backend", "state_key"], "policy": ["state_backend", "key_policy"], "refs": ["id", "key_id", "arn"]},
+	{"type": "aws_kms_key_policy", "attr": "key_id", "target": ["state_backend", "output_key"], "policy": ["state_backend", "output_key_policy"], "refs": ["id", "key_id", "arn"]},
 ]
 
 # 宣言が欠けた組は作らず、PLAN-RPE-00 で落とす。CI の実 plan は宣言の欠けを見るほかの package を掛けない。

@@ -245,7 +245,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 
 - 手元の端末の日常の profile は `<project>-read-only` の permission set で作る
 - `<project>-organization-admin` は日常の profile にしない。要る作業のときだけ AWS access portal から入り、終えたらサインアウトする
-- `<project>-terraform-plan` の profile を日常の端末に置かない
+- `<project>-terraform-plan` の profile を日常の端末に置かない。plan と apply の全文を読むときだけ、下の「plan と apply の全文を読む」の一時の profile を置き、読み終えたら消す
 
 日常の profile は次で作る。値は AWS access portal の設定（「設定」の「AWS access portal URL」と、Identity Center の region）から取る。
 
@@ -263,6 +263,19 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 6. 次の CI の plan が変更を示さないことを確かめる
 7. 3.6 の試験を1回行う
 8. `make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` が `NG 0 件` を出すことを確かめる（[bootstrap 手順書](bootstrap.md#一時-iam-user-の削除)。CloudTrail を読む暫定の IAM user を作っていたなら、先に消す）
+9. 下の「plan と apply の全文を読む」を、そのアカウントの plan の出力の Bucket の `pr/`・`branch/`・`apply/` と apply の出力の Bucket の object の各1つで行い、全文を読めることを確かめる。続けて、同じ object を `<project>-read-only` の profile で読むと `AccessDenied` になること、`<project>-terraform-plan` の profile で state Bucket の `identity/terraform.tfstate` を読むと `AccessDenied` になることを確かめる。管理アカウントでは、`organization_admin` の一時の profile でも出力の object が `AccessDenied` になることを確かめる。結果は env の名前と成否だけを Pull Request に書く
+
+#### plan と apply の全文を読む
+
+CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に名指す `<project>-terraform-plan` の permission set の role でだけ読める（[state-backend/ADR-0201](../../usecases/state-backend/docs/adr/0201-plan-output-bucket.md) 決定10）。`<project>-terraform-plan` は日常の profile にしない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。
+
+1. 読む run のログから、`全文: key=<key> sha256=<値>` の行を探す。Bucket は、plan の job（`pr/`・`branch/`・`apply/` の key）なら plan の出力の Bucket（`<project>-<env>-tfplan-<アカウントID>-<region>-an`）、workload root の apply の job なら apply の出力の Bucket（`<project>-<env>-tfapply-<アカウントID>-<region>-an`）である
+2. [organization_admin の一時の profile](#organization_admin-の一時の-profile) の手順1・2 と同じ形で、そのアカウントの `<project>-terraform-plan` の「Access keys」から一時の profile を置く。節の名前は `[<project>-terraform-plan-temp]` にする
+3. `aws s3api get-object --bucket <Bucket> --key <key> --expected-bucket-owner <アカウントID> --profile <project>-terraform-plan-temp tmp/full-output.txt` で読む
+4. `openssl dgst -sha256 -binary tmp/full-output.txt | base64` が、ログの `sha256=` の値と同じであることを確かめる
+5. 読み終えたら `tmp/full-output.txt` を消し、`~/.aws/credentials` から `[<project>-terraform-plan-temp]` の節を消す。`aws configure list-profiles | grep -E '^[0-9]{12}_|terraform-plan-temp'` が何も出さないことを確かめる
+
+出力の鍵以外の鍵で暗号化された object は、この profile でも読めない。
 
 ### 3.13 Identity Center の user が MFA を失ったとき
 

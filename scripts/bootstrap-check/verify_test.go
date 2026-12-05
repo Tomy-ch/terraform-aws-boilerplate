@@ -16,13 +16,15 @@ import (
 )
 
 const (
-	testAccount     = "123456789012"
-	testBucket      = "tabp-admin-tfstate-123456789012-ap-northeast-1-an"
-	testPlanBucket  = "tabp-admin-tfplan-123456789012-ap-northeast-1-an"
-	testApplyBucket = "tabp-admin-tfapply-123456789012-ap-northeast-1-an"
-	testKeyARN      = "arn:aws:kms:ap-northeast-1:123456789012:key/k-1"
-	testAlias       = "alias/tabp-admin-tfstate"
-	stsAccountKey   = "sts get-caller-identity --query Account --output text --region " + testRegion
+	testAccount      = "123456789012"
+	testBucket       = "tabp-admin-tfstate-123456789012-ap-northeast-1-an"
+	testPlanBucket   = "tabp-admin-tfplan-123456789012-ap-northeast-1-an"
+	testApplyBucket  = "tabp-admin-tfapply-123456789012-ap-northeast-1-an"
+	testKeyARN       = "arn:aws:kms:ap-northeast-1:123456789012:key/k-1"
+	testAlias        = "alias/tabp-admin-tfstate"
+	testOutputKeyARN = "arn:aws:kms:ap-northeast-1:123456789012:key/k-2"
+	testOutputAlias  = "alias/tabp-admin-tfoutput"
+	stsAccountKey    = "sts get-caller-identity --query Account --output text --region " + testRegion
 )
 
 func testNames(executor string) names {
@@ -181,7 +183,7 @@ func Test_newNames(t *testing.T) {
 
 	assert.Equal(t, names{
 		account: testAccount, region: testRegion, project: "tabp", prefix: "tabp-admin", executor: "bob",
-		bucket: testBucket, planBucket: testPlanBucket, applyBucket: testApplyBucket, keyAlias: testAlias,
+		bucket: testBucket, planBucket: testPlanBucket, applyBucket: testApplyBucket, keyAlias: testAlias, outputKeyAlias: testOutputAlias,
 		plan: "plan", apply: "apply", applyIdentity: "apply-identity", unlockIdentity: "unlock-identity", unlock: "unlock",
 	}, n)
 }
@@ -773,8 +775,8 @@ func Test_checkVerify(t *testing.T) {
 	}{
 		{verifyOptions{stage: "stage1"}, "# 結果: 4 件のうち NG 4 件"},
 		{verifyOptions{stage: "before-apply"}, "# 結果: 30 件のうち NG 30 件"},
-		{verifyOptions{stage: "stage4"}, "# 結果: 25 件のうち NG 23 件"},
-		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 25 件のうち NG 24 件"},
+		{verifyOptions{stage: "stage4"}, "# 結果: 28 件のうち NG 26 件"},
+		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 28 件のうち NG 27 件"},
 		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},
 		{verifyOptions{stage: "stage5"}, "# 結果: 5 件のうち NG 4 件"},
 		{verifyOptions{stage: "output-policy", policySource: "live"}, "# 結果: 13 件のうち NG 7 件"},

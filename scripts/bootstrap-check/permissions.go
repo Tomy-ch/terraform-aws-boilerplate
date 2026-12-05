@@ -681,7 +681,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			simCtx(implicitDeny, ai, "*", bypassOffCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
 			simCtx(allowed, ai, other, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
 			simCtx(allowed, ai, sk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateAlias"),
-			sim(allowed, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-tfoutput", "kms:CreateAlias"),
+			sim(allowed, ai, "arn:aws:kms:"+n.region+":"+n.account+":"+n.outputKeyAlias, "kms:CreateAlias"),
 			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-x", "kms:CreateAlias"),
 			sim(implicitDeny, ai, sk, "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:UpdateKeyDescription", "kms:TagResource", "kms:Decrypt"),
 			sim(implicitDeny, ai, other, "kms:DescribeKey", "kms:PutKeyPolicy"),
@@ -1007,7 +1007,7 @@ func stackInstanceRows(n names, other string) []simRow {
 // permissionsSteps は、CI の role の権限を simulate-principal-policy で評価する確認の表。state の鍵の ARN を読めなければ、
 // それを NG として数え、その鍵に対する行は aws を呼ばずに NG にする。
 func permissionsSteps(q *query, n names) ([]step, error) {
-	sk, skReason, err := stateKeyARN(q, n)
+	sk, skReason, err := keyARN(q, n.keyAlias)
 	if err != nil {
 		return nil, err
 	}

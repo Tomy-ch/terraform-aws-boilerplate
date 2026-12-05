@@ -77,6 +77,17 @@ variable "break_glass_role_arn" {
   }
 }
 
+variable "output_reader_permission_set_name" {
+  description = "plan と apply の出力の読み手にする IAM Identity Center の permission set の名前。出力の鍵の Key Policy が、このアカウントのその permission set の role に、2つの出力の Bucket の object の S3 を経た復号だけを許す。IAM Identity Center の region は provider の region と同じとする。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9+=,.@_-]{1,32}$", var.output_reader_permission_set_name))
+    error_message = "output_reader_permission_set_name は permission set の名前（英数字と +=,.@_- の 1-32 文字）にしてください。"
+  }
+}
+
 variable "state_noncurrent_version_retention_days" {
   description = "上書きされた state の版を残す日数。この日数を過ぎた版は消え、その版へは戻せない。現行版は失効させない（state-backend/ADR-0103）。"
   type        = number

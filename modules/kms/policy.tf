@@ -42,6 +42,12 @@ locals {
   trails              = sort(distinct(var.users.services.cloudtrail))
   config              = sort(distinct(var.users.services.config))
   describers          = sort(tolist(var.describe_key_accounts))
+  # permission set の role の ARN の接尾辞は割当の作り直しで変わるので、名前の pattern で名指す。identity source が us-east-1 のとき
+  # path に region の段は無い（IAM Identity Center User Guide「Referencing permission sets in resource policies」）。
+  permission_set_readers = { for p in var.users.permission_sets : p.name => {
+    principal = "arn:${local.partition}:iam::${local.account}:role/aws-reserved/sso.amazonaws.com/${p.identity_center_region == "us-east-1" ? "" : "${p.identity_center_region}/"}AWSReservedSSO_${p.name}_*"
+    objects   = sort([for o in p.object_prefixes : "${o}*"])
+  } }
 
   sns_roles      = { for r in var.users.roles : r.arn => sort(r.topics) if r.via == "sns" }
   logs_roles     = { for r in var.users.roles : r.arn => sort(r.log_groups) if r.via == "logs" }
@@ -79,6 +85,22 @@ locals {
         "kms:ViaService"                   = "s3.${local.region}.amazonaws.com"
         "kms:EncryptionContext:aws:s3:arn" = local.s3_readers[arn]
       } }
+    }],
+    # Principal を * にし、固定値の kms:CallerAccount で鍵のアカウントの主体に限る（KMS Developer Guide「Key policies」）。
+    [for i, name in sort(keys(local.permission_set_readers)) : {
+      Sid       = "PermissionSetsViaS3Read${i}"
+      Effect    = "Allow"
+      Principal = { AWS = "*" }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = {
+        StringEquals = {
+          "kms:CallerAccount" = local.account
+          "kms:ViaService"    = "s3.${local.region}.amazonaws.com"
+        }
+        ArnLike    = { "aws:PrincipalArn" = local.permission_set_readers[name].principal }
+        StringLike = { "kms:EncryptionContext:aws:s3:arn" = local.permission_set_readers[name].objects }
+      }
     }],
     [for i, arn in sort(keys(local.replication_readers)) : {
       Sid       = "RolesViaS3ReplicationRead${i}"
@@ -239,14 +261,14 @@ resource "aws_kms_key_policy" "this" {
     }
 
     precondition {
-      condition     = alltrue(flatten([for r in var.users.roles : [for o in concat(r.objects, r.object_prefixes) : startswith(o, "arn:${local.partition}:s3:::")]]))
-      error_message = "users.roles[*].objects と object_prefixes は、この鍵と同じ partition の S3 の object にしてください。"
+      condition     = alltrue(flatten([for o in concat(flatten([for r in var.users.roles : concat(r.objects, r.object_prefixes)]), flatten(var.users.permission_sets[*].object_prefixes)) : startswith(o, "arn:${local.partition}:s3:::")]))
+      error_message = "users.roles[*].objects と object_prefixes と users.permission_sets[*].object_prefixes は、この鍵と同じ partition の S3 の object にしてください。"
     }
 
     # 所有は Bucket の名前の account regional namespace の接尾辞で読む。PLAN-KMS-12 と同じ判定なので、片方を変えたらもう片方も変える（README「保証しないもの」）。
     precondition {
-      condition     = alltrue(flatten([for r in var.users.roles : [for o in concat(r.objects, r.object_prefixes) : endswith(try(regex("^arn:[^:]+:s3:::([^/]+)/", o)[0], ""), "-${local.account}-${local.region}-an")]]))
-      error_message = "users.roles[*].objects と object_prefixes は、この鍵のアカウントと region の account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）の object にしてください。"
+      condition     = alltrue([for o in concat(flatten([for r in var.users.roles : concat(r.objects, r.object_prefixes)]), flatten(var.users.permission_sets[*].object_prefixes)) : endswith(try(regex("^arn:[^:]+:s3:::([^/]+)/", o)[0], ""), "-${local.account}-${local.region}-an")])
+      error_message = "users.roles[*].objects と object_prefixes と users.permission_sets[*].object_prefixes は、この鍵のアカウントと region の account regional namespace の Bucket（名前が -<account>-<region>-an で終わる）の object にしてください。"
     }
 
     precondition {
