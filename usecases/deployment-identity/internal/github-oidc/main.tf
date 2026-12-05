@@ -282,19 +282,6 @@ resource "aws_iam_policy" "boundary" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
-# 検証の role が作る複製の role に付ける全拒否の permissions boundary。sandbox にだけ置く（deployment-identity/ADR-0201 決定23）。
-resource "aws_iam_policy" "integration_boundary" {
-  count = local.integration ? 1 : 0
-
-  name = local.integration_boundary_name
-  policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = [{ Sid = "DenyAll", Effect = "Deny", Action = "*", Resource = "*" }]
-  })
-
-  depends_on = [aws_iam_role_policy.apply_identity]
-}
-
 # 付け外しは policy ごとの attachment に持たせ、policy_arn で policy を参照する（repository-wide/ADR-0301 決定21、deployment-identity/ADR-0201 決定7）。
 resource "aws_iam_role_policy_attachment" "manage" {
   role       = aws_iam_role.apply_identity.name
