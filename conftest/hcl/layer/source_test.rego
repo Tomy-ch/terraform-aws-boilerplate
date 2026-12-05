@@ -212,3 +212,73 @@ test_LY204_allow_module_dir_with_comment_only_tf if {
 test_LY204_deny_source_dir_with_only_tftest if {
 	only_with(with_id(denies(fx("LY204_deny_source_dir_with_only_tftest")), "LY204"), "usecases/u/internal/i")
 }
+
+# 検証の fixture（usecases/<use-case>/tests/integration/<名前>）は、それを持つユースケースの root だけを呼ぶ。
+# provider と resource を持ってよく、usecase 直下の規則（LY101・LY102）に当たらない。
+test_LY203_allow_fixture_to_own_usecase if {
+	msgs := denies(fx("LY203_allow_fixture_to_own_usecase"))
+	count(with_id(msgs, "LY203")) == 0
+	count(with_id(msgs, "LY205")) == 0
+	count(with_id(msgs, "LY101")) == 0
+	count(with_id(msgs, "LY102")) == 0
+}
+
+test_LY203_deny_fixture_to_other_usecase if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_to_other_usecase")), "LY203"), "（fixture）の module.v が usecases/v を指します")
+}
+
+test_LY203_deny_fixture_to_module if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_to_module")), "LY203"), "（fixture）の module.a が modules/a を指します")
+}
+
+test_LY203_deny_fixture_to_own_internal if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_to_own_internal")), "LY203"), "（fixture）の module.i が usecases/u/internal/i を指します")
+}
+
+test_LY203_deny_fixture_to_own_reference if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_to_own_reference")), "LY203"), "（fixture）の module.r が usecases/u/reference を指します")
+}
+
+test_LY203_deny_fixture_to_other_fixture if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_to_other_fixture")), "LY203"), "（fixture）の module.y が usecases/u/tests/integration/y を指します")
+}
+
+# 自分の root を呼ぶことは、ほかの先を足すことを許さない。
+test_LY203_deny_fixture_extra_call if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_extra_call")), "LY203"), "（fixture）の module.a が modules/a を指します")
+}
+
+# fixture はどの層からも呼ばれない。
+test_LY203_deny_env_to_fixture if {
+	only_with(with_id(denies(fx("LY203_deny_env_to_fixture")), "LY203"), "env/dev/sub/main.tf（env）の module.x が usecases/u/tests/integration/x を指します")
+}
+
+test_LY203_deny_usecase_to_fixture if {
+	only_with(with_id(denies(fx("LY203_deny_usecase_to_fixture")), "LY203"), "usecases/u/caller.tf（usecase）の module.x が usecases/u/tests/integration/x を指します")
+}
+
+test_LY203_deny_internal_to_fixture if {
+	only_with(with_id(denies(fx("LY203_deny_internal_to_fixture")), "LY203"), "usecases/u/internal/j/caller.tf（internal）の module.x が usecases/u/tests/integration/x を指します")
+}
+
+test_LY203_deny_reference_to_fixture if {
+	only_with(with_id(denies(fx("LY203_deny_reference_to_fixture")), "LY203"), "usecases/u/reference/caller.tf（reference）の module.x が usecases/u/tests/integration/x を指します")
+}
+
+test_LY203_deny_module_to_fixture if {
+	only_with(with_id(denies(fx("LY203_deny_module_to_fixture")), "LY203"), "modules/b/caller.tf（module）の module.x が usecases/u/tests/integration/x を指します")
+}
+
+# fixture の層は tests/integration の直下の1段だけである。
+test_LY205_deny_call_from_deep_fixture if {
+	only_with(with_id(denies(fx("LY205_deny_call_from_deep_fixture")), "LY205"), "usecases/u/tests/integration/x/y/main.tf")
+}
+
+test_LY205_deny_call_from_shallow_fixture if {
+	only_with(with_id(denies(fx("LY205_deny_call_from_shallow_fixture_1")), "LY205"), "usecases/u/tests/integration/main.tf")
+	only_with(with_id(denies(fx("LY205_deny_call_from_shallow_fixture_2")), "LY205"), "usecases/u/tests/main.tf")
+}
+
+test_LY205_deny_call_from_non_integration_test_dir if {
+	only_with(with_id(denies(fx("LY205_deny_call_from_non_integration_test_dir")), "LY205"), "usecases/u/tests/unit/x/main.tf")
+}
