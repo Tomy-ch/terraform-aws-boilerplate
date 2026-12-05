@@ -24,6 +24,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 | `identity_center_manage_role_arn` | `string`（管理アカウントの IAM の role の ARN。既定 `null`） | permission set を作る管理アカウントの CI の role（`deployment-identity` の `identity_center_manage_role_arn`）。permission set の作成を、この値が決まった後（その role に Identity Center の書き込みの権限を付けた後）に行う。`identity_center` が null でないときは null にできず、組織の管理アカウントの role でなければ plan が落ちる（[organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) 決定11） |
 | `state_bucket_arn`・`plan_output_bucket_arn`・`apply_output_bucket_arn` | `string`（S3 Bucket の ARN。Bucket 名は63文字以内） | 管理アカウントの state・plan の出力・apply の出力の Bucket（`state-backend` の出力）。`organization_admin` の permission set に、これらと object の書き込みを拒ませる |
 | `state_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの state の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
+| `output_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの plan と apply の出力の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
 
 | 出力 | 使う側 |
 | --- | --- |
