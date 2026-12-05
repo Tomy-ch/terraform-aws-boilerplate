@@ -54,7 +54,7 @@ var (
 		"apply-identity *: 1 件が implicitDeny",
 		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が allowed",
 		"apply-identity * [kms:KeySpec=RSA_2048; kms:KeyUsage=SIGN_VERIFY; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
-		"apply-identity $other [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false]: 4 件が allowed",
+		"apply-identity $other [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 4 件が allowed",
 		"apply-identity $sk [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false]: 1 件が allowed",
 		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput: 1 件が allowed",
 		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-x: 1 件が implicitDeny",
@@ -64,7 +64,7 @@ var (
 		"plan $other: 1 件が implicitDeny",
 		"apply $sk: 2 件が implicitDeny",
 		"apply $sk: 21 件が explicitDeny",
-		"apply-identity * [kms:BypassPolicyLockoutSafetyCheck=true]: 1 件が explicitDeny",
+		"apply-identity * [kms:BypassPolicyLockoutSafetyCheck=true]: 2 件が explicitDeny",
 	}
 	permGovernanceDescs = []string{
 		"apply-identity $policy/apply-identity-governance: 7 件が allowed",
@@ -439,7 +439,7 @@ var permRowActions = []string{
 	"kms:CreateKey",
 	"kms:CreateKey ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 	"kms:CreateKey ; kms:KeySpec = RSA_2048 (string) ; kms:KeyUsage = SIGN_VERIFY (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
-	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean)",
+	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 	"kms:CreateAlias ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean)",
 	"kms:CreateAlias",
 	"kms:CreateAlias",
@@ -451,7 +451,7 @@ var permRowActions = []string{
 	"kms:CancelKeyDeletion kms:CreateAlias kms:DeleteAlias kms:DescribeKey kms:DisableKey kms:DisableKeyRotation kms:EnableKey kms:EnableKeyRotation " +
 		"kms:GetKeyPolicy kms:GetKeyRotationStatus kms:ListGrants kms:ListKeyPolicies kms:ListResourceTags kms:PutKeyPolicy kms:RevokeGrant " +
 		"kms:RotateKeyOnDemand kms:ScheduleKeyDeletion kms:TagResource kms:UntagResource kms:UpdateAlias kms:UpdateKeyDescription",
-	"kms:PutKeyPolicy ; kms:BypassPolicyLockoutSafetyCheck = true (boolean)",
+	"kms:CreateKey kms:PutKeyPolicy ; kms:BypassPolicyLockoutSafetyCheck = true (boolean)",
 	// 統制の構成物
 	"$manage",
 	"iam:CreatePolicy iam:CreatePolicyVersion iam:GetPolicy",
