@@ -39,7 +39,7 @@ func adversarial(r *rand.Rand) string {
 
 // samples は、欄ごとの文法に当たる見本の値。
 var samples = map[string]string{
-	"kind": "iam-deny", "address": "aws_iam_role.this", "file": "main.tf", "line": "3", "summary": "Resource postcondition failed",
+	"kind": "iam-deny", "resource": "kms-key", "state": "PendingDeletion", "address": "aws_iam_role.this", "file": "main.tf", "line": "3", "summary": "Resource postcondition failed",
 	"service": "IAM", "operation": "CreateRole", "status": "403", "code": "AccessDenied", "action": "iam:CreateRole",
 	"reason": "implicit:scp", "time": "2026-11-27T04:37:21Z", "region": "us-east-1", "source": "iam.amazonaws.com", "rule": "[PLAN-SBW-10]", "namespace": "plan.p", "elapsed": "3s", "count": "1", "exit": "1", "masked": "2",
 }
@@ -71,10 +71,18 @@ func TestFormat(t *testing.T) {
 		assert.Equal(t, 0, masked)
 	})
 
+	t.Run("照合の欄は kind の直後に resource・state の順で並べる", func(t *testing.T) {
+		t.Parallel()
+
+		line, masked := Format(Field{"count", "1"}, Field{"state", "Enabled"}, Field{"resource", "kms-key"}, Field{"kind", "residue"})
+		assert.Equal(t, "診断: kind=residue; resource=kms-key; state=Enabled; count=1", line)
+		assert.Equal(t, 0, masked)
+	})
+
 	t.Run("kind は閉じた語彙の語だけを出す", func(t *testing.T) {
 		t.Parallel()
 
-		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed"} {
+		for _, kind := range []string{"iam-deny", "api-error", "waiter", "bpa-default-state", "condition", "core", "cli", "policy", "unparsed", "residue"} {
 			line, masked := Format(Field{"kind", kind})
 			assert.Equal(t, "診断: kind="+kind, line)
 			assert.Equal(t, 0, masked)
@@ -180,6 +188,10 @@ func TestValid(t *testing.T) {
 			line: `診断: kind=core; address=module.ci["plan"].aws_iam_role.this[0]`,
 		},
 		{
+			name: "照合の資源の種類と鍵の状態と件数",
+			line: "診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1",
+		},
+		{
 			name: "規則の ID と件数",
 			line: "診断: kind=policy; rule=[PLAN-SBW-10]; namespace=plan.state_backend_write_deny; count=2",
 		},
@@ -237,6 +249,22 @@ func TestValid(t *testing.T) {
 			line: "診断: kind=",
 		},
 		{
+			name: "閉じた語彙の外の資源の種類",
+			line: "診断: kind=residue; resource=s3-object",
+		},
+		{
+			name: "資源の名前",
+			line: "診断: kind=residue; resource=itsb1a2b3c4d1-sandbox-tfstate",
+		},
+		{
+			name: "閉じた語彙の外の鍵の状態",
+			line: "診断: kind=residue; state=pendingdeletion",
+		},
+		{
+			name: "鍵 ID",
+			line: "診断: kind=residue; state=1234abcd-12ab-34cd-56ef-1234567890ab",
+		},
+		{
 			name: "自由文の summary",
 			line: "診断: summary=creating IAM Role (x): y",
 		},
@@ -257,6 +285,28 @@ func Test_allowed(t *testing.T) {
 
 		assert.True(t, allowed("status", "403"))
 	})
+
+	for name, words := range map[string][]string{
+		"resource": {"s3-bucket", "kms-key", "kms-alias", "iam-role"},
+		"state":    {"Creating", "Enabled", "Disabled", "PendingDeletion", "PendingImport", "PendingReplicaDeletion", "Unavailable", "Updating"},
+	} {
+		t.Run(name+" は語彙のすべての語を受ける", func(t *testing.T) {
+			t.Parallel()
+
+			for _, w := range words {
+				assert.True(t, allowed(name, w), w)
+			}
+		})
+
+		t.Run(name+" は語彙の語に前後を足したものを受けない", func(t *testing.T) {
+			t.Parallel()
+
+			for _, w := range words {
+				assert.False(t, allowed(name, w+"x"), w)
+				assert.False(t, allowed(name, "x"+w), w)
+			}
+		})
+	}
 
 	t.Run("知らない欄は受けない", func(t *testing.T) {
 		t.Parallel()

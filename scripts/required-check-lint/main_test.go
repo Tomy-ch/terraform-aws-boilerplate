@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/checksdecl"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gomodules"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/sandboxfixture"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
@@ -151,6 +152,25 @@ func Test_run(t *testing.T) {
 			var out bytes.Buffer
 			require.NoError(t, run(sandboxArgs(t, sandboxfixture.New()), treeFiles, &out))
 			assert.Contains(t, out.String(), "ruleset の required context 4 件、検査 1 件と workflow 7 件")
+		})
+
+		t.Run("go-modules の action が在るのに読めなければ、判定せずに読めないで落ちる", func(t *testing.T) {
+			t.Parallel()
+			tree := sandboxfixture.New()
+			tree[sandboxfixture.GoModulesAction] = "runs: [\n"
+			require.ErrorIs(t, run(sandboxArgs(t, tree), treeFiles, &bytes.Buffer{}), gomodules.ErrUnreadable)
+		})
+
+		t.Run("go-modules の action の正本が環境を替える形を持てば、判定せずに落ちる", func(t *testing.T) {
+			t.Parallel()
+			require.ErrorIs(t, run(sandboxArgs(t, sandboxfixture.New().Replace(t, sandboxfixture.GoModulesAction, "        set -euo pipefail\n        # download", "        set -euo pipefail\n        echo X=1 >> \"$GITHUB_ENV\"\n        # download")), treeFiles, &bytes.Buffer{}), gomodules.ErrUnsafe)
+		})
+
+		t.Run("go-modules の action が無ければ、判定の job の download の step も run: として落ちる", func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			require.ErrorIs(t, run(sandboxArgs(t, sandboxfixture.New().Without(t, sandboxfixture.GoModulesAction)), treeFiles, &out), errViolations)
+			assert.Contains(t, out.String(), "判定の step より前の step に run: を置けません")
 		})
 
 		t.Run("ruleset が sandbox への apply を required とするのに報告する job が無ければ落ちる", func(t *testing.T) {
