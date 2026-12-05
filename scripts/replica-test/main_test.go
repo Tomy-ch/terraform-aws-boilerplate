@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,27 +10,10 @@ import (
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/fakeexec"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func testDeps(t *testing.T, responses map[string]result) (deps, *fakeAWS) {
-	t.Helper()
-
-	f := newFakeAWS(t, responses)
-
-	return deps{
-		aws: f.aws,
-		now: func() time.Time { return now },
-		readFile: func(path string) ([]byte, error) {
-			if path != "decl.json" {
-				return nil, os.ErrNotExist
-			}
-
-			return []byte(declJSON), nil
-		},
-	}, f
-}
 
 // setFlag は、args の flag の直後の値を value に替える。flag が無ければテストを失敗させる。
 func setFlag(t *testing.T, args []string, flag, value string) {
@@ -43,8 +25,8 @@ func setFlag(t *testing.T, args []string, flag, value string) {
 	args[i+1] = value
 }
 
-func residueArgs(keyID string) []string {
-	return []string{"residue", "-decl", "decl.json", "-region", region, "-run", thisRun, "-key-id", keyID}
+func residueArgs() []string {
+	return []string{"residue", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}
 }
 
 func Test_execute(t *testing.T) {
@@ -53,11 +35,11 @@ func Test_execute(t *testing.T) {
 	t.Run("宣言どおりなら0で、行を書く", func(t *testing.T) {
 		t.Parallel()
 
-		d, _ := testDeps(t, destroyed(t))
+		h := newHarness(t, destroyed(t)).withRecord(t, testRecord())
 
 		var out bytes.Buffer
 
-		assert.Equal(t, 0, execute(residueArgs(ownKey), &out, d))
+		assert.Equal(t, 0, execute(residueArgs(), &out, h.d))
 		assert.Contains(t, out.String(), "✅ この run の鍵は")
 		assertPublic(t, out.String())
 	})
@@ -65,12 +47,29 @@ func Test_execute(t *testing.T) {
 	t.Run("余剰か期待の欠けは1で、errNG の文を書く", func(t *testing.T) {
 		t.Parallel()
 
-		d, _ := testDeps(t, destroyed(t))
+		rec := testRecord()
+		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		h := newHarness(t, destroyed(t)).withRecord(t, rec)
 
 		var out bytes.Buffer
 
-		assert.Equal(t, 1, execute(residueArgs(otherKey), &out, d))
+		assert.Equal(t, 1, execute(residueArgs(), &out, h.d))
 		assert.Contains(t, out.String(), errNG.Error())
+		assertPublic(t, out.String())
+	})
+
+	t.Run("aws の要求の失敗は2で、その診断の欄も書く", func(t *testing.T) {
+		t.Parallel()
+
+		r := destroyed(t)
+		r["kms list-keys"] = cliFailure(explicitDenyStderr("AccessDeniedException", "ListKeys", "kms:ListKeys", "identity-based"))
+		h := newHarness(t, r).withRecord(t, testRecord())
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(residueArgs(), &out, h.d))
+		assert.Equal(t, errAWS.Error()+": s3api put-object\n"+
+			"診断: kind=cli; operation=ListKeys; code=AccessDeniedException; action=kms:ListKeys; reason=explicit:identity-based\n", out.String())
 		assertPublic(t, out.String())
 	})
 
@@ -78,7 +77,7 @@ func Test_execute(t *testing.T) {
 		edit func(args []string, r map[string]result)
 		want error
 	}{
-		"aws の失敗":      {func(_ []string, r map[string]result) { r["kms list-keys"] = result{err: errAWS} }, errAWS},
+		"aws の起動の失敗":   {func(_ []string, r map[string]result) { r["kms list-keys"] = result{err: errAWS} }, errAWS},
 		"読めない応答":       {func(_ []string, r map[string]result) { r["iam list-roles"] = result{out: `{}`} }, errResponse},
 		"読めない宣言":       {func(args []string, _ map[string]result) { setFlag(t, args, "-decl", "absent.json") }, errDeclaration},
 		"引数の誤り":        {func(args []string, _ map[string]result) { setFlag(t, args, "-region", "tokyo") }, errUsage},
@@ -88,30 +87,63 @@ func Test_execute(t *testing.T) {
 			t.Parallel()
 
 			r := destroyed(t)
-			args := residueArgs(ownKey)
+			args := residueArgs()
 			c.edit(args, r)
-			d, _ := testDeps(t, r)
+			h := newHarness(t, r).withRecord(t, testRecord())
 
 			var out bytes.Buffer
 
-			assert.Equal(t, 2, execute(args, &out, d))
+			assert.Equal(t, 2, execute(args, &out, h.d))
 			assert.Contains(t, out.String(), c.want.Error())
 			assertPublic(t, out.String())
 		})
 	}
 
+	t.Run("前提が無ければ2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute([]string{"e2e", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d))
+		assert.Contains(t, out.String(), errPrecondition.Error())
+		assert.Empty(t, h.aws.calls)
+	})
+
 	t.Run("書けなければ2", func(t *testing.T) {
 		t.Parallel()
 
-		d, _ := testDeps(t, destroyed(t))
+		h := newHarness(t, destroyed(t)).withRecord(t, testRecord())
 
-		assert.Equal(t, 2, execute(residueArgs(ownKey), failWriter{}, d))
+		assert.Equal(t, 2, execute(residueArgs(), failWriter{}, h.d))
 	})
 }
 
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("x") }
+
+func Test_awsError_Error(t *testing.T) {
+	t.Parallel()
+
+	t.Run("errAWS の文と呼び出しだけで、欄を入れない", func(t *testing.T) {
+		t.Parallel()
+
+		e := &awsError{call: "kms list-keys", fields: []publicdiag.Field{{Name: "code", Value: "AccessDenied"}}}
+		assert.Equal(t, errAWS.Error()+": kms list-keys", e.Error())
+	})
+}
+
+func Test_awsError_Unwrap(t *testing.T) {
+	t.Parallel()
+
+	t.Run("errAWS に当たる", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, &awsError{call: "kms list-keys"}, errAWS)
+	})
+}
 
 func Test_hostAWS(t *testing.T) {
 	t.Parallel()
@@ -133,62 +165,187 @@ func Test_hostAWS(t *testing.T) {
 		assert.Equal(t, "kms list-keys\n", string(out))
 	})
 
-	t.Run("失敗は errAWS で、stderr を入れない", func(t *testing.T) {
+	t.Run("失敗は awsError で、stderr を入れない", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := hostAWS(tool(t, "#!/bin/sh\necho 'arn:aws:iam::111111111111:role/x' >&2\nexit 254\n"))("kms", "list-keys", "--region", region)
 		require.ErrorIs(t, err, errAWS)
+
+		var ae *awsError
+		require.ErrorAs(t, err, &ae)
+		assert.Empty(t, ae.fields)
 		assert.NotContains(t, err.Error(), "111111111111")
 		assert.Contains(t, err.Error(), "kms list-keys")
 		assert.NotContains(t, err.Error(), region)
 	})
 
-	t.Run("aws が無ければ errAWS", func(t *testing.T) {
+	t.Run("失敗の stderr から許可の文法の欄だけを取る", func(t *testing.T) {
+		t.Parallel()
+
+		body := "#!/bin/sh\nprintf '%s' '" + explicitDenyStderr("AccessDenied", "GetRole", "iam:GetRole", "identity-based") + "' >&2\nexit 254\n"
+
+		_, err := hostAWS(tool(t, body))("iam", "get-role")
+
+		var ae *awsError
+		require.ErrorAs(t, err, &ae)
+		assert.Equal(t, []publicdiag.Field{
+			{Name: "kind", Value: "cli"}, {Name: "code", Value: "AccessDenied"}, {Name: "operation", Value: "GetRole"},
+			{Name: "action", Value: "iam:GetRole"}, {Name: "reason", Value: "explicit:identity-based"},
+		}, ae.fields)
+	})
+
+	t.Run("aws が無ければ errAWS で、awsError でない", func(t *testing.T) {
 		t.Parallel()
 
 		_, err := hostAWS(filepath.Join(t.TempDir(), "absent"))("kms", "list-keys")
 		require.ErrorIs(t, err, errAWS)
+
+		var ae *awsError
+		assert.False(t, errors.As(err, &ae))
 	})
 }
 
 func Test_parseArgs(t *testing.T) {
 	t.Parallel()
 
-	t.Run("present の引数を読む", func(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	none := env(nil)
+
+	for name, c := range map[string]struct {
+		args []string
+		want options
+	}{
+		"project": {
+			[]string{"project", "-decl", "d", "-run-id", "12", "-run-attempt", "1"},
+			options{mode: "project", decl: "d", runID: "12", runAttempt: "1"},
+		},
+		"apply": {
+			[]string{"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
+			options{mode: "apply", decl: "d", run: thisRun, work: work, fixture: fixture, lock: lockPath, roleARN: roleARN},
+		},
+		"present": {
+			[]string{"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
+			options{mode: "present", decl: "d", region: region, run: thisRun, work: work},
+		},
+		"drift": {
+			[]string{"drift", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
+			options{mode: "drift", decl: "d", run: thisRun, work: work, fixture: fixture, roleARN: roleARN},
+		},
+		"backend-write": {
+			[]string{"backend-write", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", bwFixture},
+			options{mode: "backend-write", decl: "d", run: thisRun, work: work, fixture: bwFixture},
+		},
+		"e2e": {
+			[]string{"e2e", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
+			options{mode: "e2e", decl: "d", region: region, run: thisRun, work: work},
+		},
+		"deny": {
+			[]string{"deny", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-resident", residentName},
+			options{mode: "deny", decl: "d", region: region, run: thisRun, work: work, resident: residentName},
+		},
+		"destroy": {
+			[]string{"destroy", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", "not-empty"},
+			options{mode: "destroy", decl: "d", run: thisRun, work: work, fixture: fixture, roleARN: roleARN, expect: "not-empty"},
+		},
+		"empty-versions": {
+			[]string{"empty-versions", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
+			options{mode: "empty-versions", decl: "d", region: region, run: thisRun, work: work},
+		},
+		"residue": {residueArgs(), options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}},
+	} {
+		t.Run(name+" の引数を読む", func(t *testing.T) {
+			t.Parallel()
+
+			o, err := parseArgs(c.args, none)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, o)
+		})
+	}
+
+	t.Run("project は省いた run の ID と試行を GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT から読む", func(t *testing.T) {
 		t.Parallel()
 
-		o, err := parseArgs([]string{"present", "-decl", "d.json", "-region", region, "-run", thisRun})
+		o, err := parseArgs([]string{"project", "-decl", "d"}, env(map[string]string{"GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "2"}))
 		require.NoError(t, err)
-		assert.Equal(t, options{mode: "present", decl: "d.json", region: region, run: thisRun}, o)
+		assert.Equal(t, options{mode: "project", decl: "d", runID: "99", runAttempt: "2"}, o)
 	})
 
-	t.Run("residue の引数を読む", func(t *testing.T) {
+	t.Run("project は flag を env より先に読む", func(t *testing.T) {
 		t.Parallel()
 
-		o, err := parseArgs(residueArgs(ownKey))
+		o, err := parseArgs([]string{"project", "-decl", "d", "-run-id", "5", "-run-attempt", "3"}, env(map[string]string{"GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "2"}))
 		require.NoError(t, err)
-		assert.Equal(t, options{mode: "residue", decl: "decl.json", region: region, run: thisRun, keyID: ownKey}, o)
+		assert.Equal(t, "5", o.runID)
+		assert.Equal(t, "3", o.runAttempt)
+	})
+
+	t.Run("project でない入口は GITHUB_RUN_ID を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		o, err := parseArgs(residueArgs(), env(map[string]string{"GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "2"}))
+		require.NoError(t, err)
+		assert.Empty(t, o.runID)
 	})
 
 	for name, args := range map[string][]string{
-		"引数が無い":             nil,
-		"知らない入口":            {"cleanup", "-decl", "d", "-region", region, "-run", thisRun},
-		"入口が flag の後":       {"-decl", "d", "present", "-region", region, "-run", thisRun},
-		"宣言が無い":             {"present", "-region", region, "-run", thisRun},
-		"region の形でない":      {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun},
-		"run が無い":           {"present", "-decl", "d", "-region", region},
-		"residue に鍵 ID が無い": {"residue", "-decl", "d", "-region", region, "-run", thisRun},
-		"鍵 ID が UUID でない":   residueArgs("alias/x"),
-		"鍵 ID が大文字":         residueArgs("AAAAAAAA-1111-4111-8111-111111111111"),
-		"present に鍵 ID":     {"present", "-decl", "d", "-region", region, "-run", thisRun, "-key-id", ownKey},
-		"余分な引数":             append(residueArgs(ownKey), "x"),
-		"知らない flag":         append(residueArgs(ownKey), "-force"),
+		"引数が無い":                  nil,
+		"知らない入口":                 {"cleanup", "-decl", "d", "-region", region, "-run", thisRun},
+		"入口が flag の後":            {"-decl", "d", "present", "-region", region, "-run", thisRun},
+		"宣言が無い":                  {"present", "-region", region, "-run", thisRun, "-work", work},
+		"run が無い":                {"present", "-decl", "d", "-region", region, "-work", work},
+		"work が無い":               {"present", "-decl", "d", "-region", region, "-run", thisRun},
+		"present に入口の外の flag":    {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-expect", "clean"},
+		"project に run の ID が無い": {"project", "-decl", "d", "-run-attempt", "1"},
+		"project に -run":         {"project", "-decl", "d", "-run-id", "1", "-run-attempt", "1", "-run", thisRun},
+		"空の値":                    {"present", "-decl", "d", "-region", region, "-run", "", "-work", work},
+		"余分な引数":                  append(residueArgs(), "x"),
+		"知らない flag":              append(residueArgs(), "-force"),
+		"region の形でない":           {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
+		"destroy に -expect が無い":  {"destroy", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 	} {
 		t.Run(name+"は errUsage", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := parseArgs(args)
+			_, err := parseArgs(args, none)
 			require.ErrorIs(t, err, errUsage)
+		})
+	}
+}
+
+func Test_options_invalid(t *testing.T) {
+	t.Parallel()
+
+	t.Run("空の欄は見ない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, options{}.invalid())
+	})
+
+	t.Run("形に当たる値を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, options{region: region, work: work, fixture: fixture, roleARN: roleARN, resident: residentName, expect: expectClean}.invalid())
+		assert.Empty(t, options{expect: expectNotEmpty}.invalid())
+	})
+
+	for name, c := range map[string]struct {
+		o    options
+		want string
+	}{
+		"region の形でない":            {options{region: "tokyo"}, "-region"},
+		"相対の work":                {options{work: "work"}, "-work と -fixture"},
+		"相対の fixture":             {options{fixture: "usecases/x"}, "-work と -fixture"},
+		"検証の role でない ARN":        {options{roleARN: "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply"}, "-role-arn"},
+		"path を持つ role の ARN":     {options{roleARN: "arn:aws:iam::111111111111:role/x/tabp-sandbox-ci-integration"}, "-role-arn"},
+		"アカウントが12桁でない role の ARN": {options{roleARN: "arn:aws:iam::1111:role/tabp-sandbox-ci-integration"}, "-role-arn"},
+		"記号を含む常駐の project":        {options{resident: "tabp-x"}, "-resident"},
+		"大文字の常駐の project":         {options{resident: "Tabp"}, "-resident"},
+		"知らない -expect":            {options{expect: "fail"}, "-expect"},
+	} {
+		t.Run(name+"を、その flag の理由で落とす", func(t *testing.T) {
+			t.Parallel()
+
+			assert.True(t, strings.HasPrefix(c.o.invalid(), c.want), c.o.invalid())
 		})
 	}
 }
@@ -196,71 +353,109 @@ func Test_parseArgs(t *testing.T) {
 func Test_run(t *testing.T) {
 	t.Parallel()
 
-	t.Run("present は apply の後の在庫を宣言の数と照らす", func(t *testing.T) {
+	t.Run("project は複製の project だけを出し、道具を起動しない", func(t *testing.T) {
 		t.Parallel()
 
-		r := destroyed(t)
-		r["s3api list-buckets"] = names(t, "Buckets", "Name", thisRun+"-sandbox-tfstate-111111111111-ap-northeast-1-an", thisRun+"-sandbox-tfplan-x", thisRun+"-sandbox-tfapply-x")
-		r["kms list-aliases"] = names(t, "Aliases", "AliasName", "alias/"+thisRun+"-sandbox-tfstate")
-		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
-		d, _ := testDeps(t, r)
+		h := newHarness(t, nil)
 
 		var out bytes.Buffer
 
-		require.NoError(t, run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun}, &out, d))
-		assert.Equal(t, 3, strings.Count(out.String(), "✅"))
+		require.NoError(t, run([]string{"project", "-decl", "decl.json", "-run-id", "12345678901", "-run-attempt", "1"}, &out, h.d))
+		assert.Equal(t, "itsb5o6aqt11\n", out.String())
+		assert.Empty(t, h.aws.calls)
+	})
+
+	t.Run("project が組めなければ値を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, run([]string{"project", "-decl", "decl.json", "-run-id", "18446744073709551615", "-run-attempt", "1"}, &out, h.d), errUsage)
+		assert.Empty(t, out.String())
+	})
+
+	t.Run("present は apply の後の在庫を宣言の数と記録と照らす", func(t *testing.T) {
+		t.Parallel()
+
+		r := destroyed(t)
+		rec := testRecord()
+		r["s3api list-buckets"] = names(t, "Buckets", "Name", rec.buckets()...)
+		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.StateKeyAlias)
+		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.EmptyRoleNames...)
+		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
+		h := newHarness(t, r).withRecord(t, rec)
+
+		var out bytes.Buffer
+
+		require.NoError(t, run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d))
+		assert.Equal(t, 4, strings.Count(out.String(), "✅"))
+		assert.Contains(t, out.String(), "✅ 記録した資源が、すべてこの run の資源として見える")
 		assertPublic(t, out.String())
 	})
 
 	t.Run("present は destroy の後の在庫を NG にする", func(t *testing.T) {
 		t.Parallel()
 
-		d, _ := testDeps(t, destroyed(t))
+		h := newHarness(t, destroyed(t))
 
 		var out bytes.Buffer
 
-		err := run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun}, &out, d)
+		err := run([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d)
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, 3, strings.Count(out.String(), "❌"))
 		assert.Contains(t, out.String(), "診断: kind=residue; resource=s3-bucket; count=0")
-		assert.Contains(t, out.String(), "診断: kind=residue; resource=kms-alias; count=0")
-		assert.Contains(t, out.String(), "診断: kind=residue; resource=kms-key; count=0")
+		assert.Contains(t, out.String(), "⚠️ apply の記録が無いので")
 	})
 
 	t.Run("residue は記録と違う鍵 ID を期待残存の欠けにする", func(t *testing.T) {
 		t.Parallel()
 
-		d, _ := testDeps(t, destroyed(t))
+		rec := testRecord()
+		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		h := newHarness(t, destroyed(t)).withRecord(t, rec)
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, run(residueArgs(otherKey), &out, d), errNG)
+		require.ErrorIs(t, run(residueArgs(), &out, h.d), errNG)
 		assert.Contains(t, out.String(), "❌ この run の記録した鍵が見えない")
 		assertPublic(t, out.String())
 	})
 
-	t.Run("宣言が読めなければ aws を呼ばない", func(t *testing.T) {
+	t.Run("宣言が読めなければ道具を起動しない", func(t *testing.T) {
 		t.Parallel()
 
-		d, f := testDeps(t, nil)
-		args := residueArgs(ownKey)
+		h := newHarness(t, nil)
+		args := residueArgs()
 		setFlag(t, args, "-decl", "absent.json")
 
-		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errDeclaration)
-		assert.Empty(t, f.calls)
+		require.ErrorIs(t, run(args, &bytes.Buffer{}, h.d), errDeclaration)
+		assert.Empty(t, h.aws.calls)
 	})
 
-	t.Run("run が宣言の接頭辞の形でなければ aws を呼ばない", func(t *testing.T) {
+	t.Run("run が宣言の接頭辞の形でなければ道具を起動しない", func(t *testing.T) {
 		t.Parallel()
 
-		d, f := testDeps(t, nil)
-		args := residueArgs(ownKey)
+		h := newHarness(t, nil)
+		args := residueArgs()
 		setFlag(t, args, "-run", "tabp")
 
-		err := run(args, &bytes.Buffer{}, d)
+		err := run(args, &bytes.Buffer{}, h.d)
 		require.ErrorIs(t, err, errUsage)
 		assert.Contains(t, err.Error(), "-run が宣言の接頭辞")
-		assert.Empty(t, f.calls)
+		assert.Empty(t, h.aws.calls)
+	})
+
+	t.Run("常駐の project が複製の接頭辞で始まれば道具を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withRecord(t, testRecord())
+
+		err := run([]string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", "itsbx"}, &bytes.Buffer{}, h.d)
+		require.ErrorIs(t, err, errUsage)
+		assert.Contains(t, err.Error(), "-resident が複製の接頭辞")
+		assert.Empty(t, h.aws.calls)
 	})
 
 	t.Run("列挙が読めなければ確認の行を出さない", func(t *testing.T) {
@@ -268,11 +463,11 @@ func Test_run(t *testing.T) {
 
 		r := destroyed(t)
 		r["iam list-roles"] = result{out: `{}`}
-		d, _ := testDeps(t, r)
+		h := newHarness(t, r).withRecord(t, testRecord())
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, run(residueArgs(ownKey), &out, d), errResponse)
+		require.ErrorIs(t, run(residueArgs(), &out, h.d), errResponse)
 		assert.Empty(t, out.String())
 	})
 }
@@ -301,6 +496,18 @@ func Test_report_fail(t *testing.T) {
 	})
 }
 
+func Test_report_note(t *testing.T) {
+	t.Parallel()
+
+	t.Run("⚠️ の行を出し、NG にしない", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *report) { r.note("省いた") })
+		require.NoError(t, err)
+		assert.Equal(t, "⚠️ 省いた\n", out)
+	})
+}
+
 func Test_report_line(t *testing.T) {
 	t.Parallel()
 
@@ -313,13 +520,22 @@ func Test_report_line(t *testing.T) {
 		assert.Equal(t, "x\n", out.String())
 	})
 
+	t.Run("文が空なら診断の行だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		(&report{out: &out}).line("", exitFields(1))
+		assert.Equal(t, "診断: kind=core; exit=1\n", out.String())
+	})
+
 	t.Run("名前や鍵 ID を受けた欄は伏せて数だけを出す", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
 
 		(&report{out: &out}).line("x", residueFields(thisRun+"-sandbox-tfstate", ownKey, 1)[:3])
-		assert.Equal(t, "x\n診断: kind=residue\n診断: kind=residue; masked=2\n", out.String())
+		assert.Equal(t, "x\n診断: kind=residue\n診断: masked=2\n", out.String())
 		assertPublic(t, out.String())
 	})
 
@@ -329,7 +545,7 @@ func Test_report_line(t *testing.T) {
 		var out bytes.Buffer
 
 		(&report{out: &out}).line("x", residueFields("s3-object", "", 0)[1:2])
-		assert.Equal(t, "x\n診断: kind=residue; masked=1\n", out.String())
+		assert.Equal(t, "x\n診断: masked=1\n", out.String())
 	})
 }
 
@@ -341,6 +557,7 @@ func Test_report_result(t *testing.T) {
 
 		r := &report{out: &bytes.Buffer{}}
 		r.ok("a")
+		r.note("b")
 		require.NoError(t, r.result())
 	})
 

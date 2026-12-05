@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +19,18 @@ import (
 
 // 合成の値。アカウント ID は 111111111111 だけを使う。
 const (
+	work         = "/work"
+	fixture      = "/repo/usecases/state-backend/tests/integration/replica"
+	bwFixture    = "/repo/usecases/state-backend/tests/integration/backend-write"
+	lockPath     = "/repo/providers/.terraform.lock.hcl"
+	roleARN      = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"
+	boundaryARN  = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-boundary"
+	ownKeyARN    = "arn:aws:kms:ap-northeast-1:111111111111:key/" + ownKey
+	stateBucket  = thisRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"
+	planBucket   = thisRun + "-sandbox-tfplan-111111111111-ap-northeast-1-an"
+	applyBucket  = thisRun + "-sandbox-tfapply-111111111111-ap-northeast-1-an"
+	residentName = "tabp"
+
 	thisRun     = "itsb1a2b3c4d1"
 	pastRun     = "itsb1a2b3c4c1"
 	ownKey      = "11111111-1111-4111-8111-111111111111"
@@ -46,33 +62,50 @@ type result struct {
 	err error
 }
 
-// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語と、--key-id があればその値を空白で繋いだもの）
-// に当たる応答を返す。当たらない呼び出しはテストを失敗させる。
+// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語と、keyFlags の値を出てくる順に空白で
+// 繋いだもの）に当たる応答を返す。queue に同じ key の応答の列があれば、そちらを先頭から返す。当たらない呼び出しは
+// テストを失敗させる。
 type fakeAWS struct {
 	t         *testing.T
 	responses map[string]result
+	queue     map[string][]result
 	mu        sync.Mutex
 	calls     []string
 }
 
+// keyFlags は、fakeAWS の key に値を入れる flag。
+var keyFlags = []string{"--key-id", "--bucket", "--key", "--version-id", "--prefix", "--endpoint-url", "--role-name"}
+
 func newFakeAWS(t *testing.T, responses map[string]result) *fakeAWS {
 	t.Helper()
 
-	return &fakeAWS{t: t, responses: responses}
+	if responses == nil {
+		responses = map[string]result{}
+	}
+
+	return &fakeAWS{t: t, responses: responses, queue: map[string][]result{}}
 }
 
 func (f *fakeAWS) aws(args ...string) ([]byte, error) {
-	key := strings.Join(args[:2], " ")
+	parts := slices.Clone(args[:2])
 
-	if i := slices.Index(args, "--key-id"); i >= 0 && i+1 < len(args) {
-		key += " " + args[i+1]
+	for i := 2; i+1 < len(args); i++ {
+		if slices.Contains(keyFlags, args[i]) {
+			parts = append(parts, args[i+1])
+		}
 	}
+
+	key := strings.Join(parts, " ")
 
 	f.mu.Lock()
 	f.calls = append(f.calls, strings.Join(args, " "))
-	f.mu.Unlock()
 
 	r, ok := f.responses[key]
+	if q := f.queue[key]; len(q) > 0 {
+		r, ok, f.queue[key] = q[0], true, q[1:]
+	}
+	f.mu.Unlock()
+
 	if !ok {
 		f.t.Errorf("想定しない aws の呼び出し: %s", strings.Join(args, " "))
 
@@ -84,6 +117,153 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 	}
 
 	return []byte(r.out), nil
+}
+
+// cliFailure は、aws CLI が stderr に stderr を書いて失敗したときの、hostAWS と同じ形の応答。
+func cliFailure(stderr string) result {
+	fields, _ := publicdiag.CLI(stderr)
+
+	return result{err: &awsError{call: "s3api put-object", fields: fields}}
+}
+
+// explicitDenyStderr は、operation が action の明示の Deny（policy の種類は kind）で拒まれた aws CLI の stderr。
+func explicitDenyStderr(code, operation, action, kind string) string {
+	return "\nAn error occurred (" + code + ") when calling the " + operation + " operation: User: arn:aws:sts::111111111111:assumed-role/" +
+		"tabp-sandbox-ci-integration/x is not authorized to perform: " + action + " on resource: \"arn:aws:s3:::tabp-x\" with an explicit deny in " +
+		"a " + kind + " policy\n"
+}
+
+// fakeTF は、terraform の起動を steps の順に受け、dir・TF_DATA_DIR・引数列が一致することを確かめて応答する。
+type fakeTF struct {
+	t     *testing.T
+	mu    sync.Mutex
+	steps []tfStep
+	n     int
+}
+
+type tfStep struct {
+	dir, dataDir string
+	args         []string
+	out          string
+	code         int
+	err          error
+}
+
+func (f *fakeTF) terraform(dir, dataDir string, args ...string) ([]byte, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.n >= len(f.steps) {
+		f.t.Errorf("想定しない terraform の起動: %s", strings.Join(args, " "))
+
+		return nil, 0, errTerraform
+	}
+
+	s := f.steps[f.n]
+	f.n++
+
+	assert.Equal(f.t, s.dir, dir)
+	assert.Equal(f.t, s.dataDir, dataDir)
+	assert.Equal(f.t, s.args, args)
+
+	return []byte(s.out), s.code, s.err
+}
+
+// fakeFS は、readFile・writeFile・mkdirAll を map で持つ。failRead・failWrite の path と failMkdir は失敗させる。
+type fakeFS struct {
+	mu        sync.Mutex
+	files     map[string][]byte
+	perms     map[string]os.FileMode
+	failRead  map[string]bool
+	failWrite map[string]bool
+	failMkdir bool
+	dirs      []string
+}
+
+func (f *fakeFS) readFile(path string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failRead[path] {
+		return nil, os.ErrPermission
+	}
+
+	b, ok := f.files[path]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+
+	return b, nil
+}
+
+func (f *fakeFS) writeFile(path string, data []byte, perm os.FileMode) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failWrite[path] {
+		return os.ErrPermission
+	}
+
+	f.files[path] = data
+	f.perms[path] = perm
+
+	return nil
+}
+
+func (f *fakeFS) mkdirAll(path string, _ os.FileMode) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failMkdir {
+		return os.ErrPermission
+	}
+
+	f.dirs = append(f.dirs, path)
+
+	return nil
+}
+
+// harness は、偽の aws・terraform・ファイルを持つ deps。宣言は decl.json に置く。
+type harness struct {
+	d   deps
+	aws *fakeAWS
+	tf  *fakeTF
+	fs  *fakeFS
+}
+
+func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *harness {
+	t.Helper()
+
+	h := &harness{
+		aws: newFakeAWS(t, responses),
+		tf:  &fakeTF{t: t, steps: steps},
+		fs:  &fakeFS{files: map[string][]byte{"decl.json": []byte(declJSON)}, perms: map[string]os.FileMode{}, failRead: map[string]bool{}, failWrite: map[string]bool{}},
+	}
+	h.d = deps{
+		aws: h.aws.aws, terraform: h.tf.terraform, now: func() time.Time { return now },
+		readFile: h.fs.readFile, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll,
+		getenv: func(string) string { return "" },
+	}
+
+	t.Cleanup(func() { assert.Equal(t, len(h.tf.steps), h.tf.n, "terraform の起動の数") })
+
+	return h
+}
+
+// withRecord は、作業ディレクトリに記録を置く。
+func (h *harness) withRecord(t *testing.T, rec record) *harness {
+	t.Helper()
+
+	h.fs.files[filepath.Join(work, recordFile)] = []byte(toJSON(t, rec))
+
+	return h
+}
+
+// job は、mode の options と宣言で job を組む。
+func (h *harness) job(t *testing.T, o options, out *bytes.Buffer) *job {
+	t.Helper()
+
+	return &job{o: o, decl: testDecl(t), d: h.d, r: &report{out: out}}
 }
 
 func toJSON(t *testing.T, v any) string {
@@ -167,7 +347,49 @@ func assertPublic(t *testing.T, out string) {
 		}
 	}
 
-	for _, s := range []string{"111111111111", ownKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "alias/"} {
+	for _, s := range []string{"111111111111", ownKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "alias/", "arn:", "tabp-", "/work", "/repo"} {
 		assert.NotContains(t, out, s)
 	}
+}
+
+// testRecord は、apply が書く、この run の記録。
+func testRecord() record {
+	return record{
+		Project: thisRun, Region: region, StateBucket: stateBucket, PlanOutputBucket: planBucket, ApplyOutputBucket: applyBucket,
+		StateKeyARN: ownKeyARN, StateKeyID: ownKey, StateKeyAlias: "alias/" + thisRun + "-sandbox-tfstate",
+		EmptyRoleNames: []string{thisRun + "-sandbox-ci-apply-identity", thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-unlock", thisRun + "-sandbox-ci-unlock-identity"},
+	}
+}
+
+// outputsJSON は、fixture の `terraform output -json` の応答。
+func outputsJSON(t *testing.T) string {
+	t.Helper()
+
+	rec := testRecord()
+	v := func(x any) map[string]any { return map[string]any{"sensitive": false, "type": "string", "value": x} }
+
+	return toJSON(t, map[string]any{
+		"region": v(rec.Region), "state_bucket_name": v(rec.StateBucket), "plan_output_bucket_name": v(rec.PlanOutputBucket),
+		"apply_output_bucket_name": v(rec.ApplyOutputBucket), "state_key_arn": v(rec.StateKeyARN), "state_key_id": v(rec.StateKeyID),
+		"state_key_alias_name": v(rec.StateKeyAlias),
+		"empty_role_names": v(map[string]string{
+			"plan": thisRun + "-sandbox-ci-plan", "apply_identity": thisRun + "-sandbox-ci-apply-identity",
+			"unlock_identity": thisRun + "-sandbox-ci-unlock-identity", "unlock": thisRun + "-sandbox-ci-unlock",
+		}),
+	})
+}
+
+// diagLine は、terraform の -json の error の diagnostic の1行。
+func diagLine(t *testing.T, summary, detail, address string) string {
+	t.Helper()
+
+	return toJSON(t, map[string]any{
+		"@level": "error", "type": "diagnostic",
+		"diagnostic": map[string]any{"severity": "error", "summary": summary, "detail": detail, "address": address},
+	})
+}
+
+// sdkError は、aws-sdk-go-v2 の OperationError の文。
+func sdkError(service, operation string, status int, code string) string {
+	return fmt.Sprintf("operation error %s: %s, https response error StatusCode: %d, RequestID: R, HostID: H, api error %s: x", service, operation, status, code)
 }

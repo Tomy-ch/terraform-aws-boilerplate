@@ -331,8 +331,23 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 }
 
 // checkOwnKey は、この run の鍵が keyID の1本だけで、宣言の状態にあり、削除の予定日が now から宣言の日数の後の窓の
-// 内側にあることを確かめます。
+// 内側にあることを確かめます。keyID が空（記録が無い）なら、run の tag の鍵が無いことを受け、1本ならそれを確かめる。
 func checkOwnKey(r *report, d declaration, own []replicaKey, keyID string, now time.Time) {
+	if keyID == "" {
+		switch len(own) {
+		case 0:
+			r.ok("記録が無く、この run の鍵も見えない（apply が鍵を作る前に止まった）", residueFields("kms-key", "", 0)...)
+
+			return
+		case 1:
+			keyID = own[0].id
+		default:
+			r.fail("余剰: 記録が無く、この run の鍵が2本以上残っている", residueFields("kms-key", "", len(own))...)
+
+			return
+		}
+	}
+
 	var found *replicaKey
 
 	others := map[string]int{}
@@ -390,4 +405,94 @@ func countPrefix(names []string, prefix string) int {
 	}
 
 	return n
+}
+
+// checkRecorded は、apply の記録した名前（3つの Bucket・alias・空の role）と鍵が、この run の資源として見えることを
+// 確かめます（数だけでなく、記録と列挙の2つの経路の名前を突き合わせる。ADR-0702 決定15）。鍵は Enabled のものだけを
+// 数える。
+func checkRecorded(r *report, rec record, inv inventory, run string) {
+	missing := map[string]int{
+		"s3-bucket": countMissing(rec.buckets(), inv.buckets),
+		"kms-alias": countMissing([]string{rec.StateKeyAlias}, inv.aliases),
+		"iam-role":  countMissing(rec.EmptyRoleNames, inv.roles),
+		"kms-key":   1,
+	}
+
+	for _, k := range inv.keys {
+		if k.id == rec.StateKeyID && k.run == run && k.state == "Enabled" {
+			missing["kms-key"] = 0
+		}
+	}
+
+	total := 0
+
+	for _, t := range resourceTypes {
+		if missing[t] > 0 {
+			r.fail("記録した資源が、この run の資源として見えない", residueFields(t, "", missing[t])...)
+		}
+
+		total += missing[t]
+	}
+
+	if total == 0 {
+		r.ok("記録した資源が、すべてこの run の資源として見える", publicdiag.Field{Name: "kind", Value: "residue"},
+			publicdiag.Field{Name: "count", Value: strconv.Itoa(len(rec.buckets()) + 1 + len(rec.EmptyRoleNames) + 1)})
+	}
+}
+
+func countMissing(want, got []string) int {
+	n := 0
+
+	for _, w := range want {
+		if !slices.Contains(got, w) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// present は、apply の後の正の対照（checkPresent）と、記録があれば記録との突き合わせ（checkRecorded）を行います。
+func (j *job) present() error {
+	rec, found, err := j.optionalRecord()
+	if err != nil {
+		return err
+	}
+
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	if err != nil {
+		return err
+	}
+
+	checkPresent(j.r, j.decl, inv, j.o.run)
+
+	if found {
+		checkRecorded(j.r, rec, inv, j.o.run)
+	} else {
+		j.r.note("apply の記録が無いので、記録した名前との突き合わせをしない")
+	}
+
+	return nil
+}
+
+// residue は、destroy の後の照合（checkResidue）を、記録の鍵 ID で行います。記録が無ければ、この run の鍵を run の
+// tag で照らす。
+func (j *job) residue() error {
+	rec, found, err := j.optionalRecord()
+	if err != nil {
+		return err
+	}
+
+	if !found {
+		j.r.note("apply の記録が無いので、この run の鍵を run の tag で照らす")
+	}
+
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	if err != nil {
+		return err
+	}
+
+	checkResidue(j.r, j.decl, inv, j.o.run, rec.StateKeyID, j.d.now())
+
+	return nil
 }

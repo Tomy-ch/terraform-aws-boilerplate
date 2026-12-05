@@ -1,15 +1,30 @@
-// Package main は、実環境テストの複製の資源を、期待残存の宣言と照らすツール（ADR-0401 決定16）。aws だけを起動して
-// 読み、何も作らず、何も消さない。消すのは掃除の機構（#76）か人である。
+// Package main は、実環境テスト（ADR-0401 決定14・16）の複製を、検証の fixture から作り、調べ、消し、残存を期待残存の
+// 宣言と照らす検証の driver（ADR-0702 決定1・26）。1回の起動は1つの目的を持ち、terraform か aws のどちらか一方だけを
+// 起動する（ADR-0702 決定24）。目的の間の順序は make が持ち、前の目的が失敗しても後片付けの目的（destroy・
+// empty-versions・destroy・residue）まで呼ぶ。
 //
-//	replica-test present -decl <期待残存の宣言> -region <region> -run <複製の project>
-//	replica-test residue -decl <期待残存の宣言> -region <region> -run <複製の project> -key-id <この run の鍵 ID>
+//	replica-test project -decl <宣言> [-run-id <run の ID>] [-run-attempt <run の試行>]
+//	replica-test apply -decl <宣言> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
+//	replica-test present -decl <宣言> -region <region> -run <複製の project> -work <作業>
+//	replica-test drift -decl <宣言> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
+//	replica-test backend-write -decl <宣言> -run <複製の project> -work <作業> -fixture <backend-write の構成>
+//	replica-test e2e -decl <宣言> -region <region> -run <複製の project> -work <作業>
+//	replica-test deny -decl <宣言> -region <region> -run <複製の project> -work <作業> -resident <常駐の project>
+//	replica-test destroy -decl <宣言> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
+//	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
+//	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //
-// present は apply の後の正の対照で、この run の資源が宣言の数だけ見えることを確かめる（列挙が壊れて0件を返すとき、
-// residue の「余剰0件」と区別できるようにする）。residue は destroy の後に、宣言の接頭辞の資源が残っていないこと、
-// 残る鍵が期待残存（この run の鍵1本と、過去の run の削除待ちの鍵）だけであることを確かめる。出力は公開の面（run の
-// ログ）へ出るので、資源の名前・鍵 ID・run の値を出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す
-// （ADR-0602 決定13）。終了コードは、0 が宣言どおり、1 が余剰か期待の欠け、2 が読めない（引数の誤り、aws の失敗、
-// 読めない応答と宣言を含む。aws の失敗を0件と読まない）。
+// project は複製の project（`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。-run-id と -run-attempt を
+// 省くと GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。apply は fixture を作業ディレクトリの local の state で apply し、
+// `terraform output` から記録（作業ディレクトリの record.json）を書く。後の目的は記録を読み、記録が無ければ（apply が
+// 失敗した）、確かめる目的は何も起動せずに2で終え、後片付けの目的は -run から導ける範囲で続け、そのことを出す。
+//
+// aws の書き込みと削除は、この run の複製の資源と、拒まれなければ何も変えない否定の確かめの要求に限る（ADR-0702
+// 決定26・27）。出力は公開の面（run のログ）へ出るので、資源の名前・鍵 ID・ARN・run の値と、terraform と aws の出力を
+// そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。project だけは、
+// make が受け取る値として複製の project を出す。終了コードは、0 が期待どおり、1 が期待と違う（余剰・欠け・拒まれる
+// べき要求が通った・差分がある・destroy が期待と違う理由で止まった）、2 が判定できない（引数の誤り、記録が無い、
+// terraform と aws を起動できないか要求が失敗した、読めない応答と宣言）。
 package main
 
 import (
@@ -20,7 +35,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,41 +46,87 @@ import (
 )
 
 var (
-	keyIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	keyIDPattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
+	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	errUsage = xerrors.New("使い方: replica-test present|residue -decl <宣言> -region <region> -run <複製の project> [-key-id <鍵 ID>]（-key-id は residue だけが要る）")
-	errAWS   = xerrors.New("❌ aws の呼び出しが失敗しました")
-	errNG    = xerrors.New("❌ 宣言と合わない資源があります")
+	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue -decl <宣言> ...（入口ごとの flag は package の概要）")
+	errAWS          = xerrors.New("❌ aws の呼び出しが失敗しました")
+	errNG           = xerrors.New("❌ 期待と合わない結果があります")
+	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
 )
 
-// awsFunc は aws を起動し、stdout を返します。
+// modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
+var modeFlags = map[string][]string{
+	"project":        {"decl", "run-id", "run-attempt"},
+	"apply":          {"decl", "run", "work", "fixture", "lock", "role-arn"},
+	"present":        {"decl", "region", "run", "work"},
+	"drift":          {"decl", "run", "work", "fixture", "role-arn"},
+	"backend-write":  {"decl", "run", "work", "fixture"},
+	"e2e":            {"decl", "region", "run", "work"},
+	"deny":           {"decl", "region", "run", "work", "resident"},
+	"destroy":        {"decl", "run", "work", "fixture", "role-arn", "expect"},
+	"empty-versions": {"decl", "region", "run", "work"},
+	"residue":        {"decl", "region", "run", "work"},
+}
+
+// awsFunc は aws を起動し、stdout を返します。要求の失敗は *awsError で返す。
 type awsFunc func(args ...string) ([]byte, error)
 
+// awsError は、aws が要求の失敗で終えたこと。stderr は持たず、publicdiag.CLI が許可の文法で取った欄だけを持つ。
+type awsError struct {
+	call   string
+	fields []publicdiag.Field
+}
+
+func (e *awsError) Error() string { return errAWS.Error() + ": " + e.call }
+
+func (e *awsError) Unwrap() error { return errAWS }
+
 type deps struct {
-	aws      awsFunc
-	now      func() time.Time
-	readFile func(string) ([]byte, error)
+	aws       awsFunc
+	terraform terraformFunc
+	now       func() time.Time
+	readFile  func(string) ([]byte, error)
+	writeFile func(string, []byte, os.FileMode) error
+	mkdirAll  func(string, os.FileMode) error
+	getenv    func(string) string
 }
 
 type options struct {
-	mode   string
-	decl   string
-	region string
-	run    string
-	keyID  string
+	mode       string
+	decl       string
+	region     string
+	run        string
+	work       string
+	fixture    string
+	lock       string
+	roleARN    string
+	resident   string
+	expect     string
+	runID      string
+	runAttempt string
 }
 
 func main() {
-	os.Exit(execute(os.Args[1:], os.Stdout, deps{aws: hostAWS("aws"), now: time.Now, readFile: os.ReadFile}))
+	os.Exit(execute(os.Args[1:], os.Stdout, deps{
+		aws: hostAWS("aws"), terraform: hostTerraform("terraform"), now: time.Now,
+		readFile: os.ReadFile, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, getenv: os.Getenv,
+	}))
 }
 
-// execute は、run の出力を stdout へ書き、終了コードを返します。
+// execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。
 func execute(args []string, stdout io.Writer, d deps) int {
 	var out bytes.Buffer
 
 	err := run(args, &out, d)
 	if err != nil {
 		fmt.Fprintln(&out, err)
+
+		var ae *awsError
+		if errors.As(err, &ae) {
+			(&report{out: &out}).line("", ae.fields)
+		}
 	}
 
 	code := 0
@@ -82,7 +145,8 @@ func execute(args []string, stdout io.Writer, d deps) int {
 	return code
 }
 
-// hostAWS は、bin を子プロセスとして起動する awsFunc を返します。stderr は返す error に入れない（公開の面へ写されうる）。
+// hostAWS は、bin を子プロセスとして起動する awsFunc を返します。stderr は返す error に入れず（公開の面へ写されうる）、
+// publicdiag.CLI が取る欄だけを *awsError に入れる。
 func hostAWS(bin string) awsFunc {
 	return func(args ...string) ([]byte, error) {
 		path, err := exec.LookPath(bin)
@@ -90,19 +154,28 @@ func hostAWS(bin string) awsFunc {
 			return nil, xerrors.Wrap(errAWS, "aws が見つかりません")
 		}
 
-		var stdout bytes.Buffer
+		var stdout, stderr bytes.Buffer
 
-		cmd := &exec.Cmd{Path: path, Args: append([]string{bin}, args...), Stdout: &stdout}
+		cmd := &exec.Cmd{Path: path, Args: append([]string{bin}, args...), Stdout: &stdout, Stderr: &stderr}
 		if err := cmd.Run(); err != nil {
-			return nil, xerrors.Wrap(errAWS, strings.Join(args[:min(len(args), 2)], " "))
+			fields, _ := publicdiag.CLI(stderr.String())
+
+			return nil, &awsError{call: strings.Join(args[:min(len(args), 2)], " "), fields: fields}
 		}
 
 		return stdout.Bytes(), nil
 	}
 }
 
-func parseArgs(args []string) (options, error) {
-	if len(args) == 0 || (args[0] != "present" && args[0] != "residue") {
+// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。
+// project の -run-id と -run-attempt は、省けば getenv の GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。
+func parseArgs(args []string, getenv func(string) string) (options, error) {
+	if len(args) == 0 {
+		return options{}, errUsage
+	}
+
+	required, ok := modeFlags[args[0]]
+	if !ok {
 		return options{}, errUsage
 	}
 
@@ -110,27 +183,70 @@ func parseArgs(args []string) (options, error) {
 	fs.SetOutput(io.Discard)
 
 	o := options{mode: args[0]}
+	values := map[string]*string{
+		"decl": &o.decl, "region": &o.region, "run": &o.run, "work": &o.work, "fixture": &o.fixture, "lock": &o.lock,
+		"role-arn": &o.roleARN, "resident": &o.resident, "expect": &o.expect, "run-id": &o.runID, "run-attempt": &o.runAttempt,
+	}
 
-	fs.StringVar(&o.decl, "decl", "", "")
-	fs.StringVar(&o.region, "region", "", "")
-	fs.StringVar(&o.run, "run", "", "")
-	fs.StringVar(&o.keyID, "key-id", "", "")
+	for name, p := range values {
+		fs.StringVar(p, name, "", "")
+	}
 
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
 		return options{}, errUsage
 	}
 
-	switch {
-	case o.decl == "", !publicdiag.IsRegion(o.region), o.run == "",
-		o.mode == "residue" && !keyIDPattern.MatchString(o.keyID), o.mode == "present" && o.keyID != "":
-		return options{}, errUsage
+	if o.mode == "project" {
+		if o.runID == "" {
+			o.runID = getenv("GITHUB_RUN_ID")
+		}
+
+		if o.runAttempt == "" {
+			o.runAttempt = getenv("GITHUB_RUN_ATTEMPT")
+		}
+	}
+
+	for name, p := range values {
+		if (*p != "") != slices.Contains(required, name) {
+			return options{}, xerrors.Wrap(errUsage, o.mode+" の -"+name)
+		}
+	}
+
+	if reason := o.invalid(); reason != "" {
+		return options{}, xerrors.Wrap(errUsage, reason)
 	}
 
 	return o, nil
 }
 
+// invalid は、渡された flag の値が形に当たらない理由を返します。当たれば空文字を返す。
+func (o options) invalid() string {
+	switch {
+	case o.region != "" && !publicdiag.IsRegion(o.region):
+		return "-region がリージョンの名前の形に当たりません"
+	case o.work != "" && !filepath.IsAbs(o.work), o.fixture != "" && !filepath.IsAbs(o.fixture):
+		return "-work と -fixture は絶対パスにします（terraform は相対の TF_DATA_DIR と state を fixture から解く）"
+	case o.roleARN != "" && !roleARNPattern.MatchString(o.roleARN):
+		return "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"
+	case o.resident != "" && !residentPattern.MatchString(o.resident):
+		return "-resident が常駐の project の形に当たりません"
+	case o.expect != "" && o.expect != expectNotEmpty && o.expect != expectClean:
+		return "-expect は " + expectNotEmpty + " か " + expectClean + " です"
+	}
+
+	return ""
+}
+
+// job は、1回の起動が目的の関数へ渡すもの。
+type job struct {
+	o    options
+	decl declaration
+	d    deps
+	r    *report
+}
+
 func run(args []string, out io.Writer, d deps) error {
-	o, err := parseArgs(args)
+	o, err := parseArgs(args, d.getenv)
 	if err != nil {
 		return err
 	}
@@ -140,24 +256,37 @@ func run(args []string, out io.Writer, d deps) error {
 		return err
 	}
 
+	if o.mode == "project" {
+		name, err := projectName(decl, o.runID, o.runAttempt)
+		if err != nil {
+			return err
+		}
+
+		fmt.Fprintln(out, name)
+
+		return nil
+	}
+
 	if !decl.runPattern().MatchString(o.run) {
 		return xerrors.Wrap(errUsage, "-run が宣言の接頭辞の複製の名前の形に当たりません")
 	}
 
-	inv, err := enumerate(d.aws, decl, o.region)
-	if err != nil {
+	if strings.HasPrefix(o.resident, decl.NamePrefix) {
+		return xerrors.Wrap(errUsage, "-resident が複製の接頭辞で始まります")
+	}
+
+	j := &job{o: o, decl: decl, d: d, r: &report{out: out}}
+
+	steps := map[string]func() error{
+		"apply": j.apply, "present": j.present, "drift": j.drift, "backend-write": j.backendWrite, "e2e": j.e2e,
+		"deny": j.deny, "destroy": j.destroy, "empty-versions": j.emptyVersions, "residue": j.residue,
+	}
+
+	if err := steps[o.mode](); err != nil {
 		return err
 	}
 
-	r := &report{out: out}
-
-	if o.mode == "present" {
-		checkPresent(r, decl, inv, o.run)
-	} else {
-		checkResidue(r, decl, inv, o.run, o.keyID, d.now())
-	}
-
-	return r.result()
+	return j.r.result()
 }
 
 // report は、確認の行を出し、NG の有無を覚えます。出す行は package 概要の公開の面の規則に従う。
@@ -177,8 +306,16 @@ func (r *report) fail(text string, fields ...publicdiag.Field) {
 	r.line("❌ "+text, fields)
 }
 
+// note は、判定でない事項（前提が無いので省いたこと）の固定の文を ⚠️ の行で出します。
+func (r *report) note(text string) {
+	r.line("⚠️ "+text, nil)
+}
+
+// line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます。
 func (r *report) line(text string, fields []publicdiag.Field) {
-	fmt.Fprintln(r.out, text)
+	if text != "" {
+		fmt.Fprintln(r.out, text)
+	}
 
 	if len(fields) == 0 {
 		return
@@ -190,7 +327,7 @@ func (r *report) line(text string, fields []publicdiag.Field) {
 	}
 
 	if masked > 0 {
-		fmt.Fprintf(r.out, "%skind=residue; masked=%d\n", publicdiag.Prefix, masked)
+		fmt.Fprintf(r.out, "%smasked=%d\n", publicdiag.Prefix, masked)
 	}
 }
 
