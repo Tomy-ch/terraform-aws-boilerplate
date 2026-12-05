@@ -144,6 +144,8 @@ scripts/tf-job-lint/                       @Tomy-ch
 .github/workflows/terraform-lock-hold-dev.yaml         @Tomy-ch
 .github/workflows/terraform-lock-hold-stg.yaml         @Tomy-ch
 .github/workflows/terraform-lock-hold-prd.yaml         @Tomy-ch
+.github/workflows/terraform-apply-sandbox.yaml         @Tomy-ch
+.github/workflows/terraform-unlock-sandbox.yaml        @Tomy-ch
 .github/CODEOWNERS                         @Tomy-ch
 usecases/organization-baseline/internal/break-glass/templates/member-break-glass-role.json.tftpl @Tomy-ch
 usecases/organization-baseline/internal/bootstrap-access/templates/member-bootstrap-read-role.json.tftpl @Tomy-ch

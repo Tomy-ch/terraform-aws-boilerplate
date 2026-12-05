@@ -29,5 +29,10 @@
   { "name": "prd-apply-identity", "deploy_from": "deploy-branch", "can_admins_bypass": false },
   { "name": "prd-unlock-identity", "deploy_from": "deploy-branch", "can_admins_bypass": false },
   { "name": "prd-unlock", "deploy_from": "deploy-branch", "can_admins_bypass": false },
+  { "name": "sandbox-plan", "deploy_from": "protected-and-pull-requests", "can_admins_bypass": false },
+  { "name": "sandbox-apply", "deploy_from": "pull-requests", "can_admins_bypass": false },
+  { "name": "sandbox-apply-identity", "deploy_from": "pull-requests", "can_admins_bypass": false },
+  { "name": "sandbox-unlock-identity", "deploy_from": "deploy-env-branches", "can_admins_bypass": false },
+  { "name": "sandbox-unlock", "deploy_from": "deploy-env-branches", "can_admins_bypass": false },
   { "name": "copilot", "deploy_from": "any", "can_admins_bypass": false }
 ]

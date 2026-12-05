@@ -33,6 +33,7 @@ POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD := plan.stateful_protection plan.s3_bucke
 POLICY_NAMESPACES_DEV_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_STG_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_PRD_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_SANDBOX_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 
 # 段の state のファイル。root の名前（$(1)-$(2)）は、decl.json の allow の鍵と同じになる。$(1)=env $(2)=root
 CI_STATE = $(CI_PLAN_DIR)/$(1)-$(2).json
@@ -390,3 +391,17 @@ ci-hold-prd-identity:
 ci-drift-prd-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,plan)
 ci-drift-prd-identity:
 	@$(call CI_DRIFT,prd,identity)
+
+# sandbox は Pull Request の plan と drift と lock を残す入口を持たない（ADR-0601 決定4、ADR-0604 決定8）。apply は
+# デプロイブランチへの昇格の Pull Request の上で走る。
+.PHONY: ci-apply-sandbox-identity ## [CI] sandbox アカウントの identity root を plan し直し、Policy を通った plan を apply する
+ci-apply-sandbox-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_SANDBOX_IDENTITY)
+ci-apply-sandbox-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,apply-identity)
+ci-apply-sandbox-identity: CI_AFTER_POLICY := CI_BOOTSTRAP_CLOSE
+ci-apply-sandbox-identity:
+	@$(call CI_APPLY,sandbox,identity)
+
+.PHONY: ci-unlock-sandbox-identity ## [CI] sandbox アカウントの identity root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-sandbox-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,unlock-identity)
+ci-unlock-sandbox-identity:
+	@$(call CI_UNLOCK,sandbox,identity)
