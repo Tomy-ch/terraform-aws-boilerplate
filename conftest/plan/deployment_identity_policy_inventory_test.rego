@@ -147,7 +147,6 @@ test_violation_env_only_declaration_malformed if {
 		{"": env_only.security},
 		{"security": [1]},
 		{"security": [env_only.security[0], env_only.security[0]]},
-		{"security": [env_only.security[0]], "log-archive": [env_only.security[0]]},
 		{"security": ["module.other.aws_iam_policy.x[0]"]},
 		{"security": [sprintf("%saws_iam_role.x", [g])]},
 		{"security": [sprintf("%saws_iam_policy.governance[0]", [g])]},
@@ -161,7 +160,6 @@ test_violation_env_only_declaration_malformed if {
 	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies", env_messages(valid, object.remove(env_decl(env_only), ["env_only_policies"]), null))
 }
 
-# audit-evidence の policy も env を限ってよい（deployment-identity/ADR-0201 決定17）。
 test_pass_audit_evidence_policy_only_in_its_env if {
 	audit_only := object.union(env_only, {"log-archive": [sprintf("%saws_iam_policy.audit_evidence[0]", [g])]})
 	d := object.union(env_decl(audit_only), {
@@ -179,4 +177,34 @@ test_violation_shared_type_still_required_outside_env if {
 	every env in [null, "log-archive"] {
 		fixture.has(sprintf("[PLAN-CMP-01] deployment_identity.customer_managed_policies の %saws_iam_policy.boundary が、aws_iam_policy として入力にありません", [g]), env_messages(without_ops, env_decl(env_only), env))
 	}
+}
+
+test_pass_integration_boundary_only_in_its_env if {
+	boundary := sprintf("%saws_iam_policy.integration_boundary[0]", [g])
+	d := object.union(env_decl(object.union(env_only, {"sandbox": [boundary]})), {
+		"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.integration_boundary", [g])]),
+		"integration_role": {"boundary": boundary},
+	})
+	count(env_messages(array.concat(valid, [policy("integration_boundary[0]")]), d, "sandbox")) == 0
+	count(env_messages(valid, d, null)) == 0
+	fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"sandbox\"] に限った policy です", [boundary]), env_messages(array.concat(valid, [policy("integration_boundary[0]")]), d, null))
+}
+
+test_violation_integration_boundary_without_declaration if {
+	boundary := sprintf("%saws_iam_policy.integration_boundary[0]", [g])
+	d := object.union(env_decl(object.union(env_only, {"sandbox": [boundary]})), {"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.integration_boundary", [g])])})
+	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, d, null))
+}
+
+test_pass_policy_limited_to_two_envs if {
+	two := {"security": env_only.security, "sandbox": [env_only.security[0]]}
+	count(env_messages(security_rcs, env_decl(two), "security")) == 0
+	count(env_messages(array.concat(valid, [policy("security_tooling[0]")]), env_decl(two), "sandbox")) == 0
+	count(env_messages(valid, env_decl(two), null)) == 0
+}
+
+test_violation_policy_limited_to_two_envs if {
+	two := {"security": env_only.security, "sandbox": [env_only.security[0]]}
+	fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"sandbox\", \"security\"] に限った policy です", [env_only.security[0]]), env_messages(security_rcs, env_decl(two), null))
+	fixture.has(sprintf("[PLAN-CMP-02] env sandbox に限った policy %s（deployment_identity.env_only_policies）が、この instance の入力にありません", [env_only.security[0]]), env_messages(valid, env_decl(two), "sandbox"))
 }

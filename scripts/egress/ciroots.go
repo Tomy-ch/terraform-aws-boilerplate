@@ -76,14 +76,23 @@ func (s *ssot) checkCIRoots(repo string, names []string) (map[string]rootRuns, e
 func ciEntries(entries []cientry.Entry) map[string]ciEntry {
 	targets := make(map[string]ciEntry, len(entries))
 	for _, e := range entries {
-		targets[e.Target] = ciEntry{root: rootPath(e.Env, e.Root), terraform: e.Kind.Terraform}
+		targets[e.Target] = ciEntry{root: rootPath(e), terraform: e.Kind.Terraform}
 	}
 	return targets
 }
 
-// rootPath は env と root の種類から root のディレクトリを返す。配置は ADR-0604 決定5 が決める。
-func rootPath(env string, root cientry.Root) string {
-	return root.Dir(env)
+// replicaFixture は、use case を対象とする入口（検証の入口）が terraform を apply し destroy する検証の fixture の
+// 名前。ci.mk の CI_TEST の apply の -fixture と同じ値で、ADR-0102 決定12 の検証の fixture の置き場の下にある。
+const replicaFixture = "replica"
+
+// rootPath は入口が Terraform を実行するディレクトリを返す。env の root の配置は ADR-0604 決定5 が、use case を対象とする
+// 種別（cientry.Kind.Usecase）の入口では、その use case の検証の fixture（ADR-0102 決定12）の置き場が決める。検証の入口が
+// backend の書き込みを確かめる別の fixture は型を持たず（backend の呼び出しは型を経ない）、root に数えない。
+func rootPath(e cientry.Entry) string {
+	if e.Kind.Usecase() {
+		return path.Join("usecases", e.Usecase, "tests", "integration", replicaFixture)
+	}
+	return e.Root.Dir(e.Env)
 }
 
 // ranRoots は workflow のジョブごとに、そのジョブが CI の入口を通して触れる root を返す。1 つの root を
