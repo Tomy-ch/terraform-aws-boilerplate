@@ -99,7 +99,7 @@ Key Policy の文書が 32768 文字（KMS の `PutKeyPolicy`）を超えると�
 - `plan.kms_key_policy` の Rego のテストが使う委任の文は、`policy.tf` の列挙を手で写したもので、一致は検査しない。この module の出力が `PLAN-KMS-*` を通ることは、`state-backend`・`audit-evidence`・`network-foundation`・`image-registry` の reference の root の plan が確かめる。CloudWatch Logs の文は `audit-evidence` と `network-foundation` が、CloudTrail・Config の文は `audit-evidence` が、ECR の文は `image-registry` が持つ
 - CloudWatch Logs の文は、CloudWatch Logs の文書の例のとおり `kms:Describe*` を暗号化コンテキストの条件と同じ文に置く。KMS の文書は、`kms:EncryptionContext:*` の条件を受ける操作に `DescribeKey` を挙げておらず、それ以外の操作にこの条件を使うと拒否されるとする。この食い違いの下で CloudWatch Logs への配送と読み出しが通ることは、どのテストも見ていない。確かめるのは、Log Group を鍵で暗号化する消費者（`network-foundation`・`audit-evidence`）の sandbox での検証である
 - 実際の AWS では、env の root の定期の drift の検出（`.github/workflows/terraform-drift.yaml`。対象の root は同 workflow の job が決める）が、Key Policy の読み戻しと宣言の差分を issue と通知に残す。差分が出ないことを保証する検査ではない。`via = "s3"` の文で S3 backend が state と lock file を、CI の role が plan と apply の全文を読み書きできることは、それを使う identity root の CI の plan と apply が、拒まれれば落ちることで見る。名指さない object が拒まれることは、どれも見ない
-- 実際の AWS に対して、次はどのテストも確かめていない。sandbox での複製の作成・破棄、残存の検出、期待残存（削除の猶予中の鍵）の照合は、sandbox の workload root の apply の経路（#351）と掃除の CI（#76）が揃うまで行わない
+- 実際の AWS に対して、次はどのテストも確かめていない。sandbox での複製の作成・破棄、残存の検出、期待残存（削除の猶予中の鍵）の照合は、掃除の CI（#76）が揃うまで行わない
   - lockout の安全チェックが、委任の文と、鍵を管理する role の IAM で通ること
   - Key Policy の読み戻しが宣言と一致し、drift の差分が出ないこと（要素1つの Principal の正規化、role の作り直しで principal が一意 ID に置き換わること）
   - 作成直後の role を Principal に置く `PutKeyPolicy` が、IAM の結果整合で落ちないこと
