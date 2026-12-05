@@ -301,9 +301,10 @@ func CheckFirstImport(plan []byte, d Decl) ([]string, error) {
 }
 
 // CheckMemberDelete は、管理アカウントの identity root の plan（JSON）が、メンバーの bootstrap の構成物の resource
-// （名前が <ユースケース>_ で始まる module の下）の削除（置換を含む）と、その module の外への移動（moved block）を1件も
-// 持たないことを確かめる。移した先の名前はこの形に当たらず、後の削除を見逃す。identity root の有無を問わず、立ち上げの中のメンバーも
-// 対象にする。管理アカウント自身の module.<ユースケース> は対象にしない。返す文は件数だけを持つ。
+// （名前が <ユースケース>_ で始まる module の下）の削除（置換を含む）と、別の名前の module（メンバー同士を含む）か
+// module の外への移動（moved block）を1件も持たないことを確かめる。移した先の名前はこの形に当たらず、後の削除を見逃す。
+// identity root の有無を問わず、立ち上げの中のメンバーも対象にする。管理アカウント自身の module.<ユースケース> は
+// 対象にしない。返す文は件数だけを持つ。
 func CheckMemberDelete(plan []byte, d Decl) ([]string, error) {
 	p, err := parsePlan(plan)
 	if err != nil {

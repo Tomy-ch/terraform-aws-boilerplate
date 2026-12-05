@@ -1663,6 +1663,8 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		_, err := ciRunBootstrapClose(load(t, statePath), d, &out)
 		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
 		assert.Equal(t, 1, exitCode(err))
+		assert.Equal(t, "log-archive: 管理アカウントの state のメンバーの構成物 1 件のうち、env/log-archive/identity の import block に無いもの 0 件\n"+
+			"メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n", out.String())
 	})
 
 	t.Run("管理アカウントの plan の JSON を読めなければ読めない", func(t *testing.T) {
