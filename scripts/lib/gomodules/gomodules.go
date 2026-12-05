@@ -80,6 +80,10 @@ func Read(path string) (Download, error) {
 	}
 	var found []actionStep
 	for _, n := range doc.Runs.Steps {
+		// alias の step は key を持たずに見え、key の検査を通り抜けるので、正本の候補にも anchor・alias などを許さない。
+		if n.Kind != yaml.MappingNode || !plain(&n) {
+			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s:%d: step が anchor・alias・merge key・明示の tag・重複した key の無い mapping ではありません", path, n.Line)
+		}
 		var s actionStep
 		if err := n.Decode(&s); err != nil {
 			return Download{}, xerrors.Wrapf(ErrUnreadable, "%s: %v", path, err)

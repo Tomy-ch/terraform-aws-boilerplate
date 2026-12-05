@@ -193,6 +193,21 @@ func TestRead(t *testing.T) {
 		})
 	}
 
+	t.Run("正本の step を alias で書けば、key を読めないので読めない", func(t *testing.T) {
+		t.Parallel()
+		text := "x: &a\n  if: always()\n  shell: bash\n  run: go -C scripts mod download\nruns:\n  steps:\n    - *a\n"
+		_, err := Read(writeAction(t, text))
+		require.ErrorIs(t, err, ErrUnsafe)
+	})
+
+	t.Run("正本の候補でない step も anchor を持てば読めない", func(t *testing.T) {
+		t.Parallel()
+		text := strings.Replace(action, "    - name: Verify Go modules\n", "    - &v\n      name: Verify Go modules\n", 1)
+		require.NotEqual(t, action, text)
+		_, err := Read(writeAction(t, text))
+		require.ErrorIs(t, err, ErrUnsafe)
+	})
+
 	t.Run("正本の step が id を持っても読める", func(t *testing.T) {
 		t.Parallel()
 		_, err := Read(writeAction(t, strings.Replace(action, "    - name: Download Go modules\n", "    - name: Download Go modules\n      id: download\n", 1)))
