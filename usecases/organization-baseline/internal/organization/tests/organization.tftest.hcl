@@ -329,8 +329,19 @@ run "attachments" {
       "protect-log-vault",
       "data-perimeter-prod-resources",
       "ec2-defaults",
+      "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している policy のすべてです。最終の付け先へ広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
+  }
+
+  # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
+  # （organization-baseline/ADR-0101 決定4）。
+  assert {
+    condition = alltrue([
+      for p, policy in aws_organizations_policy.this : contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-staging")
+      if contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-sandboxx")
+    ])
+    error_message = "Sandbox に付く policy が、PolicyStaging に付いていません。"
   }
 
   # 最終の付け先へ広げた policy は、organization-baseline/ADR-0101 決定5〜7 の表の付け先にだけ付く。
@@ -339,7 +350,7 @@ run "attachments" {
       for p, policy in aws_organizations_policy.this :
       p => toset([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p]) if policy.type == "RESOURCE_CONTROL_POLICY"
       } == {
-      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx"])
+      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx", "ou-exam-staging"])
       data-perimeter-prod-principals = toset(["ou-exam-prodprod"])
     }
     error_message = "RCP とその付け先が、organization-baseline/ADR-0101 決定6 の表（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。RCP を足すなら、この表にも足します。"

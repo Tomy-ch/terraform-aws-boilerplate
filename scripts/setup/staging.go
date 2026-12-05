@@ -76,8 +76,11 @@ type stagingStatement struct {
 
 // stagingDecl は、organization-baseline の Terraform から読む、試しが前提にする宣言。
 type stagingDecl struct {
-	// staged は、PolicyStaging に付く policy の key。
+	// staged は、PolicyStaging に付けて試している policy の key。
 	staged []string
+	// mirrored は、最終の付け先へ広げた policy のうち、Sandbox を含むので PolicyStaging にも付けたままにする policy の key
+	// （organization-baseline/ADR-0101 決定4）。試す要求を持たない。
+	mirrored []string
 	// statements は、SCP の文を Sid で引く。
 	statements map[string]stagingStatement
 	// sids は、SCP の key ごとの文の Sid。
@@ -124,13 +127,22 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		return stagingDecl{}, err
 	}
 
+	mirrored, err := readSandboxMirror(policies)
+	if err != nil {
+		return stagingDecl{}, err
+	}
+
+	if both := slices.DeleteFunc(slices.Clone(staged), func(k string) bool { return !slices.Contains(mirrored, k) }); len(both) > 0 {
+		return stagingDecl{}, xerrors.Wrap(errDeclShape, "PolicyStaging で試している policy が、最終の付け先にも広げてあります: "+strings.Join(both, "、"))
+	}
+
 	statements, sids, err := readSCPStatements(policies, ctx)
 	if err != nil {
 		return stagingDecl{}, err
 	}
 
 	return stagingDecl{
-		staged: staged, statements: statements, sids: sids,
+		staged: staged, mirrored: mirrored, statements: statements, sids: sids,
 		breakGlassPath: roles["break_glass_path"], breakGlassRole: roles["break_glass_role_name"],
 		bootstrapReadPath: roles["bootstrap_read_path"], bootstrapReadRole: roles["bootstrap_read_role_name"],
 		vaultPrefix: locals["vault_prefix"],
@@ -187,6 +199,76 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 	}
 
 	return staged, nil
+}
+
+// readSandboxMirror は、locals の final_targets のうち、最終の付け先に Sandbox を含む policy の key を整列して返す。
+// attachments に、final_targets から PolicyStaging へ付ける for 式（key が "<policy>/policy-staging-sandbox"）がただ1つ、
+// merge の引数の直下に在ることも確かめる。
+func readSandboxMirror(body *hclsyntax.Body) ([]string, error) {
+	targets, err := singleLocal(body, "final_targets")
+	if err != nil {
+		return nil, err
+	}
+
+	v, d := targets.Expr.Value(nil)
+	if d.HasErrors() || v.IsNull() || !v.Type().IsObjectType() {
+		return nil, xerrors.Wrap(errDeclShape, "locals の final_targets が、policy から OU の名前の並びへの literal の object ではありません")
+	}
+
+	var mirrored []string
+
+	for k, ous := range v.AsValueMap() {
+		names, err := stringList(ous)
+		if err != nil || len(names) == 0 {
+			return nil, xerrors.Wrap(errDeclShape, "locals の final_targets の "+k+" が、空でない OU の名前の並びではありません")
+		}
+
+		if slices.Contains(names, "Sandbox") {
+			mirrored = append(mirrored, k)
+		}
+	}
+
+	slices.Sort(mirrored)
+
+	attr, err := singleLocal(body, "attachments")
+	if err != nil {
+		return nil, err
+	}
+
+	call, ok := attr.Expr.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "merge" {
+		return nil, xerrors.Wrap(errDeclShape, "locals の attachments が merge の式ではありません")
+	}
+
+	var found []*hclsyntax.ForExpr
+
+	for _, a := range call.Args {
+		if f, ok := a.(*hclsyntax.ForExpr); ok && f.KeyExpr != nil && keyEndsWith(f.KeyExpr, "/policy-staging-sandbox") {
+			found = append(found, f)
+		}
+	}
+
+	if len(found) != 1 {
+		return nil, xerrors.Wrapf(errDeclShape, "locals の attachments の merge の引数に、Sandbox を含む policy を PolicyStaging へ付ける for 式が %d 件", len(found))
+	}
+
+	if !traversesLocal(found[0].CollExpr, "final_targets") {
+		return nil, xerrors.Wrap(errDeclShape, "Sandbox を含む policy を PolicyStaging へ付ける for 式が、local.final_targets を回していません")
+	}
+
+	return mirrored, nil
+}
+
+// traversesLocal は、e が local.<name> そのものであるか。
+func traversesLocal(e hclsyntax.Expression, name string) bool {
+	t, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(t.Traversal) != 2 || t.Traversal.RootName() != "local" {
+		return false
+	}
+
+	attr, ok := t.Traversal[1].(hcl.TraverseAttr)
+
+	return ok && attr.Name == name
 }
 
 func keyEndsWith(e hclsyntax.Expression, suffix string) bool {
@@ -1012,13 +1094,14 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 		}
 	}
 
-	want := make([]string, 0, len(decl.staged))
-	for _, k := range decl.staged {
+	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
+	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
 		want = append(want, o.project+"-"+k)
 	}
 
 	missing, extra := setDiff(want, attached)
-	r.check(len(missing) == 0 && len(extra) == 0, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+" 個と一致する")
+	r.check(len(missing) == 0 && len(extra) == 0, stagingOU+" に直接付く policy（AWS の管理の policy を除く）が、宣言の "+strconv.Itoa(len(want))+
+		" 個（試している "+strconv.Itoa(len(decl.staged))+" 個と、最終の付け先に Sandbox を含む "+strconv.Itoa(len(decl.mirrored))+" 個）と一致する")
 
 	for _, m := range missing {
 		fmt.Fprintf(w, "  付いていない: %s\n", m)
