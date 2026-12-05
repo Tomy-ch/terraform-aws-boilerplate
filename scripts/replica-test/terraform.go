@@ -182,7 +182,7 @@ func (j *job) tfVars() []string {
 	boundary := strings.Replace(j.o.roleARN, ":role/", ":policy/", 1) + "-boundary"
 
 	return []string{
-		"-var=project=" + j.o.run, "-var=region=" + j.o.region, "-var=integration_role_arn=" + j.o.roleARN, "-var=permissions_boundary_arn=" + boundary,
+		"-var=project=" + j.o.run, "-var=integration_role_arn=" + j.o.roleARN, "-var=permissions_boundary_arn=" + boundary,
 	}
 }
 
