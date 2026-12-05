@@ -1,18 +1,19 @@
 // Package main は、実環境テスト（ADR-0401 決定14・16）の複製を、検証の fixture から作り、調べ、消し、残存を期待残存の
 // 宣言と照らす検証の driver（ADR-0702 決定1・26）。1回の起動は1つの目的を持ち、terraform か aws のどちらか一方だけを
 // 起動する（ADR-0702 決定24）。目的の間の順序は make が持ち、前の目的が失敗しても後片付けの目的（destroy・
-// empty-versions・destroy・residue）まで呼ぶ。
+// empty-versions・destroy・residue）まで呼び、最後に verdict を呼ぶ。
 //
 //	replica-test project -decl <宣言> [-run-id <run の ID>] [-run-attempt <run の試行>]
-//	replica-test apply -decl <宣言> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
+//	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
 //	replica-test present -decl <宣言> -region <region> -run <複製の project> -work <作業>
-//	replica-test drift -decl <宣言> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
+//	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
 //	replica-test backend-write -decl <宣言> -run <複製の project> -work <作業> -fixture <backend-write の構成>
 //	replica-test e2e -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test deny -decl <宣言> -region <region> -run <複製の project> -work <作業> -resident <常駐の project>
-//	replica-test destroy -decl <宣言> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
+//	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
 //	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
+//	replica-test verdict -work <作業>
 //
 // project は複製の project（`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。-run-id と -run-attempt を
 // 省くと GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。apply は fixture を作業ディレクトリの local の state で apply し、
@@ -24,7 +25,9 @@
 // そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。project だけは、
 // make が受け取る値として複製の project を出す。終了コードは、0 が期待どおり、1 が期待と違う（余剰・欠け・拒まれる
 // べき要求が通った・差分がある・destroy が期待と違う理由で止まった）、2 が判定できない（引数の誤り、記録が無い、
-// terraform と aws を起動できないか要求が失敗した、読めない応答と宣言）。
+// terraform と aws を起動できないか要求が失敗した、読めない応答と宣言）。project と verdict のほかの入口は、-work を
+// 読めたら終了コードを作業ディレクトリの results/<段>（destroy は destroy-<-expect>）へ書く。verdict はすべての段の
+// 結果を読み、結果の無い段を2と読み、最も悪い値で終える。
 package main
 
 import (
@@ -50,7 +53,7 @@ var (
 	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue -decl <宣言> ...（入口ごとの flag は package の概要）")
+	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|verdict ...（入口ごとの flag は package の概要）")
 	errAWS          = xerrors.New("❌ aws の呼び出しが失敗しました")
 	errNG           = xerrors.New("❌ 期待と合わない結果があります")
 	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
@@ -59,15 +62,16 @@ var (
 // modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
 var modeFlags = map[string][]string{
 	"project":        {"decl", "run-id", "run-attempt"},
-	"apply":          {"decl", "run", "work", "fixture", "lock", "role-arn"},
+	"apply":          {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
 	"present":        {"decl", "region", "run", "work"},
-	"drift":          {"decl", "run", "work", "fixture", "role-arn"},
+	"drift":          {"decl", "region", "run", "work", "fixture", "role-arn"},
 	"backend-write":  {"decl", "run", "work", "fixture"},
 	"e2e":            {"decl", "region", "run", "work"},
 	"deny":           {"decl", "region", "run", "work", "resident"},
-	"destroy":        {"decl", "run", "work", "fixture", "role-arn", "expect"},
+	"destroy":        {"decl", "region", "run", "work", "fixture", "role-arn", "expect"},
 	"empty-versions": {"decl", "region", "run", "work"},
 	"residue":        {"decl", "region", "run", "work"},
+	"verdict":        {"work"},
 }
 
 // awsFunc は aws を起動し、stdout を返します。要求の失敗は *awsError で返す。
@@ -115,11 +119,12 @@ func main() {
 	}))
 }
 
-// execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。
+// execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。段の入口は、
+// 引数を読めたら終了コードを作業ディレクトリへ書き、書けなければ2で終える。
 func execute(args []string, stdout io.Writer, d deps) int {
 	var out bytes.Buffer
 
-	err := run(args, &out, d)
+	o, err := run(args, &out, d)
 	if err != nil {
 		fmt.Fprintln(&out, err)
 
@@ -136,6 +141,14 @@ func execute(args []string, stdout io.Writer, d deps) int {
 		code = 1
 	case err != nil:
 		code = 2
+	}
+
+	if step := o.step(); step != "" {
+		if werr := writeResult(d, o.work, step, code); werr != nil {
+			fmt.Fprintln(&out, werr)
+
+			code = 2
+		}
 	}
 
 	if _, werr := io.WriteString(stdout, out.String()); werr != nil {
@@ -244,48 +257,53 @@ type job struct {
 	r    *report
 }
 
-func run(args []string, out io.Writer, d deps) error {
+// run は、入口を実行します。読めた引数を、引数を読めなければ空の options を返す。
+func run(args []string, out io.Writer, d deps) (options, error) {
 	o, err := parseArgs(args, d.getenv)
 	if err != nil {
-		return err
+		return options{}, err
+	}
+
+	if o.mode == "verdict" {
+		return o, verdict(d, o.work, out)
 	}
 
 	decl, err := readDeclaration(d.readFile, o.decl)
 	if err != nil {
-		return err
+		return o, err
 	}
 
 	if o.mode == "project" {
 		name, err := projectName(decl, o.runID, o.runAttempt)
 		if err != nil {
-			return err
+			return o, err
 		}
 
 		fmt.Fprintln(out, name)
 
-		return nil
+		return o, nil
 	}
 
 	if !decl.runPattern().MatchString(o.run) {
-		return xerrors.Wrap(errUsage, "-run が宣言の接頭辞の複製の名前の形に当たりません")
+		return o, xerrors.Wrap(errUsage, "-run が宣言の接頭辞の複製の名前の形に当たりません")
 	}
 
 	if strings.HasPrefix(o.resident, decl.NamePrefix) {
-		return xerrors.Wrap(errUsage, "-resident が複製の接頭辞で始まります")
+		return o, xerrors.Wrap(errUsage, "-resident が複製の接頭辞で始まります")
 	}
 
 	j := &job{o: o, decl: decl, d: d, r: &report{out: out}}
 
-	steps := map[string]func() error{
+	modes := map[string]func() error{
 		"apply": j.apply, "present": j.present, "drift": j.drift, "backend-write": j.backendWrite, "e2e": j.e2e,
 		"deny": j.deny, "destroy": j.destroy, "empty-versions": j.emptyVersions, "residue": j.residue,
 	}
 
-	if err := steps[o.mode](); err != nil {
-		return err
+	if err := modes[o.mode](); err != nil {
+		return o, err
 	}
 
-	return j.r.result()
+	return o, j.r.result()
 }
 
 // report は、確認の行を出し、NG の有無を覚えます。出す行は package 概要の公開の面の規則に従う。

@@ -20,11 +20,11 @@ const (
 )
 
 var tfVarFlags = []string{
-	"-var=project=" + thisRun, "-var=integration_role_arn=" + roleARN, "-var=permissions_boundary_arn=" + boundaryARN,
+	"-var=project=" + thisRun, "-var=region=" + region, "-var=integration_role_arn=" + roleARN, "-var=permissions_boundary_arn=" + boundaryARN,
 }
 
 func tfOpts(mode string) options {
-	return options{mode: mode, decl: "decl.json", run: thisRun, work: work, fixture: fixture, lock: lockPath, roleARN: roleARN}
+	return options{mode: mode, decl: "decl.json", region: region, run: thisRun, work: work, fixture: fixture, lock: lockPath, roleARN: roleARN}
 }
 
 func withVars(args ...string) []string {
@@ -301,7 +301,7 @@ func Test_job_tfFailed(t *testing.T) {
 func Test_job_tfVars(t *testing.T) {
 	t.Parallel()
 
-	t.Run("project と検証の role と、その名前の boundary を渡す", func(t *testing.T) {
+	t.Run("project と region と検証の role と、その名前の boundary を渡す", func(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, tfVarFlags, newHarness(t, nil).job(t, tfOpts("apply"), &bytes.Buffer{}).tfVars())

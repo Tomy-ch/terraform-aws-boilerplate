@@ -1079,11 +1079,12 @@ locals {
       Resource  = local.replica_bucket_arns
       Condition = { StringEquals = { "s3:x-amz-bucket-namespace" = "account-regional" } }
     },
-    # s3:TagResource は tag を伴う CreateBucket が、s3:PutLifecycleConfiguration は DeleteBucketLifecycle も要する。
+    # s3:TagResource は tag を伴う CreateBucket が、s3:PutLifecycleConfiguration は DeleteBucketLifecycle も、
+    # s3:ListBucketMultipartUploads は検証の driver が Bucket を空にする前の途中の upload の列挙が要する。
     {
       Sid      = "ManageReplicaBuckets"
       Effect   = "Allow"
-      Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
+      Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
       Resource = local.replica_bucket_arns
     },
     {
@@ -1106,11 +1107,12 @@ locals {
         BoolIfExists         = { "kms:MultiRegion" = "false" }
       }
     },
-    # kms:TagResource は tag を伴う CreateKey が要する。常駐の鍵は DenyResidentKeyChange が守る。
+    # kms:TagResource は tag を伴う CreateKey が、kms:UntagResource は検証の driver の否定の確認の対照が要する。常駐の鍵は
+    # DenyResidentKeyChange が守る。
     {
       Sid      = "ManageReplicaKeys"
       Effect   = "Allow"
-      Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"]
+      Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
       Resource = local.replica_key_arn
     },
     {

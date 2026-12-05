@@ -89,7 +89,7 @@ run "integration_role_in_sandbox" {
         {
           Sid      = "ManageReplicaBuckets"
           Effect   = "Allow"
-          Action   = ["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:GetAccelerateConfiguration", "s3:GetBucketAcl", "s3:GetBucketCORS", "s3:GetBucketLogging", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketOwnershipControls", "s3:GetBucketPolicy", "s3:GetBucketPublicAccessBlock", "s3:GetBucketRequestPayment", "s3:GetBucketTagging", "s3:GetBucketVersioning", "s3:GetBucketWebsite", "s3:GetEncryptionConfiguration", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration", "s3:ListBucket", "s3:ListBucketVersions", "s3:ListTagsForResource", "s3:PutBucketOwnershipControls", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock", "s3:PutBucketTagging", "s3:PutBucketVersioning", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration", "s3:TagResource"]
+          Action   = ["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:GetAccelerateConfiguration", "s3:GetBucketAcl", "s3:GetBucketCORS", "s3:GetBucketLogging", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketOwnershipControls", "s3:GetBucketPolicy", "s3:GetBucketPublicAccessBlock", "s3:GetBucketRequestPayment", "s3:GetBucketTagging", "s3:GetBucketVersioning", "s3:GetBucketWebsite", "s3:GetEncryptionConfiguration", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:ListTagsForResource", "s3:PutBucketOwnershipControls", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock", "s3:PutBucketTagging", "s3:PutBucketVersioning", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration", "s3:TagResource"]
           Resource = ["arn:aws:s3:::itsb*-sandbox-tfstate-111111111111-ap-northeast-1-an", "arn:aws:s3:::itsb*-sandbox-tfplan-111111111111-ap-northeast-1-an", "arn:aws:s3:::itsb*-sandbox-tfapply-111111111111-ap-northeast-1-an"]
         },
         {
@@ -114,7 +114,7 @@ run "integration_role_in_sandbox" {
         {
           Sid      = "ManageReplicaKeys"
           Effect   = "Allow"
-          Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"]
+          Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
           Resource = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
         },
         {
@@ -172,10 +172,24 @@ run "integration_role_in_sandbox" {
   assert {
     condition = alltrue(flatten([
       for st in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : [
-        for a in flatten([st.Action]) : !contains(["iam:passrole", "iam:putrolepolicy", "iam:attachrolepolicy", "iam:putrolepermissionsboundary", "iam:deleterolepermissionsboundary", "kms:updatealias", "kms:untagresource", "kms:decrypt", "kms:generatedatakey"], lower(a))
+        for a in flatten([st.Action]) : !contains(["iam:passrole", "iam:putrolepolicy", "iam:attachrolepolicy", "iam:putrolepermissionsboundary", "iam:deleterolepermissionsboundary", "kms:updatealias", "kms:decrypt", "kms:generatedatakey"], lower(a))
       ] if st.Effect == "Allow"
     ]))
-    error_message = "検証の role が、role への権限の付与・boundary の付け外し・PassRole・alias の付け替え・tag の削除・暗号操作のどれかを許しています。"
+    error_message = "検証の role が、role への権限の付与・boundary の付け外し・PassRole・alias の付け替え・暗号操作のどれかを許しています。"
+  }
+
+  # 検証の driver が複製へ送る aws の要求（scripts/replica-test/probe.go と residue.go の argv）の Action。常駐への否定の
+  # 確かめの要求（get-bucket-tagging・get-role・常駐の鍵への untag-resource）は Deny が拒むので、ここに入れない。
+  assert {
+    condition = alltrue([
+      for a in [
+        "s3:PutObject", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucketVersions", "s3:ListBucketMultipartUploads",
+        "s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ListAllMyBuckets",
+        "kms:DescribeKey", "kms:ListResourceTags", "kms:ListKeys", "kms:ListAliases", "kms:UntagResource",
+        "iam:ListRoles",
+      ] : anytrue([for st in jsondecode(aws_iam_role_policy.this["integration"].policy).Statement : contains(flatten([st.Action]), a) if st.Effect == "Allow"])
+    ])
+    error_message = "検証の role の Allow が、検証の driver が複製へ送る要求の Action のどれかを持っていません。"
   }
 
   # S3・IAM と D2 の Deny は条件なし、D1 は kms:ResourceAliases の条件だけ。
