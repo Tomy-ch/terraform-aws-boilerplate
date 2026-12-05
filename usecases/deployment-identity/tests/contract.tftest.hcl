@@ -115,6 +115,37 @@ run "identity_center_wiring" {
   }
 }
 
+run "ec2_report_wiring" {
+  command = apply
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.github_oidc.role_policies["apply"]).Statement : s.Resource if s.Sid == "DenyEc2ReportChange"]) == ["arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report", "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an", "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an/*"]
+    error_message = "ec2_report が内部の module の apply の role の Deny へ渡っていません。"
+  }
+
+  assert {
+    condition     = output.ec2_report_manage_role_arn == "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity" && output.ec2_report_manage_role_arn == output.apply_identity_role_arn
+    error_message = "ec2_report_manage_role_arn が、apply-identity の role の ARN を返していません。"
+  }
+}
+
+run "ec2_report_manage_role_arn_null_without_input" {
+  command = plan
+
+  assert {
+    condition     = output.ec2_report_manage_role_arn == null
+    error_message = "ec2_report が null なのに、ec2_report_manage_role_arn が null ではありません。"
+  }
+}
+
 run "identity_center_read_policy_null_without_instance" {
   command = plan
 

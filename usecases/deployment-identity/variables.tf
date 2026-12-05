@@ -140,6 +140,25 @@ variable "identity_center_instance_arn" {
   }
 }
 
+variable "ec2_report" {
+  description = "EC2 の account status report の Bucket と role の ARN と、鍵の alias の名前（`organization-baseline` の `ec2_report`）。管理アカウント（`admin`）でだけ渡す。`null` なら report の権限を置かない。渡すと、apply-identity の role に Bucket と role の作成と設定を、plan と apply-identity の role にその読み取りを許し、apply の role と permissions boundary に Bucket・object・role へのすべての Action を拒ませる。"
+  type = object({
+    bucket_arn     = string
+    role_arn       = string
+    key_alias_name = string
+  })
+  default = null
+
+  validation {
+    condition = var.ec2_report == null || (
+      can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", try(var.ec2_report.bucket_arn, "")))
+      && can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", try(var.ec2_report.role_arn, "")))
+      && can(regex("^alias/[A-Za-z0-9/_-]+$", try(var.ec2_report.key_alias_name, "")))
+    )
+    error_message = "ec2_report は、S3 Bucket の ARN（arn:<partition>:s3:::<bucket>）、wildcard を含まない IAM role の ARN、alias/ で始まる鍵の alias の名前にしてください。"
+  }
+}
+
 variable "identity_center_member_account_ids" {
   description = "メンバーアカウントの env から ID への対応（`organization-baseline` の `account_ids`）。`identity_center_instance_arn` を渡すときだけ空でない値を渡せる。Identity Center の割当の Resource を、管理アカウントとこのアカウントに限る。"
   type        = map(string)

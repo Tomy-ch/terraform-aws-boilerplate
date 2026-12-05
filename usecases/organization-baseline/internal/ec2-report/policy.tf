@@ -1,0 +1,41 @@
+# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370,4bc4dd4c-7d8d-405e-a0fb-57fa4c31b4d9
+# e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持つ（docs/v1.0-plan/scope.md 第7節）。撤回: KICS がファイルの外の宣言を数えるようになったとき。
+# 4bc4dd4c（HTTP の要求を受ける）: Resource を local の Bucket の ARN で組むので KICS が TLS の Deny を読めない。TLS の Deny は Unit Test（tests/policy.tftest.hcl）が文書の完全一致で固定する。撤回: KICS が local で組んだ Resource を読めるようになったとき。
+
+# Deny だけを持つ。書き込みの許可は role の identity policy が持つ（organization-baseline/ADR-0102 決定1）。
+resource "aws_s3_bucket_policy" "this" {
+  # 名前で指し、作成の plan でも指す先が決まる。
+  bucket = aws_s3_bucket.this.bucket
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DenyInsecureTransport"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [local.bucket_arn, "${local.bucket_arn}/*"]
+        Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      },
+      {
+        Sid       = "DenyObjectWriteByOthers"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:ReplicateObject"]
+        Resource  = "${local.bucket_arn}/*"
+        Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arn } }
+      },
+      {
+        Sid       = "DenyObjectDeletion"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ReplicateDelete"]
+        Resource  = "${local.bucket_arn}/*"
+      },
+    ]
+  })
+
+  # 同じ Bucket への PutBucketPolicy と PutPublicAccessBlock の並行は OperationAborted で落ちうる。
+  depends_on = [aws_s3_bucket_public_access_block.this, aws_s3_bucket_ownership_controls.this]
+}

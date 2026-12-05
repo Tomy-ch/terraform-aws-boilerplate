@@ -1,0 +1,66 @@
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+  mock_resource "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000" }
+  }
+}
+
+variables {
+  project         = "tabp"
+  manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+}
+
+# Bucket Policy は Deny だけを持ち、書き込みの許可は role の identity policy が持つ（organization-baseline/ADR-0102 決定1）。
+# 文書は名前から組むので plan で決まる。
+run "bucket_policy" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid       = "DenyInsecureTransport"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:*"
+          Resource = [
+            "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an",
+            "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*",
+          ]
+          Condition = { Bool = { "aws:SecureTransport" = "false" } }
+        },
+        {
+          Sid       = "DenyObjectWriteByOthers"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:PutObject", "s3:ReplicateObject"]
+          Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
+          Condition = { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report" } }
+        },
+        {
+          Sid       = "DenyObjectDeletion"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ReplicateDelete"]
+          Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
+        },
+      ]
+    }
+    error_message = "Bucket Policy が、TLS の要求・report の role の外の書き込み・削除を拒む3つの Deny だけになっていません。"
+  }
+
+  # 指す先の名前が plan で決まり、作成の plan でも resource_policy_exclusive が読める。
+  assert {
+    condition     = aws_s3_bucket_policy.this.bucket == "tabp-ec2-report-111111111111-ap-northeast-1-an"
+    error_message = "Bucket Policy が、この module の Bucket を名前で指していません。"
+  }
+}

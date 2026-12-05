@@ -643,7 +643,7 @@ run "policies" {
         Action   = "iam:AttachRolePolicy"
         Resource = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
         Condition = {
-          ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"] }
+          ArnEquals = { "iam:PolicyARN" = ["arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read", "arn:aws:iam::123456789012:policy/tabp-admin-ci-governance-read-2", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3", "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-4"] }
         }
       },
       {
@@ -1880,6 +1880,12 @@ run "policy_length" {
       format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", 3),
       format("arn:aws-us-gov:iam::123456789012:role/break-glass/r%063d", 4),
     ]
+    # report の Bucket の名前は63文字、role と alias は project が13文字のときの名前（organization-baseline の internal/ec2-report）。
+    ec2_report = {
+      bucket_arn     = format("arn:aws-us-gov:s3:::%063d", 4)
+      role_arn       = "arn:aws-us-gov:iam::123456789012:role/ec2-report/abcdefghijklm-ec2-report"
+      key_alias_name = "alias/abcdefghijklm-ec2-report"
+    }
   }
 
   override_data {
@@ -1986,17 +1992,17 @@ run "policy_length" {
 
   assert {
     condition     = alltrue([for p in values(aws_iam_policy.boundary) : length(p.policy) <= 6144])
-    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : k if length(p.policy) > 6144])}"
+    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : "${k}=${length(p.policy)}" if length(p.policy) > 6144])}"
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1 && length(aws_iam_policy.governance_read) == 1 && length(aws_iam_policy.governance_read_2) == 1 && length(aws_iam_policy.governance_3) == 1
+    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1 && length(aws_iam_policy.governance_read) == 1 && length(aws_iam_policy.governance_read_2) == 1 && length(aws_iam_policy.governance_3) == 1 && length(aws_iam_policy.governance_4) == 1
     error_message = "admin の統制とメンバーの role と統制の読み取りの2つと Identity Center の customer managed policy の数が、それぞれ1つではありません。測る policy を見直してください。"
   }
 
   assert {
-    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_3) : length(p.policy) <= 6144])
-    error_message = "統制かメンバーの role か統制の読み取りの2つか Identity Center の customer managed policy が 6,144 文字を超えています。"
+    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : length(p.policy) <= 6144])
+    error_message = "統制かメンバーの role か統制の読み取りの2つか Identity Center の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -2006,6 +2012,7 @@ run "policy_length" {
         governance_2          = aws_iam_policy.governance_2
         governance_read       = aws_iam_policy.governance_read
         governance_3          = aws_iam_policy.governance_3
+        governance_4          = aws_iam_policy.governance_4
         governance_read_2     = aws_iam_policy.governance_read_2
         members               = aws_iam_policy.members
         manage                = [aws_iam_policy.manage]
@@ -2134,7 +2141,7 @@ run "policy_length_outside_admin" {
 
   assert {
     condition     = alltrue([for p in values(aws_iam_policy.boundary) : length(p.policy) <= 6144])
-    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : k if length(p.policy) > 6144])}"
+    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : "${k}=${length(p.policy)}" if length(p.policy) > 6144])}"
   }
 
   assert {
@@ -2144,6 +2151,7 @@ run "policy_length_outside_admin" {
         governance_2          = aws_iam_policy.governance_2
         governance_read       = aws_iam_policy.governance_read
         governance_3          = aws_iam_policy.governance_3
+        governance_4          = aws_iam_policy.governance_4
         governance_read_2     = aws_iam_policy.governance_read_2
         members               = aws_iam_policy.members
         manage                = [aws_iam_policy.manage]
@@ -2189,6 +2197,12 @@ run "policy_length_aws" {
       format("arn:aws:iam::123456789012:group/break-glass/%0128d", 3),
       format("arn:aws:iam::123456789012:role/break-glass/r%063d", 4),
     ]
+    # report の Bucket の名前は63文字、role と alias は project が13文字のときの名前（organization-baseline の internal/ec2-report）。
+    ec2_report = {
+      bucket_arn     = format("arn:aws:s3:::%063d", 4)
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/abcdefghijklm-ec2-report"
+      key_alias_name = "alias/abcdefghijklm-ec2-report"
+    }
   }
 
   override_data {
@@ -2294,17 +2308,17 @@ run "policy_length_aws" {
 
   assert {
     condition     = alltrue([for p in values(aws_iam_policy.boundary) : length(p.policy) <= 6144])
-    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : k if length(p.policy) > 6144])}"
+    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : "${k}=${length(p.policy)}" if length(p.policy) > 6144])}"
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1 && length(aws_iam_policy.governance_read) == 1 && length(aws_iam_policy.governance_read_2) == 1 && length(aws_iam_policy.governance_3) == 1
+    condition     = length(aws_iam_policy.governance) == 1 && length(aws_iam_policy.members) == 1 && length(aws_iam_policy.governance_read) == 1 && length(aws_iam_policy.governance_read_2) == 1 && length(aws_iam_policy.governance_3) == 1 && length(aws_iam_policy.governance_4) == 1
     error_message = "admin の統制とメンバーの role と統制の読み取りの2つと Identity Center の customer managed policy の数が、それぞれ1つではありません。測る policy を見直してください。"
   }
 
   assert {
-    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_3) : length(p.policy) <= 6144])
-    error_message = "統制かメンバーの role か統制の読み取りの2つか Identity Center の customer managed policy が 6,144 文字を超えています。"
+    condition     = alltrue([for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : length(p.policy) <= 6144])
+    error_message = "統制かメンバーの role か統制の読み取りの2つか Identity Center の customer managed policy が 6,144 文字を超えています: ${join(", ", [for p in concat(aws_iam_policy.governance, aws_iam_policy.members, aws_iam_policy.governance_read, aws_iam_policy.governance_read_2, aws_iam_policy.governance_3, aws_iam_policy.governance_4) : "${p.name}=${length(p.policy)}"])}"
   }
 
   assert {
@@ -2336,6 +2350,7 @@ run "policy_length_aws" {
         governance_2          = aws_iam_policy.governance_2
         governance_read       = aws_iam_policy.governance_read
         governance_3          = aws_iam_policy.governance_3
+        governance_4          = aws_iam_policy.governance_4
         governance_read_2     = aws_iam_policy.governance_read_2
         members               = aws_iam_policy.members
         manage                = [aws_iam_policy.manage]
@@ -2473,7 +2488,7 @@ run "policy_length_outside_admin_aws" {
 
   assert {
     condition     = alltrue([for p in values(aws_iam_policy.boundary) : length(p.policy) <= 6144])
-    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : k if length(p.policy) > 6144])}"
+    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : "${k}=${length(p.policy)}" if length(p.policy) > 6144])}"
   }
 
   assert {
@@ -2497,6 +2512,7 @@ run "policy_length_outside_admin_aws" {
         governance_2          = aws_iam_policy.governance_2
         governance_read       = aws_iam_policy.governance_read
         governance_3          = aws_iam_policy.governance_3
+        governance_4          = aws_iam_policy.governance_4
         governance_read_2     = aws_iam_policy.governance_read_2
         members               = aws_iam_policy.members
         manage                = [aws_iam_policy.manage]
@@ -2635,7 +2651,7 @@ run "policy_length_security" {
 
   assert {
     condition     = alltrue([for p in values(aws_iam_policy.boundary) : length(p.policy) <= 6144])
-    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : k if length(p.policy) > 6144])}"
+    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : "${k}=${length(p.policy)}" if length(p.policy) > 6144])}"
   }
 
   assert {
@@ -2645,6 +2661,7 @@ run "policy_length_security" {
         governance_2          = aws_iam_policy.governance_2
         governance_read       = aws_iam_policy.governance_read
         governance_3          = aws_iam_policy.governance_3
+        governance_4          = aws_iam_policy.governance_4
         governance_read_2     = aws_iam_policy.governance_read_2
         members               = aws_iam_policy.members
         manage                = [aws_iam_policy.manage]
@@ -2772,7 +2789,7 @@ run "policy_length_security_aws" {
 
   assert {
     condition     = alltrue([for p in values(aws_iam_policy.boundary) : length(p.policy) <= 6144])
-    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : k if length(p.policy) > 6144])}"
+    error_message = "boundary が 6,144 文字を超えています: ${join(", ", [for k, p in aws_iam_policy.boundary : "${k}=${length(p.policy)}" if length(p.policy) > 6144])}"
   }
 
   assert {
@@ -2796,6 +2813,7 @@ run "policy_length_security_aws" {
         governance_2          = aws_iam_policy.governance_2
         governance_read       = aws_iam_policy.governance_read
         governance_3          = aws_iam_policy.governance_3
+        governance_4          = aws_iam_policy.governance_4
         governance_read_2     = aws_iam_policy.governance_read_2
         members               = aws_iam_policy.members
         manage                = [aws_iam_policy.manage]
@@ -4096,7 +4114,7 @@ run "governance_follows_data_sources" {
   }
 
   assert {
-    condition     = one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyIdentityPolicies"]) == { ArnEquals = { "iam:PolicyARN" = ["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-3"] } }
+    condition     = one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyIdentityPolicies"]) == { ArnEquals = { "iam:PolicyARN" = ["arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-manage", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-members", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-governance-read-2", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-3", "arn:aws-us-gov:iam::210987654321:policy/t4bp-admin-ci-apply-identity-governance-4"] } }
     error_message = "apply-identity が自分の role に付けてよい policy の ARN が、partition・アカウント・name_prefix から組んだ manage と統制とメンバーの role の policy と統制の読み取りの2つの policy と governance-3 の policy になっていません。"
   }
 
@@ -4829,6 +4847,7 @@ run "identity_center_absent_outside_admin" {
         ) : [
         !strcontains(p, "sso:ListInstances"),
         !strcontains(p, "-ci-apply-identity-governance-3"),
+        !strcontains(p, "-ci-apply-identity-governance-4"),
         !strcontains(p, "DenyIdentityCenterPrincipalsChange"),
         !strcontains(p, "identity-center-principals"),
         !strcontains(p, "-ci-governance-read-2"),
@@ -4840,7 +4859,168 @@ run "identity_center_absent_outside_admin" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.governance) + length(aws_iam_policy.governance_2) + length(aws_iam_policy.governance_read) + length(aws_iam_policy.governance_read_2) + length(aws_iam_policy.governance_3) + length(aws_iam_policy.members) == 0 && length(aws_iam_role_policy.this) > 0 && length(aws_iam_policy.boundary) > 0
+    condition     = length(aws_iam_policy.governance) + length(aws_iam_policy.governance_2) + length(aws_iam_policy.governance_read) + length(aws_iam_policy.governance_read_2) + length(aws_iam_policy.governance_3) + length(aws_iam_policy.governance_4) + length(aws_iam_policy.members) == 0 && length(aws_iam_role_policy.this) > 0 && length(aws_iam_policy.boundary) > 0
     error_message = "管理アカウントの外に統制の policy があるか、上の検査が見る policy が無くなっています。"
   }
+}
+
+# EC2 の account status report の Bucket と role（organization-baseline/ADR-0102。deployment-identity/ADR-0201 決定3-5）。
+run "ec2_report_in_admin" {
+  command = apply
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.governance_4[0].policy).Statement == [
+      { Sid = "CreateEc2ReportBucket", Effect = "Allow", Action = "s3:CreateBucket", Resource = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an" },
+      {
+        Sid    = "ManageEc2ReportBucket"
+        Effect = "Allow"
+        Action = [
+          "s3:DeleteBucketPolicy",
+          "s3:PutBucketOwnershipControls",
+          "s3:PutBucketPolicy",
+          "s3:PutBucketPublicAccessBlock",
+          "s3:PutBucketVersioning",
+          "s3:PutEncryptionConfiguration",
+          "s3:PutLifecycleConfiguration",
+        ]
+        Resource = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      },
+      {
+        Sid    = "ManageEc2ReportRole"
+        Effect = "Allow"
+        Action = [
+          "iam:CreateRole",
+          "iam:DeleteRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:PutRolePolicy",
+          "iam:UpdateAssumeRolePolicy",
+          "iam:UpdateRole",
+          "iam:UpdateRoleDescription",
+        ]
+        Resource = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      },
+    ]
+    error_message = "統制の4つ目の policy が、report の Bucket の作成と設定と role の作成と設定の文だけになっていません。削除は与えません。"
+  }
+
+  assert {
+    condition = (
+      contains(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-4")
+      && aws_iam_role_policy_attachment.governance_4[0].role == aws_iam_role.apply_identity.name
+      && aws_iam_policy.governance_4[0].name == "tabp-admin-ci-apply-identity-governance-4"
+    )
+    error_message = "統制の4つ目の policy が apply-identity の role に付いていないか、排他の一覧に載っていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.governance_read[0].policy).Statement : s if startswith(s.Sid, "ReadEc2Report")] == [
+      {
+        Sid      = "ReadEc2ReportBucket"
+        Effect   = "Allow"
+        Action   = concat(["s3:ListBucket"], local.bucket_read_actions)
+        Resource = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      },
+      {
+        Sid      = "ReadEc2ReportRole"
+        Effect   = "Allow"
+        Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:ListRoleTags"]
+        Resource = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      },
+    ]
+    error_message = "統制の読み取りの policy が、report の Bucket と role の読み取りの文を持っていません。"
+  }
+
+  # apply の role と boundary に同じ文で置き、bootstrap の Deny の最後に並べる（deployment-identity/ADR-0201 決定5）。
+  assert {
+    condition = [
+      for p in [aws_iam_role_policy.this["apply"].policy, aws_iam_policy.boundary["ops-notification"].policy] :
+      [for s in jsondecode(p).Statement : s if startswith(s.Sid, "DenyEc2Report")]
+      ] == [for i in range(2) : [
+        {
+          Sid      = "DenyEc2ReportChange"
+          Effect   = "Deny"
+          Action   = "*"
+          Resource = ["arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report", "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an", "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an/*"]
+        },
+    ]]
+    error_message = "管理アカウントの apply の role と boundary に、report の role・Bucket・object のすべての Action を拒む文がありません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : s.Sid if s.Effect == "Deny"][12] == "DenyEc2ReportChange" && length([for s in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : s if s.Effect == "Deny"]) == 13
+    error_message = "boundary の Deny の文が、report の文を最後に足した13文になっていません。"
+  }
+
+  assert {
+    condition     = output.ec2_report_manage_role_arn == "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
+    error_message = "ec2_report_manage_role_arn が apply-identity の role の ARN を返していません。"
+  }
+}
+
+run "ec2_report_absent_without_input" {
+  command = apply
+
+  assert {
+    condition = alltrue([
+      for p in concat(
+        [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy],
+        [for b in values(aws_iam_policy.boundary) : b.policy],
+        [for g in concat(aws_iam_policy.governance, aws_iam_policy.governance_read) : g.policy],
+      ) : !strcontains(p, "Ec2Report") && !strcontains(p, "ec2-report")
+    ])
+    error_message = "ec2_report を渡さないのに、report の Bucket・role・鍵の権限か Deny があります。"
+  }
+
+  assert {
+    condition     = output.ec2_report_manage_role_arn == null && length(aws_iam_policy.governance_4) == 0
+    error_message = "ec2_report を渡さないのに、ec2_report_manage_role_arn が null ではないか、統制の4つ目の policy があります。"
+  }
+
+  # 入力を後から渡す変更が、inline policy を書き換えずに policy を作って付けられる（決定7）。
+  assert {
+    condition     = strcontains(aws_iam_role_policy.apply_identity.policy, "tabp-admin-ci-apply-identity-governance-4")
+    error_message = "管理アカウントの apply-identity の付与の条件に、統制の4つ目の policy が入力によらず載っていません。"
+  }
+}
+
+run "rejects_ec2_report_outside_admin" {
+  command = plan
+
+  variables {
+    name_prefix                  = "tabp-dev"
+    env                          = "dev"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "rejects_ec2_report_in_other_account" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::210987654321:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
 }

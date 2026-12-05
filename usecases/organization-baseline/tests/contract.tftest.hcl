@@ -50,6 +50,7 @@ variables {
   apply_output_bucket_arn         = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
   state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
   identity_center_manage_role_arn = "arn:aws:iam::444444444444:role/tabp-admin-ci-apply-identity"
+  ec2_report_manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
 }
 
 override_data {
@@ -136,7 +137,33 @@ run "outputs" {
     condition     = output.identity_center_instance_arn == null
     error_message = "identity_center が null のとき、identity_center_instance_arn は null です。"
   }
+
+  assert {
+    condition = output.ec2_report == {
+      bucket_name    = "tabp-ec2-report-111111111111-ap-northeast-1-an"
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+    error_message = "ec2_report が、report の Bucket の名前と ARN・role の ARN・鍵の alias を返していません。"
+  }
+
+  assert {
+    condition     = module.ec2_report.bucket_name == output.ec2_report.bucket_name && module.ec2_report.role_arn == output.ec2_report.role_arn
+    error_message = "ec2_report が、internal/ec2-report の出力を返していません。"
+  }
 }
+
+# identity_center の有無によらず、report の構成物を作る（organization-baseline/ADR-0102）。
+run "ec2_report_without_identity_center" {
+  command = plan
+
+  assert {
+    condition     = var.identity_center == null && output.ec2_report.role_arn == "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"
+    error_message = "identity_center が null のときも、report の role を作っていません。"
+  }
+}
+
 
 run "identity_center_outputs" {
   command = apply

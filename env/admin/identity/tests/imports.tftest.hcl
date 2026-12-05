@@ -207,6 +207,12 @@ run "without_identity_center" {
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null
+      ec2_report = {
+        bucket_name    = "tabp-ec2-report-123456789012-ap-northeast-1-an"
+        bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+        role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+        key_alias_name = "alias/tabp-ec2-report"
+      }
     }
   }
 

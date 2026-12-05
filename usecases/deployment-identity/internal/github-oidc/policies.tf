@@ -219,8 +219,12 @@ locals {
   governance_3_policy_name = "${var.name_prefix}-ci-apply-identity-governance-3"
   governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_3_policy_name}"] : a if local.management]
 
+  # EC2 の account status report の Bucket と role の作成と設定（決定3・7。organization-baseline/ADR-0102）。
+  governance_4_policy_name = "${var.name_prefix}-ci-apply-identity-governance-4"
+  governance_4_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_4_policy_name}"] : a if local.management]
+
   managed_policy_arns = {
-    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
+    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
     apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns)
     plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
@@ -784,6 +788,42 @@ locals {
     apply_identity = [for s in [{ Sid = "AssumeBootstrapAccessRoles", Effect = "Allow", Action = "sts:AssumeRole", Resource = local.bootstrap_assume_arns.apply_identity }] : s if local.management && length(local.bootstrap_account_ids) > 0]
   }
 
+  # EC2 の account status report の Bucket と role（organization-baseline/ADR-0102。deployment-identity/ADR-0201 決定3）。
+  ec2_report       = local.management && var.ec2_report != null
+  ec2_report_input = coalesce(var.ec2_report, { bucket_arn = "-", role_arn = "-", key_alias_name = "-" })
+  ec2_report_read_statements = [for s in [
+    { Sid = "ReadEc2ReportBucket", Effect = "Allow", Action = concat(["s3:ListBucket"], local.bucket_read_actions), Resource = local.ec2_report_input.bucket_arn },
+    {
+      Sid      = "ReadEc2ReportRole"
+      Effect   = "Allow"
+      Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:ListRoleTags"]
+      Resource = local.ec2_report_input.role_arn
+    },
+  ] : s if local.ec2_report]
+  # Bucket・role の削除は与えない（deployment-identity/ADR-0201 決定3）。
+  ec2_report_manage_statements = [for s in [
+    { Sid = "CreateEc2ReportBucket", Effect = "Allow", Action = "s3:CreateBucket", Resource = local.ec2_report_input.bucket_arn },
+    { Sid = "ManageEc2ReportBucket", Effect = "Allow", Action = concat(local.bucket_configure_actions, ["s3:PutLifecycleConfiguration"]), Resource = local.ec2_report_input.bucket_arn },
+    {
+      Sid    = "ManageEc2ReportRole"
+      Effect = "Allow"
+      Action = [
+        "iam:CreateRole",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+      ]
+      Resource = local.ec2_report_input.role_arn
+    },
+  ] : s if local.ec2_report]
+  # deployment-identity/ADR-0201 決定5。
+  ec2_report_deny_statements = [for s in [
+    { Sid = "DenyEc2ReportChange", Effect = "Deny", Action = "*", Resource = [local.ec2_report_input.role_arn, local.ec2_report_input.bucket_arn, "${local.ec2_report_input.bucket_arn}/*"] },
+  ] : s if local.ec2_report]
+
   governance_wildcard_write_actions = [
     "iam:DeleteAccountPasswordPolicy",
     "iam:DisableOrganizationsRootCredentialsManagement",
@@ -1023,7 +1063,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply_identity
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.apply_identity_policy_arns, local.shared_read_policy_arns, local.governance_3_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.apply_identity_policy_arns, local.shared_read_policy_arns, local.governance_3_policy_arns, local.governance_4_policy_arns) } }
     },
   ]
 
@@ -1132,7 +1172,7 @@ locals {
         Action   = "*"
         Resource = ["${local.iam_arn_prefix}:role/aws-reserved/sso.amazonaws.com/*", "${local.iam_arn_prefix}:saml-provider/AWSSSO_*"]
       },
-  ] : s if local.management])
+  ] : s if local.management], local.ec2_report_deny_statements)
 
   statements = {
     plan = concat(
@@ -1245,6 +1285,15 @@ resource "aws_iam_role_policy" "apply_identity" {
         (var.identity_center_instance_arn == null || startswith(local.identity_center_instance_arn, "arn:${data.aws_partition.current.partition}:sso:::instance/"))
       )
       error_message = "identity_center_instance_arn は管理アカウント（env が admin）でだけ、role と同じ partition のインスタンスの ARN を渡してください。identity_center_member_account_ids は identity_center_instance_arn を渡すときだけ空でない値にできます。"
+    }
+
+    # report の構成物は管理アカウントの identity root だけが持つ（organization-baseline/ADR-0102）。
+    precondition {
+      condition = var.ec2_report == null || (local.management && alltrue([
+        startswith(try(var.ec2_report.role_arn, ""), "${local.iam_arn_prefix}:role/"),
+        startswith(try(var.ec2_report.bucket_arn, ""), "arn:${data.aws_partition.current.partition}:s3:::"),
+      ]))
+      error_message = "ec2_report は管理アカウント（env が admin）でだけ、role と同じ partition・アカウントの role の ARN と Bucket の ARN で渡してください。"
     }
 
     # 管理アカウントでは種類ごとの文の Resource になる。空の Resource は IAM が拒む。

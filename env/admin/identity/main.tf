@@ -42,6 +42,12 @@ module "deployment_identity" {
   }
 
   log_archive_account_id = lookup(module.organization_baseline.account_ids, "log-archive", null)
+
+  ec2_report = {
+    bucket_arn     = module.organization_baseline.ec2_report.bucket_arn
+    role_arn       = module.organization_baseline.ec2_report.role_arn
+    key_alias_name = module.organization_baseline.ec2_report.key_alias_name
+  }
 }
 
 module "organization_baseline" {
@@ -59,6 +65,7 @@ module "organization_baseline" {
 
   identity_center                 = local.identity_center
   identity_center_manage_role_arn = module.deployment_identity.identity_center_manage_role_arn
+  ec2_report_manage_role_arn      = module.deployment_identity.ec2_report_manage_role_arn
 }
 
 locals {

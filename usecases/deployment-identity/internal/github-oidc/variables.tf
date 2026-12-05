@@ -78,6 +78,16 @@ variable "identity_center_member_account_ids" {
   nullable    = false
 }
 
+variable "ec2_report" {
+  description = "EC2 の account status report の Bucket と role の ARN と、鍵の alias の名前。管理アカウントでだけ渡す。null なら report の権限と Deny を置かない。"
+  type = object({
+    bucket_arn     = string
+    role_arn       = string
+    key_alias_name = string
+  })
+  default = null
+}
+
 variable "management_account_id" {
   description = "管理アカウントの ID。メンバーアカウントで、共有のアカウントの ID の一覧の parameter を完全な ARN で読む。null なら読みを与えない。"
   type        = string
