@@ -71,6 +71,20 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "sandbox"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "222222222222" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 # Identity Center のインスタンスと主体の ID は、人が有効にして置くもので、mock の provider は持たない。
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssoadmin_instances.this
@@ -248,7 +262,7 @@ run "without_identity_center" {
       break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
       account_ids                  = { security = "111111111111", "log-archive" = "222222222222", dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
       account_ids_parameter_arn    = "arn:aws:ssm:ap-northeast-1:123456789012:parameter/tabp/organization-baseline/account-ids"
-      bootstrapping_account_ids    = { dev = "111111111111", stg = "111111111111", prd = "222222222222" }
+      bootstrapping_account_ids    = { dev = "111111111111", stg = "111111111111", prd = "222222222222", sandbox = "222222222222" }
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null

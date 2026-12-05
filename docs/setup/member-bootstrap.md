@@ -2,7 +2,7 @@
 
 ## 1. 設定の概要
 
-メンバーアカウント（第1波は security・log-archive、第2波は dev・stg・prd）に、その identity root の前提（`state-backend` と `deployment-identity`）を置く。resource は管理アカウントの identity root（`env/admin/identity`）が、立ち上げの中のアカウントへの provider で作り、admin への昇格で CI の apply-identity の role が apply する（[organization-baseline/ADR-0203](../../usecases/organization-baseline/docs/adr/0203-member-bootstrap-read-role.md)、[deployment-identity/ADR-0201](../../usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定22）。
+メンバーアカウント（第1波は security・log-archive、第2波は dev・stg・prd、第3波は sandbox）に、その identity root の前提（`state-backend` と `deployment-identity`）を置く。resource は管理アカウントの identity root（`env/admin/identity`）が、立ち上げの中のアカウントへの provider で作り、admin への昇格で CI の apply-identity の role が apply する（[organization-baseline/ADR-0203](../../usecases/organization-baseline/docs/adr/0203-member-bootstrap-read-role.md)、[deployment-identity/ADR-0201](../../usecases/deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定22）。
 
 - メンバーの provider は、apply-identity の role の session では `OrganizationAccountAccessRole` を、それ以外の session では立ち上げの読み取りの role（`/bootstrap/<project>-bootstrap-read`）を引き受ける
 - 引き受けた session の名前は `tabp-<env>-bootstrap-<apply|local|plan>` である。CloudTrail で、メンバーでの操作が CI の apply・手元の apply・plan のどれによるものかを見分ける
@@ -44,6 +44,8 @@
    ```
 
 5. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を Pull Request に書く
+
+検証の器の env（`.github/settings/branches.json` の `validation`。sandbox）は、デプロイブランチを持たず、その identity root（`env/<env>/identity`）が在るときだけ environment を求める（[`.github/settings/README.md`](../../.github/settings/README.md) の「branches.json」）。立ち上げの Pull Request は environment を足さず、上の 1-5 は行わない。environment・secret・ruleset の `sandbox-apply` は、`env/<env>/identity` を足す Pull Request の前に用意する（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
 
 ### 3.2 admin への昇格の後
 
