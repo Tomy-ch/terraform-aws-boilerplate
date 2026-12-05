@@ -290,7 +290,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
 **事前に管理者が行うこと**: デフォルトブランチを checkout した手元で、次を順に行う。
 
-- デフォルトブランチがリリース線（`release/` で始まる）であることを確かめる。`production` のままなら、最初のリリース線を切ってから進む。`admin` はデフォルトブランチの先頭から作られ、デフォルトブランチがリリース線でない間は `admin` へ昇格できない
+- デフォルトブランチがリリース線（`release/` で始まる）であることを確かめる。`make setup-repo` が最初のリリース線を作ってデフォルトにしている。`admin` はデフォルトブランチの先頭から作られ、デフォルトブランチがリリース線でない間は `admin` へ昇格できない
 
   ```bash
   gh repo view --json defaultBranchRef --jq .defaultBranchRef.name

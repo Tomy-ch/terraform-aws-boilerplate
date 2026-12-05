@@ -94,7 +94,7 @@ job の context には caller の名前が前に付き、required の名前と�
 | --- | --- |
 | `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。base が env を持つデプロイブランチでなければ「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
-| `plan-<env>-identity`・`plan-<env>-workload`（`<env>` は `security`・`log-archive`） | メンバーアカウントの env の plan（「plan の job」） |
+| `plan-<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`plan-<env>-workload`（`<env>` は `security`・`log-archive`） | メンバーアカウントの env の plan（「plan の job」） |
 
 - `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
@@ -137,8 +137,9 @@ ruleset が直接 required とする context は、merge の前に**報告され
   `call-<name>` の id が required の context と同じ名前でないこと
 - sandbox への apply の context `sandbox-apply` を報告する判定の job が、同じ workflow の apply の job
   （`make ci-apply-*`）を `needs` に過不足なく持ち、`if:` が `always()` で、`make ci-needs-judge`（`RUNNER_MODE=host`）
-  だけを起動する step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること。同じ workflow に apply の job が
-  無いことも落とす（「sandbox の apply の job」）
+  だけを起動する step が env の `NEEDS` に `${{ toJSON(needs) }}` を受け取ること。判定の step より前の `run:` は、
+  egress の生成した step と、`go-modules` の action と同じ download の step（「Go のモジュールの取得」）だけで
+  あること。同じ workflow に apply の job が無いことも落とす（「sandbox の apply の job」）
 
 ### gate が呼ぶ workflow
 
@@ -179,7 +180,7 @@ identity root と workload root を plan する。置き場は2つある。
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | env を持つデプロイブランチ宛の Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
-| `terraform-plan-<env>.yaml` の `<env>-identity`・`<env>-workload`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`<env>-workload`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-<env>-identity`・`plan-<env>-workload` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
@@ -234,8 +235,9 @@ identity root と workload root を plan する。置き場は2つある。
 `apply-admin-identity` は environment `admin-apply-identity` の下で apply-identity の role を取って identity root を、
 `apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
 メンバーアカウントの root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` と `apply-<env>-workload` が、
-デプロイブランチ `<env>` への push で、それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に apply する
-（`<env>` は `security`・`log-archive`）。
+env のデプロイブランチへの push で、それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に apply する
+（`<env>` は `security`・`log-archive`。`dev`・`stg`・`prd` は identity root の `apply-<env>-identity` だけを持つ）。デプロイブランチの名前は
+`branches.json` が env に対応づける（`security`・`log-archive` は env と同じ、`dev`・`stg`・`prd` は `develop`・`staging`・`production`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
 
@@ -349,11 +351,9 @@ identity root と workload root を plan する。置き場は2つある。
 env を持つデプロイブランチへ線（`release/`・`hotfix/`）から入る Pull Request の時点で、その head の commit の木を
 sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決定3・4・6、ADR-0602 決定14、ADR-0603 決定33）。
 
-**いま在るのは仕組みだけである。** 下の形を生成し検査する道具は在るが、sandbox の root（`env/sandbox/identity/`）が
-無い間は、実物に対象を持たない。実物の木では何も生成せず、何も要求せず、検査の規則はテストの fixture
-（`scripts/lib/sandboxfixture`）に対してだけ動く。workflow（`terraform-apply-sandbox.yaml`）・environment
-（`sandbox-*`）・ruleset の `sandbox-apply`・CI の入口・lock の解除の経路の実体は、`env/sandbox/identity/` を足す
-変更が置く。
+配線済みは identity root（`env/sandbox/identity/`）の apply と lock の解除である（`terraform-apply-sandbox.yaml`・
+`terraform-unlock-sandbox.yaml`）。workload root（`env/sandbox/`）の apply と lock の解除の job は、その root を足す
+変更が置く。下の形の検査の規則は、実物とテストの fixture（`scripts/lib/sandboxfixture`）の両方に対して動く。
 
 形は次のとおりである。
 
@@ -367,7 +367,8 @@ sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決�
 - **apply する木は Pull Request の head の commit である。** apply の job と、`needs` の検出・順序・層・root の
   検査の job は `ref: ${{ github.event.pull_request.head.sha }}` を checkout する。出所の検査の job
   （`sandbox-source-check`）は base の commit で `make deploy-source-check` を走らせ、head が `from` の線から
-  来たことを確かめる。`from` が `release/` だけの間は、`hotfix/` の head はここで落ちる
+  来たことを確かめる。その job の `run:` は、`make deploy-source-check` と、`go-modules` の action と同じ download の
+  step（「Go のモジュールの取得」）だけである。`from` が `release/` だけの間は、`hotfix/` の head はここで落ちる
 - **拒否は資格情報より前の step の失敗にする。** `refuse-untrusted` は fork（`head.repo.id`）と、
   `github.actor` と Pull Request を開いた主体（`pull_request.user.login`）の Dependabot を拒む。`refuse-stale` は
   head の commit（`pull_request.head.sha`）を、`git ls-remote` で取り直した head の branch（`github.head_ref`）の
@@ -414,7 +415,7 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 
 `terraform-unlock.yaml` の `unlock-admin-identity` と `unlock-admin-workload` は、人が `workflow_dispatch` で起動する。
 メンバーアカウントの root の lock は、`terraform-unlock-<env>.yaml` の `unlock-<env>-identity` と `unlock-<env>-workload` が、
-それぞれ environment `<env>-unlock-identity` と `<env>-unlock` の下で同じ形に外す。起動するブランチは `<env>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <env>`）。
+それぞれ environment `<env>-unlock-identity` と `<env>-unlock` の下で同じ形に外す。起動するブランチは env のデプロイブランチ `<branch>` である（`gh workflow run terraform-unlock-<env>.yaml --ref <branch>`）。
 `unlock-admin-identity` は environment `admin-unlock-identity` の下で unlock-identity の role を assume して、管理アカウントの
 identity root の state に残った lock file（`identity/terraform.tfstate.tflock`）を外す。`unlock-admin-workload` は
 environment `admin-unlock` の下で unlock の role を assume して、workload root の lock file（`workload/terraform.tfstate.tflock`）を
@@ -815,7 +816,7 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、dev・stg の apply の job と sandbox の apply の job の実体を足す変更が配線し、その通知の job を宣言に足す
+- promotion と validation の系統は配線済みである。sandbox の workload root の apply の job を足す変更が、その通知の job を宣言に足す
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する
@@ -1051,8 +1052,10 @@ action は次の順に進む。
    verify は `go.sum` を読まないので、2 の後でなければ連鎖が閉じない
 4. 復元が外れたときだけ保存する。保存は make より前に行い、job のコードが触れた後の内容を保存しない
 
-`deploy-gate.yaml` の `deploy-source-check` は base の commit を checkout するので、その木に action が在るとは
-限らない。この job だけは 2 と同じ再試行を inline の `run:` で持つ。値と本文が action と同じであることは検査が見る。`make go-modules-lint` が、action の順と
+base の commit を checkout する job（`deploy-gate.yaml` の `deploy-source-check` と、sandbox の apply の出所の検査の
+job と判定の job）は、その木に action が在るとは限らない。これらの job だけは 2 と同じ再試行を inline の `run:` で
+持つ。env の名前と値と本文が action と同じであることは検査が見る。出所の検査の job と判定の job の `run:` を閉じた
+集合に限る検査も、この step だけはちょうど同じときに認める（`scripts/lib/gomodules`）。`make go-modules-lint` が、action の順と
 中身、`setup-mise` からの呼び出し、`actions/setup-go` を使う job の呼び出しと、この例外の形を見る。
 
 ### キャッシュの安全性
