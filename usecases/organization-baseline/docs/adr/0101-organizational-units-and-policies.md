@@ -16,7 +16,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 1. OU の木を内部で固定する。Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd を置く。管理アカウントは OU に入れない。
 2. policy の中身と付け先は内部で生成し、入力にしない（repository-wide/ADR-0204 (no-generic-escape-hatch) 決定1、repository-wide/ADR-0301 決定6）。`FullAWSAccess` と `RCPFullAWSAccess` に触らない（deny-list の方式）。
 3. Root に付ける policy は、組織からの離脱とアカウントの閉鎖の拒否（`deny-leave-and-close`）だけとする。AWS が API で作った組織には付かない既定の統制と同じ文である。
-4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
+4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。ただし最終の付け先に Sandbox を含む policy は、PolicyStaging にも付けたままにする。試しの間、PolicyStaging へ移した sandbox に、Sandbox の OU と同じ policy を効かせるためである。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、ほかの広げた policy を残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
 5. SCP の一覧と最終の付け先を次とする。
 
    | policy | 拒むもの | 最終の付け先 |
