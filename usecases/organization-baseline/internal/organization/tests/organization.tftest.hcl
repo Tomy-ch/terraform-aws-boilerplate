@@ -118,6 +118,7 @@ run "policies" {
       deny-state-write               = "SERVICE_CONTROL_POLICY"
       protect-governance-roles       = "SERVICE_CONTROL_POLICY"
       deny-guardduty-stop            = "SERVICE_CONTROL_POLICY"
+      deny-detection-stop            = "SERVICE_CONTROL_POLICY"
       deny-root-user                 = "SERVICE_CONTROL_POLICY"
       deny-iam-user                  = "SERVICE_CONTROL_POLICY"
       deny-baseline-stop             = "SERVICE_CONTROL_POLICY"
@@ -629,6 +630,238 @@ run "vault_scp_project" {
   assert {
     condition     = jsondecode(aws_organizations_policy.this["protect-log-vault"].content).Statement[1].Condition["ForAnyValue:StringLike"] == { "kms:ResourceAliases" = "alias/other-log-archive-audit*" }
     error_message = "protect-log-vault の鍵の alias の条件が project から組まれていません。"
+  }
+}
+
+# 中身の正本は security-tooling/ADR-0201。例外の role は security のアカウントの ID で限る。
+run "detection_scp" {
+  command   = apply
+  state_key = "detection_scp"
+
+  override_resource {
+    target = aws_organizations_account.this["security"]
+    values = { id = "333333333333" }
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement == [
+      {
+        Sid    = "DenyGuardDutyChange"
+        Effect = "Deny"
+        Action = [
+          "guardduty:CreateDetector",
+          "guardduty:CreateFilter",
+          "guardduty:CreateIPSet",
+          "guardduty:CreateTrustedEntitySet",
+          "guardduty:DeleteDetector",
+          "guardduty:DeleteMembers",
+          "guardduty:DisassociateFromAdministratorAccount",
+          "guardduty:DisassociateFromMasterAccount",
+          "guardduty:DisassociateMembers",
+          "guardduty:StopMonitoringMembers",
+          "guardduty:UpdateDetector",
+          "guardduty:UpdateFilter",
+          "guardduty:UpdateIPSet",
+          "guardduty:UpdateMalwareScanSettings",
+          "guardduty:UpdateMemberDetectors",
+          "guardduty:UpdateOrganizationConfiguration",
+          "guardduty:UpdateTrustedEntitySet",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid    = "DenyInspectorChange"
+        Effect = "Deny"
+        Action = [
+          "inspector2:CreateFilter",
+          "inspector2:Disable",
+          "inspector2:DisassociateMember",
+          "inspector2:Enable",
+          "inspector2:UpdateConfiguration",
+          "inspector2:UpdateEc2DeepInspectionConfiguration",
+          "inspector2:UpdateFilter",
+          "inspector2:UpdateOrgEc2DeepInspectionConfiguration",
+          "inspector2:UpdateOrganizationConfiguration",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid    = "DenySecurityHubChange"
+        Effect = "Deny"
+        Action = [
+          "securityhub:BatchDisableStandards",
+          "securityhub:BatchUpdateAutomationRules",
+          "securityhub:BatchUpdateStandardsControlAssociations",
+          "securityhub:CreateAutomationRule",
+          "securityhub:CreateFindingAggregator",
+          "securityhub:DeleteConfigurationPolicy",
+          "securityhub:DeleteFindingAggregator",
+          "securityhub:DeleteMembers",
+          "securityhub:DisableImportFindingsForProduct",
+          "securityhub:DisableSecurityHub",
+          "securityhub:DisassociateFromAdministratorAccount",
+          "securityhub:DisassociateFromMasterAccount",
+          "securityhub:DisassociateMembers",
+          "securityhub:EnableSecurityHub",
+          "securityhub:StartConfigurationPolicyDisassociation",
+          "securityhub:UpdateConfigurationPolicy",
+          "securityhub:UpdateFindingAggregator",
+          "securityhub:UpdateOrganizationConfiguration",
+          "securityhub:UpdateSecurityControl",
+          "securityhub:UpdateSecurityHubConfiguration",
+          "securityhub:UpdateStandardsControl",
+        ]
+        Resource  = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid       = "DenyConfigAggregatorChange"
+        Effect    = "Deny"
+        Action    = ["config:DeleteConfigurationAggregator", "config:PutConfigurationAggregator"]
+        Resource  = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid      = "DenyOrganizationTrailStop"
+        Effect   = "Deny"
+        Action   = ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"]
+        Resource = "arn:aws:cloudtrail:*:*:trail/tabp-organization"
+      },
+      {
+        Sid       = "DenyOrganizationTrailChange"
+        Effect    = "Deny"
+        Action    = ["cloudtrail:PutEventSelectors", "cloudtrail:PutInsightSelectors", "cloudtrail:UpdateTrail"]
+        Resource  = "arn:aws:cloudtrail:*:*:trail/tabp-organization"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid    = "DenyTrailLogChange"
+        Effect = "Deny"
+        Action = [
+          "logs:AssociateKmsKey",
+          "logs:DeleteDataProtectionPolicy",
+          "logs:DeleteLogGroup",
+          "logs:DeleteLogStream",
+          "logs:DeleteMetricFilter",
+          "logs:DeleteRetentionPolicy",
+          "logs:DisassociateKmsKey",
+          "logs:PutDataProtectionPolicy",
+          "logs:PutLogGroupDeletionProtection",
+          "logs:PutMetricFilter",
+          "logs:PutRetentionPolicy",
+          "logs:PutTransformer",
+        ]
+        Resource  = "arn:aws:logs:*:*:log-group:tabp-security-sec-cloudtrail-logs*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid       = "DenyTrailAlarmChange"
+        Effect    = "Deny"
+        Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm"]
+        Resource  = "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-cloudtrail-logs*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid      = "DenyTrailKeyChange"
+        Effect   = "Deny"
+        Action   = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+        Resource = "arn:aws:kms:*:*:key/*"
+        Condition = {
+          ArnNotLike               = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
+          "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-security-sec-cloudtrail-logs*" }
+        }
+      },
+      {
+        Sid       = "DenyTrailAliasChange"
+        Effect    = "Deny"
+        Action    = ["kms:DeleteAlias", "kms:UpdateAlias"]
+        Resource  = "arn:aws:kms:*:*:alias/tabp-security-sec-cloudtrail-logs*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid    = "DenyTrailRoleChange"
+        Effect = "Deny"
+        Action = [
+          "iam:AttachRolePolicy",
+          "iam:DeleteRole",
+          "iam:DeleteRolePermissionsBoundary",
+          "iam:DeleteRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:PutRolePermissionsBoundary",
+          "iam:PutRolePolicy",
+          "iam:UpdateAssumeRolePolicy",
+        ]
+        Resource  = "arn:aws:iam::*:role/tabp-security-sec-cloudtrail-logs*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid    = "DenyGuardDutyNotificationChange"
+        Effect = "Deny"
+        Action = [
+          "events:DeleteRule",
+          "events:DisableRule",
+          "events:PutRule",
+          "events:PutTargets",
+          "events:RemoveTargets",
+          "iam:AttachRolePolicy",
+          "iam:DeleteRole",
+          "iam:DeleteRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:PutRolePolicy",
+          "iam:UpdateAssumeRolePolicy",
+        ]
+        Resource = [
+          "arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
+          "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
+        ]
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+    ]
+    error_message = "deny-detection-stop の文が、security-tooling/ADR-0201 の Action・Resource・例外と違います（例外は security のアカウントの CI の apply の role だけ、trail の停止と削除は例外なし、break-glass は例外にしない。PLAN-ORG-05）。"
+  }
+}
+
+run "detection_scp_project" {
+  command   = apply
+  state_key = "detection_scp_project"
+
+  variables {
+    project = "other"
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["security"]
+    values = { id = "333333333333" }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Resource] == [
+      "*",
+      "*",
+      "*",
+      "*",
+      "arn:aws:cloudtrail:*:*:trail/other-organization",
+      "arn:aws:cloudtrail:*:*:trail/other-organization",
+      "arn:aws:logs:*:*:log-group:other-security-sec-cloudtrail-logs*",
+      "arn:aws:cloudwatch:*:*:alarm:other-security-sec-cloudtrail-logs*",
+      "arn:aws:kms:*:*:key/*",
+      "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
+      "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
+      ["arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd"],
+    ]
+    error_message = "deny-detection-stop の Resource が project から組まれていません。"
+  }
+
+  assert {
+    condition     = toset(flatten([for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition.ArnNotLike["aws:PrincipalArn"] if can(s.Condition)])) == toset(["arn:aws:iam::333333333333:role/other-security-ci-apply"])
+    error_message = "deny-detection-stop の例外が project から組まれていません。"
+  }
+
+  assert {
+    condition     = jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement[8].Condition["ForAnyValue:StringLike"] == { "kms:ResourceAliases" = "alias/other-security-sec-cloudtrail-logs*" }
+    error_message = "deny-detection-stop の鍵の alias の条件が project から組まれていません。"
   }
 }
 

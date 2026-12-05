@@ -722,3 +722,184 @@ test_violation_vault_log_archive_id_not_known if {
 test_violation_vault_empty_statement if {
 	vault_has(with_key(valid_docs, "protect-log-vault", {"Type": "SERVICE_CONTROL_POLICY", "Statement": []}), "[PLAN-ORG-11] protect-log-vault が s3:deletebucket を bucket について")
 }
+
+# policies.tf の deny-detection-stop と同じ形。security のアカウントの ID は account_plan の 123456789012。
+detection_exception := {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/tabp-security-ci-apply"}}
+
+detection_prefix := "tabp-security-sec-cloudtrail-logs"
+
+detection_statements := [
+	{
+		"Sid": "GuardDuty", "Effect": "Deny", "Action": [
+			"guardduty:CreateDetector", "guardduty:CreateFilter", "guardduty:CreateIPSet", "guardduty:CreateTrustedEntitySet",
+			"guardduty:DeleteDetector", "guardduty:DeleteMembers", "guardduty:DisassociateFromAdministratorAccount",
+			"guardduty:DisassociateFromMasterAccount", "guardduty:DisassociateMembers", "guardduty:StopMonitoringMembers",
+			"guardduty:UpdateDetector", "guardduty:UpdateFilter", "guardduty:UpdateIPSet", "guardduty:UpdateMalwareScanSettings",
+			"guardduty:UpdateMemberDetectors", "guardduty:UpdateOrganizationConfiguration", "guardduty:UpdateTrustedEntitySet",
+		],
+		"Resource": "*", "Condition": detection_exception,
+	},
+	{
+		"Sid": "Inspector", "Effect": "Deny", "Action": [
+			"inspector2:CreateFilter", "inspector2:Disable", "inspector2:DisassociateMember", "inspector2:Enable",
+			"inspector2:UpdateConfiguration", "inspector2:UpdateEc2DeepInspectionConfiguration", "inspector2:UpdateFilter",
+			"inspector2:UpdateOrgEc2DeepInspectionConfiguration", "inspector2:UpdateOrganizationConfiguration",
+		],
+		"Resource": "*", "Condition": detection_exception,
+	},
+	{
+		"Sid": "SecurityHub", "Effect": "Deny", "Action": [
+			"securityhub:BatchDisableStandards", "securityhub:BatchUpdateAutomationRules",
+			"securityhub:BatchUpdateStandardsControlAssociations", "securityhub:CreateAutomationRule",
+			"securityhub:CreateFindingAggregator", "securityhub:DeleteConfigurationPolicy", "securityhub:DeleteFindingAggregator",
+			"securityhub:DeleteMembers", "securityhub:DisableImportFindingsForProduct", "securityhub:DisableSecurityHub",
+			"securityhub:DisassociateFromAdministratorAccount", "securityhub:DisassociateFromMasterAccount",
+			"securityhub:DisassociateMembers", "securityhub:EnableSecurityHub", "securityhub:StartConfigurationPolicyDisassociation",
+			"securityhub:UpdateConfigurationPolicy", "securityhub:UpdateFindingAggregator",
+			"securityhub:UpdateOrganizationConfiguration", "securityhub:UpdateSecurityControl",
+			"securityhub:UpdateSecurityHubConfiguration", "securityhub:UpdateStandardsControl",
+		],
+		"Resource": "*", "Condition": detection_exception,
+	},
+	{"Sid": "ConfigAggregator", "Effect": "Deny", "Action": ["config:DeleteConfigurationAggregator", "config:PutConfigurationAggregator"], "Resource": "*", "Condition": detection_exception},
+	{"Sid": "TrailStop", "Effect": "Deny", "Action": ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"], "Resource": "arn:aws:cloudtrail:*:*:trail/tabp-organization"},
+	{"Sid": "TrailChange", "Effect": "Deny", "Action": ["cloudtrail:PutEventSelectors", "cloudtrail:PutInsightSelectors", "cloudtrail:UpdateTrail"], "Resource": "arn:aws:cloudtrail:*:*:trail/tabp-organization", "Condition": detection_exception},
+	{
+		"Sid": "Log", "Effect": "Deny", "Action": [
+			"logs:AssociateKmsKey", "logs:DeleteDataProtectionPolicy", "logs:DeleteLogGroup", "logs:DeleteLogStream",
+			"logs:DeleteMetricFilter", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:PutDataProtectionPolicy",
+			"logs:PutLogGroupDeletionProtection", "logs:PutMetricFilter", "logs:PutRetentionPolicy", "logs:PutTransformer",
+		],
+		"Resource": sprintf("arn:aws:logs:*:*:log-group:%s*", [detection_prefix]), "Condition": detection_exception,
+	},
+	{"Sid": "Alarm", "Effect": "Deny", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm"], "Resource": sprintf("arn:aws:cloudwatch:*:*:alarm:%s*", [detection_prefix]), "Condition": detection_exception},
+	{"Sid": "Key", "Effect": "Deny", "Action": ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"], "Resource": "arn:aws:kms:*:*:key/*", "Condition": object.union(detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": sprintf("alias/%s*", [detection_prefix])}})},
+	{"Sid": "Alias", "Effect": "Deny", "Action": ["kms:DeleteAlias", "kms:UpdateAlias"], "Resource": sprintf("arn:aws:kms:*:*:alias/%s*", [detection_prefix]), "Condition": detection_exception},
+	{
+		"Sid": "Role", "Effect": "Deny", "Action": [
+			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy",
+			"iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy",
+		],
+		"Resource": sprintf("arn:aws:iam::*:role/%s*", [detection_prefix]), "Condition": detection_exception,
+	},
+	{
+		"Sid": "Notification", "Effect": "Deny", "Action": [
+			"events:DeleteRule", "events:DisableRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets",
+			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:DetachRolePolicy", "iam:PutRolePolicy",
+			"iam:UpdateAssumeRolePolicy",
+		],
+		"Resource": ["arn:aws:events:*:*:rule/tabp-security-sec-guardduty", "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd"], "Condition": detection_exception,
+	},
+]
+
+detection_address := "module.o.aws_organizations_policy.this[\"deny-detection-stop\"]"
+
+detection_decl := object.union(account_decl, {"policies": object.union(account_decl.policies, {"deny-detection-stop": detection_address})})
+
+security_account := "module.o.aws_organizations_account.this[\"security\"]"
+
+detection_plan_with(stmts, security_id) := fixture.plan(array.concat(
+	array.concat(base, [policy(k, d) | some k, d in object.union(valid_docs, {
+		"deny-bootstrap-role": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}}}]},
+		"deny-detection-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": stmts},
+	})]),
+	array.concat(valid_attachments, [
+		change(security_account, "aws_organizations_account", {"id": security_id, "parent_id": "ou-exam-security"}),
+		attachment("deny-bootstrap-role", "123456789012"),
+	]),
+))
+
+detection_with(i, statement) := [x | some j, s in detection_statements; x := {true: statement, false: s}[i == j]]
+
+detection_has(stmts, text) if {
+	fixture.has(text, p.deny) with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+}
+
+test_pass_detection_shape if {
+	count(p.deny) == 0 with input as detection_plan_with(detection_statements, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+}
+
+test_violation_detection_missing_action if {
+	stmts := [with_key(s, "Action", []) | some s in detection_statements]
+	msgs := p.deny with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+	every s in detection_statements {
+		every a in lib.as_array(s.Action) {
+			some m in msgs
+			startswith(m, sprintf("[PLAN-ORG-12] deny-detection-stop が %s を", [lower(a)]))
+		}
+	}
+}
+
+test_violation_detection_trail_stop_with_exception if {
+	detection_has(detection_with(4, object.union(detection_statements[4], {"Condition": detection_exception})), "[PLAN-ORG-12] deny-detection-stop が cloudtrail:stoplogging を trail について条件なしに拒んでいません")
+}
+
+test_violation_detection_allow if {
+	detection_has(detection_with(5, object.union(detection_statements[5], {"Effect": "Allow"})), "[PLAN-ORG-12] deny-detection-stop が cloudtrail:updatetrail を trail について拒んでいません")
+}
+
+test_violation_detection_exception_other_principal if {
+	every v in [
+		"arn:aws:iam::999999999999:role/tabp-security-ci-apply",
+		"arn:aws:iam::*:role/tabp-security-ci-apply",
+		"arn:aws:iam::123456789012:role/tabp-security-ci-apply-identity",
+		"arn:aws:iam::123456789012:role/*",
+	] {
+		detection_has(detection_with(0, with_key(detection_statements[0], "Condition", {"ArnNotLike": {"aws:PrincipalArn": v}})), "[PLAN-ORG-12] deny-detection-stop の条件 ArnNotLike")
+	}
+}
+
+test_violation_detection_break_glass_exception if {
+	c := {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::123456789012:role/tabp-security-ci-apply", bg_pattern]}}
+	detection_has(detection_with(6, with_key(detection_statements[6], "Condition", c)), "[PLAN-ORG-12] deny-detection-stop の条件 ArnNotLike")
+	detection_has(detection_with(6, with_key(detection_statements[6], "Condition", c)), "[PLAN-ORG-05] SCP deny-detection-stop が break-glass の role を例外にしています")
+}
+
+test_violation_detection_empty_exception if {
+	detection_has(detection_with(7, with_key(detection_statements[7], "Condition", {"ArnNotLike": {"aws:PrincipalArn": []}})), "[PLAN-ORG-12] deny-detection-stop の条件 ArnNotLike")
+}
+
+test_violation_detection_key_without_alias_condition if {
+	detection_has(detection_with(8, with_key(detection_statements[8], "Condition", detection_exception)), "[PLAN-ORG-12] deny-detection-stop が kms:putkeypolicy を key について")
+}
+
+test_violation_detection_key_other_alias if {
+	c := object.union(detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/tabp-*"}})
+	detection_has(detection_with(8, with_key(detection_statements[8], "Condition", c)), "[PLAN-ORG-12] deny-detection-stop の条件 ForAnyValue:StringLike")
+}
+
+test_violation_detection_extra_operator_narrows if {
+	every i in [0, 5, 6, 8, 11] {
+		s := detection_statements[i]
+		c := object.union(s.Condition, {"Null": {"aws:AssumedRoot": "true"}})
+		detection_has(detection_with(i, with_key(s, "Condition", c)), "[PLAN-ORG-12] deny-detection-stop が")
+	}
+}
+
+test_violation_detection_wildcard_outside_detection_services if {
+	s := detection_statements[0]
+	detection_has(detection_with(0, with_key(s, "Action", array.concat(s.Action, ["s3:DeleteBucket"]))), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
+}
+
+test_violation_detection_narrow_resource if {
+	detection_has(detection_with(4, with_key(detection_statements[4], "Resource", "arn:aws:cloudtrail:*:*:trail/tabp-organization-x")), "[PLAN-ORG-12] deny-detection-stop が cloudtrail:deletetrail を trail について条件なしに拒んでいません")
+	detection_has(detection_with(6, with_key(detection_statements[6], "Resource", "arn:aws:logs:*:*:log-group:tabp-security-sec-cloudtrail-logs")), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について")
+	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が iam:deleterole を notification-role について")
+}
+
+test_violation_detection_project_mismatch if {
+	detection_has(detection_with(6, with_key(detection_statements[6], "Resource", "arn:aws:logs:*:*:log-group:zzz-security-sec-cloudtrail-logs*")), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について")
+	c := object.union(detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/zzz-security-sec-cloudtrail-logs*"}})
+	detection_has(detection_with(8, with_key(detection_statements[8], "Condition", c)), "[PLAN-ORG-12] deny-detection-stop の条件 ForAnyValue:StringLike")
+	detection_has(detection_with(0, with_key(detection_statements[0], "Condition", {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/zzz-security-ci-apply"}})), "[PLAN-ORG-12] deny-detection-stop の例外の role から project が1つに決まりません")
+}
+
+test_violation_detection_security_account_unknown if {
+	fixture.has("[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません", p.deny) with input as detection_plan_with(detection_statements, null) with data.policy_plan as {"organization_baseline": detection_decl}
+	d := with_key(detection_decl, "accounts", decl.accounts)
+	fixture.has("[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません", p.deny) with input as detection_plan_with(detection_statements, "123456789012") with data.policy_plan as {"organization_baseline": d}
+}
+
+test_violation_detection_empty_statement if {
+	detection_has([], "[PLAN-ORG-12] deny-detection-stop が guardduty:deletedetector を any について拒んでいません")
+}
