@@ -10,6 +10,8 @@ module "state_backend" {
   project                                 = "tabp"
   env                                     = "security"
   state_noncurrent_version_retention_days = 90
+  # 読み手は organization-baseline の terraform_plan の permission set（state-backend/ADR-0201 決定10）。
+  output_reader_permission_set_name = "tabp-terraform-plan"
   ci_role_arns = {
     plan            = module.deployment_identity.plan_role_arn
     apply           = module.deployment_identity.apply_role_arn
@@ -34,6 +36,7 @@ module "deployment_identity" {
   }
   state_bucket_arn        = module.state_backend.bucket_arn
   state_key_arn           = module.state_backend.state_key_arn
+  output_key_arn          = module.state_backend.output_key_arn
   plan_output_bucket_arn  = module.state_backend.plan_output_bucket_arn
   apply_output_bucket_arn = module.state_backend.apply_output_bucket_arn
   break_glass_arns        = [local.break_glass_arn]

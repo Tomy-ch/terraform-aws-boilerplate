@@ -134,6 +134,21 @@ override_resource {
   target = module.state_backend.module.kms.aws_kms_key_policy.this
 }
 
+# 出力の鍵は取り込まずに作る。CI の role の policy が鍵の ARN を持つので、既知の値にする。
+override_resource {
+  target          = module.state_backend.module.output_kms.aws_kms_key.this
+  override_during = plan
+  values          = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab" }
+}
+
+override_resource {
+  target = module.state_backend.module.output_kms.aws_kms_alias.this
+}
+
+override_resource {
+  target = module.state_backend.module.output_kms.aws_kms_key_policy.this
+}
+
 override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_openid_connect_provider.github
 }
