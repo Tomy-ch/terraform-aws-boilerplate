@@ -1027,6 +1027,37 @@ locals {
     },
   ]
 
+  # 出力の鍵と alias を、既に在るアカウントで CI が作るための作成の権限（deployment-identity/ADR-0201 決定3）。
+  # 新しい鍵の ARN は作るまで決まらないので、Resource は provider の region の key/* を鍵の性質の条件で限る。
+  # kms:ResourceAliases は alias の作成から認可に届くまで遅れるので使わない（決定13）。
+  output_key_arns = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:key/*"
+  output_key_create_statements = [
+    {
+      Sid      = "CreateOutputKey"
+      Effect   = "Allow"
+      Action   = "kms:CreateKey"
+      Resource = "*"
+      Condition = {
+        StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+        StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+        BoolIfExists         = { "kms:MultiRegion" = "false" }
+      }
+    },
+    {
+      Sid       = "SetUpOutputKey"
+      Effect    = "Allow"
+      Action    = concat(local.state_key_read_actions, ["kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"])
+      Resource  = local.output_key_arns
+      Condition = local.workload_key_conditions
+    },
+    {
+      Sid      = "CreateOutputKeyAlias"
+      Effect   = "Allow"
+      Action   = "kms:CreateAlias"
+      Resource = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:alias/${var.name_prefix}-tfoutput"
+    },
+  ]
+
   # apply-identity の role の、核の外の権限（deployment-identity/ADR-0201 決定21）。
   manage_statements = concat([
     # s3:PutLifecycleConfiguration は DeleteBucketLifecycle の権限も兼ねる。
@@ -1046,7 +1077,7 @@ locals {
     },
     # 鍵と alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
     { Sid = "ManageStateKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.state_key_arn },
-    ], [for s in [
+    ], local.output_key_create_statements, [for s in [
       {
         Sid       = "CreateChatbotServiceLinkedRole"
         Effect    = "Allow"

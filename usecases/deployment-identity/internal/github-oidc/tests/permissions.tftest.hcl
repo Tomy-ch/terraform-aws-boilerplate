@@ -707,6 +707,33 @@ run "policies" {
         Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
       },
       {
+        Sid      = "CreateOutputKey"
+        Effect   = "Allow"
+        Action   = "kms:CreateKey"
+        Resource = "*"
+        Condition = {
+          StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+          StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+          BoolIfExists         = { "kms:MultiRegion" = "false" }
+        }
+      },
+      {
+        Sid      = "SetUpOutputKey"
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"]
+        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
+        Condition = {
+          StringEquals = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT", "kms:KeyOrigin" = "AWS_KMS" }
+          Bool         = { "kms:MultiRegion" = "false" }
+        }
+      },
+      {
+        Sid      = "CreateOutputKeyAlias"
+        Effect   = "Allow"
+        Action   = "kms:CreateAlias"
+        Resource = "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput"
+      },
+      {
         Sid       = "CreateChatbotServiceLinkedRole"
         Effect    = "Allow"
         Action    = "iam:CreateServiceLinkedRole"
@@ -720,7 +747,7 @@ run "policies" {
         Resource = "arn:aws:iam::123456789012:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot"
       },
     ]
-    error_message = "apply-identity の role の manage の policy の文書が、3つの Bucket の設定、apply の出力の Bucket の作成、OIDC provider の管理、state の鍵の rotation と Key Policy の設定、Chatbot の service-linked role の作成と description の更新だけになっていません。"
+    error_message = "apply-identity の role の manage の policy の文書が、3つの Bucket の設定、apply の出力の Bucket の作成、OIDC provider の管理、state の鍵の rotation と Key Policy の設定、出力の鍵と alias の作成、Chatbot の service-linked role の作成と description の更新だけになっていません。"
   }
 
   assert {
@@ -1723,6 +1750,18 @@ run "key_arn_follows_input" {
       "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789",
     ]
     error_message = "plan の読み取り、apply の Deny、apply-identity の読み取りと manage の policy の管理の Resource が、入力の鍵の ARN になっていません。"
+  }
+
+  # 出力の鍵はまだ在らず ARN が決まらないので、作成の権限は provider の partition・region とアカウントから組む。
+  assert {
+    condition = [
+      one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "SetUpOutputKey"]),
+      one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "CreateOutputKeyAlias"]),
+      ] == [
+      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/*",
+      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:alias/tabp-admin-tfoutput",
+    ]
+    error_message = "出力の鍵の作成の Resource が、provider の partition・region とアカウントから組んだ ARN になっていません。"
   }
 }
 
@@ -3130,8 +3169,8 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization"]
-    error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した7つの一覧と一致しません。"
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateOutputKey", "SetUpOutputKey", "CreateOutputKeyAlias", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization"]
+    error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した10の一覧と一致しません。"
   }
 
   # メンバーの identity root は管理アカウントの ID を data source で読む（deployment-identity/ADR-0201 の data.aws_organizations_organization の行）。
@@ -3444,8 +3483,8 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization", "ReadAccountIdsParameter"]
-    error_message = "log-archive の apply-identity の role の manage の policy の Sid が、固定した8つの一覧と一致しません。"
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateOutputKey", "SetUpOutputKey", "CreateOutputKeyAlias", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization", "ReadAccountIdsParameter"]
+    error_message = "log-archive の apply-identity の role の manage の policy の Sid が、固定した11の一覧と一致しません。"
   }
 
   assert {
