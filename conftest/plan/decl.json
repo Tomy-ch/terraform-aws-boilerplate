@@ -757,7 +757,8 @@
         "data-perimeter-org-principals": [
           "Security",
           "Workloads",
-          "Sandbox"
+          "Sandbox",
+          "PolicyStaging"
         ],
         "data-perimeter-prod-principals": [
           "Prod"
