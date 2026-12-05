@@ -71,6 +71,15 @@ import が読み戻さない属性（`deletion_window_in_days` と `bypass_polic
    4. `gh workflow run terraform-unlock-<env>.yaml --ref <branch>` の run が緑で、`unlock-<env>-identity` のログに 2 と同じ lock の ID が出ることを確かめる。段5 の手順6 の 3（一時 IAM user で lock file を見る）は行わず、この ID の一致で lock が外れたことを確かめる
    5. `<branch>` の最新の apply の run を「Re-run all jobs」で再実行し、緑で plan の要約が `No changes.` であることを確かめる。3 の間に lock で落ちた run があれば、それも再実行する
 
+検証の器の env（sandbox）は Pull Request の plan もデプロイブランチも lock を残す job も持たないので、上の手順を次に読み替える。取り込みは、release から env を持つデプロイブランチへの昇格の Pull Request の `sandbox-apply` が行う（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
+
+1. `env/sandbox/identity` を足す Pull Request の merge の前に、その Pull Request のブランチで `make apply-environments` を、続けて `make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=sandbox-apply,sandbox-apply-identity,sandbox-unlock,sandbox-unlock-identity REPO=<owner>/<リポジトリ>` を行う。Pull Request の CI の `plan-admin-identity` が、管理アカウントの state の sandbox の構成物がすべて `env/sandbox/identity` の `import` block に在ることを示すことを確かめる
+2. merge の後の最初の昇格の Pull Request で、`sandbox-apply` の `apply-sandbox-identity` が取り込みだけ（add と destroy は0、update は state の鍵の1件）を示して緑になることを確かめ、件数と address をその Pull Request に書く。この時点では `sandbox-apply` はまだ required ではなく、落ちても昇格は止まらない
+3. 次の昇格の Pull Request の `sandbox-apply` が `No changes.` で緑になることを確かめ、その run の URL を立ち上げを閉じる Pull Request に書く
+4. 2 で `sandbox-apply` が一度緑になった後に、リポジトリの管理者が `make apply-branch-protection` で `deploy-*` の ruleset に `sandbox-apply` を足す。緑になる前に足すと、初回の失敗がすべての昇格を止める
+5. `make repo-settings-drift` で、宣言と実態に承認者数の例外のほかにずれが無いことを確かめ、その出力を立ち上げを閉じる Pull Request に書く。4 の前は、宣言の `sandbox-apply` が実態に無いという差が出る
+6. lock を残す job は無いので、lock の解除の試行は行わない。apply が lock を残したら、35 分の後に、env を持つデプロイブランチから `gh workflow run terraform-unlock-sandbox.yaml --ref <branch>` で外す
+
 取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
 
 v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）では、取り込みの apply がメンバーの state Bucket の Bucket Policy と state の鍵の Key Policy に break-glass の role の例外を足し、管理アカウントの state は同じ2つを例外なしで持ち続ける。この間の `plan-admin-identity` と drift はその2件ずつの update を示す。この間は、立ち上げを閉じる apply のほかに管理アカウントの identity root を当てない（昇格も手元の apply も）。当てると例外が外れ、メンバーの plan が変更ありになって、閉じる Pull Request の検査（3.4）が落ちる。前の段落の両方への昇格も、管理アカウントを先にし、メンバーを後にする。当ててしまったら、メンバーへ release を昇格し直して例外を戻してから閉じる <!-- v1.0.0 で削除: #141 -->

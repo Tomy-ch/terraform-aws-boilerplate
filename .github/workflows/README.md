@@ -351,11 +351,9 @@ env のデプロイブランチへの push で、それぞれ environment `<env>
 env を持つデプロイブランチへ線（`release/`・`hotfix/`）から入る Pull Request の時点で、その head の commit の木を
 sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決定3・4・6、ADR-0602 決定14、ADR-0603 決定33）。
 
-**いま在るのは仕組みだけである。** 下の形を生成し検査する道具は在るが、sandbox の root（`env/sandbox/identity/`）が
-無い間は、実物に対象を持たない。実物の木では何も生成せず、何も要求せず、検査の規則はテストの fixture
-（`scripts/lib/sandboxfixture`）に対してだけ動く。workflow（`terraform-apply-sandbox.yaml`）・environment
-（`sandbox-*`）・ruleset の `sandbox-apply`・CI の入口・lock の解除の経路の実体は、`env/sandbox/identity/` を足す
-変更が置く。
+配線済みは identity root（`env/sandbox/identity/`）の apply と lock の解除である（`terraform-apply-sandbox.yaml`・
+`terraform-unlock-sandbox.yaml`）。workload root（`env/sandbox/`）の apply と lock の解除の job は、その root を足す
+変更が置く。下の形の検査の規則は、実物とテストの fixture（`scripts/lib/sandboxfixture`）の両方に対して動く。
 
 形は次のとおりである。
 
