@@ -1161,7 +1161,7 @@ jobs:
     with:
       failed-job: ${{ contains(fromJSON('["failure", "cancelled"]'), needs.apply-dev-workload.result) && 'apply-dev-workload' || (needs.apply-dev-identity.result != 'skipped' && 'apply-dev-identity' || (needs.apply-infra-code-gate.result != 'success' && 'apply-infra-code-gate' || (needs.apply-resource-order-check.result != 'success' && 'apply-resource-order-check' || (needs.apply-layer-check.result != 'success' && 'apply-layer-check' || 'apply-root-check')))) }}
     secrets:
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_CRITICAL }}
+      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_PROMOTION }}
 
   # revert の結果を、失敗の通知とは別に届ける。理由は README.md の「apply の失敗の revert」。
   notify-revert:
@@ -1172,7 +1172,7 @@ jobs:
       detected: ${{ needs.revert-plan.outputs.decision == 'push' && needs.revert-push.result != 'success' && 'apply の失敗を戻す revert のブランチを push できませんでした' || needs.revert-plan.outputs.headline || 'apply の失敗を戻す revert の判定が失敗しました' }}
       details: ${{ (needs.revert-plan.outputs.decision != 'push' || needs.revert-push.result == 'success') && needs.revert-plan.outputs.summary || '' }}
     secrets:
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_CRITICAL }}
+      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_PROMOTION }}
 
   notify-success-dev-identity:
     needs: [apply-dev-identity]
@@ -1182,7 +1182,7 @@ jobs:
       succeeded-job: apply-dev-identity
       details: ${{ needs.apply-dev-identity.outputs.plan }}
     secrets:
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_CRITICAL }}
+      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_PROMOTION }}
 
   notify-success-dev-workload:
     needs: [apply-dev-workload]
@@ -1192,4 +1192,4 @@ jobs:
       succeeded-job: apply-dev-workload
       details: ${{ needs.apply-dev-workload.outputs.plan }}
     secrets:
-      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_CRITICAL }}
+      slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL_DEPLOY_PROMOTION }}

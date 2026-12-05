@@ -797,13 +797,13 @@ truthy 側へ置く。
 | 系統 | 送るもの |
 | --- | --- |
 | セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
-| critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
+| critical の deploy | 管理アカウント（admin）・security・log-archive と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
 | promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
 | validation の deploy | 検証の器（sandbox）の apply の成功と失敗 |
 | 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
 critical は、壊れると他の環境へ響く環境である。本番は利用者へ、管理アカウントは state backend と CI の
-role を通じてすべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
+role を通じて、security と log-archive は組織全体の検出と監査の証跡を通じて、すべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
 
 系統ごとの secret の名前と、`notify.yaml` を呼ぶ job の系統は
 [`.github/notify-channels.toml`](../notify-channels.toml) が宣言する。`make notify-channel-lint`（`make actions-lint`
@@ -819,7 +819,6 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、sandbox の identity root と workload root の apply の通知まで配線済みである
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する
