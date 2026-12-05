@@ -177,6 +177,7 @@ func TestRead(t *testing.T) {
 			require.NotEqual(t, action, text)
 			_, err := Read(writeAction(t, text))
 			require.ErrorIs(t, err, ErrUnsafe)
+			assert.Contains(t, err.Error(), "許した形に無い行")
 		})
 	}
 
@@ -226,6 +227,16 @@ func TestRead(t *testing.T) {
 		text := "runs:\n  steps:\n    - shell: bash\n      env:\n        ATTEMPTS: \"4\"\n        DELAY_SECONDS: \"15\"\n      run: \"if go -C scripts mod download; then\\r\\nexit 0\\nfi\\n\"\n"
 		_, err := Read(writeAction(t, text))
 		require.ErrorIs(t, err, ErrUnsafe)
+		assert.Contains(t, err.Error(), "CR を持ちます")
+	})
+
+	t.Run("行頭に NBSP を置いた許した形の行は、bash の読む語とずれるので読めない", func(t *testing.T) {
+		t.Parallel()
+		text := strings.Replace(action, "            exit 0", "            \u00a0exit 0", 1)
+		require.NotEqual(t, action, text)
+		_, err := Read(writeAction(t, text))
+		require.ErrorIs(t, err, ErrUnsafe)
+		assert.Contains(t, err.Error(), "許した形に無い行")
 	})
 
 	t.Run("CRLF の改行の action は、YAML が改行を揃えるので読める", func(t *testing.T) {
@@ -255,6 +266,7 @@ func TestRead(t *testing.T) {
 		"env の値が整数でない":    {`        ATTEMPTS: "4"`, `        ATTEMPTS: "4; x"`},
 		"env の名前が許した形に無い": {`        ATTEMPTS: "4"`, `        TRIES: "4"`},
 		"env の名前が欠ける":     {`        ATTEMPTS: "4"` + "\n", ""},
+		"env の値が空":        {`        ATTEMPTS: "4"`, `        ATTEMPTS: ""`},
 	} {
 		t.Run("正本の"+name+"なら読めない", func(t *testing.T) {
 			t.Parallel()
@@ -262,6 +274,7 @@ func TestRead(t *testing.T) {
 			require.NotEqual(t, action, text)
 			_, err := Read(writeAction(t, text))
 			require.ErrorIs(t, err, ErrUnsafe)
+			assert.Contains(t, err.Error(), "env ")
 		})
 	}
 

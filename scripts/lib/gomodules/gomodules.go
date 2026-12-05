@@ -275,11 +275,12 @@ func (d Download) StepLines(j workflow.Job) map[int]bool {
 	return out
 }
 
-// CodeLines は、シェルの本文からコメントの行と空の行を除き、各行の前後の空白を外して改行で連ねる。
+// CodeLines は、シェルの本文からコメントの行と空の行を除き、各行の前後の space と tab を外して改行で連ねる。
 func CodeLines(run string) string {
 	var out []string
 	for _, line := range strings.Split(run, "\n") {
-		if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
+		// bash が語の区切りとする空白（space と tab）だけを外す。NBSP などを外すと、bash が読む語と比べる行がずれる。
+		if t := strings.Trim(line, " \t"); t != "" && !strings.HasPrefix(t, "#") {
 			out = append(out, t)
 		}
 	}
