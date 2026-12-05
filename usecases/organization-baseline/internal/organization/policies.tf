@@ -389,6 +389,18 @@ locals {
     },
   )
 
+  # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7）。広げた policy は、最終の付け先に
+  # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
+  final_targets = {
+    data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
+    data-perimeter-prod-principals = ["Prod"]
+  }
+
+  ou_ids = merge(
+    { for k, ou in aws_organizations_organizational_unit.top : k => ou.id },
+    { for k, ou in aws_organizations_organizational_unit.workloads : k => ou.id },
+  )
+
   # 付け先。新しい policy は PolicyStaging で試してから広げる（organization-baseline/ADR-0101）。
   attachments = merge(
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
@@ -402,10 +414,12 @@ locals {
       "deny-enable-region",
       "protect-log-vault",
       "data-perimeter-prod-resources",
-      "data-perimeter-org-principals",
-      "data-perimeter-prod-principals",
       "ec2-defaults",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
+    { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
+    "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
+    { for p, ous in local.final_targets :
+    "${p}/policy-staging-sandbox" => { policy = p, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } if contains(ous, "Sandbox") },
     # 立ち上げを終えたアカウントでは、OrganizationAccountAccessRole を使わせない（organization-baseline/ADR-0101）。
     { for k, a in aws_organizations_account.this : "deny-bootstrap-role/${k}" => { policy = "deny-bootstrap-role", target_id = a.id } if !contains(var.bootstrapping, k) },
   )

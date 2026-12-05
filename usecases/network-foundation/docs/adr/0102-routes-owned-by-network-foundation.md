@@ -48,7 +48,7 @@ NAT Gateway は外部 egress のためだけの装置で、外部 egress を持�
 ## 検証方法
 
 - `conftest/plan/network_foundation_test.rego` が PLAN-NET-04 の違反と非違反を固定する。
-- 帯域外の経路の差分は sandbox の apply の経路（#351）で確かめる。
+- 帯域外の経路の差分は、sandbox の workload root（`env/sandbox/`）がこのユースケースを呼んだときに、その apply の経路（`sandbox-apply`）で確かめる。
 
 ## 影響
 

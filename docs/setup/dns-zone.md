@@ -11,7 +11,7 @@
 
 前提:
 
-- 各環境のアカウントの workload root が `dns-zone` を呼べること（dev・stg・prd は #330、sandbox は #351）
+- 各環境のアカウントの workload root が `dns-zone` を呼べること（dev・stg・prd は #330。sandbox の workload root（`env/sandbox/`）は在るが、`dns-zone` を呼ばない）
 - 同じアカウントの us-east-1 に、DNSSEC の alarm の通知先の Topic があること（#421）
 - この手順書の make の入口は、zone を置くアカウントの profile（`PROFILE`）、その env の名前（`ENV`）、zone の名前（`ZONE`。prd は `<apex_domain>`、ほかは `<env>.<apex_domain>`）を受け、region を `ENV` の workload root（`env/<ENV>`）の provider の region から読む
 

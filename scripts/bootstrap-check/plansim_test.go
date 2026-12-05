@@ -888,8 +888,8 @@ func Test_planPermissionGroups(t *testing.T) {
 			}
 		}
 
-		// 鍵の区分 6、unlock-identity と unlock の各 1。
-		assert.Equal(t, 8, keyRows)
+		// 鍵の区分 7、unlock-identity と unlock の各 1。
+		assert.Equal(t, 9, keyRows)
 	})
 }
 
@@ -1244,7 +1244,7 @@ func Test_checkPlanPermissions(t *testing.T) {
 		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
 		assert.Contains(t, lines(out), "NG  state の鍵の ARN（alias/tabp-admin-tfstate）を読めない（呼び出しが失敗: NotFoundException: Alias <arn> is not found.）")
 		assert.Contains(t, lines(out), "NG  apply-identity: kms:DescribeKey kms:GetKeyPolicy kms:GetKeyRotationStatus kms:ListResourceTags kms:EnableKeyRotation kms:PutKeyPolicy が allowed（state の鍵の ARN を読めない）")
-		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal+1)+" 件のうち NG 9 件", lines(out)[len(lines(out))-1])
+		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal+1)+" 件のうち NG 10 件", lines(out)[len(lines(out))-1])
 		assert.NotContains(t, out.String(), "arn:")
 	})
 

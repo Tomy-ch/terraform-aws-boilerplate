@@ -45,7 +45,7 @@ NAT Gateway 越しの通信で元の送信元と宛先が分からない。
 ## 検証方法
 
 - `conftest/plan/network_foundation_test.rego`・`tests/composition.tftest.hcl`
-- 配送の成否は sandbox の apply の経路（#351）で確かめる。
+- 配送の成否は、sandbox の workload root（`env/sandbox/`）がこのユースケースを呼んだときに、その apply の経路（`sandbox-apply`）で確かめる。
 
 ## 影響
 
