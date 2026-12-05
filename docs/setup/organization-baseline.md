@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、ほかの policy は PolicyStaging に付いている
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、RCP の `data-perimeter-org-principals` は Security・Workloads・Sandbox に、`data-perimeter-prod-principals` は Prod に付き、ほかの policy は PolicyStaging に付いている
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -184,7 +184,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
    make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
    ```
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。PolicyStaging に付く RCP（`data-perimeter-prod-principals`）が sandbox の主体の S3・KMS の要求を先に拒み、SCP の文と分けられないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
