@@ -816,7 +816,7 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、dev・stg の apply の job と sandbox の apply の job の実体を足す変更が配線し、その通知の job を宣言に足す
+- promotion と validation の系統は配線済みである。sandbox の workload root の apply の job を足す変更が、その通知の job を宣言に足す
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する
