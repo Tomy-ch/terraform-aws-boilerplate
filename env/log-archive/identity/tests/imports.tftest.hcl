@@ -134,7 +134,7 @@ override_resource {
   target = module.state_backend.module.kms.aws_kms_key_policy.this
 }
 
-# 出力の鍵は取り込まずに作る。CI の role の policy が鍵の ARN を持つので、既知の値にする。
+# CI の role の policy が出力の鍵の ARN を持つので、ARN を既知の値にする。
 override_resource {
   target          = module.state_backend.module.output_kms.aws_kms_key.this
   override_during = plan
