@@ -351,6 +351,36 @@ jobs:
     secrets:
       AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
 
+  call-terraform-plan-dev:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'terraform-plan-dev')) }}
+    uses: ./.github/workflows/terraform-plan-dev.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+
+  call-terraform-plan-stg:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'terraform-plan-stg')) }}
+    uses: ./.github/workflows/terraform-plan-stg.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+
+  call-terraform-plan-prd:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'terraform-plan-prd')) }}
+    uses: ./.github/workflows/terraform-plan-prd.yaml
+    permissions:
+      contents: read
+      id-token: write
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+
   call-checkov:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || contains(fromJSON(needs.changes.outputs.run), 'checkov')) }}
@@ -473,6 +503,9 @@ jobs:
       - call-terraform-plan-admin
       - call-terraform-plan-security
       - call-terraform-plan-log-archive
+      - call-terraform-plan-dev
+      - call-terraform-plan-stg
+      - call-terraform-plan-prd
       - call-checkov
       - call-kics
       - call-semgrep

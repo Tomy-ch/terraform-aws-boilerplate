@@ -224,6 +224,15 @@ jobs = ["deploy-gate.yaml:plan-log-archive-identity", "terraform-plan-log-archiv
 [root."env/log-archive"]
 jobs = ["deploy-gate.yaml:plan-log-archive-workload", "terraform-plan-log-archive.yaml:log-archive-workload", "terraform-apply-log-archive.yaml:apply-log-archive-workload", "terraform-unlock-log-archive.yaml:unlock-log-archive-workload", "terraform-lock-hold-log-archive.yaml:hold-log-archive-workload", "terraform-drift.yaml:drift-log-archive-workload"]
 
+[root."env/dev/identity"]
+jobs = ["deploy-gate.yaml:plan-dev-identity", "terraform-plan-dev.yaml:dev-identity", "terraform-apply-dev.yaml:apply-dev-identity", "terraform-unlock-dev.yaml:unlock-dev-identity", "terraform-lock-hold-dev.yaml:hold-dev-identity", "terraform-drift.yaml:drift-dev-identity"]
+
+[root."env/stg/identity"]
+jobs = ["deploy-gate.yaml:plan-stg-identity", "terraform-plan-stg.yaml:stg-identity", "terraform-apply-stg.yaml:apply-stg-identity", "terraform-unlock-stg.yaml:unlock-stg-identity", "terraform-lock-hold-stg.yaml:hold-stg-identity", "terraform-drift.yaml:drift-stg-identity"]
+
+[root."env/prd/identity"]
+jobs = ["deploy-gate.yaml:plan-prd-identity", "terraform-plan-prd.yaml:prd-identity", "terraform-apply-prd.yaml:apply-prd-identity", "terraform-unlock-prd.yaml:unlock-prd-identity", "terraform-lock-hold-prd.yaml:hold-prd-identity", "terraform-drift.yaml:drift-prd-identity"]
+
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
 [type.aws_chatbot_]
@@ -496,6 +505,15 @@ classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 [job."deploy-gate.yaml:plan-security-identity"]
 classes = ["terraform", "aws"]
 
+[job."deploy-gate.yaml:plan-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-prd-identity"]
+classes = ["terraform", "aws"]
+
 [job."deploy-gate.yaml:plan-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 
@@ -517,7 +535,25 @@ classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 [job."terraform-plan-security.yaml:detect-infra-code"]
 classes = ["mise"]
 
+[job."terraform-plan-dev.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-stg.yaml:detect-infra-code"]
+classes = ["mise"]
+
+[job."terraform-plan-prd.yaml:detect-infra-code"]
+classes = ["mise"]
+
 [job."terraform-plan-security.yaml:security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-dev.yaml:dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-stg.yaml:stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-plan-prd.yaml:prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-plan-security.yaml:security-workload"]
@@ -564,16 +600,61 @@ classes = []
 [job."terraform-apply-security.yaml:apply-infra-code-gate"]
 classes = ["mise"]
 
+[job."terraform-apply-dev.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:apply-infra-code-gate"]
+classes = ["mise"]
+
 [job."terraform-apply-security.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-dev.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:apply-resource-order-check"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:apply-resource-order-check"]
 classes = ["mise"]
 
 [job."terraform-apply-security.yaml:apply-layer-check"]
 classes = ["terraform"]
 
+[job."terraform-apply-dev.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-stg.yaml:apply-layer-check"]
+classes = ["terraform"]
+
+[job."terraform-apply-prd.yaml:apply-layer-check"]
+classes = ["terraform"]
+
 [job."terraform-apply-security.yaml:apply-root-check"]
 classes = ["mise"]
 
+[job."terraform-apply-dev.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:apply-root-check"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:apply-root-check"]
+classes = ["mise"]
+
 [job."terraform-apply-security.yaml:apply-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-dev.yaml:apply-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-stg.yaml:apply-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-apply-prd.yaml:apply-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-security.yaml:apply-security-workload"]
@@ -582,7 +663,25 @@ classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
 [job."terraform-apply-security.yaml:revert-plan"]
 classes = ["mise"]
 
+[job."terraform-apply-dev.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-stg.yaml:revert-plan"]
+classes = ["mise"]
+
+[job."terraform-apply-prd.yaml:revert-plan"]
+classes = ["mise"]
+
 [job."terraform-apply-security.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-dev.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-stg.yaml:revert-push"]
+classes = []
+
+[job."terraform-apply-prd.yaml:revert-push"]
 classes = []
 
 [job."terraform-apply-log-archive.yaml:apply-infra-code-gate"]
@@ -622,7 +721,25 @@ classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 [job."terraform-lock-hold-security.yaml:hold-infra-code-gate"]
 classes = ["mise"]
 
+[job."terraform-lock-hold-dev.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-stg.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-lock-hold-prd.yaml:hold-infra-code-gate"]
+classes = ["mise"]
+
 [job."terraform-lock-hold-security.yaml:hold-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-dev.yaml:hold-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-stg.yaml:hold-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-prd.yaml:hold-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-lock-hold-security.yaml:hold-security-workload"]
@@ -654,10 +771,37 @@ classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 [job."terraform-drift.yaml:drift-target-security"]
 classes = ["mise"]
 
+[job."terraform-drift.yaml:drift-target-dev"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-target-stg"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-target-prd"]
+classes = ["mise"]
+
 [job."terraform-drift.yaml:drift-infra-code-gate-security"]
 classes = ["mise"]
 
+[job."terraform-drift.yaml:drift-infra-code-gate-dev"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-stg"]
+classes = ["mise"]
+
+[job."terraform-drift.yaml:drift-infra-code-gate-prd"]
+classes = ["mise"]
+
 [job."terraform-drift.yaml:drift-security-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-dev-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-stg-identity"]
+classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-prd-identity"]
 classes = ["terraform", "aws"]
 
 [job."terraform-drift.yaml:drift-security-workload"]
@@ -695,7 +839,25 @@ classes = ["mise", "aws-state"]
 [job."terraform-unlock-security.yaml:unlock-infra-code-gate"]
 classes = ["mise"]
 
+[job."terraform-unlock-dev.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-stg.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
+[job."terraform-unlock-prd.yaml:unlock-infra-code-gate"]
+classes = ["mise"]
+
 [job."terraform-unlock-security.yaml:unlock-security-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-dev.yaml:unlock-dev-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-stg.yaml:unlock-stg-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-prd.yaml:unlock-prd-identity"]
 classes = ["mise", "aws-state"]
 
 [job."terraform-unlock-security.yaml:unlock-security-workload"]

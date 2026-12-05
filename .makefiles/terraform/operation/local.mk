@@ -4,10 +4,10 @@
 ## profile（TF_BOOTSTRAP_PROFILE）を使い、段をまたぐ確認の入口は PROFILE= を受ける（ADR-0702 決定26）。
 ## 呼び出し元の環境変数の資格情報は使わない。apply と、-target を通せる
 ## 口は持たない（ADR-0601 決定3-5、ADR-0202 決定7）。root を足す変更が、その root の init / plan を足す。
-## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントと security・log-archive の root を、
-## そのアカウントの break-glass の role の session で plan して apply する入口（local-plan-<env>-*・local-apply-<env>-*）と、
-## その session を確かめる入口（local-check-<env>）と、taint された VPC BPA を state に取り込み直す入口
-## （local-bpa-reimport-<env>）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
+## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントと security・log-archive の root と、dev・stg・prd
+## の identity root を、そのアカウントの break-glass の role の session で plan して apply する入口（local-plan-<env>-*・
+## local-apply-<env>-*）と、その session を確かめる入口（local-check-<env>）と、taint された VPC BPA を state に取り込み直す
+## 入口（local-bpa-reimport-<env>）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
 ##
 ## 値の算出と検証、aws と terraform の起動は scripts/tf-local が段ごとに持ち、ここは段を起動する順だけを持つ
 ## （ADR-0702 決定3・24・25）。段の間の値は tmp/local/ の state のファイルで渡す。
@@ -205,6 +205,51 @@ local-plan-log-archive-workload: infra-code-gate resource-order-check layer-chec
 .PHONY: local-apply-log-archive-workload ## [所有者] local-plan-log-archive-workload が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
 local-apply-log-archive-workload:
 	$(call TF_LOCAL_APPLY,log-archive,workload)
+
+# v1.0.0 で削除: #141
+.PHONY: local-check-dev ## [所有者] profile <project>-dev-breakglass が dev の break-glass の role の session になり、state Bucket と鍵を引けることを確かめる
+local-check-dev:
+	$(call TF_LOCAL_CHECK,dev)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-dev-identity ## [所有者] dev の identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-dev-identity: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,dev,identity,$(POLICY_NAMESPACES_DEV_IDENTITY))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-dev-identity ## [所有者] local-plan-dev-identity が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-dev-identity:
+	$(call TF_LOCAL_APPLY,dev,identity)
+
+# v1.0.0 で削除: #141
+.PHONY: local-check-stg ## [所有者] profile <project>-stg-breakglass が stg の break-glass の role の session になり、state Bucket と鍵を引けることを確かめる
+local-check-stg:
+	$(call TF_LOCAL_CHECK,stg)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-stg-identity ## [所有者] stg の identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-stg-identity: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,stg,identity,$(POLICY_NAMESPACES_STG_IDENTITY))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-stg-identity ## [所有者] local-plan-stg-identity が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-stg-identity:
+	$(call TF_LOCAL_APPLY,stg,identity)
+
+# v1.0.0 で削除: #141
+.PHONY: local-check-prd ## [所有者] profile <project>-prd-breakglass が prd の break-glass の role の session になり、state Bucket と鍵を引けることを確かめる
+local-check-prd:
+	$(call TF_LOCAL_CHECK,prd)
+
+# v1.0.0 で削除: #141
+.PHONY: local-plan-prd-identity ## [所有者] prd の identity root を break-glass の role で lock を取って plan し、Policy を通った plan を手元に残す
+local-plan-prd-identity: infra-code-gate resource-order-check layer-check root-check
+	$(call TF_LOCAL_APPLY_PLAN,prd,identity,$(POLICY_NAMESPACES_PRD_IDENTITY))
+
+# v1.0.0 で削除: #141
+.PHONY: local-apply-prd-identity ## [所有者] local-plan-prd-identity が残した plan を、HEAD・作業ツリー・呼び出し元を確かめ直して apply する
+local-apply-prd-identity:
+	$(call TF_LOCAL_APPLY,prd,identity)
 
 # VPC BPA の create が provider の待ちの競合で taint されたときに、apply を走らせ直さずに state だけを取り込み直す入口
 # （docs/setup/account-baseline.md 3.3）。取り込む region は REGIONS= で渡し、環境変数から取らない。 v1.0.0 で削除: #141

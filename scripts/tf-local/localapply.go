@@ -21,8 +21,8 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// 管理アカウントと security・log-archive の root を、所有者（人）が手元から、そのアカウントの break-glass の role の
-// session で plan して apply する入口（local.mk の local-plan-<env>-* と local-apply-<env>-*）の段。v1.0.0 まで、
+// 管理アカウントと security・log-archive の root と dev・stg・prd の identity root を、所有者（人）が手元から、そのアカウントの
+// break-glass の role の session で plan して apply する入口（local.mk の local-plan-<env>-* と local-apply-<env>-*）の段。v1.0.0 まで、
 // 所有者だけが昇格を待たずに当てるための暫定の経路で、エージェントは起動しない。 v1.0.0 で削除: #141
 //
 //	plan の側は ci-prepare -mode local・local-tree・ci-init・ci-plan・ci-policy・local-seal の順で、CI の apply の入口と

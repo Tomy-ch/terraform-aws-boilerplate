@@ -8,7 +8,7 @@
 - 引き受けた session の名前は `tabp-<env>-bootstrap-<apply|local|plan>` である。CloudTrail で、メンバーでの操作が CI の apply・手元の apply・plan のどれによるものかを見分ける
 - v1.0.0 まで、管理アカウントの break-glass の role の session（[`organization-baseline.md`](organization-baseline.md) の 3.14 の手元の apply）でも `OrganizationAccountAccessRole` を引き受ける。立ち上げの作成と閉じる変更を、昇格を待たずに手元から当てるためである <!-- v1.0.0 で削除: #141 -->
 - 立ち上げの中のアカウントは、`env/admin/identity/main.tf` の `bootstrapping` にあるものだけである。外したアカウントでは、SCP（`deny-bootstrap-role`）と管理アカウントの IAM の Allow の両方から引き受けが消える
-- メンバーアカウントの identity root（`env/<env>/identity`）は、立ち上げで作った構成物を `import` block で取り込む。デプロイブランチ `<env>` への昇格の merge で、その root の apply の job（`terraform-apply-<env>.yaml`）が取り込みを apply する
+- メンバーアカウントの identity root（`env/<env>/identity`）は、立ち上げで作った構成物を `import` block で取り込む。env のデプロイブランチ（`<branch>`）への昇格の merge で、その root の apply の job（`terraform-apply-<env>.yaml`）が取り込みを apply する
 - 立ち上げの module が `env/admin/identity` に在る間は、新しいリポジトリの bootstrap の段2-4 を行えない（[`bootstrap.md`](bootstrap.md) の 2-5）
 
 | 実施者 | 担当 |
@@ -23,7 +23,7 @@
 
 - 各メンバーアカウントに、state Bucket・state の鍵・plan と apply の出力の Bucket・GitHub の OIDC provider・CI の5つの role が在る
 - environment `<env>-plan`・`<env>-apply`・`<env>-apply-identity`・`<env>-unlock-identity`・`<env>-unlock` が在り、それぞれに secret `AWS_ACCOUNT_ID`（そのメンバーアカウントの ID）が在る
-- デプロイブランチ `<env>` が在り、ruleset が保護する
+- env のデプロイブランチ `<branch>` が在り、ruleset が保護する。`<branch>` は `.github/settings/branches.json` が env に対応づける名前で、security・log-archive は env と同じ、dev・stg・prd は `develop`・`staging`・`production` である
 - 各メンバーアカウントの workload root（`env/<env>`）が `ops-notification` を置き、通知が管理アカウントと同じ Slack の channel に届く
 
 ## 3. 手順
@@ -55,22 +55,25 @@
 
 ### 3.3 メンバーアカウントの identity root への取り込み
 
-`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く（読み方は [bootstrap 手順書](bootstrap.md#昇格の-pull-request-の-plan-を読む) の「昇格の Pull Request の plan を読む」）。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認と、立ち上げを閉じる Pull Request の CI がメンバーの plan に変更なしを求めること（3.4）が歯止めである。
+`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）では、加えて state Bucket の Bucket Policy（`module.state_backend.module.s3.aws_s3_bucket_policy.this`）と state の鍵の Key Policy（`module.state_backend.module.kms.aws_kms_key_policy.this`）の2件が、break-glass の role の例外を足す update として出る <!-- v1.0.0 で削除: #141 -->
+import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く（読み方は [bootstrap 手順書](bootstrap.md#昇格の-pull-request-の-plan-を読む) の「昇格の Pull Request の plan を読む」）。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。取り込みの網羅を機械で突き合わせる検査は無く、この件数の確認と、立ち上げを閉じる Pull Request の CI がメンバーの plan に変更なしを求めること（3.4）が歯止めである。
 
 その Pull Request の merge の後に、次を行う。`<env>` は立ち上げる env のそれぞれである。
 
-1. リポジトリの管理者が `make apply-branch-protection` で、`deploy-<env>` の ruleset に `plan-<env>-identity` を足す。実態の承認者数を手で下げているなら、適用の後に下げ直す（[`.github/settings/README.md`](../../.github/settings/README.md) の「実態の承認者数だけを下げる」）
+1. リポジトリの管理者が `make apply-branch-protection` で、`deploy-<branch>` の ruleset に `plan-<env>-identity` を足す。実態の承認者数を手で下げているなら、適用の後に下げ直す（[`.github/settings/README.md`](../../.github/settings/README.md) の「実態の承認者数だけを下げる」）
 2. `make repo-settings-drift` で、宣言と実態に承認者数の例外（同じ節）のほかにずれが無いことを確かめ、その出力を昇格の Pull Request に書く
-3. release から `<env>` への昇格の Pull Request で、`plan-<env>-identity` が上と同じ件数を示すことを確かめてから merge する。merge の後の `apply-<env>-identity` の job が成功したことを確かめる
+3. release から `<branch>` への昇格の Pull Request で、`plan-<env>-identity` が上と同じ件数を示すことを確かめてから merge する。merge の後の `apply-<env>-identity` の job が成功したことを確かめる
 4. 次の Pull Request の CI の `plan-<env>-identity` が変更なしを示すことを確かめ、Pull Request に書く。立ち上げを閉じる Pull Request の CI も同じことを求める（3.4）
 5. lock の解除を一度試す。[bootstrap 手順書](bootstrap.md#lock-の解除を用意して試す) の段5 の手順6 と同じ順で行い、`admin` を `<env>` に、workflow を `terraform-lock-hold-<env>.yaml`・`terraform-unlock-<env>.yaml`・`terraform-apply-<env>.yaml` に、job を `hold-<env>-identity`・`unlock-<env>-identity` に読み替える。run の URL を、立ち上げを閉じる Pull Request に書く
-   1. `gh run list --workflow terraform-apply-<env>.yaml --branch <env> --limit 5` で、走っている apply の run と待っている run が無いことを確かめる
-   2. `gh workflow run terraform-lock-hold-<env>.yaml --ref <env>` の run が緑で、`hold-<env>-identity` のログに lock の ID と `Terraform Unlock が消せるのは <時刻> より後` の行が出ることを確かめる
+   1. `gh run list --workflow terraform-apply-<env>.yaml --branch <branch> --limit 5` で、走っている apply の run と待っている run が無いことを確かめる
+   2. `gh workflow run terraform-lock-hold-<env>.yaml --ref <branch>` の run が緑で、`hold-<env>-identity` のログに lock の ID と `Terraform Unlock が消せるのは <時刻> より後` の行が出ることを確かめる
    3. その時刻を過ぎるまで待つ。待たずに起動すると、`Terraform Unlock` は新しすぎる lock として外さずに落ちる
-   4. `gh workflow run terraform-unlock-<env>.yaml --ref <env>` の run が緑で、`unlock-<env>-identity` のログに 2 と同じ lock の ID が出ることを確かめる。段5 の手順6 の 3（一時 IAM user で lock file を見る）は行わず、この ID の一致で lock が外れたことを確かめる
-   5. `<env>` の最新の apply の run を「Re-run all jobs」で再実行し、緑で plan の要約が `No changes.` であることを確かめる。3 の間に lock で落ちた run があれば、それも再実行する
+   4. `gh workflow run terraform-unlock-<env>.yaml --ref <branch>` の run が緑で、`unlock-<env>-identity` のログに 2 と同じ lock の ID が出ることを確かめる。段5 の手順6 の 3（一時 IAM user で lock file を見る）は行わず、この ID の一致で lock が外れたことを確かめる
+   5. `<branch>` の最新の apply の run を「Re-run all jobs」で再実行し、緑で plan の要約が `No changes.` であることを確かめる。3 の間に lock で落ちた run があれば、それも再実行する
 
 取り込みの apply から立ち上げを閉じるまで、同じ構成物を管理アカウントとメンバーアカウントの両方の state が持つ。この間に `usecases/state-backend`・`usecases/deployment-identity`・`modules/s3`・`modules/kms` を変える Pull Request を release へ merge すると、先に昇格した側の apply が当て、他方の plan と drift に差分が出る。この間は、それらを変える Pull Request を merge しない。merge したなら、admin とメンバーの両方へ昇格してから閉じる。
+
+v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）では、取り込みの apply がメンバーの state Bucket の Bucket Policy と state の鍵の Key Policy に break-glass の role の例外を足し、管理アカウントの state は同じ2つを例外なしで持ち続ける。この間の `plan-admin-identity` と drift はその2件ずつの update を示す。この間は、立ち上げを閉じる apply のほかに管理アカウントの identity root を当てない（昇格も手元の apply も）。当てると例外が外れ、メンバーの plan が変更ありになって、閉じる Pull Request の検査（3.4）が落ちる。前の段落の両方への昇格も、管理アカウントを先にし、メンバーを後にする。当ててしまったら、メンバーへ release を昇格し直して例外を戻してから閉じる <!-- v1.0.0 で削除: #141 -->
 
 ### 3.4 立ち上げを閉じる
 
@@ -132,10 +135,10 @@ workload root を足す Pull Request の release への merge の前に行う。
    make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=<env>-apply,<env>-unlock REPO=<owner>/<リポジトリ>
    ```
 
-4. `make apply-branch-protection` で、`deploy-<env>` の ruleset に `plan-<env>-workload` を足す。`<env>` への昇格の Pull Request より前に行う
+4. `make apply-branch-protection` で、`deploy-<branch>` の ruleset に `plan-<env>-workload` を足す。`<branch>` への昇格の Pull Request より前に行う
 5. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を昇格の Pull Request に書く
 
-`<env>` への昇格で、次を行う。
+`<branch>` への昇格で、次を行う。
 
 6. 昇格の Pull Request の `plan-<env>-workload` が、`ops-notification` の作成だけを示すことを確かめてから merge する
 7. merge の後に、`apply-<env>-identity` と `apply-<env>-workload` がこの順に成功したことを確かめる
@@ -147,5 +150,5 @@ workload root を足す Pull Request の release への merge の前に行う。
    ```
 
 9. 次の 9時（Asia/Tokyo）に、channel にそのアカウントの心拍が2通届くことを確かめ、結果を Pull Request に書く。管理アカウントの心拍とは、本文の `env:` で区別する
-10. lock の解除を一度試す。`gh workflow run terraform-lock-hold-<env>.yaml --ref <env>` の run が終わった後に `gh workflow run terraform-unlock-<env>.yaml --ref <env>` を走らせ、`hold-<env>-workload`・`unlock-<env>-workload` が成功し、次の apply の run が変更なしで成功することを確かめる
+10. lock の解除を一度試す。`gh workflow run terraform-lock-hold-<env>.yaml --ref <branch>` の run が終わった後に `gh workflow run terraform-unlock-<env>.yaml --ref <branch>` を走らせ、`hold-<env>-workload`・`unlock-<env>-workload` が成功し、次の apply の run が変更なしで成功することを確かめる
 11. 次の drift の run で、`drift-<env>-workload` が drift なしで終わることを確かめる
