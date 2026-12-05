@@ -6,7 +6,8 @@
   "present": {
     "s3-bucket": 3,
     "kms-key": 1,
-    "kms-alias": 1
+    "kms-alias": 1,
+    "iam-role": 4
   },
   "residue_key": {
     "state": "PendingDeletion",
