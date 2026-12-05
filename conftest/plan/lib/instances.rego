@@ -362,7 +362,8 @@ member_decl := object.union(object.remove(data.policy_plan, ["deployment_identit
 	"state_backend": object.remove(instance_sb_cfg, ["instances"]),
 })
 
-# env を限った policy（宣言 deployment_identity.env_only_policies。key はメンバーの instance の env）。評価している instance の
+# env を限った policy（宣言 deployment_identity.env_only_policies。key はメンバーの instance の env。同じ policy を複数の env に
+# 載せてよい）。評価している instance の
 # env（plan.deployment_identity_instances が with で与える。正規の instance は null）の分は在ることを、ほかの env の分は
 # 無いことを、使う package が求める。形の誤りは plan.deployment_identity_policy_inventory が 00 で報告する。
 default instance_env := null
@@ -376,11 +377,13 @@ env_policies(env) := {a |
 	is_string(a)
 } if is_object(env_only_policies)
 
+# 複数の env に限った policy は、そのどれかの env の instance では除かない。
 env_excluded := {a |
 	is_object(env_only_policies)
 	some env, _ in env_only_policies
 	env != instance_env
 	some a in env_policies(env)
+	not a in env_required
 }
 
 env_required := x if {

@@ -50,6 +50,7 @@
       "inspector2:ListDelegatedAdminAccounts",
       "kms:CreateKey",
       "kms:ListAliases",
+      "kms:ListKeys",
       "logs:DeleteResourcePolicy",
       "logs:DescribeLogGroups",
       "logs:DescribeResourcePolicies",
@@ -67,6 +68,7 @@
       "ram:GetResourceShareAssociations",
       "ram:GetResourceShares",
       "s3:GetAccountPublicAccessBlock",
+      "s3:ListAllMyBuckets",
       "s3:PutAccountPublicAccessBlock",
       "ssm:DescribeParameters",
       "sso:ListInstances",
@@ -356,7 +358,18 @@
         "log-archive": [
           "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]"
+        ],
+        "sandbox": [
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]"
         ]
+      },
+      "integration_role": {
+        "env": "sandbox",
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"integration\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"integration\"]",
+        "boundary": "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]"
       },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
@@ -369,6 +382,7 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.manage",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling",
@@ -516,6 +530,13 @@
             "env": "log-archive",
             "state_backend": "module.state_backend_log_archive.",
             "deployment_identity": "module.deployment_identity_log_archive.",
+            "deployment_identity_root": "deployment-identity"
+          },
+          {
+            "name": "sandbox",
+            "env": "sandbox",
+            "state_backend": "module.state_backend_sandbox.",
+            "deployment_identity": "module.deployment_identity_sandbox.",
             "deployment_identity_root": "deployment-identity"
           }
         ]

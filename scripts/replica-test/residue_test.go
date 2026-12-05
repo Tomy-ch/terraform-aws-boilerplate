@@ -673,6 +673,45 @@ func Test_checkOwnKey(t *testing.T) {
 		assert.Contains(t, out, "✅ この run の鍵は記録した1本だけで")
 	})
 
+	t.Run("記録が無く、この run の鍵も無ければ通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *report) { checkOwnKey(r, testDecl(t), nil, "", now) })
+		require.NoError(t, err)
+		assert.Equal(t, "✅ 記録が無く、この run の鍵も見えない（apply が鍵を作る前に止まった）\n診断: kind=residue; resource=kms-key; count=0\n", out)
+	})
+
+	t.Run("記録が無く、この run の鍵が1本なら、それを記録した鍵として確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *report) {
+			checkOwnKey(r, testDecl(t), []replicaKey{{id: otherKey, run: thisRun, state: "PendingDeletion", deletion: due}}, "", now)
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, "✅ この run の鍵は記録した1本だけで")
+	})
+
+	t.Run("記録が無く、この run の鍵が1本でも削除待ちでなければ余剰にする", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := runCheck(t, func(r *report) {
+			checkOwnKey(r, testDecl(t), []replicaKey{{id: otherKey, run: thisRun, state: "Enabled"}}, "", now)
+		})
+		require.ErrorIs(t, err, errNG)
+	})
+
+	t.Run("記録が無く、この run の鍵が2本なら余剰にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *report) {
+			checkOwnKey(r, testDecl(t), []replicaKey{
+				{id: otherKey, run: thisRun, state: "PendingDeletion", deletion: due}, {id: ownKey, run: thisRun, state: "PendingDeletion", deletion: due},
+			}, "", now)
+		})
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, "❌ 余剰: 記録が無く、この run の鍵が2本以上残っている\n診断: kind=residue; resource=kms-key; count=2\n", out)
+	})
+
 	t.Run("記録した鍵が無ければ期待残存の欠けにする", func(t *testing.T) {
 		t.Parallel()
 
@@ -711,7 +750,7 @@ func Test_residueFields(t *testing.T) {
 		out, err := runCheck(t, func(r *report) { r.ok("x", residueFields("kms-key", "Unknown state", 1)...) })
 		require.NoError(t, err)
 		assert.Contains(t, out, "診断: kind=residue; resource=kms-key; count=1\n")
-		assert.Contains(t, out, "診断: kind=residue; masked=1\n")
+		assert.Contains(t, out, "診断: masked=1\n")
 	})
 }
 
@@ -728,5 +767,185 @@ func Test_countPrefix(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, 0, countPrefix(nil, "a-"))
+	})
+}
+
+func Test_checkRecorded(t *testing.T) {
+	t.Parallel()
+
+	recorded := func() inventory {
+		rec := testRecord()
+
+		return inventory{
+			buckets: append(rec.buckets(), pastRun+"-sandbox-tfstate-x"),
+			aliases: []string{rec.StateKeyAlias},
+			roles:   rec.EmptyRoleNames,
+			keys:    []replicaKey{{id: ownKey, run: thisRun, state: "Enabled"}},
+		}
+	}
+
+	t.Run("記録した名前と鍵がすべて見えれば、その数を出して通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *report) { checkRecorded(r, testRecord(), recorded(), thisRun) })
+		require.NoError(t, err)
+		assert.Equal(t, "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=9\n", out)
+	})
+
+	for name, c := range map[string]struct {
+		edit     func(inv *inventory)
+		resource string
+	}{
+		"Bucket が1つ欠ける":        {func(inv *inventory) { inv.buckets = inv.buckets[1:] }, "s3-bucket"},
+		"alias が別の名前":          {func(inv *inventory) { inv.aliases = []string{"alias/" + thisRun + "-sandbox-other"} }, "kms-alias"},
+		"role が1つ欠ける":          {func(inv *inventory) { inv.roles = inv.roles[:3] }, "iam-role"},
+		"記録した鍵が削除待ち":           {func(inv *inventory) { inv.keys[0].state = "PendingDeletion" }, "kms-key"},
+		"記録した鍵の run の tag が違う": {func(inv *inventory) { inv.keys[0].run = pastRun }, "kms-key"},
+		"見える鍵が別の鍵":             {func(inv *inventory) { inv.keys[0].id = otherKey }, "kms-key"},
+	} {
+		t.Run(name+"なら、その種類の欠けを NG にする", func(t *testing.T) {
+			t.Parallel()
+
+			inv := recorded()
+			c.edit(&inv)
+
+			out, err := runCheck(t, func(r *report) { checkRecorded(r, testRecord(), inv, thisRun) })
+			require.ErrorIs(t, err, errNG)
+			assert.Equal(t, "❌ 記録した資源が、この run の資源として見えない\n診断: kind=residue; resource="+c.resource+"; count=1\n", out)
+		})
+	}
+
+	t.Run("何も見えなければ、すべての種類を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *report) { checkRecorded(r, testRecord(), inventory{}, thisRun) })
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 4, strings.Count(out, "❌"))
+		assert.Contains(t, out, "resource=s3-bucket; count=3")
+		assert.Contains(t, out, "resource=iam-role; count=4")
+	})
+}
+
+func Test_countMissing(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		want, got []string
+		n         int
+	}{
+		"すべて在る":        {[]string{"a", "b"}, []string{"b", "a", "c"}, 0},
+		"1つ欠ける":        {[]string{"a", "b"}, []string{"a"}, 1},
+		"接頭辞が同じでも別の名前": {[]string{"a"}, []string{"ab"}, 1},
+		"期待が空":         {nil, []string{"a"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.n, countMissing(c.want, c.got))
+		})
+	}
+}
+
+func Test_job_present(t *testing.T) {
+	t.Parallel()
+
+	presentResponses := func(t *testing.T) map[string]result {
+		t.Helper()
+
+		rec := testRecord()
+		r := destroyed(t)
+		r["s3api list-buckets"] = names(t, "Buckets", "Name", rec.buckets()...)
+		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.StateKeyAlias)
+		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.EmptyRoleNames...)
+		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
+
+		return r
+	}
+
+	t.Run("記録があれば、数と記録の名前の両方を照らす", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := runJob(t, newHarness(t, presentResponses(t)).withRecord(t, testRecord()), awsOpts("present"), (*job).present)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "✅ 記録した資源が、すべてこの run の資源として見える")
+	})
+
+	t.Run("記録が無ければ、数だけを照らし、そのことを出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := runJob(t, newHarness(t, presentResponses(t)), awsOpts("present"), (*job).present)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "⚠️ apply の記録が無いので、記録した名前との突き合わせをしない")
+		assert.NotContains(t, out, "記録した資源が")
+	})
+
+	t.Run("読めない記録は errRecord で、aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[work+"/record.json"] = []byte("x")
+
+		_, err, _ := runJob(t, h, awsOpts("present"), (*job).present)
+		require.ErrorIs(t, err, errRecord)
+		assert.Empty(t, h.aws.calls)
+	})
+
+	t.Run("列挙が読めなければ確かめの行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		r := presentResponses(t)
+		r["kms list-keys"] = result{err: errAWS}
+
+		out, err, _ := runJob(t, newHarness(t, r).withRecord(t, testRecord()), awsOpts("present"), (*job).present)
+		require.ErrorIs(t, err, errAWS)
+		assert.Empty(t, out)
+	})
+}
+
+func Test_job_residue(t *testing.T) {
+	t.Parallel()
+
+	t.Run("記録の鍵 ID で照らす", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := runJob(t, newHarness(t, destroyed(t)).withRecord(t, testRecord()), awsOpts("residue"), (*job).residue)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "✅ この run の鍵は記録した1本だけで")
+	})
+
+	t.Run("記録が無ければ、この run の鍵を run の tag で照らし、そのことを出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := runJob(t, newHarness(t, destroyed(t)), awsOpts("residue"), (*job).residue)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "⚠️ apply の記録が無いので、この run の鍵を run の tag で照らす")
+		assert.Contains(t, out, "✅ この run の鍵は記録した1本だけで")
+	})
+
+	t.Run("記録の鍵と違う鍵が残れば NG", func(t *testing.T) {
+		t.Parallel()
+
+		rec := testRecord()
+		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+
+		_, err, res := runJob(t, newHarness(t, destroyed(t)).withRecord(t, rec), awsOpts("residue"), (*job).residue)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+	})
+
+	t.Run("記録の region が -region と違えば、aws を起動せず errRecord", func(t *testing.T) {
+		t.Parallel()
+
+		o := awsOpts("residue")
+		o.region = "us-east-1"
+		h := newHarness(t, nil).withRecord(t, testRecord())
+
+		_, err, _ := runJob(t, h, o, (*job).residue)
+		require.ErrorIs(t, err, errRecord)
+		assert.Empty(t, h.aws.calls)
 	})
 }

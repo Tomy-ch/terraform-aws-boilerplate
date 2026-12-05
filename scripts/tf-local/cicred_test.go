@@ -101,7 +101,7 @@ func ciDeps(t *testing.T, tool toolFunc, fetch fetchFunc, extra ...string) (deps
 	home := t.TempDir()
 	var stderr bytes.Buffer
 	return deps{readFile: os.ReadFile, environ: ciEnviron(home, extra...), git: stubGit("", ""), now: time.Now,
-		tool: tool, fetch: fetch, stderr: &stderr, root: t.TempDir()}, base, home
+		tool: tool, fetch: fetch, stderr: &stderr, deniedRoles: cientry.DeniedRoles, root: t.TempDir()}, base, home
 }
 
 func oidcBody(sub string) string {
@@ -611,7 +611,7 @@ func Test_ciAssumeDenied(t *testing.T) {
 		t.Parallel()
 		got, calls, out, _, err := run(t, denied(nil))
 		require.NoError(t, err)
-		want := cientry.DeniedRoles()
+		want := cientry.DeniedRoles("admin")
 		require.Len(t, calls, len(want))
 		for i, role := range want {
 			assert.Equal(t, stepAssumeRole+" "+role+" gha-denied-8-1 region=ap-northeast-1 imds=true leak=", calls[i])
@@ -623,7 +623,7 @@ func Test_ciAssumeDenied(t *testing.T) {
 
 	t.Run("assume が通った role で失敗し、後の role を試さない", func(t *testing.T) {
 		t.Parallel()
-		second := cientry.DeniedRoles()[1]
+		second := cientry.DeniedRoles("admin")[1]
 		_, calls, _, _, err := run(t, denied(map[string]string{second + ".rc": "0", second + ".stderr": ""}))
 		require.ErrorIs(t, err, errAssumeSucceeded)
 		assert.Contains(t, err.Error(), second+" の role")
@@ -658,6 +658,19 @@ func Test_ciAssumeDenied(t *testing.T) {
 		_, calls, _, _, err := run(t, denied(nil), "CI_ACCOUNT_ID=x")
 		require.ErrorIs(t, err, errRole)
 		assert.Empty(t, calls)
+	})
+
+	t.Run("拒否を確かめる role が1つも無ければ errUsage で、token を取らず assume しない", func(t *testing.T) {
+		t.Parallel()
+		tool, calls := fakeAssume(t, denied(nil))
+		fetch, fetched := fakeFetch(oidcBody(immutable), nil)
+		d, base, _ := ciDeps(t, tool, fetch)
+		d.deniedRoles = func(string) []string { return nil }
+		_, err := ciAssumeDenied(credArgs(base, "tmp/ci-plan"), d, &bytes.Buffer{})
+		require.ErrorIs(t, err, errUsage)
+		assert.Contains(t, err.Error(), "拒否を確かめる role が登録簿に1つもありません")
+		assert.Empty(t, calls())
+		assert.Empty(t, *fetched)
 	})
 
 	t.Run("引数の誤りは errUsage", func(t *testing.T) {
