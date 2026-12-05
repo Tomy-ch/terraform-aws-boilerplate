@@ -128,8 +128,7 @@ run "output_key_policy" {
   command = plan
 
   assert {
-    condition = jsondecode(module.output_kms.key_policy).Statement == [
-      jsondecode(module.output_kms.key_policy).Statement[0],
+    condition = [for s in jsondecode(module.output_kms.key_policy).Statement : s if s.Sid != "AccountKeyAdministration"] == [
       {
         Sid       = "RolesViaS3ReadWrite0"
         Effect    = "Allow"
@@ -185,12 +184,16 @@ run "output_key_policy" {
         }
       },
     ]
-    error_message = "出力の鍵の Key Policy が、委任と、3つの書き手の文と、permission set の読み手の1文になっていません。"
+    error_message = "出力の鍵の Key Policy の委任のほかの文が、3つの書き手の文と、permission set の読み手の1文になっていません。"
   }
 
   assert {
-    condition     = jsondecode(module.output_kms.key_policy).Statement[0].Sid == "AccountKeyAdministration"
-    error_message = "出力の鍵の Key Policy の先頭が管理の委任になっていません。"
+    condition = (
+      jsondecode(module.output_kms.key_policy).Statement[0].Sid == "AccountKeyAdministration"
+      && jsondecode(module.output_kms.key_policy).Statement[0].Principal == { AWS = "arn:aws:iam::123456789012:root" }
+      && !contains(jsondecode(module.output_kms.key_policy).Statement[0].Action, "kms:Decrypt")
+    )
+    error_message = "出力の鍵の Key Policy の先頭が、暗号操作を含まないアカウントへの管理の委任になっていません。"
   }
 }
 

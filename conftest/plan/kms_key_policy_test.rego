@@ -1362,7 +1362,18 @@ test_violation_output_key_without_reader if {
 
 test_violation_output_key_two_readers if {
 	second := reader_patched([{"op": "replace", "path": "/Sid", "value": "PermissionSetsViaS3Read1"}])
-	fixture.has("[PLAN-KMS-15]", p.deny) with input as with_output([root, via_s3, reader, second])
+	fixture.has(sprintf("[PLAN-KMS-15] p.json: %s が permission set の読み手の文を 2 件持ちます", [output_declared]), p.deny) with input as with_output([root, via_s3, reader, second])
+}
+
+# 宣言の名前の . は regex の任意の1文字でなく、その文字として比べる。
+dotted_reader(name) := reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": sprintf("arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_%s_*", [name])}])
+
+test_pass_reader_name_with_dot if {
+	count(p.deny) == 0 with data.policy_plan.state_backend.output_reader_permission_set as "tabp.plan" with input as with_output([root, via_s3, dotted_reader("tabp.plan")])
+}
+
+test_violation_reader_name_dot_is_literal if {
+	fixture.has("[PLAN-KMS-01]", p.deny) with data.policy_plan.state_backend.output_reader_permission_set as "tabp.plan" with input as with_output([root, via_s3, dotted_reader("tabpXplan")])
 }
 
 test_violation_output_reader_undeclared if {
@@ -1393,6 +1404,18 @@ reader_variants := {
 	"Bucket の全体でなく接頭辞": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*"]}],
 	"条件の演算子が増える": [{"op": "add", "path": "/Condition/Bool", "value": {"aws:SecureTransport": "true"}}],
 	"NotResource を持つ": [{"op": "add", "path": "/NotResource", "value": "arn:aws:kms:*"}],
+	"kms:ViaService が別のサービス": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "ec2.ap-northeast-1.amazonaws.com"}],
+	"kms:ViaService の region が Bucket と違う": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.us-east-1.amazonaws.com"}],
+	"Resource が * でない": [{"op": "replace", "path": "/Resource", "value": "arn:aws:kms:ap-northeast-1:123456789012:key/x"}],
+	"Principal が文字列の *": [{"op": "replace", "path": "/Principal", "value": "*"}],
+	"StringEquals に余分なキー": [{"op": "add", "path": "/Condition/StringEquals/aws:PrincipalAccount", "value": "123456789012"}],
+	"ArnLike に余分なキー": [{"op": "add", "path": "/Condition/ArnLike/aws:SourceArn", "value": "arn:aws:s3:::x"}],
+	"StringLike が空": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": []}],
+	"object の1つが別のアカウントの Bucket": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn/1", "value": "arn:aws:s3:::tabp-admin-tfplan-210987654321-ap-northeast-1-an/*"}],
+	"Action が kms:*": [{"op": "replace", "path": "/Action", "value": "kms:*"}],
+	"NotAction を持つ": [{"op": "add", "path": "/NotAction", "value": "kms:Encrypt"}],
+	"演算子が IfExists": [{"op": "remove", "path": "/Condition/StringEquals"}, {"op": "add", "path": "/Condition/StringEqualsIfExists", "value": {"kms:CallerAccount": "123456789012", "kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}],
+	"partition が違う role": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws-cn:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"}],
 }
 
 test_violation_reader_variants if {

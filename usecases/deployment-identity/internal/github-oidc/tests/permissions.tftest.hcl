@@ -1825,7 +1825,16 @@ run "key_in_other_account" {
   command = plan
 
   variables {
-    state_key_arn  = "arn:aws:kms:ap-northeast-1:210987654321:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn = "arn:aws:kms:ap-northeast-1:210987654321:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "output_key_in_other_account" {
+  command = plan
+
+  variables {
     output_key_arn = "arn:aws:kms:ap-northeast-1:210987654321:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
@@ -1836,7 +1845,16 @@ run "key_in_other_region" {
   command = plan
 
   variables {
-    state_key_arn  = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "output_key_in_other_region" {
+  command = plan
+
+  variables {
     output_key_arn = "arn:aws:kms:us-east-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
@@ -1858,7 +1876,16 @@ run "key_in_other_partition" {
   command = plan
 
   variables {
-    state_key_arn  = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "output_key_in_other_partition" {
+  command = plan
+
+  variables {
     output_key_arn = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 

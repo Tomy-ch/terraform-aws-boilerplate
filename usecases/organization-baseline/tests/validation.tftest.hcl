@@ -519,3 +519,13 @@ run "rejects_key_alias_as_output_key" {
 
   expect_failures = [var.output_key_arn]
 }
+
+run "rejects_key_wildcard_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+  }
+
+  expect_failures = [var.output_key_arn]
+}

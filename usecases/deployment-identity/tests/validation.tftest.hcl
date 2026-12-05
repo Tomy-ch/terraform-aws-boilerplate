@@ -957,3 +957,23 @@ run "rejects_alias_arn_as_output_key" {
 
   expect_failures = [var.output_key_arn]
 }
+
+run "rejects_key_wildcard_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_multi_region_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
