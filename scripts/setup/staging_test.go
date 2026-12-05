@@ -111,8 +111,6 @@ const (
 			"deny-enable-region",
 			"protect-log-vault",
 			"data-perimeter-prod-resources",
-			"data-perimeter-org-principals",
-			"data-perimeter-prod-principals",
 			"ec2-defaults",
 		] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
 	)
@@ -219,7 +217,7 @@ func Test_readStagingDecl(t *testing.T) {
 		t.Parallel()
 
 		d := stagingDeclOf(t, stagingPoliciesTF)
-		assert.Len(t, d.staged, 12)
+		assert.Len(t, d.staged, 10)
 		assert.NotContains(t, d.staged, "deny-leave-and-close")
 		assert.Equal(t, []string{"arn:aws:iam::*:role/break-glass/tabp-break-glass"}, d.statements["DenyBreakGlassRoleChange"].resources)
 		assert.Equal(t, "protect-log-vault", d.statements["DenyVaultLogChange"].policy)
@@ -1518,7 +1516,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		assert.Len(t, f.writes(), writes)
 		assert.NotContains(t, f.writes(), lambda)
 		assert.Contains(t, f.joined(), lambda)
-		assert.Contains(t, out, "DenyVaultKeyChange: PolicyStaging の RCP")
+		assert.Contains(t, out, "DenyVaultKeyChange: PolicyStaging の中では alias を付けられず")
 		assert.Contains(t, out, "ec2-defaults: 付ける前に account status report")
 	})
 
@@ -1700,7 +1698,8 @@ var (
 	stagedSCPs = policyJSON("tabp-deny-state-write", "tabp-protect-governance-roles", "tabp-deny-guardduty-stop", "tabp-deny-root-user",
 		"tabp-deny-iam-user", "tabp-deny-baseline-stop", "tabp-deny-enable-region", "tabp-protect-log-vault", "tabp-data-perimeter-prod-resources") +
 		`,{"Name":"FullAWSAccess","AwsManaged":true}`
-	stagedRCPs = policyJSON("tabp-data-perimeter-org-principals", "tabp-data-perimeter-prod-principals") + `,{"Name":"RCPFullAWSAccess","AwsManaged":true}`
+	// RCP は最終の付け先へ広げてあり、PolicyStaging には AWS の管理の RCP だけが付く。
+	stagedRCPs = `{"Name":"RCPFullAWSAccess","AwsManaged":true}`
 )
 
 func runPlacement(t *testing.T, f *fakeAWS) (string, error) {
@@ -1780,9 +1779,20 @@ func Test_checkStagingPlacement(t *testing.T) {
 	t.Run("付く policy が足りなければ errNG で、付いていないものを出す", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, policyJSON("tabp-data-perimeter-org-principals")))
+		scps := strings.Replace(stagedSCPs, policyJSON("tabp-deny-root-user")+",", "", 1)
+		require.NotEqual(t, stagedSCPs, scps)
+
+		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", scps, stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-data-perimeter-prod-principals")
+		assert.Contains(t, out, "付いていない: tabp-deny-root-user")
+	})
+
+	t.Run("広げた RCP が PolicyStaging に残っていれば errNG で、宣言に無いと出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, policyJSON("tabp-data-perimeter-org-principals")+","+stagedRCPs))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "宣言に無い: tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("宣言に無い policy が付けば errNG で、それを出す", func(t *testing.T) {

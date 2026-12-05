@@ -9,7 +9,9 @@ m := "module.o."
 decl := {
 	"organization": "module.o.aws_organizations_organization.this",
 	"organizational_units": {
+		"Security": "module.o.aws_organizations_organizational_unit.top[\"Security\"]",
 		"Workloads": "module.o.aws_organizations_organizational_unit.top[\"Workloads\"]",
+		"Sandbox": "module.o.aws_organizations_organizational_unit.top[\"Sandbox\"]",
 		"PolicyStaging": "module.o.aws_organizations_organizational_unit.top[\"PolicyStaging\"]",
 		"Prod": "module.o.aws_organizations_organizational_unit.workloads[\"Prod\"]",
 	},
@@ -25,8 +27,8 @@ decl := {
 		"deny-enable-region": ["PolicyStaging"],
 		"protect-log-vault": ["PolicyStaging"],
 		"data-perimeter-prod-resources": ["PolicyStaging"],
-		"data-perimeter-org-principals": ["PolicyStaging"],
-		"data-perimeter-prod-principals": ["PolicyStaging"],
+		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox"],
+		"data-perimeter-prod-principals": ["Prod"],
 	},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
 	"break_glass": {"role": "module.b.aws_iam_role.this"},
@@ -119,7 +121,9 @@ ou(name, key, id) := change(sprintf("module.o.aws_organizations_organizational_u
 
 base := [
 	change("module.o.aws_organizations_organization.this", "aws_organizations_organization", {"id": "o-exampleorg1", "roots": [{"id": "r-exam"}]}),
+	ou("Security", "top", "ou-exam-security"),
 	ou("Workloads", "top", "ou-exam-workload"),
+	ou("Sandbox", "top", "ou-exam-sandboxx"),
 	ou("PolicyStaging", "top", "ou-exam-staginga"),
 	ou("Prod", "workloads", "ou-exam-prodprod"),
 	change("module.b.aws_iam_role.this", "aws_iam_role", {"name": "tabp-break-glass", "path": "/break-glass/"}),
@@ -132,12 +136,17 @@ policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]",
 	"content": json.marshal({"Version": "2012-10-17", "Statement": doc.Statement}),
 })
 
-attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_attachment.this[\"%s/x\"]", [key]), "aws_organizations_policy_attachment", {"policy_id": sprintf("p-%s", [key]), "target_id": target})
+# address は policies.tf と同じく「<policy>/<付け先>」にし、付け先が複数の policy で address が重ならないようにする。
+attachment(key, target) := change(sprintf("module.o.aws_organizations_policy_attachment.this[\"%s/%s\"]", [key, target]), "aws_organizations_policy_attachment", {"policy_id": sprintf("p-%s", [key]), "target_id": target})
 
-valid_attachments := [attachment(k, t) |
+target_ids := {
+	"Root": "r-exam", "Security": "ou-exam-security", "Workloads": "ou-exam-workload", "Sandbox": "ou-exam-sandboxx",
+	"PolicyStaging": "ou-exam-staginga", "Prod": "ou-exam-prodprod", "NonProd": "ou-exam-nonprodx",
+}
+
+valid_attachments := [attachment(k, target_ids[n]) |
 	some k, names in decl.attachments
 	some n in names
-	t := {"Root": "r-exam", "PolicyStaging": "ou-exam-staginga"}[n]
 ]
 
 plan_with(docs, attachments) := fixture.plan(array.concat(array.concat(base, [policy(k, d) | some k, d in docs]), attachments))
@@ -167,6 +176,24 @@ test_violation_extra_attachment_target if {
 test_violation_missing_attachment if {
 	inp := plan_with(valid_docs, [a | some a in valid_attachments; a.change.after.policy_id != "p-deny-root-user"])
 	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。
+test_violation_rcp_prod_principals_on_nonprod if {
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-prod-principals", target_ids.NonProd)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_rcp_left_on_policy_staging if {
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-org-principals", target_ids.PolicyStaging)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_rcp_target_swapped if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-data-perimeter-org-principals", "target_id": target_ids.Sandbox}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, array.concat(kept, [attachment("data-perimeter-org-principals", target_ids.NonProd)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_other_policy_on_root if {
@@ -465,14 +492,13 @@ test_violation_baseline_stop_other_condition if {
 }
 
 account_decl := object.union(decl, {
-	"organizational_units": object.union(decl.organizational_units, {"Security": "module.o.aws_organizations_organizational_unit.top[\"Security\"]"}),
 	"accounts": object.union(decl.accounts, {"security": {"address": "module.o.aws_organizations_account.this[\"security\"]", "ou": "Security"}}),
 	"policies": object.union(decl.policies, {"deny-bootstrap-role": "module.o.aws_organizations_policy.this[\"deny-bootstrap-role\"]"}),
 	"attachments": object.union(decl.attachments, {"deny-bootstrap-role": ["security"]}),
 })
 
 account_plan(parent) := fixture.plan(array.concat(
-	array.concat(array.concat(base, [ou("Security", "top", "ou-exam-security")]), [policy(k, d) | some k, d in object.union(valid_docs, {"deny-bootstrap-role": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}}}]}})]),
+	array.concat(base, [policy(k, d) | some k, d in object.union(valid_docs, {"deny-bootstrap-role": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"}}}]}})]),
 	array.concat(valid_attachments, [
 		change("module.o.aws_organizations_account.this[\"security\"]", "aws_organizations_account", {"id": "123456789012", "parent_id": parent}),
 		attachment("deny-bootstrap-role", "123456789012"),

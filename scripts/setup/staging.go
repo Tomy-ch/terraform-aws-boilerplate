@@ -56,16 +56,14 @@ var stagingUntestedSids = []stagingUntested{
 	{"DenyRootUser", "aws:AssumedRoot を持たない root のセッションが要り、メンバーは root の資格情報を持たない"},
 	{"DenyVaultLogResourcePolicyChange", "aws:PrincipalAccount を log-archive のアカウントに限るので、sandbox では当たらない（audit-evidence/ADR-0105）"},
 	{"DenyVaultReplicationRolePass", "iam:PassRole を単独で起こす要求が無く、渡す要求は Bucket の文にも当たって、どちらが拒んだかを分けられない"},
-	{"DenyVaultBucketChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultInventoryChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の S3 の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultKeyChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultAliasChange", "PolicyStaging の RCP（data-perimeter-prod-principals）が sandbox の主体の KMS の要求を先に拒み、SCP の文と分けられない。Security へ広げた直後に log-archive で setup-audit-evidence-writer-check を実行する（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultBucketChange", "保管庫の名前の仮の Bucket が在って初めて当たり、試しは仮の resource を作らない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultInventoryChange", "保管庫の名前の仮の Bucket が在って初めて当たり、試しは仮の resource を作らない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultKeyChange", "PolicyStaging の中では alias を付けられず、保管庫の名前の仮の鍵を用意できない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
+	{"DenyVaultAliasChange", "PolicyStaging の中では alias を付けられず、保管庫の名前の仮の鍵を用意できない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
 }
 
 // stagingUntestedPolicies は、PolicyStaging に付く SCP でない policy と、staging-probe が試さない理由。
 var stagingUntestedPolicies = []stagingUntested{
-	{"data-perimeter-org-principals", "RCP は PolicyStaging では本番の文を試せない。付けた直後に読み取りで確かめる（organization-baseline/ADR-0101 決定4）"},
-	{"data-perimeter-prod-principals", "RCP は PolicyStaging では本番の文を試せない。付けた直後に読み取りで確かめる（organization-baseline/ADR-0101 決定4）"},
 	{"ec2-defaults", "付ける前に account status report で影響を見る（organization-baseline/ADR-0101 決定7）"},
 }
 
