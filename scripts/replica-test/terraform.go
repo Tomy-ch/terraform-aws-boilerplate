@@ -234,6 +234,11 @@ func (j *job) apply() error {
 		return xerrors.Wrap(errRecord, "記録を書けません")
 	}
 
+	// 記録は後の段が消すために書いてから、fixture のリテラルの region と -region の食い違いで落とす。
+	if rec.Region != j.o.region {
+		return xerrors.Wrap(errRecord, "fixture の region が -region と違う")
+	}
+
 	j.r.ok("fixture を apply し、複製の名前を記録した")
 
 	return nil

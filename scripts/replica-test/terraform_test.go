@@ -418,6 +418,20 @@ func Test_job_apply(t *testing.T) {
 		assert.NotContains(t, h.fs.files, recordPath)
 	})
 
+	t.Run("fixture の region が -region と違えば、記録を書いたうえで errRecord", func(t *testing.T) {
+		t.Parallel()
+
+		h := setup(t, applySteps(t)...)
+		o := tfOpts("apply")
+		o.region = "us-east-1"
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, h.job(t, o, &out).apply(), errRecord)
+		assert.JSONEq(t, toJSON(t, testRecord()), string(h.fs.files[recordPath]))
+		assert.NotContains(t, out.String(), "✅")
+	})
+
 	t.Run("記録を書けなければ errRecord", func(t *testing.T) {
 		t.Parallel()
 
