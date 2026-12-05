@@ -675,6 +675,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			simCtx(allowed, ai, "*", keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
 			simCtx(implicitDeny, ai, "*", keyCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
 			simCtx(allowed, ai, other, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
+			simCtx(allowed, ai, sk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateAlias"),
 			sim(allowed, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-tfoutput", "kms:CreateAlias"),
 			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-x", "kms:CreateAlias"),
 			sim(implicitDeny, ai, sk, "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:UpdateKeyDescription", "kms:TagResource", "kms:Decrypt"),
