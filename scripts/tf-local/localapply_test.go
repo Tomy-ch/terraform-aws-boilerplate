@@ -724,6 +724,8 @@ func Test_localSealStep(t *testing.T) {
 		assert.Equal(t, 1, exitCode(err))
 		assert.NotContains(t, f.localState().Done, stageSeal)
 		assert.Contains(t, f.stdout.String(), "メンバーの bootstrap の構成物の削除 1 件、その module の外への移動 0 件\n")
+		require.ErrorIs(t, f.localApply(), errLocalNotReady)
+		assert.NotContains(t, readKnob(t, f.k, "calls.log"), stepCIApply)
 	})
 
 	t.Run("正常系", func(t *testing.T) {
@@ -1496,6 +1498,29 @@ func Test_localMemberDelete(t *testing.T) {
 			assert.Empty(t, out.String())
 		})
 	}
+
+	t.Run("管理アカウントの identity root の plan がメンバーの構成物を module の外へ移せば落ちる", func(t *testing.T) {
+		t.Parallel()
+		repo, s := withPlan(t, "admin-identity", `{"prior_state": {"values": {"root_module": {"resources": [{"address": "module.state_backend_dev.aws_s3_bucket.this", "mode": "managed"}]}}}, `+
+			`"resource_changes": [{"address": "module.sbd.aws_s3_bucket.this", "previous_address": "module.state_backend_dev.aws_s3_bucket.this", "mode": "managed", "change": {"actions": ["no-op"]}}]}`)
+		var out bytes.Buffer
+		err := localMemberDelete(repo, s, &out)
+		require.ErrorIs(t, err, bootstrapclose.ErrMemberDelete)
+		assert.Equal(t, "メンバーの bootstrap の構成物の削除 0 件、その module の外への移動 1 件\n", out.String())
+	})
+
+	t.Run("壊れた plan の JSON は読めない", func(t *testing.T) {
+		t.Parallel()
+		repo, s := withPlan(t, "admin-identity", `{`)
+		err := localMemberDelete(repo, s, &bytes.Buffer{})
+		require.ErrorIs(t, err, bootstrapclose.ErrInput)
+	})
+
+	t.Run("workload root は root の宣言を読まずに返る", func(t *testing.T) {
+		t.Parallel()
+		_, s := withPlan(t, "admin-workload", memberDeletePlan)
+		require.NoError(t, localMemberDelete(t.TempDir(), s, &bytes.Buffer{}))
+	})
 
 	t.Run("plan の JSON を読めなければ読めない", func(t *testing.T) {
 		t.Parallel()

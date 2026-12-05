@@ -1740,6 +1740,7 @@ func Test_ciRunBootstrapClose(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(d.root, checksdecl.File)))
 		_, err := ciRunBootstrapClose(load(t, statePath), d, &bytes.Buffer{})
 		require.ErrorIs(t, err, bootstrapclose.ErrInput)
+		assert.Contains(t, err.Error(), checksdecl.File)
 	})
 
 	t.Run("管理アカウントの apply は removed block を読まないので、読めない removed block があっても削除と移動だけで判定する", func(t *testing.T) {

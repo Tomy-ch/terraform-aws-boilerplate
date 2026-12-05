@@ -395,7 +395,7 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	return "✅ Policy を通った plan を残しました。読んでから local-apply で当てます", nil
 }
 
-// localMemberDelete は、管理アカウントの identity root の手元の plan に、CI の plan と apply の入口と同じく、メンバーの
+// localMemberDelete は、管理アカウントの identity root の手元の plan で、CI の plan と apply の入口が拒むのと同じ、メンバーの
 // bootstrap の構成物の削除と移動を拒む（ADR-0604 決定6）。ほかの root では何もしない。 v1.0.0 で削除: #141
 func localMemberDelete(root string, s ciState, stdout io.Writer) error {
 	env, kind, ok := cientry.SplitEnvRoot(s.Root)
