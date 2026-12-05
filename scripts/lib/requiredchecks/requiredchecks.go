@@ -12,6 +12,9 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
+// Dir は、ruleset の宣言の置き場の、リポジトリ直下からの位置。
+const Dir = ".github/settings/rulesets"
+
 var (
 	// ErrRead は、宣言を読めないか解釈できないことを表します。
 	ErrRead = xerrors.New("保護設定の宣言を読めません")

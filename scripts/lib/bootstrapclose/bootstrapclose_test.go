@@ -16,6 +16,8 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 )
 
+const sandboxContext = "sandbox-apply"
+
 var decl = Decl{ManagementEnv: "admin", Usecases: []string{"deployment-identity", "state-backend"}}
 
 // branches は、security と log-archive へはリリース線から、hotfix-only へは hotfix の線からだけ運ぶ分岐の宣言。
@@ -418,7 +420,7 @@ func TestCheckManagement(t *testing.T) {
 	t.Run("メンバーの plan が gate に数えられれば env とファイルごとに1行で通る", func(t *testing.T) {
 		t.Parallel()
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, []string{checksdecl.BaseLine})}}
-		lines, err := CheckManagement(targets, checks, entries, branches)
+		lines, err := CheckManagement(targets, checks, entries, branches, nil, sandboxContext)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"log-archive のメンバーの plan は検査 terraform-plan-log-archive で gate に数えられます（env/admin/identity/main.tf）"}, lines)
 	})
@@ -426,13 +428,13 @@ func TestCheckManagement(t *testing.T) {
 	t.Run("paths が空の検査は常に走るので数える", func(t *testing.T) {
 		t.Parallel()
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{}, nil)}}
-		_, err := CheckManagement(targets, checks, entries, branches)
+		_, err := CheckManagement(targets, checks, entries, branches, nil, sandboxContext)
 		require.NoError(t, err)
 	})
 
 	t.Run("Target が無ければ対象なし", func(t *testing.T) {
 		t.Parallel()
-		lines, err := CheckManagement(nil, checksdecl.Decl{}, nil, branches)
+		lines, err := CheckManagement(nil, checksdecl.Decl{}, nil, branches, nil, sandboxContext)
 		require.NoError(t, err)
 		assert.Empty(t, lines)
 	})
@@ -441,7 +443,7 @@ func TestCheckManagement(t *testing.T) {
 		t.Parallel()
 		two := append(slices.Clone(targets), Target{From: "module.state_backend_log_archive", File: "env/admin/identity/close.tf", Env: "log-archive", Usecase: "state-backend"})
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/admin/identity/main.tf"}, nil)}}
-		lines, err := CheckManagement(two, checks, entries, branches)
+		lines, err := CheckManagement(two, checks, entries, branches, nil, sandboxContext)
 		require.ErrorIs(t, err, ErrUncounted)
 		assert.Len(t, lines, 1)
 		assert.Equal(t, 1, strings.Count(err.Error(), "log-archive（"))
@@ -451,7 +453,7 @@ func TestCheckManagement(t *testing.T) {
 		t.Parallel()
 		two := append(slices.Clone(targets), Target{From: "module.state_backend_security", File: "env/admin/identity/main.tf", Env: "security", Usecase: "state-backend"})
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, nil)}}
-		lines, err := CheckManagement(two, checks, entries, branches)
+		lines, err := CheckManagement(two, checks, entries, branches, nil, sandboxContext)
 		require.ErrorIs(t, err, ErrUncounted)
 		assert.Len(t, lines, 1)
 		assert.Contains(t, err.Error(), "security（")
@@ -460,7 +462,7 @@ func TestCheckManagement(t *testing.T) {
 
 	t.Run("リリース線の無い分岐の宣言は読めない", func(t *testing.T) {
 		t.Parallel()
-		_, err := CheckManagement(targets, checksdecl.Decl{}, entries, branchdecl.Branches{})
+		_, err := CheckManagement(targets, checksdecl.Decl{}, entries, branchdecl.Branches{}, nil, sandboxContext)
 		require.ErrorIs(t, err, ErrInput)
 	})
 
@@ -469,9 +471,44 @@ func TestCheckManagement(t *testing.T) {
 		checks := checksdecl.Decl{Checks: []checksdecl.Check{planCheck("log-archive", &yes, []string{"env/**"}, nil)}}
 		b := branches
 		b.Deploy = nil
-		_, err := CheckManagement(targets, checks, entries, b)
+		_, err := CheckManagement(targets, checks, entries, b, nil, sandboxContext)
 		require.ErrorIs(t, err, ErrInput)
 		require.ErrorIs(t, err, checksdecl.ErrPlanEnv)
+	})
+
+	sandbox := branches
+	sandbox.Validation = &branchdecl.Validation{Env: "sandbox"}
+	sandboxTargets := []Target{{From: "module.state_backend_sandbox", File: "env/admin/identity/main.tf", Env: "sandbox", Usecase: "state-backend"}}
+	sandboxApply := []cientry.Entry{{Kind: cientry.Kind{Name: cientry.Apply}, Env: "sandbox", Root: cientry.RootIdentity}}
+
+	t.Run("検証の器の env は、管理アカウントの ruleset が sandbox への apply を required とし apply の入口が在れば通る", func(t *testing.T) {
+		t.Parallel()
+		lines, err := CheckManagement(sandboxTargets, checksdecl.Decl{}, sandboxApply, sandbox, []string{"deploy-source-check", sandboxContext}, sandboxContext)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sandbox のメンバーの plan は、管理アカウントのデプロイブランチの required の sandbox-apply が apply の前に判定します（env/admin/identity/main.tf）"}, lines)
+	})
+
+	for name, c := range map[string]struct {
+		contexts []string
+		entries  []cientry.Entry
+	}{
+		"管理アカウントの ruleset が sandbox への apply を required としない": {[]string{"deploy-source-check"}, sandboxApply},
+		"管理アカウントの ruleset の宣言を読めていない":                         {nil, sandboxApply},
+		"ci.mk に sandbox の identity root の apply の入口が無い":      {[]string{sandboxContext}, []cientry.Entry{{Kind: cientry.Kind{Name: cientry.Apply}, Env: "sandbox", Root: cientry.RootWorkload}}},
+	} {
+		t.Run("検証の器の env で"+name+"なら落ちる", func(t *testing.T) {
+			t.Parallel()
+			lines, err := CheckManagement(sandboxTargets, checksdecl.Decl{}, c.entries, sandbox, c.contexts, sandboxContext)
+			require.ErrorIs(t, err, ErrUncounted)
+			assert.Contains(t, err.Error(), "sandbox（")
+			assert.Empty(t, lines)
+		})
+	}
+
+	t.Run("検証の器でない env は、sandbox への apply を required としても plan の検査が無ければ落ちる", func(t *testing.T) {
+		t.Parallel()
+		_, err := CheckManagement(targets, checksdecl.Decl{}, append(slices.Clone(entries), cientry.Entry{Kind: cientry.Kind{Name: cientry.Apply}, Env: "log-archive", Root: cientry.RootIdentity}), sandbox, []string{sandboxContext}, sandboxContext)
+		require.ErrorIs(t, err, ErrUncounted)
 	})
 
 	for name, c := range map[string]struct {
@@ -487,7 +524,7 @@ func TestCheckManagement(t *testing.T) {
 	} {
 		t.Run(name+"なら落ちる", func(t *testing.T) {
 			t.Parallel()
-			lines, err := CheckManagement(targets, checksdecl.Decl{Checks: c.checks}, c.entries, branches)
+			lines, err := CheckManagement(targets, checksdecl.Decl{Checks: c.checks}, c.entries, branches, nil, sandboxContext)
 			require.ErrorIs(t, err, ErrUncounted)
 			assert.Contains(t, err.Error(), "log-archive（")
 			assert.Empty(t, lines)
@@ -530,12 +567,19 @@ func Test_counted(t *testing.T) {
 	})
 }
 
-func Test_hasPlanEntry(t *testing.T) {
+func Test_hasEntry(t *testing.T) {
 	t.Parallel()
 
 	t.Run("workload root の plan の入口は数えない", func(t *testing.T) {
 		t.Parallel()
 		entries := []cientry.Entry{{Kind: cientry.Kind{Name: cientry.Plan}, Env: "security", Root: cientry.RootWorkload}}
-		assert.False(t, hasPlanEntry(entries, "security"))
+		assert.False(t, hasEntry(entries, cientry.Plan, "security"))
+	})
+
+	t.Run("同じ env と root の別の種別の入口は数えない", func(t *testing.T) {
+		t.Parallel()
+		entries := []cientry.Entry{{Kind: cientry.Kind{Name: cientry.Apply}, Env: "security", Root: cientry.RootIdentity}}
+		assert.False(t, hasEntry(entries, cientry.Plan, "security"))
+		assert.True(t, hasEntry(entries, cientry.Apply, "security"))
 	})
 }

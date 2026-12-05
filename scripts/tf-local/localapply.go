@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/branchdecl"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/gitenv"
@@ -70,6 +72,7 @@ var (
 	errLocalCaller      = xerrors.New("❌ 呼び出し元が、同じアカウントの break-glass の role の session ではありません")
 	errLocalStale       = xerrors.New("❌ plan の後に HEAD・作業ツリー・plan のファイルのどれかが変わりました。plan し直してください")
 	errLocalNotReady    = xerrors.New("❌ apply できる plan がありません（local-plan-<env>-<root> を先に実行してください）")
+	errLocalValidation  = xerrors.New("❌ 管理アカウントの identity root が検証の器の env の構成物を手放します。手元からは当てず、管理アカウントのデプロイブランチへの昇格で当ててください（sandbox への apply がその Pull Request の required で順序を判定します）")
 	errLocalAccount     = xerrors.New("❌ 呼び出し元のアカウントで、env の state Bucket を読めません。profile が env と別のアカウントの break-glass の role を指していないかと、上の aws の行を確かめてください")
 )
 
@@ -328,6 +331,9 @@ func localTreeStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if !ok {
 		return "", xerrors.Wrapf(errCIState, "root の名前 %q", s.Root)
 	}
+	if err := localValidationClose(d.root, env, s.Root); err != nil {
+		return "", err
+	}
 	commit, ref, err := localTreeCheck(d, env)
 	if err != nil {
 		return "", err
@@ -373,6 +379,9 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	if err := localPlanIntact(s); err != nil {
 		return "", err
 	}
+	if err := localMemberDelete(d.root, s, stdout); err != nil {
+		return "", err
+	}
 	s.done(stageSeal)
 	if err := s.save(statePath); err != nil {
 		return "", err
@@ -384,6 +393,35 @@ func localSealStep(args []string, d deps, stdout io.Writer) (string, error) {
 	}
 
 	return "✅ Policy を通った plan を残しました。読んでから local-apply で当てます", nil
+}
+
+// localMemberDelete は、管理アカウントの identity root の手元の plan で、CI の plan と apply の入口が拒むのと同じ、メンバーの
+// bootstrap の構成物の削除と移動を拒む（ADR-0604 決定6）。ほかの root では何もしない。 v1.0.0 で削除: #141
+func localMemberDelete(root string, s ciState, stdout io.Writer) error {
+	env, kind, ok := cientry.SplitEnvRoot(s.Root)
+	if !ok {
+		return xerrors.Wrapf(errCIState, "root の名前 %q", s.Root)
+	}
+	if kind != cientry.RootIdentity {
+		return nil
+	}
+	decl, err := readCloseDecl(root)
+	if err != nil {
+		return err
+	}
+	if env != decl.ManagementEnv {
+		return nil
+	}
+	plan, err := readInRoot(s.JSON)
+	if err != nil {
+		return xerrors.Wrap(bootstrapclose.ErrInput, "plan の JSON を読めません")
+	}
+	lines, err := bootstrapclose.CheckMemberDelete(plan, decl)
+	if werr := writeLines(stdout, lines); werr != nil {
+		return errors.Join(err, werr)
+	}
+
+	return err
 }
 
 // localVerifyStep は local-verify です。apply の直前の段で、local-caller が終わったことを確かめ、前の試みが残した verify の
@@ -530,4 +568,41 @@ func localApplyStep(args []string, d deps, stdout io.Writer) (string, error) {
 	}
 
 	return "✅ commit " + s.Commit + " の plan を apply しました", nil
+}
+
+// localValidationClose は、管理アカウントの identity root の removed block が、検証の器の env の構成物を手放さないことです。
+// その手放しの順序は、管理アカウントのデプロイブランチへ入る Pull Request の sandbox への apply だけが判定し（ADR-0604
+// 決定6）、手元の apply はその判定を通らない。ほかの root では何も読まない。 v1.0.0 で削除: #141
+func localValidationClose(root, env, name string) error {
+	if name != env+"-"+string(cientry.RootIdentity) {
+		return nil
+	}
+	decl, err := readCloseDecl(root)
+	if err != nil {
+		return err
+	}
+	if env != decl.ManagementEnv {
+		return nil
+	}
+	b, err := branchdecl.Read(filepath.Join(root, branchdecl.File))
+	if err != nil {
+		return errors.Join(bootstrapclose.ErrInput, err)
+	}
+	if b.ValidationEnv() == "" {
+		return nil
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return xerrors.Wrapf(bootstrapclose.ErrInput, "リポジトリ直下: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	targets, _, err := bootstrapclose.Read(r.FS(), decl)
+	if err != nil {
+		return err
+	}
+	if found := bootstrapclose.ForEnv(targets, b.ValidationEnv()); len(found) > 0 {
+		return xerrors.Wrapf(errLocalValidation, "%s（%d 件）", found[0].File, len(found))
+	}
+
+	return nil
 }
