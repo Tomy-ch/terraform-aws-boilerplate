@@ -1222,6 +1222,30 @@ test_violation_workload_root_create_plan_document_unknown if {
 	fixture.has(sprintf("[PLAN-KMS-09] log-archive-workload.json: %s の policy が plan で決まらないか", [archive]), p.deny) with input as workload(rcs)
 }
 
+# 宣言した ops-notification だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
+# 宣言の鍵の名前や組の address が CI の plan のファイルとずれると、ここが落ちる。
+ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd"]}
+
+declared_key_policies(r) := [x.policy | some x in data.policy_plan.workload_roots[r].resource_policies; endswith(x.policy, ".aws_kms_key_policy.this")]
+
+test_pass_every_ops_notification_root_create_plan if {
+	every r in ops_notification_roots {
+		count(declared_key_policies(r)) == 2
+		count(p.deny) == 0 with input as [file(sprintf("%s.json", [r]), [created_key_policy(a, [own_root]) | some a in declared_key_policies(r)])]
+	}
+}
+
+test_violation_every_ops_notification_root_key_policy_absent if {
+	every r in ops_notification_roots {
+		count(declared_key_policies(r)) == 2
+		every a in declared_key_policies(r) {
+			rcs := [created_key_policy(x, [own_root]) | some x in declared_key_policies(r); x != a]
+			found := p.deny with input as [file(sprintf("%s.json", [r]), rcs)]
+			found == {sprintf("[PLAN-KMS-00] %s: 宣言した Key Policy %s が入力にありません", [r, a])}
+		}
+	}
+}
+
 test_violation_workload_root_key_policy_absent if {
 	every a in array.concat(workload_key_policies, [archive]) {
 		rcs := [x | some x in workload_rcs; x.address != a]
