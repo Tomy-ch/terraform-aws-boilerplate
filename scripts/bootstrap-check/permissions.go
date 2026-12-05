@@ -620,7 +620,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 		}
 	}
 	// 鍵の作成と Key Policy の書き込みの要求には lockout の安全チェックの迂回の値も載る（Provider は偽でも送る。真は bypass）。
-	// 与えないと、それを条件に持つ Deny の文を simulate-custom-policy が評価できず、Allow の文に当たる要求も allowed と出ない。
+	// context を与える行でそれを欠くと、simulate-custom-policy はその Deny の文の条件キーを足りないと返し、行は NG になる。
 	bypassOffCtx := func(spec, usage string) []string {
 		return append(keyCtx(spec, usage), ctxEntry("kms:BypassPolicyLockoutSafetyCheck", "false", "boolean"))
 	}
