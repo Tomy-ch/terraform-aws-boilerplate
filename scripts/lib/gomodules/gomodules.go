@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workflow"
@@ -27,17 +28,30 @@ const DownloadCmd = "go -C scripts mod download"
 var (
 	// ErrUnreadable は、action の定義を読めないか、download の step がちょうど1つでないこと。
 	ErrUnreadable = xerrors.New("go-modules の action の download の step を読めません")
-	// ErrUnsafe は、正本の本文が後続の step の環境を替えるか、失敗を成功へ変える書き方を持つこと。正本と同じ step は
-	// run: の閉じた集合の外に置けるので、正本そのものがその書き方を持てば、閉じた集合を通り抜ける。
-	ErrUnsafe = xerrors.New("go-modules の action の download の step が、後続の step の環境を替えるか失敗を成功へ変えます")
+	// ErrUnsafe は、正本の step が許した形の外に在ること。正本と同じ step は run: の閉じた集合の外に置けるので、正本が
+	// 許した形の外の行を持てば、閉じた集合を通り抜ける。
+	ErrUnsafe = xerrors.New("go-modules の action の download の step が、許した形の外に在ります")
 
-	// unsafeBody は、正本の本文と env の名前に置けない書き方。後続の step の環境と PATH を替えるファイルと変数（綴りを
-	// 分けた GITHUB_ も拒む）と、go・シェル・git の利用者の設定、ほかのコードを読み込んで走らせる形、workflow の
-	// コマンド、失敗を成功へ変える形、字面と実行が食い違うヒアドキュメントと行の継続と CR。拒否の一覧であり、
-	// 正本と比べ方の書き換えは code owner の承認を要する（.github/CODEOWNERS）。
-	unsafeBody = regexp.MustCompile(`GITHUB_|BASH_ENV|\b(?:eval|source|exec|trap)\b|(?:^|[;&|(]\s*)\.\s|\bgo\s+env\b|\bgit\s+config\b|~|::(?:stop-commands|add-mask|add-path|set-env|set-output)|\|\|\s*(?:true|:)|set\s+\+e|<<|\\\s*$|\r`)
-	// unsafeJoined は、行を越えて失敗を成功へ変える形（行末の || の後ろの行）。
-	unsafeJoined = regexp.MustCompile(`\|\|\s*\n\s*(?:true|:)\b`)
+	// allowedLines は、正本の本文（コメントの行と空の行を除き、各行の前後の空白を外したもの）の各行が当たらなければ
+	// ならない形。正本と同じ step は run: の閉じた集合の外に置けるので、本文は再試行つきの download とその報告のほかに
+	// 何もしない形に閉じる。拒む形を数え上げると、綴りを分けた書き込みや行を越える握り潰しが抜ける。本文を変えるときは、
+	// この一覧も変える。
+	allowedLines = []*regexp.Regexp{
+		regexp.MustCompile(`^set -euo pipefail$`),
+		regexp.MustCompile(`^for attempt in \$\(seq 1 "\$ATTEMPTS"\); do$`),
+		regexp.MustCompile(`^if go -C scripts mod download; then$`),
+		regexp.MustCompile(`^if \[ "\$attempt" -lt "\$ATTEMPTS" \]; then$`),
+		regexp.MustCompile(`^wait=\$\(\(DELAY_SECONDS \* attempt\)\)$`),
+		regexp.MustCompile(`^echo "go mod download failed \(attempt \$\{attempt\}/\$\{ATTEMPTS\}\); retrying in \$\{wait\}s"$`),
+		regexp.MustCompile(`^sleep "\$wait"$`),
+		regexp.MustCompile(`^echo "::error::go mod download failed \$\{ATTEMPTS\} times"$`),
+		regexp.MustCompile(`^exit [01]$`),
+		regexp.MustCompile(`^fi$`),
+		regexp.MustCompile(`^done$`),
+	}
+	// allowedEnv は、正本の env の名前と値の形。再試行の回数と待ちの秒の、10進の整数だけを持つ。
+	allowedEnv = map[string]bool{"ATTEMPTS": true, "DELAY_SECONDS": true}
+	envValue   = regexp.MustCompile(`^[0-9]+$`)
 
 	// actionKeys は、正本の step が持てる key。if・continue-on-error・working-directory を持つ正本は、失敗か skip を成功と
 	// して扱うので読まない。
@@ -63,8 +77,8 @@ type actionStep struct {
 	keys  []string
 }
 
-// Read は、action の定義の runs.steps から、本文に go -C scripts mod download を持つ step をちょうど1つ読む。その本文か
-// env の名前が後続の step の環境を替えるか失敗を成功へ変える書き方（unsafeBody）を持てば ErrUnsafe。
+// Read は、action の定義の runs.steps から、本文に go -C scripts mod download を持つ step をちょうど1つ読む。本文の行が
+// allowedLines の外に在るか、env が allowedEnv の形でなければ ErrUnsafe。
 func Read(path string) (Download, error) {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -107,17 +121,21 @@ func Read(path string) (Download, error) {
 			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: download の step の %s:", path, k)
 		}
 	}
-	if unsafeJoined.MatchString(found[0].Run) {
-		return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: 行末の || の後ろの行で失敗を成功へ変えます", path)
+	// CR は行の切れ目の読みを替え、前後の空白を外すと消えるので、外す前に拒む。
+	if strings.Contains(found[0].Run, "\r") {
+		return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: 本文が CR を持ちます", path)
 	}
-	for _, line := range strings.Split(found[0].Run, "\n") {
-		if unsafeBody.MatchString(line) {
-			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: %q", path, strings.TrimSpace(line))
+	for _, line := range strings.Split(CodeLines(found[0].Run), "\n") {
+		if !slices.ContainsFunc(allowedLines, func(re *regexp.Regexp) bool { return re.MatchString(line) }) {
+			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: 許した形に無い行です: %q", path, line)
 		}
 	}
-	for k := range found[0].Env {
-		if unsafeBody.MatchString(k) {
-			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: env の %s", path, k)
+	if len(found[0].Env) != len(allowedEnv) {
+		return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: env は ATTEMPTS と DELAY_SECONDS だけを持ちます", path)
+	}
+	for k, v := range found[0].Env {
+		if !allowedEnv[k] || !envValue.MatchString(v) {
+			return Download{}, xerrors.Wrapf(ErrUnsafe, "%s: env の %s=%q は許した形にありません", path, k, v)
 		}
 	}
 

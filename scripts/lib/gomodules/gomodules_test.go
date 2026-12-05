@@ -105,6 +105,12 @@ func TestRead(t *testing.T) {
 		assert.Equal(t, canonical, d)
 	})
 
+	t.Run("リポジトリの go-modules の action は許した形の中に在る", func(t *testing.T) {
+		t.Parallel()
+		_, err := Read(filepath.Join("..", "..", "..", ActionFile))
+		require.NoError(t, err)
+	})
+
 	t.Run("無いファイルは読めない", func(t *testing.T) {
 		t.Parallel()
 		_, err := Read(filepath.Join(t.TempDir(), "absent.yaml"))
@@ -180,7 +186,7 @@ func TestRead(t *testing.T) {
 		require.NotEqual(t, action, text)
 		_, err := Read(writeAction(t, text))
 		require.ErrorIs(t, err, ErrUnsafe)
-		assert.Contains(t, err.Error(), "行末の ||")
+		assert.Contains(t, err.Error(), "許した形に無い行")
 	})
 
 	for _, key := range []string{"if: always()", "continue-on-error: true", "working-directory: x"} {
@@ -214,9 +220,10 @@ func TestRead(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("正本の本文が引用符の中の CR を持てば読めない", func(t *testing.T) {
+	t.Run("正本の本文が引用符の中の行末の CR を持てば読めない", func(t *testing.T) {
 		t.Parallel()
-		text := "runs:\n  steps:\n    - shell: bash\n      run: \"go -C scripts mod download\\rexit 0\"\n"
+		// 行末の CR は前後の空白と一緒に外れて許した形に当たるので、外す前に拒む。
+		text := "runs:\n  steps:\n    - shell: bash\n      env:\n        ATTEMPTS: \"4\"\n        DELAY_SECONDS: \"15\"\n      run: \"if go -C scripts mod download; then\\r\\nexit 0\\nfi\\n\"\n"
 		_, err := Read(writeAction(t, text))
 		require.ErrorIs(t, err, ErrUnsafe)
 	})
@@ -226,6 +233,37 @@ func TestRead(t *testing.T) {
 		_, err := Read(writeAction(t, strings.ReplaceAll(action, "\n", "\r\n")))
 		require.NoError(t, err)
 	})
+
+	// 許した形の行を少しだけ変えた行も、許した形の外である。
+	for name, c := range map[string]struct{ from, to string }{
+		"download の行の後ろに || exit 0 を足す": {"          if go -C scripts mod download; then", "          if go -C scripts mod download || exit 0; then"},
+		"then の後ろでほかのファイルを読む":           {"          if go -C scripts mod download; then", "          if go -C scripts mod download; then . f"},
+		"exit の値を変える":                   {"            exit 0", "            exit 2"},
+		"一覧に無い1行を足す":                    {"          fi\n        done", "          fi\n          true\n        done"},
+	} {
+		t.Run("正本の本文で"+name+"なら読めない", func(t *testing.T) {
+			t.Parallel()
+			text := strings.Replace(action, c.from, c.to, 1)
+			require.NotEqual(t, action, text)
+			_, err := Read(writeAction(t, text))
+			require.ErrorIs(t, err, ErrUnsafe)
+			assert.Contains(t, err.Error(), "許した形に無い行")
+		})
+	}
+
+	for name, c := range map[string]struct{ from, to string }{
+		"env の値が整数でない":    {`        ATTEMPTS: "4"`, `        ATTEMPTS: "4; x"`},
+		"env の名前が許した形に無い": {`        ATTEMPTS: "4"`, `        TRIES: "4"`},
+		"env の名前が欠ける":     {`        ATTEMPTS: "4"` + "\n", ""},
+	} {
+		t.Run("正本の"+name+"なら読めない", func(t *testing.T) {
+			t.Parallel()
+			text := strings.Replace(action, c.from, c.to, 1)
+			require.NotEqual(t, action, text)
+			_, err := Read(writeAction(t, text))
+			require.ErrorIs(t, err, ErrUnsafe)
+		})
+	}
 
 	t.Run("正本の env の名前が BASH_ENV なら読めない", func(t *testing.T) {
 		t.Parallel()
