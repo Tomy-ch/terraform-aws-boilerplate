@@ -414,6 +414,52 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 - **lock を残す job による事前の評価。** sandbox の lock の解除の role は、lock が残る障害が起きるまで実物で
   評価されない（ADR-0604 決定8）
 
+### sandbox の検証の job
+
+`terraform-test-sandbox.yaml` の `test-sandbox-state-backend` は、検証の器の env（sandbox）で use case の実環境テストの
+複製（ADR-0401 決定14）を作り、照らし、消す。手順は `make ci-test-sandbox-state-backend`（`ci-test-<env>-<use-case>`）が
+持ち、検証の fixture（`usecases/state-backend/tests/integration/replica`）を検証の driver（`scripts/replica-test`）が
+apply し、destroy し、残りを期待残存の宣言と照らす。
+
+sandbox の apply の job と分けるのは、複製の作成と破棄が env への apply ではないからである。sandbox の apply は
+Pull Request の木を env の state へ当て、検証は複製を local の state で作って消す。複製を作り消す権限は apply 系の role に
+持たせず、検証の role（`<project>-sandbox-ci-integration`）だけが持つ（ADR-0602 決定13）。apply の group で直列にすると、
+検証の run が sandbox の apply の run を押し出しうる（ADR-0601 決定4）。
+
+形は次のとおりである。
+
+- **起動は入力の無い `workflow_dispatch` だけである。** 検証の role の起動として ADR-0602 決定14 が許すのは schedule と
+  入力の無い手動の起動で、この workflow は schedule を置かない。`push`・`pull_request` を置かない
+- **デフォルトブランチ以外からの起動は、資格情報より前の step の失敗にする。** environment `sandbox-integration` の
+  `deploy_from` は `protected`（保護ブランチ）で、デフォルトブランチへの限定は持たない。drift の job と同じ
+  `refuse-off-default` の step が、起動のイベントと、`git ls-remote --symref` で取ったデフォルトブランチを見る
+- **検証の role と environment は apply 系の job と別である。** role は `integration`、environment は
+  `sandbox-integration` で、`repo-settings-check` が sandbox の environment の1つとして要求する
+- **terraform は資格情報の後の `make ci-test-*` 1回だけで走る。** `needs` は検出の job（`test-infra-code-gate`）で、
+  `make ci-assume-denied` を置かない。plan の role を取らないからである
+- **concurrency は workflow 全体に字面の group `terraform-test-sandbox` で置き、`cancel-in-progress: false` とする。**
+  実行中の検証を取り消すと、destroy の前で止まって複製が残る。group は sandbox の apply（`terraform-apply-sandbox`）とも、
+  ほかの種別の job とも違う
+- **失敗は `notify-failure` が validation の系統へ通知する。** 検証の job と検出の job の `failure` と `cancelled` で送る
+
+`make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動、`refuse-off-default`、入口の数と位置、
+concurrency の group がほかの種別の job の group と違うこと）を見る。`make egress-check` が、検証の fixture の型が呼ぶ
+宛先を検証の job の許可リストが持つことを見る。
+
+配線済みで、まだ実行していない。成功した run が無いので、この形が実物の AWS で通ることは確かめていない。
+
+保証しないこと:
+
+- **定期の実行。** schedule を置いていないので、検証は人が起動したときだけ走る。schedule を置いても、GitHub の
+  schedule の起動は遅れることも、起動されないこともある
+- **線の切り替えの間の木。** 検証はデフォルトブランチの木を試す。新しい線を切った後、デフォルトブランチが1つ前の線に
+  留まる間は、新しい線に入った変更は試されない
+- **alias を持たない鍵の保護。** 検証の role の Deny は、常駐の鍵を `alias/<project>-*` の alias で見分ける。その alias を
+  持たない鍵（alias の作成の前に止まった apply の鍵と、リポジトリの外で作られた鍵）には、検証の role が tag を付け、
+  Key Policy を書き換え、削除を予定できる（ADR-0602 の保証しないこと。決定13）
+- **merge の条件。** 検証の job は required の検査ではない。失敗しても Pull Request の merge と昇格は止まらない
+- **打ち切られた run の後始末。** job が timeout か runner の障害で打ち切られると、destroy まで届かず複製が残る
+
 ### lock の解除の job
 
 `terraform-unlock.yaml` の `unlock-admin-identity` と `unlock-admin-workload` は、人が `workflow_dispatch` で起動する。
@@ -774,6 +820,8 @@ truthy 側へ置く。
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
+| `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測できる完了 run が無い。複製の apply と2回の destroy を呼ぶ。検証の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:test-infra-code-gate` | 15 | 実測できる完了 run が無い（新設） |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
@@ -799,7 +847,7 @@ truthy 側へ置く。
 | セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
 | critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
 | promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
-| validation の deploy | 検証の器（sandbox）の apply の成功と失敗 |
+| validation の deploy | 検証の器（sandbox）の apply の成功と失敗と、検証の job（`terraform-test-sandbox.yaml`）の失敗 |
 | 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
 critical は、壊れると他の環境へ響く環境である。本番は利用者へ、管理アカウントは state backend と CI の

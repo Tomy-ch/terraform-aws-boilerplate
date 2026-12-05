@@ -24,15 +24,20 @@ locals {
     apply_identity  = { name = "${var.name_prefix}-ci-apply-identity", environment = "${var.env}-apply-identity" }
     unlock_identity = { name = "${var.name_prefix}-ci-unlock-identity", environment = "${var.env}-unlock-identity" }
     unlock          = { name = "${var.name_prefix}-ci-unlock", environment = "${var.env}-unlock" }
+    integration     = { name = "${var.name_prefix}-ci-integration", environment = "${var.env}-integration", envs = ["sandbox"] }
   }
 
+  # envs を持つ役割は、その env でだけ作る（deployment-identity/ADR-0001 決定1、ADR-0201 決定23）。
+  env_roles   = { for k, r in local.roles : k => r if contains(try(r.envs, [var.env]), var.env) }
+  integration = contains(keys(local.env_roles), "integration")
+
   # apply-identity は他の role を管理する権限を持つので、resource を分けて先に書き込む（deployment-identity/ADR-0201 決定4）。
-  ci_roles = { for k, r in local.roles : k => r if k != "apply_identity" }
+  ci_roles = { for k, r in local.env_roles : k => r if k != "apply_identity" }
 
   # role の作成を待たずに決まる ARN。apply-identity の policy が、まだ無い role を管理する権限を先に持てる。
-  role_arns = { for k, r in local.roles : k => "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${r.name}" }
+  role_arns = { for k, r in local.env_roles : k => "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:role/${r.name}" }
 
-  trust_policies = { for k, r in local.roles : k => jsonencode({
+  trust_policies = { for k, r in local.env_roles : k => jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
@@ -78,7 +83,7 @@ moved {
 }
 
 resource "aws_iam_role_policies_exclusive" "this" {
-  for_each = local.roles
+  for_each = local.env_roles
 
   role_name    = local.all_roles[each.key].name
   policy_names = [local.all_policies[each.key].name]
@@ -277,6 +282,19 @@ resource "aws_iam_policy" "boundary" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
+# 検証の role が作る複製の role に付ける全拒否の permissions boundary。sandbox にだけ置く（deployment-identity/ADR-0201 決定23）。
+resource "aws_iam_policy" "integration_boundary" {
+  count = local.integration ? 1 : 0
+
+  name = local.integration_boundary_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Sid = "DenyAll", Effect = "Deny", Action = "*", Resource = "*" }]
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
 # 付け外しは policy ごとの attachment に持たせ、policy_arn で policy を参照する（repository-wide/ADR-0301 決定21、deployment-identity/ADR-0201 決定7）。
 resource "aws_iam_role_policy_attachment" "manage" {
   role       = aws_iam_role.apply_identity.name
@@ -397,7 +415,7 @@ resource "aws_iam_role_policy_attachment" "plan_governance_read_2" {
 }
 
 resource "aws_iam_role_policy_attachments_exclusive" "this" {
-  for_each = local.roles
+  for_each = local.env_roles
 
   role_name   = local.all_roles[each.key].name
   policy_arns = lookup(local.managed_policy_arns, each.key, [])

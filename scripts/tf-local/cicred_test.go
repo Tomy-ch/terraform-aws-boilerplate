@@ -611,7 +611,7 @@ func Test_ciAssumeDenied(t *testing.T) {
 		t.Parallel()
 		got, calls, out, _, err := run(t, denied(nil))
 		require.NoError(t, err)
-		want := cientry.DeniedRoles()
+		want := cientry.DeniedRoles("admin")
 		require.Len(t, calls, len(want))
 		for i, role := range want {
 			assert.Equal(t, stepAssumeRole+" "+role+" gha-denied-8-1 region=ap-northeast-1 imds=true leak=", calls[i])
@@ -623,7 +623,7 @@ func Test_ciAssumeDenied(t *testing.T) {
 
 	t.Run("assume が通った role で失敗し、後の role を試さない", func(t *testing.T) {
 		t.Parallel()
-		second := cientry.DeniedRoles()[1]
+		second := cientry.DeniedRoles("admin")[1]
 		_, calls, _, _, err := run(t, denied(map[string]string{second + ".rc": "0", second + ".stderr": ""}))
 		require.ErrorIs(t, err, errAssumeSucceeded)
 		assert.Contains(t, err.Error(), second+" の role")

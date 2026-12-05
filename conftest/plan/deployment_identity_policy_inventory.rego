@@ -42,12 +42,15 @@ di_decl := object.get(data.policy_plan, "deployment_identity", {})
 workload_decl := object.get(di_decl, "workload", {})
 
 # env を限ってよい address: security-tooling の2つの policy と audit-evidence の policy と、usecase ごとの boundary
-# （deployment-identity/ADR-0201 決定13・15・17）。
-env_limitable := {a |
+# （deployment-identity/ADR-0201 決定13・15・17）と、検証の role が作る複製の role の boundary（決定23）。
+env_limitable := ({a |
 	some k in ["security_tooling", "security_tooling_read", "audit_evidence"]
 	a := object.get(workload_decl, k, null)
 	is_string(a)
-} | {a | some _, a in object.get(workload_decl, "boundaries", {}); is_string(a)}
+} | {a | some _, a in object.get(workload_decl, "boundaries", {}); is_string(a)}) | {a |
+	a := object.get(di_decl, ["integration_role", "boundary"], null)
+	is_string(a)
+}
 
 # 評価している instance に無くてよい型。その型の宣言した address（env_limitable）がすべて lib.env_excluded のときだけ免じ、
 # env を限らない instance が残る型（boundary）は要求し続ける。在ってはならないことと、在るべき instance に在ることは
@@ -90,8 +93,6 @@ well_formed_env_only if {
 			env_only_address(a)
 		}
 	}
-	all := [a | some _, list in raw_env_only; some a in list]
-	count(all) == count({a | some a in all})
 }
 
 deny contains msg if {
@@ -102,7 +103,7 @@ deny contains msg if {
 deny contains msg if {
 	"env_only_policies" in object.keys(object.get(data.policy_plan, "deployment_identity", {}))
 	not well_formed_env_only
-	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・boundaries の値のどれかで、management_only_policies に無く、env をまたいで重ならない）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
+	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・boundaries の値のどれかで、management_only_policies に無い）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
 }
 
 deny contains msg if {

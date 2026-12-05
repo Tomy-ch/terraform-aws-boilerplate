@@ -566,7 +566,7 @@ func Test_applyOrCheck(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
 			require.NoError(t, applyOrCheck(sandboxfixture.Write(t, sandboxfixture.New()), true, &out))
-			assert.Contains(t, out.String(), "environment 10 件")
+			assert.Contains(t, out.String(), "environment 11 件")
 			assert.Contains(t, out.String(), "apply の workflow 1 件")
 			assert.Contains(t, out.String(), "分岐の集合の印 6 件（workflow 4 件）")
 		})
@@ -589,7 +589,7 @@ func Test_applyOrCheck(t *testing.T) {
 				Without(t, sandboxfixture.SandboxIdentityRoot).
 				Without(t, sandboxfixture.SandboxWorkloadRoot).
 				Without(t, sandboxfixture.SandboxWorkflow)
-			for _, e := range [][2]string{{"sandbox-plan", "protected-and-pull-requests"}, {"sandbox-apply", "pull-requests"}, {"sandbox-apply-identity", "pull-requests"}, {"sandbox-unlock-identity", "deploy-env-branches"}, {"sandbox-unlock", "deploy-env-branches"}} {
+			for _, e := range [][2]string{{"sandbox-plan", "protected-and-pull-requests"}, {"sandbox-apply", "pull-requests"}, {"sandbox-apply-identity", "pull-requests"}, {"sandbox-unlock-identity", "deploy-env-branches"}, {"sandbox-unlock", "deploy-env-branches"}, {"sandbox-integration", "protected"}} {
 				tree = tree.Replace(t, sandboxfixture.EnvironmentsFile, ",\n  { \"name\": \""+e[0]+"\", \"deploy_from\": \""+e[1]+"\", \"can_admins_bypass\": false }", "")
 			}
 			root := sandboxfixture.Write(t, tree)
@@ -610,7 +610,7 @@ func Test_applyOrCheck(t *testing.T) {
 				Replace(t, sandboxfixture.AdminIdentityRoot, "  env    = \"admin\"\n}\n", "  env    = \"admin\"\n}\n\nmodule \"deployment_identity_sandbox\" {\n  source = \"../../../usecases/deployment-identity\"\n  env    = \"sandbox\"\n}\n")
 			return tree
 		}
-		sandboxEnvironments := [][2]string{{"sandbox-plan", "protected-and-pull-requests"}, {"sandbox-apply", "pull-requests"}, {"sandbox-apply-identity", "pull-requests"}, {"sandbox-unlock-identity", "deploy-env-branches"}, {"sandbox-unlock", "deploy-env-branches"}}
+		sandboxEnvironments := [][2]string{{"sandbox-plan", "protected-and-pull-requests"}, {"sandbox-apply", "pull-requests"}, {"sandbox-apply-identity", "pull-requests"}, {"sandbox-unlock-identity", "deploy-env-branches"}, {"sandbox-unlock", "deploy-env-branches"}, {"sandbox-integration", "protected"}}
 
 		t.Run("管理アカウントの root が検証の器の env を呼んでも、その root が無ければ sandbox への apply も environment も求めない", func(t *testing.T) {
 			t.Parallel()

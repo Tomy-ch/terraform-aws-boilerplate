@@ -45,7 +45,8 @@ direct(inp) := msgs if {
 	awp := data.plan.deployment_identity_workload_policy.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	region := data.plan.deployment_identity_region_deny.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
-	all := (((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory
+	integration := data.plan.deployment_identity_integration_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	all := ((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory) | integration
 	msgs := {sprintf("[PLAN-DIM-01] instance m: %s", [m]) | some m in all}
 }
 
@@ -119,6 +120,14 @@ test_violation_member_assume if {
 test_violation_member_policy_inventory if {
 	rogue_policy := fixture.doc("aws_iam_policy", member_address("module.github_oidc.aws_iam_policy.rogue"), "policy", {"Statement": []})
 	fixture.has("[PLAN-DIM-01] instance m: [PLAN-CMP-01] di.json: module.deployment_identity.module.github_oidc.aws_iam_policy.rogue が deployment_identity.customer_managed_policies の宣言にありません", messages(member_input([rogue_policy])))
+}
+
+# 検証の role は宣言の env（sandbox）の instance にだけ置く。log-archive の member に在れば、その instance の違反として報告する。
+test_violation_member_integration_role if {
+	address := data.policy_plan.deployment_identity.integration_role.role
+	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-integration"}, "after_unknown": {}}}
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-INTEG-06] %s は env sandbox にだけ置く", [address]), messages(member_input([rc])))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-INTEG-06]", messages(member_input([])))
 }
 
 # メンバーの形の評価が外す要求の根拠は、2つとも宣言に在ることを求める。

@@ -192,7 +192,7 @@ func Test_names_ciRoles(t *testing.T) {
 	got := testNames("").ciRoles()
 
 	assert.Equal(t, []string{"plan", "apply", "apply-identity", "unlock-identity", "unlock"}, got)
-	assert.ElementsMatch(t, cientry.Roles(), got, "登録簿の role をすべて、1回ずつ確かめる")
+	assert.ElementsMatch(t, cientry.RolesFor("admin"), got, "登録簿の、管理アカウントの env（admin）に作る role をすべて、1回ずつ確かめる")
 }
 
 func Test_names_roleName(t *testing.T) {

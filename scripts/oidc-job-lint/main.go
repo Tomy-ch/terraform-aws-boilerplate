@@ -91,6 +91,12 @@
 //     失敗の通知 `notify-failure` と drift の通知 `notify-drift`（どちらも needs に report、if: は決めた形だけ）と、drift の通知が
 //     届いた後に issue の印を書く `mark-report`（needs に report と notify-drift、if: は決めた形だけ、資格情報を持たず
 //     upsert-report-issue を使う）を持つ
+//   - 検証の job（`make ci-test-*` を持つ job。ADR-0602 決定13・14、ADR-0601 決定4）は、検証の role（種別の use case の
+//     role）を取り、deploy_from が protected の environment を使い、workflow の起動が schedule と入力の無い
+//     workflow_dispatch だけで、drift の job と同じ refuse-off-default の step を資格情報より前に置き、terraform を
+//     資格情報の後の `make ci-test-<env>-<use-case>` でだけ1回走らせ、make ci-assume-denied を置かない。入口の env は
+//     種別が対象とする env に限る。concurrency は字面の group で cancel-in-progress: false とし、ほかの種別の job（sandbox
+//     の apply の job を含む）の group と一致しない
 //
 // job の直下の uses: で reusable workflow を呼び、permissions に id-token: write を持つ job は対象の job に数えず、
 // このリポジトリの ./.github/workflows/ の下の、workflow_call だけで起動する workflow を呼び、permissions を
@@ -147,7 +153,9 @@ const (
 	// deployFromDeployEnvBranches は、env を持つデプロイブランチだけを許す environment の種類。検証の器の env の
 	// lock の解除の job だけが使う（ADR-0602 決定14）。
 	deployFromDeployEnvBranches = "deploy-env-branches"
-	revertPlanJob               = "revert-plan"
+	// deployFromProtected は、保護ブランチだけを許す environment の種類。検証の job だけが使う（ADR-0602 決定14）。
+	deployFromProtected = "protected"
+	revertPlanJob       = "revert-plan"
 	// sandboxHeadSHA と sandboxBaseSHA は、sandbox の apply の workflow が checkout する commit。apply する木は Pull
 	// Request の head、make deploy-source-check の検査のコードと宣言は base のものを使う（ADR-0601 決定6、ADR-0603 決定31）。
 	sandboxHeadSHA = "${{ github.event.pull_request.head.sha }}"
@@ -189,6 +197,7 @@ var (
 	planEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, kindOf[cientry.Plan])
 	runEntry    = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, kindOf[cientry.Plan], kindOf[cientry.Apply], kindOf[cientry.Drift])
 	driftEntry  = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Drift])
+	testEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Test])
 	ciDrift     = entryRuns[cientry.Drift]
 	targetRun   = makeRun(`ci-target-drift\s+CI_ENV=(` + envWord + `)`)
 	reportRun   = makeRun(`ci-report-drift`)
@@ -405,6 +414,7 @@ func run(dir, envFile, checksFile, branchesFile, rootsDir string, out io.Writer)
 	findings = append(findings, checkUnlockIsolation(groups)...)
 	findings = append(findings, checkHoldPairing(groups)...)
 	findings = append(findings, checkDriftIsolation(groups)...)
+	findings = append(findings, checkTestIsolation(groups)...)
 	for _, g := range applyGates {
 		findings = append(findings, checkPullRequestGate(dir, groups, prGates[g.noun], g)...)
 	}
@@ -765,7 +775,7 @@ func checkJob(file string, job workflow.Job, permissions []string, envs environm
 	switch kind {
 	case cientry.Plan:
 		refusal = refuseUntrusted
-	case cientry.Drift:
+	case cientry.Drift, cientry.Test:
 		refusal = refuseOffDefault
 	}
 	findings = append(findings, checkHidden(job, cred, refusal, w, finding)...)
@@ -773,6 +783,8 @@ func checkJob(file string, job workflow.Job, permissions []string, envs environm
 	switch kind {
 	case cientry.Drift:
 		return append(findings, checkDrift(job, cred, w, finding)...)
+	case cientry.Test:
+		return append(findings, checkTest(job, cred, w, finding)...)
 	case cientry.Unlock:
 		return append(findings, checkUnlock(job, cred, w, finding)...)
 	case cientry.Hold:
@@ -797,7 +809,7 @@ func sandboxEnv(job workflow.Job, cred workflow.Line, envs environments) (named,
 }
 
 // jobKind は、資格情報を取る job の種別を、走らせる入口と取る role から決めます。lock の解除の入口を先に、
-// lock を残す入口を次に、drift の入口をその次に見る。plan の入口の job が lock の解除の role を取った違反は checkRole が出すので、
+// lock を残す入口を次に、drift の入口と検証の入口をその次に見る。plan の入口の job が lock の解除の role を取った違反は checkRole が出すので、
 // plan の規則で見る。ほかの role を取った plan の入口の job は、apply の規則が落とす。
 func jobKind(job workflow.Job, role string) string {
 	switch {
@@ -807,6 +819,8 @@ func jobKind(job workflow.Job, role string) string {
 		return cientry.Hold
 	case isDrift(job):
 		return cientry.Drift
+	case isTest(job):
+		return cientry.Test
 	case kindHasRole(kindOf[cientry.Plan], role) || (isUnlockRole(role) && hasLine(job, planEntry)):
 		return cientry.Plan
 	}
@@ -1689,6 +1703,9 @@ func checkRole(job workflow.Job, cred workflow.Line, role, kind string, finding 
 	envRoot := entryRuns[kind].FindStringSubmatch(entries[0].Text)[1]
 	env, want, ok := entryCredential(kind, envRoot)
 	if !ok {
+		if k, found := cientry.Lookup(kind); found && k.Usecase() {
+			return append(findings, finding(entries[0].Number, "入口 make ci-%s-%s の env を読めません。種別が対象とする env（%s）に use case の名前を続けてください", kind, envRoot, strings.Join(k.Envs, ", ")))
+		}
 		return append(findings, finding(entries[0].Number, "入口 make ci-%s-%s の root を読めません。<env>-identity か <env>-workload の名前にしてください（ADR-0604 決定5）", kind, envRoot))
 	}
 	if role != want {
@@ -1697,6 +1714,8 @@ func checkRole(job workflow.Job, cred workflow.Line, role, kind string, finding 
 			findings = append(findings, finding(cred.Number, "lock の解除の job は %s の role を取ってください（%s）。その root の lock file を消す権限だけを持つ role です", want, role))
 		case cientry.Hold:
 			findings = append(findings, finding(cred.Number, "lock を残す job は %s の role を取ってください（%s）。その root の apply の job と同じ role で lock を取ります（ADR-0604 決定8）", want, role))
+		case cientry.Test:
+			findings = append(findings, finding(cred.Number, "検証の job は %s の role を取ってください（%s）。複製を作り消すのは apply 系の role と別の検証の role です（ADR-0602 決定13）", want, role))
 		default:
 			if !isUnlockRole(role) {
 				findings = append(findings, finding(cred.Number, "%s の job は %s の role を取ってください（%s）。入口 make ci-%s-%s の root が決める role です（ADR-0604 決定3・4）", kind, want, role, kind, envRoot))
@@ -1725,14 +1744,27 @@ func eventsAllowed(keys []string, k cientry.Kind) bool {
 }
 
 // entryCredential は、入口 make ci-<kind>-<envRoot> の envRoot を末尾の -identity か -workload で切り、
-// 資格情報が取るべき env と role を返します（ADR-0604 決定3・4・8）。
-// どちらの接尾辞でもないか、env が空か、種別が登録簿に無ければ ok を偽にする。
+// 資格情報が取るべき env と role を返します（ADR-0604 決定3・4・8）。use case を対象とする種別（[cientry.Kind.Usecase]）では、
+// envRoot を種別が対象とする env（[cientry.Kind.Envs]）のうち最も長く前に当たるもので切り、種別の use case の role を返す。
+// どちらの接尾辞でもないか、env が空か、use case を対象とする種別で当たる env が無いか use case の名前が空か、種別が登録簿に
+// 無ければ ok を偽にする。
 func entryCredential(kind, envRoot string) (env, role string, ok bool) {
-	env, root, ok := cientry.SplitEnvRoot(envRoot)
+	k, ok := cientry.Lookup(kind)
 	if !ok {
 		return "", "", false
 	}
-	k, ok := cientry.Lookup(kind)
+	if k.Usecase() {
+		for _, e := range k.Envs {
+			if rest, found := strings.CutPrefix(envRoot, e+"-"); found && rest != "" && len(e) > len(env) {
+				env = e
+			}
+		}
+		if env == "" {
+			return "", "", false
+		}
+		return env, k.UsecaseRole, true
+	}
+	env, root, ok := cientry.SplitEnvRoot(envRoot)
 	if !ok {
 		return "", "", false
 	}
@@ -1753,7 +1785,7 @@ var kindOf = func() map[string]cientry.Kind {
 // namedKinds は、規則が名指す種別を lookup で引きます。登録簿に無い種別があればエラーにする。
 func namedKinds(lookup func(string) (cientry.Kind, bool)) (map[string]cientry.Kind, error) {
 	m := map[string]cientry.Kind{}
-	for _, name := range []string{cientry.Plan, cientry.Apply, cientry.Unlock, cientry.Hold, cientry.Drift} {
+	for _, name := range []string{cientry.Plan, cientry.Apply, cientry.Unlock, cientry.Hold, cientry.Drift, cientry.Test} {
 		k, ok := lookup(name)
 		if !ok {
 			return nil, xerrors.Wrapf(errKindMissing, "%s", name)
@@ -1883,8 +1915,8 @@ var entryNames = func() string {
 	return "make " + strings.Join(names, "・")
 }()
 
-// groupRecord は、資格情報を取る job のうち apply の job と lock の解除の job と lock を残す job と drift の job の、入口の
-// `<env>-<root>` と実効の concurrency の group と environment です。
+// groupRecord は、資格情報を取る job のうち apply の job と lock の解除の job と lock を残す job と drift の job と検証の job の、
+// 入口の `<env>-<root>`（検証の job は `<env>-<use-case>`）と実効の concurrency の group と environment です。
 type groupRecord struct {
 	file        string
 	job         workflow.Job
@@ -1894,7 +1926,7 @@ type groupRecord struct {
 	environment string
 }
 
-// groupRecords は、workflow の資格情報を取る job のうち apply・lock の解除・lock を残す・drift の job を、
+// groupRecords は、workflow の資格情報を取る job のうち apply・lock の解除・lock を残す・drift・検証の job を、
 // workflow をまたぐ照合のために取り出します。
 func groupRecords(file, source string) []groupRecord {
 	split := workflow.SplitJobs(source)
@@ -1911,6 +1943,8 @@ func groupRecords(file, source string) []groupRecord {
 			kind, entry = cientry.Hold, holdEntry
 		case isDrift(job):
 			kind, entry = cientry.Drift, driftEntry
+		case isTest(job):
+			kind, entry = cientry.Test, testEntry
 		}
 		root := entryRoot(job, entry)
 		if root == "" {
@@ -2079,6 +2113,10 @@ func isHold(job workflow.Job) bool {
 
 func isDrift(job workflow.Job) bool {
 	return hasLine(job, driftEntry)
+}
+
+func isTest(job workflow.Job) bool {
+	return hasLine(job, testEntry)
 }
 
 func hasLine(job workflow.Job, re *regexp.Regexp) bool {
@@ -2330,7 +2368,8 @@ func checkHidden(job workflow.Job, cred workflow.Line, refusal string, w workflo
 		entry, credStep := ciEntry.MatchString(runs.Text), credentials.MatchString(runs.Text)
 		// 拒否の確認は plan の role を取る plan と drift の job でだけ入口と同じに扱う。形と位置は checkDenied が見る。
 		if deniedLine.MatchString(runs.Text) {
-			if refusal != refuseUntrusted && refusal != refuseOffDefault {
+			// 検証の job も refuse-off-default を持つが、plan の role を取らない。
+			if refusal != refuseUntrusted && (refusal != refuseOffDefault || !isDrift(job)) {
 				findings = append(findings, finding(runs.Number, "make ci-assume-denied は plan と drift の job にだけ置いてください"))
 			}
 			entry = deniedRun.MatchString(runs.Text)
@@ -3185,6 +3224,53 @@ func checkDriftIsolation(records []groupRecord) []lintreport.Finding {
 			if o.kind != cientry.Drift && o.group == d.group {
 				findings = append(findings, lintreport.Finding{File: d.file, Line: d.job.Number,
 					Message: fmt.Sprintf("job %s: concurrency の group %q が、job %s（%s）の group と同じです。待っている drift と %s の run が互いを取り消しうる", d.job.ID, d.group, o.job.ID, o.file, o.kind)})
+			}
+		}
+	}
+	return findings
+}
+
+// checkTest は、検証の job を検査します（ADR-0602 決定13・14、ADR-0601 決定4）。起動は schedule と入力の無い
+// workflow_dispatch だけで、資格情報の前に refuse-off-default の step を置き、deploy_from が protected の environment を使い、
+// terraform を資格情報の後の make ci-test-* でだけ1回走らせる。concurrency は字面の group で取り消さない。ほかの種別の
+// job の group と違うことは checkTestIsolation が見る。
+func checkTest(job workflow.Job, cred workflow.Line, w workflowInfo, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	if keys := triggerNames(w.on); !eventsAllowed(keys, kindOf[cientry.Test]) {
+		findings = append(findings, finding(w.onLine, "検証の job を持つ workflow の起動は schedule と workflow_dispatch だけにしてください。Pull Request や push で起動すると、デフォルトブランチでない木で検証の role を取ります（%s）", strings.Join(keys, ", ")))
+	}
+	findings = append(findings, checkTriggerForm(w, "検証", finding)...)
+	findings = append(findings, checkNoCancel(job, w, "検証", finding)...)
+	if !isLiteral(effectiveGroup(job, w.preamble)) {
+		findings = append(findings, finding(job.Number, "検証の job の concurrency の group を字面で書いてください。sandbox の apply の job の group と違うことを確かめられません（ADR-0601 決定4）"))
+	}
+	if env, at := environment(job); env != "" && w.envs.deployFrom[env] != deployFromProtected {
+		findings = append(findings, finding(at, "検証の job は deploy_from が %s の environment を使ってください（environment %s は %q）。デフォルトブランチへの限定は refuse-off-default が持ちます（ADR-0602 決定14）", deployFromProtected, env, w.envs.deployFrom[env]))
+	}
+	findings = append(findings, checkRefusal(job, cred, refuseOffDefault, finding)...)
+	findings = append(findings, checkRefusalContent(job, refuseOffDefault, false, finding)...)
+	findings = append(findings, checkTerraform(job, cientry.Test, finding)...)
+	for _, l := range kindEntries(job, cientry.Test) {
+		if l.Number < cred.Number {
+			findings = append(findings, finding(l.Number, "make ci-test-* は資格情報を取る step より後に置いてください"))
+		}
+	}
+	return findings
+}
+
+// checkTestIsolation は、検証の job の concurrency の group が、ほかの種別の job（sandbox の apply の job を含む）の group と
+// 字面で違うことを検査します（ADR-0601 決定4）。同じ group では、検証の run が待機中の apply の run を取り消しうる。字面で
+// 読めない group の違反は checkTest が出す。
+func checkTestIsolation(records []groupRecord) []lintreport.Finding {
+	var findings []lintreport.Finding
+	for _, t := range records {
+		if t.kind != cientry.Test || !isLiteral(t.group) {
+			continue
+		}
+		for _, o := range records {
+			if o.kind != cientry.Test && o.group == t.group {
+				findings = append(findings, lintreport.Finding{File: t.file, Line: t.job.Number,
+					Message: fmt.Sprintf("job %s: concurrency の group %q が、job %s（%s）の group と同じです。検証の run と %s の run が互いを取り消しうる（ADR-0601 決定4）", t.job.ID, t.group, o.job.ID, o.file, o.kind)})
 			}
 		}
 	}

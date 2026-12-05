@@ -32,7 +32,7 @@ locals {
   ]
   state_key_arn_prefix = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:key/"
 
-  identity_role_arns = [for k in keys(local.roles) : local.role_arns[k]]
+  identity_role_arns = [for k in keys(local.env_roles) : local.role_arns[k]]
 
   iam_arn_prefix  = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}"
   ci_arn_patterns = ["${local.iam_arn_prefix}:role/${var.name_prefix}-ci-*", "${local.iam_arn_prefix}:policy/${var.name_prefix}-ci-*"]
@@ -1062,6 +1062,96 @@ locals {
     [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
   )
 
+  # 検証の role（deployment-identity/ADR-0201 決定23）。Allow の Resource は複製の名前（接頭辞 itsb）に限り、常駐の名前
+  # （<project>-）は Deny で守る。2つの名前の空間は、root の project の validation が重ねない。
+  project                   = split("-", var.name_prefix)[0]
+  integration_boundary_name = "${var.name_prefix}-ci-integration-boundary"
+  integration_boundary_arn  = "${local.iam_arn_prefix}:policy/${local.integration_boundary_name}"
+  replica_prefix            = "itsb*-${var.env}-"
+  replica_bucket_arns       = [for n in ["tfstate", "tfplan", "tfapply"] : "arn:${data.aws_partition.current.partition}:s3:::${local.replica_prefix}${n}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"]
+  replica_key_arn           = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
+  replica_role_arn          = "${local.iam_arn_prefix}:role/${local.replica_prefix}ci-*"
+  resident_key_arn          = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:key/*"
+  integration_statements = [
+    {
+      Sid       = "CreateReplicaBuckets"
+      Effect    = "Allow"
+      Action    = "s3:CreateBucket"
+      Resource  = local.replica_bucket_arns
+      Condition = { StringEquals = { "s3:x-amz-bucket-namespace" = "account-regional" } }
+    },
+    # s3:TagResource は tag を伴う CreateBucket が、s3:PutLifecycleConfiguration は DeleteBucketLifecycle も要する。
+    {
+      Sid      = "ManageReplicaBuckets"
+      Effect   = "Allow"
+      Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
+      Resource = local.replica_bucket_arns
+    },
+    {
+      Sid      = "ManageReplicaObjects"
+      Effect   = "Allow"
+      Action   = ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"]
+      Resource = [for a in local.replica_bucket_arns : "${a}/*"]
+    },
+    { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
+    { Sid = "DenyResidentBuckets", Effect = "Deny", Action = "*", Resource = ["arn:${data.aws_partition.current.partition}:s3:::${local.project}-*", "arn:${data.aws_partition.current.partition}:s3:::${local.project}-*/*"] },
+    # 作成の時点の鍵の tag の評価を文書で確かめられないので、tag の条件に頼らない。
+    {
+      Sid      = "CreateReplicaKeys"
+      Effect   = "Allow"
+      Action   = "kms:CreateKey"
+      Resource = "*"
+      Condition = {
+        StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+        StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+        BoolIfExists         = { "kms:MultiRegion" = "false" }
+      }
+    },
+    # kms:TagResource は tag を伴う CreateKey が要する。常駐の鍵は DenyResidentKeyChange が守る。
+    {
+      Sid      = "ManageReplicaKeys"
+      Effect   = "Allow"
+      Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"]
+      Resource = local.replica_key_arn
+    },
+    {
+      Sid      = "ManageReplicaKeyAliases"
+      Effect   = "Allow"
+      Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
+      Resource = ["arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}tfstate", local.replica_key_arn]
+    },
+    # destroy の後の残存の照合は region のすべての鍵を読むので、読み取りに条件を付けない。
+    { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.replica_key_arn },
+    { Sid = "ListKeys", Effect = "Allow", Action = "kms:ListKeys", Resource = "*" },
+    { Sid = "ListKeyAliases", Effect = "Allow", Action = "kms:ListAliases", Resource = "*" },
+    # modules/kms の Key Policy は鍵の管理をアカウントへ委ねるので、常駐の鍵の守りはこの2つの文で決まる。
+    {
+      Sid       = "DenyResidentKeyChange"
+      Effect    = "Deny"
+      Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+      Resource  = local.resident_key_arn
+      Condition = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.project}-*" } }
+    },
+    { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
+    local.lockout_bypass_deny_statement,
+    {
+      Sid       = "CreateReplicaRoles"
+      Effect    = "Allow"
+      Action    = "iam:CreateRole"
+      Resource  = local.replica_role_arn
+      Condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+    },
+    # iam:PermissionsBoundary を受けない Action は、条件つきの文に入れない。iam:TagRole は tag を伴う CreateRole が要する。
+    {
+      Sid      = "ManageReplicaRoles"
+      Effect   = "Allow"
+      Action   = ["iam:DeleteRole", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+      Resource = local.replica_role_arn
+    },
+    { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
+    { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
+  ]
+
   # 決定1。apply-identity と apply の role に同じ文で置く。
   lockout_bypass_deny_statement = { Sid = "DenyLockoutSafetyBypass", Effect = "Deny", Action = ["kms:CreateKey", "kms:PutKeyPolicy"], Resource = "*", Condition = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } } }
 
@@ -1173,6 +1263,8 @@ locals {
       { Sid = "ListIdentityLock", Effect = "Allow", Action = "s3:ListBucket", Resource = var.state_bucket_arn, Condition = { StringEquals = { "s3:prefix" = "identity/terraform.tfstate.tflock" } } },
       { Sid = "RemoveIdentityLock", Effect = "Allow", Action = ["s3:DeleteObject", "s3:GetObject"], Resource = "${local.identity_state_key}.tflock" },
     ]
+
+    integration = local.integration_statements
 
     unlock = [
       { Sid = "ListWorkloadLock", Effect = "Allow", Action = "s3:ListBucket", Resource = var.state_bucket_arn, Condition = { StringEquals = { "s3:prefix" = "workload/terraform.tfstate.tflock" } } },
