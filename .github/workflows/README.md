@@ -351,11 +351,9 @@ env のデプロイブランチへの push で、それぞれ environment `<env>
 env を持つデプロイブランチへ線（`release/`・`hotfix/`）から入る Pull Request の時点で、その head の commit の木を
 sandbox へ apply し、その成功を merge の条件にする（ADR-0601 決定3・4・6、ADR-0602 決定14、ADR-0603 決定33）。
 
-**いま在るのは仕組みだけである。** 下の形を生成し検査する道具は在るが、sandbox の root（`env/sandbox/identity/`）が
-無い間は、実物に対象を持たない。実物の木では何も生成せず、何も要求せず、検査の規則はテストの fixture
-（`scripts/lib/sandboxfixture`）に対してだけ動く。workflow（`terraform-apply-sandbox.yaml`）・environment
-（`sandbox-*`）・ruleset の `sandbox-apply`・CI の入口・lock の解除の経路の実体は、`env/sandbox/identity/` を足す
-変更が置く。
+配線済みは identity root（`env/sandbox/identity/`）の apply と lock の解除である（`terraform-apply-sandbox.yaml`・
+`terraform-unlock-sandbox.yaml`）。workload root（`env/sandbox/`）の apply と lock の解除の job は、その root を足す
+変更が置く。下の形の検査の規則は、実物とテストの fixture（`scripts/lib/sandboxfixture`）の両方に対して動く。
 
 形は次のとおりである。
 
@@ -818,7 +816,7 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、dev・stg の apply の job と sandbox の apply の job の実体を足す変更が配線し、その通知の job を宣言に足す
+- promotion と validation の系統は配線済みである。sandbox の workload root の apply の job を足す変更が、その通知の job を宣言に足す
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する

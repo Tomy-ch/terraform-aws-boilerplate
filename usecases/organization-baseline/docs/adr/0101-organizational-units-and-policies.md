@@ -98,7 +98,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 - Unit Test: `internal/organization/tests/organization.tftest.hcl` が OU の木、policy の一覧と種類、文書、付け先、文書の大きさを固定する
 - Policy Test: `conftest/plan/organization_baseline_scp.rego`（`PLAN-ORG-*`）が、mock の plan の組織・Root・OU の値から組んだ path と ID で、文書と付け先を見る。実 plan には掛けない
 - Policy Test: `PLAN-ORG-09` が、`deny-baseline-stop` が account-baseline の設定を止める・変える Action のすべてを Resource `*` について拒み、例外がメンバーの env の CI の apply の role だけであることと、`deny-enable-region` が `account:EnableRegion` を条件なしに拒むことを見る。拒む Action の一覧の正本は account-baseline/ADR-0201 (baseline-settings-changed-only-by-ci-apply) で、Unit Test も同じ一覧を固定する
-- 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-placement-check` が配置を、`make setup-organization-baseline-staging-probe` が決定11 の主体で SCP の文ごとの拒否を確かめる。付け先を広げる Pull Request に、両方の `✅`・`❌` の行と、試さない文と policy の一覧（理由つき）を書く。到達は、break-glass は probe がその role のセッションで動いたことで、Identity Center は人が AWS access portal から sandbox の permission set に入って確かめる。GitHub の OIDC の到達は、sandbox の apply の経路（#331）が無い間は確かめられず、そのことを Pull Request に書く
+- 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-placement-check` が配置を、`make setup-organization-baseline-staging-probe` が決定11 の主体で SCP の文ごとの拒否を確かめる。付け先を広げる Pull Request に、両方の `✅`・`❌` の行と、試さない文と policy の一覧（理由つき）を書く。到達は、break-glass は probe がその role のセッションで動いたことで、Identity Center は人が AWS access portal から sandbox の permission set に入って確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の sandbox-apply が緑になることで確かめる
 
 ## 影響
 
