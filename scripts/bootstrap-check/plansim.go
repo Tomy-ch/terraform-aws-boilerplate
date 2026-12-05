@@ -592,7 +592,7 @@ func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
 		return xerrors.Wrap(errPlanPermNoDocs, strings.Join(reasons, "; "))
 	}
 
-	sk, skReason, err := stateKeyARN(q, n)
+	sk, skReason, err := keyARN(q, n.keyAlias)
 	if err != nil {
 		return err
 	}
