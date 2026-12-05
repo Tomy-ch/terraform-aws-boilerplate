@@ -73,30 +73,3 @@ locals {
     ]
   }
 }
-
-# 立ち上げを閉じたメンバーアカウントの構成物は、そのアカウントの identity root（env/<env>/identity）が取り込んで持つ
-# （repository-wide/ADR-0604 決定6、docs/setup/member-bootstrap.md の 3.4）。管理から外すだけで、実体は消さない。
-removed {
-  from = module.state_backend_sandbox
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = module.deployment_identity_sandbox
-
-  lifecycle {
-    destroy = false
-  }
-}
-
-# 立ち上げの中のアカウントが無いので、どの module も使わない。member-bootstrap.md 3.4 の3 の後片付けで、立ち上げの provider の仕組みと一緒に消す。
-locals {
-  # tflint-ignore: terraform_unused_declarations # 立ち上げの中のアカウントが無く、使う module が無い。member-bootstrap.md 3.4 の3 の後片付けで消す
-  member_break_glass_arns = {
-    for env, id in module.organization_baseline.bootstrapping_account_ids :
-    env => "arn:${data.aws_partition.current.partition}:iam::${id}:role${module.organization_baseline.member_break_glass_role.path}${module.organization_baseline.member_break_glass_role.name}"
-  }
-}

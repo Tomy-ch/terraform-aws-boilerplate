@@ -29,20 +29,6 @@ mock_provider "aws" {
   }
 }
 
-mock_provider "aws" {
-  alias = "sandbox"
-
-  mock_data "aws_caller_identity" {
-    defaults = { account_id = "222222222222" }
-  }
-  mock_data "aws_region" {
-    defaults = { region = "ap-northeast-1" }
-  }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
-}
-
 # Identity Center のインスタンスと主体の ID は、人が有効にして置くもので、mock の provider は持たない。
 override_data {
   target = module.organization_baseline.module.access[0].data.aws_ssoadmin_instances.this
