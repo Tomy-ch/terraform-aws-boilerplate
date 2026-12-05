@@ -5,14 +5,15 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-dev-ci-boundary-ops-notification"
+  env                           = "dev"
+  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-ops-notification"
 }
 
 module "ops_notification" {
   source = "../../usecases/ops-notification"
 
   project = "tabp"
-  env     = "dev"
+  env     = local.env
   chat = {
     slack = { team_id = "T0BKS4FL4AV", channel_id = "C0CK6PHQZJR" }
   }
