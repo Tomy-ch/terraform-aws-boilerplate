@@ -256,7 +256,29 @@ func readSandboxMirror(body *hclsyntax.Body) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, "Sandbox を含む policy を PolicyStaging へ付ける for 式が、local.final_targets を回していません")
 	}
 
+	// 読み手は「付け先に Sandbox を含む」を前提に写しを数えるので、for 式の条件がちょうどそれであることを確かめる。
+	if !containsSandbox(found[0].CondExpr, found[0].ValVar) {
+		return nil, xerrors.Wrap(errDeclShape, `Sandbox を含む policy を PolicyStaging へ付ける for 式の条件が、contains(<付け先>, "Sandbox") ではありません`)
+	}
+
 	return mirrored, nil
+}
+
+// containsSandbox は、e が contains(<v>, "Sandbox") そのものであるか。
+func containsSandbox(e hclsyntax.Expression, v string) bool {
+	call, ok := e.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "contains" || len(call.Args) != 2 {
+		return false
+	}
+
+	list, ok := call.Args[0].(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(list.Traversal) != 1 || list.Traversal.RootName() != v {
+		return false
+	}
+
+	val, d := call.Args[1].Value(nil)
+
+	return !d.HasErrors() && val.Type() == cty.String && !val.IsNull() && val.AsString() == "Sandbox"
 }
 
 // traversesLocal は、e が local.<name> そのものであるか。

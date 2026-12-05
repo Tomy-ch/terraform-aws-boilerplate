@@ -335,7 +335,12 @@ run "attachments" {
   }
 
   # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
-  # （organization-baseline/ADR-0101 決定4）。
+  # （organization-baseline/ADR-0101 決定4）。下の assert は Sandbox に付く policy が無いと何も見ないので、在ることも見る。
+  assert {
+    condition     = length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == "ou-exam-sandboxx"]) > 0
+    error_message = "Sandbox に付く policy がありません。"
+  }
+
   assert {
     condition = alltrue([
       for p, policy in aws_organizations_policy.this : contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-staging")
@@ -363,7 +368,7 @@ run "attachments" {
       for type, limit in { SERVICE_CONTROL_POLICY = 10, RESOURCE_CONTROL_POLICY = 5 } :
       length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == t && aws_organizations_policy.this[split("/", k)[0]].type == type]) + 1 <= limit
     ])])
-    error_message = "付け先に直接付く SCP が FullAWSAccess を含めて10を、RCP が RCPFullAWSAccess を含めて5を超えます。確かめ終えた policy を最終の付け先へ広げ、PolicyStaging から外してから足します。"
+    error_message = "付け先に直接付く SCP が FullAWSAccess を含めて10を、RCP が RCPFullAWSAccess を含めて5を超えます。確かめ終えた policy のうち最終の付け先に Sandbox を含まないものを広げて PolicyStaging から外すか、試している policy を広げてから足します。最終の付け先に Sandbox を含む policy は、広げても PolicyStaging に残ります。"
   }
 
   assert {
