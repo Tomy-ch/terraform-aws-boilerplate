@@ -88,7 +88,7 @@ unsupported:
 
 - この usecase: 組織・OU・policy とその付け先、root の中央管理、管理アカウントの break-glass と password policy、メンバーアカウントの break-glass の role を配る StackSet、IAM Identity Center の permission set と割当（`support` の割当が、割り当てたアカウントで Security Hub の IAM.18 を満たす）
 - `account-baseline`: アカウント単位の安全側の設定の停止の拒否（`deny-baseline-stop`）と、opt-in のリージョンの有効化の拒否（`deny-enable-region`）の中身（Security・Workloads・Sandbox。[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md)）。付け先はこの usecase が持つ。アカウントの代替の連絡先（Security Hub の Account.1）。メンバーアカウントの password policy（IAM.7・15・16）。メンバーの apply の role がそれを書く。deployment-identity の `DenyGovernanceChange` は password policy の更新を管理アカウントでだけ拒む（deployment-identity/ADR-0201 決定5）
-- `security-tooling`: 組織の検知（組織の trail とその CloudWatch Logs への配送、GuardDuty、Inspector、Security Hub、Config の集約）を止める操作と隠す操作の拒否（`deny-detection-stop`）の中身（Security・Workloads・Sandbox。[security-tooling/ADR-0201](../security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。付け先はこの usecase が持つ
+- `security-tooling`: 組織の検知（組織の trail とその CloudWatch Logs への配送、GuardDuty とその通知、Inspector、Security Hub、Config の集約）を止める操作・隠す操作・有効にする操作の拒否（`deny-detection-stop`）の中身（Security・Workloads・Sandbox。[security-tooling/ADR-0201](../security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。付け先はこの usecase が持つ
 - `audit-evidence`: 監査ログの保管庫と鍵を守る拒否（Security。`protect-log-vault`）の中身（[audit-evidence/ADR-0105](../audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md)）
 
 ## 依存するユースケースと判断 Issue
