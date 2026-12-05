@@ -190,6 +190,7 @@ run "output_key_policy" {
   assert {
     condition = (
       jsondecode(module.output_kms.key_policy).Statement[0].Sid == "AccountKeyAdministration"
+      && length([for s in jsondecode(module.output_kms.key_policy).Statement : s if s.Sid == "AccountKeyAdministration"]) == 1
       && jsondecode(module.output_kms.key_policy).Statement[0].Principal == { AWS = "arn:aws:iam::123456789012:root" }
       && !contains(jsondecode(module.output_kms.key_policy).Statement[0].Action, "kms:Decrypt")
     )
