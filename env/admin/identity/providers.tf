@@ -37,36 +37,6 @@ locals {
 }
 
 provider "aws" {
-  alias  = "dev"
-  region = "ap-northeast-1"
-
-  assume_role {
-    role_arn     = local.bootstrap_role_arns["dev"]
-    session_name = local.bootstrap_session_names["dev"]
-  }
-}
-
-provider "aws" {
-  alias  = "stg"
-  region = "ap-northeast-1"
-
-  assume_role {
-    role_arn     = local.bootstrap_role_arns["stg"]
-    session_name = local.bootstrap_session_names["stg"]
-  }
-}
-
-provider "aws" {
-  alias  = "prd"
-  region = "ap-northeast-1"
-
-  assume_role {
-    role_arn     = local.bootstrap_role_arns["prd"]
-    session_name = local.bootstrap_session_names["prd"]
-  }
-}
-
-provider "aws" {
   alias  = "sandbox"
   region = "ap-northeast-1"
 

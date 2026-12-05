@@ -505,24 +505,6 @@
       "instances": {
         "admin-identity": [
           {
-            "name": "dev",
-            "env": "dev",
-            "state_backend": "module.state_backend_dev.",
-            "deployment_identity": "module.deployment_identity_dev."
-          },
-          {
-            "name": "stg",
-            "env": "stg",
-            "state_backend": "module.state_backend_stg.",
-            "deployment_identity": "module.deployment_identity_stg."
-          },
-          {
-            "name": "prd",
-            "env": "prd",
-            "state_backend": "module.state_backend_prd.",
-            "deployment_identity": "module.deployment_identity_prd."
-          },
-          {
             "name": "sandbox",
             "env": "sandbox",
             "state_backend": "module.state_backend_sandbox.",
