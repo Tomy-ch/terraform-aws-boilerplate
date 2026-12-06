@@ -522,7 +522,7 @@ func Test_job_remainingBuckets(t *testing.T) {
 		"照合の余剰に無い複製の Bucket が在る": {bucketsOut(resBucket, bucket+"x"), 1},
 		"複製の接頭辞を途中に含むだけ":         {bucketsOut(resBucket, "x"+bucket), 0},
 	} {
-		t.Run(name+"なら、まだ在る余剰の Bucket の数を返す", func(t *testing.T) {
+		t.Run(name+"なら、複製の run の接頭辞で始まる Bucket の数を返す", func(t *testing.T) {
 			t.Parallel()
 
 			n, err := remaining(t, c.r)

@@ -68,7 +68,7 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 	targets := map[string]string{}
 
 	for _, a := range *body.Aliases {
-		if a.AliasName == nil {
+		if a.AliasName == nil || strings.TrimSpace(*a.AliasName) == "" {
 			return nil, xerrors.Wrap(errResponse, "kms list-aliases: AliasName がありません")
 		}
 

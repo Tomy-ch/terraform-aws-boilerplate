@@ -78,10 +78,12 @@ func Test_aliasTargets(t *testing.T) {
 	})
 
 	for name, r := range map[string]result{
-		"空の一覧":            {out: `{"Aliases":[]}`},
-		"一覧の欄が無い":         {out: `{}`},
-		"JSON でない":        {out: `x`},
-		"AliasName が無い要素": {out: `{"Aliases":[{"TargetKeyId":"x"}]}`},
+		"空の一覧":             {out: `{"Aliases":[]}`},
+		"一覧の欄が無い":          {out: `{}`},
+		"JSON でない":         {out: `x`},
+		"AliasName が無い要素":  {out: `{"Aliases":[{"TargetKeyId":"x"}]}`},
+		"AliasName が空の要素":  {out: `{"Aliases":[{"AliasName":"","TargetKeyId":"x"},{"AliasName":"alias/aws/s3"}]}`},
+		"AliasName が空白の要素": {out: `{"Aliases":[{"AliasName":" "},{"AliasName":"alias/aws/s3"}]}`},
 	} {
 		t.Run(name+"なら、0件と読まずに errResponse", func(t *testing.T) {
 			t.Parallel()
