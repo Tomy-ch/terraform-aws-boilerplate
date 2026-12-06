@@ -436,7 +436,8 @@ head、つまり切ったばかりの base である。差分と観点の節は�
 まだ変更が無く、役割はこの段の指示が持つ。決めるのは次だけである。
 
 - **Codex が読むのは、その木と、3c では木の外へ写した計画だけである。** 3c の前に計画のファイルを
-  `<WORK>/plan.md` へ `cp` で写す。`tmp/` の他のファイル（run record、他の回の記録、plan の出力や
+  `<WORK>/plan.md` へ `cp` で写す。指示（issue の本文を含む）と写した計画は、§5 の *送る前の走査* に
+  掛けてから送る（3c では `<読ませるファイル>` に `<WORK>/plan.md` を並べる）。`tmp/` の他のファイル（run record、他の回の記録、plan の出力や
   ログ）は渡さない —— 伏せていない値が混じりうる。
 - **指示は** `<RUN_DIR>/prompt.md` に Write で書き、§5 のコマンドで走らせる。`run_in_background` で
   起動し、完了の通知を待つ
@@ -457,8 +458,10 @@ head、つまり切ったばかりの base である。差分と観点の節は�
 である。3c はそれに加えて `.claude/skills/impl-review/references/codex-reviewer.md` §3 の `出力の規則` を使う。出力はどの段も日本語。
 
 **失敗と時間切れ**は `.claude/skills/impl-review/references/codex-run.md` §5 の判定に従う（`codex exit=142` が時間切れ。結果が空、または段の返すべき形で
-ない —— 3a が問いでなく計画や推奨を返した、3b が節を欠く —— のも失敗）。そのときは、その段を Codex
-なしの既定のモデルで走らせ直し、run record に書く。**飛ばさない** —— 3c と `single` の 3b は不変条件を
+ない —— 3a が問いでなく計画や推奨を返した、3b が節を欠く —— のも失敗）。**起動の前に止まった回も
+同じ扱いである** —— §3 の準備の失敗、`cp` の失敗、送る前の走査の検出・失敗。そのときは、その段を Codex
+なしの既定のモデルで走らせ直し、run record に書く。走査が検出した回は、計画を差し出すときに、どの
+ファイル（issue の本文か計画か）で何の種類が当たったかを述べる —— 伏せるかどうかは人が決める。**飛ばさない** —— 3c と `single` の 3b は不変条件を
 担っており、3a を落とせば plan mode が変わる。
 
 ### Then wait
@@ -563,14 +566,17 @@ are already in hand.
 **Step 0 で Codex のモデルを選んだ回は、起動する両方へ `--codex-model <model>` を渡す。** 2つのスキルは
 それで Codex の質問を出さない。ただし Codex は commit 済みの head だけを読み、作業ツリーの差分の
 スコープでは走らない（`.claude/skills/impl-review/references/codex-reviewer.md` §1）—— レビューの前に
-変更を `commit` で積み、スコープをブランチの比較で渡す。`使わない` を選んだ回は `--codex-model none` を
-渡し、2つのスキルは Codex の質問を出さない。どちらの回も、Codex の段が走ったか・その結果は
+変更を `commit` で積み、スコープをブランチの比較で渡す。`使わない` を選んだ回と、`codex` が無く
+Step 0 の質問を省いた回は `--codex-model none` を渡し、2つのスキルは Codex の質問を出さない。どちらの回も、Codex の段が走ったか・その結果は
 各スキルの報告の `Codex:` の行が持つ。
 
 Handle findings per the review mode from Step 0. Auto-application is confined to what is
 machine-checkable — formatting, lint fixes, comment-quality findings, regenerated artifacts. **A fix
 that changes the design is always a decision point**, even under review mode `all`: `all` authorizes a
 large rewrite, not an unreviewed one.
+
+指摘を当てた変更は、Step 8 へ進む前に `commit` で積む。`submit-pr` は作業ツリーが clean であることを
+前提にしており、当てたままでは Step 8 で止まる。
 
 Then present every recorded trip-wire and deferred judgment together, in one place. Batching beats
 trickling: the user sees the shape of the whole run at once.

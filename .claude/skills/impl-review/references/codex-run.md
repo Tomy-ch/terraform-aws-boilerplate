@@ -57,8 +57,8 @@ HEAD_SHA='<HEAD_SHA>'
 git -C "$REPO" cat-file -e "$HEAD_SHA^{commit}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/codex-run.XXXXXX")
 echo "WORK=$WORK"
-git -C "$REPO" ls-tree -r --name-only "$HEAD_SHA" > "$WORK/files.txt"
-if grep -Eq '(^|/)tmp/' "$WORK/files.txt"; then echo "head が tmp/ を追跡している" >&2; exit 1; fi
+git -C "$REPO" ls-tree -r -z --name-only "$HEAD_SHA" > "$WORK/files.txt"
+if grep -zEq '(^|/)tmp/' "$WORK/files.txt"; then echo "head が tmp/ を追跡している" >&2; exit 1; fi
 mkdir "$WORK/tree"
 git -C "$REPO" archive "$HEAD_SHA" | tar -x -C "$WORK/tree"
 if git -C "$WORK/tree" rev-parse --git-dir > /dev/null 2>&1; then echo "木から git のリポジトリへ辿れる" >&2; exit 1; fi
@@ -70,7 +70,8 @@ echo "RUN_DIR=$RUN_DIR"
 - **終了コードが 0 でなければ起動しない。** §6 で木を消し、報告に「未実行（<標準エラーの1行>）」と書く。
   止まるのは次のとき:
   - 追跡された `tmp/` が木のどこかに在る。gitignore は未追跡のファイルを除くだけで、誤って commit
-    された `tmp/` は木に展開される。
+    された `tmp/` は木に展開される。一覧は `-z` で読む —— 既定の出力は非 ASCII のパスを `"tmp/\…"` の
+    ように引用符で囲み、行頭が `"` になって検査をすり抜ける。
   - 木から git のリポジトリへ辿れる（`TMPDIR` がリポジトリの中を指している）。祖先の `.git` から
     元のリポジトリが読める。
   - `git archive` が途中で落ちた（`pipefail` が拾う）。
@@ -100,6 +101,32 @@ echo "RUN_DIR=$RUN_DIR"
 
 指示は `RUN_DIR` の `prompt.md` に置く（組み立ては呼び出し側）。§3 が出力したパスと、§2 で決めた
 モデルを単引用符で囲んで埋める。
+
+### 送る前の走査
+
+木は追跡物だけだが、指示と、木の外から写して読ませるファイル（`/impl-issue` の計画など）は、issue の
+本文や PR の本文のように**リポジトリの検査を通っていない文字列**を含みうる。起動の前に、それらを秘密の
+走査と12桁の数字（AWS のアカウント ID の疑い）の検出に掛ける。`<読ませるファイル>` は、指示が名指しした
+木の外のファイルを並べる（無ければ書かない）。
+
+```sh
+set -euo pipefail
+REPO=$(git rev-parse --show-toplevel)
+command -v gitleaks > /dev/null
+for f in '<RUN_DIR>/prompt.md' <読ませるファイル>; do
+  gitleaks dir --no-banner --redact --exit-code 1 --config "$REPO/.gitleaks.toml" "$f" || { echo "秘密の走査が検出したか、走査が失敗した: $f" >&2; exit 1; }
+  if grep -Eq '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$f"; then echo "12桁の数字が在る: $f" >&2; exit 1; fi
+done
+```
+
+- **終了コードが 0 でなければ起動しない。** 検出も、`gitleaks` の不在も、走査の失敗も同じく止める ——
+  確かめられなかったものを送らない。§6 で木を消し、報告に「未実行（<標準エラーの1行>）」と書く。何を
+  伏せるべきかの判断は人に返す（呼び出し側が、その回の報告で検出を述べる）。
+- `--redact` で、検出した値そのものは出力に出さない。
+- 差分のファイル（`diff.patch`）は掛けない。中身は commit 済みの内容であり、木と同じく push の前の
+  秘密の走査（`make secret-scan`）の対象である。
+
+### 起動のコマンド
 
 ```sh
 cd '<WORK>/tree' && perl -e 'my $p = fork // die; if (!$p) { setpgrp(0, 0); exec @ARGV or die } $SIG{ALRM} = sub { kill "TERM", -$p; sleep 5; kill "KILL", -$p; exit 142 }; alarm 900; waitpid($p, 0); my $s = $?; alarm 0; kill "TERM", -$p; exit($s & 127 ? 128 + ($s & 127) : $s >> 8)' \

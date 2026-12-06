@@ -46,8 +46,8 @@ Codex は **commit 済みの head だけ**を読む（`codex-run.md` §3）。�
 set -euo pipefail
 REPO=$(git rev-parse --show-toplevel)
 HEAD_SHA='<HEAD_SHA>'; WORK='<WORK>'; RUN_DIR='<RUN_DIR>'
-git -C "$REPO" diff --name-only "origin/<BASE>...$HEAD_SHA" > "$RUN_DIR/changed.txt"
-if grep -Eq '(^|/)tmp/' "$RUN_DIR/changed.txt"; then echo "差分が tmp/ に触れている" >&2; exit 1; fi
+git -C "$REPO" diff -z --name-only "origin/<BASE>...$HEAD_SHA" > "$RUN_DIR/changed.txt"
+if grep -zEq '(^|/)tmp/' "$RUN_DIR/changed.txt"; then echo "差分が tmp/ に触れている" >&2; exit 1; fi
 git -C "$REPO" diff "origin/<BASE>...$HEAD_SHA" -- <対象> > "$WORK/diff.patch"
 section() { awk -v h="$2" 'index($0, h) == 1 { p = 1; print; next } p && /^## / { exit } p' "$1"; }
 : > "$RUN_DIR/lens.md"
@@ -107,7 +107,8 @@ cat "$RUN_DIR/head.md" "$RUN_DIR/lens.md" "$RUN_DIR/tail.md" > "$RUN_DIR/prompt.
   書いてください。
 ```
 
-起動・判定・片付けは `codex-run.md` §5・§6 に従う。§5 の判定の「求めた形」は、番号付きの指摘の一覧か
+送る前の走査・起動・判定・片付けは `codex-run.md` §5・§6 に従う。走査に掛けるのは `prompt.md` だけで
+ある（変更の意図に PR の本文を写すため）。§5 の判定の「求めた形」は、番号付きの指摘の一覧か
 「指摘なし」である（「差分を取得できませんでした」は失敗）。起動は、Claude の finder を起動するのと
 **同じメッセージで**行い、verifier の段へ進む前に完了を待つ。失敗・時間切れのときは、**Claude の finder の
 結果だけで続ける。黙って落とさない** —— 報告の `Codex:` の行が、その回に何が欠けたかを述べる。
