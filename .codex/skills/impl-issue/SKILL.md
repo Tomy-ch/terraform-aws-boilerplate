@@ -262,9 +262,16 @@ gh issue view <n> --json number,title,body,labels,state,comments
 the repo as it was when someone wrote it; line numbers, "X does not exist yet", and "Y has no consumer"
 go stale. Verify each factual claim against the base you are about to branch from.
 
-Then post a kickoff comment recording branch name, base commit, isolation method, and — most
-importantly — **every discrepancy found above**. This marks the issue as taken and gets the
+Then prepare a kickoff comment recording branch name, base commit, isolation method, and — most
+importantly — **every discrepancy found above**. Posting it marks the issue as taken and gets the
 corrections to the user while they are still cheap.
+
+**投稿の前に、コメントの本文を保存したファイルを秘密の走査に掛ける。** 食い違いには作業ツリーやログから
+写した値が含まれうる。issue のコメントは投稿した時点で公開されるため、
+`.claude/skills/impl-review/references/codex-run.md` §5 の *送る前の走査* にあるコマンドだけを使う。
+`'<RUN_DIR>/prompt.md'` をコメントの本文のファイルに置き換え、`<読ませるファイル>` と
+`<差分のファイル>` は書かずに走らせる。検出したら値を伏せて走査をやり直し、終了コードが 0 になってから、
+走査を通ったファイルを投稿する。`gitleaks` が使えないなど、走査自体が失敗したときは投稿しない。
 
 ```bash
 gh issue comment <n> --body-file <file>
