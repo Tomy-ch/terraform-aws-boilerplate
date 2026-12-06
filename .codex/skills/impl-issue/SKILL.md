@@ -381,16 +381,16 @@ the operator prefers). It must contain:
 
 ### 3c — Plan review
 
-Whether it is required is derived, never assumed:
+`single` には 3c が無い。`full` と `draft-review` では、3b の起草と計画のファイルへの書き込みを誰が担ったかで決める。
 
-- **3b used the implementer's family** — the ordinary case, where the strongest tier for drafting is
-  also the one running this session. The plan has been seen by no other model yet, so **3c is
-  required.**
-- **3b used a different family** — the session runs on a family that is not
-  the strongest drafter. The invariant is satisfied the moment 3b finishes, and 3c is optional: run
-  it when the change is large enough to be worth a second pass, skip it when it is not.
+- **3b を実装者と同じ family のモデルが起草した回**は、別の family のモデルがまだ計画を見ていないため、
+  **3c は必須**である。
+- **3b を実装者と別の family のモデルが起草し、その出力を要約も取捨もせず計画へ写した回**は、
+  不変条件は満たすが、転記では草案を検証していないため、**3c は必須**である。
+- **3c を任意にできるのは、実装者と別の family の起草者が計画のファイルを自ら書いた回に限る。**
+  変更の規模に照らし、もう一度読む価値があるなら 3c を行い、そうでなければ省略する。
 
-3b を実装者と別の family のモデルが起草し、その出力を要約も取捨もせず計画へ写した回に 3c を行うなら、
+別の family の起草者の出力を要約も取捨もせず計画へ写した回の 3c では、
 **草案を未検証として読む観点**を 3c の指示に足す。作業ブランチの木を開き、未確認の事実の断定
 （argument 名、make の target、ADR と決定の番号、既存ファイルの中身）と、パスの取り違え
 （存在しないパス、別のユースケースや worktree のパス）がないかを確かめさせる。
