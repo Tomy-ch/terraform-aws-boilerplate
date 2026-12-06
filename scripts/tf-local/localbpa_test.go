@@ -686,6 +686,15 @@ func Test_bpaRecovery(t *testing.T) {
 		assert.Contains(t, lines[0], "docs/setup/account-baseline.md 3.3")
 	})
 
+	t.Run("sandbox では、取り込み直しではなく置き換えの手順書を指す", func(t *testing.T) {
+		t.Parallel()
+		lines := bpaRecovery(streamDiag{BPARegions: []string{"us-east-1"}}, "sandbox")
+		require.Len(t, lines, 1)
+		assert.NotContains(t, lines[0], "make local-bpa-reimport")
+		assert.Contains(t, lines[0], "docs/setup/account-baseline.md 3.4")
+		assert.Contains(t, lines[0], "region us-east-1")
+	})
+
 	t.Run("入口を持つとする env は、local.mk が入口を持つ", func(t *testing.T) {
 		t.Parallel()
 		mk, err := os.ReadFile(filepath.Join("..", "..", ".makefiles", "terraform", "operation", "local.mk"))
