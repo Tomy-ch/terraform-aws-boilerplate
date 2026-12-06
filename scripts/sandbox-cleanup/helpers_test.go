@@ -239,8 +239,14 @@ func item(typ, owner, name, state string) string {
 		msg, code = "filtered: filtered by config", 7
 	}
 
+	// aws-nuke v3.69.1 の S3Bucket の行は name が "s3://<名前>"、prop:Name が名前だけ。
+	display := name
+	if typ == "S3Bucket" && name != "" {
+		display = "s3://" + name
+	}
+
 	raw, _ := json.Marshal(map[string]any{
-		"level": "info", "msg": msg, "name": name, "owner": owner, "prop:Name": name, "prop:CreationDate": "2026-12-01T00:00:00Z",
+		"level": "info", "msg": msg, "name": display, "owner": owner, "prop:Name": name, "prop:CreationDate": "2026-12-01T00:00:00Z",
 		"state": state, "state_code": code, "time": "2026-12-06T00:00:00Z", "type": typ,
 	})
 

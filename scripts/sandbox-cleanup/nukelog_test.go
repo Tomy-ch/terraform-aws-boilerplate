@@ -230,6 +230,8 @@ func Test_nukeOutput_readItem(t *testing.T) {
 		"S3 を global で列挙した":        item("S3Bucket", globalRegion, bucket, "new"),
 		"S3 を別の region で列挙した":      item("S3Bucket", "us-east-1", bucket, "new"),
 		"name と prop:Name が違う":     strings.Replace(item("S3Bucket", region, bucket, "new"), `"prop:Name":"`+bucket, `"prop:Name":"`+bucket2, 1),
+		"S3 の name に s3:// が無い":    strings.Replace(item("S3Bucket", region, bucket, "new"), `"name":"s3://`+bucket, `"name":"`+bucket, 1),
+		"role の name に s3:// が付く":  strings.Replace(item("IAMRole", globalRegion, role, "new"), `"name":"`+role, `"name":"s3://`+role, 1),
 		"name が空":                  item("S3Bucket", region, "", "new"),
 		"dry-run でない状態（triggered）": strings.Replace(item("S3Bucket", region, bucket, "new"), `"state":"new"`, `"state":"pending"`, 1),
 		"状態と文が合わない":                strings.Replace(item("S3Bucket", region, bucket, "new"), msgWouldRemove, "removed", 1),

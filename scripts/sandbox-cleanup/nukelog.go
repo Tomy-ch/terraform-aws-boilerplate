@@ -187,20 +187,23 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 }
 
 // readItem は、資源の1行を読みます。型が includes に無いか、その型を列挙するリージョンでないか、識別子の欄が
-// 食い違うか、dry-run の状態（消す・残す）でなければ false を返す。
+// 食い違うか、dry-run の状態（消す・残す）でなければ false を返す。識別子は prop:Name で、name はその型の接頭辞を
+// 付けた形でなければならない。
 func (o *nukeOutput) readItem(l nukeLine, region string) bool {
 	t, ok := findType(l.Type)
-	if !ok || l.Level != "info" || l.Name == "" || l.PropName != l.Name || l.Owner != t.owner(region) {
+	if !ok || l.Level != "info" || l.PropName == "" || l.Name != t.display+l.PropName || l.Owner != t.owner(region) {
 		return false
 	}
 
+	id := l.PropName
+
 	switch {
 	case l.State == "new" && l.Msg == msgWouldRemove:
-		if slices.Contains(o.remove[t.name], l.Name) {
+		if slices.Contains(o.remove[t.name], id) {
 			o.duplicate++
 		}
 
-		o.remove[t.name] = append(o.remove[t.name], l.Name)
+		o.remove[t.name] = append(o.remove[t.name], id)
 		o.removes++
 	case l.State == "filtered" && strings.HasPrefix(l.Msg, msgFiltered):
 		o.filtered++
