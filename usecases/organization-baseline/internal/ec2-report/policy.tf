@@ -26,6 +26,25 @@ resource "aws_s3_bucket_policy" "this" {
         Resource  = "${local.bucket_arn}/*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arn } }
       },
+      # header の無い書き込みは既定の暗号化が report の鍵で暗号化する。header が在れば、aws:kms と report の鍵に限る
+      # （organization-baseline/ADR-0102 決定1）。鍵の条件の値は鍵の ARN の形で書く（Amazon S3 User Guide「Using server-side
+      # encryption with AWS KMS keys (SSE-KMS)」の「Requiring server-side encryption」）。
+      {
+        Sid       = "DenyObjectWriteWithOtherEncryption"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${local.bucket_arn}/*"
+        Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+      },
+      {
+        Sid       = "DenyObjectWriteWithOtherKey"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${local.bucket_arn}/*"
+        Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = aws_kms_key.this.arn } }
+      },
       {
         Sid       = "DenyObjectDeletion"
         Effect    = "Deny"

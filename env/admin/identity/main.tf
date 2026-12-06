@@ -11,6 +11,7 @@ module "state_backend" {
     unlock_identity = module.deployment_identity.unlock_identity_role_arn
     unlock          = module.deployment_identity.unlock_role_arn
   }
+  bootstrap_executor_user_name = local.bootstrap_executor_user_name
   # state-backend の break_glass_role_arn（variables.tf）。 v1.0.0 で削除: #141
   break_glass_role_arn = module.organization_baseline.break_glass_role_arn
 }
@@ -67,9 +68,13 @@ module "organization_baseline" {
   identity_center_manage_role_arn = module.deployment_identity.identity_center_manage_role_arn
   ec2_report_manage_role_arn      = module.deployment_identity.ec2_report_manage_role_arn
   ec2_report_plan_role_arn        = module.deployment_identity.plan_role_arn
+  bootstrap_executor_user_name    = local.bootstrap_executor_user_name
 }
 
 locals {
+  # 新しいアカウントの bootstrap の段4 の実行者（一時 IAM user の名前）。段3 で入れ、段5 の最初の変更で null に戻す（docs/setup/bootstrap.md）。
+  bootstrap_executor_user_name = null
+
   # user と group は人が付けた label で、ID は管理アカウントの parameter が持つ（docs/setup/organization-baseline.md 3.3）。
   identity_center = {
     management_assignments = [

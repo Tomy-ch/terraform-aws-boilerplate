@@ -116,6 +116,15 @@ deny contains msg if {
 	msg := sprintf("[PLAN-RPE-02] %s: 宣言した %s が %s を指していません", [c.path, c.rc.address, p.target])
 }
 
+target_created(p) if {
+	some t in lib.changes
+	t.rc.address == p.target
+	lib.in_root(t.path, p.instance)
+	"create" in t.rc.change.actions
+	some a in p.refs
+	object.get(object.get(t.rc.change, "after_unknown", {}), a, false) == true
+}
+
 created_together(c, p) if {
 	unknown_ref(c, p)
 	some t in lib.changes
@@ -254,7 +263,8 @@ deny contains msg if {
 # Statement の無い文書は 0 件と数える。
 document_statements(d) := lib.as_array(object.get(lib.parsed(d), "Statement", [])) if is_object(lib.parsed(d))
 
-# 文書が読めなくても、宣言した Bucket を同じ plan で作るときは数えない（RPE-02 と同じ条件）。
+# 文書が読めなくても、宣言した Bucket を同じ plan で作るときは数えない（RPE-02 と同じ条件）。文書が同じ plan で作る別の
+# resource（鍵の ARN など）を名指すと、Bucket の名前が決まっていても文書が決まらないので、Bucket を作る plan も数えない。
 deny contains msg if {
 	some p in pairs
 	count(p.statements) > 0
@@ -262,6 +272,7 @@ deny contains msg if {
 	some d in counted_documents(p)
 	not document_statements(d)
 	not created_together({"rc": {"address": d.address, "change": d.change}}, p)
+	not target_created(p)
 	msg := sprintf("[PLAN-RPE-03] %s: %s の文書が plan で決まらないか、JSON の object として読めないので、文の数を数えられません", [d.path, p.policy])
 }
 

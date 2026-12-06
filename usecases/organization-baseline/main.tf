@@ -71,6 +71,8 @@ module "ec2_report" {
   manage_role_arn      = var.ec2_report_manage_role_arn
   break_glass_role_arn = module.break_glass.role_arn
   plan_role_arn        = var.ec2_report_plan_role_arn
+
+  bootstrap_executor_user_name = var.bootstrap_executor_user_name
 }
 
 # partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。

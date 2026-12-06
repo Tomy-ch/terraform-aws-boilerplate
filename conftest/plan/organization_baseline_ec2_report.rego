@@ -148,7 +148,7 @@ deny contains msg if {
 }
 
 # Key Policy はアカウントの root を名指さず、鍵の削除を含む管理の Action のすべてを break-glass の role に、鍵の削除だけを除く管理を別の1つの role に、
-# 読み取りをさらに別の1つの role に、暗号操作を report の role に名指す4つの文だけを持つ（決定3）。管理の文の Action の形と
+# 読み取りをさらに別の1つの role に、暗号操作を report の role に名指す4つの文を持つ（決定3）。管理の文の Action の形と
 # root の不在は PLAN-KMS-02・04 が見る。
 break_glass_decl := object.get(object.get(object.get(data.policy_plan, "organization_baseline", {}), "break_glass", {}), "role", "")
 
@@ -159,7 +159,37 @@ break_glass_arn := sprintf("%s:role%s%s", [account_prefix, c.rc.change.after.pat
 	c.rc.address == break_glass_decl
 }
 
-key_statements := lib.statements(body("key_policy", "policy"))
+all_key_statements := lib.statements(body("key_policy", "policy"))
+
+# 新しいアカウントの bootstrap の段4 の実行者の文（決定3）。宣言の Sid の文だけを、同じアカウントの path の無い IAM user に
+# 宣言の管理の Action のすべてを許す形で、1つまで受ける。
+bootstrap_sid := object.get(decl, "key_bootstrap_statement_sid", null)
+
+bootstrap_statements := [s | some s in all_key_statements; is_string(bootstrap_sid); object.get(s, "Sid", null) == bootstrap_sid]
+
+key_statements := [s | some s in all_key_statements; not s in bootstrap_statements]
+
+good_bootstrap_statement(s) if {
+	object.keys(s) == {"Sid", "Effect", "Principal", "Action", "Resource"}
+	s.Effect == "Allow"
+	object.keys(s.Principal) == {"AWS"}
+	principals := key_principals(s)
+	count(principals) == 1
+	every p in principals {
+		regex.match(sprintf(`^%s:user/[A-Za-z0-9+=,.@_-]+$`, [account_prefix]), p)
+	}
+	key_actions(s) == admin_actions
+	s.Resource == "*"
+}
+
+# 削除を除く管理は apply-identity の role に、読み取りは plan の role に名指す（決定3）。role の名前の接尾辞は宣言が持つ。
+role_named(arn, key) if {
+	suffix := object.get(decl, key, null)
+	is_string(suffix)
+	suffix != ""
+	regex.match(sprintf(`^%s:role/[^/*?]+$`, [account_prefix]), arn)
+	endswith(arn, suffix)
+}
 
 key_principals(s) := {a | some a in lib.as_array(object.get(s, ["Principal", "AWS"], []))}
 
@@ -178,6 +208,10 @@ read_statements := [s | some s in key_statements; key_actions(s) == key_read_act
 crypto_statements := [s | some s in key_statements; "kms:generatedatakey" in key_actions(s)]
 
 good_key_policy if {
+	count(bootstrap_statements) <= 1
+	every s in bootstrap_statements {
+		good_bootstrap_statement(s)
+	}
 	count(key_statements) == 4
 	every s in key_statements {
 		s.Effect == "Allow"
@@ -196,6 +230,12 @@ good_key_policy if {
 	count(readers) == 1
 	count((admins | readers) & {break_glass_arn, role_arn}) == 0
 	count(admins & readers) == 0
+	every a in admins {
+		role_named(a, "apply_identity_role_suffix")
+	}
+	every r in readers {
+		role_named(r, "plan_role_suffix")
+	}
 	key_principals(crypto_statements[0]) == {role_arn}
 }
 
@@ -203,5 +243,5 @@ deny contains msg if {
 	after("role")
 	after("key_policy")
 	not good_key_policy
-	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文だけではありません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
+	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文（と、宣言の Sid の段4 の実行者の文1つまで）だけではないか、管理と読み取りの role の名前が宣言の接尾辞で終わりません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
 }

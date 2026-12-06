@@ -128,6 +128,17 @@ variable "ec2_report_plan_role_arn" {
   }
 }
 
+variable "bootstrap_executor_user_name" {
+  description = "新しいアカウントの bootstrap で段4 の apply を実行する IAM user の名前（path を持たないもの）。値が在れば、EC2 の account status report の鍵の Key Policy がこの user に鍵の管理を許す。`state-backend` の同じ名前の入力と同じ値を渡し、段5 の最初の変更で null に戻す（docs/setup/bootstrap.md）。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.bootstrap_executor_user_name == null ? true : can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.bootstrap_executor_user_name))
+    error_message = "bootstrap_executor_user_name は path を持たない IAM user の名前（英数字と +=,.@_- の64文字まで）にしてください。ARN は受けません。"
+  }
+}
+
 variable "state_bucket_arn" {
   description = "管理アカウントの state Bucket の ARN（`state-backend` の `bucket_arn`）。`organization_admin` の permission set に、この Bucket と object の書き込みを拒ませる。"
   type        = string

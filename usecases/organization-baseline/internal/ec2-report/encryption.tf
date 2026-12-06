@@ -66,7 +66,7 @@ resource "aws_kms_key_policy" "this" {
   # Key Policy を拒む。
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       # 鍵の削除は break-glass の role にだけ許す（organization-baseline/ADR-0102 決定3）。
       {
         Sid       = "ApplyIdentityKeyAdministration"
@@ -101,7 +101,15 @@ resource "aws_kms_key_policy" "this" {
           StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["${local.bucket_arn}/*"] }
         }
       },
-    ]
+      ],
+      # 段4 の apply が Key Policy を置くので、lockout の安全検査が呼び手の名指しを求める（organization-baseline/ADR-0102 決定3）。
+      [for u in compact([var.bootstrap_executor_user_name]) : {
+        Sid       = "BootstrapExecutorKeyAdministration"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:${local.partition}:iam::${local.account}:user/${u}"] }
+        Action    = local.key_administration_actions
+        Resource  = "*"
+    }])
   })
 
   # Key Policy の書き込みが落ちても alias は残す。
