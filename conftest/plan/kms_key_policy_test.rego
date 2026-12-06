@@ -1506,3 +1506,16 @@ test_violation_named_body_at_undeclared_address if {
 test_violation_named_admin_with_non_string_action if {
 	named_ids(patched(0, [{"op": "replace", "path": "/Action", "value": [123]}])) == {"[PLAN-KMS-04]"}
 }
+
+# 名指しの IAM user の Sid の宣言が無いか形が違えば、宣言の Sid の文の user も受けない。
+test_violation_named_user_sid_declaration_malformed if {
+	bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/tabp-bootstrap"]}])
+	every patch in [
+		[{"op": "remove", "path": "/kms_key_policy/named_user_statement_sids"}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": []}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": "BootstrapExecutorKeyAdministration"}],
+	] {
+		found := {substring(m, 0, 13) | some m in p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(named, array.concat(good_named, [bootstrap]))]) with data.policy_plan as json.patch(data.policy_plan, patch)}
+		found == {"[PLAN-KMS-04]"}
+	}
+}
