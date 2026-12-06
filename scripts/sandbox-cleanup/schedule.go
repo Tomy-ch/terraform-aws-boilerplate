@@ -74,6 +74,13 @@ func (j *job) scheduleKeys() error {
 		return nil
 	}
 
+	if n := s.Undeletable["s3-bucket"]; n > 0 {
+		j.r.fail("照合が消さない余剰とした Bucket が在る（その Bucket が鍵を使いうるので、鍵を予約しない）", publicdiag.Field{Name: "kind", Value: "residue"},
+			publicdiag.Field{Name: "resource", Value: "s3-bucket"}, publicdiag.Field{Name: "count", Value: strconv.Itoa(n)})
+
+		return xerrors.Wrap(errSchedule, "消さない余剰の Bucket が在る")
+	}
+
 	if len(s.Buckets) > 0 {
 		n, err := j.remainingBuckets(s.Buckets)
 		if err != nil {
@@ -126,7 +133,7 @@ func (j *job) scheduleKeys() error {
 }
 
 // remainingBuckets は、s3api list-buckets を読み、buckets のうちまだ在るものの数を返します。Buckets の欄が無いか null か
-// 0件の応答（sandbox には常駐の Bucket が在る）、Name の欠けた要素、続きの頁（ContinuationToken）は errResponse に、
+// 0件の応答（sandbox には常駐の Bucket が在る）、Name の欠けたか空の要素、続きの頁（ContinuationToken）は errResponse に、
 // 要求の失敗はそのまま返す。aws-nuke の削除の段は、再列挙に見えない Bucket を消えたと数え、S3Bucket の列挙は
 // GetBucketTagging に失敗した Bucket を黙って落とすので、削除の結果が 0 でも Bucket が残りうる。
 func (j *job) remainingBuckets(buckets []string) (int, error) {
@@ -151,7 +158,7 @@ func (j *job) remainingBuckets(buckets []string) (int, error) {
 	n := 0
 
 	for _, b := range *body.Buckets {
-		if b.Name == nil {
+		if b.Name == nil || strings.TrimSpace(*b.Name) == "" {
 			return 0, xerrors.Wrap(errResponse, "s3api list-buckets: Name がありません")
 		}
 

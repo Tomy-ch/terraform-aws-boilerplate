@@ -295,6 +295,28 @@ func Test_job_scheduleKeys(t *testing.T) {
 		assert.Contains(t, out, "❌ 余剰の Bucket が削除の後も残っている（鍵を予約しない）\n診断: kind=residue; resource=s3-bucket; count=1\n")
 	})
 
+	t.Run("照合が消さない余剰とした Bucket が在れば、Bucket の一覧も鍵も読まず予約もせずに2", func(t *testing.T) {
+		t.Parallel()
+
+		s := twoKeys()
+		s.Undeletable = map[string]int{"s3-bucket": 1}
+		code, out, fa, work := scheduleCase(t, s, "0", scheduleResponses(keyID, otherKeyID), nil)
+		assert.Equal(t, 2, code, out)
+		assert.Equal(t, "2", readResult(t, work, "schedule-keys"))
+		assert.Empty(t, fa.calls)
+		assert.Contains(t, out, "❌ 照合が消さない余剰とした Bucket が在る（その Bucket が鍵を使いうるので、鍵を予約しない）\n診断: kind=residue; resource=s3-bucket; count=1\n")
+		assertPublic(t, out)
+	})
+
+	t.Run("消さない余剰がほかの種類だけなら、鍵の予約に進む", func(t *testing.T) {
+		t.Parallel()
+
+		s := twoKeys()
+		s.Undeletable = map[string]int{"iam-role": 1}
+		code, out, _, _ := scheduleCase(t, s, "0", scheduleResponses(keyID, otherKeyID), nil)
+		assert.Equal(t, 0, code, out)
+	})
+
 	t.Run("余剰の Bucket が一覧に無ければ、鍵の予約に進む", func(t *testing.T) {
 		t.Parallel()
 
@@ -326,6 +348,8 @@ func Test_job_scheduleKeys(t *testing.T) {
 		"Buckets の欄が無い":  {out: `{"Owner":{}}`},
 		"Buckets が null": {out: `{"Buckets":null}`},
 		"Name の欠けた要素":    {out: `{"Buckets":[{"CreationDate":"2026-12-01T00:00:00Z"}]}`},
+		"Name が空の要素":     {out: `{"Buckets":[{"Name":""}]}`},
+		"Name が空白の要素":    {out: `{"Buckets":[{"Name":" "}]}`},
 		"続きの頁が在る":        {out: `{"Buckets":[{"Name":"x"}],"ContinuationToken":"t"}`},
 		"JSON でない":       {out: `x`},
 	} {
@@ -500,6 +524,7 @@ func Test_job_remainingBuckets(t *testing.T) {
 		"Buckets の欄が無い":  `{}`,
 		"Buckets が null": `{"Buckets":null}`,
 		"Name の欠けた要素":    `{"Buckets":[{}]}`,
+		"Name が空の要素":     `{"Buckets":[{"Name":""}]}`,
 		"続きの頁が在る":        `{"Buckets":[{"Name":"x"}],"ContinuationToken":"t"}`,
 		"JSON でない":       `x`,
 	} {

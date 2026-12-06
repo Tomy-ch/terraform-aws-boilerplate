@@ -508,7 +508,8 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   job の timeout（30分）の内に `schedule-keys`・削除の後の照合・`verdict` まで走る。S3 の Bucket を空にする処理（Remove の
   中で版と object を消す）と、消せない資源の周（aws-nuke が3周で打ち切る）は、この上限の外にある
 - **鍵の予約は、削除が判定できなかった run と、余剰の Bucket が残っている run では行わない。** `schedule-keys` は `guard` が
-  0 で、削除の結果が在り 2 でないときだけ起動する。削除が消せない role や alias を残した（1）だけなら予約を続ける。予約の
+  0 で、削除の結果が在り 2 でないときだけ起動する。削除が消せない role や alias を残した（1）だけなら予約を続ける。照合が
+  消さない余剰とした Bucket が在れば、その Bucket が鍵を使いうるので、どの鍵も予約せずに 2 にする。予約の
   前に `s3api list-buckets` を読み、照合の余剰の Bucket がまだ在れば、どの鍵も読まず予約もせずに 2 にする（一覧の失敗・
   拒否・読めない応答も 2）—— aws-nuke の削除の段は再列挙に見えない資源を消えたと数え、S3Bucket の列挙は `GetBucketTagging`
   に失敗した Bucket を黙って落とすので、削除の結果が 0 でも Bucket が残りうる。余剰の Bucket が0件なら一覧を読まない
