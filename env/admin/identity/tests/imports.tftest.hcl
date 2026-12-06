@@ -124,13 +124,12 @@ run "admin_break_glass_arns" {
   }
 }
 
-# Identity Center を有効にする前（local.identity_center_enabled が false）は、permission set・割当・その権限を組まない。
 run "admin_identity_center" {
   command = plan
 
   assert {
-    condition     = local.identity_center_enabled ? module.organization_baseline.identity_center_instance_arn == "arn:aws:sso:::instance/ssoins-0000000000000000" : module.organization_baseline.identity_center_instance_arn == null
-    error_message = "管理アカウントの identity root が、identity_center_enabled のとおりに Identity Center の permission set と割当を組んでいません。"
+    condition     = local.identity_center_enabled && module.organization_baseline.identity_center_instance_arn == "arn:aws:sso:::instance/ssoins-0000000000000000"
+    error_message = "管理アカウントの identity root が、Identity Center の permission set と割当を組んでいません。"
   }
 
   assert {
@@ -154,7 +153,7 @@ run "admin_identity_center" {
 
   # organization-baseline のインスタンスと、割当を置くメンバーアカウントだけが、deployment-identity の Identity Center の権限へ届くこと。
   assert {
-    condition = local.identity_center_enabled == false ? module.deployment_identity.identity_center_read_policy == null : one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
+    condition = one([for s in jsondecode(module.deployment_identity.identity_center_read_policy).Statement : s.Resource if s.Sid == "ReadIdentityCenterAssignments"]) == [
       "arn:aws:sso:::instance/ssoins-0000000000000000",
       "arn:aws:sso:::permissionSet/ssoins-0000000000000000/*",
       "arn:aws:sso:::account/123456789012",

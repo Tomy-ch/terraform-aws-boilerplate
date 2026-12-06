@@ -535,6 +535,7 @@ test_violation_encryption_deny_shapes if {
 		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Effect", "value": "Allow"}]), good_encryption[1], managed_key_deny],
 		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Resource", "value": "*"}]), good_encryption[1], managed_key_deny],
 		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:GetObject"]}]), good_encryption[1], managed_key_deny],
+		[good_encryption[0], json.patch(good_encryption[1], [{"op": "replace", "path": "/Action", "value": "s3:DeleteObject"}]), managed_key_deny],
 	] {
 		ids(with_bucket_statements(s)) == {"[PLAN-EC2R-05]"}
 	}
@@ -638,8 +639,16 @@ test_violation_managed_key_deny_shapes if {
 		json.patch(managed_key_deny, [{"op": "replace", "path": "/Condition/StringEquals/s3:x-amz-server-side-encryption", "value": "AES256"}]),
 		json.patch(managed_key_deny, [{"op": "replace", "path": "/Effect", "value": "Allow"}]),
 		json.patch(managed_key_deny, [{"op": "replace", "path": "/Resource", "value": "*"}]),
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Principal", "value": {"AWS": role_arn}}]),
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:GetObject"]}]),
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Action", "value": "s3:DeleteObject"}]),
+		json.patch(managed_key_deny, [{"op": "add", "path": "/NotResource", "value": "x"}]),
 	] {
 		statements := [x | some x in [good_encryption[0], good_encryption[1], m]; x != null]
 		ids(with_bucket_statements(statements)) == {"[PLAN-EC2R-05]"}
 	}
+}
+
+test_violation_bucket_absent if {
+	fixture.has("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.bucket の ", messages(array.slice(all_good, 0, 6)))
 }
