@@ -47,7 +47,8 @@ func Test_options_step(t *testing.T) {
 
 		for mode := range modeFlags {
 			switch {
-			case options{mode: mode}.step() == "":
+			case options{mode: mode}.step() == "", mode == "leftovers":
+				// leftovers は掃除の作業ディレクトリへ書き、掃除の driver の verdict が読む（steps の外）。
 				continue
 			case mode == "destroy":
 				for _, expect := range []string{expectNotEmpty, expectClean} {

@@ -197,6 +197,12 @@ func Test_validateEnvironments(t *testing.T) {
 		{"検証の role が Pull Request を許す宣言は拒む", []environment{env("sandbox-integration", deployFromProtectedPR, off)}, "sandbox", errDeclaration},
 		{"検証の role が Pull Request だけを許す宣言は拒む", []environment{env("sandbox-integration", deployFromPullRequests, off)}, "sandbox", errDeclaration},
 		{"検証の role が任意のブランチを許す宣言は拒む", []environment{env("sandbox-integration", deployFromAny, off)}, "sandbox", errDeclaration},
+		{"掃除の role は保護ブランチ全体を許して通る", []environment{env("sandbox-cleanup", deployFromProtected, off)}, "sandbox", nil},
+		{"掃除の role が Pull Request を許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromProtectedPR, off)}, "sandbox", errDeclaration},
+		{"掃除の role が Pull Request だけを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromPullRequests, off)}, "sandbox", errDeclaration},
+		{"掃除の role が任意のブランチを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromAny, off)}, "sandbox", errDeclaration},
+		{"掃除の role がデプロイブランチを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromDeployBranch, off)}, "sandbox", errDeclaration},
+		{"掃除の role が env を持つデプロイブランチを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromDeployEnvBranches, off)}, "sandbox", errDeclaration},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,6 +240,7 @@ func Test_requiredDeployFrom(t *testing.T) {
 		{"sandbox-unlock-identity", deployFromDeployEnvBranches, true},
 		{"sandbox-integration", deployFromProtected, true},
 		{"admin-integration", deployFromProtected, true},
+		{"sandbox-cleanup", deployFromProtected, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
