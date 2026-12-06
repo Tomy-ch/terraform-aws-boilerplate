@@ -78,6 +78,17 @@ variable "state_key_arn" {
   }
 }
 
+variable "output_key_arn" {
+  description = "このアカウントの plan と apply の出力の鍵の ARN（`state-backend` の `output_key_arn`）。plan と apply-identity の role の鍵の Action と、apply の role の鍵の Deny をこの鍵に絞る。"
+  type        = string
+
+  # 多リージョンの鍵（mrk-）を受けないのは、modules/kms が多リージョンの鍵を作らないからである。
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.output_key_arn))
+    error_message = "output_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN と多リージョンの鍵は受けません。"
+  }
+}
+
 variable "plan_output_bucket_arn" {
   description = "このアカウントの plan の出力の Bucket の ARN（`state-backend` の `plan_output_bucket_arn`）。plan の role の書き込みと、Bucket の設定の Action をこの Bucket に絞る。"
   type        = string

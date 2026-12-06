@@ -78,7 +78,7 @@
 | zone、委任の NS と DS、クエリログの設定と Log Group と鍵、DNSSEC の鍵と KSK と署名、DNSSEC の alarm | このユースケース |
 | us-east-1 のアカウント単位の CloudWatch Logs の resource policy の枠（リージョンに10個まで）のうち1つ | このユースケース。同じ region に policy を足すユースケースは、この1つを数に入れる。sandbox で複製を並行して作ると、複製ごとに1つ使う |
 | NS と DS のほかの record | その record が指す先を持つユースケース |
-| record を書く role の権限（`route53:ChangeResourceRecordSets` の名前の絞り込み） | `deployment-identity`（#330） |
+| record を書く role の権限（`route53:ChangeResourceRecordSets` の名前の絞り込み） | `deployment-identity`（#814） |
 | ドメインの登録、registrar の NS と DS、KSK の rotation | 人（[`docs/setup/dns-zone.md`](../../docs/setup/dns-zone.md)） |
 | 通知先の us-east-1 の Topic | `ops-notification`（#421） |
 
@@ -90,7 +90,7 @@
 ## record を書くユースケースへの契約
 
 - record は `zone_name` の下の名前だけに書く。apex（`zone_name` そのもの）、NS、DS、SOA を書かない
-- record を書く role の `route53:ChangeResourceRecordSets` は、`ForAllValues:StringEquals` か `ForAllValues:StringLike` の `route53:ChangeResourceRecordSetsNormalizedRecordNames` で、そのユースケースが書く名前に限る（Route 53 Developer Guide「[Using IAM policy conditions for fine-grained access control](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)」）。名前は小文字で末尾のドットを持たず、`*` は `\052` と書く。Deny ではなく Allow で絞る。Policy での検査は、その Allow を足す `deployment-identity` の変更が持つ（#330）
+- record を書く role の `route53:ChangeResourceRecordSets` は、`ForAllValues:StringEquals` か `ForAllValues:StringLike` の `route53:ChangeResourceRecordSetsNormalizedRecordNames` で、そのユースケースが書く名前に限る（Route 53 Developer Guide「[Using IAM policy conditions for fine-grained access control](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)」）。名前は小文字で末尾のドットを持たず、`*` は `\052` と書く。Deny ではなく Allow で絞る。Policy での検査は、その Allow を足す `deployment-identity` の変更が持つ（#814）
 - record を、指す先と同じユースケースに置き、指す先と一緒に destroy する
 
 ## 検証方法
@@ -124,7 +124,7 @@ alias は destroy で消えるので、destroy の前に key ID を控えて照�
 
 ## 保証しないもの
 
-- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを呼ぶ env の root が無い（dev・stg・prd は #330。sandbox の workload root（`env/sandbox/`）は在るが呼ばない）
+- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを呼ぶ env の root が無い（dev・stg・prd・sandbox の workload root は在るが呼ばない。dev・stg・prd の配線は #814）
 - Route 53 が、鍵で暗号化した Log Group と、Resource を1つの Log Group に絞った resource policy と `aws:SourceAccount` の条件を受けて、クエリログを書けること
 - DNSSEC の Key Policy の2つの文に `aws:SourceAccount` を置いても、KSK の作成と署名が通ること。KSK を作る role に鍵の権限が要らないこと（AWS の文書は要求を書いていない）
 - CloudWatch の alarm が us-east-1 の Topic へ通知できること（#421）
@@ -132,7 +132,7 @@ alias は destroy で消えるので、destroy の前に key ID を控えて照�
 - prd の `delegations` が、子の zone の実際の name server と DS と一致すること。別のアカウントの値で、plan に出ない。zone の置換を止めることで食い違う契機を塞ぐが、許可の宣言を通した置換の後の写し直しは手順が持つ
 - registrar の NS と DS が prd の zone と一致すること、KSK の rotation、DS の不整合からの復旧（人の手順）
 - クエリログがすべての DNS の問い合わせを記録すること。resolver の cache が答えた問い合わせは Route 53 に届かない
-- Policy が掛かるのは reference の plan だけである。env の plan に掛けるかは env への配線（#330）で決める
+- Policy が掛かるのは reference の plan だけである。env の plan に掛けるかは env への配線（#814）で決める
 - `aws_route53_zone` の `name` の変更が置換になること（Provider の挙動）。置換になれば `PLAN-STATE-*` が止める
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）

@@ -15,6 +15,7 @@ module "deployment_identity" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -53,6 +54,7 @@ module "deployment_identity_security" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-security-tfstate-111111111111-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-security-tfplan-111111111111-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-security-tfapply-111111111111-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
@@ -80,6 +82,7 @@ module "deployment_identity_log_archive" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-log-archive-tfstate-222222222222-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:222222222222:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-log-archive-tfplan-222222222222-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-log-archive-tfapply-222222222222-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"]
@@ -108,6 +111,7 @@ module "deployment_identity_sandbox" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-sandbox-tfstate-333333333333-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:333333333333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:333333333333:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-sandbox-tfplan-333333333333-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-sandbox-tfapply-333333333333-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::333333333333:role/break-glass/tabp-break-glass"]

@@ -178,3 +178,13 @@ variable "state_key_arn" {
     error_message = "state_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN は受けません。"
   }
 }
+
+variable "output_key_arn" {
+  description = "管理アカウントの plan と apply の出力の鍵の ARN（`state-backend` の `output_key_arn`）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる。"
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.output_key_arn))
+    error_message = "output_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN は受けません。"
+  }
+}

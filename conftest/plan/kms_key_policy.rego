@@ -167,9 +167,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-KMS-09] %s: %s の %s が plan で決まらないか、JSON の文書として読めません", [d.path, d.address, d.attr])
 }
 
-# 名指した role の作り直しを見る Key Policy。state の鍵と、アカウントへ委任せず role を名指す Key Policy（named_administrators）。
-rewrite_checked_policies := declared_key_policies | {a | is_array(named_administrators); some a in named_administrators}
-
 # 同じ名前で作り直すと ARN の文字列も同じで、Key Policy は書き直されない。別の address での作り直しも含めて、作成を見る。
 created_roles contains c.rc if {
 	some c in lib.changes
@@ -188,9 +185,12 @@ rewritten(d) if "create" in d.change.actions
 
 rewritten(d) if not d.change.before.policy == d.change.after.policy
 
+# state の鍵と出力の鍵の Key Policy と、アカウントへ委任せず role を名指す Key Policy（named_administrators）が、role を ARN で名指す。
+role_naming_key_policies := (declared_key_policies | declared_output_key_policies) | {a | is_array(named_administrators); some a in named_administrators}
+
 deny contains msg if {
 	some r in key_policies
-	r.document.address in rewrite_checked_policies
+	r.document.address in role_naming_key_policies
 	not rewritten(r.document)
 	some rc in created_roles
 	suffix := role_suffix(rc)
@@ -202,7 +202,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some r in key_policies
-	r.document.address in rewrite_checked_policies
+	r.document.address in role_naming_key_policies
 	not rewritten(r.document)
 	some rc in created_roles
 	not role_suffix(rc)
@@ -243,7 +243,80 @@ deny contains msg if {
 	some r in key_policies
 	some s in allows(r.body)
 	wildcard_principal(s)
+	not permission_set_reader(s, r)
 	msg := sprintf("[PLAN-KMS-01] %s: %s が Principal \"*\" に許可しています", [r.document.path, r.document.address])
+}
+
+# 出力の鍵の読み手の文（state-backend/ADR-0201 決定10、ADR-0301 決定12）。permission set の role の ARN は接尾辞が作り直しで
+# 変わるので、Principal を "*" にし、条件で名指す。01 の例外は、宣言した出力の鍵の Key Policy の、形がちょうど次の文に限る:
+# Effect Allow、Principal は {"AWS": "*"}、Action は kms:Decrypt だけ、Resource は "*"、Not* 無し、Condition は StringEquals の
+# kms:CallerAccount（委任のアカウント）と kms:ViaService（S3）、ArnLike の aws:PrincipalArn（委任のアカウントの、宣言した
+# permission set の role の名前の pattern 1つ）、StringLike の kms:EncryptionContext:aws:s3:arn（委任のアカウントの account
+# regional namespace の Bucket の全体）だけ。
+declared_output_key_policy := data.policy_plan.state_backend.output_key_policy if is_string(data.policy_plan.state_backend.output_key_policy)
+
+declared_output_key_policies := {lib.rebase(declared_output_key_policy, i) | some i in lib.state_instances}
+
+declared_output_reader := data.policy_plan.state_backend.output_reader_permission_set if {
+	is_string(data.policy_plan.state_backend.output_reader_permission_set)
+	regex.match(`^[A-Za-z0-9+=,.@_-]{1,32}$`, data.policy_plan.state_backend.output_reader_permission_set)
+}
+
+permission_set_reader(s, r) if {
+	r.document.address in declared_output_key_policies
+	acct := account(r.body)
+	partition := split(roots(r.body)[0], ":")[1]
+	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource", "Condition"}
+	s.Effect == "Allow"
+	s.Principal == {"AWS": "*"}
+	lib.as_array(s.Action) == ["kms:Decrypt"]
+	s.Resource == "*"
+	object.keys(s.Condition) == {"StringEquals", "ArnLike", "StringLike"}
+	object.keys(s.Condition.StringEquals) == {"kms:CallerAccount", "kms:ViaService"}
+	s.Condition.StringEquals["kms:CallerAccount"] == acct
+	via := s.Condition.StringEquals["kms:ViaService"]
+	is_string(via)
+	some m in regex.find_all_string_submatch_n(`^s3\.([a-z0-9-]+)\.amazonaws\.com$`, via, 1)
+	object.keys(s.Condition.ArnLike) == {"aws:PrincipalArn"}
+	reader_principal(s.Condition.ArnLike["aws:PrincipalArn"], partition, acct)
+	object.keys(s.Condition.StringLike) == {"kms:EncryptionContext:aws:s3:arn"}
+	objects := lib.as_array(s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"])
+	count(objects) > 0
+	every o in objects {
+		is_string(o)
+		regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/\*$`, [partition, acct, m[1]]), o)
+	}
+}
+
+# region の段は IAM Identity Center の region で、us-east-1 では無い（IAM Identity Center User Guide「Referencing permission sets
+# in resource policies」）。名前の後ろの _* だけを wildcard に受ける。
+reader_principal(v, partition, acct) if {
+	is_string(v)
+	name := replace(replace(replace(declared_output_reader, ".", `\.`), "+", `\+`), "=", `\=`)
+	regex.match(sprintf(`^arn:%s:iam::%s:role/aws-reserved/sso\.amazonaws\.com/([a-z]{2}(-[a-z]+)+-[0-9]/)?AWSReservedSSO_%s_\*$`, [partition, acct, name]), v)
+}
+
+deny contains msg if {
+	not declared_output_key_policy
+	msg := "[PLAN-KMS-15] 宣言 state_backend.output_key_policy が無いか、文字列ではありません"
+}
+
+deny contains msg if {
+	not declared_output_reader
+	msg := "[PLAN-KMS-15] 宣言 state_backend.output_reader_permission_set が無いか、permission set の名前（英数字と +=,.@_- の 1-32 文字）ではありません"
+}
+
+# 宣言した出力の鍵の Key Policy は、読み手の文をちょうど1つ持つ。無ければ人が全文を読めず、2つ以上なら読み手が宣言より増える。
+# Key Policy が入力に在ることは PLAN-RPE-00 が見る。
+deny contains msg if {
+	some i in lib.state_instances
+	address := lib.rebase(declared_output_key_policy, i)
+	some r in key_policies
+	r.document.address == address
+	lib.in_root(r.document.path, i)
+	n := count([s | some s in allows(r.body); permission_set_reader(s, r)])
+	n != 1
+	msg := sprintf("[PLAN-KMS-15] %s: %s が permission set の読み手の文を %d 件持ちます（1件を期待）", [r.document.path, r.document.address, n])
 }
 
 wildcard_principal(s) if s.Principal == "*"
@@ -478,6 +551,7 @@ deny contains msg if {
 	some r in key_policies
 	some s in allows(r.body)
 	s3_role_statement(s)
+	not permission_set_reader(s, r)
 	some op, kv in object.get(s, "Condition", {})
 	lower(op) in lib.limiting_operators
 	some k, vs in kv

@@ -1222,6 +1222,30 @@ test_violation_workload_root_create_plan_document_unknown if {
 	fixture.has(sprintf("[PLAN-KMS-09] log-archive-workload.json: %s の policy が plan で決まらないか", [archive]), p.deny) with input as workload(rcs)
 }
 
+# 宣言した ops-notification だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
+# 宣言の鍵の名前や組の address が CI の plan のファイルとずれると、ここが落ちる。
+ops_notification_roots := {sprintf("%s-workload", [e]) | some e in ["dev", "stg", "prd"]}
+
+declared_key_policies(r) := [x.policy | some x in data.policy_plan.workload_roots[r].resource_policies; endswith(x.policy, ".aws_kms_key_policy.this")]
+
+test_pass_every_ops_notification_root_create_plan if {
+	every r in ops_notification_roots {
+		count(declared_key_policies(r)) == 2
+		count(p.deny) == 0 with input as [file(sprintf("%s.json", [r]), [created_key_policy(a, [own_root]) | some a in declared_key_policies(r)])]
+	}
+}
+
+test_violation_every_ops_notification_root_key_policy_absent if {
+	every r in ops_notification_roots {
+		count(declared_key_policies(r)) == 2
+		every a in declared_key_policies(r) {
+			rcs := [created_key_policy(x, [own_root]) | some x in declared_key_policies(r); x != a]
+			found := p.deny with input as [file(sprintf("%s.json", [r]), rcs)]
+			found == {sprintf("[PLAN-KMS-00] %s: 宣言した Key Policy %s が入力にありません", [r, a])}
+		}
+	}
+}
+
 test_violation_workload_root_key_policy_absent if {
 	every a in array.concat(workload_key_policies, [archive]) {
 		rcs := [x | some x in workload_rcs; x.address != a]
@@ -1521,4 +1545,141 @@ test_violation_named_user_sid_declaration_malformed if {
 		found := {substring(m, 0, 13) | some m in p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(named, array.concat(good_named, [bootstrap]))]) with data.policy_plan as json.patch(data.policy_plan, patch)}
 		found == {"[PLAN-KMS-04]"}
 	}
+}
+
+# modules/kms/tests/policy.tftest.hcl の permission_set_reader の期待値と同じ文（state-backend/ADR-0201 決定10）。
+reader := {
+	"Sid": "PermissionSetsViaS3Read0",
+	"Effect": "Allow",
+	"Principal": {"AWS": "*"},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:CallerAccount": "123456789012", "kms:ViaService": "s3.ap-northeast-1.amazonaws.com"},
+		"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"},
+		"StringLike": {"kms:EncryptionContext:aws:s3:arn": [
+			"arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*",
+			"arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*",
+		]},
+	},
+}
+
+output_declared := "module.state_backend.module.output_kms.aws_kms_key_policy.this"
+
+output_policy(statements) := fixture.doc("aws_kms_key_policy", output_declared, "policy", {"Version": "2012-10-17", "Statement": statements})
+
+with_output(statements) := fixture.plan([key_policy([root, via_s3]), output_policy(statements)])
+
+reader_patched(ops) := json.patch(reader, ops)
+
+test_pass_output_key_reader if {
+	count(p.deny) == 0 with input as with_output([root, via_s3, reader])
+}
+
+test_pass_output_key_reader_us_east_1 if {
+	r := reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*"}])
+	count(p.deny) == 0 with input as with_output([root, via_s3, r])
+}
+
+test_violation_output_key_without_reader if {
+	fixture.has(sprintf("[PLAN-KMS-15] p.json: %s が permission set の読み手の文を 0 件持ちます", [output_declared]), p.deny) with input as with_output([root, via_s3])
+}
+
+test_violation_output_key_two_readers if {
+	second := reader_patched([{"op": "replace", "path": "/Sid", "value": "PermissionSetsViaS3Read1"}])
+	fixture.has(sprintf("[PLAN-KMS-15] p.json: %s が permission set の読み手の文を 2 件持ちます", [output_declared]), p.deny) with input as with_output([root, via_s3, reader, second])
+}
+
+# 宣言の名前の . は regex の任意の1文字でなく、その文字として比べる。
+dotted_reader(name) := reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": sprintf("arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_%s_*", [name])}])
+
+test_pass_reader_name_with_dot if {
+	count(p.deny) == 0 with data.policy_plan.state_backend.output_reader_permission_set as "tabp.plan" with input as with_output([root, via_s3, dotted_reader("tabp.plan")])
+}
+
+test_violation_reader_name_dot_is_literal if {
+	fixture.has("[PLAN-KMS-01]", p.deny) with data.policy_plan.state_backend.output_reader_permission_set as "tabp.plan" with input as with_output([root, via_s3, dotted_reader("tabpXplan")])
+}
+
+test_violation_output_reader_undeclared if {
+	fixture.has("[PLAN-KMS-15] 宣言 state_backend.output_reader_permission_set", p.deny) with data.policy_plan.state_backend.output_reader_permission_set as "tabp-*" with input as with_output([root, via_s3, reader])
+}
+
+test_violation_output_key_policy_undeclared if {
+	fixture.has("[PLAN-KMS-15] 宣言 state_backend.output_key_policy", p.deny) with data.policy_plan.state_backend.output_key_policy as null with input as with_output([root, via_s3, reader])
+}
+
+# 宣言した出力の鍵の外の Key Policy の読み手の形の文は、01 の例外に入らない。
+test_violation_reader_in_state_key_policy if {
+	fixture.has("[PLAN-KMS-01]", p.deny) with input as fixture.plan([key_policy([root, via_s3, reader]), output_policy([root, via_s3, reader])])
+}
+
+reader_variants := {
+	"kms:CallerAccount が無い": [{"op": "remove", "path": "/Condition/StringEquals/kms:CallerAccount"}],
+	"kms:CallerAccount が別のアカウント": [{"op": "replace", "path": "/Condition/StringEquals/kms:CallerAccount", "value": "210987654321"}],
+	"kms:ViaService が無い": [{"op": "remove", "path": "/Condition/StringEquals/kms:ViaService"}],
+	"kms:GenerateDataKey も許す": [{"op": "replace", "path": "/Action", "value": ["kms:Decrypt", "kms:GenerateDataKey"]}],
+	"Principal が配列の *": [{"op": "replace", "path": "/Principal", "value": {"AWS": ["*"]}}],
+	"宣言の外の permission set": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-organization-admin_*"}],
+	"名前の前に wildcard": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"別のアカウントの role": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"aws-reserved の外の path": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"ArnLike が無い": [{"op": "remove", "path": "/Condition/ArnLike"}],
+	"別のアカウントの Bucket": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": ["arn:aws:s3:::tabp-admin-tfplan-210987654321-ap-northeast-1-an/*"]}],
+	"Bucket の全体でなく接頭辞": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*"]}],
+	"条件の演算子が増える": [{"op": "add", "path": "/Condition/Bool", "value": {"aws:SecureTransport": "true"}}],
+	"NotResource を持つ": [{"op": "add", "path": "/NotResource", "value": "arn:aws:kms:*"}],
+	"kms:ViaService が別のサービス": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "ec2.ap-northeast-1.amazonaws.com"}],
+	"kms:ViaService の region が Bucket と違う": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.us-east-1.amazonaws.com"}],
+	"Resource が * でない": [{"op": "replace", "path": "/Resource", "value": "arn:aws:kms:ap-northeast-1:123456789012:key/x"}],
+	"Principal が文字列の *": [{"op": "replace", "path": "/Principal", "value": "*"}],
+	"StringEquals に余分なキー": [{"op": "add", "path": "/Condition/StringEquals/aws:PrincipalAccount", "value": "123456789012"}],
+	"ArnLike に余分なキー": [{"op": "add", "path": "/Condition/ArnLike/aws:SourceArn", "value": "arn:aws:s3:::x"}],
+	"StringLike が空": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": []}],
+	"object の1つが別のアカウントの Bucket": [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn/1", "value": "arn:aws:s3:::tabp-admin-tfplan-210987654321-ap-northeast-1-an/*"}],
+	"Action が kms:*": [{"op": "replace", "path": "/Action", "value": "kms:*"}],
+	"NotAction を持つ": [{"op": "add", "path": "/NotAction", "value": "kms:Encrypt"}],
+	"演算子が IfExists": [{"op": "remove", "path": "/Condition/StringEquals"}, {"op": "add", "path": "/Condition/StringEqualsIfExists", "value": {"kms:CallerAccount": "123456789012", "kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}],
+	"partition が違う role": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws-cn:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"}],
+}
+
+test_violation_reader_variants if {
+	every _, ops in reader_variants {
+		fixture.has("[PLAN-KMS-01]", p.deny) with input as with_output([root, via_s3, reader_patched(ops)])
+	}
+}
+
+# 出力の鍵の Key Policy も CI の role を名指すので、同じ名前の role の作り直しで書き直しを求める。
+test_violation_named_role_replaced_output_key_policy_unchanged if {
+	updated := json.patch(key_policy([root, via_s3, logs]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	msgs := p.deny with input as fixture.plan([updated, unchanged(output_policy([root, via_s3, reader])), role_change("tabp-admin-ci-plan", ["delete", "create"])])
+	msgs == {sprintf("[PLAN-KMS-10] p.json: role module.x.aws_iam_role.this[%q] を作るのに、それを名指す %s を書き直しません。KMS は作る前の role を名指し続けます", ["tabp-admin-ci-plan", output_declared])}
+}
+
+test_pass_named_role_replaced_both_key_policies_rewritten if {
+	updated := json.patch(key_policy([root, via_s3, logs]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	output_updated := json.patch(output_policy([root, via_s3, reader]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	count(p.deny) == 0 with input as fixture.plan([updated, output_updated, role_change("tabp-admin-ci-plan", ["delete", "create"])])
+}
+
+test_violation_created_role_name_unknown_output_key_policy if {
+	updated := json.patch(key_policy([root, via_s3, logs]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	unknown := {"address": "module.x.aws_iam_role.this[\"x\"]", "type": "aws_iam_role", "change": {"actions": ["create"], "after": {}, "after_unknown": {"name": true}}}
+	fixture.has(sprintf("[PLAN-KMS-10] p.json: 作る role module.x.aws_iam_role.this[\"x\"] の名前が plan で決まらないので、%s が名指すかを確かめられません", [output_declared]), p.deny) with input as fixture.plan([updated, unchanged(output_policy([root, via_s3, reader])), unknown])
+}
+
+# メンバーの instance の出力の鍵の Key Policy も、読み手の文をちょうど1つ持つ。
+security_output_key_policy_address := "module.state_backend_security.module.output_kms.aws_kms_key_policy.this"
+
+security_output_key_policy(statements) := fixture.doc("aws_kms_key_policy", security_output_key_policy_address, "policy", {"Version": "2012-10-17", "Statement": member_of(statements, "111111111111", "security")})
+
+member_output_input(statements) := admin_identity([noop_key_policy, security_key_policy, log_archive_key_policy, output_policy([root, via_s3, reader]), security_output_key_policy(statements)])
+
+test_pass_member_output_key_reader if {
+	count(p.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as member_output_input([root, via_s3, reader])
+}
+
+test_violation_member_output_key_without_reader if {
+	msgs := p.deny with data.policy_plan.state_backend.instances as member_instances with input as member_output_input([root, via_s3])
+	msgs == {sprintf("[PLAN-KMS-15] input/admin-identity.json: %s が permission set の読み手の文を 0 件持ちます（1件を期待）", [security_output_key_policy_address])}
 }

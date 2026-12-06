@@ -16,6 +16,7 @@ variables {
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
   state_bucket_arn             = "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an"
   state_key_arn                = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn               = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn       = "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"
   apply_output_bucket_arn      = "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an"
   break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -586,7 +587,8 @@ run "accepts_key_arn_in_other_partition" {
       "arn:aws-us-gov:iam::123456789012:group/break-glass/break-glass",
       "arn:aws-us-gov:iam::123456789012:role/break-glass/tabp-break-glass",
     ]
-    state_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn  = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
   override_data {
@@ -1064,4 +1066,34 @@ run "rejects_ec2_report_64_character_bucket" {
   }
 
   expect_failures = [var.ec2_report]
+}
+
+run "rejects_alias_arn_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_key_wildcard_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_multi_region_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab"
+  }
+
+  expect_failures = [var.output_key_arn]
 }

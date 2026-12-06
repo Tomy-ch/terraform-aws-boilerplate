@@ -1,0 +1,4 @@
+interface:
+  display_name: "Full Verify"
+  short_description: "リポジトリ全体の設計と各実装を読み取り専用で検証する"
+  default_prompt: "$full-verify を使い、リポジトリ全体の設計と実装を検証して。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "release-notes"
+  short_description: "比較元と新版を確認し、完了 issue を含むノートを作成する"
+  default_prompt: "$release-notes を使い、比較元と新版を確認し、完了 issue を含むノートを作成して。"

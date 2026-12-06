@@ -27,6 +27,9 @@ add module.state_backend.module.apply_output.aws_s3_bucket_lifecycle_configurati
 add module.state_backend.module.kms.aws_kms_key.this
 add module.state_backend.module.kms.aws_kms_key_policy.this
 add module.state_backend.module.kms.aws_kms_alias.this
+add module.state_backend.module.output_kms.aws_kms_key.this
+add module.state_backend.module.output_kms.aws_kms_key_policy.this
+add module.state_backend.module.output_kms.aws_kms_alias.this
 add module.deployment_identity.module.github_oidc.aws_iam_openid_connect_provider.github
 add module.deployment_identity.module.github_oidc.aws_iam_role.apply_identity
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy.apply_identity

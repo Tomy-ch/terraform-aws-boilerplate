@@ -19,6 +19,44 @@ locals {
       Condition   = { ArnEquals = { "aws:PrincipalArn" = arn } }
     }
   ]
+
+  # 書き手が暗号化の header で既定の鍵を外せば、出力の鍵の Key Policy が読み手を限らなくなる（決定10）。否定の演算子は
+  # 条件キーが無い要求で真になるので、Null で header が在ることを確かめてから値を比べる（modules/s3 の state Bucket と同じ形）。
+  encryption_statements = [
+    {
+      Sid       = "DenyObjectEncryptionOtherThanKms"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${aws_s3_bucket.this.arn}/*"
+      Condition = {
+        Null            = { "s3:x-amz-server-side-encryption" = "false" }
+        StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+      }
+    },
+    {
+      Sid       = "DenyObjectEncryptionWithOtherKey"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${aws_s3_bucket.this.arn}/*"
+      Condition = {
+        Null            = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "false" }
+        StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = var.kms_key_arn }
+      }
+    },
+    {
+      Sid       = "DenyObjectEncryptionWithManagedKey"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:PutObject"
+      Resource  = "${aws_s3_bucket.this.arn}/*"
+      Condition = {
+        StringEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+        Null         = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "true" }
+      }
+    },
+  ]
 }
 
 resource "aws_s3_bucket_policy" "this" {
@@ -52,6 +90,7 @@ resource "aws_s3_bucket_policy" "this" {
           Resource  = "${aws_s3_bucket.this.arn}/*"
         },
       ],
+      local.encryption_statements,
       local.writer_statements,
     )
   })

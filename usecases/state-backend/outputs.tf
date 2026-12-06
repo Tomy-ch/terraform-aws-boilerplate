@@ -18,6 +18,16 @@ output "state_key_alias_name" {
   value       = module.kms.alias_name
 }
 
+output "output_key_arn" {
+  description = "plan と apply の出力の鍵の ARN。CI の role の IAM で、鍵の Action と apply の role の鍵の Deny の Resource をこの鍵に絞るのに使う。Key Policy の置き換えを待たないので、鍵を使う resource には渡さない。"
+  value       = module.output_kms.key_arn_for_iam
+}
+
+output "output_key_alias_name" {
+  description = "plan と apply の出力の鍵の alias の名前（`alias/<project>-<env>-tfoutput`）。入力だけから決まり、鍵より前に参照できる。"
+  value       = module.output_kms.alias_name
+}
+
 output "plan_output_bucket_name" {
   description = "CI の plan と apply の出力を置く Bucket の完全な名前。人が確かめるときの参照で、CI は読まない。"
   value       = module.plan_output.bucket_name

@@ -27,6 +27,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 | `bootstrap_executor_user_name` | `string`（path を持たない IAM user の名前、既定 `null`） | 新しいアカウントの bootstrap で段4 の apply を実行する IAM user。値が在れば、report の鍵の Key Policy がこの user に鍵の管理（21 Action）を許す。段4 の apply が Key Policy を置くので、lockout の安全検査が呼び手の名指しを求めるためである。`state-backend` の同じ名前の入力と同じ値（管理アカウントの identity root の1つの local）を渡し、段5 の最初の変更で `null` に戻す（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3、[`docs/setup/bootstrap.md`](../../docs/setup/bootstrap.md)） |
 | `state_bucket_arn`・`plan_output_bucket_arn`・`apply_output_bucket_arn` | `string`（S3 Bucket の ARN。Bucket 名は63文字以内） | 管理アカウントの state・plan の出力・apply の出力の Bucket（`state-backend` の出力）。`organization_admin` の permission set に、これらと object の書き込みを拒ませる |
 | `state_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの state の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
+| `output_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの plan と apply の出力の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
 
 | 出力 | 使う側 |
 | --- | --- |

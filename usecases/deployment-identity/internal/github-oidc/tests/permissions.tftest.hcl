@@ -20,6 +20,7 @@ variables {
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
   state_bucket_arn             = "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an"
   state_key_arn                = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn               = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn       = "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"
   apply_output_bucket_arn      = "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an"
   break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -219,6 +220,12 @@ run "policies" {
         Action   = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"]
         Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
       },
+      {
+        Sid      = "ReadOutputKey"
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"]
+        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+      },
       { Sid = "SimulatePolicyDocuments", Effect = "Allow", Action = "iam:SimulateCustomPolicy", Resource = "*" },
       {
         Sid      = "ReadGitHubProvider"
@@ -361,7 +368,7 @@ run "policies" {
         Resource  = "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*"
       },
       {
-        Sid    = "DenyStateKeyChange"
+        Sid    = "DenyStateAndOutputKeyChange"
         Effect = "Deny"
         Action = [
           "kms:CancelKeyDeletion",
@@ -386,7 +393,7 @@ run "policies" {
           "kms:UpdateAlias",
           "kms:UpdateKeyDescription",
         ]
-        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+        Resource = ["arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab", "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"]
       },
       {
         Sid    = "DenyGovernanceChange"
@@ -568,6 +575,12 @@ run "policies" {
         Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
       },
       {
+        Sid      = "ReadOutputKey"
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"]
+        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+      },
+      {
         Sid       = "DenyLockoutSafetyBypass"
         Effect    = "Deny"
         Action    = ["kms:CreateKey", "kms:PutKeyPolicy"]
@@ -707,31 +720,10 @@ run "policies" {
         Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
       },
       {
-        Sid      = "CreateOutputKey"
+        Sid      = "ManageOutputKey"
         Effect   = "Allow"
-        Action   = "kms:CreateKey"
-        Resource = "*"
-        Condition = {
-          StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
-          StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
-          BoolIfExists         = { "kms:MultiRegion" = "false" }
-        }
-      },
-      {
-        Sid      = "SetUpOutputKey"
-        Effect   = "Allow"
-        Action   = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"]
-        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
-        Condition = {
-          StringEquals = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT", "kms:KeyOrigin" = "AWS_KMS" }
-          Bool         = { "kms:MultiRegion" = "false" }
-        }
-      },
-      {
-        Sid      = "CreateOutputKeyAlias"
-        Effect   = "Allow"
-        Action   = "kms:CreateAlias"
-        Resource = "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput"
+        Action   = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"]
+        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
       },
       {
         Sid       = "CreateChatbotServiceLinkedRole"
@@ -1715,7 +1707,8 @@ run "key_arn_follows_input" {
   command = apply
 
   variables {
-    state_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    state_key_arn  = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    output_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789"
     break_glass_arns = [
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-1",
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-2",
@@ -1740,28 +1733,24 @@ run "key_arn_follows_input" {
   assert {
     condition = [
       one([for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Resource if s.Sid == "ReadStateKey"]),
-      one([for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s.Resource if s.Sid == "DenyStateKeyChange"]),
+      one([for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s.Resource[0] if s.Sid == "DenyStateAndOutputKeyChange"]),
       one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ReadStateKey"]),
       one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "ManageStateKey"]),
+      one([for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Resource if s.Sid == "ReadOutputKey"]),
+      one([for s in jsondecode(aws_iam_role_policy.this["apply"].policy).Statement : s.Resource[1] if s.Sid == "DenyStateAndOutputKeyChange"]),
+      one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Resource if s.Sid == "ReadOutputKey"]),
+      one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "ManageOutputKey"]),
       ] == [
       "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789",
       "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789",
       "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789",
       "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789",
+      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789",
+      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789",
+      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789",
+      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789",
     ]
     error_message = "plan の読み取り、apply の Deny、apply-identity の読み取りと manage の policy の管理の Resource が、入力の鍵の ARN になっていません。"
-  }
-
-  # 出力の鍵はまだ在らず ARN が決まらないので、作成の権限は provider の partition・region とアカウントから組む。
-  assert {
-    condition = [
-      one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "SetUpOutputKey"]),
-      one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "CreateOutputKeyAlias"]),
-      ] == [
-      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/*",
-      "arn:aws-us-gov:kms:us-gov-west-1:210987654321:alias/tabp-admin-tfoutput",
-    ]
-    error_message = "出力の鍵の作成の Resource が、provider の partition・region とアカウントから組んだ ARN になっていません。"
   }
 }
 
@@ -1775,11 +1764,31 @@ run "key_in_other_account" {
   expect_failures = [aws_iam_role_policy.apply_identity]
 }
 
+run "output_key_in_other_account" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:210987654321:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
 run "key_in_other_region" {
   command = plan
 
   variables {
     state_key_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "output_key_in_other_region" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:us-east-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
   expect_failures = [aws_iam_role_policy.apply_identity]
@@ -1801,6 +1810,16 @@ run "key_in_other_partition" {
 
   variables {
     state_key_arn = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "output_key_in_other_partition" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
   expect_failures = [aws_iam_role_policy.apply_identity]
@@ -1872,6 +1891,7 @@ run "policy_length" {
     identity_center_member_account_ids = { for i, e in ["dev", "stg", "prd", "sandbox", "security", "log-archive"] : e => format("%012d", i + 11) }
     state_bucket_arn                   = format("arn:aws-us-gov:s3:::%063d", 1)
     state_key_arn                      = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn                     = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn             = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn            = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns = [
@@ -2052,6 +2072,7 @@ run "policy_length_outside_admin" {
     name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456-log-archive"
     state_bucket_arn             = format("arn:aws-us-gov:s3:::%063d", 1)
     state_key_arn                = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn      = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns             = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
@@ -2191,6 +2212,7 @@ run "policy_length_aws" {
     identity_center_member_account_ids = { for i, e in ["dev", "stg", "prd", "sandbox", "security", "log-archive"] : e => format("%012d", i + 11) }
     state_bucket_arn                   = format("arn:aws:s3:::%063d", 1)
     state_key_arn                      = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn                     = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn             = format("arn:aws:s3:::%063d", 2)
     apply_output_bucket_arn            = format("arn:aws:s3:::%063d", 3)
     break_glass_arns = [
@@ -2402,6 +2424,7 @@ run "policy_length_outside_admin_aws" {
     name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456-log-archive"
     state_bucket_arn             = format("arn:aws:s3:::%063d", 1)
     state_key_arn                = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = format("arn:aws:s3:::%063d", 2)
     apply_output_bucket_arn      = format("arn:aws:s3:::%063d", 3)
     break_glass_arns             = [for i in range(4) : format("arn:aws:iam::123456789012:group/break-glass/%0128d", i)]
@@ -2565,6 +2588,7 @@ run "policy_length_security" {
     name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456789-security"
     state_bucket_arn             = format("arn:aws-us-gov:s3:::%063d", 1)
     state_key_arn                = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn      = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns             = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
@@ -2705,6 +2729,7 @@ run "policy_length_security_aws" {
     name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456789-security"
     state_bucket_arn             = format("arn:aws:s3:::%063d", 1)
     state_key_arn                = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = format("arn:aws:s3:::%063d", 2)
     apply_output_bucket_arn      = format("arn:aws:s3:::%063d", 3)
     break_glass_arns             = [for i in range(4) : format("arn:aws:iam::123456789012:group/break-glass/%0128d", i)]
@@ -2855,8 +2880,9 @@ run "role_arns_follow_data_sources" {
   command = apply
 
   variables {
-    name_prefix   = "t4bp-dev"
-    state_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    name_prefix    = "t4bp-dev"
+    state_key_arn  = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    output_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789"
     break_glass_arns = [
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-1",
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-2",
@@ -3020,8 +3046,9 @@ run "chatbot_slr_absent_outside_aws" {
   command = apply
 
   variables {
-    name_prefix   = "t4bp-dev"
-    state_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    name_prefix    = "t4bp-dev"
+    state_key_arn  = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    output_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789"
     break_glass_arns = [
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-1",
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-2",
@@ -3165,7 +3192,7 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
     error_message = "dev の plan の role に、統制の構成物の読み取りが入っています。"
   }
 
@@ -3177,6 +3204,7 @@ run "no_governance_in_dev" {
       "LockIdentityState",
       "ManageCiRoles",
       "ReadStateKey",
+      "ReadOutputKey",
       "DenyLockoutSafetyBypass",
       "ReadGitHubProvider",
       "ReadCiRoles",
@@ -3193,13 +3221,8 @@ run "no_governance_in_dev" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateOutputKey", "SetUpOutputKey", "CreateOutputKeyAlias", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization"]
-    error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した10の一覧と一致しません。"
-  }
-
-  assert {
-    condition     = one([for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Resource if s.Sid == "CreateOutputKeyAlias"]) == "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-dev-tfoutput"
-    error_message = "dev の出力の鍵の alias の作成の Resource が、name_prefix から組んだ alias になっていません。"
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "ManageOutputKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization"]
+    error_message = "dev の apply-identity の role の manage の policy の Sid が、固定した8の一覧と一致しません。"
   }
 
   # メンバーの identity root は管理アカウントの ID を data source で読む（deployment-identity/ADR-0201 の data.aws_organizations_organization の行）。
@@ -3223,7 +3246,7 @@ run "no_governance_in_dev" {
       "DenyPlanOutputChange",
       "DenyApplyOutputBucketChange",
       "DenyApplyOutputChange",
-      "DenyStateKeyChange",
+      "DenyStateAndOutputKeyChange",
       "DenyGovernanceChange",
       "DenyBreakGlassChange",
       "DenyBoundaryRemoval",
@@ -3325,7 +3348,7 @@ run "security_tooling_in_security" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
     error_message = "security の plan の role の inline policy が、統制の構成物の読み取りを含まない固定の一覧と一致していません。"
   }
 
@@ -3484,7 +3507,7 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
+    condition     = [for s in jsondecode(aws_iam_role_policy.this["plan"].policy).Statement : s.Sid] == ["ListBuckets", "ReadBucketConfiguration", "ReadState", "WritePlanOutput", "ReadStateKey", "ReadOutputKey", "SimulatePolicyDocuments", "ReadGitHubProvider", "ReadCiRoles", "ListKeyAliases", "ReadCiPolicies", "DenyBaselineOutsideRegions"]
     error_message = "log-archive の plan の role に、統制の構成物の読み取りが入っています。"
   }
 
@@ -3496,6 +3519,7 @@ run "no_governance_in_log_archive" {
       "LockIdentityState",
       "ManageCiRoles",
       "ReadStateKey",
+      "ReadOutputKey",
       "DenyLockoutSafetyBypass",
       "ReadGitHubProvider",
       "ReadCiRoles",
@@ -3512,8 +3536,8 @@ run "no_governance_in_log_archive" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "CreateOutputKey", "SetUpOutputKey", "CreateOutputKeyAlias", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization", "ReadAccountIdsParameter"]
-    error_message = "log-archive の apply-identity の role の manage の policy の Sid が、固定した11の一覧と一致しません。"
+    condition     = [for s in jsondecode(aws_iam_policy.manage.policy).Statement : s.Sid] == ["ConfigureBuckets", "CreateApplyOutputBucket", "ManageGitHubProvider", "ManageStateKey", "ManageOutputKey", "CreateChatbotServiceLinkedRole", "UpdateChatbotServiceLinkedRole", "DescribeOrganization", "ReadAccountIdsParameter"]
+    error_message = "log-archive の apply-identity の role の manage の policy の Sid が、固定した9の一覧と一致しません。"
   }
 
   assert {
@@ -3531,7 +3555,7 @@ run "no_governance_in_log_archive" {
       "DenyPlanOutputChange",
       "DenyApplyOutputBucketChange",
       "DenyApplyOutputChange",
-      "DenyStateKeyChange",
+      "DenyStateAndOutputKeyChange",
       "DenyGovernanceChange",
       "DenyBreakGlassChange",
       "DenyBoundaryRemoval",
@@ -3697,6 +3721,7 @@ run "storage_permissions_in_log_archive" {
     env                          = "log-archive"
     state_bucket_arn             = "arn:aws:s3:::tabp-log-archive-tfstate-111111111111-ap-northeast-1-an"
     state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = "arn:aws:s3:::tabp-log-archive-tfplan-111111111111-ap-northeast-1-an"
     apply_output_bucket_arn      = "arn:aws:s3:::tabp-log-archive-tfapply-111111111111-ap-northeast-1-an"
     bootstrap_read_role          = null
@@ -3831,6 +3856,7 @@ run "storage_permissions_in_dev" {
     env                          = "dev"
     state_bucket_arn             = "arn:aws:s3:::tabp-dev-tfstate-111111111111-ap-northeast-1-an"
     state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = "arn:aws:s3:::tabp-dev-tfplan-111111111111-ap-northeast-1-an"
     apply_output_bucket_arn      = "arn:aws:s3:::tabp-dev-tfapply-111111111111-ap-northeast-1-an"
     bootstrap_read_role          = null
@@ -3866,6 +3892,7 @@ run "storage_permissions_in_sandbox" {
     env                          = "sandbox"
     state_bucket_arn             = "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"
     state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = "arn:aws:s3:::tabp-sandbox-tfplan-111111111111-ap-northeast-1-an"
     apply_output_bucket_arn      = "arn:aws:s3:::tabp-sandbox-tfapply-111111111111-ap-northeast-1-an"
     bootstrap_read_role          = null
@@ -3897,6 +3924,7 @@ run "storage_permissions_in_prd" {
     env                          = "prd"
     state_bucket_arn             = "arn:aws:s3:::tabp-prd-tfstate-111111111111-ap-northeast-1-an"
     state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn       = "arn:aws:s3:::tabp-prd-tfplan-111111111111-ap-northeast-1-an"
     apply_output_bucket_arn      = "arn:aws:s3:::tabp-prd-tfapply-111111111111-ap-northeast-1-an"
     bootstrap_read_role          = null
@@ -4051,6 +4079,7 @@ run "governance_follows_data_sources" {
       "arn:aws-us-gov:iam::210987654321:role/break-glass/t4bp-break-glass",
     ]
     state_key_arn                      = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    output_key_arn                     = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789"
     bootstrap_read_role                = { name = "t4bp-bootstrap-read", path = "/bootstrap/" }
     bootstrap_member_account_ids       = { dev = "111111111111" }
     identity_center_instance_arn       = "arn:aws-us-gov:sso:::instance/ssoins-fedcba0987654321"
@@ -4201,7 +4230,8 @@ run "workload_regions_in_us_east_1" {
   state_key = "workload_regions_in_us_east_1"
 
   variables {
-    state_key_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn  = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn = "arn:aws:kms:us-east-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
   override_data {
     target = data.aws_region.current
@@ -4224,6 +4254,7 @@ run "workload_regions_in_aws_cn" {
   variables {
     state_bucket_arn        = "arn:aws-cn:s3:::tabp-admin-tfstate-123456789012-cn-north-1-an"
     state_key_arn           = "arn:aws-cn:kms:cn-north-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws-cn:kms:cn-north-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn  = "arn:aws-cn:s3:::tabp-admin-tfplan-123456789012-cn-north-1-an"
     apply_output_bucket_arn = "arn:aws-cn:s3:::tabp-admin-tfapply-123456789012-cn-north-1-an"
     break_glass_arns        = ["arn:aws-cn:iam::123456789012:user/break-glass/break-glass-1", "arn:aws-cn:iam::123456789012:group/break-glass/break-glass", "arn:aws-cn:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -4267,6 +4298,7 @@ run "workload_regions_in_aws_iso_b" {
   variables {
     state_bucket_arn        = "arn:aws-iso-b:s3:::tabp-admin-tfstate-123456789012-us-isob-east-1-an"
     state_key_arn           = "arn:aws-iso-b:kms:us-isob-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws-iso-b:kms:us-isob-east-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn  = "arn:aws-iso-b:s3:::tabp-admin-tfplan-123456789012-us-isob-east-1-an"
     apply_output_bucket_arn = "arn:aws-iso-b:s3:::tabp-admin-tfapply-123456789012-us-isob-east-1-an"
     break_glass_arns        = ["arn:aws-iso-b:iam::123456789012:user/break-glass/break-glass-1", "arn:aws-iso-b:iam::123456789012:group/break-glass/break-glass", "arn:aws-iso-b:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -4347,8 +4379,9 @@ run "baseline_arns_follow_data_sources" {
   command = apply
 
   variables {
-    name_prefix   = "t4bp-dev"
-    state_key_arn = "arn:aws:kms:eu-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    name_prefix    = "t4bp-dev"
+    state_key_arn  = "arn:aws:kms:eu-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    output_key_arn = "arn:aws:kms:eu-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789"
     break_glass_arns = [
       "arn:aws:iam::210987654321:user/break-glass/break-glass-1",
       "arn:aws:iam::210987654321:user/break-glass/break-glass-2",
@@ -4409,6 +4442,7 @@ run "baseline_partition_unsupported_member" {
     bootstrap_read_role          = null
     bootstrap_member_account_ids = {}
     state_key_arn                = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/abcdef01-2345-6789-abcd-ef0123456789"
+    output_key_arn               = "arn:aws-us-gov:kms:us-gov-west-1:210987654321:key/5678abcd-2345-6789-abcd-ef0123456789"
     break_glass_arns = [
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-1",
       "arn:aws-us-gov:iam::210987654321:user/break-glass/break-glass-2",
@@ -4725,6 +4759,7 @@ run "identity_center_role_path_in_us_east_1" {
   variables {
     identity_center_instance_arn = "arn:aws:sso:::instance/ssoins-1234567890abcdef"
     state_key_arn                = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:us-east-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
   override_data {

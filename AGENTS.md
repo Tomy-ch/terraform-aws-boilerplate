@@ -12,18 +12,15 @@
 
 ## 現在の配線状態
 
-**Terraform の実装は、ユースケースの `usecases/state-backend/` と `usecases/deployment-identity/`（bootstrap の段1-4 の分）と `usecases/finops/`・`usecases/network-foundation/`・`usecases/dns-zone/`・`usecases/audit-evidence/`・`usecases/ops-notification/`・`usecases/image-registry/`・`usecases/organization-baseline/`・`usecases/account-baseline/`・`usecases/security-tooling/`、管理アカウントの identity root の `env/admin/identity/` と workload root の `env/admin/`、security と log-archive の identity root の `env/security/identity/`・`env/log-archive/identity/` と workload root の `env/security/`・`env/log-archive/`、dev と stg と prd と sandbox の identity root の `env/dev/identity/`・`env/stg/identity/`・`env/prd/identity/`・`env/sandbox/identity/`、sandbox の workload root の `env/sandbox/`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/`・`modules/sns/`・`modules/vpc/`・`modules/default-regions/` だけである。** 決定（`docs/adr/`）と、それを守る機構
+**Terraform の実装は、ユースケースの `usecases/state-backend/` と `usecases/deployment-identity/`（bootstrap の段1-4 の分）と `usecases/finops/`・`usecases/network-foundation/`・`usecases/dns-zone/`・`usecases/audit-evidence/`・`usecases/ops-notification/`・`usecases/image-registry/`・`usecases/organization-baseline/`・`usecases/account-baseline/`・`usecases/security-tooling/`、管理アカウントの identity root の `env/admin/identity/` と workload root の `env/admin/`、security と log-archive の identity root の `env/security/identity/`・`env/log-archive/identity/` と workload root の `env/security/`・`env/log-archive/`、dev と stg と prd と sandbox の identity root の `env/dev/identity/`・`env/stg/identity/`・`env/prd/identity/`・`env/sandbox/identity/`、dev と stg と prd と sandbox の workload root の `env/dev/`・`env/stg/`・`env/prd/`・`env/sandbox/`、一般 module の `modules/s3/`・`modules/kms/`・`modules/log-group/`・`modules/vended-log-group/`・`modules/sns/`・`modules/vpc/`・`modules/default-regions/` だけである。** 決定（`docs/adr/`）と、それを守る機構
 （`.github/` / `.makefiles/` / `scripts/` / `docker/`）は配線済みである。次はいずれも未配線とする。
 
-- `usecases/` / `env/` —— `state-backend`・`deployment-identity`・`organization-baseline`・`finops`・`network-foundation`・`dns-zone`・`audit-evidence`・`ops-notification`・`image-registry`・`account-baseline`・`security-tooling` と管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd と sandbox の identity root と、sandbox の workload root のほかに、ユースケースと環境が無い。`account-baseline` と `finops` を呼ぶ env は管理・security・log-archive の workload root だけで、`network-foundation`・`dns-zone`・`image-registry` を呼ぶ env は無い
+- `usecases/` / `env/` —— `state-backend`・`deployment-identity`・`organization-baseline`・`finops`・`network-foundation`・`dns-zone`・`audit-evidence`・`ops-notification`・`image-registry`・`account-baseline`・`security-tooling` と管理アカウントと security と log-archive の identity root と workload root と、dev と stg と prd と sandbox の identity root と workload root のほかに、ユースケースと環境が無い。`account-baseline` と `finops` を呼ぶ env は管理・security・log-archive の workload root だけで、`network-foundation`・`dns-zone`・`image-registry` を呼ぶ env は無い
 - 発火側が所有する状態の検査（[0601](docs/adr/0601-change-delivery-path.md) 決定20-23 の検証方法）—— `lifecycle.ignore_changes`
   を決定20 の一覧に限る HCL の検査、発火側の role の PassRole と Service の更新の Policy Test、元にする revision の
   Contract Test は未作成である。決定20 の一覧を使う最初のユースケースを足す変更が作る
-- 管理アカウントのほかの apply の経路 —— [0601](docs/adr/0601-change-delivery-path.md) が定める CI の経路のうち、
-  配線済みは管理アカウントと security と log-archive と sandbox の identity root と workload root と、dev と stg と prd の
-  identity root の分だけである。dev・stg・prd の workload root は #330 が配線する
-- 実環境テストの定期の実行 —— state-backend の複製のテスト（[0401](docs/adr/0401-testing-policy.md) 決定14・16）は、
-  手動の起動（`terraform-test-sandbox.yaml` の `workflow_dispatch`）だけを配線し、schedule と、Release の契機（#816）は未配線である
+- Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— state-backend の複製のテストは
+  `terraform-test-sandbox.yaml` の schedule と手動の起動だけで走り、Release の契機からは走らない（#816）
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 
@@ -163,7 +160,7 @@
 
 ### エージェント設定ファイルの保護
 
-エージェントの設定は、そのエージェント自身であっても指示なしに触らない —— `.claude/` / `.agents/` / `.cursor/` / `.github/copilot-instructions.md` / `.gemini/` / `GEMINI.md` 等。`AGENTS.md` はすべてのエージェントが共有する保護された文書である。
+エージェントの設定は、そのエージェント自身であっても指示なしに触らない —— `.claude/` / `.codex/` / `CODEX.md` / `.agents/` / `.cursor/` / `.github/copilot-instructions.md` / `.gemini/` / `GEMINI.md` 等。`AGENTS.md` はすべてのエージェントが共有する保護された文書である。
 
 ### v1.0.0 までの暫定
 

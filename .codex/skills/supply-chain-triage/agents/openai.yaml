@@ -1,0 +1,4 @@
+interface:
+  display_name: "供給網のトリアージ"
+  short_description: "隔離された版の発行者・出所・変更・権限を調べて報告する"
+  default_prompt: "$supply-chain-triage を使い、隔離された候補を現在の固定版と比較して、採用判断に必要な証拠を報告して。"
