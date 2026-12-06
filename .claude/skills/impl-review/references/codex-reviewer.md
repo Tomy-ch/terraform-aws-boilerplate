@@ -63,20 +63,29 @@ HEAD_SHA=$(git rev-parse HEAD)
 TREE_PARENT=$(mktemp -d "${TMPDIR:-/tmp}/codex-review.XXXXXX")
 TREE="$TREE_PARENT/tree"
 git worktree add --detach "$TREE" "$HEAD_SHA"
-OUT_DIR="$REPO/tmp/skills/reviews/codex"
-mkdir -p "$OUT_DIR"
+test ! -e "$TREE/tmp" || echo "head が tmp/ を追跡している"
+mkdir -p "$REPO/tmp/skills/reviews/codex"
+RUN_DIR=$(mktemp -d "$REPO/tmp/skills/reviews/codex/<skill>.XXXXXX")
 ```
 
-木はリポジトリの外（`$TMPDIR`）に置く。祖先のディレクトリにも `tmp/` が無い。worktree は ref を
-共有するので、木の中でも `origin/<BASE>` が解決する。
+- 木はリポジトリの外（`$TMPDIR`）に置く。祖先のディレクトリにも `tmp/` が無い。worktree は ref を
+  共有するので、木の中でも `origin/<BASE>` が解決する。
+- **取り出した木に `tmp/` が在れば、起動しない。** gitignore は未追跡のファイルを除くだけで、誤って
+  commit された `tmp/` は木に展開される。木を消して（§7）、「未実行（head が tmp/ を追跡している）」
+  と報告する。
+- 指示・結果・ログは**回ごとの** `$RUN_DIR` に置く。固定のパスにすると、並行した2つの回が互いの
+  指示や結果を上書きし、ある回の集計に別の回の指摘が混ざる。
 
 ## 4. 指示のファイル
 
-指示は `$OUT_DIR/<skill>-prompt.md` に組み立てる。順に4つの部分から成る。
+指示は `$RUN_DIR/prompt.md` に組み立てる。順に4つの部分から成る。
 
 1. **前置き**（下の `前置き`）
 2. **対象と差分の取り方** —— ブランチの比較なら `git diff origin/<BASE>...HEAD`、特定のパスなら
-   そのパスの一覧。変更の意図（PR の題と本文、commit の件名から1-3文）を「実装者の主張」として添える。
+   そのパスの一覧。スキルがスコープから対象を絞ったなら（`/test-review` の対象の `*_test.go` と
+   その subject）、**その一覧も渡し、一覧の外を見させない** —— 差分の全体を渡すだけでは、スキルが
+   外した範囲の指摘が戻ってくる。変更の意図（PR の題と本文、commit の件名から1-3文）を「実装者の
+   主張」として添える。
 3. **観点** —— 各スキルの本体の該当の節を、**写さずに抜き出して**埋める。どの節かは各スキルが
    指定する。定義の正本は本体であり、ここに要約を書けば2つ目の定義になる。
 4. **規則**（下の `規則`）と、各スキルが指定する「失敗の筋書き」の一文
@@ -123,19 +132,22 @@ docs/adr/README.md です。変更が触れる ADR は docs/adr/ と usecases/<u
 
 ```sh
 cd "$TREE" && codex exec -m "$CODEX_MODEL" -s read-only -c approval_policy='"never"' \
-  -o "$OUT_DIR/<skill>-out.md" - < "$OUT_DIR/<skill>-prompt.md" > "$OUT_DIR/<skill>-log.txt" 2>&1
+  -o "$RUN_DIR/out.md" - < "$RUN_DIR/prompt.md" > "$RUN_DIR/log.txt" 2>&1
 ```
 
 - Claude の finder を起動するのと**同じメッセージで**、Bash の `run_in_background` で起動する。
   Codex は並行に走り、finder の段を遅らせない。
 - verifier の段へ進む前に、完了を待つ。**起動から 15 分で終わらなければ止め**、「時間切れ」と報告する。
 - 終了コードが 0 でない、または結果のファイルが無い・空なら「失敗（exit <n>、ログ <path>）」と報告する。
+- 結果が番号付きの指摘の一覧でも「指摘なし」でもない（「差分を取得できませんでした」など）なら、
+  それも失敗である。**調べられなかった回を「完了・指摘 0 件」と数えない。**
 - 失敗・時間切れのときは、**Claude の finder の結果だけで続ける。黙って落とさない** —— 報告の
   `Codex:` の行が、その回に何が欠けたかを述べる。
 
 ## 6. 指摘の扱い
 
 1. 結果のファイルを番号ごとに1件の finding へ分け、由来を `Codex` と記す。「指摘なし」なら 0 件。
+   §4 で渡した対象の一覧の外を指す指摘は落とし、件数を「範囲外」として報告に残す。
 2. 各スキルの観点（レンズ）のどれに当たるかを割り当てる。報告の並びと重大度の体系は各スキルのもの
    を使う —— Codex の high / medium / low は、割り当て先の体系へ読み替える材料である。
 3. Claude の finder の指摘と同じ dedup に掛ける。同じ事実を両方が挙げたら1件に畳み、由来を `両方`
@@ -154,14 +166,14 @@ git -C "$REPO" worktree remove "$TREE" && rmdir "$TREE_PARENT"
 ```
 
 `--force` を付けない。消せないなら、read-only で走ったはずの Codex が木を変えたことになる —— 消さずに
-パスを報告する。指示・結果・ログは `$OUT_DIR` に残る（gitignore 済み）。
+パスを報告する。指示・結果・ログは `$RUN_DIR` に残る（gitignore 済み）。
 
 ## 8. 報告に載せるもの
 
 各スキルの報告の頭に、次を足す。
 
 ```text
-Codex: <model>（<推奨の理由 / 呼び出し側の指定>） / 完了・指摘 <n> 件 | 未実行（<理由>） | 失敗（<理由>） | 時間切れ
+Codex: <model>（<推奨の理由 / 呼び出し側の指定>） / 完了・指摘 <n> 件（範囲外 <k> 件を除く） | 未実行（<理由>） | 失敗（<理由>） | 時間切れ
 finder の由来: Claude のレンズ <a> 件 / Codex <b> 件 / 両方 <c> 件（dedup 後）
 verifier の判定（由来別）: CONFIRMED Claude <x>・Codex <y>・両方 <z> / PLAUSIBLE ... / REFUTED ...
 ```

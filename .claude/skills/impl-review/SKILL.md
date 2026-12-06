@@ -364,7 +364,7 @@ Posting to GitHub is an outward-facing action, so confirm **once** before postin
    {
      "commit_id": "<SHA>",
      "event": "COMMENT",
-     "body": "🔎 impl-review (reviewer: <model> + Codex <codex-model>) — CONFIRMED <n> / PLAUSIBLE <m>\n\ndiff 外で行アンカー不可の指摘:\n- <path>: <要約>",
+     "body": "🔎 impl-review (reviewer: <model> + <Codex <codex-model> / Codex 未実行・失敗・時間切れ>) — CONFIRMED <n> / PLAUSIBLE <m>\n\ndiff 外で行アンカー不可の指摘:\n- <path>: <要約>",
      "comments": [
        {
          "path": "<file>",
