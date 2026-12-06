@@ -53,14 +53,17 @@ var (
 // Codex に走らせない make target の分類。**判定はここだけが持つ。** 次のどれかに当たる target を
 // 禁止する。
 //
-//   - 実 AWS のアカウントか GitHub の状態（設定・ブランチ・タグ・ラベル・secret・workflow）を
-//     読み書きするもの。資格情報を要し、書き込みは取り返しがつかない
-//   - CI の job だけが走らせるもの（説明が `[CI]`）。CI の資格情報と環境変数を前提にする
-//   - 所有者だけが走らせるもの（説明が `[所有者]` か `管理者` を含む）。break-glass の role と
-//     手元の apply は人のゲートである（AGENTS.md のトリップワイヤ8）
+//   - 説明が forbiddenDescPrefixes のどれかで始まるもの。`[CI]` は CI の job だけが走らせ、CI の
+//     資格情報と環境変数を前提にする。`[所有者]` は所有者だけが走らせる（AGENTS.md のトリップワイヤ8）
+//   - 説明が forbiddenDescMarkers のどれかを含むもの。管理者が1回だけ走らせる手順である
+//   - 名前が forbiddenNamePrefixes のどれかで始まるもの。実 AWS か GitHub の状態を書き換える
+//     target と、実 AWS の資格情報を取るか要する target の名前の付け方である
+//   - forbiddenNames に名前で挙げたもの
 //
-// リポジトリのファイルだけを書き換える生成の target（`egress-apply`・`pin-actions-apply`・
-// `tf-lock-apply`・`repo-settings-apply` など）は禁止しない。`-apply` を接尾辞として掴まないのはそのため。
+// 実 AWS か GitHub の状態を読むだけの target をすべて掴むものではない。どれにも当たらない読み取り
+// （`repo-settings-drift`・`deploy-branch-exists`・`pr-plan` など）は許す。リポジトリのファイルだけを
+// 書き換える生成の target（`egress-apply`・`pin-actions-apply`・`tf-lock-apply`・`repo-settings-apply`
+// など）も禁止しない。`-apply` を接尾辞として掴まないのはそのため。
 var (
 	forbiddenDescPrefixes = []string{"[CI]", "[所有者]"}
 	forbiddenDescMarkers  = []string{"管理者"}
@@ -91,14 +94,40 @@ type target struct {
 	desc string
 }
 
+// makefile は、include を辿って読んだ1つのファイル。name は root からの相対パスで、誤りの位置に使う。
+type makefile struct {
+	name    string
+	content string
+}
+
+// line は、`\` の行継続をつないだ1行。no は継続の始まりの行番号である。
+type line struct {
+	no   int
+	text string
+}
+
+// varDef は、単純な代入の値。ok が false なら、追記・shell の代入・define・異なる値の再代入のどれかで、
+// 値が1つに決まらない。
+type varDef struct {
+	value string
+	ok    bool
+}
+
 var (
 	includeRe = regexp.MustCompile(`^include\s+(.*)$`)
 	// optIncludeRe は、読めなくても黙って進む include。読めない include を落とす検査が効かなくなるので拒む。
 	optIncludeRe = regexp.MustCompile(`^\s*(-include|sinclude)\s`)
 	// declRe は `make help` の grep と同じ形を掴む。
 	declRe = regexp.MustCompile(`^\.PHONY: ([a-zA-Z0-9_-]+) ##(.*)$`)
+	// phonyRe は、declRe と独立に `.PHONY` の行を掴む。`##` を持つのに declRe に当たらない行を落とすため。
+	phonyRe = regexp.MustCompile(`^ *\.PHONY[ \t]*:`)
 	// ruleRe は prerequisite を持ちうる規則の行。右辺に `=` を持つもの（target 固有の変数）は除く。
 	ruleRe = regexp.MustCompile(`^([a-zA-Z0-9_-]+(?:[ \t]+[a-zA-Z0-9_-]+)*)[ \t]*:([^=].*)?$`)
+	// assignRe は、行頭の変数の代入。演算子の順は長いものを先に置く。
+	assignRe  = regexp.MustCompile(`^(?:(?:export|override)[ \t]+)*([A-Za-z0-9_]+)[ \t]*(\?=|::=|:=|\+=|!=|=)(.*)$`)
+	defineRe  = regexp.MustCompile(`^(?:(?:export|override)[ \t]+)*define[ \t]+([A-Za-z0-9_]+)`)
+	endefRe   = regexp.MustCompile(`^endef(?:[ \t#]|$)`)
+	varNameRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 )
 
 func main() {
@@ -159,14 +188,14 @@ func run(args []string, root string, out io.Writer) error {
 // `.makefiles/` の下の `.mk` が1つでも辿られなければ errUnincluded で落とす。include の解釈が
 // 壊れたことを、走査と独立の経路（ディレクトリの走査）との差で見るためである（ADR-0702 決定15）。
 // 読むのは root を開いた os.Root の中だけで、木の外を指す symlink も読まない。
-func readMakefiles(root string) ([]string, error) {
+func readMakefiles(root string) ([]makefile, error) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, xerrors.Wrap(errRead, err.Error())
 	}
 	defer func() { _ = r.Close() }()
 
-	var contents []string
+	var files []makefile
 	seen := map[string]bool{}
 	queue := []string{rootMakefile}
 
@@ -182,20 +211,20 @@ func readMakefiles(root string) ([]string, error) {
 		if err != nil {
 			return nil, xerrors.Wrap(errRead, rel+": "+err.Error())
 		}
-		contents = append(contents, string(data))
+		files = append(files, makefile{name: rel, content: string(data)})
 
-		for _, line := range strings.Split(string(data), "\n") {
-			if optIncludeRe.MatchString(line) {
-				return nil, xerrors.Wrap(errShape, rel+": 読めなくても進む include は使わない: "+line)
+		for _, l := range logicalLines(string(data)) {
+			if optIncludeRe.MatchString(l.text) {
+				return nil, xerrors.Wrap(errShape, rel+": 読めなくても進む include は使わない: "+l.text)
 			}
-			m := includeRe.FindStringSubmatch(line)
+			m := includeRe.FindStringSubmatch(l.text)
 			if m == nil {
 				continue
 			}
 			body, _, _ := strings.Cut(m[1], "#")
 			names := strings.Fields(body)
 			if len(names) == 0 {
-				return nil, xerrors.Wrap(errShape, rel+": 名前の無い include: "+line)
+				return nil, xerrors.Wrap(errShape, rel+": 名前の無い include: "+l.text)
 			}
 			for _, name := range names {
 				clean := path.Clean(name)
@@ -219,7 +248,7 @@ func readMakefiles(root string) ([]string, error) {
 	})
 	switch {
 	case err == nil, xerrors.Is(err, fs.ErrNotExist):
-		return contents, nil
+		return files, nil
 	case xerrors.Is(err, errUnincluded):
 		return nil, err
 	default:
@@ -227,28 +256,148 @@ func readMakefiles(root string) ([]string, error) {
 	}
 }
 
+// logicalLines は、`\` で終わる行を次の行とつないだ行を返します。make と同じく、継続の `\` の前後の
+// 空白は1つの空白にする。`\\` のように偶数個の `\` で終わる行は継続しない。
+func logicalLines(content string) []line {
+	continued := func(s string) bool { return (len(s)-len(strings.TrimRight(s, `\`)))%2 == 1 }
+	raw := strings.Split(content, "\n")
+	out := make([]line, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		l := line{no: i + 1, text: raw[i]}
+		for continued(l.text) && i+1 < len(raw) {
+			i++
+			l.text = strings.TrimRight(l.text[:len(l.text)-1], " \t") + " " + strings.TrimLeft(raw[i], " \t")
+		}
+		out = append(out, l)
+	}
+
+	return out
+}
+
+// collectVars は、include を辿った各ファイルの行頭の変数の代入を集めます。
+//
+// recipe の行（tab で始まる）と define の本文は読まない。`=`・`:=`・`::=`・`?=` の代入は値を持ち、
+// 同じ変数への異なる値の代入（ifeq の両側など）・`+=`・`!=`・define は値を決めない。
+func collectVars(files []makefile) map[string]varDef {
+	vars := map[string]varDef{}
+	set := func(name string, def varDef) {
+		if prev, ok := vars[name]; ok && prev != def {
+			def = varDef{}
+		}
+		vars[name] = def
+	}
+	for _, f := range files {
+		inDefine := false
+		for _, l := range logicalLines(f.content) {
+			if inDefine {
+				inDefine = !endefRe.MatchString(strings.TrimLeft(l.text, " \t"))
+
+				continue
+			}
+			if strings.HasPrefix(l.text, "\t") {
+				continue
+			}
+			if m := defineRe.FindStringSubmatch(l.text); m != nil {
+				inDefine = true
+				set(m[1], varDef{})
+
+				continue
+			}
+			m := assignRe.FindStringSubmatch(l.text)
+			if m == nil {
+				continue
+			}
+			if m[2] == "+=" || m[2] == "!=" {
+				set(m[1], varDef{})
+
+				continue
+			}
+			value, _, _ := strings.Cut(m[3], "#")
+			set(m[1], varDef{value: strings.TrimSpace(value), ok: true})
+		}
+	}
+
+	return vars
+}
+
+// expand は、s の `$(VAR)`・`${VAR}` を vars の値で展開します。値の中の参照も展開する。
+//
+// 関数の呼び出し・入れ子の参照・括弧で囲まない参照（`$@`・`$$`）・定義の無い変数・値の決まらない
+// 変数・循環する参照は、展開せずに errShape を返す。黙って捨てると、その prerequisite を辿る禁止が欠ける。
+func expand(s string, vars map[string]varDef, active map[string]bool) (string, error) {
+	var b strings.Builder
+	for {
+		i := strings.IndexByte(s, '$')
+		if i < 0 {
+			b.WriteString(s)
+
+			return b.String(), nil
+		}
+		b.WriteString(s[:i])
+		rest := s[i+1:]
+		if rest == "" || (rest[0] != '(' && rest[0] != '{') {
+			return "", xerrors.Wrap(errShape, "括弧で囲まない参照は展開できない: "+s[i:])
+		}
+		closer := byte(')')
+		if rest[0] == '{' {
+			closer = '}'
+		}
+		end := strings.IndexByte(rest, closer)
+		if end < 0 {
+			return "", xerrors.Wrap(errShape, "閉じていない参照: "+s[i:])
+		}
+		name := rest[1:end]
+		def, ok := vars[name]
+		switch {
+		case !varNameRe.MatchString(name):
+			return "", xerrors.Wrap(errShape, "関数の呼び出しや入れ子の参照は展開できない: "+s[i:i+end+2])
+		case !ok:
+			return "", xerrors.Wrap(errShape, "定義の無い変数: "+name)
+		case !def.ok:
+			return "", xerrors.Wrap(errShape, "値が1つに決まらない変数: "+name)
+		case active[name]:
+			return "", xerrors.Wrap(errShape, "循環する参照: "+name)
+		}
+		active[name] = true
+		v, err := expand(def.value, vars, active)
+		delete(active, name)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(v)
+		s = rest[end+1:]
+	}
+}
+
 // parseDecls は、`.PHONY: <name> ## <説明>` の宣言と、規則の行の prerequisite を集めます。
 //
+// `##` を持つ `.PHONY` の行が宣言の形に当たらなければ errShape で落とす —— `make help` にも出ず、
+// 分類からも黙って外れるためである。`##` を持たない `.PHONY` の行は、一覧に出さない補助の target として許す。
 // prerequisite の map は、prerequisite を持たない規則も nil の値で持つ。宣言の無い規則も
-// forbiddenSet が名前で分類するためである。prerequisite のうち `$(...)` を含むものと order-only の区切りは捨てる —— 名前の決まった
-// target どうしの依存だけを forbiddenSet が辿る。
-func parseDecls(files []string) ([]target, map[string][]string, error) {
+// forbiddenSet が名前で分類するためである。prerequisite の `$(VAR)` は collectVars の値で展開し、
+// 展開できなければ errShape で落とす。order-only の区切りは捨てる。
+func parseDecls(files []makefile) ([]target, map[string][]string, error) {
 	var targets []target
 	declared := map[string]bool{}
 	prereqs := map[string][]string{}
+	vars := collectVars(files)
 
-	for _, content := range files {
-		for _, line := range strings.Split(content, "\n") {
-			if m := declRe.FindStringSubmatch(line); m != nil {
+	for _, f := range files {
+		for _, l := range logicalLines(f.content) {
+			at := fmt.Sprintf("%s:%d", f.name, l.no)
+			if m := declRe.FindStringSubmatch(l.text); m != nil {
 				if declared[m[1]] {
-					return nil, nil, xerrors.Wrap(errDuplicate, m[1])
+					return nil, nil, xerrors.Wrap(errDuplicate, at+": "+m[1])
 				}
 				declared[m[1]] = true
 				targets = append(targets, target{name: m[1], desc: strings.TrimSpace(m[2])})
 
 				continue
 			}
-			m := ruleRe.FindStringSubmatch(line)
+			if phonyRe.MatchString(l.text) && strings.Contains(l.text, "##") {
+				return nil, nil, xerrors.Wrap(errShape, at+": `.PHONY: <name> ## <説明>` の形でない宣言: "+l.text)
+			}
+			m := ruleRe.FindStringSubmatch(l.text)
 			if m == nil {
 				continue
 			}
@@ -256,12 +405,19 @@ func parseDecls(files []string) ([]target, map[string][]string, error) {
 			if strings.Contains(rhs, "=") {
 				continue
 			}
+			if strings.Contains(rhs, "$") {
+				expanded, err := expand(rhs, vars, map[string]bool{})
+				if err != nil {
+					return nil, nil, xerrors.Wrap(err, at)
+				}
+				rhs = expanded
+			}
 			for _, name := range strings.Fields(m[1]) {
 				if _, ok := prereqs[name]; !ok {
 					prereqs[name] = nil
 				}
 				for _, p := range strings.Fields(rhs) {
-					if p == "|" || strings.Contains(p, "$") {
+					if p == "|" {
 						continue
 					}
 					prereqs[name] = append(prereqs[name], p)

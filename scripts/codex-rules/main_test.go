@@ -104,6 +104,19 @@ func Test_run(t *testing.T) {
 		require.ErrorIs(t, run([]string{"check"}, root, &bytes.Buffer{}), errDrift)
 	})
 
+	t.Run("変数で書いた prerequisite を辿って禁止へ届く target も禁止する", func(t *testing.T) {
+		t.Parallel()
+		root := soundTree(t)
+		writeTree(t, root, map[string]string{
+			".makefiles/a.mk": ".PHONY: apply-x ## x\n.PHONY: lint ## 検査\nDEP := apply-x\nlint: \\\n\t$(DEP)\n",
+		})
+
+		require.NoError(t, run([]string{"apply"}, root, &bytes.Buffer{}))
+		got, err := os.ReadFile(rulesPath(root))
+		require.NoError(t, err)
+		assert.Contains(t, string(got), `"lint",`)
+	})
+
 	t.Run("サブコマンドが不正なら errUsage", func(t *testing.T) {
 		t.Parallel()
 
@@ -126,6 +139,11 @@ func Test_run(t *testing.T) {
 			name:  "読めない include があれば errRead で、何も書かない",
 			files: map[string]string{"Makefile": "include .makefiles/a.mk\ninclude .makefiles/missing.mk\ninclude .makefiles/names.mk\n"},
 			want:  errRead,
+		},
+		{
+			name:  "形の違う宣言があれば errShape で、何も書かない",
+			files: map[string]string{".makefiles/a.mk": ".PHONY: apply-x ## x\n.PHONY: tag-y tag-z ## y\n"},
+			want:  errShape,
 		},
 		{
 			name:  "名前の一覧の target が宣言に無ければ errUnknownName で、何も書かない",
@@ -163,7 +181,7 @@ func Test_readMakefiles(t *testing.T) {
 		got, err := readMakefiles(root)
 		require.NoError(t, err)
 		require.Len(t, got, 4)
-		assert.Equal(t, "C\n", got[3])
+		assert.Equal(t, makefile{name: ".makefiles/x/c.mk", content: "C\n"}, got[3])
 	})
 
 	t.Run(".makefiles が無くても Makefile だけを読む", func(t *testing.T) {
@@ -173,7 +191,7 @@ func Test_readMakefiles(t *testing.T) {
 
 		got, err := readMakefiles(root)
 		require.NoError(t, err)
-		assert.Equal(t, []string{".PHONY: a ## x\n"}, got)
+		assert.Equal(t, []makefile{{name: "Makefile", content: ".PHONY: a ## x\n"}}, got)
 	})
 
 	failures := []struct {
@@ -244,6 +262,21 @@ func Test_readMakefiles(t *testing.T) {
 		})
 	}
 
+	t.Run("`\\` で継続した include の名前も辿る", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{
+			"Makefile":        "include .makefiles/a.mk \\\n\t.makefiles/b.mk\n",
+			".makefiles/a.mk": "A\n",
+			".makefiles/b.mk": "B\n",
+		})
+
+		got, err := readMakefiles(root)
+		require.NoError(t, err)
+		require.Len(t, got, 3)
+		assert.Equal(t, ".makefiles/b.mk", got[2].name)
+	})
+
 	t.Run("root が無ければ errRead", func(t *testing.T) {
 		t.Parallel()
 
@@ -265,44 +298,208 @@ func Test_readMakefiles(t *testing.T) {
 	})
 }
 
+func Test_logicalLines(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		content string
+		want    []line
+	}{
+		{name: "空なら空の1行", content: "", want: []line{{no: 1, text: ""}}},
+		{
+			name:    "継続の無い行はそのまま、行番号は1から",
+			content: "a\nb",
+			want:    []line{{no: 1, text: "a"}, {no: 2, text: "b"}},
+		},
+		{
+			name:    "`\\` で終わる行は次の行とつなぎ、前後の空白を1つの空白にし、始まりの行番号を持つ",
+			content: "x\na:  \\\n\t b \\\n  c\nd",
+			want:    []line{{no: 1, text: "x"}, {no: 2, text: "a: b c"}, {no: 5, text: "d"}},
+		},
+		{
+			name:    "偶数個の `\\` で終わる行は継続しない",
+			content: "a \\\\\nb",
+			want:    []line{{no: 1, text: "a \\\\"}, {no: 2, text: "b"}},
+		},
+		{
+			name:    "最後の行の `\\` はつなぐ先が無いので残す",
+			content: "a \\",
+			want:    []line{{no: 1, text: "a \\"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, logicalLines(tc.content))
+		})
+	}
+}
+
+func Test_collectVars(t *testing.T) {
+	t.Parallel()
+
+	files := []makefile{
+		{name: "a.mk", content: "" +
+			"A := a # コメント\n" +
+			"B = b\n" +
+			"export C ?= c\n" +
+			"override D ::= d\n" +
+			"E := e1 \\\n  e2\n" +
+			"\tR := recipe\n" +
+			"S := s\n" +
+			"S := s\n" +
+			"T := t1\n" +
+			"P := p\n" +
+			"P += q\n" +
+			"H != echo h\n" +
+			"define M\n" +
+			"N := in-define\n" +
+			"endef\n" +
+			"x: export V = y\n"},
+		{name: "b.mk", content: "T := t2\n"},
+	}
+
+	got := collectVars(files)
+	assert.Equal(t, map[string]varDef{
+		"A": {value: "a", ok: true},
+		"B": {value: "b", ok: true},
+		"C": {value: "c", ok: true},
+		"D": {value: "d", ok: true},
+		"E": {value: "e1 e2", ok: true},
+		"S": {value: "s", ok: true},
+		"T": {},
+		"P": {},
+		"H": {},
+		"M": {},
+	}, got)
+}
+
+func Test_expand(t *testing.T) {
+	t.Parallel()
+
+	vars := map[string]varDef{
+		"A":     {value: "a", ok: true},
+		"B":     {value: "pre-${A}-$(A)", ok: true},
+		"MULTI": {value: "x y", ok: true},
+		"AMB":   {},
+		"LOOP":  {value: "$(LOOP2)", ok: true},
+		"LOOP2": {value: "$(LOOP)", ok: true},
+		"BAD":   {value: "$(shell echo x)", ok: true},
+	}
+
+	t.Run("参照の無い文字列はそのまま", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := expand(" d e ", vars, map[string]bool{})
+		require.NoError(t, err)
+		assert.Equal(t, " d e ", got)
+	})
+
+	t.Run("$(VAR) と ${VAR} を、値の中の参照まで展開する", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := expand("$(B) $(MULTI) ${A}", vars, map[string]bool{})
+		require.NoError(t, err)
+		assert.Equal(t, "pre-a-a x y a", got)
+	})
+
+	failures := []struct {
+		name string
+		s    string
+	}{
+		{name: "関数の呼び出しは errShape", s: "$(call f,x)"},
+		{name: "入れ子の参照は errShape", s: "$(A$(A))"},
+		{name: "括弧で囲まない参照は errShape", s: "$@"},
+		{name: "`$$` は errShape", s: "$$A"},
+		{name: "末尾の `$` は errShape", s: "a$"},
+		{name: "閉じていない参照は errShape", s: "$(A"},
+		{name: "定義の無い変数は errShape", s: "$(NONE)"},
+		{name: "値が1つに決まらない変数は errShape", s: "$(AMB)"},
+		{name: "循環する参照は errShape", s: "$(LOOP)"},
+		{name: "値の中の展開できない参照も errShape", s: "$(BAD)"},
+	}
+	for _, tc := range failures {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := expand(tc.s, vars, map[string]bool{})
+			require.ErrorIs(t, err, errShape)
+		})
+	}
+}
+
 func Test_parseDecls(t *testing.T) {
 	t.Parallel()
 
 	t.Run("make help と同じ形の宣言と、規則の行の prerequisite を集める", func(t *testing.T) {
 		t.Parallel()
-		files := []string{
-			".PHONY: a ## 説明 A \n" +
+		files := []makefile{
+			{name: "a.mk", content: ".PHONY: a ## 説明 A \n" +
 				".PHONY: help\n" +
-				".PHONY: b c ## 2つ並べた宣言は help に出ない\n" +
 				"a b: d $(FILE) | e # コメント f\n" +
 				"z:\n" +
 				"\tg: h\n" +
 				"x: export V = y\n" +
-				"V := w\n",
-			".PHONY: d ##説明 D\n",
+				"V := w\n" +
+				"y: \\\n\tk \\\n\tl\n"},
+			{name: "b.mk", content: ".PHONY: d ##説明 D\nFILE := tmp-$(SUB).txt\nSUB := s\n"},
 		}
 
 		targets, prereqs, err := parseDecls(files)
 		require.NoError(t, err)
 		assert.Equal(t, []target{{name: "a", desc: "説明 A"}, {name: "d", desc: "説明 D"}}, targets)
-		assert.Equal(t, map[string][]string{"a": {"d", "e"}, "b": {"d", "e"}, "z": nil}, prereqs)
+		assert.Equal(t, map[string][]string{
+			"a": {"d", "tmp-s.txt", "e"},
+			"b": {"d", "tmp-s.txt", "e"},
+			"z": nil,
+			"y": {"k", "l"},
+		}, prereqs)
 	})
 
 	t.Run("同じ名前を2度宣言すれば errDuplicate", func(t *testing.T) {
 		t.Parallel()
 
-		_, _, err := parseDecls([]string{".PHONY: a ## x\n", ".PHONY: a ## y\n"})
+		_, _, err := parseDecls([]makefile{{name: "a.mk", content: ".PHONY: a ## x\n"}, {name: "b.mk", content: ".PHONY: a ## y\n"}})
 		require.ErrorIs(t, err, errDuplicate)
+		assert.Contains(t, err.Error(), "b.mk:1")
 	})
 
 	t.Run("宣言が1件も無ければ errNoTargets", func(t *testing.T) {
 		t.Parallel()
 
-		for _, files := range [][]string{nil, {""}, {".PHONY: help\nhelp:\n"}} {
+		for _, files := range [][]makefile{nil, {{name: "a.mk"}}, {{name: "a.mk", content: ".PHONY: help\nhelp:\n"}}} {
 			_, _, err := parseDecls(files)
-			require.ErrorIs(t, err, errNoTargets, "%q", files)
+			require.ErrorIs(t, err, errNoTargets, "%v", files)
 		}
 	})
+
+	shapes := []struct {
+		name    string
+		content string
+		at      string
+	}{
+		{name: "名前を2つ並べた宣言は errShape", content: ".PHONY: a b ## x\n", at: "a.mk:2"},
+		{name: "`:` の後の空白が2つの宣言は errShape", content: ".PHONY:  a ## x\n", at: "a.mk:2"},
+		{name: "`##` の前に空白の無い宣言は errShape", content: ".PHONY: a## x\n", at: "a.mk:2"},
+		{name: "`:` の前に空白のある宣言は errShape", content: ".PHONY : a ## x\n", at: "a.mk:2"},
+		{name: "行頭に空白のある宣言は errShape", content: " .PHONY: a ## x\n", at: "a.mk:2"},
+		{name: "継続でつないだ宣言も形が違えば errShape", content: ".PHONY: a \\\n b ## x\n", at: "a.mk:2"},
+		{name: "展開できない prerequisite は errShape", content: "a: $(call f,x)\n", at: "a.mk:2"},
+		{name: "定義の無い変数の prerequisite は errShape", content: "a: $(NONE)\n", at: "a.mk:2"},
+		{name: "値の決まらない変数の prerequisite は errShape", content: "X := 1\nX := 2\na: $(X)\n", at: "a.mk:4"},
+		{name: "継続した行の prerequisite の展開できない参照も errShape", content: "a: b \\\n\t$@\n", at: "a.mk:2"},
+	}
+	for _, tc := range shapes {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := parseDecls([]makefile{{name: "a.mk", content: ".PHONY: ok ## 説明\n" + tc.content}})
+			require.ErrorIs(t, err, errShape)
+			assert.Contains(t, err.Error(), tc.at)
+		})
+	}
 }
 
 func Test_classify(t *testing.T) {
