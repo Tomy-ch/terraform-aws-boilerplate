@@ -18,7 +18,7 @@ func preSet() leftover.Set {
 	return leftover.Set{
 		GeneratedAt: now, Region: region,
 		Buckets: []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, Roles: []string{pastRun + "-sandbox-ci-plan"},
-		Aliases: []leftover.Alias{}, Keys: []string{otherKey}, Undeletable: map[string]int{},
+		Aliases: []leftover.Alias{}, Keys: []string{otherKey}, Undeletable: map[string]int{}, Tags: declTags(),
 	}
 }
 

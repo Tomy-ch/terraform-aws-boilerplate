@@ -190,11 +190,49 @@ func Test_nukeOutput_end(t *testing.T) {
 		})
 	}
 
-	for reasons, want := range map[[2]int]int{{1, 1}: endFailed, {1, 0}: endUnknown, {1, 2}: endUnknown, {0, 0}: endUnknown, {2, 2}: endUnknown} {
+	for reasons, want := range map[[2]int]int{{1, 1}: endFailed, {1, 0}: endUnknown, {1, 2}: endUnknown, {0, 0}: endUnknown, {2, 2}: endUnknown, {2, 0}: endUnknown, {0, 2}: endUnknown} {
 		t.Run(fmt.Sprintf("2つが消せず、理由の行が %d と %d なら %d", reasons[0], reasons[1], want), func(t *testing.T) {
 			t.Parallel()
 
 			assert.Equal(t, want, end(failedTwo(reasons[0], reasons[1])))
+		})
+	}
+}
+
+func Test_nukeOutput_end_failedOrder(t *testing.T) {
+	t.Parallel()
+
+	marker := logLine("error", msgFailedMarker, nil)
+	roleRow := stateItem("IAMRole", globalRegion, role, "failed")
+	aliasRow := stateItem("KMSAlias", region, aliasName, "failed")
+	x, y := logLine("error", "x", nil), logLine("error", "y", nil)
+	fatal := logLine("fatal", "failed", nil)
+
+	end := func(tail ...string) int {
+		text := strings.Replace(failedTwo(1, 1), strings.Join([]string{marker, roleRow, x, aliasRow, y, fatal}, "\n"), strings.Join(tail, "\n"), 1)
+		out := parseRemove(text)
+
+		return out.end(out.removal(validSet()))
+	}
+
+	t.Run("失敗の印の後に資源と理由の組が交互に並び、最後に fatal なら endFailed", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, endFailed, end(marker, roleRow, x, aliasRow, y, fatal))
+	})
+
+	for name, tail := range map[string][]string{
+		"資源の行が2つ続き、理由の行が2つ続く": {marker, roleRow, aliasRow, x, y, fatal},
+		"理由の行が資源の行の前":         {marker, x, roleRow, aliasRow, y, fatal},
+		"fatal が最後の組の前":       {marker, roleRow, x, fatal, aliasRow, y},
+		"fatal の後に理由の行":       {marker, roleRow, x, aliasRow, fatal, y},
+		"同じ資源の組が2つ":           {marker, roleRow, x, roleRow, y, fatal},
+		"組の外の理由の行が余分":         {marker, roleRow, x, y, aliasRow, y, fatal},
+	} {
+		t.Run(name+"なら endUnknown", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, endUnknown, end(tail...))
 		})
 	}
 }
@@ -319,11 +357,18 @@ func Test_job_judgeRemoval(t *testing.T) {
 	t.Run("列挙に消すものが無く終了 0 なら nil", func(t *testing.T) {
 		t.Parallel()
 
-		out, ng, err := judgeSet(t, removeRun(residentScan(), nil, nil), noBuckets(), 0)
+		out, ng, err := judgeSet(t, removeRun(residentScan(), nil, nil), emptySet(), 0)
 		require.NoError(t, err)
 		assert.False(t, ng)
 		assert.Contains(t, out, "✅ 削除の起動の列挙に、消す余剰が残っていなかった")
-		assert.Contains(t, out, "⚠️ iam-role: 余剰のうち、削除の起動の列挙で消すとされなかったもの")
+	})
+
+	t.Run("列挙に消すものが無く終了 0 でも、dry-run の集合に在った余剰が列挙に現れなければ errNukeOutput", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := judgeSet(t, removeRun(residentScan(), nil, nil), noBuckets(), 0)
+		require.ErrorIs(t, err, errNukeOutput)
+		assert.Contains(t, out, "❌ iam-role: 余剰のうち、削除の起動の列挙に現れなかったものが在る（消えたのか、列挙から黙って落ちたのか区別できない）\n診断: kind=residue; resource=iam-role; count=1\n")
 	})
 
 	t.Run("列挙に消すものが無く終了 0 でも、余剰に Bucket が在れば S3 の0件を列挙の退化と読み errNukeOutput", func(t *testing.T) {

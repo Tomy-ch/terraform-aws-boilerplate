@@ -132,6 +132,7 @@ func Test_classify(t *testing.T) {
 			Aliases:     []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfoutput", Target: otherKey}, {Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}},
 			Keys:        []string{otherKey},
 			Undeletable: map[string]int{"s3-bucket": 1, "iam-role": 1, "kms-key": 3, "kms-alias": 1},
+			Tags:        declTags(),
 		}, got)
 		assert.ElementsMatch(t, []held{
 			{Resource: "s3-bucket", ID: "itsb-hand-made", Reason: heldNameForm},

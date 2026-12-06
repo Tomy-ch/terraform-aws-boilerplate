@@ -22,7 +22,7 @@ const (
 type removal struct {
 	removed map[string]int // 消えた識別子の数
 	failed  map[string]int // 消せなかった識別子の数
-	gone    map[string]int // 余剰のうち、削除の起動の列挙で消すとされなかった識別子の数（dry-run の後に消えた）
+	gone    map[string]int // 余剰のうち、削除の起動の列挙で消すとされなかった識別子の数（消えたか、列挙から黙って落ちた）
 	outside map[string]int // 余剰の外の識別子を消すとした行か、削除の段の行の数
 	stalled map[string]int // 列挙で消すとされたが、消えも失敗もしないまま終わった識別子の数
 }
@@ -78,7 +78,8 @@ func (o nukeOutput) removal(s leftover.Set) removal {
 }
 
 // end は、削除の mode の出力の終わりの形を返します。行の数と件数の欄が、どれか1つの形にちょうど当たらなければ
-// endUnknown を返す。成功と失敗の形は、最後の Removal requested の行（打ち切る前の最後の周の数）が、待つ資源が0で、
+// endUnknown を返す。失敗の形は、失敗の印の後が「失敗した資源の行・その理由の行」の組の並びと、最後の fatal の1行で
+// あることを求める（readTail）。成功と失敗の形は、最後の Removal requested の行（打ち切る前の最後の周の数）が、待つ資源が0で、
 // 失敗・消えた・残した数が終わりの形の数と同じことも求める。
 func (o nukeOutput) end(r removal) int {
 	switch {
@@ -93,7 +94,7 @@ func (o nukeOutput) end(r removal) int {
 			o.lastRound(0, *c.Finished) {
 			return endDone
 		}
-	case len(o.completes) == 0 && o.markers == 1 && o.fatal == 1:
+	case len(o.completes) == 0 && o.markers == 1 && o.fatal == 1 && !o.tailBroken:
 		if failed := total(r.failed); failed > 0 && o.tail == failed && len(o.reasons) == failed && o.lastRound(failed, total(r.removed)) {
 			return endFailed
 		}
@@ -111,7 +112,8 @@ func (o nukeOutput) lastRound(failed, finished int) bool {
 }
 
 // judgeRemoval は、削除の mode の aws-nuke の出力を判定し、型ごとの件数の行を出します。読めない出力（report が判定
-// できないとしたもの）、余剰の外の識別子を消そうとした行、終わりの形が成功（すべて消えた・列挙に消すものが無かった。
+// できないとしたもの）、余剰の外の識別子を消そうとした行、dry-run の集合に在って削除の起動の列挙に現れない余剰（消えた
+// ことと区別できない）、終わりの形が成功（すべて消えた・列挙に消すものが無かった。
 // 終了 0）とも失敗（消せないものが残った。終了 1）とも読めないものは errNukeOutput にする。失敗の形は NG（1）で、
 // 消せなかった数と理由の診断の欄を出す —— 消せなかった資源を緑にしない。
 func (j *job) judgeRemoval(out nukeOutput, s leftover.Set, code int) error {
@@ -126,7 +128,9 @@ func (j *job) judgeRemoval(out nukeOutput, s leftover.Set, code int) error {
 		j.r.ok(t.resource+": 消した", fields(r.removed[t.name])...)
 
 		if n := r.gone[t.name]; n > 0 {
-			j.r.note(t.resource+": 余剰のうち、削除の起動の列挙で消すとされなかったもの（dry-run の後に消えた）", fields(n)...)
+			j.r.fail(t.resource+": 余剰のうち、削除の起動の列挙に現れなかったものが在る（消えたのか、列挙から黙って落ちたのか区別できない）", fields(n)...)
+
+			undecided = true
 		}
 
 		if n := r.failed[t.name]; n > 0 {

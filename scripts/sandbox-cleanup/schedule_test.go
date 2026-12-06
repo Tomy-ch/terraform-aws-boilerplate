@@ -37,6 +37,22 @@ func scheduleOut(id, state string, window int, deletion time.Time) result {
 	return result{out: string(raw)}
 }
 
+// tagsOut は、kms list-resource-tags の応答。pairs は key と値の組。
+func tagsOut(pairs ...[2]string) result {
+	items := make([]map[string]string, 0, len(pairs))
+	for _, p := range pairs {
+		items = append(items, map[string]string{"TagKey": p[0], "TagValue": p[1]})
+	}
+
+	raw, _ := json.Marshal(map[string]any{"Tags": items, "Truncated": false})
+
+	return result{out: string(raw)}
+}
+
+func ownTags() result {
+	return tagsOut([2]string{"tabp:run", "itsb1a2b3c4c1"}, [2]string{"tabp:usecase", "state-backend"}, [2]string{"Name", "x"})
+}
+
 func due() time.Time { return now.Add(pendingWindowDays * 24 * time.Hour) }
 
 // scheduleResponses は、鍵 ids がどれも Enabled で、予約が30日後の予定日を返す応答。
@@ -44,6 +60,7 @@ func scheduleResponses(ids ...string) map[string]result {
 	r := map[string]result{}
 	for _, id := range ids {
 		r["kms describe-key "+id] = describeKeyOut(id, sandbox, "CUSTOMER", "Enabled", false, time.Time{})
+		r["kms list-resource-tags "+id] = ownTags()
 		r["kms schedule-key-deletion "+id] = scheduleOut(id, "PendingDeletion", pendingWindowDays, due())
 	}
 
@@ -95,8 +112,10 @@ func Test_job_scheduleKeys(t *testing.T) {
 			assert.Equal(t, "0", readResult(t, work, "schedule-keys"))
 			assert.Equal(t, []string{
 				"kms describe-key --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
+				"kms list-resource-tags --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
 				"kms schedule-key-deletion --key-id " + keyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
 				"kms describe-key --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
+				"kms list-resource-tags --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
 				"kms schedule-key-deletion --key-id " + otherKeyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
 			}, fa.calls)
 			assert.Contains(t, out, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
@@ -211,6 +230,42 @@ func Test_job_scheduleKeys(t *testing.T) {
 		assert.Contains(t, out, "⚠️ 既に削除待ちの鍵は予約し直さない\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
 	})
 
+	tagCases := map[string]result{
+		"run の tag が合わない":     tagsOut([2]string{"tabp:run", "tabp"}, [2]string{"tabp:usecase", "state-backend"}),
+		"usecase の tag が合わない": tagsOut([2]string{"tabp:run", "itsb1a2b3c4c1"}, [2]string{"tabp:usecase", "finops"}),
+		"tag のページの続きが在る":      {out: `{"Tags":[],"Truncated":true}`},
+		"tag を読む要求が拒まれた":      {err: &awsError{call: "kms list-resource-tags"}},
+	}
+
+	for name, bad := range tagCases {
+		t.Run(name+"鍵は予約せず、残りの鍵は予約して2", func(t *testing.T) {
+			t.Parallel()
+
+			r := scheduleResponses(keyID, otherKeyID)
+			r["kms list-resource-tags "+keyID] = bad
+
+			code, out, fa, work := scheduleCase(t, twoKeys(), "0", r, nil)
+			assert.Equal(t, 2, code, out)
+			assert.Equal(t, "2", readResult(t, work, "schedule-keys"))
+			assert.NotContains(t, strings.Join(fa.calls, "\n"), "schedule-key-deletion --key-id "+keyID)
+			assert.Contains(t, strings.Join(fa.calls, "\n"), "schedule-key-deletion --key-id "+otherKeyID)
+			assert.NotContains(t, out, "itsb1a2b3c4c1")
+			assert.NotContains(t, out, "finops")
+		})
+	}
+
+	t.Run("既に削除待ちの鍵と予約してよくない鍵は tag を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		r := map[string]result{
+			"kms describe-key " + keyID:      describeKeyOut(keyID, sandbox, "CUSTOMER", "PendingDeletion", false, due()),
+			"kms describe-key " + otherKeyID: describeKeyOut(otherKeyID, sandbox, "CUSTOMER", "Enabled", true, time.Time{}),
+		}
+
+		_, _, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.NotContains(t, strings.Join(fa.calls, "\n"), "list-resource-tags")
+	})
+
 	t.Run("読めない応答の鍵があれば2", func(t *testing.T) {
 		t.Parallel()
 
@@ -276,7 +331,7 @@ func Test_job_scheduleKey(t *testing.T) {
 		responses := scheduleResponses(keyID)
 		responses["kms describe-key "+keyID] = r
 		j, buf, fa := scheduleJob(t, responses)
-		got, err := j.scheduleKey(validGuard(), keyID)
+		got, err := j.scheduleKey(validGuard(), setTags(), keyID)
 		assertPublic(t, buf.String())
 
 		return got, j.r.ng, fa, err
@@ -290,7 +345,7 @@ func Test_job_scheduleKey(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, keyScheduled, got)
 			assert.False(t, ng)
-			assert.Len(t, fa.calls, 2)
+			assert.Len(t, fa.calls, 3, "describe-key・list-resource-tags・schedule-key-deletion")
 		})
 	}
 
@@ -332,6 +387,68 @@ func Test_job_scheduleKey(t *testing.T) {
 		_, _, fa, err := outcome(t, result{out: `{}`})
 		require.ErrorIs(t, err, errResponse)
 		assert.Len(t, fa.calls, 1)
+	})
+}
+
+func Test_job_keyTagsMatch(t *testing.T) {
+	t.Parallel()
+
+	match := func(t *testing.T, r result) error {
+		t.Helper()
+
+		j, _, _ := scheduleJob(t, map[string]result{"kms list-resource-tags " + keyID: r})
+
+		return j.keyTagsMatch(setTags(), keyID)
+	}
+
+	run := [2]string{"tabp:run", "itsb1a2b3c4c1"}
+	usecase := [2]string{"tabp:usecase", "state-backend"}
+
+	t.Run("run の tag の値が run の形で、usecase の tag の値が宣言の usecase なら通る", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, match(t, ownTags()))
+		require.NoError(t, match(t, tagsOut(run, usecase)))
+	})
+
+	for name, r := range map[string]result{
+		"run の tag の値が複製の形でない":        tagsOut([2]string{"tabp:run", "tabp"}, usecase),
+		"run の tag の値が長さの上限を1超える":     tagsOut([2]string{"tabp:run", "itsb0123456789abc"}, usecase),
+		"run の tag が無い":               tagsOut(usecase),
+		"usecase の tag の値が別の usecase": tagsOut(run, [2]string{"tabp:usecase", "finops"}),
+		"usecase の tag の値が空":          tagsOut(run, [2]string{"tabp:usecase", ""}),
+		"usecase の tag が無い":           tagsOut(run),
+		"tag が1つも無い":                  tagsOut(),
+	} {
+		t.Run(name+"なら errKeyTags", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, match(t, r), errKeyTags)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"Tags の欄が無い":       `{"Truncated":false}`,
+		"Tags が null":      `{"Tags":null}`,
+		"ページの続きが在る":        `{"Tags":[{"TagKey":"tabp:run","TagValue":"itsb1a2b3c4c1"},{"TagKey":"tabp:usecase","TagValue":"state-backend"}],"Truncated":true}`,
+		"NextMarker が在る":   `{"Tags":[{"TagKey":"tabp:run","TagValue":"itsb1a2b3c4c1"},{"TagKey":"tabp:usecase","TagValue":"state-backend"}],"NextMarker":"m"}`,
+		"key の欠けた tag":     `{"Tags":[{"TagValue":"itsb1a2b3c4c1"},{"TagKey":"tabp:usecase","TagValue":"state-backend"}]}`,
+		"値の欠けた tag":        `{"Tags":[{"TagKey":"tabp:run"},{"TagKey":"tabp:usecase","TagValue":"state-backend"}]}`,
+		"同じ key の tag が2つ": `{"Tags":[{"TagKey":"tabp:run","TagValue":"itsb1a2b3c4c1"},{"TagKey":"tabp:run","TagValue":"itsb1a2b3c4c2"},{"TagKey":"tabp:usecase","TagValue":"state-backend"}]}`,
+		"JSON でない":         `x`,
+	} {
+		t.Run(name+"なら errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, match(t, result{out: body}), errResponse)
+		})
+	}
+
+	t.Run("要求の失敗（拒否）を返す", func(t *testing.T) {
+		t.Parallel()
+
+		fields, _ := publicdiag.CLI("\nAn error occurred (AccessDeniedException) when calling the ListResourceTags operation: x\n")
+		require.ErrorIs(t, match(t, result{err: &awsError{call: "kms list-resource-tags", fields: fields}}), errAWS)
 	})
 }
 

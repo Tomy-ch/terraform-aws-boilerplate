@@ -197,12 +197,16 @@ func validSet() leftover.Set {
 	return leftover.Set{
 		GeneratedAt: now.Add(-time.Minute),
 		Region:      region, Buckets: []string{bucket, bucket2}, Roles: []string{role},
-		Aliases: []leftover.Alias{{Name: aliasName, Target: keyID}}, Keys: []string{keyID}, Undeletable: map[string]int{},
+		Aliases: []leftover.Alias{{Name: aliasName, Target: keyID}}, Keys: []string{keyID}, Undeletable: map[string]int{}, Tags: setTags(),
 	}
 }
 
+func setTags() leftover.Tags {
+	return leftover.Tags{RunKey: "tabp:run", RunPrefix: "itsb", RunMaxLength: 16, UsecaseKey: "tabp:usecase", Usecase: "state-backend"}
+}
+
 func emptySet() leftover.Set {
-	return leftover.Set{GeneratedAt: now.Add(-time.Minute), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}}
+	return leftover.Set{GeneratedAt: now.Add(-time.Minute), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}, Tags: setTags()}
 }
 
 // setDigest は、照合が s を書いた作業ファイルのバイト列の SHA-256（16進）。

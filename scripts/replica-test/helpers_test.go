@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +51,10 @@ var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase",
 "present":{"s3-bucket":3,"kms-key":2,"kms-alias":2},
 "residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`
+
+func declTags() leftover.Tags {
+	return leftover.Tags{RunKey: "tabp:run", RunPrefix: "itsb", RunMaxLength: 16, UsecaseKey: "tabp:usecase", Usecase: "state-backend"}
+}
 
 func testDecl(t *testing.T) declaration {
 	t.Helper()

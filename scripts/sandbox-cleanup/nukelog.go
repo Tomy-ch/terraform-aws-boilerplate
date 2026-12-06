@@ -126,8 +126,12 @@ type nukeOutput struct {
 	completes []nukeLine                   // Nuke complete の行
 	markers   int                          // msgFailedMarker の行の数
 	tail      int                          // msgFailedMarker の行の後の、失敗した資源の行の数
-	reasons   [][]publicdiag.Field         // msgFailedMarker の行の後の、失敗の理由の行の診断の欄
-	fatal     int                          // msgFatalFailed の fatal の行の数
+	awaiting  bool                         // msgFailedMarker の行の後で、失敗した資源の行を読み、その理由の行をまだ読んでいない
+	// tailBroken は、msgFailedMarker の行の後が、資源の行と理由の行の組の並びと最後の fatal の行の順序に当たらないこと。
+	tailBroken bool
+	tailSeen   map[[2]string]bool   // msgFailedMarker の行の後に読んだ、失敗した資源の型と識別子
+	reasons    [][]publicdiag.Field // msgFailedMarker の行の後の、失敗の理由の行の診断の欄
+	fatal      int                  // msgFatalFailed の fatal の行の数
 }
 
 func splitLines(raw []byte) []string {
@@ -238,7 +242,10 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 }
 
 // readTail は、msgFailedMarker の行の後の1行を読みます。失敗した資源の行、型を持たない error の行（失敗の理由。msg は
-// 理由の文そのもの）、msgFatalFailed の fatal の行のほかは false を返す。
+// 理由の文そのもの）、msgFatalFailed の fatal の行のほかは false を返す。libnuke v1.3.0 の handleFailure
+// （pkg/nuke/nuke.go）は、失敗の印の後に失敗した資源ごとに item.Print と、その理由の printLog.Error を続けて書き、
+// aws-nuke の main.go が最後に fatal の failed を書く。この順序（資源・理由の組の並び、最後に fatal）に当たらない行と、
+// 同じ資源の2つ目の行は tailBroken にする。
 func (o *nukeOutput) readTail(l nukeLine, region string) bool {
 	switch {
 	case l.Type != "" || l.State != "":
@@ -246,10 +253,21 @@ func (o *nukeOutput) readTail(l nukeLine, region string) bool {
 			return false
 		}
 
+		key := [2]string{l.Type, l.PropName}
+		if o.tailSeen == nil {
+			o.tailSeen = map[[2]string]bool{}
+		}
+
+		o.tailBroken = o.tailBroken || o.awaiting || o.fatal > 0 || o.tailSeen[key]
+		o.tailSeen[key] = true
+		o.awaiting = true
 		o.tail++
 	case l.Level == "error":
+		o.tailBroken = o.tailBroken || !o.awaiting || o.fatal > 0
+		o.awaiting = false
 		o.reasons = append(o.reasons, errorFields(l.Msg))
 	case l.Level == "fatal" && l.Msg == msgFatalFailed:
+		o.tailBroken = o.tailBroken || o.awaiting
 		o.fatal++
 	default:
 		return false

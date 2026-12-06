@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awstime"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -25,7 +26,10 @@ const (
 // schedulable は、予約してよい鍵の状態。ほかの状態（作成中・取り込み待ち・複製の削除待ちなど）の鍵は予約しない。
 var schedulable = []string{"Enabled", "Disabled"}
 
-var errSchedule = xerrors.New("❌ 鍵の削除の予約を判定できません")
+var (
+	errSchedule = xerrors.New("❌ 鍵の削除の予約を判定できません")
+	errKeyTags  = xerrors.New("❌ 鍵の tag が、照合が所有の根拠にした tag と合わない（予約しない）")
+)
 
 // scheduleKey の結果。
 const (
@@ -73,7 +77,7 @@ func (j *job) scheduleKeys() error {
 	undecided := 0
 
 	for _, id := range s.Keys {
-		outcome, err := j.scheduleKey(g, id)
+		outcome, err := j.scheduleKey(g, s.Tags, id)
 
 		var ae *awsError
 
@@ -106,10 +110,11 @@ func (j *job) scheduleKeys() error {
 	return nil
 }
 
-// scheduleKey は、鍵 id の状態を読み、予約してよければ予約して応答を確かめ、keyScheduled・keyPending・keyRefused の
-// どれかを返します。予約してよくない鍵（別のアカウント・顧客管理でない・multi-Region・予約できない状態）は NG の行を
-// 出して keyRefused にする。要求の失敗と読めない応答は error で返す。
-func (j *job) scheduleKey(g guardRecord, id string) (int, error) {
+// scheduleKey は、鍵 id の状態を読み、予約してよければ、予約の直前に鍵の tag を tags と照らしてから予約して応答を確かめ、
+// keyScheduled・keyPending・keyRefused のどれかを返します。予約してよくない鍵（別のアカウント・顧客管理でない・
+// multi-Region・予約できない状態）は NG の行を出して keyRefused にする。tag が合わない鍵は予約せず errKeyTags を、要求の
+// 失敗と読めない応答は error を返す。
+func (j *job) scheduleKey(g guardRecord, tags leftover.Tags, id string) (int, error) {
 	m, err := j.describeKey(id)
 	if err != nil {
 		return keyRefused, err
@@ -127,10 +132,64 @@ func (j *job) scheduleKey(g guardRecord, id string) (int, error) {
 	case !slices.Contains(schedulable, m.state):
 		j.r.fail("鍵が予約できる状態でない（予約しない）", keyFields(m.state, 1)...)
 	default:
+		if err := j.keyTagsMatch(tags, id); err != nil {
+			return keyRefused, err
+		}
+
 		return j.schedule(id)
 	}
 
 	return keyRefused, nil
+}
+
+// keyTagsMatch は、鍵 id の tag（kms list-resource-tags）を読み、tags の run の tag の値が run の形に当たり、usecase の
+// tag の値が tags の usecase と同じことを確かめます。どちらかの tag が無いか値が合わなければ errKeyTags を返す。Tags の
+// 欄が無い応答、key か値の欠けた要素、同じ key の重なり、ページの続き（Truncated か NextMarker）は errResponse に、
+// 要求の失敗はそのまま返す —— 読めない tag を合格にしない。
+func (j *job) keyTagsMatch(tags leftover.Tags, id string) error {
+	var body struct {
+		Tags *[]struct {
+			TagKey   *string `json:"TagKey"`
+			TagValue *string `json:"TagValue"`
+		} `json:"Tags"`
+		Truncated  bool   `json:"Truncated"`
+		NextMarker string `json:"NextMarker"`
+	}
+
+	if err := j.awsJSON(&body, "kms", "list-resource-tags", "--key-id", id); err != nil {
+		return err
+	}
+
+	switch {
+	case body.Tags == nil:
+		return xerrors.Wrap(errResponse, "kms list-resource-tags")
+	case body.Truncated || body.NextMarker != "":
+		return xerrors.Wrap(errResponse, "kms list-resource-tags: ページの続きが在る")
+	}
+
+	values := map[string]string{}
+
+	for _, t := range *body.Tags {
+		if t.TagKey == nil || t.TagValue == nil {
+			return xerrors.Wrap(errResponse, "kms list-resource-tags: key か値の欠けた tag")
+		}
+
+		if _, dup := values[*t.TagKey]; dup {
+			return xerrors.Wrap(errResponse, "kms list-resource-tags: 同じ key の tag が2つ")
+		}
+
+		values[*t.TagKey] = *t.TagValue
+	}
+
+	if run, ok := values[tags.RunKey]; !ok || !tags.RunMatches(run) {
+		return xerrors.Wrap(errKeyTags, "run の tag")
+	}
+
+	if usecase, ok := values[tags.UsecaseKey]; !ok || usecase != tags.Usecase {
+		return xerrors.Wrap(errKeyTags, "usecase の tag")
+	}
+
+	return nil
 }
 
 // describeKey は、鍵の アカウント・管理者・状態・multi-Region と、削除待ちなら予定日を読みます。欄が欠けるか形に

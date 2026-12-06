@@ -109,7 +109,10 @@ type held struct {
 func classify(d declaration, inv inventory, targets map[string]string, region string, now time.Time) (leftover.Set, []held) {
 	f := newForms(d, region)
 	undeletable := map[string]int{}
-	set := leftover.Set{GeneratedAt: now.UTC(), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: undeletable}
+	set := leftover.Set{
+		GeneratedAt: now.UTC(), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{},
+		Undeletable: undeletable, Tags: d.keyTags(),
+	}
 
 	var kept []held
 

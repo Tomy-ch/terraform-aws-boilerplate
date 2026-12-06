@@ -563,7 +563,7 @@ func Test_job_nuke(t *testing.T) {
 		assert.Contains(t, out, "✅ s3-bucket: 消した\n診断: kind=residue; resource=s3-bucket; count=2\n")
 	})
 
-	t.Run("削除の mode は、dry-run の後に消えた余剰を ⚠️ で数え、残りを消せば0", func(t *testing.T) {
+	t.Run("削除の mode は、dry-run の集合の Bucket が削除の列挙から落ちれば、残りが消えて終わりの形が整っても2", func(t *testing.T) {
 		t.Parallel()
 
 		scan := append(residentScan(), removals()[1:]...)
@@ -574,9 +574,12 @@ func Test_job_nuke(t *testing.T) {
 			requestedLine(0, 0, 3),
 		}
 
-		code, out, _, _ := removeCase(t, validSet(), nukeResult{stdout: []byte(removeRun(scan, phase, []string{completeLine(0, residentCount(), 3)}))}, nil)
-		assert.Equal(t, 0, code, out)
-		assert.Contains(t, out, "⚠️ s3-bucket: 余剰のうち、削除の起動の列挙で消すとされなかったもの（dry-run の後に消えた）\n診断: kind=residue; resource=s3-bucket; count=1\n")
+		code, out, _, work := removeCase(t, validSet(), nukeResult{stdout: []byte(removeRun(scan, phase, []string{completeLine(0, residentCount(), 3)}))}, nil)
+		assert.Equal(t, 2, code, out)
+		assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+		assert.Contains(t, out, "✅ s3-bucket: 消した\n診断: kind=residue; resource=s3-bucket; count=1\n")
+		assert.Contains(t, out, "❌ s3-bucket: 余剰のうち、削除の起動の列挙に現れなかったものが在る（消えたのか、列挙から黙って落ちたのか区別できない）\n診断: kind=residue; resource=s3-bucket; count=1\n")
+		assert.NotContains(t, out, "削除の終わりの形が", "終わりの形は整っている")
 	})
 
 	t.Run("削除の mode は、aws-nuke を起動できなければ2", func(t *testing.T) {

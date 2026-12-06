@@ -484,8 +484,10 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 - **消す対象は照合の余剰だけである。** aws-nuke の対象の型は S3 の Bucket・IAM の role・KMS の alias で、識別子の完全一致で
   限る。照合の外のもの（常駐の構成物、宣言の接頭辞を持たない資源、期待残存の鍵）は対象にしない。KMS の鍵は aws-nuke の
   対象に入れず、`schedule-keys` が鍵ごとに状態・管理者・multi-Region を読み直し、顧客管理の単一リージョンの Enabled か
-  Disabled の鍵だけを予約する。既に削除待ちの鍵は予約し直さない。鍵の tag は読み直さず、照合の分類と掃除の role の IAM の
-  tag の条件に任せる
+  Disabled の鍵だけを予約する。既に削除待ちの鍵は予約し直さない。予約の直前に鍵の tag を読み直し、run の tag の値が複製の
+  run の形で、usecase の tag の値が期待残存の宣言の usecase であることを確かめる。照らす値は、照合が宣言から写して作業
+  ファイルに書き、`guard` が SHA-256 で結んだものである。合わない鍵、tag を読めない鍵、ページの続きが在る鍵は予約せず、
+  `schedule-keys` を 2 にする
 - **削除は、同じ入力で集合の一致を確かめた dry-run の後にだけ起動する。** `nuke -mode remove` は、`guard` と dry-run の
   結果が 0 で、確認の記録と余剰から組み直した設定が dry-run の設定のファイルとバイト列で同じときだけ aws-nuke を起動し、
   Bucket・role・alias の余剰が0件なら起動しない。削除の flag を組むのはこの mode だけである。`make oidc-job-lint` はどの
@@ -496,7 +498,11 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   残った形（失敗の行と fatal の `failed` と終了 1）は 1 にし、型ごとの消した数と消せなかった数と、理由の error の code
   だけを出す。知らない行・終わりの形の崩れ・余剰の外の識別子を消そうとした行は 2 にする。aws-nuke（v3.69.1）の削除の
   mode の行の形と終了コードは、固定した版の source から写した。終わりの形は、最後の `Removal requested` の行（最後の周の
-  数）が、待つ資源0で、失敗・消えた・残した数が終わりの形の数と同じことも求める
+  数）が、待つ資源0で、失敗・消えた・残した数が終わりの形の数と同じことも求める。失敗の形は、失敗の印の後が「失敗した
+  資源の行・その理由の行」の組の並びと、最後の fatal の1行であることを順序で読む（libnuke v1.3.0 の `handleFailure`）
+- **dry-run の集合に在って削除の起動の列挙に現れない余剰は 2 にする。** aws-nuke の S3Bucket の列挙は
+  `GetBucketTagging` に失敗した Bucket を log を出さずに一覧から落とすので、dry-run の後に消えたのか、列挙から落ちたのか
+  区別できない。`schedule-keys` はその run では鍵を予約しない
 - **削除の待ちは周の数で打ち切る。** `nuke -mode remove` は aws-nuke に `--max-wait-retries 36 --run-sleep-delay 5s` を
   渡す。消えるのを待つ周が 36 を超えると aws-nuke は fatal で止まり、掃除の driver は 2 にする。待ちの眠りの上限は3分で、
   job の timeout（30分）の内に `schedule-keys`・削除の後の照合・`verdict` まで走る。S3 の Bucket を空にする処理（Remove の
@@ -535,14 +541,19 @@ alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-r
 列挙と分類がすべて通ったときだけ書く。multi-Region の鍵は、掃除の driver が予約しないので、状態を問わず消さない余剰に
 数える。
 
-止め方: 掃除の job だけを止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が
-資格情報の前に落とす）か、environment を消す（role の信頼条件が environment の名前で job を限るので assume が拒まれる）。
-workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。どれも、走っている job の削除と発行済みの
-session は止めない。走っている掃除の job は、`gh run cancel` では止まらないことがある —— job の `if:` が `always()` を
-含むので、GitHub は cancel の時点で走っている job の条件を評価し直して真と読み、止めない。止めるには force-cancel
-（`gh api -X POST repos/<owner>/<repo>/actions/runs/<run の ID>/force-cancel`）を使う。止めても、aws-nuke と aws が既に
-送って受け付けられた削除と鍵の削除の予約は戻らない（予約の取り消しは下の「保証しないこと」）。残りは次の run の掃除が
-照合からやり直す。
+止め方: environment `sandbox-cleanup` は保護設定ごと維持し、消さない。消した environment は同じ名前で作り直されることがあり、
+そのとき保護設定を失ったまま OIDC の token の `sub` が同じになり、role の信頼条件を満たせてしまう。
+
+- **通常の停止。** workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。掃除の job だけを
+  止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が資格情報の前に
+  落とす）。どちらも、走っている job と発行済みの session は止めない
+- **進行中の job。** 走っている掃除の job は、`gh run cancel` では止まらないことがある —— job の `if:` が `always()` を
+  含むので、GitHub は cancel の時点で走っている job の条件を評価し直して真と読み、止めない。止めるには force-cancel
+  （`gh api -X POST repos/<owner>/<repo>/actions/runs/<run の ID>/force-cancel`）を使う。止めても、aws-nuke と aws が
+  既に送って受け付けられた削除と鍵の削除の予約は戻らない（予約の取り消しは下の「保証しないこと」）。残りは次の run の
+  掃除が照合からやり直す
+- **role の引き受けそのものを止める（break-glass）。** 新しい role の引き受けを止めるには、人が identity root の IAM の
+  掃除の role の信頼条件を変える。workflow と environment の設定は引き受けの前の段で止めるだけで、role の信頼は止めない
 
 保証しないこと:
 
