@@ -99,6 +99,8 @@ named_principal(a, _) if regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[^*?]+
 
 # path の無い IAM user は、宣言した Sid の文でだけ受ける（organization-baseline/ADR-0102 決定3 の段4 の実行者）。
 named_principal(a, s) if {
+	# in は object の値も照合するので、配列に限る。
+	is_array(named_user_sids)
 	object.get(s, "Sid", null) in named_user_sids
 	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:user/[A-Za-z0-9+=,.@_-]+$`, a)
 }

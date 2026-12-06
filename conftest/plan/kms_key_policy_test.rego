@@ -1514,6 +1514,9 @@ test_violation_named_user_sid_declaration_malformed if {
 		[{"op": "remove", "path": "/kms_key_policy/named_user_statement_sids"}],
 		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": []}],
 		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": "BootstrapExecutorKeyAdministration"}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": {"sid": "BootstrapExecutorKeyAdministration"}}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": 1}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": null}],
 	] {
 		found := {substring(m, 0, 13) | some m in p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(named, array.concat(good_named, [bootstrap]))]) with data.policy_plan as json.patch(data.policy_plan, patch)}
 		found == {"[PLAN-KMS-04]"}
