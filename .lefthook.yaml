@@ -50,6 +50,9 @@ pre-commit:
     skill-lint:
       glob:
         - ".claude/skills/**/*.md"
+        - ".claude/agents/*.md"
+        - ".codex/skills/**"
+        - ".codex/agents/*.toml"
         - "Makefile"
         - ".makefiles/**/*.mk"
       run: make skill-lint

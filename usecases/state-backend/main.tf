@@ -1,3 +1,6 @@
+data "aws_region" "current" {}
+data "aws_partition" "current" {}
+
 locals {
   state_name         = "${var.project}-${var.env}-tfstate"
   identity_state_key = "identity/terraform.tfstate"
@@ -39,27 +42,33 @@ module "kms" {
 
   name = local.state_name
   users = {
-    # 割当は state-backend/ADR-0201 決定9。出力の Bucket の object は Bucket Policy の書き手と同じ宣言から組む。
+    # 割当は state-backend/ADR-0201 決定9。出力の2つの Bucket の object は出力の鍵が持つ（決定10）。
     roles = concat([
       { arn = var.ci_role_arns.plan, via = "s3", access = "read", objects = [for k in [local.identity_state_key, local.workload_state_key] : "${module.s3.bucket_arn}/${k}"] },
-      { arn = var.ci_role_arns.plan, via = "s3", access = "read-write", object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.plan] },
-      {
-        arn             = var.ci_role_arns.apply_identity
-        via             = "s3"
-        access          = "read-write"
-        objects         = [for k in local.identity_keys : "${module.s3.bucket_arn}/${k}"]
-        object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.apply_identity]
-      },
+      { arn = var.ci_role_arns.apply_identity, via = "s3", access = "read-write", objects = [for k in local.identity_keys : "${module.s3.bucket_arn}/${k}"] },
       { arn = var.ci_role_arns.unlock_identity, via = "s3", access = "read", objects = ["${module.s3.bucket_arn}/${local.identity_lock_key}"] },
-      {
-        arn             = var.ci_role_arns.apply
-        via             = "s3"
-        access          = "read-write"
-        objects         = [for k in local.workload_keys : "${module.s3.bucket_arn}/${k}"]
-        object_prefixes = module.apply_output.writer_object_prefixes[var.ci_role_arns.apply]
-      },
+      { arn = var.ci_role_arns.apply, via = "s3", access = "read-write", objects = [for k in local.workload_keys : "${module.s3.bucket_arn}/${k}"] },
       { arn = var.ci_role_arns.unlock, via = "s3", access = "read", objects = ["${module.s3.bucket_arn}/${local.workload_lock_key}"] },
     ], local.break_glass_key_users)
+  }
+}
+
+# plan と apply の出力の2つの Bucket の鍵。割当は state-backend/ADR-0201 決定10。
+module "output_kms" {
+  source = "../../modules/kms"
+
+  name = "${var.project}-${var.env}-tfoutput"
+  users = {
+    roles = [
+      { arn = var.ci_role_arns.plan, via = "s3", access = "read-write", object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.plan] },
+      { arn = var.ci_role_arns.apply_identity, via = "s3", access = "read-write", object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.apply_identity] },
+      { arn = var.ci_role_arns.apply, via = "s3", access = "read-write", object_prefixes = module.apply_output.writer_object_prefixes[var.ci_role_arns.apply] },
+    ]
+    permission_sets = [{
+      name                   = var.output_reader_permission_set_name
+      identity_center_region = data.aws_region.current.region
+      object_prefixes        = [for b in [module.plan_output.bucket_name, module.apply_output.bucket_name] : "arn:${data.aws_partition.current.partition}:s3:::${b}/"]
+    }]
   }
 }
 
@@ -68,7 +77,7 @@ module "plan_output" {
 
   name           = "${var.project}-${var.env}-tfplan"
   retention_days = var.plan_output_retention_days
-  kms_key_arn    = module.kms.key_arn
+  kms_key_arn    = module.output_kms.key_arn
   # 接頭辞の割当は deployment-identity/ADR-0201 決定8・10。
   writers = [
     { role_arn = var.ci_role_arns.plan, key_prefix = "pr/" },
@@ -82,6 +91,6 @@ module "apply_output" {
 
   name           = "${var.project}-${var.env}-tfapply"
   retention_days = var.plan_output_retention_days
-  kms_key_arn    = module.kms.key_arn
+  kms_key_arn    = module.output_kms.key_arn
   writers        = [{ role_arn = var.ci_role_arns.apply, key_prefix = "" }]
 }

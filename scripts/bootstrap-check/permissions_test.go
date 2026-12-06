@@ -52,14 +52,12 @@ var (
 		"plan *: 1 件が allowed",
 		"apply *: 1 件が allowed",
 		"apply-identity *: 1 件が implicitDeny",
-		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が allowed",
-		"apply-identity * [kms:KeySpec=RSA_2048; kms:KeyUsage=SIGN_VERIFY; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
-		"apply-identity $other [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 4 件が allowed",
-		"apply-identity $sk [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false]: 1 件が allowed",
-		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput: 1 件が allowed",
+		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput: 1 件が implicitDeny",
 		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-x: 1 件が implicitDeny",
-		"apply-identity $sk: 7 件が implicitDeny",
+		"apply-identity $sk: 8 件が implicitDeny",
 		"apply-identity $other: 2 件が implicitDeny",
+		"apply-identity $other [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 4 件が implicitDeny",
 		"plan $sk: 3 件が implicitDeny",
 		"plan $other: 1 件が implicitDeny",
 		"apply $sk: 2 件が implicitDeny",
@@ -327,7 +325,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 159
+	permissionsBase      = 157
 	identityCenterGated  = 21
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 31
@@ -438,13 +436,11 @@ var permRowActions = []string{
 	"kms:ListAliases",
 	"kms:CreateKey",
 	"kms:CreateKey ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
-	"kms:CreateKey ; kms:KeySpec = RSA_2048 (string) ; kms:KeyUsage = SIGN_VERIFY (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
-	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
-	"kms:CreateAlias ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean)",
 	"kms:CreateAlias",
 	"kms:CreateAlias",
-	"kms:ScheduleKeyDeletion kms:DisableKey kms:DisableKeyRotation kms:EnableKey kms:UpdateKeyDescription kms:TagResource kms:Decrypt",
+	"kms:CreateAlias kms:ScheduleKeyDeletion kms:DisableKey kms:DisableKeyRotation kms:EnableKey kms:UpdateKeyDescription kms:TagResource kms:Decrypt",
 	"kms:DescribeKey kms:PutKeyPolicy",
+	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 	"kms:PutKeyPolicy kms:Decrypt kms:GenerateDataKey",
 	"kms:DescribeKey",
 	"kms:Decrypt kms:GenerateDataKey",
@@ -2041,8 +2037,8 @@ func Test_permissionsSteps(t *testing.T) {
 		require.GreaterOrEqual(t, i, 0)
 		assert.Equal(t, "NG  state の鍵の ARN（alias/tabp-admin-tfstate）を読めない（呼び出しが失敗: NotFoundException）", lines[i+1])
 		assert.Equal(t, "NG  apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/unknown: 6 件が allowed（state の鍵の ARN を読めない）", lines[i+2])
-		// 鍵を読めない NG 1 と、鍵を使う行（鍵の区分 7、unlock-identity と unlock の各 1）。
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG 10 件", lines[len(lines)-1])
+		// 鍵を読めない NG 1 と、鍵を使う行（鍵の区分 6、unlock-identity と unlock の各 1）。
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+1)+" 件のうち NG 9 件", lines[len(lines)-1])
 
 		for _, c := range f.calls {
 			assert.NotContains(t, c, "key/unknown")

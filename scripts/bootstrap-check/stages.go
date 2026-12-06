@@ -23,9 +23,9 @@ var (
 	retentionDaysValue = regexp.MustCompile(`^[ \t]*([0-9]+)[ \t]*(?:(?:#|//).*)?\r?$`)
 )
 
-// stateKeyARN は、state の鍵の ARN。読めなければ理由を返す。
-func stateKeyARN(q *query, n names) (string, string, error) {
-	v, reason, err := q.object("kms", "describe-key", "--key-id", n.keyAlias)
+// keyARN は、alias の鍵の ARN。読めなければ理由を返す。
+func keyARN(q *query, alias string) (string, string, error) {
+	v, reason, err := q.object("kms", "describe-key", "--key-id", alias)
 	if err != nil || reason != "" {
 		return "", reason, err
 	}
@@ -38,12 +38,13 @@ func stateKeyARN(q *query, n names) (string, string, error) {
 	return arn, "", nil
 }
 
-// expectWithKey は、state の鍵の ARN と aws の応答が pred を満たせば ok とする確認。
-func expectWithKey(desc string, n names, pred func(v map[string]any, key string) bool, args ...string) check {
+// expectWithKey は、alias の鍵の ARN と aws の応答が pred を満たせば ok とする確認。label は、ARN を読めないときの
+// 理由に添える鍵の呼び名。
+func expectWithKey(desc, label, alias string, pred func(v map[string]any, key string) bool, args ...string) check {
 	return check{desc: desc, eval: func(q *query) (verdict, error) {
-		key, reason, err := stateKeyARN(q, n)
+		key, reason, err := keyARN(q, alias)
 		if err != nil || reason != "" {
-			return verdict{reason: "state の鍵の ARN を読めない: " + reason}, err
+			return verdict{reason: label + "の ARN を読めない: " + reason}, err
 		}
 
 		v, reason, err := q.object(args...)
@@ -87,13 +88,17 @@ func kmsEncryption(v map[string]any, key string) bool {
 	return ok && m && anyString(rule, isSSEC)
 }
 
+// kmsEncryptionSteps は、state Bucket を state の鍵で、plan と apply の出力の Bucket を出力の鍵で確かめる確認。
 func kmsEncryptionSteps(n names) []step {
-	buckets := []string{n.bucket, n.planBucket, n.applyBucket}
-	steps := make([]step, 0, len(buckets))
+	const tail = "の SSE-KMS（Bucket Key なし、SSE-C を拒否）"
 
-	for _, b := range buckets {
-		steps = append(steps, checkStep(expectWithKey(b+" の既定の暗号化が state の鍵の SSE-KMS（Bucket Key なし、SSE-C を拒否）",
-			n, kmsEncryption, n.s3("get-bucket-encryption", b)...)))
+	steps := make([]step, 0, 3)
+	steps = append(steps, checkStep(expectWithKey(n.bucket+" の既定の暗号化が state の鍵"+tail, "state の鍵", n.keyAlias,
+		kmsEncryption, n.s3("get-bucket-encryption", n.bucket)...)))
+
+	for _, b := range []string{n.planBucket, n.applyBucket} {
+		steps = append(steps, checkStep(expectWithKey(b+" の既定の暗号化が出力の鍵"+tail, "出力の鍵", n.outputKeyAlias,
+			kmsEncryption, n.s3("get-bucket-encryption", b)...)))
 	}
 
 	return steps
@@ -342,17 +347,17 @@ func lifecycleRule(v map[string]any, days int) bool {
 	return ok && m
 }
 
-// keyPolicy は、state の鍵の Key Policy が8文で、アカウントへの委任と、role ごとに限った S3 経由の暗号操作だけで
-// あること。8文目は break-glass の role の、2つの root の state と lock file に限った暗号操作である（v1.0.0 まで、
+// keyPolicy は、state の鍵の Key Policy が7文で、アカウントへの委任と、role ごとに state と lock file に限った S3 経由の
+// 暗号操作だけであること。出力の2つの Bucket の object は許さない（出力の鍵が持つ）。7文目は break-glass の role の、2つの root の state と lock file に限った暗号操作である（v1.0.0 まで、
 // 所有者が管理アカウントの2つの root を手元から apply するための例外）。 v1.0.0 で削除: #141
 func keyPolicy(v map[string]any, n names) bool {
 	stmts, ok := items(get(v, "Statement"))
-	if !ok || len(stmts) != 8 {
+	if !ok || len(stmts) != 7 {
 		return false
 	}
 
 	via := "s3." + n.region + ".amazonaws.com"
-	sb, pb, ab := "arn:aws:s3:::"+n.bucket, "arn:aws:s3:::"+n.planBucket, "arn:aws:s3:::"+n.applyBucket
+	sb := "arn:aws:s3:::" + n.bucket
 	grant := func(role string, actions []string, op string, objects ...string) bool {
 		return anyStatement(stmts,
 			fieldEq("Allow", "Effect"),
@@ -365,11 +370,10 @@ func keyPolicy(v map[string]any, n names) bool {
 	rw := []string{"kms:Decrypt", "kms:GenerateDataKey"}
 	rd := []string{"kms:Decrypt"}
 
-	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS")) &&
-		grant(n.plan, rw, "StringLike", pb+"/pr/*", pb+"/branch/*") &&
+	return accountDelegation(stmts, n) &&
 		grant(n.plan, rd, "StringEquals", sb+"/identity/terraform.tfstate", sb+"/workload/terraform.tfstate") &&
-		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock", pb+"/apply/*") &&
-		grant(n.apply, rw, "StringLike", sb+"/workload/terraform.tfstate", sb+"/workload/terraform.tfstate.tflock", ab+"/*") &&
+		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock") &&
+		grant(n.apply, rw, "StringLike", sb+"/workload/terraform.tfstate", sb+"/workload/terraform.tfstate.tflock") &&
 		grant(n.unlockIdentity, rd, "StringEquals", sb+"/identity/terraform.tfstate.tflock") &&
 		grant(n.unlock, rd, "StringEquals", sb+"/workload/terraform.tfstate.tflock") &&
 		anyStatement(stmts,
@@ -379,6 +383,93 @@ func keyPolicy(v map[string]any, n names) bool {
 			arrEq([]string{sb + "/identity/terraform.tfstate", sb + "/identity/terraform.tfstate.tflock", sb + "/workload/terraform.tfstate", sb + "/workload/terraform.tfstate.tflock"}, true, "Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"),
 			fieldEq(via, "Condition", "StringEquals", "kms:ViaService"),
 		)
+}
+
+// keyAdministrationActions は、modules/kms の Key Policy がアカウントへ委任する管理の Action（administration_actions）。
+// 暗号操作と kms:CreateGrant を含まない（ADR-0301 決定12）。
+var keyAdministrationActions = []string{
+	"kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation",
+	"kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags",
+	"kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription",
+}
+
+// accountDelegation は、アカウントへの委任の文が、条件なしで、管理の Action だけを許すこと。委任を条件で絞ると、確かめた
+// 主体には見えても、CI の role が委任を使えない。
+func accountDelegation(stmts []any, n names) bool {
+	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS"), arrEq(keyAdministrationActions, true, "Action"), unconditioned)
+}
+
+// unconditioned は、文が Sid・Effect・Principal・Action・Resource だけを持ち、Resource が "*" であること。
+func unconditioned(s any) (bool, bool) {
+	m, ok := s.(map[string]any)
+	if !ok {
+		return false, true
+	}
+
+	for k := range m {
+		if !slices.Contains([]string{"Sid", "Effect", "Principal", "Action", "Resource"}, k) {
+			return false, true
+		}
+	}
+
+	return m["Resource"] == "*", true
+}
+
+// outputKeyPolicy は、出力の鍵の Key Policy が5文で、アカウントへの委任と、3つの書き手の、それぞれが書く object に
+// 限った S3 経由の暗号操作と、permission set の role の、S3 経由で、アカウントの内から、2つの出力の Bucket の object に
+// 限った復号だけであること。
+func outputKeyPolicy(v map[string]any, n names) bool {
+	stmts, ok := items(get(v, "Statement"))
+	if !ok || len(stmts) != 5 {
+		return false
+	}
+
+	via := "s3." + n.region + ".amazonaws.com"
+	pb, ab := "arn:aws:s3:::"+n.planBucket, "arn:aws:s3:::"+n.applyBucket
+	write := func(role string, objects ...string) bool {
+		return anyStatement(stmts,
+			fieldEq("Allow", "Effect"),
+			arrEq([]string{n.roleARN(role)}, false, "Principal", "AWS"),
+			arrEq([]string{"kms:Decrypt", "kms:GenerateDataKey"}, true, "Action"),
+			arrEq(objects, true, "Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"),
+			fieldEq(via, "Condition", "StringEquals", "kms:ViaService"),
+		)
+	}
+
+	// identity source が us-east-1 のとき、permission set の role の path に region が入らない。
+	region := n.region + "/"
+	if n.region == "us-east-1" {
+		region = ""
+	}
+
+	return accountDelegation(stmts, n) &&
+		write(n.plan, pb+"/branch/*", pb+"/pr/*") &&
+		write(n.applyIdentity, pb+"/apply/*") &&
+		write(n.apply, ab+"/*") &&
+		anyStatement(stmts,
+			fieldEq("Allow", "Effect"),
+			fieldEq("*", "Principal", "AWS"),
+			arrEq([]string{"kms:Decrypt"}, false, "Action"),
+			fieldEq(n.account, "Condition", "StringEquals", "kms:CallerAccount"),
+			fieldEq(via, "Condition", "StringEquals", "kms:ViaService"),
+			arrEq([]string{"arn:aws:iam::" + n.account + ":role/aws-reserved/sso.amazonaws.com/" + region + "AWSReservedSSO_" + n.project + "-terraform-plan_*"},
+				false, "Condition", "ArnLike", "aws:PrincipalArn"),
+			arrEq([]string{ab + "/*", pb + "/*"}, true, "Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"),
+		)
+}
+
+// activeSymmetricKey は、describe-key の応答の鍵が、有効な単一リージョンの対称の暗号化鍵で、素材が AWS_KMS であること。
+func activeSymmetricKey(v map[string]any) bool {
+	m, ok := allConds(v["KeyMetadata"],
+		fieldEq("Enabled", "KeyState"), fieldEq("SYMMETRIC_DEFAULT", "KeySpec"), fieldEq("ENCRYPT_DECRYPT", "KeyUsage"),
+		fieldEq(false, "MultiRegion"), fieldEq("AWS_KMS", "Origin"))
+
+	return ok && m
+}
+
+// yearlyRotation は、get-key-rotation-status の応答で、自動 rotation が有効で周期が 365 日であること。
+func yearlyRotation(v map[string]any) bool {
+	return v["KeyRotationEnabled"] == true && v["RotationPeriodInDays"] == float64(365)
 }
 
 func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
@@ -448,13 +539,8 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 	}
 
 	steps = append(steps,
-		checkStep(expectJSON("state の鍵が有効な対称鍵（単一リージョン、AWS_KMS）", func(v map[string]any) bool {
-			m, ok := allConds(v["KeyMetadata"],
-				fieldEq("Enabled", "KeyState"), fieldEq("SYMMETRIC_DEFAULT", "KeySpec"), fieldEq("ENCRYPT_DECRYPT", "KeyUsage"),
-				fieldEq(false, "MultiRegion"), fieldEq("AWS_KMS", "Origin"))
-
-			return ok && m
-		}, "kms", "describe-key", "--key-id", n.keyAlias)),
+		checkStep(expectJSON("state の鍵が有効な対称鍵（単一リージョン、AWS_KMS）", activeSymmetricKey, "kms", "describe-key", "--key-id", n.keyAlias)),
+		checkStep(expectJSON("出力の鍵が有効な対称鍵（単一リージョン、AWS_KMS）", activeSymmetricKey, "kms", "describe-key", "--key-id", n.outputKeyAlias)),
 		checkStep(expectJSON("組織の FeatureSet が ALL", func(v map[string]any) bool {
 			return at(v, "Organization", "FeatureSet") == "ALL"
 		}, "organizations", "describe-organization")),
@@ -475,14 +561,18 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 
 			return ok && len(stmts) > 0 && everyStatement(stmts, fieldEq("true", "Condition", "Bool", "aws:MultiFactorAuthPresent"))
 		}, "iam", "get-role", "--role-name", breakGlass)),
-		checkStep(expectJSON("state の鍵の自動 rotation が 365 日", func(v map[string]any) bool {
-			return v["KeyRotationEnabled"] == true && v["RotationPeriodInDays"] == float64(365)
-		}, "kms", "get-key-rotation-status", "--key-id", n.keyAlias)),
-		checkStep(expectDocument("Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
-			" の読み書きする object に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
-			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の8文だけ", func(v map[string]any) bool {
+		checkStep(expectJSON("state の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", n.keyAlias)),
+		checkStep(expectDocument("state の鍵の Key Policy が、アカウントへの委任・"+n.applyIdentity+" と "+n.apply+
+			" の state と lock file に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
+			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の7文だけ", func(v map[string]any) bool {
 			return keyPolicy(v, n)
 		}, "kms", "get-key-policy", "--key-id", n.keyAlias, "--policy-name", "default")),
+		checkStep(expectJSON("出力の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", n.outputKeyAlias)),
+		checkStep(expectDocument("出力の鍵の Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
+			" の書く object に限った S3 経由の暗号操作・permission set "+n.project+"-terraform-plan の role の、アカウントの内から S3 経由で"+
+			"2つの出力の Bucket の object に限った復号の5文だけ", func(v map[string]any) bool {
+			return outputKeyPolicy(v, n)
+		}, "kms", "get-key-policy", "--key-id", n.outputKeyAlias, "--policy-name", "default")),
 		checkStep(expectJSON("Chatbot の service-linked role の path が "+chatbotSLRPath, func(v map[string]any) bool {
 			return at(v, "Role", "Path") == chatbotSLRPath
 		}, "iam", "get-role", "--role-name", chatbotSLR)),
@@ -491,7 +581,7 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 
 func stage5Steps(n names) []step {
 	return append(kmsEncryptionSteps(n),
-		checkStep(expectWithKey("identity root の state が state の鍵の SSE-KMS で書かれている", n, func(v map[string]any, key string) bool {
+		checkStep(expectWithKey("identity root の state が state の鍵の SSE-KMS で書かれている", "state の鍵", n.keyAlias, func(v map[string]any, key string) bool {
 			return v["ServerSideEncryption"] == "aws:kms" && v["SSEKMSKeyId"] == key
 		}, n.s3("head-object", n.bucket, "--key", "identity/terraform.tfstate")...)),
 		checkStep(expectDocument("Bucket Policy の例外に IAM user（段4 の実行者）が無い", noUser, n.s3("get-bucket-policy", n.bucket)...)),

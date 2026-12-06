@@ -1,0 +1,4 @@
+interface:
+  display_name: "Settle Comments"
+  short_description: "ソースとテストのコメントを監査し、冗長な記述を整理する"
+  default_prompt: "$settle-comments を使い、変更したファイルのコメント全体を監査し、削れる箇所と根拠を報告して。"

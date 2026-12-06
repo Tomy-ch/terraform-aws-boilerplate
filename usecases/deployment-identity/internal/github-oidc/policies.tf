@@ -1034,38 +1034,6 @@ locals {
     },
   ]
 
-  # 出力の鍵と alias を、既に在るアカウントで CI が作るための作成の権限（deployment-identity/ADR-0201 決定3 の「作成の権限を足す変更を先に merge する」）。
-  # 出力の鍵を作り終えたアカウントでは要らず、#734 で外す。
-  # 新しい鍵の ARN は作るまで決まらないので、Resource は provider の region の key/* を鍵の性質の条件で限る。
-  # kms:ResourceAliases は alias の作成から認可に届くまで遅れるので使わない（決定13）。
-  output_key_arns = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:key/*"
-  output_key_create_statements = [
-    {
-      Sid      = "CreateOutputKey"
-      Effect   = "Allow"
-      Action   = "kms:CreateKey"
-      Resource = "*"
-      Condition = {
-        StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
-        StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
-        BoolIfExists         = { "kms:MultiRegion" = "false" }
-      }
-    },
-    {
-      Sid       = "SetUpOutputKey"
-      Effect    = "Allow"
-      Action    = concat(local.state_key_read_actions, ["kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"])
-      Resource  = local.output_key_arns
-      Condition = local.workload_key_conditions
-    },
-    {
-      Sid      = "CreateOutputKeyAlias"
-      Effect   = "Allow"
-      Action   = "kms:CreateAlias"
-      Resource = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:alias/${var.name_prefix}-tfoutput"
-    },
-  ]
-
   # apply-identity の role の、核の外の権限（deployment-identity/ADR-0201 決定21）。
   manage_statements = concat([
     # s3:PutLifecycleConfiguration は DeleteBucketLifecycle の権限も兼ねる。
@@ -1083,9 +1051,10 @@ locals {
       ]
       Resource = aws_iam_openid_connect_provider.github.arn
     },
-    # state の鍵と alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
+    # state の鍵と出力の鍵とそれぞれの alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
     { Sid = "ManageStateKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.state_key_arn },
-    ], local.output_key_create_statements, [for s in [
+    { Sid = "ManageOutputKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.output_key_arn },
+    ], [for s in [
       {
         Sid       = "CreateChatbotServiceLinkedRole"
         Effect    = "Allow"
@@ -1159,7 +1128,7 @@ locals {
       Sid      = "ManageReplicaKeyAliases"
       Effect   = "Allow"
       Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
-      Resource = ["arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}tfstate", local.replica_key_arn]
+      Resource = concat([for n in ["tfstate", "tfoutput"] : "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}${n}"], [local.replica_key_arn])
     },
     # destroy の後の残存の照合は region のすべての鍵を読むので、読み取りに条件を付けない。
     { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.replica_key_arn },
@@ -1220,6 +1189,7 @@ locals {
     { Sid = "DenyApplyOutputChange", Effect = "Deny", NotAction = ["s3:PutObject"], Resource = "${var.apply_output_bucket_arn}/*" },
     # kms:* にすると、Key Policy が role を名指して許す暗号操作まで塞ぐ。
     { Sid = "DenyStateKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = var.state_key_arn },
+    { Sid = "DenyOutputKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = var.output_key_arn },
     { Sid = "DenyGovernanceChange", Effect = "Deny", Action = local.governance_change_actions, Resource = "*" },
     { Sid = "DenyBreakGlassChange", Effect = "Deny", Action = "*", Resource = [for p in local.break_glass_arn_prefixes : "${p}*"] },
     ], [for s in [
@@ -1240,6 +1210,7 @@ locals {
         { Sid = "ReadState", Effect = "Allow", Action = "s3:GetObject", Resource = [local.identity_state_key, local.workload_state_key] },
         { Sid = "WritePlanOutput", Effect = "Allow", Action = "s3:PutObject", Resource = local.plan_output_keys },
         { Sid = "ReadStateKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.state_key_arn },
+        { Sid = "ReadOutputKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.output_key_arn },
         # 決定8。resource type を持たない global の Action なので、DenyBaselineOutsideRegions の列挙に入れない。
         { Sid = "SimulatePolicyDocuments", Effect = "Allow", Action = "iam:SimulateCustomPolicy", Resource = "*" },
       ],
@@ -1291,6 +1262,7 @@ locals {
           Resource = local.identity_role_arns
         },
         { Sid = "ReadStateKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.state_key_arn },
+        { Sid = "ReadOutputKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.output_key_arn },
         local.lockout_bypass_deny_statement,
       ],
       local.identity_read_statements,
@@ -1331,6 +1303,11 @@ resource "aws_iam_role_policy" "apply_identity" {
     precondition {
       condition     = startswith(var.state_key_arn, local.state_key_arn_prefix)
       error_message = "state_key_arn が、role と同じ partition・リージョン・アカウントの鍵ではありません。"
+    }
+
+    precondition {
+      condition     = startswith(var.output_key_arn, local.state_key_arn_prefix)
+      error_message = "output_key_arn が、role と同じ partition・リージョン・アカウントの鍵ではありません。"
     }
 
     # apply の role の DenyBreakGlassChange は path の pattern なので、その外の ARN には効かない。
