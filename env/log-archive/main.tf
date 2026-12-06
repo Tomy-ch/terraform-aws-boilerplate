@@ -36,7 +36,7 @@ data "aws_ssm_parameter" "account_ids" {
 locals {
   account_ids = merge(jsondecode(data.aws_ssm_parameter.account_ids.insecure_value), { admin = data.aws_organizations_organization.this.master_account_id })
   # Config の配信先にこの保管庫を使うアカウントの env。account-baseline を配線したメンバーの env を足す。
-  config_source_envs = ["admin", "security", "log-archive"]
+  config_source_envs = ["admin", "security", "log-archive", "dev", "stg", "prd"]
 
   audit_evidence_writers = {
     # 組織の trail の名前は audit-evidence の README の依存が持つ。

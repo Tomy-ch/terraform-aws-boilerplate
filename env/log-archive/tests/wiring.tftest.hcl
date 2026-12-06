@@ -12,7 +12,7 @@ mock_provider "aws" {
     defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
   }
   mock_data "aws_ssm_parameter" {
-    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"333333333333\"}" }
+    defaults = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"333333333333\",\"dev\":\"111111111111\",\"stg\":\"222222222222\",\"prd\":\"111111111111\"}" }
   }
   mock_data "aws_iam_role" {
     defaults = {
@@ -53,9 +53,15 @@ run "audit_evidence_writers" {
         organization_id    = "o-abcdefghij"
         region             = "ap-northeast-1"
       }
-      config_source_accounts = ["222222222222", "333333333333", "111111111111"]
+      config_source_accounts = ["222222222222", "333333333333", "111111111111", "111111111111", "222222222222", "111111111111"]
     }
-    error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）と、Config を配信する管理・security・log-archive のアカウントになっていません。"
+    error_message = "audit-evidence の書き手が、組織の trail の名前 tabp-organization と、組織の読み取りから得た管理アカウント・組織・リージョンと、共有のアカウントの ID の一覧の security（trail を作るアカウント）と、Config を配信する管理・security・log-archive・dev・stg・prd のアカウントになっていません。"
+  }
+
+  # mock のアカウントの ID は env の間で重なるので、どの env を配信元にしたかは env の並びで固定する。
+  assert {
+    condition     = local.config_source_envs == ["admin", "security", "log-archive", "dev", "stg", "prd"]
+    error_message = "Config の配信元の env が、account-baseline を配線した管理・security・log-archive・dev・stg・prd になっていません。"
   }
 
   assert {
