@@ -157,3 +157,46 @@ run "us_gov_partition" {
 
   expect_failures = [data.aws_partition.current]
 }
+
+run "retention_required_outside_sandbox" {
+  command = plan
+
+  variables {
+    config_history_retention_days = null
+  }
+
+  expect_failures = [data.aws_partition.current]
+}
+
+# sandbox で Config を置かないのは env による。値を渡しても置かない（account-baseline/ADR-0102）。
+run "sandbox_ignores_config_values" {
+  command = plan
+
+  variables {
+    env = "sandbox"
+  }
+
+  assert {
+    condition     = length(module.config_recorder) == 0
+    error_message = "sandbox で Config の入力に値を渡すと、AWS Config を置いています（account-baseline/ADR-0102）。"
+  }
+}
+
+run "sandbox_project_at_the_alias_limit" {
+  command = plan
+
+  variables {
+    env                           = "sandbox"
+    project                       = join("", [for i in range(42) : "a"])
+    config_delivery               = null
+    config_history_retention_days = null
+  }
+
+  assert {
+    condition     = length(output.account_alias) == 63
+    error_message = "42文字の project の sandbox で、63文字の account alias を組んでいません。"
+  }
+}
+
+# 43文字の project が落ちることは、子の precondition を usecase の run から expect_failures で名指せないので、
+# internal/account-controls の alias_too_long が64文字の alias で見る。

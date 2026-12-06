@@ -109,3 +109,56 @@ run "alias_at_the_limit" {
     error_message = "63文字の account alias を受けていません。"
   }
 }
+
+run "alias_with_double_hyphen" {
+  command = plan
+
+  variables {
+    account_alias = "a--b"
+  }
+
+  expect_failures = [aws_iam_account_alias.this[0]]
+}
+
+run "alias_starting_with_hyphen" {
+  command = plan
+
+  variables {
+    account_alias = "-abc"
+  }
+
+  expect_failures = [aws_iam_account_alias.this[0]]
+}
+
+run "alias_ending_with_hyphen" {
+  command = plan
+
+  variables {
+    account_alias = "abc-"
+  }
+
+  expect_failures = [aws_iam_account_alias.this[0]]
+}
+
+run "alias_too_short" {
+  command = plan
+
+  variables {
+    account_alias = "ab"
+  }
+
+  expect_failures = [aws_iam_account_alias.this[0]]
+}
+
+run "alias_at_the_minimum" {
+  command = plan
+
+  variables {
+    account_alias = "abc"
+  }
+
+  assert {
+    condition     = aws_iam_account_alias.this[0].account_alias == "abc"
+    error_message = "3文字の account alias を受けていません。"
+  }
+}

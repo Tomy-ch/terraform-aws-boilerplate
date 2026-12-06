@@ -4890,14 +4890,43 @@ run "account_alias_permissions_in_sandbox" {
   }
 }
 
-run "no_account_alias_permissions_outside_sandbox" {
+run "no_account_alias_permissions_in_admin" {
   command = plan
 
   assert {
     condition = !anytrue([
-      for d in [aws_iam_policy.workload_2.policy, aws_iam_policy.workload_read.policy, aws_iam_policy.workload_read_2.policy, aws_iam_role_policy.this["plan"].policy] :
-      anytrue([for st in jsondecode(d).Statement : contains(flatten([st.Action]), "iam:CreateAccountAlias") || contains(flatten([st.Action]), "iam:DeleteAccountAlias") || contains(flatten([st.Action]), "iam:ListAccountAliases")])
+      for d in concat(values(output.workload_policies), [for p in aws_iam_role_policy.this : p.policy]) :
+      anytrue([for st in jsondecode(d).Statement : st.Effect == "Allow" && length(setintersection(toset(flatten([st.Action])), toset(["iam:CreateAccountAlias", "iam:DeleteAccountAlias", "iam:ListAccountAliases"]))) > 0])
     ])
-    error_message = "sandbox の外の role に、account alias の権限があります。"
+    error_message = "sandbox の外の role（workload の policy と inline policy）に、account alias の権限があります。"
+  }
+}
+
+run "no_account_alias_permissions_in_dev" {
+  command = plan
+
+  variables {
+    name_prefix                  = "tabp-dev"
+    env                          = "dev"
+    state_bucket_arn             = "arn:aws:s3:::tabp-dev-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-dev-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-dev-tfapply-111111111111-ap-northeast-1-an"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = !anytrue([
+      for d in concat(values(output.workload_policies), [for p in aws_iam_role_policy.this : p.policy]) :
+      anytrue([for st in jsondecode(d).Statement : st.Effect == "Allow" && length(setintersection(toset(flatten([st.Action])), toset(["iam:CreateAccountAlias", "iam:DeleteAccountAlias", "iam:ListAccountAliases"]))) > 0])
+    ])
+    error_message = "sandbox の外の role（workload の policy と inline policy）に、account alias の権限があります。"
   }
 }
