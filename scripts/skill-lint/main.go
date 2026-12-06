@@ -10,10 +10,13 @@
 //  1. `make <target>` の <target> が実在すること
 //  2. `/<skill>`（Codex の文書では `$<skill>` も）が、同じ環境のスキルに実在すること
 //  3. パスが実在すること
-//  4. `<skill>` §<N> が、そのスキルの SKILL.md が宣言する番号付きの節に実在すること
+//  4. `<skill>` §<N>（`/<skill>` §<N>・`$<skill>` §<N> も）が、そのスキルの SKILL.md が宣言する
+//     番号付きの節に実在すること
 //  5. 対になった見出しの参照（`<file>.md` … `## 見出し`、本書の`## 見出し`）が実在すること
 //  6. .claude/ と .codex/ のスキルとエージェントが、互いに対を持つこと（parity.go）
-//  7. .codex/agents/*.toml が TOML として読めること（agenttoml.go）
+//  7. .codex/agents/*.toml が TOML として読め、name・description・developer_instructions を持つこと
+//     （agenttoml.go・codexdecl.go）
+//  8. Codex のスキルの SKILL.md の front matter と agents/openai.yaml の interface（codexdecl.go）
 //
 // 3 は**先頭セグメントがリポジトリ直下に実在するものだけ**を対象にします。まだ無い領域を
 // 名指しした記述はずれではなく予告であり、その領域が作られた日に検査が自動で始まります。
@@ -148,9 +151,11 @@ func run(args []string, out io.Writer, exemptions map[subject]string) error {
 		return err
 	}
 	findings = append(findings, layout...)
-	if err := checkAgentFiles(*root, inv.agents.codex); err != nil {
+	agents, err := checkAgentFiles(*root, inv.agents.codex)
+	if err != nil {
 		return err
 	}
+	findings = append(findings, agents...)
 
 	docCount, refs := 0, 0
 	for _, t := range []struct {
@@ -225,7 +230,7 @@ type env struct {
 	targets  targetSet
 	skills   map[string]bool
 	skillRef *regexp.Regexp
-	// sections は、番号付きの節を1つ以上宣言するスキルごとの節の番号です。
+	// sections は、番号付きの節を1つ以上宣言するスキルごとの節の番号です。無いスキルは持ちません。
 	sections map[string]map[int]bool
 	// headings は、見出しを読んだ文書の見出し行です。同じ文書を何度も読まないために持ちます。
 	headings map[string][]string
@@ -264,16 +269,14 @@ func checkDoc(doc string, content []byte, e env) ([]lintreport.Finding, int, err
 				}
 			case e.skillRef.MatchString(span):
 				refs++
-				if name := e.skillRef.FindStringSubmatch(span)[1]; !e.skills[name] {
+				name := e.skillRef.FindStringSubmatch(span)[1]
+				if !e.skills[name] {
 					finding(line.Number, "存在しないスキルを参照しています: `"+span+"`")
+					continue
 				}
-			case len(e.sections[span]) > 0:
-				for _, n := range sectionRefs(line.Text[s.end:]) {
-					refs++
-					if !e.sections[span][n] {
-						finding(line.Number, fmt.Sprintf("存在しない節を参照しています: `%s` §%d", span, n))
-					}
-				}
+				refs += checkSectionRefs(name, span, line.Text[s.end:], e.sections, func(msg string) { finding(line.Number, msg) })
+			case e.skills[span]:
+				refs += checkSectionRefs(span, span, line.Text[s.end:], e.sections, func(msg string) { finding(line.Number, msg) })
 			case headingRef.MatchString(span):
 				var file string
 				switch {
@@ -329,6 +332,30 @@ func docFile(root, fromDir, path string) string {
 		return ""
 	}
 	return filepath.ToSlash(rel)
+}
+
+// checkSectionRefs は、スキル name を名指した span の直後の文字 rest が節の参照なら、その節が
+// name の SKILL.md に在るかを確かめ、違反を report へ渡し、確かめた参照の件数を返します。
+//
+// 番号付きの節を1つも宣言しないスキルへの節の参照は違反です —— 判定しないで通すと、節を持っていた
+// スキルが節を失った日に、そのスキルを名指すすべての節の参照が黙って検査の外へ出ます。
+func checkSectionRefs(name, span, rest string, sections map[string]map[int]bool, report func(string)) int {
+	nums, err := sectionRefs(rest)
+	refs := len(nums)
+	if err != nil {
+		refs++
+		report(fmt.Sprintf("存在しない節を参照しています: `%s` の %v", span, err))
+	}
+	declared := sections[name]
+	for _, n := range nums {
+		switch {
+		case len(declared) == 0:
+			report(fmt.Sprintf("番号付きの節を宣言しないスキルの節を参照しています: `%s` §%d", span, n))
+		case !declared[n]:
+			report(fmt.Sprintf("存在しない節を参照しています: `%s` §%d", span, n))
+		}
+	}
+	return refs
 }
 
 // headingsOf は、root からの相対パス file の見出し行を返します。

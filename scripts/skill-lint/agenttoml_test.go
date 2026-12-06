@@ -34,9 +34,30 @@ func Test_parseTOML(t *testing.T) {
 		for name, content := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				require.NoError(t, parseTOML([]byte(content)))
+				_, err := parseTOML([]byte(content))
+				require.NoError(t, err)
 			})
 		}
+
+		t.Run("最上位のキーと値を返す", func(t *testing.T) {
+			t.Parallel()
+			content := `"name" = "a\tb"
+d = '''
+本文
+'''
+n = 1
+x.y = "ドットのキー"
+[t]
+z = "表の中"
+`
+			got, err := parseTOML([]byte(content))
+			require.NoError(t, err)
+			assert.Equal(t, map[string]tomlValue{
+				"name": {str: "a\tb", isString: true},
+				"d":    {str: "本文\n", isString: true},
+				"n":    {},
+			}, got, "ドットで区切ったキーと表の中のキーは最上位ではない")
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
@@ -54,6 +75,10 @@ func Test_parseTOML(t *testing.T) {
 			"複数行の文字列の後ろに余分な文字":  {content: "a = \"\"\"\nx\n\"\"\" y\n", wantLine: "1 行目"},
 			"値の後ろに余分な文字":        {content: "a = \"x\" y\n", wantLine: "1 行目"},
 			"キーの重複":             {content: "a = 1\na = 2\n", wantLine: "2 行目"},
+			"引用の有無だけが違うキーの重複":   {content: "name = 1\n\"name\" = 2\n", wantLine: "2 行目"},
+			"リテラルの引用だけが違うキーの重複": {content: "'name' = 1\nname = 2\n", wantLine: "2 行目"},
+			"引用だけが違う表の重複":       {content: "[t]\n[\"t\"]\n", wantLine: "2 行目"},
+			"スカラー値の範囲の外の \\U":   {content: "a = \"\\U00110000\"\n", wantLine: "1 行目"},
 			"ドットの空白だけが違うキーの重複":  {content: "a.b = 1\na . b = 2\n", wantLine: "2 行目"},
 			"表の重複":              {content: "[t]\n[t]\n", wantLine: "2 行目"},
 			"知らないエスケープ":         {content: "a = \"\\q\"\n", wantLine: "1 行目"},
@@ -71,7 +96,7 @@ func Test_parseTOML(t *testing.T) {
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				err := parseTOML([]byte(tt.content))
+				_, err := parseTOML([]byte(tt.content))
 				require.ErrorIs(t, err, errInvalidTOML)
 				assert.Contains(t, err.Error(), tt.wantLine)
 			})
@@ -90,8 +115,12 @@ func Test_normalizeKey(t *testing.T) {
 			want string
 		}{
 			"素のキー": {key: "name", want: "name"},
-			"ドットの前後の空白を落とす": {key: "a . b", want: "a.b"},
-			"引用したキーはそのまま":   {key: "\"a b\".'c'", want: "\"a b\".'c'"},
+			"ドットの前後の空白を落とす":        {key: "a . b", want: "a.b"},
+			"素のキーで書ける基本の引用は素のキーへ":  {key: `"name"`, want: "name"},
+			"素のキーで書けるリテラルの引用も同じ":   {key: `'name'`, want: "name"},
+			"素のキーで書けない引用は引用の形へ揃える": {key: `"a b".'c d'`, want: `"a b"."c d"`},
+			"ドットを含む引用は1つの部分のまま":    {key: `"a.b"`, want: `"a.b"`},
+			"空の引用は空の引用のまま":         {key: `''`, want: `""`},
 		}
 
 		for name, tt := range tests {
@@ -110,23 +139,27 @@ func Test_multilineString(t *testing.T) {
 		t.Parallel()
 
 		tests := map[string]struct {
-			first string
-			more  []string
-			want  int
+			first   string
+			more    []string
+			want    int
+			wantStr string
 		}{
-			"同じ行で閉じれば0":      {first: `"""x"""`, want: 0},
-			"2行後で閉じれば2":      {first: `"""`, more: []string{"a", `b"""`, "c"}, want: 2},
-			"リテラルも同じ数え方":     {first: `'''`, more: []string{`\q'''`}, want: 1},
-			"閉じの後ろの注釈は受ける":   {first: `"""x""" # 注釈`, want: 0},
-			"閉じの直後の引用符2つは中身": {first: `"""x"""""`, want: 0},
+			"同じ行で閉じれば0": {first: `"""x"""`, want: 0, wantStr: "x"},
+			"2行後で閉じれば2": {first: `"""`, more: []string{"a", `b"""`, "c"}, want: 2, wantStr: "a\nb"},
+			"リテラルも同じ数え方でエスケープを解かない": {first: `'''`, more: []string{`\q'''`}, want: 1, wantStr: `\q`},
+			"閉じの後ろの注釈は受ける":          {first: `"""x""" # 注釈`, want: 0, wantStr: "x"},
+			"閉じの直後の引用符2つは中身":        {first: `"""x"""""`, want: 0, wantStr: `x""`},
+			"エスケープを解く":              {first: `"""a\tb"""`, want: 0, wantStr: "a\tb"},
+			"行末のバックスラッシュは次の文字まで落とす": {first: `"""a \`, more: []string{"", `  b"""`}, want: 2, wantStr: "a b"},
 		}
 
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				got, err := multilineString(tt.first, tt.more)
+				str, got, err := multilineString(tt.first, tt.more)
 				require.NoError(t, err)
 				assert.Equal(t, tt.want, got)
+				assert.Equal(t, tt.wantStr, str)
 			})
 		}
 	})
@@ -147,7 +180,56 @@ func Test_multilineString(t *testing.T) {
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				_, err := multilineString(tt.first, tt.more)
+				_, _, err := multilineString(tt.first, tt.more)
+				require.Error(t, err)
+			})
+		}
+	})
+}
+
+func Test_parseString(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			s       string
+			wantStr string
+			rest    string
+		}{
+			"基本文字列のエスケープを解く": {s: `"a\"bé" # x`, wantStr: `a"bé`, rest: " # x"},
+			"リテラル文字列はそのまま":   {s: `'a\b',`, wantStr: `a\b`, rest: ","},
+			"先頭の空白を落とす":      {s: `  ""`, wantStr: "", rest: ""},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				str, rest, err := parseString(tt.s)
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantStr, str)
+				assert.Equal(t, tt.rest, rest)
+			})
+		}
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]string{
+			"空":            "",
+			"文字列でない":       "1",
+			"閉じない基本文字列":    `"a`,
+			"閉じを逃がした基本文字列": `"a\"`,
+			"閉じないリテラル文字列":  `'a`,
+			"知らないエスケープ":    `"\q"`,
+		}
+
+		for name, s := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, _, err := parseString(s)
 				require.Error(t, err)
 			})
 		}
@@ -258,7 +340,7 @@ func Test_parseSeq(t *testing.T) {
 	})
 }
 
-func Test_validEscapes(t *testing.T) {
+func Test_unescape(t *testing.T) {
 	t.Parallel()
 
 	t.Run("正常系", func(t *testing.T) {
@@ -267,18 +349,23 @@ func Test_validEscapes(t *testing.T) {
 		tests := map[string]struct {
 			body      string
 			multiline bool
+			want      string
 		}{
-			"エスケープが無い":  {body: "abc"},
-			"1文字のエスケープ": {body: `\b\t\n\f\r\"\\`},
-			"4桁の \\u":   {body: `\u00E9`},
-			"8桁の \\U":   {body: `\U0001F600`},
-			"複数行の行末のバックスラッシュ": {body: "a \\  \n b", multiline: true},
+			"エスケープが無い":        {body: "abc", want: "abc"},
+			"1文字のエスケープ":       {body: `\b\t\n\f\r\"\\`, want: "\b\t\n\f\r\"\\"},
+			"4桁の \\u":         {body: `é`, want: "é"},
+			"8桁の \\U":         {body: `\U0001F600`, want: "\U0001F600"},
+			"スカラー値の最大":        {body: `\U0010FFFF`, want: "\U0010FFFF"},
+			"複数行の行末のバックスラッシュ": {body: "a \\  \n b", multiline: true, want: "a b"},
+			"行末のバックスラッシュは空の行も落とす": {body: "a\\\n\n\tb", multiline: true, want: "ab"},
 		}
 
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				require.NoError(t, validEscapes(tt.body, tt.multiline))
+				got, err := unescape(tt.body, tt.multiline)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
 			})
 		}
 	})
@@ -290,11 +377,14 @@ func Test_validEscapes(t *testing.T) {
 			body      string
 			multiline bool
 		}{
-			"知らないエスケープ":   {body: `\q`},
-			"末尾で途切れる":     {body: `a\`},
-			"3桁の \\u":     {body: `\u00E`},
-			"16進数でない \\u": {body: `\u00EG`},
-			"7桁の \\U":     {body: `\U0001F60`},
+			"知らないエスケープ":    {body: `\q`},
+			"末尾で途切れる":      {body: `a\`},
+			"3桁の \\u":      {body: `\u00E`},
+			"16進数でない \\u":  {body: `\u00EG`},
+			"7桁の \\U":      {body: `\U0001F60`},
+			"スカラー値の最大の1つ先": {body: `\U00110000`},
+			"サロゲート":        {body: `\uD800`},
+			"32ビットの最大":     {body: `\UFFFFFFFF`},
 			"1行の文字列の行末のバックスラッシュ": {body: "a \\\n b", multiline: false},
 			"複数行でも改行の前に空白以外が在る":  {body: "a \\ x\n b", multiline: true},
 		}
@@ -302,7 +392,8 @@ func Test_validEscapes(t *testing.T) {
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				require.Error(t, validEscapes(tt.body, tt.multiline))
+				_, err := unescape(tt.body, tt.multiline)
+				require.Error(t, err)
 			})
 		}
 	})

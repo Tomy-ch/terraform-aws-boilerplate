@@ -33,9 +33,9 @@ func soundRepo() map[string]string {
 		".makefiles/lint.mk":                     ".PHONY: md-lint ## Markdown を検査\nmd-lint:\n\t@echo\n",
 		".claude/skills/commit/SKILL.md":         "`make md-lint` と `make help` と `/commit` と `.makefiles/lint.mk`\n",
 		".claude/agents/reviewer.md":             "",
-		".codex/skills/commit/SKILL.md":          "`$commit` と `/commit`\n",
-		".codex/skills/commit/" + codexSkillMeta: "",
-		".codex/agents/reviewer.toml":            "name = \"reviewer\"\n",
+		".codex/skills/commit/SKILL.md":          "---\nname: commit\ndescription: 説明\n---\n`$commit` と `/commit`\n",
+		".codex/skills/commit/" + codexSkillMeta: "interface:\n  display_name: commit\n  short_description: 説明\n",
+		".codex/agents/reviewer.toml":            "name = \"reviewer\"\ndescription = \"説明\"\ndeveloper_instructions = \"\"\"\n本文\n\"\"\"\n",
 	}
 }
 
@@ -98,6 +98,26 @@ func Test_run(t *testing.T) {
 			"agents/openai.yaml を欠く Codex のスキル": {
 				mutate:  func(f map[string]string) { delete(f, ".codex/skills/commit/"+codexSkillMeta) },
 				wantOut: codexSkillMeta,
+			},
+			"front matter を持たない Codex の SKILL.md": {
+				mutate:  func(f map[string]string) { f[".codex/skills/commit/SKILL.md"] = "`$commit`\n" },
+				wantOut: "front matter がありません",
+			},
+			"interface を持たない agents/openai.yaml": {
+				mutate:  func(f map[string]string) { f[".codex/skills/commit/"+codexSkillMeta] = "" },
+				wantOut: "`interface` が mapping ではありません",
+			},
+			"developer_instructions を持たない Codex のエージェント": {
+				mutate: func(f map[string]string) {
+					f[".codex/agents/reviewer.toml"] = "name = \"reviewer\"\ndescription = \"説明\"\n"
+				},
+				wantOut: "`developer_instructions` がありません",
+			},
+			"Codex の文書の $ の参照に続く、節を宣言しないスキルの節": {
+				mutate: func(f map[string]string) {
+					f[".codex/skills/commit/SKILL.md"] = "---\nname: commit\ndescription: 説明\n---\n`$commit` §2\n"
+				},
+				wantOut: "番号付きの節を宣言しないスキルの節を参照しています: `$commit` §2",
 			},
 		}
 		for name, tt := range violations {
@@ -322,7 +342,7 @@ func Test_checkDoc(t *testing.T) {
 			"「の」を挟んだ節の参照も読む":          {body: "`repo-ops` の §0", wantRefs: 1},
 			"並べた節の参照はそれぞれ数える":         {body: "`repo-ops` §0・§5", wantRefs: 2},
 			"§ が続かないスキル名は節の参照でない":     {body: "`repo-ops` を読む", wantRefs: 0},
-			"節を宣言しないスキルの § は判定しない":    {body: "`commit` §9", wantRefs: 0},
+			"スキルの参照に続く実在する節も確かめる":     {body: "`/repo-ops` §5", wantRefs: 2},
 			"スキルでない名前の § は判定しない":      {body: "`no-such` §9", wantRefs: 0},
 			"本書の見出しの参照は参照元の文書で解決する":   {body: "本書の `## Step 2 —` を読む", wantRefs: 1},
 			"本書のと span の間に空白が無くても読む":  {body: "本書の`## Step 2`", wantRefs: 1},
@@ -353,10 +373,16 @@ func Test_checkDoc(t *testing.T) {
 			wantMessage string
 			wantRefs    int
 		}{
-			"存在しない make ターゲット":     {body: "一\n`make no-such`", wantLine: 2, wantMessage: "make ターゲット", wantRefs: 1},
-			"存在しないスキル":             {body: "`/no-such`", wantLine: 1, wantMessage: "スキル", wantRefs: 1},
-			"存在しないパス":              {body: "`.makefiles/no-such.mk`", wantLine: 1, wantMessage: "パス", wantRefs: 1},
-			"存在しない節":               {body: "`repo-ops` §6", wantLine: 1, wantMessage: "`repo-ops` §6", wantRefs: 1},
+			"存在しない make ターゲット":       {body: "一\n`make no-such`", wantLine: 2, wantMessage: "make ターゲット", wantRefs: 1},
+			"存在しないスキル":               {body: "`/no-such`", wantLine: 1, wantMessage: "スキル", wantRefs: 1},
+			"存在しないパス":                {body: "`.makefiles/no-such.mk`", wantLine: 1, wantMessage: "パス", wantRefs: 1},
+			"存在しない節":                 {body: "`repo-ops` §6", wantLine: 1, wantMessage: "`repo-ops` §6", wantRefs: 1},
+			"スキルの参照に続く存在しない節":        {body: "`/repo-ops` §6", wantLine: 1, wantMessage: "`/repo-ops` §6", wantRefs: 2},
+			"節を宣言しないスキルの節":           {body: "`commit` §9", wantLine: 1, wantMessage: "番号付きの節を宣言しない", wantRefs: 1},
+			"スキルの参照に続く、節を宣言しないスキルの節": {body: "`/commit` §9", wantLine: 1, wantMessage: "番号付きの節を宣言しない", wantRefs: 2},
+			"int に収まらない番号の節":         {body: "`repo-ops` §99999999999999999999", wantLine: 1, wantMessage: "§99999999999999999999", wantRefs: 1},
+			// スキルの違反1件だけを報告し、節を重ねて報告しない。
+			"存在しないスキルに続く節":         {body: "`/no-such` §1", wantLine: 1, wantMessage: "存在しないスキル", wantRefs: 1},
 			"並べた節の片方が存在しない":        {body: "`repo-ops` §5・§6", wantLine: 1, wantMessage: "§6", wantRefs: 2},
 			"本書に存在しない見出し":          {body: "本書の `## Step 3`", wantLine: 1, wantMessage: "`## Step 3`", wantRefs: 1},
 			"手前の .md のパスに存在しない見出し": {body: "`docs/guide.md` の `## Usage`", wantLine: 1, wantMessage: "`docs/guide.md` の `## Usage`", wantRefs: 2},
@@ -378,6 +404,17 @@ func Test_checkDoc(t *testing.T) {
 			})
 		}
 
+		t.Run("Codex の $ の参照に続く節も同じ索引で確かめる", func(t *testing.T) {
+			t.Parallel()
+			e := newEnv()
+			e.skillRef = codexTree.skillRef
+			findings, refs, err := checkDoc(".codex/skills/commit/SKILL.md", []byte("`$repo-ops` §5・§6"), e)
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			assert.Contains(t, findings[0].Message, "`$repo-ops` §6")
+			assert.Equal(t, 3, refs)
+		})
+
 		t.Run("見出しを読む文書が読めなければエラーを返す", func(t *testing.T) {
 			t.Parallel()
 			testenv.RequireNonRoot(t, "root は読み取りの権限を落としても読めてしまう")
@@ -388,6 +425,67 @@ func Test_checkDoc(t *testing.T) {
 			_, _, err := checkDoc(doc, []byte("`docs/locked.md` の `## 見出し`"), e)
 			require.ErrorIs(t, err, fs.ErrPermission)
 		})
+	})
+}
+
+func Test_checkSectionRefs(t *testing.T) {
+	t.Parallel()
+
+	sections := map[string]map[int]bool{"repo-ops": {1: true, 2: true}}
+	check := func(name, rest string) ([]string, int) {
+		var got []string
+		refs := checkSectionRefs(name, name, rest, sections, func(msg string) { got = append(got, msg) })
+		return got, refs
+	}
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			name     string
+			rest     string
+			wantRefs int
+		}{
+			"宣言された節は違反なしで数える":        {name: "repo-ops", rest: " §1・§2", wantRefs: 2},
+			"節が続かなければ何も数えない":         {name: "repo-ops", rest: " を読む", wantRefs: 0},
+			"節を宣言しないスキルでも節が続かなければ黙る": {name: "commit", rest: "", wantRefs: 0},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, refs := check(tt.name, tt.rest)
+				assert.Empty(t, got)
+				assert.Equal(t, tt.wantRefs, refs)
+			})
+		}
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			name     string
+			rest     string
+			want     []string
+			wantRefs int
+		}{
+			"宣言の最大の1つ先の節":  {name: "repo-ops", rest: " §2・§3", want: []string{"存在しない節を参照しています: `repo-ops` §3"}, wantRefs: 2},
+			"節を宣言しないスキルの節": {name: "commit", rest: " §1", want: []string{"番号付きの節を宣言しないスキルの節を参照しています: `commit` §1"}, wantRefs: 1},
+			"int に収まらない番号": {name: "repo-ops", rest: " §1・§99999999999999999999", want: []string{"§99999999999999999999"}, wantRefs: 2},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, refs := check(tt.name, tt.rest)
+				require.Len(t, got, len(tt.want))
+				for i, w := range tt.want {
+					assert.Contains(t, got[i], w)
+				}
+				assert.Equal(t, tt.wantRefs, refs)
+			})
+		}
 	})
 }
 

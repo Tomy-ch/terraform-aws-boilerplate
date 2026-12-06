@@ -239,6 +239,11 @@ func Test_inventory_pairOf(t *testing.T) {
 	})
 }
 
+const (
+	soundEntry = "---\nname: x\ndescription: 説明\n---\n"
+	soundMeta  = "interface:\n  display_name: x\n  short_description: 説明\n"
+)
+
 func Test_checkCodexLayout(t *testing.T) {
 	t.Parallel()
 
@@ -261,11 +266,11 @@ func Test_checkCodexLayout(t *testing.T) {
 			wantMessage []string
 		}{
 			"SKILL.md が無い": {
-				files:       map[string]string{".codex/skills/x/" + codexSkillMeta: ""},
+				files:       map[string]string{".codex/skills/x/" + codexSkillMeta: soundMeta},
 				wantMessage: []string{"`SKILL.md` がありません"},
 			},
 			"agents/openai.yaml が無い": {
-				files:       map[string]string{".codex/skills/x/SKILL.md": ""},
+				files:       map[string]string{".codex/skills/x/SKILL.md": soundEntry},
 				wantMessage: []string{"`" + codexSkillMeta + "` がありません"},
 			},
 			"どちらも無い": {
@@ -273,7 +278,7 @@ func Test_checkCodexLayout(t *testing.T) {
 				wantMessage: []string{"`SKILL.md` がありません", "`" + codexSkillMeta + "` がありません"},
 			},
 			"SKILL.md がディレクトリ": {
-				files:       map[string]string{".codex/skills/x/SKILL.md/.keep": "", ".codex/skills/x/" + codexSkillMeta: ""},
+				files:       map[string]string{".codex/skills/x/SKILL.md/.keep": "", ".codex/skills/x/" + codexSkillMeta: soundMeta},
 				wantMessage: []string{"`SKILL.md` が通常のファイルではありません"},
 			},
 		}
@@ -291,6 +296,28 @@ func Test_checkCodexLayout(t *testing.T) {
 			})
 		}
 
+		// 在るだけで中身の無い宣言は、Codex が読めないまま緑で残る。
+		contents := map[string]struct {
+			entry, meta string
+			wantFile    string
+			wantMessage string
+		}{
+			"SKILL.md が空":            {entry: "", meta: soundMeta, wantFile: ".codex/skills/x/SKILL.md", wantMessage: "front matter がありません"},
+			"SKILL.md の name が別のスキル": {entry: "---\nname: y\ndescription: 説明\n---\n", meta: soundMeta, wantFile: ".codex/skills/x/SKILL.md", wantMessage: "`name` がディレクトリ名と食い違います"},
+			"openai.yaml が空":         {entry: soundEntry, meta: "", wantFile: ".codex/skills/x/" + codexSkillMeta, wantMessage: "`interface` が mapping ではありません"},
+		}
+		for name, tt := range contents {
+			t.Run(name+"なら違反を返す", func(t *testing.T) {
+				t.Parallel()
+				root := fixture(t, map[string]string{".codex/skills/x/SKILL.md": tt.entry, ".codex/skills/x/" + codexSkillMeta: tt.meta})
+				findings, err := checkCodexLayout(root, set("x"))
+				require.NoError(t, err)
+				require.Len(t, findings, 1)
+				assert.Equal(t, tt.wantFile, findings[0].File)
+				assert.Contains(t, findings[0].Message, tt.wantMessage)
+			})
+		}
+
 		t.Run("確かめられなければエラー", func(t *testing.T) {
 			t.Parallel()
 			testenv.RequireNonRoot(t, "root は検索の権限を落としても辿れてしまう")
@@ -301,42 +328,77 @@ func Test_checkCodexLayout(t *testing.T) {
 			_, err := checkCodexLayout(root, set("x"))
 			require.ErrorIs(t, err, fs.ErrPermission)
 		})
+
+		t.Run("中身を読めなければエラー", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "root は読み取りの権限を落としても読めてしまう")
+			root := fixture(t, map[string]string{".codex/skills/x/SKILL.md": soundEntry, ".codex/skills/x/" + codexSkillMeta: soundMeta})
+			require.NoError(t, os.Chmod(filepath.Join(root, ".codex", "skills", "x", "SKILL.md"), 0o000))
+			_, err := checkCodexLayout(root, set("x"))
+			require.ErrorIs(t, err, fs.ErrPermission)
+		})
 	})
 }
 
 func Test_checkAgentFiles(t *testing.T) {
 	t.Parallel()
 
+	const decl = "description = \"説明\"\ndeveloper_instructions = \"\"\"\n本文\n\"\"\"\n"
+
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("すべて読めれば nil", func(t *testing.T) {
+		t.Run("すべて読めてキーが揃えば違反なし", func(t *testing.T) {
 			t.Parallel()
 			root := fixture(t, map[string]string{
-				".codex/agents/a.toml": "name = \"a\"\n",
-				".codex/agents/b.toml": "developer_instructions = \"\"\"\n本文\n\"\"\"\n",
+				".codex/agents/a.toml": "name = \"a\"\n" + decl,
+				".codex/agents/b.toml": "\"name\" = 'b'\n" + decl,
 			})
-			require.NoError(t, checkAgentFiles(root, set("a", "b")))
+			findings, err := checkAgentFiles(root, set("a", "b"))
+			require.NoError(t, err)
+			assert.Empty(t, findings)
 		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
 
+		t.Run("キーの欠けた宣言はファイルの位置を添えた違反で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				".codex/agents/a.toml": "name = \"a\"\n" + decl,
+				".codex/agents/b.toml": "name = \"c\"\n" + decl,
+			})
+			findings, err := checkAgentFiles(root, set("a", "b"))
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			assert.Equal(t, ".codex/agents/b.toml", findings[0].File)
+			assert.Contains(t, findings[0].Message, "`name` がファイル名と食い違います")
+		})
+
+		t.Run("空の宣言はキーごとの違反で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".codex/agents/a.toml": ""})
+			findings, err := checkAgentFiles(root, set("a"))
+			require.NoError(t, err)
+			assert.Len(t, findings, len(agentKeys))
+		})
+
 		t.Run("読めない TOML は番兵とファイル名で返す", func(t *testing.T) {
 			t.Parallel()
 			root := fixture(t, map[string]string{
-				".codex/agents/a.toml": "name = \"a\"\n",
+				".codex/agents/a.toml": "name = \"a\"\n" + decl,
 				".codex/agents/b.toml": "name = \"b\n",
 			})
-			err := checkAgentFiles(root, set("a", "b"))
+			_, err := checkAgentFiles(root, set("a", "b"))
 			require.ErrorIs(t, err, errInvalidTOML)
 			assert.Contains(t, err.Error(), ".codex/agents/b.toml")
 		})
 
 		t.Run("ファイルが無ければエラー", func(t *testing.T) {
 			t.Parallel()
-			require.ErrorIs(t, checkAgentFiles(t.TempDir(), set("a")), fs.ErrNotExist)
+			_, err := checkAgentFiles(t.TempDir(), set("a"))
+			require.ErrorIs(t, err, fs.ErrNotExist)
 		})
 	})
 }

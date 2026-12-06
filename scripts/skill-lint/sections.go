@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/mdscan"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -86,29 +88,34 @@ func sameSpans(spans []codeSpan, texts []string) error {
 	return nil
 }
 
+// errSectionNumber は、節の参照の番号が int に収まらないことを表します。そのような番号の節は宣言できない
+// ので、参照は存在しない節を指しています。
+var errSectionNumber = xerrors.New("節の番号が大きすぎます")
+
 // sectionRefs は、スキル名の span の直後の文字 rest から、節の番号を返します。続くものが節の参照で
-// なければ空を返します。
-func sectionRefs(rest string) []int {
+// なければ空を返します。int に収まらない番号は返さず、errSectionNumber で返します。
+func sectionRefs(rest string) ([]int, error) {
 	m := sectionTail.FindStringSubmatch(rest)
 	if m == nil {
-		return nil
+		return nil, nil
 	}
 	var nums []int
+	var errs []error
 	for _, n := range sectionNum.FindAllStringSubmatch(m[1], -1) {
 		v, err := strconv.Atoi(n[1])
 		if err != nil {
-			continue // 桁が溢れる番号は、どの節にも当たらない
+			errs = append(errs, xerrors.Wrapf(errSectionNumber, "§%s", n[1]))
+			continue
 		}
 		nums = append(nums, v)
 	}
-	return nums
+	return nums, xerrors.Join(errs...)
 }
 
 // collectSections は、dir の下のスキルごとに、SKILL.md が宣言する番号付きの節の番号を集めます。
 //
-// 番号付きの節を1つも宣言しないスキルは持ちません —— 節で名指されることを想定していないスキルの
-// 名前に `§` が続いても、それはそのスキルの節の参照とは限らないためです。SKILL.md が無いスキルも
-// 持ちません（Codex の側の欠けは checkCodexLayout が報告する）。
+// 番号付きの節を1つも宣言しないスキルと、SKILL.md が無いスキル（Codex の側の欠けは checkCodexLayout が
+// 報告する）は持ちません。
 func collectSections(root, dir string, skills map[string]bool) (map[string]map[int]bool, error) {
 	sections := map[string]map[int]bool{}
 	for name := range skills {
@@ -148,13 +155,18 @@ func headingLines(content []byte) []string {
 	return heads
 }
 
-// hasHeading は、見出しの行のどれかが span で始まるかを返します。
+// hasHeading は、見出しの行のどれかが span と同じか、span で始まり直後が英数字でないかを返します。
 //
 // 前方一致にするのは、参照が見出しの題の頭だけを書く（`## Step 6` で
-// `## Step 6 — Post Findings …` を指す）ことを許すためです。
+// `## Step 6 — Post Findings …` を指す）ことを許すためです。直後を語の境界に限るのは、`## Step 6` が
+// `## Step 60` に当たって、消えた見出しの参照を通さないためです。
 func hasHeading(heads []string, span string) bool {
 	for _, h := range heads {
-		if strings.HasPrefix(h, span) {
+		rest, ok := strings.CutPrefix(h, span)
+		if !ok {
+			continue
+		}
+		if r, _ := utf8.DecodeRuneInString(rest); rest == "" || !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 			return true
 		}
 	}

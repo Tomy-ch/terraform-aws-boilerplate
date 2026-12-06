@@ -163,39 +163,62 @@ func (inv inventory) pairOf(k kind) pair {
 	return inv.skills
 }
 
-// checkCodexLayout は、Codex のスキルが SKILL.md と agents/openai.yaml の両方を持つかを検査します。
+// checkCodexLayout は、Codex のスキルが SKILL.md と agents/openai.yaml の両方を持ち、それぞれが Codex の
+// 読む宣言（SKILL.md の front matter、openai.yaml の interface）を持つかを検査します。
 func checkCodexLayout(root string, skills map[string]bool) ([]lintreport.Finding, error) {
 	var findings []lintreport.Finding
 	for _, name := range sortedUnion(skills, nil) {
 		dir := codexTree.skillsDir + "/" + name
 		for _, want := range []string{skillEntry, codexSkillMeta} {
-			info, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir), filepath.FromSlash(want)))
+			path := filepath.Join(root, filepath.FromSlash(dir), filepath.FromSlash(want))
+			info, err := os.Stat(path)
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 				findings = append(findings, lintreport.Finding{File: dir + "/", Message: "Codex のスキルに `" + want + "` がありません"})
+				continue
 			case err != nil:
 				return nil, xerrors.Wrapf(err, "%s/%s の読み取り", dir, want)
 			case !info.Mode().IsRegular():
 				findings = append(findings, lintreport.Finding{File: dir + "/", Message: "Codex のスキルの `" + want + "` が通常のファイルではありません"})
+				continue
+			}
+			content, err := os.ReadFile(filepath.Clean(path))
+			if err != nil {
+				return nil, xerrors.Wrapf(err, "%s/%s の読み取り", dir, want)
+			}
+			var problems []string
+			if want == skillEntry {
+				problems = checkSkillFrontMatter(name, content)
+			} else {
+				problems = checkSkillMeta(content)
+			}
+			for _, p := range problems {
+				findings = append(findings, lintreport.Finding{File: dir + "/" + want, Message: p})
 			}
 		}
 	}
 	return findings, nil
 }
 
-// checkAgentFiles は、Codex のエージェントの宣言がすべて TOML として読めるかを検査します。
-func checkAgentFiles(root string, agents map[string]bool) error {
+// checkAgentFiles は、Codex のエージェントの宣言がすべて TOML として読め、Codex が読むキーを持つかを
+// 検査します。TOML として読めないものはエラー、読めてキーが欠けるものは違反として返します。
+func checkAgentFiles(root string, agents map[string]bool) ([]lintreport.Finding, error) {
+	var findings []lintreport.Finding
 	for _, name := range sortedUnion(agents, nil) {
 		file := codexAgentsDir + "/" + name + codexAgentExt
 		content, err := os.ReadFile(filepath.Clean(filepath.Join(root, filepath.FromSlash(file))))
 		if err != nil {
-			return xerrors.Wrapf(err, "%s の読み取り", file)
+			return nil, xerrors.Wrapf(err, "%s の読み取り", file)
 		}
-		if err := parseTOML(content); err != nil {
-			return xerrors.Wrapf(err, "%s", file)
+		values, err := parseTOML(content)
+		if err != nil {
+			return nil, xerrors.Wrapf(err, "%s", file)
+		}
+		for _, p := range checkAgentDecl(name, values) {
+			findings = append(findings, lintreport.Finding{File: file, Message: p})
 		}
 	}
-	return nil
+	return findings, nil
 }
 
 // sortedUnion は、2つの集合の和を並べ替えて返します。

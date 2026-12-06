@@ -101,13 +101,36 @@ func Test_sectionRefs(t *testing.T) {
 			"節が続かなければ空":     {rest: " を読む §5", want: nil},
 			"§ だけで番号が無ければ空": {rest: " §", want: nil},
 			"空なら空":          {rest: "", want: nil},
-			"溢れる番号は読み飛ばす":   {rest: " §99999999999999999999", want: nil},
+			"int の最大は読む":    {rest: " §9223372036854775807", want: []int{9223372036854775807}},
 		}
 
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				assert.Equal(t, tt.want, sectionRefs(tt.rest))
+				got, err := sectionRefs(tt.rest)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			rest string
+			want []int
+		}{
+			"int の最大の1つ先は番兵で返す":   {rest: " §9223372036854775808", want: nil},
+			"溢れる番号だけを番兵へ回し、残りは返す": {rest: " §2・§99999999999999999999・§3", want: []int{2, 3}},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, err := sectionRefs(tt.rest)
+				require.ErrorIs(t, err, errSectionNumber)
+				assert.Equal(t, tt.want, got)
 			})
 		}
 	})
@@ -180,15 +203,20 @@ func Test_hasHeading(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		heads := []string{"## Step 2 — Fan-out", "### 詳細"}
+		heads := []string{"## Step 2 — Fan-out", "### 詳細", "## Step60"}
 		tests := map[string]struct {
 			span string
 			want bool
 		}{
-			"完全一致":       {span: "### 詳細", want: true},
-			"題の頭で一致":     {span: "## Step 2", want: true},
-			"段の違いは一致しない": {span: "### Step 2", want: false},
-			"無い見出し":      {span: "## Step 3", want: false},
+			"完全一致":             {span: "### 詳細", want: true},
+			"題の頭で一致":           {span: "## Step 2", want: true},
+			"直後が約物なら一致":        {span: "## Step 2 —", want: true},
+			"段の違いは一致しない":       {span: "### Step 2", want: false},
+			"無い見出し":            {span: "## Step 3", want: false},
+			"数字の続く見出しの完全一致":    {span: "## Step60", want: true},
+			"直後が数字なら一致しない":     {span: "## Step6", want: false},
+			"直後が英字なら一致しない":     {span: "## Step 2 — Fa", want: false},
+			"直後が日本語の文字なら一致しない": {span: "### 詳", want: false},
 		}
 
 		for name, tt := range tests {

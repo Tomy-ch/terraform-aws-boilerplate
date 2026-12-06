@@ -2,7 +2,9 @@ package main
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -26,6 +28,7 @@ var (
 	tomlArrayTable = regexp.MustCompile(`^\[\[\s*(` + tomlKey + tomlDot + `)\s*\]\]\s*(?:#.*)?$`)
 	tomlKeyValue   = regexp.MustCompile(`^(` + tomlKey + tomlDot + `)\s*=\s*(.*)$`)
 	tomlKeyPart    = regexp.MustCompile(tomlKey)
+	tomlBareKey    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	// 真偽・数・日時。境界（空白・`,`・`]`・`}`・`#`・行末）までを1つの値として読む。
 	tomlScalar = regexp.MustCompile(`^(true|false|[+-]?(?:inf|nan)|` +
 		`0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*|` +
@@ -34,10 +37,18 @@ var (
 	tomlInlineKey = regexp.MustCompile(`^\s*(` + tomlKey + tomlDot + `)\s*=\s*`)
 )
 
-// parseTOML は content が読める TOML か（の部分集合に収まるか）を返します。キーの重複もエラーにします。
-func parseTOML(content []byte) error {
+// tomlValue は、表の外（最上位）のキー1つの値です。str は、値が文字列のときのエスケープを解いた中身です。
+type tomlValue struct {
+	str      string
+	isString bool
+}
+
+// parseTOML は content が読める TOML か（の部分集合に収まるか）を確かめ、最上位のキーと値を返します。
+// キーの重複もエラーにします。
+func parseTOML(content []byte) (map[string]tomlValue, error) {
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
 	seen := map[string]bool{}
+	top := map[string]tomlValue{}
 	table, arrays := "", map[string]int{}
 	fail := func(i int, why string) error {
 		return xerrors.Wrapf(errInvalidTOML, "%d 行目: %s", i+1, why)
@@ -56,73 +67,136 @@ func parseTOML(content []byte) error {
 		if m := tomlTable.FindStringSubmatch(line); m != nil {
 			table = normalizeKey(m[1])
 			if seen["["+table+"]"] {
-				return fail(i, "表が重複しています")
+				return nil, fail(i, "表が重複しています")
 			}
 			seen["["+table+"]"] = true
 			continue
 		}
 		m := tomlKeyValue.FindStringSubmatch(line)
 		if m == nil {
-			return fail(i, "表の見出しでもキーと値の組でもありません")
+			return nil, fail(i, "表の見出しでもキーと値の組でもありません")
 		}
-		key := table + "." + normalizeKey(m[1])
+		name := normalizeKey(m[1])
+		key := table + "." + name
 		if seen[key] {
-			return fail(i, "キーが重複しています")
+			return nil, fail(i, "キーが重複しています")
 		}
 		seen[key] = true
+		isTop := table == "" && len(tomlKeyPart.FindAllString(m[1], -1)) == 1
 
 		value := m[2]
 		if strings.HasPrefix(value, `"""`) || strings.HasPrefix(value, `'''`) {
-			consumed, err := multilineString(value, lines[i+1:])
+			str, consumed, err := multilineString(value, lines[i+1:])
 			if err != nil {
-				return fail(i, err.Error())
+				return nil, fail(i, err.Error())
+			}
+			if isTop {
+				top[name] = tomlValue{str: str, isString: true}
 			}
 			i += consumed
 			continue
 		}
-		rest, err := parseValue(value)
+		var v tomlValue
+		var rest string
+		var err error
+		if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") {
+			v.isString = true
+			v.str, rest, err = parseString(value)
+		} else {
+			rest, err = parseValue(value)
+		}
 		if err != nil {
-			return fail(i, err.Error())
+			return nil, fail(i, err.Error())
 		}
 		if rest = strings.TrimSpace(rest); rest != "" && !strings.HasPrefix(rest, "#") {
-			return fail(i, "値の後ろに余分な文字があります")
+			return nil, fail(i, "値の後ろに余分な文字があります")
+		}
+		if isTop {
+			top[name] = v
 		}
 	}
-	return nil
+	return top, nil
 }
 
-// normalizeKey は、ドットで区切ったキーの各部分の前後の空白を落として結び直します。
+// normalizeKey は、ドットで区切ったキーを、各部分の前後の空白を落として結び直します。
+//
+// 引用したキーは中身で比べます —— `name` と `"name"` と `'name'` は TOML では同じキーです。中身が素のキーで
+// 書ける部分は素のキーへ、書けない部分は Go の引用の形へ揃えるので、`"a.b"`（1つの部分）と `a.b`
+// （2つの部分）は別のキーのまま残ります。
 func normalizeKey(key string) string {
-	return strings.Join(tomlKeyPart.FindAllString(key, -1), ".")
+	parts := tomlKeyPart.FindAllString(key, -1)
+	for i, p := range parts {
+		if p[0] != '"' && p[0] != '\'' {
+			continue
+		}
+		inner := p[1 : len(p)-1]
+		if tomlBareKey.MatchString(inner) {
+			parts[i] = inner
+		} else {
+			parts[i] = strconv.Quote(inner)
+		}
+	}
+	return strings.Join(parts, ".")
 }
 
 // multilineString は、`"""` か `”'` で始まる値 first を、続く行 more を使って閉じるまで読み、
-// first の行の後に読んだ行の数を返します。
-func multilineString(first string, more []string) (int, error) {
+// 中身と、first の行の後に読んだ行の数を返します。開きの直後の改行は中身に含めません（TOML 1.0）。
+func multilineString(first string, more []string) (string, int, error) {
 	delim := first[:3]
 	body := first[3:]
 	for consumed := 0; ; consumed++ {
 		if end := strings.Index(body, delim); end >= 0 {
 			// 閉じの直後の引用符は、2つまで中身に含まれる（`""""` は中身の `"` と閉じ）。
 			after := body[end+3:]
-			for k := 0; k < 2 && strings.HasPrefix(after, delim[:1]); k++ {
+			k := 0
+			for ; k < 2 && strings.HasPrefix(after, delim[:1]); k++ {
 				after = after[1:]
 			}
+			str := strings.TrimPrefix(body[:end], "\n") + strings.Repeat(delim[:1], k)
 			if delim == `"""` {
-				if err := validEscapes(body[:end], true); err != nil {
-					return 0, err
+				var err error
+				if str, err = unescape(str, true); err != nil {
+					return "", 0, err
 				}
 			}
 			if rest := strings.TrimSpace(after); rest != "" && !strings.HasPrefix(rest, "#") {
-				return 0, xerrors.New("値の後ろに余分な文字があります")
+				return "", 0, xerrors.New("値の後ろに余分な文字があります")
 			}
-			return consumed, nil
+			return str, consumed, nil
 		}
 		if consumed == len(more) {
-			return 0, xerrors.New("複数行の文字列が閉じていません")
+			return "", 0, xerrors.New("複数行の文字列が閉じていません")
 		}
 		body += "\n" + strings.TrimSuffix(more[consumed], "\r")
 	}
+}
+
+// parseString は、1行に収まる基本文字列かリテラル文字列を1つ読み、中身と、その後ろの文字を返します。
+func parseString(s string) (string, string, error) {
+	s = strings.TrimLeft(s, " \t")
+	switch {
+	case strings.HasPrefix(s, `"`):
+		for i := 1; i < len(s); i++ {
+			switch s[i] {
+			case '\\':
+				i++
+			case '"':
+				str, err := unescape(s[1:i], false)
+				if err != nil {
+					return "", "", err
+				}
+				return str, s[i+1:], nil
+			}
+		}
+		return "", "", xerrors.New("文字列が閉じていません")
+	case strings.HasPrefix(s, "'"):
+		end := strings.IndexByte(s[1:], '\'')
+		if end < 0 {
+			return "", "", xerrors.New("文字列が閉じていません")
+		}
+		return s[1 : end+1], s[end+2:], nil
+	}
+	return "", "", xerrors.New("文字列ではありません")
 }
 
 // parseValue は、1行に収まる値を1つ読み、その後ろの文字を返します。
@@ -131,25 +205,9 @@ func parseValue(s string) (string, error) {
 	switch {
 	case s == "":
 		return "", xerrors.New("値がありません")
-	case s[0] == '"':
-		for i := 1; i < len(s); i++ {
-			switch s[i] {
-			case '\\':
-				i++
-			case '"':
-				if err := validEscapes(s[1:i], false); err != nil {
-					return "", err
-				}
-				return s[i+1:], nil
-			}
-		}
-		return "", xerrors.New("文字列が閉じていません")
-	case s[0] == '\'':
-		end := strings.IndexByte(s[1:], '\'')
-		if end < 0 {
-			return "", xerrors.New("文字列が閉じていません")
-		}
-		return s[end+2:], nil
+	case s[0] == '"' || s[0] == '\'':
+		_, rest, err := parseString(s)
+		return rest, err
 	case s[0] == '[':
 		return parseSeq(s[1:], ']', parseValue)
 	case s[0] == '{':
@@ -197,18 +255,21 @@ func parseSeq(s string, closer byte, item func(string) (string, error)) (string,
 	}
 }
 
-// validEscapes は、基本文字列の中身 body のエスケープが TOML 1.0 の形かを返します。
+// unescape は、基本文字列の中身 body のエスケープが TOML 1.0 の形かを確かめ、解いた中身を返します。
 // multiline なら、行末のバックスラッシュ（後ろの空白と改行を落とす）も受けます。
-func validEscapes(body string, multiline bool) error {
+func unescape(body string, multiline bool) (string, error) {
+	var b strings.Builder
 	for i := 0; i < len(body); i++ {
 		if body[i] != '\\' {
+			b.WriteByte(body[i])
 			continue
 		}
 		if i+1 >= len(body) {
-			return xerrors.New("エスケープが途中で終わっています")
+			return "", xerrors.New("エスケープが途中で終わっています")
 		}
 		switch c := body[i+1]; {
 		case strings.IndexByte(`btnfr"\`, c) >= 0:
+			b.WriteByte(simpleEscapes[c])
 			i++
 		case c == 'u' || c == 'U':
 			n := 4
@@ -216,17 +277,33 @@ func validEscapes(body string, multiline bool) error {
 				n = 8
 			}
 			if i+2+n > len(body) || !isHex(body[i+2:i+2+n]) {
-				return xerrors.New("\\" + string(c) + " の後ろの16進数が足りません")
+				return "", xerrors.New("\\" + string(c) + " の後ろの16進数が足りません")
 			}
+			v, err := strconv.ParseUint(body[i+2:i+2+n], 16, 32)
+			if err != nil || v > utf8.MaxRune {
+				return "", xerrors.New("\\" + string(c) + " が Unicode のスカラー値ではありません")
+			}
+			r := rune(v)
+			if !utf8.ValidRune(r) {
+				return "", xerrors.New("\\" + string(c) + " が Unicode のスカラー値ではありません")
+			}
+			b.WriteRune(r)
 			i += 1 + n
 		case multiline && strings.TrimLeft(body[i+1:], " \t") != "" && strings.TrimLeft(body[i+1:], " \t")[0] == '\n':
+			// 行末のバックスラッシュは、後ろの空白と改行を、次の空白でない文字の手前まで落とす。
 			i++
+			for i+1 < len(body) && strings.IndexByte(" \t\n", body[i+1]) >= 0 {
+				i++
+			}
 		default:
-			return xerrors.New("知らないエスケープ \\" + string(c) + " があります")
+			return "", xerrors.New("知らないエスケープ \\" + string(c) + " があります")
 		}
 	}
-	return nil
+	return b.String(), nil
 }
+
+// simpleEscapes は、1文字のエスケープの文字と、それが表す文字です。
+var simpleEscapes = map[byte]byte{'b': '\b', 't': '\t', 'n': '\n', 'f': '\f', 'r': '\r', '"': '"', '\\': '\\'}
 
 func isHex(s string) bool {
 	for i := 0; i < len(s); i++ {
