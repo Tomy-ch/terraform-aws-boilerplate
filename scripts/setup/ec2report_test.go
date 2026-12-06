@@ -1344,7 +1344,7 @@ func Test_judgeEc2Summary(t *testing.T) {
 	t.Run("リージョンの揃わないアカウントの数が無ければ ❌", func(t *testing.T) {
 		t.Parallel()
 
-		attr := `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r"}]}`
+		attr := `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":1}]}`
 		out, err := judge(t, ec2SummaryJSON(1, 0, replaced(serial, attr)...), 1)
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, 1, strings.Count(out, "❌ "))
@@ -1364,6 +1364,8 @@ func Test_judgeEc2Summary(t *testing.T) {
 	for name, attr := range map[string]string{
 		"リージョンの揃うアカウントの数が無い":           `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfUnmatchedAccounts":0}]}`,
 		"リージョンの揃うアカウントの数がアカウントの数より少ない": `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":0,"NumberOfUnmatchedAccounts":0}]}`,
+		"リージョンの揃うアカウントの数がアカウントの数より多い":  `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":2,"NumberOfUnmatchedAccounts":0}]}`,
+		"2つのリージョンの1つだけが揃わない":           `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0},{"RegionName":"s","NumberOfMatchedAccounts":0,"NumberOfUnmatchedAccounts":1}]}`,
 		"属性の揃わないアカウントの数だけが無い":          `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0}]}`,
 		"属性の揃わないアカウントの数だけが0でない":        `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":1,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0}]}`,
 	} {
