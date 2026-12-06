@@ -171,10 +171,10 @@ func (j *job) remainingBuckets(prefix string) (int, error) {
 	return n, nil
 }
 
-// scheduleKey は、鍵 id の状態を読み、予約してよければ、予約の直前に鍵の tag を tags と照らしてから予約して応答を確かめ、
-// keyScheduled・keyPending・keyRefused のどれかを返します。予約してよくない鍵（別のアカウント・顧客管理でない・
-// multi-Region・予約できない状態）は NG の行を出して keyRefused にする。tag が合わない鍵は予約せず errKeyTags を、要求の
-// 失敗と読めない応答は error を返す。
+// scheduleKey は、鍵 id の状態を読み、予約してよければ、予約の直前に鍵の tag を tags と照らし、鍵を参照する alias が
+// 残っていないことを確かめてから予約して応答を確かめ、keyScheduled・keyPending・keyRefused のどれかを返します。予約して
+// よくない鍵（別のアカウント・顧客管理でない・multi-Region・予約できない状態）は NG の行を出して keyRefused にする。tag が
+// 合わない鍵は予約せず errKeyTags を、alias が残る鍵は errKeyAlias を、要求の失敗と読めない応答は error を返す。
 func (j *job) scheduleKey(g guardRecord, tags leftover.Tags, id string) (int, error) {
 	m, err := j.describeKey(id)
 	if err != nil {
