@@ -1,0 +1,22 @@
+# このリポジトリで Codex が動くときの既定。読まれる条件は .codex/README.md が持つ。
+# 何をしてよいかの正本は AGENTS.md、Codex だけに当たる運用は CODEX.md が持つ。
+
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+allow_login_shell = false
+
+# 既定の上限（32 KiB）を超えた AGENTS.md は黙って切り捨てられるので、上限を広げておく。
+project_doc_max_bytes = 65536
+
+[sandbox_workspace_write]
+exclude_slash_tmp = true
+exclude_tmpdir_env_var = true
+network_access = true
+
+[shell_environment_policy]
+inherit = "core"
+# 既定の除外（KEY・SECRET・TOKEN を含む名前）に加え、AWS と GitHub の資格情報を渡さない。
+exclude = ["AWS_*", "GH_*", "GITHUB_*"]
+
+[features]
+multi_agent = true

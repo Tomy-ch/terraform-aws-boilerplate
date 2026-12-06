@@ -163,7 +163,7 @@
 
 ### エージェント設定ファイルの保護
 
-エージェントの設定は、そのエージェント自身であっても指示なしに触らない —— `.claude/` / `.agents/` / `.cursor/` / `.github/copilot-instructions.md` / `.gemini/` / `GEMINI.md` 等。`AGENTS.md` はすべてのエージェントが共有する保護された文書である。
+エージェントの設定は、そのエージェント自身であっても指示なしに触らない —— `.claude/` / `.codex/` / `CODEX.md` / `.agents/` / `.cursor/` / `.github/copilot-instructions.md` / `.gemini/` / `GEMINI.md` 等。`AGENTS.md` はすべてのエージェントが共有する保護された文書である。
 
 ### v1.0.0 までの暫定
 

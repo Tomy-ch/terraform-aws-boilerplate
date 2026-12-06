@@ -1,0 +1,38 @@
+# Codex が走らせてよい Git の操作の境界。正本は AGENTS.md の *Git 規約* と *トリップワイヤ* 7 であり、
+# ここはそれを Codex の実行時に止める側である。
+
+prefix_rule(
+    pattern = ["git", "push", ["--force", "--force-with-lease", "--force-if-includes", "-f", "--delete", "-d", "--mirror"]],
+    decision = "forbidden",
+    justification = "履歴の書き換えと remote の ref の削除をしない（AGENTS.md Git 規約）",
+)
+prefix_rule(
+    pattern = ["git", ["rebase", "filter-branch", "filter-repo", "reset", "clean", "gc", "prune", "update-ref", "restore", "checkout"]],
+    decision = "forbidden",
+    justification = "履歴や作業ツリーを失わせる操作をしない。ブランチの切り替えは git switch を使う",
+)
+prefix_rule(
+    pattern = ["git", "commit", "--amend"],
+    decision = "forbidden",
+    justification = "amend をしない。修正は新しい commit として積む（AGENTS.md Git 規約）",
+)
+prefix_rule(
+    pattern = ["git", "branch", ["-d", "-D", "--delete", "-f", "--force"]],
+    decision = "forbidden",
+    justification = "ブランチを消さない",
+)
+prefix_rule(
+    pattern = ["git", "tag", ["-d", "--delete", "-f", "--force"]],
+    decision = "forbidden",
+    justification = "タグを消さない・付け替えない。リリースのタグは make tag-version を所有者が打つ",
+)
+prefix_rule(
+    pattern = ["git", "stash", ["clear", "drop", "pop"]],
+    decision = "forbidden",
+    justification = "stash は全 worktree で共有される。他の作業者の stash を失わせない",
+)
+prefix_rule(
+    pattern = ["git", "worktree", "remove"],
+    decision = "forbidden",
+    justification = "worktree には他の作業の未追跡の記録（tmp/）が残っていることがある",
+)

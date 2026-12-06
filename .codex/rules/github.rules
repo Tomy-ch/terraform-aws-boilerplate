@@ -1,0 +1,28 @@
+# GitHub への書き込みの境界。PR の作成と更新、issue への記録までは開発の流れの中で行い、
+# merge・設定・秘密・workflow の起動・削除は人が行う。
+
+prefix_rule(
+    pattern = ["gh", "pr", "merge"],
+    decision = "forbidden",
+    justification = "merge はデプロイブランチやリリース線への適用と同義である（AGENTS.md Git 規約）。人が行う",
+)
+prefix_rule(
+    pattern = ["gh", ["api", "auth", "config", "extension", "secret", "variable", "ruleset", "ssh-key", "gpg-key", "cache"]],
+    decision = "forbidden",
+    justification = "任意の API の書き込み、資格情報、リポジトリの設定と秘密に触れない",
+)
+prefix_rule(
+    pattern = ["gh", "workflow", ["run", "enable", "disable"]],
+    decision = "forbidden",
+    justification = "workflow_dispatch の起動と workflow の有効・無効は人が行う",
+)
+prefix_rule(
+    pattern = ["gh", "run", ["rerun", "cancel", "delete"]],
+    decision = "forbidden",
+    justification = "CI の実行は人が操作する",
+)
+prefix_rule(
+    pattern = ["gh", ["repo", "release", "label", "issue", "pr", "project", "gist"], ["delete", "archive", "rename", "transfer", "edit", "lock"]],
+    decision = "forbidden",
+    justification = "削除と、リポジトリ・リリース・既存の記録の書き換えをしない",
+)

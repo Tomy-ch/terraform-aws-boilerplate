@@ -1,0 +1,28 @@
+# 作業ツリーの外と実環境へ及ぶ操作の境界。実環境への apply は AGENTS.md の *トリップワイヤ* 8 に当たる。
+# make の入口は make-targets.rules（生成物）が持つ。
+
+prefix_rule(
+    pattern = [["rm", "rmdir", "unlink", "shred", "srm"]],
+    decision = "forbidden",
+    justification = "削除をしない。消すべきものがあれば理由を添えて報告する",
+)
+prefix_rule(
+    pattern = ["terraform", ["apply", "destroy", "import", "state", "taint", "untaint", "force-unlock", "workspace", "login", "logout"]],
+    decision = "forbidden",
+    justification = "実環境と state を変えない（AGENTS.md トリップワイヤ 8）",
+)
+prefix_rule(
+    pattern = ["aws"],
+    decision = "forbidden",
+    justification = "AWS の API を呼ばない。確かめは mock・plan・CI で行う（ADR-0501 決定30）",
+)
+prefix_rule(
+    pattern = [["sudo", "brew", "npm", "pnpm", "pip", "pip3", "uv", "go"], ["install", "add", "i"]],
+    decision = "forbidden",
+    justification = "道具を自分の判断で install しない（AGENTS.md 道具の導入）",
+)
+prefix_rule(
+    pattern = ["mise", ["install", "use", "upgrade", "self-update"]],
+    decision = "forbidden",
+    justification = "道具の version は mise.toml が pin する。install と版の変更をしない",
+)
