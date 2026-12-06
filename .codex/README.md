@@ -50,9 +50,11 @@ sandbox・rules・環境変数の除外は事故を減らす歯止めであり�
 - **ホストの認証の仕組み。** 環境変数を外しても、`git push` は credential helper を、許可された `make` の
   入口のいくつか（GitHub の設定を読む `repo-settings-drift` など）はホストの `gh` の認証を使う。
 - **rules の一致の外の書き方。** rules はコマンドの先頭からの字句の一致で判定する。止めない書き方がある:
-  - 後ろへ置いた引数（`git push origin x --force`、`gh api <path> -X POST`）
+  - 後ろへ置いた引数（`git push origin x --force`、`gh api <path> -X POST`、`gh api graphql -f query=...`）
   - 字句が変わる option や代入を前へ置く形（`terraform -chdir=<dir> apply`、`make VAR=x <target>`、
-    `make -C . <target>`、2つ目以降に並べた target）
+    `make -C . <target>`、2つ目以降に並べた target、`git --git-dir=<dir>`、`git -c<key>=<value>`、
+    `gh --repo=<repo>`、`gh -R<repo>`、`gh api --method=POST`、`gh api -XPOST`）
+  - 値を `=` で付けた force（`git push --force-with-lease=<ref>:<sha>`）
   - refspec の `+<ref>`・`:<ref>`
   - 同じ効果の別のコマンド（`find -delete`、スクリプト言語からの呼び出し）
 - **読み取り専用の役。** `.codex/agents/*.toml` の役は読み取り専用を指示でしか守らない。役のファイルに

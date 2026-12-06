@@ -14,7 +14,7 @@ prefix_rule(
 prefix_rule(
     pattern = ["gh", "api", ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"]],
     decision = "forbidden",
-    justification = "gh api での書き込みをしない。読み取りはパスを先に置いて呼ぶ",
+    justification = "gh api での書き込みをしない",
 )
 prefix_rule(
     pattern = ["gh", "auth", ["login", "logout", "refresh", "setup-git", "switch", "token"]],
@@ -45,4 +45,14 @@ prefix_rule(
     pattern = ["gh", "pr", "lock"],
     decision = "forbidden",
     justification = "PR の会話を閉じない",
+)
+prefix_rule(
+    pattern = ["gh", "release", "create"],
+    decision = "forbidden",
+    justification = "リリースの公開は所有者が make tag-version の後に行う",
+)
+prefix_rule(
+    pattern = ["gh", "pr", ["close", "review"]],
+    decision = "forbidden",
+    justification = "PR を閉じることと承認・差し戻しのレビューは人が行う",
 )
