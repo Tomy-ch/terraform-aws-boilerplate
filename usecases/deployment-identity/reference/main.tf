@@ -25,6 +25,12 @@ module "deployment_identity" {
 
   identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-0000000000000000"
   identity_center_member_account_ids = { security = "111111111111" }
+
+  ec2_report = {
+    bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+    role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+    key_alias_name = "alias/tabp-ec2-report"
+  }
 }
 
 provider "aws" {

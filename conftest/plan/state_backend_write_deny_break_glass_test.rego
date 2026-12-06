@@ -524,3 +524,113 @@ test_pass_break_glass_sts_value_in_output_bucket_policy if {
 	sts := "arn:aws:sts::222222222222:role/break-glass/tabp-break-glass"
 	not fixture.has("[PLAN-SBW-12]", bg_messages(bg_statements, bg_key_statements, array.concat([bg_role], output_policies([plan_arn, ai, sts], [a])), bg_decl))
 }
+
+# report の鍵の Key Policy は、宣言の Sid の管理の文の Principal にだけ break-glass の role を名指してよい（organization-baseline/ADR-0102 決定6）。
+ec2r := data.policy_plan.organization_baseline.ec2_report
+
+ec2r_admin(principal) := {
+	"Sid": ec2r.key_break_glass_statement_sid,
+	"Effect": "Allow",
+	"Principal": {"AWS": principal},
+	"Action": ec2r.key_administration_actions,
+	"Resource": "*",
+}
+
+ec2r_read := {"Sid": "PlanRoleRead", "Effect": "Allow", "Principal": {"AWS": [plan_arn]}, "Action": ["kms:DescribeKey"], "Resource": "*"}
+
+ec2r_key_policy_at(address, statements) := fixture.doc("aws_kms_key_policy", address, "policy", {"Version": "2012-10-17", "Statement": statements})
+
+ec2r_key_policy(statements) := ec2r_key_policy_at(ec2r.key_policy, statements)
+
+ec2r_sbw12(statements) := [m | some m in bg_messages(bg_statements, bg_key_statements, [bg_role, ec2r_key_policy(statements)], bg_decl); startswith(m, "[PLAN-SBW-12]")]
+
+test_pass_break_glass_in_ec2_report_key_administration if {
+	count(ec2r_sbw12([ec2r_admin([bg]), ec2r_read])) == 0
+}
+
+test_pass_break_glass_in_ec2_report_key_administration_as_string if {
+	count(ec2r_sbw12([ec2r_admin(bg), ec2r_read])) == 0
+}
+
+# 同じ Key Policy でも、宣言の Sid の文の外に現れれば落とす。
+test_violation_break_glass_in_another_ec2_report_key_statement if {
+	other := json.patch(ec2r_read, [{"op": "replace", "path": "/Principal/AWS", "value": [plan_arn, bg]}])
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s が break-glass の role の ARN %s", [ec2r.key_policy, bg]), ec2r_sbw12([ec2r_admin([bg]), other]))
+}
+
+test_violation_break_glass_in_ec2_report_key_resource if {
+	other := json.patch(ec2r_read, [{"op": "replace", "path": "/Resource", "value": bg}])
+	count(ec2r_sbw12([ec2r_admin([bg]), other])) == 1
+}
+
+# 宣言の Sid の文でも、形が管理の文でなければ例外にしない。
+test_violation_break_glass_ec2_report_statement_shape if {
+	every patch in [
+		[{"op": "add", "path": "/Condition", "value": {"Bool": {"aws:MultiFactorAuthPresent": "true"}}}],
+		[{"op": "replace", "path": "/Effect", "value": "Deny"}],
+		[{"op": "replace", "path": "/Action", "value": ["kms:PutKeyPolicy"]}],
+		[{"op": "replace", "path": "/Action", "value": array.concat(ec2r.key_administration_actions, ["kms:Decrypt"])}],
+		[{"op": "replace", "path": "/Resource", "value": "arn:aws:kms:ap-northeast-1:123456789012:key/x"}],
+		[{"op": "replace", "path": "/Principal/AWS", "value": [bg, plan_arn]}],
+		[{"op": "add", "path": "/Principal/Service", "value": "s3.amazonaws.com"}],
+	] {
+		count(ec2r_sbw12([json.patch(ec2r_admin([bg]), patch), ec2r_read])) > 0
+	}
+}
+
+# 宣言の Sid の文でも、名指すのが別のアカウントの同じ名前と path の role なら例外にしない。
+test_violation_break_glass_other_account_in_ec2_report_key_administration if {
+	x := "arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s が break-glass の role の ARN %s に当たる値 %s を持っています", [ec2r.key_policy, bg, x]), ec2r_sbw12([ec2r_admin([x]), ec2r_read]))
+}
+
+# Sid が宣言と違うか、宣言の Sid の文が2つ在れば例外にしない。
+test_violation_break_glass_ec2_report_sid if {
+	renamed := json.patch(ec2r_admin([bg]), [{"op": "replace", "path": "/Sid", "value": "Admin"}])
+	count(ec2r_sbw12([renamed, ec2r_read])) > 0
+	count(ec2r_sbw12([ec2r_admin([bg]), ec2r_admin([bg])])) > 0
+}
+
+# 同じ文でも、宣言した report の鍵の Key Policy の外では例外にしない。
+test_violation_break_glass_ec2_report_statement_elsewhere if {
+	other := ec2r_key_policy_at("module.organization_baseline.module.ec2_report.aws_kms_key_policy.other", [ec2r_admin([bg])])
+	msgs := bg_messages(bg_statements, bg_key_statements, [bg_role, other], bg_decl)
+	fixture.has("[PLAN-SBW-12] input/admin-identity.json: module.organization_baseline.module.ec2_report.aws_kms_key_policy.other が break-glass", msgs)
+}
+
+# 宣言の Sid が無ければ例外にしない（黙って例外を広げない）。
+test_violation_break_glass_ec2_report_sid_undeclared if {
+	msgs := bg_ec2r_undeclared
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s", [ec2r.key_policy]), msgs)
+}
+
+bg_ec2r_undeclared := messages_for(
+	on_admin_identity(bg_statements, bg_key_statements, [bg_role, ec2r_key_policy([ec2r_admin([bg]), ec2r_read])]),
+	object.union(bg_decl, {"organization_baseline": {"ec2_report": {"key_break_glass_statement_sid": null}}}),
+)
+
+# 宣言の Sid が null なら、文の Sid も null でも例外にしない。
+test_violation_break_glass_ec2_report_null_sid if {
+	msgs := messages_for(
+		on_admin_identity(bg_statements, bg_key_statements, [bg_role, ec2r_key_policy([json.patch(ec2r_admin([bg]), [{"op": "replace", "path": "/Sid", "value": null}]), ec2r_read])]),
+		object.union(bg_decl, {"organization_baseline": {"ec2_report": {"key_break_glass_statement_sid": null}}}),
+	)
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s", [ec2r.key_policy]), msgs)
+}
+
+# 宣言の管理の Action が空なら、Action の空の文を例外にしない。
+test_violation_break_glass_ec2_report_empty_actions if {
+	msgs := messages_for(
+		on_admin_identity(bg_statements, bg_key_statements, [bg_role, ec2r_key_policy([json.patch(ec2r_admin([bg]), [{"op": "replace", "path": "/Action", "value": []}]), ec2r_read])]),
+		object.union(bg_decl, {"organization_baseline": {"ec2_report": {"key_administration_actions": []}}}),
+	)
+	fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s", [ec2r.key_policy]), msgs)
+}
+
+# Statement が配列でなければ例外にしない（1つの文の形と、名前の付いた map の形）。
+test_violation_break_glass_ec2_report_statement_not_array if {
+	every body in [{"Statement": ec2r_admin([bg])}, {"Statement": {"a": ec2r_admin([bg])}}] {
+		doc := fixture.doc("aws_kms_key_policy", ec2r.key_policy, "policy", body)
+		fixture.has(sprintf("[PLAN-SBW-12] input/admin-identity.json: %s", [ec2r.key_policy]), bg_messages(bg_statements, bg_key_statements, [bg_role, doc], bg_decl))
+	}
+}
