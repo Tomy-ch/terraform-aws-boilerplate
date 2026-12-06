@@ -16,9 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// VPC BPA を取り込み直す入口（localbpa.go）のテスト。 v1.0.0 で削除: #141
+// v1.0.0 で削除: #141
 
-// bpaDescribe は、describe-vpc-block-public-access-options の応答。
 func bpaDescribe(acct, region, mode, state string) string {
 	return `{"VpcBlockPublicAccessOptions":{"AwsAccountId":"` + acct + `","AwsRegion":"` + region +
 		`","State":"` + state + `","InternetGatewayBlockMode":"` + mode + `","ManagedBy":"account"}}`
@@ -91,7 +90,6 @@ func (f *flow) bpaReimport(regions string) error {
 	return f.step("local-bpa-show", "-state", f.state)
 }
 
-// callsOf は、calls.log のうち step の行。
 func (f *flow) callsOf(step string) []string {
 	var lines []string
 	for l := range strings.Lines(f.calls()) {
@@ -149,7 +147,7 @@ func Test_bpaAddress(t *testing.T) {
 
 	t.Run("address の module と resource の名前が、env の root と account-baseline の宣言と一致する", func(t *testing.T) {
 		t.Parallel()
-		for _, env := range []string{"admin", "security", "log-archive"} {
+		for _, env := range bpaEnvs {
 			tf, err := os.ReadFile(filepath.Join("..", "..", "env", env, "main.tf"))
 			require.NoError(t, err)
 			assert.Regexp(t, `(?m)^module "account_baseline" \{\n\s+source\s+= "\.\./\.\./usecases/account-baseline"`, string(tf), env)
@@ -533,13 +531,14 @@ func Test_localBPAShowStep(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("取り込んだ region の id・region・mode を確かめ、plan での確認を促す", func(t *testing.T) {
+		t.Run("取り込んだ region の id・region・mode を確かめ、apply の前の確認の手順を指す", func(t *testing.T) {
 			t.Parallel()
 			f := newBPAFlow(t, nil)
 			require.NoError(t, f.bpaPrepare())
 			require.NoError(t, f.bpaReimport("us-east-1,us-west-2"))
 			assert.Contains(t, f.stdout.String(), "us-west-2: id・region us-west-2、mode "+bpaMode+"\n")
-			assert.Contains(t, f.stdout.String(), "local-plan-<env>-workload")
+			assert.Contains(t, f.stdout.String(), "docs/setup/account-baseline.md 3.3 の手順3")
+			assert.NotContains(t, f.stdout.String(), "local-plan-")
 			assert.Len(t, f.callsOf(stepBPAShow), 1)
 		})
 	})
@@ -624,7 +623,6 @@ func Test_localBPAShowStep(t *testing.T) {
 	})
 }
 
-// bpaDiag は、provider の waiter が default-state を見て create を失敗にした診断。
 func bpaDiag(region string) streamDiagnostic {
 	return streamDiagnostic{Severity: "error", Address: bpaAddress(region),
 		Summary: "waiting for VPC Block Public Access Options (" + region + ") create",
@@ -679,10 +677,10 @@ func Test_bpaRecovery(t *testing.T) {
 
 	t.Run("入口の無い env では、入口を名指さずに手順書を指す", func(t *testing.T) {
 		t.Parallel()
-		lines := bpaRecovery(streamDiag{BPARegions: []string{"us-east-1"}}, "dev")
+		lines := bpaRecovery(streamDiag{BPARegions: []string{"us-east-1"}}, "qa")
 		require.Len(t, lines, 1)
 		assert.NotContains(t, lines[0], "make local-bpa-reimport")
-		assert.Contains(t, lines[0], "env dev には取り込み直す入口が無い")
+		assert.Contains(t, lines[0], "env qa には取り込み直す入口が無い")
 		assert.Contains(t, lines[0], "docs/setup/account-baseline.md 3.3")
 	})
 
