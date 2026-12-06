@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 )
 
@@ -187,20 +188,23 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 }
 
 // readItem は、資源の1行を読みます。型が includes に無いか、その型を列挙するリージョンでないか、識別子の欄が
-// 食い違うか、dry-run の状態（消す・残す）でなければ false を返す。
+// 食い違うか、dry-run の状態（消す・残す）でなければ false を返す。識別子は prop:Name で、name はその型の接頭辞を
+// 付けた形でなければならない。
 func (o *nukeOutput) readItem(l nukeLine, region string) bool {
 	t, ok := findType(l.Type)
-	if !ok || l.Level != "info" || l.Name == "" || l.PropName != l.Name || l.Owner != t.owner(region) {
+	if !ok || l.Level != "info" || l.PropName == "" || l.Name != t.display+l.PropName || l.Owner != t.owner(region) {
 		return false
 	}
 
+	id := l.PropName
+
 	switch {
 	case l.State == "new" && l.Msg == msgWouldRemove:
-		if slices.Contains(o.remove[t.name], l.Name) {
+		if slices.Contains(o.remove[t.name], id) {
 			o.duplicate++
 		}
 
-		o.remove[t.name] = append(o.remove[t.name], l.Name)
+		o.remove[t.name] = append(o.remove[t.name], id)
 		o.removes++
 	case l.State == "filtered" && strings.HasPrefix(l.Msg, msgFiltered):
 		o.filtered++
@@ -275,8 +279,11 @@ func withoutField(fields []publicdiag.Field, name string) []publicdiag.Field {
 // 終わりの行がそれぞれ1つで、Scan complete の件数が資源の行の数と合い、終わりの行が消す行の有無と合い、どの型も
 // 1件以上列挙されたこと（sandbox には常駐の Bucket・role・alias が必ず在る）を確かめる。列挙が拒否で資源を落とす型
 // （nukeType.dropOnDeny）は、その要求の拒否の行が1つ以上在れば、0件を退化と読まない —— 常駐の role は掃除の role の
-// Deny で GetRole が拒まれ、一覧から落ちる。
-func (o nukeOutput) report(r *report) bool {
+// Deny で GetRole が拒まれ、一覧から落ちる。拒まれた資源を黙って落とす型（nukeType.silentDrop）は、照合の余剰 s に
+// その型の識別子が無く、落とす前の補助の要求の拒否の行（aws-nuke がその型を列挙した証拠）が1つ以上在るときだけ0件を
+// 受ける。s は、照合が独立に列挙して（s3api list-buckets。失敗・拒否・空の応答は照合を 2 にし、nuke は余剰を読まずに
+// 止まる）分けたものなので、その列挙が成功して余剰を0件とした場合に限られる。
+func (o nukeOutput) report(r *report, s leftover.Set) bool {
 	for _, key := range slices.Sorted(maps.Keys(o.denials)) {
 		d := o.denials[key]
 		r.note(fmt.Sprintf("列挙の補助の要求が拒まれた（%d 件。その資源は一覧から落ちうる。消す集合の一致で確かめる）", d.count), d.fields...)
@@ -315,6 +322,8 @@ func (o nukeOutput) report(r *report) bool {
 
 		switch {
 		case o.listed[t.name] > 0:
+		case t.silentDrop != "" && len(t.ids(s)) == 0 && o.denied[[2]string{t.resource, t.silentDrop}] > 0:
+			r.note("列挙された資源が0件だが、この型は拒まれた資源を黙って一覧から落とし、列挙の拒否の行が在り、照合の独立の列挙でも余剰が0件", resource...)
 		case t.dropOnDeny != "" && o.denied[[2]string{t.resource, t.dropOnDeny}] > 0:
 			r.note("列挙された資源が0件だが、資源を一覧から落とす補助の要求の拒否の行が在る（拒まれた資源の0件と読む）", resource...)
 		default:
