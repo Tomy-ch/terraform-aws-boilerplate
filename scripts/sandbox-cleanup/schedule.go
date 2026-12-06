@@ -48,7 +48,9 @@ type keyMeta struct {
 
 // scheduleKeys は、照合の余剰の鍵の削除を、1本ずつ状態を読み直してから pendingWindowDays 日で予約します。guard と削除
 // （nuke -mode remove）の結果がどちらも 0 のときだけ aws を起動する —— 削除が消せないものを残した（1）run では、残った
-// ものが Bucket か role か alias かをこの段は区別できず、消せなかった Bucket がその鍵を使いうるので何も予約しない。予約の前に、照合が消さない余剰とした Bucket が在れば何も読まずに errSchedule にし、s3api list-buckets を読んで
+// ものが Bucket か role か alias かをこの段は区別できず、消せなかった Bucket がその鍵を使いうるので何も予約しない（この
+// 段は前提の欠けとして2を書く）。予約の前に、照合が消さない余剰とした Bucket が在れば何も読まずに errSchedule にし、
+// s3api list-buckets を読んで
 // 複製の run の接頭辞（作業ファイルの tags）で始まる Bucket が1つでも在れば、どの鍵も読まず予約もせずに errSchedule に
 // する（一覧の失敗と読めない応答も同じ）—— 照合の余剰に無かった複製の Bucket も、その鍵を使いうる。鍵ごとの要求の失敗は、
 // 残りの鍵の予約を続けてから errSchedule にする。予約した鍵の ✅ の行は、応答が期待どおりの鍵が1本以上あるときだけ出す。

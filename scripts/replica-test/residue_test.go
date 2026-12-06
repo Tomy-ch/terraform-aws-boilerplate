@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -106,15 +107,19 @@ func Test_listNames(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"list の欄が無い":     `{}`,
-		"list の欄が null":  `{"Buckets":null}`,
-		"list の欄が配列でない":  `{"Buckets":"x"}`,
-		"name の欄が無い要素":   `{"Buckets":[{"Other":"itsbx"}]}`,
-		"name の欄が空の要素":   `{"Buckets":[{"Name":""},{"Name":"itsbx"}]}`,
-		"name の欄が空白の要素":  `{"Buckets":[{"Name":" "},{"Name":"itsbx"}]}`,
-		"JSON でない":       `not json`,
-		"空の出力":           ``,
-		"name の欄が文字列でない": `{"Buckets":[{"Name":1}]}`,
+		"list の欄が無い":              `{}`,
+		"list の欄が null":           `{"Buckets":null}`,
+		"list の欄が配列でない":           `{"Buckets":"x"}`,
+		"name の欄が無い要素":            `{"Buckets":[{"Other":"itsbx"}]}`,
+		"name の欄が空の要素":            `{"Buckets":[{"Name":""},{"Name":"itsbx"}]}`,
+		"name の欄が空白の要素":           `{"Buckets":[{"Name":" "},{"Name":"itsbx"}]}`,
+		"続きの頁（ContinuationToken）": `{"Buckets":[{"Name":"itsbx"}],"ContinuationToken":"t"}`,
+		"続きの頁（IsTruncated）":       `{"Buckets":[{"Name":"itsbx"}],"IsTruncated":true,"Marker":"m"}`,
+		"続きの頁（Marker だけ）":         `{"Buckets":[{"Name":"itsbx"}],"Marker":"m"}`,
+		"IsTruncated が真偽値でない":     `{"Buckets":[{"Name":"itsbx"}],"IsTruncated":"no"}`,
+		"JSON でない":                `not json`,
+		"空の出力":                    ``,
+		"name の欄が文字列でない":          `{"Buckets":[{"Name":1}]}`,
 	} {
 		t.Run(name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()
@@ -130,6 +135,35 @@ func Test_listNames(t *testing.T) {
 		_, err := call(t, result{err: errAWS})
 		require.ErrorIs(t, err, errAWS)
 	})
+}
+
+func Test_truncated(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		body string
+		want bool
+	}{
+		"続きを示す欄が無い":                         {`{"Buckets":[]}`, false},
+		"IsTruncated が false で Marker が空":   {`{"IsTruncated":false,"Marker":""}`, false},
+		"Truncated が false で NextMarker が空": {`{"Truncated":false,"NextMarker":""}`, false},
+		"IsTruncated が true":                {`{"IsTruncated":true}`, true},
+		"Truncated が true":                  {`{"Truncated":true}`, true},
+		"Marker が在る":                        {`{"Marker":"m"}`, true},
+		"NextMarker が在る":                    {`{"NextMarker":"m"}`, true},
+		"ContinuationToken が在る":             {`{"ContinuationToken":"t"}`, true},
+		"NextToken が在る":                     {`{"NextToken":"t"}`, true},
+		"IsTruncated が真偽値でない":               {`{"IsTruncated":"no"}`, true},
+		"Marker が文字列でない":                    {`{"Marker":1}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(c.body), &body))
+			assert.Equal(t, c.want, truncated(body))
+		})
+	}
 }
 
 func Test_readKeys(t *testing.T) {
@@ -159,6 +193,28 @@ func Test_readKeys(t *testing.T) {
 		got, err := readKeys(newFakeAWS(t, r).aws, testDecl(t), region)
 		require.NoError(t, err)
 		assert.Equal(t, []replicaKey{{id: otherKey, run: "", state: "Enabled"}}, got)
+	})
+
+	t.Run("鍵の一覧に続きの頁が在れば、鍵を読まずに errResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for _, page := range []string{`"Truncated":true,"NextMarker":"m"`, `"NextMarker":"m"`, `"Truncated":true`} {
+			r := map[string]result{"kms list-keys": {out: `{"Keys":[{"KeyId":"` + ownKey + `"}],` + page + `}`}}
+			_, err := readKeys(newFakeAWS(t, r).aws, testDecl(t), region)
+			require.ErrorIs(t, err, errResponse, page)
+		}
+	})
+
+	t.Run("続きの頁を示さない一覧（Truncated が false で NextMarker が空）は読み進める", func(t *testing.T) {
+		t.Parallel()
+
+		r := map[string]result{"kms list-keys": {out: `{"Keys":[{"KeyId":"` + awsKey + `"}],"Truncated":false,"NextMarker":""}`}}
+		key(t, r, awsKey, "AWS", "Enabled", time.Time{}, nil)
+		delete(r, "kms list-resource-tags "+awsKey)
+
+		got, err := readKeys(newFakeAWS(t, r).aws, testDecl(t), region)
+		require.NoError(t, err)
+		assert.Empty(t, got)
 	})
 
 	t.Run("AWS 管理の鍵は tag を読まない", func(t *testing.T) {
@@ -232,6 +288,8 @@ func Test_describeKey(t *testing.T) {
 		"KeyId が空":            `{"KeyMetadata":{"KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
 		"KeyId が要求した鍵と違う":     `{"KeyMetadata":{"KeyId":"` + otherKey + `","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
 		"KeyManager が空":       `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyState":"Enabled","MultiRegion":false}}`,
+		"KeyManager が空白":      `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":" ","KeyState":"Enabled","MultiRegion":false}}`,
+		"KeyManager が未知の値":    `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"PARTNER","KeyState":"Enabled","MultiRegion":false}}`,
 		"KeyState が空":         `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","MultiRegion":false}}`,
 		"削除の予定日が読めない":         `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","MultiRegion":false,"DeletionDate":"tomorrow"}}`,
 		"削除の予定日が範囲の外":         `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","MultiRegion":false,"DeletionDate":1e30}}`,

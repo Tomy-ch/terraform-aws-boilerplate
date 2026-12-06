@@ -60,7 +60,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
-// 無いか空の応答と、name の欄が文字列でないか空の要素は errResponse にする。
+// 無いか空の応答と、name の欄が文字列でないか空の要素と、続きの頁が在る応答（truncated）は errResponse にする。
 func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string, error) {
 	raw, err := aws(args...)
 	if err != nil {
@@ -70,6 +70,10 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1])
+	}
+
+	if truncated(body) {
+		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": 続きの頁が在る")
 	}
 
 	var items []map[string]any
@@ -97,6 +101,27 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 	return names, nil
 }
 
+// truncated は、aws の一覧の応答が続きの頁を示すか（IsTruncated・Truncated が true か、Marker・NextMarker・
+// ContinuationToken・NextToken が空でない）を返します。aws CLI v2 は既定で頁を繋ぐので、続きが残る応答は想定の外であり、
+// 残りの頁の資源を見ないまま照合を通さない。
+func truncated(body map[string]json.RawMessage) bool {
+	for _, k := range []string{"IsTruncated", "Truncated"} {
+		var b bool
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &b) != nil || b) {
+			return true
+		}
+	}
+
+	for _, k := range []string{"Marker", "NextMarker", "ContinuationToken", "NextToken"} {
+		var s string
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &s) != nil || s != "") {
+			return true
+		}
+	}
+
+	return false
+}
+
 // readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag を持つものを返します。run の tag が複製の project の
 // 形に当たらない鍵は run を空にして返し、checkResidue が余剰に数える。AWS 管理の鍵は tag を読まない。
 func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
@@ -112,6 +137,11 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil || listed.Keys == nil || len(*listed.Keys) == 0 {
 		return nil, xerrors.Wrap(errResponse, "kms list-keys")
+	}
+
+	var page map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &page); err != nil || truncated(page) {
+		return nil, xerrors.Wrap(errResponse, "kms list-keys: 続きの頁が在る")
 	}
 
 	pattern := d.runPattern()
@@ -156,7 +186,8 @@ type keyMetadata struct {
 	deletion time.Time
 }
 
-// describeKey は、鍵の ID・管理者・状態・multi-Region・削除の予定日を読みます（予定日の形は awstime.Parse）。
+// describeKey は、鍵の ID・管理者・状態・multi-Region・削除の予定日を読みます（予定日の形は awstime.Parse）。管理者が
+// AWS か CUSTOMER のどちらでもない応答は errResponse にする —— 読めない管理者の鍵を tag を見ずに照合から落とさない。
 func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
@@ -173,7 +204,7 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 		} `json:"KeyMetadata"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil || body.KeyMetadata == nil || body.KeyMetadata.KeyID == "" ||
-		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id || body.KeyMetadata.MultiRegion == nil {
+		(body.KeyMetadata.KeyManager != "AWS" && body.KeyMetadata.KeyManager != "CUSTOMER") || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id || body.KeyMetadata.MultiRegion == nil {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key")
 	}
 
