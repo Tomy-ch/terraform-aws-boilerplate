@@ -460,7 +460,7 @@ func Test_resolveEc2Target(t *testing.T) {
 		f := ec2World(t)
 		f.responses["organizations list-accounts"] = ok(`{"Accounts":[{"Id":"` + ec2Member + `","Name":"tabp-security","State":"ACTIVE"},{"Id":"333333333333","Name":"tabp-security","State":"ACTIVE"}]}`)
 		_, err := resolveEc2Target(ec2Options(), testClient(f), testOrg(t))
-		require.Error(t, err)
+		require.ErrorIs(t, err, errAccountName)
 	})
 }
 
@@ -824,6 +824,31 @@ func Test_waitEc2Report(t *testing.T) {
 		})
 	}
 
+	t.Run("上限の最後の読み直しで終わっていれば、その report を返す", func(t *testing.T) {
+		t.Parallel()
+
+		polls := int(ec2WaitLimit / ec2PollInterval)
+		seq := make([]awsResult, 0, polls+1)
+
+		for range polls {
+			seq = append(seq, ec2Reports(ec2ReportJSON("running", ec2Bucket, ec2Member)))
+		}
+
+		f := ec2World(t)
+		f.seq = map[string][]awsResult{ec2DescribeOne: append(seq, ec2Reports(ec2ReportJSON("complete", ec2Bucket, ec2Member)))}
+
+		var slept []time.Duration
+
+		var out bytes.Buffer
+		r := newReport(&out, "t")
+		got, err := waitEc2Report(waitOptions(&slept), testClient(f), &out, r, ec2Bucket, target)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "complete", got.Status)
+		assert.Len(t, slept, polls)
+		assert.Zero(t, r.count)
+	})
+
 	t.Run("上限を過ぎても running なら、読み直しを止めて ❌ を出し nil", func(t *testing.T) {
 		t.Parallel()
 
@@ -965,6 +990,7 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 		"別の対象の object だけ":                 {`{"Contents":[{"Key":"ec2_333333333333_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, false},
 		"Bucket が空":                       {`{}`, false},
 		"応答が空":                            {``, false},
+		"応答が空白と改行だけ":                      {" \n\t\n", false},
 		"report の ID を接頭辞に持つ別の report だけ": {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `d_20261206T0100Z.csv"}]}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -987,9 +1013,10 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 	})
 
 	for name, resp := range map[string]string{
-		"応答が JSON の object でない": `[]`,
-		"応答が JSON でない":          `{x`,
-		"一覧が続きを残す":              `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[]}`,
+		"応答が JSON の object でない":        `[]`,
+		"応答が JSON でない":                 `{x`,
+		"一覧が続きを残す":                     `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[]}`,
+		"続きを残す一覧に report の object が在る": `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`,
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -1036,6 +1063,25 @@ func Test_checkEc2Report(t *testing.T) {
 			assert.NotContains(t, f.joined(), ec2SummaryCall)
 		})
 	}
+
+	t.Run("object の一覧の応答が空なら ❌", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		f.responses[ec2ListObjects] = ok(``)
+
+		var out bytes.Buffer
+		require.ErrorIs(t, checkEc2Report(checkOptions(), testClient(f), &out, testOrg(t)), errNG)
+		assert.Contains(t, out.String(), "❌ Bucket "+ec2Bucket)
+	})
+
+	t.Run("object の一覧が続きを残せば errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		f.responses[ec2ListObjects] = ok(`{"IsTruncated":true,"Contents":[]}`)
+		require.ErrorIs(t, checkEc2Report(checkOptions(), testClient(f), &bytes.Buffer{}, testOrg(t)), errAWSResponse)
+	})
 
 	t.Run("report の object が無ければ ❌", func(t *testing.T) {
 		t.Parallel()
