@@ -49,6 +49,7 @@ func Test_execute(t *testing.T) {
 		t.Parallel()
 
 		d, _, _, work := testDeps(t, guardResponses())
+		writeLeftovers(t, work, validSet())
 		args := guardArgs(work)
 		args[len(args)-1] = "555555555555"
 
@@ -63,6 +64,7 @@ func Test_execute(t *testing.T) {
 		r := guardResponses()
 		r["sts get-caller-identity"] = result{err: &awsError{call: "sts get-caller-identity", fields: []publicdiag.Field{{Name: "kind", Value: "cli"}, {Name: "code", Value: "ExpiredToken"}}}}
 		d, _, _, work := testDeps(t, r)
+		writeLeftovers(t, work, validSet())
 
 		var out bytes.Buffer
 		assert.Equal(t, 2, execute(guardArgs(work), &out, d))
@@ -388,6 +390,7 @@ func Test_run(t *testing.T) {
 		r := guardResponses()
 		r["iam list-account-aliases"] = result{out: `{"AccountAliases":[]}`}
 		d, _, _, work := testDeps(t, r)
+		writeLeftovers(t, work, validSet())
 
 		var out bytes.Buffer
 		o, err := run(guardArgs(work), &out, d)

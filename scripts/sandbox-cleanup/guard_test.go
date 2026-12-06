@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -94,6 +95,9 @@ func Test_guardRecord_invalid(t *testing.T) {
 		"blocklist_terms が無い":     {func(g *guardRecord) { g.BlocklistTerms = nil }, "blocklist_terms"},
 		"blocklist_terms の形でない":   {func(g *guardRecord) { g.BlocklistTerms = []string{"Prd"} }, "blocklist_terms"},
 		"alias が blocklist の語を含む": {func(g *guardRecord) { g.BlocklistTerms = []string{"tabp"} }, "blocklist_terms"},
+		"leftovers_sha256 が無い":    {func(g *guardRecord) { g.LeftoversSHA256 = "" }, "leftovers_sha256"},
+		"leftovers_sha256 が大文字":   {func(g *guardRecord) { g.LeftoversSHA256 = strings.ToUpper(setDigest(validSet())) }, "leftovers_sha256"},
+		"leftovers_sha256 が63桁":   {func(g *guardRecord) { g.LeftoversSHA256 = setDigest(validSet())[1:] }, "leftovers_sha256"},
 		"checked_at が無い":          {func(g *guardRecord) { g.CheckedAt = time.Time{} }, "checked_at"},
 	} {
 		t.Run(name+"なら理由 "+c.want, func(t *testing.T) {
@@ -364,9 +368,10 @@ func Test_job_guard(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, guardRecord{
 			Region: region, Profile: profile, Project: project, Account: sandbox,
-			Blocklist:      []string{security, logArchive, prd, management},
-			BlocklistTerms: []string{"log-archive", "prd", "security"},
-			CheckedAt:      now,
+			Blocklist:       []string{security, logArchive, prd, management},
+			BlocklistTerms:  []string{"log-archive", "prd", "security"},
+			LeftoversSHA256: setDigest(validSet()),
+			CheckedAt:       now,
 		}, g)
 
 		info, err := os.Stat(filepath.Join(work, guardFile))
@@ -511,25 +516,113 @@ func Test_job_guard(t *testing.T) {
 		require.ErrorIs(t, j.guard(), errPrecondition)
 	})
 
-	t.Run("時刻が読めず記録が不変条件に当たらなければ errGuard で、記録を書かない", func(t *testing.T) {
+	t.Run("余剰を読んだ後に時刻が読めず記録が不変条件に当たらなければ errGuard で、記録を書かない", func(t *testing.T) {
 		t.Parallel()
 
 		j, _, _, work := newJob(t, guardResponses())
 		writeLeftovers(t, work, validSet())
-		j.d.now = func() time.Time { return time.Time{} }
+		calls := 0
+		j.d.now = func() time.Time {
+			calls++
+			if calls == 1 {
+				return now
+			}
+
+			return time.Time{}
+		}
 		require.ErrorIs(t, j.guard(), errGuard)
 		assert.NoFileExists(t, filepath.Join(work, guardFile))
 	})
 
-	t.Run("余剰の作業ファイルが無ければ2で、確認の記録を残さない", func(t *testing.T) {
+	precondition := map[string]func(t *testing.T, d *deps, work string){
+		"余剰の作業ファイルが無い": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, leftover.File)))
+		},
+		"照合の結果が無い": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, resultsDir, leftover.Step)))
+		},
+		"照合の結果が2（照合が途中で落ちた）": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("2\n"), 0o600))
+		},
+		"余剰が recordTTL より1秒古い（前の起動の作業ファイル）": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			s := validSet()
+			s.GeneratedAt = now.Add(-recordTTL - time.Second)
+			writeLeftovers(t, work, s)
+		},
+		"余剰の時刻が1秒先": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			s := validSet()
+			s.GeneratedAt = now.Add(time.Second)
+			writeLeftovers(t, work, s)
+		},
+		"余剰の region が -region と違う": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			s := validSet()
+			s.Region = "us-east-1"
+			writeLeftovers(t, work, s)
+		},
+	}
+
+	for name, setup := range precondition {
+		t.Run(name+"なら2で、aws を起動せず確認の記録を残さない", func(t *testing.T) {
+			t.Parallel()
+
+			d, fa, _, work := testDeps(t, guardResponses())
+			writeGuard(t, work, validGuard())
+			writeLeftovers(t, work, validSet())
+			setup(t, &d, work)
+
+			var out bytes.Buffer
+			assert.Equal(t, 2, execute(guardArgs(work), &out, d), out.String())
+			assert.Contains(t, out.String(), errPrecondition.Error())
+			assert.Empty(t, fa.calls)
+			assert.NoFileExists(t, filepath.Join(work, guardFile))
+			assert.Equal(t, "2", readResult(t, work, "guard"))
+			assertPublic(t, out.String())
+		})
+	}
+
+	t.Run("余剰がちょうど recordTTL 前なら通り、その SHA-256 を記録する", func(t *testing.T) {
 		t.Parallel()
 
 		d, _, _, work := testDeps(t, guardResponses())
-		writeGuard(t, work, validGuard())
+		s := validSet()
+		s.GeneratedAt = now.Add(-recordTTL)
+		digest := writeLeftovers(t, work, s)
 
 		var out bytes.Buffer
-		assert.Equal(t, 2, execute(guardArgs(work), &out, d))
-		assert.NoFileExists(t, filepath.Join(work, guardFile))
+		assert.Equal(t, 0, execute(guardArgs(work), &out, d), out.String())
+
+		g, err := readGuard(os.ReadFile, work)
+		require.NoError(t, err)
+		assert.Equal(t, digest, g.LeftoversSHA256)
+	})
+
+	t.Run("余剰の時刻がちょうど now なら通る", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, _, work := testDeps(t, guardResponses())
+		s := validSet()
+		s.GeneratedAt = now
+		writeLeftovers(t, work, s)
+
+		var out bytes.Buffer
+		assert.Equal(t, 0, execute(guardArgs(work), &out, d), out.String())
+	})
+
+	t.Run("照合の結果が1（消さない余剰がある）でも通る", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, _, work := testDeps(t, guardResponses())
+		writeLeftovers(t, work, validSet())
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("1\n"), 0o600))
+
+		var out bytes.Buffer
+		assert.Equal(t, 0, execute(guardArgs(work), &out, d), out.String())
 	})
 }
 
@@ -539,9 +632,8 @@ func Test_job_checkAliasTargets(t *testing.T) {
 	t.Run("参照先が照合のものと同じなら ✅ で、ほかの alias は見ない", func(t *testing.T) {
 		t.Parallel()
 
-		j, fa, out, work := newJob(t, guardResponses())
-		writeLeftovers(t, work, validSet())
-		require.NoError(t, j.checkAliasTargets())
+		j, fa, out, _ := newJob(t, guardResponses())
+		require.NoError(t, j.checkAliasTargets(validSet()))
 		assert.False(t, j.r.ng)
 		assert.Equal(t, "✅ 照合の余剰の alias の参照先が、いまの参照先と同じ（1 件のうち違うか無いもの 0 件）\n", out.String())
 		assert.Equal(t, []string{"kms list-aliases --profile " + profile + " --region " + region + " --output json"}, fa.calls)
@@ -550,9 +642,8 @@ func Test_job_checkAliasTargets(t *testing.T) {
 	t.Run("余剰に alias が無ければ一覧を読まない", func(t *testing.T) {
 		t.Parallel()
 
-		j, fa, out, work := newJob(t, guardResponses())
-		writeLeftovers(t, work, emptySet())
-		require.NoError(t, j.checkAliasTargets())
+		j, fa, out, _ := newJob(t, guardResponses())
+		require.NoError(t, j.checkAliasTargets(emptySet()))
 		assert.False(t, j.r.ng)
 		assert.Empty(t, fa.calls)
 		assert.Contains(t, out.String(), "✅ 照合の余剰に alias が無い")
@@ -566,40 +657,19 @@ func Test_job_checkAliasTargets(t *testing.T) {
 		t.Run(name+"なら NG で、識別子を出さない", func(t *testing.T) {
 			t.Parallel()
 
-			j, _, out, work := newJob(t, map[string]result{"kms list-aliases": aliasList(target)})
-			writeLeftovers(t, work, validSet())
-			require.NoError(t, j.checkAliasTargets())
+			j, _, out, _ := newJob(t, map[string]result{"kms list-aliases": aliasList(target)})
+			require.NoError(t, j.checkAliasTargets(validSet()))
 			assert.True(t, j.r.ng)
 			assert.Contains(t, out.String(), "（1 件のうち違うか無いもの 1 件）")
 			assertPublic(t, out.String())
 		})
 	}
 
-	t.Run("余剰の作業ファイルが無ければ errPrecondition で、aws を起動しない", func(t *testing.T) {
-		t.Parallel()
-
-		j, fa, _, _ := newJob(t, guardResponses())
-		require.ErrorIs(t, j.checkAliasTargets(), errPrecondition)
-		assert.Empty(t, fa.calls)
-	})
-
-	t.Run("余剰の region が -region と違えば errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		j, fa, _, work := newJob(t, guardResponses())
-		s := validSet()
-		s.Region = "us-east-1"
-		writeLeftovers(t, work, s)
-		require.ErrorIs(t, j.checkAliasTargets(), errPrecondition)
-		assert.Empty(t, fa.calls)
-	})
-
 	t.Run("一覧を読めなければ errResponse", func(t *testing.T) {
 		t.Parallel()
 
-		j, _, _, work := newJob(t, map[string]result{"kms list-aliases": {out: `{}`}})
-		writeLeftovers(t, work, validSet())
-		require.ErrorIs(t, j.checkAliasTargets(), errResponse)
+		j, _, _, _ := newJob(t, map[string]result{"kms list-aliases": {out: `{}`}})
+		require.ErrorIs(t, j.checkAliasTargets(validSet()), errResponse)
 	})
 }
 

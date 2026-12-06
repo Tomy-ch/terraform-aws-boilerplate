@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -25,8 +26,9 @@ const (
 	accountIDsParameter = "/organization-baseline/account-ids"
 	// sandboxEnv は、掃除する検証の器の env（ADR-0401 決定14）。
 	sandboxEnv = "sandbox"
-	// guardTTL は、nuke が読む確認の記録の古さの上限。同じ job の中の前の目的の記録だけを読む。
-	guardTTL = time.Hour
+	// recordTTL は、guard と nuke が読む作業ファイル（照合の余剰と確認の記録）の古さの上限。同じ job の中の前の目的が
+	// 書いたものだけを読む。
+	recordTTL = time.Hour
 	// maxAlias は、IAM の account alias の長さの上限。
 	maxAlias = 63
 )
@@ -36,20 +38,24 @@ const defaultBlocklistTerm = "prod"
 
 var (
 	partitionPattern = regexp.MustCompile(`^aws(?:-[a-z]+)*$`)
+	digestPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	termPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 	errGuard = xerrors.New("❌ 確認の記録を読めません")
 )
 
-// guardRecord は、guard が確かめた sandbox の値。nuke は aws-nuke の accounts・blocklist・blocklist-terms をここから組む。
+// guardRecord は、guard が確かめた sandbox の値と、guard が確かめた余剰の作業ファイルのバイト列の SHA-256。nuke は
+// aws-nuke の accounts・blocklist・blocklist-terms をここから組み、余剰の作業ファイルが guard の読んだものと同じかを
+// LeftoversSHA256 で確かめる。
 type guardRecord struct {
-	Region         string    `json:"region"`
-	Profile        string    `json:"profile"`
-	Project        string    `json:"project"`
-	Account        string    `json:"account"`
-	Blocklist      []string  `json:"blocklist"`
-	BlocklistTerms []string  `json:"blocklist_terms"`
-	CheckedAt      time.Time `json:"checked_at"`
+	Region          string    `json:"region"`
+	Profile         string    `json:"profile"`
+	Project         string    `json:"project"`
+	Account         string    `json:"account"`
+	Blocklist       []string  `json:"blocklist"`
+	BlocklistTerms  []string  `json:"blocklist_terms"`
+	LeftoversSHA256 string    `json:"leftovers_sha256"`
+	CheckedAt       time.Time `json:"checked_at"`
 }
 
 func aliasFor(project, account string) string {
@@ -72,6 +78,8 @@ func (g guardRecord) invalid() string {
 		return "blocklist"
 	case g.BlocklistTerms == nil || !sortedUnique(g.BlocklistTerms) || containsTerm(aliasFor(g.Project, g.Account), g.BlocklistTerms):
 		return "blocklist_terms"
+	case !digestPattern.MatchString(g.LeftoversSHA256):
+		return "leftovers_sha256"
 	case g.CheckedAt.IsZero():
 		return "checked_at"
 	}
@@ -251,8 +259,9 @@ func parseAccountIDs(value *string) (map[string]string, error) {
 	return ids, nil
 }
 
-// guard は、前の確認の記録と目的の結果を置き直してから、aws の読み取りで sandbox の三者の一致・alias・blocklist と、
-// 照合の余剰の alias の参照先を確かめ、すべて当たれば確認の記録を書きます。
+// guard は、前の確認の記録と目的の結果を置き直し、照合の余剰を読んでから、aws の読み取りで sandbox の三者の一致・alias・
+// blocklist と、照合の余剰の alias の参照先を確かめ、すべて当たれば、読んだ余剰の SHA-256 とともに確認の記録を書きます。
+// 余剰が readLeftovers の前提に当たらないか、region が -region と違えば、aws を起動せずに errPrecondition にする。
 func (j *job) guard() error {
 	if err := resetResults(j.d, j.o.work); err != nil {
 		return err
@@ -262,12 +271,21 @@ func (j *job) guard() error {
 		return xerrors.Wrap(errPrecondition, "前の確認の記録を消せません")
 	}
 
+	s, digest, err := readLeftovers(j.d.readFile, j.o.work, j.d.now())
+	if err != nil {
+		return err
+	}
+
+	if s.Region != j.o.region {
+		return xerrors.Wrap(errPrecondition, "余剰の region が -region と違います")
+	}
+
 	v, err := j.readGuardValues()
 	if err != nil {
 		return err
 	}
 
-	g := guardRecord{Region: j.o.region, Profile: j.o.profile, Project: j.o.project, Account: v.caller, CheckedAt: j.d.now().UTC()}
+	g := guardRecord{Region: j.o.region, Profile: j.o.profile, Project: j.o.project, Account: v.caller, LeftoversSHA256: digest, CheckedAt: j.d.now().UTC()}
 
 	sandbox := v.ids[sandboxEnv]
 
@@ -300,7 +318,7 @@ func (j *job) guard() error {
 		return nil
 	}
 
-	if err := j.checkAliasTargets(); err != nil {
+	if err := j.checkAliasTargets(s); err != nil {
 		return err
 	}
 
@@ -335,21 +353,11 @@ func (j *job) check(ok bool, text string) {
 	j.r.fail(text)
 }
 
-// checkAliasTargets は、照合の余剰の alias の、いまの参照先の鍵が、照合が所有の根拠を確かめた参照先と同じかを、aws の
+// checkAliasTargets は、照合の余剰 s の alias の、いまの参照先の鍵が、照合が所有の根拠を確かめた参照先と同じかを、aws の
 // 読み取り（kms list-aliases）で確かめます。aws-nuke（v3.69.1）の KMSAlias は参照先の鍵を一覧の行に出さない（TargetKeyID を
 // 埋めない）ので、dry-run の照らし合わせは alias の名前しか比べられない。参照先は nuke の直前の目的であるここで確かめ、
-// 違うか、alias が無くなっていれば NG にする。余剰の作業ファイルが無いか読めないか、region が -region と違えば
-// errPrecondition、一覧を読めなければ errResponse にする。
-func (j *job) checkAliasTargets() error {
-	s, err := readLeftovers(j.d.readFile, j.o.work)
-	if err != nil {
-		return err
-	}
-
-	if s.Region != j.o.region {
-		return xerrors.Wrap(errPrecondition, "余剰の region が -region と違います")
-	}
-
+// 違うか、alias が無くなっていれば NG にする。一覧を読めなければ errResponse にする。
+func (j *job) checkAliasTargets(s leftover.Set) error {
 	if len(s.Aliases) == 0 {
 		j.r.ok("照合の余剰に alias が無い（参照先を確かめる alias が無い）")
 

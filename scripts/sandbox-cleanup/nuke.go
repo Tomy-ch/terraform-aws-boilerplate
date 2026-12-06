@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -8,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -118,19 +121,32 @@ func nukeArgs(config, profile, region string) []string {
 	}
 }
 
-// readLeftovers は、作業ディレクトリの余剰の作業ファイルを読みます。無いか読めなければ errPrecondition にする。
-func readLeftovers(readFile func(string) ([]byte, error), work string) (leftover.Set, error) {
+// readLeftovers は、照合の結果が leftoversDone に当たることを確かめてから、作業ディレクトリの余剰の作業ファイルを読み、
+// 余剰と、読んだバイト列の SHA-256（16進）を返します。結果が当たらないか、ファイルが無いか読めないか、照合が分けた時刻が
+// now から recordTTL より古いか now より先なら errPrecondition にする —— 照合が前の作業ファイルを消す前に落ちた起動の
+// あとに、前の起動のファイルを読まない。
+func readLeftovers(readFile func(string) ([]byte, error), work string, now time.Time) (leftover.Set, string, error) {
+	if err := leftoversDone(readFile, work); err != nil {
+		return leftover.Set{}, "", err
+	}
+
 	raw, err := readFile(filepath.Join(work, leftover.File))
 	if err != nil {
-		return leftover.Set{}, xerrors.Wrap(errPrecondition, "余剰の作業ファイルを読めません")
+		return leftover.Set{}, "", xerrors.Wrap(errPrecondition, "余剰の作業ファイルを読めません")
 	}
 
 	s, err := leftover.Parse(raw)
 	if err != nil {
-		return leftover.Set{}, xerrors.Join(errPrecondition, err)
+		return leftover.Set{}, "", xerrors.Join(errPrecondition, err)
 	}
 
-	return s, nil
+	if age := now.Sub(s.GeneratedAt); age < 0 || age > recordTTL {
+		return leftover.Set{}, "", xerrors.Wrap(errPrecondition, "余剰の作業ファイルがこの job のものでない（古いか、時刻が先）")
+	}
+
+	sum := sha256.Sum256(raw)
+
+	return s, hex.EncodeToString(sum[:]), nil
 }
 
 // leftoversDone は、照合が results/leftovers に書いた結果が 0 か 1（作業ファイルを書き終えた）かを確かめます。無いか、
@@ -149,17 +165,14 @@ func leftoversDone(readFile func(string) ([]byte, error), work string) error {
 }
 
 // nuke は、確認の記録と余剰を読み、aws-nuke を dry-run で起動して、消すとした識別子の集合を型ごとに余剰と照らします。
+// 余剰の作業ファイルのバイト列が、guard が確かめたもの（確認の記録の SHA-256）と違えば、起動せずに errPrecondition にする。
 func (j *job) nuke() error {
-	if err := leftoversDone(j.d.readFile, j.o.work); err != nil {
-		return err
-	}
-
 	g, err := readGuard(j.d.readFile, j.o.work)
 	if err != nil {
 		return xerrors.Join(errPrecondition, err)
 	}
 
-	if age := j.d.now().Sub(g.CheckedAt); age < 0 || age > guardTTL {
+	if age := j.d.now().Sub(g.CheckedAt); age < 0 || age > recordTTL {
 		return xerrors.Wrap(errPrecondition, "確認の記録がこの job のものでない（古いか、時刻が先）")
 	}
 
@@ -167,9 +180,13 @@ func (j *job) nuke() error {
 		return xerrors.Wrap(errPrecondition, "-profile が確認の記録の profile と違います")
 	}
 
-	s, err := readLeftovers(j.d.readFile, j.o.work)
+	s, digest, err := readLeftovers(j.d.readFile, j.o.work, j.d.now())
 	if err != nil {
 		return err
+	}
+
+	if digest != g.LeftoversSHA256 {
+		return xerrors.Wrap(errPrecondition, "余剰の作業ファイルが guard の確かめたものと違います")
 	}
 
 	if s.Region != g.Region {

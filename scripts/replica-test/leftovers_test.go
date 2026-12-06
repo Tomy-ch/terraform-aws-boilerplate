@@ -121,6 +121,7 @@ func Test_classify(t *testing.T) {
 
 		got := classify(d, inv, targets, region, now)
 		assert.Equal(t, leftover.Set{
+			GeneratedAt: now,
 			Region:      region,
 			Buckets:     []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"},
 			Roles:       []string{pastRun + "-sandbox-ci-plan"},
@@ -146,6 +147,14 @@ func Test_classify(t *testing.T) {
 		assert.Empty(t, got.Undeletable)
 		_, err := leftover.Marshal(got)
 		require.NoError(t, err)
+	})
+
+	t.Run("分けた時刻は now の UTC", func(t *testing.T) {
+		t.Parallel()
+
+		got := classify(d, inventory{}, map[string]string{}, region, now.In(time.FixedZone("JST", 9*60*60)))
+		assert.Equal(t, time.UTC, got.GeneratedAt.Location())
+		assert.True(t, got.GeneratedAt.Equal(now))
 	})
 
 	t.Run("予定日の境界: now ちょうどは過ぎたと数え、1秒後は削除待ちの1本", func(t *testing.T) {
@@ -180,6 +189,7 @@ func Test_job_leftovers(t *testing.T) {
 		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
 		assert.Equal(t, []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}}, set.Aliases)
 		assert.Equal(t, []string{otherKey}, set.Keys)
+		assert.Equal(t, now, set.GeneratedAt)
 		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftover.File)]))
 	})
 

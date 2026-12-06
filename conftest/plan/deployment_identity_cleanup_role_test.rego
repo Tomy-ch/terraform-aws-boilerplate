@@ -7,6 +7,10 @@ prefix := "module.deployment_identity.module.github_oidc."
 
 decl := {
 	"module": "module.deployment_identity.",
+	"plan_role": {
+		"role": concat("", [prefix, "aws_iam_role.this[\"plan\"]"]),
+		"policy": concat("", [prefix, "aws_iam_role_policy.this[\"plan\"]"]),
+	},
 	"integration_role": {
 		"env": "sandbox",
 		"role": concat("", [prefix, "aws_iam_role.this[\"integration\"]"]),
@@ -106,7 +110,19 @@ integration_policy(statements) := change(decl.integration_role.policy, "aws_iam_
 
 integration := integration_policy(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]))
 
-input_with(statements) := fixture.plan([role, policy(statements), integration])
+# 同じ instance の plan の role の policy。instance の region は、ここの state の鍵の ARN と state の Bucket の名前から取る。
+state_bucket := "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"
+
+state_key := "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+
+plan_policy_with(resources) := change(decl.plan_role.policy, "aws_iam_role_policy", {"name": "plan", "policy": json.marshal({"Statement": [
+	{"Effect": "Allow", "Action": "s3:ListBucket", "Resource": [r | some r in resources; startswith(r, "arn:aws:s3:")]},
+	{"Effect": "Allow", "Action": "kms:Decrypt", "Resource": [r | some r in resources; not startswith(r, "arn:aws:s3:")]},
+]})})
+
+plan_policy := plan_policy_with([state_bucket, state_key])
+
+input_with(statements) := fixture.plan([role, policy(statements), integration, plan_policy])
 
 without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
@@ -198,17 +214,60 @@ test_violation_management_account_unknown if {
 	}
 }
 
-region_message := sprintf("[PLAN-CLEAN-00] %s: 複製の Bucket の ARN（名前の -<アカウント>-<region>-an）から instance の region を1つに決められません", [policy_address])
+region_message := sprintf("[PLAN-CLEAN-00] %s: 同じ instance の plan の role の policy（%s）の、state の鍵の ARN と state の Bucket の名前", [policy_address, decl.plan_role.policy])
+
+to_region(x, r) := json.unmarshal(replace(json.marshal(x), "ap-northeast-1", r))
 
 test_violation_region_unknown if {
-	other := [b | some x in replica_buckets; b := replace(x, "ap-northeast-1", "us-east-1")]
-	every statements in [
-		without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects"),
-		replaced(valid, "RemoveReplicaBuckets", object.union(remove_buckets, {"Resource": other})),
+	every inp in [
+		# plan の role の policy が無い。
+		fixture.plan([role, policy(valid), integration]),
+		# state の鍵と Bucket を名指さない。
+		fixture.plan([role, policy(valid), integration, plan_policy_with(["arn:aws:kms:ap-northeast-1:111111111111:key/*", "arn:aws:s3:::other-sandbox-tfstate-111111111111-ap-northeast-1-an"])]),
+		# state の鍵と Bucket の region が違う。
+		fixture.plan([role, policy(valid), integration, plan_policy_with([to_region(state_bucket, "us-east-1"), state_key])]),
+		# 別のアカウントの鍵と Bucket は数えない。
+		fixture.plan([role, policy(valid), integration, plan_policy_with([replace(state_bucket, "111111111111", "222222222222"), replace(state_key, "111111111111", "222222222222")])]),
 	] {
-		msgs := messages_for(input_with(statements))
+		msgs := messages_for(inp)
 		fixture.has(region_message, msgs)
 		not fixture.has("[PLAN-CLEAN-03]", msgs)
+	}
+}
+
+test_violation_region_unknown_without_plan_role_decl if {
+	msgs := messages_with_decl(input_with(valid), object.remove(decl, ["plan_role"]))
+	fixture.has(sprintf("[PLAN-CLEAN-00] %s: 同じ instance の plan の role の policy（null）の", [policy_address]), msgs)
+	not fixture.has("[PLAN-CLEAN-03]", msgs)
+}
+
+# region は state の鍵か Bucket の片方からでも決まる。掃除の role の policy の ARN からは取らない。
+test_pass_region_from_either_state_arn if {
+	every resources in [[state_bucket], [state_key]] {
+		count(messages_for(fixture.plan([role, policy(valid), integration, plan_policy_with(resources)]))) == 0
+	}
+	count(messages_for(input_with(without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects")))) == 0
+}
+
+test_pass_instance_in_other_region if {
+	count(messages_for(fixture.plan([role, policy(to_region(valid, "us-east-1")), integration, to_region(plan_policy, "us-east-1")]))) == 0
+}
+
+# 掃除の role の policy のすべての region の欄が揃ってほかの region を指しても、state の region と違えば落とす。
+test_violation_policy_consistently_in_other_region if {
+	other := to_region(valid, "us-east-1")
+	msgs := messages_for(input_with(other))
+	not fixture.has(region_message, msgs)
+	regional := {[a, r] |
+		some s in other
+		s.Effect == "Allow"
+		some a in p.actions(s)
+		some r in p.resources(s)
+		contains(r, "us-east-1")
+	}
+	count(regional) > 0
+	every x in regional {
+		fixture.has(resource_message(x[0], x[1]), msgs)
 	}
 }
 
@@ -385,10 +444,10 @@ test_violation_tag_condition_keyed_by_project if {
 		[read_buckets, remove_buckets, remove_objects, read_keys, schedule, delete_alias, delete_alias_of_keys, remove_roles, object.union(read_parameter, {"Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/other/organization-baseline/account-ids"})],
 		array.concat(unscoped, other_denials),
 	)
-	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials)]))) == 0
+	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials), plan_policy]))) == 0
 
 	project_keyed := {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "Null": {"aws:ResourceTag/other:usecase": "false"}}
-	msgs := messages_for(fixture.plan([role_with(other), policy(replaced(other_valid, "ScheduleReplicaKeyDeletion", conditioned(schedule, project_keyed))), integration_policy(other_denials)]))
+	msgs := messages_for(fixture.plan([role_with(other), policy(replaced(other_valid, "ScheduleReplicaKeyDeletion", conditioned(schedule, project_keyed))), integration_policy(other_denials), plan_policy]))
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
 }
 
@@ -452,13 +511,13 @@ in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:"
 test_pass_other_partition if {
 	every partition in ["aws-cn", "aws-us-gov"] {
 		r := role_with(in_partition(role_after, partition))
-		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition))]))) == 0
+		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition)), in_partition(plan_policy, partition)]))) == 0
 	}
 }
 
 # partition は role の ARN のものに限り、ほかの partition の Resource は形の外。
 test_violation_partition_differs_from_role if {
 	r := role_with(in_partition(role_after, "aws-cn"))
-	msgs := messages_for(fixture.plan([r, policy(valid), integration]))
+	msgs := messages_for(fixture.plan([r, policy(valid), integration, plan_policy]))
 	fixture.has("[PLAN-CLEAN-", msgs)
 }

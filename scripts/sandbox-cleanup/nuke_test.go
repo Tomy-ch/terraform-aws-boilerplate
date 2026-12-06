@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -118,21 +120,41 @@ func Test_nukeArgs(t *testing.T) {
 func Test_readLeftovers(t *testing.T) {
 	t.Parallel()
 
-	t.Run("照合が書いた余剰を読む", func(t *testing.T) {
+	t.Run("照合が書いた余剰と、そのバイト列の SHA-256 を返す", func(t *testing.T) {
 		t.Parallel()
 
 		work := t.TempDir()
 		writeLeftovers(t, work, validSet())
 
-		s, err := readLeftovers(os.ReadFile, work)
+		s, digest, err := readLeftovers(os.ReadFile, work, now)
 		require.NoError(t, err)
 		assert.Equal(t, validSet(), s)
+
+		raw, err := os.ReadFile(filepath.Join(work, leftover.File))
+		require.NoError(t, err)
+		sum := sha256.Sum256(raw)
+		assert.Equal(t, hex.EncodeToString(sum[:]), digest)
 	})
 
 	t.Run("無ければ errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := readLeftovers(os.ReadFile, t.TempDir())
+		work := t.TempDir()
+		writeLeftovers(t, work, validSet())
+		require.NoError(t, os.Remove(filepath.Join(work, leftover.File)))
+
+		_, _, err := readLeftovers(os.ReadFile, work, now)
+		require.ErrorIs(t, err, errPrecondition)
+	})
+
+	t.Run("照合の結果が2なら、ファイルが在っても errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		work := t.TempDir()
+		writeLeftovers(t, work, validSet())
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("2\n"), 0o600))
+
+		_, _, err := readLeftovers(os.ReadFile, work, now)
 		require.ErrorIs(t, err, errPrecondition)
 	})
 
@@ -141,11 +163,40 @@ func Test_readLeftovers(t *testing.T) {
 			t.Parallel()
 
 			work := t.TempDir()
+			writeLeftovers(t, work, validSet())
 			require.NoError(t, os.WriteFile(filepath.Join(work, leftover.File), []byte(body), 0o600))
 
-			_, err := readLeftovers(os.ReadFile, work)
+			_, _, err := readLeftovers(os.ReadFile, work, now)
 			require.ErrorIs(t, err, errPrecondition)
 			require.ErrorIs(t, err, leftover.ErrShape)
+		})
+	}
+
+	for name, c := range map[string]struct {
+		age time.Duration
+		ok  bool
+	}{
+		"ちょうど recordTTL 前": {recordTTL, true},
+		"recordTTL より1秒古い": {recordTTL + time.Second, false},
+		"ちょうど now":         {0, true},
+		"now より1秒先":        {-time.Second, false},
+	} {
+		t.Run("分けた時刻が"+name, func(t *testing.T) {
+			t.Parallel()
+
+			work := t.TempDir()
+			s := validSet()
+			s.GeneratedAt = now.Add(-c.age)
+			writeLeftovers(t, work, s)
+
+			_, _, err := readLeftovers(os.ReadFile, work, now)
+			if c.ok {
+				require.NoError(t, err)
+
+				return
+			}
+
+			require.ErrorIs(t, err, errPrecondition)
 		})
 	}
 }
@@ -191,8 +242,9 @@ func nukeCase(t *testing.T, s leftover.Set, out nukeResult) (int, string, *fakeN
 	t.Helper()
 
 	d, _, fn, work := testDeps(t, nil)
-	writeGuard(t, work, validGuard())
-	writeLeftovers(t, work, s)
+	g := validGuard()
+	g.LeftoversSHA256 = writeLeftovers(t, work, s)
+	writeGuard(t, work, g)
 
 	fn.out = out
 
@@ -322,9 +374,14 @@ func Test_job_nuke(t *testing.T) {
 			t.Helper()
 			require.NoError(t, os.WriteFile(filepath.Join(work, leftover.File), []byte(`{"region":"`+region+`"}`), 0o600))
 		},
-		"確認の記録が guardTTL より1秒古い": func(t *testing.T, d *deps, _ string) {
+		"確認の記録が recordTTL より1秒古い": func(t *testing.T, d *deps, work string) {
 			t.Helper()
-			d.now = func() time.Time { return validGuard().CheckedAt.Add(guardTTL + time.Second) }
+			s := validSet()
+			s.GeneratedAt = now
+			g := validGuard()
+			g.LeftoversSHA256 = writeLeftovers(t, work, s)
+			writeGuard(t, work, g)
+			d.now = func() time.Time { return validGuard().CheckedAt.Add(recordTTL + time.Second) }
 		},
 		"確認の記録の時刻が先": func(t *testing.T, d *deps, _ string) {
 			t.Helper()
@@ -334,6 +391,30 @@ func Test_job_nuke(t *testing.T) {
 			t.Helper()
 			s := validSet()
 			s.Region = "us-east-1"
+			g := validGuard()
+			g.LeftoversSHA256 = writeLeftovers(t, work, s)
+			writeGuard(t, work, g)
+		},
+		"余剰が recordTTL より1秒古い（確認の記録は新しい）": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			s := validSet()
+			s.GeneratedAt = now.Add(-recordTTL - time.Second)
+			g := validGuard()
+			g.LeftoversSHA256 = writeLeftovers(t, work, s)
+			writeGuard(t, work, g)
+		},
+		"余剰の時刻が1秒先": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			s := validSet()
+			s.GeneratedAt = now.Add(time.Second)
+			g := validGuard()
+			g.LeftoversSHA256 = writeLeftovers(t, work, s)
+			writeGuard(t, work, g)
+		},
+		"guard の後に余剰が差し替えられた（SHA-256 が違う）": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			s := validSet()
+			s.Roles = append(s.Roles, "itsb1a2b3c4d1-sandbox-ci-apply-identity")
 			writeLeftovers(t, work, s)
 		},
 		"照合の結果が無い": func(t *testing.T, _ *deps, work string) {
@@ -366,13 +447,13 @@ func Test_job_nuke(t *testing.T) {
 		})
 	}
 
-	t.Run("確認の記録がちょうど guardTTL 前なら起動する", func(t *testing.T) {
+	t.Run("確認の記録と余剰がちょうど recordTTL 前なら起動する", func(t *testing.T) {
 		t.Parallel()
 
 		d, _, fn, work := testDeps(t, nil)
 		writeGuard(t, work, validGuard())
 		writeLeftovers(t, work, validSet())
-		d.now = func() time.Time { return validGuard().CheckedAt.Add(guardTTL) }
+		d.now = func() time.Time { return validGuard().CheckedAt.Add(recordTTL) }
 		fn.out = nukeResult{stdout: []byte(okRun())}
 
 		var out bytes.Buffer
