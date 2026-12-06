@@ -1,3 +1,6 @@
+data "aws_region" "current" {}
+data "aws_partition" "current" {}
+
 locals {
   state_name         = "${var.project}-${var.env}-tfstate"
   identity_state_key = "identity/terraform.tfstate"
@@ -63,12 +66,31 @@ module "kms" {
   }
 }
 
+# plan と apply の出力の2つの Bucket の鍵。割当は state-backend/ADR-0201 決定10。
+module "output_kms" {
+  source = "../../modules/kms"
+
+  name = "${var.project}-${var.env}-tfoutput"
+  users = {
+    roles = [
+      { arn = var.ci_role_arns.plan, via = "s3", access = "read-write", object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.plan] },
+      { arn = var.ci_role_arns.apply_identity, via = "s3", access = "read-write", object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.apply_identity] },
+      { arn = var.ci_role_arns.apply, via = "s3", access = "read-write", object_prefixes = module.apply_output.writer_object_prefixes[var.ci_role_arns.apply] },
+    ]
+    permission_sets = [{
+      name                   = var.output_reader_permission_set_name
+      identity_center_region = data.aws_region.current.region
+      object_prefixes        = [for b in [module.plan_output.bucket_name, module.apply_output.bucket_name] : "arn:${data.aws_partition.current.partition}:s3:::${b}/"]
+    }]
+  }
+}
+
 module "plan_output" {
   source = "./internal/plan-output"
 
   name           = "${var.project}-${var.env}-tfplan"
   retention_days = var.plan_output_retention_days
-  kms_key_arn    = module.kms.key_arn
+  kms_key_arn    = module.output_kms.key_arn
   # 接頭辞の割当は deployment-identity/ADR-0201 決定8・10。
   writers = [
     { role_arn = var.ci_role_arns.plan, key_prefix = "pr/" },
@@ -82,6 +104,6 @@ module "apply_output" {
 
   name           = "${var.project}-${var.env}-tfapply"
   retention_days = var.plan_output_retention_days
-  kms_key_arn    = module.kms.key_arn
+  kms_key_arn    = module.output_kms.key_arn
   writers        = [{ role_arn = var.ci_role_arns.apply, key_prefix = "" }]
 }

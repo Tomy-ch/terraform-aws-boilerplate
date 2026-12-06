@@ -8,6 +8,12 @@ variable "project" {
     error_message = "project は英小文字と数字だけにしてください。"
   }
 
+  # 接頭辞 itsb は検証の role が作る複製の名前の空間で、常駐の名前と重ねない（deployment-identity/ADR-0201 決定23）。
+  validation {
+    condition     = !startswith(var.project, "itsb")
+    error_message = "project は itsb で始めないでください。itsb は実環境テストの複製の名前の接頭辞です。"
+  }
+
   # 最も長い role 名 `<project>-log-archive-ci-unlock-identity` を IAM の上限の64文字に収める。
   validation {
     condition     = length(var.project) <= 33
@@ -69,6 +75,17 @@ variable "state_key_arn" {
   validation {
     condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.state_key_arn))
     error_message = "state_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN と多リージョンの鍵は受けません。"
+  }
+}
+
+variable "output_key_arn" {
+  description = "このアカウントの plan と apply の出力の鍵の ARN（`state-backend` の `output_key_arn`）。plan と apply-identity の role の鍵の Action と、apply の role の鍵の Deny をこの鍵に絞る。"
+  type        = string
+
+  # 多リージョンの鍵（mrk-）を受けないのは、modules/kms が多リージョンの鍵を作らないからである。
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.output_key_arn))
+    error_message = "output_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN と多リージョンの鍵は受けません。"
   }
 }
 

@@ -16,6 +16,7 @@ variables {
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
   state_bucket_arn             = "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an"
   state_key_arn                = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn               = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn       = "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"
   apply_output_bucket_arn      = "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an"
   break_glass_arns             = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -552,6 +553,31 @@ run "rejects_hyphen_in_project" {
   expect_failures = [var.project]
 }
 
+# itsb は検証の role が作る複製の名前の空間（deployment-identity/ADR-0201 決定23）。
+run "rejects_project_with_replica_prefix" {
+  command = plan
+
+  variables {
+    project = "itsbtabp"
+  }
+
+  expect_failures = [var.project]
+}
+
+# 接頭辞の一部だけを持つ project は、複製の名前の空間に入らない。
+run "accepts_project_with_part_of_replica_prefix" {
+  command = plan
+
+  variables {
+    project = "itsx"
+  }
+
+  assert {
+    condition     = module.github_oidc.roles.plan.name == "itsx-admin-ci-plan"
+    error_message = "itsb で始まらない project が、そのまま role 名に組まれていません。"
+  }
+}
+
 run "accepts_key_arn_in_other_partition" {
   command = plan
 
@@ -561,7 +587,8 @@ run "accepts_key_arn_in_other_partition" {
       "arn:aws-us-gov:iam::123456789012:group/break-glass/break-glass",
       "arn:aws-us-gov:iam::123456789012:role/break-glass/tabp-break-glass",
     ]
-    state_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    state_key_arn  = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   }
 
   override_data {
@@ -919,4 +946,34 @@ run "rejects_management_account_id_in_admin" {
   }
 
   expect_failures = [var.management_account_id]
+}
+
+run "rejects_alias_arn_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_key_wildcard_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_multi_region_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:123456789012:key/mrk-1234abcd12ab34cd56ef1234567890ab"
+  }
+
+  expect_failures = [var.output_key_arn]
 }

@@ -24,6 +24,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 | `identity_center_manage_role_arn` | `string`（管理アカウントの IAM の role の ARN。既定 `null`） | permission set を作る管理アカウントの CI の role（`deployment-identity` の `identity_center_manage_role_arn`）。permission set の作成を、この値が決まった後（その role に Identity Center の書き込みの権限を付けた後）に行う。`identity_center` が null でないときは null にできず、組織の管理アカウントの role でなければ plan が落ちる（[organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) 決定11） |
 | `state_bucket_arn`・`plan_output_bucket_arn`・`apply_output_bucket_arn` | `string`（S3 Bucket の ARN。Bucket 名は63文字以内） | 管理アカウントの state・plan の出力・apply の出力の Bucket（`state-backend` の出力）。`organization_admin` の permission set に、これらと object の書き込みを拒ませる |
 | `state_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの state の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
+| `output_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの plan と apply の出力の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
 
 | 出力 | 使う側 |
 | --- | --- |
@@ -46,7 +47,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 
 - 組織（all features。SCP・RCP・EC2 の declarative policy を有効にする）と、IAM の信頼アクセス、root の資格情報の中央管理（`RootCredentialsManagement`・`RootSessions`）
 - OU の木: Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md)）
-- SCP 11個・RCP 2つ・EC2 の declarative policy 1つと、その付け先。Root には組織からの離脱とアカウントの閉鎖の拒否だけを付け、ほかは PolicyStaging に付ける。最終の付け先は [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定5-7 が持つ。PolicyStaging に直接付く SCP は、外さない既定の `FullAWSAccess` を含めて10で、付け先ごとの上限の10（[AWS Organizations の quota](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html)）に達している（`internal/organization/tests/organization.tftest.hcl` の `attachments` が上限を見る）。PolicyStaging に SCP を足す変更（`security-tooling` の拒否。#473）は、その前に、確かめ終えた SCP を最終の付け先へ広げる変更を要する
+- SCP 11個・RCP 2つ・EC2 の declarative policy 1つと、その付け先。Root には組織からの離脱とアカウントの閉鎖の拒否だけを付け、RCP 2つは最終の付け先に、ほかは PolicyStaging に付ける。最終の付け先は [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定5-7 が持ち、広げた policy は、最終の付け先に Sandbox を含むもの（試しの間の sandbox に効かせる）を除いて PolicyStaging から外す（同 決定4）。PolicyStaging に直接付く SCP は、外さない既定の `FullAWSAccess` を含めて10で、付け先ごとの上限の10（[AWS Organizations の quota](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html)）に達している（`internal/organization/tests/organization.tftest.hcl` の `attachments` が、すべての付け先の SCP と、外せない `RCPFullAWSAccess` を含めて5の RCP の上限を見る）。PolicyStaging に SCP を足す変更（`security-tooling` の拒否。#473）は、その前に、確かめ終えた SCP のうち最終の付け先に Sandbox を含まないものを広げて外す変更を要する。最終の付け先に Sandbox を含む SCP（決定5 の表の7つ）は広げても PolicyStaging に残るので、すべてを広げた後も PolicyStaging の SCP は `FullAWSAccess` を含めて8で、同時に試せる SCP は2つまでである
 - 管理アカウントの break-glass の IAM user 2つ、group とその policy、break-glass の role（`AdministratorAccess`）、IAM の password policy（[organization-baseline/ADR-0201](docs/adr/0201-break-glass.md)）
 - group の policy の `aws login` の2文（同じ端末の流れの `oauth2/public-client/localhost` に限る。[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定19 の期間だけ） <!-- v1.0.0 で削除: #141 -->
 - メンバーアカウント security と log-archive（Security OU）、dev と stg（NonProd OU）、prd（Prod OU）、sandbox（Sandbox OU）。env と OU の対応表は `internal/organization/accounts.tf` の1つの local が持つ。`OrganizationAccountAccessRole`・請求情報への IAM の到達・閉じない削除は書かず、AWS と Provider の既定に任せる（Provider の Read はこの3つを state に書かないので、書くと import の後に作り直しの差分が出る）。名前は `<project>-<env>` で変えない
@@ -73,7 +74,7 @@ unsupported:
 - IAM Identity Center を provider のリージョン（`ap-northeast-1`）のほかで有効にした組織
 - Identity Center の管理、root の資格情報の中央管理の委任（[organization-baseline/ADR-0001](docs/adr/0001-governance-in-management-identity-root.md)）
 - 利用者が SCP・RCP・declarative policy の中身や付け先を入力で変えること
-- 信頼アクセスの一覧を Terraform で持つこと。各サービスの側で有効化する。CloudTrail・Config・Access Analyzer の信頼アクセスは、委任管理者の指定より前に人が有効にする（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.9）
+- 信頼アクセスの一覧を Terraform で持つこと。各サービスの側で有効化する。CloudTrail・Config・Access Analyzer の信頼アクセスは委任管理者の指定より前に、EC2 の信頼アクセスは EC2 の declarative policy の account status report の前に、人が有効にする（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.9）
 - `aws` のほかの partition。委任管理者を置くリージョンの集合（repository-wide/ADR-0209）を持たないので、plan を止める
 - ユーザーとグループと membership を Terraform で持つこと。IdP か Identity Center の directory が持つ
 - Identity Center の構成（identity source・MFA・セッションの既定）を Terraform で持つこと。人の手順が持つ（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.3）
@@ -119,7 +120,7 @@ unsupported:
 | 立ち上げの読み取りの role の読み取りが、立ち上げの plan に足りない | 立ち上げの CI の plan が `AccessDenied` で落ちる（書き込みには広がらない） | `PLAN-BR-04`（plan の role の読みとの突き合わせ）と `PLAN-BR-07`（reference のメンバーの形の instance の構成物の ARN ごとの、Action と Resource の組）と、最初の立ち上げの CI の plan |
 | `aws:PrincipalArn` の条件が、assumed-role のセッションや root のセッションに一致しない | SCP が拒まない、または回復の経路を拒む | Policy Test は文書の形までしか見ない。PolicyStaging での人の確認 |
 | 実 API が読み戻した policy の文書が宣言と違う | plan が毎回差分を出す | 昇格の後の plan |
-| RCP が想定しない AWS のサービスの経路を止める | 配送や連携が止まる | PolicyStaging での確認と、付けた直後の読み取りの確認 |
+| RCP が想定しない AWS のサービスの経路を止める | 配送や連携が止まる | 付けた直後の読み取りの確認（RCP は PolicyStaging では本番の文を試せない。organization-baseline/ADR-0101 決定4） |
 | declarative policy が既存の EC2 の設定と衝突する | 起動や API が拒まれる | 付ける前の account status report |
 | 管理アカウントへの割当で、Identity Center が呼び手の資格情報で行う IAM の操作が、CI の role に与えた権限の外になる | 初回の apply が `AccessDenied` で落ち、permission set は在るのに割当が無い | 昇格の後の CloudTrail（拒否の Action と Resource）。再実行で割当が作られる |
 | 割当の provision が失敗し、割当が tainted で残る | 次の plan が割当の作り直しを示す | 割当は保護の型でないので、次の apply が作り直す |

@@ -19,6 +19,8 @@
 - 発火側が所有する状態の検査（[0601](docs/adr/0601-change-delivery-path.md) 決定20-23 の検証方法）—— `lifecycle.ignore_changes`
   を決定20 の一覧に限る HCL の検査、発火側の role の PassRole と Service の更新の Policy Test、元にする revision の
   Contract Test は未作成である。決定20 の一覧を使う最初のユースケースを足す変更が作る
+- Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— state-backend の複製のテストは
+  `terraform-test-sandbox.yaml` の schedule と手動の起動だけで走り、Release の契機からは走らない（#816）
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 
@@ -158,7 +160,7 @@
 
 ### エージェント設定ファイルの保護
 
-エージェントの設定は、そのエージェント自身であっても指示なしに触らない —— `.claude/` / `.agents/` / `.cursor/` / `.github/copilot-instructions.md` / `.gemini/` / `GEMINI.md` 等。`AGENTS.md` はすべてのエージェントが共有する保護された文書である。
+エージェントの設定は、そのエージェント自身であっても指示なしに触らない —— `.claude/` / `.codex/` / `CODEX.md` / `.agents/` / `.cursor/` / `.github/copilot-instructions.md` / `.gemini/` / `GEMINI.md` 等。`AGENTS.md` はすべてのエージェントが共有する保護された文書である。
 
 ### v1.0.0 までの暫定
 

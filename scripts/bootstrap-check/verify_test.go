@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/stretchr/testify/assert"
@@ -16,13 +17,15 @@ import (
 )
 
 const (
-	testAccount     = "123456789012"
-	testBucket      = "tabp-admin-tfstate-123456789012-ap-northeast-1-an"
-	testPlanBucket  = "tabp-admin-tfplan-123456789012-ap-northeast-1-an"
-	testApplyBucket = "tabp-admin-tfapply-123456789012-ap-northeast-1-an"
-	testKeyARN      = "arn:aws:kms:ap-northeast-1:123456789012:key/k-1"
-	testAlias       = "alias/tabp-admin-tfstate"
-	stsAccountKey   = "sts get-caller-identity --query Account --output text --region " + testRegion
+	testAccount      = "123456789012"
+	testBucket       = "tabp-admin-tfstate-123456789012-ap-northeast-1-an"
+	testPlanBucket   = "tabp-admin-tfplan-123456789012-ap-northeast-1-an"
+	testApplyBucket  = "tabp-admin-tfapply-123456789012-ap-northeast-1-an"
+	testKeyARN       = "arn:aws:kms:ap-northeast-1:123456789012:key/k-1"
+	testAlias        = "alias/tabp-admin-tfstate"
+	testOutputKeyARN = "arn:aws:kms:ap-northeast-1:123456789012:key/k-2"
+	testOutputAlias  = "alias/tabp-admin-tfoutput"
+	stsAccountKey    = "sts get-caller-identity --query Account --output text --region " + testRegion
 )
 
 func testNames(executor string) names {
@@ -93,8 +96,11 @@ func verifyDeps(f *fakeAWS, files map[string]string) deps {
 		}
 
 		return ""
-	}}
+	}, now: func() time.Time { return testNow }}
 }
+
+// testNow は、テストの今日（2026-12-10 の正午、UTC）。出力の鍵を足す plan の宣言の期限の判定に使う。
+var testNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 func Test_parseVerifyArgs(t *testing.T) {
 	t.Parallel()
@@ -181,7 +187,7 @@ func Test_newNames(t *testing.T) {
 
 	assert.Equal(t, names{
 		account: testAccount, region: testRegion, project: "tabp", prefix: "tabp-admin", executor: "bob",
-		bucket: testBucket, planBucket: testPlanBucket, applyBucket: testApplyBucket, keyAlias: testAlias,
+		bucket: testBucket, planBucket: testPlanBucket, applyBucket: testApplyBucket, keyAlias: testAlias, outputKeyAlias: testOutputAlias,
 		plan: "plan", apply: "apply", applyIdentity: "apply-identity", unlockIdentity: "unlock-identity", unlock: "unlock",
 	}, n)
 }
@@ -192,7 +198,7 @@ func Test_names_ciRoles(t *testing.T) {
 	got := testNames("").ciRoles()
 
 	assert.Equal(t, []string{"plan", "apply", "apply-identity", "unlock-identity", "unlock"}, got)
-	assert.ElementsMatch(t, cientry.Roles(), got, "登録簿の role をすべて、1回ずつ確かめる")
+	assert.ElementsMatch(t, cientry.RolesFor("admin"), got, "登録簿の、管理アカウントの env（admin）に作る role をすべて、1回ずつ確かめる")
 }
 
 func Test_names_roleName(t *testing.T) {
@@ -541,9 +547,6 @@ func Test_verifySteps(t *testing.T) {
 		}
 
 		assert.Equal(t, want, stepTexts(steps))
-		// 鍵 1、2つの role の managed policy の一覧 2、IAM Identity Center のインスタンス 1、5つの role の inline policy の一覧 5、
-		// 残る3つの role の managed policy の一覧 3（2つは読んだ一覧を使い回す）、apply-identity の5つと apply の5つの managed
-		// policy の get-policy と get-policy-version 20。
 		assert.Len(t, f.calls, 1+2+1+5+3+20, "表を組むときは、鍵と、5つの role の managed policy の一覧と policy の文書と、Identity Center のインスタンスだけを読む")
 	})
 
@@ -759,7 +762,7 @@ func Test_checkVerify(t *testing.T) {
 	// permissionsNG は、permissiveHandler（すべて allowed、委任管理者と IAM Identity Center の policy は付いていない）に対して、allowed を
 	// 期待しない行の数を区分ごとに表と独立に数えた和。
 	permissionsNG := 15 + // S3 と IAM
-		8 + // state の鍵
+		10 + // state の鍵
 		14 + 19 + // 統制の構成物（条件つきを含む）
 		5 + // 委任管理者の指定（条件つきは走らない）
 		5 + // IAM Identity Center（条件つきは走らない）
@@ -776,8 +779,8 @@ func Test_checkVerify(t *testing.T) {
 	}{
 		{verifyOptions{stage: "stage1"}, "# 結果: 4 件のうち NG 4 件"},
 		{verifyOptions{stage: "before-apply"}, "# 結果: 30 件のうち NG 30 件"},
-		{verifyOptions{stage: "stage4"}, "# 結果: 25 件のうち NG 23 件"},
-		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 25 件のうち NG 24 件"},
+		{verifyOptions{stage: "stage4"}, "# 結果: 28 件のうち NG 26 件"},
+		{verifyOptions{stage: "stage4", executor: "bob"}, "# 結果: 28 件のうち NG 27 件"},
 		{verifyOptions{stage: "permissions"}, "# 結果: " + strconv.Itoa(permissionsBase+governanceGated+workloadGatedCount+budgetsGatedCount) + " 件のうち NG " + strconv.Itoa(permissionsNG) + " 件（確かめていない区分 2）"},
 		{verifyOptions{stage: "stage5"}, "# 結果: 5 件のうち NG 4 件"},
 		{verifyOptions{stage: "output-policy", policySource: "live"}, "# 結果: 13 件のうち NG 7 件"},

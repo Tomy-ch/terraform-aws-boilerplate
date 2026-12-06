@@ -31,6 +31,7 @@ variables {
   plan_output_bucket_arn          = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
   apply_output_bucket_arn         = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
   state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  output_key_arn                  = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
   identity_center_manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
 }
 
@@ -507,4 +508,24 @@ run "rejects_identity_center_manage_role_arn_not_role" {
   }
 
   expect_failures = [var.identity_center_manage_role_arn]
+}
+
+run "rejects_key_alias_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-admin-tfoutput"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_key_wildcard_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+  }
+
+  expect_failures = [var.output_key_arn]
 }

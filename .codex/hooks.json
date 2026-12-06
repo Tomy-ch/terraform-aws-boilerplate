@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"/.codex/hooks/load-codex-instructions.sh",
+            "statusMessage": "CODEX.md を読み込んでいます",
+            "additionalContextLimit": 8000
+          }
+        ]
+      }
+    ]
+  }
+}

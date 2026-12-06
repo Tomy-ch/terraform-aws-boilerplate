@@ -1,0 +1,4 @@
+interface:
+  display_name: "勧告に基づく Go 依存更新"
+  short_description: "勧告で指定された Go モジュールを修正版へ更新する"
+  default_prompt: "$dep-vuln-upgrade を使い、この勧告が名指しした scripts/go.mod の依存を修正版へ更新して。"

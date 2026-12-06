@@ -47,6 +47,7 @@
 "job:terraform-apply-sandbox.yaml:notify-failure" = "deploy-validation"
 "job:terraform-apply-sandbox.yaml:notify-success-sandbox-identity" = "deploy-validation"
 "job:terraform-apply-sandbox.yaml:notify-success-sandbox-workload" = "deploy-validation"
+"job:terraform-test-sandbox.yaml:notify-failure" = "deploy-validation"
 "job:terraform-drift.yaml:notify-drift" = "deploy-critical"
 "job:terraform-drift.yaml:notify-failure" = "deploy-critical"
 "job:partitions-drift-report.yaml:notify-failure" = "maintenance"

@@ -27,6 +27,9 @@ add module.state_backend.module.apply_output.aws_s3_bucket_lifecycle_configurati
 add module.state_backend.module.kms.aws_kms_key.this
 add module.state_backend.module.kms.aws_kms_key_policy.this
 add module.state_backend.module.kms.aws_kms_alias.this
+add module.state_backend.module.output_kms.aws_kms_key.this
+add module.state_backend.module.output_kms.aws_kms_key_policy.this
+add module.state_backend.module.output_kms.aws_kms_alias.this
 add module.deployment_identity.module.github_oidc.aws_iam_openid_connect_provider.github
 add module.deployment_identity.module.github_oidc.aws_iam_role.apply_identity
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy.apply_identity
@@ -174,8 +177,11 @@ add module.organization_baseline.module.organization.aws_organizations_policy.th
 add module.organization_baseline.module.organization.aws_organizations_policy.this["ec2-defaults"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-governance-roles"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-log-vault"]
-add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/policy-staging"]
-add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-prod-principals/policy-staging"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/policy-staging-sandbox"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/sandbox"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/security"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/workloads"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-prod-principals/prod"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-baseline-stop/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/dev"]
