@@ -1,0 +1,4 @@
+interface:
+  display_name: "submit-pr"
+  short_description: "日本語の PR を作成・更新し、CI の結果を確認する"
+  default_prompt: "$submit-pr を使い、日本語の PR を作成・更新し、CI の結果を確認して。"
