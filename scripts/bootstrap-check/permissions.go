@@ -682,6 +682,9 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-x", "kms:CreateAlias"),
 			sim(implicitDeny, ai, sk, "kms:CreateAlias", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:UpdateKeyDescription", "kms:TagResource", "kms:Decrypt"),
 			sim(implicitDeny, ai, other, "kms:DescribeKey", "kms:PutKeyPolicy"),
+			// 鍵の性質の条件を満たすほかの鍵でも、読み取り・alias・rotation・Key Policy の設定を許さない（鍵の性質の条件で
+			// 限った Allow が残っていれば、条件を与えない行では見分けられない）。
+			simCtx(implicitDeny, ai, other, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
 			sim(implicitDeny, plan, sk, "kms:PutKeyPolicy", "kms:Decrypt", "kms:GenerateDataKey"),
 			sim(implicitDeny, plan, other, "kms:DescribeKey"),
 			sim(implicitDeny, apply, sk, "kms:Decrypt", "kms:GenerateDataKey"),

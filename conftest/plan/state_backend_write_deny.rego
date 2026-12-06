@@ -623,8 +623,9 @@ deny contains msg if {
 
 crypto(a) if a in lib.crypto_actions
 
+# IAM の Action の wildcard は `*` と `?` の2つである。
 crypto(a) if {
-	contains(a, "*")
+	regex.match(`[*?]`, a)
 	some c in lib.crypto_actions
 	glob.match(a, [], c)
 }
@@ -710,7 +711,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some i in lib.instances
-	some r in key_policies(i)
+	some r in key_policies(i) | output_key_policies(i)
 	some s in lib.statements(r.body)
 	s.Effect == "Deny"
 	msg := sprintf("[PLAN-SBW-06] %s%s: %s が Deny の文を持っています。拒否は Bucket Policy に置き、Key Policy には置きません", [lib.instance_tag(i), r.document.path, r.document.address])

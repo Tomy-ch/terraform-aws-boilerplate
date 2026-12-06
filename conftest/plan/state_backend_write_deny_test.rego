@@ -1515,3 +1515,17 @@ test_violation_member_without_output_key_policy if {
 	msgs := messages_for(with_member(rcs), member_split_decl)
 	fixture.has("[PLAN-SBW-10] admin-identity の instance security: plan_role の role", msgs)
 }
+
+# IAM の wildcard の `?` も暗号操作を許すと読み、出力の鍵の暗号操作を許す role に数える。
+test_violation_output_key_question_mark_action if {
+	extra := json.patch(read_write(u, [sprintf("%s/apply/*", [pb])]), [{"op": "replace", "path": "/Action", "value": ["kms:Decryp?"]}])
+	msgs := messages_for(split_input(split_state_statements, array.concat(split_output_statements, [extra])), split_decl)
+	fixture.has("[PLAN-SBW-06] 出力の鍵の暗号操作を許す role", msgs)
+}
+
+# 出力の鍵の Key Policy も Deny を持たない。書き手の暗号操作を拒む文は、Allow の集合を変えずに CI の書き込みを止める。
+test_violation_output_key_policy_deny if {
+	deny_plan := json.patch(plan_write, [{"op": "replace", "path": "/Effect", "value": "Deny"}, {"op": "replace", "path": "/Action", "value": "kms:GenerateDataKey"}])
+	msgs := messages_for(split_input(split_state_statements, array.concat(split_output_statements, [deny_plan])), split_decl)
+	fixture.has(sprintf("[PLAN-SBW-06] state-backend.json: %s が Deny の文を持っています", [output_policy_address]), msgs)
+}

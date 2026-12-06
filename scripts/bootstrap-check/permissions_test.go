@@ -57,6 +57,7 @@ var (
 		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-x: 1 件が implicitDeny",
 		"apply-identity $sk: 8 件が implicitDeny",
 		"apply-identity $other: 2 件が implicitDeny",
+		"apply-identity $other [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 4 件が implicitDeny",
 		"plan $sk: 3 件が implicitDeny",
 		"plan $other: 1 件が implicitDeny",
 		"apply $sk: 2 件が implicitDeny",
@@ -324,7 +325,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 156
+	permissionsBase      = 157
 	identityCenterGated  = 21
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 31
@@ -439,6 +440,7 @@ var permRowActions = []string{
 	"kms:CreateAlias",
 	"kms:CreateAlias kms:ScheduleKeyDeletion kms:DisableKey kms:DisableKeyRotation kms:EnableKey kms:UpdateKeyDescription kms:TagResource kms:Decrypt",
 	"kms:DescribeKey kms:PutKeyPolicy",
+	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 	"kms:PutKeyPolicy kms:Decrypt kms:GenerateDataKey",
 	"kms:DescribeKey",
 	"kms:Decrypt kms:GenerateDataKey",
@@ -1560,8 +1562,8 @@ func Test_permissionSections(t *testing.T) {
 		a0 := "arn:aws:kms:ap-northeast-1:<account>:key/00000000-0000-0000-0000-0000000000a0"
 		a1 := "arn:aws:kms:ap-northeast-1:<account>:key/00000000-0000-0000-0000-0000000000a1"
 
-		require.Len(t, masked, 5)
-		assert.Equal(t, []string{a0, a0, a1, a1, a1}, masked)
+		require.Len(t, masked, 6)
+		assert.Equal(t, []string{a0, a0, a0, a1, a1, a1}, masked)
 	})
 
 	t.Run("各行の role・resource・context・判定・action の数が、表と独立に書いた desc の一覧と一致する", func(t *testing.T) {
