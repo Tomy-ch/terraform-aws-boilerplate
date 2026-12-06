@@ -34,6 +34,11 @@ variable "state_key_arn" {
   type        = string
 }
 
+variable "output_key_arn" {
+  description = "plan と apply の出力の鍵の ARN。plan と apply-identity の鍵の Action と、apply の role の鍵の Deny の Resource をこの鍵に絞る。"
+  type        = string
+}
+
 variable "plan_output_bucket_arn" {
   description = "plan の出力の Bucket の ARN。plan の role の書き込みと、Bucket の設定の Resource をこの Bucket に絞る。"
   type        = string

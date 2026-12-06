@@ -12,6 +12,7 @@ mock_provider "aws" {
 
 variables {
   state_noncurrent_version_retention_days = 90
+  output_reader_permission_set_name       = "tabp-terraform-plan"
   ci_role_arns = {
     plan            = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan"
     apply           = "arn:aws:iam::123456789012:role/tabp-admin-ci-apply"
@@ -198,4 +199,42 @@ run "env_suffix" {
   }
 
   expect_failures = [var.env]
+}
+
+run "output_reader_permission_set_name_rejects_wildcard" {
+  command = plan
+
+  variables {
+    project                           = "tabp"
+    env                               = "admin"
+    output_reader_permission_set_name = "tabp-*"
+  }
+
+  expect_failures = [var.output_reader_permission_set_name]
+}
+
+run "output_reader_permission_set_name_rejects_too_long" {
+  command = plan
+
+  variables {
+    project                           = "tabp"
+    env                               = "admin"
+    output_reader_permission_set_name = "a234567890123456789012345678901234"
+  }
+
+  expect_failures = [var.output_reader_permission_set_name]
+}
+
+run "output_key_name_follows_project_env" {
+  command = plan
+
+  variables {
+    project = "tabp"
+    env     = "dev"
+  }
+
+  assert {
+    condition     = module.output_kms.alias_name == "alias/tabp-dev-tfoutput"
+    error_message = "出力の鍵の alias が alias/<project>-<env>-tfoutput になっていません。"
+  }
 }

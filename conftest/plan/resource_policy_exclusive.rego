@@ -12,6 +12,7 @@ specs := [
 	{"type": "aws_s3_bucket_policy", "attr": "bucket", "target": ["deployment_identity", "apply_identity_role", "output_bucket"], "policy": ["deployment_identity", "apply_identity_role", "output_bucket_policy"], "refs": ["id", "bucket", "arn"], "statements": ["deployment_identity", "apply_identity_role", "output_bucket_policy_statements"]},
 	{"type": "aws_s3_bucket_policy", "attr": "bucket", "target": ["state_backend", "apply_output_bucket"], "policy": ["state_backend", "apply_output_bucket_policy"], "refs": ["id", "bucket", "arn"], "statements": ["state_backend", "apply_output_bucket_policy_statements"]},
 	{"type": "aws_kms_key_policy", "attr": "key_id", "target": ["state_backend", "state_key"], "policy": ["state_backend", "key_policy"], "refs": ["id", "key_id", "arn"]},
+	{"type": "aws_kms_key_policy", "attr": "key_id", "target": ["state_backend", "output_key"], "policy": ["state_backend", "output_key_policy"], "refs": ["id", "key_id", "arn"]},
 ]
 
 # 宣言が欠けた組は作らず、PLAN-RPE-00 で落とす。CI の実 plan は宣言の欠けを見るほかの package を掛けない。
@@ -208,7 +209,16 @@ deny contains msg if {
 	some d in counted_documents(p)
 	not document_statements(d)
 	not created_together({"rc": {"address": d.address, "change": d.change}}, p)
+	not output_key_unknown(p, d)
 	msg := sprintf("[PLAN-RPE-03] %s: %s の文書が plan で決まらないか、JSON の object として読めないので、文の数を数えられません", [d.path, p.policy])
+}
+
+# 文の数を宣言した出力の2つの Bucket Policy は、暗号化の Deny に出力の鍵の ARN を持つ。出力の鍵を足す plan の宣言
+# （lib/output_key.rego）があり、その plan が出力の鍵を作るときだけ、plan で決まらない文書を数えない。決まって JSON の object
+# として読めない文書は落とす。
+output_key_unknown(p, d) if {
+	lib.output_key_creating(p.instance)
+	lib.unknown(d)
 }
 
 deny contains msg if {
