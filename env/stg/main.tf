@@ -19,3 +19,59 @@ module "ops_notification" {
   }
   permissions_boundary_arn = local.ops_notification_boundary_arn
 }
+
+data "aws_region" "current" {}
+
+# 組織の ID と管理アカウントの ID は、メンバーアカウントでも組織の読み取りで得る（repository-wide/ADR-0605 決定1）。
+data "aws_organizations_organization" "this" {
+  return_organization_only = true
+}
+
+# ほかのメンバーアカウントの ID は、管理アカウントが RAM で組織へ共有するアカウントの ID の一覧から、完全な ARN で読む
+# （repository-wide/ADR-0605 決定2・5）。
+data "aws_ssm_parameter" "account_ids" {
+  name = "arn:${data.aws_partition.current.partition}:ssm:${data.aws_region.current.region}:${data.aws_organizations_organization.this.master_account_id}:parameter/tabp/organization-baseline/account-ids"
+}
+
+locals {
+  log_archive_account_id = jsondecode(data.aws_ssm_parameter.account_ids.insecure_value)["log-archive"]
+}
+
+# audit-evidence の鍵の ARN は作るまで決まらないので、固定の alias の ARN から引く（audit-evidence/ADR-0201 決定5）。
+data "aws_kms_key" "archive" {
+  key_id = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${local.log_archive_account_id}:alias/tabp-log-archive-audit"
+}
+
+module "finops" {
+  source = "../../usecases/finops"
+
+  project                = "tabp"
+  env                    = local.env
+  notification_topic_arn = module.ops_notification.topic_arn
+  monthly_budget_usd     = 30
+  anomaly_threshold_usd  = 30
+}
+
+# 代替の連絡先は個人の情報なので、人が置く parameter にだけ持つ（docs/setup/account-baseline.md）。
+data "aws_ssm_parameter" "security_contact" {
+  name = "/tabp/account-baseline/security-contact"
+}
+
+locals {
+  # Config の受けの Bucket の名前は audit-evidence の README の固定の名前の規則で組む。Config は保管庫へ直接は配信できず、
+  # 受けの Bucket が複製で保管庫へ運ぶ（audit-evidence/ADR-0106）。鍵は保管庫と同じ鍵である。
+  config_delivery = {
+    bucket_name = "tabp-log-archive-audit-cfg-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
+    kms_key_arn = data.aws_kms_key.archive.arn
+  }
+}
+
+module "account_baseline" {
+  source = "../../usecases/account-baseline"
+
+  project                       = "tabp"
+  env                           = local.env
+  config_delivery               = local.config_delivery
+  config_history_retention_days = 2557
+  security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)
+}
