@@ -208,7 +208,7 @@ Step 7 のレビューの Codex の段を担うか。
 ```
 
 モデルの名前、推奨の選び方（難易度の目安と「迷ったら高い側」）は
-`.claude/skills/impl-review/references/codex-reviewer.md` §2 が持つ。ここではまだ差分が無いので、目安を
+`.claude/skills/impl-review/references/codex-run.md` §2 が持つ。ここではまだ差分が無いので、目安を
 issue が求める変更に当てる —— plan mode の推奨と同じ読みである。選んだモデルの使い道は Step 3 の
 *Codex で走らせる段* と Step 7 が持つ。
 
@@ -430,17 +430,16 @@ Codex は**読み取り専用**で、計画のファイルを書かない。そ�
 渡し、3c の指摘は指摘の節へ、`single` の 3b は計画の本文として。書き写すときに要約も取捨もしない。
 どの段の出力かと、Codex のモデルを節に添える。
 
-手順は `.claude/skills/impl-review/references/codex-reviewer.md` の §3・§5・§7 に従う。段ごとに木を
-取り出し、段が終わったら消す。違うのは次だけである。
+手順は `.claude/skills/impl-review/references/codex-run.md` の §3（木の取り出し）・§5（起動と判定）・§6（片付け）に従う。
+段ごとに木を取り出し、段が終わったら消す。`<name>` は `impl-issue`、`<HEAD_SHA>` は作業ブランチの
+head、つまり切ったばかりの base である。差分と観点の節はレビューの部分であり、ここでは使わない ——
+まだ変更が無く、役割はこの段の指示が持つ。決めるのは次だけである。
 
-- **§3 の準備から、`diff.patch` を書く行と観点の節を抜き出す行（`section` とその検査）を除いて
-  走らせる**（`<skill>` は `impl-issue`）。まだ変更が無く、役割はこの段の指示が持つ。木は作業
-  ブランチの head、つまり切ったばかりの base である。
 - **Codex が読むのは、その木と、3c では木の外へ写した計画だけである。** 3c の前に計画のファイルを
   `<WORK>/plan.md` へ `cp` で写す。`tmp/` の他のファイル（run record、他の回の記録、plan の出力や
   ログ）は渡さない —— 伏せていない値が混じりうる。
-- **指示は1つのファイル** `<RUN_DIR>/prompt.md` に Write で書く。§5 のコマンドから `cat ... >` の
-  連結を除き、そのファイルを標準入力に渡して走らせる。`run_in_background` で起動し、完了の通知を待つ
+- **指示は** `<RUN_DIR>/prompt.md` に Write で書き、§5 のコマンドで走らせる。`run_in_background` で
+  起動し、完了の通知を待つ
   （待つことは停止ではない —— *Stopping — the complete list* の Being blocked is not stopping）。
 
 指示に入れるもの:
@@ -449,15 +448,15 @@ Codex は**読み取り専用**で、計画のファイルを書かない。そ�
 | --- | --- | --- |
 | 3a | 下の共通の前置き、issue の本文、Step 1 の食い違い、読んだパス | 計画が答えるべき問いの番号付きの一覧だけ |
 | 3b（`single`） | 同上 | 3b の節の表が挙げる節をすべて持つ計画の本文 |
-| 3c | 下の共通の前置き、issue の本文、計画は `<WORK>/plan.md` に在ること | §4 の `規則` の形の指摘の番号付きの一覧（場所は `plan.md` の行）か「指摘なし」 |
+| 3c | 下の共通の前置き、issue の本文、計画は `<WORK>/plan.md` に在ること | `.claude/skills/impl-review/references/codex-reviewer.md` §3 の `出力の規則` の形の指摘の番号付きの一覧（場所は `plan.md` の行）か「指摘なし」 |
 
 共通の前置きは、いまの作業ディレクトリが `.git` の無い base の木であること、規約の正本が木の直下の
 `AGENTS.md` と `docs/adr/README.md` であること、その段の役割は木の中の
 `.claude/skills/impl-issue/SKILL.md` の該当の節（`### 3a — Framing` / `### 3b — Research and draft` /
-`### 3c — Plan review`）が定めること、そして §4 の `規則` の最初の2項（変更しない・読む範囲）である。
-3c は §4 の `規則` を全部使う。出力はどの段も日本語。
+`### 3c — Plan review`）が定めること、そして `.claude/skills/impl-review/references/codex-run.md` §4 の2項（変更しない・読む範囲）
+である。3c はそれに加えて `.claude/skills/impl-review/references/codex-reviewer.md` §3 の `出力の規則` を使う。出力はどの段も日本語。
 
-**失敗と時間切れ**は §5 の判定に従う（`codex exit=142` が時間切れ。結果が空、または段の返すべき形で
+**失敗と時間切れ**は `.claude/skills/impl-review/references/codex-run.md` §5 の判定に従う（`codex exit=142` が時間切れ。結果が空、または段の返すべき形で
 ない —— 3a が問いでなく計画や推奨を返した、3b が節を欠く —— のも失敗）。そのときは、その段を Codex
 なしの既定のモデルで走らせ直し、run record に書く。**飛ばさない** —— 3c と `single` の 3b は不変条件を
 担っており、3a を落とせば plan mode が変わる。
@@ -563,9 +562,9 @@ are already in hand.
 
 **Step 0 で Codex のモデルを選んだ回は、起動する両方へ `--codex-model <model>` を渡す。** 2つのスキルは
 それで Codex の質問を出さない。ただし Codex は commit 済みの head だけを読み、作業ツリーの差分の
-スコープでは走らない（`.claude/skills/impl-review/references/codex-reviewer.md` §2）—— レビューの前に
-変更を `commit` で積み、スコープをブランチの比較で渡す。`使わない` を選んだ回に渡せるフラグは2つの
-スキルに無く、それぞれの Codex の質問がそのまま出る。どちらの回も、Codex の段が走ったか・その結果は
+スコープでは走らない（`.claude/skills/impl-review/references/codex-reviewer.md` §1）—— レビューの前に
+変更を `commit` で積み、スコープをブランチの比較で渡す。`使わない` を選んだ回は `--codex-model none` を
+渡し、2つのスキルは Codex の質問を出さない。どちらの回も、Codex の段が走ったか・その結果は
 各スキルの報告の `Codex:` の行が持つ。
 
 Handle findings per the review mode from Step 0. Auto-application is confined to what is

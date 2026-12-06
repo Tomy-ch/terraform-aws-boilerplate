@@ -1,7 +1,7 @@
 ---
 name: impl-review
 description: >-
-  Local adversarial, low-bias review of THE CHANGE ITSELF, run on a model different from the implementer's, with lenses for ADR conformance, gate discipline, security, correctness and declaration drift — plus a mechanical stage that actually runs the gates the change touches. Scope (changed files / branch-vs-base diff / specific paths), reviewer model and the model of an additional Codex CLI reviewer are confirmed together at the start (`--codex-model <model>` presets the last); findings are reported in Japanese and posted to the branch's PR as inline comments by default (`--no-comment` to skip). Read-only on source — every lens reports and the user fixes. Use before commit / PR to get an independent second opinion the implementer's own model would not surface. Its subject is the implementation and nothing else: it carries no test lens and no comment lens and chains no other skill — `/test-review` is the peer asked for separately under the Review Phase Protocol in `AGENTS.md`, and the comment stock is `/settle-comments`, which runs as the last step of implementing rather than as a review. Do NOT use it to review tests (`test-review`) or comments (`settle-comments`).
+  Local adversarial, low-bias review of THE CHANGE ITSELF, run on a model different from the implementer's, with lenses for ADR conformance, gate discipline, security, correctness and declaration drift — plus a mechanical stage that actually runs the gates the change touches. Scope (changed files / branch-vs-base diff / specific paths) and reviewer model are confirmed at the start, along with the model of an additional Codex CLI reviewer whenever the chosen scope lets it run (`--codex-model <model>` presets it, `--codex-model none` disables it); findings are reported in Japanese and posted to the branch's PR as inline comments by default (`--no-comment` to skip). Read-only on source — every lens reports and the user fixes. Use before commit / PR to get an independent second opinion the implementer's own model would not surface. Its subject is the implementation and nothing else: it carries no test lens and no comment lens and chains no other skill — `/test-review` is the peer asked for separately under the Review Phase Protocol in `AGENTS.md`, and the comment stock is `/settle-comments`, which runs as the last step of implementing rather than as a review. Do NOT use it to review tests (`test-review`) or comments (`settle-comments`).
 ---
 
 # Impl Review
@@ -131,10 +131,10 @@ model is passed to every `adversarial-reviewer` / `review-verifier` `Agent` call
 
 ### Codex model selection
 
-`--codex-model` が無ければ、同じ `AskUserQuestion` に3つ目の質問として Codex のモデルを並べる。推奨の
-選び方（難易度の目安）、選択肢の形、報告への出し方は `.claude/skills/impl-review/references/codex-reviewer.md` §2
-が持つ。`codex` が PATH に無ければこの質問を出さず、Step 2a を飛ばす（同 §1）。既定のスコープが作業ツリーの
-差分のときも出さない —— Codex は commit 済みの内容だけを読む（同 §2）。
+既定のスコープで Codex が走るなら（未マージの commit があり、ブランチの比較が既定のとき）、同じ
+`AskUserQuestion` に3つ目の質問として Codex のモデルを並べる。いつ訊くか・訊かないか（作業ツリーの差分、
+`--codex-model`、`codex` の不在）は `.claude/skills/impl-review/references/codex-reviewer.md` §1、推奨の選び方（難易度の目安）と
+選択肢の形は `.claude/skills/impl-review/references/codex-run.md` §2 が持つ。
 
 **Three questions, and no more.** There is no test question and no comment question here. Those
 subjects belong to `/test-review` and `/settle-comments`, which the user asks for separately; folding
@@ -143,7 +143,7 @@ skill the single point through which the other two are remembered.
 
 ### Flags
 
-- `--codex-model <model>` — Step 2a の Codex のモデルを固定し、Step 0 の Codex の質問を出さない。
+- `--codex-model <model>` — Step 2a の Codex のモデルを固定し、Codex の質問を出さない。`none` なら Step 2a を走らせない。
 - `--no-comment` — suppress Step 6 (do not post to the PR); produce the local report only. **Default is opt-out**: when an open PR exists for the current branch, Step 6 posts the surviving findings as inline review comments unless this flag is given.
 
 ## Step 1 — Gather Context
@@ -239,16 +239,18 @@ either in passing, say so in the 補足 section as an observation and name the s
 
 ## Step 2a — Codex reviewer（別の会社のモデル、並行）
 
-手順（前提の確認、`.git` と `tmp/` の無い木、起動、失敗と時間切れ、片付け）は
-`.claude/skills/impl-review/references/codex-reviewer.md` に従う。このスキルが決めるのは次の2つだけである。
+手順は `.claude/skills/impl-review/references/codex-reviewer.md`（差分と観点の渡し方、指摘の扱い、報告）と、そこが指す
+`.claude/skills/impl-review/references/codex-run.md`（木の取り出し、起動と時間切れ、片付け）に従う。Step 1 の差分も、そこで確定する
+head の SHA までで取る。このスキルが決めるのは次の3つだけである。
 
+- **差分の対象**: `.`（差分の全体）。
 - **観点として埋める節**: 本書の `## Step 2 —` で始まる節（finder の表と、各レンズの定義）。表の
   「Run when」の列も渡す —— 当たらない区分のレンズは Codex にも見させない。
 - **失敗の筋書き**: 「どの入力・状態で何が起きるか」。
 
 ## Step 3 — Adversarial Verify
 
-Collect all findings — the Claude finders' and Codex's (Step 2a, handled per `.claude/skills/impl-review/references/codex-reviewer.md` §6) — and **dedup** by (file, line, claim) — and when two lenses report the same fact,
+Collect all findings — the Claude finders' and Codex's (Step 2a, handled per `.claude/skills/impl-review/references/codex-reviewer.md` §4) — and **dedup** by (file, line, claim) — and when two lenses report the same fact,
 apply Precedence rule 4: keep the higher tier's framing, fold the lower one in as corroboration, and
 carry ONE finding forward. Textual dedup alone does not catch this: the same defect arrives worded as
 an architecture violation and as a type-design suggestion, and shipping both double-counts it. For each surviving finding, spawn one `review-verifier` subagent (concurrently), handing it the single finding + the base ref. Use `agentType: "review-verifier"`, `label` like `verify:<file>`, and the Step 0 user-selected reviewer `model` (same reviewer ≠ implementer rule). A Codex finding goes through exactly the same verifier as a Claude finding.

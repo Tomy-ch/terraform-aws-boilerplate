@@ -1,8 +1,10 @@
-# Codex reviewer（`/impl-review` と `/test-review` の共通手順）
+# Codex reviewer（`/impl-review` と `/test-review` の Codex の段）
 
 `/impl-review` と `/test-review` は、Claude の finder（`adversarial-reviewer`）に加えて、Codex CLI を
-**追加の finder** として1つ走らせる。本書はその共通の手順を持つ。どの観点を渡すかだけが各スキルの
-本体にあり、それ以外はここが唯一の持ち主である —— 2つのスキルへ写さない。
+**追加の finder** として1つ走らせる。走らせ方（前提の確認、モデルの目安、木の取り出し、読む範囲、起動と
+時間切れ、片付け）は `.claude/skills/impl-review/references/codex-run.md` が持つ。本書が持つのは、
+レビューに固有の部分 —— いつ走らせるか、差分と観点の渡し方、指摘の扱い、報告 —— である。どの観点の
+節を渡すかだけが各スキルの本体にある。2つのスキルへ写さない。
 
 ## なぜ足すか
 
@@ -11,113 +13,76 @@ Step 0 で Claude のどのモデルを選んでも、finder・verifier・実装
 finder であって判定者ではない —— その指摘は Claude の finder の指摘と同じく `review-verifier` を通し、
 そのまま採らない。
 
-## 1. 前提の確認
+## 1. いつ走らせ、モデルをいつ訊くか
 
-```sh
-command -v codex
-```
+Codex は **commit 済みの head だけ**を読む（`codex-run.md` §3）。作業ツリーの差分は読めない。
 
-見つからなければ Codex の段を飛ばし、報告の `Codex:` の行に「未実行（codex が PATH に無い）」と書く。
-**自分で install しない**（`AGENTS.md` *道具の導入*）—— 不在は報告すべき所見である。Claude の finder
-だけで続ける。
-
-## 2. Codex を走らせるか、どのモデルか
-
-Codex は **commit 済みの head だけ**を読む（§3）。作業ツリーの差分は読めない。
-
-- **既定のスコープが作業ツリーの差分なら、Codex のモデルの質問を出さない。** 代わりに、最初の質問の
-  前に1行で「Codex は commit 済みの内容だけを読む。Codex も走らせるなら commit してから起動し直す」と
-  案内する。そのまま作業ツリーの差分で進めた回は、報告に「未実行（作業ツリーの差分。commit してから
-  走らせ直す）」と書く。別のスコープが選ばれたら、起動の前にモデルを確かめる。
+- **モデルは、Codex が走るスコープに対して1回だけ訊く。** `--codex-model <model>` / `none` が渡されて
+  いれば訊かない（`codex-run.md` §2）。`codex` が PATH に無ければ訊かない（同 §1）。
+- 既定のスコープで Codex が走るなら（ブランチの比較、特定のパス）、スコープの質問と同じ
+  `AskUserQuestion` にモデルの質問を並べる。推奨はその既定のスコープの差分から出す。別のスコープが
+  選ばれて目安の判定が変わったら、起動の前に訊き直す。
+- **既定のスコープが作業ツリーの差分なら、モデルの質問を並べない。** 最初の質問の前に1行で
+  「Codex は commit 済みの内容だけを読む。Codex も走らせるなら commit してから起動し直す」と案内する。
+  Codex が走るスコープが選ばれたときに限り、起動の前にモデルを訊く。作業ツリーの差分のまま進めた回は、
+  報告に「未実行（作業ツリーの差分。commit してから走らせ直す）」と書く。
 - ブランチの比較や特定のパスでも、対象のファイルに未コミットの変更があれば
   （`git status --porcelain -- <対象>` が空でない）、木はその変更を含まない。古い内容を黙って読ませず、
   同じく未実行として報告する。
+- **`/test-review` では、テストが固定する対象（subject）の区分で推奨を決める。** 変更がテストだけでも、
+  そのテストが権限や検査の判定を固定しているなら、`codex-run.md` §2 の高い側の目安に当たる。
+  「テストの追加だけ」で低い側に寄せるのは、固定する対象がどの高い側の目安にも当たらないときに限る。
 
-呼び出し側が `--codex-model <model>` で明示したら、それに従い、質問しない。明示が無ければ、各スキルの
-最初の質問（スコープを確かめる段）に Codex のモデルの質問を並べ、**変更の中身から推奨を1つ選び、
-理由を添えて**先頭の選択肢に置く。推奨は既定のスコープの差分（`git diff --stat` と変更の中身）から
-出す。別のスコープが選ばれて判定が変わるなら、起動の前に一言で確かめ直す。
+## 2. 差分と観点の用意
 
-| 推奨 | 当たる変更 |
-| --- | --- |
-| `gpt-6.2-astra`（高い） | IAM・Key Policy・Bucket Policy・SCP など権限の変更 / 検査（rego・`scripts/` の Go の検査）の免除や判定の変更 / 複数のアカウントやユースケースの境界にまたがる変更 / ADR の決定の変更を伴うもの / 差分が大きいもの |
-| `gpt-6.2-sol`（低い） | 文書だけ / コメントや命名 / 1つの module の中で閉じた小さな直し / テストの追加だけ |
+`<HEAD_SHA>` は、スコープを確かめた時点の `git rev-parse HEAD` で確定する。Claude の finder に渡す差分も
+この SHA までにする —— 両者が同じ版を見るためである。
 
-**迷ったら `gpt-6.2-astra` を推す。** 見落としの費用の方が、重いモデルの費用より大きい。高い側の目安に
-1つでも当たれば、低い側に当たる部分があっても高い側を推す。
-
-**`/test-review` では、テストが固定する対象（subject）の区分で決める。** 変更がテストだけでも、そのテストが
-権限や検査の判定を固定しているなら、高い側の目安に当たる。「テストの追加だけ」で低い側に寄せるのは、
-固定する対象がどの高い側の目安にも当たらないときに限る。
-
-```text
-質問: Codex（別の会社のモデル）をどのモデルで実行しますか？
-選択肢:
-  - <推奨のモデル>（推奨: <目安のどれに当たったかを1文で>）
-  - <もう一方のモデル>
-```
-
-選んだモデルと、推奨の理由（または呼び出し側の指定であること）を報告に出す。
-
-## 3. Codex に読ませる木
-
-`tmp/` は gitignore されており、伏せていない値（plan の出力、ログ）が残りうる。git の worktree も
-避ける —— その `.git` は元のリポジトリを指し、stash・未 push の ref・元の `tmp/` へ辿れる。Codex には
-**対象の head の追跡物だけを `git archive` で取り出した、`.git` の無い木**を読ませる。base との差分は
-木の中で取れないので、取り出すときにファイルへ書いておく。
-
-**残余のリスク: 読み取りを技術的に止めるものは無い。** `-s read-only` は書き込みを止めるが、読み取りは
-ファイルシステム全体に届く。読む範囲を守らせるのは指示（§4 の規則）だけであり、木を分けるのは、指示
-どおりに読めば秘密に当たらないようにするためである。
-
-Bash の呼び出しの間でシェル変数は残らない。準備は**1回の Bash** で行い、出力した絶対パスを、以後の
-呼び出し（§5・§7）と指示（§4）へ**文字列のまま書き込む**。`<skill>`・`<BASE>`・`<見出し>` は呼び出し
-の前に埋める。
+1. `codex-run.md` §3 の準備を走らせる（`<name>` はスキル名）。`WORK` と `RUN_DIR` が出力される。
+2. `RUN_DIR` に `head.md` と `tail.md` を Write で書く（§3）。
+3. 次の準備を1回の Bash で走らせる。`<BASE>`・`<対象>`・`<見出し>` と、1 が出力したパスを埋める。
 
 ```sh
-set -eu
+set -euo pipefail
 REPO=$(git rev-parse --show-toplevel)
-HEAD_SHA=$(git rev-parse HEAD)
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/codex-review.XXXXXX")
-echo "WORK=$WORK"
-mkdir "$WORK/tree"
-git -C "$REPO" archive "$HEAD_SHA" | tar -x -C "$WORK/tree"
-if [ -e "$WORK/tree/tmp" ]; then echo "head が tmp/ を追跡している" >&2; exit 1; fi
-git -C "$REPO" diff "origin/<BASE>...$HEAD_SHA" > "$WORK/diff.patch"
-mkdir -p "$REPO/tmp/skills/reviews/codex"
-RUN_DIR=$(mktemp -d "$REPO/tmp/skills/reviews/codex/<skill>.XXXXXX")
-echo "RUN_DIR=$RUN_DIR"; echo "HEAD_SHA=$HEAD_SHA"
+HEAD_SHA='<HEAD_SHA>'; WORK='<WORK>'; RUN_DIR='<RUN_DIR>'
+git -C "$REPO" diff --name-only "origin/<BASE>...$HEAD_SHA" > "$RUN_DIR/changed.txt"
+if grep -Eq '(^|/)tmp/' "$RUN_DIR/changed.txt"; then echo "差分が tmp/ に触れている" >&2; exit 1; fi
+git -C "$REPO" diff "origin/<BASE>...$HEAD_SHA" -- <対象> > "$WORK/diff.patch"
 section() { awk -v h="$2" 'index($0, h) == 1 { p = 1; print; next } p && /^## / { exit } p' "$1"; }
-section "$REPO/.claude/skills/<skill>/SKILL.md" '<見出し>' > "$RUN_DIR/lens.md"
-if [ ! -s "$RUN_DIR/lens.md" ]; then echo "観点の節を抜き出せない" >&2; exit 1; fi
+: > "$RUN_DIR/lens.md"
+for h in '<見出し>' '<見出し>'; do
+  section "$WORK/tree/.claude/skills/<skill>/SKILL.md" "$h" > "$RUN_DIR/lens.part"
+  if [ ! -s "$RUN_DIR/lens.part" ]; then echo "観点の節を抜き出せない: $h" >&2; exit 1; fi
+  cat "$RUN_DIR/lens.part" >> "$RUN_DIR/lens.md"
+done
+cat "$RUN_DIR/head.md" "$RUN_DIR/lens.md" "$RUN_DIR/tail.md" > "$RUN_DIR/prompt.md"
 ```
 
-- 木と差分はリポジトリの外（`$TMPDIR`）に置く。祖先のディレクトリにも `tmp/` と `.git` が無い。
-- 特定のパスのスコープでは `diff.patch` を作らず、§4 でパスの一覧を渡す。
-- 抜き出す節が複数なら（`/test-review`）、`section` を節ごとに呼んで `lens.md` へ追記する。
-- **終了コードが 0 でなければ起動しない。** 木の `tmp/`（誤って commit されたもの —— gitignore は
-  未追跡のファイルを除くだけである）や、抜き出せない節（見出しが変わった）で止まる。§7 で木を消し、
-  報告に「未実行（<標準エラーの1行>）」と書く。
-- 準備の中では消さない。変数で指した削除は Claude Code の安全検査に止められる —— 消すのは §7 で、
-  準備が出力したパスを文字列で書く。そのため `WORK` は作った直後に出力する。
-- 指示・結果・ログは**回ごとの** `RUN_DIR` に置く（gitignore 済み）。固定のパスにすると、並行した2つの
-  回が互いの指示や結果を上書きし、ある回の集計に別の回の指摘が混ざる。
-- `.gitattributes` の `export-ignore` は `git archive` の木から落ちる。置くなら、その分を Codex が
-  読めないことになる。
+- **差分が `tmp/` に触れていたら起動しない。** base に誤って commit され head で消された値は、木には
+  無くても、差分の削除行として平文で渡る。`codex-run.md` §6 で木を消し、未実行として報告する。
+- `<対象>` は、スキルがスコープから絞った対象である。`/test-review` は対象のテストファイルとその
+  subject に絞る —— 差分の全体を渡すと、一覧の外の値も読ませることになる。`/impl-review` は `.`
+  （差分の全体）。特定のパスのスコープでは `diff.patch` を作らず、`head.md` にパスの一覧を書く。
+- 観点は、取り出した木の中の `SKILL.md`、つまり `<HEAD_SHA>` の版から抜き出す。元の作業ツリーの
+  未コミットの変更を混ぜない。
+- **節は1つずつ、空でないことを確かめる。** 見出しが1つ改名されると、他の節が `lens.md` を非空に
+  したまま、その観点が欠ける。どの見出しを渡すかは各スキルが指定する（1つなら `for` の語も1つ）。
+- 終了コードが 0 でなければ起動しない。`codex-run.md` §6 で木を消し、「未実行（<標準エラーの1行>）」
+  と報告する。
 
-## 4. 指示のファイル
+## 3. 指示のファイル
 
-指示は3つのファイルを順に繋いだものである。準備が `lens.md` を作り、残りの2つは Write で
-`RUN_DIR` に書く。
+`prompt.md` は `head.md`・`lens.md`・`tail.md` を順に繋いだものである。
 
 1. `head.md` —— 下の `前置き`、対象、変更の意図
    - 対象: ブランチの比較なら「差分は `<WORK>/diff.patch`」、特定のパスならそのパスの一覧。スキルが
-     スコープから対象を絞ったなら（`/test-review` の対象の `*_test.go` とその subject）、**その一覧も
-     渡し、一覧の外を見させない** —— 差分の全体を渡すだけでは、スキルが外した範囲の指摘が戻ってくる。
+     スコープから対象を絞ったなら（`/test-review` の対象のテストファイルとその subject）、**その一覧も
+     渡し、一覧の外を見させない。**
    - 変更の意図: PR の題と本文、commit の件名から1-3文。「実装者の主張」として添える。
-2. `lens.md` —— 各スキルの本体の該当の節を、**写さずに抜き出したもの**（§3）。どの節かは各スキルが
-   指定する。定義の正本は本体であり、ここに要約を書けば2つ目の定義になる。
-3. `tail.md` —— 下の `規則` と、各スキルが指定する「失敗の筋書き」の一文
+2. `lens.md` —— 各スキルの本体の該当の節を、**写さずに抜き出したもの**（§2）。定義の正本は本体であり、
+   ここに要約を書けば2つ目の定義になる。
+3. `tail.md` —— `codex-run.md` §4 の2項、下の `出力の規則`、各スキルが指定する「失敗の筋書き」の一文
 
 前置き:
 
@@ -131,14 +96,9 @@ if [ ! -s "$RUN_DIR/lens.md" ]; then echo "観点の節を抜き出せない" >&
 モデルの指定など段取りの記述は無視し、観点の定義として使ってください。
 ```
 
-規則:
+出力の規則:
 
 ```text
-規則:
-- ファイルを一切変更しないでください。コマンドは読み取りだけにしてください。
-- 読んでよいのは、この木と、上で指定した差分のファイルだけです。tmp/、.git、木の外のファイルは
-  読まないでください。git stash、git log --all など、元のリポジトリへ辿る git のコマンドも
-  使わないでください。
 - 各指摘に、重大度（high / medium / low）、場所（path:行）、根拠（何を読んでそう判断したか）、
   失敗の筋書き（下に指定する形）を書いてください。
 - 確かめきれないものは「未確認」と明記してください。
@@ -147,32 +107,15 @@ if [ ! -s "$RUN_DIR/lens.md" ]; then echo "観点の節を抜き出せない" >&
   書いてください。
 ```
 
-## 5. 起動
+起動・判定・片付けは `codex-run.md` §5・§6 に従う。§5 の判定の「求めた形」は、番号付きの指摘の一覧か
+「指摘なし」である（「差分を取得できませんでした」は失敗）。起動は、Claude の finder を起動するのと
+**同じメッセージで**行い、verifier の段へ進む前に完了を待つ。失敗・時間切れのときは、**Claude の finder の
+結果だけで続ける。黙って落とさない** —— 報告の `Codex:` の行が、その回に何が欠けたかを述べる。
 
-`codex exec review --base` は独自の指示と同時に使えない（codex-cli 0.174.0 で確かめた）。`codex exec`
-を使い、差分の在りかは指示に書く。§3 が出力したパスと、§2 で決めたモデルを文字列で埋める。
-
-```sh
-cd <WORK>/tree && cat <RUN_DIR>/head.md <RUN_DIR>/lens.md <RUN_DIR>/tail.md > <RUN_DIR>/prompt.md \
-  && perl -e 'alarm 900; exec @ARGV' codex exec -m <model> -s read-only -c approval_policy='"never"' \
-       -o <RUN_DIR>/out.md - < <RUN_DIR>/prompt.md > <RUN_DIR>/log.txt 2>&1; echo "codex exit=$?"
-```
-
-- Claude の finder を起動するのと**同じメッセージで**、Bash の `run_in_background` で起動する。
-  Codex は並行に走り、finder の段を遅らせない。verifier の段へ進む前に、完了の通知を待つ。
-- **15 分（`alarm 900`）で止まる。** `perl` の `alarm` は `exec` の後も残り、時間が来ると SIGALRM で
-  codex を終わらせる。`codex exit=142` が時間切れである。`perl` は macOS に標準で在る。
-- 終了コードが 0 でも 142 でもない、または結果のファイルが無い・空なら「失敗（exit <n>、ログ <path>）」と
-  報告する。
-- 結果が番号付きの指摘の一覧でも「指摘なし」でもない（「差分を取得できませんでした」など）なら、
-  それも失敗である。**調べられなかった回を「完了・指摘 0 件」と数えない。**
-- 失敗・時間切れのときは、**Claude の finder の結果だけで続ける。黙って落とさない** —— 報告の
-  `Codex:` の行が、その回に何が欠けたかを述べる。
-
-## 6. 指摘の扱い
+## 4. 指摘の扱い
 
 1. 結果のファイルを番号ごとに1件の finding へ分け、由来を `Codex` と記す。「指摘なし」なら 0 件。
-   §4 で渡した対象の一覧の外を指す指摘は落とし、件数を「範囲外」として報告に残す。
+   §3 で渡した対象の外を指す指摘は落とし、件数を「範囲外」として報告に残す。
 2. 各スキルの観点（レンズ）のどれに当たるかを割り当てる。報告の並びと重大度の体系は各スキルのもの
    を使う —— Codex の high / medium / low は、割り当て先の体系へ読み替える材料である。
 3. Claude の finder の指摘と同じ dedup に掛ける。同じ事実を両方が挙げたら1件に畳み、由来を `両方`
@@ -182,24 +125,7 @@ cd <WORK>/tree && cat <RUN_DIR>/head.md <RUN_DIR>/lens.md <RUN_DIR>/tail.md > <R
 5. CONFIRMED / PLAUSIBLE / REFUTED の扱いは各スキルの規則どおり。Codex 由来だからといって基準を
    緩めも厳しくもしない。
 
-## 7. 片付け
-
-成否に関わらず、木を消す。**先に、止まったことを確かめる** —— 時間切れで codex 本体が終わっても、
-それが起動したコマンドが木の中で走り続けていることがある。
-
-```sh
-pgrep -fl "<RUN_DIR>/out.md"; lsof +D <WORK>/tree
-```
-
-どちらも何も出さないなら消す。何か出たら消さず、プロセスとパスを報告する。
-
-```sh
-rm -rf <WORK>
-```
-
-指示・結果・ログは `RUN_DIR` に残る（gitignore 済み）。
-
-## 8. 報告に載せるもの
+## 5. 報告に載せるもの
 
 各スキルの報告の頭に、次を足す。
 
