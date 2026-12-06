@@ -1,0 +1,342 @@
+# deployment-identity の掃除の role の権限（ADR-0602 決定13、deployment-identity/ADR-0201 決定24。conftest/plan/README.md の
+# plan.deployment_identity_cleanup_role）。掃除の role は宣言の env（sandbox）にだけ在る。plan.deployment_identity_instances が
+# その env の instance を正規の接頭辞へ付け替えて評価し直すので、address は正規の instance の形のまま見る。
+package plan.deployment_identity_cleanup_role
+
+import data.plan.lib
+
+di := object.get(data.policy_plan, "deployment_identity", {})
+
+cfg := object.get(di, "cleanup_role", null)
+
+in_module(a) if {
+	is_string(a)
+	startswith(a, lib.di_module)
+}
+
+token(v) if {
+	is_string(v)
+	regex.match(`^[a-z][a-z0-9-]*$`, v)
+}
+
+well_formed if {
+	is_object(cfg)
+	object.keys(cfg) == {"env", "environment", "role", "policy"}
+	token(cfg.env)
+	token(cfg.environment)
+	in_module(cfg.role)
+	in_module(cfg.policy)
+}
+
+active if {
+	well_formed
+	lib.instance_env == cfg.env
+}
+
+after(a) := c.rc.change.after if {
+	well_formed
+	some c in lib.changes
+	c.rc.address == a
+}
+
+role_name := after(cfg.role).name
+
+role_arn := after(cfg.role).arn
+
+# 常駐の名前の接頭辞。role の名前 <project>-<env>-ci-cleanup の最初の - の前（project は英小文字と数字だけ）。
+project := split(role_name, "-")[0] if {
+	active
+	is_string(role_name)
+}
+
+role_name_known if is_string(role_name)
+
+role_arn_known if is_string(role_arn)
+
+role_arn_shaped if regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/`, role_arn)
+
+arn_parts := split(role_arn, ":") if role_arn_shaped
+
+partition := arn_parts[1]
+
+account := arn_parts[4]
+
+# 01-04 は常駐の名前と複製の名前の形を role の名前と ARN から組むので、組めるときだけ見る（組めなければ 00）。
+names_known if {
+	is_string(project)
+	is_string(partition)
+	is_string(account)
+}
+
+docs(a, type, attr) := [r |
+	active
+	some r in lib.readable
+	r.document.type == type
+	r.document.attr == attr
+	r.document.address == a
+]
+
+statements := [s | some r in docs(cfg.policy, "aws_iam_role_policy", "policy"); some s in lib.statements(r.body)]
+
+denials := [s | some s in statements; s.Effect == "Deny"]
+
+allows := [s | some s in statements; s.Effect == "Allow"]
+
+actions(s) := lib.as_array(object.get(s, "Action", []))
+
+resources(s) := lib.as_array(object.get(s, "Resource", []))
+
+covers(s, action) if {
+	some pattern in actions(s)
+	lib.iam_match(lower(pattern), lower(action))
+}
+
+covers_all(s, required) if {
+	every a in required {
+		covers(s, a)
+	}
+}
+
+has_resources(s, required) if {
+	every r in required {
+		r in resources(s)
+	}
+}
+
+unconditioned(s) if not "Condition" in object.keys(s)
+
+# --- 00: 宣言と入力 ---
+
+deny contains msg if {
+	not well_formed
+	msg := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.cleanup_role が、置く env（env）と信頼条件の environment（environment）と、deployment_identity.module の下の role・policy の address だけを持つ object ではありません"
+}
+
+deny contains msg if {
+	active
+	some a in [cfg.role, cfg.policy]
+	not after(a)
+	msg := sprintf("[PLAN-CLEAN-00] env %s の instance に、掃除の role の宣言の %s がありません", [cfg.env, a])
+}
+
+deny contains msg if {
+	active
+	after(cfg.role)
+	not role_name_known
+	msg := sprintf("[PLAN-CLEAN-00] %s の name が plan で文字列に決まっていません。常駐の名前の接頭辞を組めません", [cfg.role])
+}
+
+deny contains msg if {
+	active
+	after(cfg.role)
+	not role_arn_known
+	msg := sprintf("[PLAN-CLEAN-00] %s の arn が plan で決まっていません。tests/policy-input.tftest.hcl の override_resource で与えてください", [cfg.role])
+}
+
+deny contains msg if {
+	active
+	role_arn_known
+	not role_arn_shaped
+	msg := sprintf("[PLAN-CLEAN-00] %s の arn が IAM の role の ARN の形ではありません。複製と常駐の名前の ARN を組めません", [cfg.role])
+}
+
+deny contains msg if {
+	active
+	after(cfg.policy)
+	count(statements) == 0
+	msg := sprintf("[PLAN-CLEAN-00] %s の文書が読めないか、文を持ちません", [cfg.policy])
+}
+
+# 宣言の env でない instance（正規の instance を含む）に掃除の role が在れば、ほかの env で常駐の名前を守る文の無い role になる。
+deny contains msg if {
+	well_formed
+	not active
+	some a in [cfg.role, cfg.policy]
+	after(a)
+	msg := sprintf("[PLAN-CLEAN-06] %s は env %s にだけ置く掃除の role の構成物です。%sには置かないでください", [a, cfg.env, instance_label])
+}
+
+instance_label := "正規の instance（管理アカウントの形）" if lib.instance_env == null
+
+else := sprintf("env %s の instance", [lib.instance_env])
+
+# --- 01: 常駐の名前を守る Deny が、検証の role（決定23）と同じ文で在ること ---
+
+s3_resident := [sprintf("arn:%s:s3:::%s-*", [partition, project]), sprintf("arn:%s:s3:::%s-*/*", [partition, project])]
+
+iam_resident := [sprintf("arn:%s:iam::%s:role/%s-*", [partition, account, project]), sprintf("arn:%s:iam::%s:policy/%s-*", [partition, account, project])]
+
+alias_actions := ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"]
+
+key_actions := ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+
+resident_denied("S3") if {
+	some s in denials
+	unconditioned(s)
+	covers(s, "*")
+	has_resources(s, s3_resident)
+}
+
+resident_denied("IAM") if {
+	some s in denials
+	unconditioned(s)
+	covers(s, "*")
+	has_resources(s, iam_resident)
+}
+
+resident_denied("alias") if {
+	some s in denials
+	unconditioned(s)
+	covers_all(s, alias_actions)
+	has_resources(s, [sprintf("arn:%s:kms:*:%s:alias/%s-*", [partition, account, project])])
+}
+
+resident_denied("key") if {
+	some s in denials
+	covers_all(s, key_actions)
+	has_resources(s, [sprintf("arn:%s:kms:*:%s:key/*", [partition, account])])
+	s.Condition == {"ForAnyValue:StringLike": {"kms:ResourceAliases": sprintf("alias/%s-*", [project])}}
+}
+
+resident_shapes := {
+	"S3": sprintf("常駐の Bucket とその object（%v）へのすべての Action の、条件の無い Deny", [s3_resident]),
+	"IAM": sprintf("常駐の role と policy（%v）へのすべての Action の、条件の無い Deny", [iam_resident]),
+	"alias": sprintf("常駐の alias（alias/%s-*）の %v の、すべての region での条件の無い Deny", [project, alias_actions]),
+	"key": sprintf("alias/%s-* を持つすべての region の鍵の %v の、ForAnyValue:StringLike の kms:ResourceAliases だけを条件にした Deny", [project, key_actions]),
+}
+
+deny contains msg if {
+	names_known
+	some kind, shape in resident_shapes
+	not resident_denied(kind)
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、%sを持ちません", [cfg.policy, shape])
+}
+
+# 掃除の role の Deny は、同じ instance の検証の role の Deny のどれかと同じ文である（決定24 の Deny）。
+integration_denials := data.plan.deployment_identity_integration_role.denials
+
+deny contains msg if {
+	names_known
+	some s in denials
+	not s in integration_denials
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny %s が、検証の role の Deny のどれとも同じ文ではありません", [cfg.policy, json.marshal(s)])
+}
+
+# --- 02: Allow の Action が決定24 の閉じた一覧に在ること ---
+
+# Action（小文字）から、Resource に置いてよい形へ。作成、鍵の管理（削除の予約と alias の削除を除く）、IAM の付け外しと
+# iam:PassRole は一覧に無い。
+permitted := {
+	"s3:getbuckettagging": {"bucket"},
+	"s3:getbucketlocation": {"bucket"},
+	"s3:getbucketobjectlockconfiguration": {"bucket"},
+	"s3:listbucket": {"bucket"},
+	"s3:listbucketversions": {"bucket"},
+	"s3:deletebucketpolicy": {"bucket"},
+	"s3:putbucketlogging": {"bucket"},
+	"s3:deletebucket": {"bucket"},
+	"s3:deleteobject": {"object"},
+	"s3:deleteobjectversion": {"object"},
+	"s3:listallmybuckets": {"any"},
+	"iam:getrole": {"role"},
+	"iam:deleterole": {"role"},
+	"iam:listroles": {"any"},
+	"kms:describekey": {"key"},
+	"kms:listresourcetags": {"key"},
+	"kms:schedulekeydeletion": {"key"},
+	"kms:deletealias": {"alias", "key"},
+	"kms:listkeys": {"any"},
+	"kms:listaliases": {"any"},
+	"ec2:describeregions": {"any"},
+	"iam:listaccountaliases": {"any"},
+	"organizations:describeorganization": {"any"},
+	"ssm:getparameter": {"parameter"},
+}
+
+deny contains msg if {
+	some s in allows
+	some a in actions(s)
+	not lower(a) in object.keys(permitted)
+	msg := sprintf("[PLAN-CLEAN-02] %s: 掃除の role の Allow の Action %v が、決定24 の一覧にありません（wildcard を含む名前も受けません）", [cfg.policy, a])
+}
+
+deny contains msg if {
+	some s in allows
+	some k in ["NotAction", "NotResource"]
+	k in object.keys(s)
+	msg := sprintf("[PLAN-CLEAN-02] %s: 掃除の role の Allow が %s を使っています。許す範囲を一覧と Resource の形で読めません", [cfg.policy, k])
+}
+
+# --- 03: Allow の Resource が、Action ごとに決まった複製の名前の形に在ること ---
+
+# region は provider の region に限るので * を受けない。
+form_regex := {
+	"bucket": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-[a-z0-9-]+-an$`, [partition, cfg.env, account]),
+	"object": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-[a-z0-9-]+-an/\*$`, [partition, cfg.env, account]),
+	"role": sprintf(`^arn:%s:iam::%s:role/itsb\*-%s-ci-\*$`, [partition, account, cfg.env]),
+	"key": sprintf(`^arn:%s:kms:[a-z0-9-]+:%s:key/\*$`, [partition, account]),
+	"alias": sprintf(`^arn:%s:kms:[a-z0-9-]+:%s:alias/itsb\*-%s-tfstate$`, [partition, account, cfg.env]),
+	"parameter": sprintf(`^arn:%s:ssm:[a-z0-9-]+:[0-9]{12}:parameter/%s/organization-baseline/account-ids$`, [partition, project]),
+	"any": `^\*$`,
+}
+
+in_form(r, f) if {
+	is_string(r)
+	regex.match(form_regex[f], r)
+}
+
+deny contains msg if {
+	names_known
+	some s in allows
+	some a in actions(s)
+	forms := permitted[lower(a)]
+	some r in resources(s)
+	not some_form(r, forms)
+	msg := sprintf("[PLAN-CLEAN-03] %s: 掃除の role の Allow の %s の Resource %v が、決定24 の形（%v）にありません", [cfg.policy, a, r, sort([f | some f in forms])])
+}
+
+some_form(r, forms) if {
+	some f in forms
+	in_form(r, f)
+}
+
+# --- 04: 鍵の削除の予約と鍵の側の alias の削除が、run の tag の条件に限られること ---
+
+tag_condition := {
+	"StringLike": {sprintf("aws:ResourceTag/%s:run", [project]): "itsb*"},
+	"Null": {sprintf("aws:ResourceTag/%s:usecase", [project]): "false"},
+}
+
+deny contains msg if {
+	names_known
+	some s in allows
+	some a in actions(s)
+	lower(a) in {"kms:schedulekeydeletion", "kms:deletealias"}
+	some r in resources(s)
+	in_form(r, "key")
+	not object.get(s, "Condition", null) == tag_condition
+	msg := sprintf("[PLAN-CLEAN-04] %s: 掃除の role の %s の鍵（%s）への Allow が、条件 %s だけに限られていません", [cfg.policy, a, r, json.marshal(tag_condition)])
+}
+
+# --- 05: 信頼条件の environment ---
+
+trust_statements := [s | some r in docs(cfg.role, "aws_iam_role", "assume_role_policy"); some s in lib.statements(r.body)]
+
+trusted_environment(s) if {
+	sub := lib.github_string_equals(s)[sprintf("%s:sub", [lib.github_issuer])]
+	is_string(sub)
+	endswith(sub, sprintf(":environment:%s", [cfg.environment]))
+}
+
+deny contains msg if {
+	active
+	after(cfg.role)
+	count(trust_statements) == 0
+	msg := sprintf("[PLAN-CLEAN-05] %s の信頼条件が読めないか、文を持ちません", [cfg.role])
+}
+
+deny contains msg if {
+	some s in trust_statements
+	not trusted_environment(s)
+	msg := sprintf("[PLAN-CLEAN-05] %s の信頼条件の sub が、environment %s を名指していません", [cfg.role, cfg.environment])
+}

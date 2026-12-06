@@ -413,6 +413,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.deployment_identity_sandbox.module.github_oidc.aws_iam_role.this["cleanup"]
+  override_during = plan
+  values          = { arn = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-cleanup" }
+}
+
+override_resource {
   target          = module.deployment_identity_sandbox.module.github_oidc.aws_iam_role.apply_identity
   override_during = plan
   values          = { arn = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-apply-identity" }
