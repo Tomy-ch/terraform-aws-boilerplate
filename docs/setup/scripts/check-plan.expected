@@ -205,9 +205,9 @@ add module.organization_baseline.module.ec2_report.aws_s3_bucket_versioning.this
 add module.organization_baseline.module.ec2_report.aws_s3_bucket_server_side_encryption_configuration.this
 add module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this
 add module.organization_baseline.module.ec2_report.aws_s3_bucket_lifecycle_configuration.this
-add module.organization_baseline.module.ec2_report.module.kms.aws_kms_key.this
-add module.organization_baseline.module.ec2_report.module.kms.aws_kms_key_policy.this
-add module.organization_baseline.module.ec2_report.module.kms.aws_kms_alias.this
+add module.organization_baseline.module.ec2_report.aws_kms_key.this
+add module.organization_baseline.module.ec2_report.aws_kms_key_policy.this
+add module.organization_baseline.module.ec2_report.aws_kms_alias.this
 add module.organization_baseline.module.ec2_report.aws_iam_role.this
 add module.organization_baseline.module.ec2_report.aws_iam_role_policy.this
 add module.organization_baseline.module.ec2_report.aws_iam_role_policies_exclusive.this

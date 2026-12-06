@@ -852,8 +852,8 @@
         "bucket": "module.organization_baseline.module.ec2_report.aws_s3_bucket.this",
         "bucket_policy": "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this",
         "bucket_policy_statements": 3,
-        "key": "module.organization_baseline.module.ec2_report.module.kms.aws_kms_key.this",
-        "key_policy": "module.organization_baseline.module.ec2_report.module.kms.aws_kms_key_policy.this",
+        "key": "module.organization_baseline.module.ec2_report.aws_kms_key.this",
+        "key_policy": "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this",
         "role": "module.organization_baseline.module.ec2_report.aws_iam_role.this",
         "role_policy": "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this"
       },
@@ -973,7 +973,8 @@
           "config.amazonaws.com"
         ]
       },
-      "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"]
+      "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"],
+      "named_administrators": ["module.organization_baseline.module.ec2_report.aws_kms_key_policy.this"]
     },
     "workload_roots": {
       "log-archive-workload": {

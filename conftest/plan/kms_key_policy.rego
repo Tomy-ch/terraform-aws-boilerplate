@@ -60,6 +60,42 @@ describe_only(s) if {
 	regex.match(`^alias/[A-Za-z0-9/_-]+$`, alias)
 }
 
+# アカウントへ管理を委任せず、管理と読み取りを同じアカウントの role に名指す Key Policy（organization-baseline/ADR-0102 決定3）。
+# 宣言した Key Policy でだけ、名指しの管理の文を委任の代わりに読む。管理の文は、Effect Allow、Principal は wildcard の無い
+# role だけ、Action は暗号操作と wildcard を含まない名前だけ、Condition と Not* 無しの形に限る。
+named_administrators := object.get(object.get(data.policy_plan, "kms_key_policy", {}), "named_administrators", [])
+
+named_policy(address) if {
+	is_array(named_administrators)
+	address in named_administrators
+}
+
+named_bodies := {r.body | some r in key_policies; named_policy(r.document.address)}
+
+named_admin(s, body) if {
+	body in named_bodies
+	s.Effect == "Allow"
+	count({"NotPrincipal", "NotAction", "NotResource", "Condition"} & {k | some k, _ in s}) == 0
+	is_object(s.Principal)
+	object.keys(s.Principal) == {"AWS"}
+	count(aws_principals(s)) > 0
+	every a in aws_principals(s) {
+		is_string(a)
+		regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[^*?]+$`, a)
+	}
+	count(lib.as_array(object.get(s, "Action", []))) > 0
+	every a in lib.lower_all(s.Action) {
+		not a in lib.crypto_actions
+		not regex.match(`[*?]`, a)
+	}
+}
+
+named_principals(body) := {a | some s in allows(body); named_admin(s, body); some a in aws_principals(s)}
+
+named_accounts(body) := {split(a, ":")[4] | some a in named_principals(body)}
+
+named_partitions(body) := {split(a, ":")[1] | some a in named_principals(body)}
+
 # Key Policy が無いことと読めないことは、ほかの規則が何も見ずに黙る形なのでここで落とす。instance ごとに見る
 # （lib/instances.rego）。
 declared_key_policy := data.policy_plan.state_backend.key_policy if is_string(data.policy_plan.state_backend.key_policy)
@@ -155,8 +191,27 @@ deny contains msg if {
 	msg := sprintf("[PLAN-KMS-10] %s: 作る role %s の名前が plan で決まらないので、%s が名指すかを確かめられません", [r.document.path, rc.address, r.document.address])
 }
 
-# 文書のアカウント。委任の Allow がちょうど1つのときだけ決まる。決まらない文書は 02 が落とす。アカウントと比べる規則のうち、03 は見ず、11・12 と、05 の宣言した外のアカウントの文でないものは、限っていないと読んで落とす。
-account(body) := split(roots(body)[0], ":")[4] if count(roots(body)) == 1
+# 文書のアカウント。委任の Allow がちょうど1つのとき（named_administrators の Key Policy では、委任が無く名指しの管理の文の role が1つのアカウントに揃うとき）だけ決まる。決まらない文書は 02 が落とす。アカウントと比べる規則のうち、03 は見ず、11・12 と、05 の宣言した外のアカウントの文でないものは、限っていないと読んで落とす。
+account(body) := split(roots(body)[0], ":")[4] if {
+	not body in named_bodies
+	count(roots(body)) == 1
+}
+
+account(body) := acct if {
+	body in named_bodies
+	count(roots(body)) == 0
+	count(named_accounts(body)) == 1
+	count(named_partitions(body)) == 1
+	some acct in named_accounts(body)
+}
+
+partition(body) := split(roots(body)[0], ":")[1] if not body in named_bodies
+
+partition(body) := part if {
+	body in named_bodies
+	count(named_partitions(body)) == 1
+	some part in named_partitions(body)
+}
 
 same_account(arn, acct) if regex.match(sprintf(`^arn:aws[a-z-]*:(iam|sts)::%s:`, [acct]), arn)
 
@@ -179,8 +234,24 @@ wildcard_principal(s) if "*" in aws_principals(s)
 
 deny contains msg if {
 	some r in key_policies
+	not named_policy(r.document.address)
 	count(roots(r.body)) != 1
 	msg := sprintf("[PLAN-KMS-02] %s: %s のアカウントへの委任の Allow が %d 件です（1件を期待）", [r.document.path, r.document.address, count(roots(r.body))])
+}
+
+deny contains msg if {
+	some r in key_policies
+	named_policy(r.document.address)
+	count(roots(r.body)) != 0
+	msg := sprintf("[PLAN-KMS-02] %s: %s は kms_key_policy.named_administrators に宣言した Key Policy ですが、アカウントへの委任の Allow を %d 件持ちます（0件を期待）", [r.document.path, r.document.address, count(roots(r.body))])
+}
+
+deny contains msg if {
+	some r in key_policies
+	named_policy(r.document.address)
+	count(roots(r.body)) == 0
+	not account(r.body)
+	msg := sprintf("[PLAN-KMS-02] %s: %s の名指しの管理の文の role から、1つのアカウントと partition が決まりません（role %v）", [r.document.path, r.document.address, sort([a | some a in named_principals(r.body)])])
 }
 
 deny contains msg if {
@@ -199,6 +270,7 @@ deny contains msg if {
 	some s in allows(r.body)
 	some a in aws_principals(s)
 	not account_root(a)
+	not named_admin(s, r.body)
 	not via_service_limited(s)
 	msg := sprintf("[PLAN-KMS-04] %s: %s が %s に、経由するサービス（kms:ViaService）を限らずに許可しています", [r.document.path, r.document.address, a])
 }
@@ -296,7 +368,7 @@ own_partition_arn(v, body) if {
 	parts := split(v, ":")
 	count(parts) >= 6
 	parts[0] == "arn"
-	parts[1] == split(roots(body)[0], ":")[1]
+	parts[1] == partition(body)
 }
 
 # kms:ViaService は SNS 経由であることしか限らないので、SNS 経由の role は、SNS が渡す暗号化コンテキストで Topic を名指す。
@@ -491,7 +563,7 @@ bucket_arn_value(v) if regex.match(`^arn:[^:]+:s3:::[^/]+$`, v)
 own_object_arn(v, s, body) if {
 	lib.fixed_value(v)
 	some region in s3_regions(s)
-	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/.+$`, [split(roots(body)[0], ":")[1], account(body), region]), v)
+	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/.+$`, [partition(body), account(body), region]), v)
 }
 
 # 書く key が実行ごとに決まる Bucket は、接頭辞の pattern で限る（ADR-0301 決定11）。受けるのは鍵の生成を許す文の
@@ -501,7 +573,7 @@ own_object_prefix(v, op, s, body) if {
 	grants(s, "kms:generatedatakey")
 	is_string(v)
 	some region in s3_regions(s)
-	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)*\*$`, [split(roots(body)[0], ":")[1], account(body), region]), v)
+	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)*\*$`, [partition(body), account(body), region]), v)
 }
 
 # S3 の複製の role は、複製元の object を復号だけで読み、複製先へ暗号化して書く。複製元の key も実行ごとに決まるので、
@@ -512,7 +584,7 @@ own_object_prefix(v, op, s, body) if {
 	replication_reader(s, body)
 	is_string(v)
 	some region in s3_regions(s)
-	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)*\*$`, [split(roots(body)[0], ":")[1], account(body), region]), v)
+	regex.match(sprintf(`^arn:%s:s3:::[a-z0-9][a-z0-9.-]*-%s-%s-an/([^/*?${}]+/)*\*$`, [partition(body), account(body), region]), v)
 }
 
 replication_reader(s, body) if {
@@ -566,13 +638,13 @@ deny contains msg if {
 	msg := sprintf("[PLAN-KMS-08] %s: %s がアカウントへの委任に %s を置いています（暗号操作・grant・wildcard は名指した相手にだけ許す）", [r.document.path, r.document.address, act])
 }
 
-delegated_too_much(s) := {a |
+delegated_too_much(s) := ({a |
 	some a in lib.lower_all(s.Action)
 	a in lib.crypto_actions
 } | {a |
 	some a in lib.lower_all(s.Action)
 	regex.match(`[*?]`, a)
-} | {"NotAction" | s.NotAction}
+}) | {"NotAction" | s.NotAction}
 
 # DescribeKey の文か、kms:RequestAlias を条件に持ってアカウントの root を名指す文。
 describer_attempt(s) if describe_only(s)
@@ -614,6 +686,6 @@ deny contains msg if {
 
 foreign_root(a, body, acct) if {
 	parts := split(a, ":")
-	parts[1] == split(roots(body)[0], ":")[1]
+	parts[1] == partition(body)
 	parts[4] != acct
 }

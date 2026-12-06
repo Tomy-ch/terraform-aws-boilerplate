@@ -29,12 +29,35 @@ bucket_policy(write, writer) := rc("aws_s3_bucket_policy", "module.organization_
 	"Condition": {"ArnNotEquals": {"aws:PrincipalArn": writer}},
 }]})})
 
-key_policy(write) := rc("aws_kms_key_policy", "module.organization_baseline.module.ec2_report.module.kms.aws_kms_key_policy.this", {"policy": json.marshal({"Statement": [{
-	"Effect": "Allow", "Principal": {"AWS": [role_arn]}, "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Resource": "*",
-	"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}, "StringLike": {"kms:EncryptionContext:aws:s3:arn": write}},
-}]})})
+break_glass_arn := "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
 
-all_good := [trust(good_trust), role_policy(sprintf("%s/*", [bucket_arn])), bucket_policy(sprintf("%s/*", [bucket_arn]), role_arn), key_policy([sprintf("%s/*", [bucket_arn])])]
+apply_identity_arn := "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+
+plan_arn := "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
+
+break_glass_role := rc("aws_iam_role", "module.organization_baseline.module.break_glass.aws_iam_role.this", {"name": "tabp-break-glass", "path": "/break-glass/"})
+
+# internal/ec2-report/tests/encryption.tftest.hcl の期待値と同じ形の4つの文。管理の Action は一部だけを置く。
+key_admin(principals) := {"Sid": "ApplyIdentityKeyAdministration", "Effect": "Allow", "Principal": {"AWS": principals}, "Action": ["kms:DescribeKey", "kms:PutKeyPolicy"], "Resource": "*"}
+
+key_deleter(principals) := {"Sid": "BreakGlassKeyAdministration", "Effect": "Allow", "Principal": {"AWS": principals}, "Action": ["kms:DescribeKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"], "Resource": "*"}
+
+key_read(principals) := {"Sid": "PlanRoleRead", "Effect": "Allow", "Principal": {"AWS": principals}, "Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"], "Resource": "*"}
+
+key_crypto(principals, write) := {
+	"Sid": "ReportRoleViaS3", "Effect": "Allow", "Principal": {"AWS": principals}, "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Resource": "*",
+	"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}, "StringLike": {"kms:EncryptionContext:aws:s3:arn": write}},
+}
+
+key_policy_of(statements) := rc("aws_kms_key_policy", "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this", {"policy": json.marshal({"Statement": statements})})
+
+good_key_statements(write) := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+
+key_policy(write) := key_policy_of(good_key_statements(write))
+
+all_good := [trust(good_trust), role_policy(sprintf("%s/*", [bucket_arn])), bucket_policy(sprintf("%s/*", [bucket_arn]), role_arn), key_policy([sprintf("%s/*", [bucket_arn])]), break_glass_role]
+
+with_key_statements(statements) := array.concat(array.slice(all_good, 0, 3), [key_policy_of(statements), break_glass_role])
 
 messages(rcs) := msgs if {
 	msgs := gate.deny with input as fixture.plan(rcs)
@@ -69,21 +92,88 @@ test_violation_second_trust_statement if {
 }
 
 test_violation_role_writes_outside_bucket_policy_writer if {
-	rcs := [all_good[0], role_policy("arn:aws:s3:::other/*"), all_good[2], all_good[3]]
+	rcs := [all_good[0], role_policy("arn:aws:s3:::other/*"), all_good[2], all_good[3], break_glass_role]
 	fixture.has("[PLAN-EC2R-03] ", messages(rcs))
 }
 
 test_violation_key_policy_prefix_differs if {
-	rcs := [all_good[0], all_good[1], all_good[2], key_policy([sprintf("%s/x/*", [bucket_arn])])]
+	rcs := [all_good[0], all_good[1], all_good[2], key_policy([sprintf("%s/x/*", [bucket_arn])]), break_glass_role]
 	fixture.has("[PLAN-EC2R-03] ", messages(rcs))
 }
 
 test_violation_bucket_policy_writer_is_not_the_role if {
-	rcs := [all_good[0], all_good[1], bucket_policy(sprintf("%s/*", [bucket_arn]), "arn:aws:iam::111111111111:role/other"), all_good[3]]
+	rcs := [all_good[0], all_good[1], bucket_policy(sprintf("%s/*", [bucket_arn]), "arn:aws:iam::111111111111:role/other"), all_good[3], break_glass_role]
 	fixture.has("[PLAN-EC2R-03] ", messages(rcs))
 }
 
 test_violation_role_policy_absent if {
-	rcs := [all_good[0], all_good[2], all_good[3]]
+	rcs := [all_good[0], all_good[2], all_good[3], break_glass_role]
 	fixture.has("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.role_policy の ", messages(rcs))
+}
+
+write := [sprintf("%s/*", [bucket_arn])]
+
+test_violation_key_deleter_is_not_break_glass if {
+	s := [key_admin([apply_identity_arn]), key_deleter(["arn:aws:iam::111111111111:role/other"]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_apply_identity_can_delete_key if {
+	s := [key_deleter([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_deleter_second_role if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn, apply_identity_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_admin_second_role if {
+	s := [key_admin([apply_identity_arn, "arn:aws:iam::111111111111:role/other"]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_admin_is_report_role if {
+	s := [key_admin([role_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_admin_absent if {
+	s := [key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_reader_is_admin if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([apply_identity_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_reader_is_break_glass if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([break_glass_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_reader_two_roles if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn, "arn:aws:iam::111111111111:role/other"]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_read_absent if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_crypto([role_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_crypto_to_other_role if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn, plan_arn], write)]
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_key_extra_statement if {
+	extra := {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111111111111:root"}, "Action": "kms:DescribeKey", "Resource": "*"}
+	s := array.concat(good_key_statements(write), [extra])
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+}
+
+test_violation_break_glass_role_absent if {
+	fixture.has("[PLAN-EC2R-04] p.json: ", messages(array.slice(all_good, 0, 4)))
 }

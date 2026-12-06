@@ -555,9 +555,9 @@ ec2_bucket := "module.organization_baseline.module.ec2_report.aws_s3_bucket.this
 
 ec2_bucket_policy := "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this"
 
-ec2_key := "module.organization_baseline.module.ec2_report.module.kms.aws_kms_key.this"
+ec2_key := "module.organization_baseline.module.ec2_report.aws_kms_key.this"
 
-ec2_key_policy := "module.organization_baseline.module.ec2_report.module.kms.aws_kms_key_policy.this"
+ec2_key_policy := "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this"
 
 created_rc(type, address, after, unknown_attrs) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {a: true | some a in unknown_attrs}}}
 

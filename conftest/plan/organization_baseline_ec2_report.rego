@@ -105,3 +105,60 @@ deny contains msg if {
 	not consistent
 	msg := sprintf("[PLAN-EC2R-03] %s: report の role の s3:PutObject の Resource %v・Bucket Policy が書き手（%v）の外を拒む Resource %v・Key Policy が role に S3 経由で許す object %v が、同じ空でない集合ではありません", [path_of("role_policy"), role_writes, bucket_writers, bucket_writes, key_writes])
 }
+
+# Key Policy はアカウントの root を名指さず、鍵の削除を含む管理を break-glass の role に、鍵の削除を除く管理を別の1つの role に、
+# 読み取りをさらに別の1つの role に、暗号操作を report の role に名指す4つの文だけを持つ（決定3）。管理の文の Action の形と
+# root の不在は PLAN-KMS-02・04 が見る。
+break_glass_decl := object.get(object.get(object.get(data.policy_plan, "organization_baseline", {}), "break_glass", {}), "role", "")
+
+default break_glass_arn := ""
+
+break_glass_arn := sprintf("%s:role%s%s", [account_prefix, c.rc.change.after.path, c.rc.change.after.name]) if {
+	some c in lib.changes
+	c.rc.address == break_glass_decl
+}
+
+key_statements := lib.statements(body("key_policy", "policy"))
+
+key_principals(s) := {a | some a in lib.as_array(object.get(s, ["Principal", "AWS"], []))}
+
+key_actions(s) := {a | some a in lib.lower_all(object.get(s, "Action", []))}
+
+key_read_actions := {"kms:describekey", "kms:getkeypolicy", "kms:getkeyrotationstatus", "kms:listresourcetags"}
+
+admin_statements := [s | some s in key_statements; "kms:putkeypolicy" in key_actions(s)]
+
+deleting_admins := [s | some s in admin_statements; "kms:schedulekeydeletion" in key_actions(s)]
+
+other_admins := [s | some s in admin_statements; not "kms:schedulekeydeletion" in key_actions(s)]
+
+read_statements := [s | some s in key_statements; key_actions(s) == key_read_actions]
+
+crypto_statements := [s | some s in key_statements; "kms:generatedatakey" in key_actions(s)]
+
+good_key_policy if {
+	count(key_statements) == 4
+	every s in key_statements {
+		s.Effect == "Allow"
+		object.keys(s.Principal) == {"AWS"}
+	}
+	count(deleting_admins) == 1
+	count(other_admins) == 1
+	count(read_statements) == 1
+	count(crypto_statements) == 1
+	key_principals(deleting_admins[0]) == {break_glass_arn}
+	admins := key_principals(other_admins[0])
+	readers := key_principals(read_statements[0])
+	count(admins) == 1
+	count(readers) == 1
+	count((admins | readers) & {break_glass_arn, role_arn}) == 0
+	count(admins & readers) == 0
+	key_principals(crypto_statements[0]) == {role_arn}
+}
+
+deny contains msg if {
+	after("role")
+	after("key_policy")
+	not good_key_policy
+	msg := sprintf("[PLAN-EC2R-04] %s: %s が、kms:ScheduleKeyDeletion を含む管理を break-glass の role（%v）だけに、それを除く管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文だけではありません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
+}
