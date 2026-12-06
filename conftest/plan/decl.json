@@ -855,7 +855,8 @@
         "key": "module.organization_baseline.module.ec2_report.aws_kms_key.this",
         "key_policy": "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this",
         "role": "module.organization_baseline.module.ec2_report.aws_iam_role.this",
-        "role_policy": "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this"
+        "role_policy": "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this",
+        "key_administration_actions": ["kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription"]
       },
       "access": {
         "permission_sets": {

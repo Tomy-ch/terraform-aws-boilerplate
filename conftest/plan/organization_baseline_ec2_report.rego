@@ -21,9 +21,38 @@ body(key, attr) := json.unmarshal(after(key)[attr]) if {
 	json.is_valid(after(key)[attr])
 }
 
+declared_module := m if {
+	m := object.get(decl, "module", null)
+	is_string(m)
+	m != ""
+}
+
 module_in_input if {
 	some c in lib.changes
-	startswith(c.rc.address, object.get(decl, "module", "\u0000"))
+	startswith(c.rc.address, declared_module)
+}
+
+deny contains msg if {
+	not declared_module
+	msg := "[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.module が、空でない文字列ではありません"
+}
+
+# organization-baseline は report の構成物を identity_center の有無によらず作る。usecase が入力に在るのに宣言の module の下が
+# 無ければ、module の address が変わったとみなす（黙ると 02-04 が何も見ない）。
+deny contains msg if {
+	declared_module
+	not module_in_input
+	some c in lib.changes
+	startswith(c.rc.address, "module.organization_baseline.")
+	msg := sprintf("[PLAN-EC2R-00] %s: organization-baseline の resource が入力に在るのに、宣言の module（%s）の下の resource がありません。address が変わったなら宣言を直してください", [c.path, declared_module])
+}
+
+# 鍵の管理の Action（modules/kms の administration_actions と同じ集合。決定3）。
+admin_actions := {lower(a) | some a in object.get(decl, "key_administration_actions", [])}
+
+deny contains msg if {
+	not "kms:schedulekeydeletion" in admin_actions
+	msg := "[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions が、kms:ScheduleKeyDeletion を含む Action の名前の配列ではありません"
 }
 
 deny contains msg if {
@@ -106,7 +135,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-EC2R-03] %s: report の role の s3:PutObject の Resource %v・Bucket Policy が書き手（%v）の外を拒む Resource %v・Key Policy が role に S3 経由で許す object %v が、同じ空でない集合ではありません", [path_of("role_policy"), role_writes, bucket_writers, bucket_writes, key_writes])
 }
 
-# Key Policy はアカウントの root を名指さず、鍵の削除を含む管理を break-glass の role に、鍵の削除を除く管理を別の1つの role に、
+# Key Policy はアカウントの root を名指さず、鍵の削除を含む管理の Action のすべてを break-glass の role に、鍵の削除だけを除く管理を別の1つの role に、
 # 読み取りをさらに別の1つの role に、暗号操作を report の role に名指す4つの文だけを持つ（決定3）。管理の文の Action の形と
 # root の不在は PLAN-KMS-02・04 が見る。
 break_glass_decl := object.get(object.get(object.get(data.policy_plan, "organization_baseline", {}), "break_glass", {}), "role", "")
@@ -146,6 +175,8 @@ good_key_policy if {
 	count(other_admins) == 1
 	count(read_statements) == 1
 	count(crypto_statements) == 1
+	key_actions(deleting_admins[0]) == admin_actions
+	key_actions(other_admins[0]) == admin_actions - {"kms:schedulekeydeletion"}
 	key_principals(deleting_admins[0]) == {break_glass_arn}
 	admins := key_principals(other_admins[0])
 	readers := key_principals(read_statements[0])
@@ -160,5 +191,5 @@ deny contains msg if {
 	after("role")
 	after("key_policy")
 	not good_key_policy
-	msg := sprintf("[PLAN-EC2R-04] %s: %s が、kms:ScheduleKeyDeletion を含む管理を break-glass の role（%v）だけに、それを除く管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文だけではありません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
+	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文だけではありません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
 }
