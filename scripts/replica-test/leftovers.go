@@ -43,7 +43,7 @@ func newForms(d declaration, region string) forms {
 	return forms{
 		bucket: regexp.MustCompile(`^` + project + `-` + env + `-(?:tfstate|tfplan|tfapply)-[0-9]{12}-` + regexp.QuoteMeta(region) + `-an$`),
 		role:   regexp.MustCompile(`^` + project + `-` + env + `-ci-(?:` + strings.Join(roles, "|") + `)$`),
-		alias:  regexp.MustCompile(`^alias/` + project + `-` + env + `-tfstate$`),
+		alias:  regexp.MustCompile(`^alias/` + project + `-` + env + `-(?:tfstate|tfoutput)$`),
 	}
 }
 
@@ -87,7 +87,7 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 //
 //   - Bucket と role: 名前が複製の形に当たれば消してよい。当たらない接頭辞の資源は消さない
 //   - 鍵: usecase の tag を持ち run の tag が複製の形の鍵のうち、宣言の状態（削除待ち）でないものは、削除の予約をしてよい。
-//     削除待ちのうち run ごとの2本目と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）
+//     削除待ちのうち run ごとに宣言の `kms-key` の本数を超えた分と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）
 //   - alias: 名前が複製の形で、参照先が上の鍵のどれかのものだけを消してよい
 func classify(d declaration, inv inventory, targets map[string]string, region string, now time.Time) leftover.Set {
 	f := newForms(d, region)
@@ -129,7 +129,7 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 			undeletable["kms-key"]++
 		default:
 			pending[k.run]++
-			if pending[k.run] > 1 {
+			if pending[k.run] > d.Present["kms-key"] {
 				undeletable["kms-key"]++
 			}
 		}

@@ -343,7 +343,7 @@ form_regex := {
 	"object": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-%s-an/\*$`, [partition, cfg.env, account, region]),
 	"role": sprintf(`^arn:%s:iam::%s:role/itsb\*-%s-ci-\*$`, [partition, account, cfg.env]),
 	"key": sprintf(`^arn:%s:kms:%s:%s:key/\*$`, [partition, region, account]),
-	"alias": sprintf(`^arn:%s:kms:%s:%s:alias/itsb\*-%s-tfstate$`, [partition, region, account, cfg.env]),
+	"alias": sprintf(`^arn:%s:kms:%s:%s:alias/itsb\*-%s-(tfstate|tfoutput)$`, [partition, region, account, cfg.env]),
 	"parameter": sprintf(`^arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids$`, [partition, region, management, project]),
 	"any": `^\*$`,
 } if forms_known

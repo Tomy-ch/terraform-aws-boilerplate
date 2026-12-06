@@ -56,6 +56,8 @@ func Test_newForms(t *testing.T) {
 
 	assert.False(t, f.role.MatchString(pastRun+"-sandbox-ops-x"))
 	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate"))
+	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfoutput"))
+	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfplan"))
 	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate-x"))
 }
 
@@ -110,13 +112,15 @@ func Test_classify(t *testing.T) {
 				{id: otherKey, run: pastRun, state: "Enabled"},
 				{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
 				{id: pastKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
+				{id: "66666666-6666-4666-8666-666666666666", run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
 				{id: residentKey, run: pastRun, state: "PendingDeletion", deletion: now},
 				{id: awsKey, run: "", state: "Enabled"},
 			},
 		}
 		targets := map[string]string{
-			"alias/" + pastRun + "-sandbox-tfstate": otherKey,
-			"alias/" + thisRun + "-sandbox-tfstate": "99999999-9999-4999-8999-999999999999",
+			"alias/" + pastRun + "-sandbox-tfstate":  otherKey,
+			"alias/" + pastRun + "-sandbox-tfoutput": otherKey,
+			"alias/" + thisRun + "-sandbox-tfstate":  "99999999-9999-4999-8999-999999999999",
 		}
 
 		got := classify(d, inv, targets, region, now)
@@ -125,7 +129,7 @@ func Test_classify(t *testing.T) {
 			Region:      region,
 			Buckets:     []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"},
 			Roles:       []string{pastRun + "-sandbox-ci-plan"},
-			Aliases:     []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}},
+			Aliases:     []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfoutput", Target: otherKey}, {Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}},
 			Keys:        []string{otherKey},
 			Undeletable: map[string]int{"s3-bucket": 1, "iam-role": 1, "kms-key": 3, "kms-alias": 1},
 		}, got)
@@ -155,6 +159,18 @@ func Test_classify(t *testing.T) {
 		got := classify(d, inventory{}, map[string]string{}, region, now.In(time.FixedZone("JST", 9*60*60)))
 		assert.Equal(t, time.UTC, got.GeneratedAt.Location())
 		assert.True(t, got.GeneratedAt.Equal(now))
+	})
+
+	t.Run("run ごとの削除待ちの境界: 宣言の kms-key の本数（2）までは消さない余剰に数えず、3本目から数える", func(t *testing.T) {
+		t.Parallel()
+
+		pending := func(id string) replicaKey {
+			return replicaKey{id: id, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)}
+		}
+		two := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey)}}, map[string]string{}, region, now)
+		assert.Empty(t, two.Undeletable)
+		three := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey), pending(otherKey)}}, map[string]string{}, region, now)
+		assert.Equal(t, map[string]int{"kms-key": 1}, three.Undeletable)
 	})
 
 	t.Run("予定日の境界: now ちょうどは過ぎたと数え、1秒後は削除待ちの1本", func(t *testing.T) {
