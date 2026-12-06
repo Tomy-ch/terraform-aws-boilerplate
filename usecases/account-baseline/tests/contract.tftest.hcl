@@ -60,7 +60,9 @@ run "sandbox_has_no_config" {
   command = plan
 
   variables {
-    env = "sandbox"
+    env                           = "sandbox"
+    config_delivery               = null
+    config_history_retention_days = null
   }
 
   assert {
@@ -77,6 +79,30 @@ run "sandbox_has_no_config" {
     condition     = module.account_controls.password_policy_count == 1
     error_message = "sandbox に IAM の password policy を置いていません。"
   }
+
+  assert {
+    condition     = output.account_alias == "tabp-sandbox-123456789012"
+    error_message = "sandbox の account alias が <project>-sandbox-<アカウントの ID> になっていません（account-baseline/ADR-0104）。"
+  }
+}
+
+run "alias_only_in_sandbox" {
+  command = plan
+
+  assert {
+    condition     = output.account_alias == null
+    error_message = "sandbox の外に account alias を置いています（account-baseline/ADR-0104）。"
+  }
+}
+
+run "config_delivery_required_outside_sandbox" {
+  command = plan
+
+  variables {
+    config_delivery = null
+  }
+
+  expect_failures = [data.aws_partition.current]
 }
 
 run "management_account_has_no_password_policy" {

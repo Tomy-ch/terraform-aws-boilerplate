@@ -15,3 +15,8 @@ variable "manage_password_policy" {
   type        = bool
   nullable    = false
 }
+
+variable "account_alias" {
+  description = "このアカウントの account alias。null なら置かない。"
+  type        = string
+}

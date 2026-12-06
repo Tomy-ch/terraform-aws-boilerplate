@@ -18,15 +18,17 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | --- | --- | --- |
 | `project` | `string`（英小文字で始まり、英小文字と数字だけ、234文字以内） | 名前の先頭に置くプロジェクトの token |
 | `env` | `admin` / `security` / `log-archive` / `sandbox` / `dev` / `stg` / `prd` | 置くアカウントの env の token。`sandbox` では AWS Config を置かず、`admin` では IAM の password policy を置かない |
-| `config_delivery` | `object({ bucket_name = string, kms_key_arn = string })` | Config の配信先。log-archive の `audit-evidence` の `config_bucket_name`（Config の受けの Bucket）と `kms_key_arn`。鍵は単一リージョンの鍵の ARN だけを受け、alias と multi-Region key（`mrk-`）を受けない。`sandbox` では使わない |
-| `config_history_retention_days` | `number`（30 以上 2557 以下の整数） | Config の構成の履歴を保持する日数。`sandbox` では使わない |
+| `config_delivery` | `object({ bucket_name = string, kms_key_arn = string })` | Config の配信先。log-archive の `audit-evidence` の `config_bucket_name`（Config の受けの Bucket）と `kms_key_arn`。鍵は単一リージョンの鍵の ARN だけを受け、alias と multi-Region key（`mrk-`）を受けない。`sandbox` では `null` を渡し、`sandbox` の外では `null` を受けない |
+| `config_history_retention_days` | `number`（30 以上 2557 以下の整数） | Config の構成の履歴を保持する日数。`sandbox` では `null` を渡し、`sandbox` の外では `null` を受けない |
 | `security_contact` | `object({ name, title, email_address, phone_number })`（すべて `string`、`sensitive`） | セキュリティの代替の連絡先。長さと形は PutAlternateContact の API の制約に合わせる。`name` は1文字以上64文字以内、`title` は1文字以上50文字以内、`email_address` は254文字以内のメールアドレス、`phone_number` は `+` と数字で始まる国際形式で25文字以内 |
 
-すべての入力は既定値を持たない。リージョン、Config の記録の範囲と頻度、各設定の値は入力にしない。
+すべての入力は既定値を持たない。`sandbox` の外で `config_delivery` か `config_history_retention_days` が `null` なら、plan で落ちる。リージョン、Config の記録の範囲と頻度、各設定の値は入力にしない。
 
-名前: Access Analyzer の analyzer は `<project>-<env>-external`、Config の recorder と delivery channel は `<project>-<env>` である。
+名前: Access Analyzer の analyzer は `<project>-<env>-external`、Config の recorder と delivery channel は `<project>-<env>`、sandbox の account alias は `<project>-sandbox-<アカウントの ID>` である。account alias は63文字までなので、sandbox では `project` が42文字を超えると plan で落ちる（[account-baseline/ADR-0104](docs/adr/0104-account-alias-in-sandbox.md)）。
 
-出力は無い。
+| 出力 | 意味 |
+| --- | --- |
+| `account_alias` | このアカウントの account alias。`sandbox` だけで値を持ち、ほかの env では `null` |
 
 - ログの所在: 無い。Config の配信物は `audit-evidence` の Config の受けの Bucket が受け、保管庫へ複製する（audit-evidence/ADR-0106）。設定の変更の記録は組織の trail が持つ
 - 基盤系アラームの通知先 Topic ARN: 受けない。通知に値する metric を出す resource を持たない（`docs/v1.0-plan/scope.md` 第7節）
@@ -45,6 +47,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | SSM document の公開共有 | リージョン | `Disable` | SSM.7 | - |
 | SSM Automation のログの出力先 | リージョン | `CloudWatch` | SSM.6 | - |
 | EMR の block public access | リージョン | 有効。公開を許す port は 22 だけ | EMR.2 | - |
+| account alias | アカウント | `<project>-sandbox-<アカウントの ID>`。掃除の道具（aws-nuke）が対象のアカウントを alias で確かめるため（[account-baseline/ADR-0104](docs/adr/0104-account-alias-in-sandbox.md)） | - | `sandbox` の外のすべて |
 
 service-linked role は、Config のものだけを持つ（[account-baseline/ADR-0103](docs/adr/0103-service-linked-roles-by-arn-reference.md)）。
 
@@ -92,7 +95,7 @@ unsupported:
 
 - `audit-evidence`: `config_bucket_name` と `kms_key_arn` を `config_delivery` に受ける。`audit-evidence` の `writers.config_source_accounts` に、`sandbox` の外の各アカウントの ID が要る
 - `deployment-identity`: 各アカウントの apply の role が、このユースケースの resource を作る権限を持つ。管理は `<project>-<env>-ci-apply-workload-2`、読み取りは `<project>-<env>-ci-apply-workload-read`（plan の role にも付く）に置く。env の root がこのユースケースへ渡す値（代替の連絡先の parameter と Config の配信先の鍵）の読み取りは `<project>-<env>-ci-apply-workload-read-2`（plan の role にも付く）に置く。リージョンごとの Action は、repository-wide/ADR-0209 の集合（`modules/default-regions`）の外を `aws:RequestedRegion` の Deny で拒む。アカウントに1つの設定（S3 の Public Access Block・代替の連絡先・password policy）と service-linked role は、リージョンで限らない。password policy の更新は、`DenyGovernanceChange` が管理アカウントでだけ拒む（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定5・13・17）
-- 呼ぶ env の root: 各アカウントの workload root（`env/<env>/`）。配線済みは管理アカウントの `env/admin/` と、security・log-archive の `env/security/`・`env/log-archive/` で、dev・stg・prd の root は #330 が置く。sandbox の workload root（`env/sandbox/`）は在るが、account-baseline を呼ばない。log-archive の外の root は Config の配信先を、log-archive のアカウントの ID と audit-evidence の固定の名前から組み、鍵の ARN を alias の ARN から `kms:DescribeKey` で引く。log-archive の root は、同じ root の `audit-evidence` の出力 `config_bucket_name` と `kms_key_arn` を渡す。出力は Bucket Policy と Key Policy の後に決まるので、配信元を広げる更新が delivery channel の作成より先に走る。代替の連絡先は、人が置く parameter `/<project>/account-baseline/security-contact` から読む（[`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md)）
+- 呼ぶ env の root: 各アカウントの workload root（`env/<env>/`）。配線済みは管理アカウントの `env/admin/` と、security・log-archive・sandbox の `env/security/`・`env/log-archive/`・`env/sandbox/` で、dev・stg・prd の root は #330 が置く。sandbox の root は `config_delivery` と `config_history_retention_days` に `null` を渡す。log-archive の外の root は Config の配信先を、log-archive のアカウントの ID と audit-evidence の固定の名前から組み、鍵の ARN を alias の ARN から `kms:DescribeKey` で引く。log-archive の root は、同じ root の `audit-evidence` の出力 `config_bucket_name` と `kms_key_arn` を渡す。出力は Bucket Policy と Key Policy の後に決まるので、配信元を広げる更新が delivery channel の作成より先に走る。代替の連絡先は、人が置く parameter `/<project>/account-baseline/security-contact` から読む（[`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md)）
 - リージョンの集合: `modules/default-regions`（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md)）
 - 全リージョンの egress の宣言: `.github/egress.toml` の class `aws-baseline`（`region_set` の `default-regions` の各 region）。account-baseline を呼ぶ root の job に付ける
 - 判断 Issue: #86（sandbox の Config を常駐させない）、#98（常駐層の完了条件）、#472（Chatbot の SLR の持ち主）
@@ -108,7 +111,7 @@ unsupported:
 | Policy | `PLAN-ACB-00`-`06`（宣言の形とキーの集合、見る型の変更の存在、単一の型が層の宣言の `singletons` に持ち主 `account-baseline` として在ること、リージョンごとの型と、Config の型を1つでも持つ instance の Config の型と、SSM の2つの設定のそれぞれが宣言のリージョンに過不足なく在ること、設定の値・recorder の `role_arn`・status、グローバルな記録が1つのリージョン、PAB の4項目、password policy の値が `organization-baseline` の break-glass と一致すること）。01-04 の形の検査は account-baseline の reference の plan にだけ掛ける | `make tf-policy`（reference の root の mock の plan） |
 | Policy（削除の保護） | `PLAN-STATE-*`（`stateful_protection.protected_types` の13型。PAB・代替の連絡先・password policy・EBS の既定の暗号化・analyzer・SSM のサービス設定・EMR の block public access・VPC Block Public Access・SLR・recorder・delivery channel・recorder の status・retention の削除と置換）。reference の plan は作成しか持たないので、ここでは効かない。型が宣言から外れることは `conftest/plan/stateful_protection_test.rego` が落とす | CI の実 plan（`plan.stateful_protection`）。account-baseline を呼ぶ root（`env/admin/`・`env/security/`・`env/log-archive/`）の plan にだけ効く |
 | Static | 層の規則（アカウントかリージョンに1つの型を、ほかのユースケース・env・一般 module が宣言しないこと（`LY401`）を含む）、型の分類 | `make layer-check`、`make infra-code-gate` |
-| Integration（sandbox） | 拒まれるべき操作が拒まれること、drift 0、`internal/config-recorder` の作成と破棄 | 未実施。sandbox の workload root（`env/sandbox/`）が account-baseline を呼んだ後に行う |
+| Integration（sandbox） | 拒まれるべき操作が拒まれること、drift 0、`internal/config-recorder` の作成と破棄 | 未実施。sandbox の workload root（`env/sandbox/`）の最初の apply の後に行う |
 
 KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `internal/account-controls/main.tf` と `internal/config-recorder/main.tf` で抑止する。KICS はファイルごとに analyzer の宣言を求める。理由と撤回の条件は各ファイルの先頭が持つ。
 

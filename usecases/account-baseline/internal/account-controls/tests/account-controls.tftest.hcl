@@ -8,6 +8,7 @@ variables {
     phone_number  = "+81 3 0000 0000"
   }
   manage_password_policy = true
+  account_alias          = null
 }
 
 run "member_account" {
@@ -61,5 +62,50 @@ run "management_account" {
   assert {
     condition     = length(aws_iam_account_password_policy.this) == 0
     error_message = "manage_password_policy = false で password policy を置いています。"
+  }
+}
+
+run "alias_when_given" {
+  command = plan
+
+  variables {
+    account_alias = "tabp-sandbox-123456789012"
+  }
+
+  assert {
+    condition     = aws_iam_account_alias.this[0].account_alias == "tabp-sandbox-123456789012"
+    error_message = "account_alias を account alias に置いていません。"
+  }
+}
+
+run "no_alias_when_null" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_account_alias.this) == 0
+    error_message = "account_alias が null なのに account alias を置いています。"
+  }
+}
+
+run "alias_too_long" {
+  command = plan
+
+  variables {
+    account_alias = "${join("", [for i in range(43) : "a"])}-sandbox-123456789012"
+  }
+
+  expect_failures = [aws_iam_account_alias.this[0]]
+}
+
+run "alias_at_the_limit" {
+  command = plan
+
+  variables {
+    account_alias = "${join("", [for i in range(42) : "a"])}-sandbox-123456789012"
+  }
+
+  assert {
+    condition     = length(aws_iam_account_alias.this[0].account_alias) == 63
+    error_message = "63文字の account alias を受けていません。"
   }
 }
