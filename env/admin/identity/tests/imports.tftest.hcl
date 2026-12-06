@@ -93,6 +93,12 @@ run "admin_state_bucket_name" {
     condition     = output.plan_output_bucket_name == "tabp-admin-tfplan-123456789012-ap-northeast-1-an"
     error_message = "output plan_output_bucket_name が管理アカウントの plan の出力の Bucket の名前を返していません。"
   }
+
+  # 人が report の profile の role_arn に写す output（docs/setup/organization-baseline.md 3.15）。
+  assert {
+    condition     = output.ec2_report_role_arn == "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+    error_message = "output ec2_report_role_arn が report を始める role の ARN を返していません。"
+  }
 }
 
 run "admin_state_key_alias_name" {
@@ -122,7 +128,7 @@ run "admin_identity_center" {
   command = plan
 
   assert {
-    condition     = module.organization_baseline.identity_center_instance_arn == "arn:aws:sso:::instance/ssoins-0000000000000000"
+    condition     = local.identity_center_enabled && module.organization_baseline.identity_center_instance_arn == "arn:aws:sso:::instance/ssoins-0000000000000000"
     error_message = "管理アカウントの identity root が、Identity Center の permission set と割当を組んでいません。"
   }
 
@@ -207,6 +213,12 @@ run "without_identity_center" {
       bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
       member_break_glass_role      = { name = "tabp-break-glass", path = "/break-glass/" }
       identity_center_instance_arn = null
+      ec2_report = {
+        bucket_name    = "tabp-ec2-report-123456789012-ap-northeast-1-an"
+        bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+        role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+        key_alias_name = "alias/tabp-ec2-report"
+      }
     }
   }
 

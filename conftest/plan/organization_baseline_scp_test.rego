@@ -93,7 +93,8 @@ baseline_actions := [
 	"config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration",
 	"config:StopConfigurationRecorder", "ec2:CreateVpcBlockPublicAccessExclusion", "ec2:DisableEbsEncryptionByDefault",
 	"ec2:ModifyVpcBlockPublicAccessExclusion", "ec2:ModifyVpcBlockPublicAccessOptions",
-	"elasticmapreduce:PutBlockPublicAccessConfiguration", "s3:PutAccountPublicAccessBlock",
+	"elasticmapreduce:PutBlockPublicAccessConfiguration", "iam:CreateAccountAlias", "iam:DeleteAccountAlias",
+	"s3:PutAccountPublicAccessBlock",
 	"ssm:ResetServiceSetting", "ssm:UpdateServiceSetting",
 ]
 

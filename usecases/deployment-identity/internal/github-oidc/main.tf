@@ -133,7 +133,7 @@ resource "aws_iam_policy" "governance_read" {
   name = local.governance_read_policy_name
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.governance_read_statements, local.delegated_admin_read_statements, local.account_ids_read_statements)
+    Statement = concat(local.governance_read_statements, local.delegated_admin_read_statements, local.account_ids_read_statements, local.ec2_report_read_statements)
   })
 }
 
@@ -160,6 +160,19 @@ resource "aws_iam_policy" "governance_3" {
   policy = jsonencode({
     Version   = "2012-10-17"
     Statement = concat(local.identity_center_manage_statements, local.identity_center_read_statements)
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
+# EC2 の account status report の Bucket と role の作成と設定（deployment-identity/ADR-0201 決定3・7）。
+resource "aws_iam_policy" "governance_4" {
+  count = local.ec2_report ? 1 : 0
+
+  name = local.governance_4_policy_name
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.ec2_report_manage_statements
   })
 
   depends_on = [aws_iam_role_policy.apply_identity]
@@ -316,6 +329,13 @@ resource "aws_iam_role_policy_attachment" "governance_3" {
   policy_arn = aws_iam_policy.governance_3[0].arn
 }
 
+resource "aws_iam_role_policy_attachment" "governance_4" {
+  count = local.ec2_report ? 1 : 0
+
+  role       = aws_iam_role.apply_identity.name
+  policy_arn = aws_iam_policy.governance_4[0].arn
+}
+
 resource "aws_iam_role_policy_attachment" "members" {
   count = local.management ? 1 : 0
 
@@ -413,6 +433,7 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.governance_2,
     aws_iam_role_policy_attachment.governance_read,
     aws_iam_role_policy_attachment.governance_3,
+    aws_iam_role_policy_attachment.governance_4,
     aws_iam_role_policy_attachment.members,
     aws_iam_role_policy_attachment.workload,
     aws_iam_role_policy_attachment.workload_read,
