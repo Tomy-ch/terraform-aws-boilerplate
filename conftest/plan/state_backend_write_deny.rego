@@ -815,6 +815,7 @@ deny contains msg if {
 
 # 出力の鍵の ARN を IAM の policy に持つ role（deployment-identity/ADR-0201 決定3・5）。plan は決まらない理由を持たないので、
 # 出力の鍵を作る plan で見ないのは、この role の、plan で決まらない文書だけにする。決まって JSON として読めない文書は落とす。
+# 同じ role の集合を scripts/bootstrap-check/plansim.go の planDocuments が持つ。
 output_key_roles := {"plan_role", "apply_identity_role", "apply_role"}
 
 output_key_unknown(i, name, d) if {

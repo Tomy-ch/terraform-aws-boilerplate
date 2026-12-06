@@ -615,6 +615,7 @@ test_violation_output_key_creating_unknown_output_policies_not_opened if {
 	every c in [
 		{"actions": ["create"], "decl": null, "now": creating_today},
 		{"actions": ["create"], "decl": creating_decl, "now": time.parse_ns("2006-01-02", "2027-01-01")},
+		{"actions": ["create"], "decl": {"reason": "a", "expires": "2027-03-11"}, "now": creating_today},
 		{"actions": ["no-op"], "decl": creating_decl, "now": creating_today},
 		{"actions": ["delete", "create"], "decl": creating_decl, "now": creating_today},
 	] {

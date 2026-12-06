@@ -1357,6 +1357,7 @@ test_violation_output_key_creating_expired if {
 test_violation_output_key_creating_too_far if {
 	far := creating_decl({"reason": "a", "expires": "2027-03-11"})
 	fixture.has("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 2027-03-11 が、今日から 90 日より先です", msgs_of(output_key_creating_input, far))
+	unknown_count(msgs_of(output_key_creating_input, far)) == 3
 	near := creating_decl({"reason": "a", "expires": "2027-03-10"})
 	count(msgs_of(output_key_creating_input, near)) == 0
 }

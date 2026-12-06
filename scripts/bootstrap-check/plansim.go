@@ -206,7 +206,7 @@ func outputKeyCreating(decl []byte, changes []planChange, now time.Time) (bool, 
 		return false, xerrors.Wrapf(errPlanPermDecl, "output_key_creating の期限 %s が過ぎている", expires)
 	}
 
-	if end.After(now.AddDate(0, 0, outputKeyCreatingMaxDays+1)) {
+	if end.After(now.Add(time.Duration(outputKeyCreatingMaxDays+1) * 24 * time.Hour)) {
 		return false, xerrors.Wrapf(errPlanPermDecl, "output_key_creating の期限 %s が、今日から %d 日より先", expires, outputKeyCreatingMaxDays)
 	}
 
@@ -284,7 +284,8 @@ type rolePolicies struct {
 
 // planDocuments は、CI の role ごとの文書。outputKey が真なら、出力の鍵の ARN を policy に持つ plan・apply・apply-identity の
 // role（deployment-identity/ADR-0201 決定3・5）の、plan で決まらない文書を決められない理由にせず deferred に残す
-// （roleDocuments）。plan は決まらない理由を持たないので、ほかの role の決まらない文書は今までどおり決められない。
+// （roleDocuments）。plan は決まらない理由を持たないので、ほかの role の決まらない文書は今までどおり決められない。同じ role の
+// 集合を conftest/plan/state_backend_write_deny.rego の output_key_roles が持つ。
 func planDocuments(changes []planChange, n names, outputKey bool) map[string]rolePolicies {
 	out := map[string]rolePolicies{}
 	for _, role := range n.ciRoles() {
