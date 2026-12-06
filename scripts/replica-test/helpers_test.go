@@ -27,6 +27,7 @@ const (
 	roleARN      = "arn:aws:iam::111111111111:role/tabp-sandbox-ci-integration"
 	boundaryARN  = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-boundary"
 	ownKeyARN    = "arn:aws:kms:ap-northeast-1:111111111111:key/" + ownKey
+	outputKeyARN = "arn:aws:kms:ap-northeast-1:111111111111:key/" + outputKey
 	stateBucket  = thisRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"
 	planBucket   = thisRun + "-sandbox-tfplan-111111111111-ap-northeast-1-an"
 	applyBucket  = thisRun + "-sandbox-tfapply-111111111111-ap-northeast-1-an"
@@ -39,13 +40,14 @@ const (
 	pastKey     = "33333333-3333-4333-8333-333333333333"
 	residentKey = "44444444-4444-4444-8444-444444444444"
 	awsKey      = "55555555-5555-4555-8555-555555555555"
+	outputKey   = "66666666-6666-4666-8666-666666666666"
 	region      = "ap-northeast-1"
 )
 
 var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 
 const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase",
-"present":{"s3-bucket":3,"kms-key":1,"kms-alias":1},
+"present":{"s3-bucket":3,"kms-key":2,"kms-alias":2},
 "residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`
 
 func testDecl(t *testing.T) declaration {
@@ -355,7 +357,7 @@ func listKeys(t *testing.T, ids ...string) result {
 	return names(t, "Keys", "KeyId", ids...)
 }
 
-// destroyed は、destroy の直後の宣言どおりの応答: 接頭辞の資源は無く、この run の鍵が30日後に消える削除待ちで、
+// destroyed は、destroy の直後の宣言どおりの応答: 接頭辞の資源は無く、この run の2本の鍵が30日後に消える削除待ちで、
 // 過去の run の鍵が1本、常駐の鍵と AWS 管理の鍵が在る。
 func destroyed(t *testing.T) map[string]result {
 	t.Helper()
@@ -364,10 +366,11 @@ func destroyed(t *testing.T) map[string]result {
 		"s3api list-buckets": names(t, "Buckets", "Name", "tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"),
 		"kms list-aliases":   names(t, "Aliases", "AliasName", "alias/tabp-sandbox-tfstate", "alias/aws/s3"),
 		"iam list-roles":     names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply"),
-		"kms list-keys":      listKeys(t, ownKey, pastKey, residentKey, awsKey),
+		"kms list-keys":      listKeys(t, ownKey, outputKey, pastKey, residentKey, awsKey),
 	}
 
 	key(t, r, ownKey, "CUSTOMER", "PendingDeletion", now.Add(30*24*time.Hour), replicaTags(thisRun))
+	key(t, r, outputKey, "CUSTOMER", "PendingDeletion", now.Add(30*24*time.Hour), replicaTags(thisRun))
 	key(t, r, pastKey, "CUSTOMER", "PendingDeletion", now.Add(29*24*time.Hour), replicaTags(pastRun))
 	key(t, r, residentKey, "CUSTOMER", "Enabled", time.Time{}, map[string]string{"tabp:bootstrap": "true"})
 	key(t, r, awsKey, "AWS", "Enabled", time.Time{}, nil)
@@ -386,7 +389,7 @@ func assertPublic(t *testing.T, out string) {
 		}
 	}
 
-	for _, s := range []string{"111111111111", ownKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "alias/", "arn:", "tabp-", "/work", "/repo"} {
+	for _, s := range []string{"111111111111", ownKey, outputKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"} {
 		assert.NotContains(t, out, s)
 	}
 }
@@ -395,6 +398,7 @@ func testRecord() record {
 	return record{
 		Project: thisRun, Region: region, StateBucket: stateBucket, PlanOutputBucket: planBucket, ApplyOutputBucket: applyBucket,
 		StateKeyARN: ownKeyARN, StateKeyID: ownKey, StateKeyAlias: "alias/" + thisRun + "-sandbox-tfstate",
+		OutputKeyARN: outputKeyARN, OutputKeyID: outputKey, OutputKeyAlias: "alias/" + thisRun + "-sandbox-tfoutput",
 		EmptyRoleNames: []string{thisRun + "-sandbox-ci-apply-identity", thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-unlock", thisRun + "-sandbox-ci-unlock-identity"},
 	}
 }
@@ -408,7 +412,8 @@ func outputsJSON(t *testing.T) string {
 	return toJSON(t, map[string]any{
 		"region": v(rec.Region), "state_bucket_name": v(rec.StateBucket), "plan_output_bucket_name": v(rec.PlanOutputBucket),
 		"apply_output_bucket_name": v(rec.ApplyOutputBucket), "state_key_arn": v(rec.StateKeyARN), "state_key_id": v(rec.StateKeyID),
-		"state_key_alias_name": v(rec.StateKeyAlias),
+		"state_key_alias_name": v(rec.StateKeyAlias), "output_key_arn": v(rec.OutputKeyARN), "output_key_id": v(rec.OutputKeyID),
+		"output_key_alias_name": v(rec.OutputKeyAlias),
 		"empty_role_names": v(map[string]string{
 			"plan": thisRun + "-sandbox-ci-plan", "apply_identity": thisRun + "-sandbox-ci-apply-identity",
 			"unlock_identity": thisRun + "-sandbox-ci-unlock-identity", "unlock": thisRun + "-sandbox-ci-unlock",

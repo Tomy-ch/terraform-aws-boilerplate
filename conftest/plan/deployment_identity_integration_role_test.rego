@@ -25,7 +25,7 @@ list_buckets := {"Sid": "ListAllMyBuckets", "Effect": "Allow", "Action": "s3:Lis
 
 key_allow := {"Sid": "ManageReplicaKeys", "Effect": "Allow", "Action": ["kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"], "Resource": "arn:aws:kms:ap-northeast-1:111111111111:key/*"}
 
-alias_allow := {"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]}
+alias_allow := {"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfoutput", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]}
 
 create_role := {"Sid": "CreateReplicaRoles", "Effect": "Allow", "Action": "iam:CreateRole", "Resource": "arn:aws:iam::111111111111:role/itsb*-sandbox-ci-*", "Condition": {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}}
 
