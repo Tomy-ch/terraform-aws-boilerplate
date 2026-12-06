@@ -751,7 +751,7 @@ func Test_planPermissionGroups(t *testing.T) {
 		}
 	})
 
-	t.Run("governance-4 が plan で付いていれば、その行を評価せず、ok の注記を1件置く", func(t *testing.T) {
+	t.Run("governance-4 が plan で付いていれば、その行を評価せず、作成を対称暗号の鍵に限る行と ok の注記を置く", func(t *testing.T) {
 		t.Parallel()
 
 		p := map[string]rolePolicies{}
@@ -765,11 +765,24 @@ func Test_planPermissionGroups(t *testing.T) {
 
 		g := keyPropertyGroup(t, planPermissionGroups(n, p, true, testKeyARN, "", testInstance))
 
-		require.Len(t, g.items, 1)
-		assert.Nil(t, g.items[0].row)
-		assert.Equal(t, strings.TrimSpace(keyPropertyAttached), g.items[0].check.desc)
+		require.Len(t, g.items, keyPropertyGated+1)
 
-		v, err := g.items[0].check.eval(nil)
+		var descs []string
+
+		for _, it := range g.items[:keyPropertyGated] {
+			require.NotNil(t, it.row, it.check.desc)
+			assert.Equal(t, p[n.applyIdentity].docs, it.row.docs, it.check.desc)
+
+			descs = append(descs, it.row.desc())
+		}
+
+		assert.Equal(t, expand(permKeyPropertyGatedDescs, ""), descs)
+
+		note := g.items[keyPropertyGated]
+		assert.Nil(t, note.row)
+		assert.Equal(t, strings.TrimSpace(keyPropertyAttached), note.check.desc)
+
+		v, err := note.check.eval(nil)
 		require.NoError(t, err)
 		assert.True(t, v.ok)
 	})
@@ -901,7 +914,7 @@ func Test_planPermissionGroups(t *testing.T) {
 			"apply-identity: plan で managed policy を決められないので、統制の policy とメンバーの role の policy が付いているかを決められない",
 			"この区分の前提の managed policy の付き方を決められない（上の区分の NG。条件つきの " + strconv.Itoa(delegatedGated) + " 行を確かめない）",
 			"apply-identity: plan で managed policy を決められないので、IAM Identity Center の policy が付いているかを決められない",
-			"この区分の前提の managed policy の付き方を決められない（上の区分の NG。条件つきの " + strconv.Itoa(keyPropertyRows) + " 行を確かめない）",
+			"この区分の前提の managed policy の付き方を決められない（上の区分の NG。条件つきの " + strconv.Itoa(keyPropertyGated+keyPropertyRows) + " 行を確かめない）",
 		}, fixed)
 	})
 
@@ -1304,6 +1317,70 @@ func Test_checkPlanPermissions(t *testing.T) {
 		assert.Contains(t, lines(out), "# S3 と IAM: ok "+strconv.Itoa(len(permS3Descs)-1)+" 件、NG 1 件")
 		assert.Contains(t, lines(out), "NG  plan: iam:SimulateCustomPolicy が allowed（違う判定: iam:SimulateCustomPolicy=implicitDeny）")
 		assert.Equal(t, "# 結果: "+strconv.Itoa(planPermTotal)+" 件のうち NG 1 件", lines(out)[len(lines(out))-1])
+	})
+
+	// governance-4 を apply-identity に付ける plan。withAllow なら governance-4 の文書が対称暗号の鍵の作成を許す文を持つ。
+	governance4Changes := func(withAllow bool) []map[string]any {
+		name := "tabp-admin-ci-apply-identity-governance-4"
+		arn := "arn:aws:iam::" + testAccount + ":policy/" + name
+
+		doc := testDoc(name)
+		if withAllow {
+			doc = `{"Version":"2012-10-17","Statement":[{"Sid":"CreateEc2ReportKey","Effect":"Allow","Action":"kms:CreateKey","Resource":"*",` +
+				`"Condition":{"StringEquals":{"kms:KeySpec":"SYMMETRIC_DEFAULT","kms:KeyUsage":"ENCRYPT_DECRYPT"}}}]}`
+		}
+
+		arns := []string{}
+		for _, a := range []string{"governance", "governance-2", "manage", "members", "governance-3", "governance-4"} {
+			arns = append(arns, "arn:aws:iam::"+testAccount+":policy/tabp-admin-ci-apply-identity-"+a)
+		}
+
+		changes := withChange(identityPlanChanges(), `aws_iam_role_policy_attachments_exclusive.this["apply_identity"]`,
+			setAfter(jsonOf(map[string]any{"role_name": "tabp-admin-ci-apply-identity", "policy_arns": arns}), `{}`))
+
+		return append(changes, planRC("aws_iam_policy.governance_4[0]", typeManagedPolicy, `["no-op"]`, jsonOf(map[string]any{"name": name, "path": "/", "arn": arn, "policy": doc}), `{}`))
+	}
+	// createKeyByDoc は、対称暗号の鍵の作成の行に、文書がその作成を許す文を持たなければ implicitDeny を返す simulate。
+	createKeyByDoc := func(r simRow) string {
+		if !slices.Equal(r.actions, []string{"kms:CreateKey"}) || !slices.Contains(r.context, ctxEntry("kms:KeySpec", "SYMMETRIC_DEFAULT", "string")) || r.want != allowed {
+			return ""
+		}
+
+		for _, doc := range r.docs {
+			if strings.Contains(doc, `"Sid":"CreateEc2ReportKey"`) {
+				return ""
+			}
+		}
+
+		return implicitDeny
+	}
+	keyPropertySummary := "# 鍵の性質の条件で限った作成と設定（deployment-identity/ADR-0201 決定3・4）: ok "
+	governance4Total := planPermTotal - keyPropertyRows + keyPropertyGated + 1
+
+	t.Run("governance-4 が plan で付き、その文書が対称暗号の鍵の作成を許せば、作成を限る2行と注記が ok", func(t *testing.T) {
+		t.Parallel()
+
+		_, d := setup(t, governance4Changes(true), createKeyByDoc)
+
+		var out bytes.Buffer
+
+		require.NoError(t, checkPlanPermissions(opts, &out, d))
+		assert.Contains(t, lines(out), keyPropertySummary+strconv.Itoa(keyPropertyGated+1)+" 件、NG 0 件")
+		assert.Equal(t, "# 結果: "+strconv.Itoa(governance4Total)+" 件のうち NG 0 件", lines(out)[len(lines(out))-1])
+	})
+
+	t.Run("governance-4 が plan で付いても、apply-identity の文書が対称暗号の鍵の作成を許さなければ、その行を NG にして errMismatch", func(t *testing.T) {
+		t.Parallel()
+
+		_, d := setup(t, governance4Changes(false), createKeyByDoc)
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, checkPlanPermissions(opts, &out, d), errMismatch)
+		// 非対称の署名の鍵の行と注記は ok のまま。
+		assert.Contains(t, lines(out), keyPropertySummary+strconv.Itoa(keyPropertyGated)+" 件、NG 1 件")
+		assert.Contains(t, lines(out), "NG  apply-identity: kms:CreateKey が allowed（違う判定: kms:CreateKey=implicitDeny）")
+		assert.Equal(t, "# 結果: "+strconv.Itoa(governance4Total)+" 件のうち NG 1 件", lines(out)[len(lines(out))-1])
 	})
 
 	t.Run("simulate の失敗の理由はエラーコードと ARN を伏せた本文で、stderr の ARN を出さない", func(t *testing.T) {

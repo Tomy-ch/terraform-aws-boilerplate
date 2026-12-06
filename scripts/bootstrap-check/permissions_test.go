@@ -62,6 +62,11 @@ var (
 		"apply $sk: 21 件が explicitDeny",
 		"apply-identity * [kms:BypassPolicyLockoutSafetyCheck=true]: 2 件が explicitDeny",
 	}
+	// governance-4 が付いている構成でだけ評価する行（deployment-identity/ADR-0201 決定3・4）。
+	permKeyPropertyGatedDescs = []string{
+		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が allowed",
+		"apply-identity * [kms:KeySpec=RSA_2048; kms:KeyUsage=SIGN_VERIFY; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
+	}
 	// governance-4 が付いていない構成でだけ評価する行（deployment-identity/ADR-0201 決定3・4）。
 	permKeyPropertyDescs = []string{
 		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
@@ -346,7 +351,8 @@ const (
 	identityCenterGated = 21
 	// governance-4 が付いていないときだけ評価する行の数と、付き方を決められないときの注記。
 	keyPropertyRows      = 2
-	keyPropertyAttached  = "  account status report の policy が付いているので、鍵の性質の条件で限った作成と設定を許さないことは確かめない（統制の区分の条件つきの行が許すことを見る）"
+	keyPropertyGated     = 2
+	keyPropertyAttached  = "  account status report の policy が付いているので、鍵の性質の条件で限った作成とほかの鍵の設定を許さないことは確かめない（report の鍵の設定は統制の区分の条件つきの行が見る）"
 	keyPropertyUnknown   = "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない"
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 39
@@ -707,6 +713,9 @@ var permRowActions = []string{
 	"s3:GetObject s3:DeleteObject",
 	"s3:GetObject s3:PutObject s3:DeleteObject",
 	"kms:Decrypt",
+	// 鍵の性質の条件で限った作成と設定（governance-4 が付いている構成）
+	"kms:CreateKey ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
+	"kms:CreateKey ; kms:KeySpec = RSA_2048 (string) ; kms:KeyUsage = SIGN_VERIFY (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 	// 鍵の性質の条件で限った作成と設定（governance-4 が付いていない構成）
 	"kms:CreateKey ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
@@ -844,12 +853,30 @@ func permFake(t *testing.T, identity, apply awsResult) *fakeAWS {
 
 	n := testNames("")
 
+	// 鍵の性質の条件の区分は、条件つきの行と absentRows が同じ引数の行を逆の判定で持つ。governance-4 が付いていれば
+	// 条件つきの行の判定を、付いていなければ absentRows の判定を返す。
+	rows := allRows(n, testKeyARN)
+	if strings.Contains(string(identity.stdout), "-governance-4") {
+		rows = append(rows, keyPropertyGatedRows(n)...)
+	}
+
 	return &fakeAWS{t: t, responses: map[string]awsResult{
 		jsonKey("kms", "describe-key", "--key-id", testAlias): okResult(describeKeyBody),
 		listInstancesKey:    okResult(listInstancesBody),
 		attachedIdentityKey: identity,
 		attachedApplyKey:    apply,
-	}, handler: orElse(tableHandler(n, allRows(n, testKeyARN)), roleDocsHandler)}
+	}, handler: orElse(tableHandler(n, rows), roleDocsHandler)}
+}
+
+// keyPropertyGatedRows は、鍵の性質の条件の区分の、governance-4 が付いているときだけ評価する行。
+func keyPropertyGatedRows(n names) []simRow {
+	for _, s := range permissionSections(n, testKeyARN, "", testInstance) {
+		if s.gate == gateEc2Report {
+			return s.gated
+		}
+	}
+
+	return nil
 }
 
 func docsUnreadable(role, reason string) string {
@@ -1582,7 +1609,7 @@ func Test_permissionSections(t *testing.T) {
 
 		rows := allRows(n, testKeyARN)
 
-		require.Len(t, rows, permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)
+		require.Len(t, rows, permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+keyPropertyGated)
 
 		for _, r := range rows {
 			assert.NotEmpty(t, r.actions, r.desc())
@@ -1617,7 +1644,7 @@ func Test_permissionSections(t *testing.T) {
 		for _, l := range [][]string{
 			permS3Descs, permKeyDescs, permGovernanceDescs, permGovernanceGatedDescs, permDelegatedDescs, permDelegatedGatedDescs,
 			permIdentityCenterDescs, permIdentityCenterGatedDescs, permSLRDescs, permWorkloadDescs, permWorkloadGatedDescs,
-			permBudgetsDescs, permBudgetsGatedDescs, permUnlockIdentityDescs, permUnlockDescs, permKeyPropertyDescs,
+			permBudgetsDescs, permBudgetsGatedDescs, permUnlockIdentityDescs, permUnlockDescs, permKeyPropertyGatedDescs, permKeyPropertyDescs,
 		} {
 			descs = append(descs, expand(l, "")...)
 		}
@@ -1674,9 +1701,8 @@ func Test_permissionSections(t *testing.T) {
 				continue
 			}
 
-			// 付いていないときだけ評価する区分は、付いていないときの行と、付いているときの注記を持つ。
+			// 付いていないときの行を持つ区分は、付いているときの注記を持つ。
 			if len(s.absentRows) > 0 {
-				assert.Empty(t, s.gated, s.heading)
 				assert.NotEmpty(t, s.attachedNote, s.heading)
 				assert.True(t, s.reportGate || s.unknownNote != "", s.heading)
 
@@ -1961,16 +1987,51 @@ func Test_permissionsSteps(t *testing.T) {
 		})
 	}
 
-	t.Run("account status report の policy が付いていれば、鍵の性質の条件で限った作成と設定を許さない行を確かめず、注記を出す", func(t *testing.T) {
+	t.Run("account status report の policy が付いていれば、鍵の性質の条件で限った作成と設定を許さない行を確かめず、作成を対称暗号の鍵に限る行と注記を出す", func(t *testing.T) {
 		t.Parallel()
 
 		f := permFake(t, okResult(governance4Attached), okResult(workloadAttached))
 		lines, err := run(t, f)
 
 		require.NoError(t, err)
-		assert.Equal(t, append(permExpected(nil, nil, nil, nil, nil, keyPropertyAttached),
-			"# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 0 件"), lines)
+		assert.Equal(t, append(permExpected(nil, nil, nil, nil, nil, append(expand(permKeyPropertyGatedDescs, "ok  "), keyPropertyAttached)...),
+			"# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+keyPropertyGated+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 0 件"), lines)
 	})
+
+	for name, tc := range map[string]struct {
+		wrong, right int
+		decision     string
+	}{
+		"account status report の policy が付いていて、apply-identity が対称暗号の鍵の作成を許されていなければ、その行を NG": {0, 1, implicitDeny},
+		"account status report の policy が付いていて、apply-identity が非対称の署名の鍵の作成を許されていれば、その行を NG": {1, 0, allowed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			n := testNames("")
+			rows := keyPropertyGatedRows(n)
+			require.Len(t, rows, keyPropertyGated)
+
+			wrong := rows[tc.wrong]
+			require.NotEqual(t, tc.decision, wrong.want)
+
+			f := permFake(t, okResult(governance4Attached), okResult(workloadAttached))
+			f.handler = orElse(func(args []string) (awsResult, bool) {
+				if strings.Join(args[:len(args)-4], " ") != strings.Join(wrong.args(n), " ") {
+					return awsResult{}, false
+				}
+
+				return simResult(simActions(args), tc.decision), true
+			}, f.handler)
+
+			lines, err := run(t, f)
+
+			require.ErrorIs(t, err, errMismatch)
+			assert.Contains(t, lines, "NG  "+wrong.desc()+"（違う判定: kms:CreateKey="+tc.decision+"）")
+			assert.Contains(t, lines, "ok  "+rows[tc.right].desc())
+			assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+keyPropertyGated+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 1 件", lines[len(lines)-1])
+		})
+	}
 
 	t.Run("apply-identity に Identity Center の読み取りの policy が付いていれば、名前を添えて NG とし、インスタンスを読まない", func(t *testing.T) {
 		t.Parallel()
@@ -2128,8 +2189,14 @@ func Test_permissionsSteps(t *testing.T) {
 
 		var ctxRows, planCtxRows int
 
+		// governance-4 の付いていない構成なので、鍵の性質の条件の区分の条件つきの行は評価しない。
+		notRun := map[string]bool{}
+		for _, r := range keyPropertyGatedRows(n) {
+			notRun[r.desc()] = true
+		}
+
 		for _, r := range allRows(n, testKeyARN) {
-			if len(r.context) == 0 {
+			if len(r.context) == 0 || notRun[r.desc()] {
 				continue
 			}
 

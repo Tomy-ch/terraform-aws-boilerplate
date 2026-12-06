@@ -974,17 +974,21 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(implicitDeny, unlock, sk, "kms:Decrypt"),
 		}},
 		// 管理アカウントの apply-identity の role は、account status report の policy（governance-4）で鍵の性質の条件に合う
-		// 鍵の作成と設定を持つ（統制の区分の条件つきの行）。その policy の無い構成でだけ、それらを許さないことを見る。
+		// 鍵の作成と設定を持つ。付いていれば作成が対称暗号の鍵でだけ通ることを、無い構成ではそれらを許さないことを見る。
 		{
 			heading: "# 鍵の性質の条件で限った作成と設定（deployment-identity/ADR-0201 決定3・4）",
 			gate:    gateEc2Report,
+			gated: []simRow{
+				simCtx(allowed, ai, "*", bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
+				simCtx(implicitDeny, ai, "*", bypassOffCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
+			},
 			absentRows: []simRow{
 				simCtx(implicitDeny, ai, "*", bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
 				// 鍵の性質の条件を満たすほかの鍵でも、読み取り・alias・rotation・Key Policy の設定を許さない。
 				simCtx(implicitDeny, ai, other, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
 			},
 			absentOK:     true,
-			attachedNote: "  account status report の policy が付いているので、鍵の性質の条件で限った作成と設定を許さないことは確かめない（統制の区分の条件つきの行が許すことを見る）",
+			attachedNote: "  account status report の policy が付いているので、鍵の性質の条件で限った作成とほかの鍵の設定を許さないことは確かめない（report の鍵の設定は統制の区分の条件つきの行が見る）",
 			unknownNote:  "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない",
 		},
 	}
