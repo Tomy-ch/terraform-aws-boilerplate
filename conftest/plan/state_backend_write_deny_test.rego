@@ -1421,3 +1421,56 @@ test_violation_output_key_creating_does_not_open_unlock_roles if {
 		fixture.has(sprintf("[PLAN-SBW-10] deployment-identity.json: %s の IAM の policy %s が plan で決まらないか", [{"module.d.aws_iam_role_policy.this[\"unlock_identity\"]": "unlock_role", "module.d.aws_iam_role_policy.this[\"unlock\"]": "workload_unlock_role"}[addr], addr]), msgs)
 	}
 }
+
+# --- 出力の鍵の Key Policy（state-backend/ADR-0201 決定9・10） ---
+
+output_policy_address := "module.s.module.output_kms.aws_kms_key_policy.this"
+
+# state の鍵は state と lock file だけを、出力の鍵は出力の2つの Bucket の object を許す。
+split_state_statements := [admin, read_write(a, workload_keys), read_write(ai, identity_keys), plan_read, read_lock, read_workload_lock]
+
+output_reader := {"Sid": "PermissionSetsViaS3Read0", "Effect": "Allow", "Principal": {"AWS": "*"}, "Action": "kms:Decrypt", "Resource": "*", "Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}}
+
+split_output_statements := [admin, read_write(a, [sprintf("%s/*", [ab])]), read_write(ai, [sprintf("%s/apply/*", [pb])]), plan_write, output_reader]
+
+split_decl := with_state_backend({"output_key_policy": output_policy_address})
+
+split_input(state_statements, output_statements) := json.patch(input_with(valid_statements, state_statements), [{"op": "add", "path": "/1/contents/resource_changes/-", "value": fixture.doc("aws_kms_key_policy", output_policy_address, "policy", {"Statement": output_statements})}])
+
+sbw06_10(msgs) := {m | some m in msgs; regex.match(`^\[PLAN-SBW-(06|10)\]`, m)}
+
+test_pass_state_and_output_key_policies_split if {
+	count(messages_for(split_input(split_state_statements, split_output_statements), split_decl)) == 0
+}
+
+# 出力の鍵の Key Policy が入力に無ければ、出力の Bucket の object の暗号操作は IAM と一致しない。
+test_violation_output_objects_without_output_key_policy if {
+	msgs := messages_for(input_with(valid_statements, split_state_statements), split_decl)
+	every role in ["plan_role", "apply_identity_role", "apply_role"] {
+		some m in msgs
+		startswith(m, sprintf("[PLAN-SBW-10] %s の role", [role]))
+	}
+}
+
+test_violation_output_key_extra_role if {
+	msgs := messages_for(split_input(split_state_statements, array.concat(split_output_statements, [read_write(u, [sprintf("%s/apply/*", [pb])])])), split_decl)
+	fixture.has("[PLAN-SBW-06] 出力の鍵の暗号操作を許す role", msgs)
+}
+
+test_violation_output_key_missing_writer if {
+	msgs := messages_for(split_input(split_state_statements, [s | some s in split_output_statements; s != read_write(a, [sprintf("%s/*", [ab])])]), split_decl)
+	fixture.has("[PLAN-SBW-06] 出力の鍵の暗号操作を許す role", msgs)
+	fixture.has("[PLAN-SBW-10] apply_role の role", msgs)
+}
+
+test_violation_output_key_non_role_principal if {
+	service := json.patch(plan_write, [{"op": "replace", "path": "/Principal", "value": {"Service": "s3.amazonaws.com"}}])
+	msgs := messages_for(split_input(split_state_statements, array.concat(split_output_statements, [service])), split_decl)
+	fixture.has(sprintf("[PLAN-SBW-06] state-backend.json: %s が AWS の role でない principal", [output_policy_address]), msgs)
+}
+
+# 出力の鍵の読み手の文（Principal "*"）は、書き手の role の集合に数えない。
+test_pass_output_key_reader_not_a_writer if {
+	count(sbw06_10(messages_for(split_input(split_state_statements, split_output_statements), split_decl))) == 0
+	fixture.has("[PLAN-SBW-06] 出力の鍵の暗号操作を許す role", messages_for(split_input(split_state_statements, [s | some s in split_output_statements; s != plan_write]), split_decl))
+}
