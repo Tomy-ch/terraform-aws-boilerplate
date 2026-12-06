@@ -23,8 +23,8 @@ const (
 // こと、消さない余剰が無いこと、照合が余剰とした鍵（作業ディレクトリの leftovers.json の keys）がどれも削除待ちで予定日が
 // 宣言の窓の内側にあることを確かめます。消してよい余剰が残るか、照合の鍵が削除待ちでない間は、postcheckInterval をおいて
 // postcheckAttempts 回まで読み直し、最後の回の行だけを出す。照合の作業ファイルを leftover.Read で読めないか、region が
-// 違えば、aws を起動せずに errPrecondition にする。読み直しの後に、照合の鍵を参照する alias を1回だけ読む（checkKeyAliases。
-// alias の残りは待っても消えないので読み直さない）。aws は読み取りだけを起動する。
+// 違えば、aws を起動せずに errPrecondition にする。読み直しの後に、削除待ちと確かめた照合の鍵を参照する alias を1回だけ
+// 読む（checkKeyAliases）。aws は読み取りだけを起動する。
 func (j *job) postcheck() error {
 	pre, _, err := leftover.Read(j.d.readFile, j.o.work, j.d.now())
 	if err != nil {
@@ -44,7 +44,7 @@ func (j *job) postcheck() error {
 		var buf bytes.Buffer
 
 		r := &report{out: &buf}
-		settled := checkPostcheck(r, j.decl, pre, inv, inv.targets, j.o.region, j.d.now())
+		settled, pending := checkPostcheck(r, j.decl, pre, inv, inv.targets, j.o.region, j.d.now())
 
 		if settled || attempt == postcheckAttempts {
 			j.r.note(fmt.Sprintf("削除の後の列挙を %d 回読んだ（上限 %d 回）", attempt, postcheckAttempts))
@@ -55,7 +55,7 @@ func (j *job) postcheck() error {
 
 			j.r.ng = j.r.ng || r.ng
 
-			return j.checkKeyAliases(pre.Keys)
+			return j.checkKeyAliases(pending)
 		}
 
 		j.d.sleep(postcheckInterval)
@@ -64,8 +64,8 @@ func (j *job) postcheck() error {
 
 // checkPostcheck は、削除の後の列挙を照合の分類にかけ、消してよい余剰と消さない余剰が種類ごとに0件であることと、照合の
 // 余剰 pre の鍵がどれも削除待ちで予定日が宣言の窓の内側にあることを確かめた行を出します。消してよい余剰が0件で、pre の
-// 鍵がどれも削除待ちなら true を返す（読み直しても変わらない）。
-func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, targets map[string]string, region string, now time.Time) bool {
+// 鍵がどれも削除待ちなら true を返す（読み直しても変わらない）。あわせて、pre の鍵のうち削除待ちと確かめたものを返す。
+func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, targets map[string]string, region string, now time.Time) (bool, []string) {
 	set, _ := classify(d, inv, targets, region, now)
 
 	counts := map[string]int{"s3-bucket": len(set.Buckets), "iam-role": len(set.Roles), "kms-alias": len(set.Aliases), "kms-key": len(set.Keys)}
@@ -85,9 +85,13 @@ func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, t
 
 	settled := set.Count() == 0
 	bad := 0
+	pending := []string{}
 
 	for _, id := range pre.Keys {
 		i := slices.IndexFunc(inv.keys, func(k replicaKey) bool { return k.id == id })
+		if i >= 0 && inv.keys[i].state == d.ResidueKey.State {
+			pending = append(pending, id)
+		}
 
 		switch {
 		case i < 0:
@@ -109,12 +113,11 @@ func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, t
 		r.ok("照合が余剰とした鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(pre.Keys))...)
 	}
 
-	return settled
+	return settled, pending
 }
 
-// checkKeyAliases は、照合の余剰の鍵（予約されて削除待ちのはずのもの）ごとに kms list-aliases --key-id を読み、その鍵を
-// 参照する alias が1つでも在れば NG の行を出します。予約の前の確認（掃除の driver の keyHasNoAlias）と予約の要求の間に
-// 別の主体が alias を付けると、待機の満了でその alias も消えるので、所有者が待機の内に削除を取り消す。Aliases の欄が無いか
+// checkKeyAliases は、削除待ちと確かめた照合の鍵ごとに kms list-aliases --key-id を読み、その鍵を参照する alias が
+// 1つでも在れば NG の行を出します（所有者が待機の内に削除を取り消す）。Aliases の欄が無いか
 // null の応答と続きの頁（Truncated か NextMarker）は errResponse に、要求の失敗はそのまま返す。識別子と alias の名前は
 // 出さない。
 func (j *job) checkKeyAliases(keys []string) error {

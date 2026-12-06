@@ -114,6 +114,28 @@ func Test_job_postcheck(t *testing.T) {
 		assertPublic(t, out.String())
 	})
 
+	t.Run("予約されなかった（削除待ちでない）鍵は、alias を読まずに削除待ちでないことだけで NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := cleaned(t)
+		key(t, r, otherKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(pastRun))
+		r["kms list-aliases "+otherKey] = aliases(t, [2]string{"alias/other-team-key", otherKey})
+
+		h := newHarness(t, r)
+		withPre(t, h, preSet())
+		h.d.sleep = func(time.Duration) {}
+
+		var out bytes.Buffer
+		j := h.job(t, opts, &out)
+		require.NoError(t, j.postcheck())
+		assert.True(t, j.r.ng)
+		assert.Contains(t, out.String(), "照合が余剰とした鍵が、削除待ちになっていない")
+		assert.NotContains(t, out.String(), "予約した鍵を参照する alias が在る")
+		for _, c := range h.aws.calls {
+			assert.NotContains(t, c, "list-aliases --region "+region+" --key-id "+otherKey)
+		}
+	})
+
 	t.Run("照合の鍵がまだ削除待ちでなければ読み直し、2回目で削除待ちなら通る", func(t *testing.T) {
 		t.Parallel()
 
@@ -371,10 +393,25 @@ func Test_checkPostcheck(t *testing.T) {
 		var out bytes.Buffer
 
 		r := &report{out: &out}
-		settled := checkPostcheck(r, d, pre, inv, targets, region, now)
+		settled, _ := checkPostcheck(r, d, pre, inv, targets, region, now)
 
 		return out.String(), settled, r.ng
 	}
+
+	t.Run("削除待ちと確かめた鍵だけを返す（予約されなかった鍵と列挙に見えない鍵は外す）", func(t *testing.T) {
+		t.Parallel()
+
+		pre := leftover.Set{Keys: []string{ownKey, otherKey, pastKey}}
+		inv := inventory{keys: []replicaKey{
+			{id: ownKey, run: pastRun, state: "PendingDeletion", deletion: now.Add(30 * 24 * time.Hour)},
+			{id: otherKey, run: pastRun, state: "Enabled"},
+		}}
+
+		var out bytes.Buffer
+
+		_, got := checkPostcheck(&report{out: &out}, d, pre, inv, map[string]string{}, region, now)
+		assert.Equal(t, []string{ownKey}, got)
+	})
 
 	pending := func(id string, deletion time.Time) replicaKey {
 		return replicaKey{id: id, run: pastRun, state: "PendingDeletion", deletion: deletion}
