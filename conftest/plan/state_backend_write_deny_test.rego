@@ -1518,7 +1518,7 @@ test_violation_member_without_output_key_policy if {
 
 # IAM の wildcard の `?` も暗号操作を許すと読み、出力の鍵の暗号操作を許す role に数える。
 test_violation_output_key_question_mark_action if {
-	extra := json.patch(read_write(u, [sprintf("%s/apply/*", [pb])]), [{"op": "replace", "path": "/Action", "value": ["kms:Decryp?"]}])
+	extra := json.patch(read_write(u, [sprintf("%s/apply/*", [pb])]), [{"op": "replace", "path": "/Action", "value": ["kms:Decr?pt"]}])
 	msgs := messages_for(split_input(split_state_statements, array.concat(split_output_statements, [extra])), split_decl)
 	fixture.has("[PLAN-SBW-06] 出力の鍵の暗号操作を許す role", msgs)
 }
