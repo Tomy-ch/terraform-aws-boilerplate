@@ -1,0 +1,343 @@
+package main
+
+import (
+	"bytes"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func aliases(t *testing.T, pairs ...[2]string) result {
+	t.Helper()
+
+	items := []map[string]string{}
+	for _, p := range pairs {
+		items = append(items, map[string]string{"AliasName": p[0], "TargetKeyId": p[1]})
+	}
+
+	return result{out: toJSON(t, map[string]any{"Aliases": items})}
+}
+
+// stranded は、打ち切られた過去の run の複製が丸ごと残った応答: Bucket・role・alias と、削除待ちでない鍵。
+func stranded(t *testing.T) map[string]result {
+	t.Helper()
+
+	r := destroyed(t)
+	r["s3api list-buckets"] = names(t, "Buckets", "Name", "tabp-sandbox-tfstate-111111111111-ap-northeast-1-an", pastRun+"-sandbox-tfstate-111111111111-ap-northeast-1-an")
+	r["iam list-roles"] = names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply", pastRun+"-sandbox-ci-plan")
+	r["kms list-aliases"] = aliases(t, [2]string{"alias/tabp-sandbox-tfstate", residentKey}, [2]string{"alias/" + pastRun + "-sandbox-tfstate", otherKey}, [2]string{"alias/aws/s3", awsKey})
+	r["kms list-keys"] = listKeys(t, ownKey, pastKey, otherKey, residentKey, awsKey)
+	key(t, r, otherKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(pastRun))
+
+	return r
+}
+
+func Test_newForms(t *testing.T) {
+	t.Parallel()
+
+	f := newForms(testDecl(t), region)
+
+	assert.True(t, f.bucket.MatchString(pastRun+"-sandbox-tfapply-111111111111-ap-northeast-1-an"))
+	assert.False(t, f.bucket.MatchString(pastRun+"-sandbox-tfapply-111111111111-us-east-1-an"), "別の region の Bucket")
+	assert.False(t, f.bucket.MatchString(pastRun+"-dev-tfapply-111111111111-ap-northeast-1-an"), "sandbox の外の env")
+	assert.False(t, f.bucket.MatchString(pastRun+"-sandbox-other-111111111111-ap-northeast-1-an"))
+	assert.False(t, f.bucket.MatchString("itsb1234567890abc-sandbox-tfstate-111111111111-ap-northeast-1-an"), "project が16文字を超える")
+	for _, r := range []string{"plan", "apply-identity", "unlock-identity", "unlock"} {
+		assert.True(t, f.role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture の role: "+r)
+	}
+
+	for _, r := range []string{"audit", "integration", "cleanup", "plan-x", "unlock-", "apply"} {
+		assert.False(t, f.role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture が作らない role: "+r)
+	}
+
+	assert.False(t, f.role.MatchString(pastRun+"-sandbox-ops-x"))
+	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate"))
+	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfoutput"))
+	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfplan"))
+	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate-x"))
+}
+
+func Test_aliasTargets(t *testing.T) {
+	t.Parallel()
+
+	call := func(t *testing.T, r result) (map[string]string, error) {
+		t.Helper()
+
+		return aliasTargets(newFakeAWS(t, map[string]result{"kms list-aliases": r}).aws, testDecl(t), region)
+	}
+
+	t.Run("接頭辞の alias の参照先だけを返す", func(t *testing.T) {
+		t.Parallel()
+		got, err := call(t, aliases(t, [2]string{"alias/" + pastRun + "-sandbox-tfstate", otherKey}, [2]string{"alias/aws/s3", awsKey}, [2]string{"alias/itsbx", ""}))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"alias/" + pastRun + "-sandbox-tfstate": otherKey, "alias/itsbx": ""}, got)
+	})
+
+	for name, r := range map[string]result{
+		"空の一覧":            {out: `{"Aliases":[]}`},
+		"一覧の欄が無い":         {out: `{}`},
+		"JSON でない":        {out: `x`},
+		"AliasName が無い要素": {out: `{"Aliases":[{"TargetKeyId":"x"}]}`},
+	} {
+		t.Run(name+"なら、0件と読まずに errResponse", func(t *testing.T) {
+			t.Parallel()
+			_, err := call(t, r)
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
+
+	t.Run("aws の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+		_, err := call(t, result{err: errAWS})
+		require.ErrorIs(t, err, errAWS)
+	})
+}
+
+func Test_classify(t *testing.T) {
+	t.Parallel()
+
+	d := testDecl(t)
+
+	t.Run("複製の形の資源を消してよい余剰に、形に当たらないものと予約し直せない鍵を消さない余剰に分ける", func(t *testing.T) {
+		t.Parallel()
+
+		inv := inventory{
+			buckets: []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an", "itsb-hand-made"},
+			roles:   []string{pastRun + "-sandbox-ci-plan", "itsbx"},
+			keys: []replicaKey{
+				{id: otherKey, run: pastRun, state: "Enabled"},
+				{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
+				{id: pastKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
+				{id: "66666666-6666-4666-8666-666666666666", run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
+				{id: residentKey, run: pastRun, state: "PendingDeletion", deletion: now},
+				{id: awsKey, run: "", state: "Enabled"},
+			},
+		}
+		targets := map[string]string{
+			"alias/" + pastRun + "-sandbox-tfstate":  otherKey,
+			"alias/" + pastRun + "-sandbox-tfoutput": otherKey,
+			"alias/" + thisRun + "-sandbox-tfstate":  "99999999-9999-4999-8999-999999999999",
+		}
+
+		got := classify(d, inv, targets, region, now)
+		assert.Equal(t, leftover.Set{
+			GeneratedAt: now,
+			Region:      region,
+			Buckets:     []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"},
+			Roles:       []string{pastRun + "-sandbox-ci-plan"},
+			Aliases:     []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfoutput", Target: otherKey}, {Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}},
+			Keys:        []string{otherKey},
+			Undeletable: map[string]int{"s3-bucket": 1, "iam-role": 1, "kms-key": 3, "kms-alias": 1},
+		}, got)
+	})
+
+	t.Run("fixture が作らない後ろの role は、複製の形の接頭辞でも消さない余剰", func(t *testing.T) {
+		t.Parallel()
+
+		got := classify(d, inventory{roles: []string{pastRun + "-sandbox-ci-audit", pastRun + "-sandbox-ci-unlock"}}, map[string]string{}, region, now)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-unlock"}, got.Roles)
+		assert.Equal(t, map[string]int{"iam-role": 1}, got.Undeletable)
+	})
+
+	t.Run("余剰が無ければ、すべての欄が空で消さない余剰も無い", func(t *testing.T) {
+		t.Parallel()
+
+		got := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)}}}, map[string]string{}, region, now)
+		assert.Equal(t, 0, got.Count())
+		assert.Empty(t, got.Undeletable)
+		_, err := leftover.Marshal(got)
+		require.NoError(t, err)
+	})
+
+	t.Run("分けた時刻は now の UTC", func(t *testing.T) {
+		t.Parallel()
+
+		got := classify(d, inventory{}, map[string]string{}, region, now.In(time.FixedZone("JST", 9*60*60)))
+		assert.Equal(t, time.UTC, got.GeneratedAt.Location())
+		assert.True(t, got.GeneratedAt.Equal(now))
+	})
+
+	t.Run("run ごとの削除待ちの境界: 宣言の kms-key の本数（2）までは消さない余剰に数えず、3本目から数える", func(t *testing.T) {
+		t.Parallel()
+
+		pending := func(id string) replicaKey {
+			return replicaKey{id: id, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)}
+		}
+		two := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey)}}, map[string]string{}, region, now)
+		assert.Empty(t, two.Undeletable)
+		three := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey), pending(otherKey)}}, map[string]string{}, region, now)
+		assert.Equal(t, map[string]int{"kms-key": 1}, three.Undeletable)
+	})
+
+	t.Run("予定日の境界: now ちょうどは過ぎたと数え、1秒後は削除待ちの1本", func(t *testing.T) {
+		t.Parallel()
+
+		at := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now}}}, map[string]string{}, region, now)
+		assert.Equal(t, map[string]int{"kms-key": 1}, at.Undeletable)
+		after := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Second)}}}, map[string]string{}, region, now)
+		assert.Empty(t, after.Undeletable)
+	})
+}
+
+func Test_job_leftovers(t *testing.T) {
+	t.Parallel()
+
+	opts := options{mode: "leftovers", decl: "decl.json", region: region, work: work}
+
+	t.Run("打ち切られた run の複製を作業ファイルへ書き、公開の面には件数だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, stranded(t))
+		var out bytes.Buffer
+		err := h.job(t, opts, &out).leftovers()
+		require.NoError(t, err)
+		assertPublic(t, out.String())
+
+		raw := h.fs.files[filepath.Join(work, leftover.File)]
+		require.NotEmpty(t, raw)
+		set, perr := leftover.Parse(raw)
+		require.NoError(t, perr)
+		assert.Equal(t, []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, set.Buckets)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
+		assert.Equal(t, []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}}, set.Aliases)
+		assert.Equal(t, []string{otherKey}, set.Keys)
+		assert.Equal(t, now, set.GeneratedAt)
+		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftover.File)]))
+	})
+
+	t.Run("消さない余剰があれば NG にするが、消してよい余剰は作業ファイルへ書く", func(t *testing.T) {
+		t.Parallel()
+
+		r := stranded(t)
+		r["iam list-roles"] = names(t, "Roles", "RoleName", pastRun+"-sandbox-ci-plan", "itsb-hand-made")
+		h := newHarness(t, r)
+		var out bytes.Buffer
+		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errNG)
+		assert.Contains(t, out.String(), "❌ 余剰: 所有の根拠を確かめられないか")
+		assertPublic(t, out.String())
+		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
+		require.NoError(t, err)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
+		assert.Equal(t, map[string]int{"iam-role": 1}, set.Undeletable)
+	})
+
+	t.Run("余剰が無ければ空の作業ファイルを書き、通る", func(t *testing.T) {
+		t.Parallel()
+
+		r := destroyed(t)
+		r["kms list-aliases"] = aliases(t, [2]string{"alias/tabp-sandbox-tfstate", residentKey})
+		h := newHarness(t, r)
+		var out bytes.Buffer
+		require.NoError(t, h.job(t, opts, &out).leftovers())
+		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
+		require.NoError(t, err)
+		assert.Equal(t, 0, set.Count())
+		assert.Contains(t, out.String(), "✅ 消してよい余剰")
+	})
+
+	t.Run("列挙の失敗では作業ファイルを書かない", func(t *testing.T) {
+		t.Parallel()
+
+		r := stranded(t)
+		r["iam list-roles"] = result{err: errAWS}
+		h := newHarness(t, r)
+		var out bytes.Buffer
+		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errAWS)
+		assert.NotContains(t, h.fs.files, filepath.Join(work, leftover.File))
+	})
+
+	t.Run("作業ファイルを書けなければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, stranded(t))
+		h.fs.failWrite[filepath.Join(work, leftover.File)] = true
+		var out bytes.Buffer
+		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errPrecondition)
+	})
+
+	t.Run("宣言を読めずに落ちた起動は、前の作業ファイルを残さず結果を2にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[filepath.Join(work, leftover.File)] = []byte("{}")
+		h.fs.files[filepath.Join(work, resultsDir, leftover.Step)] = []byte("0\n")
+		delete(h.fs.files, "decl.json")
+
+		var out bytes.Buffer
+		code := execute([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, &out, h.d)
+		assert.Equal(t, 2, code)
+		assert.NotContains(t, h.fs.files, filepath.Join(work, leftover.File))
+		assert.Equal(t, "2\n", string(h.fs.files[filepath.Join(work, resultsDir, leftover.Step)]))
+	})
+
+	t.Run("前の作業ファイルを消せなければ、宣言も aws も読まずに2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[filepath.Join(work, leftover.File)] = []byte("{}")
+		h.fs.failRemove = true
+
+		var out bytes.Buffer
+		code := execute([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, &out, h.d)
+		assert.Equal(t, 2, code)
+		assert.Empty(t, h.aws.calls)
+	})
+
+	t.Run("入口は -run を要らず、結果を results/leftovers に置く", func(t *testing.T) {
+		t.Parallel()
+
+		o, err := parseArgs([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, func(string) string { return "" })
+		require.NoError(t, err)
+		assert.Equal(t, leftover.Step, o.step())
+		_, err = parseArgs([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work, "-run", thisRun}, func(string) string { return "" })
+		require.ErrorIs(t, err, errUsage)
+	})
+}
+
+func Test_resetLeftovers(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(work, leftover.File)
+	result := filepath.Join(work, resultsDir, leftover.Step)
+
+	t.Run("前の作業ファイルを消し、結果を2で置き直す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[file] = []byte("{}")
+		h.fs.files[result] = []byte("0\n")
+		require.NoError(t, resetLeftovers(h.d, work))
+		assert.NotContains(t, h.fs.files, file)
+		assert.Equal(t, "2\n", string(h.fs.files[result]))
+	})
+
+	t.Run("作業ファイルが無くても結果を2で置く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		require.NoError(t, resetLeftovers(h.d, work))
+		assert.Equal(t, "2\n", string(h.fs.files[result]))
+	})
+
+	t.Run("消せなければ errPrecondition で、結果を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[file] = []byte("{}")
+		h.fs.failRemove = true
+		require.ErrorIs(t, resetLeftovers(h.d, work), errPrecondition)
+		assert.NotContains(t, h.fs.files, result)
+	})
+
+	t.Run("結果を書けなければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.failWrite[result] = true
+		require.ErrorIs(t, resetLeftovers(h.d, work), errPrecondition)
+	})
+}

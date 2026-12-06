@@ -231,7 +231,7 @@ func Test_checkIdentityEnvironments(t *testing.T) {
 		t.Parallel()
 		require.NoError(t, checkIdentityEnvironments([]string{"admin", "sandbox"},
 			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock",
-				"sandbox-plan", "sandbox-apply", "sandbox-apply-identity", "sandbox-unlock-identity", "sandbox-unlock", "sandbox-integration")))
+				"sandbox-plan", "sandbox-apply", "sandbox-apply-identity", "sandbox-unlock-identity", "sandbox-unlock", "sandbox-integration", "sandbox-cleanup")))
 	})
 
 	t.Run("env を限る種別の role が、その env の宣言に無ければ失敗する", func(t *testing.T) {
@@ -240,14 +240,16 @@ func Test_checkIdentityEnvironments(t *testing.T) {
 			declared("sandbox-plan", "sandbox-apply", "sandbox-apply-identity", "sandbox-unlock-identity", "sandbox-unlock"))
 		require.ErrorIs(t, err, errEnvironmentMismatch)
 		assert.Contains(t, err.Error(), "environment sandbox-integration が宣言にありません")
+		assert.Contains(t, err.Error(), "environment sandbox-cleanup が宣言にありません")
 	})
 
 	t.Run("env を限る種別の role を、対象でない env に宣言すれば失敗する", func(t *testing.T) {
 		t.Parallel()
 		err := checkIdentityEnvironments([]string{"admin"},
-			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock", "admin-integration"))
+			declared("admin-plan", "admin-apply", "admin-apply-identity", "admin-unlock-identity", "admin-unlock", "admin-integration", "admin-cleanup"))
 		require.ErrorIs(t, err, errEnvironmentMismatch)
 		assert.Contains(t, err.Error(), "environment admin-integration の role を env admin には作りません")
+		assert.Contains(t, err.Error(), "environment admin-cleanup の role を env admin には作りません")
 	})
 
 	t.Run("どの env にも当たらない宣言は失敗する", func(t *testing.T) {
