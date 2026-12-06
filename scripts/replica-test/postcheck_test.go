@@ -30,6 +30,7 @@ func cleaned(t *testing.T) map[string]result {
 	r["kms list-keys"] = listKeys(t, ownKey, outputKey, pastKey, otherKey, residentKey, awsKey)
 	key(t, r, pastKey, "CUSTOMER", "PendingDeletion", now.Add(29*24*time.Hour), replicaTags("itsb1a2b3c4b1"))
 	key(t, r, otherKey, "CUSTOMER", "PendingDeletion", now.Add(30*24*time.Hour), replicaTags(pastRun))
+	r["kms list-aliases "+otherKey] = result{out: `{"Aliases":[],"Truncated":false}`}
 
 	return r
 }
@@ -189,6 +190,58 @@ func Test_job_postcheck(t *testing.T) {
 		assert.Contains(t, out.String(), "❌ 照合が余剰とした鍵の削除の予定日が、宣言の日数の窓の外")
 	})
 
+	t.Run("予約した鍵を参照する alias が在れば、読み直さずに NG で、execute は1で results/postcheck に1を置き、名前を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		r := cleaned(t)
+		r["kms list-aliases "+otherKey] = aliases(t, [2]string{"alias/other-team-key", otherKey})
+		h := newHarness(t, r)
+		withPre(t, h, preSet())
+
+		var out bytes.Buffer
+		assert.Equal(t, 1, execute(postcheckArgs(), &out, h.d), out.String())
+		assert.Equal(t, "1\n", string(h.fs.files[filepath.Join(work, resultsDir, leftover.PostcheckStep)]))
+		assert.Contains(t, out.String(), "❌ 予約した鍵を参照する alias が在る（待機の内に所有者が削除を取り消す）\n診断: kind=residue; resource=kms-key; count=1\n")
+		assert.Contains(t, out.String(), "削除の後の列挙を 1 回読んだ")
+		assert.Equal(t, 1, strings.Count(strings.Join(h.aws.calls, "\n"), "kms list-aliases --region "+region+" --key-id "+otherKey), "alias は1回だけ読む")
+		assert.NotContains(t, out.String(), "other-team")
+		assertPublic(t, out.String())
+	})
+
+	t.Run("予約した鍵を参照する alias が無ければ ✅ で通り、鍵ごとに region つきで読む", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, cleaned(t))
+		withPre(t, h, preSet())
+
+		var out bytes.Buffer
+		assert.Equal(t, 0, execute(postcheckArgs(), &out, h.d), out.String())
+		assert.Contains(t, out.String(), "✅ 予約した鍵を参照する alias が無い\n診断: kind=residue; resource=kms-key; count=1\n")
+		assert.Contains(t, h.aws.calls, "kms list-aliases --region "+region+" --key-id "+otherKey+" --output json")
+	})
+
+	for name, bad := range map[string]result{
+		"要求が拒まれた":             {err: errAWS},
+		"Aliases の欄が無い":       {out: `{}`},
+		"Aliases が null":      {out: `{"Aliases":null}`},
+		"続きの頁が在る（Truncated）":  {out: `{"Aliases":[],"Truncated":true}`},
+		"続きの頁が在る（NextMarker）": {out: `{"Aliases":[],"NextMarker":"m"}`},
+		"JSON でない":            {out: `x`},
+	} {
+		t.Run("予約した鍵の alias の一覧で"+name+"なら2", func(t *testing.T) {
+			t.Parallel()
+
+			r := cleaned(t)
+			r["kms list-aliases "+otherKey] = bad
+			h := newHarness(t, r)
+			withPre(t, h, preSet())
+
+			var out bytes.Buffer
+			assert.Equal(t, 2, execute(postcheckArgs(), &out, h.d), out.String())
+			assert.Equal(t, "2\n", string(h.fs.files[filepath.Join(work, resultsDir, leftover.PostcheckStep)]))
+		})
+	}
+
 	t.Run("消さない余剰だけなら読み直さずに NG", func(t *testing.T) {
 		t.Parallel()
 
@@ -305,7 +358,7 @@ func Test_job_postcheck(t *testing.T) {
 		require.NoError(t, j.postcheck())
 		assert.False(t, j.r.ng, out.String())
 		assert.Len(t, slept, 1, "1回目の応答の alias は残る余剰として読み直し、2回目の応答で消えたと読む")
-		assert.Equal(t, 2, strings.Count(strings.Join(h.aws.calls, "\n"), "kms list-aliases"), "読みごとに list-aliases は1回")
+		assert.Equal(t, 2, strings.Count(strings.Join(h.aws.calls, "\n"), "kms list-aliases --region "+region+" --output json"), "読みごとに list-aliases は1回")
 	})
 }
 
@@ -399,5 +452,62 @@ func Test_checkPostcheck(t *testing.T) {
 		assert.True(t, settled)
 		assert.True(t, ng)
 		assert.Contains(t, out, "❌ 余剰: 所有の根拠を確かめられないか")
+	})
+}
+
+func Test_job_checkKeyAliases(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, r map[string]result, keys ...string) (string, bool, error) {
+		t.Helper()
+
+		h := newHarness(t, r)
+
+		var out bytes.Buffer
+
+		j := h.job(t, options{mode: "postcheck", decl: "decl.json", region: region, work: work}, &out)
+		err := j.checkKeyAliases(keys)
+		assertPublic(t, out.String())
+
+		return out.String(), j.r.ng, err
+	}
+
+	empty := result{out: `{"Aliases":[]}`}
+
+	t.Run("どの鍵も alias に参照されていなければ ✅ で、鍵の数を出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, ng, err := check(t, map[string]result{"kms list-aliases " + ownKey: empty, "kms list-aliases " + otherKey: empty}, ownKey, otherKey)
+		require.NoError(t, err)
+		assert.False(t, ng)
+		assert.Contains(t, out, "✅ 予約した鍵を参照する alias が無い\n診断: kind=residue; resource=kms-key; count=2\n")
+	})
+
+	t.Run("alias に参照される鍵の数を NG で数える", func(t *testing.T) {
+		t.Parallel()
+
+		out, ng, err := check(t, map[string]result{
+			"kms list-aliases " + ownKey:   aliases(t, [2]string{"alias/a", ownKey}, [2]string{"alias/b", ownKey}),
+			"kms list-aliases " + otherKey: empty,
+		}, ownKey, otherKey)
+		require.NoError(t, err)
+		assert.True(t, ng)
+		assert.Contains(t, out, "❌ 予約した鍵を参照する alias が在る（待機の内に所有者が削除を取り消す）\n診断: kind=residue; resource=kms-key; count=1\n")
+	})
+
+	t.Run("鍵が0本なら aws を起動せずに ✅", func(t *testing.T) {
+		t.Parallel()
+
+		out, ng, err := check(t, nil)
+		require.NoError(t, err)
+		assert.False(t, ng)
+		assert.Contains(t, out, "count=0")
+	})
+
+	t.Run("読めない応答では、残りの鍵を読まずに errResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := check(t, map[string]result{"kms list-aliases " + ownKey: {out: `{"Aliases":null}`}}, ownKey, otherKey)
+		require.ErrorIs(t, err, errResponse)
 	})
 }

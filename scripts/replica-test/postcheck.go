@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
@@ -22,7 +23,8 @@ const (
 // こと、消さない余剰が無いこと、照合が余剰とした鍵（作業ディレクトリの leftovers.json の keys）がどれも削除待ちで予定日が
 // 宣言の窓の内側にあることを確かめます。消してよい余剰が残るか、照合の鍵が削除待ちでない間は、postcheckInterval をおいて
 // postcheckAttempts 回まで読み直し、最後の回の行だけを出す。照合の作業ファイルを leftover.Read で読めないか、region が
-// 違えば、aws を起動せずに errPrecondition にする。aws は読み取りだけを起動する。
+// 違えば、aws を起動せずに errPrecondition にする。読み直しの後に、照合の鍵を参照する alias を1回だけ読む（checkKeyAliases。
+// alias の残りは待っても消えないので読み直さない）。aws は読み取りだけを起動する。
 func (j *job) postcheck() error {
 	pre, _, err := leftover.Read(j.d.readFile, j.o.work, j.d.now())
 	if err != nil {
@@ -53,7 +55,7 @@ func (j *job) postcheck() error {
 
 			j.r.ng = j.r.ng || r.ng
 
-			return nil
+			return j.checkKeyAliases(pre.Keys)
 		}
 
 		j.d.sleep(postcheckInterval)
@@ -108,4 +110,45 @@ func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, t
 	}
 
 	return settled
+}
+
+// checkKeyAliases は、照合の余剰の鍵（予約されて削除待ちのはずのもの）ごとに kms list-aliases --key-id を読み、その鍵を
+// 参照する alias が1つでも在れば NG の行を出します。予約の前の確認（掃除の driver の keyHasNoAlias）と予約の要求の間に
+// 別の主体が alias を付けると、待機の満了でその alias も消えるので、所有者が待機の内に削除を取り消す。Aliases の欄が無いか
+// null の応答と続きの頁（Truncated か NextMarker）は errResponse に、要求の失敗はそのまま返す。識別子と alias の名前は
+// 出さない。
+func (j *job) checkKeyAliases(keys []string) error {
+	n := 0
+
+	for _, id := range keys {
+		raw, err := j.d.aws("kms", "list-aliases", "--region", j.o.region, "--key-id", id, "--output", "json")
+		if err != nil {
+			return err
+		}
+
+		var body struct {
+			Aliases    *[]json.RawMessage `json:"Aliases"`
+			Truncated  bool               `json:"Truncated"`
+			NextMarker string             `json:"NextMarker"`
+		}
+
+		switch {
+		case json.Unmarshal(raw, &body) != nil || body.Aliases == nil:
+			return xerrors.Wrap(errResponse, "kms list-aliases --key-id")
+		case body.Truncated || body.NextMarker != "":
+			return xerrors.Wrap(errResponse, "kms list-aliases --key-id: 続きの頁が在る")
+		}
+
+		if len(*body.Aliases) > 0 {
+			n++
+		}
+	}
+
+	if n > 0 {
+		j.r.fail("予約した鍵を参照する alias が在る（待機の内に所有者が削除を取り消す）", residueFields("kms-key", "", n)...)
+	} else {
+		j.r.ok("予約した鍵を参照する alias が無い", residueFields("kms-key", "", len(keys))...)
+	}
+
+	return nil
 }
