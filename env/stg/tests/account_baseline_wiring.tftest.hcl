@@ -1,5 +1,4 @@
-# root が account-baseline に渡す Config の配信先を、log-archive のアカウントの ID と audit-evidence の固定の名前の規則
-# から組むことと、鍵の ARN を保管庫の鍵の alias の ARN から引くことを固定する。代替の連絡先の形は account-baseline の入力の検査が見る。
+# 代替の連絡先の形は account-baseline の入力の検査が見る。
 # log-archive だけを apply するアカウントと管理アカウントの ID（どちらも 111111111111）と違う ID にし、どちらと取り違えても落ちるようにする。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {

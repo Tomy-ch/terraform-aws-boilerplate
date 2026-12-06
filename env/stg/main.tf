@@ -58,8 +58,7 @@ data "aws_ssm_parameter" "security_contact" {
 }
 
 locals {
-  # Config の受けの Bucket の名前は audit-evidence の README の固定の名前の規則で組む。Config は保管庫へ直接は配信できず、
-  # 受けの Bucket が複製で保管庫へ運ぶ（audit-evidence/ADR-0106）。鍵は保管庫と同じ鍵である。
+  # Config の受けの Bucket の名前は audit-evidence の README の固定の名前の規則で組む（audit-evidence/ADR-0106）。鍵は保管庫と同じ鍵である。
   config_delivery = {
     bucket_name = "tabp-log-archive-audit-cfg-${local.log_archive_account_id}-${data.aws_region.current.region}-an"
     kms_key_arn = data.aws_kms_key.archive.arn

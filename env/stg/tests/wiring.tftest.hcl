@@ -1,5 +1,3 @@
-# root が ops-notification に渡す permissions boundary の ARN を、deployment-identity の permissions_boundary_arns と
-# 同じ名前の規則（<project>-<env>-ci-boundary-<usecase>）で固定し、組織とアカウントの一覧から組む値の配線も固定する。
 # 管理アカウントと log-archive は同じ ID にしてあり、この2つの取り違えは見分けない。log-archive の ID を apply する
 # アカウントや管理アカウントと取り違えないことは account_baseline_wiring.tftest.hcl が見る。
 mock_provider "aws" {
