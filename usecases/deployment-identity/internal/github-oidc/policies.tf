@@ -264,12 +264,15 @@ locals {
   ssm_service_setting_arns = [for id in ["documents/console/public-sharing-permission", "automation/customer-script-log-destination"] : "arn:${data.aws_partition.current.partition}:ssm:${local.baseline_arn_suffix}:servicesetting/ssm/${id}"]
   ec2_region_condition     = { StringEquals = { "ec2:Region" = local.baseline_regions } }
   # アカウントに1つの設定と global のサービス（account・IAM・S3 の Public Access Block）は、リージョンで限らない。
-  baseline_account_read_statements = [
+  baseline_account_read_statements = concat([
     { Sid = "ReadAlternateContact", Effect = "Allow", Action = "account:GetAlternateContact", Resource = local.account_arn },
     { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = local.config_slr_arn },
     { Sid = "ReadAccountPublicAccessBlock", Effect = "Allow", Action = "s3:GetAccountPublicAccessBlock", Resource = "*" },
     { Sid = "ReadPasswordPolicy", Effect = "Allow", Action = "iam:GetAccountPasswordPolicy", Resource = "*" },
-  ]
+    ], [
+    # account alias は sandbox だけに置く（account-baseline/ADR-0104）。
+    for s in [{ Sid = "ListAccountAliases", Effect = "Allow", Action = "iam:ListAccountAliases", Resource = "*" }] : s if var.env == "sandbox"
+  ])
   baseline_regional_read_statements = [
     { Sid = "ReadConfigRecorders", Effect = "Allow", Action = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], Resource = local.config_recorder_arn },
     { Sid = "ReadAnalyzers", Effect = "Allow", Action = "access-analyzer:GetAnalyzer", Resource = local.analyzer_arn },
@@ -365,6 +368,11 @@ locals {
     { Sid = "PutAccountPublicAccessBlock", Effect = "Allow", Action = "s3:PutAccountPublicAccessBlock", Resource = "*" },
     ], local.management ? [] : [
     { Sid = "UpdatePasswordPolicy", Effect = "Allow", Action = "iam:UpdateAccountPasswordPolicy", Resource = "*" },
+    ], [
+    for s in [
+      { Sid = "CreateAccountAlias", Effect = "Allow", Action = "iam:CreateAccountAlias", Resource = "*" },
+      { Sid = "DeleteAccountAlias", Effect = "Allow", Action = "iam:DeleteAccountAlias", Resource = "*" },
+    ] : s if var.env == "sandbox"
   ])
   baseline_regional_manage_statements = [
     { Sid = "ManageConfigRecorders", Effect = "Allow", Action = ["config:PutConfigurationRecorder", "config:StartConfigurationRecorder"], Resource = local.config_recorder_arn },
