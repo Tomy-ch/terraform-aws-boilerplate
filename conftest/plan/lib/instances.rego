@@ -362,6 +362,27 @@ member_decl := object.union(object.remove(data.policy_plan, ["deployment_identit
 	"state_backend": object.remove(instance_sb_cfg, ["instances"]),
 })
 
+# 管理アカウントの ID。正規の instance は管理アカウントの形なので、その apply-identity の role（宣言
+# deployment_identity.apply_identity_role.role）の ARN のアカウントを取る。1つに決まらなければ null。メンバーの形の instance を
+# 評価し直すと正規の instance の resource は入力から外れるので、plan.deployment_identity_instances が付け替える前の入力で
+# 求め、instance_management_account として渡す。
+canonical_accounts := {split(arn, ":")[4] |
+	some c in changes
+	c.rc.address == object.get(instance_di_cfg, ["apply_identity_role", "role"], null)
+	arn := object.get(object.get(c.rc.change, "after", {}), "arn", null)
+	is_string(arn)
+	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/`, arn)
+}
+
+default canonical_account := null
+
+canonical_account := a if {
+	count(canonical_accounts) == 1
+	some a in canonical_accounts
+}
+
+default instance_management_account := null
+
 # env を限った policy（宣言 deployment_identity.env_only_policies。key はメンバーの instance の env。同じ policy を複数の env に
 # 載せてよい）。評価している instance の
 # env（plan.deployment_identity_instances が with で与える。正規の instance は null）の分は在ることを、ほかの env の分は
