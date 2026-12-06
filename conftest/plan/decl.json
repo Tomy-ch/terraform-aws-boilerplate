@@ -452,9 +452,11 @@
           "management.chatbot.amazonaws.com"
         ],
         "account_iam_writes": [
-          "iam:CreateAccountAlias",
-          "iam:DeleteAccountAlias",
           "iam:UpdateAccountPasswordPolicy"
+        ],
+        "sandbox_account_iam_writes": [
+          "iam:CreateAccountAlias",
+          "iam:DeleteAccountAlias"
         ],
         "apply_only_denies": [
           "DenyBoundaryRemoval",

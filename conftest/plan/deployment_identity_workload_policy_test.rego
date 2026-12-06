@@ -181,6 +181,7 @@ decl := {
 		},
 		"service_linked_roles": ["config.amazonaws.com", "management.chatbot.amazonaws.com"],
 		"account_iam_writes": ["iam:UpdateAccountPasswordPolicy"],
+		"sandbox_account_iam_writes": ["iam:CreateAccountAlias", "iam:DeleteAccountAlias"],
 		"apply_only_denies": ["DenyBoundaryRemoval"],
 	},
 	"env_only_policies": {
@@ -293,6 +294,11 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/account_iam_writes", "value": ["iam:CreateUser"]}],
 		[{"op": "replace", "path": "/workload/account_iam_writes", "value": ["iam:GetAccountPasswordPolicy"]}],
 		[{"op": "replace", "path": "/workload/account_iam_writes", "value": [1]}],
+		[{"op": "replace", "path": "/workload/account_iam_writes", "value": ["iam:CreateAccountAlias"]}],
+		[{"op": "remove", "path": "/workload/sandbox_account_iam_writes"}],
+		[{"op": "replace", "path": "/workload/sandbox_account_iam_writes", "value": ["iam:UpdateAccountPasswordPolicy"]}],
+		[{"op": "replace", "path": "/workload/sandbox_account_iam_writes", "value": ["iam:*"]}],
+		[{"op": "replace", "path": "/workload/sandbox_account_iam_writes", "value": "iam:CreateAccountAlias"}],
 		[{"op": "remove", "path": "/apply_role"}],
 	] {
 		fixture.has(malformed, messages_for(valid_world, json.patch(decl, patch)))
@@ -825,4 +831,29 @@ audit_awp05 := sprintf("[PLAN-AWP-05] p.json: %s の Deny が、apply の role %
 test_violation_audit_boundary_deny_differs if {
 	msgs := audit_messages_for(array.concat(without(valid_audit_world, audit_boundary_address), [audit_boundary_rc(array.concat(audit_boundary_allow, [bootstrap_denies[0]]))]), decl)
 	fixture.has(audit_awp05, msgs)
+}
+
+# account alias の書き込みは、宣言に在っても env が sandbox の instance でなければ通さない（account-baseline/ADR-0104）。
+alias_writes := [
+	{"Effect": "Allow", "Action": "iam:CreateAccountAlias", "Resource": "*"},
+	{"Effect": "Allow", "Action": "iam:DeleteAccountAlias", "Resource": "*"},
+]
+
+test_violation_alias_write_outside_sandbox if {
+	every env in [null, "dev", "security"] {
+		msgs := messages_2(array.concat(valid_policy_2, alias_writes)) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:createaccountalias を * に許しています", [policy_2_address]), msgs)
+		fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:deleteaccountalias を * に許しています", [policy_2_address]), msgs)
+	}
+}
+
+test_pass_alias_write_in_sandbox if {
+	msgs := messages_2(array.concat(valid_policy_2, alias_writes)) with data.plan.lib.instance_env as "sandbox"
+	count({m | some m in msgs; contains(m, "[PLAN-AWP-01]")}) == 0
+}
+
+test_violation_alias_write_in_sandbox_outside_declaration if {
+	d := json.patch(decl, [{"op": "replace", "path": "/workload/sandbox_account_iam_writes", "value": []}])
+	msgs := messages_for(array.concat(without(valid_world, policy_2_address), [policy_2_rc(array.concat(valid_policy_2, alias_writes))]), d) with data.plan.lib.instance_env as "sandbox"
+	fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:createaccountalias を * に許しています", [policy_2_address]), msgs)
 }
