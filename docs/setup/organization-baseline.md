@@ -342,9 +342,12 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    - report の status が `complete` で、出力先の Bucket と対象が 1 と一致する
    - 対象のアカウントの数が、アカウントなら1、OU なら配下（入れ子の OU を含む）の ACTIVE のアカウントの数と一致し、属性を取れなかったアカウントが無い
    - Bucket に、その report の CSV（key の最後の段が `ec2_<対象の ID>_<ReportId>_` で始まり `.csv` で終わる、空でない object）が在る
-   - `ec2-defaults` が値を課す属性（`no_preference` の項目を除く）のそれぞれで、その属性が要約に在り、最も多い値が `ec2-defaults` の値で、最も多い値と揃うアカウントの数（`NumberOfMatchedAccounts`）が report のアカウントの数と一致し、それと違う値を持つアカウントがどの region にも無い
+   - `ec2-defaults` が値を課す項目（`no_preference` の項目と、`http_put_response_hop_limit` が `-1` のときを除く）のそれぞれで、その項目の属性が要約にちょうど1つ在り、最も多い値が JSON の object として読め、その項目の key を持ち、key の値が `ec2-defaults` の値に対応する値と型も含めて等しい
+   - 同じ項目のそれぞれで、属性の最も多い値と揃うアカウントの数（`NumberOfMatchedAccounts`）が report のアカウントの数と一致し、それと違う値を持つアカウントがどの region にも無い（揃いは属性ごとに数えられるので、同じ属性の項目は揃って `✅`・`❌` になる）
 
-   `ec2-defaults` が持たない属性は「判定しない」と出し、`❌` にしない。要約の属性の名前と値の対応と、`NumberOfMatchedAccounts` が report のアカウントの数と一致すれば揃っているという読み方は公式文書に無く、入口の表と判定は仮説である。期待する属性が「要約に見つからない」で `❌` になったときは、見出しに出た名前で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
+   要約の `AttributeName` は policy の最上位の属性の名前（`serial_console_access`・`instance_metadata_defaults` など）で、最も多い値は、その設定を読む EC2 API（`GetSerialConsoleAccessStatus`・`GetImageBlockPublicAccessState`・`GetSnapshotBlockPublicAccessState`・`GetInstanceMetadataDefaults` の `AccountLevel`）の応答の field を key に持つ JSON の object である。入口の表は、policy の項目（`<属性>.<項目>`）ごとに、その key と、policy の値に対応する JSON の値を持つ（例: `serial_console_access.status` の `disabled` は `SerialConsoleAccessEnabled` の `false`、`instance_metadata_defaults.http_put_response_hop_limit` の `2` は `HttpPutResponseHopLimit` の数 `2`）。key が無いのはアカウントに既定が無いことで、付けるとその値が置かれるので、変わるものとして `❌` にする。この対応と、`NumberOfMatchedAccounts` が report のアカウントの数と一致すれば揃っているという読み方は、実測と API Reference から立てた仮説で、公式文書は述べない。
+
+   `ec2-defaults` が持たない属性は「判定しない」と出し、`❌` にしない。期待する属性が「要約に見つからない」か、key が無いのに対象のアカウントに既定が在ると分かっているときは、見出しに出た名前と値で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
 
 3. 2 の `❌` を次のとおり扱う
    - status・アカウントの数・取れなかったアカウント・CSV の行の `❌` は、report が判定に使えない。原因を直して 1 からやり直す。CSV が無いときは、Bucket Policy の書き手と TLS の Deny、または Key Policy の名指しが原因の候補になる。組織の trail は S3 の data event を記録しないので、拒否された要求は記録に残らない。切り分けは所有者の判断に返す（Deny を弱める変更をその場で行わない）。Bucket Policy は、暗号化の header が在って `aws:kms` でない書き込みと、鍵の指定（`x-amz-server-side-encryption-aws-kms-key-id`）が report の鍵の ARN でない書き込みと、`aws:kms` を名指して鍵を指定しない書き込みを拒む（header が無い書き込みは通る）。report の書き込みが送る header の形を文書は述べないので、初回の実行で CSV が無ければ、report の role の profile で同じ形の書き込み（例: `aws s3api put-object --bucket <Bucket> --key probe.txt --body <空でないファイル> --server-side-encryption aws:kms --ssekms-key-id <鍵の alias か ID>`）が拒まれ、鍵の ARN を渡すと通ることで、鍵の指定の形が原因かを確かめる。書いた object は削除できず、lifecycle が30日で消す
