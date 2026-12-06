@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // fixture は、検査対象になる最小のリポジトリを組み立てます。files は root からの相対パスです。
@@ -54,6 +55,16 @@ func Test_run(t *testing.T) {
 			assert.Contains(t, out.String(), "スキル 1 件・エージェント 1 件")
 		})
 
+		t.Run("例外の表に理由とともに宣言したスキルは、片方にだけ在っても通す", func(t *testing.T) {
+			t.Parallel()
+			files := soundRepo()
+			files[".claude/skills/solo/SKILL.md"] = "`/commit`\n"
+			exemptions := map[subject]string{{kind: kindSkill, name: "solo"}: "Claude Code の側でだけ意味を持つ"}
+			var out bytes.Buffer
+			require.NoError(t, run([]string{"-root", fixture(t, files)}, &out, exemptions))
+			assert.Contains(t, out.String(), "スキル 2 件")
+		})
+
 		t.Run("フェンスの中は検査しない", func(t *testing.T) {
 			t.Parallel()
 			files := soundRepo()
@@ -84,8 +95,10 @@ func Test_run(t *testing.T) {
 				wantOut: "存在しないパス",
 			},
 			"Codex の文書の存在しない make ターゲット": {
-				mutate:  func(f map[string]string) { f[".codex/skills/commit/SKILL.md"] = "`make no-such`\n" },
-				wantOut: ".codex/skills/commit/SKILL.md",
+				mutate: func(f map[string]string) {
+					f[".codex/skills/commit/SKILL.md"] = "---\nname: commit\ndescription: 説明\n---\n`$commit` `make no-such`\n"
+				},
+				wantOut: "  .codex/skills/commit/SKILL.md\n    :5  存在しない make ターゲットを参照しています: `make no-such`",
 			},
 			"Claude Code の側にだけ在るスキル": {
 				mutate:  func(f map[string]string) { f[".claude/skills/solo/SKILL.md"] = "`/commit`\n" },
@@ -185,9 +198,17 @@ func Test_run(t *testing.T) {
 			"make のターゲットを1件も読めない": {
 				mutate: func(f map[string]string) {
 					f[makefile] = "# ターゲットの宣言が無い\n"
-					f[".makefiles/lint.mk"] = ""
+					delete(f, ".makefiles/lint.mk")
 				},
 				want: errNoMakeTarget,
+			},
+			"include で辿れない .mk が在る": {
+				mutate: func(f map[string]string) { f[".makefiles/orphan.mk"] = ".PHONY: orphan\norphan:\n\t@echo\n" },
+				want:   errUnreachedMakefile,
+			},
+			"include の行を解釈できない": {
+				mutate: func(f map[string]string) { f[makefile] = "-include .makefiles/lint.mk\n.PHONY: help\nhelp:\n\t@echo\n" },
+				want:   errInclude,
 			},
 			"TOML として読めない Codex のエージェント": {
 				mutate: func(f map[string]string) { f[".codex/agents/reviewer.toml"] = "name = \n" },
@@ -204,6 +225,16 @@ func Test_run(t *testing.T) {
 				assert.NotContains(t, out.String(), "✅")
 			})
 		}
+
+		t.Run("例外の表の理由が空ならエラーを返す", func(t *testing.T) {
+			t.Parallel()
+			files := soundRepo()
+			files[".claude/skills/solo/SKILL.md"] = "`/commit`\n"
+			exemptions := map[subject]string{{kind: kindSkill, name: "solo"}: " "}
+			var out bytes.Buffer
+			require.ErrorIs(t, run([]string{"-root", fixture(t, files)}, &out, exemptions), errEmptyReason)
+			assert.NotContains(t, out.String(), "✅")
+		})
 
 		t.Run("Codex のスキルの置き場所が無ければエラーを返す", func(t *testing.T) {
 			t.Parallel()
@@ -324,6 +355,7 @@ func Test_checkDoc(t *testing.T) {
 			skillRef: claudeTree.skillRef,
 			sections: map[string]map[int]bool{"repo-ops": {0: true, 5: true}},
 			headings: map[string][]string{},
+			spans:    codeSpans,
 		}
 	}
 	const doc = ".claude/skills/commit/SKILL.md"
@@ -413,6 +445,22 @@ func Test_checkDoc(t *testing.T) {
 			require.Len(t, findings, 1)
 			assert.Contains(t, findings[0].Message, "`$repo-ops` §6")
 			assert.Equal(t, 3, refs)
+		})
+
+		t.Run("位置つきの span の抽出が lib/mdscan と食い違えば番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			e := newEnv()
+			// 2つ以上の span を持つ行で、先頭の1つを取りこぼす抽出。
+			e.spans = func(line string) []codeSpan {
+				if got := codeSpans(line); len(got) > 1 {
+					return got[1:]
+				}
+				return codeSpans(line)
+			}
+			findings, _, err := checkDoc(doc, []byte("一\n`make md-lint` `/no-such`"), e)
+			require.ErrorIs(t, err, errSpanMismatch)
+			assert.Contains(t, err.Error(), doc+":2")
+			assert.Empty(t, findings, "食い違った行の違反を返さない")
 		})
 
 		t.Run("見出しを読む文書が読めなければエラーを返す", func(t *testing.T) {
@@ -626,6 +674,30 @@ func Test_collectMakeTargets(t *testing.T) {
 			assert.True(t, set.exact["help"], "注記を持たない help も集める")
 			assert.True(t, set.exact["md-lint"], "include した断片のターゲットも集める")
 		})
+
+		t.Run("注釈つきの行・複数の名前・入れ子の include を辿る", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				makefile:                 "include .makefiles/a.mk # sample:line\ninclude .makefiles/b.mk ./.makefiles/c.mk\n",
+				".makefiles/a.mk":        ".PHONY: a\na:\n",
+				".makefiles/b.mk":        ".PHONY: b\nb:\ninclude .makefiles/sub/d.mk\n",
+				".makefiles/c.mk":        ".PHONY: c\nc:\ninclude .makefiles/sub/d.mk\n",
+				".makefiles/sub/d.mk":    ".PHONY: d\nd:\n",
+				".makefiles/sub/note.md": "",
+			})
+			set, err := collectMakeTargets(root)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]bool{"a": true, "b": true, "c": true, "d": true}, set.exact,
+				"同じ .mk を2か所から include しても1度だけ読み、.mk でないファイルは突き合わせない")
+		})
+
+		t.Run(".makefiles が無ければ突き合わせない", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{makefile: ".PHONY: help\nhelp:\n"})
+			set, err := collectMakeTargets(root)
+			require.NoError(t, err)
+			assert.True(t, set.exact["help"])
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
@@ -634,14 +706,24 @@ func Test_collectMakeTargets(t *testing.T) {
 		t.Run("makefile が無ければエラー", func(t *testing.T) {
 			t.Parallel()
 			_, err := collectMakeTargets(t.TempDir())
-			require.Error(t, err)
+			require.ErrorIs(t, err, fs.ErrNotExist)
 		})
 
 		t.Run("include した先が無ければエラー", func(t *testing.T) {
 			t.Parallel()
 			root := fixture(t, map[string]string{makefile: "include .makefiles/missing.mk\n"})
 			_, err := collectMakeTargets(root)
-			require.Error(t, err)
+			require.ErrorIs(t, err, fs.ErrNotExist)
+		})
+
+		t.Run("入れ子の include の先が無ければエラー", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				makefile:          "include .makefiles/a.mk\n",
+				".makefiles/a.mk": "include .makefiles/missing.mk\n",
+			})
+			_, err := collectMakeTargets(root)
+			require.ErrorIs(t, err, fs.ErrNotExist)
 		})
 
 		t.Run("include が root の外を指せば、先に実体が在ってもエラー", func(t *testing.T) {
@@ -651,8 +733,210 @@ func Test_collectMakeTargets(t *testing.T) {
 				"repo/" + makefile: "include ../outside.mk\n",
 			})
 			_, err := collectMakeTargets(filepath.Join(parent, "repo"))
-			require.Error(t, err)
+			var pathErr *fs.PathError
+			require.ErrorAs(t, err, &pathErr, "os.Root が外への脱出を拒む")
+			assert.NotErrorIs(t, err, fs.ErrNotExist, "無いのではなく、外を拒んだ")
 		})
+
+		t.Run("include で辿れない .mk が在れば番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				makefile:                   "include .makefiles/a.mk\n",
+				".makefiles/a.mk":          ".PHONY: a\na:\n",
+				".makefiles/sub/orphan.mk": ".PHONY: orphan\norphan:\n",
+			})
+			_, err := collectMakeTargets(root)
+			require.ErrorIs(t, err, errUnreachedMakefile)
+			assert.Contains(t, err.Error(), ".makefiles/sub/orphan.mk")
+		})
+
+		t.Run("読めない include の行は番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				makefile:          "include .makefiles/a.mk\n",
+				".makefiles/a.mk": "sinclude .makefiles/b.mk\n",
+				".makefiles/b.mk": "",
+			})
+			_, err := collectMakeTargets(root)
+			require.ErrorIs(t, err, errInclude)
+			assert.Contains(t, err.Error(), ".makefiles/a.mk")
+		})
+	})
+}
+
+func Test_includes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			content string
+			want    []string
+		}{
+			"1つ":              {content: "include a.mk\n", want: []string{"a.mk"}},
+			"行末の注釈を落とす":       {content: "include a.mk # sample:line\n", want: []string{"a.mk"}},
+			"空白の無い注釈も落とす":     {content: "include a.mk#注釈\n", want: []string{"a.mk"}},
+			"複数の名前":           {content: "include a.mk b.mk\n", want: []string{"a.mk", "b.mk"}},
+			"複数の行を書かれた順に":     {content: "include b.mk\nx:\ninclude a.mk\n", want: []string{"b.mk", "a.mk"}},
+			"先頭の空白":           {content: "  include a.mk\n", want: []string{"a.mk"}},
+			"タブの区切り":          {content: "include\ta.mk\n", want: []string{"a.mk"}},
+			"レシピ行は読まない":       {content: "x:\n\tinclude a.mk\n", want: nil},
+			"注釈の行は読まない":       {content: "# include a.mk\n", want: nil},
+			"include で始まる別の語": {content: "includes := a.mk\n", want: nil},
+			"include が無ければ空":  {content: ".PHONY: a\na:\n", want: nil},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, err := includes(tt.content)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			content  string
+			wantLine string
+		}{
+			"-include":  {content: "x:\n-include a.mk\n", wantLine: "2 行目"},
+			"sinclude":  {content: "sinclude a.mk\n", wantLine: "1 行目"},
+			"名前が無い":     {content: "include\n", wantLine: "1 行目"},
+			"注釈だけ":      {content: "include # a.mk\n", wantLine: "1 行目"},
+			"行の継続":      {content: "include a.mk \\\n  b.mk\n", wantLine: "1 行目"},
+			"変数":        {content: "include $(DIR)/a.mk\n", wantLine: "1 行目"},
+			"glob":      {content: "include .makefiles/*.mk\n", wantLine: "1 行目"},
+			"2つ目の名前の変数": {content: "include a.mk ${B}\n", wantLine: "1 行目"},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, err := includes(tt.content)
+				require.ErrorIs(t, err, errInclude)
+				assert.Contains(t, err.Error(), tt.wantLine)
+			})
+		}
+	})
+}
+
+func Test_stripComment(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			line string
+			want string
+		}{
+			"注釈が無い":         {line: "include a.mk", want: "include a.mk"},
+			"行末の注釈":         {line: "include a.mk # x", want: "include a.mk "},
+			"行全体が注釈":        {line: "# x", want: ""},
+			"逃がした # は注釈でない": {line: `a\#b # x`, want: `a\#b `},
+			"末尾のバックスラッシュ":   {line: `a\`, want: `a\`},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tt.want, stripComment(tt.line))
+			})
+		}
+	})
+}
+
+func Test_unreachedMakefiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		root := fixture(t, map[string]string{
+			".makefiles/a.mk":      "",
+			".makefiles/sub/b.mk":  "",
+			".makefiles/sub/c.mk":  "",
+			".makefiles/README.md": "",
+			"other/d.mk":           "",
+		})
+
+		tests := map[string]struct {
+			reached map[string]bool
+			want    []string
+		}{
+			"すべて辿れば空":        {reached: map[string]bool{".makefiles/a.mk": true, ".makefiles/sub/b.mk": true, ".makefiles/sub/c.mk": true}, want: nil},
+			"辿れなかったものを並べて返す": {reached: map[string]bool{".makefiles/sub/b.mk": true}, want: []string{".makefiles/a.mk", ".makefiles/sub/c.mk"}},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, err := unreachedMakefiles(root, tt.reached)
+				require.NoError(t, err)
+				assert.Equal(t, tt.want, got, ".makefiles の外と .mk でないファイルは見ない")
+			})
+		}
+
+		t.Run(".makefiles が無ければ空", func(t *testing.T) {
+			t.Parallel()
+			got, err := unreachedMakefiles(t.TempDir(), nil)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("走査できなければエラー", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "root は読み取りの権限を落としても読めてしまう")
+			root := fixture(t, map[string]string{".makefiles/sub/a.mk": ""})
+			sub := filepath.Join(root, ".makefiles", "sub")
+			require.NoError(t, os.Chmod(sub, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(sub, 0o755) })
+			_, err := unreachedMakefiles(root, nil)
+			require.ErrorIs(t, err, fs.ErrPermission)
+		})
+	})
+}
+
+func Test_exitCode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			err  error
+			want int
+		}{
+			"エラーが無ければ 0":            {err: nil, want: exitOK},
+			"違反は 1":                 {err: xerrors.Wrap(errFindings, "x"), want: exitFailure},
+			"スキルが0件なら 2":            {err: xerrors.Wrap(errNoSkill, "x"), want: exitNotSeen},
+			"エージェントが0件なら 2":         {err: xerrors.Wrap(errNoAgent, "x"), want: exitNotSeen},
+			"文書が0件なら 2":             {err: xerrors.Wrap(errNoSkillDoc, "x"), want: exitNotSeen},
+			"ターゲットが0件なら 2":          {err: errNoMakeTarget, want: exitNotSeen},
+			"参照が0件なら 2":             {err: xerrors.Wrap(errNoReference, "x"), want: exitNotSeen},
+			"span の抽出の食い違いは 2":      {err: xerrors.Wrap(errSpanMismatch, "x"), want: exitNotSeen},
+			"include で辿れない .mk は 2": {err: xerrors.Wrap(errUnreachedMakefile, "x"), want: exitNotSeen},
+			"読めない include の行は 1":    {err: xerrors.Wrap(errInclude, "x"), want: exitFailure},
+			"TOML として読めないものは 1":     {err: xerrors.Wrap(errInvalidTOML, "x"), want: exitFailure},
+			"例外の表の誤りは 1":            {err: xerrors.Wrap(errEmptyReason, "x"), want: exitFailure},
+			"ほかのエラーは 1":             {err: xerrors.New("x"), want: exitFailure},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tt.want, exitCode(tt.err))
+			})
+		}
 	})
 }
 

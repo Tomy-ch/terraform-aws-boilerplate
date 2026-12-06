@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -154,6 +155,14 @@ func Test_collectSections(t *testing.T) {
 			assert.Equal(t, map[string]map[int]bool{"repo-ops": {0: true, 12: true, 3: true}}, sections,
 				"番号付きの節を持たないスキルと SKILL.md の無いスキルは持たない")
 		})
+
+		t.Run("int の最大の番号は節として持つ", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".claude/skills/x/SKILL.md": "## 9223372036854775807. int の最大\n"})
+			sections, err := collectSections(root, claudeTree.skillsDir, set("x"))
+			require.NoError(t, err)
+			assert.Equal(t, map[string]map[int]bool{"x": {9223372036854775807: true}}, sections)
+		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
@@ -166,6 +175,23 @@ func Test_collectSections(t *testing.T) {
 			require.NoError(t, os.Chmod(filepath.Join(root, ".claude", "skills", "x", "SKILL.md"), 0o000))
 			_, err := collectSections(root, claudeTree.skillsDir, set("x"))
 			require.ErrorIs(t, err, fs.ErrPermission)
+		})
+
+		t.Run("int の最大の1つ先の番号の見出しは番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				".claude/skills/x/SKILL.md": "## 1. 題\n## 9223372036854775808. int の最大の1つ先\n",
+			})
+			_, err := collectSections(root, claudeTree.skillsDir, set("x"))
+			require.ErrorIs(t, err, errSectionNumber)
+			assert.Contains(t, err.Error(), ".claude/skills/x/SKILL.md:2")
+		})
+
+		t.Run("§ の書き方でも int に収まらない番号は番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".claude/skills/x/SKILL.md": "## §99999999999999999999 大きすぎる\n"})
+			_, err := collectSections(root, claudeTree.skillsDir, set("x"))
+			require.ErrorIs(t, err, errSectionNumber)
 		})
 	})
 }
@@ -203,20 +229,23 @@ func Test_hasHeading(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		heads := []string{"## Step 2 — Fan-out", "### 詳細", "## Step60"}
+		heads := []string{"## Step 2 — Fan-out", "### 詳細", "## Step60", "## 変更してよい範囲", "## Step 7手順", "## 確認A"}
 		tests := map[string]struct {
 			span string
 			want bool
 		}{
-			"完全一致":             {span: "### 詳細", want: true},
-			"題の頭で一致":           {span: "## Step 2", want: true},
-			"直後が約物なら一致":        {span: "## Step 2 —", want: true},
-			"段の違いは一致しない":       {span: "### Step 2", want: false},
-			"無い見出し":            {span: "## Step 3", want: false},
-			"数字の続く見出しの完全一致":    {span: "## Step60", want: true},
-			"直後が数字なら一致しない":     {span: "## Step6", want: false},
-			"直後が英字なら一致しない":     {span: "## Step 2 — Fa", want: false},
-			"直後が日本語の文字なら一致しない": {span: "### 詳", want: false},
+			"完全一致":                  {span: "### 詳細", want: true},
+			"題の頭で一致":                {span: "## Step 2", want: true},
+			"直後が約物なら一致":             {span: "## Step 2 —", want: true},
+			"段の違いは一致しない":            {span: "### Step 2", want: false},
+			"無い見出し":                 {span: "## Step 3", want: false},
+			"数字の続く見出しの完全一致":         {span: "## Step60", want: true},
+			"英数字の末尾に数字が続けば一致しない":    {span: "## Step6", want: false},
+			"英数字の末尾に英字が続けば一致しない":    {span: "## Step 2 — Fa", want: false},
+			"日本語の末尾に日本語が続いても一致":     {span: "## 変更", want: true},
+			"日本語の1文字の後ろに日本語が続いても一致": {span: "### 詳", want: true},
+			"英数字の末尾に日本語が続けば一致":      {span: "## Step 7", want: true},
+			"日本語の末尾に英字が続けば一致":       {span: "## 確認", want: true},
 		}
 
 		for name, tt := range tests {
@@ -230,5 +259,35 @@ func Test_hasHeading(t *testing.T) {
 			t.Parallel()
 			assert.False(t, hasHeading(nil, "## x"))
 		})
+	})
+}
+
+func Test_isASCIIAlnum(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			r    rune
+			want bool
+		}{
+			"ASCII の小文字":  {r: 'a', want: true},
+			"ASCII の大文字":  {r: 'Z', want: true},
+			"ASCII の数字":   {r: '0', want: true},
+			"ASCII の約物":   {r: '-', want: false},
+			"空白":          {r: ' ', want: false},
+			"日本語の文字":      {r: '変', want: false},
+			"ASCII の外の英字": {r: 'é', want: false},
+			"全角の数字":       {r: '６', want: false},
+			"復号できない文字":    {r: utf8.RuneError, want: false},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tt.want, isASCIIAlnum(tt.r))
+			})
+		}
 	})
 }

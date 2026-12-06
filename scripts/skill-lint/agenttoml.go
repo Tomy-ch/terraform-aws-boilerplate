@@ -15,8 +15,14 @@ import (
 // 読みます。部分集合の外の形は、TOML として正しくてもエラーにします（ADR-0702 決定14）——
 // 読めない形を読めたことにすると、Codex が読み込めない宣言が緑で残ります。
 
-// errInvalidTOML は、TOML として解釈できない行があったことを表します。
+// errInvalidTOML は、TOML として解釈できない行があったことを表します。部分集合を読む関数の誤りは、
+// すべてこれを包みます。
 var errInvalidTOML = xerrors.New("TOML として解釈できません")
+
+// invalid は、why を理由として errInvalidTOML を包みます。
+func invalid(why string) error {
+	return xerrors.Wrap(errInvalidTOML, why)
+}
 
 const (
 	tomlKey = `(?:[A-Za-z0-9_-]+|"[^"\\]*"|'[^']*')`
@@ -44,14 +50,14 @@ type tomlValue struct {
 }
 
 // parseTOML は content が読める TOML か（の部分集合に収まるか）を確かめ、最上位のキーと値を返します。
-// キーの重複もエラーにします。
+// キーの重複と、値と表の両方として定義したキーもエラーにします（keySpace）。
 func parseTOML(content []byte) (map[string]tomlValue, error) {
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
-	seen := map[string]bool{}
+	keys := newKeySpace()
 	top := map[string]tomlValue{}
 	table, arrays := "", map[string]int{}
-	fail := func(i int, why string) error {
-		return xerrors.Wrapf(errInvalidTOML, "%d 行目: %s", i+1, why)
+	fail := func(i int, err error) error {
+		return xerrors.Wrapf(err, "%d 行目", i+1)
 	}
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
@@ -60,45 +66,45 @@ func parseTOML(content []byte) (map[string]tomlValue, error) {
 		}
 		if m := tomlArrayTable.FindStringSubmatch(line); m != nil {
 			name := normalizeKey(m[1])
+			if err := keys.defineArray(name); err != nil {
+				return nil, fail(i, err)
+			}
 			arrays[name]++
 			table = name + "#" + strings.Repeat("+", arrays[name])
 			continue
 		}
 		if m := tomlTable.FindStringSubmatch(line); m != nil {
 			table = normalizeKey(m[1])
-			if seen["["+table+"]"] {
-				return nil, fail(i, "表が重複しています")
+			if err := keys.defineTable(table); err != nil {
+				return nil, fail(i, err)
 			}
-			seen["["+table+"]"] = true
 			continue
 		}
 		m := tomlKeyValue.FindStringSubmatch(line)
 		if m == nil {
-			return nil, fail(i, "表の見出しでもキーと値の組でもありません")
+			return nil, fail(i, invalid("表の見出しでもキーと値の組でもありません"))
 		}
-		name := normalizeKey(m[1])
-		key := table + "." + name
-		if seen[key] {
-			return nil, fail(i, "キーが重複しています")
+		parts := keyParts(m[1])
+		path, err := keys.defineValue(table, parts)
+		if err != nil {
+			return nil, fail(i, err)
 		}
-		seen[key] = true
-		isTop := table == "" && len(tomlKeyPart.FindAllString(m[1], -1)) == 1
+		isTop := table == "" && len(parts) == 1
 
 		value := m[2]
 		if strings.HasPrefix(value, `"""`) || strings.HasPrefix(value, `'''`) {
 			str, consumed, err := multilineString(value, lines[i+1:])
 			if err != nil {
-				return nil, fail(i, err.Error())
+				return nil, fail(i, err)
 			}
 			if isTop {
-				top[name] = tomlValue{str: str, isString: true}
+				top[path] = tomlValue{str: str, isString: true}
 			}
 			i += consumed
 			continue
 		}
 		var v tomlValue
 		var rest string
-		var err error
 		if strings.HasPrefix(value, `"`) || strings.HasPrefix(value, "'") {
 			v.isString = true
 			v.str, rest, err = parseString(value)
@@ -106,16 +112,135 @@ func parseTOML(content []byte) (map[string]tomlValue, error) {
 			rest, err = parseValue(value)
 		}
 		if err != nil {
-			return nil, fail(i, err.Error())
+			return nil, fail(i, err)
 		}
 		if rest = strings.TrimSpace(rest); rest != "" && !strings.HasPrefix(rest, "#") {
-			return nil, fail(i, "値の後ろに余分な文字があります")
+			return nil, fail(i, invalid("値の後ろに余分な文字があります"))
 		}
 		if isTop {
-			top[name] = v
+			top[path] = v
 		}
 	}
 	return top, nil
+}
+
+// keySpace は、1つの文書か、インラインの表1つの中で定義したキーです。キーは normalizeKey で揃えた、
+// 最上位からのドットの経路で持ちます。
+//
+// TOML 1.0 では、1つのキーは値か表のどちらか一方にしかなれず、どちらも2度は定義できません。ドットの
+// キーが途中に作った表（dotted）は、表の見出しで定義し直せません。
+type keySpace struct {
+	values map[string]bool
+	tables map[string]bool
+	arrays map[string]bool
+	dotted map[string]bool
+}
+
+func newKeySpace() keySpace {
+	return keySpace{values: map[string]bool{}, tables: map[string]bool{}, arrays: map[string]bool{}, dotted: map[string]bool{}}
+}
+
+// defineValue は、表の見出しの経路 current の下で、normalizeKey で揃えた部分の並び parts のキーに値を
+// 定義し、定義した経路を返します。
+func (k keySpace) defineValue(current string, parts []string) (string, error) {
+	path := joinKey(current, parts)
+	var middle []string
+	for i := 1; i < len(parts); i++ {
+		middle = append(middle, joinKey(current, parts[:i]))
+	}
+	switch {
+	case k.values[path]:
+		return "", invalid("キーが重複しています")
+	case k.tables[path] || k.arrays[path]:
+		return "", invalid("表として定義したキーを値として定義しています")
+	case k.valueAbove(path):
+		return "", invalid("値として定義したキーの下にキーを定義しています")
+	case k.anyBelow(path):
+		return "", invalid("下にキーを持つキーを値として定義しています")
+	}
+	for _, m := range middle {
+		if k.tables[m] || k.arrays[m] {
+			return "", invalid("表の見出しで定義した表へ、ドットのキーで書き足しています")
+		}
+	}
+	for _, m := range middle {
+		k.dotted[m] = true
+	}
+	k.values[path] = true
+	return path, nil
+}
+
+// joinKey は、表の見出しの経路 current の下の、部分の並び parts の経路を返します。
+func joinKey(current string, parts []string) string {
+	if current == "" {
+		return strings.Join(parts, ".")
+	}
+	return current + "." + strings.Join(parts, ".")
+}
+
+// defineTable は、表の見出し `[path]` を定義します。
+func (k keySpace) defineTable(path string) error {
+	switch {
+	case k.tables[path]:
+		return invalid("表が重複しています")
+	case k.arrays[path]:
+		return invalid("配列の表を表として定義しています")
+	case k.values[path]:
+		return invalid("値として定義したキーを表として定義しています")
+	case k.valueAbove(path):
+		return invalid("値として定義したキーの下に表を定義しています")
+	case k.dotted[path]:
+		return invalid("ドットのキーで定義した表を、表の見出しで定義しています")
+	}
+	k.tables[path] = true
+	return nil
+}
+
+// defineArray は、配列の表の見出し `[[path]]` を定義します。同じ見出しの繰り返しは要素を足すことです。
+func (k keySpace) defineArray(path string) error {
+	switch {
+	case k.tables[path]:
+		return invalid("表を配列の表として定義しています")
+	case k.values[path]:
+		return invalid("値として定義したキーを配列の表として定義しています")
+	case k.valueAbove(path):
+		return invalid("値として定義したキーの下に配列の表を定義しています")
+	case k.dotted[path]:
+		return invalid("ドットのキーで定義した表を、配列の表として定義しています")
+	}
+	k.arrays[path] = true
+	return nil
+}
+
+// valueAbove は、path より上の経路のどれかに値を定義したかを返します。
+func (k keySpace) valueAbove(path string) bool {
+	for v := range k.values {
+		if strings.HasPrefix(path, v+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// anyBelow は、path より下の経路に値か表を定義したかを返します。
+func (k keySpace) anyBelow(path string) bool {
+	for _, set := range []map[string]bool{k.values, k.tables, k.arrays} {
+		for t := range set {
+			if strings.HasPrefix(t, path+".") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// keyParts は、ドットで区切ったキーの部分を、それぞれ normalizeKey で揃えて返します。
+func keyParts(key string) []string {
+	parts := tomlKeyPart.FindAllString(key, -1)
+	for i, p := range parts {
+		parts[i] = normalizeKey(p)
+	}
+	return parts
 }
 
 // normalizeKey は、ドットで区切ったキーを、各部分の前後の空白を落として結び直します。
@@ -160,12 +285,12 @@ func multilineString(first string, more []string) (string, int, error) {
 				}
 			}
 			if rest := strings.TrimSpace(after); rest != "" && !strings.HasPrefix(rest, "#") {
-				return "", 0, xerrors.New("値の後ろに余分な文字があります")
+				return "", 0, invalid("値の後ろに余分な文字があります")
 			}
 			return str, consumed, nil
 		}
 		if consumed == len(more) {
-			return "", 0, xerrors.New("複数行の文字列が閉じていません")
+			return "", 0, invalid("複数行の文字列が閉じていません")
 		}
 		body += "\n" + strings.TrimSuffix(more[consumed], "\r")
 	}
@@ -188,15 +313,15 @@ func parseString(s string) (string, string, error) {
 				return str, s[i+1:], nil
 			}
 		}
-		return "", "", xerrors.New("文字列が閉じていません")
+		return "", "", invalid("文字列が閉じていません")
 	case strings.HasPrefix(s, "'"):
 		end := strings.IndexByte(s[1:], '\'')
 		if end < 0 {
-			return "", "", xerrors.New("文字列が閉じていません")
+			return "", "", invalid("文字列が閉じていません")
 		}
 		return s[1 : end+1], s[end+2:], nil
 	}
-	return "", "", xerrors.New("文字列ではありません")
+	return "", "", invalid("文字列ではありません")
 }
 
 // parseValue は、1行に収まる値を1つ読み、その後ろの文字を返します。
@@ -204,24 +329,28 @@ func parseValue(s string) (string, error) {
 	s = strings.TrimLeft(s, " \t")
 	switch {
 	case s == "":
-		return "", xerrors.New("値がありません")
+		return "", invalid("値がありません")
 	case s[0] == '"' || s[0] == '\'':
 		_, rest, err := parseString(s)
 		return rest, err
 	case s[0] == '[':
 		return parseSeq(s[1:], ']', parseValue)
 	case s[0] == '{':
+		keys := newKeySpace()
 		return parseSeq(s[1:], '}', func(rest string) (string, error) {
-			m := tomlInlineKey.FindString(rest)
-			if m == "" {
-				return "", xerrors.New("インラインの表にキーがありません")
+			m := tomlInlineKey.FindStringSubmatch(rest)
+			if m == nil {
+				return "", invalid("インラインの表にキーがありません")
 			}
-			return parseValue(rest[len(m):])
+			if _, err := keys.defineValue("", keyParts(m[1])); err != nil {
+				return "", err
+			}
+			return parseValue(rest[len(m[0]):])
 		})
 	}
 	m := tomlScalar.FindStringSubmatchIndex(s)
 	if m == nil {
-		return "", xerrors.New("値として読めません")
+		return "", invalid("値として読めません")
 	}
 	return s[m[3]:], nil
 }
@@ -244,13 +373,13 @@ func parseSeq(s string, closer byte, item func(string) (string, error)) (string,
 		first = false
 		switch {
 		case s == "":
-			return "", xerrors.New("配列か表が閉じていません")
+			return "", invalid("配列か表が閉じていません")
 		case s[0] == ',':
 			s = s[1:]
 		case s[0] == closer:
 			return s[1:], nil
 		default:
-			return "", xerrors.New("配列か表の要素の区切りがありません")
+			return "", invalid("配列か表の要素の区切りがありません")
 		}
 	}
 }
@@ -265,7 +394,7 @@ func unescape(body string, multiline bool) (string, error) {
 			continue
 		}
 		if i+1 >= len(body) {
-			return "", xerrors.New("エスケープが途中で終わっています")
+			return "", invalid("エスケープが途中で終わっています")
 		}
 		switch c := body[i+1]; {
 		case strings.IndexByte(`btnfr"\`, c) >= 0:
@@ -277,15 +406,15 @@ func unescape(body string, multiline bool) (string, error) {
 				n = 8
 			}
 			if i+2+n > len(body) || !isHex(body[i+2:i+2+n]) {
-				return "", xerrors.New("\\" + string(c) + " の後ろの16進数が足りません")
+				return "", invalid("\\" + string(c) + " の後ろの16進数が足りません")
 			}
 			v, err := strconv.ParseUint(body[i+2:i+2+n], 16, 32)
 			if err != nil || v > utf8.MaxRune {
-				return "", xerrors.New("\\" + string(c) + " が Unicode のスカラー値ではありません")
+				return "", invalid("\\" + string(c) + " が Unicode のスカラー値ではありません")
 			}
 			r := rune(v)
 			if !utf8.ValidRune(r) {
-				return "", xerrors.New("\\" + string(c) + " が Unicode のスカラー値ではありません")
+				return "", invalid("\\" + string(c) + " が Unicode のスカラー値ではありません")
 			}
 			b.WriteRune(r)
 			i += 1 + n
@@ -296,7 +425,7 @@ func unescape(body string, multiline bool) (string, error) {
 				i++
 			}
 		default:
-			return "", xerrors.New("知らないエスケープ \\" + string(c) + " があります")
+			return "", invalid("知らないエスケープ \\" + string(c) + " があります")
 		}
 	}
 	return b.String(), nil

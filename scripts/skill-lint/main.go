@@ -31,6 +31,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -47,10 +48,14 @@ const (
 	toolName = "skill-lint"
 	// 綴りは実ファイルと厳密に一致させること。macOS はファイル名の大文字小文字を区別しない
 	// ので、取り違えても手元では開けてしまい、気づけない。
-	makefile   = "Makefile"
-	skillDoc   = ".md"
-	skillEntry = "SKILL.md"
-	scratchDir = "tmp"
+	makefile = "Makefile"
+	// makefilesDir は、include される断片の置き場所です。ここの .mk は、makefile から include で
+	// 辿れなければなりません。
+	makefilesDir = ".makefiles"
+	makefileExt  = ".mk"
+	skillDoc     = ".md"
+	skillEntry   = "SKILL.md"
+	scratchDir   = "tmp"
 	// selfPrefix は、見出しの span が参照元の文書そのものを指すことを示す直前の語です。間の空白は問いません。
 	selfPrefix = "本書の"
 )
@@ -72,7 +77,8 @@ var (
 	makeInvocation = regexp.MustCompile(`^make(\s|$)`)
 	// make へ渡してよい形。外れた語が出たときの扱いは makeTargets を見よ。
 	makeArgument = regexp.MustCompile(`^[A-Za-z0-9_%.<>{},*/-]+$`)
-	includeLine  = regexp.MustCompile(`(?m)^include\s+(\S+)\s*$`)
+	// include の行。`-include` / `sinclude` も拾うのは、読まずに通すのではなく、誤りとして返すためである。
+	includeLine = regexp.MustCompile(`^ *(-include|sinclude|include)(?:[ \t]+(.*))?$`)
 	// .PHONY の宣言。`##` 以降はヘルプの注記で、ターゲット名ではない。
 	phonyLine = regexp.MustCompile(`^\.PHONY:\s*(.+)$`)
 	// 規則の行。`target: prereq` の形。`X = v` はコロンが無いので当たらないが、`X := v` は
@@ -101,19 +107,40 @@ var (
 	// errSpanMismatch は、位置を持つ span の抽出と lib/mdscan の抽出が食い違ったことを表します
 	// （ADR-0702 決定15）。片方が壊れた日に、そこだけ検査が消えるのを防ぎます。
 	errSpanMismatch = xerrors.New("inline code span の抽出が lib/mdscan と食い違います")
-	errFindings     = xerrors.New("不整合があります")
+	// errUnreachedMakefile は、.makefiles/ の .mk を makefile から include で辿れなかったことを表します
+	// （ADR-0702 決定15）。include の読み方が壊れた日に、そこのターゲットが黙って集合から落ちるのを防ぎます。
+	errUnreachedMakefile = xerrors.New("makefile から include で辿れない .mk があります")
+	errInclude           = xerrors.New("include の行を解釈できません")
+	errFindings          = xerrors.New("不整合があります")
+)
+
+// 終了コード。何を 2 にするかは exitCode が持ちます。
+const (
+	exitOK      = 0
+	exitFailure = 1
+	exitNotSeen = 2
 )
 
 func main() {
 	log.SetFlags(0)
-	if err := run(os.Args[1:], os.Stdout, platformOnly); err != nil {
-		for _, sentinel := range []error{errNoSkill, errNoAgent, errNoSkillDoc, errNoMakeTarget, errNoReference} {
-			if xerrors.Is(err, sentinel) {
-				log.Printf("❌ %s: %v", toolName, err)
-				os.Exit(2)
-			}
-		}
-		log.Fatalf("❌ %s: %v", toolName, err)
+	err := run(os.Args[1:], os.Stdout, platformOnly)
+	if err != nil {
+		log.Printf("❌ %s: %v", toolName, err)
+	}
+	os.Exit(exitCode(err))
+}
+
+// exitCode は、run の結果を終了コードへ写します。
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return exitOK
+	case xerrors.Is(err, errNoSkill), xerrors.Is(err, errNoAgent), xerrors.Is(err, errNoSkillDoc),
+		xerrors.Is(err, errNoMakeTarget), xerrors.Is(err, errNoReference),
+		xerrors.Is(err, errSpanMismatch), xerrors.Is(err, errUnreachedMakefile):
+		return exitNotSeen
+	default:
+		return exitFailure
 	}
 }
 
@@ -200,7 +227,7 @@ func checkTree(root string, t tree, skills, roots map[string]bool, targets targe
 		return nil, 0, 0, err
 	}
 
-	e := env{root: root, roots: roots, targets: targets, skills: skills, skillRef: t.skillRef, sections: sections, headings: map[string][]string{}}
+	e := env{root: root, roots: roots, targets: targets, skills: skills, skillRef: t.skillRef, sections: sections, headings: map[string][]string{}, spans: codeSpans}
 	var findings []lintreport.Finding
 	refs := 0
 	for _, doc := range docs {
@@ -234,6 +261,8 @@ type env struct {
 	sections map[string]map[int]bool
 	// headings は、見出しを読んだ文書の見出し行です。同じ文書を何度も読まないために持ちます。
 	headings map[string][]string
+	// spans は、行から位置つきの span を取り出します。checkDoc はその結果を lib/mdscan の抽出と突き合わせます。
+	spans func(line string) []codeSpan
 }
 
 // checkDoc は文書1件を検査し、違反と、実在を確かめた参照の件数を返します。
@@ -250,7 +279,7 @@ func checkDoc(doc string, content []byte, e env) ([]lintreport.Finding, int, err
 	}
 
 	for _, line := range mdscan.Lines(content) {
-		spans := codeSpans(line.Text)
+		spans := e.spans(line.Text)
 		if err := sameSpans(spans, mdscan.InlineCodes(line.Text)); err != nil {
 			return nil, 0, xerrors.Wrapf(err, "%s:%d", doc, line.Number)
 		}
@@ -418,21 +447,14 @@ func (t targetSet) has(name string) bool {
 	return false
 }
 
-// collectMakeTargets は makefile と、そこが include する .mk からターゲット名を集めます。
+// collectMakeTargets は makefile と、そこから include で辿れる .mk からターゲット名を集めます。
 //
 // **`make help` の一覧を正としない。** あれは `.PHONY: <name> ##` という注記を持つものだけを
 // 並べるため、注記を持たない help 自身が一覧に出ない。include を辿って宣言そのものを読む。
+//
+// 辿った結果は .makefiles/ の .mk の一覧と突き合わせ、辿れなかったものは errUnreachedMakefile で返します。
 func collectMakeTargets(root string) (targetSet, error) {
 	set := targetSet{exact: map[string]bool{}}
-
-	content, err := os.ReadFile(filepath.Clean(filepath.Join(root, makefile)))
-	if err != nil {
-		return set, xerrors.Wrapf(err, "%s の読み取り", makefile)
-	}
-	files := []string{makefile}
-	for _, m := range includeLine.FindAllStringSubmatch(string(content), -1) {
-		files = append(files, m[1])
-	}
 
 	r, err := os.OpenRoot(root)
 	if err != nil {
@@ -440,16 +462,115 @@ func collectMakeTargets(root string) (targetSet, error) {
 	}
 	defer func() { _ = r.Close() }()
 
-	for _, f := range files {
+	reached := map[string]bool{makefile: true}
+	for queue := []string{makefile}; len(queue) > 0; queue = queue[1:] {
+		f := queue[0]
 		c, err := r.ReadFile(f)
 		if err != nil {
 			return set, xerrors.Wrapf(err, "%s の読み取り", f)
+		}
+		names, err := includes(string(c))
+		if err != nil {
+			return set, xerrors.Wrapf(err, "%s", f)
+		}
+		for _, n := range names {
+			n = filepath.ToSlash(filepath.Clean(n))
+			if !reached[n] {
+				reached[n] = true
+				queue = append(queue, n)
+			}
 		}
 		for _, name := range parseTargets(string(c)) {
 			addTarget(&set, name)
 		}
 	}
+
+	unreached, err := unreachedMakefiles(root, reached)
+	if err != nil {
+		return set, err
+	}
+	if len(unreached) > 0 {
+		return set, xerrors.Wrapf(errUnreachedMakefile, "%s", strings.Join(unreached, ", "))
+	}
 	return set, nil
+}
+
+// includes は、make の断片 content の include の行が名指すファイルを、書かれた順に返します。
+//
+// 行末の注釈を落とし、1行に並んだ複数の名前を読みます。読めない行は errInclude で返します ——
+// 読み飛ばすと、そこが名指す .mk のターゲットが黙って集合から落ちます。`-include` / `sinclude` は
+// ファイルが無ければ黙って通るので、集まるターゲットがその日の作業ツリーで変わります。変数と glob は
+// 展開しないと名前が定まりません。
+func includes(content string) ([]string, error) {
+	var files []string
+	for i, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(line, "\t") {
+			continue // レシピ行
+		}
+		m := includeLine.FindStringSubmatch(stripComment(line))
+		if m == nil {
+			continue
+		}
+		names := strings.Fields(m[2])
+		switch {
+		case m[1] != "include":
+			return nil, xerrors.Wrapf(errInclude, "%d 行目: `%s` は無いファイルを黙って飛ばします", i+1, m[1])
+		case strings.HasSuffix(strings.TrimRight(m[2], " \t"), "\\"):
+			return nil, xerrors.Wrapf(errInclude, "%d 行目: 行の継続は読みません", i+1)
+		case len(names) == 0:
+			return nil, xerrors.Wrapf(errInclude, "%d 行目: 名前がありません", i+1)
+		}
+		for _, n := range names {
+			if strings.ContainsAny(n, "$*?[") {
+				return nil, xerrors.Wrapf(errInclude, "%d 行目: `%s` は展開しないと名前が定まりません", i+1, n)
+			}
+		}
+		files = append(files, names...)
+	}
+	return files, nil
+}
+
+// stripComment は、make の行から注釈（`\#` で逃がしていない `#` 以降）を落とします。
+func stripComment(line string) string {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '#':
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// unreachedMakefiles は、.makefiles/ の下の .mk のうち、reached に無いものを root からの相対パスで返します。
+// .makefiles/ が無ければ空を返します。
+func unreachedMakefiles(root string, reached map[string]bool) ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(filepath.Join(root, makefilesDir), func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(p, makefileExt) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if rel = filepath.ToSlash(rel); !reached[rel] {
+			out = append(out, rel)
+		}
+		return nil
+	})
+	if xerrors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, xerrors.Wrapf(err, "%s の走査", makefilesDir)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func parseTargets(content string) []string {

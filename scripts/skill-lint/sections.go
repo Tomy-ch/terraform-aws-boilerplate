@@ -115,7 +115,8 @@ func sectionRefs(rest string) ([]int, error) {
 // collectSections は、dir の下のスキルごとに、SKILL.md が宣言する番号付きの節の番号を集めます。
 //
 // 番号付きの節を1つも宣言しないスキルと、SKILL.md が無いスキル（Codex の側の欠けは checkCodexLayout が
-// 報告する）は持ちません。
+// 報告する）は持ちません。int に収まらない番号の見出しは errSectionNumber で返します —— 読み飛ばすと、
+// その節を指す参照がすべて「存在しない節」として報告され、宣言の側の誤りが見えなくなります。
 func collectSections(root, dir string, skills map[string]bool) (map[string]map[int]bool, error) {
 	sections := map[string]map[int]bool{}
 	for name := range skills {
@@ -133,9 +134,11 @@ func collectSections(root, dir string, skills map[string]bool) (map[string]map[i
 			if m == nil {
 				continue
 			}
-			if v, err := strconv.Atoi(m[1] + m[2]); err == nil {
-				nums[v] = true
+			v, err := strconv.Atoi(m[1] + m[2])
+			if err != nil {
+				return nil, xerrors.Wrapf(errSectionNumber, "%s:%d の §%s", file, line.Number, m[1]+m[2])
 			}
+			nums[v] = true
 		}
 		if len(nums) > 0 {
 			sections[name] = nums
@@ -155,20 +158,28 @@ func headingLines(content []byte) []string {
 	return heads
 }
 
-// hasHeading は、見出しの行のどれかが span と同じか、span で始まり直後が英数字でないかを返します。
+// hasHeading は、見出しの行のどれかが span と同じか、span で始まるかを返します。ただし span の末尾と
+// 見出しの続きの先頭がともに ASCII の英数字なら、語の途中で切れているので当てません。
 //
 // 前方一致にするのは、参照が見出しの題の頭だけを書く（`## Step 6` で
-// `## Step 6 — Post Findings …` を指す）ことを許すためです。直後を語の境界に限るのは、`## Step 6` が
-// `## Step 60` に当たって、消えた見出しの参照を通さないためです。
+// `## Step 6 — Post Findings …` を、`## 変更` で `## 変更してよい範囲` を指す）ことを許すためです。
+// 境界を ASCII の英数字の間に限るのは、`## Step 6` が `## Step 60` に当たって消えた見出しの参照を
+// 通さないためで、語を空白で区切らない日本語には語の境界が無いためです。
 func hasHeading(heads []string, span string) bool {
+	last, _ := utf8.DecodeLastRuneInString(span)
 	for _, h := range heads {
 		rest, ok := strings.CutPrefix(h, span)
 		if !ok {
 			continue
 		}
-		if r, _ := utf8.DecodeRuneInString(rest); rest == "" || !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+		next, _ := utf8.DecodeRuneInString(rest)
+		if rest == "" || !isASCIIAlnum(last) || !isASCIIAlnum(next) {
 			return true
 		}
 	}
 	return false
+}
+
+func isASCIIAlnum(r rune) bool {
+	return r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r))
 }
