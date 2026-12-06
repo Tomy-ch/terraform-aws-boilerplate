@@ -146,13 +146,12 @@ define CI_TEST
 	./$(SCRIPT_BIN)/replica-test verdict -work $(call CI_TEST_WORK,$(1),$(2))
 endef
 
-# 掃除の入口の作業の置き場（replica-test leftovers と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。
+# 掃除の入口の作業の置き場（replica-test leftovers・postcheck と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。
 # $(1)=env $(2)=use case
 CI_CLEANUP_WORK = $(abspath $(CI_PLAN_DIR)/cleanup-$(1)-$(2))
 
-# $(1)=env $(2)=use case。照合（leftovers）が消してよい余剰を作業ファイルに書き、guard がアカウントを確かめ、nuke が
-# aws-nuke を dry-run で起動して消すとした集合を余剰と照らす。どの段が落ちても verdict まで走らせ、3つの段の判定は
-# verdict が持つ。前の起動の余剰の作業ファイルは leftovers が最初に消し、nuke は照合の結果が 0 か 1 のときだけ起動する。
+# $(1)=env $(2)=use case。段の順序と判定は .github/workflows/README.md の「掃除」。どの段が落ちても verdict まで走らせ、
+# 段を起動してよいかは各段が入口で前の段の結果を読んで決める。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。期待するアカウントは environment の secret。
 define CI_CLEANUP
 @mkdir -p "$(call CI_CLEANUP_WORK,$(1),$(2))"
@@ -160,10 +159,14 @@ define CI_CLEANUP
 @$(call BUILD_SCRIPT_HOST,sandbox-cleanup)
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
 	work="$(call CI_CLEANUP_WORK,$(1),$(2))"; \
+	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
 	sc="env $$unset_env AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/sandbox-cleanup"; \
-	env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test leftovers -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -work "$$work" || true; \
+	$$rt leftovers -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -work "$$work" || true; \
 	$$sc guard -region "$$region" -profile $(TF_LOCAL_PROFILE) -work "$$work" -project $(TF_LOCAL_PROJECT) -expected-account "$$CI_ACCOUNT_ID" || true; \
 	$$sc nuke -mode dry-run -profile $(TF_LOCAL_PROFILE) -work "$$work" -aws-nuke aws-nuke || true; \
+	$$sc nuke -mode remove -profile $(TF_LOCAL_PROFILE) -work "$$work" -aws-nuke aws-nuke || true; \
+	$$sc schedule-keys -profile $(TF_LOCAL_PROFILE) -work "$$work" || true; \
+	$$rt postcheck -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -work "$$work" || true; \
 	./$(SCRIPT_BIN)/sandbox-cleanup verdict -work "$$work"
 endef
 
@@ -562,7 +565,7 @@ ci-test-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,int
 ci-test-sandbox-state-backend:
 	@$(call CI_TEST,sandbox,state-backend)
 
-.PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らす
+.PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
 ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)
 ci-cleanup-sandbox-state-backend:
 	@$(call CI_CLEANUP,sandbox,state-backend)

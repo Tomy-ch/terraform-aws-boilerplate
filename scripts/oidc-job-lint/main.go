@@ -105,9 +105,10 @@
 //     では掃除の資格情報を取らない。待つ job（検証の job を除く）と入口の step は if: と continue-on-error: を持たない
 //   - どの workflow にも、aws-nuke の削除を有効にする `--no-dry-run` と、アカウントの alias の確認を外す `--no-alias-check` を
 //     （- が1つの形も）書かない。aws-nuke の名前は、コメントの行と mise の道具の指定（`aqua:ekristen/aws-nuke`）のほかの
-//     行に書かない —— aws-nuke を起動するのは掃除の driver（make ci-cleanup-*）だけである（ADR-0702 決定26。掃除は
-//     dry-run だけを組む）。主の守りは掃除の driver（scripts/sandbox-cleanup）の実行時の拒否 —— AWS_NUKE_ の環境変数が在れば
-//     起動せず、aws-nuke の flag は driver だけが組む —— で、この字面の禁止は workflow の書き換えを早く止める従の守りである
+//     行に書かない —— aws-nuke を起動し、その flag を組むのは掃除の driver（make ci-cleanup-*）だけである（ADR-0702
+//     決定26。削除の flag は、driver の nuke -mode remove が、同じ設定の dry-run の一致の後にだけ組む）。主の守りは掃除の
+//     driver（scripts/sandbox-cleanup）の実行時の拒否 —— AWS_NUKE_ の環境変数が在れば起動せず、削除の前提が無ければ起動
+//     しない —— で、この字面の禁止は workflow の書き換えを早く止める従の守りである
 //
 // job の直下の uses: で reusable workflow を呼び、permissions に id-token: write を持つ job は対象の job に数えず、
 // このリポジトリの ./.github/workflows/ の下の、workflow_call だけで起動する workflow を呼び、permissions を
@@ -200,16 +201,15 @@ var (
 	ciApply    = entryRuns[cientry.Apply]
 	ciEntry    = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, cientry.Kinds()...)
 	// entryToken は make の有無も名前の形も問わない。行継続・$(MAKE)・式で組んだ名前の入口も数える。
-	entryToken  = cientry.MustPattern(`\bci-`, `-`, cientry.Kinds()...)
-	unlockEntry = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Unlock])
-	holdEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Hold])
-	otherEntry  = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, slices.DeleteFunc(cientry.Kinds(), func(k cientry.Kind) bool { return k.Name == cientry.Hold })...)
-	applyEntry  = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Apply])
-	planEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, kindOf[cientry.Plan])
-	runEntry    = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, kindOf[cientry.Plan], kindOf[cientry.Apply], kindOf[cientry.Drift])
-	driftEntry  = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Drift])
-	testEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Test])
-	// cleanupEntry は掃除の入口。
+	entryToken   = cientry.MustPattern(`\bci-`, `-`, cientry.Kinds()...)
+	unlockEntry  = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Unlock])
+	holdEntry    = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Hold])
+	otherEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, slices.DeleteFunc(cientry.Kinds(), func(k cientry.Kind) bool { return k.Name == cientry.Hold })...)
+	applyEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Apply])
+	planEntry    = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, kindOf[cientry.Plan])
+	runEntry     = cientry.MustPattern(`\bmake\b.*\bci-`, `-[a-z0-9-]+`, kindOf[cientry.Plan], kindOf[cientry.Apply], kindOf[cientry.Drift])
+	driftEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Drift])
+	testEntry    = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Test])
 	cleanupEntry = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Cleanup])
 	// nukeUnsafe は、aws-nuke の削除を有効にする flag と、アカウントの alias の確認を外す flag。aws-nuke（urfave/cli）は
 	// 1つの - の形も受けるので、- の数を問わない。コメントの行も数える。
@@ -251,9 +251,8 @@ var (
 	// echoText は、拒否の失敗の echo の引数。引用符の中に置換・逆引用符・逆斜線を持たない。
 	echoText    = `"(?:[^"$` + "`" + `\\]|\$[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*\})*"`
 	refusalFail = `\|\|\s*(?:exit\s+1|\{\s+echo\s+` + echoText + `\s*;\s*exit\s+1\s*;\s*\})`
-	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。fork（head の
-	// repository の id）と起動した主体の Dependabot を比べ、当たれば失敗する。sandbox は Pull Request を開いた主体も
-	// 比べる（checkSandboxRefusal）。
+	// untrustedCompares は refuse-untrusted の run: に必ず置く行、untrustedOptional は置いてよい行。比べる内容は
+	// checkUntrustedBody が持つ。
 	untrustedCompares = []*regexp.Regexp{refusalLine(`test "$HEAD_REPO_ID" = "$REPO_ID"`), refusalLine(`test "$ACTOR" != "dependabot[bot]"`)}
 	untrustedAuthor   = refusalLine(`test "$AUTHOR" != "dependabot[bot]"`)
 	untrustedOptional = []*regexp.Regexp{untrustedAuthor, accountRefusal}
@@ -603,7 +602,7 @@ func check(file, source string, envs environments) (int, []lintreport.Finding) {
 		}
 		if nukeUnsafe.MatchString(text) {
 			findings = append(findings, lintreport.Finding{File: file, Line: i + 1,
-				Message: "--no-dry-run と --no-alias-check を書かないでください（- が1つの形も同じ）。掃除は aws-nuke を dry-run で、alias の確認を外さずに起動します（ADR-0702 決定26）"})
+				Message: "--no-dry-run と --no-alias-check を書かないでください（- が1つの形も同じ）。aws-nuke の flag は掃除の driver だけが組み、削除の flag は dry-run の一致の後の nuke -mode remove だけが組み、alias の確認は外しません（ADR-0702 決定26）"})
 		}
 		if !commentLine.MatchString(text) && nukeName.MatchString(nukeTool.ReplaceAllString(text, "")) {
 			findings = append(findings, lintreport.Finding{File: file, Line: i + 1,
@@ -1080,8 +1079,8 @@ func checkSandboxApply(job workflow.Job, cred workflow.Line, w workflowInfo, fin
 }
 
 // checkSandboxRefusal は、sandbox の apply の job の拒否の step が、Pull Request の payload の値を見ることを検査します。
-// refuse-untrusted は fork（head の repository の id）と、起動した主体と Pull Request を開いた主体の両方の Dependabot を、
-// refuse-stale は Pull Request の head の commit と head の branch の先頭を比べる。
+// refuse-untrusted の比較は checkUntrustedBody が、refuse-stale は Pull Request の head の commit と head の branch の先頭の
+// 比較を見る。
 func checkSandboxRefusal(job workflow.Job, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
 	findings := checkRefusalContent(job, refuseUntrusted, true, finding)
 	return append(findings, checkRefusalContent(job, refuseStale, true, finding)...)
@@ -2510,7 +2509,6 @@ func stepEnvFindings(step workflow.Step, allowed []string, finding func(int, str
 	return findings
 }
 
-// envKind は、step の env: の行の読み方です。
 type envKind int
 
 const (
@@ -2520,7 +2518,6 @@ const (
 	envUnreadable                // 名前の桁にない、または名前を読めない行
 )
 
-// envLine は、step の env: の行と、その読み方です。
 type envLine struct {
 	line       workflow.Line
 	kind       envKind

@@ -469,20 +469,40 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 
 #### 掃除
 
-同じ workflow の最後の job `cleanup-sandbox-state-backend` は、期待残存の照合（ADR-0401 決定16）が余剰とした複製を、
-aws-nuke（ekristen 版）の dry-run に照らす。手順は `make ci-cleanup-sandbox-state-backend`（`ci-cleanup-<env>-<use-case>`）が
-持ち、照合（`scripts/replica-test leftovers`）が run を問わず宣言の接頭辞と tag の複製を、所有の根拠を確かめた消してよい
-余剰と、消さない余剰に分け、掃除の driver（`scripts/sandbox-cleanup`）がアカウントを確かめ（`guard`）、消してよい余剰の
-識別子だけを対象にした aws-nuke の設定を組んで dry-run で起動し、aws-nuke が消すとした集合を余剰の集合と照らす（`nuke`）。
+同じ workflow の最後の job `cleanup-sandbox-state-backend` は、期待残存の照合（ADR-0401 決定16）が余剰とした複製を消す。
+手順は `make ci-cleanup-sandbox-state-backend`（`ci-cleanup-<env>-<use-case>`）が持ち、次の段を順に起動する。
 
-- **消す対象は照合の余剰だけである。** 対象の型は S3 の Bucket・IAM の role・KMS の alias で、識別子の完全一致で限る。
-  照合の外のもの（常駐の構成物、宣言の接頭辞を持たない資源、期待残存の鍵）は対象にしない。KMS の鍵は aws-nuke の
-  対象に入れない
-- **この変更の範囲では dry-run だけを組む。** 削除の flag は組まず、`make oidc-job-lint` がどの workflow にも
-  `--no-dry-run` と `--no-alias-check`（`-` が1つの形も）を書かないことと、aws-nuke の名前をコメントの行と mise の道具の
-  指定（`aqua:ekristen/aws-nuke`）のほかに書かないこと —— aws-nuke を起動するのは掃除の driver だけであること —— を見る。
-  掃除の driver は、aws-nuke の設定を変える `AWS_NUKE_` の環境変数が在れば何も起動しない。削除を有効にするのは、dry-run の
-  証拠を見た後の別の変更である
+1. 照合（`scripts/replica-test leftovers`）が、run を問わず宣言の接頭辞と tag の複製を、所有の根拠を確かめた消してよい
+   余剰と、消さない余剰に分ける
+2. 掃除の driver（`scripts/sandbox-cleanup`）の `guard` がアカウントを確かめる
+3. `nuke -mode dry-run` が、消してよい余剰の識別子だけを対象にした aws-nuke の設定を組んで dry-run で起動し、aws-nuke が
+   消すとした集合を余剰の集合と照らす
+4. `nuke -mode remove` が、同じ設定で aws-nuke を削除の mode で起動し、余剰の Bucket・role・alias を消す
+5. `schedule-keys` が、余剰の鍵の削除を30日で予約する
+6. 削除の後の照合（`scripts/replica-test postcheck`）が、照合と同じ列挙と分類をやり直し、余剰の残りを数える
+
+- **消す対象は照合の余剰だけである。** aws-nuke の対象の型は S3 の Bucket・IAM の role・KMS の alias で、識別子の完全一致で
+  限る。照合の外のもの（常駐の構成物、宣言の接頭辞を持たない資源、期待残存の鍵）は対象にしない。KMS の鍵は aws-nuke の
+  対象に入れず、`schedule-keys` が鍵ごとに状態・管理者・multi-Region を読み直し、顧客管理の単一リージョンの Enabled か
+  Disabled の鍵だけを予約する。既に削除待ちの鍵は予約し直さない。鍵の tag は読み直さず、照合の分類と掃除の role の IAM の
+  tag の条件に任せる
+- **削除は、同じ入力で集合の一致を確かめた dry-run の後にだけ起動する。** `nuke -mode remove` は、`guard` と dry-run の
+  結果が 0 で、確認の記録と余剰から組み直した設定が dry-run の設定のファイルとバイト列で同じときだけ aws-nuke を起動し、
+  Bucket・role・alias の余剰が0件なら起動しない。削除の flag を組むのはこの mode だけである。`make oidc-job-lint` はどの
+  workflow にも `--no-dry-run` と `--no-alias-check`（`-` が1つの形も）を書かないことと、aws-nuke の名前をコメントの行と
+  mise の道具の指定（`aqua:ekristen/aws-nuke`）のほかに書かないこと —— aws-nuke を起動するのは掃除の driver だけであること
+  —— を見る。掃除の driver は、aws-nuke の設定を変える `AWS_NUKE_` の環境変数が在れば何も起動しない
+- **削除の結果は、aws-nuke の出力の終わりの形で読む。** すべて消えた形（`Nuke complete` の行と終了 0）は 0、消せないものが
+  残った形（失敗の行と fatal の `failed` と終了 1）は 1 にし、型ごとの消した数と消せなかった数と、理由の error の code
+  だけを出す。知らない行・終わりの形の崩れ・余剰の外の識別子を消そうとした行は 2 にする。aws-nuke（v3.69.1）の削除の
+  mode の行の形と終了コードは、固定した版の source から写した
+- **鍵の予約は、削除が判定できなかった run では行わない。** `schedule-keys` は `guard` が 0 で、削除の結果が在り 2 でない
+  ときだけ起動する。削除が消せないものを残した（1）だけなら予約を続ける —— 鍵の予約は alias の削除に依らず、消せない
+  Bucket が1つ在るだけで鍵の課金を続けない
+- **消えたことは、aws-nuke の自己申告ではなく削除の後の照合で確かめる。** `postcheck` は掃除の role の読み取りだけで、
+  消してよい余剰も消さない余剰も残っていないことと、照合が余剰とした鍵がどれも削除待ちで予定日が期待残存の宣言の窓の
+  内側にあることを確かめる。消した直後の一覧の遅れのために、10 秒おきに 6 回まで読み直す。予約した鍵は、次の run の照合で
+  期待残存（run ごとに宣言の本数まで、予定日の前の削除待ち）として読まれる
 - **検証が落ちても走るが、検出が落ちた run では走らない。** job の `if:` はちょうど
   `${{ always() && needs.test-infra-code-gate.result == 'success' }}` で、`needs` は検出の job と同じ workflow のすべての
   検証の job である。検出が成功しなかった run では、掃除の role の資格情報を取らない（ADR-0602 決定14）
@@ -491,25 +511,38 @@ aws-nuke（ekristen 版）の dry-run に照らす。手順は `make ci-cleanup-
   検証の job と同じである。同じ group なので、掃除は次の run の検証と重ならない
 - **アカウントの取り違えは資格情報の後、aws-nuke の前に止める。** `guard` が、呼び出し元のアカウント・管理アカウントが共有
   するアカウントの ID の一覧の sandbox・environment の secret `AWS_ACCOUNT_ID` の三者の一致と、account alias を確かめる
-- **alias の参照先は aws-nuke の前に確かめる。** aws-nuke の `KMSAlias` の行は参照先の鍵を持たないので、dry-run の照らし
-  合わせは alias の名前しか比べない。`guard` が `kms list-aliases` を読み、余剰の alias のいまの参照先が照合の確かめた
+- **alias の参照先は aws-nuke の前に確かめる。** aws-nuke の `KMSAlias` の行は参照先の鍵を持たないので、aws-nuke の出力の
+  照らし合わせは alias の名前しか比べない。`guard` が `kms list-aliases` を読み、余剰の alias のいまの参照先が照合の確かめた
   参照先と同じでなければ job を赤にし、`nuke` を走らせない
-- **照合が落ちた起動では aws-nuke を起動しない。** 照合は最初に前の起動の余剰の作業ファイルを消し、結果を2で置き直す。
-  `nuke` は照合の結果が 0 か 1 のときだけ aws-nuke を起動する
-- **結果は掃除の job の成否に出る。** 照合の消さない余剰、アカウントの不一致、dry-run の消す集合と余剰の集合の違いは
-  job を赤にし、`notify-failure` が通知する。公開のログには型・状態・件数だけを出す
+- **前の段が落ちた起動では後の段を起動しない。** 照合は最初に前の起動の余剰の作業ファイルを消し、照合と削除の後の照合の
+  結果を2で置き直す。後の段は入口で前の段の結果を読み、起動できる値でなければ何も起動せずに 2 を書く。make は `|| true` で
+  すべての段と `verdict` を走らせるだけで、終了コードを計算しない
+- **結果は掃除の job の成否に出る。** 照合の消さない余剰、アカウントの不一致、dry-run の消す集合と余剰の集合の違い、消せ
+  なかった資源、予約できない鍵、削除の後の残りは job を赤にし、`notify-failure` が通知する。公開のログには型・状態・件数
+  だけを出す
+
+残った資源の特定: 公開のログは件数しか出さないので、所有者は手元から
+`make leftovers-report-sandbox-state-backend PROFILE=<sandbox を読める profile>` を走らせる。照合と同じ列挙と分類を
+読み取りだけで行い、消してよい余剰と消さない余剰の識別子と理由（名前の形・run の tag・予定日の経過・run ごとの本数の超過・
+alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-report.json`（置き場は 0700、報告は 0600）に
+書き、端末には件数と報告の path だけを出す。報告の中身は会話・issue・Pull Request へ写さない。
 
 止め方: 掃除の job だけを止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が
 資格情報の前に落とす）か、environment を消す（role の信頼条件が environment の名前で job を限るので assume が拒まれる）。
-workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。
+workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。どれも、走っている job の削除と発行済みの
+session は止めない。走っている run は `gh run cancel` で止める。
 
 保証しないこと:
 
-- **余剰が消えること。** この変更の範囲では aws-nuke は dry-run だけで、何も消さない。余剰は人が確かめて消す
-- **dry-run の一致が削除の一致であること。** aws-nuke の dry-run は削除の手順（Bucket の中身・Policy・logging の外し、
-  policy を持つ role の削除の失敗）を走らせない。削除を有効にする変更が、削除の後の照合で確かめる
-- **aws-nuke の版を上げた後の形。** 出力の形と型の API は版で変わる。版を上げる変更は、merge の後の手動の起動の dry-run で
-  確かめる（Pull Request の上では走らない）
+- **余剰がすべて消えること。** 掃除の role は Object Lock の保持の迂回も role の policy の付け外しも持たない
+  （deployment-identity/ADR-0201 決定24）ので、保持中の object を持つ Bucket と policy を持つ role は残りうる。消せなかった
+  資源は削除の後の照合が赤にし、人が `make leftovers-report-sandbox-state-backend` で特定して消す
+- **予約した鍵の取り消し。** 掃除の role は `kms:CancelKeyDeletion` を持たない。取り消しは、その権限を持つ別の主体が30日の
+  待機の間に行う
+- **削除の途中で打ち切られた run の後始末。** job が timeout か session の期限で打ち切られると、一部だけ消えた状態が残る。
+  残りは次の run の掃除が照合からやり直す
+- **aws-nuke の版を上げた後の形。** 出力の形と型の API は版で変わる。版を上げる変更は、固定した版の source と照らし直し、
+  merge の後の手動の起動で確かめる（Pull Request の上では走らない）
 
 ### lock の解除の job
 
@@ -872,7 +905,7 @@ truthy 側へ置く。
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
-| `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 実測できる完了 run が無い（新設）。AWS の API を呼ぶ。掃除の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 削除を含む完了 run の実測が無い。aws-nuke の削除の待ち（周ごとに5秒、失敗の打ち切りまで約3周）と削除の後の照合の読み直し（最長 50 秒）を含む。掃除の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
