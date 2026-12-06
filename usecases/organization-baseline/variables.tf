@@ -117,6 +117,17 @@ variable "ec2_report_manage_role_arn" {
   }
 }
 
+variable "ec2_report_plan_role_arn" {
+  description = "管理アカウントの CI の plan の role の ARN（`deployment-identity` の `plan_role_arn`）。EC2 の account status report の鍵の Key Policy が、この role に鍵の読み取りだけを許す。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.ec2_report_plan_role_arn))
+    error_message = "ec2_report_plan_role_arn は IAM の role の ARN にしてください。"
+  }
+}
+
 variable "state_bucket_arn" {
   description = "管理アカウントの state Bucket の ARN（`state-backend` の `bucket_arn`）。`organization_admin` の permission set に、この Bucket と object の書き込みを拒ませる。"
   type        = string

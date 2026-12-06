@@ -66,6 +66,7 @@ module "organization_baseline" {
   identity_center                 = local.identity_center
   identity_center_manage_role_arn = module.deployment_identity.identity_center_manage_role_arn
   ec2_report_manage_role_arn      = module.deployment_identity.ec2_report_manage_role_arn
+  ec2_report_plan_role_arn        = module.deployment_identity.plan_role_arn
 }
 
 locals {

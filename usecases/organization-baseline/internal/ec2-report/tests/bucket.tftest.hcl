@@ -14,8 +14,10 @@ mock_provider "aws" {
 }
 
 variables {
-  project         = "tabp"
-  manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  project              = "tabp"
+  manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  break_glass_role_arn = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+  plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 run "bucket" {
@@ -98,7 +100,7 @@ run "manage_role_in_other_account" {
     manage_role_arn = "arn:aws:iam::222222222222:role/tabp-admin-ci-apply-identity"
   }
 
-  expect_failures = [aws_s3_bucket.this, aws_iam_role.this]
+  expect_failures = [aws_s3_bucket.this, aws_iam_role.this, aws_kms_key.this]
 }
 
 run "manage_role_not_role" {

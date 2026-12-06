@@ -51,6 +51,7 @@ variables {
   state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
   identity_center_manage_role_arn = "arn:aws:iam::444444444444:role/tabp-admin-ci-apply-identity"
   ec2_report_manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  ec2_report_plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 override_data {
@@ -164,6 +165,21 @@ run "ec2_report_without_identity_center" {
   }
 }
 
+
+# Key Policy の管理は apply-identity（鍵の削除を除く）と break-glass の role に、読み取りは plan の role に名指す（organization-baseline/ADR-0102 決定3・5）。
+run "ec2_report_key_principals" {
+  command = plan
+
+  assert {
+    condition = [for s in jsondecode(module.ec2_report.key_policy).Statement : s.Principal.AWS] == [
+      ["arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"],
+      ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"],
+      ["arn:aws:iam::111111111111:role/tabp-admin-ci-plan"],
+      ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"],
+    ]
+    error_message = "report の鍵の Key Policy が、管理に ec2_report_manage_role_arn と break-glass の role を順に、読み取りに ec2_report_plan_role_arn を、暗号操作に report の role を名指していません。"
+  }
+}
 
 run "identity_center_outputs" {
   command = apply

@@ -14,8 +14,10 @@ mock_provider "aws" {
 }
 
 variables {
-  project         = "tabp"
-  manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  project              = "tabp"
+  manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  break_glass_role_arn = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+  plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 run "default_encryption" {
@@ -24,7 +26,7 @@ run "default_encryption" {
   assert {
     condition = (
       one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
-      && one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).kms_master_key_id == module.kms.key_arn
+      && one(one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default).kms_master_key_id == aws_kms_key.this.arn
       && one(aws_s3_bucket_server_side_encryption_configuration.this.rule).bucket_key_enabled == false
       && one(aws_s3_bucket_server_side_encryption_configuration.this.rule).blocked_encryption_types == tolist(["SSE-C"])
     )
@@ -32,29 +34,176 @@ run "default_encryption" {
   }
 
   assert {
-    condition     = output.key_alias_name == "alias/tabp-ec2-report" && module.kms.alias_name == output.key_alias_name
-    error_message = "鍵の alias が alias/<project>-ec2-report になっていません。"
+    condition     = output.key_alias_name == "alias/tabp-ec2-report" && aws_kms_alias.this.name == output.key_alias_name && aws_kms_alias.this.target_key_id == aws_kms_key.this.key_id
+    error_message = "鍵の alias が、alias/<project>-ec2-report で鍵を指していません。"
   }
 }
 
-# 鍵の暗号操作は Key Policy が report の role を名指して、S3 経由で Bucket の object に限って許す（repository-wide/ADR-0301 決定12）。
-run "key_users" {
+# modules/kms と同じ不変条件（organization-baseline/ADR-0102 決定5）。
+run "key_properties" {
   command = plan
 
   assert {
-    condition = [for s in jsondecode(module.kms.key_policy).Statement : s if s.Sid != "AccountKeyAdministration"] == [
-      {
-        Sid       = "RolesViaS3ReadWrite0"
-        Effect    = "Allow"
-        Principal = { AWS = ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"] }
-        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource  = "*"
-        Condition = {
-          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
-          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"] }
-        }
-      },
-    ]
-    error_message = "Key Policy の管理の委任の外の文が、report の role に S3 経由で Bucket の object の復号と鍵の生成だけを許す1つの文を持っていません。"
+    condition = (
+      aws_kms_key.this.key_usage == "ENCRYPT_DECRYPT"
+      && aws_kms_key.this.customer_master_key_spec == "SYMMETRIC_DEFAULT"
+      && aws_kms_key.this.multi_region == false
+      && aws_kms_key.this.is_enabled == true
+      && aws_kms_key.this.enable_key_rotation == true
+      && aws_kms_key.this.rotation_period_in_days == 365
+      && aws_kms_key.this.deletion_window_in_days == 30
+      && aws_kms_key.this.bypass_policy_lockout_safety_check == false
+      && aws_kms_key_policy.this.bypass_policy_lockout_safety_check == false
+    )
+    error_message = "鍵が、対称・単一 region・有効・365日の自動回転・30日の削除の猶予・lockout の安全チェックを外さない形になっていません。"
   }
+}
+
+# Key Policy はアカウントへ管理を委任せず、管理・読み取り・暗号操作の相手を名指す（organization-baseline/ADR-0102 決定3）。
+run "key_policy" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid       = "ApplyIdentityKeyAdministration"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"] }
+          Action = [
+            "kms:CancelKeyDeletion",
+            "kms:CreateAlias",
+            "kms:DeleteAlias",
+            "kms:DescribeKey",
+            "kms:DisableKey",
+            "kms:DisableKeyRotation",
+            "kms:EnableKey",
+            "kms:EnableKeyRotation",
+            "kms:GetKeyPolicy",
+            "kms:GetKeyRotationStatus",
+            "kms:ListGrants",
+            "kms:ListKeyPolicies",
+            "kms:ListResourceTags",
+            "kms:PutKeyPolicy",
+            "kms:RevokeGrant",
+            "kms:RotateKeyOnDemand",
+            "kms:TagResource",
+            "kms:UntagResource",
+            "kms:UpdateAlias",
+            "kms:UpdateKeyDescription",
+          ]
+          Resource = "*"
+        },
+        {
+          Sid       = "BreakGlassKeyAdministration"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"] }
+          Action = [
+            "kms:CancelKeyDeletion",
+            "kms:CreateAlias",
+            "kms:DeleteAlias",
+            "kms:DescribeKey",
+            "kms:DisableKey",
+            "kms:DisableKeyRotation",
+            "kms:EnableKey",
+            "kms:EnableKeyRotation",
+            "kms:GetKeyPolicy",
+            "kms:GetKeyRotationStatus",
+            "kms:ListGrants",
+            "kms:ListKeyPolicies",
+            "kms:ListResourceTags",
+            "kms:PutKeyPolicy",
+            "kms:RevokeGrant",
+            "kms:RotateKeyOnDemand",
+            "kms:ScheduleKeyDeletion",
+            "kms:TagResource",
+            "kms:UntagResource",
+            "kms:UpdateAlias",
+            "kms:UpdateKeyDescription",
+          ]
+          Resource = "*"
+        },
+        {
+          Sid       = "PlanRoleRead"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::111111111111:role/tabp-admin-ci-plan"] }
+          Action    = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"]
+          Resource  = "*"
+        },
+        {
+          Sid       = "ReportRoleViaS3"
+          Effect    = "Allow"
+          Principal = { AWS = ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"] }
+          Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+          Resource  = "*"
+          Condition = {
+            StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+            StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"] }
+          }
+        },
+      ]
+    }
+    error_message = "Key Policy が、鍵の削除を除く管理を apply-identity の role に、21 Action の管理を break-glass の role に、読み取りを plan の role に、S3 経由の Bucket の object の暗号操作を report の role に名指す4つの文だけになっていません。"
+  }
+
+  assert {
+    condition     = !contains(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action, "kms:ScheduleKeyDeletion")
+    error_message = "apply-identity の role に鍵の削除を許しています。"
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key_policy.this.policy).Statement[1].Action) == 21 && contains(jsondecode(aws_kms_key_policy.this.policy).Statement[1].Action, "kms:ScheduleKeyDeletion")
+    error_message = "break-glass の role の管理が、鍵の削除を含む21 Action になっていません。"
+  }
+
+  assert {
+    condition     = !strcontains(aws_kms_key_policy.this.policy, ":root")
+    error_message = "Key Policy がアカウントの root を名指しています。"
+  }
+
+  assert {
+    condition     = output.key_policy == aws_kms_key_policy.this.policy
+    error_message = "key_policy が Key Policy の文書を返していません。"
+  }
+}
+
+run "rejects_key_role_in_other_account" {
+  command = plan
+
+  variables {
+    plan_role_arn = "arn:aws:iam::222222222222:role/tabp-admin-ci-plan"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "rejects_shared_key_role" {
+  command = plan
+
+  variables {
+    plan_role_arn = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "rejects_break_glass_role_arn_not_role" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::111111111111:user/break-glass/break-glass-1"
+  }
+
+  expect_failures = [var.break_glass_role_arn]
+}
+
+run "rejects_plan_role_arn_not_role" {
+  command = plan
+
+  variables {
+    plan_role_arn = "arn:aws:iam::111111111111:user/tabp-admin"
+  }
+
+  expect_failures = [var.plan_role_arn]
 }

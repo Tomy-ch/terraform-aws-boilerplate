@@ -232,7 +232,7 @@ override_resource {
 }
 
 override_resource {
-  target          = module.organization_baseline.module.ec2_report.module.kms.aws_kms_key.this
+  target          = module.organization_baseline.module.ec2_report.aws_kms_key.this
   override_during = plan
   values = {
     arn    = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"

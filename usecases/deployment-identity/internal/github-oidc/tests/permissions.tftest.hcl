@@ -4907,8 +4907,30 @@ run "ec2_report_in_admin" {
         ]
         Resource = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
       },
+      {
+        Sid      = "CreateEc2ReportKey"
+        Effect   = "Allow"
+        Action   = "kms:CreateKey"
+        Resource = "*"
+        Condition = {
+          StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+          StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+          BoolIfExists         = { "kms:MultiRegion" = "false" }
+        }
+      },
+      {
+        Sid      = "SetUpEc2ReportKey"
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"]
+        Resource = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
+        Condition = {
+          StringEquals = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT", "kms:KeyOrigin" = "AWS_KMS" }
+          Bool         = { "kms:MultiRegion" = "false" }
+        }
+      },
+      { Sid = "CreateEc2ReportKeyAlias", Effect = "Allow", Action = "kms:CreateAlias", Resource = "arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-ec2-report" },
     ]
-    error_message = "統制の4つ目の policy が、report の Bucket の作成と設定と role の作成と設定の文だけになっていません。削除は与えません。"
+    error_message = "統制の4つ目の policy が、report の Bucket・鍵・role の作成と設定と alias の作成の文だけになっていません。削除は与えません。"
   }
 
   assert {

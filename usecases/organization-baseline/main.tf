@@ -67,8 +67,10 @@ module "access" {
 module "ec2_report" {
   source = "./internal/ec2-report"
 
-  project         = var.project
-  manage_role_arn = var.ec2_report_manage_role_arn
+  project              = var.project
+  manage_role_arn      = var.ec2_report_manage_role_arn
+  break_glass_role_arn = module.break_glass.role_arn
+  plan_role_arn        = var.ec2_report_plan_role_arn
 }
 
 # partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。

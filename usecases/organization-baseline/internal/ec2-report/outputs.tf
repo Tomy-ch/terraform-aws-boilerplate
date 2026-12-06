@@ -24,3 +24,8 @@ output "retention_days" {
   description = "lifecycle が現行版と旧版を失効させる日数。"
   value       = one(aws_s3_bucket_lifecycle_configuration.this.rule[0].expiration).days
 }
+
+output "key_policy" {
+  description = "鍵の Key Policy の文書（JSON の文字列）。呼び出し側のテストが、名指した role を確かめるための出力。"
+  value       = aws_kms_key_policy.this.policy
+}

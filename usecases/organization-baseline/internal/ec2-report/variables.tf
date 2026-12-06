@@ -9,12 +9,34 @@ variable "project" {
 }
 
 variable "manage_role_arn" {
-  description = "Bucket と role を作る管理アカウントの CI の role の ARN（`deployment-identity` の `ec2_report_manage_role_arn`）。Bucket と role の作成を、この値が決まった後に行う。"
+  description = "Bucket・鍵・role を作る管理アカウントの CI の role の ARN（`deployment-identity` の `ec2_report_manage_role_arn`）。鍵の管理を許す2つの role の1つ。Bucket・鍵・role の作成を、この値が決まった後に行う。"
   type        = string
   nullable    = false
 
   validation {
     condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.manage_role_arn))
     error_message = "manage_role_arn は IAM の role の ARN にしてください。"
+  }
+}
+
+variable "break_glass_role_arn" {
+  description = "管理アカウントの break-glass の role の ARN（`internal/break-glass` の `role_arn`）。鍵の管理を許す2つの role の1つ。Key Policy の書き込みを、この値が決まった後（role の作成の後）に行う。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.break_glass_role_arn))
+    error_message = "break_glass_role_arn は IAM の role の ARN にしてください。"
+  }
+}
+
+variable "plan_role_arn" {
+  description = "管理アカウントの CI の plan の role の ARN（`deployment-identity` の `plan_role_arn`）。Key Policy が鍵の読み取りだけを許す。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.plan_role_arn))
+    error_message = "plan_role_arn は IAM の role の ARN にしてください。"
   }
 }

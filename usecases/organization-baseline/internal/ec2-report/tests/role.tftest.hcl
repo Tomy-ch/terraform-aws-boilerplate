@@ -14,8 +14,10 @@ mock_provider "aws" {
 }
 
 variables {
-  project         = "tabp"
-  manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  project              = "tabp"
+  manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  break_glass_role_arn = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+  plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 run "role" {
@@ -105,11 +107,6 @@ run "trust_in_us_east_1" {
 
   override_data {
     target = data.aws_region.current
-    values = { region = "us-east-1" }
-  }
-
-  override_data {
-    target = module.kms.data.aws_region.current
     values = { region = "us-east-1" }
   }
 

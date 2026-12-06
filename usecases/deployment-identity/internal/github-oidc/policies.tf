@@ -800,7 +800,10 @@ locals {
       Resource = local.ec2_report_input.role_arn
     },
   ] : s if local.ec2_report]
-  # Bucket・role の削除は与えない（deployment-identity/ADR-0201 決定3）。
+  # 鍵は作るまで ARN が決まらないので、provider の region の key/* を鍵の性質の条件で限る（決定4）。
+  ec2_report_key_arns = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
+  # Bucket・role の削除は与えない（deployment-identity/ADR-0201 決定3）。鍵は Key Policy を置くまで IAM で設定し、
+  # 置いた後は Key Policy の名指しで管理する（organization-baseline/ADR-0102 決定3）。
   ec2_report_manage_statements = [for s in [
     { Sid = "CreateEc2ReportBucket", Effect = "Allow", Action = "s3:CreateBucket", Resource = local.ec2_report_input.bucket_arn },
     { Sid = "ManageEc2ReportBucket", Effect = "Allow", Action = concat(local.bucket_configure_actions, ["s3:PutLifecycleConfiguration"]), Resource = local.ec2_report_input.bucket_arn },
@@ -817,6 +820,30 @@ locals {
         "iam:UpdateRoleDescription",
       ]
       Resource = local.ec2_report_input.role_arn
+    },
+    {
+      Sid      = "CreateEc2ReportKey"
+      Effect   = "Allow"
+      Action   = "kms:CreateKey"
+      Resource = "*"
+      Condition = {
+        StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+        StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+        BoolIfExists         = { "kms:MultiRegion" = "false" }
+      }
+    },
+    {
+      Sid       = "SetUpEc2ReportKey"
+      Effect    = "Allow"
+      Action    = concat(local.state_key_read_actions, ["kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"])
+      Resource  = local.ec2_report_key_arns
+      Condition = local.workload_key_conditions
+    },
+    {
+      Sid      = "CreateEc2ReportKeyAlias"
+      Effect   = "Allow"
+      Action   = "kms:CreateAlias"
+      Resource = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:${local.ec2_report_input.key_alias_name}"
     },
   ] : s if local.ec2_report]
   # deployment-identity/ADR-0201 決定5。

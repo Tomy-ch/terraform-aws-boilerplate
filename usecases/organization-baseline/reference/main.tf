@@ -18,6 +18,7 @@ module "organization_baseline" {
   identity_center                 = local.identity_center
   identity_center_manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
   ec2_report_manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  ec2_report_plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 locals {

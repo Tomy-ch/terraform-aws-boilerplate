@@ -14,8 +14,10 @@ mock_provider "aws" {
 }
 
 variables {
-  project         = "tabp"
-  manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  project              = "tabp"
+  manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  break_glass_role_arn = "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"
+  plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 # Bucket Policy は Deny だけを持ち、書き込みの許可は role の identity policy が持つ（organization-baseline/ADR-0102 決定1）。
