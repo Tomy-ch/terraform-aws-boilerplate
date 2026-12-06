@@ -1,7 +1,7 @@
 ---
 name: test-review
 description: >-
-  Independent quality review of the tests that pin this repository down — the Go tests under `scripts/**` that hold the operations tooling, and the Terraform-side tests (`terraform test` / Contract / Policy) that hold `usecases/<use-case>/` — structural compliance, gate-degeneracy coverage (does a case assert an error when the tool has nothing to inspect?), semantic quality (weak assertions, message-instead-of-sentinel, over-stubbing), branch x meaning completeness read from the subject source, and symbols with no test at all. Defaults to the changed test files; branch-vs-base or specific paths are selectable at the start. Read-only — it reports and the user fixes. Use it after writing or changing tests, before a PR, or whenever someone asks 「テストをレビューして」「このテストで十分か」「テスト観点が足りているか」. The only owner of the test viewpoint: `/impl-review` is the peer asked for separately under the Review Phase Protocol in `AGENTS.md`, `/settle-comments` runs as the last step of implementing rather than as a review, and none of them chains another. Do NOT use it to review implementation code (`impl-review`) or to judge comments (`settle-comments`).
+  Independent quality review of the tests that pin this repository down — the Go tests under `scripts/**` that hold the operations tooling, and the Terraform-side tests (`terraform test` / Contract / Policy) that hold `usecases/<use-case>/` — structural compliance, gate-degeneracy coverage (does a case assert an error when the tool has nothing to inspect?), semantic quality (weak assertions, message-instead-of-sentinel, over-stubbing), branch x meaning completeness read from the subject source, and symbols with no test at all. Defaults to the changed test files; branch-vs-base or specific paths are selectable at the start, together with the model of an additional Codex CLI reviewer (`--codex-model <model>` presets it). Read-only — it reports and the user fixes. Use it after writing or changing tests, before a PR, or whenever someone asks 「テストをレビューして」「このテストで十分か」「テスト観点が足りているか」. The only owner of the test viewpoint: `/impl-review` is the peer asked for separately under the Review Phase Protocol in `AGENTS.md`, `/settle-comments` runs as the last step of implementing rather than as a review, and none of them chains another. Do NOT use it to review implementation code (`impl-review`) or to judge comments (`settle-comments`).
 ---
 
 # Test Review
@@ -51,7 +51,9 @@ Do NOT use this skill for:
 - 同パッケージの sibling test —— 確立した書き方（ヘルパの signature、フィクスチャの組み立て方、
   外部コマンドの差し替え方）の参照。
 
-**Writes**: 何も書かない。出力は会話へ描画される日本語レポートのみ。
+**Writes**: リポジトリの追跡下のファイルは何も書かない。出力は会話へ描画される日本語レポートである。
+Codex の段（Step 2a）だけが、指示・結果・ログを gitignore された `tmp/skills/reviews/codex/` に置き、
+一時の worktree をリポジトリの外に作って消す。
 
 **Never touches**: テストファイル / subject / 生成物 / `.claude/` 配下。
 
@@ -111,6 +113,13 @@ Do NOT use this skill for:
   - 「特定パス / パッケージ（自由入力）」
   - 「キャンセル」
 
+`codex` が PATH に在り `--codex-model` が無ければ、同じ `AskUserQuestion` に2つ目の質問として
+Codex のモデルを並べる。推奨の選び方（難易度の目安）と選択肢の形は `.claude/skills/impl-review/references/codex-reviewer.md` §2 が持つ。
+
+Flags:
+
+- `--codex-model <model>` — Step 2a の Codex のモデルを固定し、Codex の質問を出さない。
+
 対象が `scripts/**` か Terraform（`usecases/**` / `modules/**` / `env/**`）かで走るレンズが変わる。両方が動いていれば両方を走らせ、
 **レポートで区分を分ける** —— 観点の正本が違うものを1つの一覧に混ぜると、どちらの基準で見た
 finding なのかが読み取れなくなる。
@@ -150,6 +159,8 @@ Lens 1-3 はそれに対して読むものを持たない。
 Lens 4（テストがある関数の中で、各分岐が到達され、固有の結果を assert されているか）。残る3つ
 （Lens 1 / 2 / 3）はテストファイルまたは規約から読み始める。テストファイル起点の読み方では構造上
 見えない「到達可能だが未検証のコード」を拾うのが、この code-origin の対です。
+
+**同じメッセージで Step 2a の Codex を background で起動する。**
 
 各 subagent には同じ Step 1 のコンテキスト束（Test Strategy 節、ADR-0702 決定13-17、対象テスト、
 subject、sibling test）を渡し、レンズのプロンプトだけを変える。
@@ -273,7 +284,20 @@ subject から読み始める。単一の仕事は、subject の公開シンボ�
 3. **未充足のシンボルを** **シンボル未カバー** → 重大度 **補完推奨** として挙げる。`symbol @ file:line`、
    提案する `TestXxx` 名と骨子、Lens 4 Axis A と同じ **criticality（1-10）** を添え、降順に並べる。
 
+## Step 2a. Codex reviewer（別の会社のモデル、並行）
+
+実装者と別の会社のモデルを finder に加え、偏りの重なりを減らす。手順（前提の確認、`tmp/` の無い
+worktree、起動、失敗と時間切れ、片付け、由来の数え方）は `.claude/skills/impl-review/references/codex-reviewer.md` に従う。
+このスキルが決めるのは次の2つだけである。
+
+- **観点として埋める節**: 本書の `## 2つの対象、1つの観点の持ち主` の節と `## Step 2.` で始まる節（Lens 1-5）。
+  Test Strategy 節と ADR は写さない —— 木の中で Codex 自身に読ませる（節がその場所を名指している）。
+- **失敗の筋書き**: 「そのテストが欠けていると、何が黙って緑になるか」。
+
 ## Step 3. Verify Each Finding
+
+Codex の指摘は、どのレンズに当たるかを割り当ててから Claude の finder の指摘と同じ dedup に掛け、
+同じ扱いで verifier へ渡す（`.claude/skills/impl-review/references/codex-reviewer.md` §6）。
 
 各 finding を独立した `review-verifier` subagent（`subagent_type: review-verifier`、既定 `sonnet`）へ
 渡す。verifier は finder を信用せず、コードから結論を導き直す。曖昧さが残るなら CONFIRMED ではなく
@@ -297,7 +321,9 @@ PLAUSIBLE / REFUTED を付ける。
 区分: 運用機構（scripts/**）/ インフラ（usecases/** / modules/** / env/**）—— 走らせた区分だけを挙げる
 レンズ: 構造準拠 / 退化入力 / 意味的品質 / 観点ギャップ(branch×meaning) / シンボル網羅
       （インフラ区分は上記に加えて 層の割当 / Policy invariant の実装有無 / example の参照）
-verifier 通過: CONFIRMED <n> 件 / PLAUSIBLE <m> 件 / REFUTED <k> 件（フィルタ済み）
+Codex: <model>（<推奨の理由 / 呼び出し側の指定>） / <完了・指摘 n 件 | 未実行（理由） | 失敗（理由） | 時間切れ>
+finder の由来: Claude のレンズ <a> 件 / Codex <b> 件 / 両方 <c> 件（dedup 後）
+verifier 通過: CONFIRMED <n> 件 / PLAUSIBLE <m> 件 / REFUTED <k> 件（フィルタ済み。それぞれ由来別の内訳を添える）
 未監査の観点: 実装（/impl-review）・コメント（/settle-comments）は本スキルの対象外
 
 ## サマリ
@@ -342,6 +368,9 @@ verifier 通過: CONFIRMED <n> 件 / PLAUSIBLE <m> 件 / REFUTED <k> 件（フ�
 
 **退化入力を最初に置く。** このリポジトリで最も高く付く欠陥であり、順序がそれを述べる。
 
+各 finding の `verifier:` の行に `由来: <レンズ名> / Codex / 両方` を添える。`Codex:` の行は Step 2a が
+走らなかった回にも書く —— 書かなければ、別の会社のモデルも見たと読まれる。
+
 `未監査の観点:` の行は必須であり、定型文ではない。本スキルは3つのレビュー主題のうち1つしか
 監査しない。それを述べないレポートは、走らせていない人には完全なレビューとして読まれる。
 
@@ -385,6 +414,7 @@ branch × meaning を所管し、本スキルの外にこれらを報告する�
 - ❌ Test Strategy 節の観点や、意味的品質のアンチパターン目録をここにハードコードすること
   —— SSOT は `scripts/README.md` で、実行時に読む。
 - ❌ 他のリポジトリの規約を持ち込むこと。**table-driven の `for` ループはここでは違反ではない。**
+- ❌ Codex の指摘を verifier に通さずに採ること、`tmp/` を含む木を Codex に読ませること、Codex の失敗・時間切れを黙って落とすこと。
 - ✅ verifier は懐疑を既定とする（曖昧なら CONFIRMED より PLAUSIBLE）。
 - ✅ 既定の reviewer モデルは `sonnet`。orchestrator は reviewer ≠ implementer を保つために上書きしてよい。
 - ✅ 既定のスコープは変更ファイル。他のスコープも選べる。
@@ -398,10 +428,11 @@ branch × meaning を所管し、本スキルの外にこれらを報告する�
 - [ ] 対象の `*_test.go` それぞれについて subject を特定した。
 - [ ] `scripts/README.md` Test Strategy 節と ADR-0702 決定13-17 を Step 1 で読んだ。
 - [ ] 5レンズすべてを並行で走らせた。
+- [ ] Codex のモデルを変更の中身から理由つきで推した（または `--codex-model` に従った）。Step 2a を `tmp/` の無い worktree で走らせて消した —— 走らなかったなら、その理由を報告した。
 - [ ] Lens 2 が、subject の各入力経路について退化形の表を突き合わせた。
 - [ ] Lens 5 がシンボル表を建ててから Lens 4 の分岐解析が走り、ゼロテストのシンボルを二重報告していない。
 - [ ] Lens 4 が Axis A と Axis B の両方を走らせた。
-- [ ] すべての finding が `review-verifier` を通った。REFUTED を落とし、件数だけ残した。
+- [ ] すべての finding が（Codex の指摘も）`review-verifier` を通った。REFUTED を落とし、件数を由来別に残した。
 - [ ] レポートは日本語、退化入力が先頭、`未監査の観点:` の行がある。
 - [ ] 次の一手は1つの具体的な推奨。
 - [ ] ファイルを1つも編集していない。
