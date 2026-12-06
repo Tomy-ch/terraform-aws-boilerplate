@@ -59,7 +59,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
-// 無いか空の応答と、name の欄が文字列でない要素は errResponse にする。
+// 無いか空の応答と、name の欄が文字列でないか空の要素は errResponse にする。
 func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string, error) {
 	raw, err := aws(args...)
 	if err != nil {
@@ -84,7 +84,7 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 
 	for _, item := range items {
 		n, ok := item[name].(string)
-		if !ok {
+		if !ok || strings.TrimSpace(n) == "" {
 			return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": "+name+" がありません")
 		}
 

@@ -49,8 +49,9 @@ type keyMeta struct {
 // scheduleKeys は、照合の余剰の鍵の削除を、1本ずつ状態を読み直してから pendingWindowDays 日で予約します。guard の結果が
 // 0 で、削除（nuke -mode remove）の結果が在り2でないときだけ aws を起動する —— 削除が消せない role か alias を残した（1）
 // だけなら、鍵の予約は alias の削除に依らないので続け、削除の出力を読めないか余剰の外を消そうとした（2）なら何も予約
-// しない。予約の前に、余剰の Bucket が在れば s3api list-buckets を読み、どれかがまだ在れば、どの鍵も読まず予約もせずに
-// errSchedule にする（一覧の失敗と読めない応答も同じ）。鍵ごとの要求の失敗は、
+// しない。予約の前に、照合が消さない余剰とした Bucket が在れば何も読まずに errSchedule にし、s3api list-buckets を読んで
+// 複製の run の接頭辞（作業ファイルの tags）で始まる Bucket が1つでも在れば、どの鍵も読まず予約もせずに errSchedule に
+// する（一覧の失敗と読めない応答も同じ）—— 照合の余剰に無かった複製の Bucket も、その鍵を使いうる。鍵ごとの要求の失敗は、
 // 残りの鍵の予約を続けてから errSchedule にする。予約した鍵の ✅ の行は、応答が期待どおりの鍵が1本以上あるときだけ出す。
 func (j *job) scheduleKeys() error {
 	if err := requireResult(j.d.readFile, j.o.work, stepGuard, 0); err != nil {
@@ -81,18 +82,16 @@ func (j *job) scheduleKeys() error {
 		return xerrors.Wrap(errSchedule, "消さない余剰の Bucket が在る")
 	}
 
-	if len(s.Buckets) > 0 {
-		n, err := j.remainingBuckets(s.Buckets)
-		if err != nil {
-			return err
-		}
+	n, err := j.remainingBuckets(s.Tags.RunPrefix)
+	if err != nil {
+		return err
+	}
 
-		if n > 0 {
-			j.r.fail("余剰の Bucket が削除の後も残っている（鍵を予約しない）", publicdiag.Field{Name: "kind", Value: "residue"},
-				publicdiag.Field{Name: "resource", Value: "s3-bucket"}, publicdiag.Field{Name: "count", Value: strconv.Itoa(n)})
+	if n > 0 {
+		j.r.fail("複製の Bucket が削除の後も残っている（鍵を予約しない）", publicdiag.Field{Name: "kind", Value: "residue"},
+			publicdiag.Field{Name: "resource", Value: "s3-bucket"}, publicdiag.Field{Name: "count", Value: strconv.Itoa(n)})
 
-			return xerrors.Wrap(errSchedule, "余剰の Bucket が残っている")
-		}
+		return xerrors.Wrap(errSchedule, "複製の Bucket が残っている")
 	}
 
 	counts := map[int]int{}
@@ -132,11 +131,11 @@ func (j *job) scheduleKeys() error {
 	return nil
 }
 
-// remainingBuckets は、s3api list-buckets を読み、buckets のうちまだ在るものの数を返します。Buckets の欄が無いか null か
+// remainingBuckets は、s3api list-buckets を読み、名前が複製の run の接頭辞 prefix で始まる Bucket の数を返します。Buckets の欄が無いか null か
 // 0件の応答（sandbox には常駐の Bucket が在る）、Name の欠けたか空の要素、続きの頁（ContinuationToken）は errResponse に、
 // 要求の失敗はそのまま返す。aws-nuke の削除の段は、再列挙に見えない Bucket を消えたと数え、S3Bucket の列挙は
 // GetBucketTagging に失敗した Bucket を黙って落とすので、削除の結果が 0 でも Bucket が残りうる。
-func (j *job) remainingBuckets(buckets []string) (int, error) {
+func (j *job) remainingBuckets(prefix string) (int, error) {
 	var body struct {
 		Buckets *[]struct {
 			Name *string `json:"Name"`
@@ -162,7 +161,7 @@ func (j *job) remainingBuckets(buckets []string) (int, error) {
 			return 0, xerrors.Wrap(errResponse, "s3api list-buckets: Name がありません")
 		}
 
-		if slices.Contains(buckets, *b.Name) {
+		if strings.HasPrefix(*b.Name, prefix) {
 			n++
 		}
 	}

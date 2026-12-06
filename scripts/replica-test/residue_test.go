@@ -110,6 +110,8 @@ func Test_listNames(t *testing.T) {
 		"list の欄が null":  `{"Buckets":null}`,
 		"list の欄が配列でない":  `{"Buckets":"x"}`,
 		"name の欄が無い要素":   `{"Buckets":[{"Other":"itsbx"}]}`,
+		"name の欄が空の要素":   `{"Buckets":[{"Name":""},{"Name":"itsbx"}]}`,
+		"name の欄が空白の要素":  `{"Buckets":[{"Name":" "},{"Name":"itsbx"}]}`,
 		"JSON でない":       `not json`,
 		"空の出力":           ``,
 		"name の欄が文字列でない": `{"Buckets":[{"Name":1}]}`,

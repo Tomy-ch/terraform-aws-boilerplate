@@ -292,7 +292,7 @@ func Test_job_scheduleKeys(t *testing.T) {
 		assert.Equal(t, 2, code, out)
 		assert.Equal(t, "2", readResult(t, work, "schedule-keys"))
 		assert.Equal(t, []string{"s3api list-buckets --profile " + profile + " --region " + region + " --output json"}, fa.calls)
-		assert.Contains(t, out, "❌ 余剰の Bucket が削除の後も残っている（鍵を予約しない）\n診断: kind=residue; resource=s3-bucket; count=1\n")
+		assert.Contains(t, out, "❌ 複製の Bucket が削除の後も残っている（鍵を予約しない）\n診断: kind=residue; resource=s3-bucket; count=1\n")
 	})
 
 	t.Run("照合が消さない余剰とした Bucket が在れば、Bucket の一覧も鍵も読まず予約もせずに2", func(t *testing.T) {
@@ -317,11 +317,22 @@ func Test_job_scheduleKeys(t *testing.T) {
 		assert.Equal(t, 0, code, out)
 	})
 
-	t.Run("余剰の Bucket が一覧に無ければ、鍵の予約に進む", func(t *testing.T) {
+	t.Run("照合の余剰に無かった複製の Bucket が一覧に在れば、鍵を読まず予約もせずに2", func(t *testing.T) {
 		t.Parallel()
 
 		r := scheduleResponses(keyID, otherKeyID)
 		r["s3api list-buckets"] = bucketsOut(resBucket, "itsb1a2b3c4d1-sandbox-tfapply-"+sandbox+"-"+region+"-an")
+
+		code, out, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.Equal(t, 2, code, out)
+		assert.Len(t, fa.calls, 1)
+	})
+
+	t.Run("一覧に複製の Bucket が無ければ、鍵の予約に進む", func(t *testing.T) {
+		t.Parallel()
+
+		r := scheduleResponses(keyID, otherKeyID)
+		r["s3api list-buckets"] = bucketsOut(resBucket)
 
 		code, out, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
 		assert.Equal(t, 0, code, out)
@@ -329,7 +340,7 @@ func Test_job_scheduleKeys(t *testing.T) {
 		assert.Contains(t, strings.Join(fa.calls, "\n"), "schedule-key-deletion --key-id "+keyID)
 	})
 
-	t.Run("余剰の Bucket が0件なら、Bucket の一覧を読まずに鍵の予約に進む", func(t *testing.T) {
+	t.Run("余剰の Bucket が0件でも一覧を読み、読めなければ予約しない", func(t *testing.T) {
 		t.Parallel()
 
 		s := twoKeys()
@@ -338,8 +349,8 @@ func Test_job_scheduleKeys(t *testing.T) {
 		r["s3api list-buckets"] = result{err: errAWS}
 
 		code, out, fa, _ := scheduleCase(t, s, "0", r, nil)
-		assert.Equal(t, 0, code, out)
-		assert.NotContains(t, strings.Join(fa.calls, "\n"), "s3api list-buckets")
+		assert.Equal(t, 2, code, out)
+		assert.Len(t, fa.calls, 1)
 	})
 
 	for name, bad := range map[string]result{
@@ -498,17 +509,18 @@ func Test_job_remainingBuckets(t *testing.T) {
 
 		j, _, _ := scheduleJob(t, map[string]result{"s3api list-buckets": r})
 
-		return j.remainingBuckets([]string{bucket, bucket2})
+		return j.remainingBuckets(setTags().RunPrefix)
 	}
 
 	for name, c := range map[string]struct {
 		r    result
 		want int
 	}{
-		"どれも無い":   {bucketsOut(resBucket), 0},
-		"1つ残る":    {bucketsOut(resBucket, bucket), 1},
-		"2つとも残る":  {bucketsOut(bucket2, resBucket, bucket), 2},
-		"接頭辞だけ同じ": {bucketsOut(resBucket, bucket+"x"), 0},
+		"どれも無い":  {bucketsOut(resBucket), 0},
+		"1つ残る":   {bucketsOut(resBucket, bucket), 1},
+		"2つとも残る": {bucketsOut(bucket2, resBucket, bucket), 2},
+		"照合の余剰に無い複製の Bucket が在る": {bucketsOut(resBucket, bucket+"x"), 1},
+		"複製の接頭辞を途中に含むだけ":         {bucketsOut(resBucket, "x"+bucket), 0},
 	} {
 		t.Run(name+"なら、まだ在る余剰の Bucket の数を返す", func(t *testing.T) {
 			t.Parallel()
