@@ -390,6 +390,11 @@ Whether it is required is derived, never assumed:
   the strongest drafter. The invariant is satisfied the moment 3b finishes, and 3c is optional: run
   it when the change is large enough to be worth a second pass, skip it when it is not.
 
+3b を実装者と別の family のモデルが起草し、その出力を要約も取捨もせず計画へ写した回に 3c を行うなら、
+**草案を未検証として読む観点**を 3c の指示に足す。作業ブランチの木を開き、未確認の事実の断定
+（argument 名、make の target、ADR と決定の番号、既存ファイルの中身）と、パスの取り違え
+（存在しないパス、別のユースケースや worktree のパス）がないかを確かめさせる。
+
 Append its findings to the plan file as their own section and **present them beside the plan, not
 folded into it** — a reviewer that silently rewrote the plan would hide the disagreement at the moment
 the user is being asked to approve it. The user arbitrates each finding at the approval below.
