@@ -85,6 +85,9 @@ type Kind struct {
 	// ref だけを許すとき、pull_request だけで起動する（ADR-0601 決定4、ADR-0602 決定14。oidc-job-lint の
 	// checkSandboxApply）。例外は登録簿の値ではなく、environment の env と種類で分ける。
 	Events []string
+	// Daily は、入口を走らせる workflow が schedule を1日1回の cron 1つで持つことを要求する。Events に schedule を
+	// 持つ種別だけが立てられる。
+	Daily bool
 	// IdentityRole と WorkloadRole は、identity root と workload root の入口が取る role
 	// （ADR-0604 決定3・4・8）。UsecaseRole を持つ種別では空。
 	IdentityRole string
@@ -206,10 +209,10 @@ var std = func() registry {
 			IdentityRole: "unlock-identity", WorkloadRole: "unlock"},
 		Kind{Name: Hold, Terraform: true, Lock: LockKeep, Events: []string{EventWorkflowDispatch},
 			IdentityRole: "apply-identity", WorkloadRole: "apply"},
-		Kind{Name: Drift, Terraform: true, Lock: LockSkip, Events: []string{EventSchedule, EventWorkflowDispatch},
+		Kind{Name: Drift, Terraform: true, Lock: LockSkip, Events: []string{EventSchedule, EventWorkflowDispatch}, Daily: true,
 			IdentityRole: "plan", WorkloadRole: "plan"},
 		// 検証の器の env の実環境テストの複製を作り消す（ADR-0602 決定13・14、ADR-0401 決定14）。
-		Kind{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule},
+		Kind{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true,
 			UsecaseRole: "integration", Envs: []string{"sandbox"}},
 	)
 	if err != nil {
@@ -243,6 +246,9 @@ func newRegistry(kinds ...Kind) (registry, error) {
 			if slices.Contains(k.Events[:j], e) {
 				return nil, xerrors.Wrapf(errRegistry, "種別 %s: 起動のイベント %s が重複しています", k.Name, e)
 			}
+		}
+		if k.Daily && !slices.Contains(k.Events, EventSchedule) {
+			return nil, xerrors.Wrapf(errRegistry, "種別 %s: 1日1回の schedule を要求するのに、起動のイベントに schedule がありません", k.Name)
 		}
 		for _, n := range nonEntries {
 			if strings.HasPrefix(n, "ci-"+k.Name+"-") {

@@ -26,7 +26,8 @@ variables {
     "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an",
     "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an",
   ]
-  state_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  state_key_arn  = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
 }
 
 # 割当と付与がどの permission set を指すかを見分けるため、ARN を permission set ごとに変える。
@@ -142,9 +143,15 @@ run "organization_admin_denies" {
           NotAction = ["kms:Describe*", "kms:Get*", "kms:List*"]
           Resource  = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
         },
+        {
+          Sid       = "DenyOutputKeyChange"
+          Effect    = "Deny"
+          NotAction = ["kms:Describe*", "kms:Get*", "kms:List*"]
+          Resource  = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
+        },
       ]
     }
-    error_message = "organization_admin の inline policy が、AssumeRoot と bootstrap の構成物の書き込みを拒む Deny だけになっていません（organization-baseline/ADR-0204 決定3）。"
+    error_message = "organization_admin の inline policy が、AssumeRoot と bootstrap の構成物（state の鍵と出力の鍵を含む）の書き込みを拒む Deny だけになっていません（organization-baseline/ADR-0204 決定3）。"
   }
 }
 
@@ -163,6 +170,7 @@ run "inline_policy_length" {
       "arn:aws-us-gov:s3:::${join("", [for i in range(63) : "c"])}",
     ]
     state_key_arn   = "arn:aws-us-gov:kms:us-isof-south-1:999999999999:key/00000000-0000-0000-0000-000000000000"
+    output_key_arn  = "arn:aws-us-gov:kms:us-isof-south-1:999999999999:key/5678abcd-0000-0000-0000-000000000000"
     manage_role_arn = "arn:aws-us-gov:iam::999999999999:role/abcdefghijklm-admin-ci-apply-identity"
   }
 
@@ -233,6 +241,7 @@ run "assignments" {
       ]
       DenyBootstrapBucketChange = flatten([for b in var.bootstrap_bucket_arns : [b, "${b}/*"]])
       DenyStateKeyChange        = var.state_key_arn
+      DenyOutputKeyChange       = var.output_key_arn
     }
     error_message = "organization_admin_deny_resources が、inline policy の Deny の Resource を返していません。"
   }
