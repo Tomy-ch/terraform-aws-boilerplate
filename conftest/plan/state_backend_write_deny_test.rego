@@ -1443,7 +1443,7 @@ test_pass_state_and_output_key_policies_split if {
 	count(messages_for(split_input(split_state_statements, split_output_statements), split_decl)) == 0
 }
 
-# 出力の鍵の Key Policy が入力に無ければ、出力の Bucket の object の暗号操作は IAM と一致しない。
+# 出力の鍵の Key Policy が入力に無ければ、出力の Bucket の object の暗号操作が無く、IAM と一致しない。
 test_violation_output_objects_without_output_key_policy if {
 	msgs := messages_for(input_with(valid_statements, split_state_statements), split_decl)
 	every role in ["plan_role", "apply_identity_role", "apply_role"] {
@@ -1473,4 +1473,45 @@ test_violation_output_key_non_role_principal if {
 test_pass_output_key_reader_not_a_writer if {
 	count(sbw06_10(messages_for(split_input(split_state_statements, split_output_statements), split_decl))) == 0
 	fixture.has("[PLAN-SBW-06] 出力の鍵の暗号操作を許す role", messages_for(split_input(split_state_statements, [s | some s in split_output_statements; s != plan_write]), split_decl))
+}
+
+# 和で比べるので、出力の鍵が1つの role の出力の object を欠けば、その role だけが一致しない。
+test_violation_output_key_missing_plan_objects if {
+	msgs := messages_for(split_input(split_state_statements, [x | some x in split_output_statements; x != plan_write]), split_decl)
+	some m in msgs
+	startswith(m, "[PLAN-SBW-10] plan_role の role")
+	not fixture.has("[PLAN-SBW-10] apply_role の role", msgs)
+	not fixture.has("[PLAN-SBW-10] apply_identity_role の role", msgs)
+}
+
+# 出力の鍵の Key Policy の宣言が無ければ、出力の鍵の文を読まず、出力の object の暗号操作が IAM と一致しない。
+test_violation_output_key_policy_undeclared if {
+	msgs := messages_for(split_input(split_state_statements, split_output_statements), decl)
+	fixture.has("[PLAN-SBW-10] plan_role の role", msgs)
+}
+
+# state の鍵が出力の object も許す形（結合形）は、和が IAM と一致すれば 10 を通す。state の鍵が出力の object を許さないことは
+# state-backend の Contract Test が見る（state-backend/ADR-0201 決定9）。
+test_pass_combined_form_left_to_contract_test if {
+	count(sbw06_10(messages_on(valid_statements, valid_key_statements, decl))) == 0
+}
+
+# メンバーの instance でも、出力の鍵の Key Policy をその instance の address で読む。
+member_split_rcs(state_statements, output_statements) := member_of(array.concat(split_input(state_statements, output_statements)[0].contents.resource_changes, split_input(state_statements, output_statements)[1].contents.resource_changes))
+
+member_split_decl := with_state_backend({"output_key_policy": output_policy_address, "instances": {"admin-identity": [security]}})
+
+test_pass_member_output_key_policy if {
+	count(messages_for(with_member(member_split_rcs(split_state_statements, split_output_statements)), member_split_decl)) == 0
+}
+
+test_violation_member_output_key_extra_role if {
+	msgs := messages_for(with_member(member_split_rcs(split_state_statements, array.concat(split_output_statements, [read_write(u, [sprintf("%s/apply/*", [pb])])]))), member_split_decl)
+	fixture.has("[PLAN-SBW-06] admin-identity の instance security: 出力の鍵の暗号操作を許す role", msgs)
+}
+
+test_violation_member_without_output_key_policy if {
+	rcs := [rc | some rc in member_split_rcs(split_state_statements, split_output_statements); not contains(rc.address, "output_kms")]
+	msgs := messages_for(with_member(rcs), member_split_decl)
+	fixture.has("[PLAN-SBW-10] admin-identity の instance security: plan_role の role", msgs)
 }

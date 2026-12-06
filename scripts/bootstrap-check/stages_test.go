@@ -173,7 +173,7 @@ func encryptionResponses() map[string]awsResult {
 	}
 }
 
-// keyPolicyDoc は、state の鍵の Key Policy の8文。8文目は break-glass の role の文。 v1.0.0 で削除: #141
+// keyPolicyDoc は、state の鍵の Key Policy の7文。7文目は break-glass の role の文。 v1.0.0 で削除: #141
 func keyPolicyDoc() string {
 	role := func(r string) string { return `"arn:aws:iam::123456789012:role/tabp-admin-ci-` + r + `"` }
 	sb := "arn:aws:s3:::" + testBucket
@@ -1280,7 +1280,7 @@ func Test_stage4Steps(t *testing.T) {
 		assert.Equal(t, "# 結果: 28 件のうち NG 1 件", lines[len(lines)-1])
 	})
 
-	t.Run("Key Policy が8文でなければ NG", func(t *testing.T) {
+	t.Run("Key Policy が7文の形でなければ NG", func(t *testing.T) {
 		t.Parallel()
 
 		f := verifyFake(t, stage4Responses(t, stateBucketPolicy), map[string]awsResult{
