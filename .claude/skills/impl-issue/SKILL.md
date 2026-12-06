@@ -183,6 +183,9 @@ gets, and how many of those land on a frontier tier.
 | `draft-review` | 3b + 3c | Two passes; the framing stage is skipped |
 | `single` | 3b only, drafted by a model that is not the implementer's | One pass |
 
+Codex のモデルも選ぶ回は、起草を Codex が担い、3a・3c は既定で実装者と同じモデルで走る（Step 3）。
+`full` の費用は Codex の1回と、実装者と同じモデルの2回であり、上位の tier の2回ではない。
+
 **Say what the mode costs when you ask, not just what it does.** This is the one mode whose price is
 paid every run regardless of the issue's size, so a default that is never priced is a default that
 gets paid by accident. A one-line documentation fix and a cross-layer feature do not deserve the same
@@ -425,11 +428,12 @@ Whether it is required is derived, never assumed:
 - **3b's model is the implementer's** — the ordinary case, where the strongest tier for drafting is
   also the one running this session. The plan has been seen by no other model yet, so **3c is
   required.**
-- **3b's model already differs from the implementer's** — the session runs on a family that is not
-  the strongest drafter. The invariant is satisfied the moment 3b finishes, and 3c is optional: run
-  it when the change is large enough to be worth a second pass, skip it when it is not.
-- **3b を Codex が起草した** —— 不変条件は満たされているが、3c は plan mode のとおり走らせる。Codex の
-  起草は、計画のファイルへ書き写されるまで誰も検証していない。
+- **3b's model already differs from the implementer's, and 3b was not drafted by Codex** — the session
+  runs on a family that is not the strongest drafter. The invariant is satisfied the moment 3b
+  finishes, and 3c is optional: run it when the change is large enough to be worth a second pass,
+  skip it when it is not.
+- **3b を Codex が起草した** —— 不変条件は満たされているが、`full` と `draft-review` では **3c は必須**
+  である（`single` には 3c が無い）。Codex の起草は、計画のファイルへ書き写されるまで誰も検証していない。
 
 3b を Codex が起草した回は、3c の指示に、**起草を検証されていないものとして読む観点**を足す ——
 読んでいない事実の断定（argument 名、`make` の target、ADR と決定の番号、既存のファイルの中身）と、
@@ -468,21 +472,28 @@ Codex が担うのは 3b の起草だけである。Codex は**読み取り専�
 - いまの作業ディレクトリが `.git` の無い base の木であること、規約の正本が木の直下の `AGENTS.md` と
   `docs/adr/README.md` であること。
 - 役割は木の中の `.claude/skills/impl-issue/SKILL.md` の `### 3b — Research and draft` が定めること。
-  上の木の外のファイルの絶対パスと、読んだパス（木の中の相対パス）。食い違いと読んだパスは要約であり、
-  信じずに木で確かめること。
+  ただし、そこが述べる subagent の起動と計画のファイルの書き込みはこの指示が置き換える —— 食い違ったら
+  この指示が勝ち、Codex は起草して本文を返すだけである。上の木の外のファイルの絶対パスと、読んだパス
+  （木の中の相対パス）。食い違いと読んだパスは要約であり、信じずに木で確かめること。
 - `.claude/skills/impl-review/references/codex-run.md` §4 の2項（変更しない・読む範囲）。
 - **出力の形**: 計画の本文だけを Markdown で、日本語で返す。節は `### 3b — Research and draft` の表が
   挙げるもの —— Files to touch、Per-step deliverables、Chosen options と rejected（理由つき）、
   Gate table、公式の確認（AWS resource を作るか変える計画に限る）—— をすべて持つ。各節が何を持つかは
   その表が定め、指示には写さない。`full` では、3a の問いのそれぞれに、どう決めたか、または当たらない
-  ことを答える。
+  ことを答える。公式の確認では、情報源を開いて確かめた所見と、記憶にしか拠らない所見を分け、後者に
+  「未確認」と書く。
+
+公式の確認の「未確認」は、3c が情報源を開いて確かめる。`single` では 3c が無いので、計画を差し出すときに
+未確認の項目をそのまま述べ、確かめずに承認へ進めない —— この段を回している Claude が確かめるか、
+確かめられないことを人へ示す。
 
 **失敗と時間切れ**は `.claude/skills/impl-review/references/codex-run.md` §5 の判定に従う（`codex exit=142` が時間切れ。結果が空、または
 節を欠く、`full` で答えていない 3a の問いがある —— のも失敗）。**起動の前に止まった回も同じ扱いで
 ある** —— §3 の準備の失敗、木の外のファイルの書き出しの失敗、送る前の走査の検出・失敗。そのときは 3b を
-Codex なしで走らせ直し、run record に書く。以後の段は Codex を選ばない回の規定に戻る —— 3c は実装者と
-別の family で走らせ、`single` では走らせ直す 3b そのものを実装者と別の family にする。走り終えた 3a は
-やり直さない。**飛ばさない** —— 3b はどの plan mode でも計画そのものを作る。走査が検出した回は、計画を
+Codex なしで走らせ直し、run record に書く。Step 3 の残りの段は Codex を選ばない回の規定に戻る ——
+3c は実装者と別の family で走らせ（3a が実装者と同じモデルで走り終えていても、「3c は 3a と同じモデル」
+より、こちらが先に当たる）、`single` では走らせ直す 3b そのものを実装者と別の family にする。走り終えた
+3a はやり直さない。戻るのは Step 3 の中だけであり、Step 7 へは Step 0 で選んだ Codex のモデルを渡す。**飛ばさない** —— 3b はどの plan mode でも計画そのものを作る。走査が検出した回は、計画を
 差し出すときに、どのファイル（指示・issue の本文・食い違い・3a の問い）で何の種類が当たったかを述べる
 —— 伏せるかどうかは人が決める。
 

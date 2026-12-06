@@ -114,8 +114,13 @@ set -euo pipefail
 REPO=$(git rev-parse --show-toplevel)
 command -v gitleaks > /dev/null
 for f in '<RUN_DIR>/prompt.md' <読ませるファイル>; do
-  gitleaks dir --no-banner --redact --exit-code 1 --config "$REPO/.gitleaks.toml" "$f" || { echo "秘密の走査が検出したか、走査が失敗した: $f" >&2; exit 1; }
-  if grep -Eq '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$f"; then echo "12桁の数字が在る: $f" >&2; exit 1; fi
+  gitleaks dir --no-banner --redact --exit-code 1 --ignore-gitleaks-allow --config "$REPO/.gitleaks.toml" "$f" || { echo "秘密の走査が検出したか、走査が失敗した: $f" >&2; exit 1; }
+  rc=0; grep -Eq '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$f" || rc=$?
+  case $rc in
+    0) echo "12桁の数字が在る: $f" >&2; exit 1 ;;
+    1) ;;
+    *) echo "12桁の数字の検出が失敗した: $f" >&2; exit 1 ;;
+  esac
 done
 ```
 
@@ -123,6 +128,10 @@ done
   確かめられなかったものを送らない。§6 で木を消し、報告に「未実行（<標準エラーの1行>）」と書く。何を
   伏せるべきかの判断は人に返す（呼び出し側が、その回の報告で検出を述べる）。
 - `--redact` で、検出した値そのものは出力に出さない。
+- `--ignore-gitleaks-allow` で、行に置いた `gitleaks:allow` の印を無効にする（[ADR-0302](../../../../docs/adr/0302-secret-leak-detection.md) 決定9）。
+  issue の本文は誰でも書けるので、印の付いた行をそのまま送らない。
+- `grep` は不一致（1）と読み取りの失敗（2 以上）を分けて読む。`if` の条件に置くと失敗が不一致に紛れ、
+  確かめられなかったファイルを送る。
 - 差分のファイル（`diff.patch`）は掛けない。中身は commit 済みの内容であり、木と同じく push の前の
   秘密の走査（`make secret-scan`）の対象である。
 
