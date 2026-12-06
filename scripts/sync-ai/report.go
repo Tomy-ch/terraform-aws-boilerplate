@@ -22,10 +22,10 @@ type change struct {
 }
 
 // snapshot は、root の作業ツリーのうち .gitignore が無視しないファイル（追跡しているものと、追跡していないもの）を、
-// リポジトリ直下からの slash 区切りのパスから内容の hash への写像で返します。symlink は辿らず指す先を、通常の
-// ファイルでも symlink でもないものは種別を値にし、一覧にあって作業ツリーに無いもの（消された追跡ファイル）は
-// 写像に入れない。git を起動できない・一覧を解釈できない・一覧が空なら errSnapshot にする —— 何も見ずに
-// 変更なしと言わない。
+// リポジトリ直下からの slash 区切りのパスから fingerprint の値への写像で返します。一覧にあって作業ツリーに無いもの
+// （消された追跡ファイル）は写像に入れない。ファイルは root で開いた os.Root を通して読み、途中の symlink が root の
+// 外へ出るパスは読まずに errSnapshot にする。git を起動できない・一覧を解釈できない・一覧が空なら errSnapshot に
+// する —— 何も見ずに変更なしと言わない。
 func snapshot(ctx context.Context, root string, list listFunc) (map[string]string, error) {
 	out, err := list(ctx, root)
 	if err != nil {
@@ -37,12 +37,18 @@ func snapshot(ctx context.Context, root string, list listFunc) (map[string]strin
 		return nil, err
 	}
 
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, xerrors.Wrap(errSnapshot, err.Error())
+	}
+	defer func() { _ = tree.Close() }()
+
 	files := make(map[string]string, len(paths))
 
 	for _, rel := range paths {
-		path := filepath.Join(root, filepath.FromSlash(rel))
+		name := filepath.Clean(filepath.FromSlash(rel))
 
-		info, err := os.Lstat(path)
+		info, err := tree.Lstat(name)
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -51,7 +57,7 @@ func snapshot(ctx context.Context, root string, list listFunc) (map[string]strin
 			return nil, xerrors.Wrap(errSnapshot, err.Error())
 		}
 
-		value, err := fingerprint(path, info.Mode().Type())
+		value, err := fingerprint(tree, name, info.Mode())
 		if err != nil {
 			return nil, xerrors.Wrap(errSnapshot, err.Error())
 		}
@@ -85,26 +91,28 @@ func parseFileList(out []byte) ([]string, error) {
 	return paths, nil
 }
 
-func fingerprint(path string, mode fs.FileMode) (string, error) {
+// fingerprint は、tree の中の name を mode（Lstat の結果）に応じて値にします。symlink は辿らずに指す先、通常の
+// ファイルは内容の sha256 と実行権のビット、どちらでもないものは種別を値にする。
+func fingerprint(tree *os.Root, name string, mode fs.FileMode) (string, error) {
 	switch {
 	case mode&fs.ModeSymlink != 0:
-		dest, err := os.Readlink(path)
+		dest, err := tree.Readlink(name)
 		if err != nil {
 			return "", err
 		}
 
 		return "symlink:" + dest, nil
 	case mode.IsRegular():
-		body, err := os.ReadFile(filepath.Clean(path))
+		body, err := tree.ReadFile(name)
 		if err != nil {
 			return "", err
 		}
 
 		sum := sha256.Sum256(body)
 
-		return "sha256:" + hex.EncodeToString(sum[:]), nil
+		return fmt.Sprintf("sha256:%s exec:%03o", hex.EncodeToString(sum[:]), mode.Perm()&0o111), nil
 	default:
-		return "mode:" + mode.String(), nil
+		return "mode:" + mode.Type().String(), nil
 	}
 }
 
@@ -154,7 +162,7 @@ func within(path, target string) bool {
 func writeReport(out io.Writer, targets []string, inside, outside []change, lastMessage string) error {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "\n%s: 対象の変更（作業ツリーの、.gitignore が無視しないファイルの内容の hash を起動の前後で比べた結果）\n", toolName)
+	fmt.Fprintf(&b, "\n%s: 対象の変更（作業ツリーの、.gitignore が無視しないファイルの内容の hash と実行権を起動の前後で比べた結果）\n", toolName)
 
 	for _, target := range targets {
 		var lines []string
@@ -180,6 +188,8 @@ func writeReport(out io.Writer, targets []string, inside, outside []change, last
 		for _, c := range outside {
 			fmt.Fprintf(&b, "    %s %s\n", c.kind, c.path)
 		}
+
+		b.WriteString("  対象の外の変更は戻していません。作業ツリーに残っているので、git status と git diff で確かめて戻してください。\n")
 	}
 
 	b.WriteString("  .gitignore が無視するもの（tmp/ を含む）と .git/ の中は見ていません。\n")

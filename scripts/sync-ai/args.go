@@ -102,9 +102,46 @@ func validateTarget(root, raw string) (string, error) {
 	return target, nil
 }
 
+// placeDirs は、contractDir に至る段のうち symlink を許さないもの。tmp 自身は symlink でよい（lib/workdir と同じ）。
+var placeDirs = []string{"tmp/skills", contractDir}
+
+// checkPlace は、placeDirs のどれかが symlink かディレクトリでなければエラーを返します。create なら、無い段を
+// 作ってから確かめる。create でなく無い段があれば、その Lstat のエラーを返す。
+func checkPlace(root string, create bool) error {
+	if create {
+		if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o750); err != nil {
+			return err
+		}
+	}
+
+	for _, rel := range placeDirs {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+
+		info, err := os.Lstat(path)
+		if create && os.IsNotExist(err) {
+			if err := os.Mkdir(path, 0o750); err != nil && !os.IsExist(err) {
+				return err
+			}
+
+			info, err = os.Lstat(path)
+		}
+
+		switch {
+		case err != nil:
+			return err
+		case info.Mode()&os.ModeSymlink != 0:
+			return xerrors.Newf("%s が symlink です", path)
+		case !info.IsDir():
+			return xerrors.Newf("%s がディレクトリではありません", path)
+		}
+	}
+
+	return nil
+}
+
 // readContract は、契約のパスを root から解決して読み、絶対パスと本文を返します。本文はそのまま Codex へ渡るので、
-// contractDir の真下より深くにないパス、contractDir からそのファイルまでの途中かファイル自身が symlink のもの、
-// 通常のファイルでないものは読まない。読めない・空白だけのものも errContract にする。
+// contractDir の真下より深くにないパス、置き場そのもの（checkPlace）か置き場からそのファイルまでの途中かファイル
+// 自身が symlink のもの、通常のファイルでないものは読まない。読めない・空白だけのものも errContract にする。
 func readContract(root, candidate string) (string, string, error) {
 	path := candidate
 	if !filepath.IsAbs(path) {
@@ -116,6 +153,10 @@ func readContract(root, candidate string) (string, string, error) {
 
 	if !strings.HasPrefix(path, base+string(filepath.Separator)) {
 		return "", "", xerrors.Wrap(errContract, candidate+" は "+contractDir+"/ の下にありません")
+	}
+
+	if err := checkPlace(root, false); err != nil {
+		return "", "", xerrors.Wrap(errContract, err.Error())
 	}
 
 	current := base
@@ -150,7 +191,7 @@ func readContract(root, candidate string) (string, string, error) {
 
 // lastMessagePath は、Codex に最後の応答を書かせるパスを、契約の拡張子を .last-message.md に替えて返します。
 // 書くのは sandbox の外の Codex 自身なので、既に在って symlink か通常のファイルでないものは errContract にする。
-// 途中のディレクトリは契約と同じで、readContract が確かめている。
+// 置き場と途中のディレクトリは契約と同じで、readContract が確かめている。
 func lastMessagePath(contractPath string) (string, error) {
 	path := strings.TrimSuffix(contractPath, filepath.Ext(contractPath)) + ".last-message.md"
 

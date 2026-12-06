@@ -3,8 +3,10 @@ package main
 import (
 	"flag"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 	"time"
@@ -167,6 +169,19 @@ func Test_readContract(t *testing.T) {
 			assert.Equal(t, contractMD, body)
 		})
 
+		t.Run("tmp 自身が symlink でも、その先の置き場の契約を読む", func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			elsewhere := t.TempDir()
+			writeFile(t, elsewhere, "skills/sync-ai/c.md", contractMD)
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(root, "tmp")))
+
+			_, body, err := readContract(root, contractDir+"/c.md")
+			require.NoError(t, err)
+			assert.Equal(t, contractMD, body)
+		})
+
 		t.Run("置き場の中の絶対パスを受ける", func(t *testing.T) {
 			t.Parallel()
 
@@ -223,6 +238,28 @@ func Test_readContract(t *testing.T) {
 			_, _, err := readContract(root, contractDir+"/link.md")
 			require.ErrorIs(t, err, errContract)
 		})
+
+		for _, rel := range placeDirs {
+			t.Run("置き場の段の "+rel+" 自身が symlink なら、置き場の中を指していても errContract", func(t *testing.T) {
+				t.Parallel()
+
+				root := t.TempDir()
+				actual := filepath.Join(root, "tmp/actual")
+				writeFile(t, actual, "sync-ai/c.md", contractMD)
+				writeFile(t, actual, "c.md", contractMD)
+
+				dest := actual
+				if rel == contractDir {
+					require.NoError(t, os.MkdirAll(filepath.Join(root, "tmp/skills"), 0o750))
+					dest = filepath.Join(actual, "sync-ai")
+				}
+
+				require.NoError(t, os.Symlink(dest, filepath.Join(root, filepath.FromSlash(rel))))
+
+				_, _, err := readContract(root, contractDir+"/c.md")
+				require.ErrorIs(t, err, errContract)
+			})
+		}
 
 		t.Run("置き場から契約までの途中のディレクトリが symlink なら errContract", func(t *testing.T) {
 			t.Parallel()
@@ -330,5 +367,79 @@ func Test_lastMessagePath(t *testing.T) {
 			_, err := lastMessagePath(filepath.Join(root, contractRel))
 			require.ErrorIs(t, err, errContract)
 		})
+	})
+}
+
+func Test_checkPlace(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("create なら無い段を tmp から作る", func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			require.NoError(t, checkPlace(root, true))
+			assert.DirExists(t, filepath.Join(root, contractDir))
+		})
+
+		t.Run("在る置き場はそのまま通す", func(t *testing.T) {
+			t.Parallel()
+
+			require.NoError(t, checkPlace(repo(t), false))
+		})
+
+		t.Run("tmp 自身の symlink は許す", func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			elsewhere := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(elsewhere, "skills/sync-ai"), 0o750))
+			require.NoError(t, os.Symlink(elsewhere, filepath.Join(root, "tmp")))
+
+			require.NoError(t, checkPlace(root, false))
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("create でなく置き場が無ければ、作らずにエラー", func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			require.ErrorIs(t, checkPlace(root, false), fs.ErrNotExist)
+			assert.NoDirExists(t, filepath.Join(root, "tmp"))
+		})
+
+		for _, rel := range placeDirs {
+			for _, create := range []bool{false, true} {
+				t.Run(rel+" が symlink ならエラーで、その先に作らない（create="+strconv.FormatBool(create)+"）", func(t *testing.T) {
+					t.Parallel()
+
+					root := t.TempDir()
+					outside := t.TempDir()
+					path := filepath.Join(root, filepath.FromSlash(rel))
+					require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+					require.NoError(t, os.Symlink(outside, path))
+
+					require.Error(t, checkPlace(root, create))
+
+					entries, err := os.ReadDir(outside)
+					require.NoError(t, err)
+					assert.Empty(t, entries)
+				})
+			}
+
+			t.Run(rel+" がファイルならエラー", func(t *testing.T) {
+				t.Parallel()
+
+				root := t.TempDir()
+				writeFile(t, root, rel, "x")
+
+				require.Error(t, checkPlace(root, true))
+			})
+		}
 	})
 }

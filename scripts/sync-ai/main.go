@@ -11,14 +11,14 @@
 // 受け手がもう一度 handoff を始めても、リースが在る間は断られる。
 //
 // Codex の終了の後、作業ツリーのうち .gitignore が無視しないファイル（`git ls-files -co --exclude-standard`）の
-// 内容の hash を起動の前と比べ、対象ごとに変わったファイルを報告する。終了コードは次のとおり。
+// 内容の hash と実行権を起動の前と比べ、対象ごとに変わったファイルを報告する。終了コードは次のとおり。
 //
 //	0  Codex が成功し、対象のどれかが変わった
 //	2  引数の誤り、契約が無い・読めない・空・symlink を経る
 //	3  リースが保持されている
 //	4  `codex` が PATH に無い（導入しない）
 //	5  Codex は成功したが、どの対象も変わっていない
-//	6  対象の外が変わった
+//	6  対象の外が変わった（戻さない。変更は作業ツリーに残るので、人が git status・git diff で確かめて戻す）
 //	7  -timeout を過ぎて Codex を止めた
 //	8  Codex 自身が失敗した（0 以外の終了コードかシグナルで終わった。Codex の終了コードは stderr へ書く）
 //	1  それ以外の失敗（シグナルを受けて Codex を止めたことを含む）
@@ -141,7 +141,8 @@ func gitLsFiles(ctx context.Context, dir string) ([]byte, error) {
 
 // execute は run を呼び、エラーを stderr へ 1 つ書いて、終了コードを返します。
 //
-// SIGINT・SIGTERM は run へ渡す ctx を取り消し、runCodex がそれを Codex へ伝えて終了を待つ。受けたまま親だけが
+// SIGINT・SIGTERM は run へ渡す ctx を取り消し、runCodex がそれを Codex のプロセスグループへ伝えて終了を待つ。
+// Codex は別のプロセスグループで動くので、端末の Ctrl-C を直に受けるのは sync-ai だけである。受けたまま親だけが
 // 先に終わるとリースが残るので、run が返る（リースを手放す）まで既定の動作へ戻さない。signal.Ignore は子へ継がれて
 // 子が止まらなくなるので使わない。
 func execute(args []string, stdout, stderr io.Writer, d deps) int {
@@ -260,6 +261,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) e
 		stdout:  stdout,
 		stderr:  stderr,
 		timeout: opts.timeout,
+		grace:   interruptGrace,
 	})
 
 	var exitErr *codexExitError

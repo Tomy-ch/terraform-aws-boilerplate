@@ -17,6 +17,9 @@ const (
 	contractRel = contractDir + "/commit-contract.md"
 	contractMD  = "# 転送契約\n\n- name: commit\n"
 	targetRel   = ".codex/skills/commit"
+	// waitForSignal は、偽の codex を SIGINT まで待たせる action。sleep を exec すると、exec の直前に届いた SIGINT を
+	// trap ごと落とし得るので、trap を保ったまま短い sleep を繰り返す。
+	waitForSignal = "while :; do sleep 0.05; done"
 )
 
 // repo は、契約と既存の Codex 側のスキルを持ち、tmp/ を無視する git の作業ツリーを一時ディレクトリへ建て、
@@ -81,11 +84,18 @@ func testDeps(root, codexPath string) deps {
 func cancelOnStart(t *testing.T, rec string, cancel context.CancelFunc) {
 	t.Helper()
 
+	cancelWhenExists(t, filepath.Join(rec, "args"), cancel)
+}
+
+// cancelWhenExists は、path が現れた後に cancel を呼びます。
+func cancelWhenExists(t *testing.T, path string, cancel context.CancelFunc) {
+	t.Helper()
+
 	done := t.Context().Done()
 
 	go func() {
 		for {
-			if _, err := os.Stat(filepath.Join(rec, "args")); err == nil {
+			if _, err := os.Stat(path); err == nil {
 				cancel()
 
 				return

@@ -8,13 +8,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// interruptGrace は、上限を過ぎて SIGINT を送ってから、強制終了するまでの猶予。
+// interruptGrace は、Codex を止めるときに SIGINT を送ってから、強制終了するまでの猶予。
 const interruptGrace = 30 * time.Second
+
+// groupPollInterval は、止めた Codex のプロセスグループが消えたかを確かめる間隔。
+const groupPollInterval = 50 * time.Millisecond
 
 type invocation struct {
 	path    string
@@ -24,6 +28,8 @@ type invocation struct {
 	stdout  io.Writer
 	stderr  io.Writer
 	timeout time.Duration
+	// grace は、SIGINT から強制終了までの猶予。
+	grace time.Duration
 }
 
 // codexArgs は、`codex` に続ける引数を返します。承認は求めず（-a never。exec の下ではなく最上位の option）、
@@ -75,14 +81,15 @@ func writableRoots(targets []string) []string {
 	return dirs
 }
 
-// prepareWritableRoots は、dirs のうち無いディレクトリを作り、作ったもののうち空のまま残ったものを消す関数を返します。
-// 新しいスキルの root も、Codex の起動の時点で在るようにする。
+// prepareWritableRoots は、dirs のうち無いディレクトリを作り、作ったもののうち空のディレクトリのまま残ったものを
+// 消す関数を返します。新しいスキルの root も、Codex の起動の時点で在るようにする。後始末は rmdir だけを使うので、
+// 作ったパスへ Codex が置いたファイルや symlink は消さない。
 func prepareWritableRoots(root string, dirs []string) (func(), error) {
 	var created []string
 
 	cleanup := func() {
 		for _, dir := range slices.Backward(created) {
-			_ = os.Remove(dir) // 空でなければ消えない。
+			_ = syscall.Rmdir(dir)
 		}
 	}
 
@@ -150,7 +157,8 @@ func handoffPrompt(contract string, targets []string, hasWorkflow bool) string {
 
 // runCodex は Codex を起動し、終わるまで待ちます。0 で終われば nil、0 以外なら *codexExitError、上限を過ぎて止めたなら
 // errTimeout、ctx が取り消されて止めたなら errInterrupted、起動できなければそのエラーを返す。ctx が起動の前に
-// 取り消されていれば起動しない。止めるときは SIGINT を送り、interruptGrace の後に強制終了する。
+// 取り消されていれば起動しない。Codex は自身のプロセスグループで起動し、止めるときはグループへ SIGINT を送り、
+// inv.grace の間にグループが消えなければ強制終了する。止めたときは、グループが消えるか強制終了するまで返らない。
 func runCodex(ctx context.Context, inv invocation) error {
 	if ctx.Err() != nil {
 		return xerrors.Wrap(errInterrupted, "codex を起動する前")
@@ -160,28 +168,34 @@ func runCodex(ctx context.Context, inv invocation) error {
 	defer cancel()
 
 	cmd := &exec.Cmd{
-		Path:      inv.path,
-		Args:      append([]string{"codex"}, inv.args...),
-		Dir:       inv.dir,
-		Stdin:     strings.NewReader(inv.stdin),
-		Stdout:    inv.stdout,
-		Stderr:    inv.stderr,
-		WaitDelay: interruptGrace,
+		Path:        inv.path,
+		Args:        append([]string{"codex"}, inv.args...),
+		Dir:         inv.dir,
+		Stdin:       strings.NewReader(inv.stdin),
+		Stdout:      inv.stdout,
+		Stderr:      inv.stderr,
+		WaitDelay:   inv.grace,
+		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
 	}
 
 	if err := cmd.Start(); err != nil {
 		return xerrors.Wrap(err, "codex を起動できません")
 	}
 
-	stop := context.AfterFunc(limited, func() {
-		_ = cmd.Process.Signal(os.Interrupt)
+	pgid := cmd.Process.Pid
+	stopped := make(chan struct{})
 
-		time.AfterFunc(interruptGrace, func() { _ = cmd.Process.Kill() })
+	stop := context.AfterFunc(limited, func() {
+		defer close(stopped)
+
+		stopGroup(pgid, inv.grace)
 	})
 
 	err := cmd.Wait()
 
 	if !stop() {
+		<-stopped
+
 		if ctx.Err() != nil {
 			return errInterrupted
 		}
@@ -199,4 +213,20 @@ func runCodex(ctx context.Context, inv invocation) error {
 	}
 
 	return xerrors.Wrap(err, "codex の終了を待てません")
+}
+
+// stopGroup は、プロセスグループ pgid へ SIGINT を送り、grace の間に消えなければ SIGKILL を送ります。
+func stopGroup(pgid int, grace time.Duration) {
+	_ = syscall.Kill(-pgid, syscall.SIGINT)
+
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if xerrors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+
+		time.Sleep(groupPollInterval)
+	}
+
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }

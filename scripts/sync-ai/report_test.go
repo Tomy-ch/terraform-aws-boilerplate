@@ -126,6 +126,22 @@ func Test_snapshot(t *testing.T) {
 			require.ErrorIs(t, err, errSnapshot)
 		})
 
+		t.Run("途中のディレクトリが root の外を指す symlink に替わっていれば、外を読まずに errSnapshot", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			outside := t.TempDir()
+			writeFile(t, outside, "SKILL.md", "# 外\n")
+
+			other := filepath.Join(root, ".codex/skills/other")
+			require.NoError(t, os.Remove(filepath.Join(other, "SKILL.md")))
+			require.NoError(t, os.Remove(other))
+			require.NoError(t, os.Symlink(outside, other))
+
+			_, err := snapshot(t.Context(), root, stubList([]byte(".codex/skills/other/SKILL.md\x00"), nil))
+			require.ErrorIs(t, err, errSnapshot)
+		})
+
 		t.Run("確かめられないパスがあれば errSnapshot", func(t *testing.T) {
 			t.Parallel()
 			testenv.RequireNonRoot(t, "検索権の無いディレクトリを root は辿れてしまう")
@@ -193,28 +209,56 @@ func Test_parseFileList(t *testing.T) {
 func Test_fingerprint(t *testing.T) {
 	t.Parallel()
 
+	openTree := func(t *testing.T) (string, *os.Root) {
+		t.Helper()
+
+		dir := t.TempDir()
+		tree, err := os.OpenRoot(dir)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tree.Close() })
+
+		return dir, tree
+	}
+
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("通常のファイルは内容の sha256", func(t *testing.T) {
+		t.Run("通常のファイルは内容の sha256 と実行権のビット", func(t *testing.T) {
 			t.Parallel()
 
-			root := t.TempDir()
-			writeFile(t, root, "a", "abc")
+			dir, tree := openTree(t)
+			writeFile(t, dir, "a", "abc")
 
-			got, err := fingerprint(filepath.Join(root, "a"), 0)
+			got, err := fingerprint(tree, "a", 0o644)
 			require.NoError(t, err)
-			assert.Equal(t, "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", got)
+			assert.Equal(t, "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad exec:000", got)
+		})
+
+		t.Run("内容が同じでも実行権のビットが違えば違う値で、読み書きのビットだけの違いは同じ値", func(t *testing.T) {
+			t.Parallel()
+
+			dir, tree := openTree(t)
+			writeFile(t, dir, "a", "abc")
+
+			plain, err := fingerprint(tree, "a", 0o644)
+			require.NoError(t, err)
+
+			exec, err := fingerprint(tree, "a", 0o755)
+			require.NoError(t, err)
+			assert.NotEqual(t, plain, exec)
+
+			private, err := fingerprint(tree, "a", 0o600)
+			require.NoError(t, err)
+			assert.Equal(t, plain, private)
 		})
 
 		t.Run("symlink は辿らずに指す先", func(t *testing.T) {
 			t.Parallel()
 
-			root := t.TempDir()
-			link := filepath.Join(root, "link")
-			require.NoError(t, os.Symlink("/etc/passwd", link))
+			dir, tree := openTree(t)
+			require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(dir, "link")))
 
-			got, err := fingerprint(link, fs.ModeSymlink)
+			got, err := fingerprint(tree, "link", fs.ModeSymlink|0o777)
 			require.NoError(t, err)
 			assert.Equal(t, "symlink:/etc/passwd", got)
 		})
@@ -222,11 +266,10 @@ func Test_fingerprint(t *testing.T) {
 		t.Run("通常のファイルでも symlink でもないものは種別", func(t *testing.T) {
 			t.Parallel()
 
-			root := t.TempDir()
-			fifo := filepath.Join(root, "fifo")
-			require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+			dir, tree := openTree(t)
+			require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600))
 
-			got, err := fingerprint(fifo, fs.ModeNamedPipe)
+			got, err := fingerprint(tree, "fifo", fs.ModeNamedPipe|0o600)
 			require.NoError(t, err)
 			assert.Equal(t, "mode:"+fs.ModeNamedPipe.String(), got)
 		})
@@ -238,18 +281,33 @@ func Test_fingerprint(t *testing.T) {
 		t.Run("無いファイルはエラー", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := fingerprint(filepath.Join(t.TempDir(), "missing"), 0)
+			_, tree := openTree(t)
+
+			_, err := fingerprint(tree, "missing", 0)
 			require.ErrorIs(t, err, fs.ErrNotExist)
 		})
 
 		t.Run("symlink でないものを symlink として読めばエラー", func(t *testing.T) {
 			t.Parallel()
 
-			root := t.TempDir()
-			writeFile(t, root, "a", "abc")
+			dir, tree := openTree(t)
+			writeFile(t, dir, "a", "abc")
 
-			_, err := fingerprint(filepath.Join(root, "a"), fs.ModeSymlink)
+			_, err := fingerprint(tree, "a", fs.ModeSymlink)
 			require.Error(t, err)
+		})
+
+		t.Run("途中の symlink が root の外を指すパスは読まずにエラー", func(t *testing.T) {
+			t.Parallel()
+
+			dir, tree := openTree(t)
+			outside := t.TempDir()
+			writeFile(t, outside, "a", "abc")
+			require.NoError(t, os.Symlink(outside, filepath.Join(dir, "linked")))
+
+			_, err := fingerprint(tree, filepath.Join("linked", "a"), 0o644)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, fs.ErrNotExist)
 		})
 	})
 }
@@ -332,9 +390,11 @@ func Test_within(t *testing.T) {
 	})
 }
 
+var errWriteFailed = errors.New("書けない")
+
 type failingWriter struct{}
 
-func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("書けない") }
+func (failingWriter) Write([]byte) (int, error) { return 0, errWriteFailed }
 
 func Test_writeReport(t *testing.T) {
 	t.Parallel()
@@ -352,7 +412,7 @@ func Test_writeReport(t *testing.T) {
 			outside := []change{{kind: "D", path: ".codex/skills/other/SKILL.md"}, {kind: "M", path: "AGENTS.md"}}
 
 			require.NoError(t, writeReport(&out, targets, inside, outside, "/repo/out.md"))
-			assert.Equal(t, "\nsync-ai: 対象の変更（作業ツリーの、.gitignore が無視しないファイルの内容の hash を起動の前後で比べた結果）\n"+
+			assert.Equal(t, "\nsync-ai: 対象の変更（作業ツリーの、.gitignore が無視しないファイルの内容の hash と実行権を起動の前後で比べた結果）\n"+
 				"  変更あり: .codex/skills/commit（2 件）\n"+
 				"    M .codex/skills/commit/SKILL.md\n"+
 				"    A .codex/skills/commit/agents/openai.yaml\n"+
@@ -360,6 +420,7 @@ func Test_writeReport(t *testing.T) {
 				"  ❌ 対象の外の変更（2 件）:\n"+
 				"    D .codex/skills/other/SKILL.md\n"+
 				"    M AGENTS.md\n"+
+				"  対象の外の変更は戻していません。作業ツリーに残っているので、git status と git diff で確かめて戻してください。\n"+
 				"  .gitignore が無視するもの（tmp/ を含む）と .git/ の中は見ていません。\n"+
 				"  Codex の最後の応答: /repo/out.md\n", out.String())
 		})
@@ -371,7 +432,7 @@ func Test_writeReport(t *testing.T) {
 		t.Run("書けなければエラー", func(t *testing.T) {
 			t.Parallel()
 
-			require.Error(t, writeReport(failingWriter{}, []string{targetRel}, nil, nil, "/repo/out.md"))
+			require.ErrorIs(t, writeReport(failingWriter{}, []string{targetRel}, nil, nil, "/repo/out.md"), errWriteFailed)
 		})
 	})
 }

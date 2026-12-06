@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,6 +85,20 @@ func Test_execute(t *testing.T) {
 			code := execute([]string{"-contract", contractRel, "-target", targetRel}, &stdout, &stderr, testDeps(root, codex))
 			assert.Equal(t, exitCodexFailed, code)
 			assert.Contains(t, stderr.String(), "終了コード 3")
+		})
+
+		t.Run("対象の外のファイルの実行権だけが変われば 6 を返す", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			codex, _ := fakeCodex(t, "echo changed >> '"+filepath.Join(root, targetRel, "SKILL.md")+"'\n"+
+				"chmod +x '"+filepath.Join(root, ".codex/skills/other/SKILL.md")+"'", 0)
+
+			var stdout, stderr bytes.Buffer
+
+			code := execute([]string{"-contract", contractRel, "-target", targetRel}, &stdout, &stderr, testDeps(root, codex))
+			assert.Equal(t, exitOutsideTargets, code)
+			assert.Contains(t, stdout.String(), "M .codex/skills/other/SKILL.md")
 		})
 
 		t.Run("-h は使い方だけを書き、エラーの行を足さずに 2 を返す", func(t *testing.T) {
@@ -309,7 +324,7 @@ func Test_run(t *testing.T) {
 			t.Parallel()
 
 			root := repo(t)
-			codex, _ := fakeCodex(t, "exec sleep 10", 0)
+			codex, _ := fakeCodex(t, waitForSignal, 0)
 
 			var stdout, stderr bytes.Buffer
 
@@ -352,6 +367,109 @@ func Test_run(t *testing.T) {
 			require.ErrorIs(t, err, errSnapshot)
 			assert.NoFileExists(t, filepath.Join(rec, "args"))
 			assert.NoFileExists(t, filepath.Join(root, leaseFile))
+		})
+
+		t.Run("起動の後の一覧を得られなければ errSnapshot で、報告を書かずにリースを手放す", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			codex, rec := fakeCodex(t, "echo x >> '"+filepath.Join(root, targetRel, "SKILL.md")+"'", 0)
+			d := testDeps(root, codex)
+			calls := 0
+			d.list = func(ctx context.Context, dir string) ([]byte, error) {
+				calls++
+				if calls > 1 {
+					return nil, errors.New("git が無い")
+				}
+
+				return gitLsFiles(ctx, dir)
+			}
+
+			var stdout, stderr bytes.Buffer
+
+			err := run(t.Context(), []string{"-contract", contractRel, "-target", targetRel}, &stdout, &stderr, d)
+			require.ErrorIs(t, err, errSnapshot)
+			assert.Equal(t, 2, calls)
+			assert.FileExists(t, filepath.Join(rec, "args"))
+			assert.NotContains(t, stdout.String(), "対象の変更")
+			assert.NoFileExists(t, filepath.Join(root, leaseFile))
+		})
+
+		t.Run("Codex を起動できなければそのエラーで、報告を書かずにリースと作った root を片付ける", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			missing := filepath.Join(t.TempDir(), "codex")
+
+			var stdout, stderr bytes.Buffer
+
+			err := run(t.Context(), []string{"-contract", contractRel, "-target", ".codex/skills/new"}, &stdout, &stderr, testDeps(root, missing))
+			require.ErrorIs(t, err, fs.ErrNotExist)
+			assert.Empty(t, stdout.String())
+			assert.NoFileExists(t, filepath.Join(root, leaseFile))
+			assert.NoDirExists(t, filepath.Join(root, ".codex/skills/new"))
+		})
+
+		t.Run("報告を書けなければそのエラーを返し、リースを手放す", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			codex, _ := fakeCodex(t, "echo x >> '"+filepath.Join(root, targetRel, "SKILL.md")+"'", 0)
+
+			var stderr bytes.Buffer
+
+			err := run(t.Context(), []string{"-contract", contractRel, "-target", targetRel}, failingWriter{}, &stderr, testDeps(root, codex))
+			require.ErrorIs(t, err, errWriteFailed)
+			assert.NoFileExists(t, filepath.Join(root, leaseFile))
+		})
+
+		t.Run("リースを手放せなければ、結果を変えずに stderr へ警告を書く", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			codex, _ := fakeCodex(t, "echo x >> '"+filepath.Join(root, targetRel, "SKILL.md")+"'\n"+
+				"rm '"+filepath.Join(root, leaseFile)+"'", 0)
+
+			var stdout, stderr bytes.Buffer
+
+			require.NoError(t, run(t.Context(), []string{"-contract", contractRel, "-target", targetRel}, &stdout, &stderr, testDeps(root, codex)))
+			assert.Contains(t, stderr.String(), "リースを手放せません")
+		})
+
+		t.Run("書き込み可能な root を作れなければ、Codex を起動せずリースを手放す", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "読み取り専用のディレクトリへ root は書けてしまう")
+
+			root := repo(t)
+			skills := filepath.Join(root, ".codex/skills")
+			require.NoError(t, os.Chmod(skills, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(skills, 0o750) })
+			codex, rec := fakeCodex(t, ":", 0)
+
+			var stdout, stderr bytes.Buffer
+
+			err := run(t.Context(), []string{"-contract", contractRel, "-target", ".codex/skills/new"}, &stdout, &stderr, testDeps(root, codex))
+			require.ErrorIs(t, err, fs.ErrPermission)
+			assert.NoFileExists(t, filepath.Join(rec, "args"))
+			assert.NoFileExists(t, filepath.Join(root, leaseFile))
+		})
+
+		t.Run("置き場が symlink なら errContract で、Codex を起動せずリースを取らない", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			place := filepath.Join(root, contractDir)
+			actual := filepath.Join(root, "tmp/actual")
+			require.NoError(t, os.Rename(place, actual))
+			require.NoError(t, os.Symlink(actual, place))
+			codex, rec := fakeCodex(t, ":", 0)
+
+			var stdout, stderr bytes.Buffer
+
+			err := run(t.Context(), []string{"-contract", contractRel, "-target", targetRel}, &stdout, &stderr, testDeps(root, codex))
+			require.ErrorIs(t, err, errContract)
+			assert.NoFileExists(t, filepath.Join(rec, "args"))
+			assert.NoFileExists(t, filepath.Join(actual, ".handoff.lock"))
 		})
 
 		t.Run("契約が symlink なら errContract で、Codex を起動しない", func(t *testing.T) {
@@ -559,8 +677,8 @@ func Test_gitLsFiles(t *testing.T) {
 
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, err, &exitErr)
-			assert.Contains(t, err.Error(), "git ls-files: ")
-			assert.Contains(t, strings.ToLower(err.Error()), "not a git repository")
+			assert.NotZero(t, exitErr.ExitCode())
+			assert.Regexp(t, `git ls-files: [^:\s]`, err.Error(), "git の stderr を添える")
 		})
 	})
 }
