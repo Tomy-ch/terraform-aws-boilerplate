@@ -74,3 +74,47 @@ run "audit_evidence_writers" {
     error_message = "audit-evidence が log-archive の env で呼ばれていません。"
   }
 }
+
+# 使える ID が2つしかなく、既定の mock では env の間で ID が重なる。dev・stg・prd を1つずつ、ほかの
+# メンバーと違う ID にして、その env の ID がその env の位置に入ることを固定する。
+run "config_source_dev_takes_its_own_id" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssm_parameter.account_ids
+    values = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"111111111111\",\"dev\":\"222222222222\",\"stg\":\"111111111111\",\"prd\":\"111111111111\"}" }
+  }
+
+  assert {
+    condition     = local.audit_evidence_writers.config_source_accounts == ["222222222222", "111111111111", "111111111111", "222222222222", "111111111111", "111111111111"]
+    error_message = "dev の配信元の ID が、共有のアカウントの ID の一覧の dev の値になっていません。"
+  }
+}
+
+run "config_source_stg_takes_its_own_id" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssm_parameter.account_ids
+    values = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"111111111111\",\"dev\":\"111111111111\",\"stg\":\"222222222222\",\"prd\":\"111111111111\"}" }
+  }
+
+  assert {
+    condition     = local.audit_evidence_writers.config_source_accounts == ["222222222222", "111111111111", "111111111111", "111111111111", "222222222222", "111111111111"]
+    error_message = "stg の配信元の ID が、共有のアカウントの ID の一覧の stg の値になっていません。"
+  }
+}
+
+run "config_source_prd_takes_its_own_id" {
+  command = plan
+
+  override_data {
+    target = data.aws_ssm_parameter.account_ids
+    values = { insecure_value = "{\"log-archive\":\"111111111111\",\"security\":\"111111111111\",\"dev\":\"111111111111\",\"stg\":\"111111111111\",\"prd\":\"222222222222\"}" }
+  }
+
+  assert {
+    condition     = local.audit_evidence_writers.config_source_accounts == ["222222222222", "111111111111", "111111111111", "111111111111", "111111111111", "222222222222"]
+    error_message = "prd の配信元の ID が、共有のアカウントの ID の一覧の prd の値になっていません。"
+  }
+}
