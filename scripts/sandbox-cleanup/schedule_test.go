@@ -72,6 +72,7 @@ func scheduleResponses(ids ...string) map[string]result {
 	for _, id := range ids {
 		r["kms describe-key "+id] = describeKeyOut(id, sandbox, "CUSTOMER", "Enabled", false, time.Time{})
 		r["kms list-resource-tags "+id] = ownTags()
+		r["kms list-aliases "+id] = result{out: `{"Aliases":[]}`}
 		r["kms schedule-key-deletion "+id] = scheduleOut(id, "PendingDeletion", pendingWindowDays, due())
 	}
 
@@ -128,9 +129,11 @@ func Test_job_scheduleKeys(t *testing.T) {
 			"s3api list-buckets --profile " + profile + " --region " + region + " --output json",
 			"kms describe-key --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
 			"kms list-resource-tags --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
+			"kms list-aliases --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
 			"kms schedule-key-deletion --key-id " + keyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
 			"kms describe-key --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
 			"kms list-resource-tags --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
+			"kms list-aliases --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
 			"kms schedule-key-deletion --key-id " + otherKeyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
 		}, fa.calls)
 		assert.Contains(t, out, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
@@ -432,6 +435,52 @@ func scheduleJob(t *testing.T, responses map[string]result) (*job, *bytes.Buffer
 	return &job{o: options{profile: profile, region: region, work: work}, d: d, r: &report{out: &buf}}, &buf, fa
 }
 
+func Test_job_keyHasNoAlias(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, r result) error {
+		t.Helper()
+
+		j, buf, _ := scheduleJob(t, map[string]result{"kms list-aliases " + keyID: r})
+		err := j.keyHasNoAlias(keyID)
+		assertPublic(t, buf.String())
+
+		return err
+	}
+
+	t.Run("鍵を参照する alias が無ければ nil", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, check(t, result{out: `{"Aliases":[],"Truncated":false}`}))
+	})
+
+	t.Run("鍵を参照する alias が残っていれば errKeyAlias（接頭辞の外の alias も）", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, check(t, result{out: `{"Aliases":[{"AliasName":"alias/someone-else","TargetKeyId":"x"}]}`}), errKeyAlias)
+	})
+
+	for name, body := range map[string]string{
+		"Aliases の欄が無い":    `{}`,
+		"Aliases が null":   `{"Aliases":null}`,
+		"続きの頁（Truncated）":  `{"Aliases":[],"Truncated":true}`,
+		"続きの頁（NextMarker）": `{"Aliases":[],"NextMarker":"m"}`,
+		"JSON でない":         `x`,
+	} {
+		t.Run(name+"なら errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, check(t, result{out: body}), errResponse)
+		})
+	}
+
+	t.Run("要求の失敗はそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, check(t, result{err: errAWS}), errAWS)
+	})
+}
+
 func Test_job_scheduleKey(t *testing.T) {
 	t.Parallel()
 
@@ -455,9 +504,22 @@ func Test_job_scheduleKey(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, keyScheduled, got)
 			assert.False(t, ng)
-			assert.Len(t, fa.calls, 3, "describe-key・list-resource-tags・schedule-key-deletion")
+			assert.Len(t, fa.calls, 4, "describe-key・list-resource-tags・list-aliases・schedule-key-deletion")
 		})
 	}
+
+	t.Run("鍵を参照する alias が残っていれば予約せず errKeyAlias", func(t *testing.T) {
+		t.Parallel()
+
+		responses := scheduleResponses(keyID)
+		responses["kms list-aliases "+keyID] = result{out: `{"Aliases":[{"AliasName":"alias/someone-else","TargetKeyId":"x"}]}`}
+		j, buf, fa := scheduleJob(t, responses)
+		got, err := j.scheduleKey(validGuard(), setTags(), keyID)
+		assertPublic(t, buf.String())
+		require.ErrorIs(t, err, errKeyAlias)
+		assert.Equal(t, keyRefused, got)
+		assert.NotContains(t, strings.Join(fa.calls, "\n"), "schedule-key-deletion")
+	})
 
 	t.Run("削除待ちの鍵は予約し直さない", func(t *testing.T) {
 		t.Parallel()

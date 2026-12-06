@@ -29,6 +29,7 @@ var schedulable = []string{"Enabled", "Disabled"}
 var (
 	errSchedule = xerrors.New("❌ 鍵の削除の予約を判定できません")
 	errKeyTags  = xerrors.New("❌ 鍵の tag が、照合が所有の根拠にした tag と合わない（予約しない）")
+	errKeyAlias = xerrors.New("❌ 鍵を参照する alias が残っている（予約しない。鍵の削除は alias も消す）")
 )
 
 // scheduleKey の結果。
@@ -196,10 +197,41 @@ func (j *job) scheduleKey(g guardRecord, tags leftover.Tags, id string) (int, er
 			return keyRefused, err
 		}
 
+		if err := j.keyHasNoAlias(id); err != nil {
+			return keyRefused, err
+		}
+
 		return j.schedule(id)
 	}
 
 	return keyRefused, nil
+}
+
+// keyHasNoAlias は、鍵 id を参照する alias（kms list-aliases --key-id）が1つも無いことを確かめます。KMS は待機期間の
+// 満了で鍵を参照する alias も消すので、複製の alias を消した後になお残る alias（照合の接頭辞の外の alias を含む）が在る
+// 鍵は予約しない（errKeyAlias）。Aliases の欄が無い応答、続きの頁（Truncated か NextMarker）は errResponse に、要求の
+// 失敗はそのまま返す。
+func (j *job) keyHasNoAlias(id string) error {
+	var body struct {
+		Aliases    *[]json.RawMessage `json:"Aliases"`
+		Truncated  bool               `json:"Truncated"`
+		NextMarker string             `json:"NextMarker"`
+	}
+
+	if err := j.awsJSON(&body, "kms", "list-aliases", "--key-id", id); err != nil {
+		return err
+	}
+
+	switch {
+	case body.Aliases == nil:
+		return xerrors.Wrap(errResponse, "kms list-aliases --key-id: Aliases がありません")
+	case body.Truncated || body.NextMarker != "":
+		return xerrors.Wrap(errResponse, "kms list-aliases --key-id: 続きの頁が在る")
+	case len(*body.Aliases) > 0:
+		return errKeyAlias
+	}
+
+	return nil
 }
 
 // keyTagsMatch は、鍵 id の tag（kms list-resource-tags）を読み、tags の run の tag の値が run の形に当たり、usecase の
