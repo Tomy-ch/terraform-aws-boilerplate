@@ -52,4 +52,12 @@ run "boundary_arn_is_built_from_the_account_and_partition" {
     ]
     error_message = "アカウントの ID の一覧の parameter と audit-evidence の鍵の alias を、provider の partition と region と、組織と一覧から読んだアカウントで組んでいません。"
   }
+
+  assert {
+    condition = output.config_delivery == {
+      bucket_name = "tabp-log-archive-audit-cfg-111111111111-cn-north-1-an"
+      kms_key_arn = "arn:aws-cn:kms:cn-north-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789"
+    }
+    error_message = "Config の配信先を、一覧から読んだ log-archive のアカウントと provider の region と、alias から引いた鍵で組んでいません。"
+  }
 }

@@ -147,6 +147,7 @@ func Test_bpaAddress(t *testing.T) {
 
 	t.Run("address の module と resource の名前が、env の root と account-baseline の宣言と一致する", func(t *testing.T) {
 		t.Parallel()
+		require.NotEmpty(t, bpaEnvs)
 		for _, env := range bpaEnvs {
 			tf, err := os.ReadFile(filepath.Join("..", "..", "env", env, "main.tf"))
 			require.NoError(t, err)
@@ -693,13 +694,17 @@ func Test_bpaRecovery(t *testing.T) {
 		assert.Contains(t, lines[0], "region us-east-1")
 	})
 
-	t.Run("入口を持つとする env は、local.mk が入口を持つ", func(t *testing.T) {
+	t.Run("入口を持つとする env は、local.mk が入口を持つ env と一致する", func(t *testing.T) {
 		t.Parallel()
 		mk, err := os.ReadFile(filepath.Join("..", "..", ".makefiles", "terraform", "operation", "local.mk"))
 		require.NoError(t, err)
-		for _, env := range bpaEnvs {
-			assert.Regexp(t, `(?m)^local-bpa-reimport-`+regexp.QuoteMeta(env)+`:\n\t\$\(call TF_LOCAL_BPA_REIMPORT,`+regexp.QuoteMeta(env)+`\)$`, string(mk), env)
+		var envs []string
+		for _, m := range regexp.MustCompile(`(?m)^local-bpa-reimport-([a-z-]+):\n\t\$\(call TF_LOCAL_BPA_REIMPORT,([a-z-]+)\)$`).FindAllStringSubmatch(string(mk), -1) {
+			assert.Equal(t, m[1], m[2], "入口の名前と、取り込み直す env が違う")
+			envs = append(envs, m[1])
 		}
+		require.NotEmpty(t, envs, "local.mk から入口を1つも読めない")
+		assert.ElementsMatch(t, envs, bpaEnvs)
 	})
 
 	t.Run("該当の診断が無ければ何も足さない", func(t *testing.T) {
