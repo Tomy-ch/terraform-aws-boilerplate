@@ -1,0 +1,4 @@
+interface:
+  display_name: "Research"
+  short_description: "未決の選択を根拠・推奨・反転条件とともに比較する"
+  default_prompt: "$research を使い、この問いが未決か確認し、選択肢と推奨が変わる条件を示して。"

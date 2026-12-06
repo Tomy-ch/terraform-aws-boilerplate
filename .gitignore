@@ -87,3 +87,6 @@ node_modules/
 
 .DS_Store
 *.swp
+
+# Codex の作業用 worktree
+.codex/worktrees/

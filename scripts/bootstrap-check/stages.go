@@ -347,17 +347,17 @@ func lifecycleRule(v map[string]any, days int) bool {
 	return ok && m
 }
 
-// keyPolicy は、state の鍵の Key Policy が8文で、アカウントへの委任と、role ごとに限った S3 経由の暗号操作だけで
-// あること。8文目は break-glass の role の、2つの root の state と lock file に限った暗号操作である（v1.0.0 まで、
+// keyPolicy は、state の鍵の Key Policy が7文で、アカウントへの委任と、role ごとに state と lock file に限った S3 経由の
+// 暗号操作だけであること。出力の2つの Bucket の object は許さない（出力の鍵が持つ）。7文目は break-glass の role の、2つの root の state と lock file に限った暗号操作である（v1.0.0 まで、
 // 所有者が管理アカウントの2つの root を手元から apply するための例外）。 v1.0.0 で削除: #141
 func keyPolicy(v map[string]any, n names) bool {
 	stmts, ok := items(get(v, "Statement"))
-	if !ok || len(stmts) != 8 {
+	if !ok || len(stmts) != 7 {
 		return false
 	}
 
 	via := "s3." + n.region + ".amazonaws.com"
-	sb, pb, ab := "arn:aws:s3:::"+n.bucket, "arn:aws:s3:::"+n.planBucket, "arn:aws:s3:::"+n.applyBucket
+	sb := "arn:aws:s3:::" + n.bucket
 	grant := func(role string, actions []string, op string, objects ...string) bool {
 		return anyStatement(stmts,
 			fieldEq("Allow", "Effect"),
@@ -371,10 +371,9 @@ func keyPolicy(v map[string]any, n names) bool {
 	rd := []string{"kms:Decrypt"}
 
 	return accountDelegation(stmts, n) &&
-		grant(n.plan, rw, "StringLike", pb+"/pr/*", pb+"/branch/*") &&
 		grant(n.plan, rd, "StringEquals", sb+"/identity/terraform.tfstate", sb+"/workload/terraform.tfstate") &&
-		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock", pb+"/apply/*") &&
-		grant(n.apply, rw, "StringLike", sb+"/workload/terraform.tfstate", sb+"/workload/terraform.tfstate.tflock", ab+"/*") &&
+		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock") &&
+		grant(n.apply, rw, "StringLike", sb+"/workload/terraform.tfstate", sb+"/workload/terraform.tfstate.tflock") &&
 		grant(n.unlockIdentity, rd, "StringEquals", sb+"/identity/terraform.tfstate.tflock") &&
 		grant(n.unlock, rd, "StringEquals", sb+"/workload/terraform.tfstate.tflock") &&
 		anyStatement(stmts,
@@ -563,9 +562,9 @@ func stage4Steps(n names, readFile func(string) ([]byte, error)) []step {
 			return ok && len(stmts) > 0 && everyStatement(stmts, fieldEq("true", "Condition", "Bool", "aws:MultiFactorAuthPresent"))
 		}, "iam", "get-role", "--role-name", breakGlass)),
 		checkStep(expectJSON("state の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", n.keyAlias)),
-		checkStep(expectDocument("state の鍵の Key Policy が、アカウントへの委任・"+n.plan+" と "+n.applyIdentity+" と "+n.apply+
-			" の読み書きする object に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
-			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の8文だけ", func(v map[string]any) bool {
+		checkStep(expectDocument("state の鍵の Key Policy が、アカウントへの委任・"+n.applyIdentity+" と "+n.apply+
+			" の state と lock file に限った S3 経由の暗号操作・"+n.plan+" の state の復号・"+n.unlockIdentity+" と "+n.unlock+
+			" のそれぞれの lock file の復号・break-glass の role の2つの root の state と lock file に限った暗号操作の7文だけ", func(v map[string]any) bool {
 			return keyPolicy(v, n)
 		}, "kms", "get-key-policy", "--key-id", n.keyAlias, "--policy-name", "default")),
 		checkStep(expectJSON("出力の鍵の自動 rotation が 365 日", yearlyRotation, "kms", "get-key-rotation-status", "--key-id", n.outputKeyAlias)),

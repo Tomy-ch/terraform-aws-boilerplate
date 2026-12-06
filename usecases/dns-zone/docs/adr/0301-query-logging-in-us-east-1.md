@@ -51,7 +51,7 @@ delivery destination を使わない経路で、resource policy の形も違う�
 
 ## 影響
 
-- CI の apply の role に us-east-1 の `logs:` と `kms:` の権限が要る（#330）。
+- CI の apply の role に us-east-1 の `logs:` と `kms:` の権限が要る（#814）。
 
 ## 見直し条件
 
