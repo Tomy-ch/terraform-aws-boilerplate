@@ -50,6 +50,10 @@ data "aws_kms_alias" "state" {
   name = module.state_backend.state_key_alias_name
 }
 
+data "aws_kms_alias" "output" {
+  name = module.state_backend.output_key_alias_name
+}
+
 import {
   to = module.state_backend.module.s3.aws_s3_bucket.this
   id = local.bucket_names.s3
@@ -168,6 +172,21 @@ import {
 import {
   to = module.state_backend.module.kms.aws_kms_key_policy.this
   id = data.aws_kms_alias.state.target_key_id
+}
+
+import {
+  to = module.state_backend.module.output_kms.aws_kms_key.this
+  id = data.aws_kms_alias.output.target_key_id
+}
+
+import {
+  to = module.state_backend.module.output_kms.aws_kms_alias.this
+  id = module.state_backend.output_key_alias_name
+}
+
+import {
+  to = module.state_backend.module.output_kms.aws_kms_key_policy.this
+  id = data.aws_kms_alias.output.target_key_id
 }
 
 import {
