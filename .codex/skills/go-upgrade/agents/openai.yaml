@@ -1,0 +1,4 @@
+interface:
+  display_name: "Go Upgrade"
+  short_description: "運用ツールの Go の版とイメージの digest を揃える"
+  default_prompt: "$go-upgrade を使い、運用ツールの Go の版を更新して。"

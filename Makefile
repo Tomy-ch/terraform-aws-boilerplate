@@ -26,6 +26,7 @@ include .makefiles/go/golangci-lint.mk
 include .makefiles/go/test.mk
 # Markdown関連
 include .makefiles/markdown/lint.mk
+include .makefiles/agents/codex.mk
 
 # リポジトリの衛生
 include .makefiles/hygiene/editorconfig.mk

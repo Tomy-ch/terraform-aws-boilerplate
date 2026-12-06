@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tools Upgrade"
+  short_description: "道具と Terraform provider の更新候補を棚卸しする"
+  default_prompt: "$tools-upgrade を使い、道具と Terraform provider の版を棚卸しし、更新候補を示して。"

@@ -480,6 +480,21 @@ workload_messages(rcs) := found if {
 	found := gate.deny with input as [wfile("log-archive-workload.json", rcs)]
 }
 
+# 宣言した ops-notification だけの workload root（dev・stg・prd）を、宣言そのものから組んだ作成の plan で回す。
+test_pass_every_ops_notification_root_create_plan if {
+	every e in ["dev", "stg", "prd"] {
+		r := sprintf("%s-workload", [e])
+		pairs := data.policy_plan.workload_roots[r].resource_policies
+		count(pairs) == 2
+		rcs := [x | some pr in pairs; some x in [wcreated("aws_kms_key", pr.target, {}, ["id", "key_id", "arn"]), wcreated("aws_kms_key_policy", pr.policy, {}, ["id", "key_id"])]]
+		count(gate.deny) == 0 with input as [wfile(sprintf("%s.json", [r]), rcs)]
+		every pr in pairs {
+			msgs := gate.deny with input as [wfile(sprintf("%s.json", [r]), [x | some x in rcs; x.address != pr.policy])]
+			fixture.has(sprintf("[PLAN-RPE-00] %s: 宣言の policy_plan.workload_roots[%q] の %s が入力にありません", [r, r, pr.policy]), msgs)
+		}
+	}
+}
+
 test_pass_workload_root_create_plan if {
 	count(workload_messages(workload_created)) == 0
 }
