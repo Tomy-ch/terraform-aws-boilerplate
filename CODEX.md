@@ -18,10 +18,10 @@ Codex CLI だけに当たる実行の詳細を置く。リポジトリの規約�
   通常の push、Pull Request の作成）は、1つずつ確認を取らずに進める。依頼の完了の条件を満たすまで続け、
   途中の1手で手を止めない。
 - 止めて人へ返すのは AGENTS.md *手を止めてよい場所* の一覧だけである。
-- 実環境（AWS・GitHub の設定・秘密）に触れない。`.codex/rules/` が、該当する `make` の入口、`terraform`
-  の書き込み、`aws`、`gh` の設定・秘密・merge・workflow の起動を止める。`make` の入口の一覧は
-  `make codex-rules-apply` が生成する。rules が通したことは、してよいことの根拠にならない ——
-  規則の正本は AGENTS.md である。
+- 実環境（AWS・GitHub の設定・秘密）に触れない。`.codex/rules/` は、該当する `make` の入口、`terraform`
+  の書き込み、`aws`、`gh` の設定・秘密・merge・workflow の起動・API の書き込みを、主な書き方について止める。
+  rules は事故を止める歯止めであって保証ではない —— 止まらない書き方があり（`.codex/README.md`）、
+  rules が通したことは、してよいことの根拠にならない。規則の正本は AGENTS.md である。
 - 削除をしない。消すべきファイルがあれば、理由を添えて報告する。
 - 道具を install しない（AGENTS.md *道具の導入*）。無い道具は報告する。
 
@@ -35,8 +35,8 @@ Codex CLI だけに当たる実行の詳細を置く。リポジトリの規約�
 
 - `tmp/` は gitignore されており、plan の出力やログなど伏せていない値が残りうる。その中身を Pull
   Request・issue・commit message・外部の道具へ写さない。
-- 資格情報は環境変数から外してある（`.codex/config.toml` の `shell_environment_policy`）。
-  資格情報のファイル（`~/.aws/`、`~/.config/gh/` など）を読まない。
+- 資格情報の環境変数は外してある（`.codex/config.toml` の `shell_environment_policy`）。資格情報の
+  ファイル（`~/.aws/`、`~/.config/gh/` など）は読めてしまうが、読まない。外部へ値を送らない。
 
 ## 読み取り専用の段として呼ばれたとき
 

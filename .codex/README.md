@@ -30,7 +30,7 @@ subagent の型、モデルの指定）は Codex の仕組みへ読み替える�
 
 本文の対応は検査しない。意味の移植は恒久的な差を持つからである。`make skill-lint` が見るのは、両側に
 同じ名前のスキルと役が在ること、Codex のスキルが `SKILL.md` と `agents/openai.yaml` を持つこと、
-名指しした `make` のターゲット・パス・スキル・節が実在することである。片側だけに置くものは、
+名指しした `make` のターゲット・パス・スキル・節が実在すること、Codex の宣言（`SKILL.md` の frontmatter、`agents/openai.yaml`、役の TOML）が必須の中身を持つことである。片側だけに置くものは、
 `scripts/skill-lint/` の例外の宣言に理由を添えて載せる。
 
 ## 読み取り専用の段としての Codex
@@ -42,6 +42,24 @@ subagent の型、モデルの指定）は Codex の仕組みへ読み替える�
 
 ## 残るリスク
 
-- 読み取りは sandbox では止まらない。`tmp/` と資格情報のファイルを読まないことは、指示（CODEX.md）だけが守る。
-- rules はコマンドの先頭からの一致で判定する。後ろへ置いた引数（`git push origin x --force` など）は
-  止められない。保護ブランチと履歴は、サーバ側の宣言（ruleset）も守っている。
+sandbox・rules・環境変数の除外は事故を減らす歯止めであり、次の経路は塞いでいない。守るのは CODEX.md の
+指示と、サーバ側の宣言（ruleset）・CI である。
+
+- **読み取りと外部への送信。** sandbox は読み取りを止めず、network も開いている。`tmp/` と資格情報の
+  ファイル（`~/.aws/`、`~/.config/gh/` など）を読まないこと、値を外へ送らないことは、指示だけが守る。
+- **ホストの認証の仕組み。** 環境変数を外しても、`git push` は credential helper を、許可された `make` の
+  入口のいくつか（GitHub の設定を読む `repo-settings-drift` など）はホストの `gh` の認証を使う。
+- **rules の一致の外の書き方。** rules はコマンドの先頭からの字句の一致で判定する。止めない書き方がある:
+  - 後ろへ置いた引数（`git push origin x --force`、`gh api <path> -X POST`）
+  - 字句が変わる option や代入を前へ置く形（`terraform -chdir=<dir> apply`、`make VAR=x <target>`、
+    `make -C . <target>`、2つ目以降に並べた target）
+  - refspec の `+<ref>`・`:<ref>`
+  - 同じ効果の別のコマンド（`find -delete`、スクリプト言語からの呼び出し）
+- **読み取り専用の役。** `.codex/agents/*.toml` の役は読み取り専用を指示でしか守らない。役のファイルに
+  `sandbox_mode` を書いても親の設定（workspace-write）は上書きされない（codex-cli 0.174.0 で、子の役が
+  作業ツリーへ書けることを確かめた）。
+
+## Claude Code への依存
+
+`$full-verify` の背景の経路は、Claude 側の `.claude/skills/full-verify/scripts/run.sh` を通して
+`claude -p` を起動する。`claude` が無い・許されないときは、セッションの中の経路で同じ検証を行う。

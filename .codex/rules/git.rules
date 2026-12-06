@@ -36,3 +36,13 @@ prefix_rule(
     decision = "forbidden",
     justification = "worktree には他の作業の未追跡の記録（tmp/）が残っていることがある",
 )
+prefix_rule(
+    pattern = ["git", ["-C", "-c", "--git-dir", "--work-tree"]],
+    decision = "forbidden",
+    justification = "先頭の global option は後ろの rules の一致を外す。作業ディレクトリへ移ってから git を走らせる",
+)
+prefix_rule(
+    pattern = ["git", "rm"],
+    decision = "forbidden",
+    justification = "削除をしない。消すべきものがあれば理由を添えて報告する",
+)

@@ -15,8 +15,6 @@ network_access = true
 
 [shell_environment_policy]
 inherit = "core"
-# 既定の除外（KEY・SECRET・TOKEN を含む名前）に加え、AWS と GitHub の資格情報を渡さない。
+# 既定の除外（KEY・SECRET・TOKEN を含む名前）に加え、AWS と GitHub の資格情報の環境変数を渡さない。
+# ファイルやホストの認証の仕組みにある資格情報は、これでは外れない（.codex/README.md）。
 exclude = ["AWS_*", "GH_*", "GITHUB_*"]
-
-[features]
-multi_agent = true
