@@ -1836,6 +1836,30 @@ func Test_outputKeyCreating(t *testing.T) {
 		})
 	}
 
+	for name, actions := range map[string]any{
+		"actions が無い":          nil,
+		"actions が配列でない":       "create",
+		"actions に文字列でない要素がある": []any{"create", 1},
+	} {
+		t.Run("宣言があっても、出力の鍵の "+name+"なら開けない", func(t *testing.T) {
+			t.Parallel()
+
+			rc := outputKeyRC(`["create"]`)
+			change := rc["change"].(map[string]any)
+
+			if actions == nil {
+				delete(change, "actions")
+			} else {
+				change["actions"] = actions
+			}
+
+			got, err := outputKeyCreating([]byte(outputKeyDecl), mustChanges(t, append(identityPlanChanges(), rc)))
+
+			require.NoError(t, err)
+			assert.False(t, got)
+		})
+	}
+
 	t.Run("宣言があっても、plan に出力の鍵が無ければ開けない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1897,9 +1921,10 @@ func Test_roleDocuments_outputKey(t *testing.T) {
 	for name, tc := range map[string]struct {
 		after, unknown, want string
 	}{
-		"JSON でない": {`{"name":"plan","role":"tabp-admin-ci-plan","policy":"x"}`, `{}`, oidcPrefix + `aws_iam_role_policy.this["plan"] の文書を JSON の object として読めない`},
-		"文書が無い":    {`{"name":"plan","role":"tabp-admin-ci-plan","policy":""}`, `{}`, oidcPrefix + `aws_iam_role_policy.this["plan"] に文書が無い`},
-		"削除される":    {"null", "null", oidcPrefix + `aws_iam_role_policy.this["plan"] が削除される`},
+		"JSON でない":              {`{"name":"plan","role":"tabp-admin-ci-plan","policy":"x"}`, `{}`, oidcPrefix + `aws_iam_role_policy.this["plan"] の文書を JSON の object として読めない`},
+		"文書が無い":                 {`{"name":"plan","role":"tabp-admin-ci-plan","policy":""}`, `{}`, oidcPrefix + `aws_iam_role_policy.this["plan"] に文書が無い`},
+		"削除される":                 {"null", "null", oidcPrefix + `aws_iam_role_policy.this["plan"] が削除される`},
+		"削除され、after_unknown が真": {"null", "true", oidcPrefix + `aws_iam_role_policy.this["plan"] が削除される`},
 	} {
 		t.Run("出力の鍵を作る plan でも、inline の文書が"+name+"なら決められない", func(t *testing.T) {
 			t.Parallel()
@@ -2054,6 +2079,25 @@ func Test_checkPlanPermissions_outputKey(t *testing.T) {
 		require.ErrorIs(t, err, errMismatch)
 		assert.Contains(t, out.String(), "NG  plan: ")
 		assert.NotContains(t, out.String(), "SKIP  ")
+	})
+
+	t.Run("すべての role の文書が決まらなければ、simulate を呼ばずに評価できない", func(t *testing.T) {
+		t.Parallel()
+
+		all := outputKeyChanges(`["create"]`)
+		for _, k := range []string{"unlock_identity", "unlock"} {
+			all = withChange(all, `aws_iam_role_policy.this["`+k+`"]`, setAfter(jsonOf(map[string]any{"name": k, "role": "tabp-admin-ci-" + strings.ReplaceAll(k, "_", "-")}), `{"policy":true}`))
+		}
+
+		f := verifyFake(t, map[string]awsResult{stsAccountKey: okResult(testAccount)}, nil)
+
+		err := checkPlanPermissions(planPermOptions{plan: planPath, decl: declPath, project: testProject, region: testRegion}, &bytes.Buffer{},
+			verifyDeps(f, map[string]string{planPath: planOf(all), declPath: outputKeyDecl}))
+
+		require.ErrorIs(t, err, errPlanPermNoDocs)
+		assert.Contains(t, err.Error(), "（出力の鍵を作る plan）")
+		assert.Equal(t, 2, exitCode(err))
+		assert.Equal(t, []string{stsAccountKey}, f.calls)
 	})
 
 	t.Run("宣言を読めなければ、aws を呼ばずに評価できない", func(t *testing.T) {

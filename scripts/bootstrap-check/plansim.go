@@ -683,7 +683,12 @@ func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
 	if !slices.ContainsFunc(n.ciRoles(), func(role string) bool { return policies[role].unresolved == "" && policies[role].deferred == "" }) {
 		var reasons []string
 		for _, role := range n.ciRoles() {
-			reasons = append(reasons, role+": "+policies[role].unresolved)
+			reason := policies[role].unresolved
+			if reason == "" {
+				reason = policies[role].deferred + "（出力の鍵を作る plan）"
+			}
+
+			reasons = append(reasons, role+": "+reason)
 		}
 
 		return xerrors.Wrap(errPlanPermNoDocs, strings.Join(reasons, "; "))

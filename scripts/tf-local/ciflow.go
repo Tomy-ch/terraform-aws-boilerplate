@@ -904,8 +904,8 @@ func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent, decl string) 
 		return err
 	}
 	defer cleanup()
-	for src, dst := range map[string]string{s.JSON: "plan.json", decl: "decl.json"} {
-		if err := copyFile(src, filepath.Join(work, dst)); err != nil {
+	for _, c := range [][2]string{{s.JSON, "plan.json"}, {decl, "decl.json"}} {
+		if err := copyFile(c[0], filepath.Join(work, c[1])); err != nil {
 			return xerrors.Wrap(errCIPermissionsRun, err.Error())
 		}
 	}
