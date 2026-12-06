@@ -1366,7 +1366,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 		return f
 	}
 
-	t.Run("IMDSv1 を使ったものが無くても、観測しきれていない instance が在れば ✅ にせず ❌ にする", func(t *testing.T) {
+	t.Run("IMDSv1 を使ったものが無くても、観測しきれていない instance が在れば、その項目に ✅ を出さず ❌ にする", func(t *testing.T) {
 		t.Parallel()
 
 		f := newEc2ImpactFound()
@@ -1374,7 +1374,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 		out, ngs := judge(f, ec2ImpactPlan{required: true}, false)
 		assert.Equal(t, 1, ngs)
 		assert.Contains(t, out, "❌ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動したもの（停止と起動で起動の時刻が新しくなったものを含む）が 1 件在り、IMDSv1 を使うかを観測しきれていないので判定できない（ap-northeast-1 1件）\n")
-		assert.Contains(t, out, "✅ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が無い\n")
+		assert.NotContains(t, out, "✅ instance_metadata_defaults.http_tokens = required")
 	})
 
 	t.Run("付けると変わるものが在れば ❌ と注記を、ID を伏せてリージョンごとの件数で出す", func(t *testing.T) {

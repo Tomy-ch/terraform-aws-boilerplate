@@ -836,7 +836,7 @@ func judgeEc2Impact(r *report, w io.Writer, showIDs bool, f ec2ImpactFound, plan
 		if n := f.imdsUsed.total(); n > 0 {
 			r.ng(fmt.Sprintf("%s%sに IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が %d 件在り、同じ設定で新しく起動する instance（Auto Scaling の置き換えなど）が IMDSv1 を使えなくなる%s",
 				head, running, n, f.imdsUsed.describe(showIDs)))
-		} else {
+		} else if f.imdsYoung.total() == 0 {
 			r.check(true, fmt.Sprintf("%s%sに IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が無い", head, running))
 		}
 
