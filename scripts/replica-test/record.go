@@ -43,6 +43,9 @@ type record struct {
 	StateKeyARN       string   `json:"state_key_arn"`
 	StateKeyID        string   `json:"state_key_id"`
 	StateKeyAlias     string   `json:"state_key_alias"`
+	OutputKeyARN      string   `json:"output_key_arn"`
+	OutputKeyID       string   `json:"output_key_id"`
+	OutputKeyAlias    string   `json:"output_key_alias"`
 	EmptyRoleNames    []string `json:"empty_role_names"`
 }
 
@@ -66,7 +69,18 @@ func (rec record) buckets() []string {
 	return []string{rec.StateBucket, rec.PlanOutputBucket, rec.ApplyOutputBucket}
 }
 
-// invalid は、記録が run の複製の名前の形に当たらない理由を返します。当たれば空文字を返す。
+// keyIDs は、この run が作った鍵（state の鍵と出力の鍵）の ID を返します。
+func (rec record) keyIDs() []string {
+	return []string{rec.StateKeyID, rec.OutputKeyID}
+}
+
+func (rec record) aliases() []string {
+	return []string{rec.StateKeyAlias, rec.OutputKeyAlias}
+}
+
+// invalid は、記録が run の複製の名前の形に当たらない理由を返します。当たれば空文字を返す。出力の鍵の欄を持たない
+// 記録も当たらないとする。記録は同じ run の apply が書き、後の目的が読むので、欄の欠けた記録は別の版の driver が
+// 書いたか壊れたものであり、鍵を1本と読み替えず、読めない記録（判定できない）にする。
 func (rec record) invalid(run string) string {
 	for i, kind := range []string{"tfstate", "tfplan", "tfapply"} {
 		b := rec.buckets()[i]
@@ -75,8 +89,6 @@ func (rec record) invalid(run string) string {
 		}
 	}
 
-	arn := strings.Split(rec.StateKeyARN, ":")
-
 	switch {
 	case rec.Project != run:
 		return "project"
@@ -84,10 +96,16 @@ func (rec record) invalid(run string) string {
 		return "region"
 	case !keyIDPattern.MatchString(rec.StateKeyID):
 		return "state_key_id"
-	case len(arn) != 6 || arn[0] != "arn" || arn[2] != "kms" || arn[3] != rec.Region || !accountPattern.MatchString(arn[4]) || arn[5] != "key/"+rec.StateKeyID:
+	case !rec.keyARN(rec.StateKeyARN, rec.StateKeyID):
 		return "state_key_arn"
 	case rec.StateKeyAlias != "alias/"+run+"-sandbox-tfstate":
 		return "state_key_alias"
+	case !keyIDPattern.MatchString(rec.OutputKeyID) || rec.OutputKeyID == rec.StateKeyID:
+		return "output_key_id"
+	case !rec.keyARN(rec.OutputKeyARN, rec.OutputKeyID):
+		return "output_key_arn"
+	case rec.OutputKeyAlias != "alias/"+run+"-sandbox-tfoutput":
+		return "output_key_alias"
 	case len(rec.EmptyRoleNames) != emptyRoleCount || !slices.IsSorted(rec.EmptyRoleNames) || len(slices.Compact(slices.Clone(rec.EmptyRoleNames))) != emptyRoleCount:
 		return "empty_role_names"
 	}
@@ -99,6 +117,13 @@ func (rec record) invalid(run string) string {
 	}
 
 	return ""
+}
+
+// keyARN は、arn が記録の region の id の鍵の ARN の形に当たるかを返します。
+func (rec record) keyARN(arn, id string) bool {
+	a := strings.Split(arn, ":")
+
+	return len(a) == 6 && a[0] == "arn" && a[2] == "kms" && a[3] == rec.Region && accountPattern.MatchString(a[4]) && a[5] == "key/"+id
 }
 
 // readRecord は、作業ディレクトリの記録を読みます。記録が無ければ false を返す。読めないか、知らない欄・2つ目の値が
@@ -155,7 +180,8 @@ func recordFromOutputs(raw []byte, run string) (record, error) {
 	for name, p := range map[string]*string{
 		"region": &rec.Region, "state_bucket_name": &rec.StateBucket, "plan_output_bucket_name": &rec.PlanOutputBucket,
 		"apply_output_bucket_name": &rec.ApplyOutputBucket, "state_key_arn": &rec.StateKeyARN, "state_key_id": &rec.StateKeyID,
-		"state_key_alias_name": &rec.StateKeyAlias,
+		"state_key_alias_name": &rec.StateKeyAlias, "output_key_arn": &rec.OutputKeyARN, "output_key_id": &rec.OutputKeyID,
+		"output_key_alias_name": &rec.OutputKeyAlias,
 	} {
 		v, ok := str(name)
 		if !ok {
