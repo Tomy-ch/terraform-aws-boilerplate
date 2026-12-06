@@ -72,7 +72,8 @@
    - 名指した region のそれぞれで、AWS 側の設定が宣言の mode（`block-bidirectional`）で `update-complete` であることを読み取りで確かめる。1つでも違えば state に触らずに止まる。反映を待ってからやり直す
    - region のそれぞれで、resource が state に在れば外し、`<region>@<region>` で import する。region を付けない import は provider の既定のリージョンを state に書く
    - 取り込んだ state の id と region がその region で、mode が宣言のとおりであることを確かめる
-3. `make local-plan-<env>-workload` で、取り込み直した resource に差分が無いことを確かめる。その後の CI の apply は、昇格か、その env の apply の入口から走らせ直す <!-- v1.0.0 で削除: #141 -->
+3. CI の apply を走らせ直す前に、workload root の plan で、取り込み直した resource の replace が消え、残りの変更が、止まった apply が作るはずだった resource の作成だけであることを確かめる。admin・security・log-archive は `make local-plan-<env>-workload` で、手元の plan の入口を持たない dev・stg・prd は drift の run（`gh workflow run terraform-drift.yaml`）の `drift-<env>-workload` の job summary で見る <!-- v1.0.0 で削除: #141 -->
+4. CI の apply を、昇格か、その env の apply の入口から走らせ直す。成功した後に drift の run を起こし、その env の workload root に drift が無いことを確かめる <!-- v1.0.0 で削除: #141 -->
 
 途中で落ちても、2 をやり直せばよい。state から外したが import できていない region は、import だけをする。 <!-- v1.0.0 で削除: #141 -->
 
