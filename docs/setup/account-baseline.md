@@ -75,3 +75,11 @@
 3. `make local-plan-<env>-workload` で、取り込み直した resource に差分が無いことを確かめる。その後の CI の apply は、昇格か、その env の apply の入口から走らせ直す <!-- v1.0.0 で削除: #141 -->
 
 途中で落ちても、2 をやり直せばよい。state から外したが import できていない region は、import だけをする。 <!-- v1.0.0 で削除: #141 -->
+
+### 3.4 sandbox の VPC Block Public Access の作成が taint されたときに、置き換える
+
+初めての作成が taint される事情は 3.3 と同じである。sandbox の state は break-glass の role に書き込みを許さず（[`usecases/state-backend/README.md`](../../usecases/state-backend/README.md) の `break_glass_role_arn`）、手元の取り込み直しの入口を持たない。sandbox では、Pull Request の sandbox の apply の経路で、taint された resource を置き換える。provider の不具合 [#50838](https://github.com/hashicorp/terraform-provider-aws/issues/50838) が閉じ、直した版へ provider を上げたら、この節ごと消す。
+
+1. `conftest/plan/decl.json` の `stateful_protection.allow` の `sandbox-workload` に、taint された region の VPC Block Public Access の address だけを、理由を添えて足す Pull Request を作る。ほかの address を名指さない
+2. その Pull Request の sandbox の apply が置き換えた後、次の Pull Request の CI の plan で、その region の VPC Block Public Access の差分が0件であることを確かめる。置き換えの削除の側が provider の既定のリージョンの設定を外すので（#50838）、既定のリージョンの差分も0件であることを確かめる。差分が残れば、もう一度 apply で置き直す
+3. 確かめたら、すぐに `stateful_protection.allow` の `sandbox-workload` の項目を外す Pull Request を作る。宣言を残さない。残すと、当て終えた項目として `PLAN-STATE-11` が以後の plan を落とす

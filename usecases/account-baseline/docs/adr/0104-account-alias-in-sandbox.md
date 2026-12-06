@@ -55,6 +55,6 @@ sandbox の外のアカウントを alias で見分けること。サインイ�
 
 ## 検証方法
 
-- Unit Test: `internal/account-controls/tests/account-controls.tftest.hcl` が、alias を置くこと・置かないこと・63文字の境界を確かめる。`tests/contract.tftest.hcl` が、sandbox でだけ alias が在り名前が規則どおりであることを確かめる。`env/sandbox/tests/account_baseline_wiring.tftest.hcl` が sandbox の root の配線を確かめる
+- Unit Test: `internal/account-controls/tests/account-controls.tftest.hcl` が、alias を置くこと・置かないこと・3文字と63文字の境界と、64文字・連続ハイフン・先頭と末尾のハイフンを落とすことを確かめる。`tests/contract.tftest.hcl` が、sandbox でだけ alias が在り、名前が規則どおりであること（42文字の project で63文字）を確かめる。sandbox の root が env sandbox で呼ぶことを見るテストは無い（出力を持たないため）
 - Unit Test（deployment-identity）: `internal/github-oidc/tests/permissions.tftest.hcl` が、alias の権限が sandbox の role にだけ在ることを確かめる
-- Policy Test（`make tf-policy`）: `PLAN-ORG-09` が `deny-baseline-stop` の拒む Action に alias の作成と削除が在ることを見る
+- Policy Test（`make tf-policy`）: `PLAN-ORG-09` が `deny-baseline-stop` の拒む Action に alias の作成と削除が在ることを、`PLAN-AWP-01` が alias の書き込みを env が sandbox の instance にだけ許すことを、`PLAN-STATE-*` が alias の削除と置換を止めることを見る
