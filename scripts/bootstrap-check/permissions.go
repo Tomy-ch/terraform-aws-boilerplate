@@ -626,6 +626,11 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 		return append(keyCtx(spec, usage), ctxEntry("kms:BypassPolicyLockoutSafetyCheck", "false", "boolean"))
 	}
 	or := iam + ":role/" + n.prefix + "-ops-heartbeat"
+	rb := "arn:aws:s3:::" + n.project + "-ec2-report-" + n.account + "-" + n.region + "-an"
+	rr := iam + ":role/ec2-report/" + n.project + "-ec2-report"
+	// report の鍵は作るまで ID が決まらない。workload の鍵と同じダミーで、鍵の性質の条件だけを見る。
+	rk := wk
+	ra := "arn:aws:kms:" + n.region + ":" + n.account + ":alias/" + n.project + "-ec2-report"
 	boundary := []string{ctxEntry("iam:PermissionsBoundary", bp, "string")}
 	passed := func(svc string) []string { return []string{ctxEntry("iam:PassedToService", svc, "string")} }
 
@@ -728,6 +733,9 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(gp4), "iam:AttachRolePolicy"),
 				sim(explicitDeny, apply, gp4, "iam:CreatePolicyVersion"),
 				sim(explicitDeny, apply, bg, "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy"),
+				// EC2 の account status report の Bucket と role（deployment-identity/ADR-0201 決定5）。
+				sim(explicitDeny, apply, rb, "s3:PutBucketPolicy"),
+				sim(explicitDeny, apply, rr, "iam:UpdateAssumeRolePolicy"),
 				sim(allowed, plan, principals, "ssm:GetParameter"),
 				sim(allowed, ai, principals, "ssm:GetParameter"),
 				sim(explicitDeny, apply, principals, "ssm:PutParameter", "ssm:DeleteParameter"),
@@ -740,6 +748,15 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				simCtx(allowed, ai, bg, policyARN(admin), "iam:AttachRolePolicy"),
 				sim(implicitDeny, ai, "*", "organizations:DeleteOrganization"),
 				sim(implicitDeny, ai, bg, "iam:DeleteRole"),
+				// EC2 の account status report の Bucket・鍵・role の作成と設定（deployment-identity/ADR-0201 決定3・4）。削除は与えない。
+				sim(allowed, ai, rb, "s3:CreateBucket", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration"),
+				sim(implicitDeny, ai, rb, "s3:DeleteBucket"),
+				sim(allowed, ai, rr, "iam:CreateRole", "iam:PutRolePolicy"),
+				sim(implicitDeny, ai, rr, "iam:DeleteRole"),
+				simCtx(allowed, ai, rk, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:PutKeyPolicy"),
+				simCtx(allowed, ai, rk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:EnableKeyRotation"),
+				sim(implicitDeny, ai, rk, "kms:ScheduleKeyDeletion"),
+				sim(allowed, ai, ra, "kms:CreateAlias"),
 			}, stackInstanceRows(n, otherRegion(n))...),
 			absentNote: "  統制の policy とメンバーの role の policy がまだ付いていないので、作成と設定の権限は確かめない（2つの policy を作って付ける apply の後にもう一度走らせる）",
 			reportGate: true,

@@ -130,6 +130,7 @@ key_writes := {r |
 	s.Effect == "Allow"
 	role_arn in lib.as_array(object.get(s, ["Principal", "AWS"], []))
 	"kms:generatedatakey" in lib.lower_all(s.Action)
+	regex.match(`^s3\.[a-z0-9-]+\.amazonaws\.com$`, object.get(s, ["Condition", "StringEquals", "kms:ViaService"], ""))
 	some r in lib.as_array(object.get(s, ["Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"], []))
 }
 

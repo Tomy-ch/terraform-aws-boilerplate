@@ -424,7 +424,7 @@ func startEc2Report(o options, c *client, t *terminal, org organization) error {
 		return err
 	}
 
-	r.check(len(got) == 1 && got[0].S3Bucket == bucket && got[0].TargetID == target.id, "report "+started.ReportID+" が在り、出力先と対象が示したとおりである")
+	r.check(len(got) == 1 && got[0].ReportID == started.ReportID && got[0].S3Bucket == bucket && got[0].TargetID == target.id, "report "+started.ReportID+" が在り、出力先と対象が示したとおりである")
 
 	return r.result()
 }
@@ -552,6 +552,7 @@ type ec2Summary struct {
 type ec2AttributeSummary struct {
 	AttributeName             string             `json:"AttributeName"`
 	MostFrequentValue         string             `json:"MostFrequentValue"`
+	NumberOfMatchedAccounts   *int               `json:"NumberOfMatchedAccounts"`
 	NumberOfUnmatchedAccounts *int               `json:"NumberOfUnmatchedAccounts"`
 	RegionalSummaries         []ec2RegionSummary `json:"RegionalSummaries"`
 }
@@ -612,11 +613,12 @@ func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]strin
 
 		a := got[0]
 		regionsOK := len(a.RegionalSummaries) > 0 && !slices.ContainsFunc(a.RegionalSummaries, func(g ec2RegionSummary) bool {
-			return !zeroCount(g.NumberOfUnmatchedAccounts)
+			return g.RegionName == "" || !zeroCount(g.NumberOfUnmatchedAccounts)
 		})
+		matchedAll := a.NumberOfMatchedAccounts != nil && *a.NumberOfMatchedAccounts == accounts
 
 		r.check(a.MostFrequentValue == want[p], fmt.Sprintf("%s の最も多い値が %s である（%s）", p, want[p], a.MostFrequentValue))
-		r.check(zeroCount(a.NumberOfUnmatchedAccounts) && regionsOK, p+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
+		r.check(zeroCount(a.NumberOfUnmatchedAccounts) && matchedAll && regionsOK, p+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
 	}
 
 	for _, a := range s.AttributeSummaries {
@@ -628,10 +630,11 @@ func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]strin
 
 // s3Object は、list-objects-v2 の Contents の1件。
 type s3Object struct {
-	Key string `json:"Key"`
+	Key  string `json:"Key"`
+	Size int64  `json:"Size"`
 }
 
-// ec2ReportObjectExists は、bucket に、名前が ec2_<target>_<reportID>_ で始まる object が在るか。key の前の接頭辞の形は
+// ec2ReportObjectExists は、bucket に、名前が ec2_<target>_<reportID>_ で始まり .csv で終わる、空でない object が在るか。key の前の接頭辞の形は
 // 文書が定めないので、Bucket のすべての key の最後の段で見る。空の Bucket では CLI が何も出さないことがあるので、空の応答は
 // object が無いと読む。一覧が続き（IsTruncated）を残せば、見ていない key があるので errAWSResponse。
 func ec2ReportObjectExists(c *client, bucket, target, reportID string) (bool, error) {
@@ -664,7 +667,11 @@ func ec2ReportObjectExists(c *client, bucket, target, reportID string) (bool, er
 
 	name := "ec2_" + target + "_" + reportID + "_"
 
-	return slices.ContainsFunc(resp.Contents, func(o s3Object) bool { return strings.HasPrefix(path.Base(o.Key), name) }), nil
+	return slices.ContainsFunc(resp.Contents, func(o s3Object) bool {
+		base := path.Base(o.Key)
+
+		return !strings.HasSuffix(o.Key, "/") && strings.HasPrefix(base, name) && strings.HasSuffix(base, ".csv") && o.Size > 0
+	}), nil
 }
 
 // cancelEc2Report は、走っている report を示し、project の名前の打ち込みを受けてから止め、読み直して running でないことを

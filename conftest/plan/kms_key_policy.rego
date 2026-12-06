@@ -84,6 +84,9 @@ named_admin(s, body) if {
 		regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:(role/[^*?]+|user/[A-Za-z0-9+=,.@_-]+)$`, a)
 	}
 	count(lib.as_array(object.get(s, "Action", []))) > 0
+	every a in lib.as_array(s.Action) {
+		is_string(a)
+	}
 	every a in lib.lower_all(s.Action) {
 		not a in lib.crypto_actions
 		not regex.match(`[*?]`, a)
@@ -152,6 +155,9 @@ deny contains msg if {
 	msg := sprintf("[PLAN-KMS-09] %s: %s の %s が plan で決まらないか、JSON の文書として読めません", [d.path, d.address, d.attr])
 }
 
+# 名指した role の作り直しを見る Key Policy。state の鍵と、アカウントへ委任せず role を名指す Key Policy（named_administrators）。
+rewrite_checked_policies := declared_key_policies | {a | is_array(named_administrators); some a in named_administrators}
+
 # 同じ名前で作り直すと ARN の文字列も同じで、Key Policy は書き直されない。別の address での作り直しも含めて、作成を見る。
 created_roles contains c.rc if {
 	some c in lib.changes
@@ -172,7 +178,7 @@ rewritten(d) if not d.change.before.policy == d.change.after.policy
 
 deny contains msg if {
 	some r in key_policies
-	r.document.address in declared_key_policies
+	r.document.address in rewrite_checked_policies
 	not rewritten(r.document)
 	some rc in created_roles
 	suffix := role_suffix(rc)
@@ -184,7 +190,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some r in key_policies
-	r.document.address in declared_key_policies
+	r.document.address in rewrite_checked_policies
 	not rewritten(r.document)
 	some rc in created_roles
 	not role_suffix(rc)
