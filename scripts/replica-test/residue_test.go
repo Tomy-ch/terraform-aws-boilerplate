@@ -286,7 +286,26 @@ func Test_keyTags(t *testing.T) {
 		assert.Equal(t, map[string]string{"tabp:run": thisRun}, got)
 	})
 
-	for name, body := range map[string]string{"Tags の欄が無い": `{}`, "空の出力": ``} {
+	t.Run("値が空文字の tag は、空文字の値として返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := keyTags(newFakeAWS(t, map[string]result{
+			"kms list-resource-tags " + ownKey: {out: `{"Tags":[{"TagKey":"tabp:run","TagValue":""}],"Truncated":false}`},
+		}).aws, region, ownKey)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"tabp:run": ""}, got)
+	})
+
+	for name, body := range map[string]string{
+		"Tags の欄が無い":          `{}`,
+		"空の出力":                ``,
+		"Tags が null":         `{"Tags":null}`,
+		"key の欠けた tag":        `{"Tags":[{"TagValue":"` + thisRun + `"}]}`,
+		"値の欠けた tag":           `{"Tags":[{"TagKey":"tabp:run"}]}`,
+		"同じ key の tag が2つ":    `{"Tags":[{"TagKey":"tabp:run","TagValue":"` + thisRun + `"},{"TagKey":"tabp:run","TagValue":"` + pastRun + `"}]}`,
+		"続きの頁が在る（Truncated）":  `{"Tags":[{"TagKey":"tabp:run","TagValue":"` + thisRun + `"}],"Truncated":true}`,
+		"続きの頁が在る（NextMarker）": `{"Tags":[{"TagKey":"tabp:run","TagValue":"` + thisRun + `"}],"NextMarker":"m"}`,
+	} {
 		t.Run(name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()
 

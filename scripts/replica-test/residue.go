@@ -18,6 +18,7 @@ var errResponse = xerrors.New("❌ aws の応答を読めません")
 type inventory struct {
 	buckets []string
 	aliases []string
+	targets map[string]string // aliases の名前ごとの参照先の鍵の ID（aliases と同じ応答から読む）
 	roles   []string
 	keys    []replicaKey
 }
@@ -43,7 +44,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 		return inventory{}, err
 	}
 
-	if inv.aliases, err = listNames(aws, "Aliases", "AliasName", "alias/"+d.NamePrefix, "kms", "list-aliases", "--region", region, "--output", "json"); err != nil {
+	if inv.aliases, inv.targets, err = listAliases(aws, d, region); err != nil {
 		return inventory{}, err
 	}
 
@@ -186,6 +187,8 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, multi: *m.MultiRegion, deletion: deletion}, nil
 }
 
+// keyTags は、鍵の tag を読みます。Tags の欄が無いか null の応答、key か値の欠けた要素、同じ key の重なり、続きの頁
+// （Truncated か NextMarker）は errResponse に、aws の失敗はそのまま返す —— 欠けた値を空文字として読まない。
 func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
 	raw, err := aws("kms", "list-resource-tags", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
@@ -194,17 +197,32 @@ func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
 
 	var body struct {
 		Tags *[]struct {
-			TagKey   string `json:"TagKey"`
-			TagValue string `json:"TagValue"`
+			TagKey   *string `json:"TagKey"`
+			TagValue *string `json:"TagValue"`
 		} `json:"Tags"`
+		Truncated  bool   `json:"Truncated"`
+		NextMarker string `json:"NextMarker"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil || body.Tags == nil {
+
+	switch {
+	case json.Unmarshal(raw, &body) != nil || body.Tags == nil:
 		return nil, xerrors.Wrap(errResponse, "kms list-resource-tags")
+	case body.Truncated || body.NextMarker != "":
+		return nil, xerrors.Wrap(errResponse, "kms list-resource-tags: 続きの頁が在る")
 	}
 
 	tags := map[string]string{}
+
 	for _, t := range *body.Tags {
-		tags[t.TagKey] = t.TagValue
+		if t.TagKey == nil || t.TagValue == nil {
+			return nil, xerrors.Wrap(errResponse, "kms list-resource-tags: key か値の欠けた tag")
+		}
+
+		if _, dup := tags[*t.TagKey]; dup {
+			return nil, xerrors.Wrap(errResponse, "kms list-resource-tags: 同じ key の tag が2つ")
+		}
+
+		tags[*t.TagKey] = *t.TagValue
 	}
 
 	return tags, nil

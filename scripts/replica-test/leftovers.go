@@ -47,12 +47,14 @@ func newForms(d declaration, region string) forms {
 	}
 }
 
-// aliasTargets は、region の alias のうち、宣言の接頭辞で始まるものの参照先の鍵の ID を返します。参照先を持たない
-// alias は空文字にする。aws の失敗と読めない応答は error で返す。一覧が空の応答は enumerate と同じ理由で errResponse。
-func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string, error) {
+// listAliases は、region の alias を1回の kms list-aliases で読み、宣言の接頭辞で始まる alias の名前と、その参照先の鍵の
+// ID を同じ応答から返します（参照先を持たない alias は空文字）。名前と参照先を別の要求で読むと、2つの応答の間で alias が
+// 変わりうる。Aliases の欄が無いか null か0件の応答（KMS は region ごとに alias/aws/ の alias を返す）、名前の欠けたか
+// 空の要素、続きの頁（Truncated か NextMarker）は errResponse に、aws の失敗はそのまま返す。
+func listAliases(aws awsFunc, d declaration, region string) ([]string, map[string]string, error) {
 	raw, err := aws("kms", "list-aliases", "--region", region, "--output", "json")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var body struct {
@@ -60,24 +62,33 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 			AliasName   *string `json:"AliasName"`
 			TargetKeyID string  `json:"TargetKeyId"`
 		} `json:"Aliases"`
+		Truncated  bool   `json:"Truncated"`
+		NextMarker string `json:"NextMarker"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil || body.Aliases == nil || len(*body.Aliases) == 0 {
-		return nil, xerrors.Wrap(errResponse, "kms list-aliases")
+
+	switch {
+	case json.Unmarshal(raw, &body) != nil || body.Aliases == nil || len(*body.Aliases) == 0:
+		return nil, nil, xerrors.Wrap(errResponse, "kms list-aliases")
+	case body.Truncated || body.NextMarker != "":
+		return nil, nil, xerrors.Wrap(errResponse, "kms list-aliases: 続きの頁が在る")
 	}
+
+	var names []string
 
 	targets := map[string]string{}
 
 	for _, a := range *body.Aliases {
 		if a.AliasName == nil || strings.TrimSpace(*a.AliasName) == "" {
-			return nil, xerrors.Wrap(errResponse, "kms list-aliases: AliasName がありません")
+			return nil, nil, xerrors.Wrap(errResponse, "kms list-aliases: AliasName がありません")
 		}
 
 		if strings.HasPrefix(*a.AliasName, "alias/"+d.NamePrefix) {
+			names = append(names, *a.AliasName)
 			targets[*a.AliasName] = a.TargetKeyID
 		}
 	}
 
-	return targets, nil
+	return names, targets, nil
 }
 
 // 消さない余剰の理由。人に返す非公開の報告（leftovers-report）にだけ書く。
@@ -195,12 +206,7 @@ func (j *job) leftovers() error {
 		return err
 	}
 
-	targets, err := aliasTargets(j.d.aws, j.decl, j.o.region)
-	if err != nil {
-		return err
-	}
-
-	set, _ := classify(j.decl, inv, targets, j.o.region, j.d.now())
+	set, _ := classify(j.decl, inv, inv.targets, j.o.region, j.d.now())
 
 	raw, err := leftover.Marshal(set)
 	if err != nil {

@@ -46,12 +46,7 @@ func (j *job) leftoversReport() error {
 		return err
 	}
 
-	targets, err := aliasTargets(j.d.aws, j.decl, j.o.region)
-	if err != nil {
-		return err
-	}
-
-	set, kept := classify(j.decl, inv, targets, j.o.region, j.d.now())
+	set, kept := classify(j.decl, inv, inv.targets, j.o.region, j.d.now())
 	if kept == nil {
 		kept = []held{}
 	}

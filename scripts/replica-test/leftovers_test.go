@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,40 +62,44 @@ func Test_newForms(t *testing.T) {
 	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate-x"))
 }
 
-func Test_aliasTargets(t *testing.T) {
+func Test_listAliases(t *testing.T) {
 	t.Parallel()
 
-	call := func(t *testing.T, r result) (map[string]string, error) {
+	call := func(t *testing.T, r result) ([]string, map[string]string, error) {
 		t.Helper()
 
-		return aliasTargets(newFakeAWS(t, map[string]result{"kms list-aliases": r}).aws, testDecl(t), region)
+		return listAliases(newFakeAWS(t, map[string]result{"kms list-aliases": r}).aws, testDecl(t), region)
 	}
 
-	t.Run("接頭辞の alias の参照先だけを返す", func(t *testing.T) {
+	t.Run("接頭辞の alias の名前と参照先を、同じ応答から返す", func(t *testing.T) {
 		t.Parallel()
-		got, err := call(t, aliases(t, [2]string{"alias/" + pastRun + "-sandbox-tfstate", otherKey}, [2]string{"alias/aws/s3", awsKey}, [2]string{"alias/itsbx", ""}))
+		names, got, err := call(t, aliases(t, [2]string{"alias/" + pastRun + "-sandbox-tfstate", otherKey}, [2]string{"alias/aws/s3", awsKey}, [2]string{"alias/itsbx", ""}))
 		require.NoError(t, err)
+		assert.Equal(t, []string{"alias/" + pastRun + "-sandbox-tfstate", "alias/itsbx"}, names)
 		assert.Equal(t, map[string]string{"alias/" + pastRun + "-sandbox-tfstate": otherKey, "alias/itsbx": ""}, got)
 	})
 
 	for name, r := range map[string]result{
-		"空の一覧":             {out: `{"Aliases":[]}`},
-		"一覧の欄が無い":          {out: `{}`},
-		"JSON でない":         {out: `x`},
-		"AliasName が無い要素":  {out: `{"Aliases":[{"TargetKeyId":"x"}]}`},
-		"AliasName が空の要素":  {out: `{"Aliases":[{"AliasName":"","TargetKeyId":"x"},{"AliasName":"alias/aws/s3"}]}`},
-		"AliasName が空白の要素": {out: `{"Aliases":[{"AliasName":" "},{"AliasName":"alias/aws/s3"}]}`},
+		"空の一覧":                {out: `{"Aliases":[]}`},
+		"一覧の欄が無い":             {out: `{}`},
+		"一覧が null":            {out: `{"Aliases":null}`},
+		"JSON でない":            {out: `x`},
+		"AliasName が無い要素":     {out: `{"Aliases":[{"TargetKeyId":"x"}]}`},
+		"AliasName が空の要素":     {out: `{"Aliases":[{"AliasName":"","TargetKeyId":"x"},{"AliasName":"alias/aws/s3"}]}`},
+		"AliasName が空白の要素":    {out: `{"Aliases":[{"AliasName":" "},{"AliasName":"alias/aws/s3"}]}`},
+		"続きの頁が在る（Truncated）":  {out: `{"Aliases":[{"AliasName":"alias/aws/s3"}],"Truncated":true}`},
+		"続きの頁が在る（NextMarker）": {out: `{"Aliases":[{"AliasName":"alias/aws/s3"}],"NextMarker":"m"}`},
 	} {
 		t.Run(name+"なら、0件と読まずに errResponse", func(t *testing.T) {
 			t.Parallel()
-			_, err := call(t, r)
+			_, _, err := call(t, r)
 			require.ErrorIs(t, err, errResponse)
 		})
 	}
 
 	t.Run("aws の失敗を返す", func(t *testing.T) {
 		t.Parallel()
-		_, err := call(t, result{err: errAWS})
+		_, _, err := call(t, result{err: errAWS})
 		require.ErrorIs(t, err, errAWS)
 	})
 }
@@ -269,6 +274,7 @@ func Test_job_leftovers(t *testing.T) {
 		assert.Equal(t, []string{otherKey}, set.Keys)
 		assert.Equal(t, now, set.GeneratedAt)
 		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftover.File)]))
+		assert.Equal(t, 1, strings.Count(strings.Join(h.aws.calls, "\n"), "kms list-aliases"), "alias の名前と参照先は1つの応答から取る")
 	})
 
 	t.Run("multi-Region の鍵が在っても、ほかの消してよい余剰を作業ファイルへ書き、その鍵を消さない余剰に数えて NG", func(t *testing.T) {
@@ -328,6 +334,17 @@ func Test_job_leftovers(t *testing.T) {
 		h := newHarness(t, r)
 		var out bytes.Buffer
 		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errAWS)
+		assert.NotContains(t, h.fs.files, filepath.Join(work, leftover.File))
+	})
+
+	t.Run("鍵の tag の値が欠けた応答では、作業ファイルを書かずに errResponse", func(t *testing.T) {
+		t.Parallel()
+
+		r := stranded(t)
+		r["kms list-resource-tags "+otherKey] = result{out: `{"Tags":[{"TagKey":"tabp:run","TagValue":"` + pastRun + `"},{"TagKey":"tabp:usecase"}]}`}
+		h := newHarness(t, r)
+		var out bytes.Buffer
+		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errResponse)
 		assert.NotContains(t, h.fs.files, filepath.Join(work, leftover.File))
 	})
 

@@ -261,16 +261,51 @@ func Test_job_postcheck(t *testing.T) {
 		require.ErrorIs(t, h.job(t, opts, &out).postcheck(), errAWS)
 	})
 
-	t.Run("alias の列挙の失敗も返す", func(t *testing.T) {
+	t.Run("鍵の tag の続きの頁が在れば、読み直さずに errResponse", func(t *testing.T) {
+		t.Parallel()
+
+		r := cleaned(t)
+		r["kms list-resource-tags "+otherKey] = result{out: `{"Tags":[{"TagKey":"tabp:run","TagValue":"` + pastRun + `"},{"TagKey":"tabp:usecase","TagValue":"state-backend"}],"Truncated":true}`}
+		h := newHarness(t, r)
+		withPre(t, h, preSet())
+
+		var out bytes.Buffer
+		require.ErrorIs(t, h.job(t, opts, &out).postcheck(), errResponse)
+	})
+
+	t.Run("alias の列挙の失敗も、読み直さずに返す", func(t *testing.T) {
 		t.Parallel()
 
 		r := cleaned(t)
 		h := newHarness(t, r)
 		withPre(t, h, preSet())
-		h.aws.queue["kms list-aliases"] = []result{names(t, "Aliases", "AliasName", "alias/aws/s3"), {out: `{}`}}
+		h.aws.queue["kms list-aliases"] = []result{{out: `{}`}}
 
 		var out bytes.Buffer
 		require.ErrorIs(t, h.job(t, opts, &out).postcheck(), errResponse)
+	})
+
+	t.Run("alias の名前と参照先は、1回の読みごとに同じ1つの応答から取る", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, cleaned(t))
+		withPre(t, h, preSet())
+
+		alias := "alias/" + pastRun + "-sandbox-tfstate"
+		h.aws.queue["kms list-aliases"] = []result{
+			aliases(t, [2]string{"alias/tabp-sandbox-tfstate", residentKey}, [2]string{alias, otherKey}),
+			aliases(t, [2]string{"alias/tabp-sandbox-tfstate", residentKey}),
+		}
+
+		var slept []time.Duration
+		h.d.sleep = func(d time.Duration) { slept = append(slept, d) }
+
+		var out bytes.Buffer
+		j := h.job(t, opts, &out)
+		require.NoError(t, j.postcheck())
+		assert.False(t, j.r.ng, out.String())
+		assert.Len(t, slept, 1, "1回目の応答の alias は残る余剰として読み直し、2回目の応答で消えたと読む")
+		assert.Equal(t, 2, strings.Count(strings.Join(h.aws.calls, "\n"), "kms list-aliases"), "読みごとに list-aliases は1回")
 	})
 }
 

@@ -118,25 +118,23 @@ func twoKeys() leftover.Set {
 func Test_job_scheduleKeys(t *testing.T) {
 	t.Parallel()
 
-	for _, remove := range []string{"0", "1"} {
-		t.Run("削除の結果が "+remove+" なら、鍵ごとに読んでから30日で予約し0", func(t *testing.T) {
-			t.Parallel()
+	t.Run("削除の結果が 0 なら、鍵ごとに読んでから30日で予約し0", func(t *testing.T) {
+		t.Parallel()
 
-			code, out, fa, work := scheduleCase(t, twoKeys(), remove, scheduleResponses(keyID, otherKeyID), nil)
-			assert.Equal(t, 0, code, out)
-			assert.Equal(t, "0", readResult(t, work, "schedule-keys"))
-			assert.Equal(t, []string{
-				"s3api list-buckets --profile " + profile + " --region " + region + " --output json",
-				"kms describe-key --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
-				"kms list-resource-tags --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
-				"kms schedule-key-deletion --key-id " + keyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
-				"kms describe-key --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
-				"kms list-resource-tags --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
-				"kms schedule-key-deletion --key-id " + otherKeyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
-			}, fa.calls)
-			assert.Contains(t, out, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
-		})
-	}
+		code, out, fa, work := scheduleCase(t, twoKeys(), "0", scheduleResponses(keyID, otherKeyID), nil)
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "0", readResult(t, work, "schedule-keys"))
+		assert.Equal(t, []string{
+			"s3api list-buckets --profile " + profile + " --region " + region + " --output json",
+			"kms describe-key --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
+			"kms list-resource-tags --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
+			"kms schedule-key-deletion --key-id " + keyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
+			"kms describe-key --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
+			"kms list-resource-tags --key-id " + otherKeyID + " --profile " + profile + " --region " + region + " --output json",
+			"kms schedule-key-deletion --key-id " + otherKeyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
+		}, fa.calls)
+		assert.Contains(t, out, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
+	})
 
 	t.Run("余剰の鍵が0件なら aws を起動せず0", func(t *testing.T) {
 		t.Parallel()
@@ -391,6 +389,7 @@ func Test_job_scheduleKeys(t *testing.T) {
 		remove string
 		setup  func(t *testing.T, d *deps, work string)
 	}{
+		"削除の結果が1（消せないものが残った）": {"1", nil},
 		"削除の結果が2":  {"2", nil},
 		"削除の結果が無い": {"", nil},
 		"guard の結果が1": {"0", func(t *testing.T, _ *deps, work string) {

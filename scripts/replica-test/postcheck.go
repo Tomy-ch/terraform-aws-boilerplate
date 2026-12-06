@@ -39,15 +39,10 @@ func (j *job) postcheck() error {
 			return err
 		}
 
-		targets, err := aliasTargets(j.d.aws, j.decl, j.o.region)
-		if err != nil {
-			return err
-		}
-
 		var buf bytes.Buffer
 
 		r := &report{out: &buf}
-		settled := checkPostcheck(r, j.decl, pre, inv, targets, j.o.region, j.d.now())
+		settled := checkPostcheck(r, j.decl, pre, inv, inv.targets, j.o.region, j.d.now())
 
 		if settled || attempt == postcheckAttempts {
 			j.r.note(fmt.Sprintf("削除の後の列挙を %d 回読んだ（上限 %d 回）", attempt, postcheckAttempts))
