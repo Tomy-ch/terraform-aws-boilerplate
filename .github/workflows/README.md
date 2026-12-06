@@ -442,14 +442,15 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   ほかの種別の job とも違う
 - **失敗は `notify-failure` が validation の系統へ通知する。** 検証の job と検出の job の `failure` と `cancelled` で送る
 
-`make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動、`refuse-off-default`、入口の数と位置、
-concurrency の group がほかの種別の job の group と違うこと）を見る。`make egress-check` が、検証の fixture の型が呼ぶ
-宛先を検証の job の許可リストが持つことを見る。
+`make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動と1日1回の schedule、
+`refuse-off-default`、入口の数と位置、concurrency の group がほかの種別の job の group と違うこと）を見る。
+`make egress-check` が、検証の fixture の型が呼ぶ宛先を検証の job の許可リストが持つことを見る。
 
 保証しないこと:
 
 - **定期の実行が走ること。** GitHub の schedule は高負荷で遅れ、落とされることがあり、public のリポジトリでは 60 日の
-  無活動で無効になる（GitHub の文書の「Events that trigger workflows」）。欠けた回は次の回が拾う
+  無活動で無効になる（GitHub の文書の「Events that trigger workflows」）。欠けた回の分は、次の回がそのときのデフォルト
+  ブランチの木で検証し直す
 - **schedule の run の OIDC token の `sub` が environment の形になること。** drift の job と同じ前提である（「drift の
   job」の保証しないこと）
 - **線の切り替えの間の木。** 検証はデフォルトブランチの木を試す。新しい線を切った後、デフォルトブランチが1つ前の線に
@@ -653,8 +654,8 @@ workload root を plan し、drift を検出する（ADR-0601 決定12）。検�
   `root` に名指され、型の宛先を求められる（「ランナーの封じ込め」節）
 - root を足す変更は、その root の drift の job（`make ci-drift-<env>-<root>`）と、その系統の通知の宣言を同じ変更に含める。
   `make oidc-job-lint` の root の網羅が、root ごとに drift の job がちょうど1つあることを求める
-- job の形（起動条件、environment と role、拒否の step、拒否の確認、待つ job、checkout する commit、`if:`、concurrency の
-  group、報告と2つの通知と印を書く job の存在と `if:`）は `make oidc-job-lint` が、判定と、値を出さないことは `scripts/tf-local` の
+- job の形（起動条件と1日1回の schedule、environment と role、拒否の step、拒否の確認、待つ job、checkout する
+  commit、`if:`、concurrency の group、報告と2つの通知と印を書く job の存在と `if:`）は `make oidc-job-lint` が、判定と、値を出さないことは `scripts/tf-local` の
   段のテストが偽物の terraform と aws で見る
 
 保証しないこと:

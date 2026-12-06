@@ -285,6 +285,9 @@ var (
 	checkoutUses  = regexp.MustCompile(`(?i)^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
 	noPersist     = regexp.MustCompile(`^ {10}persist-credentials:[ \t]*["']?false["']?[ \t]*(?:#.*)?$`)
 	commentLine   = regexp.MustCompile(`^\s*#`)
+	// cronLine は schedule の本文の cron の1行、dailyCron は分と時を字面で持ち、日・月・曜日を * とする cron。
+	cronLine  = regexp.MustCompile(`^\s+-\s+cron:\s*(?:'([^']*)'|"([^"]*)")\s*(?:#.*)?$`)
+	dailyCron = regexp.MustCompile(`^([0-9]|[1-5][0-9]) ([0-9]|1[0-9]|2[0-3]) \* \* \*$`)
 	// trailingComment は、素の値の後ろのコメント。素の値は空白の後の # を持たない。
 	trailingComment = regexp.MustCompile(`[ \t]+#.*$`)
 	// prBranches と branchesIgnore は、on.pull_request の branches と branches-ignore のキーの行。
@@ -1674,6 +1677,30 @@ func checkTriggerForm(w workflowInfo, kind string, finding func(int, string, ...
 		}
 	}
 	return findings
+}
+
+// checkDaily は、種別 k が1日1回の schedule を要求するとき（cientry の Daily）、workflow の schedule が引用符で囲んだ
+// 1日1回の cron をちょうど1つ持つことを検査します。schedule が無いか、cron と読めない行が在れば落とす。
+func checkDaily(w workflowInfo, k cientry.Kind, kind string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	if !k.Daily {
+		return nil
+	}
+	body, ok := w.on[cientry.EventSchedule]
+	if !ok {
+		return []lintreport.Finding{finding(w.onLine, "%s の job を持つ workflow に、1日1回の schedule を置いてください（`- cron: '<分> <時> * * *'` を1つ）", kind)}
+	}
+	var daily int
+	for _, l := range body {
+		m := cronLine.FindStringSubmatch(l.Text)
+		if m == nil || !dailyCron.MatchString(m[1]+m[2]) {
+			return []lintreport.Finding{finding(l.Number, "%s の workflow の schedule は、`- cron: '<分> <時> * * *'`（1日1回）だけにしてください", kind)}
+		}
+		daily++
+	}
+	if daily != 1 {
+		return []lintreport.Finding{finding(w.onLine, "%s の workflow の schedule に、1日1回の cron をちょうど1つ置いてください（%d 個）", kind, daily)}
+	}
+	return nil
 }
 
 // checkNoCancel は、job か workflow 全体に concurrency が在り、在るものがすべて cancel-in-progress: false で
@@ -3109,6 +3136,7 @@ func checkDrift(job workflow.Job, cred workflow.Line, w workflowInfo, finding fu
 		findings = append(findings, finding(w.onLine, "drift の job を持つ workflow の起動は schedule と workflow_dispatch だけにしてください。Pull Request や push で起動すると、デプロイブランチの外の木の差を drift と読みます（%s）", strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkTriggerForm(w, "drift", finding)...)
+	findings = append(findings, checkDaily(w, kindOf[cientry.Drift], "drift", finding)...)
 	findings = append(findings, checkNoCancel(job, w, "drift", finding)...)
 	if !isLiteral(effectiveGroup(job, w.preamble)) {
 		findings = append(findings, finding(job.Number, "drift の job の concurrency の group を字面で書いてください。apply・lock の解除・lock を残す job の group と違うことを確かめられません"))
@@ -3239,6 +3267,7 @@ func checkTest(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		findings = append(findings, finding(w.onLine, "検証の job を持つ workflow の起動は schedule と workflow_dispatch だけにしてください。Pull Request や push で起動すると、デフォルトブランチでない木で検証の role を取ります（%s）", strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkTriggerForm(w, "検証", finding)...)
+	findings = append(findings, checkDaily(w, kindOf[cientry.Test], "検証", finding)...)
 	findings = append(findings, checkNoCancel(job, w, "検証", finding)...)
 	if !isLiteral(effectiveGroup(job, w.preamble)) {
 		findings = append(findings, finding(job.Number, "検証の job の concurrency の group を字面で書いてください。sandbox の apply の job の group と違うことを確かめられません（ADR-0601 決定4）"))
