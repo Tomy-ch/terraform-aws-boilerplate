@@ -679,6 +679,7 @@
         "aws_ssm_service_setting",
         "aws_emr_block_public_access_configuration",
         "aws_account_alternate_contact",
+        "aws_iam_account_alias",
         "aws_iam_account_password_policy",
         "aws_ssoadmin_permission_set"
       ],
