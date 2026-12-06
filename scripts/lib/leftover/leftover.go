@@ -1,0 +1,144 @@
+// Package leftover は、実環境テストの照合（scripts/replica-test の leftovers）が余剰とした複製の識別子を、掃除の driver
+// （scripts/sandbox-cleanup）へ渡す作業ファイルの形です（ADR-0401 決定16、ADR-0702 決定26）。作業ファイルは非公開の作業
+// ディレクトリにだけ置き、公開の面へ出さない。
+package leftover
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"slices"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+// Undeletable の key は、照合の資源の語彙（publicdiag の resource の欄）に閉じる。
+var resourceTypes = []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}
+
+var (
+	regionPattern = regexp.MustCompile(`^[a-z]{2}(?:-gov|-iso[a-z]?)?-[a-z]+-[0-9]$`)
+	bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+	rolePattern   = regexp.MustCompile(`^[A-Za-z0-9+=,.@_-]{1,64}$`)
+	aliasPattern  = regexp.MustCompile(`^alias/[A-Za-z0-9/_-]{1,250}$`)
+	keyIDPattern  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+	// ErrShape は、作業ファイルが読めないか、形が崩れていることを表します。
+	ErrShape = xerrors.New("❌ 余剰の作業ファイルの形が違います")
+)
+
+// Alias は、消してよい alias と、その参照先の鍵の ID です。参照先は、所有の根拠（余剰の鍵か）を確かめた後のもの。
+type Alias struct {
+	Name   string `json:"name"`
+	Target string `json:"target"`
+}
+
+// Set は、1つの region の、所有の根拠を確かめた消してよい余剰の識別子と、消さない余剰の資源の種類ごとの件数です。
+// 各欄は空でもよいが、欠けてはならない（欠けた欄を「余剰が無い」と読まない）。
+type Set struct {
+	Region      string         `json:"region"`
+	Buckets     []string       `json:"buckets"`
+	Roles       []string       `json:"roles"`
+	Aliases     []Alias        `json:"aliases"`
+	Keys        []string       `json:"keys"`
+	Undeletable map[string]int `json:"undeletable"`
+}
+
+// Marshal は、s の形を確かめてから JSON に組みます。形が崩れていれば ErrShape を返す。
+func Marshal(s Set) ([]byte, error) {
+	if reason := s.invalid(); reason != "" {
+		return nil, xerrors.Wrap(ErrShape, reason)
+	}
+
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return nil, xerrors.Wrap(ErrShape, "JSON に組めません")
+	}
+
+	return raw, nil
+}
+
+// Parse は、raw を読みます。知らない欄、2つ目の値、欠けた欄、形の崩れた識別子を ErrShape にする。
+func Parse(raw []byte) (Set, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	var s Set
+	if err := dec.Decode(&s); err != nil {
+		return Set{}, xerrors.Wrap(ErrShape, "JSON を読めません")
+	}
+
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return Set{}, xerrors.Wrap(ErrShape, "値が2つ以上あります")
+	}
+
+	if reason := s.invalid(); reason != "" {
+		return Set{}, xerrors.Wrap(ErrShape, reason)
+	}
+
+	return s, nil
+}
+
+// Count は、消してよい識別子の件数です。
+func (s Set) Count() int {
+	return len(s.Buckets) + len(s.Roles) + len(s.Aliases) + len(s.Keys)
+}
+
+func (s Set) invalid() string {
+	switch {
+	case !regionPattern.MatchString(s.Region):
+		return "region"
+	case s.Buckets == nil || s.Roles == nil || s.Aliases == nil || s.Keys == nil || s.Undeletable == nil:
+		return "欠けた欄があります"
+	case !all(s.Buckets, bucketPattern):
+		return "buckets"
+	case !all(s.Roles, rolePattern):
+		return "roles"
+	case !all(s.Keys, keyIDPattern):
+		return "keys"
+	}
+
+	names := make([]string, 0, len(s.Aliases))
+
+	for _, a := range s.Aliases {
+		if !aliasPattern.MatchString(a.Name) || !keyIDPattern.MatchString(a.Target) {
+			return "aliases"
+		}
+
+		names = append(names, a.Name)
+	}
+
+	if duplicated(names) {
+		return "aliases"
+	}
+
+	for k, n := range s.Undeletable {
+		if !slices.Contains(resourceTypes, k) || n < 1 {
+			return "undeletable の " + k
+		}
+	}
+
+	return ""
+}
+
+// all は、values が重ならず、すべて pattern に当たることを返します。
+func all(values []string, pattern *regexp.Regexp) bool {
+	if duplicated(values) {
+		return false
+	}
+
+	for _, v := range values {
+		if !pattern.MatchString(v) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func duplicated(values []string) bool {
+	sorted := slices.Sorted(slices.Values(values))
+
+	return len(slices.Compact(sorted)) != len(values)
+}
