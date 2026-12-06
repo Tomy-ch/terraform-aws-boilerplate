@@ -21,11 +21,21 @@ variable "delivery" {
     bucket_name = string
     kms_key_arn = string
   })
-  nullable = false
+
+  # usecase の root は sandbox で null を渡す。ここへ届くのは sandbox の外だけなので、null を validation で落とす
+  # （nullable = false の拒否は terraform test の expect_failures で名指せない）。
+  validation {
+    condition     = var.delivery != null
+    error_message = "sandbox の外では Config の配信先（config_delivery）を null にできません。"
+  }
 }
 
 variable "retention_days" {
   description = "Config の構成の履歴を保持する日数。"
   type        = number
-  nullable    = false
+
+  validation {
+    condition     = var.retention_days != null
+    error_message = "sandbox の外では Config の構成の履歴の保持日数（config_history_retention_days）を null にできません。"
+  }
 }
