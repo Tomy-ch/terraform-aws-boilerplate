@@ -292,6 +292,12 @@ Then post a kickoff comment recording branch name, base commit, isolation method
 importantly — **every discrepancy found above**. This marks the issue as taken and gets the
 corrections to the user while they are still cheap.
 
+**投稿の前に、コメントの本文のファイルを秘密の走査に掛ける。** 食い違いは木やログから写した値を含みうる。
+issue のコメントは投稿した時点で公開される。`.claude/skills/impl-review/references/codex-run.md` §5 の
+*送る前の走査* のコマンドを、`'<RUN_DIR>/prompt.md'` をこのファイルに置き換え、`<読ませるファイル>` と
+`<差分のファイル>` を書かずに走らせる。検出したら値を伏せて走らせ直し、exit 0 になってから投稿する。
+走査が失敗した（`gitleaks` が無いなど）ときは投稿しない —— 確かめられなかった本文を公開しない。
+
 ```bash
 gh issue comment <n> --body-file <file>
 ```

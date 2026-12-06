@@ -107,14 +107,17 @@ echo "RUN_DIR=$RUN_DIR"
 木は追跡物だけだが、指示と、木の外から写して読ませるファイル（`/impl-issue` の issue の本文など）は、issue の
 本文や PR の本文のように**リポジトリの検査を通っていない文字列**を含みうる。起動の前に、それらを秘密の
 走査と12桁の数字（AWS のアカウント ID の疑い）の検出に掛ける。`<読ませるファイル>` は、指示が名指しした
-木の外のファイルを並べる（無ければ書かない）。
+木の外のファイルを並べる（無ければ書かない）。`<差分のファイル>` はレビューの `diff.patch` で、秘密の走査
+だけに掛ける（無ければ書かない）。
 
 ```sh
 set -euo pipefail
 REPO=$(git rev-parse --show-toplevel)
 command -v gitleaks > /dev/null
-for f in '<RUN_DIR>/prompt.md' <読ませるファイル>; do
+for f in '<RUN_DIR>/prompt.md' <読ませるファイル> <差分のファイル>; do
   gitleaks dir --no-banner --redact --exit-code 1 --ignore-gitleaks-allow --config "$REPO/.gitleaks.toml" "$f" || { echo "秘密の走査が検出したか、走査が失敗した: $f" >&2; exit 1; }
+done
+for f in '<RUN_DIR>/prompt.md' <読ませるファイル>; do
   rc=0; grep -Eq '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$f" || rc=$?
   case $rc in
     0) echo "12桁の数字が在る: $f" >&2; exit 1 ;;
@@ -132,8 +135,9 @@ done
   issue の本文は誰でも書けるので、印の付いた行をそのまま送らない。
 - `grep` は不一致（1）と読み取りの失敗（2 以上）を分けて読む。`if` の条件に置くと失敗が不一致に紛れ、
   確かめられなかったファイルを送る。
-- 差分のファイル（`diff.patch`）は掛けない。中身は commit 済みの内容であり、木と同じく push の前の
-  秘密の走査（`make secret-scan`）の対象である。
+- 差分のファイルも秘密の走査に掛ける。レビューは commit の直後、push の前の走査（`make secret-scan`）
+  より先に走るので、まだ origin に無い内容はどの走査も通っていない。木のうちその内容は差分に在る。
+  12桁の検出は掛けない —— 追跡物はテストの固定値として12桁の ID を持ち、木も同じ値を持つ。
 
 ### 起動のコマンド
 
