@@ -82,22 +82,18 @@ func Test_entries(t *testing.T) {
 			"audit-config-replication-retry":       {"s3control create-job"},
 			"audit-config-replication-retry-check": nil,
 			"staging-placement-check":              nil,
-			"staging-probe": {
-				"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", "configservice stop-configuration-recorder",
-				"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
-				"logs delete-delivery", "cloudwatch delete-alarms",
-			},
-			"account-baseline-preflight-check":  nil,
-			"account-baseline-security-contact": {"ssm put-parameter"},
-			"dns-delegation-values":             nil,
-			"dns-signing-check":                 nil,
-			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
-			"ec2-report":                        {"ec2 start-declarative-policies-report"},
-			"ec2-report-check":                  nil,
-			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
-			"ec2-impact":                        nil,
+			"staging-probe":                        nil,
+			"account-baseline-preflight-check":     nil,
+			"account-baseline-security-contact":    {"ssm put-parameter"},
+			"dns-delegation-values":                nil,
+			"dns-signing-check":                    nil,
+			"dns-ksk-activate":                     {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                     {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                     {"route53domains associate-delegation-signer-to-domain"},
+			"ec2-report":                           {"ec2 start-declarative-policies-report"},
+			"ec2-report-check":                     nil,
+			"ec2-report-cancel":                    {"ec2 cancel-declarative-policies-report"},
+			"ec2-impact":                           nil,
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -239,7 +235,7 @@ func Test_entries(t *testing.T) {
 		}, "", "organizations list-parents --child-id " + stagingAccount},
 		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return stagingWorld(t, scpDenied(t))
-		}, "tabp\n", "configservice stop-configuration-recorder --configuration-recorder-name tabp-staging-probe"},
+		}, "tabp\n", "lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe"},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -323,8 +319,9 @@ func Test_entries(t *testing.T) {
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
 
-	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。
-	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "ec2-report-check": true}
+	// ec2-report-check と staging-probe は書き込まないが、資格情報が report の role・sandbox の break-glass の role の
+	// セッションであることを前提にする。
+	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "ec2-report-check": true, "staging-probe": true}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
 		t.Parallel()
@@ -875,6 +872,19 @@ func Test_run(t *testing.T) {
 		d.readFile = readFiles(ec2Files())
 
 		args := []string{"ec2-report-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "security", "-report-id", ec2ReportID}
+		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("staging-probe は、書き込まなくても、sandbox の break-glass の role のセッションでなければ試しの要求を打たずに errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`)
+		d := testDeps(f, "tabp\n", nil)
+		d.readFile = readFiles(stagingFiles(stagingPoliciesTF))
+
+		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
