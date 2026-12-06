@@ -81,7 +81,7 @@ run "sandbox_has_no_config" {
   }
 
   assert {
-    condition     = output.account_alias == "tabp-sandbox-123456789012"
+    condition     = module.account_controls.account_alias == "tabp-sandbox-123456789012"
     error_message = "sandbox の account alias が <project>-sandbox-<アカウントの ID> になっていません（account-baseline/ADR-0104）。"
   }
 }
@@ -90,19 +90,9 @@ run "alias_only_in_sandbox" {
   command = plan
 
   assert {
-    condition     = output.account_alias == null
+    condition     = module.account_controls.account_alias == null
     error_message = "sandbox の外に account alias を置いています（account-baseline/ADR-0104）。"
   }
-}
-
-run "config_delivery_required_outside_sandbox" {
-  command = plan
-
-  variables {
-    config_delivery = null
-  }
-
-  expect_failures = [data.aws_partition.current]
 }
 
 run "management_account_has_no_password_policy" {
@@ -158,16 +148,6 @@ run "us_gov_partition" {
   expect_failures = [data.aws_partition.current]
 }
 
-run "retention_required_outside_sandbox" {
-  command = plan
-
-  variables {
-    config_history_retention_days = null
-  }
-
-  expect_failures = [data.aws_partition.current]
-}
-
 # sandbox で Config を置かないのは env による。値を渡しても置かない（account-baseline/ADR-0102）。
 run "sandbox_ignores_config_values" {
   command = plan
@@ -193,7 +173,7 @@ run "sandbox_project_at_the_alias_limit" {
   }
 
   assert {
-    condition     = length(output.account_alias) == 63
+    condition     = length(module.account_controls.account_alias) == 63
     error_message = "42文字の project の sandbox で、63文字の account alias を組んでいません。"
   }
 }

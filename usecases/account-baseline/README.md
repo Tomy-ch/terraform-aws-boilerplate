@@ -26,9 +26,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 
 名前: Access Analyzer の analyzer は `<project>-<env>-external`、Config の recorder と delivery channel は `<project>-<env>`、sandbox の account alias は `<project>-sandbox-<アカウントの ID>` である。account alias は63文字までなので、sandbox では `project` が42文字を超えると plan で落ちる（[account-baseline/ADR-0104](docs/adr/0104-account-alias-in-sandbox.md)）。
 
-| 出力 | 意味 |
-| --- | --- |
-| `account_alias` | このアカウントの account alias。`sandbox` だけで値を持ち、ほかの env では `null` |
+出力は無い。
 
 - ログの所在: 無い。Config の配信物は `audit-evidence` の Config の受けの Bucket が受け、保管庫へ複製する（audit-evidence/ADR-0106）。設定の変更の記録は組織の trail が持つ
 - 基盤系アラームの通知先 Topic ARN: 受けない。通知に値する metric を出す resource を持たない（`docs/v1.0-plan/scope.md` 第7節）

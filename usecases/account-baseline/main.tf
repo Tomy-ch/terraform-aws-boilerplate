@@ -13,10 +13,6 @@ module "default_regions" {
 
 data "aws_partition" "current" {
   lifecycle {
-    precondition {
-      condition     = var.env == "sandbox" || (var.config_delivery != null && var.config_history_retention_days != null)
-      error_message = "sandbox の外では config_delivery と config_history_retention_days を null にできません。"
-    }
     postcondition {
       condition     = contains(keys(module.default_regions.by_partition), self.partition)
       error_message = "partition ${self.partition} は account-baseline の対象の外です（README の unsupported）。"
@@ -40,11 +36,11 @@ module "regional_controls" {
   regions     = module.default_regions.by_partition[data.aws_partition.current.partition]
 }
 
-# sandbox の例外は公式推奨からの逸脱（account-baseline/ADR-0102 決定6）。
+# sandbox の例外は公式推奨からの逸脱（account-baseline/ADR-0102 決定6）。count は var.env だけで書く（scripts/setup の
+# audit の確認が var.env だけから評価する）。sandbox の外の null は、子の nullable = false の入力が plan で落とす。
 module "config_recorder" {
   source = "./internal/config-recorder"
-  # null の入力は上の precondition が落とす。ここで数から外すのは、同じ誤りを2つのエラーで報告しないためである。
-  count = var.env == "sandbox" || var.config_delivery == null || var.config_history_retention_days == null ? 0 : 1
+  count  = var.env == "sandbox" ? 0 : 1
 
   name_prefix    = local.name_prefix
   regions        = module.default_regions.by_partition[data.aws_partition.current.partition]
