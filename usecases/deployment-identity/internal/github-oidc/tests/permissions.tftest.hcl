@@ -4915,3 +4915,85 @@ run "identity_center_absent_outside_admin" {
     error_message = "管理アカウントの外に統制の policy があるか、上の検査が見る policy が無くなっています。"
   }
 }
+
+# account alias は sandbox だけに置く（account-baseline/ADR-0104）。管理の2つは apply の role の workload-2 に、一覧の読み取りは
+# plan と apply の読み取りに、Resource "*" の別の文で置く（決定1）。
+run "account_alias_permissions_in_sandbox" {
+  command = plan
+
+  variables {
+    name_prefix                  = "tabp-sandbox"
+    env                          = "sandbox"
+    state_bucket_arn             = "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-sandbox-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-sandbox-tfapply-111111111111-ap-northeast-1-an"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = [for st in jsondecode(aws_iam_policy.workload_2.policy).Statement : [st.Action, st.Resource] if contains(["CreateAccountAlias", "DeleteAccountAlias"], st.Sid)] == [
+      ["iam:CreateAccountAlias", "*"],
+      ["iam:DeleteAccountAlias", "*"],
+    ]
+    error_message = "sandbox の apply の role に、account alias の作成と削除が Resource \"*\" の別の文で在りません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for d in [aws_iam_policy.workload_read.policy] :
+      anytrue([for st in jsondecode(d).Statement : st.Effect == "Allow" && st.Action == "iam:ListAccountAliases" && st.Resource == "*"])
+    ])
+    error_message = "sandbox の workload の読み取り（plan と apply の role に付く）に、account alias の一覧の読み取りがありません。"
+  }
+}
+
+run "no_account_alias_permissions_in_admin" {
+  command = plan
+
+  assert {
+    condition = !anytrue([
+      for d in concat(values(output.workload_policies), [for p in aws_iam_role_policy.this : p.policy]) :
+      anytrue([for st in jsondecode(d).Statement : st.Effect == "Allow" && length(setintersection(toset(flatten([st.Action])), toset(["iam:CreateAccountAlias", "iam:DeleteAccountAlias", "iam:ListAccountAliases"]))) > 0])
+    ])
+    error_message = "sandbox の外の role（workload の policy と inline policy）に、account alias の権限があります。"
+  }
+}
+
+run "no_account_alias_permissions_in_dev" {
+  command = plan
+
+  variables {
+    name_prefix                  = "tabp-dev"
+    env                          = "dev"
+    state_bucket_arn             = "arn:aws:s3:::tabp-dev-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn                = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn               = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-dev-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-dev-tfapply-111111111111-ap-northeast-1-an"
+    bootstrap_read_role          = null
+    bootstrap_member_account_ids = {}
+    break_glass_arns             = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = !anytrue([
+      for d in concat(values(output.workload_policies), [for p in aws_iam_role_policy.this : p.policy]) :
+      anytrue([for st in jsondecode(d).Statement : st.Effect == "Allow" && length(setintersection(toset(flatten([st.Action])), toset(["iam:CreateAccountAlias", "iam:DeleteAccountAlias", "iam:ListAccountAliases"]))) > 0])
+    ])
+    error_message = "sandbox の外の role（workload の policy と inline policy）に、account alias の権限があります。"
+  }
+}

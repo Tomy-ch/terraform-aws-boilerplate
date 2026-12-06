@@ -34,12 +34,15 @@
       "guardduty:DisableOrganizationAdminAccount",
       "guardduty:EnableOrganizationAdminAccount",
       "guardduty:ListOrganizationAdminAccounts",
+      "iam:CreateAccountAlias",
+      "iam:DeleteAccountAlias",
       "iam:DeleteAccountPasswordPolicy",
       "iam:DisableOrganizationsRootCredentialsManagement",
       "iam:DisableOrganizationsRootSessions",
       "iam:EnableOrganizationsRootCredentialsManagement",
       "iam:EnableOrganizationsRootSessions",
       "iam:GetAccountPasswordPolicy",
+      "iam:ListAccountAliases",
       "iam:ListOrganizationsFeatures",
       "iam:ListPolicies",
       "iam:ListRoles",
@@ -451,6 +454,10 @@
         "account_iam_writes": [
           "iam:UpdateAccountPasswordPolicy"
         ],
+        "sandbox_account_iam_writes": [
+          "iam:CreateAccountAlias",
+          "iam:DeleteAccountAlias"
+        ],
         "apply_only_denies": [
           "DenyBoundaryRemoval",
           "DenyLockoutSafetyBypass",
@@ -677,6 +684,7 @@
         "aws_ssm_service_setting",
         "aws_emr_block_public_access_configuration",
         "aws_account_alternate_contact",
+        "aws_iam_account_alias",
         "aws_iam_account_password_policy",
         "aws_ssoadmin_permission_set"
       ],
