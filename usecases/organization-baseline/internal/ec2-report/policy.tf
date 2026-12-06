@@ -53,8 +53,8 @@ resource "aws_s3_bucket_policy" "this" {
           StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = aws_kms_key.this.arn }
         }
       },
-      # aws:kms を名指して鍵を名指さない書き込みは、S3 が AWS 管理の鍵（aws/s3）で暗号化する（Amazon S3 User Guide
-      # 「Specifying server-side encryption with AWS KMS (SSE-KMS)」）。
+      # aws:kms を名指して鍵を名指さない書き込みを、S3 が aws/s3 と既定の暗号化の鍵のどちらで暗号化するかは
+      # S3 User Guide の記述が食い違う（state-backend/ADR-0104）。どちらでも report の鍵を名指さないので拒む。
       {
         Sid       = "DenyObjectEncryptionWithManagedKey"
         Effect    = "Deny"
