@@ -286,6 +286,14 @@ func residents() []string {
 	}
 }
 
+// residentLockDeny は、aws-nuke が常駐の Bucket を列挙して GetObjectLockConfiguration を拒まれた警告の行。その Bucket は
+// 続く GetBucketTagging の拒否で黙って一覧から落ちる。
+func residentLockDeny() string {
+	return logLine("warning", "unknown failure during get object lock configuration", map[string]any{
+		"error": "operation error S3: GetObjectLockConfiguration, https response error StatusCode: 403, RequestID: X, HostID: Y, api error AccessDenied: User: x is not authorized to perform: s3:GetBucketObjectLockConfiguration on resource: \"arn:aws:s3:::y\" with an explicit deny in an identity-based policy",
+	})
+}
+
 // removals は、validSet の消してよい識別子をすべて消すとした行。
 func removals() []string {
 	return []string{

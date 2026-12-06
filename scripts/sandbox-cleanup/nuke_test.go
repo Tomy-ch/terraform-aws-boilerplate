@@ -264,7 +264,7 @@ func Test_job_nuke(t *testing.T) {
 		s := validSet()
 		s.Buckets = []string{}
 		run := dryRun(item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered"),
-			item("IAMRole", globalRegion, role, "new"), item("KMSAlias", region, aliasName, "new"))
+			item("IAMRole", globalRegion, role, "new"), item("KMSAlias", region, aliasName, "new"), residentLockDeny())
 		code, out, _, work := nukeCase(t, s, nukeResult{stdout: []byte(run)})
 		assert.Equal(t, 0, code, out)
 		assert.Equal(t, "0", readResult(t, work, "nuke-dry-run"))
@@ -316,7 +316,7 @@ func Test_job_nuke(t *testing.T) {
 	t.Run("余剰が0件でも aws-nuke を起動し、何も消さなければ0", func(t *testing.T) {
 		t.Parallel()
 
-		code, out, fn, _ := nukeCase(t, emptySet(), nukeResult{stdout: []byte(dryRun(residents()...))})
+		code, out, fn, _ := nukeCase(t, emptySet(), nukeResult{stdout: []byte(dryRun(append(residents(), residentLockDeny())...))})
 		assert.Equal(t, 0, code, out)
 		assert.Len(t, fn.calls, 1)
 		assert.Contains(t, out, "診断: kind=residue; resource=iam-role; count=0")

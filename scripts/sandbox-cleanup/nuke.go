@@ -33,22 +33,23 @@ const (
 // aws-nuke のリージョン（S3 と KMS は宣言の region、IAM は global）と、拒まれるとその資源を一覧から落とす列挙の補助の
 // 要求の operation（msgEnrichment の operation。無ければ空）と、aws-nuke が資源の行の name に付ける接頭辞（S3Bucket の
 // String() は "s3://<名前>" を返し、prop:Name は名前だけ。aws-nuke v3.69.1 の resources/s3-bucket.go）と、拒まれた資源を
-// log を出さずに一覧から落とすか（S3Bucket の List は GetBucketTagging が NoSuchTagSet 以外で失敗した Bucket を黙って
-// 落とす。同 resources/s3-bucket.go:84-92。常駐の Bucket は掃除の role の Deny で拒まれる）。
+// log を出さずに一覧から落とす型で、落とす前に呼んで拒まれる補助の要求の operation（S3Bucket の List は Bucket ごとに
+// GetObjectLockConfiguration を呼び、拒否を警告の行に出して残し、続く GetBucketTagging が NoSuchTagSet 以外で失敗した
+// Bucket を黙って落とす。同 resources/s3-bucket.go:46-131。常駐の Bucket は掃除の role の Deny で両方を拒まれる）。
 type nukeType struct {
-	name          string
-	resource      string
-	global        bool
-	dropOnDeny    string
-	display       string
-	dropsSilently bool
-	ids           func(leftover.Set) []string
+	name       string
+	resource   string
+	global     bool
+	dropOnDeny string
+	display    string
+	silentDrop string
+	ids        func(leftover.Set) []string
 }
 
 // nukeTypes は、includes の型。空にしない（空の includes は aws-nuke の全型になる）。鍵（KMSKey）は入れない —— aws-nuke は
 // 削除の待機を7日に固定するので、鍵の削除の予約は掃除の driver が別の目的で行う。
 var nukeTypes = []nukeType{
-	{name: "S3Bucket", resource: "s3-bucket", display: "s3://", dropsSilently: true, ids: func(s leftover.Set) []string { return s.Buckets }},
+	{name: "S3Bucket", resource: "s3-bucket", display: "s3://", silentDrop: "GetObjectLockConfiguration", ids: func(s leftover.Set) []string { return s.Buckets }},
 	{name: "IAMRole", resource: "iam-role", global: true, dropOnDeny: "GetRole", ids: func(s leftover.Set) []string { return s.Roles }},
 	{name: "KMSAlias", resource: "kms-alias", ids: func(s leftover.Set) []string {
 		names := make([]string, 0, len(s.Aliases))

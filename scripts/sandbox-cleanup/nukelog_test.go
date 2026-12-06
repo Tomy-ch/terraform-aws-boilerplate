@@ -393,7 +393,7 @@ func Test_nukeOutput_report(t *testing.T) {
 	t.Run("何も消さない出力も判定できる", func(t *testing.T) {
 		t.Parallel()
 
-		out, undecided := reportWith(dryRun(residents()...), emptySet())
+		out, undecided := reportWith(dryRun(append(residents(), residentLockDeny())...), emptySet())
 		assert.False(t, undecided, out)
 	})
 
@@ -513,10 +513,18 @@ func Test_nukeOutput_report(t *testing.T) {
 	t.Run("S3Bucket が0件でも、照合の余剰に Bucket が無ければ退化と読まない", func(t *testing.T) {
 		t.Parallel()
 
-		out, undecided := reportWith(dryRun(noBuckets...), emptySet())
+		out, undecided := reportWith(dryRun(append(noBuckets, residentLockDeny())...), emptySet())
 		assert.False(t, undecided, out)
-		assert.Contains(t, out, "⚠️ 列挙された資源が0件だが、この型は拒まれた資源を黙って一覧から落とし、照合の独立の列挙でも余剰が0件\n診断: resource=s3-bucket\n")
+		assert.Contains(t, out, "⚠️ 列挙された資源が0件だが、この型は拒まれた資源を黙って一覧から落とし、列挙の拒否の行が在り、照合の独立の列挙でも余剰が0件\n診断: resource=s3-bucket\n")
 		assertPublic(t, out)
+	})
+
+	t.Run("S3Bucket が0件で、照合の余剰に Bucket が無くても、列挙の拒否の行が無ければ退化（aws-nuke が S3 を列挙した証拠が無い）", func(t *testing.T) {
+		t.Parallel()
+
+		out, undecided := reportWith(dryRun(noBuckets...), emptySet())
+		assert.True(t, undecided)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")
 	})
 
 	t.Run("S3Bucket が0件で、照合の余剰に Bucket が在れば退化", func(t *testing.T) {
@@ -524,7 +532,7 @@ func Test_nukeOutput_report(t *testing.T) {
 
 		s := emptySet()
 		s.Buckets = []string{bucket}
-		out, undecided := reportWith(dryRun(noBuckets...), s)
+		out, undecided := reportWith(dryRun(append(noBuckets, residentLockDeny())...), s)
 		assert.True(t, undecided)
 		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")
 	})
@@ -532,7 +540,7 @@ func Test_nukeOutput_report(t *testing.T) {
 	t.Run("照合の余剰に Bucket が無くても、黙って落とさない型の0件は退化", func(t *testing.T) {
 		t.Parallel()
 
-		out, undecided := reportWith(dryRun(item("IAMRole", globalRegion, resRole, "filtered")), emptySet())
+		out, undecided := reportWith(dryRun(item("IAMRole", globalRegion, resRole, "filtered"), residentLockDeny()), emptySet())
 		assert.True(t, undecided)
 		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=kms-alias\n")
 		assert.NotContains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")
