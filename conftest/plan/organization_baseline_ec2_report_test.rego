@@ -421,10 +421,74 @@ test_violation_key_crypto_via_other_service if {
 	ids(with_key_statements([key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), c])) == {"[PLAN-EC2R-03]"}
 }
 
+# 書き手は report の role のまま、3つの書き込み先がどれも空なら、03 だけで落とす。
 test_violation_all_write_targets_empty if {
-	r := rc("aws_iam_role_policy", "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this", {"policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": sprintf("%s/*", [bucket_arn])}]})})
-	b := rc("aws_s3_bucket_policy", "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this", {"policy": json.marshal({"Statement": [{"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject", "Resource": sprintf("%s/*", [bucket_arn])}]})})
-	c := json.patch(key_crypto([role_arn], write), [{"op": "replace", "path": "/Action", "value": ["kms:Decrypt"]}])
-	found := ids([all_good[0], r, b, key_policy_of([key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), c]), break_glass_role])
-	"[PLAN-EC2R-03]" in found
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], [])]
+	found := ids([all_good[0], role_policy([]), bucket_policy([], role_arn), key_policy_of(s), break_glass_role])
+	found == {"[PLAN-EC2R-03]"}
+}
+
+# 段4 の実行者の文の形（決定3）。
+test_violation_bootstrap_executor_statement_shapes if {
+	every patch in [
+		[{"op": "replace", "path": "/Effect", "value": "Deny"}],
+		[{"op": "replace", "path": "/Resource", "value": "arn:aws:kms:ap-northeast-1:111111111111:key/k"}],
+		[{"op": "replace", "path": "/Principal", "value": {"AWS": [bootstrap_user], "Service": "s3.amazonaws.com"}}],
+	] {
+		b := json.patch(key_bootstrap([bootstrap_user], admin_actions), patch)
+		ids(with_key_statements(array.concat(good_key_statements(write), [b]))) == {"[PLAN-EC2R-04]"}
+	}
+}
+
+# role の名前の接尾辞の宣言が空か無ければ、どの role も縛れないので落とす。
+test_violation_role_suffix_declaration_malformed if {
+	every patch in [
+		[{"op": "replace", "path": "/organization_baseline/ec2_report/apply_identity_role_suffix", "value": ""}],
+		[{"op": "remove", "path": "/organization_baseline/ec2_report/apply_identity_role_suffix"}],
+		[{"op": "replace", "path": "/organization_baseline/ec2_report/plan_role_suffix", "value": ""}],
+		[{"op": "remove", "path": "/organization_baseline/ec2_report/plan_role_suffix"}],
+	] {
+		found := {substring(m, 0, 14) | some m in gate.deny with input as fixture.plan(with_key_statements(good_key_statements(write))) with data.policy_plan as json.patch(data.policy_plan, patch)}
+		found == {"[PLAN-EC2R-04]"}
+	}
+}
+
+# 暗号化の2つの Deny（PLAN-EC2R-05）。鍵と Bucket の ARN は plan の値で比べる。
+report_key_arn := "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-0000000000e1"
+
+key_rc := rc("aws_kms_key", "module.organization_baseline.module.ec2_report.aws_kms_key.this", {"arn": report_key_arn})
+
+bucket_rc := rc("aws_s3_bucket", "module.organization_baseline.module.ec2_report.aws_s3_bucket.this", {"arn": bucket_arn})
+
+encryption_deny(key, value) := {"Sid": "E", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": sprintf("%s/*", [bucket_arn]), "Condition": {"StringNotEqualsIfExists": {key: value}}}
+
+good_encryption := [
+	encryption_deny("s3:x-amz-server-side-encryption", "aws:kms"),
+	encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", report_key_arn),
+]
+
+writer_deny := {"Sid": "DenyObjectWriteByOthers", "Effect": "Deny", "Principal": "*", "Action": ["s3:PutObject", "s3:ReplicateObject"], "Resource": sprintf("%s/*", [bucket_arn]), "Condition": {"ArnNotEquals": {"aws:PrincipalArn": role_arn}}}
+
+with_bucket_statements(statements) := array.concat(
+	[all_good[0], all_good[1], rc("aws_s3_bucket_policy", "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this", {"policy": json.marshal({"Statement": array.concat([writer_deny], statements)})})],
+	[all_good[3], break_glass_role, key_rc, bucket_rc],
+)
+
+test_pass_encryption_denies if {
+	count(messages(with_bucket_statements(good_encryption))) == 0
+}
+
+test_violation_encryption_deny_shapes if {
+	every s in [
+		[good_encryption[1]],
+		[good_encryption[0]],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Condition", "value": {"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}}}]), good_encryption[1]],
+		[good_encryption[0], encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", "arn:aws:kms:ap-northeast-1:111111111111:key/other")],
+		[good_encryption[0], encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", "alias/tabp-ec2-report")],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Effect", "value": "Allow"}]), good_encryption[1]],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Resource", "value": "*"}]), good_encryption[1]],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:GetObject"]}]), good_encryption[1]],
+	] {
+		ids(with_bucket_statements(s)) == {"[PLAN-EC2R-05]"}
+	}
 }

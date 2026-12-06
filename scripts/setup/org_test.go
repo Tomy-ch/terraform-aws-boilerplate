@@ -248,9 +248,11 @@ func Test_listAccountsForParent(t *testing.T) {
 	t.Run("Accounts の無い応答は errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{"organizations list-accounts-for-parent": ok(`{}`)})
-		_, err := listAccountsForParent(testClient(f), "ou-sec")
-		require.ErrorIs(t, err, errAWSResponse)
+		for _, body := range []string{`{}`, `{"Accounts":null}`} {
+			f := newFakeAWS(t, map[string]awsResult{"organizations list-accounts-for-parent": ok(body)})
+			_, err := listAccountsForParent(testClient(f), "ou-sec")
+			require.ErrorIs(t, err, errAWSResponse, body)
+		}
 	})
 
 	t.Run("失敗は errAWSFailed、欠けたアカウントは errAWSResponse", func(t *testing.T) {

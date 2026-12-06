@@ -5157,4 +5157,15 @@ run "ec2_report_with_identity_center" {
     ])
     error_message = "apply-identity の role に付く policy のどれかが kms:ScheduleKeyDeletion を許しています。"
   }
+
+  # NotAction の Allow は、Action の検査をすり抜けて kms:ScheduleKeyDeletion を許しうる。
+  assert {
+    condition = alltrue([
+      for p in concat(
+        [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
+        [for g in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.governance_read, aws_iam_policy.governance_3, aws_iam_policy.governance_4, aws_iam_policy.members) : g.policy],
+      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || lookup(st, "NotAction", null) == null])
+    ])
+    error_message = "apply-identity の role に付く policy に、NotAction で書いた Allow の文があります。"
+  }
 }

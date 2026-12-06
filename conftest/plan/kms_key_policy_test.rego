@@ -1435,8 +1435,23 @@ test_pass_named_admin_with_bootstrap_user if {
 	count(with_named(named, array.concat(good_named, [bootstrap]))) == 0
 }
 
+# 宣言した Sid の外の文の IAM user は、名指しの管理の文に入れない。
+test_violation_named_admin_with_user_principal_outside_declared_sid if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/tabp-bootstrap"]}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_bootstrap_user_name_shapes if {
+	every u in ["arn:aws:iam::111111111111:user/", "arn:aws:iam::111111111111:user/a b", "arn:aws:iam::111111111111:user/a*"] {
+		bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": [u]}])
+		ids := {substring(m, 0, 13) | some m in with_named(named, array.concat(good_named, [bootstrap]))}
+		ids == {"[PLAN-KMS-04]"}
+	}
+}
+
 test_violation_named_admin_with_user_principal_with_path if {
-	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/bootstrap/x"]}])) == {"[PLAN-KMS-04]"}
+	bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/bootstrap/x"]}])
+	ids := {substring(m, 0, 13) | some m in with_named(named, array.concat(good_named, [bootstrap]))}
+	ids == {"[PLAN-KMS-04]"}
 }
 
 test_violation_named_admin_with_root_principal if {

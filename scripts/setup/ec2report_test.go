@@ -427,6 +427,15 @@ func Test_resolveEc2Target(t *testing.T) {
 		assert.Equal(t, ec2Target{id: "ou-w", label: "OU Workloads", expected: 1}, got)
 	})
 
+	t.Run("OU の下の一覧が Accounts を持たなければ errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		o := ec2Options()
+		o.env, o.ou = "", "Workloads"
+		_, err := resolveEc2Target(o, testClient(ouWorld(t, `{}`)), testOrg(t))
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
 	t.Run("OU の下に ACTIVE のアカウントが無ければ errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
@@ -1044,6 +1053,9 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 		"応答が空白と改行だけ":                      {" \n\t\n", false},
 		"名前の段で終わる folder の印だけ":            {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_x/","Size":0}]}`, false},
 		"空の CSV だけ":                       {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv","Size":0}]}`, false},
+		"名前が .csv で終わる folder の印だけ":       {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_x.csv/","Size":10}]}`, false},
+		"1バイトの CSV":                       {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv","Size":1}]}`, true},
+		"Size の無い CSV":                    {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, false},
 		"CSV でない object だけ":               {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.json","Size":10}]}`, false},
 		"report の ID を接頭辞に持つ別の report だけ": {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `d_20261206T0100Z.csv","Size":10}]}`, false},
 	} {
