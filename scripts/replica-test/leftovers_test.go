@@ -218,12 +218,12 @@ func Test_job_leftovers(t *testing.T) {
 		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errPrecondition)
 	})
 
-	t.Run("入口は -run を要らず、結果のファイルを書かない", func(t *testing.T) {
+	t.Run("入口は -run を要らず、結果を results/leftovers に置く", func(t *testing.T) {
 		t.Parallel()
 
 		o, err := parseArgs([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, func(string) string { return "" })
 		require.NoError(t, err)
-		assert.Empty(t, o.step())
+		assert.Equal(t, "leftovers", o.step())
 		_, err = parseArgs([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work, "-run", thisRun}, func(string) string { return "" })
 		require.ErrorIs(t, err, errUsage)
 	})

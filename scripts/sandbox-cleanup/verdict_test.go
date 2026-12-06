@@ -31,10 +31,11 @@ func Test_options_step(t *testing.T) {
 		})
 	}
 
-	t.Run("結果を置く入口の名前は、すべて steps に在る", func(t *testing.T) {
+	t.Run("結果を置く入口の名前は ownSteps に在り、steps は照合の leftovers を先頭に足したもの", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, steps, []string{options{mode: "guard"}.step(), options{mode: "nuke", nukeMode: modeDryRun}.step()})
+		assert.Equal(t, ownSteps, []string{options{mode: "guard"}.step(), options{mode: "nuke", nukeMode: modeDryRun}.step()})
+		assert.Equal(t, append([]string{"leftovers"}, ownSteps...), steps)
 	})
 }
 
@@ -73,7 +74,7 @@ func Test_writeResult(t *testing.T) {
 func Test_resetResults(t *testing.T) {
 	t.Parallel()
 
-	t.Run("すべての目的の結果を2で置き直す", func(t *testing.T) {
+	t.Run("この道具の目的の結果を2で置き直し、先に走った照合の結果は消さない", func(t *testing.T) {
 		t.Parallel()
 
 		d, _, _, work := testDeps(t, nil)
@@ -84,9 +85,11 @@ func Test_resetResults(t *testing.T) {
 
 		require.NoError(t, resetResults(d, work))
 
-		for _, s := range steps {
+		for _, s := range ownSteps {
 			assert.Equal(t, "2", readResult(t, work, s), s)
 		}
+
+		assert.Equal(t, "0", readResult(t, work, "leftovers"))
 	})
 
 	t.Run("書けなければ errPrecondition", func(t *testing.T) {
@@ -117,17 +120,26 @@ func Test_verdict(t *testing.T) {
 	t.Run("すべて0なら nil", func(t *testing.T) {
 		t.Parallel()
 
-		d, work := setup(t, map[string]string{"guard": "0", "nuke-dry-run": "0"})
+		d, work := setup(t, map[string]string{"leftovers": "0", "guard": "0", "nuke-dry-run": "0"})
 
 		var out bytes.Buffer
 		require.NoError(t, verdict(d, work, &out))
-		assert.Equal(t, "✅ guard: 0\n✅ nuke-dry-run: 0\n", out.String())
+		assert.Equal(t, "✅ leftovers: 0\n✅ guard: 0\n✅ nuke-dry-run: 0\n", out.String())
 	})
 
 	t.Run("最も悪いのが1なら errNG", func(t *testing.T) {
 		t.Parallel()
 
-		d, work := setup(t, map[string]string{"guard": "0", "nuke-dry-run": "1"})
+		d, work := setup(t, map[string]string{"leftovers": "0", "guard": "0", "nuke-dry-run": "1"})
+
+		var out bytes.Buffer
+		require.ErrorIs(t, verdict(d, work, &out), errNG)
+	})
+
+	t.Run("照合（leftovers）だけが1でも errNG", func(t *testing.T) {
+		t.Parallel()
+
+		d, work := setup(t, map[string]string{"leftovers": "1", "guard": "0", "nuke-dry-run": "0"})
 
 		var out bytes.Buffer
 		require.ErrorIs(t, verdict(d, work, &out), errNG)

@@ -15,8 +15,12 @@ import (
 // resultsDir は、目的ごとの終了コードを置く、作業ディレクトリからの相対の名前。
 const resultsDir = "results"
 
-// steps は、verdict が結果を読む目的の名前。make が起動する順に並べる。
-var steps = []string{"guard", "nuke-" + modeDryRun}
+// steps は、verdict が結果を読む目的の名前。make が起動する順に並べる。leftovers は照合（scripts/replica-test の
+// leftovers）が同じ作業ディレクトリへ書く結果で、この道具は書かない。
+var steps = []string{"leftovers", "guard", "nuke-" + modeDryRun}
+
+// ownSteps は、この道具が結果を書く目的。guard が置き直すのはこれだけで、先に走った照合の結果は消さない。
+var ownSteps = []string{"guard", "nuke-" + modeDryRun}
 
 var errUndecided = xerrors.New("❌ 判定できない目的があります")
 
@@ -32,9 +36,9 @@ func (o options) step() string {
 	return o.mode
 }
 
-// resetResults は、steps のすべての目的の結果を2（判定できない）で置き直します。
+// resetResults は、ownSteps の目的の結果を2（判定できない）で置き直します。
 func resetResults(d deps, work string) error {
-	for _, s := range steps {
+	for _, s := range ownSteps {
 		if err := writeResult(d, work, s, 2); err != nil {
 			return xerrors.Wrap(errPrecondition, "目的の結果を置き直せません")
 		}
