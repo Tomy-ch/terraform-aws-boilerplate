@@ -22,8 +22,8 @@
 - 管理アカウントのほかの apply の経路 —— [0601](docs/adr/0601-change-delivery-path.md) が定める CI の経路のうち、
   配線済みは管理アカウントと security と log-archive と sandbox の identity root と workload root と、dev と stg と prd の
   identity root の分だけである。dev・stg・prd の workload root は #330 が配線する
-- 実環境テストの定期の実行 —— state-backend の複製のテスト（[0401](docs/adr/0401-testing-policy.md) 決定14・16）は、
-  手動の起動（`terraform-test-sandbox.yaml` の `workflow_dispatch`）だけを配線し、schedule と、Release の契機（#816）は未配線である
+- Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— state-backend の複製のテストは
+  `terraform-test-sandbox.yaml` の schedule と手動の起動だけで走り、Release の契機からは走らない（#816）
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 
