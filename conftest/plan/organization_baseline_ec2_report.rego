@@ -48,11 +48,23 @@ deny contains msg if {
 }
 
 # 鍵の管理の Action（modules/kms の administration_actions と同じ集合。決定3）。
-admin_actions := {lower(a) | some a in object.get(decl, "key_administration_actions", [])}
+declared_admin_actions := object.get(decl, "key_administration_actions", null)
+
+well_formed_admin_actions if {
+	is_array(declared_admin_actions)
+	every a in declared_admin_actions {
+		is_string(a)
+		regex.match(`^kms:[A-Za-z]+$`, a)
+	}
+	count({lower(a) | some a in declared_admin_actions}) == count(declared_admin_actions)
+	"kms:schedulekeydeletion" in {lower(a) | some a in declared_admin_actions}
+}
+
+admin_actions := {lower(a) | some a in declared_admin_actions} if well_formed_admin_actions
 
 deny contains msg if {
-	not "kms:schedulekeydeletion" in admin_actions
-	msg := "[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions が、kms:ScheduleKeyDeletion を含む Action の名前の配列ではありません"
+	not well_formed_admin_actions
+	msg := "[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions が、kms:ScheduleKeyDeletion を含み、重複と wildcard の無い kms: の Action の名前の配列ではありません"
 }
 
 deny contains msg if {

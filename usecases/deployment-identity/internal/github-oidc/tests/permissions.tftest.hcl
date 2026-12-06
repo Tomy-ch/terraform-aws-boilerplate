@@ -4996,13 +4996,13 @@ run "ec2_report_in_admin" {
     error_message = "report の Deny が、apply-identity か plan の role の inline policy に在ります。"
   }
 
-  # 鍵の削除は IAM では与えない（deployment-identity/ADR-0201 決定3）。
+  # 鍵の削除は IAM では与えない（deployment-identity/ADR-0201 決定3）。wildcard の Action も、kms:ScheduleKeyDeletion に当たれば落とす。
   assert {
     condition = alltrue([
       for p in concat(
         [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
         [for g in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.governance_read, aws_iam_policy.governance_3, aws_iam_policy.governance_4, aws_iam_policy.members) : g.policy],
-      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || contains(flatten([lookup(st, "Action", [])]), "kms:ScheduleKeyDeletion") == false])
+      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || alltrue([for a in flatten([lookup(st, "Action", [])]) : can(regex("^${replace(replace(lower(a), "*", ".*"), "?", ".")}$", "kms:schedulekeydeletion")) == false])])
     ])
     error_message = "apply-identity の role に付く policy のどれかが kms:ScheduleKeyDeletion を許しています。"
   }
@@ -5073,12 +5073,12 @@ run "rejects_ec2_report_in_other_account" {
   expect_failures = [aws_iam_role_policy.apply_identity]
 }
 
-run "rejects_ec2_report_in_other_partition" {
+run "rejects_ec2_report_role_in_other_partition" {
   command = plan
 
   variables {
     ec2_report = {
-      bucket_arn     = "arn:aws-us-gov:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
       role_arn       = "arn:aws-us-gov:iam::123456789012:role/ec2-report/tabp-ec2-report"
       key_alias_name = "alias/tabp-ec2-report"
     }

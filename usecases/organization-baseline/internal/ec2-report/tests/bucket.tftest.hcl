@@ -147,6 +147,24 @@ run "project_over_limit" {
 }
 
 # 名前の長さは region で変わる。63文字を超える名前の Bucket を作らない。
+run "bucket_name_at_63" {
+  command = plan
+
+  variables {
+    project = "abcdefghijklm"
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "xx-xxxxxxxxxxxxxxxxx-1" }
+  }
+
+  assert {
+    condition     = length(output.bucket_name) == 63
+    error_message = "63文字の Bucket の名前で plan が通っていません。"
+  }
+}
+
 run "bucket_name_over_63" {
   command = plan
 
@@ -156,7 +174,7 @@ run "bucket_name_over_63" {
 
   override_data {
     target = data.aws_region.current
-    values = { region = "xx-xxxxxxxxxxxxxxxxxxxx-1" }
+    values = { region = "xx-xxxxxxxxxxxxxxxxxx-1" }
   }
 
   expect_failures = [aws_s3_bucket.this]

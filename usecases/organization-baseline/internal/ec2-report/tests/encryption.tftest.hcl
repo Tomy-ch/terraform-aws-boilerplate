@@ -158,6 +158,16 @@ run "key_policy" {
   }
 
   assert {
+    condition     = toset(jsondecode(aws_kms_key_policy.this.policy).Statement[1].Action) == toset(jsondecode(file("${path.module}/../../../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    error_message = "break-glass の role の管理の Action が、conftest/plan/decl.json の key_administration_actions と一致しません。"
+  }
+
+  assert {
+    condition     = toset(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == setsubtract(toset(jsondecode(file("${path.module}/../../../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions), ["kms:ScheduleKeyDeletion"])
+    error_message = "apply-identity の role の管理の Action が、conftest/plan/decl.json の key_administration_actions から kms:ScheduleKeyDeletion を除いたものと一致しません。"
+  }
+
+  assert {
     condition     = !strcontains(aws_kms_key_policy.this.policy, ":root")
     error_message = "Key Policy がアカウントの root を名指しています。"
   }

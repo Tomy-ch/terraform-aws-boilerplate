@@ -65,6 +65,8 @@ all_good := [trust(good_trust), role_policy(sprintf("%s/*", [bucket_arn])), buck
 
 with_key_statements(statements) := array.concat(array.slice(all_good, 0, 3), [key_policy_of(statements), break_glass_role])
 
+ids(rcs) := {substring(m, 0, 14) | some m in messages(rcs)}
+
 messages(rcs) := msgs if {
 	msgs := gate.deny with input as fixture.plan(rcs)
 }
@@ -121,131 +123,138 @@ write := [sprintf("%s/*", [bucket_arn])]
 
 test_violation_key_deleter_is_not_break_glass if {
 	s := [key_admin([apply_identity_arn]), key_deleter(["arn:aws:iam::111111111111:role/other"]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_apply_identity_can_delete_key if {
 	s := [key_deleter([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_deleter_second_role if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn, apply_identity_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_admin_second_role if {
 	s := [key_admin([apply_identity_arn, "arn:aws:iam::111111111111:role/other"]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_admin_is_report_role if {
 	s := [key_admin([role_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_admin_absent if {
 	s := [key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_reader_is_admin if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([apply_identity_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_reader_is_break_glass if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([break_glass_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_reader_two_roles if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn, "arn:aws:iam::111111111111:role/other"]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_read_absent if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_crypto_to_other_role if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn, plan_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_extra_statement if {
 	extra := {"Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111111111111:root"}, "Action": "kms:DescribeKey", "Resource": "*"}
 	s := array.concat(good_key_statements(write), [extra])
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_break_glass_role_absent if {
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(array.slice(all_good, 0, 4)))
+	ids(array.slice(all_good, 0, 4)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_apply_identity_admin_with_extra_action if {
 	s := [key_admin_with([apply_identity_arn], array.concat([a | some a in admin_actions; a != "kms:ScheduleKeyDeletion"], ["kms:ReplicateKey"])), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_break_glass_admin_missing_one_action if {
 	s := [key_admin([apply_identity_arn]), key_deleter_with([break_glass_arn], [a | some a in admin_actions; a != "kms:UpdateAlias"]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_no_admin_can_delete_key if {
 	s := [key_admin([apply_identity_arn]), key_admin_with([break_glass_arn], [a | some a in admin_actions; a != "kms:ScheduleKeyDeletion"]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_deleter_absent if {
 	s := [key_admin([apply_identity_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
+# 鍵の生成を許す文が無ければ、03 の Key Policy の object も空になる。
 test_violation_key_crypto_absent if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn])]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-03]", "[PLAN-EC2R-04]"}
 }
 
 test_violation_key_policy_without_statements if {
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements([])))
+	ids(with_key_statements([])) == {"[PLAN-EC2R-03]", "[PLAN-EC2R-04]"}
 }
 
 test_violation_key_deny_statement if {
 	deny := json.patch(key_read([plan_arn]), [{"op": "replace", "path": "/Effect", "value": "Deny"}])
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), deny, key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_reader_wildcard_principal if {
 	star := json.patch(key_read([plan_arn]), [{"op": "replace", "path": "/Principal", "value": "*"}])
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), star, key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_reader_service_principal if {
 	svc := json.patch(key_read([plan_arn]), [{"op": "replace", "path": "/Principal", "value": {"Service": "s3.amazonaws.com"}}])
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), svc, key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
+# 4つの文の形では、鍵の生成を許す文の数だけを崩す入力は作れない。管理の文に足すと Action の一致も、文を足すと文の数も崩れる。
 test_violation_key_admin_also_grants_crypto if {
 	both := key_admin_with([apply_identity_arn], array.concat([a | some a in admin_actions; a != "kms:ScheduleKeyDeletion"], ["kms:GenerateDataKey"]))
 	s := [both, key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+test_violation_second_crypto_statement if {
+	s := array.concat(good_key_statements(write), [key_crypto([role_arn], write)])
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_deleter_is_account_root if {
 	s := [key_admin([apply_identity_arn]), key_deleter(["arn:aws:iam::111111111111:root"]), key_read([plan_arn]), key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 test_violation_key_read_with_extra_action if {
 	extra := json.patch(key_read([plan_arn]), [{"op": "add", "path": "/Action/-", "value": "kms:ListGrants"}])
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), extra, key_crypto([role_arn], write)]
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(with_key_statements(s)))
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
 unreadable(r) := json.patch(r, [{"op": "replace", "path": "/change/after/policy", "value": "{"}])
@@ -253,11 +262,12 @@ unreadable(r) := json.patch(r, [{"op": "replace", "path": "/change/after/policy"
 unknown(r, attr) := json.patch(r, [{"op": "remove", "path": sprintf("/change/after/%s", [attr])}, {"op": "replace", "path": "/change/after_unknown", "value": {attr: true}}])
 
 test_violation_key_policy_unreadable if {
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(array.concat(array.slice(all_good, 0, 3), [unreadable(all_good[3]), break_glass_role])))
+	# 読めない Key Policy では、03 も鍵の生成を許す object を読めない。
+	ids(array.concat(array.slice(all_good, 0, 3), [unreadable(all_good[3]), break_glass_role])) == {"[PLAN-EC2R-03]", "[PLAN-EC2R-04]"}
 }
 
 test_violation_key_policy_unknown if {
-	fixture.has("[PLAN-EC2R-04] p.json: ", messages(array.concat(array.slice(all_good, 0, 3), [unknown(all_good[3], "policy"), break_glass_role])))
+	ids(array.concat(array.slice(all_good, 0, 3), [unknown(all_good[3], "policy"), break_glass_role])) == {"[PLAN-EC2R-03]", "[PLAN-EC2R-04]"}
 }
 
 test_violation_trust_unreadable if {
@@ -335,4 +345,23 @@ test_violation_module_declaration_removed if {
 test_violation_admin_actions_declaration_removed if {
 	found := gate.deny with input as fixture.plan(all_good) with data.policy_plan.organization_baseline.ec2_report.key_administration_actions as []
 	fixture.has("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions", found)
+}
+
+test_violation_admin_actions_declaration_malformed if {
+	every v in [null, "kms:ScheduleKeyDeletion", ["kms:ScheduleKeyDeletion", 1], ["kms:PutKeyPolicy"], ["kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletion"], ["kms:*", "kms:ScheduleKeyDeletion"]] {
+		decl := json.patch(data.policy_plan, [{"op": "replace", "path": "/organization_baseline/ec2_report/key_administration_actions", "value": v}])
+		found := gate.deny with input as fixture.plan(all_good) with data.policy_plan as decl
+		fixture.has("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions", found)
+	}
+}
+
+test_violation_admin_actions_declaration_removed_key if {
+	decl := json.patch(data.policy_plan, [{"op": "remove", "path": "/organization_baseline/ec2_report/key_administration_actions"}])
+	found := gate.deny with input as fixture.plan(all_good) with data.policy_plan as decl
+	fixture.has("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions", found)
+}
+
+# organization-baseline の外の module だけの入力では、宣言の module の下を求めない。
+test_pass_only_unrelated_modules if {
+	count(messages([rc("aws_iam_role", "module.other.aws_iam_role.this", {"name": "x", "path": "/"})])) == 0
 }
