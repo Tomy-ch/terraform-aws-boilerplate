@@ -47,7 +47,7 @@ remove_objects := {"Sid": "RemoveReplicaObjects", "Effect": "Allow", "Action": [
 
 schedule := {"Sid": "ScheduleReplicaKeyDeletion", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": tag_condition}
 
-delete_alias := {"Sid": "DeleteReplicaAliases", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate"}
+delete_alias := {"Sid": "DeleteReplicaAliases", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfoutput"]}
 
 delete_alias_of_keys := {"Sid": "DeleteReplicaAliasesOfKeys", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": replica_key, "Condition": tag_condition}
 
@@ -394,6 +394,7 @@ test_violation_resource_outside_form if {
 		["ReadKeys", read_keys, "*"],
 		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:ap-northeast-1:111111111111:alias/*"],
 		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-sandbox-tfstate"],
+		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfplan"],
 		["ReadAccountIdsParameter", read_parameter, "arn:aws:ssm:ap-northeast-1:123456789012:parameter/*"],
 		["ReadKeys", read_keys, "arn:aws:kms:us-east-1:111111111111:key/*"],
 		["ScheduleReplicaKeyDeletion", schedule, "arn:aws:kms:us-east-1:111111111111:key/*"],
