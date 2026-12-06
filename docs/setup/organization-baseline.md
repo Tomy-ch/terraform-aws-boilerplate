@@ -328,13 +328,13 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
 
    - report の status が `complete` で、出力先の Bucket と対象が 1 と一致する
    - 対象のアカウントの数が、アカウントなら1、OU なら配下（入れ子の OU を含む）の ACTIVE のアカウントの数と一致し、属性を取れなかったアカウントが無い
-   - Bucket に、その report の CSV（key の最後の段が `ec2_<対象の ID>_<ReportId>_` で始まる object）が在る
-   - `ec2-defaults` が値を課す属性（`no_preference` の項目を除く）のそれぞれで、その属性が要約に在り、最も多い値が `ec2-defaults` の値で、それと違う値を持つアカウントがどの region にも無い
+   - Bucket に、その report の CSV（key の最後の段が `ec2_<対象の ID>_<ReportId>_` で始まり `.csv` で終わる、空でない object）が在る
+   - `ec2-defaults` が値を課す属性（`no_preference` の項目を除く）のそれぞれで、その属性が要約に在り、最も多い値が `ec2-defaults` の値で、最も多い値と揃うアカウントの数（`NumberOfMatchedAccounts`）が report のアカウントの数と一致し、それと違う値を持つアカウントがどの region にも無い
 
-   `ec2-defaults` が持たない属性は「判定しない」と出し、`❌` にしない。要約の属性の名前と値の対応は公式文書に無く、入口の表は仮説である。期待する属性が「要約に見つからない」で `❌` になったときは、見出しに出た名前で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
+   `ec2-defaults` が持たない属性は「判定しない」と出し、`❌` にしない。要約の属性の名前と値の対応と、`NumberOfMatchedAccounts` が report のアカウントの数と一致すれば揃っているという読み方は公式文書に無く、入口の表と判定は仮説である。期待する属性が「要約に見つからない」で `❌` になったときは、見出しに出た名前で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
 
 3. 2 の `❌` を次のとおり扱う
-   - status・アカウントの数・取れなかったアカウント・CSV の行の `❌` は、report が判定に使えない。原因を直して 1 からやり直す。CSV が無いときは、Bucket Policy の書き手と TLS の Deny、または Key Policy の名指しが原因の候補になる。組織の trail は S3 の data event を記録しないので、拒否された要求は記録に残らない。切り分けは所有者の判断に返す（Deny を弱める変更をその場で行わない）
+   - status・アカウントの数・取れなかったアカウント・CSV の行の `❌` は、report が判定に使えない。原因を直して 1 からやり直す。CSV が無いときは、Bucket Policy の書き手と TLS の Deny、または Key Policy の名指しが原因の候補になる。組織の trail は S3 の data event を記録しないので、拒否された要求は記録に残らない。切り分けは所有者の判断に返す（Deny を弱める変更をその場で行わない）。Bucket Policy は、暗号化の header が在って `aws:kms` でない書き込みと、鍵の指定（`x-amz-server-side-encryption-aws-kms-key-id`）が report の鍵の ARN でない書き込みを拒む。report の書き込みが送る header の形を文書は述べないので、初回の実行で CSV が無ければ、report の role の profile で同じ形の書き込み（例: `aws s3api put-object --bucket <Bucket> --key probe.txt --body <空でないファイル> --server-side-encryption aws:kms --ssekms-key-id <鍵の alias か ID>`）が拒まれ、鍵の ARN を渡すと通ることで、鍵の指定の形が原因かを確かめる。書いた object は削除できず、lifecycle が30日で消す
    - 属性の行の `❌` は、付けるとその属性が変わるか、アカウントの間で揃っていないことを示す。属性ごとに、変わって困る resource（公開の snapshot・AMI、IMDSv1 で起動する設定、serial console の利用）が在るかを確かめる。アカウントごとの値は、Bucket の CSV を読んで確かめる
 4. 2 の出力（見出しと `✅`・`❌` の行）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
 
