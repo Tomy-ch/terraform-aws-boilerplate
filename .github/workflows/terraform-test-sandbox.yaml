@@ -488,7 +488,7 @@ jobs:
           CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: make ci-aws-credentials CI_ENV=sandbox CI_ROLE=cleanup RUNNER_MODE=host
 
-      - name: Match the state-backend leftovers against an aws-nuke dry run
+      - name: Match the state-backend leftovers against the cleanup dry run
         env:
           CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host

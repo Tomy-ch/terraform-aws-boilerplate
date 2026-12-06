@@ -186,7 +186,9 @@ type fakeFS struct {
 	failRead  map[string]bool
 	failWrite map[string]bool
 	failMkdir bool
-	dirs      []string
+	// failRemove は、remove を失敗させる。
+	failRemove bool
+	dirs       []string
 }
 
 func (f *fakeFS) readFile(path string) ([]byte, error) {
@@ -253,6 +255,23 @@ func (f *fakeFS) writeFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+func (f *fakeFS) remove(path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failRemove {
+		return os.ErrPermission
+	}
+
+	if _, ok := f.files[path]; !ok {
+		return os.ErrNotExist
+	}
+
+	delete(f.files, path)
+
+	return nil
+}
+
 func (f *fakeFS) mkdirAll(path string, _ os.FileMode) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -284,7 +303,7 @@ func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *har
 	}
 	h.d = deps{
 		aws: h.aws.aws, terraform: h.tf.terraform, now: func() time.Time { return now },
-		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll,
+		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll, remove: h.fs.remove,
 		getenv: func(string) string { return "" },
 	}
 

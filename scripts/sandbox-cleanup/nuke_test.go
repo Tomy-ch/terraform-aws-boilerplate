@@ -141,13 +141,49 @@ func Test_readLeftovers(t *testing.T) {
 			t.Parallel()
 
 			work := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(work, leftoversFile), []byte(body), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(work, leftover.File), []byte(body), 0o600))
 
 			_, err := readLeftovers(os.ReadFile, work)
 			require.ErrorIs(t, err, errPrecondition)
 			require.ErrorIs(t, err, leftover.ErrShape)
 		})
 	}
+}
+
+func Test_leftoversDone(t *testing.T) {
+	t.Parallel()
+
+	write := func(t *testing.T, body string) string {
+		t.Helper()
+
+		work := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(work, resultsDir), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte(body), 0o600))
+
+		return work
+	}
+
+	for _, body := range []string{"0\n", "1\n", "1"} {
+		t.Run("結果が "+strings.TrimSpace(body)+" なら通す", func(t *testing.T) {
+			t.Parallel()
+
+			require.NoError(t, leftoversDone(os.ReadFile, write(t, body)))
+		})
+	}
+
+	for name, body := range map[string]string{"2": "2\n", "空": "", "数でない": "x\n", "負": "-1\n", "3": "3\n"} {
+		t.Run("結果が"+name+"なら errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, leftoversDone(os.ReadFile, write(t, body)), errPrecondition)
+		})
+	}
+
+	t.Run("結果が無ければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		require.ErrorIs(t, leftoversDone(os.ReadFile, t.TempDir()), errPrecondition)
+	})
 }
 
 // nukeCase は、確認の記録と余剰を置いた作業ディレクトリで nuke を起動する。
@@ -280,11 +316,11 @@ func Test_job_nuke(t *testing.T) {
 		},
 		"余剰の作業ファイルが無い": func(t *testing.T, _ *deps, work string) {
 			t.Helper()
-			require.NoError(t, os.Remove(filepath.Join(work, leftoversFile)))
+			require.NoError(t, os.Remove(filepath.Join(work, leftover.File)))
 		},
 		"余剰の作業ファイルが壊れている": func(t *testing.T, _ *deps, work string) {
 			t.Helper()
-			require.NoError(t, os.WriteFile(filepath.Join(work, leftoversFile), []byte(`{"region":"`+region+`"}`), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(work, leftover.File), []byte(`{"region":"`+region+`"}`), 0o600))
 		},
 		"確認の記録が guardTTL より1秒古い": func(t *testing.T, d *deps, _ string) {
 			t.Helper()
@@ -299,6 +335,14 @@ func Test_job_nuke(t *testing.T) {
 			s := validSet()
 			s.Region = "us-east-1"
 			writeLeftovers(t, work, s)
+		},
+		"照合の結果が無い": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, resultsDir, leftover.Step)))
+		},
+		"照合の結果が2（照合が途中で落ちた）": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("2\n"), 0o600))
 		},
 		"設定を書けない": func(t *testing.T, d *deps, _ string) {
 			t.Helper()

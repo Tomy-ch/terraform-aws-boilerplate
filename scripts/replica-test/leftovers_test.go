@@ -46,7 +46,14 @@ func Test_newForms(t *testing.T) {
 	assert.False(t, f.bucket.MatchString(pastRun+"-dev-tfapply-111111111111-ap-northeast-1-an"), "sandbox の外の env")
 	assert.False(t, f.bucket.MatchString(pastRun+"-sandbox-other-111111111111-ap-northeast-1-an"))
 	assert.False(t, f.bucket.MatchString("itsb1234567890abc-sandbox-tfstate-111111111111-ap-northeast-1-an"), "project が16文字を超える")
-	assert.True(t, f.role.MatchString(pastRun+"-sandbox-ci-apply-identity"))
+	for _, r := range []string{"plan", "apply-identity", "unlock-identity", "unlock"} {
+		assert.True(t, f.role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture の role: "+r)
+	}
+
+	for _, r := range []string{"audit", "integration", "cleanup", "plan-x", "unlock-", "apply"} {
+		assert.False(t, f.role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture が作らない role: "+r)
+	}
+
 	assert.False(t, f.role.MatchString(pastRun+"-sandbox-ops-x"))
 	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate"))
 	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate-x"))
@@ -123,6 +130,14 @@ func Test_classify(t *testing.T) {
 		}, got)
 	})
 
+	t.Run("fixture が作らない後ろの role は、複製の形の接頭辞でも消さない余剰", func(t *testing.T) {
+		t.Parallel()
+
+		got := classify(d, inventory{roles: []string{pastRun + "-sandbox-ci-audit", pastRun + "-sandbox-ci-unlock"}}, map[string]string{}, region, now)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-unlock"}, got.Roles)
+		assert.Equal(t, map[string]int{"iam-role": 1}, got.Undeletable)
+	})
+
 	t.Run("余剰が無ければ、すべての欄が空で消さない余剰も無い", func(t *testing.T) {
 		t.Parallel()
 
@@ -157,7 +172,7 @@ func Test_job_leftovers(t *testing.T) {
 		require.NoError(t, err)
 		assertPublic(t, out.String())
 
-		raw := h.fs.files[filepath.Join(work, leftoversFile)]
+		raw := h.fs.files[filepath.Join(work, leftover.File)]
 		require.NotEmpty(t, raw)
 		set, perr := leftover.Parse(raw)
 		require.NoError(t, perr)
@@ -165,7 +180,7 @@ func Test_job_leftovers(t *testing.T) {
 		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
 		assert.Equal(t, []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}}, set.Aliases)
 		assert.Equal(t, []string{otherKey}, set.Keys)
-		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftoversFile)]))
+		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftover.File)]))
 	})
 
 	t.Run("消さない余剰があれば NG にするが、消してよい余剰は作業ファイルへ書く", func(t *testing.T) {
@@ -178,7 +193,7 @@ func Test_job_leftovers(t *testing.T) {
 		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errNG)
 		assert.Contains(t, out.String(), "❌ 余剰: 所有の根拠を確かめられないか")
 		assertPublic(t, out.String())
-		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftoversFile)])
+		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
 		require.NoError(t, err)
 		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
 		assert.Equal(t, map[string]int{"iam-role": 1}, set.Undeletable)
@@ -192,7 +207,7 @@ func Test_job_leftovers(t *testing.T) {
 		h := newHarness(t, r)
 		var out bytes.Buffer
 		require.NoError(t, h.job(t, opts, &out).leftovers())
-		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftoversFile)])
+		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
 		require.NoError(t, err)
 		assert.Equal(t, 0, set.Count())
 		assert.Contains(t, out.String(), "✅ 消してよい余剰")
@@ -206,16 +221,44 @@ func Test_job_leftovers(t *testing.T) {
 		h := newHarness(t, r)
 		var out bytes.Buffer
 		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errAWS)
-		assert.NotContains(t, h.fs.files, filepath.Join(work, leftoversFile))
+		assert.NotContains(t, h.fs.files, filepath.Join(work, leftover.File))
 	})
 
 	t.Run("作業ファイルを書けなければ errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, stranded(t))
-		h.fs.failWrite[filepath.Join(work, leftoversFile)] = true
+		h.fs.failWrite[filepath.Join(work, leftover.File)] = true
 		var out bytes.Buffer
 		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errPrecondition)
+	})
+
+	t.Run("宣言を読めずに落ちた起動は、前の作業ファイルを残さず結果を2にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[filepath.Join(work, leftover.File)] = []byte("{}")
+		h.fs.files[filepath.Join(work, resultsDir, leftover.Step)] = []byte("0\n")
+		delete(h.fs.files, "decl.json")
+
+		var out bytes.Buffer
+		code := execute([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, &out, h.d)
+		assert.Equal(t, 2, code)
+		assert.NotContains(t, h.fs.files, filepath.Join(work, leftover.File))
+		assert.Equal(t, "2\n", string(h.fs.files[filepath.Join(work, resultsDir, leftover.Step)]))
+	})
+
+	t.Run("前の作業ファイルを消せなければ、宣言も aws も読まずに2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[filepath.Join(work, leftover.File)] = []byte("{}")
+		h.fs.failRemove = true
+
+		var out bytes.Buffer
+		code := execute([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, &out, h.d)
+		assert.Equal(t, 2, code)
+		assert.Empty(t, h.aws.calls)
 	})
 
 	t.Run("入口は -run を要らず、結果を results/leftovers に置く", func(t *testing.T) {
@@ -223,8 +266,52 @@ func Test_job_leftovers(t *testing.T) {
 
 		o, err := parseArgs([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, func(string) string { return "" })
 		require.NoError(t, err)
-		assert.Equal(t, "leftovers", o.step())
+		assert.Equal(t, leftover.Step, o.step())
 		_, err = parseArgs([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work, "-run", thisRun}, func(string) string { return "" })
 		require.ErrorIs(t, err, errUsage)
+	})
+}
+
+func Test_resetLeftovers(t *testing.T) {
+	t.Parallel()
+
+	file := filepath.Join(work, leftover.File)
+	result := filepath.Join(work, resultsDir, leftover.Step)
+
+	t.Run("前の作業ファイルを消し、結果を2で置き直す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[file] = []byte("{}")
+		h.fs.files[result] = []byte("0\n")
+		require.NoError(t, resetLeftovers(h.d, work))
+		assert.NotContains(t, h.fs.files, file)
+		assert.Equal(t, "2\n", string(h.fs.files[result]))
+	})
+
+	t.Run("作業ファイルが無くても結果を2で置く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		require.NoError(t, resetLeftovers(h.d, work))
+		assert.Equal(t, "2\n", string(h.fs.files[result]))
+	})
+
+	t.Run("消せなければ errPrecondition で、結果を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.files[file] = []byte("{}")
+		h.fs.failRemove = true
+		require.ErrorIs(t, resetLeftovers(h.d, work), errPrecondition)
+		assert.NotContains(t, h.fs.files, result)
+	})
+
+	t.Run("結果を書けなければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.failWrite[result] = true
+		require.ErrorIs(t, resetLeftovers(h.d, work), errPrecondition)
 	})
 }

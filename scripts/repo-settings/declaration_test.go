@@ -200,6 +200,9 @@ func Test_validateEnvironments(t *testing.T) {
 		{"掃除の role は保護ブランチ全体を許して通る", []environment{env("sandbox-cleanup", deployFromProtected, off)}, "sandbox", nil},
 		{"掃除の role が Pull Request を許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromProtectedPR, off)}, "sandbox", errDeclaration},
 		{"掃除の role が Pull Request だけを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromPullRequests, off)}, "sandbox", errDeclaration},
+		{"掃除の role が任意のブランチを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromAny, off)}, "sandbox", errDeclaration},
+		{"掃除の role がデプロイブランチを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromDeployBranch, off)}, "sandbox", errDeclaration},
+		{"掃除の role が env を持つデプロイブランチを許す宣言は拒む", []environment{env("sandbox-cleanup", deployFromDeployEnvBranches, off)}, "sandbox", errDeclaration},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -72,12 +72,11 @@ run "cleanup_role_in_sandbox" {
   }
 
   assert {
-    condition = alltrue([
-      for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement :
-      st.Condition == { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }
+    condition = [
+      for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition
       if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
-    ])
-    error_message = "鍵の削除の予約と鍵の側の alias の削除が、run と usecase の tag の条件で限られていません。"
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }]
+    error_message = "鍵の削除の予約と鍵の側の alias の削除の2文が無いか、run と usecase の tag の条件で限られていません。"
   }
 
   assert {
@@ -101,6 +100,65 @@ run "no_cleanup_outside_sandbox" {
   assert {
     condition     = !contains(keys(aws_iam_role.this), "cleanup") && !contains(keys(aws_iam_role_policy.this), "cleanup") && !strcontains(aws_iam_role_policy.apply_identity.policy, "ci-cleanup")
     error_message = "dev に掃除の role が在るか、apply-identity が掃除の role を管理しています。"
+  }
+}
+
+# tag の key は複製の fixture の default_tags の字面で、project に依らない。
+run "tag_condition_independent_of_project" {
+  command = plan
+
+  variables {
+    name_prefix             = "other-sandbox"
+    state_bucket_arn        = "arn:aws:s3:::other-sandbox-tfstate-111111111111-ap-northeast-1-an"
+    plan_output_bucket_arn  = "arn:aws:s3:::other-sandbox-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn = "arn:aws:s3:::other-sandbox-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns        = ["arn:aws:iam::111111111111:role/break-glass/other-break-glass"]
+  }
+
+  assert {
+    condition = [
+      for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition
+      if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }]
+    error_message = "project が tabp でないとき、鍵の tag の条件の key が fixture の tabp:run・tabp:usecase でなくなっています。"
+  }
+}
+
+run "no_cleanup_in_admin" {
+  command = plan
+
+  variables {
+    name_prefix                  = "tabp-admin"
+    env                          = "admin"
+    state_bucket_arn             = "arn:aws:s3:::tabp-admin-tfstate-111111111111-ap-northeast-1-an"
+    plan_output_bucket_arn       = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn      = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
+    bootstrap_read_role          = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
+    bootstrap_member_account_ids = { dev = "222222222222" }
+    break_glass_arns             = ["arn:aws:iam::111111111111:user/break-glass/break-glass-1", "arn:aws:iam::111111111111:group/break-glass/break-glass", "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+    management_account_id        = null
+  }
+
+  assert {
+    condition     = !contains(keys(aws_iam_role.this), "cleanup") && !contains(keys(aws_iam_role_policy.this), "cleanup") && !contains(keys(aws_iam_role_policies_exclusive.this), "cleanup") && !strcontains(aws_iam_role_policy.apply_identity.policy, "ci-cleanup")
+    error_message = "admin に掃除の role が在るか、apply-identity が掃除の role を管理しています。"
+  }
+}
+
+run "no_cleanup_in_log_archive" {
+  command = plan
+
+  variables {
+    name_prefix             = "tabp-log-archive"
+    env                     = "log-archive"
+    state_bucket_arn        = "arn:aws:s3:::tabp-log-archive-tfstate-111111111111-ap-northeast-1-an"
+    plan_output_bucket_arn  = "arn:aws:s3:::tabp-log-archive-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn = "arn:aws:s3:::tabp-log-archive-tfapply-111111111111-ap-northeast-1-an"
+  }
+
+  assert {
+    condition     = !contains(keys(aws_iam_role.this), "cleanup") && !contains(keys(aws_iam_role_policy.this), "cleanup") && !contains(keys(aws_iam_role_policies_exclusive.this), "cleanup") && !strcontains(aws_iam_role_policy.apply_identity.policy, "ci-cleanup")
+    error_message = "log-archive に掃除の role が在るか、apply-identity が掃除の role を管理しています。"
   }
 }
 

@@ -9,15 +9,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // resultsDir は、目的ごとの終了コードを置く、作業ディレクトリからの相対の名前。
 const resultsDir = "results"
 
-// steps は、verdict が結果を読む目的の名前。make が起動する順に並べる。leftovers は照合（scripts/replica-test の
+// steps は、verdict が結果を読む目的の名前。make が起動する順に並べる。leftover.Step は照合（scripts/replica-test の
 // leftovers）が同じ作業ディレクトリへ書く結果で、この道具は書かない。
-var steps = []string{"leftovers", "guard", "nuke-" + modeDryRun}
+var steps = []string{leftover.Step, "guard", "nuke-" + modeDryRun}
 
 // ownSteps は、この道具が結果を書く目的。guard が置き直すのはこれだけで、先に走った照合の結果は消さない。
 var ownSteps = []string{"guard", "nuke-" + modeDryRun}

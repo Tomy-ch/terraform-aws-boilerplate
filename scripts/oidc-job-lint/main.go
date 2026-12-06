@@ -104,7 +104,9 @@
 //     `${{ always() && needs.<検出の job>.result == 'success' }}` とする —— 検証が落ちても走るが、検出が成功しなかった run
 //     では掃除の資格情報を取らない。待つ job（検証の job を除く）と入口の step は if: と continue-on-error: を持たない
 //   - どの workflow にも、aws-nuke の削除を有効にする `--no-dry-run` と、アカウントの alias の確認を外す `--no-alias-check` を
-//     書かない（ADR-0702 決定26。この変更の範囲では掃除は dry-run だけを組む）
+//     （- が1つの形も）書かない。aws-nuke の名前は、コメントの行と mise の道具の指定（`aqua:ekristen/aws-nuke`）のほかの
+//     行に書かない —— aws-nuke を起動するのは掃除の driver（make ci-cleanup-*）だけである（ADR-0702 決定26。掃除は
+//     dry-run だけを組む）
 //
 // job の直下の uses: で reusable workflow を呼び、permissions に id-token: write を持つ job は対象の job に数えず、
 // このリポジトリの ./.github/workflows/ の下の、workflow_call だけで起動する workflow を呼び、permissions を
@@ -208,8 +210,13 @@ var (
 	testEntry   = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Test])
 	// cleanupEntry は掃除の入口。
 	cleanupEntry = cientry.MustPattern(`\bmake\b.*\bci-`, `-([a-z0-9-]+)`, kindOf[cientry.Cleanup])
-	// nukeUnsafe は、aws-nuke の削除を有効にする flag と、アカウントの alias の確認を外す flag。コメントの行も数える。
-	nukeUnsafe  = regexp.MustCompile(`--no-dry-run\b|--no-alias-check\b`)
+	// nukeUnsafe は、aws-nuke の削除を有効にする flag と、アカウントの alias の確認を外す flag。aws-nuke（urfave/cli）は
+	// 1つの - の形も受けるので、- の数を問わない。コメントの行も数える。
+	nukeUnsafe = regexp.MustCompile(`-no-dry-run\b|-no-alias-check\b`)
+	// nukeName は aws-nuke の名前、nukeTool は mise の道具の指定。workflow の行で aws-nuke の名前を書けるのは、mise の道具の
+	// 指定の中とコメントの行だけ —— aws-nuke を起動するのは掃除の driver（make ci-cleanup-*）だけである。
+	nukeName    = regexp.MustCompile(`(?i)aws-nuke`)
+	nukeTool    = regexp.MustCompile(`\baqua:ekristen/aws-nuke\b`)
 	ciDrift     = entryRuns[cientry.Drift]
 	targetRun   = makeRun(`ci-target-drift\s+CI_ENV=(` + envWord + `)`)
 	reportRun   = makeRun(`ci-report-drift`)
@@ -595,7 +602,11 @@ func check(file, source string, envs environments) (int, []lintreport.Finding) {
 		}
 		if nukeUnsafe.MatchString(text) {
 			findings = append(findings, lintreport.Finding{File: file, Line: i + 1,
-				Message: "--no-dry-run と --no-alias-check を書かないでください。掃除は aws-nuke を dry-run で、alias の確認を外さずに起動します（ADR-0702 決定26）"})
+				Message: "--no-dry-run と --no-alias-check を書かないでください（- が1つの形も同じ）。掃除は aws-nuke を dry-run で、alias の確認を外さずに起動します（ADR-0702 決定26）"})
+		}
+		if !commentLine.MatchString(text) && nukeName.MatchString(nukeTool.ReplaceAllString(text, "")) {
+			findings = append(findings, lintreport.Finding{File: file, Line: i + 1,
+				Message: "workflow で aws-nuke を起動しないでください。aws-nuke を起動するのは掃除の driver（make ci-cleanup-*）だけで、workflow に書けるのは mise の道具の指定（aqua:ekristen/aws-nuke）だけです（ADR-0702 決定26）"})
 		}
 	}
 	for _, f := range checkCanonical(source) {

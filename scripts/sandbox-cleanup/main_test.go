@@ -37,6 +37,7 @@ func Test_execute(t *testing.T) {
 		t.Parallel()
 
 		d, _, _, work := testDeps(t, guardResponses())
+		writeLeftovers(t, work, validSet())
 
 		var out bytes.Buffer
 		assert.Equal(t, 0, execute(guardArgs(work), &out, d))
@@ -310,6 +311,39 @@ func Test_run(t *testing.T) {
 		assert.Empty(t, fa.calls)
 	})
 
+	for _, args := range []func(string) []string{guardArgs, nukeCLIArgs} {
+		t.Run(args("/w")[0]+" は AWS_NUKE_ の環境変数が在れば aws も aws-nuke も起動せず、名前だけを出す", func(t *testing.T) {
+			t.Parallel()
+
+			d, fa, fn, work := testDeps(t, guardResponses())
+			d.environ = func() []string {
+				return []string{"PATH=/bin", "AWS_NUKE_NO_DRY_RUN=secret-value", "AWS_NUKE_NO_ALIAS_CHECK=true"}
+			}
+			writeGuard(t, work, validGuard())
+			writeLeftovers(t, work, validSet())
+
+			var out bytes.Buffer
+			code := execute(args(work), &out, d)
+			assert.Equal(t, 2, code)
+			assert.Contains(t, out.String(), "aws-nuke の設定を変える環境変数が在ります: AWS_NUKE_NO_ALIAS_CHECK・AWS_NUKE_NO_DRY_RUN")
+			assert.NotContains(t, out.String(), "secret-value")
+			assert.Empty(t, fa.calls)
+			assert.Empty(t, fn.calls)
+		})
+	}
+
+	t.Run("AWS_NUKE_ で始まらない環境変数は見ない", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, _, work := testDeps(t, guardResponses())
+		d.environ = func() []string { return []string{"XAWS_NUKE_X=1", "AWS_NUKE=1", "aws_nuke_no_dry_run=1"} }
+		writeLeftovers(t, work, validSet())
+
+		var out bytes.Buffer
+		_, err := run(guardArgs(work), &out, d)
+		require.NoError(t, err, out.String())
+	})
+
 	t.Run("nuke は aws-nuke が引き受ける role の環境変数が在れば起動しない", func(t *testing.T) {
 		t.Parallel()
 
@@ -334,6 +368,7 @@ func Test_run(t *testing.T) {
 		t.Parallel()
 
 		d, _, _, work := testDeps(t, guardResponses())
+		writeLeftovers(t, work, validSet())
 		d.getenv = func(k string) string {
 			if k == "AWS_ASSUME_ROLE_ARN" {
 				return "x"
@@ -358,6 +393,24 @@ func Test_run(t *testing.T) {
 		o, err := run(guardArgs(work), &out, d)
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, "guard", o.mode)
+	})
+}
+
+func Test_nukeEnvNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("AWS_NUKE_ で始まる名前だけを、値を除いて昇順で返す", func(t *testing.T) {
+		t.Parallel()
+
+		got := nukeEnvNames([]string{"AWS_NUKE_NO_DRY_RUN=1", "PATH=/bin", "AWS_NUKE_=", "AWS_NUKE_CONFIG=/x", "AWS_NUKE=1", "XAWS_NUKE_A=1"})
+		assert.Equal(t, []string{"AWS_NUKE_", "AWS_NUKE_CONFIG", "AWS_NUKE_NO_DRY_RUN"}, got)
+	})
+
+	t.Run("無ければ空", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, nukeEnvNames(nil))
+		assert.Empty(t, nukeEnvNames([]string{"HOME=/h"}))
 	})
 }
 

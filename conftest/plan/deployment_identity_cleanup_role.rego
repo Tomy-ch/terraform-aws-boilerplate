@@ -1,6 +1,7 @@
 # deployment-identity の掃除の role の権限（ADR-0602 決定13、deployment-identity/ADR-0201 決定24。conftest/plan/README.md の
 # plan.deployment_identity_cleanup_role）。掃除の role は宣言の env（sandbox）にだけ在る。plan.deployment_identity_instances が
-# その env の instance を正規の接頭辞へ付け替えて評価し直すので、address は正規の instance の形のまま見る。
+# その env の instance を正規の接頭辞へ付け替えて評価し直すので、address は正規の instance の形のまま見る。管理アカウントの
+# ID は、付け替える前の正規の instance から plan.deployment_identity_instances が lib.instance_management_account で渡す。
 package plan.deployment_identity_cleanup_role
 
 import data.plan.lib
@@ -19,13 +20,22 @@ token(v) if {
 	regex.match(`^[a-z][a-z0-9-]*$`, v)
 }
 
+# 複製の tag の key（fixture の default_tags の key と同じ字面。<名前空間>:<名前>）。
+tag_key(v) if {
+	is_string(v)
+	regex.match(`^[a-z0-9]+:[a-z]+$`, v)
+}
+
 well_formed if {
 	is_object(cfg)
-	object.keys(cfg) == {"env", "environment", "role", "policy"}
+	object.keys(cfg) == {"env", "environment", "role", "policy", "run_tag", "usecase_tag"}
 	token(cfg.env)
 	token(cfg.environment)
 	in_module(cfg.role)
 	in_module(cfg.policy)
+	tag_key(cfg.run_tag)
+	tag_key(cfg.usecase_tag)
+	cfg.run_tag != cfg.usecase_tag
 }
 
 active if {
@@ -66,6 +76,15 @@ names_known if {
 	is_string(project)
 	is_string(partition)
 	is_string(account)
+}
+
+# 管理アカウントの ID（共有の parameter の ARN のアカウント）。
+management := lib.instance_management_account
+
+# lib の既定は null なので、型の検査のために文字列へ通してから形を見る。
+management_known if {
+	is_string(management)
+	regex.match(`^[0-9]{12}$`, sprintf("%s", [management]))
 }
 
 docs(a, type, attr) := [r |
@@ -147,6 +166,20 @@ deny contains msg if {
 	msg := sprintf("[PLAN-CLEAN-00] %s の文書が読めないか、文を持ちません", [cfg.policy])
 }
 
+deny contains msg if {
+	active
+	after(cfg.policy)
+	not management_known
+	msg := sprintf("[PLAN-CLEAN-00] 管理アカウントの ID を、正規の instance（管理アカウントの形）の apply-identity の role の ARN から1つに決められません。%s の共有の parameter の ARN を確かめられません", [cfg.policy])
+}
+
+deny contains msg if {
+	names_known
+	count(statements) > 0
+	not region_known
+	msg := sprintf("[PLAN-CLEAN-00] %s: 複製の Bucket の ARN（名前の -<アカウント>-<region>-an）から instance の region を1つに決められません。鍵・alias・共有の parameter の ARN の region を確かめられません", [cfg.policy])
+}
+
 # 宣言の env でない instance（正規の instance を含む）に掃除の role が在れば、ほかの env で常駐の名前を守る文の無い role になる。
 deny contains msg if {
 	well_formed
@@ -209,7 +242,7 @@ deny contains msg if {
 	names_known
 	some kind, shape in resident_shapes
 	not resident_denied(kind)
-	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、%sを持ちません", [cfg.policy, shape])
+	msg := sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、常駐の %s を守る Deny（%s）を持ちません", [cfg.policy, kind, shape])
 }
 
 # 掃除の role の Deny は、同じ instance の検証の role の Deny のどれかと同じ文である（決定24 の Deny）。
@@ -269,16 +302,39 @@ deny contains msg if {
 
 # --- 03: Allow の Resource が、Action ごとに決まった複製の名前の形に在ること ---
 
-# region は provider の region に限るので * を受けない。
-form_regex := {
-	"bucket": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-[a-z0-9-]+-an$`, [partition, cfg.env, account]),
-	"object": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-[a-z0-9-]+-an/\*$`, [partition, cfg.env, account]),
-	"role": sprintf(`^arn:%s:iam::%s:role/itsb\*-%s-ci-\*$`, [partition, account, cfg.env]),
-	"key": sprintf(`^arn:%s:kms:[a-z0-9-]+:%s:key/\*$`, [partition, account]),
-	"alias": sprintf(`^arn:%s:kms:[a-z0-9-]+:%s:alias/itsb\*-%s-tfstate$`, [partition, account, cfg.env]),
-	"parameter": sprintf(`^arn:%s:ssm:[a-z0-9-]+:[0-9]{12}:parameter/%s/organization-baseline/account-ids$`, [partition, project]),
-	"any": `^\*$`,
+# instance の region。plan に region を持つ resource が無いので、複製の Bucket の名前（-<アカウント>-<region>-an。module が
+# provider の region から組む）から取る。Bucket の ARN の region が1つでなければ決めない（00）。
+bucket_regions := {m[1] |
+	some s in allows
+	some r in resources(s)
+	is_string(r)
+	some m in regex.find_all_string_submatch_n(sprintf(`^arn:%s:s3:::itsb\*-%s-tf(?:state|plan|apply)-%s-([a-z]{2}(?:-[a-z]+)+-[0-9]+)-an(?:/\*)?$`, [partition, cfg.env, account]), r, 1)
 }
+
+region := r if {
+	names_known
+	count(bucket_regions) == 1
+	some r in bucket_regions
+}
+
+region_known if is_string(region)
+
+forms_known if {
+	names_known
+	region_known
+	management_known
+}
+
+# region は instance の region に限るので * もほかの region も受けない。共有の parameter は管理アカウントのもの。
+form_regex := {
+	"bucket": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-%s-an$`, [partition, cfg.env, account, region]),
+	"object": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-%s-an/\*$`, [partition, cfg.env, account, region]),
+	"role": sprintf(`^arn:%s:iam::%s:role/itsb\*-%s-ci-\*$`, [partition, account, cfg.env]),
+	"key": sprintf(`^arn:%s:kms:%s:%s:key/\*$`, [partition, region, account]),
+	"alias": sprintf(`^arn:%s:kms:%s:%s:alias/itsb\*-%s-tfstate$`, [partition, region, account, cfg.env]),
+	"parameter": sprintf(`^arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids$`, [partition, region, management, project]),
+	"any": `^\*$`,
+} if forms_known
 
 in_form(r, f) if {
 	is_string(r)
@@ -286,7 +342,7 @@ in_form(r, f) if {
 }
 
 deny contains msg if {
-	names_known
+	forms_known
 	some s in allows
 	some a in actions(s)
 	forms := permitted[lower(a)]
@@ -302,13 +358,14 @@ some_form(r, forms) if {
 
 # --- 04: 鍵の削除の予約と鍵の側の alias の削除が、run の tag の条件に限られること ---
 
+# tag の key は宣言（cleanup_role の run_tag・usecase_tag）の字面で、project から組まない。
 tag_condition := {
-	"StringLike": {sprintf("aws:ResourceTag/%s:run", [project]): "itsb*"},
-	"Null": {sprintf("aws:ResourceTag/%s:usecase", [project]): "false"},
+	"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): "itsb*"},
+	"Null": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): "false"},
 }
 
 deny contains msg if {
-	names_known
+	forms_known
 	some s in allows
 	some a in actions(s)
 	lower(a) in {"kms:schedulekeydeletion", "kms:deletealias"}
@@ -322,9 +379,11 @@ deny contains msg if {
 
 trust_statements := [s | some r in docs(cfg.role, "aws_iam_role", "assume_role_policy"); some s in lib.statements(r.body)]
 
+# sub は StringEquals の1つの字面（wildcard を持たない）で、不変形式の environment が宣言の environment であること。
 trusted_environment(s) if {
 	sub := lib.github_string_equals(s)[sprintf("%s:sub", [lib.github_issuer])]
-	is_string(sub)
+	lib.github_single_literal(sub)
+	regex.match(lib.github_sub_pattern, sub)
 	endswith(sub, sprintf(":environment:%s", [cfg.environment]))
 }
 

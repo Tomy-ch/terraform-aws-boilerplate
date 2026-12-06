@@ -137,6 +137,39 @@ test_violation_member_cleanup_role if {
 	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-CLEAN-06]", messages(member_input([])))
 }
 
+# 管理アカウントの ID は、正規の instance の apply-identity の role の ARN から取る。正規の instance が無いか、ARN が無ければ null。
+test_pass_canonical_account_from_apply_identity_role if {
+	lib.canonical_account == "123456789012" with input as canonical_input([]) with data.policy_plan as decl
+	lib.canonical_account == null with input as member_input([]) with data.policy_plan as decl
+
+	address := data.policy_plan.deployment_identity.apply_identity_role.role
+	without_arn := [json.remove(rc, ["change/after/arn"]) | some rc in rcs; rc.address == address]
+	lib.canonical_account == null with input as [file("di.json", array.concat([rc | some rc in rcs; rc.address != address], without_arn))] with data.policy_plan as decl
+}
+
+# sandbox の instance の掃除の role は、付け替える前の正規の instance の管理アカウントの ID で評価される。
+sandbox_member := object.union(member, {"name": "s", "env": "sandbox", "state_backend": "module.state_backend_s.", "deployment_identity": "module.deployment_identity_s."})
+
+sandbox_decl := object.union(data.policy_plan, {"state_backend": object.union(data.policy_plan.state_backend, {"instances": {"sb": [sandbox_member]}})})
+
+sandbox_cleanup_policy := {
+	"address": concat("", [sandbox_member.deployment_identity, substring(data.policy_plan.deployment_identity.cleanup_role.policy, count("module.deployment_identity."), -1)]),
+	"type": "aws_iam_role_policy",
+	"change": {"actions": ["create"], "after": {"name": "cleanup", "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]})}, "after_unknown": {}},
+}
+
+sandbox_moved(rc) := object.union(rc, {"address": concat("", [sandbox_member.deployment_identity, substring(rc.address, count("module.deployment_identity."), -1)])}) if startswith(rc.address, "module.deployment_identity.")
+
+management_message := "[PLAN-DIM-01] instance s: [PLAN-CLEAN-00] 管理アカウントの ID を"
+
+test_pass_member_cleanup_role_reads_canonical_management_account if {
+	with_canonical := [file("sb.json", []), file("di.json", array.concat(rcs, array.concat([sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")], [sandbox_cleanup_policy])))]
+	not fixture.has(management_message, p.deny) with input as with_canonical with data.policy_plan as sandbox_decl
+
+	without_canonical := [file("sb.json", []), file("di.json", array.concat([sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")], [sandbox_cleanup_policy]))]
+	fixture.has(management_message, p.deny) with input as without_canonical with data.policy_plan as sandbox_decl
+}
+
 test_violation_member_form_requirement_governance_not_declared if {
 	every patch in [
 		{"op": "replace", "path": "/deployment_identity/apply_role/governance/management_policy", "value": "module.deployment_identity.module.github_oidc.aws_iam_policy.manage"},

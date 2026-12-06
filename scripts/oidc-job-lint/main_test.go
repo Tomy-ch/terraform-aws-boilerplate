@@ -1398,9 +1398,11 @@ func Test_check(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct{ from, to string }{
-		"入口の行の --no-dry-run":         {"make ci-cleanup-sandbox-state-backend RUNNER_MODE=host", "make ci-cleanup-sandbox-state-backend RUNNER_MODE=host --no-dry-run"},
-		"step の env: の --no-dry-run": {"          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}\n        run: |\n          case", "          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}\n          NUKE: --no-dry-run\n        run: |\n          case"},
-		"コメントの --no-alias-check":     {"    runs-on: ubuntu-24.04\n    environment: sandbox-cleanup\n", "    runs-on: ubuntu-24.04\n    environment: sandbox-cleanup\n    # aws-nuke --no-alias-check\n"},
+		"入口の行の --no-dry-run":           {"make ci-cleanup-sandbox-state-backend RUNNER_MODE=host", "make ci-cleanup-sandbox-state-backend RUNNER_MODE=host --no-dry-run"},
+		"step の env: の --no-dry-run":   {"          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}\n        run: |\n          case", "          ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}\n          NUKE: --no-dry-run\n        run: |\n          case"},
+		"コメントの --no-alias-check":       {"    runs-on: ubuntu-24.04\n    environment: sandbox-cleanup\n", "    runs-on: ubuntu-24.04\n    environment: sandbox-cleanup\n    # aws-nuke --no-alias-check\n"},
+		"入口の行の -no-dry-run（- が1つ）":     {"make ci-cleanup-sandbox-state-backend RUNNER_MODE=host", "make ci-cleanup-sandbox-state-backend RUNNER_MODE=host -no-dry-run"},
+		"入口の行の -no-alias-check（- が1つ）": {"make ci-cleanup-sandbox-state-backend RUNNER_MODE=host", "make ci-cleanup-sandbox-state-backend RUNNER_MODE=host -no-alias-check"},
 	} {
 		t.Run(name+"は違反", func(t *testing.T) {
 			t.Parallel()
@@ -1410,6 +1412,63 @@ func Test_check(t *testing.T) {
 			assert.Contains(t, messages(f), "--no-dry-run と --no-alias-check を書かないでください")
 		})
 	}
+
+	t.Run("- が1つの flag は掃除の job の無い workflow でも違反", func(t *testing.T) {
+		t.Parallel()
+
+		_, f := check("t.yaml", replaced(t, testWorkflow, "make -k infra-code-gate RUNNER_MODE=host", "make -k infra-code-gate RUNNER_MODE=host -no-dry-run"), testEnvs)
+		assert.Contains(t, messages(f), "--no-dry-run と --no-alias-check を書かないでください")
+	})
+
+	nukeMessage := "workflow で aws-nuke を起動しないでください"
+
+	t.Run("mise の道具の指定とコメントの行の aws-nuke は違反にしない", func(t *testing.T) {
+		t.Parallel()
+
+		src := replaced(t, cleanupWorkflow, "      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n",
+			"      # aws-nuke は掃除の driver が起動する\n      - uses: ./.github/actions/setup-mise\n        with:\n          tools: aqua:aws/aws-cli aqua:ekristen/aws-nuke go\n      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n")
+		_, f := check("t.yaml", src, testEnvs)
+		assert.NotContains(t, messages(f), nukeMessage)
+	})
+
+	for name, c := range map[string]struct {
+		base, from, to string
+	}{
+		"掃除の job の run: の aws-nuke": {cleanupWorkflow, "      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n",
+			"      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n      - run: aws-nuke run --config c.yaml\n"},
+		"ブロックの run: の行の aws-nuke": {cleanupWorkflow, "      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n",
+			"      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n      - run: |\n          set -eu\n          ./bin/AWS-NUKE run\n"},
+		"掃除の job の無い workflow の run: の aws-nuke": {testWorkflow, "      - run: make -k infra-code-gate RUNNER_MODE=host\n",
+			"      - run: make -k infra-code-gate RUNNER_MODE=host\n      - run: aws-nuke version\n"},
+		"行の後ろのコメントで隠した aws-nuke": {testWorkflow, "      - run: make -k infra-code-gate RUNNER_MODE=host\n",
+			"      - run: echo '#' && aws-nuke version # x\n"},
+		"道具の指定に並べた aws-nuke の起動": {cleanupWorkflow, "      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n",
+			"      - run: echo aqua:ekristen/aws-nuke; aws-nuke run\n      - run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host\n"},
+	} {
+		t.Run(name+"は違反", func(t *testing.T) {
+			t.Parallel()
+
+			_, f := check("t.yaml", replaced(t, c.base, c.from, c.to), testEnvs)
+			assert.Contains(t, messages(f), nukeMessage)
+		})
+	}
+
+	t.Run("掃除の job の needs に、検証と検出でない job を足せば違反", func(t *testing.T) {
+		t.Parallel()
+
+		src := replaced(t, cleanupWorkflow, "    needs: [test-infra-code-gate, test-sandbox-state-backend]\n", "    needs: [test-infra-code-gate, test-sandbox-state-backend, unrelated]\n") +
+			"\n  unrelated:\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n    steps:\n      - run: echo x\n"
+		_, f := check("t.yaml", src, testEnvs)
+		assert.Contains(t, messages(f), "needs の unrelated は、")
+	})
+
+	t.Run("environment の無い掃除の job は違反", func(t *testing.T) {
+		t.Parallel()
+
+		src := replaced(t, cleanupWorkflow, "    runs-on: ubuntu-24.04\n    environment: sandbox-cleanup\n", "    runs-on: ubuntu-24.04\n")
+		_, f := check("t.yaml", src, testEnvs)
+		assert.Contains(t, messages(f), "job cleanup-sandbox-state-backend: environment を字面で宣言してください")
+	})
 }
 
 func Test_checkJob(t *testing.T) {

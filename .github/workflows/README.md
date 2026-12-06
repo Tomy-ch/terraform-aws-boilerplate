@@ -479,7 +479,10 @@ aws-nuke（ekristen 版）の dry-run に照らす。手順は `make ci-cleanup-
   照合の外のもの（常駐の構成物、宣言の接頭辞を持たない資源、期待残存の鍵）は対象にしない。KMS の鍵は aws-nuke の
   対象に入れない
 - **この変更の範囲では dry-run だけを組む。** 削除の flag は組まず、`make oidc-job-lint` がどの workflow にも
-  `--no-dry-run` と `--no-alias-check` を書かないことを見る。削除を有効にするのは、dry-run の証拠を見た後の別の変更である
+  `--no-dry-run` と `--no-alias-check`（`-` が1つの形も）を書かないことと、aws-nuke の名前をコメントの行と mise の道具の
+  指定（`aqua:ekristen/aws-nuke`）のほかに書かないこと —— aws-nuke を起動するのは掃除の driver だけであること —— を見る。
+  掃除の driver は、aws-nuke の設定を変える `AWS_NUKE_` の環境変数が在れば何も起動しない。削除を有効にするのは、dry-run の
+  証拠を見た後の別の変更である
 - **検証が落ちても走るが、検出が落ちた run では走らない。** job の `if:` はちょうど
   `${{ always() && needs.test-infra-code-gate.result == 'success' }}` で、`needs` は検出の job と同じ workflow のすべての
   検証の job である。検出が成功しなかった run では、掃除の role の資格情報を取らない（ADR-0602 決定14）
@@ -488,6 +491,11 @@ aws-nuke（ekristen 版）の dry-run に照らす。手順は `make ci-cleanup-
   検証の job と同じである。同じ group なので、掃除は次の run の検証と重ならない
 - **アカウントの取り違えは資格情報の後、aws-nuke の前に止める。** `guard` が、呼び出し元のアカウント・管理アカウントが共有
   するアカウントの ID の一覧の sandbox・environment の secret `AWS_ACCOUNT_ID` の三者の一致と、account alias を確かめる
+- **alias の参照先は aws-nuke の前に確かめる。** aws-nuke の `KMSAlias` の行は参照先の鍵を持たないので、dry-run の照らし
+  合わせは alias の名前しか比べない。`guard` が `kms list-aliases` を読み、余剰の alias のいまの参照先が照合の確かめた
+  参照先と同じでなければ job を赤にし、`nuke` を走らせない
+- **照合が落ちた起動では aws-nuke を起動しない。** 照合は最初に前の起動の余剰の作業ファイルを消し、結果を2で置き直す。
+  `nuke` は照合の結果が 0 か 1 のときだけ aws-nuke を起動する
 - **結果は掃除の job の成否に出る。** 照合の消さない余剰、アカウントの不一致、dry-run の消す集合と余剰の集合の違いは
   job を赤にし、`notify-failure` が通知する。公開のログには型・状態・件数だけを出す
 

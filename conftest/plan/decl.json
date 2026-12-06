@@ -378,7 +378,9 @@
         "env": "sandbox",
         "environment": "sandbox-cleanup",
         "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"cleanup\"]",
-        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]"
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]",
+        "run_tag": "tabp:run",
+        "usecase_tag": "tabp:usecase"
       },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"

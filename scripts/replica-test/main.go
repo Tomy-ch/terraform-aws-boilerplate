@@ -34,8 +34,9 @@
 //
 // leftovers は検証の段ではなく、掃除の job（ADR-0602 決定13 の掃除の role）が最初に呼ぶ照合である。run を問わず宣言の
 // 接頭辞と tag の複製を、所有の根拠を確かめた消してよい余剰と、消さない余剰に分け、前者を作業ディレクトリの
-// leftovers.json（非公開）へ書く。aws は読み取りだけを起動する。結果は掃除の作業ディレクトリの results/leftovers へ書き、掃除の driver
-// （scripts/sandbox-cleanup）の verdict が読む。
+// leftovers.json（非公開）へ書く。宣言を読む前に、前の起動の作業ファイルを消し results/leftovers を2で置き直す。aws は
+// 読み取りだけを起動する。結果は掃除の作業ディレクトリの results/leftovers へ書き、掃除の driver（scripts/sandbox-cleanup）の
+// verdict と nuke が読む。
 package main
 
 import (
@@ -104,6 +105,7 @@ type deps struct {
 	readDir   func(string) ([]os.DirEntry, error)
 	writeFile func(string, []byte, os.FileMode) error
 	mkdirAll  func(string, os.FileMode) error
+	remove    func(string) error
 	getenv    func(string) string
 }
 
@@ -125,7 +127,7 @@ type options struct {
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
 		aws: hostAWS("aws"), terraform: hostTerraform("terraform"), now: time.Now,
-		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, getenv: os.Getenv,
+		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, remove: os.Remove, getenv: os.Getenv,
 	}))
 }
 
@@ -276,6 +278,12 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 
 	if o.mode == "verdict" {
 		return o, verdict(d, o.work, out)
+	}
+
+	if o.mode == "leftovers" {
+		if err := resetLeftovers(d, o.work); err != nil {
+			return o, err
+		}
 	}
 
 	decl, err := readDeclaration(d.readFile, o.decl)

@@ -972,7 +972,7 @@ extra = [
 ]
 
 # 照合（replica-test leftovers）は aws CLI で S3・KMS・IAM を読む。掃除の driver（scripts/sandbox-cleanup）の guard は STS・IAM の
-# alias・管理アカウントが共有する SSM の parameter と組織を読み、aws-nuke は起動時に STS・IAM の alias・EC2 の
+# alias・管理アカウントが共有する SSM の parameter と組織と、KMS の alias の参照先を読み、aws-nuke は起動時に STS・IAM の alias・EC2 の
 # DescribeRegions を呼び、includes の型（S3Bucket・IAMRole・KMSAlias）の一覧を S3・IAM・KMS から取る。terraform は走らせない。
 [job."terraform-test-sandbox.yaml:cleanup-sandbox-state-backend"]
 classes = ["mise", "aws-state"]

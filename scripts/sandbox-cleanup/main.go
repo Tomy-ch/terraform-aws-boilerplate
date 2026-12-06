@@ -10,16 +10,20 @@
 // （guard.json）を消してから、aws の読み取りだけで、呼び出し元のアカウント・管理アカウントが組織へ共有するアカウントの
 // ID の一覧の parameter（ADR-0605）の sandbox・-expected-account の三者が一致すること、account alias が
 // `<project>-sandbox-<アカウントの ID>` の1つだけで blocklist の語を含まないこと、blocklist（一覧のほかの ID と管理
-// アカウント）が空でなく sandbox を含まないことを確かめる。すべて当たれば、確認の記録を guard.json（非公開、0600）へ
-// 書く。nuke は、確認の記録（guardTTL より古いものは読まない）と照合の余剰（leftovers.json）から aws-nuke の設定を
-// 組み、作業ディレクトリへ 0600 で置いて aws-nuke を dry-run で起動し、消すとした識別子の集合を型ごとに余剰の集合と
-// 照らす。この PR の範囲では dry-run だけを組み、削除の flag を組まない。
+// アカウント）が空でなく sandbox を含まないこと、照合の余剰（leftovers.json）の alias のいまの参照先（kms list-aliases）が
+// 照合の確かめた参照先と同じことを確かめる。aws-nuke の KMSAlias の行は参照先を持たないので、alias の参照先は dry-run
+// ではなくここで確かめる。すべて当たれば、確認の記録を guard.json（非公開、0600）へ書く。nuke は、照合の結果
+// （results/leftovers）が 0 か 1 のときだけ、確認の記録（guardTTL より古いものは読まない）と照合の余剰から aws-nuke の
+// 設定を組み、作業ディレクトリへ 0600 で置いて aws-nuke を dry-run で起動し、消すとした識別子の集合を型ごとに余剰の
+// 集合と照らす。dry-run だけを組み、削除の flag を組まない。資格情報を変える環境変数と、aws-nuke の設定を変える
+// AWS_NUKE_ の環境変数が在れば、guard と nuke は何も起動しない。
 //
 // 出力は公開の面（run のログ）へ出るので、アカウントの ID・alias・資源の名前・ARN と、aws と aws-nuke の出力を
 // そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。終了コードは、
 // 0 が期待どおり、1 が期待と違う（アカウントの不一致、alias の違い、blocklist の崩れ、dry-run の消す集合と余剰の
-// 集合の違い）、2 が判定できない（引数の誤り、確認の記録か余剰の作業ファイルが無いか読めない、aws と aws-nuke を
-// 起動できないか要求が失敗した、読めない応答と出力、aws-nuke の 0 でない終了）。guard と nuke は、-work を読めたら
+// 集合の違い、alias の参照先の違い）、2 が判定できない（引数の誤り、確認の記録か余剰の作業ファイルが無いか読めない、
+// 照合の結果が 0 か 1 でない、aws と aws-nuke を起動できないか要求が失敗した、読めない応答と出力、aws-nuke の 0 でない
+// 終了）。guard と nuke は、-work を読めたら
 // 終了コードを作業ディレクトリの results/<目的>（nuke は nuke-<-mode>）へ書く。verdict はすべての目的の結果を読み、
 // 結果の無い目的と、目的の名前でない結果が置き場に在ることを2と読み、最も悪い値で終える。
 package main
@@ -70,6 +74,9 @@ var modeFlags = map[string][]string{
 // nukeEnv は、aws-nuke が profile より先に読む、引き受ける role を変える環境変数。
 var nukeEnv = []string{"AWS_ASSUME_ROLE_ARN", "AWS_ASSUME_ROLE_SESSION_NAME", "AWS_ASSUME_ROLE_EXTERNAL_ID"}
 
+// nukeEnvPrefix は、aws-nuke が flag の代わりに読む環境変数の接頭辞（削除と alias の確認を外す flag も、この形で渡せる）。
+const nukeEnvPrefix = "AWS_NUKE_"
+
 // awsFunc は aws を起動し、stdout を返します。要求の失敗は *awsError で返す。
 type awsFunc func(args ...string) ([]byte, error)
 
@@ -103,6 +110,7 @@ type deps struct {
 	mkdirAll  func(string, os.FileMode) error
 	remove    func(string) error
 	getenv    func(string) string
+	environ   func() []string
 }
 
 type options struct {
@@ -119,7 +127,7 @@ type options struct {
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
 		aws: hostAWS("aws"), nuke: hostNuke, now: time.Now,
-		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, remove: os.Remove, getenv: os.Getenv,
+		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, remove: os.Remove, getenv: os.Getenv, environ: os.Environ,
 	}))
 }
 
@@ -276,8 +284,8 @@ type job struct {
 	r *report
 }
 
-// run は、入口を実行します。読めた引数を、引数を読めなければ空の options を返す。資格情報を変える環境変数が在れば、
-// aws と aws-nuke を起動しない（make が外す一覧の、運用機構の側の二重の確かめ）。
+// run は、入口を実行します。読めた引数を、引数を読めなければ空の options を返す。資格情報を変える環境変数か、aws-nuke の
+// 設定を変える AWS_NUKE_ の環境変数が在れば、aws と aws-nuke を起動しない（make が外す一覧の、運用機構の側の二重の確かめ）。
 func run(args []string, out io.Writer, d deps) (options, error) {
 	o, err := parseArgs(args)
 	if err != nil {
@@ -301,6 +309,10 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, xerrors.Wrapf(errPrecondition, "profile を迂回する資格情報の環境変数が在ります: %s", strings.Join(found, "・"))
 	}
 
+	if names := nukeEnvNames(d.environ()); len(names) > 0 {
+		return o, xerrors.Wrapf(errPrecondition, "aws-nuke の設定を変える環境変数が在ります: %s", strings.Join(names, "・"))
+	}
+
 	j := &job{o: o, d: d, r: &report{out: out}}
 
 	modes := map[string]func() error{"guard": j.guard, "nuke": j.nuke}
@@ -310,6 +322,21 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	}
 
 	return o, j.r.result()
+}
+
+// nukeEnvNames は、environ（KEY=VALUE の並び）のうち nukeEnvPrefix で始まる環境変数の名前を返します。値は返さない。
+func nukeEnvNames(environ []string) []string {
+	var names []string
+
+	for _, kv := range environ {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, nukeEnvPrefix) {
+			names = append(names, name)
+		}
+	}
+
+	slices.Sort(names)
+
+	return names
 }
 
 // report は、確認の行を出し、NG の有無を覚えます。出す行は package 概要の公開の面の規則に従う。

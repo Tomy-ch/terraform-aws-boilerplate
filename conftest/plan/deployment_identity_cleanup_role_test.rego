@@ -18,8 +18,12 @@ decl := {
 		"environment": "sandbox-cleanup",
 		"role": concat("", [prefix, "aws_iam_role.this[\"cleanup\"]"]),
 		"policy": concat("", [prefix, "aws_iam_role_policy.this[\"cleanup\"]"]),
+		"run_tag": "tabp:run",
+		"usecase_tag": "tabp:usecase",
 	},
 }
+
+management := "123456789012"
 
 replica_buckets := [
 	"arn:aws:s3:::itsb*-sandbox-tfstate-111111111111-ap-northeast-1-an",
@@ -113,7 +117,11 @@ with_decl(d) := object.union(object.remove(data.policy_plan, ["deployment_identi
 policy_address := decl.cleanup_role.policy
 
 messages_for(inp) := msgs if {
-	msgs := p.deny with input as inp with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as "sandbox"
+	msgs := p.deny with input as inp with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as "sandbox" with data.plan.lib.instance_management_account as management
+}
+
+messages_with_decl(inp, d) := msgs if {
+	msgs := p.deny with input as inp with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with data.plan.lib.instance_management_account as management
 }
 
 with_cleanup_decl(c) := object.union(object.remove(decl, ["cleanup_role"]), {"cleanup_role": c})
@@ -143,13 +151,13 @@ test_pass_action_case_insensitive if {
 test_pass_absent_outside_its_env if {
 	plan_policy := change(concat("", [prefix, "aws_iam_role_policy.this[\"plan\"]"]), "aws_iam_role_policy", {"policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::tabp-*"}]})})
 	every env in [null, "log-archive"] {
-		count(p.deny) == 0 with input as fixture.plan([plan_policy]) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as env
+		count(p.deny) == 0 with input as fixture.plan([plan_policy]) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as env with data.plan.lib.instance_management_account as management
 	}
 }
 
 test_violation_present_outside_its_env if {
 	every c in [[null, "正規の instance（管理アカウントの形）"], ["log-archive", "env log-archive の instance"]] {
-		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as c[0]
+		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as c[0] with data.plan.lib.instance_management_account as management
 		every a in [role.address, policy_address] {
 			sprintf("[PLAN-CLEAN-06] %s は env sandbox にだけ置く掃除の role の構成物です。%sには置かないでください", [a, c[1]]) in msgs
 		}
@@ -160,7 +168,7 @@ test_violation_present_outside_its_env if {
 # --- 00 ---
 
 test_violation_declaration_missing if {
-	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(object.remove(decl, ["cleanup_role"])) with data.plan.lib.instance_env as "sandbox"
+	msgs := messages_with_decl(input_with(valid), object.remove(decl, ["cleanup_role"]))
 	fixture.has(declaration_message, msgs)
 }
 
@@ -173,9 +181,34 @@ test_violation_declaration_malformed if {
 		object.union(decl.cleanup_role, {"env": "Sandbox"}),
 		object.union(decl.cleanup_role, {"environment": "-sandbox-cleanup"}),
 		object.union(decl.cleanup_role, {"environment": 1}),
+		object.remove(decl.cleanup_role, ["run_tag"]),
+		object.union(decl.cleanup_role, {"run_tag": "aws:ResourceTag/tabp:run"}),
+		object.union(decl.cleanup_role, {"usecase_tag": "tabp"}),
+		object.union(decl.cleanup_role, {"usecase_tag": "tabp:run"}),
 	] {
-		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(with_cleanup_decl(c)) with data.plan.lib.instance_env as "sandbox"
-		fixture.has(declaration_message, msgs)
+		fixture.has(declaration_message, messages_with_decl(input_with(valid), with_cleanup_decl(c)))
+	}
+}
+
+test_violation_management_account_unknown if {
+	every m in [null, "1234", 123456789012] {
+		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as "sandbox" with data.plan.lib.instance_management_account as m
+		fixture.has("[PLAN-CLEAN-00] 管理アカウントの ID を、正規の instance（管理アカウントの形）の apply-identity の role の ARN から1つに決められません", msgs)
+		not fixture.has("[PLAN-CLEAN-03]", msgs)
+	}
+}
+
+region_message := sprintf("[PLAN-CLEAN-00] %s: 複製の Bucket の ARN（名前の -<アカウント>-<region>-an）から instance の region を1つに決められません", [policy_address])
+
+test_violation_region_unknown if {
+	other := [b | some x in replica_buckets; b := replace(x, "ap-northeast-1", "us-east-1")]
+	every statements in [
+		without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects"),
+		replaced(valid, "RemoveReplicaBuckets", object.union(remove_buckets, {"Resource": other})),
+	] {
+		msgs := messages_for(input_with(statements))
+		fixture.has(region_message, msgs)
+		not fixture.has("[PLAN-CLEAN-03]", msgs)
 	}
 }
 
@@ -214,9 +247,29 @@ test_violation_policy_document_unparsable if {
 
 # --- 01 ---
 
+resident_message(kind) := sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、常駐の %s を守る Deny（", [policy_address, kind])
+
+# 欠けた Deny の種類だけを名指す。
+only_resident_missing(msgs, kind) if {
+	fixture.has(resident_message(kind), msgs)
+	every other in {"S3", "IAM", "alias", "key"} - {kind} {
+		not fixture.has(resident_message(other), msgs)
+	}
+}
+
 test_violation_resident_deny_missing if {
-	every sid in ["DenyResidentBuckets", "DenyResidentIam", "DenyResidentKeyChange", "DenyResidentAliasChange"] {
-		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、", [policy_address]), messages_for(input_with(without(valid, sid))))
+	every c in [["DenyResidentBuckets", "S3"], ["DenyResidentIam", "IAM"], ["DenyResidentKeyChange", "key"], ["DenyResidentAliasChange", "alias"]] {
+		only_resident_missing(messages_for(input_with(without(valid, c[0]))), c[1])
+	}
+}
+
+# Deny の Action を1つ落とせば、その種類の Deny が無いと読む。
+test_violation_resident_deny_action_dropped if {
+	every c in [
+		["DenyResidentKeyChange", object.union(d1, {"Action": [a | some a in d1.Action; a != "kms:ScheduleKeyDeletion"]}), "key"],
+		["DenyResidentAliasChange", object.union(d2, {"Action": [a | some a in d2.Action; a != "kms:UpdateAlias"]}), "alias"],
+	] {
+		only_resident_missing(messages_for(input_with(replaced(valid, c[0], c[1]))), c[2])
 	}
 }
 
@@ -230,7 +283,7 @@ test_violation_resident_deny_weakened if {
 		["DenyResidentKeyChange", object.remove(d1, ["Condition"])],
 		["DenyResidentAliasChange", object.union(d2, {"Resource": "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-*"})],
 	] {
-		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、", [policy_address]), messages_for(input_with(replaced(valid, c[0], c[1]))))
+		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、常駐の", [policy_address]), messages_for(input_with(replaced(valid, c[0], c[1]))))
 	}
 }
 
@@ -239,7 +292,7 @@ test_violation_deny_differs_from_integration if {
 	x := object.union(s3_denial, {"Sid": "DenyResidentBucketsForCleanup"})
 	msgs := messages_for(input_with(replaced(valid, "DenyResidentBuckets", x)))
 	fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny %s が、検証の role の Deny のどれとも同じ文ではありません", [policy_address, json.marshal(x)]), msgs)
-	not fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、", [policy_address]), msgs)
+	not fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、常駐の", [policy_address]), msgs)
 }
 
 test_violation_integration_denials_absent if {
@@ -283,6 +336,14 @@ test_violation_resource_outside_form if {
 		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:ap-northeast-1:111111111111:alias/*"],
 		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-sandbox-tfstate"],
 		["ReadAccountIdsParameter", read_parameter, "arn:aws:ssm:ap-northeast-1:123456789012:parameter/*"],
+		["ReadKeys", read_keys, "arn:aws:kms:us-east-1:111111111111:key/*"],
+		["ScheduleReplicaKeyDeletion", schedule, "arn:aws:kms:us-east-1:111111111111:key/*"],
+		["DeleteReplicaAliasesOfKeys", delete_alias_of_keys, "arn:aws:kms:us-east-1:111111111111:key/*"],
+		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:us-east-1:111111111111:alias/itsb*-sandbox-tfstate"],
+		["DeleteReplicaAliases", delete_alias, "arn:aws:kms:*:111111111111:alias/itsb*-sandbox-tfstate"],
+		["ReadAccountIdsParameter", read_parameter, "arn:aws:ssm:ap-northeast-1:999999999999:parameter/tabp/organization-baseline/account-ids"],
+		["ReadAccountIdsParameter", read_parameter, "arn:aws:ssm:ap-northeast-1:111111111111:parameter/tabp/organization-baseline/account-ids"],
+		["ReadAccountIdsParameter", read_parameter, "arn:aws:ssm:us-east-1:123456789012:parameter/tabp/organization-baseline/account-ids"],
 	] {
 		x := object.union(c[1], {"Resource": c[2]})
 		some a in p.actions(x)
@@ -316,6 +377,21 @@ test_violation_key_deletion_without_tag_condition if {
 	}
 }
 
+# tag の key は宣言の字面で、project（role の名前の接頭辞）から組まない。
+test_violation_tag_condition_keyed_by_project if {
+	other := object.union(role_after, {"name": "other-sandbox-ci-cleanup", "arn": "arn:aws:iam::111111111111:role/other-sandbox-ci-cleanup"})
+	other_denials := json.unmarshal(replace(json.marshal(resident_denials), "tabp", "other"))
+	other_valid := array.concat(
+		[read_buckets, remove_buckets, remove_objects, read_keys, schedule, delete_alias, delete_alias_of_keys, remove_roles, object.union(read_parameter, {"Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/other/organization-baseline/account-ids"})],
+		array.concat(unscoped, other_denials),
+	)
+	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials)]))) == 0
+
+	project_keyed := {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "Null": {"aws:ResourceTag/other:usecase": "false"}}
+	msgs := messages_for(fixture.plan([role_with(other), policy(replaced(other_valid, "ScheduleReplicaKeyDeletion", conditioned(schedule, project_keyed))), integration_policy(other_denials)]))
+	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
+}
+
 # alias の ARN への削除は名前の形で限るので、tag の条件を求めない。
 test_pass_alias_deletion_without_tag_condition if {
 	msgs := messages_for(input_with(valid))
@@ -332,8 +408,57 @@ test_violation_trust_other_environment if {
 	}
 }
 
+trust_with(eq) := json.marshal({"Statement": [{
+	"Effect": "Allow",
+	"Principal": {"Federated": "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"},
+	"Action": "sts:AssumeRoleWithWebIdentity",
+	"Condition": eq,
+}]})
+
+trust_message := sprintf("[PLAN-CLEAN-05] %s の信頼条件の sub が、environment sandbox-cleanup を名指していません", [role.address])
+
+test_violation_trust_sub_not_single_literal if {
+	sub_key := "token.actions.githubusercontent.com:sub"
+	ok_sub := "repo:o@1/r@2:environment:sandbox-cleanup"
+	every cond in [
+		{"StringLike": {sub_key: ok_sub}},
+		{"StringEquals": {sub_key: [ok_sub]}},
+		{"StringEquals": {sub_key: "repo:*:environment:sandbox-cleanup"}},
+		{"StringEquals": {sub_key: "repo:o@1/r@2:environment:sandbox-clean?p"}},
+		{"StringEquals": {sub_key: "environment:sandbox-cleanup"}},
+	] {
+		r := role_with(object.union(role_after, {"assume_role_policy": trust_with(cond)}))
+		trust_message in messages_for(fixture.plan([r, policy(valid), integration]))
+	}
+}
+
+test_violation_trust_one_of_two_statements if {
+	good := json.unmarshal(trust("sandbox-cleanup")).Statement[0]
+	bad := json.unmarshal(trust("sandbox-integration")).Statement[0]
+	r := role_with(object.union(role_after, {"assume_role_policy": json.marshal({"Statement": [good, bad]})}))
+	trust_message in messages_for(fixture.plan([r, policy(valid), integration]))
+}
+
 test_violation_trust_unreadable if {
 	every after in [object.remove(role_after, ["assume_role_policy"]), object.union(role_after, {"assume_role_policy": "{"})] {
 		sprintf("[PLAN-CLEAN-05] %s の信頼条件が読めないか、文を持ちません", [role.address]) in messages_for(fixture.plan([role_with(after), policy(valid), integration]))
 	}
+}
+
+# --- partition ---
+
+in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:", sprintf("arn:%s:", [partition])))
+
+test_pass_other_partition if {
+	every partition in ["aws-cn", "aws-us-gov"] {
+		r := role_with(in_partition(role_after, partition))
+		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition))]))) == 0
+	}
+}
+
+# partition は role の ARN のものに限り、ほかの partition の Resource は形の外。
+test_violation_partition_differs_from_role if {
+	r := role_with(in_partition(role_after, "aws-cn"))
+	msgs := messages_for(fixture.plan([r, policy(valid), integration]))
+	fixture.has("[PLAN-CLEAN-", msgs)
 }

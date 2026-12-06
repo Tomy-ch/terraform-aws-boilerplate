@@ -74,6 +74,20 @@ func TestParse(t *testing.T) {
 			require.ErrorIs(t, err, ErrShape)
 		})
 	}
+
+	// 作業ファイルの値は、公開の面へ出る error へ写さない。
+	for name, raw := range map[string]string{
+		"消さない余剰の知らない種類": `{"region":"us-east-1","buckets":[],"roles":[],"aliases":[],"keys":[],"undeletable":{"itsb-secret-name":1}}`,
+		"Bucket の形": `{"region":"us-east-1","buckets":["itsb-secret_name"],"roles":[],"aliases":[],"keys":[],"undeletable":{}}`,
+		"region の形": `{"region":"itsb-secret-name","buckets":[],"roles":[],"aliases":[],"keys":[],"undeletable":{}}`,
+	} {
+		t.Run(name+"の error は値を含まない", func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse([]byte(raw))
+			require.ErrorIs(t, err, ErrShape)
+			assert.NotContains(t, err.Error(), "secret")
+		})
+	}
 }
 
 func TestSet_Count(t *testing.T) {
@@ -86,10 +100,34 @@ func TestSet_Count(t *testing.T) {
 func TestSet_invalid(t *testing.T) {
 	t.Parallel()
 
-	assert.Empty(t, valid().invalid())
-	s := valid()
-	s.Region = ""
-	assert.Equal(t, "region", s.invalid())
+	t.Run("形に当たれば空文字", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, valid().invalid())
+	})
+
+	for name, c := range map[string]struct {
+		mutate func(*Set)
+		want   string
+	}{
+		"region が空":       {func(s *Set) { s.Region = "" }, "region"},
+		"欄が欠ける":           {func(s *Set) { s.Undeletable = nil }, "欠けた欄があります"},
+		"Bucket の形でない":    {func(s *Set) { s.Buckets = []string{"A_B"} }, "buckets"},
+		"role の形でない":      {func(s *Set) { s.Roles = []string{"a b"} }, "roles"},
+		"鍵の ID の形でない":     {func(s *Set) { s.Keys = []string{"x"} }, "keys"},
+		"alias の参照先の形でない": {func(s *Set) { s.Aliases = []Alias{{Name: "alias/x", Target: "x"}} }, "aliases"},
+		"alias の名前が重なる": {func(s *Set) {
+			s.Aliases = []Alias{{Name: "alias/x", Target: keyID}, {Name: "alias/x", Target: keyID}}
+		}, "aliases"},
+		"消さない余剰の知らない種類": {func(s *Set) { s.Undeletable = map[string]int{"secret-value": 1} }, "undeletable"},
+		"消さない余剰の0件":     {func(s *Set) { s.Undeletable = map[string]int{"kms-key": 0} }, "undeletable"},
+	} {
+		t.Run(name+"なら理由 "+c.want, func(t *testing.T) {
+			t.Parallel()
+			s := valid()
+			c.mutate(&s)
+			assert.Equal(t, c.want, s.invalid())
+		})
+	}
 }
 
 func Test_all(t *testing.T) {
