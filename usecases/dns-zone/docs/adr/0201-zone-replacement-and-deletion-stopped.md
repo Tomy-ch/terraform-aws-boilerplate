@@ -39,7 +39,7 @@ sandbox の destroy のために入力で切り替えると、prd でも true �
 
 - zone・KSK・DNSSEC の署名の置換・削除が止まることは `conftest/plan/stateful_protection_test.rego` が見る。
 - `force_destroy` と accelerated recovery の値は `internal/zone/tests/` と PLAN-DNS-01 が見る。
-- Policy が掛かるのは reference の plan までで、env の plan への適用は env への配線（#330）で決める。
+- Policy が掛かるのは reference の plan までで、env の plan への適用は env への配線（#814）で決める。
 
 ## 検証方法
 

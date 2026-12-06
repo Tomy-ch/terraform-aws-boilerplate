@@ -1,0 +1,4 @@
+interface:
+  display_name: "Go 単体テストの生成"
+  short_description: "scripts 配下の関数・メソッドに対応する単体テストを生成する"
+  default_prompt: "$scaffold-test を使い、対象の Go 関数を確認し、README の観点から単体テスト案を作って。"

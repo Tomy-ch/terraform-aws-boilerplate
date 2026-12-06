@@ -34,7 +34,7 @@ provider の alias と、一般 module の `region` の入力は、repository-wi
 
 ## 影響
 
-- CI の apply の role の権限と、ランナーの egress の宛先を、us-east-1 についても列挙する必要がある（#330）。
+- CI の apply の role の権限と、ランナーの egress の宛先を、us-east-1 についても列挙する必要がある（#814）。
 
 ## 見直し条件
 

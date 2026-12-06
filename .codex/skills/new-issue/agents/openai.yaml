@@ -1,0 +1,4 @@
+interface:
+  display_name: "New Issue"
+  short_description: "変更案の前提と既存 issue を確かめる"
+  default_prompt: "$new-issue を使い、変更案の前提を検証し、issue の草案を作って。"

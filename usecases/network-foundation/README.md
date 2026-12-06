@@ -97,15 +97,15 @@ sandbox の destroy の後の期待残存: Flow Logs の鍵（alias `<project>-s
 
 ## 保証しないもの
 
-- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを呼ぶ env の root が無い（dev・stg・prd は #330。sandbox の workload root（`env/sandbox/`）は在るが呼ばない）
+- 実際の AWS での作成と破棄。この変更の時点で、このユースケースを呼ぶ env の root が無い（dev・stg・prd・sandbox の workload root は在るが呼ばない。dev・stg・prd の配線は #813）
 - `logs:CreateLogGroup` を持たない配送 role で Flow Logs が Log Group に届くこと（`modules/vpc` の逸脱）
 - 帯域外で足した経路と既定の Security Group の規則が、次の plan の差分に出ること
 - AZ の ID が実際の API で受け付けられること（Provider の `aws_subnet` の文書は、`availability_zone_id` が一部のリージョンで使えないとする）
 - destroy が止まらないこと。GuardDuty の Runtime Monitoring が作る VPC Endpoint と、消費者の ENI が VPC の destroy を止めうる
 - Route 53 Resolver を経由した DNS による外部への到達を塞ぐこと（#27）
 - `flow_logs_retention_days` と `flow_logs_deletion_protection` が Log Group に届くこと、Flow Logs の宛先がこのユースケースの Log Group であること。`terraform test` は子の module の resource を assert から参照できないので、このユースケースのテストは子の module の出力だけを見る。Log Group がこのユースケースの鍵で暗号化されることは Policy（PLAN-NET-05）が見る
-- Policy が掛かるのは reference の plan だけである。env の plan に掛けるかは env への配線（#330）で決める
-- `availability_zone_ids` の途中の削除と並べ替えで subnet が置換になること。止める検査は無い（#330）
+- Policy が掛かるのは reference の plan だけである。env の plan に掛けるかは env への配線（#813）で決める
+- `availability_zone_ids` の途中の削除と並べ替えで subnet が置換になること。止める検査は無い（#813）
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
