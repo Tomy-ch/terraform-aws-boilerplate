@@ -64,7 +64,7 @@ module "organization_baseline" {
   apply_output_bucket_arn = module.state_backend.apply_output_bucket_arn
   state_key_arn           = module.state_backend.state_key_arn
 
-  identity_center                 = local.identity_center
+  identity_center                 = local.identity_center_enabled ? local.identity_center : null
   identity_center_manage_role_arn = module.deployment_identity.identity_center_manage_role_arn
   ec2_report_manage_role_arn      = module.deployment_identity.ec2_report_manage_role_arn
   ec2_report_plan_role_arn        = module.deployment_identity.plan_role_arn
@@ -74,6 +74,10 @@ module "organization_baseline" {
 locals {
   # 新しいアカウントの bootstrap の段4 の実行者（一時 IAM user の名前）。段3 で入れ、段5 の最初の変更で null に戻す（docs/setup/bootstrap.md）。
   bootstrap_executor_user_name = null
+
+  # IAM Identity Center を有効にする前（bootstrap の段2-5）は false にする。段2 の最初の plan の前に false にし、
+  # organization-baseline 手順書の 3.3 の手順7 で true に戻す（docs/setup/bootstrap.md）。
+  identity_center_enabled = true
 
   # user と group は人が付けた label で、ID は管理アカウントの parameter が持つ（docs/setup/organization-baseline.md 3.3）。
   identity_center = {
