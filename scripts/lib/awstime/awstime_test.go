@@ -46,7 +46,7 @@ func TestParse(t *testing.T) {
 		assert.True(t, want.Equal(n), n)
 	})
 
-	for _, raw := range []string{`"tomorrow"`, `0`, `-1`, `true`, `1e999`, `253402300800`, `1e30`} {
+	for _, raw := range []string{`"tomorrow"`, `0`, `-1`, `true`, `1e999`, `253402300800`, `1e30`, `""`, `"1735689600"`, `"2027-01-04T00:00:00"`, `{}`, `[]`} {
 		t.Run(raw+" は読まず ErrFormat", func(t *testing.T) {
 			t.Parallel()
 

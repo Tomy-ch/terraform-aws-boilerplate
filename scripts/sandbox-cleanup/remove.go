@@ -78,26 +78,36 @@ func (o nukeOutput) removal(s leftover.Set) removal {
 }
 
 // end は、削除の mode の出力の終わりの形を返します。行の数と件数の欄が、どれか1つの形にちょうど当たらなければ
-// endUnknown を返す。
+// endUnknown を返す。成功と失敗の形は、最後の Removal requested の行（打ち切る前の最後の周の数）が、待つ資源が0で、
+// 失敗・消えた・残した数が終わりの形の数と同じことも求める。
 func (o nukeOutput) end(r removal) int {
 	switch {
 	case len(o.ends) == 1 && o.ends[0] == msgNone:
-		if o.removes == 0 && len(o.states) == 0 && o.requested == 0 && len(o.completes) == 0 && o.markers == 0 && o.fatal == 0 {
+		if o.removes == 0 && len(o.states) == 0 && len(o.requests) == 0 && len(o.completes) == 0 && o.markers == 0 && o.fatal == 0 {
 			return endNone
 		}
-	case len(o.ends) != 0 || o.requested == 0 || total(r.stalled) > 0:
+	case len(o.ends) != 0 || len(o.requests) == 0 || total(r.stalled) > 0:
 	case len(o.completes) == 1 && o.markers == 0 && o.fatal == 0:
 		c := o.completes[0]
-		if *c.Failed == 0 && total(r.failed) == 0 && *c.Finished == total(r.removed) && *c.Skipped == o.filtered {
+		if *c.Failed == 0 && total(r.failed) == 0 && *c.Finished == total(r.removed) && *c.Skipped == o.filtered &&
+			o.lastRound(0, *c.Finished) {
 			return endDone
 		}
 	case len(o.completes) == 0 && o.markers == 1 && o.fatal == 1:
-		if failed := total(r.failed); failed > 0 && o.tail == failed && len(o.reasons) == failed {
+		if failed := total(r.failed); failed > 0 && o.tail == failed && len(o.reasons) == failed && o.lastRound(failed, total(r.removed)) {
 			return endFailed
 		}
 	}
 
 	return endUnknown
+}
+
+// lastRound は、最後の Removal requested の行が、待つ資源0・失敗 failed・消えた finished・残した数が Scan complete の
+// 残した数のものかを返します。
+func (o nukeOutput) lastRound(failed, finished int) bool {
+	l := o.requests[len(o.requests)-1]
+
+	return *l.Waiting == 0 && *l.Failed == failed && *l.Finished == finished && *l.Skipped == o.filtered
 }
 
 // judgeRemoval は、削除の mode の aws-nuke の出力を判定し、型ごとの件数の行を出します。読めない出力（report が判定

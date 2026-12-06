@@ -82,11 +82,12 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 
 // 消さない余剰の理由。人に返す非公開の報告（leftovers-report）にだけ書く。
 const (
-	heldNameForm  = "name-form"  // 名前が複製の形に当たらない
-	heldRunTag    = "run-tag"    // usecase の tag を持つが、run の tag が複製の形に当たらない鍵
-	heldExpired   = "expired"    // 削除の予定日を過ぎて残る鍵
-	heldOverCount = "over-count" // run ごとの削除待ちの本数が宣言の kms-key の本数を超えた鍵
-	heldTarget    = "target"     // 参照先が複製の鍵でない alias
+	heldNameForm  = "name-form"    // 名前が複製の形に当たらない
+	heldRunTag    = "run-tag"      // usecase の tag を持つが、run の tag が複製の形に当たらない鍵
+	heldMulti     = "multi-region" // multi-Region の鍵（掃除の driver は予約しない）
+	heldExpired   = "expired"      // 削除の予定日を過ぎて残る鍵
+	heldOverCount = "over-count"   // run ごとの削除待ちの本数が宣言の kms-key の本数を超えた鍵
+	heldTarget    = "target"       // 参照先が複製の鍵でない alias
 )
 
 type held struct {
@@ -102,7 +103,8 @@ type held struct {
 //
 //   - Bucket と role: 名前が複製の形に当たれば消してよい。当たらない接頭辞の資源は消さない
 //   - 鍵: usecase の tag を持ち run の tag が複製の形の鍵のうち、宣言の状態（削除待ち）でないものは、削除の予約をしてよい。
-//     削除待ちのうち run ごとに宣言の `kms-key` の本数を超えた分と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）
+//     削除待ちのうち run ごとに宣言の `kms-key` の本数を超えた分と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）。
+//     multi-Region の鍵（MultiRegion か、ID が mrk- で始まる）は状態を問わず消さない —— 掃除の driver は予約せず、作業ファイルの鍵の ID の形にも当たらない
 //   - alias: 名前が複製の形で、参照先が上の鍵のどれかのものだけを消してよい
 func classify(d declaration, inv inventory, targets map[string]string, region string, now time.Time) (leftover.Set, []held) {
 	f := newForms(d, region)
@@ -138,6 +140,12 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 	for _, k := range inv.keys {
 		if k.run == "" {
 			hold("kms-key", k.id, k.state, heldRunTag)
+
+			continue
+		}
+
+		if k.multi || strings.HasPrefix(k.id, "mrk-") {
+			hold("kms-key", k.id, k.state, heldMulti)
 
 			continue
 		}

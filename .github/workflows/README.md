@@ -495,7 +495,12 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 - **削除の結果は、aws-nuke の出力の終わりの形で読む。** すべて消えた形（`Nuke complete` の行と終了 0）は 0、消せないものが
   残った形（失敗の行と fatal の `failed` と終了 1）は 1 にし、型ごとの消した数と消せなかった数と、理由の error の code
   だけを出す。知らない行・終わりの形の崩れ・余剰の外の識別子を消そうとした行は 2 にする。aws-nuke（v3.69.1）の削除の
-  mode の行の形と終了コードは、固定した版の source から写した
+  mode の行の形と終了コードは、固定した版の source から写した。終わりの形は、最後の `Removal requested` の行（最後の周の
+  数）が、待つ資源0で、失敗・消えた・残した数が終わりの形の数と同じことも求める
+- **削除の待ちは周の数で打ち切る。** `nuke -mode remove` は aws-nuke に `--max-wait-retries 36 --run-sleep-delay 5s` を
+  渡す。消えるのを待つ周が 36 を超えると aws-nuke は fatal で止まり、掃除の driver は 2 にする。待ちの眠りの上限は3分で、
+  job の timeout（30分）の内に `schedule-keys`・削除の後の照合・`verdict` まで走る。S3 の Bucket を空にする処理（Remove の
+  中で版と object を消す）と、消せない資源の周（aws-nuke が3周で打ち切る）は、この上限の外にある
 - **鍵の予約は、削除が判定できなかった run では行わない。** `schedule-keys` は `guard` が 0 で、削除の結果が在り 2 でない
   ときだけ起動する。削除が消せないものを残した（1）だけなら予約を続ける —— 鍵の予約は alias の削除に依らず、消せない
   Bucket が1つ在るだけで鍵の課金を続けない
@@ -525,12 +530,19 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 `make leftovers-report-sandbox-state-backend PROFILE=<sandbox を読める profile>` を走らせる。照合と同じ列挙と分類を
 読み取りだけで行い、消してよい余剰と消さない余剰の識別子と理由（名前の形・run の tag・予定日の経過・run ごとの本数の超過・
 alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-report.json`（置き場は 0700、報告は 0600）に
-書き、端末には件数と報告の path だけを出す。報告の中身は会話・issue・Pull Request へ写さない。
+書き、端末には件数と報告の path だけを出す。報告の中身は会話・issue・Pull Request へ写さない。報告は、呼び出し元の
+アカウントの account alias が `<project>-sandbox-<アカウントの ID>` の1つだけのときだけ列挙し、列挙の前に前の報告を消し、
+列挙と分類がすべて通ったときだけ書く。multi-Region の鍵は、掃除の driver が予約しないので、状態を問わず消さない余剰に
+数える。
 
 止め方: 掃除の job だけを止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が
 資格情報の前に落とす）か、environment を消す（role の信頼条件が environment の名前で job を限るので assume が拒まれる）。
 workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。どれも、走っている job の削除と発行済みの
-session は止めない。走っている run は `gh run cancel` で止める。
+session は止めない。走っている掃除の job は、`gh run cancel` では止まらないことがある —— job の `if:` が `always()` を
+含むので、GitHub は cancel の時点で走っている job の条件を評価し直して真と読み、止めない。止めるには force-cancel
+（`gh api -X POST repos/<owner>/<repo>/actions/runs/<run の ID>/force-cancel`）を使う。止めても、aws-nuke と aws が既に
+送って受け付けられた削除と鍵の削除の予約は戻らない（予約の取り消しは下の「保証しないこと」）。残りは次の run の掃除が
+照合からやり直す。
 
 保証しないこと:
 
@@ -905,7 +917,7 @@ truthy 側へ置く。
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
-| `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 削除を含む完了 run の実測が無い。aws-nuke の削除の待ち（周ごとに5秒、失敗の打ち切りまで約3周）と削除の後の照合の読み直し（最長 50 秒）を含む。掃除の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 削除を含む完了 run の実測が無い。aws-nuke の削除の待ち（周ごとに5秒、待つ周は 36 周で打ち切り、失敗の打ち切りまで約3周）と削除の後の照合の読み直し（最長 50 秒）を含む。掃除の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |

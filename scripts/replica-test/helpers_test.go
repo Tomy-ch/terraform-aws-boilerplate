@@ -41,6 +41,7 @@ const (
 	residentKey = "44444444-4444-4444-8444-444444444444"
 	awsKey      = "55555555-5555-4555-8555-555555555555"
 	outputKey   = "66666666-6666-4666-8666-666666666666"
+	mrkKey      = "mrk-77777777777777777777777777777777"
 	region      = "ap-northeast-1"
 )
 
@@ -352,7 +353,7 @@ func names(t *testing.T, list, name string, values ...string) result {
 func key(t *testing.T, responses map[string]result, id, manager, state string, deletion time.Time, tags map[string]string) {
 	t.Helper()
 
-	meta := map[string]any{"KeyId": id, "KeyManager": manager, "KeyState": state}
+	meta := map[string]any{"KeyId": id, "KeyManager": manager, "KeyState": state, "MultiRegion": false}
 	if !deletion.IsZero() {
 		meta["DeletionDate"] = deletion.Format(time.RFC3339)
 	}
@@ -409,7 +410,7 @@ func assertPublic(t *testing.T, out string) {
 		}
 	}
 
-	for _, s := range []string{"111111111111", ownKey, outputKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"} {
+	for _, s := range []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"} {
 		assert.NotContains(t, out, s)
 	}
 }

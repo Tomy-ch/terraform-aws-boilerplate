@@ -143,6 +143,43 @@ func Test_classify(t *testing.T) {
 		}, kept)
 	})
 
+	t.Run("multi-Region の鍵（MultiRegion か mrk- の ID）は状態を問わず消さない余剰で、ほかの消してよい余剰は作業ファイルの形に収まる", func(t *testing.T) {
+		t.Parallel()
+
+		inv := inventory{
+			roles: []string{pastRun + "-sandbox-ci-plan"},
+			keys: []replicaKey{
+				{id: otherKey, run: pastRun, state: "Enabled"},
+				{id: mrkKey, run: pastRun, state: "Enabled", multi: true},
+				{id: "mrk-77777777777777777777777777777777", run: pastRun, state: "PendingDeletion", deletion: now.Add(time.Hour)},
+				{id: pastKey, run: pastRun, state: "Disabled", multi: true},
+			},
+		}
+		targets := map[string]string{"alias/" + pastRun + "-sandbox-tfstate": otherKey, "alias/" + pastRun + "-sandbox-tfoutput": mrkKey}
+
+		got, kept := classify(d, inv, targets, region, now)
+		assert.Equal(t, []string{otherKey}, got.Keys)
+		assert.Equal(t, []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}}, got.Aliases)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, got.Roles)
+		assert.Equal(t, map[string]int{"kms-key": 3, "kms-alias": 1}, got.Undeletable)
+		assert.ElementsMatch(t, []held{
+			{Resource: "kms-key", ID: mrkKey, State: "Enabled", Reason: heldMulti},
+			{Resource: "kms-key", ID: "mrk-77777777777777777777777777777777", State: "PendingDeletion", Reason: heldMulti},
+			{Resource: "kms-key", ID: pastKey, State: "Disabled", Reason: heldMulti},
+			{Resource: "kms-alias", ID: "alias/" + pastRun + "-sandbox-tfoutput", Reason: heldTarget},
+		}, kept)
+
+		_, err := leftover.Marshal(got)
+		require.NoError(t, err)
+	})
+
+	t.Run("run の tag が形に当たらない multi-Region の鍵は、run の tag の理由で消さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, kept := classify(d, inventory{keys: []replicaKey{{id: mrkKey, run: "", state: "Enabled", multi: true}}}, map[string]string{}, region, now)
+		assert.Equal(t, []held{{Resource: "kms-key", ID: mrkKey, State: "Enabled", Reason: heldRunTag}}, kept)
+	})
+
 	t.Run("消さない alias の理由は、名前の形が先で、参照先が後", func(t *testing.T) {
 		t.Parallel()
 
@@ -229,6 +266,25 @@ func Test_job_leftovers(t *testing.T) {
 		assert.Equal(t, []string{otherKey}, set.Keys)
 		assert.Equal(t, now, set.GeneratedAt)
 		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftover.File)]))
+	})
+
+	t.Run("multi-Region の鍵が在っても、ほかの消してよい余剰を作業ファイルへ書き、その鍵を消さない余剰に数えて NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := stranded(t)
+		r["kms list-keys"] = listKeys(t, ownKey, pastKey, otherKey, residentKey, awsKey, mrkKey)
+		key(t, r, mrkKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(pastRun))
+		r["kms describe-key "+mrkKey] = result{out: toJSON(t, map[string]any{"KeyMetadata": map[string]any{"KeyId": mrkKey, "KeyManager": "CUSTOMER", "KeyState": "Enabled", "MultiRegion": true}})}
+		h := newHarness(t, r)
+
+		var out bytes.Buffer
+		require.ErrorIs(t, h.job(t, opts, &out).leftovers(), errNG)
+		assertPublic(t, out.String())
+
+		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
+		require.NoError(t, err)
+		assert.Equal(t, []string{otherKey}, set.Keys)
+		assert.Equal(t, map[string]int{"kms-key": 1}, set.Undeletable)
 	})
 
 	t.Run("消さない余剰があれば NG にするが、消してよい余剰は作業ファイルへ書く", func(t *testing.T) {

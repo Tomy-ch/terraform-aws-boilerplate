@@ -31,7 +31,7 @@ var errSchedule = xerrors.New("❌ 鍵の削除の予約を判定できません
 const (
 	keyScheduled = iota // 予約した
 	keyPending          // 既に削除待ちなので予約し直さなかった
-	keyRefused          // 予約してよくない鍵なので予約しなかった（NG の行を出した）
+	keyRefused          // 予約してよくない鍵なので予約しなかったか、予約の応答が期待と違った（NG の行を出した）
 )
 
 type keyMeta struct {
@@ -45,7 +45,8 @@ type keyMeta struct {
 // scheduleKeys は、照合の余剰の鍵の削除を、1本ずつ状態を読み直してから pendingWindowDays 日で予約します。guard の結果が
 // 0 で、削除（nuke -mode remove）の結果が在り2でないときだけ aws を起動する —— 削除が消せないものを残した（1）だけなら、
 // 鍵の予約は alias の削除に依らないので続け、削除の出力を読めないか余剰の外を消そうとした（2）なら何も予約しない。
-// 鍵ごとの要求の失敗は、残りの鍵の予約を続けてから errSchedule にする。
+// 鍵ごとの要求の失敗は、残りの鍵の予約を続けてから errSchedule にする。予約した鍵の ✅ の行は、応答が期待どおりの鍵が
+// 1本以上あるときだけ出す。
 func (j *job) scheduleKeys() error {
 	if err := requireResult(j.d.readFile, j.o.work, stepGuard, 0); err != nil {
 		return err
@@ -90,7 +91,9 @@ func (j *job) scheduleKeys() error {
 		}
 	}
 
-	j.r.ok(fmt.Sprintf("鍵の削除を %d 日で予約した", pendingWindowDays), keyFields(keyStatePending, counts[keyScheduled])...)
+	if n := counts[keyScheduled]; n > 0 {
+		j.r.ok(fmt.Sprintf("鍵の削除を %d 日で予約した", pendingWindowDays), keyFields(keyStatePending, n)...)
+	}
 
 	if n := counts[keyPending]; n > 0 {
 		j.r.note("既に削除待ちの鍵は予約し直さない", keyFields(keyStatePending, n)...)
@@ -124,7 +127,7 @@ func (j *job) scheduleKey(g guardRecord, id string) (int, error) {
 	case !slices.Contains(schedulable, m.state):
 		j.r.fail("鍵が予約できる状態でない（予約しない）", keyFields(m.state, 1)...)
 	default:
-		return keyScheduled, j.schedule(id)
+		return j.schedule(id)
 	}
 
 	return keyRefused, nil
@@ -162,9 +165,10 @@ func (j *job) describeKey(id string) (keyMeta, error) {
 }
 
 // schedule は、鍵 id の削除を pendingWindowDays 日で予約し、応答が同じ鍵の、削除待ちの、待機が pendingWindowDays 日の、
-// 予定日がいまから pendingWindowDays 日後の ±scheduleTolerance の内のものであることを確かめます。応答の欄が欠けるか読めなければ
-// errResponse にし、値が期待と違えば NG の行を出す（予約の要求は通っている）。
-func (j *job) schedule(id string) error {
+// 予定日がいまから pendingWindowDays 日後の ±scheduleTolerance の内のものであることを確かめ、keyScheduled を返します。
+// 応答の欄が欠けるか読めなければ errResponse にし、値が期待と違えば NG の行を出して keyRefused を返す（予約の要求は
+// 通っているが、予約したとは数えない）。
+func (j *job) schedule(id string) (int, error) {
 	var body struct {
 		KeyID               string          `json:"KeyId"`
 		KeyState            string          `json:"KeyState"`
@@ -173,26 +177,28 @@ func (j *job) schedule(id string) error {
 	}
 
 	if err := j.awsJSON(&body, "kms", "schedule-key-deletion", "--key-id", id, "--pending-window-in-days", strconv.Itoa(pendingWindowDays)); err != nil {
-		return err
+		return keyRefused, err
 	}
 
 	deletion, err := awstime.Parse(body.DeletionDate)
 	if err != nil || deletion.IsZero() || body.KeyState == "" || body.PendingWindowInDays == nil {
-		return xerrors.Wrap(errResponse, "kms schedule-key-deletion")
+		return keyRefused, xerrors.Wrap(errResponse, "kms schedule-key-deletion")
 	}
 
 	due := j.d.now().Add(pendingWindowDays * 24 * time.Hour)
 
 	switch {
 	case !strings.HasSuffix(body.KeyID, ":key/"+id):
-		return xerrors.Wrap(errResponse, "kms schedule-key-deletion: 別の鍵の応答")
+		return keyRefused, xerrors.Wrap(errResponse, "kms schedule-key-deletion: 別の鍵の応答")
 	case body.KeyState != keyStatePending || *body.PendingWindowInDays != pendingWindowDays:
 		j.r.fail("予約の応答の状態か待機の日数が期待と違う", keyFields(body.KeyState, 1)...)
 	case deletion.Before(due.Add(-scheduleTolerance)) || deletion.After(due.Add(scheduleTolerance)):
 		j.r.fail("予約の応答の予定日が、いまから待機の日数の後の窓の外", keyFields(keyStatePending, 1)...)
+	default:
+		return keyScheduled, nil
 	}
 
-	return nil
+	return keyRefused, nil
 }
 
 // keyFields は、鍵の診断の欄。state が空か、publicdiag の state の語彙に無ければ状態の欄を出さない。

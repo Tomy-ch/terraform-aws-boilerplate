@@ -15,7 +15,7 @@
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test leftovers -decl <宣言> -region <region> -work <作業>
 //	replica-test postcheck -decl <宣言> -region <region> -work <作業>
-//	replica-test leftovers-report -decl <宣言> -region <region> -out <報告の置き場>
+//	replica-test leftovers-report -decl <宣言> -region <region> -out <報告の置き場> -resident <常駐の project>
 //	replica-test verdict -work <作業>
 //
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
@@ -48,8 +48,9 @@
 //
 // leftovers-report は CI の段ではなく、所有者が手元から自分の profile（AWS_PROFILE。空なら aws を起動しない）で起動する
 // 読み取りだけの報告で、leftovers と同じ列挙と分類の、消してよい余剰と消さない余剰の識別子と理由を、-out のディレクトリ
-// （0700）の非公開の報告（0600）へ書く（ADR-0401 決定16 の、残留の資源を特定する手段）。端末には種類ごとの件数と報告の
-// path だけを出し、結果を置かない。
+// （0700）の非公開の報告（0600）へ書く（ADR-0401 決定16 の、残留の資源を特定する手段）。列挙の前に前の報告を消し、
+// 呼び出し元のアカウントの account alias が `<-resident>-sandbox-<アカウントの ID>` の1つだけでなければ列挙しない。報告は
+// 列挙と分類がすべて通ったときだけ書く。端末には種類ごとの件数と報告の path だけを出し、結果を置かない。
 package main
 
 import (
@@ -95,7 +96,7 @@ var modeFlags = map[string][]string{
 	"residue":          {"decl", "region", "run", "work"},
 	"leftovers":        {"decl", "region", "work"},
 	"postcheck":        {"decl", "region", "work"},
-	"leftovers-report": {"decl", "region", "out"},
+	"leftovers-report": {"decl", "region", "out", "resident"},
 	"verdict":          {"work"},
 }
 

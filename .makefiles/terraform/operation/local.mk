@@ -89,7 +89,7 @@ ci-trail:
 # だけを出す。$(1)=env $(2)=use case
 LEFTOVERS_REPORT_DIR = tmp/leftovers-report
 define LEFTOVERS_REPORT
-@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,replica-test) leftovers-report -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -out "$(abspath $(LEFTOVERS_REPORT_DIR)/$(1)-$(2))"
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,replica-test) leftovers-report -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -out "$(abspath $(LEFTOVERS_REPORT_DIR)/$(1)-$(2))" -resident $(TF_LOCAL_PROJECT)
 endef
 
 .PHONY: leftovers-report-sandbox-state-backend ## [所有者] sandbox の state-backend の実環境テストの複製の残留の識別子と理由を、読み取りだけで tmp/leftovers-report/ の非公開の報告へ書く（PROFILE=<sandbox を読める所有者の profile>）

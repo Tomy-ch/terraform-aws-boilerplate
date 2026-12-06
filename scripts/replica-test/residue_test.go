@@ -207,33 +207,35 @@ func Test_describeKey(t *testing.T) {
 		return describeKey(newFakeAWS(t, map[string]result{"kms describe-key " + ownKey: {out: body}}).aws, region, ownKey)
 	}
 
-	t.Run("ID・管理者・状態・削除の予定日を読む", func(t *testing.T) {
+	t.Run("ID・管理者・状態・multi-Region・削除の予定日を読む", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := call(t, `{"KeyMetadata":{"KeyId":"`+ownKey+`","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","DeletionDate":"2027-01-04T09:00:00+09:00"}}`)
+		got, err := call(t, `{"KeyMetadata":{"KeyId":"`+ownKey+`","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","MultiRegion":true,"DeletionDate":"2027-01-04T09:00:00+09:00"}}`)
 		require.NoError(t, err)
-		assert.Equal(t, keyMetadata{id: ownKey, manager: "CUSTOMER", state: "PendingDeletion", deletion: time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)}, keyMetadata{
-			id: got.id, manager: got.manager, state: got.state, deletion: got.deletion.UTC(),
+		assert.Equal(t, keyMetadata{id: ownKey, manager: "CUSTOMER", state: "PendingDeletion", multi: true, deletion: time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)}, keyMetadata{
+			id: got.id, manager: got.manager, state: got.state, multi: got.multi, deletion: got.deletion.UTC(),
 		})
 	})
 
 	t.Run("削除の予定日が無ければ零値", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := call(t, `{"KeyMetadata":{"KeyId":"`+ownKey+`","KeyManager":"CUSTOMER","KeyState":"Enabled"}}`)
+		got, err := call(t, `{"KeyMetadata":{"KeyId":"`+ownKey+`","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`)
 		require.NoError(t, err)
 		assert.True(t, got.deletion.IsZero())
 	})
 
 	for name, body := range map[string]string{
-		"KeyMetadata が無い": `{}`,
-		"KeyId が空":        `{"KeyMetadata":{"KeyManager":"CUSTOMER","KeyState":"Enabled"}}`,
-		"KeyId が要求した鍵と違う": `{"KeyMetadata":{"KeyId":"` + otherKey + `","KeyManager":"CUSTOMER","KeyState":"Enabled"}}`,
-		"KeyManager が空":   `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyState":"Enabled"}}`,
-		"KeyState が空":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER"}}`,
-		"削除の予定日が読めない":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","DeletionDate":"tomorrow"}}`,
-		"削除の予定日が範囲の外":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","DeletionDate":1e30}}`,
-		"空の出力":            ``,
+		"KeyMetadata が無い":     `{}`,
+		"KeyId が空":            `{"KeyMetadata":{"KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
+		"KeyId が要求した鍵と違う":     `{"KeyMetadata":{"KeyId":"` + otherKey + `","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
+		"KeyManager が空":       `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyState":"Enabled","MultiRegion":false}}`,
+		"KeyState が空":         `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","MultiRegion":false}}`,
+		"削除の予定日が読めない":         `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","MultiRegion":false,"DeletionDate":"tomorrow"}}`,
+		"削除の予定日が範囲の外":         `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"PendingDeletion","MultiRegion":false,"DeletionDate":1e30}}`,
+		"空の出力":                ``,
+		"MultiRegion が無い":     `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"Enabled"}}`,
+		"MultiRegion が真偽値でない": `{"KeyMetadata":{"KeyId":"` + ownKey + `","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":"false"}}`,
 	} {
 		t.Run(name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()

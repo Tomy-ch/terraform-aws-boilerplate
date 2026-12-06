@@ -24,6 +24,14 @@ const (
 	globalRegion = "global"
 	// promptDelay は、aws-nuke の --prompt-delay。aws-nuke が受ける下限の秒数。
 	promptDelay = 3
+	// maxWaitRetries と runSleepDelay は、削除の mode の aws-nuke の --max-wait-retries と --run-sleep-delay。libnuke v1.3.0 の
+	// 削除の周（pkg/nuke/nuke.go の run）は、周ごとに runSleepDelay 眠り、消えるのを待つ資源が在り消し始めていない資源が無い
+	// 周を数え、maxWaitRetries を超えた周で "max wait retries of <N> exceeded" の error を返す（aws-nuke は logrus.Fatal で
+	// 終了 1）。既定の 0 は待ちを打ち切らない。待ちの眠りの上限は 36 × 5 秒 = 3 分で、周ごとの列挙を足しても、掃除の job の
+	// timeout（30 分）の内に削除の後の照合と verdict が走る。S3Bucket の Remove の中の空にする処理と、消せない資源の周
+	// （handleFailure が3周で打ち切る）は、この上限の外にある。
+	maxWaitRetries = 36
+	runSleepDelay  = "5s"
 )
 
 // nukeType は、aws-nuke の includes に入れる型と、照合の語彙の対応。dropOnDeny は、拒まれるとその資源が列挙の一覧から
@@ -120,9 +128,9 @@ func configFile(mode string) string { return "nuke-" + mode + ".yaml" }
 
 func logFile(mode string) string { return "nuke-" + mode + ".log" }
 
-// nukeArgs は、aws-nuke を確認なしに、JSON の log で起動する引数。削除の flag（--no-dry-run）は mode が modeRemove の
-// ときだけ組み、ほかの mode は dry-run で起動する。alias の確認を外す flag と、資格情報を profile の外から渡す flag は
-// どの mode でも組まない。
+// nukeArgs は、aws-nuke を確認なしに、JSON の log で起動する引数。削除の flag（--no-dry-run）と、待ちの周の上限
+// （maxWaitRetries・runSleepDelay）は mode が modeRemove のときだけ組み、ほかの mode は dry-run で起動する。alias の確認を
+// 外す flag と、資格情報を profile の外から渡す flag はどの mode でも組まない。
 func nukeArgs(config, profile, region, mode string) []string {
 	args := []string{
 		"run", "--config", config, "--no-prompt", "--prompt-delay", strconv.Itoa(promptDelay),
@@ -130,7 +138,7 @@ func nukeArgs(config, profile, region, mode string) []string {
 	}
 
 	if mode == modeRemove {
-		args = append(args, "--no-dry-run")
+		args = append(args, "--max-wait-retries", strconv.Itoa(maxWaitRetries), "--run-sleep-delay", runSleepDelay, "--no-dry-run")
 	}
 
 	return args

@@ -30,7 +30,7 @@ const (
 	resultsDir = "results"
 )
 
-// Undeletable の key は、照合の資源の語彙（publicdiag の resource の欄）に閉じる。
+// resourceTypes は、Set.Undeletable の key が取れる値 —— 照合の資源の語彙（publicdiag の resource の欄）。
 var resourceTypes = []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}
 
 var (

@@ -30,6 +30,8 @@ const (
 	msgComplete     = "Nuke complete: "
 	msgFailedMarker = "There are resources in failed state, but none are ready for deletion, anymore."
 	msgFatalFailed  = "failed"
+	// msgMaxWait は、削除の周が --max-wait-retries を超えたときの fatal の文（libnuke の pkg/nuke/nuke.go の handleWaiting）。
+	msgMaxWait = "max wait retries of %d exceeded"
 )
 
 // removeStates は、削除の段の資源の行の状態と、その行の msg（libnuke の pkg/queue/item.go の Print）。ここに無い状態
@@ -120,7 +122,7 @@ type nukeOutput struct {
 
 	removing  bool                         // 削除の mode の出力として読む
 	states    map[string]map[string]string // 型ごとの、削除の段の識別子ごとの最後の状態
-	requested int                          // Removal requested の行の数
+	requests  []nukeLine                   // Removal requested の行
 	completes []nukeLine                   // Nuke complete の行
 	markers   int                          // msgFailedMarker の行の数
 	tail      int                          // msgFailedMarker の行の後の、失敗した資源の行の数
@@ -171,7 +173,7 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 	case l.Type != "" || l.State != "":
 		return o.readItem(l, region)
 	case o.removing && l.Level == "info" && strings.HasPrefix(l.Msg, msgRequested) && l.Waiting != nil && l.Failed != nil && l.Skipped != nil && l.Finished != nil:
-		o.requested++
+		o.requests = append(o.requests, l)
 	case o.removing && l.Level == "info" && strings.HasPrefix(l.Msg, msgComplete) && l.Failed != nil && l.Skipped != nil && l.Finished != nil:
 		o.completes = append(o.completes, l)
 	case o.removing && l.Level == "error" && l.Msg == msgFailedMarker:
@@ -194,6 +196,8 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 		o.findings = append(o.findings, finding{"列挙に失敗した型がある", append([]publicdiag.Field{{Name: "resource", Value: resource}}, errorFields(l.Error)...)})
 	case o.removing && l.Level == "fatal" && l.Msg == msgFatalFailed:
 		o.fatal++
+	case o.removing && l.Level == "fatal" && l.Msg == fmt.Sprintf(msgMaxWait, maxWaitRetries):
+		o.findings = append(o.findings, finding{text: fmt.Sprintf("aws-nuke が、消えるのを待つ周の上限（%d 周）を超えて止まった", maxWaitRetries)})
 	case l.Level == "fatal":
 		for _, f := range msgFatal {
 			if strings.HasPrefix(l.Msg, f.prefix) {

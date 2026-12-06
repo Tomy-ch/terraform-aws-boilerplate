@@ -26,6 +26,7 @@ type replicaKey struct {
 	id       string
 	run      string
 	state    string
+	multi    bool
 	deletion time.Time
 }
 
@@ -140,7 +141,7 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 			run = ""
 		}
 
-		keys = append(keys, replicaKey{id: meta.id, run: run, state: meta.state, deletion: meta.deletion})
+		keys = append(keys, replicaKey{id: meta.id, run: run, state: meta.state, multi: meta.multi, deletion: meta.deletion})
 	}
 
 	return keys, nil
@@ -150,10 +151,11 @@ type keyMetadata struct {
 	id       string
 	manager  string
 	state    string
+	multi    bool
 	deletion time.Time
 }
 
-// describeKey は、鍵の ID・管理者・状態・削除の予定日を読みます（予定日の形は awstime.Parse）。
+// describeKey は、鍵の ID・管理者・状態・multi-Region・削除の予定日を読みます（予定日の形は awstime.Parse）。
 func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
@@ -165,11 +167,12 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 			KeyID        string          `json:"KeyId"`
 			KeyManager   string          `json:"KeyManager"`
 			KeyState     string          `json:"KeyState"`
+			MultiRegion  *bool           `json:"MultiRegion"`
 			DeletionDate json.RawMessage `json:"DeletionDate"`
 		} `json:"KeyMetadata"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil || body.KeyMetadata == nil || body.KeyMetadata.KeyID == "" ||
-		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id {
+		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id || body.KeyMetadata.MultiRegion == nil {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key")
 	}
 
@@ -180,7 +183,7 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key: DeletionDate")
 	}
 
-	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, deletion: deletion}, nil
+	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, multi: *m.MultiRegion, deletion: deletion}, nil
 }
 
 func keyTags(aws awsFunc, region, id string) (map[string]string, error) {

@@ -152,6 +152,65 @@ func Test_job_scheduleKeys(t *testing.T) {
 		assert.Contains(t, out, errSchedule.Error())
 	})
 
+	t.Run("予約の要求の失敗では残りの鍵の予約を続け、2", func(t *testing.T) {
+		t.Parallel()
+
+		r := scheduleResponses(keyID, otherKeyID)
+		fields, _ := publicdiag.CLI("\nAn error occurred (AccessDeniedException) when calling the ScheduleKeyDeletion operation: x\n")
+		r["kms schedule-key-deletion "+keyID] = result{err: &awsError{call: "kms schedule-key-deletion", fields: fields}}
+
+		code, out, fa, work := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.Equal(t, 2, code, out)
+		assert.Equal(t, "2", readResult(t, work, "schedule-keys"))
+		assert.Contains(t, strings.Join(fa.calls, "\n"), "schedule-key-deletion --key-id "+otherKeyID)
+		assert.Contains(t, out, "❌ 鍵の読み取りか予約の要求が失敗した\n診断: kind=cli; operation=ScheduleKeyDeletion; code=AccessDeniedException\n")
+		assert.Contains(t, out, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1\n")
+	})
+
+	for name, bad := range map[string]result{
+		"予定日が窓の外":    scheduleOut(keyID, "PendingDeletion", pendingWindowDays, now.Add(7*24*time.Hour)),
+		"状態が削除待ちでない": scheduleOut(keyID, "Enabled", pendingWindowDays, due()),
+	} {
+		t.Run("予約の応答の"+name+"鍵は、予約したと数えず1", func(t *testing.T) {
+			t.Parallel()
+
+			r := scheduleResponses(keyID, otherKeyID)
+			r["kms schedule-key-deletion "+keyID] = bad
+
+			code, out, _, work := scheduleCase(t, twoKeys(), "0", r, nil)
+			assert.Equal(t, 1, code, out)
+			assert.Equal(t, "1", readResult(t, work, "schedule-keys"))
+			assert.Contains(t, out, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1\n")
+		})
+	}
+
+	t.Run("どの鍵も予約できなければ、予約した鍵の ✅ の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		r := scheduleResponses(otherKeyID)
+		r["kms describe-key "+keyID] = describeKeyOut(keyID, sandbox, "CUSTOMER", "Enabled", true, time.Time{})
+		r["kms schedule-key-deletion "+otherKeyID] = scheduleOut(otherKeyID, "PendingDeletion", pendingWindowDays, now.Add(7*24*time.Hour))
+
+		code, out, _, _ := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.Equal(t, 1, code, out)
+		assert.NotContains(t, out, "✅ 鍵の削除を")
+	})
+
+	t.Run("どの鍵も既に削除待ちなら、予約した鍵の ✅ の行を出さず、⚠️ で数えて0", func(t *testing.T) {
+		t.Parallel()
+
+		r := map[string]result{}
+		for _, id := range []string{keyID, otherKeyID} {
+			r["kms describe-key "+id] = describeKeyOut(id, sandbox, "CUSTOMER", "PendingDeletion", false, due())
+		}
+
+		code, out, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.Equal(t, 0, code, out)
+		assert.Len(t, fa.calls, 2)
+		assert.NotContains(t, out, "✅ 鍵の削除を")
+		assert.Contains(t, out, "⚠️ 既に削除待ちの鍵は予約し直さない\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
+	})
+
 	t.Run("読めない応答の鍵があれば2", func(t *testing.T) {
 		t.Parallel()
 
@@ -246,12 +305,15 @@ func Test_job_scheduleKey(t *testing.T) {
 	})
 
 	for name, r := range map[string]result{
-		"別のアカウントの鍵":       describeKeyOut(keyID, management, "CUSTOMER", "Enabled", false, time.Time{}),
-		"AWS 管理の鍵":        describeKeyOut(keyID, sandbox, "AWS", "Enabled", false, time.Time{}),
-		"multi-Region の鍵": describeKeyOut(keyID, sandbox, "CUSTOMER", "Enabled", true, time.Time{}),
-		"取り込み待ちの鍵":        describeKeyOut(keyID, sandbox, "CUSTOMER", "PendingImport", false, time.Time{}),
-		"複製の削除待ちの鍵":       describeKeyOut(keyID, sandbox, "CUSTOMER", "PendingReplicaDeletion", false, time.Time{}),
-		"知らない状態の鍵":        describeKeyOut(keyID, sandbox, "CUSTOMER", "Exploded", false, time.Time{}),
+		"別のアカウントの鍵":             describeKeyOut(keyID, management, "CUSTOMER", "Enabled", false, time.Time{}),
+		"AWS 管理の鍵":              describeKeyOut(keyID, sandbox, "AWS", "Enabled", false, time.Time{}),
+		"multi-Region の鍵":       describeKeyOut(keyID, sandbox, "CUSTOMER", "Enabled", true, time.Time{}),
+		"取り込み待ちの鍵":              describeKeyOut(keyID, sandbox, "CUSTOMER", "PendingImport", false, time.Time{}),
+		"複製の削除待ちの鍵":             describeKeyOut(keyID, sandbox, "CUSTOMER", "PendingReplicaDeletion", false, time.Time{}),
+		"知らない状態の鍵":              describeKeyOut(keyID, sandbox, "CUSTOMER", "Exploded", false, time.Time{}),
+		"削除待ちの別のアカウントの鍵":        describeKeyOut(keyID, management, "CUSTOMER", "PendingDeletion", false, due()),
+		"削除待ちの AWS 管理の鍵":        describeKeyOut(keyID, sandbox, "AWS", "PendingDeletion", false, due()),
+		"削除待ちの multi-Region の鍵": describeKeyOut(keyID, sandbox, "CUSTOMER", "PendingDeletion", true, due()),
 	} {
 		t.Run(name+"は予約せず NG", func(t *testing.T) {
 			t.Parallel()
@@ -294,6 +356,8 @@ func Test_job_describeKey(t *testing.T) {
 
 	for name, body := range map[string]string{
 		"KeyMetadata が無い": `{}`,
+		"KeyId が空":        `{"KeyMetadata":{"KeyId":"","AWSAccountId":"` + sandbox + `","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
+		"KeyManager が空":   `{"KeyMetadata":{"KeyId":"` + keyID + `","AWSAccountId":"` + sandbox + `","KeyManager":"","KeyState":"Enabled","MultiRegion":false}}`,
 		"別の鍵の応答":          `{"KeyMetadata":{"KeyId":"` + otherKeyID + `","AWSAccountId":"` + sandbox + `","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
 		"MultiRegion が無い": `{"KeyMetadata":{"KeyId":"` + keyID + `","AWSAccountId":"` + sandbox + `","KeyManager":"CUSTOMER","KeyState":"Enabled"}}`,
 		"アカウントの形でない":      `{"KeyMetadata":{"KeyId":"` + keyID + `","AWSAccountId":"x","KeyManager":"CUSTOMER","KeyState":"Enabled","MultiRegion":false}}`,
@@ -326,18 +390,39 @@ func Test_job_schedule(t *testing.T) {
 		t.Helper()
 
 		j, buf, _ := scheduleJob(t, map[string]result{"kms schedule-key-deletion " + keyID: r})
-		err := j.schedule(keyID)
+		got, err := j.schedule(keyID)
 		assertPublic(t, buf.String())
+
+		if err == nil {
+			want := keyScheduled
+			if j.r.ng {
+				want = keyRefused
+			}
+
+			assert.Equal(t, want, got, "NG の行を出した応答だけを keyRefused にする")
+		}
 
 		return j.r.ng, buf.String(), err
 	}
 
-	t.Run("応答が削除待ちで30日・予定日が窓の内なら NG を出さない", func(t *testing.T) {
+	t.Run("応答が削除待ちで30日・予定日が窓の内なら NG を出さず keyScheduled", func(t *testing.T) {
 		t.Parallel()
 
-		ng, _, err := schedule(t, scheduleOut(keyID, "PendingDeletion", 30, due()))
+		j, _, _ := scheduleJob(t, map[string]result{"kms schedule-key-deletion " + keyID: scheduleOut(keyID, "PendingDeletion", 30, due())})
+		got, err := j.schedule(keyID)
 		require.NoError(t, err)
-		assert.False(t, ng)
+		assert.Equal(t, keyScheduled, got)
+		assert.False(t, j.r.ng)
+	})
+
+	t.Run("応答の予定日が窓の外なら NG を出し keyRefused", func(t *testing.T) {
+		t.Parallel()
+
+		j, _, _ := scheduleJob(t, map[string]result{"kms schedule-key-deletion " + keyID: scheduleOut(keyID, "PendingDeletion", 30, now.Add(7*24*time.Hour))})
+		got, err := j.schedule(keyID)
+		require.NoError(t, err)
+		assert.Equal(t, keyRefused, got)
+		assert.True(t, j.r.ng)
 	})
 
 	for name, c := range map[string]struct {

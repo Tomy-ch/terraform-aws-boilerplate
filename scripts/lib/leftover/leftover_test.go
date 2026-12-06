@@ -169,6 +169,8 @@ func TestRead(t *testing.T) {
 	t.Run("時刻の窓の両側: ちょうど TTL 前は読み、1秒古ければ ErrStale", func(t *testing.T) {
 		t.Parallel()
 
+		require.Equal(t, time.Hour, TTL, "TTL は掃除の job の中の前の目的が書いたものだけを通す1時間")
+
 		_, _, err := read(files(t, "0\n"), generatedAt.Add(TTL))
 		require.NoError(t, err)
 		_, _, err = read(files(t, "0\n"), generatedAt.Add(TTL+time.Second))

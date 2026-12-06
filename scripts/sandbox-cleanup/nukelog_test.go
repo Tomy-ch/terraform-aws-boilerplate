@@ -62,7 +62,7 @@ func Test_parseNukeOutput(t *testing.T) {
 		assert.Equal(t, map[string]map[string]string{
 			"S3Bucket": {bucket: "finished", bucket2: "finished"}, "IAMRole": {role: "finished"}, "KMSAlias": {aliasName: "finished"},
 		}, out.states)
-		assert.Equal(t, 3, out.requested)
+		assert.Len(t, out.requests, 3)
 		assert.Len(t, out.completes, 1)
 		assert.Zero(t, out.markers)
 		assert.Empty(t, out.ends)
@@ -237,7 +237,7 @@ func Test_nukeOutput_read(t *testing.T) {
 			var l nukeLine
 			require.NoError(t, jsonUnmarshal(line, &l))
 			assert.True(t, out.read(l, region))
-			assert.Equal(t, 1, out.requested+len(out.completes)+out.markers+out.fatal)
+			assert.Equal(t, 1, len(out.requests)+len(out.completes)+out.markers+out.fatal)
 		})
 	}
 
@@ -273,6 +273,32 @@ func Test_nukeOutput_read(t *testing.T) {
 			assert.False(t, out.read(l, region))
 		})
 	}
+
+	t.Run("削除の mode では、待ちの周の上限を超えた fatal を判定できないことにし、上限の違う文と dry-run では読めない", func(t *testing.T) {
+		t.Parallel()
+
+		parse := func(line string, removing bool) (nukeOutput, bool) {
+			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: removing, states: map[string]map[string]string{}}
+
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(line, &l))
+
+			return out, out.read(l, region)
+		}
+
+		out, ok := parse(logLine("fatal", "max wait retries of 36 exceeded", nil), true)
+		assert.True(t, ok)
+		require.Len(t, out.findings, 1)
+		assert.Equal(t, "aws-nuke が、消えるのを待つ周の上限（36 周）を超えて止まった", out.findings[0].text)
+
+		for _, line := range []string{logLine("fatal", "max wait retries of 35 exceeded", nil), logLine("fatal", "max wait retries of 0 exceeded", nil), logLine("error", "max wait retries of 36 exceeded", nil)} {
+			_, ok := parse(line, true)
+			assert.False(t, ok, line)
+		}
+
+		_, ok = parse(logLine("fatal", "max wait retries of 36 exceeded", nil), false)
+		assert.False(t, ok)
+	})
 
 	t.Run("失敗の行の前置きの後は readTail で読む（型を持たない error の行を理由にする）", func(t *testing.T) {
 		t.Parallel()

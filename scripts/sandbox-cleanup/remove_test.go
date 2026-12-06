@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -124,6 +125,135 @@ func Test_nukeOutput_end(t *testing.T) {
 			assert.Equal(t, endUnknown, end(text))
 		})
 	}
+
+	lastDone := requestedLine(0, 0, 4)
+
+	t.Run("すべて消えた形の最後の Removal requested は、待つ資源0・失敗0・Nuke complete と同じ数", func(t *testing.T) {
+		t.Parallel()
+
+		require.Contains(t, removedRun(), lastDone)
+		assert.Equal(t, endDone, end(removedRun()))
+	})
+
+	for name, line := range map[string]string{
+		"待つ資源が1":    requestedLine(1, 0, 4),
+		"failed が1": requestedLine(0, 1, 4),
+		"finished が Nuke complete より1少ない": requestedLine(0, 0, 3),
+		"finished が Nuke complete より1多い":  requestedLine(0, 0, 5),
+		"skipped が残した数と違う":                info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": residentCount() + 1, "finished": 4}),
+	} {
+		t.Run("すべて消えた形でも、最後の Removal requested の"+name+"なら endUnknown", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, endUnknown, end(strings.Replace(removedRun(), lastDone, line, 1)))
+		})
+	}
+
+	none := removeRun(residentScan(), nil, nil)
+
+	for name, text := range map[string]string{
+		"Removal requested が在る":     none + requestedLine(0, 0, 0) + "\n",
+		"Nuke complete が在る":         none + completeLine(0, residentCount(), 0) + "\n",
+		"失敗の印と fatal が在る":           none + logLine("error", msgFailedMarker, nil) + "\n" + logLine("fatal", "failed", nil) + "\n",
+		"No resource to delete が2行": none + info(msgNone, nil) + "\n",
+		"終わりが dry-run の行だけ":         strings.Replace(none, info(msgNone, nil), info(msgDryRun, nil), 1),
+		"消すとした行が在る":                 removeRun(append(residentScan(), removals()...), nil, []string{info(msgNone, nil)}),
+	} {
+		t.Run("列挙に消すものが無かった形でも、"+name+"なら endUnknown", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, endUnknown, end(text))
+		})
+	}
+
+	marker := logLine("error", msgFailedMarker, nil)
+	tailRow := stateItem("IAMRole", globalRegion, role, "failed")
+	reason := logLine("error", "x", nil)
+	fatal := logLine("fatal", "failed", nil)
+
+	for name, text := range map[string]string{
+		"理由の行が失敗の数より多い":  strings.Replace(failedRun("x"), reason, reason+"\n"+logLine("error", "y", nil), 1),
+		"末尾の失敗した資源の行が無い": strings.Replace(failedRun("x"), marker+"\n"+tailRow+"\n", marker+"\n", 1),
+		"末尾の失敗した資源の行が多い": strings.Replace(failedRun("x"), marker+"\n"+tailRow, marker+"\n"+tailRow+"\n"+tailRow, 1),
+		"失敗の印が2行":        strings.Replace(failedRun("x"), marker, marker+"\n"+marker, 1),
+		"fatal が2行":      failedRun("x") + fatal + "\n",
+		"ほかの資源が待ちのまま": strings.Replace(strings.Replace(failedRun("x"), stateItem("KMSAlias", region, aliasName, "finished"), stateItem("KMSAlias", region, aliasName, "waiting"), 1),
+			requestedLine(0, 1, 3), requestedLine(1, 1, 2), 1),
+		"最後の Removal requested に待つ資源が残る":       strings.Replace(failedRun("x"), requestedLine(0, 1, 3), requestedLine(1, 1, 3), 1),
+		"最後の Removal requested の failed が違う":   strings.Replace(failedRun("x"), requestedLine(0, 1, 3), requestedLine(0, 2, 3), 1),
+		"最後の Removal requested の finished が違う": strings.Replace(failedRun("x"), requestedLine(0, 1, 3), requestedLine(0, 1, 2), 1),
+	} {
+		t.Run("消せないものが残った形でも、"+name+"なら endUnknown", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, endUnknown, end(text))
+		})
+	}
+
+	for reasons, want := range map[[2]int]int{{1, 1}: endFailed, {1, 0}: endUnknown, {1, 2}: endUnknown, {0, 0}: endUnknown, {2, 2}: endUnknown} {
+		t.Run(fmt.Sprintf("2つが消せず、理由の行が %d と %d なら %d", reasons[0], reasons[1], want), func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, end(failedTwo(reasons[0], reasons[1])))
+		})
+	}
+}
+
+// failedTwo は、role と alias が消せず Bucket は消えた、削除の mode の出力の全体。失敗した資源の行の後に、それぞれ
+// roleReasons・aliasReasons 行の理由を置く。
+func failedTwo(roleReasons, aliasReasons int) string {
+	phase := []string{
+		stateItem("S3Bucket", region, bucket, "pending"), stateItem("S3Bucket", region, bucket2, "pending"),
+		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "failed"),
+		requestedLine(2, 2, 0),
+		stateItem("S3Bucket", region, bucket, "finished"), stateItem("S3Bucket", region, bucket2, "finished"),
+		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "failed"),
+		requestedLine(0, 2, 2),
+	}
+	end := []string{logLine("error", msgFailedMarker, nil), stateItem("IAMRole", globalRegion, role, "failed")}
+
+	for range roleReasons {
+		end = append(end, logLine("error", "x", nil))
+	}
+
+	end = append(end, stateItem("KMSAlias", region, aliasName, "failed"))
+
+	for range aliasReasons {
+		end = append(end, logLine("error", "y", nil))
+	}
+
+	end = append(end, logLine("fatal", "failed", nil))
+
+	return removeRun(append(residentScan(), removals()...), phase, end)
+}
+
+func Test_nukeOutput_lastRound(t *testing.T) {
+	t.Parallel()
+
+	round := func(line string) bool {
+		return parseRemove(removeRun(append(residentScan(), removals()...), []string{requestedLine(4, 0, 0), line}, nil)).lastRound(1, 3)
+	}
+
+	t.Run("最後の行だけを、待つ資源0・失敗・消えた・残した数と照らす", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, round(requestedLine(0, 1, 3)))
+	})
+
+	for name, line := range map[string]string{
+		"待つ資源が1":    requestedLine(1, 1, 3),
+		"失敗が1少ない":   requestedLine(0, 0, 3),
+		"失敗が1多い":    requestedLine(0, 2, 3),
+		"消えた数が1少ない": requestedLine(0, 1, 2),
+		"消えた数が1多い":  requestedLine(0, 1, 4),
+		"残した数が1多い":  info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 1, "skipped": residentCount() + 1, "finished": 3}),
+	} {
+		t.Run(name+"なら false", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, round(line))
+		})
+	}
 }
 
 func Test_job_judgeRemoval(t *testing.T) {
@@ -213,6 +343,8 @@ func Test_job_judgeRemoval(t *testing.T) {
 		"すべて消えたが終了 2":               {removedRun(), 2, validSet},
 		"消せないものが残ったが終了 0":           {failedRun("x"), 0, validSet},
 		"列挙に消すものが無かったが終了 1":         {removeRun(residentScan(), nil, nil), 1, noBuckets},
+		"列挙に消すものが無かったが終了 2":         {removeRun(residentScan(), nil, nil), 2, noBuckets},
+		"消せないものが残ったが終了 2":           {failedRun("x"), 2, validSet},
 		"終わりの形が読めない":                {strings.Replace(removedRun(), completeLine(0, residentCount(), 4)+"\n", "", 1), 0, validSet},
 		"読めない行が在る":                  {removedRun() + "x\n", 0, validSet},
 		"失敗の形の後に Nuke complete も在る": {failedRun("x") + completeLine(0, residentCount(), 4) + "\n", 1, validSet},

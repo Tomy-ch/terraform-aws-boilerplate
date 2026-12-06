@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,6 +111,82 @@ func Test_job_postcheck(t *testing.T) {
 		assert.Contains(t, out.String(), "削除の後の列挙を 6 回読んだ")
 		assert.Contains(t, out.String(), "❌ 削除の後も、消してよい余剰が残っている\n診断: kind=residue; resource=s3-bucket; count=1\n")
 		assertPublic(t, out.String())
+	})
+
+	t.Run("照合の鍵がまだ削除待ちでなければ読み直し、2回目で削除待ちなら通る", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, cleaned(t))
+		withPre(t, h, preSet())
+		h.aws.queue["kms describe-key "+otherKey] = []result{{out: toJSON(t, map[string]any{"KeyMetadata": map[string]any{
+			"KeyId": otherKey, "KeyManager": "CUSTOMER", "KeyState": "Enabled", "MultiRegion": false,
+		}})}}
+
+		var slept []time.Duration
+		h.d.sleep = func(d time.Duration) { slept = append(slept, d) }
+
+		var out bytes.Buffer
+		j := h.job(t, opts, &out)
+		require.NoError(t, j.postcheck())
+		assert.False(t, j.r.ng, out.String())
+		assert.Equal(t, []time.Duration{postcheckInterval}, slept)
+		assert.Contains(t, out.String(), "削除の後の列挙を 2 回読んだ")
+	})
+
+	t.Run("上限ちょうど（6回目）に消えれば、5回眠って通る", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, cleaned(t))
+		withPre(t, h, preSet())
+
+		stale := names(t, "Buckets", "Name", "tabp-sandbox-tfstate-111111111111-ap-northeast-1-an", pastRun+"-sandbox-tfstate-111111111111-ap-northeast-1-an")
+		h.aws.queue["s3api list-buckets"] = []result{stale, stale, stale, stale, stale}
+
+		var slept []time.Duration
+		h.d.sleep = func(d time.Duration) { slept = append(slept, d) }
+
+		var out bytes.Buffer
+		j := h.job(t, opts, &out)
+		require.NoError(t, j.postcheck())
+		assert.False(t, j.r.ng, out.String())
+		assert.Len(t, slept, postcheckAttempts-1)
+		assert.Contains(t, out.String(), "削除の後の列挙を 6 回読んだ")
+	})
+
+	t.Run("読み直しの上限まで残れば、execute は1で results/postcheck に1を置き、最後の回の行だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		r := cleaned(t)
+		r["s3api list-buckets"] = names(t, "Buckets", "Name", "tabp-sandbox-tfstate-111111111111-ap-northeast-1-an", pastRun+"-sandbox-tfstate-111111111111-ap-northeast-1-an")
+		h := newHarness(t, r)
+		withPre(t, h, preSet())
+
+		slept := 0
+		h.d.sleep = func(time.Duration) { slept++ }
+
+		var out bytes.Buffer
+		assert.Equal(t, 1, execute(postcheckArgs(), &out, h.d), out.String())
+		assert.Equal(t, "1\n", string(h.fs.files[filepath.Join(work, resultsDir, leftover.PostcheckStep)]))
+		assert.Equal(t, postcheckAttempts-1, slept)
+		assert.Equal(t, 1, strings.Count(out.String(), "削除の後の列挙を"))
+		assert.Equal(t, 1, strings.Count(out.String(), "❌ 削除の後も、消してよい余剰が残っている\n診断: kind=residue; resource=s3-bucket; count=1\n"))
+		assert.Equal(t, 1, strings.Count(out.String(), "✅ 削除の後に、消してよい余剰が残っていない\n診断: kind=residue; resource=iam-role; count=0\n"))
+	})
+
+	t.Run("照合の鍵の予定日が窓の外なら、読み直さずに NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := cleaned(t)
+		key(t, r, otherKey, "CUSTOMER", "PendingDeletion", now.Add(7*24*time.Hour), replicaTags(pastRun))
+		h := newHarness(t, r)
+		withPre(t, h, preSet())
+
+		var out bytes.Buffer
+		j := h.job(t, opts, &out)
+		require.NoError(t, j.postcheck())
+		assert.True(t, j.r.ng)
+		assert.Contains(t, out.String(), "削除の後の列挙を 1 回読んだ")
+		assert.Contains(t, out.String(), "❌ 照合が余剰とした鍵の削除の予定日が、宣言の日数の窓の外")
 	})
 
 	t.Run("消さない余剰だけなら読み直さずに NG", func(t *testing.T) {

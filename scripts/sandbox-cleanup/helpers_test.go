@@ -428,10 +428,27 @@ func removalPhase(states ...string) []string {
 			lines = append(lines, stateItem(t[0], t[1], t[2], state))
 		}
 
-		lines = append(lines, info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": residentCount(), "finished": 0}))
+		lines = append(lines, requestedLine(roundCounts(state, len(targets))))
 	}
 
 	return lines
+}
+
+// roundCounts は、n 個の資源がどれも state の周の、Removal requested の waiting・failed・finished。
+func roundCounts(state string, n int) (int, int, int) {
+	switch state {
+	case "failed":
+		return 0, n, 0
+	case "finished":
+		return 0, 0, n
+	default:
+		return n, 0, 0
+	}
+}
+
+// requestedLine は、残した資源が residentCount の、削除の1周の Removal requested の行。
+func requestedLine(waiting, failed, finished int) string {
+	return info("Removal requested: x\n\n", map[string]any{"waiting": waiting, "failed": failed, "skipped": residentCount(), "finished": finished})
 }
 
 // removeRun は、scan の資源の行と、削除の段の行と、終わりの行を持つ、aws-nuke の削除の mode の出力の全体。消すとした行が
@@ -480,10 +497,10 @@ func failedRun(reason string) string {
 	phase := []string{
 		stateItem("S3Bucket", region, bucket, "pending"), stateItem("S3Bucket", region, bucket2, "pending"),
 		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "pending"),
-		info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 1, "skipped": residentCount(), "finished": 0}),
+		requestedLine(3, 1, 0),
 		stateItem("S3Bucket", region, bucket, "finished"), stateItem("S3Bucket", region, bucket2, "finished"),
 		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "finished"),
-		info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 1, "skipped": residentCount(), "finished": 3}),
+		requestedLine(0, 1, 3),
 	}
 	end := []string{
 		logLine("error", msgFailedMarker, nil),

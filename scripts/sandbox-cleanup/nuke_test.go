@@ -107,10 +107,11 @@ func Test_nukeArgs(t *testing.T) {
 		}, nukeArgs("/w/c.yaml", profile, region, modeDryRun))
 	})
 
-	t.Run("削除の mode だけが削除の flag を末尾に足す", func(t *testing.T) {
+	t.Run("削除の mode だけが、待ちの周の上限（36 周・5 秒）と削除の flag を末尾に足す", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, append(nukeArgs("/w/c.yaml", profile, region, modeDryRun), "--no-dry-run"), nukeArgs("/w/c.yaml", profile, region, modeRemove))
+		assert.Equal(t, append(nukeArgs("/w/c.yaml", profile, region, modeDryRun), "--max-wait-retries", "36", "--run-sleep-delay", "5s", "--no-dry-run"),
+			nukeArgs("/w/c.yaml", profile, region, modeRemove))
 	})
 
 	for _, mode := range []string{modeDryRun, "", "delete"} {
@@ -118,7 +119,7 @@ func Test_nukeArgs(t *testing.T) {
 			t.Parallel()
 
 			args := strings.Join(nukeArgs("/w/c.yaml", profile, region, mode), " ")
-			for _, f := range []string{"--no-dry-run", "--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control"} {
+			for _, f := range []string{"--no-dry-run", "--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control", "--max-wait-retries", "--run-sleep-delay"} {
 				assert.NotContains(t, args, f)
 			}
 		})
@@ -128,7 +129,7 @@ func Test_nukeArgs(t *testing.T) {
 		t.Parallel()
 
 		args := strings.Join(nukeArgs("/w/c.yaml", profile, region, modeRemove), " ")
-		for _, f := range []string{"--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control", "--max-wait-retries"} {
+		for _, f := range []string{"--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control"} {
 			assert.NotContains(t, args, f)
 		}
 	})
@@ -568,15 +569,82 @@ func Test_job_nuke(t *testing.T) {
 		scan := append(residentScan(), removals()[1:]...)
 		phase := []string{
 			stateItem("S3Bucket", region, bucket2, "pending"), stateItem("IAMRole", globalRegion, role, "pending"), stateItem("KMSAlias", region, aliasName, "pending"),
-			info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 0, "skipped": residentCount(), "finished": 0}),
+			requestedLine(3, 0, 0),
 			stateItem("S3Bucket", region, bucket2, "finished"), stateItem("IAMRole", globalRegion, role, "finished"), stateItem("KMSAlias", region, aliasName, "finished"),
-			info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": residentCount(), "finished": 3}),
+			requestedLine(0, 0, 3),
 		}
 
 		code, out, _, _ := removeCase(t, validSet(), nukeResult{stdout: []byte(removeRun(scan, phase, []string{completeLine(0, residentCount(), 3)}))}, nil)
 		assert.Equal(t, 0, code, out)
 		assert.Contains(t, out, "⚠️ s3-bucket: 余剰のうち、削除の起動の列挙で消すとされなかったもの（dry-run の後に消えた）\n診断: kind=residue; resource=s3-bucket; count=1\n")
 	})
+
+	t.Run("削除の mode は、aws-nuke を起動できなければ2", func(t *testing.T) {
+		t.Parallel()
+
+		code, out, _, work := removeCase(t, validSet(), nukeResult{}, func(t *testing.T, d *deps, _ string) {
+			t.Helper()
+			d.nuke = func(string, ...string) (nukeResult, error) { return nukeResult{}, errNuke }
+		})
+		assert.Equal(t, 2, code, out)
+		assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+		assert.Contains(t, out, errNuke.Error())
+	})
+
+	t.Run("削除の mode は、出力を置けなければ、起動した後でも2", func(t *testing.T) {
+		t.Parallel()
+
+		code, out, fn, work := removeCase(t, validSet(), nukeResult{stdout: []byte(removedRun())}, func(t *testing.T, d *deps, _ string) {
+			t.Helper()
+			d.writeFile = failingWrite(logFile(modeRemove))
+		})
+		assert.Equal(t, 2, code, out)
+		assert.Len(t, fn.calls, 1)
+		assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+	})
+
+	t.Run("削除の mode は、余剰が0件でも、先に前提を確かめる（dry-run の結果が無ければ2）", func(t *testing.T) {
+		t.Parallel()
+
+		s := emptySet()
+		s.Keys = []string{keyID}
+
+		code, out, fn, work := removeCase(t, s, nukeResult{}, func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, resultsDir, stepDryRun)))
+		})
+		assert.Equal(t, 2, code, out)
+		assert.Empty(t, fn.calls)
+		assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+		assert.NotContains(t, out, "aws-nuke を起動しない")
+	})
+
+	scanLine := info("Scan complete: x", map[string]any{"total": residentCount() + 4, "nukeable": 4, "filtered": residentCount()})
+	removeDegenerate := map[string]struct {
+		res  nukeResult
+		line string
+	}{
+		"待ちの周の上限を超えて止まった": {nukeResult{stdout: []byte(removeRun(append(residentScan(), removals()...), removalPhase("pending", "waiting"),
+			[]string{logLine("fatal", "max wait retries of 36 exceeded", nil)})), code: 1}, "❌ aws-nuke が、消えるのを待つ周の上限（36 周）を超えて止まった\n"},
+		"IAMRole の行が0件": {nukeResult{stdout: []byte(withoutType(removedRun(), "IAMRole"))}, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=iam-role\n"},
+		"Scan complete の件数が合わない": {nukeResult{stdout: []byte(strings.Replace(removedRun(), scanLine,
+			info("Scan complete: x", map[string]any{"total": residentCount() + 5, "nukeable": 4, "filtered": residentCount()}), 1))}, "❌ Scan complete の件数が、読んだ資源の行の数と合わない\n"},
+		"列挙に失敗した型がある": {nukeResult{stdout: []byte(strings.Replace(removedRun(), scanLine,
+			logLine("error", "listing failed: x", map[string]any{"resource_type": "IAMRole", "error": "Throttling: Rate exceeded"})+"\n"+scanLine, 1))}, "❌ 列挙に失敗した型がある\n"},
+	}
+
+	for name, c := range removeDegenerate {
+		t.Run("削除の mode は、"+name+"なら2で、その行を出す", func(t *testing.T) {
+			t.Parallel()
+
+			require.NotEqual(t, removedRun(), string(c.res.stdout))
+
+			code, out, _, work := removeCase(t, validSet(), c.res, nil)
+			assert.Equal(t, 2, code, out)
+			assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+			assert.Contains(t, out, c.line)
+		})
+	}
 
 	removeUndecided := map[string]nukeResult{
 		"余剰の外の識別子を消すとした": {stdout: []byte(removeRun(
@@ -886,4 +954,16 @@ func Test_job_writePrivate(t *testing.T) {
 		d.writeFile = failingWrite("x")
 		require.ErrorIs(t, (&job{d: d}).writePrivate(filepath.Join(work, "x"), nil), errPrecondition)
 	})
+}
+
+func withoutType(text, typ string) string {
+	var kept []string
+
+	for _, l := range strings.Split(text, "\n") {
+		if !strings.Contains(l, `"type":"`+typ+`"`) {
+			kept = append(kept, l)
+		}
+	}
+
+	return strings.Join(kept, "\n")
 }

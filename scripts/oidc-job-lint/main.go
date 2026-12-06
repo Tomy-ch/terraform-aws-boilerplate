@@ -1223,8 +1223,8 @@ func runBody(step workflow.Step, id string, finding func(int, string, ...any) li
 	return findings, body
 }
 
-// canonicalColumn は、行で読む検査が決まった桁で読む mapping のキーの桁（1 始まり）です。workflow の直下、job の
-// 直下、step の直下、step の env: と with: の直下。
+// 行で読む検査が決まった桁で読む mapping のキーの桁（1 始まり）。順に workflow の直下、job の直下、step の直下、
+// step の env: と with: の直下。
 const (
 	topColumn     = 1
 	jobKeyColumn  = 5

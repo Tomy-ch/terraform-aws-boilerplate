@@ -8,19 +8,32 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func reportArgs(out string) []string {
-	return []string{"leftovers-report", "-decl", "decl.json", "-region", region, "-out", out}
+	return []string{"leftovers-report", "-decl", "decl.json", "-region", region, "-out", out, "-resident", residentName}
 }
 
-// reportHarness は、ファイルの操作を実物の一時ディレクトリで行う harness。
+// sandboxCallerResponses は、呼び出し元が sandbox（account alias が `tabp-sandbox-111111111111`）である応答。
+func sandboxCallerResponses(r map[string]result) map[string]result {
+	r["sts get-caller-identity"] = result{out: `{"Account":"111111111111","Arn":"arn:aws:sts::111111111111:assumed-role/owner/x","UserId":"AROA:x"}`}
+	r["iam list-account-aliases"] = result{out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`}
+
+	return r
+}
+
+// reportHarness は、ファイルの操作を実物の一時ディレクトリで行い、呼び出し元が sandbox である harness。
 func reportHarness(t *testing.T, responses map[string]result) (*harness, string) {
 	t.Helper()
 
-	h := newHarness(t, responses)
+	if responses == nil {
+		responses = map[string]result{}
+	}
+
+	h := newHarness(t, sandboxCallerResponses(responses))
 	h.d.readFile = func(path string) ([]byte, error) {
 		if path == "decl.json" {
 			return []byte(declJSON), nil
@@ -154,13 +167,140 @@ func Test_job_leftoversReport(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	})
 
-	t.Run("入口は -out を要り、-work を受けない", func(t *testing.T) {
+	t.Run("入口は -out と -resident を要り、-work を受けない", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := parseArgs([]string{"leftovers-report", "-decl", "decl.json", "-region", region, "-work", work}, func(string) string { return "" })
+		_, err := parseArgs([]string{"leftovers-report", "-decl", "decl.json", "-region", region, "-work", work, "-resident", residentName}, func(string) string { return "" })
 		require.ErrorIs(t, err, errUsage)
 		_, err = parseArgs(reportArgs("relative/dir"), func(string) string { return "" })
 		require.ErrorIs(t, err, errUsage)
+		_, err = parseArgs([]string{"leftovers-report", "-decl", "decl.json", "-region", region, "-out", "/abs"}, func(string) string { return "" })
+		require.ErrorIs(t, err, errUsage)
+	})
+
+	invalidate := map[string]func(r map[string]result, h *harness){
+		"列挙が失敗した": func(r map[string]result, _ *harness) { r["kms list-keys"] = result{err: errAWS} },
+		"呼び出し元が sandbox でない": func(r map[string]result, _ *harness) {
+			r["iam list-account-aliases"] = result{out: `{"AccountAliases":["tabp-prd-111111111111"]}`}
+		},
+		"報告を書けない": func(_ map[string]result, h *harness) {
+			h.d.writeFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
+		},
+	}
+
+	for name, setup := range invalidate {
+		t.Run(name+"起動は2で、前の報告を残さない", func(t *testing.T) {
+			t.Parallel()
+
+			r := sandboxCallerResponses(stranded(t))
+			h, dir := reportHarness(t, r)
+			setup(r, h)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, reportFile), []byte("old"), 0o600))
+
+			var out bytes.Buffer
+			assert.Equal(t, 2, execute(reportArgs(dir), &out, h.d), out.String())
+			assert.NoFileExists(t, filepath.Join(dir, reportFile))
+			assertPublic(t, out.String())
+		})
+	}
+
+	t.Run("前の報告を消せなければ2で、aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では書き込みを外したディレクトリのファイルも消せるため検証できない")
+
+		h, dir := reportHarness(t, stranded(t))
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, reportFile), []byte("old"), 0o600))
+		require.NoError(t, os.Chmod(dir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+		var out bytes.Buffer
+		assert.Equal(t, 2, execute(reportArgs(dir), &out, h.d))
+		assert.Empty(t, h.aws.calls)
+		assert.Contains(t, out.String(), "前の報告を消せません")
+	})
+
+	t.Run("報告の path が symlink なら、link を新しい報告に置き換え、link の先を書き換えない", func(t *testing.T) {
+		t.Parallel()
+
+		h, dir := reportHarness(t, destroyed(t))
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+
+		target := filepath.Join(t.TempDir(), "target")
+		require.NoError(t, os.WriteFile(target, []byte("keep"), 0o600))
+		require.NoError(t, os.Symlink(target, filepath.Join(dir, reportFile)))
+
+		var out bytes.Buffer
+		require.Equal(t, 0, execute(reportArgs(dir), &out, h.d), out.String())
+
+		info, err := os.Lstat(filepath.Join(dir, reportFile))
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+
+		raw, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, "keep", string(raw))
+	})
+}
+
+func Test_job_sandboxCaller(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, caller, aliases result) (*fakeAWS, error) {
+		t.Helper()
+
+		h := newHarness(t, map[string]result{"sts get-caller-identity": caller, "iam list-account-aliases": aliases})
+
+		return h.aws, (&job{o: options{resident: residentName}, d: h.d}).sandboxCaller()
+	}
+
+	identity := result{out: `{"Account":"111111111111"}`}
+
+	t.Run("alias が <-resident>-sandbox-<呼び出し元のアカウント> の1つだけなら通る", func(t *testing.T) {
+		t.Parallel()
+
+		fa, err := check(t, identity, result{out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sts get-caller-identity --output json", "iam list-account-aliases --output json"}, fa.calls)
+	})
+
+	for name, aliases := range map[string]string{
+		"alias が無い":           `{"AccountAliases":[]}`,
+		"alias が2つ":           `{"AccountAliases":["tabp-sandbox-111111111111","x"]}`,
+		"別のアカウントの ID の alias": `{"AccountAliases":["tabp-sandbox-222222222222"]}`,
+		"別の env の alias":      `{"AccountAliases":["tabp-prd-111111111111"]}`,
+		"別の project の alias":  `{"AccountAliases":["other-sandbox-111111111111"]}`,
+		"接尾辞の付いた alias":       `{"AccountAliases":["tabp-sandbox-111111111111-x"]}`,
+	} {
+		t.Run(name+"なら errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := check(t, identity, result{out: aliases})
+			require.ErrorIs(t, err, errPrecondition)
+		})
+	}
+
+	for name, c := range map[string][2]result{
+		"Account が無い":         {{out: `{}`}, {out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`}},
+		"Account が12桁でない":     {{out: `{"Account":"11111111111"}`}, {out: `{"AccountAliases":["tabp-sandbox-11111111111"]}`}},
+		"AccountAliases が無い":  {identity, {out: `{}`}},
+		"alias の応答が JSON でない": {identity, {out: `x`}},
+	} {
+		t.Run(name+"なら errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := check(t, c[0], c[1])
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
+
+	t.Run("要求の失敗を返し、alias を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		fa, err := check(t, result{err: errAWS}, result{})
+		require.ErrorIs(t, err, errAWS)
+		assert.Len(t, fa.calls, 1)
 	})
 }
 
