@@ -62,7 +62,7 @@ describe_only(s) if {
 
 # アカウントへ管理を委任せず、管理と読み取りを同じアカウントの role に名指す Key Policy（organization-baseline/ADR-0102 決定3）。
 # 宣言した Key Policy でだけ、名指しの管理の文を委任の代わりに読む。管理の文は、Effect Allow、Principal は wildcard の無い
-# role か path の無い IAM user だけ、Action は暗号操作と wildcard を含まない名前だけ、Condition と Not* 無しの形に限る。
+# role（宣言した Sid の文では path の無い IAM user も）だけ、Action は暗号操作と wildcard を含まない名前だけ、Condition と Not* 無しの形に限る。
 named_administrators := object.get(object.get(data.policy_plan, "kms_key_policy", {}), "named_administrators", [])
 
 named_policy(address) if {
@@ -81,7 +81,7 @@ named_admin(s, body) if {
 	count(aws_principals(s)) > 0
 	every a in aws_principals(s) {
 		is_string(a)
-		regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:(role/[^*?]+|user/[A-Za-z0-9+=,.@_-]+)$`, a)
+		named_principal(a, s)
 	}
 	count(lib.as_array(object.get(s, "Action", []))) > 0
 	every a in lib.as_array(s.Action) {
@@ -91,6 +91,17 @@ named_admin(s, body) if {
 		not a in lib.crypto_actions
 		not regex.match(`[*?]`, a)
 	}
+}
+
+named_user_sids := object.get(object.get(data.policy_plan, "kms_key_policy", {}), "named_user_statement_sids", [])
+
+named_principal(a, _) if regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[^*?]+$`, a)
+
+# path の無い IAM user は、宣言した Sid の文でだけ受ける（organization-baseline/ADR-0102 決定3 の段4 の実行者）。
+named_principal(a, s) if {
+	is_array(named_user_sids)
+	object.get(s, "Sid", null) in named_user_sids
+	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}:user/[A-Za-z0-9+=,.@_-]+$`, a)
 }
 
 named_principals(body) := {a | some s in allows(body); named_admin(s, body); some a in aws_principals(s)}

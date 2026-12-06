@@ -754,7 +754,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				sim(allowed, ai, rr, "iam:CreateRole", "iam:PutRolePolicy"),
 				sim(implicitDeny, ai, rr, "iam:DeleteRole"),
 				simCtx(allowed, ai, rk, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:PutKeyPolicy"),
-				simCtx(allowed, ai, rk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:EnableKeyRotation"),
+				simCtx(allowed, ai, rk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:EnableKeyRotation", "kms:CreateAlias"),
 				sim(implicitDeny, ai, rk, "kms:ScheduleKeyDeletion"),
 				sim(allowed, ai, ra, "kms:CreateAlias"),
 			}, stackInstanceRows(n, otherRegion(n))...),

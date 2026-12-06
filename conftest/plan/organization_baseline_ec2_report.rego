@@ -230,7 +230,6 @@ good_key_policy if {
 	count(admins) == 1
 	count(readers) == 1
 	count((admins | readers) & {break_glass_arn, role_arn}) == 0
-	count(admins & readers) == 0
 	every a in admins {
 		role_named(a, "apply_identity_role_suffix")
 	}
@@ -245,4 +244,30 @@ deny contains msg if {
 	after("key_policy")
 	not good_key_policy
 	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文（と、宣言の Sid の段4 の実行者の文1つまで）だけではないか、管理と読み取りの role の名前が宣言の接尾辞で終わりません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
+}
+
+# report の書き込みの暗号化を aws:kms と report の鍵に限る2つの Deny（決定1）。header の無い書き込みを通すため IfExists で
+# 書く。鍵の ARN と Bucket の ARN は plan の値で比べる。
+encryption_denies := {
+	"s3:x-amz-server-side-encryption": "aws:kms",
+	"s3:x-amz-server-side-encryption-aws-kms-key-id": after("key").arn,
+}
+
+encryption_deny(key, value) if {
+	some s in lib.statements(body("bucket_policy", "policy"))
+	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource", "Condition"}
+	s.Effect == "Deny"
+	s.Principal == "*"
+	lib.lower_all(s.Action) == ["s3:putobject"]
+	lib.as_array(s.Resource) == [sprintf("%s/*", [after("bucket").arn])]
+	s.Condition == {"StringNotEqualsIfExists": {key: value}}
+}
+
+deny contains msg if {
+	after("bucket_policy")
+	is_string(after("key").arn)
+	is_string(after("bucket").arn)
+	some key, value in encryption_denies
+	not encryption_deny(key, value)
+	msg := sprintf("[PLAN-EC2R-05] %s: %s が、Bucket の object への s3:PutObject を、%s が %s でなければ（header が在るときだけ）拒む条件の1つの Deny を持ちません", [path_of("bucket_policy"), decl.bucket_policy, key, value])
 }
