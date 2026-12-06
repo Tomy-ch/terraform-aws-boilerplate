@@ -13,6 +13,7 @@
 //	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
 //	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
+//	replica-test leftovers -decl <宣言> -region <region> -work <作業>
 //	replica-test verdict -work <作業>
 //
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
@@ -30,6 +31,10 @@
 // terraform と aws を起動できないか要求が失敗した、読めない応答と宣言）。project と verdict のほかの入口は、-work を
 // 読めたら終了コードを作業ディレクトリの results/<段>（destroy は destroy-<-expect>）へ書く。verdict はすべての段の
 // 結果を読み、結果の無い段と、段の名前でない結果が置き場に在ることを2と読み、最も悪い値で終える。
+//
+// leftovers は検証の段ではなく、掃除の job（ADR-0602 決定13 の掃除の role）が最初に呼ぶ照合である。run を問わず宣言の
+// 接頭辞と tag の複製を、所有の根拠を確かめた消してよい余剰と、消さない余剰に分け、前者を作業ディレクトリの
+// leftovers.json（非公開）へ書く。aws は読み取りだけを起動する。結果は results へ書かず、終了コードで返す。
 package main
 
 import (
@@ -55,7 +60,7 @@ var (
 	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|verdict ...（入口ごとの flag は package の概要）")
+	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|leftovers|verdict ...（入口ごとの flag は package の概要）")
 	errAWS          = xerrors.New("❌ aws の呼び出しが失敗しました")
 	errNG           = xerrors.New("❌ 期待と合わない結果があります")
 	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
@@ -73,6 +78,7 @@ var modeFlags = map[string][]string{
 	"destroy":        {"decl", "region", "run", "work", "fixture", "role-arn", "expect"},
 	"empty-versions": {"decl", "region", "run", "work"},
 	"residue":        {"decl", "region", "run", "work"},
+	"leftovers":      {"decl", "region", "work"},
 	"verdict":        {"work"},
 }
 
@@ -289,6 +295,12 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		fmt.Fprintln(out, name)
 
 		return o, nil
+	}
+
+	if o.mode == "leftovers" {
+		j := &job{o: o, decl: decl, d: d, r: &report{out: out}}
+
+		return o, j.leftovers()
 	}
 
 	if !decl.runPattern().MatchString(o.run) {
