@@ -112,6 +112,8 @@ func s3args(op, bucket, region string, extra ...string) []string {
 
 // e2e は、backend-write が書いた state と lock file の暗号化と、複製の state Bucket の Bucket Policy の拒否（席の外の
 // key と TLS でない要求が resource-based policy の明示の Deny で拒まれること。どちらも対照を置く）と、5MiB の part の multipart を確かめます。
+// TLS でない要求は KMS を伴わない list-objects-v2 で送る。SSE-KMS の object の put と get は、S3 が Bucket Policy を
+// 評価する前に InvalidArgument で拒むので、Deny を観測できない。
 func (j *job) e2e() error {
 	rec, err := j.requireRecord()
 	if err != nil {
@@ -145,11 +147,11 @@ func (j *job) e2e() error {
 			return err
 		},
 		func() error {
-			return expectDenied(j.r, aws, "TLS でない（http の endpoint の）put-object の要求", resourceDeny,
-				s3args("put-object", b, region, "--key", workloadStateKey, "--body", probe, "--endpoint-url", "http://s3."+region+".amazonaws.com")...)
+			return expectDenied(j.r, aws, "TLS でない（http の endpoint の）list-objects-v2 の要求", resourceDeny,
+				s3args("list-objects-v2", b, region, "--max-keys", "1", "--endpoint-url", "http://s3."+region+".amazonaws.com")...)
 		},
 		func() error {
-			_, _, err := expectAllowed(j.r, aws, "https の put-object の要求", s3args("put-object", b, region, "--key", workloadStateKey, "--body", probe)...)
+			_, _, err := expectAllowed(j.r, aws, "https の list-objects-v2 の要求", s3args("list-objects-v2", b, region, "--max-keys", "1")...)
 
 			return err
 		},

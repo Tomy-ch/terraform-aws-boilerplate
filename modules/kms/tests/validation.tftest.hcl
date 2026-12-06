@@ -1546,3 +1546,245 @@ run "users_rejects_topics_on_replication_role" {
 
   expect_failures = [var.users]
 }
+
+run "users_accepts_permission_sets_only" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+}
+
+run "users_rejects_permission_set_name_with_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-*", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_name_too_long" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "a234567890123456789012345678901234", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_permission_set_name_at_limit" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "a2345678901234567890123456789012", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+}
+
+run "users_rejects_permission_set_region_not_a_region" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-*", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_without_prefixes" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = [] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_prefix_with_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/p*/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_duplicate_prefixes" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = [
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/",
+        "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/",
+      ] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_permission_sets" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [
+        { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] },
+        { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] },
+      ]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "permission_set_rejects_other_account_bucket" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-210987654321-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "permission_set_rejects_other_partition_bucket" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws-cn:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "users_rejects_permission_set_prefix_without_trailing_slash" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_prefix_bucket_only" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_name_with_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-pla?", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_prefix_with_policy_variable" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/$${aws:username}/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_name_empty" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_name_33_characters" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "a23456789012345678901234567890123", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_region_with_slash" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1/x", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_permission_set_region_uppercase" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "AP-NORTHEAST-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "permission_set_rejects_other_region_bucket" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-us-east-1-an/"] }]
+    }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}

@@ -59,7 +59,7 @@ endef
 define CI_PERMISSIONS
 
 -@$(call BUILD_SCRIPT_HOST,bootstrap-check)
--@$(call TF_LOCAL,ci-permissions -state "$(call CI_STATE,$(1),$(2))" -work tmp/ci-permissions)
+-@$(call TF_LOCAL,ci-permissions -state "$(call CI_STATE,$(1),$(2))" -work tmp/ci-permissions -decl $(POLICY_PLAN_DECL))
 endef
 
 # $(1)=env $(2)=root。立ち上げを閉じる順序の段（tf-local の ci-bootstrap-close。ADR-0604 決定6）。木の

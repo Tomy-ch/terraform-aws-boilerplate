@@ -45,7 +45,7 @@ func Test_execute(t *testing.T) {
 		var out bytes.Buffer
 
 		assert.Equal(t, 0, execute(residueArgs(), &out, h.d))
-		assert.Contains(t, out.String(), "✅ この run の鍵は")
+		assert.Contains(t, out.String(), "✅ この run の記録した鍵は、どれも削除待ちで")
 		assertPublic(t, out.String())
 	})
 
@@ -585,9 +585,10 @@ func Test_run(t *testing.T) {
 		r := destroyed(t)
 		rec := testRecord()
 		r["s3api list-buckets"] = names(t, "Buckets", "Name", rec.buckets()...)
-		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.StateKeyAlias)
+		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.aliases()...)
 		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.EmptyRoleNames...)
 		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
+		key(t, r, outputKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
 		h := newHarness(t, r).withRecord(t, rec)
 
 		var out bytes.Buffer

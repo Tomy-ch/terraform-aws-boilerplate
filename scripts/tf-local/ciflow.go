@@ -853,15 +853,16 @@ func permissionsRequired(mode, env, root string) bool {
 // ciPermissionsStep は ci-permissions です。前の段が終わっていなければ何もしません。bootstrap-check の判定の失敗
 // （終了コード 1）は判定、ほかは評価できなかったとして段の失敗に残します。
 func ciPermissionsStep(args []string, d deps, stdout io.Writer) (string, error) {
-	var work string
+	var work, decl string
 	statePath, err := ciStepArgs("ci-permissions", args, d, func(fs *flag.FlagSet) {
 		fs.StringVar(&work, "work", "", "")
+		fs.StringVar(&decl, "decl", "", "")
 	})
 	if err != nil {
 		return "", err
 	}
-	if work == "" {
-		return "", xerrors.Wrap(errUsage, "ci-permissions は -work が要ります")
+	if work == "" || decl == "" {
+		return "", xerrors.Wrap(errUsage, "ci-permissions は -work と -decl が要ります")
 	}
 	s, err := loadCIState(statePath)
 	if err != nil {
@@ -873,7 +874,7 @@ func ciPermissionsStep(args []string, d deps, stdout io.Writer) (string, error) 
 	if s.Stage != "" || !slices.Contains(s.Done, stagePolicy) {
 		return "前の段が終わっていないので権限を評価しません", nil
 	}
-	if err := ciRunPermissions(s, d, stdout, work); err != nil {
+	if err := ciRunPermissions(s, d, stdout, work, decl); err != nil {
 		s.fail(stagePermissions)
 		s.Established = isVerdict(err)
 		if serr := s.save(statePath); serr != nil {
@@ -887,10 +888,11 @@ func ciPermissionsStep(args []string, d deps, stdout io.Writer) (string, error) 
 	return "✅ CI の role の権限が表と一致しました", s.save(statePath)
 }
 
-// ciRunPermissions は、plan の JSON を作業ディレクトリへ写し、bootstrap-check を project と region の operand で
+// ciRunPermissions は、plan の JSON と Policy Test の宣言（出力の鍵の作成の宣言を bootstrap-check が読む）を作業ディレクトリへ
+// 写し、bootstrap-check を project と region の operand で
 // 1回だけ起動します。bootstrap-check の出力（区分ごとの件数と NG の行だけ）は、12桁の数字を伏せてから stdout と stderr へ
 // 出します（bootstrap-check も伏せる。二重の守り）。起動できない・シグナルで終わったときは評価できなかったとします。
-func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent string) error {
+func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent, decl string) error {
 	if !tokenPattern.MatchString(s.Project) {
 		return xerrors.Wrapf(errToken, "project %q", s.Project)
 	}
@@ -902,8 +904,10 @@ func ciRunPermissions(s ciState, d deps, stdout io.Writer, parent string) error 
 		return err
 	}
 	defer cleanup()
-	if err := copyFile(s.JSON, filepath.Join(work, "plan.json")); err != nil {
-		return xerrors.Wrap(errCIPermissionsRun, err.Error())
+	for _, c := range [][2]string{{s.JSON, "plan.json"}, {decl, "decl.json"}} {
+		if err := copyFile(c[0], filepath.Join(work, c[1])); err != nil {
+			return xerrors.Wrap(errCIPermissionsRun, err.Error())
+		}
 	}
 	var out, errOut bytes.Buffer
 	cmd := d.tool(context.Background(), work, localEnv(d.environ, s.Profile), stepCIPermissions, s.Project, s.Region)

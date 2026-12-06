@@ -34,6 +34,7 @@ module "state_backend" {
   project                                 = var.project
   env                                     = "sandbox"
   state_noncurrent_version_retention_days = 90
+  output_reader_permission_set_name       = "tabp-terraform-plan"
   ci_role_arns = {
     plan            = aws_iam_role.empty["plan"].arn
     apply           = var.integration_role_arn

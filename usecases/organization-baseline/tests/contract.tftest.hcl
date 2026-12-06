@@ -49,6 +49,7 @@ variables {
   plan_output_bucket_arn          = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
   apply_output_bucket_arn         = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
   state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  output_key_arn                  = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
   identity_center_manage_role_arn = "arn:aws:iam::444444444444:role/tabp-admin-ci-apply-identity"
 }
 
@@ -170,13 +171,15 @@ run "identity_center_outputs" {
     condition = (
       module.access[0].organization_admin_deny_resources.DenyBootstrapBucketChange == flatten([for b in [var.state_bucket_arn, var.plan_output_bucket_arn, var.apply_output_bucket_arn] : [b, "${b}/*"]])
       && module.access[0].organization_admin_deny_resources.DenyStateKeyChange == var.state_key_arn
+      && module.access[0].organization_admin_deny_resources.DenyOutputKeyChange == var.output_key_arn
+      && var.output_key_arn != var.state_key_arn
       && module.access[0].organization_admin_deny_resources.DenyCiIdentityChange == [
         "arn:aws:iam::444444444444:role/tabp-admin-ci-*",
         "arn:aws:iam::444444444444:policy/tabp-admin-ci-*",
         "arn:aws:iam::444444444444:oidc-provider/token.actions.githubusercontent.com",
       ]
     )
-    error_message = "organization_admin の Deny が、渡した3つの Bucket・state の鍵と、組織の管理アカウントの CI の role を名指していません。"
+    error_message = "organization_admin の Deny が、渡した3つの Bucket・state の鍵・出力の鍵と、組織の管理アカウントの CI の role を名指していません。"
   }
 }
 
