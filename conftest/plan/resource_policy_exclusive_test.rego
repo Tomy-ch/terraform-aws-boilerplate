@@ -40,9 +40,9 @@ targets := [
 
 declared := [
 	rc("aws_s3_bucket_policy", state_bucket_policy, {"bucket": "state-id"}),
-	rc("aws_s3_bucket_policy", output_bucket_policy, {"bucket": "plan-id", "policy": json.marshal({"Statement": statements(5)})}),
+	rc("aws_s3_bucket_policy", output_bucket_policy, {"bucket": "plan-id", "policy": json.marshal({"Statement": statements(8)})}),
 	rc("aws_kms_key_policy", key_policy, {"key_id": "key-id"}),
-	rc("aws_s3_bucket_policy", apply_bucket_policy, {"bucket": "apply-id", "policy": json.marshal({"Statement": statements(3)})}),
+	rc("aws_s3_bucket_policy", apply_bucket_policy, {"bucket": "apply-id", "policy": json.marshal({"Statement": statements(6)})}),
 	rc("aws_kms_key_policy", output_key_policy, {"key_id": "output-key-id"}),
 ]
 
@@ -223,12 +223,12 @@ with_documents(plan_n, apply_n) := array.concat(targets, [
 statement_messages(plan_n, apply_n) := {m | some m in gate.deny with input as fixture.plan(with_documents(plan_n, apply_n)); startswith(m, "[PLAN-RPE-03]")}
 
 test_pass_output_bucket_policy_statement_counts if {
-	count(statement_messages(5, 3)) == 0
+	count(statement_messages(8, 6)) == 0
 }
 
 test_violation_output_bucket_policy_statement_counts if {
-	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 4 件で、宣言（policy_plan.deployment_identity.apply_identity_role.output_bucket_policy_statements）の 5 件と一致しません", [output_bucket_policy]), statement_messages(4, 3))
-	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 4 件で、宣言（policy_plan.state_backend.apply_output_bucket_policy_statements）の 3 件と一致しません", [apply_bucket_policy]), statement_messages(5, 4))
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 7 件で、宣言（policy_plan.deployment_identity.apply_identity_role.output_bucket_policy_statements）の 8 件と一致しません", [output_bucket_policy]), statement_messages(7, 6))
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 7 件で、宣言（policy_plan.state_backend.apply_output_bucket_policy_statements）の 6 件と一致しません", [apply_bucket_policy]), statement_messages(8, 7))
 }
 
 # CI の plan で Bucket と同時に作るときは、文書が plan で決まらなくても落とさない。
@@ -404,12 +404,12 @@ member_statement_messages(plan_n, apply_n) := {m |
 }
 
 test_pass_member_statement_counts if {
-	count(member_statement_messages(5, 3)) == 0
+	count(member_statement_messages(8, 6)) == 0
 }
 
 test_violation_member_statement_counts if {
-	fixture.has(sprintf("[PLAN-RPE-03] input/admin-identity.json: %s の文が 4 件で、宣言（policy_plan.deployment_identity.apply_identity_role.output_bucket_policy_statements）の 5 件と一致しません", [security(output_bucket_policy)]), member_statement_messages(4, 3))
-	fixture.has(sprintf("[PLAN-RPE-03] input/admin-identity.json: %s の文が 4 件で、宣言（policy_plan.state_backend.apply_output_bucket_policy_statements）の 3 件と一致しません", [security(apply_bucket_policy)]), member_statement_messages(5, 4))
+	fixture.has(sprintf("[PLAN-RPE-03] input/admin-identity.json: %s の文が 7 件で、宣言（policy_plan.deployment_identity.apply_identity_role.output_bucket_policy_statements）の 8 件と一致しません", [security(output_bucket_policy)]), member_statement_messages(7, 6))
+	fixture.has(sprintf("[PLAN-RPE-03] input/admin-identity.json: %s の文が 7 件で、宣言（policy_plan.state_backend.apply_output_bucket_policy_statements）の 6 件と一致しません", [security(apply_bucket_policy)]), member_statement_messages(8, 7))
 }
 
 test_violation_member_counted_policy_not_read_as_document if {
@@ -567,5 +567,14 @@ test_violation_workload_roots_malformed if {
 		decl := object.union(object.remove(data.policy_plan, ["workload_roots"]), {"workload_roots": d})
 		msgs := gate.deny with input as [wfile("log-archive-workload.json", workload_created)] with data.policy_plan as decl
 		fixture.has("[PLAN-RPE-00] data.policy_plan.workload_roots", msgs)
+	}
+}
+
+# 出力の鍵とその Key Policy の宣言の片方が欠ければ、その組を見ずに通さず 00 で落とす。
+test_violation_output_key_declaration_half_missing if {
+	every name in ["output_key", "output_key_policy"] {
+		d := json.patch(data.policy_plan, [{"op": "remove", "path": sprintf("/state_backend/%s", [name])}])
+		msgs := gate.deny with input as fixture.plan(array.concat(targets, declared)) with data.policy_plan as d
+		fixture.has(sprintf("[PLAN-RPE-00] 宣言の policy_plan.state_backend.%s が", [name]), msgs)
 	}
 }

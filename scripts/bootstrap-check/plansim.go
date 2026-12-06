@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -171,8 +172,8 @@ func (c planChange) stringsOf(key string) ([]string, bool) {
 
 // outputKeyCreating は、Policy Test の宣言（conftest/plan/decl.json）の state_backend.output_key_creating を読み、宣言が
 // あって plan が state_backend.output_key を作る（change.actions が create だけ）こと。宣言の形と読み方は
-// plan.state_backend_write_deny と同じで、宣言が残ったまま鍵を作らない plan はその 11 が落とす。宣言を読めないか、
-// 宣言の形が違えば errPlanPermDecl。
+// plan.state_backend_write_deny と同じである。期限（expires）は形だけを見る。期限を過ぎた宣言はその 11 が落とし、権限の段は
+// Policy の段が通った plan でだけ走る（tf-local の ci-permissions）。宣言を読めないか、宣言の形が違えば errPlanPermDecl。
 func outputKeyCreating(decl []byte, changes []planChange) (bool, error) {
 	top, ok := decodeObject(decl)
 	if !ok {
@@ -191,9 +192,11 @@ func outputKeyCreating(decl []byte, changes []planChange) (bool, error) {
 
 	m, _ := raw.(map[string]any)
 	reason, _ := m["reason"].(string)
+	expires, _ := m["expires"].(string)
+	_, dateErr := time.Parse(time.DateOnly, expires)
 
-	if len(m) != 1 || strings.TrimSpace(reason) == "" {
-		return false, xerrors.Wrap(errPlanPermDecl, "output_key_creating が、空でない reason の文字列だけを持つ object ではない")
+	if len(m) != 2 || strings.TrimSpace(reason) == "" || dateErr != nil {
+		return false, xerrors.Wrap(errPlanPermDecl, "output_key_creating が、空でない reason の文字列と、expires（YYYY-MM-DD）だけを持つ object ではない")
 	}
 
 	key, _ := sb["output_key"].(string)

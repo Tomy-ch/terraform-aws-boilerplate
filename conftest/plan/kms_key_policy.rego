@@ -134,9 +134,12 @@ rewritten(d) if "create" in d.change.actions
 
 rewritten(d) if not d.change.before.policy == d.change.after.policy
 
+# state の鍵と出力の鍵の Key Policy が、どちらも CI の role を ARN で名指す。
+role_naming_key_policies := declared_key_policies | declared_output_key_policies
+
 deny contains msg if {
 	some r in key_policies
-	r.document.address in declared_key_policies
+	r.document.address in role_naming_key_policies
 	not rewritten(r.document)
 	some rc in created_roles
 	suffix := role_suffix(rc)
@@ -148,7 +151,7 @@ deny contains msg if {
 
 deny contains msg if {
 	some r in key_policies
-	r.document.address in declared_key_policies
+	r.document.address in role_naming_key_policies
 	not rewritten(r.document)
 	some rc in created_roles
 	not role_suffix(rc)

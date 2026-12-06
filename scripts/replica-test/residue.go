@@ -269,8 +269,10 @@ func checkPresent(r *report, d declaration, inv inventory, run string) {
 }
 
 // checkResidue は、destroy の後に、宣言の接頭辞の Bucket・alias・role が残っていないこと、この run の鍵（checkOwnKey）、
-// 過去の run の鍵が run ごとに削除待ちの1本以下で、予定日を過ぎていないことを確かめます。
-func checkResidue(r *report, d declaration, inv inventory, run, keyID string, now time.Time) {
+// 過去の run の鍵が run ごとに削除待ちの宣言の本数以下で、予定日を過ぎていないことを確かめます。過去の run の記録は
+// 読めない（作業ディレクトリは run ごとに作り直す）ので、run ごとの上限は記録の本数ではなく宣言の本数にする。
+// keyIDs は記録した鍵で、記録が無ければ空。
+func checkResidue(r *report, d declaration, inv inventory, run string, keyIDs []string, now time.Time) {
 	named := map[string][]string{"s3-bucket": inv.buckets, "kms-alias": inv.aliases, "iam-role": inv.roles}
 	for _, t := range resourceTypes {
 		if len(named[t]) > 0 {
@@ -300,7 +302,7 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 			surplus[k.state]++
 		default:
 			pending[k.run]++
-			if pending[k.run] > 1 {
+			if pending[k.run] > d.Present["kms-key"] {
 				surplus[k.state]++
 			}
 
@@ -310,10 +312,10 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 		}
 	}
 
-	checkOwnKey(r, d, own, keyID, now)
+	checkOwnKey(r, d, own, keyIDs, now)
 
 	for _, state := range slices.Sorted(maps.Keys(surplus)) {
-		r.fail("余剰: 過去の run の鍵が、削除待ちの1本を超えるか、削除待ちでない", residueFields("kms-key", state, surplus[state])...)
+		r.fail("余剰: 過去の run の鍵が、削除待ちの宣言の本数を超えるか、削除待ちでない", residueFields("kms-key", state, surplus[state])...)
 	}
 
 	for _, state := range slices.Sorted(maps.Keys(unparsed)) {
@@ -325,36 +327,35 @@ func checkResidue(r *report, d declaration, inv inventory, run, keyID string, no
 	}
 
 	if len(surplus) == 0 && expired == 0 && len(unparsed) == 0 {
-		r.ok("過去の run の鍵は、run ごとに削除待ちの1本以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, len(pending))...)
+		r.ok("過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, len(pending))...)
 	}
 }
 
-// checkOwnKey は、この run の鍵が keyID の1本だけで、宣言の状態にあり、削除の予定日が now から宣言の日数の後の窓の
-// 内側にあることを確かめます。keyID が空（記録が無い）なら、run の tag の鍵が無いことを受け、1本ならそれを確かめる。
-func checkOwnKey(r *report, d declaration, own []replicaKey, keyID string, now time.Time) {
-	if keyID == "" {
-		switch len(own) {
-		case 0:
+// checkOwnKey は、この run の鍵が keyIDs の鍵だけで、どれも宣言の状態にあり、削除の予定日が now から宣言の日数の後の
+// 窓の内側にあることを確かめます。keyIDs が空（記録が無い）なら、run の tag の鍵が宣言の本数以下であることを受け、
+// 見えた鍵をそれぞれ確かめる（apply が鍵の一部を作る前に止まりうる）。
+func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, now time.Time) {
+	if len(keyIDs) == 0 {
+		switch {
+		case len(own) == 0:
 			r.ok("記録が無く、この run の鍵も見えない（apply が鍵を作る前に止まった）", residueFields("kms-key", "", 0)...)
 
 			return
-		case 1:
-			keyID = own[0].id
-		default:
-			r.fail("余剰: 記録が無く、この run の鍵が2本以上残っている", residueFields("kms-key", "", len(own))...)
+		case len(own) > d.Present["kms-key"]:
+			r.fail("余剰: 記録が無く、この run の鍵が宣言の本数を超えて残っている", residueFields("kms-key", "", len(own))...)
 
 			return
 		}
-	}
 
-	var found *replicaKey
+		for _, k := range own {
+			keyIDs = append(keyIDs, k.id)
+		}
+	}
 
 	others := map[string]int{}
 
-	for i, k := range own {
-		if k.id == keyID {
-			found = &own[i]
-		} else {
+	for _, k := range own {
+		if !slices.Contains(keyIDs, k.id) {
 			others[k.state]++
 		}
 	}
@@ -363,29 +364,31 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyID string, now t
 		r.fail("余剰: この run の鍵が、記録した鍵のほかにも残っている", residueFields("kms-key", state, others[state])...)
 	}
 
-	if found == nil {
-		// destroy は鍵を消さずに削除待ちにするので、記録した鍵が見えないのは、列挙が壊れているか、記録が違う。
-		r.fail("この run の記録した鍵が見えない（期待残存の欠け）", residueFields("kms-key", "", 0)...)
-
-		return
-	}
-
-	if found.state != d.ResidueKey.State {
-		r.fail("余剰: この run の鍵が削除待ちになっていない", residueFields("kms-key", found.state, 1)...)
-
-		return
-	}
-
 	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
 	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
+	failed := false
 
-	if found.deletion.Before(due.Add(-tolerance)) || found.deletion.After(due.Add(tolerance)) {
-		r.fail("この run の鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", found.state, 1)...)
+	for _, id := range keyIDs {
+		i := slices.IndexFunc(own, func(k replicaKey) bool { return k.id == id })
 
-		return
+		switch {
+		case i < 0:
+			// destroy は鍵を消さずに削除待ちにするので、記録した鍵が見えないのは、列挙が壊れているか、記録が違う。
+			r.fail("この run の記録した鍵が見えない（期待残存の欠け）", residueFields("kms-key", "", 0)...)
+		case own[i].state != d.ResidueKey.State:
+			r.fail("余剰: この run の鍵が削除待ちになっていない", residueFields("kms-key", own[i].state, 1)...)
+		case own[i].deletion.Before(due.Add(-tolerance)) || own[i].deletion.After(due.Add(tolerance)):
+			r.fail("この run の鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", own[i].state, 1)...)
+		default:
+			continue
+		}
+
+		failed = true
 	}
 
-	r.ok("この run の鍵は記録した1本だけで、削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", found.state, 1)...)
+	if !failed {
+		r.ok("この run の記録した鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(keyIDs))...)
+	}
 }
 
 func residueFields(resource, state string, n int) []publicdiag.Field {
@@ -406,20 +409,19 @@ func countPrefix(names []string, prefix string) int {
 	return n
 }
 
-// checkRecorded は、apply の記録した名前（3つの Bucket・alias・空の role）と鍵が、この run の資源として見えることを
+// checkRecorded は、apply の記録した名前（3つの Bucket・2つの alias・空の role）と2本の鍵が、この run の資源として見えることを
 // 確かめます（数だけでなく、記録と列挙の2つの経路の名前を突き合わせる。ADR-0702 決定15）。鍵は Enabled のものだけを
 // 数える。
 func checkRecorded(r *report, rec record, inv inventory, run string) {
 	missing := map[string]int{
 		"s3-bucket": countMissing(rec.buckets(), inv.buckets),
-		"kms-alias": countMissing([]string{rec.StateKeyAlias}, inv.aliases),
+		"kms-alias": countMissing(rec.aliases(), inv.aliases),
 		"iam-role":  countMissing(rec.EmptyRoleNames, inv.roles),
-		"kms-key":   1,
 	}
 
-	for _, k := range inv.keys {
-		if k.id == rec.StateKeyID && k.run == run && k.state == "Enabled" {
-			missing["kms-key"] = 0
+	for _, id := range rec.keyIDs() {
+		if !slices.ContainsFunc(inv.keys, func(k replicaKey) bool { return k.id == id && k.run == run && k.state == "Enabled" }) {
+			missing["kms-key"]++
 		}
 	}
 
@@ -435,7 +437,7 @@ func checkRecorded(r *report, rec record, inv inventory, run string) {
 
 	if total == 0 {
 		r.ok("記録した資源が、すべてこの run の資源として見える", publicdiag.Field{Name: "kind", Value: "residue"},
-			publicdiag.Field{Name: "count", Value: strconv.Itoa(len(rec.buckets()) + 1 + len(rec.EmptyRoleNames) + 1)})
+			publicdiag.Field{Name: "count", Value: strconv.Itoa(len(rec.buckets()) + len(rec.aliases()) + len(rec.EmptyRoleNames) + len(rec.keyIDs()))})
 	}
 }
 
@@ -491,7 +493,12 @@ func (j *job) residue() error {
 		return err
 	}
 
-	checkResidue(j.r, j.decl, inv, j.o.run, rec.StateKeyID, j.d.now())
+	var keyIDs []string
+	if found {
+		keyIDs = rec.keyIDs()
+	}
+
+	checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now())
 
 	return nil
 }

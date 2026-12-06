@@ -1152,7 +1152,7 @@ locals {
       Sid      = "ManageReplicaKeyAliases"
       Effect   = "Allow"
       Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
-      Resource = ["arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}tfstate", local.replica_key_arn]
+      Resource = concat([for n in ["tfstate", "tfoutput"] : "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}${n}"], [local.replica_key_arn])
     },
     # destroy の後の残存の照合は region のすべての鍵を読むので、読み取りに条件を付けない。
     { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.replica_key_arn },

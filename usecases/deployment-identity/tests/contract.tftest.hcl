@@ -185,6 +185,19 @@ run "wiring" {
     error_message = "state_key_arn が内部の module の権限へ渡っていません。"
   }
 
+  # 2つの鍵に別の ARN を渡し、出力の鍵の文が state の鍵でなく出力の鍵を指すことを見る。
+  assert {
+    condition = alltrue([
+      for k in ["plan", "apply_identity"] : one([for s in jsondecode(module.github_oidc.role_policies[k]).Statement : s.Resource if s.Sid == "ReadOutputKey"]) == "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-2345-6789-abcd-ef0123456789"
+    ])
+    error_message = "output_key_arn が、plan と apply-identity の role の出力の鍵の読み取りへ渡っていません。"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.github_oidc.role_policies["apply"]).Statement : s.Resource if s.Sid == "DenyOutputKeyChange"]) == "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-2345-6789-abcd-ef0123456789"
+    error_message = "output_key_arn が、apply の role の出力の鍵の変更の Deny へ渡っていません。"
+  }
+
   assert {
     condition     = one([for s in jsondecode(module.github_oidc.role_policies["apply"]).Statement : s.Resource if s.Sid == "DenyBreakGlassChange"]) == ["arn:aws:iam::123456789012:group/break-glass/*", "arn:aws:iam::123456789012:role/break-glass/*", "arn:aws:iam::123456789012:user/break-glass/*"]
     error_message = "apply の role の break-glass の Deny が、path が /break-glass/ の user・group・role の pattern になっていません。"

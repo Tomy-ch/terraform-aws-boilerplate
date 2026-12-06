@@ -14,7 +14,7 @@ CI の plan と apply の全文は公開されるログに出さず、state Buck
 - 外への egress は無い。3つの Bucket は、どれも Public Access Block の4項目をすべて有効にし、ACL を無効にする（`BucketOwnerEnforced`）
 - TLS でない要求は、Bucket Policy の Deny で拒否する
 - state Bucket の object の書き込みは、Bucket Policy の Deny で CI の apply の2つの role と lock の解除の2つの role に限り、各 role を自分の key と操作に閉じ込める。state の鍵以外で暗号化する書き込みも拒否する（[state-backend/ADR-0104](docs/adr/0104-state-object-write-deny.md)）
-- 出力の2つの Bucket の object の書き込みは、Bucket Policy の Deny で宣言した書き手（role と key の接頭辞の組）に限り、すべての主体の object と版の削除を拒否する（[state-backend/ADR-0201](docs/adr/0201-plan-output-bucket.md) 決定8）
+- 出力の2つの Bucket の object の書き込みは、Bucket Policy の Deny で宣言した書き手（role と key の接頭辞の組）に限り、出力の鍵以外で暗号化する書き込みと、すべての主体の object と版の削除を拒否する（[state-backend/ADR-0201](docs/adr/0201-plan-output-bucket.md) 決定8）
 
 ## 公開契約
 

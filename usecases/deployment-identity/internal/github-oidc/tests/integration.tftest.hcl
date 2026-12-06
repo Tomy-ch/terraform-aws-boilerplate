@@ -122,7 +122,7 @@ run "integration_role_in_sandbox" {
           Sid      = "ManageReplicaKeyAliases"
           Effect   = "Allow"
           Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
-          Resource = ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]
+          Resource = ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfoutput", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]
         },
         { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = "arn:aws:kms:ap-northeast-1:111111111111:key/*" },
         { Sid = "ListKeys", Effect = "Allow", Action = "kms:ListKeys", Resource = "*" },

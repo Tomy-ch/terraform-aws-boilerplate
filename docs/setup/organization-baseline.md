@@ -267,7 +267,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 
 #### plan と apply の全文を読む
 
-CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に名指す `<project>-terraform-plan` の permission set の role でだけ読める（[state-backend/ADR-0201](../../usecases/state-backend/docs/adr/0201-plan-output-bucket.md) 決定10）。`<project>-terraform-plan` は日常の profile にしない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。
+CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に名指す `<project>-terraform-plan` の permission set の role で読む（[state-backend/ADR-0201](../../usecases/state-backend/docs/adr/0201-plan-output-bucket.md) 決定10）。Key Policy は role の名前の pattern（`AWSReservedSSO_<project>-terraform-plan_*`）で名指すので、名前が `<project>-terraform-plan_` で始まる別の permission set を作って割り当てれば、その role も読める（同 決定10 の但し書き）。`<project>-terraform-plan` は日常の profile にしない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。
 
 1. 読む run のログから、`全文: key=<key> sha256=<値>` の行を探す。Bucket は、plan の job（`pr/`・`branch/`・`apply/` の key）なら plan の出力の Bucket（`<project>-<env>-tfplan-<アカウントID>-<region>-an`）、workload root の apply の job なら apply の出力の Bucket（`<project>-<env>-tfapply-<アカウントID>-<region>-an`）である
 2. [organization_admin の一時の profile](#organization_admin-の一時の-profile) の手順1・2 と同じ形で、そのアカウントの `<project>-terraform-plan` の「Access keys」から一時の profile を置く。節の名前は `[<project>-terraform-plan-temp]` にする

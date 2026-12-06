@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,7 +191,7 @@ func keyPolicyDoc() string {
 	rw := `["kms:GenerateDataKey","kms:Decrypt"]`
 
 	return `{"Version":"2012-10-17","Statement":[` +
-		`{"Sid":"root","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"kms:*","Resource":"*"},` +
+		`{"Sid":"root","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":` + administrationActions + `,"Resource":"*"},` +
 		stmt(role("plan"), rw, "StringLike", `["`+pb+`/branch/*","`+pb+`/pr/*"]`) + `,` +
 		stmt("["+role("plan")+"]", `"kms:Decrypt"`, "StringEquals", `["`+sb+`/identity/terraform.tfstate","`+sb+`/workload/terraform.tfstate"]`) + `,` +
 		stmt(role("apply-identity"), rw, "StringLike", `["`+sb+`/identity/terraform.tfstate","`+sb+`/identity/terraform.tfstate.tflock","`+pb+`/apply/*"]`) + `,` +
@@ -199,6 +201,9 @@ func keyPolicyDoc() string {
 		stmt(`"arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"`, rw, "StringLike", `["`+sb+`/identity/terraform.tfstate","`+sb+`/identity/terraform.tfstate.tflock","`+sb+`/workload/terraform.tfstate","`+sb+`/workload/terraform.tfstate.tflock"]`) +
 		`]}`
 }
+
+// administrationActions は、modules/kms の Key Policy がアカウントへ委任する管理の21 Action（暗号操作と kms:CreateGrant を除く）。
+const administrationActions = `["kms:CancelKeyDeletion","kms:CreateAlias","kms:DeleteAlias","kms:DescribeKey","kms:DisableKey","kms:DisableKeyRotation","kms:EnableKey","kms:EnableKeyRotation","kms:GetKeyPolicy","kms:GetKeyRotationStatus","kms:ListGrants","kms:ListKeyPolicies","kms:ListResourceTags","kms:PutKeyPolicy","kms:RevokeGrant","kms:RotateKeyOnDemand","kms:ScheduleKeyDeletion","kms:TagResource","kms:UntagResource","kms:UpdateAlias","kms:UpdateKeyDescription"]`
 
 // outputKeyPolicyDoc は、出力の鍵の Key Policy の5文。
 func outputKeyPolicyDoc() string {
@@ -211,7 +216,7 @@ func outputKeyPolicyDoc() string {
 	}
 
 	return `{"Version":"2012-10-17","Statement":[` +
-		`{"Sid":"AccountKeyAdministration","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"kms:*","Resource":"*"},` +
+		`{"Sid":"AccountKeyAdministration","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":` + administrationActions + `,"Resource":"*"},` +
 		write("RolesViaS3ReadWrite0", role("apply"), `["`+ab+`/*"]`) + `,` +
 		write("RolesViaS3ReadWrite1", role("apply-identity"), `["`+pb+`/apply/*"]`) + `,` +
 		write("RolesViaS3ReadWrite2", role("plan"), `["`+pb+`/branch/*","`+pb+`/pr/*"]`) + `,` +
@@ -942,6 +947,11 @@ func Test_keyPolicy(t *testing.T) {
 		"break-glass の action に kms:Encrypt が入る":      swap(`tabp-break-glass"},"Action":["kms:GenerateDataKey","kms:Decrypt"]`, `tabp-break-glass"},"Action":["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
 		"委任の文が無い":                                     {"Statement": nil},
 		"委任の principal が違う":                           swap(`"arn:aws:iam::123456789012:root"`, `"arn:aws:iam::123456789012:user/x"`),
+		"委任が kms:* を許す":                               swap(`"Action":`+administrationActions, `"Action":"kms:*"`),
+		"委任に kms:Decrypt が入る":                         swap(`"kms:UpdateKeyDescription"]`, `"kms:UpdateKeyDescription","kms:Decrypt"]`),
+		"委任に kms:CreateGrant が入る":                     swap(`"kms:UpdateKeyDescription"]`, `"kms:UpdateKeyDescription","kms:CreateGrant"]`),
+		"委任の管理の Action が1つ足りない":                       swap(`"kms:UpdateAlias",`, ``),
+		"委任が NotAction":                               swap(`"Action":`+administrationActions, `"NotAction":["kms:Decrypt"]`),
 		"plan の書き込みに余分な action":                       swap(`["kms:GenerateDataKey","kms:Decrypt"]`, `["kms:GenerateDataKey","kms:Decrypt","kms:Encrypt"]`),
 		"S3 を経由しない":                                   swap(`"s3.ap-northeast-1.amazonaws.com"`, `"s3.us-east-1.amazonaws.com"`),
 		"unlock の lock file が違う":                      swap(`"`+sb+`/identity/terraform.tfstate.tflock",`, `"`+sb+`/identity/terraform.tfstate",`),
@@ -996,6 +1006,11 @@ func Test_outputKeyPolicy(t *testing.T) {
 		"読み手の文を書き手の文の複製に置き換える（文は5つのまま）": dupWriter,
 		"文が6つ":                                  doc(strings.Replace(outputKeyPolicyDoc(), `"Statement":[`, `"Statement":[{"Effect":"Deny","Principal":"*"},`, 1)),
 		"委任の principal が違う":                     swap(`"arn:aws:iam::123456789012:root"`, `"arn:aws:iam::123456789012:user/x"`),
+		"委任が kms:* を許す":                         swap(`"Action":`+administrationActions, `"Action":"kms:*"`),
+		"委任に kms:Decrypt が入る":                   swap(`"kms:UpdateKeyDescription"]`, `"kms:UpdateKeyDescription","kms:Decrypt"]`),
+		"委任に kms:CreateGrant が入る":               swap(`"kms:UpdateKeyDescription"]`, `"kms:UpdateKeyDescription","kms:CreateGrant"]`),
+		"委任の管理の Action が1つ足りない":                 swap(`"kms:UpdateAlias",`, ``),
+		"委任が NotAction":                         swap(`"Action":`+administrationActions, `"NotAction":["kms:Decrypt"]`),
 		"plan の書く object が Bucket 全体":           swap(`["`+pb+`/branch/*","`+pb+`/pr/*"]`, `["`+pb+`/*"]`),
 		"apply-identity の書く object が Bucket 全体": swap(`["`+pb+`/apply/*"]`, `["`+pb+`/*"]`),
 		"apply の書く object に plan の出力が入る":        swap(`["`+ab+`/*"]`, `["`+ab+`/*","`+pb+`/*"]`),
@@ -1369,6 +1384,45 @@ func Test_stage5Steps(t *testing.T) {
 			t.Parallel()
 
 			allNG(t, stage5Steps(n), stage5Descs, tc.r, tc.first)
+		})
+	}
+}
+
+func Test_accountDelegation(t *testing.T) {
+	t.Parallel()
+
+	n := testNames("")
+	stmts := func(s string) []any {
+		v, ok := decode(t, `[`+s+`]`).([]any)
+		require.True(t, ok)
+
+		return v
+	}
+	root := `{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":`
+
+	t.Run("委任の文が管理の21 Action だけを許せば真（並びは問わない）", func(t *testing.T) {
+		t.Parallel()
+
+		var reversed []string
+
+		require.NoError(t, json.Unmarshal([]byte(administrationActions), &reversed))
+		slices.Reverse(reversed)
+
+		assert.True(t, accountDelegation(stmts(root+administrationActions+`}`), n))
+		assert.True(t, accountDelegation(stmts(root+jsonOf(reversed)+`}`), n))
+	})
+
+	for name, s := range map[string]string{
+		"kms:* を許す":   root + `"kms:*"}`,
+		"暗号操作が入る":     root + strings.Replace(administrationActions, `]`, `,"kms:Decrypt"]`, 1) + `}`,
+		"別のアカウントへの委任": strings.Replace(root, "123456789012", "210987654321", 1) + administrationActions + `}`,
+		"Deny":        strings.Replace(root, "Allow", "Deny", 1) + administrationActions + `}`,
+		"委任の文が無い":     `{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/x"},"Action":` + administrationActions + `}`,
+	} {
+		t.Run(name+"なら偽", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, accountDelegation(stmts(s), n))
 		})
 	}
 }

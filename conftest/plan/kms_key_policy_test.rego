@@ -1423,3 +1423,38 @@ test_violation_reader_variants if {
 		fixture.has("[PLAN-KMS-01]", p.deny) with input as with_output([root, via_s3, reader_patched(ops)])
 	}
 }
+
+# 出力の鍵の Key Policy も CI の role を名指すので、同じ名前の role の作り直しで書き直しを求める。
+test_violation_named_role_replaced_output_key_policy_unchanged if {
+	updated := json.patch(key_policy([root, via_s3, logs]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	msgs := p.deny with input as fixture.plan([updated, unchanged(output_policy([root, via_s3, reader])), role_change("tabp-admin-ci-plan", ["delete", "create"])])
+	msgs == {sprintf("[PLAN-KMS-10] p.json: role module.x.aws_iam_role.this[%q] を作るのに、それを名指す %s を書き直しません。KMS は作る前の role を名指し続けます", ["tabp-admin-ci-plan", output_declared])}
+}
+
+test_pass_named_role_replaced_both_key_policies_rewritten if {
+	updated := json.patch(key_policy([root, via_s3, logs]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	output_updated := json.patch(output_policy([root, via_s3, reader]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	count(p.deny) == 0 with input as fixture.plan([updated, output_updated, role_change("tabp-admin-ci-plan", ["delete", "create"])])
+}
+
+test_violation_created_role_name_unknown_output_key_policy if {
+	updated := json.patch(key_policy([root, via_s3, logs]), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	unknown := {"address": "module.x.aws_iam_role.this[\"x\"]", "type": "aws_iam_role", "change": {"actions": ["create"], "after": {}, "after_unknown": {"name": true}}}
+	fixture.has(sprintf("[PLAN-KMS-10] p.json: 作る role module.x.aws_iam_role.this[\"x\"] の名前が plan で決まらないので、%s が名指すかを確かめられません", [output_declared]), p.deny) with input as fixture.plan([updated, unchanged(output_policy([root, via_s3, reader])), unknown])
+}
+
+# メンバーの instance の出力の鍵の Key Policy も、読み手の文をちょうど1つ持つ。
+security_output_key_policy_address := "module.state_backend_security.module.output_kms.aws_kms_key_policy.this"
+
+security_output_key_policy(statements) := fixture.doc("aws_kms_key_policy", security_output_key_policy_address, "policy", {"Version": "2012-10-17", "Statement": member_of(statements, "111111111111", "security")})
+
+member_output_input(statements) := admin_identity([noop_key_policy, security_key_policy, log_archive_key_policy, output_policy([root, via_s3, reader]), security_output_key_policy(statements)])
+
+test_pass_member_output_key_reader if {
+	count(p.deny) == 0 with data.policy_plan.state_backend.instances as member_instances with input as member_output_input([root, via_s3, reader])
+}
+
+test_violation_member_output_key_without_reader if {
+	msgs := p.deny with data.policy_plan.state_backend.instances as member_instances with input as member_output_input([root, via_s3])
+	msgs == {sprintf("[PLAN-KMS-15] input/admin-identity.json: %s が permission set の読み手の文を 0 件持ちます（1件を期待）", [security_output_key_policy_address])}
+}

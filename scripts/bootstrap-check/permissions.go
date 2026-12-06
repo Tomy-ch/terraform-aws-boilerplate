@@ -688,9 +688,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(implicitDeny, plan, sk, "kms:PutKeyPolicy", "kms:Decrypt", "kms:GenerateDataKey"),
 			sim(implicitDeny, plan, other, "kms:DescribeKey"),
 			sim(implicitDeny, apply, sk, "kms:Decrypt", "kms:GenerateDataKey"),
-			sim(explicitDeny, apply, sk, "kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation",
-				"kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags",
-				"kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription"),
+			sim(explicitDeny, apply, sk, keyAdministrationActions...),
 			simCtx(explicitDeny, ai, "*", bypass, "kms:CreateKey", "kms:PutKeyPolicy"),
 		}},
 		{

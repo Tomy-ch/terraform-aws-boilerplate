@@ -109,6 +109,46 @@ run "outputs" {
   }
 }
 
+# 2つの出力の Bucket の暗号化は Key Policy の置き換えを待つ key_arn を、output_key_arn は待たない key_arn_for_iam を使う。
+# 2つは同じ値なので、module の出力を別の値に置き換えて、どちらがどこへ渡るかを見る。
+run "output_key_arn_wiring" {
+  command = plan
+
+  override_module {
+    target = module.output_kms
+    outputs = {
+      key_arn         = "arn:aws:kms:ap-northeast-1:123456789012:key/11111111-12ab-34cd-56ef-1234567890ab"
+      key_arn_for_iam = "arn:aws:kms:ap-northeast-1:123456789012:key/22222222-12ab-34cd-56ef-1234567890ab"
+      alias_name      = "alias/tabp-admin-tfoutput"
+      key_policy      = "{}"
+    }
+  }
+
+  assert {
+    condition     = module.plan_output.kms_key_arn == "arn:aws:kms:ap-northeast-1:123456789012:key/11111111-12ab-34cd-56ef-1234567890ab" && module.apply_output.kms_key_arn == "arn:aws:kms:ap-northeast-1:123456789012:key/11111111-12ab-34cd-56ef-1234567890ab"
+    error_message = "2つの出力の Bucket の暗号化が、Key Policy の置き換えを待つ出力の鍵の key_arn を使っていません。"
+  }
+
+  assert {
+    condition     = output.output_key_arn == "arn:aws:kms:ap-northeast-1:123456789012:key/22222222-12ab-34cd-56ef-1234567890ab"
+    error_message = "output_key_arn が、出力の鍵の key_arn_for_iam を返していません。"
+  }
+}
+
+# 読み手の permission set の名前は、公開入力から Key Policy の読み手の文へ渡る。
+run "output_reader_permission_set_name_wiring" {
+  command = plan
+
+  variables {
+    output_reader_permission_set_name = "tabp-ops-reader"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(module.output_kms.key_policy).Statement : s.Condition.ArnLike["aws:PrincipalArn"] if startswith(s.Sid, "PermissionSetsViaS3Read")]) == "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-ops-reader_*"
+    error_message = "output_reader_permission_set_name が、出力の鍵の読み手の文の permission set の名前へ渡っていません。"
+  }
+}
+
 run "output_key_alias_name" {
   command = plan
 

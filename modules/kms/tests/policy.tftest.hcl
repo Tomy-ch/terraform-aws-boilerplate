@@ -978,4 +978,32 @@ run "permission_sets_one_statement_each" {
     ]
     error_message = "permission set ごとに1文を、名前の順に並べていません。"
   }
+
+  assert {
+    condition = {
+      for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition.ArnLike["aws:PrincipalArn"] => s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if s.Sid != "AccountKeyAdministration"
+      } == {
+      "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_a-reader_*" = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*"]
+      "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_b-reader_*" = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*"]
+    }
+    error_message = "permission set ごとの文が、その permission set の object_prefixes でない Bucket を許しています。"
+  }
+}
+
+# Bucket の中の接頭辞は、Bucket 全体に広げずにその接頭辞の下だけを許す。
+run "permission_set_reader_sub_prefix" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [
+        { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if s.Sid != "AccountKeyAdministration"]) == ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/*", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*"]
+    error_message = "permission set の読み手の文の object が、object_prefixes の接頭辞の下だけになっていません。"
+  }
 }

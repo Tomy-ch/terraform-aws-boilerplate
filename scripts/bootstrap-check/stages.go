@@ -370,7 +370,7 @@ func keyPolicy(v map[string]any, n names) bool {
 	rw := []string{"kms:Decrypt", "kms:GenerateDataKey"}
 	rd := []string{"kms:Decrypt"}
 
-	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS")) &&
+	return accountDelegation(stmts, n) &&
 		grant(n.plan, rw, "StringLike", pb+"/pr/*", pb+"/branch/*") &&
 		grant(n.plan, rd, "StringEquals", sb+"/identity/terraform.tfstate", sb+"/workload/terraform.tfstate") &&
 		grant(n.applyIdentity, rw, "StringLike", sb+"/identity/terraform.tfstate", sb+"/identity/terraform.tfstate.tflock", pb+"/apply/*") &&
@@ -384,6 +384,19 @@ func keyPolicy(v map[string]any, n names) bool {
 			arrEq([]string{sb + "/identity/terraform.tfstate", sb + "/identity/terraform.tfstate.tflock", sb + "/workload/terraform.tfstate", sb + "/workload/terraform.tfstate.tflock"}, true, "Condition", "StringLike", "kms:EncryptionContext:aws:s3:arn"),
 			fieldEq(via, "Condition", "StringEquals", "kms:ViaService"),
 		)
+}
+
+// keyAdministrationActions は、modules/kms の Key Policy がアカウントへ委任する管理の Action（administration_actions）。
+// 暗号操作と kms:CreateGrant を含まない（ADR-0301 決定12）。
+var keyAdministrationActions = []string{
+	"kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation",
+	"kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags",
+	"kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription",
+}
+
+// accountDelegation は、アカウントへの委任の文が、管理の Action だけを許すこと。
+func accountDelegation(stmts []any, n names) bool {
+	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS"), arrEq(keyAdministrationActions, true, "Action"))
 }
 
 // outputKeyPolicy は、出力の鍵の Key Policy が5文で、アカウントへの委任と、3つの書き手の、それぞれが書く object に
@@ -413,7 +426,7 @@ func outputKeyPolicy(v map[string]any, n names) bool {
 		region = ""
 	}
 
-	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS")) &&
+	return accountDelegation(stmts, n) &&
 		write(n.plan, pb+"/branch/*", pb+"/pr/*") &&
 		write(n.applyIdentity, pb+"/apply/*") &&
 		write(n.apply, ab+"/*") &&
