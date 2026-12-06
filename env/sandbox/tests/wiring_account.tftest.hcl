@@ -16,6 +16,16 @@ override_module {
   target = module.ops_notification
 }
 
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 run "boundary_arn_is_built_from_the_account_and_partition" {
   command = plan
 

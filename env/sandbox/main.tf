@@ -18,3 +18,19 @@ module "ops_notification" {
   }
   permissions_boundary_arn = local.ops_notification_boundary_arn
 }
+
+# 代替の連絡先は個人の情報なので、人が置く parameter にだけ持つ（docs/setup/account-baseline.md）。
+data "aws_ssm_parameter" "security_contact" {
+  name = "/tabp/account-baseline/security-contact"
+}
+
+# sandbox は Config を置かない（account-baseline/ADR-0102）。account alias は sandbox だけに置く（account-baseline/ADR-0104）。
+module "account_baseline" {
+  source = "../../usecases/account-baseline"
+
+  project                       = "tabp"
+  env                           = "sandbox"
+  config_delivery               = null
+  config_history_retention_days = null
+  security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)
+}
