@@ -334,7 +334,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    `ec2-defaults` が持たない属性は「判定しない」と出し、`❌` にしない。要約の属性の名前と値の対応は公式文書に無く、入口の表は仮説である。期待する属性が「要約に見つからない」で `❌` になったときは、見出しに出た名前で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
 
 3. 2 の `❌` を次のとおり扱う
-   - status・アカウントの数・取れなかったアカウント・CSV の行の `❌` は、report が判定に使えない。原因を直して 1 からやり直す。CSV が無いときは、CloudTrail の `PutObject` の `errorCode` と `userIdentity` で、Bucket Policy の拒否（TLS・書き手）か Key Policy の拒否かを分け、所有者の判断に返す（Deny を弱める変更をその場で行わない）
+   - status・アカウントの数・取れなかったアカウント・CSV の行の `❌` は、report が判定に使えない。原因を直して 1 からやり直す。CSV が無いときは、Bucket Policy の書き手と TLS の Deny、または Key Policy の名指しが原因の候補になる。組織の trail は S3 の data event を記録しないので、拒否された要求は記録に残らない。切り分けは所有者の判断に返す（Deny を弱める変更をその場で行わない）
    - 属性の行の `❌` は、付けるとその属性が変わるか、アカウントの間で揃っていないことを示す。属性ごとに、変わって困る resource（公開の snapshot・AMI、IMDSv1 で起動する設定、serial console の利用）が在るかを確かめる。アカウントごとの値は、Bucket の CSV を読んで確かめる
 4. 2 の出力（見出しと `✅`・`❌` の行）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
 

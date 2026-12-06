@@ -275,7 +275,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
    `use_immutable_subject` が `true` で、`sub_claim_prefix` が `repo:<owner>@<owner_id>/<repo>@<repo_id>` であること。`false` なら**先へ進まない**（[`usecases/deployment-identity/README.md`](../../usecases/deployment-identity/README.md) の unsupported）。
 
-3. `module "state_backend"` に、`bootstrap_executor_user_name = "<一時 IAM user の名前>"` を足す。段5 の最初の変更で外す（[state-backend/ADR-0104](../../usecases/state-backend/docs/adr/0104-state-object-write-deny.md) 決定7）
+3. `env/admin/identity/main.tf` の `locals` の `bootstrap_executor_user_name` を `"<一時 IAM user の名前>"` にする。同じ値が `module "state_backend"` と `module "organization_baseline"` に渡る。段5 の最初の変更で `null` に戻す（[state-backend/ADR-0104](../../usecases/state-backend/docs/adr/0104-state-object-write-deny.md) 決定7、[organization-baseline/ADR-0102](../../usecases/organization-baseline/docs/adr/0102-ec2-account-status-report.md) 決定3）
 
 4. 条件つきの期待値のファイルのうち、条件が成り立たないものを消す。`make check-plan-expected` は、在るものすべてを [`scripts/check-plan.expected`](scripts/check-plan.expected) に足して読む
    - `module "organization_baseline"` の入力 `identity_center` が `null` なら、[`scripts/check-plan-identity-center.expected`](scripts/check-plan-identity-center.expected)
@@ -379,7 +379,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
    make bootstrap-verify PROFILE=tabp-bootstrap STAGE=stage4 BOOTSTRAP_EXECUTOR=<一時 IAM user の名前>
    ```
 
-   段3 で `bootstrap_executor_user_name` を渡さなかったなら、3行目は `BOOTSTRAP_EXECUTOR=` を付けずに実行する。
+   段3 で `bootstrap_executor_user_name` を `null` のままにしたなら、3行目は `BOOTSTRAP_EXECUTOR=` を付けずに実行する。
 
    plan が `No changes.` を示し、`make bootstrap-verify PROFILE=tabp-bootstrap STAGE=stage4` が `NG 0 件` で終了コード 0 なら次へ。どちらかが違えば、出力を Pull Request に記録して**止まる**。
 
@@ -409,7 +409,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 | [段5 の変更を適用する](#段5-の変更を適用する) | 3・4 | 各変更の後の再実行が `No changes.` |
 | [lock の解除を用意して試す](#lock-の解除を用意して試す) | 5・6 | `Terraform Lock Hold` が残した lock を `Terraform Unlock` が外し、その後の apply の run が緑で `No changes.` |
 
-> **重要**: 一時 IAM user の書き込みを拒否する変更（段3 の `bootstrap_executor_user_name` を外す変更。足していないアカウントでは、書き込みの拒否を入れる変更）は、手順5・6 を済ませてから `admin` へ昇格する。
+> **重要**: 一時 IAM user の書き込みを拒否する変更（段3 の `bootstrap_executor_user_name` を `null` に戻す変更。state Bucket の書き込みの例外と、EC2 の account status report の鍵の管理者の名指しが外れる。入れていないアカウントでは、書き込みの拒否を入れる変更）は、手順5・6 を済ませてから `admin` へ昇格する。
 
 #### CI の apply を有効にする
 
