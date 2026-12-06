@@ -1243,3 +1243,91 @@ test_violation_marker_without_change if {
 	msgs := messages_for(with_member(array.concat(member_noop(valid_statements, valid_key_statements), [broken])), with_instances([security]))
 	fixture.has("[PLAN-SBW-00] input/admin-identity.json: module.sx.module.plan_output.aws_s3_bucket.this は宣言に無い instance を見つける印の address なのに、change を object で持っていません", msgs)
 }
+
+# --- output_key_creating ---
+
+output_key := "module.s.module.output_kms.aws_kms_key.this"
+
+output_key_rc(actions) := {"address": output_key, "type": "aws_kms_key", "change": {"actions": actions, "after": {}, "after_unknown": {"arn": true}}}
+
+output_key_noop := {"address": output_key, "type": "aws_kms_key", "change": {"actions": ["no-op"], "after": {"arn": "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"}, "after_unknown": {}}}
+
+output_key_creating_decl := with_state_backend({"output_key": output_key, "output_key_creating": {"reason": "既に state の鍵を持つアカウントへ出力の鍵を足す plan"}})
+
+with_output_key_rc(inp, rc) := json.patch(inp, [{"op": "add", "path": "/1/contents/resource_changes/-", "value": rc}])
+
+# 出力の鍵の ARN を Resource に持つ、plan と apply-identity と apply の role の IAM の policy は決まらない。
+iam_unknown_addresses := {"module.d.aws_iam_role_policy.this[\"plan\"]", "module.d.aws_iam_role_policy.apply_identity", "module.d.aws_iam_role_policy.this[\"apply\"]"}
+
+iam_unknown(inp) := json.patch(inp, [op |
+	some n, rc in inp[0].contents.resource_changes
+	rc.address in iam_unknown_addresses
+	some op in [
+		{"op": "replace", "path": sprintf("/0/contents/resource_changes/%d/change/after", [n]), "value": {}},
+		{"op": "replace", "path": sprintf("/0/contents/resource_changes/%d/change/after_unknown", [n]), "value": {"policy": true}},
+	]
+])
+
+output_key_creating_input := with_output_key_rc(iam_unknown(input_with(valid_statements, valid_key_statements)), output_key_rc(["create"]))
+
+test_pass_output_key_creating if {
+	count(messages_for(output_key_creating_input, output_key_creating_decl)) == 0
+}
+
+# 宣言しなければ、出力の鍵を作る plan でも、決まらない policy を 10 で落とす。
+test_violation_output_key_created_without_declaration if {
+	msgs := messages_for(output_key_creating_input, with_state_backend({"output_key": output_key}))
+	count({m | some m in msgs; contains(m, "が plan で決まらないか")}) == 3
+}
+
+# 宣言は、出力の鍵を作る plan でだけ効く。作成を apply した後に残すと、読める値を読まずに通す。
+test_violation_output_key_creating_unused if {
+	msgs := messages_for(with_output_key_rc(input_with(valid_statements, valid_key_statements), output_key_noop), output_key_creating_decl)
+	fixture.has("[PLAN-SBW-11] output_key_creating を宣言したのに、出力の鍵 \"module.s.module.output_kms.aws_kms_key.this\" を作る plan ではありません。作成を apply した後なら、data.policy_plan.state_backend.output_key_creating を外してください", msgs)
+}
+
+test_violation_output_key_creating_without_the_output_key if {
+	fixture.has("[PLAN-SBW-11] output_key_creating を宣言したのに", messages_on(valid_statements, valid_key_statements, output_key_creating_decl))
+}
+
+# 出力の鍵の置き換えは作成ではない。
+test_violation_output_key_creating_on_replace if {
+	inp := with_output_key_rc(iam_unknown(input_with(valid_statements, valid_key_statements)), output_key_rc(["delete", "create"]))
+	msgs := messages_for(inp, output_key_creating_decl)
+	fixture.has("[PLAN-SBW-11] output_key_creating を宣言したのに", msgs)
+	fixture.has("[PLAN-SBW-10] deployment-identity.json: plan_role の IAM の policy", msgs)
+}
+
+test_violation_output_key_creating_malformed if {
+	every v in [{"reason": ""}, {"reason": " "}, "出力の鍵", {"reason": "a", "other": "b"}, {}] {
+		msgs := messages_for(output_key_creating_input, with_state_backend({"output_key": output_key, "output_key_creating": v}))
+		fixture.has("[PLAN-SBW-00] data.policy_plan.state_backend.output_key_creating", msgs)
+		fixture.has("[PLAN-SBW-10] deployment-identity.json: plan_role の IAM の policy", msgs)
+	}
+}
+
+test_violation_output_key_creating_without_output_key if {
+	every d in [
+		with_state_backend({"output_key_creating": {"reason": "a"}}),
+		with_state_backend({"output_key": "module.x.aws_kms_key.this", "output_key_creating": {"reason": "a"}}),
+	] {
+		msgs := messages_for(output_key_creating_input, d)
+		fixture.has("[PLAN-SBW-00] output_key_creating を宣言したのに、data.policy_plan.state_backend.output_key", msgs)
+		fixture.has("[PLAN-SBW-10] deployment-identity.json: plan_role の IAM の policy", msgs)
+	}
+}
+
+# 突き合わせを止めるのは決まらない policy だけで、決まる policy は宣言があっても見る。
+test_violation_output_key_creating_still_compares_readable if {
+	ks := replace(valid_key_statements, 5, read_only(u, array.concat(lock_keys, [identity_keys[0]])))
+	inp := with_output_key_rc(iam_unknown(input_with(valid_statements, ks)), output_key_rc(["create"]))
+	some m in messages_for(inp, output_key_creating_decl)
+	startswith(m, "[PLAN-SBW-10] unlock_role の role")
+}
+
+# 宣言は正規の instance だけを開け、メンバーの instance の作成の plan は creating が持つ。
+test_violation_output_key_creating_does_not_open_members if {
+	inp := with_output_key_rc(with_member(member_creating(valid_statements, valid_key_statements)), output_key_rc(["create"]))
+	d := object.union(output_key_creating_decl, {"state_backend": object.union(output_key_creating_decl.state_backend, {"instances": {"admin-identity": [security]}})})
+	fixture.has("[PLAN-SBW-10] admin-identity の instance security: input/admin-identity.json: plan_role の IAM の policy", messages_for(inp, d))
+}

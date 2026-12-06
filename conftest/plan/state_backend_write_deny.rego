@@ -313,6 +313,49 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SBW-11] %screating を宣言したのに、state の鍵 %q を作る plan ではありません。作成を apply した後なら、data.policy_plan.state_backend.instances[%q] の %s から creating を外してください", [lib.instance_tag(i), declared(i, "state_key"), i.root, i.name])
 }
 
+# 既に state の鍵を持つアカウントへ出力の鍵を足す plan では、鍵の ARN を Resource に持つ CI の role の IAM の policy が決まらない。
+# creating と同じく、宣言したうえで、その plan が宣言の出力の鍵を作るときだけ、決まらない policy の突き合わせを止める。正規の
+# instance だけが持つ。
+output_key_creating_decl := object.get(cfg, "output_key_creating", null)
+
+well_formed_output_key_creating if {
+	is_object(output_key_creating_decl)
+	object.keys(output_key_creating_decl) == {"reason"}
+	is_string(output_key_creating_decl.reason)
+	trim_space(output_key_creating_decl.reason) != ""
+}
+
+deny contains msg if {
+	"output_key_creating" in object.keys(cfg)
+	not well_formed_output_key_creating
+	msg := sprintf("[PLAN-SBW-00] data.policy_plan.state_backend.output_key_creating %v が、空でない reason の文字列だけを持つ object ではありません", [output_key_creating_decl])
+}
+
+deny contains msg if {
+	well_formed_output_key_creating
+	not lib.rebasable(object.get(cfg, "output_key", null))
+	msg := sprintf("[PLAN-SBW-00] output_key_creating を宣言したのに、data.policy_plan.state_backend.output_key %v が state_backend.module か deployment_identity.module で始まる address ではありません", [object.get(cfg, "output_key", null)])
+}
+
+output_key_created if {
+	some c in lib.changes
+	c.rc.address == cfg.output_key
+	c.rc.change.actions == ["create"]
+}
+
+output_key_creating(i) if {
+	i.root == null
+	well_formed_output_key_creating
+	output_key_created
+}
+
+deny contains msg if {
+	well_formed_output_key_creating
+	lib.rebasable(object.get(cfg, "output_key", null))
+	not output_key_created
+	msg := sprintf("[PLAN-SBW-11] output_key_creating を宣言したのに、出力の鍵 %q を作る plan ではありません。作成を apply した後なら、data.policy_plan.state_backend.output_key_creating を外してください", [cfg.output_key])
+}
+
 role_names contains name if {
 	some root in object.get(cfg, "roots", [])
 	name := root.writer
@@ -774,10 +817,12 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SBW-00] %s%s の IAM の policy %q が入力にありません。address が変わったなら data.policy_plan.deployment_identity.%s.policy を直してください", [lib.instance_tag(i), name, iam_policy(i, name), name])
 }
 
-# 作成の plan では、鍵の ARN を Resource に持つ IAM の policy は決まらない。決まらない policy の突き合わせは止め、決まる policy は見る。
+# 作成の plan（creating・output_key_creating）では、鍵の ARN を Resource に持つ IAM の policy は決まらない。決まらない policy の
+# 突き合わせは止め、決まる policy は見る。
 deny contains msg if {
 	some i in lib.instances
 	not creating(i)
+	not output_key_creating(i)
 	some name in key_object_names
 	some d in iam_documents(i, name)
 	not lib.parsed(d)
@@ -789,7 +834,10 @@ iam_readable(i, name) if {
 	lib.parsed(d)
 }
 
-iam_compared(i, _) if not creating(i)
+iam_compared(i, _) if {
+	not creating(i)
+	not output_key_creating(i)
+}
 
 iam_compared(i, name) if iam_readable(i, name)
 
