@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,41 @@ var ec2Good = [][2]string{
 	{"instance_metadata_defaults", `{"HttpTokens":"required","HttpPutResponseHopLimit":2,"HttpTokensEnforced":"enabled"}`},
 	{"serial_console_access", `{"SerialConsoleAccessEnabled":false}`},
 	{"snapshot_block_public_access", `{"State":"block-all-sharing"}`},
+}
+
+// ec2PolicyLines は、ec2PoliciesTF の表の項目ごとの、値の直前までの行の頭と今の値。
+var ec2PolicyLines = map[string][2]string{
+	"serial_console_access.status":                           {`serial_console_access        = { status = { "@@assign" = `, "disabled"},
+	"image_block_public_access.state":                        {`image_block_public_access    = { state = { "@@assign" = `, "block_new_sharing"},
+	"snapshot_block_public_access.state":                     {`snapshot_block_public_access = { state = { "@@assign" = `, "block_all_sharing"},
+	"instance_metadata_defaults.http_tokens":                 {`http_tokens                 = { "@@assign" = `, "required"},
+	"instance_metadata_defaults.http_put_response_hop_limit": {`http_put_response_hop_limit = { "@@assign" = `, "2"},
+	"instance_metadata_defaults.http_tokens_enforced":        {`http_tokens_enforced        = { "@@assign" = `, "enabled"},
+	"instance_metadata_defaults.http_endpoint":               {`http_endpoint               = { "@@assign" = `, "no_preference"},
+}
+
+// ec2PolicyWith は、ec2PoliciesTF の path の値を set のとおりに置き換えたもの。
+func ec2PolicyWith(t *testing.T, set map[string]string) string {
+	t.Helper()
+
+	src := ec2PoliciesTF
+
+	for p, v := range set {
+		line, ok := ec2PolicyLines[p]
+		require.True(t, ok, p)
+
+		require.Contains(t, src, line[0]+`"`+line[1]+`"`, p)
+		src = strings.Replace(src, line[0]+`"`+line[1]+`"`, line[0]+`"`+v+`"`, 1)
+	}
+
+	return src
+}
+
+// ec2ReadWith は、ec2PolicyWith の policy を readEc2Expectations で読んだもの。
+func ec2ReadWith(t *testing.T, set map[string]string) (map[string]ec2Expectation, error) {
+	t.Helper()
+
+	return readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, ec2PolicyWith(t, set))), testUsecase)
 }
 
 func ec2Files() map[string]string {
@@ -279,16 +315,27 @@ func Test_readEc2Expectations(t *testing.T) {
 		assert.Contains(t, err.Error(), "policy に無い: instance_metadata_defaults.http_tokens")
 	})
 
-	for name, tc := range map[string]struct{ from, to, path string }{
-		"表の項目が no_preference": {`"@@assign" = "required"`, `"@@assign" = "no_preference"`, "instance_metadata_defaults.http_tokens"},
-		"hop limit が -1":      {`"@@assign" = "2"`, `"@@assign" = "-1"`, "instance_metadata_defaults.http_put_response_hop_limit"},
+	t.Run("表の項目が policy に無く、表に無い項目が値を課せば、両方を挙げて errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		src := strings.Replace(ec2PoliciesTF, `http_tokens                 = { "@@assign" = "required" }`, `extra = { "@@assign" = "on" }`, 1)
+		require.NotEqual(t, ec2PoliciesTF, src)
+		_, err := readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, src)), testUsecase)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "ec2-defaults の項目と、report の属性の対応の表が一致しません（policy に無い: instance_metadata_defaults.http_tokens、表に無い: instance_metadata_defaults.extra）")
+	})
+
+	hop := "instance_metadata_defaults.http_put_response_hop_limit"
+
+	for name, tc := range map[string]struct{ path, value string }{
+		"http_tokens が no_preference":          {"instance_metadata_defaults.http_tokens", "no_preference"},
+		"http_tokens_enforced が no_preference": {"instance_metadata_defaults.http_tokens_enforced", "no_preference"},
+		"hop limit が -1":                       {hop, "-1"},
 	} {
 		t.Run(name+"なら、その項目だけを期待値から外す", func(t *testing.T) {
 			t.Parallel()
 
-			src := strings.Replace(ec2PoliciesTF, tc.from, tc.to, 1)
-			require.NotEqual(t, ec2PoliciesTF, src)
-			got, err := readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, src)), testUsecase)
+			got, err := ec2ReadWith(t, map[string]string{tc.path: tc.value})
 			require.NoError(t, err)
 
 			want := maps.Clone(ec2Want)
@@ -297,41 +344,75 @@ func Test_readEc2Expectations(t *testing.T) {
 		})
 	}
 
-	t.Run("hop limit 以外の項目の -1 は外さず、path と値を挙げて errDeclShape", func(t *testing.T) {
+	t.Run("値を課さない値を持つ項目をすべて外しても、serial console・AMI・snapshot の期待値が残る", func(t *testing.T) {
 		t.Parallel()
 
-		src := strings.Replace(ec2PoliciesTF, `"@@assign" = "required"`, `"@@assign" = "-1"`, 1)
-		_, err := readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, src)), testUsecase)
-		require.ErrorIs(t, err, errDeclShape)
-		assert.Contains(t, err.Error(), "instance_metadata_defaults.http_tokens の値 -1")
+		got, err := ec2ReadWith(t, map[string]string{
+			"instance_metadata_defaults.http_tokens": "no_preference",
+			hop:                                      "-1",
+			"instance_metadata_defaults.http_tokens_enforced": "no_preference",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"image_block_public_access.state", "serial_console_access.status", "snapshot_block_public_access.state"}, keysOf(got))
 	})
 
-	for name, tc := range map[string]struct{ from, to, path string }{
-		"表の値の対応に無い値":            {`"@@assign" = "disabled"`, `"@@assign" = "on"`, "serial_console_access.status の値 on"},
-		"hop limit が範囲の下の外（0）":  {`"@@assign" = "2"`, `"@@assign" = "0"`, "instance_metadata_defaults.http_put_response_hop_limit の値 0"},
-		"hop limit が範囲の上の外（65）": {`"@@assign" = "2"`, `"@@assign" = "65"`, "instance_metadata_defaults.http_put_response_hop_limit の値 65"},
-		"hop limit が整数でない":      {`"@@assign" = "2"`, `"@@assign" = "x"`, "instance_metadata_defaults.http_put_response_hop_limit の値 x"},
+	for name, tc := range map[string]struct{ path, value string }{
+		"表の値の対応に無い値":                     {"serial_console_access.status", "on"},
+		"serial console が no_preference": {"serial_console_access.status", "no_preference"},
+		"AMI が no_preference":            {"image_block_public_access.state", "no_preference"},
+		"snapshot が no_preference":       {"snapshot_block_public_access.state", "no_preference"},
+		"hop limit が no_preference":      {hop, "no_preference"},
+		"hop limit 以外の項目が -1":            {"instance_metadata_defaults.http_tokens", "-1"},
+		"hop limit が範囲の下の外（0）":           {hop, "0"},
+		"hop limit が範囲の上の外（65）":          {hop, "65"},
+		"hop limit が整数でない":               {hop, "x"},
 	} {
 		t.Run(name+"なら、AWS を呼ぶ前に path と値を挙げて errDeclShape", func(t *testing.T) {
 			t.Parallel()
 
-			src := strings.Replace(ec2PoliciesTF, tc.from, tc.to, 1)
-			require.NotEqual(t, ec2PoliciesTF, src)
-			_, err := readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, src)), testUsecase)
+			_, err := ec2ReadWith(t, map[string]string{tc.path: tc.value})
 			require.ErrorIs(t, err, errDeclShape)
-			assert.Contains(t, err.Error(), tc.path)
+			assert.Contains(t, err.Error(), "ec2-defaults の "+tc.path+" の値 "+tc.value+" は、report の値への対応の表に在りません")
 		})
 	}
 
-	for _, v := range []string{"1", "64"} {
-		t.Run("hop limit が範囲の端（"+v+"）なら、同じ値の JSON の数を期待する", func(t *testing.T) {
+	t.Run("表に無い項目が no_preference でない値を課せば、その path を挙げて errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := ec2ReadWith(t, map[string]string{"instance_metadata_defaults.http_endpoint": "-1"})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "policy に無い: なし、表に無い: instance_metadata_defaults.http_endpoint")
+	})
+
+	mapped := map[string]map[string]string{
+		"serial_console_access.status":                    {"disabled": "false", "enabled": "true"},
+		"image_block_public_access.state":                 {"block_new_sharing": `"block-new-sharing"`, "unblocked": `"unblocked"`},
+		"snapshot_block_public_access.state":              {"block_all_sharing": `"block-all-sharing"`, "block_new_sharing": `"block-new-sharing"`, "unblocked": `"unblocked"`},
+		"instance_metadata_defaults.http_tokens":          {"required": `"required"`, "optional": `"optional"`},
+		"instance_metadata_defaults.http_tokens_enforced": {"enabled": `"enabled"`, "disabled": `"disabled"`},
+		hop: {},
+	}
+
+	for n := 1; n <= 64; n++ {
+		mapped[hop][strconv.Itoa(n)] = strconv.Itoa(n)
+	}
+
+	for p, values := range mapped {
+		t.Run(p+" の値の対応が、policy が取りうる値のすべてを持つ", func(t *testing.T) {
 			t.Parallel()
 
-			src := strings.Replace(ec2PoliciesTF, `"@@assign" = "2"`, `"@@assign" = "`+v+`"`, 1)
-			got, err := readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, src)), testUsecase)
-			require.NoError(t, err)
-			assert.Equal(t, v, got["instance_metadata_defaults.http_put_response_hop_limit"].value)
+			assert.Len(t, ec2Items[p].values, len(values))
 		})
+
+		for v, want := range values {
+			t.Run(p+" が "+v+" なら、JSON の "+want+" を期待する", func(t *testing.T) {
+				t.Parallel()
+
+				got, err := ec2ReadWith(t, map[string]string{p: v})
+				require.NoError(t, err)
+				assert.Equal(t, want, got[p].value)
+			})
+		}
 	}
 
 	t.Run("local が無ければ errDeclShape", func(t *testing.T) {
@@ -356,7 +437,7 @@ func Test_readEc2Expectations(t *testing.T) {
 	})
 
 	// ADR-0702 決定17 の但し書き: 写し（対応の表）と正本（policies.tf）のずれを検出する検査は、実物を読む。
-	t.Run("実際の organization-baseline の ec2-defaults の項目が、対応の表とちょうど一致する", func(t *testing.T) {
+	t.Run("実際の organization-baseline の ec2-defaults が表の項目をすべて持ち、値を課す項目がすべて期待値に在る", func(t *testing.T) {
 		t.Parallel()
 
 		_, self, _, ok := runtime.Caller(0)
@@ -365,7 +446,23 @@ func Test_readEc2Expectations(t *testing.T) {
 		dir := filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline")
 		got, err := readEc2Expectations(os.ReadFile, dir)
 		require.NoError(t, err)
-		assert.Equal(t, keysOf(ec2Items), keysOf(got))
+
+		body, err := parseFile(os.ReadFile, filepath.Join(dir, policiesFile))
+		require.NoError(t, err)
+		attr, err := singleLocal(body, ec2PolicyLocal)
+		require.NoError(t, err)
+		v, err := literal(attr)
+		require.NoError(t, err)
+		flat, err := flattenEc2Policy(v)
+		require.NoError(t, err)
+
+		for _, p := range keysOf(ec2Items) {
+			require.Contains(t, flat, p)
+
+			if flat[p] != ec2Items[p].unset {
+				assert.Contains(t, got, p)
+			}
+		}
 	})
 
 	t.Run("policies.tf が HCL として読めなければ errHCL", func(t *testing.T) {
@@ -1029,6 +1126,9 @@ func Test_judgeEc2Value(t *testing.T) {
 		"bool の値が違う":   {serial, `{"SerialConsoleAccessEnabled":true}`, "p の最も多い値が false である（true）"},
 		"数の値が文字列":      {hop, `{"HttpPutResponseHopLimit":"2"}`, `p の最も多い値が 2 である（"2"）`},
 		"数の値が違う":       {hop, `{"HttpPutResponseHopLimit":1}`, "p の最も多い値が 2 である（1）"},
+		"数の値が小数で書かれる":  {hop, `{"HttpPutResponseHopLimit":2.0}`, "p の最も多い値が 2 である（2.0）"},
+		"数の値が丸めると等しい":  {hop, `{"HttpPutResponseHopLimit":2.0000000000000001}`, "p の最も多い値が 2 である（2.0000000000000001）"},
+		"数の値が指数で書かれる":  {hop, `{"HttpPutResponseHopLimit":2e0}`, "p の最も多い値が 2 である（2e0）"},
 		"文字列の値が違う":     {tokens, `{"HttpTokens":"optional"}`, `p の最も多い値が "required" である（"optional"）`},
 		"key の値が null": {tokens, `{"HttpTokens":null}`, `p の最も多い値が "required" である（null）`},
 		"key が無い":      {tokens, `{}`, "p の最も多い値の instance_metadata_defaults に HttpTokens が無い（アカウントの既定が無い。付けると値が置かれる）"},
@@ -1112,7 +1212,7 @@ func Test_judgeEc2Summary(t *testing.T) {
 		var skipped []string
 
 		for _, l := range lines {
-			if s, ok := strings.CutPrefix(l, "  判定しない（ec2-defaults が持たない属性）: "); ok {
+			if s, ok := strings.CutPrefix(l, "  判定しない（ec2-defaults が値を課さない属性）: "); ok {
 				skipped = append(skipped, s)
 			}
 		}
@@ -1131,9 +1231,9 @@ func Test_judgeEc2Summary(t *testing.T) {
 
 		out, err := judge(t, ec2SummaryJSON(3, 0, append(ec2GoodAttrsOf(3), ec2AttrOf(1, "vpc_block_public_access", `{"InternetGatewayBlockMode":"off"}`, 2, 2))...), 3)
 		require.NoError(t, err)
-		assert.Contains(t, out, `判定しない（ec2-defaults が持たない属性）: vpc_block_public_access = {"InternetGatewayBlockMode":"off"}`)
+		assert.Contains(t, out, `判定しない（ec2-defaults が値を課さない属性）: vpc_block_public_access = {"InternetGatewayBlockMode":"off"}`)
 		assert.NotContains(t, out, "❌")
-		assert.NotContains(t, out, "判定しない（ec2-defaults が持たない属性）: "+imds)
+		assert.NotContains(t, out, "判定しない（ec2-defaults が値を課さない属性）: "+imds)
 	})
 
 	replaced := func(name, attr string) []string {
@@ -1262,6 +1362,22 @@ func Test_judgeEc2Summary(t *testing.T) {
 	})
 
 	for name, attr := range map[string]string{
+		"リージョンの揃うアカウントの数が無い":           `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfUnmatchedAccounts":0}]}`,
+		"リージョンの揃うアカウントの数がアカウントの数より少ない": `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":0,"NumberOfUnmatchedAccounts":0}]}`,
+		"属性の揃わないアカウントの数だけが無い":          `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0}]}`,
+		"属性の揃わないアカウントの数だけが0でない":        `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":1,"RegionalSummaries":[{"RegionName":"r","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0}]}`,
+	} {
+		t.Run(name+"なら、その属性の項目が ❌", func(t *testing.T) {
+			t.Parallel()
+
+			out, err := judge(t, ec2SummaryJSON(1, 0, replaced(serial, attr)...), 1)
+			require.ErrorIs(t, err, errNG)
+			assert.Equal(t, 1, strings.Count(out, "❌ "))
+			assert.Contains(t, out, "❌ serial_console_access.status の値が")
+		})
+	}
+
+	for name, attr := range map[string]string{
 		"揃うアカウントの数がアカウントの数より少ない": ec2AttrOf(2, serial, `{"SerialConsoleAccessEnabled":false}`, 0, 0),
 		"揃うアカウントの数が無い":           `{"AttributeName":"` + serial + `",` + serialValue + `,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfUnmatchedAccounts":0}]}`,
 	} {
@@ -1359,6 +1475,23 @@ func Test_checkEc2Report(t *testing.T) {
 		assert.Contains(t, out.String(), "✅ Bucket "+ec2Bucket+" に ec2_")
 		assert.NotContains(t, out.String(), "❌")
 		assert.Equal(t, 1+3+2*len(ec2Want)+1, strings.Count(out.String(), "✅ "))
+	})
+
+	t.Run("IMDS の項目がすべて値を課さなければ、IMDS の属性を判定しないと出し、残りの項目で ✅", func(t *testing.T) {
+		t.Parallel()
+
+		o := checkOptions()
+		o.readFile = readFiles(withFile(ec2Files(), policiesFile, ec2PolicyWith(t, map[string]string{
+			"instance_metadata_defaults.http_tokens":                 "no_preference",
+			"instance_metadata_defaults.http_put_response_hop_limit": "-1",
+			"instance_metadata_defaults.http_tokens_enforced":        "no_preference",
+		})))
+
+		var out bytes.Buffer
+		require.NoError(t, checkEc2Report(o, testClient(ec2World(t)), &out, testOrg(t)))
+		assert.Contains(t, out.String(), `  判定しない（ec2-defaults が値を課さない属性）: instance_metadata_defaults = {"HttpTokens":"required","HttpPutResponseHopLimit":2,"HttpTokensEnforced":"enabled"}`+"\n")
+		assert.NotContains(t, out.String(), "instance_metadata_defaults.")
+		assert.Equal(t, 1+3+2*3+1, strings.Count(out.String(), "✅ "))
 	})
 
 	for _, status := range []string{"cancelled", "error"} {
