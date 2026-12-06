@@ -520,6 +520,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 	gp := n.policyARN(ai + "-governance")
 	gp2 := n.policyARN(ai + "-governance-2")
 	gp3 := n.policyARN(ai + "-governance-3")
+	gp4 := n.policyARN(ai + "-governance-4")
 	principals := "arn:aws:ssm:" + n.region + ":" + n.account + ":parameter/" + n.project + "/organization-baseline/identity-center-principals"
 	orgAccount := "arn:aws:organizations::" + n.account + ":account/o-exampleorg1/111111111111"
 	orgOU := "arn:aws:organizations::" + n.account + ":ou/o-exampleorg1/ou-ab12-exampl01"
@@ -721,6 +722,11 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 					"sso:DeleteAccountAssignment", "sso:PutPermissionsPolicy", "sts:AssumeRoot"),
 				sim(implicitDeny, apply, "*", "sso:DescribePermissionSet", "sso:GetPermissionSet", "sso:ListAccountAssignments", "sso:ListInstances"),
 				simCtx(allowed, ai, n.roleARN(ai), policyARN(gp3), "iam:AttachRolePolicy"),
+				// account status report の policy（deployment-identity/ADR-0201 決定7）。
+				sim(allowed, ai, gp4, manage...),
+				simCtx(allowed, ai, n.roleARN(ai), policyARN(gp4), "iam:AttachRolePolicy"),
+				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(gp4), "iam:AttachRolePolicy"),
+				sim(explicitDeny, apply, gp4, "iam:CreatePolicyVersion"),
 				sim(explicitDeny, apply, bg, "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy"),
 				sim(allowed, plan, principals, "ssm:GetParameter"),
 				sim(allowed, ai, principals, "ssm:GetParameter"),

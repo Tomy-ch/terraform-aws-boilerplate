@@ -89,6 +89,10 @@ var (
 		"apply *: 11 件が explicitDeny",
 		"apply *: 4 件が implicitDeny",
 		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-3]: 1 件が allowed",
+		"apply-identity $policy/apply-identity-governance-4: 7 件が allowed",
+		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-4]: 1 件が allowed",
+		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-identity-governance-4]: 1 件が implicitDeny",
+		"apply $policy/apply-identity-governance-4: 1 件が explicitDeny",
 		"apply $bg: 2 件が explicitDeny",
 		"plan $principals: 1 件が allowed",
 		"apply-identity $principals: 1 件が allowed",
@@ -327,7 +331,7 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 159
+	permissionsBase      = 163
 	identityCenterGated  = 21
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
 	governanceGated      = 31
@@ -476,6 +480,10 @@ var permRowActions = []string{
 		"iam:UpdateAccountPasswordPolicy sso:CreatePermissionSet sso:AttachManagedPolicyToPermissionSet sso:DeleteAccountAssignment sso:PutPermissionsPolicy sts:AssumeRoot",
 	"sso:DescribePermissionSet sso:GetPermissionSet sso:ListAccountAssignments sso:ListInstances",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-3 (string)",
+	"$manage",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-4 (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-4 (string)",
+	"iam:CreatePolicyVersion",
 	"iam:UpdateAssumeRolePolicy iam:AttachRolePolicy",
 	"ssm:GetParameter",
 	"ssm:GetParameter",
