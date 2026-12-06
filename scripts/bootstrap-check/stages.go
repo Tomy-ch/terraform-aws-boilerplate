@@ -394,9 +394,26 @@ var keyAdministrationActions = []string{
 	"kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription",
 }
 
-// accountDelegation は、アカウントへの委任の文が、管理の Action だけを許すこと。
+// accountDelegation は、アカウントへの委任の文が、条件なしで、管理の Action だけを許すこと。委任を条件で絞ると、確かめた
+// 主体には見えても、CI の role が委任を使えない。
 func accountDelegation(stmts []any, n names) bool {
-	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS"), arrEq(keyAdministrationActions, true, "Action"))
+	return anyStatement(stmts, fieldEq("Allow", "Effect"), fieldEq("arn:aws:iam::"+n.account+":root", "Principal", "AWS"), arrEq(keyAdministrationActions, true, "Action"), unconditioned)
+}
+
+// unconditioned は、文が Sid・Effect・Principal・Action・Resource だけを持ち、Resource が "*" であること。
+func unconditioned(s any) (bool, bool) {
+	m, ok := s.(map[string]any)
+	if !ok {
+		return false, true
+	}
+
+	for k := range m {
+		if !slices.Contains([]string{"Sid", "Effect", "Principal", "Action", "Resource"}, k) {
+			return false, true
+		}
+	}
+
+	return m["Resource"] == "*", true
 }
 
 // outputKeyPolicy は、出力の鍵の Key Policy が5文で、アカウントへの委任と、3つの書き手の、それぞれが書く object に

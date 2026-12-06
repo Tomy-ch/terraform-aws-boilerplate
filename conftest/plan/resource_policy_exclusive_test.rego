@@ -240,7 +240,7 @@ test_pass_unknown_document_created_with_its_bucket if {
 # 既存の Bucket の Bucket Policy の文書が決まらなければ、数えられないので落とす。
 test_violation_unknown_document_on_existing_bucket if {
 	u := {"address": apply_bucket_policy, "type": "aws_s3_bucket_policy", "change": {"actions": ["update"], "after": {"bucket": "apply-id"}, "after_unknown": {"policy": true}}}
-	msgs := gate.deny with input as fixture.plan(array.concat(targets, [declared[0], declared[1], declared[2], u]))
+	msgs := gate.deny with input as fixture.plan(array.concat(targets, [declared[0], declared[1], declared[2], u])) with data.policy_plan.state_backend.output_key_creating as null
 	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか、JSON の object として読めないので", [apply_bucket_policy]), msgs)
 }
 
@@ -294,7 +294,7 @@ test_violation_output_bucket_policy_statements_invalid if {
 # Bucket は既に在り、policy の bucket と文書だけが決まらない。同時の作成ではないので数えられないことを落とす。
 test_violation_unknown_document_and_ref_on_existing_bucket if {
 	u := {"address": apply_bucket_policy, "type": "aws_s3_bucket_policy", "change": {"actions": ["update"], "after": {}, "after_unknown": {"bucket": true, "policy": true}}}
-	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか", [apply_bucket_policy]), apply_messages(u))
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか", [apply_bucket_policy]), apply_messages(u)) with data.policy_plan.state_backend.output_key_creating as null
 }
 
 test_violation_counted_policy_not_read_as_document if {
@@ -577,4 +577,57 @@ test_violation_output_key_declaration_half_missing if {
 		msgs := gate.deny with input as fixture.plan(array.concat(targets, declared)) with data.policy_plan as d
 		fixture.has(sprintf("[PLAN-RPE-00] 宣言の policy_plan.state_backend.%s が", [name]), msgs)
 	}
+}
+
+# --- 出力の鍵を足す plan の宣言（lib/output_key.rego） ---
+
+# 宣言の期限は 2026-12-31 の終わりまで。テストの今日は 2026-12-10 の正午。
+creating_today := time.parse_ns("2006-01-02", "2026-12-10") + (((12 * 60) * 60) * 1000000000)
+
+creating_decl := {"reason": "既に state の鍵を持つアカウントへ出力の鍵を足す plan", "expires": "2026-12-31"}
+
+# 出力の鍵を作る plan では、出力の鍵の ARN を持つ2つの出力の Bucket Policy の文書が決まらない。
+unknown_output_policy(address, bucket) := {"address": address, "type": "aws_s3_bucket_policy", "change": {"actions": ["update"], "after": {"bucket": bucket}, "after_unknown": {"policy": true}}}
+
+output_key_with(actions) := {"address": output_key, "type": "aws_kms_key", "change": {"actions": actions, "after": {"id": "output-key-id", "key_id": "output-key-key-id", "arn": output_key_arn}, "after_unknown": {}}}
+
+creating_input(actions) := fixture.plan(array.concat(
+	[targets[0], targets[1], targets[2], targets[3], output_key_with(actions)],
+	[declared[0], unknown_output_policy(output_bucket_policy, "plan-id"), declared[2], unknown_output_policy(apply_bucket_policy, "apply-id"), declared[4]],
+))
+
+creating_input_with(apply_policy) := fixture.plan(array.concat(
+	[targets[0], targets[1], targets[2], targets[3], output_key_with(["create"])],
+	[declared[0], unknown_output_policy(output_bucket_policy, "plan-id"), declared[2], apply_policy, declared[4]],
+))
+
+creating_messages(inp, d, now) := {m |
+	some m in gate.deny with input as inp with data.policy_plan.state_backend.output_key_creating as d with time.now_ns as now
+	startswith(m, "[PLAN-RPE-03]")
+}
+
+test_pass_output_key_creating_unknown_output_policies if {
+	count(creating_messages(creating_input(["create"]), creating_decl, creating_today)) == 0
+}
+
+# 宣言が無いか、期限を過ぎたか、出力の鍵を作らない plan なら、決まらない文書を 03 で落とす。
+test_violation_output_key_creating_unknown_output_policies_not_opened if {
+	every c in [
+		{"actions": ["create"], "decl": null, "now": creating_today},
+		{"actions": ["create"], "decl": creating_decl, "now": time.parse_ns("2006-01-02", "2027-01-01")},
+		{"actions": ["no-op"], "decl": creating_decl, "now": creating_today},
+		{"actions": ["delete", "create"], "decl": creating_decl, "now": creating_today},
+	] {
+		msgs := creating_messages(creating_input(c.actions), c.decl, c.now)
+		fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか", [output_bucket_policy]), msgs)
+		fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか", [apply_bucket_policy]), msgs)
+	}
+}
+
+# 宣言の下でも、決まって JSON の object として読めない文書と、決まる文書の文の数の違いは落とす。
+test_violation_output_key_creating_readable_output_policy if {
+	broken := rc("aws_s3_bucket_policy", apply_bucket_policy, {"bucket": "apply-id", "policy": "{"})
+	short := rc("aws_s3_bucket_policy", apply_bucket_policy, {"bucket": "apply-id", "policy": json.marshal({"Statement": statements(5)})})
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか、JSON の object として読めないので", [apply_bucket_policy]), creating_messages(creating_input_with(broken), creating_decl, creating_today))
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 5 件で", [apply_bucket_policy]), creating_messages(creating_input_with(short), creating_decl, creating_today))
 }

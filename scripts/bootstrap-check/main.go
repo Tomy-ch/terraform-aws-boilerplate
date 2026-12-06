@@ -36,6 +36,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -68,11 +69,12 @@ type deps struct {
 	stdin       io.Reader
 	aws         awsFunc
 	getenv      func(string) string
+	now         func() time.Time
 }
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
-		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv,
+		expected: defaultExpected, conditional: defaultConditional, readFile: os.ReadFile, stdin: os.Stdin, aws: hostAWS("aws"), getenv: os.Getenv, now: time.Now,
 	}))
 }
 

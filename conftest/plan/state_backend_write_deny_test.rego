@@ -1405,3 +1405,18 @@ test_violation_output_key_creating_compares_readable_writer if {
 	startswith(m, "[PLAN-SBW-10] plan_role の role")
 	unknown_count(msgs) == 0
 }
+
+# 宣言が開くのは、出力の鍵の ARN を IAM の policy に持つ3つの role の文書だけ。lock を外す role の決まらない文書は落とす。
+test_violation_output_key_creating_does_not_open_unlock_roles if {
+	every addr in ["module.d.aws_iam_role_policy.this[\"unlock_identity\"]", "module.d.aws_iam_role_policy.this[\"unlock\"]"] {
+		base := iam_unknown(input_with(valid_statements, valid_key_statements))
+		n := [i | some i, rc in base[0].contents.resource_changes; rc.address == addr][0]
+		inp := json.patch(base, [
+			{"op": "replace", "path": sprintf("/0/contents/resource_changes/%d/change/after", [n]), "value": {}},
+			{"op": "replace", "path": sprintf("/0/contents/resource_changes/%d/change/after_unknown", [n]), "value": {"policy": true}},
+		])
+		msgs := msgs_of(with_output_key_rc(inp, output_key_rc(["create"])), output_key_creating_decl)
+		unknown_count(msgs) == 1
+		fixture.has(sprintf("[PLAN-SBW-10] deployment-identity.json: %s の IAM の policy %s が plan で決まらないか", [{"module.d.aws_iam_role_policy.this[\"unlock_identity\"]": "unlock_role", "module.d.aws_iam_role_policy.this[\"unlock\"]": "workload_unlock_role"}[addr], addr]), msgs)
+	}
+}

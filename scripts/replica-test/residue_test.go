@@ -539,7 +539,7 @@ func Test_checkResidue(t *testing.T) {
 
 		out, err := check(t, inv)
 		require.NoError(t, err)
-		assert.Contains(t, out, "✅ 過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1\n")
+		assert.Contains(t, out, "✅ 過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
 	})
 
 	t.Run("過去の同じ run の削除待ちの鍵が3本なら、宣言の本数を超える1本を余剰にする", func(t *testing.T) {
@@ -1017,4 +1017,22 @@ func Test_job_residue(t *testing.T) {
 		require.ErrorIs(t, err, errRecord)
 		assert.Empty(t, h.aws.calls)
 	})
+}
+
+func Test_sumValues(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		m    map[string]int
+		want int
+	}{
+		"空":           {map[string]int{}, 0},
+		"run ごとの本数の和": {map[string]int{"a": 2, "b": 1}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, sumValues(tc.m))
+		})
+	}
 }

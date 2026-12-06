@@ -1398,9 +1398,9 @@ func Test_accountDelegation(t *testing.T) {
 
 		return v
 	}
-	root := `{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":`
+	head := `{"Sid":"AccountKeyAdministration","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":`
 
-	t.Run("委任の文が管理の21 Action だけを許せば真（並びは問わない）", func(t *testing.T) {
+	t.Run("委任の文が、条件なしで管理の21 Action だけを許せば真（並びは問わない）", func(t *testing.T) {
 		t.Parallel()
 
 		var reversed []string
@@ -1408,21 +1408,49 @@ func Test_accountDelegation(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(administrationActions), &reversed))
 		slices.Reverse(reversed)
 
-		assert.True(t, accountDelegation(stmts(root+administrationActions+`}`), n))
-		assert.True(t, accountDelegation(stmts(root+jsonOf(reversed)+`}`), n))
+		assert.True(t, accountDelegation(stmts(head+administrationActions+`,"Resource":"*"}`), n))
+		assert.True(t, accountDelegation(stmts(head+jsonOf(reversed)+`,"Resource":"*"}`), n))
 	})
 
 	for name, s := range map[string]string{
-		"kms:* を許す":   root + `"kms:*"}`,
-		"暗号操作が入る":     root + strings.Replace(administrationActions, `]`, `,"kms:Decrypt"]`, 1) + `}`,
-		"別のアカウントへの委任": strings.Replace(root, "123456789012", "210987654321", 1) + administrationActions + `}`,
-		"Deny":        strings.Replace(root, "Allow", "Deny", 1) + administrationActions + `}`,
-		"委任の文が無い":     `{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/x"},"Action":` + administrationActions + `}`,
+		"kms:* を許す":            head + `"kms:*","Resource":"*"}`,
+		"暗号操作が入る":              head + strings.Replace(administrationActions, `]`, `,"kms:Decrypt"]`, 1) + `,"Resource":"*"}`,
+		"別のアカウントへの委任":          strings.Replace(head, "123456789012", "210987654321", 1) + administrationActions + `,"Resource":"*"}`,
+		"Deny":                 strings.Replace(head, "Allow", "Deny", 1) + administrationActions + `,"Resource":"*"}`,
+		"委任の文が無い":              `{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:role/x"},"Action":` + administrationActions + `,"Resource":"*"}`,
+		"委任を条件で絞る":             head + administrationActions + `,"Resource":"*","Condition":{"ArnEquals":{"aws:PrincipalArn":"arn:aws:iam::123456789012:role/x"}}}`,
+		"委任の Resource が鍵の ARN": head + administrationActions + `,"Resource":"arn:aws:kms:ap-northeast-1:123456789012:key/x"}`,
+		"委任が NotResource":      head + administrationActions + `,"NotResource":"x"}`,
 	} {
 		t.Run(name+"なら偽", func(t *testing.T) {
 			t.Parallel()
 
 			assert.False(t, accountDelegation(stmts(s), n))
+		})
+	}
+}
+
+func Test_unconditioned(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		s    any
+		want bool
+	}{
+		"Sid・Effect・Principal・Action・Resource \"*\" だけ": {map[string]any{"Sid": "x", "Effect": "Allow", "Principal": "p", "Action": "a", "Resource": "*"}, true},
+		"Sid が無い":          {map[string]any{"Effect": "Allow", "Principal": "p", "Action": "a", "Resource": "*"}, true},
+		"Condition を持つ":    {map[string]any{"Effect": "Allow", "Principal": "p", "Action": "a", "Resource": "*", "Condition": map[string]any{}}, false},
+		"Resource が * でない": {map[string]any{"Effect": "Allow", "Principal": "p", "Action": "a", "Resource": "x"}, false},
+		"Resource が無い":     {map[string]any{"Effect": "Allow", "Principal": "p", "Action": "a"}, false},
+		"object でない":       {"x", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := unconditioned(tc.s)
+
+			assert.True(t, ok)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

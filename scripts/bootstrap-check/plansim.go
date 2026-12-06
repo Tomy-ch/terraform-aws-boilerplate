@@ -16,14 +16,16 @@ import (
 // 出力に ARN と context の値を出さない理由は ADR-0602 決定13。
 
 const (
-	typeRolePolicy          = "aws_iam_role_policy"
-	typeRolePolicies        = "aws_iam_role_policies_exclusive"
-	typeRoleAttachments     = "aws_iam_role_policy_attachments_exclusive"
-	typeManagedPolicy       = "aws_iam_policy"
-	typePermissionSet       = "aws_ssoadmin_permission_set"
-	typeAccountAssignment   = "aws_ssoadmin_account_assignment"
-	canaryTargetRegionKey   = "cloudformation:TargetRegion"
-	planPermissionsHeadline = "# plan-permissions"
+	typeRolePolicy        = "aws_iam_role_policy"
+	typeRolePolicies      = "aws_iam_role_policies_exclusive"
+	typeRoleAttachments   = "aws_iam_role_policy_attachments_exclusive"
+	typeManagedPolicy     = "aws_iam_policy"
+	typePermissionSet     = "aws_ssoadmin_permission_set"
+	typeAccountAssignment = "aws_ssoadmin_account_assignment"
+	canaryTargetRegionKey = "cloudformation:TargetRegion"
+	// outputKeyCreatingMaxDays は、出力の鍵を足す plan の宣言の期限の上限（今日から）。
+	outputKeyCreatingMaxDays = 90
+	planPermissionsHeadline  = "# plan-permissions"
 )
 
 var (
@@ -172,9 +174,9 @@ func (c planChange) stringsOf(key string) ([]string, bool) {
 
 // outputKeyCreating は、Policy Test の宣言（conftest/plan/decl.json）の state_backend.output_key_creating を読み、宣言が
 // あって plan が state_backend.output_key を作る（change.actions が create だけ）こと。宣言の形と読み方は
-// plan.state_backend_write_deny と同じである。期限（expires）は形だけを見る。期限を過ぎた宣言はその 11 が落とし、権限の段は
-// Policy の段が通った plan でだけ走る（tf-local の ci-permissions）。宣言を読めないか、宣言の形が違えば errPlanPermDecl。
-func outputKeyCreating(decl []byte, changes []planChange) (bool, error) {
+// plan.state_backend_write_deny と同じである。期限（expires）はその日の終わり（UTC）まで有効で、今日から 90 日より先の期限は
+// 受けない（plan.state_backend_write_deny の 11 と同じ）。宣言を読めないか、宣言の形が違うか、期限を外れれば errPlanPermDecl。
+func outputKeyCreating(decl []byte, changes []planChange, now time.Time) (bool, error) {
 	top, ok := decodeObject(decl)
 	if !ok {
 		return false, xerrors.Wrap(errPlanPermDecl, "JSON の object ではない")
@@ -193,10 +195,19 @@ func outputKeyCreating(decl []byte, changes []planChange) (bool, error) {
 	m, _ := raw.(map[string]any)
 	reason, _ := m["reason"].(string)
 	expires, _ := m["expires"].(string)
-	_, dateErr := time.Parse(time.DateOnly, expires)
+	date, dateErr := time.Parse(time.DateOnly, expires)
 
 	if len(m) != 2 || strings.TrimSpace(reason) == "" || dateErr != nil {
 		return false, xerrors.Wrap(errPlanPermDecl, "output_key_creating が、空でない reason の文字列と、expires（YYYY-MM-DD）だけを持つ object ではない")
+	}
+
+	end := date.AddDate(0, 0, 1)
+	if !now.Before(end) {
+		return false, xerrors.Wrapf(errPlanPermDecl, "output_key_creating の期限 %s が過ぎている", expires)
+	}
+
+	if end.After(now.AddDate(0, 0, outputKeyCreatingMaxDays+1)) {
+		return false, xerrors.Wrapf(errPlanPermDecl, "output_key_creating の期限 %s が、今日から %d 日より先", expires, outputKeyCreatingMaxDays)
 	}
 
 	key, _ := sb["output_key"].(string)
@@ -271,12 +282,14 @@ type rolePolicies struct {
 	deferred   string
 }
 
-// planDocuments は、CI の role ごとの文書。outputKey が真なら、plan で決まらない文書を決められない理由にせず deferred に
-// 残す（roleDocuments）。
+// planDocuments は、CI の role ごとの文書。outputKey が真なら、出力の鍵の ARN を policy に持つ plan・apply・apply-identity の
+// role（deployment-identity/ADR-0201 決定3・5）の、plan で決まらない文書を決められない理由にせず deferred に残す
+// （roleDocuments）。plan は決まらない理由を持たないので、ほかの role の決まらない文書は今までどおり決められない。
 func planDocuments(changes []planChange, n names, outputKey bool) map[string]rolePolicies {
 	out := map[string]rolePolicies{}
 	for _, role := range n.ciRoles() {
-		out[role] = roleDocuments(changes, n, n.roleName(role), outputKey)
+		holdsKey := role == n.plan || role == n.apply || role == n.applyIdentity
+		out[role] = roleDocuments(changes, n, n.roleName(role), outputKey && holdsKey)
 	}
 
 	return out
@@ -658,7 +671,7 @@ func checkPlanPermissions(o planPermOptions, out io.Writer, d deps) error {
 		return xerrors.Wrap(errPlanPermDecl, o.decl)
 	}
 
-	outputKey, err := outputKeyCreating(declRaw, changes)
+	outputKey, err := outputKeyCreating(declRaw, changes, d.now())
 	if err != nil {
 		return err
 	}

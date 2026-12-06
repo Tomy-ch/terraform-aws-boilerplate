@@ -327,7 +327,7 @@ func checkResidue(r *report, d declaration, inv inventory, run string, keyIDs []
 	}
 
 	if len(surplus) == 0 && expired == 0 && len(unparsed) == 0 {
-		r.ok("過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, len(pending))...)
+		r.ok("過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, sumValues(pending))...)
 	}
 }
 
@@ -395,6 +395,16 @@ func residueFields(resource, state string, n int) []publicdiag.Field {
 	return []publicdiag.Field{
 		{Name: "kind", Value: "residue"}, {Name: "resource", Value: resource}, {Name: "state", Value: state}, {Name: "count", Value: strconv.Itoa(n)},
 	}
+}
+
+// sumValues は、run ごとの鍵の本数の和（過去の run の削除待ちの鍵の本数）。
+func sumValues(m map[string]int) int {
+	n := 0
+	for _, v := range m {
+		n += v
+	}
+
+	return n
 }
 
 func countPrefix(names []string, prefix string) int {

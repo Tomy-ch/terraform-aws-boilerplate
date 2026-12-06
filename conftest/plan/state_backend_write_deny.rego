@@ -313,70 +313,31 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SBW-11] %screating を宣言したのに、state の鍵 %q を作る plan ではありません。作成を apply した後なら、data.policy_plan.state_backend.instances[%q] の %s から creating を外してください", [lib.instance_tag(i), declared(i, "state_key"), i.root, i.name])
 }
 
-# 既に state の鍵を持つアカウントへ出力の鍵を足す plan では、鍵の ARN を Resource に持つ CI の role の IAM の policy が決まらない。
-# 宣言したうえで、その plan が宣言の出力の鍵を作るときだけ、決まらない policy の突き合わせを止める。正規の instance だけが持つ。
-# 昇格の PR は、すべてのアカウントの identity root を plan するので、鍵を作り終えたアカウントの plan も宣言の下で通る必要がある。
-# 宣言したのに作らない plan は落とさずに開けず、宣言の残りは期限（expires。その日の終わりまで有効）で落とす。期限の形と上限は
-# .github/*-bypass.toml と同じである。
-output_key_creating_decl := object.get(cfg, "output_key_creating", null)
-
-day_ns := ((24 * 60) * 60) * 1000000000
-
-# 期限の上限（今日から）。
-output_key_creating_max_days := 90
-
-output_key_creating_expiry_ns := time.parse_ns("2006-01-02", output_key_creating_decl.expires) + day_ns if {
-	is_string(output_key_creating_decl.expires)
-	regex.match(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`, output_key_creating_decl.expires)
-}
-
-well_formed_output_key_creating if {
-	is_object(output_key_creating_decl)
-	object.keys(output_key_creating_decl) == {"reason", "expires"}
-	is_string(output_key_creating_decl.reason)
-	trim_space(output_key_creating_decl.reason) != ""
-	output_key_creating_expiry_ns
-}
-
-output_key_creating_expired if time.now_ns() >= output_key_creating_expiry_ns
-
-output_key_creating_too_far if output_key_creating_expiry_ns > time.now_ns() + (output_key_creating_max_days + 1) * day_ns
-
+# 出力の鍵を足す plan の宣言（lib/output_key.rego）。昇格の PR は、すべてのアカウントの identity root を plan するので、
+# 鍵を作り終えたアカウントの plan も宣言の下で通る必要がある。宣言したのに作らない plan は落とさずに開けず、宣言の残りは
+# 期限で落とす。
 deny contains msg if {
 	"output_key_creating" in object.keys(cfg)
-	not well_formed_output_key_creating
-	msg := sprintf("[PLAN-SBW-00] data.policy_plan.state_backend.output_key_creating %v が、空でない reason の文字列と、expires（YYYY-MM-DD）だけを持つ object ではありません", [output_key_creating_decl])
+	not lib.well_formed_output_key_creating
+	msg := sprintf("[PLAN-SBW-00] data.policy_plan.state_backend.output_key_creating %v が、空でない reason の文字列と、expires（YYYY-MM-DD）だけを持つ object ではありません", [lib.output_key_creating_decl])
 }
 
 deny contains msg if {
-	well_formed_output_key_creating
-	not lib.rebasable(object.get(cfg, "output_key", null))
-	msg := sprintf("[PLAN-SBW-00] output_key_creating を宣言したのに、data.policy_plan.state_backend.output_key %v が state_backend.module か deployment_identity.module で始まる address ではありません", [object.get(cfg, "output_key", null)])
+	lib.well_formed_output_key_creating
+	not lib.rebasable(lib.output_key_address)
+	msg := sprintf("[PLAN-SBW-00] output_key_creating を宣言したのに、data.policy_plan.state_backend.output_key %v が state_backend.module か deployment_identity.module で始まる address ではありません", [lib.output_key_address])
 }
 
 deny contains msg if {
-	well_formed_output_key_creating
-	output_key_creating_expired
-	msg := sprintf("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 %s が過ぎています。すべてのアカウントに出力の鍵ができたなら宣言を外し、まだなら期限を延ばしてください", [output_key_creating_decl.expires])
+	lib.well_formed_output_key_creating
+	lib.output_key_creating_expired
+	msg := sprintf("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 %s が過ぎています。すべてのアカウントに出力の鍵ができたなら宣言を外し、まだなら期限を延ばしてください", [lib.output_key_creating_decl.expires])
 }
 
 deny contains msg if {
-	well_formed_output_key_creating
-	output_key_creating_too_far
-	msg := sprintf("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 %s が、今日から %d 日より先です", [output_key_creating_decl.expires, output_key_creating_max_days])
-}
-
-output_key_created if {
-	some c in lib.changes
-	c.rc.address == cfg.output_key
-	c.rc.change.actions == ["create"]
-}
-
-output_key_creating(i) if {
-	i.root == null
-	well_formed_output_key_creating
-	not output_key_creating_expired
-	output_key_created
+	lib.well_formed_output_key_creating
+	lib.output_key_creating_too_far
+	msg := sprintf("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 %s が、今日から %d 日より先です", [lib.output_key_creating_decl.expires, lib.output_key_creating_max_days])
 }
 
 role_names contains name if {
@@ -848,13 +809,17 @@ deny contains msg if {
 	some name in key_object_names
 	some d in iam_documents(i, name)
 	not lib.parsed(d)
-	not output_key_unknown(i, d)
+	not output_key_unknown(i, name, d)
 	msg := sprintf("[PLAN-SBW-10] %s%s: %s の IAM の policy %s が plan で決まらないか、JSON の文書として読めません", [lib.instance_tag(i), d.path, name, d.address])
 }
 
-# 出力の鍵を作る plan で見ないのは、plan で決まらない文書だけである。決まって JSON として読めない文書は落とす。
-output_key_unknown(i, d) if {
-	output_key_creating(i)
+# 出力の鍵の ARN を IAM の policy に持つ role（deployment-identity/ADR-0201 決定3・5）。plan は決まらない理由を持たないので、
+# 出力の鍵を作る plan で見ないのは、この role の、plan で決まらない文書だけにする。決まって JSON として読めない文書は落とす。
+output_key_roles := {"plan_role", "apply_identity_role", "apply_role"}
+
+output_key_unknown(i, name, d) if {
+	lib.output_key_creating(i)
+	name in output_key_roles
 	lib.unknown(d)
 }
 
@@ -865,7 +830,7 @@ iam_readable(i, name) if {
 
 iam_compared(i, _) if {
 	not creating(i)
-	not output_key_creating(i)
+	not lib.output_key_creating(i)
 }
 
 iam_compared(i, name) if iam_readable(i, name)

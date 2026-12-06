@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/stretchr/testify/assert"
@@ -95,8 +96,11 @@ func verifyDeps(f *fakeAWS, files map[string]string) deps {
 		}
 
 		return ""
-	}}
+	}, now: func() time.Time { return testNow }}
 }
+
+// testNow は、テストの今日（2026-12-10 の正午、UTC）。出力の鍵を足す plan の宣言の期限の判定に使う。
+var testNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 func Test_parseVerifyArgs(t *testing.T) {
 	t.Parallel()

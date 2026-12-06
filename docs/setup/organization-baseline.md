@@ -263,7 +263,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 6. 次の CI の plan が変更を示さないことを確かめる
 7. 3.6 の試験を1回行う
 8. `make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` が `NG 0 件` を出すことを確かめる（[bootstrap 手順書](bootstrap.md#一時-iam-user-の削除)。CloudTrail を読む暫定の IAM user を作っていたなら、先に消す）
-9. 下の「plan と apply の全文を読む」を、そのアカウントの plan の出力の Bucket の `pr/`・`branch/`・`apply/` と apply の出力の Bucket の object の各1つで行い、全文を読めることを確かめる。続けて、同じ object を `<project>-read-only` の profile で読むと `AccessDenied` になること、`<project>-terraform-plan` の profile で state Bucket の `identity/terraform.tfstate` を読むと `AccessDenied` になることを確かめる。管理アカウントでは、`organization_admin` の一時の profile でも出力の object が `AccessDenied` になることを確かめる。結果は env の名前と成否だけを Pull Request に書く
+9. 下の「plan と apply の全文を読む」を、そのアカウントの plan の出力の Bucket の `pr/`・`branch/`・`apply/` と apply の出力の Bucket の object の各1つ（そのアカウントに出力の鍵を当てた後の run が書いたもの。当てる前の版は state の鍵で暗号化されたまま残る）で行い、全文を読めることを確かめる。続けて、同じ object を `<project>-read-only` の profile で読むと `AccessDenied` になること、`<project>-terraform-plan` の profile で state Bucket の `identity/terraform.tfstate` を読むと `AccessDenied` になることを確かめる。管理アカウントでは、`organization_admin` の一時の profile でも出力の object が `AccessDenied` になることを確かめる。結果は env の名前と成否だけを Pull Request に書く
 
 #### plan と apply の全文を読む
 

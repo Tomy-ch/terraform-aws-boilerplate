@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -421,6 +422,27 @@ func Test_planDocuments(t *testing.T) {
 			"unlock-identity": {docs: []string{testDoc("unlock_identity")}},
 			"unlock":          {docs: []string{testDoc("unlock")}},
 		}, got)
+	})
+
+	t.Run("出力の鍵を作る plan でも、出力の鍵を持たない role の決まらない文書は決められない", func(t *testing.T) {
+		t.Parallel()
+
+		changes := outputKeyChanges(`["create"]`)
+		for _, k := range []string{"unlock_identity", "unlock"} {
+			changes = withChange(changes, `aws_iam_role_policy.this["`+k+`"]`, setAfter(jsonOf(map[string]any{"name": k, "role": "tabp-admin-ci-" + strings.ReplaceAll(k, "_", "-")}), `{"policy":true}`))
+		}
+
+		got := planDocuments(mustChanges(t, changes), n, true)
+
+		for _, role := range []string{n.unlockIdentity, n.unlock} {
+			assert.Empty(t, got[role].deferred, role)
+			assert.Contains(t, got[role].unresolved, "の文書が plan で決まらない", role)
+		}
+
+		for _, role := range []string{n.plan, n.apply, n.applyIdentity} {
+			assert.NotEmpty(t, got[role].deferred, role)
+			assert.Empty(t, got[role].unresolved, role)
+		}
 	})
 
 	t.Run("no-op の resource が after を持たなければ、その role は文書を決められない", func(t *testing.T) {
@@ -1829,7 +1851,7 @@ func Test_outputKeyCreating(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, err := outputKeyCreating([]byte(tc.decl), mustChanges(t, append(identityPlanChanges(), outputKeyRC(tc.actions))))
+			got, err := outputKeyCreating([]byte(tc.decl), mustChanges(t, append(identityPlanChanges(), outputKeyRC(tc.actions))), testNow)
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
@@ -1853,29 +1875,46 @@ func Test_outputKeyCreating(t *testing.T) {
 				change["actions"] = actions
 			}
 
-			got, err := outputKeyCreating([]byte(outputKeyDecl), mustChanges(t, append(identityPlanChanges(), rc)))
+			got, err := outputKeyCreating([]byte(outputKeyDecl), mustChanges(t, append(identityPlanChanges(), rc)), testNow)
 
 			require.NoError(t, err)
 			assert.False(t, got)
 		})
 	}
 
-	t.Run("期限は形だけを見て、過ぎた日でも開ける（期限の経過は Policy の段の PLAN-SBW-11 が落とす）", func(t *testing.T) {
-		t.Parallel()
+	// 期限はその日の終わり（UTC）まで有効で、上限は今日から 90 日（plan.state_backend_write_deny の 11 と同じ）。
+	for name, tc := range map[string]struct {
+		expires string
+		now     time.Time
+		ok      bool
+	}{
+		"期限の日の終わりの直前":  {"2026-12-31", time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC), true},
+		"期限の翌日の始まり":    {"2026-12-31", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), false},
+		"期限が今日から 90 日": {"2027-03-10", testNow, true},
+		"期限が今日から 91 日": {"2027-03-11", testNow, false},
+		"期限が遠い過去":      {"2000-01-01", testNow, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		past := strings.Replace(outputKeyDecl, `"expires":"2026-12-31"`, `"expires":"2000-01-01"`, 1)
-		require.NotEqual(t, outputKeyDecl, past)
+			decl := strings.Replace(outputKeyDecl, `"expires":"2026-12-31"`, `"expires":"`+tc.expires+`"`, 1)
+			got, err := outputKeyCreating([]byte(decl), mustChanges(t, append(identityPlanChanges(), outputKeyRC(`["create"]`))), tc.now)
 
-		got, err := outputKeyCreating([]byte(past), mustChanges(t, append(identityPlanChanges(), outputKeyRC(`["create"]`))))
+			if !tc.ok {
+				require.ErrorIs(t, err, errPlanPermDecl)
 
-		require.NoError(t, err)
-		assert.True(t, got)
-	})
+				return
+			}
+
+			require.NoError(t, err)
+			assert.True(t, got)
+		})
+	}
 
 	t.Run("宣言があっても、plan に出力の鍵が無ければ開けない", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := outputKeyCreating([]byte(outputKeyDecl), mustChanges(t, identityPlanChanges()))
+		got, err := outputKeyCreating([]byte(outputKeyDecl), mustChanges(t, identityPlanChanges()), testNow)
 
 		require.NoError(t, err)
 		assert.False(t, got)
@@ -1900,7 +1939,7 @@ func Test_outputKeyCreating(t *testing.T) {
 		t.Run(name+"なら errPlanPermDecl", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := outputKeyCreating([]byte(decl), mustChanges(t, append(identityPlanChanges(), outputKeyRC(`["create"]`))))
+			_, err := outputKeyCreating([]byte(decl), mustChanges(t, append(identityPlanChanges(), outputKeyRC(`["create"]`))), testNow)
 
 			require.ErrorIs(t, err, errPlanPermDecl)
 		})
