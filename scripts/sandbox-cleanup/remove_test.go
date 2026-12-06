@@ -208,31 +208,36 @@ func Test_nukeOutput_end_failedOrder(t *testing.T) {
 	x, y := logLine("error", "x", nil), logLine("error", "y", nil)
 	fatal := logLine("fatal", "failed", nil)
 
-	end := func(tail ...string) int {
+	parse := func(tail ...string) (nukeOutput, removal) {
 		text := strings.Replace(failedTwo(1, 1), strings.Join([]string{marker, roleRow, x, aliasRow, y, fatal}, "\n"), strings.Join(tail, "\n"), 1)
 		out := parseRemove(text)
 
-		return out.end(out.removal(validSet()))
+		return out, out.removal(validSet())
 	}
 
 	t.Run("失敗の印の後に資源と理由の組が交互に並び、最後に fatal なら endFailed", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, endFailed, end(marker, roleRow, x, aliasRow, y, fatal))
+		out, r := parse(marker, roleRow, x, aliasRow, y, fatal)
+		assert.Equal(t, endFailed, out.end(r))
 	})
 
 	for name, tail := range map[string][]string{
-		"資源の行が2つ続き、理由の行が2つ続く": {marker, roleRow, aliasRow, x, y, fatal},
-		"理由の行が資源の行の前":         {marker, x, roleRow, aliasRow, y, fatal},
-		"fatal が最後の組の前":       {marker, roleRow, x, fatal, aliasRow, y},
-		"fatal の後に理由の行":       {marker, roleRow, x, aliasRow, fatal, y},
-		"同じ資源の組が2つ":           {marker, roleRow, x, roleRow, y, fatal},
-		"組の外の理由の行が余分":         {marker, roleRow, x, y, aliasRow, y, fatal},
+		"資源の行が2つ続き、理由の行が2つ続く":   {marker, roleRow, aliasRow, x, y, fatal},
+		"理由の行が資源の行の前":           {marker, x, roleRow, aliasRow, y, fatal},
+		"fatal が最後の組の前":         {marker, roleRow, x, fatal, aliasRow, y},
+		"fatal の後に理由の行":         {marker, roleRow, x, aliasRow, fatal, y},
+		"同じ資源の組が2つ":             {marker, roleRow, x, roleRow, y, fatal},
+		"1つ目の組に理由の行が2つ、2つ目の組に0": {marker, roleRow, x, y, aliasRow, fatal},
 	} {
-		t.Run(name+"なら endUnknown", func(t *testing.T) {
+		t.Run(name+"なら、件数が合っても順序で endUnknown", func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, endUnknown, end(tail...))
+			out, r := parse(tail...)
+			require.Equal(t, [4]int{2, 2, 1, 1}, [4]int{out.tail, len(out.reasons), out.markers, out.fatal}, "件数の検査では落ちない形")
+			require.Equal(t, 2, total(r.failed))
+			assert.True(t, out.tailBroken)
+			assert.Equal(t, endUnknown, out.end(r))
 		})
 	}
 }

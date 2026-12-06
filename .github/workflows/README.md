@@ -507,9 +507,11 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   渡す。消えるのを待つ周が 36 を超えると aws-nuke は fatal で止まり、掃除の driver は 2 にする。待ちの眠りの上限は3分で、
   job の timeout（30分）の内に `schedule-keys`・削除の後の照合・`verdict` まで走る。S3 の Bucket を空にする処理（Remove の
   中で版と object を消す）と、消せない資源の周（aws-nuke が3周で打ち切る）は、この上限の外にある
-- **鍵の予約は、削除が判定できなかった run では行わない。** `schedule-keys` は `guard` が 0 で、削除の結果が在り 2 でない
-  ときだけ起動する。削除が消せないものを残した（1）だけなら予約を続ける —— 鍵の予約は alias の削除に依らず、消せない
-  Bucket が1つ在るだけで鍵の課金を続けない
+- **鍵の予約は、削除が判定できなかった run と、余剰の Bucket が残っている run では行わない。** `schedule-keys` は `guard` が
+  0 で、削除の結果が在り 2 でないときだけ起動する。削除が消せない role や alias を残した（1）だけなら予約を続ける。予約の
+  前に `s3api list-buckets` を読み、照合の余剰の Bucket がまだ在れば、どの鍵も読まず予約もせずに 2 にする（一覧の失敗・
+  拒否・読めない応答も 2）—— aws-nuke の削除の段は再列挙に見えない資源を消えたと数え、S3Bucket の列挙は `GetBucketTagging`
+  に失敗した Bucket を黙って落とすので、削除の結果が 0 でも Bucket が残りうる。余剰の Bucket が0件なら一覧を読まない
 - **消えたことは、aws-nuke の自己申告ではなく削除の後の照合で確かめる。** `postcheck` は掃除の role の読み取りだけで、
   消してよい余剰も消さない余剰も残っていないことと、照合が余剰とした鍵がどれも削除待ちで予定日が期待残存の宣言の窓の
   内側にあることを確かめる。消した直後の一覧の遅れのために、10 秒おきに 6 回まで読み直す。予約した鍵は、次の run の照合で
@@ -541,8 +543,9 @@ alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-r
 列挙と分類がすべて通ったときだけ書く。multi-Region の鍵は、掃除の driver が予約しないので、状態を問わず消さない余剰に
 数える。
 
-止め方: environment `sandbox-cleanup` は保護設定ごと維持し、消さない。消した environment は同じ名前で作り直されることがあり、
-そのとき保護設定を失ったまま OIDC の token の `sub` が同じになり、role の信頼条件を満たせてしまう。
+止め方: environment `sandbox-cleanup` は保護設定ごと維持し、消さない。role の信頼条件は OIDC の token の `sub` が含む
+リポジトリと environment の名前で限る（ADR-0602 決定14）ので、消した後に同じ名前の environment が保護設定なしで作られると、
+その environment の job が role の信頼条件を満たしうる。
 
 - **通常の停止。** workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。掃除の job だけを
   止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が資格情報の前に
@@ -552,8 +555,7 @@ alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-r
   （`gh api -X POST repos/<owner>/<repo>/actions/runs/<run の ID>/force-cancel`）を使う。止めても、aws-nuke と aws が
   既に送って受け付けられた削除と鍵の削除の予約は戻らない（予約の取り消しは下の「保証しないこと」）。残りは次の run の
   掃除が照合からやり直す
-- **role の引き受けそのものを止める（break-glass）。** 新しい role の引き受けを止めるには、人が identity root の IAM の
-  掃除の role の信頼条件を変える。workflow と environment の設定は引き受けの前の段で止めるだけで、role の信頼は止めない
+- **role の引き受けそのものを止める（break-glass）。** 人が identity root の IAM の、掃除の role の信頼条件を変える
 
 保証しないこと:
 

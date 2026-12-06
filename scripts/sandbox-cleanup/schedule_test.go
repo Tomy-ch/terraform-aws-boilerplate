@@ -49,6 +49,17 @@ func tagsOut(pairs ...[2]string) result {
 	return result{out: string(raw)}
 }
 
+func bucketsOut(names ...string) result {
+	items := make([]map[string]string, 0, len(names))
+	for _, n := range names {
+		items = append(items, map[string]string{"Name": n})
+	}
+
+	raw, _ := json.Marshal(map[string]any{"Buckets": items})
+
+	return result{out: string(raw)}
+}
+
 func ownTags() result {
 	return tagsOut([2]string{"tabp:run", "itsb1a2b3c4c1"}, [2]string{"tabp:usecase", "state-backend"}, [2]string{"Name", "x"})
 }
@@ -70,6 +81,10 @@ func scheduleResponses(ids ...string) map[string]result {
 // scheduleCase は、guard が0で削除の結果が remove の作業ディレクトリで schedule-keys を起動する。
 func scheduleCase(t *testing.T, s leftover.Set, remove string, responses map[string]result, setup func(t *testing.T, d *deps, work string)) (int, string, *fakeAWS, string) {
 	t.Helper()
+
+	if _, ok := responses["s3api list-buckets"]; !ok && responses != nil {
+		responses["s3api list-buckets"] = bucketsOut(resBucket)
+	}
 
 	d, fa, fn, work := testDeps(t, responses)
 	g := validGuard()
@@ -111,6 +126,7 @@ func Test_job_scheduleKeys(t *testing.T) {
 			assert.Equal(t, 0, code, out)
 			assert.Equal(t, "0", readResult(t, work, "schedule-keys"))
 			assert.Equal(t, []string{
+				"s3api list-buckets --profile " + profile + " --region " + region + " --output json",
 				"kms describe-key --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
 				"kms list-resource-tags --key-id " + keyID + " --profile " + profile + " --region " + region + " --output json",
 				"kms schedule-key-deletion --key-id " + keyID + " --pending-window-in-days 30 --profile " + profile + " --region " + region + " --output json",
@@ -225,7 +241,7 @@ func Test_job_scheduleKeys(t *testing.T) {
 
 		code, out, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
 		assert.Equal(t, 0, code, out)
-		assert.Len(t, fa.calls, 2)
+		assert.Len(t, fa.calls, 3, "list-buckets と2本の describe-key")
 		assert.NotContains(t, out, "✅ 鍵の削除を")
 		assert.Contains(t, out, "⚠️ 既に削除待ちの鍵は予約し直さない\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n")
 	})
@@ -265,6 +281,66 @@ func Test_job_scheduleKeys(t *testing.T) {
 		_, _, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
 		assert.NotContains(t, strings.Join(fa.calls, "\n"), "list-resource-tags")
 	})
+
+	t.Run("余剰の Bucket が削除の後も残っていれば、鍵を読まず予約もせずに2で、識別子を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		r := scheduleResponses(keyID, otherKeyID)
+		r["s3api list-buckets"] = bucketsOut(resBucket, bucket2)
+
+		code, out, fa, work := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.Equal(t, 2, code, out)
+		assert.Equal(t, "2", readResult(t, work, "schedule-keys"))
+		assert.Equal(t, []string{"s3api list-buckets --profile " + profile + " --region " + region + " --output json"}, fa.calls)
+		assert.Contains(t, out, "❌ 余剰の Bucket が削除の後も残っている（鍵を予約しない）\n診断: kind=residue; resource=s3-bucket; count=1\n")
+	})
+
+	t.Run("余剰の Bucket が一覧に無ければ、鍵の予約に進む", func(t *testing.T) {
+		t.Parallel()
+
+		r := scheduleResponses(keyID, otherKeyID)
+		r["s3api list-buckets"] = bucketsOut(resBucket, "itsb1a2b3c4d1-sandbox-tfapply-"+sandbox+"-"+region+"-an")
+
+		code, out, fa, _ := scheduleCase(t, twoKeys(), "0", r, nil)
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "s3api list-buckets --profile "+profile+" --region "+region+" --output json", fa.calls[0])
+		assert.Contains(t, strings.Join(fa.calls, "\n"), "schedule-key-deletion --key-id "+keyID)
+	})
+
+	t.Run("余剰の Bucket が0件なら、Bucket の一覧を読まずに鍵の予約に進む", func(t *testing.T) {
+		t.Parallel()
+
+		s := twoKeys()
+		s.Buckets = []string{}
+		r := scheduleResponses(keyID, otherKeyID)
+		r["s3api list-buckets"] = result{err: errAWS}
+
+		code, out, fa, _ := scheduleCase(t, s, "0", r, nil)
+		assert.Equal(t, 0, code, out)
+		assert.NotContains(t, strings.Join(fa.calls, "\n"), "s3api list-buckets")
+	})
+
+	for name, bad := range map[string]result{
+		"一覧の要求が拒まれた":     {err: &awsError{call: "s3api list-buckets"}},
+		"一覧が0件":          {out: `{"Buckets":[]}`},
+		"Buckets の欄が無い":  {out: `{"Owner":{}}`},
+		"Buckets が null": {out: `{"Buckets":null}`},
+		"Name の欠けた要素":    {out: `{"Buckets":[{"CreationDate":"2026-12-01T00:00:00Z"}]}`},
+		"続きの頁が在る":        {out: `{"Buckets":[{"Name":"x"}],"ContinuationToken":"t"}`},
+		"JSON でない":       {out: `x`},
+	} {
+		t.Run("Bucket の"+name+"なら、鍵を読まず予約もせずに2", func(t *testing.T) {
+			t.Parallel()
+
+			r := scheduleResponses(keyID, otherKeyID)
+			r["s3api list-buckets"] = bad
+
+			code, out, fa, work := scheduleCase(t, twoKeys(), "0", r, nil)
+			assert.Equal(t, 2, code, out)
+			assert.Equal(t, "2", readResult(t, work, "schedule-keys"))
+			assert.Len(t, fa.calls, 1)
+		})
+	}
 
 	t.Run("読めない応答の鍵があれば2", func(t *testing.T) {
 		t.Parallel()
@@ -387,6 +463,59 @@ func Test_job_scheduleKey(t *testing.T) {
 		_, _, fa, err := outcome(t, result{out: `{}`})
 		require.ErrorIs(t, err, errResponse)
 		assert.Len(t, fa.calls, 1)
+	})
+}
+
+func Test_job_remainingBuckets(t *testing.T) {
+	t.Parallel()
+
+	remaining := func(t *testing.T, r result) (int, error) {
+		t.Helper()
+
+		j, _, _ := scheduleJob(t, map[string]result{"s3api list-buckets": r})
+
+		return j.remainingBuckets([]string{bucket, bucket2})
+	}
+
+	for name, c := range map[string]struct {
+		r    result
+		want int
+	}{
+		"どれも無い":   {bucketsOut(resBucket), 0},
+		"1つ残る":    {bucketsOut(resBucket, bucket), 1},
+		"2つとも残る":  {bucketsOut(bucket2, resBucket, bucket), 2},
+		"接頭辞だけ同じ": {bucketsOut(resBucket, bucket+"x"), 0},
+	} {
+		t.Run(name+"なら、まだ在る余剰の Bucket の数を返す", func(t *testing.T) {
+			t.Parallel()
+
+			n, err := remaining(t, c.r)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, n)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"0件":             `{"Buckets":[]}`,
+		"Buckets の欄が無い":  `{}`,
+		"Buckets が null": `{"Buckets":null}`,
+		"Name の欠けた要素":    `{"Buckets":[{}]}`,
+		"続きの頁が在る":        `{"Buckets":[{"Name":"x"}],"ContinuationToken":"t"}`,
+		"JSON でない":       `x`,
+	} {
+		t.Run(name+"なら errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := remaining(t, result{out: body})
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
+
+	t.Run("要求の失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := remaining(t, result{err: &awsError{call: "s3api list-buckets"}})
+		require.ErrorIs(t, err, errAWS)
 	})
 }
 
