@@ -1261,7 +1261,8 @@ break_glass_via_exact(s, via) if {
 	{v | some v in lib.as_array(conditions(s).stringequals["kms:viaservice"])} == {via}
 }
 
-# break-glass の例外は、正規の instance の state Bucket の Bucket Policy と state の鍵の Key Policy にだけ置く。出力の Bucket と
+# break-glass の例外は、正規の instance の state Bucket の Bucket Policy と state の鍵の Key Policy と、report の鍵の Key Policy の
+# 管理の文（下の ec2_report_break_glass_principal）にだけ置く。出力の Bucket と
 # reference の root のメンバーの instance の policy に、その ARN か、どのアカウントでも同じ name・path の role に当たる値が
 # 現れれば落とす。出力の Bucket の Bucket Policy の Deny の例外は、ほかの規則が文の数（PLAN-RPE-03）と Effect（PLAN-AIO-06）
 # しか見ない。 v1.0.0 で削除: #141
@@ -1272,9 +1273,40 @@ deny contains msg if {
 	r.document.type in {"aws_s3_bucket_policy", "aws_kms_key_policy"}
 	lib.root_name(r.document.path) == break_glass_input_root
 	not r.document.address in {declared(i, "bucket_policy"), declared(i, "key_policy")}
-	walk(r.body, [_, v])
+	walk(r.body, [loc, v])
 	names_break_glass(v, arn)
-	msg := sprintf("[PLAN-SBW-12] %s: %s が break-glass の role の ARN %s に当たる値 %s を持っています。break-glass の例外は state Bucket の Bucket Policy と state の鍵の Key Policy にだけ置きます", [r.document.path, r.document.address, arn, v])
+	not ec2_report_break_glass_principal(r, loc, v, arn)
+	msg := sprintf("[PLAN-SBW-12] %s: %s が break-glass の role の ARN %s に当たる値 %s を持っています。break-glass の例外は state Bucket の Bucket Policy と state の鍵の Key Policy と、report の鍵の Key Policy の宣言の Sid の管理の文の Principal にだけ置きます", [r.document.path, r.document.address, arn, v])
+}
+
+# report の鍵は委任を持たず、break-glass の role を管理者に名指す（organization-baseline/ADR-0102 決定6）。例外は宣言した Key Policy
+# の、宣言の Sid の1つの文の Principal に限る。その文は、宣言の管理の Action のすべてを Resource "*" で条件なしに許す Allow で、
+# 名指す principal はその instance の break-glass の role の ARN の1つだけとする。ほかの文や値に break-glass が現れれば、今までどおり落とす。 v1.0.0 で削除: #141
+ec2_report_decl := object.get(object.get(data.policy_plan, "organization_baseline", {}), "ec2_report", {})
+
+ec2_report_break_glass_principal(r, loc, v, arn) if {
+	lib.iam_match(v, arn)
+	r.document.address == ec2_report_decl.key_policy
+	is_array(r.body.Statement)
+	count(loc) in {4, 5}
+	loc[0] == "Statement"
+	array.slice(loc, 2, 4) == ["Principal", "AWS"]
+	s := r.body.Statement[loc[1]]
+	is_string(ec2_report_decl.key_break_glass_statement_sid)
+	s.Sid == ec2_report_decl.key_break_glass_statement_sid
+	ec2_report_break_glass_statement(s)
+	count([x | some x in r.body.Statement; x.Sid == s.Sid]) == 1
+}
+
+ec2_report_break_glass_statement(s) if {
+	s.Effect == "Allow"
+	object.keys(s) == {"Sid", "Effect", "Principal", "Action", "Resource"}
+	object.keys(s.Principal) == {"AWS"}
+	count(lib.as_array(s.Principal.AWS)) == 1
+	s.Resource == "*"
+	is_array(ec2_report_decl.key_administration_actions)
+	count(ec2_report_decl.key_administration_actions) > 0
+	{a | some a in lib.lower_all(s.Action)} == {lower(a) | some a in ec2_report_decl.key_administration_actions}
 }
 
 names_break_glass(v, arn) if {

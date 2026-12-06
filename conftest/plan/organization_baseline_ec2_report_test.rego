@@ -149,6 +149,24 @@ test_violation_key_deleter_is_not_break_glass if {
 	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 }
 
+# PLAN-SBW-12 は宣言の Sid の文の Principal にだけ break-glass の role を受けるので、その Sid を実物と一致させる。
+test_violation_key_deleter_sid_differs if {
+	s := [key_admin([apply_identity_arn]), json.patch(key_deleter([break_glass_arn]), [{"op": "replace", "path": "/Sid", "value": "Admin"}]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+# 宣言が無く、文にも Sid が無くても通さない。
+test_violation_key_deleter_without_sid_and_undeclared if {
+	s := [key_admin([apply_identity_arn]), object.remove(key_deleter([break_glass_arn]), ["Sid"]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	found := gate.deny with input as fixture.plan(with_key_statements(s)) with data.policy_plan.organization_baseline.ec2_report.key_break_glass_statement_sid as null
+	{m | some m in found; startswith(m, "[PLAN-EC2R-04]")} != set()
+}
+
+test_violation_key_deleter_sid_undeclared if {
+	found := gate.deny with input as fixture.plan(all_good) with data.policy_plan.organization_baseline.ec2_report.key_break_glass_statement_sid as null
+	{m | some m in found; startswith(m, "[PLAN-EC2R-04]")} != set()
+}
+
 test_violation_apply_identity_can_delete_key if {
 	s := [key_deleter([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
 	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}

@@ -198,6 +198,9 @@ good_bootstrap_statement(s) if {
 
 bootstrap_user_arn := object.get(decl, "bootstrap_executor_user_arn", "")
 
+# break-glass の管理の文の Sid。PLAN-SBW-12 は、この Sid の文の Principal にだけ break-glass の role を受ける。
+break_glass_sid := object.get(decl, "key_break_glass_statement_sid", null)
+
 bootstrap_count_ok if {
 	bootstrap_user_arn == null
 	count(bootstrap_statements) == 0
@@ -251,6 +254,8 @@ good_key_policy if {
 	key_actions(deleting_admins[0]) == admin_actions
 	key_actions(other_admins[0]) == admin_actions - {"kms:schedulekeydeletion"}
 	key_principals(deleting_admins[0]) == {break_glass_arn}
+	is_string(break_glass_sid)
+	object.get(deleting_admins[0], "Sid", null) == break_glass_sid
 	admins := key_principals(other_admins[0])
 	readers := key_principals(read_statements[0])
 	count(admins) == 1
@@ -270,7 +275,7 @@ deny contains msg if {
 	after("role")
 	after("key_policy")
 	not good_key_policy
-	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文（と、宣言の Sid の段4 の実行者の文）だけではないか、管理と読み取りの role・段4 の実行者が宣言の ARN と一致しません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
+	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文（と、宣言の Sid の段4 の実行者の文）だけではないか、break-glass の文の Sid が宣言の key_break_glass_statement_sid でないか、管理と読み取りの role・段4 の実行者が宣言の ARN と一致しません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
 }
 
 # report の書き込みの暗号化を aws:kms と report の鍵に限る3つの Deny（決定1）。header の無い書き込みを通すため、Null で

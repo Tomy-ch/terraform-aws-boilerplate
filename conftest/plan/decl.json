@@ -888,6 +888,7 @@
         "key_policy": "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this",
         "role": "module.organization_baseline.module.ec2_report.aws_iam_role.this",
         "role_policy": "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this",
+        "key_break_glass_statement_sid": "BreakGlassKeyAdministration",
         "key_bootstrap_statement_sid": "BootstrapExecutorKeyAdministration",
         "apply_identity_role_arn": "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity",
         "plan_role_arn": "arn:aws:iam::111111111111:role/tabp-admin-ci-plan",
