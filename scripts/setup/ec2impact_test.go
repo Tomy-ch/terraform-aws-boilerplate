@@ -450,7 +450,7 @@ func Test_newEc2ImpactFound(t *testing.T) {
 	t.Parallel()
 
 	f := newEc2ImpactFound()
-	for _, m := range []ec2Found{f.snapshots, f.images, f.templates, f.templatesUnset, f.launchConfigs, f.launchConfigsUnset, f.imdsUsed, f.imdsUnused, f.stopped} {
+	for _, m := range []ec2Found{f.snapshots, f.images, f.templates, f.templatesUnset, f.launchConfigs, f.launchConfigsUnset, f.imdsUsed, f.imdsUnused, f.imdsYoung, f.stopped} {
 		require.NotNil(t, m)
 		m["r"] = append(m["r"], "x")
 	}
@@ -1325,7 +1325,6 @@ const ec2CleanJudged = "✅ snapshot_block_public_access.state = block_all_shari
 	"✅ instance_metadata_defaults.http_tokens_enforced = enabled: HttpTokens が optional か指定の無い起動設定が無い\n" +
 	"✅ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が無い\n" +
 	"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使っていないものが 0 件在る\n" +
-	"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動し、IMDSv1 を使うかを観測しきれていないものが 0 件在る\n" +
 	"  注記: instance_metadata_defaults.http_tokens = required: 止まっているか止まりかけで HttpTokens が optional の instance が 0 件在る。起動したときに IMDSv1 を使うかは読めない\n"
 
 func Test_judgeEc2Impact(t *testing.T) {
@@ -1367,11 +1366,22 @@ func Test_judgeEc2Impact(t *testing.T) {
 		return f
 	}
 
+	t.Run("IMDSv1 を使ったものが無くても、観測しきれていない instance が在れば ✅ にせず ❌ にする", func(t *testing.T) {
+		t.Parallel()
+
+		f := newEc2ImpactFound()
+		f.imdsYoung[testRegion] = []string{"i-young"}
+		out, ngs := judge(f, ec2ImpactPlan{required: true}, false)
+		assert.Equal(t, 1, ngs)
+		assert.Contains(t, out, "❌ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動したもの（停止と起動で起動の時刻が新しくなったものを含む）が 1 件在り、IMDSv1 を使うかを観測しきれていないので判定できない（ap-northeast-1 1件）\n")
+		assert.Contains(t, out, "✅ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使ったもの")
+	})
+
 	t.Run("付けると変わるものが在れば ❌ と注記を、ID を伏せてリージョンごとの件数で出す", func(t *testing.T) {
 		t.Parallel()
 
 		out, ngs := judge(found(), all, false)
-		assert.Equal(t, 4, ngs)
+		assert.Equal(t, 5, ngs)
 		assert.Equal(t, "# t\n"+
 			"❌ snapshot_block_public_access.state = block_all_sharing: 公開の snapshot が 1 件在り、付けると非公開になる（us-east-1 1件）\n"+
 			"  注記: image_block_public_access.state = block_new_sharing: 公開の AMI が 2 件在る。在るものは公開のまま残り、新しく公開できなくなる（us-east-1 2件）\n"+
@@ -1379,8 +1389,8 @@ func Test_judgeEc2Impact(t *testing.T) {
 			"  注記: instance_metadata_defaults.http_tokens_enforced = enabled: 既定か最新の版か、Auto Scaling group が番号で名指す版で、HttpTokens の指定が無い起動テンプレートの版が 1 件在る。アカウントの既定に従い、付けると required になるので起動は失敗しない（ap-northeast-1 1件）\n"+
 			"❌ instance_metadata_defaults.http_tokens_enforced = enabled: HttpTokens が optional か指定の無い起動設定が 2 件在り（うち指定の無いもの 1 件。Auto Scaling は指定が無ければ optional にする）、付けるとそれでの起動が失敗する（ap-northeast-1 2件）\n"+
 			"❌ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が 1 件在り、同じ設定で新しく起動する instance（Auto Scaling の置き換えなど）が IMDSv1 を使えなくなる（ap-northeast-1 1件）\n"+
+			"❌ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動したもの（停止と起動で起動の時刻が新しくなったものを含む）が 1 件在り、IMDSv1 を使うかを観測しきれていないので判定できない（us-east-1 1件）\n"+
 			"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使っていないものが 1 件在る（ap-northeast-1 1件）\n"+
-			"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動し、IMDSv1 を使うかを観測しきれていないものが 1 件在る（us-east-1 1件）\n"+
 			"  注記: instance_metadata_defaults.http_tokens = required: 止まっているか止まりかけで HttpTokens が optional の instance が 1 件在る。起動したときに IMDSv1 を使うかは読めない（us-east-1 1件）\n",
 			out)
 
@@ -1393,7 +1403,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 		t.Parallel()
 
 		out, ngs := judge(found(), all, true)
-		assert.Equal(t, 4, ngs)
+		assert.Equal(t, 5, ngs)
 		assert.Contains(t, out, "公開の snapshot が 1 件在り、付けると非公開になる（us-east-1: snap-1）\n")
 		assert.Contains(t, out, "公開の AMI が 2 件在る。在るものは公開のまま残り、新しく公開できなくなる（us-east-1: ami-1・ami-2）\n")
 		assert.Contains(t, out, "起動テンプレートの版が 1 件在り、付けるとその版での起動が失敗する（ap-northeast-1: lt-1 版 3）\n")
@@ -1401,7 +1411,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 		assert.Contains(t, out, "付けるとそれでの起動が失敗する（ap-northeast-1: old-lc・bare-lc）\n")
 		assert.Contains(t, out, "IMDSv1 を使えなくなる（ap-northeast-1: i-used）\n")
 		assert.Contains(t, out, "使っていないものが 1 件在る（ap-northeast-1: i-unused）\n")
-		assert.Contains(t, out, "観測しきれていないものが 1 件在る（us-east-1: i-young）\n")
+		assert.Contains(t, out, "IMDSv1 を使うかを観測しきれていないので判定できない（us-east-1: i-young）\n")
 		assert.Contains(t, out, "起動したときに IMDSv1 を使うかは読めない（us-east-1: i-stopped）\n")
 	})
 

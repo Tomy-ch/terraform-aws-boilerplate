@@ -840,9 +840,13 @@ func judgeEc2Impact(r *report, w io.Writer, showIDs bool, f ec2ImpactFound, plan
 			r.check(true, fmt.Sprintf("%s%sに IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が無い", head, running))
 		}
 
+		// 観測しきれていない instance は、使ったかを判定できないので ✅ に含めず ❌ にする。
+		if n := f.imdsYoung.total(); n > 0 {
+			r.ng(fmt.Sprintf("%s実行中か起動中で HttpTokens が optional の instance のうち、%sの始まりより後に起動したもの（停止と起動で起動の時刻が新しくなったものを含む）が %d 件在り、IMDSv1 を使うかを観測しきれていないので判定できない%s",
+				head, window, n, f.imdsYoung.describe(showIDs)))
+		}
+
 		note("%s%sに IMDSv1 を使っていないものが %d 件在る%s", head, running, f.imdsUnused.total(), f.imdsUnused.describe(showIDs))
-		note("%s実行中か起動中で HttpTokens が optional の instance のうち、%sの始まりより後に起動し、IMDSv1 を使うかを観測しきれていないものが %d 件在る%s",
-			head, window, f.imdsYoung.total(), f.imdsYoung.describe(showIDs))
 		note("%s止まっているか止まりかけで HttpTokens が optional の instance が %d 件在る。起動したときに IMDSv1 を使うかは読めない%s", head, f.stopped.total(), f.stopped.describe(showIDs))
 	}
 }
