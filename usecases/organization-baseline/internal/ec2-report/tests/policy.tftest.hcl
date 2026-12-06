@@ -56,7 +56,10 @@ run "bucket_policy" {
           Principal = "*"
           Action    = "s3:PutObject"
           Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
-          Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+          Condition = {
+            Null            = { "s3:x-amz-server-side-encryption" = "false" }
+            StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+          }
         },
         {
           Sid       = "DenyObjectWriteWithOtherKey"
@@ -64,7 +67,21 @@ run "bucket_policy" {
           Principal = "*"
           Action    = "s3:PutObject"
           Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
-          Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000" } }
+          Condition = {
+            Null            = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "false" }
+            StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000" }
+          }
+        },
+        {
+          Sid       = "DenyObjectEncryptionWithManagedKey"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
+          Condition = {
+            StringEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+            Null         = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "true" }
+          }
         },
         {
           Sid       = "DenyObjectDeletion"
@@ -75,7 +92,7 @@ run "bucket_policy" {
         },
       ]
     }
-    error_message = "Bucket Policy が、TLS の要求・report の role の外の書き込み・aws:kms でない暗号化の書き込み・report の鍵でない鍵の書き込み・削除を拒む5つの Deny だけになっていません。"
+    error_message = "Bucket Policy が、TLS の要求・report の role の外の書き込み・aws:kms でない暗号化の書き込み・report の鍵でない鍵の書き込み・鍵を名指さない aws:kms の書き込み・削除を拒む6つの Deny だけになっていません。"
   }
 }
 

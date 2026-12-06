@@ -27,7 +27,8 @@ resource "aws_s3_bucket_policy" "this" {
         Resource  = "${local.bucket_arn}/*"
         Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.role_arn } }
       },
-      # header の無い書き込みは既定の暗号化が report の鍵で暗号化する。header が在れば、aws:kms と report の鍵に限る
+      # header の無い書き込みは既定の暗号化が report の鍵で暗号化する。header が在れば、aws:kms と report の鍵に限る。
+      # 否定の演算子は条件キーが無い要求で真になるので、Null で header が在ることを確かめてから値を比べる
       # （organization-baseline/ADR-0102 決定1）。鍵の条件の値は鍵の ARN の形で書く（Amazon S3 User Guide「Using server-side
       # encryption with AWS KMS keys (SSE-KMS)」の「Requiring server-side encryption」）。
       {
@@ -36,7 +37,10 @@ resource "aws_s3_bucket_policy" "this" {
         Principal = "*"
         Action    = "s3:PutObject"
         Resource  = "${local.bucket_arn}/*"
-        Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+        Condition = {
+          Null            = { "s3:x-amz-server-side-encryption" = "false" }
+          StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+        }
       },
       {
         Sid       = "DenyObjectWriteWithOtherKey"
@@ -44,7 +48,23 @@ resource "aws_s3_bucket_policy" "this" {
         Principal = "*"
         Action    = "s3:PutObject"
         Resource  = "${local.bucket_arn}/*"
-        Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = aws_kms_key.this.arn } }
+        Condition = {
+          Null            = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "false" }
+          StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = aws_kms_key.this.arn }
+        }
+      },
+      # aws:kms を名指して鍵を名指さない書き込みは、S3 が AWS 管理の鍵（aws/s3）で暗号化する（Amazon S3 User Guide
+      # 「Specifying server-side encryption with AWS KMS (SSE-KMS)」）。
+      {
+        Sid       = "DenyObjectEncryptionWithManagedKey"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:PutObject"
+        Resource  = "${local.bucket_arn}/*"
+        Condition = {
+          StringEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+          Null         = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "true" }
+        }
       },
       {
         Sid       = "DenyObjectDeletion"

@@ -872,7 +872,7 @@
         "module": "module.organization_baseline.module.ec2_report.",
         "bucket": "module.organization_baseline.module.ec2_report.aws_s3_bucket.this",
         "bucket_policy": "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this",
-        "bucket_policy_statements": 5,
+        "bucket_policy_statements": 6,
         "key": "module.organization_baseline.module.ec2_report.aws_kms_key.this",
         "key_policy": "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this",
         "role": "module.organization_baseline.module.ec2_report.aws_iam_role.this",

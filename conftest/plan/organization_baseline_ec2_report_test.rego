@@ -31,11 +31,14 @@ key_rc := rc("aws_kms_key", "module.organization_baseline.module.ec2_report.aws_
 
 bucket_rc := rc("aws_s3_bucket", "module.organization_baseline.module.ec2_report.aws_s3_bucket.this", {"arn": bucket_arn})
 
-encryption_deny(key, value) := {"Sid": "E", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": sprintf("%s/*", [bucket_arn]), "Condition": {"StringNotEqualsIfExists": {key: value}}}
+encryption_deny(key, value) := {"Sid": "E", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": sprintf("%s/*", [bucket_arn]), "Condition": {"Null": {key: "false"}, "StringNotEquals": {key: value}}}
+
+managed_key_deny := {"Sid": "M", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject", "Resource": sprintf("%s/*", [bucket_arn]), "Condition": {"StringEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}, "Null": {"s3:x-amz-server-side-encryption-aws-kms-key-id": "true"}}}
 
 good_encryption := [
 	encryption_deny("s3:x-amz-server-side-encryption", "aws:kms"),
 	encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", report_key_arn),
+	managed_key_deny,
 ]
 
 writer_deny := {"Sid": "DenyObjectWriteByOthers", "Effect": "Deny", "Principal": "*", "Action": ["s3:PutObject", "s3:ReplicateObject"], "Resource": sprintf("%s/*", [bucket_arn]), "Condition": {"ArnNotEquals": {"aws:PrincipalArn": role_arn}}}
@@ -484,14 +487,17 @@ test_pass_encryption_denies if {
 
 test_violation_encryption_deny_shapes if {
 	every s in [
-		[good_encryption[1]],
-		[good_encryption[0]],
-		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Condition", "value": {"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}}}]), good_encryption[1]],
-		[good_encryption[0], encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", "arn:aws:kms:ap-northeast-1:111111111111:key/other")],
-		[good_encryption[0], encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", "alias/tabp-ec2-report")],
-		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Effect", "value": "Allow"}]), good_encryption[1]],
-		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Resource", "value": "*"}]), good_encryption[1]],
-		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:GetObject"]}]), good_encryption[1]],
+		[good_encryption[1], managed_key_deny],
+		[good_encryption[0], managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Condition", "value": {"StringNotEqualsIfExists": {"s3:x-amz-server-side-encryption": "aws:kms"}}}]), good_encryption[1], managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Condition", "value": {"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}}}]), good_encryption[1], managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Condition/Null/s3:x-amz-server-side-encryption", "value": "true"}]), good_encryption[1], managed_key_deny],
+		[good_encryption[0], json.patch(good_encryption[1], [{"op": "remove", "path": "/Condition/Null"}]), managed_key_deny],
+		[good_encryption[0], encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", "arn:aws:kms:ap-northeast-1:111111111111:key/other"), managed_key_deny],
+		[good_encryption[0], encryption_deny("s3:x-amz-server-side-encryption-aws-kms-key-id", "alias/tabp-ec2-report"), managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Effect", "value": "Allow"}]), good_encryption[1], managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Resource", "value": "*"}]), good_encryption[1], managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:GetObject"]}]), good_encryption[1], managed_key_deny],
 	] {
 		ids(with_bucket_statements(s)) == {"[PLAN-EC2R-05]"}
 	}
@@ -550,8 +556,8 @@ test_violation_two_admin_or_reader_roles if {
 # 05 の文の形（Principal と余分な key）。
 test_violation_encryption_deny_principal_and_extra_key if {
 	every s in [
-		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Principal", "value": {"AWS": role_arn}}]), good_encryption[1]],
-		[json.patch(good_encryption[0], [{"op": "add", "path": "/NotResource", "value": "x"}]), good_encryption[1]],
+		[json.patch(good_encryption[0], [{"op": "replace", "path": "/Principal", "value": {"AWS": role_arn}}]), good_encryption[1], managed_key_deny],
+		[json.patch(good_encryption[0], [{"op": "add", "path": "/NotResource", "value": "x"}]), good_encryption[1], managed_key_deny],
 	] {
 		ids(with_bucket_statements(s)) == {"[PLAN-EC2R-05]"}
 	}
@@ -588,5 +594,19 @@ test_violation_admin_or_reader_is_report_role if {
 		s := [key_admin([admin]), key_deleter([break_glass_arn]), key_read([reader]), key_crypto([report], write)]
 		rcs := [renamed_trust(c.name), all_good[1], bucket_policy(sprintf("%s/*", [bucket_arn]), report), key_policy_of(s), break_glass_role, key_rc, bucket_rc]
 		ids(rcs) == {"[PLAN-EC2R-04]"}
+	}
+}
+
+test_violation_managed_key_deny_shapes if {
+	every m in [
+		null,
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Condition/Null/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "false"}]),
+		json.patch(managed_key_deny, [{"op": "remove", "path": "/Condition/Null"}]),
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Condition/StringEquals/s3:x-amz-server-side-encryption", "value": "AES256"}]),
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Effect", "value": "Allow"}]),
+		json.patch(managed_key_deny, [{"op": "replace", "path": "/Resource", "value": "*"}]),
+	] {
+		statements := [x | some x in [good_encryption[0], good_encryption[1], m]; x != null]
+		ids(with_bucket_statements(statements)) == {"[PLAN-EC2R-05]"}
 	}
 }
