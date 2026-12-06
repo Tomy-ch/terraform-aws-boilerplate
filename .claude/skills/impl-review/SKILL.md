@@ -133,7 +133,8 @@ model is passed to every `adversarial-reviewer` / `review-verifier` `Agent` call
 
 `--codex-model` が無ければ、同じ `AskUserQuestion` に3つ目の質問として Codex のモデルを並べる。推奨の
 選び方（難易度の目安）、選択肢の形、報告への出し方は `.claude/skills/impl-review/references/codex-reviewer.md` §2
-が持つ。`codex` が PATH に無ければこの質問を出さず、Step 2a を飛ばす（同 §1）。
+が持つ。`codex` が PATH に無ければこの質問を出さず、Step 2a を飛ばす（同 §1）。既定のスコープが作業ツリーの
+差分のときも出さない —— Codex は commit 済みの内容だけを読む（同 §2）。
 
 **Three questions, and no more.** There is no test question and no comment question here. Those
 subjects belong to `/test-review` and `/settle-comments`, which the user asks for separately; folding
@@ -238,7 +239,7 @@ either in passing, say so in the 補足 section as an observation and name the s
 
 ## Step 2a — Codex reviewer（別の会社のモデル、並行）
 
-手順（前提の確認、`tmp/` の無い worktree、起動、失敗と時間切れ、片付け）は
+手順（前提の確認、`.git` と `tmp/` の無い木、起動、失敗と時間切れ、片付け）は
 `.claude/skills/impl-review/references/codex-reviewer.md` に従う。このスキルが決めるのは次の2つだけである。
 
 - **観点として埋める節**: 本書の `## Step 2 —` で始まる節（finder の表と、各レンズの定義）。表の
@@ -404,7 +405,7 @@ Posting to GitHub is an outward-facing action, so confirm **once** before postin
 
 - [ ] Scope confirmed via `AskUserQuestion`; base ref resolved.
 - [ ] Reviewer model selected in Step 0 and verified ≠ implementer model (warn + confirm if same).
-- [ ] Codex model recommended from the change with a reason (or taken from `--codex-model`); Step 2a run on a `tmp/`-free worktree that was removed afterwards — or its absence / failure reported.
+- [ ] Codex model recommended from the change with a reason (or taken from `--codex-model`); Step 2a run on a tree taken out by `git archive` (no `.git`, no `tmp/`) that was removed afterwards — or its absence / failure reported.
 - [ ] Finders fanned out concurrently via `adversarial-reviewer`（触れた区分に応じて `gate-discipline` / `declaration-drift` を含める）— no test lens, no comment lens.
 - [ ] Duplicate facts folded into the higher tier; report ordered by tier then severity; lower-tier findings waiting on a higher one marked `保留`.
 - [ ] Every finding independently verified — Codex's included; REFUTED dropped (count kept, by origin).
