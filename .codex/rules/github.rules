@@ -1,0 +1,58 @@
+# GitHub への書き込みの境界。PR の作成と更新、issue への記録までは開発の流れの中で行い、
+# merge・設定・秘密・workflow の起動・削除は人が行う。
+
+prefix_rule(
+    pattern = ["gh", "pr", "merge"],
+    decision = "forbidden",
+    justification = "merge はデプロイブランチやリリース線への適用と同義である（AGENTS.md Git 規約）。人が行う",
+)
+prefix_rule(
+    pattern = ["gh", ["-R", "--repo"]],
+    decision = "forbidden",
+    justification = "先頭の global option は後ろの rules の一致を外す。対象のリポジトリの作業ツリーで gh を走らせる",
+)
+prefix_rule(
+    pattern = ["gh", "api", ["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"]],
+    decision = "forbidden",
+    justification = "gh api での書き込みをしない",
+)
+prefix_rule(
+    pattern = ["gh", "auth", ["login", "logout", "refresh", "setup-git", "switch", "token"]],
+    decision = "forbidden",
+    justification = "資格情報を取り出さず、変えない。gh auth status で状態を確かめるだけにする",
+)
+prefix_rule(
+    pattern = ["gh", ["config", "extension", "secret", "variable", "ruleset", "ssh-key", "gpg-key", "cache"]],
+    decision = "forbidden",
+    justification = "gh の設定、リポジトリの設定と秘密に触れない",
+)
+prefix_rule(
+    pattern = ["gh", "workflow", ["run", "enable", "disable"]],
+    decision = "forbidden",
+    justification = "workflow_dispatch の起動と workflow の有効・無効は人が行う",
+)
+prefix_rule(
+    pattern = ["gh", "run", ["rerun", "cancel", "delete"]],
+    decision = "forbidden",
+    justification = "CI の実行は人が操作する",
+)
+prefix_rule(
+    pattern = ["gh", ["repo", "release", "label", "issue", "project", "gist"], ["delete", "archive", "rename", "transfer", "edit", "lock"]],
+    decision = "forbidden",
+    justification = "削除と、リポジトリ・リリース・既存の記録の書き換えをしない",
+)
+prefix_rule(
+    pattern = ["gh", "pr", "lock"],
+    decision = "forbidden",
+    justification = "PR の会話を閉じない",
+)
+prefix_rule(
+    pattern = ["gh", "release", "create"],
+    decision = "forbidden",
+    justification = "リリースの公開は所有者が make tag-version の後に行う",
+)
+prefix_rule(
+    pattern = ["gh", "pr", ["close", "review"]],
+    decision = "forbidden",
+    justification = "PR を閉じることと承認・差し戻しのレビューは人が行う",
+)

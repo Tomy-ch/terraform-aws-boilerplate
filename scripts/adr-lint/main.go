@@ -992,13 +992,13 @@ func collectMarkdown(repo, adrDir string) ([]string, error) {
 
 // skipDir は、走査に入らないディレクトリを判定します。
 //
-// .claude/worktrees は**別の作業のためのチェックアウト**であり、このリポジトリの記述ではありません。
+// .claude/worktrees と .codex/worktrees は**別の作業のためのチェックアウト**であり、このリポジトリの記述ではありません。
 // そこを読むと、無関係な作業の状態でこの検査が落ちます。
 func skipDir(rel, adrDir string) bool {
 	switch rel {
 	case ".", "":
 		return false
-	case adrDir, ".git", "tmp", "node_modules", ".claude/worktrees":
+	case adrDir, ".git", "tmp", "node_modules", ".claude/worktrees", ".codex/worktrees":
 		return true
 	}
 	return strings.HasSuffix(rel, "/node_modules")

@@ -1277,6 +1277,7 @@ func Test_collectMarkdown(t *testing.T) {
 					"scripts/main.go":                   "",
 					"tmp/note.md":                       "",
 					".claude/worktrees/other/AGENTS.md": "",
+					".codex/worktrees/other/AGENTS.md":  "",
 				})
 			files, err := collectMarkdown(repo, "docs/adr")
 			require.NoError(t, err)
@@ -1313,6 +1314,9 @@ func Test_skipDir(t *testing.T) {
 			".git は入らない":              {rel: ".git", want: true},
 			"作業場所は入らない":               {rel: "tmp", want: true},
 			"別の作業の worktree は入らない":    {rel: ".claude/worktrees", want: true},
+			"Codex の worktree は入らない":  {rel: ".codex/worktrees", want: true},
+			"Codex の worktree の隣は入る":  {rel: ".codex/skills", want: false},
+			".codex そのものは入る":          {rel: ".codex", want: false},
 			"入れ子の node_modules も入らない": {rel: "scripts/node_modules", want: true},
 		}
 

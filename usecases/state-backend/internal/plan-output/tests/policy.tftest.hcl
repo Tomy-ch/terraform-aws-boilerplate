@@ -56,6 +56,39 @@ run "bucket_policy" {
           Resource  = "${aws_s3_bucket.this.arn}/*"
         },
         {
+          Sid       = "DenyObjectEncryptionOtherThanKms"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "${aws_s3_bucket.this.arn}/*"
+          Condition = {
+            Null            = { "s3:x-amz-server-side-encryption" = "false" }
+            StringNotEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+          }
+        },
+        {
+          Sid       = "DenyObjectEncryptionWithOtherKey"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "${aws_s3_bucket.this.arn}/*"
+          Condition = {
+            Null            = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "false" }
+            StringNotEquals = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab" }
+          }
+        },
+        {
+          Sid       = "DenyObjectEncryptionWithManagedKey"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "${aws_s3_bucket.this.arn}/*"
+          Condition = {
+            StringEquals = { "s3:x-amz-server-side-encryption" = "aws:kms" }
+            Null         = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "true" }
+          }
+        },
+        {
           Sid         = "DenyObjectWriteOutsidePrefixes0"
           Effect      = "Deny"
           Principal   = "*"
@@ -73,7 +106,7 @@ run "bucket_policy" {
         },
       ]
     }
-    error_message = "Bucket Policy が、TLS の要求・書き手の外の PutObject の拒否・削除の無条件の拒否・書き手ごとの接頭辞の外の PutObject の拒否の文だけになっていません。"
+    error_message = "Bucket Policy が、TLS の要求・書き手の外の PutObject の拒否・削除の無条件の拒否・aws:kms と Bucket の鍵でない暗号化の PutObject の拒否・書き手ごとの接頭辞の外の PutObject の拒否の文だけになっていません。"
   }
 
   assert {
@@ -91,7 +124,7 @@ run "bucket_policy_whole_bucket_writer" {
   }
 
   assert {
-    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid != "DenyInsecureTransport"] == [
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid != "DenyInsecureTransport" && !startswith(s.Sid, "DenyObjectEncryption")] == [
       {
         Sid       = "DenyObjectWriteByOthers"
         Effect    = "Deny"

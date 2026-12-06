@@ -1,0 +1,4 @@
+interface:
+  display_name: "Actions の SHA 更新"
+  short_description: "隔離期間と入力互換性を確認して Actions の SHA を更新する"
+  default_prompt: "$actions-pin を使い、GitHub Actions の固定 SHA を同じ major の範囲で更新して。"

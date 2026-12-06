@@ -1,0 +1,4 @@
+interface:
+  display_name: "Test Review"
+  short_description: "運用ツールとインフラのテストで見逃す故障を調べる"
+  default_prompt: "$test-review で対象のテストを読み、未検証の故障モードと根拠を日本語で報告してください。"

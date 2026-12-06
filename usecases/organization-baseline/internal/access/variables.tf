@@ -45,6 +45,11 @@ variable "state_key_arn" {
   type        = string
 }
 
+variable "output_key_arn" {
+  description = "`organization_admin` に変更と暗号操作を拒ませる管理アカウントの plan と apply の出力の鍵の ARN。"
+  type        = string
+}
+
 variable "manage_role_arn" {
   description = "permission set を作る管理アカウントの CI の role の ARN。permission set の作成をこの値が決まった後に行う。"
   type        = string

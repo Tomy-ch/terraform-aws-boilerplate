@@ -27,6 +27,10 @@
             "integration_id": 15368
           },
           {
+            "context": "plan-stg-workload",
+            "integration_id": 15368
+          },
+          {
             "context": "sandbox-apply",
             "integration_id": 15368
           },
