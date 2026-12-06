@@ -165,6 +165,7 @@ ops-notification と account-baseline の `PROFILE`・`ENV`、dns-zone の `PROF
 organization-baseline の 3.7 の入口は、`staging-placement-check` が管理アカウントの profile、`staging-probe` が sandbox の break-glass の role の profile を受ける。
 3.15 の `ec2-report`・`-check`・`-cancel` は、管理アカウントの account status report の role（`<project>-ec2-report`）の profile を受ける。
 `ec2-report` と `-check` は `MEMBER_ENV` か `OU` のちょうど1つを、`-check` は加えて `ec2-report` が出した ReportId を `REPORT_ID` で受ける。
+3.15 の手順3 の `ec2-impact` は、`MEMBER_ENV` のメンバーアカウントの read-only の permission set の profile と `MEMBER_ENV` を受ける。
 `IDS` と `REPLACE` は `1` のときだけ効く。書き込みの前の確かめ・差分・確認の入力と aws・gh の起動は `scripts/setup` が持つ
 （0702 決定26・27）。端末からの入力を読むので、ホストで起動する。
 

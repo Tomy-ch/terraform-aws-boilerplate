@@ -97,6 +97,7 @@ func Test_entries(t *testing.T) {
 			"ec2-report":                        {"ec2 start-declarative-policies-report"},
 			"ec2-report-check":                  nil,
 			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
+			"ec2-impact":                        nil,
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -302,6 +303,9 @@ func Test_entries(t *testing.T) {
 
 			return f
 		}, "tabp\n", ec2CancelWrite},
+		"ec2-impact": {[]string{"-usecase", testUsecase, "-env", "security"}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, ec2ImpactCleanWorld())
+		}, "", ec2AccountInfo},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -312,7 +316,7 @@ func Test_entries(t *testing.T) {
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
-		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(),
+		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
@@ -660,6 +664,8 @@ func Test_parseArgs(t *testing.T) {
 		"ec2-report-cancel に -env":                  {[]string{"ec2-report-cancel", "-project", "p", "-region", "r", "-env", "dev"}, "-env は"},
 		"ec2-report-check に -report-id が無い":         {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-ou", "Sandbox"}, "-report-id は"},
 		"ec2-report に -report-id":                   {[]string{"ec2-report", "-project", "p", "-region", "r", "-usecase", "a", "-ou", "Sandbox", "-report-id", "x"}, "-report-id は"},
+		"ec2-impact に -env が無い":                     {[]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "a"}, "-env は"},
+		"ec2-impact に -ou":                          {[]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-ou", "Sandbox"}, "-ou は"},
 	}
 	for name, tc := range bad {
 		t.Run(name+"なら errUsage", func(t *testing.T) {
@@ -686,6 +692,16 @@ func Test_parseArgs(t *testing.T) {
 		o, _, err := parseArgs([]string{"ec2-report", "-project", "p", "-region", "r", "-usecase", "u", "-env", "sandbox", "-ou", ""})
 		require.NoError(t, err)
 		assert.Equal(t, "sandbox", o.env)
+	})
+
+	t.Run("ec2-impact は -usecase・-env・-ids を受け、書き込みの前提を持たない", func(t *testing.T) {
+		t.Parallel()
+
+		o, e, err := parseArgs([]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "u", "-env", "sandbox", "-ids"})
+		require.NoError(t, err)
+		assert.Equal(t, options{entry: "ec2-impact", project: "p", region: "r", usecase: "u", env: "sandbox", showIDs: true}, o)
+		assert.Empty(t, e.writes)
+		assert.False(t, e.ec2Report)
 	})
 
 	t.Run("dns- の入口は -usecase・-env・-zone を受ける", func(t *testing.T) {

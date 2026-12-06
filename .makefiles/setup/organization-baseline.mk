@@ -123,3 +123,7 @@ setup-organization-baseline-ec2-report-check:
 .PHONY: setup-organization-baseline-ec2-report-cancel ## 3.15: 走っている account status report を止める（PROFILE=<report の role の profile>、ReportId を伏せずに出すなら IDS=1）
 setup-organization-baseline-ec2-report-cancel:
 	$(call SETUP_RUN,ec2-report-cancel,$(if $(filter 1,$(IDS)),-ids))
+
+.PHONY: setup-organization-baseline-ec2-impact ## 3.15 手順3: ec2-defaults を付けると変わって困る resource を、メンバーアカウントの使えるすべてのリージョンで読む（PROFILE=<そのアカウントの read-only の profile>、MEMBER_ENV=<env>、ID を伏せずに出すなら IDS=1）
+setup-organization-baseline-ec2-impact:
+	$(call SETUP_RUN,ec2-impact,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV"$(if $(filter 1,$(IDS)), -ids))
