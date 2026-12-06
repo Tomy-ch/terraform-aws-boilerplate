@@ -72,7 +72,7 @@ func Test_nukeOutput_read(t *testing.T) {
 	t.Parallel()
 
 	read := func(line string) (nukeOutput, bool) {
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}}
+		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}}
 
 		var l nukeLine
 		if err := jsonUnmarshal(line, &l); err != nil {
@@ -149,6 +149,7 @@ func Test_nukeOutput_read(t *testing.T) {
 		}))
 		assert.True(t, ok)
 		assert.Empty(t, out.findings)
+		assert.Equal(t, map[[2]string]int{{"s3-bucket", "GetObjectLockConfiguration"}: 1}, out.denied)
 		require.Len(t, out.denials, 1)
 
 		for _, d := range out.denials {
@@ -427,6 +428,19 @@ func Test_nukeOutput_report(t *testing.T) {
 			"❌ 同じ型の同じ資源を2回消すとした行が 1 行在る",
 		},
 		"読めない行": {okRun() + "garbage\n", "❌ 読めない aws-nuke の出力の行が 1 行在る"},
+		"Scan complete が2行": {
+			okRun() + info("Scan complete: x", map[string]any{"total": 8, "nukeable": 4, "filtered": 4}) + "\n",
+			"❌ Scan complete の行が 2 行（1行でない）",
+		},
+		"終わりの行が2行": {okRun() + info(msgDryRun, nil) + "\n", "❌ dry-run の終わりの行が 2 行（1行でない）"},
+		"Scan complete の filtered だけが合わない（total と nukeable は合う）": {
+			strings.Replace(okRun(), `"filtered":4`, `"filtered":5`, 1),
+			"❌ Scan complete の件数が、読んだ資源の行の数と合わない",
+		},
+		"消す行が無いのに dry-run の終わりの文": {
+			strings.Replace(dryRun(residents()...), info(msgNone, nil), info(msgDryRun, nil), 1),
+			"❌ dry-run の終わりの行が、消すとした行の有無と合わない",
+		},
 	}
 
 	for name, c := range cases {
@@ -439,6 +453,56 @@ func Test_nukeOutput_report(t *testing.T) {
 			assertPublic(t, out)
 		})
 	}
+
+	getRoleDeny := logLine("error", "Failed to get listed role", map[string]any{
+		"error": "AccessDenied: User: x is not authorized to perform: iam:GetRole on resource: role y with an explicit deny in an identity-based policy",
+	})
+	noRoles := []string{item("S3Bucket", region, resBucket, "filtered"), item("KMSAlias", region, resAlias, "filtered")}
+
+	t.Run("IAMRole が0件でも GetRole の拒否の行が在れば、退化と読まない", func(t *testing.T) {
+		t.Parallel()
+
+		out, undecided := reportOf(dryRun(append(noRoles, getRoleDeny)...))
+		assert.False(t, undecided, out)
+		assert.Contains(t, out, "⚠️ 列挙された資源が0件だが、資源を一覧から落とす補助の要求の拒否の行が在る（拒まれた資源の0件と読む）\n診断: resource=iam-role\n")
+		assertPublic(t, out)
+	})
+
+	t.Run("IAMRole が0件で GetRole の拒否の行も無ければ、退化", func(t *testing.T) {
+		t.Parallel()
+
+		out, undecided := reportOf(dryRun(noRoles...))
+		assert.True(t, undecided)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=iam-role\n")
+	})
+
+	t.Run("ほかの要求の拒否は、IAMRole の0件を退化から外さない", func(t *testing.T) {
+		t.Parallel()
+
+		lockDeny := logLine("warning", "unknown failure during get object lock configuration", map[string]any{
+			"error": "operation error S3: GetObjectLockConfiguration, https response error StatusCode: 403, RequestID: X, HostID: Y, api error AccessDenied: User: x is not authorized to perform: s3:GetBucketObjectLockConfiguration on resource: \"arn:aws:s3:::y\" with an explicit deny in an identity-based policy",
+		})
+		out, undecided := reportOf(dryRun(append(noRoles, lockDeny)...))
+		assert.True(t, undecided)
+		assert.Contains(t, out, "診断: resource=iam-role\n")
+	})
+
+	t.Run("拒否でない GetRole の失敗は、IAMRole の0件を退化から外さない", func(t *testing.T) {
+		t.Parallel()
+
+		throttled := logLine("error", "Failed to get listed role", map[string]any{"error": "Throttling: Rate exceeded\n\tstatus code: 400, request id: x"})
+		out, undecided := reportOf(dryRun(append(noRoles, throttled)...))
+		assert.True(t, undecided)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=iam-role\n")
+	})
+
+	t.Run("GetRole の拒否は、ほかの型の0件を退化から外さない", func(t *testing.T) {
+		t.Parallel()
+
+		out, undecided := reportOf(dryRun(item("S3Bucket", region, resBucket, "filtered"), item("IAMRole", globalRegion, resRole, "filtered"), getRoleDeny))
+		assert.True(t, undecided)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=kms-alias\n")
+	})
 
 	t.Run("拒否は ⚠️ で、判定を妨げない", func(t *testing.T) {
 		t.Parallel()

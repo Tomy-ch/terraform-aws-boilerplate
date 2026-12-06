@@ -14,6 +14,13 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
+const (
+	// File は、照合が作業ディレクトリへ書き、掃除の driver が読む作業ファイルの名前。
+	File = "leftovers.json"
+	// Step は、照合が作業ディレクトリの results/ へ書く結果の名前。掃除の driver の verdict と nuke が読む。
+	Step = "leftovers"
+)
+
 // Undeletable の key は、照合の資源の語彙（publicdiag の resource の欄）に閉じる。
 var resourceTypes = []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}
 
@@ -85,6 +92,8 @@ func (s Set) Count() int {
 	return len(s.Buckets) + len(s.Roles) + len(s.Aliases) + len(s.Keys)
 }
 
+// invalid は、s が形に当たらない理由を返します。理由は欄の名前だけで、ファイルの値を含めない（呼び出し側の error は
+// 公開の面へ出る）。
 func (s Set) invalid() string {
 	switch {
 	case !regionPattern.MatchString(s.Region):
@@ -115,7 +124,7 @@ func (s Set) invalid() string {
 
 	for k, n := range s.Undeletable {
 		if !slices.Contains(resourceTypes, k) || n < 1 {
-			return "undeletable の " + k
+			return "undeletable"
 		}
 	}
 

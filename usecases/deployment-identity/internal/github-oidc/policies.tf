@@ -1195,9 +1195,10 @@ locals {
 
   # 掃除の role（deployment-identity/ADR-0201 決定24）。照合が余剰とした複製を消すだけで、作らず、鍵の管理と IAM の
   # 付け外しを持たない。Allow は検証の role と同じ複製の名前の形に限り、鍵の削除の予約は run の tag の条件で限る。
+  # tag の key は複製の fixture の default_tags の key（project に依らない字面）と同じにする。
   replica_key_tag_condition = {
-    StringLike = { "aws:ResourceTag/${local.project}:run" = "itsb*" }
-    Null       = { "aws:ResourceTag/${local.project}:usecase" = "false" }
+    StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }
+    Null       = { "aws:ResourceTag/tabp:usecase" = "false" }
   }
   cleanup_statements = concat([
     { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },

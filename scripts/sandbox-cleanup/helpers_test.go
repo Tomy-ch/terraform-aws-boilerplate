@@ -41,6 +41,7 @@ const (
 	resAlias    = "alias/tabp-sandbox-tfstate"
 	awsAlias    = "alias/aws/s3"
 	keyID       = "11111111-1111-4111-8111-111111111111"
+	otherKeyID  = "22222222-2222-4222-8222-222222222222"
 	accountIDs  = `{"sandbox":"` + sandbox + `","security":"` + security + `","log-archive":"` + logArchive + `","prd":"` + prd + `"}`
 	paramName   = "arn:aws:ssm:" + region + ":" + management + ":parameter/" + project + accountIDsParameter
 	describeOrg = `{"Organization":{"MasterAccountId":"` + management + `"}}`
@@ -49,7 +50,7 @@ const (
 var now = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
 
 // identifiers は、公開の出力に現れてはならない値。
-var identifiers = []string{sandbox, management, security, alias, bucket, bucket2, resBucket, role, resRole, aliasName, resAlias, profile, keyID}
+var identifiers = []string{sandbox, management, security, alias, bucket, bucket2, resBucket, role, resRole, aliasName, resAlias, profile, keyID, otherKeyID}
 
 // result は、偽の aws の1回の応答。err が nil でなければ out を返さない。
 type result struct {
@@ -94,6 +95,7 @@ func guardResponses() map[string]result {
 		"organizations describe-organization": {out: describeOrg},
 		"ssm get-parameter":                   {out: `{"Parameter":{"Name":"x","Value":` + quote(accountIDs) + `}}`},
 		"iam list-account-aliases":            {out: `{"AccountAliases":["` + alias + `"]}`},
+		"kms list-aliases":                    aliasList([2]string{resAlias, otherKeyID}, [2]string{aliasName, keyID}, [2]string{awsAlias, ""}),
 	}
 }
 
@@ -144,7 +146,7 @@ func testDeps(t *testing.T, responses map[string]result) (deps, *fakeAWS, *fakeN
 	return deps{
 		aws: fa.aws, nuke: fn.nuke, now: func() time.Time { return now },
 		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, remove: os.Remove,
-		getenv: func(string) string { return "" },
+		getenv: func(string) string { return "" }, environ: func() []string { return nil },
 	}, fa, fn, t.TempDir()
 }
 
@@ -187,12 +189,27 @@ func emptySet() leftover.Set {
 	return leftover.Set{Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}}
 }
 
+// writeLeftovers は、照合が書き終えた作業ファイルと、その結果（results/leftovers の 0）を置く。
 func writeLeftovers(t *testing.T, work string, s leftover.Set) {
 	t.Helper()
 
 	raw, err := leftover.Marshal(s)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(work, leftoversFile), raw, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(work, leftover.File), raw, 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(work, resultsDir), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("0\n"), 0o600))
+}
+
+// aliasList は、kms list-aliases の応答。pairs は名前と参照先の組。
+func aliasList(pairs ...[2]string) result {
+	items := make([]map[string]string, 0, len(pairs))
+	for _, p := range pairs {
+		items = append(items, map[string]string{"AliasName": p[0], "TargetKeyId": p[1]})
+	}
+
+	raw, _ := json.Marshal(map[string]any{"Aliases": items})
+
+	return result{out: string(raw)}
 }
 
 // item は、aws-nuke の資源の1行。

@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -14,11 +16,13 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// leftoversFile は、leftovers が作業ディレクトリへ書く、掃除の driver（scripts/sandbox-cleanup）が読む非公開の作業ファイル。
-const leftoversFile = "leftovers.json"
-
 // replicaEnv は、複製を置く検証の器の env（ADR-0401 決定14）。
 const replicaEnv = "sandbox"
+
+// replicaRoles は、fixture（usecases/state-backend/tests/integration/replica/main.tf の local.empty_roles）が作る role の
+// 名前の `<複製の project>-sandbox-ci-` の後ろ。ここに無い後ろの role は、複製の形でも消す対象にしない。fixture の role を
+// 変えるときは、ここも変える。
+var replicaRoles = []string{"plan", "apply-identity", "unlock-identity", "unlock"}
 
 // forms は、複製の資源の名前の形。所有の根拠の1つで、形に当たらない接頭辞の資源は消す対象にしない。
 type forms struct {
@@ -31,9 +35,14 @@ func newForms(d declaration, region string) forms {
 	project := fmt.Sprintf(`%s[0-9a-z]{2,%d}`, regexp.QuoteMeta(d.NamePrefix), maxProject-len(d.NamePrefix))
 	env := regexp.QuoteMeta(replicaEnv)
 
+	roles := make([]string, 0, len(replicaRoles))
+	for _, r := range replicaRoles {
+		roles = append(roles, regexp.QuoteMeta(r))
+	}
+
 	return forms{
 		bucket: regexp.MustCompile(`^` + project + `-` + env + `-(?:tfstate|tfplan|tfapply)-[0-9]{12}-` + regexp.QuoteMeta(region) + `-an$`),
-		role:   regexp.MustCompile(`^` + project + `-` + env + `-ci-[a-z-]+$`),
+		role:   regexp.MustCompile(`^` + project + `-` + env + `-ci-(?:` + strings.Join(roles, "|") + `)$`),
 		alias:  regexp.MustCompile(`^alias/` + project + `-` + env + `-tfstate$`),
 	}
 }
@@ -141,7 +150,8 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 }
 
 // leftovers は、region の複製の余剰を照合で分け、消してよい識別子を作業ディレクトリの leftovers.json へ書きます。公開の面には
-// 種類ごとの件数だけを出す。消さない余剰があれば NG（1）にするが、作業ファイルは書く —— 掃除は消せる分を消す。
+// 種類ごとの件数だけを出す。消さない余剰があれば NG（1）にするが、作業ファイルは書く —— 掃除は消せる分を消す。前の起動の
+// 作業ファイルと結果は、run が resetLeftovers で先に消している。
 func (j *job) leftovers() error {
 	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
 	if err != nil {
@@ -164,7 +174,7 @@ func (j *job) leftovers() error {
 		return xerrors.Wrap(errPrecondition, "作業ディレクトリを作れません")
 	}
 
-	if err := j.d.writeFile(filepath.Join(j.o.work, leftoversFile), raw, 0o600); err != nil {
+	if err := j.d.writeFile(filepath.Join(j.o.work, leftover.File), raw, 0o600); err != nil {
 		return xerrors.Wrap(errPrecondition, "余剰の作業ファイルを書けません")
 	}
 
@@ -180,4 +190,14 @@ func (j *job) leftovers() error {
 	}
 
 	return j.r.result()
+}
+
+// resetLeftovers は、前の起動の余剰の作業ファイルを消し、results/leftovers を2（判定できない）で置き直します。leftovers が
+// 宣言を読む前に呼ぶ —— 途中で落ちた起動のあとに、掃除の driver が前の起動の余剰を読まない。
+func resetLeftovers(d deps, work string) error {
+	if err := d.remove(filepath.Join(work, leftover.File)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return xerrors.Wrap(errPrecondition, "前の余剰の作業ファイルを消せません")
+	}
+
+	return writeResult(d, work, leftover.Step, 2)
 }

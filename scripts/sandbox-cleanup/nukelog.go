@@ -93,6 +93,7 @@ type nukeOutput struct {
 	ends      []string            // 終わりの行（msgNone か msgDryRun）
 	versions  int                 // 固定した版の行の数
 	denials   map[string]*denial  // 拒否で落ちた補助の要求の、診断の行ごとの欄と数
+	denied    map[[2]string]int   // 拒否で落ちた補助の要求の、資源の種類と operation ごとの数
 	findings  []finding           // 判定できないこと
 	unparsed  int                 // 読めない行の数
 	duplicate int                 // 同じ型で同じ識別子を2回消すとした行の数
@@ -105,7 +106,7 @@ func splitLines(raw []byte) []string {
 // parseNukeOutput は、aws-nuke の出力の行を読みます。空の行のほかは、どれもこの driver が知る文に当たらなければ読めない行と
 // 数える（知らない行を読み飛ばさない）。
 func parseNukeOutput(lines []string, region string) nukeOutput {
-	out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}}
+	out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}}
 
 	for _, raw := range lines {
 		if strings.TrimSpace(raw) == "" {
@@ -179,6 +180,7 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 		}
 
 		o.denials[key].count++
+		o.denied[e]++
 	}
 
 	return true
@@ -271,7 +273,9 @@ func withoutField(fields []publicdiag.Field, name string) []publicdiag.Field {
 
 // report は、拒否と判定できないことの行を出し、判定できないことがあれば true を返します。版の行・Scan complete の行・
 // 終わりの行がそれぞれ1つで、Scan complete の件数が資源の行の数と合い、終わりの行が消す行の有無と合い、どの型も
-// 1件以上列挙されたこと（sandbox には常駐の Bucket・role・alias が必ず在る）を確かめる。
+// 1件以上列挙されたこと（sandbox には常駐の Bucket・role・alias が必ず在る）を確かめる。列挙が拒否で資源を落とす型
+// （nukeType.dropOnDeny）は、その要求の拒否の行が1つ以上在れば、0件を退化と読まない —— 常駐の role は掃除の role の
+// Deny で GetRole が拒まれ、一覧から落ちる。
 func (o nukeOutput) report(r *report) bool {
 	for _, key := range slices.Sorted(maps.Keys(o.denials)) {
 		d := o.denials[key]
@@ -307,8 +311,14 @@ func (o nukeOutput) report(r *report) bool {
 	}
 
 	for _, t := range nukeTypes {
-		if o.listed[t.name] == 0 {
-			findings = append(findings, finding{"列挙された資源が0件の型がある（列挙の退化）", []publicdiag.Field{{Name: "resource", Value: t.resource}}})
+		resource := []publicdiag.Field{{Name: "resource", Value: t.resource}}
+
+		switch {
+		case o.listed[t.name] > 0:
+		case t.dropOnDeny != "" && o.denied[[2]string{t.resource, t.dropOnDeny}] > 0:
+			r.note("列挙された資源が0件だが、資源を一覧から落とす補助の要求の拒否の行が在る（拒まれた資源の0件と読む）", resource...)
+		default:
+			findings = append(findings, finding{"列挙された資源が0件の型がある（列挙の退化）", resource})
 		}
 	}
 

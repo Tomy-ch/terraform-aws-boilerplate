@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -16,8 +17,6 @@ import (
 )
 
 const (
-	// leftoversFile は、照合（replica-test leftovers）が作業ディレクトリへ書く、消してよい余剰の識別子。
-	leftoversFile = "leftovers.json"
 	// nukeConfigFile と nukeLogFile は、aws-nuke の設定と出力の、作業ディレクトリの非公開の置き場（0600）。
 	nukeConfigFile = "nuke-" + modeDryRun + ".yaml"
 	nukeLogFile    = "nuke-" + modeDryRun + ".log"
@@ -28,19 +27,21 @@ const (
 )
 
 // nukeType は、aws-nuke の includes に入れる型と、照合の語彙と、余剰の識別子の取り出し方と、その型を列挙する
-// aws-nuke のリージョン（S3 と KMS は宣言の region、IAM は global）。
+// aws-nuke のリージョン（S3 と KMS は宣言の region、IAM は global）と、拒まれるとその資源を一覧から落とす列挙の補助の
+// 要求の operation（msgEnrichment の operation。無ければ空）。
 type nukeType struct {
-	name     string
-	resource string
-	global   bool
-	ids      func(leftover.Set) []string
+	name       string
+	resource   string
+	global     bool
+	dropOnDeny string
+	ids        func(leftover.Set) []string
 }
 
 // nukeTypes は、includes の型。空にしない（空の includes は aws-nuke の全型になる）。鍵（KMSKey）は入れない —— aws-nuke は
 // 削除の待機を7日に固定するので、鍵の削除の予約は掃除の driver が別の目的で行う。
 var nukeTypes = []nukeType{
 	{name: "S3Bucket", resource: "s3-bucket", ids: func(s leftover.Set) []string { return s.Buckets }},
-	{name: "IAMRole", resource: "iam-role", global: true, ids: func(s leftover.Set) []string { return s.Roles }},
+	{name: "IAMRole", resource: "iam-role", global: true, dropOnDeny: "GetRole", ids: func(s leftover.Set) []string { return s.Roles }},
 	{name: "KMSAlias", resource: "kms-alias", ids: func(s leftover.Set) []string {
 		names := make([]string, 0, len(s.Aliases))
 		for _, a := range s.Aliases {
@@ -119,7 +120,7 @@ func nukeArgs(config, profile, region string) []string {
 
 // readLeftovers は、作業ディレクトリの余剰の作業ファイルを読みます。無いか読めなければ errPrecondition にする。
 func readLeftovers(readFile func(string) ([]byte, error), work string) (leftover.Set, error) {
-	raw, err := readFile(filepath.Join(work, leftoversFile))
+	raw, err := readFile(filepath.Join(work, leftover.File))
 	if err != nil {
 		return leftover.Set{}, xerrors.Wrap(errPrecondition, "余剰の作業ファイルを読めません")
 	}
@@ -132,8 +133,27 @@ func readLeftovers(readFile func(string) ([]byte, error), work string) (leftover
 	return s, nil
 }
 
+// leftoversDone は、照合が results/leftovers に書いた結果が 0 か 1（作業ファイルを書き終えた）かを確かめます。無いか、
+// それ以外の値なら errPrecondition にする —— 照合が途中で落ちた起動の作業ファイルを読まない。
+func leftoversDone(readFile func(string) ([]byte, error), work string) error {
+	raw, err := readFile(filepath.Join(work, resultsDir, leftover.Step))
+	if err != nil {
+		return xerrors.Wrap(errPrecondition, "照合の結果を読めません")
+	}
+
+	if v := strings.TrimSpace(string(raw)); v != "0" && v != "1" {
+		return xerrors.Wrap(errPrecondition, "照合が作業ファイルを書き終えていません（結果が 0 か 1 でない）")
+	}
+
+	return nil
+}
+
 // nuke は、確認の記録と余剰を読み、aws-nuke を dry-run で起動して、消すとした識別子の集合を型ごとに余剰と照らします。
 func (j *job) nuke() error {
+	if err := leftoversDone(j.d.readFile, j.o.work); err != nil {
+		return err
+	}
+
 	g, err := readGuard(j.d.readFile, j.o.work)
 	if err != nil {
 		return xerrors.Join(errPrecondition, err)

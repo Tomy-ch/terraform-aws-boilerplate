@@ -149,12 +149,10 @@ CI_CLEANUP_WORK = $(abspath $(CI_PLAN_DIR)/cleanup-$(1)-$(2))
 
 # $(1)=env $(2)=use case。照合（leftovers）が消してよい余剰を作業ファイルに書き、guard がアカウントを確かめ、nuke が
 # aws-nuke を dry-run で起動して消すとした集合を余剰と照らす。どの段が落ちても verdict まで走らせ、3つの段の判定は
-# verdict が持つ。前の起動の余剰の作業ファイルは leftovers の前に消し、照合が落ちた起動で nuke が古い余剰を読まないように
-# する。
+# verdict が持つ。前の起動の余剰の作業ファイルは leftovers が最初に消し、nuke は照合の結果が 0 か 1 のときだけ起動する。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。期待するアカウントは environment の secret。
 define CI_CLEANUP
 @mkdir -p "$(call CI_CLEANUP_WORK,$(1),$(2))"
-@rm -f "$(call CI_CLEANUP_WORK,$(1),$(2))/leftovers.json"
 @$(call BUILD_SCRIPT_HOST,replica-test)
 @$(call BUILD_SCRIPT_HOST,sandbox-cleanup)
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \

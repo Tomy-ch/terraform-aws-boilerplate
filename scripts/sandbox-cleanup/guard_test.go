@@ -76,28 +76,43 @@ func Test_guardRecord_invalid(t *testing.T) {
 		assert.Empty(t, validGuard().invalid())
 	})
 
-	for name, mutate := range map[string]func(*guardRecord){
-		"region の形でない":            func(g *guardRecord) { g.Region = "tokyo" },
-		"profile が空":              func(g *guardRecord) { g.Profile = "" },
-		"project の形でない":           func(g *guardRecord) { g.Project = "Tabp" },
-		"account の形でない":           func(g *guardRecord) { g.Account = "1" },
-		"blocklist が空":            func(g *guardRecord) { g.Blocklist = []string{} },
-		"blocklist が sandbox を含む": func(g *guardRecord) { g.Blocklist = []string{sandbox, management} },
-		"blocklist が昇順でない":        func(g *guardRecord) { g.Blocklist = []string{management, security} },
-		"blocklist が ID の形でない":    func(g *guardRecord) { g.Blocklist = []string{"x"} },
-		"blocklist_terms が無い":     func(g *guardRecord) { g.BlocklistTerms = nil },
-		"blocklist_terms の形でない":   func(g *guardRecord) { g.BlocklistTerms = []string{"Prd"} },
-		"alias が blocklist の語を含む": func(g *guardRecord) { g.BlocklistTerms = []string{"tabp"} },
-		"checked_at が無い":          func(g *guardRecord) { g.CheckedAt = time.Time{} },
+	for name, c := range map[string]struct {
+		mutate func(*guardRecord)
+		want   string
+	}{
+		"region の形でない":            {func(g *guardRecord) { g.Region = "tokyo" }, "region"},
+		"profile が空":              {func(g *guardRecord) { g.Profile = "" }, "profile"},
+		"profile が空白を含む":          {func(g *guardRecord) { g.Profile = "a b" }, "profile"},
+		"profile がタブを含む":          {func(g *guardRecord) { g.Profile = "a\tb" }, "profile"},
+		"project の形でない":           {func(g *guardRecord) { g.Project = "Tabp" }, "project"},
+		"alias が64文字（上限の1つ外）":     {func(g *guardRecord) { g.Project = strings.Repeat("a", maxAlias-len("-sandbox-")-len(sandbox)+1) }, "project"},
+		"account の形でない":           {func(g *guardRecord) { g.Account = "1" }, "account"},
+		"blocklist が空":            {func(g *guardRecord) { g.Blocklist = []string{} }, "blocklist"},
+		"blocklist が sandbox を含む": {func(g *guardRecord) { g.Blocklist = []string{sandbox, management} }, "blocklist"},
+		"blocklist が昇順でない":        {func(g *guardRecord) { g.Blocklist = []string{management, security} }, "blocklist"},
+		"blocklist が ID の形でない":    {func(g *guardRecord) { g.Blocklist = []string{"x"} }, "blocklist"},
+		"blocklist_terms が無い":     {func(g *guardRecord) { g.BlocklistTerms = nil }, "blocklist_terms"},
+		"blocklist_terms の形でない":   {func(g *guardRecord) { g.BlocklistTerms = []string{"Prd"} }, "blocklist_terms"},
+		"alias が blocklist の語を含む": {func(g *guardRecord) { g.BlocklistTerms = []string{"tabp"} }, "blocklist_terms"},
+		"checked_at が無い":          {func(g *guardRecord) { g.CheckedAt = time.Time{} }, "checked_at"},
 	} {
-		t.Run(name+"なら理由を返す", func(t *testing.T) {
+		t.Run(name+"なら理由 "+c.want, func(t *testing.T) {
 			t.Parallel()
 
 			g := validGuard()
-			mutate(&g)
-			assert.NotEmpty(t, g.invalid())
+			c.mutate(&g)
+			assert.Equal(t, c.want, g.invalid())
 		})
 	}
+
+	t.Run("alias がちょうど63文字なら空文字", func(t *testing.T) {
+		t.Parallel()
+
+		g := validGuard()
+		g.Project = strings.Repeat("a", maxAlias-len("-sandbox-")-len(sandbox))
+		require.Len(t, aliasFor(g.Project, g.Account), maxAlias)
+		assert.Empty(t, g.invalid())
+	})
 
 	t.Run("blocklist_terms は空でもよい（parameter が sandbox と1つの env だけ）", func(t *testing.T) {
 		t.Parallel()
@@ -128,6 +143,7 @@ func Test_readGuard(t *testing.T) {
 		"値が2つ":       "",
 		"不変条件に当たらない": `{"region":"` + region + `"}`,
 		"null":       "null",
+		"空のファイル":     "",
 	} {
 		t.Run(name+"は errGuard", func(t *testing.T) {
 			t.Parallel()
@@ -327,6 +343,7 @@ func Test_job_guard(t *testing.T) {
 
 		// 前の run の記録と結果を置いておく（guard が置き直すことを確かめる）。
 		writeGuard(t, work, validGuard())
+		writeLeftovers(t, work, validSet())
 		require.NoError(t, writeResult(d, work, "nuke-dry-run", 0))
 
 		var out bytes.Buffer
@@ -417,6 +434,23 @@ func Test_job_guard(t *testing.T) {
 		},
 	}
 
+	ng["余剰の alias の参照先が別の鍵"] = struct {
+		mutate func(map[string]result)
+		args   func(string) []string
+		line   string
+	}{
+		mutate: func(r map[string]result) { r["kms list-aliases"] = aliasList([2]string{aliasName, otherKeyID}) },
+		line:   "❌ 照合の余剰の alias の参照先が、いまの参照先と同じ（1 件のうち違うか無いもの 1 件）",
+	}
+	ng["余剰の alias が無くなっている"] = struct {
+		mutate func(map[string]result)
+		args   func(string) []string
+		line   string
+	}{
+		mutate: func(r map[string]result) { r["kms list-aliases"] = aliasList([2]string{resAlias, otherKeyID}) },
+		line:   "❌ 照合の余剰の alias の参照先が、いまの参照先と同じ（1 件のうち違うか無いもの 1 件）",
+	}
+
 	for name, c := range ng {
 		t.Run(name+"なら1で、確認の記録を残さない", func(t *testing.T) {
 			t.Parallel()
@@ -471,9 +505,147 @@ func Test_job_guard(t *testing.T) {
 	t.Run("記録を書けなければ errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
-		j, _, _, _ := newJob(t, guardResponses())
+		j, _, _, work := newJob(t, guardResponses())
+		writeLeftovers(t, work, validSet())
 		j.d.writeFile = failingWrite(guardFile)
 		require.ErrorIs(t, j.guard(), errPrecondition)
+	})
+
+	t.Run("時刻が読めず記録が不変条件に当たらなければ errGuard で、記録を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		j, _, _, work := newJob(t, guardResponses())
+		writeLeftovers(t, work, validSet())
+		j.d.now = func() time.Time { return time.Time{} }
+		require.ErrorIs(t, j.guard(), errGuard)
+		assert.NoFileExists(t, filepath.Join(work, guardFile))
+	})
+
+	t.Run("余剰の作業ファイルが無ければ2で、確認の記録を残さない", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, _, work := testDeps(t, guardResponses())
+		writeGuard(t, work, validGuard())
+
+		var out bytes.Buffer
+		assert.Equal(t, 2, execute(guardArgs(work), &out, d))
+		assert.NoFileExists(t, filepath.Join(work, guardFile))
+	})
+}
+
+func Test_job_checkAliasTargets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("参照先が照合のものと同じなら ✅ で、ほかの alias は見ない", func(t *testing.T) {
+		t.Parallel()
+
+		j, fa, out, work := newJob(t, guardResponses())
+		writeLeftovers(t, work, validSet())
+		require.NoError(t, j.checkAliasTargets())
+		assert.False(t, j.r.ng)
+		assert.Equal(t, "✅ 照合の余剰の alias の参照先が、いまの参照先と同じ（1 件のうち違うか無いもの 0 件）\n", out.String())
+		assert.Equal(t, []string{"kms list-aliases --profile " + profile + " --region " + region + " --output json"}, fa.calls)
+	})
+
+	t.Run("余剰に alias が無ければ一覧を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		j, fa, out, work := newJob(t, guardResponses())
+		writeLeftovers(t, work, emptySet())
+		require.NoError(t, j.checkAliasTargets())
+		assert.False(t, j.r.ng)
+		assert.Empty(t, fa.calls)
+		assert.Contains(t, out.String(), "✅ 照合の余剰に alias が無い")
+	})
+
+	for name, target := range map[string][2]string{
+		"参照先が別の鍵":   {aliasName, otherKeyID},
+		"参照先が無い":    {aliasName, ""},
+		"alias が無い": {resAlias, keyID},
+	} {
+		t.Run(name+"なら NG で、識別子を出さない", func(t *testing.T) {
+			t.Parallel()
+
+			j, _, out, work := newJob(t, map[string]result{"kms list-aliases": aliasList(target)})
+			writeLeftovers(t, work, validSet())
+			require.NoError(t, j.checkAliasTargets())
+			assert.True(t, j.r.ng)
+			assert.Contains(t, out.String(), "（1 件のうち違うか無いもの 1 件）")
+			assertPublic(t, out.String())
+		})
+	}
+
+	t.Run("余剰の作業ファイルが無ければ errPrecondition で、aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		j, fa, _, _ := newJob(t, guardResponses())
+		require.ErrorIs(t, j.checkAliasTargets(), errPrecondition)
+		assert.Empty(t, fa.calls)
+	})
+
+	t.Run("余剰の region が -region と違えば errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		j, fa, _, work := newJob(t, guardResponses())
+		s := validSet()
+		s.Region = "us-east-1"
+		writeLeftovers(t, work, s)
+		require.ErrorIs(t, j.checkAliasTargets(), errPrecondition)
+		assert.Empty(t, fa.calls)
+	})
+
+	t.Run("一覧を読めなければ errResponse", func(t *testing.T) {
+		t.Parallel()
+
+		j, _, _, work := newJob(t, map[string]result{"kms list-aliases": {out: `{}`}})
+		writeLeftovers(t, work, validSet())
+		require.ErrorIs(t, j.checkAliasTargets(), errResponse)
+	})
+}
+
+func Test_job_aliasTargets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("名前から参照先への対応を返す。参照先の無い alias は空文字", func(t *testing.T) {
+		t.Parallel()
+
+		j, _, _, _ := newJob(t, map[string]result{"kms list-aliases": aliasList([2]string{aliasName, keyID}, [2]string{awsAlias, ""})})
+		got, err := j.aliasTargets()
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{aliasName: keyID, awsAlias: ""}, got)
+	})
+
+	t.Run("空の一覧は空の対応", func(t *testing.T) {
+		t.Parallel()
+
+		j, _, _, _ := newJob(t, map[string]result{"kms list-aliases": {out: `{"Aliases":[]}`}})
+		got, err := j.aliasTargets()
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	for name, out := range map[string]string{
+		"一覧の欄が無い":           `{}`,
+		"一覧が null":          `{"Aliases":null}`,
+		"名前の無い要素":           `{"Aliases":[{"TargetKeyId":"x"}]}`,
+		"同じ名前が2つ":           `{"Aliases":[{"AliasName":"alias/x","TargetKeyId":"a"},{"AliasName":"alias/x","TargetKeyId":"b"}]}`,
+		"JSON の object でない": `[]`,
+	} {
+		t.Run(name+"は errResponse", func(t *testing.T) {
+			t.Parallel()
+
+			j, _, _, _ := newJob(t, map[string]result{"kms list-aliases": {out: out}})
+			_, err := j.aliasTargets()
+			require.ErrorIs(t, err, errResponse)
+		})
+	}
+
+	t.Run("aws の失敗は errAWS", func(t *testing.T) {
+		t.Parallel()
+
+		j, _, _, _ := newJob(t, map[string]result{"kms list-aliases": {err: &awsError{call: "kms list-aliases"}}})
+		_, err := j.aliasTargets()
+		require.ErrorIs(t, err, errAWS)
 	})
 }
 
