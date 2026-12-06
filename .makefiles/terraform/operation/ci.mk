@@ -34,8 +34,11 @@ POLICY_NAMESPACES_SECURITY_WORKLOAD := plan.stateful_protection plan.s3_bucket_n
 POLICY_NAMESPACES_LOG_ARCHIVE_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_LOG_ARCHIVE_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive plan.audit_evidence plan.metric_alarm_actions plan.log_group
 POLICY_NAMESPACES_DEV_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_DEV_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive
 POLICY_NAMESPACES_STG_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_STG_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive
 POLICY_NAMESPACES_PRD_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
+POLICY_NAMESPACES_PRD_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace plan.kms_key_policy plan.resource_policy_exclusive
 POLICY_NAMESPACES_SANDBOX_IDENTITY := plan.stateful_protection plan.kms_key_policy plan.resource_policy_exclusive plan.s3_bucket_namespace plan.state_backend_write_deny
 POLICY_NAMESPACES_SANDBOX_WORKLOAD := plan.stateful_protection plan.s3_bucket_namespace
 
@@ -61,7 +64,7 @@ endef
 define CI_PERMISSIONS
 
 -@$(call BUILD_SCRIPT_HOST,bootstrap-check)
--@$(call TF_LOCAL,ci-permissions -state "$(call CI_STATE,$(1),$(2))" -work tmp/ci-permissions)
+-@$(call TF_LOCAL,ci-permissions -state "$(call CI_STATE,$(1),$(2))" -work tmp/ci-permissions -decl $(POLICY_PLAN_DECL))
 endef
 
 # $(1)=env $(2)=root。立ち上げを閉じる順序の段（tf-local の ci-bootstrap-close。ADR-0604 決定6）。木の
@@ -389,6 +392,33 @@ ci-drift-dev-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,plan)
 ci-drift-dev-identity:
 	@$(call CI_DRIFT,dev,identity)
 
+.PHONY: ci-plan-dev-workload ## [CI] dev アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-dev-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_DEV_WORKLOAD)
+ci-plan-dev-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,plan)
+ci-plan-dev-workload:
+	@$(call CI_PLAN,dev,workload)
+
+.PHONY: ci-apply-dev-workload ## [CI] dev アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-dev-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_DEV_WORKLOAD)
+ci-apply-dev-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,apply)
+ci-apply-dev-workload:
+	@$(call CI_APPLY,dev,workload)
+
+.PHONY: ci-unlock-dev-workload ## [CI] dev アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-dev-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,unlock)
+ci-unlock-dev-workload:
+	@$(call CI_UNLOCK,dev,workload)
+
+.PHONY: ci-hold-dev-workload ## [CI] dev アカウントの workload root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-dev-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,apply)
+ci-hold-dev-workload:
+	@$(call CI_HOLD,dev,workload)
+
+.PHONY: ci-drift-dev-workload ## [CI] dev アカウントの workload root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-dev-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,dev,plan)
+ci-drift-dev-workload:
+	@$(call CI_DRIFT,dev,workload)
+
 .PHONY: ci-plan-stg-identity ## [CI] stg アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
 ci-plan-stg-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_STG_IDENTITY)
 ci-plan-stg-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,plan)
@@ -418,6 +448,33 @@ ci-drift-stg-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,plan)
 ci-drift-stg-identity:
 	@$(call CI_DRIFT,stg,identity)
 
+.PHONY: ci-plan-stg-workload ## [CI] stg アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-stg-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_STG_WORKLOAD)
+ci-plan-stg-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,plan)
+ci-plan-stg-workload:
+	@$(call CI_PLAN,stg,workload)
+
+.PHONY: ci-apply-stg-workload ## [CI] stg アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-stg-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_STG_WORKLOAD)
+ci-apply-stg-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,apply)
+ci-apply-stg-workload:
+	@$(call CI_APPLY,stg,workload)
+
+.PHONY: ci-unlock-stg-workload ## [CI] stg アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-stg-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,unlock)
+ci-unlock-stg-workload:
+	@$(call CI_UNLOCK,stg,workload)
+
+.PHONY: ci-hold-stg-workload ## [CI] stg アカウントの workload root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-stg-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,apply)
+ci-hold-stg-workload:
+	@$(call CI_HOLD,stg,workload)
+
+.PHONY: ci-drift-stg-workload ## [CI] stg アカウントの workload root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-stg-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,stg,plan)
+ci-drift-stg-workload:
+	@$(call CI_DRIFT,stg,workload)
+
 .PHONY: ci-plan-prd-identity ## [CI] prd アカウントの identity root を plan し、全文を plan の出力の Bucket に置く
 ci-plan-prd-identity: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_PRD_IDENTITY)
 ci-plan-prd-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,plan)
@@ -446,6 +503,33 @@ ci-hold-prd-identity:
 ci-drift-prd-identity: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,plan)
 ci-drift-prd-identity:
 	@$(call CI_DRIFT,prd,identity)
+
+.PHONY: ci-plan-prd-workload ## [CI] prd アカウントの workload root を plan し、全文を plan の出力の Bucket に置く
+ci-plan-prd-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_PRD_WORKLOAD)
+ci-plan-prd-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,plan)
+ci-plan-prd-workload:
+	@$(call CI_PLAN,prd,workload)
+
+.PHONY: ci-apply-prd-workload ## [CI] prd アカウントの workload root を plan し直し、Policy を通った plan を apply する
+ci-apply-prd-workload: CI_POLICY_NAMESPACES := $(POLICY_NAMESPACES_PRD_WORKLOAD)
+ci-apply-prd-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,apply)
+ci-apply-prd-workload:
+	@$(call CI_APPLY,prd,workload)
+
+.PHONY: ci-unlock-prd-workload ## [CI] prd アカウントの workload root の state に、apply の job の timeout を超えて残った lock を外す
+ci-unlock-prd-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,unlock)
+ci-unlock-prd-workload:
+	@$(call CI_UNLOCK,prd,workload)
+
+.PHONY: ci-hold-prd-workload ## [CI] prd アカウントの workload root の state に lock を取り、外さずに残す（lock の解除の試行）
+ci-hold-prd-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,apply)
+ci-hold-prd-workload:
+	@$(call CI_HOLD,prd,workload)
+
+.PHONY: ci-drift-prd-workload ## [CI] prd アカウントの workload root をデプロイブランチの木で plan し、drift を判定する
+ci-drift-prd-workload: TF_LOCAL_PROFILE := $(call CI_PROFILE,prd,plan)
+ci-drift-prd-workload:
+	@$(call CI_DRIFT,prd,workload)
 
 # sandbox は Pull Request の plan と drift と lock を残す入口を持たない（ADR-0601 決定4、ADR-0604 決定8）。apply は
 # デプロイブランチへの昇格の Pull Request の上で走る。

@@ -677,20 +677,18 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(allowed, plan, "*", "kms:ListAliases"),
 			sim(allowed, apply, "*", "kms:ListAliases"),
 			sim(implicitDeny, ai, "*", "kms:CreateKey"),
-			simCtx(allowed, ai, "*", bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
-			simCtx(implicitDeny, ai, "*", bypassOffCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
-			simCtx(allowed, ai, other, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
-			simCtx(allowed, ai, sk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateAlias"),
-			sim(allowed, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-tfoutput", "kms:CreateAlias"),
+			simCtx(implicitDeny, ai, "*", bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
+			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":"+n.outputKeyAlias, "kms:CreateAlias"),
 			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-x", "kms:CreateAlias"),
-			sim(implicitDeny, ai, sk, "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:UpdateKeyDescription", "kms:TagResource", "kms:Decrypt"),
+			sim(implicitDeny, ai, sk, "kms:CreateAlias", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:UpdateKeyDescription", "kms:TagResource", "kms:Decrypt"),
 			sim(implicitDeny, ai, other, "kms:DescribeKey", "kms:PutKeyPolicy"),
+			// 鍵の性質の条件を満たすほかの鍵でも、読み取り・alias・rotation・Key Policy の設定を許さない（鍵の性質の条件で
+			// 限った Allow が残っていれば、条件を与えない行では見分けられない）。
+			simCtx(implicitDeny, ai, other, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
 			sim(implicitDeny, plan, sk, "kms:PutKeyPolicy", "kms:Decrypt", "kms:GenerateDataKey"),
 			sim(implicitDeny, plan, other, "kms:DescribeKey"),
 			sim(implicitDeny, apply, sk, "kms:Decrypt", "kms:GenerateDataKey"),
-			sim(explicitDeny, apply, sk, "kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation",
-				"kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags",
-				"kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription"),
+			sim(explicitDeny, apply, sk, keyAdministrationActions...),
 			simCtx(explicitDeny, ai, "*", bypass, "kms:CreateKey", "kms:PutKeyPolicy"),
 		}},
 		{
@@ -1007,7 +1005,7 @@ func stackInstanceRows(n names, other string) []simRow {
 // permissionsSteps は、CI の role の権限を simulate-principal-policy で評価する確認の表。state の鍵の ARN を読めなければ、
 // それを NG として数え、その鍵に対する行は aws を呼ばずに NG にする。
 func permissionsSteps(q *query, n names) ([]step, error) {
-	sk, skReason, err := stateKeyARN(q, n)
+	sk, skReason, err := keyARN(q, n.keyAlias)
 	if err != nil {
 		return nil, err
 	}

@@ -33,6 +33,21 @@ output "state_key_alias_name" {
   value       = module.state_backend.state_key_alias_name
 }
 
+output "output_key_arn" {
+  description = "複製の出力の鍵の ARN。"
+  value       = module.state_backend.output_key_arn
+}
+
+output "output_key_id" {
+  description = "複製の出力の鍵の ID。destroy の後の残存の照合に渡す。"
+  value       = split("/", module.state_backend.output_key_arn)[1]
+}
+
+output "output_key_alias_name" {
+  description = "複製の出力の鍵の alias の名前（`alias/<project>-sandbox-tfoutput`）。"
+  value       = module.state_backend.output_key_alias_name
+}
+
 output "empty_role_names" {
   description = "複製の空の role の名前。キーは ci_role_arns の属性名（plan・apply_identity・unlock_identity・unlock）。"
   value       = { for k, r in aws_iam_role.empty : k => r.name }

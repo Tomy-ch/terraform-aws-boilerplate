@@ -23,7 +23,7 @@
 
 ## 2. 設定完了後の状態
 
-- 各メンバーアカウントに、state Bucket・state の鍵・plan と apply の出力の Bucket・GitHub の OIDC provider・CI の5つの role が在る
+- 各メンバーアカウントに、state Bucket・state の鍵・plan と apply の出力の Bucket・出力の鍵・GitHub の OIDC provider・CI の5つの role が在る
 - environment `<env>-plan`・`<env>-apply`・`<env>-apply-identity`・`<env>-unlock-identity`・`<env>-unlock` が在り、それぞれに secret `AWS_ACCOUNT_ID`（そのメンバーアカウントの ID）が在る
 - env のデプロイブランチ `<branch>` が在り、ruleset が保護する。`<branch>` は `.github/settings/branches.json` が env に対応づける名前で、security・log-archive は env と同じ、dev・stg・prd は `develop`・`staging`・`production` である
 - 各メンバーアカウントの workload root（`env/<env>`）が `ops-notification` を置き、通知が管理アカウントと同じ Slack の channel に届く
@@ -57,7 +57,7 @@
 
 ### 3.3 メンバーアカウントの identity root への取り込み
 
-`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）の1件だけである。v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）では、加えて state Bucket の Bucket Policy（`module.state_backend.module.s3.aws_s3_bucket_policy.this`）と state の鍵の Key Policy（`module.state_backend.module.kms.aws_kms_key_policy.this`）の2件が、break-glass の role の例外を足す update として出る <!-- v1.0.0 で削除: #141 -->
+`env/<env>/identity` を足す Pull Request の CI の `plan-<env>-identity` が、取り込み（import）だけを示すことを確かめる。add と destroy は0、update は state の鍵（`module.state_backend.module.kms.aws_kms_key.this`）と出力の鍵（`module.state_backend.module.output_kms.aws_kms_key.this`）の2件だけである。v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）では、加えて state Bucket の Bucket Policy（`module.state_backend.module.s3.aws_s3_bucket_policy.this`）と state の鍵の Key Policy（`module.state_backend.module.kms.aws_kms_key_policy.this`）の2件が、break-glass の role の例外を足す update として出る <!-- v1.0.0 で削除: #141 -->
 import が読み戻さない属性（`deletion_window_in_days` と `bypass_policy_lockout_safety_check`）を state に書くだけで、API を呼ばない（AWS Provider の source で確かめた見込み）。そのほかの update が出たら、merge せず原因を調べる。件数と address を Pull Request に書く（読み方は [bootstrap 手順書](bootstrap.md#昇格の-pull-request-の-plan-を読む) の「昇格の Pull Request の plan を読む」）。add が1件でもあれば merge しない。とくに鍵の取り込みが欠けると、新しい鍵ができる。CI の段 `ci-bootstrap-close` が次を機械で止める（[ADR-0604](../adr/0604-state-split-by-apply-role.md) 決定6）。管理アカウントの `plan-admin-identity` は、管理アカウントの state のそのメンバーの構成物が `env/<env>/identity` の `import` block に書かれていなければ落ちる（resource の block の単位。`for_each` の import の instance の一部の欠けは見ない）。メンバーの identity root の plan と apply の入口は、state が構成物を1件も持たない間（取り込みの前）、作成か削除を含む plan で落ちる。取り込みの apply が途中で落ちて state が構成物の一部を持つと、残りの作成はこれでは止まらない。この件数の確認は、それらが見ない update の中身を読むために行う。
 
 その Pull Request の merge の後に、次を行う。`<env>` は立ち上げる env のそれぞれである。
@@ -76,7 +76,7 @@ import が読み戻さない属性（`deletion_window_in_days` と `bypass_polic
 検証の器の env（sandbox）は Pull Request の plan もデプロイブランチも lock を残す job も持たないので、上の手順を次に読み替える。取り込みは、release から env を持つデプロイブランチへの昇格の Pull Request の `sandbox-apply` が行う（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「sandbox の apply の job」）。
 
 1. `env/sandbox/identity` を足す Pull Request の merge の前に、その Pull Request のブランチで `make apply-environments` を、続けて `make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=sandbox-apply,sandbox-apply-identity,sandbox-unlock,sandbox-unlock-identity,sandbox-integration,sandbox-cleanup REPO=<owner>/<リポジトリ>` を行う。validation の deploy の系統のリポジトリの secret `SLACK_WEBHOOK_URL_DEPLOY_VALIDATION` が無ければ、sandbox の apply の成功と失敗は通知されない（[`.github/workflows/README.md`](../../.github/workflows/README.md) の「通知の起動条件」）。Pull Request の CI の `plan-admin-identity` が、管理アカウントの state の sandbox の構成物がすべて `env/sandbox/identity` の `import` block に在ることを示すことを確かめる
-2. merge の後の最初の昇格の Pull Request で、`sandbox-apply` の `apply-sandbox-identity` が取り込みだけ（add と destroy は0、update は state の鍵の1件）を示して緑になることを確かめ、件数と address をその Pull Request に書く。この時点では `sandbox-apply` はまだ required ではなく、落ちても昇格は止まらない
+2. merge の後の最初の昇格の Pull Request で、`sandbox-apply` の `apply-sandbox-identity` が取り込みだけ（add と destroy は0、update は state の鍵と出力の鍵の2件）を示して緑になることを確かめ、件数と address をその Pull Request に書く。この時点では `sandbox-apply` はまだ required ではなく、落ちても昇格は止まらない
 3. 次の昇格の Pull Request の `sandbox-apply` が `No changes.` で緑になることを確かめ、その run の URL を立ち上げを閉じる Pull Request に書く
 4. 2 で `sandbox-apply` が一度緑になり、かつ env を持つデプロイブランチのすべてに判定の入口 `ci-needs-judge` を持つ木が昇格で届いた後に、リポジトリの管理者が `make apply-branch-protection` で `deploy-*` の ruleset に `sandbox-apply` を足す。緑になる前に足すと、初回の失敗がすべての昇格を止める。判定の job は Pull Request の base（デプロイブランチ）の木で走るので、入口の無いデプロイブランチへの昇格では `sandbox-apply` が `No rule to make target 'ci-needs-judge'` で落ち、その昇格を merge できない。届いたことは、ブランチごとに次で確かめる（`❌` のブランチがあれば、まだ足さない）
 
@@ -127,7 +127,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 
 ### 3.5 workload root の経路
 
-メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `sandbox` のそれぞれである。sandbox は下の手順を節の末尾のとおりに読み替える。
+メンバーアカウントの workload root（`env/<env>`）は `ops-notification` を呼ぶ。`chat.slack` は `env/admin/main.tf` と同じ workspace と channel を指し、通知は管理アカウントと同じ channel に届く。channel の用意と ID の控え（[`ops-notification.md`](ops-notification.md) の 3.1・3.3）は、管理アカウントで済んでいるので行わない。`<env>` は `security` と `log-archive` と `dev` と `stg` と `prd` と `sandbox` のそれぞれで、`<branch>` はその env のデプロイブランチ（`.github/settings/branches.json`。dev・stg・prd は `develop`・`staging`・`production`）である。sandbox は下の手順を節の末尾のとおりに読み替える。dev・stg・prd は dev → stg → prd の順に1つずつ昇格し、前の env の手順7-9 を確かめてから次の env の昇格を開く。この順は手順で守り、強制する検査は無い。
 
 メンバーアカウントへの割当は書き込みの権限を持たないので、そのアカウントでの書き込みの人手の作業は、そのアカウントの break-glass の role で行う。break-glass の role へは、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順1・2 で切り替える（CLI の profile は同 3.10）。使うたびに、使った日・アカウント・目的を記録し、同 3.6 の手順4 の出力と一緒に残す。break-glass の role で行うのは次に限る。
 
@@ -140,7 +140,7 @@ v1.0.0 までの手元の apply の例外を持つ root（dev・stg・prd）で�
 workload root を足す Pull Request の release への merge の前に行う。
 
 1. そのメンバーアカウントの break-glass の role で、Chatbot に Slack の workspace を認可する（[`ops-notification.md`](ops-notification.md) の 3.2）。workspace は管理アカウントと同じものを選ぶ。使ったことを記録する
-2. workspace と Chatbot の service-linked role を確かめる。workspace-check が出す team ID が、`env/<env>/main.tf` の `chat.slack` の `team_id` と同じであること
+2. workspace と Chatbot の service-linked role を確かめる。workspace-check が出す team ID が、`env/<env>/main.tf` の `chat.slack` の `team_id` と同じであること。2つの入口は region を `env/<env>` の provider から読むので、`env/<env>` が在る木（workload root を足す Pull Request の branch）で走らせる。`ops-notification` は Chatbot の service-linked role を data source で読むので、手順1・2 はその Pull Request の CI の plan より前に済ませる（role が無いと `<env>-workload` の plan が落ちる）
 
    ```sh
    make setup-ops-notification-workspace-check PROFILE=<そのアカウントの profile> ENV=<env>
@@ -155,7 +155,7 @@ workload root を足す Pull Request の release への merge の前に行う。
    make setup-organization-baseline-member-env-secrets PROFILE=<管理アカウントの profile> ENVIRONMENTS=<env>-apply,<env>-unlock REPO=<owner>/<リポジトリ>
    ```
 
-4. `make apply-branch-protection` で、`deploy-<branch>` の ruleset に `plan-<env>-workload` を足す。`<branch>` への昇格の Pull Request より前に行う
+4. `make apply-branch-protection` で、`deploy-<branch>` の ruleset に `plan-<env>-workload` を足す。`<branch>` への昇格の Pull Request より前に行う。適用の前に開いた昇格は `plan-<env>-workload` が赤でも merge でき、その merge が apply を起動する。この順を強制する検査は無いので、昇格の Pull Request を開いたら `gh pr checks <番号> --required` の一覧に `plan-<env>-workload` が在ることを確かめ、その出力を Pull Request に書く
 5. `make repo-settings-drift` で、宣言と実態にずれが無いことを確かめ、その出力を昇格の Pull Request に書く
 
 `<branch>` への昇格で、次を行う。

@@ -1,0 +1,4 @@
+interface:
+  display_name: "sync-readme"
+  short_description: "README 1件の一覧を実際の構成と照合する"
+  default_prompt: "$sync-readme を使い、README 1件の一覧を実際の構成と照合して。"
