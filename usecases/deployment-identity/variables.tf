@@ -141,7 +141,7 @@ variable "identity_center_instance_arn" {
 }
 
 variable "ec2_report" {
-  description = "EC2 の account status report の Bucket と role の ARN と、鍵の alias の名前（`organization-baseline` の `ec2_report`）。管理アカウント（`admin`）でだけ渡す。`null` なら report の権限を置かない。渡すと、apply-identity の role に Bucket と role の作成と設定を、plan と apply-identity の role にその読み取りを許し、apply の role と permissions boundary に Bucket・object・role へのすべての Action を拒ませる。"
+  description = "EC2 の account status report の Bucket と role の ARN と、鍵の alias の名前（`organization-baseline` の `ec2_report`）。管理アカウント（`admin`）でだけ渡す。`null` なら report の権限を置かない。渡すと、apply-identity の role に Bucket・鍵・role の作成と設定と鍵の alias の作成を、plan と apply-identity の role に Bucket と role の読み取りを許し、apply の role と permissions boundary に Bucket・object・role へのすべての Action を拒ませる。"
   type = object({
     bucket_arn     = string
     role_arn       = string
