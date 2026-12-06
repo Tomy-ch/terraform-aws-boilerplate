@@ -258,6 +258,37 @@ func nukeCase(t *testing.T, s leftover.Set, out nukeResult) (int, string, *fakeN
 func Test_job_nuke(t *testing.T) {
 	t.Parallel()
 
+	t.Run("Bucket の余剰が無く aws-nuke の S3Bucket が0件なら0（常駐の Bucket は黙って一覧から落ちる）", func(t *testing.T) {
+		t.Parallel()
+
+		s := validSet()
+		s.Buckets = []string{}
+		run := dryRun(item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered"),
+			item("IAMRole", globalRegion, role, "new"), item("KMSAlias", region, aliasName, "new"))
+		code, out, _, work := nukeCase(t, s, nukeResult{stdout: []byte(run)})
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "0", readResult(t, work, "nuke-dry-run"))
+	})
+
+	t.Run("照合の独立の列挙が失敗していれば（結果2）、S3Bucket の0件を受ける前に aws-nuke を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, fn, work := testDeps(t, nil)
+		s := emptySet()
+		g := validGuard()
+		g.LeftoversSHA256 = writeLeftovers(t, work, s)
+		writeGuard(t, work, g)
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("2\n"), 0o600))
+		fn.out = nukeResult{stdout: []byte(dryRun(item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered")))}
+
+		var buf bytes.Buffer
+		code := execute(nukeCLIArgs(work), &buf, d)
+		assert.Equal(t, 2, code, buf.String())
+		assert.Empty(t, fn.calls)
+		assert.Equal(t, "2", readResult(t, work, "nuke-dry-run"))
+		assertPublic(t, buf.String())
+	})
+
 	t.Run("消す集合が余剰と一致すれば0で、設定と出力を 0600 で置く", func(t *testing.T) {
 		t.Parallel()
 
@@ -278,7 +309,7 @@ func Test_job_nuke(t *testing.T) {
 		}
 
 		assert.Contains(t, out, "✅ aws-nuke を dry-run で起動した（型 3・リージョン 2）")
-		assert.Contains(t, out, "✅ s3-bucket: 列挙 3 件のうち、dry-run が消すとしたものが余剰の集合と一致する\n診断: kind=residue; resource=s3-bucket; count=2\n")
+		assert.Contains(t, out, "✅ s3-bucket: 列挙 2 件のうち、dry-run が消すとしたものが余剰の集合と一致する\n診断: kind=residue; resource=s3-bucket; count=2\n")
 		assert.Contains(t, out, "✅ kms-alias: 列挙 3 件のうち")
 	})
 

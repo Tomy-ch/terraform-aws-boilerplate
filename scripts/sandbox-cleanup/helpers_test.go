@@ -275,10 +275,11 @@ func logLine(level, msg string, extra map[string]any) string {
 	return string(raw)
 }
 
-// residents は、sandbox に常に在る、残すべき資源の行。
+// residents は、sandbox に常に在る、残すべき資源の行。常駐の Bucket の行は出ない —— 掃除の role は常駐の Bucket の
+// GetBucketTagging を拒まれ、aws-nuke はその Bucket を log を出さずに一覧から落とす（aws-nuke v3.69.1 の
+// resources/s3-bucket.go:84-92）。
 func residents() []string {
 	return []string{
-		item("S3Bucket", region, resBucket, "filtered"),
 		item("IAMRole", globalRegion, resRole, "filtered"),
 		item("KMSAlias", region, resAlias, "filtered"),
 		item("KMSAlias", region, awsAlias, "filtered"),

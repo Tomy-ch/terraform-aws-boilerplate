@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 )
 
@@ -33,9 +34,9 @@ func Test_parseNukeOutput(t *testing.T) {
 
 		out := parseLines(okRun())
 		assert.Equal(t, map[string][]string{"S3Bucket": {bucket, bucket2}, "IAMRole": {role}, "KMSAlias": {aliasName}}, out.remove)
-		assert.Equal(t, map[string]int{"S3Bucket": 3, "IAMRole": 2, "KMSAlias": 3}, out.listed)
+		assert.Equal(t, map[string]int{"S3Bucket": 2, "IAMRole": 2, "KMSAlias": 3}, out.listed)
 		assert.Equal(t, 4, out.removes)
-		assert.Equal(t, 4, out.filtered)
+		assert.Equal(t, 3, out.filtered)
 		assert.Equal(t, 1, out.versions)
 		assert.Len(t, out.scans, 1)
 		assert.Equal(t, []string{msgDryRun}, out.ends)
@@ -372,13 +373,14 @@ func Test_withoutField(t *testing.T) {
 func Test_nukeOutput_report(t *testing.T) {
 	t.Parallel()
 
-	reportOf := func(text string) (string, bool) {
+	reportWith := func(text string, s leftover.Set) (string, bool) {
 		var out bytes.Buffer
 
-		undecided := parseLines(text).report(&report{out: &out})
+		undecided := parseLines(text).report(&report{out: &out}, s)
 
 		return out.String(), undecided
 	}
+	reportOf := func(text string) (string, bool) { return reportWith(text, validSet()) }
 
 	t.Run("揃った出力は判定できる", func(t *testing.T) {
 		t.Parallel()
@@ -391,8 +393,8 @@ func Test_nukeOutput_report(t *testing.T) {
 	t.Run("何も消さない出力も判定できる", func(t *testing.T) {
 		t.Parallel()
 
-		_, undecided := reportOf(dryRun(residents()...))
-		assert.False(t, undecided)
+		out, undecided := reportWith(dryRun(residents()...), emptySet())
+		assert.False(t, undecided, out)
 	})
 
 	cases := map[string]struct {
@@ -402,11 +404,11 @@ func Test_nukeOutput_report(t *testing.T) {
 		"空の出力":   {"", "❌ aws-nuke の版の行が、写像を確かめた版（3.69.1）の1行でない"},
 		"版の行が2つ": {okRun() + info("aws-nuke - 3.69.1 - x", nil), "❌ aws-nuke の版の行が"},
 		"Scan complete が無い": {
-			strings.Join(strings.Split(okRun(), "\n")[:12], "\n") + "\n" + info(msgDryRun, nil),
+			strings.Join(strings.Split(okRun(), "\n")[:11], "\n") + "\n" + info(msgDryRun, nil),
 			"❌ Scan complete の行が 0 行",
 		},
 		"Scan complete の件数が行の数と合わない": {
-			strings.Replace(okRun(), `"total":8`, `"total":9`, 1),
+			strings.Replace(okRun(), `"total":7`, `"total":8`, 1),
 			"❌ Scan complete の件数が、読んだ資源の行の数と合わない",
 		},
 		"Scan complete の nukeable が合わない": {
@@ -431,16 +433,16 @@ func Test_nukeOutput_report(t *testing.T) {
 		},
 		"読めない行": {okRun() + "garbage\n", "❌ 読めない aws-nuke の出力の行が 1 行在る"},
 		"Scan complete が2行": {
-			okRun() + info("Scan complete: x", map[string]any{"total": 8, "nukeable": 4, "filtered": 4}) + "\n",
+			okRun() + info("Scan complete: x", map[string]any{"total": 7, "nukeable": 4, "filtered": 3}) + "\n",
 			"❌ Scan complete の行が 2 行（1行でない）",
 		},
 		"終わりの行が2行": {okRun() + info(msgDryRun, nil) + "\n", "❌ dry-run の終わりの行が 2 行（1行でない）"},
 		"Scan complete の filtered だけが合わない（total と nukeable は合う）": {
-			strings.Replace(okRun(), `"filtered":4`, `"filtered":5`, 1),
+			strings.Replace(okRun(), `"filtered":3`, `"filtered":4`, 1),
 			"❌ Scan complete の件数が、読んだ資源の行の数と合わない",
 		},
 		"消す行が無いのに dry-run の終わりの文": {
-			strings.Replace(dryRun(residents()...), info(msgNone, nil), info(msgDryRun, nil), 1),
+			strings.Replace(dryRun(append(residents(), item("S3Bucket", region, bucket, "filtered"))...), info(msgNone, nil), info(msgDryRun, nil), 1),
 			"❌ dry-run の終わりの行が、消すとした行の有無と合わない",
 		},
 	}
@@ -504,6 +506,36 @@ func Test_nukeOutput_report(t *testing.T) {
 		out, undecided := reportOf(dryRun(item("S3Bucket", region, resBucket, "filtered"), item("IAMRole", globalRegion, resRole, "filtered"), getRoleDeny))
 		assert.True(t, undecided)
 		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=kms-alias\n")
+	})
+
+	noBuckets := []string{item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered")}
+
+	t.Run("S3Bucket が0件でも、照合の余剰に Bucket が無ければ退化と読まない", func(t *testing.T) {
+		t.Parallel()
+
+		out, undecided := reportWith(dryRun(noBuckets...), emptySet())
+		assert.False(t, undecided, out)
+		assert.Contains(t, out, "⚠️ 列挙された資源が0件だが、この型は拒まれた資源を黙って一覧から落とし、照合の独立の列挙でも余剰が0件\n診断: resource=s3-bucket\n")
+		assertPublic(t, out)
+	})
+
+	t.Run("S3Bucket が0件で、照合の余剰に Bucket が在れば退化", func(t *testing.T) {
+		t.Parallel()
+
+		s := emptySet()
+		s.Buckets = []string{bucket}
+		out, undecided := reportWith(dryRun(noBuckets...), s)
+		assert.True(t, undecided)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")
+	})
+
+	t.Run("照合の余剰に Bucket が無くても、黙って落とさない型の0件は退化", func(t *testing.T) {
+		t.Parallel()
+
+		out, undecided := reportWith(dryRun(item("IAMRole", globalRegion, resRole, "filtered")), emptySet())
+		assert.True(t, undecided)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=kms-alias\n")
+		assert.NotContains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")
 	})
 
 	t.Run("拒否は ⚠️ で、判定を妨げない", func(t *testing.T) {
