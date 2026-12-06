@@ -37,7 +37,7 @@ module "regional_controls" {
 }
 
 # sandbox の例外は公式推奨からの逸脱（account-baseline/ADR-0102 決定6）。count は var.env だけで書く（scripts/setup の
-# audit の確認が var.env だけから評価する）。sandbox の外の null は、子の nullable = false の入力が plan で落とす。
+# audit の確認が var.env だけから評価する）。sandbox の外の null は、子の入力の validation が plan で落とす。
 module "config_recorder" {
   source = "./internal/config-recorder"
   count  = var.env == "sandbox" ? 0 : 1
