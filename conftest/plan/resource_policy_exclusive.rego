@@ -15,6 +15,25 @@ specs := [
 	{"type": "aws_kms_key_policy", "attr": "key_id", "target": ["state_backend", "output_key"], "policy": ["state_backend", "output_key_policy"], "refs": ["id", "key_id", "arn"]},
 ]
 
+# 管理アカウントの identity root にだけ在る組（organization-baseline/ADR-0102 の account status report の Bucket と鍵）。
+# instance に付け替えず、宣言の module が入力に在るときだけ、宣言の address が在ることを求める。
+ec2_report := ["organization_baseline", "ec2_report"]
+
+fixed_specs := [
+	{"type": "aws_s3_bucket_policy", "attr": "bucket", "module": array.concat(ec2_report, ["module"]), "target": array.concat(ec2_report, ["bucket"]), "policy": array.concat(ec2_report, ["bucket_policy"]), "refs": ["id", "bucket", "arn"], "statements": array.concat(ec2_report, ["bucket_policy_statements"])},
+	{"type": "aws_kms_key_policy", "attr": "key_id", "module": array.concat(ec2_report, ["module"]), "target": array.concat(ec2_report, ["key"]), "policy": array.concat(ec2_report, ["key_policy"]), "refs": ["id", "key_id", "arn"]},
+]
+
+fixed_instance := {"name": "fixed", "root": null}
+
+pairs contains {"type": spec.type, "attr": spec.attr, "target": target, "policy": policy, "refs": spec.refs, "statements": object.get(spec, "statements", []), "instance": fixed_instance} if {
+	some spec in fixed_specs
+	target := object.get(data.policy_plan, spec.target, null)
+	policy := object.get(data.policy_plan, spec.policy, null)
+	is_string(target)
+	is_string(policy)
+}
+
 # 宣言が欠けた組は作らず、PLAN-RPE-00 で落とす。CI の実 plan は宣言の欠けを見るほかの package を掛けない。
 # 組は instance ごとに作る（lib/instances.rego）。宣言の address を instance の prefix へ付け替える。
 pairs contains {"type": spec.type, "attr": spec.attr, "target": lib.rebase(target, i), "policy": lib.rebase(policy, i), "refs": spec.refs, "statements": object.get(spec, "statements", []), "instance": i} if {
@@ -154,6 +173,41 @@ deny contains msg if {
 	msg := sprintf("[PLAN-RPE-00] %s: 宣言の policy_plan.workload_roots[%q] の %s が入力にありません。address が変わったなら宣言を直してください", [w.root, w.root, address])
 }
 
+fixed_declared_keys := {path | some spec in fixed_specs; some path in [spec.module, spec.target, spec.policy]}
+
+deny contains msg if {
+	some path in fixed_declared_keys
+	not declared_string(path)
+	msg := sprintf("[PLAN-RPE-00] 宣言の policy_plan.%s が、空でない文字列ではありません", [concat(".", path)])
+}
+
+deny contains msg if {
+	some spec in fixed_specs
+	declared_string(spec.module)
+	module := object.get(data.policy_plan, spec.module, null)
+	some path in [spec.target, spec.policy]
+	declared_string(path)
+	not startswith(object.get(data.policy_plan, path, null), module)
+	msg := sprintf("[PLAN-RPE-00] 宣言の policy_plan.%s が policy_plan.%s で始まりません", [concat(".", path), concat(".", spec.module)])
+}
+
+module_in_input(module) if {
+	some f in input
+	some rc in f.contents.resource_changes
+	startswith(rc.address, module)
+}
+
+deny contains msg if {
+	some spec in fixed_specs
+	declared_string(spec.module)
+	module_in_input(object.get(data.policy_plan, spec.module, null))
+	some path in [spec.target, spec.policy]
+	declared_string(path)
+	address := object.get(data.policy_plan, path, null)
+	not lib.present(address, fixed_instance)
+	msg := sprintf("[PLAN-RPE-00] 宣言の policy_plan.%s の %s が入力にありません。address が変わったなら宣言を直してください", [concat(".", path), address])
+}
+
 kind_name := {"state_backend": "state-backend", "deployment_identity": "deployment-identity"}
 
 # 宣言に無い instance の policy は、宣言した resource の唯一の policy として読まれない。
@@ -175,7 +229,7 @@ statement_count(path) := n if {
 }
 
 deny contains msg if {
-	some spec in specs
+	some spec in array.concat(specs, fixed_specs)
 	path := object.get(spec, "statements", [])
 	count(path) > 0
 	not statement_count(path)

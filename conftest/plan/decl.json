@@ -23,11 +23,13 @@
       "config:DescribeRetentionConfigurations",
       "config:PutDeliveryChannel",
       "config:PutRetentionConfiguration",
+      "ec2:DescribeDeclarativePoliciesReports",
       "ec2:DescribeRegions",
       "ec2:DescribeVpcBlockPublicAccessOptions",
       "ec2:EnableEbsEncryptionByDefault",
       "ec2:GetEbsEncryptionByDefault",
       "ec2:ModifyVpcBlockPublicAccessOptions",
+      "ec2:StartDeclarativePoliciesReport",
       "ecr:GetAuthorizationToken",
       "elasticmapreduce:GetBlockPublicAccessConfiguration",
       "elasticmapreduce:PutBlockPublicAccessConfiguration",
@@ -341,6 +343,7 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
         ]
       },
@@ -350,6 +353,7 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3[0]",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4[0]",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
       ],
       "env_only_policies": {
@@ -383,6 +387,7 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_3",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read_2",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary",
@@ -874,6 +879,22 @@
           {"action": "sts:AssumeRole", "reason": "管理アカウントの plan の role が、メンバーのこの role を引き受ける（deployment-identity/ADR-0201 決定22）"}
         ]
       },
+      "ec2_report": {
+        "module": "module.organization_baseline.module.ec2_report.",
+        "bucket": "module.organization_baseline.module.ec2_report.aws_s3_bucket.this",
+        "bucket_policy": "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this",
+        "bucket_policy_statements": 6,
+        "key": "module.organization_baseline.module.ec2_report.aws_kms_key.this",
+        "key_policy": "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this",
+        "role": "module.organization_baseline.module.ec2_report.aws_iam_role.this",
+        "role_policy": "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this",
+        "key_break_glass_statement_sid": "BreakGlassKeyAdministration",
+        "key_bootstrap_statement_sid": "BootstrapExecutorKeyAdministration",
+        "apply_identity_role_arn": "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity",
+        "plan_role_arn": "arn:aws:iam::111111111111:role/tabp-admin-ci-plan",
+        "bootstrap_executor_user_arn": null,
+        "key_administration_actions": ["kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription"]
+      },
       "access": {
         "permission_sets": {
           "read_only": {
@@ -990,7 +1011,9 @@
           "config.amazonaws.com"
         ]
       },
-      "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"]
+      "cross_account_describers": ["module.audit_evidence.module.archive_key.aws_kms_key_policy.this"],
+      "named_administrators": ["module.organization_baseline.module.ec2_report.aws_kms_key_policy.this"],
+      "named_user_statement_sids": ["BootstrapExecutorKeyAdministration"]
     },
     "workload_roots": {
       "log-archive-workload": {
