@@ -72,8 +72,12 @@ func ec2Options() options {
 }
 
 func ec2ReportJSON(status, bucket, target string) string {
+	return ec2ReportJSONOf(ec2ReportID, status, bucket, target)
+}
+
+func ec2ReportJSONOf(id, status, bucket, target string) string {
 	return fmt.Sprintf(`{"ReportId":%q,"S3Bucket":%q,"TargetId":%q,"StartTime":"2026-12-06T00:00:00Z","EndTime":"2026-12-06T01:00:00Z","Status":%q}`,
-		ec2ReportID, bucket, target, status)
+		id, bucket, target, status)
 }
 
 func ec2Reports(reports ...string) awsResult {
@@ -182,7 +186,22 @@ func Test_flattenEc2Policy(t *testing.T) {
 		"値が空": cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.ObjectVal(map[string]cty.Value{
 			"a": cty.ObjectVal(map[string]cty.Value{"x": assign("")}),
 		})}),
+		"ec2_attributes が null":       cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.NullVal(cty.EmptyObject)}),
+		"ec2_attributes が object でない": cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.StringVal("x")}),
+		"属性が null": cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.ObjectVal(map[string]cty.Value{
+			"a": cty.NullVal(cty.EmptyObject),
+		})}),
+		"項目が null": cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.ObjectVal(map[string]cty.Value{
+			"a": cty.ObjectVal(map[string]cty.Value{"x": cty.NullVal(cty.EmptyObject)}),
+		})}),
+		"演算子が2つ": cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.ObjectVal(map[string]cty.Value{
+			"a": cty.ObjectVal(map[string]cty.Value{"x": cty.ObjectVal(map[string]cty.Value{"@@assign": cty.StringVal("1"), "@@append": cty.StringVal("2")})}),
+		})}),
+		"@@assign が null": cty.ObjectVal(map[string]cty.Value{"ec2_attributes": cty.ObjectVal(map[string]cty.Value{
+			"a": cty.ObjectVal(map[string]cty.Value{"x": cty.ObjectVal(map[string]cty.Value{"@@assign": cty.NullVal(cty.String)})}),
+		})}),
 	}
+
 	for name, v := range bad {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
@@ -257,6 +276,13 @@ func Test_readEc2Expectations(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, keysOf(ec2AttributeNames), keysOf(got))
 	})
+
+	t.Run("policies.tf が HCL として読めなければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readEc2Expectations(readFiles(withFile(ec2Files(), policiesFile, "locals {\n  ec2_declarative_policy = {\n")), testUsecase)
+		require.ErrorIs(t, err, errHCL)
+	})
 }
 
 func Test_requireEc2ReportRole(t *testing.T) {
@@ -299,6 +325,7 @@ func Test_requireEc2ReportRole(t *testing.T) {
 		"管理アカウントでない":        {ec2Caller, "999999999999", errPrecondition},
 		"管理アカウントを読めない":      {ec2Caller, "", errAWSResponse},
 	}
+
 	for name, tc := range bad {
 		t.Run(name+"なら止まる", func(t *testing.T) {
 			t.Parallel()
@@ -309,6 +336,22 @@ func Test_requireEc2ReportRole(t *testing.T) {
 
 			var out bytes.Buffer
 			require.ErrorIs(t, requireEc2ReportRole(ec2Options(), testClient(f), "p", &out), tc.err)
+			assert.Empty(t, out.String())
+		})
+	}
+
+	for name, call := range map[string]string{
+		"呼び手を読めない": "sts get-caller-identity",
+		"組織を読めない":  "organizations describe-organization",
+	} {
+		t.Run(name+"なら errAWSFailed で、読み書きする先を出さない", func(t *testing.T) {
+			t.Parallel()
+
+			f := ec2World(t)
+			f.responses[call] = fail(t, "An error occurred (AccessDenied) when calling x")
+
+			var out bytes.Buffer
+			require.ErrorIs(t, requireEc2ReportRole(ec2Options(), testClient(f), "p", &out), errAWSFailed)
 			assert.Empty(t, out.String())
 		})
 	}
@@ -401,6 +444,24 @@ func Test_resolveEc2Target(t *testing.T) {
 		_, err := resolveEc2Target(o, testClient(ouWorld(t, `{"Accounts":[]}`)), testOrg(t))
 		require.ErrorIs(t, err, errOUNotFound)
 	})
+
+	t.Run("アカウントの一覧を読めなければ errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		f.responses["organizations list-accounts"] = fail(t, "An error occurred (AccessDenied) when calling x")
+		_, err := resolveEc2Target(ec2Options(), testClient(f), testOrg(t))
+		require.ErrorIs(t, err, errAWSFailed)
+	})
+
+	t.Run("同じ名前のアカウントが2つ在れば、対象を決めずに止まる", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		f.responses["organizations list-accounts"] = ok(`{"Accounts":[{"Id":"` + ec2Member + `","Name":"tabp-security","State":"ACTIVE"},{"Id":"333333333333","Name":"tabp-security","State":"ACTIVE"}]}`)
+		_, err := resolveEc2Target(ec2Options(), testClient(f), testOrg(t))
+		require.Error(t, err)
+	})
 }
 
 func Test_countActiveAccounts(t *testing.T) {
@@ -433,6 +494,23 @@ func Test_countActiveAccounts(t *testing.T) {
 			})
 			_, err := countActiveAccounts(testClient(f), "ou-a")
 			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	for name, call := range map[string]string{
+		"アカウントの一覧": "organizations list-accounts-for-parent",
+		"OU の一覧":   "organizations list-organizational-units-for-parent",
+	} {
+		t.Run(name+"を読めなければ errAWSFailed", func(t *testing.T) {
+			t.Parallel()
+
+			m := map[string]awsResult{
+				"organizations list-accounts-for-parent":             ok(`{"Accounts":[]}`),
+				"organizations list-organizational-units-for-parent": ok(`{"OrganizationalUnits":[]}`),
+			}
+			m[call] = fail(t, "An error occurred (AccessDenied) when calling x")
+			_, err := countActiveAccounts(testClient(newFakeAWS(t, m)), "ou-a")
+			require.ErrorIs(t, err, errAWSFailed)
 		})
 	}
 }
@@ -583,6 +661,7 @@ func Test_startEc2Report(t *testing.T) {
 			f.responses["organizations list-accounts"] = ok(`{"Accounts":[{"Id":"` + ec2Mgmt + `","Name":"mgmt","State":"ACTIVE"}]}`)
 		},
 	}
+
 	for name, mutate := range preconditions {
 		t.Run(name+"なら書かずに errPrecondition", func(t *testing.T) {
 			t.Parallel()
@@ -602,6 +681,56 @@ func Test_startEc2Report(t *testing.T) {
 		term, _ := tty("nope\n")
 		require.ErrorIs(t, startEc2Report(ec2Options(), testClient(f, "ec2 start-declarative-policies-report"), term, testOrg(t)), errNotConfirmed)
 		assert.Empty(t, f.writes())
+	})
+
+	for name, resp := range map[string]awsResult{
+		"読み直した report の出力先が違う": ec2Reports(ec2ReportJSON("running", "other", ec2Member)),
+		"読み直した report が無い":     ec2Reports(),
+		"読み直した report が2つ在る":   ec2Reports(ec2ReportJSON("running", ec2Bucket, ec2Member), ec2ReportJSON("running", ec2Bucket, ec2Member)),
+	} {
+		t.Run(name+"なら errNG", func(t *testing.T) {
+			t.Parallel()
+
+			f := startWorld(t)
+			f.onWrite(ec2StartWrite, map[string]awsResult{ec2DescribeOne: resp})
+			term, _ := tty("tabp\n")
+			require.ErrorIs(t, startEc2Report(ec2Options(), testClient(f, "ec2 start-declarative-policies-report"), term, testOrg(t)), errNG)
+		})
+	}
+
+	t.Run("始める呼び出しが失敗すれば errAWSFailed で、ReportId を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := startWorld(t)
+		f.responses[ec2StartWrite] = fail(t, "An error occurred (IncorrectState) when calling x")
+		term, out := tty("tabp\n")
+		require.ErrorIs(t, startEc2Report(ec2Options(), testClient(f, "ec2 start-declarative-policies-report"), term, testOrg(t)), errAWSFailed)
+		assert.NotContains(t, out.String(), "ReportId:")
+	})
+
+	t.Run("始める応答が JSON でなければ errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := startWorld(t)
+		f.responses[ec2StartWrite] = ok(`not json`)
+		term, out := tty("tabp\n")
+		require.ErrorIs(t, startEc2Report(ec2Options(), testClient(f, "ec2 start-declarative-policies-report"), term, testOrg(t)), errAWSResponse)
+		assert.NotContains(t, out.String(), "ReportId:")
+	})
+
+	t.Run("ReportId が12桁の数字を含んでも、IDS=1 なら伏せた旨を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := startWorld(t)
+		id := "dpr-123456789012"
+		f.responses[ec2StartWrite] = ok(`{"ReportId":"` + id + `"}`)
+		f.onWrite(ec2StartWrite, map[string]awsResult{"ec2 describe-declarative-policies-reports --report-ids " + id: ec2Reports(ec2ReportJSONOf(id, "running", ec2Bucket, ec2Member))})
+		o := ec2Options()
+		o.showIDs = true
+		term, out := tty("tabp\n")
+		require.NoError(t, startEc2Report(o, testClient(f, "ec2 start-declarative-policies-report"), term, testOrg(t)))
+		assert.Contains(t, out.String(), "ReportId: "+id+"\n")
+		assert.NotContains(t, out.String(), "伏せて出しました")
 	})
 }
 
@@ -672,6 +801,46 @@ func Test_waitEc2Report(t *testing.T) {
 		_, err := waitEc2Report(waitOptions(&slept), testClient(f), &bytes.Buffer{}, newReport(&bytes.Buffer{}, "t"), ec2Bucket, target)
 		require.ErrorIs(t, err, errAWSFailed)
 	})
+
+	for name, resp := range map[string]awsResult{
+		"別の ReportId の report だけ": ec2Reports(ec2ReportJSONOf("dpr-other", "complete", ec2Bucket, ec2Member)),
+		"report が2つ在る":            ec2Reports(ec2ReportJSON("complete", ec2Bucket, ec2Member), ec2ReportJSON("complete", ec2Bucket, ec2Member)),
+	} {
+		t.Run(name+"なら ❌ を出し nil", func(t *testing.T) {
+			t.Parallel()
+
+			f := ec2World(t)
+			f.responses[ec2DescribeOne] = resp
+
+			var slept []time.Duration
+
+			var out bytes.Buffer
+			r := newReport(&out, "t")
+			got, err := waitEc2Report(waitOptions(&slept), testClient(f), &out, r, ec2Bucket, target)
+			require.NoError(t, err)
+			assert.Nil(t, got)
+			require.ErrorIs(t, r.result(), errNG)
+			assert.Contains(t, out.String(), "❌ report "+ec2ReportID+" が見つからない")
+		})
+	}
+
+	t.Run("上限を過ぎても running なら、読み直しを止めて ❌ を出し nil", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		f.responses[ec2DescribeOne] = ec2Reports(ec2ReportJSON("running", ec2Bucket, ec2Member))
+
+		var slept []time.Duration
+
+		var out bytes.Buffer
+		r := newReport(&out, "t")
+		got, err := waitEc2Report(waitOptions(&slept), testClient(f), &out, r, ec2Bucket, target)
+		require.NoError(t, err)
+		assert.Nil(t, got)
+		assert.Len(t, slept, int(ec2WaitLimit/ec2PollInterval))
+		require.ErrorIs(t, r.result(), errNG)
+		assert.Contains(t, out.String(), "❌ report "+ec2ReportID+" が 24h0m0s を過ぎても running のまま")
+	})
 }
 
 func Test_zeroCount(t *testing.T) {
@@ -738,6 +907,7 @@ func Test_judgeEc2Summary(t *testing.T) {
 		"リージョンごとの要約が無い":    {ec2SummaryJSON(1, 0, replaced(hop, ec2Attr(ec2AttributeNames[hop], "2", 0))...), 1, "❌ " + hop + " の値が"},
 		"揃わないアカウントの数が無い":   {ec2SummaryJSON(1, 0, replaced(hop, `{"AttributeName":"`+ec2AttributeNames[hop]+`","MostFrequentValue":"2","RegionalSummaries":[{"RegionName":"r","NumberOfUnmatchedAccounts":0}]}`)...), 1, "❌ " + hop + " の値が"},
 	}
+
 	for name, tc := range bad {
 		t.Run(name+"なら ❌", func(t *testing.T) {
 			t.Parallel()
@@ -745,8 +915,42 @@ func Test_judgeEc2Summary(t *testing.T) {
 			out, err := judge(t, tc.src, tc.expected)
 			require.ErrorIs(t, err, errNG)
 			assert.Contains(t, out, tc.row)
+			// 属性が1つも無い要約では、表の項目ごとの「見つからない」も ❌ になる。
+			ngs := 1
+			if name == "属性が1つも無い" {
+				ngs += len(ec2Want)
+			}
+
+			assert.Equal(t, ngs, strings.Count(out, "❌ "))
 		})
 	}
+
+	t.Run("期待値がすべて揃えば、✅ は表の項目ごとに2つと要約の3つ", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := judge(t, ec2SummaryJSON(1, 0, ec2GoodAttrs()...), 1)
+		require.NoError(t, err)
+		assert.Equal(t, 3+2*len(ec2Want), strings.Count(out, "✅ "))
+	})
+
+	t.Run("期待値が1つも無ければ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		r := newReport(&out, "t")
+		judgeEc2Summary(r, &out, ec2SummaryOf(t, ec2SummaryJSON(1, 0, ec2GoodAttrs()...)), map[string]string{}, 1)
+		require.ErrorIs(t, r.result(), errNG)
+		assert.Contains(t, out.String(), "❌ ec2-defaults の期待値が1つも無い")
+	})
+
+	t.Run("リージョンの揃わないアカウントの数が無ければ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		attr := `{"AttributeName":"` + ec2AttributeNames[hop] + `","MostFrequentValue":"2","NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r"}]}`
+		out, err := judge(t, ec2SummaryJSON(1, 0, replaced(hop, attr)...), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 1, strings.Count(out, "❌ "))
+	})
 }
 
 func Test_ec2ReportObjectExists(t *testing.T) {
@@ -756,10 +960,12 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 		resp string
 		want bool
 	}{
-		"key の最後の段が名前で始まる":      {`{"Contents":[{"Key":"x/ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, true},
-		"別の report の object だけ": {`{"Contents":[{"Key":"ec2_` + ec2Member + `_dpr-other_20261206T0100Z.csv"}]}`, false},
-		"別の対象の object だけ":       {`{"Contents":[{"Key":"ec2_333333333333_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, false},
-		"Bucket が空":             {`{}`, false},
+		"key の最後の段が名前で始まる":                {`{"Contents":[{"Key":"x/ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, true},
+		"別の report の object だけ":           {`{"Contents":[{"Key":"ec2_` + ec2Member + `_dpr-other_20261206T0100Z.csv"}]}`, false},
+		"別の対象の object だけ":                 {`{"Contents":[{"Key":"ec2_333333333333_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, false},
+		"Bucket が空":                       {`{}`, false},
+		"応答が空":                            {``, false},
+		"report の ID を接頭辞に持つ別の report だけ": {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `d_20261206T0100Z.csv"}]}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -779,6 +985,20 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotContains(t, err.Error(), "arn:aws:s3")
 	})
+
+	for name, resp := range map[string]string{
+		"応答が JSON の object でない": `[]`,
+		"応答が JSON でない":          `{x`,
+		"一覧が続きを残す":              `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[]}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{ec2ListObjects: ok(resp)})
+			_, err := ec2ReportObjectExists(testClient(f), ec2Bucket, ec2Member, ec2ReportID)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
 }
 
 func Test_checkEc2Report(t *testing.T) {
@@ -800,6 +1020,7 @@ func Test_checkEc2Report(t *testing.T) {
 		assert.Contains(t, out.String(), "  serial_console_access.status = disabled\n")
 		assert.Contains(t, out.String(), "✅ Bucket "+ec2Bucket+" に ec2_")
 		assert.NotContains(t, out.String(), "❌")
+		assert.Equal(t, 1+3+2*len(ec2Want)+1, strings.Count(out.String(), "✅ "))
 	})
 
 	for _, status := range []string{"cancelled", "error"} {
@@ -833,15 +1054,20 @@ func Test_checkEc2Report(t *testing.T) {
 		f := ec2World(t)
 		f.responses[ec2DescribeOne] = ec2Reports()
 
-		require.ErrorIs(t, checkEc2Report(checkOptions(), testClient(f), &bytes.Buffer{}, testOrg(t)), errNG)
+		var out bytes.Buffer
+		require.ErrorIs(t, checkEc2Report(checkOptions(), testClient(f), &out, testOrg(t)), errNG)
 		assert.NotContains(t, f.joined(), ec2SummaryCall)
+		assert.Contains(t, out.String(), "❌ report "+ec2ReportID+" が見つからない。make setup-organization-baseline-ec2-report が出した ReportId を渡してください")
 	})
 
 	expiredAt := map[string]string{
+		"呼び手を読むとき":     "sts get-caller-identity",
+		"対象を解くとき":      "organizations list-accounts",
 		"待つ間":          ec2DescribeOne,
 		"要約を読むとき":      ec2SummaryCall,
 		"object を読むとき": ec2ListObjects,
 	}
+
 	for name, call := range expiredAt {
 		t.Run(name+"に資格情報が切れたら、打ち直しを求める ❌", func(t *testing.T) {
 			t.Parallel()
@@ -871,6 +1097,17 @@ func Test_checkEc2Report(t *testing.T) {
 		o.readFile = readFiles(withFile(ec2Files(), policiesFile, "locals {\n  ec2_declarative_policy = {}\n}\n"))
 		require.ErrorIs(t, checkEc2Report(o, testClient(f), &bytes.Buffer{}, testOrg(t)), errDeclShape)
 		assert.Empty(t, f.calls)
+	})
+
+	t.Run("要約の応答が JSON でなければ ✅ を出さずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2World(t)
+		f.responses[ec2SummaryCall] = ok(`x`)
+
+		var out bytes.Buffer
+		require.ErrorIs(t, checkEc2Report(checkOptions(), testClient(f), &out, testOrg(t)), errAWSResponse)
+		assert.NotContains(t, out.String(), "✅ report のアカウントの数")
 	})
 }
 
@@ -926,5 +1163,60 @@ func Test_cancelEc2Report(t *testing.T) {
 		term, _ := tty("nope\n")
 		require.ErrorIs(t, cancelEc2Report(testOptions(), testClient(f, "ec2 cancel-declarative-policies-report"), term), errNotConfirmed)
 		assert.Empty(t, f.writes())
+	})
+
+	other := "dpr-0def"
+	otherCancel := "ec2 cancel-declarative-policies-report --report-id " + other
+	bothAfter := "ec2 describe-declarative-policies-reports --report-ids " + ec2ReportID + " " + other
+
+	twoWorld := func(t *testing.T) *fakeAWS {
+		t.Helper()
+
+		f := cancelWorld(t)
+		f.responses[ec2DescribeAll] = ec2Reports(ec2ReportJSON("running", ec2Bucket, ec2Member), ec2ReportJSONOf(other, "running", ec2Bucket, ec2Member))
+		f.responses[otherCancel] = ok(`{}`)
+		f.onWrite(otherCancel, map[string]awsResult{bothAfter: ec2Reports(ec2ReportJSON("cancelled", ec2Bucket, ec2Member), ec2ReportJSONOf(other, "cancelled", ec2Bucket, ec2Member))})
+
+		return f
+	}
+
+	t.Run("走っている report が2つなら、両方を止めて両方を確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		f := twoWorld(t)
+		term, out := tty("tabp\n")
+		require.NoError(t, cancelEc2Report(testOptions(), testClient(f, "ec2 cancel-declarative-policies-report"), term))
+		assert.Equal(t, []string{ec2CancelWrite, otherCancel}, f.writes())
+		assert.Contains(t, out.String(), "✅ report "+other+" が running でない")
+	})
+
+	t.Run("読み直しに止めた report が無ければ errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := cancelWorld(t)
+		f.onWrite(ec2CancelWrite, map[string]awsResult{ec2DescribeOne: ec2Reports()})
+		term, out := tty("tabp\n")
+		require.ErrorIs(t, cancelEc2Report(testOptions(), testClient(f, "ec2 cancel-declarative-policies-report"), term), errNG)
+		assert.Contains(t, out.String(), "❌ report "+ec2ReportID+" が running でない")
+	})
+
+	t.Run("止める呼び出しが失敗すれば errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := cancelWorld(t)
+		f.responses[ec2CancelWrite] = fail(t, "An error occurred (AccessDenied) when calling x")
+		term, _ := tty("tabp\n")
+		require.ErrorIs(t, cancelEc2Report(testOptions(), testClient(f, "ec2 cancel-declarative-policies-report"), term), errAWSFailed)
+	})
+
+	t.Run("2つ目を止める呼び出しが失敗すれば、1つ目の後で止まり errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := twoWorld(t)
+		f.responses[otherCancel] = fail(t, "An error occurred (AccessDenied) when calling x")
+		term, _ := tty("tabp\n")
+		require.ErrorIs(t, cancelEc2Report(testOptions(), testClient(f, "ec2 cancel-declarative-policies-report"), term), errAWSFailed)
+		assert.Equal(t, []string{ec2CancelWrite, otherCancel}, f.writes())
+		assert.NotContains(t, f.joined(), bothAfter)
 	})
 }

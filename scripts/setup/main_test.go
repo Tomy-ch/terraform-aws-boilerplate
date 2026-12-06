@@ -857,6 +857,24 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
+	for entry, args := range map[string][]string{
+		"ec2-report":        {"ec2-report", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "security"},
+		"ec2-report-cancel": {"ec2-report-cancel", "-project", testProject, "-region", testRegion},
+	} {
+		t.Run(entry+" は、report の role のセッションでなければ書き込まずに errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			f := ec2World(t)
+			maps.Copy(f.responses, callerResult(ec2Mgmt, "arn:aws:sts::111111111111:assumed-role/tabp-organization-admin/s"))
+			d := testDeps(f, "tabp\n", nil)
+			d.readFile = readFiles(ec2Files())
+
+			require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
+			assert.Empty(t, f.writes())
+			assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+		})
+	}
+
 	t.Run("report の入口は、ec2-defaults と対応の表がずれていれば aws を起動しない", func(t *testing.T) {
 		t.Parallel()
 

@@ -318,7 +318,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    make setup-organization-baseline-ec2-report PROFILE=<project>-ec2-report OU=<Root の直下の OU 名>
    ```
 
-2. 1 と同じ対象と、1 が出した `ReportId` を渡して、終わりを待ち、要約を `ec2-defaults` と突き合わせる。入口は report が `running` の間は60秒ごとに読み直す。資格情報が切れたら `❌` で止まるので、`<project>-org-admin-temp` を貼り直して同じコマンドを打ち直す。report は AWS の側で進み、打ち直しても始め直さない
+2. 1 と同じ対象と、1 が出した `ReportId` を渡して、終わりを待ち、要約を `ec2-defaults` と突き合わせる。入口は report が `running` の間は60秒ごとに読み直し、24時間を過ぎても `running` なら `❌` で止まる（`-cancel` で止めて始め直す）。資格情報が切れたら `❌` で止まるので、`<project>-org-admin-temp` を貼り直して同じコマンドを打ち直す。report は AWS の側で進み、打ち直しても始め直さない
 
    ```sh
    make setup-organization-baseline-ec2-report-check PROFILE=<project>-ec2-report MEMBER_ENV=<env> REPORT_ID=<1 が出した ReportId>

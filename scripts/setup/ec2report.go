@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,8 +25,11 @@ const (
 	ec2NoPreference = "no_preference"
 	// ec2PollInterval は、running の report を読み直す間隔。
 	ec2PollInterval = 60 * time.Second
-	ec2Running      = "running"
-	ec2Complete     = "complete"
+	// ec2WaitLimit は、running の report を待つ上限。report は数時間かかりうる（EC2 API Reference
+	// 「StartDeclarativePoliciesReport」）ので、その数倍に置き、止まらない report を待ち続けない。
+	ec2WaitLimit = 24 * time.Hour
+	ec2Running   = "running"
+	ec2Complete  = "complete"
 )
 
 // ec2AttributeNames は、policy の path（<属性>.<項目>）から、要約の AttributeName への対応。値は policy の @@assign の値と
@@ -499,9 +503,10 @@ func checkEc2Report(o options, c *client, w io.Writer, org organization) error {
 }
 
 // waitEc2Report は、o.reportID の report を読み、出力先と対象が bucket と target のものであることを確かめ、running の間は
-// ec2PollInterval ごとに読み直す。見つからないか出力先と対象が違えば ❌ を出して nil を返す。
+// ec2PollInterval ごとに ec2WaitLimit まで読み直す。見つからないか出力先と対象が違うか、上限を過ぎても running なら ❌ を出して
+// nil を返す。
 func waitEc2Report(o options, c *client, w io.Writer, r *report, bucket string, target ec2Target) (*ec2Report, error) {
-	for {
+	for polls := 0; ; polls++ {
 		reports, err := describeEc2Reports(c, o.reportID)
 		if err != nil {
 			return nil, err
@@ -523,6 +528,12 @@ func waitEc2Report(o options, c *client, w io.Writer, r *report, bucket string, 
 
 		if got.Status != ec2Running {
 			return &got, nil
+		}
+
+		if time.Duration(polls)*ec2PollInterval >= ec2WaitLimit {
+			r.ng(fmt.Sprintf("report %s が %s を過ぎても running のまま。make setup-organization-baseline-ec2-report-cancel で止めて、始め直してください", got.ReportID, ec2WaitLimit))
+
+			return nil, nil
 		}
 
 		fmt.Fprintf(w, "  running（開始 %s）。%s 後に読み直します\n", got.StartTime, ec2PollInterval)
@@ -556,8 +567,12 @@ func zeroCount(n *int) bool {
 }
 
 // judgeEc2Summary は、要約を期待値と突き合わせる。✅ は「付けてもこの属性は変わらない」。表に無い属性は「判定しない」と
-// 出し、❌ にしない。要約が続きを残すか、属性が1つも無ければ ❌（ADR-0702 決定13）。
+// 出し、❌ にしない。期待値が無いか、要約が続きを残すか、属性が1つも無ければ ❌（ADR-0702 決定13）。
 func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]string, expectedAccounts int) {
+	if len(want) == 0 {
+		r.ng("ec2-defaults の期待値が1つも無い")
+	}
+
 	r.check(s.NextToken == "", "要約が続き（NextToken）を残さない")
 
 	accounts := -1
@@ -617,14 +632,34 @@ type s3Object struct {
 }
 
 // ec2ReportObjectExists は、bucket に、名前が ec2_<target>_<reportID>_ で始まる object が在るか。key の前の接頭辞の形は
-// 文書が定めないので、Bucket のすべての key の最後の段で見る。
+// 文書が定めないので、Bucket のすべての key の最後の段で見る。空の Bucket では CLI が何も出さないことがあるので、空の応答は
+// object が無いと読む。一覧が続き（IsTruncated）を残せば、見ていない key があるので errAWSResponse。
 func ec2ReportObjectExists(c *client, bucket, target, reportID string) (bool, error) {
-	var resp struct {
-		Contents []s3Object `json:"Contents"`
+	res, err := c.call("", "s3api", "list-objects-v2", "--bucket", bucket)
+	if err != nil {
+		return false, quietAWS("s3api list-objects-v2", err)
 	}
 
-	if err := c.read(&resp, "s3api", "list-objects-v2", "--bucket", bucket); err != nil {
-		return false, quietAWS("s3api list-objects-v2", err)
+	b := bytes.TrimSpace(res.stdout)
+	if len(b) == 0 {
+		return false, nil
+	}
+
+	var resp struct {
+		Contents    []s3Object `json:"Contents"`
+		IsTruncated bool       `json:"IsTruncated"`
+	}
+
+	if b[0] != '{' {
+		return false, xerrors.Wrap(errAWSResponse, "aws s3api list-objects-v2: JSON の object ではありません")
+	}
+
+	if err := json.Unmarshal(b, &resp); err != nil {
+		return false, xerrors.Join(errAWSResponse, xerrors.Wrap(err, "aws s3api list-objects-v2"))
+	}
+
+	if resp.IsTruncated {
+		return false, xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: 一覧が続き（IsTruncated）を残しました")
 	}
 
 	name := "ec2_" + target + "_" + reportID + "_"
