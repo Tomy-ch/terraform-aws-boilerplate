@@ -822,11 +822,17 @@ deny contains msg if {
 deny contains msg if {
 	some i in lib.instances
 	not creating(i)
-	not output_key_creating(i)
 	some name in key_object_names
 	some d in iam_documents(i, name)
 	not lib.parsed(d)
+	not output_key_unknown(i, d)
 	msg := sprintf("[PLAN-SBW-10] %s%s: %s の IAM の policy %s が plan で決まらないか、JSON の文書として読めません", [lib.instance_tag(i), d.path, name, d.address])
+}
+
+# 出力の鍵を作る plan で見ないのは、plan で決まらない文書だけである。決まって JSON として読めない文書は落とす。
+output_key_unknown(i, d) if {
+	output_key_creating(i)
+	lib.unknown(d)
 }
 
 iam_readable(i, name) if {

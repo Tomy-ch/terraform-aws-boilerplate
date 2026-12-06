@@ -1278,6 +1278,8 @@ test_pass_output_key_creating if {
 test_violation_output_key_created_without_declaration if {
 	msgs := messages_for(output_key_creating_input, with_state_backend({"output_key": output_key}))
 	count({m | some m in msgs; contains(m, "が plan で決まらないか")}) == 3
+	count({m | some m in msgs; startswith(m, "[PLAN-SBW-00]")}) == 0
+	count({m | some m in msgs; startswith(m, "[PLAN-SBW-11]")}) == 0
 }
 
 # 宣言は、出力の鍵を作る plan でだけ効く。作成を apply した後に残すと、読める値を読まずに通す。
@@ -1299,7 +1301,7 @@ test_violation_output_key_creating_on_replace if {
 }
 
 test_violation_output_key_creating_malformed if {
-	every v in [{"reason": ""}, {"reason": " "}, "出力の鍵", {"reason": "a", "other": "b"}, {}] {
+	every v in [{"reason": ""}, {"reason": " "}, {"reason": 5}, "出力の鍵", null, ["a"], true, {"reason": "a", "other": "b"}, {}] {
 		msgs := messages_for(output_key_creating_input, with_state_backend({"output_key": output_key, "output_key_creating": v}))
 		fixture.has("[PLAN-SBW-00] data.policy_plan.state_backend.output_key_creating", msgs)
 		fixture.has("[PLAN-SBW-10] deployment-identity.json: plan_role の IAM の policy", msgs)
@@ -1314,6 +1316,7 @@ test_violation_output_key_creating_without_output_key if {
 		msgs := messages_for(output_key_creating_input, d)
 		fixture.has("[PLAN-SBW-00] output_key_creating を宣言したのに、data.policy_plan.state_backend.output_key", msgs)
 		fixture.has("[PLAN-SBW-10] deployment-identity.json: plan_role の IAM の policy", msgs)
+		not fixture.has("[PLAN-SBW-11]", msgs)
 	}
 }
 
@@ -1330,4 +1333,16 @@ test_violation_output_key_creating_does_not_open_members if {
 	inp := with_output_key_rc(with_member(member_creating(valid_statements, valid_key_statements)), output_key_rc(["create"]))
 	d := object.union(output_key_creating_decl, {"state_backend": object.union(output_key_creating_decl.state_backend, {"instances": {"admin-identity": [security]}})})
 	fixture.has("[PLAN-SBW-10] admin-identity の instance security: input/admin-identity.json: plan_role の IAM の policy", messages_for(inp, d))
+}
+
+# 宣言があっても、決まって JSON として読めない文書は 10 で落とす。
+test_violation_output_key_creating_invalid_json if {
+	n := [i | some i, rc in output_key_creating_input[0].contents.resource_changes; rc.address == "module.d.aws_iam_role_policy.this[\"plan\"]"][0]
+	inp := json.patch(output_key_creating_input, [
+		{"op": "replace", "path": sprintf("/0/contents/resource_changes/%d/change/after", [n]), "value": {"policy": "{"}},
+		{"op": "replace", "path": sprintf("/0/contents/resource_changes/%d/change/after_unknown", [n]), "value": {}},
+	])
+	msgs := messages_for(inp, output_key_creating_decl)
+	fixture.has("[PLAN-SBW-10] deployment-identity.json: plan_role の IAM の policy", msgs)
+	count({m | some m in msgs; contains(m, "が plan で決まらないか")}) == 1
 }
