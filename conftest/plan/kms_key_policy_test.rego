@@ -1346,6 +1346,207 @@ test_violation_encrypt_without_object_limit if {
 	ids([root, without(replication_write, "/Condition/StringLike")]) == {"[PLAN-KMS-12]"}
 }
 
+# アカウントへ管理を委任せず、管理と読み取りを role に名指す Key Policy（kms_key_policy.named_administrators）。
+# internal/ec2-report/tests/encryption.tftest.hcl の期待値と同じ形の文。
+named := "module.organization_baseline.module.ec2_report.aws_kms_key_policy.this"
+
+named_admin := json.patch(root, [
+	{"op": "replace", "path": "/Sid", "value": "ApplyIdentityKeyAdministration"},
+	{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"]},
+	{"op": "remove", "path": "/Action/16"},
+])
+
+named_deleter := json.patch(root, [
+	{"op": "replace", "path": "/Sid", "value": "BreakGlassKeyAdministration"},
+	{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]},
+])
+
+named_read := {
+	"Sid": "PlanRoleRead",
+	"Effect": "Allow",
+	"Principal": {"AWS": ["arn:aws:iam::111111111111:role/tabp-admin-ci-plan"]},
+	"Action": ["kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"],
+	"Resource": "*",
+}
+
+named_crypto := {
+	"Sid": "ReportRoleViaS3",
+	"Effect": "Allow",
+	"Principal": {"AWS": ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"]},
+	"Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+	"Resource": "*",
+	"Condition": object.union(via_s3_service, {"StringLike": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"]}}),
+}
+
+with_named(address, statements) := found if {
+	found := p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(address, statements)])
+}
+
+named_ids(statements) := {substring(m, 0, 13) | some m in with_named(named, statements)}
+
+good_named := [named_admin, named_deleter, named_read, named_crypto]
+
+# good_named の i 番目を patch した文の並び。
+patched(i, ops) := [s | some j, x in good_named; s := patched_at(j, i, x, ops)]
+
+patched_at(j, i, x, ops) := json.patch(x, ops) if j == i
+
+patched_at(j, i, x, _) := x if j != i
+
+test_pass_named_administrators if {
+	count(with_named(named, good_named)) == 0
+}
+
+test_violation_named_policy_delegates_to_account if {
+	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s は kms_key_policy.named_administrators に宣言した Key Policy ですが、アカウントへの委任の Allow を 1 件持ちます", [named]), with_named(named, array.concat([own_root], good_named)))
+}
+
+test_violation_named_admin_statements_absent if {
+	named_ids([named_crypto]) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_admins_denied if {
+	denied := [json.patch(x, [{"op": "replace", "path": "/Effect", "value": "Deny"}]) | some x in [named_admin, named_deleter, named_read]]
+	named_ids(array.concat(denied, [named_crypto])) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_read_role_in_other_account if {
+	s := patched(2, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::222222222222:role/tabp-admin-ci-plan"]}])
+	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s の名指しの管理の文の role から、1つのアカウントと partition が決まりません", [named]), with_named(named, s))
+}
+
+test_violation_named_admin_role_in_other_account if {
+	s := patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::222222222222:role/tabp-admin-ci-apply-identity"]}])
+	named_ids(s) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_admin_role_in_other_partition if {
+	s := patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws-us-gov:iam::111111111111:role/tabp-admin-ci-apply-identity"]}])
+	named_ids(s) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_admin_with_crypto_action if {
+	named_ids(patched(0, [{"op": "add", "path": "/Action/-", "value": "kms:Decrypt"}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_wildcard_action if {
+	named_ids(patched(1, [{"op": "add", "path": "/Action/-", "value": "kms:*"}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_empty_action if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Action", "value": []}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_not_action if {
+	named_ids(patched(0, [{"op": "add", "path": "/NotAction", "value": ["kms:Decrypt"]}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_not_resource if {
+	named_ids(patched(0, [{"op": "add", "path": "/NotResource", "value": "x"}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_not_principal if {
+	named_ids(patched(0, [{"op": "add", "path": "/NotPrincipal", "value": {"AWS": "arn:aws:iam::111111111111:role/x"}}])) == {"[PLAN-KMS-04]", "[PLAN-KMS-07]"}
+}
+
+test_violation_named_admin_with_wildcard_principal if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:role/*"]}])) == {"[PLAN-KMS-04]"}
+}
+
+# 段4 の実行者（path の無い IAM user）は名指しの管理の文に入れる（organization-baseline/ADR-0102 決定3）。
+test_pass_named_admin_with_bootstrap_user if {
+	bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/tabp-bootstrap"]}])
+	count(with_named(named, array.concat(good_named, [bootstrap]))) == 0
+}
+
+# 宣言した Sid の外の文の IAM user は、名指しの管理の文に入れない。
+test_violation_named_admin_with_user_principal_outside_declared_sid if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/tabp-bootstrap"]}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_bootstrap_user_name_shapes if {
+	every u in ["arn:aws:iam::111111111111:user/", "arn:aws:iam::111111111111:user/a b", "arn:aws:iam::111111111111:user/a*"] {
+		bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": [u]}])
+		ids := {substring(m, 0, 13) | some m in with_named(named, array.concat(good_named, [bootstrap]))}
+		ids == {"[PLAN-KMS-04]"}
+	}
+}
+
+test_violation_named_admin_with_user_principal_with_path if {
+	bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/bootstrap/x"]}])
+	ids := {substring(m, 0, 13) | some m in with_named(named, array.concat(good_named, [bootstrap]))}
+	ids == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_root_principal if {
+	named_ids(patched(1, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:root"]}])) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_admin_with_condition if {
+	named_ids(patched(0, [{"op": "add", "path": "/Condition", "value": {"StringEquals": {"aws:PrincipalTag/x": "y"}}}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_read_with_condition if {
+	named_ids(patched(2, [{"op": "add", "path": "/Condition", "value": {"StringEquals": {"aws:PrincipalTag/x": "y"}}}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_crypto_outside_account if {
+	named_ids(patched(3, [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": ["arn:aws:s3:::tabp-ec2-report-222222222222-ap-northeast-1-an/*"]}])) == {"[PLAN-KMS-12]"}
+}
+
+test_violation_undeclared_policy_names_administrators if {
+	found := with_named("module.other.aws_kms_key_policy.this", good_named)
+	fixture.has("[PLAN-KMS-02] p.json: module.other.aws_kms_key_policy.this のアカウントへの委任の Allow が 0 件です", found)
+	fixture.has("[PLAN-KMS-04]", found)
+}
+
+test_violation_named_declaration_malformed if {
+	every d in [named, {named: true}, null, []] {
+		found := with_named(named, good_named) with data.policy_plan.kms_key_policy.named_administrators as d
+		fixture.has("[PLAN-KMS-02]", found)
+	}
+}
+
+# 名指しの Key Policy も、名指した role の作り直しで書き直す（PLAN-KMS-10）。
+named_noop := unchanged(created_key_policy(named, good_named))
+
+test_violation_named_key_policy_role_replaced_unchanged if {
+	role := {"address": "module.organization_baseline.module.ec2_report.aws_iam_role.this", "type": "aws_iam_role", "change": {"actions": ["delete", "create"], "after": {"name": "tabp-ec2-report", "path": "/ec2-report/"}, "after_unknown": {}}}
+	msgs := p.deny with input as fixture.plan([key_policy([root, via_s3]), named_noop, role])
+	msgs == {sprintf("[PLAN-KMS-10] p.json: role %s を作るのに、それを名指す %s を書き直しません。KMS は作る前の role を名指し続けます", [role.address, named])}
+}
+
+test_pass_named_key_policy_unnamed_role_replaced if {
+	role := {"address": "module.x.aws_iam_role.this", "type": "aws_iam_role", "change": {"actions": ["delete", "create"], "after": {"name": "other", "path": "/"}, "after_unknown": {}}}
+	count(p.deny) == 0 with input as fixture.plan([key_policy([root, via_s3]), named_noop, role])
+}
+
+# 宣言した名指しの Key Policy と同じ文書を、宣言の外の address に置いても、委任の無い Key Policy として落とす（PLAN-KMS-02）。
+test_violation_named_body_at_undeclared_address if {
+	found := p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(named, good_named), created_key_policy("module.other.aws_kms_key_policy.this", good_named)])
+	fixture.has("[PLAN-KMS-02] p.json: module.other.aws_kms_key_policy.this のアカウントへの委任の Allow が 0 件です", found)
+}
+
+test_violation_named_admin_with_non_string_action if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Action", "value": [123]}])) == {"[PLAN-KMS-04]"}
+}
+
+# 名指しの IAM user の Sid の宣言が無いか形が違えば、宣言の Sid の文の user も受けない。
+test_violation_named_user_sid_declaration_malformed if {
+	bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/tabp-bootstrap"]}])
+	every patch in [
+		[{"op": "remove", "path": "/kms_key_policy/named_user_statement_sids"}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": []}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": "BootstrapExecutorKeyAdministration"}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": {"sid": "BootstrapExecutorKeyAdministration"}}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": 1}],
+		[{"op": "replace", "path": "/kms_key_policy/named_user_statement_sids", "value": null}],
+	] {
+		found := {substring(m, 0, 13) | some m in p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(named, array.concat(good_named, [bootstrap]))]) with data.policy_plan as json.patch(data.policy_plan, patch)}
+		found == {"[PLAN-KMS-04]"}
+	}
+}
+
 # modules/kms/tests/policy.tftest.hcl の permission_set_reader の期待値と同じ文（state-backend/ADR-0201 決定10）。
 reader := {
 	"Sid": "PermissionSetsViaS3Read0",

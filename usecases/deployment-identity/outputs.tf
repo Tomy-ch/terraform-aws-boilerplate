@@ -42,3 +42,8 @@ output "identity_center_manage_role_arn" {
   description = "IAM Identity Center の permission set・付与・割当を書き込む role（apply-identity）の ARN。その書き込みと読み取りの policy を role に付けた後に決まる。`identity_center_instance_arn` が null なら null。`organization-baseline` の `identity_center_manage_role_arn` に渡す。"
   value       = module.github_oidc.identity_center_manage_role_arn
 }
+
+output "ec2_report_manage_role_arn" {
+  description = "EC2 の account status report の Bucket と role を作る role（apply-identity）の ARN。その作成と読み取りの policy を role に付けた後に決まる。`ec2_report` が null なら null。`organization-baseline` の `ec2_report_manage_role_arn` に渡す。"
+  value       = module.github_oidc.ec2_report_manage_role_arn
+}
