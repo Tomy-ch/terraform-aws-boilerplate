@@ -34,7 +34,8 @@
 //
 // leftovers は検証の段ではなく、掃除の job（ADR-0602 決定13 の掃除の role）が最初に呼ぶ照合である。run を問わず宣言の
 // 接頭辞と tag の複製を、所有の根拠を確かめた消してよい余剰と、消さない余剰に分け、前者を作業ディレクトリの
-// leftovers.json（非公開）へ書く。aws は読み取りだけを起動する。結果は results へ書かず、終了コードで返す。
+// leftovers.json（非公開）へ書く。aws は読み取りだけを起動する。結果は掃除の作業ディレクトリの results/leftovers へ書き、掃除の driver
+// （scripts/sandbox-cleanup）の verdict が読む。
 package main
 
 import (
