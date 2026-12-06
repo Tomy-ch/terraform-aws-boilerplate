@@ -346,6 +346,10 @@ func bpaRecovery(d streamDiag, env string) []string {
 		return nil
 	}
 	regions := strings.Join(slices.Compact(slices.Sorted(slices.Values(d.BPARegions))), ",")
+	if env == "sandbox" {
+		return []string{fmt.Sprintf("回復: apply を走らせ直さない。sandbox は region %s の BPA を、許可の宣言を足した Pull Request の apply で"+
+			"置き換える（docs/setup/account-baseline.md 3.4）", regions)}
+	}
 	if !slices.Contains(bpaEnvs, env) {
 		return []string{fmt.Sprintf("回復: apply を走らせ直さない（replace は別の region の BPA を off にする）。env %s には"+
 			"取り込み直す入口が無い。region %s の state の扱いは docs/setup/account-baseline.md 3.3 を見る", env, regions)}
