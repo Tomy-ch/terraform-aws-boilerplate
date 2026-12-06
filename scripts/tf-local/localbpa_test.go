@@ -704,6 +704,9 @@ func Test_bpaRecovery(t *testing.T) {
 			envs = append(envs, m[1])
 		}
 		require.NotEmpty(t, envs, "local.mk から入口を1つも読めない")
+		// 入口の名前はレシピの書式と別に数え、上の形で読めない入口を残さない。
+		names := regexp.MustCompile(`(?m)^local-bpa-reimport-([a-z-]+)\s*:`).FindAllString(string(mk), -1)
+		assert.Len(t, names, len(envs), "local.mk に、上の形で読めない入口がある")
 		assert.ElementsMatch(t, envs, bpaEnvs)
 	})
 
