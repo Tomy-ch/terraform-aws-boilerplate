@@ -556,3 +556,37 @@ test_violation_encryption_deny_principal_and_extra_key if {
 		ids(with_bucket_statements(s)) == {"[PLAN-EC2R-05]"}
 	}
 }
+
+# 管理か読み取りの role が break-glass の role か report の role と同じなら落とす。path の無い名前で接尾辞を合わせ、
+# 名前の縛りを通したうえで、この条件だけが崩れる入力にする。
+renamed_role(address, name) := rc("aws_iam_role", address, {"name": name, "path": "/"})
+
+renamed_trust(name) := json.patch(trust(good_trust), [{"op": "replace", "path": "/change/after/name", "value": name}, {"op": "replace", "path": "/change/after/path", "value": "/"}])
+
+test_violation_admin_or_reader_is_break_glass_role if {
+	every c in [
+		{"name": "tabp-admin-ci-apply-identity", "admin": true},
+		{"name": "tabp-admin-ci-plan", "admin": false},
+	] {
+		bg := sprintf("arn:aws:iam::111111111111:role/%s", [c.name])
+		admin := {true: bg, false: apply_identity_arn}[c.admin]
+		reader := {true: plan_arn, false: bg}[c.admin]
+		s := [key_admin([admin]), key_deleter([bg]), key_read([reader]), key_crypto([role_arn], write)]
+		rcs := [all_good[0], all_good[1], all_good[2], key_policy_of(s), renamed_role(break_glass_role.address, c.name), key_rc, bucket_rc]
+		ids(rcs) == {"[PLAN-EC2R-04]"}
+	}
+}
+
+test_violation_admin_or_reader_is_report_role if {
+	every c in [
+		{"name": "tabp-admin-ci-apply-identity", "admin": true},
+		{"name": "tabp-admin-ci-plan", "admin": false},
+	] {
+		report := sprintf("arn:aws:iam::111111111111:role/%s", [c.name])
+		admin := {true: report, false: apply_identity_arn}[c.admin]
+		reader := {true: plan_arn, false: report}[c.admin]
+		s := [key_admin([admin]), key_deleter([break_glass_arn]), key_read([reader]), key_crypto([report], write)]
+		rcs := [renamed_trust(c.name), all_good[1], bucket_policy(sprintf("%s/*", [bucket_arn]), report), key_policy_of(s), break_glass_role, key_rc, bucket_rc]
+		ids(rcs) == {"[PLAN-EC2R-04]"}
+	}
+}
