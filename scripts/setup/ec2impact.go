@@ -31,7 +31,8 @@ const (
 // 止めない値（公開を許す・IMDSv1 を許す）である。
 var ec2ImpactUnread = map[string]string{
 	"instance_metadata_defaults.http_put_response_hop_limit": "既定を変えるだけで、明示した設定は変わらない。hop limit が増えて止まる使い方は無い",
-	"serial_console_access.status":                           "アカウントの設定そのもので、使っているかは resource から読めない。値の違いは手順2 の report の要約が出す",
+	"serial_console_access.status": "アカウントの設定そのもので、使っているかは resource から読めない。値が変わるかは手順2 の要約が出し、" +
+		"変わるなら、復旧の手順が serial console に頼るかを所有者に確かめる（3.15 手順3）",
 }
 
 // ec2Imposes は、ec2-defaults が path の項目に、policy の値 value を課すか。
@@ -105,10 +106,37 @@ func readEc2ImpactPlan(want map[string]ec2Expectation) ec2ImpactPlan {
 	}
 }
 
-// ec2ImpactFound は、読んだもののうち、付けると変わるもの。
-type ec2ImpactFound struct {
-	snapshots, images, templates, launchConfigs, imdsUsed, imdsUnused, stopped ec2Found
+// ec2Window は、MetadataNoToken を合計する期間。どちらの端も時の頭（ec2NoTokenPeriod の境）に揃う。
+type ec2Window struct {
+	start, end time.Time
 }
+
+// ec2NoTokenRange は、now を UTC の時の頭へ切り捨てた終わりと、その ec2NoTokenWindow 前の始まり。端を揃えないと、
+// CloudWatch が端を丸める分だけ期間がずれる。
+func ec2NoTokenRange(now time.Time) ec2Window {
+	end := now.UTC().Truncate(time.Hour)
+
+	return ec2Window{start: end.Add(-ec2NoTokenWindow), end: end}
+}
+
+func (w ec2Window) String() string {
+	return fmt.Sprintf("直近%d日（%s から %s）", int(ec2NoTokenWindow/(24*time.Hour)), w.start.Format(time.RFC3339), w.end.Format(time.RFC3339))
+}
+
+// ec2ImpactFound は、読んだもののうち、付けると変わるものと、注記に出すもの。templatesUnset は HttpTokens の指定の無い
+// 起動テンプレートの版、launchConfigsUnset は launchConfigs のうち HttpTokens の指定の無いもの。
+type ec2ImpactFound struct {
+	snapshots, images, templates, templatesUnset, launchConfigs, launchConfigsUnset, imdsUsed, imdsUnused, stopped ec2Found
+}
+
+func newEc2ImpactFound() ec2ImpactFound {
+	return ec2ImpactFound{ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}}
+}
+
+// ec2ImpactRunInstances は、起動テンプレートと起動設定を使わない起動を、この入口が読まないことと、人が引く手段。
+const ec2ImpactRunInstances = "  起動テンプレートと起動設定を使わずに HttpTokens を optional と明示する起動（RunInstances の直接の呼び出し）: この入口は読まない。" +
+	"直近90日の分は、同じ profile で CloudTrail の Event history をリージョンごとに引ける" +
+	"（aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=RunInstances --region <region>）"
 
 // checkEc2Impact は、3.15 手順3: -env のメンバーアカウントの、使えるすべてのリージョンで、ec2-defaults が課す値を付けると
 // 変わって困る resource を読む。declarative policy はすべてのリージョンに効くので、provider のリージョンに限らない。
@@ -119,18 +147,21 @@ func checkEc2Impact(o options, c *client, w io.Writer, org organization) error {
 		return err
 	}
 
-	if err := requireEc2ImpactAccount(o, c, w, org); err != nil {
+	name, err := requireEc2ImpactAccount(o, c, w, org)
+	if err != nil {
 		return err
 	}
 
 	plan := readEc2ImpactPlan(want)
+	window := ec2NoTokenRange(o.now())
+
+	r := newReport(w, "env "+o.env+" のアカウントで、ec2-defaults を付けると変わって困る resource（3.15 手順3）")
+	r.check(true, "資格情報のアカウントが、組織の "+name+" と同じ ID である")
 
 	regions, err := ec2UsableRegions(c)
 	if err != nil {
 		return err
 	}
-
-	r := newReport(w, "env "+o.env+" のアカウントで、ec2-defaults を付けると変わって困る resource（3.15 手順3）")
 
 	if len(regions) == 0 {
 		r.ng("使えるリージョンが1つも無い")
@@ -144,15 +175,15 @@ func checkEc2Impact(o options, c *client, w io.Writer, org organization) error {
 		r.ng("ec2-defaults が、この入口が読む項目（" + strings.Join([]string{ec2SnapshotPath, ec2ImagePath, ec2EnforcedPath, ec2TokensPath}, "・") + "）に、読む値を課さない")
 	}
 
-	found := ec2ImpactFound{ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}, ec2Found{}}
+	found := newEc2ImpactFound()
 
 	for _, region := range regions {
-		if err := readEc2Impact(c, region, o.now(), plan, found); err != nil {
+		if err := readEc2Impact(c, region, window, plan, found); err != nil {
 			return err
 		}
 	}
 
-	judgeEc2Impact(r, w, o.showIDs, found, plan)
+	judgeEc2Impact(r, w, o.showIDs, found, plan, window)
 
 	fmt.Fprintln(w, "# 読まないもの")
 
@@ -172,17 +203,39 @@ func checkEc2Impact(o options, c *client, w io.Writer, org organization) error {
 	}
 
 	if plan.enforced || plan.required {
-		fmt.Fprintln(w, "  起動テンプレートと起動設定を使わずに HttpTokens を optional と明示する起動（RunInstances の直接の呼び出し）: 読めない（CloudTrail の記録を読むには、組織の trail の保管先を読む権限が要る）")
+		fmt.Fprintln(w, ec2ImpactRunInstances)
 	}
 
 	return r.result()
 }
 
-// requireEc2ImpactAccount は、-env が対応表の env で、資格情報のアカウントが ACTIVE の <project>-<env> であることを、3.7 の
-// sandbox の確かめと同じくアカウントの名前で確かめ、読む先を出す。違えば、resource を1つも読まずに止める。
-func requireEc2ImpactAccount(o options, c *client, w io.Writer, org organization) error {
-	if !slices.Contains(envs(org.members), o.env) {
-		return xerrors.Wrap(errPrecondition, "env "+o.env+" は対応表に在りません")
+// requireEc2ImpactAccount は、資格情報のアカウントが -env のメンバーアカウントであることを確かめ、その名前を返す。組織の
+// 管理アカウントの report の role の資格情報（o.orgAWS）で、ec2-report と同じく -env を ACTIVE の <project>-<env> に解いて
+// その ID を取り、資格情報（c）の sts get-caller-identity のアカウントと比べる。名前だけでは、別の組織の同じ名前の
+// アカウントと区別できない。加えて、資格情報のアカウントの名前と状態も確かめる。どれかが違えば、resource を1つも読まずに
+// 止める。ID は出力にもエラーの文にも出さない。
+func requireEc2ImpactAccount(o options, c *client, w io.Writer, org organization) (string, error) {
+	target, err := resolveEc2Target(o, o.orgAWS, org)
+	if err != nil {
+		return "", quietAWS("organizations list-accounts", err)
+	}
+
+	want := accountName(o.project, o.env)
+
+	var caller struct {
+		Account string `json:"Account"`
+	}
+
+	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
+		return "", quietAWS("sts get-caller-identity", err)
+	}
+
+	if !accountID.MatchString(caller.Account) {
+		return "", xerrors.Wrap(errAWSResponse, "sts get-caller-identity: アカウント ID を読めません")
+	}
+
+	if caller.Account != target.id {
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは、組織の "+want+" と同じ ID ではありません。そのアカウントの read-only の profile を渡してください")
 	}
 
 	var account struct {
@@ -191,17 +244,16 @@ func requireEc2ImpactAccount(o options, c *client, w io.Writer, org organization
 	}
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
-		return quietAWS("account get-account-information", err)
+		return "", quietAWS("account get-account-information", err)
 	}
 
-	want := accountName(o.project, o.env)
 	if account.Name != want || account.State != "ACTIVE" {
-		return xerrors.Wrap(errPrecondition, "資格情報のアカウントは ACTIVE の "+want+" ではありません。そのアカウントの read-only の profile を渡してください")
+		return "", xerrors.Wrap(errPrecondition, "資格情報のアカウントは ACTIVE の "+want+" ではありません。そのアカウントの read-only の profile を渡してください")
 	}
 
 	fmt.Fprintf(w, "# 読む先: アカウント %s の、使えるすべてのリージョン（一覧は region %s で読む）\n", want, c.region)
 
-	return nil
+	return want, nil
 }
 
 // ec2UsableRegions は、アカウントで使えるリージョン（opt-in が要らないものと、opt-in したもの）の名前を整列して返す。
@@ -238,9 +290,10 @@ func ec2UsableRegions(c *client) ([]string, error) {
 }
 
 // ec2ReadPages は、region で args の読み取りを起動し、応答のそれぞれを page へ渡す。応答が続き（NextToken）を残す間は
-// --starting-token で読み直す。続きが前と同じなら、読み終わらないので errAWSResponse。
+// --starting-token で読み直す。続きが前に出たものに戻れば、読み終わらないので errAWSResponse。
 func ec2ReadPages(c *client, region string, args []string, page func(body []byte) error) error {
 	token := ""
+	seen := map[string]bool{}
 
 	for {
 		a := slices.Clone(args)
@@ -270,10 +323,11 @@ func ec2ReadPages(c *client, region string, args []string, page func(body []byte
 			return nil
 		}
 
-		if next.NextToken == token {
-			return xerrors.Wrap(errAWSResponse, "aws "+op(args)+"（"+region+"）: 続き（NextToken）が進みません")
+		if seen[next.NextToken] {
+			return xerrors.Wrap(errAWSResponse, "aws "+op(args)+"（"+region+"）: 続き（NextToken）が前に出たものに戻りました")
 		}
 
+		seen[next.NextToken] = true
 		token = next.NextToken
 	}
 }
@@ -309,13 +363,22 @@ func ec2ReadList[T any](c *client, region, key string, args ...string) ([]T, err
 	return out, err
 }
 
-// ec2MetadataOptions は、起動テンプレートの版・起動設定・instance の MetadataOptions。
+// ec2MetadataOptions は、起動テンプレートの版・起動設定・instance の MetadataOptions。HTTPTokens の nil は指定が無いこと。
 type ec2MetadataOptions struct {
-	HTTPTokens string `json:"HttpTokens"`
+	HTTPTokens *string `json:"HttpTokens"`
+}
+
+// tokens は、HttpTokens の値と、指定が在るか。o が nil でも指定が無いとする。
+func (o *ec2MetadataOptions) tokens() (string, bool) {
+	if o == nil || o.HTTPTokens == nil {
+		return "", false
+	}
+
+	return *o.HTTPTokens, true
 }
 
 // readEc2Impact は、region で、課す値ごとに付けると変わるものを読み、found へ足す。
-func readEc2Impact(c *client, region string, now time.Time, plan ec2ImpactPlan, found ec2ImpactFound) error {
+func readEc2Impact(c *client, region string, window ec2Window, plan ec2ImpactPlan, found ec2ImpactFound) error {
 	if plan.snapshotAll || plan.snapshotNew {
 		list, err := ec2ReadList[struct {
 			SnapshotID string `json:"SnapshotId"`
@@ -336,18 +399,18 @@ func readEc2Impact(c *client, region string, now time.Time, plan ec2ImpactPlan, 
 	if plan.imageNew {
 		list, err := ec2ReadList[struct {
 			ImageID string `json:"ImageId"`
-			Public  bool   `json:"Public"`
+			Public  *bool  `json:"Public"`
 		}](c, region, "Images", "ec2", "describe-images", "--owners", "self", "--filters", "Name=is-public,Values=true")
 		if err != nil {
 			return err
 		}
 
 		for _, i := range list {
-			if i.ImageID == "" {
-				return xerrors.Wrap(errAWSResponse, "ec2 describe-images（"+region+"）: ImageId が空です")
+			if i.ImageID == "" || i.Public == nil {
+				return xerrors.Wrap(errAWSResponse, "ec2 describe-images（"+region+"）: ImageId か Public がありません")
 			}
 
-			if i.Public {
+			if *i.Public {
 				found.images[region] = append(found.images[region], i.ImageID)
 			}
 		}
@@ -360,7 +423,7 @@ func readEc2Impact(c *client, region string, now time.Time, plan ec2ImpactPlan, 
 	}
 
 	if plan.required {
-		if err := readEc2Instances(c, region, now, found); err != nil {
+		if err := readEc2Instances(c, region, window, found); err != nil {
 			return err
 		}
 	}
@@ -368,35 +431,59 @@ func readEc2Impact(c *client, region string, now time.Time, plan ec2ImpactPlan, 
 	return nil
 }
 
-// readEc2LaunchSettings は、region の、既定か最新の版の HttpTokens が optional の起動テンプレートの版と、HttpTokens が
-// optional の Auto Scaling の起動設定を found へ足す。起動テンプレートを名指さない $Default と $Latest は、アカウントの
-// すべての起動テンプレートのその版を返す（EC2 API Reference「DescribeLaunchTemplateVersions」）。
+// ec2TemplateVersion は、describe-launch-template-versions の版の1件。
+type ec2TemplateVersion struct {
+	LaunchTemplateID   string `json:"LaunchTemplateId"`
+	VersionNumber      *int   `json:"VersionNumber"`
+	LaunchTemplateData *struct {
+		MetadataOptions *ec2MetadataOptions `json:"MetadataOptions"`
+	} `json:"LaunchTemplateData"`
+}
+
+// ec2TemplateRef は、Auto Scaling group が名指す起動テンプレート。Version が空なら既定の版。
+type ec2TemplateRef struct {
+	LaunchTemplateID   string `json:"LaunchTemplateId"`
+	LaunchTemplateName string `json:"LaunchTemplateName"`
+	Version            string `json:"Version"`
+}
+
+// readEc2LaunchSettings は、region の起動テンプレートの版と Auto Scaling の起動設定のうち、付けると起動が失敗するもの
+// （HttpTokens が optional）と、注記に出すものを found へ足す。読む版は、すべての起動テンプレートの既定と最新の版（起動
+// テンプレートを名指さない $Default と $Latest。EC2 API Reference「DescribeLaunchTemplateVersions」）と、Auto Scaling group が
+// 番号で名指す版である。managed resource は既定で一覧から隠れるので、含めて読む。
 func readEc2LaunchSettings(c *client, region string, found ec2ImpactFound) error {
-	versions, err := ec2ReadList[struct {
-		LaunchTemplateID   string `json:"LaunchTemplateId"`
-		VersionNumber      *int   `json:"VersionNumber"`
-		LaunchTemplateData struct {
-			MetadataOptions ec2MetadataOptions `json:"MetadataOptions"`
-		} `json:"LaunchTemplateData"`
-	}](c, region, "LaunchTemplateVersions", "ec2", "describe-launch-template-versions", "--versions", "$Default", "$Latest")
+	versions, err := ec2ReadList[ec2TemplateVersion](c, region, "LaunchTemplateVersions",
+		"ec2", "describe-launch-template-versions", "--versions", "$Default", "$Latest", "--include-managed-resources")
 	if err != nil {
 		return err
 	}
 
-	for _, v := range versions {
-		if v.LaunchTemplateID == "" || v.VersionNumber == nil {
-			return xerrors.Wrap(errAWSResponse, "ec2 describe-launch-template-versions（"+region+"）: LaunchTemplateId か VersionNumber がありません")
+	if err := addEc2TemplateVersions("ec2 describe-launch-template-versions（"+region+"）", region, versions, found); err != nil {
+		return err
+	}
+
+	pinned, err := readEc2PinnedVersions(c, region)
+	if err != nil {
+		return err
+	}
+
+	for _, key := range keysOf(pinned) {
+		kind, ref, _ := strings.Cut(key, " ")
+		args := append([]string{"ec2", "describe-launch-template-versions", kind, ref, "--versions"}, pinned[key]...)
+
+		versions, err := ec2ReadList[ec2TemplateVersion](c, region, "LaunchTemplateVersions", append(args, "--include-managed-resources")...)
+		if err != nil {
+			return err
 		}
 
-		id := v.LaunchTemplateID + " 版 " + strconv.Itoa(*v.VersionNumber)
-		if v.LaunchTemplateData.MetadataOptions.HTTPTokens == ec2Optional && !slices.Contains(found.templates[region], id) {
-			found.templates[region] = append(found.templates[region], id)
+		if err := addEc2TemplateVersions("ec2 describe-launch-template-versions（"+region+"）", region, versions, found); err != nil {
+			return err
 		}
 	}
 
 	configs, err := ec2ReadList[struct {
-		Name            string             `json:"LaunchConfigurationName"`
-		MetadataOptions ec2MetadataOptions `json:"MetadataOptions"`
+		Name            string              `json:"LaunchConfigurationName"`
+		MetadataOptions *ec2MetadataOptions `json:"MetadataOptions"`
 	}](c, region, "LaunchConfigurations", "autoscaling", "describe-launch-configurations")
 	if err != nil {
 		return err
@@ -407,7 +494,14 @@ func readEc2LaunchSettings(c *client, region string, found ec2ImpactFound) error
 			return xerrors.Wrap(errAWSResponse, "autoscaling describe-launch-configurations（"+region+"）: LaunchConfigurationName が空です")
 		}
 
-		if lc.MetadataOptions.HTTPTokens == ec2Optional {
+		// 起動設定は、HttpTokens の指定が無ければ optional になる（Amazon EC2 Auto Scaling API Reference「InstanceMetadataOptions」）。
+		tokens, set := lc.MetadataOptions.tokens()
+
+		switch {
+		case !set:
+			found.launchConfigs[region] = append(found.launchConfigs[region], lc.Name)
+			found.launchConfigsUnset[region] = append(found.launchConfigsUnset[region], lc.Name)
+		case tokens == ec2Optional:
 			found.launchConfigs[region] = append(found.launchConfigs[region], lc.Name)
 		}
 	}
@@ -415,47 +509,176 @@ func readEc2LaunchSettings(c *client, region string, found ec2ImpactFound) error
 	return nil
 }
 
-// readEc2Instances は、region の、HttpTokens が optional の instance を、実行中で直近 ec2NoTokenWindow に IMDSv1 を使ったもの・
-// 使っていないものと、止まっているものに分けて found へ足す。
-func readEc2Instances(c *client, region string, now time.Time, found ec2ImpactFound) error {
+// addEc2TemplateVersions は、versions のうち HttpTokens が optional の版を found.templates へ、指定の無い版を
+// found.templatesUnset へ、同じ版を重ねずに足す。指定の無い版はアカウントの既定に従う。
+func addEc2TemplateVersions(what, region string, versions []ec2TemplateVersion, found ec2ImpactFound) error {
+	for _, v := range versions {
+		if v.LaunchTemplateID == "" || v.VersionNumber == nil || v.LaunchTemplateData == nil {
+			return xerrors.Wrap(errAWSResponse, what+": LaunchTemplateId・VersionNumber・LaunchTemplateData のどれかがありません")
+		}
+
+		id := v.LaunchTemplateID + " 版 " + strconv.Itoa(*v.VersionNumber)
+		tokens, set := v.LaunchTemplateData.MetadataOptions.tokens()
+
+		var into ec2Found
+
+		switch {
+		case !set:
+			into = found.templatesUnset
+		case tokens == ec2Optional:
+			into = found.templates
+		default:
+			continue
+		}
+
+		if !slices.Contains(into[region], id) {
+			into[region] = append(into[region], id)
+		}
+	}
+
+	return nil
+}
+
+// readEc2PinnedVersions は、region の Auto Scaling group（起動テンプレートと、MixedInstancesPolicy の起動テンプレートと
+// その overrides）が番号で名指す起動テンプレートの版を、"<--launch-template-id か --launch-template-name> <ID か名前>" から
+// 整列した版の番号への対応にする。$Default・$Latest・版の無い名指しは、既定と最新の版の読み取りが覆う。ID も名前も無いか、
+// 版が番号・$Default・$Latest のどれでもなければ errAWSResponse。
+func readEc2PinnedVersions(c *client, region string) (map[string][]string, error) {
+	type spec struct {
+		LaunchTemplateSpecification *ec2TemplateRef `json:"LaunchTemplateSpecification"`
+	}
+
+	groups, err := ec2ReadList[struct {
+		Name                 string          `json:"AutoScalingGroupName"`
+		LaunchTemplate       *ec2TemplateRef `json:"LaunchTemplate"`
+		MixedInstancesPolicy *struct {
+			LaunchTemplate *struct {
+				spec
+				Overrides []spec `json:"Overrides"`
+			} `json:"LaunchTemplate"`
+		} `json:"MixedInstancesPolicy"`
+	}](c, region, "AutoScalingGroups", "autoscaling", "describe-auto-scaling-groups")
+	if err != nil {
+		return nil, err
+	}
+
+	what := "autoscaling describe-auto-scaling-groups（" + region + "）"
+	pinned := map[string][]int{}
+
+	for _, g := range groups {
+		if g.Name == "" {
+			return nil, xerrors.Wrap(errAWSResponse, what+": AutoScalingGroupName が空です")
+		}
+
+		refs := []*ec2TemplateRef{g.LaunchTemplate}
+
+		if m := g.MixedInstancesPolicy; m != nil && m.LaunchTemplate != nil {
+			refs = append(refs, m.LaunchTemplate.LaunchTemplateSpecification)
+			for _, o := range m.LaunchTemplate.Overrides {
+				refs = append(refs, o.LaunchTemplateSpecification)
+			}
+		}
+
+		for _, ref := range refs {
+			if ref == nil {
+				continue
+			}
+
+			var key string
+
+			switch {
+			case ref.LaunchTemplateID != "":
+				key = "--launch-template-id " + ref.LaunchTemplateID
+			case ref.LaunchTemplateName != "":
+				key = "--launch-template-name " + ref.LaunchTemplateName
+			default:
+				return nil, xerrors.Wrap(errAWSResponse, what+": LaunchTemplateId も LaunchTemplateName も無い起動テンプレートの名指しがあります")
+			}
+
+			if ref.Version == "" || ref.Version == "$Default" || ref.Version == "$Latest" {
+				continue
+			}
+
+			n, err := strconv.Atoi(ref.Version)
+			if err != nil || n < 1 || strconv.Itoa(n) != ref.Version {
+				return nil, xerrors.Wrap(errAWSResponse, what+": 起動テンプレートの版 "+ref.Version+" が、番号・$Default・$Latest のどれでもありません")
+			}
+
+			if !slices.Contains(pinned[key], n) {
+				pinned[key] = append(pinned[key], n)
+			}
+		}
+	}
+
+	out := map[string][]string{}
+
+	for key, ns := range pinned {
+		slices.Sort(ns)
+
+		for _, n := range ns {
+			out[key] = append(out[key], strconv.Itoa(n))
+		}
+	}
+
+	return out, nil
+}
+
+// readEc2Instances は、region の、HttpTokens が optional の instance を、実行中か起動中で window に IMDSv1 を使ったもの・
+// 使っていないものと、止まっているか止まりかけのものに分けて found へ足す。managed resource は既定で一覧から隠れるので、
+// 含めて読む。形の欠けた instance と、知らない状態の instance は、分けられないので errAWSResponse。
+func readEc2Instances(c *client, region string, window ec2Window, found ec2ImpactFound) error {
 	reservations, err := ec2ReadList[struct {
-		Instances []struct {
+		Instances *[]struct {
 			InstanceID string `json:"InstanceId"`
-			State      struct {
+			State      *struct {
 				Name string `json:"Name"`
 			} `json:"State"`
-			MetadataOptions ec2MetadataOptions `json:"MetadataOptions"`
+			MetadataOptions *ec2MetadataOptions `json:"MetadataOptions"`
 		} `json:"Instances"`
 	}](c, region, "Reservations", "ec2", "describe-instances",
-		"--filters", "Name=instance-state-name,Values=running,stopped", "Name=metadata-options.http-tokens,Values="+ec2Optional)
+		"--filters", "Name=instance-state-name,Values=running,pending,stopping,stopped", "Name=metadata-options.http-tokens,Values="+ec2Optional,
+		"--include-managed-resources")
 	if err != nil {
 		return err
 	}
 
+	what := "ec2 describe-instances（" + region + "）"
+
 	for _, res := range reservations {
-		for _, i := range res.Instances {
-			if i.InstanceID == "" {
-				return xerrors.Wrap(errAWSResponse, "ec2 describe-instances（"+region+"）: InstanceId が空です")
+		if res.Instances == nil {
+			return xerrors.Wrap(errAWSResponse, what+": Instances の無い Reservation があります")
+		}
+
+		for _, i := range *res.Instances {
+			tokens, set := i.MetadataOptions.tokens()
+			if i.InstanceID == "" || i.State == nil || i.State.Name == "" || !set {
+				return xerrors.Wrap(errAWSResponse, what+": InstanceId・State.Name・MetadataOptions.HttpTokens のどれかがありません")
 			}
 
-			if i.MetadataOptions.HTTPTokens != ec2Optional {
+			state := i.State.Name
+			if !slices.Contains([]string{"running", "pending", "stopping", "stopped"}, state) {
+				return xerrors.Wrap(errAWSResponse, what+": instance の状態 "+state+" は、running・pending・stopping・stopped のどれでもありません")
+			}
+
+			if tokens != ec2Optional {
 				continue
 			}
 
-			switch i.State.Name {
-			case "stopped":
+			if state == "stopping" || state == "stopped" {
 				found.stopped[region] = append(found.stopped[region], i.InstanceID)
-			case "running":
-				sum, err := ec2NoTokenSum(c, region, i.InstanceID, now)
-				if err != nil {
-					return err
-				}
 
-				if sum > 0 {
-					found.imdsUsed[region] = append(found.imdsUsed[region], i.InstanceID)
-				} else {
-					found.imdsUnused[region] = append(found.imdsUnused[region], i.InstanceID)
-				}
+				continue
+			}
+
+			sum, err := ec2NoTokenSum(c, region, i.InstanceID, window)
+			if err != nil {
+				return err
+			}
+
+			if sum > 0 {
+				found.imdsUsed[region] = append(found.imdsUsed[region], i.InstanceID)
+			} else {
+				found.imdsUnused[region] = append(found.imdsUnused[region], i.InstanceID)
 			}
 		}
 	}
@@ -463,19 +686,17 @@ func readEc2Instances(c *client, region string, now time.Time, found ec2ImpactFo
 	return nil
 }
 
-// ec2NoTokenSum は、instance id の CloudWatch の MetadataNoToken（IMDSv1 で読んだ回数）の、now までの ec2NoTokenWindow の合計。
+// ec2NoTokenSum は、instance id の CloudWatch の MetadataNoToken（IMDSv1 で読んだ回数）の、window の1時間ごとの点の合計。
 // Datapoints が無いか、Sum を欠く点があれば errAWSResponse。
-func ec2NoTokenSum(c *client, region, id string, now time.Time) (float64, error) {
+func ec2NoTokenSum(c *client, region, id string, window ec2Window) (float64, error) {
 	var resp struct {
 		Datapoints *[]struct {
 			Sum *float64 `json:"Sum"`
 		} `json:"Datapoints"`
 	}
 
-	end := now.UTC()
-
 	if err := c.readIn(region, &resp, "cloudwatch", "get-metric-statistics", "--namespace", "AWS/EC2", "--metric-name", "MetadataNoToken",
-		"--dimensions", "Name=InstanceId,Value="+id, "--start-time", end.Add(-ec2NoTokenWindow).Format(time.RFC3339), "--end-time", end.Format(time.RFC3339),
+		"--dimensions", "Name=InstanceId,Value="+id, "--start-time", window.start.Format(time.RFC3339), "--end-time", window.end.Format(time.RFC3339),
 		"--period", strconv.Itoa(ec2NoTokenPeriod), "--statistics", "Sum"); err != nil {
 		return 0, quietAWS("cloudwatch get-metric-statistics（"+region+"）", err)
 	}
@@ -498,8 +719,9 @@ func ec2NoTokenSum(c *client, region, id string, now time.Time) (float64, error)
 }
 
 // judgeEc2Impact は、found を、課す値ごとの ✅・❌ と注記にする。❌ は付けると困るもので、在るものが変わるか、起動が失敗する。
-// 在るものが変わらない値（block_new_sharing）と、IMDSv1 を使っていない・使うか読めない instance は注記にする。
-func judgeEc2Impact(r *report, w io.Writer, showIDs bool, f ec2ImpactFound, plan ec2ImpactPlan) {
+// 在るものが変わらない値（block_new_sharing）、アカウントの既定に従う起動テンプレートの版、IMDSv1 を使っていない・使うか
+// 読めない instance は注記にする。
+func judgeEc2Impact(r *report, w io.Writer, showIDs bool, f ec2ImpactFound, plan ec2ImpactPlan, window ec2Window) {
 	note := func(format string, a ...any) {
 		fmt.Fprintf(w, "  注記: "+format+"\n", a...)
 	}
@@ -523,31 +745,48 @@ func judgeEc2Impact(r *report, w io.Writer, showIDs bool, f ec2ImpactFound, plan
 
 	if plan.enforced {
 		head := ec2EnforcedPath + " = enabled: "
+		versions := "既定か最新の版か、Auto Scaling group が番号で名指す版で、"
+
 		if n := f.templates.total(); n > 0 {
-			r.ng(fmt.Sprintf("%s既定か最新の版の HttpTokens が optional の起動テンプレートの版が %d 件在り、付けるとその版での起動が失敗する%s", head, n, f.templates.describe(showIDs)))
+			r.ng(fmt.Sprintf("%s%sHttpTokens が optional の起動テンプレートの版が %d 件在り、付けるとその版での起動が失敗する%s", head, versions, n, f.templates.describe(showIDs)))
 		} else {
-			r.check(true, head+"既定か最新の版の HttpTokens が optional の起動テンプレートが無い")
+			r.check(true, head+versions+"HttpTokens が optional の起動テンプレートの版が無い")
+		}
+
+		// 指定の無い版はアカウントの既定に従う。ec2-defaults が http_tokens に required を課さなければ、既定（とその AMI の
+		// 既定）が optional でありうるので、起動が失敗しうる。
+		unset := f.templatesUnset.total()
+
+		switch {
+		case plan.required:
+			note("%s%sHttpTokens の指定が無い起動テンプレートの版が %d 件在る。アカウントの既定に従い、付けると required になるので起動は失敗しない%s", head, versions, unset, f.templatesUnset.describe(showIDs))
+		case unset > 0:
+			r.ng(fmt.Sprintf("%s%sHttpTokens の指定が無い起動テンプレートの版が %d 件在る。ec2-defaults が http_tokens に required を課さないので、アカウントか AMI の既定に従って optional になりえて、付けるとその版での起動が失敗しうる%s",
+				head, versions, unset, f.templatesUnset.describe(showIDs)))
+		default:
+			r.check(true, head+versions+"HttpTokens の指定が無い起動テンプレートの版が無い（ec2-defaults が http_tokens に required を課さないので、在ればアカウントか AMI の既定に従う）")
 		}
 
 		if n := f.launchConfigs.total(); n > 0 {
-			r.ng(fmt.Sprintf("%sHttpTokens が optional の起動設定が %d 件在り、付けるとそれでの起動が失敗する%s", head, n, f.launchConfigs.describe(showIDs)))
+			r.ng(fmt.Sprintf("%sHttpTokens が optional か指定の無い起動設定が %d 件在り（うち指定の無いもの %d 件。Auto Scaling は指定が無ければ optional にする）、付けるとそれでの起動が失敗する%s",
+				head, n, f.launchConfigsUnset.total(), f.launchConfigs.describe(showIDs)))
 		} else {
-			r.check(true, head+"HttpTokens が optional の起動設定が無い")
+			r.check(true, head+"HttpTokens が optional か指定の無い起動設定が無い")
 		}
 	}
 
 	if plan.required {
 		head := ec2TokensPath + " = required: "
-		days := int(ec2NoTokenWindow / (24 * time.Hour))
+		running := "実行中か起動中で HttpTokens が optional の instance のうち、" + window.String()
 
 		if n := f.imdsUsed.total(); n > 0 {
-			r.ng(fmt.Sprintf("%s実行中で HttpTokens が optional の instance のうち、直近%d日に IMDSv1 を使ったもの（MetadataNoToken の合計が 0 より大きい）が %d 件在り、起動し直すと IMDSv1 を使えなくなる%s",
-				head, days, n, f.imdsUsed.describe(showIDs)))
+			r.ng(fmt.Sprintf("%s%sに IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が %d 件在り、同じ設定で新しく起動する instance（Auto Scaling の置き換えなど）が IMDSv1 を使えなくなる%s",
+				head, running, n, f.imdsUsed.describe(showIDs)))
 		} else {
-			r.check(true, fmt.Sprintf("%s実行中で HttpTokens が optional の instance のうち、直近%d日に IMDSv1 を使ったもの（MetadataNoToken の合計が 0 より大きい）が無い", head, days))
+			r.check(true, fmt.Sprintf("%s%sに IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が無い", head, running))
 		}
 
-		note("%s実行中で HttpTokens が optional の instance のうち、直近%d日に IMDSv1 を使っていないものが %d 件在る%s", head, days, f.imdsUnused.total(), f.imdsUnused.describe(showIDs))
-		note("%s止まっていて HttpTokens が optional の instance が %d 件在る。起動したときに IMDSv1 を使うかは読めない%s", head, f.stopped.total(), f.stopped.describe(showIDs))
+		note("%s%sに IMDSv1 を使っていないものが %d 件在る%s", head, running, f.imdsUnused.total(), f.imdsUnused.describe(showIDs))
+		note("%s止まっているか止まりかけで HttpTokens が optional の instance が %d 件在る。起動したときに IMDSv1 を使うかは読めない%s", head, f.stopped.total(), f.stopped.describe(showIDs))
 	}
 }
