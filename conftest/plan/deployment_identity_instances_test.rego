@@ -46,7 +46,8 @@ direct(inp) := msgs if {
 	region := data.plan.deployment_identity_region_deny.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	integration := data.plan.deployment_identity_integration_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
-	all := ((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory) | integration
+	cleanup := data.plan.deployment_identity_cleanup_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	all := (((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory) | integration) | cleanup
 	msgs := {sprintf("[PLAN-DIM-01] instance m: %s", [m]) | some m in all}
 }
 
@@ -126,6 +127,14 @@ test_violation_member_integration_role if {
 	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-integration"}, "after_unknown": {}}}
 	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-INTEG-06] %s は env sandbox にだけ置く", [address]), messages(member_input([rc])))
 	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-INTEG-06]", messages(member_input([])))
+}
+
+# 掃除の role も宣言の env（sandbox）の instance にだけ置く。log-archive の member に在れば、その instance の違反として報告する。
+test_violation_member_cleanup_role if {
+	address := data.policy_plan.deployment_identity.cleanup_role.role
+	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-cleanup"}, "after_unknown": {}}}
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-CLEAN-06] %s は env sandbox にだけ置く", [address]), messages(member_input([rc])))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-CLEAN-06]", messages(member_input([])))
 }
 
 test_violation_member_form_requirement_governance_not_declared if {

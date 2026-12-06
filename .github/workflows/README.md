@@ -440,7 +440,8 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 - **concurrency は workflow 全体に字面の group `terraform-test-sandbox` で置き、`cancel-in-progress: false` とする。**
   実行中の検証を取り消すと、destroy の前で止まって複製が残る。group は sandbox の apply（`terraform-apply-sandbox`）とも、
   ほかの種別の job とも違う
-- **失敗は `notify-failure` が validation の系統へ通知する。** 検証の job と検出の job の `failure` と `cancelled` で送る
+- **失敗は `notify-failure` が validation の系統へ通知する。** 検証の job と検出の job と掃除の job の `failure` と
+  `cancelled` で送る
 
 `make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動と1日1回の schedule と手動の起動、
 `refuse-off-default`、入口の数と位置、検証の job と待つ job と入口の step が skip されないこと、concurrency の group が
@@ -460,7 +461,44 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   持たない鍵（alias の作成の前に止まった apply の鍵と、リポジトリの外で作られた鍵）には、検証の role が tag を付け、
   Key Policy を書き換え、削除を予定できる（ADR-0602 の保証しないこと。決定13）
 - **merge の条件。** 検証の job は required の検査ではない。失敗しても Pull Request の merge と昇格は止まらない
-- **打ち切られた run の後始末。** job が timeout か runner の障害で打ち切られると、destroy まで届かず複製が残る
+- **打ち切られた run の後始末。** job が timeout か runner の障害で打ち切られると、destroy まで届かず複製が残る。
+  残った複製は、次の run の掃除の job が余剰として数える（下の「掃除」）
+
+#### 掃除
+
+同じ workflow の最後の job `cleanup-sandbox-state-backend` は、期待残存の照合（ADR-0401 決定16）が余剰とした複製を、
+aws-nuke（ekristen 版）の dry-run に照らす。手順は `make ci-cleanup-sandbox-state-backend`（`ci-cleanup-<env>-<use-case>`）が
+持ち、照合（`scripts/replica-test leftovers`）が run を問わず宣言の接頭辞と tag の複製を、所有の根拠を確かめた消してよい
+余剰と、消さない余剰に分け、掃除の driver（`scripts/sandbox-cleanup`）がアカウントを確かめ（`guard`）、消してよい余剰の
+識別子だけを対象にした aws-nuke の設定を組んで dry-run で起動し、aws-nuke が消すとした集合を余剰の集合と照らす（`nuke`）。
+
+- **消す対象は照合の余剰だけである。** 対象の型は S3 の Bucket・IAM の role・KMS の alias で、識別子の完全一致で限る。
+  照合の外のもの（常駐の構成物、宣言の接頭辞を持たない資源、期待残存の鍵）は対象にしない。KMS の鍵は aws-nuke の
+  対象に入れない
+- **この変更の範囲では dry-run だけを組む。** 削除の flag は組まず、`make oidc-job-lint` がどの workflow にも
+  `--no-dry-run` と `--no-alias-check` を書かないことを見る。削除を有効にするのは、dry-run の証拠を見た後の別の変更である
+- **検証が落ちても走るが、検出が落ちた run では走らない。** job の `if:` はちょうど
+  `${{ always() && needs.test-infra-code-gate.result == 'success' }}` で、`needs` は検出の job と同じ workflow のすべての
+  検証の job である。検出が成功しなかった run では、掃除の role の資格情報を取らない（ADR-0602 決定14）
+- **role と environment は検証の job と別である。** role は `cleanup`（`<project>-sandbox-ci-cleanup`。作成の権限を持たない）、
+  environment は `sandbox-cleanup`（`deploy_from` は `protected`）で、起動と `refuse-off-default` と concurrency の group は
+  検証の job と同じである。同じ group なので、掃除は次の run の検証と重ならない
+- **アカウントの取り違えは資格情報の後、aws-nuke の前に止める。** `guard` が、呼び出し元のアカウント・管理アカウントが共有
+  するアカウントの ID の一覧の sandbox・environment の secret `AWS_ACCOUNT_ID` の三者の一致と、account alias を確かめる
+- **結果は掃除の job の成否に出る。** 照合の消さない余剰、アカウントの不一致、dry-run の消す集合と余剰の集合の違いは
+  job を赤にし、`notify-failure` が通知する。公開のログには型・状態・件数だけを出す
+
+止め方: 掃除の job だけを止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が
+資格情報の前に落とす）か、environment を消す（role の信頼条件が environment の名前で job を限るので assume が拒まれる）。
+workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。
+
+保証しないこと:
+
+- **余剰が消えること。** この変更の範囲では aws-nuke は dry-run だけで、何も消さない。余剰は人が確かめて消す
+- **dry-run の一致が削除の一致であること。** aws-nuke の dry-run は削除の手順（Bucket の中身・Policy・logging の外し、
+  policy を持つ role の削除の失敗）を走らせない。削除を有効にする変更が、削除の後の照合で確かめる
+- **aws-nuke の版を上げた後の形。** 出力の形と型の API は版で変わる。版を上げる変更は、merge の後の手動の起動の dry-run で
+  確かめる（Pull Request の上では走らない）
 
 ### lock の解除の job
 
@@ -823,6 +861,7 @@ truthy 側へ置く。
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 実測できる完了 run が無い（新設）。AWS の API を呼ぶ。掃除の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
@@ -848,7 +887,7 @@ truthy 側へ置く。
 | セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
 | critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
 | promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
-| validation の deploy | 検証の器（sandbox）の apply の成功と失敗と、検証の job（`terraform-test-sandbox.yaml`）の失敗 |
+| validation の deploy | 検証の器（sandbox）の apply の成功と失敗と、検証の job と掃除の job（`terraform-test-sandbox.yaml`）の失敗 |
 | 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
 critical は、壊れると他の環境へ響く環境である。本番は利用者へ、管理アカウントは state backend と CI の

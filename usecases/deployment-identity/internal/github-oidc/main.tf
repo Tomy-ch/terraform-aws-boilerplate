@@ -25,6 +25,7 @@ locals {
     unlock_identity = { name = "${var.name_prefix}-ci-unlock-identity", environment = "${var.env}-unlock-identity" }
     unlock          = { name = "${var.name_prefix}-ci-unlock", environment = "${var.env}-unlock" }
     integration     = { name = "${var.name_prefix}-ci-integration", environment = "${var.env}-integration", envs = ["sandbox"] }
+    cleanup         = { name = "${var.name_prefix}-ci-cleanup", environment = "${var.env}-cleanup", envs = ["sandbox"] }
   }
 
   # envs を持つ役割は、その env でだけ作る（deployment-identity/ADR-0001 決定1、ADR-0201 決定23）。

@@ -24,6 +24,8 @@
   identity root の分だけである。dev・stg・prd の workload root は #330 が配線する
 - Release の契機の実環境テスト（[0401](docs/adr/0401-testing-policy.md) 決定8）—— state-backend の複製のテストは
   `terraform-test-sandbox.yaml` の schedule と手動の起動だけで走り、Release の契機からは走らない（#816）
+- 実環境テストの余剰の削除（[0401](docs/adr/0401-testing-policy.md) 決定16）—— `terraform-test-sandbox.yaml` の掃除の job は
+  照合の余剰を aws-nuke の dry-run に照らすだけで、何も消さない。削除は dry-run の証拠の後の変更が配線する（#76）
 
 **未配線の道具について「実行した」と報告しない。** 配線され次第この節から外し、この節が空になったとき節ごと削除する。
 

@@ -80,7 +80,8 @@ module "deployment_identity_log_archive" {
   management_account_id   = "123456789012"
 }
 
-# 検証の role は sandbox にだけ在る（deployment-identity/ADR-0201 決定23）。Policy Test の plan.deployment_identity_integration_role が見る。
+# 検証の role と掃除の role は sandbox にだけ在る（deployment-identity/ADR-0201 決定23・24）。Policy Test の
+# plan.deployment_identity_integration_role と plan.deployment_identity_cleanup_role が見る。
 provider "aws" {
   alias  = "sandbox"
   region = "ap-northeast-1"

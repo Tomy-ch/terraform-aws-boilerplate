@@ -71,7 +71,7 @@
 
 - パターンはこのファイルに書きません。`deploy_from` の種類から、`branches.json` を都度展開します。environment のパターンの `*` は `/` に当たらないので、`lines` は1階層（`release/*`）だけを許します。ruleset が保護する集合より狭く、許可の側は狭い方へ倒れます。
 - 名前の接尾辞の role が `deploy_from` を決めます。登録簿で `pull_request` で起動する種別の role の名前は `protected-and-pull-requests` だけ、ほかの role の名前は `deploy-branch` だけを受け、`repo-settings-check` が見ます（ADR-0602 決定14）。`pull_request` で起動しない種別の environment は、保護パターンに当たる新しいブランチからは使えません。
-  - use case を対象とする種別の role（検証の入口の integration）の名前は `protected` だけを受けます。検証の role の environment は保護ブランチを許し、起動をデフォルトブランチに限るのは workflow の起動条件と job の条件です（ADR-0602 決定14）。
+  - use case を対象とする種別の role（検証の入口の integration と掃除の入口の cleanup）の名前は `protected` だけを受けます。検証の role と掃除の role の environment は保護ブランチを許し、起動をデフォルトブランチに限るのは workflow の起動条件と job の条件です（ADR-0602 決定14）。
   - 例外として、`branches.json` の `validation.env` の env の、`push` で起動する種別の role（apply と apply-identity）の名前は `pull-requests` だけを受けます（ADR-0602 決定14 の例外）。lock の解除の role（unlock と unlock-identity）の名前は `deploy-env-branches` だけを受けます。sandbox はデプロイブランチを持たず、sandbox への apply を起動する Pull Request の base は env を持つデプロイブランチで、デプロイブランチは Pull Request の merge でだけ進むためです（同 決定14）。その env の plan の role の名前は上の規則のままです。
 - 新しい environment を参照する workflow は、その environment を `make apply-environments` で宣言から作り、必要な secret を置いてから merge します。先に merge すると、走った workflow が GitHub に保護なしの environment を作らせます。手順は [`docs/setup/bootstrap.md`](../../docs/setup/bootstrap.md) の段5 が持ちます。
 - 承認者と待機時間は持たず、突合は実態にそれらが無いことを要求します。ADR-0601 決定7 が任意とする機構を使わない選択です。
