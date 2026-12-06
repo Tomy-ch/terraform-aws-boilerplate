@@ -86,8 +86,8 @@ func TestKinds(t *testing.T) {
 				{Name: Apply, Terraform: true, Lock: LockRelease, Events: []string{EventPush, EventWorkflowDispatch}, IdentityRole: "apply-identity", WorkloadRole: "apply"},
 				{Name: Unlock, Terraform: false, Lock: LockRemove, Events: []string{EventWorkflowDispatch}, IdentityRole: "unlock-identity", WorkloadRole: "unlock"},
 				{Name: Hold, Terraform: true, Lock: LockKeep, Events: []string{EventWorkflowDispatch}, IdentityRole: "apply-identity", WorkloadRole: "apply"},
-				{Name: Drift, Terraform: true, Lock: LockSkip, Events: []string{EventSchedule, EventWorkflowDispatch}, IdentityRole: "plan", WorkloadRole: "plan"},
-				{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, UsecaseRole: "integration", Envs: []string{"sandbox"}},
+				{Name: Drift, Terraform: true, Lock: LockSkip, Events: []string{EventSchedule, EventWorkflowDispatch}, Daily: true, IdentityRole: "plan", WorkloadRole: "plan"},
+				{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true, UsecaseRole: "integration", Envs: []string{"sandbox"}},
 			}, Kinds())
 		})
 
@@ -871,6 +871,15 @@ func Test_newRegistry(t *testing.T) {
 			assert.NoError(t, err)
 		})
 
+		t.Run("schedule を持つ種別は1日1回を要求できる", func(t *testing.T) {
+			t.Parallel()
+			k := valid()
+			k.Events = []string{EventSchedule, EventWorkflowDispatch}
+			k.Daily = true
+			_, err := newRegistry(k)
+			assert.NoError(t, err)
+		})
+
 		t.Run("種別をまたいで同じ role を持てる", func(t *testing.T) {
 			t.Parallel()
 			b := valid()
@@ -910,6 +919,7 @@ func Test_newRegistry(t *testing.T) {
 			"起動のイベントが無い":                              func(k *Kind) { k.Events = nil },
 			"起動のイベントが重複する":                            func(k *Kind) { k.Events = []string{EventPush, EventPush} },
 			"起動のイベントを知らない":                            func(k *Kind) { k.Events = []string{"merge_group"} },
+			"1日1回を要求するのに schedule が無い":                func(k *Kind) { k.Events, k.Daily = []string{EventWorkflowDispatch}, true },
 			"identity root の role が空":                 func(k *Kind) { k.IdentityRole = "" },
 			"workload root の role が空":                 func(k *Kind) { k.WorkloadRole = "" },
 			"role の形が違う":                              func(k *Kind) { k.WorkloadRole = "A_b" },

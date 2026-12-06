@@ -61,6 +61,51 @@ func Test_record_buckets(t *testing.T) {
 	})
 }
 
+func Test_record_keyIDs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("state の鍵・出力の鍵の順", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{ownKey, outputKey}, testRecord().keyIDs())
+	})
+}
+
+func Test_record_aliases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("state の鍵・出力の鍵の alias の順", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{"alias/" + thisRun + "-sandbox-tfstate", "alias/" + thisRun + "-sandbox-tfoutput"}, testRecord().aliases())
+	})
+}
+
+func Test_record_keyARN(t *testing.T) {
+	t.Parallel()
+
+	t.Run("記録の region の、その ID の鍵の ARN を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, testRecord().keyARN(outputKeyARN, outputKey))
+	})
+
+	for name, arn := range map[string]string{
+		"別の鍵":       "arn:aws:kms:ap-northeast-1:111111111111:key/" + otherKey,
+		"別の region": "arn:aws:kms:us-east-1:111111111111:key/" + outputKey,
+		"アカウントの形":   "arn:aws:kms:ap-northeast-1:1111:key/" + outputKey,
+		"kms でない":   "arn:aws:s3:ap-northeast-1:111111111111:key/" + outputKey,
+		"ARN でない":   outputKey,
+		"空":         "",
+	} {
+		t.Run(name+"の ARN を受けない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, testRecord().keyARN(arn, outputKey))
+		})
+	}
+}
+
 func Test_record_invalid(t *testing.T) {
 	t.Parallel()
 
@@ -105,7 +150,13 @@ func Test_record_invalid(t *testing.T) {
 		"鍵の ARN のアカウントの形":   {func(r *record) { r.StateKeyARN = "arn:aws:kms:ap-northeast-1:1111:key/" + ownKey }, "state_key_arn"},
 		"鍵の ARN でない":        {func(r *record) { r.StateKeyARN = ownKey }, "state_key_arn"},
 		"別の alias":          {func(r *record) { r.StateKeyAlias = "alias/" + pastRun + "-sandbox-tfstate" }, "state_key_alias"},
-		"role が3つ":          {func(r *record) { r.EmptyRoleNames = r.EmptyRoleNames[:3] }, "empty_role_names"},
+		"出力の鍵 ID が無い":       {func(r *record) { r.OutputKeyID = "" }, "output_key_id"},
+		"出力の鍵が state の鍵と同じ": {func(r *record) { r.OutputKeyID, r.OutputKeyARN = ownKey, ownKeyARN }, "output_key_id"},
+		"出力の鍵の ARN が別の鍵":    {func(r *record) { r.OutputKeyARN = ownKeyARN }, "output_key_arn"},
+		"出力の鍵の alias が state の alias": {
+			func(r *record) { r.OutputKeyAlias = "alias/" + thisRun + "-sandbox-tfstate" }, "output_key_alias",
+		},
+		"role が3つ": {func(r *record) { r.EmptyRoleNames = r.EmptyRoleNames[:3] }, "empty_role_names"},
 		"role が並んでいない": {
 			func(r *record) { r.EmptyRoleNames[0], r.EmptyRoleNames[1] = r.EmptyRoleNames[1], r.EmptyRoleNames[0] }, "empty_role_names",
 		},
@@ -172,6 +223,25 @@ func Test_readRecord(t *testing.T) {
 			assert.False(t, errors.Is(err, os.ErrNotExist))
 		})
 	}
+
+	t.Run("出力の鍵の欄を持たない記録は、鍵を1本と読まず errRecord", func(t *testing.T) {
+		t.Parallel()
+
+		old := testRecord()
+		old.OutputKeyARN, old.OutputKeyID, old.OutputKeyAlias = "", "", ""
+
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(toJSON(t, old)), &fields))
+
+		for _, name := range []string{"output_key_arn", "output_key_id", "output_key_alias"} {
+			delete(fields, name)
+		}
+
+		_, found, err := read(t, toJSON(t, fields), nil)
+		require.ErrorIs(t, err, errRecord)
+		assert.Contains(t, err.Error(), "output_key_id")
+		assert.False(t, found)
+	})
 }
 
 func Test_recordFromOutputs(t *testing.T) {
@@ -194,7 +264,7 @@ func Test_recordFromOutputs(t *testing.T) {
 
 	for _, name := range []string{
 		"region", "state_bucket_name", "plan_output_bucket_name", "apply_output_bucket_name", "state_key_arn", "state_key_id",
-		"state_key_alias_name", "empty_role_names",
+		"state_key_alias_name", "output_key_arn", "output_key_id", "output_key_alias_name", "empty_role_names",
 	} {
 		t.Run(name+" の欠けは errOutputs", func(t *testing.T) {
 			t.Parallel()
@@ -220,7 +290,7 @@ func Test_recordFromOutputs(t *testing.T) {
 
 	for _, name := range []string{
 		"region", "state_bucket_name", "plan_output_bucket_name", "apply_output_bucket_name", "state_key_arn", "state_key_id",
-		"state_key_alias_name",
+		"state_key_alias_name", "output_key_arn", "output_key_id", "output_key_alias_name",
 	} {
 		for kind, value := range map[string]any{"文字列でない": 1, "空の": ""} {
 			t.Run(kind+" "+name+" は errOutputs", func(t *testing.T) {

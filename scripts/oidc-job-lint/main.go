@@ -285,6 +285,9 @@ var (
 	checkoutUses  = regexp.MustCompile(`(?i)^ {6}(?:- | {2})uses:[ \t]*["']?actions/checkout@`)
 	noPersist     = regexp.MustCompile(`^ {10}persist-credentials:[ \t]*["']?false["']?[ \t]*(?:#.*)?$`)
 	commentLine   = regexp.MustCompile(`^\s*#`)
+	// cronLine は schedule の本文の cron の1行、dailyCron は分と時を字面で持ち、日・月・曜日を * とする cron。
+	cronLine  = regexp.MustCompile(`^\s+-\s+cron:\s*(?:'([^']*)'|"([^"]*)")\s*(?:#.*)?$`)
+	dailyCron = regexp.MustCompile(`^([0-9]|[1-5][0-9]) ([0-9]|1[0-9]|2[0-3]) \* \* \*$`)
 	// trailingComment は、素の値の後ろのコメント。素の値は空白の後の # を持たない。
 	trailingComment = regexp.MustCompile(`[ \t]+#.*$`)
 	// prBranches と branchesIgnore は、on.pull_request の branches と branches-ignore のキーの行。
@@ -1676,6 +1679,30 @@ func checkTriggerForm(w workflowInfo, kind string, finding func(int, string, ...
 	return findings
 }
 
+// checkDaily は、種別 k が1日1回の schedule を要求するとき（cientry の Daily）、workflow の schedule が引用符で囲んだ
+// 1日1回の cron をちょうど1つ持つことを検査します。schedule が無いか、cron と読めない行が在れば落とす。
+func checkDaily(w workflowInfo, k cientry.Kind, kind string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	if !k.Daily {
+		return nil
+	}
+	body, ok := w.on[cientry.EventSchedule]
+	if !ok {
+		return []lintreport.Finding{finding(w.onLine, "%s の job を持つ workflow に、1日1回の schedule を置いてください（`- cron: '<分> <時> * * *'` を1つ）", kind)}
+	}
+	var daily int
+	for _, l := range body {
+		m := cronLine.FindStringSubmatch(l.Text)
+		if m == nil || !dailyCron.MatchString(m[1]+m[2]) {
+			return []lintreport.Finding{finding(l.Number, "%s の workflow の schedule は、`- cron: '<分> <時> * * *'`（1日1回）だけにしてください", kind)}
+		}
+		daily++
+	}
+	if daily != 1 {
+		return []lintreport.Finding{finding(w.onLine, "%s の workflow の schedule に、1日1回の cron をちょうど1つ置いてください（%d 個）", kind, daily)}
+	}
+	return nil
+}
+
 // checkNoCancel は、job か workflow 全体に concurrency が在り、在るものがすべて cancel-in-progress: false で
 // あることを検査します。どちらの concurrency も実行中の run か job を取り消しうる。
 func checkNoCancel(job workflow.Job, w workflowInfo, kind string, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
@@ -2737,6 +2764,9 @@ func needs(job workflow.Job) []string {
 		}
 		var out []string
 		for _, next := range job.Lines[i+1:] {
+			if strings.TrimSpace(next.Text) == "" || commentLine.MatchString(next.Text) {
+				continue
+			}
 			item := listItem.FindStringSubmatch(next.Text)
 			if item == nil {
 				break
@@ -3109,6 +3139,7 @@ func checkDrift(job workflow.Job, cred workflow.Line, w workflowInfo, finding fu
 		findings = append(findings, finding(w.onLine, "drift の job を持つ workflow の起動は schedule と workflow_dispatch だけにしてください。Pull Request や push で起動すると、デプロイブランチの外の木の差を drift と読みます（%s）", strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkTriggerForm(w, "drift", finding)...)
+	findings = append(findings, checkDaily(w, kindOf[cientry.Drift], "drift", finding)...)
 	findings = append(findings, checkNoCancel(job, w, "drift", finding)...)
 	if !isLiteral(effectiveGroup(job, w.preamble)) {
 		findings = append(findings, finding(job.Number, "drift の job の concurrency の group を字面で書いてください。apply・lock の解除・lock を残す job の group と違うことを確かめられません"))
@@ -3239,6 +3270,11 @@ func checkTest(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 		findings = append(findings, finding(w.onLine, "検証の job を持つ workflow の起動は schedule と workflow_dispatch だけにしてください。Pull Request や push で起動すると、デフォルトブランチでない木で検証の role を取ります（%s）", strings.Join(keys, ", ")))
 	}
 	findings = append(findings, checkTriggerForm(w, "検証", finding)...)
+	findings = append(findings, checkDaily(w, kindOf[cientry.Test], "検証", finding)...)
+	if _, ok := w.on[cientry.EventWorkflowDispatch]; !ok {
+		findings = append(findings, finding(w.onLine, "検証の job を持つ workflow に、入力の無い workflow_dispatch を置いてください。人が検証を走らせ直す手段が無くなります"))
+	}
+	findings = append(findings, checkTestRuns(job, w, finding)...)
 	findings = append(findings, checkNoCancel(job, w, "検証", finding)...)
 	if !isLiteral(effectiveGroup(job, w.preamble)) {
 		findings = append(findings, finding(job.Number, "検証の job の concurrency の group を字面で書いてください。sandbox の apply の job の group と違うことを確かめられません（ADR-0601 決定4）"))
@@ -3252,6 +3288,47 @@ func checkTest(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 	for _, l := range kindEntries(job, cientry.Test) {
 		if l.Number < cred.Number {
 			findings = append(findings, finding(l.Number, "make ci-test-* は資格情報を取る step より後に置いてください"))
+		}
+	}
+	return findings
+}
+
+// checkTestRuns は、起動された検証の run で複製の作成・照合・破棄が skip されないことを検査します。検証の job と、
+// それが needs で推移的に待つ job は job の if: を持たず、make ci-test-* の step は if: と continue-on-error: を持たない。
+// skip された job の result は failure でも cancelled でもないので、失敗の通知に当たらず黙る。needs: を持つのに待つ
+// job を読めない job は、待つ先を見られないので落とす。
+func checkTestRuns(job workflow.Job, w workflowInfo, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	seen := map[string]bool{job.ID: true}
+	for queue := []workflow.Job{job}; len(queue) > 0; queue = queue[1:] {
+		j := queue[0]
+		for _, l := range j.Lines {
+			if m := jobKeyAt.FindStringSubmatch(l.Text); m != nil && m[1] == "if" {
+				findings = append(findings, finding(l.Number, "検証の job と、それが待つ job（%s）に if: を置かないでください。skip された検証は失敗の通知に当たらず黙ります", j.ID))
+			}
+		}
+		waits := needs(j)
+		if _, at, ok := jobKey(j, "needs"); ok && len(waits) == 0 {
+			findings = append(findings, finding(at, "job %s の needs を読めません。1行の値か、ブロックの並びか、1行のフローの並びで書いてください", j.ID))
+		}
+		for _, n := range waits {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if i := slices.IndexFunc(w.jobs, func(o workflow.Job) bool { return o.ID == n }); i >= 0 {
+				queue = append(queue, w.jobs[i])
+			}
+		}
+	}
+	for _, step := range workflow.SplitSteps(job) {
+		if !slices.ContainsFunc(step.Lines, func(l workflow.Line) bool { return isKindEntry(cientry.Test, l.Text) }) {
+			continue
+		}
+		for _, l := range step.Lines {
+			if stepIf.MatchString(l.Text) || stepContinue.MatchString(l.Text) {
+				findings = append(findings, finding(l.Number, "make ci-test-* の step に if: と continue-on-error: を置かないでください。検証は skip ではなく失敗にします"))
+			}
 		}
 	}
 	return findings

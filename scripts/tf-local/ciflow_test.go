@@ -84,7 +84,7 @@ s3api-put-object) cat input.json >> "$k/upload.log"; echo >> "$k/upload.log"; cp
 s3api-get-bucket-encryption) cat input.json >> "$k/encryption.log" ;;
 ci-terraform-plan*) out="${TF_CLI_ARGS_plan#-out=}"; echo tfplan > "$out" ;;
 ci-conftest) ls -R > "$k/conftest.ls" ;;
-bootstrap-check-plan-permissions) shift; echo "$*" > "$k/permissions.args"; cp plan.json "$k/permissions.plan"; pwd > "$k/permissions.pwd"; env > "$k/permissions.env" ;;
+bootstrap-check-plan-permissions) shift; echo "$*" > "$k/permissions.args"; cp plan.json "$k/permissions.plan"; cp decl.json "$k/permissions.decl"; pwd > "$k/permissions.pwd"; env > "$k/permissions.env" ;;
 ci-terraform-apply) if [ -e "$k/apply.sleep" ]; then while :; do sleep 0.05; done; fi ;;
 s3api-get-object) shift; printf '%s\n' "$@" >> "$k/get.args"; if [ -e "$k/lock.body" ]; then cp "$k/lock.body" lock.json; fi ;;
 s3api-delete-object) cat input.json >> "$k/delete.log"; echo >> "$k/delete.log" ;;
@@ -229,7 +229,7 @@ func (f *flow) allSteps(mode, root string, permissions bool) error {
 	_ = f.step("ci-plan", "-state", f.state)
 	_ = f.step("ci-policy", "-state", f.state, "-work", "tmp/ci-policy", "-policy", f.policy, "-decl", fileWith(f.t, "{}"), "-layer", fileWith(f.t, "{}"), "-namespace", "plan.p")
 	if permissions {
-		_ = f.step("ci-permissions", "-state", f.state, "-work", "tmp/ci-permissions")
+		_ = f.step("ci-permissions", "-state", f.state, "-work", "tmp/ci-permissions", "-decl", fileWith(f.t, `{}`))
 	}
 	if closeRequired(mode, root, "admin") && !f.skipClose {
 		_ = f.step("ci-bootstrap-close", "-state", f.state)
@@ -1111,7 +1111,7 @@ func Test_ciPermissionsStep(t *testing.T) {
 		t.Run(name+"なら、bootstrap-check を起動せず、段の失敗も残さない", func(t *testing.T) {
 			t.Parallel()
 			f := prepared(t, mutate)
-			got, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+			got, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions", "-decl", fileWith(t, `{}`)}, f.d, &f.stdout)
 			require.NoError(t, err)
 			assert.Equal(t, "前の段が終わっていないので権限を評価しません", got)
 			assert.NotContains(t, f.calls(), stepCIPermissions)
@@ -1134,7 +1134,7 @@ func Test_ciPermissionsStep(t *testing.T) {
 			f := prepared(t, nil)
 			tool, _ := fakeFlow(t, c.knobs)
 			f.d.tool = tool
-			_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+			_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions", "-decl", fileWith(t, `{}`)}, f.d, &f.stdout)
 			require.ErrorIs(t, err, c.want)
 			s, lerr := loadCIState(f.state)
 			require.NoError(t, lerr)
@@ -1148,7 +1148,7 @@ func Test_ciPermissionsStep(t *testing.T) {
 		t.Parallel()
 		f := prepared(t, nil)
 		f.d.tool = tooltest.Missing
-		_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+		_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions", "-decl", fileWith(t, `{}`)}, f.d, &f.stdout)
 		require.ErrorIs(t, err, toolrun.ErrTool)
 		assert.Equal(t, 2, exitCode(err))
 		s, lerr := loadCIState(f.state)
@@ -1160,7 +1160,7 @@ func Test_ciPermissionsStep(t *testing.T) {
 	t.Run("成功すれば permissions の段を終わりに残す", func(t *testing.T) {
 		t.Parallel()
 		f := prepared(t, nil)
-		got, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+		got, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions", "-decl", fileWith(t, `{}`)}, f.d, &f.stdout)
 		require.NoError(t, err)
 		assert.Equal(t, "✅ CI の role の権限が表と一致しました", got)
 		s, err := loadCIState(f.state)
@@ -1172,14 +1172,15 @@ func Test_ciPermissionsStep(t *testing.T) {
 	t.Run("権限の段を要らない入口の state なら errUsage", func(t *testing.T) {
 		t.Parallel()
 		f := prepared(t, func(s *ciState) { s.Permissions = false })
-		_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions"}, f.d, &f.stdout)
+		_, err := ciPermissionsStep([]string{"-state", f.state, "-work", "tmp/ci-permissions", "-decl", fileWith(t, `{}`)}, f.d, &f.stdout)
 		require.ErrorIs(t, err, errUsage)
 		assert.NotContains(t, f.calls(), stepCIPermissions)
 	})
 
 	for name, args := range map[string][]string{
-		"-work が無い": {"-state", "s"},
-		"余分な引数がある":  {"-state", "s", "-work", "w", "x"},
+		"-work が無い": {"-state", "s", "-decl", "d"},
+		"-decl が無い": {"-state", "s", "-work", "w"},
+		"余分な引数がある":  {"-state", "s", "-work", "w", "-decl", "d", "x"},
 	} {
 		t.Run(name+"なら errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -1190,7 +1191,7 @@ func Test_ciPermissionsStep(t *testing.T) {
 
 	t.Run("state を読めなければ失敗する", func(t *testing.T) {
 		t.Parallel()
-		_, err := ciPermissionsStep([]string{"-state", filepath.Join(t.TempDir(), "none.json"), "-work", "w"}, testDeps(nil), &bytes.Buffer{})
+		_, err := ciPermissionsStep([]string{"-state", filepath.Join(t.TempDir(), "none.json"), "-work", "w", "-decl", "d"}, testDeps(nil), &bytes.Buffer{})
 		require.ErrorIs(t, err, errCIState)
 	})
 }
@@ -1202,15 +1203,20 @@ func Test_ciRunPermissions(t *testing.T) {
 		t.Helper()
 		return ciState{Project: "tabp", Region: "ap-northeast-1", Profile: "tabp-admin-ci-plan", JSON: fileWith(t, `{"resource_changes":[]}`)}
 	}
+	decl := func(t *testing.T) string {
+		t.Helper()
+		return fileWith(t, `{"policy_plan":{}}`)
+	}
 
-	t.Run("plan の JSON を tmp/ の下の作業ディレクトリへ写し、project と region を operand で渡し、出力をそのまま出す", func(t *testing.T) {
+	t.Run("plan の JSON と宣言を tmp/ の下の作業ディレクトリへ写し、project と region を operand で渡し、出力をそのまま出す", func(t *testing.T) {
 		t.Parallel()
 		tool, k := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "# S3 と IAM: ok 28 件、NG 0 件\n"})
 		root := t.TempDir()
 		var out bytes.Buffer
-		require.NoError(t, ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: root, environ: []string{"PATH=" + os.Getenv("PATH"), "AWS_ACCESS_KEY_ID=outer"}}, &out, "tmp/ci-permissions"))
+		require.NoError(t, ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: root, environ: []string{"PATH=" + os.Getenv("PATH"), "AWS_ACCESS_KEY_ID=outer"}}, &out, "tmp/ci-permissions", decl(t)))
 		assert.Equal(t, "tabp ap-northeast-1\n", readKnob(t, k, "permissions.args"))
 		assert.JSONEq(t, `{"resource_changes":[]}`, readKnob(t, k, "permissions.plan"))
+		assert.JSONEq(t, `{"policy_plan":{}}`, readKnob(t, k, "permissions.decl"))
 		pwd := strings.TrimSpace(readKnob(t, k, "permissions.pwd"))
 		rootReal, err := filepath.EvalSymlinks(root)
 		require.NoError(t, err)
@@ -1224,7 +1230,7 @@ func Test_ciRunPermissions(t *testing.T) {
 		t.Parallel()
 		tool, k := fakeFlow(t, nil)
 		environ := []string{"PATH=" + os.Getenv("PATH"), "AWS_ACCESS_KEY_ID=outer", "AWS_SECRET_ACCESS_KEY=s", "AWS_SESSION_TOKEN=t", "AWS_CONFIG_FILE=/x", "AWS_PROFILE=outer"}
-		require.NoError(t, ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir(), environ: environ}, &bytes.Buffer{}, "tmp/ci-permissions"))
+		require.NoError(t, ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir(), environ: environ}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t)))
 		env := strings.Split(readKnob(t, k, "permissions.env"), "\n")
 		for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE"} {
 			assert.False(t, slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name)
@@ -1237,7 +1243,7 @@ func Test_ciRunPermissions(t *testing.T) {
 		t.Parallel()
 		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".out": "out 123456789012\n", stepCIPermissions + ".stderr": "err 123456789012\n", stepCIPermissions + ".rc": "1"})
 		var out, stderr bytes.Buffer
-		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions")
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &stderr, root: t.TempDir()}, &out, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissions)
 		assert.Equal(t, "out <account>\n", out.String())
 		assert.Equal(t, "err <account>\n", stderr.String())
@@ -1246,7 +1252,7 @@ func Test_ciRunPermissions(t *testing.T) {
 	t.Run("子がシグナルで終われば、評価できなかったとして errCIPermissionsRun で終了コード 2", func(t *testing.T) {
 		t.Parallel()
 		tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".signal": ""})
-		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissionsRun)
 		require.ErrorIs(t, err, toolrun.ErrTool)
 		assert.Equal(t, 2, exitCode(err))
@@ -1254,7 +1260,7 @@ func Test_ciRunPermissions(t *testing.T) {
 
 	t.Run("bootstrap-check を組み立てられなければ、評価できなかったとして終了コード 2", func(t *testing.T) {
 		t.Parallel()
-		err := ciRunPermissions(state(t), deps{tool: command, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+		err := ciRunPermissions(state(t), deps{tool: command, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissionsRun)
 		assert.Equal(t, 2, exitCode(err))
 	})
@@ -1271,7 +1277,7 @@ func Test_ciRunPermissions(t *testing.T) {
 			tool, k := fakeFlow(t, nil)
 			s := state(t)
 			c.mutate(&s)
-			err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+			err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
 			require.ErrorIs(t, err, c.want)
 			assert.Equal(t, 2, exitCode(err))
 			assert.Empty(t, readKnob(t, k, "calls.log"))
@@ -1281,8 +1287,17 @@ func Test_ciRunPermissions(t *testing.T) {
 	t.Run("作業ディレクトリが tmp/ の外なら errUsage", func(t *testing.T) {
 		t.Parallel()
 		tool, k := fakeFlow(t, nil)
-		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "../x")
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "../x", decl(t))
 		require.ErrorIs(t, err, errUsage)
+		assert.Empty(t, readKnob(t, k, "calls.log"))
+	})
+
+	t.Run("宣言が無ければ、起動せずに評価できない", func(t *testing.T) {
+		t.Parallel()
+		tool, k := fakeFlow(t, nil)
+		err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", filepath.Join(t.TempDir(), "none.json"))
+		require.ErrorIs(t, err, errCIPermissionsRun)
+		assert.Equal(t, 2, exitCode(err))
 		assert.Empty(t, readKnob(t, k, "calls.log"))
 	})
 
@@ -1291,7 +1306,7 @@ func Test_ciRunPermissions(t *testing.T) {
 		tool, k := fakeFlow(t, nil)
 		s := state(t)
 		s.JSON = filepath.Join(t.TempDir(), "none.json")
-		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+		err := ciRunPermissions(s, deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
 		require.ErrorIs(t, err, errCIPermissionsRun)
 		assert.Equal(t, 2, exitCode(err))
 		assert.Empty(t, readKnob(t, k, "calls.log"))
@@ -1309,7 +1324,7 @@ func Test_ciRunPermissions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tool, _ := fakeFlow(t, map[string]string{stepCIPermissions + ".rc": c.rc})
-			err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions")
+			err := ciRunPermissions(state(t), deps{tool: tool, stderr: &bytes.Buffer{}, root: t.TempDir()}, &bytes.Buffer{}, "tmp/ci-permissions", decl(t))
 			require.ErrorIs(t, err, c.want)
 			assert.Equal(t, c.code, exitCode(err))
 		})

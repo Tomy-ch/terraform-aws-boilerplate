@@ -45,6 +45,7 @@ locals {
       Resource  = flatten([for b in var.bootstrap_bucket_arns : [b, "${b}/*"]])
     },
     { Sid = "DenyStateKeyChange", Effect = "Deny", NotAction = ["kms:Describe*", "kms:Get*", "kms:List*"], Resource = var.state_key_arn },
+    { Sid = "DenyOutputKeyChange", Effect = "Deny", NotAction = ["kms:Describe*", "kms:Get*", "kms:List*"], Resource = var.output_key_arn },
   ]
 }
 
