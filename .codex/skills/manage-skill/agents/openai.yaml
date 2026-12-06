@@ -1,0 +1,4 @@
+interface:
+  display_name: "Manage Skill"
+  short_description: "スキルの作成・更新と起動条件の検証"
+  default_prompt: "$manage-skill を使い、対象スキルの手順と起動条件を見直し、実例で検証して。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "canonicalize-doc"
+  short_description: "翻訳ペアの可否を現行の ADR で確認する"
+  default_prompt: "$canonicalize-doc を使い、翻訳ペアの可否を現行の ADR で確認して。"
