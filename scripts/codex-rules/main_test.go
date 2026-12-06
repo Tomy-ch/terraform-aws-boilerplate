@@ -2,14 +2,19 @@ package main
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -22,16 +27,20 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// namesDecls は、errUnknownName を避けるために run のフィクスチャが持つ forbiddenNames の宣言。
-func namesDecls() string {
-	names := make([]string, 0, len(forbiddenNames))
-	for name := range forbiddenNames {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+// wantForbiddenNames は forbiddenNames の名前の期待。本体の一覧から作らないのは、本体から名前を
+// 消したときにテストが緑のまま残らないようにするためである。
+var wantForbiddenNames = []string{
+	"bootstrap-check-account",
+	"bootstrap-verify",
+	"enable-workflows",
+	"host-tools-install",
+	"sso-login",
+}
 
+// namesDecls は、errUnknownName を避けるために run のフィクスチャが持つ wantForbiddenNames の宣言。
+func namesDecls() string {
 	var b bytes.Buffer
-	for _, name := range names {
+	for _, name := range wantForbiddenNames {
 		b.WriteString(".PHONY: " + name + " ## 説明\n")
 	}
 
@@ -117,12 +126,103 @@ func Test_run(t *testing.T) {
 		assert.Contains(t, string(got), `"lint",`)
 	})
 
-	t.Run("サブコマンドが不正なら errUsage", func(t *testing.T) {
+	t.Run("forbiddenNames は期待の名前をちょうど持つ", func(t *testing.T) {
 		t.Parallel()
 
-		for _, args := range [][]string{nil, {"lint"}, {"apply", "check"}} {
-			require.ErrorIs(t, run(args, soundTree(t), &bytes.Buffer{}), errUsage, "%v", args)
+		got := make([]string, 0, len(forbiddenNames))
+		for name := range forbiddenNames {
+			got = append(got, name)
 		}
+		sort.Strings(got)
+		assert.Equal(t, wantForbiddenNames, got)
+	})
+
+	for _, name := range wantForbiddenNames {
+		t.Run("名前で挙げた "+name+" は apply が書く rules に出る", func(t *testing.T) {
+			t.Parallel()
+			root := soundTree(t)
+
+			require.NoError(t, run([]string{"apply"}, root, &bytes.Buffer{}))
+			got, err := os.ReadFile(rulesPath(root))
+			require.NoError(t, err)
+			assert.Contains(t, string(got), strconv.Quote(name)+",")
+		})
+	}
+
+	usages := []struct {
+		name string
+		args []string
+	}{
+		{name: "サブコマンドが無ければ errUsage", args: nil},
+		{name: "知らないサブコマンドは errUsage", args: []string{"lint"}},
+		{name: "サブコマンドが2つなら errUsage", args: []string{"apply", "check"}},
+	}
+	for _, tc := range usages {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, run(tc.args, soundTree(t), &bytes.Buffer{}), errUsage)
+		})
+	}
+
+	t.Run("既存の rules がある木で、宣言が壊れた apply は rules を1バイトも変えない", func(t *testing.T) {
+		t.Parallel()
+		root := soundTree(t)
+		require.NoError(t, run([]string{"apply"}, root, &bytes.Buffer{}))
+		before, err := os.ReadFile(rulesPath(root))
+		require.NoError(t, err)
+		writeTree(t, root, map[string]string{".makefiles/a.mk": ".PHONY: apply-x ## x\n.PHONY: tag-y ## y\nlint: $(NONE)\n"})
+		var out bytes.Buffer
+
+		require.ErrorIs(t, run([]string{"apply"}, root, &out), errShape)
+		assert.NotContains(t, out.String(), "✅")
+		got, err := os.ReadFile(rulesPath(root))
+		require.NoError(t, err)
+		assert.Equal(t, before, got)
+	})
+
+	t.Run("既存の rules がある木で、書き込めない apply は rules を1バイトも変えない", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では読み取り専用ディレクトリへも書けるため検証できない")
+		root := soundTree(t)
+		require.NoError(t, run([]string{"apply"}, root, &bytes.Buffer{}))
+		before, err := os.ReadFile(rulesPath(root))
+		require.NoError(t, err)
+		writeTree(t, root, map[string]string{".makefiles/a.mk": ".PHONY: apply-x ## x\n.PHONY: tag-y ## y\n"})
+		dir := filepath.Dir(rulesPath(root))
+		require.NoError(t, os.Chmod(dir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
+		var out bytes.Buffer
+
+		require.ErrorIs(t, run([]string{"apply"}, root, &out), fs.ErrPermission)
+		assert.NotContains(t, out.String(), "✅")
+		got, err := os.ReadFile(rulesPath(root))
+		require.NoError(t, err)
+		assert.Equal(t, before, got)
+	})
+
+	t.Run("apply は rules のディレクトリを作れなければその誤りを返し、何も書かない", func(t *testing.T) {
+		t.Parallel()
+		root := soundTree(t)
+		writeTree(t, root, map[string]string{".codex": "ディレクトリでない\n"})
+		var out bytes.Buffer
+
+		err := run([]string{"apply"}, root, &out)
+		require.ErrorIs(t, err, syscall.ENOTDIR)
+		assert.NotContains(t, out.String(), "✅")
+		assert.NoFileExists(t, rulesPath(root))
+	})
+
+	t.Run("check は rules を読めなければ、errDrift ではなくその誤りを返す", func(t *testing.T) {
+		t.Parallel()
+		root := soundTree(t)
+		require.NoError(t, os.MkdirAll(rulesPath(root), 0o750))
+		var out bytes.Buffer
+
+		err := run([]string{"check"}, root, &out)
+		require.ErrorIs(t, err, syscall.EISDIR)
+		require.NotErrorIs(t, err, errDrift)
+		assert.NotContains(t, out.String(), "✅")
 	})
 
 	failures := []struct {
@@ -246,6 +346,26 @@ func Test_readMakefiles(t *testing.T) {
 			want:  errShape,
 		},
 		{
+			name:  "tab で始まる include は errShape",
+			files: map[string]string{"Makefile": "\tinclude .makefiles/a.mk\n", ".makefiles/a.mk": ""},
+			want:  errShape,
+		},
+		{
+			name:  "tab で始まる -include も errShape",
+			files: map[string]string{"Makefile": "\t-include .makefiles/a.mk\n", ".makefiles/a.mk": ""},
+			want:  errShape,
+		},
+		{
+			name:  "空白で字下げした -include も errShape",
+			files: map[string]string{"Makefile": "  -include .makefiles/a.mk\n", ".makefiles/a.mk": ""},
+			want:  errShape,
+		},
+		{
+			name:  "空白で字下げした include の先が無ければ errRead",
+			files: map[string]string{"Makefile": "  include .makefiles/missing.mk\n"},
+			want:  errRead,
+		},
+		{
 			name:  "include されていない .mk があれば errUnincluded",
 			files: map[string]string{"Makefile": "include .makefiles/a.mk\n", ".makefiles/a.mk": "", ".makefiles/x/b.mk": ""},
 			want:  errUnincluded,
@@ -275,6 +395,33 @@ func Test_readMakefiles(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got, 3)
 		assert.Equal(t, ".makefiles/b.mk", got[2].name)
+	})
+
+	t.Run("空白で字下げした include も辿る", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{
+			"Makefile":        "ifeq ($(X),y)\n  include .makefiles/a.mk\nendif\n",
+			".makefiles/a.mk": "A\n",
+		})
+
+		got, err := readMakefiles(root)
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		assert.Equal(t, ".makefiles/a.mk", got[1].name)
+	})
+
+	t.Run(".makefiles を読めなければ、無いとは扱わず errRead", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では権限の無いディレクトリも読めるため検証できない")
+		root := t.TempDir()
+		writeTree(t, root, map[string]string{"Makefile": ".PHONY: a ## x\n", ".makefiles/a.mk": ""})
+		dir := filepath.Join(root, makefilesDir)
+		require.NoError(t, os.Chmod(dir, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
+
+		_, err := readMakefiles(root)
+		require.ErrorIs(t, err, errRead)
 	})
 
 	t.Run("root が無ければ errRead", func(t *testing.T) {
@@ -357,22 +504,34 @@ func Test_collectVars(t *testing.T) {
 			"define M\n" +
 			"N := in-define\n" +
 			"endef\n" +
-			"x: export V = y\n"},
+			"x: export V = y\n" +
+			"  I := i\n" +
+			".DG := g\n" +
+			"J := $(subst #,x,y) # コメント\n" +
+			"define O\n" +
+			"define Q\n" +
+			"endef\n" +
+			"K := in-nested-define\n" +
+			"endef\n"},
 		{name: "b.mk", content: "T := t2\n"},
 	}
 
 	got := collectVars(files)
 	assert.Equal(t, map[string]varDef{
-		"A": {value: "a", ok: true},
-		"B": {value: "b", ok: true},
-		"C": {value: "c", ok: true},
-		"D": {value: "d", ok: true},
-		"E": {value: "e1 e2", ok: true},
-		"S": {value: "s", ok: true},
-		"T": {},
-		"P": {},
-		"H": {},
-		"M": {},
+		"A":   {value: "a", ok: true},
+		"B":   {value: "b", ok: true},
+		"C":   {value: "c", ok: true},
+		"D":   {value: "d", ok: true},
+		"E":   {value: "e1 e2", ok: true},
+		"S":   {value: "s", ok: true},
+		"T":   {},
+		"P":   {},
+		"H":   {},
+		"M":   {},
+		"I":   {value: "i", ok: true},
+		".DG": {value: "g", ok: true},
+		"J":   {value: "$(subst #,x,y)", ok: true},
+		"O":   {},
 	}, got)
 }
 
@@ -458,6 +617,49 @@ func Test_parseDecls(t *testing.T) {
 		}, prereqs)
 	})
 
+	t.Run("形を問わない target・`;` の recipe・target 固有の変数・パターン規則を読み分ける", func(t *testing.T) {
+		t.Parallel()
+		files := []makefile{{name: "a.mk", content: "" +
+			".PHONY: run-x ## 走らせる\n" +
+			"TGZ := tmp/rules-$(C).tar.gz\n" +
+			"C := c1\n" +
+			"$(TGZ): dl.sh\n" +
+			"lint: apply-x ; @X=1 true\n" +
+			"w: a b=c\n" +
+			"v1: VAR = x\n" +
+			"v2: VAR := x\n" +
+			"v3: export VAR = x\n" +
+			"v4: override VAR += x\n" +
+			"v5: VAR ?= a;b\n" +
+			"v6-%: export VAR = $(call f,x)\n" +
+			"run-%: apply-% ; @true\n" +
+			"dc:: e\n" +
+			"g1 g2 &: h\n" +
+			".SUFFIXES:\n" +
+			"ifeq ($(C),c1)\n" +
+			"  IND := i\n" +
+			"else ifdef C\n" +
+			"endif\n" +
+			"export E\n" +
+			"vpath %.c src:lib\n" +
+			"define BODY\n" +
+			"hidden: apply-y\n" +
+			"endef\n" +
+			"include x.mk\n"}}
+
+		_, prereqs, err := parseDecls(files)
+		require.NoError(t, err)
+		assert.Equal(t, map[string][]string{
+			"tmp/rules-c1.tar.gz": {"dl.sh"},
+			"lint":                {"apply-x"},
+			"w":                   {"a", "b=c"},
+			"run-x":               {"apply-x"},
+			"dc":                  {"e"},
+			"g1":                  {"h"},
+			"g2":                  {"h"},
+		}, prereqs)
+	})
+
 	t.Run("同じ名前を2度宣言すれば errDuplicate", func(t *testing.T) {
 		t.Parallel()
 
@@ -466,14 +668,22 @@ func Test_parseDecls(t *testing.T) {
 		assert.Contains(t, err.Error(), "b.mk:1")
 	})
 
-	t.Run("宣言が1件も無ければ errNoTargets", func(t *testing.T) {
-		t.Parallel()
+	empties := []struct {
+		name  string
+		files []makefile
+	}{
+		{name: "ファイルが無ければ errNoTargets", files: nil},
+		{name: "空のファイルだけなら errNoTargets", files: []makefile{{name: "a.mk"}}},
+		{name: "`##` を持たない .PHONY と規則だけなら errNoTargets", files: []makefile{{name: "a.mk", content: ".PHONY: help\nhelp:\n"}}},
+	}
+	for _, tc := range empties {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, files := range [][]makefile{nil, {{name: "a.mk"}}, {{name: "a.mk", content: ".PHONY: help\nhelp:\n"}}} {
-			_, _, err := parseDecls(files)
-			require.ErrorIs(t, err, errNoTargets, "%v", files)
-		}
-	})
+			_, _, err := parseDecls(tc.files)
+			require.ErrorIs(t, err, errNoTargets)
+		})
+	}
 
 	shapes := []struct {
 		name    string
@@ -490,6 +700,15 @@ func Test_parseDecls(t *testing.T) {
 		{name: "定義の無い変数の prerequisite は errShape", content: "a: $(NONE)\n", at: "a.mk:2"},
 		{name: "値の決まらない変数の prerequisite は errShape", content: "X := 1\nX := 2\na: $(X)\n", at: "a.mk:4"},
 		{name: "継続した行の prerequisite の展開できない参照も errShape", content: "a: b \\\n\t$@\n", at: "a.mk:2"},
+		{name: "規則でも代入でも指令でもない行は errShape", content: "apply-x\n", at: "a.mk:2"},
+		{name: "行の関数の呼び出しは errShape", content: "$(eval x: apply-x)\n", at: "a.mk:2"},
+		{name: "展開できない target は errShape", content: "$(NONE): apply-x\n", at: "a.mk:2"},
+		{name: "`.` と `/` を含む target の展開できない prerequisite は errShape", content: "tmp/x.txt: $(NONE)\n", at: "a.mk:2"},
+		{name: "パターン規則の展開できない prerequisite は errShape", content: "x-%: $(NONE)\n", at: "a.mk:2"},
+		{name: "静的パターン規則は errShape", content: "a b: %: %.c\n", at: "a.mk:2"},
+		{name: "関数の中の `=` は target 固有の変数とせず、関数を errShape", content: "safe: $(filter-out a=b,$(LIST))\n", at: "a.mk:2"},
+		{name: "`;` の後に `=` を持つ規則も prerequisite を展開し、errShape", content: "lint: $(NONE) ; @X=1 true\n", at: "a.mk:2"},
+		{name: "target の無い規則は errShape", content: ": apply-x\n", at: "a.mk:2"},
 	}
 	for _, tc := range shapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -498,6 +717,222 @@ func Test_parseDecls(t *testing.T) {
 			_, _, err := parseDecls([]makefile{{name: "a.mk", content: ".PHONY: ok ## 説明\n" + tc.content}})
 			require.ErrorIs(t, err, errShape)
 			assert.Contains(t, err.Error(), tc.at)
+		})
+	}
+}
+
+func Test_statements(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		content string
+		want    []line
+	}{
+		{
+			name:    "recipe の行を除き、空白で字下げした行は残す",
+			content: "a:\n\t@b: c\n  d := e",
+			want:    []line{{no: 1, text: "a:"}, {no: 3, text: "  d := e"}},
+		},
+		{
+			name:    "define の始まりの行は残し、本文と endef を除く",
+			content: "define X\nx: y\nendef\nz:",
+			want:    []line{{no: 1, text: "define X"}, {no: 4, text: "z:"}},
+		},
+		{
+			name:    "入れ子の define は数えて閉じる",
+			content: "define X\ndefine Y\nendef\nx: y\nendef\nz:",
+			want:    []line{{no: 1, text: "define X"}, {no: 6, text: "z:"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, statements(tc.content))
+		})
+	}
+}
+
+func Test_scanTop(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		s    string
+		want int
+	}{
+		{name: "参照の外の最初の文字の位置", s: "a: b: c", want: 1},
+		{name: "無ければ -1", s: "a b", want: -1},
+		{name: "$(...) の中は飛ばす", s: "$(x:a=b): c", want: 8},
+		{name: "${...} の中は飛ばす", s: "${x:a=b}: c", want: 8},
+		{name: "入れ子の括弧も数える", s: "$(f (a:b)):", want: 10},
+		{name: "`$$` は参照の始まりとしない", s: "$$(a:b", want: 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, scanTop(tc.s, ":"))
+		})
+	}
+}
+
+func Test_stripComment(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		s    string
+		want string
+	}{
+		{name: "`#` から行末を除く", s: "a: b # c", want: "a: b "},
+		{name: "参照の中の `#` は残す", s: "a: $(subst #,x,y) # c", want: "a: $(subst #,x,y) "},
+		{name: "`#` が無ければそのまま", s: "a: b", want: "a: b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, stripComment(tc.s))
+		})
+	}
+}
+
+func Test_parseRule(t *testing.T) {
+	t.Parallel()
+
+	vars := map[string]varDef{"T": {value: "tmp/x.json", ok: true}, "P": {value: "p1 p2", ok: true}}
+	cases := []struct {
+		name  string
+		text  string
+		names []string
+		deps  []string
+		ok    bool
+	}{
+		{name: "target と prerequisite を返す", text: "a b: c | d", names: []string{"a", "b"}, deps: []string{"c", "d"}, ok: true},
+		{name: "prerequisite の無い規則は空の prerequisite", text: "a:", names: []string{"a"}, deps: []string{}, ok: true},
+		{name: "target と prerequisite の参照を展開する", text: "$(T): $(P)", names: []string{"tmp/x.json"}, deps: []string{"p1", "p2"}, ok: true},
+		{name: "`;` より後は recipe として捨てる", text: "a: b ; @X=1 c", names: []string{"a"}, deps: []string{"b"}, ok: true},
+		{name: "`::` の規則も読む", text: "a:: b", names: []string{"a"}, deps: []string{"b"}, ok: true},
+		{name: "`&:` の規則も読む", text: "a b &: c", names: []string{"a", "b"}, deps: []string{"c"}, ok: true},
+		{name: "最初の語の後に `=` の無い右辺は規則", text: "a: b c=d", names: []string{"a"}, deps: []string{"b", "c=d"}, ok: true},
+		{name: "`=` の target 固有の変数は規則としない", text: "a: V = x"},
+		{name: "`:=` の target 固有の変数は規則としない", text: "a: V := x"},
+		{name: "`::=` の target 固有の変数は規則としない", text: "a: V ::= x"},
+		{name: "`?=` の target 固有の変数は規則としない", text: "a: V ?= x"},
+		{name: "`+=` の target 固有の変数は規則としない", text: "a: V += x"},
+		{name: "`!=` の target 固有の変数は規則としない", text: "a: V != x"},
+		{name: "export を前に置いた target 固有の変数は規則としない", text: "a: export V = $(call f,x)"},
+		{name: "`;` を値に持つ target 固有の変数は規則としない", text: "a: V = x;y"},
+		{name: "特別な target は規則としない", text: ".SUFFIXES: .c"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			names, deps, ok, err := parseRule(tc.text, vars)
+			require.NoError(t, err)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.names, names)
+			assert.Equal(t, tc.deps, deps)
+		})
+	}
+
+	failures := []struct {
+		name string
+		text string
+	}{
+		{name: "`:` の無い行は errShape", text: "apply-x"},
+		{name: "参照の中にしか `:` の無い行は errShape", text: "$(eval a: b)"},
+		{name: "静的パターン規則は errShape", text: "a: %: %.c"},
+		{name: "target の無い規則は errShape", text: ": a"},
+		{name: "展開できない target は errShape", text: "$(NONE): a"},
+		{name: "展開できない prerequisite は errShape", text: "a: $(filter-out a=b,$(P))"},
+	}
+	for _, tc := range failures {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, _, _, err := parseRule(tc.text, vars)
+			require.ErrorIs(t, err, errShape)
+		})
+	}
+}
+
+func Test_applyPatterns(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言・規則・prerequisite の名前に当たるパターン規則の prerequisite を、連鎖まで足す", func(t *testing.T) {
+		t.Parallel()
+		patterns := []patternRule{
+			{target: "run-%", prereqs: []string{"step-%"}},
+			{target: "step-%", prereqs: []string{"apply-%", "plain"}},
+		}
+		prereqs := map[string][]string{"lint": {"run-b"}}
+
+		require.NoError(t, applyPatterns(patterns, []target{{name: "run-a"}}, prereqs))
+		assert.Equal(t, map[string][]string{
+			"lint":   {"run-b"},
+			"run-a":  {"step-a"},
+			"run-b":  {"step-b"},
+			"step-a": {"apply-a", "plain"},
+			"step-b": {"apply-b", "plain"},
+		}, prereqs)
+	})
+
+	t.Run("1つの連鎖に同じパターン規則を2度使わない", func(t *testing.T) {
+		t.Parallel()
+		prereqs := map[string][]string{}
+
+		require.NoError(t, applyPatterns([]patternRule{{target: "%", prereqs: []string{"%.x"}}}, []target{{name: "a"}}, prereqs))
+		assert.Equal(t, map[string][]string{"a": {"a.x"}}, prereqs)
+	})
+
+	t.Run("パターン規則が無ければ何も足さない", func(t *testing.T) {
+		t.Parallel()
+		prereqs := map[string][]string{"a": nil}
+
+		require.NoError(t, applyPatterns(nil, []target{{name: "b"}}, prereqs))
+		assert.Equal(t, map[string][]string{"a": nil}, prereqs)
+	})
+
+	t.Run("得る prerequisite が上限を超えれば errShape", func(t *testing.T) {
+		t.Parallel()
+		var patterns []patternRule
+		for _, s := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n"} {
+			patterns = append(patterns, patternRule{target: "%", prereqs: []string{"%." + s + "1", "%." + s + "2"}})
+		}
+
+		err := applyPatterns(patterns, []target{{name: "x"}}, map[string][]string{})
+		require.ErrorIs(t, err, errShape)
+	})
+}
+
+func Test_matchPattern(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		pattern string
+		s       string
+		stem    string
+		ok      bool
+	}{
+		{name: "接頭辞と接尾辞に当たれば stem を返す", pattern: "run-%.log", s: "run-a.log", stem: "a", ok: true},
+		{name: "`%` だけなら名前全体が stem", pattern: "%", s: "a", stem: "a", ok: true},
+		{name: "stem が空なら当たらない", pattern: "run-%", s: "run-"},
+		{name: "接頭辞が違えば当たらない", pattern: "run-%", s: "go-a"},
+		{name: "接尾辞が違えば当たらない", pattern: "%.log", s: "a.txt"},
+		{name: "接頭辞と接尾辞が重なる名前は当たらない", pattern: "ab%ba", s: "aba"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			stem, ok := matchPattern(tc.pattern, tc.s)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.stem, stem)
 		})
 	}
 }
