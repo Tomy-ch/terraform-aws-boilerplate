@@ -106,6 +106,39 @@ variable "identity_center_manage_role_arn" {
   }
 }
 
+variable "ec2_report_manage_role_arn" {
+  description = "EC2 の account status report の Bucket・鍵・role を作る管理アカウントの CI の role の ARN（`deployment-identity` の `ec2_report_manage_role_arn`）。それらの作成を、この値が決まった後に行う。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.ec2_report_manage_role_arn))
+    error_message = "ec2_report_manage_role_arn は IAM の role の ARN にしてください。"
+  }
+}
+
+variable "ec2_report_plan_role_arn" {
+  description = "管理アカウントの CI の plan の role の ARN（`deployment-identity` の `plan_role_arn`）。EC2 の account status report の鍵の Key Policy が、この role に鍵の読み取りだけを許す。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", var.ec2_report_plan_role_arn))
+    error_message = "ec2_report_plan_role_arn は IAM の role の ARN にしてください。"
+  }
+}
+
+variable "bootstrap_executor_user_name" {
+  description = "新しいアカウントの bootstrap で段4 の apply を実行する IAM user の名前（path を持たないもの）。値が在れば、EC2 の account status report の鍵の Key Policy がこの user に鍵の管理を許す。`state-backend` の同じ名前の入力と同じ値を渡し、段5 の最初の変更で null に戻す（docs/setup/bootstrap.md）。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.bootstrap_executor_user_name == null ? true : can(regex("^[A-Za-z0-9+=,.@_-]{1,64}$", var.bootstrap_executor_user_name))
+    error_message = "bootstrap_executor_user_name は path を持たない IAM user の名前（英数字と +=,.@_- の64文字まで）にしてください。ARN は受けません。"
+  }
+}
+
 variable "state_bucket_arn" {
   description = "管理アカウントの state Bucket の ARN（`state-backend` の `bucket_arn`）。`organization_admin` の permission set に、この Bucket と object の書き込みを拒ませる。"
   type        = string
@@ -143,5 +176,15 @@ variable "state_key_arn" {
   validation {
     condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.state_key_arn))
     error_message = "state_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN は受けません。"
+  }
+}
+
+variable "output_key_arn" {
+  description = "管理アカウントの plan と apply の出力の鍵の ARN（`state-backend` の `output_key_arn`）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる。"
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.output_key_arn))
+    error_message = "output_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN は受けません。"
   }
 }

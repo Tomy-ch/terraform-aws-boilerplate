@@ -22,8 +22,12 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 | `bootstrap_read_principal_arn` | `string`（wildcard を含まない IAM role の ARN） | メンバーの立ち上げの読み取りの role（`<project>-bootstrap-read`）を引き受けてよい、管理アカウントの role。管理アカウントの identity root が `deployment-identity` の plan の role の ARN を渡す（[organization-baseline/ADR-0203](docs/adr/0203-member-bootstrap-read-role.md)） |
 | `identity_center` | `object({ management_assignments = list(object({ permission_set, user })), member_assignments = optional(list(object({ account, permission_set, group })), []) })`（既定 `null`） | IAM Identity Center の割当。Identity Center を有効にする前（bootstrap の段1-5）は null にし、null のとき permission set・付与・割当を作らない。`permission_set` は閉じた一覧のキー（`read_only`・`terraform_plan`・`billing`・`support`・`organization_admin`）、`user`・`group` は人が付けた label（英小文字で始まる32文字以内。人の名前とメールを使わない）、`account` はメンバーアカウントの env。管理アカウントへは USER、メンバーへは GROUP で割り当てる。`organization_admin` はメンバーへ割り当てられず、`management_assignments` に1つ以上要る（null にできない）。同じ割当を2回書けない（[organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md)） |
 | `identity_center_manage_role_arn` | `string`（管理アカウントの IAM の role の ARN。既定 `null`） | permission set を作る管理アカウントの CI の role（`deployment-identity` の `identity_center_manage_role_arn`）。permission set の作成を、この値が決まった後（その role に Identity Center の書き込みの権限を付けた後）に行う。`identity_center` が null でないときは null にできず、組織の管理アカウントの role でなければ plan が落ちる（[organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) 決定11） |
+| `ec2_report_manage_role_arn` | `string`（IAM の role の ARN。null を受けない） | EC2 の account status report の Bucket・鍵・role を作る管理アカウントの CI の role（`deployment-identity` の `ec2_report_manage_role_arn`）。Bucket・鍵・role の作成を、この値が決まった後（その role に作成の権限を付けた後）に行う。report の鍵の Key Policy が、この role（鍵の削除を除く）と break-glass の role に鍵の管理を許す（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定5） |
+| `ec2_report_plan_role_arn` | `string`（IAM の role の ARN。null を受けない） | 管理アカウントの CI の plan の role（`deployment-identity` の `plan_role_arn`）。report の鍵の Key Policy が、この role に鍵の読み取りだけを許す。アカウントへの委任が無いので、IAM の読み取りは鍵に届かない（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3） |
+| `bootstrap_executor_user_name` | `string`（path を持たない IAM user の名前、既定 `null`） | 新しいアカウントの bootstrap で段4 の apply を実行する IAM user。値が在れば、report の鍵の Key Policy がこの user に鍵の管理（21 Action）を許す。段4 の apply が Key Policy を置くので、lockout の安全検査が呼び手の名指しを求めるためである。`state-backend` の同じ名前の入力と同じ値（管理アカウントの identity root の1つの local）を渡し、段5 の最初の変更で `null` に戻す（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3、[`docs/setup/bootstrap.md`](../../docs/setup/bootstrap.md)） |
 | `state_bucket_arn`・`plan_output_bucket_arn`・`apply_output_bucket_arn` | `string`（S3 Bucket の ARN。Bucket 名は63文字以内） | 管理アカウントの state・plan の出力・apply の出力の Bucket（`state-backend` の出力）。`organization_admin` の permission set に、これらと object の書き込みを拒ませる |
 | `state_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの state の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
+| `output_key_arn` | `string`（KMS の鍵の ARN。alias を受けない） | 管理アカウントの plan と apply の出力の鍵（`state-backend` の出力）。`organization_admin` の permission set に、この鍵の変更と暗号操作を拒ませる |
 
 | 出力 | 使う側 |
 | --- | --- |
@@ -35,6 +39,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 | `member_break_glass_role` | メンバーへ配る break-glass の role の名前と path（`object({ name, path })`）。管理アカウントの identity root が、立ち上げの中のメンバーの `deployment-identity` に渡す break-glass の ARN を組む |
 | `break_glass_role_arn` | 管理アカウントの break-glass の role の ARN。名前から組むので plan の時点で決まり、それを名指す policy は role の作成を待つ。管理アカウントの identity root が `state-backend` の `break_glass_role_arn` に渡す。v1.0.0 まで、所有者が管理アカウントの2つの root を手元から apply するための一時の output で、v1.0.0 で消す <!-- v1.0.0 で削除: #141 --> |
 | `identity_center_instance_arn` | IAM Identity Center のインスタンスの ARN（`string`。`identity_center` が null なら null）。`deployment-identity` が Identity Center の権限の Resource を組む。permission set の ARN・identity store の ID・主体の ID は出さない |
+| `ec2_report` | EC2 の account status report の出力の Bucket の名前と ARN、report を始める role の ARN、鍵の alias の名前（`object({ bucket_name, bucket_arn, role_arn, key_alias_name })`）。名前から組むので plan で決まる。管理アカウントの identity root が `deployment-identity` へ渡し、apply-identity の権限と apply の role の Deny にさせる。人が report の profile の `role_arn` に写す |
 
 - メンバーアカウントのメールは入力に取らない。管理アカウントの SSM の String の parameter `/<project>/organization-baseline/member-account-emails`（JSON の object。env からメールへ）を読む。人が置く（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md)）。key の集合が対応表と一致しないか、値がメールの形でなければ plan が落ちる
 - Identity Center の割当の主体の ID は入力に取らない。`identity_center` が null でないとき、管理アカウントの SSM の String の parameter `/<project>/organization-baseline/identity-center-principals`（JSON の object。`users` と `groups` のそれぞれに label から Identity Store の ID へ）を読む。人が置く（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.3）。key が `users` と `groups` だけでないか、label か ID の形が `users`・`groups` のそれぞれで違うか、同じ label が両方に在るか、割当が名指す label が無ければ plan が落ちる。provider のリージョンに Identity Center のインスタンスがちょうど1つ無くても plan が落ちる
@@ -57,6 +62,8 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 - メンバーアカウントの立ち上げの読み取りの role（`<project>-bootstrap-read`、path `/bootstrap/`）を配る StackSet と stack instance（同じ形。[organization-baseline/ADR-0203](docs/adr/0203-member-bootstrap-read-role.md)）
 - `identity_center` が null でないとき、IAM Identity Center の permission set 5つ（閉じた一覧）、その AWS managed policy の排他の付与、`organization_admin` の Deny だけの inline policy（`sts:AssumeRoot` と、管理アカウントの CI の role と policy・OIDC provider・3つの Bucket・state の鍵の書き込みを拒む）、管理アカウントへの USER の割当、メンバーアカウントへの GROUP の割当（[organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md)）。インスタンスは人が有効にし、data source で読む
 
+- EC2 の account status report の出力の Bucket（`<project>-ec2-report-<account>-<region>-an`。版管理、30日で失効、SSE-KMS、Deny だけの Bucket Policy）と専用の鍵（`alias/<project>-ec2-report`。Key Policy はアカウントへ管理を委任せず、管理を apply-identity の role（鍵の削除を除く）と break-glass の role に、読み取りを plan の role に、暗号操作を report の role に名指す）と、report を始める role（`<project>-ec2-report`、path `/ec2-report/`。管理アカウントの `organization_admin` の permission set の role だけが引き受ける）。`identity_center` の有無によらず作る（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md)）
+
 組織、OU、メンバーアカウント、break-glass の IAM user と role、StackSet と stack instance、permission set に `prevent_destroy` を付ける。組織、OU、メンバーアカウント、IAM user、StackSet と stack instance、permission set は `conftest/plan/decl.json` の `stateful_protection.protected_types` に載り、CI の plan と apply が削除・置換・管理からの除外を落とす（[ADR-0604](../../docs/adr/0604-state-split-by-apply-role.md) 決定11）。
 
 ## supported / unsupported
@@ -73,7 +80,8 @@ unsupported:
 - IAM Identity Center を provider のリージョン（`ap-northeast-1`）のほかで有効にした組織
 - Identity Center の管理、root の資格情報の中央管理の委任（[organization-baseline/ADR-0001](docs/adr/0001-governance-in-management-identity-root.md)）
 - 利用者が SCP・RCP・declarative policy の中身や付け先を入力で変えること
-- 信頼アクセスの一覧を Terraform で持つこと。各サービスの側で有効化する。CloudTrail・Config・Access Analyzer の信頼アクセスは、委任管理者の指定より前に人が有効にする（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.9）
+- account status report の保持の日数を入力で変えること。Identity Center を有効にする前（bootstrap の段1-5）に report を作ること。その間は report の role を引き受けられる主体が無い（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md)）
+- 信頼アクセスの一覧を Terraform で持つこと。各サービスの側で有効化する。CloudTrail・Config・Access Analyzer の信頼アクセスは委任管理者の指定より前に、EC2 の信頼アクセスは EC2 の declarative policy の account status report の前に、人が有効にする（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.9）
 - `aws` のほかの partition。委任管理者を置くリージョンの集合（repository-wide/ADR-0209）を持たないので、plan を止める
 - ユーザーとグループと membership を Terraform で持つこと。IdP か Identity Center の directory が持つ
 - Identity Center の構成（identity source・MFA・セッションの既定）を Terraform で持つこと。人の手順が持つ（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) の 3.3）
@@ -95,14 +103,15 @@ unsupported:
 
 - `deployment-identity`: 管理アカウントの apply-identity の role に、この usecase の resource を変える権限と、apply の role にそれを拒ませる Deny が要る。初回は bootstrap の段4 が、権限とこの usecase の resource を同じ apply で作る（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定1）。以後、この usecase の resource を足す変更は、その権限の変更と同じ昇格でよい（deployment-identity/ADR-0201 の影響）
 - `deployment-identity`（Identity Center）: 管理アカウントの apply-identity の role に permission set・付与・割当の書き込みと、管理アカウントへの割当で Identity Center が呼び手の資格情報で作る IAM role への書き込みが、plan の role にその読み取りが要る。`identity_center_instance_arn` がその Resource を組む。plan の role には、主体の parameter の読み取りも要る（`identity_center_instance_arn` によらず置かれる）
+- `deployment-identity`（account status report）: 管理アカウントの apply-identity の role に report の Bucket・鍵・role の作成と設定が、plan の role にその読み取り（鍵は Key Policy の名指し）が、apply の role にその変更を拒む Deny が要る。`ec2_report` がその Resource を組み、`ec2_report_manage_role_arn` が作成を付与の後に置く（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定3-5・7）
 - 判断 Issue: #21（7つのアカウント、OU、break-glass、Identity Center、データ境界の決定）、#99、#142、#156、#128
 
 ## 検証方法
 
 区分は「破棄すると認証や組織の構造を失う」（[scope.md 第11.1節](../../docs/v1.0-plan/scope.md)、[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定14）。sandbox での apply と destroy、残存検出を行わない。代わりに次を行う。
 
-- Unit Test（`terraform test` + `mock_provider`）: `internal/organization` が OU の木、policy の文書と付け先、文書の大きさ、メンバーアカウントの名前・メール・置く OU と立ち上げの SCP の付け先を、`internal/break-glass` が user・group・role・password policy と、メンバーの role を配る StackSet を、`internal/bootstrap-access` が立ち上げの読み取りの role を配る StackSet を、`internal/account-ids` がアカウントの ID の一覧の parameter と共有を、`internal/access` が permission set・排他の付与・inline policy の文と長さ・割当と、インスタンスと主体の parameter の検査を固定する。`tests/` が入力の検査と出力の配線を固定する
-- Policy Test: `plan.organization_baseline_scp`（`PLAN-ORG-*`）と `plan.organization_baseline_break_glass`（`PLAN-BG-*`）と `plan.organization_baseline_bootstrap_read`（`PLAN-BR-*`）と `plan.organization_baseline_access`（`PLAN-IDC-*`）と `plan.iam_role_attachment_pairing`（`PLAN-ATTACH-*`）が、reference の mock の plan で見る。実 plan には掛けない。共有が組織の外の principal を許さないことは `plan.ram_resource_share`（`PLAN-RAM-01`）が見る
+- Unit Test（`terraform test` + `mock_provider`）: `internal/organization` が OU の木、policy の文書と付け先、文書の大きさ、メンバーアカウントの名前・メール・置く OU と立ち上げの SCP の付け先を、`internal/break-glass` が user・group・role・password policy と、メンバーの role を配る StackSet を、`internal/bootstrap-access` が立ち上げの読み取りの role を配る StackSet を、`internal/account-ids` がアカウントの ID の一覧の parameter と共有を、`internal/access` が permission set・排他の付与・inline policy の文と長さ・割当と、インスタンスと主体の parameter の検査を、`internal/ec2-report` が account status report の Bucket・Bucket Policy・鍵の Key Policy・role の信頼と inline policy を固定する。`tests/` が入力の検査と出力の配線を固定する
+- Policy Test: `plan.organization_baseline_scp`（`PLAN-ORG-*`）と `plan.organization_baseline_break_glass`（`PLAN-BG-*`）と `plan.organization_baseline_bootstrap_read`（`PLAN-BR-*`）と `plan.organization_baseline_access`（`PLAN-IDC-*`）と `plan.organization_baseline_ec2_report`（`PLAN-EC2R-*`）と `plan.iam_role_attachment_pairing`（`PLAN-ATTACH-*`）が、reference の mock の plan で見る。実 plan には掛けない。共有が組織の外の principal を許さないことは `plan.ram_resource_share`（`PLAN-RAM-01`）が見る
 - HCL の検査: `conftest/hcl/resource_order/decl.json` が、割当が inline policy と排他の付与の後に作られること（`depends_on`）を見る
 - 拒まれるべき操作が拒まれることを人が確かめる（下の手順）。結果を Pull Request に記録し、行わなかったものは行わなかったと書く
 - drift が0であること: 昇格の後の次の plan が変更を示さないこと
@@ -121,6 +130,7 @@ unsupported:
 | 実 API が読み戻した policy の文書が宣言と違う | plan が毎回差分を出す | 昇格の後の plan |
 | RCP が想定しない AWS のサービスの経路を止める | 配送や連携が止まる | 付けた直後の読み取りの確認（RCP は PolicyStaging では本番の文を試せない。organization-baseline/ADR-0101 決定4） |
 | declarative policy が既存の EC2 の設定と衝突する | 起動や API が拒まれる | 付ける前の account status report |
+| account status report の書き込みが Bucket Policy か Key Policy に拒まれる | `make setup-organization-baseline-ec2-report-check` が report の object を見つけない | 初回の実行。組織の trail は S3 の data event を記録しないので、拒否は記録に残らない（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) の失敗時の扱い） |
 | 管理アカウントへの割当で、Identity Center が呼び手の資格情報で行う IAM の操作が、CI の role に与えた権限の外になる | 初回の apply が `AccessDenied` で落ち、permission set は在るのに割当が無い | 昇格の後の CloudTrail（拒否の Action と Resource）。再実行で割当が作られる |
 | 割当の provision が失敗し、割当が tainted で残る | 次の plan が割当の作り直しを示す | 割当は保護の型でないので、次の apply が作り直す |
 | permission set の作成の直後の読み戻しが拒まれ、tainted で残る | `prevent_destroy` が次の plan を止める | 作ったばかりで割当も付与も無いので、permission set を消せる人の資格情報で AWS の側から消し、失敗した job を走らせ直す。refresh が state から外し、apply が作り直す。`organization_admin` が在るときは、その資格情報で tainted を外してもよい（[`docs/setup/organization-baseline.md`](../../docs/setup/organization-baseline.md) 3.3） |
@@ -131,9 +141,10 @@ unsupported:
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
-参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27）
+参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06）
 
-- AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた
+- AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた。account status report は Registry の検索（`declarative policies`・`declarative policy`・`account status report`）で該当が無かった
+- account status report の一次資料: EC2 API Reference（`StartDeclarativePoliciesReport`・`GetDeclarativePoliciesReportSummary`・`DeclarativePoliciesReport`・`AttributeSummary`・`RegionalSummary`）、AWS Organizations User Guide「Generating the account status report for EC2 policies」、Service Authorization Reference（EC2・Organizations）
 - 参照した一次資料: AWS Provider v6.70.0 の文書と source（`organizations_organization`・`organizations_aws_service_access`・`iam_organizations_features`・`organizations_policy`）、AWS Provider v6.73.0 の `aws_iam_role`・`aws_iam_role_policy_attachment`・`aws_iam_role_policy_attachments_exclusive` の文書と `internal/service/iam/role.go`、AWS Organizations User Guide（管理アカウントのベストプラクティス、SCP、RCP、declarative policy、既定の統制、信頼アクセス、クォータ）、IAM User Guide（root の中央管理、`aws:AssumedRoot`）、whitepaper「Organizing Your AWS Environment Using Multiple Accounts」、AWS Security Reference Architecture、Well-Architected Framework（2026-11-16 の版。FND01・FND02・FND05）、Security Hub の標準（FSBP、CIS AWS Foundations Benchmark v3.0.0・v5.0.0）、AWS Provider v6.73.0 の `ssoadmin_permission_set`・`ssoadmin_managed_policy_attachments_exclusive`・`ssoadmin_permission_set_inline_policy`・`ssoadmin_account_assignment`・`data.ssoadmin_instances` の schema と source、IAM Identity Center User Guide（Delegated administration の Best practices、Referencing permission sets、Identity-based policy examples、Quotas）、`aws-ia/iam-identity-center` v1.0.4 の `main.tf`・`data.tf`
 
 採用した知見:
@@ -154,8 +165,13 @@ unsupported:
 - permission set の inline policy は空白を除いて 10,240 文字まで（IAM Identity Center User Guide の Quotas）
 - `principal_id` の形（AWS Provider v6.73.0 の `account_assignment.go`）を、主体の parameter の検査に使う
 
+- account status report の出力を、呼び手と同じアカウントの Bucket に identity policy だけで書く形と、書き込みに `s3:PutObject` と鍵の生成が要ること（AWS Organizations User Guide。鍵は Key Policy が名指す。[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定1・3）
+- `ec2:StartDeclarativePoliciesReport`・`ec2:DescribeDeclarativePoliciesReports` を Resource `"*"` で、要約の読み取りと取り消しを `declarative-policies-report` の resource で与える（Service Authorization Reference）
+
 採用しなかった知見と理由:
 
+- EC2 API Reference の Bucket Policy の例の `aws:CalledViaLast` の Allow: 値が AWS Organizations User Guide の例と食い違い、同じアカウントの Bucket では Bucket Policy が要らない（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 案D）
+- report を Bucket に無期限に残す既定: 30日で失効させる（同 決定2）
 - `aws_service_access_principals` の一覧: 併用で互いに上書きする
 - `PutResourcePolicy` による parameter の共有: 標準の共有への昇格の手順が別に要り、AWS も RAM を勧める（Systems Manager User Guide「Working with shared parameters」）
 - 共有の permission の明示（`permission_arns`）: 既定の permission が読み取りだけで、名前の ARN を文書で確かめられなかった
@@ -184,6 +200,8 @@ unsupported:
 | Well-Architected FND05-BP02: 専用の非常用アカウント。SRA: IAM user を使わない | [organization-baseline/ADR-0201](docs/adr/0201-break-glass.md) |
 | FSBP CloudFormation.4: 立ち上げの読み取りの role の StackSet の stack が service role を持たない | [organization-baseline/ADR-0203](docs/adr/0203-member-bootstrap-read-role.md) 決定7 |
 | IAM Identity Center User Guide: 管理アカウント専用の permission set | [organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) 決定10 |
+| Security Hub S3.9・S3.11・S3.7・S3.15・S3.20: account status report の Bucket のサーバーアクセスログ・イベント通知・リージョン間の複製・Object Lock・MFA delete | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定6 |
+| AWS KMS Developer Guide「Default key policy」: account status report の鍵の Key Policy のアカウントへの委任 | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3・6 |
 
 ## 版
 

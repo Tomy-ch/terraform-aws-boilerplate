@@ -91,7 +91,8 @@ var files = Tree{
   { "name": "sandbox-apply", "deploy_from": "pull-requests", "can_admins_bypass": false },
   { "name": "sandbox-apply-identity", "deploy_from": "pull-requests", "can_admins_bypass": false },
   { "name": "sandbox-unlock-identity", "deploy_from": "deploy-env-branches", "can_admins_bypass": false },
-  { "name": "sandbox-unlock", "deploy_from": "deploy-env-branches", "can_admins_bypass": false }
+  { "name": "sandbox-unlock", "deploy_from": "deploy-env-branches", "can_admins_bypass": false },
+  { "name": "sandbox-integration", "deploy_from": "protected", "can_admins_bypass": false }
 ]
 `,
 	GoModulesAction: `name: Go modules

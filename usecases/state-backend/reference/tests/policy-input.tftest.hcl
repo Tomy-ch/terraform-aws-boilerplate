@@ -43,6 +43,21 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias           = "sandbox"
+  override_during = plan
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "333333333333" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 override_resource {
   target          = module.state_backend.module.s3.aws_s3_bucket.this
   override_during = plan
@@ -85,6 +100,15 @@ override_resource {
   override_during = plan
   values = {
     arn    = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    policy = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend.module.output_kms.aws_kms_key.this
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     policy = null
   }
 }
@@ -135,6 +159,15 @@ override_resource {
 }
 
 override_resource {
+  target          = module.state_backend_security.module.output_kms.aws_kms_key.this
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    policy = null
+  }
+}
+
+override_resource {
   target          = module.state_backend_log_archive.module.s3.aws_s3_bucket.this
   override_during = plan
   values = {
@@ -175,6 +208,69 @@ override_resource {
   override_during = plan
   values = {
     arn    = "arn:aws:kms:ap-northeast-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    policy = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend_log_archive.module.output_kms.aws_kms_key.this
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:222222222222:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    policy = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend_sandbox.module.s3.aws_s3_bucket.this
+  override_during = plan
+  values = {
+    arn                 = "arn:aws:s3:::tabp-sandbox-tfstate-333333333333-ap-northeast-1-an"
+    acceleration_status = null
+    acl                 = null
+    policy              = null
+    request_payer       = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend_sandbox.module.plan_output.aws_s3_bucket.this
+  override_during = plan
+  values = {
+    arn                 = "arn:aws:s3:::tabp-sandbox-tfplan-333333333333-ap-northeast-1-an"
+    acceleration_status = null
+    acl                 = null
+    policy              = null
+    request_payer       = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend_sandbox.module.apply_output.aws_s3_bucket.this
+  override_during = plan
+  values = {
+    arn                 = "arn:aws:s3:::tabp-sandbox-tfapply-333333333333-ap-northeast-1-an"
+    acceleration_status = null
+    acl                 = null
+    policy              = null
+    request_payer       = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend_sandbox.module.kms.aws_kms_key.this
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:333333333333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    policy = null
+  }
+}
+
+override_resource {
+  target          = module.state_backend_sandbox.module.output_kms.aws_kms_key.this
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:333333333333:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     policy = null
   }
 }

@@ -31,10 +31,17 @@ func isPullRequestSuffix(suffix string) bool {
 	return roleSuffixOf(suffix, cientry.EventPullRequest)
 }
 
-// roleSuffixOf は、suffix が、起動として event を許す種別のどれかの role の接尾辞 `-<role>` かを返します。
+// isUsecaseSuffix は、root ではなく use case を対象とする種別（検証の入口）の role の environment の接尾辞かを返します。
+func isUsecaseSuffix(suffix string) bool {
+	return slices.ContainsFunc(cientry.Kinds(), func(k cientry.Kind) bool {
+		return k.Usecase() && suffix == "-"+k.UsecaseRole
+	})
+}
+
+// roleSuffixOf は、suffix が、起動として event を許す種別のどれかの root の種類の role の接尾辞 `-<role>` かを返します。
 func roleSuffixOf(suffix, event string) bool {
 	return slices.ContainsFunc(cientry.Kinds(), func(k cientry.Kind) bool {
-		return slices.Contains(k.Events, event) &&
+		return !k.Usecase() && slices.Contains(k.Events, event) &&
 			(suffix == "-"+k.Role(cientry.RootIdentity) || suffix == "-"+k.Role(cientry.RootWorkload))
 	})
 }

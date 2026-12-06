@@ -542,7 +542,7 @@ func Test_execute(t *testing.T) {
 		assert.Equal(t, 2, execute(verifyArgs, errWriter{}, verifyDeps(f, nil)))
 	})
 
-	planPermArgs := []string{"plan-permissions", "-plan", "tmp/123456789012/plan.json", "-project", testProject, "-region", testRegion}
+	planPermArgs := []string{"plan-permissions", "-plan", "tmp/123456789012/plan.json", "-decl", "decl.json", "-project", testProject, "-region", testRegion}
 
 	t.Run("plan-permissions で plan を読めなければ理由を出して 2 を返し、12桁の数字は伏せる", func(t *testing.T) {
 		t.Parallel()

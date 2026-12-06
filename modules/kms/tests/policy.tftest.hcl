@@ -124,6 +124,29 @@ run "single_role" {
   }
 }
 
+# organization-baseline の report の鍵は、この module を使わずに同じ管理の Action を名指す（organization-baseline/ADR-0102 決定3）。
+# その集合の宣言（conftest/plan/decl.json）が、この module の集合と同じであることを見る。
+run "administration_actions_match_ec2_report_declaration" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  assert {
+    condition     = toset(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == toset(jsondecode(file("../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    error_message = "modules/kms の管理の Action が、conftest/plan/decl.json の organization_baseline.ec2_report.key_administration_actions と一致しません。"
+  }
+
+  # 集合の比較は重複を潰すので、件数も揃える。
+  assert {
+    condition     = length(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == length(jsondecode(file("../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    error_message = "modules/kms の管理の Action の件数が、conftest/plan/decl.json の key_administration_actions の件数と違います。"
+  }
+}
+
 # 入力の並べ替えで文書が変わると、差分が出続ける。
 run "roles_order_does_not_matter" {
   command = plan
@@ -837,5 +860,173 @@ run "replication_role" {
       },
     ]
     error_message = "via が s3-replication の role の文が、複製元の接頭辞の復号と、複製先の接頭辞の暗号化と鍵の生成に分かれていません。"
+  }
+}
+
+run "permission_set_reader" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+      permission_sets = [{
+        name                   = "tabp-terraform-plan"
+        identity_center_region = "ap-northeast-1"
+        object_prefixes = [
+          "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/",
+          "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/",
+        ]
+      }]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "RolesViaS3ReadWrite0"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = {
+          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
+          StringLike   = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*"] }
+        }
+      },
+      {
+        Sid       = "PermissionSetsViaS3Read0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "s3.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
+            "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*",
+            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*",
+          ] }
+        }
+      },
+    ]
+    error_message = "permission set の読み手の文が、Principal * をアカウントと S3 経由と permission set の role の名前の pattern と object で限った復号だけになっていません。"
+  }
+}
+
+# IAM Identity Center の region が us-east-1 のとき、permission set の role の path に region の段は無い（IAM Identity Center User Guide）。
+run "permission_set_reader_us_east_1" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{
+        name                   = "tabp-terraform-plan"
+        identity_center_region = "us-east-1"
+        object_prefixes        = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"]
+      }]
+    }
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key_policy.this.policy).Statement[1].Condition.ArnLike == { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*" }
+    error_message = "IAM Identity Center の region が us-east-1 のとき、role の path から region の段を落としていません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Sid] == ["AccountKeyAdministration", "PermissionSetsViaS3Read0"]
+    error_message = "permission set だけを渡したときの Key Policy が、管理の委任と読み手の1文になっていません。"
+  }
+}
+
+run "permission_set_reader_follows_partition" {
+  command = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-us-gov" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-gov-west-1" }
+  }
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "210987654321" }
+  }
+
+  variables {
+    users = {
+      permission_sets = [{
+        name                   = "tabp-terraform-plan"
+        identity_center_region = "us-gov-west-1"
+        object_prefixes        = ["arn:aws-us-gov:s3:::tabp-admin-tfplan-210987654321-us-gov-west-1-an/"]
+      }]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement[1].Condition == {
+      StringEquals = {
+        "kms:CallerAccount" = "210987654321"
+        "kms:ViaService"    = "s3.us-gov-west-1.amazonaws.com"
+      }
+      ArnLike    = { "aws:PrincipalArn" = "arn:aws-us-gov:iam::210987654321:role/aws-reserved/sso.amazonaws.com/us-gov-west-1/AWSReservedSSO_tabp-terraform-plan_*" }
+      StringLike = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws-us-gov:s3:::tabp-admin-tfplan-210987654321-us-gov-west-1-an/*"] }
+    }
+    error_message = "permission set の読み手の文の partition・アカウント・region が、鍵のものに従っていません。"
+  }
+}
+
+run "permission_sets_one_statement_each" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [
+        { name = "b-reader", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] },
+        { name = "a-reader", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : try(s.Condition.ArnLike["aws:PrincipalArn"], s.Sid)] == [
+      "AccountKeyAdministration",
+      "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_a-reader_*",
+      "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_b-reader_*",
+    ]
+    error_message = "permission set ごとに1文を、名前の順に並べていません。"
+  }
+
+  assert {
+    condition = {
+      for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition.ArnLike["aws:PrincipalArn"] => s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if s.Sid != "AccountKeyAdministration"
+      } == {
+      "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_a-reader_*" = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*"]
+      "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_b-reader_*" = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*"]
+    }
+    error_message = "permission set ごとの文が、その permission set の object_prefixes でない Bucket を許しています。"
+  }
+}
+
+# Bucket の中の接頭辞は、Bucket 全体に広げずにその接頭辞の下だけを許す。
+run "permission_set_reader_sub_prefix" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [
+        { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition.StringLike["kms:EncryptionContext:aws:s3:arn"] if s.Sid != "AccountKeyAdministration"]) == ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/*", "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*"]
+    error_message = "permission set の読み手の文の object が、object_prefixes の接頭辞の下だけになっていません。"
   }
 }

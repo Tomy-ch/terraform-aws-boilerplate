@@ -7,6 +7,8 @@ SETUP_USECASE = usecases/organization-baseline
 # 外した資格情報の変数を足し直す引数や別のコマンドとして読まれる。
 setup-organization-baseline-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
 setup-organization-baseline-%: export SETUP_MEMBER_ENV = $(call literal_value,MEMBER_ENV)
+setup-organization-baseline-%: export SETUP_OU = $(call literal_value,OU)
+setup-organization-baseline-%: export SETUP_REPORT_ID = $(call literal_value,REPORT_ID)
 setup-organization-baseline-%: export SETUP_IDC_USER = $(call literal_value,IDC_USER)
 setup-organization-baseline-%: export SETUP_IDC_USERS = $(call literal_value,IDC_USERS)
 setup-organization-baseline-%: export SETUP_IDC_GROUPS = $(call literal_value,IDC_GROUPS)
@@ -50,11 +52,11 @@ setup-organization-baseline-stacksets-access-check:
 setup-organization-baseline-stack-instances-check:
 	$(call SETUP_RUN,stack-instances-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-service-access ## 3.9: セキュリティのサービスの信頼アクセスを有効にする（PROFILE=<profile>）
+.PHONY: setup-organization-baseline-service-access ## 3.9: サービスの信頼アクセス（CloudTrail・Config・Access Analyzer・EC2）を有効にする（PROFILE=<profile>）
 setup-organization-baseline-service-access:
 	$(call SETUP_RUN,service-access,)
 
-.PHONY: setup-organization-baseline-service-access-check ## 3.9 の確認: セキュリティのサービスの信頼アクセスがすべて有効である（PROFILE=<profile>）
+.PHONY: setup-organization-baseline-service-access-check ## 3.9 の確認: サービスの信頼アクセス（CloudTrail・Config・Access Analyzer・EC2）がすべて有効である（PROFILE=<profile>）
 setup-organization-baseline-service-access-check:
 	$(call SETUP_RUN,service-access-check,)
 
@@ -109,3 +111,15 @@ setup-organization-baseline-staging-placement-check:
 .PHONY: setup-organization-baseline-staging-probe ## 3.7 手順2: PolicyStaging の SCP の文が拒むべき要求を1つずつ打ち、拒まれたかを出す（PROFILE=<sandbox の break-glass の role の profile>）
 setup-organization-baseline-staging-probe:
 	$(call SETUP_RUN,staging-probe,-usecase "$(SETUP_USECASE)")
+
+.PHONY: setup-organization-baseline-ec2-report ## 3.15 手順1: EC2 の account status report を始め、ReportId を出す（PROFILE=<report の role の profile>、MEMBER_ENV=<env> か OU=<Root の直下の OU 名> のちょうど1つ、ReportId を伏せずに出すなら IDS=1）
+setup-organization-baseline-ec2-report:
+	$(call SETUP_RUN,ec2-report,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -ou "$$SETUP_OU"$(if $(filter 1,$(IDS)), -ids))
+
+.PHONY: setup-organization-baseline-ec2-report-check ## 3.15 手順2: report の終わりを待ち、要約を ec2-defaults と突き合わせる（PROFILE=<report の role の profile>、ec2-report と同じ MEMBER_ENV か OU、REPORT_ID=<ec2-report が出した ReportId>）
+setup-organization-baseline-ec2-report-check:
+	$(call SETUP_RUN,ec2-report-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -ou "$$SETUP_OU" -report-id "$$SETUP_REPORT_ID"$(if $(filter 1,$(IDS)), -ids))
+
+.PHONY: setup-organization-baseline-ec2-report-cancel ## 3.15: 走っている account status report を止める（PROFILE=<report の role の profile>、ReportId を伏せずに出すなら IDS=1）
+setup-organization-baseline-ec2-report-cancel:
+	$(call SETUP_RUN,ec2-report-cancel,$(if $(filter 1,$(IDS)),-ids))

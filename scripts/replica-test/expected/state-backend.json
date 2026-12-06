@@ -5,8 +5,9 @@
   "usecase_tag": "tabp:usecase",
   "present": {
     "s3-bucket": 3,
-    "kms-key": 1,
-    "kms-alias": 1
+    "kms-key": 2,
+    "kms-alias": 2,
+    "iam-role": 4
   },
   "residue_key": {
     "state": "PendingDeletion",

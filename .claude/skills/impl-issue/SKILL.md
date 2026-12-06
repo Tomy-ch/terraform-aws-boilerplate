@@ -1,7 +1,7 @@
 ---
 name: impl-issue
 description: >-
-  Drive a GitHub issue from environment setup to a merged PR as a semi-automatic pipeline whose stopping points are enumerated rather than judged. Use whenever the user hands over an issue URL or number to be worked end-to-end (「この issue やって」「着手して PR まで」), or asks to resume such a run. It cuts a working branch from the live release line, builds a written plan and holds it for the user's approval before coding, then runs to a merged PR, stopping only where its closed list says and recording every other call for the PR. It owns orchestration and no implementation judgment: the work is delegated to `commit` / `submit-pr`, to the unconditional `settle-comments` pass that ends implementation, and to the peer review skills `impl-review` / `test-review`, and design decisions are surfaced, never taken. Do NOT use it for a change with no issue behind it (`commit` + `submit-pr`), for reviewing an existing diff (`impl-review` / `test-review` / `settle-comments`), or for authoring the skills themselves.
+  Drive a GitHub issue from environment setup to a merged PR as a semi-automatic pipeline whose stopping points are enumerated rather than judged. Use whenever the user hands over an issue URL or number to be worked end-to-end (「この issue やって」「着手して PR まで」), or asks to resume such a run. It cuts a working branch from the live release line, builds a written plan and holds it for the user's approval before coding (a Codex CLI model picked at the start drafts the plan and joins the reviews), then runs to a merged PR, stopping only where its closed list says and recording every other call for the PR. It owns orchestration and no implementation judgment: the work is delegated to `commit` / `submit-pr`, to the unconditional `settle-comments` pass that ends implementation, and to the peer review skills `impl-review` / `test-review`, and design decisions are surfaced, never taken. Do NOT use it for a change with no issue behind it (`commit` + `submit-pr`), for reviewing an existing diff (`impl-review` / `test-review` / `settle-comments`), or for authoring the skills themselves.
 argument-hint: '<issue-url-or-number> [--review-mode=all|harmful|issues] [--issue-mode=search|file] [--flow=record-on-tripwire|halt-on-tripwire] [--plan=full|draft-review|single]'
 ---
 
@@ -39,7 +39,7 @@ Where this pipeline stops is a specification, not a judgment. It stops here and 
 
 | # | Where | What is decided |
 | --- | --- | --- |
-| 1 | Step 0 | The four modes, in two back-to-back calls, before anything else |
+| 1 | Step 0 | The four modes and the Codex model, in two back-to-back calls, before anything else |
 | 2 | Step 3 | Approval of the written plan |
 | 3 | Step 4 | A trip-wire whose row says halt |
 | 4 | Step 7 | Which of the two peer review skills to run, each with its estimated return |
@@ -122,9 +122,10 @@ The relaxation is bounded, and the bound is the plan:
   `make egress-apply` / `pin-actions-apply` / `pin-images-apply` / `versions-apply` が書く区間。
   **make ターゲット経由の再生成はよい。手で編集するのが違反である**（*トリップワイヤ* 4）
 
-## Step 0 — Confirm the four modes (two consecutive `AskUserQuestion` calls)
+## Step 0 — Confirm the four modes and the Codex model (two consecutive `AskUserQuestion` calls)
 
-Ask before anything else, in two back-to-back calls: the three run-policy modes, then the plan mode.
+Ask before anything else, in two back-to-back calls: the three run-policy modes, then the plan mode
+and the Codex model.
 Two calls rather than one because they answer different questions — how the run behaves, and what the
 planning phase costs — and because a single call caps at four questions, which would leave no room to
 ever add a fifth mode. **This is still one stopping point.** The user answers both without the run
@@ -167,7 +168,9 @@ what happens at the remaining rows: `record-on-tripwire` continues and records t
 `halt-on-tripwire` asks about them too — worth picking when the user is present and wants scope
 growth surfaced as it happens rather than at the end.
 
-### Second call — plan mode
+### Second call — plan mode and Codex model
+
+Two questions: plan mode, then the Codex model.
 
 **Plan mode** — how much the planning phase spends. Step 3 has three stages; this decides which of
 them run. **Every mode satisfies Step 3's invariant** (the plan is seen by a model that is not the
@@ -180,6 +183,9 @@ gets, and how many of those land on a frontier tier.
 | `draft-review` | 3b + 3c | Two passes; the framing stage is skipped |
 | `single` | 3b only, drafted by a model that is not the implementer's | One pass |
 
+Codex のモデルも選ぶ回は、起草を Codex が担い、3a・3c は既定で実装者と同じモデルで走る（Step 3）。
+`full` の費用は Codex の1回と、実装者と同じモデルの2回であり、上位の tier の2回ではない。
+
 **Say what the mode costs when you ask, not just what it does.** This is the one mode whose price is
 paid every run regardless of the issue's size, so a default that is never priced is a default that
 gets paid by accident. A one-line documentation fix and a cross-layer feature do not deserve the same
@@ -189,6 +195,25 @@ Recommend `full` when the issue spans layers, changes a contract, or names a des
 `draft-review` when the shape is already settled and only the details need working out; `single` when
 the change is small enough that the plan is a formality — and say which one you are recommending and
 why, rather than presenting three unpriced options.
+
+**Codex model** — whether Codex CLI（別の会社のモデル）が、Step 3 の計画の起草（3b）と、Step 7 の
+レビューの Codex の段を担うか。
+
+先に `command -v codex` で在るかを確かめる。**無ければこの質問を出さず**、run record に「Codex: 未使用
+（codex が PATH に無い）」と書く。自分で install しない（`AGENTS.md` *道具の導入*）。
+
+```text
+質問: Codex（別の会社のモデル）を計画とレビューに使いますか？
+選択肢:
+  - <推奨のモデル>（推奨: <目安のどれに当たったかを1文で>）
+  - <もう一方のモデル>
+  - 使わない（Claude だけ）
+```
+
+モデルの名前、推奨の選び方（難易度の目安と「迷ったら高い側」）は
+`.claude/skills/impl-review/references/codex-run.md` §2 が持つ。ここではまだ差分が無いので、目安を
+issue が求める変更に当てる —— plan mode の推奨と同じ読みである。選んだモデルの使い道は Step 3 の
+*Codex で走らせる段* と Step 7 が持つ。
 
 ## The run record — where "record the call" writes to
 
@@ -208,8 +233,8 @@ Append one line per event, each carrying what happened and what was decided:
 
 | Written at | Entry |
 | --- | --- |
-| Step 0 | the four settled modes |
-| Step 3 | the plan file's path, and whether 3a / 3c ran |
+| Step 0 | the four settled modes, and the Codex model — or 使わない, or that `codex` was not on PATH |
+| Step 3 | the plan file's path, and whether 3a / 3c ran; the model each stage ran on, which stages Codex carried, why a Claude stage ran above its default tier, and every Codex failure or timeout with the fallback taken |
 | Step 4 | every trip-wire that fired — its number, what triggered it, and the call taken |
 | Step 6 | every gate that did not run, and why |
 | Step 7 | every finding rejected, or fixed differently than proposed, with the reason |
@@ -266,6 +291,12 @@ go stale. Verify each factual claim against the base you are about to branch fro
 Then post a kickoff comment recording branch name, base commit, isolation method, and — most
 importantly — **every discrepancy found above**. This marks the issue as taken and gets the
 corrections to the user while they are still cheap.
+
+**投稿の前に、コメントの本文のファイルを秘密の走査に掛ける。** 食い違いは木やログから写した値を含みうる。
+issue のコメントは投稿した時点で公開される。`.claude/skills/impl-review/references/codex-run.md` §5 の
+*送る前の走査* のコマンドを、`'<RUN_DIR>/prompt.md'` をこのファイルに置き換え、`<読ませるファイル>` と
+`<差分のファイル>` を書かずに走らせる。検出したら値を伏せて走らせ直し、exit 0 になってから投稿する。
+走査が失敗した（`gitleaks` が無いなど）ときは投稿しない —— 確かめられなかった本文を公開しない。
 
 ```bash
 gh issue comment <n> --body-file <file>
@@ -352,6 +383,19 @@ executes. A name written into a skill is a snapshot of a roster that changes; th
 not. Under `single`, 3b's model must be a family that is not the implementer's, because it is then
 the only pass the plan gets.
 
+Step 0 で Codex のモデルを選んだ回は、**どの plan mode でも 3b の起草を Codex が担い**、残りの段を
+Claude が担う。不変条件は 3b の Codex が満たすので、3a と 3c の Claude は起草者（Codex）と別の family で
+あればよく、実装者と同じ family でよい。Codex を選ばない回は上の表のままである。
+
+| Plan mode | 3a | 3b | 3c |
+| --- | --- | --- | --- |
+| `full` | Claude | Codex | Claude |
+| `draft-review` | — | Codex | Claude |
+| `single` | — | Codex | — |
+
+この回の Claude の段のモデルも実行時に解く。既定は実装者と同じモデルで、それより上の tier は計画が
+難しいときだけ使い、その理由を run record へ書く。3b の走らせ方は下の *Codex で走らせる段* が持つ。
+
 ### 3a — Framing
 
 Hand it the issue body, the Step 1 issue-vs-base discrepancies, and the paths you have already read.
@@ -390,13 +434,73 @@ Whether it is required is derived, never assumed:
 - **3b's model is the implementer's** — the ordinary case, where the strongest tier for drafting is
   also the one running this session. The plan has been seen by no other model yet, so **3c is
   required.**
-- **3b's model already differs from the implementer's** — the session runs on a family that is not
-  the strongest drafter. The invariant is satisfied the moment 3b finishes, and 3c is optional: run
-  it when the change is large enough to be worth a second pass, skip it when it is not.
+- **3b's model already differs from the implementer's, and 3b was not drafted by Codex** — the session
+  runs on a family that is not the strongest drafter. The invariant is satisfied the moment 3b
+  finishes, and 3c is optional: run it when the change is large enough to be worth a second pass,
+  skip it when it is not.
+- **3b を Codex が起草した** —— 不変条件は満たされているが、`full` と `draft-review` では **3c は必須**
+  である（`single` には 3c が無い）。Codex の起草は、計画のファイルへ書き写されるまで誰も検証していない。
+
+3b を Codex が起草した回は、3c の指示に、**起草を検証されていないものとして読む観点**を足す ——
+読んでいない事実の断定（argument 名、`make` の target、ADR と決定の番号、既存のファイルの中身）と、
+path の取り違え（存在しないパス、別のユースケースや worktree のパス）を、作業ブランチの木を開いて
+確かめさせる。Codex の出力は要約も取捨もせずに写すので、その誤りは写した後にここでしか捕まらない。
 
 Append its findings to the plan file as their own section and **present them beside the plan, not
 folded into it** — a reviewer that silently rewrote the plan would hide the disagreement at the moment
 the user is being asked to approve it. The user arbitrates each finding at the approval below.
+
+### Codex で走らせる段
+
+Codex が担うのは 3b の起草だけである。Codex は**読み取り専用**で書き込みの道具を持たないので、計画の
+ファイルの path を決めて書くのは、この段を回している Claude である。`full` では先に 3a の問いを計画の
+ファイルの頭へ問いの節として置き、Codex の出力をその下へ計画の本文として**そのまま**書き写す。書き写す
+ときに要約も取捨もしない。3b の出力であることと、Codex のモデルを本文に添える。
+
+手順は `.claude/skills/impl-review/references/codex-run.md` の §3（木の取り出し）・§5（起動と判定）・§6（片付け）に従う。
+`<name>` は `impl-issue`、`<HEAD_SHA>` は作業ブランチの head、つまり切ったばかりの base である。差分と
+観点の節はレビューの部分であり、ここでは使わない —— まだ変更が無く、役割はこの段の指示が持つ。決める
+のは次だけである。
+
+- **Codex が読むのは、その木と、木の外へ写した次のファイルだけである。** §3 が出力した `<WORK>` の
+  直下へ置く —— `<WORK>/issue.md`（issue の本文。`gh issue view <n> --json body -q .body` の出力を
+  リダイレクトで書き、言い換えない）、`<WORK>/discrepancies.md`（Step 1 の食い違い）、`full` では
+  `<WORK>/questions.md`（3a の問い）。指示と、この3つ（`full` 以外は2つ）を §5 の *送る前の走査* に
+  掛けてから送る（`<読ませるファイル>` にこれらを並べる）。`tmp/` のファイル（run record、他の回の
+  記録、plan の出力やログ）は渡さない —— 伏せていない値が混じりうる。
+- **指示は** `<RUN_DIR>/prompt.md` に Write で書き、§5 のコマンドで走らせる。時間切れの `<秒>` は
+  `1800`（30 分）にする —— 起草はレビューより広く木を読むので、既定の 900 より長く取る。`run_in_background` で
+  起動し、完了の通知を待つ
+  （待つことは停止ではない —— *Stopping — the complete list* の Being blocked is not stopping）。
+
+指示に入れるもの:
+
+- いまの作業ディレクトリが `.git` の無い base の木であること、規約の正本が木の直下の `AGENTS.md` と
+  `docs/adr/README.md` であること。
+- 役割は木の中の `.claude/skills/impl-issue/SKILL.md` の `### 3b — Research and draft` が定めること。
+  ただし、そこが述べる subagent の起動と計画のファイルの書き込みはこの指示が置き換える —— 食い違ったら
+  この指示が勝ち、Codex は起草して本文を返すだけである。上の木の外のファイルの絶対パスと、読んだパス
+  （木の中の相対パス）。食い違いと読んだパスは要約であり、信じずに木で確かめること。
+- `.claude/skills/impl-review/references/codex-run.md` §4 の2項（変更しない・読む範囲）。
+- **出力の形**: 計画の本文だけを Markdown で、日本語で返す。節は `### 3b — Research and draft` の表が
+  挙げるもの —— Files to touch、Per-step deliverables、Chosen options と rejected（理由つき）、
+  Gate table、公式の確認（AWS resource を作るか変える計画に限る）—— をすべて持つ。各節が何を持つかは
+  その表が定め、指示には写さない。`full` では、3a の問いのそれぞれに、どう決めたか、または当たらない
+  ことを答える。公式の確認では、情報源を開いて確かめた所見と、記憶にしか拠らない所見を分け、後者に
+  「未確認」と書く。
+
+公式の確認の「未確認」は、3c が情報源を開いて確かめる。`single` では 3c が無いので、この段を回している Claude が
+差し出す前に確かめ、確かめられなかった項目を、計画を差し出すときに未確認のまま名指しする。
+
+**失敗と時間切れ**は `.claude/skills/impl-review/references/codex-run.md` §5 の判定に従う（`codex exit=142` が時間切れ。結果が空、または
+節を欠く、`full` で答えていない 3a の問いがある —— のも失敗）。**起動の前に止まった回も同じ扱いで
+ある** —— §3 の準備の失敗、木の外のファイルの書き出しの失敗、送る前の走査の検出・失敗。そのときは 3b を
+Codex なしで走らせ直し、run record に書く。Step 3 の残りの段は Codex を選ばない回の規定に戻る ——
+3c は実装者と別の family で走らせ（3a が実装者と同じモデルで走り終えていても、「3c は 3a と同じモデル」
+より、こちらが先に当たる）、`single` では走らせ直す 3b そのものを実装者と別の family にする。走り終えた
+3a はやり直さない。戻るのは Step 3 の中だけであり、Step 7 へは Step 0 で選んだ Codex のモデルを渡す。**飛ばさない** —— 3b はどの plan mode でも計画そのものを作る。走査が検出した回は、計画を
+差し出すときに、どのファイル（指示・issue の本文・食い違い・3a の問い）で何の種類が当たったかを述べる
+—— 伏せるかどうかは人が決める。
 
 ### Then wait
 
@@ -497,10 +601,20 @@ run what they approve. "Shall I run all three?" is not a question; it hands the 
 This step is where the estimate is cheapest to make: the plan, the diff, and the Step 5 reconciliation
 are already in hand.
 
+**Step 0 で Codex のモデルを選んだ回は、起動する両方へ `--codex-model <model>` を渡す。** 2つのスキルは
+それで Codex の質問を出さない。ただし Codex は commit 済みの head だけを読み、作業ツリーの差分の
+スコープでは走らない（`.claude/skills/impl-review/references/codex-reviewer.md` §1）—— レビューの前に
+変更を `commit` で積み、スコープをブランチの比較で渡す。`使わない` を選んだ回と、`codex` が無く
+Step 0 の質問を省いた回は `--codex-model none` を渡し、2つのスキルは Codex の質問を出さない。どちらの回も、Codex の段が走ったか・その結果は
+各スキルの報告の `Codex:` の行が持つ。
+
 Handle findings per the review mode from Step 0. Auto-application is confined to what is
 machine-checkable — formatting, lint fixes, comment-quality findings, regenerated artifacts. **A fix
 that changes the design is always a decision point**, even under review mode `all`: `all` authorizes a
 large rewrite, not an unreviewed one.
+
+指摘を当てた変更は、Step 8 へ進む前に `commit` で積む。`submit-pr` は作業ツリーが clean であることを
+前提にしており、当てたままでは Step 8 で止まる。
 
 Then present every recorded trip-wire and deferred judgment together, in one place. Batching beats
 trickling: the user sees the shape of the whole run at once.
@@ -597,8 +711,8 @@ answers as a payload so the sub-skill skips its own gate.
 | --- | --- | --- |
 | `commit` | The grouping you already presented | Its grouping-approval question |
 | `submit-pr` | That a review already ran; the push decision | Its Phase 0 review prompt and push confirmation |
-| `impl-review` | Scope, reviewer model | Its Step 0 |
-| `test-review` | Scope, reviewer model | Its scope question |
+| `impl-review` | Scope, reviewer model, `--codex-model` | Its Step 0 |
+| `test-review` | Scope, reviewer model, `--codex-model` | Its scope and Codex questions |
 | `settle-comments` (Step 4) | Scope **and apply mode** | Its scope and apply-mode questions |
 
 **Every row is required, because a missing one reinstates a gate this skill already settled.** A
@@ -642,7 +756,11 @@ decision points this skill exists to create.
 
 ## Checklist
 
-- [ ] Four modes confirmed in Step 0's two calls, with plan mode's cost stated when it was asked.
+- [ ] Four modes and the Codex model confirmed in Step 0's two calls, with plan mode's cost stated
+      when it was asked — or the Codex question skipped and recorded because `codex` was not on PATH.
+- [ ] Codex を選んだ回は 3b を Codex が読み取り専用で起草し、`.git` と `tmp/` の無い木と、木の外へ写した
+      issue の本文・食い違い・3a の問いだけを読ませ、その出力をそのまま計画の本文へ書き写した。3c は
+      起草を検証されていないものとして読んだ。失敗・時間切れは Codex なしで走らせ直して run record に書いた。
 - [ ] Kickoff comment posted, including issue-vs-base discrepancies.
 - [ ] Step 2 の正しい側を通った: `make base-branch` が解決した base から fetch して新しい
       ブランチを切った —— または既存のブランチを観察して報告し、切り直していない。

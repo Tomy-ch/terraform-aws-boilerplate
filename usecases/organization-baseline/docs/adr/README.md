@@ -15,6 +15,7 @@
 | ID | タイトル | Status |
 | --- | --- | --- |
 | [0101](0101-organizational-units-and-policies.md) | OU の木と、SCP・RCP・declarative policy の中身と付け先を内部で固定する | Accepted |
+| [0102](0102-ec2-account-status-report.md) | EC2 の account status report の出力を専用の Bucket と鍵に置き、専用の role で始める | Accepted |
 
 ### 02 人の到達
 

@@ -227,11 +227,20 @@ jobs = ["deploy-gate.yaml:plan-log-archive-workload", "terraform-plan-log-archiv
 [root."env/dev/identity"]
 jobs = ["deploy-gate.yaml:plan-dev-identity", "terraform-plan-dev.yaml:dev-identity", "terraform-apply-dev.yaml:apply-dev-identity", "terraform-unlock-dev.yaml:unlock-dev-identity", "terraform-lock-hold-dev.yaml:hold-dev-identity", "terraform-drift.yaml:drift-dev-identity"]
 
+[root."env/dev"]
+jobs = ["deploy-gate.yaml:plan-dev-workload", "terraform-plan-dev.yaml:dev-workload", "terraform-apply-dev.yaml:apply-dev-workload", "terraform-unlock-dev.yaml:unlock-dev-workload", "terraform-lock-hold-dev.yaml:hold-dev-workload", "terraform-drift.yaml:drift-dev-workload"]
+
 [root."env/stg/identity"]
 jobs = ["deploy-gate.yaml:plan-stg-identity", "terraform-plan-stg.yaml:stg-identity", "terraform-apply-stg.yaml:apply-stg-identity", "terraform-unlock-stg.yaml:unlock-stg-identity", "terraform-lock-hold-stg.yaml:hold-stg-identity", "terraform-drift.yaml:drift-stg-identity"]
 
+[root."env/stg"]
+jobs = ["deploy-gate.yaml:plan-stg-workload", "terraform-plan-stg.yaml:stg-workload", "terraform-apply-stg.yaml:apply-stg-workload", "terraform-unlock-stg.yaml:unlock-stg-workload", "terraform-lock-hold-stg.yaml:hold-stg-workload", "terraform-drift.yaml:drift-stg-workload"]
+
 [root."env/prd/identity"]
 jobs = ["deploy-gate.yaml:plan-prd-identity", "terraform-plan-prd.yaml:prd-identity", "terraform-apply-prd.yaml:apply-prd-identity", "terraform-unlock-prd.yaml:unlock-prd-identity", "terraform-lock-hold-prd.yaml:hold-prd-identity", "terraform-drift.yaml:drift-prd-identity"]
+
+[root."env/prd"]
+jobs = ["deploy-gate.yaml:plan-prd-workload", "terraform-plan-prd.yaml:prd-workload", "terraform-apply-prd.yaml:apply-prd-workload", "terraform-unlock-prd.yaml:unlock-prd-workload", "terraform-lock-hold-prd.yaml:hold-prd-workload", "terraform-drift.yaml:drift-prd-workload"]
 
 # sandbox は Pull Request の plan・drift・lock を残す job を持たない（README.md の「sandbox の apply の job」）。
 [root."env/sandbox/identity"]
@@ -239,6 +248,10 @@ jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-identity", "terraform-unlock
 
 [root."env/sandbox"]
 jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-workload", "terraform-unlock-sandbox.yaml:unlock-sandbox-workload"]
+
+# 検証の入口（ci-test-<env>-<use-case>）は、その use case の検証の fixture を apply し destroy する（README.md の「sandbox の検証の job」）。
+[root."usecases/state-backend/tests/integration/replica"]
+jobs = ["terraform-test-sandbox.yaml:test-sandbox-state-backend"]
 
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
@@ -515,11 +528,20 @@ classes = ["terraform", "aws"]
 [job."deploy-gate.yaml:plan-dev-identity"]
 classes = ["terraform", "aws"]
 
+[job."deploy-gate.yaml:plan-dev-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."deploy-gate.yaml:plan-stg-identity"]
 classes = ["terraform", "aws"]
 
+[job."deploy-gate.yaml:plan-stg-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."deploy-gate.yaml:plan-prd-identity"]
 classes = ["terraform", "aws"]
+
+[job."deploy-gate.yaml:plan-prd-workload"]
+classes = ["terraform", "aws-notify"]
 
 [job."deploy-gate.yaml:plan-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
@@ -557,11 +579,20 @@ classes = ["terraform", "aws"]
 [job."terraform-plan-dev.yaml:dev-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-plan-dev.yaml:dev-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-plan-stg.yaml:stg-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-plan-stg.yaml:stg-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-plan-prd.yaml:prd-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-plan-prd.yaml:prd-workload"]
+classes = ["terraform", "aws-notify"]
 
 [job."terraform-plan-security.yaml:security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
@@ -658,11 +689,20 @@ classes = ["terraform", "aws"]
 [job."terraform-apply-dev.yaml:apply-dev-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-apply-dev.yaml:apply-dev-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-apply-stg.yaml:apply-stg-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-apply-stg.yaml:apply-stg-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-apply-prd.yaml:apply-prd-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-apply-prd.yaml:apply-prd-workload"]
+classes = ["terraform", "aws-notify"]
 
 [job."terraform-apply-security.yaml:apply-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
@@ -743,11 +783,20 @@ classes = ["terraform", "aws"]
 [job."terraform-lock-hold-dev.yaml:hold-dev-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-lock-hold-dev.yaml:hold-dev-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-lock-hold-stg.yaml:hold-stg-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-lock-hold-stg.yaml:hold-stg-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-lock-hold-prd.yaml:hold-prd-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-lock-hold-prd.yaml:hold-prd-workload"]
+classes = ["terraform", "aws-notify"]
 
 [job."terraform-lock-hold-security.yaml:hold-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
@@ -805,11 +854,20 @@ classes = ["terraform", "aws"]
 [job."terraform-drift.yaml:drift-dev-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-drift.yaml:drift-dev-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-drift.yaml:drift-stg-identity"]
 classes = ["terraform", "aws"]
 
+[job."terraform-drift.yaml:drift-stg-workload"]
+classes = ["terraform", "aws-notify"]
+
 [job."terraform-drift.yaml:drift-prd-identity"]
 classes = ["terraform", "aws"]
+
+[job."terraform-drift.yaml:drift-prd-workload"]
+classes = ["terraform", "aws-notify"]
 
 [job."terraform-drift.yaml:drift-security-workload"]
 classes = ["terraform", "aws-notify", "aws-trail", "aws-cost", "aws-baseline"]
@@ -861,6 +919,9 @@ classes = ["mise", "aws-state"]
 [job."terraform-unlock-dev.yaml:unlock-dev-identity"]
 classes = ["mise", "aws-state"]
 
+[job."terraform-unlock-dev.yaml:unlock-dev-workload"]
+classes = ["mise", "aws-state"]
+
 [job."terraform-apply-sandbox.yaml:sandbox-source-check"]
 classes = ["mise"]
 
@@ -880,7 +941,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-sandbox.yaml:apply-sandbox-workload"]
-classes = ["terraform", "aws-notify"]
+classes = ["terraform", "aws-notify", "aws-baseline"]
 
 [job."terraform-apply-sandbox.yaml:sandbox-apply"]
 classes = ["mise"]
@@ -894,10 +955,31 @@ classes = ["mise", "aws-state"]
 [job."terraform-unlock-sandbox.yaml:unlock-sandbox-workload"]
 classes = ["mise", "aws-state"]
 
+[job."terraform-test-sandbox.yaml:test-infra-code-gate"]
+classes = ["mise"]
+
+# 検証の driver（scripts/replica-test）は aws CLI で S3・KMS・IAM を呼び、複製の Bucket Policy が TLS でない要求を拒む
+# ことを http の S3 の endpoint で確かめる。この宣言はドメインだけを持ち scheme と port を書けないので、http の要求の宛先も
+# aws-state が許す S3 の endpoint である。
+# 複製の型が呼ぶ IAM・KMS・S3 Control のほかの aws の宛先（CloudFormation・Organizations・RAM・SSM）は持たせない。
+[job."terraform-test-sandbox.yaml:test-sandbox-state-backend"]
+classes = ["terraform", "aws-state"]
+extra = [
+  "iam.amazonaws.com",
+  "kms.ap-northeast-1.amazonaws.com",
+  "*.s3-control.ap-northeast-1.amazonaws.com",
+]
+
 [job."terraform-unlock-stg.yaml:unlock-stg-identity"]
 classes = ["mise", "aws-state"]
 
+[job."terraform-unlock-stg.yaml:unlock-stg-workload"]
+classes = ["mise", "aws-state"]
+
 [job."terraform-unlock-prd.yaml:unlock-prd-identity"]
+classes = ["mise", "aws-state"]
+
+[job."terraform-unlock-prd.yaml:unlock-prd-workload"]
 classes = ["mise", "aws-state"]
 
 [job."terraform-unlock-security.yaml:unlock-security-workload"]

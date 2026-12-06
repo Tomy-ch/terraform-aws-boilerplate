@@ -6,6 +6,7 @@
 // project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
 //
 //	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
+//	      [-ou <OU 名>] [-report-id <ReportId>]
 //	      [-users <label>=<user 名>[,...] [-groups <label>=<group 名>[,...]]]
 //	      [-environments <env>[,<env>...] -repo <owner>/<repo> [-replace]]
 //
@@ -19,7 +20,7 @@
 //	stacksets-access       3.5: StackSets の信頼アクセスを有効にする
 //	stacksets-access-check 3.5 の確認
 //	stack-instances-check  3.5 の昇格の後: break-glass の StackSet が在り、project の StackSet がメンバーアカウントのそれぞれに CURRENT の stack instance を持つ（-usecase）
-//	service-access         3.9: セキュリティのサービスの信頼アクセスを有効にする
+//	service-access         3.9: サービスの信頼アクセスを有効にする
 //	service-access-check   3.9 の確認
 //	delegated-admin-check  3.9 の昇格の後: サービスの主体のそれぞれで、委任管理者が security のアカウントだけ（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
@@ -35,6 +36,11 @@
 //	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
 //	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
 //	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る（-usecase）
+//	ec2-report             3.15 手順1: report の role の資格情報で、EC2 の account status report を始め、ReportId を出す
+//	                       （-usecase。-env か -ou のちょうど1つ）
+//	ec2-report-check       3.15 手順2: ec2-report が出した ReportId の report を、終わるまで待ち、要約を ec2-defaults と突き合わせる
+//	                       （-usecase・-report-id。-env か -ou は ec2-report と同じ）
+//	ec2-report-cancel      3.15: 走っている report を止める
 //	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
 //
 // 入口（bootstrap の手順書。資格情報は bootstrap の一時 IAM user）:
@@ -112,7 +118,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -139,6 +145,9 @@ type options struct {
 	groups  string
 	zone    string
 	showIDs bool
+	// ou は、Root の直下の OU の名前。reportID は、ec2-report が出した ReportId。
+	ou       string
+	reportID string
 
 	environments string
 	repo         string
@@ -163,6 +172,9 @@ type entry struct {
 	needsPrincipals   bool
 	needsZone         bool
 	needsEnvironments bool
+	// needsTarget は、-env か -ou のちょうど1つを受けるか（-env は needsEnv の代わりにここで受ける）。
+	needsTarget   bool
+	needsReportID bool
 	// ids は、その入口が -ids（12桁の数字を伏せない）を受けるか。
 	ids bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
@@ -172,7 +184,10 @@ type entry struct {
 	account bool
 	// sandbox は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを書き込みの前提にするか。
 	sandbox bool
-	run     func(o options, c *client, t *terminal, org organization) error
+	// ec2Report は、資格情報が組織の管理アカウントの report の role のセッションであることを、書き込まない入口でも
+	// 前提にするか。
+	ec2Report bool
+	run       func(o options, c *client, t *terminal, org organization) error
 }
 
 var entries = map[string]entry{
@@ -383,6 +398,22 @@ var entries = map[string]entry{
 			return probeStagingPolicies(o, c, t)
 		},
 	},
+	"ec2-report": {
+		writes: []string{"ec2 start-declarative-policies-report"}, usecase: true, needsTarget: true, ids: true, ec2Report: true,
+		run: startEc2Report,
+	},
+	"ec2-report-check": {
+		usecase: true, needsTarget: true, needsReportID: true, ids: true, ec2Report: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkEc2Report(o, c, t.out, org)
+		},
+	},
+	"ec2-report-cancel": {
+		writes: []string{"ec2 cancel-declarative-policies-report"}, ids: true, ec2Report: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return cancelEc2Report(o, c, t)
+		},
+	},
 	"account-baseline-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -583,6 +614,8 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.repo, "repo", "", "")
 	fs.BoolVar(&o.replace, "replace", false, "")
 	fs.BoolVar(&o.showIDs, "ids", false, "")
+	fs.StringVar(&o.ou, "ou", "", "")
+	fs.StringVar(&o.reportID, "report-id", "", "")
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
@@ -595,8 +628,14 @@ func parseArgs(args []string) (options, entry, error) {
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-project と -region は必須です")
 	case (e.usecase || e.terraform) != (o.usecase != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-usecase は Terraform を読む入口にだけ渡します")
-	case e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns- の入口にだけ渡します")
+	case e.needsTarget && (o.env == "") == (o.ou == ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
+	case !e.needsTarget && e.needsEnv != (o.env != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns-・ec2-report の入口にだけ渡します")
+	case !e.needsTarget && o.ou != "":
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
+	case e.needsReportID != (o.reportID != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-user は identity-center-user-check にだけ渡します")
 	case e.needsPrincipals != (o.users != ""), o.groups != "" && !e.needsPrincipals:
@@ -608,7 +647,7 @@ func parseArgs(args []string) (options, entry, error) {
 	case o.replace && !e.needsEnvironments:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-replace は bootstrap-env-secrets と member-env-secrets にだけ渡します")
 	case o.showIDs && !e.ids:
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values と ec2-report の入口にだけ渡します")
 	}
 
 	return o, e, nil
@@ -639,10 +678,12 @@ func run(args []string, out io.Writer, d deps) error {
 	t := newTerminal(d.stdin, out, d.isTTY)
 	t.hidden, t.begin = d.hidden, d.begin
 
-	if len(e.writes) > 0 {
+	if len(e.writes) > 0 || e.ec2Report {
 		check := requireManagementAccount
 
 		switch {
+		case e.ec2Report:
+			check = func(c *client, profile string, w io.Writer) error { return requireEc2ReportRole(o, c, profile, w) }
 		case e.bootstrap:
 			check = requireBootstrapUser
 		case e.account:

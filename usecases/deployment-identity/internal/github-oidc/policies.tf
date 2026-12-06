@@ -32,7 +32,7 @@ locals {
   ]
   state_key_arn_prefix = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:key/"
 
-  identity_role_arns = [for k in keys(local.roles) : local.role_arns[k]]
+  identity_role_arns = [for k in keys(local.env_roles) : local.role_arns[k]]
 
   iam_arn_prefix  = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}"
   ci_arn_patterns = ["${local.iam_arn_prefix}:role/${var.name_prefix}-ci-*", "${local.iam_arn_prefix}:policy/${var.name_prefix}-ci-*"]
@@ -52,9 +52,8 @@ locals {
   workload_read_policy_arns   = [local.workload_read_policy_arn, local.workload_read_2_policy_arn]
   workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
   # 決定13・14。role を作る usecase ごとの、IAM の名前の先頭に置く小文字の接頭辞と、その role を渡すサービス。IAM の書き込みの
-  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。security-tooling は security だけ、
-  # audit-evidence は log-archive と sandbox だけ。passed は渡してよい role の名前の pattern で、audit-evidence は複製の role
-  # だけを渡し、Batch Replication の role を渡さない（決定13）。
+  # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。passed は渡してよい role の名前の
+  # pattern で、audit-evidence は複製の role だけを渡し、Batch Replication の role を渡さない（決定13）。
   security = var.env == "security"
   usecase_iam_all = {
     "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"], passed = "*", enabled = true }
@@ -219,8 +218,12 @@ locals {
   governance_3_policy_name = "${var.name_prefix}-ci-apply-identity-governance-3"
   governance_3_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_3_policy_name}"] : a if local.management]
 
+  # EC2 の account status report の Bucket と role の作成と設定（決定3・7。organization-baseline/ADR-0102）。
+  governance_4_policy_name = "${var.name_prefix}-ci-apply-identity-governance-4"
+  governance_4_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.governance_4_policy_name}"] : a if local.management]
+
   managed_policy_arns = {
-    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [])
+    apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
     apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns)
     plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
   }
@@ -265,12 +268,15 @@ locals {
   ssm_service_setting_arns = [for id in ["documents/console/public-sharing-permission", "automation/customer-script-log-destination"] : "arn:${data.aws_partition.current.partition}:ssm:${local.baseline_arn_suffix}:servicesetting/ssm/${id}"]
   ec2_region_condition     = { StringEquals = { "ec2:Region" = local.baseline_regions } }
   # アカウントに1つの設定と global のサービス（account・IAM・S3 の Public Access Block）は、リージョンで限らない。
-  baseline_account_read_statements = [
+  baseline_account_read_statements = concat([
     { Sid = "ReadAlternateContact", Effect = "Allow", Action = "account:GetAlternateContact", Resource = local.account_arn },
     { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = local.config_slr_arn },
     { Sid = "ReadAccountPublicAccessBlock", Effect = "Allow", Action = "s3:GetAccountPublicAccessBlock", Resource = "*" },
     { Sid = "ReadPasswordPolicy", Effect = "Allow", Action = "iam:GetAccountPasswordPolicy", Resource = "*" },
-  ]
+    ], [
+    # account alias は sandbox だけに置く（account-baseline/ADR-0104）。
+    for s in [{ Sid = "ListAccountAliases", Effect = "Allow", Action = "iam:ListAccountAliases", Resource = "*" }] : s if var.env == "sandbox"
+  ])
   baseline_regional_read_statements = [
     { Sid = "ReadConfigRecorders", Effect = "Allow", Action = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], Resource = local.config_recorder_arn },
     { Sid = "ReadAnalyzers", Effect = "Allow", Action = "access-analyzer:GetAnalyzer", Resource = local.analyzer_arn },
@@ -366,6 +372,11 @@ locals {
     { Sid = "PutAccountPublicAccessBlock", Effect = "Allow", Action = "s3:PutAccountPublicAccessBlock", Resource = "*" },
     ], local.management ? [] : [
     { Sid = "UpdatePasswordPolicy", Effect = "Allow", Action = "iam:UpdateAccountPasswordPolicy", Resource = "*" },
+    ], [
+    for s in [
+      { Sid = "CreateAccountAlias", Effect = "Allow", Action = "iam:CreateAccountAlias", Resource = "*" },
+      { Sid = "DeleteAccountAlias", Effect = "Allow", Action = "iam:DeleteAccountAlias", Resource = "*" },
+    ] : s if var.env == "sandbox"
   ])
   baseline_regional_manage_statements = [
     { Sid = "ManageConfigRecorders", Effect = "Allow", Action = ["config:PutConfigurationRecorder", "config:StartConfigurationRecorder"], Resource = local.config_recorder_arn },
@@ -784,6 +795,69 @@ locals {
     apply_identity = [for s in [{ Sid = "AssumeBootstrapAccessRoles", Effect = "Allow", Action = "sts:AssumeRole", Resource = local.bootstrap_assume_arns.apply_identity }] : s if local.management && length(local.bootstrap_account_ids) > 0]
   }
 
+  # EC2 の account status report の Bucket と role（organization-baseline/ADR-0102。deployment-identity/ADR-0201 決定3）。
+  ec2_report       = local.management && var.ec2_report != null
+  ec2_report_input = coalesce(var.ec2_report, { bucket_arn = "-", role_arn = "-", key_alias_name = "-" })
+  ec2_report_read_statements = [for s in [
+    { Sid = "ReadEc2ReportBucket", Effect = "Allow", Action = concat(["s3:ListBucket"], local.bucket_read_actions), Resource = local.ec2_report_input.bucket_arn },
+    {
+      Sid      = "ReadEc2ReportRole"
+      Effect   = "Allow"
+      Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies", "iam:ListRoleTags"]
+      Resource = local.ec2_report_input.role_arn
+    },
+  ] : s if local.ec2_report]
+  # 鍵は作るまで ARN が決まらないので、provider の region の key/* を鍵の性質の条件で限る（決定4）。
+  ec2_report_key_arns = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
+  # Bucket・role の削除は与えない（deployment-identity/ADR-0201 決定3）。鍵は Key Policy を置くまで IAM で設定し、
+  # 置いた後は Key Policy の名指しで管理する（organization-baseline/ADR-0102 決定3）。
+  ec2_report_manage_statements = [for s in [
+    { Sid = "CreateEc2ReportBucket", Effect = "Allow", Action = "s3:CreateBucket", Resource = local.ec2_report_input.bucket_arn },
+    { Sid = "ManageEc2ReportBucket", Effect = "Allow", Action = concat(local.bucket_configure_actions, ["s3:PutLifecycleConfiguration"]), Resource = local.ec2_report_input.bucket_arn },
+    {
+      Sid    = "ManageEc2ReportRole"
+      Effect = "Allow"
+      Action = [
+        "iam:CreateRole",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:UpdateRole",
+        "iam:UpdateRoleDescription",
+      ]
+      Resource = local.ec2_report_input.role_arn
+    },
+    {
+      Sid      = "CreateEc2ReportKey"
+      Effect   = "Allow"
+      Action   = "kms:CreateKey"
+      Resource = "*"
+      Condition = {
+        StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+        StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+        BoolIfExists         = { "kms:MultiRegion" = "false" }
+      }
+    },
+    {
+      Sid       = "SetUpEc2ReportKey"
+      Effect    = "Allow"
+      Action    = concat(local.state_key_read_actions, ["kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"])
+      Resource  = local.ec2_report_key_arns
+      Condition = local.workload_key_conditions
+    },
+    {
+      Sid      = "CreateEc2ReportKeyAlias"
+      Effect   = "Allow"
+      Action   = "kms:CreateAlias"
+      Resource = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:${local.ec2_report_input.key_alias_name}"
+    },
+  ] : s if local.ec2_report]
+  # deployment-identity/ADR-0201 決定5。
+  ec2_report_deny_statements = [for s in [
+    { Sid = "DenyEc2ReportChange", Effect = "Deny", Action = "*", Resource = [local.ec2_report_input.role_arn, local.ec2_report_input.bucket_arn, "${local.ec2_report_input.bucket_arn}/*"] },
+  ] : s if local.ec2_report]
+
   governance_wildcard_write_actions = [
     "iam:DeleteAccountPasswordPolicy",
     "iam:DisableOrganizationsRootCredentialsManagement",
@@ -1023,7 +1097,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply_identity
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.apply_identity_policy_arns, local.shared_read_policy_arns, local.governance_3_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.apply_identity_policy_arns, local.shared_read_policy_arns, local.governance_3_policy_arns, local.governance_4_policy_arns) } }
     },
   ]
 
@@ -1044,8 +1118,9 @@ locals {
       ]
       Resource = aws_iam_openid_connect_provider.github.arn
     },
-    # 鍵と alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
+    # state の鍵と出力の鍵とそれぞれの alias を作る権限は与えない（deployment-identity/ADR-0201 決定3）。
     { Sid = "ManageStateKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.state_key_arn },
+    { Sid = "ManageOutputKey", Effect = "Allow", Action = ["kms:EnableKeyRotation", "kms:PutKeyPolicy"], Resource = var.output_key_arn },
     ], [for s in [
       {
         Sid       = "CreateChatbotServiceLinkedRole"
@@ -1061,6 +1136,98 @@ locals {
     # メンバーアカウントの identity root は、log-archive の ID を共有の parameter から読む（repository-wide/ADR-0605 決定2）。
     [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
   )
+
+  # 検証の role（deployment-identity/ADR-0201 決定23）。Allow の Resource は複製の名前（接頭辞 itsb）に限り、常駐の名前
+  # （<project>-）は Deny で守る。2つの名前の空間は、root の project の validation が重ねない。
+  project                   = split("-", var.name_prefix)[0]
+  integration_boundary_name = "${var.name_prefix}-ci-integration-boundary"
+  integration_boundary_arn  = "${local.iam_arn_prefix}:policy/${local.integration_boundary_name}"
+  replica_prefix            = "itsb*-${var.env}-"
+  replica_bucket_arns       = [for n in ["tfstate", "tfplan", "tfapply"] : "arn:${data.aws_partition.current.partition}:s3:::${local.replica_prefix}${n}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"]
+  replica_key_arn           = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
+  replica_role_arn          = "${local.iam_arn_prefix}:role/${local.replica_prefix}ci-*"
+  resident_key_arn          = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:key/*"
+  integration_statements = [
+    {
+      Sid       = "CreateReplicaBuckets"
+      Effect    = "Allow"
+      Action    = "s3:CreateBucket"
+      Resource  = local.replica_bucket_arns
+      Condition = { StringEquals = { "s3:x-amz-bucket-namespace" = "account-regional" } }
+    },
+    # s3:TagResource は tag を伴う CreateBucket が、s3:PutLifecycleConfiguration は DeleteBucketLifecycle も、
+    # s3:ListBucketMultipartUploads は検証の driver が Bucket を空にする前の途中の upload の列挙が要する。
+    {
+      Sid      = "ManageReplicaBuckets"
+      Effect   = "Allow"
+      Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
+      Resource = local.replica_bucket_arns
+    },
+    {
+      Sid      = "ManageReplicaObjects"
+      Effect   = "Allow"
+      Action   = ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"]
+      Resource = [for a in local.replica_bucket_arns : "${a}/*"]
+    },
+    { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
+    { Sid = "DenyResidentBuckets", Effect = "Deny", Action = "*", Resource = ["arn:${data.aws_partition.current.partition}:s3:::${local.project}-*", "arn:${data.aws_partition.current.partition}:s3:::${local.project}-*/*"] },
+    # 作成の時点の鍵の tag の評価を文書で確かめられないので、tag の条件に頼らない。
+    {
+      Sid      = "CreateReplicaKeys"
+      Effect   = "Allow"
+      Action   = "kms:CreateKey"
+      Resource = "*"
+      Condition = {
+        StringEquals         = { "kms:KeySpec" = "SYMMETRIC_DEFAULT", "kms:KeyUsage" = "ENCRYPT_DECRYPT" }
+        StringEqualsIfExists = { "kms:KeyOrigin" = "AWS_KMS" }
+        BoolIfExists         = { "kms:MultiRegion" = "false" }
+      }
+    },
+    # kms:TagResource は tag を伴う CreateKey が、kms:UntagResource は検証の driver の否定の確認の対照が要する。常駐の鍵は
+    # DenyResidentKeyChange が守る。
+    {
+      Sid      = "ManageReplicaKeys"
+      Effect   = "Allow"
+      Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+      Resource = local.replica_key_arn
+    },
+    {
+      Sid      = "ManageReplicaKeyAliases"
+      Effect   = "Allow"
+      Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
+      Resource = concat([for n in ["tfstate", "tfoutput"] : "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}${n}"], [local.replica_key_arn])
+    },
+    # destroy の後の残存の照合は region のすべての鍵を読むので、読み取りに条件を付けない。
+    { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.replica_key_arn },
+    { Sid = "ListKeys", Effect = "Allow", Action = "kms:ListKeys", Resource = "*" },
+    { Sid = "ListKeyAliases", Effect = "Allow", Action = "kms:ListAliases", Resource = "*" },
+    # modules/kms の Key Policy は鍵の管理をアカウントへ委ねるので、常駐の鍵の守りはこの2つの文で決まる。
+    {
+      Sid       = "DenyResidentKeyChange"
+      Effect    = "Deny"
+      Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+      Resource  = local.resident_key_arn
+      Condition = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.project}-*" } }
+    },
+    { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
+    local.lockout_bypass_deny_statement,
+    {
+      Sid       = "CreateReplicaRoles"
+      Effect    = "Allow"
+      Action    = "iam:CreateRole"
+      Resource  = local.replica_role_arn
+      Condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+    },
+    # iam:PermissionsBoundary を受けない Action は、条件つきの文に入れない。iam:TagRole は tag を伴う CreateRole が要する。
+    {
+      Sid      = "ManageReplicaRoles"
+      Effect   = "Allow"
+      Action   = ["iam:DeleteRole", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+      Resource = local.replica_role_arn
+    },
+    { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
+    { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
+  ]
 
   # 決定1。apply-identity と apply の role に同じ文で置く。
   lockout_bypass_deny_statement = { Sid = "DenyLockoutSafetyBypass", Effect = "Deny", Action = ["kms:CreateKey", "kms:PutKeyPolicy"], Resource = "*", Condition = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } } }
@@ -1088,7 +1255,7 @@ locals {
     { Sid = "DenyApplyOutputBucketChange", Effect = "Deny", Action = "*", Resource = var.apply_output_bucket_arn },
     { Sid = "DenyApplyOutputChange", Effect = "Deny", NotAction = ["s3:PutObject"], Resource = "${var.apply_output_bucket_arn}/*" },
     # kms:* にすると、Key Policy が role を名指して許す暗号操作まで塞ぐ。
-    { Sid = "DenyStateKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = var.state_key_arn },
+    { Sid = "DenyStateAndOutputKeyChange", Effect = "Deny", Action = local.state_key_administration_actions, Resource = [var.state_key_arn, var.output_key_arn] },
     { Sid = "DenyGovernanceChange", Effect = "Deny", Action = local.governance_change_actions, Resource = "*" },
     { Sid = "DenyBreakGlassChange", Effect = "Deny", Action = "*", Resource = [for p in local.break_glass_arn_prefixes : "${p}*"] },
     ], [for s in [
@@ -1100,7 +1267,7 @@ locals {
         Action   = "*"
         Resource = ["${local.iam_arn_prefix}:role/aws-reserved/sso.amazonaws.com/*", "${local.iam_arn_prefix}:saml-provider/AWSSSO_*"]
       },
-  ] : s if local.management])
+  ] : s if local.management], local.ec2_report_deny_statements)
 
   statements = {
     plan = concat(
@@ -1109,6 +1276,7 @@ locals {
         { Sid = "ReadState", Effect = "Allow", Action = "s3:GetObject", Resource = [local.identity_state_key, local.workload_state_key] },
         { Sid = "WritePlanOutput", Effect = "Allow", Action = "s3:PutObject", Resource = local.plan_output_keys },
         { Sid = "ReadStateKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.state_key_arn },
+        { Sid = "ReadOutputKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.output_key_arn },
         # 決定8。resource type を持たない global の Action なので、DenyBaselineOutsideRegions の列挙に入れない。
         { Sid = "SimulatePolicyDocuments", Effect = "Allow", Action = "iam:SimulateCustomPolicy", Resource = "*" },
       ],
@@ -1160,6 +1328,7 @@ locals {
           Resource = local.identity_role_arns
         },
         { Sid = "ReadStateKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.state_key_arn },
+        { Sid = "ReadOutputKey", Effect = "Allow", Action = local.state_key_read_actions, Resource = var.output_key_arn },
         local.lockout_bypass_deny_statement,
       ],
       local.identity_read_statements,
@@ -1173,6 +1342,8 @@ locals {
       { Sid = "ListIdentityLock", Effect = "Allow", Action = "s3:ListBucket", Resource = var.state_bucket_arn, Condition = { StringEquals = { "s3:prefix" = "identity/terraform.tfstate.tflock" } } },
       { Sid = "RemoveIdentityLock", Effect = "Allow", Action = ["s3:DeleteObject", "s3:GetObject"], Resource = "${local.identity_state_key}.tflock" },
     ]
+
+    integration = local.integration_statements
 
     unlock = [
       { Sid = "ListWorkloadLock", Effect = "Allow", Action = "s3:ListBucket", Resource = var.state_bucket_arn, Condition = { StringEquals = { "s3:prefix" = "workload/terraform.tfstate.tflock" } } },
@@ -1200,6 +1371,11 @@ resource "aws_iam_role_policy" "apply_identity" {
       error_message = "state_key_arn が、role と同じ partition・リージョン・アカウントの鍵ではありません。"
     }
 
+    precondition {
+      condition     = startswith(var.output_key_arn, local.state_key_arn_prefix)
+      error_message = "output_key_arn が、role と同じ partition・リージョン・アカウントの鍵ではありません。"
+    }
+
     # apply の role の DenyBreakGlassChange は path の pattern なので、その外の ARN には効かない。
     precondition {
       condition     = length(var.break_glass_arns) > 0 && alltrue([for a in var.break_glass_arns : anytrue([for p in local.break_glass_arn_prefixes : startswith(a, p)])])
@@ -1213,6 +1389,15 @@ resource "aws_iam_role_policy" "apply_identity" {
         (var.identity_center_instance_arn == null || startswith(local.identity_center_instance_arn, "arn:${data.aws_partition.current.partition}:sso:::instance/"))
       )
       error_message = "identity_center_instance_arn は管理アカウント（env が admin）でだけ、role と同じ partition のインスタンスの ARN を渡してください。identity_center_member_account_ids は identity_center_instance_arn を渡すときだけ空でない値にできます。"
+    }
+
+    # report の構成物は管理アカウントの identity root だけが持つ（organization-baseline/ADR-0102）。
+    precondition {
+      condition = var.ec2_report == null || (local.management && alltrue([
+        startswith(try(var.ec2_report.role_arn, ""), "${local.iam_arn_prefix}:role/"),
+        startswith(try(var.ec2_report.bucket_arn, ""), "arn:${data.aws_partition.current.partition}:s3:::"),
+      ]))
+      error_message = "ec2_report は管理アカウント（env が admin）でだけ、role と同じ partition・アカウントの role の ARN と Bucket の ARN で渡してください。"
     }
 
     # 管理アカウントでは種類ごとの文の Resource になる。空の Resource は IAM が拒む。

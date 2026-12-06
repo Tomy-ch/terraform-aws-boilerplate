@@ -224,7 +224,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
 > **重要**: 段2 では apply しない。
 
-最初の plan の前に、`env/admin/identity/main.tf` の `module "organization_baseline"` の `identity_center = local.identity_center` の行と、`locals` の `identity_center` を消して（`identity_center` を既定の `null` にする）commit する。同じ module の `identity_center_manage_role_arn` の行は消さない。`identity_center` が null の間は、渡す値も null になる。この commit は段3 の Pull Request に含める。IAM Identity Center は組織の後でしか有効にできず、`identity_center` があると段2-4 の plan が Identity Center のインスタンスを読めずに落ちる。Identity Center は段5 の後に [organization-baseline 手順書](organization-baseline.md#33-identity-center-を有効にする) の 3.3 で有効にし、その手順7 で戻す。
+最初の plan の前に、`env/admin/identity/main.tf` の `locals` の `identity_center_enabled` を `false` にして（`module "organization_baseline"` の `identity_center` が `null` になる）commit する。ほかの行は変えない。`identity_center` が null の間は、渡す値も null になる。この commit は段3 の Pull Request に含める。IAM Identity Center は組織の後でしか有効にできず、`identity_center` があると段2-4 の plan が Identity Center のインスタンスを読めずに落ちる。Identity Center は段5 の後に [organization-baseline 手順書](organization-baseline.md#33-identity-center-を有効にする) の 3.3 で有効にし、その手順7 で戻す。
 
 1. init する。段2 から段4 の `make` には `TF_LOCAL_MISSING_STATE_KEY=sse-s3` を付ける
 
@@ -275,7 +275,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 
    `use_immutable_subject` が `true` で、`sub_claim_prefix` が `repo:<owner>@<owner_id>/<repo>@<repo_id>` であること。`false` なら**先へ進まない**（[`usecases/deployment-identity/README.md`](../../usecases/deployment-identity/README.md) の unsupported）。
 
-3. `module "state_backend"` に、`bootstrap_executor_user_name = "<一時 IAM user の名前>"` を足す。段5 の最初の変更で外す（[state-backend/ADR-0104](../../usecases/state-backend/docs/adr/0104-state-object-write-deny.md) 決定7）
+3. `env/admin/identity/main.tf` の `locals` の `bootstrap_executor_user_name` を `"<一時 IAM user の名前>"` にする。同じ値が `module "state_backend"` と `module "organization_baseline"` に渡る。段5 の最初の変更で `null` に戻す（[state-backend/ADR-0104](../../usecases/state-backend/docs/adr/0104-state-object-write-deny.md) 決定7、[organization-baseline/ADR-0102](../../usecases/organization-baseline/docs/adr/0102-ec2-account-status-report.md) 決定3）
 
 4. 条件つきの期待値のファイルのうち、条件が成り立たないものを消す。`make check-plan-expected` は、在るものすべてを [`scripts/check-plan.expected`](scripts/check-plan.expected) に足して読む
    - `module "organization_baseline"` の入力 `identity_center` が `null` なら、[`scripts/check-plan-identity-center.expected`](scripts/check-plan-identity-center.expected)
@@ -379,7 +379,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
    make bootstrap-verify PROFILE=tabp-bootstrap STAGE=stage4 BOOTSTRAP_EXECUTOR=<一時 IAM user の名前>
    ```
 
-   段3 で `bootstrap_executor_user_name` を渡さなかったなら、3行目は `BOOTSTRAP_EXECUTOR=` を付けずに実行する。
+   段3 で `bootstrap_executor_user_name` を `null` のままにしたなら、3行目は `BOOTSTRAP_EXECUTOR=` を付けずに実行する。
 
    plan が `No changes.` を示し、`make bootstrap-verify PROFILE=tabp-bootstrap STAGE=stage4` が `NG 0 件` で終了コード 0 なら次へ。どちらかが違えば、出力を Pull Request に記録して**止まる**。
 
@@ -409,7 +409,7 @@ Billing and Cost Management コンソール →「Cost Explorer」→「Launch C
 | [段5 の変更を適用する](#段5-の変更を適用する) | 3・4 | 各変更の後の再実行が `No changes.` |
 | [lock の解除を用意して試す](#lock-の解除を用意して試す) | 5・6 | `Terraform Lock Hold` が残した lock を `Terraform Unlock` が外し、その後の apply の run が緑で `No changes.` |
 
-> **重要**: 一時 IAM user の書き込みを拒否する変更（段3 の `bootstrap_executor_user_name` を外す変更。足していないアカウントでは、書き込みの拒否を入れる変更）は、手順5・6 を済ませてから `admin` へ昇格する。
+> **重要**: 一時 IAM user の書き込みを拒否する変更（段3 の `bootstrap_executor_user_name` を `null` に戻す変更。state Bucket の書き込みの例外と、EC2 の account status report の鍵の管理者の名指しが外れる。入れていないアカウントでは、書き込みの拒否を入れる変更）は、手順5・6 を済ませてから `admin` へ昇格する。
 
 #### CI の apply を有効にする
 
@@ -628,7 +628,7 @@ credential_process = aws configure export-credentials --profile tabp-bootstrap -
 
 ### 段5 の CI の apply が失敗した
 
-失敗は critical の deploy の通知（`notify.yaml`）で届く。原因は、run の失敗した step のログと job summary の診断の行（AWS の service・operation・error code・拒否された Action、条件の失敗のファイルと行）から読む（人は state と plan の出力の全文を読めない）。
+失敗は critical の deploy の通知（`notify.yaml`）で届く。原因は、run の失敗した step のログと job summary の診断の行（AWS の service・operation・error code・拒否された Action、条件の失敗のファイルと行）から読む（人は state を読めない。plan と apply の出力の全文は、`<project>-terraform-plan` の permission set で読める。[organization-baseline.md](organization-baseline.md) 3.12 の「plan と apply の全文を読む」）。
 
 | 症状 | 対処 |
 | --- | --- |
@@ -637,6 +637,7 @@ credential_process = aws configure export-credentials --profile tabp-bootstrap -
 | 昇格の Pull Request で `deploy-source-check` が落ちた | ログの理由を見る。デフォルトブランチがリリース線でない（hotfix の間、最初のリリース線を切る前）なら、デフォルトブランチがリリース線に戻ってから昇格する。到達できない・木が一致しないなら、[`.github/workflows/README.md`](../../.github/workflows/README.md) の「apply の job」に従う |
 | `AccessDenied` で落ち、同じ apply が apply-identity の権限を変えている | `make ci-trail PROFILE=<読み取り専用の主体の profile> RUN=<run ID> ATTEMPT=<n>`（下の「CloudTrail で拒否を引く」）で、拒否の時刻が、同じ apply の権限の更新（`PutRolePolicy`・`CreatePolicyVersion`・`AttachRolePolicy`）の成功の直後であれば、IAM の反映の遅れである。「Re-run failed jobs」で走らせ直し、緑になったら、用意された revert のブランチを消す。走らせ直しも同じ `AccessDenied` で落ちるなら、権限の不足である。直す変更を昇格する |
 | 書き込みの拒否を入れる変更か、段3 の値を外す変更の apply が落ちた | 下の診断を行う |
+| 出力の鍵を足す apply が鍵の作成の後で落ち、次の plan が出力の鍵（`module.state_backend.module.output_kms.aws_kms_key.this`）の置換を示して `PLAN-STATE-01` で止まる（state に taint されて残った） | 所有者が [organization-baseline 手順書](organization-baseline.md) の 3.14 の手順1-5 を行う。手順5 は Policy の段で `PLAN-STATE-01` に落ちるが、その前の init が backend の設定を残す。`PLAN-STATE-01` の行が名指す置換がその鍵の address だけであることを確かめる。`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=env/<env>/identity untaint 'module.state_backend.module.output_kms.aws_kms_key.this'` で taint を外し、CI の apply を「Re-run failed jobs」で走らせ直す。鍵を作り直さないので、残った鍵とその alias・Key Policy は次の apply が整える <!-- v1.0.0 で削除: #141 --> |
 
 診断: 一時 IAM user で次を読む。
 

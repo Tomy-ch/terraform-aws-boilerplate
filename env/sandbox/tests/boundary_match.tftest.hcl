@@ -19,6 +19,16 @@ mock_provider "aws" {
   }
 }
 
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
+}
+
 run "sender" {
   command = plan
 
@@ -37,6 +47,7 @@ run "sender" {
     }
     state_bucket_arn        = "arn:aws:s3:::tabp-sandbox-tfstate-123456789012-ap-northeast-1-an"
     state_key_arn           = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
     plan_output_bucket_arn  = "arn:aws:s3:::tabp-sandbox-tfplan-123456789012-ap-northeast-1-an"
     apply_output_bucket_arn = "arn:aws:s3:::tabp-sandbox-tfapply-123456789012-ap-northeast-1-an"
     break_glass_arns        = ["arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]

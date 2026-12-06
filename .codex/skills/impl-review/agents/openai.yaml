@@ -1,0 +1,4 @@
+interface:
+  display_name: "Impl Review"
+  short_description: "ADR・検査・権限に照らして実装差分をレビューする"
+  default_prompt: "$impl-review で変更をレビューし、検査結果と検証済みの指摘を日本語で報告してください。"

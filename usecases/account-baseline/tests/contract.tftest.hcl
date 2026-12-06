@@ -60,7 +60,9 @@ run "sandbox_has_no_config" {
   command = plan
 
   variables {
-    env = "sandbox"
+    env                           = "sandbox"
+    config_delivery               = null
+    config_history_retention_days = null
   }
 
   assert {
@@ -76,6 +78,20 @@ run "sandbox_has_no_config" {
   assert {
     condition     = module.account_controls.password_policy_count == 1
     error_message = "sandbox に IAM の password policy を置いていません。"
+  }
+
+  assert {
+    condition     = module.account_controls.account_alias == "tabp-sandbox-123456789012"
+    error_message = "sandbox の account alias が <project>-sandbox-<アカウントの ID> になっていません（account-baseline/ADR-0104）。"
+  }
+}
+
+run "alias_only_in_sandbox" {
+  command = plan
+
+  assert {
+    condition     = module.account_controls.account_alias == null
+    error_message = "sandbox の外に account alias を置いています（account-baseline/ADR-0104）。"
   }
 }
 
@@ -131,3 +147,36 @@ run "us_gov_partition" {
 
   expect_failures = [data.aws_partition.current]
 }
+
+# sandbox で Config を置かないのは env による。値を渡しても置かない（account-baseline/ADR-0102）。
+run "sandbox_ignores_config_values" {
+  command = plan
+
+  variables {
+    env = "sandbox"
+  }
+
+  assert {
+    condition     = length(module.config_recorder) == 0
+    error_message = "sandbox で Config の入力に値を渡すと、AWS Config を置いています（account-baseline/ADR-0102）。"
+  }
+}
+
+run "sandbox_project_at_the_alias_limit" {
+  command = plan
+
+  variables {
+    env                           = "sandbox"
+    project                       = join("", [for i in range(42) : "a"])
+    config_delivery               = null
+    config_history_retention_days = null
+  }
+
+  assert {
+    condition     = length(module.account_controls.account_alias) == 63
+    error_message = "42文字の project の sandbox で、63文字の account alias を組んでいません。"
+  }
+}
+
+# 43文字の project が落ちることは、子の precondition を usecase の run から expect_failures で名指せないので、
+# internal/account-controls の alias_too_long が64文字の alias で見る。

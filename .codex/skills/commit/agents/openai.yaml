@@ -1,0 +1,4 @@
+interface:
+  display_name: "commit"
+  short_description: "変更の分割案を提示し、承認後にコミットして検証する"
+  default_prompt: "$commit を使い、変更の分割案を提示し、承認後にコミットして検証して。"

@@ -5,16 +5,33 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-sandbox-ci-boundary-ops-notification"
+  env                           = "sandbox"
+  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-ops-notification"
 }
 
 module "ops_notification" {
   source = "../../usecases/ops-notification"
 
   project = "tabp"
-  env     = "sandbox"
+  env     = local.env
   chat = {
     slack = { team_id = "T0BKS4FL4AV", channel_id = "C0CK6PHQZJR" }
   }
   permissions_boundary_arn = local.ops_notification_boundary_arn
+}
+
+# 代替の連絡先は個人の情報なので、人が置く parameter にだけ持つ（docs/setup/account-baseline.md）。
+data "aws_ssm_parameter" "security_contact" {
+  name = "/tabp/account-baseline/security-contact"
+}
+
+# sandbox は Config を置かない（account-baseline/ADR-0102）。account alias は sandbox だけに置く（account-baseline/ADR-0104）。
+module "account_baseline" {
+  source = "../../usecases/account-baseline"
+
+  project                       = "tabp"
+  env                           = "sandbox"
+  config_delivery               = null
+  config_history_retention_days = null
+  security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)
 }

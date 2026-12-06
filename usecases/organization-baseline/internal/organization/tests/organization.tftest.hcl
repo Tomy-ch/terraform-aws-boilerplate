@@ -397,6 +397,8 @@ run "baseline_scps" {
       "ec2:ModifyVpcBlockPublicAccessExclusion",
       "ec2:ModifyVpcBlockPublicAccessOptions",
       "elasticmapreduce:PutBlockPublicAccessConfiguration",
+      "iam:CreateAccountAlias",
+      "iam:DeleteAccountAlias",
       "s3:PutAccountPublicAccessBlock",
       "ssm:ResetServiceSetting",
       "ssm:UpdateServiceSetting",

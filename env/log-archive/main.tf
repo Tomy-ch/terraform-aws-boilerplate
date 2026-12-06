@@ -5,15 +5,16 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-log-archive-ci-boundary-ops-notification"
-  audit_evidence_boundary_arn   = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-log-archive-ci-boundary-audit-evidence"
+  env                           = "log-archive"
+  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-ops-notification"
+  audit_evidence_boundary_arn   = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-audit-evidence"
 }
 
 module "ops_notification" {
   source = "../../usecases/ops-notification"
 
   project = "tabp"
-  env     = "log-archive"
+  env     = local.env
   chat = {
     slack = { team_id = "T0BKS4FL4AV", channel_id = "C0CK6PHQZJR" }
   }
@@ -36,7 +37,7 @@ data "aws_ssm_parameter" "account_ids" {
 locals {
   account_ids = merge(jsondecode(data.aws_ssm_parameter.account_ids.insecure_value), { admin = data.aws_organizations_organization.this.master_account_id })
   # Config の配信先にこの保管庫を使うアカウントの env。account-baseline を配線したメンバーの env を足す。
-  config_source_envs = ["admin", "security", "log-archive"]
+  config_source_envs = ["admin", "security", "log-archive", "dev", "stg", "prd"]
 
   audit_evidence_writers = {
     # 組織の trail の名前は audit-evidence の README の依存が持つ。
@@ -56,7 +57,7 @@ module "audit_evidence" {
   source = "../../usecases/audit-evidence"
 
   project                   = "tabp"
-  env                       = "log-archive"
+  env                       = local.env
   retention_days            = 365
   writers                   = local.audit_evidence_writers
   access_log_retention_days = 365
@@ -68,7 +69,7 @@ module "finops" {
   source = "../../usecases/finops"
 
   project                = "tabp"
-  env                    = "log-archive"
+  env                    = local.env
   notification_topic_arn = module.ops_notification.topic_arn
   monthly_budget_usd     = 30
   anomaly_threshold_usd  = 30
@@ -92,7 +93,7 @@ module "account_baseline" {
   source = "../../usecases/account-baseline"
 
   project                       = "tabp"
-  env                           = "log-archive"
+  env                           = local.env
   config_delivery               = local.config_delivery
   config_history_retention_days = 2557
   security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)

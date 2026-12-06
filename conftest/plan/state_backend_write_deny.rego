@@ -154,6 +154,16 @@ bucket_policies_of[ikey(i)] := {r |
 
 key_policies(i) := key_policies_of[ikey(i)]
 
+# 出力の鍵の Key Policy（state-backend/ADR-0201 決定10）。CI の書き手の暗号操作は、state の鍵（state と lock file）と出力の鍵
+# （出力の2つの Bucket の object）に分かれる。
+output_key_policies(i) := output_key_policies_of[ikey(i)]
+
+output_key_policies_of[ikey(i)] := {r |
+	some r in lib.readable
+	r.document.address == declared(i, "output_key_policy")
+	lib.in_root(r.document.path, i)
+} if some i in lib.instances
+
 key_policies_of[ikey(i)] := {r |
 	some r in lib.readable
 	r.document.address == declared(i, "key_policy")
@@ -311,6 +321,33 @@ deny contains msg if {
 	some i in lib.instances
 	lib.creating_unused(i)
 	msg := sprintf("[PLAN-SBW-11] %screating を宣言したのに、state の鍵 %q を作る plan ではありません。作成を apply した後なら、data.policy_plan.state_backend.instances[%q] の %s から creating を外してください", [lib.instance_tag(i), declared(i, "state_key"), i.root, i.name])
+}
+
+# 出力の鍵を足す plan の宣言（lib/output_key.rego）。昇格の PR は、すべてのアカウントの identity root を plan するので、
+# 鍵を作り終えたアカウントの plan も宣言の下で通る必要がある。宣言したのに作らない plan は落とさずに開けず、宣言の残りは
+# 期限で落とす。
+deny contains msg if {
+	"output_key_creating" in object.keys(cfg)
+	not lib.well_formed_output_key_creating
+	msg := sprintf("[PLAN-SBW-00] data.policy_plan.state_backend.output_key_creating %v が、空でない reason の文字列と、expires（YYYY-MM-DD）だけを持つ object ではありません", [lib.output_key_creating_decl])
+}
+
+deny contains msg if {
+	lib.well_formed_output_key_creating
+	not lib.rebasable(lib.output_key_address)
+	msg := sprintf("[PLAN-SBW-00] output_key_creating を宣言したのに、data.policy_plan.state_backend.output_key %v が state_backend.module か deployment_identity.module で始まる address ではありません", [lib.output_key_address])
+}
+
+deny contains msg if {
+	lib.well_formed_output_key_creating
+	lib.output_key_creating_expired
+	msg := sprintf("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 %s が過ぎています。すべてのアカウントに出力の鍵ができたなら宣言を外し、まだなら期限を延ばしてください", [lib.output_key_creating_decl.expires])
+}
+
+deny contains msg if {
+	lib.well_formed_output_key_creating
+	lib.output_key_creating_too_far
+	msg := sprintf("[PLAN-SBW-11] data.policy_plan.state_backend.output_key_creating の期限 %s が、今日から %d 日より先です", [lib.output_key_creating_decl.expires, lib.output_key_creating_max_days])
 }
 
 role_names contains name if {
@@ -586,8 +623,9 @@ deny contains msg if {
 
 crypto(a) if a in lib.crypto_actions
 
+# IAM の Action の wildcard は `*` と `?` の2つである。
 crypto(a) if {
-	contains(a, "*")
+	regex.match(`[*?]`, a)
 	some c in lib.crypto_actions
 	glob.match(a, [], c)
 }
@@ -638,9 +676,42 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SBW-06] %sstate の鍵の暗号操作を許す principal %v が、宣言（data.policy_plan.state_backend.key_user_roles）の role %v と一致しません", [lib.instance_tag(i), sort(users), sort(declared_key_users(i))])
 }
 
+# 出力の鍵の暗号操作を名指す role は、出力の Bucket の書き手（出力の鍵の ARN を IAM の policy に持つ3つの role）だけである。
+# permission set の読み手の文（Principal "*"）の形は plan.kms_key_policy の 01・15 が見る。
+output_key_grants(i) := {{"document": r.document, "statement": s} |
+	some r in output_key_policies(i)
+	some s in lib.statements(r.body)
+	s.Effect == "Allow"
+	grants_crypto(s)
+}
+
+output_key_users(i) := {p |
+	some g in output_key_grants(i)
+	is_object(g.statement.Principal)
+	some p in lib.as_array(object.get(g.statement.Principal, "AWS", []))
+	p != "*"
+}
+
+declared_output_key_users(i) := {role_key(i, name) | some name in output_key_roles}
+
 deny contains msg if {
 	some i in lib.instances
-	some r in key_policies(i)
+	some g in output_key_grants(i)
+	not aws_only(g.statement.Principal)
+	msg := sprintf("[PLAN-SBW-06] %s%s: %s が AWS の role でない principal %v に暗号操作を許しています", [lib.instance_tag(i), g.document.path, g.document.address, g.statement.Principal])
+}
+
+deny contains msg if {
+	some i in lib.instances
+	count(output_key_policies(i)) > 0
+	users := output_key_users(i)
+	users != declared_output_key_users(i)
+	msg := sprintf("[PLAN-SBW-06] %s出力の鍵の暗号操作を許す role %v が、出力の Bucket の書き手の role %v と一致しません", [lib.instance_tag(i), sort(users), sort(declared_output_key_users(i))])
+}
+
+deny contains msg if {
+	some i in lib.instances
+	some r in key_policies(i) | output_key_policies(i)
 	some s in lib.statements(r.body)
 	s.Effect == "Deny"
 	msg := sprintf("[PLAN-SBW-06] %s%s: %s が Deny の文を持っています。拒否は Bucket Policy に置き、Key Policy には置きません", [lib.instance_tag(i), r.document.path, r.document.address])
@@ -774,14 +845,27 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SBW-00] %s%s の IAM の policy %q が入力にありません。address が変わったなら data.policy_plan.deployment_identity.%s.policy を直してください", [lib.instance_tag(i), name, iam_policy(i, name), name])
 }
 
-# 作成の plan では、鍵の ARN を Resource に持つ IAM の policy は決まらない。決まらない policy の突き合わせは止め、決まる policy は見る。
+# 作成の plan（creating・output_key_creating）では、鍵の ARN を Resource に持つ IAM の policy は決まらない。決まらない policy の
+# 突き合わせは止め、決まる policy は見る。
 deny contains msg if {
 	some i in lib.instances
 	not creating(i)
 	some name in key_object_names
 	some d in iam_documents(i, name)
 	not lib.parsed(d)
+	not output_key_unknown(i, name, d)
 	msg := sprintf("[PLAN-SBW-10] %s%s: %s の IAM の policy %s が plan で決まらないか、JSON の文書として読めません", [lib.instance_tag(i), d.path, name, d.address])
+}
+
+# 出力の鍵の ARN を IAM の policy に持つ role（deployment-identity/ADR-0201 決定3・5）。plan は決まらない理由を持たないので、
+# 出力の鍵を作る plan で見ないのは、この role の、plan で決まらない文書だけにする。決まって JSON として読めない文書は落とす。
+# 同じ role の集合を scripts/bootstrap-check/plansim.go の planDocuments が持つ。
+output_key_roles := {"plan_role", "apply_identity_role", "apply_role"}
+
+output_key_unknown(i, name, d) if {
+	lib.output_key_creating(i)
+	name in output_key_roles
+	lib.unknown(d)
 }
 
 iam_readable(i, name) if {
@@ -789,7 +873,10 @@ iam_readable(i, name) if {
 	lib.parsed(d)
 }
 
-iam_compared(i, _) if not creating(i)
+iam_compared(i, _) if {
+	not creating(i)
+	not lib.output_key_creating(i)
+}
 
 iam_compared(i, name) if iam_readable(i, name)
 
@@ -837,8 +924,9 @@ deny contains msg if {
 
 key_role_grants(i, name) := key_arn_grants(i, role_key(i, name))
 
+# role の暗号操作の object は、state の鍵と出力の鍵の和で IAM の S3 の object と突き合わせる。
 key_arn_grants(i, arn) := {{"document": r.document, "statement": s} |
-	some r in key_policies(i)
+	some r in key_policies(i) | output_key_policies(i)
 	some s in lib.statements(r.body)
 	s.Effect == "Allow"
 	is_object(s.Principal)
@@ -1173,7 +1261,8 @@ break_glass_via_exact(s, via) if {
 	{v | some v in lib.as_array(conditions(s).stringequals["kms:viaservice"])} == {via}
 }
 
-# break-glass の例外は、正規の instance の state Bucket の Bucket Policy と state の鍵の Key Policy にだけ置く。出力の Bucket と
+# break-glass の例外は、正規の instance の state Bucket の Bucket Policy と state の鍵の Key Policy と、report の鍵の Key Policy の
+# 管理の文（下の ec2_report_break_glass_principal）にだけ置く。出力の Bucket と
 # reference の root のメンバーの instance の policy に、その ARN か、どのアカウントでも同じ name・path の role に当たる値が
 # 現れれば落とす。出力の Bucket の Bucket Policy の Deny の例外は、ほかの規則が文の数（PLAN-RPE-03）と Effect（PLAN-AIO-06）
 # しか見ない。 v1.0.0 で削除: #141
@@ -1184,9 +1273,40 @@ deny contains msg if {
 	r.document.type in {"aws_s3_bucket_policy", "aws_kms_key_policy"}
 	lib.root_name(r.document.path) == break_glass_input_root
 	not r.document.address in {declared(i, "bucket_policy"), declared(i, "key_policy")}
-	walk(r.body, [_, v])
+	walk(r.body, [loc, v])
 	names_break_glass(v, arn)
-	msg := sprintf("[PLAN-SBW-12] %s: %s が break-glass の role の ARN %s に当たる値 %s を持っています。break-glass の例外は state Bucket の Bucket Policy と state の鍵の Key Policy にだけ置きます", [r.document.path, r.document.address, arn, v])
+	not ec2_report_break_glass_principal(r, loc, v, arn)
+	msg := sprintf("[PLAN-SBW-12] %s: %s が break-glass の role の ARN %s に当たる値 %s を持っています。break-glass の例外は state Bucket の Bucket Policy と state の鍵の Key Policy と、report の鍵の Key Policy の宣言の Sid の管理の文の Principal にだけ置きます", [r.document.path, r.document.address, arn, v])
+}
+
+# report の鍵は委任を持たず、break-glass の role を管理者に名指す（organization-baseline/ADR-0102 決定6）。例外は宣言した Key Policy
+# の、宣言の Sid の1つの文の Principal に限る。その文は、宣言の管理の Action のすべてを Resource "*" で条件なしに許す Allow で、
+# 名指す principal はその instance の break-glass の role の ARN の1つだけとする。ほかの文や値に break-glass が現れれば、今までどおり落とす。 v1.0.0 で削除: #141
+ec2_report_decl := object.get(object.get(data.policy_plan, "organization_baseline", {}), "ec2_report", {})
+
+ec2_report_break_glass_principal(r, loc, v, arn) if {
+	lib.iam_match(v, arn)
+	r.document.address == ec2_report_decl.key_policy
+	is_array(r.body.Statement)
+	count(loc) in {4, 5}
+	loc[0] == "Statement"
+	array.slice(loc, 2, 4) == ["Principal", "AWS"]
+	s := r.body.Statement[loc[1]]
+	is_string(ec2_report_decl.key_break_glass_statement_sid)
+	s.Sid == ec2_report_decl.key_break_glass_statement_sid
+	ec2_report_break_glass_statement(s)
+	count([x | some x in r.body.Statement; x.Sid == s.Sid]) == 1
+}
+
+ec2_report_break_glass_statement(s) if {
+	s.Effect == "Allow"
+	object.keys(s) == {"Sid", "Effect", "Principal", "Action", "Resource"}
+	object.keys(s.Principal) == {"AWS"}
+	count(lib.as_array(s.Principal.AWS)) == 1
+	s.Resource == "*"
+	is_array(ec2_report_decl.key_administration_actions)
+	count(ec2_report_decl.key_administration_actions) > 0
+	{a | some a in lib.lower_all(s.Action)} == {lower(a) | some a in ec2_report_decl.key_administration_actions}
 }
 
 names_break_glass(v, arn) if {

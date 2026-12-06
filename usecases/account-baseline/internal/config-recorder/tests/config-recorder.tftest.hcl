@@ -71,3 +71,24 @@ run "empty_regions" {
 
   expect_failures = [var.regions]
 }
+
+# sandbox の外で usecase の root が null を渡すと、ここで落ちる（usecase の count は var.env だけで決めるため）。
+run "delivery_must_not_be_null" {
+  command = plan
+
+  variables {
+    delivery = null
+  }
+
+  expect_failures = [var.delivery]
+}
+
+run "retention_days_must_not_be_null" {
+  command = plan
+
+  variables {
+    retention_days = null
+  }
+
+  expect_failures = [var.retention_days]
+}

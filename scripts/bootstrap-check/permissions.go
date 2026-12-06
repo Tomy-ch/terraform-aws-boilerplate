@@ -219,6 +219,7 @@ const (
 	gateDelegatedAdmin
 	gateWorkload
 	gateIdentityCenter
+	gateEc2Report
 )
 
 type gateState int
@@ -238,16 +239,20 @@ type gateResult struct {
 // section は、permissions の出力の1区分。gated は gate の policy が付いているときだけ評価する。付いていなければ
 // absentNote を出し、付き方を決められなければ、reportGate の区分では gate の NG を、それ以外では unknownNote を出す。
 // absentOK の区分は、gate の policy が無い構成も正しいので、plan の文書の評価でも付いていないことを NG にしない。
+// absentRows は、gate の policy が付いていないときだけ評価する行で、付いていれば attachedNote を注記として出し、
+// 確かめていない区分には数えない。
 type section struct {
-	heading     string
-	lead        []step
-	rows        []simRow
-	gate        gate
-	gated       []simRow
-	absentNote  string
-	unknownNote string
-	reportGate  bool
-	absentOK    bool
+	heading      string
+	lead         []step
+	rows         []simRow
+	gate         gate
+	gated        []simRow
+	absentNote   string
+	unknownNote  string
+	reportGate   bool
+	absentOK     bool
+	absentRows   []simRow
+	attachedNote string
 }
 
 // instanceRef は、IAM Identity Center のインスタンスの ARN。reason が空でなければ読めなかった理由。
@@ -462,6 +467,29 @@ func identityCenterGateOf(n names, got []string) gateResult {
 	}
 }
 
+// ec2ReportGate は、apply-identity の role に account status report の policy（governance-4）が付いているか。
+func ec2ReportGate(q *query, n names) (gateResult, error) {
+	got, reason, err := attachedNames(q, n.roleName(n.applyIdentity))
+	if err != nil {
+		return gateResult{}, err
+	}
+
+	if reason != "" {
+		return gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": list-attached-role-policies を読めないので、account status report の policy が付いているかを決められない", verdict{reason: reason})}, nil
+	}
+
+	return ec2ReportGateOf(n, got), nil
+}
+
+// ec2ReportGateOf は、apply-identity の role に付く managed policy の名前の一覧 got から、governance-4 の付き方を決める。
+func ec2ReportGateOf(n names, got []string) gateResult {
+	if slices.Contains(got, n.roleName(n.applyIdentity+"-governance-4")) {
+		return gateResult{state: gateAttached}
+	}
+
+	return gateResult{state: gateAbsent}
+}
+
 func workloadGate(q *query, n names) (gateResult, error) {
 	got, reason, err := attachedNames(q, n.roleName(n.apply))
 	if err != nil {
@@ -520,6 +548,7 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 	gp := n.policyARN(ai + "-governance")
 	gp2 := n.policyARN(ai + "-governance-2")
 	gp3 := n.policyARN(ai + "-governance-3")
+	gp4 := n.policyARN(ai + "-governance-4")
 	principals := "arn:aws:ssm:" + n.region + ":" + n.account + ":parameter/" + n.project + "/organization-baseline/identity-center-principals"
 	orgAccount := "arn:aws:organizations::" + n.account + ":account/o-exampleorg1/111111111111"
 	orgOU := "arn:aws:organizations::" + n.account + ":ou/o-exampleorg1/ou-ab12-exampl01"
@@ -619,7 +648,17 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			ctxEntry("kms:KeyOrigin", "AWS_KMS", "string"), ctxEntry("kms:MultiRegion", "false", "boolean"),
 		}
 	}
+	// 鍵の作成と Key Policy の書き込みの要求には lockout の安全チェックの迂回の値も載る（Provider は偽でも送る。真は bypass）。
+	// context を与える行でそれを欠くと、simulate-custom-policy はその Deny の文の条件キーを足りないと返し、行は NG になる。
+	bypassOffCtx := func(spec, usage string) []string {
+		return append(keyCtx(spec, usage), ctxEntry("kms:BypassPolicyLockoutSafetyCheck", "false", "boolean"))
+	}
 	or := iam + ":role/" + n.prefix + "-ops-heartbeat"
+	rb := "arn:aws:s3:::" + n.project + "-ec2-report-" + n.account + "-" + n.region + "-an"
+	rr := iam + ":role/ec2-report/" + n.project + "-ec2-report"
+	// report の鍵は作るまで ID が決まらない。workload の鍵と同じダミーで、鍵の性質の条件だけを見る。
+	rk := wk
+	ra := "arn:aws:kms:" + n.region + ":" + n.account + ":alias/" + n.project + "-ec2-report"
 	boundary := []string{ctxEntry("iam:PermissionsBoundary", bp, "string")}
 	passed := func(svc string) []string { return []string{ctxEntry("iam:PassedToService", svc, "string")} }
 
@@ -672,15 +711,17 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(allowed, plan, "*", "kms:ListAliases"),
 			sim(allowed, apply, "*", "kms:ListAliases"),
 			sim(implicitDeny, ai, "*", "kms:CreateKey"),
+			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":"+n.outputKeyAlias, "kms:CreateAlias"),
+			sim(implicitDeny, ai, "arn:aws:kms:"+n.region+":"+n.account+":alias/"+n.prefix+"-x", "kms:CreateAlias"),
 			sim(implicitDeny, ai, sk, "kms:CreateAlias", "kms:ScheduleKeyDeletion", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:UpdateKeyDescription", "kms:TagResource", "kms:Decrypt"),
 			sim(implicitDeny, ai, other, "kms:DescribeKey", "kms:PutKeyPolicy"),
+			// 鍵の性質の条件を満たすほかの鍵でも、読み取り・alias・rotation・Key Policy の設定を許さない（鍵の性質の条件で
+			// 限った Allow が残っていれば、条件を与えない行では見分けられない）。
 			sim(implicitDeny, plan, sk, "kms:PutKeyPolicy", "kms:Decrypt", "kms:GenerateDataKey"),
 			sim(implicitDeny, plan, other, "kms:DescribeKey"),
 			sim(implicitDeny, apply, sk, "kms:Decrypt", "kms:GenerateDataKey"),
-			sim(explicitDeny, apply, sk, "kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation",
-				"kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags",
-				"kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription"),
-			simCtx(explicitDeny, ai, "*", bypass, "kms:PutKeyPolicy"),
+			sim(explicitDeny, apply, sk, keyAdministrationActions...),
+			simCtx(explicitDeny, ai, "*", bypass, "kms:CreateKey", "kms:PutKeyPolicy"),
 		}},
 		{
 			heading: "# 統制の構成物と " + ai + " の policy（deployment-identity/ADR-0201 決定3・5・7・22）",
@@ -710,7 +751,15 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 					"sso:DeleteAccountAssignment", "sso:PutPermissionsPolicy", "sts:AssumeRoot"),
 				sim(implicitDeny, apply, "*", "sso:DescribePermissionSet", "sso:GetPermissionSet", "sso:ListAccountAssignments", "sso:ListInstances"),
 				simCtx(allowed, ai, n.roleARN(ai), policyARN(gp3), "iam:AttachRolePolicy"),
+				// account status report の policy（deployment-identity/ADR-0201 決定7）。
+				sim(allowed, ai, gp4, manage...),
+				simCtx(allowed, ai, n.roleARN(ai), policyARN(gp4), "iam:AttachRolePolicy"),
+				simCtx(implicitDeny, ai, n.roleARN(plan), policyARN(gp4), "iam:AttachRolePolicy"),
+				sim(explicitDeny, apply, gp4, "iam:CreatePolicyVersion"),
 				sim(explicitDeny, apply, bg, "iam:UpdateAssumeRolePolicy", "iam:AttachRolePolicy"),
+				// EC2 の account status report の Bucket と role（deployment-identity/ADR-0201 決定5）。
+				sim(explicitDeny, apply, rb, "s3:PutBucketPolicy"),
+				sim(explicitDeny, apply, rr, "iam:UpdateAssumeRolePolicy"),
 				sim(allowed, plan, principals, "ssm:GetParameter"),
 				sim(allowed, ai, principals, "ssm:GetParameter"),
 				sim(explicitDeny, apply, principals, "ssm:PutParameter", "ssm:DeleteParameter"),
@@ -723,6 +772,15 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 				simCtx(allowed, ai, bg, policyARN(admin), "iam:AttachRolePolicy"),
 				sim(implicitDeny, ai, "*", "organizations:DeleteOrganization"),
 				sim(implicitDeny, ai, bg, "iam:DeleteRole"),
+				// EC2 の account status report の Bucket・鍵・role の作成と設定（deployment-identity/ADR-0201 決定3・4）。削除は与えない。
+				sim(allowed, ai, rb, "s3:CreateBucket", "s3:PutBucketPolicy", "s3:PutLifecycleConfiguration"),
+				sim(implicitDeny, ai, rb, "s3:DeleteBucket"),
+				sim(allowed, ai, rr, "iam:CreateRole", "iam:PutRolePolicy"),
+				sim(implicitDeny, ai, rr, "iam:DeleteRole"),
+				simCtx(allowed, ai, rk, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:PutKeyPolicy"),
+				simCtx(allowed, ai, rk, keyCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:EnableKeyRotation", "kms:CreateAlias"),
+				sim(implicitDeny, ai, rk, "kms:ScheduleKeyDeletion"),
+				sim(allowed, ai, ra, "kms:CreateAlias"),
 			}, stackInstanceRows(n, otherRegion(n))...),
 			absentNote: "  統制の policy とメンバーの role の policy がまだ付いていないので、作成と設定の権限は確かめない（2つの policy を作って付ける apply の後にもう一度走らせる）",
 			reportGate: true,
@@ -915,6 +973,24 @@ func permissionSections(n names, sk, skReason string, ic instanceRef) []section 
 			sim(implicitDeny, unlock, wkey, "s3:GetObject", "s3:PutObject", "s3:DeleteObject"),
 			sim(implicitDeny, unlock, sk, "kms:Decrypt"),
 		}},
+		// 管理アカウントの apply-identity の role は、account status report の policy（governance-4）で鍵の性質の条件に合う
+		// 鍵の作成と設定を持つ。付いていれば作成が対称暗号の鍵でだけ通ることを、無い構成ではそれらを許さないことを見る。
+		{
+			heading: "# 鍵の性質の条件で限った作成と設定（deployment-identity/ADR-0201 決定3・4）",
+			gate:    gateEc2Report,
+			gated: []simRow{
+				simCtx(allowed, ai, "*", bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
+				simCtx(implicitDeny, ai, "*", bypassOffCtx("RSA_2048", "SIGN_VERIFY"), "kms:CreateKey"),
+			},
+			absentRows: []simRow{
+				simCtx(implicitDeny, ai, "*", bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:CreateKey"),
+				// 鍵の性質の条件を満たすほかの鍵でも、読み取り・alias・rotation・Key Policy の設定を許さない。
+				simCtx(implicitDeny, ai, other, bypassOffCtx("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT"), "kms:DescribeKey", "kms:CreateAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy"),
+			},
+			absentOK:     true,
+			attachedNote: "  account status report の policy が付いているので、鍵の性質の条件で限った作成とほかの鍵の設定を許さないことは確かめない（report の鍵の設定は統制の区分の条件つきの行が見る）",
+			unknownNote:  "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない",
+		},
 	}
 }
 
@@ -996,7 +1072,7 @@ func stackInstanceRows(n names, other string) []simRow {
 // permissionsSteps は、CI の role の権限を simulate-principal-policy で評価する確認の表。state の鍵の ARN を読めなければ、
 // それを NG として数え、その鍵に対する行は aws を呼ばずに NG にする。
 func permissionsSteps(q *query, n names) ([]step, error) {
-	sk, skReason, err := stateKeyARN(q, n)
+	sk, skReason, err := keyARN(q, n.keyAlias)
 	if err != nil {
 		return nil, err
 	}
@@ -1016,6 +1092,10 @@ func permissionsSteps(q *query, n names) ([]step, error) {
 	}
 
 	if gates[gateIdentityCenter], err = identityCenterGate(q, n); err != nil {
+		return nil, err
+	}
+
+	if gates[gateEc2Report], err = ec2ReportGate(q, n); err != nil {
 		return nil, err
 	}
 
@@ -1068,6 +1148,12 @@ func permissionsSteps(q *query, n names) ([]step, error) {
 		case s.gate == gateNone:
 		case g.state == gateAttached:
 			rowSteps(s.gated)
+
+			if s.attachedNote != "" {
+				steps = append(steps, noteStep(s.attachedNote))
+			}
+		case g.state == gateAbsent && len(s.absentRows) > 0:
+			rowSteps(s.absentRows)
 		case g.state == gateAbsent:
 			steps = append(steps, skipStep(s.absentNote))
 		case s.reportGate:

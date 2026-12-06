@@ -6,6 +6,7 @@ module "github_oidc" {
   github                  = var.github
   state_bucket_arn        = var.state_bucket_arn
   state_key_arn           = var.state_key_arn
+  output_key_arn          = var.output_key_arn
   plan_output_bucket_arn  = var.plan_output_bucket_arn
   apply_output_bucket_arn = var.apply_output_bucket_arn
   break_glass_arns        = var.break_glass_arns
@@ -15,6 +16,8 @@ module "github_oidc" {
 
   identity_center_instance_arn       = var.identity_center_instance_arn
   identity_center_member_account_ids = var.identity_center_member_account_ids
+
+  ec2_report = var.ec2_report
 
   log_archive_account_id = var.log_archive_account_id
   management_account_id  = var.management_account_id

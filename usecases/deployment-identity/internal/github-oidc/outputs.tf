@@ -7,7 +7,7 @@ output "role_arns" {
 
 output "roles" {
   description = "役割ごとの role の名前と、信頼条件が受け入れる GitHub の environment 名。"
-  value       = { for k, r in local.roles : k => { name = local.all_roles[k].name, environment = r.environment } }
+  value       = { for k, r in local.env_roles : k => { name = local.all_roles[k].name, environment = r.environment } }
 }
 
 output "role_policies" {
@@ -52,6 +52,14 @@ output "identity_center_manage_role_arn" {
 
   # 受け手の permission set の作成を付与の後に置く（organization-baseline/ADR-0204 決定11）。
   depends_on = [aws_iam_role_policy_attachment.governance_3]
+}
+
+output "ec2_report_manage_role_arn" {
+  description = "EC2 の account status report の Bucket と role を作る role（apply-identity）の ARN。その作成と読み取りの policy を role に付けた後に決まる。ec2_report を受けないときは null。"
+  value       = local.ec2_report ? local.role_arns["apply_identity"] : null
+
+  # 受け手の Bucket と role の作成を付与の後に置く（organization-baseline/ADR-0102 決定5）。
+  depends_on = [aws_iam_role_policy_attachment.governance_4, aws_iam_role_policy_attachment.governance_read]
 }
 
 output "workload_policies" {
