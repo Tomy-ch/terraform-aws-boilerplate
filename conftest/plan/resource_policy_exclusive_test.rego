@@ -564,7 +564,7 @@ created_rc(type, address, after, unknown_attrs) := {"address": address, "type": 
 # 作成の plan では鍵の ID も Key Policy の key_id も決まらない。宣言した組なので、宣言の外として落とさない。
 ec2_created := [
 	created_rc("aws_s3_bucket", ec2_bucket, {"bucket": "tabp-ec2-report"}, ["id", "arn"]),
-	created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(3)})}, []),
+	created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(5)})}, []),
 	created_rc("aws_kms_key", ec2_key, {}, ["id", "key_id", "arn"]),
 	created_rc("aws_kms_key_policy", ec2_key_policy, {}, ["key_id"]),
 ]
@@ -585,8 +585,8 @@ test_violation_second_policy_on_the_ec2_report_bucket if {
 }
 
 test_violation_ec2_report_bucket_policy_statement_count if {
-	more := array.concat([rc | some rc in ec2_created; rc.address != ec2_bucket_policy], [created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(4)})}, [])])
-	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 4 件で、宣言（policy_plan.organization_baseline.ec2_report.bucket_policy_statements）の 3 件と一致しません", [ec2_bucket_policy]), messages(more))
+	more := array.concat([rc | some rc in ec2_created; rc.address != ec2_bucket_policy], [created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(6)})}, [])])
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文が 6 件で、宣言（policy_plan.organization_baseline.ec2_report.bucket_policy_statements）の 5 件と一致しません", [ec2_bucket_policy]), messages(more))
 }
 
 # module が入力に在るのに宣言の address が無ければ、address が変わったとみなして落とす。
@@ -642,7 +642,7 @@ test_violation_ec2_report_bucket_policy_unreadable if {
 test_violation_second_policy_on_the_ec2_report_key if {
 	existing := [
 		rc("aws_s3_bucket", ec2_bucket, {"id": "ec2-id", "bucket": "tabp-ec2-report", "arn": "arn:aws:s3:::tabp-ec2-report"}),
-		rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(3)})}),
+		rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(5)})}),
 		rc("aws_kms_key", ec2_key, {"id": "ec2-key", "key_id": "ec2-key", "arn": "arn:aws:kms:ap-northeast-1:123456789012:key/ec2-key"}),
 		rc("aws_kms_key_policy", ec2_key_policy, {"key_id": "ec2-key"}),
 	]
@@ -657,4 +657,26 @@ test_violation_ec2_report_bucket_and_key_absent if {
 		some m in messages(partial)
 		contains(m, sprintf("の %s が入力にありません", [address]))
 	}
+}
+
+# 鍵の ARN を名指す Bucket Policy は、鍵と Bucket を作る plan で文書が決まらない。Bucket を作る plan では数えない。
+test_pass_ec2_report_bucket_policy_unknown_while_bucket_created if {
+	created := [
+		created_rc("aws_s3_bucket", ec2_bucket, {"bucket": "tabp-ec2-report"}, ["id", "arn"]),
+		created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report"}, ["policy"]),
+		created_rc("aws_kms_key", ec2_key, {}, ["id", "key_id", "arn"]),
+		created_rc("aws_kms_key_policy", ec2_key_policy, {}, ["key_id"]),
+	]
+	count(messages(created)) == 0
+}
+
+# 作り終えた Bucket の Bucket Policy の文書が plan で決まらなければ、数えられないので落とす。
+test_violation_ec2_report_bucket_policy_unknown_on_existing_bucket if {
+	existing := [
+		rc("aws_s3_bucket", ec2_bucket, {"id": "ec2-id", "bucket": "tabp-ec2-report", "arn": "arn:aws:s3:::tabp-ec2-report"}),
+		created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report"}, ["policy"]),
+		rc("aws_kms_key", ec2_key, {"id": "ec2-key", "key_id": "ec2-key", "arn": "arn:aws:kms:ap-northeast-1:123456789012:key/ec2-key"}),
+		rc("aws_kms_key_policy", ec2_key_policy, {"key_id": "ec2-key"}),
+	]
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか", [ec2_bucket_policy]), messages(existing))
 }

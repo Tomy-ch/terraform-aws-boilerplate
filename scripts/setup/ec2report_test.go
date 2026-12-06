@@ -84,22 +84,33 @@ func ec2Reports(reports ...string) awsResult {
 	return ok(`{"Reports":[` + strings.Join(reports, ",") + `]}`)
 }
 
-// ec2Attr は、要約の属性の1件。unmatched はアカウントの、regional はリージョンごとの揃わないアカウントの数。
+// ec2Attr は、1つのアカウントの report の要約の属性の1件。unmatched はアカウントの、regional はリージョンごとの揃わない
+// アカウントの数。
 func ec2Attr(name, value string, unmatched int, regional ...int) string {
-	regions := make([]string, len(regional))
-	for i, n := range regional {
-		regions[i] = fmt.Sprintf(`{"RegionName":"r%d","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":%d}`, i, n)
-	}
-
-	return fmt.Sprintf(`{"AttributeName":%q,"MostFrequentValue":%q,"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":%d,"RegionalSummaries":[%s]}`,
-		name, value, unmatched, strings.Join(regions, ","))
+	return ec2AttrOf(1-unmatched, name, value, unmatched, regional...)
 }
 
-// ec2GoodAttrs は、期待値のすべてが揃った属性の並び。
+// ec2AttrOf は、最も多い値と揃うアカウントの数を matched にした ec2Attr。
+func ec2AttrOf(matched int, name, value string, unmatched int, regional ...int) string {
+	regions := make([]string, len(regional))
+	for i, n := range regional {
+		regions[i] = fmt.Sprintf(`{"RegionName":"r%d","NumberOfMatchedAccounts":%d,"NumberOfUnmatchedAccounts":%d}`, i, matched, n)
+	}
+
+	return fmt.Sprintf(`{"AttributeName":%q,"MostFrequentValue":%q,"NumberOfMatchedAccounts":%d,"NumberOfUnmatchedAccounts":%d,"RegionalSummaries":[%s]}`,
+		name, value, matched, unmatched, strings.Join(regions, ","))
+}
+
+// ec2GoodAttrs は、1つのアカウントの report で、期待値のすべてが揃った属性の並び。
 func ec2GoodAttrs() []string {
+	return ec2GoodAttrsOf(1)
+}
+
+// ec2GoodAttrsOf は、accounts のアカウントの report で、期待値のすべてが揃った属性の並び。
+func ec2GoodAttrsOf(accounts int) []string {
 	out := make([]string, 0, len(ec2Want))
 	for _, p := range keysOf(ec2Want) {
-		out = append(out, ec2Attr(ec2AttributeNames[p], ec2Want[p], 0, 0, 0))
+		out = append(out, ec2AttrOf(accounts, ec2AttributeNames[p], ec2Want[p], 0, 0, 0))
 	}
 
 	return out
@@ -131,7 +142,7 @@ func ec2World(t *testing.T) *fakeAWS {
 	m[ec2DescribeAll] = ec2Reports(ec2ReportJSON("complete", ec2Bucket, ec2Member))
 	m[ec2DescribeOne] = ec2Reports(ec2ReportJSON("complete", ec2Bucket, ec2Member))
 	m[ec2SummaryCall] = ok(ec2SummaryJSON(1, 0, ec2GoodAttrs()...))
-	m[ec2ListObjects] = ok(`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`)
+	m[ec2ListObjects] = ok(`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv","Size":10}]}`)
 
 	return newFakeAWS(t, m)
 }
@@ -732,6 +743,15 @@ func Test_startEc2Report(t *testing.T) {
 		assert.Contains(t, out.String(), "ReportId: "+id+"\n")
 		assert.NotContains(t, out.String(), "伏せて出しました")
 	})
+
+	t.Run("読み直した report の ReportId が違えば errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := startWorld(t)
+		f.onWrite(ec2StartWrite, map[string]awsResult{ec2DescribeOne: ec2Reports(ec2ReportJSONOf("dpr-other", "running", ec2Bucket, ec2Member))})
+		term, _ := tty("tabp\n")
+		require.ErrorIs(t, startEc2Report(ec2Options(), testClient(f, "ec2 start-declarative-policies-report"), term, testOrg(t)), errNG)
+	})
 }
 
 func Test_waitEc2Report(t *testing.T) {
@@ -893,7 +913,7 @@ func Test_judgeEc2Summary(t *testing.T) {
 	t.Run("期待値がすべて揃えば ✅ だけで、表に無い属性は判定しないと出す", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := judge(t, ec2SummaryJSON(3, 0, append(ec2GoodAttrs(), ec2Attr("vpc_block_public_access", "off", 2, 2))...), 3)
+		out, err := judge(t, ec2SummaryJSON(3, 0, append(ec2GoodAttrsOf(3), ec2AttrOf(1, "vpc_block_public_access", "off", 2, 2))...), 3)
 		require.NoError(t, err)
 		assert.Contains(t, out, "判定しない（ec2-defaults が持たない属性）: vpc_block_public_access = off")
 		assert.NotContains(t, out, "❌")
@@ -917,8 +937,8 @@ func Test_judgeEc2Summary(t *testing.T) {
 		expected int
 		row      string
 	}{
-		"アカウントが0":          {ec2SummaryJSON(0, 0, ec2GoodAttrs()...), 0, "❌ report のアカウントの数が 0"},
-		"アカウントの数が期待と違う":    {ec2SummaryJSON(2, 0, ec2GoodAttrs()...), 3, "❌ report のアカウントの数が 3 である（2）"},
+		"アカウントが0":          {ec2SummaryJSON(0, 0, ec2GoodAttrsOf(0)...), 0, "❌ report のアカウントの数が 0"},
+		"アカウントの数が期待と違う":    {ec2SummaryJSON(2, 0, ec2GoodAttrsOf(2)...), 3, "❌ report のアカウントの数が 3 である（2）"},
 		"アカウントの数が無い":       {`{"NumberOfFailedAccounts":0,"AttributeSummaries":[` + strings.Join(ec2GoodAttrs(), ",") + `]}`, 1, "❌ report のアカウントの数が 1 である（-1）"},
 		"取れなかったアカウントが在る":   {ec2SummaryJSON(1, 1, ec2GoodAttrs()...), 1, "❌ 属性を取れなかったアカウントが無い"},
 		"取れなかったアカウントの数が無い": {`{"NumberOfAccounts":1,"AttributeSummaries":[` + strings.Join(ec2GoodAttrs(), ",") + `]}`, 1, "❌ 属性を取れなかったアカウントが無い"},
@@ -940,9 +960,9 @@ func Test_judgeEc2Summary(t *testing.T) {
 			out, err := judge(t, tc.src, tc.expected)
 			require.ErrorIs(t, err, errNG)
 			assert.Contains(t, out, tc.row)
-			// 属性が1つも無い要約では、表の項目ごとの「見つからない」も ❌ になる。
+			// 属性が1つも無い要約では表の項目ごとの「見つからない」も、アカウントの数が無い要約では項目ごとの揃いも ❌ になる。
 			ngs := 1
-			if name == "属性が1つも無い" {
+			if name == "属性が1つも無い" || name == "アカウントの数が無い" {
 				ngs += len(ec2Want)
 			}
 
@@ -976,6 +996,37 @@ func Test_judgeEc2Summary(t *testing.T) {
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, 1, strings.Count(out, "❌ "))
 	})
+
+	t.Run("リージョンの名前が無ければ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		attr := `{"AttributeName":"` + ec2AttributeNames[hop] + `","MostFrequentValue":"2","NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"NumberOfMatchedAccounts":1,"NumberOfUnmatchedAccounts":0}]}`
+		out, err := judge(t, ec2SummaryJSON(1, 0, replaced(hop, attr)...), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Equal(t, 1, strings.Count(out, "❌ "))
+		assert.Contains(t, out, "❌ "+hop+" の値が")
+	})
+
+	for name, attr := range map[string]string{
+		"揃うアカウントの数がアカウントの数より少ない": ec2AttrOf(2, ec2AttributeNames[hop], "2", 0, 0),
+		"揃うアカウントの数が無い":           `{"AttributeName":"` + ec2AttributeNames[hop] + `","MostFrequentValue":"2","NumberOfUnmatchedAccounts":0,"RegionalSummaries":[{"RegionName":"r","NumberOfUnmatchedAccounts":0}]}`,
+	} {
+		t.Run(name+"なら ❌", func(t *testing.T) {
+			t.Parallel()
+
+			attrs := ec2GoodAttrsOf(3)
+			for i, p := range keysOf(ec2Want) {
+				if p == hop {
+					attrs[i] = attr
+				}
+			}
+
+			out, err := judge(t, ec2SummaryJSON(3, 0, attrs...), 3)
+			require.ErrorIs(t, err, errNG)
+			assert.Equal(t, 1, strings.Count(out, "❌ "))
+			assert.Contains(t, out, "❌ "+hop+" の値が")
+		})
+	}
 }
 
 func Test_ec2ReportObjectExists(t *testing.T) {
@@ -985,13 +1036,16 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 		resp string
 		want bool
 	}{
-		"key の最後の段が名前で始まる":                {`{"Contents":[{"Key":"x/ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, true},
-		"別の report の object だけ":           {`{"Contents":[{"Key":"ec2_` + ec2Member + `_dpr-other_20261206T0100Z.csv"}]}`, false},
-		"別の対象の object だけ":                 {`{"Contents":[{"Key":"ec2_333333333333_` + ec2ReportID + `_20261206T0100Z.csv"}]}`, false},
+		"key の最後の段が名前で始まる":                {`{"Contents":[{"Key":"x/ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv","Size":10}]}`, true},
+		"別の report の object だけ":           {`{"Contents":[{"Key":"ec2_` + ec2Member + `_dpr-other_20261206T0100Z.csv","Size":10}]}`, false},
+		"別の対象の object だけ":                 {`{"Contents":[{"Key":"ec2_333333333333_` + ec2ReportID + `_20261206T0100Z.csv","Size":10}]}`, false},
 		"Bucket が空":                       {`{}`, false},
 		"応答が空":                            {``, false},
 		"応答が空白と改行だけ":                      {" \n\t\n", false},
-		"report の ID を接頭辞に持つ別の report だけ": {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `d_20261206T0100Z.csv"}]}`, false},
+		"名前の段で終わる folder の印だけ":            {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_x/","Size":0}]}`, false},
+		"空の CSV だけ":                       {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv","Size":0}]}`, false},
+		"CSV でない object だけ":               {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.json","Size":10}]}`, false},
+		"report の ID を接頭辞に持つ別の report だけ": {`{"Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `d_20261206T0100Z.csv","Size":10}]}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1016,7 +1070,7 @@ func Test_ec2ReportObjectExists(t *testing.T) {
 		"応答が JSON の object でない":        `[]`,
 		"応答が JSON でない":                 `{x`,
 		"一覧が続きを残す":                     `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[]}`,
-		"続きを残す一覧に report の object が在る": `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv"}]}`,
+		"続きを残す一覧に report の object が在る": `{"IsTruncated":true,"NextContinuationToken":"n","Contents":[{"Key":"ec2_` + ec2Member + `_` + ec2ReportID + `_20261206T0100Z.csv","Size":10}]}`,
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -1154,6 +1208,46 @@ func Test_checkEc2Report(t *testing.T) {
 		var out bytes.Buffer
 		require.ErrorIs(t, checkEc2Report(checkOptions(), testClient(f), &out, testOrg(t)), errAWSResponse)
 		assert.NotContains(t, out.String(), "✅ report のアカウントの数")
+	})
+
+	ouWorld := func(t *testing.T, accounts int) *fakeAWS {
+		t.Helper()
+
+		f := ec2World(t)
+		maps.Copy(f.responses, map[string]awsResult{
+			"organizations list-roots": ok(`{"Roots":[{"Id":"r-1"}]}`),
+			"organizations list-organizational-units-for-parent --parent-id r-1":  ok(`{"OrganizationalUnits":[{"Id":"ou-w","Name":"Workloads"}]}`),
+			"organizations list-accounts-for-parent --parent-id ou-w":             ok(`{"Accounts":[{"Id":"333333333333","Name":"x","State":"ACTIVE"},{"Id":"444444444444","Name":"y","State":"ACTIVE"}]}`),
+			"organizations list-organizational-units-for-parent --parent-id ou-w": ok(`{"OrganizationalUnits":[]}`),
+		})
+		f.responses[ec2DescribeOne] = ec2Reports(ec2ReportJSON("complete", ec2Bucket, "ou-w"))
+		f.responses[ec2SummaryCall] = ok(ec2SummaryJSON(accounts, 0, ec2GoodAttrsOf(accounts)...))
+		f.responses[ec2ListObjects] = ok(`{"Contents":[{"Key":"ec2_ou-w_` + ec2ReportID + `_20261206T0100Z.csv","Size":10}]}`)
+
+		return f
+	}
+
+	ouOptions := func() options {
+		o := checkOptions()
+		o.env, o.ou = "", "Workloads"
+
+		return o
+	}
+
+	t.Run("OU の ACTIVE のアカウント2つと report のアカウントの数が揃えば ✅", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		require.NoError(t, checkEc2Report(ouOptions(), testClient(ouWorld(t, 2)), &out, testOrg(t)))
+		assert.Contains(t, out.String(), "✅ report のアカウントの数が 2 である（2）")
+	})
+
+	t.Run("OU の ACTIVE のアカウント2つに report のアカウントが1つなら ❌", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+		require.ErrorIs(t, checkEc2Report(ouOptions(), testClient(ouWorld(t, 1)), &out, testOrg(t)), errNG)
+		assert.Contains(t, out.String(), "❌ report のアカウントの数が 2 である（1）")
 	})
 }
 

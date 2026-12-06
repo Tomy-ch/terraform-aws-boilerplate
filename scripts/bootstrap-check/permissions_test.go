@@ -94,6 +94,8 @@ var (
 		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-identity-governance-4]: 1 件が implicitDeny",
 		"apply $policy/apply-identity-governance-4: 1 件が explicitDeny",
 		"apply $bg: 2 件が explicitDeny",
+		"apply arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an: 1 件が explicitDeny",
+		"apply arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report: 1 件が explicitDeny",
 		"plan $principals: 1 件が allowed",
 		"apply-identity $principals: 1 件が allowed",
 		"apply $principals: 2 件が explicitDeny",
@@ -105,6 +107,14 @@ var (
 		"apply-identity $bg [iam:PolicyARN=arn:aws:iam::aws:policy/AdministratorAccess]: 1 件が allowed",
 		"apply-identity *: 1 件が implicitDeny",
 		"apply-identity $bg: 1 件が implicitDeny",
+		"apply-identity arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an: 3 件が allowed",
+		"apply-identity arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an: 1 件が implicitDeny",
+		"apply-identity arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report: 2 件が allowed",
+		"apply-identity arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-0000000000a1 [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が allowed",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-0000000000a1 [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false]: 1 件が allowed",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-0000000000a1: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-ec2-report: 1 件が allowed",
 		"apply-identity $ss: 2 件が allowed",
 		"apply-identity $st: 2 件が allowed",
 		"apply-identity $ty [cloudformation:TargetRegion=ap-northeast-1]: 2 件が allowed",
@@ -331,10 +341,10 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 163
+	permissionsBase      = 165
 	identityCenterGated  = 21
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
-	governanceGated      = 31
+	governanceGated      = 39
 	delegatedGated       = 18
 	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
 	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
@@ -485,6 +495,8 @@ var permRowActions = []string{
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-4 (string)",
 	"iam:CreatePolicyVersion",
 	"iam:UpdateAssumeRolePolicy iam:AttachRolePolicy",
+	"s3:PutBucketPolicy",
+	"iam:UpdateAssumeRolePolicy",
 	"ssm:GetParameter",
 	"ssm:GetParameter",
 	"ssm:PutParameter ssm:DeleteParameter",
@@ -494,6 +506,14 @@ var permRowActions = []string{
 	"iam:AttachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/AdministratorAccess (string)",
 	"organizations:DeleteOrganization",
 	"iam:DeleteRole",
+	"s3:CreateBucket s3:PutBucketPolicy s3:PutLifecycleConfiguration",
+	"s3:DeleteBucket",
+	"iam:CreateRole iam:PutRolePolicy",
+	"iam:DeleteRole",
+	"kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
+	"kms:EnableKeyRotation ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean)",
+	"kms:ScheduleKeyDeletion",
+	"kms:CreateAlias",
 	"$inst",
 	"$inst",
 	"$inst ; cloudformation:TargetRegion = ap-northeast-1 (stringList)",
@@ -1574,8 +1594,8 @@ func Test_permissionSections(t *testing.T) {
 		a0 := "arn:aws:kms:ap-northeast-1:<account>:key/00000000-0000-0000-0000-0000000000a0"
 		a1 := "arn:aws:kms:ap-northeast-1:<account>:key/00000000-0000-0000-0000-0000000000a1"
 
-		require.Len(t, masked, 6)
-		assert.Equal(t, []string{a0, a0, a0, a1, a1, a1}, masked)
+		require.Len(t, masked, 9)
+		assert.Equal(t, []string{a0, a0, a0, a1, a1, a1, a1, a1, a1}, masked)
 	})
 
 	t.Run("各行の role・resource・context・判定・action の数が、表と独立に書いた desc の一覧と一致する", func(t *testing.T) {

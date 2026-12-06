@@ -8,8 +8,10 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
+  # Bucket Policy が鍵の ARN を名指すので、plan の時点で ARN を与える。
   mock_resource "aws_kms_key" {
-    defaults = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000" }
+    override_during = plan
+    defaults        = { arn = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000" }
   }
 }
 
@@ -21,7 +23,7 @@ variables {
 }
 
 # Bucket Policy は Deny だけを持ち、書き込みの許可は role の identity policy が持つ（organization-baseline/ADR-0102 決定1）。
-# 文書は名前から組むので plan で決まる。
+# 文書は名前と鍵の ARN から組む。
 run "bucket_policy" {
   command = plan
 
@@ -49,6 +51,22 @@ run "bucket_policy" {
           Condition = { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report" } }
         },
         {
+          Sid       = "DenyObjectWriteWithOtherEncryption"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
+          Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption" = "aws:kms" } }
+        },
+        {
+          Sid       = "DenyObjectWriteWithOtherKey"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "s3:PutObject"
+          Resource  = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an/*"
+          Condition = { StringNotEqualsIfExists = { "s3:x-amz-server-side-encryption-aws-kms-key-id" = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000" } }
+        },
+        {
           Sid       = "DenyObjectDeletion"
           Effect    = "Deny"
           Principal = "*"
@@ -57,7 +75,7 @@ run "bucket_policy" {
         },
       ]
     }
-    error_message = "Bucket Policy が、TLS の要求・report の role の外の書き込み・削除を拒む3つの Deny だけになっていません。"
+    error_message = "Bucket Policy が、TLS の要求・report の role の外の書き込み・aws:kms でない暗号化の書き込み・report の鍵でない鍵の書き込み・削除を拒む5つの Deny だけになっていません。"
   }
 
   # 指す先の名前が plan で決まり、作成の plan でも resource_policy_exclusive が読める。

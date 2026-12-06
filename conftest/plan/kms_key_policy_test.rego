@@ -1429,8 +1429,14 @@ test_violation_named_admin_with_wildcard_principal if {
 	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:role/*"]}])) == {"[PLAN-KMS-04]"}
 }
 
-test_violation_named_admin_with_user_principal if {
-	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/x"]}])) == {"[PLAN-KMS-04]"}
+# 段4 の実行者（path の無い IAM user）は名指しの管理の文に入れる（organization-baseline/ADR-0102 決定3）。
+test_pass_named_admin_with_bootstrap_user if {
+	bootstrap := json.patch(named_deleter, [{"op": "replace", "path": "/Sid", "value": "BootstrapExecutorKeyAdministration"}, {"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/tabp-bootstrap"]}])
+	count(with_named(named, array.concat(good_named, [bootstrap]))) == 0
+}
+
+test_violation_named_admin_with_user_principal_with_path if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/bootstrap/x"]}])) == {"[PLAN-KMS-04]"}
 }
 
 test_violation_named_admin_with_root_principal if {
@@ -1460,4 +1466,28 @@ test_violation_named_declaration_malformed if {
 		found := with_named(named, good_named) with data.policy_plan.kms_key_policy.named_administrators as d
 		fixture.has("[PLAN-KMS-02]", found)
 	}
+}
+
+# 名指しの Key Policy も、名指した role の作り直しで書き直す（PLAN-KMS-10）。
+named_noop := unchanged(created_key_policy(named, good_named))
+
+test_violation_named_key_policy_role_replaced_unchanged if {
+	role := {"address": "module.organization_baseline.module.ec2_report.aws_iam_role.this", "type": "aws_iam_role", "change": {"actions": ["delete", "create"], "after": {"name": "tabp-ec2-report", "path": "/ec2-report/"}, "after_unknown": {}}}
+	msgs := p.deny with input as fixture.plan([key_policy([root, via_s3]), named_noop, role])
+	msgs == {sprintf("[PLAN-KMS-10] p.json: role %s を作るのに、それを名指す %s を書き直しません。KMS は作る前の role を名指し続けます", [role.address, named])}
+}
+
+test_pass_named_key_policy_unnamed_role_replaced if {
+	role := {"address": "module.x.aws_iam_role.this", "type": "aws_iam_role", "change": {"actions": ["delete", "create"], "after": {"name": "other", "path": "/"}, "after_unknown": {}}}
+	count(p.deny) == 0 with input as fixture.plan([key_policy([root, via_s3]), named_noop, role])
+}
+
+# 宣言した名指しの Key Policy と同じ文書を、宣言の外の address に置いても、委任の無い Key Policy として落とす（PLAN-KMS-02）。
+test_violation_named_body_at_undeclared_address if {
+	found := p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(named, good_named), created_key_policy("module.other.aws_kms_key_policy.this", good_named)])
+	fixture.has("[PLAN-KMS-02] p.json: module.other.aws_kms_key_policy.this のアカウントへの委任の Allow が 0 件です", found)
+}
+
+test_violation_named_admin_with_non_string_action if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Action", "value": [123]}])) == {"[PLAN-KMS-04]"}
 }

@@ -186,6 +186,20 @@ run "ec2_report_key_principals" {
   }
 }
 
+# 段4 の実行者は、state-backend と同じ入力で受け、report の鍵の管理者として名指す（organization-baseline/ADR-0102 決定3）。
+run "ec2_report_key_bootstrap_executor" {
+  command = plan
+
+  variables {
+    bootstrap_executor_user_name = "tabp-bootstrap"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(module.ec2_report.key_policy).Statement : s.Principal.AWS] == [["arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"], ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"], ["arn:aws:iam::111111111111:role/tabp-admin-ci-plan"], ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"], ["arn:aws:iam::111111111111:user/tabp-bootstrap"]]
+    error_message = "bootstrap_executor_user_name の user が、report の鍵の5つ目の文に名指されていません。"
+  }
+}
+
 run "identity_center_outputs" {
   command = apply
 

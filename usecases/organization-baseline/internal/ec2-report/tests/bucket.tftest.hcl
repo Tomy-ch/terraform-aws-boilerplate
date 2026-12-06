@@ -179,3 +179,14 @@ run "bucket_name_over_63" {
 
   expect_failures = [aws_s3_bucket.this]
 }
+
+# report の key の接頭辞は文書が定めないので、規則は Bucket のすべての object に掛ける。prefix は Provider が computed に
+# するので plan で決まらず、mock の apply は乱数を入れる。plan で決まる and と tag を見る。
+run "lifecycle_filter" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for r in aws_s3_bucket_lifecycle_configuration.this.rule : length(r.filter) == 1 && length(one(r.filter).and) == 0 && length(one(r.filter).tag) == 0])
+    error_message = "lifecycle の規則の filter が、tag と and の無い1つの filter になっていません。"
+  }
+}

@@ -530,3 +530,13 @@ run "rejects_ec2_report_plan_role_arn_not_role" {
 
   expect_failures = [var.ec2_report_plan_role_arn]
 }
+
+run "rejects_bootstrap_executor_user_name_with_path" {
+  command = plan
+
+  variables {
+    bootstrap_executor_user_name = "bootstrap/tabp"
+  }
+
+  expect_failures = [var.bootstrap_executor_user_name]
+}

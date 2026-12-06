@@ -93,6 +93,12 @@ run "admin_state_bucket_name" {
     condition     = output.plan_output_bucket_name == "tabp-admin-tfplan-123456789012-ap-northeast-1-an"
     error_message = "output plan_output_bucket_name が管理アカウントの plan の出力の Bucket の名前を返していません。"
   }
+
+  # 人が report の profile の role_arn に写す output（docs/setup/organization-baseline.md 3.15）。
+  assert {
+    condition     = output.ec2_report_role_arn == "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+    error_message = "output ec2_report_role_arn が report を始める role の ARN を返していません。"
+  }
 }
 
 run "admin_state_key_alias_name" {

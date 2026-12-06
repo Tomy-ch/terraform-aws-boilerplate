@@ -267,3 +267,46 @@ run "rejects_report_role_as_plan_role" {
 
   expect_failures = [aws_kms_key_policy.this]
 }
+
+# 段4 の実行者は、渡したときだけ鍵の管理者として名指す（organization-baseline/ADR-0102 決定3）。
+run "key_policy_with_bootstrap_executor" {
+  command = plan
+
+  variables {
+    bootstrap_executor_user_name = "tabp-bootstrap"
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key_policy.this.policy).Statement) == 5
+    error_message = "段4 の実行者を渡したのに、Key Policy が5つの文になっていません。"
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key_policy.this.policy).Statement[4].Sid == "BootstrapExecutorKeyAdministration" && jsondecode(aws_kms_key_policy.this.policy).Statement[4].Principal == { AWS = ["arn:aws:iam::111111111111:user/tabp-bootstrap"] } && jsondecode(aws_kms_key_policy.this.policy).Statement[4].Resource == "*"
+    error_message = "段4 の実行者の文が、path の無い IAM user を名指す BootstrapExecutorKeyAdministration になっていません。"
+  }
+
+  assert {
+    condition     = jsondecode(aws_kms_key_policy.this.policy).Statement[4].Action == jsondecode(aws_kms_key_policy.this.policy).Statement[1].Action
+    error_message = "段4 の実行者の管理の Action が、break-glass の role と同じ21 Action になっていません。"
+  }
+}
+
+run "key_policy_without_bootstrap_executor" {
+  command = plan
+
+  assert {
+    condition     = length(jsondecode(aws_kms_key_policy.this.policy).Statement) == 4 && !strcontains(aws_kms_key_policy.this.policy, ":user/")
+    error_message = "段4 の実行者を渡さないのに、Key Policy に IAM user の文があります。"
+  }
+}
+
+run "rejects_bootstrap_executor_arn" {
+  command = plan
+
+  variables {
+    bootstrap_executor_user_name = "arn:aws:iam::111111111111:user/tabp-bootstrap"
+  }
+
+  expect_failures = [var.bootstrap_executor_user_name]
+}

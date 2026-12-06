@@ -365,3 +365,66 @@ test_violation_admin_actions_declaration_removed_key if {
 test_pass_only_unrelated_modules if {
 	count(messages([rc("aws_iam_role", "module.other.aws_iam_role.this", {"name": "x", "path": "/"})])) == 0
 }
+
+bootstrap_user := "arn:aws:iam::111111111111:user/tabp-bootstrap"
+
+key_bootstrap(principals, actions) := {"Sid": "BootstrapExecutorKeyAdministration", "Effect": "Allow", "Principal": {"AWS": principals}, "Action": actions, "Resource": "*"}
+
+# 段4 の実行者の文は、宣言の Sid で1つまで受ける（決定3）。
+test_pass_with_bootstrap_executor if {
+	count(messages(with_key_statements(array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions)])))) == 0
+}
+
+test_violation_bootstrap_executor_shapes if {
+	every b in [
+		key_bootstrap(["arn:aws:iam::222222222222:user/tabp-bootstrap"], admin_actions),
+		key_bootstrap(["arn:aws:iam::111111111111:user/x/tabp-bootstrap"], admin_actions),
+		key_bootstrap([apply_identity_arn], admin_actions),
+		key_bootstrap([bootstrap_user, "arn:aws:iam::111111111111:user/other"], admin_actions),
+		key_bootstrap([bootstrap_user], [a | some a in admin_actions; a != "kms:ScheduleKeyDeletion"]),
+		json.patch(key_bootstrap([bootstrap_user], admin_actions), [{"op": "add", "path": "/Condition", "value": {"Bool": {"aws:MultiFactorAuthPresent": "true"}}}]),
+	] {
+		ids(with_key_statements(array.concat(good_key_statements(write), [b]))) == {"[PLAN-EC2R-04]"}
+	}
+}
+
+test_violation_two_bootstrap_executors if {
+	s := array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions), key_bootstrap(["arn:aws:iam::111111111111:user/other"], admin_actions)])
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+# 宣言の Sid でない user の文は、4つの文の外の文として落とす。
+test_violation_bootstrap_executor_with_other_sid if {
+	b := json.patch(key_bootstrap([bootstrap_user], admin_actions), [{"op": "replace", "path": "/Sid", "value": "Other"}])
+	ids(with_key_statements(array.concat(good_key_statements(write), [b]))) == {"[PLAN-EC2R-04]"}
+}
+
+# 削除を除く管理は apply-identity の role に、読み取りは plan の role に名指す。入れ替えれば落とす。
+test_violation_admin_and_reader_swapped if {
+	s := [key_admin([plan_arn]), key_deleter([break_glass_arn]), key_read([apply_identity_arn]), key_crypto([role_arn], write)]
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+test_violation_admin_role_name_suffix if {
+	s := [key_admin(["arn:aws:iam::111111111111:role/other"]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+test_violation_reader_role_name_suffix if {
+	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read(["arn:aws:iam::111111111111:role/x/tabp-admin-ci-plan"]), key_crypto([role_arn], write)]
+	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+# 鍵の生成を許す文が S3 の外のサービスを経由すれば、report の書き込みの object に数えない。
+test_violation_key_crypto_via_other_service if {
+	c := json.patch(key_crypto([role_arn], write), [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.ap-northeast-1.amazonaws.com"}])
+	ids(with_key_statements([key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), c])) == {"[PLAN-EC2R-03]"}
+}
+
+test_violation_all_write_targets_empty if {
+	r := rc("aws_iam_role_policy", "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this", {"policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": sprintf("%s/*", [bucket_arn])}]})})
+	b := rc("aws_s3_bucket_policy", "module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this", {"policy": json.marshal({"Statement": [{"Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObject", "Resource": sprintf("%s/*", [bucket_arn])}]})})
+	c := json.patch(key_crypto([role_arn], write), [{"op": "replace", "path": "/Action", "value": ["kms:Decrypt"]}])
+	found := ids([all_good[0], r, b, key_policy_of([key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn]), c]), break_glass_role])
+	"[PLAN-EC2R-03]" in found
+}

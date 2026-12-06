@@ -4882,6 +4882,17 @@ run "ec2_report_in_admin" {
     }
   }
 
+  # mock は policy の ARN を同じ値にするので、付与が governance-4 を指すことを見分けられる値にする。
+  override_resource {
+    target = aws_iam_policy.governance_4[0]
+    values = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-4" }
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.governance_4[0].policy_arn == "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-4"
+    error_message = "統制の4つ目の付与が、統制の4つ目の policy を指していません。"
+  }
+
   assert {
     condition = jsondecode(aws_iam_policy.governance_4[0].policy).Statement == [
       { Sid = "CreateEc2ReportBucket", Effect = "Allow", Action = "s3:CreateBucket", Resource = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an" },
@@ -5116,4 +5127,34 @@ run "rejects_ec2_report_bucket_in_other_partition" {
   }
 
   expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+# IAM Identity Center の policy（governance-3）も付く管理アカウントでも、鍵の削除を許さない。
+run "ec2_report_with_identity_center" {
+  command = apply
+
+  variables {
+    identity_center_instance_arn = "arn:aws:sso:::instance/ssoins-0123456789abcdef"
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  assert {
+    condition     = length(aws_iam_policy.governance_3) == 1 && length(aws_iam_policy.governance_4) == 1
+    error_message = "Identity Center と report の policy の両方がありません。"
+  }
+
+  # 鍵の削除は IAM では与えない（deployment-identity/ADR-0201 決定3）。wildcard の Action も、kms:ScheduleKeyDeletion に当たれば落とす。
+  assert {
+    condition = alltrue([
+      for p in concat(
+        [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
+        [for g in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.governance_read, aws_iam_policy.governance_3, aws_iam_policy.governance_4, aws_iam_policy.members) : g.policy],
+      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || alltrue([for a in flatten([lookup(st, "Action", [])]) : can(regex("^${replace(replace(lower(a), "*", ".*"), "?", ".")}$", "kms:schedulekeydeletion")) == false])])
+    ])
+    error_message = "apply-identity の role に付く policy のどれかが kms:ScheduleKeyDeletion を許しています。"
+  }
 }
