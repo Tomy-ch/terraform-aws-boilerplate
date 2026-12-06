@@ -69,9 +69,20 @@ deny contains msg if {
 
 deny contains msg if {
 	module_in_input
-	some key in ["role", "role_policy", "bucket_policy", "key_policy"]
+	some key in ["role", "role_policy", "bucket_policy", "key_policy", "key", "bucket"]
 	not after(key)
 	msg := sprintf("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.%s の %v が入力にありません", [key, object.get(decl, key, null)])
+}
+
+# 05 は鍵と Bucket の ARN を plan の値で比べる。この package は ARN を与えた reference の mock の plan にだけ掛かるので、
+# 決まらない ARN は入力の誤りとして落とす（黙ると 05 が何も見ない）。
+deny contains msg if {
+	module_in_input
+	after("bucket_policy")
+	some key in ["key", "bucket"]
+	after(key)
+	not is_string(object.get(after(key), "arn", null))
+	msg := sprintf("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.%s の %v の ARN が plan で決まっていません。tests/policy-input.tftest.hcl の override_resource で与えてください", [key, decl[key]])
 }
 
 # 管理アカウントの organization_admin の permission set の role だけが引き受ける（決定4）。
@@ -230,6 +241,7 @@ good_key_policy if {
 	count(admins) == 1
 	count(readers) == 1
 	count((admins | readers) & {break_glass_arn, role_arn}) == 0
+	count(admins & readers) == 0
 	every a in admins {
 		role_named(a, "apply_identity_role_suffix")
 	}
