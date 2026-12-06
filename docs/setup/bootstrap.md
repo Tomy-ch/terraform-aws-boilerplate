@@ -637,6 +637,7 @@ credential_process = aws configure export-credentials --profile tabp-bootstrap -
 | 昇格の Pull Request で `deploy-source-check` が落ちた | ログの理由を見る。デフォルトブランチがリリース線でない（hotfix の間、最初のリリース線を切る前）なら、デフォルトブランチがリリース線に戻ってから昇格する。到達できない・木が一致しないなら、[`.github/workflows/README.md`](../../.github/workflows/README.md) の「apply の job」に従う |
 | `AccessDenied` で落ち、同じ apply が apply-identity の権限を変えている | `make ci-trail PROFILE=<読み取り専用の主体の profile> RUN=<run ID> ATTEMPT=<n>`（下の「CloudTrail で拒否を引く」）で、拒否の時刻が、同じ apply の権限の更新（`PutRolePolicy`・`CreatePolicyVersion`・`AttachRolePolicy`）の成功の直後であれば、IAM の反映の遅れである。「Re-run failed jobs」で走らせ直し、緑になったら、用意された revert のブランチを消す。走らせ直しも同じ `AccessDenied` で落ちるなら、権限の不足である。直す変更を昇格する |
 | 書き込みの拒否を入れる変更か、段3 の値を外す変更の apply が落ちた | 下の診断を行う |
+| 出力の鍵を足す apply が鍵の作成の後で落ち、次の plan が出力の鍵（`module.state_backend.module.output_kms.aws_kms_key.this`）の置換を示して `PLAN-STATE-01` で止まる（state に taint されて残った） | 所有者が [organization-baseline 手順書](organization-baseline.md) の 3.14 の手順1-5 で、その env の identity root の plan まで進め、置換がその鍵の taint だけであることを確かめる。`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=env/<env>/identity untaint 'module.state_backend.module.output_kms.aws_kms_key.this'` で taint を外し、CI の apply を「Re-run failed jobs」で走らせ直す。鍵を作り直さないので、残った鍵とその alias・Key Policy は次の apply が整える <!-- v1.0.0 で削除: #141 --> |
 
 診断: 一時 IAM user で次を読む。
 

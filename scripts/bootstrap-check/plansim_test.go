@@ -1991,6 +1991,16 @@ func Test_roleDocuments_outputKey(t *testing.T) {
 		})
 	}
 
+	t.Run("出力の鍵を作る plan でも、出力の鍵を持たない managed の文書が決まらなければ決められない", func(t *testing.T) {
+		t.Parallel()
+
+		changes := withChange(outputKeyChanges(`["create"]`), "aws_iam_policy.governance[0]",
+			setAfter(`{"name":"tabp-admin-ci-apply-identity-governance","path":"/","arn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"}`, `{"policy":true}`))
+		got := roleDocuments(mustChanges(t, changes), n, "tabp-admin-ci-apply-identity", true)
+
+		assert.Equal(t, rolePolicies{unresolved: oidcPrefix + "aws_iam_policy.governance[0] の文書が plan で決まらない"}, got)
+	})
+
 	t.Run("出力の鍵を作る plan でも、同じ role の managed の文書が JSON でなければ決められない", func(t *testing.T) {
 		t.Parallel()
 

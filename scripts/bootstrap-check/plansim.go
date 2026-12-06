@@ -328,8 +328,14 @@ func roleDocuments(changes []planChange, n names, roleName string, outputKey boo
 
 	var docs, deferred []string
 
+	// 出力の鍵の ARN を持つ文書は、3つの role の inline policy と、apply-identity の manage の policy だけである
+	// （deployment-identity/ADR-0201 決定3・5）。ほかの文書が決まらなければ、鍵を作る plan でも決められない。
+	holdsKey := func(c planChange) bool {
+		return c.typ == typeRolePolicy || (c.typ == typeManagedPolicy && c.owner("name") == n.roleName(n.applyIdentity+"-manage"))
+	}
+
 	document := func(c planChange) (string, string) {
-		if outputKey && c.after != nil && c.unknownAt("policy") {
+		if outputKey && c.after != nil && c.unknownAt("policy") && holdsKey(c) {
 			deferred = append(deferred, c.address)
 
 			return "", ""
