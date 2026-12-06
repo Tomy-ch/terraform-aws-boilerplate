@@ -1,4 +1,4 @@
-# bucket と kms_key_id は init の -backend-config で渡す（.makefiles/terraform/operation/ci.mk の CI_PREPARE）。
+# bucket と kms_key_id は init の -backend-config で渡す（scripts/tf-local の ci-prepare と local-prepare が組む）。
 terraform {
   backend "s3" {
     key          = "workload/terraform.tfstate"
