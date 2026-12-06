@@ -94,7 +94,7 @@ job の context には caller の名前が前に付き、required の名前と�
 | --- | --- |
 | `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。base が env を持つデプロイブランチでなければ「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
-| `plan-<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`plan-<env>-workload`（`<env>` は `security`・`log-archive`） | メンバーアカウントの env の plan（「plan の job」） |
+| `plan-<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`plan-<env>-workload`（同じ `<env>`） | メンバーアカウントの env の plan（「plan の job」） |
 
 - `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
@@ -180,7 +180,7 @@ identity root と workload root を plan する。置き場は2つある。
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | env を持つデプロイブランチ宛の Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
-| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`<env>-workload`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`<env>-workload`（同じ `<env>`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-<env>-identity`・`plan-<env>-workload` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
@@ -236,7 +236,7 @@ identity root と workload root を plan する。置き場は2つある。
 `apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
 メンバーアカウントの root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` と `apply-<env>-workload` が、
 env のデプロイブランチへの push で、それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に apply する
-（`<env>` は `security`・`log-archive`。`dev`・`stg`・`prd` は identity root の `apply-<env>-identity` だけを持つ）。デプロイブランチの名前は
+（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）。デプロイブランチの名前は
 `branches.json` が env に対応づける（`security`・`log-archive` は env と同じ、`dev`・`stg`・`prd` は `develop`・`staging`・`production`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
@@ -269,13 +269,16 @@ env のデプロイブランチへの push で、それぞれ environment `<env>
   その CI が走り直すだけで、確かめていない木は入らない（`deploy-source-check`、ADR-0603 決定31）。リリース線への
   merge は次の昇格まで実環境に当たらず、apply の失敗は後続の apply で直る（ADR-0601 決定19）ので、apply の
   終わりも待たない
-- **hotfix の間は `admin` へ昇格できない。** `scripts/release` がデフォルトブランチを `hotfix/*` へ移すと、
-  デフォルトブランチが `from` の線でないので `deploy-source-check` が落ちる。hotfix を閉じたら、管理者が
+- **hotfix の間は、どのデプロイブランチへも昇格できない。** `scripts/release` がデフォルトブランチを `hotfix/*` へ
+  移すと、デフォルトブランチが `from` の線でないので `deploy-source-check` が落ちる。hotfix を閉じたら、管理者が
   デフォルトブランチをリリース線へ戻し（`gh repo edit --default-branch release/vX.Y.Z`）、hotfix の修正を
-  リリース線へ merge してから昇格する
+  リリース線へ merge してから昇格する。デフォルトブランチの戻し忘れは `deploy-source-check` が昇格の時点で
+  落とすが、修正をリリース線へ merge したことはどの検査も見ない
+- **タグは、`production` の apply の成功の後に人が打つ。** 成功は、`terraform-apply-prd.yaml` の run の
+  `apply-prd-identity` と `apply-prd-workload` の両方の成功を言う。`make tag-*` は apply の成否を確かめない
 - **Pull Request の plan を持ち越さない。** job が push の commit で plan し直し、その plan に Policy
   （identity root は `plan.stateful_protection`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`・`plan.s3_bucket_namespace`・
-  `plan.state_backend_write_deny`、workload root は `plan.stateful_protection`・`plan.s3_bucket_namespace`。ほかの Policy が workload root の実 plan に掛からない理由は `usecases/ops-notification/README.md` の
+  `plan.state_backend_write_deny`、workload root は root ごとに `ci.mk` の `POLICY_NAMESPACES_<ENV>_WORKLOAD` が並べるもの。どの root にも `plan.stateful_protection`・`plan.s3_bucket_namespace` が掛かる。ほかの Policy が workload root の実 plan に掛からない理由は `usecases/ops-notification/README.md` の
   保証しないもの）を掛け、通った plan だけを apply する（ADR-0601 決定6、ADR-0604 決定11、
   `.makefiles/terraform/operation/ci.mk` の `CI_APPLY`）。plan は lock を取る。変更の無い plan も apply する
 - **古い commit を apply しない。** 再実行は元の run の commit と payload を使うので、job の `if:` は古い
@@ -846,13 +849,13 @@ truthy 側へ置く。
 | 系統 | 送るもの |
 | --- | --- |
 | セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
-| critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
-| promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
+| critical の deploy | 管理アカウント（admin）・security・log-archive と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
+| promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗。drift は env を問わず critical へ送る |
 | validation の deploy | 検証の器（sandbox）の apply の成功と失敗と、検証の job（`terraform-test-sandbox.yaml`）の失敗 |
 | 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
 critical は、壊れると他の環境へ響く環境である。本番は利用者へ、管理アカウントは state backend と CI の
-role を通じてすべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
+role を通じて、security と log-archive は組織全体の検出と監査の証跡を通じて、すべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
 
 系統ごとの secret の名前と、`notify.yaml` を呼ぶ job の系統は
 [`.github/notify-channels.toml`](../notify-channels.toml) が宣言する。`make notify-channel-lint`（`make actions-lint`
@@ -868,7 +871,6 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、sandbox の identity root と workload root の apply の通知まで配線済みである
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する

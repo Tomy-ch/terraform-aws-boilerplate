@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tool Map"
+  short_description: "プロジェクトのスキルと役を棚卸しし、依存関係を図にする"
+  default_prompt: "$tool-map を使い、プロジェクトの一覧と依存図を作って。"

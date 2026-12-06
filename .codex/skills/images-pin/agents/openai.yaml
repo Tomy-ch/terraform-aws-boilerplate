@@ -1,0 +1,4 @@
+interface:
+  display_name: "Docker イメージの digest 更新"
+  short_description: "Dockerfile と Compose のイメージを隔離期間付きで固定する"
+  default_prompt: "$images-pin を使い、タグを保ったまま Dockerfile と Compose の digest を更新して。"
