@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 合成の値。
 const (
 	region     = "ap-northeast-1"
 	profile    = "tabp-sandbox-ci-cleanup"
@@ -60,8 +59,8 @@ type result struct {
 	err error
 }
 
-// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語）に当たる応答を返す。当たらない呼び出しは
-// テストを失敗させる。
+// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語。--key-id があれば、その値を空白で繋いだ key を
+// 先に引く）に当たる応答を返す。当たらない呼び出しはテストを失敗させる。
 type fakeAWS struct {
 	t         *testing.T
 	responses map[string]result
@@ -74,7 +73,13 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 
 	f.mu.Lock()
 	f.calls = append(f.calls, strings.Join(args, " "))
+
 	r, ok := f.responses[key]
+	if i := slices.Index(args, "--key-id"); i >= 0 && i+1 < len(args) {
+		if kr, kok := f.responses[key+" "+args[i+1]]; kok {
+			r, ok = kr, true
+		}
+	}
 	f.mu.Unlock()
 
 	if !ok {
@@ -90,7 +95,6 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 	return []byte(r.out), nil
 }
 
-// guardResponses は、すべての確認が当たる aws の応答。
 func guardResponses() map[string]result {
 	return map[string]result{
 		"sts get-caller-identity":             {out: `{"Account":"` + sandbox + `","Arn":"` + callerARN + `","UserId":"AROAEXAMPLE:run"}`},
@@ -158,6 +162,14 @@ func guardArgs(work string) []string {
 
 func nukeCLIArgs(work string) []string {
 	return []string{"nuke", "-mode", modeDryRun, "-profile", profile, "-work", work, "-aws-nuke", nukeBin}
+}
+
+func removeCLIArgs(work string) []string {
+	return []string{"nuke", "-mode", modeRemove, "-profile", profile, "-work", work, "-aws-nuke", nukeBin}
+}
+
+func scheduleCLIArgs(work string) []string {
+	return []string{"schedule-keys", "-profile", profile, "-work", work}
 }
 
 // validGuard は、guard が書く形の確認の記録。
@@ -230,7 +242,6 @@ func aliasList(pairs ...[2]string) result {
 	return result{out: string(raw)}
 }
 
-// item は、aws-nuke の資源の1行。
 func item(typ, owner, name, state string) string {
 	msg := msgWouldRemove
 	code := 0
@@ -349,7 +360,6 @@ func assertPublic(t *testing.T, out string) {
 	assert.False(t, regexp.MustCompile(`[0-9]{12}`).MatchString(out), out)
 }
 
-// readResult は、作業ディレクトリの目的の結果を読む。
 func readResult(t *testing.T, work, step string) string {
 	t.Helper()
 
@@ -359,7 +369,6 @@ func readResult(t *testing.T, work, step string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// failingWrite は、path が suffix で終わる書き込みだけを失敗させる writeFile。
 func failingWrite(suffix string) func(string, []byte, os.FileMode) error {
 	return func(path string, raw []byte, perm os.FileMode) error {
 		if strings.HasSuffix(path, suffix) {
@@ -368,4 +377,101 @@ func failingWrite(suffix string) func(string, []byte, os.FileMode) error {
 
 		return os.WriteFile(path, raw, perm)
 	}
+}
+
+// stateItem は、削除の段の資源の1行。state は removeStates の状態。
+func stateItem(typ, owner, name, state string) string {
+	codes := map[string]int{"pending": 3, "waiting": 5, "failed": 6, "finished": 8}
+
+	display := name
+	if typ == "S3Bucket" {
+		display = "s3://" + name
+	}
+
+	raw, _ := json.Marshal(map[string]any{
+		"level": "info", "msg": removeStates[state], "name": display, "owner": owner, "prop:Name": name,
+		"state": state, "state_code": codes[state], "time": "2026-12-06T00:00:00Z", "type": typ,
+	})
+
+	return string(raw)
+}
+
+// removalPhase は、removals の資源をそれぞれ state の順に進める削除の段の行。各周の後に Removal requested の行を置く。
+func removalPhase(states ...string) []string {
+	targets := [][3]string{
+		{"S3Bucket", region, bucket}, {"S3Bucket", region, bucket2}, {"IAMRole", globalRegion, role}, {"KMSAlias", region, aliasName},
+	}
+
+	var lines []string
+
+	for _, state := range states {
+		for _, t := range targets {
+			lines = append(lines, stateItem(t[0], t[1], t[2], state))
+		}
+
+		lines = append(lines, info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": 4, "finished": 0}))
+	}
+
+	return lines
+}
+
+// removeRun は、scan の資源の行と、削除の段の行と、終わりの行を持つ、aws-nuke の削除の mode の出力の全体。消すとした行が
+// 無ければ、削除の段の前の終わりの行（No resource to delete.）で終える。
+func removeRun(scan, phase, end []string) string {
+	removes, filtered := 0, 0
+
+	for _, l := range scan {
+		switch {
+		case strings.Contains(l, `"state":"new"`):
+			removes++
+		case strings.Contains(l, `"state":`):
+			filtered++
+		}
+	}
+
+	prompt := []string{info("no-prompt flag set, continuing without prompting user", nil), info("waiting 3s before continuing", nil)}
+
+	lines := append([]string{info("aws-nuke - v3.69.1 - 0123abc", nil)}, prompt...)
+	lines = append(lines, info("starting scan for resources", nil))
+	lines = append(lines, scan...)
+	lines = append(lines, info("Scan complete: x", map[string]any{"total": removes + filtered, "nukeable": removes, "filtered": filtered}))
+
+	if removes == 0 {
+		lines = append(lines, info(msgNone, nil))
+	} else {
+		lines = append(lines, prompt...)
+		lines = append(lines, phase...)
+		lines = append(lines, end...)
+	}
+
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func completeLine(failed, skipped, finished int) string {
+	return info("Nuke complete: x\n", map[string]any{"failed": failed, "skipped": skipped, "finished": finished})
+}
+
+// removedRun は、validSet の消してよい識別子をすべて消した、削除の mode の出力の全体。
+func removedRun() string {
+	return removeRun(append(residents(), removals()...), removalPhase("pending", "waiting", "finished"), []string{completeLine(0, 4, 4)})
+}
+
+// failedRun は、role だけが reason で消せず、ほかは消えた、削除の mode の出力の全体。
+func failedRun(reason string) string {
+	phase := []string{
+		stateItem("S3Bucket", region, bucket, "pending"), stateItem("S3Bucket", region, bucket2, "pending"),
+		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "pending"),
+		info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 1, "skipped": 4, "finished": 0}),
+		stateItem("S3Bucket", region, bucket, "finished"), stateItem("S3Bucket", region, bucket2, "finished"),
+		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "finished"),
+		info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 1, "skipped": 4, "finished": 3}),
+	}
+	end := []string{
+		logLine("error", msgFailedMarker, nil),
+		stateItem("IAMRole", globalRegion, role, "failed"),
+		logLine("error", reason, nil),
+		logLine("fatal", "failed", nil),
+	}
+
+	return removeRun(append(residents(), removals()...), phase, end)
 }

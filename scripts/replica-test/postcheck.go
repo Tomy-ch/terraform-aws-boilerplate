@@ -1,0 +1,116 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+const (
+	// postcheckAttempts と postcheckInterval は、削除の後の照合が列挙を読み直す回数の上限と間隔。IAM と S3 の一覧は、消した
+	// 直後に消した資源を返しうる（結果整合）。
+	postcheckAttempts = 6
+	postcheckInterval = 10 * time.Second
+)
+
+// postcheck は、掃除の削除（aws-nuke）と鍵の予約の後に、照合と同じ列挙と分類をやり直し、消してよい余剰が残っていない
+// こと、消さない余剰が無いこと、照合が余剰とした鍵（作業ディレクトリの leftovers.json の keys）がどれも削除待ちで予定日が
+// 宣言の窓の内側にあることを確かめます。消してよい余剰が残るか、照合の鍵が削除待ちでない間は、postcheckInterval をおいて
+// postcheckAttempts 回まで読み直し、最後の回の行だけを出す。照合の作業ファイルを leftover.Read で読めないか、region が
+// 違えば、aws を起動せずに errPrecondition にする。aws は読み取りだけを起動する。
+func (j *job) postcheck() error {
+	pre, _, err := leftover.Read(j.d.readFile, j.o.work, j.d.now())
+	if err != nil {
+		return xerrors.Join(errPrecondition, err)
+	}
+
+	if pre.Region != j.o.region {
+		return xerrors.Wrap(errPrecondition, "余剰の region が -region と違います")
+	}
+
+	for attempt := 1; ; attempt++ {
+		inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+		if err != nil {
+			return err
+		}
+
+		targets, err := aliasTargets(j.d.aws, j.decl, j.o.region)
+		if err != nil {
+			return err
+		}
+
+		var buf bytes.Buffer
+
+		r := &report{out: &buf}
+		settled := checkPostcheck(r, j.decl, pre, inv, targets, j.o.region, j.d.now())
+
+		if settled || attempt == postcheckAttempts {
+			j.r.note(fmt.Sprintf("削除の後の列挙を %d 回読んだ（上限 %d 回）", attempt, postcheckAttempts))
+
+			if _, err := io.Copy(j.r.out, &buf); err != nil {
+				return xerrors.Wrap(errPrecondition, "出力を書けません")
+			}
+
+			j.r.ng = j.r.ng || r.ng
+
+			return nil
+		}
+
+		j.d.sleep(postcheckInterval)
+	}
+}
+
+// checkPostcheck は、削除の後の列挙を照合の分類にかけ、消してよい余剰と消さない余剰が種類ごとに0件であることと、照合の
+// 余剰 pre の鍵がどれも削除待ちで予定日が宣言の窓の内側にあることを確かめた行を出します。消してよい余剰が0件で、pre の
+// 鍵がどれも削除待ちなら true を返す（読み直しても変わらない）。
+func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, targets map[string]string, region string, now time.Time) bool {
+	set, _ := classify(d, inv, targets, region, now)
+
+	counts := map[string]int{"s3-bucket": len(set.Buckets), "iam-role": len(set.Roles), "kms-alias": len(set.Aliases), "kms-key": len(set.Keys)}
+	for _, t := range resourceTypes {
+		if counts[t] > 0 {
+			r.fail("削除の後も、消してよい余剰が残っている", residueFields(t, "", counts[t])...)
+		} else {
+			r.ok("削除の後に、消してよい余剰が残っていない", residueFields(t, "", 0)...)
+		}
+	}
+
+	for _, t := range resourceTypes {
+		if n := set.Undeletable[t]; n > 0 {
+			r.fail("余剰: 所有の根拠を確かめられないか、消せない状態の資源が残っている（人が確かめる）", residueFields(t, "", n)...)
+		}
+	}
+
+	settled := set.Count() == 0
+	bad := 0
+
+	for _, id := range pre.Keys {
+		i := slices.IndexFunc(inv.keys, func(k replicaKey) bool { return k.id == id })
+
+		switch {
+		case i < 0:
+			r.fail("照合が余剰とした鍵が、削除の後の列挙に見えない", residueFields("kms-key", "", 1)...)
+		case inv.keys[i].state != d.ResidueKey.State:
+			r.fail("照合が余剰とした鍵が、削除待ちになっていない", residueFields("kms-key", inv.keys[i].state, 1)...)
+
+			settled = false
+		case !inWindow(d, inv.keys[i].deletion, now):
+			r.fail("照合が余剰とした鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", inv.keys[i].state, 1)...)
+		default:
+			continue
+		}
+
+		bad++
+	}
+
+	if bad == 0 {
+		r.ok("照合が余剰とした鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(pre.Keys))...)
+	}
+
+	return settled
+}

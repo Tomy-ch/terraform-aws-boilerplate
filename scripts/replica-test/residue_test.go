@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -245,49 +244,27 @@ func Test_describeKey(t *testing.T) {
 	}
 }
 
-func Test_parseDate(t *testing.T) {
+func Test_inWindow(t *testing.T) {
 	t.Parallel()
 
-	t.Run("欠けた欄と null は零値", func(t *testing.T) {
-		t.Parallel()
+	d := testDecl(t)
+	due := now.Add(30 * 24 * time.Hour)
 
-		got, err := parseDate(nil)
-		require.NoError(t, err)
-		assert.True(t, got.IsZero())
-
-		got, err = parseDate(json.RawMessage("null"))
-		require.NoError(t, err)
-		assert.True(t, got.IsZero())
-	})
-
-	t.Run("秒の数は 9999-12-31T23:59:59Z まで読む", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := parseDate(json.RawMessage(`253402300799`))
-		require.NoError(t, err)
-		assert.Equal(t, time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC), got)
-	})
-
-	t.Run("ISO 8601 の文字列と秒の数を同じ時刻に読む", func(t *testing.T) {
-		t.Parallel()
-
-		want := time.Date(2027, 1, 4, 0, 0, 0, 500000000, time.UTC)
-
-		s, err := parseDate(json.RawMessage(`"2027-01-04T00:00:00.5Z"`))
-		require.NoError(t, err)
-		assert.True(t, want.Equal(s))
-
-		n, err := parseDate(json.RawMessage(`1799020800.5`))
-		require.NoError(t, err)
-		assert.True(t, want.Equal(n), n)
-	})
-
-	for _, raw := range []string{`"tomorrow"`, `0`, `-1`, `true`, `1e999`, `253402300800`, `1e30`} {
-		t.Run(raw+" は読まず errResponse", func(t *testing.T) {
+	for name, c := range map[string]struct {
+		deletion time.Time
+		want     bool
+	}{
+		"ちょうど宣言の日数の後":   {due, true},
+		"ちょうど窓の前の端":     {due.Add(-24 * time.Hour), true},
+		"窓の前の端の1秒前":     {due.Add(-24*time.Hour - time.Second), false},
+		"ちょうど窓の後の端":     {due.Add(24 * time.Hour), true},
+		"窓の後の端の1秒後":     {due.Add(24*time.Hour + time.Second), false},
+		"予定日が無い（零値の時刻）": {time.Time{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := parseDate(json.RawMessage(raw))
-			require.ErrorIs(t, err, errResponse)
+			assert.Equal(t, c.want, inWindow(d, c.deletion, now))
 		})
 	}
 }

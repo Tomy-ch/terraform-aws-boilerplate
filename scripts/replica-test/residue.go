@@ -3,19 +3,18 @@ package main
 import (
 	"encoding/json"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awstime"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var errResponse = xerrors.New("❌ aws の応答を読めません")
 
-// inventory は、宣言の接頭辞と tag で見つけた複製の資源。
 type inventory struct {
 	buckets []string
 	aliases []string
@@ -154,7 +153,7 @@ type keyMetadata struct {
 	deletion time.Time
 }
 
-// describeKey は、鍵の ID・管理者・状態・削除の予定日を読みます（予定日の形は parseDate）。
+// describeKey は、鍵の ID・管理者・状態・削除の予定日を読みます（予定日の形は awstime.Parse）。
 func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
@@ -176,41 +175,12 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 
 	m := body.KeyMetadata
 
-	deletion, err := parseDate(m.DeletionDate)
+	deletion, err := awstime.Parse(m.DeletionDate)
 	if err != nil {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key: DeletionDate")
 	}
 
 	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, deletion: deletion}, nil
-}
-
-// maxEpoch は、秒の数として読む上限（9999-12-31T23:59:59Z）。超える値は int64 の秒へ移すと溢れうる。
-const maxEpoch = 253402300799
-
-// parseDate は、欠けた欄を零値の時刻に、aws CLI の既定の ISO 8601 の文字列と秒の数を時刻に読みます。
-func parseDate(raw json.RawMessage) (time.Time, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return time.Time{}, nil
-	}
-
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		t, err := time.Parse(time.RFC3339Nano, s)
-		if err != nil {
-			return time.Time{}, errResponse
-		}
-
-		return t, nil
-	}
-
-	f, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil || f <= 0 || f > maxEpoch {
-		return time.Time{}, errResponse
-	}
-
-	sec, frac := math.Modf(f)
-
-	return time.Unix(int64(sec), int64(frac*1e9)).UTC(), nil
 }
 
 func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
@@ -364,8 +334,6 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 		r.fail("余剰: この run の鍵が、記録した鍵のほかにも残っている", residueFields("kms-key", state, others[state])...)
 	}
 
-	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
-	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
 	failed := false
 
 	for _, id := range keyIDs {
@@ -377,7 +345,7 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 			r.fail("この run の記録した鍵が見えない（期待残存の欠け）", residueFields("kms-key", "", 0)...)
 		case own[i].state != d.ResidueKey.State:
 			r.fail("余剰: この run の鍵が削除待ちになっていない", residueFields("kms-key", own[i].state, 1)...)
-		case own[i].deletion.Before(due.Add(-tolerance)) || own[i].deletion.After(due.Add(tolerance)):
+		case !inWindow(d, own[i].deletion, now):
 			r.fail("この run の鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", own[i].state, 1)...)
 		default:
 			continue
@@ -389,6 +357,14 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 	if !failed {
 		r.ok("この run の記録した鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(keyIDs))...)
 	}
+}
+
+// inWindow は、削除の予定日 deletion が、now から宣言の日数の後の、宣言の時間の窓の内側（端を含む）かを返します。
+func inWindow(d declaration, deletion, now time.Time) bool {
+	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
+	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
+
+	return !deletion.Before(due.Add(-tolerance)) && !deletion.After(due.Add(tolerance))
 }
 
 func residueFields(resource, state string, n int) []publicdiag.Field {
@@ -463,7 +439,6 @@ func countMissing(want, got []string) int {
 	return n
 }
 
-// present は、apply の後の正の対照（checkPresent）と、記録があれば記録との突き合わせ（checkRecorded）を行います。
 func (j *job) present() error {
 	rec, found, err := j.optionalRecord()
 	if err != nil {

@@ -1,6 +1,8 @@
 package leftover
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +127,98 @@ func TestParse(t *testing.T) {
 			assert.NotContains(t, err.Error(), "secret")
 		})
 	}
+}
+
+func TestRead(t *testing.T) {
+	t.Parallel()
+
+	const work = "/work"
+
+	files := func(t *testing.T, result string) map[string][]byte {
+		t.Helper()
+
+		raw, err := Marshal(valid())
+		require.NoError(t, err)
+
+		return map[string][]byte{filepath.Join(work, "results", Step): []byte(result), filepath.Join(work, File): raw}
+	}
+
+	read := func(m map[string][]byte, now time.Time) (Set, []byte, error) {
+		return Read(func(path string) ([]byte, error) {
+			b, ok := m[path]
+			if !ok {
+				return nil, os.ErrNotExist
+			}
+
+			return b, nil
+		}, work, now)
+	}
+
+	for _, result := range []string{"0\n", "1\n"} {
+		t.Run("結果が "+strings.TrimSpace(result)+" なら余剰と読んだバイト列を返す", func(t *testing.T) {
+			t.Parallel()
+
+			m := files(t, result)
+			s, raw, err := read(m, generatedAt)
+			require.NoError(t, err)
+			assert.Equal(t, valid(), s)
+			assert.Equal(t, m[filepath.Join(work, File)], raw)
+		})
+	}
+
+	t.Run("時刻の窓の両側: ちょうど TTL 前は読み、1秒古ければ ErrStale", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := read(files(t, "0\n"), generatedAt.Add(TTL))
+		require.NoError(t, err)
+		_, _, err = read(files(t, "0\n"), generatedAt.Add(TTL+time.Second))
+		require.ErrorIs(t, err, ErrStale)
+	})
+
+	t.Run("時刻の窓の両側: 分けた時刻ちょうどは読み、1秒先なら ErrStale", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := read(files(t, "0\n"), generatedAt)
+		require.NoError(t, err)
+		_, _, err = read(files(t, "0\n"), generatedAt.Add(-time.Second))
+		require.ErrorIs(t, err, ErrStale)
+	})
+
+	for name, result := range map[string]string{"2（照合が途中で落ちた）": "2\n", "空": "", "数でない": "x\n"} {
+		t.Run("結果が"+name+"なら、作業ファイルを読まずに ErrNotDone", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := read(files(t, result), generatedAt)
+			require.ErrorIs(t, err, ErrNotDone)
+		})
+	}
+
+	t.Run("結果が無ければ ErrNotDone", func(t *testing.T) {
+		t.Parallel()
+
+		m := files(t, "0\n")
+		delete(m, filepath.Join(work, "results", Step))
+		_, _, err := read(m, generatedAt)
+		require.ErrorIs(t, err, ErrNotDone)
+	})
+
+	t.Run("作業ファイルが無ければ ErrShape", func(t *testing.T) {
+		t.Parallel()
+
+		m := files(t, "0\n")
+		delete(m, filepath.Join(work, File))
+		_, _, err := read(m, generatedAt)
+		require.ErrorIs(t, err, ErrShape)
+	})
+
+	t.Run("作業ファイルの形が崩れていれば ErrShape", func(t *testing.T) {
+		t.Parallel()
+
+		m := files(t, "0\n")
+		m[filepath.Join(work, File)] = []byte(`{"region":"ap-northeast-1"}`)
+		_, _, err := read(m, generatedAt)
+		require.ErrorIs(t, err, ErrShape)
+	})
 }
 
 func TestSet_Count(t *testing.T) {

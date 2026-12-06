@@ -180,13 +180,12 @@ func (f *fakeTF) terraform(dir, dataDir string, args ...string) ([]byte, int, er
 
 // fakeFS は、readFile・writeFile・mkdirAll を map で持つ。failRead・failWrite の path と failMkdir は失敗させる。
 type fakeFS struct {
-	mu        sync.Mutex
-	files     map[string][]byte
-	perms     map[string]os.FileMode
-	failRead  map[string]bool
-	failWrite map[string]bool
-	failMkdir bool
-	// failRemove は、remove を失敗させる。
+	mu         sync.Mutex
+	files      map[string][]byte
+	perms      map[string]os.FileMode
+	failRead   map[string]bool
+	failWrite  map[string]bool
+	failMkdir  bool
 	failRemove bool
 	dirs       []string
 }
@@ -304,7 +303,9 @@ func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *har
 	h.d = deps{
 		aws: h.aws.aws, terraform: h.tf.terraform, now: func() time.Time { return now },
 		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll, remove: h.fs.remove,
+		lstat:  func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
 		getenv: func(string) string { return "" },
+		sleep:  func(time.Duration) { t.Error("想定しない sleep") },
 	}
 
 	t.Cleanup(func() { assert.Equal(t, len(h.tf.steps), h.tf.n, "terraform の起動の数") })

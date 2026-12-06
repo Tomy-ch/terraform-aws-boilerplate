@@ -104,14 +104,31 @@ func Test_nukeArgs(t *testing.T) {
 		assert.Equal(t, []string{
 			"run", "--config", "/w/c.yaml", "--no-prompt", "--prompt-delay", "3", "--log-format", "json", "--log-level", "info",
 			"--profile", profile, "--default-region", region,
-		}, nukeArgs("/w/c.yaml", profile, region))
+		}, nukeArgs("/w/c.yaml", profile, region, modeDryRun))
 	})
 
-	t.Run("削除・alias の確認の外し・資格情報の迂回の flag を組まない", func(t *testing.T) {
+	t.Run("削除の mode だけが削除の flag を末尾に足す", func(t *testing.T) {
 		t.Parallel()
 
-		args := strings.Join(nukeArgs("/w/c.yaml", profile, region), " ")
-		for _, f := range []string{"--no-dry-run", "--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control"} {
+		assert.Equal(t, append(nukeArgs("/w/c.yaml", profile, region, modeDryRun), "--no-dry-run"), nukeArgs("/w/c.yaml", profile, region, modeRemove))
+	})
+
+	for _, mode := range []string{modeDryRun, "", "delete"} {
+		t.Run("mode "+mode+" は削除・alias の確認の外し・資格情報の迂回の flag を組まない", func(t *testing.T) {
+			t.Parallel()
+
+			args := strings.Join(nukeArgs("/w/c.yaml", profile, region, mode), " ")
+			for _, f := range []string{"--no-dry-run", "--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control"} {
+				assert.NotContains(t, args, f)
+			}
+		})
+	}
+
+	t.Run("削除の mode も alias の確認の外し・資格情報の迂回の flag を組まない", func(t *testing.T) {
+		t.Parallel()
+
+		args := strings.Join(nukeArgs("/w/c.yaml", profile, region, modeRemove), " ")
+		for _, f := range []string{"--no-alias-check", "--feature-flag", "--assume-role-arn", "--access-key-id", "--include", "--exclude", "--quiet", "--cloud-control", "--max-wait-retries"} {
 			assert.NotContains(t, args, f)
 		}
 	})
@@ -201,42 +218,6 @@ func Test_readLeftovers(t *testing.T) {
 	}
 }
 
-func Test_leftoversDone(t *testing.T) {
-	t.Parallel()
-
-	write := func(t *testing.T, body string) string {
-		t.Helper()
-
-		work := t.TempDir()
-		require.NoError(t, os.MkdirAll(filepath.Join(work, resultsDir), 0o700))
-		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte(body), 0o600))
-
-		return work
-	}
-
-	for _, body := range []string{"0\n", "1\n", "1"} {
-		t.Run("結果が "+strings.TrimSpace(body)+" なら通す", func(t *testing.T) {
-			t.Parallel()
-
-			require.NoError(t, leftoversDone(os.ReadFile, write(t, body)))
-		})
-	}
-
-	for name, body := range map[string]string{"2": "2\n", "空": "", "数でない": "x\n", "負": "-1\n", "3": "3\n"} {
-		t.Run("結果が"+name+"なら errPrecondition", func(t *testing.T) {
-			t.Parallel()
-
-			require.ErrorIs(t, leftoversDone(os.ReadFile, write(t, body)), errPrecondition)
-		})
-	}
-
-	t.Run("結果が無ければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		require.ErrorIs(t, leftoversDone(os.ReadFile, t.TempDir()), errPrecondition)
-	})
-}
-
 // nukeCase は、確認の記録と余剰を置いた作業ディレクトリで nuke を起動する。
 func nukeCase(t *testing.T, s leftover.Set, out nukeResult) (int, string, *fakeNuke, string) {
 	t.Helper()
@@ -265,13 +246,13 @@ func Test_job_nuke(t *testing.T) {
 		assert.Equal(t, 0, code, out)
 		assert.Equal(t, "0", readResult(t, work, "nuke-dry-run"))
 		require.Len(t, fn.calls, 1)
-		assert.Equal(t, append([]string{nukeBin}, nukeArgs(filepath.Join(work, nukeConfigFile), profile, region)...), fn.calls[0])
+		assert.Equal(t, append([]string{nukeBin}, nukeArgs(filepath.Join(work, configFile(modeDryRun)), profile, region, modeDryRun)...), fn.calls[0])
 
 		want, err := buildConfig(validGuard(), validSet())
 		require.NoError(t, err)
 		assert.Equal(t, string(want), string(fn.config))
 
-		for _, f := range []string{nukeConfigFile, nukeLogFile} {
+		for _, f := range []string{configFile(modeDryRun), logFile(modeDryRun)} {
 			info, err := os.Stat(filepath.Join(work, f))
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), f)
@@ -427,7 +408,7 @@ func Test_job_nuke(t *testing.T) {
 		},
 		"設定を書けない": func(t *testing.T, d *deps, _ string) {
 			t.Helper()
-			d.writeFile = failingWrite(nukeConfigFile)
+			d.writeFile = failingWrite(configFile(modeDryRun))
 		},
 	}
 
@@ -494,12 +475,314 @@ func Test_job_nuke(t *testing.T) {
 		d, _, fn, work := testDeps(t, nil)
 		writeGuard(t, work, validGuard())
 		writeLeftovers(t, work, validSet())
-		d.writeFile = failingWrite(nukeLogFile)
+		d.writeFile = failingWrite(logFile(modeDryRun))
 		fn.out = nukeResult{stdout: []byte(okRun())}
 
 		var out bytes.Buffer
 		assert.Equal(t, 2, execute(nukeCLIArgs(work), &out, d))
 	})
+
+	t.Run("削除の mode は、余剰をすべて消せば0で、削除の flag を足した引数で起動し、設定と出力を 0600 で置く", func(t *testing.T) {
+		t.Parallel()
+
+		code, out, fn, work := removeCase(t, validSet(), nukeResult{stdout: []byte(removedRun())}, nil)
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "0", readResult(t, work, "nuke-remove"))
+		require.Len(t, fn.calls, 1)
+		assert.Equal(t, append([]string{nukeBin}, nukeArgs(filepath.Join(work, configFile(modeRemove)), profile, region, modeRemove)...), fn.calls[0])
+
+		dryRun, err := os.ReadFile(filepath.Join(work, configFile(modeDryRun)))
+		require.NoError(t, err)
+		assert.Equal(t, string(dryRun), string(fn.config))
+
+		for _, f := range []string{configFile(modeRemove), logFile(modeRemove)} {
+			info, err := os.Stat(filepath.Join(work, f))
+			require.NoError(t, err)
+			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), f)
+		}
+
+		assert.Contains(t, out, "✅ aws-nuke を remove で起動した（型 3・リージョン 2）")
+		assert.Contains(t, out, "✅ s3-bucket: 消した\n診断: kind=residue; resource=s3-bucket; count=2\n")
+		assert.Contains(t, out, "✅ iam-role: 消した\n診断: kind=residue; resource=iam-role; count=1\n")
+	})
+
+	t.Run("削除の mode は、Bucket・role・alias の余剰が0件なら aws-nuke を起動せず0", func(t *testing.T) {
+		t.Parallel()
+
+		s := emptySet()
+		s.Keys = []string{keyID}
+
+		code, out, fn, work := removeCase(t, s, nukeResult{}, nil)
+		assert.Equal(t, 0, code, out)
+		assert.Empty(t, fn.calls)
+		assert.Equal(t, "0", readResult(t, work, "nuke-remove"))
+		assert.Contains(t, out, "aws-nuke を起動しない")
+	})
+
+	t.Run("削除の mode は、消せないものが残れば1で、件数と理由の診断を出し、識別子を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		reason := "DeleteConflict: Cannot delete entity, must detach all policies first.\n\tstatus code: 409, request id: x"
+		code, out, _, work := removeCase(t, validSet(), nukeResult{stdout: []byte(failedRun(reason)), code: 1}, nil)
+		assert.Equal(t, 1, code, out)
+		assert.Equal(t, "1", readResult(t, work, "nuke-remove"))
+		assert.Contains(t, out, "❌ iam-role: 消せなかった（残った資源は削除の後の照合が数える）\n診断: kind=residue; resource=iam-role; count=1\n")
+		assert.Contains(t, out, "⚠️ 消せなかった理由（1 件）\n診断: kind=api-error; code=DeleteConflict\n")
+		assert.Contains(t, out, "✅ s3-bucket: 消した\n診断: kind=residue; resource=s3-bucket; count=2\n")
+	})
+
+	t.Run("削除の mode は、dry-run の後に消えた余剰を ⚠️ で数え、残りを消せば0", func(t *testing.T) {
+		t.Parallel()
+
+		scan := append(residents(), removals()[1:]...)
+		phase := []string{
+			stateItem("S3Bucket", region, bucket2, "pending"), stateItem("IAMRole", globalRegion, role, "pending"), stateItem("KMSAlias", region, aliasName, "pending"),
+			info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 0, "skipped": 4, "finished": 0}),
+			stateItem("S3Bucket", region, bucket2, "finished"), stateItem("IAMRole", globalRegion, role, "finished"), stateItem("KMSAlias", region, aliasName, "finished"),
+			info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": 4, "finished": 3}),
+		}
+
+		code, out, _, _ := removeCase(t, validSet(), nukeResult{stdout: []byte(removeRun(scan, phase, []string{completeLine(0, 4, 3)}))}, nil)
+		assert.Equal(t, 0, code, out)
+		assert.Contains(t, out, "⚠️ s3-bucket: 余剰のうち、削除の起動の列挙で消すとされなかったもの（dry-run の後に消えた）\n診断: kind=residue; resource=s3-bucket; count=1\n")
+	})
+
+	removeUndecided := map[string]nukeResult{
+		"余剰の外の識別子を消すとした": {stdout: []byte(removeRun(
+			append(append(residents(), removals()...), item("IAMRole", globalRegion, "itsb1a2b3c4d1-sandbox-ci-apply", "new")),
+			removalPhase("pending", "finished"), []string{completeLine(0, 4, 4)}))},
+		"終わりの行が無い":          {stdout: []byte(strings.TrimSuffix(removedRun(), completeLine(0, 4, 4)+"\n"))},
+		"消せないものが残ったが終了 0":   {stdout: []byte(failedRun("x"))},
+		"すべて消えたが終了 1":       {stdout: []byte(removedRun()), code: 1},
+		"読めない行が在る":          {stdout: []byte(removedRun() + "panic: x\n")},
+		"dry-run の終わりの行が在る": {stdout: []byte(removedRun() + info(msgDryRun, nil) + "\n")},
+	}
+
+	for name, res := range removeUndecided {
+		t.Run("削除の mode は、"+name+"なら2", func(t *testing.T) {
+			t.Parallel()
+
+			code, out, _, work := removeCase(t, validSet(), res, nil)
+			assert.Equal(t, 2, code, out)
+			assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+		})
+	}
+
+	removePrecondition := map[string]func(t *testing.T, d *deps, work string){
+		"guard の結果が2": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepGuard), []byte("2\n"), 0o600))
+		},
+		"dry-run の結果が1（集合が違った）": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepDryRun), []byte("1\n"), 0o600))
+		},
+		"dry-run の結果が無い": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, resultsDir, stepDryRun)))
+		},
+		"dry-run の設定が差し替えられた": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, configFile(modeDryRun)), []byte("regions: [all]\n"), 0o600))
+		},
+		"dry-run の設定が無い": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, configFile(modeDryRun))))
+		},
+		"確認の記録が無い": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, guardFile)))
+		},
+		"照合の結果が2": func(t *testing.T, _ *deps, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("2\n"), 0o600))
+		},
+		"確認の記録が recordTTL より1秒古い": func(t *testing.T, d *deps, _ string) {
+			t.Helper()
+			d.now = func() time.Time { return validGuard().CheckedAt.Add(recordTTL + time.Second) }
+		},
+	}
+
+	for name, setup := range removePrecondition {
+		t.Run("削除の mode は、"+name+"なら2で、aws-nuke を起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			code, out, fn, work := removeCase(t, validSet(), nukeResult{stdout: []byte(removedRun())}, setup)
+			assert.Equal(t, 2, code, out)
+			assert.Empty(t, fn.calls)
+			assert.Equal(t, "2", readResult(t, work, "nuke-remove"))
+			assert.NoFileExists(t, filepath.Join(work, configFile(modeRemove)))
+		})
+	}
+}
+
+func Test_configFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mode ごとに分ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "nuke-dry-run.yaml", configFile(modeDryRun))
+		assert.Equal(t, "nuke-remove.yaml", configFile(modeRemove))
+	})
+}
+
+func Test_logFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mode ごとに分ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "nuke-dry-run.log", logFile(modeDryRun))
+		assert.Equal(t, "nuke-remove.log", logFile(modeRemove))
+	})
+}
+
+func Test_nukeTargets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("includes の型の識別子だけを数え、鍵を数えない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, 4, nukeTargets(validSet()))
+
+		s := emptySet()
+		s.Keys = []string{keyID}
+		assert.Equal(t, 0, nukeTargets(s))
+	})
+}
+
+func Test_job_readChecked(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, setup func(t *testing.T, work string), profile string) (guardRecord, leftover.Set, error) {
+		t.Helper()
+
+		d, _, _, work := testDeps(t, nil)
+		writeGuard(t, work, validGuard())
+		writeLeftovers(t, work, validSet())
+		setup(t, work)
+
+		return (&job{o: options{work: work, profile: profile}, d: d}).readChecked()
+	}
+
+	t.Run("確認の記録と余剰を返す", func(t *testing.T) {
+		t.Parallel()
+
+		g, s, err := check(t, func(*testing.T, string) {}, profile)
+		require.NoError(t, err)
+		assert.Equal(t, validSet(), s)
+		assert.Equal(t, sandbox, g.Account)
+	})
+
+	t.Run("-profile が違えば errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := check(t, func(*testing.T, string) {}, "other")
+		require.ErrorIs(t, err, errPrecondition)
+	})
+
+	t.Run("確認の記録が無ければ errPrecondition と errGuard", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := check(t, func(t *testing.T, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, guardFile)))
+		}, profile)
+		require.ErrorIs(t, err, errPrecondition)
+		require.ErrorIs(t, err, errGuard)
+	})
+
+	t.Run("余剰が guard の後に差し替えられれば errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := check(t, func(t *testing.T, work string) {
+			t.Helper()
+			writeLeftovers(t, work, emptySet())
+		}, profile)
+		require.ErrorIs(t, err, errPrecondition)
+	})
+}
+
+// removeCase は、guard と dry-run が通った作業ディレクトリ（結果の 0 と dry-run の設定のファイル）で nuke -mode remove を
+// 起動する。setup があれば起動の前に呼ぶ。
+func removeCase(t *testing.T, s leftover.Set, out nukeResult, setup func(t *testing.T, d *deps, work string)) (int, string, *fakeNuke, string) {
+	t.Helper()
+
+	d, _, fn, work := testDeps(t, nil)
+	g := validGuard()
+	g.LeftoversSHA256 = writeLeftovers(t, work, s)
+	writeGuard(t, work, g)
+
+	config, err := buildConfig(g, s)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(work, configFile(modeDryRun)), config, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepGuard), []byte("0\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepDryRun), []byte("0\n"), 0o600))
+
+	if setup != nil {
+		setup(t, &d, work)
+	}
+
+	fn.out = out
+
+	var buf bytes.Buffer
+	code := execute(removeCLIArgs(work), &buf, d)
+	assertPublic(t, buf.String())
+
+	return code, buf.String(), fn, work
+}
+
+func Test_job_removable(t *testing.T) {
+	t.Parallel()
+
+	removable := func(t *testing.T, setup func(t *testing.T, work string)) error {
+		t.Helper()
+
+		d, _, _, work := testDeps(t, nil)
+		writeLeftovers(t, work, validSet())
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepGuard), []byte("0\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepDryRun), []byte("0\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(work, configFile(modeDryRun)), []byte("config"), 0o600))
+		setup(t, work)
+
+		return (&job{o: options{work: work}, d: d}).removable([]byte("config"))
+	}
+
+	t.Run("guard と dry-run が0で、設定がバイト列で同じなら通す", func(t *testing.T) {
+		t.Parallel()
+
+		require.NoError(t, removable(t, func(*testing.T, string) {}))
+	})
+
+	for name, setup := range map[string]func(t *testing.T, work string){
+		"guard の結果が1": func(t *testing.T, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepGuard), []byte("1\n"), 0o600))
+		},
+		"dry-run の結果が1": func(t *testing.T, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, stepDryRun), []byte("1\n"), 0o600))
+		},
+		"dry-run の結果が無い": func(t *testing.T, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, resultsDir, stepDryRun)))
+		},
+		"dry-run の設定が無い": func(t *testing.T, work string) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(work, configFile(modeDryRun))))
+		},
+		"dry-run の設定が1バイト違う": func(t *testing.T, work string) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(work, configFile(modeDryRun)), []byte("config\n"), 0o600))
+		},
+	} {
+		t.Run(name+"なら errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			require.ErrorIs(t, removable(t, setup), errPrecondition)
+		})
+	}
 }
 
 func Test_job_compare(t *testing.T) {

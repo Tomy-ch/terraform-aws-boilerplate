@@ -80,25 +80,47 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 	return targets, nil
 }
 
-// classify は、宣言の接頭辞と tag で見つけた資源を、所有の根拠を確かめた消してよい余剰と、消さない余剰（件数）に、now を
-// 分けた時刻として分けます
-// （ADR-0401 決定16 の照合、ADR-0602 決定13 の掃除の role）。run を問わない —— 掃除は検証の後に同じ workflow の group で
-// 直列に走るので、走っている run の複製は無い。
+// 消さない余剰の理由。人に返す非公開の報告（leftovers-report）にだけ書く。
+const (
+	heldNameForm  = "name-form"  // 名前が複製の形に当たらない
+	heldRunTag    = "run-tag"    // usecase の tag を持つが、run の tag が複製の形に当たらない鍵
+	heldExpired   = "expired"    // 削除の予定日を過ぎて残る鍵
+	heldOverCount = "over-count" // run ごとの削除待ちの本数が宣言の kms-key の本数を超えた鍵
+	heldTarget    = "target"     // 参照先が複製の鍵でない alias
+)
+
+type held struct {
+	Resource string `json:"resource"`
+	ID       string `json:"id"`
+	State    string `json:"state,omitempty"`
+	Reason   string `json:"reason"`
+}
+
+// classify は、宣言の接頭辞と tag で見つけた資源を、所有の根拠を確かめた消してよい余剰と、消さない余剰（件数と、1件ごとの
+// 識別子と理由）に、now を分けた時刻として分けます（ADR-0401 決定16 の照合、ADR-0602 決定13 の掃除の role）。run を
+// 問わない —— 掃除は検証の後に同じ workflow の group で直列に走るので、走っている run の複製は無い。
 //
 //   - Bucket と role: 名前が複製の形に当たれば消してよい。当たらない接頭辞の資源は消さない
 //   - 鍵: usecase の tag を持ち run の tag が複製の形の鍵のうち、宣言の状態（削除待ち）でないものは、削除の予約をしてよい。
 //     削除待ちのうち run ごとに宣言の `kms-key` の本数を超えた分と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）
 //   - alias: 名前が複製の形で、参照先が上の鍵のどれかのものだけを消してよい
-func classify(d declaration, inv inventory, targets map[string]string, region string, now time.Time) leftover.Set {
+func classify(d declaration, inv inventory, targets map[string]string, region string, now time.Time) (leftover.Set, []held) {
 	f := newForms(d, region)
 	undeletable := map[string]int{}
 	set := leftover.Set{GeneratedAt: now.UTC(), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: undeletable}
+
+	var kept []held
+
+	hold := func(resource, id, state, reason string) {
+		undeletable[resource]++
+		kept = append(kept, held{Resource: resource, ID: id, State: state, Reason: reason})
+	}
 
 	for _, b := range inv.buckets {
 		if f.bucket.MatchString(b) {
 			set.Buckets = append(set.Buckets, b)
 		} else {
-			undeletable["s3-bucket"]++
+			hold("s3-bucket", b, "", heldNameForm)
 		}
 	}
 
@@ -106,7 +128,7 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		if f.role.MatchString(r) {
 			set.Roles = append(set.Roles, r)
 		} else {
-			undeletable["iam-role"]++
+			hold("iam-role", r, "", heldNameForm)
 		}
 	}
 
@@ -115,7 +137,7 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 
 	for _, k := range inv.keys {
 		if k.run == "" {
-			undeletable["kms-key"]++
+			hold("kms-key", k.id, k.state, heldRunTag)
 
 			continue
 		}
@@ -126,20 +148,23 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		case k.state != d.ResidueKey.State:
 			set.Keys = append(set.Keys, k.id)
 		case !k.deletion.After(now):
-			undeletable["kms-key"]++
+			hold("kms-key", k.id, k.state, heldExpired)
 		default:
 			pending[k.run]++
 			if pending[k.run] > d.Present["kms-key"] {
-				undeletable["kms-key"]++
+				hold("kms-key", k.id, k.state, heldOverCount)
 			}
 		}
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(targets)) {
-		if f.alias.MatchString(name) && replica[targets[name]] {
+		switch {
+		case !f.alias.MatchString(name):
+			hold("kms-alias", name, "", heldNameForm)
+		case !replica[targets[name]]:
+			hold("kms-alias", name, "", heldTarget)
+		default:
 			set.Aliases = append(set.Aliases, leftover.Alias{Name: name, Target: targets[name]})
-		} else {
-			undeletable["kms-alias"]++
 		}
 	}
 
@@ -147,7 +172,7 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 	slices.Sort(set.Roles)
 	slices.Sort(set.Keys)
 
-	return set
+	return set, kept
 }
 
 // leftovers は、region の複製の余剰を照合で分け、消してよい識別子を作業ディレクトリの leftovers.json へ書きます。公開の面には
@@ -164,7 +189,7 @@ func (j *job) leftovers() error {
 		return err
 	}
 
-	set := classify(j.decl, inv, targets, j.o.region, j.d.now())
+	set, _ := classify(j.decl, inv, targets, j.o.region, j.d.now())
 
 	raw, err := leftover.Marshal(set)
 	if err != nil {
@@ -193,12 +218,19 @@ func (j *job) leftovers() error {
 	return j.r.result()
 }
 
-// resetLeftovers は、前の起動の余剰の作業ファイルを消し、results/leftovers を2（判定できない）で置き直します。leftovers が
-// 宣言を読む前に呼ぶ —— 途中で落ちた起動のあとに、掃除の driver が前の起動の余剰を読まない。
+// resetLeftovers は、前の起動の余剰の作業ファイルを消し、results/leftovers と削除の後の照合の results/postcheck を2
+// （判定できない）で置き直します。leftovers が宣言を読む前に呼ぶ —— 途中で落ちた起動のあとに、掃除の driver が前の起動の
+// 余剰を読まず、verdict が前の起動の削除の後の照合の結果を読まない。
 func resetLeftovers(d deps, work string) error {
 	if err := d.remove(filepath.Join(work, leftover.File)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return xerrors.Wrap(errPrecondition, "前の余剰の作業ファイルを消せません")
 	}
 
-	return writeResult(d, work, leftover.Step, 2)
+	for _, step := range []string{leftover.Step, leftover.PostcheckStep} {
+		if err := writeResult(d, work, step, 2); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

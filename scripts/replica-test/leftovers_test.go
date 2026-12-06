@@ -123,7 +123,7 @@ func Test_classify(t *testing.T) {
 			"alias/" + thisRun + "-sandbox-tfstate":  "99999999-9999-4999-8999-999999999999",
 		}
 
-		got := classify(d, inv, targets, region, now)
+		got, kept := classify(d, inv, targets, region, now)
 		assert.Equal(t, leftover.Set{
 			GeneratedAt: now,
 			Region:      region,
@@ -133,12 +133,33 @@ func Test_classify(t *testing.T) {
 			Keys:        []string{otherKey},
 			Undeletable: map[string]int{"s3-bucket": 1, "iam-role": 1, "kms-key": 3, "kms-alias": 1},
 		}, got)
+		assert.ElementsMatch(t, []held{
+			{Resource: "s3-bucket", ID: "itsb-hand-made", Reason: heldNameForm},
+			{Resource: "iam-role", ID: "itsbx", Reason: heldNameForm},
+			{Resource: "kms-key", ID: "66666666-6666-4666-8666-666666666666", State: "PendingDeletion", Reason: heldOverCount},
+			{Resource: "kms-key", ID: residentKey, State: "PendingDeletion", Reason: heldExpired},
+			{Resource: "kms-key", ID: awsKey, State: "Enabled", Reason: heldRunTag},
+			{Resource: "kms-alias", ID: "alias/" + thisRun + "-sandbox-tfstate", Reason: heldTarget},
+		}, kept)
+	})
+
+	t.Run("消さない alias の理由は、名前の形が先で、参照先が後", func(t *testing.T) {
+		t.Parallel()
+
+		_, kept := classify(d, inventory{keys: []replicaKey{{id: otherKey, run: pastRun, state: "Enabled"}}}, map[string]string{
+			"alias/itsbx":                           otherKey,
+			"alias/" + pastRun + "-sandbox-tfstate": residentKey,
+		}, region, now)
+		assert.ElementsMatch(t, []held{
+			{Resource: "kms-alias", ID: "alias/itsbx", Reason: heldNameForm},
+			{Resource: "kms-alias", ID: "alias/" + pastRun + "-sandbox-tfstate", Reason: heldTarget},
+		}, kept)
 	})
 
 	t.Run("fixture が作らない後ろの role は、複製の形の接頭辞でも消さない余剰", func(t *testing.T) {
 		t.Parallel()
 
-		got := classify(d, inventory{roles: []string{pastRun + "-sandbox-ci-audit", pastRun + "-sandbox-ci-unlock"}}, map[string]string{}, region, now)
+		got, _ := classify(d, inventory{roles: []string{pastRun + "-sandbox-ci-audit", pastRun + "-sandbox-ci-unlock"}}, map[string]string{}, region, now)
 		assert.Equal(t, []string{pastRun + "-sandbox-ci-unlock"}, got.Roles)
 		assert.Equal(t, map[string]int{"iam-role": 1}, got.Undeletable)
 	})
@@ -146,9 +167,10 @@ func Test_classify(t *testing.T) {
 	t.Run("余剰が無ければ、すべての欄が空で消さない余剰も無い", func(t *testing.T) {
 		t.Parallel()
 
-		got := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)}}}, map[string]string{}, region, now)
+		got, kept := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)}}}, map[string]string{}, region, now)
 		assert.Equal(t, 0, got.Count())
 		assert.Empty(t, got.Undeletable)
+		assert.Empty(t, kept)
 		_, err := leftover.Marshal(got)
 		require.NoError(t, err)
 	})
@@ -156,7 +178,7 @@ func Test_classify(t *testing.T) {
 	t.Run("分けた時刻は now の UTC", func(t *testing.T) {
 		t.Parallel()
 
-		got := classify(d, inventory{}, map[string]string{}, region, now.In(time.FixedZone("JST", 9*60*60)))
+		got, _ := classify(d, inventory{}, map[string]string{}, region, now.In(time.FixedZone("JST", 9*60*60)))
 		assert.Equal(t, time.UTC, got.GeneratedAt.Location())
 		assert.True(t, got.GeneratedAt.Equal(now))
 	})
@@ -167,18 +189,18 @@ func Test_classify(t *testing.T) {
 		pending := func(id string) replicaKey {
 			return replicaKey{id: id, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Hour)}
 		}
-		two := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey)}}, map[string]string{}, region, now)
+		two, _ := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey)}}, map[string]string{}, region, now)
 		assert.Empty(t, two.Undeletable)
-		three := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey), pending(otherKey)}}, map[string]string{}, region, now)
+		three, _ := classify(d, inventory{keys: []replicaKey{pending(ownKey), pending(pastKey), pending(otherKey)}}, map[string]string{}, region, now)
 		assert.Equal(t, map[string]int{"kms-key": 1}, three.Undeletable)
 	})
 
 	t.Run("予定日の境界: now ちょうどは過ぎたと数え、1秒後は削除待ちの1本", func(t *testing.T) {
 		t.Parallel()
 
-		at := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now}}}, map[string]string{}, region, now)
+		at, _ := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now}}}, map[string]string{}, region, now)
 		assert.Equal(t, map[string]int{"kms-key": 1}, at.Undeletable)
-		after := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Second)}}}, map[string]string{}, region, now)
+		after, _ := classify(d, inventory{keys: []replicaKey{{id: ownKey, run: thisRun, state: "PendingDeletion", deletion: now.Add(time.Second)}}}, map[string]string{}, region, now)
 		assert.Empty(t, after.Undeletable)
 	})
 }
@@ -303,16 +325,27 @@ func Test_resetLeftovers(t *testing.T) {
 
 	file := filepath.Join(work, leftover.File)
 	result := filepath.Join(work, resultsDir, leftover.Step)
+	postcheckResult := filepath.Join(work, resultsDir, leftover.PostcheckStep)
 
-	t.Run("前の作業ファイルを消し、結果を2で置き直す", func(t *testing.T) {
+	t.Run("前の作業ファイルを消し、照合と削除の後の照合の結果を2で置き直す", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
 		h.fs.files[file] = []byte("{}")
 		h.fs.files[result] = []byte("0\n")
+		h.fs.files[postcheckResult] = []byte("0\n")
 		require.NoError(t, resetLeftovers(h.d, work))
 		assert.NotContains(t, h.fs.files, file)
 		assert.Equal(t, "2\n", string(h.fs.files[result]))
+		assert.Equal(t, "2\n", string(h.fs.files[postcheckResult]))
+	})
+
+	t.Run("削除の後の照合の結果を書けなければ errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.failWrite[postcheckResult] = true
+		require.ErrorIs(t, resetLeftovers(h.d, work), errPrecondition)
 	})
 
 	t.Run("作業ファイルが無くても結果を2で置く", func(t *testing.T) {
