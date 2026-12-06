@@ -3556,9 +3556,10 @@ func Test_needs(t *testing.T) {
 		body string
 		want []string
 	}{
-		"1行":           {"    needs: infra-code-gate\n", []string{"infra-code-gate"}},
-		"フローの並び":       {"    needs: [changes, 'infra-code-gate']\n", []string{"changes", "infra-code-gate"}},
-		"ブロックの並び":      {"    needs:\n      - changes\n      - infra-code-gate\n    steps:\n", []string{"changes", "infra-code-gate"}},
+		"1行":      {"    needs: infra-code-gate\n", []string{"infra-code-gate"}},
+		"フローの並び":  {"    needs: [changes, 'infra-code-gate']\n", []string{"changes", "infra-code-gate"}},
+		"ブロックの並び": {"    needs:\n      - changes\n      - infra-code-gate\n    steps:\n", []string{"changes", "infra-code-gate"}},
+		"ブロックの並びの空行とコメントを読み飛ばす": {"    needs:\n      - changes\n      # 補足\n\n      - infra-code-gate\n    steps:\n", []string{"changes", "infra-code-gate"}},
 		"needs が無ければ空": {"    runs-on: x\n", nil},
 	}
 	for name, c := range cases {
@@ -4440,6 +4441,55 @@ func Test_checkUnlockEntry(t *testing.T) {
 
 		job, _ := unlockWith(t, unlockEntryLine, "      - run: terraform force-unlock -force x # aqua:hashicorp/terraform\n"+unlockEntryLine)
 		assert.Contains(t, messages(checkUnlockEntry(job, formatted)), "terraform も他の CI の入口も")
+	})
+}
+
+func Test_checkTestRuns(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, src string) []lintreport.Finding {
+		t.Helper()
+		return checkTestRuns(jobOf(t, src, "test-sandbox-state-backend"), infoOf(src), formatted)
+	}
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("検証の job と待つ job が if: を持たなければ違反0件", func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, run(t, testWorkflow))
+		})
+
+		t.Run("待たない job の if: は見ない", func(t *testing.T) {
+			t.Parallel()
+			src := testWorkflow + "  notify-failure:\n    if: always()\n    runs-on: ubuntu-24.04\n"
+			assert.Empty(t, run(t, src))
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct{ from, to, want string }{
+			"検証の job の if:":                 {"    needs: test-infra-code-gate\n", "    needs: test-infra-code-gate\n    if: false\n", "（test-sandbox-state-backend）に if: を置かないで"},
+			"待つ job の if:":                  {"  test-infra-code-gate:\n    runs-on: ubuntu-24.04\n", "  test-infra-code-gate:\n    if: false\n    runs-on: ubuntu-24.04\n", "（test-infra-code-gate）に if: を置かないで"},
+			"検証の job の引用符付きの if:":           {"    needs: test-infra-code-gate\n", "    needs: test-infra-code-gate\n    \"if\": false\n", "（test-sandbox-state-backend）に if: を置かないで"},
+			"検証の job の空白を挟む if:":            {"    needs: test-infra-code-gate\n", "    needs: test-infra-code-gate\n    if : false\n", "（test-sandbox-state-backend）に if: を置かないで"},
+			"待つ job が待つ job の if:":          {"  test-infra-code-gate:\n    runs-on: ubuntu-24.04\n", "  pre:\n    if: false\n    runs-on: ubuntu-24.04\n  test-infra-code-gate:\n    needs: pre\n    runs-on: ubuntu-24.04\n", "（pre）に if: を置かないで"},
+			"needs の並びのコメントの後ろの job の if:":  {"  test-infra-code-gate:\n    runs-on: ubuntu-24.04\n", "  pre:\n    if: false\n    runs-on: ubuntu-24.04\n  test-infra-code-gate:\n    needs:\n      - x\n      # 補足\n\n      - pre\n    runs-on: ubuntu-24.04\n", "（pre）に if: を置かないで"},
+			"needs が循環する job の if:":         {"  test-infra-code-gate:\n    runs-on: ubuntu-24.04\n", "  pre:\n    needs: test-infra-code-gate\n    if: false\n    runs-on: ubuntu-24.04\n  test-infra-code-gate:\n    needs: pre\n    runs-on: ubuntu-24.04\n", "（pre）に if: を置かないで"},
+			"引用符付きの needs":                  {"    needs: test-infra-code-gate\n", "    \"needs\": test-infra-code-gate\n", "job test-sandbox-state-backend の needs を読めません"},
+			"needs を複数行のフローで書く":             {"    needs: test-infra-code-gate\n", "    needs: [\n      test-infra-code-gate\n    ]\n", "job test-sandbox-state-backend の needs を読めません"},
+			"入口の step の if:":                {"      - run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n", "      - if: false\n        run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n", "make ci-test-* の step に if: と continue-on-error: を置かないで"},
+			"入口の step の continue-on-error:": {"      - run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n", "      - run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n        continue-on-error: true\n", "make ci-test-* の step に if: と continue-on-error: を置かないで"},
+		} {
+			t.Run(name+"なら違反", func(t *testing.T) {
+				t.Parallel()
+				f := run(t, replaced(t, testWorkflow, c.from, c.to))
+				require.Len(t, f, 1)
+				assert.Contains(t, f[0].Message, c.want)
+			})
+		}
 	})
 }
 
@@ -7118,14 +7168,6 @@ func Test_checkTest(t *testing.T) {
 			assert.Empty(t, messages(f))
 		})
 
-		t.Run("schedule だけでも起動できる", func(t *testing.T) {
-			t.Parallel()
-			src := replaced(t, testWorkflow, "  workflow_dispatch:\n", "")
-			n, f := check("t.yaml", src, testEnvs)
-			assert.Equal(t, 1, n)
-			assert.Empty(t, messages(f))
-		})
-
 		t.Run("cron を二重引用符で書いてもよい", func(t *testing.T) {
 			t.Parallel()
 			src := replaced(t, testWorkflow, "'41 18 * * *'", `"0 0 * * *"`)
@@ -7154,6 +7196,11 @@ func Test_checkTest(t *testing.T) {
 		for name, c := range map[string]struct{ from, to, want string }{
 			"pull_request でも起動する":           {"  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "検証の job を持つ workflow の起動は schedule と workflow_dispatch だけ"},
 			"push でも起動する":                   {"  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n", "デフォルトブランチでない木で検証の role を取ります（push, schedule, workflow_dispatch）"},
+			"手動の起動が無い":                      {"  workflow_dispatch:\n", "", "検証の job を持つ workflow に、入力の無い workflow_dispatch を置いて"},
+			"検証の job が手動の起動だけで走る":           {"    needs: test-infra-code-gate\n", "    needs: test-infra-code-gate\n    if: github.event_name == 'workflow_dispatch'\n", "検証の job と、それが待つ job（test-sandbox-state-backend）に if: を置かないで"},
+			"待つ job が手動の起動だけで走る":            {"  test-infra-code-gate:\n    runs-on: ubuntu-24.04\n", "  test-infra-code-gate:\n    if: github.event_name == 'workflow_dispatch'\n    runs-on: ubuntu-24.04\n", "検証の job と、それが待つ job（test-infra-code-gate）に if: を置かないで"},
+			"検証の入口の step が skip できる":        {"      - run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n", "      - if: github.event_name == 'workflow_dispatch'\n        run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n", "make ci-test-* の step に if: と continue-on-error: を置かないで"},
+			"検証の入口の step が失敗を飲む":            {"      - run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n", "      - run: make ci-test-sandbox-state-backend RUNNER_MODE=host\n        continue-on-error: true\n", "make ci-test-* の step に if: と continue-on-error: を置かないで"},
 			"schedule が無い":                  {"  schedule:\n    - cron: '41 18 * * *'\n", "", "検証 の job を持つ workflow に、1日1回の schedule を置いて"},
 			"schedule が週1回":                 {"'41 18 * * *'", "'41 18 * * 1'", "検証 の workflow の schedule は、`- cron: '<分> <時> * * *'`（1日1回）だけ"},
 			"schedule の時が範囲の外":              {"'41 18 * * *'", "'41 24 * * *'", "検証 の workflow の schedule は、`- cron: '<分> <時> * * *'`（1日1回）だけ"},

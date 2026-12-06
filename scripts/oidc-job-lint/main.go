@@ -2764,6 +2764,9 @@ func needs(job workflow.Job) []string {
 		}
 		var out []string
 		for _, next := range job.Lines[i+1:] {
+			if strings.TrimSpace(next.Text) == "" || commentLine.MatchString(next.Text) {
+				continue
+			}
 			item := listItem.FindStringSubmatch(next.Text)
 			if item == nil {
 				break
@@ -3268,6 +3271,10 @@ func checkTest(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 	}
 	findings = append(findings, checkTriggerForm(w, "検証", finding)...)
 	findings = append(findings, checkDaily(w, kindOf[cientry.Test], "検証", finding)...)
+	if _, ok := w.on[cientry.EventWorkflowDispatch]; !ok {
+		findings = append(findings, finding(w.onLine, "検証の job を持つ workflow に、入力の無い workflow_dispatch を置いてください。人が検証を走らせ直す手段が無くなります"))
+	}
+	findings = append(findings, checkTestRuns(job, w, finding)...)
 	findings = append(findings, checkNoCancel(job, w, "検証", finding)...)
 	if !isLiteral(effectiveGroup(job, w.preamble)) {
 		findings = append(findings, finding(job.Number, "検証の job の concurrency の group を字面で書いてください。sandbox の apply の job の group と違うことを確かめられません（ADR-0601 決定4）"))
@@ -3281,6 +3288,47 @@ func checkTest(job workflow.Job, cred workflow.Line, w workflowInfo, finding fun
 	for _, l := range kindEntries(job, cientry.Test) {
 		if l.Number < cred.Number {
 			findings = append(findings, finding(l.Number, "make ci-test-* は資格情報を取る step より後に置いてください"))
+		}
+	}
+	return findings
+}
+
+// checkTestRuns は、起動された検証の run で複製の作成・照合・破棄が skip されないことを検査します。検証の job と、
+// それが needs で推移的に待つ job は job の if: を持たず、make ci-test-* の step は if: と continue-on-error: を持たない。
+// skip された job の result は failure でも cancelled でもないので、失敗の通知に当たらず黙る。needs: を持つのに待つ
+// job を読めない job は、待つ先を見られないので落とす。
+func checkTestRuns(job workflow.Job, w workflowInfo, finding func(int, string, ...any) lintreport.Finding) []lintreport.Finding {
+	var findings []lintreport.Finding
+	seen := map[string]bool{job.ID: true}
+	for queue := []workflow.Job{job}; len(queue) > 0; queue = queue[1:] {
+		j := queue[0]
+		for _, l := range j.Lines {
+			if m := jobKeyAt.FindStringSubmatch(l.Text); m != nil && m[1] == "if" {
+				findings = append(findings, finding(l.Number, "検証の job と、それが待つ job（%s）に if: を置かないでください。skip された検証は失敗の通知に当たらず黙ります", j.ID))
+			}
+		}
+		waits := needs(j)
+		if _, at, ok := jobKey(j, "needs"); ok && len(waits) == 0 {
+			findings = append(findings, finding(at, "job %s の needs を読めません。1行の値か、ブロックの並びか、1行のフローの並びで書いてください", j.ID))
+		}
+		for _, n := range waits {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if i := slices.IndexFunc(w.jobs, func(o workflow.Job) bool { return o.ID == n }); i >= 0 {
+				queue = append(queue, w.jobs[i])
+			}
+		}
+	}
+	for _, step := range workflow.SplitSteps(job) {
+		if !slices.ContainsFunc(step.Lines, func(l workflow.Line) bool { return isKindEntry(cientry.Test, l.Text) }) {
+			continue
+		}
+		for _, l := range step.Lines {
+			if stepIf.MatchString(l.Text) || stepContinue.MatchString(l.Text) {
+				findings = append(findings, finding(l.Number, "make ci-test-* の step に if: と continue-on-error: を置かないでください。検証は skip ではなく失敗にします"))
+			}
 		}
 	}
 	return findings

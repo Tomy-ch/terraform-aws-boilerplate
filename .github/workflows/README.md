@@ -442,8 +442,9 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
   ほかの種別の job とも違う
 - **失敗は `notify-failure` が validation の系統へ通知する。** 検証の job と検出の job の `failure` と `cancelled` で送る
 
-`make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動と1日1回の schedule、
-`refuse-off-default`、入口の数と位置、concurrency の group がほかの種別の job の group と違うこと）を見る。
+`make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動と1日1回の schedule と手動の起動、
+`refuse-off-default`、入口の数と位置、検証の job と待つ job と入口の step が skip されないこと、concurrency の group が
+ほかの種別の job の group と違うこと）を見る。
 `make egress-check` が、検証の fixture の型が呼ぶ宛先を検証の job の許可リストが持つことを見る。
 
 保証しないこと:
