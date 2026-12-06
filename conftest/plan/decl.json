@@ -470,10 +470,6 @@
       "state_key": "module.state_backend.module.kms.aws_kms_key.this",
       "key_policy": "module.state_backend.module.kms.aws_kms_key_policy.this",
       "output_key": "module.state_backend.module.output_kms.aws_kms_key.this",
-      "output_key_creating": {
-        "reason": "既に state の鍵を持つアカウントへ出力の鍵を足す plan。出力の鍵の ARN を Resource に持つ CI の role の inline policy が plan で決まらない。すべてのアカウントに出力の鍵ができてから、1本の PR で外す。期限は、7つのアカウントへの2巡の昇格（宣言を置く PR と外す PR）と、sandbox での確かめと、途中の失敗からの走らせ直しの見込み",
-        "expires": "2026-12-27"
-      },
       "output_key_policy": "module.state_backend.module.output_kms.aws_kms_key_policy.this",
       "output_reader_permission_set": "tabp-terraform-plan",
       "apply_output_bucket": "module.state_backend.module.apply_output.aws_s3_bucket.this",
