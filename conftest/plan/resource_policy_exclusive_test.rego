@@ -659,11 +659,12 @@ test_violation_ec2_report_bucket_and_key_absent if {
 	}
 }
 
-# 鍵の ARN を名指す Bucket Policy は、鍵と Bucket を作る plan で文書が決まらない。Bucket を作る plan では数えない。
-test_pass_ec2_report_bucket_policy_unknown_while_bucket_created if {
+# 鍵の ARN を名指す Bucket Policy は、鍵と Bucket を作る plan で文書が決まらない。Bucket を id で指すので、Bucket と同じ
+# plan で作る組（created_together）として数えない。
+test_pass_ec2_report_bucket_policy_unknown_while_created_together if {
 	created := [
 		created_rc("aws_s3_bucket", ec2_bucket, {"bucket": "tabp-ec2-report"}, ["id", "arn"]),
-		created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report"}, ["policy"]),
+		created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {}, ["bucket", "policy"]),
 		created_rc("aws_kms_key", ec2_key, {}, ["id", "key_id", "arn"]),
 		created_rc("aws_kms_key_policy", ec2_key_policy, {}, ["key_id"]),
 	]
@@ -673,7 +674,7 @@ test_pass_ec2_report_bucket_policy_unknown_while_bucket_created if {
 # 作り終えた Bucket の Bucket Policy の文書が plan で決まらなければ、数えられないので落とす。
 test_violation_ec2_report_bucket_policy_unknown_on_existing_bucket if {
 	existing := [
-		rc("aws_s3_bucket", ec2_bucket, {"id": "ec2-id", "bucket": "tabp-ec2-report", "arn": "arn:aws:s3:::tabp-ec2-report"}),
+		rc("aws_s3_bucket", ec2_bucket, {"id": "tabp-ec2-report", "bucket": "tabp-ec2-report", "arn": "arn:aws:s3:::tabp-ec2-report"}),
 		created_rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report"}, ["policy"]),
 		rc("aws_kms_key", ec2_key, {"id": "ec2-key", "key_id": "ec2-key", "arn": "arn:aws:kms:ap-northeast-1:123456789012:key/ec2-key"}),
 		rc("aws_kms_key_policy", ec2_key_policy, {"key_id": "ec2-key"}),

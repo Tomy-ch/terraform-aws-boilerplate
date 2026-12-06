@@ -77,10 +77,20 @@ run "bucket_policy" {
     }
     error_message = "Bucket Policy が、TLS の要求・report の role の外の書き込み・aws:kms でない暗号化の書き込み・report の鍵でない鍵の書き込み・削除を拒む5つの Deny だけになっていません。"
   }
+}
 
-  # 指す先の名前が plan で決まり、作成の plan でも resource_policy_exclusive が読める。
+# Bucket Policy は Bucket を id で指す（作成の plan では Bucket と組で決まらない）。
+run "bucket_policy_target" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.this
+    override_during = plan
+    values          = { id = "bucket-id" }
+  }
+
   assert {
-    condition     = aws_s3_bucket_policy.this.bucket == "tabp-ec2-report-111111111111-ap-northeast-1-an"
-    error_message = "Bucket Policy が、この module の Bucket を名前で指していません。"
+    condition     = aws_s3_bucket_policy.this.bucket == "bucket-id"
+    error_message = "Bucket Policy が、この module の Bucket を id で指していません。"
   }
 }

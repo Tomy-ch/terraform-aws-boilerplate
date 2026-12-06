@@ -4,8 +4,9 @@
 
 # Deny だけを持つ。書き込みの許可は role の identity policy が持つ（organization-baseline/ADR-0102 決定1）。
 resource "aws_s3_bucket_policy" "this" {
-  # 名前で指し、作成の plan でも指す先が決まる。
-  bucket = aws_s3_bucket.this.bucket
+  # 文書が鍵の ARN を名指すので、作成の plan では文書が決まらない。id で指して、Bucket と同じ plan で作る組として
+  # resource_policy_exclusive の 03 の数えから外す。指す先（02）は次の plan から確かめる。
+  bucket = aws_s3_bucket.this.id
 
   policy = jsonencode({
     Version = "2012-10-17"
