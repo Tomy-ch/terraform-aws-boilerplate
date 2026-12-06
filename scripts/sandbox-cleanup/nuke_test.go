@@ -239,6 +239,37 @@ func nukeCase(t *testing.T, s leftover.Set, out nukeResult) (int, string, *fakeN
 func Test_job_nuke(t *testing.T) {
 	t.Parallel()
 
+	t.Run("Bucket の余剰が無く aws-nuke の S3Bucket が0件なら0（常駐の Bucket は黙って一覧から落ちる）", func(t *testing.T) {
+		t.Parallel()
+
+		s := validSet()
+		s.Buckets = []string{}
+		run := dryRun(item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered"),
+			item("IAMRole", globalRegion, role, "new"), item("KMSAlias", region, aliasName, "new"), residentLockDeny())
+		code, out, _, work := nukeCase(t, s, nukeResult{stdout: []byte(run)})
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "0", readResult(t, work, "nuke-dry-run"))
+	})
+
+	t.Run("照合の独立の列挙が失敗していれば（結果2）、S3Bucket の0件を受ける前に aws-nuke を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, fn, work := testDeps(t, nil)
+		s := emptySet()
+		g := validGuard()
+		g.LeftoversSHA256 = writeLeftovers(t, work, s)
+		writeGuard(t, work, g)
+		require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("2\n"), 0o600))
+		fn.out = nukeResult{stdout: []byte(dryRun(item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered")))}
+
+		var buf bytes.Buffer
+		code := execute(nukeCLIArgs(work), &buf, d)
+		assert.Equal(t, 2, code, buf.String())
+		assert.Empty(t, fn.calls)
+		assert.Equal(t, "2", readResult(t, work, "nuke-dry-run"))
+		assertPublic(t, buf.String())
+	})
+
 	t.Run("消す集合が余剰と一致すれば0で、設定と出力を 0600 で置く", func(t *testing.T) {
 		t.Parallel()
 
@@ -259,14 +290,14 @@ func Test_job_nuke(t *testing.T) {
 		}
 
 		assert.Contains(t, out, "✅ aws-nuke を dry-run で起動した（型 3・リージョン 2）")
-		assert.Contains(t, out, "✅ s3-bucket: 列挙 3 件のうち、dry-run が消すとしたものが余剰の集合と一致する\n診断: kind=residue; resource=s3-bucket; count=2\n")
+		assert.Contains(t, out, "✅ s3-bucket: 列挙 2 件のうち、dry-run が消すとしたものが余剰の集合と一致する\n診断: kind=residue; resource=s3-bucket; count=2\n")
 		assert.Contains(t, out, "✅ kms-alias: 列挙 3 件のうち")
 	})
 
 	t.Run("余剰が0件でも aws-nuke を起動し、何も消さなければ0", func(t *testing.T) {
 		t.Parallel()
 
-		code, out, fn, _ := nukeCase(t, emptySet(), nukeResult{stdout: []byte(dryRun(residents()...))})
+		code, out, fn, _ := nukeCase(t, emptySet(), nukeResult{stdout: []byte(dryRun(append(residents(), residentLockDeny())...))})
 		assert.Equal(t, 0, code, out)
 		assert.Len(t, fn.calls, 1)
 		assert.Contains(t, out, "診断: kind=residue; resource=iam-role; count=0")
@@ -534,24 +565,24 @@ func Test_job_nuke(t *testing.T) {
 	t.Run("削除の mode は、dry-run の後に消えた余剰を ⚠️ で数え、残りを消せば0", func(t *testing.T) {
 		t.Parallel()
 
-		scan := append(residents(), removals()[1:]...)
+		scan := append(residentScan(), removals()[1:]...)
 		phase := []string{
 			stateItem("S3Bucket", region, bucket2, "pending"), stateItem("IAMRole", globalRegion, role, "pending"), stateItem("KMSAlias", region, aliasName, "pending"),
-			info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 0, "skipped": 4, "finished": 0}),
+			info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 0, "skipped": residentCount(), "finished": 0}),
 			stateItem("S3Bucket", region, bucket2, "finished"), stateItem("IAMRole", globalRegion, role, "finished"), stateItem("KMSAlias", region, aliasName, "finished"),
-			info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": 4, "finished": 3}),
+			info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": residentCount(), "finished": 3}),
 		}
 
-		code, out, _, _ := removeCase(t, validSet(), nukeResult{stdout: []byte(removeRun(scan, phase, []string{completeLine(0, 4, 3)}))}, nil)
+		code, out, _, _ := removeCase(t, validSet(), nukeResult{stdout: []byte(removeRun(scan, phase, []string{completeLine(0, residentCount(), 3)}))}, nil)
 		assert.Equal(t, 0, code, out)
 		assert.Contains(t, out, "⚠️ s3-bucket: 余剰のうち、削除の起動の列挙で消すとされなかったもの（dry-run の後に消えた）\n診断: kind=residue; resource=s3-bucket; count=1\n")
 	})
 
 	removeUndecided := map[string]nukeResult{
 		"余剰の外の識別子を消すとした": {stdout: []byte(removeRun(
-			append(append(residents(), removals()...), item("IAMRole", globalRegion, "itsb1a2b3c4d1-sandbox-ci-apply", "new")),
-			removalPhase("pending", "finished"), []string{completeLine(0, 4, 4)}))},
-		"終わりの行が無い":          {stdout: []byte(strings.TrimSuffix(removedRun(), completeLine(0, 4, 4)+"\n"))},
+			append(append(residentScan(), removals()...), item("IAMRole", globalRegion, "itsb1a2b3c4d1-sandbox-ci-apply", "new")),
+			removalPhase("pending", "finished"), []string{completeLine(0, residentCount(), 4)}))},
+		"終わりの行が無い":          {stdout: []byte(strings.TrimSuffix(removedRun(), completeLine(0, residentCount(), 4)+"\n"))},
 		"消せないものが残ったが終了 0":   {stdout: []byte(failedRun("x"))},
 		"すべて消えたが終了 1":       {stdout: []byte(removedRun()), code: 1},
 		"読めない行が在る":          {stdout: []byte(removedRun() + "panic: x\n")},

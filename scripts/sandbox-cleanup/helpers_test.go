@@ -286,14 +286,33 @@ func logLine(level, msg string, extra map[string]any) string {
 	return string(raw)
 }
 
-// residents は、sandbox に常に在る、残すべき資源の行。
+// residents は、sandbox に常に在る、残すべき資源の行。常駐の Bucket の行は出ない —— 掃除の role は常駐の Bucket の
+// GetBucketTagging を拒まれ、aws-nuke はその Bucket を log を出さずに一覧から落とす（aws-nuke v3.69.1 の
+// resources/s3-bucket.go:84-92）。
 func residents() []string {
 	return []string{
-		item("S3Bucket", region, resBucket, "filtered"),
 		item("IAMRole", globalRegion, resRole, "filtered"),
 		item("KMSAlias", region, resAlias, "filtered"),
 		item("KMSAlias", region, awsAlias, "filtered"),
 	}
+}
+
+// residentLockDeny は、aws-nuke が常駐の Bucket を列挙して GetObjectLockConfiguration を拒まれた警告の行。その Bucket は
+// 続く GetBucketTagging の拒否で黙って一覧から落ちる。
+func residentLockDeny() string {
+	return logLine("warning", "unknown failure during get object lock configuration", map[string]any{
+		"error": "operation error S3: GetObjectLockConfiguration, https response error StatusCode: 403, RequestID: X, HostID: Y, api error AccessDenied: User: x is not authorized to perform: s3:GetBucketObjectLockConfiguration on resource: \"arn:aws:s3:::y\" with an explicit deny in an identity-based policy",
+	})
+}
+
+// residentScan は、常駐の資源の列挙が出す行の全体 —— 残すべき資源の行と、常駐の Bucket の GetObjectLockConfiguration の拒否の行。
+func residentScan() []string {
+	return append(residents(), residentLockDeny())
+}
+
+// residentCount は、削除の段の Removal requested と Nuke complete の skipped に数えられる、残すべき資源の行の数。
+func residentCount() int {
+	return len(residents())
 }
 
 // removals は、validSet の消してよい識別子をすべて消すとした行。
@@ -409,7 +428,7 @@ func removalPhase(states ...string) []string {
 			lines = append(lines, stateItem(t[0], t[1], t[2], state))
 		}
 
-		lines = append(lines, info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": 4, "finished": 0}))
+		lines = append(lines, info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": residentCount(), "finished": 0}))
 	}
 
 	return lines
@@ -453,7 +472,7 @@ func completeLine(failed, skipped, finished int) string {
 
 // removedRun は、validSet の消してよい識別子をすべて消した、削除の mode の出力の全体。
 func removedRun() string {
-	return removeRun(append(residents(), removals()...), removalPhase("pending", "waiting", "finished"), []string{completeLine(0, 4, 4)})
+	return removeRun(append(residentScan(), removals()...), removalPhase("pending", "waiting", "finished"), []string{completeLine(0, residentCount(), 4)})
 }
 
 // failedRun は、role だけが reason で消せず、ほかは消えた、削除の mode の出力の全体。
@@ -461,10 +480,10 @@ func failedRun(reason string) string {
 	phase := []string{
 		stateItem("S3Bucket", region, bucket, "pending"), stateItem("S3Bucket", region, bucket2, "pending"),
 		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "pending"),
-		info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 1, "skipped": 4, "finished": 0}),
+		info("Removal requested: x\n\n", map[string]any{"waiting": 3, "failed": 1, "skipped": residentCount(), "finished": 0}),
 		stateItem("S3Bucket", region, bucket, "finished"), stateItem("S3Bucket", region, bucket2, "finished"),
 		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "finished"),
-		info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 1, "skipped": 4, "finished": 3}),
+		info("Removal requested: x\n\n", map[string]any{"waiting": 0, "failed": 1, "skipped": residentCount(), "finished": 3}),
 	}
 	end := []string{
 		logLine("error", msgFailedMarker, nil),
@@ -473,5 +492,5 @@ func failedRun(reason string) string {
 		logLine("fatal", "failed", nil),
 	}
 
-	return removeRun(append(residents(), removals()...), phase, end)
+	return removeRun(append(residentScan(), removals()...), phase, end)
 }

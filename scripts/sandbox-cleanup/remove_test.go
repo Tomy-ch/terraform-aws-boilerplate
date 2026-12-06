@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -68,7 +69,7 @@ func Test_nukeOutput_removal(t *testing.T) {
 	t.Run("余剰が0件で何も列挙されなければ、どれも0", func(t *testing.T) {
 		t.Parallel()
 
-		r := parseRemove(removeRun(residents(), nil, nil)).removal(emptySet())
+		r := parseRemove(removeRun(residentScan(), nil, nil)).removal(emptySet())
 		assert.Zero(t, total(r.removed)+total(r.failed)+total(r.gone)+total(r.outside)+total(r.stalled))
 	})
 }
@@ -97,25 +98,25 @@ func Test_nukeOutput_end(t *testing.T) {
 	t.Run("列挙に消すものが無かった形", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, endNone, end(removeRun(residents(), nil, nil)))
+		assert.Equal(t, endNone, end(removeRun(residentScan(), nil, nil)))
 	})
 
-	complete := completeLine(0, 4, 4)
+	complete := completeLine(0, residentCount(), 4)
 
 	for name, text := range map[string]string{
 		"空の出力":                           "",
 		"終わりの行が無い":                       strings.Replace(removedRun(), complete+"\n", "", 1),
 		"Nuke complete が2行":              strings.Replace(removedRun(), complete, complete+"\n"+complete, 1),
-		"Nuke complete の failed が0でない":   strings.Replace(removedRun(), complete, completeLine(1, 4, 4), 1),
-		"Nuke complete の finished が合わない": strings.Replace(removedRun(), complete, completeLine(0, 4, 3), 1),
-		"Nuke complete の skipped が合わない":  strings.Replace(removedRun(), complete, completeLine(0, 3, 4), 1),
-		"Removal requested が無い": removeRun(append(residents(), removals()...),
+		"Nuke complete の failed が0でない":   strings.Replace(removedRun(), complete, completeLine(1, residentCount(), 4), 1),
+		"Nuke complete の finished が合わない": strings.Replace(removedRun(), complete, completeLine(0, residentCount(), 3), 1),
+		"Nuke complete の skipped が合わない":  strings.Replace(removedRun(), complete, completeLine(0, residentCount()-1, 4), 1),
+		"Removal requested が無い": removeRun(append(residentScan(), removals()...),
 			[]string{stateItem("S3Bucket", region, bucket, "finished"), stateItem("S3Bucket", region, bucket2, "finished"), stateItem("IAMRole", globalRegion, role, "finished"), stateItem("KMSAlias", region, aliasName, "finished")},
 			[]string{complete}),
-		"消えないまま Nuke complete":            removeRun(append(residents(), removals()...), removalPhase("pending", "waiting"), []string{complete}),
+		"消えないまま Nuke complete":            removeRun(append(residentScan(), removals()...), removalPhase("pending", "waiting"), []string{complete}),
 		"失敗の形で fatal が無い":                 strings.Replace(failedRun("x"), logLine("fatal", "failed", nil)+"\n", "", 1),
 		"失敗の形で理由の行が欠ける":                   strings.Replace(failedRun("x"), logLine("error", "x", nil)+"\n", "", 1),
-		"No resource to delete の後に削除の段の行": removeRun(residents(), nil, nil) + stateItem("S3Bucket", region, bucket, "finished") + "\n",
+		"No resource to delete の後に削除の段の行": removeRun(residentScan(), nil, nil) + stateItem("S3Bucket", region, bucket, "finished") + "\n",
 	} {
 		t.Run(name+"なら endUnknown", func(t *testing.T) {
 			t.Parallel()
@@ -128,16 +129,31 @@ func Test_nukeOutput_end(t *testing.T) {
 func Test_job_judgeRemoval(t *testing.T) {
 	t.Parallel()
 
-	judge := func(t *testing.T, text string, code int) (string, bool, error) {
+	judgeSet := func(t *testing.T, text string, s leftover.Set, code int) (string, bool, error) {
 		t.Helper()
 
 		var buf bytes.Buffer
 
 		j := &job{r: &report{out: &buf}}
-		err := j.judgeRemoval(parseRemove(text), validSet(), code)
+		err := j.judgeRemoval(parseRemove(text), s, code)
 		assertPublic(t, buf.String())
 
 		return buf.String(), j.r.ng, err
+	}
+
+	judge := func(t *testing.T, text string, code int) (string, bool, error) {
+		t.Helper()
+
+		return judgeSet(t, text, validSet(), code)
+	}
+
+	// noBuckets は、余剰に Bucket が無い集合。常駐の Bucket は列挙の行に出ないので、S3 の行が0件の列挙を受けるのは
+	// 余剰に Bucket が無いときだけである。
+	noBuckets := func() leftover.Set {
+		s := validSet()
+		s.Buckets = []string{}
+
+		return s
 	}
 
 	t.Run("すべて消えて終了 0 なら nil で、NG を出さない", func(t *testing.T) {
@@ -173,31 +189,40 @@ func Test_job_judgeRemoval(t *testing.T) {
 	t.Run("列挙に消すものが無く終了 0 なら nil", func(t *testing.T) {
 		t.Parallel()
 
-		out, ng, err := judge(t, removeRun(residents(), nil, nil), 0)
+		out, ng, err := judgeSet(t, removeRun(residentScan(), nil, nil), noBuckets(), 0)
 		require.NoError(t, err)
 		assert.False(t, ng)
 		assert.Contains(t, out, "✅ 削除の起動の列挙に、消す余剰が残っていなかった")
-		assert.Contains(t, out, "⚠️ s3-bucket: 余剰のうち、削除の起動の列挙で消すとされなかったもの")
+		assert.Contains(t, out, "⚠️ iam-role: 余剰のうち、削除の起動の列挙で消すとされなかったもの")
+	})
+
+	t.Run("列挙に消すものが無く終了 0 でも、余剰に Bucket が在れば S3 の0件を列挙の退化と読み errNukeOutput", func(t *testing.T) {
+		t.Parallel()
+
+		out, _, err := judge(t, removeRun(residentScan(), nil, nil), 0)
+		require.ErrorIs(t, err, errNukeOutput)
+		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")
 	})
 
 	for name, c := range map[string]struct {
 		text string
 		code int
+		set  func() leftover.Set
 	}{
-		"すべて消えたが終了 1":               {removedRun(), 1},
-		"すべて消えたが終了 2":               {removedRun(), 2},
-		"消せないものが残ったが終了 0":           {failedRun("x"), 0},
-		"列挙に消すものが無かったが終了 1":         {removeRun(residents(), nil, nil), 1},
-		"終わりの形が読めない":                {strings.Replace(removedRun(), completeLine(0, 4, 4)+"\n", "", 1), 0},
-		"読めない行が在る":                  {removedRun() + "x\n", 0},
-		"失敗の形の後に Nuke complete も在る": {failedRun("x") + completeLine(0, 4, 4) + "\n", 1},
-		"余剰の外の識別子を消した": {removeRun(append(append(residents(), removals()...), item("S3Bucket", region, resBucket, "new")),
-			removalPhase("pending", "finished"), []string{completeLine(0, 4, 5)}), 0},
+		"すべて消えたが終了 1":               {removedRun(), 1, validSet},
+		"すべて消えたが終了 2":               {removedRun(), 2, validSet},
+		"消せないものが残ったが終了 0":           {failedRun("x"), 0, validSet},
+		"列挙に消すものが無かったが終了 1":         {removeRun(residentScan(), nil, nil), 1, noBuckets},
+		"終わりの形が読めない":                {strings.Replace(removedRun(), completeLine(0, residentCount(), 4)+"\n", "", 1), 0, validSet},
+		"読めない行が在る":                  {removedRun() + "x\n", 0, validSet},
+		"失敗の形の後に Nuke complete も在る": {failedRun("x") + completeLine(0, residentCount(), 4) + "\n", 1, validSet},
+		"余剰の外の識別子を消した": {removeRun(append(append(residentScan(), removals()...), item("S3Bucket", region, resBucket, "new")),
+			removalPhase("pending", "finished"), []string{completeLine(0, residentCount(), 5)}), 0, validSet},
 	} {
 		t.Run(name+"なら errNukeOutput", func(t *testing.T) {
 			t.Parallel()
 
-			_, _, err := judge(t, c.text, c.code)
+			_, _, err := judgeSet(t, c.text, c.set(), c.code)
 			require.ErrorIs(t, err, errNukeOutput)
 		})
 	}

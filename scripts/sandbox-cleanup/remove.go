@@ -105,7 +105,7 @@ func (o nukeOutput) end(r removal) int {
 // 終了 0）とも失敗（消せないものが残った。終了 1）とも読めないものは errNukeOutput にする。失敗の形は NG（1）で、
 // 消せなかった数と理由の診断の欄を出す —— 消せなかった資源を緑にしない。
 func (j *job) judgeRemoval(out nukeOutput, s leftover.Set, code int) error {
-	undecided := out.report(j.r)
+	undecided := out.report(j.r, s)
 	r := out.removal(s)
 
 	for _, t := range nukeTypes {
