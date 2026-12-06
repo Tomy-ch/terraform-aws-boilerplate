@@ -48,6 +48,15 @@ workload root の usecase（`ops-notification`）は、SNS の Topic、KMS の�
 
     検証の role は、複製の state Bucket の Bucket Policy で apply の席に入り、複製の `workload/` の key に書く（検証の driver の E2E が使う）。常駐の state に届く書き込みは、上の S3 の Deny が拒む。名前が `<project>-<env>-ci-` で始まるので、決定5 の apply の role の Deny が検証の role を守り、apply-identity の role が管理する。alias（`alias/<project>-*`）を持たない鍵（alias の作成の前に止まった apply の鍵と、リポジトリの外で作られた鍵）は D1 に当たらないので、守らない。Deny が実際の要求で効くことは、検証の driver が、常駐の構成物への要求が明示の Deny で拒まれることを実物で確かめる（拒まれなくても常駐を変えない要求を使う。常駐の鍵には、その鍵が持たない tag の key の `kms:UntagResource`）。
 
+24. 検証の器の env（sandbox）にだけ、掃除の role（`<project>-sandbox-ci-cleanup`。repository-wide/ADR-0602 決定13）を置く。掃除の role は、実環境テストの期待残存の照合（repository-wide/ADR-0401 決定16）が余剰とした複製を、aws-nuke（repository-wide/ADR-0501 決定3 の後段）と `aws` で消す。列挙は決定2 の方法を aws-nuke の固定した版の source に写し、includes に入れる型（`S3Bucket`・`IAMRole`・`KMSAlias`）の List・Remove と起動時の確認が呼ぶ API から導き、鍵は掃除の driver が呼ぶ `kms:ScheduleKeyDeletion` と読み取りを足す。Allow の Resource は、検証の role（決定23）と同じ複製の名前の形か、鍵では `aws:ResourceTag/tabp:run` と `aws:ResourceTag/tabp:usecase` の条件で限り、resource type を持たない Action だけを `"*"` とする。
+    - S3: 複製の3つの Bucket の形（決定23 と同じ）に、`s3:GetBucketTagging`・`s3:GetBucketLocation`・`s3:GetBucketObjectLockConfiguration`・`s3:ListBucket`・`s3:ListBucketVersions`・`s3:DeleteBucketPolicy`・`s3:PutBucketLogging`・`s3:DeleteBucket` を、その object に `s3:DeleteObject`・`s3:DeleteObjectVersion` を与える。`s3:PutBucketLogging` は aws-nuke の Remove が中身を消す前に logging を外すために呼ぶ。`s3:ListAllMyBuckets` は Resource `"*"`。Object Lock の保持の迂回（`s3:BypassGovernanceRetention`・`s3:PutObjectLegalHold`）は与えない
+    - IAM: 複製の role（`role/itsb*-sandbox-ci-*`）に `iam:GetRole`・`iam:DeleteRole` を与える。aws-nuke の `IAMRole.Remove` は `DeleteRole` だけを呼び、policy を外さないので、role の policy の付け外しは与えない（policy を持つ余剰の role の削除は落ち、削除の後の照合が赤にする）。`iam:ListRoles` は Resource `"*"`
+    - KMS: `kms:ScheduleKeyDeletion`・`kms:DescribeKey`・`kms:ListResourceTags` を、Resource を region の `key/*` に、`kms:ScheduleKeyDeletion` には条件 `aws:ResourceTag/tabp:run` を `itsb*` に `StringLike` で、`aws:ResourceTag/tabp:usecase` の `Null` を false で付けて与える。`kms:DeleteAlias` は、複製の alias（`alias/itsb*`）と、同じ tag の条件の `key/*` に与える。`kms:ListKeys`・`kms:ListAliases` は Resource `"*"`。鍵の作成、Key Policy の書き込み、tag の付け外しは与えない
+    - アカウントの確認: `ec2:DescribeRegions`・`iam:ListAccountAliases`・`organizations:DescribeOrganization` を Resource `"*"` で、共有の account の ID の parameter（repository-wide/ADR-0605 決定2）の `ssm:GetParameter` を与える
+    - Deny: 検証の role（決定23）と同じく、常駐の名前（`<project>-`）の S3 の Bucket と IAM の role と policy へのすべての要求と、`alias/<project>-*` の alias を持つ鍵の管理と、その alias の付け外しを拒む
+
+    版を上げる変更は、includes の型の source を読み直し、この列挙と Policy Test を合わせる。aws-nuke を採らない案（型ごとの `aws` の削除）は、(a) invert の filter で識別子の完全一致を書けない、(b) 型が増えないまま版の見直しが追いつかない、(c) 供給網の検証が成り立たない、のいずれかで採り直す。
+
 ### Action の導出
 
 | resource（Provider 6.73.0） | 呼ぶ API | Action | 与える role |
