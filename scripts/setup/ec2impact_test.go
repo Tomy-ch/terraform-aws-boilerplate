@@ -33,21 +33,28 @@ const (
 )
 
 var (
-	ec2AccountArgs   = []string{"account", "get-account-information"}
-	ec2CallerArgs    = []string{"sts", "get-caller-identity"}
-	ec2OrgArgs       = []string{"organizations", "list-accounts", "--profile", ec2OrgProfile}
-	ec2RegionsArgs   = []string{"ec2", "describe-regions", "--all-regions", "--filters", "Name=opt-in-status,Values=opt-in-not-required,opted-in"}
-	ec2SnapshotsArgs = []string{"ec2", "describe-snapshots", "--owner-ids", "self", "--restorable-by-user-ids", "all"}
-	ec2ImagesArgs    = []string{"ec2", "describe-images", "--owners", "self", "--filters", "Name=is-public,Values=true"}
-	ec2TemplatesArgs = []string{"ec2", "describe-launch-template-versions", "--versions", "$Default", "$Latest", "--include-managed-resources"}
-	ec2GroupsArgs    = []string{"autoscaling", "describe-auto-scaling-groups"}
-	ec2ConfigsArgs   = []string{"autoscaling", "describe-launch-configurations"}
+	ec2AccountArgs = []string{"account", "get-account-information"}
+	ec2CallerArgs  = []string{"sts", "get-caller-identity"}
+	ec2OrgArgs     = []string{"organizations", "list-accounts", "--profile", ec2OrgProfile}
+	ec2RegionsArgs = []string{"ec2", "describe-regions", "--all-regions", "--filters", "Name=opt-in-status,Values=opt-in-not-required,opted-in"}
+
+	// 続きを読む読み取りは、CLI の続き読みを止めた（--no-paginate）1ページずつの起動になる。
+	ec2SnapshotsArgs = []string{"ec2", "describe-snapshots", "--owner-ids", "self", "--restorable-by-user-ids", "all", "--no-paginate"}
+	ec2ImagesArgs    = []string{"ec2", "describe-images", "--owners", "self", "--filters", "Name=is-public,Values=true", "--no-paginate"}
+	ec2TemplatesArgs = []string{"ec2", "describe-launch-template-versions", "--versions", "$Default", "$Latest", "--include-managed-resources", "--no-paginate"}
+	ec2GroupsArgs    = []string{"autoscaling", "describe-auto-scaling-groups", "--no-paginate"}
+	ec2ConfigsArgs   = []string{"autoscaling", "describe-launch-configurations", "--no-paginate"}
 	ec2InstancesArgs = []string{"ec2", "describe-instances", "--filters", "Name=instance-state-name,Values=running,pending,stopping,stopped",
-		"Name=metadata-options.http-tokens,Values=optional", "--include-managed-resources"}
+		"Name=metadata-options.http-tokens,Values=optional", "--include-managed-resources", "--no-paginate"}
 
 	// ec2TestWindow は、testNow（時の頭）の ec2NoTokenRange。
 	ec2TestWindow = ec2Window{start: time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC), end: testNow}
 )
+
+// ec2Request は、ec2ReadPages へ渡す引数の列（起動の引数の列から、ec2ReadPages が足す --no-paginate を除いたもの）。
+func ec2Request(args []string) []string {
+	return slices.Clone(args[:len(args)-1])
+}
 
 // at は、region で args（と続き extra）を起動したときの、regionAWS の key。引数の境を NUL で持つので、空白を含む1つの引数と、
 // 空白で分かれた2つの引数を取り違えない。
@@ -70,7 +77,7 @@ func ec2Metric(id string) []string {
 func ec2PinnedArgs(kind, ref string, versions ...string) []string {
 	args := append([]string{"ec2", "describe-launch-template-versions", kind, ref, "--versions"}, versions...)
 
-	return append(args, "--include-managed-resources")
+	return append(args, "--include-managed-resources", "--no-paginate")
 }
 
 func ec2RegionsJSON(regions ...string) string {
@@ -134,11 +141,17 @@ func ec2GroupsJSON(groups ...string) string {
 	return `{"AutoScalingGroups":[` + strings.Join(groups, ",") + `]}`
 }
 
+// ec2InstanceJSON は、ec2TestWindow の始まりより前に起動した instance の1件。
 func ec2InstanceJSON(id, state, tokens string) string {
+	return ec2InstanceLaunchedJSON(id, state, tokens, "2026-01-01T00:00:00+00:00")
+}
+
+// ec2InstanceLaunchedJSON は、launched に起動した instance の1件。
+func ec2InstanceLaunchedJSON(id, state, tokens, launched string) string {
 	code := map[string]int{"pending": 0, "running": 16, "stopping": 64, "stopped": 80}[state]
 
-	return fmt.Sprintf(`{"InstanceId":%q,"InstanceType":"t3.micro","State":{"Code":%d,"Name":%q},"MetadataOptions":{"State":"applied","HttpTokens":%q,"HttpPutResponseHopLimit":1,"HttpEndpoint":"enabled"}}`,
-		id, code, state, tokens)
+	return fmt.Sprintf(`{"InstanceId":%q,"InstanceType":"t3.micro","LaunchTime":%q,"State":{"Code":%d,"Name":%q},"MetadataOptions":{"State":"applied","HttpTokens":%q,"HttpPutResponseHopLimit":1,"HttpEndpoint":"enabled"}}`,
+		id, launched, code, state, tokens)
 }
 
 func ec2ReservationsJSON(instances ...string) string {
@@ -297,7 +310,7 @@ func ec2Versions(t *testing.T, body string) []ec2TemplateVersion {
 
 	f := ec2ImpactWorld(t)
 	f.responses[at(testRegion, ec2TemplatesArgs)] = ok(body)
-	got, err := ec2ReadList[ec2TemplateVersion](f.client(), testRegion, "LaunchTemplateVersions", ec2TemplatesArgs...)
+	got, err := ec2ReadList[ec2TemplateVersion](f.client(), testRegion, "LaunchTemplateVersions", ec2Request(ec2TemplatesArgs)...)
 	require.NoError(t, err)
 
 	return got
@@ -415,11 +428,11 @@ func Test_readEc2ImpactPlan(t *testing.T) {
 func Test_ec2NoTokenRange(t *testing.T) {
 	t.Parallel()
 
-	t.Run("時の途中の now を UTC の時の頭へ切り捨てて終わりにし、その35日前を始まりにする", func(t *testing.T) {
+	t.Run("時の途中の now を UTC の時の頭へ切り上げて終わりにし、その35日前を始まりにする（now までの最後の時間を読み落とさない）", func(t *testing.T) {
 		t.Parallel()
 
 		got := ec2NoTokenRange(time.Date(2026, 11, 26, 21, 34, 56, 789, time.FixedZone("JST", 9*60*60)))
-		assert.Equal(t, ec2Window{start: time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC), end: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)}, got)
+		assert.Equal(t, ec2Window{start: time.Date(2026, 10, 22, 13, 0, 0, 0, time.UTC), end: time.Date(2026, 11, 26, 13, 0, 0, 0, time.UTC)}, got)
 	})
 
 	t.Run("時の頭の now はそのまま終わりにする", func(t *testing.T) {
@@ -448,21 +461,34 @@ func Test_ec2MetadataOptions_tokens(t *testing.T) {
 
 	optional := ec2Optional
 
+	required := "required"
+
 	for name, tc := range map[string]struct {
 		o    *ec2MetadataOptions
 		want string
 		set  bool
 	}{
-		"値が在る":                {&ec2MetadataOptions{HTTPTokens: &optional}, ec2Optional, true},
+		"optional":            {&ec2MetadataOptions{HTTPTokens: &optional}, ec2Optional, true},
+		"required":            {&ec2MetadataOptions{HTTPTokens: &required}, "required", true},
 		"HttpTokens が無い":      {&ec2MetadataOptions{}, "", false},
 		"MetadataOptions が無い": {nil, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			got, set := tc.o.tokens()
+			got, set, err := tc.o.tokens()
+			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.set, set)
+		})
+	}
+
+	for _, v := range []string{"", "Optional", "disabled"} {
+		t.Run("値 "+strconv.Quote(v)+" は errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := (&ec2MetadataOptions{HTTPTokens: &v}).tokens()
+			require.ErrorIs(t, err, errAWSResponse)
 		})
 	}
 }
@@ -651,22 +677,22 @@ func Test_ec2ReadPages(t *testing.T) {
 
 	noop := func([]byte) error { return nil }
 
-	t.Run("続き（NextToken）を --starting-token で最後まで読む", func(t *testing.T) {
+	t.Run("CLI の続き読みを止め、サービスの続き（NextToken）を --next-token で最後まで読む", func(t *testing.T) {
 		t.Parallel()
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[{"SnapshotId":"snap-1"}],"NextToken":"t1"}`)
-		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "t1")] = ok(`{"Snapshots":[{"SnapshotId":"snap-2"}]}`)
+		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "t1")] = ok(`{"Snapshots":[{"SnapshotId":"snap-2"}]}`)
 
 		var pages []string
 
-		require.NoError(t, ec2ReadPages(f.client(), ec2OtherRegion, ec2SnapshotsArgs, func(body []byte) error {
+		require.NoError(t, ec2ReadPages(f.client(), ec2OtherRegion, ec2Request(ec2SnapshotsArgs), func(body []byte) error {
 			pages = append(pages, string(body))
 
 			return nil
 		}))
 		assert.Len(t, pages, 2)
-		assert.Equal(t, []string{at(ec2OtherRegion, ec2SnapshotsArgs), at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "t1")}, f.calls)
+		assert.Equal(t, []string{at(ec2OtherRegion, ec2SnapshotsArgs), at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "t1")}, f.calls)
 	})
 
 	t.Run("続きが前と同じなら errAWSResponse", func(t *testing.T) {
@@ -674,8 +700,8 @@ func Test_ec2ReadPages(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[],"NextToken":"t1"}`)
-		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "t1")] = ok(`{"Snapshots":[],"NextToken":"t1"}`)
-		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2SnapshotsArgs, noop)
+		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "t1")] = ok(`{"Snapshots":[],"NextToken":"t1"}`)
+		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2Request(ec2SnapshotsArgs), noop)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Contains(t, err.Error(), "続き（NextToken）が前に出たものに戻りました")
 	})
@@ -685,9 +711,9 @@ func Test_ec2ReadPages(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[],"NextToken":"A"}`)
-		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "A")] = ok(`{"Snapshots":[],"NextToken":"B"}`)
-		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "B")] = ok(`{"Snapshots":[],"NextToken":"A"}`)
-		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2SnapshotsArgs, noop)
+		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "A")] = ok(`{"Snapshots":[],"NextToken":"B"}`)
+		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "B")] = ok(`{"Snapshots":[],"NextToken":"A"}`)
+		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2Request(ec2SnapshotsArgs), noop)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Len(t, f.calls, 3)
 	})
@@ -697,7 +723,7 @@ func Test_ec2ReadPages(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = fail(t, ec2AccessDenied)
-		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2SnapshotsArgs, noop)
+		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2Request(ec2SnapshotsArgs), noop)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Contains(t, err.Error(), "aws ec2 describe-snapshots（us-east-1）: AccessDenied（DescribeSnapshots）")
 		assert.NotContains(t, err.Error(), "alice")
@@ -710,7 +736,7 @@ func Test_ec2ReadPages(t *testing.T) {
 			f := ec2ImpactWorld(t)
 			f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(body)
 			called := false
-			err := ec2ReadPages(f.client(), ec2OtherRegion, ec2SnapshotsArgs, func([]byte) error {
+			err := ec2ReadPages(f.client(), ec2OtherRegion, ec2Request(ec2SnapshotsArgs), func([]byte) error {
 				called = true
 
 				return nil
@@ -725,7 +751,7 @@ func Test_ec2ReadPages(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[],"NextToken":"t1"}`)
-		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2SnapshotsArgs, func([]byte) error { return errAWSResponse })
+		err := ec2ReadPages(f.client(), ec2OtherRegion, ec2Request(ec2SnapshotsArgs), func([]byte) error { return errAWSResponse })
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Len(t, f.calls, 1)
 	})
@@ -739,7 +765,7 @@ func Test_ec2ReadList(t *testing.T) {
 	}
 
 	read := func(f *regionAWS) ([]snap, error) {
-		return ec2ReadList[snap](f.client(), ec2OtherRegion, "Snapshots", ec2SnapshotsArgs...)
+		return ec2ReadList[snap](f.client(), ec2OtherRegion, "Snapshots", ec2Request(ec2SnapshotsArgs)...)
 	}
 
 	t.Run("ページをまたいで key の配列を足す", func(t *testing.T) {
@@ -747,7 +773,7 @@ func Test_ec2ReadList(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[{"SnapshotId":"snap-1"}],"NextToken":"t1"}`)
-		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "t1")] = ok(`{"Snapshots":[{"SnapshotId":"snap-2"}]}`)
+		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "t1")] = ok(`{"Snapshots":[{"SnapshotId":"snap-2"}]}`)
 		got, err := read(f)
 		require.NoError(t, err)
 		assert.Equal(t, []snap{{"snap-1"}, {"snap-2"}}, got)
@@ -758,7 +784,7 @@ func Test_ec2ReadList(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[{"SnapshotId":"snap-1"}],"NextToken":"t1"}`)
-		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--starting-token", "t1")] = ok(`{}`)
+		f.responses[at(ec2OtherRegion, ec2SnapshotsArgs, "--next-token", "t1")] = ok(`{}`)
 		_, err := read(f)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Contains(t, err.Error(), "Snapshots がありません")
@@ -886,6 +912,8 @@ func Test_addEc2TemplateVersions(t *testing.T) {
 		"LaunchTemplateId の無い版":   `{"LaunchTemplateVersions":[{"VersionNumber":1,"LaunchTemplateData":{}}]}`,
 		"VersionNumber の無い版":      `{"LaunchTemplateVersions":[{"LaunchTemplateId":"lt-1","LaunchTemplateData":{}}]}`,
 		"LaunchTemplateData の無い版": `{"LaunchTemplateVersions":[{"LaunchTemplateId":"lt-1","VersionNumber":1}]}`,
+		"HttpTokens が空文字の版":       `{"LaunchTemplateVersions":[{"LaunchTemplateId":"lt-1","VersionNumber":1,"LaunchTemplateData":{"MetadataOptions":{"HttpTokens":""}}}]}`,
+		"HttpTokens が知らない値の版":     ec2TemplatesJSON(ec2TemplateJSON("lt-1", 1, true, "disabled")),
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -943,7 +971,7 @@ func Test_readEc2PinnedVersions(t *testing.T) {
 
 		f := ec2ImpactWorld(t)
 		f.responses[at(testRegion, ec2GroupsArgs)] = ok(`{"AutoScalingGroups":[],"NextToken":"t1"}`)
-		f.responses[at(testRegion, ec2GroupsArgs, "--starting-token", "t1")] = ok(ec2GroupsJSON(`{"AutoScalingGroupName":"a","LaunchTemplate":{"LaunchTemplateId":"lt-0aaa","Version":"5"}}`))
+		f.responses[at(testRegion, ec2GroupsArgs, "--next-token", "t1")] = ok(ec2GroupsJSON(`{"AutoScalingGroupName":"a","LaunchTemplate":{"LaunchTemplateId":"lt-0aaa","Version":"5"}}`))
 		got, err := readEc2PinnedVersions(f.client(), testRegion)
 		require.NoError(t, err)
 		assert.Equal(t, map[string][]string{"--launch-template-id lt-0aaa": {"5"}}, got)
@@ -1036,6 +1064,63 @@ func Test_readEc2LaunchSettings(t *testing.T) {
 		})
 	}
 
+	for _, v := range []string{"", "disabled"} {
+		t.Run("HttpTokens が "+strconv.Quote(v)+" の起動設定なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := ec2ImpactWorld(t)
+			f.responses[at(ec2OtherRegion, ec2ConfigsArgs)] = ok(ec2ConfigsJSON(`{"LaunchConfigurationName":"lc","MetadataOptions":{"HttpTokens":` + strconv.Quote(v) + `}}`))
+			err := readEc2LaunchSettings(f.client(), ec2OtherRegion, newEc2ImpactFound())
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), "autoscaling describe-launch-configurations（us-east-1）")
+		})
+	}
+
+	t.Run("既定か最新の版と、group が番号で名指す版が同じなら、1件に数える", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2ImpactWorld(t)
+		f.responses[at(ec2OtherRegion, ec2TemplatesArgs)] = ok(ec2TemplatesJSON(ec2TemplateJSON("lt-0aaa", 3, true, "optional")))
+		f.responses[at(ec2OtherRegion, ec2GroupsArgs)] = ok(ec2GroupsJSON(`{"AutoScalingGroupName":"a","LaunchTemplate":{"LaunchTemplateId":"lt-0aaa","Version":"3"}}`))
+		f.responses[at(ec2OtherRegion, ec2PinnedArgs("--launch-template-id", "lt-0aaa", "3"))] = ok(ec2TemplatesJSON(ec2TemplateJSON("lt-0aaa", 3, true, "optional")))
+
+		found := newEc2ImpactFound()
+		require.NoError(t, readEc2LaunchSettings(f.client(), ec2OtherRegion, found))
+		assert.Equal(t, ec2Found{ec2OtherRegion: {"lt-0aaa 版 3"}}, found.templates)
+	})
+
+	for name, body := range map[string]string{
+		"名指した版の一部しか返さない": ec2TemplatesJSON(ec2TemplateJSON("lt-1", 3, false, "required")),
+		"名指さない版も返す":      ec2TemplatesJSON(ec2TemplateJSON("lt-1", 2, false, "required"), ec2TemplateJSON("lt-1", 3, false, "required"), ec2TemplateJSON("lt-1", 4, false, "required")),
+		"同じ版を2回返す":       ec2TemplatesJSON(ec2TemplateJSON("lt-1", 2, false, "required"), ec2TemplateJSON("lt-1", 3, false, "required"), ec2TemplateJSON("lt-1", 3, false, "required")),
+		"版を1つも返さない":      ec2NoTemplates,
+	} {
+		t.Run("group が名指した版 2・3 に対し、応答が"+name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := ec2ImpactWorld(t)
+			f.responses[at(ec2OtherRegion, ec2GroupsArgs)] = ok(ec2GroupsJSON(
+				`{"AutoScalingGroupName":"a","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"3"}}`,
+				`{"AutoScalingGroupName":"b","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"2"}}`))
+			f.responses[at(ec2OtherRegion, ec2PinnedArgs("--launch-template-id", "lt-1", "2", "3"))] = ok(body)
+			err := readEc2LaunchSettings(f.client(), ec2OtherRegion, newEc2ImpactFound())
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), "--launch-template-id lt-1 の版 [2 3] を名指したが")
+		})
+	}
+
+	t.Run("group が名指した版 2・3 を、応答がちょうど返せば読める", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2ImpactWorld(t)
+		f.responses[at(ec2OtherRegion, ec2GroupsArgs)] = ok(ec2GroupsJSON(
+			`{"AutoScalingGroupName":"a","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"3"}}`,
+			`{"AutoScalingGroupName":"b","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"2"}}`))
+		f.responses[at(ec2OtherRegion, ec2PinnedArgs("--launch-template-id", "lt-1", "2", "3"))] = ok(ec2TemplatesJSON(
+			ec2TemplateJSON("lt-1", 3, false, "required"), ec2TemplateJSON("lt-1", 2, false, "required")))
+		require.NoError(t, readEc2LaunchSettings(f.client(), ec2OtherRegion, newEc2ImpactFound()))
+	})
+
 	t.Run("group が名指す版の応答の形が欠ければ errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -1109,6 +1194,60 @@ func Test_readEc2Instances(t *testing.T) {
 		})
 	}
 
+	t.Run("window の始まりより後に起動し、合計が 0 のものは、使っていないものに数えず、観測しきれていないものにする", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2ImpactWorld(t)
+		f.responses[at(ec2OtherRegion, ec2InstancesArgs)] = ok(ec2ReservationsJSON(
+			ec2InstanceLaunchedJSON("i-at-start", "running", "optional", "2026-10-22T00:00:00+00:00"),
+			ec2InstanceLaunchedJSON("i-young", "running", "optional", "2026-10-22T00:00:01+00:00"),
+			ec2InstanceLaunchedJSON("i-young-pending", "pending", "optional", "2026-11-25T23:59:59.000Z"),
+			ec2InstanceLaunchedJSON("i-young-used", "running", "optional", "2026-11-20T00:00:00+00:00"),
+			ec2InstanceLaunchedJSON("i-young-stopped", "stopped", "optional", "2026-11-20T00:00:00+00:00"),
+		))
+		f.responses[at(ec2OtherRegion, ec2Metric("i-at-start"))] = ok(ec2NoDatapoints)
+		f.responses[at(ec2OtherRegion, ec2Metric("i-young"))] = ok(ec2DatapointsJSON(0))
+		f.responses[at(ec2OtherRegion, ec2Metric("i-young-pending"))] = ok(ec2NoDatapoints)
+		f.responses[at(ec2OtherRegion, ec2Metric("i-young-used"))] = ok(ec2DatapointsJSON(1))
+
+		found := newEc2ImpactFound()
+		require.NoError(t, readEc2Instances(f.client(), ec2OtherRegion, ec2TestWindow, found))
+		assert.Equal(t, ec2Found{ec2OtherRegion: {"i-at-start"}}, found.imdsUnused, "始まりちょうどに起動したものは、期間のすべてを観測している")
+		assert.Equal(t, ec2Found{ec2OtherRegion: {"i-young", "i-young-pending"}}, found.imdsYoung)
+		assert.Equal(t, ec2Found{ec2OtherRegion: {"i-young-used"}}, found.imdsUsed)
+		assert.Equal(t, ec2Found{ec2OtherRegion: {"i-young-stopped"}}, found.stopped)
+	})
+
+	for name, launched := range map[string]string{"LaunchTime の無い": "", "LaunchTime が時刻として読めない": "yesterday"} {
+		t.Run(name+" instance なら errAWSResponse で、値を読まない", func(t *testing.T) {
+			t.Parallel()
+
+			body := ec2InstanceLaunchedJSON("i-1", "running", "optional", launched)
+			if launched == "" {
+				body = strings.Replace(body, `"LaunchTime":"",`, "", 1)
+			}
+
+			f := ec2ImpactWorld(t)
+			f.responses[at(ec2OtherRegion, ec2InstancesArgs)] = ok(ec2ReservationsJSON(body))
+			err := readEc2Instances(f.client(), ec2OtherRegion, ec2TestWindow, newEc2ImpactFound())
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), "LaunchTime")
+			assert.Zero(t, f.ran("cloudwatch get-metric-statistics"))
+		})
+	}
+
+	for _, v := range []string{"", "disabled"} {
+		t.Run("HttpTokens が "+strconv.Quote(v)+" の instance なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := ec2ImpactWorld(t)
+			f.responses[at(ec2OtherRegion, ec2InstancesArgs)] = ok(ec2ReservationsJSON(ec2InstanceJSON("i-1", "running", v)))
+			err := readEc2Instances(f.client(), ec2OtherRegion, ec2TestWindow, newEc2ImpactFound())
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Contains(t, err.Error(), "ec2 describe-instances（us-east-1）")
+		})
+	}
+
 	t.Run("Reservation が空の Instances を持つのは、読める", func(t *testing.T) {
 		t.Parallel()
 
@@ -1147,7 +1286,7 @@ func Test_ec2NoTokenSum(t *testing.T) {
 		t.Parallel()
 
 		f := ec2ImpactWorld(t)
-		f.responses[at(ec2OtherRegion, ec2MetricArgs("i-1", "2026-10-22T12:00:00Z", "2026-11-26T12:00:00Z"))] = ok(ec2NoDatapoints)
+		f.responses[at(ec2OtherRegion, ec2MetricArgs("i-1", "2026-10-22T13:00:00Z", "2026-11-26T13:00:00Z"))] = ok(ec2NoDatapoints)
 		_, err := ec2NoTokenSum(f.client(), ec2OtherRegion, "i-1", ec2NoTokenRange(time.Date(2026, 11, 26, 12, 34, 0, 0, time.UTC)))
 		require.NoError(t, err)
 	})
@@ -1186,6 +1325,7 @@ const ec2CleanJudged = "✅ snapshot_block_public_access.state = block_all_shari
 	"✅ instance_metadata_defaults.http_tokens_enforced = enabled: HttpTokens が optional か指定の無い起動設定が無い\n" +
 	"✅ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が無い\n" +
 	"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使っていないものが 0 件在る\n" +
+	"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動し、IMDSv1 を使うかを観測しきれていないものが 0 件在る\n" +
 	"  注記: instance_metadata_defaults.http_tokens = required: 止まっているか止まりかけで HttpTokens が optional の instance が 0 件在る。起動したときに IMDSv1 を使うかは読めない\n"
 
 func Test_judgeEc2Impact(t *testing.T) {
@@ -1221,6 +1361,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 		f.launchConfigsUnset[testRegion] = []string{"bare-lc"}
 		f.imdsUsed[testRegion] = []string{"i-used"}
 		f.imdsUnused[testRegion] = []string{"i-unused"}
+		f.imdsYoung[ec2OtherRegion] = []string{"i-young"}
 		f.stopped[ec2OtherRegion] = []string{"i-stopped"}
 
 		return f
@@ -1239,10 +1380,11 @@ func Test_judgeEc2Impact(t *testing.T) {
 			"❌ instance_metadata_defaults.http_tokens_enforced = enabled: HttpTokens が optional か指定の無い起動設定が 2 件在り（うち指定の無いもの 1 件。Auto Scaling は指定が無ければ optional にする）、付けるとそれでの起動が失敗する（ap-northeast-1 2件）\n"+
 			"❌ instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使ったもの（MetadataNoToken の1時間ごとの合計が 0 より大きい）が 1 件在り、同じ設定で新しく起動する instance（Auto Scaling の置き換えなど）が IMDSv1 を使えなくなる（ap-northeast-1 1件）\n"+
 			"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）に IMDSv1 を使っていないものが 1 件在る（ap-northeast-1 1件）\n"+
+			"  注記: instance_metadata_defaults.http_tokens = required: 実行中か起動中で HttpTokens が optional の instance のうち、直近35日（2026-10-22T00:00:00Z から 2026-11-26T00:00:00Z）の始まりより後に起動し、IMDSv1 を使うかを観測しきれていないものが 1 件在る（us-east-1 1件）\n"+
 			"  注記: instance_metadata_defaults.http_tokens = required: 止まっているか止まりかけで HttpTokens が optional の instance が 1 件在る。起動したときに IMDSv1 を使うかは読めない（us-east-1 1件）\n",
 			out)
 
-		for _, id := range []string{"snap-1", "ami-1", "lt-1", "lt-2", "old-lc", "bare-lc", "i-used", "i-unused", "i-stopped"} {
+		for _, id := range []string{"snap-1", "ami-1", "lt-1", "lt-2", "old-lc", "bare-lc", "i-used", "i-unused", "i-young", "i-stopped"} {
 			assert.NotContains(t, out, id)
 		}
 	})
@@ -1259,6 +1401,7 @@ func Test_judgeEc2Impact(t *testing.T) {
 		assert.Contains(t, out, "付けるとそれでの起動が失敗する（ap-northeast-1: old-lc・bare-lc）\n")
 		assert.Contains(t, out, "IMDSv1 を使えなくなる（ap-northeast-1: i-used）\n")
 		assert.Contains(t, out, "使っていないものが 1 件在る（ap-northeast-1: i-unused）\n")
+		assert.Contains(t, out, "観測しきれていないものが 1 件在る（us-east-1: i-young）\n")
 		assert.Contains(t, out, "起動したときに IMDSv1 を使うかは読めない（us-east-1: i-stopped）\n")
 	})
 
@@ -1377,7 +1520,7 @@ func Test_checkEc2Impact(t *testing.T) {
 
 		f := ec2ImpactWorld(t, testRegion)
 		f.responses[at(testRegion, ec2InstancesArgs)] = ok(ec2ReservationsJSON(ec2InstanceJSON("i-1", "running", "optional")))
-		f.responses[at(testRegion, ec2MetricArgs("i-1", "2026-10-22T12:00:00Z", "2026-11-26T12:00:00Z"))] = ok(ec2NoDatapoints)
+		f.responses[at(testRegion, ec2MetricArgs("i-1", "2026-10-22T13:00:00Z", "2026-11-26T13:00:00Z"))] = ok(ec2NoDatapoints)
 
 		o := ec2ImpactOptions(f)
 		o.now = func() time.Time { return time.Date(2026, 11, 26, 12, 34, 0, 0, time.UTC) }
@@ -1385,7 +1528,7 @@ func Test_checkEc2Impact(t *testing.T) {
 		var out bytes.Buffer
 
 		require.NoError(t, checkEc2Impact(o, f.client(), &out, testOrg(t)))
-		assert.Contains(t, out.String(), "直近35日（2026-10-22T12:00:00Z から 2026-11-26T12:00:00Z）に IMDSv1 を使っていないものが 1 件在る")
+		assert.Contains(t, out.String(), "直近35日（2026-10-22T13:00:00Z から 2026-11-26T13:00:00Z）に IMDSv1 を使っていないものが 1 件在る")
 	})
 
 	t.Run("使えるリージョンが0件なら ❌ で、resource を読まない", func(t *testing.T) {
@@ -1543,7 +1686,7 @@ func Test_checkEc2Impact(t *testing.T) {
 
 		f := ec2ImpactWorld(t, testRegion)
 		f.responses[at(testRegion, ec2SnapshotsArgs)] = ok(`{"Snapshots":[{"SnapshotId":"snap-1"}],"NextToken":"t1"}`)
-		f.responses[at(testRegion, ec2SnapshotsArgs, "--starting-token", "t1")] = ok(ec2SnapshotsJSON("snap-2"))
+		f.responses[at(testRegion, ec2SnapshotsArgs, "--next-token", "t1")] = ok(ec2SnapshotsJSON("snap-2"))
 		out, err := runEc2Impact(t, f, ec2PoliciesTF, true)
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "公開の snapshot が 2 件在り、付けると非公開になる（ap-northeast-1: snap-1・snap-2）\n")
@@ -1557,5 +1700,19 @@ func Test_checkEc2Impact(t *testing.T) {
 		out, err := runEc2Impact(t, f, ec2PolicyWith(t, map[string]string{ec2SnapshotPath: "block_new_sharing"}), false)
 		require.NoError(t, err)
 		assert.Contains(t, out, "  注記: snapshot_block_public_access.state = block_new_sharing: 公開の snapshot が 1 件在る。在るものは公開のまま残り、新しく公開できなくなる（ap-northeast-1 1件）\n")
+	})
+}
+
+func Test_ec2Atois(t *testing.T) {
+	t.Parallel()
+
+	t.Run("10進の整数の文字列を、順のまま整数にする", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []int{2, 10, 3}, ec2Atois([]string{"2", "10", "3"}))
+	})
+
+	t.Run("空なら空", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, ec2Atois(nil))
 	})
 }

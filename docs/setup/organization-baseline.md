@@ -366,16 +366,16 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
      | `snapshot_block_public_access` の `block_new_sharing` | 同じ | — | 件数（在るものは公開のまま残る） |
      | `image_block_public_access` の `block_new_sharing` | 自分の公開の AMI | — | 件数（在るものは公開のまま残る） |
      | `http_tokens_enforced` の `enabled` | 起動テンプレートの既定と最新の版と、Auto Scaling group が番号で名指す版（group の起動テンプレートと、MixedInstancesPolicy の起動テンプレートとその overrides）、Auto Scaling の起動設定 | `HttpTokens` が `optional` の版と、`HttpTokens` が `optional` か指定の無い起動設定（Auto Scaling は指定が無ければ `optional` にする）が1件以上（付けるとそれでの起動が失敗する）。`http_tokens` に `required` を課さないときは、`HttpTokens` の指定の無い版も（アカウントか AMI の既定に従って `optional` になりえて、起動が失敗しうる） | `http_tokens` に `required` を課すときの、`HttpTokens` の指定の無い版の件数（アカウントの既定に従い `required` になる） |
-     | `http_tokens` の `required` | 実行中・起動中・停止中・停止しかけの instance で `HttpTokens` が `optional` のものと、実行中と起動中のものの CloudWatch の `MetadataNoToken`（AWS/EC2、instance ごと）の直近35日の1時間ごとの合計 | 合計が 0 より大きい instance が1件以上（IMDSv1 を使っている。同じ設定で新しく起動する instance、たとえば Auto Scaling の置き換えが IMDSv1 を使えなくなる。再起動や停止と起動では、同じ instance にアカウントの既定は当て直されない） | 合計が 0 の instance と、停止中か停止しかけの instance の件数 |
+     | `http_tokens` の `required` | 実行中・起動中・停止中・停止しかけの instance で `HttpTokens` が `optional` のものと、実行中と起動中のものの CloudWatch の `MetadataNoToken`（AWS/EC2、instance ごと）の直近35日の1時間ごとの合計 | 合計が 0 より大きい instance が1件以上（IMDSv1 を使っている。同じ設定で新しく起動する instance、たとえば Auto Scaling の置き換えが IMDSv1 を使えなくなる） | 合計が 0 の instance（直近35日の始まりより後に起動したものは、観測しきれていないものとして別に数える）と、停止中か停止しかけの instance の件数 |
 
-     35日は、月に1回の job が IMDSv1 を使うことを拾うよう、1か月に余裕を足した期間である。CloudWatch は1時間の粒度の値を455日残すので、この期間はどれも読める。期間は、入口を打った時刻を UTC の時の頭へ切り捨てた時刻で終わり、その35日前に始まり、出力の行に両端を出す。`http_put_response_hop_limit`（既定を変えるだけで、明示した設定は変わらない）と `serial_console_access`（アカウントの設定そのもので、使っているかを resource から読めない）は読まない。
+     35日は、月に1回の job が IMDSv1 を使うことを拾うよう、1か月に余裕を足した期間である。CloudWatch は1時間の粒度の値を455日残すので、この期間はどれも読める。期間は、入口を打った時刻を UTC の時の頭へ切り上げた時刻で終わり、その35日前に始まり、出力の行に両端を出す。`http_put_response_hop_limit`（既定を変えるだけで、明示した設定は変わらない）と `serial_console_access`（アカウントの設定そのもので、使っているかを resource から読めない）は読まない。
 
      2 で `serial_console_access` の行が `❌`（付けると serial console が使えなくなる）なら、付け先を広げる前に、そのアカウントの復旧の手順が serial console に頼るかを所有者に確かめ、答えを Pull Request に書く。
 
      入口が読めないもの:
 
      - 停止中の instance が、次に起動したときに IMDSv1 を使うか
-     - 起動テンプレートと起動設定を使わずに、`RunInstances` を直に呼んで `HttpTokens` を `optional` と明示する起動。入口は読まない。直近90日の分は、同じ `PROFILE` で CloudTrail の Event history をリージョンごとに引ける（コンソールの Event history で Event name を `RunInstances` に絞るか、`aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=RunInstances --region <region> --profile <PROFILE>`）。`requestParameters` の `metadataOptions` を見る
+     - 起動の要求そのものが `HttpTokens` を `optional` と明示する起動（起動テンプレートを使い、`RunInstances` でその値を上書きするものを含む）。入口は読まない。直近90日の分は、同じ `PROFILE` で CloudTrail の Event history をリージョンごとに引ける（コンソールの Event history で Event name を `RunInstances` に絞るか、`aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=RunInstances --region <region> --profile <PROFILE>`）。`requestParameters` の `metadataOptions` を見る
 
      `❌` が在れば、付け先を広げる前に、その resource を直すか、付けると困ることを所有者の判断に返す。アカウントごとの値は、Bucket の CSV を読んで確かめる。最も多い値が `{}`（既定が無い）でも揃わないアカウントが在れば、少数のアカウントの値は要約に出ないので、CSV で読む
 4. 2 の出力（見出しと `✅`・`❌` の行）と、3 の `ec2-impact` の出力（ID を伏せたもの）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
