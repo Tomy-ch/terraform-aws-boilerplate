@@ -776,25 +776,39 @@
           "PolicyStaging"
         ],
         "protect-governance-roles": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ],
         "deny-guardduty-stop": [
+          "Sandbox",
           "PolicyStaging"
         ],
         "deny-root-user": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ],
         "deny-iam-user": [
-          "PolicyStaging"
+          "Security",
+          "Workloads"
         ],
         "deny-baseline-stop": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ],
         "deny-enable-region": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ],
         "protect-log-vault": [
-          "PolicyStaging"
+          "Security"
         ],
         "data-perimeter-prod-resources": [
           "PolicyStaging"
