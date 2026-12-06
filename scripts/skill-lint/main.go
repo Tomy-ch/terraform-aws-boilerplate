@@ -1,4 +1,5 @@
-// skill-lint は、スキルが名指しした先が実在することを検査します。
+// skill-lint は、スキルが名指しした先が実在することと、Claude Code と Codex の2つの環境の
+// スキルとエージェントが揃っていることを検査します。
 //
 // スキルは**検査を持たない散文**です。名指しした make target が消えても、パスが動いても、
 // 何も赤くなりません。嘘をついたスキルは、それを読んだ人が叩くまで嘘だと分からず、叩いた人は
@@ -7,8 +8,12 @@
 // 見るもの:
 //
 //  1. `make <target>` の <target> が実在すること
-//  2. `/<skill>` が .claude/skills/ に実在すること
+//  2. `/<skill>`（Codex の文書では `$<skill>` も）が、同じ環境のスキルに実在すること
 //  3. パスが実在すること
+//  4. `<skill>` §<N> が、そのスキルの SKILL.md が宣言する番号付きの節に実在すること
+//  5. 対になった見出しの参照（`<file>.md` … `## 見出し`、本書の`## 見出し`）が実在すること
+//  6. .claude/ と .codex/ のスキルとエージェントが、互いに対を持つこと（parity.go）
+//  7. .codex/agents/*.toml が TOML として読めること（agenttoml.go）
 //
 // 3 は**先頭セグメントがリポジトリ直下に実在するものだけ**を対象にします。まだ無い領域を
 // 名指しした記述はずれではなく予告であり、その領域が作られた日に検査が自動で始まります。
@@ -36,13 +41,27 @@ import (
 )
 
 const (
-	toolName  = "skill-lint"
-	skillsDir = ".claude/skills"
+	toolName = "skill-lint"
 	// 綴りは実ファイルと厳密に一致させること。macOS はファイル名の大文字小文字を区別しない
 	// ので、取り違えても手元では開けてしまい、気づけない。
 	makefile   = "Makefile"
 	skillDoc   = ".md"
+	skillEntry = "SKILL.md"
 	scratchDir = "tmp"
+	// selfPrefix は、見出しの span が参照元の文書そのものを指すことを示す直前の語です。間の空白は問いません。
+	selfPrefix = "本書の"
+)
+
+// tree は、スキルを置く環境1つです。スキルの参照は、参照元と同じ環境のスキルへ解決します ——
+// 2つの環境は移植の途中で食い違い得るので、片方の索引で他方を通すと、移植漏れが緑になります。
+type tree struct {
+	skillsDir string
+	skillRef  *regexp.Regexp
+}
+
+var (
+	claudeTree = tree{skillsDir: ".claude/skills", skillRef: regexp.MustCompile(`^/([a-z][a-z0-9-]*)$`)}
+	codexTree  = tree{skillsDir: ".codex/skills", skillRef: regexp.MustCompile(`^[/$]([a-z][a-z0-9-]*)$`)}
 )
 
 var (
@@ -50,7 +69,6 @@ var (
 	makeInvocation = regexp.MustCompile(`^make(\s|$)`)
 	// make へ渡してよい形。外れた語が出たときの扱いは makeTargets を見よ。
 	makeArgument = regexp.MustCompile(`^[A-Za-z0-9_%.<>{},*/-]+$`)
-	skillRef     = regexp.MustCompile(`^/([a-z][a-z0-9-]*)$`)
 	includeLine  = regexp.MustCompile(`(?m)^include\s+(\S+)\s*$`)
 	// .PHONY の宣言。`##` 以降はヘルプの注記で、ターゲット名ではない。
 	phonyLine = regexp.MustCompile(`^\.PHONY:\s*(.+)$`)
@@ -65,28 +83,38 @@ var (
 	packageSymbol = regexp.MustCompile(`^(.*)\.[A-Z][A-Za-z0-9_]*$`)
 	// glob とプレースホルダ。含むものは、実体ではなく形を指している。
 	wildcard = regexp.MustCompile(`[*<]`)
+	// 見出しの形をした span。判定するのは対になったものだけである（checkDoc）。
+	headingRef = regexp.MustCompile(`^#{1,6} \S`)
 )
 
-// 番兵（ADR-0702 決定13）。「違反が無かった」と「何も見なかった」を区別するため、
-// 違反（1）とは別の終了コードで返す。
+// 番兵（ADR-0702 決定13-14）。「違反が無かった」と「何も見なかった」を区別するため、
+// 何も見なかったものは違反（1）とは別の終了コードで返す。
 var (
+	errNoSkill      = xerrors.New("スキルを1件も見つけられません")
+	errNoAgent      = xerrors.New("エージェントを1件も見つけられません")
 	errNoSkillDoc   = xerrors.New("スキルの文書が1件も見つかりません")
 	errNoMakeTarget = xerrors.New("make のターゲットを1件も読めません")
 	errNoReference  = xerrors.New("文書から参照を1件も読めません")
+	// errSpanMismatch は、位置を持つ span の抽出と lib/mdscan の抽出が食い違ったことを表します
+	// （ADR-0702 決定15）。片方が壊れた日に、そこだけ検査が消えるのを防ぎます。
+	errSpanMismatch = xerrors.New("inline code span の抽出が lib/mdscan と食い違います")
+	errFindings     = xerrors.New("不整合があります")
 )
 
 func main() {
 	log.SetFlags(0)
-	if err := run(os.Args[1:], os.Stdout); err != nil {
-		if xerrors.Is(err, errNoSkillDoc) || xerrors.Is(err, errNoMakeTarget) || xerrors.Is(err, errNoReference) {
-			log.Printf("❌ %s: %v", toolName, err)
-			os.Exit(2)
+	if err := run(os.Args[1:], os.Stdout, platformOnly); err != nil {
+		for _, sentinel := range []error{errNoSkill, errNoAgent, errNoSkillDoc, errNoMakeTarget, errNoReference} {
+			if xerrors.Is(err, sentinel) {
+				log.Printf("❌ %s: %v", toolName, err)
+				os.Exit(2)
+			}
 		}
 		log.Fatalf("❌ %s: %v", toolName, err)
 	}
 }
 
-func run(args []string, out io.Writer) error {
+func run(args []string, out io.Writer, exemptions map[subject]string) error {
 	fs := flag.NewFlagSet(toolName, flag.ContinueOnError)
 	fs.SetOutput(out)
 	root := fs.String("root", ".", "リポジトリのルート")
@@ -102,32 +130,83 @@ func run(args []string, out io.Writer) error {
 		return errNoMakeTarget
 	}
 
-	skills, err := collectSkills(*root)
-	if err != nil {
-		return err
-	}
-
-	docs, err := collectDocs(*root)
-	if err != nil {
-		return err
-	}
-	if len(docs) == 0 {
-		return errNoSkillDoc
-	}
-
 	roots, err := rootEntries(*root)
 	if err != nil {
 		return err
 	}
 
+	inv, err := collectInventory(*root)
+	if err != nil {
+		return err
+	}
+	findings, err := checkParity(inv, exemptions)
+	if err != nil {
+		return err
+	}
+	layout, err := checkCodexLayout(*root, inv.skills.codex)
+	if err != nil {
+		return err
+	}
+	findings = append(findings, layout...)
+	if err := checkAgentFiles(*root, inv.agents.codex); err != nil {
+		return err
+	}
+
+	docCount, refs := 0, 0
+	for _, t := range []struct {
+		tree   tree
+		skills map[string]bool
+	}{{claudeTree, inv.skills.claude}, {codexTree, inv.skills.codex}} {
+		f, docs, n, err := checkTree(*root, t.tree, t.skills, roots, targets)
+		if err != nil {
+			return err
+		}
+		findings = append(findings, f...)
+		docCount += docs
+		refs += n
+	}
+
+	if len(findings) > 0 {
+		lintreport.Sort(findings)
+		fmt.Fprintf(out, "❌ %s: %d 件の不整合\n\n", toolName, len(findings))
+		fmt.Fprintln(out, lintreport.Format(findings))
+		return xerrors.Wrapf(errFindings, "%d 件", len(findings))
+	}
+
+	fmt.Fprintf(out, "✅ %s: 文書 %d 件の参照 %d 件が実在し、スキル %d 件・エージェント %d 件が両方の環境に揃っていることを確認しました\n",
+		toolName, docCount, refs, len(inv.skills.claude), len(inv.agents.claude))
+	return nil
+}
+
+// checkTree は、1つの環境の文書をすべて検査し、違反と、文書の件数と、確かめた参照の件数を返します。
+//
+// 文書0件と参照0件は環境ごとに番兵で返します。合算で見ると、片方の環境の抽出が壊れた日も
+// もう片方の件数で緑になります。
+func checkTree(root string, t tree, skills, roots map[string]bool, targets targetSet) ([]lintreport.Finding, int, int, error) {
+	docs, err := collectDocs(root, t.skillsDir)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if len(docs) == 0 {
+		return nil, 0, 0, xerrors.Wrapf(errNoSkillDoc, "%s", t.skillsDir)
+	}
+	sections, err := collectSections(root, t.skillsDir, skills)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	e := env{root: root, roots: roots, targets: targets, skills: skills, skillRef: t.skillRef, sections: sections, headings: map[string][]string{}}
 	var findings []lintreport.Finding
 	refs := 0
 	for _, doc := range docs {
-		content, err := os.ReadFile(filepath.Clean(filepath.Join(*root, doc)))
+		content, err := os.ReadFile(filepath.Clean(filepath.Join(root, doc)))
 		if err != nil {
-			return xerrors.Wrapf(err, "%s の読み取り", doc)
+			return nil, 0, 0, xerrors.Wrapf(err, "%s の読み取り", doc)
 		}
-		f, n := checkDoc(doc, content, env{root: *root, roots: roots, targets: targets, skills: skills})
+		f, n, err := checkDoc(doc, content, e)
+		if err != nil {
+			return nil, 0, 0, err
+		}
 		findings = append(findings, f...)
 		refs += n
 	}
@@ -135,55 +214,83 @@ func run(args []string, out io.Writer) error {
 	// 対象の文書が在るのに参照が1件も取れないなら、壊れているのは抽出の側である。
 	// ここを塞がないと、span を1つも取り出せなくなった日に「参照 0 件」で緑を返す。
 	if refs == 0 {
-		return errNoReference
+		return nil, 0, 0, xerrors.Wrapf(errNoReference, "%s", t.skillsDir)
 	}
-
-	if len(findings) > 0 {
-		lintreport.Sort(findings)
-		fmt.Fprintf(out, "❌ %s: %d 件の不整合\n\n", toolName, len(findings))
-		fmt.Fprintln(out, lintreport.Format(findings))
-		return xerrors.Newf("%d 件の不整合", len(findings))
-	}
-
-	fmt.Fprintf(out, "✅ %s: 文書 %d 件の参照 %d 件が実在することを確認しました\n", toolName, len(docs), refs)
-	return nil
+	return findings, len(docs), refs, nil
 }
 
 type env struct {
-	root    string
-	roots   map[string]bool
-	targets targetSet
-	skills  map[string]bool
+	root     string
+	roots    map[string]bool
+	targets  targetSet
+	skills   map[string]bool
+	skillRef *regexp.Regexp
+	// sections は、番号付きの節を1つ以上宣言するスキルごとの節の番号です。
+	sections map[string]map[int]bool
+	// headings は、見出しを読んだ文書の見出し行です。同じ文書を何度も読まないために持ちます。
+	headings map[string][]string
 }
 
 // checkDoc は文書1件を検査し、違反と、実在を確かめた参照の件数を返します。
 //
-// 0 件が意味するもの（抽出の破損）とその扱いは、run の errNoReference の分岐が持ちます。
-func checkDoc(doc string, content []byte, e env) ([]lintreport.Finding, int) {
+// 0 件が意味するもの（抽出の破損）とその扱いは、checkTree の errNoReference の分岐が持ちます。
+// 見出しの参照先の文書が読めないことはエラーです —— 違反として報告すると、読めない文書の見出しを
+// 名指しした参照すべてが、確かめられないまま1件の違反へ畳まれます。
+func checkDoc(doc string, content []byte, e env) ([]lintreport.Finding, int, error) {
 	var findings []lintreport.Finding
 	refs := 0
 	dir := filepath.Dir(doc)
+	finding := func(line int, msg string) {
+		findings = append(findings, lintreport.Finding{File: doc, Line: line, Message: msg})
+	}
 
 	for _, line := range mdscan.Lines(content) {
-		for _, span := range mdscan.InlineCodes(line.Text) {
+		spans := codeSpans(line.Text)
+		if err := sameSpans(spans, mdscan.InlineCodes(line.Text)); err != nil {
+			return nil, 0, xerrors.Wrapf(err, "%s:%d", doc, line.Number)
+		}
+		// paired は、この行でここまでに `.md` のパスの span が現れたか、pairedFile はその実体です。
+		// 実体が空なら、そのパスは実在しない（違反は既に報告した）か、1つの文書に定まらない。
+		paired, pairedFile := false, ""
+		for _, s := range spans {
+			span := s.text
 			switch {
 			case makeInvocation.MatchString(span):
 				for _, target := range makeTargets(span) {
 					refs++
 					if !e.targets.has(target) {
-						findings = append(findings, lintreport.Finding{
-							File: doc, Line: line.Number,
-							Message: "存在しない make ターゲットを参照しています: `make " + target + "`",
-						})
+						finding(line.Number, "存在しない make ターゲットを参照しています: `make "+target+"`")
 					}
 				}
-			case skillRef.MatchString(span):
+			case e.skillRef.MatchString(span):
 				refs++
-				if name := skillRef.FindStringSubmatch(span)[1]; !e.skills[name] {
-					findings = append(findings, lintreport.Finding{
-						File: doc, Line: line.Number,
-						Message: "存在しないスキルを参照しています: `" + span + "`",
-					})
+				if name := e.skillRef.FindStringSubmatch(span)[1]; !e.skills[name] {
+					finding(line.Number, "存在しないスキルを参照しています: `"+span+"`")
+				}
+			case len(e.sections[span]) > 0:
+				for _, n := range sectionRefs(line.Text[s.end:]) {
+					refs++
+					if !e.sections[span][n] {
+						finding(line.Number, fmt.Sprintf("存在しない節を参照しています: `%s` §%d", span, n))
+					}
+				}
+			case headingRef.MatchString(span):
+				var file string
+				switch {
+				case strings.HasSuffix(strings.TrimRight(line.Text[:s.start], " \t"), selfPrefix):
+					file = doc
+				case paired && pairedFile != "":
+					file = pairedFile
+				default:
+					continue // 対になっていない見出しの形は、出力の雛形などであって参照ではない
+				}
+				heads, err := e.headingsOf(file)
+				if err != nil {
+					return nil, 0, err
+				}
+				refs++
+				if !hasHeading(heads, span) {
+					finding(line.Number, "存在しない見出しを参照しています: `"+file+"` の `"+span+"`")
 				}
 			default:
 				path, ok := asRepoPath(span, e.roots, dir, e.root)
@@ -191,16 +298,51 @@ func checkDoc(doc string, content []byte, e env) ([]lintreport.Finding, int) {
 					continue
 				}
 				refs++
-				if !pathExists(e.root, dir, path) {
-					findings = append(findings, lintreport.Finding{
-						File: doc, Line: line.Number,
-						Message: "存在しないパスを参照しています: `" + span + "`",
-					})
+				exists := pathExists(e.root, dir, path)
+				if !exists {
+					finding(line.Number, "存在しないパスを参照しています: `"+span+"`")
+				}
+				if strings.HasSuffix(path, skillDoc) {
+					paired, pairedFile = true, ""
+					if exists {
+						pairedFile = docFile(e.root, dir, path)
+					}
 				}
 			}
 		}
 	}
-	return findings, refs
+	return findings, refs, nil
+}
+
+// docFile は、実在を確かめた `.md` のパスを root からの相対パスへ解決します。glob・プレースホルダ・
+// 列挙を含むものは1つの文書に定まらないので空を返します。
+func docFile(root, fromDir, path string) string {
+	if wildcard.MatchString(path) || strings.Contains(path, "{") {
+		return ""
+	}
+	target, ok := locate(root, fromDir, path)
+	if !ok {
+		return ""
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// headingsOf は、root からの相対パス file の見出し行を返します。
+func (e env) headingsOf(file string) ([]string, error) {
+	if heads, ok := e.headings[file]; ok {
+		return heads, nil
+	}
+	content, err := os.ReadFile(filepath.Clean(filepath.Join(e.root, filepath.FromSlash(file))))
+	if err != nil {
+		return nil, xerrors.Wrapf(err, "%s の読み取り", file)
+	}
+	heads := headingLines(content)
+	e.headings[file] = heads
+	return heads, nil
 }
 
 // makeTargets は `make ...` の span からターゲット名を取り出します。
@@ -351,10 +493,13 @@ func placeholderPattern(text string) *regexp.Regexp {
 	return regexp.MustCompile(b.String())
 }
 
-func collectSkills(root string) (map[string]bool, error) {
-	entries, err := os.ReadDir(filepath.Join(root, skillsDir))
+// collectSkills は、dir の直下のディレクトリ名をスキルとして集めます。
+//
+// 0件は番兵で返します。ディレクトリが空になった日に、対の検査も参照の解決も何も見ずに緑になるためです。
+func collectSkills(root, dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(filepath.Join(root, dir))
 	if err != nil {
-		return nil, xerrors.Wrapf(err, "%s の読み取り", skillsDir)
+		return nil, xerrors.Wrapf(err, "%s の読み取り", dir)
 	}
 	skills := map[string]bool{}
 	for _, e := range entries {
@@ -362,16 +507,18 @@ func collectSkills(root string) (map[string]bool, error) {
 			skills[e.Name()] = true
 		}
 	}
+	if len(skills) == 0 {
+		return nil, xerrors.Wrapf(errNoSkill, "%s", dir)
+	}
 	return skills, nil
 }
 
-// collectDocs は検査対象の Markdown を、root からの相対パスで集めます。
+// collectDocs は dir の下の Markdown を、root からの相対パスで集めます。
 //
 // 相対で返すのは、違反の報告が読む人の作業ディレクトリに依らないためです。
-func collectDocs(root string) ([]string, error) {
-	dir := filepath.Join(root, skillsDir)
+func collectDocs(root, dir string) ([]string, error) {
 	var docs []string
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -386,7 +533,7 @@ func collectDocs(root string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, xerrors.Wrapf(err, "%s の走査", skillsDir)
+		return nil, xerrors.Wrapf(err, "%s の走査", dir)
 	}
 	sort.Strings(docs)
 	return docs, nil
@@ -569,6 +716,12 @@ func resolves(root, fromDir, candidate string) bool {
 		}
 		candidate = parent
 	}
+	_, ok := locate(root, fromDir, candidate)
+	return ok
+}
+
+// locate は、候補1つをリポジトリのルートから、次に参照元の隣から解決し、実在する方のパスを返します。
+func locate(root, fromDir, candidate string) (string, bool) {
 	for _, base := range []string{root, filepath.Join(root, fromDir)} {
 		target := filepath.Join(base, filepath.FromSlash(candidate))
 		// **リポジトリの外は見ない。** ここが最後の関門である —— `..` は列挙の中へ隠せるので、
@@ -586,9 +739,9 @@ func resolves(root, fromDir, candidate string) bool {
 		if escapesReal(root, target) {
 			continue
 		}
-		return true
+		return target, true
 	}
-	return false
+	return "", false
 }
 
 func escapes(root, target string) bool {

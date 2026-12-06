@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 )
 
 // fixture は、検査対象になる最小のリポジトリを組み立てます。files は root からの相対パスです。
@@ -26,12 +27,15 @@ func fixture(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// soundRepo は、違反を1件も持たない最小のリポジトリです。
 func soundRepo() map[string]string {
 	return map[string]string{
-		makefile:                         "include .makefiles/lint.mk\n\n.PHONY: help\nhelp:\n\t@echo\n",
-		".makefiles/lint.mk":             ".PHONY: md-lint ## Markdown を検査\nmd-lint:\n\t@echo\n",
-		".claude/skills/commit/SKILL.md": "`make md-lint` と `make help` と `/commit` と `.makefiles/lint.mk`\n",
+		makefile:                                 "include .makefiles/lint.mk\n\n.PHONY: help\nhelp:\n\t@echo\n",
+		".makefiles/lint.mk":                     ".PHONY: md-lint ## Markdown を検査\nmd-lint:\n\t@echo\n",
+		".claude/skills/commit/SKILL.md":         "`make md-lint` と `make help` と `/commit` と `.makefiles/lint.mk`\n",
+		".claude/agents/reviewer.md":             "",
+		".codex/skills/commit/SKILL.md":          "`$commit` と `/commit`\n",
+		".codex/skills/commit/" + codexSkillMeta: "",
+		".codex/agents/reviewer.toml":            "name = \"reviewer\"\n",
 	}
 }
 
@@ -44,9 +48,10 @@ func Test_run(t *testing.T) {
 		t.Run("違反が無ければ件数を添えて成功する", func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			require.NoError(t, run([]string{"-root", fixture(t, soundRepo())}, &out))
+			require.NoError(t, run([]string{"-root", fixture(t, soundRepo())}, &out, nil))
 			assert.Contains(t, out.String(), "✅ skill-lint")
-			assert.Contains(t, out.String(), "参照 4 件")
+			assert.Contains(t, out.String(), "文書 2 件の参照 6 件")
+			assert.Contains(t, out.String(), "スキル 1 件・エージェント 1 件")
 		})
 
 		t.Run("フェンスの中は検査しない", func(t *testing.T) {
@@ -54,82 +59,228 @@ func Test_run(t *testing.T) {
 			files := soundRepo()
 			files[".claude/skills/commit/SKILL.md"] = "```sh\n`make no-such`\n```\n`make md-lint`\n"
 			var out bytes.Buffer
-			assert.NoError(t, run([]string{"-root", fixture(t, files)}, &out))
+			assert.NoError(t, run([]string{"-root", fixture(t, files)}, &out, nil))
 		})
 	})
 
 	t.Run("異常系", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("存在しない make ターゲットを違反として返す", func(t *testing.T) {
-			t.Parallel()
-			files := soundRepo()
-			files[".claude/skills/commit/SKILL.md"] = "`make no-such`\n"
-			var out bytes.Buffer
-			require.Error(t, run([]string{"-root", fixture(t, files)}, &out))
-			assert.Contains(t, out.String(), "存在しない make ターゲット")
-			assert.Contains(t, out.String(), "no-such")
-		})
-		t.Run("存在しないスキルを違反として返す", func(t *testing.T) {
-			t.Parallel()
-			files := soundRepo()
-			files[".claude/skills/commit/SKILL.md"] = "`/no-such-skill`\n"
-			var out bytes.Buffer
-			require.Error(t, run([]string{"-root", fixture(t, files)}, &out))
-			assert.Contains(t, out.String(), "存在しないスキル")
-		})
+		// 違反は errFindings で返し、どの違反かは出力が運ぶ。
+		violations := map[string]struct {
+			mutate  func(map[string]string)
+			wantOut string
+		}{
+			"存在しない make ターゲット": {
+				mutate:  func(f map[string]string) { f[".claude/skills/commit/SKILL.md"] = "`make no-such`\n" },
+				wantOut: "存在しない make ターゲット",
+			},
+			"存在しないスキル": {
+				mutate:  func(f map[string]string) { f[".claude/skills/commit/SKILL.md"] = "`/no-such-skill`\n" },
+				wantOut: "存在しないスキル",
+			},
+			"存在しないパス": {
+				mutate:  func(f map[string]string) { f[".claude/skills/commit/SKILL.md"] = "`.makefiles/no-such.mk`\n" },
+				wantOut: "存在しないパス",
+			},
+			"Codex の文書の存在しない make ターゲット": {
+				mutate:  func(f map[string]string) { f[".codex/skills/commit/SKILL.md"] = "`make no-such`\n" },
+				wantOut: ".codex/skills/commit/SKILL.md",
+			},
+			"Claude Code の側にだけ在るスキル": {
+				mutate:  func(f map[string]string) { f[".claude/skills/solo/SKILL.md"] = "`/commit`\n" },
+				wantOut: "`.codex/skills/solo/`",
+			},
+			"Codex の側にだけ在るエージェント": {
+				mutate:  func(f map[string]string) { f[".codex/agents/solo.toml"] = "" },
+				wantOut: "`.claude/agents/solo.md`",
+			},
+			"agents/openai.yaml を欠く Codex のスキル": {
+				mutate:  func(f map[string]string) { delete(f, ".codex/skills/commit/"+codexSkillMeta) },
+				wantOut: codexSkillMeta,
+			},
+		}
+		for name, tt := range violations {
+			t.Run(name+"を違反として返す", func(t *testing.T) {
+				t.Parallel()
+				files := soundRepo()
+				tt.mutate(files)
+				var out bytes.Buffer
+				err := run([]string{"-root", fixture(t, files)}, &out, nil)
+				require.ErrorIs(t, err, errFindings)
+				assert.Contains(t, out.String(), tt.wantOut)
+			})
+		}
 
-		t.Run("存在しないパスを違反として返す", func(t *testing.T) {
-			t.Parallel()
-			files := soundRepo()
-			files[".claude/skills/commit/SKILL.md"] = "`.makefiles/no-such.mk`\n"
-			var out bytes.Buffer
-			require.Error(t, run([]string{"-root", fixture(t, files)}, &out))
-			assert.Contains(t, out.String(), "存在しないパス")
-		})
+		sentinels := map[string]struct {
+			mutate func(map[string]string)
+			want   error
+		}{
+			"Claude Code のスキルの文書が1件も無い": {
+				mutate: func(f map[string]string) {
+					delete(f, ".claude/skills/commit/SKILL.md")
+					f[".claude/skills/commit/.keep"] = ""
+				},
+				want: errNoSkillDoc,
+			},
+			"Codex のスキルの文書が1件も無い": {
+				mutate: func(f map[string]string) { delete(f, ".codex/skills/commit/SKILL.md") },
+				want:   errNoSkillDoc,
+			},
+			"Claude Code のスキルが1件も無い": {
+				mutate: func(f map[string]string) {
+					delete(f, ".claude/skills/commit/SKILL.md")
+					f[".claude/skills/README.md"] = ""
+				},
+				want: errNoSkill,
+			},
+			"Codex のスキルが1件も無い": {
+				mutate: func(f map[string]string) {
+					delete(f, ".codex/skills/commit/SKILL.md")
+					delete(f, ".codex/skills/commit/"+codexSkillMeta)
+					f[".codex/skills/README.md"] = ""
+				},
+				want: errNoSkill,
+			},
+			"エージェントが両方の環境で1件も無い": {
+				mutate: func(f map[string]string) {
+					delete(f, ".claude/agents/reviewer.md")
+					delete(f, ".codex/agents/reviewer.toml")
+				},
+				want: errNoAgent,
+			},
+			"Claude Code の文書から参照を1件も読めない": {
+				mutate: func(f map[string]string) {
+					f[".claude/skills/commit/SKILL.md"] = "名指しを1つも持たない散文\n"
+				},
+				want: errNoReference,
+			},
+			// 合算で数えると、もう片方の環境の参照で緑になる。
+			"Codex の文書から参照を1件も読めない": {
+				mutate: func(f map[string]string) {
+					f[".codex/skills/commit/SKILL.md"] = "名指しを1つも持たない散文\n"
+				},
+				want: errNoReference,
+			},
+			"make のターゲットを1件も読めない": {
+				mutate: func(f map[string]string) {
+					f[makefile] = "# ターゲットの宣言が無い\n"
+					f[".makefiles/lint.mk"] = ""
+				},
+				want: errNoMakeTarget,
+			},
+			"TOML として読めない Codex のエージェント": {
+				mutate: func(f map[string]string) { f[".codex/agents/reviewer.toml"] = "name = \n" },
+				want:   errInvalidTOML,
+			},
+		}
+		for name, tt := range sentinels {
+			t.Run(name+"なら合格ではなく番兵で返す", func(t *testing.T) {
+				t.Parallel()
+				files := soundRepo()
+				tt.mutate(files)
+				var out bytes.Buffer
+				require.ErrorIs(t, run([]string{"-root", fixture(t, files)}, &out, nil), tt.want)
+				assert.NotContains(t, out.String(), "✅")
+			})
+		}
 
-		t.Run("スキルの文書が1件も無ければ合格ではなく番兵で返す", func(t *testing.T) {
+		t.Run("Codex のスキルの置き場所が無ければエラーを返す", func(t *testing.T) {
 			t.Parallel()
 			files := soundRepo()
-			delete(files, ".claude/skills/commit/SKILL.md")
-			files[".claude/skills/commit/.keep"] = ""
+			delete(files, ".codex/skills/commit/SKILL.md")
+			delete(files, ".codex/skills/commit/"+codexSkillMeta)
 			var out bytes.Buffer
-			err := run([]string{"-root", fixture(t, files)}, &out)
-			require.Error(t, err)
-			assert.True(t, xerrors.Is(err, errNoSkillDoc))
-		})
-
-		t.Run("参照を1件も読めなければ合格ではなく番兵で返す", func(t *testing.T) {
-			t.Parallel()
-			files := soundRepo()
-			files[".claude/skills/commit/SKILL.md"] = "名指しを1つも持たない散文\n"
-			var out bytes.Buffer
-			err := run([]string{"-root", fixture(t, files)}, &out)
-			require.Error(t, err)
-			assert.True(t, xerrors.Is(err, errNoReference))
-		})
-
-		t.Run("make のターゲットを1件も読めなければ合格ではなく番兵で返す", func(t *testing.T) {
-			t.Parallel()
-			files := soundRepo()
-			files[makefile] = "# ターゲットの宣言が無い\n"
-			files[".makefiles/lint.mk"] = ""
-			var out bytes.Buffer
-			err := run([]string{"-root", fixture(t, files)}, &out)
-			require.Error(t, err)
-			assert.True(t, xerrors.Is(err, errNoMakeTarget))
+			require.ErrorIs(t, run([]string{"-root", fixture(t, files)}, &out, nil), fs.ErrNotExist)
 		})
 
 		t.Run("makefile が読めなければエラーを返す", func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			require.Error(t, run([]string{"-root", t.TempDir()}, &out))
+			require.ErrorIs(t, run([]string{"-root", t.TempDir()}, &out, nil), fs.ErrNotExist)
 		})
 
 		t.Run("解釈できない引数はエラーを返す", func(t *testing.T) {
 			t.Parallel()
 			var out bytes.Buffer
-			require.Error(t, run([]string{"-no-such-flag"}, &out))
+			require.Error(t, run([]string{"-no-such-flag"}, &out, nil))
+		})
+	})
+}
+
+func Test_checkTree(t *testing.T) {
+	t.Parallel()
+
+	targets := targetSet{exact: map[string]bool{"md-lint": true}}
+	skills := map[string]bool{"commit": true}
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("文書と参照の件数を返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{
+				".codex/skills/commit/SKILL.md":        "`$commit`\n",
+				".codex/skills/commit/references/a.md": "`make md-lint` `/commit`\n",
+			})
+			findings, docs, refs, err := checkTree(root, codexTree, skills, map[string]bool{}, targets)
+			require.NoError(t, err)
+			assert.Empty(t, findings)
+			assert.Equal(t, 2, docs)
+			assert.Equal(t, 3, refs)
+		})
+
+		// 環境ごとに索引を分ける。Claude Code の側は `$` をスキルの参照として読まない。
+		t.Run("Claude Code の側は $ をスキルの参照として数えない", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".claude/skills/commit/SKILL.md": "`$no-such` `/commit`\n"})
+			findings, _, refs, err := checkTree(root, claudeTree, skills, map[string]bool{}, targets)
+			require.NoError(t, err)
+			assert.Empty(t, findings)
+			assert.Equal(t, 1, refs)
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("Codex の側の $ も同じ環境の索引で解決する", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".codex/skills/commit/SKILL.md": "`$no-such`\n"})
+			findings, _, _, err := checkTree(root, codexTree, skills, map[string]bool{}, targets)
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			assert.Contains(t, findings[0].Message, "`$no-such`")
+		})
+
+		t.Run("文書が1件も無ければ番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".codex/skills/commit/.keep": ""})
+			_, _, _, err := checkTree(root, codexTree, skills, map[string]bool{}, targets)
+			require.ErrorIs(t, err, errNoSkillDoc)
+		})
+
+		t.Run("参照を1件も読めなければ番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".codex/skills/commit/SKILL.md": "散文\n"})
+			_, _, _, err := checkTree(root, codexTree, skills, map[string]bool{}, targets)
+			require.ErrorIs(t, err, errNoReference)
+		})
+
+		t.Run("置き場所が無ければエラーを返す", func(t *testing.T) {
+			t.Parallel()
+			_, _, _, err := checkTree(t.TempDir(), codexTree, skills, map[string]bool{}, targets)
+			require.ErrorIs(t, err, fs.ErrNotExist)
+		})
+
+		t.Run("文書が読めなければエラーを返す", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "root は読み取りの権限を落としても読めてしまう")
+			root := fixture(t, map[string]string{".codex/skills/commit/SKILL.md": "`$commit`\n"})
+			doc := filepath.Join(root, ".codex", "skills", "commit", "SKILL.md")
+			require.NoError(t, os.Chmod(doc, 0o000))
+			_, _, _, err := checkTree(root, codexTree, skills, map[string]bool{}, targets)
+			require.ErrorIs(t, err, fs.ErrPermission)
 		})
 	})
 }
@@ -137,13 +288,25 @@ func Test_run(t *testing.T) {
 func Test_checkDoc(t *testing.T) {
 	t.Parallel()
 
-	root := fixture(t, soundRepo())
-	e := env{
-		root:    root,
-		roots:   map[string]bool{".makefiles": true, ".claude": true},
-		targets: targetSet{exact: map[string]bool{"md-lint": true}},
-		skills:  map[string]bool{"commit": true},
+	root := fixture(t, map[string]string{
+		makefile:                         "",
+		".makefiles/lint.mk":             "",
+		".claude/skills/commit/SKILL.md": "# commit\n\n## Step 2 — 流れ\n",
+		"docs/guide.md":                  "# 案内\n\n## Test Strategy\n\n```\n## フェンスの中\n```\n",
+		"docs/other.md":                  "## 別\n",
+	})
+	newEnv := func() env {
+		return env{
+			root:     root,
+			roots:    map[string]bool{".makefiles": true, ".claude": true, "docs": true},
+			targets:  targetSet{exact: map[string]bool{"md-lint": true}},
+			skills:   map[string]bool{"commit": true, "repo-ops": true},
+			skillRef: claudeTree.skillRef,
+			sections: map[string]map[int]bool{"repo-ops": {0: true, 5: true}},
+			headings: map[string][]string{},
+		}
 	}
+	const doc = ".claude/skills/commit/SKILL.md"
 
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
@@ -152,15 +315,29 @@ func Test_checkDoc(t *testing.T) {
 			body     string
 			wantRefs int
 		}{
-			"実在する参照は違反を生まず件数に入る": {body: "`make md-lint` `/commit`", wantRefs: 2},
-			"参照が無ければ件数は0":        {body: "ただの散文", wantRefs: 0},
-			"フェンスの中は件数にも入らない":    {body: "```\n`make no-such`\n```", wantRefs: 0},
+			"実在する参照は違反を生まず件数に入る":      {body: "`make md-lint` `/commit`", wantRefs: 2},
+			"参照が無ければ件数は0":             {body: "ただの散文", wantRefs: 0},
+			"フェンスの中は件数にも入らない":         {body: "```\n`make no-such`\n```", wantRefs: 0},
+			"実在する節の参照は件数に入る":          {body: "（`repo-ops` §5）", wantRefs: 1},
+			"「の」を挟んだ節の参照も読む":          {body: "`repo-ops` の §0", wantRefs: 1},
+			"並べた節の参照はそれぞれ数える":         {body: "`repo-ops` §0・§5", wantRefs: 2},
+			"§ が続かないスキル名は節の参照でない":     {body: "`repo-ops` を読む", wantRefs: 0},
+			"節を宣言しないスキルの § は判定しない":    {body: "`commit` §9", wantRefs: 0},
+			"スキルでない名前の § は判定しない":      {body: "`no-such` §9", wantRefs: 0},
+			"本書の見出しの参照は参照元の文書で解決する":   {body: "本書の `## Step 2 —` を読む", wantRefs: 1},
+			"本書のと span の間に空白が無くても読む":  {body: "本書の`## Step 2`", wantRefs: 1},
+			"手前の .md のパスの見出しで解決する":    {body: "`docs/guide.md` → `## Test Strategy`", wantRefs: 2},
+			"いちばん近い .md のパスで解決する":     {body: "`docs/other.md` と `docs/guide.md` の `## Test`", wantRefs: 3},
+			"対になっていない見出しの形は判定しない":     {body: "`## 不具合修正` と `# v6`", wantRefs: 0},
+			"見出しが .md のパスより前なら対でない":   {body: "`## 無い` は `docs/guide.md` に", wantRefs: 1},
+			"一つに定まらない .md のパスでは判定しない": {body: "`docs/*.md` の `## 無い`", wantRefs: 1},
 		}
 
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				findings, refs := checkDoc(".claude/skills/commit/SKILL.md", []byte(tt.body), e)
+				findings, refs, err := checkDoc(doc, []byte(tt.body), newEnv())
+				require.NoError(t, err)
 				assert.Empty(t, findings)
 				assert.Equal(t, tt.wantRefs, refs)
 			})
@@ -174,22 +351,106 @@ func Test_checkDoc(t *testing.T) {
 			body        string
 			wantLine    int
 			wantMessage string
+			wantRefs    int
 		}{
-			"存在しない make ターゲット": {body: "一\n`make no-such`", wantLine: 2, wantMessage: "make ターゲット"},
-			"存在しないスキル":         {body: "`/no-such`", wantLine: 1, wantMessage: "スキル"},
-			"存在しないパス":          {body: "`.makefiles/no-such.mk`", wantLine: 1, wantMessage: "パス"},
+			"存在しない make ターゲット":     {body: "一\n`make no-such`", wantLine: 2, wantMessage: "make ターゲット", wantRefs: 1},
+			"存在しないスキル":             {body: "`/no-such`", wantLine: 1, wantMessage: "スキル", wantRefs: 1},
+			"存在しないパス":              {body: "`.makefiles/no-such.mk`", wantLine: 1, wantMessage: "パス", wantRefs: 1},
+			"存在しない節":               {body: "`repo-ops` §6", wantLine: 1, wantMessage: "`repo-ops` §6", wantRefs: 1},
+			"並べた節の片方が存在しない":        {body: "`repo-ops` §5・§6", wantLine: 1, wantMessage: "§6", wantRefs: 2},
+			"本書に存在しない見出し":          {body: "本書の `## Step 3`", wantLine: 1, wantMessage: "`## Step 3`", wantRefs: 1},
+			"手前の .md のパスに存在しない見出し": {body: "`docs/guide.md` の `## Usage`", wantLine: 1, wantMessage: "`docs/guide.md` の `## Usage`", wantRefs: 2},
+			// パスの違反1件だけを報告し、見出しを重ねて報告しない。
+			"実在しない .md のパスに続く見出し": {body: "`docs/absent.md` の `## 無い`", wantLine: 1, wantMessage: "存在しないパス", wantRefs: 1},
+			// フェンスの中の見出しは見出しではない。
+			"フェンスの中にだけ在る見出し": {body: "`docs/guide.md` の `## フェンスの中`", wantLine: 1, wantMessage: "見出し", wantRefs: 2},
 		}
 
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				findings, refs := checkDoc(".claude/skills/commit/SKILL.md", []byte(tt.body), e)
+				findings, refs, err := checkDoc(doc, []byte(tt.body), newEnv())
+				require.NoError(t, err)
 				require.Len(t, findings, 1)
 				assert.Equal(t, tt.wantLine, findings[0].Line)
 				assert.Contains(t, findings[0].Message, tt.wantMessage)
-				assert.Equal(t, 1, refs, "違反も、実在を確かめた参照として数える")
+				assert.Equal(t, tt.wantRefs, refs, "違反も、実在を確かめた参照として数える")
 			})
 		}
+
+		t.Run("見出しを読む文書が読めなければエラーを返す", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "root は読み取りの権限を落としても読めてしまう")
+			r := fixture(t, map[string]string{"docs/locked.md": "## 見出し\n"})
+			require.NoError(t, os.Chmod(filepath.Join(r, "docs", "locked.md"), 0o000))
+			e := newEnv()
+			e.root = r
+			_, _, err := checkDoc(doc, []byte("`docs/locked.md` の `## 見出し`"), e)
+			require.ErrorIs(t, err, fs.ErrPermission)
+		})
+	})
+}
+
+func Test_docFile(t *testing.T) {
+	t.Parallel()
+
+	root := fixture(t, map[string]string{"docs/guide.md": "", ".claude/skills/commit/references/note.md": ""})
+	const from = ".claude/skills/commit"
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			path string
+			want string
+		}{
+			"ルートから解決したパスを返す":   {path: "docs/guide.md", want: "docs/guide.md"},
+			"参照元の隣から解決したパスを返す": {path: "references/note.md", want: ".claude/skills/commit/references/note.md"},
+			"ワイルドカードを含めば空":     {path: "docs/*.md", want: ""},
+			"プレースホルダを含めば空":     {path: "docs/<name>.md", want: ""},
+			"列挙を含めば空":          {path: "docs/{guide,other}.md", want: ""},
+			"解決しなければ空":         {path: "docs/absent.md", want: ""},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tt.want, docFile(root, from, tt.path))
+			})
+		}
+	})
+}
+
+func Test_env_headingsOf(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("見出しの行を返し、2度目は読み直さない", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{"docs/guide.md": "# 案内\n本文\n## 節\n"})
+			e := env{root: root, headings: map[string][]string{}}
+			heads, err := e.headingsOf("docs/guide.md")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"# 案内", "## 節"}, heads)
+
+			require.NoError(t, os.WriteFile(filepath.Join(root, "docs", "guide.md"), []byte("## 書き換え\n"), 0o644))
+			again, err := e.headingsOf("docs/guide.md")
+			require.NoError(t, err)
+			assert.Equal(t, heads, again)
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("文書が無ければエラーを返す", func(t *testing.T) {
+			t.Parallel()
+			e := env{root: t.TempDir(), headings: map[string][]string{}}
+			_, err := e.headingsOf("docs/absent.md")
+			require.ErrorIs(t, err, fs.ErrNotExist)
+		})
 	})
 }
 
@@ -398,7 +659,7 @@ func Test_collectSkills(t *testing.T) {
 			t.Parallel()
 			files := soundRepo()
 			files[".claude/skills/README.md"] = ""
-			skills, err := collectSkills(fixture(t, files))
+			skills, err := collectSkills(fixture(t, files), claudeTree.skillsDir)
 			require.NoError(t, err)
 			assert.Equal(t, map[string]bool{"commit": true}, skills)
 		})
@@ -409,8 +670,15 @@ func Test_collectSkills(t *testing.T) {
 
 		t.Run("ディレクトリが無ければエラー", func(t *testing.T) {
 			t.Parallel()
-			_, err := collectSkills(t.TempDir())
-			require.Error(t, err)
+			_, err := collectSkills(t.TempDir(), claudeTree.skillsDir)
+			require.ErrorIs(t, err, fs.ErrNotExist)
+		})
+
+		t.Run("ディレクトリが1つも無ければ番兵で返す", func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t, map[string]string{".codex/skills/README.md": ""})
+			_, err := collectSkills(root, codexTree.skillsDir)
+			require.ErrorIs(t, err, errNoSkill)
 		})
 	})
 }
@@ -427,7 +695,7 @@ func Test_collectDocs(t *testing.T) {
 			files[".claude/skills/commit/references/note.md"] = ""
 			files[".claude/skills/commit/script.sh"] = ""
 			root := fixture(t, files)
-			docs, err := collectDocs(root)
+			docs, err := collectDocs(root, claudeTree.skillsDir)
 			require.NoError(t, err)
 			assert.Equal(t, []string{
 				".claude/skills/commit/SKILL.md",
@@ -441,8 +709,8 @@ func Test_collectDocs(t *testing.T) {
 
 		t.Run("ディレクトリが無ければエラー", func(t *testing.T) {
 			t.Parallel()
-			_, err := collectDocs(t.TempDir())
-			require.Error(t, err)
+			_, err := collectDocs(t.TempDir(), claudeTree.skillsDir)
+			require.ErrorIs(t, err, fs.ErrNotExist)
 		})
 	})
 }
@@ -757,6 +1025,49 @@ func Test_resolves(t *testing.T) {
 			require.NoError(t, os.Symlink(outside, filepath.Join(linked, "docs", "outside")))
 
 			assert.False(t, resolves(linked, ".", "docs/outside/secret.txt"))
+		})
+	})
+}
+
+func Test_locate(t *testing.T) {
+	t.Parallel()
+
+	root := fixture(t, map[string]string{"docs/adr/0001-x.md": "", ".claude/skills/commit/note.md": ""})
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]struct {
+			fromDir   string
+			candidate string
+			want      string
+			ok        bool
+		}{
+			"ルートから解決したパスを返す":   {fromDir: ".claude/skills/commit", candidate: "docs/adr/0001-x.md", want: "docs/adr/0001-x.md", ok: true},
+			"参照元の隣から解決したパスを返す": {fromDir: ".claude/skills/commit", candidate: "note.md", want: ".claude/skills/commit/note.md", ok: true},
+			"どちらでも解決しなければ偽":    {fromDir: ".", candidate: "docs/absent.md", ok: false},
+			"リポジトリの外は偽":        {fromDir: ".", candidate: "../..", ok: false},
+		}
+
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, ok := locate(root, tt.fromDir, tt.candidate)
+				require.Equal(t, tt.ok, ok)
+				if tt.ok {
+					assert.Equal(t, filepath.Join(root, filepath.FromSlash(tt.want)), got)
+				}
+			})
+		}
+
+		t.Run("symlink でリポジトリの外を指していれば偽", func(t *testing.T) {
+			t.Parallel()
+			linked := fixture(t, map[string]string{"docs/.keep": ""})
+			outside := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.md"), []byte(""), 0o644))
+			require.NoError(t, os.Symlink(outside, filepath.Join(linked, "docs", "outside")))
+			_, ok := locate(linked, ".", "docs/outside/secret.md")
+			assert.False(t, ok)
 		})
 	})
 }
