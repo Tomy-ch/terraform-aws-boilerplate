@@ -80,7 +80,8 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 	return targets, nil
 }
 
-// classify は、宣言の接頭辞と tag で見つけた資源を、所有の根拠を確かめた消してよい余剰と、消さない余剰（件数）に分けます
+// classify は、宣言の接頭辞と tag で見つけた資源を、所有の根拠を確かめた消してよい余剰と、消さない余剰（件数）に、now を
+// 分けた時刻として分けます
 // （ADR-0401 決定16 の照合、ADR-0602 決定13 の掃除の role）。run を問わない —— 掃除は検証の後に同じ workflow の group で
 // 直列に走るので、走っている run の複製は無い。
 //
@@ -91,7 +92,7 @@ func aliasTargets(aws awsFunc, d declaration, region string) (map[string]string,
 func classify(d declaration, inv inventory, targets map[string]string, region string, now time.Time) leftover.Set {
 	f := newForms(d, region)
 	undeletable := map[string]int{}
-	set := leftover.Set{Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: undeletable}
+	set := leftover.Set{GeneratedAt: now.UTC(), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: undeletable}
 
 	for _, b := range inv.buckets {
 		if f.bucket.MatchString(b) {

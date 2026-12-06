@@ -106,7 +106,8 @@
 //   - どの workflow にも、aws-nuke の削除を有効にする `--no-dry-run` と、アカウントの alias の確認を外す `--no-alias-check` を
 //     （- が1つの形も）書かない。aws-nuke の名前は、コメントの行と mise の道具の指定（`aqua:ekristen/aws-nuke`）のほかの
 //     行に書かない —— aws-nuke を起動するのは掃除の driver（make ci-cleanup-*）だけである（ADR-0702 決定26。掃除は
-//     dry-run だけを組む）
+//     dry-run だけを組む）。主の守りは掃除の driver（scripts/sandbox-cleanup）の実行時の拒否 —— AWS_NUKE_ の環境変数が在れば
+//     起動せず、aws-nuke の flag は driver だけが組む —— で、この字面の禁止は workflow の書き換えを早く止める従の守りである
 //
 // job の直下の uses: で reusable workflow を呼び、permissions に id-token: write を持つ job は対象の job に数えず、
 // このリポジトリの ./.github/workflows/ の下の、workflow_call だけで起動する workflow を呼び、permissions を

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -162,9 +164,10 @@ func nukeCLIArgs(work string) []string {
 func validGuard() guardRecord {
 	return guardRecord{
 		Region: region, Profile: profile, Project: project, Account: sandbox,
-		Blocklist:      []string{security, logArchive, prd, management},
-		BlocklistTerms: []string{"log-archive", "prd", "security"},
-		CheckedAt:      now.Add(-time.Minute),
+		Blocklist:       []string{security, logArchive, prd, management},
+		BlocklistTerms:  []string{"log-archive", "prd", "security"},
+		LeftoversSHA256: setDigest(validSet()),
+		CheckedAt:       now.Add(-time.Minute),
 	}
 }
 
@@ -180,17 +183,30 @@ func writeGuard(t *testing.T, work string, g guardRecord) {
 
 func validSet() leftover.Set {
 	return leftover.Set{
-		Region: region, Buckets: []string{bucket, bucket2}, Roles: []string{role},
+		GeneratedAt: now.Add(-time.Minute),
+		Region:      region, Buckets: []string{bucket, bucket2}, Roles: []string{role},
 		Aliases: []leftover.Alias{{Name: aliasName, Target: keyID}}, Keys: []string{keyID}, Undeletable: map[string]int{},
 	}
 }
 
 func emptySet() leftover.Set {
-	return leftover.Set{Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}}
+	return leftover.Set{GeneratedAt: now.Add(-time.Minute), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}}
 }
 
-// writeLeftovers は、照合が書き終えた作業ファイルと、その結果（results/leftovers の 0）を置く。
-func writeLeftovers(t *testing.T, work string, s leftover.Set) {
+// setDigest は、照合が s を書いた作業ファイルのバイト列の SHA-256（16進）。
+func setDigest(s leftover.Set) string {
+	raw, err := leftover.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+
+	sum := sha256.Sum256(raw)
+
+	return hex.EncodeToString(sum[:])
+}
+
+// writeLeftovers は、照合が書き終えた作業ファイルと、その結果（results/leftovers の 0）を置き、ファイルの SHA-256 を返す。
+func writeLeftovers(t *testing.T, work string, s leftover.Set) string {
 	t.Helper()
 
 	raw, err := leftover.Marshal(s)
@@ -198,6 +214,8 @@ func writeLeftovers(t *testing.T, work string, s leftover.Set) {
 	require.NoError(t, os.WriteFile(filepath.Join(work, leftover.File), raw, 0o600))
 	require.NoError(t, os.MkdirAll(filepath.Join(work, resultsDir), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(work, resultsDir, leftover.Step), []byte("0\n"), 0o600))
+
+	return setDigest(s)
 }
 
 // aliasList は、kms list-aliases の応答。pairs は名前と参照先の組。

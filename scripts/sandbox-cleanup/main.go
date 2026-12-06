@@ -6,25 +6,29 @@
 //	sandbox-cleanup nuke -mode dry-run -profile <profile> -work <作業> -aws-nuke <aws-nuke の path か名前>
 //	sandbox-cleanup verdict -work <作業>
 //
+// guard と nuke は、照合の結果（results/leftovers）が 0 か 1 で、照合が余剰（leftovers.json）を分けた時刻が recordTTL の
+// 内（先の時刻でない）ときだけ余剰を読む —— 照合が前の作業ファイルを消す前に落ちた起動のあとに、前の起動の余剰を読まない。
+//
 // guard は最初の目的で、作業ディレクトリのすべての目的の結果を2（判定できない）で置き直し、前の確認の記録
-// （guard.json）を消してから、aws の読み取りだけで、呼び出し元のアカウント・管理アカウントが組織へ共有するアカウントの
-// ID の一覧の parameter（ADR-0605）の sandbox・-expected-account の三者が一致すること、account alias が
-// `<project>-sandbox-<アカウントの ID>` の1つだけで blocklist の語を含まないこと、blocklist（一覧のほかの ID と管理
-// アカウント）が空でなく sandbox を含まないこと、照合の余剰（leftovers.json）の alias のいまの参照先（kms list-aliases）が
-// 照合の確かめた参照先と同じことを確かめる。aws-nuke の KMSAlias の行は参照先を持たないので、alias の参照先は dry-run
-// ではなくここで確かめる。すべて当たれば、確認の記録を guard.json（非公開、0600）へ書く。nuke は、照合の結果
-// （results/leftovers）が 0 か 1 のときだけ、確認の記録（guardTTL より古いものは読まない）と照合の余剰から aws-nuke の
-// 設定を組み、作業ディレクトリへ 0600 で置いて aws-nuke を dry-run で起動し、消すとした識別子の集合を型ごとに余剰の
-// 集合と照らす。dry-run だけを組み、削除の flag を組まない。資格情報を変える環境変数と、aws-nuke の設定を変える
-// AWS_NUKE_ の環境変数が在れば、guard と nuke は何も起動しない。
+// （guard.json）を消し、余剰を読んで region が -region と同じことを確かめてから、aws の読み取りだけで、呼び出し元の
+// アカウント・管理アカウントが組織へ共有するアカウントの ID の一覧の parameter（ADR-0605）の sandbox・-expected-account の
+// 三者が一致すること、account alias が `<project>-sandbox-<アカウントの ID>` の1つだけで blocklist の語を含まないこと、
+// blocklist（一覧のほかの ID と管理アカウント）が空でなく sandbox を含まないこと、余剰の alias のいまの参照先（kms
+// list-aliases）が照合の確かめた参照先と同じことを確かめる。aws-nuke の KMSAlias の行は参照先を持たないので、alias の
+// 参照先は dry-run ではなくここで確かめる。すべて当たれば、確認の記録を、読んだ余剰のバイト列の SHA-256 とともに
+// guard.json（非公開、0600）へ書く。nuke は、確認の記録（recordTTL より古いものは読まない）を読み、余剰のバイト列の
+// SHA-256 が確認の記録のものと同じときだけ、確認の記録と余剰から aws-nuke の設定を組み、作業ディレクトリへ 0600 で
+// 置いて aws-nuke を dry-run で起動し、消すとした識別子の集合を型ごとに余剰の集合と照らす。dry-run だけを組み、削除の
+// flag を組まない。資格情報を変える環境変数と、aws-nuke の設定を変える AWS_NUKE_ の環境変数が在れば、guard と nuke は
+// 何も起動しない。
 //
 // 出力は公開の面（run のログ）へ出るので、アカウントの ID・alias・資源の名前・ARN と、aws と aws-nuke の出力を
 // そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。終了コードは、
 // 0 が期待どおり、1 が期待と違う（アカウントの不一致、alias の違い、blocklist の崩れ、dry-run の消す集合と余剰の
-// 集合の違い、alias の参照先の違い）、2 が判定できない（引数の誤り、確認の記録か余剰の作業ファイルが無いか読めない、
-// 照合の結果が 0 か 1 でない、aws と aws-nuke を起動できないか要求が失敗した、読めない応答と出力、aws-nuke の 0 でない
-// 終了）。guard と nuke は、-work を読めたら
-// 終了コードを作業ディレクトリの results/<目的>（nuke は nuke-<-mode>）へ書く。verdict はすべての目的の結果を読み、
+// 集合の違い、alias の参照先の違い）、2 が判定できない（引数の誤り、確認の記録か余剰の作業ファイルが無いか読めないか
+// 古いか時刻が先、guard の後に余剰が変わった、照合の結果が 0 か 1 でない、aws と aws-nuke を起動できないか要求が
+// 失敗した、読めない応答と出力、aws-nuke の 0 でない終了）。guard と nuke は、-work を読めたら終了コードを作業
+// ディレクトリの results/<目的>（nuke は nuke-<-mode>）へ書く。verdict はすべての目的の結果を読み、
 // 結果の無い目的と、目的の名前でない結果が置き場に在ることを2と読み、最も悪い値で終える。
 package main
 

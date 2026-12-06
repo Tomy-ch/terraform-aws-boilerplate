@@ -10,6 +10,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -41,9 +42,11 @@ type Alias struct {
 	Target string `json:"target"`
 }
 
-// Set は、1つの region の、所有の根拠を確かめた消してよい余剰の識別子と、消さない余剰の資源の種類ごとの件数です。
-// 各欄は空でもよいが、欠けてはならない（欠けた欄を「余剰が無い」と読まない）。
+// Set は、1つの region の、所有の根拠を確かめた消してよい余剰の識別子と、消さない余剰の資源の種類ごとの件数と、照合が
+// それを分けた時刻（UTC）です。各欄は空でもよいが、欠けてはならない（欠けた欄を「余剰が無い」と読まない）。読む側は
+// 時刻で古さを確かめる —— 照合が作業ファイルを消す前に落ちた起動のあとに、前の起動のファイルを読まない。
 type Set struct {
+	GeneratedAt time.Time      `json:"generated_at"`
 	Region      string         `json:"region"`
 	Buckets     []string       `json:"buckets"`
 	Roles       []string       `json:"roles"`
@@ -96,6 +99,8 @@ func (s Set) Count() int {
 // 公開の面へ出る）。
 func (s Set) invalid() string {
 	switch {
+	case s.GeneratedAt.IsZero() || s.GeneratedAt.Location() != time.UTC:
+		return "generated_at"
 	case !regionPattern.MatchString(s.Region):
 		return "region"
 	case s.Buckets == nil || s.Roles == nil || s.Aliases == nil || s.Keys == nil || s.Undeletable == nil:

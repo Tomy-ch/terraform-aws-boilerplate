@@ -177,7 +177,7 @@ deny contains msg if {
 	names_known
 	count(statements) > 0
 	not region_known
-	msg := sprintf("[PLAN-CLEAN-00] %s: 複製の Bucket の ARN（名前の -<アカウント>-<region>-an）から instance の region を1つに決められません。鍵・alias・共有の parameter の ARN の region を確かめられません", [cfg.policy])
+	msg := sprintf("[PLAN-CLEAN-00] %s: 同じ instance の plan の role の policy（%v）の、state の鍵の ARN と state の Bucket の名前（<project>-<env>-tfstate-<アカウント>-<region>-an）から instance の region を1つに決められません（%v）。複製の Bucket・鍵・alias・共有の parameter の ARN の region を確かめられません", [cfg.policy, plan_policy, sort([r | some r in state_regions])])
 }
 
 # 宣言の env でない instance（正規の instance を含む）に掃除の role が在れば、ほかの env で常駐の名前を守る文の無い role になる。
@@ -302,19 +302,31 @@ deny contains msg if {
 
 # --- 03: Allow の Resource が、Action ごとに決まった複製の名前の形に在ること ---
 
-# instance の region。plan に region を持つ resource が無いので、複製の Bucket の名前（-<アカウント>-<region>-an。module が
-# provider の region から組む）から取る。Bucket の ARN の region が1つでなければ決めない（00）。
-bucket_regions := {m[1] |
-	some s in allows
+# instance の region。plan に region を持つ resource が無く、掃除の role の policy 自身の ARN から取ると、すべての ARN が揃って
+# ほかの region を指す policy を通してしまう。同じ instance の plan の role の policy が名指す state の鍵の ARN（module の
+# precondition が provider の region の ARN に限る）と、state の Bucket の名前（-<アカウント>-<region>-an。state-backend が
+# 同じ region で組む）の region から取る。両方を合わせて1つでなければ決めない（00）。
+plan_policy := object.get(di, ["plan_role", "policy"], null)
+
+plan_statements := [s | in_module(plan_policy); some r in docs(plan_policy, "aws_iam_role_policy", "policy"); some s in lib.statements(r.body)]
+
+region_pattern := `([a-z]{2}(?:-[a-z]+)+-[0-9]+)`
+
+state_regions := {m[1] |
+	names_known
+	some s in plan_statements
 	some r in resources(s)
 	is_string(r)
-	some m in regex.find_all_string_submatch_n(sprintf(`^arn:%s:s3:::itsb\*-%s-tf(?:state|plan|apply)-%s-([a-z]{2}(?:-[a-z]+)+-[0-9]+)-an(?:/\*)?$`, [partition, cfg.env, account]), r, 1)
+	some pattern in [
+		sprintf(`^arn:%s:kms:%s:%s:key/[^*?/]+$`, [partition, region_pattern, account]),
+		sprintf(`^arn:%s:s3:::%s-%s-tfstate-%s-%s-an$`, [partition, project, cfg.env, account, region_pattern]),
+	]
+	some m in regex.find_all_string_submatch_n(pattern, r, 1)
 }
 
 region := r if {
-	names_known
-	count(bucket_regions) == 1
-	some r in bucket_regions
+	count(state_regions) == 1
+	some r in state_regions
 }
 
 region_known if is_string(region)
