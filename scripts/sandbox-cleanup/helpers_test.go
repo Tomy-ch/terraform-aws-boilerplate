@@ -239,8 +239,14 @@ func item(typ, owner, name, state string) string {
 		msg, code = "filtered: filtered by config", 7
 	}
 
+	// aws-nuke v3.69.1 の S3Bucket の行は name が "s3://<名前>"、prop:Name が名前だけ。
+	display := name
+	if typ == "S3Bucket" && name != "" {
+		display = "s3://" + name
+	}
+
 	raw, _ := json.Marshal(map[string]any{
-		"level": "info", "msg": msg, "name": name, "owner": owner, "prop:Name": name, "prop:CreationDate": "2026-12-01T00:00:00Z",
+		"level": "info", "msg": msg, "name": display, "owner": owner, "prop:Name": name, "prop:CreationDate": "2026-12-01T00:00:00Z",
 		"state": state, "state_code": code, "time": "2026-12-06T00:00:00Z", "type": typ,
 	})
 
@@ -269,14 +275,23 @@ func logLine(level, msg string, extra map[string]any) string {
 	return string(raw)
 }
 
-// residents は、sandbox に常に在る、残すべき資源の行。
+// residents は、sandbox に常に在る、残すべき資源の行。常駐の Bucket の行は出ない —— 掃除の role は常駐の Bucket の
+// GetBucketTagging を拒まれ、aws-nuke はその Bucket を log を出さずに一覧から落とす（aws-nuke v3.69.1 の
+// resources/s3-bucket.go:84-92）。
 func residents() []string {
 	return []string{
-		item("S3Bucket", region, resBucket, "filtered"),
 		item("IAMRole", globalRegion, resRole, "filtered"),
 		item("KMSAlias", region, resAlias, "filtered"),
 		item("KMSAlias", region, awsAlias, "filtered"),
 	}
+}
+
+// residentLockDeny は、aws-nuke が常駐の Bucket を列挙して GetObjectLockConfiguration を拒まれた警告の行。その Bucket は
+// 続く GetBucketTagging の拒否で黙って一覧から落ちる。
+func residentLockDeny() string {
+	return logLine("warning", "unknown failure during get object lock configuration", map[string]any{
+		"error": "operation error S3: GetObjectLockConfiguration, https response error StatusCode: 403, RequestID: X, HostID: Y, api error AccessDenied: User: x is not authorized to perform: s3:GetBucketObjectLockConfiguration on resource: \"arn:aws:s3:::y\" with an explicit deny in an identity-based policy",
+	})
 }
 
 // removals は、validSet の消してよい識別子をすべて消すとした行。
