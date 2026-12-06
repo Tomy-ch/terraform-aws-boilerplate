@@ -5,9 +5,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -209,6 +211,123 @@ func Test_readContract(t *testing.T) {
 			writeFile(t, root, contractDir+"/blank.md", " \n\t\n")
 
 			_, _, err := readContract(root, contractDir+"/blank.md")
+			require.ErrorIs(t, err, errContract)
+		})
+
+		t.Run("契約そのものが symlink なら、置き場の中を指していても errContract", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			require.NoError(t, os.Symlink(filepath.Join(root, contractRel), filepath.Join(root, contractDir, "link.md")))
+
+			_, _, err := readContract(root, contractDir+"/link.md")
+			require.ErrorIs(t, err, errContract)
+		})
+
+		t.Run("置き場から契約までの途中のディレクトリが symlink なら errContract", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			outside := t.TempDir()
+			writeFile(t, outside, "c.md", contractMD)
+			require.NoError(t, os.Symlink(outside, filepath.Join(root, contractDir, "linked")))
+
+			_, _, err := readContract(root, contractDir+"/linked/c.md")
+			require.ErrorIs(t, err, errContract)
+		})
+
+		t.Run("置き場の中のディレクトリは errContract", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			require.NoError(t, os.Mkdir(filepath.Join(root, contractDir, "dir"), 0o750))
+
+			_, _, err := readContract(root, contractDir+"/dir")
+			require.ErrorIs(t, err, errContract)
+		})
+
+		t.Run("通常のファイルでないもの（FIFO）は読まずに errContract", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			require.NoError(t, syscall.Mkfifo(filepath.Join(root, contractDir, "fifo.md"), 0o600))
+
+			_, _, err := readContract(root, contractDir+"/fifo.md")
+			require.ErrorIs(t, err, errContract)
+		})
+	})
+}
+
+func Test_lastMessagePath(t *testing.T) {
+	t.Parallel()
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("まだ無ければ、契約の拡張子を .last-message.md に替えたパス", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			got, err := lastMessagePath(filepath.Join(root, contractRel))
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(root, contractDir, "commit-contract.last-message.md"), got)
+		})
+
+		t.Run("拡張子の無い契約には .last-message.md を足す", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			got, err := lastMessagePath(filepath.Join(root, contractDir, "c"))
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(root, contractDir, "c.last-message.md"), got)
+		})
+
+		t.Run("前回の通常のファイルが在れば、そのパスを返す", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			writeFile(t, root, contractDir+"/commit-contract.last-message.md", "前回\n")
+
+			got, err := lastMessagePath(filepath.Join(root, contractRel))
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(root, contractDir, "commit-contract.last-message.md"), got)
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("symlink が在れば、Codex に辿らせず errContract", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			require.NoError(t, os.Symlink(filepath.Join(root, "AGENTS.md"),
+				filepath.Join(root, contractDir, "commit-contract.last-message.md")))
+
+			_, err := lastMessagePath(filepath.Join(root, contractRel))
+			require.ErrorIs(t, err, errContract)
+		})
+
+		t.Run("ディレクトリが在れば errContract", func(t *testing.T) {
+			t.Parallel()
+
+			root := repo(t)
+			require.NoError(t, os.Mkdir(filepath.Join(root, contractDir, "commit-contract.last-message.md"), 0o750))
+
+			_, err := lastMessagePath(filepath.Join(root, contractRel))
+			require.ErrorIs(t, err, errContract)
+		})
+
+		t.Run("確かめられなければ errContract", func(t *testing.T) {
+			t.Parallel()
+			testenv.RequireNonRoot(t, "検索権の無いディレクトリを root は辿れてしまう")
+
+			root := repo(t)
+			dir := filepath.Join(root, contractDir)
+			require.NoError(t, os.Chmod(dir, 0o600))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o750) })
+
+			_, err := lastMessagePath(filepath.Join(root, contractRel))
 			require.ErrorIs(t, err, errContract)
 		})
 	})

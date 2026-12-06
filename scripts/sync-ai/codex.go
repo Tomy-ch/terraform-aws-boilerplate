@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,23 +27,89 @@ type invocation struct {
 }
 
 // codexArgs は、`codex` に続ける引数を返します。承認は求めず（-a never。exec の下ではなく最上位の option）、
-// sandbox は workspace-write のまま `.codex/` を書き込み可能な root へ足す。model が空なら -m を渡さない。
-func codexArgs(root, lastMessage, model string) []string {
+// sandbox は workspace-write のまま、dirs（root からの相対パス）を書き込み可能な root へ足す。workspace-write は
+// 作業ディレクトリの下でも `.codex/` を読み取り専用に保つので、対象を書かせるには --add-dir（"Additional
+// directories that should be writable alongside the primary workspace"）が要る。model が空なら -m を渡さない。
+func codexArgs(root, lastMessage, model string, dirs []string) []string {
 	args := []string{
 		"-a", "never",
 		"exec",
 		"--sandbox", "workspace-write",
-		"--add-dir", filepath.Join(root, codexDir),
+	}
+
+	for _, dir := range dirs {
+		args = append(args, "--add-dir", filepath.Join(root, filepath.FromSlash(dir)))
+	}
+
+	args = append(args,
 		"--cd", root,
 		"--color", "never",
 		"-o", lastMessage,
-	}
+	)
 
 	if model != "" {
 		args = append(args, "-m", model)
 	}
 
 	return append(args, "-")
+}
+
+// writableRoots は、対象を書くのに要るディレクトリを、重複を除いて現れた順に返します。スキルは
+// `.codex/skills/<name>`、役は 1 ファイルずつの root を置けないので `.codex/agents` とする。
+func writableRoots(targets []string) []string {
+	var dirs []string
+
+	for _, target := range targets {
+		dir := ".codex/agents"
+
+		if rest, ok := strings.CutPrefix(target, ".codex/skills/"); ok {
+			name, _, _ := strings.Cut(rest, "/")
+			dir = ".codex/skills/" + name
+		}
+
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+
+	return dirs
+}
+
+// prepareWritableRoots は、dirs のうち無いディレクトリを作り、作ったもののうち空のまま残ったものを消す関数を返します。
+// 新しいスキルの root も、Codex の起動の時点で在るようにする。
+func prepareWritableRoots(root string, dirs []string) (func(), error) {
+	var created []string
+
+	cleanup := func() {
+		for _, dir := range slices.Backward(created) {
+			_ = os.Remove(dir) // 空でなければ消えない。
+		}
+	}
+
+	for _, dir := range dirs {
+		current := root
+		for part := range strings.SplitSeq(dir, "/") {
+			current = filepath.Join(current, part)
+
+			if _, err := os.Lstat(current); err == nil {
+				continue
+			} else if !os.IsNotExist(err) {
+				cleanup()
+
+				return nil, xerrors.Wrap(err, "書き込み可能な root を確かめられません")
+			}
+
+			if err := os.Mkdir(current, 0o750); err != nil {
+				cleanup()
+
+				return nil, xerrors.Wrap(err, "書き込み可能な root を作れません")
+			}
+
+			created = append(created, current)
+		}
+	}
+
+	return cleanup, nil
 }
 
 // handoffPrompt は、受け手の Codex へ標準入力で渡す全文を返します。子の操作としての前置きの後ろに、契約を手を加えずに置く。
@@ -82,9 +149,14 @@ func handoffPrompt(contract string, targets []string, hasWorkflow bool) string {
 }
 
 // runCodex は Codex を起動し、終わるまで待ちます。0 で終われば nil、0 以外なら *codexExitError、上限を過ぎて止めたなら
-// errTimeout、起動できなければそのエラーを返す。上限では SIGINT を送り、interruptGrace の後に強制終了する。
+// errTimeout、ctx が取り消されて止めたなら errInterrupted、起動できなければそのエラーを返す。ctx が起動の前に
+// 取り消されていれば起動しない。止めるときは SIGINT を送り、interruptGrace の後に強制終了する。
 func runCodex(ctx context.Context, inv invocation) error {
-	ctx, cancel := context.WithTimeout(ctx, inv.timeout)
+	if ctx.Err() != nil {
+		return xerrors.Wrap(errInterrupted, "codex を起動する前")
+	}
+
+	limited, cancel := context.WithTimeout(ctx, inv.timeout)
 	defer cancel()
 
 	cmd := &exec.Cmd{
@@ -101,16 +173,19 @@ func runCodex(ctx context.Context, inv invocation) error {
 		return xerrors.Wrap(err, "codex を起動できません")
 	}
 
-	stop := context.AfterFunc(ctx, func() {
+	stop := context.AfterFunc(limited, func() {
 		_ = cmd.Process.Signal(os.Interrupt)
 
 		time.AfterFunc(interruptGrace, func() { _ = cmd.Process.Kill() })
 	})
 
 	err := cmd.Wait()
-	stop()
 
-	if xerrors.Is(ctx.Err(), context.DeadlineExceeded) {
+	if !stop() {
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
+
 		return xerrors.Wrap(errTimeout, inv.timeout.String())
 	}
 

@@ -103,7 +103,8 @@ func validateTarget(root, raw string) (string, error) {
 }
 
 // readContract は、契約のパスを root から解決して読み、絶対パスと本文を返します。本文はそのまま Codex へ渡るので、
-// contractDir の真下より深くにないパスは読まない。読めない・空白だけのものも errContract にする。
+// contractDir の真下より深くにないパス、contractDir からそのファイルまでの途中かファイル自身が symlink のもの、
+// 通常のファイルでないものは読まない。読めない・空白だけのものも errContract にする。
 func readContract(root, candidate string) (string, string, error) {
 	path := candidate
 	if !filepath.IsAbs(path) {
@@ -111,10 +112,28 @@ func readContract(root, candidate string) (string, string, error) {
 	}
 
 	path = filepath.Clean(path)
-	dir := filepath.Join(root, contractDir) + string(filepath.Separator)
+	base := filepath.Join(root, contractDir)
 
-	if !strings.HasPrefix(path, dir) {
+	if !strings.HasPrefix(path, base+string(filepath.Separator)) {
 		return "", "", xerrors.Wrap(errContract, candidate+" は "+contractDir+"/ の下にありません")
+	}
+
+	current := base
+	for part := range strings.SplitSeq(path[len(base)+1:], string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", "", xerrors.Wrap(errContract, err.Error())
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", "", xerrors.Wrap(errContract, candidate+" の途中の "+current+" が symlink です")
+		}
+
+		if current == path && !info.Mode().IsRegular() {
+			return "", "", xerrors.Wrap(errContract, candidate+" は通常のファイルではありません")
+		}
 	}
 
 	body, err := os.ReadFile(path)
@@ -127,4 +146,24 @@ func readContract(root, candidate string) (string, string, error) {
 	}
 
 	return path, string(body), nil
+}
+
+// lastMessagePath は、Codex に最後の応答を書かせるパスを、契約の拡張子を .last-message.md に替えて返します。
+// 書くのは sandbox の外の Codex 自身なので、既に在って symlink か通常のファイルでないものは errContract にする。
+// 途中のディレクトリは契約と同じで、readContract が確かめている。
+func lastMessagePath(contractPath string) (string, error) {
+	path := strings.TrimSuffix(contractPath, filepath.Ext(contractPath)) + ".last-message.md"
+
+	info, err := os.Lstat(path)
+
+	switch {
+	case os.IsNotExist(err):
+		return path, nil
+	case err != nil:
+		return "", xerrors.Wrap(errContract, err.Error())
+	case !info.Mode().IsRegular():
+		return "", xerrors.Wrap(errContract, path+" は通常のファイルではありません（symlink を含む）")
+	default:
+		return path, nil
+	}
 }

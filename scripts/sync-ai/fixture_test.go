@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -17,16 +19,27 @@ const (
 	targetRel   = ".codex/skills/commit"
 )
 
-// repo は、契約と既存の Codex 側のスキルを持つリポジトリ直下を一時ディレクトリへ建て、そのパスを返します。
+// repo は、契約と既存の Codex 側のスキルを持ち、tmp/ を無視する git の作業ツリーを一時ディレクトリへ建て、
+// そのパスを返します。
 func repo(t *testing.T) string {
 	t.Helper()
 
 	root := t.TempDir()
+	gitIn(t, root, "init", "-q")
+	writeFile(t, root, ".gitignore", "tmp/\n")
 	writeFile(t, root, contractRel, contractMD)
 	writeFile(t, root, targetRel+"/SKILL.md", "# commit\n")
 	writeFile(t, root, ".codex/skills/other/SKILL.md", "# other\n")
 
 	return root
+}
+
+// gitIn は、root で git を args で起動し、失敗すればテストを止めます。
+func gitIn(t *testing.T, root string, args ...string) {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...).CombinedOutput()
+	require.NoError(t, err, string(out))
 }
 
 func writeFile(t *testing.T, root, rel, body string) {
@@ -38,7 +51,8 @@ func writeFile(t *testing.T, root, rel, body string) {
 }
 
 // fakeCodex は、受け取った引数を rec/args へ 1 行ずつ、標準入力を rec/stdin へ書き、action を実行して code で終わる
-// 偽の codex を書き、そのパスと rec のパスを返します。
+// 偽の codex を書き、そのパスと rec のパスを返します。SIGINT は最初から受けて 130 で終わる —— 既定のままでは、
+// 前置きの cat の間に届いた SIGINT を sh が捨て、続く action が最後まで走る。
 func fakeCodex(t *testing.T, action string, code int) (string, string) {
 	t.Helper()
 
@@ -47,7 +61,7 @@ func fakeCodex(t *testing.T, action string, code int) (string, string) {
 	require.NoError(t, os.Mkdir(rec, 0o750))
 
 	path := filepath.Join(dir, "codex")
-	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + rec + "/args'\ncat > '" + rec + "/stdin'\n" +
+	body := "#!/bin/sh\ntrap 'exit 130' INT\nprintf '%s\\n' \"$@\" > '" + rec + "/args'\ncat > '" + rec + "/stdin'\n" +
 		action + "\nexit " + strconv.Itoa(code) + "\n"
 	fakeexec.Write(t, path, body, 0o700)
 
@@ -58,6 +72,30 @@ func testDeps(root, codexPath string) deps {
 	return deps{
 		root:     func() (string, error) { return root, nil },
 		lookPath: func(string) (string, error) { return codexPath, nil },
+		list:     gitLsFiles,
 		now:      func() time.Time { return time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC) },
 	}
+}
+
+// cancelOnStart は、偽の codex が rec/args を書いた（起動した）後に cancel を呼びます。
+func cancelOnStart(t *testing.T, rec string, cancel context.CancelFunc) {
+	t.Helper()
+
+	done := t.Context().Done()
+
+	go func() {
+		for {
+			if _, err := os.Stat(filepath.Join(rec, "args")); err == nil {
+				cancel()
+
+				return
+			}
+
+			select {
+			case <-done:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
 }
