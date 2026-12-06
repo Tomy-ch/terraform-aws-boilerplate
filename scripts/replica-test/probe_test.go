@@ -47,16 +47,17 @@ func e2eResponses(t *testing.T) map[string]result {
 	k := func(op, rest string) string { return "s3api " + op + " " + stateBucket + " " + rest }
 
 	return map[string]result{
-		k("head-object", workloadStateKey):                 sse(t, ownKeyARN),
-		k("list-object-versions", workloadLockKey):         versionList(t, []objectVersion{{workloadLockKey, "v1"}}, []objectVersion{{workloadLockKey, "v2"}}),
-		k("head-object", workloadLockKey+" v1"):            sse(t, ownKeyARN),
-		k("put-object", identityStateKey):                  s3Denied("PutObject", "s3:PutObject"),
-		k("put-object", workloadStateKey):                  {out: `{"ETag":"\"e\""}`},
-		k("put-object", workloadStateKey+" "+httpEndpoint): s3Denied("PutObject", "s3:PutObject"),
-		k("create-multipart-upload", workloadStateKey):     {out: `{"UploadId":"u1"}`},
-		k("upload-part", workloadStateKey):                 {out: `{"ETag":"\"p1\""}`},
-		k("complete-multipart-upload", workloadStateKey):   {out: `{"ETag":"\"m\""}`},
-		k("abort-multipart-upload", workloadStateKey):      {out: ``},
+		k("head-object", workloadStateKey):                          sse(t, ownKeyARN),
+		k("list-object-versions", workloadLockKey):                  versionList(t, []objectVersion{{workloadLockKey, "v1"}}, []objectVersion{{workloadLockKey, "v2"}}),
+		k("head-object", workloadLockKey+" v1"):                     sse(t, ownKeyARN),
+		k("put-object", identityStateKey):                           s3Denied("PutObject", "s3:PutObject"),
+		k("put-object", workloadStateKey):                           {out: `{"ETag":"\"e\""}`},
+		"s3api list-objects-v2 " + stateBucket + " " + httpEndpoint: s3Denied("ListObjectsV2", "s3:ListBucket"),
+		"s3api list-objects-v2 " + stateBucket:                      {out: `{"KeyCount":1}`},
+		k("create-multipart-upload", workloadStateKey):              {out: `{"UploadId":"u1"}`},
+		k("upload-part", workloadStateKey):                          {out: `{"ETag":"\"p1\""}`},
+		k("complete-multipart-upload", workloadStateKey):            {out: `{"ETag":"\"m\""}`},
+		k("abort-multipart-upload", workloadStateKey):               {out: ``},
 	}
 }
 
@@ -274,8 +275,8 @@ func Test_job_e2e(t *testing.T) {
 			"s3api head-object " + b + " --key workload/terraform.tfstate.tflock --version-id v1" + tail,
 			"s3api put-object " + b + " --key identity/terraform.tfstate --body " + probePath + sseFlags + tail,
 			"s3api put-object " + b + " --key workload/terraform.tfstate --body " + probePath + sseFlags + tail,
-			"s3api put-object " + b + " --key workload/terraform.tfstate --body " + probePath + " --endpoint-url " + httpEndpoint + tail,
-			"s3api put-object " + b + " --key workload/terraform.tfstate --body " + probePath + tail,
+			"s3api list-objects-v2 " + b + " --max-keys 1 --endpoint-url " + httpEndpoint + tail,
+			"s3api list-objects-v2 " + b + " --max-keys 1" + tail,
 			"s3api create-multipart-upload " + b + " --key workload/terraform.tfstate" + sseFlags + tail,
 			"s3api upload-part " + b + " --key workload/terraform.tfstate --upload-id u1 --part-number 1 --body " + partPath + tail,
 			"s3api complete-multipart-upload " + b + ` --key workload/terraform.tfstate --upload-id u1 --multipart-upload {"Parts":[{"ETag":"\"p1\"","PartNumber":1}]}` + tail,
@@ -287,29 +288,31 @@ func Test_job_e2e(t *testing.T) {
 
 		r := e2eResponses(t)
 		r["s3api put-object "+stateBucket+" "+identityStateKey] = result{out: "{}"}
-		r["s3api put-object "+stateBucket+" "+workloadStateKey+" "+httpEndpoint] = result{out: "{}"}
+		r["s3api list-objects-v2 "+stateBucket+" "+httpEndpoint] = result{out: "{}"}
 		h := newHarness(t, r).withRecord(t, testRecord())
 
 		out, err, res := runJob(t, h, awsOpts("e2e"), (*job).e2e)
 		require.NoError(t, err)
 		require.ErrorIs(t, res, errNG)
 		assert.Contains(t, out, "❌ 席の外の key（identity）への put-object の要求が、拒まれなかった")
-		assert.Contains(t, out, "❌ TLS でない（http の endpoint の）put-object の要求が、拒まれなかった")
+		assert.Contains(t, out, "❌ TLS でない（http の endpoint の）list-objects-v2 の要求が、拒まれなかった")
 		assert.Contains(t, out, "✅ multipart の upload の完了が、通った（対照）")
 	})
 
 	for name, c := range map[string]struct {
-		key  string
-		want string
+		key    string
+		op     string
+		action string
+		want   string
 	}{
-		"席の外の key への要求": {"s3api put-object " + stateBucket + " " + identityStateKey, "❌ 席の外の key（identity）への put-object の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
-		"TLS でない要求":     {"s3api put-object " + stateBucket + " " + workloadStateKey + " " + httpEndpoint, "❌ TLS でない（http の endpoint の）put-object の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+		"席の外の key への要求": {"s3api put-object " + stateBucket + " " + identityStateKey, "PutObject", "s3:PutObject", "❌ 席の外の key（identity）への put-object の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+		"TLS でない要求":     {"s3api list-objects-v2 " + stateBucket + " " + httpEndpoint, "ListObjectsV2", "s3:ListBucket", "❌ TLS でない（http の endpoint の）list-objects-v2 の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
 	} {
 		t.Run(name+"が identity-based の Deny で拒まれれば NG", func(t *testing.T) {
 			t.Parallel()
 
 			r := e2eResponses(t)
-			r[c.key] = cliFailure(explicitDenyStderr("AccessDenied", "PutObject", "s3:PutObject", "identity-based"))
+			r[c.key] = cliFailure(explicitDenyStderr("AccessDenied", c.op, c.action, "identity-based"))
 
 			out, err, res := runJob(t, newHarness(t, r).withRecord(t, testRecord()), awsOpts("e2e"), (*job).e2e)
 			require.NoError(t, err)
@@ -317,6 +320,35 @@ func Test_job_e2e(t *testing.T) {
 			assert.Contains(t, out, c.want)
 		})
 	}
+
+	t.Run("TLS でない要求が Deny でなく InvalidArgument で拒まれれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := e2eResponses(t)
+		r["s3api list-objects-v2 "+stateBucket+" "+httpEndpoint] = cliFailure(
+			"\nAn error occurred (InvalidArgument) when calling the ListObjectsV2 operation: Requests specifying Server Side Encryption with AWS KMS managed keys must be made over a secure connection.\n")
+
+		out, err, res := runJob(t, newHarness(t, r).withRecord(t, testRecord()), awsOpts("e2e"), (*job).e2e)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ TLS でない（http の endpoint の）list-objects-v2 の要求が、明示の Deny でない理由で失敗した")
+		assert.Contains(t, out, "code=InvalidArgument")
+		assert.Contains(t, out, "✅ https の list-objects-v2 の要求が、通った（対照）")
+	})
+
+	t.Run("https の対照が通らなければ、後の確かめも続けて NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := e2eResponses(t)
+		r["s3api list-objects-v2 "+stateBucket] = s3Denied("ListObjectsV2", "s3:ListBucket")
+
+		out, err, res := runJob(t, newHarness(t, r).withRecord(t, testRecord()), awsOpts("e2e"), (*job).e2e)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, errNG)
+		assert.Contains(t, out, "❌ https の list-objects-v2 の要求が、通らなかった（対照）")
+		assert.Contains(t, out, "✅ TLS でない（http の endpoint の）list-objects-v2 の要求が、明示の Deny で拒まれた")
+		assert.Contains(t, out, "✅ multipart の upload の完了が、通った（対照）")
+	})
 
 	t.Run("記録が無ければ aws を起動せず、何も書かず errPrecondition", func(t *testing.T) {
 		t.Parallel()
