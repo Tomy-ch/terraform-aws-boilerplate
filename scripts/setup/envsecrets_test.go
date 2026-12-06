@@ -506,6 +506,8 @@ func Test_envOf(t *testing.T) {
 		"unlock-identity を unlock と読まない": {"security-unlock-identity", "security", true},
 		"role の接尾辞が無い":                   {"copilot", "", false},
 		"env が空":                         {"-plan", "", false},
+		"検証の器の env の検証の role":            {"sandbox-integration", "sandbox", true},
+		"検証の器でない env の検証の role":          {"admin-integration", "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

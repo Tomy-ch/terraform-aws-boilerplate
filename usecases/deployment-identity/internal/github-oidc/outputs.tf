@@ -7,7 +7,7 @@ output "role_arns" {
 
 output "roles" {
   description = "役割ごとの role の名前と、信頼条件が受け入れる GitHub の environment 名。"
-  value       = { for k, r in local.roles : k => { name = local.all_roles[k].name, environment = r.environment } }
+  value       = { for k, r in local.env_roles : k => { name = local.all_roles[k].name, environment = r.environment } }
 }
 
 output "role_policies" {

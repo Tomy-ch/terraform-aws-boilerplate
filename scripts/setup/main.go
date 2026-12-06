@@ -20,7 +20,7 @@
 //	stacksets-access       3.5: StackSets の信頼アクセスを有効にする
 //	stacksets-access-check 3.5 の確認
 //	stack-instances-check  3.5 の昇格の後: break-glass の StackSet が在り、project の StackSet がメンバーアカウントのそれぞれに CURRENT の stack instance を持つ（-usecase）
-//	service-access         3.9: セキュリティのサービスの信頼アクセスを有効にする
+//	service-access         3.9: サービスの信頼アクセスを有効にする
 //	service-access-check   3.9 の確認
 //	delegated-admin-check  3.9 の昇格の後: サービスの主体のそれぞれで、委任管理者が security のアカウントだけ（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする

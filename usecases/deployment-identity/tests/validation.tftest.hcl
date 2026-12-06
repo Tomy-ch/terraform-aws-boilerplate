@@ -552,6 +552,31 @@ run "rejects_hyphen_in_project" {
   expect_failures = [var.project]
 }
 
+# itsb は検証の role が作る複製の名前の空間（deployment-identity/ADR-0201 決定23）。
+run "rejects_project_with_replica_prefix" {
+  command = plan
+
+  variables {
+    project = "itsbtabp"
+  }
+
+  expect_failures = [var.project]
+}
+
+# 接頭辞の一部だけを持つ project は、複製の名前の空間に入らない。
+run "accepts_project_with_part_of_replica_prefix" {
+  command = plan
+
+  variables {
+    project = "itsx"
+  }
+
+  assert {
+    condition     = module.github_oidc.roles.plan.name == "itsx-admin-ci-plan"
+    error_message = "itsb で始まらない project が、そのまま role 名に組まれていません。"
+  }
+}
+
 run "accepts_key_arn_in_other_partition" {
   command = plan
 

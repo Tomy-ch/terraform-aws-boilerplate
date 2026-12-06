@@ -195,7 +195,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
    make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
    ```
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
@@ -221,12 +221,12 @@ protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口�
 
 立ち上げるアカウントは、作った後の別の Pull Request で `bootstrapping` に足して開く。立ち上げと、立ち上げを閉じる手順は [メンバーアカウントの立ち上げ 手順書](member-bootstrap.md) が持つ。
 
-### 3.9 セキュリティのサービスの信頼アクセスを有効にする
+### 3.9 サービスの信頼アクセスを有効にする
 
-セキュリティのサービスの委任管理者を security のアカウントに指定する変更の merge より前に、1回行う。新しく使う管理アカウントでは、段4 の apply が組織を作った後に、3.5 と一緒に行う（[ADR-0602](../adr/0602-bootstrap-and-ci-authentication.md) 決定1）。CloudTrail・AWS Config・IAM Access Analyzer の委任管理者の登録は、信頼アクセスが有効でないと拒まれる（Organizations の `SERVICE_ACCESS_NOT_ENABLED`）。GuardDuty・Inspector・Security Hub は、指定の API が信頼アクセスを有効にするので、ここでは行わない。
+CloudTrail・AWS Config・IAM Access Analyzer の分はセキュリティのサービスの委任管理者を security のアカウントに指定する変更の merge より前に、EC2 の分は EC2 の declarative policy の account status report を作る前に要る。どちらか早い方の前に、まとめて1回行う。新しく使う管理アカウントでは、段4 の apply が組織を作った後に、3.5 と一緒に行う（[ADR-0602](../adr/0602-bootstrap-and-ci-authentication.md) 決定1）。CloudTrail・AWS Config・IAM Access Analyzer の委任管理者の登録は、信頼アクセスが有効でないと拒まれる（Organizations の `SERVICE_ACCESS_NOT_ENABLED`）。GuardDuty・Inspector・Security Hub は、指定の API が信頼アクセスを有効にするので、ここでは行わない。EC2 の信頼アクセスは、EC2 の declarative policy（`ec2-defaults`）を付ける前に見る account status report（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）の作成に要る（Amazon EC2 API Reference「StartDeclarativePoliciesReport」）。policy の種類の有効化（木の `enabled_policy_types`）は、信頼アクセスを含まない（AWS Organizations User Guide の EC2 の declarative policy の始め方）。
 
-1. `make setup-organization-baseline-service-access PROFILE=<管理アカウントの profile>` を実行する。CloudTrail・AWS Config・IAM Access Analyzer の信頼アクセスのうち無効なものを差分として示し、project の名前の入力を受けてから有効にし、確かめ直す。既にすべて有効なら何もしない
-2. `make setup-organization-baseline-service-access-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く（3つの信頼アクセスが有効である）
+1. `make setup-organization-baseline-service-access PROFILE=<管理アカウントの profile>` を実行する。CloudTrail・AWS Config・IAM Access Analyzer・EC2 の信頼アクセスのうち無効なものを差分として示し、project の名前の入力を受けてから有効にし、確かめ直す。既にすべて有効なら何もしない
+2. `make setup-organization-baseline-service-access-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く（4つの信頼アクセスが有効である）
 
 指定の変更が昇格した後に、`make setup-organization-baseline-delegated-admin-check PROFILE=<管理アカウントの profile>` の出力を Pull Request に書く（サービスの主体のそれぞれで、委任管理者が security のアカウントだけである）。
 

@@ -32,13 +32,15 @@ type TerraformRole struct {
 	// Name と Environment は、参照する変数を `${var.<名前>}` の字面で残した値です。
 	Name        string
 	Environment string
+	// Envs は行の envs の属性の env。属性が無ければ nil（すべての env で作る）。
+	Envs []string
 	// Line はキーの行番号（1始まり）。
 	Line int
 }
 
 var (
-	// ErrTerraformParse は `local.roles` を、キーが識別子で、各行が name と environment の template だけを持つ
-	// object のリテラルとして読めない場合のエラー。
+	// ErrTerraformParse は `local.roles` を、キーが識別子で、各行が name と environment の template と、省ける envs の
+	// 文字列のリテラルの tuple だけを持つ object のリテラルとして読めない場合のエラー。
 	ErrTerraformParse = xerrors.New("github-oidc の local.roles を解釈できません")
 	// ErrTerraformRole は `local.roles` の role が登録簿と一致しない場合のエラー。
 	ErrTerraformRole = xerrors.New("github-oidc の local.roles の role が登録簿と一致しません")
@@ -47,9 +49,10 @@ var (
 // ParseTerraformRoles は Terraform のソース src の `locals` の `roles` を、書かれた順で返します。
 //
 // `roles` はすべての `locals` を通じてちょうど1つで、値は object のリテラルです。各行のキーは引用符の無い
-// 識別子、値は name と environment の2つの属性だけを持つ object のリテラルです。name は
+// 識別子、値は name と environment の2つの属性と、省ける envs の属性だけを持つ object のリテラルです。name は
 // `"${var.name_prefix}-<文字列>"`、environment は `"${var.env}-<文字列>"` の、変数1つと固定の文字列1つからなる引用符の
-// template に限ります。これ以外の形、キー・name・environment の重複、0行は [ErrTerraformParse] です。
+// template に限ります。envs は、その role を作る env を引用符の文字列のリテラルで並べた空でない tuple で、env の形
+// （[ValidEnv]）の重複の無い値に限ります。これ以外の形、キー・name・environment の重複、0行は [ErrTerraformParse] です。
 // 読めた行数は、字句の列から数えた environment の属性の数と突き合わせます（ADR-0702 決定15）。
 func ParseTerraformRoles(src []byte) ([]TerraformRole, error) {
 	file, diags := hclsyntax.ParseConfig(src, TerraformRolesFile, hcl.InitialPos)
@@ -110,16 +113,23 @@ func parseTerraformRow(src []byte, item hclsyntax.ObjectConsItem) (TerraformRole
 	fields := map[string]hclsyntax.Expression{}
 	for _, f := range value.Items {
 		name, ok := identKey(f.KeyExpr)
-		if !ok || (name != "name" && name != "environment") {
-			return TerraformRole{}, xerrors.Wrap(ErrTerraformParse, fmt.Sprintf("%d 行目: %s の属性は name と environment に限ります", line, key))
+		if !ok || (name != "name" && name != "environment" && name != "envs") {
+			return TerraformRole{}, xerrors.Wrap(ErrTerraformParse, fmt.Sprintf("%d 行目: %s の属性は name と environment と envs に限ります", line, key))
 		}
 		if _, dup := fields[name]; dup {
 			return TerraformRole{}, xerrors.Wrap(ErrTerraformParse, fmt.Sprintf("%d 行目: %s の %s が重複しています", line, key, name))
 		}
 		fields[name] = f.ValueExpr
 	}
-	if len(fields) != 2 {
+	if fields["name"] == nil || fields["environment"] == nil {
 		return TerraformRole{}, xerrors.Wrap(ErrTerraformParse, fmt.Sprintf("%d 行目: %s に name と environment の両方がありません", line, key))
+	}
+	var envs []string
+	if expr, ok := fields["envs"]; ok {
+		envs, ok = envList(src, expr)
+		if !ok {
+			return TerraformRole{}, xerrors.Wrap(ErrTerraformParse, fmt.Sprintf("%d 行目: %s の envs は、重複の無い env の引用符の文字列を並べた空でない tuple ではありません", line, key))
+		}
 	}
 	nameRest, ok := prefixedTemplate(src, fields["name"], "name_prefix")
 	if !ok {
@@ -134,8 +144,38 @@ func parseTerraformRow(src []byte, item hclsyntax.ObjectConsItem) (TerraformRole
 		Role:        strings.TrimPrefix(envRest, "-"),
 		Name:        TerraformNamePrefix + nameRest,
 		Environment: TerraformEnvPrefix + envRest,
+		Envs:        envs,
 		Line:        line,
 	}, nil
+}
+
+// envList は expr が、env の形の重複の無い引用符の文字列だけを並べた空でない tuple のリテラルなら、その値を返します。
+func envList(src []byte, expr hclsyntax.Expression) ([]string, bool) {
+	tuple, ok := expr.(*hclsyntax.TupleConsExpr)
+	if !ok || len(tuple.Exprs) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(tuple.Exprs))
+	for _, e := range tuple.Exprs {
+		tmpl, ok := e.(*hclsyntax.TemplateExpr)
+		if !ok || len(tmpl.Parts) != 1 {
+			return nil, false
+		}
+		// heredoc も TemplateExpr になる。
+		if start := tmpl.SrcRange.Start.Byte; start >= len(src) || src[start] != '"' {
+			return nil, false
+		}
+		lit, ok := tmpl.Parts[0].(*hclsyntax.LiteralValueExpr)
+		if !ok || lit.Val.Type() != cty.String {
+			return nil, false
+		}
+		env := lit.Val.AsString()
+		if !ValidEnv(env) || slices.Contains(out, env) {
+			return nil, false
+		}
+		out = append(out, env)
+	}
+	return out, true
 }
 
 // identKey は object のキーが引用符も括弧も無い識別子1つなら、その名前を返します。
@@ -220,8 +260,10 @@ func TerraformRolesRepo(repo string) ([]TerraformRole, error) {
 }
 
 // CheckTerraformRoles は、rows の各行の name が `${var.name_prefix}-ci-<role>` であることと、rows の role に
-// 重複が無く、その集合が登録簿の role の集合と過不足なく一致することを見ます。どれかが成り立たなければ
-// [ErrTerraformRole] を返し、登録簿にだけ在る role と rows にだけ在る role を分けて名指します。
+// 重複が無く、その集合が登録簿の role の集合と過不足なく一致することと、各行の envs が、その role を取る種別が
+// 対象とする env と一致することを見ます。role を取る種別のどれかが env を限らなければ envs は無く、すべてが限るなら
+// envs はその和です（順は問いません）。どれかが成り立たなければ [ErrTerraformRole] を返し、登録簿にだけ在る role と
+// rows にだけ在る role を分けて名指します。
 func CheckTerraformRoles(rows []TerraformRole) error {
 	return std.checkTerraformRoles(rows)
 }
@@ -242,6 +284,12 @@ func (r registry) checkTerraformRoles(rows []TerraformRole) error {
 		if name := TerraformNamePrefix + "-ci-" + row.Role; row.Name != name {
 			return xerrors.Wrap(ErrTerraformRole, fmt.Sprintf("%d 行目: %s の name %s は %s ではありません", row.Line, row.Key, row.Name, name))
 		}
+		if slices.Contains(want, row.Role) {
+			envs := r.roleEnvs(row.Role)
+			if !sameSet(row.Envs, envs) {
+				return xerrors.Wrap(ErrTerraformRole, fmt.Sprintf("%d 行目: %s の envs %s は、登録簿の種別が対象とする env %s と違います", row.Line, row.Key, envsText(row.Envs), envsText(envs)))
+			}
+		}
 		got = append(got, row.Role)
 	}
 	var reasons []string
@@ -255,4 +303,17 @@ func (r registry) checkTerraformRoles(rows []TerraformRole) error {
 		return xerrors.Wrap(ErrTerraformRole, strings.Join(reasons, "。"))
 	}
 	return nil
+}
+
+// sameSet は、重複の無い a と b が同じ集合かを返します。
+func sameSet(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(v string) bool { return !slices.Contains(b, v) })
+}
+
+// envsText は envs を、無ければ「なし（すべての env）」として文に埋める形にします。
+func envsText(envs []string) string {
+	if len(envs) == 0 {
+		return "なし（すべての env）"
+	}
+	return "[" + strings.Join(envs, ", ") + "]"
 }

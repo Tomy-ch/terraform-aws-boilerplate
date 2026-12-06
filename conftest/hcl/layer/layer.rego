@@ -34,6 +34,8 @@ layer(d) := "reference" if regex.match(`^usecases/[^/]+/reference$`, d)
 
 layer(d) := "module" if regex.match(`^modules/[^/]+$`, d)
 
+layer(d) := "fixture" if regex.match(`^usecases/[^/]+/tests/integration/[^/]+$`, d)
+
 usecase_of(d) := split(d, "/")[1]
 
 # --- 宣言の形 ---
@@ -373,7 +375,7 @@ allowed(d, t) if {
 }
 
 allowed(d, t) if {
-	layer(d) == "reference"
+	layer(d) in {"reference", "fixture"}
 	t == concat("/", ["usecases", usecase_of(d)])
 }
 

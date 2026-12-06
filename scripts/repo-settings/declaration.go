@@ -111,7 +111,8 @@ func validateEnvironments(envs []environment, validation string) error {
 // requiredDeployFrom は、deployment-identity の role が名指す environment の deploy_from を返します
 // （ADR-0602 決定14）。検証の器の env（validation）の apply の role の environment だけが [deployFromPullRequests] を、
 // lock の解除の role の environment だけが [deployFromDeployEnvBranches] を返し、例外は validation の名指しに限る
-// （デプロイブランチが無いことからは決めない）。
+// （デプロイブランチが無いことからは決めない）。use case を対象とする種別（検証の入口）の role の environment は
+// [deployFromProtected] を返す。起動をデフォルトブランチに限るのは workflow の起動条件と job の条件である。
 func requiredDeployFrom(name, validation string) (string, bool) {
 	base, suffix, ok := splitIdentity(name)
 	switch {
@@ -119,6 +120,8 @@ func requiredDeployFrom(name, validation string) (string, bool) {
 		return "", false
 	case isPullRequestSuffix(suffix):
 		return deployFromProtectedPR, true
+	case isUsecaseSuffix(suffix):
+		return deployFromProtected, true
 	case validation != "" && base == validation && isApplySuffix(suffix):
 		return deployFromPullRequests, true
 	case validation != "" && base == validation && isUnlockSuffix(suffix):

@@ -161,13 +161,13 @@ func Test_entries(t *testing.T) {
 			return stackInstancesWorld(t, `{"StackSetName":"tabp-break-glass"}`, instance("222222222222", "CURRENT")+","+instance("333333333333", "CURRENT"))
 		}, "", breakGlassInstances},
 		"service-access": {nil, func(t *testing.T) *fakeAWS {
-			f := serviceWorld(t, principals(), principals(securityServicePrincipals...))
+			f := serviceWorld(t, principals(), principals(serviceAccessPrincipals...))
 			maps.Copy(f.responses, managementWorld("111111111111", "111111111111"))
 
 			return f
 		}, "tabp\n", enablePrincipal("config.amazonaws.com")},
 		"service-access-check": {nil, func(t *testing.T) *fakeAWS {
-			return serviceWorld(t, principals(securityServicePrincipals...), "")
+			return serviceWorld(t, principals(serviceAccessPrincipals...), "")
 		}, "", "organizations list-aws-service-access-for-organization"},
 		"ram-sharing": {nil, func(t *testing.T) *fakeAWS {
 			f := ramWorld(t, principals(), principals(ramPrincipal), false, true)
@@ -836,7 +836,7 @@ func Test_run(t *testing.T) {
 	t.Run("Terraform を使わない入口はファイルを読まない", func(t *testing.T) {
 		t.Parallel()
 
-		f := serviceWorld(t, principals(securityServicePrincipals...), "")
+		f := serviceWorld(t, principals(serviceAccessPrincipals...), "")
 
 		var read []string
 

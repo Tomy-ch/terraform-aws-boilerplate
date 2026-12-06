@@ -35,28 +35,35 @@ func Test_readDeclaration(t *testing.T) {
 		require.ErrorIs(t, err, errDeclaration)
 	})
 
-	for name, body := range map[string]string{
-		"知らない欄":            strings.Replace(declJSON, `"usecase"`, `"extra":1,"usecase"`, 1),
-		"2つ目の値":            declJSON + `{}`,
-		"JSON でない":         `x`,
-		"空":                ``,
-		"null だけ":          `null`,
-		"配列":               `[]`,
-		"usecase のほかの欄の欠け": `{"usecase":"state-backend"}`,
-		"residue_key の欠け": strings.Replace(declJSON, `,
-"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}`, "", 1),
-		"present の欠け": strings.Replace(declJSON, `
-"present":{"s3-bucket":3,"kms-key":1,"kms-alias":1},`, "", 1),
-		"present の数が整数でない": strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":3.5`, 1),
-		"present の数が文字列":   strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":"3"`, 1),
+	// want は error の文に含まれる理由。空なら JSON として読めなかったことだけを、理由を付けずに返す。
+	for name, c := range map[string]struct{ body, want string }{
+		"知らない欄":            {strings.Replace(declJSON, `"usecase"`, `"extra":1,"usecase"`, 1), ""},
+		"2つ目の値":            {declJSON + `{}`, "値が2つ以上あります"},
+		"JSON でない":         {`x`, ""},
+		"空":                {``, ""},
+		"null だけ":          {`null`, ": usecase"},
+		"配列":               {`[]`, ""},
+		"usecase のほかの欄の欠け": {`{"usecase":"state-backend"}`, ": name_prefix"},
+		"residue_key の欠け": {strings.Replace(declJSON, `,
+"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}`, "", 1), "residue_key.state"},
+		"present の欠け": {strings.Replace(declJSON, `
+"present":{"s3-bucket":3,"kms-key":1,"kms-alias":1},`, "", 1), "present が空です"},
+		"present の数が整数でない": {strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":3.5`, 1), ""},
+		"present の数が文字列":   {strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":"3"`, 1), ""},
 	} {
 		t.Run(name+"は errDeclaration", func(t *testing.T) {
 			t.Parallel()
 
-			require.NotEqual(t, declJSON, body, "置き換えが当たっていない")
+			require.NotEqual(t, declJSON, c.body, "置き換えが当たっていない")
 
-			_, err := readDeclaration(read(body), "decl.json")
+			_, err := readDeclaration(read(c.body), "decl.json")
 			require.ErrorIs(t, err, errDeclaration)
+
+			if c.want == "" {
+				assert.Equal(t, "decl.json: "+errDeclaration.Error(), err.Error())
+			} else {
+				assert.Contains(t, err.Error(), c.want)
+			}
 		})
 	}
 }
