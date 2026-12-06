@@ -731,10 +731,10 @@ run "key_policy_apply_and_unlock" {
   assert {
     condition = [for s in jsondecode(module.kms.key_policy).Statement : s.Sid] == [
       "AccountKeyAdministration",
-      "RolesViaS3ReadWrite0", "RolesViaS3ReadWrite1", "RolesViaS3ReadWrite2",
+      "RolesViaS3ReadWrite0", "RolesViaS3ReadWrite1",
       "RolesViaS3Read0", "RolesViaS3Read1", "RolesViaS3Read2",
     ]
-    error_message = "Key Policy が、委任と、read-write の3文（apply・apply_identity・plan）と、read の3文（plan・unlock・unlock_identity）の7文になっていません。"
+    error_message = "Key Policy が、委任と、read-write の2文（apply・apply_identity）と、read の3文（plan・unlock・unlock_identity）の6文になっていません。"
   }
 
   assert {
@@ -748,7 +748,6 @@ run "key_policy_apply_and_unlock" {
         Condition = {
           StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
           StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
-            "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*",
             "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate",
             "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/workload/terraform.tfstate.tflock",
           ] }
@@ -763,28 +762,19 @@ run "key_policy_apply_and_unlock" {
         Condition = {
           StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
           StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
-            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/apply/*",
             "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate",
             "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an/identity/terraform.tfstate.tflock",
           ] }
         }
       },
-      {
-        Sid       = "RolesViaS3ReadWrite2"
-        Effect    = "Allow"
-        Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-admin-ci-plan"] }
-        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource  = "*"
-        Condition = {
-          StringEquals = { "kms:ViaService" = "s3.ap-northeast-1.amazonaws.com" }
-          StringLike = { "kms:EncryptionContext:aws:s3:arn" = [
-            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/branch/*",
-            "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/*",
-          ] }
-        }
-      },
     ]
-    error_message = "Key Policy の read-write の文が、apply に workload root の state と lock file と apply の出力の Bucket、apply_identity に identity root の state と lock file と plan の出力の apply/、plan に plan の出力の pr/・branch/ の復号と鍵の生成だけを許していません。"
+    error_message = "Key Policy の read-write の文が、apply に workload root の state と lock file、apply_identity に identity root の state と lock file の復号と鍵の生成だけを許していません。"
+  }
+
+  # 出力の2つの Bucket の object は出力の鍵が持つ（state-backend/ADR-0201 決定9・10）。
+  assert {
+    condition     = !strcontains(module.kms.key_policy, "tfplan") && !strcontains(module.kms.key_policy, "tfapply")
+    error_message = "state の鍵の Key Policy が、出力の2つの Bucket の object を名指しています。"
   }
 
   assert {
@@ -941,8 +931,8 @@ run "break_glass" {
   }
 
   assert {
-    condition     = length(jsondecode(module.kms.key_policy).Statement) == 8
-    error_message = "Key Policy が、7文に break-glass の role の1文を足した8文になっていません。"
+    condition     = length(jsondecode(module.kms.key_policy).Statement) == 7
+    error_message = "Key Policy が、6文に break-glass の role の1文を足した7文になっていません。"
   }
 
   assert {
@@ -956,7 +946,7 @@ run "break_glass_absent" {
   command = plan
 
   assert {
-    condition     = !contains(keys(module.s3.object_writers), "breakGlass") && length(jsondecode(module.kms.key_policy).Statement) == 7
+    condition     = !contains(keys(module.s3.object_writers), "breakGlass") && length(jsondecode(module.kms.key_policy).Statement) == 6
     error_message = "break_glass_role_arn が null なのに、書き込みの例外か Key Policy に break-glass の role が入っています。"
   }
 }
