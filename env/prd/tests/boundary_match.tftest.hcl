@@ -1,0 +1,54 @@
+# root が組んだ permissions boundary の ARN が、送り側の deployment-identity が公開する
+# permissions_boundary_arns["ops-notification"] と一致することを、両方を同じテストで走らせて確かめる
+# （ADR-0102 決定16 のただし書き）。deployment-identity の入力は identity root（env/prd/identity）と同じ project と env にする。
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111111111111" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+  mock_data "aws_iam_role" {
+    defaults = {
+      path = "/aws-service-role/management.chatbot.amazonaws.com/"
+      arn  = "arn:aws:iam::111111111111:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot"
+    }
+  }
+}
+
+run "sender" {
+  command = plan
+
+  module {
+    source = "../../usecases/deployment-identity"
+  }
+
+  variables {
+    project = "tabp"
+    env     = "prd"
+    github = {
+      owner         = "Tomy-ch"
+      owner_id      = "182787471"
+      repository    = "terraform-aws-boilerplate"
+      repository_id = "1370808564"
+    }
+    state_bucket_arn        = "arn:aws:s3:::tabp-prd-tfstate-111111111111-ap-northeast-1-an"
+    state_key_arn           = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn  = "arn:aws:s3:::tabp-prd-tfplan-111111111111-ap-northeast-1-an"
+    apply_output_bucket_arn = "arn:aws:s3:::tabp-prd-tfapply-111111111111-ap-northeast-1-an"
+    break_glass_arns        = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+}
+
+run "receiver_matches_the_sender" {
+  command = plan
+
+  assert {
+    condition     = output.ops_notification_permissions_boundary_arn == run.sender.permissions_boundary_arns["ops-notification"]
+    error_message = "root が組んだ permissions boundary の ARN が、deployment-identity の permissions_boundary_arns[\"ops-notification\"] と一致しません。"
+  }
+}

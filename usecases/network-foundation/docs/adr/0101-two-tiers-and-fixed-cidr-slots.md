@@ -59,4 +59,4 @@ subnet の構成が Provider の表現の素通しになる（repository-wide/AD
 ## 見直し条件
 
 - 外部 egress の tier が AZ あたり2つ以上の subnet を要し、slot 3 に収まらないとき（#27）。
-- AZ の途中の削除を止める検査（Policy による置換の検出）を足すとき（#330）。
+- AZ の途中の削除を止める検査（Policy による置換の検出）を足すとき（#813）。

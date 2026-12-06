@@ -137,6 +137,12 @@ override_resource {
   target = module.state_backend.module.kms.aws_kms_key_policy.this
 }
 
+# 出力の鍵の ID は、出力の鍵の alias の data source から取る。state の鍵と別の値にする。
+override_data {
+  target = data.aws_kms_alias.output
+  values = { target_key_id = "5678abcd-12ab-34cd-56ef-1234567890ab" }
+}
+
 # CI の role の policy が出力の鍵の ARN を持つので、ARN を既知の値にする。
 override_resource {
   target          = module.state_backend.module.output_kms.aws_kms_key.this
@@ -334,6 +340,15 @@ run "state_key_id_from_alias" {
   assert {
     condition     = data.aws_kms_alias.state.name == "alias/tabp-security-tfstate" && data.aws_kms_alias.state.target_key_id == "1234abcd-12ab-34cd-56ef-1234567890ab"
     error_message = "鍵の ID を、state の鍵の alias の data source から取っていません。"
+  }
+}
+
+run "output_key_id_from_alias" {
+  command = plan
+
+  assert {
+    condition     = data.aws_kms_alias.output.name == "alias/tabp-security-tfoutput" && data.aws_kms_alias.output.target_key_id == "5678abcd-12ab-34cd-56ef-1234567890ab"
+    error_message = "出力の鍵の ID を、出力の鍵の alias の data source から取っていません。"
   }
 }
 

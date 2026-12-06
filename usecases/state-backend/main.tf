@@ -42,25 +42,12 @@ module "kms" {
 
   name = local.state_name
   users = {
-    # 割当は state-backend/ADR-0201 決定9。出力の Bucket の object は Bucket Policy の書き手と同じ宣言から組む。
+    # 割当は state-backend/ADR-0201 決定9。出力の2つの Bucket の object は出力の鍵が持つ（決定10）。
     roles = concat([
       { arn = var.ci_role_arns.plan, via = "s3", access = "read", objects = [for k in [local.identity_state_key, local.workload_state_key] : "${module.s3.bucket_arn}/${k}"] },
-      { arn = var.ci_role_arns.plan, via = "s3", access = "read-write", object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.plan] },
-      {
-        arn             = var.ci_role_arns.apply_identity
-        via             = "s3"
-        access          = "read-write"
-        objects         = [for k in local.identity_keys : "${module.s3.bucket_arn}/${k}"]
-        object_prefixes = module.plan_output.writer_object_prefixes[var.ci_role_arns.apply_identity]
-      },
+      { arn = var.ci_role_arns.apply_identity, via = "s3", access = "read-write", objects = [for k in local.identity_keys : "${module.s3.bucket_arn}/${k}"] },
       { arn = var.ci_role_arns.unlock_identity, via = "s3", access = "read", objects = ["${module.s3.bucket_arn}/${local.identity_lock_key}"] },
-      {
-        arn             = var.ci_role_arns.apply
-        via             = "s3"
-        access          = "read-write"
-        objects         = [for k in local.workload_keys : "${module.s3.bucket_arn}/${k}"]
-        object_prefixes = module.apply_output.writer_object_prefixes[var.ci_role_arns.apply]
-      },
+      { arn = var.ci_role_arns.apply, via = "s3", access = "read-write", objects = [for k in local.workload_keys : "${module.s3.bucket_arn}/${k}"] },
       { arn = var.ci_role_arns.unlock, via = "s3", access = "read", objects = ["${module.s3.bucket_arn}/${local.workload_lock_key}"] },
     ], local.break_glass_key_users)
   }
