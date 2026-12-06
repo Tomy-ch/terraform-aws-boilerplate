@@ -348,7 +348,7 @@ test_violation_admin_actions_declaration_removed if {
 }
 
 test_violation_admin_actions_declaration_malformed if {
-	every v in [null, "kms:ScheduleKeyDeletion", ["kms:ScheduleKeyDeletion", 1], ["kms:PutKeyPolicy"], ["kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletion"], ["kms:*", "kms:ScheduleKeyDeletion"]] {
+	every v in [null, "kms:ScheduleKeyDeletion", ["kms:ScheduleKeyDeletion", 1], ["kms:PutKeyPolicy"], ["kms:ScheduleKeyDeletion", "kms:ScheduleKeyDeletion"], ["kms:ScheduleKeyDeletion", "kms:schedulekeydeletion"], ["kms:*", "kms:ScheduleKeyDeletion"], ["s3:GetObject", "kms:ScheduleKeyDeletion"]] {
 		decl := json.patch(data.policy_plan, [{"op": "replace", "path": "/organization_baseline/ec2_report/key_administration_actions", "value": v}])
 		found := gate.deny with input as fixture.plan(all_good) with data.policy_plan as decl
 		fixture.has("[PLAN-EC2R-00] 宣言の policy_plan.organization_baseline.ec2_report.key_administration_actions", found)

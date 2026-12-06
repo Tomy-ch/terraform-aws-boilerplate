@@ -136,8 +136,14 @@ run "administration_actions_match_ec2_report_declaration" {
   }
 
   assert {
-    condition     = toset(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == toset(jsondecode(file("${path.module}/../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    condition     = toset(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == toset(jsondecode(file("../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
     error_message = "modules/kms の管理の Action が、conftest/plan/decl.json の organization_baseline.ec2_report.key_administration_actions と一致しません。"
+  }
+
+  # 集合の比較は重複を潰すので、件数も揃える。
+  assert {
+    condition     = length(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == length(jsondecode(file("../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    error_message = "modules/kms の管理の Action の件数が、conftest/plan/decl.json の key_administration_actions の件数と違います。"
   }
 }
 
