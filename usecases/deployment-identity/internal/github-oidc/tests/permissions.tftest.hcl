@@ -4987,12 +4987,13 @@ run "ec2_report_in_admin" {
   }
 
   assert {
-    condition = (
-      alltrue([for b in values(aws_iam_policy.boundary) : strcontains(b.policy, "DenyEc2ReportChange")])
-      && !strcontains(aws_iam_role_policy.apply_identity.policy, "DenyEc2Report")
-      && !strcontains(aws_iam_role_policy.this["plan"].policy, "DenyEc2Report")
-    )
-    error_message = "report の Deny が、すべての boundary に在り、apply-identity と plan の role の inline policy に無い形になっていません。"
+    condition     = alltrue([for b in values(aws_iam_policy.boundary) : strcontains(b.policy, "DenyEc2ReportChange")])
+    error_message = "report の Deny が、boundary のどれかにありません。"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role_policy.apply_identity.policy, "DenyEc2Report") == false && strcontains(aws_iam_role_policy.this["plan"].policy, "DenyEc2Report") == false
+    error_message = "report の Deny が、apply-identity か plan の role の inline policy に在ります。"
   }
 
   # 鍵の削除は IAM では与えない（deployment-identity/ADR-0201 決定3）。
@@ -5001,7 +5002,7 @@ run "ec2_report_in_admin" {
       for p in concat(
         [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
         [for g in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.governance_read, aws_iam_policy.governance_3, aws_iam_policy.governance_4, aws_iam_policy.members) : g.policy],
-      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || !contains(flatten([lookup(st, "Action", [])]), "kms:ScheduleKeyDeletion")])
+      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || contains(flatten([lookup(st, "Action", [])]), "kms:ScheduleKeyDeletion") == false])
     ])
     error_message = "apply-identity の role に付く policy のどれかが kms:ScheduleKeyDeletion を許しています。"
   }
