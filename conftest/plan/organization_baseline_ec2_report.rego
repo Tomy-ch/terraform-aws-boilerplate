@@ -174,7 +174,8 @@ break_glass_arn := sprintf("%s:role%s%s", [account_prefix, c.rc.change.after.pat
 all_key_statements := lib.statements(body("key_policy", "policy"))
 
 # 新しいアカウントの bootstrap の段4 の実行者の文（決定3）。宣言の Sid の文だけを、同じアカウントの path の無い IAM user に
-# 宣言の管理の Action のすべてを許す形で、1つまで受ける。
+# 宣言の管理の Action のすべてを許す形で受ける。数と user は、reference が organization-baseline に渡す入力の宣言
+# （bootstrap_executor_user_arn。null なら文を持たない）に縛る。plan の入力（test_plan）は module の入力の値を持たない。
 bootstrap_sid := object.get(decl, "key_bootstrap_statement_sid", null)
 
 bootstrap_statements := [s | some s in all_key_statements; is_string(bootstrap_sid); object.get(s, "Sid", null) == bootstrap_sid]
@@ -192,15 +193,29 @@ good_bootstrap_statement(s) if {
 	}
 	key_actions(s) == admin_actions
 	s.Resource == "*"
+	key_principals(s) == {bootstrap_user_arn}
 }
 
-# 削除を除く管理は apply-identity の role に、読み取りは plan の role に名指す（決定3）。role の名前の接尾辞は宣言が持つ。
+bootstrap_user_arn := object.get(decl, "bootstrap_executor_user_arn", "")
+
+bootstrap_count_ok if {
+	bootstrap_user_arn == null
+	count(bootstrap_statements) == 0
+}
+
+bootstrap_count_ok if {
+	is_string(bootstrap_user_arn)
+	bootstrap_user_arn != ""
+	count(bootstrap_statements) == 1
+}
+
+# 削除を除く管理は apply-identity の role に、読み取りは plan の role に名指す（決定3）。role の ARN は、reference が
+# organization-baseline に渡す入力の宣言（apply_identity_role_arn・plan_role_arn）と完全に一致させる。
 role_named(arn, key) if {
-	suffix := object.get(decl, key, null)
-	is_string(suffix)
-	suffix != ""
-	regex.match(sprintf(`^%s:role/[^/*?]+$`, [account_prefix]), arn)
-	endswith(arn, suffix)
+	want := object.get(decl, key, null)
+	is_string(want)
+	want != ""
+	arn == want
 }
 
 key_principals(s) := {a | some a in lib.as_array(object.get(s, ["Principal", "AWS"], []))}
@@ -220,7 +235,7 @@ read_statements := [s | some s in key_statements; key_actions(s) == key_read_act
 crypto_statements := [s | some s in key_statements; "kms:generatedatakey" in key_actions(s)]
 
 good_key_policy if {
-	count(bootstrap_statements) <= 1
+	bootstrap_count_ok
 	every s in bootstrap_statements {
 		good_bootstrap_statement(s)
 	}
@@ -243,10 +258,10 @@ good_key_policy if {
 	count((admins | readers) & {break_glass_arn, role_arn}) == 0
 	count(admins & readers) == 0
 	every a in admins {
-		role_named(a, "apply_identity_role_suffix")
+		role_named(a, "apply_identity_role_arn")
 	}
 	every r in readers {
-		role_named(r, "plan_role_suffix")
+		role_named(r, "plan_role_arn")
 	}
 	key_principals(crypto_statements[0]) == {role_arn}
 }
@@ -255,7 +270,7 @@ deny contains msg if {
 	after("role")
 	after("key_policy")
 	not good_key_policy
-	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文（と、宣言の Sid の段4 の実行者の文1つまで）だけではないか、管理と読み取りの role の名前が宣言の接尾辞で終わりません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
+	msg := sprintf("[PLAN-EC2R-04] %s: %s が、宣言の管理の Action のすべてを break-glass の role（%v）だけに、そこから kms:ScheduleKeyDeletion だけを除いた管理を別の1つの role に、読み取り（%v）をさらに別の1つの role に、暗号操作を report の role に名指す4つの Allow の文（と、宣言の Sid の段4 の実行者の文）だけではないか、管理と読み取りの role・段4 の実行者が宣言の ARN と一致しません", [path_of("key_policy"), decl.key_policy, break_glass_arn, sort(key_read_actions)])
 }
 
 # report の書き込みの暗号化を aws:kms と report の鍵に限る3つの Deny（決定1）。header の無い書き込みを通すため、Null で

@@ -393,9 +393,36 @@ bootstrap_user := "arn:aws:iam::111111111111:user/tabp-bootstrap"
 
 key_bootstrap(principals, actions) := {"Sid": "BootstrapExecutorKeyAdministration", "Effect": "Allow", "Principal": {"AWS": principals}, "Action": actions, "Resource": "*"}
 
-# 段4 の実行者の文は、宣言の Sid で1つまで受ける（決定3）。
+# 宣言を差し替えて評価する。with で data.policy_plan の下を差し替えると既存の値と合わさるので、丸ごと組み直す。
+ids_with(rcs, ops) := {substring(m, 0, 14) | some m in gate.deny with input as fixture.plan(rcs) with data.policy_plan as json.patch(data.policy_plan, ops)}
+
+with_bootstrap_user := [{"op": "replace", "path": "/organization_baseline/ec2_report/bootstrap_executor_user_arn", "value": bootstrap_user}]
+
+# 段4 の実行者の文は、宣言の Sid で、reference の入力の宣言（bootstrap_executor_user_arn）の user だけを受ける（決定3）。
 test_pass_with_bootstrap_executor if {
-	count(messages(with_key_statements(array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions)])))) == 0
+	count(ids_with(with_key_statements(array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions)])), with_bootstrap_user)) == 0
+}
+
+# 入力が null なら段4 の実行者の文を持たない。
+test_violation_bootstrap_executor_without_input if {
+	ids(with_key_statements(array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions)]))) == {"[PLAN-EC2R-04]"}
+}
+
+# 入力が在るのに段4 の実行者の文が無いか、別の user を名指せば落とす。
+test_violation_bootstrap_executor_missing_or_other_user if {
+	every s in [
+		good_key_statements(write),
+		array.concat(good_key_statements(write), [key_bootstrap(["arn:aws:iam::111111111111:user/other"], admin_actions)]),
+	] {
+		ids_with(with_key_statements(s), with_bootstrap_user) == {"[PLAN-EC2R-04]"}
+	}
+}
+
+test_violation_bootstrap_executor_declaration_malformed if {
+	every v in ["", 1, ["x"]] {
+		s := array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions)])
+		ids_with(with_key_statements(s), [{"op": "replace", "path": "/organization_baseline/ec2_report/bootstrap_executor_user_arn", "value": v}]) == {"[PLAN-EC2R-04]"}
+	}
 }
 
 test_violation_bootstrap_executor_shapes if {
@@ -407,25 +434,35 @@ test_violation_bootstrap_executor_shapes if {
 		key_bootstrap([bootstrap_user], [a | some a in admin_actions; a != "kms:ScheduleKeyDeletion"]),
 		json.patch(key_bootstrap([bootstrap_user], admin_actions), [{"op": "add", "path": "/Condition", "value": {"Bool": {"aws:MultiFactorAuthPresent": "true"}}}]),
 	] {
-		ids(with_key_statements(array.concat(good_key_statements(write), [b]))) == {"[PLAN-EC2R-04]"}
+		ids_with(with_key_statements(array.concat(good_key_statements(write), [b])), with_bootstrap_user) == {"[PLAN-EC2R-04]"}
 	}
 }
 
 test_violation_two_bootstrap_executors if {
-	s := array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions), key_bootstrap(["arn:aws:iam::111111111111:user/other"], admin_actions)])
-	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+	s := array.concat(good_key_statements(write), [key_bootstrap([bootstrap_user], admin_actions), key_bootstrap([bootstrap_user], admin_actions)])
+	ids_with(with_key_statements(s), with_bootstrap_user) == {"[PLAN-EC2R-04]"}
 }
 
 # 宣言の Sid でない user の文は、4つの文の外の文として落とす。
 test_violation_bootstrap_executor_with_other_sid if {
 	b := json.patch(key_bootstrap([bootstrap_user], admin_actions), [{"op": "replace", "path": "/Sid", "value": "Other"}])
-	ids(with_key_statements(array.concat(good_key_statements(write), [b]))) == {"[PLAN-EC2R-04]"}
+	ids_with(with_key_statements(array.concat(good_key_statements(write), [b])), with_bootstrap_user) == {"[PLAN-EC2R-04]"}
 }
 
 # 削除を除く管理は apply-identity の role に、読み取りは plan の role に名指す。入れ替えれば落とす。
 test_violation_admin_and_reader_swapped if {
 	s := [key_admin([plan_arn]), key_deleter([break_glass_arn]), key_read([apply_identity_arn]), key_crypto([role_arn], write)]
 	ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+}
+
+# 名前の接尾辞が合っても、reference の入力の宣言と違う role は落とす。
+test_violation_other_ci_roles if {
+	every s in [
+		[key_admin(["arn:aws:iam::111111111111:role/other-ci-apply-identity"]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)],
+		[key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read(["arn:aws:iam::111111111111:role/other-ci-plan"]), key_crypto([role_arn], write)],
+	] {
+		ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
+	}
 }
 
 test_violation_admin_role_name_suffix if {
@@ -459,17 +496,17 @@ test_violation_bootstrap_executor_statement_shapes if {
 		[{"op": "replace", "path": "/Principal", "value": {"AWS": [bootstrap_user], "Service": "s3.amazonaws.com"}}],
 	] {
 		b := json.patch(key_bootstrap([bootstrap_user], admin_actions), patch)
-		ids(with_key_statements(array.concat(good_key_statements(write), [b]))) == {"[PLAN-EC2R-04]"}
+		ids_with(with_key_statements(array.concat(good_key_statements(write), [b])), with_bootstrap_user) == {"[PLAN-EC2R-04]"}
 	}
 }
 
-# role の名前の接尾辞の宣言が空か無ければ、どの role も縛れないので落とす。
-test_violation_role_suffix_declaration_malformed if {
+# role の ARN の宣言が空か無ければ、どの role も縛れないので落とす。
+test_violation_role_arn_declaration_malformed if {
 	every patch in [
-		[{"op": "replace", "path": "/organization_baseline/ec2_report/apply_identity_role_suffix", "value": ""}],
-		[{"op": "remove", "path": "/organization_baseline/ec2_report/apply_identity_role_suffix"}],
-		[{"op": "replace", "path": "/organization_baseline/ec2_report/plan_role_suffix", "value": ""}],
-		[{"op": "remove", "path": "/organization_baseline/ec2_report/plan_role_suffix"}],
+		[{"op": "replace", "path": "/organization_baseline/ec2_report/apply_identity_role_arn", "value": ""}],
+		[{"op": "remove", "path": "/organization_baseline/ec2_report/apply_identity_role_arn"}],
+		[{"op": "replace", "path": "/organization_baseline/ec2_report/plan_role_arn", "value": ""}],
+		[{"op": "remove", "path": "/organization_baseline/ec2_report/plan_role_arn"}],
 	] {
 		found := {substring(m, 0, 14) | some m in gate.deny with input as fixture.plan(with_key_statements(good_key_statements(write))) with data.policy_plan as json.patch(data.policy_plan, patch)}
 		found == {"[PLAN-EC2R-04]"}
@@ -523,31 +560,25 @@ test_violation_report_arns_not_fixed if {
 	}
 }
 
-# 宣言の接尾辞が重なると、同じ role が管理と読み取りの両方に当たる。
-test_violation_overlapping_role_suffixes if {
-	decl := json.patch(data.policy_plan, [{"op": "replace", "path": "/organization_baseline/ec2_report/plan_role_suffix", "value": "-ci-apply-identity"}])
+# 宣言の ARN が重なると、同じ role が管理と読み取りの両方に当たる。
+test_violation_overlapping_role_declarations if {
 	s := [key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([apply_identity_arn]), key_crypto([role_arn], write)]
-	found := {substring(m, 0, 14) | some m in gate.deny with input as fixture.plan(with_key_statements(s)) with data.policy_plan as decl}
-	found == {"[PLAN-EC2R-04]"}
+	ids_with(with_key_statements(s), [{"op": "replace", "path": "/organization_baseline/ec2_report/plan_role_arn", "value": apply_identity_arn}]) == {"[PLAN-EC2R-04]"}
 }
 
-# 接尾辞が合っても、break-glass の role か report の role を管理と読み取りに名指せば落とす。
-test_violation_admin_is_break_glass_or_report_role_with_matching_suffix if {
-	every patch in [
-		[{"op": "replace", "path": "/organization_baseline/ec2_report/apply_identity_role_suffix", "value": "-break-glass"}],
-		[{"op": "replace", "path": "/organization_baseline/ec2_report/apply_identity_role_suffix", "value": "-ec2-report"}],
-	] {
-		admin := {"-break-glass": "arn:aws:iam::111111111111:role/break-glass/tabp-break-glass", "-ec2-report": role_arn}[patch[0].value]
+# 宣言の ARN を合わせても、break-glass の role か report の role を管理に名指せば落とす。
+test_violation_admin_is_break_glass_or_report_role_with_matching_declaration if {
+	every admin in [break_glass_arn, role_arn] {
 		s := [key_admin([admin]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)]
-		found := {substring(m, 0, 14) | some m in gate.deny with input as fixture.plan(with_key_statements(s)) with data.policy_plan as json.patch(data.policy_plan, patch)}
-		found == {"[PLAN-EC2R-04]"}
+		ids_with(with_key_statements(s), [{"op": "replace", "path": "/organization_baseline/ec2_report/apply_identity_role_arn", "value": admin}]) == {"[PLAN-EC2R-04]"}
 	}
 }
 
-test_violation_two_admin_or_reader_roles if {
+# 管理か読み取りの文が role を1つも名指さなければ落とす（名指した role の縛りは空の集合で真になる）。
+test_violation_admin_or_reader_without_roles if {
 	every s in [
-		[key_admin([apply_identity_arn, "arn:aws:iam::111111111111:role/tabp-dev-ci-apply-identity"]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)],
-		[key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([plan_arn, "arn:aws:iam::111111111111:role/tabp-dev-ci-plan"]), key_crypto([role_arn], write)],
+		[key_admin([]), key_deleter([break_glass_arn]), key_read([plan_arn]), key_crypto([role_arn], write)],
+		[key_admin([apply_identity_arn]), key_deleter([break_glass_arn]), key_read([]), key_crypto([role_arn], write)],
 	] {
 		ids(with_key_statements(s)) == {"[PLAN-EC2R-04]"}
 	}
@@ -563,8 +594,8 @@ test_violation_encryption_deny_principal_and_extra_key if {
 	}
 }
 
-# 管理か読み取りの role が break-glass の role か report の role と同じなら落とす。path の無い名前で接尾辞を合わせ、
-# 名前の縛りを通したうえで、この条件だけが崩れる入力にする。
+# 管理か読み取りの role が break-glass の role か report の role と同じなら落とす。宣言の ARN をその role に合わせ、
+# role の縛りを通したうえで、この条件だけが崩れる入力にする。
 renamed_role(address, name) := rc("aws_iam_role", address, {"name": name, "path": "/"})
 
 renamed_trust(name) := json.patch(trust(good_trust), [{"op": "replace", "path": "/change/after/name", "value": name}, {"op": "replace", "path": "/change/after/path", "value": "/"}])
@@ -579,7 +610,8 @@ test_violation_admin_or_reader_is_break_glass_role if {
 		reader := {true: plan_arn, false: bg}[c.admin]
 		s := [key_admin([admin]), key_deleter([bg]), key_read([reader]), key_crypto([role_arn], write)]
 		rcs := [all_good[0], all_good[1], all_good[2], key_policy_of(s), renamed_role(break_glass_role.address, c.name), key_rc, bucket_rc]
-		ids(rcs) == {"[PLAN-EC2R-04]"}
+		key := {true: "apply_identity_role_arn", false: "plan_role_arn"}[c.admin]
+		ids_with(rcs, [{"op": "replace", "path": sprintf("/organization_baseline/ec2_report/%s", [key]), "value": bg}]) == {"[PLAN-EC2R-04]"}
 	}
 }
 
@@ -593,7 +625,8 @@ test_violation_admin_or_reader_is_report_role if {
 		reader := {true: plan_arn, false: report}[c.admin]
 		s := [key_admin([admin]), key_deleter([break_glass_arn]), key_read([reader]), key_crypto([report], write)]
 		rcs := [renamed_trust(c.name), all_good[1], bucket_policy(sprintf("%s/*", [bucket_arn]), report), key_policy_of(s), break_glass_role, key_rc, bucket_rc]
-		ids(rcs) == {"[PLAN-EC2R-04]"}
+		key := {true: "apply_identity_role_arn", false: "plan_role_arn"}[c.admin]
+		ids_with(rcs, [{"op": "replace", "path": sprintf("/organization_baseline/ec2_report/%s", [key]), "value": report}]) == {"[PLAN-EC2R-04]"}
 	}
 }
 

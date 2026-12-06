@@ -878,8 +878,9 @@
         "role": "module.organization_baseline.module.ec2_report.aws_iam_role.this",
         "role_policy": "module.organization_baseline.module.ec2_report.aws_iam_role_policy.this",
         "key_bootstrap_statement_sid": "BootstrapExecutorKeyAdministration",
-        "apply_identity_role_suffix": "-ci-apply-identity",
-        "plan_role_suffix": "-ci-plan",
+        "apply_identity_role_arn": "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity",
+        "plan_role_arn": "arn:aws:iam::111111111111:role/tabp-admin-ci-plan",
+        "bootstrap_executor_user_arn": null,
         "key_administration_actions": ["kms:CancelKeyDeletion", "kms:CreateAlias", "kms:DeleteAlias", "kms:DescribeKey", "kms:DisableKey", "kms:DisableKeyRotation", "kms:EnableKey", "kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListGrants", "kms:ListKeyPolicies", "kms:ListResourceTags", "kms:PutKeyPolicy", "kms:RevokeGrant", "kms:RotateKeyOnDemand", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource", "kms:UpdateAlias", "kms:UpdateKeyDescription"]
       },
       "access": {
