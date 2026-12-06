@@ -124,6 +124,29 @@ run "single_role" {
   }
 }
 
+# organization-baseline の report の鍵は、この module を使わずに同じ管理の Action を名指す（organization-baseline/ADR-0102 決定3）。
+# その集合の宣言（conftest/plan/decl.json）が、この module の集合と同じであることを見る。
+run "administration_actions_match_ec2_report_declaration" {
+  command = plan
+
+  variables {
+    users = {
+      roles = [{ arn = "arn:aws:iam::123456789012:role/tabp-admin-ci-plan", via = "s3", access = "read-write", object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/pr/"] }]
+    }
+  }
+
+  assert {
+    condition     = toset(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == toset(jsondecode(file("../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    error_message = "modules/kms の管理の Action が、conftest/plan/decl.json の organization_baseline.ec2_report.key_administration_actions と一致しません。"
+  }
+
+  # 集合の比較は重複を潰すので、件数も揃える。
+  assert {
+    condition     = length(jsondecode(aws_kms_key_policy.this.policy).Statement[0].Action) == length(jsondecode(file("../../conftest/plan/decl.json")).policy_plan.organization_baseline.ec2_report.key_administration_actions)
+    error_message = "modules/kms の管理の Action の件数が、conftest/plan/decl.json の key_administration_actions の件数と違います。"
+  }
+}
+
 # 入力の並べ替えで文書が変わると、差分が出続ける。
 run "roles_order_does_not_matter" {
   command = plan

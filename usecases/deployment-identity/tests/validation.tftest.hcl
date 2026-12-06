@@ -948,6 +948,126 @@ run "rejects_management_account_id_in_admin" {
   expect_failures = [var.management_account_id]
 }
 
+run "accepts_ec2_report" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+}
+
+run "rejects_ec2_report_bucket_object_arn" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an/*"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [var.ec2_report]
+}
+
+run "rejects_ec2_report_role_wildcard" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/*"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [var.ec2_report]
+}
+
+run "rejects_ec2_report_key_alias_without_prefix" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [var.ec2_report]
+}
+
+run "rejects_ec2_report_null_attribute" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = null
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [var.ec2_report]
+}
+
+run "rejects_ec2_report_short_bucket" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::ab"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [var.ec2_report]
+}
+
+run "accepts_ec2_report_three_character_bucket" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::abc"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+}
+
+run "accepts_ec2_report_63_character_bucket" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+}
+
+run "rejects_ec2_report_64_character_bucket" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws:s3:::aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [var.ec2_report]
+}
+
 run "rejects_alias_arn_as_output_key" {
   command = plan
 

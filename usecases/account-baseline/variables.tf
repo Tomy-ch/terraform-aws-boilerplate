@@ -28,31 +28,29 @@ variable "env" {
 }
 
 variable "config_delivery" {
-  description = "AWS Config の配信先。ログ保管のアカウントの audit-evidence の Config の受けの Bucket の名前（`config_bucket_name`）と、証跡の鍵の ARN。sandbox では使わない。"
+  description = "AWS Config の配信先。ログ保管のアカウントの audit-evidence の Config の受けの Bucket の名前（`config_bucket_name`）と、証跡の鍵の ARN。sandbox では null を渡し、sandbox の外では null を受けない。"
   type = object({
     bucket_name = string
     kms_key_arn = string
   })
-  nullable = false
 
   validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.config_delivery.bucket_name))
+    condition     = var.config_delivery == null || can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.config_delivery.bucket_name))
     error_message = "config_delivery.bucket_name は S3 の Bucket の名前にしてください。"
   }
 
   validation {
-    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.config_delivery.kms_key_arn))
+    condition     = var.config_delivery == null || can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.config_delivery.kms_key_arn))
     error_message = "config_delivery.kms_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<id>）にしてください。alias は受けません。"
   }
 }
 
 variable "config_history_retention_days" {
-  description = "AWS Config の構成の履歴を保持する日数。sandbox では使わない。"
+  description = "AWS Config の構成の履歴を保持する日数。sandbox では null を渡し、sandbox の外では null を受けない。"
   type        = number
-  nullable    = false
 
   validation {
-    condition     = var.config_history_retention_days >= 30 && var.config_history_retention_days <= 2557 && floor(var.config_history_retention_days) == var.config_history_retention_days
+    condition     = var.config_history_retention_days == null || var.config_history_retention_days >= 30 && var.config_history_retention_days <= 2557 && floor(var.config_history_retention_days) == var.config_history_retention_days
     error_message = "config_history_retention_days は 30 以上 2557 以下の整数にしてください。"
   }
 }

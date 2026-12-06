@@ -455,6 +455,12 @@ func planGates(n names, policies map[string]rolePolicies, icPlanned bool) map[ga
 		gates[gateIdentityCenter] = identityCenterGateOf(n, ai.managed)
 	}
 
+	if ai := policies[n.applyIdentity]; ai.unresolved != "" {
+		gates[gateEc2Report] = gateResult{state: gateUnknown}
+	} else {
+		gates[gateEc2Report] = ec2ReportGateOf(n, ai.managed)
+	}
+
 	if icPlanned && gates[gateIdentityCenter].state == gateAbsent {
 		gates[gateIdentityCenter] = gateResult{state: gateUnknown, ng: fixedCheck(n.applyIdentity+": plan の後に IAM Identity Center の permission set か割当が在るのに、IAM Identity Center の書き込みと読み取りの policy が付いていない", verdict{})}
 	}
@@ -520,6 +526,12 @@ func planPermissionGroups(n names, policies map[string]rolePolicies, icPlanned b
 		case s.gate == gateNone:
 		case gr.state == gateAttached:
 			addRows(s.gated)
+
+			if s.attachedNote != "" {
+				g.items = append(g.items, planItem{check: fixedCheck(strings.TrimSpace(s.attachedNote), verdict{ok: true})})
+			}
+		case gr.state == gateAbsent && len(s.absentRows) > 0:
+			addRows(s.absentRows)
 		case gr.state == gateAbsent && s.absentOK:
 			g.items = append(g.items, planItem{check: fixedCheck(fmt.Sprintf("この区分の前提の managed policy が plan で付いていない（付けない構成。条件つきの %d 行を確かめない）", len(s.gated)), verdict{ok: true})})
 		case gr.state == gateAbsent:
@@ -527,7 +539,7 @@ func planPermissionGroups(n names, policies map[string]rolePolicies, icPlanned b
 		case gr.ng.eval != nil:
 			g.items = append(g.items, planItem{check: gr.ng})
 		default:
-			g.items = append(g.items, planItem{check: fixedCheck(fmt.Sprintf("この区分の前提の managed policy の付き方を決められない（上の区分の NG。条件つきの %d 行を確かめない）", len(s.gated)), verdict{})})
+			g.items = append(g.items, planItem{check: fixedCheck(fmt.Sprintf("この区分の前提の managed policy の付き方を決められない（上の区分の NG。条件つきの %d 行を確かめない）", len(s.gated)+len(s.absentRows)), verdict{})})
 		}
 
 		for _, role := range n.ciRoles() {
