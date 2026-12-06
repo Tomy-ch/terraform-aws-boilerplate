@@ -428,8 +428,8 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 
 形は次のとおりである。
 
-- **起動は入力の無い `workflow_dispatch` だけである。** 検証の role の起動として ADR-0602 決定14 が許すのは schedule と
-  入力の無い手動の起動で、この workflow は schedule を置かない。`push`・`pull_request` を置かない
+- **起動は1日1回の schedule と入力の無い `workflow_dispatch` だけである。** 検証の role の起動として ADR-0602 決定14 が
+  許すのはこの2つである。`push`・`pull_request` を置かない
 - **デフォルトブランチ以外からの起動は、資格情報より前の step の失敗にする。** environment `sandbox-integration` の
   `deploy_from` は `protected`（保護ブランチ）で、デフォルトブランチへの限定は持たない。drift の job と同じ
   `refuse-off-default` の step が、起動のイベントと、`git ls-remote --symref` で取ったデフォルトブランチを見る
@@ -446,12 +446,12 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 concurrency の group がほかの種別の job の group と違うこと）を見る。`make egress-check` が、検証の fixture の型が呼ぶ
 宛先を検証の job の許可リストが持つことを見る。
 
-配線済みで、まだ実行していない。成功した run が無いので、この形が実物の AWS で通ることは確かめていない。
-
 保証しないこと:
 
-- **定期の実行。** schedule を置いていないので、検証は人が起動したときだけ走る。schedule を置いても、GitHub の
-  schedule の起動は遅れることも、起動されないこともある
+- **定期の実行が走ること。** GitHub の schedule は高負荷で遅れ、落とされることがあり、public のリポジトリでは 60 日の
+  無活動で無効になる（GitHub の文書の「Events that trigger workflows」）。欠けた回は次の回が拾う
+- **schedule の run の OIDC token の `sub` が environment の形になること。** drift の job と同じ前提である（「drift の
+  job」の保証しないこと）
 - **線の切り替えの間の木。** 検証はデフォルトブランチの木を試す。新しい線を切った後、デフォルトブランチが1つ前の線に
   留まる間は、新しい線に入った変更は試されない
 - **alias を持たない鍵の保護。** 検証の role の Deny は、常駐の鍵を `alias/<project>-*` の alias で見分ける。その alias を
@@ -820,8 +820,7 @@ truthy 側へ置く。
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
-| `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測できる完了 run が無い。複製の apply と2回の destroy を呼ぶ。検証の role の session（3600 秒）より短く置く |
-| `terraform-test-sandbox.yaml:test-infra-code-gate` | 15 | 実測できる完了 run が無い（新設） |
+| `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |

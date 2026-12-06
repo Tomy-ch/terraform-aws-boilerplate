@@ -7051,6 +7051,13 @@ func Test_checkTest(t *testing.T) {
 			assert.Empty(t, messages(f))
 		})
 
+		t.Run("schedule だけでも起動できる", func(t *testing.T) {
+			t.Parallel()
+			src := replaced(t, testWorkflow, "  workflow_dispatch:\n", "  schedule:\n    - cron: '0 3 * * *'\n")
+			_, f := check("t.yaml", src, testEnvs)
+			assert.Empty(t, messages(f))
+		})
+
 		t.Run("schedule でも起動できる", func(t *testing.T) {
 			t.Parallel()
 			src := replaced(t, testWorkflow, "  workflow_dispatch:\n", "  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\n")
@@ -7079,6 +7086,8 @@ func Test_checkTest(t *testing.T) {
 			"pull_request でも起動する":           {"  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n", "検証の job を持つ workflow の起動は schedule と workflow_dispatch だけ"},
 			"push でも起動する":                   {"  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n", "検証の job を持つ workflow の起動は schedule と workflow_dispatch だけ"},
 			"push だけで起動する":                  {"  workflow_dispatch:\n", "  push:\n", "デフォルトブランチでない木で検証の role を取ります（push）"},
+			"schedule に push が混ざる":          {"  workflow_dispatch:\n", "  schedule:\n    - cron: '0 3 * * *'\n  workflow_dispatch:\n  push:\n", "デフォルトブランチでない木で検証の role を取ります（push, schedule, workflow_dispatch）"},
+			"拒否の step が schedule の起動を落とす":   {"schedule | workflow_dispatch", "workflow_dispatch", "step refuse-off-default は、case"},
 			"手動の起動が inputs を取る":             {"  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      ref:\n", "検証 の workflow_dispatch に inputs を置かないで"},
 			"手動の起動をフロー形式で書く":                {"  workflow_dispatch:\n", "  workflow_dispatch: {inputs: {ref: {}}}\n", "検証 の workflow の起動条件をフロー形式で書かないで"},
 			"concurrency が無い":               {"concurrency:\n  group: terraform-test-sandbox\n  cancel-in-progress: false\n", "", "検証 の job か workflow 全体に cancel-in-progress: false の concurrency"},
