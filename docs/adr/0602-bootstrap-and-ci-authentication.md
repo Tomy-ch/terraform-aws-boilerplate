@@ -173,6 +173,12 @@ CI の権限については循環の性質が異なる。backend さえあれば
     （`<project>-`）を持つ S3 の Bucket と IAM の role と policy への Deny と、その接頭辞の alias を持つ鍵の管理と、
     その alias の付け外しへの Deny で裏打ちする。権限の列挙は当該 use-case の ADR が持つ（決定16）。検証の role は、
     本 ADR が apply の role に課す条件（決定14-16）のうち起動条件を除くものに従い、apply 系の role とは別の environment を持つ。
+    検証の器の env にだけ、掃除の role を apply 系の role と検証の role とは別に置く。実環境テストの複製の期待残存の照合
+    （ADR-0401 決定16）が余剰とした resource を消すためである。掃除の role は、削除と、削除の手順が要る設定の変更と、
+    鍵の削除の予約と、読み取りと、アカウントの取り違えを防ぐ確認の読み取りだけを持ち、resource の作成、IAM の role と
+    policy の作成と付け外しと受け渡し、account alias の変更の権限を持たない。消せるのは、複製の名前の接頭辞か、鍵では
+    実行の識別子の tag で限った resource のうち、削除の前に型ごとの所有の根拠を確かめたものだけとし、常駐の構成物への
+    Deny は検証の role と同じ形で裏打ちする。権限の列挙は当該 use-case の ADR が持つ（決定16）。
 14. 各 role の信頼条件を、GitHub Actions の OIDC claim のうち **environment** によって限定する。ref と
     event による限定（`ref:` / `pull_request` 形式の `sub`）を用いない。ref の限定は environment の
     deployment branch policy が、event の限定は workflow の起動条件が担う。
@@ -205,7 +211,10 @@ CI の権限については循環の性質が異なる。backend さえあれば
       入力に取らず、起動したブランチの最新の commit だけを対象とする。environment は同じ ref から起動された
       event を区別しないためである。sandbox の apply の role を assume する job の起動条件は、Pull Request
       だけとする。手動の起動を持たない。検証の role を assume する job の起動条件は、schedule と入力の無い手動の
-      起動だけとし、デフォルトブランチ以外からの起動を、資格情報を取る前に失敗させる。
+      起動だけとし、デフォルトブランチ以外からの起動を、資格情報を取る前に失敗させる。掃除の role を assume する job は、
+      検証の role の job と同じ workflow の中で、その workflow のすべての検証の job の後に走る。検証の job が失敗しても
+      走るが、資格情報より前の検出の job が成功したときに限る。起動条件は検証の role の job と同じとし、environment は
+      保護ブランチを許す。
 
 15. 信頼条件にワイルドカードを用いない。この禁止を、当該 use-case の Policy Test の invariant として実装する（ADR-0402 決定6）。
 16. apply の role が持つ権限の与え方（Action の列挙か permissions boundary か）は、当該 use-case の ADR が決定する。ADR-0301 決定8（Action wildcard の禁止）はこの role にも適用されるため、`*` による解決を採らない。

@@ -166,6 +166,13 @@ func Test_rootPath(t *testing.T) {
 			assert.Equal(t, "usecases/state-backend/tests/integration/replica", rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "state-backend"}))
 		})
 
+		t.Run("terraform を実行しない use case の入口（掃除）も、同じ use case の検証の fixture を返す", func(t *testing.T) {
+			t.Parallel()
+			cleanup, ok := cientry.Lookup(cientry.Cleanup)
+			require.True(t, ok)
+			assert.Equal(t, "usecases/state-backend/tests/integration/replica", rootPath(cientry.Entry{Kind: cleanup, Env: "sandbox", Usecase: "state-backend"}))
+		})
+
 		t.Run("use case を対象とする入口は Root を読まない", func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, "usecases/uc/tests/integration/replica", rootPath(cientry.Entry{Kind: test, Env: "sandbox", Usecase: "uc", Root: cientry.RootIdentity}))

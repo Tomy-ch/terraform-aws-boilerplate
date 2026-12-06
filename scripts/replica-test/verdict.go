@@ -24,7 +24,8 @@ var steps = []string{
 var errUndecided = xerrors.New("❌ 判定できない段があります")
 
 // step は、結果を置く段の名前を返します。destroy は -expect で2つの段に分ける。結果を置かない入口（project・
-// verdict）は空文字を返す。
+// verdict）は空文字を返す。掃除の job の leftovers は、掃除の作業ディレクトリへ results/leftovers を書き、掃除の driver の
+// verdict が読む。
 func (o options) step() string {
 	switch o.mode {
 	case "project", "verdict", "":

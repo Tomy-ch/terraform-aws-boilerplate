@@ -492,9 +492,9 @@ SCPによる方向の強制は、ライブで逆流を試して確かめない�
 - **予算:** 月1万円程度。検証リソースは常駐させず、検証後に即座に破棄する。
 - **常駐層:** `state-backend`、`deployment-identity`、`dns-zone`、`image-registry`、`organization-baseline`（管理アカウント側）、`finops`、`ops-notification`、GuardDuty（組織の委任管理者が全アカウントで有効にする。sandboxも含む）。
 - **定期plan:** 常駐層を含む各 root の drift 検知として、デプロイブランチの先頭の木を `terraform plan -detailed-exitcode` で毎日 plan する。終了コード2（宣言との差）か、plan の JSON の `resource_drift`（前回の state との差。ADR-0601 決定20 の一覧の属性を除く）があれば drift とする（ADR-0601 決定12）。デプロイブランチを持たない sandbox の木の決め方は、sandbox の apply の経路が決める。
-- **掃除CI:** aws-nuke（ekristen版）等を常駐層を除外して定期実行する。テストジョブの最後に常に実行するステップとして、残存検出も置く。
+- **掃除CI:** 実環境テストの期待残存の照合（ADR-0401 決定16）が余剰とした resource だけを、aws-nuke（ekristen版）で定期的に消す。鍵の削除の予約は30日の待機で行う。照合の外のもの（常駐層を含む）は消さない。テストジョブの最後に常に実行するステップとして、残存検出も置く。
 - **越境検証でdev側に作る資源:** スナップショットの共有設定、KMSのkey grant等はテストのteardownで消し、残存検出をdev側にも掛ける。devはaws-nukeの対象にしない —— リリース経路の最初の段であり、丸ごと消してよい場所ではない。
-- **掃除用Role:** OIDCのtrust policyで`sub`をリポジトリ、ブランチ、workflowまで絞る。
+- **掃除用Role:** OIDC の信頼条件を environment で限り（ADR-0602 決定14）、ref はその environment の deployment branch policy と workflow のデフォルトブランチの拒否が、workflow は environment を参照する job が1つであることの検査が限る。
 - **Budgetsの位置づけ:** 課金データの反映に数時間〜最大1日程度の遅延があるため、消し残しの検知用であり、停止機構としては扱わない。
 - **消し残しやすいもの:** RDS/Auroraのfinal snapshot、中身のあるS3、Terraform管理外のLog Group、EKSのcontrollerが作ったENI/LB、Realtimeのインスタンス別Queue、CloudFrontの無効化待ち。
 - EKSのコントロールプレーン（月70ドル強）等、常駐させると予算を超える構成は検証時のみ起動する。Network Firewall、OpenSearch、ElastiCache、Redshiftも同様とする。QuickSightはアカウント単位の購読でユーザー課金が発生するため、検証の方法を別に決める。GuardDutyはsandboxにも常駐させる（#86）。テストとテストの間の脅威検知、finding、異常検知の学習を保つためで、sandboxのOUにはGuardDutyの停止と削除だけを拒否するSCPを付け、掃除CIの対象から外す。AWS Configはsandboxに常駐させない（#86）。テストで作る資源は掃除で残らず、誰が変えたかは組織のCloudTrail、常駐層の変化は定期plan、不審な変更はGuardDutyが見るためである。Security Hub（Config.1）とCIS AWS Foundations Benchmarkの「全リージョンでConfigを有効にする」からsandboxだけ外れるので、ADR-0207 決定11の記録を`account-baseline`の設計記録に置く。dev / stg / prdと管理・セキュリティ・ログ保管のアカウントではConfigを有効にする。
