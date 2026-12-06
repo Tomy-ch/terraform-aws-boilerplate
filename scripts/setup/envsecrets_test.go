@@ -508,6 +508,8 @@ func Test_envOf(t *testing.T) {
 		"env が空":                         {"-plan", "", false},
 		"検証の器の env の検証の role":            {"sandbox-integration", "sandbox", true},
 		"検証の器でない env の検証の role":          {"admin-integration", "", false},
+		"検証の器の env の掃除の role":            {"sandbox-cleanup", "sandbox", true},
+		"検証の器でない env の掃除の role":          {"admin-cleanup", "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -88,6 +88,7 @@ func TestKinds(t *testing.T) {
 				{Name: Hold, Terraform: true, Lock: LockKeep, Events: []string{EventWorkflowDispatch}, IdentityRole: "apply-identity", WorkloadRole: "apply"},
 				{Name: Drift, Terraform: true, Lock: LockSkip, Events: []string{EventSchedule, EventWorkflowDispatch}, Daily: true, IdentityRole: "plan", WorkloadRole: "plan"},
 				{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true, UsecaseRole: "integration", Envs: []string{"sandbox"}},
+				{Name: Cleanup, Terraform: false, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true, UsecaseRole: "cleanup", Envs: []string{"sandbox"}},
 			}, Kinds())
 		})
 
@@ -171,7 +172,7 @@ func TestRoles(t *testing.T) {
 
 		t.Run("種別の順に、対象の env を問わず role を重複なく返す", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration"}, Roles())
+			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration", "cleanup"}, Roles())
 		})
 	})
 }
@@ -182,12 +183,12 @@ func TestRolesFor(t *testing.T) {
 	t.Run("正常系", func(t *testing.T) {
 		t.Parallel()
 
-		t.Run("検証の器の env は、env を限る test の role を含む", func(t *testing.T) {
+		t.Run("検証の器の env は、env を限る test と cleanup の role を含む", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration"}, RolesFor("sandbox"))
+			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration", "cleanup"}, RolesFor("sandbox"))
 		})
 
-		t.Run("ほかの env は、env を限る test の role を含まない", func(t *testing.T) {
+		t.Run("ほかの env は、env を限る test と cleanup の role を含まない", func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock"}, RolesFor("admin"))
 		})
@@ -199,6 +200,7 @@ func TestRolesFor(t *testing.T) {
 		t.Run("env が空なら、env を限らない種別の role だけを返す", func(t *testing.T) {
 			t.Parallel()
 			assert.NotContains(t, RolesFor(""), "integration")
+			assert.NotContains(t, RolesFor(""), "cleanup")
 		})
 	})
 }
@@ -242,9 +244,9 @@ func TestDeniedRoles(t *testing.T) {
 			assert.Equal(t, []string{"apply-identity", "apply", "unlock-identity", "unlock"}, DeniedRoles("admin"))
 		})
 
-		t.Run("検証の器の env では、検証の role も拒否の対象に入る", func(t *testing.T) {
+		t.Run("検証の器の env では、検証の role と掃除の role も拒否の対象に入る", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, []string{"apply-identity", "apply", "unlock-identity", "unlock", "integration"}, DeniedRoles("sandbox"))
+			assert.Equal(t, []string{"apply-identity", "apply", "unlock-identity", "unlock", "integration", "cleanup"}, DeniedRoles("sandbox"))
 		})
 
 		t.Run("pull_request で起動しない drift が plan の role を取っても、plan の role は拒否の対象に入らない", func(t *testing.T) {
@@ -417,10 +419,10 @@ func TestKind_Usecase(t *testing.T) {
 			assert.True(t, Kind{UsecaseRole: "u"}.Usecase())
 		})
 
-		t.Run("登録簿の test は use case を対象とし、ほかは root を対象とする", func(t *testing.T) {
+		t.Run("登録簿の test と cleanup は use case を対象とし、ほかは root を対象とする", func(t *testing.T) {
 			t.Parallel()
 			for _, k := range Kinds() {
-				assert.Equal(t, k.Name == Test, k.Usecase(), k.Name)
+				assert.Equal(t, k.Name == Test || k.Name == Cleanup, k.Usecase(), k.Name)
 			}
 		})
 	})
