@@ -1860,6 +1860,18 @@ func Test_outputKeyCreating(t *testing.T) {
 		})
 	}
 
+	t.Run("期限は形だけを見て、過ぎた日でも開ける（期限の経過は Policy の段の PLAN-SBW-11 が落とす）", func(t *testing.T) {
+		t.Parallel()
+
+		past := strings.Replace(outputKeyDecl, `"expires":"2026-12-31"`, `"expires":"2000-01-01"`, 1)
+		require.NotEqual(t, outputKeyDecl, past)
+
+		got, err := outputKeyCreating([]byte(past), mustChanges(t, append(identityPlanChanges(), outputKeyRC(`["create"]`))))
+
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
 	t.Run("宣言があっても、plan に出力の鍵が無ければ開けない", func(t *testing.T) {
 		t.Parallel()
 
