@@ -207,3 +207,53 @@ run "rejects_plan_role_arn_not_role" {
 
   expect_failures = [var.plan_role_arn]
 }
+
+run "rejects_break_glass_role_in_other_account" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "rejects_key_role_in_other_partition" {
+  command = plan
+
+  variables {
+    plan_role_arn = "arn:aws-us-gov:iam::111111111111:role/tabp-admin-ci-plan"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "rejects_manage_role_as_break_glass" {
+  command = plan
+
+  variables {
+    break_glass_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "rejects_manage_role_as_plan_role" {
+  command = plan
+
+  variables {
+    plan_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
+run "rejects_report_role_as_plan_role" {
+  command = plan
+
+  variables {
+    plan_role_arn = "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}

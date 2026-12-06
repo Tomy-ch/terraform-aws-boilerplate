@@ -135,3 +135,29 @@ run "project_at_limit" {
     error_message = "13文字の project で plan が通っていません。"
   }
 }
+
+run "project_over_limit" {
+  command = plan
+
+  variables {
+    project = "abcdefghijklmn"
+  }
+
+  expect_failures = [var.project]
+}
+
+# 名前の長さは region で変わる。63文字を超える名前の Bucket を作らない。
+run "bucket_name_over_63" {
+  command = plan
+
+  variables {
+    project = "abcdefghijklm"
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "xx-xxxxxxxxxxxxxxxxxxxx-1" }
+  }
+
+  expect_failures = [aws_s3_bucket.this]
+}

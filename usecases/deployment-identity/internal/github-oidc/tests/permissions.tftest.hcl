@@ -4985,6 +4985,26 @@ run "ec2_report_in_admin" {
     condition     = output.ec2_report_manage_role_arn == "arn:aws:iam::123456789012:role/tabp-admin-ci-apply-identity"
     error_message = "ec2_report_manage_role_arn が apply-identity の role の ARN を返していません。"
   }
+
+  assert {
+    condition = (
+      alltrue([for b in values(aws_iam_policy.boundary) : strcontains(b.policy, "DenyEc2ReportChange")])
+      && !strcontains(aws_iam_role_policy.apply_identity.policy, "DenyEc2Report")
+      && !strcontains(aws_iam_role_policy.this["plan"].policy, "DenyEc2Report")
+    )
+    error_message = "report の Deny が、すべての boundary に在り、apply-identity と plan の role の inline policy に無い形になっていません。"
+  }
+
+  # 鍵の削除は IAM では与えない（deployment-identity/ADR-0201 決定3）。
+  assert {
+    condition = alltrue([
+      for p in concat(
+        [aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
+        [for g in concat(aws_iam_policy.governance, aws_iam_policy.governance_2, aws_iam_policy.governance_read, aws_iam_policy.governance_3, aws_iam_policy.governance_4, aws_iam_policy.members) : g.policy],
+      ) : alltrue([for st in jsondecode(p).Statement : st.Effect != "Allow" || !contains(flatten([lookup(st, "Action", [])]), "kms:ScheduleKeyDeletion")])
+    ])
+    error_message = "apply-identity の role に付く policy のどれかが kms:ScheduleKeyDeletion を許しています。"
+  }
 }
 
 run "ec2_report_absent_without_input" {
@@ -5005,6 +5025,11 @@ run "ec2_report_absent_without_input" {
   assert {
     condition     = output.ec2_report_manage_role_arn == null && length(aws_iam_policy.governance_4) == 0
     error_message = "ec2_report を渡さないのに、ec2_report_manage_role_arn が null ではないか、統制の4つ目の policy があります。"
+  }
+
+  assert {
+    condition     = !contains(aws_iam_role_policy_attachments_exclusive.this["apply_identity"].policy_arns, "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-4")
+    error_message = "ec2_report を渡さないのに、apply-identity の排他の一覧に統制の4つ目の policy が載っています。"
   }
 
   # 入力を後から渡す変更が、inline policy を書き換えずに policy を作って付けられる（決定7）。
@@ -5040,6 +5065,34 @@ run "rejects_ec2_report_in_other_account" {
     ec2_report = {
       bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
       role_arn       = "arn:aws:iam::210987654321:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "rejects_ec2_report_in_other_partition" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws-us-gov:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws-us-gov:iam::123456789012:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+  }
+
+  expect_failures = [aws_iam_role_policy.apply_identity]
+}
+
+run "rejects_ec2_report_bucket_in_other_partition" {
+  command = plan
+
+  variables {
+    ec2_report = {
+      bucket_arn     = "arn:aws-us-gov:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
       key_alias_name = "alias/tabp-ec2-report"
     }
   }

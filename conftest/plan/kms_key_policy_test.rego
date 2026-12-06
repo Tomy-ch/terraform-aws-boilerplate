@@ -1358,48 +1358,106 @@ with_named(address, statements) := found if {
 	found := p.deny with input as fixture.plan([key_policy([root, via_s3]), created_key_policy(address, statements)])
 }
 
+named_ids(statements) := {substring(m, 0, 13) | some m in with_named(named, statements)}
+
+good_named := [named_admin, named_deleter, named_read, named_crypto]
+
+# good_named の i 番目を patch した文の並び。
+patched(i, ops) := [s | some j, x in good_named; s := patched_at(j, i, x, ops)]
+
+patched_at(j, i, x, ops) := json.patch(x, ops) if j == i
+
+patched_at(j, i, x, _) := x if j != i
+
 test_pass_named_administrators if {
-	count(with_named(named, [named_admin, named_deleter, named_read, named_crypto])) == 0
+	count(with_named(named, good_named)) == 0
 }
 
 test_violation_named_policy_delegates_to_account if {
-	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s は kms_key_policy.named_administrators に宣言した Key Policy ですが、アカウントへの委任の Allow を 1 件持ちます", [named]), with_named(named, [own_root, named_admin, named_crypto]))
+	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s は kms_key_policy.named_administrators に宣言した Key Policy ですが、アカウントへの委任の Allow を 1 件持ちます", [named]), with_named(named, array.concat([own_root], good_named)))
 }
 
-test_violation_named_admins_in_two_accounts if {
-	other := json.patch(named_read, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::222222222222:role/tabp-admin-ci-plan"]}])
-	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s の名指しの管理の文の role から、1つのアカウントと partition が決まりません", [named]), with_named(named, [named_admin, other, named_crypto]))
+test_violation_named_admin_statements_absent if {
+	named_ids([named_crypto]) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_admins_denied if {
+	denied := [json.patch(x, [{"op": "replace", "path": "/Effect", "value": "Deny"}]) | some x in [named_admin, named_deleter, named_read]]
+	named_ids(array.concat(denied, [named_crypto])) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_read_role_in_other_account if {
+	s := patched(2, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::222222222222:role/tabp-admin-ci-plan"]}])
+	fixture.has(sprintf("[PLAN-KMS-02] p.json: %s の名指しの管理の文の role から、1つのアカウントと partition が決まりません", [named]), with_named(named, s))
+}
+
+test_violation_named_admin_role_in_other_account if {
+	s := patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::222222222222:role/tabp-admin-ci-apply-identity"]}])
+	named_ids(s) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
+}
+
+test_violation_named_admin_role_in_other_partition if {
+	s := patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws-us-gov:iam::111111111111:role/tabp-admin-ci-apply-identity"]}])
+	named_ids(s) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
 }
 
 test_violation_named_admin_with_crypto_action if {
-	s := json.patch(named_admin, [{"op": "add", "path": "/Action/-", "value": "kms:Decrypt"}])
-	fixture.has("[PLAN-KMS-04]", with_named(named, [s, named_read, named_crypto]))
+	named_ids(patched(0, [{"op": "add", "path": "/Action/-", "value": "kms:Decrypt"}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_wildcard_action if {
+	named_ids(patched(1, [{"op": "add", "path": "/Action/-", "value": "kms:*"}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_empty_action if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Action", "value": []}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_not_action if {
+	named_ids(patched(0, [{"op": "add", "path": "/NotAction", "value": ["kms:Decrypt"]}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_not_resource if {
+	named_ids(patched(0, [{"op": "add", "path": "/NotResource", "value": "x"}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_not_principal if {
+	named_ids(patched(0, [{"op": "add", "path": "/NotPrincipal", "value": {"AWS": "arn:aws:iam::111111111111:role/x"}}])) == {"[PLAN-KMS-04]", "[PLAN-KMS-07]"}
 }
 
 test_violation_named_admin_with_wildcard_principal if {
-	s := json.patch(named_admin, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:role/*"]}])
-	fixture.has("[PLAN-KMS-04]", with_named(named, [s, named_read, named_crypto]))
+	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:role/*"]}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_user_principal if {
+	named_ids(patched(0, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:user/x"]}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_admin_with_root_principal if {
+	named_ids(patched(1, [{"op": "replace", "path": "/Principal/AWS", "value": ["arn:aws:iam::111111111111:root"]}])) == {"[PLAN-KMS-02]", "[PLAN-KMS-12]"}
 }
 
 test_violation_named_admin_with_condition if {
-	s := json.patch(named_read, [{"op": "add", "path": "/Condition", "value": {"StringEquals": {"aws:PrincipalTag/x": "y"}}}])
-	fixture.has("[PLAN-KMS-04]", with_named(named, [named_admin, s, named_crypto]))
+	named_ids(patched(0, [{"op": "add", "path": "/Condition", "value": {"StringEquals": {"aws:PrincipalTag/x": "y"}}}])) == {"[PLAN-KMS-04]"}
+}
+
+test_violation_named_read_with_condition if {
+	named_ids(patched(2, [{"op": "add", "path": "/Condition", "value": {"StringEquals": {"aws:PrincipalTag/x": "y"}}}])) == {"[PLAN-KMS-04]"}
 }
 
 test_violation_named_crypto_outside_account if {
-	s := json.patch(named_crypto, [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": ["arn:aws:s3:::tabp-ec2-report-222222222222-ap-northeast-1-an/*"]}])
-	fixture.has("[PLAN-KMS-12]", with_named(named, [named_admin, named_read, s]))
+	named_ids(patched(3, [{"op": "replace", "path": "/Condition/StringLike/kms:EncryptionContext:aws:s3:arn", "value": ["arn:aws:s3:::tabp-ec2-report-222222222222-ap-northeast-1-an/*"]}])) == {"[PLAN-KMS-12]"}
 }
 
 test_violation_undeclared_policy_names_administrators if {
-	found := with_named("module.other.aws_kms_key_policy.this", [named_admin, named_read, named_crypto])
+	found := with_named("module.other.aws_kms_key_policy.this", good_named)
 	fixture.has("[PLAN-KMS-02] p.json: module.other.aws_kms_key_policy.this のアカウントへの委任の Allow が 0 件です", found)
 	fixture.has("[PLAN-KMS-04]", found)
 }
 
 test_violation_named_declaration_malformed if {
-	every d in [named, {named: true}, null] {
-		found := with_named(named, [named_admin, named_read, named_crypto]) with data.policy_plan.kms_key_policy.named_administrators as d
+	every d in [named, {named: true}, null, []] {
+		found := with_named(named, good_named) with data.policy_plan.kms_key_policy.named_administrators as d
 		fixture.has("[PLAN-KMS-02]", found)
 	}
 }

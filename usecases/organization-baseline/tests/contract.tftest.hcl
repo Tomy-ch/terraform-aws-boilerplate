@@ -179,6 +179,11 @@ run "ec2_report_key_principals" {
     ]
     error_message = "report の鍵の Key Policy が、管理に ec2_report_manage_role_arn と break-glass の role を順に、読み取りに ec2_report_plan_role_arn を、暗号操作に report の role を名指していません。"
   }
+
+  assert {
+    condition     = !contains(jsondecode(module.ec2_report.key_policy).Statement[0].Action, "kms:ScheduleKeyDeletion") && contains(jsondecode(module.ec2_report.key_policy).Statement[1].Action, "kms:ScheduleKeyDeletion")
+    error_message = "report の鍵の削除が、ec2_report_manage_role_arn に許されているか、break-glass の role に許されていません。"
+  }
 }
 
 run "identity_center_outputs" {

@@ -606,3 +606,55 @@ test_violation_ec2_report_declaration_missing if {
 	msgs := gate.deny with input as fixture.plan(array.concat(targets, declared)) with data.policy_plan as decl
 	fixture.has("[PLAN-RPE-00] 宣言の policy_plan.organization_baseline.ec2_report.bucket が、空でない文字列ではありません", msgs)
 }
+
+ec2_decl(ops) := json.patch(data.policy_plan, ops)
+
+test_violation_ec2_report_module_declaration_malformed if {
+	every v in ["", 1] {
+		decl := ec2_decl([{"op": "replace", "path": "/organization_baseline/ec2_report/module", "value": v}])
+		msgs := gate.deny with input as fixture.plan(array.concat(targets, declared)) with data.policy_plan as decl
+		fixture.has("[PLAN-RPE-00] 宣言の policy_plan.organization_baseline.ec2_report.module が、空でない文字列ではありません", msgs)
+	}
+}
+
+test_violation_ec2_report_statement_count_declaration_malformed if {
+	every ops in [
+		[{"op": "remove", "path": "/organization_baseline/ec2_report/bucket_policy_statements"}],
+		[{"op": "replace", "path": "/organization_baseline/ec2_report/bucket_policy_statements", "value": 0}],
+		[{"op": "replace", "path": "/organization_baseline/ec2_report/bucket_policy_statements", "value": "3"}],
+	] {
+		msgs := gate.deny with input as fixture.plan(array.concat(array.concat(targets, declared), ec2_created)) with data.policy_plan as ec2_decl(ops)
+		fixture.has("[PLAN-RPE-00] 宣言の policy_plan.organization_baseline.ec2_report.bucket_policy_statements が、1以上の整数ではありません", msgs)
+	}
+}
+
+# 作り終えた Bucket の Bucket Policy の文書が読めなければ、文の数を数えられない。
+test_violation_ec2_report_bucket_policy_unreadable if {
+	existing := [
+		rc("aws_s3_bucket", ec2_bucket, {"id": "ec2-id", "bucket": "tabp-ec2-report", "arn": "arn:aws:s3:::tabp-ec2-report"}),
+		rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": "{"}),
+		rc("aws_kms_key", ec2_key, {"id": "ec2-key", "key_id": "ec2-key", "arn": "arn:aws:kms:ap-northeast-1:123456789012:key/ec2-key"}),
+		rc("aws_kms_key_policy", ec2_key_policy, {"key_id": "ec2-key"}),
+	]
+	fixture.has(sprintf("[PLAN-RPE-03] p.json: %s の文書が plan で決まらないか", [ec2_bucket_policy]), messages(existing))
+}
+
+test_violation_second_policy_on_the_ec2_report_key if {
+	existing := [
+		rc("aws_s3_bucket", ec2_bucket, {"id": "ec2-id", "bucket": "tabp-ec2-report", "arn": "arn:aws:s3:::tabp-ec2-report"}),
+		rc("aws_s3_bucket_policy", ec2_bucket_policy, {"bucket": "tabp-ec2-report", "policy": json.marshal({"Statement": statements(3)})}),
+		rc("aws_kms_key", ec2_key, {"id": "ec2-key", "key_id": "ec2-key", "arn": "arn:aws:kms:ap-northeast-1:123456789012:key/ec2-key"}),
+		rc("aws_kms_key_policy", ec2_key_policy, {"key_id": "ec2-key"}),
+	]
+	evil := rc("aws_kms_key_policy", "module.evil.aws_kms_key_policy.x", {"key_id": "ec2-key"})
+	fixture.has(sprintf("[PLAN-RPE-01] p.json: module.evil.aws_kms_key_policy.x が %s を指します", [ec2_key]), messages(array.concat(existing, [evil])))
+}
+
+test_violation_ec2_report_bucket_and_key_absent if {
+	every address in [ec2_bucket, ec2_key] {
+		partial := [r | some r in ec2_created; r.address != address]
+		fixture.has("[PLAN-RPE-00] 宣言の policy_plan.organization_baseline.ec2_report.", messages(partial))
+		some m in messages(partial)
+		contains(m, sprintf("の %s が入力にありません", [address]))
+	}
+}
