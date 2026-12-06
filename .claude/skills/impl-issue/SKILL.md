@@ -458,7 +458,8 @@ Codex が担うのは 3b の起草だけである。Codex は**読み取り専�
   `<WORK>/questions.md`（3a の問い）。指示と、この3つ（`full` 以外は2つ）を §5 の *送る前の走査* に
   掛けてから送る（`<読ませるファイル>` にこれらを並べる）。`tmp/` のファイル（run record、他の回の
   記録、plan の出力やログ）は渡さない —— 伏せていない値が混じりうる。
-- **指示は** `<RUN_DIR>/prompt.md` に Write で書き、§5 のコマンドで走らせる。`run_in_background` で
+- **指示は** `<RUN_DIR>/prompt.md` に Write で書き、§5 のコマンドで走らせる。時間切れの `<秒>` は
+  `1800`（30 分）にする —— 起草はレビューより広く木を読むので、既定の 900 より長く取る。`run_in_background` で
   起動し、完了の通知を待つ
   （待つことは停止ではない —— *Stopping — the complete list* の Being blocked is not stopping）。
 
