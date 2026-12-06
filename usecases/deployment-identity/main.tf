@@ -17,6 +17,8 @@ module "github_oidc" {
   identity_center_instance_arn       = var.identity_center_instance_arn
   identity_center_member_account_ids = var.identity_center_member_account_ids
 
+  ec2_report = var.ec2_report
+
   log_archive_account_id = var.log_archive_account_id
   management_account_id  = var.management_account_id
 }

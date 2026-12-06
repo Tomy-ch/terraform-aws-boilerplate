@@ -218,3 +218,24 @@ override_resource {
 run "policy_input" {
   command = plan
 }
+
+override_resource {
+  target          = module.organization_baseline.module.ec2_report.aws_s3_bucket.this
+  override_during = plan
+  values = {
+    arn                 = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an"
+    acceleration_status = null
+    acl                 = null
+    policy              = null
+    request_payer       = null
+  }
+}
+
+override_resource {
+  target          = module.organization_baseline.module.ec2_report.aws_kms_key.this
+  override_during = plan
+  values = {
+    arn    = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    policy = null
+  }
+}
