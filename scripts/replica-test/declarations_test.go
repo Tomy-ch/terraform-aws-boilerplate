@@ -346,8 +346,39 @@ func Test_job_checkFixture(t *testing.T) {
 		h.fs.files[fixturePath("state-backend")] = outputsTF("region")
 		h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "outputs.tf.bak")] = stateBackendOutputs()
 
-		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+		assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
 	})
+
+	t.Run("字下げした最上位の output は数える", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`  output "region" {`), 1)
+
+		assert.Empty(t, check(h, testDecl(t)))
+	})
+
+	for name, block := range map[string]string{
+		"output でない block の label": `variable "region" {`,
+		"入れ子の output":              "locals {}\nmodule \"m\" {\n  output \"region\" {",
+		"label が2つの output":        `output "region" "x" {`,
+		"label の無い output の中の属性":   "output {\n  region = 1",
+	} {
+		t.Run(name+"は数えない", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			raw := bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(block), 1)
+
+			if strings.Contains(block, "module") {
+				raw = bytes.Replace(raw, []byte("value = 1\n}\n\noutput \"state_bucket_name\""), []byte("value = 1\n}\n}\n\noutput \"state_bucket_name\""), 1)
+			}
+
+			h.fs.files[fixturePath("state-backend")] = raw
+
+			assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
+		})
+	}
 
 	t.Run("行コメントの中の output は数えない", func(t *testing.T) {
 		t.Parallel()
@@ -355,7 +386,7 @@ func Test_job_checkFixture(t *testing.T) {
 		h := declarationsRepo(t)
 		h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`# output "region" {`+"\n"+`output "x" {`), 1)
 
-		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+		assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
 	})
 
 	t.Run("block コメントの中の output は数えない", func(t *testing.T) {
@@ -364,7 +395,7 @@ func Test_job_checkFixture(t *testing.T) {
 		h := declarationsRepo(t)
 		h.fs.files[fixturePath("state-backend")] = append(outputsTF("x"), []byte("/*\n"+string(stateBackendOutputs())+"*/\n")...)
 
-		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+		assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
 	})
 
 	t.Run("heredoc の中の output は数えない", func(t *testing.T) {
@@ -373,7 +404,7 @@ func Test_job_checkFixture(t *testing.T) {
 		h := declarationsRepo(t)
 		h.fs.files[fixturePath("state-backend")] = []byte("locals {\n  x = <<EOT\n" + string(stateBackendOutputs()) + "EOT\n}\n")
 
-		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+		assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
 	})
 
 	for name, file := range map[string]string{"名前が . で始まる": ".saved.tf", "名前が # で囲まれた": "#outputs.tf#"} {
@@ -384,7 +415,7 @@ func Test_job_checkFixture(t *testing.T) {
 			h.fs.files[fixturePath("state-backend")] = outputsTF("x")
 			h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), file)] = stateBackendOutputs()
 
-			assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+			assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
 		})
 	}
 
@@ -394,7 +425,7 @@ func Test_job_checkFixture(t *testing.T) {
 		h := declarationsRepo(t)
 		h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "main.tf")] = []byte("output \"x\" {\n")
 
-		assert.Contains(t, check(h, testDecl(t)), "検証の fixture の .tf を解釈できない")
+		assert.Equal(t, "❌ usecase の検証の fixture の .tf を解釈できない: state-backend\n", check(h, testDecl(t)))
 	})
 
 	t.Run("fixture の directory が無ければ NG", func(t *testing.T) {
@@ -403,7 +434,7 @@ func Test_job_checkFixture(t *testing.T) {
 		h := declarationsRepo(t)
 		delete(h.fs.files, fixturePath("state-backend"))
 
-		assert.Contains(t, check(h, testDecl(t)), "検証の fixture（usecases/<usecase>/tests/integration/replica）が無い")
+		assert.Contains(t, check(h, testDecl(t)), "❌ usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い")
 	})
 }
 
