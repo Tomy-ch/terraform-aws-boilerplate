@@ -925,6 +925,52 @@ func Test_findingAggregatorARN(t *testing.T) {
 	})
 }
 
+func Test_roleAbsent(t *testing.T) {
+	t.Parallel()
+
+	get := "iam get-role --role-name r"
+	failed := func(msg string) *fakeAWS { return newFakeAWS(t, map[string]awsResult{get: fail(t, msg)}) }
+
+	t.Run("GetRole が NoSuchEntity で失敗すれば、無い", func(t *testing.T) {
+		t.Parallel()
+
+		absent, err := roleAbsent(testClient(failed("An error occurred (NoSuchEntity) when calling the GetRole operation: x")), "r")
+		require.NoError(t, err)
+		assert.True(t, absent)
+	})
+
+	t.Run("role が読めれば、在る", func(t *testing.T) {
+		t.Parallel()
+
+		absent, err := roleAbsent(testClient(newFakeAWS(t, map[string]awsResult{get: ok(`{}`)})), "r")
+		require.NoError(t, err)
+		assert.False(t, absent)
+	})
+
+	// 失敗の文のどこかに NoSuchEntity が在るだけでは、無いと読まない。
+	for name, msg := range map[string]string{
+		"別の code の失敗の文が NoSuchEntity を含む": "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here",
+		"別の操作の NoSuchEntity":              "An error occurred (NoSuchEntity) when calling the GetUser operation: x",
+		"code を読めない失敗":                    "NoSuchEntity",
+	} {
+		t.Run(name+"は、無いと読まずにその失敗を返す", func(t *testing.T) {
+			t.Parallel()
+
+			absent, err := roleAbsent(testClient(failed(msg)), "r")
+			require.ErrorIs(t, err, errAWSFailed)
+			assert.False(t, absent)
+		})
+	}
+
+	t.Run("aws を起動できなければ、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		absent, err := roleAbsent(testClient(newFakeAWS(t, map[string]awsResult{get: {err: errAWSStart}})), "r")
+		require.ErrorIs(t, err, errAWSStart)
+		assert.False(t, absent)
+	})
+}
+
 func Test_forwardRole(t *testing.T) {
 	t.Parallel()
 
@@ -1383,6 +1429,27 @@ func Test_stagingProbes(t *testing.T) {
 		}
 
 		assert.Equal(t, want, got)
+	})
+
+	// 通知の文の2つの要求は、転送の role の名前そのものを名指す。Sid と、文の Resource に当てる ARN を固定する。
+	t.Run("通知の文の要求は、通知の文の Sid と転送の role の ARN を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		count := 0
+
+		for _, p := range stagingProbes {
+			if p.args(n)[0] != "iam" || !slices.Contains(p.args(n), "tabp-security-sec-guardduty-fwd") {
+				continue
+			}
+
+			count++
+
+			assert.Equal(t, "DenyGuardDutyNotificationChange", p.sid, p.action)
+			assert.Equal(t, "deny-detection-stop", p.policy, p.action)
+			assert.Equal(t, "arn:aws:iam::"+stagingAccount+":role/tabp-security-sec-guardduty-fwd", p.resource(n), p.action)
+		}
+
+		assert.Equal(t, 2, count)
 	})
 
 	t.Run("試しの要求の操作は、staging-probe の writes とちょうど一致する", func(t *testing.T) {
