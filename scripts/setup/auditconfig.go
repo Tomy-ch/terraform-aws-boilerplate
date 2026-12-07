@@ -79,19 +79,29 @@ func resolveConfigSources(envs []string, ids map[string]string) ([]configSource,
 	return sources, nil
 }
 
-// policyStrings は、IAM の policy の値（文字列か、文字列の配列）の文字列の列。
+// policyStrings は、IAM の policy の値（文字列か、文字列の配列）の文字列の列。null と、null を含む配列は読めない値とする
+// （encoding/json は null を空の文字列として受けるので、先に落とす）。
 func policyStrings(raw json.RawMessage) ([]string, bool) {
-	var s string
+	var s *string
 	if json.Unmarshal(raw, &s) == nil {
-		return []string{s}, true
+		if s == nil {
+			return nil, false
+		}
+
+		return []string{*s}, true
 	}
 
-	var list []string
-	if json.Unmarshal(raw, &list) == nil {
-		return list, true
+	var list []*string
+	if json.Unmarshal(raw, &list) != nil || slices.Contains(list, nil) {
+		return nil, false
 	}
 
-	return nil, false
+	out := make([]string, len(list))
+	for i, v := range list {
+		out[i] = *v
+	}
+
+	return out, true
 }
 
 // oneString は、IAM の policy の値（文字列か、文字列1つの配列）の文字列。
@@ -139,11 +149,12 @@ func (s deliveryStatement) delivers() bool {
 }
 
 // account は、文が landingARN の Bucket への、1つのアカウントの Config の配信の文であれば、そのアカウントの ID。
-// Sid の末尾・Resource の接頭辞・aws:SourceAccount の3つが同じ ID で、Effect が Allow、principal が Config の service
-// だけ、Action が auditDeliveryAction だけであることを求める。
+// Sid が auditConfigDelivery に ID を続けた形で、Resource の接頭辞と aws:SourceAccount がその ID、Effect が Allow、
+// principal が Config の service だけ、Action が auditDeliveryAction だけであることを求める。aws:SourceAccount は、
+// StringEquals にただ1つだけ在ることを求める（ほかの演算子に在れば、文が許す範囲が変わる）。
 func (s deliveryStatement) account(landingARN string) (string, bool) {
-	id := strings.TrimPrefix(s.Sid, auditConfigDelivery)
-	if !accountID.MatchString(id) || s.Effect != "Allow" {
+	id, prefixed := strings.CutPrefix(s.Sid, auditConfigDelivery)
+	if !prefixed || !accountID.MatchString(id) || s.Effect != "Allow" {
 		return "", false
 	}
 
@@ -168,12 +179,12 @@ func (s deliveryStatement) account(landingARN string) (string, bool) {
 
 	for operator, keys := range s.Condition {
 		for key, raw := range keys {
-			if operator != "StringEquals" || !strings.EqualFold(key, "aws:SourceAccount") {
+			if !strings.EqualFold(key, "aws:SourceAccount") {
 				continue
 			}
 
 			v, ok := oneString(raw)
-			if !ok {
+			if !ok || operator != "StringEquals" {
 				return "", false
 			}
 

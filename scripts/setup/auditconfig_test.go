@@ -223,13 +223,15 @@ func Test_policyStrings(t *testing.T) {
 		want []string
 		ok   bool
 	}{
-		"文字列":    {`"a"`, []string{"a"}, true},
-		"文字列の配列": {`["a","b"]`, []string{"a", "b"}, true},
-		"空の配列":   {`[]`, []string{}, true},
-		"数":      {`1`, nil, false},
-		"object": {`{"a":"b"}`, nil, false},
-		"数を含む配列": {`["a",1]`, nil, false},
-		"値が無い":   {``, nil, false},
+		"文字列":        {`"a"`, []string{"a"}, true},
+		"文字列の配列":     {`["a","b"]`, []string{"a", "b"}, true},
+		"空の配列":       {`[]`, []string{}, true},
+		"数":          {`1`, nil, false},
+		"object":     {`{"a":"b"}`, nil, false},
+		"数を含む配列":     {`["a",1]`, nil, false},
+		"null":       {`null`, nil, false},
+		"null を含む配列": {`["a",null]`, nil, false},
+		"値が無い":       {``, nil, false},
 	}
 
 	for name, c := range cases {
@@ -271,6 +273,8 @@ func Test_deliveryStatement_delivers(t *testing.T) {
 		"Action の大文字と小文字が違う文":        plain("Allow", "S3:putobject"),
 		"Action の配列に書き込みを含む文":        plain("Allow", []string{"s3:GetObject", "s3:PutObject"}),
 		"Action を読めない Allow の文":      plain("Allow", 1),
+		"Action が null の Allow の文":   plain("Allow", nil),
+		"Action が null を含む Allow の文": plain("Allow", []any{"s3:GetObject", nil}),
 		"Action が無い Allow の文":        {"Sid": "Other", "Effect": "Allow", "NotAction": "s3:GetObject"},
 		"Action の型が壊れた Allow の文":     plain("Allow", "s3:[PutObject"),
 	}
@@ -308,15 +312,16 @@ func Test_oneString(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		"文字列":         {`"a"`, "a", true},
-		"文字列1つの配列":    {`["a"]`, "a", true},
-		"null は空の文字列": {`null`, "", true},
-		"文字列2つの配列":    {`["a","b"]`, "", false},
-		"空の配列":        {`[]`, "", false},
-		"数":           {`1`, "", false},
-		"object":      {`{"a":"b"}`, "", false},
-		"数の配列":        {`[1]`, "", false},
-		"値が無い":        {``, "", false},
+		"文字列":        {`"a"`, "a", true},
+		"文字列1つの配列":   {`["a"]`, "a", true},
+		"null":       {`null`, "", false},
+		"null を含む配列": {`[null]`, "", false},
+		"文字列2つの配列":   {`["a","b"]`, "", false},
+		"空の配列":       {`[]`, "", false},
+		"数":          {`1`, "", false},
+		"object":     {`{"a":"b"}`, "", false},
+		"数の配列":       {`[1]`, "", false},
+		"値が無い":       {``, "", false},
 	}
 
 	for name, c := range cases {
@@ -366,12 +371,20 @@ func Test_deliveryStatement_account(t *testing.T) {
 	}
 
 	bads := map[string]map[string]any{
-		"Action が s3:GetObject":       changed(deliveryOf(auditAdmin), "Action", "s3:GetObject"),
-		"Action が s3:*":               changed(deliveryOf(auditAdmin), "Action", "s3:*"),
-		"Action が2つ":                  changed(deliveryOf(auditAdmin), "Action", []string{"s3:PutObject", "s3:PutObjectAcl"}),
-		"Action が無い":                  changed(deliveryOf(auditAdmin), "Action", nil),
-		"Sid の末尾が12桁でない":              changed(deliveryOf(auditAdmin), "Sid", "AWSConfigBucketDelivery1111"),
-		"Sid の末尾が無い":                  changed(deliveryOf(auditAdmin), "Sid", "AWSConfigBucketDelivery"),
+		"Action が s3:GetObject": changed(deliveryOf(auditAdmin), "Action", "s3:GetObject"),
+		"Action が s3:*":         changed(deliveryOf(auditAdmin), "Action", "s3:*"),
+		"Action が2つ":            changed(deliveryOf(auditAdmin), "Action", []string{"s3:PutObject", "s3:PutObjectAcl"}),
+		"Action が無い":            changed(deliveryOf(auditAdmin), "Action", nil),
+		"Sid の末尾が12桁でない":        changed(deliveryOf(auditAdmin), "Sid", "AWSConfigBucketDelivery1111"),
+		"Sid の末尾が無い":            changed(deliveryOf(auditAdmin), "Sid", "AWSConfigBucketDelivery"),
+		"Sid がアカウントの ID だけ":     changed(deliveryOf(auditAdmin), "Sid", auditAdmin),
+		"Sid が無い":               changed(deliveryOf(auditAdmin), "Sid", nil),
+		"aws:SourceAccount が StringEquals と StringNotEquals の両方に在る": changed(deliveryOf(auditAdmin), "Condition", map[string]any{
+			"StringEquals": map[string]any{"aws:SourceAccount": auditAdmin}, "StringNotEquals": map[string]any{"aws:SourceAccount": auditAdmin},
+		}),
+		"aws:SourceAccount が StringEquals と ForAnyValue:StringEquals の両方に在る": changed(deliveryOf(auditAdmin), "Condition", map[string]any{
+			"StringEquals": map[string]any{"aws:SourceAccount": auditAdmin}, "ForAnyValue:StringEquals": map[string]any{"aws:SourceAccount": auditLA},
+		}),
 		"Effect が Deny":               changed(deliveryOf(auditAdmin), "Effect", "Deny"),
 		"principal が *":               changed(deliveryOf(auditAdmin), "Principal", "*"),
 		"principal が AWS のアカウント":      changed(deliveryOf(auditAdmin), "Principal", map[string]any{"AWS": auditAdmin}),
@@ -493,6 +506,18 @@ func Test_checkConfigSourcePolicy(t *testing.T) {
 			func(t *testing.T) awsResult {
 				return landingPolicyOf(t, deliveryOf(auditAdmin), deliveryOf(auditLA),
 					map[string]any{"Sid": "Open", "Effect": "Allow", "Principal": "*", "Action": "s3:*", "Resource": landingARN + "/*"})
+			},
+			line(2, 3), []string{malformedLine + "1 件\n"},
+		},
+		"配信の文の Sid が、アカウントの ID だけに替わっている": {
+			func(t *testing.T) awsResult {
+				return landingPolicyOf(t, deliveryOf(auditAdmin), changed(deliveryOf(auditLA), "Sid", auditLA))
+			},
+			line(2, 2), []string{"  Bucket Policy に配信の文が無い配信元: log-archive\n", malformedLine + "1 件\n"},
+		},
+		"宣言の文はそろうが、Action が null の Allow の文が在る": {
+			func(t *testing.T) awsResult {
+				return landingPolicyOf(t, deliveryOf(auditAdmin), deliveryOf(auditLA), map[string]any{"Sid": "Other", "Effect": "Allow", "Action": nil})
 			},
 			line(2, 3), []string{malformedLine + "1 件\n"},
 		},
@@ -691,6 +716,17 @@ func Test_listLanding(t *testing.T) {
 			assert.NotContains(t, seen, "2026/12/4/ConfigHistory/x.json.gz", "読めない頁の中身を visit に渡さない")
 		})
 	}
+
+	t.Run("次の頁の KeyCount が中身と合わなければ errAWSResponse で、その頁の中身を visit に渡さない", func(t *testing.T) {
+		t.Parallel()
+
+		seen, _, err := collect(t, map[string]awsResult{
+			first:  pageOf(t, "token-mark-1", nil, key("a")),
+			second: ok(`{"KeyCount":0,"IsTruncated":false,"Contents":[{"Key":"` + prefix + `b","LastModified":"` + replicaCreated + `"}]}`),
+		}, false, "")
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Equal(t, []string{"a"}, seen)
+	})
 
 	t.Run("visit の失敗をそのまま返し、次の頁を読まない", func(t *testing.T) {
 		t.Parallel()

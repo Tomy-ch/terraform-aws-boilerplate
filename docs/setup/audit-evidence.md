@@ -65,10 +65,10 @@ make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の pr
 make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile> SINCE=2026-12-07T15:00:00Z
 ```
 
-行に出るのは、env の名前・件数・渡した `SINCE` の時刻・保持の日数と起点の差で、アカウントの ID・object の key・Bucket の名前は出ない。aws の失敗の行は、error code と操作の名前だけである。資格情報のアカウントが、アカウントの ID の対応表の log-archive でなければ、受けの Bucket を読む前に 1 で止まる。この入口が保証しないことは次のとおりである。
+行に出るのは、env の名前・件数・渡した `SINCE` の時刻・保持の日数と起点の差で、アカウントの ID・object の key・Bucket の名前は出ない。aws の失敗の行は、error code と操作の名前だけである。宣言の配信元が在り、対応表を読めたときは、資格情報のアカウントが対応表の log-archive でなければ、受けの Bucket を読む前に 1 で止まる。別のアカウントの資格情報では、多くはその前に、保管庫が見つからず 2 で止まる。この入口が保証しないことは次のとおりである。
 
 - 配信元ごとに読む object は1つである。region ごとの配信と、その後も配信が続いていることは見ない
-- 配信の文の、`aws:SourceAccount` のほかの条件（`s3:x-amz-acl`）は見ない。配信元ごとでない文も見ない（書き手の前の確認と Policy Test の `PLAN-AUDIT-03` が見る）
+- 配信の文の、`aws:SourceAccount` のほかの条件（`s3:x-amz-acl`）は見ない。受けの Bucket の配信元ごとでない文も見ない（書き手の前の確認が Sid と Effect を見る。文の全体は、宣言の側を `usecases/audit-evidence/internal/config-landing/tests/` の Unit Test が固定する）
 - key の日の段が `SINCE` の前日より古い object は、`LastModified` が `SINCE` 以後でも数えない
 - 宣言の配信元が0件のときは、受けの Bucket と Bucket Policy が残っていても読まない
 - 別の組織に同じ名前の環境が在る場合は見分けない
