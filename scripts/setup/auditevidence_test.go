@@ -723,7 +723,7 @@ func Test_checkAuditVault(t *testing.T) {
 		assert.Equal(t, 22, strings.Count(out, "✅"))
 	})
 
-	t.Run("配信元が0なら、Config を確かめていないことを ✅ でない行で出し、対応表も受けの Bucket も読まず、trail と alarm で成否を決める", func(t *testing.T) {
+	t.Run("配信元が0なら受けの Bucket を読まない", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
@@ -737,6 +737,17 @@ func Test_checkAuditVault(t *testing.T) {
 		for _, call := range f.joined() {
 			assert.NotContains(t, call, auditLanding)
 		}
+	})
+
+	t.Run("宣言の配信元が2つで配信の文が1つなら、宣言の数で数えた件数の行を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		root := strings.Replace(auditRootTF, `["admin"]`, `["admin", "log-archive"]`, 1)
+		err := checkAuditVault(auditOptions(root), testClient(newFakeAWS(t, vaultResponses(t))), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ 受けの Bucket の Bucket Policy の Config の配信元ごとの文が、宣言の配信元の数だけ在る（1 件、宣言 2）")
 	})
 
 	t.Run("受けの Bucket の NG も行に出して errNG", func(t *testing.T) {
@@ -1550,6 +1561,16 @@ func Test_metricAlarm_notifiesOnly(t *testing.T) {
 
 func Test_readMetricAlarms(t *testing.T) {
 	t.Parallel()
+
+	t.Run("aws の失敗は、code と操作の名前だけにする", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"cloudwatch describe-alarms": fail(t,
+			"An error occurred (AccessDenied) when calling the DescribeAlarms operation: User: arn:aws:sts::"+auditLA+":assumed-role/role-mark/session-mark is not authorized")})
+		_, err := readMetricAlarms(testClient(f), "a")
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Equal(t, "aws cloudwatch describe-alarms: AccessDenied（DescribeAlarms）: aws の呼び出しが失敗しました", err.Error())
+	})
 
 	t.Run("名前を並べて MetricAlarm だけを引く", func(t *testing.T) {
 		t.Parallel()
@@ -2403,7 +2424,7 @@ func Test_checkConfigReplicationRetry(t *testing.T) {
 }
 
 func objectsOf(key, modified string) awsResult {
-	return ok(`{"KeyCount":1,"Contents":[{"Key":"` + key + `","LastModified":"` + modified + `"}]}`)
+	return ok(`{"KeyCount":1,"IsTruncated":false,"Contents":[{"Key":"` + key + `","LastModified":"` + modified + `"}]}`)
 }
 
 func retentionOf(mode, until string) awsResult {
@@ -2475,7 +2496,7 @@ func Test_checkAuditWriter(t *testing.T) {
 		assert.NotContains(t, out, "Config/", "Config の key を出さない")
 	})
 
-	t.Run("配信元が0なら受けの Bucket を読まない", func(t *testing.T) {
+	t.Run("配信元が0なら、Config を確かめていないことを ✅ でない行で出し、対応表も受けの Bucket も読まず、trail と alarm で成否を決める", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
@@ -2509,7 +2530,7 @@ func Test_checkAuditWriter(t *testing.T) {
 	t.Run("受けの Bucket に object が無ければ行に出し、replica を読まず、alarm も確かめる", func(t *testing.T) {
 		t.Parallel()
 
-		out, f, err := runWriter(t, with(writerResponses(t), listConfigObjects, ok(`{}`)))
+		out, f, err := runWriter(t, with(writerResponses(t), listConfigObjects, ok(noObjects)))
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ Config（admin）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）")
 		assert.Contains(t, out, "✅ alarm の状態が OK")
@@ -2674,6 +2695,16 @@ func Test_checkAuditWriter(t *testing.T) {
 		err := checkAuditWriter(auditOptions(auditModuleTF(`project = "tabp"`, `retention_days = 30`)), testClient(newFakeAWS(t, responses)), &out)
 		require.NoError(t, err)
 		assert.Contains(t, out.String(), "✅ object の保持の期限が、作成から 30 日")
+		assert.Contains(t, out.String(), "✅ Config（admin）: replica の保持の期限が、受けの Bucket での作成から 30 日以上")
+		assert.Contains(t, out.String(), "  Config（admin）: replica の保持の起点は、受けの Bucket での作成から 8040h5m0s\n")
+	})
+
+	t.Run("対応表の log-archive が資格情報のアカウントでなければ、受けの Bucket を読まずに止める", func(t *testing.T) {
+		t.Parallel()
+
+		_, f, err := runWriter(t, with(writerResponses(t), accountIDsParam, accountIDsOf(t, `{"log-archive":"`+stagingProdAccount+`"}`)))
+		require.ErrorIs(t, err, errPrecondition)
+		assert.NotContains(t, f.joined(), getLandingPolicy)
 	})
 
 	t.Run("object の読み取りの失敗は確認に通さず、alarm を読まない", func(t *testing.T) {
@@ -2714,7 +2745,7 @@ func Test_checkAuditWriter(t *testing.T) {
 		var out bytes.Buffer
 
 		o, responses := twoSources(t)
-		err := checkAuditWriter(o, testClient(newFakeAWS(t, with(responses, listLAObjects, ok(`{}`)))), &out)
+		err := checkAuditWriter(o, testClient(newFakeAWS(t, with(responses, listLAObjects, ok(noObjects)))), &out)
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out.String(), "❌ Config（log-archive）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）")
 		assert.Equal(t, 1, strings.Count(out.String(), "❌"))
@@ -2797,13 +2828,29 @@ func Test_checkAuditWriter(t *testing.T) {
 			":assumed-role/role-mark/session-mark is not authorized on resource: arn:aws:s3:::" + auditLanding + "/" + auditConfigKey + " in " + auditOrgID
 	}
 
+	nextPage := listLAObjects + " --continuation-token token-mark-1"
+
 	finals := map[string]struct {
 		key  string
 		resp func(t *testing.T) awsResult
 		code int
 	}{
+		"Bucket Policy の配信元が合わない": {getLandingPolicy, func(t *testing.T) awsResult {
+			return landingPolicyOf(t, deliveryOf(auditAdmin), deliveryOf(stagingProdAccount))
+		}, 1},
+		"Bucket Policy を読めない":       {getLandingPolicy, func(*testing.T) awsResult { return ok(`{"Policy":"not json"}`) }, 2},
+		"replica が無い":               {getLAReplicaRet, func(t *testing.T) awsResult { return fail(t, noSuchKey) }, 1},
+		"replica に保持が無い":            {getLAReplicaRet, func(t *testing.T) awsResult { return fail(t, noObjectLock) }, 1},
+		"replica の保持の mode が違う":     {getLAReplicaRet, func(*testing.T) awsResult { return retentionOf("GOVERNANCE", replicaRetainEnd) }, 1},
+		"replica の保持の応答を読めない":       {getLAReplicaRet, func(*testing.T) awsResult { return retentionOf("COMPLIANCE", "later") }, 2},
+		"object の一覧の次の頁が拒まれる":       {nextPage, func(t *testing.T) awsResult { return fail(t, denied("ListObjectsV2")) }, 2},
+		"object の一覧の継続の token が欠ける": {listLAObjects, func(*testing.T) awsResult { return ok(`{"KeyCount":0,"IsTruncated":true}`) }, 2},
+		"対応表の log-archive が別のアカウント": {accountIDsParam, func(t *testing.T) awsResult {
+			return accountIDsOf(t, `{"log-archive":"`+stagingProdAccount+`"}`)
+		}, 1},
+		"組織の ID の形が違う":            {describeOrg, func(*testing.T) awsResult { return orgOf("o-x") }, 2},
 		"すべて通る":                   {"", nil, 0},
-		"配信元の1つが届いていない":           {listLAObjects, func(*testing.T) awsResult { return ok(`{}`) }, 1},
+		"配信元の1つが届いていない":           {listLAObjects, func(*testing.T) awsResult { return ok(noObjects) }, 1},
 		"呼び出し元の読み取りが拒まれる":         {callerIdentity, func(t *testing.T) awsResult { return fail(t, denied("GetCallerIdentity")) }, 2},
 		"組織の読み取りが拒まれる":            {describeOrg, func(t *testing.T) awsResult { return fail(t, denied("DescribeOrganization")) }, 2},
 		"trail の一覧が拒まれる":          {listTrailObj, func(t *testing.T) awsResult { return fail(t, denied("ListObjectsV2")) }, 2},
@@ -2826,6 +2873,10 @@ func Test_checkAuditWriter(t *testing.T) {
 			var out bytes.Buffer
 
 			o, responses := twoSources(t)
+			if c.key == nextPage {
+				responses[listLAObjects] = pageOf(t, "token-mark-1", nil, [2]string{auditLABase + testRegion + "/2026/12/4/OversizedChangeNotification/z.json.gz", replicaCreated})
+			}
+
 			if c.resp != nil {
 				responses[c.key] = c.resp(t)
 			}
@@ -2841,6 +2892,49 @@ func Test_checkAuditWriter(t *testing.T) {
 				assert.Contains(t, out.String(), "❌ ")
 				assert.NotContains(t, out.String(), "not authorized")
 			}
+		})
+	}
+
+	t.Run("最終の出力は、拒まれた操作の code と操作の名前を残す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		o, responses := twoSources(t)
+		responses[describeAlarms] = fail(t, denied("DescribeAlarms"))
+		d := testDeps(newFakeAWS(t, responses), "", nil)
+		d.readFile = o.readFile
+		require.Equal(t, 2, execute([]string{"audit-writer-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d))
+		assert.True(t, strings.HasSuffix(out.String(), "❌ aws cloudwatch describe-alarms: AccessDenied（DescribeAlarms）: aws の呼び出しが失敗しました\n"))
+	})
+
+	sinceFinals := map[string]struct {
+		since string
+		root  string
+		code  int
+		want  string
+	}{
+		"-since が UTC でない":      {"2026-12-04T10:00:00+09:00", auditRootTF, 2, "❌ -since は UTC の RFC 3339 の時刻で渡します"},
+		"-since 以後の配信が無い":       {"2028-01-01T00:00:00Z", auditRootTF, 1, "❌ Config（admin）が 2028-01-01T00:00:00Z 以後に受けの Bucket に配信した object が在る"},
+		"配信元の宣言の字面が env の名前でない": {"", strings.Replace(auditRootTF, `["admin"]`, `["`+auditAdmin+`"]`, 1), 2, "❌ config_source_envs が"},
+	}
+
+	for name, c := range sinceFinals {
+		t.Run("最終の出力は、"+name+"ときも、ID・ARN・Bucket の名前・key を出さない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			region := auditConfigBase + testRegion + "/"
+			responses := writerResponses(t)
+			responses[listSegments(region)] = pageOf(t, "", []string{region + "2026/"})
+
+			d := testDeps(newFakeAWS(t, responses), "", nil)
+			d.readFile = auditOptions(c.root).readFile
+			code := execute([]string{"audit-writer-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-since", c.since}, &out, d)
+			assert.Equal(t, c.code, code)
+			assert.Contains(t, out.String(), c.want)
+			assertNoIdentifiers(t, out.String())
 		})
 	}
 }

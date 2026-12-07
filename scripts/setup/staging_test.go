@@ -879,6 +879,7 @@ func Test_readProdAccount(t *testing.T) {
 		"prd の値が文字列でない":    `{"prd":555555555555}`,
 		"prd が無い":          `{"dev":"111111111111"}`,
 		"prd の ID が12桁でない": `{"prd":"55555"}`,
+		"prd は正しいが、ほかの env の ID が12桁でない": `{"prd":"` + stagingProdAccount + `","dev":"x"}`,
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()

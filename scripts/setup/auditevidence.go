@@ -1066,9 +1066,19 @@ func checkAuditWriter(o options, c *client, w io.Writer) error {
 }
 
 // auditAccountIDs は、配信元の env をアカウントの ID へ解く対応表。log-archive の資格情報で引けるのは、管理アカウントが
-// 組織へ共有する parameter だけである（organizations list-accounts はメンバーから呼べない）。
+// 組織へ共有する parameter だけである（organizations list-accounts はメンバーから呼べない）。対応表の log-archive が
+// 資格情報のアカウントでなければ errPrecondition（別のアカウントの資格情報か、env と ID の対応がずれた対応表）。
 func auditAccountIDs(c *client, la auditCaller, project string, org orgIdentity) (map[string]string, error) {
-	return readAccountIDs(c, la.partition, project, org.management)
+	ids, err := readAccountIDs(c, la.partition, project, org.management)
+	if err != nil {
+		return nil, err
+	}
+
+	if ids[auditEnv] != la.account {
+		return nil, xerrors.Wrap(errPrecondition, "資格情報のアカウントが、アカウントの ID の対応表の "+auditEnv+" ではありません")
+	}
+
+	return ids, nil
 }
 
 // checkAuditObjectRetention は、prefix の下の key の辞書順で最初の object を読み、その保持が既定の保持（COMPLIANCE・days

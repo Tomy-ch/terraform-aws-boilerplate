@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,17 +19,19 @@ import (
 const (
 	// auditConfigService は、配信の文の principal（Config の service）。
 	auditConfigService = "config.amazonaws.com"
+	// auditDeliveryAction は、配信の文の Action。
+	auditDeliveryAction = "s3:PutObject"
 	// auditSinceLayout は -since の形。
 	auditSinceLayout = time.RFC3339
 )
 
 var (
-	// auditDeliverySegments は、Config が配信した object の key が持つ段。Config が書き込みの確かめに置くファイルは
-	// どちらも持たない。
-	auditDeliverySegments = []string{"/ConfigHistory/", "/ConfigSnapshot/"}
+	// auditDeliveryKey は、Config が配信した object の key の形（region・年・月・日の段の下の、ConfigHistory か
+	// ConfigSnapshot の段のファイル）。Config が書き込みの確かめに置くファイルと、段の名前で終わる key は当たらない。
+	auditDeliveryKey = regexp.MustCompile(`^AWSLogs/[0-9]{12}/Config/[a-z0-9-]+/[0-9]{1,4}/[0-9]{1,2}/[0-9]{1,2}/Config(History|Snapshot)/[^/]+$`)
 	// auditSourceEnv は、配信元の env の名前の形。行に出すので、宣言の字面をこの形に限る。
 	auditSourceEnv = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-	auditRegion    = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
+	auditRegion    = regexp.MustCompile(`^[a-z]{2,4}(-[a-z]+)+-[0-9]$`)
 )
 
 // configSource は、Config の配信元の env と、そのアカウントの ID。
@@ -76,19 +79,29 @@ func resolveConfigSources(envs []string, ids map[string]string) ([]configSource,
 	return sources, nil
 }
 
-// oneString は、IAM の policy の値（文字列か、文字列1つの配列）の文字列。
-func oneString(raw json.RawMessage) (string, bool) {
+// policyStrings は、IAM の policy の値（文字列か、文字列の配列）の文字列の列。
+func policyStrings(raw json.RawMessage) ([]string, bool) {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s, true
+		return []string{s}, true
 	}
 
 	var list []string
-	if json.Unmarshal(raw, &list) == nil && len(list) == 1 {
-		return list[0], true
+	if json.Unmarshal(raw, &list) == nil {
+		return list, true
 	}
 
-	return "", false
+	return nil, false
+}
+
+// oneString は、IAM の policy の値（文字列か、文字列1つの配列）の文字列。
+func oneString(raw json.RawMessage) (string, bool) {
+	list, ok := policyStrings(raw)
+	if !ok || len(list) != 1 {
+		return "", false
+	}
+
+	return list[0], true
 }
 
 // deliveryStatement は、Bucket Policy の文のうち、配信の文の判定に使う要素。
@@ -96,16 +109,45 @@ type deliveryStatement struct {
 	Sid       string                                `json:"Sid"`
 	Effect    string                                `json:"Effect"`
 	Principal json.RawMessage                       `json:"Principal"`
+	Action    json.RawMessage                       `json:"Action"`
 	Resource  json.RawMessage                       `json:"Resource"`
 	Condition map[string]map[string]json.RawMessage `json:"Condition"`
 }
 
+// delivers は、文が配信の文として数える対象であること。Sid が auditConfigDelivery で始まる文と、Sid に依らず
+// object の書き込みを許す文（Action の型が auditDeliveryAction に当たる Allow）を数える。後者を数えないと、別の Sid で
+// 足された配信の文を、宣言との突き合わせが見落とす。Action を読めない Allow も数える。
+func (s deliveryStatement) delivers() bool {
+	if strings.HasPrefix(s.Sid, auditConfigDelivery) {
+		return true
+	}
+
+	if s.Effect != "Allow" {
+		return false
+	}
+
+	actions, ok := policyStrings(s.Action)
+	if !ok {
+		return true
+	}
+
+	return slices.ContainsFunc(actions, func(a string) bool {
+		matched, err := path.Match(strings.ToLower(a), strings.ToLower(auditDeliveryAction))
+
+		return err != nil || matched
+	})
+}
+
 // account は、文が landingARN の Bucket への、1つのアカウントの Config の配信の文であれば、そのアカウントの ID。
 // Sid の末尾・Resource の接頭辞・aws:SourceAccount の3つが同じ ID で、Effect が Allow、principal が Config の service
-// だけであることを求める。
+// だけ、Action が auditDeliveryAction だけであることを求める。
 func (s deliveryStatement) account(landingARN string) (string, bool) {
 	id := strings.TrimPrefix(s.Sid, auditConfigDelivery)
 	if !accountID.MatchString(id) || s.Effect != "Allow" {
+		return "", false
+	}
+
+	if action, ok := oneString(s.Action); !ok || action != auditDeliveryAction {
 		return "", false
 	}
 
@@ -130,18 +172,21 @@ func (s deliveryStatement) account(landingARN string) (string, bool) {
 				continue
 			}
 
-			if v, ok := oneString(raw); ok {
-				sourceAccounts = append(sourceAccounts, v)
+			v, ok := oneString(raw)
+			if !ok {
+				return "", false
 			}
+
+			sourceAccounts = append(sourceAccounts, v)
 		}
 	}
 
 	return id, slices.Equal(sourceAccounts, []string{id})
 }
 
-// checkConfigSourcePolicy は、受けの Bucket の Bucket Policy の配信の文（Sid が auditConfigDelivery で始まる文）が、
-// 宣言の配信元 sources とアカウントの集合で一致し、数も同じであることを確かめる（ADR-0702 決定15 の独立した経路の
-// 突き合わせ）。一致すれば true。行には env の名前と件数だけを出す。
+// checkConfigSourcePolicy は、受けの Bucket の Bucket Policy の配信の文（deliveryStatement.delivers）が、宣言の配信元
+// sources とアカウントの集合で一致し、数も同じであることを確かめる（ADR-0702 決定15 の独立した経路の突き合わせ）。
+// 一致すれば true。行には env の名前と件数だけを出す。
 func checkConfigSourcePolicy(c *client, r *report, w io.Writer, v auditVault, sources []configSource) (bool, error) {
 	var resp struct {
 		Policy string `json:"Policy"`
@@ -163,7 +208,7 @@ func checkConfigSourcePolicy(c *client, r *report, w io.Writer, v auditVault, so
 	statements, malformed := 0, 0
 
 	for _, s := range doc.Statement {
-		if !strings.HasPrefix(s.Sid, auditConfigDelivery) {
+		if !s.delivers() {
 			continue
 		}
 
@@ -208,7 +253,7 @@ func checkConfigSourcePolicy(c *client, r *report, w io.Writer, v auditVault, so
 	}
 
 	if malformed > 0 {
-		fmt.Fprintf(w, "  配信の文の形でない文（Effect・principal・Resource・aws:SourceAccount のどれかが違う）: %d 件\n", malformed)
+		fmt.Fprintf(w, "  配信の文の形でない、object の書き込みを許す文か配信の Sid の文（Sid・Effect・principal・Action・Resource・aws:SourceAccount のどれかが違う）: %d 件\n", malformed)
 	}
 
 	return matched, nil
@@ -229,13 +274,15 @@ type landingPage struct {
 	CommonPrefixes []struct {
 		Prefix string `json:"Prefix"`
 	} `json:"CommonPrefixes"`
+	KeyCount    *int   `json:"KeyCount"`
 	IsTruncated *bool  `json:"IsTruncated"`
 	Next        string `json:"NextContinuationToken"`
 }
 
 // listLanding は、bucket の prefix の下を、頁を最後までたどって visit に渡す。visit が true を返せばそこで止める。
-// delimited なら「/」で区切り、直下の段を CommonPrefixes に受ける。key と段が prefix の下に無い、継続の token が
-// 欠けた・繰り返した、のどれかで errAWSResponse。aws の失敗の文には key も token も載せない。
+// delimited なら「/」で区切り、直下の段を CommonPrefixes に受ける。KeyCount が key と段の数の和でない、IsTruncated が
+// 無い、key と段が prefix の下に無い、継続の token が欠けた・繰り返した、のどれかで errAWSResponse。aws の失敗の文
+// には key も token も載せない。
 func listLanding(c *client, bucket, prefix string, delimited bool, visit func(landingPage) (bool, error)) error {
 	seen := map[string]bool{}
 	token := ""
@@ -255,6 +302,10 @@ func listLanding(c *client, bucket, prefix string, delimited bool, visit func(la
 			return quietAWS("s3api list-objects-v2", err)
 		}
 
+		if page.KeyCount == nil || *page.KeyCount != len(page.Contents)+len(page.CommonPrefixes) || page.IsTruncated == nil {
+			return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: KeyCount か IsTruncated を読めません")
+		}
+
 		for _, o := range page.Contents {
 			if !strings.HasPrefix(o.Key, prefix) {
 				return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: 接頭辞の外の key が在ります")
@@ -267,7 +318,7 @@ func listLanding(c *client, bucket, prefix string, delimited bool, visit func(la
 			}
 		}
 
-		if page.IsTruncated != nil && *page.IsTruncated != (page.Next != "") || seen[page.Next] {
+		if *page.IsTruncated != (page.Next != "") || seen[page.Next] {
 			return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: 継続の token を読めません")
 		}
 
@@ -358,7 +409,7 @@ func sinceDayPrefixes(c *client, bucket, prefix string, since time.Time) ([]stri
 	return days, nil
 }
 
-// firstDelivery は、prefix の下の、Config が配信した object（key が auditDeliverySegments の段を持つ）の最初の1つ。
+// firstDelivery は、prefix の下の、Config が配信した object（key が auditDeliveryKey の形）の最初の1つ。
 // since が nil でなければ、LastModified が since 以後のものに限る。
 func firstDelivery(c *client, bucket, prefix string, since *time.Time) (landingObject, bool, error) {
 	var (
@@ -368,7 +419,7 @@ func firstDelivery(c *client, bucket, prefix string, since *time.Time) (landingO
 
 	err := listLanding(c, bucket, prefix, false, func(page landingPage) (bool, error) {
 		for _, o := range page.Contents {
-			if !slices.ContainsFunc(auditDeliverySegments, func(s string) bool { return strings.Contains(o.Key, s) }) {
+			if !auditDeliveryKey.MatchString(o.Key) {
 				continue
 			}
 
@@ -391,7 +442,8 @@ func firstDelivery(c *client, bucket, prefix string, since *time.Time) (landingO
 }
 
 // findConfigDelivery は、受けの Bucket の、アカウント id の Config の接頭辞の下を、region の段をすべてたどって、
-// Config が配信した object を1つ探す。見つけたらそこで止める。region の形でない段は errAWSResponse。
+// Config が配信した object を1つ探す。見つけたらそこで止める。region の形でない段が1つでも在れば、探す前に
+// errAWSResponse。
 func findConfigDelivery(c *client, bucket, id string, since *time.Time) (landingObject, bool, error) {
 	base := auditLandingPrefix + id + "/Config/"
 
@@ -400,11 +452,11 @@ func findConfigDelivery(c *client, bucket, id string, since *time.Time) (landing
 		return landingObject{}, false, err
 	}
 
-	for _, region := range regions {
-		if !auditRegion.MatchString(region) {
-			return landingObject{}, false, xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: Config の key の region の段を読めません")
-		}
+	if slices.ContainsFunc(regions, func(r string) bool { return !auditRegion.MatchString(r) }) {
+		return landingObject{}, false, xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: Config の key の region の段を読めません")
+	}
 
+	for _, region := range regions {
 		prefixes := []string{base + region + "/"}
 
 		if since != nil {
@@ -436,7 +488,7 @@ func checkConfigSource(c *client, r *report, w io.Writer, v auditVault, src conf
 
 	what := label + "が受けの Bucket に配信した object が在る（いつの配信かは見ていない）"
 	if since != nil {
-		what = label + "が " + since.UTC().Format(auditSinceLayout) + " 以後に受けの Bucket に配信した object が在る"
+		what = label + "が " + since.UTC().Format(time.RFC3339Nano) + " 以後に受けの Bucket に配信した object が在る"
 	}
 
 	r.check(found, what)

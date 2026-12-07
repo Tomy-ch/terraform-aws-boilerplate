@@ -26,6 +26,8 @@ const (
 	getLAReplicaRet   = "s3api get-object-retention --bucket " + auditBucket + " --key " + auditLAKey
 	landingARN        = "arn:aws:s3:::" + auditLanding
 	noSuchKey         = "An error occurred (NoSuchKey) when calling the GetObjectRetention operation: The specified key does not exist."
+	noObjectLock      = "An error occurred (NoSuchObjectLockConfiguration) when calling the GetObjectRetention operation"
+	malformedLine     = "  配信の文の形でない、object の書き込みを許す文か配信の Sid の文（Sid・Effect・principal・Action・Resource・aws:SourceAccount のどれかが違う）: "
 )
 
 // listObjects と listSegments は、受けの Bucket の prefix の下の、区切らない一覧と「/」で区切る一覧の呼び出し。
@@ -95,6 +97,8 @@ func pageOf(t *testing.T, next string, segments []string, keys ...[2]string) aws
 		page["CommonPrefixes"] = prefixes
 	}
 
+	page["KeyCount"] = len(contents) + len(prefixes)
+
 	return ok(auditJSON(t, page))
 }
 
@@ -105,9 +109,12 @@ func regionsOf(base string, regions ...string) awsResult {
 		prefixes[i] = `{"Prefix":"` + base + r + `/"}`
 	}
 
-	return ok(`{"IsTruncated":false,"Contents":[{"Key":"` + base + `ConfigWritabilityCheckFile","LastModified":"` + replicaCreated +
-		`"}],"CommonPrefixes":[` + strings.Join(prefixes, ",") + `]}`)
+	return ok(`{"IsTruncated":false,"KeyCount":` + strconv.Itoa(1+len(regions)) + `,"Contents":[{"Key":"` + base +
+		`ConfigWritabilityCheckFile","LastModified":"` + replicaCreated + `"}],"CommonPrefixes":[` + strings.Join(prefixes, ",") + `]}`)
 }
+
+// noObjects は、何も無い接頭辞の list-objects-v2 の応答。
+const noObjects = `{"KeyCount":0,"IsTruncated":false}`
 
 func utc(t *testing.T, s string) time.Time {
 	t.Helper()
@@ -124,7 +131,7 @@ func assertNoIdentifiers(t *testing.T, text string) {
 
 	assert.NotRegexp(t, `[0-9]{12}`, text)
 
-	for _, mark := range []string{"arn:", auditLanding, auditBucket, "Config/", ".json.gz", "ConfigHistory", "ConfigSnapshot", auditOrgID, "token-mark", "role-mark", "session-mark"} {
+	for _, mark := range []string{"arn:", "tabp-log-archive-audit", "organization-baseline", "AWSConfigBucketDelivery", "AWSLogs/<account>", "Config/", ".json.gz", "ConfigHistory", "ConfigSnapshot", auditOrgID, "token-mark", "role-mark", "session-mark"} {
 		assert.NotContains(t, text, mark)
 	}
 }
@@ -188,17 +195,107 @@ func Test_resolveConfigSources(t *testing.T) {
 		assert.Empty(t, got)
 	})
 
-	for name, envs := range map[string][]string{
-		"対応表に無い env":         {"admin", "dev"},
-		"同じアカウントに解ける2つの env": {"log-archive", "twin"},
-	} {
+	fails := map[string]struct {
+		envs []string
+		want string
+	}{
+		"対応表に無い env":         {[]string{"admin", "dev"}, "宣言の配信元 dev が、アカウントの ID の対応表にありません"},
+		"同じアカウントに解ける2つの env": {[]string{"log-archive", "twin"}, "宣言の配信元 twin が、ほかの配信元と同じアカウントに解けます"},
+	}
+
+	for name, c := range fails {
 		t.Run(name+"なら errAWSResponse で、ID を文に載せない", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := resolveConfigSources(envs, ids)
+			_, err := resolveConfigSources(c.envs, ids)
 			require.ErrorIs(t, err, errAWSResponse)
-			assert.Contains(t, err.Error(), envs[1])
+			assert.Contains(t, err.Error(), c.want)
 			assert.NotRegexp(t, `[0-9]{12}`, err.Error())
+		})
+	}
+}
+
+func Test_policyStrings(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		raw  string
+		want []string
+		ok   bool
+	}{
+		"文字列":    {`"a"`, []string{"a"}, true},
+		"文字列の配列": {`["a","b"]`, []string{"a", "b"}, true},
+		"空の配列":   {`[]`, []string{}, true},
+		"数":      {`1`, nil, false},
+		"object": {`{"a":"b"}`, nil, false},
+		"数を含む配列": {`["a",1]`, nil, false},
+		"値が無い":   {``, nil, false},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := policyStrings(json.RawMessage(c.raw))
+			assert.Equal(t, c.want, got)
+			assert.Equal(t, c.ok, ok)
+		})
+	}
+}
+
+func Test_deliveryStatement_delivers(t *testing.T) {
+	t.Parallel()
+
+	delivers := func(t *testing.T, st map[string]any) bool {
+		t.Helper()
+
+		var s deliveryStatement
+		require.NoError(t, json.Unmarshal([]byte(auditJSON(t, st)), &s))
+
+		return s.delivers()
+	}
+
+	plain := func(effect string, action any) map[string]any {
+		return map[string]any{"Sid": "Other", "Effect": effect, "Principal": "*", "Action": action, "Resource": landingARN + "/*"}
+	}
+
+	counted := map[string]map[string]any{
+		"配信の Sid の文":                 deliveryOf(auditAdmin),
+		"配信の Sid で Effect が Deny の文": changed(deliveryOf(auditAdmin), "Effect", "Deny"),
+		"配信の Sid で Action が読み取りの文":   changed(deliveryOf(auditAdmin), "Action", "s3:GetObject"),
+		"別の Sid で s3:PutObject を許す文": plain("Allow", "s3:PutObject"),
+		"別の Sid で s3:* を許す文":         plain("Allow", "s3:*"),
+		"別の Sid で * を許す文":            plain("Allow", "*"),
+		"別の Sid で s3:Put* を許す文":      plain("Allow", "s3:Put*"),
+		"別の Sid で s3:Put?????? を許す文": plain("Allow", "s3:Put??????"),
+		"Action の大文字と小文字が違う文":        plain("Allow", "S3:putobject"),
+		"Action の配列に書き込みを含む文":        plain("Allow", []string{"s3:GetObject", "s3:PutObject"}),
+		"Action を読めない Allow の文":      plain("Allow", 1),
+		"Action が無い Allow の文":        {"Sid": "Other", "Effect": "Allow", "NotAction": "s3:GetObject"},
+		"Action の型が壊れた Allow の文":     plain("Allow", "s3:[PutObject"),
+	}
+
+	for name, st := range counted {
+		t.Run(name+"は数える", func(t *testing.T) {
+			t.Parallel()
+			assert.True(t, delivers(t, st))
+		})
+	}
+
+	skipped := map[string]map[string]any{
+		"書き込みを拒む文":               plain("Deny", "s3:PutObject"),
+		"すべてを拒む文":                plain("Deny", "s3:*"),
+		"読み取りだけを許す文":             plain("Allow", []string{"s3:GetBucketAcl", "s3:ListBucket"}),
+		"s3:PutObjectAcl だけを許す文": plain("Allow", "s3:PutObjectAcl"),
+		"ほかの service の書き込みを許す文":  plain("Allow", "sqs:SendMessage"),
+		"Action が空の配列の Allow の文": plain("Allow", []string{}),
+		"Effect が無く Sid も配信でない文": {"Sid": "Other", "Action": "s3:PutObject"},
+	}
+
+	for name, st := range skipped {
+		t.Run(name+"は数えない", func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, delivers(t, st))
 		})
 	}
 }
@@ -251,6 +348,7 @@ func Test_deliveryStatement_account(t *testing.T) {
 
 	goods := map[string]map[string]any{
 		"宣言の形の文":                      deliveryOf(auditAdmin),
+		"Action が文字列1つの配列":            changed(deliveryOf(auditAdmin), "Action", []string{"s3:PutObject"}),
 		"Resource が文字列1つの配列":          changed(deliveryOf(auditAdmin), "Resource", []string{landingARN + "/" + auditConfigBase + "*"}),
 		"service が文字列1つの配列":           changed(deliveryOf(auditAdmin), "Principal", map[string]any{"Service": []string{"config.amazonaws.com"}}),
 		"aws:SourceAccount が文字列1つの配列": changed(deliveryOf(auditAdmin), "Condition", sourceAccount([]string{auditAdmin})),
@@ -268,6 +366,10 @@ func Test_deliveryStatement_account(t *testing.T) {
 	}
 
 	bads := map[string]map[string]any{
+		"Action が s3:GetObject":       changed(deliveryOf(auditAdmin), "Action", "s3:GetObject"),
+		"Action が s3:*":               changed(deliveryOf(auditAdmin), "Action", "s3:*"),
+		"Action が2つ":                  changed(deliveryOf(auditAdmin), "Action", []string{"s3:PutObject", "s3:PutObjectAcl"}),
+		"Action が無い":                  changed(deliveryOf(auditAdmin), "Action", nil),
 		"Sid の末尾が12桁でない":              changed(deliveryOf(auditAdmin), "Sid", "AWSConfigBucketDelivery1111"),
 		"Sid の末尾が無い":                  changed(deliveryOf(auditAdmin), "Sid", "AWSConfigBucketDelivery"),
 		"Effect が Deny":               changed(deliveryOf(auditAdmin), "Effect", "Deny"),
@@ -373,19 +475,45 @@ func Test_checkConfigSourcePolicy(t *testing.T) {
 				return landingPolicyOf(t, deliveryOf(auditAdmin),
 					changed(deliveryOf(auditLA), "Condition", map[string]any{"StringEquals": map[string]any{"aws:SourceAccount": auditAdmin}}))
 			},
-			line(2, 2), []string{"  Bucket Policy に配信の文が無い配信元: log-archive\n", "  配信の文の形でない文（Effect・principal・Resource・aws:SourceAccount のどれかが違う）: 1 件\n"},
+			line(2, 2), []string{"  Bucket Policy に配信の文が無い配信元: log-archive\n", malformedLine + "1 件\n"},
 		},
 		"Sid は合うが、Resource がほかのアカウントの接頭辞": {
 			func(t *testing.T) awsResult {
 				return landingPolicyOf(t, deliveryOf(auditAdmin), changed(deliveryOf(auditLA), "Resource", landingARN+"/"+auditConfigBase+"*"))
 			},
-			line(2, 2), []string{"  配信の文の形でない文（Effect・principal・Resource・aws:SourceAccount のどれかが違う）: 1 件\n"},
+			line(2, 2), []string{malformedLine + "1 件\n"},
+		},
+		"宣言の文はそろうが、別の Sid で、宣言に無いアカウントの配信を許す文が在る": {
+			func(t *testing.T) awsResult {
+				return landingPolicyOf(t, deliveryOf(auditAdmin), deliveryOf(auditLA), changed(deliveryOf(stagingProdAccount), "Sid", "SandboxDelivery"))
+			},
+			line(2, 3), []string{malformedLine + "1 件\n"},
+		},
+		"宣言の文はそろうが、別の Sid で、だれにでも書き込みを許す文が在る": {
+			func(t *testing.T) awsResult {
+				return landingPolicyOf(t, deliveryOf(auditAdmin), deliveryOf(auditLA),
+					map[string]any{"Sid": "Open", "Effect": "Allow", "Principal": "*", "Action": "s3:*", "Resource": landingARN + "/*"})
+			},
+			line(2, 3), []string{malformedLine + "1 件\n"},
+		},
+		"配信の文の Action が読み取りに替わっている": {
+			func(t *testing.T) awsResult {
+				return landingPolicyOf(t, deliveryOf(auditAdmin), changed(deliveryOf(auditLA), "Action", "s3:GetObject"))
+			},
+			line(2, 2), []string{"  Bucket Policy に配信の文が無い配信元: log-archive\n", malformedLine + "1 件\n"},
+		},
+		"aws:SourceAccount の片方が正しく、大文字と小文字の違う key のもう片方が複数のアカウント": {
+			func(t *testing.T) awsResult {
+				return landingPolicyOf(t, deliveryOf(auditAdmin), changed(deliveryOf(auditLA), "Condition",
+					map[string]any{"StringEquals": map[string]any{"aws:SourceAccount": auditLA, "AWS:SourceAccount": []string{auditLA, stagingProdAccount}}}))
+			},
+			line(2, 2), []string{"  Bucket Policy に配信の文が無い配信元: log-archive\n", malformedLine + "1 件\n"},
 		},
 		"集合は合うが、配信の文の形でない文が余分に在る": {
 			func(t *testing.T) awsResult {
 				return landingPolicyOf(t, deliveryOf(auditAdmin), deliveryOf(auditLA), changed(deliveryOf(auditLA), "Effect", "Deny"))
 			},
-			line(2, 3), []string{"  配信の文の形でない文（Effect・principal・Resource・aws:SourceAccount のどれかが違う）: 1 件\n"},
+			line(2, 3), []string{malformedLine + "1 件\n"},
 		},
 	}
 
@@ -519,29 +647,26 @@ func Test_listLanding(t *testing.T) {
 	t.Run("何も無い一覧は、空の頁を1つ渡して終わる", func(t *testing.T) {
 		t.Parallel()
 
-		seen, _, err := collect(t, map[string]awsResult{first: ok(`{"RequestCharged":null}`)}, false, "")
+		seen, _, err := collect(t, map[string]awsResult{first: ok(`{"RequestCharged":null,"KeyCount":0,"IsTruncated":false}`)}, false, "")
 		require.NoError(t, err)
 		assert.Empty(t, seen)
 	})
 
-	t.Run("IsTruncated が無くても、継続の token が在ればたどる", func(t *testing.T) {
-		t.Parallel()
-
-		seen, _, err := collect(t, map[string]awsResult{
-			first:  ok(`{"NextContinuationToken":"token-mark-1","Contents":[{"Key":"` + prefix + `a","LastModified":"` + replicaCreated + `"}]}`),
-			second: pageOf(t, "", nil, key("b")),
-		}, false, "")
-		require.NoError(t, err)
-		assert.Equal(t, []string{"a", "b"}, seen)
-	})
-
 	shapes := map[string]map[string]awsResult{
-		"key が接頭辞の外":                      {first: pageOf(t, "", nil, [2]string{"other/" + prefix + "a", replicaCreated})},
-		"段が接頭辞の外":                         {first: pageOf(t, "", []string{"other/2026/"})},
-		"段が接頭辞そのもの":                       {first: pageOf(t, "", []string{prefix})},
-		"段が / で終わらない":                     {first: pageOf(t, "", []string{prefix + "2026"})},
-		"IsTruncated が true で token が無い":  {first: ok(`{"IsTruncated":true}`)},
-		"IsTruncated が false で token が在る": {first: ok(`{"IsTruncated":false,"NextContinuationToken":"token-mark-1"}`)},
+		"key が接頭辞の外":                             {first: pageOf(t, "", nil, [2]string{"other/" + prefix + "a", replicaCreated})},
+		"段が接頭辞の外":                                {first: pageOf(t, "", []string{"other/2026/"})},
+		"段が接頭辞そのもの":                              {first: pageOf(t, "", []string{prefix})},
+		"段が / で終わらない":                            {first: pageOf(t, "", []string{prefix + "2026"})},
+		"IsTruncated が true で token が無い":         {first: ok(`{"KeyCount":0,"IsTruncated":true}`)},
+		"IsTruncated が false で token が在る":        {first: ok(`{"KeyCount":0,"IsTruncated":false,"NextContinuationToken":"token-mark-1"}`)},
+		"空の object":                              {first: ok(`{}`)},
+		"KeyCount が無い":                           {first: ok(`{"IsTruncated":false}`)},
+		"IsTruncated が無い":                        {first: ok(`{"KeyCount":0}`)},
+		"IsTruncated が無く token が在る":              {first: ok(`{"KeyCount":0,"NextContinuationToken":"token-mark-1"}`)},
+		"KeyCount が 0 で key が1つ在る":               {first: ok(`{"KeyCount":0,"IsTruncated":false,"Contents":[{"Key":"` + prefix + `2026/12/4/ConfigHistory/x.json.gz","LastModified":"` + replicaCreated + `"}]}`)},
+		"KeyCount が 0 で段が1つ在る":                   {first: ok(`{"KeyCount":0,"IsTruncated":false,"CommonPrefixes":[{"Prefix":"` + prefix + `2026/"}]}`)},
+		"KeyCount が key と段の数の和より多い":              {first: ok(`{"KeyCount":2,"IsTruncated":false,"Contents":[{"Key":"` + prefix + `a","LastModified":"` + replicaCreated + `"}]}`)},
+		"配信を持つ頁の IsTruncated が true で token が無い": {first: ok(`{"KeyCount":1,"IsTruncated":true,"Contents":[{"Key":"` + prefix + `2026/12/4/ConfigHistory/x.json.gz","LastModified":"` + replicaCreated + `"}]}`)},
 		"継続の token が前の頁と同じ": {
 			first:  pageOf(t, "token-mark-1", nil, key("a")),
 			second: pageOf(t, "token-mark-1", nil, key("b")),
@@ -553,16 +678,17 @@ func Test_listLanding(t *testing.T) {
 		},
 		"応答が null":        {first: ok(`null`)},
 		"応答が JSON でない":    {first: ok(`not-json`)},
-		"Contents が配列でない": {first: ok(`{"Contents":{"Key":"x"}}`)},
+		"Contents が配列でない": {first: ok(`{"KeyCount":1,"IsTruncated":false,"Contents":{"Key":"x"}}`)},
 	}
 
 	for name, responses := range shapes {
 		t.Run(name+"なら errAWSResponse で、文に key も token も載せない", func(t *testing.T) {
 			t.Parallel()
 
-			_, _, err := collect(t, responses, false, "")
+			seen, _, err := collect(t, responses, false, "2026/12/4/ConfigHistory/x.json.gz")
 			require.ErrorIs(t, err, errAWSResponse)
 			assertNoIdentifiers(t, err.Error())
+			assert.NotContains(t, seen, "2026/12/4/ConfigHistory/x.json.gz", "読めない頁の中身を visit に渡さない")
 		})
 	}
 
@@ -739,9 +865,9 @@ func Test_sinceDayPrefixes(t *testing.T) {
 		since string
 		want  []string
 	}{
-		"月の初日なら、前の月の末日から":      {"2026-12-01T00:00:00Z", []string{region + "2026/11/30/", region + "2026/12/1/"}},
+		"月の初日なら、前の月の末日から":      {"2026-12-01T00:00:00Z", []string{region + "2026/11/30/", region + "2026/12/1/", region + "2026/12/30/", region + "2026/12/31/", region + "2027/1/1/"}},
 		"年の初日なら、前の年の末日から":      {"2027-01-01T00:00:00Z", []string{region + "2026/12/31/", region + "2027/1/1/"}},
-		"日の終わりの1秒前でも、同じ日の前日から": {"2026-12-01T23:59:59Z", []string{region + "2026/11/30/", region + "2026/12/1/"}},
+		"日の終わりの1秒前でも、同じ日の前日から": {"2026-12-01T23:59:59Z", []string{region + "2026/11/30/", region + "2026/12/1/", region + "2026/12/30/", region + "2026/12/31/", region + "2027/1/1/"}},
 	}
 
 	for name, c := range boundaries {
@@ -752,15 +878,13 @@ func Test_sinceDayPrefixes(t *testing.T) {
 				listSegments(region):              segments(t, region, "2026", "2027"),
 				listSegments(region + "2026/"):    segments(t, region+"2026/", "10", "11", "12"),
 				listSegments(region + "2026/11/"): segments(t, region+"2026/11/", "29", "30"),
-				listSegments(region + "2026/12/"): segments(t, region+"2026/12/", "1", "31"),
+				listSegments(region + "2026/12/"): segments(t, region+"2026/12/", "1", "30", "31"),
 				listSegments(region + "2027/"):    segments(t, region+"2027/", "1"),
 				listSegments(region + "2027/1/"):  segments(t, region+"2027/1/", "1"),
 			})
 			got, err := sinceDayPrefixes(testClient(f), auditLanding, region, utc(t, c.since))
 			require.NoError(t, err)
-			assert.Subset(t, got, c.want)
-			assert.Equal(t, c.want, got[:len(c.want)])
-			assert.NotContains(t, got, region+"2026/11/29/")
+			assert.Equal(t, c.want, got)
 			assert.NotContains(t, f.joined(), listSegments(region+"2026/10/"))
 		})
 	}
@@ -775,7 +899,18 @@ func Test_sinceDayPrefixes(t *testing.T) {
 	})
 
 	shapes := map[string]map[string]awsResult{
-		"年の段が数でない": {listSegments(region): segments(t, region, "ConfigHistory")},
+		"年の段が数でない":  {listSegments(region): segments(t, region, "ConfigHistory")},
+		"年の段が0":     {listSegments(region): segments(t, region, "0")},
+		"年の段が10000": {listSegments(region): segments(t, region, "10000")},
+		"月の段が0": {
+			listSegments(region):           segments(t, region, "2026"),
+			listSegments(region + "2026/"): segments(t, region+"2026/", "0"),
+		},
+		"日の段が0": {
+			listSegments(region):              segments(t, region, "2026"),
+			listSegments(region + "2026/"):    segments(t, region+"2026/", "12"),
+			listSegments(region + "2026/12/"): segments(t, region+"2026/12/", "0"),
+		},
 		"月の段が13": {
 			listSegments(region):           segments(t, region, "2026"),
 			listSegments(region + "2026/"): segments(t, region+"2026/", "13"),
@@ -850,9 +985,13 @@ func Test_firstDelivery(t *testing.T) {
 	})
 
 	nones := map[string]awsResult{
-		"何も無い":             ok(`{}`),
-		"配信の段を持たない key だけ": pageOf(t, "", nil, [2]string{prefix + "ConfigWritabilityCheckFile", replicaCreated}, [2]string{other, replicaCreated}),
-		"段の名前で終わる key だけ":  pageOf(t, "", nil, [2]string{prefix + "2026/12/4/ConfigHistory", replicaCreated}),
+		"何も無い":                            ok(noObjects),
+		"配信の段を持たない key だけ":                pageOf(t, "", nil, [2]string{prefix + "ConfigWritabilityCheckFile", replicaCreated}, [2]string{other, replicaCreated}),
+		"段の名前で終わる key だけ":                 pageOf(t, "", nil, [2]string{prefix + "2026/12/4/ConfigHistory", replicaCreated}),
+		"段の名前と / で終わる、空の object の key だけ": pageOf(t, "", nil, [2]string{prefix + "2026/12/4/ConfigHistory/", replicaCreated}, [2]string{prefix + "2026/12/4/ConfigSnapshot/", replicaCreated}),
+		"日の段の下でない ConfigHistory の key だけ": pageOf(t, "", nil, [2]string{prefix + "ConfigHistory/x.json.gz", replicaCreated}, [2]string{prefix + "2026/12/ConfigHistory/x.json.gz", replicaCreated}),
+		"配信の段の下にさらに段を持つ key だけ":           pageOf(t, "", nil, [2]string{prefix + "2026/12/4/ConfigHistory/sub/x.json.gz", replicaCreated}),
+		"年・月・日の段が数でない key だけ":             pageOf(t, "", nil, [2]string{prefix + "y/m/d/ConfigHistory/x.json.gz", replicaCreated}),
 	}
 
 	for name, page := range nones {
@@ -896,6 +1035,20 @@ func Test_firstDelivery(t *testing.T) {
 		assert.Equal(t, snapshot, obj.key)
 	})
 
+	t.Run("since より前の配信だけの頁の次の頁にある、以後の配信を返す", func(t *testing.T) {
+		t.Parallel()
+
+		since := utc(t, "2026-12-04T01:00:00Z")
+		obj, found, f, err := run(t, &since, map[string]awsResult{
+			listObjects(prefix): pageOf(t, "token-mark-1", nil, [2]string{history, "2026-12-03T23:00:00+00:00"}),
+			listObjects(prefix) + " --continuation-token token-mark-1": pageOf(t, "", nil, [2]string{snapshot, "2026-12-04T02:00:00+00:00"}),
+		})
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, snapshot, obj.key)
+		assert.Len(t, f.joined(), 2)
+	})
+
 	t.Run("配信の object の LastModified が時刻でなければ errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -937,7 +1090,7 @@ func Test_findConfigDelivery(t *testing.T) {
 
 		obj, ok, f, err := run(t, nil, map[string]awsResult{
 			listConfigRegions:     regionsOf(auditConfigBase, "ap-northeast-1", "us-east-1", "us-west-2"),
-			listObjects(tokyo):    ok(`{}`),
+			listObjects(tokyo):    ok(noObjects),
 			listObjects(virginia): pageOf(t, "", nil, [2]string{found, replicaCreated}),
 		})
 		require.NoError(t, err)
@@ -952,7 +1105,7 @@ func Test_findConfigDelivery(t *testing.T) {
 		_, ok, f, err := run(t, nil, map[string]awsResult{
 			listConfigRegions:     regionsOf(auditConfigBase, "ap-northeast-1", "us-east-1"),
 			listObjects(tokyo):    pageOf(t, "", nil, [2]string{tokyo + "2026/12/7/OversizedChangeNotification/z", replicaCreated}),
-			listObjects(virginia): ok(`{}`),
+			listObjects(virginia): ok(noObjects),
 		})
 		require.NoError(t, err)
 		assert.False(t, ok)
@@ -971,31 +1124,64 @@ func Test_findConfigDelivery(t *testing.T) {
 	t.Run("接頭辞の下に何も無ければ、無いと返す", func(t *testing.T) {
 		t.Parallel()
 
-		_, ok, _, err := run(t, nil, map[string]awsResult{listConfigRegions: ok(`{}`)})
+		_, ok, _, err := run(t, nil, map[string]awsResult{listConfigRegions: ok(noObjects)})
 		require.NoError(t, err)
 		assert.False(t, ok)
 	})
 
-	for name, segment := range map[string]string{"region の形でない段": "2026", "大文字の段": "ConfigHistory", "番号の無い段": "us-east"} {
+	for name, segment := range map[string]string{"region の形でない段": "2026", "大文字の段": "ConfigHistory", "番号の無い段": "us-east", "先頭が5文字の段": "abcde-east-1", "先頭が1文字の段": "a-east-1"} {
 		t.Run(name+"が在れば errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
 			_, _, _, err := run(t, nil, map[string]awsResult{
 				listConfigRegions:  regionsOf(auditConfigBase, "ap-northeast-1", segment),
-				listObjects(tokyo): ok(`{}`),
+				listObjects(tokyo): ok(noObjects),
 			})
 			require.ErrorIs(t, err, errAWSResponse)
 			assertNoIdentifiers(t, err.Error())
 		})
 	}
 
+	t.Run("region の形でない段が、配信の在る region の後ろに在っても、object を読む前に errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, f, err := run(t, nil, map[string]awsResult{
+			listConfigRegions:  regionsOf(auditConfigBase, "ap-northeast-1", "z-invalid"),
+			listObjects(tokyo): pageOf(t, "", nil, [2]string{tokyo + "2026/12/7/ConfigHistory/x.json.gz", replicaCreated}),
+		})
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Equal(t, []string{listConfigRegions}, f.joined())
+	})
+
+	t.Run("region の object の一覧の失敗を、次の region へ進まずに返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, f, err := run(t, nil, map[string]awsResult{
+			listConfigRegions:  regionsOf(auditConfigBase, "ap-northeast-1", "us-east-1"),
+			listObjects(tokyo): ok(`null`),
+		})
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.NotContains(t, f.joined(), listObjects(virginia))
+	})
+
+	t.Run("先頭が4文字の region の名前も region として読む", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok, _, err := run(t, nil, map[string]awsResult{
+			listConfigRegions: regionsOf(auditConfigBase, "eusc-de-east-1"),
+			listObjects(auditConfigBase + "eusc-de-east-1/"): ok(noObjects),
+		})
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+
 	t.Run("partition の違う region の名前も region として読む", func(t *testing.T) {
 		t.Parallel()
 
 		_, ok, _, err := run(t, nil, map[string]awsResult{
 			listConfigRegions: regionsOf(auditConfigBase, "us-gov-west-1", "cn-north-1"),
-			listObjects(auditConfigBase + "us-gov-west-1/"): ok(`{}`),
-			listObjects(auditConfigBase + "cn-north-1/"):    ok(`{}`),
+			listObjects(auditConfigBase + "us-gov-west-1/"): ok(noObjects),
+			listObjects(auditConfigBase + "cn-north-1/"):    ok(noObjects),
 		})
 		require.NoError(t, err)
 		assert.False(t, ok)
@@ -1180,20 +1366,23 @@ func Test_checkConfigReplica(t *testing.T) {
 	ngs := map[string]struct {
 		responses map[string]awsResult
 		ng        string
+		lines     int
 	}{
-		"mode が GOVERNANCE": {with(good(), getReplicaRet, retentionOf("GOVERNANCE", replicaRetainEnd)), modeLine},
-		"replica に保持が無い":    {with(good(), getReplicaRet, fail(t, "An error occurred (NoSuchObjectLockConfiguration) when calling the GetObjectRetention operation")), lockLine},
-		"replica が無い":       {with(good(), getReplicaRet, fail(t, noSuchKey)), replicaLine},
+		"mode が GOVERNANCE": {with(good(), getReplicaRet, retentionOf("GOVERNANCE", replicaRetainEnd)), modeLine, 5},
+		"replica に保持が無い":    {with(good(), getReplicaRet, fail(t, noObjectLock)), lockLine, 2},
+		"replica が無い":       {with(good(), getReplicaRet, fail(t, noSuchKey)), replicaLine, 1},
 	}
 
 	for name, c := range ngs {
-		t.Run(name+"なら、その行を NG にする", func(t *testing.T) {
+		t.Run(name+"なら、その行だけを NG にし、後の行を出さない", func(t *testing.T) {
 			t.Parallel()
 
 			out, _, err, res := run(t, c.responses)
 			require.NoError(t, err)
 			require.ErrorIs(t, res, errNG)
 			assert.Contains(t, out, "❌ "+c.ng)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+			assert.Equal(t, c.lines, strings.Count(out, "\n")-1, "見出しを除いた行の数")
 			assertNoIdentifiers(t, out)
 		})
 	}
@@ -1269,7 +1458,7 @@ func Test_checkConfigSource(t *testing.T) {
 	t.Run("配信が無ければ、その行を NG にし、replica を読まない", func(t *testing.T) {
 		t.Parallel()
 
-		out, f, err, res := run(t, nil, with(sourceResponses(t), listConfigObjects, ok(`{}`)))
+		out, f, err, res := run(t, nil, with(sourceResponses(t), listConfigObjects, ok(noObjects)))
 		require.NoError(t, err)
 		require.ErrorIs(t, res, errNG)
 		assert.Equal(t, "# t\n❌ Config（admin）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）\n", out)
@@ -1297,6 +1486,15 @@ func Test_checkConfigSource(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, res, errNG)
 		assert.Contains(t, out, "❌ Config（admin）が 2026-12-04T01:00:01Z 以後に受けの Bucket に配信した object が在る\n")
+	})
+
+	t.Run("since の小数秒は、比べた値のまま行に出す", func(t *testing.T) {
+		t.Parallel()
+
+		at := utc(t, "2026-12-04T01:00:00.9Z")
+		out, _, err, _ := run(t, &at, with(sourceResponses(t), listSegments(auditConfigBase+testRegion+"/"), ok(noObjects)))
+		require.NoError(t, err)
+		assert.Contains(t, out, "❌ Config（admin）が 2026-12-04T01:00:00.9Z 以後に受けの Bucket に配信した object が在る\n")
 	})
 
 	t.Run("一覧の失敗は確認に通さず、行を出さない", func(t *testing.T) {
@@ -1345,7 +1543,7 @@ func Test_checkConfigSources(t *testing.T) {
 		resp func(t *testing.T) awsResult
 		line string
 	}{
-		"接頭辞に何も無い":                {listConfigRegions, func(*testing.T) awsResult { return ok(`{}`) }, "❌ Config（admin）が受けの Bucket に配信した object が在る"},
+		"接頭辞に何も無い":                {listConfigRegions, func(*testing.T) awsResult { return ok(noObjects) }, "❌ Config（admin）が受けの Bucket に配信した object が在る"},
 		"region の段が無く、直下のファイルだけ":  {listConfigRegions, func(*testing.T) awsResult { return regionsOf(auditConfigBase) }, "❌ Config（admin）が受けの Bucket に配信した object が在る"},
 		"object は在るが、replica が無い": {getReplicaRet, func(t *testing.T) awsResult { return fail(t, noSuchKey) }, "❌ Config（admin）: 保管庫の同じ key に replica が在る"},
 	}
@@ -1405,6 +1603,21 @@ func Test_auditAccountIDs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{"admin": auditAdmin, "log-archive": auditLA}, got)
 	})
+
+	for name, value := range map[string]string{
+		"対応表の log-archive が別のアカウント":                `{"log-archive":"` + stagingProdAccount + `"}`,
+		"対応表に log-archive が無い":                     `{"dev":"` + auditLA + `"}`,
+		"対応表の log-archive とほかの env の ID が入れ替わっている": `{"log-archive":"` + stagingProdAccount + `","prd":"` + auditLA + `"}`,
+	} {
+		t.Run(name+"なら errPrecondition で、ID を文に載せない", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{accountIDsParam: accountIDsOf(t, value)})
+			_, err := auditAccountIDs(testClient(f), auditCaller{account: auditLA, partition: "aws"}, testProject, orgIdentity{id: auditOrgID, management: auditAdmin})
+			require.ErrorIs(t, err, errPrecondition)
+			assert.NotRegexp(t, `[0-9]{12}`, err.Error())
+		})
+	}
 
 	t.Run("parameter の読み取りの失敗を返す", func(t *testing.T) {
 		t.Parallel()
