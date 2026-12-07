@@ -149,6 +149,17 @@ func Test_client_call(t *testing.T) {
 		assert.Equal(t, [][]string{{"ssm", "get-parameter", "--output", "json", "--region", testRegion}}, f.calls)
 	})
 
+	t.Run("profile を持てば、--profile を --output の前に付けて起動する", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"organizations list-accounts": ok("{}")})
+		c := testClient(f)
+		c.profile = "tabp-ec2-report"
+		_, err := c.call("", "organizations", "list-accounts")
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{"organizations", "list-accounts", "--profile", "tabp-ec2-report", "--output", "json", "--region", testRegion}}, f.calls)
+	})
+
 	t.Run("region を渡せば、client の region の代わりに使う", func(t *testing.T) {
 		t.Parallel()
 
