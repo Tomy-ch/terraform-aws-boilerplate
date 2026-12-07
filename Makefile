@@ -61,6 +61,7 @@ include .makefiles/setup/ops-notification.mk
 include .makefiles/setup/dns-zone.mk
 include .makefiles/setup/audit-evidence.mk
 include .makefiles/setup/account-baseline.mk
+include .makefiles/setup/finops.mk
 # Docker関連
 include .makefiles/docker/lint.mk
 include .makefiles/docker/pin.mk
