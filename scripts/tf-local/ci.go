@@ -35,7 +35,7 @@ const maxTokenSize = 16 << 10
 
 var (
 	subPattern     = regexp.MustCompile(`^repo:[^\s:]+:environment:[A-Za-z0-9_.-]+$`)
-	counterPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	counterPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`) // lib/tfoutput の ValidCounter と同じ形（Test_planKey が突き合わせる）
 	branchPattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 	rootPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	// assumeErrorPattern は、aws CLI が API のエラーを stderr に書く行。行頭の接頭辞は CLI の版で変わるので見ない。

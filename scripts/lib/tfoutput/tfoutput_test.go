@@ -68,6 +68,26 @@ func TestObjectName(t *testing.T) {
 	})
 }
 
+func TestValidCounter(t *testing.T) {
+	t.Parallel()
+
+	t.Run("0 で始まらない、20桁までの数字を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		for _, s := range []string{"1", "9", "10", "12345678901234567890"} {
+			assert.True(t, ValidCounter(s), s)
+		}
+	})
+
+	t.Run("空・0 で始まる・21桁・数字でない字は受けない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, s := range []string{"", "0", "01", "123456789012345678901", "1a", "-1", "1 ", "１"} {
+			assert.False(t, ValidCounter(s), s)
+		}
+	})
+}
+
 func TestIsObjectOf(t *testing.T) {
 	t.Parallel()
 
@@ -91,6 +111,10 @@ func TestIsObjectOf(t *testing.T) {
 		"拡張子が違う":            "apply/1-1-dev-identity.json",
 		"下にもう1段在る":          "apply/1-1-dev-identity.txt/x",
 		"env の名前で終わる別の env": "apply/1-1-predev-identity.txt",
+		"/ で終わる":            "apply/5-1-dev-identity.txt/",
+		"run が 0 で始まる":      "apply/05-1-dev-identity.txt",
+		"attempt が 0":       "apply/5-0-dev-identity.txt",
+		"run が21桁":          "apply/123456789012345678901-1-dev-identity.txt",
 		"空":                 "",
 	} {
 		t.Run(name+"は false", func(t *testing.T) {

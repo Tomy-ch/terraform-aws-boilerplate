@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
+
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 )
 
@@ -605,6 +607,35 @@ func Test_planKey(t *testing.T) {
 		for _, p := range patterns {
 			assert.True(t, iamMatches([]string{p}, pr) || iamMatches([]string{p}, branch), "plan の role の Resource %s に当たる plan の全文の key が無い", p)
 		}
+	})
+
+	t.Run("run・attempt・Pull Request の番号の形は、lib/tfoutput の ValidCounter と同じ", func(t *testing.T) {
+		t.Parallel()
+
+		for _, n := range []string{"", "0", "1", "01", "9", "10", "12345678901234567890", "123456789012345678901", "1a", "-1"} {
+			assert.Equal(t, tfoutput.ValidCounter(n), counterPattern.MatchString(n), n)
+
+			_, err := planKey("1", "", n, "1", "admin-identity")
+			assert.Equal(t, tfoutput.ValidCounter(n), err == nil, "run "+n)
+
+			_, err = applyKey("1", n, "admin-identity")
+			assert.Equal(t, tfoutput.ValidCounter(n), err == nil, "attempt "+n)
+		}
+	})
+
+	t.Run("組んだ key は、その env と root の全文として読める", func(t *testing.T) {
+		t.Parallel()
+
+		for _, branch := range []string{"admin", "release/v0.1.0"} {
+			key, err := planKey("", branch, "12", "3", "log-archive-workload")
+			require.NoError(t, err)
+			assert.True(t, tfoutput.IsObjectOf(key, "log-archive", cientry.RootWorkload), key)
+			assert.False(t, tfoutput.IsObjectOf(key, "log-archive", cientry.RootIdentity), key)
+		}
+
+		key, err := applyKey("12", "3", "sandbox-identity")
+		require.NoError(t, err)
+		assert.True(t, tfoutput.IsObjectOf(key, "sandbox", cientry.RootIdentity), key)
 	})
 
 	t.Run("Pull Request の plan は pr/ の下に置く", func(t *testing.T) {

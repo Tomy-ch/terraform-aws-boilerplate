@@ -23,6 +23,7 @@ const (
 	permission_sets = {
 		read_only          = { managed_policy = "ReadOnlyAccess" }
 		terraform_plan     = { managed_policy = "ReadOnlyAccess" }
+		billing            = { managed_policy = "job-function/Billing" }
 		organization_admin = { managed_policy = "AdministratorAccess" }
 	}
 }
@@ -434,8 +435,12 @@ func Test_checkOutputRead(t *testing.T) {
 		o := orOptions(f, orOrgAdmin, orReadOnly)
 		o.env = "admin"
 		require.ErrorIs(t, checkOutputRead(o, testClient(f), &out), errNG)
-		assert.Contains(t, out.String(), "❌ apply の identity root の全文（apply/）: tabp-organization-admin は AccessDenied で読めない")
-		assert.Contains(t, out.String(), "✅ apply の identity root の全文（apply/）: tabp-read-only は AccessDenied で読めない")
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		require.Len(t, lines, 9)
+		assert.Equal(t, []string{
+			"❌ apply の identity root の全文（apply/）: tabp-organization-admin は AccessDenied で読めない",
+			"✅ apply の identity root の全文（apply/）: tabp-read-only は AccessDenied で読めない",
+		}, lines[5:7])
 		assert.Equal(t, 1, strings.Count(out.String(), "❌"))
 	})
 
@@ -705,7 +710,8 @@ func Test_permissionSetNames(t *testing.T) {
 		got, err := read(orAccessTF)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{
-			"read_only": "tabp-read-only", "terraform_plan": "tabp-terraform-plan", "organization_admin": "tabp-organization-admin",
+			"read_only": "tabp-read-only", "terraform_plan": "tabp-terraform-plan", "billing": "tabp-billing",
+			"organization_admin": "tabp-organization-admin",
 		}, got)
 	})
 
@@ -921,7 +927,11 @@ func Test_readOutputReadDecl(t *testing.T) {
 		"読み手が字面でない": {"dev", func(m map[string]string) {
 			m[root] = strings.Replace(m[root], `"tabp-terraform-plan"`, "var.reader", 1)
 		}, errDeclShape},
-		"読み手が一覧に無い名前":             {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-nope") }, errDeclShape},
+		"読み手が一覧に無い名前":                {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-nope") }, errDeclShape},
+		"読み手が一覧に在る別の permission set": {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-billing") }, errDeclShape},
+		"permission set の名前が重なる": {"dev", func(m map[string]string) {
+			m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, `"${var.project}-${replace(each.key, "_", "-")}"`, `"${var.project}-terraform-plan"`, 1)
+		}, errDeclShape},
 		"読み手が read-only":          {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-read-only") }, errDeclShape},
 		"読み手が organization_admin": {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-organization-admin") }, errDeclShape},
 		"一覧に read_only が無い": {"dev", func(m map[string]string) {
@@ -1406,10 +1416,16 @@ func Test_run_outputReadCheck(t *testing.T) {
 	t.Run("-deny-profiles の profile ごとに、その profile で資格情報を読む", func(t *testing.T) {
 		t.Parallel()
 
-		f := orWorld(t, nil)
+		f := orWorld(t, map[string]awsResult{
+			orCallerSTS + " --profile other":                ok(`{"Account":"` + orAccount + `","Arn":"` + orSSO("tabp-billing") + `"}`),
+			orGet(orPlan, orPlanKey) + " --profile other":   orDenied(t),
+			orGet(orApply, orApplyKey) + " --profile other": orDenied(t),
+		})
 		d := testDeps(f, "", nil)
 		d.readFile = readFiles(orFiles())
-		require.NoError(t, run(args(orReadOnly), &bytes.Buffer{}, d))
-		assert.Equal(t, []string{orCallerSTS, orCallerSTS + " --profile " + orReadOnly}, f.joined()[:2])
+		require.NoError(t, run(args("other,"+orReadOnly), &bytes.Buffer{}, d))
+		assert.Equal(t, []string{orCallerSTS, orCallerSTS + " --profile other", orCallerSTS + " --profile " + orReadOnly}, f.joined()[:3])
+		assert.Contains(t, f.joined(), orGet(orApply, orApplyKey)+" --profile other")
+		assert.Contains(t, f.joined(), orGet(orApply, orApplyKey)+" --profile "+orReadOnly)
 	})
 }

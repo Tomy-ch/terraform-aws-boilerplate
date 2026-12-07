@@ -223,6 +223,10 @@ func readOutputReadDecl(o options) (outputReadDecl, error) {
 		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "module "+stateBackendModule+" の project か env が、-project・-env と違います")
 	}
 
+	if d.reader == d.readOnly || d.reader == d.orgAdmin || d.readOnly == d.orgAdmin {
+		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "permission set "+readerSet+"・"+readOnlySet+"・"+organizationAdminSet+" の名前が重なっています")
+	}
+
 	if values["output_reader_permission_set_name"] != d.reader {
 		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "output_reader_permission_set_name が、permission set "+readerSet+" の名前ではありません")
 	}
