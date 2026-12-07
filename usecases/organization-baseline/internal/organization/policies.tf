@@ -583,6 +583,13 @@ locals {
   # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7）。広げた policy は、最終の付け先に
   # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
   final_targets = {
+    protect-governance-roles       = ["Security", "Workloads", "Sandbox"]
+    deny-root-user                 = ["Security", "Workloads", "Sandbox"]
+    deny-iam-user                  = ["Security", "Workloads"]
+    deny-guardduty-stop            = ["Sandbox"]
+    deny-baseline-stop             = ["Security", "Workloads", "Sandbox"]
+    protect-log-vault              = ["Security"]
+    deny-enable-region             = ["Security", "Workloads", "Sandbox"]
     data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
     data-perimeter-prod-principals = ["Prod"]
   }
@@ -597,13 +604,6 @@ locals {
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
       "deny-state-write",
-      "protect-governance-roles",
-      "deny-guardduty-stop",
-      "deny-root-user",
-      "deny-iam-user",
-      "deny-baseline-stop",
-      "deny-enable-region",
-      "protect-log-vault",
       "data-perimeter-prod-resources",
       "ec2-defaults",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
@@ -633,4 +633,30 @@ resource "aws_organizations_policy_attachment" "this" {
 
   policy_id = aws_organizations_policy.this[each.value.policy].id
   target_id = each.value.target_id
+}
+
+# 広げても PolicyStaging に残る付けの、広げる前の address。
+moved {
+  from = aws_organizations_policy_attachment.this["protect-governance-roles/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["protect-governance-roles/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["deny-root-user/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["deny-root-user/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["deny-guardduty-stop/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["deny-guardduty-stop/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["deny-baseline-stop/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["deny-baseline-stop/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["deny-enable-region/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["deny-enable-region/policy-staging-sandbox"]
 }

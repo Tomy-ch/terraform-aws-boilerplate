@@ -321,15 +321,13 @@ run "attachments" {
   assert {
     condition = toset([for k, a in aws_organizations_policy_attachment.this : split("/", k)[0] if a.target_id == "ou-exam-stagingx"]) == toset([
       "deny-state-write",
-      "protect-governance-roles",
-      "deny-guardduty-stop",
-      "deny-root-user",
-      "deny-iam-user",
-      "deny-baseline-stop",
-      "deny-enable-region",
-      "protect-log-vault",
       "data-perimeter-prod-resources",
       "ec2-defaults",
+      "protect-governance-roles",
+      "deny-root-user",
+      "deny-guardduty-stop",
+      "deny-baseline-stop",
+      "deny-enable-region",
       "data-perimeter-org-principals",
     ])
     error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
@@ -360,6 +358,36 @@ run "attachments" {
       data-perimeter-prod-principals = toset(["ou-exam-prodprod"])
     }
     error_message = "RCP とその付け先が、organization-baseline/ADR-0101 決定6 の表（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。RCP を足すなら、この表にも足します。"
+  }
+
+  assert {
+    condition = {
+      for k, a in aws_organizations_policy_attachment.this : k => a.target_id
+      if contains(["protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region"], split("/", k)[0])
+      } == {
+      "protect-governance-roles/security"               = "ou-exam-security"
+      "protect-governance-roles/workloads"              = "ou-exam-workload"
+      "protect-governance-roles/sandbox"                = "ou-exam-sandboxx"
+      "protect-governance-roles/policy-staging-sandbox" = "ou-exam-stagingx"
+      "deny-root-user/security"                         = "ou-exam-security"
+      "deny-root-user/workloads"                        = "ou-exam-workload"
+      "deny-root-user/sandbox"                          = "ou-exam-sandboxx"
+      "deny-root-user/policy-staging-sandbox"           = "ou-exam-stagingx"
+      "deny-iam-user/security"                          = "ou-exam-security"
+      "deny-iam-user/workloads"                         = "ou-exam-workload"
+      "deny-guardduty-stop/sandbox"                     = "ou-exam-sandboxx"
+      "deny-guardduty-stop/policy-staging-sandbox"      = "ou-exam-stagingx"
+      "deny-baseline-stop/security"                     = "ou-exam-security"
+      "deny-baseline-stop/workloads"                    = "ou-exam-workload"
+      "deny-baseline-stop/sandbox"                      = "ou-exam-sandboxx"
+      "deny-baseline-stop/policy-staging-sandbox"       = "ou-exam-stagingx"
+      "protect-log-vault/security"                      = "ou-exam-security"
+      "deny-enable-region/security"                     = "ou-exam-security"
+      "deny-enable-region/workloads"                    = "ou-exam-workload"
+      "deny-enable-region/sandbox"                      = "ou-exam-sandboxx"
+      "deny-enable-region/policy-staging-sandbox"       = "ou-exam-stagingx"
+    }
+    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
