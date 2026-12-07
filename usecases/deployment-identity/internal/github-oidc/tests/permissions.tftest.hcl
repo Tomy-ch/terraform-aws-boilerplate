@@ -3924,11 +3924,29 @@ run "storage_permissions_in_sandbox" {
 
   assert {
     condition = !anytrue(flatten([
-      for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3] : [
-        for st in jsondecode(p.policy).Statement : contains(flatten([st.Action]), "s3:PutBucketObjectLockConfiguration") if st.Effect == "Allow"
+      for doc in concat(
+        [for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        [aws_iam_role_policy.this["apply"].policy],
+        ) : [
+        for st in jsondecode(doc).Statement : anytrue([for a in flatten([st.Action]) : contains(["s3:putbucketobjectlockconfiguration", "s3:*", "*"], lower(a))]) if st.Effect == "Allow"
       ]
     ]))
-    error_message = "sandbox の apply の role が、s3:PutBucketObjectLockConfiguration を許しています。"
+    error_message = "sandbox の apply の role の inline policy か、付ける customer managed policy のどれかが、s3:PutBucketObjectLockConfiguration を許しています。"
+  }
+
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyWorkloadPolicy"]) == { ArnEquals = { "iam:PolicyARN" = [for n in ["workload", "workload-read", "workload-2", "workload-read-2", "workload-3"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-${n}"] } }
+    error_message = "sandbox で apply-identity が apply の role に付けてよい policy が、workload の5つだけになっていません。"
+  }
+
+  assert {
+    condition = !anytrue([
+      for doc in concat(
+        [for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        [aws_iam_role_policy.this["apply"].policy, aws_iam_role_policy.apply_identity.policy],
+      ) : strcontains(doc, "tabp-sandbox-audit-")
+    ])
+    error_message = "sandbox の apply か apply-identity の role の文書が、audit-evidence の role の名前（tabp-sandbox-audit-）を名指しています。"
   }
 }
 

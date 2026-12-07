@@ -342,7 +342,7 @@ run "security_tooling_boundary_wiring" {
   }
 }
 
-# env が log-archive か sandbox のときだけ、audit-evidence の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
+# env が log-archive のときだけ、audit-evidence の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
 run "audit_evidence_boundary_wiring" {
   command = apply
 
