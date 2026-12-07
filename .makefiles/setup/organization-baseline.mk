@@ -6,6 +6,7 @@ SETUP_USECASE = usecases/organization-baseline
 # 人が渡す値はレシピの本文に埋めず、字面のまま環境変数で渡す。本文に埋めると、値の中の空白や `;` が、
 # 外した資格情報の変数を足し直す引数や別のコマンドとして読まれる。
 setup-organization-baseline-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
+setup-organization-baseline-%: export SETUP_ORG_PROFILE = $(call literal_value,ORG_PROFILE)
 setup-organization-baseline-%: export SETUP_MEMBER_ENV = $(call literal_value,MEMBER_ENV)
 setup-organization-baseline-%: export SETUP_OU = $(call literal_value,OU)
 setup-organization-baseline-%: export SETUP_REPORT_ID = $(call literal_value,REPORT_ID)
@@ -123,3 +124,7 @@ setup-organization-baseline-ec2-report-check:
 .PHONY: setup-organization-baseline-ec2-report-cancel ## 3.15: 走っている account status report を止める（PROFILE=<report の role の profile>、ReportId を伏せずに出すなら IDS=1）
 setup-organization-baseline-ec2-report-cancel:
 	$(call SETUP_RUN,ec2-report-cancel,$(if $(filter 1,$(IDS)),-ids))
+
+.PHONY: setup-organization-baseline-ec2-impact ## 3.15 手順3: ec2-defaults を付けると変わって困る resource を、メンバーアカウントの使えるすべてのリージョンで読む（PROFILE=<そのアカウントの read-only の profile>、ORG_PROFILE=<report の role の profile>、MEMBER_ENV=<env>、ID を伏せずに出すなら IDS=1）
+setup-organization-baseline-ec2-impact:
+	$(call SETUP_RUN,ec2-impact,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -org-profile "$$SETUP_ORG_PROFILE"$(if $(filter 1,$(IDS)), -ids))
