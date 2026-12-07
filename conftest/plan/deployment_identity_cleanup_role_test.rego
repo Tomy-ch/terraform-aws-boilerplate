@@ -25,6 +25,7 @@ decl := {
 		"run_tag": "tabp:run",
 		"usecase_tag": "tabp:usecase",
 	},
+	"replica_usecases": {"state-backend": {"prefix": "itsb"}},
 }
 
 management := "123456789012"
@@ -37,7 +38,7 @@ replica_buckets := [
 
 replica_key := "arn:aws:kms:ap-northeast-1:111111111111:key/*"
 
-tag_condition := {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}, "Null": {"aws:ResourceTag/tabp:usecase": "false"}}
+tag_condition := {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "state-backend"}}
 
 read_buckets := {"Sid": "ReadReplicaBuckets", "Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketTagging", "s3:ListBucket", "s3:ListBucketVersions"], "Resource": replica_buckets}
 
@@ -204,6 +205,46 @@ test_violation_declaration_malformed if {
 	] {
 		fixture.has(declaration_message, messages_with_decl(input_with(valid), with_cleanup_decl(c)))
 	}
+}
+
+usecases_message := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_usecases が"
+
+with_usecases(u) := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u})
+
+test_violation_replica_usecases_malformed if {
+	fixture.has(usecases_message, messages_with_decl(input_with(valid), object.remove(decl, ["replica_usecases"])))
+	every u in [
+		{},
+		[],
+		{"state-backend": {"prefix": "it"}, "other": {"prefix": "itzz"}},
+		{"other": {"prefix": "itsb"}},
+		{"state-backend": {"prefix": "ITSB"}},
+		{"state-backend": {"prefix": "i"}},
+		{"state-backend": {"prefix": "itsb1"}},
+		{"state-backend": {"prefix": "itsbitsbx"}},
+		{"state-backend": {"prefix": "itsb", "extra": 1}},
+		{"state-backend": "itsb"},
+	] {
+		msgs := messages_with_decl(input_with(valid), with_usecases(u))
+		fixture.has(usecases_message, msgs)
+		not fixture.has("[PLAN-CLEAN-03]", msgs)
+		not fixture.has("[PLAN-CLEAN-04]", msgs)
+	}
+}
+
+# 宣言の接頭辞が変われば、複製の名前の形も tag の条件も、その接頭辞で読む（字面の itsb を持たない）。
+test_violation_prefix_follows_declaration if {
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}}))
+	not fixture.has(usecases_message, msgs)
+	fixture.has("[PLAN-CLEAN-03]", msgs)
+	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
+}
+
+test_pass_disjoint_prefixes if {
+	p.disjoint("a", "itsb", "a", "itsb")
+	p.disjoint("a", "itsb", "b", "itae")
+	not p.disjoint("a", "itsb", "b", "itsb")
+	not p.disjoint("a", "itsbx", "b", "itsb")
 }
 
 test_violation_management_account_unknown if {
@@ -427,11 +468,15 @@ conditioned(s, c) := object.union(object.remove(s, ["Condition"]), {"Condition":
 test_violation_key_deletion_without_tag_condition if {
 	every c in [
 		["ScheduleReplicaKeyDeletion", object.remove(schedule, ["Condition"]), "kms:ScheduleKeyDeletion"],
-		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "Null": {"aws:ResourceTag/tabp:usecase": "false"}}), "kms:ScheduleKeyDeletion"],
+		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/tabp:run": "*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "state-backend"}}), "kms:ScheduleKeyDeletion"],
 		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}}), "kms:ScheduleKeyDeletion"],
-		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "Null": {"aws:ResourceTag/other:usecase": "false"}}), "kms:ScheduleKeyDeletion"],
+		# usecase の tag が在ることだけを見る条件（値を見ない）と、ほかの usecase の値と、値の wildcard は受けない。
+		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}, "Null": {"aws:ResourceTag/tabp:usecase": "false"}}), "kms:ScheduleKeyDeletion"],
+		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}), "kms:ScheduleKeyDeletion"],
+		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*", "aws:ResourceTag/tabp:usecase": "*"}}), "kms:ScheduleKeyDeletion"],
+		["ScheduleReplicaKeyDeletion", conditioned(schedule, {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/other:usecase": "state-backend"}}), "kms:ScheduleKeyDeletion"],
 		["DeleteReplicaAliasesOfKeys", object.remove(delete_alias_of_keys, ["Condition"]), "kms:DeleteAlias"],
-		["DeleteReplicaAliasesOfKeys", conditioned(delete_alias_of_keys, {"Null": {"aws:ResourceTag/tabp:usecase": "false"}}), "kms:DeleteAlias"],
+		["DeleteReplicaAliasesOfKeys", conditioned(delete_alias_of_keys, {"StringEquals": {"aws:ResourceTag/tabp:usecase": "state-backend"}}), "kms:DeleteAlias"],
 	] {
 		fixture.has(condition_message(c[2]), messages_for(input_with(replaced(valid, c[0], c[1]))))
 	}
@@ -447,7 +492,7 @@ test_violation_tag_condition_keyed_by_project if {
 	)
 	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials), plan_policy]))) == 0
 
-	project_keyed := {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "Null": {"aws:ResourceTag/other:usecase": "false"}}
+	project_keyed := {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/other:usecase": "state-backend"}}
 	msgs := messages_for(fixture.plan([role_with(other), policy(replaced(other_valid, "ScheduleReplicaKeyDeletion", conditioned(schedule, project_keyed))), integration_policy(other_denials), plan_policy]))
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
 }

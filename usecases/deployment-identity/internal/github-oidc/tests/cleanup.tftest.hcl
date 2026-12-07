@@ -84,8 +84,8 @@ run "cleanup_role_in_sandbox" {
     condition = [
       for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition
       if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
-    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }]
-    error_message = "鍵の削除の予約と鍵の側の alias の削除の2文が無いか、run と usecase の tag の条件で限られていません。"
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]
+    error_message = "鍵の削除の予約と鍵の側の alias の削除の2文が無いか、run の接頭辞と usecase の値の tag の条件で限られていません。"
   }
 
   assert {
@@ -128,7 +128,7 @@ run "tag_condition_independent_of_project" {
     condition = [
       for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition
       if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
-    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }]
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]
     error_message = "project が tabp でないとき、鍵の tag の条件の key が fixture の tabp:run・tabp:usecase でなくなっています。"
   }
 }

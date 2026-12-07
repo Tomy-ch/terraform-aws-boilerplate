@@ -1150,8 +1150,8 @@ locals {
   # 鍵の削除の予約は、usecase ごとに、run の tag の接頭辞と usecase の tag の値の対で限る。tag の key は複製の fixture の
   # default_tags の key（project に依らない字面）と同じにする。
   replica_key_tag_condition = { for u, p in var.replica_prefixes : u => {
-    StringLike = { "aws:ResourceTag/tabp:run" = "${p}*" }
-    Null       = { "aws:ResourceTag/tabp:usecase" = "false" }
+    StringLike   = { "aws:ResourceTag/tabp:run" = "${p}*" }
+    StringEquals = { "aws:ResourceTag/tabp:usecase" = u }
   } }
 
   state_backend_replica_bucket_arns = [for n in ["tfstate", "tfplan", "tfapply"] : "arn:${data.aws_partition.current.partition}:s3:::${local.replica_name_prefix["state-backend"]}${n}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"]
