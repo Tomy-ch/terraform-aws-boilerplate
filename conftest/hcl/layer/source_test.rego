@@ -283,6 +283,26 @@ test_LY203_deny_singleton_owner_without_fixture_internals_entry if {
 	only_with(with_id(denies_with(doc, listed_of(doc), d), "LY203"), to_own_internal)
 }
 
+# ほかのユースケースの宣言が名指す名前は借りられない。
+test_LY203_deny_singleton_owner_fixture_to_internal_declared_for_other_usecase if {
+	d := object.union(object.remove(u_owns_singleton, ["singletons", "fixture_internals"]), {
+		"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "u", "v"]},
+		"fixture_internals": {"u": ["j"], "v": ["i"]},
+	})
+	doc := fx("LY203_deny_fixture_to_own_internal")
+	only_with(with_id(denies_with(doc, listed_of(doc), d), "LY203"), to_own_internal)
+}
+
+# 形の崩れた型の持ち主は数えないが、ほかの型の正しい持ち主は数える。
+test_LY203_allow_owner_of_well_formed_type_beside_malformed_type if {
+	d := object.union(object.remove(u_owns_singleton, ["singletons"]), {
+		"singletons": {"aws_s3_account_public_access_block": ["u", 1], "aws_vpc": ["u"]},
+		"not_attachments": {"aws_vpc": "アカウントの単位で設定する"},
+	})
+	doc := fx("LY203_deny_fixture_to_own_internal")
+	count(with_id(denies_with(doc, listed_of(doc), d), "LY203")) == 0
+}
+
 # 宣言の形が崩れているとき、例外は開かない。
 test_LY203_deny_fixture_to_own_internal_with_malformed_declaration if {
 	doc := fx("LY203_deny_fixture_to_own_internal")
@@ -377,6 +397,15 @@ test_LY208_deny_transitive_reach if {
 	count(msgs) == 2
 	only_with({m | some m in msgs; contains(m, "usecases/u/internal/i は")}, "宣言に無い usecases/u/internal/k に届きます")
 	only_with({m | some m in msgs; contains(m, "usecases/u/internal/j は")}, "宣言に無い usecases/u/internal/k に届きます")
+}
+
+test_LY208_deny_name_declared_only_for_other_usecase if {
+	d := object.union(object.remove(u_owns_singleton, ["singletons", "fixture_internals"]), {
+		"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "u", "v"]},
+		"fixture_internals": {"u": ["i", "j"], "v": ["k"]},
+	})
+	doc := fx("LY208_deny_transitive_reach")
+	count(with_id(denies_with(doc, listed_of(doc), d), "LY208")) == 2
 }
 
 # fixture がまだ呼んでいなくても、宣言が名指す module から見る。LY206_allow_chain の木に fixture は無い。
