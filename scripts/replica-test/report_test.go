@@ -81,8 +81,8 @@ func Test_job_leftoversReport(t *testing.T) {
 
 		var got leftoversReport
 		require.NoError(t, json.Unmarshal(raw, &got))
-		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, got.Leftovers.Roles)
-		assert.Equal(t, []string{otherKey}, got.Leftovers.Keys)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, got.Leftovers.IDs("iam-role"))
+		assert.Equal(t, []string{otherKey}, got.Leftovers.IDs("kms-key"))
 		assert.Contains(t, got.Undeletable, held{Resource: "iam-role", ID: "itsb-hand-made", Reason: heldNameForm})
 
 		text := out.String()

@@ -40,7 +40,7 @@ func total(m map[string]int) int {
 func (o nukeOutput) removal(s leftover.Set) removal {
 	r := removal{removed: map[string]int{}, failed: map[string]int{}, gone: map[string]int{}, outside: map[string]int{}, stalled: map[string]int{}}
 
-	for _, t := range nukeTypes {
+	for _, t := range includedTypes(s) {
 		want := t.ids(s)
 		listed := o.remove[t.name]
 
@@ -120,7 +120,7 @@ func (j *job) judgeRemoval(out nukeOutput, s leftover.Set, code int) error {
 	undecided := out.report(j.r, s)
 	r := out.removal(s)
 
-	for _, t := range nukeTypes {
+	for _, t := range includedTypes(s) {
 		fields := func(n int) []publicdiag.Field {
 			return []publicdiag.Field{{Name: "kind", Value: "residue"}, {Name: "resource", Value: t.resource}, {Name: "count", Value: strconv.Itoa(n)}}
 		}

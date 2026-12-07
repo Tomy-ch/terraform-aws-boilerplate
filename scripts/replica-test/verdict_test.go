@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,7 +17,7 @@ func resultPath(step string) string {
 }
 
 func allResults(h *harness, code string) {
-	for _, s := range steps {
+	for _, s := range testSteps {
 		h.fs.files[resultPath(s)] = []byte(code + "\n")
 	}
 }
@@ -63,7 +64,7 @@ func Test_options_step(t *testing.T) {
 			}
 		}
 
-		assert.ElementsMatch(t, steps, got)
+		assert.ElementsMatch(t, testSteps, got)
 	})
 }
 
@@ -88,7 +89,7 @@ func Test_writeResult(t *testing.T) {
 
 		require.NoError(t, writeResult(h.d, work, "apply", 1))
 
-		for _, s := range steps[1:] {
+		for _, s := range testSteps[1:] {
 			assert.Equal(t, "0\n", string(h.fs.files[resultPath(s)]), s)
 		}
 	})
@@ -121,9 +122,9 @@ func Test_resetResults(t *testing.T) {
 		h := newHarness(t, nil)
 		allResults(h, "0")
 
-		require.NoError(t, resetResults(h.d, work))
+		require.NoError(t, resetResults(h.d, work, testSteps))
 
-		for _, s := range steps {
+		for _, s := range testSteps {
 			assert.Equal(t, "2\n", string(h.fs.files[resultPath(s)]), s)
 		}
 	})
@@ -134,7 +135,7 @@ func Test_resetResults(t *testing.T) {
 		h := newHarness(t, nil)
 		h.fs.failWrite[resultPath("residue")] = true
 
-		require.ErrorIs(t, resetResults(h.d, work), errPrecondition)
+		require.ErrorIs(t, resetResults(h.d, work, testSteps), errPrecondition)
 	})
 }
 
@@ -149,7 +150,7 @@ func Test_verdict(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.NoError(t, verdict(h.d, work, &out))
+		require.NoError(t, verdict(h.d, work, testSteps, &out))
 		assert.Equal(t, "✅ apply: 0\n✅ present: 0\n✅ drift: 0\n✅ backend-write: 0\n✅ e2e: 0\n✅ deny: 0\n"+
 			"✅ destroy-not-empty: 0\n✅ empty-versions: 0\n✅ destroy-clean: 0\n✅ residue: 0\n", out.String())
 		assertPublic(t, out.String())
@@ -164,7 +165,7 @@ func Test_verdict(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errNG)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errNG)
 		assert.Contains(t, out.String(), "❌ deny: 1\n")
 	})
 
@@ -175,7 +176,7 @@ func Test_verdict(t *testing.T) {
 		allResults(h, "1")
 		h.fs.files[resultPath("residue")] = []byte("2\n")
 
-		err := verdict(h.d, work, &bytes.Buffer{})
+		err := verdict(h.d, work, testSteps, &bytes.Buffer{})
 		require.ErrorIs(t, err, errUndecided)
 		assert.NotErrorIs(t, err, errNG)
 	})
@@ -189,7 +190,7 @@ func Test_verdict(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ destroy-clean: 結果が無い（2 と読む）\n")
 	})
 
@@ -202,7 +203,7 @@ func Test_verdict(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ 段の名前でない結果が 1 個在る（2 と読む）\n")
 		assertPublic(t, out.String())
 	})
@@ -216,14 +217,26 @@ func Test_verdict(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ 段の結果の置き場を読めない（2 と読む）\n")
+	})
+
+	t.Run("段の一覧が空なら、置き場が空の directory でも errUndecided", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readDir = func(string) ([]os.DirEntry, error) { return nil, nil }
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, verdict(h.d, work, nil, &out), errUndecided)
+		assert.Equal(t, "❌ 段の一覧が空（2 と読む）\n", out.String())
 	})
 
 	t.Run("結果が1つも無ければ2", func(t *testing.T) {
 		t.Parallel()
 
-		require.ErrorIs(t, verdict(newHarness(t, nil).d, work, &bytes.Buffer{}), errUndecided)
+		require.ErrorIs(t, verdict(newHarness(t, nil).d, work, testSteps, &bytes.Buffer{}), errUndecided)
 	})
 
 	for name, raw := range map[string]string{"範囲の外の値": "3\n", "負の値": "-1\n", "数でない": "ok\n", "空": ""} {
@@ -236,7 +249,7 @@ func Test_verdict(t *testing.T) {
 
 			var out bytes.Buffer
 
-			require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+			require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 			assert.Contains(t, out.String(), "❌ e2e: 2\n")
 		})
 	}

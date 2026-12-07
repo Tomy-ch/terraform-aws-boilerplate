@@ -10,17 +10,42 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awstime"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var errResponse = xerrors.New("❌ aws の応答を読めません")
 
+// inventory は、宣言の接頭辞と tag で見つけた資源。宣言に無い種類は列挙せず、その欄は nil のままになる。
 type inventory struct {
 	buckets []string
 	aliases []string
 	targets map[string]string // aliases の名前ごとの参照先の鍵の ID（aliases と同じ応答から読む）
 	roles   []string
 	keys    []replicaKey
+}
+
+// named は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前の欄を返します。名前で見分ける種類でなければ nil。
+func (inv *inventory) named(kind string) *[]string {
+	switch kind {
+	case "s3-bucket":
+		return &inv.buckets
+	case "kms-alias":
+		return &inv.aliases
+	case "iam-role":
+		return &inv.roles
+	}
+
+	return nil
+}
+
+// names は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前を返します。
+func (inv inventory) names(kind string) []string {
+	if p := inv.named(kind); p != nil {
+		return *p
+	}
+
+	return nil
 }
 
 type replicaKey struct {
@@ -31,32 +56,46 @@ type replicaKey struct {
 	deletion time.Time
 }
 
-// enumerate は、宣言の接頭辞で始まる Bucket・alias・role と、readKeys が選ぶ鍵を列挙します。aws の失敗と読めない
+// enumerate は、宣言した種類について、宣言の接頭辞で始まる Bucket・alias・role と、readKeys が選ぶ鍵を列挙します。aws の失敗と読めない
 // 応答は error で返し、0件と読まない。絞る前の一覧は空にならない —— Bucket と role は sandbox の常駐のものが在り、
 // alias は KMS が region ごとに用意する alias/aws/ の alias を鍵が無くても返し、鍵は residue の時点でもこの run の鍵が
 // 削除待ちで残る。そのため空なら列挙が壊れているとして errResponse にする（「残っていない」を空の列挙で通さない）。
 func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 	var inv inventory
 
-	var err error
+	for _, k := range namedKinds(d) {
+		names, err := listers[k.Name](aws, d, k, region, &inv)
+		if err != nil {
+			return inventory{}, err
+		}
 
-	if inv.buckets, err = listNames(aws, "Buckets", "Name", d.NamePrefix, "s3api", "list-buckets", "--output", "json"); err != nil {
-		return inventory{}, err
+		*inv.named(k.Name) = names
 	}
 
-	if inv.aliases, inv.targets, err = listAliases(aws, d, region); err != nil {
-		return inventory{}, err
-	}
-
-	if inv.roles, err = listNames(aws, "Roles", "RoleName", d.NamePrefix, "iam", "list-roles", "--output", "json"); err != nil {
-		return inventory{}, err
-	}
-
-	if inv.keys, err = readKeys(aws, d, region); err != nil {
-		return inventory{}, err
+	if _, ok := d.Kinds[keyKind]; ok {
+		var err error
+		if inv.keys, err = readKeys(aws, d, region); err != nil {
+			return inventory{}, err
+		}
 	}
 
 	return inv, nil
+}
+
+// listers は、名前で見分ける種類ごとの列挙。
+var listers = map[string]func(aws awsFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error){
+	"s3-bucket": func(aws awsFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
+		return listNames(aws, "Buckets", "Name", k.Lead(d.NamePrefix), "s3api", "list-buckets", "--output", "json")
+	},
+	"kms-alias": func(aws awsFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error) {
+		names, targets, err := listAliases(aws, k.Lead(d.NamePrefix), region)
+		inv.targets = targets
+
+		return names, err
+	},
+	"iam-role": func(aws awsFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
+		return listNames(aws, "Roles", "RoleName", k.Lead(d.NamePrefix), "iam", "list-roles", "--output", "json")
+	},
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
@@ -144,7 +183,7 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 		return nil, xerrors.Wrap(errResponse, "kms list-keys: 続きの頁が在る")
 	}
 
-	pattern := d.runPattern()
+	pattern := d.RunPattern()
 
 	var keys []replicaKey
 
@@ -158,16 +197,16 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 			continue
 		}
 
-		tags, err := keyTags(aws, region, k.KeyID)
+		tags, err := readKeyTags(aws, region, k.KeyID)
 		if err != nil {
 			return nil, err
 		}
 
-		if tags[d.UsecaseTag] != d.Usecase {
+		if tags[replica.UsecaseTagKey] != d.Usecase {
 			continue
 		}
 
-		run := tags[d.RunTag]
+		run := tags[replica.RunTagKey]
 		if !pattern.MatchString(run) {
 			run = ""
 		}
@@ -218,9 +257,9 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, multi: *m.MultiRegion, deletion: deletion}, nil
 }
 
-// keyTags は、鍵の tag を読みます。Tags の欄が無いか null の応答、key か値の欠けた要素、同じ key の重なり、続きの頁
+// readKeyTags は、鍵の tag を読みます。Tags の欄が無いか null の応答、key か値の欠けた要素、同じ key の重なり、続きの頁
 // （Truncated か NextMarker）は errResponse に、aws の失敗はそのまま返す —— 欠けた値を空文字として読まない。
-func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
+func readKeyTags(aws awsFunc, region, id string) (map[string]string, error) {
 	raw, err := aws("kms", "list-resource-tags", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
 		return nil, err
@@ -262,23 +301,20 @@ func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
 // checkPresent は、apply の後に、この run の資源が宣言の数だけ見えることを確かめます（正の対照）。鍵は Enabled の
 // ものだけを数える。
 func checkPresent(r *report, d declaration, inv inventory, run string) {
-	got := map[string]int{
-		"s3-bucket": countPrefix(inv.buckets, run+"-"),
-		"kms-alias": countPrefix(inv.aliases, "alias/"+run+"-"),
-		"iam-role":  countPrefix(inv.roles, run+"-"),
+	got := map[string]int{}
+
+	for _, k := range namedKinds(d) {
+		got[k.Name] = countPrefix(inv.names(k.Name), k.Lead(run)+"-")
 	}
 
 	for _, k := range inv.keys {
 		if k.run == run && k.state == "Enabled" {
-			got["kms-key"]++
+			got[keyKind]++
 		}
 	}
 
-	for _, t := range resourceTypes {
-		want, ok := d.Present[t]
-		if !ok {
-			continue
-		}
+	for _, t := range declaredKinds(d) {
+		want := d.Count(t)
 
 		fields := []publicdiag.Field{{Name: "kind", Value: "residue"}, {Name: "resource", Value: t}, {Name: "count", Value: strconv.Itoa(got[t])}}
 
@@ -290,20 +326,27 @@ func checkPresent(r *report, d declaration, inv inventory, run string) {
 	}
 }
 
-// checkResidue は、destroy の後に、宣言の接頭辞の Bucket・alias・role が残っていないこと、この run の鍵（checkOwnKey）、
+// checkResidue は、destroy の後に、宣言した名前で見分ける種類の資源が残っていないこと、この run の鍵（checkOwnKey）、
 // 過去の run の鍵が run ごとに削除待ちの宣言の本数以下で、予定日を過ぎていないことを確かめます。過去の run の記録は
 // 読めない（作業ディレクトリは run ごとに作り直す）ので、run ごとの上限は記録の本数ではなく宣言の本数にする。
 // keyIDs は記録した鍵で、記録が無ければ空。
 func checkResidue(r *report, d declaration, inv inventory, run string, keyIDs []string, now time.Time) {
-	named := map[string][]string{"s3-bucket": inv.buckets, "kms-alias": inv.aliases, "iam-role": inv.roles}
-	for _, t := range resourceTypes {
-		if len(named[t]) > 0 {
-			r.fail("余剰: 複製の接頭辞の資源が destroy の後に残っている", residueFields(t, "", len(named[t]))...)
+	remaining := 0
+
+	for _, t := range declaredKinds(d) {
+		if n := len(inv.names(t)); n > 0 {
+			r.fail("余剰: 複製の接頭辞の資源が destroy の後に残っている", residueFields(t, "", n)...)
+
+			remaining += n
 		}
 	}
 
-	if len(inv.buckets)+len(inv.aliases)+len(inv.roles) == 0 {
-		r.ok("複製の接頭辞の Bucket・alias・role は残っていない")
+	if labels := namedLabels(d); remaining == 0 && len(labels) > 0 {
+		r.ok("複製の接頭辞の " + strings.Join(labels, "・") + " は残っていない")
+	}
+
+	if _, ok := d.Kinds[keyKind]; !ok {
+		return
 	}
 
 	var own []replicaKey
@@ -320,11 +363,11 @@ func checkResidue(r *report, d declaration, inv inventory, run string, keyIDs []
 			unparsed[k.state]++
 		case k.run == run:
 			own = append(own, k)
-		case k.state != d.ResidueKey.State:
+		case k.state != keyResidue(d).State:
 			surplus[k.state]++
 		default:
 			pending[k.run]++
-			if pending[k.run] > d.Present["kms-key"] {
+			if pending[k.run] > d.Count(keyKind) {
 				surplus[k.state]++
 			}
 
@@ -345,11 +388,11 @@ func checkResidue(r *report, d declaration, inv inventory, run string, keyIDs []
 	}
 
 	if expired > 0 {
-		r.fail("過去の run の鍵が、削除の予定日を過ぎて残っている", residueFields("kms-key", d.ResidueKey.State, expired)...)
+		r.fail("過去の run の鍵が、削除の予定日を過ぎて残っている", residueFields("kms-key", keyResidue(d).State, expired)...)
 	}
 
 	if len(surplus) == 0 && expired == 0 && len(unparsed) == 0 {
-		r.ok("過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前", residueFields("kms-key", d.ResidueKey.State, sumValues(pending))...)
+		r.ok("過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前", residueFields("kms-key", keyResidue(d).State, sumValues(pending))...)
 	}
 }
 
@@ -363,7 +406,7 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 			r.ok("記録が無く、この run の鍵も見えない（apply が鍵を作る前に止まった）", residueFields("kms-key", "", 0)...)
 
 			return
-		case len(own) > d.Present["kms-key"]:
+		case len(own) > d.Count(keyKind):
 			r.fail("余剰: 記録が無く、この run の鍵が宣言の本数を超えて残っている", residueFields("kms-key", "", len(own))...)
 
 			return
@@ -395,7 +438,7 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 		case i < 0:
 			// destroy は鍵を消さずに削除待ちにするので、記録した鍵が見えないのは、列挙が壊れているか、記録が違う。
 			r.fail("この run の記録した鍵が見えない（期待残存の欠け）", residueFields("kms-key", "", 0)...)
-		case own[i].state != d.ResidueKey.State:
+		case own[i].state != keyResidue(d).State:
 			r.fail("余剰: この run の鍵が削除待ちになっていない", residueFields("kms-key", own[i].state, 1)...)
 		case !inWindow(d, own[i].deletion, now):
 			r.fail("この run の鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", own[i].state, 1)...)
@@ -407,16 +450,30 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 	}
 
 	if !failed {
-		r.ok("この run の記録した鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(keyIDs))...)
+		r.ok("この run の記録した鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", keyResidue(d).State, len(keyIDs))...)
 	}
 }
 
 // inWindow は、削除の予定日 deletion が、now から宣言の日数の後の、宣言の時間の窓の内側（端を含む）かを返します。
 func inWindow(d declaration, deletion, now time.Time) bool {
-	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
-	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
+	due := now.Add(time.Duration(keyResidue(d).DeletionAfterDays) * 24 * time.Hour)
+	tolerance := time.Duration(keyResidue(d).ToleranceHours) * time.Hour
 
 	return !deletion.Before(due.Add(-tolerance)) && !deletion.After(due.Add(tolerance))
+}
+
+// namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
+func namedLabels(d declaration) []string {
+	labels := map[string]string{"s3-bucket": "Bucket", "kms-alias": "alias", "iam-role": "role"}
+
+	named := namedKinds(d)
+	out := make([]string, 0, len(named))
+
+	for _, k := range named {
+		out = append(out, labels[k.Name])
+	}
+
+	return out
 }
 
 func residueFields(resource, state string, n int) []publicdiag.Field {
@@ -447,25 +504,25 @@ func countPrefix(names []string, prefix string) int {
 	return n
 }
 
-// checkRecorded は、apply の記録した名前（3つの Bucket・2つの alias・空の role）と2本の鍵が、この run の資源として見えることを
+// checkRecorded は、apply の記録した名前と鍵が、この run の資源として見えることを
 // 確かめます（数だけでなく、記録と列挙の2つの経路の名前を突き合わせる。ADR-0702 決定15）。鍵は Enabled のものだけを
 // 数える。
-func checkRecorded(r *report, rec record, inv inventory, run string) {
-	missing := map[string]int{
-		"s3-bucket": countMissing(rec.buckets(), inv.buckets),
-		"kms-alias": countMissing(rec.aliases(), inv.aliases),
-		"iam-role":  countMissing(rec.EmptyRoleNames, inv.roles),
+func checkRecorded(r *report, d declaration, rec record, inv inventory, run string) {
+	missing := map[string]int{}
+
+	for _, k := range namedKinds(d) {
+		missing[k.Name] = countMissing(rec.Resources[k.Name], inv.names(k.Name))
 	}
 
 	for _, id := range rec.keyIDs() {
 		if !slices.ContainsFunc(inv.keys, func(k replicaKey) bool { return k.id == id && k.run == run && k.state == "Enabled" }) {
-			missing["kms-key"]++
+			missing[keyKind]++
 		}
 	}
 
 	total := 0
 
-	for _, t := range resourceTypes {
+	for _, t := range declaredKinds(d) {
 		if missing[t] > 0 {
 			r.fail("記録した資源が、この run の資源として見えない", residueFields(t, "", missing[t])...)
 		}
@@ -475,7 +532,7 @@ func checkRecorded(r *report, rec record, inv inventory, run string) {
 
 	if total == 0 {
 		r.ok("記録した資源が、すべてこの run の資源として見える", publicdiag.Field{Name: "kind", Value: "residue"},
-			publicdiag.Field{Name: "count", Value: strconv.Itoa(len(rec.buckets()) + len(rec.aliases()) + len(rec.EmptyRoleNames) + len(rec.keyIDs()))})
+			publicdiag.Field{Name: "count", Value: strconv.Itoa(rec.count())})
 	}
 }
 
@@ -505,7 +562,7 @@ func (j *job) present() error {
 	checkPresent(j.r, j.decl, inv, j.o.run)
 
 	if found {
-		checkRecorded(j.r, rec, inv, j.o.run)
+		checkRecorded(j.r, j.decl, rec, inv, j.o.run)
 	} else {
 		j.r.note("apply の記録が無いので、記録した名前との突き合わせをしない")
 	}
