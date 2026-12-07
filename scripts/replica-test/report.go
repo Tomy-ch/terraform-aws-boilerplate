@@ -60,12 +60,11 @@ func (j *job) leftoversReport() error {
 		return xerrors.Wrap(errPrecondition, "報告を書けません")
 	}
 
-	counts := map[string]int{"s3-bucket": len(set.Buckets), "iam-role": len(set.Roles), "kms-alias": len(set.Aliases), "kms-key": len(set.Keys)}
-	for _, t := range resourceTypes {
-		j.r.ok("消してよい余剰", residueFields(t, "", counts[t])...)
+	for _, t := range declaredKinds(j.decl) {
+		j.r.ok("消してよい余剰", residueFields(t, "", len(set.IDs(t)))...)
 	}
 
-	for _, t := range resourceTypes {
+	for _, t := range declaredKinds(j.decl) {
 		if n := set.Undeletable[t]; n > 0 {
 			j.r.fail("消さない余剰（識別子と理由は報告にある）", residueFields(t, "", n)...)
 		}

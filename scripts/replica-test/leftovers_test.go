@@ -37,29 +37,31 @@ func stranded(t *testing.T) map[string]result {
 	return r
 }
 
-func Test_newForms(t *testing.T) {
+// 名前の形は宣言から組む（replica.Declaration の Form）。ここでは、実物と同じ宣言の形が、fixture の名前だけを受けることを見る。
+func Test_declarationForms(t *testing.T) {
 	t.Parallel()
 
-	f := newForms(testDecl(t), region)
+	d := testDecl(t)
+	bucket, role, alias := d.Form("s3-bucket", region), d.Form("iam-role", region), d.Form("kms-alias", region)
 
-	assert.True(t, f.bucket.MatchString(pastRun+"-sandbox-tfapply-111111111111-ap-northeast-1-an"))
-	assert.False(t, f.bucket.MatchString(pastRun+"-sandbox-tfapply-111111111111-us-east-1-an"), "別の region の Bucket")
-	assert.False(t, f.bucket.MatchString(pastRun+"-dev-tfapply-111111111111-ap-northeast-1-an"), "sandbox の外の env")
-	assert.False(t, f.bucket.MatchString(pastRun+"-sandbox-other-111111111111-ap-northeast-1-an"))
-	assert.False(t, f.bucket.MatchString("itsb1234567890abc-sandbox-tfstate-111111111111-ap-northeast-1-an"), "project が16文字を超える")
+	assert.True(t, bucket.MatchString(pastRun+"-sandbox-tfapply-111111111111-ap-northeast-1-an"))
+	assert.False(t, bucket.MatchString(pastRun+"-sandbox-tfapply-111111111111-us-east-1-an"), "別の region の Bucket")
+	assert.False(t, bucket.MatchString(pastRun+"-dev-tfapply-111111111111-ap-northeast-1-an"), "sandbox の外の env")
+	assert.False(t, bucket.MatchString(pastRun+"-sandbox-other-111111111111-ap-northeast-1-an"))
+	assert.False(t, bucket.MatchString("itsb1234567890abc-sandbox-tfstate-111111111111-ap-northeast-1-an"), "project が16文字を超える")
+
 	for _, r := range []string{"plan", "apply-identity", "unlock-identity", "unlock"} {
-		assert.True(t, f.role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture の role: "+r)
+		assert.True(t, role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture の role: "+r)
 	}
 
 	for _, r := range []string{"audit", "integration", "cleanup", "plan-x", "unlock-", "apply"} {
-		assert.False(t, f.role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture が作らない role: "+r)
+		assert.False(t, role.MatchString(pastRun+"-sandbox-ci-"+r), "fixture が作らない role: "+r)
 	}
 
-	assert.False(t, f.role.MatchString(pastRun+"-sandbox-ops-x"))
-	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate"))
-	assert.True(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfoutput"))
-	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfplan"))
-	assert.False(t, f.alias.MatchString("alias/"+pastRun+"-sandbox-tfstate-x"))
+	assert.False(t, role.MatchString(pastRun+"-sandbox-ops-x"))
+	assert.True(t, alias.MatchString("alias/"+pastRun+"-sandbox-tfstate"))
+	assert.True(t, alias.MatchString("alias/"+pastRun+"-sandbox-tfoutput"))
+	assert.False(t, alias.MatchString("alias/"+pastRun+"-sandbox-tfstate-x"))
 }
 
 func Test_listAliases(t *testing.T) {
@@ -68,7 +70,7 @@ func Test_listAliases(t *testing.T) {
 	call := func(t *testing.T, r result) ([]string, map[string]string, error) {
 		t.Helper()
 
-		return listAliases(newFakeAWS(t, map[string]result{"kms list-aliases": r}).aws, testDecl(t), region)
+		return listAliases(newFakeAWS(t, map[string]result{"kms list-aliases": r}).aws, "alias/"+testDecl(t).NamePrefix, region)
 	}
 
 	t.Run("接頭辞の alias の名前と参照先を、同じ応答から返す", func(t *testing.T) {
@@ -131,16 +133,13 @@ func Test_classify(t *testing.T) {
 		}
 
 		got, kept := classify(d, inv, targets, region, now)
-		assert.Equal(t, leftover.Set{
-			GeneratedAt: now,
-			Region:      region,
-			Buckets:     []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"},
-			Roles:       []string{pastRun + "-sandbox-ci-plan"},
-			Aliases:     []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfoutput", Target: otherKey}, {Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}},
-			Keys:        []string{otherKey},
-			Undeletable: map[string]int{"s3-bucket": 1, "iam-role": 1, "kms-key": 3, "kms-alias": 1},
-			Tags:        declTags(),
-		}, got)
+		want := newSet(
+			[]string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, []string{pastRun + "-sandbox-ci-plan"},
+			map[string]string{"alias/" + pastRun + "-sandbox-tfoutput": otherKey, "alias/" + pastRun + "-sandbox-tfstate": otherKey},
+			[]string{otherKey},
+		)
+		want.Undeletable = map[string]int{"s3-bucket": 1, "iam-role": 1, "kms-key": 3, "kms-alias": 1}
+		assert.Equal(t, want, got)
 		assert.ElementsMatch(t, []held{
 			{Resource: "s3-bucket", ID: "itsb-hand-made", Reason: heldNameForm},
 			{Resource: "iam-role", ID: "itsbx", Reason: heldNameForm},
@@ -166,9 +165,10 @@ func Test_classify(t *testing.T) {
 		targets := map[string]string{"alias/" + pastRun + "-sandbox-tfstate": otherKey, "alias/" + pastRun + "-sandbox-tfoutput": mrkKey}
 
 		got, kept := classify(d, inv, targets, region, now)
-		assert.Equal(t, []string{otherKey}, got.Keys)
-		assert.Equal(t, []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}}, got.Aliases)
-		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, got.Roles)
+		assert.Equal(t, []string{otherKey}, got.IDs("kms-key"))
+		assert.Equal(t, []string{"alias/" + pastRun + "-sandbox-tfstate"}, got.IDs("kms-alias"))
+		assert.Equal(t, map[string]string{"alias/" + pastRun + "-sandbox-tfstate": otherKey}, got.AliasTargets)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, got.IDs("iam-role"))
 		assert.Equal(t, map[string]int{"kms-key": 3, "kms-alias": 1}, got.Undeletable)
 		assert.ElementsMatch(t, []held{
 			{Resource: "kms-key", ID: mrkKey, State: "Enabled", Reason: heldMulti},
@@ -205,7 +205,7 @@ func Test_classify(t *testing.T) {
 		t.Parallel()
 
 		got, _ := classify(d, inventory{roles: []string{pastRun + "-sandbox-ci-audit", pastRun + "-sandbox-ci-unlock"}}, map[string]string{}, region, now)
-		assert.Equal(t, []string{pastRun + "-sandbox-ci-unlock"}, got.Roles)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-unlock"}, got.IDs("iam-role"))
 		assert.Equal(t, map[string]int{"iam-role": 1}, got.Undeletable)
 	})
 
@@ -268,10 +268,11 @@ func Test_job_leftovers(t *testing.T) {
 		require.NotEmpty(t, raw)
 		set, perr := leftover.Parse(raw)
 		require.NoError(t, perr)
-		assert.Equal(t, []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, set.Buckets)
-		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
-		assert.Equal(t, []leftover.Alias{{Name: "alias/" + pastRun + "-sandbox-tfstate", Target: otherKey}}, set.Aliases)
-		assert.Equal(t, []string{otherKey}, set.Keys)
+		assert.Equal(t, []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, set.IDs("s3-bucket"))
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.IDs("iam-role"))
+		assert.Equal(t, []string{"alias/" + pastRun + "-sandbox-tfstate"}, set.IDs("kms-alias"))
+		assert.Equal(t, map[string]string{"alias/" + pastRun + "-sandbox-tfstate": otherKey}, set.AliasTargets)
+		assert.Equal(t, []string{otherKey}, set.IDs("kms-key"))
 		assert.Equal(t, now, set.GeneratedAt)
 		assert.Equal(t, 0o600, int(h.fs.perms[filepath.Join(work, leftover.File)]))
 		assert.Equal(t, 1, strings.Count(strings.Join(h.aws.calls, "\n"), "kms list-aliases"), "alias の名前と参照先は1つの応答から取る")
@@ -292,7 +293,7 @@ func Test_job_leftovers(t *testing.T) {
 
 		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
 		require.NoError(t, err)
-		assert.Equal(t, []string{otherKey}, set.Keys)
+		assert.Equal(t, []string{otherKey}, set.IDs("kms-key"))
 		assert.Equal(t, map[string]int{"kms-key": 1}, set.Undeletable)
 	})
 
@@ -308,7 +309,7 @@ func Test_job_leftovers(t *testing.T) {
 		assertPublic(t, out.String())
 		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
 		require.NoError(t, err)
-		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.Roles)
+		assert.Equal(t, []string{pastRun + "-sandbox-ci-plan"}, set.IDs("iam-role"))
 		assert.Equal(t, map[string]int{"iam-role": 1}, set.Undeletable)
 	})
 

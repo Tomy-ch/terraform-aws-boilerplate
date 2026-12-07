@@ -129,7 +129,7 @@ func (j *job) e2e() error {
 		return xerrors.Wrap(errPrecondition, "multipart の part を書けません")
 	}
 
-	b, region, aws := rec.StateBucket, rec.Region, j.d.aws
+	b, region, aws := rec.Outputs["state_bucket_name"], rec.Region, j.d.aws
 
 	steps := []func() error{
 		func() error {
@@ -138,11 +138,11 @@ func (j *job) e2e() error {
 		func() error { return j.checkLockVersions(rec) },
 		func() error {
 			return expectDenied(j.r, aws, "席の外の key（identity）への put-object の要求", resourceDeny,
-				s3args("put-object", b, region, "--key", identityStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.StateKeyARN)...)
+				s3args("put-object", b, region, "--key", identityStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
 		},
 		func() error {
 			_, _, err := expectAllowed(j.r, aws, "workload の key への put-object の要求",
-				s3args("put-object", b, region, "--key", workloadStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.StateKeyARN)...)
+				s3args("put-object", b, region, "--key", workloadStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
 
 			return err
 		},
@@ -174,7 +174,7 @@ func (j *job) checkSSE(rec record, what, key, versionID string) error {
 		extra = append(extra, "--version-id", versionID)
 	}
 
-	out, ae, err := try(j.d.aws, s3args("head-object", rec.StateBucket, rec.Region, extra...)...)
+	out, ae, err := try(j.d.aws, s3args("head-object", rec.Outputs["state_bucket_name"], rec.Region, extra...)...)
 
 	switch {
 	case err != nil:
@@ -193,7 +193,7 @@ func (j *job) checkSSE(rec record, what, key, versionID string) error {
 		return xerrors.Wrap(errResponse, "s3api head-object")
 	}
 
-	if head.ServerSideEncryption == "aws:kms" && head.SSEKMSKeyID == rec.StateKeyARN {
+	if head.ServerSideEncryption == "aws:kms" && head.SSEKMSKeyID == rec.Outputs["state_key_arn"] {
 		j.r.ok(what + "は、複製の state の鍵の SSE-KMS で暗号化されている")
 	} else {
 		j.r.fail(what + "が、複製の state の鍵の SSE-KMS で暗号化されていない")
@@ -205,7 +205,7 @@ func (j *job) checkSSE(rec record, what, key, versionID string) error {
 // checkLockVersions は、backend-write が書いて消した lock file の版が在り、どの版も複製の state の鍵の SSE-KMS で
 // 暗号化されていることを確かめます（lock file は apply の終わりに消えるので、版を読む）。
 func (j *job) checkLockVersions(rec record) error {
-	out, ae, err := try(j.d.aws, s3args("list-object-versions", rec.StateBucket, rec.Region, "--prefix", workloadLockKey)...)
+	out, ae, err := try(j.d.aws, s3args("list-object-versions", rec.Outputs["state_bucket_name"], rec.Region, "--prefix", workloadLockKey)...)
 
 	switch {
 	case err != nil:
@@ -245,10 +245,10 @@ func (j *job) checkLockVersions(rec record) error {
 // multipart は、workload の key へ 5MiB の part の multipart の upload を作り、送り、完了します。途中で失敗したら
 // upload を中断する。
 func (j *job) multipart(rec record, part string) error {
-	b, region, aws := rec.StateBucket, rec.Region, j.d.aws
+	b, region, aws := rec.Outputs["state_bucket_name"], rec.Region, j.d.aws
 
 	out, ok, err := expectAllowed(j.r, aws, "multipart の upload の作成",
-		s3args("create-multipart-upload", b, region, "--key", workloadStateKey, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.StateKeyARN)...)
+		s3args("create-multipart-upload", b, region, "--key", workloadStateKey, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
 	if err != nil || !ok {
 		return err
 	}
@@ -315,11 +315,11 @@ func (j *job) deny() error {
 		return err
 	}
 
-	if residentID == rec.StateKeyID {
+	if residentID == rec.Outputs["state_key_id"] {
 		return xerrors.Wrap(errPrecondition, "常駐の alias がこの run の鍵を指す")
 	}
 
-	own, err := describeKey(aws, region, rec.StateKeyID)
+	own, err := describeKey(aws, region, rec.Outputs["state_key_id"])
 	if err != nil {
 		return err
 	}
@@ -329,8 +329,8 @@ func (j *job) deny() error {
 		return xerrors.Wrap(errPrecondition, "この run の鍵が Enabled でない")
 	}
 
-	for _, id := range []string{residentID, rec.StateKeyID} {
-		tags, err := keyTags(aws, region, id)
+	for _, id := range []string{residentID, rec.Outputs["state_key_id"]} {
+		tags, err := readKeyTags(aws, region, id)
 		if err != nil {
 			return err
 		}
@@ -348,7 +348,7 @@ func (j *job) deny() error {
 		return err
 	}
 
-	if _, _, err := expectAllowed(j.r, aws, "この run の鍵への kms:UntagResource の要求", untag(rec.StateKeyID)...); err != nil {
+	if _, _, err := expectAllowed(j.r, aws, "この run の鍵への kms:UntagResource の要求", untag(rec.Outputs["state_key_id"])...); err != nil {
 		return err
 	}
 

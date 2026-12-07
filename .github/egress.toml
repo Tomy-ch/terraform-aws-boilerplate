@@ -942,7 +942,7 @@ classes = ["mise"]
 classes = ["terraform", "aws"]
 
 [job."terraform-apply-sandbox.yaml:apply-sandbox-workload"]
-classes = ["terraform", "aws-notify", "aws-baseline"]
+classes = ["terraform", "aws-notify", "aws-cost", "aws-baseline"]
 
 [job."terraform-apply-sandbox.yaml:sandbox-apply"]
 classes = ["mise"]
