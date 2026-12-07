@@ -997,6 +997,18 @@ test_violation_detection_extra_broad_resource if {
 	detection_has(detection_with(6, stmt), "[PLAN-ORG-12] deny-detection-stop の Resource arn:aws:logs:*:*:log-group:* が、決定の Resource のどれでもありません")
 }
 
+# alias の文に鍵の ARN を並べると、alias の条件を持たないまま、どの鍵の alias の変更も拒む。
+test_violation_detection_resource_of_another_statement if {
+	s := detection_statements[9]
+	stmt := with_key(s, "Resource", [s.Resource, "arn:aws:kms:*:*:key/*"])
+	detection_has(detection_with(9, stmt), "[PLAN-ORG-12] deny-detection-stop が kms:updatealias を、決定がその Action に組にしていない Resource arn:aws:kms:*:*:key/* について拒みます")
+}
+
+test_violation_detection_not_resource if {
+	extra := {"Sid": "Extra", "Effect": "Deny", "Action": ["logs:DeleteLogGroup"], "NotResource": "arn:aws:logs:*:*:log-group:x", "Condition": detection_exception}
+	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が NotResource を使っています")
+}
+
 # 宣言から消えると PLAN-ORG-12 が黙るので、宣言に在ることを 00 が見る。
 test_violation_detection_not_declared if {
 	d := with_key(decl, "policies", object.remove(decl.policies, ["deny-detection-stop"]))
