@@ -835,6 +835,32 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が %s を、決定がその Action に組にしていない Resource %v について拒みます", [a, r])
 }
 
+# 文の Action は、その文の Resource のどれかと、決定の組になっていなければならない。Action に "*" やほかのサービスの
+# Action を足すと、必要な組を残したまま、決定の Resource について決定の外の操作を拒める。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some a in lib.lower_all(object.get(s, "Action", []))
+	not detection_action_decided(s, a)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action %s を拒みます", [a])
+}
+
+detection_action_decided(s, a) if {
+	some r in lib.as_array(object.get(s, "Resource", []))
+	is_string(r)
+	detection_pair_decided(a, r)
+}
+
+# 決定の組を拒む文は、どれも、その種類の条件の演算子をちょうど持たなければならない。正しい文を残したまま、同じ組を
+# 条件なしに（または alias の条件を欠いて）拒む文を足すと、例外の主体も、trail と無関係な鍵も拒める。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some pair in detection_required
+	pair[0] in lib.lower_all(object.get(s, "Action", []))
+	detection_statement_resource(s, pair[1])
+	object.keys(object.get(s, "Condition", {})) != detection_operators(pair[1])
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を %s について、決定の条件の演算子（%v）と違う条件で拒みます", [pair[0], pair[1], detection_operators(pair[1])])
+}
+
 detection_pair_decided(a, r) if {
 	some pair in (detection_required | detection_unconditional)
 	pair[0] == a
