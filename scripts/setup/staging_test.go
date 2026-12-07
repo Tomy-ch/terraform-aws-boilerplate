@@ -1045,7 +1045,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		}, d.mirrored)
 	})
 
-	// ADR-0702 決定17 の但し書き: readProdAccount が名指す parameter の名前は、account-ids の宣言の写し。
+	// ADR-0702 決定17 の但し書き: readAccountIDs が名指す parameter の名前は、account-ids の宣言の写し。
 	t.Run("prd のアカウントの ID を読む parameter の名前は、実際の account-ids の宣言と合う", func(t *testing.T) {
 		t.Parallel()
 
