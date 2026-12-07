@@ -73,7 +73,6 @@ func toJSON(t *testing.T, v any) string {
 	return string(raw)
 }
 
-// forbidden は、公開の面に出てはならない合成の値。
 var forbidden = []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"}
 
 func assertPublic(t *testing.T, out string) {
@@ -143,12 +142,10 @@ const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_leng
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-other","output":"bucket_name"}],"delete":"none"}},
 "residue":[],"probes":["e2e"],"destroy":["clean"]}`
 
-// testSteps は、テストの宣言の段の一覧（実物の state-backend と同じ10段）。
 var testSteps = []string{
 	"apply", "present", "drift", "backend-write", "e2e", "deny", "destroy-not-empty", "empty-versions", "destroy-clean", "residue",
 }
 
-// harness は、偽の file を持つ。
 type harness struct {
 	fs *replicatest.FakeFS
 }

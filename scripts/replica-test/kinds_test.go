@@ -372,7 +372,7 @@ func Test_undeclared(t *testing.T) {
 	}
 }
 
-// 段の一覧は宣言が決める。driver が固定の10段を持つと、検証の段を足した usecase の結果が「段の名前でない結果」になる。
+// 段の一覧は宣言が決める。宣言を介さず固定の10段を持つと、検証の段を足した usecase の結果が「段の名前でない結果」になる。
 func Test_run_declaredSteps(t *testing.T) {
 	t.Parallel()
 

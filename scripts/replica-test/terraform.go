@@ -26,7 +26,7 @@ const (
 // replicaData は、fixture の TF_DATA_DIR の、作業ディレクトリからの相対の名前。
 const replicaData = "replica"
 
-// tf は、fixture の TF_DATA_DIR で terraform を起動します（replica.Terraform）。
+// tf は、fixture の TF_DATA_DIR（replicaData）で terraform を起動します。
 func (j *job) tf(dir string, stream bool, args ...string) ([]byte, error) {
 	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, replicaData, stream, args...)
 }

@@ -36,7 +36,7 @@ func newStage(t *testing.T, responses map[string]replicatest.Result, steps ...re
 	return s
 }
 
-// probes は、テストの宣言の probes（backend-write・e2e・deny）と同じ集合の段。名前 name の段だけが run を呼ぶ。
+// probes は、テストの宣言の probes と同じ集合の段。名前 name の段だけが run を呼ぶ。
 func probes(name string, flags []string, run func(*replica.Stage) error) map[string]replica.Step {
 	steps := map[string]replica.Step{}
 

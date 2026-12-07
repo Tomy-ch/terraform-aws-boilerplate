@@ -124,9 +124,8 @@ type ObjectVersion struct {
 }
 
 // ParseVersions は、list-object-versions の応答の版と delete marker を返します。欄の無い応答は空とし、Key か VersionId
-// の無い要素は ErrResponse にする。空の stdout は、allowEmpty なら空とし、そうでなければ ErrResponse にする。aws が
-// 該当の無い列挙を何も出さずに終えるかは確かめていないので、空を許すのは、空になりうる Bucket を消す側の列挙に限り、
-// 在るはずの版を読む側は読めない応答として落とす。
+// の無い要素は ErrResponse にする。空の stdout は、allowEmpty なら空とし、そうでなければ ErrResponse にする（在るはずの版を
+// 読む呼び出しは、空を読めない応答として落とす）。
 func ParseVersions(raw []byte, allowEmpty bool) ([]ObjectVersion, []ObjectVersion, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		if allowEmpty {
@@ -162,8 +161,8 @@ type KeyMetadata struct {
 	Deletion time.Time
 }
 
-// DescribeKey は、鍵の ID・管理者・状態・multi-Region・削除の予定日を読みます（予定日の形は awstime.Parse）。管理者が
-// AWS か CUSTOMER のどちらでもない応答は ErrResponse にする —— 読めない管理者の鍵を tag を見ずに照合から落とさない。
+// DescribeKey は、鍵の KeyMetadata を読みます（予定日の形は awstime.Parse）。管理者が AWS か CUSTOMER のどちらでもない応答は
+// ErrResponse にする。
 func DescribeKey(aws AWSFunc, region, id string) (KeyMetadata, error) {
 	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {

@@ -235,7 +235,6 @@ func TestReadRecord(t *testing.T) {
 		"知らない欄":    {strings.Replace(toJSON(t, testRecord()), `{`, `{"extra":1,`, 1), nil},
 		"2つ目の値":    {toJSON(t, testRecord()) + "{}", nil},
 		"別の run":   {strings.ReplaceAll(toJSON(t, testRecord()), thisRun, pastRun), nil},
-		// 同じ job の apply が書いた記録だけを読むので、古い形は読み替えない。
 		"古い形（資源ごとの欄）": {`{"project":"` + thisRun + `","region":"` + region + `","state_bucket":"` + stateBucket + `","empty_role_names":[]}`, nil},
 	} {
 		t.Run(name+"の記録は replica.ErrRecord", func(t *testing.T) {

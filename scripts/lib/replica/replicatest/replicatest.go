@@ -87,7 +87,7 @@ func (f *FakeAWS) Run(args ...string) ([]byte, error) {
 	return []byte(r.Out), nil
 }
 
-// CLIFailure は、aws CLI が stderr に stderr を書いて失敗したときの応答。call は FakeAWS が hostAWS と同じく呼び出しの
+// CLIFailure は、aws CLI が stderr を出して失敗したときの応答。Call は FakeAWS が replica.HostAWS と同じく呼び出しの
 // 最初の2語で埋める。
 func CLIFailure(stderr string) Result {
 	fields, _ := publicdiag.CLI(stderr)
@@ -169,7 +169,7 @@ func (f *FakeFS) ReadFile(path string) ([]byte, error) {
 	return b, nil
 }
 
-// ReadDir は、files のうち path の直下に在るものを名前の順に返す。1つも無ければ os.ErrNotExist にする。
+// ReadDir は、Files のうち path の直下に在るものを名前の順に返す。1つも無ければ os.ErrNotExist にする。
 func (f *FakeFS) ReadDir(path string) ([]os.DirEntry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

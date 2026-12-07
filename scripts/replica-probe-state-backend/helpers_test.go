@@ -118,7 +118,6 @@ func replicaTags(run string) map[string]string {
 	return map[string]string{"tabp:run": run, "tabp:usecase": "state-backend"}
 }
 
-// withStateKey は、記録の state の鍵を id の鍵に差し替える。
 // harness は、偽の aws・terraform・file を持つ replica.Env。宣言は decl.json に置く。
 type harness struct {
 	env replica.Env

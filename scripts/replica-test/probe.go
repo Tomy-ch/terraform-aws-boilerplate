@@ -159,7 +159,7 @@ func (j *job) deleteVersions(b string, batch []replica.ObjectVersion) error {
 }
 
 // abortUploads は、Bucket の途中の multipart の upload を中断します（残ると Bucket を消せない）。列挙の空の stdout は、
-// emptyBucket の列挙と同じく upload が無いと読む（parseVersions の allowEmpty）。
+// emptyBucket の列挙（replica.ParseVersions の空を許す呼び方）と同じく upload が無いと読む。
 func (j *job) abortUploads(b string) error {
 	out, ae, err := replica.Try(j.d.aws, replica.S3Args("list-multipart-uploads", b, j.o.region)...)
 

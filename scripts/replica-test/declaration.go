@@ -8,12 +8,11 @@ import (
 // keyKind は、鍵の種類の公開の語。鍵は、usecase と run の tag と、期待残存の状態と予定日で照らす。
 const keyKind = "kms-key"
 
-// declaration は replica.Declaration（宣言の形と読み方は scripts/lib/replica が持つ）。
+// declaration の形と読み方は scripts/lib/replica が持つ。
 type declaration = replica.Declaration
 
 var errDeclaration = replica.ErrDeclaration
 
-// readDeclaration は replica.ReadDeclaration を呼ぶ。
 func readDeclaration(readFile func(string) ([]byte, error), path string) (declaration, error) {
 	return replica.ReadDeclaration(readFile, path)
 }
