@@ -598,3 +598,29 @@ deny contains msg if {
 	names_uncleaned(s, u, c.prefix)
 	msg := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid %v）が、usecase %s の複製の名前（%s*）か tag の値を名指しています。掃除の role は、この usecase の複製に Allow を持ちません", [cfg.policy, object.get(s, "Sid", ""), u, c.prefix])
 }
+
+# --- 10: 掃除の role に managed policy が付かないこと ---
+
+# 08・09 は inline policy の文だけを読む。掃除の文を持つ usecase の customer managed policy（決定7）は、いまは無い。
+attribute(rc, k) := object.get(rc.change.after, k, null)
+
+deny contains msg if {
+	names_known
+	some c in lib.changes
+	c.rc.type == "aws_iam_role_policy_attachment"
+	attribute(c.rc, "role") == role_name
+	msg := sprintf("[PLAN-CLEAN-10] %s が、掃除の role（%s）に managed policy（%v）を付けています。掃除の role の権限は inline policy だけです", [c.rc.address, role_name, attribute(c.rc, "policy_arn")])
+}
+
+exclusive_empty if {
+	own := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachments_exclusive"; attribute(c.rc, "role_name") == role_name]
+	count(own) == 1
+	attribute(own[0], "policy_arns") == []
+}
+
+deny contains msg if {
+	names_known
+	after(cfg.role)
+	not exclusive_empty
+	msg := sprintf("[PLAN-CLEAN-10] 掃除の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか、その policy_arns が空ではありません", [role_name])
+}

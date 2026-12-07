@@ -1260,7 +1260,7 @@ locals {
         {
           Sid      = "ManageAuditReplicaLogGroups"
           Effect   = "Allow"
-          Action   = ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy"]
+          Action   = ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy", "logs:TagResource"]
           Resource = [local.audit_evidence_replica_log_group, "${local.audit_evidence_replica_log_group}:*"]
         },
         # ForAllValues は空の一覧にも成り立つので、Null を外さない。
@@ -1288,6 +1288,7 @@ locals {
           Action   = ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"]
           Resource = concat(local.audit_evidence_replica_sources, [local.audit_evidence_replica_destination])
         },
+        # delivery（delivery:*）には logs:TagResource を与えない。常駐の delivery に tag を付けて、下の tag の条件の内へ取り込めるからである。
         {
           Sid      = "CreateAuditReplicaDeliveries"
           Effect   = "Allow"
@@ -1306,11 +1307,11 @@ locals {
           Condition = local.replica_key_tag_condition["audit-evidence"]
         },
       ],
-      [for a in ["DescribeDeliveries", "DescribeDeliveryDestinations", "DescribeDeliverySources", "DescribeLogGroups", "DescribeResourcePolicies"] : { Sid = "Logs${a}", Effect = "Allow", Action = "logs:${a}", Resource = "*" }],
+      [for a in ["DescribeLogGroups", "DescribeResourcePolicies"] : { Sid = "Logs${a}", Effect = "Allow", Action = "logs:${a}", Resource = "*" }],
       # Log Group の resource policy は resource type も、対象を限る条件 key も持たない。リージョンだけを限る。
       [for a in ["PutResourcePolicy", "DeleteResourcePolicy"] : { Sid = "Logs${a}", Effect = "Allow", Action = "logs:${a}", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } }],
       [
-        { Sid = "ManageAuditReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm"], Resource = local.audit_evidence_replica_alarm_arns },
+        { Sid = "ManageAuditReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], Resource = local.audit_evidence_replica_alarm_arns },
         # fixture の書き手の trail（決定23 の audit-evidence の項）。
         {
           Sid      = "ManageAuditReplicaTrail"

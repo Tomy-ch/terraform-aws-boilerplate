@@ -134,19 +134,19 @@ resource_tags := {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEq
 
 page_2 := array.concat(
 	[
-		{"Sid": "ManageAuditReplicaLogGroups", "Effect": "Allow", "Action": ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy"], "Resource": [log_group, concat("", [log_group, ":*"])]},
+		{"Sid": "ManageAuditReplicaLogGroups", "Effect": "Allow", "Action": ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy", "logs:TagResource"], "Resource": [log_group, concat("", [log_group, ":*"])]},
 		{"Sid": "PutAuditReplicaDeliverySources", "Effect": "Allow", "Action": "logs:PutDeliverySource", "Resource": sources, "Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}, "Null": {"logs:LogGeneratingResourceArns": "false"}}},
 		{"Sid": "PutAuditReplicaDeliveryDestination", "Effect": "Allow", "Action": "logs:PutDeliveryDestination", "Resource": destination, "Condition": {"ArnLike": {"logs:DeliveryDestinationResourceArn": log_group}}},
 		{"Sid": "ManageAuditReplicaDeliveryEnds", "Effect": "Allow", "Action": ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"], "Resource": array.concat(sources, [destination])},
 		{"Sid": "CreateAuditReplicaDeliveries", "Effect": "Allow", "Action": "logs:CreateDelivery", "Resource": deliveries, "Condition": request_tags},
 		{"Sid": "ManageAuditReplicaDeliveries", "Effect": "Allow", "Action": ["logs:DeleteDelivery", "logs:GetDelivery", "logs:ListTagsForResource", "logs:UpdateDeliveryConfiguration"], "Resource": deliveries, "Condition": resource_tags},
-		{"Sid": "ManageAuditReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm"], "Resource": ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]},
+		{"Sid": "ManageAuditReplicaAlarms", "Effect": "Allow", "Action": ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], "Resource": ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]},
 		{"Sid": "ManageAuditReplicaTrail", "Effect": "Allow", "Action": ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], "Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"},
 		{"Sid": "LogsPutResourcePolicy", "Effect": "Allow", "Action": "logs:PutResourcePolicy", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 		{"Sid": "LogsDeleteResourcePolicy", "Effect": "Allow", "Action": "logs:DeleteResourcePolicy", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	],
 	[{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
-		some i, a in ["logs:DescribeDeliveries", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]
+		some i, a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]
 	],
 )
 
@@ -653,7 +653,7 @@ test_violation_page_1_statement_missing if {
 }
 
 test_violation_page_2_statement_missing if {
-	count(page_2) == 16
+	count(page_2) == 13
 	every sid in [s.Sid | some s in page_2] {
 		fixture.has(page_message("08", 1), messages_for(with_pages(array.concat([page(0, page_1), page(1, without(page_2, sid))], attachments_ok))))
 	}
@@ -741,29 +741,135 @@ test_violation_page_document_degenerate if {
 	}
 }
 
-attach_message := "[PLAN-INTEG-10]"
+cleanup_name := "tabp-sandbox-ci-cleanup"
 
-test_violation_page_attachment if {
-	pages := [page(0, page_1), page(1, page_2)]
-	cleanup_name := "tabp-sandbox-ci-cleanup"
-	other_arn := "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-identity-manage"
-	every extra in [
-		[attachment(0, integration_name), exclusive(integration_name, page_arns)],
-		[exclusive(integration_name, page_arns)],
-		[attachment(0, integration_name), attachment(1, cleanup_name), exclusive(integration_name, page_arns)],
-		[attachment(0, integration_name), attachment(1, integration_name), change(concat("", [prefix, "aws_iam_role_policy_attachment.dup"]), "aws_iam_role_policy_attachment", {"role": integration_name, "policy_arn": page_arns[1]}), exclusive(integration_name, page_arns)],
-		[attachment(0, integration_name), attachment(1, integration_name), change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", {"role": integration_name, "policy_arn": other_arn}), exclusive(integration_name, page_arns)],
-		[attachment(0, integration_name), attachment(1, integration_name)],
-		[attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, [page_arns[0]])],
-		[attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, array.concat(page_arns, [other_arn]))],
-		[attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, [])],
-		[attachment(0, integration_name), attachment(1, integration_name), change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"integration\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name})],
-		[attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns), exclusive(cleanup_name, [page_arns[0]])],
-		[attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns), change(concat("", [prefix, "aws_iam_policy_attachment.x"]), "aws_iam_policy_attachment", {"name": "x", "roles": [cleanup_name], "policy_arn": page_arns[0]})],
-		[attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns), change(concat("", [prefix, "aws_iam_user_policy_attachment.x"]), "aws_iam_user_policy_attachment", {"user": "x", "policy_arn": page_arns[1]})],
+other_arn := "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-identity-manage"
+
+both_pages := [page(0, page_1), page(1, page_2)]
+
+attach_missing_message(i) := sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検証の role（%s）に付ける aws_iam_role_policy_attachment が、ちょうど1つではありません", [page_addresses[i], page_arns[i], integration_name])
+
+attach_messages(extra) := messages_for(with_pages(array.concat(both_pages, extra)))
+
+extra_attachment(name, after) := change(sprintf("%saws_iam_role_policy_attachment.%s", [prefix, name]), "aws_iam_role_policy_attachment", after)
+
+# 頁の付与が欠ける・重なる。
+test_violation_page_attachment_count if {
+	fixture.has(attach_missing_message(1), attach_messages([attachment(0, integration_name), exclusive(integration_name, page_arns)]))
+	none := attach_messages([exclusive(integration_name, page_arns)])
+	fixture.has(attach_missing_message(0), none)
+	fixture.has(attach_missing_message(1), none)
+	dup := attach_messages(array.concat(attachments_ok, [extra_attachment("dup", {"role": integration_name, "policy_arn": page_arns[1]})]))
+	fixture.has(attach_missing_message(1), dup)
+	not fixture.has(attach_missing_message(0), dup)
+}
+
+# 検証の role に、頁のほかの policy か、plan で決まらない policy を付ける。正しい付与は残すので、付与の欠けでは落ちない。
+test_violation_other_policy_attached_to_integration_role if {
+	every after in [
+		{"role": integration_name, "policy_arn": other_arn},
+		{"role": integration_name, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"},
+		{"role": integration_name},
 	] {
-		fixture.has(attach_message, messages_for(with_pages(array.concat(pages, extra))))
+		msgs := attach_messages(array.concat(attachments_ok, [extra_attachment("x", after)]))
+		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、宣言の頁のほかの policy", [prefix]), msgs)
+		not fixture.has("[PLAN-INTEG-10] 頁 ", msgs)
+		not fixture.has("[PLAN-INTEG-10] 検証の role（", msgs)
 	}
+}
+
+# 頁を、ほかの role か、plan で決まらない role に付ける。正しい付与は残す。
+test_violation_page_attached_to_other_role if {
+	every after in [
+		{"role": cleanup_name, "policy_arn": page_arns[0]},
+		{"role": "tabp-sandbox-ci-apply", "policy_arn": page_arns[1]},
+		{"policy_arn": page_arns[0]},
+	] {
+		msgs := attach_messages(array.concat(attachments_ok, [extra_attachment("x", after)]))
+		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、検証の role の頁（", [prefix]), msgs)
+		not fixture.has("宣言の頁のほかの policy", msgs)
+		not fixture.has("[PLAN-INTEG-10] 検証の role（", msgs)
+	}
+}
+
+exclusive_message := sprintf("[PLAN-INTEG-10] 検証の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか", [integration_name])
+
+# 排他の付与が無い・2つ在る・集合が欠ける・余る・空・plan で決まらない。
+test_violation_integration_exclusive_differs if {
+	two := [attachment(0, integration_name), attachment(1, integration_name)]
+	exclusive_address := sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"%s\"]", [prefix, integration_name])
+	every extra in [
+		[],
+		[exclusive(integration_name, page_arns), change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name, "policy_arns": page_arns})],
+		[exclusive(integration_name, [page_arns[0]])],
+		[exclusive(integration_name, array.concat(page_arns, [other_arn]))],
+		[exclusive(integration_name, [])],
+		[change(exclusive_address, "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name})],
+		[change(exclusive_address, "aws_iam_role_policy_attachments_exclusive", {"policy_arns": page_arns})],
+	] {
+		msgs := attach_messages(array.concat(two, extra))
+		fixture.has(exclusive_message, msgs)
+		not fixture.has("[PLAN-INTEG-10] 頁 ", msgs)
+	}
+}
+
+# 頁が、ほかの role か、名前の決まらない role の排他の付与の集合に入る。
+test_violation_page_in_other_exclusive if {
+	every after in [
+		{"role_name": cleanup_name, "policy_arns": [page_arns[0]]},
+		{"role_name": "tabp-sandbox-ci-apply", "policy_arns": [other_arn, page_arns[1]]},
+		{"policy_arns": [page_arns[0]]},
+	] {
+		x := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.x"]), "aws_iam_role_policy_attachments_exclusive", after)
+		msgs := attach_messages(array.concat(attachments_ok, [x]))
+		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachments_exclusive.x が、検証の role の頁（", [prefix]), msgs)
+		not fixture.has(exclusive_message, msgs)
+	}
+}
+
+# role のほかの主体へ配る3つの型。policy_arn が plan で決まらないものも受けない。
+test_violation_page_distributed_by_other_attachment_type if {
+	every c in [
+		["aws_iam_policy_attachment", {"name": "x", "roles": [cleanup_name], "policy_arn": page_arns[0]}],
+		["aws_iam_user_policy_attachment", {"user": "x", "policy_arn": page_arns[1]}],
+		["aws_iam_group_policy_attachment", {"group": "x", "policy_arn": page_arns[0]}],
+		["aws_iam_policy_attachment", {"name": "x", "roles": [cleanup_name]}],
+		["aws_iam_user_policy_attachment", {"user": "x"}],
+		["aws_iam_group_policy_attachment", {"group": "x"}],
+	] {
+		address := sprintf("%s%s.x", [prefix, c[0]])
+		msgs := attach_messages(array.concat(attachments_ok, [change(address, c[0], c[1])]))
+		fixture.has(sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（", [address]), msgs)
+		count([m | some m in msgs; startswith(m, "[PLAN-INTEG-10]")]) == 1
+	}
+}
+
+# 頁を配らない付与（ほかの policy を user に付ける）と、module の外の、policy_arn の決まらない付与は、10 を出さない。
+test_pass_unrelated_attachments if {
+	every c in [
+		change(concat("", [prefix, "aws_iam_user_policy_attachment.x"]), "aws_iam_user_policy_attachment", {"user": "x", "policy_arn": other_arn}),
+		change("module.other.aws_iam_group_policy_attachment.x", "aws_iam_group_policy_attachment", {"group": "x"}),
+		extra_attachment("y", {"role": "tabp-sandbox-ci-apply", "policy_arn": other_arn}),
+	] {
+		not fixture.has("[PLAN-INTEG-10]", attach_messages(array.concat(attachments_ok, [c])))
+	}
+}
+
+# Effect を持たない文も、Allow でない文として落とす。
+test_violation_page_statement_without_effect if {
+	x := {"Sid": "NoEffect", "Action": "*", "Resource": "*"}
+	msgs := messages_for(with_pages(array.concat([page(0, array.concat(page_1, [x])), page(1, page_2)], attachments_ok)))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid NoEffect）", [page_addresses[0]]), msgs)
+}
+
+# 頁の数の表（managed_pages）に在って文の一覧（page_expected）を持たない頁は、08 が欠けを見ない。00 で落ちる。
+test_violation_declared_page_without_expected_statements if {
+	third := concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence-3\"]"])
+	d := with_audit({"prefix": "itae", "integration_policies": array.concat(page_addresses, [third])})
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with p.managed_pages as {"audit-evidence": 3}
+	fixture.has(usecase_message("audit-evidence"), msgs)
+	not fixture.has(usecase_message("state-backend"), msgs)
+	not fixture.has(usecase_message("audit-evidence"), messages_for(input_with(valid)))
 }
 
 test_violation_page_allow_reaches_resident if {

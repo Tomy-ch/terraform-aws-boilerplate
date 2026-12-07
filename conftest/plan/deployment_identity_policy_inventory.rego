@@ -49,6 +49,14 @@ env_limitable := ({a |
 } | {a | some _, a in object.get(workload_decl, "boundaries", {}); is_string(a)}) | {a |
 	a := object.get(di_decl, ["integration_role", "boundary"], null)
 	is_string(a)
+} | replica_pages
+
+# 検証の role の usecase ごとの customer managed policy（deployment_identity.replica_usecases の integration_policies）。
+replica_pages := {a |
+	some _, c in object.get(di_decl, "replica_usecases", {})
+	is_object(c)
+	some a in object.get(c, "integration_policies", [])
+	is_string(a)
 }
 
 # 評価している instance に無くてよい型。その型の宣言した address（env_limitable）がすべて lib.env_excluded のときだけ免じ、
@@ -102,7 +110,7 @@ deny contains msg if {
 deny contains msg if {
 	"env_only_policies" in object.keys(object.get(data.policy_plan, "deployment_identity", {}))
 	not well_formed_env_only
-	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・boundaries の値のどれかで、management_only_policies に無い）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
+	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・boundaries の値か、integration_role の boundary か、replica_usecases の integration_policies のどれかで、management_only_policies に無い）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
 }
 
 deny contains msg if {

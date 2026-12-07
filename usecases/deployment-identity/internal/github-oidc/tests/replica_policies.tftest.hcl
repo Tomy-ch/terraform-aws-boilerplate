@@ -139,7 +139,7 @@ run "replica_policies_in_sandbox" {
         {
           Sid      = "ManageAuditReplicaLogGroups"
           Effect   = "Allow"
-          Action   = ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy"]
+          Action   = ["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy", "logs:TagResource"]
           Resource = ["arn:aws:logs:ap-northeast-1:111111111111:log-group:itae*-sandbox-audit-access-log", "arn:aws:logs:ap-northeast-1:111111111111:log-group:itae*-sandbox-audit-access-log:*"]
         },
         {
@@ -185,9 +185,6 @@ run "replica_policies_in_sandbox" {
             StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" }
           }
         },
-        { Sid = "LogsDescribeDeliveries", Effect = "Allow", Action = "logs:DescribeDeliveries", Resource = "*" },
-        { Sid = "LogsDescribeDeliveryDestinations", Effect = "Allow", Action = "logs:DescribeDeliveryDestinations", Resource = "*" },
-        { Sid = "LogsDescribeDeliverySources", Effect = "Allow", Action = "logs:DescribeDeliverySources", Resource = "*" },
         { Sid = "LogsDescribeLogGroups", Effect = "Allow", Action = "logs:DescribeLogGroups", Resource = "*" },
         { Sid = "LogsDescribeResourcePolicies", Effect = "Allow", Action = "logs:DescribeResourcePolicies", Resource = "*" },
         { Sid = "LogsPutResourcePolicy", Effect = "Allow", Action = "logs:PutResourcePolicy", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
@@ -195,7 +192,7 @@ run "replica_policies_in_sandbox" {
         {
           Sid      = "ManageAuditReplicaAlarms"
           Effect   = "Allow"
-          Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm"]
+          Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
           Resource = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]
         },
         {
@@ -235,7 +232,7 @@ run "replica_policies_in_sandbox" {
   }
 
   assert {
-    condition = [for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s if s.Action == "iam:AttachRolePolicy" && try(s.Resource != "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply" && s.Resource != "arn:aws:iam::111111111111:role/tabp-sandbox-ci-plan" && s.Resource != "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply-identity", true)] == [{
+    condition = [for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s if s.Effect == "Allow" && contains(flatten([s.Action]), "iam:AttachRolePolicy") && length(setsubtract(flatten([s.Resource]), ["arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-plan", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply-identity"])) > 0] == [{
       Sid       = "AttachIntegrationReplicaPolicies"
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
@@ -254,15 +251,15 @@ run "replica_policies_in_sandbox" {
 
   assert {
     condition = toset([
-      for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Action if s.Resource == "*"
-    ]) == toset(["cloudtrail:DescribeTrails", "logs:DeleteResourcePolicy", "logs:DescribeDeliveries", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:PutResourcePolicy"])
-    error_message = "器の Resource \"*\" の Allow が、resource type を持たない8つの Action（1つの Action を1つの文）とちょうど同じではありません。"
+      for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Action if contains(flatten([s.Resource]), "*")
+    ]) == toset(["cloudtrail:DescribeTrails", "logs:DeleteResourcePolicy", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:PutResourcePolicy"])
+    error_message = "器の Resource \"*\" の Allow が、resource type を持たない5つの Action（1つの Action を1つの文）とちょうど同じではありません。"
   }
 
   assert {
     condition = alltrue([
       for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
-      r == "*" || r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:logs:ap-northeast-1:111111111111:delivery:*" || length(regexall("^arn:aws:(s3:::|iam::111111111111:role/|kms:ap-northeast-1:111111111111:alias/|logs:ap-northeast-1:111111111111:(log-group|delivery-source|delivery-destination):|cloudwatch:ap-northeast-1:111111111111:alarm:|cloudtrail:ap-northeast-1:111111111111:trail/)itae\\*-sandbox-audit", r)) == 1
+      r == "*" || r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:logs:ap-northeast-1:111111111111:delivery:*" || length(regexall("^arn:aws:(s3:::|iam::111111111111:role/|kms:ap-northeast-1:111111111111:alias/|logs:ap-northeast-1:111111111111:(log-group|delivery-source|delivery-destination):|cloudwatch:ap-northeast-1:111111111111:alarm:|cloudtrail:ap-northeast-1:111111111111:trail/)itae\\*-sandbox-audit(-[a-z0-9-]+)?(/\\*|:\\*)?$", r)) == 1
     ])
     error_message = "器の Allow の Resource に、複製の名前（itae*-sandbox-audit…）で始まらないものが在ります（\"*\"・region の鍵・delivery を除く）。"
   }
@@ -330,8 +327,38 @@ run "no_replica_policies_outside_sandbox" {
   }
 
   assert {
-    condition     = length([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s if startswith(s.Sid, "AttachIntegrationReplica") || startswith(s.Sid, "AttachCleanupReplica")]) == 0
-    error_message = "dev の apply-identity の role が、器の付与の文を持っています。"
+    condition     = length([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s if contains(flatten([s.Action]), "iam:AttachRolePolicy") && (strcontains(jsonencode(s.Resource), "-ci-integration") || strcontains(jsonencode(s.Resource), "-ci-cleanup") || strcontains(jsonencode(try(s.Condition, {})), "-ci-integration-") || strcontains(jsonencode(try(s.Condition, {})), "-ci-cleanup-"))]) == 0
+    error_message = "dev の apply-identity の role が、検証の role か掃除の role への付与か、器の付与の文を持っています。"
+  }
+}
+
+# 接頭辞は入力から組む。字面の itae を持つと、接頭辞を変えた入力で常駐の名前の空間と食い違う。
+run "audit_evidence_prefix_follows_input" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "zzauditz" }
+  }
+
+  assert {
+    condition     = alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "itae")]) && length(aws_iam_policy.replica) == 2
+    error_message = "接頭辞の入力を変えても、器の文に itae が残っています。"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
+      r == "*" || endswith(r, ":key/*") || endswith(r, ":delivery:*") || strcontains(r, "zzauditz*-sandbox-audit")
+    ])
+    error_message = "接頭辞の入力を変えても、器の Resource が入力の接頭辞の複製の名前になっていません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Condition if contains(["CreateAuditReplicaDeliveries", "ManageAuditReplicaDeliveries"], s.Sid)] == [
+      { StringLike = { "aws:RequestTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" } },
+      { StringLike = { "aws:ResourceTag/tabp:run" = "zzauditz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "audit-evidence" } },
+    ]
+    error_message = "delivery の文の tag の条件が、入力の接頭辞になっていません。"
   }
 }
 
@@ -347,6 +374,7 @@ run "replica_policy_length" {
     plan_output_bucket_arn  = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns        = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
+    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae" }
   }
 
   override_data {

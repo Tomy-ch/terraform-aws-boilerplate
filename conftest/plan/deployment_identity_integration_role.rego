@@ -482,7 +482,7 @@ page_expected("audit-evidence", 0, prefix) := {
 }
 
 page_expected("audit-evidence", 1, prefix) := ({
-	statement(["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy"], [log_group, sprintf("%s:*", [log_group])], {}),
+	statement(["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy", "logs:TagResource"], [log_group, sprintf("%s:*", [log_group])], {}),
 	statement(["logs:PutDeliverySource"], sources, {
 		"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": buckets},
 		"Null": {"logs:LogGeneratingResourceArns": "false"},
@@ -497,9 +497,9 @@ page_expected("audit-evidence", 1, prefix) := ({
 		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): "audit-evidence"},
 	}),
-	statement(["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm"], alarms, {}),
+	statement(["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, {}),
 	statement(["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], [sprintf("arn:%s:cloudtrail:%s:%s:trail/%s-it", [partition, region, account, name])], {}),
-} | {statement([a], ["*"], {}) | some a in ["logs:DescribeDeliveries", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy"]} if {
+} | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy"]} if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
 	buckets := [sprintf("arn:%s:s3:::%s%s-%s-%s-an", [partition, name, n, account, region]) | some n in ["", "-cfg"]]
 	logs := sprintf("arn:%s:logs:%s:%s", [partition, region, account])
@@ -630,7 +630,7 @@ deny contains msg if {
 deny contains msg if {
 	some pg in pages
 	some s in page_statements(pg.address)
-	s.Effect != "Allow"
+	object.get(s, "Effect", null) != "Allow"
 	msg := sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid %v）が在ります。常駐を守る Deny は、外せる policy に置かず、inline policy に置きます", [pg.address, object.get(s, "Sid", "")])
 }
 
@@ -663,8 +663,11 @@ attachments := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_
 
 exclusives := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachments_exclusive"]
 
+# plan で決まらない値は after に載らない。載らない値を直に引くと規則ごと未定義になって黙るので、null として読み、違反の側に倒す。
+attribute(rc, k) := object.get(rc.change.after, k, null)
+
 attached_to_role(pg) if {
-	n := count([a | some a in attachments; a.change.after.policy_arn == page_arn(pg); a.change.after.role == role_name])
+	n := count([a | some a in attachments; attribute(a, "policy_arn") == page_arn(pg); attribute(a, "role") == role_name])
 	n == 1
 }
 
@@ -680,25 +683,25 @@ deny contains msg if {
 	is_string(project)
 	role_arn_shaped
 	some a in attachments
-	a.change.after.role == role_name
-	not a.change.after.policy_arn in page_arns
-	msg := sprintf("[PLAN-INTEG-10] %s が、宣言の頁のほかの policy（%v）を検証の role に付けています", [a.address, a.change.after.policy_arn])
+	attribute(a, "role") == role_name
+	not attribute(a, "policy_arn") in page_arns
+	msg := sprintf("[PLAN-INTEG-10] %s が、宣言の頁のほかの policy（%v）か、plan で決まらない policy を検証の role に付けています", [a.address, attribute(a, "policy_arn")])
 }
 
 deny contains msg if {
 	is_string(project)
 	role_arn_shaped
 	some a in attachments
-	a.change.after.policy_arn in page_arns
-	a.change.after.role != role_name
-	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）に付けています", [a.address, a.change.after.policy_arn, a.change.after.role])
+	attribute(a, "policy_arn") in page_arns
+	attribute(a, "role") != role_name
+	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）か、plan で決まらない role に付けています", [a.address, attribute(a, "policy_arn"), attribute(a, "role")])
 }
 
 exclusive_matches if {
-	own := [e | some e in exclusives; e.change.after.role_name == role_name]
+	own := [e | some e in exclusives; attribute(e, "role_name") == role_name]
 	count(own) == 1
-	is_array(own[0].change.after.policy_arns)
-	{x | some x in own[0].change.after.policy_arns} == page_arns
+	is_array(attribute(own[0], "policy_arns"))
+	{x | some x in attribute(own[0], "policy_arns")} == page_arns
 }
 
 deny contains msg if {
@@ -713,17 +716,28 @@ deny contains msg if {
 	is_string(project)
 	role_arn_shaped
 	some e in exclusives
-	e.change.after.role_name != role_name
-	some x in e.change.after.policy_arns
+	attribute(e, "role_name") != role_name
+	some x in lib.as_array(attribute(e, "policy_arns"))
 	x in page_arns
-	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）の付与の集合に入れています", [e.address, x, e.change.after.role_name])
+	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）か、plan で決まらない role の付与の集合に入れています", [e.address, x, attribute(e, "role_name")])
+}
+
+# role のほかの主体へ配る型。deployment-identity の module の下では、policy_arn が plan で決まらないものも受けない
+# （頁を配っていないと読めない）。
+other_attachment_types := {"aws_iam_policy_attachment", "aws_iam_user_policy_attachment", "aws_iam_group_policy_attachment"}
+
+distributes_page(rc) if attribute(rc, "policy_arn") in page_arns
+
+distributes_page(rc) if {
+	in_module(rc.address)
+	not is_string(attribute(rc, "policy_arn"))
 }
 
 deny contains msg if {
 	is_string(project)
 	role_arn_shaped
 	some c in lib.changes
-	c.rc.type in {"aws_iam_policy_attachment", "aws_iam_user_policy_attachment", "aws_iam_group_policy_attachment"}
-	c.rc.change.after.policy_arn in page_arns
-	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を付けています。頁は aws_iam_role_policy_attachment で検証の role にだけ付けます", [c.rc.address, c.rc.change.after.policy_arn])
+	c.rc.type in other_attachment_types
+	distributes_page(c.rc)
+	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）か、plan で決まらない policy を付けています。頁は aws_iam_role_policy_attachment で検証の role にだけ付けます", [c.rc.address, attribute(c.rc, "policy_arn")])
 }

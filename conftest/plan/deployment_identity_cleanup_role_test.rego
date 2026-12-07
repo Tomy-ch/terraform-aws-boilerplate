@@ -131,7 +131,11 @@ plan_policy_with(resources) := change(decl.plan_role.policy, "aws_iam_role_polic
 
 plan_policy := plan_policy_with([state_bucket, state_key])
 
-input_with(statements) := fixture.plan([role, policy(statements), integration, plan_policy])
+cleanup_name := "tabp-sandbox-ci-cleanup"
+
+exclusive(arns) := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"cleanup\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name, "policy_arns": arns})
+
+input_with(statements) := fixture.plan([role, policy(statements), integration, plan_policy, exclusive([])])
 
 without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
@@ -353,7 +357,7 @@ test_violation_region_unknown_without_plan_role_decl if {
 # region は state の鍵か Bucket の片方からでも決まる。掃除の role の policy の ARN からは取らない。
 test_pass_region_from_either_state_arn if {
 	every resources in [[state_bucket], [state_key]] {
-		count(messages_for(fixture.plan([role, policy(valid), integration, plan_policy_with(resources)]))) == 0
+		count(messages_for(fixture.plan([role, policy(valid), integration, plan_policy_with(resources), exclusive([])]))) == 0
 	}
 	msgs := messages_for(input_with(without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects")))
 	not fixture.has("[PLAN-CLEAN-00]", msgs)
@@ -361,7 +365,7 @@ test_pass_region_from_either_state_arn if {
 }
 
 test_pass_instance_in_other_region if {
-	count(messages_for(fixture.plan([role, policy(to_region(valid, "us-east-1")), integration, to_region(plan_policy, "us-east-1")]))) == 0
+	count(messages_for(fixture.plan([role, policy(to_region(valid, "us-east-1")), integration, to_region(plan_policy, "us-east-1"), exclusive([])]))) == 0
 }
 
 # 掃除の role の policy のすべての region の欄が揃ってほかの region を指しても、state の region と違えば落とす。
@@ -566,7 +570,8 @@ test_violation_tag_condition_keyed_by_project if {
 		[read_buckets, remove_buckets, remove_objects, read_keys, schedule, delete_alias, delete_alias_of_keys, remove_roles, object.union(read_parameter, {"Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/other/organization-baseline/account-ids"})],
 		array.concat(unscoped, other_denials),
 	)
-	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials), plan_policy]))) == 0
+	other_exclusive := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"cleanup\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": "other-sandbox-ci-cleanup", "policy_arns": []})
+	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials), plan_policy, other_exclusive]))) == 0
 
 	project_keyed := {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/other:usecase": "state-backend"}}
 	msgs := messages_for(fixture.plan([role_with(other), policy(replaced(other_valid, "ScheduleReplicaKeyDeletion", conditioned(schedule, project_keyed))), integration_policy(other_denials), plan_policy]))
@@ -633,7 +638,7 @@ in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:"
 test_pass_other_partition if {
 	every partition in ["aws-cn", "aws-us-gov"] {
 		r := role_with(in_partition(role_after, partition))
-		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition)), in_partition(plan_policy, partition)]))) == 0
+		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition)), in_partition(plan_policy, partition), exclusive([])]))) == 0
 	}
 }
 
@@ -749,4 +754,49 @@ test_violation_new_resident_denials_weakened if {
 	] {
 		fixture.has(resident_message("Logs"), messages_for(input_with(replaced(valid, "DenyResidentLogs", x))))
 	}
+}
+
+# --- 10 ---
+
+managed_message := sprintf("[PLAN-CLEAN-10] %saws_iam_role_policy_attachment.x が、掃除の role（%s）に managed policy", [prefix, cleanup_name])
+
+exclusive_message := sprintf("[PLAN-CLEAN-10] 掃除の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか", [cleanup_name])
+
+with_extra(extra) := fixture.plan(array.concat([role, policy(valid), integration, plan_policy], extra))
+
+# 08・09 は inline policy の文だけを読むので、managed policy の付与は 10 だけが落とす。
+test_violation_managed_policy_attached_to_cleanup_role if {
+	every after in [
+		{"role": cleanup_name, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"},
+		{"role": cleanup_name, "policy_arn": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence"},
+		{"role": cleanup_name},
+	] {
+		x := change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", after)
+		msgs := messages_for(with_extra([exclusive([]), x]))
+		fixture.has(managed_message, msgs)
+		count(msgs) == 1
+	}
+}
+
+# 排他の付与が無い・2つ在る・空でない・plan で決まらない。
+test_violation_cleanup_exclusive_not_empty if {
+	address := concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"cleanup\"]"])
+	every extra in [
+		[],
+		[exclusive([]), change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name, "policy_arns": []})],
+		[exclusive(["arn:aws:iam::aws:policy/AdministratorAccess"])],
+		[change(address, "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name})],
+		[change(address, "aws_iam_role_policy_attachments_exclusive", {"policy_arns": []})],
+	] {
+		msgs := messages_for(with_extra(extra))
+		fixture.has(exclusive_message, msgs)
+		count(msgs) == 1
+	}
+}
+
+# ほかの role への付与と、ほかの role の排他の付与は、掃除の role の 10 を出さない。
+test_pass_other_roles_attachments if {
+	x := change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", {"role": "tabp-sandbox-ci-apply", "policy_arn": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload"})
+	y := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"apply\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": "tabp-sandbox-ci-apply", "policy_arns": ["arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload"]})
+	count(messages_for(with_extra([exclusive([]), x, y]))) == 0
 }

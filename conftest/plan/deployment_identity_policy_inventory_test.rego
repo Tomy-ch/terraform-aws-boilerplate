@@ -196,6 +196,48 @@ test_violation_integration_boundary_without_declaration if {
 	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, d, null))
 }
 
+replica_page_addresses := [sprintf("%saws_iam_policy.replica[\"integration-audit-evidence\"]", [g]), sprintf("%saws_iam_policy.replica[\"integration-audit-evidence-2\"]", [g])]
+
+replica_pages_decl(env_only_policies) := object.union(env_decl(env_only_policies), {
+	"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.replica", [g])]),
+	"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itae", "integration_policies": replica_page_addresses}},
+})
+
+replica_page_rcs := [policy("replica[\"integration-audit-evidence\"]"), policy("replica[\"integration-audit-evidence-2\"]")]
+
+test_pass_replica_pages_only_in_their_env if {
+	d := replica_pages_decl(object.union(env_only, {"sandbox": replica_page_addresses}))
+	count(env_messages(array.concat(valid, replica_page_rcs), d, "sandbox")) == 0
+	count(env_messages(valid, d, null)) == 0
+	every a in replica_page_addresses {
+		fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"sandbox\"] に限った policy です", [a]), env_messages(array.concat(valid, replica_page_rcs), d, null))
+	}
+}
+
+# env を限ってよいのは、replica_usecases が宣言した頁だけ。宣言に無い頁、片方だけ宣言した頁は 00 で落ちる。
+test_violation_replica_pages_without_declaration if {
+	limited := object.union(env_only, {"sandbox": replica_page_addresses})
+	every usecases in [
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itae"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itae", "integration_policies": [replica_page_addresses[0]]}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itae", "integration_policies": replica_page_addresses[0]}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": "itae"},
+	] {
+		d := object.union(object.remove(replica_pages_decl(limited), ["replica_usecases"]), {"replica_usecases": usecases})
+		fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, d, null))
+	}
+	no_usecases := object.remove(replica_pages_decl(limited), ["replica_usecases"])
+	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, no_usecases, null))
+}
+
+# 実物の宣言（conftest/plan/decl.json）の env_only_policies が、この規則の形に収まること。宣言に policy を足して、
+# env を限ってよい集合に足し忘れると、実物の plan の評価が 00 で落ちる。
+test_pass_real_declaration_env_only_well_formed if {
+	p.well_formed
+	p.well_formed_env_only
+	count(p.replica_pages) > 0
+}
+
 test_pass_policy_limited_to_two_envs if {
 	two := {"security": env_only.security, "sandbox": [env_only.security[0]]}
 	count(env_messages(security_rcs, env_decl(two), "security")) == 0
