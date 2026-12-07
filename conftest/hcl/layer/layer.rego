@@ -390,7 +390,7 @@ allowed(d, t) if {
 	usecase_of(d) in singleton_owners
 	is_object(fixture_internals)
 	names := fixture_internals[usecase_of(d)]
-	is_array(names)
+	well_formed_names(names)
 	split(t, "/")[3] in names
 }
 
@@ -407,6 +407,21 @@ deny contains msg if {
 	n := count([c | some c in calls; c.dir == d])
 	n > 1
 	msg := sprintf("LY207 [fixture の呼び出しの数] %s（fixture）が module を %d つ呼びます。検証の fixture が呼ぶ module は1つまでです（ADR-0102 決定12）", [d, n])
+}
+
+# 名指した module が呼ぶ internal も、fixture が apply する。宣言に無い internal を後から呼び足すと、宣言を変えないまま
+# 常駐の設定が fixture の apply に入る。
+deny contains msg if {
+	is_object(fixture_internals)
+	some u, names in fixture_internals
+	well_formed_names(names)
+	some n in names
+	d := concat("/", ["usecases", u, "internal", n])
+	some t in graph.reachable(module_graph, {d})
+	t != d
+	layer(t) == "internal"
+	not split(t, "/")[3] in names
+	msg := sprintf("LY208 [fixture から届く internal] %s は fixture_internals.%s が名指す module ですが、宣言に無い %s に届きます → 届く internal が検証の器に常駐させない設定だけを持つことを確かめ、宣言に足す（ADR-0102 決定12）", [d, u, t])
 }
 
 # --- 宣言の形: fixture_internals（ADR-0102 決定12 のただし書き） ---
@@ -447,6 +462,7 @@ deny contains msg if {
 	is_array(names)
 	some n in names
 	is_string(n)
+	is_object(hcl.doc)
 	not concat("/", ["usecases", u, "internal", n]) in dirs
 	msg := sprintf("LY001 [宣言の形] fixture_internals.%s の %s に当たる usecases/%s/internal/%s に .tf がありません → 項目を外す", [u, n, u, n])
 }

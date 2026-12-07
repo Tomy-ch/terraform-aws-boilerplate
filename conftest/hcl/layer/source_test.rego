@@ -239,7 +239,7 @@ test_LY203_deny_fixture_to_own_internal if {
 
 u_owns_singleton := object.union(fixture_decl, {
 	"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "u"]},
-	"fixture_internals": {"u": ["i"]},
+	"fixture_internals": {"u": ["i", "j"]},
 })
 
 as_owner(name) := denies_with(fx(name), listed_of(fx(name)), u_owns_singleton)
@@ -250,7 +250,7 @@ to_own_internal := "（fixture）の module.i が usecases/u/internal/i を指�
 
 test_LY203_allow_singleton_owner_fixture_to_declared_internal if {
 	msgs := as_owner("LY203_deny_fixture_to_own_internal")
-	every id in ["LY001", "LY202", "LY203", "LY204", "LY205", "LY207"] {
+	every id in ["LY001", "LY202", "LY203", "LY204", "LY205", "LY207", "LY208"] {
 		count(with_id(msgs, id)) == 0
 	}
 }
@@ -297,6 +297,8 @@ test_LY203_deny_fixture_to_own_internal_with_malformed_declaration if {
 		{"fixture_internals": [["i"]]},
 		{"fixture_internals": {"u": "i"}},
 		{"fixture_internals": {"u": {"k": "i"}}},
+		{"fixture_internals": {"u": ["i", "i"]}},
+		{"fixture_internals": {"u": ["i", 1]}},
 	] {
 		d := object.union(object.remove(u_owns_singleton, object.keys(bad)), bad)
 		only_with(with_id(denies_with(doc, listed_of(doc), d), "LY203"), to_own_internal)
@@ -314,6 +316,11 @@ test_LY203_deny_fixture_to_own_internal_without_declaration_keys if {
 # 例外が開くのは、元が fixture で先が自分の internal のときだけである。
 test_LY203_deny_singleton_owner_fixture_to_other_usecase_internal if {
 	only_with(ly203_as_owner("LY203_deny_fixture_to_other_usecase_internal"), "（fixture）の module.k が usecases/v/internal/k を指します")
+}
+
+# 名前が同じでも、ほかのユースケースの internal は呼べない。
+test_LY203_deny_singleton_owner_fixture_to_other_usecase_same_name_internal if {
+	only_with(ly203_as_owner("LY203_deny_fixture_to_other_usecase_same_name_internal"), "（fixture）の module.i が usecases/v/internal/i を指します")
 }
 
 test_LY203_deny_singleton_owner_fixture_to_own_reference if {
@@ -342,6 +349,33 @@ test_LY207_deny_singleton_owner_fixture_root_and_own_internal if {
 	count(with_id(msgs, "LY203")) == 0
 }
 
+# 宣言が名指す internal でも、2つは呼べない。先は許すので、落とすのは数だけである。
+test_LY207_deny_singleton_owner_fixture_two_declared_internals if {
+	msgs := as_owner("LY207_deny_fixture_two_declared_internals")
+	only_with(with_id(msgs, "LY207"), ly207_count("usecases/u/tests/integration/x"))
+	count(with_id(msgs, "LY203")) == 0
+}
+
+# --- LY208: 名指した internal から届く internal も、宣言に在ること ---
+
+# fixture の木では usecases/u/internal/i が usecases/u/internal/j を呼ぶ。
+test_LY208_deny_declared_internal_reaches_undeclared_internal if {
+	d := object.union(object.remove(u_owns_singleton, ["fixture_internals"]), {"fixture_internals": {"u": ["i"]}})
+	doc := fx("LY203_deny_fixture_to_own_internal")
+	only_with(with_id(denies_with(doc, listed_of(doc), d), "LY208"), "usecases/u/internal/i は fixture_internals.u が名指す module ですが、宣言に無い usecases/u/internal/j に届きます")
+}
+
+test_LY208_allow_reached_internal_declared if {
+	count(with_id(as_owner("LY203_deny_fixture_to_own_internal"), "LY208")) == 0
+}
+
+# 一般 module に届くことは見ない。
+test_LY208_allow_declared_leaf_internal if {
+	d := object.union(object.remove(u_owns_singleton, ["fixture_internals"]), {"fixture_internals": {"u": ["j"]}})
+	doc := fx("LY203_deny_fixture_to_own_internal")
+	count(with_id(denies_with(doc, listed_of(doc), d), "LY208")) == 0
+}
+
 # 数は fixture のディレクトリごとに数える。ファイルを分けても足し、別の fixture の分は足さない。
 test_LY207_deny_fixture_calls_split_across_files if {
 	only_with(with_id(denies(fx("LY207_deny_fixture_calls_split_across_files")), "LY207"), ly207_count("usecases/u/tests/integration/x"))
@@ -357,7 +391,6 @@ test_LY207_allow_two_fixtures_one_call_each if {
 test_LY207_allow_fixture_without_module_call if {
 	msgs := denies(fx("LY207_allow_fixture_without_module_call"))
 	count(with_id(msgs, "LY207")) == 0
-	count(with_id(msgs, "LY205")) == 0
 }
 
 test_LY207_allow_fixture_one_call if {

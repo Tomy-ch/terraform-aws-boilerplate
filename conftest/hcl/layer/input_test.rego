@@ -146,7 +146,8 @@ test_LY001_deny_decl_not_object if {
 		"LY001 [宣言の形] data.layer_decl.not_attachments がオブジェクトではありません",
 		"LY001 [宣言の形] data.layer_decl.singletons がオブジェクトではありません",
 		"LY001 [宣言の形] data.layer_decl.unrelated_deprecated_arguments が、親の型から、引数と reason（空でない理由）・unwritten（null か []）へのオブジェクトではありません",
-		"LY001 [宣言の形] data.layer_decl.inline_owned が、親の型から、引数と空でない理由へのオブジェクトではありません",		"LY001 [宣言の形] data.layer_decl.fixture_internals がオブジェクトではありません",
+		"LY001 [宣言の形] data.layer_decl.inline_owned が、親の型から、引数と空でない理由へのオブジェクトではありません",
+		"LY001 [宣言の形] data.layer_decl.fixture_internals がオブジェクトではありません",
 	}
 }
 
@@ -331,6 +332,7 @@ fixture_cases := {
 	"LY203_deny_fixture_to_other_fixture",
 	"LY203_deny_fixture_to_other_usecase",
 	"LY203_deny_fixture_to_other_usecase_internal",
+	"LY203_deny_fixture_to_other_usecase_same_name_internal",
 	"LY203_deny_fixture_to_own_internal",
 	"LY203_deny_fixture_to_own_reference",
 	"LY203_deny_internal_to_fixture",
@@ -369,6 +371,7 @@ fixture_cases := {
 	"LY207_allow_two_fixtures_one_call_each",
 	"LY207_deny_fixture_calls_split_across_files",
 	"LY207_deny_fixture_root_and_own_internal",
+	"LY207_deny_fixture_two_declared_internals",
 	"LY207_deny_fixture_two_root_calls",
 	"LY301_allow_any_parent_type_in_same_module",
 	"LY301_allow_count_index_outside_subscript",

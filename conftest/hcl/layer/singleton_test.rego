@@ -129,10 +129,9 @@ test_LY001_deny_fixture_internals_missing if {
 }
 
 test_LY001_deny_fixture_internals_names_malformed if {
-	every bad in ["i", [], ["i", "i"], [1], ["I"], [""], {"k": "i"}] {
+	every bad in ["i", [], ["i", "i"], [1], ["I"], [""], {"k": "i"}, ["a/b"], ["../x"], ["a.b"], ["a_b"]] {
 		msgs := ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": bad}}))
-		some m in msgs
-		contains(m, "fixture_internals.u が、internal の module の名前の")
+		count({m | some m in msgs; contains(m, "fixture_internals.u が、internal の module の名前の")}) == 1
 	}
 }
 
@@ -142,4 +141,13 @@ test_LY001_deny_fixture_internals_of_non_owner if {
 
 test_LY001_deny_fixture_internals_orphan_module if {
 	only_with(ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "gone"]}})), "usecases/u/internal/gone に .tf がありません")
+}
+
+# 入力を読めないときは、実在を判定できないので、module が無いとは言わない（LY004 が落とす）。
+test_LY001_allow_fixture_internals_orphan_check_skipped_on_broken_input if {
+	doc := fx("LY206_allow_chain")
+	d := object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "j"]}})
+	msgs := denies_raw(doc, listed_of(doc), d, parsed_of(doc), {"modules/a/main.tf": 99})
+	count(with_id(msgs, "LY004")) > 0
+	count(with_id(msgs, "LY001")) == 0
 }
