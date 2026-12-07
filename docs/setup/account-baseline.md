@@ -73,8 +73,8 @@
    - region のそれぞれで、resource が state に在れば外し、`<region>@<region>` で import する。region を付けない import は provider の既定のリージョンを state に書く
    - 取り込んだ state の id と region がその region で、mode が宣言のとおりであることを確かめる
 3. CI の apply を走らせ直す前に、workload root の plan で、取り込み直した resource の replace が消え、残りの変更が、止まった apply が作るはずだった resource の作成だけであることを確かめる。admin・security・log-archive は `make local-plan-<env>-workload` で、手元の plan の入口を持たない dev・stg・prd は drift の run（`gh workflow run terraform-drift.yaml`）の `drift-<env>-workload` の job summary で見る <!-- v1.0.0 で削除: #141 -->
-   - drift の run では、job の成否ではなく job summary の中身で読む。変わる resource の行に VPC Block Public Access の replace が無く、残りが作成の行だけか、plan が `No changes.` であればよい <!-- v1.0.0 で削除: #141 -->
-   - 初めての apply の直後は、作成したときの state と読み直した実態の差（`update` の行。`tags` や `recording_group` など）で job が赤になることがある。この差は宣言との差ではなく、手順4 の apply が state を書き直すと消える <!-- v1.0.0 で削除: #141 -->
+   - drift の run では、job の成否ではなく job summary の中身で読む。変わる resource の一覧は、plan の変更の行と、state と読み直した実態の差の行を、分けずに並べる。属性の名前が付かない行が plan の変更で、そこに VPC Block Public Access の replace が無く、作成の行だけであればよい。plan の要約が `No changes.` なら、plan の変更の行は無い <!-- v1.0.0 で削除: #141 -->
+   - 初めての apply の直後は、作成したときの state と読み直した実態の差（属性の名前が付いた `update` の行。`tags` や `recording_group` など）で判定が drift になり、job が赤になることがある。同じ resource に plan の変更の行が無ければ、この差は宣言との差ではなく、手順4 の apply が state を書き直すと消える <!-- v1.0.0 で削除: #141 -->
 4. CI の apply を、手順3で確かめた木と同じ commit で走らせ直す。失敗した apply の run を走らせ直すか、その commit を昇格する。別の commit を昇格するなら、その昇格の Pull Request の plan で手順3を確かめ直す。成功した後に drift の run を起こし、その env の `drift-<env>-workload` の job が成功で、判定が clean（0 件）であることを確かめる <!-- v1.0.0 で削除: #141 -->
 
 途中で落ちても、2 をやり直せばよい。state から外したが import できていない region は、import だけをする。 <!-- v1.0.0 で削除: #141 -->
