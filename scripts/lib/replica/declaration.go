@@ -31,6 +31,7 @@ var (
 	namePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9/-]*$`)
 	outputPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	probePattern   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
 	commonSteps = []string{StepApply, StepPresent, StepDrift, StepDestroyNotEmpty, StepEmptyVersions, StepDestroyClean, StepResidue}
 
@@ -69,7 +70,7 @@ type KindDecl struct {
 	Delete      string       `json:"delete"`
 }
 
-// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む）と、その1つの資源の名前を返す fixture の output の名前です。
+// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Token の種類は AccountRegionToken を1つ持てる）と、その1つの資源の名前を返す fixture の output の名前です。
 type Name struct {
 	Name   string `json:"name"`
 	Output string `json:"output,omitempty"`
@@ -160,11 +161,29 @@ func (d Declaration) invalid() string {
 		}
 	}
 
+	// 空の一覧を受ける種類（Kind.EmptyOK）は、掃除の job の照合が正の対照を持たないので、消す種類と一緒に宣言できない。
+	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+		if k, _ := LookupKind(name); k.EmptyOK && d.Deletes() {
+			return "kinds の " + name + " を宣言する usecase は、どの種類の delete も none にします"
+		}
+	}
+
 	if reason := d.invalidResidue(); reason != "" {
 		return reason
 	}
 
 	return d.invalidSteps()
+}
+
+// Deletes は、宣言が、消す種類（delete が none でない種類）を1つでも持つかを返します。
+func (d Declaration) Deletes() bool {
+	for _, kd := range d.Kinds {
+		if kd.Delete != DeleteNone {
+			return true
+		}
+	}
+
+	return false
 }
 
 // invalid は、種類 k の宣言の形の誤りと、その宣言が名指す output の名前を返します。
@@ -194,7 +213,13 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	names := make([]string, 0, len(kd.Names))
 
 	for _, n := range kd.Names {
-		if !namePattern.MatchString(n.Name) {
+		literal := n.Name
+		if k.Token {
+			literal = strings.Replace(literal, AccountRegionToken, "0", 1)
+		}
+
+		// 語の当たる並び（12桁の数字で始まる）を字面で書いた name は、語を持つ name と同じ実物の名前に当たりうる。
+		if !namePattern.MatchString(literal) || (k.Token && accountPattern.MatchString(n.Name)) {
 			return nil, "names の name"
 		}
 

@@ -642,3 +642,80 @@ func Test_duplicated(t *testing.T) {
 		assert.Equal(t, []string{"b", "a"}, values)
 	})
 }
+
+const noDeleteJSON = `{
+"usecase": "audit-evidence",
+"name_prefix": "itae",
+"project_max_length": 16,
+"kinds": {
+"s3-bucket": {"names": [{"name": "sandbox-audit", "output": "bucket_name"}], "delete": "none"},
+"log-group": {"names": [{"name": "sandbox-audit-access-log", "output": "log_group_name"}], "delete": "none"},
+"metric-alarm": {"names": [
+{"name": "sandbox-audit-{account-region}-delivery-stalled", "output": "stalled_alarm_name"},
+{"name": "sandbox-audit-cfg-replication-failed", "output": "failed_alarm_name"}], "delete": "none"}
+},
+"residue": [],
+"probes": ["retention"],
+"destroy": ["clean"]
+}`
+
+func TestDeclaration_invalid_addedKinds(t *testing.T) {
+	t.Parallel()
+
+	swap := func(t *testing.T, old, replacement string) string {
+		t.Helper()
+		require.Equal(t, 1, strings.Count(noDeleteJSON, old), old)
+
+		return strings.Replace(noDeleteJSON, old, replacement, 1)
+	}
+
+	t.Run("消し方が全部 none で、alarm の name に AccountRegionToken を1つ持つ宣言を読む", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, noDeleteJSON)
+		require.NoError(t, err)
+		assert.Equal(t, 2, d.Count("metric-alarm"))
+		assert.True(t, d.Form("metric-alarm", "ap-northeast-1").MatchString("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"))
+	})
+
+	t.Run("語に隣り合う11桁の数字は、12桁の字面と数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-12345678901{account-region}-x"))
+		require.NoError(t, err)
+	})
+
+	for name, raw := range map[string]string{
+		"AccountRegionToken を2つ持つ name":          swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-{account-region}-{account-region}-x"),
+		"AccountRegionToken を書けない種類の name が語を持つ": swap(t, "sandbox-audit-access-log", "sandbox-{account-region}-access-log"),
+		"語を書ける種類の name が、12桁の数字を字面で持つ（語を持つ name と同じ実物の名前に当たりうる）": swap(t, "sandbox-audit-cfg-replication-failed", "sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"),
+		"知らない語を持つ name":                        swap(t, "{account-region}", "{region}"),
+		"空の一覧を受ける種類に none のほかの delete":         swap(t, `"output": "log_group_name"}], "delete": "none"`, `"output": "log_group_name"}], "delete": "nuke"`),
+		"空の一覧を受ける種類を宣言して、ほかの種類の delete が nuke": swap(t, `"output": "bucket_name"}], "delete": "none"`, `"output": "bucket_name"}], "delete": "nuke"`),
+	} {
+		t.Run(name+"なら ErrDeclaration", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, raw)
+			require.ErrorIs(t, err, ErrDeclaration)
+		})
+	}
+}
+
+func TestDeclaration_Deletes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("消す種類を1つでも持てば true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, valid(t).Deletes())
+	})
+
+	t.Run("消し方が全部 none なら false", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, noDeleteJSON)
+		require.NoError(t, err)
+		assert.False(t, d.Deletes())
+	})
+}
