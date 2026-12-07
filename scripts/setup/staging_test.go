@@ -952,6 +952,7 @@ func Test_roleAbsent(t *testing.T) {
 		"別の code の失敗の文が NoSuchEntity を含む": "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here",
 		"別の操作の NoSuchEntity":              "An error occurred (NoSuchEntity) when calling the GetUser operation: x",
 		"code を読めない失敗":                    "NoSuchEntity",
+		"別の失敗の文が、中に同じ形の文を引く":              "credential helper failed: An error occurred (NoSuchEntity) when calling the GetRole operation: x",
 	} {
 		t.Run(name+"は、無いと読まずにその失敗を返す", func(t *testing.T) {
 			t.Parallel()
@@ -1393,6 +1394,20 @@ func Test_stagingProbes(t *testing.T) {
 			assert.Empty(t, skip)
 		})
 	}
+
+	// boundary の削除の要求は、転送の role の名前そのものを名指す。前提が、失敗の文の部分一致で「無い」と読む形に戻ると落ちる。
+	t.Run("boundary の削除の前提は、拒否の文が NoSuchEntity を含んでも、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.action == "iam:DeleteRolePermissionsBoundary" })
+		require.GreaterOrEqual(t, i, 0)
+
+		f := newFakeAWS(t, map[string]awsResult{pres[stagingBoundaryPre].args: fail(t,
+			"An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here")})
+		skip, err := stagingProbes[i].pre(testClient(f), n)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
+	})
 
 	t.Run("alarm の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
 		t.Parallel()
