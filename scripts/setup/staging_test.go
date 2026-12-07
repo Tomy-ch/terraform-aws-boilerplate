@@ -126,8 +126,12 @@ const (
 
 // emptyStagedTF は、PolicyStaging へ付ける一覧を空にした fixture。
 func emptyStagedTF() string {
-	return strings.Replace(stagingPoliciesTF, "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t] :",
-		"{ for k in [] :", 1)
+	const staged = "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t] :"
+	if strings.Count(stagingPoliciesTF, staged) != 1 {
+		panic("emptyStagedTF: stagingPoliciesTF に、試す一覧の for 式がちょうど1つ在りません")
+	}
+
+	return strings.Replace(stagingPoliciesTF, staged, "{ for k in [] :", 1)
 }
 
 // nothingStagedTF は、SCP をすべて最終の付け先へ広げ、PolicyStaging で試すのが ec2-defaults だけの fixture。
@@ -1054,7 +1058,9 @@ func Test_checkStagingCoverage(t *testing.T) {
 		require.NotEmpty(t, d.statements)
 
 		names := stagingNames{partition: "aws", region: testRegion, project: testProject, decl: d}
-		assert.ErrorIs(t, checkStagingCoverage(d, stagingProbePlan, names), errNothingStaged)
+		err = checkStagingCoverage(d, stagingProbePlan, names)
+		require.ErrorIs(t, err, errNothingStaged)
+		assert.NotErrorIs(t, err, errDeclShape)
 	})
 
 	t.Run("実際の organization-baseline の宣言で、PolicyStaging に付く policy を試すものと写しに分けて読む", func(t *testing.T) {
