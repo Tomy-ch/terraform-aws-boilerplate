@@ -53,7 +53,7 @@ role の ARN を root をまたいで受ける口が増え、その role を奪�
 ## 保証範囲
 
 - 保証すること: Bucket Policy の文書が、入力から決まる Deny の9文と trail の Allow の集合に一致すること。Allow がサービス principal だけで、要求元を固定の値で限ること。Deny が主体の例外を持たないこと。Bucket Policy と鍵の Key Policy が名指す trail が一致すること。受けの Bucket Policy と鍵の Key Policy が名指す Config のアカウントが一致すること
-- 保証しないこと: `protect-log-vault` が Security の OU に付くまで、log-archive のアカウントで S3 の管理の権限を持つ主体が Bucket Policy を書き換えること・消すことを防ぐこと。Deny が実際の API で拒むこと
+- 保証しないこと: Deny が実際の API で拒むこと。log-archive の CI の apply の role（`protect-log-vault` の例外）が Bucket Policy を書き換えること・消すことを防ぐこと
 
 ## 検証方法
 
@@ -69,4 +69,3 @@ role の ARN を root をまたいで受ける口が増え、その role を奪�
 
 - GuardDuty の finding の書き出しなど、新しい書き手の種類を契約へ足すとき
 - legal hold を要る要求が出たとき
-- `protect-log-vault` が Security の OU に付いたとき（保証しないことの1つ目が外れる）

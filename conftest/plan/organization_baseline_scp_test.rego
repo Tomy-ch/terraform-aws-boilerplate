@@ -19,13 +19,13 @@ decl := {
 	"policies": {k: sprintf("module.o.aws_organizations_policy.this[%q]", [k]) | some k in policy_keys},
 	"attachments": {
 		"deny-leave-and-close": ["Root"],
-		"deny-root-user": ["PolicyStaging"],
+		"deny-root-user": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-state-write": ["PolicyStaging"],
-		"protect-governance-roles": ["PolicyStaging"],
-		"deny-guardduty-stop": ["PolicyStaging"],
-		"deny-baseline-stop": ["PolicyStaging"],
-		"deny-enable-region": ["PolicyStaging"],
-		"protect-log-vault": ["PolicyStaging"],
+		"protect-governance-roles": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
+		"deny-guardduty-stop": ["Sandbox", "PolicyStaging"],
+		"deny-baseline-stop": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
+		"deny-enable-region": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
+		"protect-log-vault": ["Security"],
 		"data-perimeter-prod-resources": ["PolicyStaging"],
 		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"data-perimeter-prod-principals": ["Prod"],
@@ -170,13 +170,26 @@ test_violation_declared_policy_missing if {
 }
 
 test_violation_extra_attachment_target if {
-	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("deny-root-user", "ou-exam-workload")]))
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("deny-root-user", target_ids.Prod)]))
 	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_missing_attachment if {
 	inp := plan_with(valid_docs, [a | some a in valid_attachments; a.change.after.policy_id != "p-deny-root-user"])
 	fixture.has("[PLAN-ORG-01]", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 最終の付け先に Sandbox を含まない SCP は、広げた後に PolicyStaging に残さない。
+test_violation_scp_without_sandbox_left_on_policy_staging if {
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("protect-log-vault", target_ids.PolicyStaging)]))
+	fixture.has("[PLAN-ORG-01] policy protect-log-vault の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_scp_missing_one_target if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-deny-root-user", "target_id": target_ids.Sandbox}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, kept)
+	fixture.has("[PLAN-ORG-01] policy deny-root-user の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 # 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。
