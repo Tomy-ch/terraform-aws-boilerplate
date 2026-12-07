@@ -37,7 +37,7 @@ var ec2DefaultsReads = map[string]ec2DefaultsRead{
 }
 
 // ec2DefaultsItem は、ec2-defaults が値を課す1つの項目の判定。policy は policy の字面の値、want は key に期待する JSON の値、
-// known は key が取りうる JSON の値。
+// known は key が取りうる JSON の値（policy が課しうる値と、既定を持たないことを表す値）。
 type ec2DefaultsItem struct {
 	path, key, policy, want string
 	known                   []string
@@ -70,6 +70,10 @@ func planEc2Defaults(want map[string]ec2Expectation) ([]ec2DefaultsGet, error) {
 		known := make([]string, 0, len(item.values))
 		for _, v := range item.values {
 			known = append(known, v)
+		}
+
+		if item.unsetValue != "" {
+			known = append(known, item.unsetValue)
 		}
 
 		slices.Sort(known)
@@ -163,7 +167,7 @@ func checkEc2Defaults(o options, c *client, w io.Writer, org organization) error
 		return err
 	}
 
-	want, err := readEc2Expectations(o.readFile, o.usecase)
+	want, err := ec2ExpectationsOf(policy)
 	if err != nil {
 		return err
 	}

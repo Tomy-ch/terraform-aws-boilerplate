@@ -36,11 +36,14 @@ const (
 
 // ec2Item は、policy の1つの項目が要約に出る場所。attribute は要約の AttributeName（policy の最上位の属性の名前）、key は
 // MostFrequentValue（JSON の object）の key、values は policy の値から、その key に出る JSON の値（JSON の文字列表現）への対応。
-// unset は、その項目に値を課さないことを表す policy の値で、空ならその項目は値を課さない値を持たない。
+// unset は、その項目に値を課さないことを表す policy の値で、空ならその項目は値を課さない値を持たない。unsetValue は、unset に
+// 当たる、アカウントの既定を持たないことを表す EC2 API の値（JSON の文字列表現。EC2 API Reference
+// 「ModifyInstanceMetadataDefaults」の no-preference と -1）。
 type ec2Item struct {
 	attribute, key string
 	values         map[string]string
 	unset          string
+	unsetValue     string
 }
 
 // ec2Items は、policy の path（<属性>.<項目>）から、要約の中の場所への対応。MostFrequentValue の key と値は、その設定を読む EC2 API
@@ -64,15 +67,15 @@ var ec2Items = map[string]ec2Item{
 	},
 	"instance_metadata_defaults.http_tokens": {
 		attribute: "instance_metadata_defaults", key: "HttpTokens",
-		values: map[string]string{"required": `"required"`, "optional": `"optional"`}, unset: ec2NoPreference,
+		values: map[string]string{"required": `"required"`, "optional": `"optional"`}, unset: ec2NoPreference, unsetValue: `"no-preference"`,
 	},
 	"instance_metadata_defaults.http_put_response_hop_limit": {
 		attribute: "instance_metadata_defaults", key: "HttpPutResponseHopLimit",
-		values: ec2IntValues(1, 64), unset: "-1",
+		values: ec2IntValues(1, 64), unset: "-1", unsetValue: "-1",
 	},
 	"instance_metadata_defaults.http_tokens_enforced": {
 		attribute: "instance_metadata_defaults", key: "HttpTokensEnforced",
-		values: map[string]string{"enabled": `"enabled"`, "disabled": `"disabled"`}, unset: ec2NoPreference,
+		values: map[string]string{"enabled": `"enabled"`, "disabled": `"disabled"`}, unset: ec2NoPreference, unsetValue: `"no-preference"`,
 	},
 }
 
@@ -104,16 +107,21 @@ func ec2ReportRole(project string) string {
 	return project + "-ec2-report"
 }
 
-// readEc2Expectations は、dir（usecases/organization-baseline）の policies.tf の local.ec2_declarative_policy を、path から
-// 期待値への対応に平らにする。値を課さない項目（表の項目はその unset、表に無い項目は no_preference）は外す。表の path が
-// policy に無いか、外さない項目の path が表に無いか、表の項目の値が values と unset のどちらにも無ければ errDeclShape（policy と
-// 対応の表のずれを、AWS を呼ぶ前に止める）。
+// readEc2Expectations は、dir（usecases/organization-baseline）の policies.tf の local.ec2_declarative_policy の期待値
+// （ec2ExpectationsOf）。
 func readEc2Expectations(readFile func(string) ([]byte, error), dir string) (map[string]ec2Expectation, error) {
 	flat, err := readEc2Policy(readFile, dir)
 	if err != nil {
 		return nil, err
 	}
 
+	return ec2ExpectationsOf(flat)
+}
+
+// ec2ExpectationsOf は、readEc2Policy の対応 flat を、path から期待値への対応にする。値を課さない項目（表の項目はその unset、
+// 表に無い項目は no_preference）は外す。表の path が policy に無いか、外さない項目の path が表に無いか、表の項目の値が values と
+// unset のどちらにも無ければ errDeclShape（policy と対応の表のずれを、AWS を呼ぶ前に止める）。
+func ec2ExpectationsOf(flat map[string]string) (map[string]ec2Expectation, error) {
 	values := map[string]string{}
 
 	for p, val := range flat {
@@ -721,7 +729,7 @@ func judgeEc2Value(p string, e ec2Expectation, raw string) (bool, string) {
 }
 
 // ec2SameJSON は、a と b が JSON の値として（型を含めて）等しいか。数は書かれた文字列のまま比べ、2 と "2"、2 と 2.0・2e0 を
-// 等しくしない。どちらかを JSON の値として読めなければ等しくない。
+// 等しくしない。どちらかを、ただ1つの JSON の値として読めなければ（値の後ろに続きが在るときを含む）等しくない。
 func ec2SameJSON(a, b []byte) bool {
 	decode := func(raw []byte) (any, error) {
 		d := json.NewDecoder(bytes.NewReader(raw))
@@ -729,9 +737,15 @@ func ec2SameJSON(a, b []byte) bool {
 
 		var v any
 
-		err := d.Decode(&v)
+		if err := d.Decode(&v); err != nil {
+			return nil, err
+		}
 
-		return v, err
+		if _, err := d.Token(); !xerrors.Is(err, io.EOF) {
+			return nil, errAWSResponse
+		}
+
+		return v, nil
 	}
 
 	x, xerr := decode(a)

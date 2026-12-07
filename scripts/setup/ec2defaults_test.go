@@ -108,14 +108,20 @@ func ec2DefaultsStateOf(t *testing.T, managedBy, src string) ec2DefaultsState {
 func Test_planEc2Defaults(t *testing.T) {
 	t.Parallel()
 
-	t.Run("期待値が1つも無ければ errDeclShape", func(t *testing.T) {
+	t.Run("期待値が nil なら errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
-		for name, want := range map[string]map[string]ec2Expectation{"nil": nil, "空": {}} {
-			gets, err := planEc2Defaults(want)
-			require.ErrorIs(t, err, errDeclShape, name)
-			assert.Nil(t, gets, name)
-		}
+		gets, err := planEc2Defaults(nil)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Nil(t, gets)
+	})
+
+	t.Run("期待値が空の対応なら errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		gets, err := planEc2Defaults(map[string]ec2Expectation{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Nil(t, gets)
 	})
 
 	t.Run("属性を読む操作が対応に無ければ、その項目を挙げて errDeclShape", func(t *testing.T) {
@@ -159,9 +165,11 @@ func Test_planEc2Defaults(t *testing.T) {
 		require.Len(t, gets[1].items, 3)
 		assert.Equal(t, "instance_metadata_defaults.http_put_response_hop_limit", gets[1].items[0].path)
 		assert.Equal(t, "2", gets[1].items[0].want)
-		assert.Len(t, gets[1].items[0].known, 64)
-		assert.Equal(t, ec2DefaultsItem{path: "instance_metadata_defaults.http_tokens", key: "HttpTokens", policy: "required", want: `"required"`, known: []string{`"optional"`, `"required"`}}, gets[1].items[1])
+		assert.Len(t, gets[1].items[0].known, 65)
+		assert.Contains(t, gets[1].items[0].known, "-1")
+		assert.Equal(t, ec2DefaultsItem{path: "instance_metadata_defaults.http_tokens", key: "HttpTokens", policy: "required", want: `"required"`, known: []string{`"no-preference"`, `"optional"`, `"required"`}}, gets[1].items[1])
 		assert.Equal(t, "instance_metadata_defaults.http_tokens_enforced", gets[1].items[2].path)
+		assert.Equal(t, []string{`"disabled"`, `"enabled"`, `"no-preference"`}, gets[1].items[2].known)
 
 		assert.Equal(t, ec2DefaultsGet{
 			read:  ec2DefaultsRead{operation: "get-serial-console-access-status"},
@@ -268,7 +276,8 @@ func Test_judgeEc2DefaultsItem(t *testing.T) {
 	t.Parallel()
 
 	serial := ec2DefaultsItem{path: "serial_console_access.status", key: "SerialConsoleAccessEnabled", policy: "disabled", want: "false", known: []string{"false", "true"}}
-	hop := ec2DefaultsItem{path: "instance_metadata_defaults.http_put_response_hop_limit", key: "HttpPutResponseHopLimit", policy: "2", want: "2", known: []string{"1", "2", "3"}}
+	hop := ec2DefaultsItem{path: "instance_metadata_defaults.http_put_response_hop_limit", key: "HttpPutResponseHopLimit", policy: "2", want: "2", known: []string{"-1", "1", "2", "3"}}
+	tokens := ec2DefaultsItem{path: "instance_metadata_defaults.http_tokens", key: "HttpTokens", policy: "required", want: `"required"`, known: []string{`"no-preference"`, `"optional"`, `"required"`}}
 
 	t.Run("値が等しく declarative policy の管理なら、一致として行を返す", func(t *testing.T) {
 		t.Parallel()
@@ -309,19 +318,36 @@ func Test_judgeEc2DefaultsItem(t *testing.T) {
 		assert.True(t, same)
 	})
 
+	t.Run("既定を持たない値は、読めない応答にせず、不一致として行に値を出す", func(t *testing.T) {
+		t.Parallel()
+
+		same, line, err := judgeEc2DefaultsItem("r", tokens, ec2DefaultsStateOf(t, ec2ManagedByAccount, `{"HttpTokens":"no-preference"}`))
+		require.NoError(t, err)
+		assert.False(t, same)
+		assert.Equal(t, `r instance_metadata_defaults.http_tokens = required: 値 "no-preference"（期待 "required"）、ManagedBy account（期待 declarative-policy）`, line)
+
+		same, line, err = judgeEc2DefaultsItem("r", hop, ec2DefaultsStateOf(t, ec2ManagedByAccount, `{"HttpPutResponseHopLimit":-1}`))
+		require.NoError(t, err)
+		assert.False(t, same)
+		assert.Equal(t, "r instance_metadata_defaults.http_put_response_hop_limit = 2: 値 -1（期待 2）、ManagedBy account（期待 declarative-policy）", line)
+	})
+
 	for name, tc := range map[string]struct {
 		item ec2DefaultsItem
 		src  string
 	}{
-		"false を期待する key が無い":    {serial, `{}`},
-		"false を期待する key が null": {serial, `{"SerialConsoleAccessEnabled":null}`},
-		"bool を期待する key が文字列":    {serial, `{"SerialConsoleAccessEnabled":"false"}`},
-		"bool を期待する key が数の 0":   {serial, `{"SerialConsoleAccessEnabled":0}`},
-		"数を期待する key が無い":         {hop, `{}`},
-		"数 2 を期待する key が文字列の 2":  {hop, `{"HttpPutResponseHopLimit":"2"}`},
-		"数 2 を期待する key が 2.0":    {hop, `{"HttpPutResponseHopLimit":2.0}`},
-		"数が取りうる値の外":              {hop, `{"HttpPutResponseHopLimit":65}`},
-		"key の大文字と小文字が違う":        {serial, `{"serialConsoleAccessEnabled":false}`},
+		"文字列が、取りうる値にも既定を持たない値にも無い": {tokens, `{"HttpTokens":"no_preference"}`},
+		"数が、既定を持たない値の隣の 0":         {hop, `{"HttpPutResponseHopLimit":0}`},
+		"既定を持たない数が文字列の -1":         {hop, `{"HttpPutResponseHopLimit":"-1"}`},
+		"false を期待する key が無い":      {serial, `{}`},
+		"false を期待する key が null":   {serial, `{"SerialConsoleAccessEnabled":null}`},
+		"bool を期待する key が文字列":      {serial, `{"SerialConsoleAccessEnabled":"false"}`},
+		"bool を期待する key が数の 0":     {serial, `{"SerialConsoleAccessEnabled":0}`},
+		"数を期待する key が無い":           {hop, `{}`},
+		"数 2 を期待する key が文字列の 2":    {hop, `{"HttpPutResponseHopLimit":"2"}`},
+		"数 2 を期待する key が 2.0":      {hop, `{"HttpPutResponseHopLimit":2.0}`},
+		"数が取りうる値の外":                {hop, `{"HttpPutResponseHopLimit":65}`},
+		"key の大文字と小文字が違う":          {serial, `{"serialConsoleAccessEnabled":false}`},
 	} {
 		t.Run(name+"なら、不一致の行にせず errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -412,16 +438,19 @@ func Test_checkEc2Defaults(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args []string
 		body string
+		// item は、読めなかった項目の path の頭。そのリージョンのその項目に ✅ を出していないことを確かめる。
+		item string
 	}{
-		"ManagedBy が無い":                            {ec2GetSnapshotArgs, `{"State":"block-all-sharing"}`},
-		"ManagedBy が知らない値":                         {ec2GetSnapshotArgs, `{"State":"block-all-sharing","ManagedBy":"organization"}`},
-		"AccountLevel が無い":                         {ec2GetMetadataArgs, `{}`},
-		"AccountLevel が空の object":                  {ec2GetMetadataArgs, `{"AccountLevel":{}}`},
-		"false を課す SerialConsoleAccessEnabled が無い": {ec2GetSerialArgs, `{"ManagedBy":"declarative-policy"}`},
-		"数 2 を課す HttpPutResponseHopLimit が文字列の 2":  {ec2GetMetadataArgs, `{"AccountLevel":{"HttpTokens":"required","HttpPutResponseHopLimit":"2","HttpTokensEnforced":"enabled","ManagedBy":"declarative-policy"}}`},
-		"課す項目の1つだけが AccountLevel に無い":              {ec2GetMetadataArgs, `{"AccountLevel":{"HttpTokens":"required","HttpPutResponseHopLimit":2,"ManagedBy":"declarative-policy"}}`},
-		"State が知らない値":                             {ec2GetSnapshotArgs, `{"State":"block-everything","ManagedBy":"declarative-policy"}`},
-		"応答が null":                                 {ec2GetImageArgs, `null`},
+		"ManagedBy が無い":                            {ec2GetSnapshotArgs, `{"State":"block-all-sharing"}`, "snapshot_block_public_access.state"},
+		"ManagedBy が知らない値":                         {ec2GetSnapshotArgs, `{"State":"block-all-sharing","ManagedBy":"organization"}`, "snapshot_block_public_access.state"},
+		"AccountLevel が無い":                         {ec2GetMetadataArgs, `{}`, "instance_metadata_defaults."},
+		"AccountLevel が空の object":                  {ec2GetMetadataArgs, `{"AccountLevel":{}}`, "instance_metadata_defaults."},
+		"false を課す SerialConsoleAccessEnabled が無い": {ec2GetSerialArgs, `{"ManagedBy":"declarative-policy"}`, "serial_console_access.status"},
+		"数 2 を課す HttpPutResponseHopLimit が文字列の 2":  {ec2GetMetadataArgs, `{"AccountLevel":{"HttpTokens":"required","HttpPutResponseHopLimit":"2","HttpTokensEnforced":"enabled","ManagedBy":"declarative-policy"}}`, "instance_metadata_defaults.http_put_response_hop_limit"},
+		"課す項目の1つだけが AccountLevel に無い":              {ec2GetMetadataArgs, `{"AccountLevel":{"HttpTokens":"required","HttpPutResponseHopLimit":2,"ManagedBy":"declarative-policy"}}`, "instance_metadata_defaults.http_tokens_enforced"},
+		"State が知らない値":                             {ec2GetSnapshotArgs, `{"State":"block-everything","ManagedBy":"declarative-policy"}`, "snapshot_block_public_access.state"},
+		"値が、取りうる値にも既定を持たない値にも無い":                   {ec2GetMetadataArgs, `{"AccountLevel":{"HttpTokens":"no_preference","HttpPutResponseHopLimit":2,"HttpTokensEnforced":"enabled","ManagedBy":"declarative-policy"}}`, "instance_metadata_defaults.http_tokens "},
+		"応答が null":                                 {ec2GetImageArgs, `null`, "image_block_public_access.state"},
 	} {
 		t.Run("後のリージョンで"+name+"なら、❌ にも ✅ にもせず errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -432,10 +461,103 @@ func Test_checkEc2Defaults(t *testing.T) {
 			out, err := runEc2Defaults(t, f, ec2PoliciesTF)
 			require.ErrorIs(t, err, errAWSResponse)
 			assert.NotErrorIs(t, err, errNG)
+			assert.Contains(t, out, ec2DefaultsGoodLines(testRegion))
+			assert.NotContains(t, out, "✅ "+ec2OtherRegion+" "+tc.item)
 			assert.NotContains(t, out, "❌")
 			assert.NotContains(t, out, "# 判定した組")
 		})
 	}
+
+	t.Run("policy が効く前の値（既定を持たない値で、ManagedBy が account）は errNG で、残りの項目とリージョンも判定する", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2DefaultsWorld(t, testRegion, ec2OtherRegion)
+		f.responses[at(testRegion, ec2GetMetadataArgs)] = ok(`{"AccountLevel":{"HttpTokens":"no-preference","HttpPutResponseHopLimit":-1,"HttpTokensEnforced":"no-preference","ManagedBy":"account"}}`)
+
+		out, err := runEc2Defaults(t, f, ec2PoliciesTF)
+		require.ErrorIs(t, err, errNG)
+
+		for _, line := range []string{
+			"❌ ap-northeast-1 instance_metadata_defaults.http_put_response_hop_limit = 2: 値 -1（期待 2）、ManagedBy account（期待 declarative-policy）\n",
+			`❌ ap-northeast-1 instance_metadata_defaults.http_tokens = required: 値 "no-preference"（期待 "required"）、ManagedBy account（期待 declarative-policy）` + "\n",
+			`❌ ap-northeast-1 instance_metadata_defaults.http_tokens_enforced = enabled: 値 "no-preference"（期待 "enabled"）、ManagedBy account（期待 declarative-policy）` + "\n",
+			"✅ ap-northeast-1 serial_console_access.status = disabled: 値 false（期待 false）" + ec2ManagedTail,
+			`✅ ap-northeast-1 snapshot_block_public_access.state = block_all_sharing: 値 "block-all-sharing"（期待 "block-all-sharing"）` + ec2ManagedTail,
+		} {
+			assert.Contains(t, out, line)
+		}
+
+		assert.Contains(t, out, ec2DefaultsGoodLines(ec2OtherRegion))
+		assert.Contains(t, out, "# 判定した組: 12（リージョン 2 × 課す項目 6）、❌ 3\n")
+	})
+
+	t.Run("リージョンの一覧の読み取りが拒まれれば errAWSFailed で、設定の読み取りを1つも起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := ec2DefaultsWorld(t, testRegion)
+		f.responses[at(testRegion, ec2RegionsArgs)] = fail(t, "An error occurred (UnauthorizedOperation) when calling the DescribeRegions operation: User: arn:aws:sts::222222222222:assumed-role/r/alice is not authorized")
+
+		out, err := runEc2Defaults(t, f, ec2PoliciesTF)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotErrorIs(t, err, errAWSResponse)
+		assert.NotErrorIs(t, err, errNG)
+		assert.Equal(t, append(slices.Clone(identity), at(testRegion, ec2RegionsArgs)), f.calls)
+
+		for _, args := range ec2DefaultsGetOrder {
+			assert.Zero(t, f.ran(op(args)))
+		}
+
+		assert.NotContains(t, out, "✅")
+		assert.NotContains(t, out, "# 判定した組")
+	})
+
+	t.Run("どの項目にも値を課さない policy は errDeclShape で、aws を1つも起動せず、判定した組の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		// 値を課さない値を持たない項目（serial_console_access など）は、no_preference を対応の表に持たないので、そこで止まる。
+		// 期待値が0件のまま planEc2Defaults に届く形は policies.tf からは作れず、Test_planEc2Defaults が持つ。
+		f := ec2DefaultsWorld(t, testRegion)
+		out, err := runEc2Defaults(t, f, ec2PolicyWith(t, map[string]string{
+			"serial_console_access.status": "no_preference", ec2ImagePath: "no_preference", ec2SnapshotPath: "no_preference",
+			ec2TokensPath: "no_preference", ec2EnforcedPath: "no_preference", "instance_metadata_defaults.http_put_response_hop_limit": "-1",
+		}))
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.calls)
+		assert.NotContains(t, out, "# 判定した組")
+		assert.NotContains(t, out, "✅")
+	})
+
+	t.Run("policies.tf を1回だけ読み、期待値と判定しない項目を同じ読み取りから作る", func(t *testing.T) {
+		t.Parallel()
+
+		// 2回目からの読み取りは、http_tokens に値を課さない別の宣言を返す。2回読めば、期待値と判定しない項目の一覧が食い違う。
+		first := readFiles(ec2Files())
+		later := readFiles(withFile(ec2Files(), policiesFile, ec2PolicyWith(t, map[string]string{ec2TokensPath: "no_preference"})))
+		reads := 0
+
+		f := ec2DefaultsWorld(t, testRegion)
+		o := ec2ImpactOptions(f)
+		o.readFile = func(name string) ([]byte, error) {
+			if !strings.HasSuffix(name, policiesFile) {
+				return first(name)
+			}
+
+			reads++
+			if reads > 1 {
+				return later(name)
+			}
+
+			return first(name)
+		}
+
+		var out bytes.Buffer
+
+		require.NoError(t, checkEc2Defaults(o, f.client(), &out, testOrg(t)))
+		assert.Equal(t, 1, reads)
+		assert.Contains(t, out.String(), ec2DefaultsUnjudged+"✅ ")
+		assert.Contains(t, out.String(), "✅ ap-northeast-1 instance_metadata_defaults.http_tokens = required")
+		assert.Contains(t, out.String(), "# 判定した組: 6（リージョン 1 × 課す項目 6）、❌ 0\n")
+	})
 
 	t.Run("値が1つ違えば errNG で、残りの項目とリージョンも判定して数を出す", func(t *testing.T) {
 		t.Parallel()
