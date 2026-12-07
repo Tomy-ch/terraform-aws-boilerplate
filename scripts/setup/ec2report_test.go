@@ -283,6 +283,55 @@ func Test_flattenEc2Policy(t *testing.T) {
 	}
 }
 
+func Test_readEc2Policy(t *testing.T) {
+	t.Parallel()
+
+	t.Run("値を課さない項目も含めて、path から policy の値への対応を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readEc2Policy(readFiles(ec2Files()), testUsecase)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			"serial_console_access.status":                           "disabled",
+			"image_block_public_access.state":                        "block_new_sharing",
+			"snapshot_block_public_access.state":                     "block_all_sharing",
+			"instance_metadata_defaults.http_tokens":                 "required",
+			"instance_metadata_defaults.http_put_response_hop_limit": "2",
+			"instance_metadata_defaults.http_endpoint":               "no_preference",
+			"instance_metadata_defaults.instance_metadata_tags":      "no_preference",
+			"instance_metadata_defaults.http_tokens_enforced":        "enabled",
+		}, got)
+	})
+
+	t.Run("policies.tf が無ければエラー", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readEc2Policy(readFiles(map[string]string{}), testUsecase)
+		require.Error(t, err)
+	})
+
+	t.Run("local が無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readEc2Policy(readFiles(withFile(ec2Files(), policiesFile, "locals {\n}\n")), testUsecase)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("local が字面でなければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readEc2Policy(readFiles(withFile(ec2Files(), policiesFile, "locals {\n\tec2_declarative_policy = var.policy\n}\n")), testUsecase)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("項目が1つも無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := readEc2Policy(readFiles(withFile(ec2Files(), policiesFile, "locals {\n\tec2_declarative_policy = { ec2_attributes = {} }\n}\n")), testUsecase)
+		require.ErrorIs(t, err, errDeclShape)
+	})
+}
+
 func Test_readEc2Expectations(t *testing.T) {
 	t.Parallel()
 
@@ -1160,6 +1209,39 @@ func Test_judgeEc2Value(t *testing.T) {
 			ok, line := judgeEc2Value("p", serial, raw)
 			assert.False(t, ok)
 			assert.Equal(t, "p（serial_console_access）の最も多い値を JSON の object として読めない（"+raw+"）", line)
+		})
+	}
+}
+
+func Test_ec2SameJSON(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		a, b string
+		want bool
+	}{
+		"同じ数":           {"2", "2", true},
+		"数と、同じ字面の文字列":   {"2", `"2"`, false},
+		"数と、小数で書いた同じ数":  {"2", "2.0", false},
+		"数と、指数で書いた同じ数":  {"2", "2e0", false},
+		"同じ bool":       {"false", "false", true},
+		"false と null":  {"false", "null", false},
+		"false と 0":     {"false", "0", false},
+		"false と空文字":    {"false", `""`, false},
+		"同じ文字列":         {`"required"`, `"required"`, true},
+		"大文字と小文字が違う文字列": {`"required"`, `"Required"`, false},
+		"前後の空白だけが違う":    {"2", " 2 ", true},
+		"片方が JSON でない":  {"2", "two", false},
+		"両方が JSON でない":  {"two", "two", false},
+		"片方が空":          {"2", "", false},
+		"両方が空":          {"", "", false},
+		"両方が null":      {"null", "null", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.want, ec2SameJSON([]byte(tc.a), []byte(tc.b)))
+			assert.Equal(t, tc.want, ec2SameJSON([]byte(tc.b), []byte(tc.a)))
 		})
 	}
 }

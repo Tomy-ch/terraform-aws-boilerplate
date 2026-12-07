@@ -109,22 +109,7 @@ func ec2ReportRole(project string) string {
 // policy に無いか、外さない項目の path が表に無いか、表の項目の値が values と unset のどちらにも無ければ errDeclShape（policy と
 // 対応の表のずれを、AWS を呼ぶ前に止める）。
 func readEc2Expectations(readFile func(string) ([]byte, error), dir string) (map[string]ec2Expectation, error) {
-	body, err := parseFile(readFile, path.Join(dir, policiesFile))
-	if err != nil {
-		return nil, err
-	}
-
-	attr, err := singleLocal(body, ec2PolicyLocal)
-	if err != nil {
-		return nil, err
-	}
-
-	v, err := literal(attr)
-	if err != nil {
-		return nil, err
-	}
-
-	flat, err := flattenEc2Policy(v)
+	flat, err := readEc2Policy(readFile, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -161,6 +146,27 @@ func readEc2Expectations(readFile func(string) ([]byte, error), dir string) (map
 	}
 
 	return want, nil
+}
+
+// readEc2Policy は、dir（usecases/organization-baseline）の policies.tf の local.ec2_declarative_policy を、path（<属性>.<項目>）
+// から policy の値への対応に平らにする。値を課さない項目も含む。
+func readEc2Policy(readFile func(string) ([]byte, error), dir string) (map[string]string, error) {
+	body, err := parseFile(readFile, path.Join(dir, policiesFile))
+	if err != nil {
+		return nil, err
+	}
+
+	attr, err := singleLocal(body, ec2PolicyLocal)
+	if err != nil {
+		return nil, err
+	}
+
+	v, err := literal(attr)
+	if err != nil {
+		return nil, err
+	}
+
+	return flattenEc2Policy(v)
 }
 
 // flattenEc2Policy は、{ ec2_attributes = { <属性> = { <項目> = { "@@assign" = <文字列> } } } } の形の値を、
@@ -711,8 +717,14 @@ func judgeEc2Value(p string, e ec2Expectation, raw string) (bool, string) {
 		return false, fmt.Sprintf("%s の最も多い値の %s に %s が無い（アカウントの既定が無い。付けると値が置かれる）", p, e.attribute, e.key)
 	}
 
-	decode := func(b []byte) (any, error) {
-		d := json.NewDecoder(bytes.NewReader(b))
+	return ec2SameJSON([]byte(e.value), got), fmt.Sprintf("%s の最も多い値が %s である（%s）", p, e.value, got)
+}
+
+// ec2SameJSON は、a と b が JSON の値として（型を含めて）等しいか。数は書かれた文字列のまま比べ、2 と "2"、2 と 2.0・2e0 を
+// 等しくしない。どちらかを JSON の値として読めなければ等しくない。
+func ec2SameJSON(a, b []byte) bool {
+	decode := func(raw []byte) (any, error) {
+		d := json.NewDecoder(bytes.NewReader(raw))
 		d.UseNumber()
 
 		var v any
@@ -722,11 +734,10 @@ func judgeEc2Value(p string, e ec2Expectation, raw string) (bool, string) {
 		return v, err
 	}
 
-	want, werr := decode([]byte(e.value))
-	have, herr := decode(got)
-	equal := werr == nil && herr == nil && reflect.DeepEqual(want, have)
+	x, xerr := decode(a)
+	y, yerr := decode(b)
 
-	return equal, fmt.Sprintf("%s の最も多い値が %s である（%s）", p, e.value, got)
+	return xerr == nil && yerr == nil && reflect.DeepEqual(x, y)
 }
 
 // s3Object は、list-objects-v2 の Contents の1件。
