@@ -87,7 +87,7 @@ unsupported:
 - ユースケース: `deployment-identity`（`github_oidc_provider_arn`、apply の role の ARN）
 - 外部: GitHub Actions の OIDC（発火側のリポジトリと environment）
 - 判断 Issue: #94（ECR を各環境アカウントに置く）、#95（digest の供給経路。[ADR-0601](../../docs/adr/0601-change-delivery-path.md) 決定20-23）
-- sandbox の掃除 CI は、照合が余剰とした state-backend の複製だけを、識別子の一致で消す。このユースケースの鍵・repository・push の role・registry のスキャンの設定は、照合・削除の対象にしない
+- sandbox の掃除 CI は、照合が余剰とした state-backend の複製だけを、識別子の一致で消す。このユースケースの鍵・repository・push の role・registry のスキャンの設定は、複製の名前の接頭辞（`itsb`）と tag（`tabp:run`）を持たないので、照合・削除の対象に入らない
 - workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ必要がある。鍵の grant の作成と廃止は Key Policy が許す。IAM の側にも `kms:RetireGrant` が要るか（Amazon ECR User Guide は作成者の IAM policy に要るとする）は確かめていない。その列挙は workload root の apply の経路（#222）が持つ
 
 ## 検証方法
@@ -105,7 +105,7 @@ unsupported:
 - 鍵の Key Policy で、ECR が repository の作成時に grant を作れること。repository の削除で ECR が grant を廃止するのに、apply の role の IAM の側にも `kms:RetireGrant` が要るか
 - OCI 1.1 の referrer が、lifecycle の `tagged` の件数に数えられないこと
 - 複製の repository が ENHANCED の filter に当たらず、継続スキャンされないこと（Integration の複製は別の `project` の token を持つ）
-- 常駐の drift を見る手段はまだ無い。定期 plan（`terraform-drift.yaml`）が plan するのは env の root だけで、このユースケースを呼ぶ env は無い。sandbox の掃除 CI が照合して消すのは state-backend の複製の余剰だけで、このユースケースの資源は照合・削除の対象にしない
+- 常駐の drift を見る手段はまだ無い。定期 plan（`terraform-drift.yaml`）が plan するのは env の root だけで、このユースケースを呼ぶ env は無い。sandbox の掃除 CI が照合して消すのは state-backend の複製の余剰だけである。対象は名前の接頭辞と tag で決まり、資源がどのユースケースのものかを別に確かめる検査は無い
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 

@@ -105,11 +105,15 @@ Key Policy の文書が 32768 文字（KMS の `PutKeyPolicy`）を超えると�
 - `plan.kms_key_policy` の Rego のテストが使う委任の文は、`policy.tf` の列挙を手で写したもので、一致は検査しない。この module の出力が `PLAN-KMS-*` を通ることは、`state-backend`・`audit-evidence`・`network-foundation`・`image-registry` の reference の root の plan が確かめる。CloudWatch Logs の文は `audit-evidence` と `network-foundation` が、CloudTrail・Config の文は `audit-evidence` が、ECR の文は `image-registry` が持つ
 - CloudWatch Logs の文は、CloudWatch Logs の文書の例のとおり `kms:Describe*` を暗号化コンテキストの条件と同じ文に置く。KMS の文書は、`kms:EncryptionContext:*` の条件を受ける操作に `DescribeKey` を挙げておらず、それ以外の操作にこの条件を使うと拒否されるとする。この食い違いの下で CloudWatch Logs への配送と読み出しが通ることは、どのテストも見ていない。確かめるのは、Log Group を鍵で暗号化する消費者（`network-foundation`・`audit-evidence`）の sandbox での検証である
 - 実際の AWS では、env の root の定期の drift の検出（`.github/workflows/terraform-drift.yaml`。対象の root は同 workflow の job が決める）が、Key Policy の読み戻しと宣言の差分を issue と通知に残す。差分が出ないことを保証する検査ではない。`via = "s3"` の文で S3 backend が state と lock file を、CI の role が plan と apply の全文を読み書きできることは、それを使う identity root の CI の plan と apply が、拒まれれば落ちることで見る。名指さない object が拒まれることは、どれも見ない
-- 実際の AWS に対して、次はこの module のテストでは確かめていない。sandbox での作成・破棄、残存の検出、期待残存（削除の猶予中の鍵）の照合は、`via = "s3"` の鍵を使う `state-backend` の複製の検証と sandbox の掃除の CI が行い、そこで何を確かめるかは [`usecases/state-backend/README.md`](../../usecases/state-backend/README.md) の検証方法が持つ
-  - lockout の安全チェックが、委任の文と、鍵を管理する role の IAM で通ること
-  - Key Policy の読み戻しが宣言と一致し、drift の差分が出ないこと（要素1つの Principal の正規化、role の作り直しで principal が一意 ID に置き換わること）
-  - 作成直後の role を Principal に置く `PutKeyPolicy` が、IAM の結果整合で落ちないこと
-  - `via = "s3"` の2つの Action と暗号化コンテキストの object の限定（固定値と接頭辞の pattern の `StringLike`）で、名指した object の外の読み書きが拒まれること。`StringLike` の pattern が S3 の暗号化コンテキストに期待どおり当たることと、`*` と `?` を含まない値が完全一致になることも、実際の AWS では確かめていない
+- 実際の AWS に対する確かめは、この module のテストには無く、消費者の検証が持つ。`via = "s3"` の鍵は、`state-backend` の複製の検証が sandbox で作って壊し、残存の検出と期待残存（削除の猶予中の鍵）の照合は、その検証と sandbox の掃除の CI が行う。複製の検証が見るのは次で、何をどう見るかは [`usecases/state-backend/README.md`](../../usecases/state-backend/README.md) の検証方法が持つ
+  - 作成直後の role を Principal に置く `PutKeyPolicy` が、IAM の結果整合で落ちないこと（複製の apply）
+  - lockout の安全チェックが、委任の文と、検証の role の IAM で通ること（複製の apply）
+  - apply の直後の Key Policy の読み戻しが宣言と一致し、差分が出ないこと（複製の apply の後の `terraform plan -detailed-exitcode`。要素1つの Principal の正規化を含む）
+  - `via = "s3"` の暗号化コンテキストの固定値の限定の下で、名指した state と lock file を読み書きできること（複製の backend への書き込み）
+- 実際の AWS に対して、次はどのテストも確かめていない
+  - lockout の安全チェックが、鍵を管理する CI の role の IAM で通ること
+  - role の作り直しで Key Policy の principal が一意 ID に置き換わったときの、読み戻しと drift の差分
+  - `via = "s3"` の2つの Action と暗号化コンテキストの object の限定で、名指した object の外の読み書きが拒まれること。接頭辞の pattern の `StringLike` が S3 の暗号化コンテキストに期待どおり当たることと、`*` と `?` を含まない値が完全一致になること
   - `via = "ecr"` の3つの Action で、ECR が repository の作成で grant を作り、削除で廃止できること（`image-registry` の Integration）
   - 鍵を管理する role が、Provider が鍵・Key Policy・alias の作成・読み取りで呼ぶ API を、委任の21 Action と IAM で持てること。削除で呼ぶ API は、最初の消費者の管理 role が持たないので（deployment-identity/ADR-0201 の「与えないもの」）、その経路では確かめない
 - SNS の文（`RolesViaSns<n>`・`SnsPublisher*`）が `PLAN-KMS-*` を通ることは、`ops-notification` の reference の root の plan が確かめる。Rego のテストの SNS の文は `policy.tf` を手で写したもので、一致は検査しない
