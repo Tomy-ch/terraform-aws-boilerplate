@@ -2,6 +2,7 @@ package plan.deployment_identity_integration_role_test
 
 import data.plan.deployment_identity_integration_role as p
 import data.plan.fixture
+import data.plan.iam_action_wildcard as wildcard
 
 decl := {
 	"module": "module.deployment_identity.",
@@ -229,6 +230,16 @@ only_resident_missing(msgs, kind) if {
 
 test_pass_reference_shape if {
 	count(messages_for(input_with(valid))) == 0
+}
+
+# 頁の Resource "*" の Action が、実物の宣言（conftest/plan/decl.json の resource_wildcard_actions）に在ること。頁に Action を
+# 足して宣言に足し忘れると、ここで落ちる。
+test_pass_pages_wildcard_actions_are_declared if {
+	msgs := wildcard.deny with input as fixture.plan([page(0, page_1), page(1, page_2)])
+	not fixture.has("[PLAN-IAM-03]", msgs)
+
+	undeclared := wildcard.deny with input as fixture.plan([page(1, page_2)]) with data.policy_plan.resource_wildcard_actions as ["logs:DescribeLogGroups"]
+	fixture.has("[PLAN-IAM-03]", undeclared)
 }
 
 # 宣言の env でない instance（正規の instance を含む）は、検証の role を持たないことだけを見る。

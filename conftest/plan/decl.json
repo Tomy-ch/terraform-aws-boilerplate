@@ -57,6 +57,8 @@
       "kms:ListAliases",
       "kms:ListKeys",
       "logs:DeleteResourcePolicy",
+      "logs:DescribeDeliveryDestinations",
+      "logs:DescribeDeliverySources",
       "logs:DescribeLogGroups",
       "logs:DescribeResourcePolicies",
       "logs:PutResourcePolicy",
