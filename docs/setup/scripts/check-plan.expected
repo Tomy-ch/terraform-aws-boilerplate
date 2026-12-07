@@ -196,6 +196,7 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/security"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-bootstrap-role/stg"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-detection-stop/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-enable-region/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-enable-region/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["deny-enable-region/security"]

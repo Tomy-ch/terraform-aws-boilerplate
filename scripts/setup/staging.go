@@ -30,6 +30,12 @@ const (
 	accountIDsParameter = "/organization-baseline/account-ids"
 	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
 	stagingSuffix = "-staging-probe"
+	// stagingDetectorID と stagingAggregatorID は、試しの要求が名指す、存在しないはずの GuardDuty の detector と Security Hub の
+	// 集約の ID。
+	stagingDetectorID   = "00000000000000000000000000000000"
+	stagingAggregatorID = "00000000-0000-0000-0000-000000000000"
+	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
+	configCLI = "configservice"
 )
 
 // stagingDenyCodes は、拒否として受ける error code。IAM の Query API は AccessDenied、JSON の API は
@@ -47,6 +53,8 @@ func untested(list []stagingUntested, name string) bool {
 // stagingUntestedSids は、PolicyStaging に付く SCP の文のうち、staging-probe が試さないものと、その理由。
 var stagingUntestedSids = []stagingUntested{
 	{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
+	{"DenyTrailKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
+	{"DenyTrailAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 }
 
 // stagingUntestedPolicies は、PolicyStaging に付く SCP でない policy と、staging-probe が試さない理由。
@@ -74,6 +82,9 @@ type stagingDecl struct {
 	sids map[string][]string
 
 	breakGlassRole string
+	// trailName は組織の trail の名前、detectionPrefix は trail の CloudWatch Logs への配送の構成物の名前の接頭辞、
+	// guardDutyNotification は GuardDuty の通知の構成物の名前の接頭辞（security-tooling/ADR-0201）。
+	trailName, detectionPrefix, guardDutyNotification string
 }
 
 // readStagingDecl は、dir（usecases/organization-baseline）の main.tf と policies.tf を読む。
@@ -102,7 +113,10 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		"bootstrap_read_role_name": roles["bootstrap_read_role_name"],
 	}
 
-	_, ctx, err := evalLocals(policies, []string{"break_glass_role_arn_pattern", "stacksets_exec_role_arn_pattern", "bootstrap_read_role_arn_pattern", "vault_prefix"}, vars)
+	detection, ctx, err := evalLocals(policies, []string{
+		"break_glass_role_arn_pattern", "stacksets_exec_role_arn_pattern", "bootstrap_read_role_arn_pattern", "vault_prefix",
+		"organization_trail_name", "detection_prefix", "guardduty_notification",
+	}, vars)
 	if err != nil {
 		return stagingDecl{}, err
 	}
@@ -129,6 +143,8 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 	return stagingDecl{
 		staged: staged, mirrored: mirrored, statements: statements, sids: sids,
 		breakGlassRole: roles["break_glass_role_name"],
+		trailName:      detection["organization_trail_name"], detectionPrefix: detection["detection_prefix"],
+		guardDutyNotification: detection["guardduty_notification"],
 	}, nil
 }
 
@@ -430,15 +446,29 @@ func stringList(v cty.Value) ([]string, error) {
 
 // stagingNames は、試しの要求が名指す名前を組むのに使う、資格情報と宣言の値。
 type stagingNames struct {
-	partition, region, project string
+	partition, account, region, project string
 	// prodAccount は、Prod の OU に在る prd のアカウントの ID。prodUnread は、それを読めなかった理由。
 	prodAccount, prodUnread string
 	decl                    stagingDecl
 }
 
+func (n stagingNames) arn(service, region, resource string) string {
+	return "arn:" + n.partition + ":" + service + ":" + region + ":" + n.account + ":" + resource
+}
+
 // probeName は、試しの要求が名指す、存在しないはずの名前。
 func (n stagingNames) probeName() string {
 	return n.project + stagingSuffix
+}
+
+// detectionName は、trail の CloudWatch Logs への配送の構成物の名前の形をした、存在しないはずの名前。
+func (n stagingNames) detectionName() string {
+	return n.decl.detectionPrefix + stagingSuffix
+}
+
+// trailARN は、sandbox のアカウントの、組織の trail の名前を持つ trail の ARN。sandbox には無いはずである。
+func (n stagingNames) trailARN() string {
+	return n.arn("cloudtrail", n.region, "trail/"+n.decl.trailName)
 }
 
 // stagingProbe は、1つの文を試す1つの要求。拒まれなかったときに何も変えない要求だけを置く（pre がその前提を読む）。
@@ -455,6 +485,47 @@ type stagingProbe struct {
 // prodFunctionARN は、prd のアカウントの、存在しないはずの Lambda の関数の ARN。
 func prodFunctionARN(n stagingNames) string {
 	return "arn:" + n.partition + ":lambda:" + n.region + ":" + n.prodAccount + ":function:" + n.probeName()
+}
+
+// deleteRolePolicyProbe は、role の、存在しない inline policy の削除。role が在って同じ名前の inline policy を持てば試さない。
+func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) string) stagingProbe {
+	return stagingProbe{
+		policy: policy, sid: sid, action: "iam:DeleteRolePolicy", operation: "DeleteRolePolicy",
+		resource: func(n stagingNames) string { return n.arn("iam", "", "role/"+role(n)) },
+		args: func(n stagingNames) []string {
+			return []string{"iam", "delete-role-policy", "--role-name", role(n), "--policy-name", n.probeName()}
+		},
+		pre: func(c *client, n stagingNames) (string, error) {
+			var resp struct {
+				PolicyNames []string `json:"PolicyNames"`
+			}
+
+			found, err := c.readOptional(noSuchEntity, &resp, "iam", "list-role-policies", "--role-name", role(n))
+			if err != nil || !found {
+				return "", err
+			}
+
+			if slices.Contains(resp.PolicyNames, n.probeName()) {
+				return "role " + role(n) + " が inline policy " + n.probeName() + " を持つ", nil
+			}
+
+			return "", nil
+		},
+	}
+}
+
+// absentProbe は、pre が対象の無いことを、notFound の code の失敗で読んでから打つ要求。read は前提の読み取りの引数。
+func absentProbe(p stagingProbe, notFound string, read func(n stagingNames) []string, what func(n stagingNames) string) stagingProbe {
+	p.pre = func(c *client, n stagingNames) (string, error) {
+		found, err := c.readOptional(notFound, &struct{}{}, read(n)...)
+		if err != nil || !found {
+			return "", err
+		}
+
+		return what(n) + " が在る", nil
+	}
+
+	return p
 }
 
 // stagingProbes は、staging-probe が試す要求の閉じた一覧。PolicyStaging の SCP の文のうち、stagingUntestedSids に無いものを
@@ -477,6 +548,150 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
+	// 試しの間は写しの deny-guardduty-stop（DeleteDetector・UpdateDetector など）も付くので、それが拒まない Action で試す。
+	{
+		policy: "deny-detection-stop", sid: "DenyGuardDutyChange", action: "guardduty:UpdateFilter", operation: "UpdateFilter",
+		resource: func(n stagingNames) string {
+			return n.arn("guardduty", n.region, "detector/"+stagingDetectorID+"/filter/"+n.probeName())
+		},
+		args: func(n stagingNames) []string {
+			return []string{"guardduty", "update-filter", "--detector-id", stagingDetectorID, "--filter-name", n.probeName()}
+		},
+		pre: func(c *client, _ stagingNames) (string, error) {
+			var resp struct {
+				DetectorIDs []string `json:"DetectorIds"`
+			}
+
+			if err := c.read(&resp, "guardduty", "list-detectors"); err != nil {
+				return "", err
+			}
+
+			if slices.Contains(resp.DetectorIDs, stagingDetectorID) {
+				return "detector " + stagingDetectorID + " が在る", nil
+			}
+
+			return "", nil
+		},
+	},
+	{
+		policy: "deny-detection-stop", sid: "DenyInspectorChange", action: "inspector2:UpdateFilter", operation: "UpdateFilter",
+		resource: inspectorFilterARN,
+		args: func(n stagingNames) []string {
+			return []string{"inspector2", "update-filter", "--filter-arn", inspectorFilterARN(n)}
+		},
+		pre: func(c *client, n stagingNames) (string, error) {
+			var resp struct {
+				Filters *[]struct{} `json:"filters"`
+			}
+
+			if err := c.read(&resp, "inspector2", "list-filters", "--arns", inspectorFilterARN(n)); err != nil {
+				return "", err
+			}
+
+			// 一覧の欄の無い応答は、無いと確かめられないので在るとして扱う。
+			if resp.Filters == nil || len(*resp.Filters) > 0 {
+				return "Inspector の filter " + n.probeName() + " が在る", nil
+			}
+
+			return "", nil
+		},
+	},
+	absentProbe(stagingProbe{
+		policy: "deny-detection-stop", sid: "DenySecurityHubChange", action: "securityhub:DeleteFindingAggregator", operation: "DeleteFindingAggregator",
+		resource: findingAggregatorARN,
+		args: func(n stagingNames) []string {
+			return []string{"securityhub", "delete-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
+		},
+	}, "ResourceNotFoundException", func(n stagingNames) []string {
+		return []string{"securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n)}
+	}, func(stagingNames) string { return "Security Hub の集約 " + stagingAggregatorID }),
+	absentProbe(stagingProbe{
+		policy: "deny-detection-stop", sid: "DenyConfigAggregatorChange", action: "config:DeleteConfigurationAggregator", operation: "DeleteConfigurationAggregator",
+		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-aggregator/"+n.probeName()) },
+		args: func(n stagingNames) []string {
+			return []string{configCLI, "delete-configuration-aggregator", "--configuration-aggregator-name", n.probeName()}
+		},
+	}, "NoSuchConfigurationAggregatorException", func(n stagingNames) []string {
+		return []string{configCLI, "describe-configuration-aggregators", "--configuration-aggregator-names", n.probeName()}
+	}, func(n stagingNames) string { return "Config の集約 " + n.probeName() }),
+	trailProbe("DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging", "stop-logging"),
+	trailProbe("DenyOrganizationTrailChange", "cloudtrail:UpdateTrail", "UpdateTrail", "update-trail", "--include-global-service-events"),
+	{
+		policy: "deny-detection-stop", sid: "DenyTrailLogChange", action: "logs:DeleteRetentionPolicy", operation: "DeleteRetentionPolicy",
+		resource: func(n stagingNames) string { return n.arn("logs", n.region, "log-group:"+n.detectionName()) },
+		args: func(n stagingNames) []string {
+			return []string{"logs", "delete-retention-policy", "--log-group-name", n.detectionName()}
+		},
+		pre: func(c *client, n stagingNames) (string, error) {
+			var resp struct {
+				LogGroups []struct {
+					Name string `json:"logGroupName"`
+				} `json:"logGroups"`
+			}
+
+			if err := c.read(&resp, "logs", "describe-log-groups", "--log-group-name-prefix", n.detectionName()); err != nil {
+				return "", err
+			}
+
+			for _, g := range resp.LogGroups {
+				if g.Name == n.detectionName() {
+					return "Log Group " + n.detectionName() + " が在る", nil
+				}
+			}
+
+			return "", nil
+		},
+	},
+	{
+		policy: "deny-detection-stop", sid: "DenyTrailAlarmChange", action: "cloudwatch:DeleteAlarms", operation: "DeleteAlarms",
+		resource: func(n stagingNames) string { return n.arn("cloudwatch", n.region, "alarm:"+n.detectionName()) },
+		args: func(n stagingNames) []string {
+			return []string{"cloudwatch", "delete-alarms", "--alarm-names", n.detectionName()}
+		},
+		pre: func(c *client, n stagingNames) (string, error) {
+			var resp struct {
+				Metric    []struct{} `json:"MetricAlarms"`
+				Composite []struct{} `json:"CompositeAlarms"`
+			}
+
+			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.detectionName(), "--alarm-types", "MetricAlarm", "CompositeAlarm"); err != nil {
+				return "", err
+			}
+
+			if len(resp.Metric)+len(resp.Composite) > 0 {
+				return "alarm " + n.detectionName() + " が在る", nil
+			}
+
+			return "", nil
+		},
+	},
+	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
+	deleteRolePolicyProbe("deny-detection-stop", "DenyGuardDutyNotificationChange", func(n stagingNames) string {
+		return n.decl.guardDutyNotification + "-fwd"
+	}),
+}
+
+// inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
+func inspectorFilterARN(n stagingNames) string {
+	return n.arn("inspector2", n.region, "owner/"+n.account+"/filter/"+n.probeName())
+}
+
+// findingAggregatorARN は、sandbox のアカウントの、存在しないはずの Security Hub の集約の ARN。
+func findingAggregatorARN(n stagingNames) string {
+	return n.arn("securityhub", n.region, "finding-aggregator/"+stagingAggregatorID)
+}
+
+// trailProbe は、sandbox のアカウントの、組織の trail の名前を持つ trail への要求。その trail が在れば試さない。
+func trailProbe(sid, action, operation, command string, flags ...string) stagingProbe {
+	return absentProbe(stagingProbe{
+		policy: "deny-detection-stop", sid: sid, action: action, operation: operation,
+		resource: func(n stagingNames) string { return n.trailARN() },
+		args: func(n stagingNames) []string {
+			return append([]string{"cloudtrail", command, "--name", n.trailARN()}, flags...)
+		},
+	}, "TrailNotFoundException", func(n stagingNames) []string {
+		return []string{"cloudtrail", "get-trail", "--name", n.trailARN()}
+	}, func(n stagingNames) string { return "trail " + n.decl.trailName })
 }
 
 // stagingProbeWrites は、stagingProbes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。
@@ -689,7 +904,7 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return quietAWS("sts get-caller-identity", err)
 	}
 
-	n := stagingNames{partition: caller.partition, region: c.region, project: o.project, decl: decl}
+	n := stagingNames{partition: caller.partition, account: caller.account, region: c.region, project: o.project, decl: decl}
 
 	if err := checkStagingCoverage(decl, stagingProbes, n); err != nil {
 		return err

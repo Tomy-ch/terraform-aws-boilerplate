@@ -786,6 +786,9 @@
           "Sandbox",
           "PolicyStaging"
         ],
+        "deny-detection-stop": [
+          "PolicyStaging"
+        ],
         "deny-root-user": [
           "Security",
           "Workloads",

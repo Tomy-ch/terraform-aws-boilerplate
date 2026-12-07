@@ -24,6 +24,7 @@ required_policies := {
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
+	"deny-detection-stop",
 }
 
 required_ous := {"Workloads", "Prod", "PolicyStaging"}

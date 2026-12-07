@@ -606,6 +606,7 @@ locals {
       "deny-state-write",
       "data-perimeter-prod-resources",
       "ec2-defaults",
+      "deny-detection-stop",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
     "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
