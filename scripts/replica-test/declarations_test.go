@@ -695,6 +695,15 @@ func Test_job_checkProbeLines(t *testing.T) {
 		assert.Empty(t, check(h))
 	})
 
+	t.Run("偶数本の \\ の後ろの # はコメントの始まりなので、その後ろの名前は読まない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte("X = value\\\\# CI_TEST_PROBES_state-backend\n" + good)
+
+		assert.Empty(t, check(h))
+	})
+
 	t.Run("段の引数の形（make の関数、make の変数、引用した変数、= で結んだ flag）を読む", func(t *testing.T) {
 		t.Parallel()
 
@@ -741,6 +750,9 @@ func Test_job_checkProbeLines(t *testing.T) {
 		"引用を次の行で閉じる（後の段が引数に入り、起動しない）":              strings.Replace(strings.Replace(good, "$$pb backend-write $$common", "$$pb backend-write $$common -fixture \"path", 1), "$$pb e2e $$common", "$$pb e2e $$common\"", 1),
 		"段の引数が make の error の関数を持つ（展開で make が止まる）": strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -fixture $(error missing)", 1),
 		"エスケープした # の後ろで、target ごとに名前へ代入している":       good + "alias\\#1 ci-test: CI_TEST_PROBES_state-backend = true;\n",
+		"段が共通の引数（$$common）を持たない":                   strings.Replace(good, "$$pb e2e $$common", "$$pb e2e", 1),
+		"引用した変数が、入口の用意しない名前（set -u でシェルが止まる）":      strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -region \"$$regoin\"", 1),
+		"裸の変数が、入口の用意しない名前":                         strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common $$regoin", 1),
 		"段の引数がコマンドの置き換えを持つ":                        strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$(true)", 1),
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
@@ -805,4 +817,24 @@ func Test_probeCalls(t *testing.T) {
 		_, ok := probeCalls(probeLines("state-backend", "e2e")+probeLines("state-backend", "e2e"), "state-backend")
 		assert.False(t, ok)
 	})
+}
+
+func Test_stripMakeComment(t *testing.T) {
+	t.Parallel()
+
+	for line, want := range map[string]string{
+		"X = 1":          "X = 1",
+		"X = 1 # 注":      "X = 1 ",
+		"# 注":            "",
+		`a\#b = 1 # 注`:   `a\#b = 1 `,
+		`X = v\\# 注`:     `X = v\\`,
+		`X = v\\\#b # 注`: `X = v\\\#b `,
+		`a\#b`:           `a\#b`,
+	} {
+		t.Run(line, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, stripMakeComment(line))
+		})
+	}
 }

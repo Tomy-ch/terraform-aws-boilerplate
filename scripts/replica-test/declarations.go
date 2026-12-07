@@ -23,21 +23,17 @@ const (
 	versionsUsecase = "state-backend"
 )
 
-// 検証の中身の段の呼び出しの引数の形。値は、引用したシェルの変数・make の変数・make の abspath・字面の語のどれかで、引数は
-// シェルの変数・flag・`=` で値を結んだ flag・値のどれか。
+// 検証の中身の段の呼び出しの引数の形。シェルの変数は、CI_TEST が段の前に置くもの（run・region）に限る（レシピは set -u なので、
+// 無い名前の展開でシェルが止まり、後片付けの段まで飛ぶ）。値は、引用した変数・make の変数・make の abspath・字面の語のどれかで、
+// 引数は flag・`=` で値を結んだ flag・値のどれか。
 const (
-	probeValue = `(?:"\$\$[a-z_]+"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)|[a-z0-9][a-z0-9/._-]*)`
-	probeArg   = `(?:\$\$[a-z_]+|-[a-z][a-z-]*(?:=` + probeValue + `)?|` + probeValue + `)`
+	probeValue = `(?:"\$\$(?:run|region)"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)|[a-z0-9][a-z0-9/._-]*)`
+	probeArg   = `(?:-[a-z][a-z-]*(?:=` + probeValue + `)?|` + probeValue + `)`
 )
 
-var (
-	// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、引数は probeArg の形だけを
-	// 持ち、失敗を `|| true;` で受ける形に限る。
-	probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*)(?: ` + probeArg + `)* \|\| true;$`)
-
-	// makeCommentPattern は、make の行のコメントの始まり（エスケープしていない `#`）。
-	makeCommentPattern = regexp.MustCompile(`(?:^|[^\\])#`)
-)
+// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、共通の引数（`$$common`）に
+// probeArg の形の引数だけを続け、失敗を `|| true;` で受ける形に限る。
+var probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*) \$\$common(?: ` + probeArg + `)* \|\| true;$`)
 
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
@@ -196,10 +192,7 @@ func probeCalls(mk, usecase string) ([]string, bool) {
 	defs, in := 0, false
 
 	for line := range strings.SplitSeq(mk, "\n") {
-		code := line
-		if at := makeCommentPattern.FindStringIndex(line); at != nil {
-			code = line[:at[1]-1]
-		}
+		code := stripMakeComment(line)
 
 		switch {
 		case in && line == "endef":
@@ -232,6 +225,21 @@ func probeCalls(mk, usecase string) ([]string, bool) {
 	}
 
 	return called, true
+}
+
+// stripMakeComment は、make の行から、コメント（奇数本の `\` でエスケープしていない最初の `#` から後）を外して返します。
+func stripMakeComment(line string) string {
+	for i := range len(line) {
+		if line[i] != '#' {
+			continue
+		}
+
+		if escapes := i - len(strings.TrimRight(line[:i], `\`)); escapes%2 == 0 {
+			return line[:i]
+		}
+	}
+
+	return line
 }
 
 // checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
