@@ -4,13 +4,10 @@
 ## profile（TF_BOOTSTRAP_PROFILE）を使い、段をまたぐ確認の入口は PROFILE= を受ける（ADR-0702 決定26）。
 ## 呼び出し元の環境変数の資格情報は使わない。apply と、-target を通せる
 ## 口は持たない（ADR-0601 決定3-5、ADR-0202 決定7）。root を足す変更が、その root の init / plan を足す。
-## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに管理アカウントと security・log-archive の root と、dev・stg・prd
-## の identity root を、そのアカウントの break-glass の role の session で plan して apply する入口（local-plan-<env>-*・
-## local-apply-<env>-*）と、その session を確かめる入口（local-check-<env>）と、taint された VPC BPA を state に取り込み直す
-## 入口（local-bpa-reimport-<env>）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
+## 例外として、v1.0.0 まで所有者（人）だけが、昇格を待たずに、そのアカウントの break-glass の role の session で plan して apply する入口
+## （local-plan-*・local-apply-*・local-check-*・local-bpa-reimport-*）を持つ。エージェントは起動しない。 v1.0.0 で削除: #141
 ##
-## 値の算出と検証、aws と terraform の起動は scripts/tf-local が段ごとに持ち、ここは段を起動する順だけを持つ
-## （ADR-0702 決定3・24・25）。段の間の値は tmp/local/ の state のファイルで渡す。
+## 段の間の値は tmp/local/ の state のファイルで渡す（段の分担は ADR-0702 決定3・24・25）。
 
 AWS_BIN ?= aws
 TF_PLAN_LOG_DIR ?= tmp/plan
@@ -117,7 +114,7 @@ TF_LOCAL_BREAKGLASS_PROFILE = $(TF_LOCAL_PROJECT)-$(1)-breakglass
 TF_LOCAL_APPLY_DIR = $(TF_LOCAL_STATE_DIR)/apply
 TF_LOCAL_APPLY_STATE = $(TF_LOCAL_APPLY_DIR)/$(1)-$(2).json
 
-# $(1)=env $(2)=root $(3)=Policy の名前空間。どの段が落ちても、そこで止まる。 v1.0.0 で削除: #141
+# $(1)=env $(2)=root $(3)=Policy の名前空間。 v1.0.0 で削除: #141
 define TF_LOCAL_APPLY_PLAN
 @umask 077; mkdir -p "$(TF_LOCAL_APPLY_DIR)"
 @umask 077; $(call TF_LOCAL,plan-header) > "$(TF_LOCAL_APPLY_DIR)/$(1)-$(2).header"
@@ -269,7 +266,7 @@ REGIONS :=
 local-bpa-reimport-%: export LOCAL_BPA_REGIONS = $(call literal_value,REGIONS)
 TF_LOCAL_BPA_STATE = $(TF_LOCAL_APPLY_DIR)/bpa-$(1).json
 
-# $(1)=env。どの段が落ちても、そこで止まる。AWS 側の設定を読み取りで確かめてから state に触る。 v1.0.0 で削除: #141
+# $(1)=env。AWS 側の設定を読み取りで確かめてから state に触る。 v1.0.0 で削除: #141
 define TF_LOCAL_BPA_REIMPORT
 @umask 077; mkdir -p "$(TF_LOCAL_APPLY_DIR)"
 @umask 077; $(call TF_LOCAL,plan-header) > "$(TF_LOCAL_APPLY_DIR)/bpa-$(1).header"
@@ -295,3 +292,18 @@ local-bpa-reimport-security:
 .PHONY: local-bpa-reimport-log-archive ## [所有者] log-archive の workload root の VPC BPA を、AWS 側が宣言の mode で update-complete であることを確かめてから state に取り込み直す（REGIONS=<region,...>）
 local-bpa-reimport-log-archive:
 	$(call TF_LOCAL_BPA_REIMPORT,log-archive)
+
+# v1.0.0 で削除: #141
+.PHONY: local-bpa-reimport-dev ## [所有者] dev の workload root の VPC BPA を、AWS 側が宣言の mode で update-complete であることを確かめてから state に取り込み直す（REGIONS=<region,...>）
+local-bpa-reimport-dev:
+	$(call TF_LOCAL_BPA_REIMPORT,dev)
+
+# v1.0.0 で削除: #141
+.PHONY: local-bpa-reimport-stg ## [所有者] stg の workload root の VPC BPA を、AWS 側が宣言の mode で update-complete であることを確かめてから state に取り込み直す（REGIONS=<region,...>）
+local-bpa-reimport-stg:
+	$(call TF_LOCAL_BPA_REIMPORT,stg)
+
+# v1.0.0 で削除: #141
+.PHONY: local-bpa-reimport-prd ## [所有者] prd の workload root の VPC BPA を、AWS 側が宣言の mode で update-complete であることを確かめてから state に取り込み直す（REGIONS=<region,...>）
+local-bpa-reimport-prd:
+	$(call TF_LOCAL_BPA_REIMPORT,prd)
