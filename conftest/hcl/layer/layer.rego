@@ -379,6 +379,30 @@ allowed(d, t) if {
 	t == concat("/", ["usecases", usecase_of(d)])
 }
 
+# アカウントかリージョンに1つしか置けない設定を常駐させるユースケースの fixture は、root の代わりに自分の internal を呼べる
+# （ADR-0102 決定12 のただし書き）。root を呼ぶと、常駐の設定とぶつかる。
+allowed(d, t) if {
+	layer(d) == "fixture"
+	layer(t) == "internal"
+	usecase_of(t) == usecase_of(d)
+	usecase_of(d) in singleton_owners
+}
+
+singleton_owners := {o |
+	is_object(singletons)
+	some _, owners in singletons
+	is_array(owners)
+	some o in owners
+}
+
+deny contains msg if {
+	some d in dirs
+	layer(d) == "fixture"
+	n := count([c | some c in calls; c.dir == d])
+	n > 1
+	msg := sprintf("LY203 [fixture の呼び出しの数] %s（fixture）が module を %d つ呼びます。検証の fixture が呼ぶ module は1つだけです（ADR-0102 決定12）", [d, n])
+}
+
 deny contains msg if {
 	some c in calls
 	t := target(c)

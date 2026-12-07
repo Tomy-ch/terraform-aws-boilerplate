@@ -231,8 +231,29 @@ test_LY203_deny_fixture_to_module if {
 	only_with(with_id(denies(fx("LY203_deny_fixture_to_module")), "LY203"), "（fixture）の module.a が modules/a を指します")
 }
 
+# 自分の internal を呼べるのは、アカウントかリージョンに1つの型の持ち主（宣言の singletons）のユースケースの fixture だけである。
 test_LY203_deny_fixture_to_own_internal if {
 	only_with(with_id(denies(fx("LY203_deny_fixture_to_own_internal")), "LY203"), "（fixture）の module.i が usecases/u/internal/i を指します")
+}
+
+u_owns_singleton := object.union(fixture_decl, {"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "u"]}})
+
+ly203_as_owner(name) := with_id(denies_with(fx(name), listed_of(fx(name)), u_owns_singleton), "LY203")
+
+test_LY203_allow_singleton_owner_fixture_to_own_internal if {
+	count(ly203_as_owner("LY203_deny_fixture_to_own_internal")) == 0
+}
+
+test_LY203_deny_singleton_owner_fixture_to_other_usecase_internal if {
+	only_with(ly203_as_owner("LY203_deny_fixture_to_other_usecase_internal"), "（fixture）の module.k が usecases/v/internal/k を指します")
+}
+
+test_LY203_deny_singleton_owner_fixture_root_and_own_internal if {
+	only_with(ly203_as_owner("LY203_deny_fixture_root_and_own_internal"), "usecases/u/tests/integration/x（fixture）が module を 2 つ呼びます")
+}
+
+test_LY203_deny_fixture_two_root_calls if {
+	only_with(with_id(denies(fx("LY203_deny_fixture_two_root_calls")), "LY203"), "usecases/u/tests/integration/x（fixture）が module を 2 つ呼びます")
 }
 
 test_LY203_deny_fixture_to_own_reference if {
@@ -243,9 +264,12 @@ test_LY203_deny_fixture_to_other_fixture if {
 	only_with(with_id(denies(fx("LY203_deny_fixture_to_other_fixture")), "LY203"), "（fixture）の module.y が usecases/u/tests/integration/y を指します")
 }
 
-# 自分の root を呼ぶことは、ほかの先を足すことを許さない。
+# 自分の root を呼ぶことは、ほかの先を足すことを許さない。先と数の両方で落ちる。
 test_LY203_deny_fixture_extra_call if {
-	only_with(with_id(denies(fx("LY203_deny_fixture_extra_call")), "LY203"), "（fixture）の module.a が modules/a を指します")
+	msgs := with_id(denies(fx("LY203_deny_fixture_extra_call")), "LY203")
+	count(msgs) == 2
+	only_with({m | some m in msgs; contains(m, "層が許さない先")}, "（fixture）の module.a が modules/a を指します")
+	only_with({m | some m in msgs; contains(m, "fixture の呼び出しの数")}, "usecases/u/tests/integration/x（fixture）が module を 2 つ呼びます")
 }
 
 # fixture はどの層からも呼ばれない。

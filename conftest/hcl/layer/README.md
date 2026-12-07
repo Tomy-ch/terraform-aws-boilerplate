@@ -41,7 +41,7 @@ symlink は実体のファイルで書く）。
 | `LY103` | `usecases/<use-case>/` 直下の `.tf` に root module にしか置けない block（`import`、`terraform` の `backend` と `cloud`）が在る（決定14） | env の root に置く |
 | `LY201` | module の `source` が `./` か `../` で始まるリテラルでない（決定17、ADR-0205 決定3） | リポジトリ内の相対パスにする |
 | `LY202` | `source` を正規化すると走査の root の外を指す | リポジトリ内の層の置き場を指す |
-| `LY203` | 呼び出し元の層が許さない先を `source` が指す（決定17） | 層の許す先を呼ぶ |
+| `LY203` | 呼び出し元の層が許さない先を `source` が指す（決定17）。検証の fixture が module を2つ以上呼ぶ（決定12） | 層の許す先を呼ぶ。fixture が呼ぶ module は1つにする |
 | `LY204` | `source` が指すディレクトリに `.tf` が無い | 先を直す |
 | `LY205` | module を呼ぶディレクトリが、どの層の置き場（決定12）でもない | 層の置き場へ移す |
 | `LY206` | module の呼び出しが循環する | 循環を断つ |
@@ -61,7 +61,9 @@ symlink は実体のファイルで書く）。
 層はディレクトリの位置で決める（決定12）。`env/` の下のディレクトリは env、`usecases/<use-case>` は usecase、
 `usecases/<use-case>/internal/<module>` は usecase の module、`usecases/<use-case>/reference` は reference、
 `modules/<module>` は一般 module、`usecases/<use-case>/tests/integration/<名前>` は検証の fixture である。fixture は
-それを持つユースケースの root（`usecases/<use-case>`）だけを呼び、どの層からも呼ばれない（`LY203`）。その上下の深さの
+それを持つユースケースの root（`usecases/<use-case>`）だけを呼び、どの層からも呼ばれない（`LY203`）。宣言の `singletons` に
+持ち主として在るユースケースの fixture は、root の代わりに自分の `internal/<module>` を呼べる。どちらの fixture も、呼ぶ module は
+1つだけである。呼ぶ `internal/` の module が検証の器に常駐させない設定だけを持つことは、この検査は見ない。その上下の深さの
 ディレクトリは層の置き場でない（`LY205`）。`source` はディレクトリと結んで `.` と `..` を字面で解いた後のパスで判定し、
 先の実在は読んだ `.tf` のディレクトリの集合で判定する。
 
