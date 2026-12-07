@@ -472,3 +472,9 @@ jobs:
 
       - name: Run the 1:1 test mapping gate
         run: make test-mapping RUNNER_MODE=host
+
+      # The expected-residue declarations name what the sandbox cleanup may delete. This reads them against
+      # each other, the IAM prefix table, the ci.mk entries and the fixtures. It starts neither aws nor terraform.
+      - name: Check the replica declarations
+        if: ${{ !cancelled() }}
+        run: make replica-decl-check RUNNER_MODE=host

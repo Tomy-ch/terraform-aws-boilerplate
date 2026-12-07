@@ -30,6 +30,12 @@ cover-gate:
 test-mapping:
 	@$(call RUN_SCRIPT,test-mapping,)
 
+.PHONY: replica-decl-check ## 実環境テストの期待残存の宣言が、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わないことを検査
+##
+## 何を見るかは scripts/README.md の replica-test 行。aws も terraform も起動しない。
+replica-decl-check:
+	@$(call RUN_SCRIPT,replica-test,declarations -repo "$(CURDIR)")
+
 .PHONY: go-tidy-check ## go.mod / go.sum が整っていることを検査
 go-tidy-check:
 	@$(GO_TOOL) sh -c 'go -C scripts mod tidy && git diff --exit-code scripts/go.mod scripts/go.sum'

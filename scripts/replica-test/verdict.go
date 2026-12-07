@@ -23,7 +23,7 @@ var errUndecided = xerrors.New("❌ 判定できない段があります")
 // results/leftovers と results/postcheck を書き、掃除の driver の verdict が読む。
 func (o options) step() string {
 	switch o.mode {
-	case "project", "leftovers-report", "verdict", "":
+	case "project", "leftovers-report", "verdict", "declarations", "":
 		return ""
 	}
 

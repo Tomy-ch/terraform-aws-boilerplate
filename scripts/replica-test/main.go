@@ -17,6 +17,7 @@
 //	replica-test postcheck -decl <宣言> -region <region> -work <作業>
 //	replica-test leftovers-report -decl <宣言> -region <region> -out <報告の置き場> -resident <常駐の project>
 //	replica-test verdict -decl <宣言> -work <作業>
+//	replica-test declarations -repo <リポジトリ>
 //
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
 // （`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。使い回した作業ディレクトリに前の run の結果が残っていても、
@@ -46,6 +47,10 @@
 // 内側にあることを確かめる。結果整合のために、限った回数と間隔で読み直す。読み直しの後に、leftovers.json の鍵を参照する
 // alias が無いことを鍵ごとに1回だけ確かめる。aws は読み取りだけを起動し、結果は results/postcheck へ書く。
 //
+// declarations は検証の段ではなく、Pull Request の検査が呼ぶ。-repo の期待残存の宣言の全部を読み、宣言どうしの接頭辞、
+// IAM の文を組む表の写し（Policy Test の宣言）、ci.mk の検証と掃除の入口、検証の fixture の directory と突き合わせる。
+// aws も terraform も起動せず、結果を置かない。
+//
 // leftovers-report は CI の段ではなく、所有者が手元から自分の profile（AWS_PROFILE。空なら aws を起動しない）で起動する
 // 読み取りだけの報告で、leftovers と同じ列挙と分類の、消してよい余剰と消さない余剰の識別子と理由を、-out のディレクトリ
 // （0700）の非公開の報告（0600）へ書く（ADR-0401 決定16 の、残留の資源を特定する手段）。列挙の前に前の報告を消し、
@@ -67,6 +72,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -76,7 +82,7 @@ var (
 	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict ...（入口ごとの flag は package の概要）")
+	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict|declarations ...（入口ごとの flag は package の概要）")
 	errAWS          = xerrors.New("❌ aws の呼び出しが失敗しました")
 	errNG           = xerrors.New("❌ 期待と合わない結果があります")
 	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
@@ -98,6 +104,7 @@ var modeFlags = map[string][]string{
 	"postcheck":        {"decl", "region", "work"},
 	"leftovers-report": {"decl", "region", "out", "resident"},
 	"verdict":          {"decl", "work"},
+	"declarations":     {"repo"},
 }
 
 // awsFunc は aws を起動し、stdout を返します。要求の失敗は *awsError で返す。
@@ -125,6 +132,8 @@ type deps struct {
 	remove    func(string) error
 	getenv    func(string) string
 	sleep     func(time.Duration)
+	// ciEntries は、リポジトリの ci.mk の入口を読む。
+	ciEntries func(repo string) ([]cientry.Entry, error)
 }
 
 type options struct {
@@ -141,6 +150,7 @@ type options struct {
 	runID      string
 	runAttempt string
 	out        string
+	repo       string
 	// skipped は、宣言がこの段を持たないので、何も起動せず結果も書かずに終えたこと。
 	skipped bool
 }
@@ -149,7 +159,7 @@ func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
 		aws: hostAWS("aws"), terraform: hostTerraform("terraform"), now: time.Now,
 		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, lstat: os.Lstat, remove: os.Remove,
-		getenv: os.Getenv, sleep: time.Sleep,
+		getenv: os.Getenv, sleep: time.Sleep, ciEntries: cientry.ParseRepo,
 	}))
 }
 
@@ -233,7 +243,7 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 	values := map[string]*string{
 		"decl": &o.decl, "region": &o.region, "run": &o.run, "work": &o.work, "fixture": &o.fixture, "lock": &o.lock,
 		"role-arn": &o.roleARN, "resident": &o.resident, "expect": &o.expect, "run-id": &o.runID, "run-attempt": &o.runAttempt,
-		"out": &o.out,
+		"out": &o.out, "repo": &o.repo,
 	}
 
 	for name, p := range values {
@@ -276,6 +286,8 @@ func (o options) invalid() string {
 		return "-work と -fixture は絶対パスにします（terraform は相対の TF_DATA_DIR と state を fixture から解く）"
 	case o.out != "" && !filepath.IsAbs(o.out):
 		return "-out は絶対パスにします"
+	case o.repo != "" && !filepath.IsAbs(o.repo):
+		return "-repo は絶対パスにします"
 	case o.roleARN != "" && !roleARNPattern.MatchString(o.roleARN):
 		return "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"
 	case o.resident != "" && !residentPattern.MatchString(o.resident):
@@ -310,6 +322,16 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		}
 
 		return o, verdict(d, o.work, decl.Steps(), out)
+	}
+
+	if o.mode == "declarations" {
+		j := &job{o: o, d: d, r: &report{out: out}}
+
+		if err := j.declarations(); err != nil {
+			return o, err
+		}
+
+		return o, j.r.result()
 	}
 
 	if o.mode == "leftovers" {

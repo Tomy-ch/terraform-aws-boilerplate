@@ -170,6 +170,16 @@ pre-commit:
       glob: "scripts/**/*.go"
       run: make test-mapping
 
+    # 期待残存の宣言と、それが突き合わせる正本（IAM の接頭辞の表の写し・ci.mk の入口・fixture の directory）。
+    replica-decl-check:
+      glob:
+        - "scripts/replica-test/**"
+        - "scripts/lib/replica/**"
+        - "conftest/plan/decl.json"
+        - ".makefiles/terraform/operation/ci.mk"
+        - "usecases/*/tests/integration/replica/**"
+      run: make replica-decl-check
+
     # Terraform 側の検査（.makefiles/terraform/gates.mk）。make は対象が0件なら落ちるので、
     # Terraform コードが無いツリーでは tf-no-targets で skip を明示する。`--force` でも skip に
     # なり、summary に条件による skip として出る。
