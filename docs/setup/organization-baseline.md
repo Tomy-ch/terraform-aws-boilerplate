@@ -388,10 +388,12 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    入口は、アカウントで使えるすべてのリージョンで、`ec2-defaults` が値を課す項目（2 と同じく、値を課さない値の項目を除く）のそれぞれについて、アカウントの設定を EC2 API（`GetSerialConsoleAccessStatus`・`GetImageBlockPublicAccessState`・`GetSnapshotBlockPublicAccessState`・`GetInstanceMetadataDefaults` の `AccountLevel`）で読み、リージョンと項目ごとに1行を出す。行は、読んだ値・期待する値・`ManagedBy` を持つ。値を課さない項目は判定せず、見出し「判定しない項目」の下に出す。最後に、判定した組の数（リージョンの数 × 課す項目の数）と `❌` の数を出す。
 
    - `✅`: 値が `ec2-defaults` の値に対応する値と型も含めて等しく、`ManagedBy` が `declarative-policy` である。`ManagedBy` が示すのは管理主体の種類までで、どの policy かは示さない
-   - `❌`（終了コード 1）: 値が違うか、`ManagedBy` が `account` である。残りの項目とリージョンも判定する。その設定を declarative policy が課した値で管理していないことを示すので、付け先（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）と apply の結果を確かめる。付けてから反映されるまでの時間は確かめていないので、apply の直後なら時間を置いて打ち直す
-   - エラー（終了コード 2）: 判定できない。使えるリージョンが1つも無い、読み取りが拒まれた、応答に値の field か `ManagedBy`（IMDS は `AccountLevel`）が無い・`null`・型が違う、値か `ManagedBy` が入口の知らない値である、のどれかで、最初の1つで止まり、エラーの行が操作かリージョンと項目を出す。`✅` とも `❌` とも読まない
+   - 項目の `❌`: 値が違うか、`ManagedBy` が `account` である。アカウントの既定を持たないことを表す値（`HttpTokens`・`HttpTokensEnforced` の `no-preference`、`HttpPutResponseHopLimit` の `-1`）もここに入る。入口は残りの項目とリージョンも判定し、`# 判定した組: …、❌ N` の行まで出す（その後ろに、確認に通らない項目が在ることを言う `❌` の行が1つ続く）。その設定を declarative policy が課した値で管理していないことを示すので、付け先（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）と apply の結果を確かめる。付けてから反映されるまでの時間は確かめていないので、apply の直後なら時間を置いて打ち直す
+   - 判定できずに止まる: 資格情報のアカウントが `MEMBER_ENV` のアカウントでない、使えるリージョンが1つも無い、リージョンの名前が重複する、読み取りが拒まれた、応答に値の field か `ManagedBy`（IMDS は `AccountLevel`）が無い・`null`・型が違う、値か `ManagedBy` が入口の知らない値である、のどれかで、最初の1つで止まる。理由（操作か、リージョンと項目）を言う `❌` で始まる行を1つだけ最後に出し、`# 判定した組` の行を出さない。この行は項目の判定ではなく、そこまでに出た `✅` は、残りを判定していないので結果として使わない
 
-   応答の field の名前（2 の表の key と `ManagedBy`、IMDS の `AccountLevel`）と `ManagedBy` の値（`account`・`declarative-policy`）は、EC2 API Reference の応答の element を CLI が出す PascalCase の名前で読むという仮説で、実環境の応答とはまだ照らしていない。課した項目の field が応答に無い（たとえば、policy が効く前の `AccountLevel` が項目を持たない）ときも、入口は終了コード 2 のエラーで止まる。エラーの行の field の名前が実際の応答と合わなければ、`scripts/setup` の対応を直す Pull Request を出す。出力（ID を持たない）は、付け先を広げた Pull Request に書く
+   項目の `❌` と、判定できずに止まったことは、終了コードではなく出力で見分ける。`make` は、入口が 0 以外で終われば、どちらも同じ終了コードで終わる。`# 判定した組` の行が在れば項目の `❌` で、無ければ判定できずに止まっている。
+
+   応答の field の名前（2 の表の key と `ManagedBy`、IMDS の `AccountLevel`）と `ManagedBy` の値（`account`・`declarative-policy`）は、EC2 API Reference の応答の element を CLI が出す PascalCase の名前で読むという仮説で、実環境の応答とはまだ照らしていない。既定を持たないことを表す値は `ModifyInstanceMetadataDefaults` の要求の値で、`GetInstanceMetadataDefaults` の応答がその値を返すかも照らしていない。policy が効く前の `AccountLevel` が、課した項目の field そのものを持たないときは、入口は項目の `❌` にせず、判定できずに止まる。止まった行の field の名前が実際の応答と合わなければ、`scripts/setup` の対応を直す Pull Request を出す。出力（ID を持たない）は、付け先を広げた Pull Request に書く
 
 走っている report を止めるときは、確認の入力の後に止める入口を使う。止めた report は 2 で `❌` になる。
 
