@@ -22,10 +22,12 @@ decl := {
 		"environment": "sandbox-cleanup",
 		"role": concat("", [prefix, "aws_iam_role.this[\"cleanup\"]"]),
 		"policy": concat("", [prefix, "aws_iam_role_policy.this[\"cleanup\"]"]),
-		"run_tag": "tabp:run",
-		"usecase_tag": "tabp:usecase",
 	},
-	"replica_usecases": {"state-backend": {"prefix": "itsb"}},
+	"replica_tags": {"run": "tabp:run", "usecase": "tabp:usecase"},
+	"replica_usecases": {
+		"state-backend": {"prefix": "itsb"},
+		"audit-evidence": {"prefix": "itae", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence\"]"])]},
+	},
 }
 
 management := "123456789012"
@@ -70,7 +72,13 @@ d1 := {
 
 d2 := {"Sid": "DenyResidentAliasChange", "Effect": "Deny", "Action": ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], "Resource": "arn:aws:kms:*:111111111111:alias/tabp-*"}
 
-resident_denials := [s3_denial, iam_denial, d1, d2]
+logs_denial := {"Sid": "DenyResidentLogs", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:logs:*:111111111111:log-group:tabp-*", "arn:aws:logs:*:111111111111:delivery-source:tabp-*", "arn:aws:logs:*:111111111111:delivery-destination:tabp-*"]}
+
+alarm_denial := {"Sid": "DenyResidentAlarms", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:cloudwatch:*:111111111111:alarm:tabp-*"}
+
+trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:cloudtrail:*:111111111111:trail/tabp-*"}
+
+resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial]
 
 # resource type を持たない Action は Resource "*" の文で許す。
 unscoped := [{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
@@ -123,7 +131,11 @@ plan_policy_with(resources) := change(decl.plan_role.policy, "aws_iam_role_polic
 
 plan_policy := plan_policy_with([state_bucket, state_key])
 
-input_with(statements) := fixture.plan([role, policy(statements), integration, plan_policy])
+cleanup_name := "tabp-sandbox-ci-cleanup"
+
+exclusive(arns) := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"cleanup\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name, "policy_arns": arns})
+
+input_with(statements) := fixture.plan([role, policy(statements), integration, plan_policy, exclusive([])])
 
 without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
@@ -198,12 +210,27 @@ test_violation_declaration_malformed if {
 		object.union(decl.cleanup_role, {"env": "Sandbox"}),
 		object.union(decl.cleanup_role, {"environment": "-sandbox-cleanup"}),
 		object.union(decl.cleanup_role, {"environment": 1}),
-		object.remove(decl.cleanup_role, ["run_tag"]),
-		object.union(decl.cleanup_role, {"run_tag": "aws:ResourceTag/tabp:run"}),
-		object.union(decl.cleanup_role, {"usecase_tag": "tabp"}),
-		object.union(decl.cleanup_role, {"usecase_tag": "tabp:run"}),
+		object.union(decl.cleanup_role, {"run_tag": "tabp:run"}),
 	] {
 		fixture.has(declaration_message, messages_with_decl(input_with(valid), with_cleanup_decl(c)))
+	}
+}
+
+tags_message := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_tags が"
+
+# tag の key を組めない宣言は、04 と 07 の条件を組めずに黙るので、00 で落とす。
+test_violation_replica_tags_malformed if {
+	fixture.has(tags_message, messages_with_decl(input_with(valid), object.remove(decl, ["replica_tags"])))
+	every t in [
+		{"run": "tabp:run"},
+		{"run": "aws:ResourceTag/tabp:run", "usecase": "tabp:usecase"},
+		{"run": "tabp:run", "usecase": "tabp"},
+		{"run": "tabp:run", "usecase": "tabp:run"},
+		{"run": "tabp:run", "usecase": "tabp:usecase", "extra": "tabp:x"},
+		["tabp:run", "tabp:usecase"],
+	] {
+		msgs := messages_with_decl(input_with(valid), object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": t}))
+		fixture.has(tags_message, msgs)
 	}
 }
 
@@ -216,16 +243,19 @@ test_violation_replica_usecases_malformed if {
 	every u in [
 		{},
 		[],
-		{"state-backend": {"prefix": "it"}, "other": {"prefix": "itzz"}},
-		{"other": {"prefix": "itsb"}},
-		{"state-backend": {"prefix": "ITSB"}},
-		{"state-backend": {"prefix": "i"}},
-		{"state-backend": {"prefix": "itsb1"}},
-		{"state-backend": {"prefix": "itsbitsbx"}},
-		{"state-backend": {"prefix": "itsb", "extra": 1}},
-		{"state-backend": "itsb"},
-		{"state-backend": {}},
-		{"state-backend": {"prefix": 1}},
+		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}},
+		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsb"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}},
+		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}},
 	] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(usecases_message, msgs)
@@ -236,7 +266,7 @@ test_violation_replica_usecases_malformed if {
 
 # 宣言の接頭辞が変われば、複製の名前の形も tag の条件も、その接頭辞で読む（字面の itsb を持たない）。
 test_violation_prefix_follows_declaration if {
-	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}}))
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}}))
 	not fixture.has(usecases_message, msgs)
 	fixture.has("[PLAN-CLEAN-03]", msgs)
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
@@ -246,7 +276,7 @@ test_violation_prefix_follows_declaration if {
 # 接頭辞の長さの境界（2文字と8文字）は受ける。
 test_pass_prefix_length_bounds if {
 	every prefix in ["it", "itsbitsb"] {
-		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}})))
+		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}})))
 	}
 }
 
@@ -327,7 +357,7 @@ test_violation_region_unknown_without_plan_role_decl if {
 # region は state の鍵か Bucket の片方からでも決まる。掃除の role の policy の ARN からは取らない。
 test_pass_region_from_either_state_arn if {
 	every resources in [[state_bucket], [state_key]] {
-		count(messages_for(fixture.plan([role, policy(valid), integration, plan_policy_with(resources)]))) == 0
+		count(messages_for(fixture.plan([role, policy(valid), integration, plan_policy_with(resources), exclusive([])]))) == 0
 	}
 	msgs := messages_for(input_with(without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects")))
 	not fixture.has("[PLAN-CLEAN-00]", msgs)
@@ -335,7 +365,7 @@ test_pass_region_from_either_state_arn if {
 }
 
 test_pass_instance_in_other_region if {
-	count(messages_for(fixture.plan([role, policy(to_region(valid, "us-east-1")), integration, to_region(plan_policy, "us-east-1")]))) == 0
+	count(messages_for(fixture.plan([role, policy(to_region(valid, "us-east-1")), integration, to_region(plan_policy, "us-east-1"), exclusive([])]))) == 0
 }
 
 # 掃除の role の policy のすべての region の欄が揃ってほかの region を指しても、state の region と違えば落とす。
@@ -540,7 +570,8 @@ test_violation_tag_condition_keyed_by_project if {
 		[read_buckets, remove_buckets, remove_objects, read_keys, schedule, delete_alias, delete_alias_of_keys, remove_roles, object.union(read_parameter, {"Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/other/organization-baseline/account-ids"})],
 		array.concat(unscoped, other_denials),
 	)
-	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials), plan_policy]))) == 0
+	other_exclusive := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"cleanup\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": "other-sandbox-ci-cleanup", "policy_arns": []})
+	count(messages_for(fixture.plan([role_with(other), policy(other_valid), integration_policy(other_denials), plan_policy, other_exclusive]))) == 0
 
 	project_keyed := {"StringLike": {"aws:ResourceTag/other:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/other:usecase": "state-backend"}}
 	msgs := messages_for(fixture.plan([role_with(other), policy(replaced(other_valid, "ScheduleReplicaKeyDeletion", conditioned(schedule, project_keyed))), integration_policy(other_denials), plan_policy]))
@@ -607,7 +638,7 @@ in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:"
 test_pass_other_partition if {
 	every partition in ["aws-cn", "aws-us-gov"] {
 		r := role_with(in_partition(role_after, partition))
-		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition)), in_partition(plan_policy, partition)]))) == 0
+		count(messages_for(fixture.plan([r, policy(in_partition(valid, partition)), integration_policy(in_partition(array.concat(resident_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]), partition)), in_partition(plan_policy, partition), exclusive([])]))) == 0
 	}
 }
 
@@ -654,4 +685,148 @@ test_pass_parameter_follows_management_account if {
 # 一覧の文がすべて在る文書は、07 を出さない（違反の側の対照）。
 test_pass_required_statements_present if {
 	count(messages_for(input_with(valid))) == 0
+}
+
+# --- 08 ---
+
+extra_message := sprintf("[PLAN-CLEAN-08] %s: 掃除の role の Allow の文", [policy_address])
+
+test_violation_statement_outside_list if {
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:DeleteBucket", "Resource": replica_buckets[0]},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteRole", "Resource": "arn:aws:iam::111111111111:role/itsb*-sandbox-ci-*"},
+	] {
+		msgs := messages_for(input_with(array.concat(valid, [x])))
+		fixture.has(extra_message, msgs)
+		not fixture.has("[PLAN-CLEAN-02]", msgs)
+		not fixture.has("[PLAN-CLEAN-03]", msgs)
+		not fixture.has("[PLAN-CLEAN-04]", msgs)
+		not fixture.has(required_message, msgs)
+	}
+}
+
+# --- 09 ---
+
+uncleaned_message := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文", [policy_address])
+
+test_violation_allow_on_uncleaned_usecase if {
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::itae*-sandbox-audit-111111111111-ap-northeast-1-an"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:GetRole", "Resource": "arn:aws:iam::111111111111:role/itae*-sandbox-audit-cfg-replication"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": ["audit-evidence"]}}},
+	] {
+		fixture.has(uncleaned_message, messages_for(input_with(array.concat(valid, [x]))))
+	}
+}
+
+# 文の一覧を組めない入力（plan の role の policy が無く、region が決まらない）でも、09 は黙らない。
+test_violation_allow_on_uncleaned_usecase_without_region if {
+	x := {"Sid": "Extra", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::itae*-sandbox-audit-111111111111-ap-northeast-1-an"}
+	msgs := messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration]))
+	fixture.has(uncleaned_message, msgs)
+	not fixture.has(extra_message, msgs)
+}
+
+test_violation_uncleaned_tag_condition_for_key_deletion if {
+	c := {"StringLike": {"aws:ResourceTag/tabp:run": "itae*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}
+	msgs := messages_for(input_with(replaced(valid, "ScheduleReplicaKeyDeletion", object.union(schedule, {"Condition": c}))))
+	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
+}
+
+# 両方から消すと、01 の部分集合の検査は通る。
+test_violation_new_resident_denials_absent_in_both_roles if {
+	every c in [["DenyResidentLogs", "Logs"], ["DenyResidentAlarms", "alarm"], ["DenyResidentTrails", "trail"]] {
+		kept := [s | some s in resident_denials; s.Sid != c[0]]
+		both := fixture.plan([role, policy(without(valid, c[0])), integration_policy(array.concat(kept, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy])
+		msgs := messages_for(both)
+		fixture.has(resident_message(c[1]), msgs)
+	}
+}
+
+test_violation_new_resident_denials_weakened if {
+	every x in [
+		object.union(logs_denial, {"Resource": ["arn:aws:logs:*:111111111111:log-group:tabp-*", "arn:aws:logs:*:111111111111:delivery-source:tabp-*"]}),
+		object.union(logs_denial, {"Resource": ["arn:aws:logs:ap-northeast-1:111111111111:log-group:tabp-*", "arn:aws:logs:ap-northeast-1:111111111111:delivery-source:tabp-*", "arn:aws:logs:ap-northeast-1:111111111111:delivery-destination:tabp-*"]}),
+		object.union(logs_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
+		object.union(logs_denial, {"Action": ["logs:DeleteLogGroup"]}),
+	] {
+		fixture.has(resident_message("Logs"), messages_for(input_with(replaced(valid, "DenyResidentLogs", x))))
+	}
+}
+
+# --- 10 ---
+
+managed_message := sprintf("[PLAN-CLEAN-10] %saws_iam_role_policy_attachment.x が、掃除の role（%s）に managed policy", [prefix, cleanup_name])
+
+exclusive_message := sprintf("[PLAN-CLEAN-10] 掃除の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか", [cleanup_name])
+
+with_extra(extra) := fixture.plan(array.concat([role, policy(valid), integration, plan_policy], extra))
+
+# 08・09 は inline policy の文だけを読むので、managed policy の付与は 10 だけが落とす。
+test_violation_managed_policy_attached_to_cleanup_role if {
+	every after in [
+		{"role": cleanup_name, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"},
+		{"role": cleanup_name, "policy_arn": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence"},
+		{"role": cleanup_name},
+	] {
+		x := change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", after)
+		msgs := messages_for(with_extra([exclusive([]), x]))
+		fixture.has(managed_message, msgs)
+		count(msgs) == 1
+	}
+}
+
+# 排他の付与が無い・2つ在る・空でない・plan で決まらない。
+test_violation_cleanup_exclusive_not_empty if {
+	address := concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"cleanup\"]"])
+	every extra in [
+		[],
+		[exclusive([]), change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name, "policy_arns": []})],
+		[exclusive(["arn:aws:iam::aws:policy/AdministratorAccess"])],
+		[change(address, "aws_iam_role_policy_attachments_exclusive", {"role_name": cleanup_name})],
+		[change(address, "aws_iam_role_policy_attachments_exclusive", {"policy_arns": []})],
+	] {
+		msgs := messages_for(with_extra(extra))
+		fixture.has(exclusive_message, msgs)
+		count(msgs) == 1
+	}
+}
+
+# ほかの role への付与と、ほかの role の排他の付与は、掃除の role の 10 を出さない。
+test_pass_other_roles_attachments if {
+	x := change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", {"role": "tabp-sandbox-ci-apply", "policy_arn": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload"})
+	y := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"apply\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": "tabp-sandbox-ci-apply", "policy_arns": ["arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload"]})
+	count(messages_for(with_extra([exclusive([]), x, y]))) == 0
+}
+
+# role の名前は大文字と小文字を区別しない。
+test_violation_cleanup_role_name_in_other_case if {
+	upper_name := upper(cleanup_name)
+	x := change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", {"role": upper_name, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"})
+	fixture.has(managed_message, messages_for(with_extra([exclusive([]), x])))
+
+	second := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": upper_name, "policy_arns": ["arn:aws:iam::aws:policy/AdministratorAccess"]})
+	fixture.has(exclusive_message, messages_for(with_extra([exclusive([]), second])))
+}
+
+# aws_iam_policy_attachment の roles で掃除の role に付けるものも、10 が落とす。
+test_violation_policy_attachment_roles_name_cleanup_role if {
+	every roles in [[cleanup_name], ["tabp-sandbox-ci-apply", upper(cleanup_name)], cleanup_name] {
+		x := change(concat("", [prefix, "aws_iam_policy_attachment.x"]), "aws_iam_policy_attachment", {"name": "x", "roles": roles, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"})
+		msgs := messages_for(with_extra([exclusive([]), x]))
+		fixture.has(sprintf("[PLAN-CLEAN-10] %saws_iam_policy_attachment.x が、roles で掃除の role（", [prefix]), msgs)
+		count(msgs) == 1
+	}
+	y := change(concat("", [prefix, "aws_iam_policy_attachment.y"]), "aws_iam_policy_attachment", {"name": "y", "roles": ["tabp-sandbox-ci-apply"], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"})
+	count(messages_for(with_extra([exclusive([]), y]))) == 0
+}
+
+# 一覧の文に条件を足した文は、一覧の文と違う。鍵の文のほかは 04 が見ないので、08 だけが落とす。
+test_violation_listed_statement_with_extra_condition if {
+	x := object.union(read_buckets, {"Sid": "Extra", "Condition": {"Bool": {"aws:SecureTransport": "true"}}})
+	msgs := messages_for(input_with(array.concat(valid, [x])))
+	fixture.has(extra_message, msgs)
+	count(msgs) == 1
 }
