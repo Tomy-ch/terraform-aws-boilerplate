@@ -26,7 +26,8 @@ HCL_TEST_TIMEOUT = 60s
 # 置き場、$(4) は検出が評価する名前空間。opa の終了コードは捨て、合否は rego-tests が結果から決める。
 # conftest verify は使わない —— ケースごとの上限（OPA の既定の 5s）を選べず、通ったテストの名前は、評価の trace を
 # すべてメモリに持つ --report でしか出ない。opa は検出の Conftest の内蔵の OPA と同じ版であることを先に見る。
-# opa test は置き場の下の .json を data に読む。検査の宣言（decl.json）は、検出と同じくテストの data に入れない。
+# opa test は置き場の下の .json を data に読む。検査の宣言（decl.json）は読ませず、テストが with で与える
+# （検出は --data で宣言を渡す）。
 define HCL_VERIFY
 @mkdir -p $(1)
 @$(call RUN_SCRIPT,hcl-input,fixtures -out $(1)/fixtures.json $(3))
