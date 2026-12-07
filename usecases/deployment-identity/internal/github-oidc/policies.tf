@@ -307,7 +307,7 @@ locals {
   workload_log_delivery_arns    = flatten([for x in local.workload_arn_suffixes : [for t in ["delivery-source", "delivery-destination"] : "arn:${data.aws_partition.current.partition}:logs:${x}:${t}:${var.name_prefix}-*"]])
   workload_log_delivery_id_arns = [for x in local.workload_arn_suffixes : "arn:${data.aws_partition.current.partition}:logs:${x}:delivery:*"]
   workload_alarm_arns           = [for x in local.workload_arn_suffixes : "arn:${data.aws_partition.current.partition}:cloudwatch:${x}:alarm:${var.name_prefix}-*"]
-  object_lock_configurable      = contains(["log-archive", "sandbox"], var.env)
+  object_lock_configurable      = var.env == "log-archive"
   storage_read_statements = [
     { Sid = "ReadWorkloadBuckets", Effect = "Allow", Action = sort(concat(local.bucket_read_actions, ["s3:GetMetricsConfiguration", "s3:ListBucket"])), Resource = local.workload_bucket_arn },
     {
@@ -321,7 +321,7 @@ locals {
     { Sid = "DescribeLogResourcePolicies", Effect = "Allow", Action = "logs:DescribeResourcePolicies", Resource = "*" },
     { Sid = "ReadWorkloadAlarms", Effect = "Allow", Action = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"], Resource = local.workload_alarm_arns },
   ]
-  # Object Lock の既定の保持の書き込みは、取り消せない保持を掛けるので、log-archive と sandbox に限る（決定13）。
+  # Object Lock の既定の保持の書き込みは、取り消せない保持を掛けるので、log-archive に限る（決定13）。
   # Object Lock を有効にした CreateBucket もこの Action を要する。
   storage_manage_statements = concat([
     {

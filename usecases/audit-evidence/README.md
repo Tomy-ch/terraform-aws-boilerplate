@@ -23,7 +23,7 @@
 | `writers` | `object({ cloudtrail_organization_trail = object({ trail_name, owner_account_id, creator_account_id, organization_id, region }), config_source_accounts = optional(set(string), []) })` | 書き手。`cloudtrail_organization_trail` は組織の trail の名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョンである。`creator_account_id` は trail を作るアカウント（委任管理者から作るときは委任管理者のアカウント）。そのアカウントの root に alias の ARN からの DescribeKey を許す。`config_source_accounts` は Config が配信するアカウントの ID で、1件以上のとき受けの Bucket と複製を置く。Bucket Policy と鍵の Key Policy の文は module が組む（[audit-evidence/ADR-0102](docs/adr/0102-archive-bucket-policy.md)・[ADR-0201](docs/adr/0201-archive-key-cross-account-services.md)） |
 | `access_log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | サーバーアクセスログの Log Group の保持日数 |
 | `notify_topic_arn` | `string`（SNS の Topic の ARN） | 配信の途絶の alarm と複製の alarm の通知先（`ops-notification` の Topic）。Bucket と同じアカウントとリージョンでなければ plan で落ちる（[audit-evidence/ADR-0301](docs/adr/0301-delivery-stall-alarm.md)・[audit-evidence/ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)） |
-| `permissions_boundary_arn` | `string`（customer managed policy の ARN） | 複製の role と Batch Replication の role に付ける permissions boundary。`deployment-identity` の `permissions_boundary_arns["audit-evidence"]`。同じアカウントの policy でなければ plan で落ちる |
+| `permissions_boundary_arn` | `string`（customer managed policy の ARN） | 複製の role と Batch Replication の role に付ける permissions boundary。`deployment-identity` の `permissions_boundary_arns["audit-evidence"]`（`env` が `log-archive` の identity root だけが返す）。同じアカウントの policy でなければ plan で落ちる |
 
 すべての入力は既定値を持たない（`config_source_accounts` を除く）。
 

@@ -3615,7 +3615,7 @@ run "no_governance_in_log_archive" {
   }
 }
 
-# log-archive と sandbox だけが audit-evidence の policy と boundary を持つ（deployment-identity/ADR-0201 決定13-17、
+# log-archive だけが audit-evidence の policy と boundary を持つ（deployment-identity/ADR-0201 決定13-17、
 # audit-evidence/ADR-0106 決定4・8）。
 run "audit_evidence_in_log_archive" {
   command = apply
@@ -3713,7 +3713,7 @@ run "audit_evidence_in_log_archive" {
 }
 
 # S3 の Bucket・CloudWatch Logs（metric filter を含む）・metric alarm の権限（deployment-identity/ADR-0201 決定13・17・18）。Object Lock の既定の保持の
-# 書き込みは log-archive と sandbox だけに置く。
+# 書き込みは log-archive だけに置く。
 run "storage_permissions_in_log_archive" {
   command = plan
 
@@ -3907,13 +3907,29 @@ run "storage_permissions_in_sandbox" {
   }
 
   assert {
-    condition     = [for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid] == ["CreateWorkloadBuckets", "ConfigureWorkloadBuckets", "PutWorkloadObjectLock", "ManageWorkloadLogGroups", "ManageWorkloadLogDeliveries", "PutLogResourcePolicies", "DeleteLogResourcePolicies", "ManageWorkloadAlarms"]
-    error_message = "sandbox の workload-3 の文が、Object Lock の既定の保持の書き込みを含む S3 の Bucket・CloudWatch Logs・metric alarm の管理になっていません。"
+    condition     = [for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid] == ["CreateWorkloadBuckets", "ConfigureWorkloadBuckets", "ManageWorkloadLogGroups", "ManageWorkloadLogDeliveries", "PutLogResourcePolicies", "DeleteLogResourcePolicies", "ManageWorkloadAlarms"]
+    error_message = "sandbox の workload-3 の文が、Object Lock の既定の保持の書き込みを含まない S3 の Bucket・CloudWatch Logs・metric alarm の管理になっていません。"
+  }
+
+  # sandbox の workload root は audit-evidence を呼ばない。その管理の policy と boundary と、Object Lock の既定の保持の書き込みは
+  # log-archive にだけ置く（決定13・14・15）。
+  assert {
+    condition     = length(aws_iam_policy.audit_evidence) == 0 && { for k, p in aws_iam_policy.boundary : k => p.name } == { "ops-notification" = "tabp-sandbox-ci-boundary-ops-notification" }
+    error_message = "sandbox に、audit-evidence の管理の policy か boundary が在ります。"
   }
 
   assert {
-    condition     = aws_iam_policy.audit_evidence[0].name == "tabp-sandbox-ci-apply-audit-evidence" && { for k, p in aws_iam_policy.boundary : k => p.name } == { "audit-evidence" = "tabp-sandbox-ci-boundary-audit-evidence", "ops-notification" = "tabp-sandbox-ci-boundary-ops-notification" }
-    error_message = "sandbox に、audit-evidence の管理の policy と boundary がありません。"
+    condition     = length(aws_iam_role_policy_attachment.audit_evidence) == 0 && !contains(aws_iam_role_policy_attachments_exclusive.this["apply"].policy_arns, "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-audit-evidence")
+    error_message = "sandbox の apply の role に、audit-evidence の管理の policy が付いています。"
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3] : [
+        for st in jsondecode(p.policy).Statement : contains(flatten([st.Action]), "s3:PutBucketObjectLockConfiguration") if st.Effect == "Allow"
+      ]
+    ]))
+    error_message = "sandbox の apply の role が、s3:PutBucketObjectLockConfiguration を許しています。"
   }
 }
 
