@@ -15,11 +15,7 @@ import (
 
 // preSet は、照合が余剰とした、過去の run の Bucket と role と、削除待ちでない鍵 otherKey。
 func preSet() leftover.Set {
-	return leftover.Set{
-		GeneratedAt: now, Region: region,
-		Buckets: []string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, Roles: []string{pastRun + "-sandbox-ci-plan"},
-		Aliases: []leftover.Alias{}, Keys: []string{otherKey}, Undeletable: map[string]int{}, Tags: declTags(),
-	}
+	return newSet([]string{pastRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, []string{pastRun + "-sandbox-ci-plan"}, nil, []string{otherKey})
 }
 
 // cleaned は、掃除の後の宣言どおりの応答: destroyed に、照合が余剰とした鍵 otherKey が30日後の予定日の削除待ちで加わる。
@@ -401,7 +397,7 @@ func Test_checkPostcheck(t *testing.T) {
 	t.Run("削除待ちと確かめた鍵だけを返す（予約されなかった鍵と列挙に見えない鍵は外す）", func(t *testing.T) {
 		t.Parallel()
 
-		pre := leftover.Set{Keys: []string{ownKey, otherKey, pastKey}}
+		pre := newSet(nil, nil, nil, []string{ownKey, otherKey, pastKey})
 		inv := inventory{keys: []replicaKey{
 			{id: ownKey, run: pastRun, state: "PendingDeletion", deletion: now.Add(30 * 24 * time.Hour)},
 			{id: otherKey, run: pastRun, state: "Enabled"},
@@ -429,7 +425,7 @@ func Test_checkPostcheck(t *testing.T) {
 		t.Parallel()
 
 		s := preSet()
-		s.Keys = []string{}
+		s.Deletable["kms-key"] = []string{}
 		out, settled, ng := check(inventory{}, map[string]string{}, s)
 		assert.True(t, settled)
 		assert.False(t, ng)
@@ -485,7 +481,7 @@ func Test_checkPostcheck(t *testing.T) {
 	t.Run("消さない余剰が残れば、落ち着いていても NG", func(t *testing.T) {
 		t.Parallel()
 
-		out, settled, ng := check(inventory{buckets: []string{"itsb-hand-made"}}, map[string]string{}, leftover.Set{Keys: []string{}})
+		out, settled, ng := check(inventory{buckets: []string{"itsb-hand-made"}}, map[string]string{}, newSet(nil, nil, nil, nil))
 		assert.True(t, settled)
 		assert.True(t, ng)
 		assert.Contains(t, out, "❌ 余剰: 所有の根拠を確かめられないか")
