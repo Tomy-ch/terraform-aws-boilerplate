@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -20,6 +23,7 @@ import (
 const (
 	declarationsDir = "scripts/replica-test/expected"
 	policyDeclFile  = "conftest/plan/decl.json"
+	pendingFile     = "scripts/replica-test/pending-usecases.json"
 	versionsUsecase = "state-backend"
 )
 
@@ -65,7 +69,8 @@ var stateBackend = struct {
 //   - 宣言が1件も無いか、置き場に .json の宣言でないものが在るか、読めない宣言が在れば、判定できない（2）
 //   - file の名前は `<usecase>.json`
 //   - 接頭辞は、互いに同じでも前方一致でもない（短いほうの複製の project の形が、長いほうの run の名前を受ける）
-//   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
+//   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ。表に在って宣言の無い
+//     usecase は、名指しの一覧（pendingFile）に在るものだけを受ける
 //   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
@@ -301,9 +306,43 @@ func loadedByTerraform(name string) bool {
 	return strings.HasSuffix(name, ".tf") && !ignored
 }
 
+// readPending は、IAM の文を組む表に在って、期待残存の宣言がまだ無い usecase の名指しの一覧（pendingFile。文字列の配列）を
+// 読みます。権限を足す変更が名前を足し、その usecase の宣言を足す変更が消す。file が無いか、文字列の配列でないか、2つ目の値か
+// 重なりが在れば replica.ErrPrecondition にする。
+func (j *job) readPending() ([]string, error) {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, pendingFile))
+	if err != nil {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" を読めません")
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	var pending []string
+	if err := dec.Decode(&pending); err != nil || pending == nil {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase の名前の配列でない")
+	}
+
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、値が2つ以上在る")
+	}
+
+	if sorted := slices.Sorted(slices.Values(pending)); len(slices.Compact(sorted)) != len(pending) {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、同じ名前が2つ以上在る")
+	}
+
+	return pending, nil
+}
+
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
-// 確かめます。Policy Test の宣言を読めないか、表が無ければ replica.ErrPrecondition にする。
+// 確かめます。表に在って宣言の無い usecase は、名指しの一覧（readPending）に在るものだけを受け、一覧の名前が、宣言を持つか、
+// 表に無ければ NG にする（宣言を足した変更と、表から外した変更が、一覧に名前を残さない）。Policy Test の宣言を読めないか、
+// 表が無ければ replica.ErrPrecondition にする。
 func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
+	pending, err := j.readPending()
+	if err != nil {
+		return err
+	}
+
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, policyDeclFile))
 	if err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, policyDeclFile+" を読めません")
@@ -325,6 +364,20 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	policy := map[string]string{}
 	for usecase, v := range body.PolicyPlan.DeploymentIdentity.ReplicaUsecases {
 		policy[usecase] = v.Prefix
+	}
+
+	for _, usecase := range pending {
+		_, declared := prefixes[usecase]
+		_, listed := policy[usecase]
+
+		switch {
+		case declared:
+			j.r.Fail(pendingFile + " に、宣言の在る usecase が在る: " + usecase)
+		case !listed:
+			j.r.Fail(pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: " + usecase)
+		default:
+			delete(policy, usecase)
+		}
 	}
 
 	if !maps.Equal(policy, prefixes) {
