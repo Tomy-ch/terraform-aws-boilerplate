@@ -260,6 +260,17 @@ func Test_readKeys(t *testing.T) {
 		assert.Equal(t, replicaKey{id: pastKey, run: pastRun, state: "Enabled"}, got[1])
 	})
 
+	t.Run("鍵の一覧の続きの頁の欄が null でも、続きが無いと読む", func(t *testing.T) {
+		t.Parallel()
+
+		r := map[string]replicatest.Result{"kms list-keys": {Out: `{"Keys":[{"KeyId":"` + pastKey + `"}],"Truncated":null,"NextMarker":null}`}}
+		key(t, r, pastKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(pastRun))
+
+		got, err := readKeys(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+	})
+
 	t.Run("run の tag が無い鍵も run を空にして返す", func(t *testing.T) {
 		t.Parallel()
 
