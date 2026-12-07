@@ -26,7 +26,7 @@ const (
 
 // errNothingStaged は、PolicyStaging に付く SCP の文がどれも試さない理由を持つ（SCP が付かないときを含む）ので、試す要求が
 // 無いこと。試したことにはしないので、成功として返さない。
-var errNothingStaged = xerrors.New("PolicyStaging で試している SCP の文がありません（3.7 の手順2 は要りません）")
+var errNothingStaged = xerrors.New("PolicyStaging の SCP の拒否を試す要求はありません")
 
 // stagingDenyCodes は、拒否として受ける error code。IAM の Query API は AccessDenied、JSON の API は
 // AccessDeniedException を返す。
@@ -175,17 +175,39 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける for 式が if で一覧を絞っています")
 	}
 
-	v, d := found[0].CollExpr.Value(nil)
-	if d.HasErrors() {
-		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける policy の一覧が、文字列の literal の並びではありません")
-	}
-
-	staged, err := stringList(v)
-	if err != nil {
+	staged, ok := literalStringTuple(found[0].CollExpr)
+	if !ok {
 		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける policy の一覧が、文字列の literal の並びではありません")
 	}
 
 	return staged, nil
+}
+
+// literalStringTuple は、e が文字列の literal だけを要素に持つ並びの字面（[] を含む）なら、その要素を返す。評価して同じ値に
+// なる式（条件式・変数の参照・文字列単体）は受けない。
+func literalStringTuple(e hclsyntax.Expression) ([]string, bool) {
+	t, ok := e.(*hclsyntax.TupleConsExpr)
+	if !ok {
+		return nil, false
+	}
+
+	out := make([]string, 0, len(t.Exprs))
+
+	for _, x := range t.Exprs {
+		tmpl, ok := x.(*hclsyntax.TemplateExpr)
+		if !ok || !tmpl.IsStringLiteral() {
+			return nil, false
+		}
+
+		v, d := tmpl.Value(nil)
+		if d.HasErrors() || v.Type() != cty.String || v.IsNull() {
+			return nil, false
+		}
+
+		out = append(out, v.AsString())
+	}
+
+	return out, true
 }
 
 // readSandboxMirror は、locals の final_targets のうち、最終の付け先に Sandbox を含む policy の key を整列して返す。
@@ -517,11 +539,19 @@ func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error
 		if s, ok := d.statements[u.name]; !ok || !slices.Contains(d.staged, s.policy) {
 			problems = append(problems, "試さない文 "+u.name+" が PolicyStaging に付く SCP に無い")
 		}
+
+		if strings.TrimSpace(u.reason) == "" {
+			problems = append(problems, "試さない文 "+u.name+" の理由が空")
+		}
 	}
 
 	for _, u := range plan.untestedPolicies {
 		if !slices.Contains(d.staged, u.name) {
 			problems = append(problems, "試さない policy "+u.name+" が PolicyStaging に付かない")
+		}
+
+		if strings.TrimSpace(u.reason) == "" {
+			problems = append(problems, "試さない policy "+u.name+" の理由が空")
 		}
 	}
 
@@ -643,6 +673,10 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
 	}
 
+	if s.accountErr != nil {
+		return s.accountErr
+	}
+
 	if !s.account {
 		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
 	}
@@ -653,13 +687,15 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 }
 
 // sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）と、そのアカウントが ACTIVE の want か
-// （account）。
+// （account）。accountErr は、account get-account-information を読めなかった失敗で、そのとき account は false。
 type sandboxSession struct {
 	role, account bool
 	want          string
+	accountErr    error
 }
 
-// readSandboxSession は、sts get-caller-identity と account get-account-information を読む。
+// readSandboxSession は、sts get-caller-identity と account get-account-information を読む。sts の失敗は err で、account
+// の失敗は accountErr で返す。
 func readSandboxSession(c *client, project, role string) (sandboxSession, error) {
 	s := sandboxSession{want: accountName(project, stagingEnv)}
 
@@ -680,7 +716,9 @@ func readSandboxSession(c *client, project, role string) (sandboxSession, error)
 	}
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
-		return s, quietAWS("account get-account-information", err)
+		s.accountErr = quietAWS("account get-account-information", err)
+
+		return s, nil
 	}
 
 	s.account = account.Name == s.want && account.State == "ACTIVE"
@@ -689,13 +727,24 @@ func readSandboxSession(c *client, project, role string) (sandboxSession, error)
 }
 
 // reportNothingStaged は、試す要求が無いときの staging-probe の出力: 前提の行と試さないものを出し、errNothingStaged を返す。
-// 前提が成り立たなければ、そのことを errNothingStaged に添える。どちらも errPrecondition を含めず 2 で終える。
+// 前提が成り立たなければ、そのことを errNothingStaged に添える。どちらも errPrecondition を含めず 2 で終える。アカウントの
+// 情報を読めなければ、その行を ❌ にし、読み取りの失敗をそのまま返す。
 func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan stagingPlan, s sandboxSession) error {
 	r := newReport(w, "sandbox の break-glass の role のセッション（3.7 手順2 の前提）")
 	r.check(s.role, "profile "+profile+" の資格情報が break-glass の role "+decl.breakGlassRole+" のセッションである")
-	r.check(s.account, "profile "+profile+" のアカウントが ACTIVE の "+s.want+" である")
+
+	account := "profile " + profile + " のアカウントが ACTIVE の " + s.want + " である"
+	if s.accountErr != nil {
+		account += "（読めない: " + s.accountErr.Error() + "）"
+	}
+
+	r.check(s.account, account)
 
 	printUntested(w, decl, plan)
+
+	if s.accountErr != nil {
+		return s.accountErr
+	}
 
 	if r.result() != nil {
 		return xerrors.Wrap(errNothingStaged, "sandbox の break-glass の role のセッションの前提が成り立ちません")
@@ -841,7 +890,7 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 
 	for _, kind := range []string{"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2"} {
 		var resp struct {
-			Policies []struct {
+			Policies *[]struct {
 				Name       string `json:"Name"`
 				AwsManaged bool   `json:"AwsManaged"`
 			} `json:"Policies"`
@@ -851,7 +900,11 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 			return err
 		}
 
-		for _, p := range resp.Policies {
+		if resp.Policies == nil {
+			return xerrors.Wrap(errAWSResponse, "organizations list-policies-for-target: Policies の並びがありません")
+		}
+
+		for _, p := range *resp.Policies {
 			if p.Name == "" {
 				return xerrors.Wrap(errAWSResponse, "organizations list-policies-for-target: Name が空の policy があります")
 			}

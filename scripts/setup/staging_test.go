@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (
@@ -447,6 +449,22 @@ func Test_readStagedPolicies(t *testing.T) {
 		require.ErrorIs(t, staged(t, `{ for k in local.x : "${k}/policy-staging" => {} }`), errDeclShape)
 	})
 
+	for name, coll := range map[string]string{
+		"条件式":     `false ? ["a"] : []`,
+		"文字列単体":   `"a"`,
+		"変数の参照":   `local.x`,
+		"補間を含む要素": `["a", "${local.x}"]`,
+		"評価すると並び": `concat(["a"], [])`,
+	} {
+		t.Run("一覧の字面が"+name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			err := staged(t, `{ for k in `+coll+` : "${k}/policy-staging" => {} }`)
+			require.ErrorIs(t, err, errDeclShape)
+			assert.Contains(t, err.Error(), "文字列の literal の並びではありません")
+		})
+	}
+
 	t.Run("一覧の要素が文字列でなければ errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
@@ -477,6 +495,38 @@ func Test_readStagedPolicies(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "PolicyStaging へ付ける for 式が 2 件")
 	})
+}
+
+func Test_literalStringTuple(t *testing.T) {
+	t.Parallel()
+
+	parse := func(t *testing.T, src string) hclsyntax.Expression {
+		t.Helper()
+
+		e, d := hclsyntax.ParseExpression([]byte(src), "e.hcl", hcl.InitialPos)
+		require.False(t, d.HasErrors(), d.Error())
+
+		return e
+	}
+
+	for src, want := range map[string][]string{`[]`: {}, `["a", "b"]`: {"a", "b"}} {
+		t.Run(src+" は要素を返す", func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := literalStringTuple(parse(t, src))
+			require.True(t, ok)
+			assert.Equal(t, want, got)
+		})
+	}
+
+	for _, src := range []string{`false ? ["a"] : []`, `"a"`, `local.x`, `["a", "${local.x}"]`, `["a", 1]`, `["a", null]`, `concat(["a"], [])`} {
+		t.Run(src+" は受けない", func(t *testing.T) {
+			t.Parallel()
+
+			_, ok := literalStringTuple(parse(t, src))
+			assert.False(t, ok)
+		})
+	}
 }
 
 func Test_readSandboxMirror(t *testing.T) {
@@ -930,6 +980,29 @@ func Test_checkStagingCoverage(t *testing.T) {
 		assert.Contains(t, err.Error(), "文 DenyProdResources が、試す要求と試さない理由のちょうど一方を持たない")
 	})
 
+	for name, reason := range map[string]string{"空": "", "空白だけ": " \t\u3000"} {
+		t.Run("試さない文の理由が"+name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			plan := stagingProbePlan
+			plan.untestedSids = []stagingUntested{{"DenyStateWriteExceptCi", reason}}
+			err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF()), plan, n)
+			require.ErrorIs(t, err, errDeclShape)
+			assert.NotErrorIs(t, err, errNothingStaged)
+			assert.Contains(t, err.Error(), "試さない文 DenyStateWriteExceptCi の理由が空")
+		})
+
+		t.Run("試さない policy の理由が"+name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			plan := stagingProbePlan
+			plan.untestedPolicies = []stagingUntested{{"ec2-defaults", reason}}
+			err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF()), plan, n)
+			require.ErrorIs(t, err, errDeclShape)
+			assert.Contains(t, err.Error(), "試さない policy ec2-defaults の理由が空")
+		})
+	}
+
 	t.Run("PolicyStaging へ付ける一覧が空でも、試さない理由が付かない policy を名指せば errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
@@ -1092,21 +1165,31 @@ func Test_readSandboxSession(t *testing.T) {
 		})
 	}
 
-	for name, m := range map[string]map[string]awsResult{
-		"資格情報": {"sts get-caller-identity": fail(t, "An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:sts::"+
-			stagingAccount+":assumed-role/r/alice is not authorized")},
-		"アカウントの情報": {"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
-			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: User: arn:aws:sts::"+stagingAccount+":assumed-role/r/alice is not authorized")},
-	} {
-		t.Run(name+"の読み取りが拒まれれば、失敗の文は code と操作の名前だけにする", func(t *testing.T) {
-			t.Parallel()
+	t.Run("資格情報の読み取りが拒まれれば err で返し、失敗の文は code と操作の名前だけにする", func(t *testing.T) {
+		t.Parallel()
 
-			_, err := readSandboxSession(testClient(newFakeAWS(t, m)), testProject, "tabp-break-glass")
-			require.ErrorIs(t, err, errAWSFailed)
-			assert.NotContains(t, err.Error(), "alice")
-			assert.NotContains(t, err.Error(), stagingAccount)
-		})
-	}
+		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": fail(t, "An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:sts::"+
+			stagingAccount+":assumed-role/r/alice is not authorized")})
+		_, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass")
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, err.Error(), "alice")
+		assert.NotContains(t, err.Error(), stagingAccount)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("アカウントの情報の読み取りが拒まれれば、role の判定を残して accountErr で返し、失敗の文は code と操作の名前だけにする", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
+			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: User: arn:aws:sts::"+stagingAccount+":assumed-role/r/alice is not authorized")})
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass")
+		require.NoError(t, err)
+		assert.True(t, s.role)
+		assert.False(t, s.account)
+		require.ErrorIs(t, s.accountErr, errAWSFailed)
+		assert.NotContains(t, s.accountErr.Error(), "alice")
+		assert.NotContains(t, s.accountErr.Error(), stagingAccount)
+	})
 }
 
 func Test_reportNothingStaged(t *testing.T) {
@@ -1125,6 +1208,20 @@ func Test_reportNothingStaged(t *testing.T) {
 		assert.Equal(t, 2, strings.Count(out.String(), "✅"))
 		assert.NotContains(t, out.String(), "❌")
 		assert.Contains(t, out.String(), "  deny-state-write / DenyStateWriteExceptCi: ")
+	})
+
+	t.Run("アカウントの情報を読めなければ、role の行と読めない ❌ の行と試さないものを出し、読み取りの失敗をそのまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		readErr := xerrors.Wrap(errAWSFailed, "aws account get-account-information: AccessDenied（GetAccountInformation）")
+		err := reportNothingStaged(&out, "p", decl, stagingProbePlan, sandboxSession{role: true, want: "tabp-sandbox", accountErr: readErr})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotErrorIs(t, err, errNothingStaged)
+		assert.Contains(t, out.String(), "✅ profile p の資格情報が break-glass の role tabp-break-glass のセッションである\n")
+		assert.Contains(t, out.String(), "❌ profile p のアカウントが ACTIVE の tabp-sandbox である（読めない: "+readErr.Error()+"）\n")
+		assert.Contains(t, out.String(), "# 試さないもの\n  deny-state-write / DenyStateWriteExceptCi: ")
 	})
 
 	for name, s := range map[string]sandboxSession{
@@ -1312,6 +1409,22 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 			assert.NotContains(t, out.String(), "# 試す先")
 		})
 	}
+
+	t.Run("試す要求が0件で、アカウントの情報の読み取りが拒まれれば、前提の読み取り2つだけを起動し、行と一覧を出して読み取りの失敗で終わる", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
+			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: x")})
+		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF()), stagingProbePlan, stagingClient(f), "p", &out)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotErrorIs(t, err, errNothingStaged)
+		assert.Equal(t, session, f.joined())
+		assert.Contains(t, out.String(), "✅ profile p の資格情報が break-glass の role tabp-break-glass のセッションである\n")
+		assert.Contains(t, out.String(), "❌ profile p のアカウントが ACTIVE の tabp-sandbox である（読めない: ")
+		assert.Contains(t, out.String(), "# 試さないもの\n")
+	})
 
 	failed := map[string]struct {
 		caller, account, ng string
@@ -1821,6 +1934,31 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		_, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs+`,{"Name":"Other","AwsManaged":true}`, stagedRCPs))
 		require.NoError(t, err)
+	})
+
+	for name, body := range map[string]string{
+		"Policies が無い":    `{}`,
+		"Policies が null": `{"Policies":null}`,
+		"Policies が並びでない": `{"Policies":"x"}`,
+	} {
+		t.Run(name+"応答は errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+			f.responses["organizations list-policies-for-target --target-id ou-staging --filter RESOURCE_CONTROL_POLICY"] = ok(body)
+			_, err := runPlacement(t, f)
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	t.Run("Policies が空の並びなら、付く policy が無いとして読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter RESOURCE_CONTROL_POLICY"] = ok(`{"Policies":[]}`)
+		out, err := runPlacement(t, f)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "付いていない: tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("名前の無い policy は errAWSResponse", func(t *testing.T) {

@@ -424,18 +424,18 @@ func Test_execute(t *testing.T) {
 		var out bytes.Buffer
 
 		code := execute([]string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
-		assert.Empty(t, f.writes())
+		assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
 
 		return code, out.String()
 	}
 
-	t.Run("PolicyStaging で試す SCP の文が無ければ、前提が ✅ でも 2 で、手順2 が要らないと最後の行に出す", func(t *testing.T) {
+	t.Run("PolicyStaging で試す SCP の文が無ければ、前提が ✅ でも 2 で、試す要求が無いと最後の行に出す", func(t *testing.T) {
 		t.Parallel()
 
 		code, out := staging(t, stagingCaller)
 		assert.Equal(t, 2, code)
 		assert.NotContains(t, out, "❌ profile")
-		assert.True(t, strings.HasSuffix(out, "\n❌ PolicyStaging で試している SCP の文がありません（3.7 の手順2 は要りません）\n"))
+		assert.True(t, strings.HasSuffix(out, "\n❌ PolicyStaging の SCP の拒否を試す要求はありません\n"))
 	})
 
 	t.Run("PolicyStaging で試す SCP の文が無く、前提が ❌ なら 2 で、前提が成り立たないことを最後の行に添える", func(t *testing.T) {
@@ -444,7 +444,7 @@ func Test_execute(t *testing.T) {
 		code, out := staging(t, `{"Account":"`+stagingAccount+`","Arn":"arn:aws:sts::`+stagingAccount+`:assumed-role/other/alice"}`)
 		assert.Equal(t, 2, code)
 		assert.Contains(t, out, "❌ profile ")
-		assert.True(t, strings.HasSuffix(out, "\n❌ sandbox の break-glass の role のセッションの前提が成り立ちません: PolicyStaging で試している SCP の文がありません（3.7 の手順2 は要りません）\n"))
+		assert.True(t, strings.HasSuffix(out, "\n❌ sandbox の break-glass の role のセッションの前提が成り立ちません: PolicyStaging の SCP の拒否を試す要求はありません\n"))
 	})
 
 	digitsArgs := []string{"dns-delegation-values", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "dev", "-zone", devZone}
