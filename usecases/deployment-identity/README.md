@@ -216,5 +216,5 @@ sandbox のアカウント（#21）は無い。配線された後に遡って検
 
 ## 版
 
-- Terraform は `>= 1.9.0, < 2.0.0`。下限は、`project` の validation が複製の接頭辞の表（local）を読むことの要求であり（variable の validation がほかの値を読めるのは 1.9.0 から）、実行して確かめたのは 1.17.2（`mise.toml`）だけである。`internal/` の module と reference の宣言は `>= 1.7.0` のままで、この usecase を通して使うときの下限は 1.9.0 になる
+- Terraform は `>= 1.9.0, < 2.0.0`。下限は、`project` の validation が複製の接頭辞の表（local）を読むことの要求であり（variable の validation がほかの値を読めるのは 1.9.0 から）、実行して確かめたのは 1.17.2（`mise.toml`）だけである。reference の宣言も同じ下限を持つ。`internal/` の module の宣言は `>= 1.7.0` のままで、この usecase を通して使うときの下限は 1.9.0 になる
 - AWS Provider は `>= 6.68.0, < 7.0.0`。6.68.0 に固定した複製で `terraform validate` と `terraform test` が通ることを確かめた。reference と identity root の lock の版は `providers/` の正本が持つ。権限の列挙は 6.73.0 の source から導いたもので、6.68.0 が同じ API を呼ぶことは確かめていない（[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定2）
