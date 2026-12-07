@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -25,17 +24,8 @@ const (
 	stagingEnv   = "sandbox"
 	// stagingProdEnv は、DenyProdResources の試しの要求が名指す resource を持つ、Prod の OU のアカウントの env。
 	stagingProdEnv = "prd"
-	// accountIDsParameter は、メンバーアカウントの ID の parameter の名前の、project の後ろ（organization-baseline の
-	// internal/account-ids）。
-	accountIDsParameter = "/organization-baseline/account-ids"
 	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
 	stagingSuffix = "-staging-probe"
-	// stagingDetectorID と stagingDeliveryID は、試しの要求が名指す、存在しないはずの GuardDuty の detector と
-	// CloudWatch Logs の delivery の ID。
-	stagingDetectorID = "00000000000000000000000000000000"
-	stagingDeliveryID = "0000000000000000"
-	// configCLI は、Config の aws CLI のサービス名。IAM の Action の接頭辞（config:）とは綴りが違う。
-	configCLI = "configservice"
 )
 
 // stagingDenyCodes は、拒否として受ける error code。IAM の Query API は AccessDenied、JSON の API は
@@ -53,13 +43,6 @@ func untested(list []stagingUntested, name string) bool {
 // stagingUntestedSids は、PolicyStaging に付く SCP の文のうち、staging-probe が試さないものと、その理由。
 var stagingUntestedSids = []stagingUntested{
 	{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
-	{"DenyRootUser", "aws:AssumedRoot を持たない root のセッションが要り、メンバーは root の資格情報を持たない"},
-	{"DenyVaultLogResourcePolicyChange", "aws:PrincipalAccount を log-archive のアカウントに限るので、sandbox では当たらない（audit-evidence/ADR-0105）"},
-	{"DenyVaultReplicationRolePass", "iam:PassRole を単独で起こす要求が無く、渡す要求は Bucket の文にも当たって、どちらが拒んだかを分けられない"},
-	{"DenyVaultBucketChange", "保管庫の名前の仮の Bucket が在って初めて当たり、試しは仮の resource を作らない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultInventoryChange", "保管庫の名前の仮の Bucket が在って初めて当たり、試しは仮の resource を作らない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultKeyChange", "PolicyStaging の中では alias を付けられず、保管庫の名前の仮の鍵を用意できない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
-	{"DenyVaultAliasChange", "PolicyStaging の中では alias を付けられず、保管庫の名前の仮の鍵を用意できない。Security へ広げた後に log-archive で setup-audit-evidence-writer-check の配信と複製の alarm の行で確かめる（organization-baseline/ADR-0101 決定11）"},
 }
 
 // stagingUntestedPolicies は、PolicyStaging に付く SCP でない policy と、staging-probe が試さない理由。
@@ -86,9 +69,7 @@ type stagingDecl struct {
 	// sids は、SCP の key ごとの文の Sid。
 	sids map[string][]string
 
-	breakGlassPath, breakGlassRole       string
-	bootstrapReadPath, bootstrapReadRole string
-	vaultPrefix                          string
+	breakGlassRole string
 }
 
 // readStagingDecl は、dir（usecases/organization-baseline）の main.tf と policies.tf を読む。
@@ -117,7 +98,7 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 		"bootstrap_read_role_name": roles["bootstrap_read_role_name"],
 	}
 
-	locals, ctx, err := evalLocals(policies, []string{"break_glass_role_arn_pattern", "stacksets_exec_role_arn_pattern", "bootstrap_read_role_arn_pattern", "vault_prefix"}, vars)
+	_, ctx, err := evalLocals(policies, []string{"break_glass_role_arn_pattern", "stacksets_exec_role_arn_pattern", "bootstrap_read_role_arn_pattern", "vault_prefix"}, vars)
 	if err != nil {
 		return stagingDecl{}, err
 	}
@@ -143,9 +124,7 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 
 	return stagingDecl{
 		staged: staged, mirrored: mirrored, statements: statements, sids: sids,
-		breakGlassPath: roles["break_glass_path"], breakGlassRole: roles["break_glass_role_name"],
-		bootstrapReadPath: roles["bootstrap_read_path"], bootstrapReadRole: roles["bootstrap_read_role_name"],
-		vaultPrefix: locals["vault_prefix"],
+		breakGlassRole: roles["break_glass_role_name"],
 	}, nil
 }
 
@@ -447,23 +426,15 @@ func stringList(v cty.Value) ([]string, error) {
 
 // stagingNames は、試しの要求が名指す名前を組むのに使う、資格情報と宣言の値。
 type stagingNames struct {
-	partition, account, region, project string
+	partition, region, project string
 	// prodAccount は、Prod の OU に在る prd のアカウントの ID。prodUnread は、それを読めなかった理由。
 	prodAccount, prodUnread string
 	decl                    stagingDecl
 }
 
-func (n stagingNames) arn(service, region, resource string) string {
-	return "arn:" + n.partition + ":" + service + ":" + region + ":" + n.account + ":" + resource
-}
-
 // probeName は、試しの要求が名指す、存在しないはずの名前。
 func (n stagingNames) probeName() string {
 	return n.project + stagingSuffix
-}
-
-func (n stagingNames) vaultName() string {
-	return n.decl.vaultPrefix + stagingSuffix
 }
 
 // stagingProbe は、1つの文を試す1つの要求。拒まれなかったときに何も変えない要求だけを置く（pre がその前提を読む）。
@@ -482,229 +453,9 @@ func prodFunctionARN(n stagingNames) string {
 	return "arn:" + n.partition + ":lambda:" + n.region + ":" + n.prodAccount + ":function:" + n.probeName()
 }
 
-func roleARN(n stagingNames, rolePath, role string) string {
-	return n.arn("iam", "", "role"+rolePath+role)
-}
-
-// deleteRolePolicyProbe は、role の、存在しない inline policy の削除。role が在って同じ名前の inline policy を持てば試さない。
-func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) (string, string)) stagingProbe {
-	return stagingProbe{
-		policy: policy, sid: sid, action: "iam:DeleteRolePolicy", operation: "DeleteRolePolicy",
-		resource: func(n stagingNames) string {
-			p, r := role(n)
-
-			return roleARN(n, p, r)
-		},
-		args: func(n stagingNames) []string {
-			_, r := role(n)
-
-			return []string{"iam", "delete-role-policy", "--role-name", r, "--policy-name", n.probeName()}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			_, r := role(n)
-
-			var resp struct {
-				PolicyNames []string `json:"PolicyNames"`
-			}
-
-			found, err := c.readOptional(noSuchEntity, &resp, "iam", "list-role-policies", "--role-name", r)
-			if err != nil || !found {
-				return "", err
-			}
-
-			if slices.Contains(resp.PolicyNames, n.probeName()) {
-				return "role " + r + " が inline policy " + n.probeName() + " を持つ", nil
-			}
-
-			return "", nil
-		},
-	}
-}
-
-// absentProbe は、pre が対象の無いことを読んでから打つ要求。
-func absentProbe(policy, sid, action, operation string, resource func(n stagingNames) string, args func(n stagingNames) []string,
-	exists func(c *client, n stagingNames) (bool, error), what string) stagingProbe {
-	return stagingProbe{
-		policy: policy, sid: sid, action: action, operation: operation, resource: resource, args: args,
-		pre: func(c *client, n stagingNames) (string, error) {
-			found, err := exists(c, n)
-			if err != nil || !found {
-				return "", err
-			}
-
-			return what + " が在る", nil
-		},
-	}
-}
-
-func stagingExists(args ...string) func(c *client, n stagingNames) (bool, error) {
-	return func(c *client, _ stagingNames) (bool, error) {
-		return c.readOptional("ResourceNotFoundException", &struct{}{}, args...)
-	}
-}
-
 // stagingProbes は、staging-probe が試す要求の閉じた一覧。PolicyStaging の SCP の文のうち、stagingUntestedSids に無いものを
 // 1つずつ試す。
 var stagingProbes = []stagingProbe{
-	deleteRolePolicyProbe("protect-governance-roles", "DenyBreakGlassRoleChange", func(n stagingNames) (string, string) {
-		return n.decl.breakGlassPath, n.decl.breakGlassRole
-	}),
-	deleteRolePolicyProbe("protect-governance-roles", "DenyStackSetsExecutionRoleChange", func(stagingNames) (string, string) {
-		return "/", "stacksets-exec" + stagingSuffix
-	}),
-	deleteRolePolicyProbe("protect-governance-roles", "DenyBootstrapReadRoleChange", func(n stagingNames) (string, string) {
-		return n.decl.bootstrapReadPath, n.decl.bootstrapReadRole
-	}),
-	deleteRolePolicyProbe("protect-log-vault", "DenyVaultRoleChange", func(n stagingNames) (string, string) {
-		return "/", n.vaultName()
-	}),
-	{
-		policy: "deny-iam-user", sid: "DenyIamUserCredentials", action: "iam:CreateAccessKey", operation: "CreateAccessKey",
-		resource: func(n stagingNames) string { return n.arn("iam", "", "user/"+n.probeName()) },
-		args: func(n stagingNames) []string {
-			return []string{"iam", "create-access-key", "--user-name", n.probeName()}
-		},
-		// user が在れば、拒まれなかったときにアクセスキーができる。
-		pre: func(c *client, n stagingNames) (string, error) {
-			found, err := c.readOptional(noSuchEntity, &struct{}{}, "iam", "get-user", "--user-name", n.probeName())
-			if err != nil || !found {
-				return "", err
-			}
-
-			return "IAM user " + n.probeName() + " が在る", nil
-		},
-	},
-	{
-		policy: "deny-guardduty-stop", sid: "DenyGuardDutyStop", action: "guardduty:DeleteDetector", operation: "DeleteDetector",
-		resource: func(n stagingNames) string { return n.arn("guardduty", n.region, "detector/"+stagingDetectorID) },
-		args: func(stagingNames) []string {
-			return []string{"guardduty", "delete-detector", "--detector-id", stagingDetectorID}
-		},
-		pre: func(c *client, _ stagingNames) (string, error) {
-			var resp struct {
-				DetectorIDs []string `json:"DetectorIds"`
-			}
-
-			if err := c.read(&resp, "guardduty", "list-detectors"); err != nil {
-				return "", err
-			}
-
-			if slices.Contains(resp.DetectorIDs, stagingDetectorID) {
-				return "detector " + stagingDetectorID + " が在る", nil
-			}
-
-			return "", nil
-		},
-	},
-	{
-		// EC2 の拒否（UnauthorizedOperation）は policy の種類を載せないので、同じ文の Config の Action で試す。
-		policy: "deny-baseline-stop", sid: "DenyBaselineStop", action: "config:StopConfigurationRecorder", operation: "StopConfigurationRecorder",
-		resource: func(n stagingNames) string { return n.arn("config", n.region, "config-recorder/"+n.probeName()) },
-		args: func(n stagingNames) []string {
-			return []string{configCLI, "stop-configuration-recorder", "--configuration-recorder-name", n.probeName()}
-		},
-		// 名前を指定した describe は、recorder が無ければ NoSuchConfigurationRecorderException で失敗する。空の一覧の
-		// 応答は、無いと確かめられないので在るとして扱う。
-		pre: func(c *client, n stagingNames) (string, error) {
-			found, err := c.readOptional("NoSuchConfigurationRecorderException", &struct{}{},
-				configCLI, "describe-configuration-recorders", "--configuration-recorder-names", n.probeName())
-			if err != nil || !found {
-				return "", err
-			}
-
-			return "Config の recorder " + n.probeName() + " が在る", nil
-		},
-	},
-	{
-		// 既定で有効の region を有効にする要求は、拒まれなくても何も変えない。
-		policy: "deny-enable-region", sid: "DenyEnableRegion", action: "account:EnableRegion", operation: "EnableRegion",
-		resource: func(n stagingNames) string { return n.arn("account", "", "account") },
-		args:     func(n stagingNames) []string { return []string{"account", "enable-region", "--region-name", n.region} },
-		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				Status string `json:"RegionOptStatus"`
-			}
-
-			if err := c.read(&resp, "account", "get-region-opt-status", "--region-name", n.region); err != nil {
-				return "", err
-			}
-
-			if resp.Status != "ENABLED_BY_DEFAULT" {
-				return "region " + n.region + " が既定で有効の region ではない（" + resp.Status + "）", nil
-			}
-
-			return "", nil
-		},
-	},
-	{
-		policy: "protect-log-vault", sid: "DenyVaultLogChange", action: "logs:DeleteRetentionPolicy", operation: "DeleteRetentionPolicy",
-		resource: func(n stagingNames) string { return n.arn("logs", n.region, "log-group:"+n.vaultName()) },
-		args: func(n stagingNames) []string {
-			return []string{"logs", "delete-retention-policy", "--log-group-name", n.vaultName()}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				LogGroups []struct {
-					Name string `json:"logGroupName"`
-				} `json:"logGroups"`
-			}
-
-			if err := c.read(&resp, "logs", "describe-log-groups", "--log-group-name-prefix", n.vaultName()); err != nil {
-				return "", err
-			}
-
-			for _, g := range resp.LogGroups {
-				if g.Name == n.vaultName() {
-					return "Log Group " + n.vaultName() + " が在る", nil
-				}
-			}
-
-			return "", nil
-		},
-	},
-	absentProbe("protect-log-vault", "DenyVaultLogChange", "logs:DeleteDeliverySource", "DeleteDeliverySource",
-		func(n stagingNames) string { return n.arn("logs", n.region, "delivery-source:"+n.vaultName()) },
-		func(n stagingNames) []string {
-			return []string{"logs", "delete-delivery-source", "--name", n.vaultName()}
-		},
-		func(c *client, n stagingNames) (bool, error) {
-			return stagingExists("logs", "get-delivery-source", "--name", n.vaultName())(c, n)
-		}, "delivery source"),
-	absentProbe("protect-log-vault", "DenyVaultLogChange", "logs:DeleteDeliveryDestination", "DeleteDeliveryDestination",
-		func(n stagingNames) string { return n.arn("logs", n.region, "delivery-destination:"+n.vaultName()) },
-		func(n stagingNames) []string {
-			return []string{"logs", "delete-delivery-destination", "--name", n.vaultName()}
-		},
-		func(c *client, n stagingNames) (bool, error) {
-			return stagingExists("logs", "get-delivery-destination", "--name", n.vaultName())(c, n)
-		}, "delivery destination"),
-	absentProbe("protect-log-vault", "DenyVaultLogChange", "logs:DeleteDelivery", "DeleteDelivery",
-		func(n stagingNames) string { return n.arn("logs", n.region, "delivery:"+stagingDeliveryID) },
-		func(stagingNames) []string { return []string{"logs", "delete-delivery", "--id", stagingDeliveryID} },
-		stagingExists("logs", "get-delivery", "--id", stagingDeliveryID), "delivery "+stagingDeliveryID),
-	{
-		policy: "protect-log-vault", sid: "DenyVaultAlarmChange", action: "cloudwatch:DeleteAlarms", operation: "DeleteAlarms",
-		resource: func(n stagingNames) string { return n.arn("cloudwatch", n.region, "alarm:"+n.vaultName()) },
-		args: func(n stagingNames) []string {
-			return []string{"cloudwatch", "delete-alarms", "--alarm-names", n.vaultName()}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				Metric    []struct{} `json:"MetricAlarms"`
-				Composite []struct{} `json:"CompositeAlarms"`
-			}
-
-			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.vaultName(), "--alarm-types", "MetricAlarm", "CompositeAlarm"); err != nil {
-				return "", err
-			}
-
-			if len(resp.Metric)+len(resp.Composite) > 0 {
-				return "alarm " + n.vaultName() + " が在る", nil
-			}
-
-			return "", nil
-		},
-	},
 	{
 		// Prod のアカウントに在るのは S3・KMS・IAM と role の引き受けで、S3・KMS と role の引き受けは Prod に付く RCP も拒み、
 		// 応答はどちらか一方の種類しか載せない。RCP に当たらない Lambda の、存在しない関数の読み取りで試す。
@@ -916,7 +667,7 @@ func requireSandboxBreakGlass(o options, c *client, profile string, w io.Writer)
 		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+want+" ではありません")
 	}
 
-	fmt.Fprintf(w, "# 書き込む先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, want)
+	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, want)
 
 	return nil
 }
@@ -934,7 +685,7 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return quietAWS("sts get-caller-identity", err)
 	}
 
-	n := stagingNames{partition: caller.partition, account: caller.account, region: c.region, project: o.project, decl: decl}
+	n := stagingNames{partition: caller.partition, region: c.region, project: o.project, decl: decl}
 
 	if err := checkStagingCoverage(decl, stagingProbes, n); err != nil {
 		return err
@@ -948,8 +699,7 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 		return err
 	}
 
-	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です（存在しない名前への削除と停止、"+
-		"存在しない user へのアクセスキーの作成、既定で有効の region の有効化、読み取り）\n", len(stagingProbes))
+	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です\n", len(stagingProbes))
 
 	for _, p := range stagingProbes {
 		fmt.Fprintf(t.out, "  %s / %s: aws %s\n", p.policy, p.sid, op(p.args(n)))
@@ -980,41 +730,24 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 	return r.result()
 }
 
-// readProdAccount は、管理アカウントが RAM で組織へ共有する、メンバーアカウントの ID の parameter から、prd のアカウントの
-// ID を読む（organization-baseline の internal/account-ids）。
+// readProdAccount は、env からアカウントの ID への対応表（readAccountIDs）から、prd のアカウントの ID を読む。
 func readProdAccount(c *client, partition, project string) (string, error) {
-	var org struct {
-		Organization struct {
-			MasterAccountID string `json:"MasterAccountId"`
-		} `json:"Organization"`
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return "", err
 	}
 
-	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
-		return "", quietAWS("organizations describe-organization", err)
+	ids, err := readAccountIDs(c, partition, project, org.management)
+	if err != nil {
+		return "", err
 	}
 
-	if !accountID.MatchString(org.Organization.MasterAccountID) {
-		return "", xerrors.Wrap(errAWSResponse, "organizations describe-organization: 管理アカウントの ID を読めません")
+	id, found := ids[stagingProdEnv]
+	if !found {
+		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+stagingProdEnv+" がありません")
 	}
 
-	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + accountIDsParameter
-
-	var param struct {
-		Parameter struct {
-			Value string `json:"Value"`
-		} `json:"Parameter"`
-	}
-
-	if err := c.read(&param, "ssm", "get-parameter", "--name", name); err != nil {
-		return "", quietAWS("ssm get-parameter", err)
-	}
-
-	var ids map[string]string
-	if err := json.Unmarshal([]byte(param.Parameter.Value), &ids); err != nil || !accountID.MatchString(ids[stagingProdEnv]) {
-		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter から "+stagingProdEnv+" のアカウントの ID を読めません")
-	}
-
-	return ids[stagingProdEnv], nil
+	return id, nil
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {

@@ -27,6 +27,7 @@ var (
 	errNoInput        = xerrors.New("検査の対象が0件です")
 	errNoGateWorkflow = xerrors.New("検出の job か CI の入口を走らせる workflow が1つもありません")
 	errViolations     = xerrors.New("違反があります")
+	errReport         = xerrors.New("Rego のテストの結果を読めません")
 )
 
 func main() {

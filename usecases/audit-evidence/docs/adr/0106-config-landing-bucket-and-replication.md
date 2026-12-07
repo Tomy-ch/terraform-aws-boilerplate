@@ -55,7 +55,7 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 ## 保証範囲
 
 - 保証すること: 受けの Bucket が Object Lock を持たず、versioning と証跡の鍵の SSE-KMS を持つこと。複製のルールが1つで、`AWSLogs/` を対象に、replica の鍵が証跡の鍵で、delete marker を複製せず、metrics が有効であること。複製の role と Batch Replication の role の IAM の権限が決定4・8 の集合に一致し、KMS の Action を持たないこと。受けの Bucket Policy の文書が決定6 に一致すること。2つの alarm の閾値・欠けた data の扱い・Topic が決定7 に一致すること
-- 保証しないこと: 複製される前に、受けの Bucket の版が消されないこと。Bucket Policy の Deny か複製のルールを外せる主体（`protect-log-vault` が Security の OU に付くまでは、log-archive で S3 の管理の権限を持つ主体）が、複製の前の版を消せる
+- 保証しないこと: 複製される前に、受けの Bucket の版が消されないこと。Bucket Policy の Deny か複製のルールを外せる主体（`protect-log-vault` の例外の、log-archive の CI の apply の role）が、複製の前の版を消せる
 - 保証しないこと: replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、保管庫の lifecycle（audit-evidence/ADR-0101 決定4）が保持の切れる前に delete marker を置き、複製の遅れの分だけ現行の版が隠れる。版は消えない
 - 保証しないこと: 複製が実際に届くこと。どのテストも見ない。昇格の後に人が確かめる
 - 保証しないこと: `FAILED` の版が自動で保管庫へ届くこと。人が決定8 の job を作るまで、`FAILED` の版は受けの Bucket に残り、費用が掛かり続ける。job は完了の report を保存しないので、版ごとの失敗の理由は残らない
@@ -66,7 +66,7 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 - Unit Test: `internal/config-landing/tests/` が、Bucket の設定・複製のルール・role の policy・Bucket Policy・alarm を mock の apply で確かめる。`config_source_accounts` が空のとき受けの Bucket が0件であることを確かめる
 - Policy Test: `PLAN-AUDIT-*` に、受けの Bucket が Object Lock を持たないこと、複製のルールの形、Config の突き合わせを受けの Bucket で行うことを足す
 - 実環境: log-archive の workload の昇格の後、受けの Bucket と複製のルールが在ることを、admin の workload の昇格の後、受けの Bucket に Config の object が届き、保管庫に replica が在ること（trust に条件を付けない形と鍵の Action の組で複製が通ること）、replica の retain-until-date の起点と所有、`PutRequests` が replica を数えるかを、人が確かめる
-- 実環境（メンバー）: security と log-archive の workload を当てた後、書き手の後の確認（`make setup-audit-evidence-writer-check`、`docs/setup/audit-evidence.md` の 3）で、受けの Bucket の object の replica が保管庫に在り既定の保持が付くことを確かめる。この入口は受けの Bucket の object を1つだけ読むので、security と log-archive のそれぞれの `AWSLogs/<アカウント>/Config/` に Config の object が届いたことは、人がコンソールで確かめる
+- 実環境（メンバー）: 配信元の workload を当てた後、書き手の後の確認（`make setup-audit-evidence-writer-check`、`docs/setup/audit-evidence.md` の 3）で、宣言した配信元（`config_source_envs`）の env ごとに、受けの Bucket の `AWSLogs/<アカウント>/Config/` の下に Config が配信した object（`ConfigHistory` か `ConfigSnapshot`）が在り、その replica が保管庫に在り既定の保持が付くことを確かめる。入口は、宣言の配信元と、受けの Bucket の Bucket Policy の配信の文の配信元が一致することも見る。`SINCE` を渡さなければ、いつの配信かは見ない
 
 ## 影響
 
