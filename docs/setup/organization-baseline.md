@@ -12,7 +12,7 @@
 
 [`bootstrap.md`](bootstrap.md) の段5 が終わった後に、3.2 から行う。
 
-確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
+確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
 
 メンバーアカウントの ID は、`make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で調べる。この出力はアカウントの ID を伏せないので、Pull Request と記録に貼らない。
 
@@ -178,7 +178,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 
 2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
    - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
-   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。`DenyProdResources` は prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter（3.11）から読むので、profile の region はその parameter の region に揃える。読めなければ、prd を名指す要求だけを打たずに `❌` を出す。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。deny-detection-stop の文は、sandbox に無い名前の detector の filter・Inspector の filter・Security Hub の集約・Config の集約・trail・Log Group・alarm・role を名指す。`DenyProdResources` は prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter（3.11）から読むので、profile の region はその parameter の region に揃える。読めなければ、prd を名指す要求だけを打たずに `❌` を出す。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
    - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
    - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
 
@@ -189,13 +189,13 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の `sandbox-apply` が緑になることで確かめる（[member-bootstrap 手順書](member-bootstrap.md) の 3.3）
 4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
 5. 1 と 2 の `✅`・`❌` の行、2 が出す試さない文と policy の一覧、3 の結果を、付け先を広げる Pull Request に書く
-6. protect-log-vault を Security へ広げる変更では、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、log-archive の read-only の profile で、書き手の配信が保管庫へ届き続けていること（[audit-evidence 手順書](audit-evidence.md) 3節。配信の途絶の alarm が OK）を確かめる。入口が読む object は広げる前から在るものなので、広げた後の配信はその alarm の行で見る。audit-evidence 手順書 2節の確認は alarm が ALARM（書き手の前）であることを求めるので、ここでは使わない。複製の到達は、同じ入口の複製の失敗と滞りの alarm が ALARM でない行（Config の配信元が在るとき）で見る。`❌` があるか alarm が鳴れば、protect-log-vault を外す変更を昇格する
+6. protect-log-vault を Security へ広げる変更では、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、log-archive の read-only の profile で、書き手の配信が保管庫へ届き続けていること（[audit-evidence 手順書](audit-evidence.md) 3節。配信の途絶の alarm が OK）を確かめる。入口が読む組織の trail の object は広げる前から在るものなので、広げた後の trail の配信はその alarm の行で見る。Config の配信と複製の到達は、広げた時刻を `SINCE` に UTC で渡し、配信元ごとにその時刻以後の object と replica が在る行と、複製の失敗と滞りの alarm が ALARM でない行（Config の配信元が在るとき）で見る。Config の履歴は6時間ごとに、変更の在った resource の型にだけ届く。「Config（`<env>`）が … 以後に受けの Bucket に配信した object が在る」の行の `❌` は、入口が読む範囲（audit-evidence 手順書 3節。key の日の段が `SINCE` の前日以後）に、`LastModified` がその時刻以後の object が見つからなかったことだけを示す。記録する変更が無かった配信元には何も届かないので、この行だけの `❌` は取り外しの根拠にせず、時間を置いて実行し直す。audit-evidence 手順書 2節の確認は alarm が ALARM（書き手の前）であることを求めるので、ここでは使わない。ほかの行に `❌` があるか alarm が鳴れば、protect-log-vault を外す変更を昇格する
 
    ```sh
-   make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
+   make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile> SINCE=<広げた時刻。例: 2026-12-07T15:00:00Z>
    ```
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、PolicyStaging では試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+protect-log-vault の Bucket・inventory・鍵・alias の文は、PolicyStaging では試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。deny-detection-stop の鍵と alias の文（`DenyTrailKeyChange`・`DenyTrailAliasChange`）も PolicyStaging では試さない。鍵の文は alias の付いた仮の鍵が要り、alias の文は鍵の ARN を持つ要求にだけ当たるからである。これらの文の拒否は広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）が文書を見る（[security-tooling/ADR-0201](../../usecases/security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
@@ -379,6 +379,21 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
 
      `❌` が在れば、付け先を広げる前に、その resource を直すか、付けると困ることを所有者の判断に返す。アカウントごとの値は、Bucket の CSV を読んで確かめる。最も多い値が `{}`（既定が無い）でも揃わないアカウントが在れば、少数のアカウントの値は要約に出ないので、CSV で読む
 4. 2 の出力（見出しと `✅`・`❌` の行）と、3 の `ec2-impact` の出力（ID を伏せたもの）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
+5. 付けた後（付け先を広げる変更の apply の後）に、広げた先のメンバーアカウントごとに、課した値と管理主体を確かめる。profile と `MEMBER_ENV` は 3 の `ec2-impact` と同じで、資格情報のアカウントの確かめ方も同じである。読むだけで、AWS の状態を変えない
+
+   ```sh
+   make setup-organization-baseline-ec2-defaults-check PROFILE=<そのアカウントの read-only の profile> ORG_PROFILE=<project>-ec2-report MEMBER_ENV=<env>
+   ```
+
+   入口は、アカウントで使えるすべてのリージョンで、`ec2-defaults` が値を課す項目（2 と同じく、値を課さない値の項目を除く）のそれぞれについて、アカウントの設定を EC2 API（`GetSerialConsoleAccessStatus`・`GetImageBlockPublicAccessState`・`GetSnapshotBlockPublicAccessState`・`GetInstanceMetadataDefaults` の `AccountLevel`）で読み、リージョンと項目ごとに1行を出す。行は、読んだ値・期待する値・`ManagedBy` を持つ。値を課さない項目は判定せず、見出し「判定しない項目」の下に出す。最後に、判定した組の数（リージョンの数 × 課す項目の数）と `❌` の数を出す。
+
+   - `✅`: 値が `ec2-defaults` の値に対応する値と型も含めて等しく、`ManagedBy` が `declarative-policy` である。`ManagedBy` が示すのは管理主体の種類までで、どの policy かは示さない
+   - 項目の `❌`: 値が違うか、`ManagedBy` が `account` である。アカウントの既定を持たないことを表す値（`HttpTokens`・`HttpTokensEnforced` の `no-preference`、`HttpPutResponseHopLimit` の `-1`）もここに入る。入口は残りの項目とリージョンも判定し、`# 判定した組: …、❌ N` の行まで出す（その後ろに、確認に通らない項目が在ることを言う `❌` の行が1つ続く）。その設定を declarative policy が課した値で管理していないことを示すので、付け先（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）と apply の結果を確かめる。付けてから反映されるまでの時間は確かめていないので、apply の直後なら時間を置いて打ち直す
+   - 判定できずに止まる: `policies.tf` の `ec2-defaults` の宣言を読めない・形が入口の対応と合わない・値を課す項目が1つも無い、資格情報のアカウントが `MEMBER_ENV` のアカウントでない、使えるリージョンが1つも無い、リージョンの名前が重複する、読み取りが拒まれた、応答に値の field か `ManagedBy`（IMDS は `AccountLevel`）が無い・`null`・型が違う、値か `ManagedBy` が入口の知らない値である、のどれかで、最初の1つで止まる。理由（操作か、リージョンと項目）を言う `❌` で始まる行を1つだけ最後に出し、`# 判定した組` の行を出さない。この行は項目の判定ではなく、そこまでに出た `✅` と `❌` の行は、残りを判定していないので結果として使わない
+
+   項目の `❌` と、判定できずに止まったことは、終了コードではなく出力で見分ける。`make` は、入口が 0 以外で終われば、どちらも同じ終了コードで終わる。`# 判定した組` の行が在れば項目の `❌` で、無ければ判定できずに止まっている。
+
+   応答の field の名前（2 の表の key と `ManagedBy`、IMDS の `AccountLevel`）と `ManagedBy` の値（`account`・`declarative-policy`）は、EC2 API Reference の応答の element を CLI が出す PascalCase の名前で読むという仮説で、実環境の応答とはまだ照らしていない。既定を持たないことを表す値は `ModifyInstanceMetadataDefaults` の要求の値で、`GetInstanceMetadataDefaults` の応答がその値を返すかも照らしていない。policy が効く前の `AccountLevel` が、課した項目の field そのものを持たないときは、入口は項目の `❌` にせず、判定できずに止まる。止まった行の field の名前が実際の応答と合わなければ、`scripts/setup` の対応を直す Pull Request を出す。出力（ID を持たない）は、付け先を広げた Pull Request に書く
 
 走っている report を止めるときは、確認の入力の後に止める入口を使う。止めた report は 2 で `❌` になる。
 

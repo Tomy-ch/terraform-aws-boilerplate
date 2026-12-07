@@ -216,7 +216,7 @@ test_RT004_deny_management_identity_missing if {
 	contains(m, "env/other/identity")
 }
 
-# conftest verify は木の中の decl.json も data に読むので、未定義ではなく null で宣言の欠落を表す。
+# 宣言の欠落は、未定義ではなく null で表す。
 test_RT001_deny_decl_null if {
 	msgs := denies_with(ok_tree, listed_of(ok_tree), counts_of(ok_tree), null)
 	some m in with_id(msgs, "RT001")

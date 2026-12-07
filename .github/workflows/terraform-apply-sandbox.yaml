@@ -299,7 +299,7 @@ jobs:
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:open-policy-agent/conftest go
+          tools: aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Detect infrastructure code
@@ -425,7 +425,7 @@ jobs:
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:open-policy-agent/conftest go
+          tools: aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check the resource order
@@ -558,7 +558,7 @@ jobs:
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:hashicorp/terraform aqua:open-policy-agent/conftest go
+          tools: aqua:hashicorp/terraform aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check the layer rules
@@ -684,7 +684,7 @@ jobs:
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:open-policy-agent/conftest go
+          tools: aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check the root composition and backend settings
@@ -959,6 +959,8 @@ jobs:
             scheduler.ap-northeast-1.amazonaws.com
             scheduler.us-east-1.amazonaws.com
             chatbot.us-west-2.amazonaws.com
+            budgets.amazonaws.com
+            ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
             access-analyzer.ap-northeast-2.amazonaws.com
             access-analyzer.ap-northeast-3.amazonaws.com
@@ -1127,6 +1129,8 @@ jobs:
             scheduler.ap-northeast-1.amazonaws.com
             scheduler.us-east-1.amazonaws.com
             chatbot.us-west-2.amazonaws.com
+            budgets.amazonaws.com
+            ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
             access-analyzer.ap-northeast-2.amazonaws.com
             access-analyzer.ap-northeast-3.amazonaws.com

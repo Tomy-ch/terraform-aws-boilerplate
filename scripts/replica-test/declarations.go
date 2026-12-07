@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -20,6 +24,7 @@ import (
 const (
 	declarationsDir = "scripts/replica-test/expected"
 	policyDeclFile  = "conftest/plan/decl.json"
+	pendingFile     = "scripts/replica-test/pending-usecases.json"
 	versionsUsecase = "state-backend"
 )
 
@@ -65,7 +70,8 @@ var stateBackend = struct {
 //   - 宣言が1件も無いか、置き場に .json の宣言でないものが在るか、読めない宣言が在れば、判定できない（2）
 //   - file の名前は `<usecase>.json`
 //   - 接頭辞は、互いに同じでも前方一致でもない（短いほうの複製の project の形が、長いほうの run の名前を受ける）
-//   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
+//   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ。表に在って宣言の無い
+//     usecase は、期限つきの名指しの一覧（pendingFile）に在るものだけを受ける
 //   - usecase の集合は、ci.mk の検証の入口の usecase の集合と同じ。消す種類を宣言する usecase の集合は、掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
@@ -301,9 +307,115 @@ func loadedByTerraform(name string) bool {
 	return strings.HasSuffix(name, ".tf") && !ignored
 }
 
+// pendingMonths は、名指しの一覧の期限の上限（今日から。ADR-0702 決定18）。
+const pendingMonths = 3
+
+// pendingUsecase は、名指しの一覧の1件。Expires は UTC の日付（YYYY-MM-DD）で、その日まで受ける。
+type pendingUsecase struct {
+	Usecase string `json:"usecase"`
+	Expires string `json:"expires"`
+}
+
+// readPending は、IAM の文を組む表に在って、期待残存の宣言がまだ無い usecase の名指しの一覧（pendingFile）を読みます。
+// 一覧は等式の検査を迂回する宣言なので、名前ごとに期限を持つ（ADR-0702 決定18）。権限を足す変更が1件を足し、その usecase の
+// 宣言を足す変更が消す。file が無いか、`{"usecase","expires"}` の配列でないか、知らない欄・欠けた欄・重なった欄・日付でない
+// 期限・2つ目の値・同じ名前の重なりが在れば replica.ErrPrecondition にする。
+func (j *job) readPending() ([]pendingUsecase, error) {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, pendingFile))
+	if err != nil {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" を読めません")
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	var entries []json.RawMessage
+	if err := dec.Decode(&entries); err != nil || entries == nil {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase と expires の組の配列でない")
+	}
+
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、値が2つ以上在る")
+	}
+
+	pending := make([]pendingUsecase, 0, len(entries))
+	seen := map[string]bool{}
+
+	for _, entry := range entries {
+		e, ok := decodePending(entry)
+		if !ok {
+			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase と expires の組の配列でない")
+		}
+
+		if e.Usecase == "" || seen[e.Usecase] {
+			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、usecase の欠けか重なりが在る")
+		}
+
+		if _, err := time.Parse(time.DateOnly, e.Expires); err != nil {
+			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" の expires が YYYY-MM-DD でない")
+		}
+
+		seen[e.Usecase] = true
+		pending = append(pending, e)
+	}
+
+	return pending, nil
+}
+
+// decodePending は、一覧の1件を読みます。object で、キーの名前が usecase と expires の1つずつ（大文字小文字を区別する）で、
+// 値がどちらも文字列のときだけ true を返す。encoding/json の構造体への読み取りは、キーの大文字小文字を区別せず、重なった
+// キーは後の値を黙って採るので、token を順に読む（期限の過ぎた expires の後ろに、先の expires を書いた1件を受けない）。
+// キーは JSON の文字列として比べるので、エスケープで書いた同じ名前も、同じキーに数える。
+func decodePending(raw json.RawMessage) (pendingUsecase, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return pendingUsecase{}, false
+	}
+
+	fields := map[string]string{}
+
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return pendingUsecase{}, false
+		}
+
+		name, _ := key.(string)
+		if _, seen := fields[name]; seen || (name != "usecase" && name != "expires") {
+			return pendingUsecase{}, false
+		}
+
+		value, err := dec.Token()
+		if err != nil {
+			return pendingUsecase{}, false
+		}
+
+		text, ok := value.(string)
+		if !ok {
+			return pendingUsecase{}, false
+		}
+
+		fields[name] = text
+	}
+
+	if len(fields) != 2 {
+		return pendingUsecase{}, false
+	}
+
+	return pendingUsecase{Usecase: fields["usecase"], Expires: fields["expires"]}, true
+}
+
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
-// 確かめます。Policy Test の宣言を読めないか、表が無ければ replica.ErrPrecondition にする。
+// 確かめます。表に在って宣言の無い usecase は、名指しの一覧（readPending）に在るものだけを受け、一覧の名前が、宣言を持つか、
+// 表に無いか、期限を過ぎたか、期限が今日から pendingMonths か月より先なら NG にする（宣言を足した変更と、表から外した変更が、
+// 一覧に名前を残さない。期限の無い迂回にしない）。NG の名前は表から引かない。Policy Test の宣言を読めないか、表が無ければ
+// replica.ErrPrecondition にする。
 func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
+	pending, err := j.readPending()
+	if err != nil {
+		return err
+	}
+
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, policyDeclFile))
 	if err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, policyDeclFile+" を読めません")
@@ -325,6 +437,27 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	policy := map[string]string{}
 	for usecase, v := range body.PolicyPlan.DeploymentIdentity.ReplicaUsecases {
 		policy[usecase] = v.Prefix
+	}
+
+	today := j.d.now().UTC().Format(time.DateOnly)
+	limit := j.d.now().UTC().AddDate(0, pendingMonths, 0).Format(time.DateOnly)
+
+	for _, p := range pending {
+		_, declared := prefixes[p.Usecase]
+		_, listed := policy[p.Usecase]
+
+		switch {
+		case declared:
+			j.r.Fail(pendingFile + " に、宣言の在る usecase が在る: " + p.Usecase)
+		case !listed:
+			j.r.Fail(pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: " + p.Usecase)
+		case p.Expires < today:
+			j.r.Fail(pendingFile + " の期限が過ぎた: " + p.Usecase)
+		case p.Expires > limit:
+			j.r.Fail(pendingFile + " の期限が、今日から3か月より先: " + p.Usecase)
+		default:
+			delete(policy, p.Usecase)
+		}
 	}
 
 	if !maps.Equal(policy, prefixes) {

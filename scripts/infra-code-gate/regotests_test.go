@@ -19,7 +19,7 @@ const policyOK = "package infra_code\n\ndeny contains msg if {\n\tmsg := \"IC010
 
 const policyTestOK = "package infra_code\n\ntest_IC010_deny_unknown if { true }\n\ntest_IC010_allow_known if { true }\n"
 
-const reportOK = "conftest/hcl/a_test.rego:3:\ndata.infra_code.test_IC010_deny_unknown: PASS (1ms)\ndata.infra_code.test_IC010_allow_known: PASS (1ms)\n"
+const reportOK = `[{"package":"data.infra_code","name":"test_IC010_deny_unknown","duration":1},{"package":"data.infra_code","name":"test_IC010_allow_known","duration":1}]`
 
 func Test_runRegoTests(t *testing.T) {
 	t.Parallel()
@@ -29,7 +29,7 @@ func Test_runRegoTests(t *testing.T) {
 		repo := t.TempDir()
 		writeFile(t, filepath.Join(repo, "conftest/hcl/a.rego"), policy)
 		writeFile(t, filepath.Join(repo, "conftest/hcl/a_test.rego"), test)
-		p := filepath.Join(t.TempDir(), "report.txt")
+		p := filepath.Join(t.TempDir(), "verify.json")
 		writeFile(t, p, report)
 		return repo, p
 	}
@@ -55,38 +55,41 @@ func Test_runRegoTests(t *testing.T) {
 		t.Parallel()
 		policy := "package resource_order\n\ndeny contains msg if {\n\tmsg := \"RO001 [宣言の形] x\"\n}\n"
 		test := "package resource_order\n\ntest_RO001_allow_ok if { true }\n"
-		repo, p := setup(t, policy, test, "data.resource_order.test_RO001_allow_ok: PASS (1ms)\n")
+		repo, p := setup(t, policy, test, `[{"package":"data.resource_order","name":"test_RO001_allow_ok"}]`)
 		var out bytes.Buffer
 		err := runRegoTests([]string{"-policy", "conftest/hcl", "-report", p, "-namespaces", "resource_order"}, repo, &out)
 		require.ErrorIs(t, err, errViolations)
 		assert.Contains(t, out.String(), "ID RO001 に test_RO001_deny_* のテストがありません")
 	})
 
-	t.Run("落ちたテストがあれば verify の報告を写してから違反を出す", func(t *testing.T) {
+	t.Run("落ちたテストがあれば、名前と理由を写してから違反を出す", func(t *testing.T) {
 		t.Parallel()
-		report := strings.Replace(reportOK, "PASS", "FAIL", 1) + "FAIL の理由の行\n"
+		report := `[{"package":"data.infra_code","name":"test_IC010_deny_unknown","fail":true},` +
+			`{"package":"data.infra_code","name":"test_IC010_allow_known","error":{"code":"eval_cancel_error","message":"caller cancelled query execution"}}]`
 		repo, p := setup(t, policyOK, policyTestOK, report)
 		var out bytes.Buffer
 		err := runRegoTests([]string{"-policy", "conftest/hcl", "-report", p, "-namespaces", "infra_code"}, repo, &out)
 		require.ErrorIs(t, err, errViolations)
-		assert.Contains(t, out.String(), "conftest verify の報告（"+p+"）:\n"+strings.TrimRight(report, "\n")+"\n❌ infra-code-gate rego-tests")
+		assert.Contains(t, out.String(), "落ちた Rego のテスト（"+p+"）:\n"+
+			"  data.infra_code.test_IC010_allow_known: ERROR: eval_cancel_error: caller cancelled query execution\n"+
+			"  data.infra_code.test_IC010_deny_unknown: FAIL\n❌ infra-code-gate rego-tests")
+		assert.Contains(t, out.String(), "テスト data.infra_code.test_IC010_allow_known が ERROR です")
 	})
 
-	t.Run("テストが1件も走っていなければ verify の報告を写す", func(t *testing.T) {
+	t.Run("結果のファイルが無ければエラー", func(t *testing.T) {
 		t.Parallel()
-		repo, p := setup(t, policyOK, policyTestOK, "rego_parse_error: x\n")
-		var out bytes.Buffer
-		err := runRegoTests([]string{"-policy", "conftest/hcl", "-report", p, "-namespaces", "infra_code"}, repo, &out)
-		require.ErrorIs(t, err, errNoInput)
-		assert.Contains(t, out.String(), "rego_parse_error: x")
+		repo, p := setup(t, policyOK, policyTestOK, reportOK)
+		require.NoError(t, os.Remove(p))
+		err := runRegoTests([]string{"-policy", "conftest/hcl", "-report", p, "-namespaces", "infra_code"}, repo, &bytes.Buffer{})
+		require.ErrorIs(t, err, os.ErrNotExist)
 	})
 
-	t.Run("通れば verify の報告を写さない", func(t *testing.T) {
+	t.Run("通れば落ちたテストの見出しを写さない", func(t *testing.T) {
 		t.Parallel()
 		repo, p := setup(t, policyOK, policyTestOK, reportOK)
 		var out bytes.Buffer
 		require.NoError(t, runRegoTests([]string{"-policy", "conftest/hcl", "-report", p, "-namespaces", "infra_code"}, repo, &out))
-		assert.NotContains(t, out.String(), "conftest verify の報告")
+		assert.NotContains(t, out.String(), "落ちた Rego のテスト")
 	})
 
 	t.Run("テストの中の parse_config も違反", func(t *testing.T) {
@@ -120,15 +123,20 @@ func Test_runRegoTests(t *testing.T) {
 
 		tests := map[string]struct {
 			policy, test, report string
-			noReport             bool
+			noReport, stray      bool
+			args                 []string
+			notMsg               string
 			want                 error
 			msg                  string
 		}{
-			"報告の指定が無ければ使い方のエラー":  {policy: policyOK, test: policyTestOK, noReport: true, want: errUsage},
-			"Rego の置き場所が無ければエラー": {policy: "", test: "", report: reportOK, want: os.ErrNotExist},
+			"報告の指定が無ければ使い方のエラー":        {policy: policyOK, test: policyTestOK, noReport: true, want: errUsage},
+			"-policy が無ければ使い方のエラー":     {policy: policyOK, test: policyTestOK, report: reportOK, args: []string{"-namespaces", "infra_code"}, want: errUsage},
+			"-policy が空でも使い方のエラー":      {policy: policyOK, test: policyTestOK, report: reportOK, args: []string{"-policy", "", "-namespaces", "infra_code"}, want: errUsage},
+			"-namespaces が無ければ使い方のエラー": {policy: policyOK, test: policyTestOK, report: reportOK, args: []string{"-policy", "conftest/hcl"}, want: errUsage},
+			"Rego の置き場所が無ければエラー":       {policy: "", test: "", report: reportOK, want: os.ErrNotExist},
 			"違反のテストの対が欠ければ違反": {
 				policy: policyOK, test: "package infra_code\n\ntest_IC010_allow_known if { true }\n",
-				report: "data.infra_code.test_IC010_allow_known: PASS (1ms)\n",
+				report: `[{"package":"data.infra_code","name":"test_IC010_allow_known"}]`,
 				want:   errViolations, msg: "ID IC010 に test_IC010_deny_* のテストがありません",
 			},
 			"外界に依存する組み込み関数を使えば違反": {
@@ -142,14 +150,34 @@ func Test_runRegoTests(t *testing.T) {
 			"検出が評価しない名前空間の規則は違反": {
 				policy: strings.Replace(policyOK, "package infra_code", "package infra_code_typo", 1),
 				test:   strings.Replace(policyTestOK, "package infra_code", "package infra_code_typo", 1),
-				report: strings.ReplaceAll(reportOK, "data.infra_code.", "data.infra_code_typo."),
+				report: strings.ReplaceAll(reportOK, `"data.infra_code"`, `"data.infra_code_typo"`),
 				want:   errViolations, msg: "package infra_code_typo の規則は、検出が評価する名前空間（infra_code）にありません",
 			},
 			"ID を持つ deny が無ければ0件のエラー": {
 				policy: "package infra_code\n", test: policyTestOK, report: reportOK, want: errNoInput,
 			},
-			"テストが1件も走っていなければ0件のエラー": {
-				policy: policyOK, test: policyTestOK, report: "0 tests, 0 passed\n", want: errNoInput,
+			"結果が0件なら0件のエラー": {
+				policy: policyOK, test: policyTestOK, report: "[]", want: errNoInput,
+			},
+			"結果が空（道具が何も書かずに終わった）ならエラー": {
+				policy: policyOK, test: policyTestOK, report: "", want: errReport,
+			},
+			"結果が JSON でなければエラー": {
+				policy: policyOK, test: policyTestOK, report: "1 error occurred during loading: rego_parse_error\n", want: errReport,
+			},
+			"宣言のほかの data のファイルがあれば違反": {
+				policy: policyOK, test: policyTestOK, report: reportOK, stray: true,
+				want: errViolations, msg: "conftest/hcl/extra.json", notMsg: "落ちた Rego のテスト",
+			},
+			"fail が真偽値でない結果はエラー": {
+				policy: policyOK, test: policyTestOK,
+				report: `[{"package":"data.infra_code","name":"test_IC010_deny_unknown","fail":null},{"package":"data.infra_code","name":"test_IC010_allow_known"}]`,
+				want:   errReport,
+			},
+			"skip したテストがあれば違反": {
+				policy: policyOK, test: policyTestOK,
+				report: `[{"package":"data.infra_code","name":"test_IC010_deny_unknown"},{"package":"data.infra_code","name":"test_IC010_allow_known","skip":true}]`,
+				want:   errViolations, msg: "テスト data.infra_code.test_IC010_allow_known が SKIP です",
 			},
 			"走っていないテストがあれば違反": {
 				policy: policyOK, test: policyTestOK + "\ntest_extra if { true }\n", report: reportOK,
@@ -163,15 +191,24 @@ func Test_runRegoTests(t *testing.T) {
 				if tt.policy == "" {
 					testenv.RemoveUnder(t, repo, "conftest")
 				}
+				if tt.stray {
+					writeFile(t, filepath.Join(repo, "conftest/hcl/extra.json"), "{}\n")
+				}
 				args := []string{"-policy", "conftest/hcl", "-report", p, "-namespaces", "infra_code"}
 				if tt.noReport {
 					args = []string{"-policy", "conftest/hcl", "-namespaces", "infra_code"}
+				}
+				if tt.args != nil {
+					args = append([]string{"-report", p}, tt.args...)
 				}
 				var out bytes.Buffer
 				err := runRegoTests(args, repo, &out)
 				require.ErrorIs(t, err, tt.want)
 				if tt.msg != "" {
 					assert.Contains(t, out.String(), tt.msg)
+				}
+				if tt.notMsg != "" {
+					assert.NotContains(t, out.String(), tt.notMsg)
 				}
 			})
 		}
@@ -285,50 +322,210 @@ func Test_checkPairs(t *testing.T) {
 	}
 }
 
+func Test_testEntry_status(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		entry        testEntry
+		want, reason string
+	}{
+		"何も立っていなければ PASS":            {entry: testEntry{}, want: "PASS"},
+		"error が null なら PASS":       {entry: testEntry{Error: []byte("null")}, want: "PASS"},
+		"fail は FAIL":                {entry: testEntry{Fail: true}, want: "FAIL"},
+		"skip は SKIP":                {entry: testEntry{Skip: true}, want: "SKIP"},
+		"fail と skip の両方なら FAIL":     {entry: testEntry{Fail: true, Skip: true}, want: "FAIL"},
+		"error は fail と skip より先に見る": {entry: testEntry{Fail: true, Skip: true, Error: []byte(`{"code":"eval_cancel_error","message":"timed out"}`)}, want: "ERROR", reason: "eval_cancel_error: timed out"},
+		"code の無い error は字面を理由にする":   {entry: testEntry{Error: []byte(`{"message":"x"}`)}, want: "ERROR", reason: `{"message":"x"}`},
+		"オブジェクトでない error も ERROR":    {entry: testEntry{Error: []byte(`"broken"`)}, want: "ERROR", reason: `"broken"`},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, reason := tt.entry.status()
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.reason, reason)
+		})
+	}
+}
+
 func Test_readReport(t *testing.T) {
 	t.Parallel()
 
-	t.Run("テストごとの結果を読む。同じ名前が FAIL を含めば FAIL を残す", func(t *testing.T) {
+	read := func(t *testing.T, body string) (map[string]string, []string, error) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "verify.json")
+		writeFile(t, p, body)
+		return readReport(p)
+	}
+
+	t.Run("テストごとの結果と、落ちたテストの理由を読む", func(t *testing.T) {
 		t.Parallel()
-		p := filepath.Join(t.TempDir(), "r.txt")
-		writeFile(t, p, "x.rego:1:\ndata.p.test_a: PASS (1ms)\ndata.p.test_b: FAIL (1ms)\n----\nFAILURES\ndata.p.test_b: FAIL (1ms)\ndata.p.test_c: ERROR (1ms)\nPASS: 1/3\n")
-		got, err := readReport(p)
+		got, failed, err := read(t, `[
+			{"location":{"file":"a_test.rego","row":3,"col":1},"package":"data.p","name":"test_a","duration":10},
+			{"package":"data.p","name":"test_b","fail":true},
+			{"package":"data.p","name":"test_c","error":{"code":"eval_cancel_error","message":"timed out"}},
+			{"package":"data.p","name":"test_d","error":"broken"},
+			{"package":"data.p.sub","name":"todo_test_e","skip":true},
+			{"package":"data.p","name":"test_f","error":null}
+		]`)
 		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"data.p.test_a": "PASS", "data.p.test_b": "FAIL", "data.p.test_c": "ERROR"}, got)
+		assert.Equal(t, map[string]string{
+			"data.p.test_a": "PASS", "data.p.test_b": "FAIL", "data.p.test_c": "ERROR", "data.p.test_d": "ERROR",
+			"data.p.sub.todo_test_e": "SKIP", "data.p.test_f": "PASS",
+		}, got)
+		assert.Equal(t, []string{
+			"data.p.sub.todo_test_e: SKIP",
+			"data.p.test_b: FAIL",
+			"data.p.test_c: ERROR: eval_cancel_error: timed out",
+			`data.p.test_d: ERROR: "broken"`,
+		}, failed)
 	})
 
-	t.Run("FAIL の後の PASS でも FAIL を残し、PASS の後の FAIL は FAIL にする", func(t *testing.T) {
+	t.Run("同じ名前の結果は、ERROR・FAIL・SKIP・PASS の順に重いものを残し、理由はその要素のものにする", func(t *testing.T) {
 		t.Parallel()
-		p := filepath.Join(t.TempDir(), "r.txt")
-		writeFile(t, p, "data.p.test_a: FAIL (1ms)\ndata.p.test_a: PASS (1ms)\ndata.p.test_b: PASS (1ms)\ndata.p.test_b: ERROR (1ms)\n")
-		got, err := readReport(p)
-		require.NoError(t, err)
-		assert.Equal(t, map[string]string{"data.p.test_a": "FAIL", "data.p.test_b": "ERROR"}, got)
+
+		el := map[string]string{
+			"PASS": `{"package":"data.p","name":"test_a"}`, "SKIP": `{"package":"data.p","name":"test_a","skip":true}`,
+			"FAIL":  `{"package":"data.p","name":"test_a","fail":true}`,
+			"ERROR": `{"package":"data.p","name":"test_a","error":{"code":"c1","message":"m1"}}`,
+			"ERR2":  `{"package":"data.p","name":"test_a","error":{"code":"c2","message":"m2"}}`,
+		}
+		tests := map[string]struct {
+			order []string
+			want  string
+			line  string
+		}{
+			"FAIL の後の PASS":      {order: []string{"FAIL", "PASS"}, want: "FAIL", line: "data.p.test_a: FAIL"},
+			"PASS の後の FAIL":      {order: []string{"PASS", "FAIL"}, want: "FAIL", line: "data.p.test_a: FAIL"},
+			"PASS の後の SKIP":      {order: []string{"PASS", "SKIP"}, want: "SKIP", line: "data.p.test_a: SKIP"},
+			"SKIP の後の PASS":      {order: []string{"SKIP", "PASS"}, want: "SKIP", line: "data.p.test_a: SKIP"},
+			"ERROR の後の PASS":     {order: []string{"ERROR", "PASS"}, want: "ERROR", line: "data.p.test_a: ERROR: c1: m1"},
+			"PASS の後の ERROR":     {order: []string{"PASS", "ERROR"}, want: "ERROR", line: "data.p.test_a: ERROR: c1: m1"},
+			"ERROR の後の FAIL":     {order: []string{"ERROR", "FAIL"}, want: "ERROR", line: "data.p.test_a: ERROR: c1: m1"},
+			"FAIL の後の ERROR":     {order: []string{"FAIL", "ERROR"}, want: "ERROR", line: "data.p.test_a: ERROR: c1: m1"},
+			"ERROR の後の SKIP":     {order: []string{"ERROR", "SKIP"}, want: "ERROR", line: "data.p.test_a: ERROR: c1: m1"},
+			"SKIP の後の FAIL":      {order: []string{"SKIP", "FAIL"}, want: "FAIL", line: "data.p.test_a: FAIL"},
+			"FAIL の後の SKIP":      {order: []string{"FAIL", "SKIP"}, want: "FAIL", line: "data.p.test_a: FAIL"},
+			"ERROR が2つなら先の理由を残す": {order: []string{"ERROR", "ERR2"}, want: "ERROR", line: "data.p.test_a: ERROR: c1: m1"},
+		}
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				got, failed, err := read(t, "["+el[tt.order[0]]+","+el[tt.order[1]]+"]")
+				require.NoError(t, err)
+				assert.Equal(t, map[string]string{"data.p.test_a": tt.want}, got)
+				assert.Equal(t, []string{tt.line}, failed)
+			})
+		}
 	})
 
-	t.Run("読めなければエラー", func(t *testing.T) {
+	t.Run("先頭と末尾に空白や改行のある配列も読む", func(t *testing.T) {
 		t.Parallel()
-		_, err := readReport(filepath.Join(t.TempDir(), "none"))
+		got, _, err := read(t, "\n  [{\"package\":\"data.p\",\"name\":\"test_a\",\"fail\":false,\"skip\":false}]\n")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"data.p.test_a": "PASS"}, got)
+	})
+
+	t.Run("0件の配列は、0件の結果として返す", func(t *testing.T) {
+		t.Parallel()
+		got, failed, err := read(t, "[]\n")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+		assert.Empty(t, failed)
+	})
+
+	t.Run("読めない結果はエラー", func(t *testing.T) {
+		t.Parallel()
+
+		tests := map[string]string{
+			"空":                    "",
+			"空白だけ":                 " \n",
+			"null":                 "null",
+			"オブジェクト":               `{"package":"data.p","name":"test_a"}`,
+			"JSON でない":             "FAIL: 1/2\n",
+			"閉じていない配列":             `[{"package":"data.p","name":"test_a"}`,
+			"配列の後ろに続きがある":          `[{"package":"data.p","name":"test_a"}] x`,
+			"null の要素":             `[null]`,
+			"空の要素":                 `[{}]`,
+			"name の無い要素":           `[{"package":"data.p"}]`,
+			"package の無い要素":        `[{"name":"test_a"}]`,
+			"data. で始まらない package": `[{"package":"p","name":"test_a"}]`,
+			"型の違う fail":            `[{"package":"data.p","name":"test_a","fail":"no"}]`,
+			"null の fail":          `[{"package":"data.p","name":"test_a","fail":null}]`,
+			"null の skip":          `[{"package":"data.p","name":"test_a","skip":null}]`,
+			"数の skip":              `[{"package":"data.p","name":"test_a","skip":1}]`,
+			"読めない fail の後に同じ鍵の false":   `[{"package":"data.p","name":"test_a","fail":"no","fail":false}]`,
+			"null の skip の後に同じ鍵の false": `[{"package":"data.p","name":"test_a","skip":null,"skip":false}]`,
+		}
+		for name, body := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, _, err := read(t, body)
+				require.ErrorIs(t, err, errReport)
+			})
+		}
+	})
+
+	t.Run("ファイルが無ければエラー", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := readReport(filepath.Join(t.TempDir(), "none"))
 		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("読めないファイルはエラー", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では権限の無いファイルも読めるため検証できない")
+		p := filepath.Join(t.TempDir(), "verify.json")
+		writeFile(t, p, "[]")
+		require.NoError(t, os.Chmod(p, 0o000))
+		_, _, err := readReport(p)
+		require.ErrorIs(t, err, fs.ErrPermission)
 	})
 }
 
-func Test_printReport(t *testing.T) {
+func Test_strictBool_UnmarshalJSON(t *testing.T) {
 	t.Parallel()
 
-	t.Run("報告を見出しつきで写す", func(t *testing.T) {
+	tests := map[string]struct {
+		raw  string
+		want strictBool
+		bad  bool
+	}{
+		"true":       {raw: "true", want: true},
+		"false":      {raw: "false", want: false},
+		"null は読めない": {raw: "null", bad: true},
+		"文字列は読めない":   {raw: `"true"`, bad: true},
+		"数は読めない":     {raw: "1", bad: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := strictBool(true)
+			err := got.UnmarshalJSON([]byte(tt.raw))
+			if tt.bad {
+				require.ErrorIs(t, err, errReport)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func Test_printFailed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("落ちたテストを見出しつきで写す", func(t *testing.T) {
 		t.Parallel()
-		p := filepath.Join(t.TempDir(), "report.txt")
-		writeFile(t, p, "a\nb\n\n")
 		var out bytes.Buffer
-		printReport(&out, p)
-		assert.Equal(t, "conftest verify の報告（"+p+"）:\na\nb\n", out.String())
+		printFailed(&out, "verify.json", []string{"data.p.test_a: FAIL", "data.p.test_b: SKIP"})
+		assert.Equal(t, "落ちた Rego のテスト（verify.json）:\n  data.p.test_a: FAIL\n  data.p.test_b: SKIP\n", out.String())
 	})
 
-	t.Run("読めなければ何も写さない", func(t *testing.T) {
+	t.Run("落ちたテストが無ければ何も写さない", func(t *testing.T) {
 		t.Parallel()
 		var out bytes.Buffer
-		printReport(&out, filepath.Join(t.TempDir(), "missing.txt"))
+		printFailed(&out, "verify.json", nil)
 		assert.Empty(t, out.String())
 	})
 }
@@ -337,11 +534,56 @@ func Test_checkRan(t *testing.T) {
 	t.Parallel()
 
 	suite := &regoSuite{tests: map[string]string{"data.p.test_a": "a_test.rego", "data.p.test_b": "a_test.rego", "data.p.test_c": "a_test.rego"}}
-	got := checkRan(suite, map[string]string{"data.p.test_a": "PASS", "data.p.test_b": "FAIL", "data.q.test_d": "ERROR", "data.q.test_e": "PASS"})
-	require.Len(t, got, 3)
+	got := checkRan(suite, map[string]string{"data.p.test_a": "PASS", "data.p.test_b": "FAIL", "data.q.test_d": "ERROR", "data.q.test_e": "PASS", "data.q.todo_test_f": "SKIP"})
+	skipped := checkRan(suite, map[string]string{"data.p.test_a": "SKIP", "data.p.test_b": "ERROR", "data.p.test_c": "PASS", "data.q.test_g": "FAIL"})
+	require.Len(t, skipped, 3)
+	assert.Equal(t, "テスト data.p.test_a が SKIP です", skipped[0].Message)
+	assert.Equal(t, "テスト data.p.test_b が ERROR です", skipped[1].Message)
+	assert.Equal(t, "テスト data.q.test_g が FAIL です", skipped[2].Message)
+	assert.Equal(t, "data.q.test_g", skipped[2].File)
+	require.Len(t, got, 4)
 	assert.Equal(t, "テスト data.p.test_b が FAIL です", got[0].Message)
 	assert.Equal(t, "テスト data.p.test_c が走っていません", got[1].Message)
 	assert.Equal(t, "テスト data.q.test_d が ERROR です", got[2].Message)
+	assert.Equal(t, "テスト data.q.todo_test_f が SKIP です", got[3].Message)
+}
+
+func Test_checkStrayData(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言のほかの data のファイルは違反。宣言と txtar と Rego は違反にしない", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		for _, f := range []string{"conftest/a/decl.json", "conftest/a/a.rego", "conftest/a/fixtures/x.txtar", "conftest/a/README.md",
+			"conftest/a/extra.json", "conftest/a/sub/v.YAML", "conftest/b/w.yml", "conftest/b/sub/decl.json", "conftest/b/u.JSON"} {
+			writeFile(t, filepath.Join(repo, f), "{}\n")
+		}
+		got, err := checkStrayData(repo, []string{"conftest/a", "conftest/b"})
+		require.NoError(t, err)
+		var files []string
+		for _, f := range got {
+			files = append(files, f.File)
+			assert.Contains(t, f.Message, "Rego のテストが data に読むファイルです")
+		}
+		assert.Equal(t, []string{"conftest/a/extra.json", "conftest/a/sub/v.YAML", "conftest/b/u.JSON", "conftest/b/w.yml"}, files)
+	})
+
+	t.Run("置き場所が無ければエラー", func(t *testing.T) {
+		t.Parallel()
+		_, err := checkStrayData(t.TempDir(), []string{"conftest/none"})
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+
+	t.Run("読めないディレクトリはエラー", func(t *testing.T) {
+		t.Parallel()
+		testenv.RequireNonRoot(t, "特権実行では権限の無いディレクトリも読めるため検証できない")
+		repo := t.TempDir()
+		writeFile(t, filepath.Join(repo, "conftest/a/sub/x.json"), "{}\n")
+		require.NoError(t, os.Chmod(filepath.Join(repo, "conftest/a/sub"), 0o000))
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(repo, "conftest/a/sub"), 0o750) })
+		_, err := checkStrayData(repo, []string{"conftest/a"})
+		require.ErrorIs(t, err, fs.ErrPermission)
+	})
 }
 
 func Test_checkParseConfig(t *testing.T) {
