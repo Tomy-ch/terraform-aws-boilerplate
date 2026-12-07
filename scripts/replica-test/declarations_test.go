@@ -711,7 +711,7 @@ func Test_job_checkProbeLines(t *testing.T) {
 		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte("define CI_TEST_PROBES_state-backend\n" +
 			"$$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \\\n" +
 			"\t$$pb e2e $$common -region=\"$$region\" || true; \\\n" +
-			"\t$$pb deny $$common -region \"$$region\" -resident $(TF_LOCAL_PROJECT) || true;\nendef\n")
+			"\t$$pb deny $$common -region \"$$region\" -resident $(TF_LOCAL_PROJECT) -run \"$$run\" || true;\nendef\n")
 
 		assert.Empty(t, check(h))
 	})
@@ -753,7 +753,8 @@ func Test_job_checkProbeLines(t *testing.T) {
 		"段が共通の引数（$$common）を持たない":                   strings.Replace(good, "$$pb e2e $$common", "$$pb e2e", 1),
 		"引用した変数が、入口の用意しない名前（set -u でシェルが止まる）":      strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -region \"$$regoin\"", 1),
 		"裸の変数が、入口の用意しない名前":                         strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common $$regoin", 1),
-		"段の引数がコマンドの置き換えを持つ":                        strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$(true)", 1),
+		"入口の用意する名前の変数を、引用せずに使う":                    strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -region $$region", 1),
+		"段の引数がコマンドの置き換えを持つ":                        strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common $$(true)", 1),
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()
