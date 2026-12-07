@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -571,8 +571,8 @@ func Test_bucketName(t *testing.T) {
 
 			src, err := os.ReadFile(filepath.Join("..", "..", "usecases", "state-backend", "main.tf"))
 			require.NoError(t, err)
-			require.NotEmpty(t, bucketKinds)
-			for _, kind := range bucketKinds {
+			require.NotEmpty(t, tfoutput.BucketKinds())
+			for _, kind := range tfoutput.BucketKinds() {
 				assert.Contains(t, string(src), "${var.project}-${var.env}-"+kind, kind)
 			}
 		})
@@ -601,7 +601,7 @@ func Test_bucketName(t *testing.T) {
 
 			doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "setup", "bootstrap.md"))
 			require.NoError(t, err)
-			assert.Contains(t, string(doc), `BUCKET="`+fmt.Sprintf(bucketFormat, "tabp", "admin", "tfstate", "${ACCOUNT_ID}", "${REGION}")+`"`)
+			assert.Contains(t, string(doc), `BUCKET="`+tfoutput.BucketName("tabp", "admin", tfoutput.BucketState, "${ACCOUNT_ID}", "${REGION}")+`"`)
 		})
 	})
 
