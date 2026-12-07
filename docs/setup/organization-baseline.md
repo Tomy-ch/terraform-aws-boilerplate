@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、RCP の `data-perimeter-org-principals` は Security・Workloads・Sandbox に、`data-perimeter-prod-principals` は Prod に付き、ほかの policy は PolicyStaging に付いている。最終の付け先に Sandbox を含む policy（いまは `data-perimeter-org-principals`）は、PolicyStaging にも付いている
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、最終の付け先へ広げた policy（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`）はその付け先に、ほかの policy は PolicyStaging に付いている。広げた policy のうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -178,7 +178,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 
 2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
    - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
-   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前への削除と停止、存在しない user へのアクセスキーの作成、既定で有効の region の有効化、prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter（3.11）から読むので、profile の region はその parameter の region に揃える。読めなければ、prd を名指す要求だけを打たずに `❌` を出す。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。`DenyProdResources` は prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter（3.11）から読むので、profile の region はその parameter の region に揃える。読めなければ、prd を名指す要求だけを打たずに `❌` を出す。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
    - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
    - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
 
@@ -195,7 +195,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
    make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
    ```
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、2 の入口が試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は 2 の出力と [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+protect-log-vault の Bucket・inventory・鍵・alias の文は、PolicyStaging では試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 

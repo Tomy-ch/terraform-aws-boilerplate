@@ -55,7 +55,7 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 ## 保証範囲
 
 - 保証すること: 受けの Bucket が Object Lock を持たず、versioning と証跡の鍵の SSE-KMS を持つこと。複製のルールが1つで、`AWSLogs/` を対象に、replica の鍵が証跡の鍵で、delete marker を複製せず、metrics が有効であること。複製の role と Batch Replication の role の IAM の権限が決定4・8 の集合に一致し、KMS の Action を持たないこと。受けの Bucket Policy の文書が決定6 に一致すること。2つの alarm の閾値・欠けた data の扱い・Topic が決定7 に一致すること
-- 保証しないこと: 複製される前に、受けの Bucket の版が消されないこと。Bucket Policy の Deny か複製のルールを外せる主体（`protect-log-vault` が Security の OU に付くまでは、log-archive で S3 の管理の権限を持つ主体）が、複製の前の版を消せる
+- 保証しないこと: 複製される前に、受けの Bucket の版が消されないこと。Bucket Policy の Deny か複製のルールを外せる主体（`protect-log-vault` の例外の、log-archive の CI の apply の role）が、複製の前の版を消せる
 - 保証しないこと: replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、保管庫の lifecycle（audit-evidence/ADR-0101 決定4）が保持の切れる前に delete marker を置き、複製の遅れの分だけ現行の版が隠れる。版は消えない
 - 保証しないこと: 複製が実際に届くこと。どのテストも見ない。昇格の後に人が確かめる
 - 保証しないこと: `FAILED` の版が自動で保管庫へ届くこと。人が決定8 の job を作るまで、`FAILED` の版は受けの Bucket に残り、費用が掛かり続ける。job は完了の report を保存しないので、版ごとの失敗の理由は残らない

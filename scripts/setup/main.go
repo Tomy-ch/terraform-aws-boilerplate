@@ -192,7 +192,8 @@ type entry struct {
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
 	// （組織の管理アカウントであることを求めない）。
 	account bool
-	// sandbox は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを書き込みの前提にするか。
+	// sandbox は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを、書き込まない入口でも
+	// 前提にするか。
 	sandbox bool
 	// ec2Report は、資格情報が組織の管理アカウントの report の role のセッションであることを、書き込まない入口でも
 	// 前提にするか。
@@ -398,11 +399,6 @@ var entries = map[string]entry{
 		},
 	},
 	"staging-probe": {
-		writes: []string{
-			"iam delete-role-policy", "iam create-access-key", "guardduty delete-detector", configCLI + " stop-configuration-recorder",
-			"account enable-region", "logs delete-retention-policy", "logs delete-delivery-source", "logs delete-delivery-destination",
-			"logs delete-delivery", "cloudwatch delete-alarms",
-		},
 		terraform: true, sandbox: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return probeStagingPolicies(o, c, t)
@@ -701,7 +697,7 @@ func run(args []string, out io.Writer, d deps) error {
 	t := newTerminal(d.stdin, out, d.isTTY)
 	t.hidden, t.begin = d.hidden, d.begin
 
-	if len(e.writes) > 0 || e.ec2Report {
+	if len(e.writes) > 0 || e.ec2Report || e.sandbox {
 		check := requireManagementAccount
 
 		switch {
