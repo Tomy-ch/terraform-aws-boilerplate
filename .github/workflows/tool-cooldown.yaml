@@ -215,5 +215,5 @@ jobs:
       # scheduled and manual runs carry it here. It runs when the cooldown audit above fails too,
       # but not when an earlier failure (the module verification among them) skipped that audit.
       - name: Check the replica declarations
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && (success() || steps.cooldown.outcome == 'failure') }}
+        if: ${{ (steps.harden-runner.outcome == 'success' || steps.harden-runner-retry.outcome == 'success') && !cancelled() && github.event_name != 'pull_request' && (success() || steps.cooldown.outcome == 'failure') }}
         run: make replica-decl-check RUNNER_MODE=host
