@@ -307,22 +307,24 @@ func Test_anomalyItems(t *testing.T) {
 	t.Run("token が進み続ける間は読み続け、空の token で終える", func(t *testing.T) {
 		t.Parallel()
 
-		page := func(kind, next string) awsResult {
-			return ok(`{"AnomalyMonitors":[` + monitorJSON(kind) + `],"NextPageToken":"` + next + `"}`)
+		item := func(n string) string {
+			return `{"MonitorArn":"` + finopsMonitorARN + `-` + n + `","MonitorType":"CUSTOM"}`
+		}
+		page := func(n, next string) awsResult {
+			return ok(`{"AnomalyMonitors":[` + item(n) + `],"NextPageToken":"` + next + `"}`)
 		}
 
 		f := newFakeAWS(t, nil)
 		f.seq = map[string][]awsResult{
-			getMonitors:                           {page("CUSTOM", "t1")},
-			getMonitors + " --next-page-token t1": {page("DIMENSIONAL", "t2")},
-			getMonitors + " --next-page-token t2": {page("CUSTOM", "t3")},
-			getMonitors + " --next-page-token t3": {page("DIMENSIONAL", "")},
+			getMonitors:                           {page("1", "t1")},
+			getMonitors + " --next-page-token t1": {page("2", "t2")},
+			getMonitors + " --next-page-token t2": {page("3", "t3")},
+			getMonitors + " --next-page-token t3": {page("4", "")},
 		}
 		got, err := anomalyItems(testClient(f), "get-anomaly-monitors", "AnomalyMonitors")
 		require.NoError(t, err)
 		assert.Equal(t, []json.RawMessage{
-			json.RawMessage(monitorJSON("CUSTOM")), json.RawMessage(monitorJSON("DIMENSIONAL")),
-			json.RawMessage(monitorJSON("CUSTOM")), json.RawMessage(monitorJSON("DIMENSIONAL")),
+			json.RawMessage(item("1")), json.RawMessage(item("2")), json.RawMessage(item("3")), json.RawMessage(item("4")),
 		}, got)
 		assert.Equal(t, []string{
 			getMonitors, getMonitors + " --next-page-token t1", getMonitors + " --next-page-token t2", getMonitors + " --next-page-token t3",
