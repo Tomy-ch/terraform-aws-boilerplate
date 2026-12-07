@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -96,6 +97,12 @@ func (d declaration) invalid() string {
 	}
 
 	return ""
+}
+
+// keyTags は、照合が鍵の所有の根拠にする tag の key と値の形。掃除の driver は作業ファイルからこれを読み、鍵の削除の予約の
+// 直前に鍵の tag を照らす。run の値の形は runPattern と同じ。
+func (d declaration) keyTags() leftover.Tags {
+	return leftover.Tags{RunKey: d.RunTag, RunPrefix: d.NamePrefix, RunMaxLength: maxProject, UsecaseKey: d.UsecaseTag, Usecase: d.Usecase}
 }
 
 func (d declaration) runPattern() *regexp.Regexp {

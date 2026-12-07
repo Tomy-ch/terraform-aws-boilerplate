@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -24,12 +25,16 @@ var steps = []string{
 var errUndecided = xerrors.New("❌ 判定できない段があります")
 
 // step は、結果を置く段の名前を返します。destroy は -expect で2つの段に分ける。結果を置かない入口（project・
-// verdict）は空文字を返す。掃除の job の leftovers は、掃除の作業ディレクトリへ results/leftovers を書き、掃除の driver の
-// verdict が読む。
+// leftovers-report・verdict）は空文字を返す。掃除の job の leftovers と postcheck は、掃除の作業ディレクトリへ
+// results/leftovers と results/postcheck を書き、掃除の driver の verdict が読む。
 func (o options) step() string {
 	switch o.mode {
-	case "project", "verdict", "":
+	case "project", "leftovers-report", "verdict", "":
 		return ""
+	case "leftovers":
+		return leftover.Step
+	case "postcheck":
+		return leftover.PostcheckStep
 	case "destroy":
 		return o.mode + "-" + o.expect
 	}
