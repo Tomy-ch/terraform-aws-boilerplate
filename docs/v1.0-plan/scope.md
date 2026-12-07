@@ -281,7 +281,7 @@ AWSサービスへの到達はVPC Endpointを使い、NATを要しない（第9.
 | Compute | `amplify-app` | FE・BFF向けの代替プラットフォーム。App、Branch、Build設定、IAM。SSR関数はFE所有 |
 | Compute | `lightsail-service` | PoC・小規模向けの自己完結構成。ECS移行経路を伴う（第4.2節） |
 | Compute | `container-platform` | 環境ごとのECS Cluster。ECS Execの監査（ログと暗号化）、Container Insights、capacity providerを不変条件として持つ。Compute系のusecaseはCluster ARNを入力で受ける（#94） |
-| Compute | `image-registry` | 環境ごとのECR。repositoryとregistry単位の設定（不変タグ、push時スキャン、lifecycle、repository policy）を1つの書き手で持つ。常駐層（#94、#72） |
+| Compute | `image-registry` | 環境ごとのECR。repositoryの設定（不変タグ、push時スキャン、lifecycle、repository policy）を1つの書き手で持つ。registry単位のスキャンの設定は持たない。常駐層（#94、#72） |
 | Observability | `analytics` | AWSネイティブログの集計。Athena WorkGroup、Glueスキーマ、結果用S3。Log Groupの購読とS3ログの受け口（第9.3節） |
 | Observability | `ops-notification` | 基盤系アラームの届け先。SNS Topic（providerのregionとus-east-1）と、Amazon Q Developer in chat applications（旧AWS Chatbot）のSlackの宛先、通知経路自体の死活。メトリクス途絶の検知はalarmを持つ各moduleが持つ（第9.3節）。`ops-notification`以外のusecaseがTopic ARNを入力で受ける。常駐層（第10.2節） |
 | Governance | `finops` | AWS Budgets、Cost Anomaly Detection、通知先との接続。常駐層 |
@@ -554,7 +554,7 @@ usecaseは下表のフェーズ順に実装する。各フェーズは前のフ�
 
 | 区分 | usecase | 条件2・3 の置き換え |
 |---|---|---|
-| 複製を作れる | `state-backend`、`image-registry`、`dns-zone` | 実行ごとにsandboxへ複製を作り、apply→検証→destroyする。複製は常駐する実体とbackend・名前・鍵を共有しない。残存は期待残存の宣言と照合する。`dns-zone`の複製は委任しないドメインで作り、公開のDNSからの到達ではなくAPIの状態で検証する。期待残存はus-east-1の削除待ちの鍵2本である。`image-registry`のregistryのスキャンの設定はアカウントに1つで、複製は常駐の設定を上書きするので作らない（検出できない故障モードとしてREADMEに置く） |
+| 複製を作れる | `state-backend`、`image-registry`、`dns-zone` | 実行ごとにsandboxへ複製を作り、apply→検証→destroyする。複製は常駐する実体とbackend・名前・鍵を共有しない。残存は期待残存の宣言と照合する。`dns-zone`の複製は委任しないドメインで作り、公開のDNSからの到達ではなくAPIの状態で検証する。期待残存はus-east-1の削除待ちの鍵2本である |
 | 破棄すると認証や組織の構造を失う | `deployment-identity`、`organization-baseline` | destroyしない。Policy Test、拒否されるべき主体のassumeや操作が拒否されることの確認（`deployment-identity` は `make ci-assume-denied`）、drift 0 で代える。SCPは検証用のOU（Policy Staging OU）に先に付けてから広げる |
 | 破棄できるが、仕様で残るものがある | `audit-evidence`、`finops`、`ops-notification`、`network-foundation` | 条件2はそのまま。条件3を、期待残存（削除待機中のKMS鍵、保持期間中のobject等）との照合で余剰0件とする |
 | アカウントかリージョンに1つしか置けない安全側の設定を常駐させる | `account-baseline` | destroyしない。Policy Test、拒否されるべき操作が拒否されることの確認、drift 0 で代える（ADR-0401 決定14）。sandboxに置かないAWS Configは対象の外 |

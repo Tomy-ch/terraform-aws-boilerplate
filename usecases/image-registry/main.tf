@@ -21,10 +21,5 @@ module "repository" {
   retained_images          = each.value.retained_images
   publisher                = each.value.publisher
   github_oidc_provider_arn = var.github_oidc_provider_arn
-}
-
-module "registry_scanning" {
-  source = "./internal/registry-scanning"
-
-  repository_filter = "${local.name_prefix}/*"
+  permissions_boundary_arn = var.permissions_boundary_arn
 }

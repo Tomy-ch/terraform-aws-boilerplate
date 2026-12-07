@@ -569,7 +569,6 @@
       "repository": "module.image_registry.module.repository.aws_ecr_repository.this",
       "lifecycle_policy": "module.image_registry.module.repository.aws_ecr_lifecycle_policy.this",
       "repository_policy": "module.image_registry.module.repository.aws_ecr_repository_policy.this",
-      "registry_scanning": "module.image_registry.module.registry_scanning.aws_ecr_registry_scanning_configuration.this",
       "publisher": {
         "role": "module.image_registry.module.repository.aws_iam_role.publisher",
         "policy": "module.image_registry.module.repository.aws_iam_role_policy.publisher",
