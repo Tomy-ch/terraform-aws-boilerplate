@@ -226,10 +226,6 @@ func Test_job_declarations(t *testing.T) {
 		}, "❌ 宣言が名指す output を、検証の fixture が宣言していない: state-backend\n"},
 		"fixture の .tf を読めない": {func(h *harness) { h.fs.FailRead[fixturePath("state-backend")] = true },
 			"❌ usecase の検証の fixture の .tf を読めない: state-backend\n"},
-		"driver が入口を持たない段を宣言": {func(h *harness) {
-			withOther(h)
-			h.fs.Files[declPath("other.json")] = []byte(strings.Replace(otherDeclJSON, `"probes":["e2e"]`, `"probes":["check"]`, 1))
-		}, "❌ 宣言の probes に、driver が入口を持たない段が在る: other\n"},
 		"掃除の入口だけが余る": {func(h *harness) {
 			h.d.ciEntries = func(string) ([]cientry.Entry, error) {
 				return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Cleanup}, Usecase: "other"}), nil

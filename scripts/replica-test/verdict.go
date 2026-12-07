@@ -104,8 +104,8 @@ func stepLine(d deps, work, s string, out io.Writer) int {
 }
 
 // verdictWithoutDeclaration は、宣言を読めないときの verdict。段の一覧が無いので、置き場に在る結果のうち、どの usecase も
-// 持つ段と driver が入口を持つ検証の段の行を出してから errUndecided にする（どの段が何を返したかを捨てない）。ほかの名前の
-// 結果は件数だけを出す —— 置き場の file の名前を、公開の面へそのまま写さない。
+// 持つ段の行を出してから errUndecided にする（どの段が何を返したかを捨てない）。ほかの名前の結果（usecase の検証の中身の段を
+// 含む）は件数だけを出す —— 置き場の file の名前を、公開の面へそのまま写さない。
 func verdictWithoutDeclaration(d deps, work string, out io.Writer) error {
 	fmt.Fprintln(out, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）")
 
@@ -114,7 +114,7 @@ func verdictWithoutDeclaration(d deps, work string, out io.Writer) error {
 		fmt.Fprintln(out, "❌ 段の結果の置き場を読めない（2 と読む）")
 	}
 
-	known := append(replica.CommonSteps(), probeModes...)
+	known := replica.CommonSteps()
 	others := 0
 
 	for _, e := range entries {
@@ -126,7 +126,7 @@ func verdictWithoutDeclaration(d deps, work string, out io.Writer) error {
 	}
 
 	if others > 0 {
-		fmt.Fprintf(out, "❌ 段の名前でない結果が %d 個在る（2 と読む）\n", others)
+		fmt.Fprintf(out, "❌ どの usecase も持つ段でない結果が %d 個在る（宣言が無いので、段の名前を確かめられない）\n", others)
 	}
 
 	return errUndecided

@@ -120,7 +120,7 @@ func Test_execute(t *testing.T) {
 
 		var out bytes.Buffer
 
-		assert.Equal(t, 2, execute([]string{"e2e", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d))
+		assert.Equal(t, 2, execute([]string{"drift", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN}, &out, h.d))
 		assert.Contains(t, out.String(), replica.ErrPrecondition.Error())
 		assert.Empty(t, h.aws.Calls)
 	})
@@ -253,18 +253,6 @@ func Test_parseArgs(t *testing.T) {
 		"drift": {
 			[]string{"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 			options{mode: "drift", decl: "d", region: region, run: thisRun, work: work, fixture: fixture, roleARN: roleARN},
-		},
-		"backend-write": {
-			[]string{"backend-write", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", bwFixture},
-			options{mode: "backend-write", decl: "d", run: thisRun, work: work, fixture: bwFixture},
-		},
-		"e2e": {
-			[]string{"e2e", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
-			options{mode: "e2e", decl: "d", region: region, run: thisRun, work: work},
-		},
-		"deny": {
-			[]string{"deny", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-resident", residentName},
-			options{mode: "deny", decl: "d", region: region, run: thisRun, work: work, resident: residentName},
 		},
 		"destroy": {
 			[]string{"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", "not-empty"},
@@ -452,17 +440,6 @@ func Test_run(t *testing.T) {
 				Args: withVars("plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag),
 			}},
 		},
-		"backend-write は複製の state Bucket の backend の init から": {
-			args: []string{"backend-write", "-decl", "decl.json", "-run", thisRun, "-work", work, "-fixture", bwFixture},
-			tf: []replicatest.TFStep{{
-				Dir: bwFixture, DataDir: bwDataDir, Err: replica.ErrTerraform,
-				Args: []string{
-					"init", "-input=false", "-lockfile=readonly", "-no-color", "-reconfigure",
-					"-backend-config=bucket=" + stateBucket, "-backend-config=key=" + workloadStateKey, "-backend-config=region=" + region,
-					"-backend-config=kms_key_id=" + ownKeyARN, "-backend-config=use_lockfile=true", "-backend-config=encrypt=true",
-				},
-			}},
-		},
 		"destroy は fixture の destroy から": {
 			args:  []string{"destroy", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", expectClean},
 			files: map[string]string{filepath.Join(work, stateFile): "{}"},
@@ -475,16 +452,6 @@ func Test_run(t *testing.T) {
 			args:   []string{"empty-versions", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work},
 			awsKey: "s3api list-object-versions " + stateBucket,
 			aws:    "s3api list-object-versions --bucket " + stateBucket + tail,
-		},
-		"e2e は backend-write の state の head-object から": {
-			args:   []string{"e2e", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work},
-			awsKey: "s3api head-object " + stateBucket + " " + workloadStateKey,
-			aws:    "s3api head-object --bucket " + stateBucket + " --key " + workloadStateKey + tail,
-		},
-		"deny は常駐の alias の describe-key から": {
-			args:   []string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", residentName},
-			awsKey: "kms describe-key alias/" + residentName + "-sandbox-tfstate",
-			aws:    "kms describe-key --region " + region + " --key-id alias/" + residentName + "-sandbox-tfstate --output json",
 		},
 	} {
 		t.Run(c.args[0]+" の入口を呼ぶ: "+name, func(t *testing.T) {
@@ -585,17 +552,6 @@ func Test_run(t *testing.T) {
 		assert.Empty(t, h.aws.Calls)
 	})
 
-	t.Run("常駐の project が複製の接頭辞で始まれば道具を起動しない", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil).withRecord(t, testRecord())
-
-		err := runErr([]string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", "itsbx"}, &bytes.Buffer{}, h.d)
-		require.ErrorIs(t, err, errUsage)
-		assert.Contains(t, err.Error(), "-resident が複製の接頭辞")
-		assert.Empty(t, h.aws.Calls)
-	})
-
 	t.Run("読めた引数を返し、引数を読めなければ空の options を返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -644,7 +600,7 @@ func Test_run(t *testing.T) {
 
 		require.ErrorIs(t, runErr([]string{"verdict", "-decl", "decl.json", "-work", work}, &out, h.d), errUndecided)
 		assert.Contains(t, out.String(), "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）\n")
-		assert.Equal(t, 9, strings.Count(out.String(), ": 0\n"))
+		assert.Equal(t, len(replica.CommonSteps())-1, strings.Count(out.String(), ": 0\n"))
 		assert.Contains(t, out.String(), "❌ residue: 1\n")
 		assert.Empty(t, h.aws.Calls)
 	})

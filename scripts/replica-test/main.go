@@ -7,9 +7,6 @@
 //	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
 //	replica-test present -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
-//	replica-test backend-write -decl <宣言> -run <複製の project> -work <作業> -fixture <backend-write の構成>
-//	replica-test e2e -decl <宣言> -region <region> -run <複製の project> -work <作業>
-//	replica-test deny -decl <宣言> -region <region> -run <複製の project> -work <作業> -resident <常駐の project>
 //	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
 //	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
@@ -68,7 +65,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -82,7 +78,7 @@ var (
 	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	errUsage = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict|declarations ...（入口ごとの flag は package の概要）")
+	errUsage = xerrors.New("使い方: replica-test project|apply|present|drift|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict|declarations ...（入口ごとの flag は package の概要）")
 )
 
 // modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
@@ -91,9 +87,6 @@ var modeFlags = map[string][]string{
 	"apply":            {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
 	"present":          {"decl", "region", "run", "work"},
 	"drift":            {"decl", "region", "run", "work", "fixture", "role-arn"},
-	"backend-write":    {"decl", "run", "work", "fixture"},
-	"e2e":              {"decl", "region", "run", "work"},
-	"deny":             {"decl", "region", "run", "work", "resident"},
 	"destroy":          {"decl", "region", "run", "work", "fixture", "role-arn", "expect"},
 	"empty-versions":   {"decl", "region", "run", "work"},
 	"residue":          {"decl", "region", "run", "work"},
@@ -342,10 +335,6 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, xerrors.Wrap(errUsage, "-run が宣言の接頭辞の複製の名前の形に当たりません")
 	}
 
-	if strings.HasPrefix(o.resident, decl.NamePrefix) {
-		return o, xerrors.Wrap(errUsage, "-resident が複製の接頭辞で始まります")
-	}
-
 	if undeclared(decl, o) {
 		// verdict はこの段を期待しないので、結果を書くと「段の名前でない結果」になる。
 		o.skipped = true
@@ -358,8 +347,7 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out)}
 
 	modes := map[string]func() error{
-		"apply": j.apply, "present": j.present, "drift": j.drift, "backend-write": j.backendWrite, "e2e": j.e2e,
-		"deny": j.deny, "destroy": j.destroy, "empty-versions": j.emptyVersions, "residue": j.residue,
+		"apply": j.apply, "present": j.present, "drift": j.drift, "destroy": j.destroy, "empty-versions": j.emptyVersions, "residue": j.residue,
 	}
 
 	if err := modes[o.mode](); err != nil {
@@ -369,13 +357,9 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	return o, j.r.Result()
 }
 
-// undeclared は、入口 o の段を、宣言 d が持たないか（宣言の probes に無い検証の段か、宣言の destroy が clean だけのときの、版を
-// 消す2つの段）を返します。
+// undeclared は、入口 o の段を、宣言 d が持たないか（宣言の destroy が clean だけのときの、版を消す2つの段）を返します。
 func undeclared(d declaration, o options) bool {
-	switch {
-	case slices.Contains(probeModes, o.mode):
-		return !slices.Contains(d.Probes, o.mode)
-	case o.mode == "empty-versions", o.mode == "destroy" && o.expect == expectNotEmpty:
+	if o.mode == "empty-versions" || (o.mode == "destroy" && o.expect == expectNotEmpty) {
 		return !d.DestroysVersions()
 	}
 

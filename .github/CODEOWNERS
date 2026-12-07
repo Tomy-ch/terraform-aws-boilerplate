@@ -63,6 +63,7 @@ scripts/ci-gate/                      @Tomy-ch
 scripts/tf-local/                     @Tomy-ch
 scripts/oidc-job-lint/                @Tomy-ch
 scripts/replica-test/                 @Tomy-ch
+scripts/replica-probe-state-backend/  @Tomy-ch
 scripts/sandbox-cleanup/              @Tomy-ch
 scripts/lib/replica/                  @Tomy-ch
 scripts/lib/leftover/                 @Tomy-ch

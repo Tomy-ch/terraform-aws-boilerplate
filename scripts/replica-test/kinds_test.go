@@ -124,7 +124,7 @@ func Test_stepLine(t *testing.T) {
 func Test_verdictWithoutDeclaration(t *testing.T) {
 	t.Parallel()
 
-	t.Run("段の名前の結果は行を出し、ほかの名前の結果は件数だけを出して errUndecided", func(t *testing.T) {
+	t.Run("どの usecase も持つ段の結果は行を出し、ほかの名前の結果（usecase の検証の中身の段を含む）は件数だけを出して errUndecided", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
@@ -136,7 +136,8 @@ func Test_verdictWithoutDeclaration(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, verdictWithoutDeclaration(h.d, work, &out), errUndecided)
-		assert.Equal(t, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）\n✅ apply: 0\n❌ deny: 1\n❌ 段の名前でない結果が 2 個在る（2 と読む）\n", out.String())
+		assert.Equal(t, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）\n✅ apply: 0\n❌ どの usecase も持つ段でない結果が 3 個在る（宣言が無いので、段の名前を確かめられない）\n", out.String())
+		assertPublic(t, out.String())
 	})
 
 	t.Run("どの段も 0 でも errUndecided", func(t *testing.T) {
@@ -148,8 +149,8 @@ func Test_verdictWithoutDeclaration(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, verdictWithoutDeclaration(h.d, work, &out), errUndecided)
-		assert.Equal(t, 10, strings.Count(out.String(), ": 0\n"))
-		assert.NotContains(t, out.String(), "段の名前でない結果")
+		assert.Equal(t, len(replica.CommonSteps()), strings.Count(out.String(), ": 0\n"))
+		assert.Contains(t, out.String(), "❌ どの usecase も持つ段でない結果が 3 個在る")
 	})
 
 	t.Run("置き場を読めなければ、そのことを出して errUndecided", func(t *testing.T) {
@@ -356,8 +357,6 @@ func Test_undeclared(t *testing.T) {
 		o             options
 		full, minimal bool
 	}{
-		"宣言した検証の段":                 {options{mode: "e2e"}, false, false},
-		"宣言に無い検証の段":                {options{mode: "deny"}, false, true},
 		"版を消す段":                    {options{mode: "empty-versions"}, false, true},
 		"版の残る Bucket で止まる destroy": {options{mode: "destroy", expect: expectNotEmpty}, false, true},
 		"最後の destroy":              {options{mode: "destroy", expect: expectClean}, false, false},
@@ -367,8 +366,8 @@ func Test_undeclared(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, c.full, undeclared(full, c.o), "3つの検証の段と destroy の3段を持つ宣言")
-			assert.Equal(t, c.minimal, undeclared(minimal, c.o), "e2e と clean だけの宣言")
+			assert.Equal(t, c.full, undeclared(full, c.o), "destroy の3段を持つ宣言")
+			assert.Equal(t, c.minimal, undeclared(minimal, c.o), "destroy が clean だけの宣言")
 		})
 	}
 }
@@ -432,21 +431,6 @@ func Test_run_declaredSteps(t *testing.T) {
 		assert.Contains(t, out.String(), "❌ 段の名前でない結果が 1 個在る（2 と読む）\n")
 	})
 
-	t.Run("宣言に無い検証の段の入口は、何も起動せず、結果も書かずに 0", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil).withRecord(t, testRecord())
-		h.fs.Files["decl.json"] = []byte(minimal)
-		before := len(h.fs.Files)
-
-		var out bytes.Buffer
-
-		code := execute([]string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", residentName}, &out, h.d)
-		assert.Equal(t, 0, code, out.String())
-		assert.Equal(t, "⚠️ 宣言がこの段を持たないので、何も起動しない\n", out.String())
-		assert.Empty(t, h.aws.Calls)
-		assert.Len(t, h.fs.Files, before)
-	})
 }
 
 // 鍵を宣言しない usecase では、鍵の照合の行を出さない（列挙していない鍵を「残っていない」「削除待ち」と読まない）。

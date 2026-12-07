@@ -23,17 +23,12 @@ const (
 	expectClean    = "clean"
 )
 
-// 目的ごとの TF_DATA_DIR の、作業ディレクトリからの相対の名前。
-const (
-	replicaData      = "replica"
-	backendWriteData = "backend-write"
-)
+// replicaData は、fixture の TF_DATA_DIR の、作業ディレクトリからの相対の名前。
+const replicaData = "replica"
 
-const workloadStateKey = "workload/terraform.tfstate"
-
-// tf は、terraform を起動し、0 でない終了なら tfFailed にします。stream は args が -json の行を出す起動か。
-func (j *job) tf(dir, data string, stream bool, args ...string) ([]byte, error) {
-	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, data, stream, args...)
+// tf は、fixture の TF_DATA_DIR で terraform を起動します（replica.Terraform）。
+func (j *job) tf(dir string, stream bool, args ...string) ([]byte, error) {
+	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, replicaData, stream, args...)
 }
 
 // tfVars は、fixture の入力。boundary は検証の role の名前に -boundary を続けた customer managed policy。
@@ -65,16 +60,16 @@ func (j *job) apply() error {
 		return xerrors.Wrap(replica.ErrPrecondition, "作業ディレクトリを作れません")
 	}
 
-	if _, err := j.tf(j.o.fixture, replicaData, false, "init", "-input=false", "-lockfile=readonly", "-no-color"); err != nil {
+	if _, err := j.tf(j.o.fixture, false, "init", "-input=false", "-lockfile=readonly", "-no-color"); err != nil {
 		return err
 	}
 
 	args := append([]string{"apply", "-auto-approve", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
-	if _, err := j.tf(j.o.fixture, replicaData, true, args...); err != nil {
+	if _, err := j.tf(j.o.fixture, true, args...); err != nil {
 		return err
 	}
 
-	out, err := j.tf(j.o.fixture, replicaData, false, "output", "-json", "-state="+j.statePath())
+	out, err := j.tf(j.o.fixture, false, "output", "-json", "-state="+j.statePath())
 	if err != nil {
 		return err
 	}
@@ -152,32 +147,6 @@ func (j *job) drift() error {
 	default:
 		return replica.TerraformFailed(j.r, out, code, "plan")
 	}
-
-	return nil
-}
-
-// backendWrite は、backend-write の構成を、複製の state Bucket の workload の key と複製の state の鍵と lock file で
-// init・apply し、state と lock file を書きます。書いたものの暗号化は e2e が読み直す。
-func (j *job) backendWrite() error {
-	rec, err := j.requireRecord()
-	if err != nil {
-		return err
-	}
-
-	init := []string{
-		"init", "-input=false", "-lockfile=readonly", "-no-color", "-reconfigure",
-		"-backend-config=bucket=" + rec.Outputs["state_bucket_name"], "-backend-config=key=" + workloadStateKey, "-backend-config=region=" + rec.Region,
-		"-backend-config=kms_key_id=" + rec.Outputs["state_key_arn"], "-backend-config=use_lockfile=true", "-backend-config=encrypt=true",
-	}
-	if _, err := j.tf(j.o.fixture, backendWriteData, false, init...); err != nil {
-		return err
-	}
-
-	if _, err := j.tf(j.o.fixture, backendWriteData, true, "apply", "-auto-approve", "-input=false", "-json"); err != nil {
-		return err
-	}
-
-	j.r.OK("backend-write の state を、複製の state Bucket の workload の key へ書いた")
 
 	return nil
 }

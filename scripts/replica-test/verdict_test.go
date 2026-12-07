@@ -47,7 +47,7 @@ func Test_options_step(t *testing.T) {
 		})
 	}
 
-	t.Run("modeFlags の段の入口が結果を置く段と steps が過不足なく一致する", func(t *testing.T) {
+	t.Run("modeFlags の段の入口が結果を置く段と、どの usecase も持つ段が過不足なく一致する", func(t *testing.T) {
 		t.Parallel()
 
 		var got []string
@@ -66,7 +66,7 @@ func Test_options_step(t *testing.T) {
 			}
 		}
 
-		assert.ElementsMatch(t, testSteps, got)
+		assert.ElementsMatch(t, replica.CommonSteps(), got)
 	})
 }
 

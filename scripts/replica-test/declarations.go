@@ -22,9 +22,6 @@ const (
 	versionsUsecase = "state-backend"
 )
 
-// probeModes は、この driver が入口を持つ検証の段。宣言の probes は、この中から選ぶ。
-var probeModes = []string{"backend-write", "e2e", "deny"}
-
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
 	count  int
@@ -58,7 +55,6 @@ var stateBackend = struct {
 //   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
 //   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
-//   - 宣言の probes は、この driver が入口を持つ検証の段（probeModes）に限る
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
 //   - state-backend の宣言は、stateBackend の値（project の上限、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
@@ -122,14 +118,6 @@ func (j *job) declarations() error {
 // checkDeclaration は、1つの宣言について、fixture の output、検証の段、destroy の段、state-backend の値を確かめます。
 func (j *job) checkDeclaration(d declaration) {
 	j.checkFixture(d)
-
-	for _, p := range d.Probes {
-		if !slices.Contains(probeModes, p) {
-			j.r.Fail("宣言の probes に、driver が入口を持たない段が在る: " + d.Usecase)
-
-			break
-		}
-	}
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
