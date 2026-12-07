@@ -818,10 +818,13 @@ func Test_job_readPending(t *testing.T) {
 func Test_decodePending(t *testing.T) {
 	t.Parallel()
 
-	t.Run("usecase と expires の文字列の組を返す（欄の順は問わない）", func(t *testing.T) {
+	t.Run("usecase と expires の文字列の組を返す（欄の順と、キーのエスケープの書き方は問わない）", func(t *testing.T) {
 		t.Parallel()
 
-		for _, raw := range []string{`{"usecase":"other","expires":"2026-12-05"}`, `{ "expires": "2026-12-05", "usecase": "other" }`} {
+		for _, raw := range []string{
+			`{"usecase":"other","expires":"2026-12-05"}`, `{ "expires": "2026-12-05", "usecase": "other" }`,
+			`{"\u0075secase":"other","expires":"2026-12-05"}`,
+		} {
 			got, ok := decodePending(json.RawMessage(raw))
 			require.True(t, ok, raw)
 			assert.Equal(t, pendingUsecase{Usecase: "other", Expires: "2026-12-05"}, got)
