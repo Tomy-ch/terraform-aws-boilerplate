@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -149,7 +150,24 @@ func TestStage_Terraform(t *testing.T) {
 	})
 }
 
-func TestMain(t *testing.T) {
+func TestStage_Terraform_success(t *testing.T) {
+	t.Parallel()
+
+	t.Run("0 の終了は stdout を返し、行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: work + "/probe", Args: []string{"apply", "-json"}, Out: "{}"})
+
+		var out bytes.Buffer
+
+		got, err := (&replica.Stage{Args: replica.Args{Work: work}, Env: s.env, Report: replica.NewReport(&out)}).Terraform(fixture, "probe", true, "apply", "-json")
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(got))
+		assert.Empty(t, out.String())
+	})
+}
+
+func Test_Main(t *testing.T) {
 	t.Parallel()
 
 	t.Run("段が通れば 0 で、出力を書き、結果に 0 を置く", func(t *testing.T) {
@@ -175,6 +193,53 @@ func TestMain(t *testing.T) {
 		assert.Equal(t, 1, replica.Main(tool, probes("e2e", nil, fail), commonArgs("e2e"), s.env))
 		assert.Equal(t, "❌ 合わない\n"+replica.ErrNG.Error()+"\n", s.out.String())
 		assert.Equal(t, "1\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("Fail を出した後に、ErrNG でない error を返した段は 2 で、Fail の行も出す", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		broken := func(st *replica.Stage) error {
+			st.Report.Fail("合わない")
+
+			return replica.ErrResponse
+		}
+
+		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, broken), commonArgs("e2e"), s.env))
+		assert.Equal(t, "❌ 合わない\n"+replica.ErrResponse.Error()+"\n", s.out.String())
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("段が ErrNG を返せば 1", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+
+		assert.Equal(t, 1, replica.Main(tool, probes("e2e", nil, func(*replica.Stage) error { return replica.ErrNG }), commonArgs("e2e"), s.env))
+		assert.Equal(t, "1\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("宣言を読めなければ、段を呼ばず、前の成功の結果を 2 に置き直して 2", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		delete(s.fs.Files, "decl.json")
+		s.fs.Files[resultPath("e2e")] = []byte("0\n")
+
+		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, ok), commonArgs("e2e"), s.env))
+		assert.Contains(t, s.out.String(), replica.ErrDeclaration.Error())
+		assert.NotContains(t, s.out.String(), "✅")
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("-run が宣言の複製の project の形に当たらなければ、結果に 2 を置いて 2", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+
+		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, ok), []string{"e2e", "-decl", "decl.json", "-run", "tabp", "-work", work}, s.env))
+		assert.NotContains(t, s.out.String(), "✅")
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
 	})
 
 	t.Run("確かめを1つも出さずに終えた段は 2", func(t *testing.T) {
@@ -203,7 +268,8 @@ func TestMain(t *testing.T) {
 		}
 
 		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, call), commonArgs("e2e"), s.env))
-		assert.Contains(t, s.out.String(), replica.ErrAWS.Error()+": iam get-role\n診断: ")
+		assert.Equal(t, replica.ErrAWS.Error()+": iam get-role\n"+
+			"診断: kind=cli; operation=GetRole; code=AccessDenied; action=iam:GetRole; reason=explicit:resource-based\n", s.out.String())
 		assertPublic(t, s.out.String())
 		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
 	})
@@ -240,6 +306,45 @@ func TestMain(t *testing.T) {
 		}
 
 		assert.Contains(t, s.out.String(), "宣言の probes が、"+tool+" の持つ段と違います")
+	})
+
+	t.Run("段の数が同じでも名前が違う binary は、段を一度も呼ばず、結果に 2 を置いて 2", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		called := 0
+		steps := probes("e2e", nil, func(st *replica.Stage) error {
+			called++
+
+			return ok(st)
+		})
+		delete(steps, "deny")
+		steps["denial"] = replica.Step{Run: ok}
+
+		assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("e2e"), s.env))
+		assert.Contains(t, s.out.String(), replica.ErrDeclaration.Error())
+		assert.Zero(t, called)
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("形に当たらない段の登録を持つ binary は、どの段も呼ばず、結果を書かずに 2", func(t *testing.T) {
+		t.Parallel()
+
+		for name, extra := range map[string]replica.Step{
+			"../x":  {Run: ok},
+			"apply": {Run: ok},
+			"typo":  {Flags: []string{"regoin"}, Run: ok},
+			"norun": {},
+		} {
+			s := newStage(t, nil)
+			steps := probes("e2e", nil, ok)
+			steps[name] = extra
+
+			assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("e2e"), s.env), name)
+			assert.Contains(t, s.out.String(), "段の登録が、段の名前か flag の形に当たりません", name)
+			assert.NotContains(t, s.out.String(), "✅", name)
+			assert.Empty(t, s.fs.Dirs, name)
+		}
 	})
 
 	t.Run("宣言の probes の段を欠く binary も、結果に 2 を置いて 2", func(t *testing.T) {
@@ -366,8 +471,10 @@ func Test_parseArgs(t *testing.T) {
 	for name, argv := range map[string][]string{
 		"段が無い":            {},
 		"binary が持たない段":   commonArgs("check"),
-		"Run の無い段":        commonArgs("broken"),
-		"共通の flag の欠け":    {"deny", "-decl", "decl.json", "-run", thisRun, "-region", region, "-resident", residentName},
+		"-work の欠け":       {"deny", "-decl", "decl.json", "-run", thisRun, "-region", region, "-resident", residentName},
+		"-decl の欠け":       {"deny", "-run", thisRun, "-work", work, "-region", region, "-resident", residentName},
+		"-run の欠け":        {"deny", "-decl", "decl.json", "-work", work, "-region", region, "-resident", residentName},
+		"空の値の flag":       commonArgs("deny", "-region", "", "-resident", residentName),
 		"段が宣言した flag の欠け": commonArgs("deny", "-region", region),
 		"段が宣言しない flag":    commonArgs("deny", "-region", region, "-resident", residentName, "-fixture", fixture),
 		"知らない flag":       commonArgs("deny", "-region", region, "-resident", residentName, "-x", "1"),
@@ -377,12 +484,39 @@ func Test_parseArgs(t *testing.T) {
 		t.Run(name+"は ErrUsage で、空の引数を返す", func(t *testing.T) {
 			t.Parallel()
 
-			withBroken := probes("deny", []string{"region", "resident"}, ok)
-			withBroken["broken"] = replica.Step{}
-
-			args, _, err := replica.ParseArgs(tool, withBroken, argv)
+			args, _, err := replica.ParseArgs(tool, steps, argv)
 			require.ErrorIs(t, err, replica.ErrUsage)
 			assert.Equal(t, replica.Args{}, args)
+		})
+	}
+}
+
+func Test_registered(t *testing.T) {
+	t.Parallel()
+
+	t.Run("名前が宣言の probes の形で、Run を持ち、flag が region・resident・fixture だけなら true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, replica.Registered(map[string]replica.Step{
+			"backend-write": {Flags: []string{"fixture"}, Run: ok}, "deny": {Flags: []string{"region", "resident"}, Run: ok}, "e2e": {Run: ok},
+		}))
+		assert.True(t, replica.Registered(nil))
+	})
+
+	for name, steps := range map[string]map[string]replica.Step{
+		"path の区切りを含む名前":       {"../x": {Run: ok}},
+		"大文字の名前":               {"E2E": {Run: ok}},
+		"空の名前":                 {"": {Run: ok}},
+		"検証の driver の段と同じ名前":   {"residue": {Run: ok}},
+		"Run が無い":              {"e2e": {}},
+		"知らない flag":            {"e2e": {Flags: []string{"regoin"}, Run: ok}},
+		"共通の flag を Flags に書く": {"e2e": {Flags: []string{"work"}, Run: ok}},
+		"正しい段と、形の外の段":          {"e2e": {Run: ok}, "x/y": {Run: ok}},
+	} {
+		t.Run(name+"は false", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, replica.Registered(steps))
 		})
 	}
 }
@@ -399,19 +533,24 @@ func TestArgs_invalid(t *testing.T) {
 		assert.Empty(t, replica.Args{Work: work}.Invalid())
 	})
 
-	for name, edit := range map[string]func(a *replica.Args){
-		"リージョンの名前でない -region": func(a *replica.Args) { a.Region = "tokyo" },
-		"相対の -work":       func(a *replica.Args) { a.Work = "work" },
-		"相対の -fixture":    func(a *replica.Args) { a.Fixture = "fixture" },
-		"記号を含む -resident": func(a *replica.Args) { a.Resident = "tabp-x" },
+	for name, c := range map[string]struct {
+		edit func(a *replica.Args)
+		want string
+	}{
+		"リージョンの名前でない -region": {func(a *replica.Args) { a.Region = "tokyo" }, "-region が"},
+		"相対の -work":        {func(a *replica.Args) { a.Work = "work" }, "-work と -fixture は"},
+		"空の -work":         {func(a *replica.Args) { a.Work = "" }, "-work と -fixture は"},
+		"相対の -fixture":     {func(a *replica.Args) { a.Fixture = "fixture" }, "-work と -fixture は"},
+		"記号を含む -resident":  {func(a *replica.Args) { a.Resident = "tabp-x" }, "-resident が"},
+		"大文字を含む -resident": {func(a *replica.Args) { a.Resident = "Tabp" }, "-resident が"},
 	} {
-		t.Run(name+"は理由を返す", func(t *testing.T) {
+		t.Run(name+"は、その flag の理由を返す", func(t *testing.T) {
 			t.Parallel()
 
 			a := valid
-			edit(&a)
+			c.edit(&a)
 
-			assert.NotEmpty(t, a.Invalid())
+			assert.True(t, strings.HasPrefix(a.Invalid(), c.want), a.Invalid())
 		})
 	}
 }

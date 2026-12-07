@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -136,8 +135,6 @@ func newHarness(t *testing.T, responses map[string]replicatest.Result, steps ...
 	h.env = replica.Env{
 		AWS: h.aws.Run, Terraform: h.tf.Run, ReadFile: h.fs.ReadFile, WriteFile: h.fs.WriteFile, MkdirAll: h.fs.MkdirAll, Stdout: io.Discard,
 	}
-
-	t.Cleanup(func() { assert.Equal(t, len(h.tf.Steps), h.tf.Used(), "terraform の起動の数") })
 
 	return h
 }

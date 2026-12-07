@@ -47,7 +47,7 @@ func Test_options_step(t *testing.T) {
 		})
 	}
 
-	t.Run("modeFlags の段の入口が結果を置く段と、どの usecase も持つ段が過不足なく一致する", func(t *testing.T) {
+	t.Run("modeFlags の段の入口が結果を置く段と、検証の driver が名前を持つ段が過不足なく一致する", func(t *testing.T) {
 		t.Parallel()
 
 		var got []string

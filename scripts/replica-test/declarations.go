@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -21,6 +22,9 @@ const (
 	policyDeclFile  = "conftest/plan/decl.json"
 	versionsUsecase = "state-backend"
 )
+
+// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの行から、段の名前を取る。
+var probeLinePattern = regexp.MustCompile(`(?m)^\s*\$\$pb ([a-z][a-z0-9-]*) `)
 
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
@@ -55,6 +59,7 @@ var stateBackend = struct {
 //   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
 //   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
+//   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
 //   - state-backend の宣言は、stateBackend の値（project の上限、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
@@ -115,9 +120,10 @@ func (j *job) declarations() error {
 	return nil
 }
 
-// checkDeclaration は、1つの宣言について、fixture の output、検証の段、destroy の段、state-backend の値を確かめます。
+// checkDeclaration は、1つの宣言について、fixture の output、検証の中身の段の呼び出し、destroy の段、state-backend の値を確かめます。
 func (j *job) checkDeclaration(d declaration) {
 	j.checkFixture(d)
+	j.checkProbeLines(d)
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
@@ -135,6 +141,35 @@ func (j *job) checkDeclaration(d declaration) {
 	if d.ProjectMaxLength != stateBackend.projectMaxLength || !maps.Equal(kinds, stateBackend.kinds) ||
 		!slices.Equal(d.Residue, stateBackend.residue) || !slices.Equal(d.Probes, stateBackend.probes) || !d.DestroysVersions() {
 		j.r.Fail("state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
+	}
+}
+
+// checkProbeLines は、ci.mk の `define CI_TEST_PROBES_<usecase>` が呼ぶ検証の中身の段（`$$pb <段>` の行）が、宣言の probes と
+// 同じ名前で同じ順であることと、検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在ることを確かめます。
+// define が無いか、段の行を1つも読めなければ NG にする（段を呼ばない入口は、検証の中身を1つも確かめない）。
+func (j *job) checkProbeLines(d declaration) {
+	if _, err := j.d.readDir(filepath.Join(j.o.repo, "scripts", "replica-probe-"+d.Usecase)); err != nil {
+		j.r.Fail("usecase の検証の中身の binary（scripts/replica-probe-<usecase>）が無い: " + d.Usecase)
+	}
+
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない: " + d.Usecase)
+
+		return
+	}
+
+	var called []string
+
+	if _, rest, found := strings.Cut(string(raw), "\ndefine CI_TEST_PROBES_"+d.Usecase+"\n"); found {
+		body, _, _ := strings.Cut(rest, "\nendef\n")
+		for _, m := range probeLinePattern.FindAllStringSubmatch(body, -1) {
+			called = append(called, m[1])
+		}
+	}
+
+	if !slices.Equal(called, d.Probes) {
+		j.r.Fail("ci.mk の CI_TEST_PROBES_<usecase> が呼ぶ段が、宣言の probes と違う: " + d.Usecase)
 	}
 }
 

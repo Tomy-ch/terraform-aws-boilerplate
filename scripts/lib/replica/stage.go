@@ -102,8 +102,9 @@ func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte
 // 引数を読み、宣言を読み、steps の段の集合が宣言の probes とちょうど同じこと、-run が宣言の複製の project の形に当たること、
 // -resident が複製の接頭辞で始まらないことを確かめてから、段の Run を呼ぶ。Run が nil を返しても、Report が Fail を
 // 出していれば 1、確かめを1つも出していなければ 2 にする。出力を env.Stdout へ書き、-work を読めたら、終了コードを作業
-// ディレクトリの results/<段> へ書く。書けなければ 2。宣言に無い段も、結果に 2 を書く（verdict が、段の名前でない結果として
-// 赤にする）。
+// ディレクトリの results/<段> へ書く。書けなければ 2。steps に在って宣言の probes に無い段も、結果に 2 を書く（verdict が、
+// 段の名前でない結果として赤にする）。steps に無い段と、形に当たらない登録は、結果を書かずに 2 で終える（make が呼ぶ段の名前と
+// 宣言の probes の一致は、replica-test declarations が見る）。
 func Main(tool string, steps map[string]Step, argv []string, env Env) int {
 	var out bytes.Buffer
 
@@ -182,14 +183,19 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 	return args, nil
 }
 
-// parseArgs は、段と flag を読みます。flag は共通の3つと、段の Flags のものに限り、どれも空でないことと形を確かめる。
+// parseArgs は、段と flag を読みます。flag は共通の3つと、段の Flags のものに限り、どれも空でないことと形を確かめる。段の登録が
+// 形に当たらなければ（registered）、どの段も読まない。
 func parseArgs(tool string, steps map[string]Step, argv []string) (Args, Step, error) {
+	if !registered(steps) {
+		return Args{}, Step{}, xerrors.Wrap(ErrUsage, tool+" の段の登録が、段の名前か flag の形に当たりません")
+	}
+
 	if len(argv) == 0 {
 		return Args{}, Step{}, ErrUsage
 	}
 
 	step, ok := steps[argv[0]]
-	if !ok || step.Run == nil {
+	if !ok {
 		return Args{}, Step{}, xerrors.Wrap(ErrUsage, tool+" は、この段を持ちません")
 	}
 
@@ -221,6 +227,24 @@ func parseArgs(tool string, steps map[string]Step, argv []string) (Args, Step, e
 	}
 
 	return a, step, nil
+}
+
+// registered は、binary の段の登録が形に当たるかを返します。段の名前は宣言の probes と同じ形で（結果の file の名前に使う）、
+// どの use case も名前の決まっている段と重ならず、Run を持ち、Flags は stepFlags の名前だけを持つ。
+func registered(steps map[string]Step) bool {
+	for name, s := range steps {
+		if !probePattern.MatchString(name) || slices.Contains(commonSteps, name) || s.Run == nil {
+			return false
+		}
+
+		for _, f := range s.Flags {
+			if !slices.Contains(stepFlags, f) {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // invalid は、渡された flag の値が形に当たらない理由を返します。当たれば空文字を返す。

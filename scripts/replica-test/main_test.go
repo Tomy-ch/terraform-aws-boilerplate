@@ -303,6 +303,9 @@ func Test_parseArgs(t *testing.T) {
 	for name, args := range map[string][]string{
 		"引数が無い":                    nil,
 		"知らない入口":                   {"cleanup", "-decl", "d", "-region", region, "-run", thisRun},
+		"検証の中身の段 backend-write":    {"backend-write", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture},
+		"検証の中身の段 e2e":              {"e2e", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
+		"検証の中身の段 deny":             {"deny", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-resident", residentName},
 		"入口が flag の後":              {"-decl", "d", "present", "-region", region, "-run", thisRun},
 		"宣言が無い":                    {"present", "-region", region, "-run", thisRun, "-work", work},
 		"run が無い":                  {"present", "-decl", "d", "-region", region, "-work", work},

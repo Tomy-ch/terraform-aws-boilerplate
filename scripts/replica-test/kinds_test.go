@@ -124,7 +124,7 @@ func Test_stepLine(t *testing.T) {
 func Test_verdictWithoutDeclaration(t *testing.T) {
 	t.Parallel()
 
-	t.Run("どの usecase も持つ段の結果は行を出し、ほかの名前の結果（usecase の検証の中身の段を含む）は件数だけを出して errUndecided", func(t *testing.T) {
+	t.Run("検証の driver が名前を持つ段の結果は行を出し、ほかの名前の結果（usecase の検証の中身の段を含む）は件数だけを出して errUndecided", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
@@ -136,7 +136,7 @@ func Test_verdictWithoutDeclaration(t *testing.T) {
 		var out bytes.Buffer
 
 		require.ErrorIs(t, verdictWithoutDeclaration(h.d, work, &out), errUndecided)
-		assert.Equal(t, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）\n✅ apply: 0\n❌ どの usecase も持つ段でない結果が 3 個在る（宣言が無いので、段の名前を確かめられない）\n", out.String())
+		assert.Equal(t, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）\n✅ apply: 0\n❌ 検証の driver が名前を持つ段でない結果が 3 個在る（宣言が無いので、段の名前を確かめられない）\n", out.String())
 		assertPublic(t, out.String())
 	})
 
@@ -150,7 +150,7 @@ func Test_verdictWithoutDeclaration(t *testing.T) {
 
 		require.ErrorIs(t, verdictWithoutDeclaration(h.d, work, &out), errUndecided)
 		assert.Equal(t, len(replica.CommonSteps()), strings.Count(out.String(), ": 0\n"))
-		assert.Contains(t, out.String(), "❌ どの usecase も持つ段でない結果が 3 個在る")
+		assert.Contains(t, out.String(), "❌ 検証の driver が名前を持つ段でない結果が 3 個在る")
 	})
 
 	t.Run("置き場を読めなければ、そのことを出して errUndecided", func(t *testing.T) {

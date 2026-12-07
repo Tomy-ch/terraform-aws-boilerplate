@@ -21,7 +21,7 @@ const repo = "/repo"
 // otherDeclJSON は、接頭辞 itzz の、Bucket 1つだけを作る usecase の宣言。
 const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_length":16,
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-other","output":"bucket_name"}],"delete":"none"}},
-"residue":[],"probes":["e2e"],"destroy":["clean"]}`
+"residue":[],"probes":["check"],"destroy":["clean"]}`
 
 func fixturePath(usecase string) string {
 	return filepath.Join(repo, "usecases", usecase, "tests", "integration", "replica", "outputs.tf")
@@ -66,8 +66,33 @@ func declarationsRepo(t *testing.T) *harness {
 	h.fs.Files[fixturePath("state-backend")] = stateBackendOutputs()
 	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"}}}}}`)
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend"), nil }
+	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny"))
+	h.fs.Files[probeMain("state-backend")] = []byte("package main\n")
 
 	return h
+}
+
+func probeMain(usecase string) string {
+	return filepath.Join(repo, "scripts", "replica-probe-"+usecase, "main.go")
+}
+
+// probeLines は、usecase の検証の中身の段 steps を呼ぶ、ci.mk の define。
+func probeLines(usecase string, steps ...string) string {
+	var b strings.Builder
+
+	b.WriteString("# 前\ndefine CI_TEST_PROBES_" + usecase + "\n")
+
+	for i, s := range steps {
+		if i > 0 {
+			b.WriteString("\t")
+		}
+
+		b.WriteString("$$pb " + s + " $$common || true; \\\n")
+	}
+
+	b.WriteString("endef\n")
+
+	return b.String()
 }
 
 // withOther は、2つ目の usecase（other）の宣言・fixture・Policy Test の宣言・入口を足す。
@@ -76,6 +101,8 @@ func withOther(h *harness) {
 	h.fs.Files[fixturePath("other")] = outputsTF("region", "bucket_name")
 	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend", "other"), nil }
+	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("other", "check"))
+	h.fs.Files[probeMain("other")] = []byte("package main\n")
 }
 
 const pinned = "❌ state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う\n"
@@ -593,4 +620,63 @@ func Test_loadedByTerraform(t *testing.T) {
 			assert.Equal(t, want, loadedByTerraform(name))
 		})
 	}
+}
+
+func Test_job_checkProbeLines(t *testing.T) {
+	t.Parallel()
+
+	const differs = "❌ ci.mk の CI_TEST_PROBES_<usecase> が呼ぶ段が、宣言の probes と違う: state-backend\n"
+
+	check := func(h *harness) string {
+		var out bytes.Buffer
+
+		(&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkProbeLines(testDecl(t))
+
+		return out.String()
+	}
+
+	t.Run("define の段が宣言の probes と同じ名前で同じ順で、binary の directory が在れば何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, check(declarationsRepo(t)))
+	})
+
+	for name, mk := range map[string]string{
+		"define が無い":             "define CI_TEST\nendef\n",
+		"別の usecase の define だけ": probeLines("other", "backend-write", "e2e", "deny"),
+		"段の行が無い":                 probeLines("state-backend"),
+		"段が1つ足りない":               probeLines("state-backend", "backend-write", "e2e"),
+		"段が1つ多い":                 probeLines("state-backend", "backend-write", "e2e", "deny", "check"),
+		"段の順が違う":                 probeLines("state-backend", "e2e", "backend-write", "deny"),
+		"段の名前が違う":                probeLines("state-backend", "backend-write", "e2e", "denny"),
+		"コメントの行の段は数えない":          probeLines("state-backend", "backend-write", "e2e") + "# $$pb deny $$common\n",
+		"endef の後ろの段は数えない":       probeLines("state-backend", "backend-write", "e2e") + "\t$$pb deny $$common || true; \\\n",
+	} {
+		t.Run(name+"なら NG", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(mk)
+
+			assert.Equal(t, differs, check(h))
+		})
+	}
+
+	t.Run("ci.mk を読めなければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.FailRead[filepath.Join(repo, cientry.Makefile)] = true
+
+		assert.Equal(t, "❌ ci.mk を読めない: state-backend\n", check(h))
+	})
+
+	t.Run("検証の中身の binary の directory が無ければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		delete(h.fs.Files, probeMain("state-backend"))
+
+		assert.Equal(t, "❌ usecase の検証の中身の binary（scripts/replica-probe-<usecase>）が無い: state-backend\n", check(h))
+	})
 }

@@ -122,7 +122,8 @@ CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 
 # $(1)=env $(2)=use case。state-backend の検証の中身（scripts/replica-probe-state-backend）の段。CI_TEST が、drift と destroy の
 # 間で呼ぶ。段の名前は、宣言（scripts/replica-test/expected/<use case>.json）の probes と同じ字面で、同じ順に書く。
-# usecase を足すときは、同じ形の CI_TEST_PROBES_<use case> を足す。無い usecase は段を呼ばず、verdict が結果の無い段を 2 と読む。
+# usecase を足すときは、同じ形の CI_TEST_PROBES_<use case> と、binary（scripts/replica-probe-<use case>）を足す。段の行と宣言の probes の
+# 一致は make replica-decl-check が見る。binary が無ければ CI_TEST はビルドで止まる。
 define CI_TEST_PROBES_state-backend
 $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
 	$$pb e2e $$common -region "$$region" || true; \

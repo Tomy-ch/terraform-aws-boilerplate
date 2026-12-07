@@ -9,8 +9,9 @@ func (rec Record) Invalid(run string, d Declaration) string { return rec.invalid
 func (rec Record) KeyARN(arn, id string) bool { return rec.keyARN(arn, id) }
 
 var (
-	Run       = run
-	ParseArgs = parseArgs
+	Run        = run
+	ParseArgs  = parseArgs
+	Registered = registered
 )
 
 func (a Args) Invalid() string { return a.invalid() }

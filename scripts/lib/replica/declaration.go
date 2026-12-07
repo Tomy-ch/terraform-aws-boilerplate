@@ -38,7 +38,8 @@ var (
 	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
 )
 
-// CommonSteps は、どの usecase の宣言でも名前の決まっている段（検証の段のほか）を返します。
+// CommonSteps は、検証の driver が名前を持つ段（apply・present・drift・destroy の2つ・empty-versions・residue）を返します。destroy が
+// clean だけの宣言は、このうち版を消す2つを持たない（Declaration.Steps）。
 func CommonSteps() []string {
 	return slices.Clone(commonSteps)
 }

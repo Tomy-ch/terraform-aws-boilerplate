@@ -272,6 +272,22 @@ func TestReport_Absorb(t *testing.T) {
 		assert.Equal(t, 2, r.Checks())
 	})
 
+	t.Run("NG でない Report を足しても、先に出した Fail を保つ", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("合う")
+
+		r := replica.NewReport(&out)
+		r.Fail("先の合わない")
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		require.ErrorIs(t, r.Result(), replica.ErrNG)
+		assert.Equal(t, 2, r.Checks())
+	})
+
 	t.Run("NG でない Report を足しても、NG にしない", func(t *testing.T) {
 		t.Parallel()
 

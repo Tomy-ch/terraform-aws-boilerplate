@@ -15,12 +15,22 @@ import (
 type recorder struct {
 	testing.TB
 
-	failed bool
+	failed   bool
+	cleanups []func()
 }
 
 func (r *recorder) Helper() {}
 
 func (r *recorder) Errorf(string, ...any) { r.failed = true }
+
+// Cleanup は、後片付けを控える。テストが finish で呼ぶ。
+func (r *recorder) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+
+func (r *recorder) finish() {
+	for _, f := range r.cleanups {
+		f()
+	}
+}
 
 func TestNewFakeAWS(t *testing.T) {
 	t.Parallel()
@@ -47,6 +57,18 @@ func TestFakeAWS_Run(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "x", string(out))
 		assert.Equal(t, []string{"s3api head-object --bucket b --key k --region r"}, f.Calls)
+	})
+
+	t.Run("key の flag は、どれも値を key に入れる", func(t *testing.T) {
+		t.Parallel()
+
+		for _, flag := range []string{"--key-id", "--bucket", "--key", "--version-id", "--prefix", "--endpoint-url", "--role-name"} {
+			f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"a b v": {Out: flag}})
+
+			out, err := f.Run("a", "b", flag, "v", "--region", "r")
+			require.NoError(t, err, flag)
+			assert.Equal(t, flag, string(out))
+		}
 	})
 
 	t.Run("Queue の応答を、先頭から先に返す", func(t *testing.T) {
@@ -128,10 +150,32 @@ func TestNewFakeTF(t *testing.T) {
 	t.Run("渡した起動の列を持つ", func(t *testing.T) {
 		t.Parallel()
 
-		f := replicatest.NewFakeTF(t, replicatest.TFStep{Args: []string{"init"}})
+		rec := &recorder{TB: t}
+		f := replicatest.NewFakeTF(rec, replicatest.TFStep{Args: []string{"init"}})
 
 		assert.Len(t, f.Steps, 1)
 		assert.Zero(t, f.Used())
+	})
+
+	t.Run("使われなかった起動が残れば、テストの終わりに失敗させる", func(t *testing.T) {
+		t.Parallel()
+
+		rec := &recorder{TB: t}
+		replicatest.NewFakeTF(rec, replicatest.TFStep{Args: []string{"init"}})
+
+		rec.finish()
+		assert.True(t, rec.failed)
+	})
+
+	t.Run("すべての起動が使われれば、失敗させない", func(t *testing.T) {
+		t.Parallel()
+
+		rec := &recorder{TB: t}
+		f := replicatest.NewFakeTF(rec, replicatest.TFStep{Dir: "/d", DataDir: "/w", Args: []string{"init"}})
+		_, _, _ = f.Run("/d", "/w", "init")
+
+		rec.finish()
+		assert.False(t, rec.failed)
 	})
 }
 
@@ -148,6 +192,22 @@ func TestFakeTF_Run(t *testing.T) {
 		assert.Equal(t, "o", string(out))
 		assert.Equal(t, 2, code)
 	})
+
+	for name, call := range map[string][]string{
+		"dir が違う":         {"/x", "/w/x", "plan"},
+		"TF_DATA_DIR が違う": {"/d", "/w/y", "plan"},
+		"引数列が違う":          {"/d", "/w/x", "plan", "-json"},
+	} {
+		t.Run(name+"起動は、テストを失敗させる", func(t *testing.T) {
+			t.Parallel()
+
+			rec := &recorder{TB: t}
+			f := replicatest.NewFakeTF(rec, replicatest.TFStep{Dir: "/d", DataDir: "/w/x", Args: []string{"plan"}})
+
+			_, _, _ = f.Run(call[0], call[1], call[2:]...)
+			assert.True(t, rec.failed)
+		})
+	}
 
 	t.Run("列に無い起動は、テストを失敗させ replica.ErrTerraform を返す", func(t *testing.T) {
 		t.Parallel()

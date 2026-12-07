@@ -15,7 +15,6 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -125,8 +124,6 @@ func newHarness(t *testing.T, responses map[string]replicatest.Result, steps ...
 		getenv: func(string) string { return "" },
 		sleep:  func(time.Duration) { t.Error("想定しない sleep") },
 	}
-
-	t.Cleanup(func() { assert.Equal(t, len(h.tf.Steps), h.tf.Used(), "terraform の起動の数") })
 
 	return h
 }

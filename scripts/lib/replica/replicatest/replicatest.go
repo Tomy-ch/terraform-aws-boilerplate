@@ -257,11 +257,15 @@ func (f *FakeFS) MkdirAll(path string, _ os.FileMode) error {
 	return nil
 }
 
-// NewFakeTF は、steps の順に起動を受ける FakeTF を返します。
+// NewFakeTF は、steps の順に起動を受ける FakeTF を返します。テストの終わりに、Steps の起動がすべて使われたことを確かめる。
 func NewFakeTF(t testing.TB, steps ...TFStep) *FakeTF {
 	t.Helper()
 
-	return &FakeTF{t: t, Steps: steps}
+	f := &FakeTF{t: t, Steps: steps}
+
+	t.Cleanup(func() { assert.Equal(t, len(f.Steps), f.Used(), "terraform の起動の数") })
+
+	return f
 }
 
 // Used は、受けた起動の数を返します。
