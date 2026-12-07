@@ -1,0 +1,344 @@
+package replica
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+// 検証の段の名前。destroy は期待する結果ごとの2つの段に分かれる。
+const (
+	StepApply           = "apply"
+	StepPresent         = "present"
+	StepDrift           = "drift"
+	StepDestroyNotEmpty = "destroy-not-empty"
+	StepEmptyVersions   = "empty-versions"
+	StepDestroyClean    = "destroy-clean"
+	StepResidue         = "residue"
+)
+
+var (
+	usecasePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+	prefixPattern  = regexp.MustCompile(`^[a-z]{2,8}$`)
+	namePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9/-]*$`)
+	outputPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	probePattern   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+	commonSteps = []string{StepApply, StepPresent, StepDrift, StepDestroyNotEmpty, StepEmptyVersions, StepDestroyClean, StepResidue}
+
+	// ErrDeclaration は、期待残存の宣言が読めないか、形と範囲に当たらないことを表します。
+	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
+)
+
+// Declaration は、1つの usecase の複製の期待残存の宣言（ADR-0401 決定16 の識別子・状態・期限）です。
+type Declaration struct {
+	Usecase    string `json:"usecase"`
+	NamePrefix string `json:"name_prefix"`
+	// ProjectMaxLength は、複製の project の長さの上限。
+	ProjectMaxLength int `json:"project_max_length"`
+	// Kinds は、fixture が作る資源の種類。宣言した種類は、正の対照・残存の照合・掃除の照合のすべてが数える。
+	Kinds   map[string]KindDecl `json:"kinds"`
+	Residue []Residue           `json:"residue"`
+	// Probes は、この usecase の検証の段。verdict が行を出す順に書く。
+	Probes []string `json:"probes"`
+	// Destroy は、destroy の段。版の残る Bucket を持つ usecase は3段、ほかは clean だけ。
+	Destroy []string `json:"destroy"`
+}
+
+// KindDecl は、1つの種類の宣言です。名前で見分ける種類は Names、ID で見分ける種類は Keys を持つ。
+type KindDecl struct {
+	Names []Name `json:"names,omitempty"`
+	// NamesOutput は、Names の全部を1つの値（文字列の list か、値が文字列の map）で返す fixture の output の名前。
+	// これを書いたときは、Names の要素は output を持たない。
+	NamesOutput string       `json:"names_output,omitempty"`
+	Keys        []KeyOutputs `json:"keys,omitempty"`
+	Delete      string       `json:"delete"`
+}
+
+// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む）と、その1つの資源の名前を返す fixture の output の名前です。
+type Name struct {
+	Name   string `json:"name"`
+	Output string `json:"output,omitempty"`
+}
+
+// KeyOutputs は、1本の鍵の ARN と ID を返す fixture の output の名前です。
+type KeyOutputs struct {
+	ARNOutput string `json:"arn_output"`
+	IDOutput  string `json:"id_output"`
+}
+
+// Residue は、destroy の後に残ってよい資源の状態と、削除の予定日の窓です。
+type Residue struct {
+	Kind              string `json:"kind"`
+	State             string `json:"state"`
+	DeletionAfterDays int    `json:"deletion_after_days"`
+	ToleranceHours    int    `json:"tolerance_hours"`
+}
+
+// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、欠けた欄と範囲の外の値を ErrDeclaration にする。
+func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declaration, error) {
+	raw, err := readFile(path)
+	if err != nil {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path)
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	var d Declaration
+	if err := dec.Decode(&d); err != nil {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path)
+	}
+
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 値が2つ以上あります")
+	}
+
+	if reason := d.invalid(); reason != "" {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
+	}
+
+	return d, nil
+}
+
+// invalid は、宣言の欄が形と範囲に当たらない理由を返します。当たれば空文字を返す。
+func (d Declaration) invalid() string {
+	switch {
+	case !usecasePattern.MatchString(d.Usecase):
+		return "usecase"
+	case !prefixPattern.MatchString(d.NamePrefix):
+		return "name_prefix"
+	case d.ProjectMaxLength < len(d.NamePrefix)+2 || d.ProjectMaxLength > 64:
+		return "project_max_length は、接頭辞の長さ + 2 から 64"
+	case len(d.Kinds) == 0:
+		return "kinds が空です（正の対照が何も見ません）"
+	}
+
+	outputs := []string{"region"}
+
+	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+		k, ok := LookupKind(name)
+		if !ok {
+			return "kinds の " + name + "（種類の表に無い）"
+		}
+
+		kd := d.Kinds[name]
+		if !slices.Contains(k.Deletes, kd.Delete) {
+			return "kinds の " + name + " の delete"
+		}
+
+		used, reason := kd.invalid(k)
+		if reason != "" {
+			return "kinds の " + name + " の " + reason
+		}
+
+		outputs = append(outputs, used...)
+	}
+
+	if duplicated(outputs) {
+		return "kinds の output の名前が重なっています"
+	}
+
+	if reason := d.invalidResidue(); reason != "" {
+		return reason
+	}
+
+	return d.invalidSteps()
+}
+
+// invalid は、種類 k の宣言の形の誤りと、その宣言が名指す output の名前を返します。
+func (kd KindDecl) invalid(k Kind) ([]string, string) {
+	var outputs []string
+
+	if k.Identity == ByID {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) < 1 || len(kd.Keys) > 99 {
+			return nil, "keys（1 から 99。names は書けません）"
+		}
+
+		for _, key := range kd.Keys {
+			if !outputPattern.MatchString(key.ARNOutput) || !outputPattern.MatchString(key.IDOutput) {
+				return nil, "keys の output の名前"
+			}
+
+			outputs = append(outputs, key.ARNOutput, key.IDOutput)
+		}
+
+		return outputs, ""
+	}
+
+	if len(kd.Keys) > 0 || len(kd.Names) < 1 || len(kd.Names) > 99 {
+		return nil, "names（1 から 99。keys は書けません）"
+	}
+
+	names := make([]string, 0, len(kd.Names))
+
+	for _, n := range kd.Names {
+		if !namePattern.MatchString(n.Name) {
+			return nil, "names の name"
+		}
+
+		names = append(names, n.Name)
+
+		switch {
+		case kd.NamesOutput != "" && n.Output != "":
+			return nil, "names の output（names_output と一緒には書けません）"
+		case kd.NamesOutput == "" && !outputPattern.MatchString(n.Output):
+			return nil, "names の output"
+		case n.Output != "":
+			outputs = append(outputs, n.Output)
+		}
+	}
+
+	if duplicated(names) {
+		return nil, "names（重なり）"
+	}
+
+	if kd.NamesOutput != "" {
+		if !outputPattern.MatchString(kd.NamesOutput) {
+			return nil, "names_output"
+		}
+
+		outputs = append(outputs, kd.NamesOutput)
+	}
+
+	return outputs, ""
+}
+
+func (d Declaration) invalidResidue() string {
+	seen := map[string]bool{}
+
+	for _, r := range d.Residue {
+		k, _ := LookupKind(r.Kind)
+
+		switch {
+		case k.Identity != ByID || seen[r.Kind]:
+			return "residue の kind（宣言した、ID で見分ける種類を1つずつ）"
+		case r.State != "PendingDeletion":
+			// destroy の後の鍵が取れる状態は削除待ちだけで、ほかの状態を期待残存にすると、消えていない鍵を通す。
+			return "residue の state は PendingDeletion だけを受けます"
+		case r.DeletionAfterDays < 7 || r.DeletionAfterDays > 30:
+			return "residue の deletion_after_days は 7 から 30（KMS の削除の猶予の範囲）"
+		case r.ToleranceHours < 1 || r.ToleranceHours > 72:
+			return "residue の tolerance_hours は 1 から 72"
+		}
+
+		if _, declared := d.Kinds[r.Kind]; !declared {
+			return "residue の kind（宣言した、ID で見分ける種類を1つずつ）"
+		}
+
+		seen[r.Kind] = true
+	}
+
+	for name, kd := range d.Kinds {
+		if kd.Delete == DeleteSchedule && !seen[name] {
+			return "residue に " + name + " がありません"
+		}
+	}
+
+	return ""
+}
+
+func (d Declaration) invalidSteps() string {
+	if len(d.Probes) == 0 || duplicated(d.Probes) {
+		return "probes（1件以上で、重なりなし）"
+	}
+
+	for _, p := range d.Probes {
+		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
+			return "probes の " + p
+		}
+	}
+
+	if !slices.Equal(d.Destroy, []string{"not-empty", "empty-versions", "clean"}) && !slices.Equal(d.Destroy, []string{"clean"}) {
+		return `destroy は ["not-empty","empty-versions","clean"] か ["clean"]`
+	}
+
+	return ""
+}
+
+// Steps は、verdict が結果を読む段の名前を、make が起動する順に返します。
+func (d Declaration) Steps() []string {
+	steps := append([]string{StepApply, StepPresent, StepDrift}, d.Probes...)
+
+	if d.DestroysVersions() {
+		steps = append(steps, StepDestroyNotEmpty, StepEmptyVersions)
+	}
+
+	return append(steps, StepDestroyClean, StepResidue)
+}
+
+// DestroysVersions は、destroy が、版の残る Bucket で止まる段と版を消す段を持つかを返します。
+func (d Declaration) DestroysVersions() bool {
+	return len(d.Destroy) == 3
+}
+
+// Count は、宣言が kind の種類に数える資源の数（名前で見分ける種類は名前の数、ID で見分ける種類は鍵の数）を返します。
+// 宣言に無い種類は 0。
+func (d Declaration) Count(kind string) int {
+	return len(d.Kinds[kind].Names) + len(d.Kinds[kind].Keys)
+}
+
+// Suffixes は、kind の種類の、複製の名前の `<複製の project>-` の後ろを、宣言の順に返します。
+func (d Declaration) Suffixes(kind string) []string {
+	names := make([]string, 0, len(d.Kinds[kind].Names))
+	for _, n := range d.Kinds[kind].Names {
+		names = append(names, n.Name)
+	}
+
+	return names
+}
+
+// ResidueOf は、kind の種類の期待残存を返します。
+func (d Declaration) ResidueOf(kind string) (Residue, bool) {
+	i := slices.IndexFunc(d.Residue, func(r Residue) bool { return r.Kind == kind })
+	if i < 0 {
+		return Residue{}, false
+	}
+
+	return d.Residue[i], true
+}
+
+// ProjectPattern は、複製の project の正規表現の断片（接頭辞に [0-9a-z] を2文字から上限まで続けた形）を返します。
+func (d Declaration) ProjectPattern() string {
+	return fmt.Sprintf(`%s[0-9a-z]{2,%d}`, regexp.QuoteMeta(d.NamePrefix), d.ProjectMaxLength-len(d.NamePrefix))
+}
+
+// RunPattern は、複製の project（run の tag の値）の形を返します。
+func (d Declaration) RunPattern() *regexp.Regexp {
+	return regexp.MustCompile(`^` + d.ProjectPattern() + `$`)
+}
+
+// Form は、kind の種類の、どの run のものでもよい複製の名前の形を返します。宣言に無いか、ID で見分ける種類なら nil。
+func (d Declaration) Form(kind, region string) *regexp.Regexp {
+	k, _ := LookupKind(kind)
+
+	return k.Form(d.ProjectPattern(), d.Suffixes(kind), region)
+}
+
+// PrefixCollision は、宣言どうしの接頭辞が同じか、片方が他方の前方一致になる組の usecase の名前を返します。無ければ空。
+// 前方一致の接頭辞は、短いほうの複製の project の形が、長いほうの run の名前を受ける。
+func PrefixCollision(decls []Declaration) (string, string) {
+	for i, a := range decls {
+		for _, b := range decls[i+1:] {
+			if strings.HasPrefix(a.NamePrefix, b.NamePrefix) || strings.HasPrefix(b.NamePrefix, a.NamePrefix) {
+				return a.Usecase, b.Usecase
+			}
+		}
+	}
+
+	return "", ""
+}
+
+func duplicated(values []string) bool {
+	sorted := slices.Sorted(slices.Values(values))
+
+	return len(slices.Compact(sorted)) != len(values)
+}
