@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -25,9 +24,6 @@ const (
 	stagingEnv   = "sandbox"
 	// stagingProdEnv は、DenyProdResources の試しの要求が名指す resource を持つ、Prod の OU のアカウントの env。
 	stagingProdEnv = "prd"
-	// accountIDsParameter は、メンバーアカウントの ID の parameter の名前の、project の後ろ（organization-baseline の
-	// internal/account-ids）。
-	accountIDsParameter = "/organization-baseline/account-ids"
 	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
 	stagingSuffix = "-staging-probe"
 )
@@ -734,41 +730,24 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 	return r.result()
 }
 
-// readProdAccount は、管理アカウントが RAM で組織へ共有する、メンバーアカウントの ID の parameter から、prd のアカウントの
-// ID を読む（organization-baseline の internal/account-ids）。
+// readProdAccount は、env からアカウントの ID への対応表（readAccountIDs）から、prd のアカウントの ID を読む。
 func readProdAccount(c *client, partition, project string) (string, error) {
-	var org struct {
-		Organization struct {
-			MasterAccountID string `json:"MasterAccountId"`
-		} `json:"Organization"`
+	org, err := readOrgIdentity(c)
+	if err != nil {
+		return "", err
 	}
 
-	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
-		return "", quietAWS("organizations describe-organization", err)
+	ids, err := readAccountIDs(c, partition, project, org.management)
+	if err != nil {
+		return "", err
 	}
 
-	if !accountID.MatchString(org.Organization.MasterAccountID) {
-		return "", xerrors.Wrap(errAWSResponse, "organizations describe-organization: 管理アカウントの ID を読めません")
+	id, found := ids[stagingProdEnv]
+	if !found {
+		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter に "+stagingProdEnv+" がありません")
 	}
 
-	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + accountIDsParameter
-
-	var param struct {
-		Parameter struct {
-			Value string `json:"Value"`
-		} `json:"Parameter"`
-	}
-
-	if err := c.read(&param, "ssm", "get-parameter", "--name", name); err != nil {
-		return "", quietAWS("ssm get-parameter", err)
-	}
-
-	var ids map[string]string
-	if err := json.Unmarshal([]byte(param.Parameter.Value), &ids); err != nil || !accountID.MatchString(ids[stagingProdEnv]) {
-		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter から "+stagingProdEnv+" のアカウントの ID を読めません")
-	}
-
-	return ids[stagingProdEnv], nil
+	return id, nil
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {

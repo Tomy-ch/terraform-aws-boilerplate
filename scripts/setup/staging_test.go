@@ -879,6 +879,7 @@ func Test_readProdAccount(t *testing.T) {
 		"prd の値が文字列でない":    `{"prd":555555555555}`,
 		"prd が無い":          `{"dev":"111111111111"}`,
 		"prd の ID が12桁でない": `{"prd":"55555"}`,
+		"prd は正しいが、ほかの env の ID が12桁でない": `{"prd":"` + stagingProdAccount + `","dev":"x"}`,
 	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
@@ -1045,7 +1046,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		}, d.mirrored)
 	})
 
-	// ADR-0702 決定17 の但し書き: readProdAccount が名指す parameter の名前は、account-ids の宣言の写し。
+	// ADR-0702 決定17 の但し書き: readAccountIDs が名指す parameter の名前は、account-ids の宣言の写し。
 	t.Run("prd のアカウントの ID を読む parameter の名前は、実際の account-ids の宣言と合う", func(t *testing.T) {
 		t.Parallel()
 
