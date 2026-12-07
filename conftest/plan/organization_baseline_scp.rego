@@ -284,6 +284,18 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	some s in statements("deny-state-write")
+	not state_write_shape(s)
+	msg := sprintf("[PLAN-ORG-05] deny-state-write の文 %v が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません（ほかの演算子や key の例外を足さない）", [object.get(s, "Sid", "")])
+}
+
+state_write_shape(s) if {
+	s.Effect == "Deny"
+	object.keys(s.Condition) == {"ArnNotLike"}
+	object.keys(s.Condition.ArnNotLike) == {"aws:PrincipalArn"}
+}
+
+deny contains msg if {
 	content("deny-state-write")
 	not break_glass_pattern in state_write_exceptions
 	msg := "[PLAN-ORG-05] deny-state-write が break-glass の role を例外にしていません（回復を妨げる）"
