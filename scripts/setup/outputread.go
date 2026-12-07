@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -48,12 +47,12 @@ const (
 	sha256Bytes   = 32
 )
 
-// outputTarget は、CI の入口の1つが全文を置く先。suffix は、その入口の root の全文の key の末尾。
+// outputTarget は、CI の入口の1つが全文を置く先。root は、その入口の root の種類。
 type outputTarget struct {
 	label      string
 	bucketKind string
 	prefix     string
-	suffix     string
+	root       cientry.Root
 }
 
 // outputReadDecl は、宣言から読む、全文の読み手の確認が守るべき形。reader・readOnly・orgAdmin は permission set の
@@ -168,16 +167,12 @@ func outputTargets(o options) ([]outputTarget, error) {
 			continue
 		}
 
-		t := outputTarget{
+		out = append(out, outputTarget{
 			label:      fmt.Sprintf("%s の %s root の全文（%s）", e.Kind.Name, e.Root, loc.Prefix),
 			bucketKind: loc.BucketKind,
 			prefix:     loc.Prefix,
-			suffix:     "-" + o.env + "-" + string(e.Root) + ".txt",
-		}
-
-		if !slices.Contains(out, t) {
-			out = append(out, t)
-		}
+			root:       e.Root,
+		})
 	}
 
 	if len(out) == 0 {
@@ -464,20 +459,16 @@ func listObjects(c *client, bucket, prefix, owner string) ([]listedObject, error
 	}
 }
 
-// outputKeyName は、全文の key の最後の段の頭（`<run の番号>-<attempt の番号>`。scripts/tf-local の planKey・applyKey）。
-var outputKeyName = regexp.MustCompile(`^[0-9]+-[0-9]+$`)
-
-// latestObject は、objs のうち、key の最後の段が `<run>-<attempt>` に suffix を続けた形のものの、LastModified が最も
-// 新しい1件の key。同じ時刻なら key の大きい方。無ければ false。
-func latestObject(objs []listedObject, suffix string) (string, bool, error) {
+// latestObject は、objs のうち、key が env の root の種類 root の全文の object の名前（lib/tfoutput の IsObjectOf）で
+// 終わるものの、LastModified が最も新しい1件の key。同じ時刻なら key の大きい方。無ければ false。
+func latestObject(objs []listedObject, env string, root cientry.Root) (string, bool, error) {
 	var (
 		key  string
 		best time.Time
 	)
 
 	for _, obj := range objs {
-		name, ok := strings.CutSuffix(path.Base(obj.Key), suffix)
-		if !ok || !outputKeyName.MatchString(name) {
+		if !tfoutput.IsObjectOf(obj.Key, env, root) {
 			continue
 		}
 
@@ -526,7 +517,7 @@ func outputKeyARN(c *client, alias string) (string, error) {
 	var resp struct {
 		Key *struct {
 			Arn     string `json:"Arn"`
-			Enabled bool   `json:"Enabled"`
+			Enabled *bool  `json:"Enabled"`
 		} `json:"KeyMetadata"`
 	}
 
@@ -534,11 +525,11 @@ func outputKeyARN(c *client, alias string) (string, error) {
 		return "", quietAWS("kms describe-key", err)
 	}
 
-	if resp.Key == nil || resp.Key.Arn == "" {
-		return "", xerrors.Wrap(errAWSResponse, "kms describe-key: KeyMetadata の Arn がありません")
+	if resp.Key == nil || resp.Key.Arn == "" || resp.Key.Enabled == nil {
+		return "", xerrors.Wrap(errAWSResponse, "kms describe-key: KeyMetadata の Arn か Enabled がありません")
 	}
 
-	if !resp.Key.Enabled {
+	if !*resp.Key.Enabled {
 		return "", nil
 	}
 
@@ -555,7 +546,7 @@ func checkOutputTarget(r *report, o options, c *client, t outputTarget, reader s
 		return err
 	}
 
-	key, found, err := latestObject(objs, t.suffix)
+	key, found, err := latestObject(objs, o.env, t.root)
 	if err != nil {
 		return err
 	}

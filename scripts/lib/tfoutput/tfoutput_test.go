@@ -54,6 +54,52 @@ func TestBucketName(t *testing.T) {
 	})
 }
 
+func TestObjectName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("run・attempt・root を - でつなぎ、.txt を付ける", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "200-1-dev-identity.txt", ObjectName("200", "1", "dev-identity"))
+	})
+
+	t.Run("組んだ名前は、その env と root の object として読める", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, IsObjectOf("pr/8/"+ObjectName("200", "1", "log-archive-workload"), "log-archive", cientry.RootWorkload))
+	})
+}
+
+func TestIsObjectOf(t *testing.T) {
+	t.Parallel()
+
+	t.Run("接頭辞の深さによらず、最後の段だけを見る", func(t *testing.T) {
+		t.Parallel()
+
+		for _, key := range []string{"apply/5-1-dev-identity.txt", "pr/8/5-1-dev-identity.txt", "branch/release/v1/5-1-dev-identity.txt", "5-1-dev-identity.txt"} {
+			assert.True(t, IsObjectOf(key, "dev", cientry.RootIdentity), key)
+		}
+	})
+
+	for name, key := range map[string]string{
+		"番号でない頭":            "apply/manual-dev-identity.txt",
+		"頭が無い":              "apply/-dev-identity.txt",
+		"番号が1つ":             "apply/1-dev-identity.txt",
+		"番号が3つ":             "apply/1-1-1-dev-identity.txt",
+		"run が数字でない":        "apply/a-1-dev-identity.txt",
+		"attempt に字が続く":     "apply/1-1x-dev-identity.txt",
+		"別の env":            "apply/1-1-stg-identity.txt",
+		"別の root":           "apply/1-1-dev-workload.txt",
+		"拡張子が違う":            "apply/1-1-dev-identity.json",
+		"下にもう1段在る":          "apply/1-1-dev-identity.txt/x",
+		"env の名前で終わる別の env": "apply/1-1-predev-identity.txt",
+		"空":                 "",
+	} {
+		t.Run(name+"は false", func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, IsObjectOf(key, "dev", cientry.RootIdentity), key)
+		})
+	}
+}
+
 func TestLocationOf(t *testing.T) {
 	t.Parallel()
 
@@ -96,6 +142,17 @@ func TestLocationOf(t *testing.T) {
 		for _, root := range []cientry.Root{"", "usecase"} {
 			_, ok := LocationOf(cientry.Apply, root)
 			assert.False(t, ok, string(root))
+		}
+	})
+
+	t.Run("写しと正本のずれ: key の接頭辞はどれも、usecases/state-backend が書き手に割り当てる接頭辞に在る", func(t *testing.T) {
+		t.Parallel()
+
+		src, err := os.ReadFile(filepath.Join("..", "..", "..", "usecases", "state-backend", "main.tf"))
+		require.NoError(t, err)
+
+		for _, prefix := range []string{PrefixPR, PrefixBranch, PrefixApply} {
+			assert.Contains(t, string(src), `key_prefix = "`+prefix+`"`, prefix)
 		}
 	})
 

@@ -5,6 +5,9 @@ package tfoutput
 
 import (
 	"fmt"
+	"path"
+	"regexp"
+	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 )
@@ -34,6 +37,22 @@ func BucketKinds() []string {
 // BucketName は、種類 kind の Bucket の名前を組みます。値の検査は呼び出し元が持ちます。
 func BucketName(project, env, kind, account, region string) string {
 	return fmt.Sprintf(bucketFormat, project, env, kind, account, region)
+}
+
+// runAttempt は、全文の object の名前の頭（`<run の番号>-<attempt の番号>`）。
+var runAttempt = regexp.MustCompile(`^[0-9]+-[0-9]+$`)
+
+// ObjectName は、run の attempt が root（`<env>-<root の種類>`）の全文を置く object の、key の最後の段を返します。
+// 値の検査は呼び出し元が持ちます。
+func ObjectName(run, attempt, root string) string {
+	return run + "-" + attempt + "-" + root + ".txt"
+}
+
+// IsObjectOf は、key の最後の段が、env の root の種類 root の全文の object の名前（[ObjectName] の形）かを返します。
+func IsObjectOf(key, env string, root cientry.Root) bool {
+	head, ok := strings.CutSuffix(path.Base(key), "-"+env+"-"+string(root)+".txt")
+
+	return ok && runAttempt.MatchString(head)
 }
 
 // Location は、全文を置く先。

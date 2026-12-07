@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (
@@ -267,6 +266,26 @@ func Test_checkOutputRead(t *testing.T) {
 			map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, "", "10")},
 			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
 		},
+		"SHA-256 が33バイトなら NG": {
+			map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 33)), "10")},
+			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
+		},
+		"SHA-256 が Base64 でなければ NG": {
+			map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, orChecksum()+"!", "10")},
+			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
+		},
+		"ContentLength が無ければ NG": {
+			map[string]awsResult{orGet(orPlan, orPlanKey): ok(`{"ServerSideEncryption":"aws:kms","SSEKMSKeyId":"` + orKeyARN + `","ChecksumSHA256":"` + orChecksum() + `"}`)},
+			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
+		},
+		"ContentLength が null なら NG": {
+			map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, orChecksum(), "null")},
+			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
+		},
+		"ContentLength が負なら NG": {
+			map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, orChecksum(), "-1")},
+			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
+		},
 		"SHA-256 が32バイトでなければ NG": {
 			map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 31)), "10")},
 			"❌ plan の identity root の全文（pr/）: 取り出した全文が出力の鍵で暗号化され", "",
@@ -331,10 +350,17 @@ func Test_checkOutputRead(t *testing.T) {
 		},
 		"読み手が期限切れ":           {map[string]awsResult{orGet(orPlan, orPlanKey): failure("ExpiredToken", "GetObject")}, errAWSFailed},
 		"読み手の応答が object でない": {map[string]awsResult{orGet(orPlan, orPlanKey): ok(`[]`)}, errAWSResponse},
-		"state の読みが別の失敗":     {map[string]awsResult{orGet(orState, orStateKey): failure("SlowDown", "GetObject")}, errAWSFailed},
-		"一覧を読めない":            {map[string]awsResult{orList(orPlan, "pr/"): failure("NoSuchBucket", "ListObjectsV2")}, errAWSFailed},
-		"鍵を読めない":             {map[string]awsResult{orDescribe: failure("AccessDeniedException", "DescribeKey")}, errAWSFailed},
-		"鍵の応答に Arn が無い":      {map[string]awsResult{orDescribe: ok(`{"KeyMetadata":{"Enabled":true}}`)}, errAWSResponse},
+		"読み手の応答が空白だけ":        {map[string]awsResult{orGet(orPlan, orPlanKey): ok("  \n")}, errAWSResponse},
+		"読み手の応答が途中で切れている":    {map[string]awsResult{orGet(orPlan, orPlanKey): ok(`{"ServerSideEncryption":"aws:kms"`)}, errAWSResponse},
+		"読み手の応答の長さが文字列":      {map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, orChecksum(), `"10"`)}, errAWSResponse},
+		"全文の時刻を読めない": {
+			map[string]awsResult{orList(orPlan, "pr/"): orListing(orPlanKey, "yesterday")}, errAWSResponse,
+		},
+		"state の一覧を読めない": {map[string]awsResult{orList(orState, orStateKey): failure("AccessDenied", "ListObjectsV2")}, errAWSFailed},
+		"state の読みが別の失敗": {map[string]awsResult{orGet(orState, orStateKey): failure("SlowDown", "GetObject")}, errAWSFailed},
+		"一覧を読めない":        {map[string]awsResult{orList(orPlan, "pr/"): failure("NoSuchBucket", "ListObjectsV2")}, errAWSFailed},
+		"鍵を読めない":         {map[string]awsResult{orDescribe: failure("AccessDeniedException", "DescribeKey")}, errAWSFailed},
+		"鍵の応答に Arn が無い":  {map[string]awsResult{orDescribe: ok(`{"KeyMetadata":{"Enabled":true}}`)}, errAWSResponse},
 	}
 
 	for name, tc := range undecided {
@@ -350,6 +376,68 @@ func Test_checkOutputRead(t *testing.T) {
 			assertNoOutputIdentifiers(t, out.String(), err)
 		})
 	}
+
+	t.Run("全文の時刻を読めなければ、その全文を取り出さない", func(t *testing.T) {
+		t.Parallel()
+
+		f := orWorld(t, map[string]awsResult{orList(orPlan, "pr/"): orListing(orPlanKey, "yesterday")})
+		require.ErrorIs(t, checkOutputRead(orOptions(f, orReadOnly), testClient(f), &bytes.Buffer{}), errAWSResponse)
+		assert.NotContains(t, f.ops(), "s3api get-object")
+	})
+
+	t.Run("全文の長さが1バイトでも通す", func(t *testing.T) {
+		t.Parallel()
+
+		f := orWorld(t, map[string]awsResult{orGet(orPlan, orPlanKey): orObject("aws:kms", orKeyARN, orChecksum(), "1")})
+		require.NoError(t, checkOutputRead(orOptions(f, orReadOnly), testClient(f), &bytes.Buffer{}))
+	})
+
+	t.Run("1つめの置く先が NG でも、残りの置く先と state を確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		for name, over := range map[string]map[string]awsResult{
+			"全文が無い":    {orList(orPlan, "pr/"): orListing()},
+			"読み手が拒まれる": {orGet(orPlan, orPlanKey): orDenied(t)},
+		} {
+			var out bytes.Buffer
+
+			over[orGet(orApply, orApplyKey)+" --profile "+orReadOnly] = orObject("aws:kms", orKeyARN, orChecksum(), "20")
+			f := orWorld(t, over)
+			require.ErrorIs(t, checkOutputRead(orOptions(f, orReadOnly), testClient(f), &out), errNG, name)
+			assert.Equal(t, 2, strings.Count(out.String(), "❌"), name)
+			assert.Contains(t, out.String(), "❌ apply の workload root の全文（apply/）: tabp-read-only は AccessDenied で読めない", name)
+			assert.Contains(t, out.String(), "✅ identity root の state: 読み手（tabp-terraform-plan）は AccessDenied で読めない", name)
+		}
+	})
+
+	t.Run("管理アカウントでは、渡した順の permission set の名前で、読めた側だけを NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		bucket := "tabp-admin-tfplan-111111111111-ap-northeast-1-an"
+		state := "tabp-admin-tfstate-111111111111-ap-northeast-1-an"
+		key := "apply/400-1-admin-identity.txt"
+
+		f := newFakeAWS(t, map[string]awsResult{
+			orCallerSTS:                                           ok(`{"Account":"` + orAccount + `","Arn":"` + orSSO("tabp-terraform-plan") + `"}`),
+			orCallerSTS + " --profile " + orOrgAdmin:              ok(`{"Account":"` + orAccount + `","Arn":"` + orSSO("tabp-organization-admin") + `"}`),
+			orCallerSTS + " --profile " + orReadOnly:              ok(`{"Account":"` + orAccount + `","Arn":"` + orSSO("tabp-read-only") + `"}`),
+			"kms describe-key --key-id alias/tabp-admin-tfoutput": ok(`{"KeyMetadata":{"Arn":"` + orKeyARN + `","Enabled":true}}`),
+			orList(bucket, "apply/"):                              orListing(key, "2026-12-07T00:00:00+00:00"),
+			orGet(bucket, key):                                    orObject("aws:kms", orKeyARN, orChecksum(), "10"),
+			orGet(bucket, key) + " --profile " + orOrgAdmin:       orObject("aws:kms", orKeyARN, orChecksum(), "10"),
+			orGet(bucket, key) + " --profile " + orReadOnly:       orDenied(t),
+			orList(state, orStateKey):                             orListing(orStateKey, "2026-12-07T02:00:00+00:00"),
+			orGet(state, orStateKey):                              orDenied(t),
+		})
+		o := orOptions(f, orOrgAdmin, orReadOnly)
+		o.env = "admin"
+		require.ErrorIs(t, checkOutputRead(o, testClient(f), &out), errNG)
+		assert.Contains(t, out.String(), "❌ apply の identity root の全文（apply/）: tabp-organization-admin は AccessDenied で読めない")
+		assert.Contains(t, out.String(), "✅ apply の identity root の全文（apply/）: tabp-read-only は AccessDenied で読めない")
+		assert.Equal(t, 1, strings.Count(out.String(), "❌"))
+	})
 
 	t.Run("read-only の資格情報を渡さなければ、aws の読みの前に errPrecondition", func(t *testing.T) {
 		t.Parallel()
@@ -382,7 +470,7 @@ func Test_checkOutputRead(t *testing.T) {
 func Test_checkOutputTarget(t *testing.T) {
 	t.Parallel()
 
-	target := outputTarget{label: "L", bucketKind: "tfplan", prefix: "pr/", suffix: "-dev-identity.txt"}
+	target := outputTarget{label: "L", bucketKind: "tfplan", prefix: "pr/", root: cientry.RootIdentity}
 	reader := ssoCaller{account: orAccount, partition: "aws", set: "tabp-terraform-plan"}
 
 	t.Run("拒否の側の資格情報ごとに、同じ key を同じ形で読む", func(t *testing.T) {
@@ -447,6 +535,7 @@ func Test_readSSOCaller(t *testing.T) {
 		"接尾辞が空の名前":                "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp_/s",
 		"permission set の名前が空":    "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO__abc/s",
 		"session の名前が空":           "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp_abc/",
+		"3段だが assumed-role でない":   "arn:aws:iam::" + orAccount + ":role/AWSReservedSSO_tabp_abc/s",
 		"session の段が無い":           "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp_abc",
 	}
 
@@ -456,6 +545,22 @@ func Test_readSSOCaller(t *testing.T) {
 
 			_, err := readSSOCaller(testClient(caller(arn)))
 			require.ErrorIs(t, err, errPrecondition)
+			assertNoOutputIdentifiers(t, "", err)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"ARN の形でない":             `{"Account":"` + orAccount + `","Arn":"marker"}`,
+		"Arn が無い":               `{"Account":"` + orAccount + `"}`,
+		"Account が無い":           `{"Arn":"` + orSSO("x") + `"}`,
+		"Account が ARN と同じ短い数字": `{"Account":"1234","Arn":"arn:aws:sts::1234:assumed-role/AWSReservedSSO_x_y/s"}`,
+	} {
+		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, map[string]awsResult{orCallerSTS: ok(body)})
+			_, err := readSSOCaller(testClient(f))
+			require.ErrorIs(t, err, errAWSResponse)
 			assertNoOutputIdentifiers(t, "", err)
 		})
 	}
@@ -517,6 +622,38 @@ func Test_requireOutputReadCallers(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("拒否の側の2つめの資格情報が期限切れなら、そこで止めて errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-read-only"), "p3": orSSO("tabp-billing")})
+		f.responses[orCallerSTS+" --profile p2"] = fail(t, "An error occurred (ExpiredToken) when calling the GetCallerIdentity operation: marker")
+		_, sets, err := requireOutputReadCallers(orOptions(f, "p1", "p2", "p3"), testClient(f), decl)
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, sets)
+		assert.Equal(t, []string{orCallerSTS, orCallerSTS + " --profile p1", orCallerSTS + " --profile p2"}, f.joined())
+		assertNoOutputIdentifiers(t, "", err)
+	})
+
+	t.Run("拒否の側の1つが permission set の role でなければ、read-only が揃っていても errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		f := world(orSSO("tabp-terraform-plan"), map[string]string{
+			"p1": "arn:aws:iam::" + orAccount + ":user/marker", "p2": orSSO("tabp-read-only"),
+		})
+		_, _, err := requireOutputReadCallers(orOptions(f, "p1", "p2"), testClient(f), decl)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.NotContains(t, f.joined(), orCallerSTS+" --profile p2")
+	})
+
+	t.Run("PROFILE の資格情報を読めなければ、拒否の側を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{orCallerSTS: ok(`{"Account":"` + orAccount + `","Arn":"marker"}`)})
+		_, _, err := requireOutputReadCallers(orOptions(f, "p1"), testClient(f), decl)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Equal(t, []string{orCallerSTS}, f.joined())
+	})
+
 	otherAccount := "arn:aws:sts::222222222222:assumed-role/AWSReservedSSO_tabp-read-only_abc/s"
 
 	refused := map[string]struct {
@@ -533,8 +670,8 @@ func Test_requireOutputReadCallers(t *testing.T) {
 		"拒否の側が読み手の permission set":        {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-read-only"), "p2": orSSO("tabp-terraform-plan")}, []string{"p1", "p2"}, "dev"},
 		"拒否の側の2つが同じ role":                 {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-read-only"), "p2": orSSO("tabp-read-only")}, []string{"p1", "p2"}, "dev"},
 		"read-only が無い":                   {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-billing")}, []string{"p1"}, "dev"},
-		"管理アカウントで organization_admin が無い": {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-read-only")}, []string{"p1"}, managementEnv},
-		"管理アカウントで read-only が無い":          {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-organization-admin")}, []string{"p1"}, managementEnv},
+		"管理アカウントで organization_admin が無い": {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-read-only")}, []string{"p1"}, "admin"},
+		"管理アカウントで read-only が無い":          {orSSO("tabp-terraform-plan"), map[string]string{"p1": orSSO("tabp-organization-admin")}, []string{"p1"}, "admin"},
 	}
 
 	for name, tc := range refused {
@@ -572,23 +709,34 @@ func Test_permissionSetNames(t *testing.T) {
 		}, got)
 	})
 
-	broken := map[string]string{
-		"一覧が空":             "locals {\n\tpermission_sets = {}\n}\n" + cutFrom(orAccessTF, "resource "),
-		"一覧が object の式でない": strings.Replace(orAccessTF, "permission_sets = {", "permission_sets = merge({}, {", 1) + "",
-		"key が重なる":         strings.Replace(orAccessTF, "terraform_plan ", "read_only ", 1),
-		"name が無い":         strings.Replace(orAccessTF, `name = "${var.project}-${replace(each.key, "_", "-")}"`, "", 1),
-		"name が別の値に依る":     strings.Replace(orAccessTF, "var.project", "var.other", 1),
-		"resource が無い":     cutBefore(orAccessTF, "resource "),
-		"locals が無い":       cutFrom(orAccessTF, "resource "),
+	resource := cutFrom(orAccessTF, "resource ")
+	nameExpr := `"${var.project}-${replace(each.key, "_", "-")}"`
+
+	broken := map[string]struct {
+		src  string
+		want error
+	}{
+		"一覧が空":            {"locals {\n\tpermission_sets = {}\n}\n" + resource, errDeclShape},
+		"一覧が tuple":       {"locals {\n\tpermission_sets = []\n}\n" + resource, errDeclShape},
+		"一覧が関数の呼び出し":      {"locals {\n\tpermission_sets = merge({}, {})\n}\n" + resource, errDeclShape},
+		"key が重なる":        {strings.Replace(orAccessTF, "terraform_plan ", "read_only ", 1), errDeclShape},
+		"key が式":          {strings.Replace(orAccessTF, "terraform_plan ", "(var.k) ", 1), errDeclShape},
+		"key が空の文字列":      {strings.Replace(orAccessTF, "terraform_plan ", `"" `, 1), errDeclShape},
+		"name が無い":        {strings.Replace(orAccessTF, "name = "+nameExpr, "", 1), errDeclShape},
+		"name が別の値に依る":    {strings.Replace(orAccessTF, "var.project", "var.other", 1), errDeclShape},
+		"name が数":         {strings.Replace(orAccessTF, nameExpr, "1", 1), errDeclShape},
+		"name が空の文字列になる式": {strings.Replace(orAccessTF, nameExpr, `replace(each.key, each.key, "")`, 1), errDeclShape},
+		"resource が無い":    {cutBefore(orAccessTF, "resource "), errDeclShape},
+		"locals が無い":      {resource, errDeclShape},
+		"HCL が壊れている":      {orAccessTF + "}", errHCL},
 	}
 
-	for name, src := range broken {
-		t.Run(name+"なら errDeclShape か errHCL", func(t *testing.T) {
+	for name, tc := range broken {
+		t.Run(name+"なら読まない", func(t *testing.T) {
 			t.Parallel()
 
-			got, err := read(src)
-			require.Error(t, err)
-			assert.True(t, isAny(err, errDeclShape, errHCL), err.Error())
+			got, err := read(tc.src)
+			require.ErrorIs(t, err, tc.want)
 			assert.Empty(t, got)
 		})
 	}
@@ -617,16 +765,6 @@ func cutFrom(s, sep string) string {
 	return sep + after
 }
 
-func isAny(err error, targets ...error) bool {
-	for _, target := range targets {
-		if xerrors.Is(err, target) {
-			return true
-		}
-	}
-
-	return false
-}
-
 func Test_outputTargets(t *testing.T) {
 	t.Parallel()
 
@@ -650,12 +788,12 @@ func Test_outputTargets(t *testing.T) {
 		got, err := targets("dev", all)
 		require.NoError(t, err)
 		assert.Equal(t, []outputTarget{
-			{"plan の identity root の全文（pr/）", "tfplan", "pr/", "-dev-identity.txt"},
-			{"plan の workload root の全文（pr/）", "tfplan", "pr/", "-dev-workload.txt"},
-			{"drift の identity root の全文（branch/）", "tfplan", "branch/", "-dev-identity.txt"},
-			{"drift の workload root の全文（branch/）", "tfplan", "branch/", "-dev-workload.txt"},
-			{"apply の identity root の全文（apply/）", "tfplan", "apply/", "-dev-identity.txt"},
-			{"apply の workload root の全文（apply/）", "tfapply", "apply/", "-dev-workload.txt"},
+			{"plan の identity root の全文（pr/）", "tfplan", "pr/", cientry.RootIdentity},
+			{"plan の workload root の全文（pr/）", "tfplan", "pr/", cientry.RootWorkload},
+			{"drift の identity root の全文（branch/）", "tfplan", "branch/", cientry.RootIdentity},
+			{"drift の workload root の全文（branch/）", "tfplan", "branch/", cientry.RootWorkload},
+			{"apply の identity root の全文（apply/）", "tfplan", "apply/", cientry.RootIdentity},
+			{"apply の workload root の全文（apply/）", "tfapply", "apply/", cientry.RootWorkload},
 		}, got)
 	})
 
@@ -665,8 +803,8 @@ func Test_outputTargets(t *testing.T) {
 		got, err := targets("sandbox", all)
 		require.NoError(t, err)
 		assert.Equal(t, []outputTarget{
-			{"apply の identity root の全文（apply/）", "tfplan", "apply/", "-sandbox-identity.txt"},
-			{"apply の workload root の全文（apply/）", "tfapply", "apply/", "-sandbox-workload.txt"},
+			{"apply の identity root の全文（apply/）", "tfplan", "apply/", cientry.RootIdentity},
+			{"apply の workload root の全文（apply/）", "tfapply", "apply/", cientry.RootWorkload},
 		}, got)
 	})
 
@@ -745,6 +883,27 @@ func Test_readOutputReadDecl(t *testing.T) {
 		assert.Len(t, got.targets, 2)
 	})
 
+	t.Run("source を移すと、移した先の state-backend を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read("dev", func(m map[string]string) {
+			m["env/dev/identity/main.tf"] = strings.Replace(m["env/dev/identity/main.tf"], "../../../usecases/state-backend", "../../shared/backend", 1)
+			m["env/shared/backend/main.tf"] = strings.Replace(orBackendTF, "tfoutput", "moved", 1)
+			delete(m, "usecases/state-backend/main.tf")
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "alias/tabp-dev-moved", got.keyAlias)
+	})
+
+	t.Run("permission set の一覧は、-usecase の internal/access/main.tf から読む", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read("dev", func(m map[string]string) {
+			m["uc/internal/access/main.tf"] = strings.Replace(orAccessTF, "read_only ", "viewer ", 1)
+		})
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
 	root := "env/dev/identity/main.tf"
 	backend := "usecases/state-backend/main.tf"
 
@@ -779,6 +938,21 @@ func Test_readOutputReadDecl(t *testing.T) {
 		"backend の key が字面でない": {"dev", func(m map[string]string) {
 			m["env/dev/identity/backend.tf"] = strings.Replace(orBackendDecl, `"identity/terraform.tfstate"`, "var.key", 1)
 		}, errDeclShape},
+		"一覧に organization_admin が無い": {"dev", func(m map[string]string) {
+			m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, "organization_admin ", "org_admin ", 1)
+		}, errDeclShape},
+		"source が無い": {"dev", func(m map[string]string) {
+			m[root] = strings.Replace(m[root], `source = "../../../usecases/state-backend"`, "", 1)
+		}, errDeclShape},
+		"鍵の name が無い": {"dev", func(m map[string]string) {
+			m[backend] = strings.Replace(orBackendTF, `name = "${var.project}-${var.env}-tfoutput"`, "", 1)
+		}, errDeclShape},
+		"鍵の name が数": {"dev", func(m map[string]string) {
+			m[backend] = strings.Replace(orBackendTF, `"${var.project}-${var.env}-tfoutput"`, "1", 1)
+		}, errDeclShape},
+		"鍵の name が空の文字列": {"dev", func(m map[string]string) {
+			m[backend] = strings.Replace(orBackendTF, `"${var.project}-${var.env}-tfoutput"`, `""`, 1)
+		}, errDeclShape},
 		"state-backend が無い": {"dev", func(m map[string]string) { delete(m, backend) }, errHCL},
 		"state の key が無い": {"dev", func(m map[string]string) {
 			m[backend] = strings.Replace(orBackendTF, "identity_state_key", "other_key", 1)
@@ -811,6 +985,15 @@ func Test_backendKey(t *testing.T) {
 
 		return backendKey(o, "env/dev/identity")
 	}
+
+	t.Run("ほかの block が混じっていても、terraform の backend s3 の key を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := key("locals {\n\tkey = \"x\"\n}\n\nbackend \"s3\" {\n\tkey = \"outside\"\n}\n\n" +
+			strings.Replace(orBackendDecl, "terraform {", "terraform {\n\trequired_providers {\n\t}\n", 1))
+		require.NoError(t, err)
+		assert.Equal(t, "identity/terraform.tfstate", got)
+	})
 
 	t.Run("backend s3 の key を返す", func(t *testing.T) {
 		t.Parallel()
@@ -859,14 +1042,25 @@ func Test_singleModule(t *testing.T) {
 		return err
 	}
 
-	t.Run("ちょうど1つなら返す", func(t *testing.T) {
+	t.Run("ほかの module が先に在っても、名前の合う block を返す", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, parse("module \"m\" {}\nmodule \"n\" {}\n"))
+
+		body, err := parseFile(readFiles(map[string]string{"f.tf": "module \"n\" {}\nresource \"x\" \"m\" {}\nmodule \"m\" {\n\ta = \"v\"\n}\n"}), "f.tf")
+		require.NoError(t, err)
+
+		got, err := singleModule(body, "m")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"m"}, got.Labels)
+		assert.Contains(t, got.Body.Attributes, "a")
 	})
 
-	t.Run("0件と2件は errDeclShape", func(t *testing.T) {
+	t.Run("0件は errDeclShape", func(t *testing.T) {
 		t.Parallel()
 		require.ErrorIs(t, parse("module \"n\" {}\n"), errDeclShape)
+	})
+
+	t.Run("2件は errDeclShape", func(t *testing.T) {
+		t.Parallel()
 		require.ErrorIs(t, parse("module \"m\" {}\nmodule \"m\" {}\n"), errDeclShape)
 	})
 }
@@ -992,7 +1186,7 @@ func Test_latestObject(t *testing.T) {
 	t.Run("末尾の合う object のうち、いちばん新しいものを選ぶ", func(t *testing.T) {
 		t.Parallel()
 
-		got, found, err := latestObject(objs, "-dev-identity.txt")
+		got, found, err := latestObject(objs, "dev", cientry.RootIdentity)
 		require.NoError(t, err)
 		assert.True(t, found)
 		assert.Equal(t, "pr/2/2-1-dev-identity.txt", got)
@@ -1001,10 +1195,13 @@ func Test_latestObject(t *testing.T) {
 	t.Run("同じ時刻なら key の大きい方を選ぶ", func(t *testing.T) {
 		t.Parallel()
 
-		same := []listedObject{{"pr/b/1-1-x", "2026-12-07T00:00:00+00:00"}, {"pr/c/1-1-x", "2026-12-07T00:00:00+00:00"}, {"pr/a/1-1-x", "2026-12-07T00:00:00+00:00"}}
-		got, _, err := latestObject(same, "-x")
+		same := []listedObject{
+			{"pr/b/1-1-dev-identity.txt", "2026-12-07T00:00:00+00:00"}, {"pr/c/1-1-dev-identity.txt", "2026-12-07T00:00:00+00:00"},
+			{"pr/a/1-1-dev-identity.txt", "2026-12-07T00:00:00+00:00"},
+		}
+		got, _, err := latestObject(same, "dev", cientry.RootIdentity)
 		require.NoError(t, err)
-		assert.Equal(t, "pr/c/1-1-x", got)
+		assert.Equal(t, "pr/c/1-1-dev-identity.txt", got)
 	})
 
 	t.Run("最後の段が run と attempt の番号で始まらない key は、いちばん新しくても選ばない", func(t *testing.T) {
@@ -1016,7 +1213,7 @@ func Test_latestObject(t *testing.T) {
 		} {
 			got, found, err := latestObject([]listedObject{
 				{"apply/5-1-dev-identity.txt", "2026-12-01T00:00:00+00:00"}, {key, "2026-12-31T00:00:00+00:00"},
-			}, "-dev-identity.txt")
+			}, "dev", cientry.RootIdentity)
 			require.NoError(t, err, key)
 			assert.True(t, found, key)
 			assert.Equal(t, "apply/5-1-dev-identity.txt", got, key)
@@ -1026,7 +1223,7 @@ func Test_latestObject(t *testing.T) {
 	t.Run("末尾の合う object が無ければ false", func(t *testing.T) {
 		t.Parallel()
 
-		got, found, err := latestObject(objs, "-stg-identity.txt")
+		got, found, err := latestObject(objs, "stg", cientry.RootIdentity)
 		require.NoError(t, err)
 		assert.False(t, found)
 		assert.Empty(t, got)
@@ -1035,7 +1232,7 @@ func Test_latestObject(t *testing.T) {
 	t.Run("末尾の合う object の時刻を読めなければ errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
-		_, _, err := latestObject([]listedObject{{"pr/1-1-x", "yesterday"}}, "-x")
+		_, _, err := latestObject([]listedObject{{"pr/1-1-dev-identity.txt", "yesterday"}}, "dev", cientry.RootIdentity)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 }
@@ -1130,12 +1327,14 @@ func Test_outputKeyARN(t *testing.T) {
 	t.Run("Enabled でなければ空", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := key(ok(`{"KeyMetadata":{"Arn":"` + orKeyARN + `"}}`))
+		got, err := key(ok(`{"KeyMetadata":{"Arn":"` + orKeyARN + `","Enabled":false}}`))
 		require.NoError(t, err)
 		assert.Empty(t, got)
 	})
 
-	for name, body := range map[string]string{"KeyMetadata が無い": `{}`, "Arn が無い": `{"KeyMetadata":{"Enabled":true}}`} {
+	for name, body := range map[string]string{
+		"KeyMetadata が無い": `{}`, "Arn が無い": `{"KeyMetadata":{"Enabled":true}}`, "Enabled が無い": `{"KeyMetadata":{"Arn":"` + orKeyARN + `"}}`,
+	} {
 		t.Run(name+"なら errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
@@ -1165,8 +1364,11 @@ func Test_denyClients(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got, 2)
 		assert.Equal(t, []string{"a", "b"}, []string{got[0].profile, got[1].profile})
-		assert.Equal(t, testRegion, got[0].region)
-		assert.Empty(t, got[0].writes)
+
+		for _, c := range got {
+			assert.Equal(t, testRegion, c.region)
+			assert.Empty(t, c.writes)
+		}
 	})
 
 	for name, profiles := range map[string]string{
@@ -1180,4 +1382,34 @@ func Test_denyClients(t *testing.T) {
 			assert.Empty(t, got)
 		})
 	}
+}
+
+func Test_run_outputReadCheck(t *testing.T) {
+	t.Parallel()
+
+	args := func(deny string) []string {
+		return []string{"output-read-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "dev", "-deny-profiles", deny}
+	}
+
+	for name, deny := range map[string]string{"PROFILE と同じ名前": profileEnv("AWS_PROFILE"), "重なった名前": "a,a", "空の要素": "a,,b"} {
+		t.Run("-deny-profiles が"+name+"なら、aws を起動せずに errUsage", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, nil)
+			d := testDeps(f, "", nil)
+			d.readFile = readFiles(orFiles())
+			require.ErrorIs(t, run(args(deny), &bytes.Buffer{}, d), errUsage)
+			assert.Empty(t, f.calls)
+		})
+	}
+
+	t.Run("-deny-profiles の profile ごとに、その profile で資格情報を読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := orWorld(t, nil)
+		d := testDeps(f, "", nil)
+		d.readFile = readFiles(orFiles())
+		require.NoError(t, run(args(orReadOnly), &bytes.Buffer{}, d))
+		assert.Equal(t, []string{orCallerSTS, orCallerSTS + " --profile " + orReadOnly}, f.joined()[:2])
+	})
 }

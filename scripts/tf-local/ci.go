@@ -374,7 +374,7 @@ func planKey(pr, branch, runID, attempt, root string) (string, error) {
 		return "", xerrors.Wrap(errPlanKey, "run・attempt・root のいずれかが不正です")
 	}
 
-	name := fmt.Sprintf("%s-%s-%s.txt", runID, attempt, root)
+	name := tfoutput.ObjectName(runID, attempt, root)
 
 	switch {
 	case pr != "" && branch == "":
@@ -401,7 +401,7 @@ func applyKey(runID, attempt, root string) (string, error) {
 		return "", xerrors.Wrap(errApplyKey, "run・attempt・root のいずれかが不正です")
 	}
 
-	return fmt.Sprintf(tfoutput.PrefixApply+"%s-%s-%s.txt", runID, attempt, root), nil
+	return tfoutput.PrefixApply + tfoutput.ObjectName(runID, attempt, root), nil
 }
 
 // applyTimedOut は、`timeout` が command を打ち切ったときに返す終了コード（GNU coreutils の timeout）。
