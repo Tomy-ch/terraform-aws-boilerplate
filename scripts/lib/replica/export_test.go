@@ -7,3 +7,10 @@ var StringValues = stringValues
 func (rec Record) Invalid(run string, d Declaration) string { return rec.invalid(run, d) }
 
 func (rec Record) KeyARN(arn, id string) bool { return rec.keyARN(arn, id) }
+
+var (
+	Run       = run
+	ParseArgs = parseArgs
+)
+
+func (a Args) Invalid() string { return a.invalid() }

@@ -1,0 +1,238 @@
+package replica
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+var (
+	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
+
+	// ErrUsage は、引数が、段の入口の形に当たらないことを表します。
+	ErrUsage = xerrors.New("使い方: <道具> <段> -decl <宣言> -run <複製の project> -work <作業> [段ごとの flag]")
+	// ErrNoChecks は、段が確かめ（OK か Fail）を1つも出さずに終えたことを表します。
+	ErrNoChecks = xerrors.New("❌ 段が、確かめを1つも出さずに終えました")
+)
+
+// stepFlags は、段が足せる flag（共通の -decl・-run・-work のほか）。
+var stepFlags = []string{"region", "resident", "fixture"}
+
+// Step は、usecase の検証の中身（probe）の1つの段。Flags は、共通の -decl・-run・-work に足す flag の名前（region・
+// resident・fixture）。ここに無い flag を渡した起動は ErrUsage にする。
+type Step struct {
+	Flags []string
+	Run   func(*Stage) error
+}
+
+// Args は、段の入口の引数。段が宣言しない flag は空文字。
+type Args struct {
+	Step     string
+	Decl     string
+	Run      string
+	Work     string
+	Region   string
+	Resident string
+	Fixture  string
+}
+
+// Env は、段が外へ出る口。
+type Env struct {
+	AWS       AWSFunc
+	Terraform TerraformFunc
+	ReadFile  func(string) ([]byte, error)
+	WriteFile func(string, []byte, os.FileMode) error
+	MkdirAll  func(string, os.FileMode) error
+	Stdout    io.Writer
+}
+
+// HostEnv は、aws と terraform を PATH から起動し、実物の file を読み書きする Env を返します。資格情報の環境変数を
+// 外すのは呼び出し元（make）が持つ（ADR-0702 決定26）。
+func HostEnv() Env {
+	return Env{
+		AWS: HostAWS("aws"), Terraform: HostTerraform("terraform"),
+		ReadFile: os.ReadFile, WriteFile: os.WriteFile, MkdirAll: os.MkdirAll, Stdout: os.Stdout,
+	}
+}
+
+// Stage は、起動した1つの段が使うもの。
+type Stage struct {
+	Args   Args
+	Decl   Declaration
+	Env    Env
+	Report *Report
+}
+
+// Record は、apply の記録を読みます。記録が無ければ ErrPrecondition にし、-region があれば記録の region と比べる。
+func (s *Stage) Record() (Record, error) {
+	rec, found, err := ReadRecord(s.Env.ReadFile, s.Args.Work, s.Args.Run, s.Decl)
+	if err != nil {
+		return Record{}, err
+	}
+
+	if !found {
+		return Record{}, xerrors.Wrap(ErrPrecondition, "apply の記録が無い")
+	}
+
+	if s.Args.Region != "" && rec.Region != s.Args.Region {
+		return Record{}, xerrors.Wrap(ErrRecord, "記録の region が -region と違う")
+	}
+
+	return rec, nil
+}
+
+// Terraform は、terraform を dir で、TF_DATA_DIR を作業ディレクトリの下の data にして起動します（Terraform を見よ）。
+func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte, error) {
+	return Terraform(s.Env.Terraform, s.Report, s.Args.Work, dir, data, stream, args...)
+}
+
+// Main は、argv の段を1つ実行し、終了コード（0 合う・1 合わない・2 判定できない）を返します。
+//
+// 引数を読み、宣言を読み、steps の段の集合が宣言の probes とちょうど同じこと、-run が宣言の複製の project の形に当たること、
+// -resident が複製の接頭辞で始まらないことを確かめてから、段の Run を呼ぶ。Run が nil を返しても、Report が Fail を
+// 出していれば 1、確かめを1つも出していなければ 2 にする。出力を env.Stdout へ書き、-work を読めたら、終了コードを作業
+// ディレクトリの results/<段> へ書く。書けなければ 2。宣言に無い段も、結果に 2 を書く（verdict が、段の名前でない結果として
+// 赤にする）。
+func Main(tool string, steps map[string]Step, argv []string, env Env) int {
+	var out bytes.Buffer
+
+	args, err := run(tool, steps, argv, env, &out)
+	if err != nil {
+		fmt.Fprintln(&out, err)
+
+		var ae *AWSError
+		if errors.As(err, &ae) {
+			NewReport(&out).Line("", ae.Fields)
+		}
+	}
+
+	code := 0
+
+	switch {
+	case errors.Is(err, ErrNG):
+		code = 1
+	case err != nil:
+		code = 2
+	}
+
+	if _, werr := io.WriteString(env.Stdout, out.String()); werr != nil {
+		code = 2
+	}
+
+	if args.Step != "" && args.Work != "" {
+		if werr := WriteResult(Files{MkdirAll: env.MkdirAll, WriteFile: env.WriteFile}, args.Work, args.Step, code); werr != nil {
+			fmt.Fprintln(env.Stdout, werr)
+
+			code = 2
+		}
+	}
+
+	return code
+}
+
+// run は、段を実行します。読めた引数を返し、引数を読めなければ空の Args を返す。
+func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writer) (Args, error) {
+	args, step, err := parseArgs(tool, steps, argv)
+	if err != nil {
+		return Args{}, err
+	}
+
+	decl, err := ReadDeclaration(env.ReadFile, args.Decl)
+	if err != nil {
+		return args, err
+	}
+
+	if registered := slices.Sorted(maps.Keys(steps)); !slices.Equal(registered, slices.Sorted(slices.Values(decl.Probes))) {
+		return args, xerrors.Wrap(ErrDeclaration, "宣言の probes が、"+tool+" の持つ段と違います")
+	}
+
+	if !decl.RunPattern().MatchString(args.Run) {
+		return args, xerrors.Wrap(ErrUsage, "-run が宣言の接頭辞の複製の名前の形に当たりません")
+	}
+
+	if strings.HasPrefix(args.Resident, decl.NamePrefix) {
+		return args, xerrors.Wrap(ErrUsage, "-resident が複製の接頭辞で始まります")
+	}
+
+	s := &Stage{Args: args, Decl: decl, Env: env, Report: NewReport(out)}
+
+	if err := step.Run(s); err != nil {
+		return args, err
+	}
+
+	if err := s.Report.Result(); err != nil {
+		return args, err
+	}
+
+	if s.Report.Checks() == 0 {
+		return args, ErrNoChecks
+	}
+
+	return args, nil
+}
+
+// parseArgs は、段と flag を読みます。flag は共通の3つと、段の Flags のものに限り、どれも空でないことと形を確かめる。
+func parseArgs(tool string, steps map[string]Step, argv []string) (Args, Step, error) {
+	if len(argv) == 0 {
+		return Args{}, Step{}, ErrUsage
+	}
+
+	step, ok := steps[argv[0]]
+	if !ok || step.Run == nil {
+		return Args{}, Step{}, xerrors.Wrap(ErrUsage, tool+" は、この段を持ちません")
+	}
+
+	fs := flag.NewFlagSet(tool, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	a := Args{Step: argv[0]}
+	values := map[string]*string{
+		"decl": &a.Decl, "run": &a.Run, "work": &a.Work, "region": &a.Region, "resident": &a.Resident, "fixture": &a.Fixture,
+	}
+
+	for name, p := range values {
+		fs.StringVar(p, name, "", "")
+	}
+
+	if err := fs.Parse(argv[1:]); err != nil || fs.NArg() > 0 {
+		return Args{}, Step{}, ErrUsage
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		required := !slices.Contains(stepFlags, name) || slices.Contains(step.Flags, name)
+		if (*values[name] != "") != required {
+			return Args{}, Step{}, xerrors.Wrap(ErrUsage, a.Step+" の -"+name)
+		}
+	}
+
+	if reason := a.invalid(); reason != "" {
+		return Args{}, Step{}, xerrors.Wrap(ErrUsage, reason)
+	}
+
+	return a, step, nil
+}
+
+// invalid は、渡された flag の値が形に当たらない理由を返します。当たれば空文字を返す。
+func (a Args) invalid() string {
+	switch {
+	case a.Region != "" && !publicdiag.IsRegion(a.Region):
+		return "-region がリージョンの名前の形に当たりません"
+	case !filepath.IsAbs(a.Work), a.Fixture != "" && !filepath.IsAbs(a.Fixture):
+		return "-work と -fixture は絶対パスにします（terraform は相対の TF_DATA_DIR と state を fixture から解く）"
+	case a.Resident != "" && !residentPattern.MatchString(a.Resident):
+		return "-resident が常駐の project の形に当たりません"
+	}
+
+	return ""
+}
