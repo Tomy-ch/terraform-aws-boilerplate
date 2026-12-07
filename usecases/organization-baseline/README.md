@@ -141,7 +141,7 @@ unsupported:
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
-参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06）
+参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項は 2026-12-08）
 
 - AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた。account status report は Registry の検索（`declarative policies`・`declarative policy`・`account status report`）で該当が無かった
 - account status report の一次資料: EC2 API Reference（`StartDeclarativePoliciesReport`・`GetDeclarativePoliciesReportSummary`・`DeclarativePoliciesReport`・`AttributeSummary`・`RegionalSummary`）、AWS Organizations User Guide「Generating the account status report for EC2 policies」、Service Authorization Reference（EC2・Organizations）
@@ -167,9 +167,13 @@ unsupported:
 
 - account status report の出力を、呼び手と同じアカウントの Bucket に identity policy だけで書く形と、書き込みに `s3:PutObject` と鍵の生成が要ること（AWS Organizations User Guide。鍵は Key Policy が名指す。[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定1・3）
 - `ec2:StartDeclarativePoliciesReport`・`ec2:DescribeDeclarativePoliciesReports` を Resource `"*"` で、要約の読み取りと取り消しを `declarative-policies-report` の resource で与える（Service Authorization Reference）
+- `deny-baseline-stop` を1つの SCP のまま2つの文に分け、Config の Action の文にだけ sandbox の Config の検証の role の例外を足す（[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定2）。明示の Deny は1つでも当たれば Deny になるので、同じ Action を両方の文に置かない（IAM User Guide「How AWS enforcement code logic evaluates requests to allow or deny access」）。否定の演算子に並べた値は NOR で評価され、ARN の演算子は ARN を成分ごとに比べるので、アカウントの欄を ID に固定した値は、ほかのアカウントの同じ名前の role に当たらない（同「Conditions with multiple context keys or values」「IAM JSON policy elements: Condition operators」）。`aws:PrincipalArn` には role の ARN を書き、引き受けたセッションの ARN を書かない（同「AWS global condition context keys」）。Config の7つの Action の名前（Service Authorization Reference の AWS Config）。SCP の文の変更は付いているすべてのアカウントに直ちに効き、SCP は権限を与えない（AWS Organizations User Guide「Updating organization policies with AWS Organizations」「Service control policies (SCPs)」）
+- 条件キーの ARN は ID に変換されず、同じ名前で作り直した role にも当たる（IAM User Guide「AWS JSON policy elements: Principal」）。例外が role の在る無しと引き受けられる主体を見ないことを、[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) の保証しないことに書く
 
 採用しなかった知見と理由:
 
+- 例外の違う Action を別の SCP に分ける形: 付け先ごとに直接付けられる SCP は10までで（AWS Organizations User Guide「Quotas and service limits for AWS Organizations」）、例外の違いは文を分ければ書ける（[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 案C）
+- Config の検証の role の ARN のアカウントの欄を、CI の apply の role と同じ `*` にする形: その名前の role を持つすべてのメンバーで Config の Action の例外になる。sandbox のアカウントの ID に固定する（[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定2）
 - EC2 API Reference の Bucket Policy の例の `aws:CalledViaLast` の Allow: 値が AWS Organizations User Guide の例と食い違い、同じアカウントの Bucket では Bucket Policy が要らない（[organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 案D）
 - report を Bucket に無期限に残す既定: 30日で失効させる（同 決定2）
 - `aws_service_access_principals` の一覧: 併用で互いに上書きする
