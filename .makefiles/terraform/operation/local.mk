@@ -55,7 +55,7 @@ bootstrap-check-account:
 	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE=$(TF_BOOTSTRAP_PROFILE) AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,bootstrap-check) account -project $(TF_LOCAL_PROJECT) -region "$$region"
 
 # 人が渡す profile はレシピの本文に埋めず、字面のまま環境変数で渡す。空なら運用機構が aws を起動せずに失敗する。
-sso-login bootstrap-verify ci-trail: export LOCAL_PROFILE = $(call literal_value,PROFILE)
+sso-login bootstrap-verify ci-trail leftovers-report-%: export LOCAL_PROFILE = $(call literal_value,PROFILE)
 
 .PHONY: sso-login ## IAM Identity Center の profile で aws sso login する（PROFILE=<profile>）
 sso-login:
@@ -83,6 +83,18 @@ SINCE :=
 .PHONY: ci-trail ## CI の run が AWS で拒まれた・失敗した呼び出しを CloudTrail から引く（PROFILE=<読み取り専用の主体の profile> RUN=<run ID> ATTEMPT=<n>、24時間より前の run は SINCE=<Go の期間。例 72h>、メンバーは MEMBER_PROFILE=）
 ci-trail:
 	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/admin/identity")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,ci-trail) -run "$(RUN)" -attempt "$(ATTEMPT)" -root-region "$$region" -regions-file "$(TF_BASE)/modules/default-regions/outputs.tf"$(if $(SINCE), -since "$(SINCE)")$(if $(MEMBER_PROFILE), -member-profile "$(MEMBER_PROFILE)")$(if $(filter 1,$(RAW)), -raw)
+
+# 実環境テストの複製の残留を特定する報告（ADR-0401 決定16）。掃除の job の照合と同じ列挙と分類を、所有者が sandbox を読める
+# profile の読み取りだけで行い、識別子と理由は報告の置き場（0700）の報告（0600）にだけ書く。端末には件数と報告の path
+# だけを出す。$(1)=env $(2)=use case
+LEFTOVERS_REPORT_DIR = tmp/leftovers-report
+define LEFTOVERS_REPORT
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); env $$unset_env AWS_PROFILE="$$LOCAL_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,replica-test) leftovers-report -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -out "$(abspath $(LEFTOVERS_REPORT_DIR)/$(1)-$(2))" -resident $(TF_LOCAL_PROJECT)
+endef
+
+.PHONY: leftovers-report-sandbox-state-backend ## [所有者] sandbox の state-backend の実環境テストの複製の残留の識別子と理由を、読み取りだけで tmp/leftovers-report/ の非公開の報告へ書く（PROFILE=<sandbox を読める所有者の profile>）
+leftovers-report-sandbox-state-backend:
+	$(call LEFTOVERS_REPORT,sandbox,state-backend)
 
 # terraform show は AWS を呼ばないので、環境変数は引き継がず、
 # terraform が動くのに要る PATH と HOME だけを渡す。

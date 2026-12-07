@@ -24,9 +24,25 @@ const (
 	msgDryRun      = "The above resources would be deleted with the supplied configuration. Provide --no-dry-run to actually destroy resources."
 	msgListFailed  = "listing failed:"
 	msgNoLister    = "lister for resource type not found"
+	// 削除の mode だけが書く文（libnuke の pkg/nuke/nuke.go の Run・HandleQueue・handleFailure と、aws-nuke の main.go の
+	// logrus.Fatal）。失敗した資源ごとの理由の行は、msgFailedMarker の行の後に、msg を理由の文そのものとして書かれる。
+	msgRequested    = "Removal requested: "
+	msgComplete     = "Nuke complete: "
+	msgFailedMarker = "There are resources in failed state, but none are ready for deletion, anymore."
+	msgFatalFailed  = "failed"
+	// msgMaxWait は、削除の周が --max-wait-retries を超えたときの fatal の文（libnuke の pkg/nuke/nuke.go の handleWaiting）。
+	msgMaxWait = "max wait retries of %d exceeded"
 )
 
-// msgBenign は、判定に使わない、固定の文の info の行。
+// removeStates は、削除の段の資源の行の状態と、その行の msg（libnuke の pkg/queue/item.go の Print）。ここに無い状態
+// （hold・new-dependency・pending-dependency）は、includes の型の Remove が返さないので、読めない行にする。
+var removeStates = map[string]string{
+	"pending":  "triggered remove",
+	"waiting":  "waiting for removal",
+	"failed":   "failed",
+	"finished": "removed",
+}
+
 var msgBenign = []string{
 	"starting scan for resources",
 	"no-prompt flag set, continuing without prompting user",
@@ -50,7 +66,10 @@ var msgFatal = []struct{ prefix, text string }{
 }
 
 var (
-	versionPattern = regexp.MustCompile(`^aws-nuke - v?` + regexp.QuoteMeta(nukeVersion) + ` - [0-9A-Za-z._-]+$`)
+	// emptyingPattern は、削除の mode で S3Bucket の Remove が版か object の1頁に 500 を超える件数を消すときの、進みの info の
+	// 行（aws-nuke の resources/s3-bucket-helpers.go）。
+	emptyingPattern = regexp.MustCompile(`^S3Bucket: (\S+) - empty bucket operation in progress, this could take a while, please be patient$`)
+	versionPattern  = regexp.MustCompile(`^aws-nuke - v?` + regexp.QuoteMeta(nukeVersion) + ` - [0-9A-Za-z._-]+$`)
 	// v1CodePattern は、aws-sdk-go（v1）の awserr の文の先頭の `<code>: `。
 	v1CodePattern = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9.]{0,63}): `)
 	denyCodes     = []string{"AccessDenied", "AccessDeniedException"}
@@ -70,6 +89,10 @@ type nukeLine struct {
 	Total        *int   `json:"total"`
 	Nukeable     *int   `json:"nukeable"`
 	Filtered     *int   `json:"filtered"`
+	Waiting      *int   `json:"waiting"`
+	Failed       *int   `json:"failed"`
+	Skipped      *int   `json:"skipped"`
+	Finished     *int   `json:"finished"`
 }
 
 // finding は、公開の面へ出す、判定できないことの固定の文と診断の欄。
@@ -78,26 +101,37 @@ type finding struct {
 	fields []publicdiag.Field
 }
 
-// denial は、拒否で落ちた補助の要求の診断の欄と、その数。
 type denial struct {
 	fields []publicdiag.Field
 	count  int
 }
 
-// nukeOutput は、aws-nuke の出力から読んだもの。
 type nukeOutput struct {
 	listed    map[string]int      // 型ごとの、資源の行（消す・残す）の数
 	remove    map[string][]string // 型ごとの、消すとした識別子
-	removes   int                 // 消すとした行の数
-	filtered  int                 // 残すとした行の数
-	scans     []nukeLine          // Scan complete の行
-	ends      []string            // 終わりの行（msgNone か msgDryRun）
-	versions  int                 // 固定した版の行の数
-	denials   map[string]*denial  // 拒否で落ちた補助の要求の、診断の行ごとの欄と数
-	denied    map[[2]string]int   // 拒否で落ちた補助の要求の、資源の種類と operation ごとの数
-	findings  []finding           // 判定できないこと
-	unparsed  int                 // 読めない行の数
-	duplicate int                 // 同じ型で同じ識別子を2回消すとした行の数
+	removes   int
+	filtered  int
+	scans     []nukeLine         // Scan complete の行
+	ends      []string           // 終わりの行（msgNone か msgDryRun）
+	versions  int                // 固定した版の行の数
+	denials   map[string]*denial // 拒否で落ちた補助の要求の、診断の行ごとの欄と数
+	denied    map[[2]string]int  // 拒否で落ちた補助の要求の、資源の種類と operation ごとの数
+	findings  []finding
+	unparsed  int
+	duplicate int // 同じ型で同じ識別子を2回消すとした行の数
+
+	removing  bool                         // 削除の mode の出力として読む
+	states    map[string]map[string]string // 型ごとの、削除の段の識別子ごとの最後の状態
+	requests  []nukeLine                   // Removal requested の行
+	completes []nukeLine                   // Nuke complete の行
+	markers   int                          // msgFailedMarker の行の数
+	tail      int                          // msgFailedMarker の行の後の、失敗した資源の行の数
+	awaiting  bool                         // msgFailedMarker の行の後で、失敗した資源の行を読み、その理由の行をまだ読んでいない
+	// tailBroken は、msgFailedMarker の行の後が、資源の行と理由の行の組の並びと最後の fatal の行の順序に当たらないこと。
+	tailBroken bool
+	tailSeen   map[[2]string]bool   // msgFailedMarker の行の後に読んだ、失敗した資源の型と識別子
+	reasons    [][]publicdiag.Field // msgFailedMarker の行の後の、失敗の理由の行の診断の欄
+	fatal      int                  // msgFatalFailed の fatal の行の数
 }
 
 func splitLines(raw []byte) []string {
@@ -105,9 +139,12 @@ func splitLines(raw []byte) []string {
 }
 
 // parseNukeOutput は、aws-nuke の出力の行を読みます。空の行のほかは、どれもこの driver が知る文に当たらなければ読めない行と
-// 数える（知らない行を読み飛ばさない）。
-func parseNukeOutput(lines []string, region string) nukeOutput {
-	out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}}
+// 数える（知らない行を読み飛ばさない）。削除の段の行は removing のときだけ読み、dry-run の出力では読めない行にする。
+func parseNukeOutput(lines []string, region string, removing bool) nukeOutput {
+	out := nukeOutput{
+		listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{},
+		removing: removing, states: map[string]map[string]string{},
+	}
 
 	for _, raw := range lines {
 		if strings.TrimSpace(raw) == "" {
@@ -129,11 +166,24 @@ func parseNukeOutput(lines []string, region string) nukeOutput {
 	return out
 }
 
-// read は、1行を読みます。この driver が知る文に当たらなければ false を返す。
+// read は、1行を読みます。この driver が知る文に当たらなければ false を返す。msgFailedMarker の行の後は、失敗した資源の
+// 行と、失敗の理由の行と、終わりの fatal の行だけを読む。
 func (o *nukeOutput) read(l nukeLine, region string) bool {
+	if o.markers > 0 {
+		return o.readTail(l, region)
+	}
+
 	switch {
 	case l.Type != "" || l.State != "":
 		return o.readItem(l, region)
+	case o.removing && l.Level == "info" && strings.HasPrefix(l.Msg, msgRequested) && l.Waiting != nil && l.Failed != nil && l.Skipped != nil && l.Finished != nil:
+		o.requests = append(o.requests, l)
+	case o.removing && l.Level == "info" && strings.HasPrefix(l.Msg, msgComplete) && l.Failed != nil && l.Skipped != nil && l.Finished != nil:
+		o.completes = append(o.completes, l)
+	case o.removing && l.Level == "error" && l.Msg == msgFailedMarker:
+		o.markers++
+	case o.removing && l.Level == "info" && emptyingPattern.MatchString(l.Msg):
+		return slices.Contains(o.remove["S3Bucket"], emptyingPattern.FindStringSubmatch(l.Msg)[1])
 	case l.Level == "info" && strings.HasPrefix(l.Msg, msgScan) && l.Total != nil && l.Nukeable != nil && l.Filtered != nil:
 		o.scans = append(o.scans, l)
 	case l.Level == "info" && (l.Msg == msgNone || l.Msg == msgDryRun):
@@ -148,6 +198,10 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 		}
 
 		o.findings = append(o.findings, finding{"列挙に失敗した型がある", append([]publicdiag.Field{{Name: "resource", Value: resource}}, errorFields(l.Error)...)})
+	case o.removing && l.Level == "fatal" && l.Msg == msgFatalFailed:
+		o.fatal++
+	case o.removing && l.Level == "fatal" && l.Msg == fmt.Sprintf(msgMaxWait, maxWaitRetries):
+		o.findings = append(o.findings, finding{text: fmt.Sprintf("aws-nuke が、消えるのを待つ周の上限（%d 周）を超えて止まった", maxWaitRetries)})
 	case l.Level == "fatal":
 		for _, f := range msgFatal {
 			if strings.HasPrefix(l.Msg, f.prefix) {
@@ -187,9 +241,44 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 	return true
 }
 
+// readTail は、msgFailedMarker の行の後の1行を読みます。失敗した資源の行、型を持たない error の行（失敗の理由。msg は
+// 理由の文そのもの）、msgFatalFailed の fatal の行のほかは false を返す。libnuke v1.3.0 の handleFailure
+// （pkg/nuke/nuke.go）は、失敗の印の後に失敗した資源ごとに item.Print と、その理由の printLog.Error を続けて書き、
+// aws-nuke の main.go が最後に fatal の failed を書く。この順序（資源・理由の組の並び、最後に fatal）に当たらない行と、
+// 同じ資源の2つ目の行は tailBroken にする。
+func (o *nukeOutput) readTail(l nukeLine, region string) bool {
+	switch {
+	case l.Type != "" || l.State != "":
+		if l.State != "failed" || !o.readItem(l, region) {
+			return false
+		}
+
+		key := [2]string{l.Type, l.PropName}
+		if o.tailSeen == nil {
+			o.tailSeen = map[[2]string]bool{}
+		}
+
+		o.tailBroken = o.tailBroken || o.awaiting || o.fatal > 0 || o.tailSeen[key]
+		o.tailSeen[key] = true
+		o.awaiting = true
+		o.tail++
+	case l.Level == "error":
+		o.tailBroken = o.tailBroken || !o.awaiting || o.fatal > 0
+		o.awaiting = false
+		o.reasons = append(o.reasons, errorFields(l.Msg))
+	case l.Level == "fatal" && l.Msg == msgFatalFailed:
+		o.tailBroken = o.tailBroken || o.awaiting
+		o.fatal++
+	default:
+		return false
+	}
+
+	return true
+}
+
 // readItem は、資源の1行を読みます。型が includes に無いか、その型を列挙するリージョンでないか、識別子の欄が
-// 食い違うか、dry-run の状態（消す・残す）でなければ false を返す。識別子は prop:Name で、name はその型の接頭辞を
-// 付けた形でなければならない。
+// 食い違うか、dry-run の状態（消す・残す）でなく、削除の mode の削除の段の状態（removeStates）でもなければ false を
+// 返す。識別子は prop:Name で、name はその型の接頭辞を付けた形でなければならない。
 func (o *nukeOutput) readItem(l nukeLine, region string) bool {
 	t, ok := findType(l.Type)
 	if !ok || l.Level != "info" || l.PropName == "" || l.Name != t.display+l.PropName || l.Owner != t.owner(region) {
@@ -197,6 +286,20 @@ func (o *nukeOutput) readItem(l nukeLine, region string) bool {
 	}
 
 	id := l.PropName
+
+	if msg, ok := removeStates[l.State]; ok && o.removing {
+		if l.Msg != msg {
+			return false
+		}
+
+		if o.states[t.name] == nil {
+			o.states[t.name] = map[string]string{}
+		}
+
+		o.states[t.name][id] = l.State
+
+		return true
+	}
 
 	switch {
 	case l.State == "new" && l.Msg == msgWouldRemove:
@@ -311,6 +414,8 @@ func (o nukeOutput) report(r *report, s leftover.Set) bool {
 	}
 
 	switch {
+	case o.removing:
+		// 削除の mode の終わりの形は judgeRemoval が見る。
 	case len(o.ends) != 1:
 		findings = append(findings, finding{text: fmt.Sprintf("dry-run の終わりの行が %d 行（1行でない）", len(o.ends))})
 	case (o.ends[0] == msgNone) != (o.removes == 0):
