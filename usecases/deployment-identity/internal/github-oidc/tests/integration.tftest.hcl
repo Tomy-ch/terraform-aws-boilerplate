@@ -188,7 +188,7 @@ run "integration_role_in_sandbox" {
     error_message = "検証の role が、role への権限の付与・boundary の付け外し・PassRole・alias の付け替え・暗号操作のどれかを許しています。"
   }
 
-  # 検証の driver が複製へ送る aws の要求（scripts/replica-test/probe.go と residue.go の argv）の Action。常駐への否定の
+  # 検証の driver が複製へ送る aws の要求（scripts/replica-test と scripts/replica-probe-state-backend の argv）の Action。常駐への否定の
   # 確かめの要求（get-bucket-tagging・get-role・常駐の鍵への untag-resource）は Deny が拒むので、ここに入れない。
   assert {
     condition = alltrue([

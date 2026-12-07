@@ -63,6 +63,11 @@ scripts/ci-gate/                      @Tomy-ch
 scripts/tf-local/                     @Tomy-ch
 scripts/oidc-job-lint/                @Tomy-ch
 scripts/replica-test/                 @Tomy-ch
+scripts/replica-probe-state-backend/  @Tomy-ch
+scripts/sandbox-cleanup/              @Tomy-ch
+scripts/lib/replica/                  @Tomy-ch
+scripts/lib/leftover/                 @Tomy-ch
+scripts/lib/publicdiag/               @Tomy-ch
 # 出所の検査と判定の job が run: の閉じた集合の外に置ける download の step の正本と、その比べ方。書き換えると、閉じた集合の
 # 外の run: を正本として通せる。
 .github/actions/go-modules/           @Tomy-ch

@@ -354,7 +354,8 @@ func (j *job) check(ok bool, text string) {
 // 埋めない）ので、dry-run の照らし合わせは alias の名前しか比べられない。参照先は nuke の直前の目的であるここで確かめ、
 // 違うか、alias が無くなっていれば NG にする。一覧を読めなければ errResponse にする。
 func (j *job) checkAliasTargets(s leftover.Set) error {
-	if len(s.Aliases) == 0 {
+	names := s.IDs("kms-alias")
+	if len(names) == 0 {
 		j.r.ok("照合の余剰に alias が無い（参照先を確かめる alias が無い）")
 
 		return nil
@@ -367,13 +368,13 @@ func (j *job) checkAliasTargets(s leftover.Set) error {
 
 	differs := 0
 
-	for _, a := range s.Aliases {
-		if target, ok := current[a.Name]; !ok || target != a.Target {
+	for _, name := range names {
+		if target, ok := current[name]; !ok || target != s.AliasTargets[name] {
 			differs++
 		}
 	}
 
-	j.check(differs == 0, fmt.Sprintf("照合の余剰の alias の参照先が、いまの参照先と同じ（%d 件のうち違うか無いもの %d 件）", len(s.Aliases), differs))
+	j.check(differs == 0, fmt.Sprintf("照合の余剰の alias の参照先が、いまの参照先と同じ（%d 件のうち違うか無いもの %d 件）", len(names), differs))
 
 	return nil
 }

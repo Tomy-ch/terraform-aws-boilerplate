@@ -1,5 +1,5 @@
 // Package main は、実環境テストの照合（scripts/replica-test leftovers）が余剰とした複製を、sandbox で消す掃除の driver
-// （ADR-0702 決定1・26）。Bucket・role・alias は aws-nuke に消させ、鍵は aws で30日の削除を予約する。1回の起動は1つの
+// （ADR-0702 決定1・26）。消し方が nuke の種類（Bucket・role・alias）は aws-nuke に消させ、消し方が schedule の鍵は aws で30日の削除を予約し、消し方が none の種類は消さない。1回の起動は1つの
 // 目的を持ち、aws か aws-nuke のどちらか一方だけを起動する（ADR-0702 決定24）。目的の間の順序は make が持ち、後の目的は
 // 入口で前の目的の結果（作業ディレクトリの results/<目的>）を読み、起動できる値でなければ何も起動しない。
 //
@@ -24,7 +24,7 @@
 // 確認の記録と余剰から aws-nuke の設定を組み、作業ディレクトリへ 0600 で置いて aws-nuke を起動する。-mode dry-run は
 // 消すとした識別子の集合を型ごとに余剰の集合と照らす。-mode remove は、guard と dry-run の結果が 0 で、組み直した設定が
 // dry-run の設定のファイルとバイト列で同じときだけ、削除の flag（--no-dry-run）と、消えるのを待つ周の上限を足して起動する。
-// 削除の flag を組むのはこの mode だけで、3つの型の余剰が0件なら起動しない。削除の出力は、型ごとに余剰の識別子だけを
+// 削除の flag を組むのはこの mode だけで、消す余剰が0件なら起動しない。余剰が消す側に持つ種類（aws-nuke の型）が無い usecase は、どの mode でも設定を書かず、aws-nuke を起動しない。削除の出力は、型ごとに余剰の識別子だけを
 // 消そうとしたことと、終わりの形（すべて消えた・消せないものが残った）を読む。待つ周の上限を超えた aws-nuke と、dry-run の
 // 集合に在って削除の起動の列挙に現れない余剰（消えたのか、列挙から黙って落ちたのか区別できない）は判定できないとする。
 //
@@ -87,6 +87,7 @@ var (
 	errResponse     = xerrors.New("❌ aws の応答を読めません")
 	errNuke         = xerrors.New("❌ aws-nuke を起動できません")
 	errNukeOutput   = xerrors.New("❌ aws-nuke の結果から判定できません")
+	errNoNukeTypes  = xerrors.New("❌ aws-nuke に消させる種類が無いので、設定を組みません")
 	errNG           = xerrors.New("❌ 期待と合わない結果があります")
 	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
 )
