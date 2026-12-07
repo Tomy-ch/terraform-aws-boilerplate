@@ -75,7 +75,7 @@ unsupported:
 - 委任管理者の指定は `organization-baseline` が持つ。CloudTrail の信頼アクセスは、人の手順で有効にする（organization-baseline/ADR-0001 決定5）
 - 証跡の保管庫（Bucket と鍵）は `audit-evidence` が持つ
 - 通知の Topic は、security のアカウントの `ops-notification` が持つ
-- 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は管理アカウントの主体が消す（`deny-detection-stop` は security の break-glass の role にも trail の削除を拒む。[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定3）。Log Group は削除の保護を外す変更の後に消せる。鍵は、`deny-detection-stop` の鍵の文を外す変更を昇格してから、人が予定削除する（同 決定5）。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
+- 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は管理アカウントの主体が消す（`deny-detection-stop` は、Security の OU に付いている間、security の break-glass の role にも trail の削除を拒む。[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定3）。Log Group は削除の保護を外す変更の後に消せる。鍵は、`deny-detection-stop` が Security の OU に付いているなら、その鍵の文を外す変更を昇格してから、人が予定削除する（同 決定5）。付け先は [organization-baseline/ADR-0101](../organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5 と `usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets` が持つ。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
 
 ## 依存するユースケースと apply の順序
 
