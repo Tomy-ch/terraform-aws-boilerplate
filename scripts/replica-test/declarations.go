@@ -23,9 +23,21 @@ const (
 	versionsUsecase = "state-backend"
 )
 
-// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、引数は make とシェルの変数・
-// make の関数・flag の字だけを持ち（付け替え・連結・コメントの字を持たない）、失敗を `|| true;` で受ける形に限る。
-var probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*) [A-Za-z0-9_$(){}"/., -]* \|\| true;$`)
+// 検証の中身の段の呼び出しの引数の形。値は、引用したシェルの変数・make の変数・make の abspath・字面の語のどれかで、引数は
+// シェルの変数・flag・`=` で値を結んだ flag・値のどれか。
+const (
+	probeValue = `(?:"\$\$[a-z_]+"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)|[a-z0-9][a-z0-9/._-]*)`
+	probeArg   = `(?:\$\$[a-z_]+|-[a-z][a-z-]*(?:=` + probeValue + `)?|` + probeValue + `)`
+)
+
+var (
+	// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、引数は probeArg の形だけを
+	// 持ち、失敗を `|| true;` で受ける形に限る。
+	probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*)(?: ` + probeArg + `)* \|\| true;$`)
+
+	// makeCommentPattern は、make の行のコメントの始まり（エスケープしていない `#`）。
+	makeCommentPattern = regexp.MustCompile(`(?:^|[^\\])#`)
+)
 
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
@@ -171,7 +183,7 @@ func (j *job) checkProbeLines(d declaration) {
 }
 
 // probeCalls は、ci.mk の中身 mk から、usecase の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
-// 本文の最後の行のほかは継続の `\` で終わり、どの行も probeLinePattern に当たり、コマンドの置き換えを持たなければ true を返す。
+// 本文の最後の行のほかは継続の `\` で終わり、どの行も probeLinePattern に当たれば true を返す。
 // make は同じ名前の後の定義を使うので、名前を持つ行は、コメントのほかは define の行だけにする。
 func probeCalls(mk, usecase string) ([]string, bool) {
 	const continued = " \\"
@@ -184,7 +196,10 @@ func probeCalls(mk, usecase string) ([]string, bool) {
 	defs, in := 0, false
 
 	for line := range strings.SplitSeq(mk, "\n") {
-		code, _, _ := strings.Cut(line, "#")
+		code := line
+		if at := makeCommentPattern.FindStringIndex(line); at != nil {
+			code = line[:at[1]-1]
+		}
 
 		switch {
 		case in && line == "endef":
@@ -209,7 +224,7 @@ func probeCalls(mk, usecase string) ([]string, bool) {
 		call, more := strings.CutSuffix(line, continued)
 
 		m := probeLinePattern.FindStringSubmatch(call)
-		if m == nil || more != (i < len(body)-1) || strings.Contains(call, "$$(") {
+		if m == nil || more != (i < len(body)-1) {
 			return nil, false
 		}
 

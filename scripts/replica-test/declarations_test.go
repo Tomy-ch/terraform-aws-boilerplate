@@ -695,13 +695,13 @@ func Test_job_checkProbeLines(t *testing.T) {
 		assert.Empty(t, check(h))
 	})
 
-	t.Run("実物の段の引数の形（make の関数、引用した変数）を読む", func(t *testing.T) {
+	t.Run("段の引数の形（make の関数、make の変数、引用した変数、= で結んだ flag）を読む", func(t *testing.T) {
 		t.Parallel()
 
 		h := declarationsRepo(t)
 		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte("define CI_TEST_PROBES_state-backend\n" +
 			"$$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \\\n" +
-			"\t$$pb e2e $$common -region \"$$region\" || true; \\\n" +
+			"\t$$pb e2e $$common -region=\"$$region\" || true; \\\n" +
 			"\t$$pb deny $$common -region \"$$region\" -resident $(TF_LOCAL_PROJECT) || true;\nendef\n")
 
 		assert.Empty(t, check(h))
@@ -729,16 +729,19 @@ func Test_job_checkProbeLines(t *testing.T) {
 		"define が無い":             "define CI_TEST\nendef\n",
 		"別の usecase の define だけ": probeLines("other", "backend-write", "e2e", "deny"),
 		"同じ名前の define が後ろにもう1つ在る（make は後の定義を使う）": good + two,
-		"endef で閉じていない":                       strings.TrimSuffix(good, "endef\n"),
-		"define の外で名前へ代入している":                 good + "CI_TEST_PROBES_state-backend = true;\n",
-		"1行が段を2つ呼ぶ（結果は後の起動が上書きする）":            strings.Replace(good, "\t$$pb e2e $$common || true; \\", "\t$$pb e2e $$common || true; $$pb e2e $$common || true; \\", 1),
-		"段の失敗を || true で受けない行":                strings.Replace(good, "\t$$pb e2e $$common || true; \\", "\t$$pb e2e $$common; \\", 1),
-		"本文にコメントの行（外した段）が在る":                  strings.Replace(two, "endef\n", "# $$pb deny $$common || true;\nendef\n", 1),
-		"本文に段の呼び出しでない行が在る":                    strings.Replace(good, "endef\n", "\techo done;\nendef\n", 1),
-		"先頭の段の行が継続の \\ を持たない（後の段が別のレシピの行になる）": strings.Replace(good, "$$pb backend-write $$common || true; \\", "$$pb backend-write $$common || true;", 1),
-		"最後の段の行が継続の \\ を持つ":                   strings.Replace(good, "$$pb deny $$common || true;", "$$pb deny $$common || true; \\", 1),
-		"段の引数が入力の付け替えを持つ（失敗すると段が起動しない）":       strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common < \"$$missing\"", 1),
-		"段の引数がコマンドの置き換えを持つ":                   strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$(true)", 1),
+		"endef で閉じていない":                            strings.TrimSuffix(good, "endef\n"),
+		"define の外で名前へ代入している":                      good + "CI_TEST_PROBES_state-backend = true;\n",
+		"1行が段を2つ呼ぶ（結果は後の起動が上書きする）":                 strings.Replace(good, "\t$$pb e2e $$common || true; \\", "\t$$pb e2e $$common || true; $$pb e2e $$common || true; \\", 1),
+		"段の失敗を || true で受けない行":                     strings.Replace(good, "\t$$pb e2e $$common || true; \\", "\t$$pb e2e $$common; \\", 1),
+		"本文にコメントの行（外した段）が在る":                       strings.Replace(two, "endef\n", "# $$pb deny $$common || true;\nendef\n", 1),
+		"本文に段の呼び出しでない行が在る":                         strings.Replace(good, "endef\n", "\techo done;\nendef\n", 1),
+		"先頭の段の行が継続の \\ を持たない（後の段が別のレシピの行になる）":      strings.Replace(good, "$$pb backend-write $$common || true; \\", "$$pb backend-write $$common || true;", 1),
+		"最後の段の行が継続の \\ を持つ":                        strings.Replace(good, "$$pb deny $$common || true;", "$$pb deny $$common || true; \\", 1),
+		"段の引数が入力の付け替えを持つ（失敗すると段が起動しない）":            strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common < \"$$missing\"", 1),
+		"引用を次の行で閉じる（後の段が引数に入り、起動しない）":              strings.Replace(strings.Replace(good, "$$pb backend-write $$common", "$$pb backend-write $$common -fixture \"path", 1), "$$pb e2e $$common", "$$pb e2e $$common\"", 1),
+		"段の引数が make の error の関数を持つ（展開で make が止まる）": strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -fixture $(error missing)", 1),
+		"エスケープした # の後ろで、target ごとに名前へ代入している":       good + "alias\\#1 ci-test: CI_TEST_PROBES_state-backend = true;\n",
+		"段の引数がコマンドの置き換えを持つ":                        strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$(true)", 1),
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()
