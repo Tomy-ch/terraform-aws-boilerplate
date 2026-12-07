@@ -620,6 +620,11 @@ func Test_planKey(t *testing.T) {
 
 			_, err = applyKey("1", n, "admin-identity")
 			assert.Equal(t, tfoutput.ValidCounter(n), err == nil, "attempt "+n)
+
+			if n != "" {
+				_, err = planKey(n, "", "1", "1", "admin-identity")
+				assert.Equal(t, tfoutput.ValidCounter(n), err == nil, "Pull Request "+n)
+			}
 		}
 	})
 

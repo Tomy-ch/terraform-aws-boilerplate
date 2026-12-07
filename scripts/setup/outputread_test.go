@@ -432,14 +432,14 @@ func Test_checkOutputRead(t *testing.T) {
 			orList(state, orStateKey):                             orListing(orStateKey, "2026-12-07T02:00:00+00:00"),
 			orGet(state, orStateKey):                              orDenied(t),
 		})
-		o := orOptions(f, orOrgAdmin, orReadOnly)
+		o := orOptions(f, orReadOnly, orOrgAdmin)
 		o.env = "admin"
 		require.ErrorIs(t, checkOutputRead(o, testClient(f), &out), errNG)
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 		require.Len(t, lines, 9)
 		assert.Equal(t, []string{
-			"❌ apply の identity root の全文（apply/）: tabp-organization-admin は AccessDenied で読めない",
 			"✅ apply の identity root の全文（apply/）: tabp-read-only は AccessDenied で読めない",
+			"❌ apply の identity root の全文（apply/）: tabp-organization-admin は AccessDenied で読めない",
 		}, lines[5:7])
 		assert.Equal(t, 1, strings.Count(out.String(), "❌"))
 	})
@@ -859,6 +859,14 @@ func Test_outputTargets(t *testing.T) {
 	})
 }
 
+// orSameName は、一覧の key の permission set の名前だけを `<project>-<as>` にする、宣言の書き換え。
+func orSameName(key, as string) func(map[string]string) {
+	return func(m map[string]string) {
+		expr := `"${var.project}-${replace(each.key, "_", "-")}"`
+		m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, expr, `each.key == "`+key+`" ? "${var.project}-`+as+`" : `+expr, 1)
+	}
+}
+
 func Test_readOutputReadDecl(t *testing.T) {
 	t.Parallel()
 
@@ -927,13 +935,13 @@ func Test_readOutputReadDecl(t *testing.T) {
 		"読み手が字面でない": {"dev", func(m map[string]string) {
 			m[root] = strings.Replace(m[root], `"tabp-terraform-plan"`, "var.reader", 1)
 		}, errDeclShape},
-		"読み手が一覧に無い名前":                {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-nope") }, errDeclShape},
-		"読み手が一覧に在る別の permission set": {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-billing") }, errDeclShape},
-		"permission set の名前が重なる": {"dev", func(m map[string]string) {
-			m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, `"${var.project}-${replace(each.key, "_", "-")}"`, `"${var.project}-terraform-plan"`, 1)
-		}, errDeclShape},
-		"読み手が read-only":          {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-read-only") }, errDeclShape},
-		"読み手が organization_admin": {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-organization-admin") }, errDeclShape},
+		"読み手が一覧に無い名前":                            {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-nope") }, errDeclShape},
+		"読み手が一覧に在る別の permission set":             {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-billing") }, errDeclShape},
+		"read_only と organization_admin の名前が重なる": {"dev", orSameName("organization_admin", "read-only"), errDeclShape},
+		"読み手と read_only の名前が重なる":                 {"dev", orSameName("read_only", "terraform-plan"), errDeclShape},
+		"読み手と organization_admin の名前が重なる":        {"dev", orSameName("organization_admin", "terraform-plan"), errDeclShape},
+		"読み手が read-only":                         {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-read-only") }, errDeclShape},
+		"読み手が organization_admin":                {"dev", func(m map[string]string) { m[root] = orRootTF("dev", "tabp-organization-admin") }, errDeclShape},
 		"一覧に read_only が無い": {"dev", func(m map[string]string) {
 			m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, "read_only ", "viewer ", 1)
 		}, errDeclShape},
