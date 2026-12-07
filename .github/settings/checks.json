@@ -155,6 +155,7 @@
         "docs/setup/bootstrap.md",
         "conftest/plan/decl.json",
         "scripts/replica-test/expected/**",
+        "scripts/replica-test/pending-usecases.json",
         "usecases/*/tests/integration/replica/**",
         "mise.toml",
         "mise.lock"

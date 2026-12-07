@@ -38,7 +38,8 @@ var (
 	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
 )
 
-// CommonSteps は、どの usecase の宣言でも名前の決まっている段（検証の段のほか）を返します。
+// CommonSteps は、検証の driver が名前を持つ段（apply・present・drift・destroy の2つ・empty-versions・residue）を返します。destroy が
+// clean だけの宣言は、このうち版を消す2つを持たない（Declaration.Steps）。
 func CommonSteps() []string {
 	return slices.Clone(commonSteps)
 }
@@ -369,4 +370,17 @@ func duplicated(values []string) bool {
 	sorted := slices.Sorted(slices.Values(values))
 
 	return len(slices.Compact(sorted)) != len(values)
+}
+
+// DeclaredKinds は、宣言した種類の公開の語を、種類の表の順（公開の行に並べる順）で返します。
+func (d Declaration) DeclaredKinds() []string {
+	var names []string
+
+	for _, k := range Kinds() {
+		if _, ok := d.Kinds[k.Name]; ok {
+			names = append(names, k.Name)
+		}
+	}
+
+	return names
 }

@@ -19,6 +19,7 @@ cox_decl := {
 	"singletons": fixture_decl.singletons,
 	"unrelated_deprecated_arguments": fixture_decl.unrelated_deprecated_arguments,
 	"inline_owned": {"aws_route_table": {"route": "経路を排他に持つ"}},
+	"fixture_internals": {},
 }
 
 cox_schema := object.union(fixture_schema, {
