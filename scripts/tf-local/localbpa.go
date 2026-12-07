@@ -18,19 +18,8 @@ import (
 )
 
 // VPC Block Public Access の create が taint されたときに、所有者（人）が手元から state だけを直す入口
-// （local.mk の local-bpa-reimport-<env>）の段。v1.0.0 で削除: #141
-//
-// provider の waiter は、Modify の直後の Describe が default-state を返すと、AWS 側の設定は進んでいるのに create を
-// 失敗にして taint する（hashicorp/terraform-provider-aws の #49517・#50832）。taint された state は region に provider の
-// 既定の region を持つので、replace の destroy は別の region の BPA を off にする（同 #50838）。apply を走らせ直さず、
-// 次の順で取り込み直す。
-//
-//	ci-prepare -mode local（workload root）・local-tree・ci-init の後に、
-//	local-bpa-check は aws だけを起動し、region ごとに設定が bpaMode で update-complete であることを読み取りで確かめる。
-//	local-bpa-import は terraform だけを起動し、region ごとに state に在れば外して、`<region>@<region>` で import する。
-//	local-bpa-show は terraform だけを起動し、取り込んだ state の id・region・mode が region と bpaMode であることを確かめる。
-//
-// どの段が落ちても make はそこで止まる。
+// （local.mk の local-bpa-reimport-<env>）の段。原因と回復は usecases/account-baseline/README.md の故障モードの表と
+// docs/setup/account-baseline.md 3.3 が持つ。v1.0.0 で削除: #141
 
 const (
 	stageBPACheck  = "bpa-check"
@@ -42,17 +31,13 @@ const (
 	stepBPAImport    = "terraform-import"
 	stepBPAShow      = "terraform-show-state"
 
-	// bpaAddressFormat は、account-baseline を呼ぶ env の workload root での、VPC BPA の resource の address。module と
-	// resource の名前の正本は env/<env>/main.tf・usecases/account-baseline/main.tf・internal/regional-controls/main.tf。
 	bpaAddressFormat = `module.account_baseline.module.regional_controls.aws_vpc_block_public_access_options.this["%s"]`
-	// bpaMode は、internal/regional-controls が宣言する internet_gateway_block_mode。
-	bpaMode = "block-bidirectional"
-	// bpaComplete は、AWS 側の設定の反映が終わった状態。
-	bpaComplete = "update-complete"
+	bpaMode          = "block-bidirectional"
+	bpaComplete      = "update-complete"
 )
 
-// bpaEnvs は、local.mk が local-bpa-reimport-<env> を持つ env。 v1.0.0 で削除: #141
-var bpaEnvs = []string{"admin", "security", "log-archive"}
+// v1.0.0 で削除: #141
+var bpaEnvs = []string{"admin", "security", "log-archive", "dev", "stg", "prd"}
 
 var (
 	// bpaSummary と bpaDetail は、provider の waiter が default-state を見て create を失敗にした診断の summary と detail。
@@ -86,7 +71,7 @@ func bpaRegions(raw string) ([]string, error) {
 	return regions, nil
 }
 
-// bpaAddress は、region の VPC BPA の resource の address です。 v1.0.0 で削除: #141
+// v1.0.0 で削除: #141
 func bpaAddress(region string) string {
 	return fmt.Sprintf(bpaAddressFormat, region)
 }
@@ -184,8 +169,7 @@ func bpaShowValues(raw []byte) (map[string]bpaShown, error) {
 	return values, nil
 }
 
-// localBPACheckStep は local-bpa-check です。ci-prepare -mode local・local-tree・ci-init の後に、前の試みの印を外して
-// から、REGIONS のそれぞれで AWS 側の設定が bpaMode で update-complete であることを読み取りで確かめ、region を state に
+// localBPACheckStep は local-bpa-check です。前の試みの印を外してから、REGIONS のそれぞれで AWS 側の設定が bpaMode で update-complete であることを読み取りで確かめ、region を state に
 // 残します。1つでも違えば、state に触る前に止めます。 v1.0.0 で削除: #141
 func localBPACheckStep(args []string, d deps, stdout io.Writer) (string, error) {
 	var raw string
@@ -322,7 +306,7 @@ func localBPAShowStep(args []string, d deps, stdout io.Writer) (string, error) {
 		}
 	}
 
-	return "✅ 取り込んだ state は region と宣言の mode を持っています。local-plan-<env>-workload で No changes を確かめてください", nil
+	return "✅ 取り込んだ state は region と宣言の mode を持っています。CI の apply を走らせ直す前に、docs/setup/account-baseline.md 3.3 の手順3 で BPA の replace が消えたことを確かめてください", nil
 }
 
 // bpaDefaultState は、error の診断が、provider の waiter が default-state を見て VPC BPA の create を失敗にしたもの
@@ -339,8 +323,8 @@ func bpaDefaultState(diag streamDiagnostic) (string, bool) {
 	return m[1], true
 }
 
-// bpaRecovery は、apply の stream に bpaDefaultState の診断があれば、env の回復の入口を名指す1行を返します。
-// v1.0.0 で削除: #141
+// bpaRecovery は、d に bpaDefaultState の診断の region があれば、回復の1行を返します。env に入口があれば入口を、
+// 入口の無い env と sandbox では手順書を名指します。無ければ nil です。 v1.0.0 で削除: #141
 func bpaRecovery(d streamDiag, env string) []string {
 	if len(d.BPARegions) == 0 {
 		return nil
