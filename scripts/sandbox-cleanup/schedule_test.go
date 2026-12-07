@@ -314,8 +314,21 @@ func Test_job_scheduleKeys(t *testing.T) {
 
 		s := twoKeys()
 		s.Undeletable = map[string]int{"iam-role": 1}
-		code, out, _, _ := scheduleCase(t, s, "0", scheduleResponses(keyID, otherKeyID), nil)
+		code, out, fa, work := scheduleCase(t, s, "0", scheduleResponses(keyID, otherKeyID), nil)
 		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "0", readResult(t, work, "schedule-keys"))
+		assert.Equal(t, "✅ 鍵の削除を 30 日で予約した\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=2\n", out)
+
+		var calls []string
+		for _, c := range fa.calls {
+			calls = append(calls, strings.Join(strings.Fields(c)[:2], " "))
+		}
+
+		assert.Equal(t, []string{
+			"s3api list-buckets",
+			"kms describe-key", "kms list-resource-tags", "kms list-aliases", "kms schedule-key-deletion",
+			"kms describe-key", "kms list-resource-tags", "kms list-aliases", "kms schedule-key-deletion",
+		}, calls)
 	})
 
 	t.Run("照合の余剰に無かった複製の Bucket が一覧に在れば、鍵を読まず予約もせずに2", func(t *testing.T) {

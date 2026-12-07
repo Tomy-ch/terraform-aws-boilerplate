@@ -594,7 +594,8 @@ func Test_run(t *testing.T) {
 		var out bytes.Buffer
 
 		require.NoError(t, runErr([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d))
-		assert.Equal(t, 4, strings.Count(out.String(), "✅"))
+		assert.Equal(t, 5, strings.Count(out.String(), "✅"))
+		assert.Contains(t, out.String(), "診断: kind=residue; resource=iam-role; count=4")
 		assert.Contains(t, out.String(), "✅ 記録した資源が、すべてこの run の資源として見える")
 		assertPublic(t, out.String())
 	})
@@ -608,8 +609,9 @@ func Test_run(t *testing.T) {
 
 		err := runErr([]string{"present", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work}, &out, h.d)
 		require.ErrorIs(t, err, errNG)
-		assert.Equal(t, 3, strings.Count(out.String(), "❌"))
+		assert.Equal(t, 4, strings.Count(out.String(), "❌"))
 		assert.Contains(t, out.String(), "診断: kind=residue; resource=s3-bucket; count=0")
+		assert.Contains(t, out.String(), "診断: kind=residue; resource=iam-role; count=0")
 		assert.Contains(t, out.String(), "⚠️ apply の記録が無いので")
 	})
 

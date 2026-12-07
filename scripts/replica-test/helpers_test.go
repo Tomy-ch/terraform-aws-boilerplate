@@ -49,7 +49,7 @@ const (
 var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 
 const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase",
-"present":{"s3-bucket":3,"kms-key":2,"kms-alias":2},
+"present":{"s3-bucket":3,"kms-key":2,"kms-alias":2,"iam-role":4},
 "residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`
 
 func declTags() leftover.Tags {

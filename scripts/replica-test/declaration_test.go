@@ -23,7 +23,7 @@ func Test_readDeclaration(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, declaration{
 			Usecase: "state-backend", NamePrefix: "itsb", RunTag: "tabp:run", UsecaseTag: "tabp:usecase",
-			Present:    map[string]int{"s3-bucket": 3, "kms-key": 2, "kms-alias": 2},
+			Present:    map[string]int{"s3-bucket": 3, "kms-key": 2, "kms-alias": 2, "iam-role": 4},
 			ResidueKey: residueKey{State: "PendingDeletion", DeletionAfterDays: 30, ToleranceHours: 24},
 		}, d)
 	})
@@ -47,7 +47,7 @@ func Test_readDeclaration(t *testing.T) {
 		"residue_key の欠け": {strings.Replace(declJSON, `,
 "residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}`, "", 1), "residue_key.state"},
 		"present の欠け": {strings.Replace(declJSON, `
-"present":{"s3-bucket":3,"kms-key":2,"kms-alias":2},`, "", 1), "present が空です"},
+"present":{"s3-bucket":3,"kms-key":2,"kms-alias":2,"iam-role":4},`, "", 1), "present が空です"},
 		"present の数が整数でない": {strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":3.5`, 1), ""},
 		"present の数が文字列":   {strings.Replace(declJSON, `"s3-bucket":3`, `"s3-bucket":"3"`, 1), ""},
 	} {

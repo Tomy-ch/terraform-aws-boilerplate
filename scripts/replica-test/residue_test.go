@@ -385,6 +385,7 @@ func applied() inventory {
 	return inventory{
 		buckets: []string{thisRun + "-sandbox-tfstate-x", thisRun + "-sandbox-tfplan-x", thisRun + "-sandbox-tfapply-x", pastRun + "-sandbox-tfstate-x"},
 		aliases: []string{"alias/" + thisRun + "-sandbox-tfstate", "alias/" + thisRun + "-sandbox-tfoutput"},
+		roles:   []string{thisRun + "-sandbox-ci-apply-identity", thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-unlock", thisRun + "-sandbox-ci-unlock-identity", pastRun + "-sandbox-ci-plan"},
 		keys: []replicaKey{
 			{id: ownKey, run: thisRun, state: "Enabled"}, {id: outputKey, run: thisRun, state: "Enabled"}, {id: pastKey, run: pastRun, state: "PendingDeletion"},
 		},
@@ -411,8 +412,9 @@ func Test_checkPresent(t *testing.T) {
 
 		out, err := runCheck(t, func(r *report) { checkPresent(r, testDecl(t), applied(), thisRun) })
 		require.NoError(t, err)
-		assert.Equal(t, 3, strings.Count(out, "✅"))
+		assert.Equal(t, 4, strings.Count(out, "✅"))
 		assert.Contains(t, out, "診断: kind=residue; resource=s3-bucket; count=3")
+		assert.Contains(t, out, "診断: kind=residue; resource=iam-role; count=4")
 	})
 
 	t.Run("run の値が接頭辞になる別の run の資源を数えない", func(t *testing.T) {
@@ -468,8 +470,9 @@ func Test_checkPresent(t *testing.T) {
 
 		out, err := runCheck(t, func(r *report) { checkPresent(r, testDecl(t), inventory{}, thisRun) })
 		require.ErrorIs(t, err, errNG)
-		assert.Equal(t, 3, strings.Count(out, "❌"))
+		assert.Equal(t, 4, strings.Count(out, "❌"))
 		assert.Contains(t, out, "診断: kind=residue; resource=kms-key; count=0")
+		assert.Contains(t, out, "診断: kind=residue; resource=iam-role; count=0")
 	})
 
 	t.Run("鍵が削除待ちなら数えない", func(t *testing.T) {

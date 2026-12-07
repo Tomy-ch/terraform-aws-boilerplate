@@ -49,6 +49,26 @@ func Test_buildConfig(t *testing.T) {
 		}, parse(t, raw))
 	})
 
+	t.Run("設定の全文は、型の順と filter の並びまで変わらない", func(t *testing.T) {
+		t.Parallel()
+
+		raw, err := buildConfig(validGuard(), validSet())
+		require.NoError(t, err)
+		assert.Equal(t, strings.Join([]string{
+			"regions:", "    - " + region, "    - global",
+			"blocklist:", `    - "` + security + `"`, `    - "` + logArchive + `"`, `    - "` + prd + `"`, `    - "` + management + `"`,
+			"blocklist-terms:", "    - log-archive", "    - prd", "    - security",
+			"resource-types:", "    includes:", "        - S3Bucket", "        - IAMRole", "        - KMSAlias",
+			"accounts:", `    "` + sandbox + `":`, "        filters:",
+			"            IAMRole:", "                - property: Name", "                  type: In", "                  values:",
+			"                    - " + role, "                  invert: true",
+			"            KMSAlias:", "                - property: Name", "                  type: In", "                  values:",
+			"                    - " + aliasName, "                  invert: true",
+			"            S3Bucket:", "                - property: Name", "                  type: In", "                  values:",
+			"                    - " + bucket, "                    - " + bucket2, "                  invert: true", "",
+		}, "\n"), string(raw))
+	})
+
 	t.Run("アカウントの ID は文字列の key と値として書く", func(t *testing.T) {
 		t.Parallel()
 
