@@ -6,7 +6,7 @@
 // project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
 //
 //	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
-//	      [-ou <OU 名>] [-report-id <ReportId>]
+//	      [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>]
 //	      [-users <label>=<user 名>[,...] [-groups <label>=<group 名>[,...]]]
 //	      [-environments <env>[,<env>...] -repo <owner>/<repo> [-replace]]
 //
@@ -41,6 +41,10 @@
 //	ec2-report-check       3.15 手順2: ec2-report が出した ReportId の report を、終わるまで待ち、要約を ec2-defaults と突き合わせる
 //	                       （-usecase・-report-id。-env か -ou は ec2-report と同じ）
 //	ec2-report-cancel      3.15: 走っている report を止める
+//	ec2-impact             3.15 手順3: -env のメンバーアカウントの資格情報で、使えるすべてのリージョンの、ec2-defaults を付けると
+//	                       変わって困る resource（公開の snapshot・AMI、HttpTokens が optional の起動テンプレート・起動設定・
+//	                       instance と IMDSv1 の利用）を読む。資格情報のアカウントは、-org-profile（管理アカウントの report の
+//	                       role の profile）で組織から引いた <project>-<env> の ID と比べる（-usecase・-env・-org-profile。-ids で ID も出す）
 //	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
 //
 // 入口（bootstrap の手順書。資格情報は bootstrap の一時 IAM user）:
@@ -97,7 +101,8 @@
 // 終了コードは、0 が完了か確認の一致、1 が確認の NG か、実環境の状態が前提に合わず書かなかったこと（OU や
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
 // zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
-// Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報）、2 がそれ以外（引数の誤り、宣言に無い
+// Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報、ec2-impact の -env のアカウントで
+// ない資格情報、member-email-update・ec2-report・ec2-impact の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
 // env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
@@ -118,7 +123,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -148,6 +153,9 @@ type options struct {
 	// ou は、Root の直下の OU の名前。reportID は、ec2-report が出した ReportId。
 	ou       string
 	reportID string
+	// orgProfile は、組織の管理アカウントの report の role の profile。orgAWS は、その profile で aws を起動する client。
+	orgProfile string
+	orgAWS     *client
 
 	environments string
 	repo         string
@@ -177,6 +185,8 @@ type entry struct {
 	needsReportID bool
 	// ids は、その入口が -ids（12桁の数字を伏せない）を受けるか。
 	ids bool
+	// needsOrgProfile は、-org-profile を必ず受けるか。
+	needsOrgProfile bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
 	bootstrap bool
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
@@ -414,6 +424,12 @@ var entries = map[string]entry{
 			return cancelEc2Report(o, c, t)
 		},
 	},
+	"ec2-impact": {
+		usecase: true, needsEnv: true, ids: true, needsOrgProfile: true,
+		run: func(o options, c *client, t *terminal, org organization) error {
+			return checkEc2Impact(o, c, t.out, org)
+		},
+	},
 	"account-baseline-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -616,6 +632,7 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.BoolVar(&o.showIDs, "ids", false, "")
 	fs.StringVar(&o.ou, "ou", "", "")
 	fs.StringVar(&o.reportID, "report-id", "", "")
+	fs.StringVar(&o.orgProfile, "org-profile", "", "")
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
@@ -631,11 +648,13 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsTarget && (o.env == "") == (o.ou == ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
 	case !e.needsTarget && e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns-・ec2-report の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns-・ec2-report・ec2-impact の入口にだけ渡します")
 	case !e.needsTarget && o.ou != "":
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
 	case e.needsReportID != (o.reportID != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
+	case e.needsOrgProfile != (o.orgProfile != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-user は identity-center-user-check にだけ渡します")
 	case e.needsPrincipals != (o.users != ""), o.groups != "" && !e.needsPrincipals:
@@ -647,7 +666,7 @@ func parseArgs(args []string) (options, entry, error) {
 	case o.replace && !e.needsEnvironments:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-replace は bootstrap-env-secrets と member-env-secrets にだけ渡します")
 	case o.showIDs && !e.ids:
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values と ec2-report の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values と ec2-report・ec2-impact の入口にだけ渡します")
 	}
 
 	return o, e, nil
@@ -675,6 +694,10 @@ func run(args []string, out io.Writer, d deps) error {
 	}
 
 	c := &client{aws: d.aws, region: o.region, writes: e.writes}
+	if e.needsOrgProfile {
+		o.orgAWS = &client{aws: d.aws, region: o.region, profile: o.orgProfile}
+	}
+
 	t := newTerminal(d.stdin, out, d.isTTY)
 	t.hidden, t.begin = d.hidden, d.begin
 
