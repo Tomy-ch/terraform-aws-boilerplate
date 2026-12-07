@@ -1,0 +1,270 @@
+package main
+
+import (
+	"encoding/json"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
+)
+
+// リポジトリの中の、宣言と、それと突き合わせる正本の置き場。
+const (
+	declarationsDir = "scripts/replica-test/expected"
+	policyDeclFile  = "conftest/plan/decl.json"
+	versionsUsecase = "state-backend"
+)
+
+// probeModes は、この driver が入口を持つ検証の段。宣言の probes は、この中から選ぶ。
+var probeModes = []string{"backend-write", "e2e", "deny"}
+
+// kindPin は、1つの種類の、資源の数と消し方。
+type kindPin struct {
+	count  int
+	delete string
+}
+
+// stateBackend は、state-backend の宣言の、fixture と検証の中身が前提にする値。宣言と fixture が同じ種類を落とす、版の残る
+// Bucket で destroy が止まることの確かめを外す、消し方を変える、project の上限を広げる、といった宣言の書き換えは、列挙・
+// 照合・検証の段を、赤にせずに減らす。そのため正本をここに持ち、実物の宣言と照らす。
+var stateBackend = struct {
+	projectMaxLength int
+	kinds            map[string]kindPin
+	residue          []replica.Residue
+	probes           []string
+}{
+	projectMaxLength: 16,
+	kinds: map[string]kindPin{
+		"s3-bucket": {3, replica.DeleteNuke}, "kms-key": {2, replica.DeleteSchedule},
+		"kms-alias": {2, replica.DeleteNuke}, "iam-role": {4, replica.DeleteNuke},
+	},
+	residue: []replica.Residue{{Kind: keyKind, State: "PendingDeletion", DeletionAfterDays: 30, ToleranceHours: 24}},
+	probes:  []string{"backend-write", "e2e", "deny"},
+}
+
+// declarations は、リポジトリ -repo の期待残存の宣言の全部を読み、宣言どうしと、ほかの正本との食い違いを確かめます
+// （写しと正本のずれの検査）。aws も terraform も起動しない。
+//
+//   - 宣言が1件も無いか、置き場に .json の宣言でないものが在るか、読めない宣言が在れば、判定できない（2）
+//   - file の名前は `<usecase>.json`
+//   - 接頭辞は、互いに同じでも前方一致でもない（短いほうの複製の project の形が、長いほうの run の名前を受ける）
+//   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
+//   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
+//   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
+//   - 宣言の probes は、この driver が入口を持つ検証の段（probeModes）に限る
+//   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
+//   - state-backend の宣言は、stateBackend の値（project の上限、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
+func (j *job) declarations() error {
+	dir := filepath.Join(j.o.repo, declarationsDir)
+
+	entries, err := j.d.readDir(dir)
+	if err != nil {
+		return xerrors.Wrap(errPrecondition, "期待残存の宣言の置き場を読めません")
+	}
+
+	var decls []declaration
+
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			return xerrors.Wrap(errPrecondition, "期待残存の宣言の置き場に、.json の宣言でないものが在ります")
+		}
+
+		d, err := readDeclaration(j.d.readFile, filepath.Join(dir, e.Name()))
+		if err != nil {
+			return err
+		}
+
+		if e.Name() != d.Usecase+".json" {
+			j.r.fail("宣言の file の名前が <usecase>.json でない: " + d.Usecase)
+		}
+
+		decls = append(decls, d)
+	}
+
+	if len(decls) == 0 {
+		return xerrors.Wrap(errPrecondition, "期待残存の宣言が1件もありません")
+	}
+
+	if a, b := replica.PrefixCollision(decls); a != "" {
+		j.r.fail("宣言の接頭辞が、同じか、片方が他方の前方一致: " + a + " と " + b)
+	}
+
+	prefixes := map[string]string{}
+
+	for _, d := range decls {
+		prefixes[d.Usecase] = d.NamePrefix
+
+		j.checkDeclaration(d)
+	}
+
+	if err := j.checkPolicyPrefixes(prefixes); err != nil {
+		return err
+	}
+
+	if err := j.checkEntries(slices.Sorted(maps.Keys(prefixes))); err != nil {
+		return err
+	}
+
+	if !j.r.ng {
+		j.r.ok("期待残存の宣言は、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わない: " + strings.Join(slices.Sorted(maps.Keys(prefixes)), " "))
+	}
+
+	return nil
+}
+
+// checkDeclaration は、1つの宣言について、fixture の output、検証の段、destroy の段、state-backend の値を確かめます。
+func (j *job) checkDeclaration(d declaration) {
+	j.checkFixture(d)
+
+	for _, p := range d.Probes {
+		if !slices.Contains(probeModes, p) {
+			j.r.fail("宣言の probes に、driver が入口を持たない段が在る: " + d.Usecase)
+
+			break
+		}
+	}
+
+	if d.Usecase != versionsUsecase {
+		if d.DestroysVersions() {
+			j.r.fail("版を消す destroy の3段を宣言できるのは " + versionsUsecase + " だけ: " + d.Usecase)
+		}
+
+		return
+	}
+
+	kinds := map[string]kindPin{}
+	for kind, kd := range d.Kinds {
+		kinds[kind] = kindPin{d.Count(kind), kd.Delete}
+	}
+
+	if d.ProjectMaxLength != stateBackend.projectMaxLength || !maps.Equal(kinds, stateBackend.kinds) ||
+		!slices.Equal(d.Residue, stateBackend.residue) || !slices.Equal(d.Probes, stateBackend.probes) || !d.DestroysVersions() {
+		j.r.fail("state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
+	}
+}
+
+// checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
+// ことを確かめます（宣言の output の名前の誤りを、実環境の apply より前に拾う）。.tf は HCL として解釈し、最上位の output の
+// block だけを数える。解釈できない .tf は NG にする。
+func (j *job) checkFixture(d declaration) {
+	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")
+
+	entries, err := j.d.readDir(dir)
+	if err != nil {
+		j.r.fail("usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い: " + d.Usecase)
+
+		return
+	}
+
+	declared := map[string]bool{}
+
+	for _, e := range entries {
+		if e.IsDir() || !loadedByTerraform(e.Name()) {
+			continue
+		}
+
+		raw, err := j.d.readFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			j.r.fail("usecase の検証の fixture の .tf を読めない: " + d.Usecase)
+
+			return
+		}
+
+		f, diags := hclsyntax.ParseConfig(raw, e.Name(), hcl.InitialPos)
+		if diags.HasErrors() {
+			j.r.fail("usecase の検証の fixture の .tf を解釈できない: " + d.Usecase)
+
+			return
+		}
+
+		// ParseConfig の body は常に *hclsyntax.Body です。
+		for _, b := range f.Body.(*hclsyntax.Body).Blocks {
+			if b.Type == "output" && len(b.Labels) == 1 {
+				declared[b.Labels[0]] = true
+			}
+		}
+	}
+
+	for _, name := range d.Outputs() {
+		if !declared[name] {
+			j.r.fail("宣言が名指す output を、検証の fixture が宣言していない: " + d.Usecase)
+
+			return
+		}
+	}
+}
+
+// loadedByTerraform は、directory の中の名前 name の file を、Terraform が module の設定として読むかを返します。
+// 名前が . で始まる file、~ で終わる file、# で囲まれた file は、接尾辞が .tf でも読まれない。
+func loadedByTerraform(name string) bool {
+	ignored := strings.HasPrefix(name, ".") || strings.HasSuffix(name, "~") || (strings.HasPrefix(name, "#") && strings.HasSuffix(name, "#"))
+
+	return strings.HasSuffix(name, ".tf") && !ignored
+}
+
+// checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
+// 確かめます。Policy Test の宣言を読めないか、表が無ければ errPrecondition にする。
+func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, policyDeclFile))
+	if err != nil {
+		return xerrors.Wrap(errPrecondition, policyDeclFile+" を読めません")
+	}
+
+	var body struct {
+		PolicyPlan struct {
+			DeploymentIdentity struct {
+				ReplicaUsecases map[string]struct {
+					Prefix string `json:"prefix"`
+				} `json:"replica_usecases"`
+			} `json:"deployment_identity"`
+		} `json:"policy_plan"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || len(body.PolicyPlan.DeploymentIdentity.ReplicaUsecases) == 0 {
+		return xerrors.Wrap(errPrecondition, policyDeclFile+" の deployment_identity.replica_usecases を読めません")
+	}
+
+	policy := map[string]string{}
+	for usecase, v := range body.PolicyPlan.DeploymentIdentity.ReplicaUsecases {
+		policy[usecase] = v.Prefix
+	}
+
+	if !maps.Equal(policy, prefixes) {
+		j.r.fail("宣言の usecase と接頭辞が、" + policyDeclFile + " の deployment_identity.replica_usecases と違う")
+	}
+
+	return nil
+}
+
+// checkEntries は、宣言の usecase の集合が、ci.mk の検証の入口と掃除の入口の usecase の集合と同じことを確かめます。
+// ci.mk を読めなければ errPrecondition にする。
+func (j *job) checkEntries(usecases []string) error {
+	entries, err := j.d.ciEntries(j.o.repo)
+	if err != nil {
+		return xerrors.Wrap(errPrecondition, "ci.mk の入口を読めません")
+	}
+
+	for _, kind := range []string{cientry.Test, cientry.Cleanup} {
+		var got []string
+
+		for _, e := range entries {
+			if e.Kind.Name == kind {
+				got = append(got, e.Usecase)
+			}
+		}
+
+		slices.Sort(got)
+
+		if !slices.Equal(got, usecases) {
+			j.r.fail("宣言の usecase の集合が、ci.mk の ci-" + kind + "-<env>-<usecase> の入口の usecase と違う")
+		}
+	}
+
+	return nil
+}

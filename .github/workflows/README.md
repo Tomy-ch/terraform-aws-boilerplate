@@ -544,8 +544,8 @@ Pull Request の木を env の state へ当て、検証は複製を local の st
 
 残った資源の特定: 公開のログは件数しか出さないので、所有者は手元から
 `make leftovers-report-sandbox-state-backend PROFILE=<sandbox を読める profile>` を走らせる。照合と同じ列挙と分類を
-読み取りだけで行い、消してよい余剰と消さない余剰の識別子と理由（名前の形・run の tag・予定日の経過・run ごとの本数の超過・
-alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-report.json`（置き場は 0700、報告は 0600）に
+読み取りだけで行い、消してよい余剰（種類ごとの識別子と、alias の参照先）と消さない余剰の識別子と理由（名前の形・run の tag・
+予定日の経過・run ごとの本数の超過・alias の参照先・宣言の消し方が `none` の種類）を `tmp/leftovers-report/sandbox-state-backend/leftovers-report.json`（置き場は 0700、報告は 0600）に
 書き、端末には件数と報告の path だけを出す。報告の中身は会話・issue・Pull Request へ写さない。報告は、呼び出し元の
 アカウントの account alias が `<project>-sandbox-<アカウントの ID>` の1つだけのときだけ列挙し、列挙の前に前の報告を消し、
 列挙と分類がすべて通ったときだけ書く。multi-Region の鍵は、掃除の driver が予約しないので、状態を問わず消さない余剰に

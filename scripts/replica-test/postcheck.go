@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
@@ -20,7 +21,7 @@ const (
 )
 
 // postcheck は、掃除の削除（aws-nuke）と鍵の予約の後に、照合と同じ列挙と分類をやり直し、消してよい余剰が残っていない
-// こと、消さない余剰が無いこと、照合が余剰とした鍵（作業ディレクトリの leftovers.json の keys）がどれも削除待ちで予定日が
+// こと、消さない余剰が無いこと、照合が余剰とした鍵（作業ファイルの deletable の kms-key）がどれも削除待ちで予定日が
 // 宣言の窓の内側にあることを確かめます。消してよい余剰が残るか、照合の鍵が削除待ちでない間は、postcheckInterval をおいて
 // postcheckAttempts 回まで読み直し、最後の回の行だけを出す。照合の作業ファイルを leftover.Read で読めないか、region が
 // 違えば、aws を起動せずに errPrecondition にする。読み直しの後に、削除待ちと確かめた照合の鍵を参照する alias を1回だけ
@@ -33,6 +34,16 @@ func (j *job) postcheck() error {
 
 	if pre.Region != j.o.region {
 		return xerrors.Wrap(errPrecondition, "余剰の region が -region と違います")
+	}
+
+	// 照合と違う宣言で読み直すと、照合が余剰とした種類（鍵）を列挙しないまま「残っていない」と読む。
+	kinds := map[string]string{}
+	for kind, kd := range j.decl.Kinds {
+		kinds[kind] = kd.Delete
+	}
+
+	if !maps.Equal(pre.Kinds, kinds) || pre.Tags != keyTags(j.decl) {
+		return xerrors.Wrap(errPrecondition, "余剰の作業ファイルの種類か tag が、-decl の宣言と違います")
 	}
 
 	for attempt := 1; ; attempt++ {
@@ -68,16 +79,15 @@ func (j *job) postcheck() error {
 func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, targets map[string]string, region string, now time.Time) (bool, []string) {
 	set, _ := classify(d, inv, targets, region, now)
 
-	counts := map[string]int{"s3-bucket": len(set.Buckets), "iam-role": len(set.Roles), "kms-alias": len(set.Aliases), "kms-key": len(set.Keys)}
-	for _, t := range resourceTypes {
-		if counts[t] > 0 {
-			r.fail("削除の後も、消してよい余剰が残っている", residueFields(t, "", counts[t])...)
+	for _, t := range declaredKinds(d) {
+		if n := len(set.IDs(t)); n > 0 {
+			r.fail("削除の後も、消してよい余剰が残っている", residueFields(t, "", n)...)
 		} else {
 			r.ok("削除の後に、消してよい余剰が残っていない", residueFields(t, "", 0)...)
 		}
 	}
 
-	for _, t := range resourceTypes {
+	for _, t := range declaredKinds(d) {
 		if n := set.Undeletable[t]; n > 0 {
 			r.fail("余剰: 所有の根拠を確かめられないか、消せない状態の資源が残っている（人が確かめる）", residueFields(t, "", n)...)
 		}
@@ -87,16 +97,20 @@ func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, t
 	bad := 0
 	pending := []string{}
 
-	for _, id := range pre.Keys {
+	if _, ok := d.Kinds[keyKind]; !ok {
+		return settled, pending
+	}
+
+	for _, id := range pre.IDs(keyKind) {
 		i := slices.IndexFunc(inv.keys, func(k replicaKey) bool { return k.id == id })
-		if i >= 0 && inv.keys[i].state == d.ResidueKey.State {
+		if i >= 0 && inv.keys[i].state == keyResidue(d).State {
 			pending = append(pending, id)
 		}
 
 		switch {
 		case i < 0:
 			r.fail("照合が余剰とした鍵が、削除の後の列挙に見えない", residueFields("kms-key", "", 1)...)
-		case inv.keys[i].state != d.ResidueKey.State:
+		case inv.keys[i].state != keyResidue(d).State:
 			r.fail("照合が余剰とした鍵が、削除待ちになっていない", residueFields("kms-key", inv.keys[i].state, 1)...)
 
 			settled = false
@@ -110,7 +124,7 @@ func checkPostcheck(r *report, d declaration, pre leftover.Set, inv inventory, t
 	}
 
 	if bad == 0 {
-		r.ok("照合が余剰とした鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(pre.Keys))...)
+		r.ok("照合が余剰とした鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", keyResidue(d).State, len(pre.IDs(keyKind)))...)
 	}
 
 	return settled, pending
