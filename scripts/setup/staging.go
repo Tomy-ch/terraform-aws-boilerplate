@@ -497,7 +497,7 @@ func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) string)
 		},
 		pre: func(c *client, n stagingNames) (string, error) {
 			var resp struct {
-				PolicyNames []string `json:"PolicyNames"`
+				PolicyNames *[]string `json:"PolicyNames"`
 			}
 
 			found, err := c.readOptional(noSuchEntity, &resp, "iam", "list-role-policies", "--role-name", role(n))
@@ -505,7 +505,8 @@ func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) string)
 				return "", err
 			}
 
-			if slices.Contains(resp.PolicyNames, n.probeName()) {
+			// 一覧の欄の無い応答は、無いと確かめられないので持つとして扱う。
+			if resp.PolicyNames == nil || slices.Contains(*resp.PolicyNames, n.probeName()) {
 				return "role " + role(n) + " が inline policy " + n.probeName() + " を持つ", nil
 			}
 
@@ -548,6 +549,7 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
+	// 前提の読み取りは、一覧の欄の無い応答を、無いと確かめられないので在るとして扱う。
 	// 試しの間は写しの deny-guardduty-stop（DeleteDetector・UpdateDetector など）も付くので、それが拒まない Action で試す。
 	{
 		policy: "deny-detection-stop", sid: "DenyGuardDutyChange", action: "guardduty:UpdateFilter", operation: "UpdateFilter",
@@ -559,14 +561,14 @@ var stagingProbes = []stagingProbe{
 		},
 		pre: func(c *client, _ stagingNames) (string, error) {
 			var resp struct {
-				DetectorIDs []string `json:"DetectorIds"`
+				DetectorIDs *[]string `json:"DetectorIds"`
 			}
 
 			if err := c.read(&resp, "guardduty", "list-detectors"); err != nil {
 				return "", err
 			}
 
-			if slices.Contains(resp.DetectorIDs, stagingDetectorID) {
+			if resp.DetectorIDs == nil || slices.Contains(*resp.DetectorIDs, stagingDetectorID) {
 				return "detector " + stagingDetectorID + " が在る", nil
 			}
 
@@ -588,7 +590,6 @@ var stagingProbes = []stagingProbe{
 				return "", err
 			}
 
-			// 一覧の欄の無い応答は、無いと確かめられないので在るとして扱う。
 			if resp.Filters == nil || len(*resp.Filters) > 0 {
 				return "Inspector の filter " + n.probeName() + " が在る", nil
 			}
@@ -624,7 +625,7 @@ var stagingProbes = []stagingProbe{
 		},
 		pre: func(c *client, n stagingNames) (string, error) {
 			var resp struct {
-				LogGroups []struct {
+				LogGroups *[]struct {
 					Name string `json:"logGroupName"`
 				} `json:"logGroups"`
 			}
@@ -633,7 +634,11 @@ var stagingProbes = []stagingProbe{
 				return "", err
 			}
 
-			for _, g := range resp.LogGroups {
+			if resp.LogGroups == nil {
+				return "Log Group " + n.detectionName() + " が在る", nil
+			}
+
+			for _, g := range *resp.LogGroups {
 				if g.Name == n.detectionName() {
 					return "Log Group " + n.detectionName() + " が在る", nil
 				}
@@ -650,15 +655,26 @@ var stagingProbes = []stagingProbe{
 		},
 		pre: func(c *client, n stagingNames) (string, error) {
 			var resp struct {
-				Metric    []struct{} `json:"MetricAlarms"`
-				Composite []struct{} `json:"CompositeAlarms"`
+				Metric    *[]struct{} `json:"MetricAlarms"`
+				Composite *[]struct{} `json:"CompositeAlarms"`
+				Log       *[]struct{} `json:"LogAlarms"`
 			}
 
-			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.detectionName(), "--alarm-types", "MetricAlarm", "CompositeAlarm"); err != nil {
+			// 種類を指定しない読み取りは metric alarm だけを返す。
+			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.detectionName(), "--alarm-types", "MetricAlarm", "CompositeAlarm", "LogAlarm"); err != nil {
 				return "", err
 			}
 
-			if len(resp.Metric)+len(resp.Composite) > 0 {
+			count, read := 0, false
+
+			for _, l := range []*[]struct{}{resp.Metric, resp.Composite, resp.Log} {
+				if l != nil {
+					count, read = count+len(*l), true
+				}
+			}
+
+			// 空の種類の欄を応答が省くことがあるので、3つの欄がどれも無いときだけ、無いと確かめられないとする。
+			if !read || count > 0 {
 				return "alarm " + n.detectionName() + " が在る", nil
 			}
 
