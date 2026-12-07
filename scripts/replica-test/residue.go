@@ -77,7 +77,7 @@ type replicaKey struct {
 // 読めない応答は error で返し、0件と読まない。Bucket・alias・role・鍵の絞る前の一覧は空にならない —— Bucket と role は sandbox の
 // 常駐のものが在り、alias は KMS が region ごとに用意する alias/aws/ の alias を鍵が無くても返し、鍵は residue の時点でもこの run の
 // 鍵が削除待ちで残る。そのため空なら列挙が壊れているとして replica.ErrResponse にする（「残っていない」を空の列挙で通さない）。
-// 種類の表が EmptyOK とする種類は、空の一覧を受ける（residue が、正の対照の結果で裏づける。presentPassed）。
+// replica.Kind.EmptyOK の種類は、空の一覧を受ける。
 func enumerate(aws replica.AWSFunc, d declaration, region string) (inventory, error) {
 	var inv inventory
 
@@ -100,7 +100,6 @@ func enumerate(aws replica.AWSFunc, d declaration, region string) (inventory, er
 	return inv, nil
 }
 
-// listers は、名前で見分ける種類ごとの列挙。
 var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error){
 	"s3-bucket": func(aws replica.AWSFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
 		return listNames(aws, "Buckets", "Name", k.Lead(d.NamePrefix), false, "s3api", "list-buckets", "--output", "json")
@@ -284,8 +283,8 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 // checkResidue は、destroy の後に、宣言した名前で見分ける種類の資源が残っていないこと、この run の鍵（checkOwnKey）、
 // 過去の run の鍵が run ごとに削除待ちの宣言の本数以下で、予定日を過ぎていないことを確かめます。過去の run の記録は
 // 読めない（作業ディレクトリは run ごとに作り直す）ので、run ごとの上限は記録の本数ではなく宣言の本数にする。
-// keyIDs は記録した鍵で、記録が無ければ空。proven は、この run の正の対照が通ったか（presentPassed）。通っていなければ、空の一覧を
-// 受ける種類（replica.Kind.EmptyOK）の空を「残っていない」と数えず、その種類の公開の語を返す（呼び出し元が、判定できないとして終える）。
+// keyIDs は記録した鍵で、記録が無ければ空。proven は、この run の正の対照が通ったか（presentPassed）。通っていなければ、
+// replica.Kind.EmptyOK の種類の空は数えず、その種類の公開の語を返す（呼び出し元が、判定できないとして終える）。
 func checkResidue(r *replica.Report, d declaration, inv inventory, run string, keyIDs []string, now time.Time, proven bool) []string {
 	remaining := 0
 
@@ -439,13 +438,11 @@ var kindLabels = map[string]string{
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
 func namedLabels(d declaration) []string {
-	labels := kindLabels
-
 	named := namedKinds(d)
 	out := make([]string, 0, len(named))
 
 	for _, k := range named {
-		out = append(out, labels[k.Name])
+		out = append(out, kindLabels[k.Name])
 	}
 
 	return out
@@ -457,7 +454,6 @@ func residueFields(resource, state string, n int) []publicdiag.Field {
 	}
 }
 
-// sumValues は、run ごとの鍵の本数の和（過去の run の削除待ちの鍵の本数）。
 func sumValues(m map[string]int) int {
 	n := 0
 	for _, v := range m {
@@ -567,7 +563,8 @@ func (j *job) residue() error {
 		keyIDs = rec.KeyIDs()
 	}
 
-	if unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), j.presentPassed()); len(unproven) > 0 {
+	// 記録は -run と -region に照らして読むので、記録が在れば、作業ディレクトリの結果はこの run のものである。
+	if unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), found && j.presentPassed()); len(unproven) > 0 {
 		return errUnproven
 	}
 

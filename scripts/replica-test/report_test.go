@@ -59,6 +59,54 @@ func reportHarness(t *testing.T, responses map[string]replicatest.Result) (*harn
 func Test_job_leftoversReport(t *testing.T) {
 	t.Parallel()
 
+	noDelete := func(t *testing.T, responses map[string]replicatest.Result) (*harness, string) {
+		t.Helper()
+
+		h, dir := reportHarness(t, responses)
+		h.d.readFile = func(path string) ([]byte, error) {
+			if path == "decl.json" {
+				return []byte(noDeleteJSON), nil
+			}
+
+			return os.ReadFile(path)
+		}
+
+		return h, dir
+	}
+
+	t.Run("空の一覧を受ける種類の空は「残っていない」と数えず、報告を書いた後に 2", func(t *testing.T) {
+		t.Parallel()
+
+		h, dir := noDelete(t, noDeleteEmpty(t))
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(reportArgs(dir), &out, h.d), out.String())
+		assert.Equal(t, 5, strings.Count(out.String(), "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n"))
+		assert.Contains(t, out.String(), errUnproven.Error())
+
+		_, err := os.Stat(filepath.Join(dir, reportFile))
+		require.NoError(t, err)
+	})
+
+	t.Run("空の一覧を受ける種類がどれも資源を持てば、空の行を出さず、消さない余剰で 1", func(t *testing.T) {
+		t.Parallel()
+
+		r := noDeleteEmpty(t)
+		r["logs describe-log-groups"] = names(t, "logGroups", "logGroupName", noDeletePast+"-sandbox-audit-access-log")
+		r["logs describe-delivery-sources"] = names(t, "deliverySources", "name", noDeletePast+"-sandbox-audit-access-log")
+		r["logs describe-delivery-destinations"] = names(t, "deliveryDestinations", "name", noDeletePast+"-sandbox-audit-access-log")
+		r["cloudwatch describe-alarms"] = names(t, "MetricAlarms", "AlarmName", noDeletePast+"-sandbox-audit-cfg-x")
+		r["cloudtrail describe-trails"] = names(t, "trailList", "Name", noDeletePast+"-sandbox-audit-it")
+		h, dir := noDelete(t, r)
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 1, execute(reportArgs(dir), &out, h.d), out.String())
+		assert.NotContains(t, out.String(), "⚠️")
+		assert.Contains(t, out.String(), "❌ 消さない余剰（識別子と理由は報告にある）\n診断: kind=residue; resource=metric-alarm; count=1\n")
+	})
+
 	t.Run("消してよい余剰と消さない余剰の識別子と理由を 0700 の置き場の 0600 の報告へ書き、端末には件数と path だけを出し、消さない余剰があれば1", func(t *testing.T) {
 		t.Parallel()
 

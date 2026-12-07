@@ -335,8 +335,7 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 }
 
 // checkEntries は、ci.mk の検証の入口の usecase の集合が宣言の usecase の集合と同じことと、掃除の入口の usecase の集合が、消す
-// 種類（delete が none でない種類）を宣言する usecase の集合と同じことを確かめます。消し方が全部 none の usecase は、掃除の入口を
-// 持たない（消すものの無い掃除の job は、何も消さずに照合だけを走らせる）。
+// 種類（delete が none でない種類）を宣言する usecase の集合と同じことを確かめます。
 func (j *job) checkEntries(decls []declaration) error {
 	entries, err := j.d.ciEntries(j.o.repo)
 	if err != nil {

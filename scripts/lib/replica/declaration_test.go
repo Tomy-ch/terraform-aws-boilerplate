@@ -681,9 +681,10 @@ func TestDeclaration_invalid_addedKinds(t *testing.T) {
 	for name, raw := range map[string]string{
 		"AccountRegionToken を2つ持つ name":          swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-{account-region}-{account-region}-x"),
 		"AccountRegionToken を書けない種類の name が語を持つ": swap(t, "sandbox-audit-access-log", "sandbox-{account-region}-access-log"),
-		"知らない語を持つ name":                          swap(t, "{account-region}", "{region}"),
-		"空の一覧を受ける種類に none のほかの delete":           swap(t, `"output": "log_group_name"}], "delete": "none"`, `"output": "log_group_name"}], "delete": "nuke"`),
-		"空の一覧を受ける種類を宣言して、ほかの種類の delete が nuke":   swap(t, `"output": "bucket_name"}], "delete": "none"`, `"output": "bucket_name"}], "delete": "nuke"`),
+		"語を書ける種類の name が、12桁の数字を字面で持つ（語を持つ name と同じ実物の名前に当たりうる）": swap(t, "sandbox-audit-cfg-replication-failed", "sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"),
+		"知らない語を持つ name":                        swap(t, "{account-region}", "{region}"),
+		"空の一覧を受ける種類に none のほかの delete":         swap(t, `"output": "log_group_name"}], "delete": "none"`, `"output": "log_group_name"}], "delete": "nuke"`),
+		"空の一覧を受ける種類を宣言して、ほかの種類の delete が nuke": swap(t, `"output": "bucket_name"}], "delete": "none"`, `"output": "bucket_name"}], "delete": "nuke"`),
 	} {
 		t.Run(name+"なら ErrDeclaration", func(t *testing.T) {
 			t.Parallel()

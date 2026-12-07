@@ -1042,7 +1042,6 @@ func Test_sumValues(t *testing.T) {
 	}
 }
 
-// noDeleteJSON は、消し方が全部 none で、空の一覧を受ける種類を宣言する usecase の宣言。
 const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-audit","output":"bucket_name"}],"delete":"none"},
 "log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"},
@@ -1066,7 +1065,7 @@ func noDeleteDecl(t *testing.T) declaration {
 	return d
 }
 
-// noDeleteEmpty は、複製が1つも無いときの、noDeleteJSON の種類の列挙の応答。Bucket は常駐のものが在る。
+// noDeleteEmpty の Bucket だけが空でないのは、sandbox に常駐のものが在るため。
 func noDeleteEmpty(t *testing.T) map[string]replicatest.Result {
 	t.Helper()
 
@@ -1269,10 +1268,27 @@ func Test_job_residue_addedKinds(t *testing.T) {
 
 	presentResult := filepath.Join(work, replica.ResultsDir, replica.StepPresent)
 
+	record := replica.Record{
+		Project: noDeleteRun, Region: region,
+		Resources: map[string][]string{
+			"s3-bucket":                {noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an"},
+			"log-group":                {noDeleteRun + "-sandbox-audit-access-log"},
+			"log-delivery-source":      {noDeleteRun + "-sandbox-audit-access-log"},
+			"log-delivery-destination": {noDeleteRun + "-sandbox-audit-access-log"},
+			"metric-alarm":             {noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"},
+			"cloudtrail-trail":         {noDeleteRun + "-sandbox-audit-it"},
+		},
+		Outputs: map[string]string{
+			"bucket_name": noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an", "log_group_name": noDeleteRun + "-sandbox-audit-access-log",
+			"source_name": noDeleteRun + "-sandbox-audit-access-log", "destination_name": noDeleteRun + "-sandbox-audit-access-log",
+			"alarm_name": noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "trail_name": noDeleteRun + "-sandbox-audit-it",
+		},
+	}
+
 	run := func(t *testing.T, edit func(h *harness)) (string, error, error) {
 		t.Helper()
 
-		h := newHarness(t, noDeleteEmpty(t))
+		h := newHarness(t, noDeleteEmpty(t)).withRecord(t, record)
 		edit(h)
 
 		var out bytes.Buffer
@@ -1298,6 +1314,10 @@ func Test_job_residue_addedKinds(t *testing.T) {
 		"present の結果が無い":   func(*harness) {},
 		"present の結果が 1":   func(h *harness) { h.fs.Files[presentResult] = []byte("1\n") },
 		"present の結果を読めない": func(h *harness) { h.fs.FailRead[presentResult] = true },
+		"present の結果は 0 だが、この run の記録が無い（別の run の結果かもしれない）": func(h *harness) {
+			h.fs.Files[presentResult] = []byte("0\n")
+			delete(h.fs.Files, filepath.Join(work, replica.RecordFile))
+		},
 	} {
 		t.Run(name+"なら、空の列挙を通さず errUnproven", func(t *testing.T) {
 			t.Parallel()

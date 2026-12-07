@@ -73,6 +73,21 @@ func (j *job) leftoversReport() error {
 
 	j.r.Line("報告: "+path, nil)
 
+	// 報告は正の対照を持たない。空の一覧を受ける種類の空は、別の region を指した起動や、拒否が黙って空にした列挙と区別できない。
+	unproven := false
+
+	for _, k := range namedKinds(j.decl) {
+		if k.EmptyOK && len(inv.names(k.Name)) == 0 {
+			j.r.Line("⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）", residueFields(k.Name, "", 0))
+
+			unproven = true
+		}
+	}
+
+	if unproven {
+		return errUnproven
+	}
+
 	return nil
 }
 

@@ -31,6 +31,7 @@ var (
 	namePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9/-]*$`)
 	outputPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	probePattern   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
 	commonSteps = []string{StepApply, StepPresent, StepDrift, StepDestroyNotEmpty, StepEmptyVersions, StepDestroyClean, StepResidue}
 
@@ -160,8 +161,7 @@ func (d Declaration) invalid() string {
 		}
 	}
 
-	// 空の一覧を受ける種類の「残っていない」は、同じ run の正の対照が裏づける。掃除の job の照合は正の対照を持たないので、
-	// そういう種類を宣言する usecase は、消す種類を持てない（掃除の入口を持たない）。
+	// 空の一覧を受ける種類（Kind.EmptyOK）は、掃除の job の照合が正の対照を持たないので、消す種類と一緒に宣言できない。
 	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
 		if k, _ := LookupKind(name); k.EmptyOK && d.Deletes() {
 			return "kinds の " + name + " を宣言する usecase は、どの種類の delete も none にします"
@@ -218,7 +218,8 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 			literal = strings.Replace(literal, AccountRegionToken, "0", 1)
 		}
 
-		if !namePattern.MatchString(literal) {
+		// 語の当たる並び（12桁の数字で始まる）を字面で書いた name は、語を持つ name と同じ実物の名前に当たりうる。
+		if !namePattern.MatchString(literal) || (k.Token && accountPattern.MatchString(literal)) {
 			return nil, "names の name"
 		}
 

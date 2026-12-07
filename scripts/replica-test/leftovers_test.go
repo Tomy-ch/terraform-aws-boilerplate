@@ -454,3 +454,22 @@ func Test_resetLeftovers(t *testing.T) {
 		require.ErrorIs(t, resetLeftovers(h.d, work), replica.ErrPrecondition)
 	})
 }
+
+func Test_run_cleanupWithoutDeletes(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"leftovers", "postcheck"} {
+		t.Run(mode+" は、消す種類を宣言しない usecase では、aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.fs.Files["decl.json"] = []byte(noDeleteJSON)
+
+			var out bytes.Buffer
+
+			_, err := run([]string{mode, "-decl", "decl.json", "-region", region, "-work", work}, &out, h.d)
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+			assert.Empty(t, h.aws.Calls)
+		})
+	}
+}
