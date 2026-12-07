@@ -334,6 +334,12 @@ run "attachments" {
     error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
   }
 
+  # 試している policy は、PolicyStaging の外に付かない。
+  assert {
+    condition     = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-detection-stop" } == { "deny-detection-stop/policy-staging" = "ou-exam-stagingx" }
+    error_message = "deny-detection-stop は、試している間は PolicyStaging にだけ付けます（organization-baseline/ADR-0101 決定4）。"
+  }
+
   # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
   # （organization-baseline/ADR-0101 決定4）。下の assert は Sandbox に付く policy が無いと何も見ないので、在ることも見る。
   assert {
@@ -912,7 +918,7 @@ run "detection_scp_project" {
   }
 
   assert {
-    condition     = jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement[8].Condition["ForAnyValue:StringLike"] == { "kms:ResourceAliases" = "alias/other-security-sec-cloudtrail-logs*" }
+    condition     = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition["ForAnyValue:StringLike"] if s.Sid == "DenyTrailKeyChange"] == [{ "kms:ResourceAliases" = "alias/other-security-sec-cloudtrail-logs*" }]
     error_message = "deny-detection-stop の鍵の alias の条件が project から組まれていません。"
   }
 }

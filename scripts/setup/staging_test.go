@@ -235,8 +235,8 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 		"DenyTrailLogChange": {"logs describe-log-groups --log-group-name-prefix " + stagingDetectionNm,
 			ok(`{"logGroups":[{"logGroupName":"` + stagingDetectionNm + `"}]}`), ok(`{"logGroups":[{"logGroupName":"` + stagingDetectionNm + `-2"}]}`),
 			"Log Group " + stagingDetectionNm + " が在る"},
-		"DenyTrailAlarmChange": {"cloudwatch describe-alarms --alarm-names " + stagingDetectionNm + " --alarm-types MetricAlarm CompositeAlarm",
-			ok(`{"MetricAlarms":[],"CompositeAlarms":[{}]}`), ok(`{"MetricAlarms":[],"CompositeAlarms":[]}`), "alarm " + stagingDetectionNm + " が在る"},
+		"DenyTrailAlarmChange": {"cloudwatch describe-alarms --alarm-names " + stagingDetectionNm + " --alarm-types MetricAlarm CompositeAlarm LogAlarm",
+			ok(`{"MetricAlarms":[],"CompositeAlarms":[{}],"LogAlarms":[]}`), ok(`{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`), "alarm " + stagingDetectionNm + " が在る"},
 		"DenyTrailRoleChange": {"iam list-role-policies --role-name " + stagingDetectionNm, roleHas, roleOther,
 			"role " + stagingDetectionNm + " が inline policy tabp-staging-probe を持つ"},
 		"DenyGuardDutyNotificationChange": {"iam list-role-policies --role-name tabp-security-sec-guardduty-fwd", roleHas,
@@ -376,6 +376,15 @@ func Test_readStagingDecl(t *testing.T) {
 		"vault_prefix が無い": {func(t *testing.T) string {
 			return sub(t, "\tvault_prefix                    =", "\tother_prefix                    =")
 		}, "vault_prefix"},
+		"organization_trail_name が無い": {func(t *testing.T) string {
+			return sub(t, "\torganization_trail_name         =", "\tother_trail_name                =")
+		}, "organization_trail_name"},
+		"detection_prefix が無い": {func(t *testing.T) string {
+			return sub(t, "\tdetection_prefix                =", "\tother_detection                 =")
+		}, "detection_prefix"},
+		"guardduty_notification が無い": {func(t *testing.T) string {
+			return sub(t, "\tguardduty_notification          =", "\tother_notification              =")
+		}, "guardduty_notification"},
 		"Sid が literal でない": {func(t *testing.T) string { return sub(t, `Sid = "DenyGuardDutyStop"`, `Sid = local.vault_prefix`) }, "deny-guardduty-stop: 文の Sid が空でない文字列の literal ではありません"},
 		"Sid が空":            {func(t *testing.T) string { return sub(t, `Sid = "DenyGuardDutyStop"`, `Sid = ""`) }, "deny-guardduty-stop: 文の Sid が空でない文字列の literal ではありません"},
 		"Sid が2つの並び":        {func(t *testing.T) string { return sub(t, `Sid = "DenyGuardDutyStop"`, `Sid = ["a", "b"]`) }, "deny-guardduty-stop: 文の Sid が空でない文字列の literal ではありません"},
@@ -1249,15 +1258,39 @@ func Test_stagingProbes(t *testing.T) {
 		})
 	}
 
-	t.Run("metric alarm だけが在っても試さない", func(t *testing.T) {
-		t.Parallel()
+	for kind, resp := range map[string]string{
+		"metric alarm": `{"MetricAlarms":[{}],"CompositeAlarms":[],"LogAlarms":[]}`,
+		"log alarm":    `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[{}]}`,
+	} {
+		t.Run(kind+" だけが在っても試さない", func(t *testing.T) {
+			t.Parallel()
 
-		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyTrailAlarmChange" })
-		f := newFakeAWS(t, map[string]awsResult{pres["DenyTrailAlarmChange"].args: ok(`{"MetricAlarms":[{}],"CompositeAlarms":[]}`)})
-		skip, err := stagingProbes[i].pre(testClient(f), n)
-		require.NoError(t, err)
-		assert.Equal(t, pres["DenyTrailAlarmChange"].skip, skip)
-	})
+			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyTrailAlarmChange" })
+			f := newFakeAWS(t, map[string]awsResult{pres["DenyTrailAlarmChange"].args: ok(resp)})
+			skip, err := stagingProbes[i].pre(testClient(f), n)
+			require.NoError(t, err)
+			assert.Equal(t, pres["DenyTrailAlarmChange"].skip, skip)
+		})
+	}
+
+	// 一覧の欄の無い応答は、無いと確かめられないので試さない。
+	for name, c := range map[string][2]string{
+		"detector の一覧":             {"DenyGuardDutyChange", `{}`},
+		"Log Group の一覧":            {"DenyTrailLogChange", `{}`},
+		"alarm の一覧":                {"DenyTrailAlarmChange", `{}`},
+		"role の inline policy の一覧": {"DenyTrailRoleChange", `{}`},
+	} {
+		t.Run(name+"の欄が無い応答は試さない", func(t *testing.T) {
+			t.Parallel()
+
+			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == c[0] })
+			require.GreaterOrEqual(t, i, 0)
+
+			skip, err := stagingProbes[i].pre(testClient(newFakeAWS(t, map[string]awsResult{pres[c[0]].args: ok(c[1])})), n)
+			require.NoError(t, err)
+			assert.Equal(t, pres[c[0]].skip, skip)
+		})
+	}
 
 	t.Run("Inspector の filter の一覧の欄が無い応答は、無いと確かめられないので試さない", func(t *testing.T) {
 		t.Parallel()
@@ -1267,6 +1300,63 @@ func Test_stagingProbes(t *testing.T) {
 		skip, err := stagingProbes[i].pre(testClient(f), n)
 		require.NoError(t, err)
 		assert.Equal(t, pres["DenyInspectorChange"].skip, skip)
+	})
+
+	// 対象が1つも無いアカウントは、空の一覧を返す。
+	for sid, empty := range map[string]string{
+		"DenyGuardDutyChange":             `{"DetectorIds":[]}`,
+		"DenyInspectorChange":             `{"filters":[]}`,
+		"DenyTrailLogChange":              `{"logGroups":[]}`,
+		"DenyTrailAlarmChange":            `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
+		"DenyTrailRoleChange":             `{"PolicyNames":[]}`,
+		"DenyGuardDutyNotificationChange": `{"PolicyNames":[]}`,
+	} {
+		t.Run(sid+" の前提は、空の一覧の応答なら試す", func(t *testing.T) {
+			t.Parallel()
+
+			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
+			require.GreaterOrEqual(t, i, 0)
+
+			skip, err := stagingProbes[i].pre(testClient(newFakeAWS(t, map[string]awsResult{pres[sid].args: ok(empty)})), n)
+			require.NoError(t, err)
+			assert.Empty(t, skip)
+		})
+	}
+
+	t.Run("alarm の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
+		t.Parallel()
+
+		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyTrailAlarmChange" })
+		f := newFakeAWS(t, map[string]awsResult{pres["DenyTrailAlarmChange"].args: ok(`{"MetricAlarms":[]}`)})
+		skip, err := stagingProbes[i].pre(testClient(f), n)
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	// classifyProbe は応答の operation と Action を要求のものと比べるので、綴りを誤ると実環境でだけ ❌ になる。
+	t.Run("要求の Action と operation は固定の値である", func(t *testing.T) {
+		t.Parallel()
+
+		want := map[string][2]string{
+			"DenyProdResources":               {"lambda:GetFunction", "GetFunction"},
+			"DenyGuardDutyChange":             {"guardduty:UpdateFilter", "UpdateFilter"},
+			"DenyInspectorChange":             {"inspector2:UpdateFilter", "UpdateFilter"},
+			"DenySecurityHubChange":           {"securityhub:DeleteFindingAggregator", "DeleteFindingAggregator"},
+			"DenyConfigAggregatorChange":      {"config:DeleteConfigurationAggregator", "DeleteConfigurationAggregator"},
+			"DenyOrganizationTrailStop":       {"cloudtrail:StopLogging", "StopLogging"},
+			"DenyOrganizationTrailChange":     {"cloudtrail:UpdateTrail", "UpdateTrail"},
+			"DenyTrailLogChange":              {"logs:DeleteRetentionPolicy", "DeleteRetentionPolicy"},
+			"DenyTrailAlarmChange":            {"cloudwatch:DeleteAlarms", "DeleteAlarms"},
+			"DenyTrailRoleChange":             {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
+			"DenyGuardDutyNotificationChange": {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
+		}
+
+		got := map[string][2]string{}
+		for _, p := range stagingProbes {
+			got[p.sid] = [2]string{p.action, p.operation}
+		}
+
+		assert.Equal(t, want, got)
 	})
 
 	t.Run("試しの要求の操作は、staging-probe の writes とちょうど一致する", func(t *testing.T) {
@@ -1395,7 +1485,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		require.NotEmpty(t, d.staged)
 		require.NotEmpty(t, d.statements)
 
-		names := stagingNames{partition: "aws", region: testRegion, project: testProject, prodAccount: stagingProdAccount, decl: d}
+		names := stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, prodAccount: stagingProdAccount, decl: d}
 		assert.NoError(t, checkStagingCoverage(d, stagingProbes, names))
 	})
 
@@ -1741,7 +1831,15 @@ func Test_probeStagingPolicies(t *testing.T) {
 		assert.Equal(t, len(stagingProbes), strings.Count(out, "✅"))
 
 		lambda := "lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe"
-		assert.Len(t, f.writes(), len(stagingProbes)-1)
+		var ops []string
+
+		for _, w := range f.writes() {
+			if o := op(strings.Fields(w)); !slices.Contains(ops, o) {
+				ops = append(ops, o)
+			}
+		}
+
+		assert.ElementsMatch(t, entries["staging-probe"].writes, ops)
 		assert.Contains(t, f.joined(), lambda)
 		assert.Contains(t, out, "DenyStateWriteExceptCi: 例外が break-glass の role を含み")
 		assert.Contains(t, out, "ec2-defaults: 付ける前に account status report")

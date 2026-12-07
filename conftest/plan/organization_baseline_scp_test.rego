@@ -936,6 +936,28 @@ test_violation_detection_project_mismatch if {
 	detection_has(detection_with(0, with_key(detection_statements[0], "Condition", {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/zzz-security-ci-apply"}})), "[PLAN-ORG-12] deny-detection-stop の例外の role から project が1つに決まりません")
 }
 
+# 例外を欠く文は security の CI の apply も拒むので、決定の形ではない。
+test_violation_detection_statement_without_exception if {
+	detection_has(detection_with(6, object.remove(detection_statements[6], ["Condition"])), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について拒んでいません")
+}
+
+test_violation_detection_no_exception_at_all if {
+	stmts := [object.remove(s, ["Condition"]) | some s in detection_statements]
+	detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop の例外の role から project が1つに決まりません")
+}
+
+# 宣言に在って plan に無いと、PLAN-ORG-12 は読む文書が無く黙る。
+test_violation_detection_missing_from_plan if {
+	inp := plan_with(object.remove(valid_docs, ["deny-detection-stop"]), valid_attachments)
+	fixture.has(sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [detection_address]), p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_detection_wildcard_in_resource_list if {
+	s := detection_statements[0]
+	stmt := object.union(s, {"Resource": ["*", "arn:aws:s3:::x"], "Action": array.concat(s.Action, ["s3:DeleteBucket"])})
+	detection_has(detection_with(0, stmt), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
+}
+
 # 宣言から消えると PLAN-ORG-12 が黙るので、宣言に在ることを 00 が見る。
 test_violation_detection_not_declared if {
 	d := with_key(decl, "policies", object.remove(decl.policies, ["deny-detection-stop"]))
