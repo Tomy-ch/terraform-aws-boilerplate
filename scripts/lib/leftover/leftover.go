@@ -37,13 +37,12 @@ var (
 	rolePattern   = regexp.MustCompile(`^[A-Za-z0-9+=,.@_-]{1,64}$`)
 	aliasPattern  = regexp.MustCompile(`^alias/[A-Za-z0-9/_-]{1,250}$`)
 	keyIDPattern  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	// tagKeyPattern・usecasePattern・prefixPattern は、照合の期待残存の宣言（scripts/replica-test の declaration）の
-	// run_tag と usecase_tag・usecase・name_prefix の形。
+	// tagKeyPattern は Tags の tag の key の形。usecasePattern・prefixPattern は宣言の usecase・name_prefix と同じ字面。
 	tagKeyPattern  = regexp.MustCompile(`^[a-z]+:[a-z]+$`)
 	usecasePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 	prefixPattern  = regexp.MustCompile(`^[a-z]{2,8}$`)
 
-	// idPatterns は、種類ごとの、消してよい識別子の形。key の集合は種類の表（replica.Kinds）と同じ。
+	// idPatterns は、種類ごとの、消してよい識別子の形。
 	idPatterns = map[string]*regexp.Regexp{"s3-bucket": bucketPattern, "kms-key": keyIDPattern, "kms-alias": aliasPattern, "iam-role": rolePattern}
 
 	// ErrShape は、作業ファイルが読めないか、形が崩れていることを表します。

@@ -306,7 +306,7 @@ type job struct {
 	r    *report
 }
 
-// run は、入口を実行します。読めた引数を、引数を読めなければ空の options を返す。
+// run は、入口を実行します。読めた引数の options を返し、引数を読めなければ空の options を返す。
 func run(args []string, out io.Writer, d deps) (options, error) {
 	o, err := parseArgs(args, d.getenv)
 	if err != nil {

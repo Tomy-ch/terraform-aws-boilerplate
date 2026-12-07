@@ -131,8 +131,7 @@ func Test_job_precedingPassed(t *testing.T) {
 	}
 }
 
-// aws-nuke に消させる種類が無い usecase（どの種類も消し方が none か、鍵だけ）では、空の includes の設定を書かず、起動もしない。
-// 空の includes は aws-nuke の全型になる。
+// 空の includes は aws-nuke の全型になるので、消させる種類が無い usecase は設定を書かず、起動もしない。
 func Test_job_nuke_noTypes(t *testing.T) {
 	t.Parallel()
 

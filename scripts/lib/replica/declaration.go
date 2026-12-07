@@ -14,7 +14,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// 検証の段の名前。destroy は期待する結果ごとの2つの段に分かれる。
+// 検証の段の名前。
 const (
 	StepApply           = "apply"
 	StepPresent         = "present"

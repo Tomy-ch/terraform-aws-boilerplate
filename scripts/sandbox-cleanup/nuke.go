@@ -55,8 +55,8 @@ func (t nukeType) ids(s leftover.Set) []string {
 	return s.IDs(t.resource)
 }
 
-// nukeTypes は、aws-nuke に消させられる型。resource の集合は、種類の表（replica.Kinds）で消し方に nuke を持つ種類と
-// 同じ。鍵（KMSKey）は入れない —— aws-nuke は削除の待機を7日に固定するので、鍵の削除の予約は掃除の driver が別の目的で行う。
+// nukeTypes は、aws-nuke に消させられる型。鍵（KMSKey）は入れない —— aws-nuke は削除の待機を7日に固定するので、鍵の削除の
+// 予約は掃除の driver が別の目的で行う。
 var nukeTypes = []nukeType{
 	{name: "S3Bucket", resource: "s3-bucket", display: "s3://", silentDrop: "GetObjectLockConfiguration"},
 	{name: "IAMRole", resource: "iam-role", global: true, dropOnDeny: "GetRole"},
@@ -208,8 +208,9 @@ func (j *job) readChecked() (guardRecord, leftover.Set, error) {
 }
 
 // nuke は、確認の記録と余剰を読み、aws-nuke の設定を組んで -mode で起動します。dry-run は消すとした識別子の集合を型ごとに
-// 余剰と照らす。remove は、起動の前に removable の前提を確かめ、3つの型の余剰が0件なら起動しない。前提が当たらなければ、
-// 起動せずに errPrecondition にする。
+// 余剰と照らす。remove は、起動の前に removable の前提を確かめ、消す余剰が0件なら起動しない。消させる種類が無い usecase は、
+// dry-run でも remove でも設定を書かず起動しない（remove は precedingPassed だけ確かめる）。前提が当たらなければ、起動せずに
+// errPrecondition にする。
 func (j *job) nuke() error {
 	g, s, err := j.readChecked()
 	if err != nil {
@@ -307,7 +308,6 @@ func (j *job) removable(config []byte) error {
 	return nil
 }
 
-// precedingPassed は、guard と dry-run の結果が 0 であることを確かめます。どちらかが 0 でなければ errPrecondition にする。
 func (j *job) precedingPassed() error {
 	for _, step := range []string{stepGuard, stepDryRun} {
 		if err := requireResult(j.d.readFile, j.o.work, step, 0); err != nil {
@@ -318,7 +318,7 @@ func (j *job) precedingPassed() error {
 	return nil
 }
 
-// nukeTargets は、aws-nuke に消させる余剰（includes の型の識別子）の件数。鍵は数えない。
+// nukeTargets は、aws-nuke に消させる余剰（includes の型の識別子）の件数。
 func nukeTargets(s leftover.Set) int {
 	n := 0
 	for _, t := range includedTypes(s) {

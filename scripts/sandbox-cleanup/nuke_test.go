@@ -239,7 +239,6 @@ func Test_readLeftovers(t *testing.T) {
 	}
 }
 
-// nukeCase は、確認の記録と余剰を置いた作業ディレクトリで nuke を起動する。
 func nukeCase(t *testing.T, s leftover.Set, out nukeResult) (int, string, *fakeNuke, string) {
 	t.Helper()
 

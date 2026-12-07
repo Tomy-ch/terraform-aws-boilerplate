@@ -82,7 +82,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 	return inv, nil
 }
 
-// listers は、名前で見分ける種類ごとの列挙。key の集合は、種類の表の名前で見分ける種類とちょうど同じ。
+// listers は、名前で見分ける種類ごとの列挙。
 var listers = map[string]func(aws awsFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error){
 	"s3-bucket": func(aws awsFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
 		return listNames(aws, "Buckets", "Name", k.Lead(d.NamePrefix), "s3api", "list-buckets", "--output", "json")
@@ -326,7 +326,7 @@ func checkPresent(r *report, d declaration, inv inventory, run string) {
 	}
 }
 
-// checkResidue は、destroy の後に、宣言の接頭辞の Bucket・alias・role が残っていないこと、この run の鍵（checkOwnKey）、
+// checkResidue は、destroy の後に、宣言した名前で見分ける種類の資源が残っていないこと、この run の鍵（checkOwnKey）、
 // 過去の run の鍵が run ごとに削除待ちの宣言の本数以下で、予定日を過ぎていないことを確かめます。過去の run の記録は
 // 読めない（作業ディレクトリは run ごとに作り直す）ので、run ごとの上限は記録の本数ではなく宣言の本数にする。
 // keyIDs は記録した鍵で、記録が無ければ空。

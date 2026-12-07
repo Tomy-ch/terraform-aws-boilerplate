@@ -394,7 +394,7 @@ func TestDeclaration_RunPattern(t *testing.T) {
 	assert.False(t, match("itaeab"), "別の接頭辞")
 }
 
-// 組み替えの前の3つの名前の形（scripts/replica-test の newForms が組んでいた字面）と、宣言から組む形が、同じ名前を受ける。
+// 種類ごとに固定した正規表現と、宣言から組む形が、同じ名前を受ける。
 func TestDeclaration_Form(t *testing.T) {
 	t.Parallel()
 
