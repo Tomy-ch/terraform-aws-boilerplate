@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -70,7 +71,7 @@ var stateBackend = struct {
 //   - file の名前は `<usecase>.json`
 //   - 接頭辞は、互いに同じでも前方一致でもない（短いほうの複製の project の形が、長いほうの run の名前を受ける）
 //   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ。表に在って宣言の無い
-//     usecase は、名指しの一覧（pendingFile）に在るものだけを受ける
+//     usecase は、期限つきの名指しの一覧（pendingFile）に在るものだけを受ける
 //   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
@@ -306,28 +307,51 @@ func loadedByTerraform(name string) bool {
 	return strings.HasSuffix(name, ".tf") && !ignored
 }
 
-// readPending は、IAM の文を組む表に在って、期待残存の宣言がまだ無い usecase の名指しの一覧（pendingFile。文字列の配列）を
-// 読みます。権限を足す変更が名前を足し、その usecase の宣言を足す変更が消す。file が無いか、文字列の配列でないか、2つ目の値か
-// 重なりが在れば replica.ErrPrecondition にする。
-func (j *job) readPending() ([]string, error) {
+// pendingMonths は、名指しの一覧の期限の上限（今日から。ADR-0702 決定18）。
+const pendingMonths = 3
+
+// pendingUsecase は、名指しの一覧の1件。Expires は UTC の日付（YYYY-MM-DD）で、その日まで受ける。
+type pendingUsecase struct {
+	Usecase string `json:"usecase"`
+	Expires string `json:"expires"`
+}
+
+// readPending は、IAM の文を組む表に在って、期待残存の宣言がまだ無い usecase の名指しの一覧（pendingFile）を読みます。
+// 一覧は等式の検査を迂回する宣言なので、名前ごとに期限を持つ（ADR-0702 決定18）。権限を足す変更が1件を足し、その usecase の
+// 宣言を足す変更が消す。file が無いか、`{"usecase","expires"}` の配列でないか、知らない欄・欠けた欄・日付でない期限・
+// 2つ目の値・同じ名前の重なりが在れば replica.ErrPrecondition にする。
+func (j *job) readPending() ([]pendingUsecase, error) {
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, pendingFile))
 	if err != nil {
 		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" を読めません")
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
 
-	var pending []string
-	if err := dec.Decode(&pending); err != nil || pending == nil {
-		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase の名前の配列でない")
+	var entries []*pendingUsecase
+	if err := dec.Decode(&entries); err != nil || entries == nil {
+		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase と expires の組の配列でない")
 	}
 
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、値が2つ以上在る")
 	}
 
-	if sorted := slices.Sorted(slices.Values(pending)); len(slices.Compact(sorted)) != len(pending) {
-		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、同じ名前が2つ以上在る")
+	pending := make([]pendingUsecase, 0, len(entries))
+	seen := map[string]bool{}
+
+	for _, e := range entries {
+		if e == nil || e.Usecase == "" || seen[e.Usecase] {
+			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、usecase の欠けか重なりが在る")
+		}
+
+		if _, err := time.Parse(time.DateOnly, e.Expires); err != nil {
+			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" の expires が YYYY-MM-DD でない")
+		}
+
+		seen[e.Usecase] = true
+		pending = append(pending, *e)
 	}
 
 	return pending, nil
@@ -335,8 +359,9 @@ func (j *job) readPending() ([]string, error) {
 
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
 // 確かめます。表に在って宣言の無い usecase は、名指しの一覧（readPending）に在るものだけを受け、一覧の名前が、宣言を持つか、
-// 表に無ければ NG にする（宣言を足した変更と、表から外した変更が、一覧に名前を残さない）。Policy Test の宣言を読めないか、
-// 表が無ければ replica.ErrPrecondition にする。
+// 表に無いか、期限を過ぎたか、期限が今日から pendingMonths か月より先なら NG にする（宣言を足した変更と、表から外した変更が、
+// 一覧に名前を残さない。期限の無い迂回にしない）。NG の名前は表から引かない。Policy Test の宣言を読めないか、表が無ければ
+// replica.ErrPrecondition にする。
 func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	pending, err := j.readPending()
 	if err != nil {
@@ -366,17 +391,24 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 		policy[usecase] = v.Prefix
 	}
 
-	for _, usecase := range pending {
-		_, declared := prefixes[usecase]
-		_, listed := policy[usecase]
+	today := j.d.now().UTC().Format(time.DateOnly)
+	limit := j.d.now().UTC().AddDate(0, pendingMonths, 0).Format(time.DateOnly)
+
+	for _, p := range pending {
+		_, declared := prefixes[p.Usecase]
+		_, listed := policy[p.Usecase]
 
 		switch {
 		case declared:
-			j.r.Fail(pendingFile + " に、宣言の在る usecase が在る: " + usecase)
+			j.r.Fail(pendingFile + " に、宣言の在る usecase が在る: " + p.Usecase)
 		case !listed:
-			j.r.Fail(pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: " + usecase)
+			j.r.Fail(pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: " + p.Usecase)
+		case p.Expires < today:
+			j.r.Fail(pendingFile + " の期限が過ぎた: " + p.Usecase)
+		case p.Expires > limit:
+			j.r.Fail(pendingFile + " の期限が、今日から3か月より先: " + p.Usecase)
 		default:
-			delete(policy, usecase)
+			delete(policy, p.Usecase)
 		}
 	}
 

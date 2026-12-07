@@ -155,6 +155,42 @@ func Test_job_declarations(t *testing.T) {
 		assert.Len(t, h.fs.Files, before)
 	})
 
+	t.Run("表にだけ在る usecase が名指しの一覧に在れば 0 で、宣言の在る usecase だけを並べる", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
+		h.fs.Files[filepath.Join(repo, pendingFile)] = []byte(`[{"usecase":"other","expires":"2026-12-05"}]`)
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "✅ 期待残存の宣言は、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わない: state-backend\n", out)
+	})
+
+	t.Run("宣言を足した usecase が名指しの一覧に残っていれば 1", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		withOther(h)
+		h.fs.Files[filepath.Join(repo, pendingFile)] = []byte(`[{"usecase":"other","expires":"2026-12-05"}]`)
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 1, code, out)
+		assert.Equal(t, "❌ "+pendingFile+" に、宣言の在る usecase が在る: other\n"+replica.ErrNG.Error()+"\n", out)
+	})
+
+	t.Run("名指しの一覧の期限が過ぎていれば 1", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
+		h.fs.Files[filepath.Join(repo, pendingFile)] = []byte(`[{"usecase":"other","expires":"2026-12-04"}]`)
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 1, code, out)
+		assert.Equal(t, "❌ "+pendingFile+" の期限が過ぎた: other\n❌ 宣言の usecase と接頭辞が、"+policyDeclFile+" の deployment_identity.replica_usecases と違う\n"+replica.ErrNG.Error()+"\n", out)
+	})
+
 	t.Run("2つの usecase が揃っていれば 0", func(t *testing.T) {
 		t.Parallel()
 
@@ -585,9 +621,11 @@ func Test_job_checkPolicyPrefixes_pending(t *testing.T) {
 		both     = `{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`
 		three    = `{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"},"more":{"prefix":"itmm"}}}}}`
 		mismatch = "❌ 宣言の usecase と接頭辞が、" + policyDeclFile + " の deployment_identity.replica_usecases と違う\n"
+		other    = `[{"usecase":"other","expires":"2026-12-05"}]`
 	)
 
-	check := func(t *testing.T, policy, pending string, prefixes map[string]string) string {
+	// 出力と、Report が NG を持つかを返す。
+	check := func(t *testing.T, policy, pending string, prefixes map[string]string) (string, error) {
 		t.Helper()
 
 		h := declarationsRepo(t)
@@ -599,44 +637,66 @@ func Test_job_checkPolicyPrefixes_pending(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.NoError(t, (&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkPolicyPrefixes(prefixes))
+		r := replica.NewReport(&out)
+		require.NoError(t, (&job{o: options{repo: repo}, d: h.d, r: r}).checkPolicyPrefixes(prefixes))
 
-		return out.String()
+		return out.String(), r.Result()
 	}
 
 	own := map[string]string{"state-backend": "itsb"}
 
-	t.Run("表に在って宣言の無い usecase が一覧に在れば何も出さない", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct {
+		policy, pending string
+	}{
+		"表に在って宣言の無い usecase が、今日が期限の一覧に在る": {both, other},
+		"期限が今日からちょうど3か月":                   {both, `[{"usecase":"other","expires":"2027-03-05"}]`},
+		"表にだけ在る2つの usecase が、どちらも一覧に在る":    {three, `[{"usecase":"other","expires":"2026-12-05"},{"usecase":"more","expires":"2027-01-01"}]`},
+	} {
+		t.Run(name+"なら、何も出さない", func(t *testing.T) {
+			t.Parallel()
 
-		assert.Empty(t, check(t, both, `["other"]`, own))
-	})
+			out, result := check(t, c.policy, c.pending, own)
+			assert.Empty(t, out)
+			assert.NoError(t, result)
+		})
+	}
 
-	t.Run("一覧に無い usecase が表にだけ在れば NG の行", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct {
+		policy, pending string
+		prefixes        map[string]string
+		want            string
+	}{
+		"一覧に無い usecase が表にだけ在る": {three, other, own, mismatch},
+		"一覧の usecase が宣言を持つ": {
+			both, other, map[string]string{"state-backend": "itsb", "other": "itzz"},
+			"❌ " + pendingFile + " に、宣言の在る usecase が在る: other\n",
+		},
+		"一覧の usecase が表に無い": {
+			"", other, own,
+			"❌ " + pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: other\n",
+		},
+		"一覧の usecase の期限が昨日": {
+			both, `[{"usecase":"other","expires":"2026-12-04"}]`, own,
+			"❌ " + pendingFile + " の期限が過ぎた: other\n" + mismatch,
+		},
+		"一覧の usecase の期限が、今日から3か月の次の日": {
+			both, `[{"usecase":"other","expires":"2027-03-06"}]`, own,
+			"❌ " + pendingFile + " の期限が、今日から3か月より先: other\n" + mismatch,
+		},
+		"一覧の2つ目の usecase だけが表に無い": {
+			both, `[{"usecase":"other","expires":"2026-12-05"},{"usecase":"more","expires":"2026-12-05"}]`, own,
+			"❌ " + pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: more\n",
+		},
+		"一覧に在っても、宣言の在る usecase の接頭辞が違う": {both, other, map[string]string{"state-backend": "itzz"}, mismatch},
+	} {
+		t.Run(name+"なら、その NG の行だけを出し、Report が NG を持つ", func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, mismatch, check(t, three, `["other"]`, own))
-	})
-
-	t.Run("一覧の usecase が宣言を持てば、その usecase を名指す NG の行だけ", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Equal(t, "❌ "+pendingFile+" に、宣言の在る usecase が在る: other\n",
-			check(t, both, `["other"]`, map[string]string{"state-backend": "itsb", "other": "itzz"}))
-	})
-
-	t.Run("一覧の usecase が表に無ければ、その usecase を名指す NG の行だけ", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Equal(t, "❌ "+pendingFile+" に、"+policyDeclFile+" の deployment_identity.replica_usecases に無い usecase が在る: other\n",
-			check(t, "", `["other"]`, own))
-	})
-
-	t.Run("一覧に在っても、宣言の在る usecase の接頭辞の違いは NG の行", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Equal(t, mismatch, check(t, both, `["other"]`, map[string]string{"state-backend": "itzz"}))
-	})
+			out, result := check(t, c.policy, c.pending, c.prefixes)
+			assert.Equal(t, c.want, out)
+			assert.ErrorIs(t, result, replica.ErrNG)
+		})
+	}
 
 	t.Run("一覧を読めなければ、何も出さずに replica.ErrPrecondition", func(t *testing.T) {
 		t.Parallel()
@@ -654,7 +714,7 @@ func Test_job_checkPolicyPrefixes_pending(t *testing.T) {
 func Test_job_readPending(t *testing.T) {
 	t.Parallel()
 
-	read := func(t *testing.T, edit func(h *harness)) ([]string, error) {
+	read := func(t *testing.T, edit func(h *harness)) ([]pendingUsecase, error) {
 		t.Helper()
 
 		h := declarationsRepo(t)
@@ -675,20 +735,29 @@ func Test_job_readPending(t *testing.T) {
 		assert.Empty(t, got)
 	})
 
-	t.Run("名前の配列を、書いた順で返す", func(t *testing.T) {
+	t.Run("usecase と期限の組を、書いた順で返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := read(t, put("[\n  \"other\",\n  \"more\"\n]\n"))
+		got, err := read(t, put("[\n  { \"usecase\": \"other\", \"expires\": \"2027-01-31\" },\n  { \"usecase\": \"more\", \"expires\": \"2026-12-05\" }\n]\n"))
 		require.NoError(t, err)
-		assert.Equal(t, []string{"other", "more"}, got)
+		assert.Equal(t, []pendingUsecase{{Usecase: "other", Expires: "2027-01-31"}, {Usecase: "more", Expires: "2026-12-05"}}, got)
 	})
 
 	for name, edit := range map[string]func(h *harness){
 		"file が無い":   func(h *harness) { delete(h.fs.Files, filepath.Join(repo, pendingFile)) },
 		"file を読めない": func(h *harness) { h.fs.FailRead[filepath.Join(repo, pendingFile)] = true },
-		"空の file":    put(""), "JSON でない": put(`[`), "null": put(`null`), "object": put(`{"usecases":["other"]}`),
-		"文字列でない要素": put(`["other",1]`), "文字列だけ": put(`"other"`),
-		"2つ目の値": put(`["other"] ["more"]`), "同じ名前が2つ": put(`["other","more","other"]`),
+		"空の file":    put(""), "JSON でない": put(`[`), "null": put(`null`), "object": put(`{"usecase":"other","expires":"2026-12-05"}`),
+		"名前だけの配列":        put(`["other"]`),
+		"要素が null":       put(`[null]`),
+		"usecase が無い":    put(`[{"expires":"2026-12-05"}]`),
+		"usecase が空":     put(`[{"usecase":"","expires":"2026-12-05"}]`),
+		"expires が無い":    put(`[{"usecase":"other"}]`),
+		"expires が日付でない": put(`[{"usecase":"other","expires":"2026-13-01"}]`),
+		"expires が時刻つき":  put(`[{"usecase":"other","expires":"2026-12-05T00:00:00Z"}]`),
+		"知らない欄":          put(`[{"usecase":"other","expires":"2026-12-05","reason":"x"}]`),
+		"配列の後に配列":        put(`[] []`),
+		"配列の後に object":   put(`[] {}`),
+		"同じ usecase が2つ": put(`[{"usecase":"other","expires":"2026-12-05"},{"usecase":"more","expires":"2026-12-05"},{"usecase":"other","expires":"2026-12-06"}]`),
 	} {
 		t.Run(name+"なら replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
