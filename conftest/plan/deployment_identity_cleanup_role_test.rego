@@ -287,7 +287,9 @@ test_pass_region_from_either_state_arn if {
 	every resources in [[state_bucket], [state_key]] {
 		count(messages_for(fixture.plan([role, policy(valid), integration, plan_policy_with(resources)]))) == 0
 	}
-	count(messages_for(input_with(without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects")))) == 0
+	msgs := messages_for(input_with(without(without(without(valid, "ReadReplicaBuckets"), "RemoveReplicaBuckets"), "RemoveReplicaObjects")))
+	not fixture.has("[PLAN-CLEAN-00]", msgs)
+	not fixture.has("[PLAN-CLEAN-03]", msgs)
 }
 
 test_pass_instance_in_other_region if {
@@ -566,4 +568,33 @@ test_violation_partition_differs_from_role if {
 	r := role_with(in_partition(role_after, "aws-cn"))
 	msgs := messages_for(fixture.plan([r, policy(valid), integration, plan_policy]))
 	fixture.has("[PLAN-CLEAN-", msgs)
+}
+
+# --- 07 ---
+
+required_message := sprintf("[PLAN-CLEAN-07] %s: 掃除の role の文書に、決定24 の文", [policy_address])
+
+narrowed(s, key, values) := object.union(object.remove(s, [key]), {key: values})
+
+# 文を丸ごと消す、Action を1つ消す、Resource を1つ消す、のどれも 07 で落ちる（残りは 02〜04 の一覧の内に在る）。
+test_violation_required_statement_missing if {
+	every sid in ["ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "ReadKeys", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys", "RemoveReplicaRoles", "Unscoped0", "Unscoped4"] {
+		fixture.has(required_message, messages_for(input_with(without(valid, sid))))
+	}
+	every c in [
+		["RemoveReplicaObjects", narrowed(remove_objects, "Action", ["s3:DeleteObject"])],
+		["ReadReplicaBuckets", narrowed(read_buckets, "Resource", array.slice(replica_buckets, 0, 2))],
+		["RemoveReplicaRoles", narrowed(remove_roles, "Action", ["iam:GetRole"])],
+	] {
+		msgs := messages_for(input_with(replaced(valid, c[0], c[1])))
+		fixture.has(required_message, msgs)
+		not fixture.has("[PLAN-CLEAN-02]", msgs)
+		not fixture.has("[PLAN-CLEAN-03]", msgs)
+	}
+}
+
+# 共有の parameter の読み取りは、instance が parameter を持つときだけ在る。無くても 07 は落とさない。
+test_pass_parameter_statement_optional if {
+	not fixture.has(required_message, messages_for(input_with(without(valid, "ReadAccountIdsParameter"))))
+	count(messages_for(input_with(valid))) == 0
 }

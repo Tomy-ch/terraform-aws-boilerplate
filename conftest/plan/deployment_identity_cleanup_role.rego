@@ -462,3 +462,56 @@ deny contains msg if {
 	not trusted_environment(s)
 	msg := sprintf("[PLAN-CLEAN-05] %s の信頼条件の sub が、environment %s を名指していません", [cfg.role, cfg.environment])
 }
+
+# --- 07: 決定24 の文が、文書にすべて在ること ---
+
+# 02〜04 は一覧の外を拒む。文から Action か Resource を1つ消しても、残りは一覧の内に在るので、欠けは別に見る。
+key_arn := sprintf("arn:%s:kms:%s:%s:key/*", [partition, region, account])
+
+normalized(s) := {
+	"actions": {lower(a) | some a in actions(s)},
+	"resources": {r | some r in resources(s)},
+	"condition": object.get(s, "Condition", {}),
+}
+
+statement(action_names, resource_names, c) := {"actions": {lower(a) | some a in action_names}, "resources": {r | some r in resource_names}, "condition": c}
+
+# usecase に依らない文。共有の parameter の読み取りは、instance が parameter を持つときだけ在るので、ここに入れない（03 が形を見る）。
+common_required := {
+	statement(["s3:ListAllMyBuckets"], ["*"], {}),
+	statement(["kms:DescribeKey", "kms:ListResourceTags"], [key_arn], {}),
+	statement(["kms:ListKeys"], ["*"], {}),
+	statement(["kms:ListAliases"], ["*"], {}),
+	statement(["iam:ListRoles"], ["*"], {}),
+	statement(["ec2:DescribeRegions"], ["*"], {}),
+	statement(["iam:ListAccountAliases"], ["*"], {}),
+	statement(["organizations:DescribeOrganization"], ["*"], {}),
+} if forms_known
+
+usecase_tag_condition(u, prefix) := {
+	"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): sprintf("%s*", [prefix])},
+	"StringEquals": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): u},
+}
+
+usecase_required("state-backend", prefix) := {
+	statement(["s3:GetBucketLocation", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketTagging", "s3:ListBucket", "s3:ListBucketVersions"], buckets, {}),
+	statement(["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketLogging"], buckets, {}),
+	statement(["s3:DeleteObject", "s3:DeleteObjectVersion"], [sprintf("%s/*", [b]) | some b in buckets], {}),
+	statement(["kms:ScheduleKeyDeletion"], [key_arn], usecase_tag_condition("state-backend", prefix)),
+	statement(["kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s*-%s-%s", [partition, region, account, prefix, cfg.env, n]) | some n in ["tfstate", "tfoutput"]], {}),
+	statement(["kms:DeleteAlias"], [key_arn], usecase_tag_condition("state-backend", prefix)),
+	statement(["iam:DeleteRole", "iam:GetRole"], [sprintf("arn:%s:iam::%s:role/%s*-%s-ci-*", [partition, account, prefix, cfg.env])], {}),
+} if {
+	buckets := [sprintf("arn:%s:s3:::%s*-%s-%s-%s-%s-an", [partition, prefix, cfg.env, n, account, region]) | some n in ["tfstate", "tfplan", "tfapply"]]
+}
+
+required := common_required | {s | some u, c in usecases; some s in usecase_required(u, c.prefix)}
+
+present := {normalized(s) | some s in allows}
+
+deny contains msg if {
+	forms_known
+	some e in required
+	not e in present
+	msg := sprintf("[PLAN-CLEAN-07] %s: 掃除の role の文書に、決定24 の文（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
+}

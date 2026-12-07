@@ -11,23 +11,58 @@ decl := {
 		"policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"integration\"]",
 		"boundary": "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]",
 	},
+	"plan_role": {
+		"role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"plan\"]",
+		"policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"plan\"]",
+	},
+	"replica_usecases": {"state-backend": {"prefix": "itsb"}},
 }
 
 prefix := "module.deployment_identity.module.github_oidc."
 
 boundary_arn := "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-boundary"
 
-replica_buckets := ["arn:aws:s3:::itsb*-sandbox-tfstate-111111111111-ap-northeast-1-an", "arn:aws:s3:::itsb*-sandbox-tfplan-111111111111-ap-northeast-1-an"]
+replica_buckets := ["arn:aws:s3:::itsb*-sandbox-tfstate-111111111111-ap-northeast-1-an", "arn:aws:s3:::itsb*-sandbox-tfplan-111111111111-ap-northeast-1-an", "arn:aws:s3:::itsb*-sandbox-tfapply-111111111111-ap-northeast-1-an"]
 
-s3_allow := {"Sid": "ManageReplicaBuckets", "Effect": "Allow", "Action": ["s3:DeleteBucket", "s3:ListBucket"], "Resource": replica_buckets}
+replica_key := "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+
+replica_role := "arn:aws:iam::111111111111:role/itsb*-sandbox-ci-*"
+
+create_buckets := {"Sid": "CreateReplicaBuckets", "Effect": "Allow", "Action": "s3:CreateBucket", "Resource": replica_buckets, "Condition": {"StringEquals": {"s3:x-amz-bucket-namespace": "account-regional"}}}
+
+s3_allow := {"Sid": "ManageReplicaBuckets", "Effect": "Allow", "Action": ["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:GetAccelerateConfiguration", "s3:GetBucketAcl", "s3:GetBucketCORS", "s3:GetBucketLogging", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketOwnershipControls", "s3:GetBucketPolicy", "s3:GetBucketPublicAccessBlock", "s3:GetBucketRequestPayment", "s3:GetBucketTagging", "s3:GetBucketVersioning", "s3:GetBucketWebsite", "s3:GetEncryptionConfiguration", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:ListTagsForResource", "s3:PutBucketOwnershipControls", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock", "s3:PutBucketTagging", "s3:PutBucketVersioning", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration", "s3:TagResource"], "Resource": replica_buckets}
+
+objects_allow := {"Sid": "ManageReplicaObjects", "Effect": "Allow", "Action": ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"], "Resource": [sprintf("%s/*", [b]) | some b in replica_buckets]}
 
 list_buckets := {"Sid": "ListAllMyBuckets", "Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}
 
-key_allow := {"Sid": "ManageReplicaKeys", "Effect": "Allow", "Action": ["kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"], "Resource": "arn:aws:kms:ap-northeast-1:111111111111:key/*"}
+create_keys := {
+	"Sid": "CreateReplicaKeys",
+	"Effect": "Allow",
+	"Action": "kms:CreateKey",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:KeySpec": "SYMMETRIC_DEFAULT", "kms:KeyUsage": "ENCRYPT_DECRYPT"},
+		"StringEqualsIfExists": {"kms:KeyOrigin": "AWS_KMS"},
+		"BoolIfExists": {"kms:MultiRegion": "false"},
+	},
+}
 
-alias_allow := {"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfoutput", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]}
+key_allow := {"Sid": "ManageReplicaKeys", "Effect": "Allow", "Action": ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"], "Resource": replica_key}
 
-create_role := {"Sid": "CreateReplicaRoles", "Effect": "Allow", "Action": "iam:CreateRole", "Resource": "arn:aws:iam::111111111111:role/itsb*-sandbox-ci-*", "Condition": {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}}
+alias_allow := {"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfoutput", replica_key]}
+
+read_keys := {"Sid": "ReadKeys", "Effect": "Allow", "Action": ["kms:DescribeKey", "kms:ListResourceTags"], "Resource": replica_key}
+
+list_keys := {"Sid": "ListKeys", "Effect": "Allow", "Action": "kms:ListKeys", "Resource": "*"}
+
+list_aliases := {"Sid": "ListKeyAliases", "Effect": "Allow", "Action": "kms:ListAliases", "Resource": "*"}
+
+create_role := {"Sid": "CreateReplicaRoles", "Effect": "Allow", "Action": "iam:CreateRole", "Resource": replica_role, "Condition": {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}}
+
+manage_roles := {"Sid": "ManageReplicaRoles", "Effect": "Allow", "Action": ["iam:DeleteRole", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], "Resource": replica_role}
+
+list_roles := {"Sid": "IamListRoles", "Effect": "Allow", "Action": "iam:ListRoles", "Resource": "*"}
 
 s3_denial := {"Sid": "DenyResidentBuckets", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:s3:::tabp-*", "arn:aws:s3:::tabp-*/*"]}
 
@@ -43,7 +78,7 @@ d1 := {
 
 d2 := {"Sid": "DenyResidentAliasChange", "Effect": "Deny", "Action": ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], "Resource": "arn:aws:kms:*:111111111111:alias/tabp-*"}
 
-valid := [s3_allow, list_buckets, s3_denial, key_allow, alias_allow, d1, d2, create_role, iam_denial]
+valid := [create_buckets, s3_allow, objects_allow, list_buckets, s3_denial, create_keys, key_allow, alias_allow, read_keys, list_keys, list_aliases, d1, d2, create_role, manage_roles, list_roles, iam_denial]
 
 blanket_denial := {"Sid": "DenyAll", "Effect": "Deny", "Action": "*", "Resource": "*"}
 
@@ -55,7 +90,12 @@ policy(statements) := change(concat("", [prefix, "aws_iam_role_policy.this[\"int
 
 boundary(statements) := change(concat("", [prefix, "aws_iam_policy.integration_boundary[0]"]), "aws_iam_policy", {"name": "tabp-sandbox-ci-integration-boundary", "arn": boundary_arn, "policy": json.marshal({"Statement": statements})})
 
-input_with(statements) := fixture.plan([role, policy(statements), boundary([blanket_denial])])
+# 同じ instance の plan の role の policy。instance の region は、ここの state の鍵の ARN と state の Bucket の名前から取る。
+plan_policy_with(resources) := change(decl.plan_role.policy, "aws_iam_role_policy", {"name": "plan", "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": resources}]})})
+
+plan_policy := plan_policy_with(["arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an", "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])
+
+input_with(statements) := fixture.plan([role, policy(statements), boundary([blanket_denial]), plan_policy])
 
 without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
@@ -318,4 +358,93 @@ test_violation_create_role_boundary_arn_unknown if {
 test_violation_create_role_other_boundary if {
 	x := object.union(create_role, {"Condition": {"StringEquals": {"iam:PermissionsBoundary": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"}}})
 	fixture.has(create_role_message, messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
+}
+
+# --- 07・08 ---
+
+listed_message(sid) := sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid %s）が", [policy_address, sid])
+
+missing_message_08 := sprintf("[PLAN-INTEG-08] %s: 検証の role の文書に、決定23 の文", [policy_address])
+
+narrowed(s, key, values) := object.union(object.remove(s, [key]), {key: values})
+
+# 一覧に無い文（Action を足す、Resource を広げる、条件を外す、一覧に無い service）は 07 で落ちる。同じ Sid の一覧の文は
+# 文書から消えるので、08 でも落ちる。
+test_violation_statement_outside_list if {
+	every c in [
+		["ManageReplicaRoles", narrowed(manage_roles, "Action", array.concat(manage_roles.Action, ["iam:PutRolePolicy"]))],
+		["ManageReplicaRoles", narrowed(manage_roles, "Action", array.concat(manage_roles.Action, ["iam:PassRole"]))],
+		["ManageReplicaObjects", narrowed(objects_allow, "Resource", array.concat(objects_allow.Resource, ["arn:aws:s3:::itsb*-sandbox-other-111111111111-ap-northeast-1-an/*"]))],
+		["CreateReplicaBuckets", object.remove(create_buckets, ["Condition"])],
+		["ManageReplicaKeyAliases", narrowed(alias_allow, "Resource", ["arn:aws:kms:us-east-1:111111111111:alias/itsb*-sandbox-tfstate", "arn:aws:kms:ap-northeast-1:111111111111:alias/itsb*-sandbox-tfoutput", replica_key])],
+		["ManageReplicaBuckets", narrowed(s3_allow, "Resource", ["arn:aws:s3:::itae*-sandbox-tfstate-111111111111-ap-northeast-1-an"])],
+	] {
+		msgs := messages_for(input_with(replaced(valid, c[0], c[1])))
+		fixture.has(listed_message(c[0]), msgs)
+		fixture.has(missing_message_08, msgs)
+	}
+}
+
+test_violation_extra_statement if {
+	every x in [
+		{"Sid": "ReadRepositories", "Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"},
+		{"Sid": "DescribeRegions", "Effect": "Allow", "Action": "ec2:DescribeRegions", "Resource": "*"},
+		{"Sid": "ManageLogGroups", "Effect": "Allow", "Action": "logs:DeleteLogGroup", "Resource": "arn:aws:logs:ap-northeast-1:111111111111:log-group:itsb*"},
+	] {
+		msgs := messages_for(input_with(array.concat(valid, [x])))
+		fixture.has(listed_message(x.Sid), msgs)
+		not fixture.has(missing_message_08, msgs)
+	}
+}
+
+# 文を丸ごと消す、Action を1つ消す、Resource を1つ消す、同じ数の別の値に差し替える、のどれも 08 で落ちる。
+test_violation_listed_statement_missing if {
+	every sid in ["CreateReplicaBuckets", "ManageReplicaBuckets", "ManageReplicaObjects", "ListAllMyBuckets", "CreateReplicaKeys", "ManageReplicaKeys", "ManageReplicaKeyAliases", "ReadKeys", "ListKeys", "ListKeyAliases", "ManageReplicaRoles", "IamListRoles"] {
+		msgs := messages_for(input_with(without(valid, sid)))
+		fixture.has(missing_message_08, msgs)
+		not fixture.has("[PLAN-INTEG-07]", msgs)
+	}
+	every c in [
+		["ManageReplicaObjects", narrowed(objects_allow, "Action", ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts"])],
+		["CreateReplicaBuckets", narrowed(create_buckets, "Resource", array.slice(replica_buckets, 0, 2))],
+		["ReadKeys", narrowed(read_keys, "Action", ["kms:DescribeKey", "kms:GetKeyPolicy"])],
+	] {
+		fixture.has(missing_message_08, messages_for(input_with(replaced(valid, c[0], c[1]))))
+	}
+}
+
+# 文の並びと Sid と、Action の大文字小文字は見ない。
+test_pass_order_and_sid_ignored if {
+	renamed := [object.union(s, {"Sid": sprintf("X%d", [i])}) | some i, s in valid]
+	count(messages_for(input_with(array.reverse(renamed)))) == 0
+	lowered := replaced(valid, "ReadKeys", narrowed(read_keys, "Action", ["kms:describekey", "KMS:ListResourceTags"]))
+	count(messages_for(input_with(lowered))) == 0
+}
+
+# 接頭辞は宣言から読む。宣言の接頭辞が変われば、itsb の文は一覧に無い文になる。
+test_violation_prefix_follows_declaration if {
+	d := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itzz"}}})
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+	fixture.has(listed_message("ManageReplicaBuckets"), msgs)
+	fixture.has(missing_message_08, msgs)
+}
+
+expected_message := sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧を組めません", [policy_address])
+
+# 一覧を組めない入力（region が決まらない、boundary の ARN が決まらない、宣言の usecase が一覧と違う）は、07・08 を黙って
+# 飛ばさずに 00 で落ちる。
+test_violation_expected_unknown if {
+	no_region := fixture.plan([role, policy(valid), boundary([blanket_denial])])
+	two_regions := fixture.plan([role, policy(valid), boundary([blanket_denial]), plan_policy_with(["arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab", "arn:aws:kms:us-east-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])])
+	every inp in [no_region, two_regions] {
+		msgs := messages_for(inp)
+		fixture.has(expected_message, msgs)
+		not fixture.has("[PLAN-INTEG-07]", msgs)
+		not fixture.has("[PLAN-INTEG-08]", msgs)
+	}
+	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}] {
+		d := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u})
+		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+		fixture.has(expected_message, msgs)
+	}
 }

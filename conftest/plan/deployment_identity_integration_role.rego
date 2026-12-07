@@ -9,6 +9,9 @@ di := object.get(data.policy_plan, "deployment_identity", {})
 
 cfg := object.get(di, "integration_role", null)
 
+# 複製を作る usecase と、その複製の名前の接頭辞（宣言の replica_usecases。形は plan.deployment_identity_cleanup_role の 00 が見る）。
+usecases := object.get(di, "replica_usecases", null)
+
 in_module(a) if {
 	is_string(a)
 	startswith(a, lib.di_module)
@@ -298,4 +301,143 @@ deny contains msg if {
 bounded(s) if {
 	is_string(boundary_arn)
 	s.Condition == {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}
+}
+
+# --- 07・08: Allow の文が、決定23 の文の一覧とちょうど同じであること ---
+
+# instance の region。plan に region を持つ resource が無いので、同じ instance の plan の role の policy が名指す state の鍵の ARN
+# と state の Bucket の名前から取る（plan.deployment_identity_cleanup_role の 03 と同じ出どころ）。1つに決まらなければ 00。
+plan_policy := object.get(di, ["plan_role", "policy"], null)
+
+plan_statements := [s | in_module(plan_policy); some r in docs(plan_policy, "aws_iam_role_policy"); some s in lib.statements(r.body)]
+
+region_pattern := `([a-z]{2}(?:-[a-z]+)+-[0-9]+)`
+
+state_regions := {m[1] |
+	is_string(project)
+	some s in plan_statements
+	some r in resources(s)
+	is_string(r)
+	some pattern in [
+		sprintf(`^arn:%s:kms:%s:%s:key/[^*?/]+$`, [partition, region_pattern, account]),
+		sprintf(`^arn:%s:s3:::%s-%s-tfstate-%s-%s-an$`, [partition, project, cfg.env, account, region_pattern]),
+	]
+	some m in regex.find_all_string_submatch_n(pattern, r, 1)
+}
+
+region := r if {
+	count(state_regions) == 1
+	some r in state_regions
+}
+
+# usecase ごとの文の一覧を持つ usecase。宣言の usecase の集合は、これと同じでなければならない。
+listed_usecases := {"state-backend"}
+
+expected_known if {
+	is_string(project)
+	is_string(region)
+	is_string(boundary_arn)
+	is_object(usecases)
+	object.keys(usecases) == listed_usecases
+	every _, c in usecases {
+		is_string(object.get(c, "prefix", null))
+	}
+}
+
+deny contains msg if {
+	active
+	count(statements) > 0
+	not expected_known
+	msg := sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、boundary の ARN、宣言の replica_usecases（usecase は %v）のどれかが決まっていません", [cfg.policy, sort([u | some u in listed_usecases])])
+}
+
+key_arn := sprintf("arn:%s:kms:%s:%s:key/*", [partition, region, account])
+
+# 文を、Action の集合（小文字）・Resource の集合・Condition に正規化する。Sid と並びは見ない。
+normalized(s) := {
+	"actions": {lower(a) | some a in actions(s)},
+	"resources": {r | some r in resources(s)},
+	"condition": object.get(s, "Condition", {}),
+}
+
+statement(action_names, resource_names, c) := {"actions": {lower(a) | some a in action_names}, "resources": {r | some r in resource_names}, "condition": c}
+
+# usecase に依らない文（決定23 の KMS の項と、resource type を持たない一覧の Action）。
+common_expected := {
+	statement(["s3:ListAllMyBuckets"], ["*"], {}),
+	statement(["kms:CreateKey"], ["*"], {
+		"StringEquals": {"kms:KeySpec": "SYMMETRIC_DEFAULT", "kms:KeyUsage": "ENCRYPT_DECRYPT"},
+		"StringEqualsIfExists": {"kms:KeyOrigin": "AWS_KMS"},
+		"BoolIfExists": {"kms:MultiRegion": "false"},
+	}),
+	statement(["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"], [key_arn], {}),
+	statement(["kms:DescribeKey", "kms:ListResourceTags"], [key_arn], {}),
+	statement(["kms:ListKeys"], ["*"], {}),
+	statement(["kms:ListAliases"], ["*"], {}),
+	statement(["iam:ListRoles"], ["*"], {}),
+} if expected_known
+
+state_backend_bucket_actions := [
+	"s3:DeleteBucket",
+	"s3:DeleteBucketPolicy",
+	"s3:GetAccelerateConfiguration",
+	"s3:GetBucketAcl",
+	"s3:GetBucketCORS",
+	"s3:GetBucketLogging",
+	"s3:GetBucketObjectLockConfiguration",
+	"s3:GetBucketOwnershipControls",
+	"s3:GetBucketPolicy",
+	"s3:GetBucketPublicAccessBlock",
+	"s3:GetBucketRequestPayment",
+	"s3:GetBucketTagging",
+	"s3:GetBucketVersioning",
+	"s3:GetBucketWebsite",
+	"s3:GetEncryptionConfiguration",
+	"s3:GetLifecycleConfiguration",
+	"s3:GetReplicationConfiguration",
+	"s3:ListBucket",
+	"s3:ListBucketMultipartUploads",
+	"s3:ListBucketVersions",
+	"s3:ListTagsForResource",
+	"s3:PutBucketOwnershipControls",
+	"s3:PutBucketPolicy",
+	"s3:PutBucketPublicAccessBlock",
+	"s3:PutBucketTagging",
+	"s3:PutBucketVersioning",
+	"s3:PutEncryptionConfiguration",
+	"s3:PutLifecycleConfiguration",
+	"s3:TagResource",
+]
+
+# state-backend の複製の文（決定23 の S3・KMS の alias・IAM の項）。
+usecase_expected("state-backend", prefix) := {
+	statement(["s3:CreateBucket"], buckets, {"StringEquals": {"s3:x-amz-bucket-namespace": "account-regional"}}),
+	statement(state_backend_bucket_actions, buckets, {}),
+	statement(["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"], [sprintf("%s/*", [b]) | some b in buckets], {}),
+	statement(["kms:CreateAlias", "kms:DeleteAlias"], array.concat([sprintf("arn:%s:kms:%s:%s:alias/%s*-%s-%s", [partition, region, account, prefix, cfg.env, n]) | some n in ["tfstate", "tfoutput"]], [key_arn]), {}),
+	statement(["iam:CreateRole"], [role_resource], {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}),
+	statement(["iam:DeleteRole", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], [role_resource], {}),
+} if {
+	buckets := [sprintf("arn:%s:s3:::%s*-%s-%s-%s-%s-an", [partition, prefix, cfg.env, n, account, region]) | some n in ["tfstate", "tfplan", "tfapply"]]
+	role_resource := sprintf("arn:%s:iam::%s:role/%s*-%s-ci-*", [partition, account, prefix, cfg.env])
+}
+
+expected := common_expected | {s | some u, c in usecases; some s in usecase_expected(u, c.prefix)}
+
+present := {normalized(s) | some s in allows}
+
+# 07: 一覧に無い Allow（Action を1つ足した文、Resource を広げた文、条件を外した文を含む）。
+deny contains msg if {
+	expected_known
+	some s in allows
+	not normalized(s) in expected
+	msg := sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid %v）が、決定23 の文の一覧にありません。Action・Resource・Condition のどれかが一覧の文と違います", [cfg.policy, object.get(s, "Sid", "")])
+}
+
+# 08: 一覧に在って、文書に無い文（Action を1つ、Resource を1つ消した文も、一覧の文と違うので欠けと読む）。
+deny contains msg if {
+	expected_known
+	some e in expected
+	not e in present
+	msg := sprintf("[PLAN-INTEG-08] %s: 検証の role の文書に、決定23 の文（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
 }
