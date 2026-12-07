@@ -167,6 +167,18 @@ func TestNewFakeTF(t *testing.T) {
 		assert.True(t, rec.failed)
 	})
 
+	t.Run("2つの起動のうち後の1つが使われなければ、テストの終わりに失敗させる", func(t *testing.T) {
+		t.Parallel()
+
+		rec := &recorder{TB: t}
+		f := replicatest.NewFakeTF(rec, replicatest.TFStep{Dir: "/d", DataDir: "/w", Args: []string{"init"}}, replicatest.TFStep{Dir: "/d", DataDir: "/w", Args: []string{"apply"}})
+		_, _, _ = f.Run("/d", "/w", "init")
+
+		assert.False(t, rec.failed)
+		rec.finish()
+		assert.True(t, rec.failed)
+	})
+
 	t.Run("すべての起動が使われれば、失敗させない", func(t *testing.T) {
 		t.Parallel()
 

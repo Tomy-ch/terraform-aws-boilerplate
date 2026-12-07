@@ -23,8 +23,8 @@ const (
 	versionsUsecase = "state-backend"
 )
 
-// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの行から、段の名前を取る。
-var probeLinePattern = regexp.MustCompile(`(?m)^\s*\$\$pb ([a-z][a-z0-9-]*) `)
+// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行。段を1つだけ呼び、失敗を `|| true;` で受ける形に限る。
+var probeLinePattern = regexp.MustCompile("^\\s*\\$\\$pb ([a-z][a-z0-9-]*) [^;|&`]* \\|\\| true;(?: \\\\)?$")
 
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
@@ -144,9 +144,9 @@ func (j *job) checkDeclaration(d declaration) {
 	}
 }
 
-// checkProbeLines は、ci.mk の `define CI_TEST_PROBES_<usecase>` が呼ぶ検証の中身の段（`$$pb <段>` の行）が、宣言の probes と
-// 同じ名前で同じ順であることと、検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在ることを確かめます。
-// define が無いか、段の行を1つも読めなければ NG にする（段を呼ばない入口は、検証の中身を1つも確かめない）。
+// checkProbeLines は、ci.mk の `define CI_TEST_PROBES_<usecase>` が呼ぶ検証の中身の段が、宣言の probes と同じ名前で同じ順で
+// あることと、検証の中身の binary の directory（scripts/replica-probe-<usecase>）が在ることを確かめます。define を読めないか
+// （probeCalls）、段を1つも呼ばなければ NG にする（段を呼ばない入口は、検証の中身を1つも確かめない）。
 func (j *job) checkProbeLines(d declaration) {
 	if _, err := j.d.readDir(filepath.Join(j.o.repo, "scripts", "replica-probe-"+d.Usecase)); err != nil {
 		j.r.Fail("usecase の検証の中身の binary（scripts/replica-probe-<usecase>）が無い: " + d.Usecase)
@@ -159,18 +159,47 @@ func (j *job) checkProbeLines(d declaration) {
 		return
 	}
 
+	called, ok := probeCalls(string(raw), d.Usecase)
+
+	switch {
+	case !ok:
+		j.r.Fail("ci.mk の CI_TEST_PROBES_<usecase> の define を読めない（ちょうど1つで endef で閉じ、どの行も段を1つだけ呼ぶ形にする）: " + d.Usecase)
+	case !slices.Equal(called, d.Probes):
+		j.r.Fail("ci.mk の CI_TEST_PROBES_<usecase> が呼ぶ段が、宣言の probes と違う: " + d.Usecase)
+	}
+}
+
+// probeCalls は、ci.mk の中身 mk から、usecase の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
+// 本文のどの行も probeLinePattern に当たり、コマンドの置き換えを持たなければ true を返す。make は同じ名前の後の定義を使うので、
+// 名前を持つ行は、コメントのほかは define の行だけにする。
+func probeCalls(mk, usecase string) ([]string, bool) {
+	name := "CI_TEST_PROBES_" + usecase
+	mention := regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
+
 	var called []string
 
-	if _, rest, found := strings.Cut(string(raw), "\ndefine CI_TEST_PROBES_"+d.Usecase+"\n"); found {
-		body, _, _ := strings.Cut(rest, "\nendef\n")
-		for _, m := range probeLinePattern.FindAllStringSubmatch(body, -1) {
+	defs, in := 0, false
+
+	for line := range strings.SplitSeq(mk, "\n") {
+		switch {
+		case in && line == "endef":
+			in = false
+		case in:
+			m := probeLinePattern.FindStringSubmatch(line)
+			if m == nil || strings.Contains(line, "$$(") {
+				return nil, false
+			}
+
 			called = append(called, m[1])
+		case line == "define "+name:
+			defs++
+			in = true
+		case mention.MatchString(line) && !strings.HasPrefix(strings.TrimSpace(line), "#"):
+			return nil, false
 		}
 	}
 
-	if !slices.Equal(called, d.Probes) {
-		j.r.Fail("ci.mk の CI_TEST_PROBES_<usecase> が呼ぶ段が、宣言の probes と違う: " + d.Usecase)
-	}
+	return called, defs == 1 && !in
 }
 
 // checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
