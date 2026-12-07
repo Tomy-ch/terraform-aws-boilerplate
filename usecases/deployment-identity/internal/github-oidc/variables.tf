@@ -104,3 +104,14 @@ variable "log_archive_account_id" {
   type        = string
   default     = null
 }
+
+variable "replica_prefixes" {
+  description = "実環境テストの複製を作る usecase と、その複製の名前の接頭辞の対応（deployment-identity/ADR-0201 決定23）。検証の role と掃除の role の Allow の Resource と、掃除の role の鍵の tag の条件を、この接頭辞から組む。"
+  type        = map(string)
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for u, p in var.replica_prefixes : can(regex("^[a-z][a-z0-9-]{0,63}$", u)) && can(regex("^[a-z]{2,8}$", p))])
+    error_message = "replica_prefixes の key は usecase の名前、値は英小文字2〜8文字の接頭辞にしてください。"
+  }
+}

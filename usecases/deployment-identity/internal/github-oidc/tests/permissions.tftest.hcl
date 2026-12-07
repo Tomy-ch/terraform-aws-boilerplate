@@ -15,6 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
+  replica_prefixes             = { state-backend = "itsb" }
   name_prefix                  = "tabp-admin"
   env                          = "admin"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }

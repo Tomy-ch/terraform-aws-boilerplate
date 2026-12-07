@@ -1137,40 +1137,109 @@ locals {
     [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
   )
 
-  # 検証の role（deployment-identity/ADR-0201 決定23）。Allow の Resource は複製の名前（接頭辞 itsb）に限り、常駐の名前
-  # （<project>-）は Deny で守る。2つの名前の空間は、root の project の validation が重ねない。
+  # 検証の role（deployment-identity/ADR-0201 決定23）と掃除の role（同 決定24）。Allow の Resource は、複製を作る usecase ごとの
+  # 複製の名前（usecase の接頭辞）に限り、常駐の名前（<project>-）は Deny で守る。名前の空間は、root の project の
+  # validation が重ねない。文は usecase の塊（replica_usecases）と usecase に依らない文に分け、Sid の順の表で並べる。
   project                   = split("-", var.name_prefix)[0]
   integration_boundary_name = "${var.name_prefix}-ci-integration-boundary"
   integration_boundary_arn  = "${local.iam_arn_prefix}:policy/${local.integration_boundary_name}"
-  replica_prefix            = "itsb*-${var.env}-"
-  replica_bucket_arns       = [for n in ["tfstate", "tfplan", "tfapply"] : "arn:${data.aws_partition.current.partition}:s3:::${local.replica_prefix}${n}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"]
+  replica_name_prefix       = { for u, p in var.replica_prefixes : u => "${p}*-${var.env}-" }
   replica_key_arn           = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
-  replica_role_arn          = "${local.iam_arn_prefix}:role/${local.replica_prefix}ci-*"
   resident_key_arn          = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:key/*"
-  integration_statements = [
-    {
-      Sid       = "CreateReplicaBuckets"
-      Effect    = "Allow"
-      Action    = "s3:CreateBucket"
-      Resource  = local.replica_bucket_arns
-      Condition = { StringEquals = { "s3:x-amz-bucket-namespace" = "account-regional" } }
-    },
-    # s3:TagResource は tag を伴う CreateBucket が、s3:PutLifecycleConfiguration は DeleteBucketLifecycle も、
-    # s3:ListBucketMultipartUploads は検証の driver が Bucket を空にする前の途中の upload の列挙が要する。
-    {
-      Sid      = "ManageReplicaBuckets"
-      Effect   = "Allow"
-      Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
-      Resource = local.replica_bucket_arns
-    },
-    {
-      Sid      = "ManageReplicaObjects"
-      Effect   = "Allow"
-      Action   = ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"]
-      Resource = [for a in local.replica_bucket_arns : "${a}/*"]
-    },
-    { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
+
+  # 鍵の削除の予約は、usecase ごとに、run の tag の接頭辞と usecase の tag の値の対で限る。tag の key は複製の fixture の
+  # default_tags の key（project に依らない字面）と同じにする。
+  replica_key_tag_condition = { for u, p in var.replica_prefixes : u => {
+    StringLike = { "aws:ResourceTag/tabp:run" = "${p}*" }
+    Null       = { "aws:ResourceTag/tabp:usecase" = "false" }
+  } }
+
+  state_backend_replica_bucket_arns = [for n in ["tfstate", "tfplan", "tfapply"] : "arn:${data.aws_partition.current.partition}:s3:::${local.replica_name_prefix["state-backend"]}${n}-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"]
+  state_backend_replica_alias_arns  = [for n in ["tfstate", "tfoutput"] : "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_name_prefix["state-backend"]}${n}"]
+  state_backend_replica_role_arn    = "${local.iam_arn_prefix}:role/${local.replica_name_prefix["state-backend"]}ci-*"
+
+  # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が
+  # 足す service の常駐の構成物を守る Deny（2つの role の inline policy に置く）。
+  replica_usecases = {
+    state-backend = {
+      integration = [
+        {
+          Sid       = "CreateReplicaBuckets"
+          Effect    = "Allow"
+          Action    = "s3:CreateBucket"
+          Resource  = local.state_backend_replica_bucket_arns
+          Condition = { StringEquals = { "s3:x-amz-bucket-namespace" = "account-regional" } }
+        },
+        # s3:TagResource は tag を伴う CreateBucket が、s3:PutLifecycleConfiguration は DeleteBucketLifecycle も、
+        # s3:ListBucketMultipartUploads は検証の driver が Bucket を空にする前の途中の upload の列挙が要する。
+        {
+          Sid      = "ManageReplicaBuckets"
+          Effect   = "Allow"
+          Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
+          Resource = local.state_backend_replica_bucket_arns
+        },
+        {
+          Sid      = "ManageReplicaObjects"
+          Effect   = "Allow"
+          Action   = ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"]
+          Resource = [for a in local.state_backend_replica_bucket_arns : "${a}/*"]
+        },
+        {
+          Sid      = "ManageReplicaKeyAliases"
+          Effect   = "Allow"
+          Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
+          Resource = concat(local.state_backend_replica_alias_arns, [local.replica_key_arn])
+        },
+        {
+          Sid       = "CreateReplicaRoles"
+          Effect    = "Allow"
+          Action    = "iam:CreateRole"
+          Resource  = local.state_backend_replica_role_arn
+          Condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+        },
+        # iam:PermissionsBoundary を受けない Action は、条件つきの文に入れない。iam:TagRole は tag を伴う CreateRole が要する。
+        {
+          Sid      = "ManageReplicaRoles"
+          Effect   = "Allow"
+          Action   = ["iam:DeleteRole", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+          Resource = local.state_backend_replica_role_arn
+        },
+      ]
+      cleanup = [
+        {
+          Sid      = "ReadReplicaBuckets"
+          Effect   = "Allow"
+          Action   = ["s3:GetBucketLocation", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketTagging", "s3:ListBucket", "s3:ListBucketVersions"]
+          Resource = local.state_backend_replica_bucket_arns
+        },
+        # aws-nuke の S3Bucket の Remove は、中身を消す前に Bucket Policy と logging を外す。
+        { Sid = "RemoveReplicaBuckets", Effect = "Allow", Action = ["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketLogging"], Resource = local.state_backend_replica_bucket_arns },
+        { Sid = "RemoveReplicaObjects", Effect = "Allow", Action = ["s3:DeleteObject", "s3:DeleteObjectVersion"], Resource = [for a in local.state_backend_replica_bucket_arns : "${a}/*"] },
+        { Sid = "ScheduleReplicaKeyDeletion", Effect = "Allow", Action = "kms:ScheduleKeyDeletion", Resource = local.replica_key_arn, Condition = local.replica_key_tag_condition["state-backend"] },
+        { Sid = "DeleteReplicaAliases", Effect = "Allow", Action = "kms:DeleteAlias", Resource = local.state_backend_replica_alias_arns },
+        { Sid = "DeleteReplicaAliasesOfKeys", Effect = "Allow", Action = "kms:DeleteAlias", Resource = local.replica_key_arn, Condition = local.replica_key_tag_condition["state-backend"] },
+        { Sid = "RemoveReplicaRoles", Effect = "Allow", Action = ["iam:DeleteRole", "iam:GetRole"], Resource = local.state_backend_replica_role_arn },
+      ]
+      deny = []
+    }
+  }
+
+  # usecase に依らない文。鍵は作成の時点で名前を持たないので、鍵の作成と管理と読み取りは usecase の塊に置かない。
+  resident_deny_statements = [
     { Sid = "DenyResidentBuckets", Effect = "Deny", Action = "*", Resource = ["arn:${data.aws_partition.current.partition}:s3:::${local.project}-*", "arn:${data.aws_partition.current.partition}:s3:::${local.project}-*/*"] },
+    # modules/kms の Key Policy は鍵の管理をアカウントへ委ねるので、常駐の鍵の守りはこの2つの文で決まる。
+    {
+      Sid       = "DenyResidentKeyChange"
+      Effect    = "Deny"
+      Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+      Resource  = local.resident_key_arn
+      Condition = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.project}-*" } }
+    },
+    { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
+    { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
+  ]
+  integration_common_statements = concat(local.resident_deny_statements, [
+    { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
     # 作成の時点の鍵の tag の評価を文書で確かめられないので、tag の条件に頼らない。
     {
       Sid      = "CreateReplicaKeys"
@@ -1191,85 +1260,47 @@ locals {
       Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
       Resource = local.replica_key_arn
     },
-    {
-      Sid      = "ManageReplicaKeyAliases"
-      Effect   = "Allow"
-      Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
-      Resource = concat([for n in ["tfstate", "tfoutput"] : "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}${n}"], [local.replica_key_arn])
-    },
     # destroy の後の残存の照合は region のすべての鍵を読むので、読み取りに条件を付けない。
     { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.replica_key_arn },
     { Sid = "ListKeys", Effect = "Allow", Action = "kms:ListKeys", Resource = "*" },
     { Sid = "ListKeyAliases", Effect = "Allow", Action = "kms:ListAliases", Resource = "*" },
-    # modules/kms の Key Policy は鍵の管理をアカウントへ委ねるので、常駐の鍵の守りはこの2つの文で決まる。
-    {
-      Sid       = "DenyResidentKeyChange"
-      Effect    = "Deny"
-      Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
-      Resource  = local.resident_key_arn
-      Condition = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.project}-*" } }
-    },
-    { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
     local.lockout_bypass_deny_statement,
-    {
-      Sid       = "CreateReplicaRoles"
-      Effect    = "Allow"
-      Action    = "iam:CreateRole"
-      Resource  = local.replica_role_arn
-      Condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
-    },
-    # iam:PermissionsBoundary を受けない Action は、条件つきの文に入れない。iam:TagRole は tag を伴う CreateRole が要する。
-    {
-      Sid      = "ManageReplicaRoles"
-      Effect   = "Allow"
-      Action   = ["iam:DeleteRole", "iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
-      Resource = local.replica_role_arn
-    },
     { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
-    { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
-  ]
-
-  # 掃除の role（deployment-identity/ADR-0201 決定24）。照合が余剰とした複製を消すだけで、作らず、鍵の管理と IAM の
-  # 付け外しを持たない。Allow は検証の role と同じ複製の名前の形に限り、鍵の削除の予約は run の tag の条件で限る。
-  # tag の key は複製の fixture の default_tags の key（project に依らない字面）と同じにする。
-  replica_key_tag_condition = {
-    StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }
-    Null       = { "aws:ResourceTag/tabp:usecase" = "false" }
-  }
-  cleanup_statements = concat([
+  ])
+  cleanup_common_statements = concat(local.resident_deny_statements, [
     { Sid = "ListAllMyBuckets", Effect = "Allow", Action = "s3:ListAllMyBuckets", Resource = "*" },
-    {
-      Sid      = "ReadReplicaBuckets"
-      Effect   = "Allow"
-      Action   = ["s3:GetBucketLocation", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketTagging", "s3:ListBucket", "s3:ListBucketVersions"]
-      Resource = local.replica_bucket_arns
-    },
-    # aws-nuke の S3Bucket の Remove は、中身を消す前に Bucket Policy と logging を外す。
-    { Sid = "RemoveReplicaBuckets", Effect = "Allow", Action = ["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketLogging"], Resource = local.replica_bucket_arns },
-    { Sid = "RemoveReplicaObjects", Effect = "Allow", Action = ["s3:DeleteObject", "s3:DeleteObjectVersion"], Resource = [for a in local.replica_bucket_arns : "${a}/*"] },
-    { Sid = "DenyResidentBuckets", Effect = "Deny", Action = "*", Resource = ["arn:${data.aws_partition.current.partition}:s3:::${local.project}-*", "arn:${data.aws_partition.current.partition}:s3:::${local.project}-*/*"] },
     { Sid = "ReadKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.replica_key_arn },
     { Sid = "ListKeys", Effect = "Allow", Action = "kms:ListKeys", Resource = "*" },
     { Sid = "ListKeyAliases", Effect = "Allow", Action = "kms:ListAliases", Resource = "*" },
-    { Sid = "ScheduleReplicaKeyDeletion", Effect = "Allow", Action = "kms:ScheduleKeyDeletion", Resource = local.replica_key_arn, Condition = local.replica_key_tag_condition },
-    { Sid = "DeleteReplicaAliases", Effect = "Allow", Action = "kms:DeleteAlias", Resource = [for n in ["tfstate", "tfoutput"] : "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_prefix}${n}"] },
-    { Sid = "DeleteReplicaAliasesOfKeys", Effect = "Allow", Action = "kms:DeleteAlias", Resource = local.replica_key_arn, Condition = local.replica_key_tag_condition },
-    {
-      Sid       = "DenyResidentKeyChange"
-      Effect    = "Deny"
-      Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
-      Resource  = local.resident_key_arn
-      Condition = { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.project}-*" } }
-    },
-    { Sid = "DenyResidentAliasChange", Effect = "Deny", Action = ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], Resource = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:alias/${local.project}-*" },
-    { Sid = "RemoveReplicaRoles", Effect = "Allow", Action = ["iam:DeleteRole", "iam:GetRole"], Resource = local.replica_role_arn },
     { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
-    { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["${local.iam_arn_prefix}:role/${local.project}-*", "${local.iam_arn_prefix}:policy/${local.project}-*"] },
     # アカウントの取り違えの確かめ（aws-nuke の起動時の確認と、掃除の driver の guard）。
     { Sid = "DescribeRegions", Effect = "Allow", Action = "ec2:DescribeRegions", Resource = "*" },
     { Sid = "ListAccountAliases", Effect = "Allow", Action = "iam:ListAccountAliases", Resource = "*" },
     { Sid = "DescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" },
-    ], [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
+  ])
+
+  # inline policy の中の文の並び。usecase の塊と usecase に依らない文を、この表の順に置く。表と文の Sid の集合が
+  # 食い違えば、aws_iam_role_policy.this の precondition が落とす。
+  integration_sid_order = [
+    "CreateReplicaBuckets", "ManageReplicaBuckets", "ManageReplicaObjects", "ListAllMyBuckets", "DenyResidentBuckets",
+    "CreateReplicaKeys", "ManageReplicaKeys", "ManageReplicaKeyAliases", "ReadKeys", "ListKeys", "ListKeyAliases",
+    "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyLockoutSafetyBypass",
+    "CreateReplicaRoles", "ManageReplicaRoles", "IamListRoles", "DenyResidentIam",
+  ]
+  cleanup_sid_order = [
+    "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
+    "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
+    "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
+    "DescribeRegions", "ListAccountAliases", "DescribeOrganization",
+  ]
+  # inline policy に文を置く usecase。足す usecase の Allow は、usecase ごとの customer managed policy に置く（決定21）。
+  replica_inline_usecases      = ["state-backend"]
+  integration_statement_by_sid = { for s in concat(local.integration_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].integration]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => s }
+  cleanup_statement_by_sid     = { for s in concat(local.cleanup_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].cleanup]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => s }
+  integration_statements       = [for sid in local.integration_sid_order : local.integration_statement_by_sid[sid]]
+  cleanup_statements = concat(
+    [for sid in local.cleanup_sid_order : local.cleanup_statement_by_sid[sid]],
+    [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
   )
 
   # 決定1。apply-identity と apply の role に同じ文で置く。
@@ -1482,4 +1513,21 @@ resource "aws_iam_role_policy" "this" {
 
   # plan の role の統制の読み取りは、共有の policy を付けてから inline policy から外す（決定21）。
   depends_on = [aws_iam_role_policy_attachment.plan_governance_read]
+
+  lifecycle {
+    # 検証と掃除の role の文は Sid の順の表で並べる。表に無い文は文書から落ち、文の無い Sid は表の参照で落ちる。
+    precondition {
+      condition = (
+        toset(local.integration_sid_order) == toset(keys(local.integration_statement_by_sid)) && length(local.integration_sid_order) == length(local.integration_statement_by_sid) &&
+        toset(local.cleanup_sid_order) == toset(keys(local.cleanup_statement_by_sid)) && length(local.cleanup_sid_order) == length(local.cleanup_statement_by_sid)
+      )
+      error_message = "検証の role か掃除の role の文の Sid が、並びの表（integration_sid_order・cleanup_sid_order）と一致しません。"
+    }
+
+    # inline policy に文を置く usecase と、塊を持つ usecase と、接頭辞を持つ usecase は同じ集合である。
+    precondition {
+      condition     = toset(keys(local.replica_usecases)) == toset(keys(var.replica_prefixes)) && toset(local.replica_inline_usecases) == toset(keys(local.replica_usecases))
+      error_message = "複製を作る usecase の塊（replica_usecases）と、接頭辞の入力（replica_prefixes）と、inline policy に文を置く usecase の集合が一致しません。"
+    }
+  }
 }
