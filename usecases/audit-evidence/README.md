@@ -129,7 +129,6 @@ mock では検出できない故障モード:
 
 ## 保証しないもの
 
-- 組織の SCP（`protect-log-vault`）が PolicyStaging から Security の OU へ広がるまで、log-archive のアカウントで S3 と KMS の管理の権限を持つ主体が、Bucket Policy・lifecycle・Object Lock の既定の保持を変えること、鍵を止めること、配送を消すことを防ぐこと。既に書かれた object は、log-archive では COMPLIANCE の保持が守る
 - `PLAN-KMS-05` が、鍵の外のどのアカウントを受けてよいかを限ること。受けるアカウントは入力の値で、Policy は値の形だけを見る
 - log-archive の Log Group の削除の保護を、usecase のテストが確かめること。入れ子の module の属性をテストから参照できない
 - trail だけの配信の途絶を知らせること。Config の replica を `PutRequests` が数えるなら、replica が書き込んでいる間は alarm は鳴らない（数えるかは確かめていない）
