@@ -103,8 +103,8 @@
 // zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
 // Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報、ec2-impact の -env のアカウントで
 // ない資格情報、member-email-update・ec2-report・ec2-impact の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
-// env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
-// 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
+// env や zone の名前、Config を置かない env、PolicyStaging で試す SCP の文が無いこと、入力したメールや連絡先や確認コードの
+// 形の誤り、伏せた2回の入力の不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
 
 import (
@@ -401,7 +401,7 @@ var entries = map[string]entry{
 	"staging-probe": {
 		terraform: true, sandbox: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return probeStagingPolicies(o, c, t)
+			return probeStagingPolicies(o, stagingProbePlan, c, t)
 		},
 	},
 	"ec2-report": {
@@ -708,7 +708,9 @@ func run(args []string, out io.Writer, d deps) error {
 		case e.account:
 			check = requireAccountCaller
 		case e.sandbox:
-			check = func(c *client, profile string, w io.Writer) error { return requireSandboxBreakGlass(o, c, profile, w) }
+			check = func(c *client, profile string, w io.Writer) error {
+				return requireSandboxBreakGlass(o, stagingProbePlan, c, profile, w)
+			}
 		}
 
 		if err := check(c, profile, out); err != nil {

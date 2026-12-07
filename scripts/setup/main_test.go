@@ -233,9 +233,6 @@ func Test_entries(t *testing.T) {
 		"staging-placement-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
 		}, "", "organizations list-parents --child-id " + stagingAccount},
-		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
-			return stagingWorld(t, scpDenied(t))
-		}, "tabp\n", "lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe"},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -311,21 +308,21 @@ func Test_entries(t *testing.T) {
 		"audit-vault-check":                auditFiles(auditRootTF, auditPolicyTF),
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
-		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
-		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(),
+		"staging-placement-check": stagingFiles(stagingPoliciesTF),
+		"ec2-report":              ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
 
-	// ec2-report-check と staging-probe は書き込まないが、資格情報が report の role・sandbox の break-glass の role の
-	// セッションであることを前提にする。
-	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "ec2-report-check": true, "staging-probe": true}
+	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。
+	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "ec2-report-check": true}
 
+	// staging-probe は stagingProbePlan に試す要求が無いので完了しない。止まり方は Test_run が見る。
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, slices.Sorted(maps.Keys(entries)), slices.Sorted(maps.Keys(runs)))
+		assert.Equal(t, slices.DeleteFunc(slices.Sorted(maps.Keys(entries)), func(k string) bool { return k == "staging-probe" }), slices.Sorted(maps.Keys(runs)))
 	})
 
 	for name, tc := range runs {
@@ -414,6 +411,40 @@ func Test_execute(t *testing.T) {
 		code := execute([]string{"member-accounts-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, testDeps(f, "", nil))
 		assert.Equal(t, 1, code)
 		assert.True(t, strings.HasSuffix(out.String(), "❌ "+errNG.Error()+"\n"))
+	})
+
+	staging := func(t *testing.T, caller string) (int, string) {
+		t.Helper()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses["sts get-caller-identity"] = ok(caller)
+		d := testDeps(f, "", nil)
+		d.readFile = readFiles(stagingFiles(nothingStagedTF()))
+
+		var out bytes.Buffer
+
+		code := execute([]string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
+		assert.Empty(t, f.writes())
+
+		return code, out.String()
+	}
+
+	t.Run("PolicyStaging で試す SCP の文が無ければ、前提が ✅ でも 2 で、手順2 が要らないと最後の行に出す", func(t *testing.T) {
+		t.Parallel()
+
+		code, out := staging(t, stagingCaller)
+		assert.Equal(t, 2, code)
+		assert.NotContains(t, out, "❌ profile")
+		assert.True(t, strings.HasSuffix(out, "\n❌ PolicyStaging で試している SCP の文がありません（3.7 の手順2 は要りません）\n"))
+	})
+
+	t.Run("PolicyStaging で試す SCP の文が無く、前提が ❌ なら 2 で、前提が成り立たないことを最後の行に添える", func(t *testing.T) {
+		t.Parallel()
+
+		code, out := staging(t, `{"Account":"`+stagingAccount+`","Arn":"arn:aws:sts::`+stagingAccount+`:assumed-role/other/alice"}`)
+		assert.Equal(t, 2, code)
+		assert.Contains(t, out, "❌ profile ")
+		assert.True(t, strings.HasSuffix(out, "\n❌ sandbox の break-glass の role のセッションの前提が成り立ちません: PolicyStaging で試している SCP の文がありません（3.7 の手順2 は要りません）\n"))
 	})
 
 	digitsArgs := []string{"dns-delegation-values", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "dev", "-zone", devZone}
@@ -522,6 +553,7 @@ func Test_exitCode(t *testing.T) {
 		"伏せて読めなければ 2":       {errNoHidden, 2},
 		"中断は 2":             {errInterrupted, 2},
 		"宣言を解釈できなければ 2":     {errDeclShape, 2},
+		"試す文が無ければ 2":        {errNothingStaged, 2},
 		"宣言に無い env は 2":     {xerrors.Wrap(errEnvName, "x"), 2},
 		"宣言の形でない zone は 2":  {xerrors.Wrap(errZoneName, "x"), 2},
 		"その env で行わない入口は 2": {xerrors.Wrap(errEnvNotApplicable, "x"), 2},
@@ -876,17 +908,16 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
-	t.Run("staging-probe は、書き込まなくても、sandbox の break-glass の role のセッションでなければ試しの要求を打たずに errPrecondition", func(t *testing.T) {
+	t.Run("staging-probe は、PolicyStaging で試す SCP の文が無ければ、前提の読み取り2つだけを起動して errNothingStaged", func(t *testing.T) {
 		t.Parallel()
 
 		f := stagingWorld(t, scpDenied(t))
-		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`)
 		d := testDeps(f, "tabp\n", nil)
-		d.readFile = readFiles(stagingFiles(stagingPoliciesTF))
+		d.readFile = readFiles(stagingFiles(nothingStagedTF()))
 
 		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
-		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
-		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errNothingStaged)
+		assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
 	})
 
 	for entry, args := range map[string][]string{

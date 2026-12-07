@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -23,14 +22,11 @@ const (
 	policiesFile = "internal/organization/policies.tf"
 	stagingOU    = "PolicyStaging"
 	stagingEnv   = "sandbox"
-	// stagingProdEnv は、DenyProdResources の試しの要求が名指す resource を持つ、Prod の OU のアカウントの env。
-	stagingProdEnv = "prd"
-	// accountIDsParameter は、メンバーアカウントの ID の parameter の名前の、project の後ろ（organization-baseline の
-	// internal/account-ids）。
-	accountIDsParameter = "/organization-baseline/account-ids"
-	// stagingSuffix は、試しの要求が名指す、存在しないはずの名前の末尾。
-	stagingSuffix = "-staging-probe"
 )
+
+// errNothingStaged は、PolicyStaging に付く SCP の文がどれも試さない理由を持つ（SCP が付かないときを含む）ので、試す要求が
+// 無いこと。試したことにはしないので、成功として返さない。
+var errNothingStaged = xerrors.New("PolicyStaging で試している SCP の文がありません（3.7 の手順2 は要りません）")
 
 // stagingDenyCodes は、拒否として受ける error code。IAM の Query API は AccessDenied、JSON の API は
 // AccessDeniedException を返す。
@@ -44,14 +40,21 @@ func untested(list []stagingUntested, name string) bool {
 	return slices.ContainsFunc(list, func(u stagingUntested) bool { return u.name == name })
 }
 
-// stagingUntestedSids は、PolicyStaging に付く SCP の文のうち、staging-probe が試さないものと、その理由。
-var stagingUntestedSids = []stagingUntested{
-	{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
+// stagingPlan は、staging-probe の閉じた一覧。PolicyStaging に付く SCP の文のそれぞれは、probes の試す要求と untestedSids の
+// 試さない理由のちょうど一方を持ち、SCP でない policy は untestedPolicies に試さない理由を持つ（checkStagingCoverage）。
+type stagingPlan struct {
+	probes                         []stagingProbe
+	untestedSids, untestedPolicies []stagingUntested
 }
 
-// stagingUntestedPolicies は、PolicyStaging に付く SCP でない policy と、staging-probe が試さない理由。
-var stagingUntestedPolicies = []stagingUntested{
-	{"ec2-defaults", "付ける前に account status report で影響を見る（organization-baseline/ADR-0101 決定7）"},
+// stagingProbePlan は、staging-probe が使う一覧。
+var stagingProbePlan = stagingPlan{
+	untestedSids: []stagingUntested{
+		{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
+	},
+	untestedPolicies: []stagingUntested{
+		{"ec2-defaults", "付ける前に account status report で影響を見る（organization-baseline/ADR-0101 決定7）"},
+	},
 }
 
 // stagingStatement は、policies.tf の SCP の1つの文。resources は glob の形のまま持つ。
@@ -133,7 +136,8 @@ func readStagingDecl(readFile func(string) ([]byte, error), dir, project string)
 }
 
 // readStagedPolicies は、locals の attachments の、key が "<policy>/policy-staging" の for 式の policy の一覧。
-// その for 式がただ1つ、attachments の式そのものか merge の引数の直下に在り、一覧が空でなければ返す。
+// その for 式がただ1つ、attachments の式そのものか merge の引数の直下に在れば返す。試している policy が無いときも、for 式を
+// 消さずに一覧を空（for k in []）にする。for 式が無ければ、key の書き損じと区別できないので errDeclShape。
 func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 	attr, err := singleLocal(body, "attachments")
 	if err != nil {
@@ -177,8 +181,8 @@ func readStagedPolicies(body *hclsyntax.Body) ([]string, error) {
 	}
 
 	staged, err := stringList(v)
-	if err != nil || len(staged) == 0 {
-		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける policy の一覧が、空でない文字列の literal の並びではありません")
+	if err != nil {
+		return nil, xerrors.Wrap(errDeclShape, "PolicyStaging へ付ける policy の一覧が、文字列の literal の並びではありません")
 	}
 
 	return staged, nil
@@ -431,14 +435,7 @@ func stringList(v cty.Value) ([]string, error) {
 // stagingNames は、試しの要求が名指す名前を組むのに使う、資格情報と宣言の値。
 type stagingNames struct {
 	partition, region, project string
-	// prodAccount は、Prod の OU に在る prd のアカウントの ID。prodUnread は、それを読めなかった理由。
-	prodAccount, prodUnread string
-	decl                    stagingDecl
-}
-
-// probeName は、試しの要求が名指す、存在しないはずの名前。
-func (n stagingNames) probeName() string {
-	return n.project + stagingSuffix
+	decl                       stagingDecl
 }
 
 // stagingProbe は、1つの文を試す1つの要求。拒まれなかったときに何も変えない要求だけを置く（pre がその前提を読む）。
@@ -452,34 +449,7 @@ type stagingProbe struct {
 	pre func(c *client, n stagingNames) (string, error)
 }
 
-// prodFunctionARN は、prd のアカウントの、存在しないはずの Lambda の関数の ARN。
-func prodFunctionARN(n stagingNames) string {
-	return "arn:" + n.partition + ":lambda:" + n.region + ":" + n.prodAccount + ":function:" + n.probeName()
-}
-
-// stagingProbes は、staging-probe が試す要求の閉じた一覧。PolicyStaging の SCP の文のうち、stagingUntestedSids に無いものを
-// 1つずつ試す。
-var stagingProbes = []stagingProbe{
-	{
-		// Prod のアカウントに在るのは S3・KMS・IAM と role の引き受けで、S3・KMS と role の引き受けは Prod に付く RCP も拒み、
-		// 応答はどちらか一方の種類しか載せない。RCP に当たらない Lambda の、存在しない関数の読み取りで試す。
-		policy: "data-perimeter-prod-resources", sid: "DenyProdResources", action: "lambda:GetFunction", operation: "GetFunction",
-		resource: prodFunctionARN,
-		args: func(n stagingNames) []string {
-			return []string{"lambda", "get-function", "--function-name", prodFunctionARN(n)}
-		},
-		// 読み取りなので、拒まれなくても何も変えない。前提は prd のアカウントの ID を読めたことだけ。
-		pre: func(_ *client, n stagingNames) (string, error) {
-			if n.prodUnread != "" {
-				return "prd のアカウントの ID を読めない: " + n.prodUnread, nil
-			}
-
-			return "", nil
-		},
-	},
-}
-
-// stagingProbeWrites は、stagingProbes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。
+// stagingProbeWrites は、probes の書き込みの要求の操作（"<service> <operation>"）の重複の無い一覧。
 func stagingProbeWrites(probes []stagingProbe, n stagingNames) []string {
 	var out []string
 
@@ -498,17 +468,13 @@ func stagingProbeWrites(probes []stagingProbe, n stagingNames) []string {
 
 // checkStagingCoverage は、試しの一覧が宣言と合うかを確かめる。PolicyStaging に付く SCP の文のそれぞれが試すか試さない
 // 理由を持つこと、試す要求の Sid と Action と名前が宣言の文に当たること、試さない理由がどれも宣言の文か policy を
-// 名指すこと。合わなければ errDeclShape。
-func checkStagingCoverage(d stagingDecl, probes []stagingProbe, n stagingNames) error {
-	if len(probes) == 0 {
-		return xerrors.Wrap(errDeclShape, "試す要求がありません")
-	}
-
+// 名指すこと。合わなければ errDeclShape。合っていて試す要求が0件なら errNothingStaged。
+func checkStagingCoverage(d stagingDecl, plan stagingPlan, n stagingNames) error {
 	var problems []string
 
 	probed := map[string]bool{}
 
-	for _, p := range probes {
+	for _, p := range plan.probes {
 		s, ok := d.statements[p.sid]
 
 		switch {
@@ -530,7 +496,7 @@ func checkStagingCoverage(d stagingDecl, probes []stagingProbe, n stagingNames) 
 	for _, policy := range d.staged {
 		sids, isSCP := d.sids[policy]
 
-		skipped := untested(stagingUntestedPolicies, policy)
+		skipped := untested(plan.untestedPolicies, policy)
 
 		switch {
 		case isSCP && skipped:
@@ -540,20 +506,20 @@ func checkStagingCoverage(d stagingDecl, probes []stagingProbe, n stagingNames) 
 		}
 
 		for _, sid := range sids {
-			skip := untested(stagingUntestedSids, sid)
+			skip := untested(plan.untestedSids, sid)
 			if probed[sid] == skip {
 				problems = append(problems, policy+" の文 "+sid+" が、試す要求と試さない理由のちょうど一方を持たない")
 			}
 		}
 	}
 
-	for _, u := range stagingUntestedSids {
+	for _, u := range plan.untestedSids {
 		if s, ok := d.statements[u.name]; !ok || !slices.Contains(d.staged, s.policy) {
 			problems = append(problems, "試さない文 "+u.name+" が PolicyStaging に付く SCP に無い")
 		}
 	}
 
-	for _, u := range stagingUntestedPolicies {
+	for _, u := range plan.untestedPolicies {
 		if !slices.Contains(d.staged, u.name) {
 			problems = append(problems, "試さない policy "+u.name+" が PolicyStaging に付かない")
 		}
@@ -563,7 +529,21 @@ func checkStagingCoverage(d stagingDecl, probes []stagingProbe, n stagingNames) 
 		return xerrors.Wrap(errDeclShape, "3.7 の試しの一覧が organization-baseline の宣言と合いません: "+strings.Join(problems, "、"))
 	}
 
+	if len(plan.probes) == 0 {
+		return errNothingStaged
+	}
+
 	return nil
+}
+
+// requireProbes は、試す要求が無ければ checkStagingCoverage の判定（errNothingStaged か errDeclShape）を返す。その判定は
+// 試しの名前を使わないので、資格情報を読む前に呼べる。
+func requireProbes(d stagingDecl, plan stagingPlan) error {
+	if len(plan.probes) > 0 {
+		return nil
+	}
+
+	return checkStagingCoverage(d, plan, stagingNames{decl: d})
 }
 
 // iamGlob は、IAM の policy の pattern（* は任意の文字の並び、? は任意の1文字）が s に当たるか。foldCase は Action の
@@ -637,25 +617,62 @@ func classifyProbe(p stagingProbe, res awsResult, err error) (probeVerdict, erro
 }
 
 // requireSandboxBreakGlass は、資格情報が sandbox のアカウントの break-glass の role のセッションであることを確かめ、
-// 書き込む先を出す。sandbox でなければ、試しの要求を1つも打たずに止める。
-func requireSandboxBreakGlass(o options, c *client, profile string, w io.Writer) error {
+// 書き込む先を出す。sandbox でなければ、試しの要求を1つも打たずに止める。試す要求が無ければ、前提の読み取りだけを起動し、
+// 前提の行と試さないものを出して errNothingStaged で止める（reportNothingStaged）。
+func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile string, w io.Writer) error {
 	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
 	if err != nil {
 		return err
 	}
+
+	nothing := requireProbes(decl, plan)
+	if nothing != nil && !xerrors.Is(nothing, errNothingStaged) {
+		return nothing
+	}
+
+	s, err := readSandboxSession(c, o.project, decl.breakGlassRole)
+	if err != nil {
+		return err
+	}
+
+	if nothing != nil {
+		return reportNothingStaged(w, profile, decl, plan, s)
+	}
+
+	if !s.role {
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
+	}
+
+	if !s.account {
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+s.want+" ではありません")
+	}
+
+	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, s.want)
+
+	return nil
+}
+
+// sandboxSession は、資格情報が role の名前の break-glass のセッションか（role）と、そのアカウントが ACTIVE の want か
+// （account）。
+type sandboxSession struct {
+	role, account bool
+	want          string
+}
+
+// readSandboxSession は、sts get-caller-identity と account get-account-information を読む。
+func readSandboxSession(c *client, project, role string) (sandboxSession, error) {
+	s := sandboxSession{want: accountName(project, stagingEnv)}
 
 	var caller struct {
 		Arn string `json:"Arn"`
 	}
 
 	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
-		return quietAWS("sts get-caller-identity", err)
+		return s, quietAWS("sts get-caller-identity", err)
 	}
 
 	m := assumedRoleARN.FindStringSubmatch(caller.Arn)
-	if m == nil || m[1] != decl.breakGlassRole {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
-	}
+	s.role = m != nil && m[1] == role
 
 	var account struct {
 		Name  string `json:"AccountName"`
@@ -663,24 +680,52 @@ func requireSandboxBreakGlass(o options, c *client, profile string, w io.Writer)
 	}
 
 	if err := c.read(&account, "account", "get-account-information"); err != nil {
-		return quietAWS("account get-account-information", err)
+		return s, quietAWS("account get-account-information", err)
 	}
 
-	want := accountName(o.project, stagingEnv)
-	if account.Name != want || account.State != "ACTIVE" {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" のアカウントは ACTIVE の "+want+" ではありません")
+	s.account = account.Name == s.want && account.State == "ACTIVE"
+
+	return s, nil
+}
+
+// reportNothingStaged は、試す要求が無いときの staging-probe の出力: 前提の行と試さないものを出し、errNothingStaged を返す。
+// 前提が成り立たなければ、そのことを errNothingStaged に添える。どちらも errPrecondition を含めず 2 で終える。
+func reportNothingStaged(w io.Writer, profile string, decl stagingDecl, plan stagingPlan, s sandboxSession) error {
+	r := newReport(w, "sandbox の break-glass の role のセッション（3.7 手順2 の前提）")
+	r.check(s.role, "profile "+profile+" の資格情報が break-glass の role "+decl.breakGlassRole+" のセッションである")
+	r.check(s.account, "profile "+profile+" のアカウントが ACTIVE の "+s.want+" である")
+
+	printUntested(w, decl, plan)
+
+	if r.result() != nil {
+		return xerrors.Wrap(errNothingStaged, "sandbox の break-glass の role のセッションの前提が成り立ちません")
 	}
 
-	fmt.Fprintf(w, "# 試す先: profile %s、region %s、role %s、アカウント %s\n", profile, c.region, decl.breakGlassRole, want)
+	return errNothingStaged
+}
 
-	return nil
+// printUntested は、試さない文と policy を、理由を添えて出す。
+func printUntested(w io.Writer, decl stagingDecl, plan stagingPlan) {
+	fmt.Fprintln(w, "# 試さないもの")
+
+	for _, u := range plan.untestedSids {
+		fmt.Fprintf(w, "  %s / %s: %s\n", decl.statements[u.name].policy, u.name, u.reason)
+	}
+
+	for _, u := range plan.untestedPolicies {
+		fmt.Fprintf(w, "  %s: %s\n", u.name, u.reason)
+	}
 }
 
 // probeStagingPolicies は、3.7 手順2: PolicyStaging に移した sandbox で、PolicyStaging の SCP の文が拒むべき要求を1つずつ
 // 打ち、拒まれたかを出す。要求はどれも、拒まれなかったときに何も変えない形にし、その前提を読めない要求は打たない。
-func probeStagingPolicies(o options, c *client, t *terminal) error {
+func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) error {
 	decl, err := readStagingDecl(o.readFile, o.usecase, o.project)
 	if err != nil {
+		return err
+	}
+
+	if err := requireProbes(decl, plan); err != nil {
 		return err
 	}
 
@@ -691,21 +736,13 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 
 	n := stagingNames{partition: caller.partition, region: c.region, project: o.project, decl: decl}
 
-	if err := checkStagingCoverage(decl, stagingProbes, n); err != nil {
+	if err := checkStagingCoverage(decl, plan, n); err != nil {
 		return err
 	}
 
-	// 読めなければ、prd の resource を名指す要求だけを打たずに ❌ とし、ほかの要求は打つ。
-	n.prodAccount, err = readProdAccount(c, caller.partition, o.project)
-	if xerrors.Is(err, errAWSFailed) || xerrors.Is(err, errAWSResponse) {
-		n.prodUnread = err.Error()
-	} else if err != nil {
-		return err
-	}
+	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です\n", len(plan.probes))
 
-	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です\n", len(stagingProbes))
-
-	for _, p := range stagingProbes {
+	for _, p := range plan.probes {
 		fmt.Fprintf(t.out, "  %s / %s: aws %s\n", p.policy, p.sid, op(p.args(n)))
 	}
 
@@ -715,60 +752,15 @@ func probeStagingPolicies(o options, c *client, t *terminal) error {
 
 	r := newReport(t.out, "PolicyStaging の SCP の試し（3.7 手順2）")
 
-	for _, p := range stagingProbes {
+	for _, p := range plan.probes {
 		if err := runStagingProbe(c, r, p, n); err != nil {
 			return err
 		}
 	}
 
-	fmt.Fprintln(t.out, "# 試さないもの")
-
-	for _, u := range stagingUntestedSids {
-		fmt.Fprintf(t.out, "  %s / %s: %s\n", decl.statements[u.name].policy, u.name, u.reason)
-	}
-
-	for _, u := range stagingUntestedPolicies {
-		fmt.Fprintf(t.out, "  %s: %s\n", u.name, u.reason)
-	}
+	printUntested(t.out, decl, plan)
 
 	return r.result()
-}
-
-// readProdAccount は、管理アカウントが RAM で組織へ共有する、メンバーアカウントの ID の parameter から、prd のアカウントの
-// ID を読む（organization-baseline の internal/account-ids）。
-func readProdAccount(c *client, partition, project string) (string, error) {
-	var org struct {
-		Organization struct {
-			MasterAccountID string `json:"MasterAccountId"`
-		} `json:"Organization"`
-	}
-
-	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
-		return "", quietAWS("organizations describe-organization", err)
-	}
-
-	if !accountID.MatchString(org.Organization.MasterAccountID) {
-		return "", xerrors.Wrap(errAWSResponse, "organizations describe-organization: 管理アカウントの ID を読めません")
-	}
-
-	name := "arn:" + partition + ":ssm:" + c.region + ":" + org.Organization.MasterAccountID + ":parameter/" + project + accountIDsParameter
-
-	var param struct {
-		Parameter struct {
-			Value string `json:"Value"`
-		} `json:"Parameter"`
-	}
-
-	if err := c.read(&param, "ssm", "get-parameter", "--name", name); err != nil {
-		return "", quietAWS("ssm get-parameter", err)
-	}
-
-	var ids map[string]string
-	if err := json.Unmarshal([]byte(param.Parameter.Value), &ids); err != nil || !accountID.MatchString(ids[stagingProdEnv]) {
-		return "", xerrors.Wrap(errAWSResponse, "ssm get-parameter: メンバーアカウントの ID の parameter から "+stagingProdEnv+" のアカウントの ID を読めません")
-	}
-
-	return ids[stagingProdEnv], nil
 }
 
 func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {

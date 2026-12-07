@@ -811,6 +811,8 @@
           "Security"
         ],
         "data-perimeter-prod-resources": [
+          "NonProd",
+          "Sandbox",
           "PolicyStaging"
         ],
         "data-perimeter-org-principals": [
