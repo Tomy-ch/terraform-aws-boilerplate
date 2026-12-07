@@ -33,7 +33,7 @@ SCP は管理アカウントに効かない。break-glass の role を SCP の�
    | `ssm:UpdateServiceSetting`・`ssm:ResetServiceSetting` | SSM document の公開共有と Automation のログの出力先 |
    | `iam:CreateAccountAlias`・`iam:DeleteAccountAlias` | account alias（名前の変更と削除。account-baseline/ADR-0104） |
 
-2. `deny-baseline-stop` の例外は、メンバーの env（security・log-archive・sandbox・dev・stg・prd）ごとの CI の apply の role（`<project>-<env>-ci-apply`）とし、名前を env を固定して名指す。このユースケースを apply するのはその role であり、設定を戻す経路もそれである。加えて、Config の7つの Action に限り、sandbox のアカウントの Config の検証の role（`<project>-sandbox-ci-integration-config`）を、アカウントを固定して例外にする。sandbox は Config を常駐させず（account-baseline/ADR-0102 決定6）、この role が Config の検証の fixture を作り、壊す。Config のほかの Action（EBS・PAB・account alias ほか）の例外には入れない。そのために、`deny-baseline-stop` の文を、Config の Action とそのほかに分ける。
+2. `deny-baseline-stop` の例外は、メンバーの env（security・log-archive・sandbox・dev・stg・prd）ごとの CI の apply の role（`<project>-<env>-ci-apply`）とし、名前を env を固定して名指す。このユースケースを apply するのはその role であり、設定を戻す経路もそれである。加えて、Config の7つの Action に限り、sandbox のアカウントの Config の検証の role（`<project>-sandbox-ci-integration-config`）を、アカウントを固定して例外にする。sandbox は Config を常駐させず（account-baseline/ADR-0102 決定6）、この role が Config の検証の fixture を作り、壊す。この role は未配線で、deployment-identity に role を足す変更が作る。Config のほかの Action（EBS・PAB・account alias ほか）の例外には入れない。そのために、`deny-baseline-stop` の文を、Config の Action とそのほかに分ける。
 3. break-glass の role を `deny-baseline-stop` の例外にしない。break-glass を例外にする SCP を `deny-state-write` に限る決定（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定9）と、それを守る `PLAN-ORG-05` に揃える。設定が壊れたときの回復は、CI の apply の経路で行う。CI の経路が使えないときは、break-glass で state と CI の経路を直してから、CI の apply で戻す。
 4. opt-in のリージョンの有効化（`account:EnableRegion`）を、`organization-baseline` の SCP `deny-enable-region` で、例外なしに拒む。opt-in のリージョンを使うときは、account-baseline/ADR-0101 (default-regions-per-partition) の集合を変える変更と同じ変更で、この SCP の文を改める。CI の apply の role にも開けると、集合を変える前にリージョンが有効になり、account-baseline/ADR-0101 (default-regions-per-partition) 決定3 の検出でそのアカウントの plan が止まる。
 5. どちらの SCP も、organization-baseline/ADR-0101 (organizational-units-and-policies) 決定4 に従い PolicyStaging に付けて始め、確かめた後で Security・Workloads・Sandbox へ広げる。Sandbox にも付けるのは、sandbox も Config の外の設定を常駐させるからである。
@@ -84,17 +84,16 @@ CI の経路が使えないときにも、break-glass で設定を直せる。�
 
 - Unit Test: `usecases/organization-baseline/internal/organization/tests/organization.tftest.hcl` の `baseline_scps` が、`deny-baseline-stop` の2つの文（Config の7つの Action の文と、そのほかの Action の文）を、sandbox のアカウントの ID をほかのアカウントと別にして固定し、`deny-enable-region` の文を固定する
 - Policy Test（`make tf-policy`）: `PLAN-ORG-09` が、`deny-baseline-stop` が Config の7つの Action の文と、そのほかの Action の文の2つだけを持ち、それぞれの文の key が決まった形（`Sid`・`Effect`・`Action`・`Resource`・`Condition`）で、決定1 の Action のすべてを、どの Action も一方の文だけで、Resource `*` について拒むことを見る。例外が `ArnNotLike` の `aws:PrincipalArn` だけで、そのほかの文ではメンバーの env の CI の apply の role に、Config の文ではそれに sandbox の Config の検証の role を足したものに一致し、その role の ARN のアカウントが plan の sandbox のアカウントの ID であることを見る。`deny-enable-region` が条件なしに拒むことを見る。`PLAN-ORG-05` が、break-glass の role を例外にする SCP が `deny-state-write` だけであることを見る。`PLAN-ORG-01` が付け先を見る
-- 実環境（付け先を広げる変更）: PolicyStaging に sandbox を移した間に、sandbox の break-glass の role で決定1 の Action と `account:EnableRegion` が拒まれることを人が確かめ、結果を Pull Request に記録する。CI の apply の role で設定を変えられることは、付け先を変えた apply の後に走った CI の apply の成功で見る
-- 実環境（`deny-baseline-stop` の文を変える変更）: 付け先を変えずに文を変える変更は、同じ policy のままでは PolicyStaging で先に試せない。文の変更は、PolicyStaging の写しを含むすべての付け先に同時に効く。Unit Test と Policy Test で文書を見て、昇格の後に、付け先を変えた apply の後に走ったメンバーの CI の apply と sandbox の `sandbox-apply` が成功することで、CI の apply の role の例外が残っていることを確かめ、確かめた run をその Pull Request に記録する。拒否そのものは、昇格の後には確かめない。
+- 実環境（付け先を広げる変更）: PolicyStaging に sandbox を移した間に、sandbox の break-glass の role で決定1 の Action と `account:EnableRegion` が拒まれることを人が確かめ、結果を Pull Request に記録する。CI の apply の role の例外は、Unit Test と Policy Test が文書で見る。実環境では確かめない。例外が欠けていれば、その後にこのユースケースの設定を変える CI の apply が拒まれ、その run の失敗で気づく
+- 実環境（`deny-baseline-stop` の文を変える変更）: 付け先を変えずに文を変える変更は、同じ policy のままでは PolicyStaging で先に試せない。文の変更は、PolicyStaging の写しを含むすべての付け先に同時に効く。Unit Test と Policy Test で文書を見る。昇格の後の実環境では、例外が残っていることも、拒否そのものも確かめない。例外が欠けていれば、その後にこのユースケースの設定を変えるメンバーの CI の apply か sandbox の `sandbox-apply` が拒まれ、その run の失敗で気づく。
 
 ## 未確認
 
 AWS の公式の文書で次を確かめきれていない。PolicyStaging での確認で拒まれることを見る。
 
-- `access-analyzer:DeleteAnalyzer`・`access-analyzer:CreateArchiveRule`・`access-analyzer:UpdateArchiveRule` の IAM の Action 名。API の操作があることは確かめたが、IAM の Action 名を載せた頁は読めていない
 - アカウントの Public Access Block を消す操作（`DeletePublicAccessBlock`）に要る権限。`s3:PutAccountPublicAccessBlock` が要ることは、設定の操作（`PutPublicAccessBlock`）についてだけ文書で確かめた。消す操作に別の Action が要るなら、決定1 は削除を拒まない
 
-確かめたもの: config・ec2（`DisableEbsEncryptionByDefault`・`CreateVpcBlockPublicAccessExclusion`。`ModifyVpcBlockPublicAccessOptions`・`ModifyVpcBlockPublicAccessExclusion` は VPC の IAM のポリシーの例）・elasticmapreduce・ssm・account の Action は、Service Authorization Reference と各 API の文書で確かめた。
+確かめたもの: config・access-analyzer・ec2（`DisableEbsEncryptionByDefault`・`CreateVpcBlockPublicAccessExclusion`。`ModifyVpcBlockPublicAccessOptions`・`ModifyVpcBlockPublicAccessExclusion` は VPC の IAM のポリシーの例）・elasticmapreduce・ssm・account の Action は、Service Authorization Reference と各 API の文書で確かめた。
 
 ## 影響
 
