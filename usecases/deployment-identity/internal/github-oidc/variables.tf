@@ -116,8 +116,8 @@ variable "replica_prefixes" {
   }
 
   validation {
-    condition     = contains(keys(var.replica_prefixes), "state-backend")
-    error_message = "replica_prefixes は、state-backend の接頭辞を持たせてください。検証の role と掃除の role の文は、その複製の名前から組みます。"
+    condition     = alltrue([for u in ["state-backend", "audit-evidence"] : contains(keys(var.replica_prefixes), u)])
+    error_message = "replica_prefixes は、state-backend と audit-evidence の接頭辞を持たせてください。検証の role と掃除の role の文は、その複製の名前から組みます。"
   }
 
   # 同じ接頭辞と、片方が他方の前方一致になる接頭辞は、usecase の名前の空間を重ねる。

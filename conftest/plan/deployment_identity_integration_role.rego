@@ -12,6 +12,11 @@ cfg := object.get(di, "integration_role", null)
 # 形は plan.deployment_identity_cleanup_role の 00 が見る。
 usecases := object.get(di, "replica_usecases", null)
 
+tags := object.get(di, "replica_tags", null)
+
+# 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
+managed_pages := {"audit-evidence": 2}
+
 in_module(a) if {
 	is_string(a)
 	startswith(a, lib.di_module)
@@ -70,9 +75,25 @@ docs(a, type) := [r |
 
 statements := [s | some r in docs(cfg.policy, "aws_iam_role_policy"); some s in lib.statements(r.body)]
 
+# Deny は inline policy だけに置く。外せる policy に置くと、policy を外したときに Deny も消える。
 denials := [s | some s in statements; s.Effect == "Deny"]
 
-allows := [s | some s in statements; s.Effect == "Allow"]
+inline_allows := [s | some s in statements; s.Effect == "Allow"]
+
+# 宣言の頁（usecase・頁の番号・address）。頁は plan の customer managed policy の文書。
+pages := [{"usecase": u, "index": i, "address": a} |
+	is_object(usecases)
+	some u, c in usecases
+	some i, a in object.get(c, "integration_policies", [])
+	in_module(a)
+]
+
+page_statements(a) := [s | some r in docs(a, "aws_iam_policy"); some s in lib.statements(r.body)]
+
+page_allows := [s | some pg in pages; some s in page_statements(pg.address); s.Effect == "Allow"]
+
+# 届く範囲（04）と boundary の条件（05）は、inline policy と頁の Allow のすべてに掛ける。
+allows := array.concat(inline_allows, page_allows)
 
 actions(s) := lib.as_array(object.get(s, "Action", []))
 
@@ -160,6 +181,13 @@ s3_resident := [sprintf("arn:%s:s3:::%s-*", [partition, project]), sprintf("arn:
 
 iam_resident := [sprintf("arn:%s:iam::%s:role/%s-*", [partition, account, project]), sprintf("arn:%s:iam::%s:policy/%s-*", [partition, account, project])]
 
+# 検証の role の頁が Allow を持つ service の常駐の構成物。すべての region で拒む。
+logs_resident := [sprintf("arn:%s:logs:*:%s:%s:%s-*", [partition, account, t, project]) | some t in ["log-group", "delivery-source", "delivery-destination"]]
+
+alarm_resident := [sprintf("arn:%s:cloudwatch:*:%s:alarm:%s-*", [partition, account, project])]
+
+trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, account, project])]
+
 everything_denied_on(required) if {
 	some s in denials
 	unconditioned(s)
@@ -169,7 +197,7 @@ everything_denied_on(required) if {
 
 deny contains msg if {
 	is_string(project)
-	some kind, required in {"S3": s3_resident, "IAM": iam_resident}
+	some kind, required in {"S3": s3_resident, "IAM": iam_resident, "Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident}
 	not everything_denied_on(required)
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
@@ -210,7 +238,14 @@ deny contains msg if {
 
 # --- 04: Allow が常駐の名前に届かないこと ---
 
-resident_kinds := {"s3": ["%s-"], "iam": ["role/%s-", "policy/%s-"], "kms": ["alias/%s-"]}
+resident_kinds := {
+	"s3": ["%s-"],
+	"iam": ["role/%s-", "policy/%s-"],
+	"kms": ["alias/%s-"],
+	"logs": ["log-group:%s-", "delivery-source:%s-", "delivery-destination:%s-"],
+	"cloudwatch": ["alarm:%s-"],
+	"cloudtrail": ["trail/%s-"],
+}
 
 # Resource の pattern の resource の部分が、常駐の名前で始まる文字列のどれかに当たりうるか。* と ? は IAM と同じく任意の文字と読む。
 may_start_with(pattern, prefix) if {
@@ -330,12 +365,15 @@ region := r if {
 	some r in state_regions
 }
 
-listed_usecases := {"state-backend"}
+listed_usecases := {"state-backend", "audit-evidence"}
 
 expected_known if {
 	is_string(project)
 	is_string(region)
 	is_string(boundary_arn)
+	is_object(tags)
+	is_string(object.get(tags, "run", null))
+	is_string(object.get(tags, "usecase", null))
 	is_object(usecases)
 	object.keys(usecases) == listed_usecases
 	every _, c in usecases {
@@ -347,7 +385,7 @@ deny contains msg if {
 	active
 	count(statements) > 0
 	not expected_known
-	msg := sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、boundary の ARN、宣言の replica_usecases（usecase は %v）のどれかが決まっていません", [cfg.policy, sort([u | some u in listed_usecases])])
+	msg := sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、boundary の ARN、宣言の replica_tags、宣言の replica_usecases（usecase は %v）のどれかが決まっていません", [cfg.policy, sort([u | some u in listed_usecases])])
 }
 
 key_arn := sprintf("arn:%s:kms:%s:%s:key/*", [partition, region, account])
@@ -421,13 +459,83 @@ usecase_expected("state-backend", prefix) := {
 	role_resource := sprintf("arn:%s:iam::%s:role/%s*-%s-ci-*", [partition, account, prefix, cfg.env])
 }
 
-expected := common_expected | {s | some u, c in usecases; some s in usecase_expected(u, c.prefix)}
+# audit-evidence の複製の頁（決定23 の audit-evidence の項。頁の割り方は policies.tf の audit_evidence_integration_pages）。
+page_expected("audit-evidence", 0, prefix) := {
+	statement(["s3:CreateBucket"], buckets, {"StringEquals": {"s3:ResourceAccount": account, "s3:x-amz-bucket-namespace": "account-regional"}}),
+	statement(state_backend_bucket_actions, buckets, owned),
+	statement(["s3:AllowVendedLogDeliveryForResource"], buckets, {}),
+	statement(["s3:GetMetricsConfiguration", "s3:PutBucketObjectLockConfiguration", "s3:PutMetricsConfiguration"], [vault], owned),
+	statement(["s3:PutReplicationConfiguration"], [landing], owned),
+	statement(["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectRetention", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"], [sprintf("%s/*", [b]) | some b in buckets], owned),
+	statement(["s3:BypassGovernanceRetention", "s3:PutObjectLegalHold", "s3:PutObjectRetention"], [sprintf("%s/*", [vault])], owned),
+	statement(["kms:CreateAlias", "kms:DeleteAlias"], array.concat([sprintf("arn:%s:kms:%s:%s:alias/%s%s", [partition, region, account, name, n]) | some n in ["", "-access-log"]], [key_arn]), {}),
+	statement(["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"], roles, {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}),
+	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], roles, {}),
+	statement(["iam:PassRole"], [roles[0]], {"StringEquals": {"iam:PassedToService": "s3.amazonaws.com"}}),
+} if {
+	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
+	vault := sprintf("arn:%s:s3:::%s-%s-%s-an", [partition, name, account, region])
+	landing := sprintf("arn:%s:s3:::%s-cfg-%s-%s-an", [partition, name, account, region])
+	buckets := [vault, landing]
+	owned := {"StringEquals": {"s3:ResourceAccount": account}}
+	roles := [sprintf("arn:%s:iam::%s:role/%s-cfg-%s", [partition, account, name, n]) | some n in ["replication", "batch-replication"]]
+}
+
+page_expected("audit-evidence", 1, prefix) := ({
+	statement(["logs:AssociateKmsKey", "logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:DeleteRetentionPolicy", "logs:DisassociateKmsKey", "logs:ListTagsForResource", "logs:PutLogGroupDeletionProtection", "logs:PutRetentionPolicy"], [log_group, sprintf("%s:*", [log_group])], {}),
+	statement(["logs:PutDeliverySource"], sources, {
+		"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": buckets},
+		"Null": {"logs:LogGeneratingResourceArns": "false"},
+	}),
+	statement(["logs:PutDeliveryDestination"], [destination], {"ArnLike": {"logs:DeliveryDestinationResourceArn": log_group}}),
+	statement(["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"], ends, {}),
+	statement(["logs:CreateDelivery"], deliveries, {
+		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): "audit-evidence"},
+	}),
+	statement(["logs:DeleteDelivery", "logs:GetDelivery", "logs:ListTagsForResource", "logs:UpdateDeliveryConfiguration"], deliveries, {
+		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): "audit-evidence"},
+	}),
+	statement(["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm"], alarms, {}),
+	statement(["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], [sprintf("arn:%s:cloudtrail:%s:%s:trail/%s-it", [partition, region, account, name])], {}),
+} | {statement([a], ["*"], {}) | some a in ["logs:DescribeDeliveries", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy"]} if {
+	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
+	buckets := [sprintf("arn:%s:s3:::%s%s-%s-%s-an", [partition, name, n, account, region]) | some n in ["", "-cfg"]]
+	logs := sprintf("arn:%s:logs:%s:%s", [partition, region, account])
+	log_group := sprintf("%s:log-group:%s-access-log", [logs, name])
+	destination := sprintf("%s:delivery-destination:%s-access-log", [logs, name])
+	sources := [sprintf("%s:delivery-source:%s-%s", [logs, name, n]) | some n in ["access-log", "cfg-access-log"]]
+	ends := array.concat(sources, [destination])
+	deliveries := array.concat(ends, [sprintf("%s:delivery:*", [logs])])
+	alarms := [sprintf("arn:%s:cloudwatch:%s:%s:alarm:%s", [partition, region, account, n]) | some n in [
+		sprintf("%s-%s-%s-an-delivery-stalled", [name, account, region]),
+		sprintf("%s-cfg-replication-failed", [name]),
+		sprintf("%s-cfg-replication-delayed", [name]),
+	]]
+}
+
+# inline policy の Allow は、usecase に依らない文と、inline に置く usecase の文とちょうど同じ。頁の文は頁ごとに比べる。全体の和で
+# 比べると、文を inline policy と頁の間、頁と頁の間で移しても通る。
+expected := common_expected | {s | some u, c in usecases; not u in object.keys(managed_pages); some s in usecase_expected(u, c.prefix)}
 
 # not の中に関数の呼び出しを直に書くと、呼び出しが未定義のときに規則ごと未定義になる。
-has_expected(u, prefix) if count(usecase_expected(u, prefix)) > 0
+has_expected(u, prefix) if {
+	not u in object.keys(managed_pages)
+	count(usecase_expected(u, prefix)) > 0
+}
 
-# usecase の表（listed_usecases）に在って文の一覧（usecase_expected）を持たない usecase は、その複製の文を 07 が一覧の外と
-# 読むだけで、08 が欠けを見ない。
+has_expected(u, prefix) if {
+	n := managed_pages[u]
+	every i in numbers.range(0, n - 1) {
+		has_page_expected(u, i, prefix)
+	}
+}
+
+has_page_expected(u, i, prefix) if count(page_expected(u, i, prefix)) > 0
+
+# usecase の表（listed_usecases）に在って文の一覧（usecase_expected・page_expected）を持たない usecase は、その複製の文を 07 が
+# 一覧の外と読むだけで、08 が欠けを見ない。
 deny contains msg if {
 	expected_known
 	some u, c in usecases
@@ -435,11 +543,11 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-00] %s: usecase %s の、決定23 の文の一覧がありません。その usecase の文の欠けを見られません", [cfg.policy, u])
 }
 
-present := {normalized(s) | some s in allows}
+present := {normalized(s) | some s in inline_allows}
 
 deny contains msg if {
 	expected_known
-	some s in allows
+	some s in inline_allows
 	not normalized(s) in expected
 	msg := sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid %v）が、決定23 の文の一覧にありません。Action・Resource・Condition のどれかが一覧の文と違います", [cfg.policy, object.get(s, "Sid", "")])
 }
@@ -450,4 +558,172 @@ deny contains msg if {
 	some e in expected
 	not e in present
 	msg := sprintf("[PLAN-INTEG-08] %s: 検証の role の文書に、決定23 の文（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
+}
+
+page_present(a) := {normalized(s) | some s in page_statements(a); s.Effect == "Allow"}
+
+deny contains msg if {
+	expected_known
+	some pg in pages
+	e := page_expected(pg.usecase, pg.index, usecases[pg.usecase].prefix)
+	some s in page_statements(pg.address)
+	s.Effect == "Allow"
+	not normalized(s) in e
+	msg := sprintf("[PLAN-INTEG-07] %s: 検証の role の usecase %s の %d 枚目の Allow の文（Sid %v）が、決定23 の文の一覧にありません。Action・Resource・Condition のどれかが一覧の文と違うか、ほかの頁の文です", [pg.address, pg.usecase, pg.index + 1, object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	expected_known
+	some pg in pages
+	some e in page_expected(pg.usecase, pg.index, usecases[pg.usecase].prefix)
+	not e in page_present(pg.address)
+	msg := sprintf("[PLAN-INTEG-08] %s: 検証の role の usecase %s の %d 枚目に、決定23 の文（Action %v、Resource %v）がありません", [pg.address, pg.usecase, pg.index + 1, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
+}
+
+# --- 09: 頁の宣言と、plan の customer managed policy ---
+
+declared_pages(u) := object.get(usecases[u], "integration_policies", null)
+
+pages_well_declared(u) if {
+	a := declared_pages(u)
+	is_array(a)
+	count(a) == managed_pages[u]
+	count({x | some x in a}) == count(a)
+	every x in a {
+		in_module(x)
+	}
+}
+
+deny contains msg if {
+	active
+	is_object(usecases)
+	some u, n in managed_pages
+	u in object.keys(usecases)
+	not pages_well_declared(u)
+	msg := sprintf("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の %s の integration_policies が、deployment_identity.module の下の、互いに違う %d 個の address の配列ではありません。頁の文を見られません", [u, n])
+}
+
+deny contains msg if {
+	active
+	is_object(usecases)
+	some u, c in usecases
+	not u in object.keys(managed_pages)
+	"integration_policies" in object.keys(c)
+	msg := sprintf("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の %s は、検証の role の文を inline policy に置く usecase です。integration_policies を宣言しないでください", [u])
+}
+
+deny contains msg if {
+	active
+	some pg in pages
+	not after(pg.address)
+	msg := sprintf("[PLAN-INTEG-09] env %s の instance に、宣言の頁 %s がありません", [cfg.env, pg.address])
+}
+
+deny contains msg if {
+	active
+	some pg in pages
+	after(pg.address)
+	count(page_statements(pg.address)) == 0
+	msg := sprintf("[PLAN-INTEG-09] %s の文書が読めないか、文を持ちません", [pg.address])
+}
+
+deny contains msg if {
+	some pg in pages
+	some s in page_statements(pg.address)
+	s.Effect != "Allow"
+	msg := sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid %v）が在ります。常駐を守る Deny は、外せる policy に置かず、inline policy に置きます", [pg.address, object.get(s, "Sid", "")])
+}
+
+page_name(pg) := sprintf("%s-%s", [role_name, pg.usecase]) if pg.index == 0
+
+page_name(pg) := sprintf("%s-%s-%d", [role_name, pg.usecase, pg.index + 1]) if pg.index > 0
+
+page_arn(pg) := sprintf("arn:%s:iam::%s:policy/%s", [partition, account, page_name(pg)])
+
+page_identified(pg) if {
+	p := after(pg.address)
+	p.name == page_name(pg)
+	p.arn == page_arn(pg)
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some pg in pages
+	after(pg.address)
+	not page_identified(pg)
+	msg := sprintf("[PLAN-INTEG-09] %s の name か arn が、頁の名前（%s）とその ARN ではありません。arn が plan で決まらないときは、tests/policy-input.tftest.hcl の override_resource で与えてください", [pg.address, page_name(pg)])
+}
+
+# --- 10: 頁が、検証の role にだけ付くこと ---
+
+page_arns := {page_arn(pg) | some pg in pages}
+
+attachments := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachment"]
+
+exclusives := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachments_exclusive"]
+
+attached_to_role(pg) if {
+	n := count([a | some a in attachments; a.change.after.policy_arn == page_arn(pg); a.change.after.role == role_name])
+	n == 1
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some pg in pages
+	not attached_to_role(pg)
+	msg := sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検証の role（%s）に付ける aws_iam_role_policy_attachment が、ちょうど1つではありません", [pg.address, page_arn(pg), role_name])
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some a in attachments
+	a.change.after.role == role_name
+	not a.change.after.policy_arn in page_arns
+	msg := sprintf("[PLAN-INTEG-10] %s が、宣言の頁のほかの policy（%v）を検証の role に付けています", [a.address, a.change.after.policy_arn])
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some a in attachments
+	a.change.after.policy_arn in page_arns
+	a.change.after.role != role_name
+	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）に付けています", [a.address, a.change.after.policy_arn, a.change.after.role])
+}
+
+exclusive_matches if {
+	own := [e | some e in exclusives; e.change.after.role_name == role_name]
+	count(own) == 1
+	is_array(own[0].change.after.policy_arns)
+	{x | some x in own[0].change.after.policy_arns} == page_arns
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	after(cfg.role)
+	not exclusive_matches
+	msg := sprintf("[PLAN-INTEG-10] 検証の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか、その policy_arns が宣言の頁（%v）とちょうど同じではありません", [role_name, sort([a | some a in page_arns])])
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some e in exclusives
+	e.change.after.role_name != role_name
+	some x in e.change.after.policy_arns
+	x in page_arns
+	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）の付与の集合に入れています", [e.address, x, e.change.after.role_name])
+}
+
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some c in lib.changes
+	c.rc.type in {"aws_iam_policy_attachment", "aws_iam_user_policy_attachment", "aws_iam_group_policy_attachment"}
+	c.rc.change.after.policy_arn in page_arns
+	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を付けています。頁は aws_iam_role_policy_attachment で検証の role にだけ付けます", [c.rc.address, c.rc.change.after.policy_arn])
 }
