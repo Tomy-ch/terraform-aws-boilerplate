@@ -719,6 +719,11 @@ func Test_job_checkPolicyPrefixes_pending(t *testing.T) {
 			both, `[{"usecase":"more","expires":"2026-12-05"},{"usecase":"other","expires":"2026-12-05"}]`, own,
 			"❌ " + pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: more\n",
 		},
+		"一覧の1つ目が表に無く、2つ目の期限が過ぎている（どちらも名指し、等式も落ちる）": {
+			both, `[{"usecase":"more","expires":"2026-12-05"},{"usecase":"other","expires":"2026-12-04"}]`, own,
+			"❌ " + pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: more\n" +
+				"❌ " + pendingFile + " の期限が過ぎた: other\n" + mismatch,
+		},
 		"一覧に在っても、宣言の在る usecase の接頭辞が違う": {both, other, map[string]string{"state-backend": "itzz"}, mismatch},
 	} {
 		t.Run(name+"なら、その NG の行だけを出し、Report が NG を持つ", func(t *testing.T) {
@@ -825,6 +830,8 @@ func Test_decodePending(t *testing.T) {
 
 	for name, raw := range map[string]string{
 		"null": `null`, "文字列": `"other"`, "配列": `["other","2026-12-05"]`, "空の object": `{}`,
+		"キーと値を並べた配列":         `["usecase","other","expires","2026-12-05"]`,
+		"エスケープで書いた同じキーとの重なり": `{"usecase":"other","\u0075secase":"more","expires":"2026-12-05"}`,
 		"usecase だけ": `{"usecase":"other"}`, "expires だけ": `{"expires":"2026-12-05"}`,
 		"知らない欄":         `{"usecase":"other","expires":"2026-12-05","reason":"x"}`,
 		"値が数":           `{"usecase":"other","expires":1}`,

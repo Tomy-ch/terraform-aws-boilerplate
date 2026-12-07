@@ -361,9 +361,10 @@ func (j *job) readPending() ([]pendingUsecase, error) {
 	return pending, nil
 }
 
-// decodePending は、一覧の1件を読みます。object で、キーが字面の usecase と expires の1つずつで、値がどちらも文字列のときだけ
-// true を返す。encoding/json の構造体への読み取りは、キーの大文字小文字を区別せず、重なったキーは後の値を黙って採るので、
-// token を順に読む（期限の過ぎた expires の後ろに、先の expires を書いた1件を受けない）。
+// decodePending は、一覧の1件を読みます。object で、キーの名前が usecase と expires の1つずつ（大文字小文字を区別する）で、
+// 値がどちらも文字列のときだけ true を返す。encoding/json の構造体への読み取りは、キーの大文字小文字を区別せず、重なった
+// キーは後の値を黙って採るので、token を順に読む（期限の過ぎた expires の後ろに、先の expires を書いた1件を受けない）。
+// キーは JSON の文字列として比べるので、エスケープで書いた同じ名前も、同じキーに数える。
 func decodePending(raw json.RawMessage) (pendingUsecase, bool) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 
