@@ -34,6 +34,7 @@ paa := {
 	},
 	"gateway_endpoint": {"address": ep_s3, "route_table_ids": ["rtb-1", "rtb-2"], "layer_objects_arn": layer_arn},
 	"alarms": alarm_address,
+	"subnet_ids": ["subnet-1", "subnet-2"],
 	"principal_only_actions": [],
 }
 
@@ -82,7 +83,11 @@ rule(key, sg, from) := rc("aws_vpc_security_group_ingress_rule", sprintf("module
 alarm(service) := rc("aws_cloudwatch_metric_alarm", sprintf("%s[\"%s\"]", [alarm_address, service]), {
 	"namespace": "AWS/PrivateLinkEndpoints",
 	"metric_name": "PacketsDropped",
-	"dimensions": {"Endpoint Type": "Interface", "Service Name": sprintf("com.amazonaws.ap-northeast-1.%s", [service]), "VPC Id": "vpc-1"},
+	"statistic": "Sum",
+	"comparison_operator": "GreaterThanThreshold",
+	"threshold": 0,
+	"actions_enabled": true,
+	"dimensions": {"Endpoint Type": "Interface", "Service Name": sprintf("com.amazonaws.ap-northeast-1.%s", [service]), "VPC Id": "vpc-1", "VPC Endpoint Id": "vpce-1"},
 })
 
 ecr_actions := ["ecr:BatchGetImage", "ecr:GetAuthorizationToken"]
@@ -189,6 +194,7 @@ test_violation_malformed_declaration_values if {
 	only("[PLAN-PAA-00]", denies_with(base, put(paa, "gateway_endpoint", {"address": ep_s3, "route_table_ids": ["rtb-1"], "layer_objects_arn": "*"})))
 	only("[PLAN-PAA-00]", denies_with(base, put(paa, "alarms", "module.o.aws_cloudwatch_metric_alarm.x")))
 	only("[PLAN-PAA-00]", denies_with(base, put(paa, "principal_only_actions", null)))
+	only("[PLAN-PAA-00]", denies_with(base, put(paa, "subnet_ids", [])))
 }
 
 test_violation_empty_input if {
@@ -214,6 +220,29 @@ test_violation_undeclared_endpoint if {
 test_violation_undeclared_security_group if {
 	extra := rc("aws_security_group", "module.a.module.interface_endpoints.aws_security_group.this[\"session\"]", {"id": "sg-0e00000000000009"})
 	fixture.has("[PLAN-PAA-00]", denies(put(base, "sg_x", extra)))
+}
+
+# 別の root の同じ address の resource が、この root の欠落を埋めない。
+test_violation_use_case_split_over_two_roots if {
+	one := [{"path": "a.json", "contents": {"plan_format_version": "1.2", "resource_changes": [r | some k, r in base; k != "s3"]}}]
+	two := [{"path": "b.json", "contents": {"plan_format_version": "1.2", "resource_changes": [base.s3]}}]
+	msgs := p.deny with input as array.concat(one, two) with data.policy_plan as {"private_aws_access": paa}
+	only("[PLAN-PAA-00]", msgs)
+}
+
+test_violation_principal_only_action_declared_but_unused_or_not_string if {
+	only("[PLAN-PAA-00]", denies_with(base, put(paa, "principal_only_actions", ["ecr:GetAuthorizationToken"])))
+	only("[PLAN-PAA-00]", denies_with(base, put(paa, "principal_only_actions", [1])))
+}
+
+test_violation_undeclared_alarm if {
+	extra := rc("aws_cloudwatch_metric_alarm", "module.a.module.interface_endpoints.aws_cloudwatch_metric_alarm.other", {})
+	only("[PLAN-PAA-00]", denies(put(base, "ax", extra)))
+}
+
+test_violation_policy_statement_not_object_or_without_effect if {
+	only("[PLAN-PAA-01]", denies(after_with("ecr", "policy", json.marshal({"Statement": ["x"]}))))
+	only("[PLAN-PAA-01]", denies(ecr_with([object.remove(allow(ecr_actions), ["Effect"])])))
 }
 
 test_violation_policy_absent_unknown_or_unreadable if {
@@ -264,6 +293,14 @@ test_violation_inverted_or_narrowed_elements if {
 	fixture.has("[PLAN-PAA-02]", denies(ecr_with([put(allow(ecr_actions), "Resource", "arn:aws:ecr:ap-northeast-1:210987654321:repository/*")])))
 }
 
+# Action と Resource を残したまま、範囲を反転するキーか未知のキーを足す。
+test_violation_statement_with_key_outside_the_allowed_set if {
+	only("[PLAN-PAA-02]", denies(ecr_with([object.union(allow(ecr_actions), {"NotAction": "iam:*"})])))
+	only("[PLAN-PAA-02]", denies(ecr_with([object.union(allow(ecr_actions), {"NotResource": "arn:aws:ecr:::x"})])))
+	only("[PLAN-PAA-02]", denies(ecr_with([object.union(allow(ecr_actions), {"Foo": 1})])))
+	only("[PLAN-PAA-02]", denies(s3_with([object.union(layer, {"NotResource": "arn:aws:s3:::x"})])))
+}
+
 test_violation_principal_only_statement_for_undeclared_action if {
 	fixture.has("[PLAN-PAA-02]", denies(ecr_with([allow(["ecr:BatchGetImage"]), principal_side(["ecr:GetAuthorizationToken"])])))
 	d := put(paa, "principal_only_actions", ["ecr:GetAuthorizationToken"])
@@ -298,6 +335,12 @@ test_violation_principal_not_star if {
 	fixture.has("[PLAN-PAA-03]", denies(ecr_with([object.union(object.remove(allow(ecr_actions), ["Principal"]), {"NotPrincipal": {"AWS": "210987654321"}})])))
 }
 
+# gateway 型は、Deny の文でも "*" のほかの Principal を受けない。
+test_violation_deny_statement_with_principal_not_star if {
+	deny_delete := {"Effect": "Deny", "Principal": {"AWS": account}, "Action": "ecr:DeleteRepository", "Resource": "*"}
+	only("[PLAN-PAA-03]", denies(ecr_with([allow(ecr_actions), deny_delete])))
+}
+
 test_violation_type_outside_the_declaration if {
 	every t in ["aws_vpc_endpoint_policy", "aws_vpc_endpoint_route_table_association", "aws_vpc_endpoint_security_group_association", "aws_vpc_endpoint_subnet_association", "aws_security_group_rule", "aws_vpc_security_group_egress_rule"] {
 		fixture.has("[PLAN-PAA-04]", denies(put(base, "x", rc(t, sprintf("module.a.module.interface_endpoints.%s.this", [t]), {}))))
@@ -312,6 +355,10 @@ test_violation_interface_endpoint_shape if {
 	fixture.has("[PLAN-PAA-05]", denies(after_with("ecr", "service_name", "com.amazonaws.us-east-1.ecr.api")))
 	fixture.has("[PLAN-PAA-05]", denies(after_with("ecr", "subnet_ids", [])))
 	fixture.has("[PLAN-PAA-05]", denies(after_with("ecr", "subnet_ids", null)))
+	only("[PLAN-PAA-05]", denies(after_with("ecr", "subnet_ids", ["subnet-1"])))
+	only("[PLAN-PAA-05]", denies(after_with("ecr", "subnet_ids", ["subnet-1", "subnet-2", "subnet-3"])))
+	only("[PLAN-PAA-05]", denies(after_with("ecr", "subnet_ids", ["subnet-1", null])))
+	only("[PLAN-PAA-05]", denies(after_with("ecr", "security_group_ids", ["sg-0e00000000000001", 1])))
 }
 
 test_violation_interface_endpoint_security_groups if {
@@ -342,6 +389,41 @@ test_violation_rule_shape if {
 	fixture.has("[PLAN-PAA-06]", denies(after_with("r1", "to_port", 65535)))
 }
 
+extra_rule(after) := put(base, "r4", rc("aws_vpc_security_group_ingress_rule", "module.a.module.interface_endpoints.aws_vpc_security_group_ingress_rule.this[\"x/image_pull\"]", after))
+
+rule_denied(m) if {
+	some msg in denies(m)
+	startswith(msg, "[PLAN-PAA-06] ingress の規則（")
+}
+
+# 宣言した規則はそのままに、規則を1つ足す。組の集合の突き合わせは、形の合う規則だけから組を作るので、これを拾わない。
+test_violation_extra_rule_outside_the_shape if {
+	shape := base.r1.change.after
+	every after in [
+		put(put(shape, "referenced_security_group_id", null), "cidr_ipv4", "0.0.0.0/0"),
+		put(put(shape, "from_port", 22), "to_port", 22),
+		put(shape, "ip_protocol", "-1"),
+		put(shape, "cidr_ipv6", "::/0"),
+		put(shape, "prefix_list_id", "pl-1"),
+		put(shape, "security_group_id", null),
+	] {
+		rule_denied(extra_rule(after))
+	}
+}
+
+# 送信元が plan で決まらない規則を、Security Group の参照だけの規則として通さない。
+test_violation_rule_attribute_not_known if {
+	every attr in ["prefix_list_id", "cidr_ipv4", "cidr_ipv6", "referenced_security_group_id", "security_group_id", "from_port"] {
+		unknown := put(base, "r1", put(base.r1, "change", {"actions": ["create"], "after": object.remove(base.r1.change.after, [attr]), "after_unknown": {attr: true}}))
+		rule_denied(unknown)
+	}
+}
+
+test_violation_duplicate_rule if {
+	dup := put(base, "r4", rule("app2/image_pull", "sg-0e00000000000001", "sg-0a00000000000000a"))
+	only("[PLAN-PAA-06]", denies(dup))
+}
+
 test_violation_rule_set_differs_from_declared_consumers if {
 	fixture.has("[PLAN-PAA-06]", denies(object.remove(base, ["r2"])))
 	fixture.has("[PLAN-PAA-06]", denies(put(base, "r4", rule("batch/log_write", "sg-0e00000000000002", "sg-0b00000000000000b"))))
@@ -351,8 +433,25 @@ test_violation_rule_set_differs_from_declared_consumers if {
 }
 
 test_violation_security_group_with_inline_rules if {
-	fixture.has("[PLAN-PAA-06]", denies(after_with("sg_pull", "ingress", [{"cidr_blocks": ["0.0.0.0/0"]}])))
-	fixture.has("[PLAN-PAA-06]", denies(after_with("sg_pull", "egress", [{"cidr_blocks": ["0.0.0.0/0"]}])))
+	every key in ["sg_pull", "sg_logs"] {
+		only("[PLAN-PAA-06]", denies(after_with(key, "ingress", [{"cidr_blocks": ["0.0.0.0/0"]}])))
+		only("[PLAN-PAA-06]", denies(after_with(key, "egress", [{"cidr_blocks": ["0.0.0.0/0"]}])))
+	}
+}
+
+# Security Group の ID が plan で決まらないと、宣言の組を作れない。黙って組を落とさない。
+test_violation_inline_rules_not_known if {
+	every dir in ["ingress", "egress"] {
+		unknown := put(base, "sg_pull", put(base.sg_pull, "change", {"actions": ["create"], "after": base.sg_pull.change.after, "after_unknown": {dir: true}}))
+		only("[PLAN-PAA-06]", denies(unknown))
+	}
+}
+
+test_violation_security_group_id_not_known if {
+	unknown := put(base, "sg_logs", put(base.sg_logs, "change", {"actions": ["create"], "after": {"name": "x"}, "after_unknown": {"id": true}}))
+	msgs := denies(unknown)
+	fixture.has("[PLAN-PAA-05]", msgs)
+	fixture.has("[PLAN-PAA-06] ingress の規則の集合", msgs)
 }
 
 test_violation_actions_differ_from_declaration if {
@@ -369,4 +468,24 @@ test_violation_alarms_do_not_cover_endpoints if {
 	fixture.has("[PLAN-PAA-08]", denies(after_with("a1", "metric_name", "BytesProcessed")))
 	fixture.has("[PLAN-PAA-08]", denies(after_with("a1", "namespace", "AWS/EC2")))
 	fixture.has("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", {"Endpoint Type": "Interface"})))
+	only("[PLAN-PAA-08]", denies(put(base, "a3", rc("aws_cloudwatch_metric_alarm", sprintf("%s[\"logs2\"]", [alarm_address]), base.a2.change.after))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "Endpoint Type", "GatewayLoadBalancer"))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "Service Name", 1))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.remove(base.a1.change.after.dimensions, ["VPC Endpoint Id"]))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.remove(base.a1.change.after.dimensions, ["VPC Id"]))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.union(base.a1.change.after.dimensions, {"Subnet Id": "subnet-1"}))))
+}
+
+# endpoint の ID は作成まで決まらない。次元のキーが plan で決まらない値として在ればよい。
+test_pass_alarm_endpoint_id_not_known_yet if {
+	a := base.a1.change.after
+	pending := put(base, "a1", put(base.a1, "change", {"actions": ["create"], "after": put(a, "dimensions", object.remove(a.dimensions, ["VPC Endpoint Id"])), "after_unknown": {"dimensions": {"VPC Endpoint Id": true}}}))
+	count(denies(pending)) == 0
+}
+
+test_violation_alarm_that_cannot_fire_or_notify if {
+	only("[PLAN-PAA-08]", denies(after_with("a1", "threshold", 1000000000)))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "comparison_operator", "LessThanThreshold")))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "statistic", "Minimum")))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "actions_enabled", false)))
 }

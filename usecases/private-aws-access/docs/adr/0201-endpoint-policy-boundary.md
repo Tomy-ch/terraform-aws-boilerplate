@@ -32,7 +32,7 @@ ECR は image の layer を、AWS のアカウントに在る S3 の Bucket（`p
 4. S3 の gateway 型の endpoint の policy は、ECR の layer の Bucket の object への `s3:GetObject` だけを、条件を付けずに通す。Bucket が AWS のアカウントに在るので、決定3 の条件を付けない。ほかの Bucket への要求は通さない。
 5. endpoint policy は `aws_vpc_endpoint` の `policy` で書き、`aws_vpc_endpoint_policy` を置かない。endpoint の作成と同じ要求で付き、policy の resource の破棄で全許可へ戻らない。
 6. 境界の単位はアカウントである。組織の ID を入力で受けない。組織の中の別のアカウントの資源へは、endpoint を通して届かない（repository-wide/ADR-0301 決定18）。
-7. 資源の側の条件（`aws:ResourceAccount`）を外した文は、外すことを実環境で確かめた Action に限り、その Action を Policy の宣言（`principal_only_actions`）に足して書く。いまは1つも無い。要求が拒まれたことだけを理由に足さない。
+7. 資源の側の条件（`aws:ResourceAccount`）を外した文は、外すことを実環境で確かめた Action に限り、その Action を Policy の宣言（`principal_only_actions`）に足して書く。要求が拒まれたことだけを理由に足さない。宣言した Action を使う文が無くなったら、宣言から外す。
 
 ## 検討した代替案
 
@@ -61,7 +61,7 @@ ECR の文書が、設定の手順として示す形である。VPC の中の主
 ## 保証範囲
 
 - endpoint ごとの文の集合は、Unit Test が完全一致で固定する。
-- reference の構成で、どの Allow の文も決定3 か決定4 の形であること、`Principal` が `"*"` であること、endpoint が通す Action の集合が宣言と一致することは、Policy（`PLAN-PAA-01`・`02`・`03`・`07`）が見る。条件の値は、宣言したアカウントの ID と照らす。Action の wildcard は `PLAN-IAM-01` が見る。
+- reference の構成で、どの Allow の文も決定3 か決定4 の形であること、`Principal` が `"*"` であること、endpoint が通す Action の集合が宣言と一致することは、Policy（`PLAN-PAA-01`・`02`・`03`・`07`）が見る。条件の値は、宣言したアカウントの ID と照らす。Action の wildcard は `PLAN-IAM-01` が見る。`principal_only_actions` に、どの文も使わない Action が残っていないことは `PLAN-PAA-00` が見る。
 - **決定3 の条件の下で、機能の操作が実際に通ることは保証しない。** とくに、資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。実環境テストが確かめるまで、このユースケースは experimental である（private-aws-access/ADR-0001 決定6）。
 - 暗号化した secret の読み取りが、KMS の endpoint なしで通ることは保証しない。同じく実環境テストが確かめる。
 

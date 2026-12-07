@@ -7,7 +7,7 @@
 
 ## Context
 
-基盤系アラームの通知先（`ops-notification` が出力する SNS Topic の ARN）は、各ユースケースの入力契約に含める規則がある。VPC の外への経路を持たない VPC では、endpoint が AWS の service への唯一の経路である。
+基盤系アラームの通知先（`ops-notification` が出力する SNS Topic の ARN）は、各ユースケースの入力契約に含める規則がある（`docs/v1.0-plan/scope.md` 第7節）。VPC の外への経路を持たない VPC では、endpoint が AWS の service への唯一の経路である。
 
 interface 型の endpoint は、CloudWatch の namespace `AWS/PrivateLinkEndpoints` に metric を出す。`PacketsDropped` は endpoint が落とした packet の数で、AWS の文書は、その増加が endpoint か endpoint service の不調を示しうるとする。metric が報告されるのは、endpoint が通信を受けた1分だけである。gateway 型の endpoint は metric を出さない。endpoint policy と Security Group による拒否は、どの metric にも出ない。
 
@@ -44,7 +44,8 @@ endpoint の不調を、消費者の側のエラーでしか知れない。通�
 
 ## 保証範囲
 
-- alarm が interface 型の endpoint ごとに1つ在り、3つの action が同じ Topic であることは、Unit Test と Policy（`PLAN-PAA-08`、`plan.metric_alarm_actions`）が見る。
+- alarm が interface 型の endpoint ごとに1つ在り、`PacketsDropped` の合計が 0 を超えたら鳴り、action が有効で、3つの action が同じ Topic であることは、Unit Test と Policy（`PLAN-PAA-08`、`plan.metric_alarm_actions`）が見る。評価の期間と回数は Unit Test だけが見る。
+- alarm の次元が、その endpoint 自身の ID を指すことは、Unit Test だけが見る。endpoint の ID は作成まで決まらないので、Policy は次元のキーの集合までを見る。
 - 閾値が実際の不調を捉えることは保証しない。観測で直す。
 
 ## 検証方法

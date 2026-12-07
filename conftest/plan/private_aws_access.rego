@@ -14,6 +14,14 @@ use_case_changes contains c.rc if {
 	startswith(lib.strip_index(c.rc.address), cfg.module_prefix)
 }
 
+# 結合した入力のうち、接頭辞の下の変更を持つ root。2つ以上あると、片方の欠落をもう片方が埋める。
+use_case_paths contains c.path if {
+	some c in lib.changes
+	startswith(lib.strip_index(c.rc.address), cfg.module_prefix)
+}
+
+unknown_attr(rc, attr) if lib.unknown_value(object.get(rc.change.after_unknown, attr, false))
+
 of_type(t) := {rc | some rc in use_case_changes; rc.type == t}
 
 after(address) := rc.change.after if {
@@ -77,7 +85,12 @@ well_formed if {
 	strings(object.get(cfg.gateway_endpoint, "route_table_ids", null))
 	regex.match(`^arn:aws[a-z-]*:s3:::[a-z0-9.-]+/\*$`, object.get(cfg.gateway_endpoint, "layer_objects_arn", ""))
 	under_prefix(object.get(cfg, "alarms", null))
+	strings(object.get(cfg, "subnet_ids", null))
 	is_array(object.get(cfg, "principal_only_actions", null))
+	every a in cfg.principal_only_actions {
+		is_string(a)
+		a != ""
+	}
 }
 
 declared_endpoints := object.keys(cfg.interface_endpoints) | {cfg.gateway_endpoint.address}
@@ -106,6 +119,34 @@ deny contains msg if {
 	some rc in of_type("aws_security_group")
 	not rc.address in object.keys(cfg.security_groups)
 	msg := sprintf("[PLAN-PAA-00] 宣言に無い Security Group（%s）があります", [rc.address])
+}
+
+deny contains msg if {
+	well_formed
+	count(use_case_paths) > 1
+	msg := sprintf("[PLAN-PAA-00] %s の下の変更が、2つ以上の root（%v）にあります", [cfg.module_prefix, sort([p | some p in use_case_paths])])
+}
+
+principal_only_used contains a if {
+	some rc in of_type("aws_vpc_endpoint")
+	some st in allows(rc)
+	principal_only(st)
+	some a in actions_of(st)
+}
+
+# 使われていない例外を残さない。残すと、後でその Action の文から資源の側の条件が外れても通る。
+deny contains msg if {
+	well_formed
+	some a in cfg.principal_only_actions
+	not lower(a) in principal_only_used
+	msg := sprintf("[PLAN-PAA-00] principal_only_actions の %s を、主体だけを限る文のどれも使っていません", [a])
+}
+
+deny contains msg if {
+	well_formed
+	some rc in of_type("aws_cloudwatch_metric_alarm")
+	lib.strip_index(rc.address) != cfg.alarms
+	msg := sprintf("[PLAN-PAA-00] 宣言に無い alarm（%s）があります", [rc.address])
 }
 
 policy_statements(rc) := sts if {
@@ -228,7 +269,7 @@ interface_shape_ok(address, e) if {
 	a.vpc_endpoint_type == "Interface"
 	a.service_name == sprintf("com.amazonaws.%s.%s", [cfg.region, e.service])
 	a.private_dns_enabled == true
-	known_set(a, "subnet_ids")
+	known_set(a, "subnet_ids") == {s | some s in cfg.subnet_ids}
 	known_set(a, "security_group_ids") == {security_group_id(sg) | some sg in e.security_groups}
 	count(known_set(a, "security_group_ids")) == count(e.security_groups)
 }
@@ -238,7 +279,7 @@ deny contains msg if {
 	some address, e in cfg.interface_endpoints
 	present(address)
 	not interface_shape_ok(address, e)
-	msg := sprintf("[PLAN-PAA-05] VPC Endpoint（%s）が、%s の interface 型で、private DNS を有効にし、subnet を持ち、宣言した Security Group だけを付けた形ではありません", [address, e.service])
+	msg := sprintf("[PLAN-PAA-05] VPC Endpoint（%s）が、%s の interface 型で、private DNS を有効にし、宣言した subnet の全部に置き、宣言した Security Group だけを付けた形ではありません", [address, e.service])
 }
 
 gateway_shape_ok if {
@@ -255,7 +296,8 @@ deny contains msg if {
 	msg := sprintf("[PLAN-PAA-05] VPC Endpoint（%s）が、S3 の gateway 型で、宣言した Route Table の全部にだけ関連付いた形ではありません", [cfg.gateway_endpoint.address])
 }
 
-rule_shape_ok(a) if {
+rule_shape_ok(rc) if {
+	a := rc.change.after
 	a.ip_protocol == "tcp"
 	a.from_port == 443
 	a.to_port == 443
@@ -264,12 +306,15 @@ rule_shape_ok(a) if {
 	every attr in ["cidr_ipv4", "cidr_ipv6", "prefix_list_id"] {
 		object.get(a, attr, null) == null
 	}
+	every attr in ["ip_protocol", "from_port", "to_port", "referenced_security_group_id", "security_group_id", "cidr_ipv4", "cidr_ipv6", "prefix_list_id"] {
+		not unknown_attr(rc, attr)
+	}
 }
 
 deny contains msg if {
 	well_formed
 	some rc in of_type("aws_vpc_security_group_ingress_rule")
-	not rule_shape_ok(rc.change.after)
+	not rule_shape_ok(rc)
 	msg := sprintf("[PLAN-PAA-06] ingress の規則（%s）が、Security Group の参照だけで 443/tcp を許す形ではありません", [rc.address])
 }
 
@@ -280,12 +325,14 @@ declared_pairs := {[security_group_id(address), consumer] |
 
 actual_pairs := {[rc.change.after.security_group_id, rc.change.after.referenced_security_group_id] |
 	some rc in of_type("aws_vpc_security_group_ingress_rule")
-	rule_shape_ok(rc.change.after)
+	rule_shape_ok(rc)
 }
 
+# 件数も合わせる。同じ組の規則が2つあると、AWS は2つ目を重複として拒む。
 pairs_ok if {
 	count(declared_pairs) == sum([count(consumers) | some _, consumers in cfg.security_groups])
 	declared_pairs == actual_pairs
+	count(of_type("aws_vpc_security_group_ingress_rule")) == count(declared_pairs)
 }
 
 deny contains msg if {
@@ -296,10 +343,15 @@ deny contains msg if {
 
 deny contains msg if {
 	well_formed
-	some address, _ in cfg.security_groups
+	some rc in of_type("aws_security_group")
 	some dir in ["ingress", "egress"]
-	not object.get(after(address), dir, []) in [[], null]
-	msg := sprintf("[PLAN-PAA-06] Security Group（%s）が inline の %s を持ちます", [address, dir])
+	not inline_empty(rc, dir)
+	msg := sprintf("[PLAN-PAA-06] Security Group（%s）の inline の %s が、空と plan で決まっていません", [rc.address, dir])
+}
+
+inline_empty(rc, dir) if {
+	object.get(rc.change.after, dir, null) in [[], null]
+	not unknown_attr(rc, dir)
 }
 
 allowed_actions(rc) := {a |
@@ -325,6 +377,12 @@ alarm_ok(rc) if {
 	a.metric_name == "PacketsDropped"
 	a.dimensions["Endpoint Type"] == "Interface"
 	is_string(a.dimensions["Service Name"])
+	is_string(a.dimensions["VPC Id"])
+	object.keys(a.dimensions) | {k | some k, _ in object.get(rc.change.after_unknown, "dimensions", {})} == {"Endpoint Type", "Service Name", "VPC Endpoint Id", "VPC Id"}
+	a.statistic == "Sum"
+	a.comparison_operator == "GreaterThanThreshold"
+	a.threshold == 0
+	a.actions_enabled == true
 }
 
 alarms_cover_endpoints if {
@@ -338,5 +396,5 @@ alarms_cover_endpoints if {
 deny contains msg if {
 	well_formed
 	not alarms_cover_endpoints
-	msg := sprintf("[PLAN-PAA-08] alarm（%s）が、宣言した interface 型の VPC Endpoint ごとに1つ、その endpoint の PacketsDropped を見る形ではありません", [cfg.alarms])
+	msg := sprintf("[PLAN-PAA-08] alarm（%s）が、宣言した interface 型の VPC Endpoint ごとに1つ、その endpoint の PacketsDropped の合計が 0 を超えたら鳴る、action の有効な形ではありません", [cfg.alarms])
 }

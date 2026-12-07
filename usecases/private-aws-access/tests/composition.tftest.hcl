@@ -37,8 +37,8 @@ run "names_the_resources_from_project_and_env" {
   }
 
   assert {
-    condition     = module.interface_endpoints.security_group_ids != null && alltrue([for a in module.interface_endpoints.alarm_names : startswith(a, "acme-sandbox-vpce-")])
-    error_message = "alarm の名前が <project>-<env>-vpce- で始まっていません。"
+    condition     = length(module.interface_endpoints.alarm_names) == 4 && alltrue([for a in module.interface_endpoints.alarm_names : startswith(a, "acme-sandbox-vpce-")])
+    error_message = "alarm が4つ無いか、名前が <project>-<env>-vpce- で始まっていません。"
   }
 }
 
@@ -46,8 +46,8 @@ run "passes_the_subnets_to_the_interface_endpoints_and_the_route_tables_to_the_g
   command = plan
 
   assert {
-    condition     = module.interface_endpoints.subnet_ids == toset(var.subnet_ids)
-    error_message = "interface 型の endpoint の subnet が、入力の subnet_ids ではありません。"
+    condition     = length(module.interface_endpoints.subnet_ids) == 4 && alltrue([for ids in values(module.interface_endpoints.subnet_ids) : ids == toset(var.subnet_ids)])
+    error_message = "interface 型の endpoint のどれかの subnet が、入力の subnet_ids の全部ではありません。"
   }
   assert {
     condition     = module.gateway_endpoint[0].route_table_ids == toset(var.route_table_ids)
@@ -83,5 +83,15 @@ run "creates_nothing_without_consumers" {
   assert {
     condition     = length(module.gateway_endpoint) == 0 && length(module.interface_endpoints.security_group_ids) == 0
     error_message = "消費者が居ないのに、endpoint を作っています。"
+  }
+}
+
+# 入力の validation が受ける機能の集合と、導出が持つ語彙を、同じ3つに固定する。片方だけに足すと落ちる。
+run "serves_exactly_the_capabilities_the_input_accepts" {
+  command = plan
+
+  assert {
+    condition     = module.interface_endpoints.capabilities == toset(["image_pull", "log_write", "secret_read"])
+    error_message = "導出の語彙が、入力の validation が受ける機能の集合と違います。"
   }
 }

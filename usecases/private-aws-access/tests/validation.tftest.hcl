@@ -517,3 +517,113 @@ run "rejects_subscription_arn" {
 
   expect_failures = [var.notify_topic_arn]
 }
+
+run "rejects_blank_vpc_id" {
+  command = plan
+
+  variables {
+    vpc_id = "  "
+  }
+
+  expect_failures = [var.vpc_id]
+}
+
+run "rejects_null_subnet_id" {
+  command = plan
+
+  variables {
+    subnet_ids = ["subnet-0123456789abcdef0", null]
+  }
+
+  expect_failures = [var.subnet_ids]
+}
+
+run "rejects_blank_subnet_id" {
+  command = plan
+
+  variables {
+    subnet_ids = ["subnet-0123456789abcdef0", " "]
+  }
+
+  expect_failures = [var.subnet_ids]
+}
+
+run "rejects_null_route_table_id" {
+  command = plan
+
+  variables {
+    route_table_ids = [null]
+  }
+
+  expect_failures = [var.route_table_ids]
+}
+
+run "rejects_blank_route_table_id" {
+  command = plan
+
+  variables {
+    route_table_ids = [" "]
+  }
+
+  expect_failures = [var.route_table_ids]
+}
+
+run "rejects_null_security_group_id" {
+  command = plan
+
+  variables {
+    ingress_from = {
+      app = {
+        security_group_id = null
+        uses              = ["log_write"]
+      }
+    }
+  }
+
+  expect_failures = [var.ingress_from]
+}
+
+run "rejects_blank_security_group_id" {
+  command = plan
+
+  variables {
+    ingress_from = {
+      app = {
+        security_group_id = " "
+        uses              = ["log_write"]
+      }
+    }
+  }
+
+  expect_failures = [var.ingress_from]
+}
+
+run "rejects_null_uses" {
+  command = plan
+
+  variables {
+    ingress_from = {
+      app = {
+        security_group_id = "sg-0123456789abcdef0"
+        uses              = null
+      }
+    }
+  }
+
+  expect_failures = [var.ingress_from]
+}
+
+run "rejects_consumer_name_with_uppercase" {
+  command = plan
+
+  variables {
+    ingress_from = {
+      App = {
+        security_group_id = "sg-0123456789abcdef0"
+        uses              = ["log_write"]
+      }
+    }
+  }
+
+  expect_failures = [var.ingress_from]
+}

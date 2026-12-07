@@ -27,7 +27,7 @@ variable "vpc_id" {
   nullable    = false
 
   validation {
-    condition     = var.vpc_id != ""
+    condition     = trimspace(var.vpc_id) != ""
     error_message = "vpc_id を空にしないでください。"
   }
 }
@@ -43,8 +43,8 @@ variable "subnet_ids" {
   }
 
   validation {
-    condition     = length(distinct(var.subnet_ids)) == length(var.subnet_ids) && !contains(var.subnet_ids, "")
-    error_message = "subnet_ids に同じ ID を2回入れたり、空の ID を入れたりしないでください。"
+    condition     = length(distinct(var.subnet_ids)) == length(var.subnet_ids) && alltrue([for id in var.subnet_ids : id != null && try(trimspace(id) != "", false)])
+    error_message = "subnet_ids に同じ ID を2回入れたり、null や空の ID を入れたりしないでください。"
   }
 }
 
@@ -59,8 +59,8 @@ variable "route_table_ids" {
   }
 
   validation {
-    condition     = length(distinct(var.route_table_ids)) == length(var.route_table_ids) && !contains(var.route_table_ids, "")
-    error_message = "route_table_ids に同じ ID を2回入れたり、空の ID を入れたりしないでください。"
+    condition     = length(distinct(var.route_table_ids)) == length(var.route_table_ids) && alltrue([for id in var.route_table_ids : id != null && try(trimspace(id) != "", false)])
+    error_message = "route_table_ids に同じ ID を2回入れたり、null や空の ID を入れたりしないでください。"
   }
 }
 
@@ -79,13 +79,13 @@ variable "ingress_from" {
   }
 
   validation {
-    condition     = alltrue([for consumer in values(var.ingress_from) : length(consumer.uses) >= 1 && length(setsubtract(consumer.uses, ["image_pull", "log_write", "secret_read"])) == 0])
+    condition     = alltrue([for consumer in values(var.ingress_from) : consumer.uses != null && try(length(consumer.uses) >= 1 && length(setsubtract(consumer.uses, ["image_pull", "log_write", "secret_read"])) == 0, false)])
     error_message = "ingress_from の uses は、image_pull / log_write / secret_read から 1 つ以上を選んでください。"
   }
 
   validation {
-    condition     = length(distinct([for consumer in values(var.ingress_from) : consumer.security_group_id])) == length(var.ingress_from) && !contains([for consumer in values(var.ingress_from) : consumer.security_group_id], "")
-    error_message = "ingress_from の security_group_id は、空にせず、消費者ごとに別の Security Group にしてください。"
+    condition     = length(distinct([for consumer in values(var.ingress_from) : consumer.security_group_id])) == length(var.ingress_from) && alltrue([for consumer in values(var.ingress_from) : consumer.security_group_id != null && try(trimspace(consumer.security_group_id) != "", false)])
+    error_message = "ingress_from の security_group_id は、null や空にせず、消費者ごとに別の Security Group にしてください。apply まで決まらない ID は、決まった時点で確かめます。"
   }
 }
 

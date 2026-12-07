@@ -4,8 +4,13 @@ output "security_group_ids" {
 }
 
 output "subnet_ids" {
-  description = "endpoint の ENI を置く subnet の ID。"
-  value       = toset(var.subnet_ids)
+  description = "endpoint ごとの、ENI を置く subnet の ID。"
+  value       = { for service, endpoint in aws_vpc_endpoint.this : service => endpoint.subnet_ids }
+}
+
+output "capabilities" {
+  description = "語彙の機能の名前。"
+  value       = toset(keys(local.capabilities))
 }
 
 output "alarm_names" {

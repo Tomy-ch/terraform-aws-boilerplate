@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-08
 - Scope: private-aws-access
-- Related: repository-wide/ADR-0102, repository-wide/ADR-0201, repository-wide/ADR-0604, private-aws-access/ADR-0101, private-aws-access/ADR-0201
+- Related: repository-wide/ADR-0102, repository-wide/ADR-0204, private-aws-access/ADR-0101, private-aws-access/ADR-0201
 
 ## Context
 
@@ -24,7 +24,7 @@
     - VPC の中のクライアントから、許可した Security Group からは機能の操作が endpoint を通って成功し、許可していない Security Group からは届かないことを、実環境で確かめる
     - 最初の消費者の module が、`ingress_from` と2つの出力を、形を変えずに使える
 
-7. 最初の消費者のユースケースを足す変更の時点で、決定6 の条件を判定する。満たせないときは、公開契約を直すか、このユースケースを削除する。
+7. 最初の消費者のユースケースを足す変更の時点と、v1.0.0 の版を切る時点の、早いほうで、決定6 の条件を判定する。満たせないときは、公開契約を直すか、このユースケースを削除する。消費者が現れないまま v1.0.0 の版を切る時点に達したら、削除する。
 
 ## 検討した代替案
 
@@ -51,7 +51,7 @@ endpoint の集合、機能ごとの Security Group の分け方、endpoint poli
 
 ## 保証範囲
 
-- usecase の直下が resource・provider・data source を持たないことは、層の検査が見る。
+- usecase の直下が resource と provider を持たないことは、層の検査が見る。
 - このユースケースの下に、宣言の外の型の resource が無いことは、Policy（`PLAN-PAA-04`）が reference の plan で見る。
 - experimental が外すのは公開契約の後方互換の保証だけである。型付きの入力、最小権限、Static Analysis・Contract Test・Policy Test・Unit Test は外さない（repository-wide/ADR-0102 決定20・21）。
 

@@ -41,7 +41,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 | `endpoint_security_group_ids` | `map(string)` | 消費者の Security Group の egress の規則の宛先。キーは、どれかの消費者が使う機能 |
 | `s3_prefix_list_id` | `string` | `image_pull` を使う消費者の Security Group の egress の規則の宛先。`image_pull` を使う消費者が居なければ `null` |
 
-ログの所在は出力に持たない。このユースケースは Log Group を持たない。endpoint の ENI を通る通信は `network-foundation` の VPC Flow Logs（その出力 `flow_logs_log_group_arn`）に、endpoint を通った API の呼び出しは CloudTrail に残る。
+ログの所在は出力に持たない。このユースケースは Log Group を持たない。endpoint の ENI を通る通信は `network-foundation` の VPC Flow Logs（その出力 `flow_logs_log_group_arn`）に残る。endpoint を通った API の呼び出しのうち、管理イベントは組織の trail（`security-tooling`）に残る。データイベント（S3 の object の読み取りなど）は、組織の trail が記録しないので残らない。
 
 ## 持つもの
 
@@ -112,6 +112,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 - **endpoint policy の条件の下で、機能の操作（pull・ログの書き込み・secret の読み取り）が実際に通ること。** 資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。暗号化した secret の読み取りが KMS の endpoint なしで通ることも同じである
 - 許可した Security Group からだけ endpoint に届き、ほかからは届かないこと（実物の通信では確かめていない）
 - 帯域外で足した Security Group・subnet・Route Table の関連付けが、次の plan の差分に出ること
+- endpoint の Security Group に帯域外で足された規則が、次の plan の差分に出ること。Security Group は規則を inline で持たないので、Provider は足された規則を差分にしない
 - `route = []` で経路を排他に持つ `network-foundation` の Route Table に gateway 型を関連付けたとき、次の plan が差分を出さないこと。Provider は gateway 型の endpoint の経路を読み取りから外すが、実物では確かめていない
 - `subnet_ids` が同じ VPC の、AZ ごとに1つの、private の tier の subnet であること。`route_table_ids` が private の tier の Route Table の全部であること。入力の検査は個数と重複だけを見る。一部の Route Table を渡し忘れると、その subnet からは layer を取得できない
 - stg と prd で同じ機能の endpoint が在ること。集合は env が渡した消費者から導く
