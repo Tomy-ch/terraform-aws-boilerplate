@@ -15,7 +15,7 @@ CI は OIDC で role を assume して AWS を操作する（[ADR-0602](../../do
 
 | 入力 | 型 | 意味 |
 | --- | --- | --- |
-| `project` | `string`（英小文字と数字、33文字以内） | role 名の先頭に置くプロジェクトの token。最も長い role 名（`<project>-log-archive-ci-unlock-identity`）を IAM の上限の64文字に収める。`state-backend` の Bucket 名の上限が、実効的にはさらに短く縛る。`itsb` で始めない（`itsb` は検証の role が作る実環境テストの複製の名前の接頭辞。[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定23） |
+| `project` | `string`（英小文字と数字、33文字以内） | role 名の先頭に置くプロジェクトの token。最も長い role 名（`<project>-log-archive-ci-unlock-identity`）を IAM の上限の64文字に収める。`state-backend` の Bucket 名の上限が、実効的にはさらに短く縛る。実環境テストの複製を作る usecase の接頭辞（いまは `state-backend` の `itsb`）で始めない（検証の role が作る複製の名前の空間。接頭辞の表は `main.tf` の `replica_prefixes` が持つ。[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定23） |
 | `env` | `dev` / `stg` / `prd` / `sandbox` / `admin` / `security` / `log-archive` | role を置くアカウントの env の token。GitHub の environment 名の前半にもなる。`admin`（管理アカウント）では、apply-identity と plan の role に統制の構成物の権限が加わる |
 | `github` | `object({ owner, owner_id, repository, repository_id })`（すべて `string`） | role を assume してよいリポジトリの所有者とリポジトリの名前、変わらない数値の ID |
 | `state_bucket_arn` | `string`（S3 Bucket の ARN） | このアカウントの state Bucket（`state-backend` の `bucket_arn`） |
@@ -216,5 +216,5 @@ sandbox のアカウント（#21）は無い。配線された後に遡って検
 
 ## 版
 
-- Terraform は `>= 1.7.0, < 2.0.0`。下限はテストが使う `mock_provider` の要求であり、実行して確かめたのは 1.17.2（`mise.toml`）だけである
+- Terraform は `>= 1.9.0, < 2.0.0`。下限は、`project` の validation が複製の接頭辞の表（local）を読むことの要求であり（variable の validation がほかの値を読めるのは 1.9.0 から）、実行して確かめたのは 1.17.2（`mise.toml`）だけである。`internal/` の module と reference の宣言は `>= 1.7.0` のままで、この usecase を通して使うときの下限は 1.9.0 になる
 - AWS Provider は `>= 6.68.0, < 7.0.0`。6.68.0 に固定した複製で `terraform validate` と `terraform test` が通ることを確かめた。reference と identity root の lock の版は `providers/` の正本が持つ。権限の列挙は 6.73.0 の source から導いたもので、6.68.0 が同じ API を呼ぶことは確かめていない（[deployment-identity/ADR-0201](docs/adr/0201-enumerated-permissions.md) 決定2）

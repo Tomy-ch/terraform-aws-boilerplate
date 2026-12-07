@@ -399,3 +399,55 @@ run "policy_length_sandbox" {
     error_message = "境界の入力で、複製の role の boundary が 6,144 文字を超えています。"
   }
 }
+
+# 接頭辞の入力は、usecase の名前の空間を重ねる値を受けない。
+run "rejects_overlapping_replica_prefixes" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itsbx" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_equal_replica_prefixes" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itsb" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_malformed_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb1" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+# 接頭辞だけを足して、文の塊を足さない usecase は、検証の role と掃除の role の policy を作らせない。
+run "rejects_replica_prefix_without_statements" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itzz" }
+  }
+
+  expect_failures = [aws_iam_role_policy.this]
+}
+
+run "rejects_missing_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = {}
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
