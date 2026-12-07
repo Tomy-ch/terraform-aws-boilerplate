@@ -16,7 +16,10 @@ decl := {
 		"Prod": "module.o.aws_organizations_organizational_unit.workloads[\"Prod\"]",
 		"NonProd": "module.o.aws_organizations_organizational_unit.workloads[\"NonProd\"]",
 	},
-	"accounts": {"log-archive": {"address": "module.o.aws_organizations_account.this[\"log-archive\"]", "ou": "PolicyStaging"}},
+	"accounts": {
+		"log-archive": {"address": "module.o.aws_organizations_account.this[\"log-archive\"]", "ou": "PolicyStaging"},
+		"sandbox": {"address": sandbox_address, "ou": "Sandbox"},
+	},
 	"policies": {k: sprintf("module.o.aws_organizations_policy.this[%q]", [k]) | some k in policy_keys},
 	"attachments": {
 		"deny-leave-and-close": ["Root"],
@@ -89,16 +92,37 @@ vault_statements := [
 	{"Sid": "ReplicationRolePass", "Effect": "Deny", "Action": "iam:PassRole", "Resource": "arn:aws:iam::*:role/tabp-log-archive-audit-cfg-replication", "Condition": vault_exception},
 ]
 
-baseline_actions := [
-	"access-analyzer:CreateArchiveRule", "access-analyzer:DeleteAnalyzer", "access-analyzer:UpdateArchiveRule",
+sandbox_address := "module.o.aws_organizations_account.this[\"sandbox\"]"
+
+baseline_address := "module.o.aws_organizations_policy.this[\"deny-baseline-stop\"]"
+
+baseline_config_actions := [
 	"config:DeleteConfigurationRecorder", "config:DeleteDeliveryChannel", "config:DeleteRetentionConfiguration",
 	"config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration",
-	"config:StopConfigurationRecorder", "ec2:CreateVpcBlockPublicAccessExclusion", "ec2:DisableEbsEncryptionByDefault",
+	"config:StopConfigurationRecorder",
+]
+
+baseline_other_actions := [
+	"access-analyzer:CreateArchiveRule", "access-analyzer:DeleteAnalyzer", "access-analyzer:UpdateArchiveRule",
+	"ec2:CreateVpcBlockPublicAccessExclusion", "ec2:DisableEbsEncryptionByDefault",
 	"ec2:ModifyVpcBlockPublicAccessExclusion", "ec2:ModifyVpcBlockPublicAccessOptions",
 	"elasticmapreduce:PutBlockPublicAccessConfiguration", "iam:CreateAccountAlias", "iam:DeleteAccountAlias",
 	"s3:PutAccountPublicAccessBlock",
 	"ssm:ResetServiceSetting", "ssm:UpdateServiceSetting",
 ]
+
+baseline_actions := array.concat(baseline_other_actions, baseline_config_actions)
+
+apply_roles(project) := [sprintf("arn:aws:iam::*:role/%s-%s-ci-apply", [project, env]) | some env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"]]
+
+config_role := "arn:aws:iam::444444444444:role/tabp-sandbox-ci-integration-config"
+
+baseline_statement(sid, actions, exceptions) := {"Sid": sid, "Effect": "Deny", "Action": actions, "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": exceptions}}}
+
+# policies.tf と同じ順。Statement[0] がそのほかの Action、Statement[1] が Config の Action。
+other_statement := baseline_statement("DenyBaselineStop", baseline_other_actions, apply_roles("tabp"))
+
+config_statement := baseline_statement("DenyBaselineConfigStop", baseline_config_actions, array.concat(apply_roles("tabp"), [config_role]))
 
 change(address, type, after) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {}}}
 
@@ -112,7 +136,7 @@ valid_docs := {
 	"deny-state-write": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "arn:aws:s3:::tabp-*-tfstate-*/*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-dev-ci-apply", bg_pattern]}}}]},
 	"protect-governance-roles": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": ["iam:Put*"], "Resource": bg_pattern}]},
 	"deny-guardduty-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": ["guardduty:DeleteDetector"], "Resource": "*"}]},
-	"deny-baseline-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": baseline_actions, "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-dev-ci-apply"]}}}]},
+	"deny-baseline-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [other_statement, config_statement]},
 	"deny-enable-region": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*"}]},
 	"protect-log-vault": {"Type": "SERVICE_CONTROL_POLICY", "Statement": vault_statements},
 	"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}}]},
@@ -132,6 +156,7 @@ base := [
 	ou("NonProd", "workloads", "ou-exam-nonprodx"),
 	change("module.b.aws_iam_role.this", "aws_iam_role", {"name": "tabp-break-glass", "path": "/break-glass/"}),
 	change("module.o.aws_organizations_account.this[\"log-archive\"]", "aws_organizations_account", {"id": "222222222222", "parent_id": "ou-exam-staginga"}),
+	change(sandbox_address, "aws_organizations_account", {"id": "444444444444", "parent_id": "ou-exam-sandboxx"}),
 	# declarative policy の文書は Statement を持たないので、valid_docs に置かない。
 	change("module.o.aws_organizations_policy.this[\"ec2-defaults\"]", "aws_organizations_policy", {
 		"id": "p-ec2-defaults",
@@ -142,6 +167,7 @@ base := [
 
 policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]", [key]), "aws_organizations_policy", {
 	"id": sprintf("p-%s", [key]),
+	"name": sprintf("tabp-%s", [key]),
 	"type": doc.Type,
 	"content": json.marshal({"Version": "2012-10-17", "Statement": doc.Statement}),
 })
@@ -555,13 +581,6 @@ test_violation_guardduty_policy_without_actions if {
 	fixture.has("[PLAN-ORG-08] deny-guardduty-stop が guardduty:DeleteDetector を拒んでいません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
-test_violation_baseline_stop_missing_action if {
-	every a in baseline_actions {
-		docs := with_doc("deny-baseline-stop", {"Effect": "Deny", "Action": [x | some x in baseline_actions; x != a], "Resource": "*"})
-		fixture.has("[PLAN-ORG-09] deny-baseline-stop", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
-	}
-}
-
 test_violation_enable_region_with_condition if {
 	docs := with_doc("deny-enable-region", {"Effect": "Deny", "Action": "account:EnableRegion", "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": bg_pattern}}})
 	fixture.has("[PLAN-ORG-09] deny-enable-region", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
@@ -572,25 +591,451 @@ test_violation_enable_region_other_action if {
 	fixture.has("[PLAN-ORG-09] deny-enable-region", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
-baseline_with(resource, condition) := with_doc("deny-baseline-stop", {"Effect": "Deny", "Action": baseline_actions, "Resource": resource, "Condition": condition})
+# deny-baseline-stop の負例は、正しい2文の1箇所だけを変え、PLAN-ORG-09 の deny-baseline-stop の違反の集合を完全一致で見る。
+valid_statements := [other_statement, config_statement]
 
-apply_exception := {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::*:role/tabp-dev-ci-apply"]}}
+baseline_docs(statements) := object.union(valid_docs, {"deny-baseline-stop": {"Type": "SERVICE_CONTROL_POLICY", "Statement": statements}})
 
-test_violation_baseline_stop_narrow_resource if {
-	docs := baseline_with("arn:aws:config:*:*:config-recorder/*", apply_exception)
-	fixture.has("[PLAN-ORG-09] deny-baseline-stop が", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+baseline_rcs(statements) := array.concat(array.concat(base, [policy(k, d) | some k, d in baseline_docs(statements)]), valid_attachments)
+
+# object.union は入れ子の object を合わせるので、key を消してから置く。
+set_key(s, k, v) := object.union(object.remove(s, [k]), {k: v})
+
+with_actions(s, actions) := set_key(s, "Action", actions)
+
+with_exceptions(s, values) := set_key(s, "Condition", {"ArnNotLike": {"aws:PrincipalArn": values}})
+
+swap(i, statement) := [x | some j, s in valid_statements; x := {true: statement, false: s}[i == j]]
+
+replace_rc(rcs, rc) := [x | some old in rcs; x := {true: rc, false: old}[old.address == rc.address]]
+
+baseline_after(statements) := {
+	"id": "p-deny-baseline-stop",
+	"name": "tabp-deny-baseline-stop",
+	"type": "SERVICE_CONTROL_POLICY",
+	"content": json.marshal({"Version": "2012-10-17", "Statement": statements}),
 }
 
-test_violation_baseline_stop_exception if {
-	every v in ["arn:aws:iam::*:role/*", bg_pattern, "arn:aws:iam::*:role/tabp-dev-ci-apply-identity", "arn:aws:iam::*:role/tabp-*-ci-apply", "arn:aws:iam::*:role/tabp-qa-ci-apply"] {
-		docs := baseline_with("*", {"ArnNotLike": {"aws:PrincipalArn": [v]}})
-		fixture.has("[PLAN-ORG-09] deny-baseline-stop の条件 ArnNotLike", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+sandbox_account(after) := change(sandbox_address, "aws_organizations_account", after)
+
+baseline_msgs(rcs, d) := {m | some m in all; startswith(m, "[PLAN-ORG-09] deny-baseline-stop")} if {
+	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": d}
+}
+
+baseline_violations(statements) := baseline_msgs(baseline_rcs(statements), decl)
+
+baseline_clean(rcs) if {
+	count(p.deny) == 0 with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": decl}
+}
+
+lower_set(xs) := {lower(x) | some x in xs}
+
+kind_labels := ["そのほか", "Config"]
+
+exception_wants := ["メンバーの env の CI の apply の role", "メンバーの env の CI の apply の role と sandbox の Config の検証の role"]
+
+expected_exceptions := [{v | some v in apply_roles("tabp")}, {v | some v in apply_roles("tabp")} | {config_role}]
+
+r1(n) := sprintf("[PLAN-ORG-09] deny-baseline-stop の文が %d つです。Config の Action の文と、そのほかの Action の文の2つだけにしてください", [n])
+
+r2(i) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の key が Sid・Effect・Action・Resource・Condition の5つではありません", [i])
+
+r3(i) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] が Effect Deny・Resource \"*\" ではありません", [i])
+
+r4(i) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の Action に、文字列でない要素か、同じ Action の重複が在ります", [i])
+
+r5(i) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の Action が、Config の Action とそのほかの Action に跨るか、どちらも含みません", [i])
+
+r6(i, extra, missing) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d]（%s の Action）の Action が、account-baseline/ADR-0201 決定1 の一覧と一致しません（余分 %v、不足 %v）", [i, kind_labels[i], extra, missing])
+
+r7(a) := sprintf("[PLAN-ORG-09] deny-baseline-stop が %s を拒んでいません", [a])
+
+r8(a) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Action %s が2つ以上の文に在ります", [a])
+
+r9(i) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の条件が、ArnNotLike の aws:PrincipalArn だけではありません", [i])
+
+r10(i) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の例外に、文字列でない要素か、同じ値の重複が在ります", [i])
+
+# kind は文の種類（0 がそのほか、1 が Config）。3つ目の文のように、文の位置と種類が違う入力のために分けて受ける。
+r_exception(i, kind, extra, missing) := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d]（%s の Action）の例外が、%s の集合と一致しません（余分 %v、不足 %v）", [i, kind_labels[kind], exception_wants[kind], extra, missing])
+
+# 正しい2文の i 番目の例外を got にしたときの違反。
+r_exceptions(i, got) := r_exception(i, i, got - expected_exceptions[i], expected_exceptions[i] - got)
+
+r13 := "[PLAN-ORG-09] deny-baseline-stop の Config の文の例外に要る sandbox のアカウントの ID が、宣言の accounts と plan から12桁に決まりません"
+
+r14 := "[PLAN-ORG-09] deny-baseline-stop の policy の name から project が決まりません（<project>-deny-baseline-stop の形ではありません）"
+
+test_pass_baseline_stop_statement_order if {
+	baseline_clean(baseline_rcs([config_statement, other_statement]))
+}
+
+test_pass_baseline_stop_action_case if {
+	baseline_clean(baseline_rcs([
+		with_actions(other_statement, [upper(a) | some a in baseline_other_actions]),
+		with_actions(config_statement, [lower(a) | some a in baseline_config_actions]),
+	]))
+}
+
+test_pass_baseline_stop_exception_order if {
+	baseline_clean(baseline_rcs([
+		with_exceptions(other_statement, array.reverse(apply_roles("tabp"))),
+		with_exceptions(config_statement, array.concat([config_role], array.reverse(apply_roles("tabp")))),
+	]))
+}
+
+test_pass_baseline_stop_follows_sandbox_id if {
+	statements := swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), ["arn:aws:iam::555555555555:role/tabp-sandbox-ci-integration-config"])))
+	baseline_clean(replace_rc(baseline_rcs(statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"})))
+}
+
+test_pass_baseline_stop_follows_project if {
+	statements := [
+		with_exceptions(other_statement, apply_roles("other")),
+		with_exceptions(config_statement, array.concat(apply_roles("other"), ["arn:aws:iam::444444444444:role/other-sandbox-ci-integration-config"])),
+	]
+	after := set_key(baseline_after(statements), "name", "other-deny-baseline-stop")
+	baseline_clean(replace_rc(baseline_rcs(statements), change(baseline_address, "aws_organizations_policy", after)))
+}
+
+test_violation_baseline_stop_missing_action if {
+	every i, s in valid_statements {
+		every a in s.Action {
+			got := baseline_violations(swap(i, with_actions(s, [x | some x in s.Action; x != a])))
+			got == {r6(i, set(), {lower(a)}), r7(lower(a))}
+		}
 	}
 }
 
-test_violation_baseline_stop_other_condition if {
-	docs := baseline_with("*", object.union(apply_exception, {"StringNotEquals": {"aws:PrincipalAccount": "111111111111"}}))
-	fixture.has("[PLAN-ORG-09] deny-baseline-stop の条件 StringNotEquals", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+test_violation_baseline_stop_config_action_in_both if {
+	got := baseline_violations(swap(0, with_actions(other_statement, array.concat(baseline_other_actions, ["config:StopConfigurationRecorder"]))))
+	got == {r5(0), r8("config:stopconfigurationrecorder")}
+}
+
+test_violation_baseline_stop_other_action_in_both if {
+	got := baseline_violations(swap(1, with_actions(config_statement, array.concat(baseline_config_actions, ["ec2:DisableEbsEncryptionByDefault"]))))
+	got == {r5(1), r8("ec2:disableebsencryptionbydefault")}
+}
+
+# 検証の role が Config の外の Action で例外になる形。
+test_violation_baseline_stop_other_action_moved_to_config if {
+	moved := "ec2:DisableEbsEncryptionByDefault"
+	got := baseline_violations([
+		with_actions(other_statement, [a | some a in baseline_other_actions; a != moved]),
+		with_actions(config_statement, array.concat(baseline_config_actions, [moved])),
+	])
+	got == {r5(1), r6(0, set(), {lower(moved)})}
+}
+
+test_violation_baseline_stop_extra_action if {
+	got := baseline_violations(swap(1, with_actions(config_statement, array.concat(baseline_config_actions, ["config:StartConfigurationRecorder"]))))
+	got == {r6(1, {"config:startconfigurationrecorder"}, set())}
+}
+
+test_violation_baseline_stop_config_role_on_other_statement if {
+	got := baseline_violations(swap(0, with_exceptions(other_statement, array.concat(apply_roles("tabp"), [config_role]))))
+	got == {r_exceptions(0, expected_exceptions[1])}
+}
+
+test_violation_baseline_stop_config_role_account if {
+	every account in ["*", "222222222222", "999999999999", "4444*"] {
+		v := sprintf("arn:aws:iam::%s:role/tabp-sandbox-ci-integration-config", [account])
+		got := baseline_violations(swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), [v]))))
+		got == {r_exceptions(1, expected_exceptions[0] | {v})}
+	}
+}
+
+test_violation_baseline_stop_config_role_name if {
+	names := [
+		"role/tabp-sandbox-ci-integration", "role/tabp-sandbox-ci-cleanup", "role/tabp-sandbox-ci-integration-config*",
+		"role/tabp-dev-ci-integration-config", "role/other-sandbox-ci-integration-config",
+		"role/x/tabp-sandbox-ci-integration-config",
+	]
+	every name in names {
+		v := sprintf("arn:aws:iam::444444444444:%s", [name])
+		got := baseline_violations(swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), [v]))))
+		got == {r_exceptions(1, expected_exceptions[0] | {v})}
+	}
+}
+
+test_violation_baseline_stop_config_role_missing if {
+	got := baseline_violations(swap(1, with_exceptions(config_statement, apply_roles("tabp"))))
+	got == {r_exceptions(1, expected_exceptions[0])}
+}
+
+# sandbox の ID だけが変わり、文書の ARN が古いまま。
+test_violation_baseline_stop_config_role_stale_account if {
+	rcs := replace_rc(baseline_rcs(valid_statements), sandbox_account({"id": "555555555555", "parent_id": "ou-exam-sandboxx"}))
+	got := baseline_msgs(rcs, decl)
+	got == {r_exception(1, 1, {config_role}, {"arn:aws:iam::555555555555:role/tabp-sandbox-ci-integration-config"})}
+}
+
+test_violation_baseline_stop_apply_role_missing if {
+	prd := "arn:aws:iam::*:role/tabp-prd-ci-apply"
+	every i, s in valid_statements {
+		values := [v | some v in s.Condition.ArnNotLike["aws:PrincipalArn"]; v != prd]
+		got := baseline_violations(swap(i, with_exceptions(s, values)))
+		got == {r_exceptions(i, expected_exceptions[i] - {prd})}
+	}
+}
+
+test_violation_baseline_stop_extra_exception if {
+	extras := ["arn:aws:iam::*:role/*", bg_pattern, "arn:aws:iam::*:role/tabp-dev-ci-apply-identity", "arn:aws:iam::*:role/tabp-*-ci-apply", "arn:aws:iam::*:role/tabp-qa-ci-apply"]
+	every i, s in valid_statements {
+		every v in extras {
+			got := baseline_violations(swap(i, with_exceptions(s, array.concat(s.Condition.ArnNotLike["aws:PrincipalArn"], [v]))))
+			got == {r_exceptions(i, expected_exceptions[i] | {v})}
+		}
+	}
+}
+
+test_violation_baseline_stop_without_condition if {
+	every i, s in valid_statements {
+		got := baseline_violations(swap(i, object.remove(s, ["Condition"])))
+		got == {r2(i), r9(i), r_exceptions(i, set())}
+	}
+}
+
+test_violation_baseline_stop_empty_operator if {
+	every i, s in valid_statements {
+		got := baseline_violations(swap(i, set_key(s, "Condition", {"ArnNotLike": {}})))
+		got == {r9(i), r_exceptions(i, set())}
+	}
+}
+
+test_violation_baseline_stop_other_operator if {
+	every i, s in valid_statements {
+		condition := {"ArnNotLike": s.Condition.ArnNotLike, "StringNotEquals": {"aws:PrincipalAccount": "111111111111"}}
+		got := baseline_violations(swap(i, set_key(s, "Condition", condition)))
+		got == {r9(i)}
+	}
+}
+
+test_violation_baseline_stop_other_condition_key if {
+	every i, s in valid_statements {
+		condition := {"ArnNotLike": {"aws:PrincipalArn": s.Condition.ArnNotLike["aws:PrincipalArn"], "aws:SourceArn": "arn:aws:iam::*:role/x"}}
+		got := baseline_violations(swap(i, set_key(s, "Condition", condition)))
+		got == {r9(i)}
+	}
+}
+
+test_violation_baseline_stop_replaced_operator if {
+	every i, s in valid_statements {
+		got := baseline_violations(swap(i, set_key(s, "Condition", {"ArnNotEquals": s.Condition.ArnNotLike})))
+		got == {r9(i), r_exceptions(i, set())}
+	}
+}
+
+test_violation_baseline_stop_effect_or_resource if {
+	changes := [["Effect", "Allow"], ["Resource", "arn:aws:config:*:*:config-recorder/*"], ["Resource", ["*"]]]
+	every i, s in valid_statements {
+		every c in changes {
+			got := baseline_violations(swap(i, set_key(s, c[0], c[1])))
+			got == {r3(i)}
+		}
+	}
+}
+
+test_violation_baseline_stop_missing_effect_or_resource if {
+	every i, s in valid_statements {
+		every k in ["Effect", "Resource"] {
+			got := baseline_violations(swap(i, object.remove(s, [k])))
+			got == {r2(i), r3(i)}
+		}
+	}
+}
+
+test_violation_baseline_stop_statement_keys if {
+	every i, s in valid_statements {
+		baseline_violations(swap(i, object.union(s, {"Principal": "*"}))) == {r2(i)}
+		baseline_violations(swap(i, object.union(s, {"NotResource": "arn:aws:s3:::b"}))) == {r2(i)}
+		baseline_violations(swap(i, object.remove(s, ["Sid"]))) == {r2(i)}
+	}
+}
+
+test_violation_baseline_stop_action_elements if {
+	every i, s in valid_statements {
+		baseline_violations(swap(i, with_actions(s, array.concat(s.Action, [1])))) == {r4(i)}
+		baseline_violations(swap(i, with_actions(s, array.concat(s.Action, [s.Action[0]])))) == {r4(i)}
+		baseline_violations(swap(i, with_actions(s, array.concat(s.Action, [upper(s.Action[0])])))) == {r4(i)}
+	}
+}
+
+test_violation_baseline_stop_exception_elements if {
+	every i, s in valid_statements {
+		values := s.Condition.ArnNotLike["aws:PrincipalArn"]
+		baseline_violations(swap(i, with_exceptions(s, array.concat(values, [1])))) == {r10(i)}
+		baseline_violations(swap(i, with_exceptions(s, array.concat(values, [values[0]])))) == {r10(i)}
+	}
+}
+
+test_violation_baseline_stop_third_statement if {
+	third := baseline_statement("DenyBaselineConfigStopAgain", baseline_config_actions, apply_roles("tabp"))
+	got := baseline_violations([other_statement, config_statement, third])
+	got == ({r1(3), r_exception(2, 1, set(), {config_role})} | {r8(a) | some a in lower_set(baseline_config_actions)})
+}
+
+test_violation_baseline_stop_single_statement if {
+	got := baseline_violations([baseline_statement("DenyBaselineStop", baseline_actions, apply_roles("tabp"))])
+	got == {r1(1), r5(0)}
+}
+
+test_violation_baseline_stop_sandbox_not_declared if {
+	d := object.union(object.remove(decl, ["accounts"]), {"accounts": object.remove(decl.accounts, ["sandbox"])})
+	baseline_msgs(baseline_rcs(valid_statements), d) == {r13}
+}
+
+test_violation_baseline_stop_sandbox_id_not_twelve_digits if {
+	every id in [null, "44444444444", "4444444444444", "44444444444a", 444444444444] {
+		rcs := replace_rc(baseline_rcs(valid_statements), sandbox_account({"id": id, "parent_id": "ou-exam-sandboxx"}))
+		baseline_msgs(rcs, decl) == {r13}
+	}
+}
+
+test_violation_baseline_stop_sandbox_id_unknown if {
+	rc := {"address": sandbox_address, "type": "aws_organizations_account", "change": {"actions": ["create"], "after": {"parent_id": "ou-exam-sandboxx"}, "after_unknown": {"id": true}}}
+	baseline_msgs(replace_rc(baseline_rcs(valid_statements), rc), decl) == {r13}
+}
+
+test_violation_baseline_stop_policy_name if {
+	afters := [
+		set_key(baseline_after(valid_statements), "name", "tabp-deny-baseline-stopx"),
+		set_key(baseline_after(valid_statements), "name", "tabp-deny-baseline"),
+		set_key(baseline_after(valid_statements), "name", "-deny-baseline-stop"),
+		set_key(baseline_after(valid_statements), "name", null),
+		object.remove(baseline_after(valid_statements), ["name"]),
+	]
+	every after in afters {
+		rcs := replace_rc(baseline_rcs(valid_statements), change(baseline_address, "aws_organizations_policy", after))
+		baseline_msgs(rcs, decl) == {r14}
+	}
+}
+
+baseline_deny(rcs, d) := all if {
+	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": d}
+}
+
+baseline_subset(msgs) := {m | some m in msgs; startswith(m, "[PLAN-ORG-09] deny-baseline-stop")}
+
+baseline_content_rcs(content) := replace_rc(
+	baseline_rcs(valid_statements),
+	change(baseline_address, "aws_organizations_policy", set_key(baseline_after(valid_statements), "content", content)),
+)
+
+baseline_unreadable := "[PLAN-ORG-00] policy deny-baseline-stop の文書が plan で決まらないか、JSON として読めません"
+
+test_violation_baseline_stop_no_statements if {
+	every content in [json.marshal({"Version": "2012-10-17", "Statement": []}), json.marshal({"Version": "2012-10-17"})] {
+		got := baseline_deny(baseline_content_rcs(content), decl)
+		"[PLAN-ORG-00] policy deny-baseline-stop が文を持ちません" in got
+		baseline_subset(got) == {r1(0)} | {r7(a) | some a in lower_set(baseline_actions)}
+	}
+}
+
+test_violation_baseline_stop_policy_absent if {
+	got := baseline_deny([rc | some rc in baseline_rcs(valid_statements); rc.address != baseline_address], decl)
+	sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [baseline_address]) in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_content_unknown if {
+	rc := {"address": baseline_address, "type": "aws_organizations_policy", "change": {"actions": ["create"], "after": object.remove(baseline_after(valid_statements), ["content"]), "after_unknown": {"content": true}}}
+	got := baseline_deny(replace_rc(baseline_rcs(valid_statements), rc), decl)
+	baseline_unreadable in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_content_not_json if {
+	got := baseline_deny(baseline_content_rcs("{"), decl)
+	baseline_unreadable in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_missing_from_declaration if {
+	d := object.union(object.remove(decl, ["policies"]), {"policies": object.remove(decl.policies, ["deny-baseline-stop"])})
+	got := baseline_deny(baseline_rcs(valid_statements), d)
+	"[PLAN-ORG-00] 宣言の policies に deny-baseline-stop がありません" in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_apply_roles_other_project_in_document if {
+	got := baseline_violations([
+		with_exceptions(other_statement, apply_roles("other")),
+		with_exceptions(config_statement, array.concat(apply_roles("other"), [config_role])),
+	])
+	got == {
+		r_exceptions(0, {v | some v in apply_roles("other")}),
+		r_exceptions(1, {v | some v in apply_roles("other")} | {config_role}),
+	}
+}
+
+test_violation_baseline_stop_exceptions_swapped if {
+	got := baseline_violations([
+		with_exceptions(other_statement, array.concat(apply_roles("tabp"), [config_role])),
+		with_exceptions(config_statement, apply_roles("tabp")),
+	])
+	got == {r_exceptions(0, expected_exceptions[1]), r_exceptions(1, expected_exceptions[0])}
+}
+
+test_violation_baseline_stop_action_empty if {
+	got := baseline_violations(swap(0, with_actions(other_statement, [])))
+	got == {r5(0)} | {r7(a) | some a in lower_set(baseline_other_actions)}
+}
+
+test_violation_baseline_stop_action_unknown_only if {
+	got := baseline_violations(swap(0, with_actions(other_statement, ["ec2:StartInstances"])))
+	got == {r5(0)} | {r7(a) | some a in lower_set(baseline_other_actions)}
+}
+
+test_violation_baseline_stop_other_extra_action if {
+	got := baseline_violations(swap(0, with_actions(other_statement, array.concat(baseline_other_actions, ["ec2:StartInstances"]))))
+	got == {r6(0, {"ec2:startinstances"}, set())}
+}
+
+test_violation_baseline_stop_action_in_both_case if {
+	got := baseline_violations(swap(0, with_actions(other_statement, array.concat(baseline_other_actions, ["CONFIG:STOPCONFIGURATIONRECORDER"]))))
+	got == {r5(0), r8("config:stopconfigurationrecorder")}
+}
+
+test_violation_baseline_stop_config_role_case if {
+	v := "arn:aws:iam::444444444444:role/Tabp-sandbox-ci-integration-config"
+	got := baseline_violations(swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), [v]))))
+	got == {r_exceptions(1, expected_exceptions[0] | {v})}
+}
+
+test_violation_baseline_stop_policy_name_prefixed if {
+	after := set_key(baseline_after(valid_statements), "name", "x-tabp-deny-baseline-stop")
+	rcs := replace_rc(baseline_rcs(valid_statements), change(baseline_address, "aws_organizations_policy", after))
+	baseline_msgs(rcs, decl) == {r14}
+}
+
+test_violation_baseline_stop_not_action if {
+	every i, s in valid_statements {
+		got := baseline_violations(swap(i, object.union(object.remove(s, ["Action"]), {"NotAction": s.Action})))
+		got == {r2(i), r5(i)} | {r7(a) | some a in lower_set(s.Action)}
+	}
+}
+
+test_violation_baseline_stop_wildcard_action if {
+	got := baseline_violations(swap(1, with_actions(config_statement, array.concat(baseline_config_actions, ["config:*"]))))
+	got == {r6(1, {"config:*"}, set())}
+	every i, s in valid_statements {
+		baseline_violations(swap(i, with_actions(s, ["*"]))) == {r5(i)} | {r7(a) | some a in lower_set(s.Action)}
+	}
+}
+
+test_violation_baseline_stop_sandbox_absent_from_plan if {
+	rcs := [rc | some rc in baseline_rcs(valid_statements); rc.address != sandbox_address]
+	baseline_msgs(rcs, decl) == {r13}
+}
+
+test_violation_baseline_stop_condition_not_object if {
+	every i, s in valid_statements {
+		every condition in ["x", ["x"]] {
+			got := baseline_violations(swap(i, set_key(s, "Condition", condition)))
+			got == {r9(i), r_exceptions(i, set())}
+		}
+	}
 }
 
 account_decl := object.union(decl, {
