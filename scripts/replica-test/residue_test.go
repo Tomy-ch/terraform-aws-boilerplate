@@ -111,6 +111,14 @@ func Test_listNames(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrResponse)
 	})
 
+	t.Run("emptyOK でない一覧は、null の続きの頁の欄を、続きが無いと読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := call(t, replicatest.Result{Out: `{"Buckets":[{"Name":"itsbx-a"}],"ContinuationToken":null,"IsTruncated":null}`})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"itsbx-a"}, got)
+	})
+
 	lenient := func(t *testing.T, body string) ([]string, error) {
 		t.Helper()
 
@@ -203,7 +211,33 @@ func Test_truncated(t *testing.T) {
 
 			var body map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal([]byte(c.body), &body))
-			assert.Equal(t, c.want, truncated(body))
+			assert.Equal(t, c.want, truncated(body, true))
+		})
+	}
+}
+
+func Test_truncated_lenient(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		body string
+		want bool
+	}{
+		"IsTruncated が null":       {`{"IsTruncated":null}`, false},
+		"NextMarker が null":        {`{"NextMarker":null}`, false},
+		"NextToken が null":         {`{"Buckets":[],"NextToken":null}`, false},
+		"IsTruncated が true":       {`{"IsTruncated":true}`, true},
+		"Marker が在る":               {`{"Marker":"m"}`, true},
+		"Marker が文字列でない":           {`{"Marker":1}`, true},
+		"IsTruncated が真偽値でない":      {`{"IsTruncated":"no"}`, true},
+		"IsTruncated が false で空の欄": {`{"IsTruncated":false,"Marker":""}`, false},
+	} {
+		t.Run("strict でなければ、"+name, func(t *testing.T) {
+			t.Parallel()
+
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(c.body), &body))
+			assert.Equal(t, c.want, truncated(body, false))
 		})
 	}
 }

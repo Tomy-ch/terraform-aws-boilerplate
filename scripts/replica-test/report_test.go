@@ -83,7 +83,7 @@ func Test_job_leftoversReport(t *testing.T) {
 
 		assert.Equal(t, 2, execute(reportArgs(dir), &out, h.d), out.String())
 		assert.Equal(t, 5, strings.Count(out.String(), "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n"))
-		assert.Contains(t, out.String(), errUnproven.Error())
+		assert.Contains(t, out.String(), "⚠️ 空の列挙は、残っていないことを示さない。検証の run の residue の結果を見る\n"+errUnproven.Error()+"\n")
 
 		_, err := os.Stat(filepath.Join(dir, reportFile))
 		require.NoError(t, err)
@@ -103,7 +103,7 @@ func Test_job_leftoversReport(t *testing.T) {
 
 		_, err := run(reportArgs(dir), &out, h.d)
 		require.ErrorIs(t, err, errUnproven)
-		assert.Equal(t, 1, strings.Count(out.String(), "⚠️"))
+		assert.Equal(t, 2, strings.Count(out.String(), "⚠️"))
 		assert.Contains(t, out.String(), "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n診断: kind=residue; resource=log-group; count=0\n")
 
 		raw, err := os.ReadFile(filepath.Join(dir, reportFile))
@@ -129,6 +129,7 @@ func Test_job_leftoversReport(t *testing.T) {
 
 		assert.Equal(t, 1, execute(reportArgs(dir), &out, h.d), out.String())
 		assert.NotContains(t, out.String(), "⚠️")
+		assert.NotContains(t, out.String(), "residue の結果を見る")
 		assert.Contains(t, out.String(), "❌ 消さない余剰（識別子と理由は報告にある）\n診断: kind=residue; resource=metric-alarm; count=1\n")
 	})
 

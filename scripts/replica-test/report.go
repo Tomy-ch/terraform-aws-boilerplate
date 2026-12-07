@@ -85,6 +85,8 @@ func (j *job) leftoversReport() error {
 	}
 
 	if unproven {
+		j.r.Line("⚠️ 空の列挙は、残っていないことを示さない。検証の run の residue の結果を見る", nil)
+
 		return errUnproven
 	}
 
