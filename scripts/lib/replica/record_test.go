@@ -229,12 +229,12 @@ func TestReadRecord(t *testing.T) {
 		raw string
 		err error
 	}{
-		"読めない":     {"", os.ErrPermission},
-		"JSON でない": {"x", nil},
-		"空":        {"", nil},
-		"知らない欄":    {strings.Replace(toJSON(t, testRecord()), `{`, `{"extra":1,`, 1), nil},
-		"2つ目の値":    {toJSON(t, testRecord()) + "{}", nil},
-		"別の run":   {strings.ReplaceAll(toJSON(t, testRecord()), thisRun, pastRun), nil},
+		"読めない":        {"", os.ErrPermission},
+		"JSON でない":    {"x", nil},
+		"空":           {"", nil},
+		"知らない欄":       {strings.Replace(toJSON(t, testRecord()), `{`, `{"extra":1,`, 1), nil},
+		"2つ目の値":       {toJSON(t, testRecord()) + "{}", nil},
+		"別の run":      {strings.ReplaceAll(toJSON(t, testRecord()), thisRun, pastRun), nil},
 		"古い形（資源ごとの欄）": {`{"project":"` + thisRun + `","region":"` + region + `","state_bucket":"` + stateBucket + `","empty_role_names":[]}`, nil},
 	} {
 		t.Run(name+"の記録は replica.ErrRecord", func(t *testing.T) {
