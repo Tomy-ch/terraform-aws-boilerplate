@@ -390,7 +390,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    項目の `❌` と、判定できずに止まったことは、終了コードではなく出力で見分ける。`make` は、入口が 0 以外で終われば、どちらも同じ終了コードで終わる。`# 判定した組` の行が在れば項目の `❌` で、無ければ判定できずに止まっている。
 
    応答の field の名前（2 の表の key と `ManagedBy`、IMDS の `AccountLevel`）と `ManagedBy` の値（`account`・`declarative-policy`）は、EC2 API Reference の応答の element を CLI が出す PascalCase の名前で読むという仮説で、実環境の応答とはまだ照らしていない。既定を持たないことを表す値は `ModifyInstanceMetadataDefaults` の要求の値で、`GetInstanceMetadataDefaults` の応答がその値を返すかも照らしていない。policy が効く前の `AccountLevel` が、課した項目の field そのものを持たないときは、入口は項目の `❌` にせず、判定できずに止まる。止まった行の field の名前が実際の応答と合わなければ、`scripts/setup` の対応を直す Pull Request を出す。出力（ID を持たない）は、付け先を広げた Pull Request に書く
-6. 付け先を広げた後に、付け先を変えた apply の後に走った、広げた先のアカウントの CI の apply（sandbox は `sandbox-apply`）が成功することを確かめ、確かめた run を付け先を広げた Pull Request に書く。通らなければ、付け先を外す変更を昇格する（PolicyStaging の付けの扱いは 3.7 の末尾）
+6. 付け先を広げた後に、付け先を変えた apply の後に走った、広げた先のアカウントの CI の apply（sandbox は `sandbox-apply`）が、`ec2-defaults` の課す設定の変更で落ちていないことを見る。変更の無い apply の成功は、何も示さない。課した値は 5 の入口で見る。落ちた run が在れば、付け先を広げた Pull Request に書き、付け先を外す変更を昇格する（PolicyStaging の付けの扱いは 3.7 の末尾）
 
 走っている report を止めるときは、確認の入力の後に止める入口を使う。止めた report は 2 で `❌` になる。
 
