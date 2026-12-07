@@ -371,8 +371,6 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]"
         ],
         "sandbox": [
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"audit-evidence\"]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]"
         ]
       },
@@ -389,6 +387,9 @@
         "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]",
         "run_tag": "tabp:run",
         "usecase_tag": "tabp:usecase"
+      },
+      "replica_usecases": {
+        "state-backend": { "prefix": "itsb" }
       },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
