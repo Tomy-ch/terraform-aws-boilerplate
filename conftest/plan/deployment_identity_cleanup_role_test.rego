@@ -825,10 +825,8 @@ test_violation_policy_attachment_roles_name_cleanup_role if {
 
 # 一覧の文に条件を足した文は、一覧の文と違う。鍵の文のほかは 04 が見ないので、08 だけが落とす。
 test_violation_listed_statement_with_extra_condition if {
-	x := object.union(read_buckets, {"Condition": {"Bool": {"aws:SecureTransport": "true"}}})
-	msgs := messages_for(input_with(replaced(valid, "ReadReplicaBuckets", x)))
+	x := object.union(read_buckets, {"Sid": "Extra", "Condition": {"Bool": {"aws:SecureTransport": "true"}}})
+	msgs := messages_for(input_with(array.concat(valid, [x])))
 	fixture.has(extra_message, msgs)
-	not fixture.has("[PLAN-CLEAN-02]", msgs)
-	not fixture.has("[PLAN-CLEAN-03]", msgs)
-	not fixture.has("[PLAN-CLEAN-04]", msgs)
+	count(msgs) == 1
 }

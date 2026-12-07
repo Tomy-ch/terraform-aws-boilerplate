@@ -114,10 +114,10 @@ deny contains msg if {
 }
 
 # 頁は、検証の role を置く env にだけ載せる。ほかの env にも載せると、その env の instance が頁を求める。
-page_envs(a) := {env | some env, list in raw_env_only; is_array(list); a in list}
+page_envs(a) := {env | is_object(raw_env_only); some env, list in raw_env_only; is_array(list); a in list}
 
+# env_only_policies を丸ごと省いた宣言では、載せている env が空になる。
 deny contains msg if {
-	is_object(raw_env_only)
 	some a in replica_pages
 	page_envs(a) != {object.get(di_decl, ["integration_role", "env"], null)}
 	msg := sprintf("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、検証の role の頁 %s を、検証の role の env（integration_role.env）にだけ載せていません（載せている env は %v）", [a, sort([e | some e in page_envs(a)])])

@@ -244,6 +244,30 @@ test_violation_replica_page_in_other_env if {
 	}
 	ok := replica_pages_decl(object.union(env_only, {"sandbox": replica_page_addresses}))
 	not fixture.has("[PLAN-CMP-00]", env_messages(valid, ok, null))
+
+	# 2枚目だけをほかの env にも載せる。1枚目の文言は出ない。
+	second := env_messages(valid, replica_pages_decl(object.union(env_only, {"sandbox": replica_page_addresses, "security": array.concat(env_only.security, [replica_page_addresses[1]])})), null)
+	fixture.has(page_env_message(replica_page_addresses[1]), second)
+	not fixture.has(page_env_message(replica_page_addresses[0]), second)
+}
+
+# env_only_policies を丸ごと省いた宣言と、検証の role の env の宣言が無い宣言は、頁の掲載先を照らせない。00 で落ちる。
+test_violation_replica_pages_without_env_declaration if {
+	limited := replica_pages_decl(object.union(env_only, {"sandbox": replica_page_addresses}))
+	every d in [object.remove(limited, ["env_only_policies"]), object.remove(limited, ["integration_role"])] {
+		msgs := env_messages(valid, d, null)
+		every a in replica_page_addresses {
+			fixture.has(page_env_message(a), msgs)
+		}
+	}
+	no_pages := object.remove(object.remove(env_decl(env_only), ["env_only_policies"]), ["replica_usecases"])
+	not fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、検証の role の頁", env_messages(valid, no_pages, null))
+}
+
+# 掲載先は、宣言の検証の role の env と比べる（字面の sandbox と比べない）。
+test_pass_replica_pages_follow_declared_env if {
+	d := object.union(object.remove(replica_pages_decl(object.union(env_only, {"staging": replica_page_addresses})), ["integration_role"]), {"integration_role": {"env": "staging"}})
+	not fixture.has("[PLAN-CMP-00]", env_messages(valid, d, null))
 }
 
 # 宣言の頁と同じ resource の、宣言に無い index key の policy。index key を除いた照合（01）は通る。

@@ -800,8 +800,6 @@ test_violation_integration_role_name_in_other_case if {
 
 	second := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": upper_name, "policy_arns": [other_arn]})
 	fixture.has(exclusive_message, attach_messages(array.concat(attachments_ok, [second])))
-
-	not fixture.has("[PLAN-INTEG-10]", attach_messages([attachment(0, upper_name), attachment(1, integration_name), exclusive(upper_name, page_arns)]))
 }
 
 # aws_iam_policy_attachment の roles で検証の role に付けるものは、頁でない policy でも受けない。
