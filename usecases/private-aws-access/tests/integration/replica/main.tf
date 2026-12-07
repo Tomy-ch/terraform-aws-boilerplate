@@ -1,0 +1,85 @@
+# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370,e39f87f5-0abf-488b-864c-63ee1f588140,fd632aaf-b8a1-424d-a4d1-0de22fd3247a
+# e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持ち、この fixture の resource を親に取らない。撤回: KICS がファイルの外の宣言を数えるようになったとき。
+# e39f87f5（S3 の通知）: SNS の Topic を持つファイルに aws_s3_bucket_notification が無いことを落とす。この Topic は S3 のイベントの送り先ではなく、S3 の通知は Bucket を持つ usecase が持つ。撤回: KICS がこの query を通知の送り先を持つ Bucket に限ったとき。
+# fd632aaf（Network Firewall 無し）: この fixture の VPC は外部への経路を持たない（Route Table は route = []、Internet Gateway と NAT を置かない）。Network Firewall は、外部 egress の経路を持つ構成が置く（ADR-0301 決定16）。撤回: fixture が外部への経路を持つとき。
+
+# ユースケースの入力が名指す前提（VPC・subnet・Route Table・消費者の Security Group・通知先の Topic）だけを持つ。
+# AZ はリテラルで書く。data source で引くと、検証の role に読み取りが1つ増える。
+resource "aws_vpc" "this" {
+  cidr_block                       = "10.0.0.0/24"
+  instance_tenancy                 = "default"
+  enable_dns_support               = true
+  enable_dns_hostnames             = true
+  assign_generated_ipv6_cidr_block = false
+}
+
+resource "aws_subnet" "a" {
+  vpc_id                  = aws_vpc.this.id
+  cidr_block              = "10.0.0.0/26"
+  availability_zone       = "ap-northeast-1a"
+  map_public_ip_on_launch = false
+}
+
+resource "aws_subnet" "c" {
+  vpc_id                  = aws_vpc.this.id
+  cidr_block              = "10.0.0.64/26"
+  availability_zone       = "ap-northeast-1c"
+  map_public_ip_on_launch = false
+}
+
+# 経路を引数で排他に持つ。gateway 型の endpoint が足す経路は、この引数の差分に出ない。
+resource "aws_route_table" "this" {
+  vpc_id           = aws_vpc.this.id
+  route            = []
+  propagating_vgws = []
+}
+
+resource "aws_route_table_association" "a" {
+  subnet_id      = aws_subnet.a.id
+  route_table_id = aws_route_table.this.id
+}
+
+resource "aws_route_table_association" "c" {
+  subnet_id      = aws_subnet.c.id
+  route_table_id = aws_route_table.this.id
+}
+
+# 消費者の役。規則を持たない。ユースケースと同じ apply で作るので、ID は plan の時点で決まらない。
+resource "aws_security_group" "consumer_app" {
+  name        = "${var.project}-sandbox-consumer-app"
+  description = "Consumer stand-in that uses every capability."
+  vpc_id      = aws_vpc.this.id
+}
+
+resource "aws_security_group" "consumer_batch" {
+  name        = "${var.project}-sandbox-consumer-batch"
+  description = "Consumer stand-in that pulls images and writes logs."
+  vpc_id      = aws_vpc.this.id
+}
+
+resource "aws_sns_topic" "notify" {
+  name              = "${var.project}-sandbox-vpce-notify"
+  kms_master_key_id = "alias/aws/sns"
+}
+
+module "private_aws_access" {
+  source = "../../.."
+
+  project          = var.project
+  env              = "sandbox"
+  vpc_id           = aws_vpc.this.id
+  subnet_ids       = [aws_subnet.a.id, aws_subnet.c.id]
+  route_table_ids  = [aws_route_table.this.id]
+  notify_topic_arn = aws_sns_topic.notify.arn
+
+  ingress_from = {
+    app = {
+      security_group_id = aws_security_group.consumer_app.id
+      uses              = ["image_pull", "log_write", "secret_read"]
+    }
+    batch = {
+      security_group_id = aws_security_group.consumer_batch.id
+      uses              = ["image_pull", "log_write"]
+    }
+  }
+}

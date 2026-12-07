@@ -101,7 +101,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 
 | 層 | 道具 | 何を見るか |
 | --- | --- | --- |
-| Unit | `internal/interface-endpoints/tests/`、`internal/gateway-endpoint/tests/`、`tests/composition.tftest.hcl` | 消費者と機能から導いた endpoint・Security Group・規則の集合の完全一致、endpoint policy の文の完全一致、private DNS、alarm の形、endpoint policy を持てない service と別のアカウントの Topic の拒否、名前 |
+| Unit | `internal/interface-endpoints/tests/`、`internal/gateway-endpoint/tests/`、`tests/composition.tftest.hcl`、`tests/integration/replica/tests/plan.tftest.hcl` | 消費者と機能から導いた endpoint・Security Group・規則の集合の完全一致、endpoint policy の文の完全一致、private DNS、alarm の形、endpoint policy を持てない service と別のアカウントの Topic の拒否、名前、消費者の Security Group の ID が apply まで決まらないまま plan が通ること |
 | Contract | `tests/contract.tftest.hcl`、`tests/validation.tftest.hcl` | 出力の配線と型とキー、入力の許容値の境界 |
 | Policy | `conftest/plan/private_aws_access.rego`（入力は `reference/tests/policy-input.tftest.hcl` の plan） | reference の構成の endpoint・Security Group・規則・alarm が宣言と両方向で一致すること、Allow の文の条件が宣言のアカウントを指すこと、宣言の外の型が無いこと |
 | Integration / E2E | sandbox の実環境テスト | 下の「保証しないもの」の各項。まだ無い |
@@ -112,7 +112,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 - **endpoint policy の条件の下で、機能の操作（pull・ログの書き込み・secret の読み取り）が実際に通ること。** 資源を持たない `ecr:GetAuthorizationToken` の要求が `aws:ResourceAccount` の条件を満たすかは、AWS の文書から確かめられていない。暗号化した secret の読み取りが KMS の endpoint なしで通ることも同じである
 - 許可した Security Group からだけ endpoint に届き、ほかからは届かないこと（実物の通信では確かめていない）
 - 帯域外で足した Security Group・subnet・Route Table の関連付けが、次の plan の差分に出ること
-- 消費者の Security Group の ID が apply まで決まらないとき（消費者と同じ apply で作るとき）に、plan が通ること。reference もほかのテストも、決まった ID だけを渡す。実環境テストの fixture を書くときに、消費者の役の Security Group を同じ apply で作って見る
+- 消費者の Security Group の ID が apply まで決まらないとき（消費者と同じ apply で作るとき）に、apply が通ること。plan が通ることは、検証の fixture（`tests/integration/replica/`）の mock のテストが見る。fixture を実際に apply する sandbox の実環境テストは、まだ無い
 - endpoint の Security Group に帯域外で足された規則が、次の plan の差分に出ること。Security Group は規則を inline で持たないので、Provider は足された規則を差分にしない
 - `route = []` で経路を排他に持つ `network-foundation` の Route Table に gateway 型を関連付けたとき、次の plan が差分を出さないこと。Provider は gateway 型の endpoint の経路を読み取りから外すが、実物では確かめていない
 - `subnet_ids` が同じ VPC の、AZ ごとに1つの、private の tier の subnet であること。`route_table_ids` が private の tier の Route Table の全部であること。入力の検査は個数と重複だけを見る。一部の Route Table を渡し忘れると、その subnet からは layer を取得できない
