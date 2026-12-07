@@ -333,7 +333,7 @@ func Test_Main(t *testing.T) {
 		for name, extra := range map[string]replica.Step{
 			"../x":  {Run: ok},
 			"apply": {Run: ok},
-			"typo":  {Flags: []string{"regoin"}, Run: ok},
+			"typo":  {Flags: []string{"zone"}, Run: ok},
 			"norun": {},
 		} {
 			s := newStage(t, nil)
@@ -509,7 +509,7 @@ func Test_registered(t *testing.T) {
 		"空の名前":                 {"": {Run: ok}},
 		"検証の driver の段と同じ名前":   {"residue": {Run: ok}},
 		"Run が無い":              {"e2e": {}},
-		"知らない flag":            {"e2e": {Flags: []string{"regoin"}, Run: ok}},
+		"知らない flag":            {"e2e": {Flags: []string{"zone"}, Run: ok}},
 		"共通の flag を Flags に書く": {"e2e": {Flags: []string{"work"}, Run: ok}},
 		"正しい段と、形の外の段":          {"e2e": {Run: ok}, "x/y": {Run: ok}},
 	} {

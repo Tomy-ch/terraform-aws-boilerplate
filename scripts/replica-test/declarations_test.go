@@ -751,8 +751,8 @@ func Test_job_checkProbeLines(t *testing.T) {
 		"段の引数が make の error の関数を持つ（展開で make が止まる）": strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -fixture $(error missing)", 1),
 		"エスケープした # の後ろで、target ごとに名前へ代入している":       good + "alias\\#1 ci-test: CI_TEST_PROBES_state-backend = true;\n",
 		"段が共通の引数（$$common）を持たない":                   strings.Replace(good, "$$pb e2e $$common", "$$pb e2e", 1),
-		"引用した変数が、入口の用意しない名前（set -u でシェルが止まる）":      strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -region \"$$regoin\"", 1),
-		"裸の変数が、入口の用意しない名前":                         strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common $$regoin", 1),
+		"引用した変数が、入口の用意しない名前（set -u でシェルが止まる）":      strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -region \"$$zone\"", 1),
+		"裸の変数が、入口の用意しない名前":                         strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common $$zone", 1),
 		"入口の用意する名前の変数を、引用せずに使う":                    strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common -region $$region", 1),
 		"段の引数がコマンドの置き換えを持つ":                        strings.Replace(good, "$$pb e2e $$common", "$$pb e2e $$common $$(true)", 1),
 	} {
