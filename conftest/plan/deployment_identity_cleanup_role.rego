@@ -10,10 +10,9 @@ di := object.get(data.policy_plan, "deployment_identity", {})
 
 cfg := object.get(di, "cleanup_role", null)
 
-# 複製を作る usecase と、その複製の名前の接頭辞（宣言の replica_usecases）。
 usecases := object.get(di, "replica_usecases", null)
 
-# usecase ごとの、複製の名前の後ろの形（決定24 の列挙）。宣言の usecase の集合は、この表の key の集合と同じでなければならない。
+# usecase ごとの、複製の名前の後ろの形（決定24 の列挙）。
 usecase_names := {"state-backend": {
 	"bucket": `tf(state|plan|apply)`,
 	"role": `ci-\*`,
@@ -476,7 +475,7 @@ normalized(s) := {
 
 statement(action_names, resource_names, c) := {"actions": {lower(a) | some a in action_names}, "resources": {r | some r in resource_names}, "condition": c}
 
-# usecase に依らない文。共有の parameter の読み取りは、instance が parameter を持つときだけ在るので、ここに入れない（03 が形を見る）。
+# 共有の parameter の読み取りは、instance が parameter を持つときだけ在るので、ここに入れない（03 が形を見る）。
 common_required := {
 	statement(["s3:ListAllMyBuckets"], ["*"], {}),
 	statement(["kms:DescribeKey", "kms:ListResourceTags"], [key_arn], {}),

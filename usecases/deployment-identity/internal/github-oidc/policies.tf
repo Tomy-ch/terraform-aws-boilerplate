@@ -1137,9 +1137,7 @@ locals {
     [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
   )
 
-  # 検証の role（deployment-identity/ADR-0201 決定23）と掃除の role（同 決定24）。Allow の Resource は、複製を作る usecase ごとの
-  # 複製の名前（usecase の接頭辞）に限り、常駐の名前（<project>-）は Deny で守る。名前の空間は、root の project の
-  # validation が重ねない。文は usecase の塊（replica_usecases）と usecase に依らない文に分け、Sid の順の表で並べる。
+  # 検証の role（deployment-identity/ADR-0201 決定23）と掃除の role（同 決定24）。
   project                   = split("-", var.name_prefix)[0]
   integration_boundary_name = "${var.name_prefix}-ci-integration-boundary"
   integration_boundary_arn  = "${local.iam_arn_prefix}:policy/${local.integration_boundary_name}"
@@ -1147,8 +1145,7 @@ locals {
   replica_key_arn           = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
   resident_key_arn          = "arn:${data.aws_partition.current.partition}:kms:*:${data.aws_caller_identity.current.account_id}:key/*"
 
-  # 鍵の削除の予約は、usecase ごとに、run の tag の接頭辞と usecase の tag の値の対で限る。tag の key は複製の fixture の
-  # default_tags の key（project に依らない字面）と同じにする。
+  # tag の key は複製の fixture の default_tags の key（project に依らない字面）と同じにする。
   replica_key_tag_condition = { for u, p in var.replica_prefixes : u => {
     StringLike   = { "aws:ResourceTag/tabp:run" = "${p}*" }
     StringEquals = { "aws:ResourceTag/tabp:usecase" = u }
@@ -1279,8 +1276,7 @@ locals {
     { Sid = "DescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" },
   ])
 
-  # inline policy の中の文の並び。usecase の塊と usecase に依らない文を、この表の順に置く。表と文の Sid の集合が
-  # 食い違えば、aws_iam_role_policy.this の precondition が落とす。
+  # inline policy の中の文の並び。表と文の Sid の集合の一致は、aws_iam_role_policy.this の precondition が見る。
   integration_sid_order = [
     "CreateReplicaBuckets", "ManageReplicaBuckets", "ManageReplicaObjects", "ListAllMyBuckets", "DenyResidentBuckets",
     "CreateReplicaKeys", "ManageReplicaKeys", "ManageReplicaKeyAliases", "ReadKeys", "ListKeys", "ListKeyAliases",
@@ -1293,7 +1289,7 @@ locals {
     "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DescribeRegions", "ListAccountAliases", "DescribeOrganization",
   ]
-  # inline policy に文を置く usecase。足す usecase の Allow は、usecase ごとの customer managed policy に置く（決定21）。
+  # inline policy に文を置く usecase。
   replica_inline_usecases      = ["state-backend"]
   integration_statement_by_sid = { for s in concat(local.integration_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].integration]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => s }
   cleanup_statement_by_sid     = { for s in concat(local.cleanup_common_statements, flatten([for u in local.replica_inline_usecases : local.replica_usecases[u].cleanup]), flatten([for u, c in local.replica_usecases : c.deny])) : s.Sid => s }
@@ -1524,7 +1520,6 @@ resource "aws_iam_role_policy" "this" {
       error_message = "検証の role か掃除の role の文の Sid が、並びの表（integration_sid_order・cleanup_sid_order）と一致しません。"
     }
 
-    # inline policy に文を置く usecase と、塊を持つ usecase と、接頭辞を持つ usecase は同じ集合である。
     precondition {
       condition     = toset(keys(local.replica_usecases)) == toset(keys(var.replica_prefixes)) && toset(local.replica_inline_usecases) == toset(keys(local.replica_usecases))
       error_message = "複製を作る usecase の塊（replica_usecases）と、接頭辞の入力（replica_prefixes）と、inline policy に文を置く usecase の集合が一致しません。"

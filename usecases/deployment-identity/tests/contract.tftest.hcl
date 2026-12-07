@@ -372,7 +372,6 @@ run "audit_evidence_boundary_wiring" {
   }
 }
 
-# sandbox の workload root は audit-evidence を呼ばないので、その boundary を持たない（deployment-identity/ADR-0201 決定15）。
 run "no_audit_evidence_boundary_in_sandbox" {
   command = apply
 

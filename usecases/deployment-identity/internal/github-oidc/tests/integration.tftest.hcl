@@ -400,7 +400,6 @@ run "policy_length_sandbox" {
   }
 }
 
-# 接頭辞の入力は、usecase の名前の空間を重ねる値を受けない。
 run "rejects_overlapping_replica_prefixes" {
   command = plan
 
@@ -431,7 +430,6 @@ run "rejects_malformed_replica_prefix" {
   expect_failures = [var.replica_prefixes]
 }
 
-# 接頭辞だけを足して、文の塊を足さない usecase は、検証の role と掃除の role の policy を作らせない。
 run "rejects_replica_prefix_without_statements" {
   command = plan
 

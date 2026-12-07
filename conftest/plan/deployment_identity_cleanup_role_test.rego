@@ -576,7 +576,7 @@ required_message := sprintf("[PLAN-CLEAN-07] %s: 掃除の role の文書に、�
 
 narrowed(s, key, values) := object.union(object.remove(s, [key]), {key: values})
 
-# 文を丸ごと消す、Action を1つ消す、Resource を1つ消す、のどれも 07 で落ちる（残りは 02〜04 の一覧の内に在る）。
+# 残りは 02〜04 の一覧の内に在るので、07 だけが落とす。
 test_violation_required_statement_missing if {
 	every sid in ["ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "ReadKeys", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys", "RemoveReplicaRoles", "Unscoped0", "Unscoped4"] {
 		fixture.has(required_message, messages_for(input_with(without(valid, sid))))
@@ -593,7 +593,6 @@ test_violation_required_statement_missing if {
 	}
 }
 
-# 共有の parameter の読み取りは、instance が parameter を持つときだけ在る。無くても 07 は落とさない。
 test_pass_parameter_statement_optional if {
 	not fixture.has(required_message, messages_for(input_with(without(valid, "ReadAccountIdsParameter"))))
 	count(messages_for(input_with(valid))) == 0

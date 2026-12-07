@@ -90,7 +90,6 @@ policy(statements) := change(concat("", [prefix, "aws_iam_role_policy.this[\"int
 
 boundary(statements) := change(concat("", [prefix, "aws_iam_policy.integration_boundary[0]"]), "aws_iam_policy", {"name": "tabp-sandbox-ci-integration-boundary", "arn": boundary_arn, "policy": json.marshal({"Statement": statements})})
 
-# 同じ instance の plan の role の policy。instance の region は、ここの state の鍵の ARN と state の Bucket の名前から取る。
 plan_policy_with(resources) := change(decl.plan_role.policy, "aws_iam_role_policy", {"name": "plan", "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": resources}]})})
 
 plan_policy := plan_policy_with(["arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an", "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])
@@ -397,7 +396,6 @@ test_violation_extra_statement if {
 	}
 }
 
-# 文を丸ごと消す、Action を1つ消す、Resource を1つ消す、同じ数の別の値に差し替える、のどれも 08 で落ちる。
 test_violation_listed_statement_missing if {
 	every sid in ["CreateReplicaBuckets", "ManageReplicaBuckets", "ManageReplicaObjects", "ListAllMyBuckets", "CreateReplicaKeys", "ManageReplicaKeys", "ManageReplicaKeyAliases", "ReadKeys", "ListKeys", "ListKeyAliases", "ManageReplicaRoles", "IamListRoles"] {
 		msgs := messages_for(input_with(without(valid, sid)))
@@ -413,7 +411,6 @@ test_violation_listed_statement_missing if {
 	}
 }
 
-# 文の並びと Sid と、Action の大文字小文字は見ない。
 test_pass_order_and_sid_ignored if {
 	renamed := [object.union(s, {"Sid": sprintf("X%d", [i])}) | some i, s in valid]
 	count(messages_for(input_with(array.reverse(renamed)))) == 0
@@ -421,7 +418,6 @@ test_pass_order_and_sid_ignored if {
 	count(messages_for(input_with(lowered))) == 0
 }
 
-# 接頭辞は宣言から読む。宣言の接頭辞が変われば、itsb の文は一覧に無い文になる。
 test_violation_prefix_follows_declaration if {
 	d := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itzz"}}})
 	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"

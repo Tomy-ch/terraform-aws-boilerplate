@@ -3911,8 +3911,7 @@ run "storage_permissions_in_sandbox" {
     error_message = "sandbox の workload-3 の文が、Object Lock の既定の保持の書き込みを含まない S3 の Bucket・CloudWatch Logs・metric alarm の管理になっていません。"
   }
 
-  # sandbox の workload root は audit-evidence を呼ばない。その管理の policy と boundary と、Object Lock の既定の保持の書き込みは
-  # log-archive にだけ置く（決定13・14・15）。
+  # sandbox の workload root は audit-evidence を呼ばないので、これらを持たない（決定13・14・15）。
   assert {
     condition     = length(aws_iam_policy.audit_evidence) == 0 && { for k, p in aws_iam_policy.boundary : k => p.name } == { "ops-notification" = "tabp-sandbox-ci-boundary-ops-notification" }
     error_message = "sandbox に、audit-evidence の管理の policy か boundary が在ります。"

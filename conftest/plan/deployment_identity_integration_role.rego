@@ -9,7 +9,7 @@ di := object.get(data.policy_plan, "deployment_identity", {})
 
 cfg := object.get(di, "integration_role", null)
 
-# 複製を作る usecase と、その複製の名前の接頭辞（宣言の replica_usecases。形は plan.deployment_identity_cleanup_role の 00 が見る）。
+# 形は plan.deployment_identity_cleanup_role の 00 が見る。
 usecases := object.get(di, "replica_usecases", null)
 
 in_module(a) if {
@@ -330,7 +330,6 @@ region := r if {
 	some r in state_regions
 }
 
-# usecase ごとの文の一覧を持つ usecase。宣言の usecase の集合は、これと同じでなければならない。
 listed_usecases := {"state-backend"}
 
 expected_known if {
@@ -426,7 +425,6 @@ expected := common_expected | {s | some u, c in usecases; some s in usecase_expe
 
 present := {normalized(s) | some s in allows}
 
-# 07: 一覧に無い Allow（Action を1つ足した文、Resource を広げた文、条件を外した文を含む）。
 deny contains msg if {
 	expected_known
 	some s in allows
