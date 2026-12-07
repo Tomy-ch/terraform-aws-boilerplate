@@ -7,7 +7,6 @@ import (
 	"maps"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +49,6 @@ const (
 	auditCreated       = "2026-12-03T01:02:03+00:00"
 	auditRetainEnd     = "2027-12-03T01:02:03.456000+00:00"
 	auditConfigKey     = "AWSLogs/" + auditAdmin + "/Config/" + testRegion + "/2026/12/04/ConfigHistory/x.json.gz"
-	listLandingObj     = "s3api list-objects-v2 --bucket " + auditLanding + " --prefix AWSLogs/ --max-keys 1 --no-paginate"
 	getReplicaRet      = "s3api get-object-retention --bucket " + auditBucket + " --key " + auditConfigKey
 	replicaCreated     = "2026-12-04T01:00:00+00:00"
 	replicaRetainEnd   = "2027-12-04T01:05:00+00:00"
@@ -320,7 +318,7 @@ func Test_readAuditDecl(t *testing.T) {
 		d, err := readAuditDecl(auditOptions(auditRootTF))
 		require.NoError(t, err)
 		assert.Equal(t, auditDecl{
-			days: 365, configSources: 1,
+			days: 365, configSources: []string{"admin"},
 			vault:   map[string]string{"DenyA": "Deny", "DenyB": "Deny", "TrailWrite": "Allow"},
 			landing: map[string]string{"LandDeny": "Deny", "ConfigCheck": "Allow"},
 		}, d)
@@ -425,32 +423,32 @@ func Test_readAuditDecl(t *testing.T) {
 	})
 }
 
-func Test_configSourceCount(t *testing.T) {
+func Test_configSourceEnvs(t *testing.T) {
 	t.Parallel()
 
-	count := func(t *testing.T, src string) (int, error) {
+	envs := func(t *testing.T, src string) ([]string, error) {
 		t.Helper()
 
 		body, err := parseFile(readFiles(map[string]string{"f": src}), "f")
 		require.NoError(t, err)
 
-		return configSourceCount(body)
+		return configSourceEnvs(body)
 	}
 
-	t.Run("要素の数を返す", func(t *testing.T) {
+	t.Run("env の名前を、宣言の順で返す", func(t *testing.T) {
 		t.Parallel()
 
-		n, err := count(t, "locals {\nconfig_source_envs = [\"admin\", \"security\"]\n}\n")
+		got, err := envs(t, "locals {\nconfig_source_envs = [\"security\", \"admin\", \"log-archive\", \"env2\"]\n}\n")
 		require.NoError(t, err)
-		assert.Equal(t, 2, n)
+		assert.Equal(t, []string{"security", "admin", "log-archive", "env2"}, got)
 	})
 
-	t.Run("空の list は0を返す", func(t *testing.T) {
+	t.Run("空の list は、nil でない空の列を返す", func(t *testing.T) {
 		t.Parallel()
 
-		n, err := count(t, "locals {\nconfig_source_envs = []\n}\n")
+		got, err := envs(t, "locals {\nconfig_source_envs = []\n}\n")
 		require.NoError(t, err)
-		assert.Equal(t, 0, n)
+		assert.Equal(t, []string{}, got)
 	})
 
 	cases := map[string]string{
@@ -463,16 +461,28 @@ func Test_configSourceCount(t *testing.T) {
 		"null の要素が在る":   "locals {\nconfig_source_envs = [null]\n}\n",
 		"null":          "locals {\nconfig_source_envs = null\n}\n",
 		"2つ在る":          "locals {\nconfig_source_envs = []\n}\nlocals {\nconfig_source_envs = []\n}\n",
+		"12桁の数字の要素":     "locals {\nconfig_source_envs = [\"" + auditAdmin + "\"]\n}\n",
+		"大文字を含む要素":      "locals {\nconfig_source_envs = [\"Admin\"]\n}\n",
+		"スラッシュを含む要素":    "locals {\nconfig_source_envs = [\"a/b\"]\n}\n",
+		"33文字の要素":       "locals {\nconfig_source_envs = [\"" + strings.Repeat("a", 33) + "\"]\n}\n",
 	}
 
 	for name, src := range cases {
 		t.Run(name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := count(t, src)
+			_, err := envs(t, src)
 			require.ErrorIs(t, err, errDeclShape)
 		})
 	}
+
+	t.Run("32文字の要素は通す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := envs(t, "locals {\nconfig_source_envs = [\""+strings.Repeat("a", 32)+"\"]\n}\n")
+		require.NoError(t, err)
+		assert.Len(t, got, 1)
+	})
 }
 
 func Test_readPolicySids(t *testing.T) {
@@ -713,7 +723,7 @@ func Test_checkAuditVault(t *testing.T) {
 		assert.Equal(t, 22, strings.Count(out, "✅"))
 	})
 
-	t.Run("配信元が0なら受けの Bucket を読まない", func(t *testing.T) {
+	t.Run("配信元が0なら、Config を確かめていないことを ✅ でない行で出し、対応表も受けの Bucket も読まず、trail と alarm で成否を決める", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
@@ -2400,15 +2410,23 @@ func retentionOf(mode, until string) awsResult {
 	return ok(`{"Retention":{"Mode":"` + mode + `","RetainUntilDate":"` + until + `"}}`)
 }
 
+// orgOf は、組織の ID が id で、管理アカウントが auditAdmin の describe-organization の応答。
+func orgOf(id string) awsResult {
+	return ok(`{"Organization":{"Id":"` + id + `","MasterAccountId":"` + auditAdmin + `"}}`)
+}
+
 func writerResponses(t *testing.T) map[string]awsResult {
 	t.Helper()
 
 	return map[string]awsResult{
 		callerIdentity:     callerOf(auditLA),
-		describeOrg:        ok(`{"Organization":{"Id":"` + auditOrgID + `","MasterAccountId":"` + auditAdmin + `"}}`),
+		describeOrg:        orgOf(auditOrgID),
 		listTrailObj:       objectsOf(auditTrailKey, auditCreated),
 		getRetention:       retentionOf("COMPLIANCE", auditRetainEnd),
-		listLandingObj:     objectsOf(auditConfigKey, replicaCreated),
+		accountIDsParam:    accountIDsOf(t, `{"log-archive":"`+auditLA+`"}`),
+		getLandingPolicy:   landingPolicyOf(t, deliveryOf(auditAdmin)),
+		listConfigRegions:  regionsOf(auditConfigBase, testRegion),
+		listConfigObjects:  objectsOf(auditConfigKey, replicaCreated),
 		getReplicaRet:      retentionOf("COMPLIANCE", replicaRetainEnd),
 		describeAlarms:     alarmOf(t, "OK", true, auditTopicARN),
 		describeReplAlarms: replicationAlarmsIn(t, replicationAlarmNames, []string{"OK", "INSUFFICIENT_DATA"}, auditTopicARN),
@@ -2445,12 +2463,14 @@ func Test_checkAuditWriter(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, out, "# log-archive の証跡の保管庫（書き手の後の確認）")
 		assert.NotContains(t, out, "❌")
-		assert.Equal(t, 16, strings.Count(out, "✅"))
+		assert.Equal(t, 17, strings.Count(out, "✅"))
+		assert.Contains(t, out, "✅ 宣言の配信元と、受けの Bucket の Bucket Policy の配信の文の配信元（Sid・Resource・aws:SourceAccount）が一致する（宣言 1、Bucket Policy 1）")
+		assert.Contains(t, out, "✅ Config（admin）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）")
 		assert.Contains(t, out, "✅ alarm の状態が OK（書き手の配信の後）")
 		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
 		assert.Contains(t, out, "✅ 複製の滞りの alarm の状態が ALARM でない")
-		assert.Contains(t, out, "✅ replica の保持の mode が COMPLIANCE")
-		assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から 5m0s")
+		assert.Contains(t, out, "✅ Config（admin）: replica の保持の mode が COMPLIANCE")
+		assert.Contains(t, out, "  Config（admin）: replica の保持の起点は、受けの Bucket での作成から 5m0s")
 		assert.NotContains(t, out, auditOrgID, "組織の ID を出さない")
 		assert.NotContains(t, out, "Config/", "Config の key を出さない")
 	})
@@ -2464,6 +2484,9 @@ func Test_checkAuditWriter(t *testing.T) {
 		f := newFakeAWS(t, writerResponses(t))
 		require.NoError(t, checkAuditWriter(auditOptions(root), testClient(f), &out))
 		assert.Equal(t, 7, strings.Count(out.String(), "✅"))
+		assert.Contains(t, out.String(), "\n  Config の配信は確かめていません（宣言の配信元 config_source_envs が0件）\n")
+		assert.NotContains(t, out.String(), "✅ Config")
+		assert.NotContains(t, f.joined(), accountIDsParam)
 		assert.NotContains(t, out.String(), "replica")
 		assert.NotContains(t, out.String(), "複製の")
 		assert.NotContains(t, f.joined(), describeReplAlarms)
@@ -2478,7 +2501,7 @@ func Test_checkAuditWriter(t *testing.T) {
 
 		out, _, err := runWriter(t, with(writerResponses(t), getReplicaRet, fail(t, "An error occurred (NoSuchKey) when calling the GetObjectRetention operation: The specified key does not exist.")))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ 保管庫の同じ key に replica が在る")
+		assert.Contains(t, out, "❌ Config（admin）: 保管庫の同じ key に replica が在る")
 		assert.Contains(t, out, "✅ 複製の失敗の alarm の状態が ALARM でない")
 		assert.Contains(t, out, "✅ alarm の状態が OK")
 	})
@@ -2486,9 +2509,9 @@ func Test_checkAuditWriter(t *testing.T) {
 	t.Run("受けの Bucket に object が無ければ行に出し、replica を読まず、alarm も確かめる", func(t *testing.T) {
 		t.Parallel()
 
-		out, f, err := runWriter(t, with(writerResponses(t), listLandingObj, ok(`{"KeyCount":0}`)))
+		out, f, err := runWriter(t, with(writerResponses(t), listConfigObjects, ok(`{}`)))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ Config が受けの Bucket に配信した object が在る（AWSLogs/ の下）")
+		assert.Contains(t, out, "❌ Config（admin）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）")
 		assert.Contains(t, out, "✅ alarm の状態が OK")
 		assert.NotContains(t, f.joined(), getReplicaRet)
 	})
@@ -2557,11 +2580,12 @@ func Test_checkAuditWriter(t *testing.T) {
 	})
 
 	orgs := map[string]awsResult{
-		"組織の ID が無い":         ok(`{"Organization":{}}`),
-		"組織の ID の形が違う":       ok(`{"Organization":{"Id":"o-x"}}`),
-		"組織の ID が o- の後9文字":  ok(`{"Organization":{"Id":"o-abcdefghi"}}`),
-		"組織の ID が o- の後33文字": ok(`{"Organization":{"Id":"o-` + strings.Repeat("a", 33) + `"}}`),
-		"組織の ID が大文字を含む":     ok(`{"Organization":{"Id":"o-ABCDEFGHIJ"}}`),
+		"組織の ID が無い":         orgOf(""),
+		"組織の ID の形が違う":       orgOf("o-x"),
+		"組織の ID が o- の後9文字":  orgOf("o-abcdefghi"),
+		"組織の ID が o- の後33文字": orgOf("o-" + strings.Repeat("a", 33)),
+		"組織の ID が大文字を含む":     orgOf("o-ABCDEFGHIJ"),
+		"管理アカウントの ID が無い":    ok(`{"Organization":{"Id":"` + auditOrgID + `"}}`),
 		"null":               ok(`null`),
 	}
 
@@ -2580,7 +2604,7 @@ func Test_checkAuditWriter(t *testing.T) {
 
 		id := "o-" + strings.Repeat("a", 32)
 		prefix := "AWSLogs/" + id + "/"
-		responses := with(writerResponses(t), describeOrg, ok(`{"Organization":{"Id":"`+id+`"}}`))
+		responses := with(writerResponses(t), describeOrg, orgOf(id))
 		delete(responses, listTrailObj)
 		delete(responses, getRetention)
 		responses["s3api list-objects-v2 --bucket "+auditBucket+" --prefix "+prefix+" --max-keys 1 --no-paginate"] = objectsOf(prefix+"x", auditCreated)
@@ -2659,6 +2683,166 @@ func Test_checkAuditWriter(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotContains(t, f.joined(), describeAlarms)
 	})
+
+	twoSources := func(t *testing.T) (options, map[string]awsResult) {
+		t.Helper()
+
+		responses := writerResponses(t)
+		for k, v := range sourceResponses(t) {
+			responses[k] = v
+		}
+
+		return auditOptions(strings.Replace(auditRootTF, `["admin"]`, `["admin", "log-archive"]`, 1)), responses
+	}
+
+	t.Run("配信元が2つなら、env の名前の行を2組出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		o, responses := twoSources(t)
+		require.NoError(t, checkAuditWriter(o, testClient(newFakeAWS(t, responses)), &out))
+		assert.Equal(t, 22, strings.Count(out.String(), "✅"))
+		assert.Equal(t, 5, strings.Count(out.String(), "✅ Config（admin）"))
+		assert.Equal(t, 5, strings.Count(out.String(), "✅ Config（log-archive）"))
+		assert.Contains(t, out.String(), "（宣言 2、Bucket Policy 2）")
+	})
+
+	t.Run("配信元の1つが届いていなければ NG にし、ほかの配信元と alarm の行は出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		o, responses := twoSources(t)
+		err := checkAuditWriter(o, testClient(newFakeAWS(t, with(responses, listLAObjects, ok(`{}`)))), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ Config（log-archive）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）")
+		assert.Equal(t, 1, strings.Count(out.String(), "❌"))
+		assert.Equal(t, 5, strings.Count(out.String(), "✅ Config（admin）"))
+		assert.Contains(t, out.String(), "✅ alarm の状態が OK")
+	})
+
+	t.Run("宣言と Bucket Policy の配信元が合わなければ NG にし、配信元ごとの行を出さず、alarm の行は出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		o, responses := twoSources(t)
+		f := newFakeAWS(t, with(responses, getLandingPolicy, landingPolicyOf(t, deliveryOf(auditAdmin))))
+		err := checkAuditWriter(o, testClient(f), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "（宣言 2、Bucket Policy 1）")
+		assert.Contains(t, out.String(), "  Bucket Policy に配信の文が無い配信元: log-archive\n")
+		assert.NotContains(t, out.String(), "Config（")
+		assert.NotContains(t, f.joined(), listConfigRegions)
+		assert.Contains(t, out.String(), "✅ alarm の状態が OK")
+	})
+
+	t.Run("宣言の env が対応表に無ければ確認に通さず、受けの Bucket を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		f := newFakeAWS(t, writerResponses(t))
+		err := checkAuditWriter(auditOptions(strings.Replace(auditRootTF, `["admin"]`, `["admin", "dev"]`, 1)), testClient(f), &out)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.NotContains(t, f.joined(), getLandingPolicy)
+		assert.NotContains(t, out.String(), "Config")
+	})
+
+	t.Run("対応表の parameter を読めなければ確認に通さず、受けの Bucket を読まない", func(t *testing.T) {
+		t.Parallel()
+
+		_, f, err := runWriter(t, with(writerResponses(t), accountIDsParam, fail(t, "An error occurred (AccessDeniedException) when calling the GetParameter operation: x")))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotContains(t, f.joined(), getLandingPolicy)
+	})
+
+	t.Run("-since が UTC の時刻でなければ、aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		o := auditOptions(auditRootTF)
+		o.since = "2026-12-04T10:00:00+09:00"
+		f := newFakeAWS(t, writerResponses(t))
+		err := checkAuditWriter(o, testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errUsage)
+		assert.Empty(t, f.calls)
+	})
+
+	t.Run("-since を渡せば、Config の行をその時刻以後の配信に限り、trail の行は変えない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		region := auditConfigBase + testRegion + "/"
+		responses := writerResponses(t)
+		delete(responses, listConfigObjects)
+		responses[listSegments(region)] = pageOf(t, "", []string{region + "2026/"})
+		responses[listSegments(region+"2026/")] = pageOf(t, "", []string{region + "2026/12/"})
+		responses[listSegments(region+"2026/12/")] = pageOf(t, "", []string{region + "2026/12/04/"})
+		responses[listObjects(region+"2026/12/04/")] = objectsOf(auditConfigKey, replicaCreated)
+
+		o := auditOptions(auditRootTF)
+		o.since = "2026-12-04T01:00:01Z"
+		err := checkAuditWriter(o, testClient(newFakeAWS(t, responses)), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ Config（admin）が 2026-12-04T01:00:01Z 以後に受けの Bucket に配信した object が在る")
+		assert.Contains(t, out.String(), "✅ 組織の trail が配信した object が在る")
+	})
+
+	// 最終の出力（12桁を伏せた後）に、アカウントの ID・ARN・Bucket の名前・key・組織の ID・role と session の名前が
+	// 現れないことを、成功と、aws の失敗のそれぞれで見る。
+	denied := func(operation string) string {
+		return "An error occurred (AccessDenied) when calling the " + operation + " operation: User: arn:aws:sts::" + auditLA +
+			":assumed-role/role-mark/session-mark is not authorized on resource: arn:aws:s3:::" + auditLanding + "/" + auditConfigKey + " in " + auditOrgID
+	}
+
+	finals := map[string]struct {
+		key  string
+		resp func(t *testing.T) awsResult
+		code int
+	}{
+		"すべて通る":                   {"", nil, 0},
+		"配信元の1つが届いていない":           {listLAObjects, func(*testing.T) awsResult { return ok(`{}`) }, 1},
+		"呼び出し元の読み取りが拒まれる":         {callerIdentity, func(t *testing.T) awsResult { return fail(t, denied("GetCallerIdentity")) }, 2},
+		"組織の読み取りが拒まれる":            {describeOrg, func(t *testing.T) awsResult { return fail(t, denied("DescribeOrganization")) }, 2},
+		"trail の一覧が拒まれる":          {listTrailObj, func(t *testing.T) awsResult { return fail(t, denied("ListObjectsV2")) }, 2},
+		"trail の保持の読み取りが拒まれる":     {getRetention, func(t *testing.T) awsResult { return fail(t, denied("GetObjectRetention")) }, 2},
+		"対応表の parameter が拒まれる":    {accountIDsParam, func(t *testing.T) awsResult { return fail(t, denied("GetParameter")) }, 2},
+		"Bucket Policy が拒まれる":     {getLandingPolicy, func(t *testing.T) awsResult { return fail(t, denied("GetBucketPolicy")) }, 2},
+		"region の一覧が拒まれる":         {listConfigRegions, func(t *testing.T) awsResult { return fail(t, denied("ListObjectsV2")) }, 2},
+		"object の一覧が拒まれる":         {listLAObjects, func(t *testing.T) awsResult { return fail(t, denied("ListObjectsV2")) }, 2},
+		"replica の保持の読み取りが拒まれる":   {getLAReplicaRet, func(t *testing.T) awsResult { return fail(t, denied("GetObjectRetention")) }, 2},
+		"複製の alarm の読み取りが拒まれる":    {describeReplAlarms, func(t *testing.T) awsResult { return fail(t, denied("DescribeAlarms")) }, 2},
+		"配信の途絶の alarm の読み取りが拒まれる": {describeAlarms, func(t *testing.T) awsResult { return fail(t, denied("DescribeAlarms")) }, 2},
+		"region の段の形が違う":          {listLARegions, func(*testing.T) awsResult { return regionsOf(auditLABase, "x") }, 2},
+		"対応表の値が読めない":              {accountIDsParam, func(t *testing.T) awsResult { return accountIDsOf(t, `{"log-archive":"`+auditLA+`","dev":"x"}`) }, 2},
+	}
+
+	for name, c := range finals {
+		t.Run("最終の出力は、"+name+"ときも、ID・ARN・Bucket の名前・key を出さない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			o, responses := twoSources(t)
+			if c.resp != nil {
+				responses[c.key] = c.resp(t)
+			}
+
+			d := testDeps(newFakeAWS(t, responses), "", nil)
+			d.readFile = o.readFile
+			code := execute([]string{"audit-writer-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
+			assert.Equal(t, c.code, code)
+			assert.NotEmpty(t, out.String())
+			assertNoIdentifiers(t, out.String())
+
+			if c.code == 2 {
+				assert.Contains(t, out.String(), "❌ ")
+				assert.NotContains(t, out.String(), "not authorized")
+			}
+		})
+	}
 }
 
 func Test_checkAuditObjectRetention(t *testing.T) {
@@ -2851,183 +3035,6 @@ func Test_checkAuditObjectRetention(t *testing.T) {
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotContains(t, err.Error(), auditOrgID)
 	})
-}
-
-func Test_checkConfigReplica(t *testing.T) {
-	t.Parallel()
-
-	runDays := func(t *testing.T, responses map[string]awsResult, days int) (string, *fakeAWS, error, error) {
-		t.Helper()
-
-		var out bytes.Buffer
-
-		f := newFakeAWS(t, responses)
-		rep := newReport(&out, "t")
-		err := checkConfigReplica(testClient(f), rep, &out, auditTestNames(), days)
-
-		return out.String(), f, err, rep.result()
-	}
-
-	run := func(t *testing.T, responses map[string]awsResult) (string, *fakeAWS, error, error) {
-		t.Helper()
-
-		return runDays(t, responses, 365)
-	}
-
-	good := func() map[string]awsResult {
-		return map[string]awsResult{
-			listLandingObj: objectsOf(auditConfigKey, replicaCreated),
-			getReplicaRet:  retentionOf("COMPLIANCE", replicaRetainEnd),
-		}
-	}
-
-	const (
-		foundLine   = "Config が受けの Bucket に配信した object が在る（AWSLogs/ の下）"
-		replicaLine = "保管庫の同じ key に replica が在る"
-		lockLine    = "保管庫の同じ key の replica に保持が付く"
-		modeLine    = "replica の保持の mode が COMPLIANCE"
-		untilLine   = "replica の保持の期限が、受けの Bucket での作成から 365 日以上"
-	)
-
-	t.Run("複製が済み、replica が COMPLIANCE で作成から365日以上なら5行とも通し、起点を出し、key を出さない", func(t *testing.T) {
-		t.Parallel()
-
-		out, f, err, res := run(t, good())
-		require.NoError(t, err)
-		require.NoError(t, res)
-		assert.Equal(t, 5, strings.Count(out, "✅"))
-		assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から 5m0s\n")
-		assert.NotContains(t, out, "Config/")
-		assert.NotContains(t, out, auditAdmin)
-		assert.NotContains(t, out, auditLA)
-		assert.NotContains(t, out, "arn:")
-		assert.Equal(t, []string{listLandingObj, getReplicaRet}, f.joined())
-	})
-
-	days := map[string]struct {
-		days   int
-		ok     bool
-		origin string
-	}{
-		"保持の日数が30なら、365日の replica を通す":   {30, true, "8040h5m0s"},
-		"保持の日数が366なら、365日の replica を落とす": {366, false, "-23h55m0s"},
-	}
-
-	for name, c := range days {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			out, _, err, res := runDays(t, good(), c.days)
-			require.NoError(t, err)
-
-			line := "replica の保持の期限が、受けの Bucket での作成から " + strconv.Itoa(c.days) + " 日以上"
-			assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から "+c.origin+"\n")
-
-			if c.ok {
-				require.NoError(t, res)
-				assert.Contains(t, out, "✅ "+line)
-
-				return
-			}
-
-			require.ErrorIs(t, res, errNG)
-			assert.Contains(t, out, "❌ "+line)
-		})
-	}
-
-	expiries := map[string]struct {
-		until  string
-		ok     bool
-		origin string
-	}{
-		"起点が作成と同じ":       {"2027-12-04T01:00:00+00:00", true, "0s"},
-		"起点が作成の59分59秒前":  {"2027-12-04T00:00:01+00:00", true, "-59m59s"},
-		"起点が作成のちょうど1時間前": {"2027-12-04T00:00:00+00:00", false, "-1h0m0s"},
-		"期限が364日":        {"2027-12-03T01:00:00+00:00", false, "-24h0m0s"},
-		"起点が作成の2時間後":     {"2027-12-04T03:00:00+00:00", true, "2h0m0s"},
-	}
-
-	for name, c := range expiries {
-		t.Run(name+"なら期限の行の判定と起点を出す", func(t *testing.T) {
-			t.Parallel()
-
-			out, _, err, res := run(t, with(good(), getReplicaRet, retentionOf("COMPLIANCE", c.until)))
-			require.NoError(t, err)
-			assert.Contains(t, out, "  replica の保持の起点: 受けの Bucket での作成から "+c.origin+"\n")
-
-			if c.ok {
-				require.NoError(t, res)
-				assert.Contains(t, out, "✅ "+untilLine)
-
-				return
-			}
-
-			require.ErrorIs(t, res, errNG)
-			assert.Contains(t, out, "❌ "+untilLine)
-			assert.Contains(t, out, "✅ "+modeLine)
-		})
-	}
-
-	ngs := map[string]struct {
-		responses map[string]awsResult
-		ng        string
-		calls     []string
-	}{
-		"mode が GOVERNANCE": {with(good(), getReplicaRet, retentionOf("GOVERNANCE", replicaRetainEnd)), modeLine, []string{listLandingObj, getReplicaRet}},
-		"replica に保持が無い":    {with(good(), getReplicaRet, fail(t, "An error occurred (NoSuchObjectLockConfiguration) when calling the GetObjectRetention operation")), lockLine, []string{listLandingObj, getReplicaRet}},
-		"replica が無い":       {with(good(), getReplicaRet, fail(t, "An error occurred (NoSuchKey) when calling the GetObjectRetention operation: The specified key does not exist.")), replicaLine, []string{listLandingObj, getReplicaRet}},
-		"object が0件":        {with(good(), listLandingObj, ok(`{"KeyCount":0}`)), foundLine, []string{listLandingObj}},
-	}
-
-	for name, c := range ngs {
-		t.Run(name+"なら、その行を NG にし、その先を読まない", func(t *testing.T) {
-			t.Parallel()
-
-			out, f, err, res := run(t, c.responses)
-			require.NoError(t, err)
-			require.ErrorIs(t, res, errNG)
-			assert.Contains(t, out, "❌ "+c.ng)
-			assert.Equal(t, c.calls, f.joined())
-		})
-	}
-
-	shapes := map[string]map[string]awsResult{
-		"一覧が null":                  with(good(), listLandingObj, ok(`null`)),
-		"KeyCount が無い":              with(good(), listLandingObj, ok(`{}`)),
-		"KeyCount と Contents の数が違う": with(good(), listLandingObj, ok(`{"KeyCount":1}`)),
-		"Contents が2件":              with(good(), listLandingObj, ok(`{"KeyCount":2,"Contents":[{"Key":"`+auditConfigKey+`","LastModified":"`+replicaCreated+`"},{"Key":"`+auditConfigKey+`","LastModified":"`+replicaCreated+`"}]}`)),
-		"LastModified が時刻でない":       with(good(), listLandingObj, objectsOf(auditConfigKey, "yesterday")),
-		"key が接頭辞の外":                with(good(), listLandingObj, objectsOf("x/"+auditConfigKey, replicaCreated)),
-		"key が接頭辞だけ":                with(good(), listLandingObj, objectsOf("AWSLogs/", replicaCreated)),
-		"Retention が null":          with(good(), getReplicaRet, ok(`{"Retention":null}`)),
-		"RetainUntilDate が時刻でない":    with(good(), getReplicaRet, retentionOf("COMPLIANCE", "later")),
-		"一覧の応答が JSON でない":           with(good(), listLandingObj, ok(`not-json`)),
-		"保持の応答が JSON でない":           with(good(), getReplicaRet, ok(`not-json`)),
-	}
-
-	for name, responses := range shapes {
-		t.Run(name+"なら確認に通さない", func(t *testing.T) {
-			t.Parallel()
-
-			_, _, err, _ := run(t, responses)
-			require.ErrorIs(t, err, errAWSResponse)
-		})
-	}
-
-	fails := map[string]string{"一覧": listLandingObj, "replica の保持": getReplicaRet}
-
-	for name, call := range fails {
-		t.Run(name+"の aws の失敗は確認に通さず、key とアカウント ID を出さない", func(t *testing.T) {
-			t.Parallel()
-
-			denied := "An error occurred (AccessDenied) when calling the X operation: on resource \"arn:aws:s3:::" + auditLanding + "/" + auditConfigKey + "\""
-			_, _, err, _ := run(t, with(good(), call, fail(t, denied)))
-			require.ErrorIs(t, err, errAWSFailed)
-			assert.Contains(t, err.Error(), "AccessDenied（X）")
-			assert.NotContains(t, err.Error(), "Config/")
-			assert.NotContains(t, err.Error(), auditAdmin)
-		})
-	}
 }
 
 func xerrorsWrapFailed(line string) error {

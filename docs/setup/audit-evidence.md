@@ -44,19 +44,33 @@ log-archive のアカウントの証跡の保管庫と Config の受けの Bucke
 
 ## 3. 書き手の後の確認
 
-組織の trail（#473）を有効にする変更を security へ昇格する apply の後、trail の最初の object が保管庫に届いてから行う（届くまで数分から十数分かかる）。Config の配信元が在れば、Config の最初の object も受けの Bucket に届いていること。log-archive の profile で、入口は次を1行ずつ `✅`・`❌` で出す。
+組織の trail（#473）を有効にする変更を security へ昇格する apply の後、trail の最初の object が保管庫に届いてから行う（届くまで数分から十数分かかる）。Config の配信元が在れば、配信元のそれぞれの Config の最初の object も受けの Bucket に届いていること。log-archive の profile で、入口は次を1行ずつ `✅`・`❌` で出す。
 
 - 組織の trail が配信した object が、`AWSLogs/<組織の ID>/` の下に在ること（key の辞書順で最初の1つを読む）。無ければ `❌` で、object の保持の行は出さない。届いていないなら時間を置いて実行し直す
 - その object に保持が付き、mode が COMPLIANCE で、期限が object の作成から `env/log-archive/main.tf` の `retention_days` の日数（差が1時間未満）であること
-- `env/log-archive/main.tf` の `config_source_envs` が空でなければ、Config の受けの Bucket の `AWSLogs/` の下の object を key の辞書順で1つ読み、保管庫の同じ key に replica が在り、保持が付き、mode が COMPLIANCE で、期限が受けの Bucket での作成から `retention_days` の日数以上（1時間未満の不足は許す）であること。replica が無ければ、複製が済むまで時間を置いて実行し直す（多くは15分以内）。保持の起点が受けの Bucket での作成から何分後かを、確認の行ではなく記録の行として出す（[audit-evidence/ADR-0106](../../usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md) の検証方法）
-- 同じく `config_source_envs` が空でなければ、複製の失敗と滞りの alarm（`<project>-log-archive-audit-cfg-replication-failed`・`-delayed`）がそれぞれただ1つで、状態が ALARM でないこと。alarm は欠けた data を前の状態のまま読み、複製の失敗が無い間は失敗の metrics が出ないので、INSUFFICIENT_DATA も通す。この行が見るのは、いま ALARM でないことだけである。INSUFFICIENT_DATA は、失敗が無いことと metrics が出ていないことを区別しない（metrics が出ることは「mock では検出できない故障モード」として [usecases/audit-evidence/README.md](../../usecases/audit-evidence/README.md) が挙げる）。ALARM の後に OK へ戻っても `FAILED` の版は残るので（4節）、過去の失敗が無いことも見ない。replica の行は key の辞書順で最初の object を読むので、その後の複製の失敗が ALARM のまま残っていれば、この行で見つかる
+- `env/log-archive/main.tf` の `config_source_envs` が空なら、Config の配信を確かめていないことを、`✅` でない行で出す。成否は組織の trail と alarm の行で決まる
+- `config_source_envs` が空でなければ、宣言の配信元と、Config の受けの Bucket の Bucket Policy の配信の文の配信元が、アカウントの集合でも文の数でも一致すること。env からアカウントへは、管理アカウントが組織へ共有するアカウントの ID の parameter と、管理アカウントの ID で解く。配信の文は、Sid の末尾・`Resource` の接頭辞・`aws:SourceAccount` が同じアカウントで、`Effect` が Allow、principal が Config の service だけであることを求める。合わなければ `❌` で、配信元ごとの行は出さない。合わない配信元は env の名前で出す
+- 配信元の env ごとに、受けの Bucket の `AWSLogs/<そのアカウント>/Config/` の下に、Config が配信した object（key が `ConfigHistory` か `ConfigSnapshot` の段を持つ）が在ること。region の段をすべてたどり、最初に見つけた1つを読む。Config が書き込みの確かめに置くファイルは数えない。無ければ `❌` で、その env の残りの行は出さず、ほかの env は続ける。Config の履歴は6時間ごとに、変更の在った resource の型にだけ届くので、届いていないなら時間を置いて実行し直す
+- その object について、保管庫の同じ key に replica が在り、保持が付き、mode が COMPLIANCE で、期限が受けの Bucket での作成から `retention_days` の日数以上（1時間未満の不足は許す）であること。replica が無ければ、複製が済むまで時間を置いて実行し直す（多くは15分以内）。保持の起点が受けの Bucket での作成から何分後かを、確認の行ではなく記録の行として出す（[audit-evidence/ADR-0106](../../usecases/audit-evidence/docs/adr/0106-config-landing-bucket-and-replication.md) の検証方法）
+- 同じく `config_source_envs` が空でなければ、複製の失敗と滞りの alarm（`<project>-log-archive-audit-cfg-replication-failed`・`-delayed`）がそれぞれただ1つで、状態が ALARM でないこと。alarm は欠けた data を前の状態のまま読み、複製の失敗が無い間は失敗の metrics が出ないので、INSUFFICIENT_DATA も通す。この行が見るのは、いま ALARM でないことだけである。INSUFFICIENT_DATA は、失敗が無いことと metrics が出ていないことを区別しない（metrics が出ることは「mock では検出できない故障モード」として [usecases/audit-evidence/README.md](../../usecases/audit-evidence/README.md) が挙げる）。ALARM の後に OK へ戻っても `FAILED` の版は残るので（4節）、過去の失敗が無いことも見ない。replica の行は配信元ごとに object を1つ読むだけなので、ほかの object の複製の失敗が ALARM のまま残っていれば、この行で見つかる
 - 配信の途絶の alarm がただ1つで OK であり、ALARM・OK・INSUFFICIENT_DATA の通知先がどれも ops-notification の Topic だけであること。alarm は1時間ごとに評価するので、最初の配信から1時間の評価を経るまでは ALARM のままでありうる。そのときは時間を置いて実行し直す
 
 ```sh
 make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
 ```
 
-終了コード、12桁の数字の伏せ、結果の写し方は2節と同じである。結果は組織の trail を有効にした issue に写し、Config の replica の行と保持の起点の行は Config の配信を有効にした issue（#22）にも写す。
+`SINCE` を渡さなければ、Config の行は object が在ることだけを見て、いつの配信かは見ない（行にそう出す）。配信元を足した後や、policy を広げた後の配信を確かめるときは、その時刻を UTC で渡す。Config の行は、`LastModified` がその時刻以後の object を求める。組織の trail の行は変わらない。
+
+```sh
+make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile> SINCE=2026-12-07T15:00:00Z
+```
+
+行に出るのは env の名前と件数だけで、アカウントの ID・object の key・Bucket の名前は出ない。aws の失敗の行は、error code と操作の名前だけである。この入口が保証しないことは次のとおりである。
+
+- 配信元ごとに読む object は1つである。region ごとの配信と、その後も配信が続いていることは見ない
+- 資格情報のアカウントが log-archive であることは、保管庫と受けの Bucket の名前がそのアカウントの ID を含むことに依る。別の組織に同じ名前の環境が在る場合は見分けない
+
+終了コード、12桁の数字の伏せ、結果の写し方は2節と同じである。結果は組織の trail を有効にした issue に写し、Config の配信元ごとの行と保持の起点の行は Config の配信を有効にした issue（#22）にも写す。
 
 ## 4. 複製に失敗した版を保管庫へ運ぶ
 

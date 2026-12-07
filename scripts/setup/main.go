@@ -88,9 +88,11 @@
 //	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
 //	                         ARN では通り、key の ARN では拒まれる
 //	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
-//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば受けの Bucket の object の保管庫の replica
-//	                         の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、複製の失敗と
-//	                         滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
+//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば、宣言の配信元と受けの Bucket の
+//	                         Bucket Policy の配信元が一致し、配信元の env ごとに、配信した object が受けの Bucket に在り、保管庫の
+//	                         replica の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、複製の
+//	                         失敗と滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ。
+//	                         -since <UTC の時刻> を渡せば、Config の配信をその時刻以後のものに限る）
 //	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
 //	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
 //	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
@@ -159,6 +161,8 @@ type options struct {
 	// orgProfile は、組織の管理アカウントの report の role の profile。orgAWS は、その profile で aws を起動する client。
 	orgProfile string
 	orgAWS     *client
+	// since は、audit-writer-check が Config の配信を「この時刻以後」に限る UTC の時刻。空なら限らない。
+	since string
 
 	environments string
 	repo         string
@@ -190,6 +194,8 @@ type entry struct {
 	ids bool
 	// needsOrgProfile は、-org-profile を必ず受けるか。
 	needsOrgProfile bool
+	// since は、その入口が -since（省ける）を受けるか。
+	since bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
 	bootstrap bool
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
@@ -374,7 +380,7 @@ var entries = map[string]entry{
 		},
 	},
 	"audit-writer-check": {
-		terraform: true,
+		terraform: true, since: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkAuditWriter(o, c, t.out)
 		},
@@ -638,6 +644,7 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.ou, "ou", "", "")
 	fs.StringVar(&o.reportID, "report-id", "", "")
 	fs.StringVar(&o.orgProfile, "org-profile", "", "")
+	fs.StringVar(&o.since, "since", "", "")
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
@@ -670,6 +677,8 @@ func parseArgs(args []string) (options, entry, error) {
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-environments と -repo は bootstrap-env-secrets と member-env-secrets にだけ、両方を渡します")
 	case o.replace && !e.needsEnvironments:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-replace は bootstrap-env-secrets と member-env-secrets にだけ渡します")
+	case o.since != "" && !e.since:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-since は audit-writer-check にだけ渡します")
 	case o.showIDs && !e.ids:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values と ec2-report・ec2-impact の入口にだけ渡します")
 	}

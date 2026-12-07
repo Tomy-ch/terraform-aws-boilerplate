@@ -87,11 +87,11 @@ func readCaller(c *client) (auditCaller, error) {
 }
 
 // auditDecl は、Terraform の宣言から読む、保管庫と受けの Bucket が持つべき形。vault と landing は、保管庫と受けの
-// Bucket の Bucket Policy の、配信元ごとでない文の Sid と Effect。configSources は配信元の env の数で、受けの Bucket は
+// Bucket の Bucket Policy の、配信元ごとでない文の Sid と Effect。configSources は配信元の env で、受けの Bucket は
 // 1つ以上のときだけ在り、その Bucket Policy の配信の文は配信元の数だけ在る。
 type auditDecl struct {
 	days          int
-	configSources int
+	configSources []string
 	vault         map[string]string
 	landing       map[string]string
 }
@@ -142,7 +142,7 @@ func readAuditDecl(o options) (auditDecl, error) {
 		return auditDecl{}, xerrors.Wrap(errDeclShape, "retention_days が1以上 36500 以下の整数ではありません")
 	}
 
-	sources, err := configSourceCount(body)
+	sources, err := configSourceEnvs(body)
 	if err != nil {
 		return auditDecl{}, err
 	}
@@ -174,34 +174,34 @@ func readAuditDecl(o options) (auditDecl, error) {
 	return d, nil
 }
 
-// configSourceCount は、locals の config_source_envs の字面（重複の無い空でない文字列の list。空の list でもよい）の要素の数。
-func configSourceCount(body *hclsyntax.Body) (int, error) {
+// configSourceEnvs は、locals の config_source_envs の字面（重複の無い env の名前の list。空の list でもよい）の要素。
+func configSourceEnvs(body *hclsyntax.Body) ([]string, error) {
 	attr, err := singleLocal(body, "config_source_envs")
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	v, err := literal(attr)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	if !v.Type().IsTupleType() {
-		return 0, xerrors.Wrap(errDeclShape, "config_source_envs が list ではありません")
+		return nil, xerrors.Wrap(errDeclShape, "config_source_envs が list ではありません")
 	}
 
-	var seen []string
+	envs := []string{}
 
 	for it := v.ElementIterator(); it.Next(); {
 		_, e := it.Element()
-		if e.Type() != cty.String || e.IsNull() || e.AsString() == "" || slices.Contains(seen, e.AsString()) {
-			return 0, xerrors.Wrap(errDeclShape, "config_source_envs が、重複の無い空でない文字列の list ではありません")
+		if e.Type() != cty.String || e.IsNull() || !auditSourceEnv.MatchString(e.AsString()) || slices.Contains(envs, e.AsString()) {
+			return nil, xerrors.Wrap(errDeclShape, "config_source_envs が、重複の無い env の名前（英小文字で始まる英小文字・数字・ハイフン）の list ではありません")
 		}
 
-		seen = append(seen, e.AsString())
+		envs = append(envs, e.AsString())
 	}
 
-	return len(seen), nil
+	return envs, nil
 }
 
 // readPolicySids は、Bucket Policy の locals の names の文の、配信元ごとでない文の Sid と Effect を読む。文は Sid か
@@ -378,11 +378,11 @@ func checkAuditVault(o options, c *client, w io.Writer) error {
 	}
 
 	// 受けの Bucket は、Config の配信元が在るときだけ在る（audit-evidence/ADR-0106 決定1）。
-	if d.configSources > 0 {
+	if sources := len(d.configSources); sources > 0 {
 		steps = append(steps,
 			func() error { return checkLandingObjectLock(c, r, v) },
 			func() error {
-				return checkAuditBucketPolicy(c, r, v.landing, "受けの Bucket の Bucket Policy ", d.landing, d.configSources)
+				return checkAuditBucketPolicy(c, r, v.landing, "受けの Bucket の Bucket Policy ", d.landing, sources)
 			},
 			func() error { return checkLandingReplication(c, r, v) },
 			func() error { return checkReplicationAlarms(c, r, v) },
@@ -541,7 +541,7 @@ func readMetricAlarms(c *client, names ...string) ([]metricAlarm, error) {
 
 	args := append(append([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, names...), "--alarm-types", "MetricAlarm")
 	if err := c.read(&resp, args...); err != nil {
-		return nil, err
+		return nil, quietAWS("cloudwatch describe-alarms", err)
 	}
 
 	if resp.Alarms == nil {
@@ -1006,8 +1006,14 @@ const auditRetentionSlack = time.Hour
 
 // checkAuditWriter は、log-archive のアカウントの資格情報で、書き手が配信を始めた後の保管庫を確かめる
 // （docs/setup/audit-evidence.md「書き手の後の確認」）。配信された object が無ければ NG にする（書き手がまだ配信して
-// いないことを確認に通さない）。
+// いないことを確認に通さない）。Config は、宣言の配信元の env ごとに見る。aws の失敗の文は、どの経路でも code と
+// 操作の名前だけにする。
 func checkAuditWriter(o options, c *client, w io.Writer) error {
+	since, err := parseAuditSince(o.since)
+	if err != nil {
+		return err
+	}
+
 	d, err := readAuditDecl(o)
 	if err != nil {
 		return err
@@ -1015,33 +1021,35 @@ func checkAuditWriter(o options, c *client, w io.Writer) error {
 
 	la, err := readCaller(c)
 	if err != nil {
+		return quietAWS("sts get-caller-identity", err)
+	}
+
+	org, err := readOrgIdentity(c)
+	if err != nil {
 		return err
 	}
 
-	var org struct {
-		Organization struct {
-			ID string `json:"Id"`
-		} `json:"Organization"`
-	}
-
-	if err := c.read(&org, "organizations", "describe-organization"); err != nil {
-		return err
-	}
-
-	if !organizationID.MatchString(org.Organization.ID) {
+	if !organizationID.MatchString(org.id) {
 		return xerrors.Wrap(errAWSResponse, "organizations describe-organization: 組織の ID を読めません")
 	}
 
 	v := auditNames(o.project, o.region, la)
 	r := newReport(w, "log-archive の証跡の保管庫（書き手の後の確認）")
 
-	if err := checkAuditObjectRetention(c, r, v, auditTrailPrefix(org.Organization.ID), d.days); err != nil {
+	if err := checkAuditObjectRetention(c, r, v, auditTrailPrefix(org.id), d.days); err != nil {
 		return err
 	}
 
 	// 受けの Bucket は、Config の配信元が在るときだけ在る（audit-evidence/ADR-0106 決定1）。
-	if d.configSources > 0 {
-		if err := checkConfigReplica(c, r, w, v, d.days); err != nil {
+	if len(d.configSources) == 0 {
+		fmt.Fprintln(w, "  Config の配信は確かめていません（宣言の配信元 config_source_envs が0件）")
+	} else {
+		ids, err := auditAccountIDs(c, la, o.project, org)
+		if err != nil {
+			return err
+		}
+
+		if err := checkConfigSources(c, r, w, v, d.configSources, ids, d.days, since); err != nil {
 			return err
 		}
 
@@ -1055,6 +1063,12 @@ func checkAuditWriter(o options, c *client, w io.Writer) error {
 	}
 
 	return r.result()
+}
+
+// auditAccountIDs は、配信元の env をアカウントの ID へ解く対応表。log-archive の資格情報で引けるのは、管理アカウントが
+// 組織へ共有する parameter だけである（organizations list-accounts はメンバーから呼べない）。
+func auditAccountIDs(c *client, la auditCaller, project string, org orgIdentity) (map[string]string, error) {
+	return readAccountIDs(c, la.partition, project, org.management)
 }
 
 // checkAuditObjectRetention は、prefix の下の key の辞書順で最初の object を読み、その保持が既定の保持（COMPLIANCE・days
@@ -1123,85 +1137,6 @@ func checkAuditObjectRetention(c *client, r *report, v auditVault, prefix string
 	return nil
 }
 
-// auditLandingPrefix は、受けの Bucket の複製のルールが保管庫へ送る key の接頭辞。
+// auditLandingPrefix は、受けの Bucket の複製のルールが保管庫へ送る key の接頭辞。Config はこの下の、アカウントの ID の段に
+// 配信する。
 const auditLandingPrefix = "AWSLogs/"
-
-// checkConfigReplica は、受けの Bucket の auditLandingPrefix の下の key の辞書順で最初の object を読み、保管庫の同じ key に
-// replica が在り、COMPLIANCE の保持が、受けの Bucket での作成から days 日以上付くことを確かめる。
-// 保持の起点は保証しないので（audit-evidence/ADR-0106 の検証方法）、受けの Bucket での作成からの差を確認にせず出す。
-// key とアカウント ID は出力に載せない。
-func checkConfigReplica(c *client, r *report, w io.Writer, v auditVault, days int) error {
-	var list struct {
-		KeyCount *int `json:"KeyCount"`
-		Contents []struct {
-			Key          string `json:"Key"`
-			LastModified string `json:"LastModified"`
-		} `json:"Contents"`
-	}
-
-	if err := c.read(&list, "s3api", "list-objects-v2", "--bucket", v.landing, "--prefix", auditLandingPrefix, "--max-keys", "1", "--no-paginate"); err != nil {
-		return quietAWS("s3api list-objects-v2", err)
-	}
-
-	if list.KeyCount == nil || *list.KeyCount != len(list.Contents) || *list.KeyCount > 1 {
-		return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: KeyCount と Contents を読めません")
-	}
-
-	r.check(len(list.Contents) == 1, "Config が受けの Bucket に配信した object が在る（"+auditLandingPrefix+" の下）")
-
-	if len(list.Contents) == 0 {
-		return nil
-	}
-
-	obj := list.Contents[0]
-
-	created, err := time.Parse(time.RFC3339Nano, obj.LastModified)
-	if err != nil || !strings.HasPrefix(obj.Key, auditLandingPrefix) || obj.Key == auditLandingPrefix {
-		return xerrors.Wrap(errAWSResponse, "s3api list-objects-v2: object の key か LastModified を読めません")
-	}
-
-	var ret struct {
-		Retention *struct {
-			Mode  string `json:"Mode"`
-			Until string `json:"RetainUntilDate"`
-		} `json:"Retention"`
-	}
-
-	// replica が無ければ NoSuchKey、在って保持が無ければ NoSuchObjectLockConfiguration で失敗する。
-	err = c.read(&ret, "s3api", "get-object-retention", "--bucket", v.bucket, "--key", obj.Key)
-	absent := xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchKey")
-	unlocked := xerrors.Is(err, errAWSFailed) && strings.Contains(err.Error(), "NoSuchObjectLockConfiguration")
-
-	if err != nil && !absent && !unlocked {
-		return quietAWS("s3api get-object-retention", err)
-	}
-
-	r.check(!absent, "保管庫の同じ key に replica が在る")
-
-	if absent {
-		return nil
-	}
-
-	found := err == nil
-	if found && ret.Retention == nil {
-		return xerrors.Wrap(errAWSResponse, "s3api get-object-retention: Retention がありません")
-	}
-
-	r.check(found, "保管庫の同じ key の replica に保持が付く")
-
-	if !found {
-		return nil
-	}
-
-	until, err := time.Parse(time.RFC3339Nano, ret.Retention.Until)
-	if err != nil {
-		return xerrors.Wrap(errAWSResponse, "s3api get-object-retention: RetainUntilDate を読めません")
-	}
-
-	origin := until.AddDate(0, 0, -days).Sub(created)
-	r.check(ret.Retention.Mode == auditRetentionMode, "replica の保持の mode が "+auditRetentionMode)
-	r.check(origin > -auditRetentionSlack, fmt.Sprintf("replica の保持の期限が、受けの Bucket での作成から %d 日以上（env の root の retention_days）", days))
-	fmt.Fprintf(w, "  replica の保持の起点: 受けの Bucket での作成から %s\n", origin.Round(time.Second))
-
-	return nil
-}
