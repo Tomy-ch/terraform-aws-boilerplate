@@ -8,27 +8,13 @@ import (
 // keyKind は、鍵の種類の公開の語。鍵は、usecase と run の tag と、期待残存の状態と予定日で照らす。
 const keyKind = "kms-key"
 
-// declaration は replica.Declaration（宣言の形と読み方は scripts/lib/replica が持つ）。
+// declaration の形と読み方は scripts/lib/replica が持つ。
 type declaration = replica.Declaration
 
 var errDeclaration = replica.ErrDeclaration
 
-// readDeclaration は replica.ReadDeclaration を呼ぶ。
 func readDeclaration(readFile func(string) ([]byte, error), path string) (declaration, error) {
 	return replica.ReadDeclaration(readFile, path)
-}
-
-// declaredKinds は、宣言した種類の公開の語を、種類の表の順（公開の行に並べる順）で返します。
-func declaredKinds(d declaration) []string {
-	var names []string
-
-	for _, k := range replica.Kinds() {
-		if _, ok := d.Kinds[k.Name]; ok {
-			names = append(names, k.Name)
-		}
-	}
-
-	return names
 }
 
 // namedKinds は、宣言した種類のうち名前で見分けるものを、種類の表の順（列挙する順。Bucket・alias・role）で返します。

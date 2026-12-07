@@ -170,10 +170,11 @@ pre-commit:
       glob: "scripts/**/*.go"
       run: make test-mapping
 
-    # 期待残存の宣言と、それが突き合わせる正本（IAM の接頭辞の表の写し・ci.mk の入口・fixture の directory）。
+    # 期待残存の宣言と、それが突き合わせる正本（IAM の接頭辞の表の写し・ci.mk の入口と検証の中身の段の行・fixture の directory・検証の中身の binary の directory）。
     replica-decl-check:
       glob:
         - "scripts/replica-test/**"
+        - "scripts/replica-probe-*/**"
         - "scripts/lib/replica/**"
         - "scripts/lib/cientry/**"
         - "conftest/plan/decl.json"
