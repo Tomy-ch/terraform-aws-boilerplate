@@ -379,10 +379,19 @@ alarm_ok(rc) if {
 	is_string(a.dimensions["Service Name"])
 	is_string(a.dimensions["VPC Id"])
 	object.keys(a.dimensions) | {k | some k, _ in object.get(rc.change.after_unknown, "dimensions", {})} == {"Endpoint Type", "Service Name", "VPC Endpoint Id", "VPC Id"}
+	endpoint_dimension_ok(rc)
 	a.statistic == "Sum"
 	a.comparison_operator == "GreaterThanThreshold"
 	a.threshold == 0
 	a.actions_enabled == true
+}
+
+# endpoint の ID は作成まで決まらない。決まっているなら文字列、決まっていないなら plan が未知と告げていること。
+endpoint_dimension_ok(rc) if is_string(rc.change.after.dimensions["VPC Endpoint Id"])
+
+endpoint_dimension_ok(rc) if {
+	not "VPC Endpoint Id" in object.keys(rc.change.after.dimensions)
+	rc.change.after_unknown.dimensions["VPC Endpoint Id"] == true
 }
 
 alarms_cover_endpoints if {

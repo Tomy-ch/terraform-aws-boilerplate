@@ -86,7 +86,7 @@ run "creates_nothing_without_consumers" {
   }
 }
 
-# 入力の validation が受ける機能の集合と、導出が持つ語彙を、同じ3つに固定する。片方だけに足すと落ちる。
+# 導出が持つ語彙を、tests/validation.tftest.hcl が受けることを見る3つに固定する。導出にだけ機能を足すと落ちる。validation にだけ足した機能は、渡した plan が導出で失敗する。
 run "serves_exactly_the_capabilities_the_input_accepts" {
   command = plan
 

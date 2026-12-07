@@ -301,6 +301,12 @@ test_violation_statement_with_key_outside_the_allowed_set if {
 	only("[PLAN-PAA-02]", denies(s3_with([object.union(layer, {"NotResource": "arn:aws:s3:::x"})])))
 }
 
+# 正しい layer の文を1つ残すので、文の件数の検査は通る。余分なキーを持つ文そのものを落とす。
+test_violation_gateway_extra_statement_with_key_outside_the_allowed_set if {
+	some m in denies(s3_with([layer, object.union(layer, {"NotResource": "arn:aws:s3:::x"})]))
+	startswith(m, "[PLAN-PAA-02] S3 の gateway 型の VPC Endpoint（module.a.module.gateway_endpoint[0].aws_vpc_endpoint.s3）の Allow の文 1 が")
+}
+
 test_violation_principal_only_statement_for_undeclared_action if {
 	fixture.has("[PLAN-PAA-02]", denies(ecr_with([allow(["ecr:BatchGetImage"]), principal_side(["ecr:GetAuthorizationToken"])])))
 	d := put(paa, "principal_only_actions", ["ecr:GetAuthorizationToken"])
@@ -339,6 +345,7 @@ test_violation_principal_not_star if {
 test_violation_deny_statement_with_principal_not_star if {
 	deny_delete := {"Effect": "Deny", "Principal": {"AWS": account}, "Action": "ecr:DeleteRepository", "Resource": "*"}
 	only("[PLAN-PAA-03]", denies(ecr_with([allow(ecr_actions), deny_delete])))
+	only("[PLAN-PAA-03]", denies(s3_with([layer, {"Effect": "Deny", "Principal": {"AWS": account}, "Action": "s3:DeleteObject", "Resource": "*"}])))
 }
 
 test_violation_type_outside_the_declaration if {
@@ -452,6 +459,9 @@ test_violation_security_group_id_not_known if {
 	msgs := denies(unknown)
 	fixture.has("[PLAN-PAA-05]", msgs)
 	fixture.has("[PLAN-PAA-06] ingress の規則の集合", msgs)
+
+	# その Security Group の規則も無いと、残った組の集合は一致する。宣言の件数との突き合わせだけが落とす。
+	fixture.has("[PLAN-PAA-06] ingress の規則の集合", denies(object.remove(unknown, ["r3"])))
 }
 
 test_violation_actions_differ_from_declaration if {
@@ -474,6 +484,15 @@ test_violation_alarms_do_not_cover_endpoints if {
 	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.remove(base.a1.change.after.dimensions, ["VPC Endpoint Id"]))))
 	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.remove(base.a1.change.after.dimensions, ["VPC Id"]))))
 	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.union(base.a1.change.after.dimensions, {"Subnet Id": "subnet-1"}))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "VPC Id", 1))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "VPC Endpoint Id", null))))
+}
+
+# 次元のキーが after に無く、plan も未知と告げていないなら、監視する endpoint が欠けている。
+test_violation_alarm_endpoint_id_absent_and_not_unknown if {
+	a := base.a1.change.after
+	absent := put(base, "a1", put(base.a1, "change", {"actions": ["create"], "after": put(a, "dimensions", object.remove(a.dimensions, ["VPC Endpoint Id"])), "after_unknown": {"dimensions": {"VPC Endpoint Id": false}}}))
+	only("[PLAN-PAA-08]", denies(absent))
 }
 
 # endpoint の ID は作成まで決まらない。次元のキーが plan で決まらない値として在ればよい。
