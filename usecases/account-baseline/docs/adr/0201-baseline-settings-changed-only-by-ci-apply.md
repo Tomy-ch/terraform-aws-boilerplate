@@ -51,7 +51,7 @@ CI の経路が使えないときにも、break-glass で設定を直せる。�
 
 ### 案C: 設定の中身ごとに SCP を分ける（Config・analyzer・EBS などで1つずつ）
 
-拒む主体の例外が同じなので、分けても読む文が増えるだけである。付け先ごとに直接付けられる SCP の数の上限（10。AWS Organizations の quota の文書）にも早く届く。PolicyStaging には、この変更の後で、外さない既定の `FullAWSAccess` を含めて9つの SCP が直接付く。
+拒む主体の例外が同じなので、分けても読む文が増えるだけである。付け先ごとに直接付けられる SCP の数の上限（10。AWS Organizations の quota の文書）にも早く届く。
 
 ### 評価
 
@@ -74,7 +74,6 @@ CI の経路が使えないときにも、break-glass で設定を直せる。�
 
 - 保証すること: `deny-baseline-stop` が決定1 の Action を拒み、例外がメンバーの env の CI の apply の role だけであること。`deny-enable-region` が `account:EnableRegion` を条件なしに拒むこと
 - 保証しないこと: 管理アカウントでの設定の停止と opt-in のリージョンの有効化。SCP は管理アカウントに効かない
-- 保証しないこと: PolicyStaging から Security・Workloads・Sandbox へ広げるまでの、メンバーでの拒否
 - 保証しないこと: CI の apply の role を書き換えられる主体（メンバーの apply-identity の role、break-glass の role）が、その role を経て設定を止めること
 - 保証しないこと: メンバーで role を作れるか信頼を書き換えられる主体が、`<project>-<env>-ci-apply` の名前の role を作って例外に入ること。例外は名前で当て、アカウントと env の組を問わない
 - 保証しないこと: 代替の連絡先と password policy の変更を拒むこと。決定1 の Action に含めない
