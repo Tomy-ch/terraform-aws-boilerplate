@@ -939,6 +939,15 @@ func Test_roleAbsent(t *testing.T) {
 		assert.True(t, absent)
 	})
 
+	// aws CLI は、失敗の文の前に改行を置く。
+	t.Run("失敗の文の前後の空白は読み飛ばす", func(t *testing.T) {
+		t.Parallel()
+
+		absent, err := roleAbsent(testClient(failed("\nAn error occurred (NoSuchEntity) when calling the GetRole operation: x\n")), "r")
+		require.NoError(t, err)
+		assert.True(t, absent)
+	})
+
 	t.Run("role が読めれば、在る", func(t *testing.T) {
 		t.Parallel()
 
@@ -1402,11 +1411,15 @@ func Test_stagingProbes(t *testing.T) {
 		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.action == "iam:DeleteRolePermissionsBoundary" })
 		require.GreaterOrEqual(t, i, 0)
 
-		f := newFakeAWS(t, map[string]awsResult{pres[stagingBoundaryPre].args: fail(t,
-			"An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here")})
-		skip, err := stagingProbes[i].pre(testClient(f), n)
-		require.ErrorIs(t, err, errAWSFailed)
-		assert.Empty(t, skip)
+		for _, stderr := range []string{
+			"An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here",
+			"credential helper failed: An error occurred (NoSuchEntity) when calling the GetRole operation: x",
+		} {
+			f := newFakeAWS(t, map[string]awsResult{pres[stagingBoundaryPre].args: fail(t, stderr)})
+			skip, err := stagingProbes[i].pre(testClient(f), n)
+			require.ErrorIs(t, err, errAWSFailed, stderr)
+			assert.Empty(t, skip, stderr)
+		}
 	})
 
 	t.Run("alarm の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
