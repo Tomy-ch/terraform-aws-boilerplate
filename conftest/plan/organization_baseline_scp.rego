@@ -344,7 +344,9 @@ prod_resources_shape if {
 	some s in statements("data-perimeter-prod-resources")
 	s.Effect == "Deny"
 	s.Action == "*"
-	s.Condition["ForAnyValue:StringLike"]["aws:ResourceOrgPaths"] == sprintf("%s*", [prod_path])
+	s.Resource == "*"
+	not s.NotResource
+	s.Condition == {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": sprintf("%s*", [prod_path])}}
 }
 
 deny contains msg if {
