@@ -14,6 +14,8 @@
 //	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test leftovers -decl <宣言> -region <region> -work <作業>
+//	replica-test postcheck -decl <宣言> -region <region> -work <作業>
+//	replica-test leftovers-report -decl <宣言> -region <region> -out <報告の置き場> -resident <常駐の project>
 //	replica-test verdict -work <作業>
 //
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
@@ -35,9 +37,20 @@
 // leftovers は検証の段ではなく、掃除の job（ADR-0602 決定13 の掃除の role）が最初に呼ぶ照合である。run を問わず宣言の
 // 接頭辞と tag の複製を、所有の根拠を確かめた消してよい余剰と、消さない余剰に分け、前者を分けた時刻とともに作業
 // ディレクトリの leftovers.json（非公開）へ書く。宣言を読む前に、前の起動の作業ファイルを消し results/leftovers を2で
-// 置き直す（置き直す前に落ちた起動のファイルは、読む側が時刻で退ける）。aws は
-// 読み取りだけを起動する。結果は掃除の作業ディレクトリの results/leftovers へ書き、掃除の driver（scripts/sandbox-cleanup）の
-// verdict と nuke が読む。
+// 置き直す（置き直す前に落ちた起動のファイルは、読む側が時刻で退ける）。同時に、削除の後の照合の results/postcheck も2で
+// 置き直す。aws は読み取りだけを起動する。結果は掃除の作業ディレクトリの results/leftovers へ書き、掃除の driver
+// （scripts/sandbox-cleanup）の verdict と、作業ファイルを読む目的が読む。
+//
+// postcheck は掃除の job の最後の照合で、掃除の driver が消し、鍵の削除を予約した後に、leftovers と同じ列挙と分類を
+// やり直し、消してよい余剰も消さない余剰も残っていないことと、leftovers.json の鍵がどれも削除待ちで予定日が宣言の窓の
+// 内側にあることを確かめる。結果整合のために、限った回数と間隔で読み直す。読み直しの後に、leftovers.json の鍵を参照する
+// alias が無いことを鍵ごとに1回だけ確かめる。aws は読み取りだけを起動し、結果は results/postcheck へ書く。
+//
+// leftovers-report は CI の段ではなく、所有者が手元から自分の profile（AWS_PROFILE。空なら aws を起動しない）で起動する
+// 読み取りだけの報告で、leftovers と同じ列挙と分類の、消してよい余剰と消さない余剰の識別子と理由を、-out のディレクトリ
+// （0700）の非公開の報告（0600）へ書く（ADR-0401 決定16 の、残留の資源を特定する手段）。列挙の前に前の報告を消し、
+// 呼び出し元のアカウントの account alias が `<-resident>-sandbox-<アカウントの ID>` の1つだけでなければ列挙しない。報告は
+// 列挙と分類がすべて通ったときだけ書く。端末には種類ごとの件数と報告の path だけを出し、結果を置かない。
 package main
 
 import (
@@ -63,7 +76,7 @@ var (
 	roleARNPattern  = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
-	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|leftovers|verdict ...（入口ごとの flag は package の概要）")
+	errUsage        = xerrors.New("使い方: replica-test project|apply|present|drift|backend-write|e2e|deny|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict ...（入口ごとの flag は package の概要）")
 	errAWS          = xerrors.New("❌ aws の呼び出しが失敗しました")
 	errNG           = xerrors.New("❌ 期待と合わない結果があります")
 	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
@@ -71,18 +84,20 @@ var (
 
 // modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
 var modeFlags = map[string][]string{
-	"project":        {"decl", "work", "run-id", "run-attempt"},
-	"apply":          {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
-	"present":        {"decl", "region", "run", "work"},
-	"drift":          {"decl", "region", "run", "work", "fixture", "role-arn"},
-	"backend-write":  {"decl", "run", "work", "fixture"},
-	"e2e":            {"decl", "region", "run", "work"},
-	"deny":           {"decl", "region", "run", "work", "resident"},
-	"destroy":        {"decl", "region", "run", "work", "fixture", "role-arn", "expect"},
-	"empty-versions": {"decl", "region", "run", "work"},
-	"residue":        {"decl", "region", "run", "work"},
-	"leftovers":      {"decl", "region", "work"},
-	"verdict":        {"work"},
+	"project":          {"decl", "work", "run-id", "run-attempt"},
+	"apply":            {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
+	"present":          {"decl", "region", "run", "work"},
+	"drift":            {"decl", "region", "run", "work", "fixture", "role-arn"},
+	"backend-write":    {"decl", "run", "work", "fixture"},
+	"e2e":              {"decl", "region", "run", "work"},
+	"deny":             {"decl", "region", "run", "work", "resident"},
+	"destroy":          {"decl", "region", "run", "work", "fixture", "role-arn", "expect"},
+	"empty-versions":   {"decl", "region", "run", "work"},
+	"residue":          {"decl", "region", "run", "work"},
+	"leftovers":        {"decl", "region", "work"},
+	"postcheck":        {"decl", "region", "work"},
+	"leftovers-report": {"decl", "region", "out", "resident"},
+	"verdict":          {"work"},
 }
 
 // awsFunc は aws を起動し、stdout を返します。要求の失敗は *awsError で返す。
@@ -106,8 +121,10 @@ type deps struct {
 	readDir   func(string) ([]os.DirEntry, error)
 	writeFile func(string, []byte, os.FileMode) error
 	mkdirAll  func(string, os.FileMode) error
+	lstat     func(string) (os.FileInfo, error)
 	remove    func(string) error
 	getenv    func(string) string
+	sleep     func(time.Duration)
 }
 
 type options struct {
@@ -123,12 +140,14 @@ type options struct {
 	expect     string
 	runID      string
 	runAttempt string
+	out        string
 }
 
 func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, deps{
 		aws: hostAWS("aws"), terraform: hostTerraform("terraform"), now: time.Now,
-		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, remove: os.Remove, getenv: os.Getenv,
+		readFile: os.ReadFile, readDir: os.ReadDir, writeFile: os.WriteFile, mkdirAll: os.MkdirAll, lstat: os.Lstat, remove: os.Remove,
+		getenv: os.Getenv, sleep: time.Sleep,
 	}))
 }
 
@@ -212,6 +231,7 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 	values := map[string]*string{
 		"decl": &o.decl, "region": &o.region, "run": &o.run, "work": &o.work, "fixture": &o.fixture, "lock": &o.lock,
 		"role-arn": &o.roleARN, "resident": &o.resident, "expect": &o.expect, "run-id": &o.runID, "run-attempt": &o.runAttempt,
+		"out": &o.out,
 	}
 
 	for name, p := range values {
@@ -252,6 +272,8 @@ func (o options) invalid() string {
 		return "-region がリージョンの名前の形に当たりません"
 	case o.work != "" && !filepath.IsAbs(o.work), o.fixture != "" && !filepath.IsAbs(o.fixture):
 		return "-work と -fixture は絶対パスにします（terraform は相対の TF_DATA_DIR と state を fixture から解く）"
+	case o.out != "" && !filepath.IsAbs(o.out):
+		return "-out は絶対パスにします"
 	case o.roleARN != "" && !roleARNPattern.MatchString(o.roleARN):
 		return "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"
 	case o.resident != "" && !residentPattern.MatchString(o.resident):
@@ -307,10 +329,20 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, nil
 	}
 
-	if o.mode == "leftovers" {
+	if o.mode == "leftovers-report" && d.getenv("AWS_PROFILE") == "" {
+		return o, xerrors.Wrap(errPrecondition, "AWS_PROFILE が無いので、aws を起動しません（make の PROFILE= で渡す）")
+	}
+
+	if scan, ok := map[string]func(*job) error{
+		"leftovers": (*job).leftovers, "postcheck": (*job).postcheck, "leftovers-report": (*job).leftoversReport,
+	}[o.mode]; ok {
 		j := &job{o: o, decl: decl, d: d, r: &report{out: out}}
 
-		return o, j.leftovers()
+		if err := scan(j); err != nil {
+			return o, err
+		}
+
+		return o, j.r.result()
 	}
 
 	if !decl.runPattern().MatchString(o.run) {

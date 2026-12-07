@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// errWriter は、書き込みをいつも失敗させる io.Writer。
 type errWriter struct{}
 
 func (errWriter) Write([]byte) (int, error) { return 0, errors.New("書けない") }
@@ -216,20 +215,30 @@ func Test_parseArgs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, options{mode: "nuke", nukeMode: modeDryRun, profile: profile, work: "/work", awsNuke: nukeBin}, o)
 
+		o, err = parseArgs(removeCLIArgs("/work"))
+		require.NoError(t, err)
+		assert.Equal(t, options{mode: "nuke", nukeMode: modeRemove, profile: profile, work: "/work", awsNuke: nukeBin}, o)
+
+		o, err = parseArgs(scheduleCLIArgs("/work"))
+		require.NoError(t, err)
+		assert.Equal(t, options{mode: "schedule-keys", profile: profile, work: "/work"}, o)
+
 		o, err = parseArgs([]string{"verdict", "-work", "/work"})
 		require.NoError(t, err)
 		assert.Equal(t, options{mode: "verdict", work: "/work"}, o)
 	})
 
 	for name, args := range map[string][]string{
-		"引数が無い":           nil,
-		"知らない入口":          {"delete", "-work", "/work"},
-		"入口に無い flag":      {"verdict", "-work", "/work", "-profile", profile},
-		"要る flag が欠ける":    {"nuke", "-mode", modeDryRun, "-work", "/work", "-aws-nuke", nukeBin},
-		"空の値":             {"verdict", "-work", ""},
-		"位置引数が余る":         {"verdict", "-work", "/work", "extra"},
-		"知らない flag":       {"verdict", "-work", "/work", "-no-dry-run"},
-		"形に当たらない値（-mode）": {"nuke", "-mode", "delete", "-profile", profile, "-work", "/work", "-aws-nuke", nukeBin},
+		"引数が無い":                   nil,
+		"知らない入口":                  {"delete", "-work", "/work"},
+		"入口に無い flag":              {"verdict", "-work", "/work", "-profile", profile},
+		"要る flag が欠ける":            {"nuke", "-mode", modeDryRun, "-work", "/work", "-aws-nuke", nukeBin},
+		"空の値":                     {"verdict", "-work", ""},
+		"位置引数が余る":                 {"verdict", "-work", "/work", "extra"},
+		"知らない flag":               {"verdict", "-work", "/work", "-no-dry-run"},
+		"形に当たらない値（-mode）":         {"nuke", "-mode", "delete", "-profile", profile, "-work", "/work", "-aws-nuke", nukeBin},
+		"schedule-keys に -region": {"schedule-keys", "-profile", profile, "-work", "/work", "-region", region},
+		"schedule-keys に -mode":   {"schedule-keys", "-mode", modeRemove, "-profile", profile, "-work", "/work"},
 	} {
 		t.Run(name+"は errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -247,21 +256,23 @@ func Test_options_invalid(t *testing.T) {
 		t.Parallel()
 
 		assert.Empty(t, options{region: region, work: "/w", project: project, expectedAccount: sandbox, nukeMode: modeDryRun, profile: profile}.invalid())
+		assert.Empty(t, options{nukeMode: modeRemove}.invalid())
 		assert.Empty(t, options{}.invalid())
 	})
 
 	long := strings.Repeat("a", maxAlias-len("-sandbox-000000000000"))
 
 	for name, o := range map[string]options{
-		"リージョンの形でない region":       {region: "tokyo"},
-		"相対の -work":               {work: "work"},
-		"大文字の project":            {project: "Tabp"},
-		"ハイフンで終わる project":        {project: "tabp-"},
-		"alias が63文字を超える project": {project: long + "a"},
-		"11桁の -expected-account":  {expectedAccount: "11111111111"},
-		"13桁の -expected-account":  {expectedAccount: "1111111111111"},
-		"dry-run でない -mode":       {nukeMode: "delete"},
-		"空白を含む -profile":          {profile: "a b"},
+		"リージョンの形でない region":            {region: "tokyo"},
+		"相対の -work":                    {work: "work"},
+		"大文字の project":                 {project: "Tabp"},
+		"ハイフンで終わる project":             {project: "tabp-"},
+		"alias が63文字を超える project":      {project: long + "a"},
+		"11桁の -expected-account":       {expectedAccount: "11111111111"},
+		"13桁の -expected-account":       {expectedAccount: "1111111111111"},
+		"dry-run でも remove でもない -mode": {nukeMode: "delete"},
+		"大文字の -mode":                   {nukeMode: "Remove"},
+		"空白を含む -profile":               {profile: "a b"},
 	} {
 		t.Run(name+"は理由を返す", func(t *testing.T) {
 			t.Parallel()
@@ -313,8 +324,8 @@ func Test_run(t *testing.T) {
 		assert.Empty(t, fa.calls)
 	})
 
-	for _, args := range []func(string) []string{guardArgs, nukeCLIArgs} {
-		t.Run(args("/w")[0]+" は AWS_NUKE_ の環境変数が在れば aws も aws-nuke も起動せず、名前だけを出す", func(t *testing.T) {
+	for _, args := range []func(string) []string{guardArgs, nukeCLIArgs, removeCLIArgs, scheduleCLIArgs} {
+		t.Run(strings.Join(args("/w")[:3], " ")+" は AWS_NUKE_ の環境変数が在れば aws も aws-nuke も起動せず、名前だけを出す", func(t *testing.T) {
 			t.Parallel()
 
 			d, fa, fn, work := testDeps(t, guardResponses())
@@ -344,6 +355,44 @@ func Test_run(t *testing.T) {
 		var out bytes.Buffer
 		_, err := run(guardArgs(work), &out, d)
 		require.NoError(t, err, out.String())
+	})
+
+	t.Run("schedule-keys は静的な資格情報の環境変数が在れば aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		d, fa, _, work := testDeps(t, nil)
+		d.getenv = func(k string) string {
+			if k == "AWS_SESSION_TOKEN" {
+				return "x"
+			}
+
+			return ""
+		}
+
+		var out bytes.Buffer
+		_, err := run(scheduleCLIArgs(work), &out, d)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Empty(t, fa.calls)
+	})
+
+	t.Run("nuke -mode remove は aws-nuke が引き受ける role の環境変数が在れば起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		d, _, fn, work := testDeps(t, nil)
+		d.getenv = func(k string) string {
+			if k == "AWS_ASSUME_ROLE_SESSION_NAME" {
+				return "x"
+			}
+
+			return ""
+		}
+		writeGuard(t, work, validGuard())
+		writeLeftovers(t, work, validSet())
+
+		var out bytes.Buffer
+		_, err := run(removeCLIArgs(work), &out, d)
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Empty(t, fn.calls)
 	})
 
 	t.Run("nuke は aws-nuke が引き受ける role の環境変数が在れば起動しない", func(t *testing.T) {

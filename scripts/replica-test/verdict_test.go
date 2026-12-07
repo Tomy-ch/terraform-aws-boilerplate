@@ -7,13 +7,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 )
 
 func resultPath(step string) string {
 	return filepath.Join(work, resultsDir, step)
 }
 
-// allResults は、steps のすべての段に code の結果を置く。
 func allResults(h *harness, code string) {
 	for _, s := range steps {
 		h.fs.files[resultPath(s)] = []byte(code + "\n")
@@ -27,11 +28,14 @@ func Test_options_step(t *testing.T) {
 		o    options
 		want string
 	}{
-		"段の入口は入口の名前":             {options{mode: "residue"}, "residue"},
-		"destroy は -expect を続ける": {options{mode: "destroy", expect: expectNotEmpty}, "destroy-not-empty"},
-		"project は結果を置かない":       {options{mode: "project"}, ""},
-		"verdict は結果を置かない":       {options{mode: "verdict"}, ""},
-		"読めなかった引数は結果を置かない":       {options{}, ""},
+		"段の入口は入口の名前":                {options{mode: "residue"}, "residue"},
+		"destroy は -expect を続ける":    {options{mode: "destroy", expect: expectNotEmpty}, "destroy-not-empty"},
+		"project は結果を置かない":          {options{mode: "project"}, ""},
+		"verdict は結果を置かない":          {options{mode: "verdict"}, ""},
+		"leftovers-report は結果を置かない": {options{mode: "leftovers-report"}, ""},
+		"leftovers は掃除の照合の結果":       {options{mode: "leftovers"}, leftover.Step},
+		"postcheck は削除の後の照合の結果":     {options{mode: "postcheck"}, leftover.PostcheckStep},
+		"読めなかった引数は結果を置かない":          {options{}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -47,8 +51,8 @@ func Test_options_step(t *testing.T) {
 
 		for mode := range modeFlags {
 			switch {
-			case options{mode: mode}.step() == "", mode == "leftovers":
-				// leftovers は掃除の作業ディレクトリへ書き、掃除の driver の verdict が読む（steps の外）。
+			case options{mode: mode}.step() == "", mode == "leftovers", mode == "postcheck":
+				// leftovers と postcheck は掃除の作業ディレクトリへ書き、掃除の driver の verdict が読む（steps の外）。
 				continue
 			case mode == "destroy":
 				for _, expect := range []string{expectNotEmpty, expectClean} {

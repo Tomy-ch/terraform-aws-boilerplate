@@ -250,7 +250,7 @@ jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-identity", "terraform-unlock
 jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-workload", "terraform-unlock-sandbox.yaml:unlock-sandbox-workload"]
 
 # 検証の入口（ci-test-<env>-<use-case>）は、その use case の検証の fixture を apply し destroy する（README.md の「sandbox の検証の job」）。
-# 掃除の入口（ci-cleanup-<env>-<use-case>）は terraform を実行せず、同じ fixture の複製の余剰だけを照らす。
+# 掃除の入口（ci-cleanup-<env>-<use-case>）は terraform を実行せず、同じ fixture の複製の余剰だけを消す。
 [root."usecases/state-backend/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-state-backend", "terraform-test-sandbox.yaml:cleanup-sandbox-state-backend"]
 
@@ -971,9 +971,10 @@ extra = [
   "*.s3-control.ap-northeast-1.amazonaws.com",
 ]
 
-# 照合（replica-test leftovers）は aws CLI で S3・KMS・IAM を読む。掃除の driver（scripts/sandbox-cleanup）の guard は STS・IAM の
-# alias・管理アカウントが共有する SSM の parameter と組織と、KMS の alias の参照先を読み、aws-nuke は起動時に STS・IAM の alias・EC2 の
-# DescribeRegions を呼び、includes の型（S3Bucket・IAMRole・KMSAlias）の一覧を S3・IAM・KMS から取る。terraform は走らせない。
+# 照合（replica-test leftovers）と削除の後の照合（postcheck）は aws CLI で S3・KMS・IAM を読む。掃除の driver
+# （scripts/sandbox-cleanup）の guard は STS・IAM の alias・管理アカウントが共有する SSM の parameter と組織と、KMS の alias の
+# 参照先を読み、aws-nuke は起動時に STS・IAM の alias・EC2 の DescribeRegions を呼び、includes の型（S3Bucket・IAMRole・
+# KMSAlias）の一覧と削除を S3・IAM・KMS へ送り、schedule-keys は KMS の鍵を読んで削除を予約する。terraform は走らせない。
 [job."terraform-test-sandbox.yaml:cleanup-sandbox-state-backend"]
 classes = ["mise", "aws-state"]
 extra = [
