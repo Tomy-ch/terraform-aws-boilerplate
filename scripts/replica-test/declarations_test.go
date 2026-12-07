@@ -349,13 +349,52 @@ func Test_job_checkFixture(t *testing.T) {
 		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
 	})
 
-	t.Run("字下げした output と、コメントの中の output は数えない", func(t *testing.T) {
+	t.Run("行コメントの中の output は数えない", func(t *testing.T) {
 		t.Parallel()
 
 		h := declarationsRepo(t)
-		h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`# output "region" {`+"\n"+`  output "region" {`), 1)
+		h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`# output "region" {`+"\n"+`output "x" {`), 1)
 
 		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+	})
+
+	t.Run("block コメントの中の output は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[fixturePath("state-backend")] = append(outputsTF("x"), []byte("/*\n"+string(stateBackendOutputs())+"*/\n")...)
+
+		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+	})
+
+	t.Run("heredoc の中の output は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[fixturePath("state-backend")] = []byte("locals {\n  x = <<EOT\n" + string(stateBackendOutputs()) + "EOT\n}\n")
+
+		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+	})
+
+	for name, file := range map[string]string{"名前が . で始まる": ".saved.tf", "名前が # で囲まれた": "#outputs.tf#"} {
+		t.Run(name+" file は Terraform が読まないので、その output は数えない", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			h.fs.files[fixturePath("state-backend")] = outputsTF("x")
+			h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), file)] = stateBackendOutputs()
+
+			assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+		})
+	}
+
+	t.Run("解釈できない .tf が在れば NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "main.tf")] = []byte("output \"x\" {\n")
+
+		assert.Contains(t, check(h, testDecl(t)), "検証の fixture の .tf を解釈できない")
 	})
 
 	t.Run("fixture の directory が無ければ NG", func(t *testing.T) {
@@ -508,4 +547,20 @@ func Test_job_checkEntries(t *testing.T) {
 		_, err := check(h, "state-backend")
 		require.ErrorIs(t, err, errPrecondition)
 	})
+}
+
+func Test_loadedByTerraform(t *testing.T) {
+	t.Parallel()
+
+	for name, want := range map[string]bool{
+		"outputs.tf": true, "main.tf": true,
+		"outputs.tf.bak": false, "outputs.tf.json": false, "README.md": false,
+		".saved.tf": false, "outputs.tf~": false, "#outputs.tf#": false, "#outputs.tf": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, loadedByTerraform(name))
+		})
+	}
 }

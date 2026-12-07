@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -46,8 +48,6 @@ var stateBackend = struct {
 	residue: []replica.Residue{{Kind: keyKind, State: "PendingDeletion", DeletionAfterDays: 30, ToleranceHours: 24}},
 	probes:  []string{"backend-write", "e2e", "deny"},
 }
-
-var outputBlockPattern = regexp.MustCompile(`(?m)^output "([a-z][a-z0-9_]*)" \{`)
 
 // declarations は、リポジトリ -repo の期待残存の宣言の全部を読み、宣言どうしと、ほかの正本との食い違いを確かめます
 // （写しと正本のずれの検査）。aws も terraform も起動しない。
@@ -151,7 +151,8 @@ func (j *job) checkDeclaration(d declaration) {
 }
 
 // checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
-// ことを確かめます（宣言の output の名前の誤りを、実環境の apply より前に拾う）。
+// ことを確かめます（宣言の output の名前の誤りを、実環境の apply より前に拾う）。.tf は HCL として解釈し、最上位の output の
+// block だけを数える。解釈できない .tf は NG にする。
 func (j *job) checkFixture(d declaration) {
 	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")
 
@@ -165,7 +166,7 @@ func (j *job) checkFixture(d declaration) {
 	declared := map[string]bool{}
 
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") {
+		if e.IsDir() || !loadedByTerraform(e.Name()) {
 			continue
 		}
 
@@ -176,8 +177,18 @@ func (j *job) checkFixture(d declaration) {
 			return
 		}
 
-		for _, m := range outputBlockPattern.FindAllSubmatch(raw, -1) {
-			declared[string(m[1])] = true
+		f, diags := hclsyntax.ParseConfig(raw, e.Name(), hcl.InitialPos)
+		if diags.HasErrors() {
+			j.r.fail("usecase の検証の fixture の .tf を解釈できない: " + d.Usecase)
+
+			return
+		}
+
+		// ParseConfig の body は常に *hclsyntax.Body です。
+		for _, b := range f.Body.(*hclsyntax.Body).Blocks {
+			if b.Type == "output" && len(b.Labels) == 1 {
+				declared[b.Labels[0]] = true
+			}
 		}
 	}
 
@@ -188,6 +199,14 @@ func (j *job) checkFixture(d declaration) {
 			return
 		}
 	}
+}
+
+// loadedByTerraform は、directory の中の名前 name の file を、Terraform が module の設定として読むかを返します。
+// 名前が . で始まる file、~ で終わる file、# で囲まれた file は、接尾辞が .tf でも読まれない。
+func loadedByTerraform(name string) bool {
+	ignored := strings.HasPrefix(name, ".") || strings.HasSuffix(name, "~") || (strings.HasPrefix(name, "#") && strings.HasSuffix(name, "#"))
+
+	return strings.HasSuffix(name, ".tf") && !ignored
 }
 
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを

@@ -502,7 +502,7 @@ func Test_job_postcheck_declarationDiffers(t *testing.T) {
 	t.Parallel()
 
 	for name, edit := range map[string]func(s *leftover.Set){
-		"作業ファイルに、宣言に無い種類が在る": func(s *leftover.Set) {
+		"作業ファイルに、宣言の種類が無い": func(s *leftover.Set) {
 			delete(s.Kinds, "kms-alias")
 			delete(s.Deletable, "kms-alias")
 		},
@@ -529,6 +529,30 @@ func Test_job_postcheck_declarationDiffers(t *testing.T) {
 			assert.Empty(t, h.aws.calls)
 		})
 	}
+}
+
+func Test_job_postcheck_undeclaredKind(t *testing.T) {
+	t.Parallel()
+
+	t.Run("作業ファイルに、宣言に無い種類が在れば、aws を起動せずに 2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		withPre(t, h, preSet())
+
+		start := strings.Index(declJSON, `"kms-alias":`)
+		end := strings.Index(declJSON, `"iam-role":`)
+		require.Positive(t, start)
+		require.Greater(t, end, start)
+
+		h.fs.files["decl.json"] = []byte(declJSON[:start] + declJSON[end:])
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(postcheckArgs(), &out, h.d), out.String())
+		assert.Contains(t, out.String(), "余剰の作業ファイルの種類か tag が、-decl の宣言と違います")
+		assert.Empty(t, h.aws.calls)
+	})
 }
 
 // 種類の表に名前で見分ける種類を足して、driver の対応を足し忘れると、その種類を列挙しないまま「残っていない」と読む。
