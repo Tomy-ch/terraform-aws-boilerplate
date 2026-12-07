@@ -386,7 +386,7 @@ func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile,
 	if err != nil {
 		return s, err
 	}
-	bucket, err := bucketName(project, env, "tfstate", s.Account, s.Region)
+	bucket, err := bucketName(project, env, tfoutput.BucketState, s.Account, s.Region)
 	if err != nil {
 		return s, err
 	}

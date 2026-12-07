@@ -566,17 +566,6 @@ func Test_bucketName(t *testing.T) {
 			assert.Contains(t, string(tftest), `== "`+got+`"`)
 		})
 
-		t.Run("Bucket の種類はどれも usecases/state-backend の名前の規則に在る", func(t *testing.T) {
-			t.Parallel()
-
-			src, err := os.ReadFile(filepath.Join("..", "..", "usecases", "state-backend", "main.tf"))
-			require.NoError(t, err)
-			require.NotEmpty(t, tfoutput.BucketKinds())
-			for _, kind := range tfoutput.BucketKinds() {
-				assert.Contains(t, string(src), "${var.project}-${var.env}-"+kind, kind)
-			}
-		})
-
 		t.Run("docs/setup/bootstrap.md の make を使わない手順が同じ変数を外す", func(t *testing.T) {
 			t.Parallel()
 

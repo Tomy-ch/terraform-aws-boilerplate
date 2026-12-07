@@ -6,7 +6,7 @@
 // project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
 //
 //	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
-//	      [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>]
+//	      [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>[,...]]
 //	      [-users <label>=<user 名>[,...] [-groups <label>=<group 名>[,...]]]
 //	      [-environments <env>[,<env>...] -repo <owner>/<repo> [-replace]]
 //
@@ -46,9 +46,13 @@
 //	                       instance と IMDSv1 の利用）を読む。資格情報のアカウントは、-org-profile（管理アカウントの report の
 //	                       role の profile）で組織から引いた <project>-<env> の ID と比べる（-usecase・-env・-org-profile。-ids で ID も出す）
 //	ec2-defaults-check     3.15 手順5: ec2-defaults を付けた後に、-env のメンバーアカウントの資格情報で、使えるすべてのリージョンの、
-//	output-read-check          3.12 手順9: env のアカウントで、plan と apply の出力の全文を、読み手の permission set の role が読め、-deny-profiles の permission set の role（read-only。管理アカウントでは organization_admin も）が AccessDenied で読めず、読み手が identity root の state を読めない（-env はそのアカウントの env、-region はその identity root の provider の region）
 //	                       ec2-defaults が値を課す項目のそれぞれが、課した値であり declarative policy の管理であることを確かめる。
 //	                       資格情報のアカウントは ec2-impact と同じく比べる（-usecase・-env・-org-profile）
+//	output-read-check      3.12 手順9: -env のアカウントで、plan と apply の出力の全文を、読み手の permission set
+//	                       （terraform_plan）の role が取り出せ、-deny-profiles の permission set の role（read_only。
+//	                       管理アカウントでは organization_admin も）が AccessDenied で読めず、読み手が identity root の
+//	                       state を読めないことを確かめる。資格情報のアカウントは、Bucket の名前（env とアカウントを含む）が
+//	                       在ることでだけ確かめる（-usecase・-env・-deny-profiles。-region はその identity root の region）
 //	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
 //
 // 入口（bootstrap の手順書。資格情報は bootstrap の一時 IAM user）:
@@ -106,7 +110,8 @@
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
 // zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
 // Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報、ec2-impact・ec2-defaults-check の
-// -env のアカウントでない資格情報、member-email-update・ec2-report・ec2-impact・ec2-defaults-check の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
+// -env のアカウントでない資格情報、output-read-check の permission set の role でない資格情報と足りない -deny-profiles、
+// member-email-update・ec2-report・ec2-impact・ec2-defaults-check の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
 // env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main

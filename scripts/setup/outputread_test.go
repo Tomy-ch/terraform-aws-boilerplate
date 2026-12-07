@@ -45,6 +45,13 @@ module "output_kms" {
 	name = "${var.project}-${var.env}-tfoutput"
 }
 `
+	orBackendDecl = `terraform {
+	backend "s3" {
+		key    = "identity/terraform.tfstate"
+		region = "ap-northeast-1"
+	}
+}
+`
 	orAccount   = "111111111111"
 	orKeyARN    = "arn:aws:kms:ap-northeast-1:111111111111:key/marker-key-id"
 	orPlan      = "tabp-dev-tfplan-111111111111-ap-northeast-1-an"
@@ -86,6 +93,8 @@ func orCIEntry(kind, env, root, role string) string {
 func orFiles() map[string]string {
 	return map[string]string{
 		path.Join(testUsecase, accessFile):       orAccessTF,
+		"env/dev/identity/backend.tf":            orBackendDecl,
+		"env/admin/identity/backend.tf":          orBackendDecl,
 		"env/dev/identity/main.tf":               orRootTF("dev", "tabp-terraform-plan"),
 		"env/admin/identity/main.tf":             orRootTF("admin", "tabp-terraform-plan"),
 		"usecases/state-backend/main.tf":         orBackendTF,
@@ -437,6 +446,7 @@ func Test_readSSOCaller(t *testing.T) {
 		"接尾辞の無い名前":                "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp/s",
 		"接尾辞が空の名前":                "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp_/s",
 		"permission set の名前が空":    "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO__abc/s",
+		"session の名前が空":           "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp_abc/",
 		"session の段が無い":           "arn:aws:sts::" + orAccount + ":assumed-role/AWSReservedSSO_tabp_abc",
 	}
 
@@ -758,6 +768,17 @@ func Test_readOutputReadDecl(t *testing.T) {
 		"一覧に read_only が無い": {"dev", func(m map[string]string) {
 			m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, "read_only ", "viewer ", 1)
 		}, errDeclShape},
+		"一覧に terraform_plan が無い": {"dev", func(m map[string]string) {
+			m[path.Join(testUsecase, accessFile)] = strings.Replace(orAccessTF, "terraform_plan ", "planner ", 1)
+		}, errDeclShape},
+		"backend.tf が無い":   {"dev", func(m map[string]string) { delete(m, "env/dev/identity/backend.tf") }, errHCL},
+		"backend の s3 が無い": {"dev", func(m map[string]string) { m["env/dev/identity/backend.tf"] = "terraform {}\n" }, errDeclShape},
+		"backend の key が state-backend の key と違う": {"dev", func(m map[string]string) {
+			m["env/dev/identity/backend.tf"] = strings.Replace(orBackendDecl, "identity/terraform.tfstate", "identity/new.tfstate", 1)
+		}, errDeclShape},
+		"backend の key が字面でない": {"dev", func(m map[string]string) {
+			m["env/dev/identity/backend.tf"] = strings.Replace(orBackendDecl, `"identity/terraform.tfstate"`, "var.key", 1)
+		}, errDeclShape},
 		"state-backend が無い": {"dev", func(m map[string]string) { delete(m, backend) }, errHCL},
 		"state の key が無い": {"dev", func(m map[string]string) {
 			m[backend] = strings.Replace(orBackendTF, "identity_state_key", "other_key", 1)
@@ -779,6 +800,51 @@ func Test_readOutputReadDecl(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
+}
+
+func Test_backendKey(t *testing.T) {
+	t.Parallel()
+
+	key := func(src string) (string, error) {
+		o := testOptions()
+		o.readFile = readFiles(map[string]string{"env/dev/identity/backend.tf": src})
+
+		return backendKey(o, "env/dev/identity")
+	}
+
+	t.Run("backend s3 の key を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := key(orBackendDecl)
+		require.NoError(t, err)
+		assert.Equal(t, "identity/terraform.tfstate", got)
+	})
+
+	broken := map[string]string{
+		"backend が無い":    "terraform {}\n",
+		"別の種類の backend":  strings.Replace(orBackendDecl, `"s3"`, `"local"`, 1),
+		"backend s3 が2つ": orBackendDecl + orBackendDecl,
+		"key が無い":        strings.Replace(orBackendDecl, "key ", "path", 1),
+		"key が字面でない":     strings.Replace(orBackendDecl, `"identity/terraform.tfstate"`, "local.k", 1),
+	}
+
+	for name, src := range broken {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := key(src)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
+	t.Run("ファイルが無ければ errHCL", func(t *testing.T) {
+		t.Parallel()
+
+		o := testOptions()
+		o.readFile = readFiles(nil)
+		_, err := backendKey(o, "env/dev/identity")
+		require.ErrorIs(t, err, errHCL)
+	})
 }
 
 func Test_singleModule(t *testing.T) {
@@ -935,10 +1001,26 @@ func Test_latestObject(t *testing.T) {
 	t.Run("同じ時刻なら key の大きい方を選ぶ", func(t *testing.T) {
 		t.Parallel()
 
-		same := []listedObject{{"pr/b-x", "2026-12-07T00:00:00+00:00"}, {"pr/c-x", "2026-12-07T00:00:00+00:00"}, {"pr/a-x", "2026-12-07T00:00:00+00:00"}}
+		same := []listedObject{{"pr/b/1-1-x", "2026-12-07T00:00:00+00:00"}, {"pr/c/1-1-x", "2026-12-07T00:00:00+00:00"}, {"pr/a/1-1-x", "2026-12-07T00:00:00+00:00"}}
 		got, _, err := latestObject(same, "-x")
 		require.NoError(t, err)
-		assert.Equal(t, "pr/c-x", got)
+		assert.Equal(t, "pr/c/1-1-x", got)
+	})
+
+	t.Run("最後の段が run と attempt の番号で始まらない key は、いちばん新しくても選ばない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, key := range []string{
+			"apply/manual-dev-identity.txt", "apply/-dev-identity.txt", "apply/1-dev-identity.txt", "apply/1-1-1-dev-identity.txt",
+			"apply/a-1-dev-identity.txt", "apply/1-1-dev-identity.txt/x", "apply/1-1x-dev-identity.txt",
+		} {
+			got, found, err := latestObject([]listedObject{
+				{"apply/5-1-dev-identity.txt", "2026-12-01T00:00:00+00:00"}, {key, "2026-12-31T00:00:00+00:00"},
+			}, "-dev-identity.txt")
+			require.NoError(t, err, key)
+			assert.True(t, found, key)
+			assert.Equal(t, "apply/5-1-dev-identity.txt", got, key)
+		}
 	})
 
 	t.Run("末尾の合う object が無ければ false", func(t *testing.T) {
@@ -953,7 +1035,7 @@ func Test_latestObject(t *testing.T) {
 	t.Run("末尾の合う object の時刻を読めなければ errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
-		_, _, err := latestObject([]listedObject{{"pr/1-x", "yesterday"}}, "-x")
+		_, _, err := latestObject([]listedObject{{"pr/1-1-x", "yesterday"}}, "-x")
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 }

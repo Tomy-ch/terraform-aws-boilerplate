@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -30,12 +30,15 @@ const (
 	accessFile            = "internal/access/main.tf"
 	permissionSetsLocal   = "permission_sets"
 	permissionSetResource = "aws_ssoadmin_permission_set"
-	// readOnlySet・organizationAdminSet は、全文を読めないことを確かめる相手の permission set の、一覧の key。
-	// organization_admin は管理アカウントにだけ割り当てる。
+	// readerSet は、全文の読み手の permission set の、一覧の key（ADR-0602 決定13、state-backend/ADR-0201 決定10）。
+	// readOnlySet・organizationAdminSet は、全文を読めないことを確かめる相手。organization_admin は管理アカウントに
+	// だけ割り当てる。
+	readerSet            = "terraform_plan"
 	readOnlySet          = "read_only"
 	organizationAdminSet = "organization_admin"
 
 	rootMainFile       = "main.tf"
+	rootBackendFile    = "backend.tf"
 	stateBackendModule = "state_backend"
 	outputKeyModule    = "output_kms"
 	identityKeyLocal   = "identity_state_key"
@@ -196,9 +199,9 @@ func readOutputReadDecl(o options) (outputReadDecl, error) {
 		return outputReadDecl{}, err
 	}
 
-	d := outputReadDecl{readOnly: sets[readOnlySet], orgAdmin: sets[organizationAdminSet]}
-	if d.readOnly == "" || d.orgAdmin == "" {
-		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "locals の "+permissionSetsLocal+" に "+readOnlySet+" か "+organizationAdminSet+" がありません")
+	d := outputReadDecl{reader: sets[readerSet], readOnly: sets[readOnlySet], orgAdmin: sets[organizationAdminSet]}
+	if d.reader == "" || d.readOnly == "" || d.orgAdmin == "" {
+		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "locals の "+permissionSetsLocal+" に "+readerSet+"・"+readOnlySet+"・"+organizationAdminSet+" のどれかがありません")
 	}
 
 	rootDir := cientry.RootIdentity.Dir(o.env)
@@ -225,9 +228,8 @@ func readOutputReadDecl(o options) (outputReadDecl, error) {
 		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "module "+stateBackendModule+" の project か env が、-project・-env と違います")
 	}
 
-	d.reader = values["output_reader_permission_set_name"]
-	if d.reader == d.readOnly || d.reader == d.orgAdmin || !slices.Contains(slices.Collect(maps.Values(sets)), d.reader) {
-		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "output_reader_permission_set_name が、読めないことを確かめる相手か、permission set の一覧に無い名前です")
+	if values["output_reader_permission_set_name"] != d.reader {
+		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "output_reader_permission_set_name が、permission set "+readerSet+" の名前ではありません")
 	}
 
 	backend, err := parseFile(o.readFile, path.Join(rootDir, values["source"], rootMainFile))
@@ -237,6 +239,15 @@ func readOutputReadDecl(o options) (outputReadDecl, error) {
 
 	if d.stateKey, err = localLiteral(backend, identityKeyLocal); err != nil {
 		return outputReadDecl{}, err
+	}
+
+	used, err := backendKey(o, rootDir)
+	if err != nil {
+		return outputReadDecl{}, err
+	}
+
+	if used != d.stateKey {
+		return outputReadDecl{}, xerrors.Wrap(errDeclShape, "identity root の backend の key が、state-backend の "+identityKeyLocal+" と違います")
 	}
 
 	key, err := singleModule(backend, outputKeyModule)
@@ -265,6 +276,34 @@ func readOutputReadDecl(o options) (outputReadDecl, error) {
 	}
 
 	return d, nil
+}
+
+// backendKey は、root の backend "s3" の key（Terraform が実際に state を置く key）。
+func backendKey(o options, rootDir string) (string, error) {
+	body, err := parseFile(o.readFile, path.Join(rootDir, rootBackendFile))
+	if err != nil {
+		return "", err
+	}
+
+	var found []*hclsyntax.Block
+
+	for _, tf := range body.Blocks {
+		if tf.Type != "terraform" {
+			continue
+		}
+
+		for _, b := range tf.Body.Blocks {
+			if b.Type == "backend" && len(b.Labels) == 1 && b.Labels[0] == "s3" {
+				found = append(found, b)
+			}
+		}
+	}
+
+	if len(found) != 1 {
+		return "", xerrors.Wrapf(errDeclShape, "%s の backend \"s3\" が %d 件", path.Join(rootDir, rootBackendFile), len(found))
+	}
+
+	return literalString(found[0].Body.Attributes["key"])
 }
 
 // localLiteral は、body の locals の name の、空でない字面の文字列。
@@ -303,7 +342,7 @@ func readSSOCaller(c *client) (ssoCaller, error) {
 	}
 
 	p := strings.Split(m[3], "/")
-	if len(p) != 3 || p[0] != "assumed-role" || !strings.HasPrefix(p[1], ssoRolePrefix) {
+	if len(p) != 3 || p[0] != "assumed-role" || p[2] == "" || !strings.HasPrefix(p[1], ssoRolePrefix) {
 		return ssoCaller{}, xerrors.Wrap(errPrecondition, "資格情報が、IAM Identity Center の permission set の role のセッションではありません")
 	}
 
@@ -425,8 +464,11 @@ func listObjects(c *client, bucket, prefix, owner string) ([]listedObject, error
 	}
 }
 
-// latestObject は、objs のうち key が suffix で終わるものの、LastModified が最も新しい1件の key。同じ時刻なら key の
-// 大きい方。無ければ false。
+// outputKeyName は、全文の key の最後の段の頭（`<run の番号>-<attempt の番号>`。scripts/tf-local の planKey・applyKey）。
+var outputKeyName = regexp.MustCompile(`^[0-9]+-[0-9]+$`)
+
+// latestObject は、objs のうち、key の最後の段が `<run>-<attempt>` に suffix を続けた形のものの、LastModified が最も
+// 新しい1件の key。同じ時刻なら key の大きい方。無ければ false。
 func latestObject(objs []listedObject, suffix string) (string, bool, error) {
 	var (
 		key  string
@@ -434,7 +476,8 @@ func latestObject(objs []listedObject, suffix string) (string, bool, error) {
 	)
 
 	for _, obj := range objs {
-		if !strings.HasSuffix(obj.Key, suffix) {
+		name, ok := strings.CutSuffix(path.Base(obj.Key), suffix)
+		if !ok || !outputKeyName.MatchString(name) {
 			continue
 		}
 
