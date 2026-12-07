@@ -684,17 +684,53 @@ var stagingProbes = []stagingProbe{
 	},
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyGuardDutyNotificationChange", forwardRole),
-	// permissions boundary の削除は、role が在れば、拒まれなかったときに boundary を外す。role が無いことを読んでから打つ。
-	absentProbe(stagingProbe{
+	// permissions boundary の削除は、role が在れば、拒まれなかったときに boundary を外す。名指すのは試し専用の名前ではなく
+	// 転送の role の名前そのものなので、role が無いことを、GetRole の応答の code と操作の名前の完全一致で読んでから打つ。
+	{
 		policy: "deny-detection-stop", sid: "DenyGuardDutyNotificationChange",
 		action: "iam:DeleteRolePermissionsBoundary", operation: "DeleteRolePermissionsBoundary",
 		resource: func(n stagingNames) string { return n.arn("iam", "", "role/"+forwardRole(n)) },
 		args: func(n stagingNames) []string {
 			return []string{"iam", "delete-role-permissions-boundary", "--role-name", forwardRole(n)}
 		},
-	}, noSuchEntity, func(n stagingNames) []string {
-		return []string{"iam", "get-role", "--role-name", forwardRole(n)}
-	}, func(n stagingNames) string { return "role " + forwardRole(n) }),
+		pre: func(c *client, n stagingNames) (string, error) {
+			absent, err := roleAbsent(c, forwardRole(n))
+			if err != nil || absent {
+				return "", err
+			}
+
+			return "role " + forwardRole(n) + " が在る", nil
+		},
+	},
+}
+
+// roleAbsent は、role が無いことを、iam get-role の失敗の code が NoSuchEntity で、操作の名前が GetRole であることで読む。
+// 成功は在る（false）。別の code の失敗と、code を読めない失敗は、無いと確かめられないので、その失敗を返す。
+func roleAbsent(c *client, role string) (bool, error) {
+	res, err := c.call("", "iam", "get-role", "--role-name", role)
+	if err == nil {
+		return false, nil
+	}
+
+	if !xerrors.Is(err, errAWSFailed) {
+		return false, err
+	}
+
+	fields, ok := publicdiag.CLI(res.stderr)
+	if !ok {
+		return false, err
+	}
+
+	got := map[string]string{}
+	for _, f := range fields {
+		got[f.Name] = f.Value
+	}
+
+	if got["code"] != noSuchEntity || got["operation"] != "GetRole" {
+		return false, err
+	}
+
+	return true, nil
 }
 
 // forwardRole は、GuardDuty の通知の転送の role の名前。sandbox には無いはずである。

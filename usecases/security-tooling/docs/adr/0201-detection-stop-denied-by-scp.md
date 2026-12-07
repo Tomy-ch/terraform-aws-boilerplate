@@ -108,7 +108,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 
 ## 未確認
 
-Service Authorization Reference（2026-12-06 に取得）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、文ごとに1つか2つの Action（`DenyTrailAlarmChange` は `cloudwatch:DeleteAlarms`、`DenyGuardDutyNotificationChange` は `iam:DeleteRolePolicy` と `iam:DeleteRolePermissionsBoundary`）だけを打つので、下の mute rule と `events:*` は試しでは分からず、Policy Test が文書の形だけを見る。
+Service Authorization Reference（2026-12-06 に取得）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、試す文ごとに1つか2つの Action（`DenyTrailAlarmChange` は `cloudwatch:DeleteAlarms`、`DenyGuardDutyNotificationChange` は `iam:DeleteRolePolicy` と `iam:DeleteRolePermissionsBoundary`）だけを打つので、下の mute rule と `events:*` は試しでは分からず、Policy Test が文書の形だけを見る。
 
 - `cloudwatch:PutAlarmMuteRule` の必須の resource 型は `alarm-mute-rule` で、`alarm` は必須でない。mute rule の要求が alarm の ARN を評価に載せないなら、`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は mute rule による通知の抑止を拒まない
 - `kms:DeleteAlias`・`kms:UpdateAlias` は alias と key の両方を必須の resource 型に持つ。存在しない alias への要求は鍵の ARN を持たないので、`DenyTrailAliasChange` は PolicyStaging では試さない
