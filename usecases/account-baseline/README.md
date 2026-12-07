@@ -136,7 +136,6 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 - 設定を弱める変更を、CI の実 plan で見ること。`PLAN-ACB-*` は reference の mock の plan にだけ掛かる。CI の実 plan に掛かる Policy（[`conftest/plan/README.md`](../../conftest/plan/README.md) が列挙する）に `plan.account_baseline` は無い
 - 設定の削除と置換を止めること。`plan.stateful_protection` は CI の実 plan に掛かり、配線した root（`env/admin/`・`env/security/`・`env/log-archive/`）の plan だけを見る
 - 管理アカウントでの設定の停止と変更を拒むこと。SCP は管理アカウントに効かない（[account-baseline/ADR-0201](docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定6）
-- メンバーでの設定の停止と opt-in のリージョンの有効化を、SCP を Security・Workloads・Sandbox へ広げる前に拒むこと。新しい SCP は PolicyStaging に付けて始める（同 決定5）
 - 管理アカウントで opt-in のリージョンが有効にされることを拒むこと。管理アカウントには SCP が効かず、有効なリージョンの検出は plan の postcondition だけである
 - SSM Automation が作る既定の Log Group（`/aws/ssm/automation/executeScript`）の暗号化と保持日数。出力先を CloudWatch にする設定だけを持つ
 - 実際の AWS で、apply の role の `aws:RequestedRegion` の Deny が集合の外の要求を拒むこと（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) の保証しないこと）
