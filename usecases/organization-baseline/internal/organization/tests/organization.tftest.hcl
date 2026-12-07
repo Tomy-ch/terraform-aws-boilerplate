@@ -155,6 +155,16 @@ run "policies" {
   }
 
   assert {
+    condition = (
+      length(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement) == 1 &&
+      jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Effect == "Deny" &&
+      keys(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition) == ["ArnNotLike"] &&
+      keys(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition.ArnNotLike) == ["aws:PrincipalArn"]
+    )
+    error_message = "state の書き込みの拒否は、Effect が Deny の文1つで、Condition は ArnNotLike の aws:PrincipalArn だけです。"
+  }
+
+  assert {
     condition = toset(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition.ArnNotLike["aws:PrincipalArn"]) == toset(concat(
       flatten([for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : [
         for suffix in ["apply", "apply-identity", "unlock", "unlock-identity"] : "arn:aws:iam::*:role/tabp-${env}-ci-${suffix}"
@@ -329,7 +339,7 @@ run "attachments" {
       "deny-enable-region",
       "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している ec2-defaults と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
 
   # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
@@ -765,6 +775,25 @@ run "bootstrap_member_envs" {
   assert {
     condition     = keys(output.bootstrapping_account_ids) == ["dev", "prd", "stg"]
     error_message = "bootstrapping_account_ids が、立ち上げ中の dev・stg・prd だけを返していません。"
+  }
+}
+
+# 立ち上げ中のアカウントが無い形（env/admin/identity の値）。
+run "bootstrap_closed" {
+  command = apply
+
+  variables {
+    bootstrapping = []
+  }
+
+  assert {
+    condition = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-state-write" } == {
+      "deny-state-write/security"               = "ou-exam-security"
+      "deny-state-write/workloads"              = "ou-exam-workload"
+      "deny-state-write/sandbox"                = "ou-exam-sandboxx"
+      "deny-state-write/policy-staging-sandbox" = "ou-exam-stagingx"
+    }
+    error_message = "deny-state-write は、立ち上げ中のアカウントが無くても Security・Workloads・Sandbox と PolicyStaging の写しに付きます（organization-baseline/ADR-0101 決定10）。"
   }
 }
 

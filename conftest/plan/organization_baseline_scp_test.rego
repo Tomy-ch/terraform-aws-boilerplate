@@ -194,6 +194,13 @@ test_violation_scp_missing_one_target if {
 	fixture.has("[PLAN-ORG-01] policy deny-root-user の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
+test_violation_state_write_missing_one_ou if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-deny-state-write", "target_id": target_ids.Workloads}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, kept)
+	fixture.has("[PLAN-ORG-01] policy deny-state-write の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
 # 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。
 test_violation_rcp_prod_principals_on_nonprod if {
 	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-prod-principals", target_ids.NonProd)]))
