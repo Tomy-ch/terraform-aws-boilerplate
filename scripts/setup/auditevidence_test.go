@@ -2886,7 +2886,7 @@ func Test_checkAuditWriter(t *testing.T) {
 			code := execute([]string{"audit-writer-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
 			assert.Equal(t, c.code, code)
 			assert.NotEmpty(t, out.String())
-			assertNoIdentifiers(t, out.String())
+			assertNoAuditIdentifiers(t, out.String())
 
 			if c.code == 2 {
 				assert.Contains(t, out.String(), "❌ ")
@@ -2934,7 +2934,7 @@ func Test_checkAuditWriter(t *testing.T) {
 			code := execute([]string{"audit-writer-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-since", c.since}, &out, d)
 			assert.Equal(t, c.code, code)
 			assert.Contains(t, out.String(), c.want)
-			assertNoIdentifiers(t, out.String())
+			assertNoAuditIdentifiers(t, out.String())
 		})
 	}
 }

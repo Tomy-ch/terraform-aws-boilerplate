@@ -125,8 +125,8 @@ func utc(t *testing.T, s string) time.Time {
 	return at
 }
 
-// assertNoIdentifiers は、出力か失敗の文に、アカウントの ID・ARN・Bucket の名前・key・組織の ID が現れないこと。
-func assertNoIdentifiers(t *testing.T, text string) {
+// assertNoAuditIdentifiers は、出力か失敗の文に、アカウントの ID・ARN・Bucket の名前・key・組織の ID が現れないこと。
+func assertNoAuditIdentifiers(t *testing.T, text string) {
 	t.Helper()
 
 	assert.NotRegexp(t, `[0-9]{12}`, text)
@@ -556,7 +556,7 @@ func Test_checkConfigSourcePolicy(t *testing.T) {
 				assert.Contains(t, out, d)
 			}
 
-			assertNoIdentifiers(t, out)
+			assertNoAuditIdentifiers(t, out)
 		})
 	}
 
@@ -712,7 +712,7 @@ func Test_listLanding(t *testing.T) {
 
 			seen, _, err := collect(t, responses, false, "2026/12/4/ConfigHistory/x.json.gz")
 			require.ErrorIs(t, err, errAWSResponse)
-			assertNoIdentifiers(t, err.Error())
+			assertNoAuditIdentifiers(t, err.Error())
 			assert.NotContains(t, seen, "2026/12/4/ConfigHistory/x.json.gz", "読めない頁の中身を visit に渡さない")
 		})
 	}
@@ -853,7 +853,7 @@ func Test_numberedSegments(t *testing.T) {
 
 			_, _, err := run(t, 1, 12, func(int) bool { return false }, "3", segment)
 			require.ErrorIs(t, err, errAWSResponse)
-			assertNoIdentifiers(t, err.Error())
+			assertNoAuditIdentifiers(t, err.Error())
 		})
 	}
 	t.Run("一覧の失敗を返す", func(t *testing.T) {
@@ -1090,7 +1090,7 @@ func Test_firstDelivery(t *testing.T) {
 
 		_, _, _, err := run(t, nil, map[string]awsResult{listObjects(prefix): pageOf(t, "", nil, [2]string{history, "yesterday"})})
 		require.ErrorIs(t, err, errAWSResponse)
-		assertNoIdentifiers(t, err.Error())
+		assertNoAuditIdentifiers(t, err.Error())
 	})
 
 	t.Run("一覧の失敗を返す", func(t *testing.T) {
@@ -1174,7 +1174,7 @@ func Test_findConfigDelivery(t *testing.T) {
 				listObjects(tokyo): ok(noObjects),
 			})
 			require.ErrorIs(t, err, errAWSResponse)
-			assertNoIdentifiers(t, err.Error())
+			assertNoAuditIdentifiers(t, err.Error())
 		})
 	}
 
@@ -1283,7 +1283,7 @@ func Test_findConfigDelivery(t *testing.T) {
 		_, _, _, err := run(t, nil, map[string]awsResult{listConfigRegions: fail(t,
 			"An error occurred (AccessDenied) when calling the ListObjectsV2 operation: on resource: "+landingARN+"/"+auditConfigBase)})
 		require.ErrorIs(t, err, errAWSFailed)
-		assertNoIdentifiers(t, err.Error())
+		assertNoAuditIdentifiers(t, err.Error())
 	})
 }
 
@@ -1331,7 +1331,7 @@ func Test_checkConfigReplica(t *testing.T) {
 		require.NoError(t, res)
 		assert.Equal(t, 4, strings.Count(out, "✅"))
 		assert.Contains(t, out, originLine+"5m0s\n")
-		assertNoIdentifiers(t, out)
+		assertNoAuditIdentifiers(t, out)
 		assert.Equal(t, []string{getReplicaRet}, f.joined())
 	})
 
@@ -1419,7 +1419,7 @@ func Test_checkConfigReplica(t *testing.T) {
 			assert.Contains(t, out, "❌ "+c.ng)
 			assert.Equal(t, 1, strings.Count(out, "❌"))
 			assert.Equal(t, c.lines, strings.Count(out, "\n")-1, "見出しを除いた行の数")
-			assertNoIdentifiers(t, out)
+			assertNoAuditIdentifiers(t, out)
 		})
 	}
 
@@ -1445,7 +1445,7 @@ func Test_checkConfigReplica(t *testing.T) {
 		_, _, err, _ := run(t, with(good(), getReplicaRet, fail(t, denied)))
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Contains(t, err.Error(), "AccessDenied（GetObjectRetention）")
-		assertNoIdentifiers(t, err.Error())
+		assertNoAuditIdentifiers(t, err.Error())
 	})
 }
 
@@ -1488,7 +1488,7 @@ func Test_checkConfigSource(t *testing.T) {
 		assert.Equal(t, 5, strings.Count(out, "✅"))
 		assert.Contains(t, out, "✅ Config（admin）が受けの Bucket に配信した object が在る（いつの配信かは見ていない）\n")
 		assert.Contains(t, out, "✅ Config（admin）: 保管庫の同じ key に replica が在る\n")
-		assertNoIdentifiers(t, out)
+		assertNoAuditIdentifiers(t, out)
 	})
 
 	t.Run("配信が無ければ、その行を NG にし、replica を読まない", func(t *testing.T) {
@@ -1571,7 +1571,7 @@ func Test_checkConfigSources(t *testing.T) {
 		assert.Equal(t, 5, strings.Count(out, "✅ Config（admin）"))
 		assert.Equal(t, 5, strings.Count(out, "✅ Config（log-archive）"))
 		assert.Less(t, strings.Index(out, "Config（admin）"), strings.Index(out, "Config（log-archive）"), "宣言の順で出す")
-		assertNoIdentifiers(t, out)
+		assertNoAuditIdentifiers(t, out)
 	})
 
 	missing := map[string]struct {
@@ -1594,7 +1594,7 @@ func Test_checkConfigSources(t *testing.T) {
 			assert.Contains(t, out, c.line)
 			assert.Equal(t, 1, strings.Count(out, "❌"))
 			assert.Equal(t, 5, strings.Count(out, "✅ Config（log-archive）"))
-			assertNoIdentifiers(t, out)
+			assertNoAuditIdentifiers(t, out)
 		})
 	}
 
