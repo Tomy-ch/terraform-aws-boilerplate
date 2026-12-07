@@ -486,13 +486,20 @@ test_violation_alarms_do_not_cover_endpoints if {
 	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", object.union(base.a1.change.after.dimensions, {"Subnet Id": "subnet-1"}))))
 	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "VPC Id", 1))))
 	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "VPC Endpoint Id", null))))
+	only("[PLAN-PAA-08]", denies(after_with("a1", "dimensions", put(base.a1.change.after.dimensions, "VPC Endpoint Id", 1))))
 }
 
 # 次元のキーが after に無く、plan も未知と告げていないなら、監視する endpoint が欠けている。
 test_violation_alarm_endpoint_id_absent_and_not_unknown if {
 	a := base.a1.change.after
-	absent := put(base, "a1", put(base.a1, "change", {"actions": ["create"], "after": put(a, "dimensions", object.remove(a.dimensions, ["VPC Endpoint Id"])), "after_unknown": {"dimensions": {"VPC Endpoint Id": false}}}))
-	only("[PLAN-PAA-08]", denies(absent))
+	without := put(a, "dimensions", object.remove(a.dimensions, ["VPC Endpoint Id"]))
+	every unknown in [{"dimensions": {"VPC Endpoint Id": false}}, {"dimensions": {}}, {"dimensions": true}, {}] {
+		only("[PLAN-PAA-08]", denies(put(base, "a1", put(base.a1, "change", {"actions": ["create"], "after": without, "after_unknown": unknown}))))
+	}
+
+	# after に null のキーが在るなら、plan が未知と告げていても、決まっていない値として扱わない。
+	null_key := put(a, "dimensions", put(a.dimensions, "VPC Endpoint Id", null))
+	only("[PLAN-PAA-08]", denies(put(base, "a1", put(base.a1, "change", {"actions": ["create"], "after": null_key, "after_unknown": {"dimensions": {"VPC Endpoint Id": true}}}))))
 }
 
 # endpoint の ID は作成まで決まらない。次元のキーが plan で決まらない値として在ればよい。
