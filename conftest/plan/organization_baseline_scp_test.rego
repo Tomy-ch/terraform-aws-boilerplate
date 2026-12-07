@@ -832,6 +832,133 @@ test_violation_baseline_stop_policy_name if {
 	}
 }
 
+baseline_deny(rcs, d) := all if {
+	all := p.deny with input as fixture.plan(rcs) with data.policy_plan as {"organization_baseline": d}
+}
+
+baseline_subset(msgs) := {m | some m in msgs; startswith(m, "[PLAN-ORG-09] deny-baseline-stop")}
+
+baseline_content_rcs(content) := replace_rc(
+	baseline_rcs(valid_statements),
+	change(baseline_address, "aws_organizations_policy", set_key(baseline_after(valid_statements), "content", content)),
+)
+
+baseline_unreadable := "[PLAN-ORG-00] policy deny-baseline-stop の文書が plan で決まらないか、JSON として読めません"
+
+test_violation_baseline_stop_no_statements if {
+	every content in [json.marshal({"Version": "2012-10-17", "Statement": []}), json.marshal({"Version": "2012-10-17"})] {
+		got := baseline_deny(baseline_content_rcs(content), decl)
+		"[PLAN-ORG-00] policy deny-baseline-stop が文を持ちません" in got
+		baseline_subset(got) == {r1(0)} | {r7(a) | some a in lower_set(baseline_actions)}
+	}
+}
+
+test_violation_baseline_stop_policy_absent if {
+	got := baseline_deny([rc | some rc in baseline_rcs(valid_statements); rc.address != baseline_address], decl)
+	sprintf("[PLAN-ORG-00] 宣言した %s が入力にありません", [baseline_address]) in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_content_unknown if {
+	rc := {"address": baseline_address, "type": "aws_organizations_policy", "change": {"actions": ["create"], "after": object.remove(baseline_after(valid_statements), ["content"]), "after_unknown": {"content": true}}}
+	got := baseline_deny(replace_rc(baseline_rcs(valid_statements), rc), decl)
+	baseline_unreadable in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_content_not_json if {
+	got := baseline_deny(baseline_content_rcs("{"), decl)
+	baseline_unreadable in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_missing_from_declaration if {
+	d := object.union(object.remove(decl, ["policies"]), {"policies": object.remove(decl.policies, ["deny-baseline-stop"])})
+	got := baseline_deny(baseline_rcs(valid_statements), d)
+	"[PLAN-ORG-00] 宣言の policies に deny-baseline-stop がありません" in got
+	baseline_subset(got) == set()
+}
+
+test_violation_baseline_stop_apply_roles_other_project_in_document if {
+	got := baseline_violations([
+		with_exceptions(other_statement, apply_roles("other")),
+		with_exceptions(config_statement, array.concat(apply_roles("other"), [config_role])),
+	])
+	got == {
+		r_exceptions(0, {v | some v in apply_roles("other")}),
+		r_exceptions(1, {v | some v in apply_roles("other")} | {config_role}),
+	}
+}
+
+test_violation_baseline_stop_exceptions_swapped if {
+	got := baseline_violations([
+		with_exceptions(other_statement, array.concat(apply_roles("tabp"), [config_role])),
+		with_exceptions(config_statement, apply_roles("tabp")),
+	])
+	got == {r_exceptions(0, expected_exceptions[1]), r_exceptions(1, expected_exceptions[0])}
+}
+
+test_violation_baseline_stop_action_empty if {
+	got := baseline_violations(swap(0, with_actions(other_statement, [])))
+	got == {r5(0)} | {r7(a) | some a in lower_set(baseline_other_actions)}
+}
+
+test_violation_baseline_stop_action_unknown_only if {
+	got := baseline_violations(swap(0, with_actions(other_statement, ["ec2:StartInstances"])))
+	got == {r5(0)} | {r7(a) | some a in lower_set(baseline_other_actions)}
+}
+
+test_violation_baseline_stop_other_extra_action if {
+	got := baseline_violations(swap(0, with_actions(other_statement, array.concat(baseline_other_actions, ["ec2:StartInstances"]))))
+	got == {r6(0, {"ec2:startinstances"}, set())}
+}
+
+test_violation_baseline_stop_action_in_both_case if {
+	got := baseline_violations(swap(0, with_actions(other_statement, array.concat(baseline_other_actions, ["CONFIG:STOPCONFIGURATIONRECORDER"]))))
+	got == {r5(0), r8("config:stopconfigurationrecorder")}
+}
+
+test_violation_baseline_stop_config_role_case if {
+	v := "arn:aws:iam::444444444444:role/Tabp-sandbox-ci-integration-config"
+	got := baseline_violations(swap(1, with_exceptions(config_statement, array.concat(apply_roles("tabp"), [v]))))
+	got == {r_exceptions(1, expected_exceptions[0] | {v})}
+}
+
+test_violation_baseline_stop_policy_name_prefixed if {
+	after := set_key(baseline_after(valid_statements), "name", "x-tabp-deny-baseline-stop")
+	rcs := replace_rc(baseline_rcs(valid_statements), change(baseline_address, "aws_organizations_policy", after))
+	baseline_msgs(rcs, decl) == {r14}
+}
+
+test_violation_baseline_stop_not_action if {
+	every i, s in valid_statements {
+		got := baseline_violations(swap(i, object.union(object.remove(s, ["Action"]), {"NotAction": s.Action})))
+		got == {r2(i), r5(i)} | {r7(a) | some a in lower_set(s.Action)}
+	}
+}
+
+test_violation_baseline_stop_wildcard_action if {
+	got := baseline_violations(swap(1, with_actions(config_statement, array.concat(baseline_config_actions, ["config:*"]))))
+	got == {r6(1, {"config:*"}, set())}
+	every i, s in valid_statements {
+		baseline_violations(swap(i, with_actions(s, ["*"]))) == {r5(i)} | {r7(a) | some a in lower_set(s.Action)}
+	}
+}
+
+test_violation_baseline_stop_sandbox_absent_from_plan if {
+	rcs := [rc | some rc in baseline_rcs(valid_statements); rc.address != sandbox_address]
+	baseline_msgs(rcs, decl) == {r13}
+}
+
+test_violation_baseline_stop_condition_not_object if {
+	every i, s in valid_statements {
+		every condition in ["x", ["x"]] {
+			got := baseline_violations(swap(i, set_key(s, "Condition", condition)))
+			got == {r9(i), r_exceptions(i, set())}
+		}
+	}
+}
+
 account_decl := object.union(decl, {
 	"accounts": object.union(decl.accounts, {"security": {"address": "module.o.aws_organizations_account.this[\"security\"]", "ou": "Security"}}),
 	"policies": object.union(decl.policies, {"deny-bootstrap-role": "module.o.aws_organizations_policy.this[\"deny-bootstrap-role\"]"}),
