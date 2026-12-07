@@ -143,7 +143,7 @@ define CI_TEST
 	$$rt empty-versions $$common -region "$$region" || true; \
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
 	$$rt residue $$common -region "$$region" || true; \
-	./$(SCRIPT_BIN)/replica-test verdict -work $(call CI_TEST_WORK,$(1),$(2))
+	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))
 endef
 
 # 掃除の入口の作業の置き場（replica-test leftovers・postcheck と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。
