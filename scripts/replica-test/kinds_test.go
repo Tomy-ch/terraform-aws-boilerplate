@@ -447,7 +447,7 @@ func Test_noKeyKind(t *testing.T) {
 		var out bytes.Buffer
 
 		r := replica.NewReport(&out)
-		checkResidue(r, d, inventory{}, thisRun, nil, now)
+		checkResidue(r, d, inventory{}, thisRun, nil, now, true)
 
 		require.NoError(t, r.Result())
 		assert.Equal(t, "✅ 複製の接頭辞の Bucket は残っていない\n", out.String())

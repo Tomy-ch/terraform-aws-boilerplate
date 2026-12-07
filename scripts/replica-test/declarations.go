@@ -66,7 +66,7 @@ var stateBackend = struct {
 //   - file の名前は `<usecase>.json`
 //   - 接頭辞は、互いに同じでも前方一致でもない（短いほうの複製の project の形が、長いほうの run の名前を受ける）
 //   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
-//   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
+//   - usecase の集合は、ci.mk の検証の入口の usecase の集合と同じ。消す種類を宣言する usecase の集合は、掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
@@ -118,7 +118,7 @@ func (j *job) declarations() error {
 		return err
 	}
 
-	if err := j.checkEntries(slices.Sorted(maps.Keys(prefixes))); err != nil {
+	if err := j.checkEntries(decls); err != nil {
 		return err
 	}
 
@@ -334,27 +334,44 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	return nil
 }
 
-// checkEntries は、宣言の usecase の集合が、ci.mk の検証の入口と掃除の入口の usecase の集合と同じことを確かめます。
-// ci.mk を読めなければ replica.ErrPrecondition にする。
-func (j *job) checkEntries(usecases []string) error {
+// checkEntries は、ci.mk の検証の入口の usecase の集合が宣言の usecase の集合と同じことと、掃除の入口の usecase の集合が、消す
+// 種類（delete が none でない種類）を宣言する usecase の集合と同じことを確かめます。消し方が全部 none の usecase は、掃除の入口を
+// 持たない（消すものの無い掃除の job は、何も消さずに照合だけを走らせる）。
+func (j *job) checkEntries(decls []declaration) error {
 	entries, err := j.d.ciEntries(j.o.repo)
 	if err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, "ci.mk の入口を読めません")
 	}
 
-	for _, kind := range []string{cientry.Test, cientry.Cleanup} {
+	var all, cleaned []string
+
+	for _, d := range decls {
+		all = append(all, d.Usecase)
+
+		if d.Deletes() {
+			cleaned = append(cleaned, d.Usecase)
+		}
+	}
+
+	for _, c := range []struct {
+		kind, text string
+		want       []string
+	}{
+		{cientry.Test, "宣言の usecase の集合が、ci.mk の ci-test-<env>-<usecase> の入口の usecase と違う", all},
+		{cientry.Cleanup, "消す種類を宣言する usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う（消し方が全部 none の usecase は、掃除の入口を持たない）", cleaned},
+	} {
 		var got []string
 
 		for _, e := range entries {
-			if e.Kind.Name == kind {
+			if e.Kind.Name == c.kind {
 				got = append(got, e.Usecase)
 			}
 		}
 
 		slices.Sort(got)
 
-		if !slices.Equal(got, usecases) {
-			j.r.Fail("宣言の usecase の集合が、ci.mk の ci-" + kind + "-<env>-<usecase> の入口の usecase と違う")
+		if !slices.Equal(got, slices.Sorted(slices.Values(c.want))) {
+			j.r.Fail(c.text)
 		}
 	}
 

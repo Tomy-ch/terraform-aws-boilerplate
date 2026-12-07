@@ -106,7 +106,9 @@ func withOther(h *harness) {
 	h.fs.Files[filepath.Join(repo, declarationsDir, "other.json")] = []byte(otherDeclJSON)
 	h.fs.Files[fixturePath("other")] = outputsTF("region", "bucket_name")
 	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
-	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend", "other"), nil }
+	h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+		return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: "other"}), nil
+	}
 	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("other", "check"))
 	h.fs.Files[probeMain("other")] = []byte("package main\n")
 }
@@ -276,7 +278,7 @@ func Test_job_declarations(t *testing.T) {
 			h.d.ciEntries = func(string) ([]cientry.Entry, error) {
 				return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Cleanup}, Usecase: "other"}), nil
 			}
-		}, "❌ 宣言の usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う\n"},
+		}, "❌ 消す種類を宣言する usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う（消し方が全部 none の usecase は、掃除の入口を持たない）\n"},
 		"file の名前が usecase と違う": {func(h *harness) {
 			h.fs.Files[filepath.Join(repo, declarationsDir, "state.json")] = h.fs.Files[filepath.Join(repo, declarationsDir, "state-backend.json")]
 			delete(h.fs.Files, filepath.Join(repo, declarationsDir, "state-backend.json"))
@@ -305,12 +307,15 @@ func Test_job_declarations(t *testing.T) {
 				return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Cleanup}, Usecase: "other"}), nil
 			}
 		}, "❌ 宣言の usecase の集合が、ci.mk の ci-test-<env>-<usecase> の入口の usecase と違う\n"},
-		"掃除の入口の無い usecase": {func(h *harness) {
+		"消し方が全部 none の usecase が掃除の入口を持つ": {func(h *harness) {
 			withOther(h)
+			h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend", "other"), nil }
+		}, "❌ 消す種類を宣言する usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う（消し方が全部 none の usecase は、掃除の入口を持たない）\n"},
+		"消す種類を宣言する usecase が掃除の入口を持たない": {func(h *harness) {
 			h.d.ciEntries = func(string) ([]cientry.Entry, error) {
-				return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Usecase: "other"}), nil
+				return []cientry.Entry{{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: "state-backend"}}, nil
 			}
-		}, "❌ 宣言の usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う\n"},
+		}, "❌ 消す種類を宣言する usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う（消し方が全部 none の usecase は、掃除の入口を持たない）\n"},
 		"宣言の無い usecase の入口": {func(h *harness) {
 			h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend", "other"), nil }
 		}, "❌ 宣言の usecase の集合が、ci.mk の ci-test-<env>-<usecase> の入口の usecase と違う\n"},
@@ -353,7 +358,7 @@ func Test_job_declarations(t *testing.T) {
 
 		code, out := runDeclarations(h)
 		assert.Equal(t, 1, code, out)
-		assert.Equal(t, "❌ 宣言の usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う\n"+replica.ErrNG.Error()+"\n", out)
+		assert.Equal(t, "❌ 消す種類を宣言する usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う（消し方が全部 none の usecase は、掃除の入口を持たない）\n"+replica.ErrNG.Error()+"\n", out)
 	})
 }
 
@@ -579,10 +584,28 @@ func Test_job_checkPolicyPrefixes(t *testing.T) {
 func Test_job_checkEntries(t *testing.T) {
 	t.Parallel()
 
-	check := func(h *harness, usecases ...string) (string, error) {
+	const (
+		testDiffers    = "❌ 宣言の usecase の集合が、ci.mk の ci-test-<env>-<usecase> の入口の usecase と違う\n"
+		cleanupDiffers = "❌ 消す種類を宣言する usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う（消し方が全部 none の usecase は、掃除の入口を持たない）\n"
+	)
+
+	other := func(t *testing.T) declaration {
+		t.Helper()
+
+		d, err := readDeclaration(func(string) ([]byte, error) { return []byte(otherDeclJSON), nil }, "other.json")
+		require.NoError(t, err)
+
+		return d
+	}
+
+	testEntry := func(usecase string) cientry.Entry {
+		return cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: usecase}
+	}
+
+	check := func(h *harness, decls ...declaration) (string, error) {
 		var out bytes.Buffer
 
-		err := (&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkEntries(usecases)
+		err := (&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkEntries(decls)
 
 		return out.String(), err
 	}
@@ -590,28 +613,63 @@ func Test_job_checkEntries(t *testing.T) {
 	t.Run("検証と掃除の入口の usecase が宣言と同じなら何も出さない", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := check(declarationsRepo(t), "state-backend")
+		out, err := check(declarationsRepo(t), testDecl(t))
 		require.NoError(t, err)
 		assert.Empty(t, out)
 	})
 
-	t.Run("入口の無い usecase は、検証と掃除の両方で NG", func(t *testing.T) {
+	t.Run("消し方が全部 none の usecase は、検証の入口だけを持てば何も出さない", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := check(declarationsRepo(t), "other", "state-backend")
+		h := declarationsRepo(t)
+		h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+			return append(entries("state-backend"), testEntry("other")), nil
+		}
+
+		out, err := check(h, other(t), testDecl(t))
 		require.NoError(t, err)
-		assert.Equal(t, 2, strings.Count(out, "❌"))
+		assert.Empty(t, out)
 	})
 
-	t.Run("入口が1件も無ければ NG", func(t *testing.T) {
+	t.Run("消し方が全部 none の usecase が掃除の入口を持てば NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("other", "state-backend"), nil }
+
+		out, err := check(h, other(t), testDecl(t))
+		require.NoError(t, err)
+		assert.Equal(t, cleanupDiffers, out)
+	})
+
+	t.Run("消す種類を宣言する usecase が掃除の入口を持たなければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.d.ciEntries = func(string) ([]cientry.Entry, error) { return []cientry.Entry{testEntry("state-backend")}, nil }
+
+		out, err := check(h, testDecl(t))
+		require.NoError(t, err)
+		assert.Equal(t, cleanupDiffers, out)
+	})
+
+	t.Run("検証の入口の無い usecase は NG", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := check(declarationsRepo(t), other(t), testDecl(t))
+		require.NoError(t, err)
+		assert.Equal(t, testDiffers, out)
+	})
+
+	t.Run("入口が1件も無ければ、検証と掃除の両方で NG", func(t *testing.T) {
 		t.Parallel()
 
 		h := declarationsRepo(t)
 		h.d.ciEntries = func(string) ([]cientry.Entry, error) { return nil, nil }
 
-		out, err := check(h, "state-backend")
+		out, err := check(h, testDecl(t))
 		require.NoError(t, err)
-		assert.Equal(t, 2, strings.Count(out, "❌"))
+		assert.Equal(t, testDiffers+cleanupDiffers, out)
 	})
 
 	t.Run("ci.mk を読めなければ replica.ErrPrecondition", func(t *testing.T) {
@@ -620,7 +678,7 @@ func Test_job_checkEntries(t *testing.T) {
 		h := declarationsRepo(t)
 		h.d.ciEntries = func(string) ([]cientry.Entry, error) { return nil, errors.New("x") }
 
-		_, err := check(h, "state-backend")
+		_, err := check(h, testDecl(t))
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 	})
 }
