@@ -104,3 +104,25 @@ variable "log_archive_account_id" {
   type        = string
   default     = null
 }
+
+variable "replica_prefixes" {
+  description = "実環境テストの複製を作る usecase と、その複製の名前の接頭辞の対応（deployment-identity/ADR-0201 決定23）。検証の role と掃除の role の Allow の Resource と、掃除の role の鍵の tag の条件を、この接頭辞から組む。"
+  type        = map(string)
+  nullable    = false
+
+  validation {
+    condition     = length(var.replica_prefixes) > 0 && alltrue([for u, p in var.replica_prefixes : can(regex("^[a-z][a-z0-9-]{0,63}$", u)) && can(regex("^[a-z]{2,8}$", p))])
+    error_message = "replica_prefixes は空にせず、key は usecase の名前、値は英小文字2〜8文字の接頭辞にしてください。"
+  }
+
+  validation {
+    condition     = contains(keys(var.replica_prefixes), "state-backend")
+    error_message = "replica_prefixes は、state-backend の接頭辞を持たせてください。検証の role と掃除の role の文は、その複製の名前から組みます。"
+  }
+
+  # 同じ接頭辞と、片方が他方の前方一致になる接頭辞は、usecase の名前の空間を重ねる。
+  validation {
+    condition     = alltrue([for ka, a in var.replica_prefixes : alltrue([for kb, b in var.replica_prefixes : ka == kb || !startswith(a, b)])])
+    error_message = "replica_prefixes の接頭辞は、互いの前方一致にしないでください（同じ値も受けません）。"
+  }
+}

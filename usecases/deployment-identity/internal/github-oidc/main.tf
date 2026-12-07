@@ -270,7 +270,7 @@ resource "aws_iam_policy" "security_tooling_read" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
-# audit-evidence の管理。log-archive と sandbox の apply の role に付ける（deployment-identity/ADR-0201 決定13・17）。
+# audit-evidence の管理。log-archive の apply の role に付ける（deployment-identity/ADR-0201 決定13・17）。
 resource "aws_iam_policy" "audit_evidence" {
   count = local.object_lock_configurable ? 1 : 0
 

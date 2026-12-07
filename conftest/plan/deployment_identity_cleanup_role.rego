@@ -10,6 +10,15 @@ di := object.get(data.policy_plan, "deployment_identity", {})
 
 cfg := object.get(di, "cleanup_role", null)
 
+usecases := object.get(di, "replica_usecases", null)
+
+# usecase ごとの、複製の名前の後ろの形（決定24 の列挙）。
+usecase_names := {"state-backend": {
+	"bucket": `tf(state|plan|apply)`,
+	"role": `ci-\*`,
+	"alias": `(tfstate|tfoutput)`,
+}}
+
 in_module(a) if {
 	is_string(a)
 	startswith(a, lib.di_module)
@@ -24,6 +33,36 @@ token(v) if {
 tag_key(v) if {
 	is_string(v)
 	regex.match(`^[a-z0-9]+:[a-z]+$`, v)
+}
+
+prefix_shaped(v) if {
+	is_string(v)
+	regex.match(`^[a-z]{2,8}$`, v)
+}
+
+# 接頭辞は互いの前方一致にしない（同じ値も受けない）。
+disjoint(u1, _, u2, _) if u1 == u2
+
+disjoint(u1, p1, u2, p2) if {
+	u1 != u2
+	not startswith(p1, p2)
+}
+
+usecases_well_formed if {
+	is_object(usecases)
+	count(usecases) > 0
+	object.keys(usecases) == object.keys(usecase_names)
+	every u, c in usecases {
+		token(u)
+		is_object(c)
+		object.keys(c) == {"prefix"}
+		prefix_shaped(c.prefix)
+	}
+	every u1, c1 in usecases {
+		every u2, c2 in usecases {
+			disjoint(u1, c1.prefix, u2, c2.prefix)
+		}
+	}
 }
 
 well_formed if {
@@ -125,6 +164,11 @@ has_resources(s, required) if {
 unconditioned(s) if not "Condition" in object.keys(s)
 
 # --- 00: 宣言と入力 ---
+
+deny contains msg if {
+	not usecases_well_formed
+	msg := sprintf("[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_usecases が、複製を作る usecase（%v）ごとに接頭辞（prefix。英小文字2〜8文字で、互いの前方一致でない）だけを持つ object ではありません", [sort([u | some u, _ in usecase_names])])
+}
 
 deny contains msg if {
 	not well_formed
@@ -332,25 +376,27 @@ region := r if {
 region_known if is_string(region)
 
 forms_known if {
+	usecases_well_formed
 	names_known
 	region_known
 	management_known
 }
 
 # region は instance の region に限るので * もほかの region も受けない。共有の parameter は管理アカウントのもの。
-form_regex := {
-	"bucket": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-%s-an$`, [partition, cfg.env, account, region]),
-	"object": sprintf(`^arn:%s:s3:::itsb\*-%s-tf(state|plan|apply)-%s-%s-an/\*$`, [partition, cfg.env, account, region]),
-	"role": sprintf(`^arn:%s:iam::%s:role/itsb\*-%s-ci-\*$`, [partition, account, cfg.env]),
-	"key": sprintf(`^arn:%s:kms:%s:%s:key/\*$`, [partition, region, account]),
-	"alias": sprintf(`^arn:%s:kms:%s:%s:alias/itsb\*-%s-(tfstate|tfoutput)$`, [partition, region, account, cfg.env]),
-	"parameter": sprintf(`^arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids$`, [partition, region, management, project]),
-	"any": `^\*$`,
+form_regexes := {
+	"bucket": [sprintf(`^arn:%s:s3:::%s\*-%s-%s-%s-%s-an$`, [partition, c.prefix, cfg.env, usecase_names[u].bucket, account, region]) | some u, c in usecases],
+	"object": [sprintf(`^arn:%s:s3:::%s\*-%s-%s-%s-%s-an/\*$`, [partition, c.prefix, cfg.env, usecase_names[u].bucket, account, region]) | some u, c in usecases],
+	"role": [sprintf(`^arn:%s:iam::%s:role/%s\*-%s-%s$`, [partition, account, c.prefix, cfg.env, usecase_names[u].role]) | some u, c in usecases],
+	"key": [sprintf(`^arn:%s:kms:%s:%s:key/\*$`, [partition, region, account])],
+	"alias": [sprintf(`^arn:%s:kms:%s:%s:alias/%s\*-%s-%s$`, [partition, region, account, c.prefix, cfg.env, usecase_names[u].alias]) | some u, c in usecases],
+	"parameter": [sprintf(`^arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids$`, [partition, region, management, project])],
+	"any": [`^\*$`],
 } if forms_known
 
 in_form(r, f) if {
 	is_string(r)
-	regex.match(form_regex[f], r)
+	some pattern in form_regexes[f]
+	regex.match(pattern, r)
 }
 
 deny contains msg if {
@@ -368,12 +414,16 @@ some_form(r, forms) if {
 	in_form(r, f)
 }
 
-# --- 04: 鍵の削除の予約と鍵の側の alias の削除が、run の tag の条件に限られること ---
+# --- 04: 鍵の削除の予約と鍵の側の alias の削除が、usecase ごとの run と usecase の tag の条件に限られること ---
 
-# tag の key は宣言（cleanup_role の run_tag・usecase_tag）の字面で、project から組まない。
-tag_condition := {
-	"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): "itsb*"},
-	"Null": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): "false"},
+# tag の key は宣言（cleanup_role の run_tag・usecase_tag）の字面で、project から組まない。run の接頭辞と usecase の値は、
+# 同じ usecase の対でだけ受ける。
+tag_conditions := {c |
+	some u, uc in usecases
+	c := {
+		"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): sprintf("%s*", [uc.prefix])},
+		"StringEquals": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): u},
+	}
 }
 
 deny contains msg if {
@@ -383,8 +433,8 @@ deny contains msg if {
 	lower(a) in {"kms:schedulekeydeletion", "kms:deletealias"}
 	some r in resources(s)
 	in_form(r, "key")
-	not object.get(s, "Condition", null) == tag_condition
-	msg := sprintf("[PLAN-CLEAN-04] %s: 掃除の role の %s の鍵（%s）への Allow が、条件 %s だけに限られていません", [cfg.policy, a, r, json.marshal(tag_condition)])
+	not object.get(s, "Condition", null) in tag_conditions
+	msg := sprintf("[PLAN-CLEAN-04] %s: 掃除の role の %s の鍵（%s）への Allow が、usecase ごとの条件（%s）のどれか1つだけに限られていません", [cfg.policy, a, r, json.marshal(sort([c | some c in tag_conditions]))])
 }
 
 # --- 05: 信頼条件の environment ---
@@ -410,4 +460,69 @@ deny contains msg if {
 	some s in trust_statements
 	not trusted_environment(s)
 	msg := sprintf("[PLAN-CLEAN-05] %s の信頼条件の sub が、environment %s を名指していません", [cfg.role, cfg.environment])
+}
+
+# --- 07: 決定24 の文が、文書にすべて在ること ---
+
+# 02〜04 は一覧の外を拒む。文から Action か Resource を1つ消しても、残りは一覧の内に在るので、欠けは別に見る。
+key_arn := sprintf("arn:%s:kms:%s:%s:key/*", [partition, region, account])
+
+normalized(s) := {
+	"actions": {lower(a) | some a in actions(s)},
+	"resources": {r | some r in resources(s)},
+	"condition": object.get(s, "Condition", {}),
+}
+
+statement(action_names, resource_names, c) := {"actions": {lower(a) | some a in action_names}, "resources": {r | some r in resource_names}, "condition": c}
+
+# 共有の account の ID の parameter の読み取りは、掃除の driver の guard がアカウントの取り違えの確かめに使う。
+common_required := {
+	statement(["s3:ListAllMyBuckets"], ["*"], {}),
+	statement(["kms:DescribeKey", "kms:ListResourceTags"], [key_arn], {}),
+	statement(["kms:ListKeys"], ["*"], {}),
+	statement(["kms:ListAliases"], ["*"], {}),
+	statement(["iam:ListRoles"], ["*"], {}),
+	statement(["ec2:DescribeRegions"], ["*"], {}),
+	statement(["iam:ListAccountAliases"], ["*"], {}),
+	statement(["organizations:DescribeOrganization"], ["*"], {}),
+	statement(["ssm:GetParameter"], [sprintf("arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids", [partition, region, management, project])], {}),
+} if forms_known
+
+usecase_tag_condition(u, prefix) := {
+	"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): sprintf("%s*", [prefix])},
+	"StringEquals": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): u},
+}
+
+usecase_required("state-backend", prefix) := {
+	statement(["s3:GetBucketLocation", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketTagging", "s3:ListBucket", "s3:ListBucketVersions"], buckets, {}),
+	statement(["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:PutBucketLogging"], buckets, {}),
+	statement(["s3:DeleteObject", "s3:DeleteObjectVersion"], [sprintf("%s/*", [b]) | some b in buckets], {}),
+	statement(["kms:ScheduleKeyDeletion"], [key_arn], usecase_tag_condition("state-backend", prefix)),
+	statement(["kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s*-%s-%s", [partition, region, account, prefix, cfg.env, n]) | some n in ["tfstate", "tfoutput"]], {}),
+	statement(["kms:DeleteAlias"], [key_arn], usecase_tag_condition("state-backend", prefix)),
+	statement(["iam:DeleteRole", "iam:GetRole"], [sprintf("arn:%s:iam::%s:role/%s*-%s-ci-*", [partition, account, prefix, cfg.env])], {}),
+} if {
+	buckets := [sprintf("arn:%s:s3:::%s*-%s-%s-%s-%s-an", [partition, prefix, cfg.env, n, account, region]) | some n in ["tfstate", "tfplan", "tfapply"]]
+}
+
+required := common_required | {s | some u, c in usecases; some s in usecase_required(u, c.prefix)}
+
+# not の中に関数の呼び出しを直に書くと、呼び出しが未定義のときに規則ごと未定義になる。
+has_required(u, prefix) if count(usecase_required(u, prefix)) > 0
+
+# usecase の表（usecase_names）に在って文の一覧（usecase_required）を持たない usecase は、07 が何も求めないまま通る。
+deny contains msg if {
+	forms_known
+	some u, c in usecases
+	not has_required(u, c.prefix)
+	msg := sprintf("[PLAN-CLEAN-00] %s: usecase %s の、決定24 の文の一覧がありません。その usecase の文の欠けを見られません", [cfg.policy, u])
+}
+
+present := {normalized(s) | some s in allows}
+
+deny contains msg if {
+	forms_known
+	some e in required
+	not e in present
+	msg := sprintf("[PLAN-CLEAN-07] %s: 掃除の role の文書に、決定24 の文（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
 }
