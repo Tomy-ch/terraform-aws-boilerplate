@@ -129,7 +129,7 @@ test_LY001_deny_fixture_internals_missing if {
 }
 
 test_LY001_deny_fixture_internals_names_malformed if {
-	every bad in ["i", [], ["i", "i"], [1], [""], {"k": "i"}, ["a/b"], ["../x"], ["."], [".."]] {
+	every bad in ["i", [], ["i", "i"], [1], [""], {"k": "i"}, ["a/b"], ["../x"], ["."], [".."], ["a\\b"], ["a\nb"], ["a${b}"], ["a b"]] {
 		msgs := ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": bad}}))
 		count({m | some m in msgs; contains(m, "fixture_internals.u が、internal の module の名前の")}) == 1
 	}
@@ -152,8 +152,12 @@ test_LY001_allow_fixture_internals_orphan_check_skipped_on_broken_input if {
 	count(with_id(msgs, "LY001")) == 0
 }
 
-# 名前の形は、層の置き場（usecases/<use-case>/internal/<module>）の1段と同じである。在るかどうかは実在の検査が見る。
-test_LY001_allow_fixture_internals_name_with_underscore if {
-	msgs := ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "j", "a_b"]}}))
-	only_with(msgs, "usecases/u/internal/a_b に .tf がありません")
+# 名前は英数字と . _ - の1段である。形を通った名前が在るかどうかは、実在の検査が見る。
+test_LY001_allow_fixture_internals_name_shapes if {
+	msgs := ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "j", "a_b", "A.b", ".hidden"]}}))
+	count(msgs) == 3
+	every n in ["a_b", "A.b", ".hidden"] {
+		some m in msgs
+		contains(m, sprintf("usecases/u/internal/%s に .tf がありません", [n]))
+	}
 }
