@@ -553,7 +553,18 @@ run "rejects_hyphen_in_project" {
   expect_failures = [var.project]
 }
 
-# itsb は検証の role が作る複製の名前の空間（deployment-identity/ADR-0201 決定23）。
+# project の validation と IAM の文は local.replica_prefixes を、Policy Test は conftest/plan/decl.json の replica_usecases を読むので、
+# ずれると片方だけが新しい接頭辞を知る。
+run "replica_prefixes_match_policy_declaration" {
+  command = plan
+
+  assert {
+    condition     = length(local.replica_prefixes) > 0 && local.replica_prefixes == { for u, c in jsondecode(file("../../conftest/plan/decl.json")).policy_plan.deployment_identity.replica_usecases : u => c.prefix }
+    error_message = "複製の接頭辞の表（replica_prefixes）が空か、conftest/plan/decl.json の deployment_identity.replica_usecases の usecase と接頭辞の対応と一致していません。"
+  }
+}
+
+# 接頭辞は検証の role が作る複製の名前の空間（deployment-identity/ADR-0201 決定23）。
 run "rejects_project_with_replica_prefix" {
   command = plan
 
