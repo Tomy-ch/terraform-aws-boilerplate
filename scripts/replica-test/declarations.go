@@ -66,14 +66,14 @@ func (j *job) declarations() error {
 
 	entries, err := j.d.readDir(dir)
 	if err != nil {
-		return xerrors.Wrap(errPrecondition, "期待残存の宣言の置き場を読めません")
+		return xerrors.Wrap(replica.ErrPrecondition, "期待残存の宣言の置き場を読めません")
 	}
 
 	var decls []declaration
 
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			return xerrors.Wrap(errPrecondition, "期待残存の宣言の置き場に、.json の宣言でないものが在ります")
+			return xerrors.Wrap(replica.ErrPrecondition, "期待残存の宣言の置き場に、.json の宣言でないものが在ります")
 		}
 
 		d, err := readDeclaration(j.d.readFile, filepath.Join(dir, e.Name()))
@@ -82,18 +82,18 @@ func (j *job) declarations() error {
 		}
 
 		if e.Name() != d.Usecase+".json" {
-			j.r.fail("宣言の file の名前が <usecase>.json でない: " + d.Usecase)
+			j.r.Fail("宣言の file の名前が <usecase>.json でない: " + d.Usecase)
 		}
 
 		decls = append(decls, d)
 	}
 
 	if len(decls) == 0 {
-		return xerrors.Wrap(errPrecondition, "期待残存の宣言が1件もありません")
+		return xerrors.Wrap(replica.ErrPrecondition, "期待残存の宣言が1件もありません")
 	}
 
 	if a, b := replica.PrefixCollision(decls); a != "" {
-		j.r.fail("宣言の接頭辞が、同じか、片方が他方の前方一致: " + a + " と " + b)
+		j.r.Fail("宣言の接頭辞が、同じか、片方が他方の前方一致: " + a + " と " + b)
 	}
 
 	prefixes := map[string]string{}
@@ -112,8 +112,8 @@ func (j *job) declarations() error {
 		return err
 	}
 
-	if !j.r.ng {
-		j.r.ok("期待残存の宣言は、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わない: " + strings.Join(slices.Sorted(maps.Keys(prefixes)), " "))
+	if j.r.Result() == nil {
+		j.r.OK("期待残存の宣言は、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わない: " + strings.Join(slices.Sorted(maps.Keys(prefixes)), " "))
 	}
 
 	return nil
@@ -125,7 +125,7 @@ func (j *job) checkDeclaration(d declaration) {
 
 	for _, p := range d.Probes {
 		if !slices.Contains(probeModes, p) {
-			j.r.fail("宣言の probes に、driver が入口を持たない段が在る: " + d.Usecase)
+			j.r.Fail("宣言の probes に、driver が入口を持たない段が在る: " + d.Usecase)
 
 			break
 		}
@@ -133,7 +133,7 @@ func (j *job) checkDeclaration(d declaration) {
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
-			j.r.fail("版を消す destroy の3段を宣言できるのは " + versionsUsecase + " だけ: " + d.Usecase)
+			j.r.Fail("版を消す destroy の3段を宣言できるのは " + versionsUsecase + " だけ: " + d.Usecase)
 		}
 
 		return
@@ -146,7 +146,7 @@ func (j *job) checkDeclaration(d declaration) {
 
 	if d.ProjectMaxLength != stateBackend.projectMaxLength || !maps.Equal(kinds, stateBackend.kinds) ||
 		!slices.Equal(d.Residue, stateBackend.residue) || !slices.Equal(d.Probes, stateBackend.probes) || !d.DestroysVersions() {
-		j.r.fail("state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
+		j.r.Fail("state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
 	}
 }
 
@@ -158,7 +158,7 @@ func (j *job) checkFixture(d declaration) {
 
 	entries, err := j.d.readDir(dir)
 	if err != nil {
-		j.r.fail("usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い: " + d.Usecase)
+		j.r.Fail("usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い: " + d.Usecase)
 
 		return
 	}
@@ -172,14 +172,14 @@ func (j *job) checkFixture(d declaration) {
 
 		raw, err := j.d.readFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			j.r.fail("usecase の検証の fixture の .tf を読めない: " + d.Usecase)
+			j.r.Fail("usecase の検証の fixture の .tf を読めない: " + d.Usecase)
 
 			return
 		}
 
 		f, diags := hclsyntax.ParseConfig(raw, e.Name(), hcl.InitialPos)
 		if diags.HasErrors() {
-			j.r.fail("usecase の検証の fixture の .tf を解釈できない: " + d.Usecase)
+			j.r.Fail("usecase の検証の fixture の .tf を解釈できない: " + d.Usecase)
 
 			return
 		}
@@ -194,7 +194,7 @@ func (j *job) checkFixture(d declaration) {
 
 	for _, name := range d.Outputs() {
 		if !declared[name] {
-			j.r.fail("宣言が名指す output を、検証の fixture が宣言していない: " + d.Usecase)
+			j.r.Fail("宣言が名指す output を、検証の fixture が宣言していない: " + d.Usecase)
 
 			return
 		}
@@ -210,11 +210,11 @@ func loadedByTerraform(name string) bool {
 }
 
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
-// 確かめます。Policy Test の宣言を読めないか、表が無ければ errPrecondition にする。
+// 確かめます。Policy Test の宣言を読めないか、表が無ければ replica.ErrPrecondition にする。
 func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, policyDeclFile))
 	if err != nil {
-		return xerrors.Wrap(errPrecondition, policyDeclFile+" を読めません")
+		return xerrors.Wrap(replica.ErrPrecondition, policyDeclFile+" を読めません")
 	}
 
 	var body struct {
@@ -227,7 +227,7 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 		} `json:"policy_plan"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil || len(body.PolicyPlan.DeploymentIdentity.ReplicaUsecases) == 0 {
-		return xerrors.Wrap(errPrecondition, policyDeclFile+" の deployment_identity.replica_usecases を読めません")
+		return xerrors.Wrap(replica.ErrPrecondition, policyDeclFile+" の deployment_identity.replica_usecases を読めません")
 	}
 
 	policy := map[string]string{}
@@ -236,18 +236,18 @@ func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	}
 
 	if !maps.Equal(policy, prefixes) {
-		j.r.fail("宣言の usecase と接頭辞が、" + policyDeclFile + " の deployment_identity.replica_usecases と違う")
+		j.r.Fail("宣言の usecase と接頭辞が、" + policyDeclFile + " の deployment_identity.replica_usecases と違う")
 	}
 
 	return nil
 }
 
 // checkEntries は、宣言の usecase の集合が、ci.mk の検証の入口と掃除の入口の usecase の集合と同じことを確かめます。
-// ci.mk を読めなければ errPrecondition にする。
+// ci.mk を読めなければ replica.ErrPrecondition にする。
 func (j *job) checkEntries(usecases []string) error {
 	entries, err := j.d.ciEntries(j.o.repo)
 	if err != nil {
-		return xerrors.Wrap(errPrecondition, "ci.mk の入口を読めません")
+		return xerrors.Wrap(replica.ErrPrecondition, "ci.mk の入口を読めません")
 	}
 
 	for _, kind := range []string{cientry.Test, cientry.Cleanup} {
@@ -262,7 +262,7 @@ func (j *job) checkEntries(usecases []string) error {
 		slices.Sort(got)
 
 		if !slices.Equal(got, usecases) {
-			j.r.fail("宣言の usecase の集合が、ci.mk の ci-" + kind + "-<env>-<usecase> の入口の usecase と違う")
+			j.r.Fail("宣言の usecase の集合が、ci.mk の ci-" + kind + "-<env>-<usecase> の入口の usecase と違う")
 		}
 	}
 

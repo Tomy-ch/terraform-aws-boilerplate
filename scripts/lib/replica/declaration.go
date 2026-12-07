@@ -370,3 +370,16 @@ func duplicated(values []string) bool {
 
 	return len(slices.Compact(sorted)) != len(values)
 }
+
+// DeclaredKinds は、宣言した種類の公開の語を、種類の表の順（公開の行に並べる順）で返します。
+func (d Declaration) DeclaredKinds() []string {
+	var names []string
+
+	for _, k := range Kinds() {
+		if _, ok := d.Kinds[k.Name]; ok {
+			names = append(names, k.Name)
+		}
+	}
+
+	return names
+}

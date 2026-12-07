@@ -1,0 +1,9 @@
+package replica
+
+// 外の package のテスト（replica_test）から、非公開の関数を呼ぶための口。
+
+var StringValues = stringValues
+
+func (rec Record) Invalid(run string, d Declaration) string { return rec.invalid(run, d) }
+
+func (rec Record) KeyARN(arn, id string) bool { return rec.keyARN(arn, id) }

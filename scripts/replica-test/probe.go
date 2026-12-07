@@ -3,11 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -23,92 +24,12 @@ const (
 
 	probeFile = "probe.txt"
 	partFile  = "part.bin"
-	// identityDeny と resourceDeny は、publicdiag.CLI が明示の Deny を書いた policy の種類として取る reason。
-	identityDeny = "explicit:identity-based"
-	resourceDeny = "explicit:resource-based"
 
 	// partSize は、multipart の part の大きさ。S3 の最後でない part の下限の 5MiB。
 	partSize = 5 * 1024 * 1024
 	// deleteBatch は、delete-objects の1回の要求の上限。
 	deleteBatch = 1000
 )
-
-// rejection は、aws の要求の失敗。publicdiag.CLI が許可の文法で取った欄だけを持つ。
-type rejection struct {
-	fields []publicdiag.Field
-}
-
-// try は aws を起動します。要求の失敗は2つ目の値で返し、aws を起動できなかったことだけを error で返す。
-func try(aws awsFunc, args ...string) ([]byte, *rejection, error) {
-	out, err := aws(args...)
-
-	var ae *awsError
-
-	switch {
-	case errors.As(err, &ae):
-		return nil, &rejection{fields: ae.fields}, nil
-	case err != nil:
-		return nil, nil, err
-	}
-
-	return out, nil, nil
-}
-
-// explicitDeny は、要求の失敗の欄が、reason が接頭辞の明示の Deny による AccessDenied かを返します。reason は "explicit:"
-// か、identityDeny・resourceDeny。
-func explicitDeny(fields []publicdiag.Field, reason string) bool {
-	code := field(fields, "code")
-
-	return (code == "AccessDenied" || code == "AccessDeniedException") && strings.HasPrefix(field(fields, "reason"), reason)
-}
-
-// expectDenied は、要求が reason（identityDeny か resourceDeny）の policy の明示の Deny で拒まれることを確かめます。
-// 別の種類の policy（SCP・boundary など）の明示の Deny は、確かめたい文が効いた証拠にならないので NG にする。
-func expectDenied(r *report, aws awsFunc, what, reason string, args ...string) error {
-	_, ae, err := try(aws, args...)
-
-	switch {
-	case err != nil:
-		return err
-	case ae == nil:
-		r.fail(what + "が、拒まれなかった")
-	case explicitDeny(ae.fields, reason):
-		r.ok(what+"が、明示の Deny で拒まれた", ae.fields...)
-	case explicitDeny(ae.fields, "explicit:"):
-		r.fail(what+"が、期待と違う種類の policy の明示の Deny で拒まれた", ae.fields...)
-	default:
-		r.fail(what+"が、明示の Deny でない理由で失敗した", ae.fields...)
-	}
-
-	return nil
-}
-
-// expectAllowed は、対照の要求が通ることを確かめ、通れば stdout と true を返します。
-func expectAllowed(r *report, aws awsFunc, what string, args ...string) ([]byte, bool, error) {
-	out, ae, err := try(aws, args...)
-
-	switch {
-	case err != nil:
-		return nil, false, err
-	case ae != nil:
-		r.fail(what+"が、通らなかった（対照）", ae.fields...)
-
-		return nil, false, nil
-	}
-
-	r.ok(what + "が、通った（対照）")
-
-	return out, true, nil
-}
-
-// s3args は、s3api の op の引数列を、Bucket・extra・region・出力の形の順に組みます。
-func s3args(op, bucket, region string, extra ...string) []string {
-	args := make([]string, 0, 8+len(extra))
-	args = append(args, "s3api", op, "--bucket", bucket)
-	args = append(args, extra...)
-
-	return append(args, "--region", region, "--output", "json")
-}
 
 // e2e は、backend-write が書いた state と lock file の暗号化と、複製の state Bucket の Bucket Policy の拒否（席の外の
 // key と TLS でない要求が resource-based policy の明示の Deny で拒まれること。どちらも対照を置く）と、5MiB の part の multipart を確かめます。
@@ -122,11 +43,11 @@ func (j *job) e2e() error {
 
 	probe, part := filepath.Join(j.o.work, probeFile), filepath.Join(j.o.work, partFile)
 	if err := j.d.writeFile(probe, []byte("replica-test probe\n"), 0o600); err != nil {
-		return xerrors.Wrap(errPrecondition, "要求の本文を書けません")
+		return xerrors.Wrap(replica.ErrPrecondition, "要求の本文を書けません")
 	}
 
 	if err := j.d.writeFile(part, make([]byte, partSize), 0o600); err != nil {
-		return xerrors.Wrap(errPrecondition, "multipart の part を書けません")
+		return xerrors.Wrap(replica.ErrPrecondition, "multipart の part を書けません")
 	}
 
 	b, region, aws := rec.Outputs["state_bucket_name"], rec.Region, j.d.aws
@@ -137,21 +58,21 @@ func (j *job) e2e() error {
 		},
 		func() error { return j.checkLockVersions(rec) },
 		func() error {
-			return expectDenied(j.r, aws, "席の外の key（identity）への put-object の要求", resourceDeny,
-				s3args("put-object", b, region, "--key", identityStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
+			return j.r.ExpectDenied(aws, "席の外の key（identity）への put-object の要求", replica.ResourceDeny,
+				replica.S3Args("put-object", b, region, "--key", identityStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
 		},
 		func() error {
-			_, _, err := expectAllowed(j.r, aws, "workload の key への put-object の要求",
-				s3args("put-object", b, region, "--key", workloadStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
+			_, _, err := j.r.ExpectAllowed(aws, "workload の key への put-object の要求",
+				replica.S3Args("put-object", b, region, "--key", workloadStateKey, "--body", probe, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
 
 			return err
 		},
 		func() error {
-			return expectDenied(j.r, aws, "TLS でない（http の endpoint の）list-objects-v2 の要求", resourceDeny,
-				s3args("list-objects-v2", b, region, "--max-keys", "1", "--endpoint-url", "http://s3."+region+".amazonaws.com")...)
+			return j.r.ExpectDenied(aws, "TLS でない（http の endpoint の）list-objects-v2 の要求", replica.ResourceDeny,
+				replica.S3Args("list-objects-v2", b, region, "--max-keys", "1", "--endpoint-url", "http://s3."+region+".amazonaws.com")...)
 		},
 		func() error {
-			_, _, err := expectAllowed(j.r, aws, "https の list-objects-v2 の要求", s3args("list-objects-v2", b, region, "--max-keys", "1")...)
+			_, _, err := j.r.ExpectAllowed(aws, "https の list-objects-v2 の要求", replica.S3Args("list-objects-v2", b, region, "--max-keys", "1")...)
 
 			return err
 		},
@@ -168,19 +89,19 @@ func (j *job) e2e() error {
 }
 
 // checkSSE は、object（versionID があればその版）が複製の state の鍵の SSE-KMS で暗号化されていることを確かめます。
-func (j *job) checkSSE(rec record, what, key, versionID string) error {
+func (j *job) checkSSE(rec replica.Record, what, key, versionID string) error {
 	extra := []string{"--key", key}
 	if versionID != "" {
 		extra = append(extra, "--version-id", versionID)
 	}
 
-	out, ae, err := try(j.d.aws, s3args("head-object", rec.Outputs["state_bucket_name"], rec.Region, extra...)...)
+	out, ae, err := replica.Try(j.d.aws, replica.S3Args("head-object", rec.Outputs["state_bucket_name"], rec.Region, extra...)...)
 
 	switch {
 	case err != nil:
 		return err
 	case ae != nil:
-		j.r.fail(what+"を、head-object で読めない", ae.fields...)
+		j.r.Fail(what+"を、head-object で読めない", ae.Fields...)
 
 		return nil
 	}
@@ -190,13 +111,13 @@ func (j *job) checkSSE(rec record, what, key, versionID string) error {
 		SSEKMSKeyID          string `json:"SSEKMSKeyId"`
 	}
 	if err := json.Unmarshal(out, &head); err != nil {
-		return xerrors.Wrap(errResponse, "s3api head-object")
+		return xerrors.Wrap(replica.ErrResponse, "s3api head-object")
 	}
 
 	if head.ServerSideEncryption == "aws:kms" && head.SSEKMSKeyID == rec.Outputs["state_key_arn"] {
-		j.r.ok(what + "は、複製の state の鍵の SSE-KMS で暗号化されている")
+		j.r.OK(what + "は、複製の state の鍵の SSE-KMS で暗号化されている")
 	} else {
-		j.r.fail(what + "が、複製の state の鍵の SSE-KMS で暗号化されていない")
+		j.r.Fail(what + "が、複製の state の鍵の SSE-KMS で暗号化されていない")
 	}
 
 	return nil
@@ -204,19 +125,19 @@ func (j *job) checkSSE(rec record, what, key, versionID string) error {
 
 // checkLockVersions は、backend-write が書いて消した lock file の版が在り、どの版も複製の state の鍵の SSE-KMS で
 // 暗号化されていることを確かめます（lock file は apply の終わりに消えるので、版を読む）。
-func (j *job) checkLockVersions(rec record) error {
-	out, ae, err := try(j.d.aws, s3args("list-object-versions", rec.Outputs["state_bucket_name"], rec.Region, "--prefix", workloadLockKey)...)
+func (j *job) checkLockVersions(rec replica.Record) error {
+	out, ae, err := replica.Try(j.d.aws, replica.S3Args("list-object-versions", rec.Outputs["state_bucket_name"], rec.Region, "--prefix", workloadLockKey)...)
 
 	switch {
 	case err != nil:
 		return err
 	case ae != nil:
-		j.r.fail("lock file の版を列挙できない", ae.fields...)
+		j.r.Fail("lock file の版を列挙できない", ae.Fields...)
 
 		return nil
 	}
 
-	versions, _, err := parseVersions(out, false)
+	versions, _, err := replica.ParseVersions(out, false)
 	if err != nil {
 		return err
 	}
@@ -236,7 +157,7 @@ func (j *job) checkLockVersions(rec record) error {
 	}
 
 	if n == 0 {
-		j.r.fail("lock file の版が無い（backend の use_lockfile が lock file を書いていない）")
+		j.r.Fail("lock file の版が無い（backend の use_lockfile が lock file を書いていない）")
 	}
 
 	return nil
@@ -244,11 +165,11 @@ func (j *job) checkLockVersions(rec record) error {
 
 // multipart は、workload の key へ 5MiB の part の multipart の upload を作り、送り、完了します。途中で失敗したら
 // upload を中断する。
-func (j *job) multipart(rec record, part string) error {
+func (j *job) multipart(rec replica.Record, part string) error {
 	b, region, aws := rec.Outputs["state_bucket_name"], rec.Region, j.d.aws
 
-	out, ok, err := expectAllowed(j.r, aws, "multipart の upload の作成",
-		s3args("create-multipart-upload", b, region, "--key", workloadStateKey, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
+	out, ok, err := j.r.ExpectAllowed(aws, "multipart の upload の作成",
+		replica.S3Args("create-multipart-upload", b, region, "--key", workloadStateKey, "--server-side-encryption", "aws:kms", "--ssekms-key-id", rec.Outputs["state_key_arn"])...)
 	if err != nil || !ok {
 		return err
 	}
@@ -257,12 +178,12 @@ func (j *job) multipart(rec record, part string) error {
 		UploadID string `json:"UploadId"`
 	}
 	if err := json.Unmarshal(out, &created); err != nil || created.UploadID == "" {
-		return xerrors.Wrap(errResponse, "s3api create-multipart-upload")
+		return xerrors.Wrap(replica.ErrResponse, "s3api create-multipart-upload")
 	}
 
 	upload := []string{"--key", workloadStateKey, "--upload-id", created.UploadID}
 
-	out, ok, err = expectAllowed(j.r, aws, "5MiB の part の送信", s3args("upload-part", b, region, append(slices.Clone(upload), "--part-number", "1", "--body", part)...)...)
+	out, ok, err = j.r.ExpectAllowed(aws, "5MiB の part の送信", replica.S3Args("upload-part", b, region, append(slices.Clone(upload), "--part-number", "1", "--body", part)...)...)
 	if err != nil {
 		return err
 	}
@@ -271,28 +192,28 @@ func (j *job) multipart(rec record, part string) error {
 		ETag string `json:"ETag"`
 	}
 	if ok && (json.Unmarshal(out, &uploaded) != nil || uploaded.ETag == "") {
-		return xerrors.Wrap(errResponse, "s3api upload-part")
+		return xerrors.Wrap(replica.ErrResponse, "s3api upload-part")
 	}
 
 	if ok {
 		parts, err := json.Marshal(map[string]any{"Parts": []map[string]any{{"ETag": uploaded.ETag, "PartNumber": 1}}})
 		if err != nil {
-			return xerrors.Wrap(errResponse, "multipart の part の一覧")
+			return xerrors.Wrap(replica.ErrResponse, "multipart の part の一覧")
 		}
 
-		_, ok, err = expectAllowed(j.r, aws, "multipart の upload の完了", s3args("complete-multipart-upload", b, region, append(slices.Clone(upload), "--multipart-upload", string(parts))...)...)
+		_, ok, err = j.r.ExpectAllowed(aws, "multipart の upload の完了", replica.S3Args("complete-multipart-upload", b, region, append(slices.Clone(upload), "--multipart-upload", string(parts))...)...)
 		if err != nil || ok {
 			return err
 		}
 	}
 
-	_, ae, err := try(aws, s3args("abort-multipart-upload", b, region, upload...)...)
+	_, ae, err := replica.Try(aws, replica.S3Args("abort-multipart-upload", b, region, upload...)...)
 	if err != nil {
 		return err
 	}
 
 	if ae != nil {
-		j.r.fail("途中で失敗した multipart の upload を中断できない", ae.fields...)
+		j.r.Fail("途中で失敗した multipart の upload を中断できない", ae.Fields...)
 	}
 
 	return nil
@@ -316,27 +237,27 @@ func (j *job) deny() error {
 	}
 
 	if residentID == rec.Outputs["state_key_id"] {
-		return xerrors.Wrap(errPrecondition, "常駐の alias がこの run の鍵を指す")
+		return xerrors.Wrap(replica.ErrPrecondition, "常駐の alias がこの run の鍵を指す")
 	}
 
-	own, err := describeKey(aws, region, rec.Outputs["state_key_id"])
+	own, err := replica.DescribeKey(aws, region, rec.Outputs["state_key_id"])
 	if err != nil {
 		return err
 	}
 
-	if own.state != "Enabled" {
+	if own.State != "Enabled" {
 		// 削除待ちの鍵への UntagResource は KMSInvalidStateException で、対照にならない。
-		return xerrors.Wrap(errPrecondition, "この run の鍵が Enabled でない")
+		return xerrors.Wrap(replica.ErrPrecondition, "この run の鍵が Enabled でない")
 	}
 
 	for _, id := range []string{residentID, rec.Outputs["state_key_id"]} {
-		tags, err := readKeyTags(aws, region, id)
+		tags, err := replica.KeyTags(aws, region, id)
 		if err != nil {
 			return err
 		}
 
 		if _, ok := tags[probeTagKey]; ok {
-			return xerrors.Wrap(errPrecondition, "確かめに外す tag の key を既に持つ鍵がある")
+			return xerrors.Wrap(replica.ErrPrecondition, "確かめに外す tag の key を既に持つ鍵がある")
 		}
 	}
 
@@ -344,25 +265,25 @@ func (j *job) deny() error {
 		return []string{"kms", "untag-resource", "--region", region, "--key-id", id, "--tag-keys", probeTagKey}
 	}
 
-	if err := expectDenied(j.r, aws, "常駐の state の鍵への kms:UntagResource の要求", identityDeny, untag(residentID)...); err != nil {
+	if err := j.r.ExpectDenied(aws, "常駐の state の鍵への kms:UntagResource の要求", replica.IdentityDeny, untag(residentID)...); err != nil {
 		return err
 	}
 
-	if _, _, err := expectAllowed(j.r, aws, "この run の鍵への kms:UntagResource の要求", untag(rec.Outputs["state_key_id"])...); err != nil {
+	if _, _, err := j.r.ExpectAllowed(aws, "この run の鍵への kms:UntagResource の要求", untag(rec.Outputs["state_key_id"])...); err != nil {
 		return err
 	}
 
 	bucket := j.o.resident + "-sandbox-tfstate-" + account + "-" + region + "-an"
-	if err := expectDenied(j.r, aws, "常駐の state Bucket の s3:GetBucketTagging の要求", identityDeny, s3args("get-bucket-tagging", bucket, region)...); err != nil {
+	if err := j.r.ExpectDenied(aws, "常駐の state Bucket の s3:GetBucketTagging の要求", replica.IdentityDeny, replica.S3Args("get-bucket-tagging", bucket, region)...); err != nil {
 		return err
 	}
 
-	return expectDenied(j.r, aws, "常駐の role の iam:GetRole の要求", identityDeny, "iam", "get-role", "--role-name", j.o.resident+"-sandbox-ci-plan", "--output", "json")
+	return j.r.ExpectDenied(aws, "常駐の role の iam:GetRole の要求", replica.IdentityDeny, "iam", "get-role", "--role-name", j.o.resident+"-sandbox-ci-plan", "--output", "json")
 }
 
 // resolveAlias は、alias が指す鍵の ID と、鍵のアカウントを返します。応答の鍵の ARN が region の鍵の形でなければ
-// errResponse にする。
-func resolveAlias(aws awsFunc, region, alias string) (string, string, error) {
+// replica.ErrResponse にする。
+func resolveAlias(aws replica.AWSFunc, region, alias string) (string, string, error) {
 	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", alias, "--output", "json")
 	if err != nil {
 		return "", "", err
@@ -375,54 +296,18 @@ func resolveAlias(aws awsFunc, region, alias string) (string, string, error) {
 		} `json:"KeyMetadata"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil || body.KeyMetadata == nil {
-		return "", "", xerrors.Wrap(errResponse, "kms describe-key")
+		return "", "", xerrors.Wrap(replica.ErrResponse, "kms describe-key")
 	}
 
 	m := body.KeyMetadata
 	arn := strings.Split(m.Arn, ":")
 
-	if !keyIDPattern.MatchString(m.KeyID) || len(arn) != 6 || arn[0] != "arn" || arn[2] != "kms" || arn[3] != region ||
-		!accountPattern.MatchString(arn[4]) || arn[5] != "key/"+m.KeyID {
-		return "", "", xerrors.Wrap(errResponse, "kms describe-key")
+	if !replica.KeyIDPattern.MatchString(m.KeyID) || len(arn) != 6 || arn[0] != "arn" || arn[2] != "kms" || arn[3] != region ||
+		!replica.AccountPattern.MatchString(arn[4]) || arn[5] != "key/"+m.KeyID {
+		return "", "", xerrors.Wrap(replica.ErrResponse, "kms describe-key")
 	}
 
 	return m.KeyID, arn[4], nil
-}
-
-// objectVersion は、list-object-versions の版か delete marker の1つ。
-type objectVersion struct {
-	Key       string `json:"Key"`
-	VersionID string `json:"VersionId"`
-}
-
-// parseVersions は、list-object-versions の応答の版と delete marker を返します。欄の無い応答は空とし、Key か VersionId
-// の無い要素は errResponse にする。空の stdout は、allowEmpty なら空とし、そうでなければ errResponse にする。aws が
-// 該当の無い列挙を何も出さずに終えるかは確かめていないので、空を許すのは、空になりうる Bucket を消す側の列挙
-// （emptyBucket）に限り、在るはずの版を読む側（checkLockVersions）は読めない応答として落とす。
-func parseVersions(raw []byte, allowEmpty bool) ([]objectVersion, []objectVersion, error) {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		if allowEmpty {
-			return nil, nil, nil
-		}
-
-		return nil, nil, xerrors.Wrap(errResponse, "s3api list-object-versions: 空の応答")
-	}
-
-	var body struct {
-		Versions      []objectVersion `json:"Versions"`
-		DeleteMarkers []objectVersion `json:"DeleteMarkers"`
-	}
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return nil, nil, xerrors.Wrap(errResponse, "s3api list-object-versions")
-	}
-
-	for _, v := range slices.Concat(body.Versions, body.DeleteMarkers) {
-		if v.Key == "" || v.VersionID == "" {
-			return nil, nil, xerrors.Wrap(errResponse, "s3api list-object-versions: Key か VersionId がありません")
-		}
-	}
-
-	return body.Versions, body.DeleteMarkers, nil
 }
 
 // emptyVersions は、この run の複製の Bucket の版と delete marker と、途中の multipart の upload を消します。Bucket は
@@ -433,10 +318,10 @@ func (j *job) emptyVersions() error {
 		return err
 	}
 
-	buckets := rec.buckets()
+	buckets := rec.Buckets()
 
 	if !found {
-		j.r.note("apply の記録が無いので、-run の接頭辞の Bucket を列挙して消す")
+		j.r.Note("apply の記録が無いので、-run の接頭辞の Bucket を列挙して消す")
 
 		if buckets, err = listNames(j.d.aws, "Buckets", "Name", j.o.run+"-", "s3api", "list-buckets", "--output", "json"); err != nil {
 			return err
@@ -445,12 +330,12 @@ func (j *job) emptyVersions() error {
 
 	for _, b := range buckets {
 		if !strings.HasPrefix(b, j.decl.NamePrefix) || !strings.HasPrefix(b, j.o.run+"-") {
-			return xerrors.Wrap(errRecord, "宣言の接頭辞とこの run で始まらない Bucket は消しません")
+			return xerrors.Wrap(replica.ErrRecord, "宣言の接頭辞とこの run で始まらない Bucket は消しません")
 		}
 	}
 
 	if len(buckets) == 0 {
-		j.r.ok("消す Bucket が無い", residueFields("s3-bucket", "", 0)...)
+		j.r.OK("消す Bucket が無い", residueFields("s3-bucket", "", 0)...)
 	}
 
 	for _, b := range buckets {
@@ -467,22 +352,22 @@ func (j *job) emptyVersions() error {
 func (j *job) emptyBucket(b string) error {
 	region, aws := j.o.region, j.d.aws
 
-	out, ae, err := try(aws, s3args("list-object-versions", b, region)...)
+	out, ae, err := replica.Try(aws, replica.S3Args("list-object-versions", b, region)...)
 
 	switch {
 	case err != nil:
 		return err
-	case ae != nil && field(ae.fields, "code") == "NoSuchBucket":
-		j.r.ok("Bucket は既に無い", residueFields("s3-bucket", "", 0)...)
+	case ae != nil && replica.Field(ae.Fields, "code") == "NoSuchBucket":
+		j.r.OK("Bucket は既に無い", residueFields("s3-bucket", "", 0)...)
 
 		return nil
 	case ae != nil:
-		j.r.fail("Bucket の版を列挙できない", ae.fields...)
+		j.r.Fail("Bucket の版を列挙できない", ae.Fields...)
 
 		return nil
 	}
 
-	versions, markers, err := parseVersions(out, true)
+	versions, markers, err := replica.ParseVersions(out, true)
 	if err != nil {
 		return err
 	}
@@ -499,36 +384,36 @@ func (j *job) emptyBucket(b string) error {
 		}
 	}
 
-	out, ae, err = try(aws, s3args("list-object-versions", b, region)...)
+	out, ae, err = replica.Try(aws, replica.S3Args("list-object-versions", b, region)...)
 
 	switch {
 	case err != nil:
 		return err
 	case ae != nil:
-		j.r.fail("消した後の Bucket の版を列挙できない", ae.fields...)
+		j.r.Fail("消した後の Bucket の版を列挙できない", ae.Fields...)
 
 		return nil
 	}
 
-	versions, markers, err = parseVersions(out, true)
+	versions, markers, err = replica.ParseVersions(out, true)
 	if err != nil {
 		return err
 	}
 
 	if left := len(versions) + len(markers); left > 0 {
-		j.r.fail("消した後も、Bucket に版か delete marker が残っている", residueFields("s3-bucket", "", left)...)
+		j.r.Fail("消した後も、Bucket に版か delete marker が残っている", residueFields("s3-bucket", "", left)...)
 
 		return nil
 	}
 
-	j.r.ok("Bucket の版と delete marker を消し、残っていないことを読み直した", residueFields("s3-bucket", "", len(all))...)
+	j.r.OK("Bucket の版と delete marker を消し、残っていないことを読み直した", residueFields("s3-bucket", "", len(all))...)
 
 	return nil
 }
 
 // deleteVersions は、版と delete marker を1回の delete-objects で消し、応答の消えた数が渡した数と同じで、error が
 // 無いことを確かめます。
-func (j *job) deleteVersions(b string, batch []objectVersion) error {
+func (j *job) deleteVersions(b string, batch []replica.ObjectVersion) error {
 	objects := make([]map[string]string, 0, len(batch))
 	for _, v := range batch {
 		objects = append(objects, map[string]string{"Key": v.Key, "VersionId": v.VersionID})
@@ -536,16 +421,16 @@ func (j *job) deleteVersions(b string, batch []objectVersion) error {
 
 	req, err := json.Marshal(map[string]any{"Objects": objects, "Quiet": false})
 	if err != nil {
-		return xerrors.Wrap(errResponse, "delete-objects の要求")
+		return xerrors.Wrap(replica.ErrResponse, "delete-objects の要求")
 	}
 
-	out, ae, err := try(j.d.aws, s3args("delete-objects", b, j.o.region, "--delete", string(req))...)
+	out, ae, err := replica.Try(j.d.aws, replica.S3Args("delete-objects", b, j.o.region, "--delete", string(req))...)
 
 	switch {
 	case err != nil:
 		return err
 	case ae != nil:
-		j.r.fail("版と delete marker を消せない", ae.fields...)
+		j.r.Fail("版と delete marker を消せない", ae.Fields...)
 
 		return nil
 	}
@@ -555,11 +440,11 @@ func (j *job) deleteVersions(b string, batch []objectVersion) error {
 		Errors  []json.RawMessage `json:"Errors"`
 	}
 	if err := json.Unmarshal(out, &body); err != nil {
-		return xerrors.Wrap(errResponse, "s3api delete-objects")
+		return xerrors.Wrap(replica.ErrResponse, "s3api delete-objects")
 	}
 
 	if len(body.Errors) > 0 || len(body.Deleted) != len(batch) {
-		j.r.fail("delete-objects が、渡した版と delete marker の一部を消していない",
+		j.r.Fail("delete-objects が、渡した版と delete marker の一部を消していない",
 			publicdiag.Field{Name: "kind", Value: "residue"}, publicdiag.Field{Name: "resource", Value: "s3-bucket"},
 			publicdiag.Field{Name: "count", Value: strconv.Itoa(len(batch) - len(body.Deleted))})
 	}
@@ -570,13 +455,13 @@ func (j *job) deleteVersions(b string, batch []objectVersion) error {
 // abortUploads は、Bucket の途中の multipart の upload を中断します（残ると Bucket を消せない）。列挙の空の stdout は、
 // emptyBucket の列挙と同じく upload が無いと読む（parseVersions の allowEmpty）。
 func (j *job) abortUploads(b string) error {
-	out, ae, err := try(j.d.aws, s3args("list-multipart-uploads", b, j.o.region)...)
+	out, ae, err := replica.Try(j.d.aws, replica.S3Args("list-multipart-uploads", b, j.o.region)...)
 
 	switch {
 	case err != nil:
 		return err
 	case ae != nil:
-		j.r.fail("途中の multipart の upload を列挙できない", ae.fields...)
+		j.r.Fail("途中の multipart の upload を列挙できない", ae.Fields...)
 
 		return nil
 	}
@@ -592,21 +477,21 @@ func (j *job) abortUploads(b string) error {
 		} `json:"Uploads"`
 	}
 	if err := json.Unmarshal(out, &body); err != nil {
-		return xerrors.Wrap(errResponse, "s3api list-multipart-uploads")
+		return xerrors.Wrap(replica.ErrResponse, "s3api list-multipart-uploads")
 	}
 
 	for _, u := range body.Uploads {
 		if u.Key == "" || u.UploadID == "" {
-			return xerrors.Wrap(errResponse, "s3api list-multipart-uploads: Key か UploadId がありません")
+			return xerrors.Wrap(replica.ErrResponse, "s3api list-multipart-uploads: Key か UploadId がありません")
 		}
 
-		_, ae, err := try(j.d.aws, s3args("abort-multipart-upload", b, j.o.region, "--key", u.Key, "--upload-id", u.UploadID)...)
+		_, ae, err := replica.Try(j.d.aws, replica.S3Args("abort-multipart-upload", b, j.o.region, "--key", u.Key, "--upload-id", u.UploadID)...)
 		if err != nil {
 			return err
 		}
 
 		if ae != nil {
-			j.r.fail("途中の multipart の upload を中断できない", ae.fields...)
+			j.r.Fail("途中の multipart の upload を中断できない", ae.Fields...)
 		}
 	}
 

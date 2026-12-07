@@ -14,9 +14,6 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// resultsDir は、段ごとの終了コードを置く、作業ディレクトリからの相対の名前。
-const resultsDir = "results"
-
 var errUndecided = xerrors.New("❌ 判定できない段があります")
 
 // step は、結果を置く段の名前を返します。destroy は -expect で2つの段に分ける。結果を置かない入口（project・
@@ -44,31 +41,6 @@ func (o options) step() string {
 	return o.mode
 }
 
-// resetResults は、steps のすべての段の結果を2（判定できない）で置き直します。
-func resetResults(d deps, work string, steps []string) error {
-	for _, s := range steps {
-		if err := writeResult(d, work, s, 2); err != nil {
-			return xerrors.Wrap(errPrecondition, "段の結果を置き直せません")
-		}
-	}
-
-	return nil
-}
-
-// writeResult は、段の終了コードを作業ディレクトリの results/<段> へ書きます。
-func writeResult(d deps, work, step string, code int) error {
-	dir := filepath.Join(work, resultsDir)
-	if err := d.mkdirAll(dir, 0o700); err != nil {
-		return xerrors.Wrap(errPrecondition, "段の結果の置き場を作れません")
-	}
-
-	if err := d.writeFile(filepath.Join(dir, step), []byte(strconv.Itoa(code)+"\n"), 0o600); err != nil {
-		return xerrors.Wrap(errPrecondition, "段の結果を書けません")
-	}
-
-	return nil
-}
-
 // verdict は、steps（宣言の段の一覧）のすべての段の結果を読み、段ごとの行を出し、最も悪い終了コードに当たる error を
 // 返します。結果が無いか 0・1・2 でない段は2（判定できない）と読む。置き場を読めないか、段の名前でない結果が置き場に
 // 在れば2と読む（steps と書き手の段の名前がずれたことを、通さない）。steps が空なら、どの段も見ないので2と読む。
@@ -81,7 +53,7 @@ func verdict(d deps, work string, steps []string, out io.Writer) error {
 		worst = 2
 	}
 
-	entries, err := d.readDir(filepath.Join(work, resultsDir))
+	entries, err := d.readDir(filepath.Join(work, replica.ResultsDir))
 	if err != nil {
 		fmt.Fprintln(out, "❌ 段の結果の置き場を読めない（2 と読む）")
 
@@ -102,7 +74,7 @@ func verdict(d deps, work string, steps []string, out io.Writer) error {
 	case 0:
 		return nil
 	case 1:
-		return errNG
+		return replica.ErrNG
 	}
 
 	return errUndecided
@@ -112,7 +84,7 @@ func verdict(d deps, work string, steps []string, out io.Writer) error {
 func stepLine(d deps, work, s string, out io.Writer) int {
 	code := 2
 
-	raw, err := d.readFile(filepath.Join(work, resultsDir, s))
+	raw, err := d.readFile(filepath.Join(work, replica.ResultsDir, s))
 	if err == nil {
 		if c, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && c >= 0 && c <= 2 {
 			code = c
@@ -137,7 +109,7 @@ func stepLine(d deps, work, s string, out io.Writer) int {
 func verdictWithoutDeclaration(d deps, work string, out io.Writer) error {
 	fmt.Fprintln(out, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）")
 
-	entries, err := d.readDir(filepath.Join(work, resultsDir))
+	entries, err := d.readDir(filepath.Join(work, replica.ResultsDir))
 	if err != nil {
 		fmt.Fprintln(out, "❌ 段の結果の置き場を読めない（2 と読む）")
 	}

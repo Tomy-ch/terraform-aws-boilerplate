@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/stretchr/testify/assert"
@@ -108,7 +110,7 @@ func Test_stepLine(t *testing.T) {
 
 			h := newHarness(t, nil)
 			if c.content != nil {
-				h.fs.files[resultPath("apply")] = []byte(*c.content)
+				h.fs.Files[resultPath("apply")] = []byte(*c.content)
 			}
 
 			var out bytes.Buffer
@@ -126,10 +128,10 @@ func Test_verdictWithoutDeclaration(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
-		h.fs.files[resultPath("apply")] = []byte("0\n")
-		h.fs.files[resultPath("deny")] = []byte("1\n")
-		h.fs.files[resultPath("probe-x")] = []byte("1\n")
-		h.fs.files[resultPath(ownKey)] = []byte("0\n")
+		h.fs.Files[resultPath("apply")] = []byte("0\n")
+		h.fs.Files[resultPath("deny")] = []byte("1\n")
+		h.fs.Files[resultPath("probe-x")] = []byte("1\n")
+		h.fs.Files[resultPath(ownKey)] = []byte("0\n")
 
 		var out bytes.Buffer
 
@@ -219,16 +221,16 @@ func Test_classify_notDeleted(t *testing.T) {
 		r := destroyed(t)
 		r["iam list-roles"] = names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply", role)
 		h := newHarness(t, r)
-		h.fs.files["decl.json"] = []byte(strings.Replace(declJSON, `{"name":"sandbox-ci-unlock"}],"delete":"nuke"}`, `{"name":"sandbox-ci-unlock"}],"delete":"none"}`, 1))
+		h.fs.Files["decl.json"] = []byte(strings.Replace(declJSON, `{"name":"sandbox-ci-unlock"}],"delete":"nuke"}`, `{"name":"sandbox-ci-unlock"}],"delete":"none"}`, 1))
 
 		var out bytes.Buffer
 
 		assert.Equal(t, 1, execute([]string{"leftovers", "-decl", "decl.json", "-region", region, "-work", work}, &out, h.d))
 		assert.Contains(t, out.String(), "✅ 消してよい余剰\n診断: kind=residue; resource=iam-role; count=0\n")
 		assert.Contains(t, out.String(), "❌ 余剰: 所有の根拠を確かめられないか、消せない状態の資源が残っている（人が確かめる）\n診断: kind=residue; resource=iam-role; count=1\n")
-		assert.Contains(t, strings.Join(h.aws.calls, "\n"), "iam list-roles")
+		assert.Contains(t, strings.Join(h.aws.Calls, "\n"), "iam list-roles")
 
-		set, err := leftover.Parse(h.fs.files[filepath.Join(work, leftover.File)])
+		set, err := leftover.Parse(h.fs.Files[filepath.Join(work, leftover.File)])
 		require.NoError(t, err)
 		assert.NotContains(t, set.Deletable, "iam-role")
 		assert.Equal(t, 1, set.Undeletable["iam-role"])
@@ -242,10 +244,10 @@ func Test_classify_notDeleted(t *testing.T) {
 
 		var out bytes.Buffer
 
-		r := &report{out: &out}
+		r := replica.NewReport(&out)
 		settled, _ := checkPostcheck(r, d, pre, inventory{roles: []string{role}}, nil, region, now)
 
-		require.ErrorIs(t, r.result(), errNG)
+		require.ErrorIs(t, r.Result(), replica.ErrNG)
 		assert.True(t, settled, "消してよい余剰は無いので、読み直しても変わらない")
 		assert.Contains(t, out.String(), "✅ 削除の後に、消してよい余剰が残っていない\n診断: kind=residue; resource=iam-role; count=0\n")
 		assert.Contains(t, out.String(), "❌ 余剰: 所有の根拠を確かめられないか、消せない状態の資源が残っている（人が確かめる）\n診断: kind=residue; resource=iam-role; count=1\n")
@@ -257,12 +259,12 @@ func Test_enumerate_declaredKindsOnly(t *testing.T) {
 	t.Parallel()
 
 	d := withCounts(t, testDecl(t), map[string]int{"s3-bucket": 3})
-	f := newFakeAWS(t, map[string]result{"s3api list-buckets": names(t, "Buckets", "Name", pastRun+"-sandbox-tfstate-x", "tabp-x")})
+	f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"s3api list-buckets": names(t, "Buckets", "Name", pastRun+"-sandbox-tfstate-x", "tabp-x")})
 
-	inv, err := enumerate(f.aws, d, region)
+	inv, err := enumerate(f.Run, d, region)
 	require.NoError(t, err)
 	assert.Equal(t, inventory{buckets: []string{pastRun + "-sandbox-tfstate-x"}}, inv)
-	assert.Equal(t, []string{"s3api list-buckets --output json"}, f.calls)
+	assert.Equal(t, []string{"s3api list-buckets --output json"}, f.Calls)
 }
 
 // 2つの usecase の複製が同じアカウントに在っても、片方の宣言の照合は、他方の資源を消す側にも消さない側にも数えない。
@@ -274,10 +276,10 @@ func Test_classify_mixedUsecases(t *testing.T) {
 	otherTags := map[string]string{"tabp:run": otherRun, "tabp:usecase": "other"}
 	account := "-111111111111-ap-northeast-1-an"
 
-	responses := func(t *testing.T) map[string]result {
+	responses := func(t *testing.T) map[string]replicatest.Result {
 		t.Helper()
 
-		r := map[string]result{
+		r := map[string]replicatest.Result{
 			"s3api list-buckets": names(t, "Buckets", "Name", pastRun+"-sandbox-tfstate"+account, otherRun+"-sandbox-tfstate"+account, "tabp-sandbox-tfstate"+account),
 			"iam list-roles":     names(t, "Roles", "RoleName", pastRun+"-sandbox-ci-plan", otherRun+"-sandbox-ci-plan", "tabp-sandbox-ci-apply"),
 			"kms list-aliases": aliases(t,
@@ -301,7 +303,7 @@ func Test_classify_mixedUsecases(t *testing.T) {
 
 		d := testDecl(t)
 
-		inv, err := enumerate(newFakeAWS(t, responses(t)).aws, d, region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region)
 		require.NoError(t, err)
 
 		set, kept := classify(d, inv, inv.targets, region, now)
@@ -325,7 +327,7 @@ func Test_classify_mixedUsecases(t *testing.T) {
 		d := testDecl(t)
 		d.Usecase, d.NamePrefix = "other", "itzz"
 
-		inv, err := enumerate(newFakeAWS(t, responses(t)).aws, d, region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region)
 		require.NoError(t, err)
 
 		set, kept := classify(d, inv, inv.targets, region, now)
@@ -384,12 +386,12 @@ func Test_run_declaredSteps(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
-		h.fs.files["decl.json"] = []byte(minimal)
+		h.fs.Files["decl.json"] = []byte(minimal)
 
 		assert.Equal(t, 0, execute(projectArgs(), &bytes.Buffer{}, h.d))
 
 		for _, s := range testSteps {
-			raw, ok := h.fs.files[resultPath(s)]
+			raw, ok := h.fs.Files[resultPath(s)]
 			assert.Equal(t, slices.Contains(steps, s), ok, s)
 
 			if ok {
@@ -402,10 +404,10 @@ func Test_run_declaredSteps(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
-		h.fs.files["decl.json"] = []byte(minimal)
+		h.fs.Files["decl.json"] = []byte(minimal)
 
 		for _, s := range steps {
-			h.fs.files[resultPath(s)] = []byte("0\n")
+			h.fs.Files[resultPath(s)] = []byte("0\n")
 		}
 
 		var out bytes.Buffer
@@ -418,10 +420,10 @@ func Test_run_declaredSteps(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
-		h.fs.files["decl.json"] = []byte(minimal)
+		h.fs.Files["decl.json"] = []byte(minimal)
 
 		for _, s := range append([]string{"deny"}, steps...) {
-			h.fs.files[resultPath(s)] = []byte("0\n")
+			h.fs.Files[resultPath(s)] = []byte("0\n")
 		}
 
 		var out bytes.Buffer
@@ -434,16 +436,16 @@ func Test_run_declaredSteps(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil).withRecord(t, testRecord())
-		h.fs.files["decl.json"] = []byte(minimal)
-		before := len(h.fs.files)
+		h.fs.Files["decl.json"] = []byte(minimal)
+		before := len(h.fs.Files)
 
 		var out bytes.Buffer
 
 		code := execute([]string{"deny", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-resident", residentName}, &out, h.d)
 		assert.Equal(t, 0, code, out.String())
 		assert.Equal(t, "⚠️ 宣言がこの段を持たないので、何も起動しない\n", out.String())
-		assert.Empty(t, h.aws.calls)
-		assert.Len(t, h.fs.files, before)
+		assert.Empty(t, h.aws.Calls)
+		assert.Len(t, h.fs.Files, before)
 	})
 }
 
@@ -453,17 +455,17 @@ func Test_noKeyKind(t *testing.T) {
 
 	d := withCounts(t, testDecl(t), map[string]int{"s3-bucket": 3})
 	d.Residue = nil
-	require.Empty(t, declaredKinds(d)[1:])
+	require.Empty(t, d.DeclaredKinds()[1:])
 
 	t.Run("checkResidue は、名前で見分ける種類の行だけを出す", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
 
-		r := &report{out: &out}
+		r := replica.NewReport(&out)
 		checkResidue(r, d, inventory{}, thisRun, nil, now)
 
-		require.NoError(t, r.result())
+		require.NoError(t, r.Result())
 		assert.Equal(t, "✅ 複製の接頭辞の Bucket は残っていない\n", out.String())
 	})
 
@@ -474,10 +476,10 @@ func Test_noKeyKind(t *testing.T) {
 
 		var out bytes.Buffer
 
-		r := &report{out: &out}
+		r := replica.NewReport(&out)
 		settled, pending := checkPostcheck(r, d, pre, inventory{}, nil, region, now)
 
-		require.NoError(t, r.result())
+		require.NoError(t, r.Result())
 		assert.True(t, settled)
 		assert.Empty(t, pending)
 		assert.Equal(t, "✅ 削除の後に、消してよい余剰が残っていない\n診断: kind=residue; resource=s3-bucket; count=0\n", out.String())
@@ -526,7 +528,7 @@ func Test_job_postcheck_declarationDiffers(t *testing.T) {
 
 			assert.Equal(t, 2, execute(postcheckArgs(), &out, h.d), out.String())
 			assert.Contains(t, out.String(), "余剰の作業ファイルの種類か tag が、-decl の宣言と違います")
-			assert.Empty(t, h.aws.calls)
+			assert.Empty(t, h.aws.Calls)
 		})
 	}
 }
@@ -545,13 +547,13 @@ func Test_job_postcheck_undeclaredKind(t *testing.T) {
 		require.Positive(t, start)
 		require.Greater(t, end, start)
 
-		h.fs.files["decl.json"] = []byte(declJSON[:start] + declJSON[end:])
+		h.fs.Files["decl.json"] = []byte(declJSON[:start] + declJSON[end:])
 
 		var out bytes.Buffer
 
 		assert.Equal(t, 2, execute(postcheckArgs(), &out, h.d), out.String())
 		assert.Contains(t, out.String(), "余剰の作業ファイルの種類か tag が、-decl の宣言と違います")
-		assert.Empty(t, h.aws.calls)
+		assert.Empty(t, h.aws.Calls)
 	})
 }
 

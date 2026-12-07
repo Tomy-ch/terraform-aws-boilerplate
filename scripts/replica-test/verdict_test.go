@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -13,12 +15,12 @@ import (
 )
 
 func resultPath(step string) string {
-	return filepath.Join(work, resultsDir, step)
+	return filepath.Join(work, replica.ResultsDir, step)
 }
 
 func allResults(h *harness, code string) {
 	for _, s := range testSteps {
-		h.fs.files[resultPath(s)] = []byte(code + "\n")
+		h.fs.Files[resultPath(s)] = []byte(code + "\n")
 	}
 }
 
@@ -68,77 +70,6 @@ func Test_options_step(t *testing.T) {
 	})
 }
 
-func Test_writeResult(t *testing.T) {
-	t.Parallel()
-
-	t.Run("終了コードを results/<段> へ書く", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-
-		require.NoError(t, writeResult(h.d, work, "e2e", 1))
-		assert.Equal(t, "1\n", string(h.fs.files[resultPath("e2e")]))
-		assert.Equal(t, []string{filepath.Join(work, resultsDir)}, h.fs.dirs)
-	})
-
-	t.Run("apply も、ほかの段の結果を変えない", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		allResults(h, "0")
-
-		require.NoError(t, writeResult(h.d, work, "apply", 1))
-
-		for _, s := range testSteps[1:] {
-			assert.Equal(t, "0\n", string(h.fs.files[resultPath(s)]), s)
-		}
-	})
-
-	t.Run("置き場を作れなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failMkdir = true
-
-		require.ErrorIs(t, writeResult(h.d, work, "e2e", 0), errPrecondition)
-	})
-
-	t.Run("書けなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failWrite[resultPath("e2e")] = true
-
-		require.ErrorIs(t, writeResult(h.d, work, "e2e", 0), errPrecondition)
-	})
-}
-
-func Test_resetResults(t *testing.T) {
-	t.Parallel()
-
-	t.Run("前の run の結果を、すべての段で2に置き直す", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		allResults(h, "0")
-
-		require.NoError(t, resetResults(h.d, work, testSteps))
-
-		for _, s := range testSteps {
-			assert.Equal(t, "2\n", string(h.fs.files[resultPath(s)]), s)
-		}
-	})
-
-	t.Run("1つでも置き直せなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failWrite[resultPath("residue")] = true
-
-		require.ErrorIs(t, resetResults(h.d, work, testSteps), errPrecondition)
-	})
-}
-
 func Test_verdict(t *testing.T) {
 	t.Parallel()
 
@@ -156,16 +87,16 @@ func Test_verdict(t *testing.T) {
 		assertPublic(t, out.String())
 	})
 
-	t.Run("最も悪い値が1なら errNG", func(t *testing.T) {
+	t.Run("最も悪い値が1なら replica.ErrNG", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		h.fs.files[resultPath("deny")] = []byte("1\n")
+		h.fs.Files[resultPath("deny")] = []byte("1\n")
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errNG)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), replica.ErrNG)
 		assert.Contains(t, out.String(), "❌ deny: 1\n")
 	})
 
@@ -174,11 +105,11 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "1")
-		h.fs.files[resultPath("residue")] = []byte("2\n")
+		h.fs.Files[resultPath("residue")] = []byte("2\n")
 
 		err := verdict(h.d, work, testSteps, &bytes.Buffer{})
 		require.ErrorIs(t, err, errUndecided)
-		assert.NotErrorIs(t, err, errNG)
+		assert.NotErrorIs(t, err, replica.ErrNG)
 	})
 
 	t.Run("結果の無い段は2と読む", func(t *testing.T) {
@@ -186,7 +117,7 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		delete(h.fs.files, resultPath("destroy-clean"))
+		delete(h.fs.Files, resultPath("destroy-clean"))
 
 		var out bytes.Buffer
 
@@ -199,7 +130,7 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		h.fs.files[resultPath("destroy")] = []byte("0\n")
+		h.fs.Files[resultPath("destroy")] = []byte("0\n")
 
 		var out bytes.Buffer
 
@@ -213,7 +144,7 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		h.fs.failRead[filepath.Join(work, resultsDir)] = true
+		h.fs.FailRead[filepath.Join(work, replica.ResultsDir)] = true
 
 		var out bytes.Buffer
 
@@ -245,7 +176,7 @@ func Test_verdict(t *testing.T) {
 
 			h := newHarness(t, nil)
 			allResults(h, "0")
-			h.fs.files[resultPath("e2e")] = []byte(raw)
+			h.fs.Files[resultPath("e2e")] = []byte(raw)
 
 			var out bytes.Buffer
 

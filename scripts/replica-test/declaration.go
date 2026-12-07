@@ -18,19 +18,6 @@ func readDeclaration(readFile func(string) ([]byte, error), path string) (declar
 	return replica.ReadDeclaration(readFile, path)
 }
 
-// declaredKinds は、宣言した種類の公開の語を、種類の表の順（公開の行に並べる順）で返します。
-func declaredKinds(d declaration) []string {
-	var names []string
-
-	for _, k := range replica.Kinds() {
-		if _, ok := d.Kinds[k.Name]; ok {
-			names = append(names, k.Name)
-		}
-	}
-
-	return names
-}
-
 // namedKinds は、宣言した種類のうち名前で見分けるものを、種類の表の順（列挙する順。Bucket・alias・role）で返します。
 func namedKinds(d declaration) []replica.Kind {
 	var named []replica.Kind
