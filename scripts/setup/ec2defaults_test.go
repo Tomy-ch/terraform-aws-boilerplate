@@ -511,7 +511,7 @@ func Test_checkEc2Defaults(t *testing.T) {
 		assert.NotContains(t, out, "# 判定した組")
 	})
 
-	t.Run("どの項目にも値を課さない policy は errDeclShape で、aws を1つも起動せず、判定した組の行を出さない", func(t *testing.T) {
+	t.Run("既定を持たない値を持たない項目が no_preference の policy は、対応に無い値として errDeclShape で、aws を1つも起動せず、判定した組の行を出さない", func(t *testing.T) {
 		t.Parallel()
 
 		// 値を課さない値を持たない項目（serial_console_access など）は、no_preference を対応の表に持たないので、そこで止まる。
