@@ -70,7 +70,7 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 
 ## 影響
 
-account-baseline の `config_delivery.bucket_name` は受けの Bucket の名前を受ける。deployment-identity は、log-archive と sandbox の apply の role に、複製のルールと複製の role と Batch Replication の role の権限と、このユースケースの boundary を持つ。organization-baseline の `protect-log-vault` は、複製の role への `iam:PassRole` を拒み、Batch Replication の role の受けの Bucket への `s3:PutInventoryConfiguration` を例外にする（audit-evidence/ADR-0105）。このユースケースは入力 `permissions_boundary_arn` を受ける。受けの Bucket の名前の token のため、`project` は ap-northeast-1 で10字までになる。
+account-baseline の `config_delivery.bucket_name` は受けの Bucket の名前を受ける。deployment-identity は、log-archive の apply の role に、複製のルールと複製の role と Batch Replication の role の権限と、このユースケースの boundary を持つ。organization-baseline の `protect-log-vault` は、複製の role への `iam:PassRole` を拒み、Batch Replication の role の受けの Bucket への `s3:PutInventoryConfiguration` を例外にする（audit-evidence/ADR-0105）。このユースケースは入力 `permissions_boundary_arn` を受ける。受けの Bucket の名前の token のため、`project` は ap-northeast-1 で10字までになる。
 
 ## 見直し条件
 
