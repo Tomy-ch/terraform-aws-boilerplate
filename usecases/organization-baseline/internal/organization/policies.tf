@@ -405,6 +405,7 @@ locals {
     data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
     data-perimeter-prod-principals = ["Prod"]
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
+    ec2-defaults                   = ["Security", "Workloads", "Sandbox"]
   }
 
   ou_ids = merge(
@@ -415,9 +416,7 @@ locals {
   # 付け先。新しい policy は PolicyStaging で試してから広げる（organization-baseline/ADR-0101）。
   attachments = merge(
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
-    { for k in [
-      "ec2-defaults",
-    ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
+    { for k in [] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
     "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
     { for p, ous in local.final_targets :
@@ -480,4 +479,9 @@ moved {
 moved {
   from = aws_organizations_policy_attachment.this["deny-state-write/policy-staging"]
   to   = aws_organizations_policy_attachment.this["deny-state-write/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["ec2-defaults/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["ec2-defaults/policy-staging-sandbox"]
 }

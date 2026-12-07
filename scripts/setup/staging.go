@@ -48,11 +48,7 @@ type stagingPlan struct {
 }
 
 // stagingProbePlan は、staging-probe が使う一覧。
-var stagingProbePlan = stagingPlan{
-	untestedPolicies: []stagingUntested{
-		{"ec2-defaults", "付ける前に account status report で影響を見る（organization-baseline/ADR-0101 決定7）"},
-	},
-}
+var stagingProbePlan = stagingPlan{}
 
 // stagingStatement は、policies.tf の SCP の1つの文。resources は glob の形のまま持つ。
 type stagingStatement struct {

@@ -828,6 +828,9 @@
           "Prod"
         ],
         "ec2-defaults": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ]
       },
