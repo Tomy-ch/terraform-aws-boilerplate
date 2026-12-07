@@ -272,28 +272,32 @@ func checkPairs(suite *regoSuite) []lintreport.Finding {
 	return findings
 }
 
-// testEntry は `opa test -f json` の1要素です。fail と skip は、readReport が真偽値であることを見てから入れます。
+// testEntry は `opa test -f json` の1要素です。
 type testEntry struct {
 	Package string          `json:"package"`
 	Name    string          `json:"name"`
-	Fail    bool            `json:"-"`
+	Fail    strictBool      `json:"fail"`
 	Error   json.RawMessage `json:"error"`
-	Skip    bool            `json:"-"`
+	Skip    strictBool      `json:"skip"`
 }
 
 // statusRank は、同じ名前の結果が複数あるときに残す順です。
 var statusRank = map[string]int{"PASS": 1, "SKIP": 2, "FAIL": 3, "ERROR": 4}
 
-// flagValue は、opa test の結果の真偽値の欄を読みます。欄が無ければ false です。null や文字列は、ゼロ値に読んで
-// 通ったテストに数えないよう、読めないものとして返します。
-func flagValue(raw json.RawMessage) (value, ok bool) {
+// strictBool は、opa test の結果の真偽値の欄です。true と false のほか（null・文字列・数）は、ゼロ値に読んで
+// 通ったテストに数えないよう、読み取りのエラーにします。欄が無ければ false です。
+type strictBool bool
+
+func (b *strictBool) UnmarshalJSON(raw []byte) error {
 	switch string(raw) {
-	case "", "false":
-		return false, true
 	case "true":
-		return true, true
+		*b = true
+	case "false":
+		*b = false
+	default:
+		return xerrors.Wrapf(errReport, "真偽値ではありません: %s", raw)
 	}
-	return false, false
+	return nil
 }
 
 // status は、要素の結果と、通らなかったときの理由を返します。上限を越えたテストは error（eval_cancel_error）で表れます。
@@ -308,9 +312,9 @@ func (e testEntry) status() (string, string) {
 			return "ERROR", te.Code + ": " + te.Message
 		}
 		return "ERROR", string(e.Error)
-	case e.Fail:
+	case bool(e.Fail):
 		return "FAIL", ""
-	case e.Skip:
+	case bool(e.Skip):
 		return "SKIP", ""
 	}
 	return "PASS", ""
@@ -327,11 +331,7 @@ func readReport(p string) (map[string]string, []string, error) {
 	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
 		return nil, nil, xerrors.Wrapf(errReport, "%s: JSON の配列ではありません", p)
 	}
-	var entries []struct {
-		testEntry
-		Fail json.RawMessage `json:"fail"`
-		Skip json.RawMessage `json:"skip"`
-	}
+	var entries []testEntry
 	if err := json.Unmarshal(raw, &entries); err != nil {
 		return nil, nil, xerrors.Wrapf(errReport, "%s: %v", p, err)
 	}
@@ -341,12 +341,6 @@ func readReport(p string) (map[string]string, []string, error) {
 		if !strings.HasPrefix(e.Package, "data.") || e.Name == "" {
 			return nil, nil, xerrors.Wrapf(errReport, "%s: %d 番目の要素が package（data. で始まる）と name を持ちません", p, i+1)
 		}
-		fail, okFail := flagValue(e.Fail)
-		skip, okSkip := flagValue(e.Skip)
-		if !okFail || !okSkip {
-			return nil, nil, xerrors.Wrapf(errReport, "%s: %d 番目の要素の fail か skip が真偽値ではありません", p, i+1)
-		}
-		e.testEntry.Fail, e.testEntry.Skip = fail, skip
 		full := e.Package + "." + e.Name
 		got, reason := e.status()
 		// 同じ名前の結果は、重いもの（ERROR・FAIL・SKIP・PASS の順）を残す。同じ重さなら先のものを残す。

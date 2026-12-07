@@ -454,6 +454,8 @@ func Test_readReport(t *testing.T) {
 			"null の fail":          `[{"package":"data.p","name":"test_a","fail":null}]`,
 			"null の skip":          `[{"package":"data.p","name":"test_a","skip":null}]`,
 			"数の skip":              `[{"package":"data.p","name":"test_a","skip":1}]`,
+			"読めない fail の後に同じ鍵の false":   `[{"package":"data.p","name":"test_a","fail":"no","fail":false}]`,
+			"null の skip の後に同じ鍵の false": `[{"package":"data.p","name":"test_a","skip":null,"skip":false}]`,
 		}
 		for name, body := range tests {
 			t.Run(name, func(t *testing.T) {
@@ -481,26 +483,31 @@ func Test_readReport(t *testing.T) {
 	})
 }
 
-func Test_flagValue(t *testing.T) {
+func Test_strictBool_UnmarshalJSON(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]struct {
-		raw       string
-		value, ok bool
+		raw  string
+		want strictBool
+		bad  bool
 	}{
-		"欄が無ければ false": {raw: "", value: false, ok: true},
-		"false":        {raw: "false", value: false, ok: true},
-		"true":         {raw: "true", value: true, ok: true},
-		"null は読めない":   {raw: "null"},
-		"文字列は読めない":     {raw: `"true"`},
-		"数は読めない":       {raw: "1"},
+		"true":       {raw: "true", want: true},
+		"false":      {raw: "false", want: false},
+		"null は読めない": {raw: "null", bad: true},
+		"文字列は読めない":   {raw: `"true"`, bad: true},
+		"数は読めない":     {raw: "1", bad: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			value, ok := flagValue([]byte(tt.raw))
-			assert.Equal(t, tt.value, value)
-			assert.Equal(t, tt.ok, ok)
+			got := strictBool(true)
+			err := got.UnmarshalJSON([]byte(tt.raw))
+			if tt.bad {
+				require.ErrorIs(t, err, errReport)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
