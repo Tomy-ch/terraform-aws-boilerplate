@@ -144,6 +144,8 @@ page_2 := array.concat(
 		{"Sid": "ManageAuditReplicaTrail", "Effect": "Allow", "Action": ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], "Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/itae*-sandbox-audit-it"},
 		{"Sid": "LogsPutResourcePolicy", "Effect": "Allow", "Action": "logs:PutResourcePolicy", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 		{"Sid": "LogsDeleteResourcePolicy", "Effect": "Allow", "Action": "logs:DeleteResourcePolicy", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
+		{"Sid": "LogsDescribeDeliverySources", "Effect": "Allow", "Action": "logs:DescribeDeliverySources", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
+		{"Sid": "LogsDescribeDeliveryDestinations", "Effect": "Allow", "Action": "logs:DescribeDeliveryDestinations", "Resource": "*", "Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}},
 	],
 	[{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
 		some i, a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]
@@ -653,7 +655,7 @@ test_violation_page_1_statement_missing if {
 }
 
 test_violation_page_2_statement_missing if {
-	count(page_2) == 13
+	count(page_2) == 15
 	every sid in [s.Sid | some s in page_2] {
 		fixture.has(page_message("08", 1), messages_for(with_pages(array.concat([page(0, page_1), page(1, without(page_2, sid))], attachments_ok))))
 	}
@@ -671,6 +673,8 @@ test_violation_page_statement_differs if {
 		[0, "AllowAuditReplicaLogDelivery", {"Condition": owned}],
 		[1, "LogsPutResourcePolicy", {"Condition": {}}],
 		[1, "LogsPutResourcePolicy", {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}],
+		[1, "LogsDescribeDeliverySources", {"Condition": {}}],
+		[1, "LogsDescribeDeliveryDestinations", {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}}],
 		[1, "ManageAuditReplicaDeliveries", {"Condition": {}}],
 		[1, "ManageAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "it*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}}}],
 		[1, "CreateAuditReplicaDeliveries", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itae*"}}}],

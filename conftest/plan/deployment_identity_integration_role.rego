@@ -499,7 +499,7 @@ page_expected("audit-evidence", 1, prefix) := ({
 	}),
 	statement(["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, {}),
 	statement(["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], [sprintf("arn:%s:cloudtrail:%s:%s:trail/%s-it", [partition, region, account, name])], {}),
-} | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy"]} if {
+} | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeDeliverySources", "logs:DescribeDeliveryDestinations"]} if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])
 	buckets := [sprintf("arn:%s:s3:::%s%s-%s-%s-an", [partition, name, n, account, region]) | some n in ["", "-cfg"]]
 	logs := sprintf("arn:%s:logs:%s:%s", [partition, region, account])

@@ -189,6 +189,8 @@ run "replica_policies_in_sandbox" {
         { Sid = "LogsDescribeResourcePolicies", Effect = "Allow", Action = "logs:DescribeResourcePolicies", Resource = "*" },
         { Sid = "LogsPutResourcePolicy", Effect = "Allow", Action = "logs:PutResourcePolicy", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
         { Sid = "LogsDeleteResourcePolicy", Effect = "Allow", Action = "logs:DeleteResourcePolicy", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
+        { Sid = "LogsDescribeDeliverySources", Effect = "Allow", Action = "logs:DescribeDeliverySources", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
+        { Sid = "LogsDescribeDeliveryDestinations", Effect = "Allow", Action = "logs:DescribeDeliveryDestinations", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
         {
           Sid      = "ManageAuditReplicaAlarms"
           Effect   = "Allow"
@@ -252,8 +254,8 @@ run "replica_policies_in_sandbox" {
   assert {
     condition = toset([
       for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Action if contains(flatten([s.Resource]), "*")
-    ]) == toset(["cloudtrail:DescribeTrails", "logs:DeleteResourcePolicy", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:PutResourcePolicy"])
-    error_message = "器の Resource \"*\" の Allow が、resource type を持たない5つの Action（1つの Action を1つの文）とちょうど同じではありません。"
+    ]) == toset(["cloudtrail:DescribeTrails", "logs:DeleteResourcePolicy", "logs:DescribeDeliveryDestinations", "logs:DescribeDeliverySources", "logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "logs:PutResourcePolicy"])
+    error_message = "器の Resource \"*\" の Allow が、resource type を持たない7つの Action（1つの Action を1つの文）とちょうど同じではありません。"
   }
 
   assert {
