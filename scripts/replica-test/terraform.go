@@ -60,6 +60,13 @@ func (j *job) apply() error {
 		return xerrors.Wrap(replica.ErrPrecondition, "作業ディレクトリを作れません")
 	}
 
+	// residue は、空の一覧を受ける種類の空を、記録と正の対照の結果で裏づける。資源を作る前に、前の記録の run の結果を残さない。
+	if declaresEmptyOK(j.decl) {
+		if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
+			return err
+		}
+	}
+
 	if _, err := j.tf(j.o.fixture, false, "init", "-input=false", "-lockfile=readonly", "-no-color"); err != nil {
 		return err
 	}
@@ -82,11 +89,6 @@ func (j *job) apply() error {
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return xerrors.Wrap(replica.ErrRecord, "記録を組めません")
-	}
-
-	// residue は、記録と正の対照の結果を、同じ run のものとして読む。記録を書き換える前に、前の記録の run の結果を残さない。
-	if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
-		return err
 	}
 
 	if err := j.d.writeFile(filepath.Join(j.o.work, replica.RecordFile), append(raw, '\n'), 0o600); err != nil {

@@ -147,7 +147,7 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, emptyOK bool, arg
 	}
 
 	if truncated(body) {
-		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 続きの頁が在る")
+		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 続きの頁が在るか、頁の欄を読めない")
 	}
 
 	var items []map[string]any
@@ -215,7 +215,7 @@ func readKeys(aws replica.AWSFunc, d declaration, region string) ([]replicaKey, 
 
 	var page map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &page); err != nil || truncated(page) {
-		return nil, xerrors.Wrap(replica.ErrResponse, "kms list-keys: 続きの頁が在る")
+		return nil, xerrors.Wrap(replica.ErrResponse, "kms list-keys: 続きの頁が在るか、頁の欄を読めない")
 	}
 
 	pattern := d.RunPattern()
@@ -563,7 +563,7 @@ func (j *job) residue() error {
 		keyIDs = rec.KeyIDs()
 	}
 
-	// 記録は -run と -region に照らして読み、apply は記録を書く前に正の対照の結果を置き直すので、記録が在れば、結果はこの run のものである。
+	// 記録は -run と -region に照らして読み、apply は資源を作る前に正の対照の結果を置き直すので、記録が在れば、結果はこの run のものである。
 	if unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), found && j.presentPassed()); len(unproven) > 0 {
 		return errUnproven
 	}
@@ -571,10 +571,15 @@ func (j *job) residue() error {
 	return nil
 }
 
+// declaresEmptyOK は、宣言が、空の一覧を受ける種類（replica.Kind.EmptyOK）を1つでも持つかを返します。
+func declaresEmptyOK(d declaration) bool {
+	return slices.ContainsFunc(namedKinds(d), func(k replica.Kind) bool { return k.EmptyOK })
+}
+
 // presentPassed は、空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase について、この run の正の対照（present）の
 // 結果が 0 かを返します。結果が無いか、読めないか、0 でなければ false。そういう種類を宣言しない usecase は、結果を読まずに true。
 func (j *job) presentPassed() bool {
-	if !slices.ContainsFunc(namedKinds(j.decl), func(k replica.Kind) bool { return k.EmptyOK }) {
+	if !declaresEmptyOK(j.decl) {
 		return true
 	}
 

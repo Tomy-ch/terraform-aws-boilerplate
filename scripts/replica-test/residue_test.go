@@ -1382,3 +1382,12 @@ func Test_job_residue_addedKinds(t *testing.T) {
 		})
 	}
 }
+
+func Test_declaresEmptyOK(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, declaresEmptyOK(testDecl(t)))
+	assert.True(t, declaresEmptyOK(noDeleteDecl(t)))
+	assert.True(t, declaresEmptyOK(withCounts(t, noDeleteDecl(t), map[string]int{"cloudtrail-trail": 1})))
+	assert.False(t, declaresEmptyOK(withCounts(t, noDeleteDecl(t), map[string]int{"s3-bucket": 1})))
+}
