@@ -6,8 +6,9 @@
 # 保管庫を呼ぶ workload root。region はその provider の region で、retention_days はその module の字面から読む。
 SETUP_AUDIT_ROOT = env/log-archive
 
-# PROFILE は人が渡す値（.makefiles/README.md の `setup/`）。
+# PROFILE と SINCE は人が渡す値（.makefiles/README.md の `setup/`）。SINCE は省ける。
 setup-audit-evidence-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
+setup-audit-evidence-%: export SETUP_SINCE = $(call literal_value,SINCE)
 
 # $(1)=入口、$(2)=入口に固有の引数
 define SETUP_AUDIT_RUN
@@ -22,9 +23,9 @@ setup-audit-evidence-vault-check:
 setup-audit-evidence-describe-key-check:
 	$(call SETUP_AUDIT_RUN,audit-describe-key-check,)
 
-.PHONY: setup-audit-evidence-writer-check ## 書き手の後の確認: 組織の trail が配信した object と、Config の受けの Bucket の object の保管庫の replica の保持が COMPLIANCE で期限が作成から retention_days の日数以上で、複製の失敗と滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（PROFILE=<log-archive の read-only の profile>）
+.PHONY: setup-audit-evidence-writer-check ## 書き手の後の確認: 組織の trail が配信した object の保持と、Config の配信元の env ごとの、受けの Bucket に配信した object と保管庫の replica の保持（COMPLIANCE で期限が作成から retention_days の日数以上）、宣言と Bucket Policy の配信元の一致、複製の失敗と滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（PROFILE=<log-archive の read-only の profile>、Config の配信を時刻以後に限るなら SINCE=<UTC の時刻>）
 setup-audit-evidence-writer-check:
-	$(call SETUP_AUDIT_RUN,audit-writer-check, -usecase "$(SETUP_AUDIT_ROOT)")
+	$(call SETUP_AUDIT_RUN,audit-writer-check, -usecase "$(SETUP_AUDIT_ROOT)" -since "$$SETUP_SINCE")
 
 .PHONY: setup-audit-evidence-config-replication-retry ## 複製の失敗の後: 受けの Bucket の複製の状態が FAILED の版を保管庫へ運ぶ S3 Batch Replication の job を作る（PROFILE=<log-archive の break-glass の role の profile>）
 setup-audit-evidence-config-replication-retry:

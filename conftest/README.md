@@ -14,4 +14,6 @@ Conftest が読む Rego と、その宣言の置き場所。検査ごとに1つ�
 
 `hcl/lib/` は `scripts/hcl-input` が作る JSON を読むための共通部分（`hcl_input.rego`）で、検査ではない。
 HCL を読む検査は `-p` にこれを足して渡す。`hcl/lib/fixtures/` と各検査の木の `fixtures/` は Rego のテストの
-fixture（txtar）で、`*-verify` が `hcl-input fixtures` で JSON にして `--data` で渡す。
+fixture（txtar）で、`*-verify` が `hcl-input fixtures` で JSON にして `opa test` に渡す。Rego のテストは `opa test` で
+走らせ、検査の木の宣言（`decl.json`）は data に読ませない。木の下に、宣言のほかの `.json`・`.yaml`・`.yml` を
+置かない（`infra-code-gate rego-tests` が違反にする）。
