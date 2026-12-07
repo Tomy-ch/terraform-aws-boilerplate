@@ -663,6 +663,26 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の例外の role から project が1つに決まりません（%v）", [detection_exception_projects])
 }
 
+# 文書の中の project は、検査の対象そのものである。plan の policy の名前（<project>-deny-detection-stop）から読んだ project と
+# 一致することを求め、文書の中の project をそろえて書き換えた形を通さない。
+detection_named_project := trim_suffix(name, "-deny-detection-stop") if {
+	name := after(policy_addresses["deny-detection-stop"]).name
+	is_string(name)
+	endswith(name, "-deny-detection-stop")
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	not detection_named_project
+	msg := "[PLAN-ORG-12] deny-detection-stop の名前が plan で決まらないか、<project>-deny-detection-stop の形ではありません"
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	detection_project != detection_named_project
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の例外の role の project %s が、policy の名前の project %s と違います", [detection_project, detection_named_project])
+}
+
 detection_ci_apply := sprintf("arn:aws:iam::%s:role/%s-security-ci-apply", [security_account_id, detection_project]) if is_string(security_account_id)
 
 detection_prefix := sprintf("%s-security-sec-cloudtrail-logs", [detection_project])
@@ -792,6 +812,20 @@ deny contains msg if {
 	content("deny-detection-stop")
 	some pair in (detection_unconditional - detection_stopped)
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が %s を %s について条件なしに拒んでいません", pair)
+}
+
+# 決定の Resource に並べて広い Resource を足した文は、必要な組をすべて拒んだまま、決定の外も拒む。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some r in lib.as_array(object.get(s, "Resource", []))
+	not detection_resource_known(r)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [r])
+}
+
+detection_resource_known(r) if {
+	is_string(r)
+	some _, pattern in detection_resources
+	regex.match(pattern, r)
 }
 
 deny contains msg if {
