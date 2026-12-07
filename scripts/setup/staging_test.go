@@ -131,12 +131,22 @@ func emptyStagedTF() string {
 }
 
 // nothingStagedTF は、SCP をすべて最終の付け先へ広げ、PolicyStaging で試すのが ec2-defaults だけの fixture。
-func nothingStagedTF() string {
-	s := strings.Replace(stagingPoliciesTF, "\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n", "", 1)
+func nothingStagedTF(t *testing.T) string {
+	t.Helper()
 
-	return strings.Replace(s, `data-perimeter-prod-principals = ["Prod"]`, `data-perimeter-prod-principals = ["Prod"]
+	s := replaceOnce(t, stagingPoliciesTF, "\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n", "")
+
+	return replaceOnce(t, s, `data-perimeter-prod-principals = ["Prod"]`, `data-perimeter-prod-principals = ["Prod"]
 		data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
-		deny-state-write               = ["Security", "Workloads", "Sandbox"]`, 1)
+		deny-state-write               = ["Security", "Workloads", "Sandbox"]`)
+}
+
+// replaceOnce は、s にただ1つ在る old を replacement に置き換える。old が無いか2つ以上在れば test を止める。
+func replaceOnce(t *testing.T, s, old, replacement string) string {
+	t.Helper()
+	require.Equal(t, 1, strings.Count(s, old), old)
+
+	return strings.Replace(s, old, replacement, 1)
 }
 
 // fixtureFunctionARN は、prd のアカウントの、存在しないはずの Lambda の関数の ARN。
@@ -961,10 +971,22 @@ func Test_checkStagingCoverage(t *testing.T) {
 		require.NoError(t, checkStagingCoverage(n.decl, fixturePlan, n))
 	})
 
-	t.Run("試す要求が0件で、PolicyStaging の SCP の文がどれも試さない理由を持てば errNothingStaged", func(t *testing.T) {
+	t.Run("試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけなら errNothingStaged", func(t *testing.T) {
 		t.Parallel()
 
-		err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF()), stagingProbePlan, n)
+		err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF(t)), stagingProbePlan, n)
+		require.ErrorIs(t, err, errNothingStaged)
+		assert.NotErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("試す要求が0件で、PolicyStaging に付く SCP の文がどれも試さない理由を持てば errNothingStaged", func(t *testing.T) {
+		t.Parallel()
+
+		plan := stagingPlan{
+			untestedSids:     append(slices.Clone(fixturePlan.untestedSids), stagingUntested{"DenyProdResources", "試しの主体では拒否を見られない"}),
+			untestedPolicies: fixturePlan.untestedPolicies,
+		}
+		err := checkStagingCoverage(n.decl, plan, n)
 		require.ErrorIs(t, err, errNothingStaged)
 		assert.NotErrorIs(t, err, errDeclShape)
 	})
@@ -1001,7 +1023,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 
 			plan := stagingProbePlan
 			plan.untestedPolicies = []stagingUntested{{"ec2-defaults", reason}}
-			err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF()), plan, n)
+			err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF(t)), plan, n)
 			require.ErrorIs(t, err, errDeclShape)
 			assert.Contains(t, err.Error(), "試さない policy ec2-defaults の理由が空")
 		})
@@ -1123,13 +1145,13 @@ func Test_requireProbes(t *testing.T) {
 	t.Run("試す要求が在れば、宣言と合うかを見ずに nil", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, requireProbes(stagingDeclOf(t, nothingStagedTF()), fixturePlan))
+		require.NoError(t, requireProbes(stagingDeclOf(t, nothingStagedTF(t)), fixturePlan))
 	})
 
-	t.Run("試す要求が0件で、PolicyStaging の SCP の文がどれも試さない理由を持てば errNothingStaged", func(t *testing.T) {
+	t.Run("試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけなら errNothingStaged", func(t *testing.T) {
 		t.Parallel()
 
-		require.ErrorIs(t, requireProbes(stagingDeclOf(t, nothingStagedTF()), stagingProbePlan), errNothingStaged)
+		require.ErrorIs(t, requireProbes(stagingDeclOf(t, nothingStagedTF(t)), stagingProbePlan), errNothingStaged)
 	})
 
 	t.Run("試す要求が0件で、試さない理由を持たない SCP の文が在れば errDeclShape", func(t *testing.T) {
@@ -1199,7 +1221,7 @@ func Test_readSandboxSession(t *testing.T) {
 func Test_reportNothingStaged(t *testing.T) {
 	t.Parallel()
 
-	decl := stagingDeclOf(t, nothingStagedTF())
+	decl := stagingDeclOf(t, nothingStagedTF(t))
 
 	t.Run("前提が成り立てば、前提の ✅ の行と試さないものを出し、errNothingStaged だけを返す", func(t *testing.T) {
 		t.Parallel()
@@ -1391,8 +1413,8 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		policies string
 		plan     stagingPlan
 	}{
-		"試す要求が0件で、PolicyStaging の SCP の文がどれも試さない理由を持つ": {nothingStagedTF(), stagingProbePlan},
-		"PolicyStaging へ付ける一覧が空":                       {emptyStagedTF(), stagingPlan{}},
+		"試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけ": {nothingStagedTF(t), stagingProbePlan},
+		"PolicyStaging へ付ける一覧が空": {emptyStagedTF(), stagingPlan{}},
 	}
 
 	for name, tc := range nothing {
@@ -1421,7 +1443,7 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 
 		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
 			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: x")})
-		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF()), stagingProbePlan, stagingClient(f), "p", &out)
+		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), stagingProbePlan, stagingClient(f), "p", &out)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotErrorIs(t, err, errNothingStaged)
 		assert.Equal(t, session, f.joined())
@@ -1444,7 +1466,7 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 			var out bytes.Buffer
 
 			f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(tc.caller), "account get-account-information": ok(tc.account)})
-			err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF()), stagingProbePlan, stagingClient(f), "p", &out)
+			err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), stagingProbePlan, stagingClient(f), "p", &out)
 			require.ErrorIs(t, err, errNothingStaged)
 			assert.NotErrorIs(t, err, errPrecondition)
 			assert.Contains(t, err.Error(), "前提が成り立ちません")
@@ -1659,8 +1681,8 @@ func Test_probeStagingPolicies(t *testing.T) {
 		policies string
 		plan     stagingPlan
 	}{
-		"試す要求が0件で、PolicyStaging の SCP の文がどれも試さない理由を持つ": {nothingStagedTF(), stagingProbePlan},
-		"PolicyStaging へ付ける一覧が空":                       {emptyStagedTF(), stagingPlan{}},
+		"試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけ": {nothingStagedTF(t), stagingProbePlan},
+		"PolicyStaging へ付ける一覧が空": {emptyStagedTF(), stagingPlan{}},
 	}
 
 	for name, tc := range nothing {

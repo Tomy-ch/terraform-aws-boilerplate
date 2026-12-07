@@ -419,7 +419,7 @@ func Test_execute(t *testing.T) {
 		f := stagingWorld(t, scpDenied(t))
 		f.responses["sts get-caller-identity"] = ok(caller)
 		d := testDeps(f, "", nil)
-		d.readFile = readFiles(stagingFiles(nothingStagedTF()))
+		d.readFile = readFiles(stagingFiles(nothingStagedTF(t)))
 
 		var out bytes.Buffer
 
@@ -913,7 +913,7 @@ func Test_run(t *testing.T) {
 
 		f := stagingWorld(t, scpDenied(t))
 		d := testDeps(f, "tabp\n", nil)
-		d.readFile = readFiles(stagingFiles(nothingStagedTF()))
+		d.readFile = readFiles(stagingFiles(nothingStagedTF(t)))
 
 		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errNothingStaged)
