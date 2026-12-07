@@ -413,6 +413,12 @@ var entries = map[string]entry{
 		},
 	},
 	"staging-probe": {
+		writes: []string{
+			"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
+			configCLI + " delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
+			"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
+			"iam delete-role-permissions-boundary",
+		},
 		terraform: true, sandbox: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return probeStagingPolicies(o, c, t)
