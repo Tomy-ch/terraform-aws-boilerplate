@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、最終の付け先へ広げた policy（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`）はその付け先に、ほかの policy は PolicyStaging に付いている。広げた policy のうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は無い
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -375,6 +375,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
 
      `❌` が在れば、付け先を広げる前に、その resource を直すか、付けると困ることを所有者の判断に返す。アカウントごとの値は、Bucket の CSV を読んで確かめる。最も多い値が `{}`（既定が無い）でも揃わないアカウントが在れば、少数のアカウントの値は要約に出ないので、CSV で読む
 4. 2 の出力（見出しと `✅`・`❌` の行）と、3 の `ec2-impact` の出力（ID を伏せたもの）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
+5. 付け先を広げた後に、付け先を変えた apply の後に走った、広げた先のアカウントの CI の apply（sandbox は `sandbox-apply`）が成功することを確かめ、確かめた run を付け先を広げた Pull Request に書く。通らなければ、付け先を外す変更を昇格する
 
 走っている report を止めるときは、確認の入力の後に止める入口を使う。止めた report は 2 で `❌` になる。
 
