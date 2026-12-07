@@ -17,7 +17,7 @@
 | break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm（組織の trail の Log Group に置き、`ops-notification` の Topic へ送る） | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | 在る |
 | 組織の検知を止める操作と隠す操作の拒否の中身（`organization-baseline` の SCP `deny-detection-stop`。付け先は `organization-baseline` が持つ） | [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) | 在る |
 
-GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、決定はまだ無い（#473）。
+GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、構成物を置く決定はまだ無い（#473）。これらを止める操作と隠す操作の拒否だけは、[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) が決めている。
 
 ## 実行形態とネットワーク境界
 

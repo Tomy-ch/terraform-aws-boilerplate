@@ -38,7 +38,7 @@ AWS の仕様のうち、この決定が依る事実は次である。
    | `DenyTrailRoleChange` | `iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePermissionsBoundary`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePermissionsBoundary`・`PutRolePolicy`・`UpdateAssumeRolePolicy` | `arn:aws:iam::*:role/<p>*` | CloudTrail が Log Group へ書くために引き受ける role | 在る |
    | `DenyGuardDutyNotificationChange` | `cloudwatch:DeleteAlarms`・`cloudwatch:DisableAlarmActions`・`cloudwatch:PutAlarmMuteRule`・`cloudwatch:PutMetricAlarm`、`events:DeleteRule`・`events:DisableRule`・`events:PutRule`・`events:PutTargets`・`events:RemoveTargets`、`iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePolicy`・`UpdateAssumeRolePolicy` | `arn:aws:cloudwatch:*:*:alarm:<project>-security-sec-guardduty-failed`、`arn:aws:events:*:*:rule/<project>-security-sec-guardduty`、`arn:aws:iam::*:role/<project>-security-sec-guardduty-fwd` | GuardDuty の finding の通知の rule・target と、リージョンを越えて転送する role と、通知の失敗の alarm | まだ無い。GuardDuty を置く変更が、この名前で置く |
 
-   `<p>` は `<project>-security-sec-cloudtrail-logs` である。名前はこのユースケースの README の固定の名前と、GuardDuty の通知の構成物の名前に揃える。
+   `<p>` は `<project>-security-sec-cloudtrail-logs` である。名前はこのユースケースの README の固定の名前に揃える。GuardDuty の通知の構成物はまだ無いので、その名前（`<project>-security-sec-guardduty`・`-fwd`・`-failed`）はこの表が先に決め、構成物を置く変更がこの名前で作る。
 
 2. 例外は、security のアカウントの CI の apply の role の ARN（`arn:aws:iam::<security のアカウントの ID>:role/<project>-security-ci-apply`）1つとし、`ArnNotLike` の `aws:PrincipalArn` で外す。アカウントの ID を ARN に入れ、名前だけでは当てない。Workloads・Sandbox の主体は同じ名前の role を作っても例外に入らず、そこではこの SCP が例外なしに効く。
 3. `DenyOrganizationTrailStop` は例外を置かない。security の CI の apply の role はこの2つの Action を持たない。組織の trail を消すときは、管理アカウントの主体が消す。
@@ -95,7 +95,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 - 保証しないこと: `DenyTrailKeyChange` が実環境で鍵の要求を拒むこと。鍵の ARN は作成まで決まらず、alias の付いた仮の鍵を作る要求は何かを変える（repository-wide/ADR-0702 決定27）ので、PolicyStaging でも広げた後も実環境では試さず、Policy Test と Unit Test の文の一致だけが見る。`DenyTrailAliasChange` が実環境で alias の要求を拒むことも同じである。その要求は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない
 - 保証しないこと: GuardDuty の finding の個別の archive と更新、Security Hub の finding の更新、alarm の状態の変更（`cloudwatch:SetAlarmState`）。人の triage と通知の経路の確認の操作である
 - 保証しないこと: `ops-notification` の Topic の変更。Topic は `ops-notification` の持ち物である
-- 保証しないこと: 決定1 の「構成物の実装」が「まだ無い」の行で、例外の経路（security の CI の apply がその Action を呼んで通ること）。その構成物を置く変更の apply まで分からない
+- 保証しないこと: 例外の経路（security の CI の apply が決定1 の Action を呼んで通ること）。確かめる検査は無く、広げた後の security の CI の apply の結果で分かる。決定1 の「構成物の実装」が「まだ無い」の行は、その構成物を置く変更の apply まで分からない
 
 ## 検証方法
 
@@ -105,7 +105,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 
 ## 未確認
 
-Service Authorization Reference（2026-12-06 に取得）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。外れていれば、PolicyStaging の試しが拒否を示さないか、Policy Test が文書の形だけを見る。
+Service Authorization Reference（2026-12-06 に取得）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、文ごとに1つの Action（`DenyTrailAlarmChange` は `cloudwatch:DeleteAlarms`、`DenyGuardDutyNotificationChange` は `iam:DeleteRolePolicy`）だけを打つので、下の mute rule と `events:*` は試しでは分からず、Policy Test が文書の形だけを見る。
 
 - `cloudwatch:PutAlarmMuteRule` の必須の resource 型は `alarm-mute-rule` で、`alarm` は必須でない。mute rule の要求が alarm の ARN を評価に載せないなら、`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は mute rule による通知の抑止を拒まない
 - `kms:DeleteAlias`・`kms:UpdateAlias` は alias と key の両方を必須の resource 型に持つ。存在しない alias への要求は鍵の ARN を持たないので、`DenyTrailAliasChange` は PolicyStaging では試さない
@@ -125,5 +125,5 @@ Service Authorization Reference（2026-12-06 に取得）で、決定1 の Actio
 - アカウント単位の CloudWatch Logs の policy を使うユースケースが無いと確かめられたとき（`logs:PutAccountPolicy` を拒む）
 - Security Hub の設定の方式（central configuration・declarative policy・local configuration）を決めたとき
 - 新しい Security Hub（V2 の API）を使うと決めたとき
-- 未確認の resource 型が、文書か PolicyStaging の試しで違うと分かったとき
+- 未確認の resource 型が、文書か、GuardDuty の通知を置く変更の apply で違うと分かったとき
 - AWS が SCP の評価の対象（管理アカウント、service-linked role）や、GuardDuty のメンバーの制限を変えたとき
