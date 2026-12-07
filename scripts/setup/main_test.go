@@ -664,7 +664,7 @@ func Test_parseArgs(t *testing.T) {
 		"ops- の Terraform を読む入口に -usecase が無い":      {[]string{"ops-subscriptions-check", "-project", "p", "-region", "r", "-env", "dev"}, "-usecase は"},
 		"ops-chatbot-role-check に -usecase":         {[]string{"ops-chatbot-role-check", "-project", "p", "-region", "r", "-env", "dev", "-usecase", "a"}, "-usecase は"},
 		"dns- の入口に -zone が無い":                       {[]string{"dns-signing-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-zone は"},
-		"finops- の入口に -env が無い":                     {[]string{"finops-anomaly-preflight-check", "-project", "p", "-region", "r", "-usecase", "a"}, "-env は"},
+		"finops- の入口に -env が無い":                     {[]string{"finops-anomaly-preflight-check", "-project", "p", "-region", "r", "-usecase", "a"}, "account-baseline-・finops-・dns-"},
 		"finops- の入口に -usecase が無い":                 {[]string{"finops-anomaly-preflight-check", "-project", "p", "-region", "r", "-env", "dev"}, "-usecase は"},
 		"finops- の入口に -ids":                         {[]string{"finops-anomaly-preflight-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-ids"}, "-ids は"},
 		"account-baseline- の入口に -env が無い":           {[]string{"account-baseline-preflight-check", "-project", "p", "-region", "r", "-usecase", "a"}, "-env は"},

@@ -304,6 +304,31 @@ func Test_anomalyItems(t *testing.T) {
 		assert.Equal(t, []string{getMonitors, getMonitors + " --next-page-token t1"}, f.joined())
 	})
 
+	t.Run("token が進み続ける間は読み続け、空の token で終える", func(t *testing.T) {
+		t.Parallel()
+
+		page := func(kind, next string) awsResult {
+			return ok(`{"AnomalyMonitors":[` + monitorJSON(kind) + `],"NextPageToken":"` + next + `"}`)
+		}
+
+		f := newFakeAWS(t, nil)
+		f.seq = map[string][]awsResult{
+			getMonitors:                           {page("CUSTOM", "t1")},
+			getMonitors + " --next-page-token t1": {page("DIMENSIONAL", "t2")},
+			getMonitors + " --next-page-token t2": {page("CUSTOM", "t3")},
+			getMonitors + " --next-page-token t3": {page("DIMENSIONAL", "")},
+		}
+		got, err := anomalyItems(testClient(f), "get-anomaly-monitors", "AnomalyMonitors")
+		require.NoError(t, err)
+		assert.Equal(t, []json.RawMessage{
+			json.RawMessage(monitorJSON("CUSTOM")), json.RawMessage(monitorJSON("DIMENSIONAL")),
+			json.RawMessage(monitorJSON("CUSTOM")), json.RawMessage(monitorJSON("DIMENSIONAL")),
+		}, got)
+		assert.Equal(t, []string{
+			getMonitors, getMonitors + " --next-page-token t1", getMonitors + " --next-page-token t2", getMonitors + " --next-page-token t3",
+		}, f.joined())
+	})
+
 	broken := map[string]struct {
 		responses map[string]awsResult
 		want      error
@@ -341,7 +366,13 @@ func Test_anomalyItems(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFakeAWS(t, tc.responses)
+			f := newFakeAWS(t, nil)
+			f.seq = map[string][]awsResult{}
+
+			for k, r := range tc.responses {
+				f.seq[k] = []awsResult{r}
+			}
+
 			got, err := anomalyItems(testClient(f), "get-anomaly-monitors", "AnomalyMonitors")
 			require.ErrorIs(t, err, tc.want)
 			assert.Empty(t, got)
@@ -523,8 +554,7 @@ func Test_execute_finopsAnomalyPreflight(t *testing.T) {
 			assertNoIdentifiers(t, out.String(), nil)
 
 			if tc.code == 2 {
-				assert.NotContains(t, out.String(), "✅")
-				assert.NotContains(t, out.String(), "# env")
+				assert.Equal(t, tc.want, out.String())
 			}
 		})
 	}

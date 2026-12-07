@@ -37,6 +37,6 @@ sandbox の apply は、昇格の Pull Request を開いた時点で走る。san
 
    入口は読み取りだけを行う。Topic の名前は、入口が `usecases/ops-notification` の Terraform から毎回読む。出力は件数と monitor の種類だけで、アカウントの ID・ARN・名前を出さない。
 
-2. 見出しの行（`# env <env> のアカウントの…`）と項目の行が出ず、`❌` で始まる診断の1行だけで終わったときは、確かめられていない（終了コードは 2）。資格情報の期限、読み取りの権限（`sns:GetTopicAttributes`・`ce:GetAnomalyMonitors`・`ce:GetAnomalySubscriptions`）、そのアカウントで Cost Explorer を使えることを見てから、1 をやり直す
+2. 見出しの行（`# env <env> のアカウントの…`）と項目の行が出ず、入口が `❌` で始まる診断の1行だけを出して終わったときは、確かめられていない。`ENV` に管理アカウント（`admin`）か、宣言に無い env を渡したときは、診断がそう述べる。一覧を読めないか解釈できないときは、資格情報の期限、読み取りの権限（`sns:GetTopicAttributes`・`ce:GetAnomalyMonitors`・`ce:GetAnomalySubscriptions`）、そのアカウントで Cost Explorer を使えることを見てから、1 をやり直す
 
 3. NG なら配線しない。Topic の行が NG なら、profile が別のアカウントのものか、ops-notification がまだ apply されていない。monitor か subscription の行が NG なら、何が作ったかを確かめ、消すか残すかを決めてから 1 をやり直す。finops は既存の monitor と subscription を取り込まない
