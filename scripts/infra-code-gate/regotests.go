@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -28,7 +30,6 @@ var (
 	// forbiddenBuiltin は、判定を外界に依存させる組み込み関数です。字面で見るので、コメントや文字列の中の同じ並びにも
 	// 当たる（誤検出の側に倒し、受け入れる）。
 	forbiddenBuiltin = regexp.MustCompile(`\bhttp\.send\b|\bnet\.[a-z_]+\b|\bopa\.runtime\b`)
-	reportLine       = regexp.MustCompile(`^(data\.[A-Za-z0-9_.]+): (PASS|FAIL|ERROR)\b`)
 	// parseConfig は、HCL を Conftest のパーサで読む組み込み関数です。HCL の検査の入力は hcl-input の JSON
 	// なので、テストの fixture も含めて使わない（ADR-0501 決定5）。
 	parseConfig = regexp.MustCompile(`\bparse_(config(_file|_bytes)?|combined_config_files)\s*\(`)
@@ -45,7 +46,7 @@ func runRegoTests(args []string, repo string, out io.Writer) error {
 	fset := flag.NewFlagSet("rego-tests", flag.ContinueOnError)
 	fset.SetOutput(out)
 	policyDirs := fset.String("policy", "", "Rego の置き場所（, 区切り）。conftest verify の -p と同じもの")
-	reportPath := fset.String("report", "", "`conftest verify --report notes` の出力のパス")
+	reportPath := fset.String("report", "", "`opa test -f json` の出力のパス")
 	namespaces := fset.String("namespaces", "", "検出が評価する名前空間（, 区切り）。規則を持つ package はこのどれかでなければならない")
 	repoFlag := fset.String("repo", repo, "Rego の置き場所を解くリポジトリの root")
 	if err := fset.Parse(args); err != nil {
@@ -73,13 +74,11 @@ func runRegoTests(args []string, repo string, out io.Writer) error {
 	if len(suite.ids) == 0 {
 		return xerrors.Wrapf(errNoInput, "%s に ID を持つ deny が1つもありません", *policyDirs)
 	}
-	results, err := readReport(*reportPath)
+	results, failed, err := readReport(*reportPath)
 	if err != nil {
 		return err
 	}
 	if len(results) == 0 {
-		printReport(out, *reportPath)
-
 		return xerrors.Wrapf(errNoInput, "%s: テストが1件も走っていません", *reportPath)
 	}
 
@@ -87,9 +86,13 @@ func runRegoTests(args []string, repo string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	findings := slices.Concat(suite.findings, parseFindings, checkPairs(suite), checkRan(suite, results))
+	dataFindings, err := checkStrayData(repo, strings.Split(*policyDirs, ","))
+	if err != nil {
+		return err
+	}
+	findings := slices.Concat(suite.findings, parseFindings, dataFindings, checkPairs(suite), checkRan(suite, results))
 	if len(findings) > 0 {
-		printReport(out, *reportPath)
+		printFailed(out, *reportPath, failed)
 	}
 	if err := report(out, "rego-tests", findings); err != nil {
 		return err
@@ -141,6 +144,41 @@ func scanParseConfig(dir, rel string) ([]lintreport.Finding, error) {
 	})
 	if err != nil {
 		return nil, xerrors.Wrapf(err, "%s の走査", rel)
+	}
+	return findings, nil
+}
+
+// declName は、検査の宣言のファイル名です。テストの起動は、この名前を data に読ませません（--ignore）。
+const declName = "decl.json"
+
+// checkStrayData は、policyDirs の下に、opa test が data に読むファイル（.json・.yaml・.yml）のうち宣言でないものが
+// あれば違反を返します。検出の conftest test は置き場の下の data を読まないので、そこに置いた値は、テストの上でだけ
+// 規則に見えます。
+func checkStrayData(repo string, policyDirs []string) ([]lintreport.Finding, error) {
+	var findings []lintreport.Finding
+	for _, dir := range policyDirs {
+		root, err := os.OpenRoot(filepath.Join(repo, dir))
+		if err != nil {
+			return nil, xerrors.Wrapf(err, "%s を開く", dir)
+		}
+		err = fs.WalkDir(root.FS(), ".", func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.IsDir() || e.Name() == declName {
+				return nil
+			}
+			switch strings.ToLower(path.Ext(e.Name())) {
+			case ".json", ".yaml", ".yml":
+				findings = append(findings, lintreport.Finding{File: path.Join(filepath.ToSlash(dir), p), Line: 1,
+					Message: "Rego のテストが data に読むファイルです。検出は読みません。テストの入力は fixture の txtar に、宣言は " + declName + " に置く"})
+			}
+			return nil
+		})
+		_ = root.Close()
+		if err != nil {
+			return nil, xerrors.Wrapf(err, "%s の走査", dir)
+		}
 	}
 	return findings, nil
 }
@@ -234,31 +272,83 @@ func checkPairs(suite *regoSuite) []lintreport.Finding {
 	return findings
 }
 
-// readReport は `conftest verify --report notes` の出力から、テストごとの結果を読みます。
-// printReport は、conftest verify の報告をそのまま out へ写します。落ちたテストの理由は報告にしか無いためです。
-// 読めなくても写さないだけにします（読めない報告は readReport が先に落としています）。
-func printReport(out io.Writer, p string) {
-	raw, err := os.ReadFile(filepath.Clean(p))
-	if err != nil {
-		return
-	}
-	fmt.Fprintf(out, "conftest verify の報告（%s）:\n%s\n", p, strings.TrimRight(string(raw), "\n"))
+// testEntry は `opa test -f json` の1要素です。
+type testEntry struct {
+	Package string          `json:"package"`
+	Name    string          `json:"name"`
+	Fail    bool            `json:"fail"`
+	Error   json.RawMessage `json:"error"`
+	Skip    bool            `json:"skip"`
 }
 
-func readReport(p string) (map[string]string, error) {
+// status は、要素の結果と、通らなかったときの理由を返します。上限を越えたテストは error（eval_cancel_error）で表れます。
+func (e testEntry) status() (string, string) {
+	switch {
+	case len(e.Error) > 0 && string(e.Error) != "null":
+		var te struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(e.Error, &te) == nil && te.Code != "" {
+			return "ERROR", te.Code + ": " + te.Message
+		}
+		return "ERROR", string(e.Error)
+	case e.Fail:
+		return "FAIL", ""
+	case e.Skip:
+		return "SKIP", ""
+	}
+	return "PASS", ""
+}
+
+// readReport は `opa test -f json` の出力から、テストごとの結果（PASS・FAIL・ERROR・SKIP）と、通らなかった
+// テストの行（名前の順）を読みます。配列でない出力と、package か name を欠く要素は [errReport] にします ——
+// 道具が何も書かずに終わった出力や、ゼロ値に読める要素を、通ったテストに数えないためです。
+func readReport(p string) (map[string]string, []string, error) {
 	raw, err := os.ReadFile(filepath.Clean(p))
 	if err != nil {
-		return nil, xerrors.Wrapf(err, "%s の読み取り", p)
+		return nil, nil, xerrors.Wrapf(err, "%s の読み取り", p)
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		return nil, nil, xerrors.Wrapf(errReport, "%s: JSON の配列ではありません", p)
+	}
+	var entries []testEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, nil, xerrors.Wrapf(errReport, "%s: %v", p, err)
 	}
 	results := map[string]string{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if m := reportLine.FindStringSubmatch(line); m != nil {
-			if results[m[1]] == "" || m[2] != "PASS" {
-				results[m[1]] = m[2]
-			}
+	reasons := map[string]string{}
+	for i, e := range entries {
+		if !strings.HasPrefix(e.Package, "data.") || e.Name == "" {
+			return nil, nil, xerrors.Wrapf(errReport, "%s: %d 番目の要素が package（data. で始まる）と name を持ちません", p, i+1)
+		}
+		full := e.Package + "." + e.Name
+		got, reason := e.status()
+		if results[full] == "" || got != "PASS" {
+			results[full] = got
+			reasons[full] = reason
 		}
 	}
-	return results, nil
+	var failed []string
+	for _, full := range sortedKeys(results) {
+		if results[full] == "PASS" {
+			continue
+		}
+		line := full + ": " + results[full]
+		if reasons[full] != "" {
+			line += ": " + reasons[full]
+		}
+		failed = append(failed, line)
+	}
+	return results, failed, nil
+}
+
+// printFailed は、通らなかったテストを out へ写します。理由（評価のエラーの種類と文）は結果にしか無いためです。
+func printFailed(out io.Writer, p string, failed []string) {
+	if len(failed) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "落ちた Rego のテスト（%s）:\n  %s\n", p, strings.Join(failed, "\n  "))
 }
 
 // checkRan は、ソースに在るテストがすべて走って通ったことを検査します。名前が在ることと、走って
