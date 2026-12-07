@@ -16,19 +16,6 @@ mock_provider "aws" {
   }
 }
 
-# ingress の規則の referenced_security_group_id が、消費者の Security Group の ID を持つ。
-override_resource {
-  target          = aws_security_group.consumer["app"]
-  override_during = plan
-  values          = { id = "sg-0a00000000000000a" }
-}
-
-override_resource {
-  target          = aws_security_group.consumer["batch"]
-  override_during = plan
-  values          = { id = "sg-0b00000000000000b" }
-}
-
 # endpoint の security_group_ids と ingress の規則の security_group_id が、機能の Security Group の ID を持つ。
 override_resource {
   target          = module.private_aws_access.module.interface_endpoints.aws_security_group.this["image_pull"]

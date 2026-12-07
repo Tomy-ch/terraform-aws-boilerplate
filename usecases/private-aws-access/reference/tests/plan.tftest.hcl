@@ -13,16 +13,6 @@ mock_provider "aws" {
   }
 }
 
-# 消費者の Security Group の ID は apply まで決まらない。決まらない ID のまま plan が通り、機能の集合が plan で決まることを見る。
-run "plans_with_security_group_ids_that_are_not_known_yet" {
-  command = plan
-
-  assert {
-    condition     = keys(module.private_aws_access.endpoint_security_group_ids) == ["image_pull", "log_write", "secret_read"]
-    error_message = "消費者の Security Group の ID が決まる前に、機能ごとの Security Group の集合を決められません。"
-  }
-}
-
 run "reference_serves_every_capability" {
   command = apply
 

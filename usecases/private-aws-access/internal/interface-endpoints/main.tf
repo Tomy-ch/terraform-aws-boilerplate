@@ -1,3 +1,8 @@
+# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370,4849211b-ac39-479e-ae78-5694d506cb24,e38a8e0a-b88b-4902-b3fe-b0fcb17d5c10
+# e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で、この module の resource を親に取らない。撤回: KICS がファイルの外の宣言を数えるようになったとき。
+# 4849211b（Security Group Not Used）: KICS v2.2.0 の query（assets/queries/terraform/aws/security_groups_not_used/query.rego）は、参照の添字を数字のリテラルしか受けない。この module は for_each のキーで参照するので、endpoint と規則が使っていても未使用と判定される。撤回: KICS が文字列のキーと式の添字を受けるようになったとき。
+# e38a8e0a（tag）: tag は共通の単一入力でだけ付ける（ADR-0204 決定5）。この module はその入力を持たない。撤回: 共通の tag 入力を配線したとき。
+
 data "aws_caller_identity" "current" {}
 
 data "aws_region" "current" {}
