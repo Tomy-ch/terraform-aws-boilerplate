@@ -696,7 +696,8 @@ detection_resources := {
 	"alias": sprintf(`^arn:aws:kms:\*:\*:alias/%s\*$`, [detection_prefix]),
 	"role": sprintf(`^arn:aws:iam::\*:role/%s\*$`, [detection_prefix]),
 	"notification-rule": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty$`, [detection_project]),
-	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-failed$`, [detection_project]),
+	"notification-rule-prefix": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty-\*$`, [detection_project]),
+	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-\*$`, [detection_project]),
 	"notification-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-fwd$`, [detection_project]),
 }
 
@@ -751,7 +752,8 @@ detection_required contains [a, "role"] if {
 	}
 }
 
-detection_required contains [a, "notification-rule"] if {
+detection_required contains [a, kind] if {
+	some kind in {"notification-rule", "notification-rule-prefix"}
 	some a in {"events:deleterule", "events:disablerule", "events:putrule", "events:puttargets", "events:removetargets"}
 }
 

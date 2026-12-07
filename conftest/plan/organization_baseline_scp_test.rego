@@ -825,8 +825,9 @@ detection_statements := [
 			"iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy",
 		],
 		"Resource": [
-			"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-failed",
+			"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*",
 			"arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
+			"arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*",
 			"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
 		],
 		"Condition": detection_exception,
@@ -927,7 +928,62 @@ test_violation_detection_narrow_resource if {
 	detection_has(detection_with(6, with_key(detection_statements[6], "Resource", "arn:aws:logs:*:*:log-group:tabp-security-sec-cloudtrail-logs")), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について")
 	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が iam:deleterole を notification-role について")
 	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を notification-alarm について")
-	detection_has(detection_with(7, with_key(detection_statements[7], "Resource", "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-failed")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を alarm について")
+	detection_has(detection_with(7, with_key(detection_statements[7], "Resource", "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を alarm について")
+}
+
+notification_resources(alarm, rules) := array.concat(array.concat([alarm], rules), ["arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd"])
+
+notification_with(alarm, rules) := detection_with(11, with_key(detection_statements[11], "Resource", notification_resources(alarm, rules)))
+
+notification_alarm := "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*"
+
+notification_rule := "arn:aws:events:*:*:rule/tabp-security-sec-guardduty"
+
+notification_rule_prefix := "arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*"
+
+# 通知の rule と alarm は、接頭辞の名前を足しても文が変わらないよう、接頭辞で拒む。rule は、接尾辞の無い名前の完全一致と、
+# `-` で区切った接頭辞の2つである。
+notification_rule_actions := {"events:deleterule", "events:disablerule", "events:putrule", "events:puttargets", "events:removetargets"}
+
+test_violation_detection_notification_rule_prefix_missing if {
+	every a in notification_rule_actions {
+		detection_has(notification_with(notification_alarm, [notification_rule]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule-prefix について拒んでいません", [a]))
+		not detection_has(notification_with(notification_alarm, [notification_rule]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule について", [a]))
+	}
+}
+
+test_violation_detection_notification_rule_exact_missing if {
+	every a in notification_rule_actions {
+		detection_has(notification_with(notification_alarm, [notification_rule_prefix]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule について拒んでいません", [a]))
+		not detection_has(notification_with(notification_alarm, [notification_rule_prefix]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule-prefix について", [a]))
+	}
+}
+
+# 正しい文を残したまま、接頭辞の rule を条件なしに拒む文を足すと、例外の主体（security の CI の apply）も拒める。
+test_violation_detection_notification_rule_prefix_without_condition if {
+	extra := {"Sid": "X", "Effect": "Deny", "Action": ["events:PutRule"], "Resource": [notification_rule_prefix]}
+	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が events:putrule を notification-rule-prefix について、決定の条件の演算子")
+	not detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が events:putrule を notification-rule について、決定の条件の演算子")
+	alarm := {"Sid": "Y", "Effect": "Deny", "Action": ["cloudwatch:DeleteAlarms"], "Resource": [notification_alarm]}
+	detection_has(array.concat(detection_statements, [alarm]), "[PLAN-ORG-12] deny-detection-stop の文が cloudwatch:deletealarms を notification-alarm について、決定の条件の演算子")
+}
+
+# `-` で区切らない接頭辞は、ほかの名前（…-guardduty2 など）にも当たる。
+test_violation_detection_notification_rule_too_broad if {
+	broad := "arn:aws:events:*:*:rule/tabp-security-sec-guardduty*"
+	detection_has(notification_with(notification_alarm, [broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
+	detection_has(notification_with(notification_alarm, [notification_rule, notification_rule_prefix, broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
+}
+
+test_violation_detection_notification_alarm_not_prefix if {
+	exact := "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-failed"
+	detection_has(notification_with(exact, [notification_rule, notification_rule_prefix]), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を notification-alarm について拒んでいません")
+	broad := "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty*"
+	detection_has(notification_with(broad, [notification_rule, notification_rule_prefix]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
+}
+
+test_pass_detection_notification_helper_shape if {
+	count(p.deny) == 0 with input as detection_plan_with(notification_with(notification_alarm, [notification_rule, notification_rule_prefix]), "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
 }
 
 test_violation_detection_project_mismatch if {

@@ -274,8 +274,9 @@ locals {
             "iam:UpdateAssumeRolePolicy",
           ]
           Resource = [
-            "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-failed",
+            "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}",
+            "arn:aws:events:*:*:rule/${local.guardduty_notification}-*",
             "arn:aws:iam::*:role/${local.guardduty_notification}-fwd",
           ]
           Condition = local.detection_exception
