@@ -705,7 +705,8 @@ var stagingProbes = []stagingProbe{
 }
 
 // roleAbsent は、role が無いことを、iam get-role の失敗の code が NoSuchEntity で、操作の名前が GetRole であることで読む。
-// 成功は在る（false）。別の code の失敗と、code を読めない失敗は、無いと確かめられないので、その失敗を返す。
+// 成功は在る（false）。別の code の失敗と、code を読めない失敗は、無いと確かめられないので、その失敗を返す。失敗の文は
+// stderr の先頭に在るものだけを読む（ほかの失敗の文が、その中に同じ形の文を引くことがある）。
 func roleAbsent(c *client, role string) (bool, error) {
 	res, err := c.call("", "iam", "get-role", "--role-name", role)
 	if err == nil {
@@ -716,17 +717,7 @@ func roleAbsent(c *client, role string) (bool, error) {
 		return false, err
 	}
 
-	fields, ok := publicdiag.CLI(res.stderr)
-	if !ok {
-		return false, err
-	}
-
-	got := map[string]string{}
-	for _, f := range fields {
-		got[f.Name] = f.Value
-	}
-
-	if got["code"] != noSuchEntity || got["operation"] != "GetRole" {
+	if !strings.HasPrefix(strings.TrimSpace(res.stderr), "An error occurred ("+noSuchEntity+") when calling the GetRole operation") {
 		return false, err
 	}
 
