@@ -1,7 +1,7 @@
 name: Terraform Test sandbox
 
 # 検証の器の env（sandbox）で、use case の実環境テストの複製を作り、照らし、消し、最後に期待残存の照合が余剰とした複製を
-# 掃除の job が aws-nuke の dry-run に照らす（ADR-0401 決定14・16、ADR-0602 決定13・14）。
+# 掃除の job が消す（ADR-0401 決定14・16、ADR-0602 決定13・14）。
 # デフォルトブランチの木だけを、1日1回の schedule と、人の入力の無い起動で走らせる。規則は .github/workflows/README.md の
 # 「sandbox の検証の job」。手順の定義は .makefiles/terraform/operation/ci.mk だけが持つ。
 
@@ -320,7 +320,7 @@ jobs:
         run: make ci-test-sandbox-state-backend RUNNER_MODE=host
 
   # 規則は .github/workflows/README.md の「sandbox の検証の job」の「掃除」。検証が落ちても走るが、検出が成功しなかった run では
-  # 資格情報を取らない（ADR-0602 決定14）。aws-nuke は dry-run だけを起動する。
+  # 資格情報を取らない（ADR-0602 決定14）。
   cleanup-sandbox-state-backend:
     needs: [test-infra-code-gate, test-sandbox-state-backend]
     if: ${{ always() && needs.test-infra-code-gate.result == 'success' }}
@@ -476,7 +476,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # go: tf-local・replica-test・sandbox-cleanup は scripts/ からビルドする。aws-nuke は dry-run の実行役。
+      # go: tf-local・replica-test・sandbox-cleanup は scripts/ からビルドする。aws-nuke は Bucket・role・alias の削除の実行役。
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
@@ -488,7 +488,7 @@ jobs:
           CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: make ci-aws-credentials CI_ENV=sandbox CI_ROLE=cleanup RUNNER_MODE=host
 
-      - name: Match the state-backend leftovers against the cleanup dry run
+      - name: Remove the state-backend leftovers
         env:
           CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: make ci-cleanup-sandbox-state-backend RUNNER_MODE=host
