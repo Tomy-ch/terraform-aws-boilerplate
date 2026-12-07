@@ -959,6 +959,8 @@ jobs:
             scheduler.ap-northeast-1.amazonaws.com
             scheduler.us-east-1.amazonaws.com
             chatbot.us-west-2.amazonaws.com
+            budgets.amazonaws.com
+            ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
             access-analyzer.ap-northeast-2.amazonaws.com
             access-analyzer.ap-northeast-3.amazonaws.com
@@ -1127,6 +1129,8 @@ jobs:
             scheduler.ap-northeast-1.amazonaws.com
             scheduler.us-east-1.amazonaws.com
             chatbot.us-west-2.amazonaws.com
+            budgets.amazonaws.com
+            ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
             access-analyzer.ap-northeast-2.amazonaws.com
             access-analyzer.ap-northeast-3.amazonaws.com
