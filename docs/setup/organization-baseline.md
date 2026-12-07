@@ -191,7 +191,7 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
 5. 1 と 2 の `✅`・`❌` の行、2 が出す試さない文と policy の一覧、3 の結果を、付け先を広げる Pull Request に書く
 
-declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+resource を持つアカウントの組織の path で別の OU の resource を拒む SCP の文（`data-perimeter-prod-resources`）は、PolicyStaging では試さず、最終の付け先へ広げた後に、下位の環境の CI の plan と apply が通ることを確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
 ### 3.8 メンバーアカウントを作る
 
