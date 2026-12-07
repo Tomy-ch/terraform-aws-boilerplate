@@ -604,16 +604,31 @@ deny contains msg if {
 # 08・09 は inline policy の文だけを読む。掃除の文を持つ usecase の customer managed policy（決定7）は、いまは無い。
 attribute(rc, k) := object.get(rc.change.after, k, null)
 
+# IAM の role の名前は大文字と小文字を区別しない。
+same_role(x) if {
+	is_string(x)
+	lower(x) == lower(role_name)
+}
+
+deny contains msg if {
+	names_known
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	some r in lib.as_array(attribute(c.rc, "roles"))
+	same_role(r)
+	msg := sprintf("[PLAN-CLEAN-10] %s が、roles で掃除の role（%s）に managed policy を付けています。掃除の role の権限は inline policy だけです", [c.rc.address, role_name])
+}
+
 deny contains msg if {
 	names_known
 	some c in lib.changes
 	c.rc.type == "aws_iam_role_policy_attachment"
-	attribute(c.rc, "role") == role_name
+	same_role(attribute(c.rc, "role"))
 	msg := sprintf("[PLAN-CLEAN-10] %s が、掃除の role（%s）に managed policy（%v）を付けています。掃除の role の権限は inline policy だけです", [c.rc.address, role_name, attribute(c.rc, "policy_arn")])
 }
 
 exclusive_empty if {
-	own := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachments_exclusive"; attribute(c.rc, "role_name") == role_name]
+	own := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachments_exclusive"; same_role(attribute(c.rc, "role_name"))]
 	count(own) == 1
 	attribute(own[0], "policy_arns") == []
 }

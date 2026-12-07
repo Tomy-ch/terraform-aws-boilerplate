@@ -200,6 +200,7 @@ replica_page_addresses := [sprintf("%saws_iam_policy.replica[\"integration-audit
 
 replica_pages_decl(env_only_policies) := object.union(env_decl(env_only_policies), {
 	"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.replica", [g])]),
+	"integration_role": {"env": "sandbox"},
 	"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itae", "integration_policies": replica_page_addresses}},
 })
 
@@ -230,12 +231,41 @@ test_violation_replica_pages_without_declaration if {
 	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, no_usecases, null))
 }
 
+page_env_message(a) := sprintf("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、検証の role の頁 %s を、検証の role の env（integration_role.env）にだけ載せていません", [a])
+
+# 頁を、検証の role の env のほかにも載せる・片方だけ載せる・ほかの env にだけ載せる。
+test_violation_replica_page_in_other_env if {
+	every limited in [
+		object.union(env_only, {"sandbox": replica_page_addresses, "security": array.concat(env_only.security, [replica_page_addresses[0]])}),
+		object.union(env_only, {"sandbox": [replica_page_addresses[1]]}),
+		object.union(env_only, {"security": array.concat(env_only.security, replica_page_addresses)}),
+	] {
+		fixture.has(page_env_message(replica_page_addresses[0]), env_messages(valid, replica_pages_decl(limited), null))
+	}
+	ok := replica_pages_decl(object.union(env_only, {"sandbox": replica_page_addresses}))
+	not fixture.has("[PLAN-CMP-00]", env_messages(valid, ok, null))
+}
+
+# 宣言の頁と同じ resource の、宣言に無い index key の policy。index key を除いた照合（01）は通る。
+test_violation_undeclared_replica_page if {
+	d := replica_pages_decl(object.union(env_only, {"sandbox": replica_page_addresses}))
+	extra := sprintf("%saws_iam_policy.replica[\"extra\"]", [g])
+	every c in [["sandbox", array.concat(valid, array.concat(replica_page_rcs, [policy("replica[\"extra\"]")]))], [null, array.concat(valid, [policy("replica[\"extra\"]")])]] {
+		msgs := env_messages(c[1], d, c[0])
+		fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は、deployment_identity.replica_usecases の integration_policies の宣言に無い頁です", [extra]), msgs)
+		not fixture.has("[PLAN-CMP-01]", msgs)
+	}
+}
+
 # 実物の宣言（conftest/plan/decl.json）の env_only_policies が、この規則の形に収まること。宣言に policy を足して、
 # env を限ってよい集合に足し忘れると、実物の plan の評価が 00 で落ちる。
 test_pass_real_declaration_env_only_well_formed if {
 	p.well_formed
 	p.well_formed_env_only
 	count(p.replica_pages) > 0
+	every a in p.replica_pages {
+		p.page_envs(a) == {data.policy_plan.deployment_identity.integration_role.env}
+	}
 }
 
 test_pass_policy_limited_to_two_envs if {

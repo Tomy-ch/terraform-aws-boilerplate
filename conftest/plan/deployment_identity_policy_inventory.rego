@@ -113,6 +113,16 @@ deny contains msg if {
 	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・boundaries の値か、integration_role の boundary か、replica_usecases の integration_policies のどれかで、management_only_policies に無い）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
 }
 
+# 頁は、検証の role を置く env にだけ載せる。ほかの env にも載せると、その env の instance が頁を求める。
+page_envs(a) := {env | some env, list in raw_env_only; is_array(list); a in list}
+
+deny contains msg if {
+	is_object(raw_env_only)
+	some a in replica_pages
+	page_envs(a) != {object.get(di_decl, ["integration_role", "env"], null)}
+	msg := sprintf("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、検証の role の頁 %s を、検証の role の env（integration_role.env）にだけ載せていません（載せている env は %v）", [a, sort([e | some e in page_envs(a)])])
+}
+
 deny contains msg if {
 	some p in present
 	not p.address in declared
@@ -139,6 +149,17 @@ deny contains msg if {
 	some p in instance_policies
 	p.address in lib.env_excluded
 	msg := sprintf("[PLAN-CMP-02] %s: %s は env %v に限った policy です（deployment_identity.env_only_policies）。%sには置かないでください", [p.path, p.address, sort([env | some env, list in lib.env_only_policies; p.address in list]), instance_label])
+}
+
+# customer_managed_policies は index key を除いた address で照らすので、宣言の頁と同じ resource の、宣言に無い index key の
+# policy を見ない。
+page_types := {lib.strip_index(a) | some a in replica_pages}
+
+deny contains msg if {
+	some p in instance_policies
+	lib.strip_index(p.address) in page_types
+	not p.address in replica_pages
+	msg := sprintf("[PLAN-CMP-02] %s: %s は、deployment_identity.replica_usecases の integration_policies の宣言に無い頁です", [p.path, p.address])
 }
 
 instance_label := "正規の instance（管理アカウントの形）" if lib.instance_env == null

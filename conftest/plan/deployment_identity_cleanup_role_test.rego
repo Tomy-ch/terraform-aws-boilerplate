@@ -800,3 +800,35 @@ test_pass_other_roles_attachments if {
 	y := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"apply\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": "tabp-sandbox-ci-apply", "policy_arns": ["arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload"]})
 	count(messages_for(with_extra([exclusive([]), x, y]))) == 0
 }
+
+# role の名前は大文字と小文字を区別しない。
+test_violation_cleanup_role_name_in_other_case if {
+	upper_name := upper(cleanup_name)
+	x := change(concat("", [prefix, "aws_iam_role_policy_attachment.x"]), "aws_iam_role_policy_attachment", {"role": upper_name, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"})
+	fixture.has(managed_message, messages_for(with_extra([exclusive([]), x])))
+
+	second := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": upper_name, "policy_arns": ["arn:aws:iam::aws:policy/AdministratorAccess"]})
+	fixture.has(exclusive_message, messages_for(with_extra([exclusive([]), second])))
+}
+
+# aws_iam_policy_attachment の roles で掃除の role に付けるものも、10 が落とす。
+test_violation_policy_attachment_roles_name_cleanup_role if {
+	every roles in [[cleanup_name], ["tabp-sandbox-ci-apply", upper(cleanup_name)], cleanup_name] {
+		x := change(concat("", [prefix, "aws_iam_policy_attachment.x"]), "aws_iam_policy_attachment", {"name": "x", "roles": roles, "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"})
+		msgs := messages_for(with_extra([exclusive([]), x]))
+		fixture.has(sprintf("[PLAN-CLEAN-10] %saws_iam_policy_attachment.x が、roles で掃除の role（", [prefix]), msgs)
+		count(msgs) == 1
+	}
+	y := change(concat("", [prefix, "aws_iam_policy_attachment.y"]), "aws_iam_policy_attachment", {"name": "y", "roles": ["tabp-sandbox-ci-apply"], "policy_arn": "arn:aws:iam::aws:policy/AdministratorAccess"})
+	count(messages_for(with_extra([exclusive([]), y]))) == 0
+}
+
+# 一覧の文に条件を足した文は、一覧の文と違う。鍵の文のほかは 04 が見ないので、08 だけが落とす。
+test_violation_listed_statement_with_extra_condition if {
+	x := object.union(read_buckets, {"Condition": {"Bool": {"aws:SecureTransport": "true"}}})
+	msgs := messages_for(input_with(replaced(valid, "ReadReplicaBuckets", x)))
+	fixture.has(extra_message, msgs)
+	not fixture.has("[PLAN-CLEAN-02]", msgs)
+	not fixture.has("[PLAN-CLEAN-03]", msgs)
+	not fixture.has("[PLAN-CLEAN-04]", msgs)
+}

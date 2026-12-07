@@ -787,9 +787,33 @@ test_violation_page_attached_to_other_role if {
 	] {
 		msgs := attach_messages(array.concat(attachments_ok, [extra_attachment("x", after)]))
 		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、検証の role の頁（", [prefix]), msgs)
-		not fixture.has("宣言の頁のほかの policy", msgs)
+		not fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、宣言の頁のほかの policy", [prefix]), msgs)
 		not fixture.has("[PLAN-INTEG-10] 検証の role（", msgs)
 	}
+}
+
+# role の名前は大文字と小文字を区別しない。大文字で綴った名前でも、検証の role への付与と読む。
+test_violation_integration_role_name_in_other_case if {
+	upper_name := upper(integration_name)
+	other_policy := attach_messages(array.concat(attachments_ok, [extra_attachment("x", {"role": upper_name, "policy_arn": other_arn})]))
+	fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_role_policy_attachment.x が、宣言の頁のほかの policy", [prefix]), other_policy)
+
+	second := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": upper_name, "policy_arns": [other_arn]})
+	fixture.has(exclusive_message, attach_messages(array.concat(attachments_ok, [second])))
+
+	not fixture.has("[PLAN-INTEG-10]", attach_messages([attachment(0, upper_name), attachment(1, integration_name), exclusive(upper_name, page_arns)]))
+}
+
+# aws_iam_policy_attachment の roles で検証の role に付けるものは、頁でない policy でも受けない。
+test_violation_policy_attachment_roles_name_integration_role if {
+	every roles in [[integration_name], ["tabp-sandbox-ci-apply", upper(integration_name)], integration_name] {
+		x := change(concat("", [prefix, "aws_iam_policy_attachment.x"]), "aws_iam_policy_attachment", {"name": "x", "roles": roles, "policy_arn": other_arn})
+		msgs := attach_messages(array.concat(attachments_ok, [x]))
+		fixture.has(sprintf("[PLAN-INTEG-10] %saws_iam_policy_attachment.x が、roles で検証の role（", [prefix]), msgs)
+		count([m | some m in msgs; startswith(m, "[PLAN-INTEG-10]")]) == 1
+	}
+	y := change(concat("", [prefix, "aws_iam_policy_attachment.y"]), "aws_iam_policy_attachment", {"name": "y", "roles": ["tabp-sandbox-ci-apply"], "policy_arn": other_arn})
+	not fixture.has("[PLAN-INTEG-10]", attach_messages(array.concat(attachments_ok, [y])))
 }
 
 exclusive_message := sprintf("[PLAN-INTEG-10] 検証の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか", [integration_name])
@@ -842,6 +866,13 @@ test_violation_page_distributed_by_other_attachment_type if {
 		fixture.has(sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（", [address]), msgs)
 		count([m | some m in msgs; startswith(m, "[PLAN-INTEG-10]")]) == 1
 	}
+}
+
+# module の外の付与でも、頁の ARN を名指すものは受けない。
+test_violation_page_distributed_outside_module if {
+	address := "module.other.aws_iam_user_policy_attachment.x"
+	msgs := attach_messages(array.concat(attachments_ok, [change(address, "aws_iam_user_policy_attachment", {"user": "x", "policy_arn": page_arns[0]})]))
+	fixture.has(sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（", [address]), msgs)
 }
 
 # 頁を配らない付与（ほかの policy を user に付ける）と、module の外の、policy_arn の決まらない付与は、10 を出さない。
@@ -928,4 +959,31 @@ test_violation_delivery_tag_key_follows_declaration if {
 	msgs := messages_with_decl(input_with(valid), d)
 	fixture.has(page_message("07", 1), msgs)
 	fixture.has(page_message("08", 1), msgs)
+}
+
+# usecase の集合が一覧と同じでも、接頭辞が文字列でなければ文の一覧を組めない。頁の 07・08 を黙って飛ばさずに 00 で落ちる。
+test_violation_prefix_not_string_with_all_usecases if {
+	every u in [
+		object.union(object.remove(decl.replica_usecases, ["audit-evidence"]), {"audit-evidence": {"integration_policies": page_addresses}}),
+		object.union(object.remove(decl.replica_usecases, ["audit-evidence"]), {"audit-evidence": {"prefix": 1, "integration_policies": page_addresses}}),
+		object.union(object.remove(decl.replica_usecases, ["state-backend"]), {"state-backend": {"prefix": 1}}),
+	] {
+		msgs := messages_with_decl(input_with(valid), with_usecases(u))
+		fixture.has(expected_message, msgs)
+		not fixture.has("[PLAN-INTEG-07]", msgs)
+		not fixture.has("[PLAN-INTEG-08]", msgs)
+	}
+}
+
+# ほかの role の排他の付与が頁を含まなければ、10 を出さない。
+test_pass_other_role_exclusive_without_pages if {
+	x := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.this[\"apply\"]"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": "tabp-sandbox-ci-apply", "policy_arns": [other_arn]})
+	not fixture.has("[PLAN-INTEG-10]", attach_messages(array.concat(attachments_ok, [x])))
+}
+
+# 頁の policy の属性が plan で決まらない（after に無い）と、文を読めない。09 で落ちる。
+test_violation_page_policy_unknown if {
+	unknown := change(page_addresses[1], "aws_iam_policy", {"name": page_names[1], "arn": page_arns[1]})
+	msgs := messages_for(with_pages(array.concat([page(0, page_1), unknown], attachments_ok)))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s の文書が読めないか、文を持ちません", [page_addresses[1]]), msgs)
 }

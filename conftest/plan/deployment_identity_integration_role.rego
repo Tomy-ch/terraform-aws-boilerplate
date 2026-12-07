@@ -666,8 +666,14 @@ exclusives := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_a
 # plan で決まらない値は after に載らない。載らない値を直に引くと規則ごと未定義になって黙るので、null として読み、違反の側に倒す。
 attribute(rc, k) := object.get(rc.change.after, k, null)
 
+# IAM の role の名前は大文字と小文字を区別しない。
+same_role(x) if {
+	is_string(x)
+	lower(x) == lower(role_name)
+}
+
 attached_to_role(pg) if {
-	n := count([a | some a in attachments; attribute(a, "policy_arn") == page_arn(pg); attribute(a, "role") == role_name])
+	n := count([a | some a in attachments; attribute(a, "policy_arn") == page_arn(pg); same_role(attribute(a, "role"))])
 	n == 1
 }
 
@@ -683,7 +689,7 @@ deny contains msg if {
 	is_string(project)
 	role_arn_shaped
 	some a in attachments
-	attribute(a, "role") == role_name
+	same_role(attribute(a, "role"))
 	not attribute(a, "policy_arn") in page_arns
 	msg := sprintf("[PLAN-INTEG-10] %s が、宣言の頁のほかの policy（%v）か、plan で決まらない policy を検証の role に付けています", [a.address, attribute(a, "policy_arn")])
 }
@@ -693,12 +699,12 @@ deny contains msg if {
 	role_arn_shaped
 	some a in attachments
 	attribute(a, "policy_arn") in page_arns
-	attribute(a, "role") != role_name
+	not same_role(attribute(a, "role"))
 	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）か、plan で決まらない role に付けています", [a.address, attribute(a, "policy_arn"), attribute(a, "role")])
 }
 
 exclusive_matches if {
-	own := [e | some e in exclusives; attribute(e, "role_name") == role_name]
+	own := [e | some e in exclusives; same_role(attribute(e, "role_name"))]
 	count(own) == 1
 	is_array(attribute(own[0], "policy_arns"))
 	{x | some x in attribute(own[0], "policy_arns")} == page_arns
@@ -716,7 +722,7 @@ deny contains msg if {
 	is_string(project)
 	role_arn_shaped
 	some e in exclusives
-	attribute(e, "role_name") != role_name
+	not same_role(attribute(e, "role_name"))
 	some x in lib.as_array(attribute(e, "policy_arns"))
 	x in page_arns
 	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）を、ほかの role（%v）か、plan で決まらない role の付与の集合に入れています", [e.address, x, attribute(e, "role_name")])
@@ -740,4 +746,15 @@ deny contains msg if {
 	c.rc.type in other_attachment_types
 	distributes_page(c.rc)
 	msg := sprintf("[PLAN-INTEG-10] %s が、検証の role の頁（%v）か、plan で決まらない policy を付けています。頁は aws_iam_role_policy_attachment で検証の role にだけ付けます", [c.rc.address, attribute(c.rc, "policy_arn")])
+}
+
+# aws_iam_policy_attachment は roles で role にも付ける。検証の role を名指すものは、policy に依らず受けない。
+deny contains msg if {
+	is_string(project)
+	role_arn_shaped
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	some r in lib.as_array(attribute(c.rc, "roles"))
+	same_role(r)
+	msg := sprintf("[PLAN-INTEG-10] %s が、roles で検証の role（%s）に managed policy を付けています。頁は aws_iam_role_policy_attachment で付けます", [c.rc.address, role_name])
 }
