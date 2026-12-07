@@ -1,3 +1,10 @@
+locals {
+  # 実環境テストの複製を作る usecase と、その複製の名前の接頭辞（deployment-identity/ADR-0201 決定23）。
+  replica_prefixes = {
+    state-backend = "itsb"
+  }
+}
+
 module "github_oidc" {
   source = "./internal/github-oidc"
 
@@ -21,6 +28,8 @@ module "github_oidc" {
 
   log_archive_account_id = var.log_archive_account_id
   management_account_id  = var.management_account_id
+
+  replica_prefixes = local.replica_prefixes
 }
 
 module "service_linked_roles" {

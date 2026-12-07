@@ -16,6 +16,7 @@ mock_provider "aws" {
 }
 
 variables {
+  replica_prefixes             = { state-backend = "itsb" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -397,4 +398,199 @@ run "policy_length_sandbox" {
     condition     = length(aws_iam_policy.integration_boundary[0].policy) <= 6144
     error_message = "境界の入力で、複製の role の boundary が 6,144 文字を超えています。"
   }
+}
+
+# 複製の名前の形と鍵の tag の条件は、入力の接頭辞から組む。字面の itsb を持つ文が残ると、接頭辞を変えた usecase の複製に届かない。
+run "replica_prefix_follows_input" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itzz" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : [
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : !strcontains(r, "itsb")
+        ]
+      ]
+    ]))
+    error_message = "接頭辞の入力を変えても、検証の role か掃除の role の文の Resource に itsb が残っています。"
+  }
+
+  assert {
+    condition = length(flatten([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : [
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : r if strcontains(r, "itzz*-sandbox-")
+        ] if st.Effect == "Allow"
+      ]
+    ])) == 25
+    error_message = "検証の role と掃除の role の Allow の、複製の名前の Resource（Bucket・object・alias・role）が、入力の接頭辞で 25 件（検証の role 13、掃除の role 12）になっていません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : toset(flatten([
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : r if strcontains(r, "itzz")
+        ] if st.Effect == "Allow"
+        ])) == toset(concat(
+        [for n in ["tfstate", "tfplan", "tfapply"] : "arn:aws:s3:::itzz*-sandbox-${n}-111111111111-ap-northeast-1-an"],
+        [for n in ["tfstate", "tfplan", "tfapply"] : "arn:aws:s3:::itzz*-sandbox-${n}-111111111111-ap-northeast-1-an/*"],
+        [for n in ["tfstate", "tfoutput"] : "arn:aws:kms:ap-northeast-1:111111111111:alias/itzz*-sandbox-${n}"],
+        ["arn:aws:iam::111111111111:role/itzz*-sandbox-ci-*"],
+      ))
+    ])
+    error_message = "検証の role か掃除の role の Allow の、入力の接頭辞を持つ Resource が、複製の3つの Bucket・その object・2つの alias・role の9つの ARN とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = [
+      for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itzz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]
+    error_message = "掃除の role の鍵の2文の run の tag の条件が、入力の接頭辞になっていません。"
+  }
+}
+
+run "rejects_overlapping_replica_prefixes" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itsbx" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_equal_replica_prefixes" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itsb" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_malformed_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb1" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_one_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "i" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_nine_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsbitsbx" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_uppercase_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "ITSB" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_malformed_replica_usecase" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", "Other" = "itzz" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_state_backend" {
+  command = plan
+
+  variables {
+    replica_prefixes = { other = "itzz" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "accepts_two_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "it" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition     = contains(flatten([for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Resource if st.Sid == "RemoveReplicaRoles"]), "arn:aws:iam::111111111111:role/it*-sandbox-ci-*")
+    error_message = "2文字の接頭辞で、掃除の role の複製の role の Resource を組めていません。"
+  }
+}
+
+run "accepts_eight_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsbitsb" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition     = contains(flatten([for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Resource if st.Sid == "RemoveReplicaRoles"]), "arn:aws:iam::111111111111:role/itsbitsb*-sandbox-ci-*")
+    error_message = "8文字の接頭辞で、掃除の role の複製の role の Resource を組めていません。"
+  }
+}
+
+run "rejects_replica_prefix_without_statements" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itzz" }
+  }
+
+  expect_failures = [aws_iam_role_policy.this]
+}
+
+run "rejects_missing_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = {}
+  }
+
+  expect_failures = [var.replica_prefixes]
 }
