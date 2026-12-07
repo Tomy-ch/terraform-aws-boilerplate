@@ -154,6 +154,8 @@
         "modules/s3/**",
         "docs/setup/bootstrap.md",
         "conftest/plan/decl.json",
+        "scripts/replica-test/expected/**",
+        "usecases/*/tests/integration/replica/**",
         "mise.toml",
         "mise.lock"
       ],

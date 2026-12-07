@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -48,9 +50,46 @@ const (
 
 var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 
-const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase",
-"present":{"s3-bucket":3,"kms-key":2,"kms-alias":2},
-"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`
+const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,
+"kinds":{
+"s3-bucket":{"names":[{"name":"sandbox-tfstate","output":"state_bucket_name"},{"name":"sandbox-tfplan","output":"plan_output_bucket_name"},
+{"name":"sandbox-tfapply","output":"apply_output_bucket_name"}],"delete":"nuke"},
+"kms-key":{"keys":[{"arn_output":"state_key_arn","id_output":"state_key_id"},{"arn_output":"output_key_arn","id_output":"output_key_id"}],"delete":"schedule"},
+"kms-alias":{"names":[{"name":"sandbox-tfstate","output":"state_key_alias_name"},{"name":"sandbox-tfoutput","output":"output_key_alias_name"}],"delete":"nuke"},
+"iam-role":{"names_output":"empty_role_names","names":[{"name":"sandbox-ci-plan"},{"name":"sandbox-ci-apply-identity"},
+{"name":"sandbox-ci-unlock-identity"},{"name":"sandbox-ci-unlock"}],"delete":"nuke"}},
+"residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"probes":["backend-write","e2e","deny"],
+"destroy":["not-empty","empty-versions","clean"]}`
+
+// newSet は、4種類を消す宣言（state-backend）の余剰の集合を組む。aliases は名前から参照先の鍵の ID。
+func newSet(buckets, roles []string, aliases map[string]string, keys []string) leftover.Set {
+	names := slices.Sorted(maps.Keys(aliases))
+	if names == nil {
+		names = []string{}
+	}
+
+	if aliases == nil {
+		aliases = map[string]string{}
+	}
+
+	nonNil := func(v []string) []string {
+		if v == nil {
+			return []string{}
+		}
+
+		return v
+	}
+
+	return leftover.Set{
+		GeneratedAt: now, Region: region,
+		Kinds: map[string]string{"s3-bucket": "nuke", "kms-key": "schedule", "kms-alias": "nuke", "iam-role": "nuke"},
+		Deletable: map[string][]string{
+			"s3-bucket": nonNil(buckets), "iam-role": nonNil(roles), "kms-alias": names, "kms-key": nonNil(keys),
+		},
+		AliasTargets: aliases, Undeletable: map[string]int{}, Tags: declTags(),
+	}
+}
 
 func declTags() leftover.Tags {
 	return leftover.Tags{RunKey: "tabp:run", RunPrefix: "itsb", RunMaxLength: 16, UsecaseKey: "tabp:usecase", Usecase: "state-backend"}
@@ -420,13 +459,60 @@ func assertPublic(t *testing.T, out string) {
 	}
 }
 
+// testRecord は、宣言の順（Bucket は state・plan・apply、role は plan・apply-identity・unlock-identity・unlock）の記録。
 func testRecord() record {
+	stateAlias, outputAlias := "alias/"+thisRun+"-sandbox-tfstate", "alias/"+thisRun+"-sandbox-tfoutput"
+
 	return record{
-		Project: thisRun, Region: region, StateBucket: stateBucket, PlanOutputBucket: planBucket, ApplyOutputBucket: applyBucket,
-		StateKeyARN: ownKeyARN, StateKeyID: ownKey, StateKeyAlias: "alias/" + thisRun + "-sandbox-tfstate",
-		OutputKeyARN: outputKeyARN, OutputKeyID: outputKey, OutputKeyAlias: "alias/" + thisRun + "-sandbox-tfoutput",
-		EmptyRoleNames: []string{thisRun + "-sandbox-ci-apply-identity", thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-unlock", thisRun + "-sandbox-ci-unlock-identity"},
+		Project: thisRun, Region: region,
+		Resources: map[string][]string{
+			"s3-bucket": {stateBucket, planBucket, applyBucket},
+			"kms-key":   {ownKeyARN, outputKeyARN},
+			"kms-alias": {stateAlias, outputAlias},
+			"iam-role":  {thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-apply-identity", thisRun + "-sandbox-ci-unlock-identity", thisRun + "-sandbox-ci-unlock"},
+		},
+		Outputs: map[string]string{
+			"state_bucket_name": stateBucket, "plan_output_bucket_name": planBucket, "apply_output_bucket_name": applyBucket,
+			"state_key_arn": ownKeyARN, "state_key_id": ownKey, "output_key_arn": outputKeyARN, "output_key_id": outputKey,
+			"state_key_alias_name": stateAlias, "output_key_alias_name": outputAlias,
+		},
 	}
+}
+
+// withCounts は、宣言を counts の種類だけにし、それぞれの名前か鍵を先頭から counts の数に絞る。
+func withCounts(t *testing.T, d declaration, counts map[string]int) declaration {
+	t.Helper()
+
+	kinds := map[string]replica.KindDecl{}
+
+	for kind, n := range counts {
+		kd, ok := d.Kinds[kind]
+		require.True(t, ok, kind)
+		require.LessOrEqual(t, n, len(kd.Names)+len(kd.Keys), kind)
+
+		if len(kd.Names) > 0 {
+			kd.Names = kd.Names[:n]
+		} else {
+			kd.Keys = kd.Keys[:n]
+		}
+
+		kinds[kind] = kd
+	}
+
+	d.Kinds = kinds
+
+	return d
+}
+
+// withStateKey は、記録の state の鍵を id の鍵に差し替える。
+func withStateKey(rec *record, id string) {
+	arn := "arn:aws:kms:ap-northeast-1:111111111111:key/" + id
+	rec.Resources["kms-key"][0], rec.Outputs["state_key_arn"], rec.Outputs["state_key_id"] = arn, arn, id
+}
+
+// testSteps は、テストの宣言の段の一覧（実物の state-backend と同じ10段）。
+var testSteps = []string{
+	"apply", "present", "drift", "backend-write", "e2e", "deny", "destroy-not-empty", "empty-versions", "destroy-clean", "residue",
 }
 
 func outputsJSON(t *testing.T) string {
@@ -434,17 +520,19 @@ func outputsJSON(t *testing.T) string {
 
 	rec := testRecord()
 	v := func(x any) map[string]any { return map[string]any{"sensitive": false, "type": "string", "value": x} }
-
-	return toJSON(t, map[string]any{
-		"region": v(rec.Region), "state_bucket_name": v(rec.StateBucket), "plan_output_bucket_name": v(rec.PlanOutputBucket),
-		"apply_output_bucket_name": v(rec.ApplyOutputBucket), "state_key_arn": v(rec.StateKeyARN), "state_key_id": v(rec.StateKeyID),
-		"state_key_alias_name": v(rec.StateKeyAlias), "output_key_arn": v(rec.OutputKeyARN), "output_key_id": v(rec.OutputKeyID),
-		"output_key_alias_name": v(rec.OutputKeyAlias),
+	out := map[string]any{
+		"region": v(rec.Region),
 		"empty_role_names": v(map[string]string{
 			"plan": thisRun + "-sandbox-ci-plan", "apply_identity": thisRun + "-sandbox-ci-apply-identity",
 			"unlock_identity": thisRun + "-sandbox-ci-unlock-identity", "unlock": thisRun + "-sandbox-ci-unlock",
 		}),
-	})
+	}
+
+	for name, value := range rec.Outputs {
+		out[name] = v(value)
+	}
+
+	return toJSON(t, out)
 }
 
 func diagLine(t *testing.T, summary, detail, address string) string {
