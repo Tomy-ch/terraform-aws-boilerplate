@@ -473,18 +473,6 @@ override_resource {
 }
 
 override_resource {
-  target          = module.deployment_identity_sandbox.module.github_oidc.aws_iam_policy.audit_evidence[0]
-  override_during = plan
-  values          = { arn = "arn:aws:iam::333333333333:policy/tabp-sandbox-ci-apply-audit-evidence" }
-}
-
-override_resource {
-  target          = module.deployment_identity_sandbox.module.github_oidc.aws_iam_policy.boundary["audit-evidence"]
-  override_during = plan
-  values          = { arn = "arn:aws:iam::333333333333:policy/tabp-sandbox-ci-boundary-audit-evidence" }
-}
-
-override_resource {
   target          = module.deployment_identity_sandbox.module.github_oidc.aws_iam_policy.integration_boundary[0]
   override_during = plan
   values          = { arn = "arn:aws:iam::333333333333:policy/tabp-sandbox-ci-integration-boundary" }
