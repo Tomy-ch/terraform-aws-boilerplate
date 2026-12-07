@@ -346,8 +346,9 @@ func Test_parseArgs(t *testing.T) {
 			[]string{"empty-versions", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
 			options{mode: "empty-versions", decl: "d", region: region, run: thisRun, work: work},
 		},
-		"residue": {residueArgs(), options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}},
-		"verdict": {[]string{"verdict", "-decl", "d", "-work", work}, options{mode: "verdict", decl: "d", work: work}},
+		"residue":      {residueArgs(), options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}},
+		"verdict":      {[]string{"verdict", "-decl", "d", "-work", work}, options{mode: "verdict", decl: "d", work: work}},
+		"declarations": {[]string{"declarations", "-repo", "/repo"}, options{mode: "declarations", repo: "/repo"}},
 	} {
 		t.Run(name+" の引数を読む", func(t *testing.T) {
 			t.Parallel()
@@ -384,23 +385,26 @@ func Test_parseArgs(t *testing.T) {
 	})
 
 	for name, args := range map[string][]string{
-		"引数が無い":                  nil,
-		"知らない入口":                 {"cleanup", "-decl", "d", "-region", region, "-run", thisRun},
-		"入口が flag の後":            {"-decl", "d", "present", "-region", region, "-run", thisRun},
-		"宣言が無い":                  {"present", "-region", region, "-run", thisRun, "-work", work},
-		"run が無い":                {"present", "-decl", "d", "-region", region, "-work", work},
-		"work が無い":               {"present", "-decl", "d", "-region", region, "-run", thisRun},
-		"present に入口の外の flag":    {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-expect", "clean"},
-		"project に run の ID が無い": {"project", "-decl", "d", "-work", work, "-run-attempt", "1"},
-		"project に -work が無い":    {"project", "-decl", "d", "-run-id", "1", "-run-attempt", "1"},
-		"project に -run":         {"project", "-decl", "d", "-work", work, "-run-id", "1", "-run-attempt", "1", "-run", thisRun},
-		"空の値":                    {"present", "-decl", "d", "-region", region, "-run", "", "-work", work},
-		"余分な引数":                  append(residueArgs(), "x"),
-		"知らない flag":              append(residueArgs(), "-force"),
-		"region の形でない":           {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
-		"destroy に -expect が無い":  {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
-		"apply に -region が無い":    {"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
-		"verdict に -decl が無い":    {"verdict", "-work", work},
+		"引数が無い":                    nil,
+		"知らない入口":                   {"cleanup", "-decl", "d", "-region", region, "-run", thisRun},
+		"入口が flag の後":              {"-decl", "d", "present", "-region", region, "-run", thisRun},
+		"宣言が無い":                    {"present", "-region", region, "-run", thisRun, "-work", work},
+		"run が無い":                  {"present", "-decl", "d", "-region", region, "-work", work},
+		"work が無い":                 {"present", "-decl", "d", "-region", region, "-run", thisRun},
+		"present に入口の外の flag":      {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-expect", "clean"},
+		"project に run の ID が無い":   {"project", "-decl", "d", "-work", work, "-run-attempt", "1"},
+		"project に -work が無い":      {"project", "-decl", "d", "-run-id", "1", "-run-attempt", "1"},
+		"project に -run":           {"project", "-decl", "d", "-work", work, "-run-id", "1", "-run-attempt", "1", "-run", thisRun},
+		"空の値":                      {"present", "-decl", "d", "-region", region, "-run", "", "-work", work},
+		"余分な引数":                    append(residueArgs(), "x"),
+		"知らない flag":                append(residueArgs(), "-force"),
+		"region の形でない":             {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
+		"destroy に -expect が無い":    {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
+		"apply に -region が無い":      {"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
+		"verdict に -decl が無い":      {"verdict", "-work", work},
+		"declarations に -repo が無い": {"declarations"},
+		"declarations の -repo が相対": {"declarations", "-repo", "repo"},
+		"declarations に -decl":     {"declarations", "-repo", "/repo", "-decl", "d"},
 	} {
 		t.Run(name+"は errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -731,7 +735,7 @@ func Test_run(t *testing.T) {
 			var out bytes.Buffer
 
 			assert.Equal(t, 0, execute(args, &out, h.d))
-			assert.Equal(t, "⚠️ 宣言の destroy がこの段を持たないので、何も起動しない\n", out.String())
+			assert.Equal(t, "⚠️ 宣言がこの段を持たないので、何も起動しない\n", out.String())
 			assert.Empty(t, h.aws.calls)
 			assert.Len(t, h.fs.files, before, "結果を書くと、verdict が段の名前でない結果として 2 にする")
 		})

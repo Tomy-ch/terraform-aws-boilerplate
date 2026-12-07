@@ -130,13 +130,37 @@ func Test_record_invalid(t *testing.T) {
 		r.Resources["s3-bucket"][i], r.Outputs[output] = name, name
 	}
 
-	t.Run("ちょうど63文字の Bucket は、アカウントの桁が形の外なので受けない", func(t *testing.T) {
+	t.Run("アカウントが15桁の Bucket は、形の外なので受けない", func(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
-		name := thisRun + "-sandbox-tfstate-" + strings.Repeat("1", 15) + "-ap-northeast-1-an"
-		require.Len(t, name, 63)
-		setBucket(&rec, 0, "state_bucket_name", name)
+		setBucket(&rec, 0, "state_bucket_name", thisRun+"-sandbox-tfstate-"+strings.Repeat("1", 15)+"-ap-northeast-1-an")
+		assert.Equal(t, "s3-bucket の sandbox-tfstate", rec.invalid(thisRun, d))
+	})
+
+	// S3 の Bucket の名前の上限。形に当たる名前でも、region が長ければ超える。
+	inRegion := func(t *testing.T, r string) record {
+		t.Helper()
+
+		var rec record
+		require.NoError(t, json.Unmarshal([]byte(strings.ReplaceAll(toJSON(t, testRecord()), region, r)), &rec))
+
+		return rec
+	}
+
+	t.Run("ちょうど63文字の Bucket を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		rec := inRegion(t, "us-isob-central-1")
+		require.Len(t, rec.Resources["s3-bucket"][0], 63)
+		assert.Empty(t, rec.invalid(thisRun, d))
+	})
+
+	t.Run("64文字の Bucket を、その名前の理由で落とす", func(t *testing.T) {
+		t.Parallel()
+
+		rec := inRegion(t, "us-gov-northeast-1")
+		require.Len(t, rec.Resources["s3-bucket"][0], 64)
 		assert.Equal(t, "s3-bucket の sandbox-tfstate", rec.invalid(thisRun, d))
 	})
 
@@ -298,17 +322,26 @@ func Test_recordFromOutputs(t *testing.T) {
 		assert.Equal(t, testRecord(), rec)
 	})
 
-	t.Run("names_output は、文字列の list でも受ける", func(t *testing.T) {
+	t.Run("Bucket だけを宣言する usecase は、その output だけから記録を組む", func(t *testing.T) {
 		t.Parallel()
 
-		m := outputs(t)
-		m["empty_role_names"] = map[string]any{"value": []string{
-			thisRun + "-sandbox-ci-unlock", thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-unlock-identity", thisRun + "-sandbox-ci-apply-identity",
-		}}
-
-		rec, err := recordFromOutputs([]byte(toJSON(t, m)), thisRun, d)
+		other, err := readDeclaration(func(string) ([]byte, error) { return []byte(otherDeclJSON), nil }, "other.json")
 		require.NoError(t, err)
-		assert.Equal(t, testRecord(), rec)
+
+		const run, bucket = "itzz1a2b3c4d1", "itzz1a2b3c4d1-sandbox-other-111111111111-ap-northeast-1-an"
+
+		raw := `{"region":{"value":"ap-northeast-1"},"bucket_name":{"value":"` + bucket + `"},"extra":{"value":"x"}}`
+
+		rec, err := recordFromOutputs([]byte(raw), run, other)
+		require.NoError(t, err)
+		assert.Equal(t, record{
+			Project: run, Region: region, Resources: map[string][]string{"s3-bucket": {bucket}}, Outputs: map[string]string{"bucket_name": bucket},
+		}, rec)
+
+		got, found, err := readRecord(func(string) ([]byte, error) { return []byte(toJSON(t, rec)), nil }, work, run, other)
+		require.NoError(t, err)
+		assert.True(t, found)
+		assert.Equal(t, rec, got)
 	})
 
 	t.Run("宣言が名指さない output は記録に入れない", func(t *testing.T) {
@@ -374,13 +407,14 @@ func Test_recordFromOutputs(t *testing.T) {
 	role := func(suffix string) string { return thisRun + "-sandbox-ci-" + suffix }
 
 	for name, value := range map[string]any{
-		"文字列の role":   role("plan"),
-		"role が1つ":    []string{role("plan")},
+		"文字列の role": role("plan"),
+		// fixture の output は属性の名前を key にした map。名前が揃っていても、list は型の違いとして受けない。
+		"名前の揃った list": []string{role("plan"), role("apply-identity"), role("unlock-identity"), role("unlock")},
 		"role が3つ":    map[string]string{"a": role("plan"), "b": role("unlock"), "c": role("unlock-identity")},
-		"role が5つ":    []string{role("plan"), role("apply-identity"), role("unlock-identity"), role("unlock"), role("apply")},
-		"宣言の外の role":  []string{role("plan"), role("apply-identity"), role("unlock-identity"), role("audit")},
-		"同じ role が2つ": []string{role("plan"), role("plan"), role("unlock-identity"), role("unlock")},
-		"空の名前の role":  []string{role("plan"), "", role("unlock-identity"), role("unlock")},
+		"role が5つ":    map[string]string{"a": role("plan"), "b": role("apply-identity"), "c": role("unlock-identity"), "d": role("unlock"), "e": role("apply")},
+		"宣言の外の role":  map[string]string{"a": role("plan"), "b": role("apply-identity"), "c": role("unlock-identity"), "d": role("audit")},
+		"同じ role が2つ": map[string]string{"a": role("plan"), "b": role("plan"), "c": role("unlock-identity"), "d": role("unlock")},
+		"空の名前の role":  map[string]string{"a": role("plan"), "b": "", "c": role("unlock-identity"), "d": role("unlock")},
 		"値が文字列でない":    map[string]any{"a": 1},
 		"null":        nil,
 	} {
@@ -415,9 +449,8 @@ func Test_stringValues(t *testing.T) {
 		raw  string
 		want []string
 	}{
-		"文字列の list":  {`["b","a"]`, []string{"a", "b"}},
 		"値が文字列の map": {`{"x":"b","y":"a"}`, []string{"a", "b"}},
-		"空の list":    {`[]`, []string{}},
+		"空の map":     {`{}`, []string{}},
 	} {
 		t.Run(name+"は、値を並べて返す", func(t *testing.T) {
 			t.Parallel()
@@ -429,8 +462,8 @@ func Test_stringValues(t *testing.T) {
 	}
 
 	for name, raw := range map[string]string{
-		"文字列": `"a"`, "数": `1`, "null": `null`, "欠け": ``, "数の list": `[1]`, "値が数の map": `{"x":1}`,
-		"空の文字列を含む list": `["a",""]`, "空の文字列を含む map": `{"x":""}`,
+		"文字列": `"a"`, "数": `1`, "null": `null`, "欠け": ``, "文字列の list": `["a"]`, "値が数の map": `{"x":1}`,
+		"空の文字列を含む map": `{"x":""}`,
 	} {
 		t.Run(name+"は false", func(t *testing.T) {
 			t.Parallel()

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -130,8 +131,9 @@ func stepLine(d deps, work, s string, out io.Writer) int {
 	return code
 }
 
-// verdictWithoutDeclaration は、宣言を読めないときの verdict。段の一覧が無いので、置き場に在る結果の行をすべて出して
-// から errUndecided にする（どの段が何を返したかを捨てない）。
+// verdictWithoutDeclaration は、宣言を読めないときの verdict。段の一覧が無いので、置き場に在る結果のうち、どの usecase も
+// 持つ段と driver が入口を持つ検証の段の行を出してから errUndecided にする（どの段が何を返したかを捨てない）。ほかの名前の
+// 結果は件数だけを出す —— 置き場の file の名前を、公開の面へそのまま写さない。
 func verdictWithoutDeclaration(d deps, work string, out io.Writer) error {
 	fmt.Fprintln(out, "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）")
 
@@ -140,8 +142,19 @@ func verdictWithoutDeclaration(d deps, work string, out io.Writer) error {
 		fmt.Fprintln(out, "❌ 段の結果の置き場を読めない（2 と読む）")
 	}
 
+	known := append(replica.CommonSteps(), probeModes...)
+	others := 0
+
 	for _, e := range entries {
-		stepLine(d, work, e.Name(), out)
+		if slices.Contains(known, e.Name()) {
+			stepLine(d, work, e.Name(), out)
+		} else {
+			others++
+		}
+	}
+
+	if others > 0 {
+		fmt.Fprintf(out, "❌ 段の名前でない結果が %d 個在る（2 と読む）\n", others)
 	}
 
 	return errUndecided

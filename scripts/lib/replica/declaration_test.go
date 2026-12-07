@@ -111,7 +111,7 @@ func TestDeclaration_invalid(t *testing.T) {
 		"project の上限が接頭辞 + 1":   {`"project_max_length": 16`, `"project_max_length": 5`, "project_max_length"},
 		"project の上限が 65":       {`"project_max_length": 16`, `"project_max_length": 65`, "project_max_length"},
 		"project の上限が無い":        {`"project_max_length": 16,`, ``, "project_max_length"},
-		"表に無い種類":                {`"kms-alias": {`, `"ecr-repository": {`, "種類の表に無い"},
+		"表に無い種類":                {`"kms-alias": {`, `"ecr-repository": {`, "種類の表に無い種類が在ります"},
 		"delete が無い":            {`{"name": "sandbox-tfapply", "output": "apply_output_bucket_name"}], "delete": "nuke"}`, `{"name": "sandbox-tfapply", "output": "apply_output_bucket_name"}]}`, "s3-bucket の delete"},
 		"種類に許さない delete":        {`{"arn_output": "output_key_arn", "id_output": "output_key_id"}], "delete": "schedule"`, `{"arn_output": "output_key_arn", "id_output": "output_key_id"}], "delete": "nuke"`, "kms-key の delete"},
 		"output の名前が種類をまたいで重なる": {`"output": "state_key_alias_name"`, `"output": "state_bucket_name"`, "output の名前が重なっています"},
@@ -126,6 +126,55 @@ func TestDeclaration_invalid(t *testing.T) {
 		})
 	}
 
+	// 種類の中身の誤りは KindDecl.invalid が返す。その理由が、宣言の読み手まで届く。
+	for name, c := range map[string]struct {
+		kind   string
+		edit   func(kd *KindDecl)
+		reason string
+	}{
+		"種類の names が0件":     {"kms-alias", func(kd *KindDecl) { kd.Names = nil }, "kinds の kms-alias の names（1 から 99。keys は書けません）"},
+		"name の output が無い": {"s3-bucket", func(kd *KindDecl) { kd.Names[1].Output = "" }, "kinds の s3-bucket の names の output"},
+		"鍵の keys が0本":       {"kms-key", func(kd *KindDecl) { kd.Keys = nil }, "kinds の kms-key の keys（1 から 99。names は書けません）"},
+	} {
+		t.Run(name+"の宣言は、種類の理由で誤り", func(t *testing.T) {
+			t.Parallel()
+
+			d := valid(t)
+			kd := d.Kinds[c.kind]
+			c.edit(&kd)
+			d.Kinds[c.kind] = kd
+
+			assert.Equal(t, c.reason, d.invalid())
+		})
+	}
+
+	t.Run("種類の中身の誤りは、宣言の読み取りを errDeclaration にする", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replaced(t, `{"name": "sandbox-tfplan", "output": "plan_output_bucket_name"}`, `{"name": "sandbox-tfplan"}`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.ErrorContains(t, err, "kinds の s3-bucket の names の output")
+	})
+
+	t.Run("usecase は 64 文字を受け、65 文字は誤り", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replaced(t, `"usecase": "state-backend"`, `"usecase": "a`+strings.Repeat("b", 63)+`"`))
+		require.NoError(t, err)
+
+		_, err = read(t, replaced(t, `"usecase": "state-backend"`, `"usecase": "a`+strings.Repeat("b", 64)+`"`))
+		require.ErrorIs(t, err, ErrDeclaration)
+	})
+
+	t.Run("接頭辞は 2 文字と 8 文字を受ける", func(t *testing.T) {
+		t.Parallel()
+
+		for _, p := range []string{"it", "itsbabcd"} {
+			_, err := read(t, replaced(t, `"name_prefix": "itsb"`, `"name_prefix": "`+p+`"`))
+			require.NoError(t, err, p)
+		}
+	})
+
 	t.Run("project の上限は、接頭辞 + 2 と 64 を受ける", func(t *testing.T) {
 		t.Parallel()
 
@@ -133,6 +182,35 @@ func TestDeclaration_invalid(t *testing.T) {
 			_, err := read(t, replaced(t, `"project_max_length": 16`, `"project_max_length": `+n))
 			require.NoError(t, err, n)
 		}
+	})
+
+	t.Run("鍵を宣言せずに alias を宣言すれば誤り", func(t *testing.T) {
+		t.Parallel()
+
+		d := valid(t)
+		delete(d.Kinds, "kms-key")
+		d.Residue = nil
+
+		assert.Equal(t, "kinds の kms-alias は、kms-key の宣言が要ります", d.invalid())
+
+		delete(d.Kinds, "kms-alias")
+		assert.Empty(t, d.invalid(), "alias も宣言しなければ通る")
+	})
+
+	t.Run("表に無い種類の名前を、理由に写さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replaced(t, `"kms-alias": {`, `"secret-name": {`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.NotContains(t, err.Error(), "secret")
+	})
+
+	t.Run("形の外の probe の値を、理由に写さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replaced(t, `["backend-write", "e2e", "deny"]`, `["Secret_Name"]`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.NotContains(t, err.Error(), "Secret")
 	})
 
 	t.Run("kinds が空は誤り", func(t *testing.T) {
@@ -185,35 +263,54 @@ func TestKindDecl_invalid(t *testing.T) {
 		many[i] = Name{Name: "n" + strings.Repeat("a", i), Output: "o" + strings.Repeat("a", i)}
 	}
 
+	keys := make([]KeyOutputs, 100)
+	for i := range keys {
+		keys[i] = KeyOutputs{ARNOutput: "a" + strings.Repeat("a", i), IDOutput: "i" + strings.Repeat("a", i)}
+	}
+
+	const (
+		byName = "names（1 から 99。keys は書けません）"
+		byID   = "keys（1 から 99。names は書けません）"
+	)
+
 	for name, c := range map[string]struct {
-		kind Kind
-		decl KindDecl
+		kind   Kind
+		decl   KindDecl
+		reason string
 	}{
-		"名前が0件":                    {bucket, names()},
-		"名前が100件":                  {bucket, names(many...)},
-		"名前の重なり":                   {bucket, names(Name{"sandbox-a", "a_name"}, Name{"sandbox-a", "b_name"})},
-		"名前が空":                     {bucket, names(Name{"", "a_name"})},
-		"名前に wildcard":             {bucket, names(Name{"sandbox-*", "a_name"})},
-		"名前が大文字":                   {bucket, names(Name{"Sandbox", "a_name"})},
-		"名前が - で始まる":               {bucket, names(Name{"-sandbox", "a_name"})},
-		"output が無い":               {bucket, names(Name{Name: "sandbox-a"})},
-		"output が形の外":              {bucket, names(Name{"sandbox-a", "A"})},
-		"names_output と名前の output": {bucket, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, NamesOutput: "all_names"}},
-		"names_output が形の外":        {bucket, KindDecl{Names: []Name{{Name: "sandbox-a"}}, NamesOutput: "All"}},
-		"名前で見分ける種類に keys":          {bucket, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}},
-		"鍵が0本":                     {key, KindDecl{}},
-		"鍵に names":                 {key, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}},
-		"鍵に names_output":          {key, KindDecl{NamesOutput: "all_names", Keys: []KeyOutputs{{"k_arn", "k_id"}}}},
-		"鍵の ARN の output が無い":      {key, KindDecl{Keys: []KeyOutputs{{"", "k_id"}}}},
-		"鍵の ID の output が形の外":      {key, KindDecl{Keys: []KeyOutputs{{"k_arn", "K"}}}},
+		"名前が0件":                    {bucket, names(), byName},
+		"名前が100件":                  {bucket, names(many...), byName},
+		"名前の重なり":                   {bucket, names(Name{"sandbox-a", "a_name"}, Name{"sandbox-a", "b_name"}), "names（重なり）"},
+		"名前が空":                     {bucket, names(Name{"", "a_name"}), "names の name"},
+		"名前に wildcard":             {bucket, names(Name{"sandbox-*", "a_name"}), "names の name"},
+		"名前が大文字":                   {bucket, names(Name{"Sandbox", "a_name"}), "names の name"},
+		"名前が - で始まる":               {bucket, names(Name{"-sandbox", "a_name"}), "names の name"},
+		"output が無い":               {bucket, names(Name{Name: "sandbox-a"}), "names の output"},
+		"output が形の外":              {bucket, names(Name{"sandbox-a", "A"}), "names の output"},
+		"names_output と名前の output": {bucket, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, NamesOutput: "all_names"}, "names の output（names_output と一緒には書けません）"},
+		"names_output が形の外":        {bucket, KindDecl{Names: []Name{{Name: "sandbox-a"}}, NamesOutput: "All"}, "names_output"},
+		"名前で見分ける種類に keys":          {bucket, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byName},
+		"鍵が0本":                     {key, KindDecl{}, byID},
+		"鍵が100本":                   {key, KindDecl{Keys: keys}, byID},
+		"鍵に names":                 {key, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byID},
+		"鍵に names_output":          {key, KindDecl{NamesOutput: "all_names", Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byID},
+		"鍵の ARN の output が無い":      {key, KindDecl{Keys: []KeyOutputs{{"", "k_id"}}}, "keys の output の名前"},
+		"鍵の ID の output が形の外":      {key, KindDecl{Keys: []KeyOutputs{{"k_arn", "K"}}}, "keys の output の名前"},
 	} {
-		t.Run(name+"は誤り", func(t *testing.T) {
+		t.Run(name+"は、その理由で誤り", func(t *testing.T) {
 			t.Parallel()
 
 			_, reason := c.decl.invalid(c.kind)
-			assert.NotEmpty(t, reason)
+			assert.Equal(t, c.reason, reason)
 		})
 	}
+
+	t.Run("鍵は 99 本まで受ける", func(t *testing.T) {
+		t.Parallel()
+
+		_, reason := KindDecl{Keys: keys[:99]}.invalid(key)
+		assert.Empty(t, reason)
+	})
 
 	t.Run("名前は 99 件まで受ける", func(t *testing.T) {
 		t.Parallel()
@@ -264,6 +361,19 @@ func TestDeclaration_invalidResidue(t *testing.T) {
 		delete(d.Kinds, "kms-key")
 
 		assert.Contains(t, d.invalidResidue(), "residue の kind")
+	})
+
+	t.Run("消し方が none の鍵も、期待残存が無ければ誤り", func(t *testing.T) {
+		t.Parallel()
+
+		d := valid(t)
+		kd := d.Kinds["kms-key"]
+		kd.Delete = DeleteNone
+		d.Kinds["kms-key"] = kd
+		require.Empty(t, d.invalid())
+
+		d.Residue = nil
+		assert.Equal(t, "residue に kms-key がありません", d.invalid())
 	})
 }
 
@@ -359,6 +469,46 @@ func TestDeclaration_Suffixes(t *testing.T) {
 	assert.Equal(t, []string{"sandbox-tfstate", "sandbox-tfplan", "sandbox-tfapply"}, d.Suffixes("s3-bucket"))
 	assert.Empty(t, d.Suffixes("kms-key"))
 	assert.Empty(t, d.Suffixes("ecr-repository"))
+}
+
+func TestCommonSteps(t *testing.T) {
+	t.Parallel()
+
+	t.Run("destroy が3段の宣言の段から、検証の段を除いたものと同じ", func(t *testing.T) {
+		t.Parallel()
+
+		d := valid(t)
+		d.Probes = nil
+
+		assert.ElementsMatch(t, d.Steps(), CommonSteps())
+	})
+
+	t.Run("返した一覧を書き換えても、次の呼び出しは変わらない", func(t *testing.T) {
+		t.Parallel()
+
+		CommonSteps()[0] = "x"
+
+		assert.Equal(t, StepApply, CommonSteps()[0])
+	})
+}
+
+func TestDeclaration_Outputs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("region と、種類が名指す output を、名前の順で返す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{
+			"apply_output_bucket_name", "empty_role_names", "output_key_alias_name", "output_key_arn", "output_key_id",
+			"plan_output_bucket_name", "region", "state_bucket_name", "state_key_alias_name", "state_key_arn", "state_key_id",
+		}, valid(t).Outputs())
+	})
+
+	t.Run("種類が無ければ region だけ", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{"region"}, Declaration{}.Outputs())
+	})
 }
 
 func TestDeclaration_ResidueOf(t *testing.T) {

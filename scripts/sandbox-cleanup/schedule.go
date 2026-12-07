@@ -80,7 +80,6 @@ func (j *job) scheduleKeys() error {
 		return nil
 	}
 
-	// 鍵を使いうる種類（種類の表の UsesKey）は Bucket だけ。その種類を足すときは、ここと下の残りの確かめを広げる。
 	if n := s.Undeletable["s3-bucket"]; n > 0 {
 		j.r.fail("照合が消さない余剰とした Bucket が在る（その Bucket が鍵を使いうるので、鍵を予約しない）", publicdiag.Field{Name: "kind", Value: "residue"},
 			publicdiag.Field{Name: "resource", Value: "s3-bucket"}, publicdiag.Field{Name: "count", Value: strconv.Itoa(n)})

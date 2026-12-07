@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
@@ -33,6 +34,16 @@ func (j *job) postcheck() error {
 
 	if pre.Region != j.o.region {
 		return xerrors.Wrap(errPrecondition, "余剰の region が -region と違います")
+	}
+
+	// 照合と違う宣言で読み直すと、照合が余剰とした種類（鍵）を列挙しないまま「残っていない」と読む。
+	kinds := map[string]string{}
+	for kind, kd := range j.decl.Kinds {
+		kinds[kind] = kd.Delete
+	}
+
+	if !maps.Equal(pre.Kinds, kinds) || pre.Tags != keyTags(j.decl) {
+		return xerrors.Wrap(errPrecondition, "余剰の作業ファイルの種類か tag が、-decl の宣言と違います")
 	}
 
 	for attempt := 1; ; attempt++ {

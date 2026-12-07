@@ -188,7 +188,7 @@ func readRecord(readFile func(string) ([]byte, error), work, run string, d decla
 
 // recordFromOutputs は、fixture の `terraform output -json` の応答から、宣言 d が名指す output を読んで記録を組みます。
 // output の欠けと型の違いと、宣言の名前にこの run の形で当たらない値は errOutputs にする。names_output の output は、
-// 文字列の list か、値が文字列の map で、その値が宣言の names の1つずつに、ちょうど1つずつ当たらなければならない。
+// 値が文字列の map で、その値が宣言の names の1つずつに、ちょうど1つずつ当たらなければならない。
 func recordFromOutputs(raw []byte, run string, d declaration) (record, error) {
 	var outputs map[string]struct {
 		Value json.RawMessage `json:"value"`
@@ -267,23 +267,20 @@ func recordFromOutputs(raw []byte, run string, d declaration) (record, error) {
 	return rec, nil
 }
 
-// stringValues は、文字列の list か、値が文字列の map の JSON から、空でない文字列の値を返します。どちらでもないか、
-// 空の文字列を含めば false を返す。
+// stringValues は、値が文字列の map の JSON から、空でない文字列の値を、並べて返します。map でないか、空の文字列を含めば
+// false を返す。
 func stringValues(raw json.RawMessage) ([]string, bool) {
-	var list []string
-
-	if json.Unmarshal(raw, &list) != nil {
-		var m map[string]string
-		if json.Unmarshal(raw, &m) != nil || m == nil {
-			return nil, false
-		}
-
-		for _, v := range m {
-			list = append(list, v)
-		}
+	var m map[string]string
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil, false
 	}
 
-	if list == nil || slices.Contains(list, "") {
+	list := make([]string, 0, len(m))
+	for _, v := range m {
+		list = append(list, v)
+	}
+
+	if slices.Contains(list, "") {
 		return nil, false
 	}
 

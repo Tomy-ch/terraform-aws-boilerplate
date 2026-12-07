@@ -10,6 +10,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // notDeleted は、kinds の種類の消し方を none にした余剰（消す側の list と、alias の参照先を持たない）。
@@ -241,6 +242,34 @@ func Test_job_nuke_subsetOfTypes(t *testing.T) {
 
 		code, out, _, _ := nukeCase(t, s, nukeResult{stdout: []byte(with)})
 		assert.Equal(t, 2, code, out)
+		assert.Contains(t, out, "読めない")
+	})
+
+	t.Run("includes の外の型の、列挙の補助の要求の拒否の行が在れば 2", func(t *testing.T) {
+		t.Parallel()
+
+		getRoleDeny := logLine("error", "Failed to get listed role", map[string]any{
+			"error": "AccessDenied: User: x is not authorized to perform: iam:GetRole on resource: role y with an explicit deny in an identity-based policy",
+		})
+
+		code, out, _, _ := nukeCase(t, s, nukeResult{stdout: []byte(run + getRoleDeny + "\n")})
+		assert.Equal(t, 2, code, out)
+		assert.Contains(t, out, "読めない")
+	})
+
+	t.Run("設定の filter は、消す種類の型ごとの余剰の識別子だけ", func(t *testing.T) {
+		t.Parallel()
+
+		raw, err := buildConfig(validGuard(), s)
+		require.NoError(t, err)
+
+		var config nukeConfig
+		require.NoError(t, yaml.Unmarshal(raw, &config))
+		assert.Equal(t, []string{"S3Bucket", "KMSAlias"}, config.ResourceTypes.Includes)
+		assert.Equal(t, map[string][]nukeFilter{
+			"S3Bucket": {{Property: "Name", Type: "In", Values: []string{bucket, bucket2}, Invert: true}},
+			"KMSAlias": {{Property: "Name", Type: "In", Values: []string{aliasName}, Invert: true}},
+		}, config.Accounts[sandbox].Filters)
 	})
 }
 

@@ -175,6 +175,7 @@ pre-commit:
       glob:
         - "scripts/replica-test/**"
         - "scripts/lib/replica/**"
+        - "scripts/lib/cientry/**"
         - "conftest/plan/decl.json"
         - ".makefiles/terraform/operation/ci.mk"
         - "usecases/*/tests/integration/replica/**"

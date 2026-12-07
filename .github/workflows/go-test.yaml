@@ -347,7 +347,8 @@ jobs:
             exit 1
           fi
 
-  # 何を見るかと、なぜ go-test と別に要るかは scripts/README.md の test-mapping 行が持つ。
+  # 何を見るかと、なぜ go-test と別に要るかは scripts/README.md の test-mapping 行が持つ。実環境テストの期待残存の宣言の
+  # 検査（同 replica-test 行の declarations）も、この job の step に置く。
   test-mapping:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -473,7 +474,5 @@ jobs:
       - name: Run the 1:1 test mapping gate
         run: make test-mapping RUNNER_MODE=host
 
-      # Runs even when the gate above failed: the two checks are independent.
       - name: Check the replica declarations
-        if: ${{ !cancelled() }}
         run: make replica-decl-check RUNNER_MODE=host

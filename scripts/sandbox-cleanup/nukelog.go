@@ -220,6 +220,11 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 			return false
 		}
 
+		// 起動していない型の補助の要求の行は、その型を aws-nuke が列挙したことになるので、読めない行にする。
+		if !slices.ContainsFunc(o.types, func(t nukeType) bool { return t.resource == e[0] }) {
+			return false
+		}
+
 		fields := errorFields(l.Error)
 		if !isDeny(fields) {
 			o.findings = append(o.findings, finding{"列挙の補助の要求が、拒否でない理由で失敗した", append([]publicdiag.Field{{Name: "resource", Value: e[0]}, {Name: "operation", Value: e[1]}}, fields...)})

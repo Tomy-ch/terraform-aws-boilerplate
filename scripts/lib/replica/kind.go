@@ -31,16 +31,6 @@ const (
 	ByID
 )
 
-// EmptyList は、絞る前の一覧が0件の応答の読み方。零値は表の誤り。
-type EmptyList int
-
-const (
-	// MustNotBeEmpty は、絞る前の一覧が0件なら列挙が壊れていると読む種類。
-	MustNotBeEmpty EmptyList = iota + 1
-	// MayBeEmpty は、絞る前の一覧が0件でありうる種類。
-	MayBeEmpty
-)
-
 // Kind は、複製の資源の種類です。
 type Kind struct {
 	// Name は公開の語（publicdiag の resource の欄）。
@@ -48,9 +38,6 @@ type Kind struct {
 	Identity Identity
 	// Deletes は、宣言の delete に書ける消し方。
 	Deletes []string
-	Empty   EmptyList
-	// UsesKey は、この種類の資源が複製の鍵を使いうるか（鍵の削除の予約の前に、残りが無いことを確かめる種類）。
-	UsesKey bool
 	// lead は、名前で見分ける種類の、名前の頭の固定の字面（alias の `alias/`）。
 	lead string
 	// form は、名前で見分ける種類の、1つの名前の正規表現（^ と $ を除く）。引数はどれも正規表現の断片。
@@ -59,35 +46,43 @@ type Kind struct {
 
 var kinds = []Kind{
 	{
-		Name: "s3-bucket", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, Empty: MustNotBeEmpty, UsesKey: true,
+		Name: "s3-bucket", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone},
 		form: func(project, names, region string) string {
 			return project + `-` + names + `-[0-9]{12}-` + region + `-an`
 		},
 	},
-	{Name: "kms-key", Identity: ByID, Deletes: []string{DeleteSchedule, DeleteNone}, Empty: MustNotBeEmpty},
+	{Name: "kms-key", Identity: ByID, Deletes: []string{DeleteSchedule, DeleteNone}},
 	{
-		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, Empty: MustNotBeEmpty, lead: "alias/",
+		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, lead: "alias/",
 		form: func(project, names, _ string) string { return `alias/` + project + `-` + names },
 	},
 	{
-		Name: "iam-role", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, Empty: MustNotBeEmpty,
+		Name: "iam-role", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone},
 		form: func(project, names, _ string) string { return project + `-` + names },
 	},
 }
 
-// Kinds は、種類の表を、公開の行に並べる順で返します。
+// Kinds は、種類の表を、公開の行に並べる順で返します。返り値を書き換えても表は変わりません。
 func Kinds() []Kind {
-	return slices.Clone(kinds)
+	out := make([]Kind, len(kinds))
+	for i, k := range kinds {
+		k.Deletes = slices.Clone(k.Deletes)
+		out[i] = k
+	}
+
+	return out
 }
 
 // LookupKind は、公開の語が name の種類を返します。
 func LookupKind(name string) (Kind, bool) {
-	i := slices.IndexFunc(kinds, func(k Kind) bool { return k.Name == name })
+	all := Kinds()
+
+	i := slices.IndexFunc(all, func(k Kind) bool { return k.Name == name })
 	if i < 0 {
 		return Kind{}, false
 	}
 
-	return kinds[i], true
+	return all[i], true
 }
 
 // Form は、名前で見分ける種類の、複製の名前の形を返します。projectPattern は複製の project の正規表現の断片、names は

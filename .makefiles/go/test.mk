@@ -34,7 +34,7 @@ test-mapping:
 ##
 ## 何を見るかは scripts/README.md の replica-test 行。aws も terraform も起動しない。
 replica-decl-check:
-	@$(call RUN_SCRIPT,replica-test,declarations -repo "$(CURDIR)")
+	@$(call RUN_SCRIPT,replica-test,declarations -repo "$$PWD")
 
 .PHONY: go-tidy-check ## go.mod / go.sum が整っていることを検査
 go-tidy-check:

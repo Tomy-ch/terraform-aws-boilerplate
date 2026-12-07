@@ -23,12 +23,11 @@ func TestKinds(t *testing.T) {
 		assert.Equal(t, []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}, names)
 	})
 
-	t.Run("どの行も、見分け方・消し方・0件の読みを持つ", func(t *testing.T) {
+	t.Run("どの行も、見分け方と消し方を持つ", func(t *testing.T) {
 		t.Parallel()
 
 		for _, k := range Kinds() {
 			assert.NotZero(t, k.Identity, k.Name)
-			assert.NotZero(t, k.Empty, k.Name)
 			assert.NotEmpty(t, k.Deletes, k.Name)
 			assert.Equal(t, k.Identity == ByName, k.form != nil, k.Name)
 		}
@@ -43,27 +42,21 @@ func TestKinds(t *testing.T) {
 		}
 	})
 
-	t.Run("鍵を使いうる種類は Bucket だけ", func(t *testing.T) {
-		t.Parallel()
-
-		var uses []string
-
-		for _, k := range Kinds() {
-			if k.UsesKey {
-				uses = append(uses, k.Name)
-			}
-		}
-
-		assert.Equal(t, []string{"s3-bucket"}, uses)
-	})
-
 	t.Run("返した表を書き換えても正本は変わらない", func(t *testing.T) {
 		t.Parallel()
 
 		got := Kinds()
 		got[0].Name = "x"
+		got[1].Deletes[0] = "x"
 
 		assert.Equal(t, "s3-bucket", Kinds()[0].Name)
+		assert.Equal(t, []string{DeleteSchedule, DeleteNone}, Kinds()[1].Deletes)
+
+		k, _ := LookupKind("kms-key")
+		k.Deletes[0] = "x"
+
+		again, _ := LookupKind("kms-key")
+		assert.Equal(t, []string{DeleteSchedule, DeleteNone}, again.Deletes)
 	})
 }
 

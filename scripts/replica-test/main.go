@@ -384,11 +384,11 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, xerrors.Wrap(errUsage, "-resident が複製の接頭辞で始まります")
 	}
 
-	if !decl.DestroysVersions() && (o.mode == "empty-versions" || (o.mode == "destroy" && o.expect == expectNotEmpty)) {
+	if undeclared(decl, o) {
 		// verdict はこの段を期待しないので、結果を書くと「段の名前でない結果」になる。
 		o.skipped = true
 
-		fmt.Fprintln(out, "⚠️ 宣言の destroy がこの段を持たないので、何も起動しない")
+		fmt.Fprintln(out, "⚠️ 宣言がこの段を持たないので、何も起動しない")
 
 		return o, nil
 	}
@@ -405,6 +405,19 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	}
 
 	return o, j.r.result()
+}
+
+// undeclared は、入口 o の段を、宣言 d が持たないか（宣言の probes に無い検証の段か、宣言の destroy が clean だけのときの、版を
+// 消す2つの段）を返します。
+func undeclared(d declaration, o options) bool {
+	switch {
+	case slices.Contains(probeModes, o.mode):
+		return !slices.Contains(d.Probes, o.mode)
+	case o.mode == "empty-versions", o.mode == "destroy" && o.expect == expectNotEmpty:
+		return !d.DestroysVersions()
+	}
+
+	return false
 }
 
 // report は、確認の行を出し、NG の有無を覚えます。出す行は package 概要の公開の面の規則に従う。

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -218,6 +219,18 @@ func Test_verdict(t *testing.T) {
 
 		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ 段の結果の置き場を読めない（2 と読む）\n")
+	})
+
+	t.Run("段の一覧が空なら、置き場が空の directory でも errUndecided", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readDir = func(string) ([]os.DirEntry, error) { return nil, nil }
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, verdict(h.d, work, nil, &out), errUndecided)
+		assert.Equal(t, "❌ 段の一覧が空（2 と読む）\n", out.String())
 	})
 
 	t.Run("結果が1つも無ければ2", func(t *testing.T) {

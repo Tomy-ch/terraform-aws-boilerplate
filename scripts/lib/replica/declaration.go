@@ -38,6 +38,11 @@ var (
 	ErrDeclaration = xerrors.New("❌ 期待残存の宣言を読めません")
 )
 
+// CommonSteps は、どの usecase の宣言でも名前の決まっている段（検証の段のほか）を返します。
+func CommonSteps() []string {
+	return slices.Clone(commonSteps)
+}
+
 // Declaration は、1つの usecase の複製の期待残存の宣言（ADR-0401 決定16 の識別子・状態・期限）です。
 type Declaration struct {
 	Usecase    string `json:"usecase"`
@@ -56,7 +61,7 @@ type Declaration struct {
 // KindDecl は、1つの種類の宣言です。名前で見分ける種類は Names、ID で見分ける種類は Keys を持つ。
 type KindDecl struct {
 	Names []Name `json:"names,omitempty"`
-	// NamesOutput は、Names の全部を1つの値（文字列の list か、値が文字列の map）で返す fixture の output の名前。
+	// NamesOutput は、Names の全部を1つの値（値が文字列の map）で返す fixture の output の名前。
 	// これを書いたときは、Names の要素は output を持たない。
 	NamesOutput string       `json:"names_output,omitempty"`
 	Keys        []KeyOutputs `json:"keys,omitempty"`
@@ -127,7 +132,7 @@ func (d Declaration) invalid() string {
 	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
 		k, ok := LookupKind(name)
 		if !ok {
-			return "kinds の " + name + "（種類の表に無い）"
+			return "kinds に、種類の表に無い種類が在ります"
 		}
 
 		kd := d.Kinds[name]
@@ -145,6 +150,13 @@ func (d Declaration) invalid() string {
 
 	if duplicated(outputs) {
 		return "kinds の output の名前が重なっています"
+	}
+
+	// alias の所有の根拠は、参照先が複製の鍵であること。鍵を宣言しなければ、どの alias も根拠を持てない。
+	if _, alias := d.Kinds["kms-alias"]; alias {
+		if _, key := d.Kinds["kms-key"]; !key {
+			return "kinds の kms-alias は、kms-key の宣言が要ります"
+		}
 	}
 
 	if reason := d.invalidResidue(); reason != "" {
@@ -237,9 +249,10 @@ func (d Declaration) invalidResidue() string {
 		seen[r.Kind] = true
 	}
 
-	for name, kd := range d.Kinds {
-		if kd.Delete == DeleteSchedule && !seen[name] {
-			return "residue に " + name + " がありません"
+	// ID で見分ける種類は、destroy の後の期待残存を、消し方に依らず宣言する（残存の照合が、その状態と窓で照らす）。
+	for _, k := range Kinds() {
+		if _, declared := d.Kinds[k.Name]; declared && k.Identity == ByID && !seen[k.Name] {
+			return "residue に " + k.Name + " がありません"
 		}
 	}
 
@@ -253,7 +266,7 @@ func (d Declaration) invalidSteps() string {
 
 	for _, p := range d.Probes {
 		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
-			return "probes の " + p
+			return "probes（形の外か、共通の段と同じ名前）"
 		}
 	}
 
@@ -294,6 +307,21 @@ func (d Declaration) Suffixes(kind string) []string {
 	}
 
 	return names
+}
+
+// Outputs は、宣言が名指す fixture の output の名前（region を含む）を、名前の順で返します。
+func (d Declaration) Outputs() []string {
+	outputs := []string{"region"}
+
+	for name, kd := range d.Kinds {
+		k, _ := LookupKind(name)
+		used, _ := kd.invalid(k)
+		outputs = append(outputs, used...)
+	}
+
+	slices.Sort(outputs)
+
+	return outputs
 }
 
 // ResidueOf は、kind の種類の期待残存を返します。

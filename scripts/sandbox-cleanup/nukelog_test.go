@@ -502,6 +502,16 @@ func Test_findType(t *testing.T) {
 		_, ok := findType(nukeTypes, "KMSKey")
 		assert.False(t, ok)
 	})
+
+	t.Run("起動していない型は、nukeTypes に在っても false", func(t *testing.T) {
+		t.Parallel()
+
+		_, ok := findType([]nukeType{nukeTypes[0], nukeTypes[2]}, "IAMRole")
+		assert.False(t, ok)
+
+		_, ok = findType(nil, "S3Bucket")
+		assert.False(t, ok)
+	})
 }
 
 func Test_typeResource(t *testing.T) {
@@ -522,6 +532,9 @@ func Test_typeResource(t *testing.T) {
 
 		_, ok := typeResource(nukeTypes, "")
 		assert.False(t, ok)
+
+		_, ok = typeResource([]nukeType{nukeTypes[0]}, "IAMRole")
+		assert.False(t, ok, "起動していない型")
 	})
 }
 

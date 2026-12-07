@@ -129,6 +129,25 @@ func TestParse(t *testing.T) {
 		})
 	}
 
+	t.Run("alias_targets の欄が欠けた作業ファイルは、alias が0件でも ErrShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := Parse([]byte(`{` + at + `"region":"us-east-1",` + kd + `"deletable":{"s3-bucket":[],"kms-key":[],"kms-alias":[],"iam-role":[]},"undeletable":{}` + tg + `}`))
+		require.ErrorIs(t, err, ErrShape)
+	})
+
+	t.Run("形の崩れた種類が2つ在っても、理由は名前の順で最初の種類", func(t *testing.T) {
+		t.Parallel()
+
+		for range 20 {
+			s := valid()
+			s.Deletable["s3-bucket"] = []string{"A_B"}
+			s.Deletable["iam-role"] = []string{"a b"}
+
+			assert.Equal(t, "deletable の iam-role", s.invalid())
+		}
+	})
+
 	t.Run("Z の時刻を UTC で読む", func(t *testing.T) {
 		t.Parallel()
 		raw := strings.Replace(`{"region":"us-east-1",`+kd+`"deletable":{"s3-bucket":[],"kms-key":[],"kms-alias":[],"iam-role":[]},"alias_targets":{},"undeletable":{}`+tg+`}`, `{`, `{`+at, 1)
@@ -311,26 +330,28 @@ func TestSet_invalid(t *testing.T) {
 		mutate func(*Set)
 		want   string
 	}{
-		"時刻がゼロ値":           {func(s *Set) { s.GeneratedAt = time.Time{} }, "generated_at"},
-		"時刻が UTC でない":      {func(s *Set) { s.GeneratedAt = generatedAt.In(time.FixedZone("", 0)) }, "generated_at"},
-		"region が空":        {func(s *Set) { s.Region = "" }, "region"},
-		"欄が欠ける":            {func(s *Set) { s.Undeletable = nil }, "欠けた欄があります"},
-		"種類の一覧が空":          {func(s *Set) { s.Kinds = map[string]string{} }, "kinds"},
-		"種類の一覧が欠ける":        {func(s *Set) { s.Kinds = nil }, "欠けた欄があります"},
-		"表に無い種類":           {func(s *Set) { s.Kinds["secret-value"] = "nuke" }, "kinds"},
-		"種類に許さない消し方":       {func(s *Set) { s.Kinds["kms-key"] = "nuke" }, "kinds"},
-		"Bucket の形でない":     {func(s *Set) { s.Deletable["s3-bucket"] = []string{"A_B"} }, "deletable の s3-bucket"},
-		"role の形でない":       {func(s *Set) { s.Deletable["iam-role"] = []string{"a b"} }, "deletable の iam-role"},
-		"鍵の ID の形でない":      {func(s *Set) { s.Deletable["kms-key"] = []string{"x"} }, "deletable の kms-key"},
-		"alias の名前の形でない":   {func(s *Set) { s.Deletable["kms-alias"] = []string{"x"} }, "deletable の kms-alias"},
-		"識別子が重なる":          {func(s *Set) { s.Deletable["iam-role"] = []string{"a", "a"} }, "deletable の iam-role"},
-		"消す種類の list が欠ける":  {func(s *Set) { delete(s.Deletable, "iam-role") }, "deletable（欠けた種類が在ります）"},
-		"消す種類の list が nil": {func(s *Set) { s.Deletable["iam-role"] = nil }, "deletable（欠けた種類が在ります）"},
-		"消さない種類が消す側に在る":    {func(s *Set) { s.Kinds["iam-role"] = "none" }, "deletable（消さない種類が在ります）"},
-		"宣言に無い種類が消す側に在る":   {func(s *Set) { delete(s.Kinds, "iam-role") }, "deletable（宣言に無い種類が在ります）"},
-		"alias の参照先の形でない":  {func(s *Set) { s.AliasTargets["alias/itsbabc1-sandbox-tfstate"] = "x" }, "alias_targets"},
-		"alias の参照先が欠ける":   {func(s *Set) { s.AliasTargets = map[string]string{} }, "alias_targets"},
-		"余剰に無い alias の参照先": {func(s *Set) { s.AliasTargets["alias/other"] = keyID }, "alias_targets"},
+		"時刻がゼロ値":                       {func(s *Set) { s.GeneratedAt = time.Time{} }, "generated_at"},
+		"時刻が UTC でない":                  {func(s *Set) { s.GeneratedAt = generatedAt.In(time.FixedZone("", 0)) }, "generated_at"},
+		"region が空":                    {func(s *Set) { s.Region = "" }, "region"},
+		"欄が欠ける":                        {func(s *Set) { s.Undeletable = nil }, "欠けた欄があります"},
+		"種類の一覧が空":                      {func(s *Set) { s.Kinds = map[string]string{} }, "kinds"},
+		"種類の一覧が欠ける":                    {func(s *Set) { s.Kinds = nil }, "欠けた欄があります"},
+		"表に無い種類":                       {func(s *Set) { s.Kinds["secret-value"] = "nuke" }, "kinds"},
+		"種類に許さない消し方":                   {func(s *Set) { s.Kinds["kms-key"] = "nuke" }, "kinds"},
+		"Bucket の形でない":                 {func(s *Set) { s.Deletable["s3-bucket"] = []string{"A_B"} }, "deletable の s3-bucket"},
+		"role の形でない":                   {func(s *Set) { s.Deletable["iam-role"] = []string{"a b"} }, "deletable の iam-role"},
+		"鍵の ID の形でない":                  {func(s *Set) { s.Deletable["kms-key"] = []string{"x"} }, "deletable の kms-key"},
+		"alias の名前の形でない":               {func(s *Set) { s.Deletable["kms-alias"] = []string{"x"} }, "deletable の kms-alias"},
+		"識別子が重なる":                      {func(s *Set) { s.Deletable["iam-role"] = []string{"a", "a"} }, "deletable の iam-role"},
+		"消す種類の list が欠ける":              {func(s *Set) { delete(s.Deletable, "iam-role") }, "deletable（欠けた種類が在ります）"},
+		"消す種類の list が nil":             {func(s *Set) { s.Deletable["iam-role"] = nil }, "deletable（欠けた種類が在ります）"},
+		"消さない種類が消す側に在る":                {func(s *Set) { s.Kinds["iam-role"] = "none" }, "deletable（消さない種類が在ります）"},
+		"宣言に無い種類が消す側に在る":               {func(s *Set) { delete(s.Kinds, "iam-role") }, "deletable（宣言に無い種類が在ります）"},
+		"alias の参照先の形でない":              {func(s *Set) { s.AliasTargets["alias/itsbabc1-sandbox-tfstate"] = "x" }, "alias_targets"},
+		"alias の参照先が欠ける":               {func(s *Set) { s.AliasTargets = map[string]string{} }, "alias_targets"},
+		"alias の参照先の欄が nil":            {func(s *Set) { s.AliasTargets = nil }, "欠けた欄があります"},
+		"alias の参照先の名前が、余剰の alias と違う": {func(s *Set) { s.AliasTargets = map[string]string{"alias/other": keyID} }, "alias_targets"},
+		"余剰に無い alias の参照先":             {func(s *Set) { s.AliasTargets["alias/other"] = keyID }, "alias_targets"},
 		"消さない余剰が宣言に無い種類": {func(s *Set) {
 			delete(s.Kinds, "kms-key")
 			delete(s.Deletable, "kms-key")

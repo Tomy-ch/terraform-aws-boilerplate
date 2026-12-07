@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -19,9 +20,34 @@ const (
 	versionsUsecase = "state-backend"
 )
 
-// stateBackendCounts は、state-backend の fixture が作る資源の、種類ごとの数。宣言と fixture が同じ種類を落とすと、列挙・
-// 照合・残りの検出が一緒に消えるので、種類と数の下限をここに持ち、実物の宣言と照らす。
-var stateBackendCounts = map[string]int{"s3-bucket": 3, "kms-key": 2, "kms-alias": 2, "iam-role": 4}
+// probeModes は、この driver が入口を持つ検証の段。宣言の probes は、この中から選ぶ。
+var probeModes = []string{"backend-write", "e2e", "deny"}
+
+// kindPin は、1つの種類の、資源の数と消し方。
+type kindPin struct {
+	count  int
+	delete string
+}
+
+// stateBackend は、state-backend の宣言の、fixture と検証の中身が前提にする値。宣言と fixture が同じ種類を落とす、版の残る
+// Bucket で destroy が止まることの確かめを外す、消し方を変える、project の上限を広げる、といった宣言の書き換えは、列挙・
+// 照合・検証の段を、赤にせずに減らす。そのため正本をここに持ち、実物の宣言と照らす。
+var stateBackend = struct {
+	projectMaxLength int
+	kinds            map[string]kindPin
+	residue          []replica.Residue
+	probes           []string
+}{
+	projectMaxLength: 16,
+	kinds: map[string]kindPin{
+		"s3-bucket": {3, replica.DeleteNuke}, "kms-key": {2, replica.DeleteSchedule},
+		"kms-alias": {2, replica.DeleteNuke}, "iam-role": {4, replica.DeleteNuke},
+	},
+	residue: []replica.Residue{{Kind: keyKind, State: "PendingDeletion", DeletionAfterDays: 30, ToleranceHours: 24}},
+	probes:  []string{"backend-write", "e2e", "deny"},
+}
+
+var outputBlockPattern = regexp.MustCompile(`(?m)^output "([a-z][a-z0-9_]*)" \{`)
 
 // declarations は、リポジトリ -repo の期待残存の宣言の全部を読み、宣言どうしと、ほかの正本との食い違いを確かめます
 // （写しと正本のずれの検査）。aws も terraform も起動しない。
@@ -31,9 +57,10 @@ var stateBackendCounts = map[string]int{"s3-bucket": 3, "kms-key": 2, "kms-alias
 //   - 接頭辞は、互いに同じでも前方一致でもない（短いほうの複製の project の形が、長いほうの run の名前を受ける）
 //   - 接頭辞は、IAM の文を組む表の写し（Policy Test の宣言の replica_usecases）と、usecase ごとに同じ
 //   - usecase の集合は、ci.mk の検証の入口と掃除の入口の usecase の集合と同じ
-//   - usecase の検証の fixture の directory が在る
+//   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
+//   - 宣言の probes は、この driver が入口を持つ検証の段（probeModes）に限る
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
-//   - state-backend の宣言は、stateBackendCounts の種類と数を持つ
+//   - state-backend の宣言は、stateBackend の値（project の上限、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
 	dir := filepath.Join(j.o.repo, declarationsDir)
 
@@ -92,10 +119,16 @@ func (j *job) declarations() error {
 	return nil
 }
 
-// checkDeclaration は、1つの宣言について、fixture の directory と、destroy の段と、state-backend の種類の下限を確かめます。
+// checkDeclaration は、1つの宣言について、fixture の output、検証の段、destroy の段、state-backend の値を確かめます。
 func (j *job) checkDeclaration(d declaration) {
-	if _, err := j.d.readDir(filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")); err != nil {
-		j.r.fail("usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い: " + d.Usecase)
+	j.checkFixture(d)
+
+	for _, p := range d.Probes {
+		if !slices.Contains(probeModes, p) {
+			j.r.fail("宣言の probes に、driver が入口を持たない段が在る: " + d.Usecase)
+
+			break
+		}
 	}
 
 	if d.Usecase != versionsUsecase {
@@ -106,13 +139,54 @@ func (j *job) checkDeclaration(d declaration) {
 		return
 	}
 
-	counts := map[string]int{}
-	for kind := range d.Kinds {
-		counts[kind] = d.Count(kind)
+	kinds := map[string]kindPin{}
+	for kind, kd := range d.Kinds {
+		kinds[kind] = kindPin{d.Count(kind), kd.Delete}
 	}
 
-	if !maps.Equal(counts, stateBackendCounts) {
-		j.r.fail("state-backend の宣言の種類と数が、fixture が作る資源（Bucket 3・鍵 2・alias 2・role 4）と違う")
+	if d.ProjectMaxLength != stateBackend.projectMaxLength || !maps.Equal(kinds, stateBackend.kinds) ||
+		!slices.Equal(d.Residue, stateBackend.residue) || !slices.Equal(d.Probes, stateBackend.probes) || !d.DestroysVersions() {
+		j.r.fail("state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
+	}
+}
+
+// checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
+// ことを確かめます（宣言の output の名前の誤りを、実環境の apply より前に拾う）。
+func (j *job) checkFixture(d declaration) {
+	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")
+
+	entries, err := j.d.readDir(dir)
+	if err != nil {
+		j.r.fail("usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い: " + d.Usecase)
+
+		return
+	}
+
+	declared := map[string]bool{}
+
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") {
+			continue
+		}
+
+		raw, err := j.d.readFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			j.r.fail("usecase の検証の fixture の .tf を読めない: " + d.Usecase)
+
+			return
+		}
+
+		for _, m := range outputBlockPattern.FindAllSubmatch(raw, -1) {
+			declared[string(m[1])] = true
+		}
+	}
+
+	for _, name := range d.Outputs() {
+		if !declared[name] {
+			j.r.fail("宣言が名指す output を、検証の fixture が宣言していない: " + d.Usecase)
+
+			return
+		}
 	}
 }
 

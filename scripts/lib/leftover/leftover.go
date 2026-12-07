@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -197,7 +198,10 @@ func (s Set) invalid() string {
 
 	deleted := 0
 
-	for name, how := range s.Kinds {
+	// 理由が map の順で変わらないように、名前の順で見る。
+	for _, name := range slices.Sorted(maps.Keys(s.Kinds)) {
+		how := s.Kinds[name]
+
 		k, ok := replica.LookupKind(name)
 		if !ok || !slices.Contains(k.Deletes, how) {
 			return "kinds"

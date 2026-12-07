@@ -31,13 +31,12 @@ func declaredKinds(d declaration) []string {
 	return names
 }
 
-// namedKinds は、宣言した種類のうち名前で見分けるものを、列挙する順（Bucket・alias・role）で返します。
+// namedKinds は、宣言した種類のうち名前で見分けるものを、種類の表の順（列挙する順。Bucket・alias・role）で返します。
 func namedKinds(d declaration) []replica.Kind {
 	var named []replica.Kind
 
-	for _, name := range []string{"s3-bucket", "kms-alias", "iam-role"} {
-		if _, ok := d.Kinds[name]; ok {
-			k, _ := replica.LookupKind(name)
+	for _, k := range replica.Kinds() {
+		if _, ok := d.Kinds[k.Name]; ok && k.Identity == replica.ByName {
 			named = append(named, k)
 		}
 	}

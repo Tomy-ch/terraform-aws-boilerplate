@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,10 +18,28 @@ const repo = "/repo"
 // otherDeclJSON は、接頭辞 itzz の、Bucket 1つだけを作る usecase の宣言。
 const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_length":16,
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-other","output":"bucket_name"}],"delete":"none"}},
-"residue":[],"probes":["check"],"destroy":["clean"]}`
+"residue":[],"probes":["e2e"],"destroy":["clean"]}`
 
 func fixturePath(usecase string) string {
-	return filepath.Join(repo, "usecases", usecase, "tests", "integration", "replica", "main.tf")
+	return filepath.Join(repo, "usecases", usecase, "tests", "integration", "replica", "outputs.tf")
+}
+
+// outputsTF は、names の output を宣言する fixture の .tf。
+func outputsTF(names ...string) []byte {
+	var b strings.Builder
+
+	for _, n := range names {
+		b.WriteString("output \"" + n + "\" {\n  value = 1\n}\n\n")
+	}
+
+	return []byte(b.String())
+}
+
+func stateBackendOutputs() []byte {
+	return outputsTF(
+		"region", "state_bucket_name", "plan_output_bucket_name", "apply_output_bucket_name", "state_key_arn", "state_key_id",
+		"state_key_alias_name", "output_key_arn", "output_key_id", "output_key_alias_name", "empty_role_names",
+	)
 }
 
 func entries(usecases ...string) []cientry.Entry {
@@ -41,7 +60,7 @@ func declarationsRepo(t *testing.T) *harness {
 
 	h := newHarness(t, nil)
 	h.fs.files[filepath.Join(repo, declarationsDir, "state-backend.json")] = []byte(declJSON)
-	h.fs.files[fixturePath("state-backend")] = []byte("x")
+	h.fs.files[fixturePath("state-backend")] = stateBackendOutputs()
 	h.fs.files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"}}}}}`)
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend"), nil }
 
@@ -51,10 +70,29 @@ func declarationsRepo(t *testing.T) *harness {
 // withOther は、2つ目の usecase（other）の宣言・fixture・Policy Test の宣言・入口を足す。
 func withOther(h *harness) {
 	h.fs.files[filepath.Join(repo, declarationsDir, "other.json")] = []byte(otherDeclJSON)
-	h.fs.files[fixturePath("other")] = []byte("x")
+	h.fs.files[fixturePath("other")] = outputsTF("region", "bucket_name")
 	h.fs.files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend", "other"), nil }
 }
+
+const pinned = "❌ state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う\n"
+
+// emptyDir は、dir を、在るが file を持たない directory として読ませる。
+func emptyDir(h *harness, dir string) {
+	readDir := h.d.readDir
+	h.d.readDir = func(path string) ([]os.DirEntry, error) {
+		if path == dir {
+			return nil, nil
+		}
+
+		return readDir(path)
+	}
+}
+
+// subdirEntry は、名前だけを持つ directory の os.DirEntry。
+type subdirEntry struct{ fakeDirEntry }
+
+func (subdirEntry) IsDir() bool { return true }
 
 func runDeclarations(h *harness) (int, string) {
 	var out bytes.Buffer
@@ -91,30 +129,84 @@ func Test_job_declarations(t *testing.T) {
 		assert.Contains(t, out, ": other state-backend\n")
 	})
 
-	for name, edit := range map[string]func(h *harness){
-		"宣言の置き場が無い": func(h *harness) { delete(h.fs.files, filepath.Join(repo, declarationsDir, "state-backend.json")) },
-		"置き場を読めない":  func(h *harness) { h.fs.failRead[filepath.Join(repo, declarationsDir)] = true },
-		".json でない file が在る": func(h *harness) {
-			h.fs.files[filepath.Join(repo, declarationsDir, "state-backend.json.bak")] = []byte(declJSON)
-		},
-		"読めない宣言が在る": func(h *harness) { h.fs.files[filepath.Join(repo, declarationsDir, "other.json")] = []byte(`{`) },
-		"古い形の宣言が在る": func(h *harness) {
-			h.fs.files[filepath.Join(repo, declarationsDir, "other.json")] = []byte(`{"usecase":"other","name_prefix":"itzz","present":{"s3-bucket":1}}`)
-		},
-		"Policy Test の宣言が無い":   func(h *harness) { delete(h.fs.files, filepath.Join(repo, policyDeclFile)) },
-		"Policy Test の宣言に表が無い": func(h *harness) { h.fs.files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{}}`) },
-		"ci.mk を読めない": func(h *harness) {
+	declPath := func(name string) string { return filepath.Join(repo, declarationsDir, name) }
+
+	for name, c := range map[string]struct {
+		edit func(h *harness)
+		want string
+	}{
+		"宣言の置き場が無い":        {func(h *harness) { delete(h.fs.files, declPath("state-backend.json")) }, "期待残存の宣言の置き場を読めません"},
+		"置き場を読めない":         {func(h *harness) { h.fs.failRead[filepath.Join(repo, declarationsDir)] = true }, "期待残存の宣言の置き場を読めません"},
+		"置き場が空の directory": {func(h *harness) { emptyDir(h, filepath.Join(repo, declarationsDir)) }, "期待残存の宣言が1件もありません"},
+		"置き場に directory が在る": {func(h *harness) {
+			readDir := h.d.readDir
+			h.d.readDir = func(path string) ([]os.DirEntry, error) {
+				entries, err := readDir(path)
+				if path == filepath.Join(repo, declarationsDir) {
+					entries = append(entries, subdirEntry{"sub.json"})
+				}
+
+				return entries, err
+			}
+		}, ".json の宣言でないものが在ります"},
+		".json でない file が在る": {func(h *harness) { h.fs.files[declPath("state-backend.json.bak")] = []byte(declJSON) }, ".json の宣言でないものが在ります"},
+		"JSON でない宣言が在る":      {func(h *harness) { h.fs.files[declPath("other.json")] = []byte(`{`) }, errDeclaration.Error()},
+		"読めない宣言が在る": {func(h *harness) {
+			h.fs.files[declPath("other.json")] = nil
+			h.fs.failRead[declPath("other.json")] = true
+		}, errDeclaration.Error()},
+		"古い形の宣言が在る": {func(h *harness) {
+			h.fs.files[declPath("other.json")] = []byte(`{"usecase":"other","name_prefix":"itzz","present":{"s3-bucket":1}}`)
+		}, errDeclaration.Error()},
+		"Policy Test の宣言が無い":   {func(h *harness) { delete(h.fs.files, filepath.Join(repo, policyDeclFile)) }, policyDeclFile + " を読めません"},
+		"Policy Test の宣言に表が無い": {func(h *harness) { h.fs.files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{}}`) }, "replica_usecases を読めません"},
+		"ci.mk を読めない": {func(h *harness) {
 			h.d.ciEntries = func(string) ([]cientry.Entry, error) { return nil, errors.New("x") }
-		},
+		}, "ci.mk の入口を読めません"},
 	} {
 		t.Run(name+"なら、判定できない（2）", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			c.edit(h)
+
+			code, out := runDeclarations(h)
+			assert.Equal(t, 2, code, out)
+			assert.Contains(t, out, c.want)
+			assert.NotContains(t, out, "✅")
+		})
+	}
+
+	swap := func(old, replacement string) func(h *harness) {
+		return func(h *harness) {
+			if strings.Count(declJSON, old) != 1 {
+				panic("置き換えが当たっていない: " + old)
+			}
+
+			h.fs.files[declPath("state-backend.json")] = []byte(strings.Replace(declJSON, old, replacement, 1))
+		}
+	}
+
+	for name, edit := range map[string]func(h *harness){
+		"destroy を clean だけにした": swap(`"destroy":["not-empty","empty-versions","clean"]`, `"destroy":["clean"]`),
+		"検証の段から deny を外した":      swap(`"probes":["backend-write","e2e","deny"]`, `"probes":["backend-write","e2e"]`),
+		"検証の段の順を変えた":            swap(`"probes":["backend-write","e2e","deny"]`, `"probes":["e2e","backend-write","deny"]`),
+		"Bucket の消し方を none にした": swap(`"output":"apply_output_bucket_name"}],"delete":"nuke"}`, `"output":"apply_output_bucket_name"}],"delete":"none"}`),
+		"鍵の消し方を none にした":       swap(`"id_output":"output_key_id"}],"delete":"schedule"}`, `"id_output":"output_key_id"}],"delete":"none"}`),
+		"project の上限を 17 にした":   swap(`"project_max_length":16`, `"project_max_length":17`),
+		"期待残存の窓を 72 時間にした":      swap(`"tolerance_hours":24`, `"tolerance_hours":72`),
+		"期待残存の日数を 7 にした":        swap(`"deletion_after_days":30`, `"deletion_after_days":7`),
+		"role を5つにした":           swap(`{"name":"sandbox-ci-unlock"}]`, `{"name":"sandbox-ci-unlock"},{"name":"sandbox-ci-apply"}]`),
+	} {
+		t.Run("state-backend の宣言の"+name+"なら、その行を出して 1", func(t *testing.T) {
 			t.Parallel()
 
 			h := declarationsRepo(t)
 			edit(h)
 
 			code, out := runDeclarations(h)
-			assert.Equal(t, 2, code, out)
+			assert.Equal(t, 1, code, out)
+			assert.Contains(t, out, pinned)
 			assert.NotContains(t, out, "✅")
 		})
 	}
@@ -123,6 +215,23 @@ func Test_job_declarations(t *testing.T) {
 		edit func(h *harness)
 		want string
 	}{
+		"fixture が、宣言の名指す output を1つ宣言していない": {func(h *harness) {
+			h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "state_key_id" {`), []byte(`output "state_key" {`), 1)
+		}, "❌ 宣言が名指す output を、検証の fixture が宣言していない: state-backend\n"},
+		"fixture が region の output を宣言していない": {func(h *harness) {
+			h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`output "aws_region" {`), 1)
+		}, "❌ 宣言が名指す output を、検証の fixture が宣言していない: state-backend\n"},
+		"fixture の .tf を読めない": {func(h *harness) { h.fs.failRead[fixturePath("state-backend")] = true },
+			"❌ usecase の検証の fixture の .tf を読めない: state-backend\n"},
+		"driver が入口を持たない段を宣言": {func(h *harness) {
+			withOther(h)
+			h.fs.files[declPath("other.json")] = []byte(strings.Replace(otherDeclJSON, `"probes":["e2e"]`, `"probes":["check"]`, 1))
+		}, "❌ 宣言の probes に、driver が入口を持たない段が在る: other\n"},
+		"掃除の入口だけが余る": {func(h *harness) {
+			h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+				return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Cleanup}, Usecase: "other"}), nil
+			}
+		}, "❌ 宣言の usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う\n"},
 		"file の名前が usecase と違う": {func(h *harness) {
 			h.fs.files[filepath.Join(repo, declarationsDir, "state.json")] = h.fs.files[filepath.Join(repo, declarationsDir, "state-backend.json")]
 			delete(h.fs.files, filepath.Join(repo, declarationsDir, "state-backend.json"))
@@ -169,12 +278,12 @@ func Test_job_declarations(t *testing.T) {
 		"state-backend の宣言から role が落ちた": {func(h *harness) {
 			i, j := strings.Index(declJSON, `"iam-role":`), strings.Index(declJSON, `"residue":`)
 			d := strings.TrimSuffix(strings.TrimSpace(declJSON[:i]), ",") + "},\n" + declJSON[j:]
-			h.fs.files[filepath.Join(repo, declarationsDir, "state-backend.json")] = []byte(d)
-		}, "❌ state-backend の宣言の種類と数が、fixture が作る資源（Bucket 3・鍵 2・alias 2・role 4）と違う\n"},
+			h.fs.files[declPath("state-backend.json")] = []byte(d)
+		}, pinned},
 		"state-backend の宣言の Bucket が2つ": {func(h *harness) {
 			d := strings.Replace(declJSON, `,`+"\n"+`{"name":"sandbox-tfapply","output":"apply_output_bucket_name"}`, ``, 1)
 			h.fs.files[filepath.Join(repo, declarationsDir, "state-backend.json")] = []byte(d)
-		}, "❌ state-backend の宣言の種類と数が、fixture が作る資源（Bucket 3・鍵 2・alias 2・role 4）と違う\n"},
+		}, pinned},
 	} {
 		t.Run(name+"なら、その行を出して 1", func(t *testing.T) {
 			t.Parallel()
@@ -188,6 +297,75 @@ func Test_job_declarations(t *testing.T) {
 			assert.NotContains(t, out, "✅")
 		})
 	}
+
+	t.Run("掃除の入口だけが余れば、検証の入口の行は出さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+			return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Cleanup}, Usecase: "other"}), nil
+		}
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 1, code, out)
+		assert.Equal(t, "❌ 宣言の usecase の集合が、ci.mk の ci-cleanup-<env>-<usecase> の入口の usecase と違う\n"+errNG.Error()+"\n", out)
+	})
+}
+
+func Test_job_checkFixture(t *testing.T) {
+	t.Parallel()
+
+	check := func(h *harness, d declaration) string {
+		var out bytes.Buffer
+
+		(&job{o: options{repo: repo}, d: h.d, r: &report{out: &out}}).checkFixture(d)
+
+		return out.String()
+	}
+
+	t.Run("宣言が名指す output を、fixture の .tf がすべて宣言していれば何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, check(declarationsRepo(t), testDecl(t)))
+	})
+
+	t.Run("output は、複数の .tf に分かれていてもよい", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`output "x" {`), 1)
+		h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "main.tf")] = outputsTF("region")
+
+		assert.Empty(t, check(h, testDecl(t)))
+	})
+
+	t.Run(".tf でない file の output は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[fixturePath("state-backend")] = outputsTF("region")
+		h.fs.files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "outputs.tf.bak")] = stateBackendOutputs()
+
+		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+	})
+
+	t.Run("字下げした output と、コメントの中の output は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`# output "region" {`+"\n"+`  output "region" {`), 1)
+
+		assert.Contains(t, check(h, testDecl(t)), "検証の fixture が宣言していない")
+	})
+
+	t.Run("fixture の directory が無ければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		delete(h.fs.files, fixturePath("state-backend"))
+
+		assert.Contains(t, check(h, testDecl(t)), "検証の fixture（usecases/<usecase>/tests/integration/replica）が無い")
+	})
 }
 
 func Test_job_checkDeclaration(t *testing.T) {
@@ -222,7 +400,21 @@ func Test_job_checkDeclaration(t *testing.T) {
 		t.Parallel()
 
 		d := withCounts(t, testDecl(t), map[string]int{"s3-bucket": 3, "kms-key": 1, "kms-alias": 2, "iam-role": 4})
-		assert.Contains(t, check(declarationsRepo(t), d), "state-backend の宣言の種類と数が")
+		assert.Equal(t, pinned, check(declarationsRepo(t), d))
+	})
+
+	t.Run("state-backend のほかの usecase は、driver の持つ値と照らさない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		withOther(h)
+
+		d, err := readDeclaration(func(string) ([]byte, error) { return []byte(otherDeclJSON), nil }, "other.json")
+		require.NoError(t, err)
+
+		d.ProjectMaxLength = 64
+
+		assert.Empty(t, check(h, d))
 	})
 }
 
