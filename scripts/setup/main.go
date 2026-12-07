@@ -70,6 +70,11 @@
 //	account-baseline-preflight-check  配線の前: Config の service-linked role が無く、既定のリージョンのそれぞれに recorder と delivery channel が無い（Config を置かない env は対象の外）
 //	account-baseline-security-contact 配線の前: 代替の連絡先の parameter を、伏せて打ち込んだ値で置く（値は出さない）
 //
+// 入口（finops の手順書。-env は finops を配線するメンバーアカウントの env、-region はその workload root の provider の
+// region、-usecase は usecases/ops-notification）:
+//
+//	finops-anomaly-preflight-check  配線の前: そのアカウントに env の ops-notification の Topic が在り、anomaly monitor と subscription が無い（admin は対象の外）
+//
 // 入口（dns-zone の手順書。-env は zone を置くアカウントの env、-zone は zone の名前、-usecase は usecases/dns-zone）:
 //
 //	dns-delegation-values  3.2: 子の zone の NS と DS を、prd の delegations に書く形で出す（-env は dev か stg。DS に12桁続く数字が在れば -ids）
@@ -441,6 +446,12 @@ var entries = map[string]entry{
 			return checkAccountBaselinePreflight(o, c, t.out)
 		},
 	},
+	"finops-anomaly-preflight-check": {
+		terraform: true, needsEnv: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkFinopsAnomalyPreflight(o, c, t.out)
+		},
+	},
 	"account-baseline-security-contact": {
 		writes: []string{"ssm put-parameter"}, terraform: true, needsEnv: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -653,7 +664,7 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsTarget && (o.env == "") == (o.ou == ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
 	case !e.needsTarget && e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns-・ec2-report・ec2-impact・ec2-defaults-check の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check の入口にだけ渡します")
 	case !e.needsTarget && o.ou != "":
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
 	case e.needsReportID != (o.reportID != ""):
