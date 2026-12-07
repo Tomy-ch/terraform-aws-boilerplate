@@ -27,6 +27,9 @@ add module.state_backend.module.apply_output.aws_s3_bucket_lifecycle_configurati
 add module.state_backend.module.kms.aws_kms_key.this
 add module.state_backend.module.kms.aws_kms_key_policy.this
 add module.state_backend.module.kms.aws_kms_alias.this
+add module.state_backend.module.output_kms.aws_kms_key.this
+add module.state_backend.module.output_kms.aws_kms_key_policy.this
+add module.state_backend.module.output_kms.aws_kms_alias.this
 add module.deployment_identity.module.github_oidc.aws_iam_openid_connect_provider.github
 add module.deployment_identity.module.github_oidc.aws_iam_role.apply_identity
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy.apply_identity
@@ -41,6 +44,7 @@ add module.deployment_identity.module.github_oidc.aws_iam_role_policy.this["unlo
 add module.deployment_identity.module.github_oidc.aws_iam_policy.boundary["ops-notification"]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.governance[0]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.governance_2[0]
+add module.deployment_identity.module.github_oidc.aws_iam_policy.governance_4[0]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.governance_read[0]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]
 add module.deployment_identity.module.github_oidc.aws_iam_policy.manage
@@ -61,6 +65,7 @@ add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachments_exclusive.this["unlock"]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.governance[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.governance_2[0]
+add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.governance_4[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.governance_read[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.members[0]
 add module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.manage
@@ -175,6 +180,7 @@ add module.organization_baseline.module.organization.aws_organizations_policy.th
 add module.organization_baseline.module.organization.aws_organizations_policy.this["ec2-defaults"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-governance-roles"]
 add module.organization_baseline.module.organization.aws_organizations_policy.this["protect-log-vault"]
+add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/policy-staging-sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/sandbox"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/security"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["data-perimeter-org-principals/workloads"]
@@ -196,3 +202,17 @@ add module.organization_baseline.module.organization.aws_organizations_policy_at
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["ec2-defaults/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-governance-roles/policy-staging"]
 add module.organization_baseline.module.organization.aws_organizations_policy_attachment.this["protect-log-vault/policy-staging"]
+add module.organization_baseline.module.ec2_report.aws_s3_bucket.this
+add module.organization_baseline.module.ec2_report.aws_s3_bucket_public_access_block.this
+add module.organization_baseline.module.ec2_report.aws_s3_bucket_ownership_controls.this
+add module.organization_baseline.module.ec2_report.aws_s3_bucket_versioning.this
+add module.organization_baseline.module.ec2_report.aws_s3_bucket_server_side_encryption_configuration.this
+add module.organization_baseline.module.ec2_report.aws_s3_bucket_policy.this
+add module.organization_baseline.module.ec2_report.aws_s3_bucket_lifecycle_configuration.this
+add module.organization_baseline.module.ec2_report.aws_kms_key.this
+add module.organization_baseline.module.ec2_report.aws_kms_key_policy.this
+add module.organization_baseline.module.ec2_report.aws_kms_alias.this
+add module.organization_baseline.module.ec2_report.aws_iam_role.this
+add module.organization_baseline.module.ec2_report.aws_iam_role_policy.this
+add module.organization_baseline.module.ec2_report.aws_iam_role_policies_exclusive.this
+add module.organization_baseline.module.ec2_report.aws_iam_role_policy_attachments_exclusive.this

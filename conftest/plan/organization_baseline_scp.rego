@@ -402,7 +402,8 @@ baseline_stop_actions := {
 	"config:putconfigurationrecorder", "config:putdeliverychannel", "config:putretentionconfiguration",
 	"config:stopconfigurationrecorder", "ec2:createvpcblockpublicaccessexclusion", "ec2:disableebsencryptionbydefault",
 	"ec2:modifyvpcblockpublicaccessexclusion", "ec2:modifyvpcblockpublicaccessoptions",
-	"elasticmapreduce:putblockpublicaccessconfiguration", "s3:putaccountpublicaccessblock",
+	"elasticmapreduce:putblockpublicaccessconfiguration", "iam:createaccountalias", "iam:deleteaccountalias",
+	"s3:putaccountpublicaccessblock",
 	"ssm:resetservicesetting", "ssm:updateservicesetting",
 }
 

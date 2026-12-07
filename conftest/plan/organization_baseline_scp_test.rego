@@ -27,7 +27,7 @@ decl := {
 		"deny-enable-region": ["PolicyStaging"],
 		"protect-log-vault": ["PolicyStaging"],
 		"data-perimeter-prod-resources": ["PolicyStaging"],
-		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox"],
+		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"data-perimeter-prod-principals": ["Prod"],
 	},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
@@ -93,7 +93,8 @@ baseline_actions := [
 	"config:PutConfigurationRecorder", "config:PutDeliveryChannel", "config:PutRetentionConfiguration",
 	"config:StopConfigurationRecorder", "ec2:CreateVpcBlockPublicAccessExclusion", "ec2:DisableEbsEncryptionByDefault",
 	"ec2:ModifyVpcBlockPublicAccessExclusion", "ec2:ModifyVpcBlockPublicAccessOptions",
-	"elasticmapreduce:PutBlockPublicAccessConfiguration", "s3:PutAccountPublicAccessBlock",
+	"elasticmapreduce:PutBlockPublicAccessConfiguration", "iam:CreateAccountAlias", "iam:DeleteAccountAlias",
+	"s3:PutAccountPublicAccessBlock",
 	"ssm:ResetServiceSetting", "ssm:UpdateServiceSetting",
 ]
 
@@ -184,8 +185,17 @@ test_violation_rcp_prod_principals_on_nonprod if {
 	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
-test_violation_rcp_left_on_policy_staging if {
-	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-org-principals", target_ids.PolicyStaging)]))
+# 最終の付け先に Sandbox を含まない RCP は、PolicyStaging に残さない。
+test_violation_rcp_without_sandbox_left_on_policy_staging if {
+	inp := plan_with(valid_docs, array.concat(valid_attachments, [attachment("data-perimeter-prod-principals", target_ids.PolicyStaging)]))
+	fixture.has("[PLAN-ORG-01] policy data-perimeter-prod-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 最終の付け先に Sandbox を含む RCP は、PolicyStaging からも外さない（organization-baseline/ADR-0101 決定4）。
+test_violation_sandbox_rcp_missing_from_policy_staging if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-data-perimeter-org-principals", "target_id": target_ids.PolicyStaging}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, kept)
 	fixture.has("[PLAN-ORG-01] policy data-perimeter-org-principals の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 

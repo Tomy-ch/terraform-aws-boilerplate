@@ -45,3 +45,13 @@ output "identity_center_instance_arn" {
   description = "IAM Identity Center のインスタンスの ARN。`identity_center` が null なら null。`deployment-identity` が Identity Center の権限の Resource を組む。"
   value       = var.identity_center == null ? null : module.access[0].instance_arn
 }
+
+output "ec2_report" {
+  description = "EC2 の account status report の出力の Bucket の名前と ARN、report を始める role の ARN、鍵の alias の名前。名前から組むので plan で決まる。`deployment-identity` が管理アカウントの apply-identity の権限と apply の role の Deny に使い、人が report の profile の `role_arn` に写す。"
+  value = {
+    bucket_name    = module.ec2_report.bucket_name
+    bucket_arn     = module.ec2_report.bucket_arn
+    role_arn       = module.ec2_report.role_arn
+    key_alias_name = module.ec2_report.key_alias_name
+  }
+}

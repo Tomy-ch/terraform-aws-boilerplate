@@ -34,6 +34,11 @@ variable "state_key_arn" {
   type        = string
 }
 
+variable "output_key_arn" {
+  description = "plan と apply の出力の鍵の ARN。plan と apply-identity の鍵の Action と、apply の role の鍵の Deny の Resource をこの鍵に絞る。"
+  type        = string
+}
+
 variable "plan_output_bucket_arn" {
   description = "plan の出力の Bucket の ARN。plan の role の書き込みと、Bucket の設定の Resource をこの Bucket に絞る。"
   type        = string
@@ -76,6 +81,16 @@ variable "identity_center_member_account_ids" {
   type        = map(string)
   default     = {}
   nullable    = false
+}
+
+variable "ec2_report" {
+  description = "EC2 の account status report の Bucket と role の ARN と、鍵の alias の名前。管理アカウントでだけ渡す。null なら report の権限と Deny を置かない。"
+  type = object({
+    bucket_arn     = string
+    role_arn       = string
+    key_alias_name = string
+  })
+  default = null
 }
 
 variable "management_account_id" {

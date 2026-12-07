@@ -45,7 +45,9 @@ direct(inp) := msgs if {
 	awp := data.plan.deployment_identity_workload_policy.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	region := data.plan.deployment_identity_region_deny.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
 	inventory := data.plan.deployment_identity_policy_inventory.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
-	all := (((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory
+	integration := data.plan.deployment_identity_integration_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	cleanup := data.plan.deployment_identity_cleanup_role.deny with input as inp with data.policy_plan as md with data.plan.lib.member_form as true with data.plan.lib.instance_env as member.env
+	all := (((((((((trust | plan_role) | apply_role) | aio) | unlock) | assume) | awp) | region) | inventory) | integration) | cleanup
 	msgs := {sprintf("[PLAN-DIM-01] instance m: %s", [m]) | some m in all}
 }
 
@@ -60,7 +62,6 @@ test_violation_policy_attached_from_outside_the_member_module if {
 	fixture.has("[PLAN-DIM-01] instance m: [PLAN-APPLY-05] di.json: module.audit_evidence.aws_iam_role_policy.rogue が apply の role に policy を付けています", messages(member_input([rogue])))
 }
 
-# 正規の instance の resource は付け替えた入力に入らない。正規の instance の違反を二重に報告しない。
 test_pass_canonical_resources_are_not_reported_again if {
 	inp := [file("sb.json", []), file("di.json", array.concat(rcs, [moved(rc) | some rc in rcs]))]
 	view := lib.member_view(member) with data.policy_plan as decl with input as inp
@@ -121,7 +122,54 @@ test_violation_member_policy_inventory if {
 	fixture.has("[PLAN-DIM-01] instance m: [PLAN-CMP-01] di.json: module.deployment_identity.module.github_oidc.aws_iam_policy.rogue が deployment_identity.customer_managed_policies の宣言にありません", messages(member_input([rogue_policy])))
 }
 
-# メンバーの形の評価が外す要求の根拠は、2つとも宣言に在ることを求める。
+test_violation_member_integration_role if {
+	address := data.policy_plan.deployment_identity.integration_role.role
+	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-integration"}, "after_unknown": {}}}
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-INTEG-06] %s は env sandbox にだけ置く", [address]), messages(member_input([rc])))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-INTEG-06]", messages(member_input([])))
+}
+
+# 掃除の role も宣言の env（sandbox）の instance にだけ置く。log-archive の member に在れば、その instance の違反として報告する。
+test_violation_member_cleanup_role if {
+	address := data.policy_plan.deployment_identity.cleanup_role.role
+	rc := {"address": member_address(substring(address, count("module.deployment_identity."), -1)), "type": "aws_iam_role", "change": {"actions": ["create"], "after": {"name": "tabp-log-archive-ci-cleanup"}, "after_unknown": {}}}
+	fixture.has(sprintf("[PLAN-DIM-01] instance m: [PLAN-CLEAN-06] %s は env sandbox にだけ置く", [address]), messages(member_input([rc])))
+	not fixture.has("[PLAN-DIM-01] instance m: [PLAN-CLEAN-06]", messages(member_input([])))
+}
+
+# 管理アカウントの ID は、正規の instance の apply-identity の role の ARN から取る。正規の instance が無いか、ARN が無ければ null。
+test_pass_canonical_account_from_apply_identity_role if {
+	lib.canonical_account == "123456789012" with input as canonical_input([]) with data.policy_plan as decl
+	lib.canonical_account == null with input as member_input([]) with data.policy_plan as decl
+
+	address := data.policy_plan.deployment_identity.apply_identity_role.role
+	without_arn := [json.remove(rc, ["change/after/arn"]) | some rc in rcs; rc.address == address]
+	lib.canonical_account == null with input as [file("di.json", array.concat([rc | some rc in rcs; rc.address != address], without_arn))] with data.policy_plan as decl
+}
+
+# sandbox の instance の掃除の role は、付け替える前の正規の instance の管理アカウントの ID で評価される。
+sandbox_member := object.union(member, {"name": "s", "env": "sandbox", "state_backend": "module.state_backend_s.", "deployment_identity": "module.deployment_identity_s."})
+
+sandbox_decl := object.union(data.policy_plan, {"state_backend": object.union(data.policy_plan.state_backend, {"instances": {"sb": [sandbox_member]}})})
+
+sandbox_cleanup_policy := {
+	"address": concat("", [sandbox_member.deployment_identity, substring(data.policy_plan.deployment_identity.cleanup_role.policy, count("module.deployment_identity."), -1)]),
+	"type": "aws_iam_role_policy",
+	"change": {"actions": ["create"], "after": {"name": "cleanup", "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}]})}, "after_unknown": {}},
+}
+
+sandbox_moved(rc) := object.union(rc, {"address": concat("", [sandbox_member.deployment_identity, substring(rc.address, count("module.deployment_identity."), -1)])}) if startswith(rc.address, "module.deployment_identity.")
+
+management_message := "[PLAN-DIM-01] instance s: [PLAN-CLEAN-00] 管理アカウントの ID を"
+
+test_pass_member_cleanup_role_reads_canonical_management_account if {
+	with_canonical := [file("sb.json", []), file("di.json", array.concat(rcs, array.concat([sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")], [sandbox_cleanup_policy])))]
+	not fixture.has(management_message, p.deny) with input as with_canonical with data.policy_plan as sandbox_decl
+
+	without_canonical := [file("sb.json", []), file("di.json", array.concat([sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")], [sandbox_cleanup_policy]))]
+	fixture.has(management_message, p.deny) with input as without_canonical with data.policy_plan as sandbox_decl
+}
+
 test_violation_member_form_requirement_governance_not_declared if {
 	every patch in [
 		{"op": "replace", "path": "/deployment_identity/apply_role/governance/management_policy", "value": "module.deployment_identity.module.github_oidc.aws_iam_policy.manage"},
@@ -171,7 +219,6 @@ test_violation_member_env_differs_from_names if {
 	not fixture.has("[PLAN-DIM-00] instance m の env", p.deny) with input as ok with data.policy_plan as decl
 }
 
-# 宣言に security の instance が在っても、その root のファイルが入力に無ければ数えない。
 test_violation_env_instance_root_absent_from_input if {
 	d := json.patch(decl, [{"op": "add", "path": "/state_backend/instances/other", "value": [object.union(security_member, {"deployment_identity_root": "other-di"})]}])
 	fixture.has("[PLAN-DIM-00] 宣言 deployment_identity.env_only_policies の env security の、メンバーの形の instance が入力にありません", p.deny) with input as member_input([]) with data.policy_plan as d

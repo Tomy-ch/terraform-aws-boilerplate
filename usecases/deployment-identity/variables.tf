@@ -8,6 +8,12 @@ variable "project" {
     error_message = "project は英小文字と数字だけにしてください。"
   }
 
+  # 接頭辞 itsb は検証の role が作る複製の名前の空間で、常駐の名前と重ねない（deployment-identity/ADR-0201 決定23）。
+  validation {
+    condition     = !startswith(var.project, "itsb")
+    error_message = "project は itsb で始めないでください。itsb は実環境テストの複製の名前の接頭辞です。"
+  }
+
   # 最も長い role 名 `<project>-log-archive-ci-unlock-identity` を IAM の上限の64文字に収める。
   validation {
     condition     = length(var.project) <= 33
@@ -69,6 +75,17 @@ variable "state_key_arn" {
   validation {
     condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.state_key_arn))
     error_message = "state_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN と多リージョンの鍵は受けません。"
+  }
+}
+
+variable "output_key_arn" {
+  description = "このアカウントの plan と apply の出力の鍵の ARN（`state-backend` の `output_key_arn`）。plan と apply-identity の role の鍵の Action と、apply の role の鍵の Deny をこの鍵に絞る。"
+  type        = string
+
+  # 多リージョンの鍵（mrk-）を受けないのは、modules/kms が多リージョンの鍵を作らないからである。
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.output_key_arn))
+    error_message = "output_key_arn は KMS の鍵の ARN（arn:<partition>:kms:<region>:<account>:key/<key-id>）にしてください。alias の ARN と多リージョンの鍵は受けません。"
   }
 }
 
@@ -137,6 +154,25 @@ variable "identity_center_instance_arn" {
   validation {
     condition     = var.identity_center_instance_arn == null || can(regex("^arn:aws[a-z-]*:sso:::instance/(sso)?ins-[a-zA-Z0-9.-]{16}$", var.identity_center_instance_arn))
     error_message = "identity_center_instance_arn は IAM Identity Center のインスタンスの ARN（arn:<partition>:sso:::instance/ssoins-<16文字>）にしてください。"
+  }
+}
+
+variable "ec2_report" {
+  description = "EC2 の account status report の Bucket と role の ARN と、鍵の alias の名前（`organization-baseline` の `ec2_report`）。管理アカウント（`admin`）でだけ渡す。`null` なら report の権限を置かない。渡すと、apply-identity の role に Bucket・鍵・role の作成と設定と鍵の alias の作成を、plan と apply-identity の role に Bucket と role の読み取りを許し、apply の role と permissions boundary に Bucket・object・role へのすべての Action を拒ませる。"
+  type = object({
+    bucket_arn     = string
+    role_arn       = string
+    key_alias_name = string
+  })
+  default = null
+
+  validation {
+    condition = var.ec2_report == null || (
+      can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", try(var.ec2_report.bucket_arn, "")))
+      && can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", try(var.ec2_report.role_arn, "")))
+      && can(regex("^alias/[A-Za-z0-9/_-]+$", try(var.ec2_report.key_alias_name, "")))
+    )
+    error_message = "ec2_report は、S3 Bucket の ARN（arn:<partition>:s3:::<bucket>）、wildcard を含まない IAM role の ARN、alias/ で始まる鍵の alias の名前にしてください。"
   }
 }
 

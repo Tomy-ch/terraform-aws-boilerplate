@@ -52,7 +52,7 @@ override_resource {
 
 override_resource {
   target = aws_organizations_organizational_unit.top["PolicyStaging"]
-  values = { id = "ou-exam-staging" }
+  values = { id = "ou-exam-stagingx" }
 }
 
 run "organization" {
@@ -319,7 +319,7 @@ run "attachments" {
   }
 
   assert {
-    condition = toset([for k, a in aws_organizations_policy_attachment.this : split("/", k)[0] if a.target_id == "ou-exam-staging"]) == toset([
+    condition = toset([for k, a in aws_organizations_policy_attachment.this : split("/", k)[0] if a.target_id == "ou-exam-stagingx"]) == toset([
       "deny-state-write",
       "protect-governance-roles",
       "deny-guardduty-stop",
@@ -330,8 +330,24 @@ run "attachments" {
       "protect-log-vault",
       "data-perimeter-prod-resources",
       "ec2-defaults",
+      "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している policy のすべてです。最終の付け先へ広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
+  }
+
+  # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
+  # （organization-baseline/ADR-0101 決定4）。下の assert は Sandbox に付く policy が無いと何も見ないので、在ることも見る。
+  assert {
+    condition     = length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == "ou-exam-sandboxx"]) > 0
+    error_message = "Sandbox に付く policy がありません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for p, policy in aws_organizations_policy.this : contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-stagingx")
+      if contains([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p], "ou-exam-sandboxx")
+    ])
+    error_message = "Sandbox に付く policy が、PolicyStaging に付いていません。"
   }
 
   # 最終の付け先へ広げた policy は、organization-baseline/ADR-0101 決定5〜7 の表の付け先にだけ付く。
@@ -340,7 +356,7 @@ run "attachments" {
       for p, policy in aws_organizations_policy.this :
       p => toset([for k, a in aws_organizations_policy_attachment.this : a.target_id if split("/", k)[0] == p]) if policy.type == "RESOURCE_CONTROL_POLICY"
       } == {
-      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx"])
+      data-perimeter-org-principals  = toset(["ou-exam-security", "ou-exam-workload", "ou-exam-sandboxx", "ou-exam-stagingx"])
       data-perimeter-prod-principals = toset(["ou-exam-prodprod"])
     }
     error_message = "RCP とその付け先が、organization-baseline/ADR-0101 決定6 の表（組織の外の主体の拒否は Security・Workloads・Sandbox、Prod の外の主体の拒否は Prod）と違います。RCP を足すなら、この表にも足します。"
@@ -353,7 +369,7 @@ run "attachments" {
       for type, limit in { SERVICE_CONTROL_POLICY = 10, RESOURCE_CONTROL_POLICY = 5 } :
       length([for k, a in aws_organizations_policy_attachment.this : k if a.target_id == t && aws_organizations_policy.this[split("/", k)[0]].type == type]) + 1 <= limit
     ])])
-    error_message = "付け先に直接付く SCP が FullAWSAccess を含めて10を、RCP が RCPFullAWSAccess を含めて5を超えます。確かめ終えた policy を最終の付け先へ広げ、PolicyStaging から外してから足します。"
+    error_message = "付け先に直接付く SCP が FullAWSAccess を含めて10を、RCP が RCPFullAWSAccess を含めて5を超えます。確かめ終えた policy のうち最終の付け先に Sandbox を含まないものを広げて PolicyStaging から外すか、試している policy を広げてから足します。最終の付け先に Sandbox を含む policy は、広げても PolicyStaging に残ります。"
   }
 
   assert {
@@ -382,6 +398,8 @@ run "baseline_scps" {
       "ec2:ModifyVpcBlockPublicAccessExclusion",
       "ec2:ModifyVpcBlockPublicAccessOptions",
       "elasticmapreduce:PutBlockPublicAccessConfiguration",
+      "iam:CreateAccountAlias",
+      "iam:DeleteAccountAlias",
       "s3:PutAccountPublicAccessBlock",
       "ssm:ResetServiceSetting",
       "ssm:UpdateServiceSetting",

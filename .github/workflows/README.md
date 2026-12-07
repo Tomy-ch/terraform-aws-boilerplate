@@ -94,7 +94,7 @@ job の context には caller の名前が前に付き、required の名前と�
 | --- | --- |
 | `deploy-source-check` | デプロイブランチへ入る commit の出所（ADR-0603 決定31。判定の内容は「apply の job」）。base が env を持つデプロイブランチでなければ「対象外」と出力して成功する |
 | `plan-admin-identity`・`plan-admin-workload` | env `admin` の plan（「plan の job」） |
-| `plan-<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`plan-<env>-workload`（`<env>` は `security`・`log-archive`） | メンバーアカウントの env の plan（「plan の job」） |
+| `plan-<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`plan-<env>-workload`（同じ `<env>`） | メンバーアカウントの env の plan（「plan の job」） |
 
 - `deploy-source-check` は Pull Request の base の commit を checkout し（`ref: github.event.pull_request.base.sha`、
   `fetch-depth: 0`）、そこにある宣言と `scripts/repo-settings` で判定する。Pull Request は検査のコードと宣言を
@@ -180,7 +180,7 @@ identity root と workload root を plan する。置き場は2つある。
 | --- | --- | --- |
 | `terraform-plan.yaml` の `admin-identity`・`admin-workload` | gate が `call-terraform-plan-admin` で呼ぶ（`checks.json` の `terraform-plan-admin`）。`plan_env` が `admin` なので、base が `admin` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-admin-identity`・`plan-admin-workload` | env を持つデプロイブランチ宛の Pull Request。path で絞らない —— AWS の側の状態は、どのファイルを変えたかと無関係に plan を変える | `deploy-admin` の ruleset が直接 required とする（`checks.json` の `terraform-plan-admin` の `contexts`） |
-| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`<env>-workload`（`<env>` は `security`・`log-archive`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
+| `terraform-plan-<env>.yaml` の `<env>-identity`（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）・`<env>-workload`（同じ `<env>`） | gate が `call-terraform-plan-<env>` で呼ぶ（`checks.json` の `terraform-plan-<env>`）。`plan_env` が `<env>` なので、base が `<env>` の `from` の線で、変更したファイルが `paths` に当たる Pull Request でだけ走る | gate の合否に数える |
 | `deploy-gate.yaml` の `plan-<env>-identity`・`plan-<env>-workload` | env を持つデプロイブランチ宛の Pull Request（admin と同じ理由） | `deploy-<env>` の ruleset が直接 required とする（`checks.json` の `terraform-plan-<env>` の `contexts`） |
 
 線の検証は plan を呼ばない（「線の検証」）。
@@ -236,7 +236,7 @@ identity root と workload root を plan する。置き場は2つある。
 `apply-admin-workload` は environment `admin-apply` の下で apply の role を取って workload root を apply する。path で絞らない。
 メンバーアカウントの root は、env ごとの `terraform-apply-<env>.yaml` の `apply-<env>-identity` と `apply-<env>-workload` が、
 env のデプロイブランチへの push で、それぞれ environment `<env>-apply-identity` と `<env>-apply` の下で同じ形に apply する
-（`<env>` は `security`・`log-archive`。`dev`・`stg`・`prd` は identity root の `apply-<env>-identity` だけを持つ）。デプロイブランチの名前は
+（`<env>` は `security`・`log-archive`・`dev`・`stg`・`prd`）。デプロイブランチの名前は
 `branches.json` が env に対応づける（`security`・`log-archive` は env と同じ、`dev`・`stg`・`prd` は `develop`・`staging`・`production`）。
 `on.push.branches` は `branches.json` から `make repo-settings-apply` が生成し、`make repo-settings-check` が
 ずれを落とす（[`.github/settings/README.md`](../settings/README.md) の「branches.json」）。
@@ -269,13 +269,16 @@ env のデプロイブランチへの push で、それぞれ environment `<env>
   その CI が走り直すだけで、確かめていない木は入らない（`deploy-source-check`、ADR-0603 決定31）。リリース線への
   merge は次の昇格まで実環境に当たらず、apply の失敗は後続の apply で直る（ADR-0601 決定19）ので、apply の
   終わりも待たない
-- **hotfix の間は `admin` へ昇格できない。** `scripts/release` がデフォルトブランチを `hotfix/*` へ移すと、
-  デフォルトブランチが `from` の線でないので `deploy-source-check` が落ちる。hotfix を閉じたら、管理者が
+- **hotfix の間は、どのデプロイブランチへも昇格できない。** `scripts/release` がデフォルトブランチを `hotfix/*` へ
+  移すと、デフォルトブランチが `from` の線でないので `deploy-source-check` が落ちる。hotfix を閉じたら、管理者が
   デフォルトブランチをリリース線へ戻し（`gh repo edit --default-branch release/vX.Y.Z`）、hotfix の修正を
-  リリース線へ merge してから昇格する
+  リリース線へ merge してから昇格する。デフォルトブランチの戻し忘れは `deploy-source-check` が昇格の時点で
+  落とすが、修正をリリース線へ merge したことはどの検査も見ない
+- **タグは、`production` の apply の成功の後に人が打つ。** 成功は、`terraform-apply-prd.yaml` の run の
+  `apply-prd-identity` と `apply-prd-workload` の両方の成功を言う。`make tag-*` は apply の成否を確かめない
 - **Pull Request の plan を持ち越さない。** job が push の commit で plan し直し、その plan に Policy
   （identity root は `plan.stateful_protection`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`・`plan.s3_bucket_namespace`・
-  `plan.state_backend_write_deny`、workload root は `plan.stateful_protection`・`plan.s3_bucket_namespace`。ほかの Policy が workload root の実 plan に掛からない理由は `usecases/ops-notification/README.md` の
+  `plan.state_backend_write_deny`、workload root は root ごとに `ci.mk` の `POLICY_NAMESPACES_<ENV>_WORKLOAD` が並べるもの。どの root にも `plan.stateful_protection`・`plan.s3_bucket_namespace` が掛かる。ほかの Policy が workload root の実 plan に掛からない理由は `usecases/ops-notification/README.md` の
   保証しないもの）を掛け、通った plan だけを apply する（ADR-0601 決定6、ADR-0604 決定11、
   `.makefiles/terraform/operation/ci.mk` の `CI_APPLY`）。plan は lock を取る。変更の無い plan も apply する
 - **古い commit を apply しない。** 再実行は元の run の commit と payload を使うので、job の `if:` は古い
@@ -413,6 +416,169 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
   両方を見るので、どちらの値でも Dependabot を拒む
 - **lock を残す job による事前の評価。** sandbox の lock の解除の role は、lock が残る障害が起きるまで実物で
   評価されない（ADR-0604 決定8）
+
+### sandbox の検証の job
+
+`terraform-test-sandbox.yaml` の `test-sandbox-state-backend` は、検証の器の env（sandbox）で use case の実環境テストの
+複製（ADR-0401 決定14）を作り、照らし、消す。手順は `make ci-test-sandbox-state-backend`（`ci-test-<env>-<use-case>`）が
+持ち、検証の fixture（`usecases/state-backend/tests/integration/replica`）を検証の driver（`scripts/replica-test`）が
+apply し、destroy し、残りを期待残存の宣言と照らす。
+
+sandbox の apply の job と分けるのは、複製の作成と破棄が env への apply ではないからである。sandbox の apply は
+Pull Request の木を env の state へ当て、検証は複製を local の state で作って消す。複製を作り消す権限は apply 系の role に
+持たせず、検証の role（`<project>-sandbox-ci-integration`）だけが持つ（ADR-0602 決定13）。apply の group で直列にすると、
+検証の run が sandbox の apply の run を押し出しうる（ADR-0601 決定4）。
+
+形は次のとおりである。
+
+- **起動は1日1回の schedule と入力の無い `workflow_dispatch` だけである。** 検証の role の起動として ADR-0602 決定14 が
+  許すのはこの2つである。`push`・`pull_request` を置かない
+- **デフォルトブランチ以外からの起動は、資格情報より前の step の失敗にする。** environment `sandbox-integration` の
+  `deploy_from` は `protected`（保護ブランチ）で、デフォルトブランチへの限定は持たない。drift の job と同じ
+  `refuse-off-default` の step が、起動のイベントと、`git ls-remote --symref` で取ったデフォルトブランチを見る
+- **検証の role と environment は apply 系の job と別である。** role は `integration`、environment は
+  `sandbox-integration` で、`repo-settings-check` が sandbox の environment の1つとして要求する
+- **terraform は資格情報の後の `make ci-test-*` 1回だけで走る。** `needs` は検出の job（`test-infra-code-gate`）で、
+  `make ci-assume-denied` を置かない。plan の role を取らないからである
+- **concurrency は workflow 全体に字面の group `terraform-test-sandbox` で置き、`cancel-in-progress: false` とする。**
+  実行中の検証を取り消すと、destroy の前で止まって複製が残る。group は sandbox の apply（`terraform-apply-sandbox`）とも、
+  ほかの種別の job とも違う
+- **失敗は `notify-failure` が validation の系統へ通知する。** 検証の job と検出の job と掃除の job の `failure` と
+  `cancelled` で送る
+
+`make oidc-job-lint` が検証の job の形（role、environment の `deploy_from`、起動と1日1回の schedule と手動の起動、
+`refuse-off-default`、入口の数と位置、検証の job と待つ job と入口の step が skip されないこと、concurrency の group が
+ほかの種別の job の group と違うこと）を見る。
+`make egress-check` が、検証の fixture の型が呼ぶ宛先を検証の job の許可リストが持つことを見る。
+
+保証しないこと:
+
+- **定期の実行が走ること。** GitHub の schedule は高負荷で遅れ、落とされることがあり、public のリポジトリでは 60 日の
+  無活動で無効になる（GitHub の文書の「Events that trigger workflows」）。欠けた回の分は、次の回がそのときのデフォルト
+  ブランチの木で検証し直す
+- **schedule の run の OIDC token の `sub` が environment の形になること。** drift の job と同じ前提である（「drift の
+  job」の保証しないこと）
+- **線の切り替えの間の木。** 検証はデフォルトブランチの木を試す。新しい線を切った後、デフォルトブランチが1つ前の線に
+  留まる間は、新しい線に入った変更は試されない
+- **alias を持たない鍵の保護。** 検証の role の Deny は、常駐の鍵を `alias/<project>-*` の alias で見分ける。その alias を
+  持たない鍵（alias の作成の前に止まった apply の鍵と、リポジトリの外で作られた鍵）には、検証の role が tag を付け、
+  Key Policy を書き換え、削除を予定できる（ADR-0602 の保証しないこと。決定13）
+- **merge の条件。** 検証の job は required の検査ではない。失敗しても Pull Request の merge と昇格は止まらない
+- **打ち切られた run の後始末。** job が timeout か runner の障害で打ち切られると、destroy まで届かず複製が残る。
+  残った複製は、次の run の掃除の job が余剰として数える（下の「掃除」）
+
+#### 掃除
+
+同じ workflow の最後の job `cleanup-sandbox-state-backend` は、期待残存の照合（ADR-0401 決定16）が余剰とした複製を消す。
+手順は `make ci-cleanup-sandbox-state-backend`（`ci-cleanup-<env>-<use-case>`）が持ち、次の段を順に起動する。
+
+1. 照合（`scripts/replica-test leftovers`）が、run を問わず宣言の接頭辞と tag の複製を、所有の根拠を確かめた消してよい
+   余剰と、消さない余剰に分ける
+2. 掃除の driver（`scripts/sandbox-cleanup`）の `guard` がアカウントを確かめる
+3. `nuke -mode dry-run` が、消してよい余剰の識別子だけを対象にした aws-nuke の設定を組んで dry-run で起動し、aws-nuke が
+   消すとした集合を余剰の集合と照らす
+4. `nuke -mode remove` が、同じ設定で aws-nuke を削除の mode で起動し、余剰の Bucket・role・alias を消す
+5. `schedule-keys` が、余剰の鍵の削除を30日で予約する
+6. 削除の後の照合（`scripts/replica-test postcheck`）が、照合と同じ列挙と分類をやり直し、余剰の残りを数える
+
+- **消す対象は照合の余剰だけである。** aws-nuke の対象の型は S3 の Bucket・IAM の role・KMS の alias で、識別子の完全一致で
+  限る。照合の外のもの（常駐の構成物、宣言の接頭辞を持たない資源、期待残存の鍵）は対象にしない。KMS の鍵は aws-nuke の
+  対象に入れず、`schedule-keys` が鍵ごとに状態・管理者・multi-Region を読み直し、顧客管理の単一リージョンの Enabled か
+  Disabled の鍵だけを予約する。既に削除待ちの鍵は予約し直さない。予約の直前に鍵の tag を読み直し、run の tag の値が複製の
+  run の形で、usecase の tag の値が期待残存の宣言の usecase であることを確かめる。照らす値は、照合が宣言から写して作業
+  ファイルに書き、`guard` が SHA-256 で結んだものである。合わない鍵、tag を読めない鍵、ページの続きが在る鍵は予約せず、
+  `schedule-keys` を 2 にする
+- **削除は、同じ入力で集合の一致を確かめた dry-run の後にだけ起動する。** `nuke -mode remove` は、`guard` と dry-run の
+  結果が 0 で、確認の記録と余剰から組み直した設定が dry-run の設定のファイルとバイト列で同じときだけ aws-nuke を起動し、
+  Bucket・role・alias の余剰が0件なら起動しない。削除の flag を組むのはこの mode だけである。`make oidc-job-lint` はどの
+  workflow にも `--no-dry-run` と `--no-alias-check`（`-` が1つの形も）を書かないことと、aws-nuke の名前をコメントの行と
+  mise の道具の指定（`aqua:ekristen/aws-nuke`）のほかに書かないこと —— aws-nuke を起動するのは掃除の driver だけであること
+  —— を見る。掃除の driver は、aws-nuke の設定を変える `AWS_NUKE_` の環境変数が在れば何も起動しない
+- **削除の結果は、aws-nuke の出力の終わりの形で読む。** すべて消えた形（`Nuke complete` の行と終了 0）は 0、消せないものが
+  残った形（失敗の行と fatal の `failed` と終了 1）は 1 にし、型ごとの消した数と消せなかった数と、理由の error の code
+  だけを出す。知らない行・終わりの形の崩れ・余剰の外の識別子を消そうとした行は 2 にする。aws-nuke（v3.69.1）の削除の
+  mode の行の形と終了コードは、固定した版の source から写した。終わりの形は、最後の `Removal requested` の行（最後の周の
+  数）が、待つ資源0で、失敗・消えた・残した数が終わりの形の数と同じことも求める。失敗の形は、失敗の印の後が「失敗した
+  資源の行・その理由の行」の組の並びと、最後の fatal の1行であることを順序で読む（libnuke v1.3.0 の `handleFailure`）
+- **dry-run の集合に在って削除の起動の列挙に現れない余剰は 2 にする。** aws-nuke の S3Bucket の列挙は
+  `GetBucketTagging` に失敗した Bucket を log を出さずに一覧から落とすので、dry-run の後に消えたのか、列挙から落ちたのか
+  区別できない。`schedule-keys` はその run では鍵を予約しない
+- **削除の待ちは周の数で打ち切る。** `nuke -mode remove` は aws-nuke に `--max-wait-retries 36 --run-sleep-delay 5s` を
+  渡す。消えるのを待つ周が 36 を超えると aws-nuke は fatal で止まり、掃除の driver は 2 にする。待ちの眠りの上限は3分で、
+  job の timeout（30分）の内に `schedule-keys`・削除の後の照合・`verdict` まで走る。S3 の Bucket を空にする処理（Remove の
+  中で版と object を消す）と、消せない資源の周（aws-nuke が3周で打ち切る）は、この上限の外にある
+- **鍵の予約は、削除が 0 で終わらなかった run と、余剰の Bucket が残っている run では行わない。** `schedule-keys` は `guard`
+  と削除の結果がどちらも 0 のときだけ起動する。削除が消せないものを残した（1）run では、残ったものが Bucket か role か
+  alias かを区別できず、消せなかった Bucket がその鍵を使いうるので予約しない（鍵の課金は次の run の掃除まで続く）。このとき `schedule-keys`
+  は前提の欠けとして 2 を書くので、`verdict` は 2 になる。鍵ごとに、予約の直前に `kms list-aliases --key-id` で
+  鍵を参照する alias が残っていないことを確かめ、残っていれば（照合の接頭辞の外の alias を含む。KMS は鍵の削除で参照する
+  alias も消す）その鍵を予約せずに 2 にする。照合が
+  消さない余剰とした Bucket が在れば、その Bucket が鍵を使いうるので、どの鍵も予約せずに 2 にする。予約の
+  前に `s3api list-buckets` を読み、複製の run の接頭辞で始まる Bucket が1つでも在れば（照合の余剰に無かった複製の Bucket
+  も、その鍵を使いうる）、どの鍵も読まず予約もせずに 2 にする（一覧の失敗・
+  拒否・読めない応答も 2）—— aws-nuke の削除の段は再列挙に見えない資源を消えたと数え、S3Bucket の列挙は `GetBucketTagging`
+  に失敗した Bucket を黙って落とすので、削除の結果が 0 でも Bucket が残りうる。予約する鍵が1本以上在れば、余剰の Bucket が0件でも一覧を読む
+- **消えたことは、aws-nuke の自己申告ではなく削除の後の照合で確かめる。** `postcheck` は掃除の role の読み取りだけで、
+  消してよい余剰も消さない余剰も残っていないことと、照合が余剰とした鍵がどれも削除待ちで予定日が期待残存の宣言の窓の
+  内側にあることを確かめる。消した直後の一覧の遅れのために、10 秒おきに 6 回まで読み直す。読み直しの後に、照合が余剰とした
+  鍵ごとに `kms list-aliases --key-id` を1回読み、その鍵を参照する alias が在れば NG にする（予約の前の確認と予約の要求の
+  間に付いた alias は、待機の満了で一緒に消える。alias は待っても消えないので読み直さない）。予約した鍵は、次の run の照合で
+  期待残存（run ごとに宣言の本数まで、予定日の前の削除待ち）として読まれる
+- **検証が落ちても走るが、検出が落ちた run では走らない。** job の `if:` はちょうど
+  `${{ always() && needs.test-infra-code-gate.result == 'success' }}` で、`needs` は検出の job と同じ workflow のすべての
+  検証の job である。検出が成功しなかった run では、掃除の role の資格情報を取らない（ADR-0602 決定14）
+- **role と environment は検証の job と別である。** role は `cleanup`（`<project>-sandbox-ci-cleanup`。作成の権限を持たない）、
+  environment は `sandbox-cleanup`（`deploy_from` は `protected`）で、起動と `refuse-off-default` と concurrency の group は
+  検証の job と同じである。同じ group なので、掃除は次の run の検証と重ならない
+- **アカウントの取り違えは資格情報の後、aws-nuke の前に止める。** `guard` が、呼び出し元のアカウント・管理アカウントが共有
+  するアカウントの ID の一覧の sandbox・environment の secret `AWS_ACCOUNT_ID` の三者の一致と、account alias を確かめる
+- **alias の参照先は aws-nuke の前に確かめる。** aws-nuke の `KMSAlias` の行は参照先の鍵を持たないので、aws-nuke の出力の
+  照らし合わせは alias の名前しか比べない。`guard` が `kms list-aliases` を読み、余剰の alias のいまの参照先が照合の確かめた
+  参照先と同じでなければ job を赤にし、`nuke` を走らせない
+- **前の段が落ちた起動では後の段を起動しない。** 照合は最初に前の起動の余剰の作業ファイルを消し、照合と削除の後の照合の
+  結果を2で置き直す。後の段は入口で前の段の結果を読み、起動できる値でなければ何も起動せずに 2 を書く。make は `|| true` で
+  すべての段と `verdict` を走らせるだけで、終了コードを計算しない
+- **結果は掃除の job の成否に出る。** 照合の消さない余剰、アカウントの不一致、dry-run の消す集合と余剰の集合の違い、消せ
+  なかった資源、予約できない鍵、削除の後の残りは job を赤にし、`notify-failure` が通知する。公開のログには型・状態・件数
+  だけを出す
+
+残った資源の特定: 公開のログは件数しか出さないので、所有者は手元から
+`make leftovers-report-sandbox-state-backend PROFILE=<sandbox を読める profile>` を走らせる。照合と同じ列挙と分類を
+読み取りだけで行い、消してよい余剰と消さない余剰の識別子と理由（名前の形・run の tag・予定日の経過・run ごとの本数の超過・
+alias の参照先）を `tmp/leftovers-report/sandbox-state-backend/leftovers-report.json`（置き場は 0700、報告は 0600）に
+書き、端末には件数と報告の path だけを出す。報告の中身は会話・issue・Pull Request へ写さない。報告は、呼び出し元の
+アカウントの account alias が `<project>-sandbox-<アカウントの ID>` の1つだけのときだけ列挙し、列挙の前に前の報告を消し、
+列挙と分類がすべて通ったときだけ書く。multi-Region の鍵は、掃除の driver が予約しないので、状態を問わず消さない余剰に
+数える。
+
+止め方: environment `sandbox-cleanup` は保護設定ごと維持し、消さない。role の信頼条件は OIDC の token の `sub` が含む
+リポジトリと environment の名前で限る（ADR-0602 決定14）ので、消した後に同じ名前の environment が保護設定なしで作られると、
+その environment の job が role の信頼条件を満たしうる。
+
+- **通常の停止。** workflow ごと止めるには `gh workflow disable terraform-test-sandbox.yaml` を使う。掃除の job だけを
+  止めるには、environment `sandbox-cleanup` の secret `AWS_ACCOUNT_ID` を消す（`refuse-off-default` が資格情報の前に
+  落とす）。どちらも、走っている job と発行済みの session は止めない
+- **進行中の job。** 走っている掃除の job は、`gh run cancel` では止まらないことがある —— job の `if:` が `always()` を
+  含むので、GitHub は cancel の時点で走っている job の条件を評価し直して真と読み、止めない。止めるには force-cancel
+  （`gh api -X POST repos/<owner>/<repo>/actions/runs/<run の ID>/force-cancel`）を使う。止めても、aws-nuke と aws が
+  既に送って受け付けられた削除と鍵の削除の予約は戻らない（予約の取り消しは下の「保証しないこと」）。残りは次の run の
+  掃除が照合からやり直す
+- **role の引き受けそのものを止める（break-glass）。** 人が identity root の IAM の、掃除の role の信頼条件を変える
+
+`postcheck` が予約した鍵を参照する alias を通知したら、待機の内に所有者の資格情報で `aws kms cancel-key-deletion` を行う
+（掃除の role はその権限を持たない）。
+
+保証しないこと:
+
+- **余剰がすべて消えること。** 掃除の role は Object Lock の保持の迂回も role の policy の付け外しも持たない
+  （deployment-identity/ADR-0201 決定24）ので、保持中の object を持つ Bucket と policy を持つ role は残りうる。消せなかった
+  資源は削除の後の照合が赤にし、人が `make leftovers-report-sandbox-state-backend` で特定して消す
+- **予約した鍵の取り消し。** 掃除の role は `kms:CancelKeyDeletion` を持たない。取り消しは、その権限を持つ別の主体が30日の
+  待機の間に行う
+- **削除の途中で打ち切られた run の後始末。** job が timeout か session の期限で打ち切られると、一部だけ消えた状態が残る。
+  残りは次の run の掃除が照合からやり直す
+- **aws-nuke の版を上げた後の形。** 出力の形と型の API は版で変わる。版を上げる変更は、固定した版の source と照らし直し、
+  merge の後の手動の起動で確かめる（Pull Request の上では走らない）
 
 ### lock の解除の job
 
@@ -607,8 +773,8 @@ workload root を plan し、drift を検出する（ADR-0601 決定12）。検�
   `root` に名指され、型の宛先を求められる（「ランナーの封じ込め」節）
 - root を足す変更は、その root の drift の job（`make ci-drift-<env>-<root>`）と、その系統の通知の宣言を同じ変更に含める。
   `make oidc-job-lint` の root の網羅が、root ごとに drift の job がちょうど1つあることを求める
-- job の形（起動条件、environment と role、拒否の step、拒否の確認、待つ job、checkout する commit、`if:`、concurrency の
-  group、報告と2つの通知と印を書く job の存在と `if:`）は `make oidc-job-lint` が、判定と、値を出さないことは `scripts/tf-local` の
+- job の形（起動条件と1日1回の schedule、environment と role、拒否の step、拒否の確認、待つ job、checkout する
+  commit、`if:`、concurrency の group、報告と2つの通知と印を書く job の存在と `if:`）は `make oidc-job-lint` が、判定と、値を出さないことは `scripts/tf-local` の
   段のテストが偽物の terraform と aws で見る
 
 保証しないこと:
@@ -774,6 +940,8 @@ truthy 側へ置く。
 | `terraform-apply.yaml:revert-plan`、`terraform-apply.yaml:revert-push` | 15 | 同上（新設）。terraform を呼ばない |
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
+| `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 削除を含む完了 run の実測が無い。aws-nuke の削除の待ち（周ごとに5秒、待つ周は 36 周で打ち切り、失敗の打ち切りまで約3周）と削除の後の照合の読み直し（最長 50 秒）を含む。掃除の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
 | `checkov.yaml:checkov`、`kics.yaml:kics`、`semgrep.yaml:semgrep`、`trivy-secret.yaml:trivy-secret` | 15 | 実測できる完了 run が無い（新設） |
@@ -797,13 +965,13 @@ truthy 側へ置く。
 | 系統 | 送るもの |
 | --- | --- |
 | セキュリティ | 走査の定期実行（`govulncheck-schedule.yaml`・`secret-scan-schedule.yaml`・`trivy-fs-schedule.yaml`・`trivy-secret-schedule.yaml`・`zizmor-schedule.yaml`）と `scorecard.yaml` の失敗と検出 |
-| critical の deploy | 管理アカウント（admin）と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
-| promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗 |
-| validation の deploy | 検証の器（sandbox）の apply の成功と失敗 |
+| critical の deploy | 管理アカウント（admin）・security・log-archive と本番（prd）の apply の成功と失敗と、drift の検出の変化と失敗 |
+| promotion の deploy | 本番へ上がる途中の段（dev・stg）の apply の成功と失敗。drift は env を問わず critical へ送る |
+| validation の deploy | 検証の器（sandbox）の apply の成功と失敗と、検証の job と掃除の job（`terraform-test-sandbox.yaml`）の失敗 |
 | 保守 | 上流の報告（`partitions-drift-report.yaml`）の失敗 |
 
 critical は、壊れると他の環境へ響く環境である。本番は利用者へ、管理アカウントは state backend と CI の
-role を通じてすべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
+role を通じて、security と log-archive は組織全体の検出と監査の証跡を通じて、すべての環境へ響く。env を足すときは、その役割に合う系統へ割り当てる。
 
 系統ごとの secret の名前と、`notify.yaml` を呼ぶ job の系統は
 [`.github/notify-channels.toml`](../notify-channels.toml) が宣言する。`make notify-channel-lint`（`make actions-lint`
@@ -819,7 +987,6 @@ role を通じてすべての環境へ響く。env を足すときは、その�
   走査の成功は何も起きなかったことの報告にすぎない。変更の無い apply も成功として通知し、plan の件数の行
   （`No changes.` か `Plan: …`）を載せて変更の有無を見分けられるようにする。件数の行は apply の job の
   outputs で渡り、terraform の出力は含まない
-- promotion と validation の系統は、sandbox の identity root と workload root の apply の通知まで配線済みである
 
 走査の定期実行（週次）は、検査の workflow `<x>.yaml` を `workflow_call` で呼ぶ `<x>-schedule.yaml` が持つ。検査の
 workflow は通知を持たず、`<x>-schedule.yaml` が、呼んだ job の結果（呼ばれた workflow が job ごとの status を出力する

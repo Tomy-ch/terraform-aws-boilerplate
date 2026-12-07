@@ -5,14 +5,15 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-admin-ci-boundary-ops-notification"
+  env                           = "admin"
+  ops_notification_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/tabp-${local.env}-ci-boundary-ops-notification"
 }
 
 module "ops_notification" {
   source = "../../usecases/ops-notification"
 
   project = "tabp"
-  env     = "admin"
+  env     = local.env
   chat = {
     slack = { team_id = "T0BKS4FL4AV", channel_id = "C0CK6PHQZJR" }
   }
@@ -24,7 +25,7 @@ module "finops" {
   source = "../../usecases/finops"
 
   project                = "tabp"
-  env                    = "admin"
+  env                    = local.env
   notification_topic_arn = module.ops_notification.topic_arn
   monthly_budget_usd     = 100
   anomaly_threshold_usd  = 100
@@ -66,7 +67,7 @@ module "account_baseline" {
   source = "../../usecases/account-baseline"
 
   project                       = "tabp"
-  env                           = "admin"
+  env                           = local.env
   config_delivery               = local.config_delivery
   config_history_retention_days = 2557
   security_contact              = jsondecode(data.aws_ssm_parameter.security_contact.value)

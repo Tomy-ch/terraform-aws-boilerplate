@@ -105,6 +105,29 @@ checksum = "sha256:ff59f57717d95fc62b8e372c8051dbbb766f7d660942409a85d027b0feb24
 url = "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v4.0.2/editorconfig-checker-darwin-all.tar.gz"
 url_api = "https://api.github.com/repos/editorconfig-checker/editorconfig-checker/releases/assets/574675773"
 
+[[tools."aqua:ekristen/aws-nuke"]]
+version = "3.69.1"
+backend = "aqua:ekristen/aws-nuke"
+specifiers = ["3.69.1"]
+
+[tools."aqua:ekristen/aws-nuke"."platforms.linux-arm64"]
+checksum = "sha256:e317812b5ae1119d1fb97e4b50d2cabd1a58e96c760a96f9f745b87b5c8102b7"
+url = "https://github.com/ekristen/aws-nuke/releases/download/v3.69.1/aws-nuke-v3.69.1-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ekristen/aws-nuke/releases/assets/714892107"
+provenance = "cosign"
+
+[tools."aqua:ekristen/aws-nuke"."platforms.linux-x64"]
+checksum = "sha256:e906e646482269400d11545fdfef4be37708923f0bbaee31dc36224f01d40136"
+url = "https://github.com/ekristen/aws-nuke/releases/download/v3.69.1/aws-nuke-v3.69.1-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/ekristen/aws-nuke/releases/assets/714892106"
+provenance = "cosign"
+
+[tools."aqua:ekristen/aws-nuke"."platforms.macos-arm64"]
+checksum = "sha256:895f550c3ff70ab3c53c0479c1841c7e3595219bedfd724aec019d6cce66ff1b"
+url = "https://github.com/ekristen/aws-nuke/releases/download/v3.69.1/aws-nuke-v3.69.1-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/ekristen/aws-nuke/releases/assets/714892290"
+provenance = "cosign"
+
 [[tools."aqua:gitleaks/gitleaks"]]
 version = "8.30.1"
 backend = "aqua:gitleaks/gitleaks"

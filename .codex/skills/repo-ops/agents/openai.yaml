@@ -1,0 +1,4 @@
+interface:
+  display_name: "Repo Ops"
+  short_description: "運用症状から対応する検査と復旧手順を引く"
+  default_prompt: "$repo-ops を使い、この症状の原因と是正手順を調べて。"

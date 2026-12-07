@@ -51,7 +51,7 @@ ADR-0401 は検証レイヤーを定義したが、検証がどの時点で実�
 
 ### 実行の主体
 
-4. env ごとに、固定名の保護ブランチを1つ、その env のデプロイブランチとして置く。デプロイブランチへの merge の後、CI/CD がその env へ apply する。リリース線と hotfix の線は変更を集める線であり、デプロイブランチを持つ env へ apply しない。デプロイブランチは、宣言がそのブランチに名指す線のどれかがデフォルトブランチである間に、デフォルトブランチから到達できる commit を運ぶ Pull Request の merge だけで変更を受け取る（ADR-0603 決定31）。どの env にどのデプロイブランチを置くかは、分岐のパターンの単一宣言（ADR-0603 決定1）が持つ。例外として、検証の器（sandbox）はデプロイブランチを置かない。リリース線か hotfix の線からデプロイブランチへの Pull Request で、CI がその head の木を sandbox へ apply し、その成功をその Pull Request の merge の条件とする（ADR-0603 決定33）。sandbox は、リリースされていない変更を、デプロイブランチへ入る前に実際に apply して確かめる場所だからである。sandbox への apply は次に従う。sandbox の apply を1つの concurrency の group で直列にする。apply する head が、その Pull Request の head の線の先頭でなくなった run は、資格情報を取る前に失敗させる。ADR-0603 決定31 の検査の成功に依存させる。fork と Dependabot の Pull Request では、資格情報を取る前に失敗させる。
+4. env ごとに、固定名の保護ブランチを1つ、その env のデプロイブランチとして置く。デプロイブランチへの merge の後、CI/CD がその env へ apply する。リリース線と hotfix の線は変更を集める線であり、デプロイブランチを持つ env へ apply しない。デプロイブランチは、宣言がそのブランチに名指す線のどれかがデフォルトブランチである間に、デフォルトブランチから到達できる commit を運ぶ Pull Request の merge だけで変更を受け取る（ADR-0603 決定31）。どの env にどのデプロイブランチを置くかは、分岐のパターンの単一宣言（ADR-0603 決定1）が持つ。例外として、検証の器（sandbox）はデプロイブランチを置かない。リリース線か hotfix の線からデプロイブランチへの Pull Request で、CI がその head の木を sandbox へ apply し、その成功をその Pull Request の merge の条件とする（ADR-0603 決定33）。sandbox は、リリースされていない変更を、デプロイブランチへ入る前に実際に apply して確かめる場所だからである。sandbox への apply は次に従う。sandbox の apply を1つの concurrency の group で直列にする。検証のための複製の作成と破棄（ADR-0401 決定14）は env への apply ではなく、sandbox の apply と別の group で行う。apply する head が、その Pull Request の head の線の先頭でなくなった run は、資格情報を取る前に失敗させる。ADR-0603 決定31 の検査の成功に依存させる。fork と Dependabot の Pull Request では、資格情報を取る前に失敗させる。
 5. 人がローカル環境から本番環境へ直接 apply しない。
 6. apply 対象の Terraform コードは、merge された commit と一致しなければならない。決定4 の sandbox への apply では、線へ merge された Pull Request の head の commit がそれに当たる。plan を取得した commit と apply する commit が異なる経路を作らない。
 7. 本番相当の環境への適用に、承認を要する機構（environment protection 等）を用いてよい。
@@ -182,6 +182,7 @@ Git と実態の乖離が自動的に収束する。ただし drift の原因（
 - 整合の検査（required の deploy-source-check）: デプロイブランチへ入る Pull Request について、デフォルトブランチが宣言の線であり、head がデフォルトブランチから到達でき、merge の結果の木が head の木と一致すること（決定4、ADR-0603 決定31）
 - 運用機構（make repo-settings-check）: 宣言で、デプロイブランチを持つ env がそれぞれちょうど1つのデプロイブランチを持ち、デプロイブランチが受け取る線が宣言の線であること（決定4）
 - Static Analysis: sandbox の apply の job が、Pull Request だけで起動し、1つの concurrency の group に属し、ADR-0603 決定31 の検査の成功に依存し、古い head と fork・Dependabot の Pull Request を資格情報の取得の前に拒むこと（決定4）
+- Static Analysis（make oidc-job-lint）: 検証のための複製を作り消す job が、sandbox の apply の group と別の concurrency の group に属すること（決定4）
 - Static Analysis: Pull Request 契機の workflow に apply が含まれないこと。決定3 の sandbox の例外を除く
 - Static Analysis: 検証ジョブの実行順序が決定9 を満たすこと
 - Static Analysis（make oidc-job-lint）: plan の job を持つ root ごとに drift の job がちょうど1つあり、schedule と入力の無い手動の起動だけで起動し、資格情報を取る前に env のデプロイブランチの先頭の commit を checkout し、結果を GitHub の issue と通知に残すこと（報告の job と失敗・drift の通知の job の存在と `if:` の形）

@@ -31,6 +31,7 @@ SCP は管理アカウントに効かない。break-glass の role を SCP の�
    | `s3:PutAccountPublicAccessBlock` | アカウントの S3 Public Access Block |
    | `elasticmapreduce:PutBlockPublicAccessConfiguration` | EMR の block public access |
    | `ssm:UpdateServiceSetting`・`ssm:ResetServiceSetting` | SSM document の公開共有と Automation のログの出力先 |
+   | `iam:CreateAccountAlias`・`iam:DeleteAccountAlias` | account alias（名前の変更と削除。account-baseline/ADR-0104） |
 
 2. `deny-baseline-stop` の例外は、メンバーの env（security・log-archive・sandbox・dev・stg・prd）ごとの CI の apply の role（`<project>-<env>-ci-apply`）だけとし、名前を env を固定して名指す。このユースケースを apply するのはその role であり、設定を戻す経路もそれである。
 3. break-glass の role を `deny-baseline-stop` の例外にしない。break-glass を例外にする SCP を `deny-state-write` に限る決定（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定9）と、それを守る `PLAN-ORG-05` に揃える。設定が壊れたときの回復は、CI の apply の経路で行う。CI の経路が使えないときは、break-glass で state と CI の経路を直してから、CI の apply で戻す。

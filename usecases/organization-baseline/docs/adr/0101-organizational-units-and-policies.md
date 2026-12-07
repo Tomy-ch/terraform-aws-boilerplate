@@ -16,7 +16,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
 1. OU の木を内部で固定する。Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd を置く。管理アカウントは OU に入れない。
 2. policy の中身と付け先は内部で生成し、入力にしない（repository-wide/ADR-0204 (no-generic-escape-hatch) 決定1、repository-wide/ADR-0301 決定6）。`FullAWSAccess` と `RCPFullAWSAccess` に触らない（deny-list の方式）。
 3. Root に付ける policy は、組織からの離脱とアカウントの閉鎖の拒否（`deny-leave-and-close`）だけとする。AWS が API で作った組織には付かない既定の統制と同じ文である。
-4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
+4. 新しい policy は PolicyStaging の OU に付けて作り、確かめた後で最終の付け先へ広げる。広げる変更で PolicyStaging から外す。ただし最終の付け先に Sandbox を含む policy は、PolicyStaging にも付けたままにする。試しの間、PolicyStaging へ移した sandbox に、Sandbox の OU と同じ policy を効かせるためである。PolicyStaging に直接付く policy は付け先ごとの上限に数えられ、ほかの広げた policy を残すと次の policy を試せない。SCP は確かめる間だけ sandbox のアカウントを PolicyStaging へ移して効き目を見る。RCP は resource の側に付くので PolicyStaging では本番の文を試せない。Policy Test で文書を見て、付けた直後に読み取りで確かめる。RCP を PolicyStaging から最終の付け先へ広げる変更は、他の変更と同じ昇格に混ぜない。混ぜると、RCP が止めた到達と他の変更が壊した到達を見分けられない。
 5. SCP の一覧と最終の付け先を次とする。
 
    | policy | 拒むもの | 最終の付け先 |
@@ -29,7 +29,7 @@ SCP と RCP は管理アカウントに効かない。SCP はメンバーの roo
    | `deny-iam-user` | IAM user と長期の資格情報の作成 | Security・Workloads |
    | `deny-guardduty-stop` | GuardDuty の停止と削除 | Sandbox |
    | `deny-detection-stop` | 組織の検知を止める操作と隠す操作（組織の trail の停止・削除・変更、その CloudWatch Logs への配送の Log Group・鍵・alarm・role の変更、GuardDuty・Inspector・Security Hub・Config の集約の有効化・無効化・メンバーの外し・組織の設定・抑止の規則の変更、GuardDuty の通知の rule・転送の role・失敗の alarm の変更）。security の CI の apply の role を除く（trail の停止と削除は除かない） | Security・Workloads・Sandbox |
-   | `deny-baseline-stop` | account-baseline のアカウント単位の安全側の設定の停止と変更（Config の recorder と delivery channel の停止と削除、Access Analyzer の analyzer の削除、EBS の既定の暗号化の無効化、アカウントの Public Access Block・VPC Block Public Access・EMR の block public access・SSM の設定の変更）。各アカウントの CI の apply の role を除く | Security・Workloads・Sandbox |
+   | `deny-baseline-stop` | account-baseline のアカウント単位の安全側の設定の停止と変更（Config の recorder と delivery channel の停止と削除、Access Analyzer の analyzer の削除、EBS の既定の暗号化の無効化、アカウントの Public Access Block・VPC Block Public Access・EMR の block public access・SSM の設定・account alias の変更）。各アカウントの CI の apply の role を除く | Security・Workloads・Sandbox |
    | `protect-log-vault` | log-archive の証跡の保管庫（audit-evidence）の Bucket・鍵と alias・CloudWatch Logs の配送と Log Group・alarm・複製の role の変更。log-archive の CI の apply の role を除く（Bucket の inventory の設定は Batch Replication の role も除く） | Security |
    | `deny-enable-region` | opt-in のリージョンの有効化（account:EnableRegion） | Security・Workloads・Sandbox |
    | `data-perimeter-prod-resources` | Prod の OU に在る resource への操作（role の引き受けを含む） | NonProd・Sandbox |

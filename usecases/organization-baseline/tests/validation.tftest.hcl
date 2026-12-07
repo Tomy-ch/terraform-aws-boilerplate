@@ -31,7 +31,10 @@ variables {
   plan_output_bucket_arn          = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
   apply_output_bucket_arn         = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
   state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  output_key_arn                  = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
   identity_center_manage_role_arn = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  ec2_report_manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  ec2_report_plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 override_data {
@@ -507,4 +510,54 @@ run "rejects_identity_center_manage_role_arn_not_role" {
   }
 
   expect_failures = [var.identity_center_manage_role_arn]
+}
+
+run "rejects_ec2_report_manage_role_arn_not_role" {
+  command = plan
+
+  variables {
+    ec2_report_manage_role_arn = "arn:aws:iam::111111111111:user/tabp-admin"
+  }
+
+  expect_failures = [var.ec2_report_manage_role_arn]
+}
+
+run "rejects_ec2_report_plan_role_arn_not_role" {
+  command = plan
+
+  variables {
+    ec2_report_plan_role_arn = "arn:aws:iam::111111111111:user/tabp-admin"
+  }
+
+  expect_failures = [var.ec2_report_plan_role_arn]
+}
+
+run "rejects_bootstrap_executor_user_name_with_path" {
+  command = plan
+
+  variables {
+    bootstrap_executor_user_name = "bootstrap/tabp"
+  }
+
+  expect_failures = [var.bootstrap_executor_user_name]
+}
+
+run "rejects_key_alias_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-admin-tfoutput"
+  }
+
+  expect_failures = [var.output_key_arn]
+}
+
+run "rejects_key_wildcard_as_output_key" {
+  command = plan
+
+  variables {
+    output_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+  }
+
+  expect_failures = [var.output_key_arn]
 }

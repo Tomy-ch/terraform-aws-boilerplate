@@ -99,6 +99,11 @@ const (
 		}
 	}
 
+	final_targets = {
+		data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
+		data-perimeter-prod-principals = ["Prod"]
+	}
+
 	attachments = merge(
 		{ "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
 		{ for k in [
@@ -113,6 +118,8 @@ const (
 			"data-perimeter-prod-resources",
 			"ec2-defaults",
 		] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
+		{ for p, ous in local.final_targets :
+		"${p}/policy-staging-sandbox" => { policy = p, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } if contains(ous, "Sandbox") },
 	)
 }
 `
@@ -213,11 +220,24 @@ func runProbe(t *testing.T, f *fakeAWS, policies, input string) (string, error) 
 func Test_readStagingDecl(t *testing.T) {
 	t.Parallel()
 
+	t.Run("試している policy を最終の付け先にも広げていれば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `data-perimeter-prod-principals = ["Prod"]`, `data-perimeter-prod-principals = ["Prod"]
+		deny-root-user                 = ["Sandbox"]`, 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		_, err := readStagingDecl(readFiles(stagingFiles(policies)), testUsecase, testProject)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "deny-root-user")
+	})
+
 	t.Run("PolicyStaging の policy、SCP の文、role と保管庫の名前を読む", func(t *testing.T) {
 		t.Parallel()
 
 		d := stagingDeclOf(t, stagingPoliciesTF)
 		assert.Len(t, d.staged, 10)
+		assert.Equal(t, []string{"data-perimeter-org-principals"}, d.mirrored)
 		assert.NotContains(t, d.staged, "deny-leave-and-close")
 		assert.Equal(t, []string{"arn:aws:iam::*:role/break-glass/tabp-break-glass"}, d.statements["DenyBreakGlassRoleChange"].resources)
 		assert.Equal(t, "protect-log-vault", d.statements["DenyVaultLogChange"].policy)
@@ -431,6 +451,135 @@ func Test_readStagedPolicies(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "PolicyStaging へ付ける for 式が 2 件")
 	})
+}
+
+func Test_readSandboxMirror(t *testing.T) {
+	t.Parallel()
+
+	const (
+		targets = `{
+		b = ["Security", "Sandbox"]
+		a = ["Sandbox"]
+		c = ["Prod"]
+	}`
+		mirror = `{ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => {} if contains(ous, "Sandbox") }`
+	)
+
+	read := func(t *testing.T, finalTargets, attachments string) ([]string, error) {
+		t.Helper()
+
+		src := "locals {\n"
+		if finalTargets != "" {
+			src += "\tfinal_targets = " + finalTargets + "\n"
+		}
+
+		src += "\tattachments = " + attachments + "\n}\n"
+
+		body, err := parseFile(readFiles(map[string]string{"p.tf": src}), "p.tf")
+		require.NoError(t, err)
+
+		return readSandboxMirror(body)
+	}
+
+	t.Run("最終の付け先に Sandbox を含む policy を整列して読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, targets, "merge({}, "+mirror+")")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a", "b"}, got)
+	})
+
+	t.Run("広げた policy が無ければ空を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, `{}`, "merge({}, "+mirror+")")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("Sandbox を含む policy が無ければ空を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := read(t, `{ c = ["Prod"] }`, "merge({}, "+mirror+")")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	for name, c := range map[string]struct{ targets, attachments string }{
+		"final_targets が無い":                           {"", "merge({}, " + mirror + ")"},
+		"final_targets が literal でない":                 {"var.x", "merge({}, " + mirror + ")"},
+		"final_targets が object でない":                  {`["Sandbox"]`, "merge({}, " + mirror + ")"},
+		"付け先の並びが空":                                    {`{ a = [] }`, "merge({}, " + mirror + ")"},
+		"付け先の並びが文字列の並びでない":                            {`{ a = [1] }`, "merge({}, " + mirror + ")"},
+		"attachments が merge でない":                     {targets, mirror},
+		"Sandbox を含む policy を付ける for 式が無い":            {targets, "merge({})"},
+		"Sandbox を含む policy を付ける for 式が2つ在る":          {targets, "merge(" + mirror + ", " + mirror + ")"},
+		"Sandbox を含む policy を付ける for 式が入れ子の merge の中": {targets, "merge(merge(" + mirror + "))"},
+		"for 式が final_targets でない local を回す":          {targets, `merge({ for p, ous in local.other : "${p}/policy-staging-sandbox" => {} })`},
+		"for 式が条件を持たない":                               {targets, `merge({ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => {} })`},
+		"for 式の条件が Sandbox を含まないもの":                   {targets, `merge({ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => {} if !contains(ous, "Sandbox") })`},
+		"for 式の条件が別の OU":                              {targets, `merge({ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => {} if contains(ous, "Prod") })`},
+		"for 式の条件が contains でない":                      {targets, `merge({ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => {} if true })`},
+		"for 式の条件が for 式の値の変数を見ない":                    {targets, `merge({ for p, ous in local.final_targets : "${p}/policy-staging-sandbox" => {} if contains(local.x, "Sandbox") })`},
+	} {
+		t.Run(name+"なら errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, c.targets, c.attachments)
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_containsSandbox(t *testing.T) {
+	t.Parallel()
+
+	for src, want := range map[string]bool{
+		`contains(ous, "Sandbox")`:    true,
+		`contains(ous, "Prod")`:       false,
+		`!contains(ous, "Sandbox")`:   false,
+		`contains(other, "Sandbox")`:  false,
+		`contains(ous.x, "Sandbox")`:  false,
+		`contains(ous, var.sandbox)`:  false,
+		`contains(ous)`:               false,
+		`anytrue([ous == "Sandbox"])`: false,
+	} {
+		t.Run(src+" を判定する", func(t *testing.T) {
+			t.Parallel()
+
+			e, d := hclsyntax.ParseExpression([]byte(src), "x.tf", hcl.InitialPos)
+			require.False(t, d.HasErrors())
+			assert.Equal(t, want, containsSandbox(e, "ous"))
+		})
+	}
+
+	t.Run("条件が無ければ false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, containsSandbox(nil, "ous"))
+	})
+}
+
+func Test_traversesLocal(t *testing.T) {
+	t.Parallel()
+
+	for src, want := range map[string]bool{
+		"local.final_targets":    true,
+		"local.other":            false,
+		"var.final_targets":      false,
+		"local.final_targets.a":  false,
+		`local["final_targets"]`: false,
+		"(local.final_targets)":  false,
+		`{ a = ["Sandbox"] }`:    false,
+	} {
+		t.Run(src+" を判定する", func(t *testing.T) {
+			t.Parallel()
+
+			e, d := hclsyntax.ParseExpression([]byte(src), "x.tf", hcl.InitialPos)
+			require.False(t, d.HasErrors())
+			assert.Equal(t, want, traversesLocal(e, "final_targets"))
+		})
+	}
 }
 
 func Test_keyEndsWith(t *testing.T) {
@@ -1698,8 +1847,8 @@ var (
 	stagedSCPs = policyJSON("tabp-deny-state-write", "tabp-protect-governance-roles", "tabp-deny-guardduty-stop", "tabp-deny-root-user",
 		"tabp-deny-iam-user", "tabp-deny-baseline-stop", "tabp-deny-enable-region", "tabp-protect-log-vault", "tabp-data-perimeter-prod-resources") +
 		`,{"Name":"FullAWSAccess","AwsManaged":true}`
-	// RCP は最終の付け先へ広げてあり、PolicyStaging には AWS の管理の RCP だけが付く。
-	stagedRCPs = `{"Name":"RCPFullAWSAccess","AwsManaged":true}`
+	// RCP は最終の付け先へ広げてあり、PolicyStaging には最終の付け先に Sandbox を含む RCP の写しが付く。
+	stagedRCPs = policyJSON("tabp-data-perimeter-org-principals") + `,{"Name":"RCPFullAWSAccess","AwsManaged":true}`
 )
 
 func runPlacement(t *testing.T, f *fakeAWS) (string, error) {
@@ -1748,7 +1897,8 @@ func Test_checkStagingPlacement(t *testing.T) {
 		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] = ok(`{"Policies":[]}`)
 		out, err := runPlacement(t, f)
 		require.ErrorIs(t, err, errNG)
-		assert.Equal(t, len(stagingDeclOf(t, stagingPoliciesTF).staged), strings.Count(out, "  付いていない: "))
+		d := stagingDeclOf(t, stagingPoliciesTF)
+		assert.Equal(t, len(d.staged)+len(d.mirrored), strings.Count(out, "  付いていない: "))
 	})
 
 	t.Run("PolicyStaging の OU が無ければ errOUNotFound", func(t *testing.T) {
@@ -1787,12 +1937,33 @@ func Test_checkStagingPlacement(t *testing.T) {
 		assert.Contains(t, out, "付いていない: tabp-deny-root-user")
 	})
 
-	t.Run("広げた RCP が PolicyStaging に残っていれば errNG で、宣言に無いと出す", func(t *testing.T) {
+	t.Run("最終の付け先に Sandbox を含まない policy が PolicyStaging に付けば errNG で、宣言に無いと出す", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, policyJSON("tabp-data-perimeter-org-principals")+","+stagedRCPs))
+		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, policyJSON("tabp-data-perimeter-prod-principals")+","+stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "宣言に無い: tabp-data-perimeter-org-principals")
+		assert.Contains(t, out, "宣言に無い: tabp-data-perimeter-prod-principals")
+	})
+
+	t.Run("最終の付け先に Sandbox を含む policy が無ければ、試している policy だけと突き合わせる", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]`, `data-perimeter-org-principals  = ["Security", "Workloads"]`, 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		var out bytes.Buffer
+
+		err := checkStagingPlacement(stagingOptions(policies), testClient(stagingPlacementWorld(t, "ou-staging", stagedSCPs, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`)), &out)
+		require.NoError(t, err)
+		assert.Contains(t, out.String(), "最終の付け先に Sandbox を含む 0 個")
+	})
+
+	t.Run("最終の付け先に Sandbox を含む policy の写しが PolicyStaging に無ければ errNG で、付いていないと出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`))
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "付いていない: tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("宣言に無い policy が付けば errNG で、それを出す", func(t *testing.T) {

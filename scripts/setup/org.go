@@ -152,18 +152,23 @@ func resolveOU(c *client, path []string) (string, error) {
 
 func listAccountsForParent(c *client, parent string) ([]orgAccount, error) {
 	var resp struct {
-		Accounts []orgAccount `json:"Accounts"`
+		Accounts *[]orgAccount `json:"Accounts"`
 	}
 
 	if err := c.read(&resp, "organizations", "list-accounts-for-parent", "--parent-id", parent); err != nil {
 		return nil, err
 	}
 
-	if err := validAccounts(resp.Accounts); err != nil {
+	// Accounts の無い応答を、直下にアカウントが無いことと読み違えない。
+	if resp.Accounts == nil {
+		return nil, xerrors.Wrap(errAWSResponse, "organizations list-accounts-for-parent: Accounts がありません")
+	}
+
+	if err := validAccounts(*resp.Accounts); err != nil {
 		return nil, err
 	}
 
-	return resp.Accounts, nil
+	return *resp.Accounts, nil
 }
 
 // requireManagementAccount は、資格情報のアカウントが組織の管理アカウントであることを確かめ、書き込む先を出す。

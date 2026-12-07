@@ -52,13 +52,25 @@ var (
 		"plan *: 1 件が allowed",
 		"apply *: 1 件が allowed",
 		"apply-identity *: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-tfoutput: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-admin-x: 1 件が implicitDeny",
 		"apply-identity $sk: 8 件が implicitDeny",
 		"apply-identity $other: 2 件が implicitDeny",
 		"plan $sk: 3 件が implicitDeny",
 		"plan $other: 1 件が implicitDeny",
 		"apply $sk: 2 件が implicitDeny",
 		"apply $sk: 21 件が explicitDeny",
-		"apply-identity * [kms:BypassPolicyLockoutSafetyCheck=true]: 1 件が explicitDeny",
+		"apply-identity * [kms:BypassPolicyLockoutSafetyCheck=true]: 2 件が explicitDeny",
+	}
+	// governance-4 が付いている構成でだけ評価する行（deployment-identity/ADR-0201 決定3・4）。
+	permKeyPropertyGatedDescs = []string{
+		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が allowed",
+		"apply-identity * [kms:KeySpec=RSA_2048; kms:KeyUsage=SIGN_VERIFY; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
+	}
+	// governance-4 が付いていない構成でだけ評価する行（deployment-identity/ADR-0201 決定3・4）。
+	permKeyPropertyDescs = []string{
+		"apply-identity * [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が implicitDeny",
+		"apply-identity $other [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 4 件が implicitDeny",
 	}
 	permGovernanceDescs = []string{
 		"apply-identity $policy/apply-identity-governance: 7 件が allowed",
@@ -83,7 +95,13 @@ var (
 		"apply *: 11 件が explicitDeny",
 		"apply *: 4 件が implicitDeny",
 		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-3]: 1 件が allowed",
+		"apply-identity $policy/apply-identity-governance-4: 7 件が allowed",
+		"apply-identity $role/apply-identity [iam:PolicyARN=$policy/apply-identity-governance-4]: 1 件が allowed",
+		"apply-identity $role/plan [iam:PolicyARN=$policy/apply-identity-governance-4]: 1 件が implicitDeny",
+		"apply $policy/apply-identity-governance-4: 1 件が explicitDeny",
 		"apply $bg: 2 件が explicitDeny",
+		"apply arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an: 1 件が explicitDeny",
+		"apply arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report: 1 件が explicitDeny",
 		"plan $principals: 1 件が allowed",
 		"apply-identity $principals: 1 件が allowed",
 		"apply $principals: 2 件が explicitDeny",
@@ -95,6 +113,14 @@ var (
 		"apply-identity $bg [iam:PolicyARN=arn:aws:iam::aws:policy/AdministratorAccess]: 1 件が allowed",
 		"apply-identity *: 1 件が implicitDeny",
 		"apply-identity $bg: 1 件が implicitDeny",
+		"apply-identity arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an: 3 件が allowed",
+		"apply-identity arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an: 1 件が implicitDeny",
+		"apply-identity arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report: 2 件が allowed",
+		"apply-identity arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-0000000000a1 [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false; kms:BypassPolicyLockoutSafetyCheck=false]: 1 件が allowed",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-0000000000a1 [kms:KeySpec=SYMMETRIC_DEFAULT; kms:KeyUsage=ENCRYPT_DECRYPT; kms:KeyOrigin=AWS_KMS; kms:MultiRegion=false]: 2 件が allowed",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-0000000000a1: 1 件が implicitDeny",
+		"apply-identity arn:aws:kms:ap-northeast-1:123456789012:alias/tabp-ec2-report: 1 件が allowed",
 		"apply-identity $ss: 2 件が allowed",
 		"apply-identity $st: 2 件が allowed",
 		"apply-identity $ty [cloudformation:TargetRegion=ap-northeast-1]: 2 件が allowed",
@@ -321,10 +347,15 @@ var (
 
 const (
 	// permissions の件数。条件つきの確認の有無で変わる。
-	permissionsBase      = 153
-	identityCenterGated  = 21
+	permissionsBase     = 163
+	identityCenterGated = 21
+	// governance-4 が付いていないときだけ評価する行の数と、付き方を決められないときの注記。
+	keyPropertyRows      = 2
+	keyPropertyGated     = 2
+	keyPropertyAttached  = "  account status report の policy が付いているので、鍵の性質の条件で限った作成とほかの鍵の設定を許さないことは確かめない（report の鍵の設定は統制の区分の条件つきの行が見る）"
+	keyPropertyUnknown   = "  apply-identity の role の managed policy を確かめられないので（上の NG）、鍵の性質の条件で限った作成と設定を確かめない"
 	identityCenterAbsent = "  IAM Identity Center の2つの policy が付いていないので（identity_center が null か、その policy を作る apply の前）、permission set と割当の権限は確かめない"
-	governanceGated      = 31
+	governanceGated      = 39
 	delegatedGated       = 18
 	delegatedAbsent      = "  委任管理者の policy がまだ付いていないので、指定と解除の権限は確かめない（委任管理者の policy を作って付ける apply の後にもう一度走らせる）"
 	delegatedUnknown     = "  apply-identity の role の managed policy を確かめられないので（上の NG）、委任管理者の指定と解除の権限は確かめない"
@@ -340,6 +371,7 @@ const (
 	attachedIdentityKey  = "iam list-attached-role-policies --role-name tabp-admin-ci-apply-identity --output json --region " + testRegion
 	attachedApplyKey     = "iam list-attached-role-policies --role-name tabp-admin-ci-apply --output json --region " + testRegion
 	governanceAttached   = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"}]}`
+	governance4Attached  = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-identity-manage","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage"},{"PolicyName":"tabp-admin-ci-apply-identity-members","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-members"},{"PolicyName":"tabp-admin-ci-apply-identity-governance","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-2"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-3"},{"PolicyName":"tabp-admin-ci-apply-identity-governance-4","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-governance-4"}]}`
 	workloadAttached     = `{"AttachedPolicies":[{"PolicyName":"tabp-admin-ci-apply-workload-read","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read"},{"PolicyName":"tabp-admin-ci-apply-workload-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-2"},{"PolicyName":"tabp-admin-ci-apply-workload","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload"},{"PolicyName":"tabp-admin-ci-apply-workload-read-2","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-read-2"},{"PolicyName":"tabp-admin-ci-apply-workload-3","PolicyArn":"arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-workload-3"}]}`
 	noneAttached         = `{"AttachedPolicies":[]}`
 )
@@ -431,6 +463,8 @@ var permRowActions = []string{
 	"kms:ListAliases",
 	"kms:ListAliases",
 	"kms:CreateKey",
+	"kms:CreateAlias",
+	"kms:CreateAlias",
 	"kms:CreateAlias kms:ScheduleKeyDeletion kms:DisableKey kms:DisableKeyRotation kms:EnableKey kms:UpdateKeyDescription kms:TagResource kms:Decrypt",
 	"kms:DescribeKey kms:PutKeyPolicy",
 	"kms:PutKeyPolicy kms:Decrypt kms:GenerateDataKey",
@@ -439,7 +473,7 @@ var permRowActions = []string{
 	"kms:CancelKeyDeletion kms:CreateAlias kms:DeleteAlias kms:DescribeKey kms:DisableKey kms:DisableKeyRotation kms:EnableKey kms:EnableKeyRotation " +
 		"kms:GetKeyPolicy kms:GetKeyRotationStatus kms:ListGrants kms:ListKeyPolicies kms:ListResourceTags kms:PutKeyPolicy kms:RevokeGrant " +
 		"kms:RotateKeyOnDemand kms:ScheduleKeyDeletion kms:TagResource kms:UntagResource kms:UpdateAlias kms:UpdateKeyDescription",
-	"kms:PutKeyPolicy ; kms:BypassPolicyLockoutSafetyCheck = true (boolean)",
+	"kms:CreateKey kms:PutKeyPolicy ; kms:BypassPolicyLockoutSafetyCheck = true (boolean)",
 	// 統制の構成物
 	"$manage",
 	"iam:CreatePolicy iam:CreatePolicyVersion iam:GetPolicy",
@@ -464,7 +498,13 @@ var permRowActions = []string{
 		"iam:UpdateAccountPasswordPolicy sso:CreatePermissionSet sso:AttachManagedPolicyToPermissionSet sso:DeleteAccountAssignment sso:PutPermissionsPolicy sts:AssumeRoot",
 	"sso:DescribePermissionSet sso:GetPermissionSet sso:ListAccountAssignments sso:ListInstances",
 	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-3 (string)",
+	"$manage",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-4 (string)",
+	"iam:AttachRolePolicy ; iam:PolicyARN = $policy/apply-identity-governance-4 (string)",
+	"iam:CreatePolicyVersion",
 	"iam:UpdateAssumeRolePolicy iam:AttachRolePolicy",
+	"s3:PutBucketPolicy",
+	"iam:UpdateAssumeRolePolicy",
 	"ssm:GetParameter",
 	"ssm:GetParameter",
 	"ssm:PutParameter ssm:DeleteParameter",
@@ -474,6 +514,14 @@ var permRowActions = []string{
 	"iam:AttachRolePolicy ; iam:PolicyARN = arn:aws:iam::aws:policy/AdministratorAccess (string)",
 	"organizations:DeleteOrganization",
 	"iam:DeleteRole",
+	"s3:CreateBucket s3:PutBucketPolicy s3:PutLifecycleConfiguration",
+	"s3:DeleteBucket",
+	"iam:CreateRole iam:PutRolePolicy",
+	"iam:DeleteRole",
+	"kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
+	"kms:EnableKeyRotation kms:CreateAlias ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean)",
+	"kms:ScheduleKeyDeletion",
+	"kms:CreateAlias",
 	"$inst",
 	"$inst",
 	"$inst ; cloudformation:TargetRegion = ap-northeast-1 (stringList)",
@@ -665,6 +713,12 @@ var permRowActions = []string{
 	"s3:GetObject s3:DeleteObject",
 	"s3:GetObject s3:PutObject s3:DeleteObject",
 	"kms:Decrypt",
+	// 鍵の性質の条件で限った作成と設定（governance-4 が付いている構成）
+	"kms:CreateKey ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
+	"kms:CreateKey ; kms:KeySpec = RSA_2048 (string) ; kms:KeyUsage = SIGN_VERIFY (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
+	// 鍵の性質の条件で限った作成と設定（governance-4 が付いていない構成）
+	"kms:CreateKey ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
+	"kms:DescribeKey kms:CreateAlias kms:EnableKeyRotation kms:PutKeyPolicy ; kms:KeySpec = SYMMETRIC_DEFAULT (string) ; kms:KeyUsage = ENCRYPT_DECRYPT (string) ; kms:KeyOrigin = AWS_KMS (string) ; kms:MultiRegion = false (boolean) ; kms:BypassPolicyLockoutSafetyCheck = false (boolean)",
 }
 
 func parseRowActions(t *testing.T, entry string) ([]string, []string) {
@@ -738,7 +792,7 @@ func tableHandler(n names, rows []simRow) func(args []string) (awsResult, bool) 
 func allRows(n names, sk string) []simRow {
 	var rows []simRow
 	for _, s := range permissionSections(n, sk, "", testInstance) {
-		rows = append(append(rows, s.rows...), s.gated...)
+		rows = append(append(append(rows, s.rows...), s.gated...), s.absentRows...)
 	}
 
 	return rows
@@ -799,12 +853,30 @@ func permFake(t *testing.T, identity, apply awsResult) *fakeAWS {
 
 	n := testNames("")
 
+	// 鍵の性質の条件の区分は、条件つきの行と absentRows が同じ引数の行を逆の判定で持つ。governance-4 が付いていれば
+	// 条件つきの行の判定を、付いていなければ absentRows の判定を返す。
+	rows := allRows(n, testKeyARN)
+	if strings.Contains(string(identity.stdout), "-governance-4") {
+		rows = append(rows, keyPropertyGatedRows(n)...)
+	}
+
 	return &fakeAWS{t: t, responses: map[string]awsResult{
 		jsonKey("kms", "describe-key", "--key-id", testAlias): okResult(describeKeyBody),
 		listInstancesKey:    okResult(listInstancesBody),
 		attachedIdentityKey: identity,
 		attachedApplyKey:    apply,
-	}, handler: orElse(tableHandler(n, allRows(n, testKeyARN)), roleDocsHandler)}
+	}, handler: orElse(tableHandler(n, rows), roleDocsHandler)}
+}
+
+// keyPropertyGatedRows は、鍵の性質の条件の区分の、governance-4 が付いているときだけ評価する行。
+func keyPropertyGatedRows(n names) []simRow {
+	for _, s := range permissionSections(n, testKeyARN, "", testInstance) {
+		if s.gate == gateEc2Report {
+			return s.gated
+		}
+	}
+
+	return nil
 }
 
 func docsUnreadable(role, reason string) string {
@@ -812,8 +884,9 @@ func docsUnreadable(role, reason string) string {
 }
 
 // permExpected は、permissions の出力の行。governance・delegated・identityCenter・workload・budgets は条件つきの確認の
-// 区分の末尾の行（nil なら条件つきの確認をすべて ok とする）。
-func permExpected(governance, delegated, identityCenter, workload, budgets []string) []string {
+// 区分の末尾の行（nil なら条件つきの確認をすべて ok とする）。keyProperty は governance-4 が付いていないときだけ評価する
+// 行の区分の行（省けば、付いていない構成としてすべて ok とする）。
+func permExpected(governance, delegated, identityCenter, workload, budgets []string, keyProperty ...string) []string {
 	out := []string{"# S3 と IAM"}
 	out = append(out, expand(permS3Descs, "ok  ")...)
 	out = append(append(out, "# state の鍵"), expand(permKeyDescs, "ok  ")...)
@@ -855,7 +928,13 @@ func permExpected(governance, delegated, identityCenter, workload, budgets []str
 	out = append(append(out, budgets...), "# unlock-identity の role")
 	out = append(append(out, expand(permUnlockIdentityDescs, "ok  ")...), "# unlock の role")
 
-	return append(out, expand(permUnlockDescs, "ok  ")...)
+	out = append(append(out, expand(permUnlockDescs, "ok  ")...), "# 鍵の性質の条件で限った作成と設定（deployment-identity/ADR-0201 決定3・4）")
+
+	if keyProperty == nil {
+		keyProperty = expand(permKeyPropertyDescs, "ok  ")
+	}
+
+	return append(out, keyProperty...)
 }
 
 func Test_ctxEntry(t *testing.T) {
@@ -1530,7 +1609,7 @@ func Test_permissionSections(t *testing.T) {
 
 		rows := allRows(n, testKeyARN)
 
-		require.Len(t, rows, permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)
+		require.Len(t, rows, permissionsBase+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount+keyPropertyGated)
 
 		for _, r := range rows {
 			assert.NotEmpty(t, r.actions, r.desc())
@@ -1554,8 +1633,8 @@ func Test_permissionSections(t *testing.T) {
 		a0 := "arn:aws:kms:ap-northeast-1:<account>:key/00000000-0000-0000-0000-0000000000a0"
 		a1 := "arn:aws:kms:ap-northeast-1:<account>:key/00000000-0000-0000-0000-0000000000a1"
 
-		require.Len(t, masked, 5)
-		assert.Equal(t, []string{a0, a0, a1, a1, a1}, masked)
+		require.Len(t, masked, 9)
+		assert.Equal(t, []string{a0, a0, a1, a1, a1, a1, a1, a1, a0}, masked)
 	})
 
 	t.Run("各行の role・resource・context・判定・action の数が、表と独立に書いた desc の一覧と一致する", func(t *testing.T) {
@@ -1565,7 +1644,7 @@ func Test_permissionSections(t *testing.T) {
 		for _, l := range [][]string{
 			permS3Descs, permKeyDescs, permGovernanceDescs, permGovernanceGatedDescs, permDelegatedDescs, permDelegatedGatedDescs,
 			permIdentityCenterDescs, permIdentityCenterGatedDescs, permSLRDescs, permWorkloadDescs, permWorkloadGatedDescs,
-			permBudgetsDescs, permBudgetsGatedDescs, permUnlockIdentityDescs, permUnlockDescs,
+			permBudgetsDescs, permBudgetsGatedDescs, permUnlockIdentityDescs, permUnlockDescs, permKeyPropertyGatedDescs, permKeyPropertyDescs,
 		} {
 			descs = append(descs, expand(l, "")...)
 		}
@@ -1586,7 +1665,7 @@ func Test_permissionSections(t *testing.T) {
 
 		for _, s := range sections {
 			var descs []string
-			for _, r := range append(slices.Clone(s.rows), s.gated...) {
+			for _, r := range append(append(slices.Clone(s.rows), s.gated...), s.absentRows...) {
 				descs = append(descs, r.desc())
 			}
 
@@ -1618,6 +1697,14 @@ func Test_permissionSections(t *testing.T) {
 		for _, s := range sections {
 			if s.gate == gateNone {
 				assert.Empty(t, s.gated, s.heading)
+
+				continue
+			}
+
+			// 付いていないときの行を持つ区分は、付いているときの注記を持つ。
+			if len(s.absentRows) > 0 {
+				assert.NotEmpty(t, s.attachedNote, s.heading)
+				assert.True(t, s.reportGate || s.unknownNote != "", s.heading)
 
 				continue
 			}
@@ -1900,6 +1987,52 @@ func Test_permissionsSteps(t *testing.T) {
 		})
 	}
 
+	t.Run("account status report の policy が付いていれば、鍵の性質の条件で限った作成と設定を許さない行を確かめず、作成を対称暗号の鍵に限る行と注記を出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := permFake(t, okResult(governance4Attached), okResult(workloadAttached))
+		lines, err := run(t, f)
+
+		require.NoError(t, err)
+		assert.Equal(t, append(permExpected(nil, nil, nil, nil, nil, append(expand(permKeyPropertyGatedDescs, "ok  "), keyPropertyAttached)...),
+			"# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+keyPropertyGated+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 0 件"), lines)
+	})
+
+	for name, tc := range map[string]struct {
+		wrong, right int
+		decision     string
+	}{
+		"account status report の policy が付いていて、apply-identity が対称暗号の鍵の作成を許されていなければ、その行を NG": {0, 1, implicitDeny},
+		"account status report の policy が付いていて、apply-identity が非対称の署名の鍵の作成を許されていれば、その行を NG": {1, 0, allowed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			n := testNames("")
+			rows := keyPropertyGatedRows(n)
+			require.Len(t, rows, keyPropertyGated)
+
+			wrong := rows[tc.wrong]
+			require.NotEqual(t, tc.decision, wrong.want)
+
+			f := permFake(t, okResult(governance4Attached), okResult(workloadAttached))
+			f.handler = orElse(func(args []string) (awsResult, bool) {
+				if strings.Join(args[:len(args)-4], " ") != strings.Join(wrong.args(n), " ") {
+					return awsResult{}, false
+				}
+
+				return simResult(simActions(args), tc.decision), true
+			}, f.handler)
+
+			lines, err := run(t, f)
+
+			require.ErrorIs(t, err, errMismatch)
+			assert.Contains(t, lines, "NG  "+wrong.desc()+"（違う判定: kms:CreateKey="+tc.decision+"）")
+			assert.Contains(t, lines, "ok  "+rows[tc.right].desc())
+			assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+keyPropertyGated+governanceGated+delegatedGated+identityCenterGated+workloadGatedCount+budgetsGatedCount)+" 件のうち NG 1 件", lines[len(lines)-1])
+		})
+	}
+
 	t.Run("apply-identity に Identity Center の読み取りの policy が付いていれば、名前を添えて NG とし、インスタンスを読まない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1977,7 +2110,8 @@ func Test_permissionsSteps(t *testing.T) {
 			[]string{"NG  apply-identity: list-attached-role-policies を読めないので、IAM Identity Center の policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{"NG  apply: list-attached-role-policies を読めないので、workload の5つの policy が付いているかを決められない（呼び出しが失敗: denied）"},
 			[]string{budgetsUnknown},
-		)...), "# 結果: "+strconv.Itoa(permissionsBase+5)+" 件のうち NG 5 件（確かめていない区分 2）"), lines)
+			keyPropertyUnknown,
+		)...), "# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+5)+" 件のうち NG 5 件（確かめていない区分 3）"), lines)
 	})
 
 	t.Run("統制の policy を読めなければ NG を数え、委任管理者の区分だけを確かめていない区分に数える", func(t *testing.T) {
@@ -1989,7 +2123,8 @@ func Test_permissionsSteps(t *testing.T) {
 		assert.Contains(t, lines, delegatedUnknown)
 		// 統制の NG と、同じ一覧を読めないので apply-identity の文書を読めない NG。
 		assert.Contains(t, lines, docsUnreadable("apply-identity", "呼び出しが失敗: denied"))
-		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase+workloadGatedCount+budgetsGatedCount+3)+" 件のうち NG 3 件（確かめていない区分 1）", lines[len(lines)-1])
+		assert.Contains(t, lines, keyPropertyUnknown)
+		assert.Equal(t, "# 結果: "+strconv.Itoa(permissionsBase-keyPropertyRows+workloadGatedCount+budgetsGatedCount+3)+" 件のうち NG 3 件（確かめていない区分 2）", lines[len(lines)-1])
 	})
 
 	t.Run("workload の policy を読めなければ NG を数え、budgets の注記だけを確かめていない区分に数える", func(t *testing.T) {
@@ -2054,8 +2189,14 @@ func Test_permissionsSteps(t *testing.T) {
 
 		var ctxRows, planCtxRows int
 
+		// governance-4 の付いていない構成なので、鍵の性質の条件の区分の条件つきの行は評価しない。
+		notRun := map[string]bool{}
+		for _, r := range keyPropertyGatedRows(n) {
+			notRun[r.desc()] = true
+		}
+
 		for _, r := range allRows(n, testKeyARN) {
-			if len(r.context) == 0 {
+			if len(r.context) == 0 || notRun[r.desc()] {
 				continue
 			}
 
@@ -2725,6 +2866,60 @@ func Test_identityCenterGate(t *testing.T) {
 
 		require.ErrorIs(t, err, errAWSStart)
 	})
+}
+
+func Test_ec2ReportGate(t *testing.T) {
+	t.Parallel()
+
+	n := testNames("")
+
+	for name, tc := range map[string]struct {
+		r     awsResult
+		state gateState
+	}{
+		"governance-4 が付いていれば attached": {okResult(governance4Attached), gateAttached},
+		"付いていなければ absent":               {okResult(governanceAttached), gateAbsent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			g, err := ec2ReportGate(newQuery(verifyFake(t, map[string]awsResult{attachedIdentityKey: tc.r}, nil).fn, testRegion), n)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.state, g.state)
+		})
+	}
+
+	t.Run("読めなければ unknown で、NG の確認を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		g, err := ec2ReportGate(newQuery(verifyFake(t, map[string]awsResult{attachedIdentityKey: failed("denied")}, nil).fn, testRegion), n)
+
+		require.NoError(t, err)
+		assert.Equal(t, gateUnknown, g.state)
+		assert.Equal(t, "apply-identity: list-attached-role-policies を読めないので、account status report の policy が付いているかを決められない", g.ng.desc)
+	})
+}
+
+func Test_ec2ReportGateOf(t *testing.T) {
+	t.Parallel()
+
+	n := testNames("")
+
+	for name, tc := range map[string]struct {
+		got   []string
+		state gateState
+	}{
+		"governance-4 が在れば attached": {[]string{"tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-apply-identity-governance-4"}, gateAttached},
+		"governance-4 が無ければ absent":  {[]string{"tabp-admin-ci-apply-identity-manage", "tabp-admin-ci-apply-identity-governance-3"}, gateAbsent},
+		"空なら absent":                 {nil, gateAbsent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tc.state, ec2ReportGateOf(n, tc.got).state)
+		})
+	}
 }
 
 func Test_identityCenterGateOf(t *testing.T) {

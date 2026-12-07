@@ -49,7 +49,10 @@ variables {
   plan_output_bucket_arn          = "arn:aws:s3:::tabp-admin-tfplan-111111111111-ap-northeast-1-an"
   apply_output_bucket_arn         = "arn:aws:s3:::tabp-admin-tfapply-111111111111-ap-northeast-1-an"
   state_key_arn                   = "arn:aws:kms:ap-northeast-1:111111111111:key/00000000-0000-0000-0000-000000000000"
+  output_key_arn                  = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-0000-0000-0000-000000000000"
   identity_center_manage_role_arn = "arn:aws:iam::444444444444:role/tabp-admin-ci-apply-identity"
+  ec2_report_manage_role_arn      = "arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"
+  ec2_report_plan_role_arn        = "arn:aws:iam::111111111111:role/tabp-admin-ci-plan"
 }
 
 override_data {
@@ -136,6 +139,66 @@ run "outputs" {
     condition     = output.identity_center_instance_arn == null
     error_message = "identity_center が null のとき、identity_center_instance_arn は null です。"
   }
+
+  assert {
+    condition = output.ec2_report == {
+      bucket_name    = "tabp-ec2-report-111111111111-ap-northeast-1-an"
+      bucket_arn     = "arn:aws:s3:::tabp-ec2-report-111111111111-ap-northeast-1-an"
+      role_arn       = "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"
+      key_alias_name = "alias/tabp-ec2-report"
+    }
+    error_message = "ec2_report が、report の Bucket の名前と ARN・role の ARN・鍵の alias を返していません。"
+  }
+
+  assert {
+    condition     = module.ec2_report.bucket_name == output.ec2_report.bucket_name && module.ec2_report.role_arn == output.ec2_report.role_arn
+    error_message = "ec2_report が、internal/ec2-report の出力を返していません。"
+  }
+}
+
+# identity_center の有無によらず、report の構成物を作る（organization-baseline/ADR-0102）。
+run "ec2_report_without_identity_center" {
+  command = plan
+
+  assert {
+    condition     = var.identity_center == null && output.ec2_report.role_arn == "arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"
+    error_message = "identity_center が null のときも、report の role を作っていません。"
+  }
+}
+
+
+# Key Policy の管理は apply-identity（鍵の削除を除く）と break-glass の role に、読み取りは plan の role に名指す（organization-baseline/ADR-0102 決定3・5）。
+run "ec2_report_key_principals" {
+  command = plan
+
+  assert {
+    condition = [for s in jsondecode(module.ec2_report.key_policy).Statement : s.Principal.AWS] == [
+      ["arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"],
+      ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"],
+      ["arn:aws:iam::111111111111:role/tabp-admin-ci-plan"],
+      ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"],
+    ]
+    error_message = "report の鍵の Key Policy が、管理に ec2_report_manage_role_arn と break-glass の role を順に、読み取りに ec2_report_plan_role_arn を、暗号操作に report の role を名指していません。"
+  }
+
+  assert {
+    condition     = !contains(jsondecode(module.ec2_report.key_policy).Statement[0].Action, "kms:ScheduleKeyDeletion") && contains(jsondecode(module.ec2_report.key_policy).Statement[1].Action, "kms:ScheduleKeyDeletion")
+    error_message = "report の鍵の削除が、ec2_report_manage_role_arn に許されているか、break-glass の role に許されていません。"
+  }
+}
+
+# 段4 の実行者は、state-backend と同じ入力で受け、report の鍵の管理者として名指す（organization-baseline/ADR-0102 決定3）。
+run "ec2_report_key_bootstrap_executor" {
+  command = plan
+
+  variables {
+    bootstrap_executor_user_name = "tabp-bootstrap"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(module.ec2_report.key_policy).Statement : s.Principal.AWS] == [["arn:aws:iam::111111111111:role/tabp-admin-ci-apply-identity"], ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"], ["arn:aws:iam::111111111111:role/tabp-admin-ci-plan"], ["arn:aws:iam::111111111111:role/ec2-report/tabp-ec2-report"], ["arn:aws:iam::111111111111:user/tabp-bootstrap"]]
+    error_message = "bootstrap_executor_user_name の user が、report の鍵の5つ目の文に名指されていません。"
+  }
 }
 
 run "identity_center_outputs" {
@@ -170,13 +233,15 @@ run "identity_center_outputs" {
     condition = (
       module.access[0].organization_admin_deny_resources.DenyBootstrapBucketChange == flatten([for b in [var.state_bucket_arn, var.plan_output_bucket_arn, var.apply_output_bucket_arn] : [b, "${b}/*"]])
       && module.access[0].organization_admin_deny_resources.DenyStateKeyChange == var.state_key_arn
+      && module.access[0].organization_admin_deny_resources.DenyOutputKeyChange == var.output_key_arn
+      && var.output_key_arn != var.state_key_arn
       && module.access[0].organization_admin_deny_resources.DenyCiIdentityChange == [
         "arn:aws:iam::444444444444:role/tabp-admin-ci-*",
         "arn:aws:iam::444444444444:policy/tabp-admin-ci-*",
         "arn:aws:iam::444444444444:oidc-provider/token.actions.githubusercontent.com",
       ]
     )
-    error_message = "organization_admin の Deny が、渡した3つの Bucket・state の鍵と、組織の管理アカウントの CI の role を名指していません。"
+    error_message = "organization_admin の Deny が、渡した3つの Bucket・state の鍵・出力の鍵と、組織の管理アカウントの CI の role を名指していません。"
   }
 }
 

@@ -1,7 +1,7 @@
 # deployment-identity の規則を、宣言した instance（lib/instances.rego。reference のメンバーの形の instance）ごとに評価し直す
 # （conftest/plan/README.md の plan.deployment_identity_instances）。入力は lib.member_view で instance を正規の接頭辞へ付け替え、
 # 宣言は lib.member_decl で管理アカウントにだけ在る policy を除き、lib.member_form を真にし、lib.instance_env に instance の
-# env を与える。9つの package の規則は正規の形のまま、メンバーの instance にも効く。
+# env を与える。11の package の規則は正規の形のまま、メンバーの instance にも効く。
 package plan.deployment_identity_instances
 
 import data.plan.lib
@@ -80,7 +80,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-DIM-00] instance %s の env %s が、%s の名前 %v の env と一致しません", [i.name, i.env, rc.address, name])
 }
 
-# メンバーの形の instance が無ければ、下の規則はどれも何も見ていない。この package は reference の plan にだけ掛かる。
+# メンバーの形の instance が無ければ、下の規則はどれも何も見ていない。
 deny contains msg if {
 	count(members) == 0
 	msg := "[PLAN-DIM-00] 入力に、宣言したメンバーの形の instance（state_backend.instances）がありません。reference に置いてください"
@@ -137,5 +137,18 @@ deny contains msg if {
 deny contains msg if {
 	some i in members
 	some m in data.plan.deployment_identity_policy_inventory.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
+	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
+}
+
+deny contains msg if {
+	some i in members
+	some m in data.plan.deployment_identity_integration_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env
+	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
+}
+
+deny contains msg if {
+	some i in members
+	management := lib.canonical_account
+	some m in data.plan.deployment_identity_cleanup_role.deny with input as lib.member_view(i) with data.policy_plan as lib.member_decl with data.plan.lib.member_form as true with data.plan.lib.instance_env as i.env with data.plan.lib.instance_management_account as management
 	msg := sprintf("[PLAN-DIM-01] instance %s: %s", [i.name, m])
 }

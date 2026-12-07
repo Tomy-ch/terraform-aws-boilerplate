@@ -15,6 +15,7 @@ module "deployment_identity" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-admin-tfstate-123456789012-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::123456789012:user/break-glass/break-glass-1", "arn:aws:iam::123456789012:user/break-glass/break-glass-2", "arn:aws:iam::123456789012:group/break-glass/break-glass", "arn:aws:iam::123456789012:role/break-glass/tabp-break-glass"]
@@ -24,6 +25,12 @@ module "deployment_identity" {
 
   identity_center_instance_arn       = "arn:aws:sso:::instance/ssoins-0000000000000000"
   identity_center_member_account_ids = { security = "111111111111" }
+
+  ec2_report = {
+    bucket_arn     = "arn:aws:s3:::tabp-ec2-report-123456789012-ap-northeast-1-an"
+    role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
+    key_alias_name = "alias/tabp-ec2-report"
+  }
 }
 
 provider "aws" {
@@ -47,6 +54,7 @@ module "deployment_identity_security" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-security-tfstate-111111111111-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-security-tfplan-111111111111-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-security-tfapply-111111111111-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::111111111111:role/break-glass/tabp-break-glass"]
@@ -74,8 +82,39 @@ module "deployment_identity_log_archive" {
   }
   state_bucket_arn        = "arn:aws:s3:::tabp-log-archive-tfstate-222222222222-ap-northeast-1-an"
   state_key_arn           = "arn:aws:kms:ap-northeast-1:222222222222:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:222222222222:key/5678abcd-12ab-34cd-56ef-1234567890ab"
   plan_output_bucket_arn  = "arn:aws:s3:::tabp-log-archive-tfplan-222222222222-ap-northeast-1-an"
   apply_output_bucket_arn = "arn:aws:s3:::tabp-log-archive-tfapply-222222222222-ap-northeast-1-an"
   break_glass_arns        = ["arn:aws:iam::222222222222:role/break-glass/tabp-break-glass"]
+  management_account_id   = "123456789012"
+}
+
+# 検証の role と掃除の role は sandbox にだけ在る（deployment-identity/ADR-0201 決定23・24）。Policy Test の
+# plan.deployment_identity_integration_role と plan.deployment_identity_cleanup_role が見る。
+provider "aws" {
+  alias  = "sandbox"
+  region = "ap-northeast-1"
+}
+
+module "deployment_identity_sandbox" {
+  source = "../"
+  providers = {
+    aws = aws.sandbox
+  }
+
+  project = "tabp"
+  env     = "sandbox"
+  github = {
+    owner         = "Tomy-ch"
+    owner_id      = "182787471"
+    repository    = "terraform-aws-boilerplate"
+    repository_id = "1370808564"
+  }
+  state_bucket_arn        = "arn:aws:s3:::tabp-sandbox-tfstate-333333333333-ap-northeast-1-an"
+  state_key_arn           = "arn:aws:kms:ap-northeast-1:333333333333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:333333333333:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  plan_output_bucket_arn  = "arn:aws:s3:::tabp-sandbox-tfplan-333333333333-ap-northeast-1-an"
+  apply_output_bucket_arn = "arn:aws:s3:::tabp-sandbox-tfapply-333333333333-ap-northeast-1-an"
+  break_glass_arns        = ["arn:aws:iam::333333333333:role/break-glass/tabp-break-glass"]
   management_account_id   = "123456789012"
 }

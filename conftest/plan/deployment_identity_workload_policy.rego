@@ -63,7 +63,7 @@ overlapping_prefixes if {
 
 well_formed if {
 	is_object(wl)
-	object.keys(wl) == object.keys(policy_suffixes) | {"boundaries", "usecases", "service_linked_roles", "account_iam_writes", "apply_only_denies"}
+	object.keys(wl) == object.keys(policy_suffixes) | {"boundaries", "usecases", "service_linked_roles", "account_iam_writes", "sandbox_account_iam_writes", "apply_only_denies"}
 	every k, _ in policy_suffixes {
 		nonempty_string(wl[k])
 	}
@@ -85,7 +85,12 @@ well_formed if {
 	is_array(wl.account_iam_writes)
 	every x in wl.account_iam_writes {
 		is_string(x)
-		regex.match(`^iam:(Create|Delete|Update)Account(PasswordPolicy|Alias)$`, x)
+		regex.match(`^iam:(Create|Delete|Update)AccountPasswordPolicy$`, x)
+	}
+	is_array(wl.sandbox_account_iam_writes)
+	every x in wl.sandbox_account_iam_writes {
+		is_string(x)
+		regex.match(`^iam:(Create|Delete)AccountAlias$`, x)
 	}
 	nonempty_string(apply_policy)
 }
@@ -147,7 +152,7 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の空でない配列）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy か alias の作成・更新・削除の iam: の Action の配列）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の空でない配列）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {
@@ -272,6 +277,15 @@ service_linked(s, a, r) if {
 account_iam_write(a, r) if {
 	r == "*"
 	a in {lower(x) | some x in wl.account_iam_writes}
+}
+
+# account alias の書き込みは、env が sandbox の instance にだけ許す（account-baseline/ADR-0104、deployment-identity/ADR-0201 決定13）。
+account_iam_write(a, r) if {
+	r == "*"
+
+	# instance_env の既定は null で、型の検査が文字列との比較を拒むので、表記で比べる。
+	sprintf("%v", [lib.instance_env]) == "sandbox"
+	a in {lower(x) | some x in wl.sandbox_account_iam_writes}
 }
 
 condition_values(s, op, key) := lib.as_array(object.get(object.get(object.get(s, "Condition", {}), op, {}), key, []))
