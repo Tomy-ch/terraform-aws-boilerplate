@@ -114,6 +114,9 @@
       ],
       "aws_ssoadmin_permission_set_inline_policy": [
         "inline_policy"
+      ],
+      "aws_vpc_endpoint": [
+        "policy"
       ]
     },
     "required_documents": [
@@ -124,7 +127,8 @@
       "aws_ecr_repository_policy",
       "aws_sns_topic_policy",
       "aws_cloudwatch_log_resource_policy",
-      "aws_ssoadmin_permission_set_inline_policy"
+      "aws_ssoadmin_permission_set_inline_policy",
+      "aws_vpc_endpoint"
     ],
     "deployment_identity": {
       "module": "module.deployment_identity.",
@@ -638,6 +642,91 @@
         "aws_subnet",
         "aws_vpc"
       ]
+    },
+    "private_aws_access": {
+      "module_prefix": "module.private_aws_access.",
+      "allowed_types": [
+        "aws_cloudwatch_metric_alarm",
+        "aws_security_group",
+        "aws_vpc_endpoint",
+        "aws_vpc_security_group_ingress_rule"
+      ],
+      "account": "123456789012",
+      "region": "ap-northeast-1",
+      "security_groups": {
+        "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"image_pull\"]": [
+          "sg-0a00000000000000a",
+          "sg-0b00000000000000b"
+        ],
+        "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"log_write\"]": [
+          "sg-0a00000000000000a",
+          "sg-0b00000000000000b"
+        ],
+        "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"secret_read\"]": [
+          "sg-0a00000000000000a"
+        ]
+      },
+      "interface_endpoints": {
+        "module.private_aws_access.module.interface_endpoints.aws_vpc_endpoint.this[\"ecr.api\"]": {
+          "service": "ecr.api",
+          "security_groups": [
+            "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"image_pull\"]"
+          ],
+          "actions": [
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:BatchGetImage",
+            "ecr:GetAuthorizationToken",
+            "ecr:GetDownloadUrlForLayer"
+          ]
+        },
+        "module.private_aws_access.module.interface_endpoints.aws_vpc_endpoint.this[\"ecr.dkr\"]": {
+          "service": "ecr.dkr",
+          "security_groups": [
+            "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"image_pull\"]"
+          ],
+          "actions": [
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:BatchGetImage",
+            "ecr:GetAuthorizationToken",
+            "ecr:GetDownloadUrlForLayer"
+          ]
+        },
+        "module.private_aws_access.module.interface_endpoints.aws_vpc_endpoint.this[\"logs\"]": {
+          "service": "logs",
+          "security_groups": [
+            "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"log_write\"]"
+          ],
+          "actions": [
+            "logs:CreateLogStream",
+            "logs:PutLogEvents"
+          ]
+        },
+        "module.private_aws_access.module.interface_endpoints.aws_vpc_endpoint.this[\"secretsmanager\"]": {
+          "service": "secretsmanager",
+          "security_groups": [
+            "module.private_aws_access.module.interface_endpoints.aws_security_group.this[\"secret_read\"]"
+          ],
+          "actions": [
+            "secretsmanager:GetSecretValue"
+          ]
+        }
+      },
+      "gateway_endpoint": {
+        "address": "module.private_aws_access.module.gateway_endpoint[0].aws_vpc_endpoint.s3",
+        "route_table_ids": [
+          "rtb-0123456789abcdef0",
+          "rtb-0123456789abcdef1",
+          "rtb-0123456789abcdef2"
+        ],
+        "layer_objects_arn": "arn:aws:s3:::prod-ap-northeast-1-starport-layer-bucket/*"
+      },
+      "alarms": "module.private_aws_access.module.interface_endpoints.aws_cloudwatch_metric_alarm.packets_dropped",
+      "subnet_ids": [
+        "subnet-0123456789abcdef0",
+        "subnet-0123456789abcdef1",
+        "subnet-0123456789abcdef2"
+      ],
+      "principal_only_actions": []
     },
     "dns_zone": {
       "zone": "module.dns_zone.module.zone.aws_route53_zone.this",
