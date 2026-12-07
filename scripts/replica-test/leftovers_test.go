@@ -463,7 +463,13 @@ func Test_run_cleanupWithoutDeletes(t *testing.T) {
 			t.Parallel()
 
 			h := newHarness(t, nil)
-			h.fs.Files["decl.json"] = []byte(noDeleteJSON)
+			h.d.readFile = func(path string) ([]byte, error) {
+				if path != "decl.json" {
+					t.Errorf("宣言のほかを読んだ: %s", path)
+				}
+
+				return []byte(noDeleteJSON), nil
+			}
 
 			var out bytes.Buffer
 

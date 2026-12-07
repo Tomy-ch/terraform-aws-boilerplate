@@ -89,6 +89,31 @@ func Test_job_leftoversReport(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("空の一覧を受ける種類の1つだけが空でも、その種類の行を出し、見つけた余剰を報告に書いて errUnproven", func(t *testing.T) {
+		t.Parallel()
+
+		r := noDeleteEmpty(t)
+		r["logs describe-delivery-sources"] = names(t, "deliverySources", "name", noDeletePast+"-sandbox-audit-access-log")
+		r["logs describe-delivery-destinations"] = names(t, "deliveryDestinations", "name", noDeletePast+"-sandbox-audit-access-log")
+		r["cloudwatch describe-alarms"] = names(t, "MetricAlarms", "AlarmName", noDeletePast+"-sandbox-audit-cfg-x")
+		r["cloudtrail describe-trails"] = names(t, "trailList", "Name", noDeletePast+"-sandbox-audit-it")
+		h, dir := noDelete(t, r)
+
+		var out bytes.Buffer
+
+		_, err := run(reportArgs(dir), &out, h.d)
+		require.ErrorIs(t, err, errUnproven)
+		assert.Equal(t, 1, strings.Count(out.String(), "⚠️"))
+		assert.Contains(t, out.String(), "⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）\n診断: kind=residue; resource=log-group; count=0\n")
+
+		raw, err := os.ReadFile(filepath.Join(dir, reportFile))
+		require.NoError(t, err)
+
+		var got leftoversReport
+		require.NoError(t, json.Unmarshal(raw, &got))
+		assert.Contains(t, got.Undeletable, held{Resource: "cloudtrail-trail", ID: noDeletePast + "-sandbox-audit-it", Reason: heldNoDelete})
+	})
+
 	t.Run("空の一覧を受ける種類がどれも資源を持てば、空の行を出さず、消さない余剰で 1", func(t *testing.T) {
 		t.Parallel()
 

@@ -661,6 +661,39 @@ func Test_job_checkEntries(t *testing.T) {
 		assert.Equal(t, testDiffers, out)
 	})
 
+	scheduled := func(t *testing.T) declaration {
+		t.Helper()
+
+		d, err := readDeclaration(func(string) ([]byte, error) {
+			return []byte(`{"usecase":"keyed","name_prefix":"itky","project_max_length":16,
+"kinds":{"kms-key":{"keys":[{"arn_output":"key_arn","id_output":"key_id"}],"delete":"schedule"}},
+"residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"probes":["check"],"destroy":["clean"]}`), nil
+		}, "keyed.json")
+		require.NoError(t, err)
+
+		return d
+	}
+
+	t.Run("state-backend のほかの usecase も、消す種類を宣言すれば、掃除の入口が要る", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+			return append(entries("state-backend"), testEntry("keyed")), nil
+		}
+
+		out, err := check(h, scheduled(t), testDecl(t))
+		require.NoError(t, err)
+		assert.Equal(t, cleanupDiffers, out)
+
+		h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("keyed", "state-backend"), nil }
+
+		out, err = check(h, scheduled(t), testDecl(t))
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
 	t.Run("入口が1件も無ければ、検証と掃除の両方で NG", func(t *testing.T) {
 		t.Parallel()
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -127,11 +128,12 @@ func Test_listNames(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"list の欄が無い":      `{}`,
-		"list の欄が null":   `{"logGroups":null}`,
-		"続きの頁（nextToken）": `{"logGroups":[],"nextToken":"t"}`,
-		"name の欄が無い要素":    `{"logGroups":[{"arn":"x"}]}`,
-		"空の出力":            ``,
+		"list の欄が無い":       `{}`,
+		"list の欄が null":    `{"logGroups":null}`,
+		"続きの頁（nextToken）":  `{"logGroups":[],"nextToken":"t"}`,
+		"nextToken が null": `{"logGroups":[],"nextToken":null}`,
+		"name の欄が無い要素":     `{"logGroups":[{"arn":"x"}]}`,
+		"空の出力":             ``,
 	} {
 		t.Run("emptyOK でも、"+name+"なら replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -190,6 +192,9 @@ func Test_truncated(t *testing.T) {
 		"NextToken が在る":                     {`{"NextToken":"t"}`, true},
 		"nextToken が在る（logs の応答の綴り）":        {`{"nextToken":"t"}`, true},
 		"nextToken が空":                      {`{"logGroups":[],"nextToken":""}`, false},
+		"nextToken が null":                  {`{"logGroups":[],"nextToken":null}`, true},
+		"NextMarker が null":                 {`{"NextMarker":null}`, true},
+		"IsTruncated が null":                {`{"IsTruncated":null}`, true},
 		"IsTruncated が真偽値でない":               {`{"IsTruncated":"no"}`, true},
 		"Marker が文字列でない":                    {`{"Marker":1}`, true},
 	} {
@@ -1051,6 +1056,13 @@ const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_
 "cloudtrail-trail":{"names":[{"name":"sandbox-audit-it","output":"trail_name"}],"delete":"none"}},
 "residue":[],"probes":["retention"],"destroy":["clean"]}`
 
+// keyedNoDeleteJSON は、消さない鍵と、空の一覧を受ける種類を一緒に宣言する。
+const keyedNoDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+"kinds":{"kms-key":{"keys":[{"arn_output":"key_arn","id_output":"key_id"}],"delete":"none"},
+"log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"}},
+"residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"probes":["retention"],"destroy":["clean"]}`
+
 const (
 	noDeleteRun  = "itae1a2b3c"
 	noDeletePast = "itae9z8y7x"
@@ -1197,6 +1209,32 @@ func Test_checkResidue_addedKinds(t *testing.T) {
 		assert.NotContains(t, out, "✅")
 	})
 
+	t.Run("空の一覧を受ける種類だけの宣言で、正の対照が通っていなければ、「残っていない」の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		d := withCounts(t, noDeleteDecl(t), map[string]int{"log-group": 1})
+
+		var unproven []string
+
+		out, err := runCheck(t, func(r *replica.Report) { unproven = checkResidue(r, d, inventory{}, noDeleteRun, nil, now, false) })
+		require.NoError(t, err)
+		assert.Equal(t, []string{"log-group"}, unproven)
+		assert.NotContains(t, out, "✅")
+	})
+
+	t.Run("鍵と一緒に宣言しても、正の対照が通っていなければ、空の一覧を受ける種類を返す", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := readDeclaration(func(string) ([]byte, error) { return []byte(keyedNoDeleteJSON), nil }, "decl.json")
+		require.NoError(t, err)
+
+		var unproven []string
+
+		_, err = runCheck(t, func(r *replica.Report) { unproven = checkResidue(r, d, inventory{}, noDeleteRun, nil, now, false) })
+		require.NoError(t, err)
+		assert.Equal(t, []string{"log-group"}, unproven)
+	})
+
 	for kind, set := range map[string]func(*inventory){
 		"log-group":                func(inv *inventory) { inv.logGroups = []string{noDeletePast + "-x"} },
 		"log-delivery-source":      func(inv *inventory) { inv.deliverySources = []string{noDeletePast + "-x"} },
@@ -1235,7 +1273,23 @@ func Test_job_presentPassed(t *testing.T) {
 	t.Run("空の一覧を受ける種類を宣言しない usecase は、結果を読まずに true", func(t *testing.T) {
 		t.Parallel()
 
-		assert.True(t, passed(t, testDecl(t), func(h *harness) { h.fs.FailRead[presentResult] = true }))
+		h := newHarness(t, nil)
+		h.d.readFile = func(path string) ([]byte, error) {
+			t.Errorf("結果を読んだ: %s", path)
+
+			return nil, os.ErrNotExist
+		}
+
+		assert.True(t, (&job{o: awsOpts("residue"), decl: testDecl(t), d: h.d}).presentPassed())
+	})
+
+	t.Run("読み取りが、0 の中身と一緒に失敗を返しても false", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readFile = func(string) ([]byte, error) { return []byte("0\n"), os.ErrPermission }
+
+		assert.False(t, (&job{o: awsOpts("residue"), decl: noDeleteDecl(t), d: h.d}).presentPassed())
 	})
 
 	t.Run("present の結果が 0 なら true", func(t *testing.T) {

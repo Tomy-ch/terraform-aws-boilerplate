@@ -237,6 +237,8 @@ func TestKind_Form_addedKinds(t *testing.T) {
 		assert.True(t, match("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"))
 		assert.True(t, match("itae1a2b-sandbox-audit-cfg-replication-failed"))
 		assert.False(t, match("itae1a2b-sandbox-audit-11111111111-ap-northeast-1-an-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-1111111111111-ap-northeast-1-an-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-11111111111a-ap-northeast-1-an-delivery-stalled"))
 		assert.False(t, match("itae1a2b-sandbox-audit-111111111111-us-east-1-an-delivery-stalled"))
 		assert.False(t, match("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-delivery-stalled"))
 		assert.False(t, match("itae1a2b-sandbox-audit-{account-region}-delivery-stalled"))

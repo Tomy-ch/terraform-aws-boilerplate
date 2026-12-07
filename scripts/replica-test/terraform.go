@@ -84,6 +84,11 @@ func (j *job) apply() error {
 		return xerrors.Wrap(replica.ErrRecord, "記録を組めません")
 	}
 
+	// residue は、記録と正の対照の結果を、同じ run のものとして読む。記録を書き換える前に、前の記録の run の結果を残さない。
+	if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
+		return err
+	}
+
 	if err := j.d.writeFile(filepath.Join(j.o.work, replica.RecordFile), append(raw, '\n'), 0o600); err != nil {
 		return xerrors.Wrap(replica.ErrRecord, "記録を書けません")
 	}

@@ -142,11 +142,36 @@ func Test_job_apply(t *testing.T) {
 
 		require.NoError(t, h.job(t, tfOpts("apply"), &out).apply())
 		assert.Equal(t, "lock", string(h.fs.Files[fixture+"/.terraform.lock.hcl"]))
-		assert.Equal(t, []string{work}, h.fs.Dirs)
+		assert.Equal(t, []string{work, filepath.Join(work, replica.ResultsDir)}, h.fs.Dirs)
 		assert.JSONEq(t, toJSON(t, testRecord()), string(h.fs.Files[recordPath]))
 		assert.Equal(t, 0o600, int(h.fs.Perms[recordPath]))
 		assert.Equal(t, "✅ fixture を apply し、複製の名前を記録した\n", out.String())
 		assert.Empty(t, h.aws.Calls)
+	})
+
+	t.Run("記録を書く前に、前の run の正の対照の結果を 2 で置き直す", func(t *testing.T) {
+		t.Parallel()
+
+		h := setup(t, applySteps(t)...)
+		presentResult := filepath.Join(work, replica.ResultsDir, replica.StepPresent)
+		h.fs.Files[presentResult] = []byte("0\n")
+
+		var out bytes.Buffer
+
+		require.NoError(t, h.job(t, tfOpts("apply"), &out).apply())
+		assert.Equal(t, "2\n", string(h.fs.Files[presentResult]))
+	})
+
+	t.Run("正の対照の結果を置き直せなければ、記録を書かずに replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := setup(t, applySteps(t)...)
+		h.fs.FailWrite[filepath.Join(work, replica.ResultsDir, replica.StepPresent)] = true
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, h.job(t, tfOpts("apply"), &out).apply(), replica.ErrPrecondition)
+		assert.NotContains(t, h.fs.Files, recordPath)
 	})
 
 	for name, c := range map[string]struct {

@@ -176,19 +176,19 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, emptyOK bool, arg
 }
 
 // truncated は、aws の一覧の応答が続きの頁を示すか（IsTruncated・Truncated が true か、Marker・NextMarker・
-// ContinuationToken・NextToken・nextToken が空でない）を返します。aws CLI v2 は既定で頁を繋ぐので、続きが残る応答は想定の外であり、
+// ContinuationToken・NextToken・nextToken が空でない。欄が在って null か型が違うものも、読めない応答として true）を返します。aws CLI v2 は既定で頁を繋ぐので、続きが残る応答は想定の外であり、
 // 残りの頁の資源を見ないまま照合を通さない。
 func truncated(body map[string]json.RawMessage) bool {
 	for _, k := range []string{"IsTruncated", "Truncated"} {
-		var b bool
-		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &b) != nil || b) {
+		var b *bool
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &b) != nil || b == nil || *b) {
 			return true
 		}
 	}
 
 	for _, k := range []string{"Marker", "NextMarker", "ContinuationToken", "NextToken", "nextToken"} {
-		var s string
-		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &s) != nil || s != "") {
+		var s *string
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &s) != nil || s == nil || *s != "") {
 			return true
 		}
 	}
@@ -563,7 +563,7 @@ func (j *job) residue() error {
 		keyIDs = rec.KeyIDs()
 	}
 
-	// 記録は -run と -region に照らして読むので、記録が在れば、作業ディレクトリの結果はこの run のものである。
+	// 記録は -run と -region に照らして読み、apply は記録を書く前に正の対照の結果を置き直すので、記録が在れば、結果はこの run のものである。
 	if unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), found && j.presentPassed()); len(unproven) > 0 {
 		return errUnproven
 	}

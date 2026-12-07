@@ -678,6 +678,13 @@ func TestDeclaration_invalid_addedKinds(t *testing.T) {
 		assert.True(t, d.Form("metric-alarm", "ap-northeast-1").MatchString("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"))
 	})
 
+	t.Run("語に隣り合う11桁の数字は、12桁の字面と数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-12345678901{account-region}-x"))
+		require.NoError(t, err)
+	})
+
 	for name, raw := range map[string]string{
 		"AccountRegionToken を2つ持つ name":          swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-{account-region}-{account-region}-x"),
 		"AccountRegionToken を書けない種類の name が語を持つ": swap(t, "sandbox-audit-access-log", "sandbox-{account-region}-access-log"),
