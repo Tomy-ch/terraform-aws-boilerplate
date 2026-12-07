@@ -13,15 +13,22 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// resultsDir は、目的ごとの終了コードを置く、作業ディレクトリからの相対の名前。
 const resultsDir = "results"
 
-// steps は、verdict が結果を読む目的の名前。make が起動する順に並べる。leftover.Step は照合（scripts/replica-test の
-// leftovers）が同じ作業ディレクトリへ書く結果で、この道具は書かない。
-var steps = []string{leftover.Step, "guard", "nuke-" + modeDryRun}
+const (
+	stepGuard    = "guard"
+	stepDryRun   = "nuke-" + modeDryRun
+	stepRemove   = "nuke-" + modeRemove
+	stepSchedule = "schedule-keys"
+)
 
-// ownSteps は、この道具が結果を書く目的。guard が置き直すのはこれだけで、先に走った照合の結果は消さない。
-var ownSteps = []string{"guard", "nuke-" + modeDryRun}
+// steps は、verdict が結果を読む目的の名前。make が起動する順に並べる。leftover.Step と leftover.PostcheckStep は照合と
+// 削除の後の照合（scripts/replica-test の leftovers と postcheck）が同じ作業ディレクトリへ書く結果で、この道具は書かない。
+var steps = []string{leftover.Step, stepGuard, stepDryRun, stepRemove, stepSchedule, leftover.PostcheckStep}
+
+// ownSteps は、この道具が結果を書く目的。guard が置き直すのはこれだけで、先に走った照合の結果は消さない（削除の後の照合の
+// 結果は、照合が最初に置き直す）。
+var ownSteps = []string{stepGuard, stepDryRun, stepRemove, stepSchedule}
 
 var errUndecided = xerrors.New("❌ 判定できない目的があります")
 
@@ -32,6 +39,8 @@ func (o options) step() string {
 		return ""
 	case "nuke":
 		return o.mode + "-" + o.nukeMode
+	case "schedule-keys":
+		return stepSchedule
 	}
 
 	return o.mode
@@ -48,7 +57,6 @@ func resetResults(d deps, work string) error {
 	return nil
 }
 
-// writeResult は、目的の終了コードを作業ディレクトリの results/<目的> へ書きます。
 func writeResult(d deps, work, step string, code int) error {
 	dir := filepath.Join(work, resultsDir)
 	if err := d.mkdirAll(dir, 0o700); err != nil {
@@ -57,6 +65,30 @@ func writeResult(d deps, work, step string, code int) error {
 
 	if err := d.writeFile(filepath.Join(dir, step), []byte(strconv.Itoa(code)+"\n"), 0o600); err != nil {
 		return xerrors.Wrap(errPrecondition, "目的の結果を書けません")
+	}
+
+	return nil
+}
+
+// readStepResult は、目的の結果を読みます。結果が無いか読めなければ found を false にし、0・1・2 でなければ2を返す。
+func readStepResult(readFile func(string) ([]byte, error), work, step string) (code int, found bool) {
+	raw, err := readFile(filepath.Join(work, resultsDir, step))
+	if err != nil {
+		return 2, false
+	}
+
+	if c, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && c >= 0 && c <= 2 {
+		return c, true
+	}
+
+	return 2, true
+}
+
+// requireResult は、目的 step の結果が want のどれかであることを確かめます。無いか、want に無ければ errPrecondition に
+// する —— 前の目的の結果を、後の目的の入口が読む（ADR-0702 決定24）。
+func requireResult(readFile func(string) ([]byte, error), work, step string, want ...int) error {
+	if code, found := readStepResult(readFile, work, step); !found || !slices.Contains(want, code) {
+		return xerrors.Wrapf(errPrecondition, "前の目的 %s の結果が、この目的を起動できる値でない", step)
 	}
 
 	return nil
@@ -82,17 +114,10 @@ func verdict(d deps, work string, out io.Writer) error {
 	}
 
 	for _, s := range steps {
-		code := 2
-
-		raw, err := d.readFile(filepath.Join(work, resultsDir, s))
-		if err == nil {
-			if c, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && c >= 0 && c <= 2 {
-				code = c
-			}
-		}
+		code, found := readStepResult(d.readFile, work, s)
 
 		switch {
-		case err != nil:
+		case !found:
 			fmt.Fprintf(out, "❌ %s: 結果が無い（2 と読む）\n", s)
 		case code == 0:
 			fmt.Fprintf(out, "✅ %s: 0\n", s)

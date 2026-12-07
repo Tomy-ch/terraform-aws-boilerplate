@@ -3,22 +3,22 @@ package main
 import (
 	"encoding/json"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awstime"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 var errResponse = xerrors.New("❌ aws の応答を読めません")
 
-// inventory は、宣言の接頭辞と tag で見つけた複製の資源。
 type inventory struct {
 	buckets []string
 	aliases []string
+	targets map[string]string // aliases の名前ごとの参照先の鍵の ID（aliases と同じ応答から読む）
 	roles   []string
 	keys    []replicaKey
 }
@@ -27,6 +27,7 @@ type replicaKey struct {
 	id       string
 	run      string
 	state    string
+	multi    bool
 	deletion time.Time
 }
 
@@ -43,7 +44,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 		return inventory{}, err
 	}
 
-	if inv.aliases, err = listNames(aws, "Aliases", "AliasName", "alias/"+d.NamePrefix, "kms", "list-aliases", "--region", region, "--output", "json"); err != nil {
+	if inv.aliases, inv.targets, err = listAliases(aws, d, region); err != nil {
 		return inventory{}, err
 	}
 
@@ -59,7 +60,7 @@ func enumerate(aws awsFunc, d declaration, region string) (inventory, error) {
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
-// 無いか空の応答と、name の欄が文字列でない要素は errResponse にする。
+// 無いか空の応答と、name の欄が文字列でないか空の要素と、続きの頁が在る応答（truncated）は errResponse にする。
 func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string, error) {
 	raw, err := aws(args...)
 	if err != nil {
@@ -69,6 +70,10 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1])
+	}
+
+	if truncated(body) {
+		return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": 続きの頁が在る")
 	}
 
 	var items []map[string]any
@@ -84,7 +89,7 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 
 	for _, item := range items {
 		n, ok := item[name].(string)
-		if !ok {
+		if !ok || strings.TrimSpace(n) == "" {
 			return nil, xerrors.Wrap(errResponse, args[0]+" "+args[1]+": "+name+" がありません")
 		}
 
@@ -94,6 +99,27 @@ func listNames(aws awsFunc, list, name, prefix string, args ...string) ([]string
 	}
 
 	return names, nil
+}
+
+// truncated は、aws の一覧の応答が続きの頁を示すか（IsTruncated・Truncated が true か、Marker・NextMarker・
+// ContinuationToken・NextToken が空でない）を返します。aws CLI v2 は既定で頁を繋ぐので、続きが残る応答は想定の外であり、
+// 残りの頁の資源を見ないまま照合を通さない。
+func truncated(body map[string]json.RawMessage) bool {
+	for _, k := range []string{"IsTruncated", "Truncated"} {
+		var b bool
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &b) != nil || b) {
+			return true
+		}
+	}
+
+	for _, k := range []string{"Marker", "NextMarker", "ContinuationToken", "NextToken"} {
+		var s string
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &s) != nil || s != "") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // readKeys は、region の顧客管理の鍵のうち、宣言の usecase の tag を持つものを返します。run の tag が複製の project の
@@ -111,6 +137,11 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 	}
 	if err := json.Unmarshal(raw, &listed); err != nil || listed.Keys == nil || len(*listed.Keys) == 0 {
 		return nil, xerrors.Wrap(errResponse, "kms list-keys")
+	}
+
+	var page map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &page); err != nil || truncated(page) {
+		return nil, xerrors.Wrap(errResponse, "kms list-keys: 続きの頁が在る")
 	}
 
 	pattern := d.runPattern()
@@ -141,7 +172,7 @@ func readKeys(aws awsFunc, d declaration, region string) ([]replicaKey, error) {
 			run = ""
 		}
 
-		keys = append(keys, replicaKey{id: meta.id, run: run, state: meta.state, deletion: meta.deletion})
+		keys = append(keys, replicaKey{id: meta.id, run: run, state: meta.state, multi: meta.multi, deletion: meta.deletion})
 	}
 
 	return keys, nil
@@ -151,10 +182,12 @@ type keyMetadata struct {
 	id       string
 	manager  string
 	state    string
+	multi    bool
 	deletion time.Time
 }
 
-// describeKey は、鍵の ID・管理者・状態・削除の予定日を読みます（予定日の形は parseDate）。
+// describeKey は、鍵の ID・管理者・状態・multi-Region・削除の予定日を読みます（予定日の形は awstime.Parse）。管理者が
+// AWS か CUSTOMER のどちらでもない応答は errResponse にする —— 読めない管理者の鍵を tag を見ずに照合から落とさない。
 func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 	raw, err := aws("kms", "describe-key", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
@@ -166,53 +199,27 @@ func describeKey(aws awsFunc, region, id string) (keyMetadata, error) {
 			KeyID        string          `json:"KeyId"`
 			KeyManager   string          `json:"KeyManager"`
 			KeyState     string          `json:"KeyState"`
+			MultiRegion  *bool           `json:"MultiRegion"`
 			DeletionDate json.RawMessage `json:"DeletionDate"`
 		} `json:"KeyMetadata"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil || body.KeyMetadata == nil || body.KeyMetadata.KeyID == "" ||
-		body.KeyMetadata.KeyManager == "" || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id {
+		(body.KeyMetadata.KeyManager != "AWS" && body.KeyMetadata.KeyManager != "CUSTOMER") || body.KeyMetadata.KeyState == "" || body.KeyMetadata.KeyID != id || body.KeyMetadata.MultiRegion == nil {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key")
 	}
 
 	m := body.KeyMetadata
 
-	deletion, err := parseDate(m.DeletionDate)
+	deletion, err := awstime.Parse(m.DeletionDate)
 	if err != nil {
 		return keyMetadata{}, xerrors.Wrap(errResponse, "kms describe-key: DeletionDate")
 	}
 
-	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, deletion: deletion}, nil
+	return keyMetadata{id: m.KeyID, manager: m.KeyManager, state: m.KeyState, multi: *m.MultiRegion, deletion: deletion}, nil
 }
 
-// maxEpoch は、秒の数として読む上限（9999-12-31T23:59:59Z）。超える値は int64 の秒へ移すと溢れうる。
-const maxEpoch = 253402300799
-
-// parseDate は、欠けた欄を零値の時刻に、aws CLI の既定の ISO 8601 の文字列と秒の数を時刻に読みます。
-func parseDate(raw json.RawMessage) (time.Time, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return time.Time{}, nil
-	}
-
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		t, err := time.Parse(time.RFC3339Nano, s)
-		if err != nil {
-			return time.Time{}, errResponse
-		}
-
-		return t, nil
-	}
-
-	f, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil || f <= 0 || f > maxEpoch {
-		return time.Time{}, errResponse
-	}
-
-	sec, frac := math.Modf(f)
-
-	return time.Unix(int64(sec), int64(frac*1e9)).UTC(), nil
-}
-
+// keyTags は、鍵の tag を読みます。Tags の欄が無いか null の応答、key か値の欠けた要素、同じ key の重なり、続きの頁
+// （Truncated か NextMarker）は errResponse に、aws の失敗はそのまま返す —— 欠けた値を空文字として読まない。
 func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
 	raw, err := aws("kms", "list-resource-tags", "--region", region, "--key-id", id, "--output", "json")
 	if err != nil {
@@ -221,17 +228,32 @@ func keyTags(aws awsFunc, region, id string) (map[string]string, error) {
 
 	var body struct {
 		Tags *[]struct {
-			TagKey   string `json:"TagKey"`
-			TagValue string `json:"TagValue"`
+			TagKey   *string `json:"TagKey"`
+			TagValue *string `json:"TagValue"`
 		} `json:"Tags"`
+		Truncated  bool   `json:"Truncated"`
+		NextMarker string `json:"NextMarker"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil || body.Tags == nil {
+
+	switch {
+	case json.Unmarshal(raw, &body) != nil || body.Tags == nil:
 		return nil, xerrors.Wrap(errResponse, "kms list-resource-tags")
+	case body.Truncated || body.NextMarker != "":
+		return nil, xerrors.Wrap(errResponse, "kms list-resource-tags: 続きの頁が在る")
 	}
 
 	tags := map[string]string{}
+
 	for _, t := range *body.Tags {
-		tags[t.TagKey] = t.TagValue
+		if t.TagKey == nil || t.TagValue == nil {
+			return nil, xerrors.Wrap(errResponse, "kms list-resource-tags: key か値の欠けた tag")
+		}
+
+		if _, dup := tags[*t.TagKey]; dup {
+			return nil, xerrors.Wrap(errResponse, "kms list-resource-tags: 同じ key の tag が2つ")
+		}
+
+		tags[*t.TagKey] = *t.TagValue
 	}
 
 	return tags, nil
@@ -364,8 +386,6 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 		r.fail("余剰: この run の鍵が、記録した鍵のほかにも残っている", residueFields("kms-key", state, others[state])...)
 	}
 
-	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
-	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
 	failed := false
 
 	for _, id := range keyIDs {
@@ -377,7 +397,7 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 			r.fail("この run の記録した鍵が見えない（期待残存の欠け）", residueFields("kms-key", "", 0)...)
 		case own[i].state != d.ResidueKey.State:
 			r.fail("余剰: この run の鍵が削除待ちになっていない", residueFields("kms-key", own[i].state, 1)...)
-		case own[i].deletion.Before(due.Add(-tolerance)) || own[i].deletion.After(due.Add(tolerance)):
+		case !inWindow(d, own[i].deletion, now):
 			r.fail("この run の鍵の削除の予定日が、宣言の日数の窓の外", residueFields("kms-key", own[i].state, 1)...)
 		default:
 			continue
@@ -389,6 +409,14 @@ func checkOwnKey(r *report, d declaration, own []replicaKey, keyIDs []string, no
 	if !failed {
 		r.ok("この run の記録した鍵は、どれも削除待ちで、予定日が宣言の日数の窓の内側", residueFields("kms-key", d.ResidueKey.State, len(keyIDs))...)
 	}
+}
+
+// inWindow は、削除の予定日 deletion が、now から宣言の日数の後の、宣言の時間の窓の内側（端を含む）かを返します。
+func inWindow(d declaration, deletion, now time.Time) bool {
+	due := now.Add(time.Duration(d.ResidueKey.DeletionAfterDays) * 24 * time.Hour)
+	tolerance := time.Duration(d.ResidueKey.ToleranceHours) * time.Hour
+
+	return !deletion.Before(due.Add(-tolerance)) && !deletion.After(due.Add(tolerance))
 }
 
 func residueFields(resource, state string, n int) []publicdiag.Field {
@@ -463,7 +491,6 @@ func countMissing(want, got []string) int {
 	return n
 }
 
-// present は、apply の後の正の対照（checkPresent）と、記録があれば記録との突き合わせ（checkRecorded）を行います。
 func (j *job) present() error {
 	rec, found, err := j.optionalRecord()
 	if err != nil {
