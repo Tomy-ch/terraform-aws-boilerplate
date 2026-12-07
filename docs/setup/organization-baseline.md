@@ -12,7 +12,7 @@
 
 [`bootstrap.md`](bootstrap.md) の段5 が終わった後に、3.2 から行う。
 
-確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
+確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
 
 メンバーアカウントの ID は、`make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で調べる。この出力はアカウントの ID を伏せないので、Pull Request と記録に貼らない。
 
@@ -342,14 +342,43 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    - report の status が `complete` で、出力先の Bucket と対象が 1 と一致する
    - 対象のアカウントの数が、アカウントなら1、OU なら配下（入れ子の OU を含む）の ACTIVE のアカウントの数と一致し、属性を取れなかったアカウントが無い
    - Bucket に、その report の CSV（key の最後の段が `ec2_<対象の ID>_<ReportId>_` で始まり `.csv` で終わる、空でない object）が在る
-   - `ec2-defaults` が値を課す属性（`no_preference` の項目を除く）のそれぞれで、その属性が要約に在り、最も多い値が `ec2-defaults` の値で、最も多い値と揃うアカウントの数（`NumberOfMatchedAccounts`）が report のアカウントの数と一致し、それと違う値を持つアカウントがどの region にも無い
+   - `ec2-defaults` が値を課す項目（その項目の値を課さない値 —— `http_tokens`・`http_tokens_enforced` の `no_preference`、`http_put_response_hop_limit` の `-1` —— の項目を除く）のそれぞれで、その項目の属性が要約にちょうど1つ在り、最も多い値が JSON の object として読め、その項目の key を持ち、key の値が `ec2-defaults` の値に対応する値と型も含めて等しい
+   - 同じ項目のそれぞれで、属性の最も多い値と揃うアカウントの数（`NumberOfMatchedAccounts`）が report のアカウントの数と一致し、それと違う値を持つアカウントの数（`NumberOfUnmatchedAccounts`）が0で、region ごとの要約が1つ以上在り、そのどれもが region の名前を持ち、揃うアカウントの数が report のアカウントの数と一致し、違う値を持つアカウントの数が0である（数が欠けていれば `❌`）
 
-   `ec2-defaults` が持たない属性は「判定しない」と出し、`❌` にしない。要約の属性の名前と値の対応と、`NumberOfMatchedAccounts` が report のアカウントの数と一致すれば揃っているという読み方は公式文書に無く、入口の表と判定は仮説である。期待する属性が「要約に見つからない」で `❌` になったときは、見出しに出た名前で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
+   要約の `AttributeName` は policy の最上位の属性の名前（`serial_console_access`・`instance_metadata_defaults` など）で、最も多い値は、その設定を読む EC2 API（`GetSerialConsoleAccessStatus`・`GetImageBlockPublicAccessState`・`GetSnapshotBlockPublicAccessState`・`GetInstanceMetadataDefaults` の `AccountLevel`）の応答の field を、CLI が出す PascalCase の名前（`HttpTokens`・`HttpPutResponseHopLimit`・`HttpTokensEnforced` など。EC2 API Reference の `InstanceMetadataDefaultsResponse` ほか）で key に持つ JSON の object である。入口の表は、policy の項目（`<属性>.<項目>`）ごとに、その key と、policy の値に対応する JSON の値を持つ（例: `serial_console_access.status` の `disabled` は `SerialConsoleAccessEnabled` の `false`、`instance_metadata_defaults.http_put_response_hop_limit` の `2` は `HttpPutResponseHopLimit` の数 `2`）。key が無いのはアカウントに既定が無いことで、付けるとその値が置かれるので、変わるものとして `❌` にする。数は書かれたとおりに比べ、`2.0` や `2e0` を `2` と等しくしない。揃いは要約の属性ごとに数えられるので、同じ属性のうち `ec2-defaults` が値を課さない項目だけが違うアカウントが在っても、その属性の項目は揃って `❌` になる。この対応と、`NumberOfMatchedAccounts` が report のアカウントの数と一致すれば揃っているという読み方は、実測と API Reference から立てた仮説で、公式文書は述べない。
+
+   `ec2-defaults` が値を課さない属性（項目のすべてが値を課さない値の属性を含む）は「判定しない」と出し、`❌` にしない。表の項目の値が、表の対応にも、その項目の値を課さない値にも無ければ（例: `serial_console_access.status` や `http_put_response_hop_limit` の `no_preference`）、入口は AWS を呼ぶ前に止まる。期待する属性が「要約に見つからない」か、key が無いのに対象のアカウントに既定が在ると分かっているときは、見出しに出た名前と値で `scripts/setup` の表を直す Pull Request を、付け先を広げる前に出す。
 
 3. 2 の `❌` を次のとおり扱う
    - status・アカウントの数・取れなかったアカウント・CSV の行の `❌` は、report が判定に使えない。原因を直して 1 からやり直す。CSV が無いときは、Bucket Policy の書き手と TLS の Deny、または Key Policy の名指しが原因の候補になる。組織の trail は S3 の data event を記録しないので、拒否された要求は記録に残らない。切り分けは所有者の判断に返す（Deny を弱める変更をその場で行わない）。Bucket Policy は、暗号化の header が在って `aws:kms` でない書き込みと、鍵の指定（`x-amz-server-side-encryption-aws-kms-key-id`）が report の鍵の ARN でない書き込みと、`aws:kms` を名指して鍵を指定しない書き込みを拒む（header が無い書き込みは通る）。report の書き込みが送る header の形を文書は述べないので、初回の実行で CSV が無ければ、report の role の profile で同じ形の書き込み（例: `aws s3api put-object --bucket <Bucket> --key probe.txt --body <空でないファイル> --server-side-encryption aws:kms --ssekms-key-id <鍵の alias か ID>`）が拒まれ、鍵の ARN を渡すと通ることで、鍵の指定の形が原因かを確かめる。書いた object は削除できず、lifecycle が30日で消す
-   - 属性の行の `❌` は、付けるとその属性が変わるか、アカウントの間で揃っていないことを示す。属性ごとに、変わって困る resource（公開の snapshot・AMI、IMDSv1 で起動する設定、serial console の利用）が在るかを確かめる。アカウントごとの値は、Bucket の CSV を読んで確かめる
-4. 2 の出力（見出しと `✅`・`❌` の行）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
+   - 属性が「要約に見つからない」「要約に2つ以上在る」、最も多い値を「JSON の object として読めない」の `❌` は、要約が判定に使えない。付けると変わるかは分からないものとして扱い、見出しに出た要約の生の形を確かめ、表を直すか応答の形を所有者の判断に返す。付け先は広げない
+   - 最も多い値が `ec2-defaults` の値と違う行と、key が無い行の `❌` は、付けるとその項目が変わることを示し、揃いの行の `❌` はアカウントの間で揃っていないことを示す。変わって困る resource が在るかを、report の対象のアカウントごとに次の入口で読む。profile は、そのメンバーアカウントの `<project>-read-only` の permission set の profile（AWS access portal から入れる。作り方は [audit-evidence 手順書](audit-evidence.md) の前提の log-archive の profile と同じで、アカウントにそのメンバーアカウントを選ぶ）を `PROFILE` に、1・2 と同じ account status report の role の profile を `ORG_PROFILE` に渡す。入口は、`ORG_PROFILE` で組織から ACTIVE の `<project>-<MEMBER_ENV>` を引いてその ID を取り、`PROFILE` の資格情報のアカウント（`sts get-caller-identity`）がその ID でないか、資格情報のアカウントの名前が `<project>-<MEMBER_ENV>` でないか ACTIVE でなければ、リージョンも resource も読まずに止まる。名前だけでは、別の組織の同じ名前のアカウントと区別できないからである。ID は `IDS=1` でも出さず、一致したかだけを出す。読むだけで、AWS の状態を変えない
+
+     ```sh
+     make setup-organization-baseline-ec2-impact PROFILE=<そのアカウントの read-only の profile> ORG_PROFILE=<project>-ec2-report MEMBER_ENV=<env>
+     ```
+
+     入口は、アカウントで使えるすべてのリージョン（opt-in が要らないものと opt-in したもの。declarative policy はすべてのリージョンに効く）で、`ec2-defaults` が課す値ごとに次を読む。値を課さない項目の分は読まない。instance と起動テンプレートは、既定で一覧から隠れる managed resource も含めて読む。使えるリージョンが1つも無ければ `❌`、読み取りが拒まれるか応答を読めなければ、範囲を縮めずにエラーで止まる。ID は `IDS=1` のときだけ出し、それ以外はリージョンごとの件数を出す
+
+     | 項目と値 | 読むもの | `❌` | 注記（`❌` にしない） |
+     | --- | --- | --- | --- |
+     | `snapshot_block_public_access` の `block_all_sharing` | 自分の公開の snapshot | 1件以上（付けると非公開になる） | — |
+     | `snapshot_block_public_access` の `block_new_sharing` | 同じ | — | 件数（在るものは公開のまま残る） |
+     | `image_block_public_access` の `block_new_sharing` | 自分の公開の AMI | — | 件数（在るものは公開のまま残る） |
+     | `http_tokens_enforced` の `enabled` | 起動テンプレートの既定と最新の版と、Auto Scaling group が番号で名指す版（group の起動テンプレートと、MixedInstancesPolicy の起動テンプレートとその overrides）、Auto Scaling の起動設定 | `HttpTokens` が `optional` の版と、`HttpTokens` が `optional` か指定の無い起動設定（Auto Scaling は指定が無ければ `optional` にする）が1件以上（付けるとそれでの起動が失敗する）。`http_tokens` に `required` を課さないときは、`HttpTokens` の指定の無い版も（アカウントか AMI の既定に従って `optional` になりえて、起動が失敗しうる） | `http_tokens` に `required` を課すときの、`HttpTokens` の指定の無い版の件数（アカウントの既定に従い `required` になる） |
+     | `http_tokens` の `required` | 実行中・起動中・停止中・停止しかけの instance で `HttpTokens` が `optional` のものと、実行中と起動中のものの CloudWatch の `MetadataNoToken`（AWS/EC2、instance ごと）の直近35日の1時間ごとの合計 | 合計が 0 より大きい instance が1件以上（IMDSv1 を使っている。同じ設定で新しく起動する instance、たとえば Auto Scaling の置き換えが IMDSv1 を使えなくなる）と、合計が 0 で直近35日の始まりより後に起動した instance が1件以上（観測しきれず、IMDSv1 を使うかを判定できない。停止と起動で起動の時刻が新しくなったものも含む） | 合計が 0 で、直近35日の始まりより前から起動していた instance と、停止中か停止しかけの instance の件数 |
+
+     35日は、月に1回の job が IMDSv1 を使うことを拾うよう、1か月に余裕を足した期間である。CloudWatch は1時間の粒度の値を455日残すので、この期間はどれも読める。期間は、入口を打った時刻を UTC の時の頭へ切り上げた時刻で終わり、その35日前に始まり、出力の行に両端を出す。`http_put_response_hop_limit`（既定を変えるだけで、明示した設定は変わらない）と `serial_console_access`（アカウントの設定そのもので、使っているかを resource から読めない）は読まない。
+
+     2 で `serial_console_access` の行が `❌`（付けると serial console が使えなくなる）なら、付け先を広げる前に、そのアカウントの復旧の手順が serial console に頼るかを所有者に確かめ、答えを Pull Request に書く。
+
+     入口が読めないもの:
+
+     - 停止中の instance が、次に起動したときに IMDSv1 を使うか
+     - 起動の要求そのものが `HttpTokens` を `optional` と明示する起動（起動テンプレートを使い、`RunInstances` でその値を上書きするものを含む）。入口は読まない。直近90日の分は、同じ `PROFILE` で CloudTrail の Event history をリージョンごとに引ける（コンソールの Event history で Event name を `RunInstances` に絞るか、`aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=RunInstances --region <region> --profile <PROFILE>`）。`requestParameters` の `metadataOptions` を見る
+
+     `❌` が在れば、付け先を広げる前に、その resource を直すか、付けると困ることを所有者の判断に返す。アカウントごとの値は、Bucket の CSV を読んで確かめる。最も多い値が `{}`（既定が無い）でも揃わないアカウントが在れば、少数のアカウントの値は要約に出ないので、CSV で読む
+4. 2 の出力（見出しと `✅`・`❌` の行）と、3 の `ec2-impact` の出力（ID を伏せたもの）と、3 で確かめた属性ごとの扱いを、付け先を広げる Pull Request に書く。report の CSV は30日で消える
 
 走っている report を止めるときは、確認の入力の後に止める入口を使う。止めた report は 2 で `❌` になる。
 

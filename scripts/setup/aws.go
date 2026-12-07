@@ -74,6 +74,8 @@ type client struct {
 	region string
 	writes []string
 	notify notifier
+	// profile は、空でなければ make が渡した AWS_PROFILE の代わりに使う profile（--profile）。
+	profile string
 }
 
 // op は、"<service> <operation>" の形の操作名。
@@ -100,7 +102,12 @@ func (c *client) call(region string, args ...string) (awsResult, error) {
 		region = c.region
 	}
 
-	r := c.aws(append(append([]string{}, args...), "--output", "json", "--region", region)...)
+	full := append([]string{}, args...)
+	if c.profile != "" {
+		full = append(full, "--profile", c.profile)
+	}
+
+	r := c.aws(append(full, "--output", "json", "--region", region)...)
 
 	var exitErr *exec.ExitError
 
