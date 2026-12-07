@@ -141,7 +141,7 @@ unsupported:
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
-参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項は 2026-12-08）
+参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08）
 
 - AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた。account status report は Registry の検索（`declarative policies`・`declarative policy`・`account status report`）で該当が無かった
 - account status report の一次資料: EC2 API Reference（`StartDeclarativePoliciesReport`・`GetDeclarativePoliciesReportSummary`・`DeclarativePoliciesReport`・`AttributeSummary`・`RegionalSummary`）、AWS Organizations User Guide「Generating the account status report for EC2 policies」、Service Authorization Reference（EC2・Organizations）
