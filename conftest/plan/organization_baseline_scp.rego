@@ -822,6 +822,32 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [r])
 }
 
+# 文の Resource は、同じサービスの Action ごとに、決定がその Action に組にした Resource でなければならない。ほかの文の Resource
+# （鍵の ARN など）を並べると、必要な組を残したまま、条件の無い広い Resource でその Action を拒める。サービスの違う組は、
+# 要求が当たらないので見ない（通知の文は3つのサービスの Action と Resource を1つの文に持つ）。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some r in lib.as_array(object.get(s, "Resource", []))
+	is_string(r)
+	some a in lib.lower_all(object.get(s, "Action", []))
+	split(r, ":")[2] == split(a, ":")[0]
+	not detection_pair_decided(a, r)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が %s を、決定がその Action に組にしていない Resource %v について拒みます", [a, r])
+}
+
+detection_pair_decided(a, r) if {
+	some pair in (detection_required | detection_unconditional)
+	pair[0] == a
+	regex.match(detection_resources[pair[1]], r)
+}
+
+# NotResource は、名指した resource の外をすべて拒むので、Resource の検査を通らずに決定の外を拒める。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	"NotResource" in object.keys(s)
+	msg := "[PLAN-ORG-12] deny-detection-stop の文が NotResource を使っています"
+}
+
 detection_resource_known(r) if {
 	is_string(r)
 	some _, pattern in detection_resources
