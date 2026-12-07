@@ -397,7 +397,7 @@ allowed(d, t) if {
 singleton_owners := {o |
 	is_object(singletons)
 	some _, owners in singletons
-	is_array(owners)
+	well_formed_owners(owners)
 	some o in owners
 }
 
@@ -420,6 +420,7 @@ deny contains msg if {
 	some t in graph.reachable(module_graph, {d})
 	t != d
 	layer(t) == "internal"
+	usecase_of(t) == u
 	not split(t, "/")[3] in names
 	msg := sprintf("LY208 [fixture から届く internal] %s は fixture_internals.%s が名指す module ですが、宣言に無い %s に届きます → 届く internal が検証の器に常駐させない設定だけを持つことを確かめ、宣言に足す（ADR-0102 決定12）", [d, u, t])
 }

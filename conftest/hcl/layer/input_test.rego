@@ -373,6 +373,8 @@ fixture_cases := {
 	"LY207_deny_fixture_root_and_own_internal",
 	"LY207_deny_fixture_two_declared_internals",
 	"LY207_deny_fixture_two_root_calls",
+	"LY208_allow_reach_into_other_usecase",
+	"LY208_deny_transitive_reach",
 	"LY301_allow_any_parent_type_in_same_module",
 	"LY301_allow_count_index_outside_subscript",
 	"LY301_allow_direct_parent",

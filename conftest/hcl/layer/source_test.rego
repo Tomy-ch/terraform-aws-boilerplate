@@ -293,6 +293,8 @@ test_LY203_deny_fixture_to_own_internal_with_malformed_declaration if {
 		{"singletons": {"aws_s3_account_public_access_block": "u"}},
 		{"singletons": {"aws_s3_account_public_access_block": {"k": "u"}}},
 		{"singletons": {"aws_s3_account_public_access_block": []}},
+		{"singletons": {"aws_s3_account_public_access_block": ["u", 1]}},
+		{"singletons": {"aws_s3_account_public_access_block": ["u", "u"]}},
 		{"fixture_internals": null},
 		{"fixture_internals": [["i"]]},
 		{"fixture_internals": {"u": "i"}},
@@ -367,6 +369,28 @@ test_LY208_deny_declared_internal_reaches_undeclared_internal if {
 
 test_LY208_allow_reached_internal_declared if {
 	count(with_id(as_owner("LY203_deny_fixture_to_own_internal"), "LY208")) == 0
+}
+
+# 直に呼ぶ先だけでなく、その先から届く internal も見る。宣言済みの i と j のどちらからも、宣言に無い k に届く。
+test_LY208_deny_transitive_reach if {
+	msgs := with_id(as_owner("LY208_deny_transitive_reach"), "LY208")
+	count(msgs) == 2
+	only_with({m | some m in msgs; contains(m, "usecases/u/internal/i は")}, "宣言に無い usecases/u/internal/k に届きます")
+	only_with({m | some m in msgs; contains(m, "usecases/u/internal/j は")}, "宣言に無い usecases/u/internal/k に届きます")
+}
+
+# fixture がまだ呼んでいなくても、宣言が名指す module から見る。LY206_allow_chain の木に fixture は無い。
+test_LY208_deny_without_fixture if {
+	d := object.union(object.remove(u_owns_singleton, ["fixture_internals"]), {"fixture_internals": {"u": ["i"]}})
+	doc := fx("LY206_allow_chain")
+	only_with(with_id(denies_with(doc, listed_of(doc), d), "LY208"), "宣言に無い usecases/u/internal/j に届きます")
+}
+
+# ほかのユースケースの internal に届くことは LY203 が落とし、宣言に足せとは言わない。
+test_LY208_allow_reach_into_other_usecase if {
+	msgs := as_owner("LY208_allow_reach_into_other_usecase")
+	count(with_id(msgs, "LY208")) == 0
+	only_with(with_id(msgs, "LY203"), "usecases/u/internal/j/main.tf（internal）の module.k が usecases/v/internal/k を指します")
 }
 
 # 一般 module に届くことは見ない。
