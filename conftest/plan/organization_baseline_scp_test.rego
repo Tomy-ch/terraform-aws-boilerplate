@@ -943,14 +943,29 @@ notification_rule_prefix := "arn:aws:events:*:*:rule/tabp-security-sec-guardduty
 
 # 通知の rule と alarm は、接頭辞の名前を足しても文が変わらないよう、接頭辞で拒む。rule は、接尾辞の無い名前の完全一致と、
 # `-` で区切った接頭辞の2つである。
+notification_rule_actions := {"events:deleterule", "events:disablerule", "events:putrule", "events:puttargets", "events:removetargets"}
+
 test_violation_detection_notification_rule_prefix_missing if {
-	detection_has(notification_with(notification_alarm, [notification_rule]), "[PLAN-ORG-12] deny-detection-stop が events:deleterule を notification-rule-prefix について拒んでいません")
-	not detection_has(notification_with(notification_alarm, [notification_rule]), "[PLAN-ORG-12] deny-detection-stop が events:deleterule を notification-rule について")
+	every a in notification_rule_actions {
+		detection_has(notification_with(notification_alarm, [notification_rule]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule-prefix について拒んでいません", [a]))
+		not detection_has(notification_with(notification_alarm, [notification_rule]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule について", [a]))
+	}
 }
 
 test_violation_detection_notification_rule_exact_missing if {
-	detection_has(notification_with(notification_alarm, [notification_rule_prefix]), "[PLAN-ORG-12] deny-detection-stop が events:deleterule を notification-rule について拒んでいません")
-	not detection_has(notification_with(notification_alarm, [notification_rule_prefix]), "[PLAN-ORG-12] deny-detection-stop が events:deleterule を notification-rule-prefix について")
+	every a in notification_rule_actions {
+		detection_has(notification_with(notification_alarm, [notification_rule_prefix]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule について拒んでいません", [a]))
+		not detection_has(notification_with(notification_alarm, [notification_rule_prefix]), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-rule-prefix について", [a]))
+	}
+}
+
+# 正しい文を残したまま、接頭辞の rule を条件なしに拒む文を足すと、例外の主体（security の CI の apply）も拒める。
+test_violation_detection_notification_rule_prefix_without_condition if {
+	extra := {"Sid": "X", "Effect": "Deny", "Action": ["events:PutRule"], "Resource": [notification_rule_prefix]}
+	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が events:putrule を notification-rule-prefix について、決定の条件の演算子")
+	not detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が events:putrule を notification-rule について、決定の条件の演算子")
+	alarm := {"Sid": "Y", "Effect": "Deny", "Action": ["cloudwatch:DeleteAlarms"], "Resource": [notification_alarm]}
+	detection_has(array.concat(detection_statements, [alarm]), "[PLAN-ORG-12] deny-detection-stop の文が cloudwatch:deletealarms を notification-alarm について、決定の条件の演算子")
 }
 
 # `-` で区切らない接頭辞は、ほかの名前（…-guardduty2 など）にも当たる。
