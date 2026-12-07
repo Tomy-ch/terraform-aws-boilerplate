@@ -92,7 +92,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 - 保証しないこと: security の CI の apply の role を誤って使うか、その role を書き換えられる主体（security の apply-identity の role、break-glass の role）が、その role を経て検知を止めること
 - 保証しないこと: アカウント単位の CloudWatch Logs の policy（`logs:PutAccountPolicy`。transformer・data protection・subscription filter）。Resource で trail の Log Group に限れず、拒むと Workloads・Sandbox のアカウント単位の設定をすべて止める。Log Group 単位の transformer は、アカウント単位のものに優先する（CloudWatch Logs User Guide）
 - 保証しないこと: subscription filter（`logs:PutSubscriptionFilter`）。事象の写しを別の宛先へ送るだけで、Log Group の事象と metric filter を変えない
-- 保証しないこと: `DenyTrailKeyChange` が実環境で鍵の要求を拒むこと。鍵の ARN は作成まで決まらず、alias の付いた仮の鍵を作る要求は何かを変える（repository-wide/ADR-0702 決定27）ので、PolicyStaging でも広げた後も実環境では試さず、Policy Test と Unit Test の文の一致だけが見る
+- 保証しないこと: `DenyTrailKeyChange` が実環境で鍵の要求を拒むこと。鍵の ARN は作成まで決まらず、alias の付いた仮の鍵を作る要求は何かを変える（repository-wide/ADR-0702 決定27）ので、PolicyStaging でも広げた後も実環境では試さず、Policy Test と Unit Test の文の一致だけが見る。`DenyTrailAliasChange` が実環境で alias の要求を拒むことも同じである。その要求は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない
 - 保証しないこと: GuardDuty の finding の個別の archive と更新、Security Hub の finding の更新、alarm の状態の変更（`cloudwatch:SetAlarmState`）。人の triage と通知の経路の確認の操作である
 - 保証しないこと: `ops-notification` の Topic の変更。Topic は `ops-notification` の持ち物である
 - 保証しないこと: 決定1 の「構成物の実装」が「まだ無い」の行で、例外の経路（security の CI の apply がその Action を呼んで通ること）。その構成物を置く変更の apply まで分からない
