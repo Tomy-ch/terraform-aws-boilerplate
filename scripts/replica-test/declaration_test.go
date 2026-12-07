@@ -175,3 +175,29 @@ func Test_declaration_runPattern(t *testing.T) {
 		})
 	}
 }
+
+func Test_declaration_keyTags(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言の run_tag・usecase_tag・usecase・name_prefix と複製の project の長さの上限を写す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, declTags(), testDecl(t).keyTags())
+	})
+
+	t.Run("作業ファイルの run の値の形は、runPattern と同じ値を通す", func(t *testing.T) {
+		t.Parallel()
+
+		for _, prefix := range []string{"it", "itsb", "itsbabcd"} {
+			d := testDecl(t)
+			d.NamePrefix = prefix
+
+			for _, s := range []string{
+				"", prefix, prefix + "a", prefix + "ab", prefix + "AB", prefix + "a-b", "x" + prefix + "ab",
+				prefix + strings.Repeat("a", maxProject-len(prefix)), prefix + strings.Repeat("a", maxProject-len(prefix)+1),
+			} {
+				assert.Equal(t, d.runPattern().MatchString(s), d.keyTags().RunMatches(s), prefix+" / "+s)
+			}
+		}
+	})
+}
