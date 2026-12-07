@@ -130,13 +130,13 @@ func emptyStagedTF() string {
 		"{ for k in [] :", 1)
 }
 
-// nothingStagedTF は、data-perimeter-prod-resources を NonProd・Sandbox へ広げ、PolicyStaging で試す SCP の文がどれも
-// 試さない理由を持つ fixture。
+// nothingStagedTF は、SCP をすべて最終の付け先へ広げ、PolicyStaging で試すのが ec2-defaults だけの fixture。
 func nothingStagedTF() string {
-	s := strings.Replace(stagingPoliciesTF, "\t\t\t\"data-perimeter-prod-resources\",\n", "", 1)
+	s := strings.Replace(stagingPoliciesTF, "\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n", "", 1)
 
 	return strings.Replace(s, `data-perimeter-prod-principals = ["Prod"]`, `data-perimeter-prod-principals = ["Prod"]
-		data-perimeter-prod-resources  = ["NonProd", "Sandbox"]`, 1)
+		data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
+		deny-state-write               = ["Security", "Workloads", "Sandbox"]`, 1)
 }
 
 // fixtureFunctionARN は、prd のアカウントの、存在しないはずの Lambda の関数の ARN。
@@ -156,7 +156,11 @@ var (
 	}
 
 	// fixturePlan は、stagingPoliciesTF の宣言と合う、試す要求が1件の一覧。
-	fixturePlan = stagingPlan{probes: []stagingProbe{fixtureProbe}, untestedSids: stagingProbePlan.untestedSids, untestedPolicies: stagingProbePlan.untestedPolicies}
+	fixturePlan = stagingPlan{
+		probes:           []stagingProbe{fixtureProbe},
+		untestedSids:     []stagingUntested{{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない"}},
+		untestedPolicies: stagingProbePlan.untestedPolicies,
+	}
 )
 
 func stagingFiles(policies string) map[string]string {
@@ -984,9 +988,9 @@ func Test_checkStagingCoverage(t *testing.T) {
 		t.Run("試さない文の理由が"+name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
 
-			plan := stagingProbePlan
+			plan := fixturePlan
 			plan.untestedSids = []stagingUntested{{"DenyStateWriteExceptCi", reason}}
-			err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF()), plan, n)
+			err := checkStagingCoverage(n.decl, plan, n)
 			require.ErrorIs(t, err, errDeclShape)
 			assert.NotErrorIs(t, err, errNothingStaged)
 			assert.Contains(t, err.Error(), "試さない文 DenyStateWriteExceptCi の理由が空")
@@ -1036,10 +1040,10 @@ func Test_checkStagingCoverage(t *testing.T) {
 
 		d, err := readStagingDecl(os.ReadFile, filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline"), testProject)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"deny-state-write", "ec2-defaults"}, d.staged)
+		assert.Equal(t, []string{"ec2-defaults"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "data-perimeter-prod-resources", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user",
-			"protect-governance-roles",
+			"deny-state-write", "protect-governance-roles",
 		}, d.mirrored)
 	})
 
@@ -1207,7 +1211,7 @@ func Test_reportNothingStaged(t *testing.T) {
 		assert.Equal(t, errNothingStaged.Error(), err.Error())
 		assert.Equal(t, 2, strings.Count(out.String(), "✅"))
 		assert.NotContains(t, out.String(), "❌")
-		assert.Contains(t, out.String(), "  deny-state-write / DenyStateWriteExceptCi: ")
+		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: ")
 	})
 
 	t.Run("アカウントの情報を読めなければ、role の行と読めない ❌ の行と試さないものを出し、読み取りの失敗をそのまま返す", func(t *testing.T) {
@@ -1221,7 +1225,7 @@ func Test_reportNothingStaged(t *testing.T) {
 		assert.NotErrorIs(t, err, errNothingStaged)
 		assert.Contains(t, out.String(), "✅ profile p の資格情報が break-glass の role tabp-break-glass のセッションである\n")
 		assert.Contains(t, out.String(), "❌ profile p のアカウントが ACTIVE の tabp-sandbox である（読めない: "+readErr.Error()+"）\n")
-		assert.Contains(t, out.String(), "# 試さないもの\n  deny-state-write / DenyStateWriteExceptCi: ")
+		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: ")
 	})
 
 	for name, s := range map[string]sandboxSession{
@@ -1252,10 +1256,10 @@ func Test_printUntested(t *testing.T) {
 
 		var out bytes.Buffer
 
-		printUntested(&out, stagingDeclOf(t, stagingPoliciesTF), stagingProbePlan)
+		printUntested(&out, stagingDeclOf(t, stagingPoliciesTF), fixturePlan)
 		assert.Equal(t, "# 試さないもの\n"+
-			"  deny-state-write / DenyStateWriteExceptCi: "+stagingProbePlan.untestedSids[0].reason+"\n"+
-			"  ec2-defaults: "+stagingProbePlan.untestedPolicies[0].reason+"\n", out.String())
+			"  deny-state-write / DenyStateWriteExceptCi: "+fixturePlan.untestedSids[0].reason+"\n"+
+			"  ec2-defaults: "+fixturePlan.untestedPolicies[0].reason+"\n", out.String())
 	})
 
 	t.Run("試さないものが無ければ、見出しだけを出す", func(t *testing.T) {

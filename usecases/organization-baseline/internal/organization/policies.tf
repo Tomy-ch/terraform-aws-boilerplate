@@ -394,6 +394,7 @@ locals {
   # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7）。広げた policy は、最終の付け先に
   # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
   final_targets = {
+    deny-state-write               = ["Security", "Workloads", "Sandbox"]
     protect-governance-roles       = ["Security", "Workloads", "Sandbox"]
     deny-root-user                 = ["Security", "Workloads", "Sandbox"]
     deny-iam-user                  = ["Security", "Workloads"]
@@ -415,7 +416,6 @@ locals {
   attachments = merge(
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
-      "deny-state-write",
       "ec2-defaults",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
@@ -475,4 +475,9 @@ moved {
 moved {
   from = aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging"]
   to   = aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["deny-state-write/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["deny-state-write/policy-staging-sandbox"]
 }

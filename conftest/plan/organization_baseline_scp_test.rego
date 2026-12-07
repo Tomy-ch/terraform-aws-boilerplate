@@ -21,7 +21,7 @@ decl := {
 	"attachments": {
 		"deny-leave-and-close": ["Root"],
 		"deny-root-user": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
-		"deny-state-write": ["PolicyStaging"],
+		"deny-state-write": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"protect-governance-roles": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-guardduty-stop": ["Sandbox", "PolicyStaging"],
 		"deny-baseline-stop": ["Security", "Workloads", "Sandbox", "PolicyStaging"],

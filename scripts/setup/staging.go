@@ -49,9 +49,6 @@ type stagingPlan struct {
 
 // stagingProbePlan は、staging-probe が使う一覧。
 var stagingProbePlan = stagingPlan{
-	untestedSids: []stagingUntested{
-		{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
-	},
 	untestedPolicies: []stagingUntested{
 		{"ec2-defaults", "付ける前に account status report で影響を見る（organization-baseline/ADR-0101 決定7）"},
 	},

@@ -362,8 +362,12 @@ run "attachments" {
   assert {
     condition = {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
-      if contains(["protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region", "data-perimeter-prod-resources"], split("/", k)[0])
+      if contains(["deny-state-write", "protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region", "data-perimeter-prod-resources"], split("/", k)[0])
       } == {
+      "deny-state-write/security"                            = "ou-exam-security"
+      "deny-state-write/workloads"                           = "ou-exam-workload"
+      "deny-state-write/sandbox"                             = "ou-exam-sandboxx"
+      "deny-state-write/policy-staging-sandbox"              = "ou-exam-stagingx"
       "protect-governance-roles/security"                    = "ou-exam-security"
       "protect-governance-roles/workloads"                   = "ou-exam-workload"
       "protect-governance-roles/sandbox"                     = "ou-exam-sandboxx"
@@ -389,7 +393,12 @@ run "attachments" {
       "data-perimeter-prod-resources/sandbox"                = "ou-exam-sandboxx"
       "data-perimeter-prod-resources/policy-staging-sandbox" = "ou-exam-stagingx"
     }
-    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。"
+    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。deny-state-write は、この run の bootstrapping が6つすべてでも OU に付きます（同 決定10）。"
+  }
+
+  assert {
+    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["ec2-defaults/policy-staging"]
+    error_message = "PolicyStaging で試している policy は ec2-defaults だけです。SCP はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む SCP の写しだけを付けます。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
