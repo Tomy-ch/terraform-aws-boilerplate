@@ -143,6 +143,7 @@ base_without_security := [c | some c in base; c.address != security_account]
 
 policy(key, doc) := change(sprintf("module.o.aws_organizations_policy.this[%q]", [key]), "aws_organizations_policy", {
 	"id": sprintf("p-%s", [key]),
+	"name": sprintf("tabp-%s", [key]),
 	"type": doc.Type,
 	"content": json.marshal({"Version": "2012-10-17", "Statement": doc.Statement}),
 })
@@ -958,6 +959,42 @@ test_violation_detection_wildcard_in_resource_list if {
 	s := detection_statements[0]
 	stmt := object.union(s, {"Resource": ["*", "arn:aws:s3:::x"], "Action": array.concat(s.Action, ["s3:DeleteBucket"])})
 	detection_has(detection_with(0, stmt), "[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action s3:deletebucket を拒みます")
+}
+
+# 同じ Action を2つの Resource の種類に求める組は、片方の文から落とすと、その種類の名前で落ちる。
+detection_without_delete_role_policy(i) := detection_with(i, with_key(detection_statements[i], "Action", [a |
+	some a in detection_statements[i].Action
+	a != "iam:DeleteRolePolicy"
+]))
+
+test_violation_detection_action_missing_for_one_kind if {
+	detection_has(detection_without_delete_role_policy(10), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を role について拒んでいません")
+	not detection_has(detection_without_delete_role_policy(10), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を notification-role について")
+	detection_has(detection_without_delete_role_policy(11), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を notification-role について拒んでいません")
+	not detection_has(detection_without_delete_role_policy(11), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を role について")
+}
+
+# 文書の中の project をそろえて書き換えると、例外も守る名前も別の project のものになる。
+test_violation_detection_project_replaced_everywhere if {
+	stmts := json.unmarshal(replace(json.marshal(detection_statements), "tabp", "zzzz"))
+	detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop の例外の role の project zzzz が、policy の名前の project tabp と違います")
+}
+
+test_violation_detection_policy_name_unknown if {
+	inp := fixture.plan(array.concat(
+		array.concat(base, [policy(k, d) | some k, d in valid_docs; k != "deny-detection-stop"]),
+		array.concat(valid_attachments, [change(detection_address, "aws_organizations_policy", {
+			"id": "p-deny-detection-stop", "type": "SERVICE_CONTROL_POLICY",
+			"content": json.marshal({"Version": "2012-10-17", "Statement": detection_statements}),
+		})]),
+	))
+	fixture.has("[PLAN-ORG-12] deny-detection-stop の名前が plan で決まらないか", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_detection_extra_broad_resource if {
+	s := detection_statements[6]
+	stmt := with_key(s, "Resource", [s.Resource, "arn:aws:logs:*:*:log-group:*"])
+	detection_has(detection_with(6, stmt), "[PLAN-ORG-12] deny-detection-stop の Resource arn:aws:logs:*:*:log-group:* が、決定の Resource のどれでもありません")
 }
 
 # 宣言から消えると PLAN-ORG-12 が黙るので、宣言に在ることを 00 が見る。

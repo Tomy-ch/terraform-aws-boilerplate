@@ -336,7 +336,7 @@ run "attachments" {
 
   # 試している policy は、PolicyStaging の外に付かない。
   assert {
-    condition     = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-detection-stop" } == { "deny-detection-stop/policy-staging" = "ou-exam-stagingx" }
+    condition     = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-detection-stop" || a.policy_id == aws_organizations_policy.this["deny-detection-stop"].id } == { "deny-detection-stop/policy-staging" = "ou-exam-stagingx" } && aws_organizations_policy_attachment.this["deny-detection-stop/policy-staging"].policy_id == aws_organizations_policy.this["deny-detection-stop"].id
     error_message = "deny-detection-stop は、試している間は PolicyStaging にだけ付けます（organization-baseline/ADR-0101 決定4）。"
   }
 
