@@ -2351,6 +2351,9 @@
       "aws_vpc_endpoint": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_wafv2_web_acl": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）"
     },
+    "fixture_internals": {
+      "account-baseline": ["config-recorder"]
+    },
     "singletons": {
       "aws_account_alternate_contact": ["account-baseline"],
       "aws_config_configuration_recorder": ["account-baseline"],

@@ -35,6 +35,7 @@ fixture_decl := {
 	"singletons": {"aws_s3_account_public_access_block": ["account-baseline"]},
 	"unrelated_deprecated_arguments": {"aws_s3_bucket": {"acceleration_status": {"reason": "fixture", "unwritten": null}}},
 	"inline_owned": {},
+	"fixture_internals": {},
 }
 
 fixture_schema := object.union(
@@ -77,17 +78,17 @@ test_LY001_allow_declared if {
 }
 
 test_LY001_deny_attachments_missing if {
-	msgs := denies_with(fx("ok_module"), listed_of(fx("ok_module")), {"not_attachments": fixture_decl.not_attachments, "singletons": fixture_decl.singletons, "unrelated_deprecated_arguments": {}, "inline_owned": {}})
+	msgs := denies_with(fx("ok_module"), listed_of(fx("ok_module")), {"not_attachments": fixture_decl.not_attachments, "singletons": fixture_decl.singletons, "unrelated_deprecated_arguments": {}, "inline_owned": {}, "fixture_internals": {}})
 	only_with(with_id(msgs, "LY001"), "data.layer_decl.attachments がオブジェクトではありません")
 }
 
 test_LY001_deny_attachments_empty if {
-	msgs := denies_with(fx("ok_module"), listed_of(fx("ok_module")), {"attachments": {}, "not_attachments": fixture_decl.not_attachments, "singletons": fixture_decl.singletons, "unrelated_deprecated_arguments": {}, "inline_owned": {}})
+	msgs := denies_with(fx("ok_module"), listed_of(fx("ok_module")), {"attachments": {}, "not_attachments": fixture_decl.not_attachments, "singletons": fixture_decl.singletons, "unrelated_deprecated_arguments": {}, "inline_owned": {}, "fixture_internals": {}})
 	only_with(with_id(msgs, "LY001"), "data.layer_decl.attachments が空です")
 }
 
 test_LY001_deny_attachments_array if {
-	msgs := denies_with(fx("ok_module"), listed_of(fx("ok_module")), {"attachments": [], "not_attachments": fixture_decl.not_attachments, "singletons": fixture_decl.singletons, "unrelated_deprecated_arguments": {}, "inline_owned": {}})
+	msgs := denies_with(fx("ok_module"), listed_of(fx("ok_module")), {"attachments": [], "not_attachments": fixture_decl.not_attachments, "singletons": fixture_decl.singletons, "unrelated_deprecated_arguments": {}, "inline_owned": {}, "fixture_internals": {}})
 	only_with(with_id(msgs, "LY001"), "data.layer_decl.attachments がオブジェクトではありません")
 }
 
@@ -145,7 +146,7 @@ test_LY001_deny_decl_not_object if {
 		"LY001 [宣言の形] data.layer_decl.not_attachments がオブジェクトではありません",
 		"LY001 [宣言の形] data.layer_decl.singletons がオブジェクトではありません",
 		"LY001 [宣言の形] data.layer_decl.unrelated_deprecated_arguments が、親の型から、引数と reason（空でない理由）・unwritten（null か []）へのオブジェクトではありません",
-		"LY001 [宣言の形] data.layer_decl.inline_owned が、親の型から、引数と空でない理由へのオブジェクトではありません",
+		"LY001 [宣言の形] data.layer_decl.inline_owned が、親の型から、引数と空でない理由へのオブジェクトではありません",		"LY001 [宣言の形] data.layer_decl.fixture_internals がオブジェクトではありません",
 	}
 }
 
@@ -326,14 +327,12 @@ fixture_cases := {
 	"LY203_deny_env_to_reference",
 	"LY203_deny_env_to_repository_root",
 	"LY203_deny_fixture_extra_call",
-	"LY203_deny_fixture_root_and_own_internal",
 	"LY203_deny_fixture_to_module",
 	"LY203_deny_fixture_to_other_fixture",
 	"LY203_deny_fixture_to_other_usecase",
 	"LY203_deny_fixture_to_other_usecase_internal",
 	"LY203_deny_fixture_to_own_internal",
 	"LY203_deny_fixture_to_own_reference",
-	"LY203_deny_fixture_two_root_calls",
 	"LY203_deny_internal_to_fixture",
 	"LY203_deny_internal_to_other_usecase_internal",
 	"LY203_deny_internal_to_usecase",
@@ -366,6 +365,11 @@ fixture_cases := {
 	"LY206_deny_module_cycle",
 	"LY206_deny_self_call",
 	"LY206_deny_three_node_cycle",
+	"LY207_allow_fixture_without_module_call",
+	"LY207_allow_two_fixtures_one_call_each",
+	"LY207_deny_fixture_calls_split_across_files",
+	"LY207_deny_fixture_root_and_own_internal",
+	"LY207_deny_fixture_two_root_calls",
 	"LY301_allow_any_parent_type_in_same_module",
 	"LY301_allow_count_index_outside_subscript",
 	"LY301_allow_direct_parent",
