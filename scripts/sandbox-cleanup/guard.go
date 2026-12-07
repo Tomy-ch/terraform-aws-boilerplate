@@ -26,11 +26,9 @@ const (
 	accountIDsParameter = "/organization-baseline/account-ids"
 	// sandboxEnv は、掃除する検証の器の env（ADR-0401 決定14）。
 	sandboxEnv = "sandbox"
-	// recordTTL は、guard と nuke が読む作業ファイル（照合の余剰と確認の記録）の古さの上限。同じ job の中の前の目的が
-	// 書いたものだけを読む。
-	recordTTL = time.Hour
-	// maxAlias は、IAM の account alias の長さの上限。
-	maxAlias = 63
+	// recordTTL は、確認の記録の古さの上限。照合の余剰と同じ上限にする —— 同じ job の中の前の目的が書いたものだけを読む。
+	recordTTL = leftover.TTL
+	maxAlias  = 63
 )
 
 // defaultBlocklistTerm は、aws-nuke が blocklist-terms に必ず足す語（no-blocklist-terms-default を書かないので残る）。
@@ -156,7 +154,6 @@ func (j *job) awsJSON(v any, args ...string) error {
 	return nil
 }
 
-// guardValues は、guard が aws から読んだ値。
 type guardValues struct {
 	caller     string
 	partition  string
@@ -342,7 +339,6 @@ func (j *job) guard() error {
 	return nil
 }
 
-// check は、ok なら text を ✅ の行で、そうでなければ ❌ の行で出します。
 func (j *job) check(ok bool, text string) {
 	if ok {
 		j.r.ok(text)
