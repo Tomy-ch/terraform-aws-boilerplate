@@ -1,34 +1,54 @@
-// Package main は、実環境テストの照合（scripts/replica-test leftovers）が余剰とした複製を、sandbox で aws-nuke に
-// 消させる掃除の driver（ADR-0702 決定1・26）。1回の起動は1つの目的を持ち、aws か aws-nuke のどちらか一方だけを
-// 起動する（ADR-0702 決定24）。目的の間の順序は make が持つ。
+// Package main は、実環境テストの照合（scripts/replica-test leftovers）が余剰とした複製を、sandbox で消す掃除の driver
+// （ADR-0702 決定1・26）。Bucket・role・alias は aws-nuke に消させ、鍵は aws で30日の削除を予約する。1回の起動は1つの
+// 目的を持ち、aws か aws-nuke のどちらか一方だけを起動する（ADR-0702 決定24）。目的の間の順序は make が持ち、後の目的は
+// 入口で前の目的の結果（作業ディレクトリの results/<目的>）を読み、起動できる値でなければ何も起動しない。
 //
 //	sandbox-cleanup guard -region <region> -profile <profile> -work <作業> -project <project> -expected-account <アカウントの ID>
-//	sandbox-cleanup nuke -mode dry-run -profile <profile> -work <作業> -aws-nuke <aws-nuke の path か名前>
+//	sandbox-cleanup nuke -mode dry-run|remove -profile <profile> -work <作業> -aws-nuke <aws-nuke の path か名前>
+//	sandbox-cleanup schedule-keys -profile <profile> -work <作業>
 //	sandbox-cleanup verdict -work <作業>
 //
-// guard と nuke は、照合の結果（results/leftovers）が 0 か 1 で、照合が余剰（leftovers.json）を分けた時刻が recordTTL の
-// 内（先の時刻でない）ときだけ余剰を読む —— 照合が前の作業ファイルを消す前に落ちた起動のあとに、前の起動の余剰を読まない。
+// guard・nuke・schedule-keys は、照合の結果（results/leftovers）が 0 か 1 で、照合が余剰（leftovers.json）を分けた時刻が
+// leftover.TTL の内（先の時刻でない）ときだけ余剰を読む —— 照合が前の作業ファイルを消す前に落ちた起動のあとに、前の
+// 起動の余剰を読まない。
 //
-// guard は最初の目的で、作業ディレクトリのすべての目的の結果を2（判定できない）で置き直し、前の確認の記録
-// （guard.json）を消し、余剰を読んで region が -region と同じことを確かめてから、aws の読み取りだけで、呼び出し元の
-// アカウント・管理アカウントが組織へ共有するアカウントの ID の一覧の parameter（ADR-0605）の sandbox・-expected-account の
-// 三者が一致すること、account alias が `<project>-sandbox-<アカウントの ID>` の1つだけで blocklist の語を含まないこと、
-// blocklist（一覧のほかの ID と管理アカウント）が空でなく sandbox を含まないこと、余剰の alias のいまの参照先（kms
-// list-aliases）が照合の確かめた参照先と同じことを確かめる。aws-nuke の KMSAlias の行は参照先を持たないので、alias の
-// 参照先は dry-run ではなくここで確かめる。すべて当たれば、確認の記録を、読んだ余剰のバイト列の SHA-256 とともに
-// guard.json（非公開、0600）へ書く。nuke は、確認の記録（recordTTL より古いものは読まない）を読み、余剰のバイト列の
-// SHA-256 が確認の記録のものと同じときだけ、確認の記録と余剰から aws-nuke の設定を組み、作業ディレクトリへ 0600 で
-// 置いて aws-nuke を dry-run で起動し、消すとした識別子の集合を型ごとに余剰の集合と照らす。dry-run だけを組み、削除の
-// flag を組まない。資格情報を変える環境変数と、aws-nuke の設定を変える AWS_NUKE_ の環境変数が在れば、guard と nuke は
-// 何も起動しない。
+// guard は最初の目的で、この道具が書くすべての目的の結果を2（判定できない）で置き直し、前の確認の記録（guard.json）を消し、
+// 余剰を読んで region が -region と同じことを確かめてから、aws の読み取りだけで、呼び出し元のアカウント・管理アカウントが
+// 組織へ共有するアカウントの ID の一覧の parameter（ADR-0605）の sandbox・-expected-account の三者が一致すること、account
+// alias が `<project>-sandbox-<アカウントの ID>` の1つだけで blocklist の語を含まないこと、blocklist（一覧のほかの ID と
+// 管理アカウント）が空でなく sandbox を含まないこと、余剰の alias のいまの参照先（kms list-aliases）が照合の確かめた
+// 参照先と同じことを確かめる。aws-nuke の KMSAlias の行は参照先を持たないので、alias の参照先は aws-nuke ではなくここで
+// 確かめる。すべて当たれば、確認の記録を、読んだ余剰のバイト列の SHA-256 とともに guard.json（非公開、0600）へ書く。
 //
-// 出力は公開の面（run のログ）へ出るので、アカウントの ID・alias・資源の名前・ARN と、aws と aws-nuke の出力を
+// nuke は、確認の記録（recordTTL より古いものは読まない）を読み、余剰のバイト列の SHA-256 が確認の記録のものと同じときだけ、
+// 確認の記録と余剰から aws-nuke の設定を組み、作業ディレクトリへ 0600 で置いて aws-nuke を起動する。-mode dry-run は
+// 消すとした識別子の集合を型ごとに余剰の集合と照らす。-mode remove は、guard と dry-run の結果が 0 で、組み直した設定が
+// dry-run の設定のファイルとバイト列で同じときだけ、削除の flag（--no-dry-run）と、消えるのを待つ周の上限を足して起動する。
+// 削除の flag を組むのはこの mode だけで、3つの型の余剰が0件なら起動しない。削除の出力は、型ごとに余剰の識別子だけを
+// 消そうとしたことと、終わりの形（すべて消えた・消せないものが残った）を読む。待つ周の上限を超えた aws-nuke と、dry-run の
+// 集合に在って削除の起動の列挙に現れない余剰（消えたのか、列挙から黙って落ちたのか区別できない）は判定できないとする。
+//
+// schedule-keys は、guard と削除の結果がどちらも 0 のときだけ起動する（削除が消せないものを残した run では予約しない）。
+// 照合が消さない余剰とした Bucket が在れば何も読まずに、無ければ先に aws で Bucket の一覧を読み、複製の run の接頭辞で
+// 始まる Bucket が1つでも在れば（一覧を読めなくても）、どの鍵も読まず予約もせずに判定できないことにする。その後、余剰の
+// 鍵ごとに aws で鍵の状態・管理者・multi-Region を読み、顧客管理の単一リージョンの Enabled か Disabled の鍵だけ削除を
+// 30日で予約し、応答の状態と予定日を確かめる。既に削除待ちの鍵は予約し直さない。予約の直前に、鍵を参照する alias が残っていない
+// こと（KMS は鍵の削除で alias も消す）と、鍵の tag
+// （kms list-resource-tags）を読み直し、run の tag の値が複製の run の形で、usecase の tag の値が宣言の usecase である
+// ことを、照合が期待残存の宣言から写した作業ファイルの tags（guard が SHA-256 で結んだもの）と照らす。合わない鍵、tag を
+// 読めない鍵、ページの続きが在る鍵は予約せず、判定できないことにする。
+//
+// 資格情報を変える環境変数と、aws-nuke の設定を変える AWS_NUKE_ の環境変数が在れば、guard・nuke・schedule-keys は何も
+// 起動しない。
+//
+// 出力は公開の面（run のログ）へ出るので、アカウントの ID・alias・資源の名前・鍵 ID・ARN と、aws と aws-nuke の出力を
 // そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。終了コードは、
 // 0 が期待どおり、1 が期待と違う（アカウントの不一致、alias の違い、blocklist の崩れ、dry-run の消す集合と余剰の
-// 集合の違い、alias の参照先の違い）、2 が判定できない（引数の誤り、確認の記録か余剰の作業ファイルが無いか読めないか
-// 古いか時刻が先、guard の後に余剰が変わった、照合の結果が 0 か 1 でない、aws と aws-nuke を起動できないか要求が
-// 失敗した、読めない応答と出力、aws-nuke の 0 でない終了）。guard と nuke は、-work を読めたら終了コードを作業
-// ディレクトリの results/<目的>（nuke は nuke-<-mode>）へ書く。verdict はすべての目的の結果を読み、
+// 集合の違い、alias の参照先の違い、削除で消せなかった資源、予約できない鍵）、2 が判定できない（引数の誤り、前の
+// 目的の結果か確認の記録か余剰の作業ファイルが無いか読めないか古いか時刻が先、guard の後に余剰が変わった、dry-run の後に
+// 設定が変わった、照合の結果が 0 か 1 でない、aws と aws-nuke を起動できないか要求が失敗した、読めない応答と出力、
+// 余剰の外の識別子を消そうとした出力、aws-nuke の想定の外の終了）。guard・nuke・schedule-keys は、-work を読めたら
+// 終了コードを作業ディレクトリの results/<目的>（nuke は nuke-<-mode>）へ書く。verdict はすべての目的の結果を読み、
 // 結果の無い目的と、目的の名前でない結果が置き場に在ることを2と読み、最も悪い値で終える。
 package main
 
@@ -51,15 +71,18 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// modeDryRun は、nuke の -mode が受ける唯一の値。
-const modeDryRun = "dry-run"
+// nuke の -mode が受ける値。削除の flag を組むのは modeRemove だけ。
+const (
+	modeDryRun = "dry-run"
+	modeRemove = "remove"
+)
 
 var (
 	accountPattern = regexp.MustCompile(`^[0-9]{12}$`)
 	// projectPattern は、alias（`<project>-sandbox-<12桁>`、63文字まで）に入る project の形。
 	projectPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-	errUsage        = xerrors.New("使い方: sandbox-cleanup guard|nuke|verdict ...（入口ごとの flag は package の概要）")
+	errUsage        = xerrors.New("使い方: sandbox-cleanup guard|nuke|schedule-keys|verdict ...（入口ごとの flag は package の概要）")
 	errAWS          = xerrors.New("❌ aws の呼び出しが失敗しました")
 	errResponse     = xerrors.New("❌ aws の応答を読めません")
 	errNuke         = xerrors.New("❌ aws-nuke を起動できません")
@@ -70,9 +93,10 @@ var (
 
 // modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
 var modeFlags = map[string][]string{
-	"guard":   {"region", "profile", "work", "project", "expected-account"},
-	"nuke":    {"mode", "profile", "work", "aws-nuke"},
-	"verdict": {"work"},
+	"guard":         {"region", "profile", "work", "project", "expected-account"},
+	"nuke":          {"mode", "profile", "work", "aws-nuke"},
+	"schedule-keys": {"profile", "work"},
+	"verdict":       {"work"},
 }
 
 // nukeEnv は、aws-nuke が profile より先に読む、引き受ける role を変える環境変数。
@@ -94,7 +118,6 @@ func (e *awsError) Error() string { return errAWS.Error() + ": " + e.call }
 
 func (e *awsError) Unwrap() error { return errAWS }
 
-// nukeResult は、aws-nuke の1回の起動の出力と終了コード。
 type nukeResult struct {
 	stdout []byte
 	stderr []byte
@@ -273,8 +296,8 @@ func (o options) invalid() string {
 		return "-project が alias に入る project の形に当たりません"
 	case o.expectedAccount != "" && !accountPattern.MatchString(o.expectedAccount):
 		return "-expected-account が12桁のアカウントの ID の形に当たりません"
-	case o.nukeMode != "" && o.nukeMode != modeDryRun:
-		return "-mode は " + modeDryRun + " だけです"
+	case o.nukeMode != "" && o.nukeMode != modeDryRun && o.nukeMode != modeRemove:
+		return "-mode は " + modeDryRun + " か " + modeRemove + " です"
 	case strings.ContainsAny(o.profile, " \t\n"):
 		return "-profile が空白を含みます"
 	}
@@ -319,7 +342,7 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 
 	j := &job{o: o, d: d, r: &report{out: out}}
 
-	modes := map[string]func() error{"guard": j.guard, "nuke": j.nuke}
+	modes := map[string]func() error{"guard": j.guard, "nuke": j.nuke, "schedule-keys": j.scheduleKeys}
 
 	if err := modes[o.mode](); err != nil {
 		return o, err

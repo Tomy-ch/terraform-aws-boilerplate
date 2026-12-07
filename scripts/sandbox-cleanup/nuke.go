@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -20,22 +20,27 @@ import (
 )
 
 const (
-	// nukeConfigFile と nukeLogFile は、aws-nuke の設定と出力の、作業ディレクトリの非公開の置き場（0600）。
-	nukeConfigFile = "nuke-" + modeDryRun + ".yaml"
-	nukeLogFile    = "nuke-" + modeDryRun + ".log"
 	// globalRegion は、aws-nuke が IAM などの global の service を列挙する擬似のリージョン。
 	globalRegion = "global"
 	// promptDelay は、aws-nuke の --prompt-delay。aws-nuke が受ける下限の秒数。
 	promptDelay = 3
+	// maxWaitRetries と runSleepDelay は、削除の mode の aws-nuke の --max-wait-retries と --run-sleep-delay。libnuke v1.3.0 の
+	// 削除の周（pkg/nuke/nuke.go の run）は、周ごとに runSleepDelay 眠り、消えるのを待つ資源が在り消し始めていない資源が無い
+	// 周を数え、maxWaitRetries を超えた周で "max wait retries of <N> exceeded" の error を返す（aws-nuke は logrus.Fatal で
+	// 終了 1）。既定の 0 は待ちを打ち切らない。待ちの眠りの上限は 36 × 5 秒 = 3 分で、周ごとの列挙を足しても、掃除の job の
+	// timeout（30 分）の内に削除の後の照合と verdict が走る。S3Bucket の Remove の中の空にする処理と、消せない資源の周
+	// （handleFailure が3周で打ち切る）は、この上限の外にある。
+	maxWaitRetries = 36
+	runSleepDelay  = "5s"
 )
 
-// nukeType は、aws-nuke の includes に入れる型と、照合の語彙と、余剰の識別子の取り出し方と、その型を列挙する
-// aws-nuke のリージョン（S3 と KMS は宣言の region、IAM は global）と、拒まれるとその資源を一覧から落とす列挙の補助の
-// 要求の operation（msgEnrichment の operation。無ければ空）と、aws-nuke が資源の行の name に付ける接頭辞（S3Bucket の
-// String() は "s3://<名前>" を返し、prop:Name は名前だけ。aws-nuke v3.69.1 の resources/s3-bucket.go）と、拒まれた資源を
-// log を出さずに一覧から落とす型で、落とす前に呼んで拒まれる補助の要求の operation（S3Bucket の List は Bucket ごとに
-// GetObjectLockConfiguration を呼び、拒否を警告の行に出して残し、続く GetBucketTagging が NoSuchTagSet 以外で失敗した
-// Bucket を黙って落とす。同 resources/s3-bucket.go:46-131。常駐の Bucket は掃除の role の Deny で両方を拒まれる）。
+// nukeType は、aws-nuke の includes に入れる型と、照合の語彙の対応。dropOnDeny は、拒まれるとその資源が列挙の一覧から
+// 落ちる補助の要求の operation（msgEnrichment の operation。無ければ空）。display は、aws-nuke が資源の行の name に付ける
+// 接頭辞（S3Bucket の String() は "s3://<名前>" を返し、prop:Name は名前だけ。aws-nuke v3.69.1 の resources/s3-bucket.go）。
+// silentDrop は、拒まれた資源を log を出さずに一覧から落とす型で、落とす前に呼んで拒まれる補助の要求の operation
+// （S3Bucket の List は Bucket ごとに GetObjectLockConfiguration を呼び、拒否を警告の行に出して残し、続く GetBucketTagging
+// が NoSuchTagSet 以外で失敗した Bucket を黙って落とす。同 resources/s3-bucket.go:46-131。常駐の Bucket は掃除の role の
+// Deny で両方を拒まれる）。
 type nukeType struct {
 	name       string
 	resource   string
@@ -87,8 +92,8 @@ type nukeFilter struct {
 	Invert   bool     `yaml:"invert"`
 }
 
-// buildConfig は、確認の記録と余剰から aws-nuke の設定を組みます。accounts は sandbox の1件、blocklist と blocklist-terms
-// は確認の記録のもの、regions は余剰の region と global、型ごとの filter は余剰の識別子の完全一致の外をすべて残す。
+// buildConfig は、確認の記録と余剰から aws-nuke の設定を組みます。型ごとの filter は、余剰の識別子の完全一致の外を
+// すべて残す。
 func buildConfig(g guardRecord, s leftover.Set) ([]byte, error) {
 	filters := map[string][]nukeFilter{}
 	includes := make([]string, 0, len(nukeTypes))
@@ -118,36 +123,33 @@ func nukeRegions(s leftover.Set) []string {
 	return []string{s.Region, globalRegion}
 }
 
-// nukeArgs は、aws-nuke を dry-run で、確認なしに、JSON の log で起動する引数。削除（--no-dry-run）と alias の確認を
-// 外す flag と、資格情報を profile の外から渡す flag は組まない。
-func nukeArgs(config, profile, region string) []string {
-	return []string{
+// configFile と logFile は、-mode ごとの aws-nuke の設定と出力の、作業ディレクトリの非公開の置き場（0600）。
+func configFile(mode string) string { return "nuke-" + mode + ".yaml" }
+
+func logFile(mode string) string { return "nuke-" + mode + ".log" }
+
+// nukeArgs は、aws-nuke を確認なしに、JSON の log で起動する引数。削除の flag（--no-dry-run）と、待ちの周の上限
+// （maxWaitRetries・runSleepDelay）は mode が modeRemove のときだけ組み、ほかの mode は dry-run で起動する。alias の確認を
+// 外す flag と、資格情報を profile の外から渡す flag はどの mode でも組まない。
+func nukeArgs(config, profile, region, mode string) []string {
+	args := []string{
 		"run", "--config", config, "--no-prompt", "--prompt-delay", strconv.Itoa(promptDelay),
 		"--log-format", "json", "--log-level", "info", "--profile", profile, "--default-region", region,
 	}
+
+	if mode == modeRemove {
+		args = append(args, "--max-wait-retries", strconv.Itoa(maxWaitRetries), "--run-sleep-delay", runSleepDelay, "--no-dry-run")
+	}
+
+	return args
 }
 
-// readLeftovers は、照合の結果が leftoversDone に当たることを確かめてから、作業ディレクトリの余剰の作業ファイルを読み、
-// 余剰と、読んだバイト列の SHA-256（16進）を返します。結果が当たらないか、ファイルが無いか読めないか、照合が分けた時刻が
-// now から recordTTL より古いか now より先なら errPrecondition にする —— 照合が前の作業ファイルを消す前に落ちた起動の
-// あとに、前の起動のファイルを読まない。
+// readLeftovers は、照合の作業ファイルを leftover.Read で読み、余剰と、読んだバイト列の SHA-256（16進）を返します。
+// leftover.Read の失敗は errPrecondition にする。
 func readLeftovers(readFile func(string) ([]byte, error), work string, now time.Time) (leftover.Set, string, error) {
-	if err := leftoversDone(readFile, work); err != nil {
-		return leftover.Set{}, "", err
-	}
-
-	raw, err := readFile(filepath.Join(work, leftover.File))
-	if err != nil {
-		return leftover.Set{}, "", xerrors.Wrap(errPrecondition, "余剰の作業ファイルを読めません")
-	}
-
-	s, err := leftover.Parse(raw)
+	s, raw, err := leftover.Read(readFile, work, now)
 	if err != nil {
 		return leftover.Set{}, "", xerrors.Join(errPrecondition, err)
-	}
-
-	if age := now.Sub(s.GeneratedAt); age < 0 || age > recordTTL {
-		return leftover.Set{}, "", xerrors.Wrap(errPrecondition, "余剰の作業ファイルがこの job のものでない（古いか、時刻が先）")
 	}
 
 	sum := sha256.Sum256(raw)
@@ -155,48 +157,46 @@ func readLeftovers(readFile func(string) ([]byte, error), work string, now time.
 	return s, hex.EncodeToString(sum[:]), nil
 }
 
-// leftoversDone は、照合が results/leftovers に書いた結果が 0 か 1（作業ファイルを書き終えた）かを確かめます。無いか、
-// それ以外の値なら errPrecondition にする —— 照合が途中で落ちた起動の作業ファイルを読まない。
-func leftoversDone(readFile func(string) ([]byte, error), work string) error {
-	raw, err := readFile(filepath.Join(work, resultsDir, leftover.Step))
-	if err != nil {
-		return xerrors.Wrap(errPrecondition, "照合の結果を読めません")
-	}
-
-	if v := strings.TrimSpace(string(raw)); v != "0" && v != "1" {
-		return xerrors.Wrap(errPrecondition, "照合が作業ファイルを書き終えていません（結果が 0 か 1 でない）")
-	}
-
-	return nil
-}
-
-// nuke は、確認の記録と余剰を読み、aws-nuke を dry-run で起動して、消すとした識別子の集合を型ごとに余剰と照らします。
-// 余剰の作業ファイルのバイト列が、guard が確かめたもの（確認の記録の SHA-256）と違えば、起動せずに errPrecondition にする。
-func (j *job) nuke() error {
+// readChecked は、確認の記録と余剰を読み、記録が recordTTL の内で -profile と同じ profile のもので、余剰のバイト列が
+// guard の確かめたもの（確認の記録の SHA-256）と同じで、余剰の region が記録と同じことを確かめます。当たらなければ
+// errPrecondition にする。
+func (j *job) readChecked() (guardRecord, leftover.Set, error) {
 	g, err := readGuard(j.d.readFile, j.o.work)
 	if err != nil {
-		return xerrors.Join(errPrecondition, err)
+		return guardRecord{}, leftover.Set{}, xerrors.Join(errPrecondition, err)
 	}
 
 	if age := j.d.now().Sub(g.CheckedAt); age < 0 || age > recordTTL {
-		return xerrors.Wrap(errPrecondition, "確認の記録がこの job のものでない（古いか、時刻が先）")
+		return guardRecord{}, leftover.Set{}, xerrors.Wrap(errPrecondition, "確認の記録がこの job のものでない（古いか、時刻が先）")
 	}
 
 	if g.Profile != j.o.profile {
-		return xerrors.Wrap(errPrecondition, "-profile が確認の記録の profile と違います")
+		return guardRecord{}, leftover.Set{}, xerrors.Wrap(errPrecondition, "-profile が確認の記録の profile と違います")
 	}
 
 	s, digest, err := readLeftovers(j.d.readFile, j.o.work, j.d.now())
 	if err != nil {
-		return err
+		return guardRecord{}, leftover.Set{}, err
 	}
 
 	if digest != g.LeftoversSHA256 {
-		return xerrors.Wrap(errPrecondition, "余剰の作業ファイルが guard の確かめたものと違います")
+		return guardRecord{}, leftover.Set{}, xerrors.Wrap(errPrecondition, "余剰の作業ファイルが guard の確かめたものと違います")
 	}
 
 	if s.Region != g.Region {
-		return xerrors.Wrap(errPrecondition, "余剰の region が確認の記録の region と違います")
+		return guardRecord{}, leftover.Set{}, xerrors.Wrap(errPrecondition, "余剰の region が確認の記録の region と違います")
+	}
+
+	return g, s, nil
+}
+
+// nuke は、確認の記録と余剰を読み、aws-nuke の設定を組んで -mode で起動します。dry-run は消すとした識別子の集合を型ごとに
+// 余剰と照らす。remove は、起動の前に removable の前提を確かめ、3つの型の余剰が0件なら起動しない。前提が当たらなければ、
+// 起動せずに errPrecondition にする。
+func (j *job) nuke() error {
+	g, s, err := j.readChecked()
+	if err != nil {
+		return err
 	}
 
 	config, err := buildConfig(g, s)
@@ -204,23 +204,41 @@ func (j *job) nuke() error {
 		return err
 	}
 
-	configPath := filepath.Join(j.o.work, nukeConfigFile)
+	remove := j.o.nukeMode == modeRemove
+
+	if remove {
+		if err := j.removable(config); err != nil {
+			return err
+		}
+
+		if n := nukeTargets(s); n == 0 {
+			j.r.ok("消す余剰（Bucket・role・alias）が0件なので、aws-nuke を起動しない", publicdiag.Field{Name: "count", Value: "0"})
+
+			return nil
+		}
+	}
+
+	configPath := filepath.Join(j.o.work, configFile(j.o.nukeMode))
 	if err := j.writePrivate(configPath, config); err != nil {
 		return err
 	}
 
-	res, err := j.d.nuke(j.o.awsNuke, nukeArgs(configPath, g.Profile, g.Region)...)
+	res, err := j.d.nuke(j.o.awsNuke, nukeArgs(configPath, g.Profile, g.Region, j.o.nukeMode)...)
 	if err != nil {
 		return err
 	}
 
-	j.r.ok(fmt.Sprintf("aws-nuke を dry-run で起動した（型 %d・リージョン %d）", len(nukeTypes), len(nukeRegions(s))))
+	j.r.ok(fmt.Sprintf("aws-nuke を %s で起動した（型 %d・リージョン %d）", j.o.nukeMode, len(nukeTypes), len(nukeRegions(s))))
 
-	if err := j.writePrivate(filepath.Join(j.o.work, nukeLogFile), append(append([]byte{}, res.stdout...), res.stderr...)); err != nil {
+	if err := j.writePrivate(filepath.Join(j.o.work, logFile(j.o.nukeMode)), append(append([]byte{}, res.stdout...), res.stderr...)); err != nil {
 		return err
 	}
 
-	out := parseNukeOutput(append(splitLines(res.stdout), splitLines(res.stderr)...), s.Region)
+	out := parseNukeOutput(append(splitLines(res.stdout), splitLines(res.stderr)...), s.Region, remove)
+
+	if remove {
+		return j.judgeRemoval(out, s, res.code)
+	}
 
 	j.compare(out, s)
 
@@ -237,6 +255,38 @@ func (j *job) nuke() error {
 	}
 
 	return nil
+}
+
+// removable は、削除の起動の前提を確かめます。guard と dry-run の結果が 0 で、config（確認の記録と余剰から組み直した
+// 設定）が dry-run の設定のファイルとバイト列で同じでなければ errPrecondition にする —— 削除は、同じ入力で集合の一致を
+// 確かめた dry-run の後にだけ起動する。
+func (j *job) removable(config []byte) error {
+	for _, step := range []string{stepGuard, stepDryRun} {
+		if err := requireResult(j.d.readFile, j.o.work, step, 0); err != nil {
+			return err
+		}
+	}
+
+	dryRun, err := j.d.readFile(filepath.Join(j.o.work, configFile(modeDryRun)))
+	if err != nil {
+		return xerrors.Wrap(errPrecondition, "dry-run の設定のファイルを読めません")
+	}
+
+	if !bytes.Equal(dryRun, config) {
+		return xerrors.Wrap(errPrecondition, "組み直した設定が dry-run の設定と違います")
+	}
+
+	return nil
+}
+
+// nukeTargets は、aws-nuke に消させる余剰（includes の型の識別子）の件数。鍵は数えない。
+func nukeTargets(s leftover.Set) int {
+	n := 0
+	for _, t := range nukeTypes {
+		n += len(t.ids(s))
+	}
+
+	return n
 }
 
 // compare は、型ごとに dry-run が消すとした識別子の集合を、余剰の集合と照らした行を出します。

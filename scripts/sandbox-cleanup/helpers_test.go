@@ -20,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 合成の値。
 const (
 	region     = "ap-northeast-1"
 	profile    = "tabp-sandbox-ci-cleanup"
@@ -60,8 +59,8 @@ type result struct {
 	err error
 }
 
-// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語）に当たる応答を返す。当たらない呼び出しは
-// テストを失敗させる。
+// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語。--key-id があれば、その値を空白で繋いだ key を
+// 先に引く）に当たる応答を返す。当たらない呼び出しはテストを失敗させる。
 type fakeAWS struct {
 	t         *testing.T
 	responses map[string]result
@@ -74,7 +73,13 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 
 	f.mu.Lock()
 	f.calls = append(f.calls, strings.Join(args, " "))
+
 	r, ok := f.responses[key]
+	if i := slices.Index(args, "--key-id"); i >= 0 && i+1 < len(args) {
+		if kr, kok := f.responses[key+" "+args[i+1]]; kok {
+			r, ok = kr, true
+		}
+	}
 	f.mu.Unlock()
 
 	if !ok {
@@ -90,7 +95,6 @@ func (f *fakeAWS) aws(args ...string) ([]byte, error) {
 	return []byte(r.out), nil
 }
 
-// guardResponses は、すべての確認が当たる aws の応答。
 func guardResponses() map[string]result {
 	return map[string]result{
 		"sts get-caller-identity":             {out: `{"Account":"` + sandbox + `","Arn":"` + callerARN + `","UserId":"AROAEXAMPLE:run"}`},
@@ -160,6 +164,14 @@ func nukeCLIArgs(work string) []string {
 	return []string{"nuke", "-mode", modeDryRun, "-profile", profile, "-work", work, "-aws-nuke", nukeBin}
 }
 
+func removeCLIArgs(work string) []string {
+	return []string{"nuke", "-mode", modeRemove, "-profile", profile, "-work", work, "-aws-nuke", nukeBin}
+}
+
+func scheduleCLIArgs(work string) []string {
+	return []string{"schedule-keys", "-profile", profile, "-work", work}
+}
+
 // validGuard は、guard が書く形の確認の記録。
 func validGuard() guardRecord {
 	return guardRecord{
@@ -185,12 +197,16 @@ func validSet() leftover.Set {
 	return leftover.Set{
 		GeneratedAt: now.Add(-time.Minute),
 		Region:      region, Buckets: []string{bucket, bucket2}, Roles: []string{role},
-		Aliases: []leftover.Alias{{Name: aliasName, Target: keyID}}, Keys: []string{keyID}, Undeletable: map[string]int{},
+		Aliases: []leftover.Alias{{Name: aliasName, Target: keyID}}, Keys: []string{keyID}, Undeletable: map[string]int{}, Tags: setTags(),
 	}
 }
 
+func setTags() leftover.Tags {
+	return leftover.Tags{RunKey: "tabp:run", RunPrefix: "itsb", RunMaxLength: 16, UsecaseKey: "tabp:usecase", Usecase: "state-backend"}
+}
+
 func emptySet() leftover.Set {
-	return leftover.Set{GeneratedAt: now.Add(-time.Minute), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}}
+	return leftover.Set{GeneratedAt: now.Add(-time.Minute), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}, Tags: setTags()}
 }
 
 // setDigest は、照合が s を書いた作業ファイルのバイト列の SHA-256（16進）。
@@ -230,7 +246,6 @@ func aliasList(pairs ...[2]string) result {
 	return result{out: string(raw)}
 }
 
-// item は、aws-nuke の資源の1行。
 func item(typ, owner, name, state string) string {
 	msg := msgWouldRemove
 	code := 0
@@ -292,6 +307,16 @@ func residentLockDeny() string {
 	return logLine("warning", "unknown failure during get object lock configuration", map[string]any{
 		"error": "operation error S3: GetObjectLockConfiguration, https response error StatusCode: 403, RequestID: X, HostID: Y, api error AccessDenied: User: x is not authorized to perform: s3:GetBucketObjectLockConfiguration on resource: \"arn:aws:s3:::y\" with an explicit deny in an identity-based policy",
 	})
+}
+
+// residentScan は、常駐の資源の列挙が出す行の全体 —— 残すべき資源の行と、常駐の Bucket の GetObjectLockConfiguration の拒否の行。
+func residentScan() []string {
+	return append(residents(), residentLockDeny())
+}
+
+// residentCount は、削除の段の Removal requested と Nuke complete の skipped に数えられる、残すべき資源の行の数。
+func residentCount() int {
+	return len(residents())
 }
 
 // removals は、validSet の消してよい識別子をすべて消すとした行。
@@ -358,7 +383,6 @@ func assertPublic(t *testing.T, out string) {
 	assert.False(t, regexp.MustCompile(`[0-9]{12}`).MatchString(out), out)
 }
 
-// readResult は、作業ディレクトリの目的の結果を読む。
 func readResult(t *testing.T, work, step string) string {
 	t.Helper()
 
@@ -368,7 +392,6 @@ func readResult(t *testing.T, work, step string) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// failingWrite は、path が suffix で終わる書き込みだけを失敗させる writeFile。
 func failingWrite(suffix string) func(string, []byte, os.FileMode) error {
 	return func(path string, raw []byte, perm os.FileMode) error {
 		if strings.HasSuffix(path, suffix) {
@@ -377,4 +400,118 @@ func failingWrite(suffix string) func(string, []byte, os.FileMode) error {
 
 		return os.WriteFile(path, raw, perm)
 	}
+}
+
+// stateItem は、削除の段の資源の1行。state は removeStates の状態。
+func stateItem(typ, owner, name, state string) string {
+	codes := map[string]int{"pending": 3, "waiting": 5, "failed": 6, "finished": 8}
+
+	display := name
+	if typ == "S3Bucket" {
+		display = "s3://" + name
+	}
+
+	raw, _ := json.Marshal(map[string]any{
+		"level": "info", "msg": removeStates[state], "name": display, "owner": owner, "prop:Name": name,
+		"state": state, "state_code": codes[state], "time": "2026-12-06T00:00:00Z", "type": typ,
+	})
+
+	return string(raw)
+}
+
+// removalPhase は、removals の資源をそれぞれ state の順に進める削除の段の行。各周の後に Removal requested の行を置く。
+func removalPhase(states ...string) []string {
+	targets := [][3]string{
+		{"S3Bucket", region, bucket}, {"S3Bucket", region, bucket2}, {"IAMRole", globalRegion, role}, {"KMSAlias", region, aliasName},
+	}
+
+	var lines []string
+
+	for _, state := range states {
+		for _, t := range targets {
+			lines = append(lines, stateItem(t[0], t[1], t[2], state))
+		}
+
+		lines = append(lines, requestedLine(roundCounts(state, len(targets))))
+	}
+
+	return lines
+}
+
+// roundCounts は、n 個の資源がどれも state の周の、Removal requested の waiting・failed・finished。
+func roundCounts(state string, n int) (int, int, int) {
+	switch state {
+	case "failed":
+		return 0, n, 0
+	case "finished":
+		return 0, 0, n
+	default:
+		return n, 0, 0
+	}
+}
+
+// requestedLine は、残した資源が residentCount の、削除の1周の Removal requested の行。
+func requestedLine(waiting, failed, finished int) string {
+	return info("Removal requested: x\n\n", map[string]any{"waiting": waiting, "failed": failed, "skipped": residentCount(), "finished": finished})
+}
+
+// removeRun は、scan の資源の行と、削除の段の行と、終わりの行を持つ、aws-nuke の削除の mode の出力の全体。消すとした行が
+// 無ければ、削除の段の前の終わりの行（No resource to delete.）で終える。
+func removeRun(scan, phase, end []string) string {
+	removes, filtered := 0, 0
+
+	for _, l := range scan {
+		switch {
+		case strings.Contains(l, `"state":"new"`):
+			removes++
+		case strings.Contains(l, `"state":`):
+			filtered++
+		}
+	}
+
+	prompt := []string{info("no-prompt flag set, continuing without prompting user", nil), info("waiting 3s before continuing", nil)}
+
+	lines := append([]string{info("aws-nuke - v3.69.1 - 0123abc", nil)}, prompt...)
+	lines = append(lines, info("starting scan for resources", nil))
+	lines = append(lines, scan...)
+	lines = append(lines, info("Scan complete: x", map[string]any{"total": removes + filtered, "nukeable": removes, "filtered": filtered}))
+
+	if removes == 0 {
+		lines = append(lines, info(msgNone, nil))
+	} else {
+		lines = append(lines, prompt...)
+		lines = append(lines, phase...)
+		lines = append(lines, end...)
+	}
+
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func completeLine(failed, skipped, finished int) string {
+	return info("Nuke complete: x\n", map[string]any{"failed": failed, "skipped": skipped, "finished": finished})
+}
+
+// removedRun は、validSet の消してよい識別子をすべて消した、削除の mode の出力の全体。
+func removedRun() string {
+	return removeRun(append(residentScan(), removals()...), removalPhase("pending", "waiting", "finished"), []string{completeLine(0, residentCount(), 4)})
+}
+
+// failedRun は、role だけが reason で消せず、ほかは消えた、削除の mode の出力の全体。
+func failedRun(reason string) string {
+	phase := []string{
+		stateItem("S3Bucket", region, bucket, "pending"), stateItem("S3Bucket", region, bucket2, "pending"),
+		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "pending"),
+		requestedLine(3, 1, 0),
+		stateItem("S3Bucket", region, bucket, "finished"), stateItem("S3Bucket", region, bucket2, "finished"),
+		stateItem("IAMRole", globalRegion, role, "failed"), stateItem("KMSAlias", region, aliasName, "finished"),
+		requestedLine(0, 1, 3),
+	}
+	end := []string{
+		logLine("error", msgFailedMarker, nil),
+		stateItem("IAMRole", globalRegion, role, "failed"),
+		logLine("error", reason, nil),
+		logLine("fatal", "failed", nil),
+	}
+
+	return removeRun(append(residentScan(), removals()...), phase, end)
 }

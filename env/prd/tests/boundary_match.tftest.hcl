@@ -11,12 +11,31 @@ mock_provider "aws" {
   mock_data "aws_partition" {
     defaults = { partition = "aws" }
   }
+  mock_data "aws_organizations_organization" {
+    defaults = { id = "o-abcdefghij", master_account_id = "222222222222" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "{\"log-archive\":\"222222222222\",\"prd\":\"111111111111\"}" }
+  }
+  mock_data "aws_kms_key" {
+    defaults = { arn = "arn:aws:kms:ap-northeast-1:222222222222:key/abcdef01-2345-6789-abcd-ef0123456789" }
+  }
   mock_data "aws_iam_role" {
     defaults = {
       path = "/aws-service-role/management.chatbot.amazonaws.com/"
       arn  = "arn:aws:iam::111111111111:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot"
     }
   }
+}
+
+# account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。
+override_data {
+  target = data.aws_ssm_parameter.security_contact
+  values = { value = "{}" }
+}
+
+override_module {
+  target = module.account_baseline
 }
 
 run "sender" {
