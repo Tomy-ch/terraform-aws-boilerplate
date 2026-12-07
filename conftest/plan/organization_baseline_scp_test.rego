@@ -1004,6 +1004,34 @@ test_violation_detection_resource_of_another_statement if {
 	detection_has(detection_with(9, stmt), "[PLAN-ORG-12] deny-detection-stop が kms:updatealias を、決定がその Action に組にしていない Resource arn:aws:kms:*:*:key/* について拒みます")
 }
 
+test_violation_detection_action_outside_decision if {
+	s := detection_statements[6]
+	every extra in ["*", "s3:*", "logs:CreateLogStream"] {
+		stmt := with_key(s, "Action", array.concat(s.Action, [extra]))
+		detection_has(detection_with(6, stmt), sprintf("[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action %s を拒みます", [lower(extra)]))
+	}
+}
+
+# 正しい文を残したまま足した文は、必要な組の検査を通る。足した文そのものの条件を見る。
+test_violation_detection_extra_statement_without_condition if {
+	extra := {"Sid": "Extra", "Effect": "Deny", "Action": ["kms:PutKeyPolicy"], "Resource": "arn:aws:kms:*:*:key/*"}
+	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が kms:putkeypolicy を key について、決定の条件の演算子")
+	no_alias := object.union(extra, {"Condition": detection_exception})
+	detection_has(array.concat(detection_statements, [no_alias]), "[PLAN-ORG-12] deny-detection-stop の文が kms:putkeypolicy を key について、決定の条件の演算子")
+}
+
+test_violation_detection_read_action_on_wildcard if {
+	s := detection_statements[0]
+	stmt := with_key(s, "Action", array.concat(s.Action, ["guardduty:GetFindings"]))
+	detection_has(detection_with(0, stmt), "[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action guardduty:getfindings を拒みます")
+}
+
+test_violation_detection_action_of_another_service_on_role if {
+	s := detection_statements[10]
+	stmt := with_key(s, "Action", array.concat(s.Action, ["sts:AssumeRole"]))
+	detection_has(detection_with(10, stmt), "[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action sts:assumerole を拒みます")
+}
+
 test_violation_detection_not_resource if {
 	extra := {"Sid": "Extra", "Effect": "Deny", "Action": ["logs:DeleteLogGroup"], "NotResource": "arn:aws:logs:*:*:log-group:x", "Condition": detection_exception}
 	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が NotResource を使っています")
