@@ -207,3 +207,11 @@ jobs:
 
           cat tool-cooldown-summary.md >> "${GITHUB_STEP_SUMMARY}"
           exit "${status}"
+
+      # The pending list of replica declarations (scripts/replica-test/pending-usecases.json) is a
+      # dated bypass as well, and its expiry arrives without any change to the declaration
+      # (ADR-0702 decision 18). Pull requests run the same check in go-test.yaml, so only the
+      # scheduled and manual runs carry it here. It runs even when the cooldown audit above fails.
+      - name: Check the replica declarations
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: make replica-decl-check RUNNER_MODE=host
