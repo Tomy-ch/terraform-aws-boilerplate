@@ -33,8 +33,10 @@ sandbox の apply は、昇格の Pull Request を開いた時点で走る。san
    - anomaly monitor が無いこと。メンバーアカウントの AWS managed monitor は1つまでで、在れば finops の monitor の作成が落ちる。手で作った custom monitor も、配線の前に知るべき残りとして数える
    - anomaly subscription が無いこと
 
+   アカウントの確かめは、その env の名前の Topic が資格情報のアカウントに在ることまでである。同じ project と env の名前の Topic を持つ別のアカウント（作り直す前の古いアカウントなど）の profile を渡した取り違えは、入口では見分けられない。
+
    入口は読み取りだけを行う。Topic の名前は、入口が `usecases/ops-notification` の Terraform から毎回読む。出力は件数と monitor の種類だけで、アカウントの ID・ARN・名前を出さない。
 
-2. 入口が `✅`・`❌` を1行も出さずに失敗で終わったときは、確かめられていない。資格情報の期限、読み取りの権限（`sns:GetTopicAttributes`・`ce:GetAnomalyMonitors`・`ce:GetAnomalySubscriptions`）、そのアカウントで Cost Explorer を使えることを見てから、1 をやり直す
+2. 見出しの行（`# env <env> のアカウントの…`）と項目の行が出ず、`❌` で始まる診断の1行だけで終わったときは、確かめられていない（終了コードは 2）。資格情報の期限、読み取りの権限（`sns:GetTopicAttributes`・`ce:GetAnomalyMonitors`・`ce:GetAnomalySubscriptions`）、そのアカウントで Cost Explorer を使えることを見てから、1 をやり直す
 
 3. NG なら配線しない。Topic の行が NG なら、profile が別のアカウントのものか、ops-notification がまだ apply されていない。monitor か subscription の行が NG なら、何が作ったかを確かめ、消すか残すかを決めてから 1 をやり直す。finops は既存の monitor と subscription を取り込まない

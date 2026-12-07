@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"regexp"
 	"strings"
@@ -78,8 +79,8 @@ func Test_checkFinopsAnomalyPreflight(t *testing.T) {
 		assert.Contains(t, out.String(), "✅ anomaly subscription が無い（今: 0 件）")
 		assert.Equal(t, []string{"sts get-caller-identity", getFinopsTopic, getMonitors, getSubscriptions}, f.joined())
 		assert.Equal(t, testRegion, lastRegion(f.calls[1]))
-		assert.Equal(t, costRegion, lastRegion(f.calls[2]))
-		assert.Equal(t, costRegion, lastRegion(f.calls[3]))
+		assert.Equal(t, "us-east-1", lastRegion(f.calls[2]))
+		assert.Equal(t, "us-east-1", lastRegion(f.calls[3]))
 		assertNoIdentifiers(t, out.String(), nil)
 	})
 
@@ -197,17 +198,63 @@ func Test_checkFinopsAnomalyPreflight(t *testing.T) {
 		assert.Contains(t, out.String(), "❌ anomaly monitor が無い（今: 1 件。DIMENSIONAL 1・CUSTOM 0）")
 	})
 
-	t.Run("続きの token が同じ値を繰り返せば、数えずに errAWSResponse", func(t *testing.T) {
+	t.Run("2頁めにだけ subscription が在れば、続きを読んで NG を出す", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
 
 		f := finopsWorld(t, map[string]awsResult{
 			getSubscriptions: ok(`{"AnomalySubscriptions":[],"NextPageToken":"t1"}`),
-			getSubscriptions + " --next-page-token t1": ok(`{"AnomalySubscriptions":[],"NextPageToken":"t1"}`),
+			getSubscriptions + " --next-page-token t1": ok(`{"AnomalySubscriptions":[` + subscriptionJSON() + `]}`),
 		})
-		require.ErrorIs(t, checkFinopsAnomalyPreflight(opsOptions(opsFiles()), testClient(f), &out), errAWSResponse)
-		assert.NotContains(t, out.String(), "✅")
+		err := checkFinopsAnomalyPreflight(opsOptions(opsFiles()), testClient(f), &out)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out.String(), "❌ anomaly subscription が無い（今: 1 件）")
+		assertNoIdentifiers(t, out.String(), err)
+	})
+
+	t.Run("monitor と subscription がともに在れば、Topic の行に続けて両方の NG を出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		f := finopsWorld(t, map[string]awsResult{
+			getMonitors:      ok(`{"AnomalyMonitors":[` + monitorJSON("DIMENSIONAL") + `,` + monitorJSON("CUSTOM") + `]}`),
+			getSubscriptions: ok(`{"AnomalySubscriptions":[` + subscriptionJSON() + `]}`),
+		})
+		require.ErrorIs(t, checkFinopsAnomalyPreflight(opsOptions(opsFiles()), testClient(f), &out), errNG)
+		assert.Equal(t, []string{
+			"# env dev のアカウントの、finops を配線する前の anomaly monitor と subscription の確認",
+			"✅ 資格情報のアカウントに env dev の ops-notification の Topic が在る（無ければ、別のアカウントを見ている）",
+			"❌ anomaly monitor が無い（今: 2 件。DIMENSIONAL 1・CUSTOM 1）",
+			"❌ anomaly subscription が無い（今: 1 件）",
+		}, strings.Split(strings.TrimSpace(out.String()), "\n"))
+	})
+
+	t.Run("宣言の Topic の名前と -region を変えると、Topic の照会先も変わる", func(t *testing.T) {
+		t.Parallel()
+
+		files := opsFiles()
+		files[testUsecase+"/"+opsMainFile] = strings.Replace(opsMainTF, "-ops-notification\"", "-alerts\"", 1)
+
+		arn := "arn:aws:sns:eu-west-1:111111111111:tabp-stg-alerts"
+		m := callerResult("111111111111", roleCaller)
+		m["sns get-topic-attributes --topic-arn "+arn] = topicAttributes(arn)
+		m[getMonitors] = ok(noMonitors)
+		m[getSubscriptions] = ok(noSubscriptions)
+		f := newFakeAWS(t, m)
+
+		o := opsOptions(files)
+		o.env = "stg"
+		o.region = "eu-west-1"
+
+		var out bytes.Buffer
+
+		require.NoError(t, checkFinopsAnomalyPreflight(o, &client{aws: f.fn(), region: "eu-west-1"}, &out))
+		assert.Equal(t, "eu-west-1", lastRegion(f.calls[1]))
+		assert.Equal(t, "us-east-1", lastRegion(f.calls[2]))
+		assert.Equal(t, "us-east-1", lastRegion(f.calls[3]))
+		assert.Contains(t, out.String(), "✅ 資格情報のアカウントに env stg の ops-notification の Topic が在る")
 	})
 
 	t.Run("admin は aws を起動せずに errPrecondition", func(t *testing.T) {
@@ -236,7 +283,7 @@ func Test_checkFinopsAnomalyPreflight(t *testing.T) {
 		f := newFakeAWS(t, nil)
 		files := opsFiles()
 		delete(files, testUsecase+"/"+opsMainFile)
-		require.Error(t, checkFinopsAnomalyPreflight(opsOptions(files), testClient(f), &bytes.Buffer{}))
+		require.ErrorIs(t, checkFinopsAnomalyPreflight(opsOptions(files), testClient(f), &bytes.Buffer{}), errHCL)
 		assert.Empty(t, f.calls)
 	})
 }
@@ -253,9 +300,55 @@ func Test_anomalyItems(t *testing.T) {
 		})
 		got, err := anomalyItems(testClient(f), "get-anomaly-monitors", "AnomalyMonitors")
 		require.NoError(t, err)
-		require.Len(t, got, 2)
+		assert.Equal(t, []json.RawMessage{json.RawMessage(monitorJSON("CUSTOM")), json.RawMessage(monitorJSON("DIMENSIONAL"))}, got)
 		assert.Equal(t, []string{getMonitors, getMonitors + " --next-page-token t1"}, f.joined())
 	})
+
+	broken := map[string]struct {
+		responses map[string]awsResult
+		want      error
+		calls     []string
+	}{
+		"続きの token が文字列でなければ、1頁めの項目を返さない": {
+			map[string]awsResult{getMonitors: ok(`{"AnomalyMonitors":[` + monitorJSON("CUSTOM") + `],"NextPageToken":7}`)},
+			errAWSResponse, []string{getMonitors},
+		},
+		"2頁めの読みが拒まれたら、1頁めの項目を返さない": {
+			map[string]awsResult{
+				getMonitors:                           ok(`{"AnomalyMonitors":[` + monitorJSON("CUSTOM") + `],"NextPageToken":"t1"}`),
+				getMonitors + " --next-page-token t1": fail(t, "An error occurred (ThrottlingException) when calling the GetAnomalyMonitors operation: x"),
+			},
+			errAWSFailed, []string{getMonitors, getMonitors + " --next-page-token t1"},
+		},
+		"続きの token が同じ値を繰り返せば、そこで止める": {
+			map[string]awsResult{
+				getMonitors:                           ok(`{"AnomalyMonitors":[],"NextPageToken":"t1"}`),
+				getMonitors + " --next-page-token t1": ok(`{"AnomalyMonitors":[],"NextPageToken":"t1"}`),
+			},
+			errAWSResponse, []string{getMonitors, getMonitors + " --next-page-token t1"},
+		},
+		"続きの token が前の値へ戻れば、そこで止める": {
+			map[string]awsResult{
+				getMonitors:                           ok(`{"AnomalyMonitors":[],"NextPageToken":"t1"}`),
+				getMonitors + " --next-page-token t1": ok(`{"AnomalyMonitors":[],"NextPageToken":"t2"}`),
+				getMonitors + " --next-page-token t2": ok(`{"AnomalyMonitors":[],"NextPageToken":"t1"}`),
+			},
+			errAWSResponse, []string{getMonitors, getMonitors + " --next-page-token t1", getMonitors + " --next-page-token t2"},
+		},
+	}
+
+	for name, tc := range broken {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, tc.responses)
+			got, err := anomalyItems(testClient(f), "get-anomaly-monitors", "AnomalyMonitors")
+			require.ErrorIs(t, err, tc.want)
+			assert.Empty(t, got)
+			assert.Equal(t, tc.calls, f.joined())
+			assertNoIdentifiers(t, "", err)
+		})
+	}
 
 	t.Run("読みの失敗は code と操作の名前だけにする", func(t *testing.T) {
 		t.Parallel()
@@ -266,6 +359,7 @@ func Test_anomalyItems(t *testing.T) {
 		_, err := anomalyItems(testClient(f), "get-anomaly-monitors", "AnomalyMonitors")
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.Contains(t, err.Error(), "AccessDeniedException")
+		assert.Contains(t, err.Error(), "ce get-anomaly-monitors")
 		assert.False(t, strings.Contains(err.Error(), "111111111111") || strings.Contains(err.Error(), "marker"))
 	})
 }
@@ -290,11 +384,12 @@ func Test_anomalyMonitorCounts(t *testing.T) {
 
 		managed, custom, err := anomalyMonitorCounts(testClient(newFakeAWS(t, map[string]awsResult{getMonitors: ok(noMonitors)})))
 		require.NoError(t, err)
-		assert.Zero(t, managed+custom)
+		assert.Zero(t, managed)
+		assert.Zero(t, custom)
 	})
 
 	broken := map[string]string{
-		"MonitorArn の欠けた項目":  `{"AnomalyMonitors":[{"MonitorType":"DIMENSIONAL"}]}`,
+		"MonitorArn の欠けた項目":  `{"AnomalyMonitors":[` + monitorJSON("DIMENSIONAL") + `,{"MonitorType":"DIMENSIONAL"}]}`,
 		"MonitorType の欠けた項目": `{"AnomalyMonitors":[{"MonitorArn":"` + finopsMonitorARN + `"}]}`,
 		"知らない MonitorType":   `{"AnomalyMonitors":[` + monitorJSON("OTHER") + `]}`,
 		"object でない項目":       `{"AnomalyMonitors":["x"]}`,
@@ -304,8 +399,10 @@ func Test_anomalyMonitorCounts(t *testing.T) {
 		t.Run(name+"は数えずに errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
-			_, _, err := anomalyMonitorCounts(testClient(newFakeAWS(t, map[string]awsResult{getMonitors: ok(body)})))
+			managed, custom, err := anomalyMonitorCounts(testClient(newFakeAWS(t, map[string]awsResult{getMonitors: ok(body)})))
 			require.ErrorIs(t, err, errAWSResponse)
+			assert.Zero(t, managed)
+			assert.Zero(t, custom)
 			assertNoIdentifiers(t, "", err)
 		})
 	}
@@ -336,9 +433,11 @@ func Test_anomalySubscriptionCount(t *testing.T) {
 	t.Run("SubscriptionArn の欠けた項目は数えずに errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 
-		f := newFakeAWS(t, map[string]awsResult{getSubscriptions: ok(`{"AnomalySubscriptions":[{}]}`)})
-		_, err := anomalySubscriptionCount(testClient(f))
+		f := newFakeAWS(t, map[string]awsResult{getSubscriptions: ok(`{"AnomalySubscriptions":[` + subscriptionJSON() + `,{}]}`)})
+		got, err := anomalySubscriptionCount(testClient(f))
 		require.ErrorIs(t, err, errAWSResponse)
+		assert.Zero(t, got)
+		assertNoIdentifiers(t, "", err)
 	})
 }
 
@@ -389,6 +488,44 @@ func Test_hasOpsTopic(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 			assert.False(t, found)
 			assertNoIdentifiers(t, "", err)
+		})
+	}
+}
+
+func Test_execute_finopsAnomalyPreflight(t *testing.T) {
+	t.Parallel()
+
+	deniedMonitors := "An error occurred (AccessDeniedException) when calling the GetAnomalyMonitors operation: User: arn:aws:sts::111111111111:assumed-role/marker/s is not authorized"
+
+	cases := map[string]struct {
+		over map[string]awsResult
+		code int
+		want string
+	}{
+		"どちらも無ければ 0":     {nil, 0, "✅ anomaly subscription が無い（今: 0 件）"},
+		"monitor が在れば 1": {map[string]awsResult{getMonitors: ok(`{"AnomalyMonitors":[` + monitorJSON("DIMENSIONAL") + `]}`)}, 1, "❌ anomaly monitor が無い"},
+		"一覧を読めなければ 2":    {map[string]awsResult{getMonitors: fail(t, deniedMonitors)}, 2, "❌ aws ce get-anomaly-monitors: AccessDeniedException（GetAnomalyMonitors）: aws の呼び出しが失敗しました\n"},
+		"一覧の形が違えば 2":     {map[string]awsResult{getSubscriptions: ok(`{}`)}, 2, "❌ ce get-anomaly-subscriptions: AnomalySubscriptions の一覧がありません: aws の応答を読めません\n"},
+	}
+
+	for name, tc := range cases {
+		t.Run(name+"で終わり、最終の出力に ID・ARN・名前を出さない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			d := testDeps(finopsWorld(t, tc.over), "", nil)
+			d.readFile = readFiles(opsFiles())
+			args := []string{"finops-anomaly-preflight-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "dev"}
+			assert.Equal(t, tc.code, execute(args, &out, d))
+			assert.Contains(t, out.String(), tc.want)
+			assert.NotContains(t, out.String(), "<account>")
+			assertNoIdentifiers(t, out.String(), nil)
+
+			if tc.code == 2 {
+				assert.NotContains(t, out.String(), "✅")
+				assert.NotContains(t, out.String(), "# env")
+			}
 		})
 	}
 }

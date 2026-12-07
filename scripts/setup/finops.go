@@ -16,12 +16,14 @@ const (
 )
 
 // anomalyItems は、Cost Explorer の anomaly の一覧（operation の応答の field）を、続きの頁まで読んで返す。field が無い・
-// null・配列でない応答と、同じ値を繰り返す続きの token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。
+// null・配列でない応答と、既に渡した値へ戻る続きの token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。
 func anomalyItems(c *client, operation, field string) ([]json.RawMessage, error) {
 	var (
 		items []json.RawMessage
 		token string
 	)
+
+	seen := map[string]bool{}
 
 	for {
 		args := []string{"ce", operation}
@@ -54,10 +56,11 @@ func anomalyItems(c *client, operation, field string) ([]json.RawMessage, error)
 			return items, nil
 		}
 
-		if next == token {
+		if seen[next] {
 			return nil, xerrors.Wrapf(errAWSResponse, "ce %s: 続きの token が進みません", operation)
 		}
 
+		seen[next] = true
 		token = next
 	}
 }
