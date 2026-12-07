@@ -1,0 +1,43 @@
+-- env/dev/identity/main.tf --
+module "u" {
+  source = "../../../usecases/u"
+}
+-- env/dev/main.tf --
+module "u" {
+  source = "../../usecases/u"
+}
+-- modules/a/main.tf --
+module "b" {
+  source = "../b"
+}
+-- modules/b/main.tf --
+-- usecases/u/internal/i/main.tf --
+module "a" {
+  source = "../../../../modules/a"
+}
+module "j" {
+  source = "../j"
+}
+-- usecases/u/internal/j/main.tf --
+module "k" {
+  source = "../../../v/internal/k"
+}
+-- usecases/u/main.tf --
+module "a" {
+  source = "../../modules/a"
+}
+module "i" {
+  source = "./internal/i"
+}
+-- usecases/u/reference/main.tf --
+module "u" {
+  source = "../"
+}
+-- usecases/v/internal/k/main.tf --
+-- usecases/v/main.tf --
+-- usecases/u/tests/integration/x/main.tf --
+provider "aws" {}
+
+module "i" {
+  source = "../../../internal/i"
+}
