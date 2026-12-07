@@ -16,6 +16,8 @@ locals {
   stacksets_exec_role_arn_pattern = "arn:aws:iam::*:role/stacksets-exec-*"
   bootstrap_read_role_arn_pattern = "arn:aws:iam::*:role${var.bootstrap_read_role_path}${var.bootstrap_read_role_name}"
   baseline_apply_role_patterns    = [for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-apply"]
+  # sandbox の Config の検証の role（deployment-identity の `<project>-sandbox-ci-integration-config`）。アカウントを固定する。
+  baseline_config_integration_role_arn = "arn:aws:iam::${aws_organizations_account.this["sandbox"].id}:role/${var.project}-sandbox-ci-integration-config"
 
   # audit-evidence の構成物の名前の先頭（`<project>-<env>-audit`）。
   vault_prefix    = "${var.project}-log-archive-audit"
@@ -93,7 +95,7 @@ locals {
     }
     # 中身は account-baseline が決める（account-baseline/ADR-0201）。
     deny-baseline-stop = {
-      description = "account-baseline のアカウント単位の安全側の設定を、CI の apply の role の外が止めることと変えることを拒む。"
+      description = "account-baseline のアカウント単位の安全側の設定を、CI の apply の role の外が止めることと変えることを拒む。Config の Action だけは、sandbox の Config の検証の role も外す。"
       statements = [{
         Sid    = "DenyBaselineStop"
         Effect = "Deny"
@@ -101,13 +103,6 @@ locals {
           "access-analyzer:CreateArchiveRule",
           "access-analyzer:DeleteAnalyzer",
           "access-analyzer:UpdateArchiveRule",
-          "config:DeleteConfigurationRecorder",
-          "config:DeleteDeliveryChannel",
-          "config:DeleteRetentionConfiguration",
-          "config:PutConfigurationRecorder",
-          "config:PutDeliveryChannel",
-          "config:PutRetentionConfiguration",
-          "config:StopConfigurationRecorder",
           "ec2:CreateVpcBlockPublicAccessExclusion",
           "ec2:DisableEbsEncryptionByDefault",
           "ec2:ModifyVpcBlockPublicAccessExclusion",
@@ -122,6 +117,23 @@ locals {
         Resource = "*"
         Condition = {
           ArnNotLike = { "aws:PrincipalArn" = local.baseline_apply_role_patterns }
+        }
+        }, {
+        # 例外が違う Action だけを分ける。同じ Action を上の文にも置くと、上の文が検証の role を拒む。
+        Sid    = "DenyBaselineConfigStop"
+        Effect = "Deny"
+        Action = [
+          "config:DeleteConfigurationRecorder",
+          "config:DeleteDeliveryChannel",
+          "config:DeleteRetentionConfiguration",
+          "config:PutConfigurationRecorder",
+          "config:PutDeliveryChannel",
+          "config:PutRetentionConfiguration",
+          "config:StopConfigurationRecorder",
+        ]
+        Resource = "*"
+        Condition = {
+          ArnNotLike = { "aws:PrincipalArn" = concat(local.baseline_apply_role_patterns, [local.baseline_config_integration_role_arn]) }
         }
       }]
     }
