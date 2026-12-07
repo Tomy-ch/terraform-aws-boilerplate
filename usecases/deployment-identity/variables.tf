@@ -8,10 +8,11 @@ variable "project" {
     error_message = "project は英小文字と数字だけにしてください。"
   }
 
-  # 接頭辞 itsb は検証の role が作る複製の名前の空間で、常駐の名前と重ねない（deployment-identity/ADR-0201 決定23）。
+  # 複製を作る usecase の接頭辞は、検証の role が作る複製の名前の空間で、常駐の名前と重ねない
+  # （deployment-identity/ADR-0201 決定23）。
   validation {
-    condition     = !startswith(var.project, "itsb")
-    error_message = "project は itsb で始めないでください。itsb は実環境テストの複製の名前の接頭辞です。"
+    condition     = alltrue([for p in values(local.replica_prefixes) : !startswith(var.project, p)])
+    error_message = "project は、実環境テストの複製の名前の接頭辞（${join("・", sort(values(local.replica_prefixes)))}）で始めないでください。"
   }
 
   # 最も長い role 名 `<project>-log-archive-ci-unlock-identity` を IAM の上限の64文字に収める。

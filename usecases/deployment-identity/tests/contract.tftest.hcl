@@ -342,7 +342,7 @@ run "security_tooling_boundary_wiring" {
   }
 }
 
-# env が log-archive か sandbox のときだけ、audit-evidence の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
+# env が log-archive のときだけ、audit-evidence の boundary が permissions_boundary_arns に加わる（deployment-identity/ADR-0201 決定15）。
 run "audit_evidence_boundary_wiring" {
   command = apply
 
@@ -372,7 +372,7 @@ run "audit_evidence_boundary_wiring" {
   }
 }
 
-run "audit_evidence_boundary_wiring_in_sandbox" {
+run "no_audit_evidence_boundary_in_sandbox" {
   command = apply
 
   variables {
@@ -394,9 +394,8 @@ run "audit_evidence_boundary_wiring_in_sandbox" {
 
   assert {
     condition = output.permissions_boundary_arns == {
-      "audit-evidence"   = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-audit-evidence"
       "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"
     }
-    error_message = "env が sandbox の permissions_boundary_arns が、ops-notification と audit-evidence の boundary の ARN を返していません。"
+    error_message = "env が sandbox の permissions_boundary_arns が、ops-notification の boundary の ARN だけを返していません（audit-evidence の boundary は log-archive にだけ置く）。"
   }
 }

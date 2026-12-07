@@ -205,11 +205,6 @@ override_resource {
 }
 
 override_resource {
-  target = module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence
-  values = { arn = "arn:aws:iam::111111111111:policy/mock" }
-}
-
-override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_policy.boundary
   values = { arn = "arn:aws:iam::111111111111:policy/mock" }
 }
@@ -244,10 +239,6 @@ override_resource {
 
 override_resource {
   target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.plan_workload_read_2
-}
-
-override_resource {
-  target = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.audit_evidence
 }
 
 override_resource {
@@ -306,7 +297,6 @@ run "iam_import_ids" {
       workload_3           = "tabp-sandbox-ci-apply/arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload-3"
       plan_workload_read   = "tabp-sandbox-ci-plan/arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload-read"
       plan_workload_read_2 = "tabp-sandbox-ci-plan/arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-workload-read-2"
-      audit_evidence       = "tabp-sandbox-ci-apply/arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-audit-evidence"
     }
     error_message = "取り込む attachment の ID（role の名前と policy の ARN）が、deployment-identity の付け方と一致しません。"
   }
@@ -314,7 +304,6 @@ run "iam_import_ids" {
   assert {
     condition = local.boundary_policy_arns == {
       "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"
-      "audit-evidence"   = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-audit-evidence"
     }
     error_message = "取り込む boundary の policy の ARN が、deployment-identity の命名と一致しません。"
   }
