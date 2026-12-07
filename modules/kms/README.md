@@ -108,10 +108,10 @@ Key Policy の文書が 32768 文字（KMS の `PutKeyPolicy`）を超えると�
 - 実際の AWS に対する確かめは、この module のテストには無く、消費者の検証が持つ。`via = "s3"` の鍵は、`state-backend` の複製の検証が sandbox で作って壊し、残存の検出と期待残存（削除の猶予中の鍵）の照合は、その検証と sandbox の掃除の CI が行う。複製の検証が見るのは次で、何をどう見るかは [`usecases/state-backend/README.md`](../../usecases/state-backend/README.md) の検証方法が持つ
   - 作成直後の role を Principal に置く `PutKeyPolicy` が、IAM の結果整合で落ちないこと（複製の apply）
   - lockout の安全チェックが、委任の文と、検証の role の IAM で通ること（複製の apply）
-  - apply の直後の Key Policy の読み戻しが宣言と一致し、差分が出ないこと（複製の apply の後の `terraform plan -detailed-exitcode`。要素1つの Principal の正規化を含む）
-  - `via = "s3"` の暗号化コンテキストの固定値の限定の下で、名指した state と lock file を読み書きできること（複製の backend への書き込み）
+  - apply の直後の plan に差分が出ないこと（複製の apply の後の `terraform plan -detailed-exitcode`。単一の ARN を配列で宣言した Key Policy の Principal を含む。AWS の応答と宣言を直接は比べない）
+  - `via = "s3"` の暗号化コンテキストの固定値の限定の下で、名指した state と lock file を書け、その object が指定の鍵の SSE-KMS で暗号化されること（複製の backend への書き込みと、書いた object の暗号化の読み取り。復号しての読み出しは直接確かめない）
 - 実際の AWS に対して、次はどのテストも確かめていない
-  - lockout の安全チェックが、鍵を管理する CI の role の IAM で通ること
+  - lockout の安全チェックが、鍵を管理する CI の role の IAM で通ること。常駐の Key Policy を更新する identity root の CI の apply は、安全チェックに拒まれれば失敗する。更新の無い apply では、このチェックは走らない
   - role の作り直しで Key Policy の principal が一意 ID に置き換わったときの、読み戻しと drift の差分
   - `via = "s3"` の2つの Action と暗号化コンテキストの object の限定で、名指した object の外の読み書きが拒まれること。接頭辞の pattern の `StringLike` が S3 の暗号化コンテキストに期待どおり当たることと、`*` と `?` を含まない値が完全一致になること
   - `via = "ecr"` の3つの Action で、ECR が repository の作成で grant を作り、削除で廃止できること（`image-registry` の Integration）
