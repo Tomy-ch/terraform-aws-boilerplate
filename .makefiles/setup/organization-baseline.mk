@@ -140,6 +140,6 @@ define SETUP_MEMBER_IDENTITY_RUN
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$$SETUP_MEMBER_ENV/identity")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" $(2)
 endef
 
-.PHONY: setup-organization-baseline-output-read-check ## 3.12 手順9: MEMBER_ENV のアカウントで、plan と apply の出力の全文を terraform-plan の role が取り出せ、DENY_PROFILES の role が AccessDenied で読めず、terraform-plan の role が identity root の state を読めない（PROFILE=<terraform-plan の一時の profile>、DENY_PROFILES=<read-only の profile>[,<管理アカウントでは organization_admin の一時の profile>]、MEMBER_ENV=<env>）
+.PHONY: setup-organization-baseline-output-read-check ## 3.12 手順9: MEMBER_ENV のアカウントで、plan と apply の出力の全文を terraform-plan の role が取り出せ、DENY_PROFILES の role が AccessDenied で読めず、terraform-plan の role が identity root の state を読めない（PROFILE=<terraform-plan の一時の profile>、DENY_PROFILES=<そのアカウントの read-only の profile>[,<管理アカウントでは organization_admin の一時の profile>]、MEMBER_ENV=<env>）
 setup-organization-baseline-output-read-check:
 	$(call SETUP_MEMBER_IDENTITY_RUN,output-read-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -deny-profiles "$$SETUP_DENY_PROFILES")
