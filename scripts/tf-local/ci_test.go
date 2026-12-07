@@ -62,6 +62,10 @@ func Test_roleARN(t *testing.T) {
 		got, err := roleARN("tabp", "sandbox", "integration", account)
 		require.NoError(t, err)
 		assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-sandbox-ci-integration", got)
+
+		got, err = roleARN("tabp", "sandbox", "cleanup", account)
+		require.NoError(t, err)
+		assert.Equal(t, "arn:aws:iam::123456789012:role/tabp-sandbox-ci-cleanup", got)
 	})
 
 	t.Run("ハイフンでつないだ env の ARN を組む", func(t *testing.T) {
@@ -99,6 +103,7 @@ func Test_roleARN(t *testing.T) {
 	cases := map[string][4]string{
 		"知らない役割は失敗する":           {"tabp", "admin", "admin", account},
 		"env を対象としない種別の役割は失敗する": {"tabp", "admin", "integration", account},
+		"env を対象としない掃除の役割は失敗する": {"tabp", "admin", "cleanup", account},
 		"下線の役割名は失敗する":           {"tabp", "admin", "apply_identity", account},
 		"11桁のアカウント ID は失敗する":    {"tabp", "admin", "plan", "12345678901"},
 		"13桁のアカウント ID は失敗する":    {"tabp", "admin", "plan", "1234567890123"},

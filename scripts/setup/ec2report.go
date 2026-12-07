@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +23,7 @@ const (
 	ec2Principal = "ec2.amazonaws.com"
 	// ec2PolicyLocal は、policies.tf の、ec2-defaults の中身の local。
 	ec2PolicyLocal = "ec2_declarative_policy"
-	// ec2NoPreference は、policy が値を課さない項目の値。判定から外す。
+	// ec2NoPreference は、表に無い項目が取ってよい唯一の値（その項目に値を課さない）。
 	ec2NoPreference = "no_preference"
 	// ec2PollInterval は、running の report を読み直す間隔。
 	ec2PollInterval = 60 * time.Second
@@ -32,16 +34,61 @@ const (
 	ec2Complete  = "complete"
 )
 
-// ec2AttributeNames は、policy の path（<属性>.<項目>）から、要約の AttributeName への対応。値は policy の @@assign の値と
-// 同じ語彙で要約の MostFrequentValue に出る前提で、名前も値もどの公式文書にも無い仮説である（organization-baseline/ADR-0102）。
-// 外れていれば、-check が出す要約の生の名前と値でここを直す。
-var ec2AttributeNames = map[string]string{
-	"serial_console_access.status":                           "serial_console_access.status",
-	"image_block_public_access.state":                        "image_block_public_access.state",
-	"snapshot_block_public_access.state":                     "snapshot_block_public_access.state",
-	"instance_metadata_defaults.http_tokens":                 "instance_metadata_defaults.http_tokens",
-	"instance_metadata_defaults.http_put_response_hop_limit": "instance_metadata_defaults.http_put_response_hop_limit",
-	"instance_metadata_defaults.http_tokens_enforced":        "instance_metadata_defaults.http_tokens_enforced",
+// ec2Item は、policy の1つの項目が要約に出る場所。attribute は要約の AttributeName（policy の最上位の属性の名前）、key は
+// MostFrequentValue（JSON の object）の key、values は policy の値から、その key に出る JSON の値（JSON の文字列表現）への対応。
+// unset は、その項目に値を課さないことを表す policy の値で、空ならその項目は値を課さない値を持たない。
+type ec2Item struct {
+	attribute, key string
+	values         map[string]string
+	unset          string
+}
+
+// ec2Items は、policy の path（<属性>.<項目>）から、要約の中の場所への対応。MostFrequentValue の key と値は、その設定を読む EC2 API
+// （GetSerialConsoleAccessStatus・GetImageBlockPublicAccessState・GetSnapshotBlockPublicAccessState・GetInstanceMetadataDefaults
+// の AccountLevel）の応答の field を、CLI が出す PascalCase の名前で持つという、実測と API Reference（IMDS は
+// InstanceMetadataDefaultsResponse）から立てた仮説で、公式文書は述べない（organization-baseline/ADR-0102）。外れていれば、
+// -check が出す要約の生の名前と値でここを直す。values と unset は policy が取りうる値だけを持ち、その値の集合は
+// Organizations User Guide（orgs_manage_policies_declarative_syntax.html）による。
+var ec2Items = map[string]ec2Item{
+	"serial_console_access.status": {
+		attribute: "serial_console_access", key: "SerialConsoleAccessEnabled",
+		values: map[string]string{"disabled": "false", "enabled": "true"},
+	},
+	"image_block_public_access.state": {
+		attribute: "image_block_public_access", key: "ImageBlockPublicAccessState",
+		values: map[string]string{"block_new_sharing": `"block-new-sharing"`, "unblocked": `"unblocked"`},
+	},
+	"snapshot_block_public_access.state": {
+		attribute: "snapshot_block_public_access", key: "State",
+		values: map[string]string{"block_all_sharing": `"block-all-sharing"`, "block_new_sharing": `"block-new-sharing"`, "unblocked": `"unblocked"`},
+	},
+	"instance_metadata_defaults.http_tokens": {
+		attribute: "instance_metadata_defaults", key: "HttpTokens",
+		values: map[string]string{"required": `"required"`, "optional": `"optional"`}, unset: ec2NoPreference,
+	},
+	"instance_metadata_defaults.http_put_response_hop_limit": {
+		attribute: "instance_metadata_defaults", key: "HttpPutResponseHopLimit",
+		values: ec2IntValues(1, 64), unset: "-1",
+	},
+	"instance_metadata_defaults.http_tokens_enforced": {
+		attribute: "instance_metadata_defaults", key: "HttpTokensEnforced",
+		values: map[string]string{"enabled": `"enabled"`, "disabled": `"disabled"`}, unset: ec2NoPreference,
+	},
+}
+
+// ec2IntValues は、lo から hi までの整数の10進の文字列から、同じ値の JSON の数への対応。
+func ec2IntValues(lo, hi int) map[string]string {
+	out := map[string]string{}
+	for n := lo; n <= hi; n++ {
+		out[strconv.Itoa(n)] = strconv.Itoa(n)
+	}
+
+	return out
+}
+
+// ec2Expectation は、policy の1つの項目について、要約に期待するもの。value は key に期待する JSON の値。
+type ec2Expectation struct {
+	attribute, key, value string
 }
 
 // ec2ExpiredCodes は、資格情報の失効を表す error code。
@@ -58,9 +105,10 @@ func ec2ReportRole(project string) string {
 }
 
 // readEc2Expectations は、dir（usecases/organization-baseline）の policies.tf の local.ec2_declarative_policy を、path から
-// 期待値への対応に平らにする。no_preference の項目は外す。path の集合が ec2AttributeNames の key とちょうど一致しなければ
-// errDeclShape（policy と対応の表のずれを、AWS を呼ぶ前に止める）。
-func readEc2Expectations(readFile func(string) ([]byte, error), dir string) (map[string]string, error) {
+// 期待値への対応に平らにする。値を課さない項目（表の項目はその unset、表に無い項目は no_preference）は外す。表の path が
+// policy に無いか、外さない項目の path が表に無いか、表の項目の値が values と unset のどちらにも無ければ errDeclShape（policy と
+// 対応の表のずれを、AWS を呼ぶ前に止める）。
+func readEc2Expectations(readFile func(string) ([]byte, error), dir string) (map[string]ec2Expectation, error) {
 	body, err := parseFile(readFile, path.Join(dir, policiesFile))
 	if err != nil {
 		return nil, err
@@ -81,18 +129,35 @@ func readEc2Expectations(readFile func(string) ([]byte, error), dir string) (map
 		return nil, err
 	}
 
-	want := map[string]string{}
+	values := map[string]string{}
 
 	for p, val := range flat {
-		if val != ec2NoPreference {
-			want[p] = val
+		item, inTable := ec2Items[p]
+		if inTable && item.unset != "" && val == item.unset || !inTable && val == ec2NoPreference {
+			continue
 		}
+
+		values[p] = val
 	}
 
-	missing, extra := setDiff(keysOf(ec2AttributeNames), keysOf(want))
+	missing, _ := setDiff(keysOf(ec2Items), keysOf(flat))
+	_, extra := setDiff(keysOf(ec2Items), keysOf(values))
 	if len(missing) > 0 || len(extra) > 0 {
 		return nil, xerrors.Wrapf(errDeclShape, "ec2-defaults の項目と、report の属性の対応の表が一致しません（policy に無い: %s、表に無い: %s）",
 			joinOrNone(missing), joinOrNone(extra))
+	}
+
+	want := map[string]ec2Expectation{}
+
+	for _, p := range keysOf(values) {
+		item := ec2Items[p]
+
+		v, ok := item.values[values[p]]
+		if !ok {
+			return nil, xerrors.Wrapf(errDeclShape, "ec2-defaults の %s の値 %s は、report の値への対応の表に在りません", p, values[p])
+		}
+
+		want[p] = ec2Expectation{attribute: item.attribute, key: item.key, value: v}
 	}
 
 	return want, nil
@@ -141,7 +206,7 @@ func flattenEc2Policy(v cty.Value) (map[string]string, error) {
 }
 
 // keysOf は、m の key を整列して返す。
-func keysOf(m map[string]string) []string {
+func keysOf[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
@@ -559,6 +624,7 @@ type ec2AttributeSummary struct {
 
 type ec2RegionSummary struct {
 	RegionName                string `json:"RegionName"`
+	NumberOfMatchedAccounts   *int   `json:"NumberOfMatchedAccounts"`
 	NumberOfUnmatchedAccounts *int   `json:"NumberOfUnmatchedAccounts"`
 }
 
@@ -567,9 +633,10 @@ func zeroCount(n *int) bool {
 	return n != nil && *n == 0
 }
 
-// judgeEc2Summary は、要約を期待値と突き合わせる。✅ は「付けてもこの属性は変わらない」。表に無い属性は「判定しない」と
-// 出し、❌ にしない。期待値が無いか、要約が続きを残すか、属性が1つも無ければ ❌（ADR-0702 決定13）。
-func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]string, expectedAccounts int) {
+// judgeEc2Summary は、要約を期待値と突き合わせる。✅ は「付けてもこの項目は変わらない」。値の揃いは要約の属性ごとに数えられるので、
+// 同じ属性の項目のそれぞれに当てる。期待値を1つも持たない属性は「判定しない」と出し、❌ にしない。期待値が無いか、要約が続きを
+// 残すか、属性が1つも無ければ ❌（ADR-0702 決定13）。
+func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]ec2Expectation, expectedAccounts int) {
 	if len(want) == 0 {
 		r.ng("ec2-defaults の期待値が1つも無い")
 	}
@@ -596,36 +663,70 @@ func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]strin
 	known := map[string]bool{}
 
 	for _, p := range keysOf(want) {
-		name := ec2AttributeNames[p]
-		known[name] = true
-		got := byName[name]
+		e := want[p]
+		known[e.attribute] = true
+		got := byName[e.attribute]
 
 		switch {
 		case len(got) == 0:
-			r.ng(p + "（" + name + "）が要約に見つからない")
+			r.ng(p + "（" + e.attribute + "）が要約に見つからない")
 
 			continue
 		case len(got) > 1:
-			r.ng(p + "（" + name + "）が要約に2つ以上在る")
+			r.ng(p + "（" + e.attribute + "）が要約に2つ以上在る")
 
 			continue
 		}
 
 		a := got[0]
 		regionsOK := len(a.RegionalSummaries) > 0 && !slices.ContainsFunc(a.RegionalSummaries, func(g ec2RegionSummary) bool {
-			return g.RegionName == "" || !zeroCount(g.NumberOfUnmatchedAccounts)
+			return g.RegionName == "" || !zeroCount(g.NumberOfUnmatchedAccounts) || g.NumberOfMatchedAccounts == nil || *g.NumberOfMatchedAccounts != accounts
 		})
 		matchedAll := a.NumberOfMatchedAccounts != nil && *a.NumberOfMatchedAccounts == accounts
 
-		r.check(a.MostFrequentValue == want[p], fmt.Sprintf("%s の最も多い値が %s である（%s）", p, want[p], a.MostFrequentValue))
+		r.check(judgeEc2Value(p, e, a.MostFrequentValue))
 		r.check(zeroCount(a.NumberOfUnmatchedAccounts) && matchedAll && regionsOK, p+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
 	}
 
 	for _, a := range s.AttributeSummaries {
 		if !known[a.AttributeName] {
-			fmt.Fprintf(w, "  判定しない（ec2-defaults が持たない属性）: %s = %s\n", a.AttributeName, a.MostFrequentValue)
+			fmt.Fprintf(w, "  判定しない（ec2-defaults が値を課さない属性）: %s = %s\n", a.AttributeName, a.MostFrequentValue)
 		}
 	}
+}
+
+// judgeEc2Value は、要約の属性の最も多い値 raw（JSON の object）の e.key の値が、e.value と JSON の値として（型を含めて）等しいか
+// と、その行。数は書かれた文字列のまま比べ、2 と 2.0・2e0 を等しくしない。object として読めないことと、key が無いこと
+// （アカウントの既定が無く、付けると値が置かれる）は、値の違いと別の行にする。
+func judgeEc2Value(p string, e ec2Expectation, raw string) (bool, string) {
+	var obj map[string]json.RawMessage
+
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") || json.Unmarshal([]byte(trimmed), &obj) != nil {
+		return false, fmt.Sprintf("%s（%s）の最も多い値を JSON の object として読めない（%s）", p, e.attribute, raw)
+	}
+
+	got, ok := obj[e.key]
+	if !ok {
+		return false, fmt.Sprintf("%s の最も多い値の %s に %s が無い（アカウントの既定が無い。付けると値が置かれる）", p, e.attribute, e.key)
+	}
+
+	decode := func(b []byte) (any, error) {
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.UseNumber()
+
+		var v any
+
+		err := d.Decode(&v)
+
+		return v, err
+	}
+
+	want, werr := decode([]byte(e.value))
+	have, herr := decode(got)
+	equal := werr == nil && herr == nil && reflect.DeepEqual(want, have)
+
+	return equal, fmt.Sprintf("%s の最も多い値が %s である（%s）", p, e.value, got)
 }
 
 // s3Object は、list-objects-v2 の Contents の1件。

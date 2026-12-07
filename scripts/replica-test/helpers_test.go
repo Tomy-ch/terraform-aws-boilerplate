@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,6 +42,7 @@ const (
 	residentKey = "44444444-4444-4444-8444-444444444444"
 	awsKey      = "55555555-5555-4555-8555-555555555555"
 	outputKey   = "66666666-6666-4666-8666-666666666666"
+	mrkKey      = "mrk-77777777777777777777777777777777"
 	region      = "ap-northeast-1"
 )
 
@@ -49,6 +51,10 @@ var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase",
 "present":{"s3-bucket":3,"kms-key":2,"kms-alias":2},
 "residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`
+
+func declTags() leftover.Tags {
+	return leftover.Tags{RunKey: "tabp:run", RunPrefix: "itsb", RunMaxLength: 16, UsecaseKey: "tabp:usecase", Usecase: "state-backend"}
+}
 
 func testDecl(t *testing.T) declaration {
 	t.Helper()
@@ -180,13 +186,14 @@ func (f *fakeTF) terraform(dir, dataDir string, args ...string) ([]byte, int, er
 
 // fakeFS は、readFile・writeFile・mkdirAll を map で持つ。failRead・failWrite の path と failMkdir は失敗させる。
 type fakeFS struct {
-	mu        sync.Mutex
-	files     map[string][]byte
-	perms     map[string]os.FileMode
-	failRead  map[string]bool
-	failWrite map[string]bool
-	failMkdir bool
-	dirs      []string
+	mu         sync.Mutex
+	files      map[string][]byte
+	perms      map[string]os.FileMode
+	failRead   map[string]bool
+	failWrite  map[string]bool
+	failMkdir  bool
+	failRemove bool
+	dirs       []string
 }
 
 func (f *fakeFS) readFile(path string) ([]byte, error) {
@@ -253,6 +260,23 @@ func (f *fakeFS) writeFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+func (f *fakeFS) remove(path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.failRemove {
+		return os.ErrPermission
+	}
+
+	if _, ok := f.files[path]; !ok {
+		return os.ErrNotExist
+	}
+
+	delete(f.files, path)
+
+	return nil
+}
+
 func (f *fakeFS) mkdirAll(path string, _ os.FileMode) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -284,8 +308,10 @@ func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *har
 	}
 	h.d = deps{
 		aws: h.aws.aws, terraform: h.tf.terraform, now: func() time.Time { return now },
-		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll,
+		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll, remove: h.fs.remove,
+		lstat:  func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
 		getenv: func(string) string { return "" },
+		sleep:  func(time.Duration) { t.Error("想定しない sleep") },
 	}
 
 	t.Cleanup(func() { assert.Equal(t, len(h.tf.steps), h.tf.n, "terraform の起動の数") })
@@ -332,7 +358,7 @@ func names(t *testing.T, list, name string, values ...string) result {
 func key(t *testing.T, responses map[string]result, id, manager, state string, deletion time.Time, tags map[string]string) {
 	t.Helper()
 
-	meta := map[string]any{"KeyId": id, "KeyManager": manager, "KeyState": state}
+	meta := map[string]any{"KeyId": id, "KeyManager": manager, "KeyState": state, "MultiRegion": false}
 	if !deletion.IsZero() {
 		meta["DeletionDate"] = deletion.Format(time.RFC3339)
 	}
@@ -389,7 +415,7 @@ func assertPublic(t *testing.T, out string) {
 		}
 	}
 
-	for _, s := range []string{"111111111111", ownKey, outputKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"} {
+	for _, s := range []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"} {
 		assert.NotContains(t, out, s)
 	}
 }

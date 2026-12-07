@@ -2,9 +2,11 @@
 ## terraform-apply.yaml・terraform-apply-<env>.yaml の apply と、terraform-drift.yaml の drift の検出）と、state に残った lock を
 ## 外す入口（terraform-unlock.yaml・terraform-unlock-<env>.yaml）と、lock を外さずに残す入口（terraform-lock-hold.yaml・
 ## terraform-lock-hold-<env>.yaml）。<env> はメンバーアカウントの identity root と workload root の env。加えて、検証の器の env で
-## use case の実環境テストの複製を作り、照らし、消す検証の入口（ci-test-<env>-<use-case>。ADR-0401 決定14、ADR-0602 決定13）
+## use case の実環境テストの複製を作り、照らし、消す検証の入口（ci-test-<env>-<use-case>。ADR-0401 決定14、ADR-0602 決定13）と、
+## 期待残存の照合が余剰とした複製を消す掃除の入口（ci-cleanup-<env>-<use-case>。ADR-0401 決定16、ADR-0602 決定13）
 ##
-## ここは scripts/tf-local と、検証の入口では scripts/replica-test の段を起動する順序だけを持つ。段は1回の起動で1つの目的の道具だけを固定の引数で起動し、
+## ここは scripts/tf-local と、検証の入口では scripts/replica-test の段を、掃除の入口では scripts/replica-test の照合と
+## scripts/sandbox-cleanup の段を起動する順序だけを持つ。段は1回の起動で1つの目的の道具だけを固定の引数で起動し、
 ## 値の算出と判定を持ち、段の間の値は CI_STATE のファイルで運ぶ（ADR-0702 決定3・24）。資格情報は ci-credentials が
 ## OIDC の token で role を1回だけ assume し、使い捨てのランナーの ~/.aws の profile に置く。後の段は AWS_* を外した
 ## 環境で、その profile だけを使う。plan と apply には、入口の CI_POLICY_NAMESPACES の Policy を掛ける。
@@ -142,6 +144,30 @@ define CI_TEST
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
 	$$rt residue $$common -region "$$region" || true; \
 	./$(SCRIPT_BIN)/replica-test verdict -work $(call CI_TEST_WORK,$(1),$(2))
+endef
+
+# 掃除の入口の作業の置き場（replica-test leftovers・postcheck と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。
+# $(1)=env $(2)=use case
+CI_CLEANUP_WORK = $(abspath $(CI_PLAN_DIR)/cleanup-$(1)-$(2))
+
+# $(1)=env $(2)=use case。段の順序と判定は .github/workflows/README.md の「掃除」。どの段が落ちても verdict まで走らせ、
+# 段を起動してよいかは各段が入口で前の段の結果を読んで決める。
+# 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。期待するアカウントは environment の secret。
+define CI_CLEANUP
+@mkdir -p "$(call CI_CLEANUP_WORK,$(1),$(2))"
+@$(call BUILD_SCRIPT_HOST,replica-test)
+@$(call BUILD_SCRIPT_HOST,sandbox-cleanup)
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
+	work="$(call CI_CLEANUP_WORK,$(1),$(2))"; \
+	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
+	sc="env $$unset_env AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/sandbox-cleanup"; \
+	$$rt leftovers -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -work "$$work" || true; \
+	$$sc guard -region "$$region" -profile $(TF_LOCAL_PROFILE) -work "$$work" -project $(TF_LOCAL_PROJECT) -expected-account "$$CI_ACCOUNT_ID" || true; \
+	$$sc nuke -mode dry-run -profile $(TF_LOCAL_PROFILE) -work "$$work" -aws-nuke aws-nuke || true; \
+	$$sc nuke -mode remove -profile $(TF_LOCAL_PROFILE) -work "$$work" -aws-nuke aws-nuke || true; \
+	$$sc schedule-keys -profile $(TF_LOCAL_PROFILE) -work "$$work" || true; \
+	$$rt postcheck -decl $(call CI_TEST_DECL,$(2)) -region "$$region" -work "$$work" || true; \
+	./$(SCRIPT_BIN)/sandbox-cleanup verdict -work "$$work"
 endef
 
 # $(1)=env $(2)=root。lock の解除を障害の前に試すために、apply の role で root の lock を取り、外さずに残す
@@ -538,3 +564,8 @@ ci-unlock-sandbox-workload:
 ci-test-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
 ci-test-sandbox-state-backend:
 	@$(call CI_TEST,sandbox,state-backend)
+
+.PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
+ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)
+ci-cleanup-sandbox-state-backend:
+	@$(call CI_CLEANUP,sandbox,state-backend)

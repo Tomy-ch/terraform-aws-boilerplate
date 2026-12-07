@@ -378,6 +378,14 @@
         "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"integration\"]",
         "boundary": "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]"
       },
+      "cleanup_role": {
+        "env": "sandbox",
+        "environment": "sandbox-cleanup",
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"cleanup\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]",
+        "run_tag": "tabp:run",
+        "usecase_tag": "tabp:usecase"
+      },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
       },
@@ -740,7 +748,7 @@
         },
         "sandbox": {
           "address": "module.organization_baseline.module.organization.aws_organizations_account.this[\"sandbox\"]",
-          "ou": "Sandbox"
+          "ou": "PolicyStaging"
         }
       },
       "policies": {
