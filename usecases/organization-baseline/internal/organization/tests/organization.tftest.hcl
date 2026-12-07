@@ -323,6 +323,7 @@ run "attachments" {
       "deny-state-write",
       "data-perimeter-prod-resources",
       "ec2-defaults",
+      "deny-detection-stop",
       "protect-governance-roles",
       "deny-root-user",
       "deny-guardduty-stop",
