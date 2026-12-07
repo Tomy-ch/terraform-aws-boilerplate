@@ -395,47 +395,179 @@ guardduty_stop_shape if {
 	"guardduty:deletedetector" in lib.lower_all(object.get(s, "Action", []))
 }
 
-# account-baseline の設定を止める Action（account-baseline/ADR-0201 決定1）。
-baseline_stop_actions := {
-	"access-analyzer:createarchiverule", "access-analyzer:deleteanalyzer", "access-analyzer:updatearchiverule",
-	"config:deleteconfigurationrecorder", "config:deletedeliverychannel", "config:deleteretentionconfiguration",
-	"config:putconfigurationrecorder", "config:putdeliverychannel", "config:putretentionconfiguration",
-	"config:stopconfigurationrecorder", "ec2:createvpcblockpublicaccessexclusion", "ec2:disableebsencryptionbydefault",
-	"ec2:modifyvpcblockpublicaccessexclusion", "ec2:modifyvpcblockpublicaccessoptions",
-	"elasticmapreduce:putblockpublicaccessconfiguration", "iam:createaccountalias", "iam:deleteaccountalias",
-	"s3:putaccountpublicaccessblock",
-	"ssm:resetservicesetting", "ssm:updateservicesetting",
+# account-baseline の設定を止める Action（account-baseline/ADR-0201 決定1）。例外の違う Config の Action と、そのほかに分ける（同 決定2）。
+baseline_actions := {
+	"config": {
+		"config:deleteconfigurationrecorder", "config:deletedeliverychannel", "config:deleteretentionconfiguration",
+		"config:putconfigurationrecorder", "config:putdeliverychannel", "config:putretentionconfiguration",
+		"config:stopconfigurationrecorder",
+	},
+	"other": {
+		"access-analyzer:createarchiverule", "access-analyzer:deleteanalyzer", "access-analyzer:updatearchiverule",
+		"ec2:createvpcblockpublicaccessexclusion", "ec2:disableebsencryptionbydefault",
+		"ec2:modifyvpcblockpublicaccessexclusion", "ec2:modifyvpcblockpublicaccessoptions",
+		"elasticmapreduce:putblockpublicaccessconfiguration", "iam:createaccountalias", "iam:deleteaccountalias",
+		"s3:putaccountpublicaccessblock",
+		"ssm:resetservicesetting", "ssm:updateservicesetting",
+	},
 }
 
-baseline_stop_denied := {a |
-	some s in statements("deny-baseline-stop")
-	s.Effect == "Deny"
-	s.Resource == "*"
-	some a in lib.lower_all(object.get(s, "Action", []))
+baseline_kind_labels := {"config": "Config", "other": "そのほか"}
+
+baseline_statements := lib.as_array(object.get(content("deny-baseline-stop"), "Statement", []))
+
+baseline_action_list(s) := lib.as_array(object.get(s, "Action", []))
+
+baseline_action_set(s) := {lower(a) | some a in baseline_action_list(s); is_string(a)}
+
+# 文の種類。両方の Action に跨る文と、どちらも含まない文は、種類を持たない。
+baseline_kind(s) := "config" if {
+	count(baseline_action_set(s) & baseline_actions.config) > 0
+	count(baseline_action_set(s) & baseline_actions.other) == 0
 }
 
-# 例外はメンバーの env の CI の apply の role に限る（account-baseline/ADR-0201 決定2・3）。
-baseline_apply_pattern := `^arn:aws:iam::\*:role/[a-z0-9]+-(security|log-archive|sandbox|dev|stg|prd)-ci-apply$`
+baseline_kind(s) := "other" if {
+	count(baseline_action_set(s) & baseline_actions.other) > 0
+	count(baseline_action_set(s) & baseline_actions.config) == 0
+}
+
+baseline_exception_list(s) := lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
+
+# 期待する例外は、文書の外の値（policy の name の project、plan の sandbox のアカウントの ID）から組む。
+baseline_project := m[0][1] if {
+	m := regex.find_all_string_submatch_n(`^([a-z0-9]+)-deny-baseline-stop$`, after(policy_addresses["deny-baseline-stop"]).name, 1)
+}
+
+baseline_sandbox_id := id if {
+	id := after(accounts.sandbox.address).id
+	is_string(id)
+	regex.match(`^[0-9]{12}$`, id)
+}
+
+baseline_apply_roles := {sprintf("arn:aws:iam::*:role/%s-%s-ci-apply", [baseline_project, env]) |
+	some env in {"security", "log-archive", "sandbox", "dev", "stg", "prd"}
+} if {
+	baseline_project
+}
+
+baseline_exception_labels := {
+	"config": "メンバーの env の CI の apply の role と sandbox の Config の検証の role",
+	"other": "メンバーの env の CI の apply の role",
+}
+
+baseline_expected_exceptions("other") := baseline_apply_roles
+
+baseline_expected_exceptions("config") := baseline_apply_roles | {sprintf("arn:aws:iam::%s:role/%s-sandbox-ci-integration-config", [baseline_sandbox_id, baseline_project])}
 
 deny contains msg if {
-	some s in statements("deny-baseline-stop")
-	some op, keys in object.get(s, "Condition", {})
-	not baseline_exception_shape(op, keys)
-	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の条件 %s が、ArnNotLike aws:PrincipalArn でメンバーの CI の apply の role だけを外す形ではありません", [op])
+	n := count(baseline_statements)
+	n != 2
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の文が %d つです。Config の Action の文と、そのほかの Action の文の2つだけにしてください", [n])
 }
 
-baseline_exception_shape(op, keys) if {
-	op == "ArnNotLike"
-	object.keys(keys) == {"aws:PrincipalArn"}
-	every v in lib.as_array(keys["aws:PrincipalArn"]) {
-		regex.match(baseline_apply_pattern, v)
-	}
+deny contains msg if {
+	some i, s in baseline_statements
+	not object.keys(s) == {"Sid", "Effect", "Action", "Resource", "Condition"}
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の key が Sid・Effect・Action・Resource・Condition の5つではありません", [i])
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	not baseline_denies_all_resources(s)
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] が Effect Deny・Resource \"*\" ではありません", [i])
+}
+
+baseline_denies_all_resources(s) if {
+	s.Effect == "Deny"
+	s.Resource == "*"
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	not baseline_distinct_strings([lower(a) | some a in baseline_action_list(s); is_string(a)], baseline_action_list(s))
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の Action に、文字列でない要素か、同じ Action の重複が在ります", [i])
+}
+
+# strings は xs の文字列の要素（比べる形にしたもの）。文字列でない要素が在れば数が合わない。
+baseline_distinct_strings(strings, xs) if {
+	count(strings) == count(xs)
+	count({x | some x in strings}) == count(xs)
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	not baseline_kind(s)
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の Action が、Config の Action とそのほかの Action に跨るか、どちらも含みません", [i])
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	kind := baseline_kind(s)
+	got := baseline_action_set(s)
+	want := baseline_actions[kind]
+	got != want
+	msg := sprintf(
+		"[PLAN-ORG-09] deny-baseline-stop の Statement[%d]（%s の Action）の Action が、account-baseline/ADR-0201 決定1 の一覧と一致しません（余分 %v、不足 %v）",
+		[i, baseline_kind_labels[kind], got - want, want - got],
+	)
+}
+
+# Effect と Resource の形は上の規則が文ごとに見るので、ここは全文の Action から集める。
+deny contains msg if {
+	content("deny-baseline-stop")
+	denied := {a | some s in baseline_statements; some a in baseline_action_set(s)}
+	some a in ((baseline_actions.config | baseline_actions.other) - denied)
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop が %s を拒んでいません", [a])
+}
+
+# 同じ Action が両方の文に在ると、例外の狭い方の文が拒み、Config の検証の role の例外が効かない。
+deny contains msg if {
+	some i, s in baseline_statements
+	some j, t in baseline_statements
+	i < j
+	some a in (baseline_action_set(s) & baseline_action_set(t))
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Action %s が2つ以上の文に在ります", [a])
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	not baseline_condition_shape(s)
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の条件が、ArnNotLike の aws:PrincipalArn だけではありません", [i])
+}
+
+baseline_condition_shape(s) if {
+	object.keys(s.Condition) == {"ArnNotLike"}
+	object.keys(s.Condition.ArnNotLike) == {"aws:PrincipalArn"}
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	not baseline_distinct_strings([v | some v in baseline_exception_list(s); is_string(v)], baseline_exception_list(s))
+	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop の Statement[%d] の例外に、文字列でない要素か、同じ値の重複が在ります", [i])
+}
+
+deny contains msg if {
+	some i, s in baseline_statements
+	kind := baseline_kind(s)
+	want := baseline_expected_exceptions(kind)
+	got := {v | some v in baseline_exception_list(s); is_string(v)}
+	got != want
+	msg := sprintf(
+		"[PLAN-ORG-09] deny-baseline-stop の Statement[%d]（%s の Action）の例外が、%s の集合と一致しません（余分 %v、不足 %v）",
+		[i, baseline_kind_labels[kind], baseline_exception_labels[kind], got - want, want - got],
+	)
 }
 
 deny contains msg if {
 	content("deny-baseline-stop")
-	some a in (baseline_stop_actions - baseline_stop_denied)
-	msg := sprintf("[PLAN-ORG-09] deny-baseline-stop が %s を拒んでいません", [a])
+	not baseline_sandbox_id
+	msg := "[PLAN-ORG-09] deny-baseline-stop の Config の文の例外に要る sandbox のアカウントの ID が、宣言の accounts と plan から12桁に決まりません"
+}
+
+deny contains msg if {
+	content("deny-baseline-stop")
+	not baseline_project
+	msg := "[PLAN-ORG-09] deny-baseline-stop の policy の name から project が決まりません（<project>-deny-baseline-stop の形ではありません）"
 }
 
 # account-baseline/ADR-0201 決定4。
