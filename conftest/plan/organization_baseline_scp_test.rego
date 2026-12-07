@@ -30,7 +30,7 @@ decl := {
 		"data-perimeter-prod-resources": ["NonProd", "Sandbox", "PolicyStaging"],
 		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"data-perimeter-prod-principals": ["Prod"],
-		"ec2-defaults": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
+		"ec2-defaults": ["Sandbox", "PolicyStaging"],
 	},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
 	"break_glass": {"role": "module.b.aws_iam_role.this"},
@@ -209,7 +209,7 @@ test_violation_state_write_missing_one_ou if {
 }
 
 test_violation_ec2_defaults_missing_one_ou if {
-	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-ec2-defaults", "target_id": target_ids.Security}]
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-ec2-defaults", "target_id": target_ids.Sandbox}]
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
 	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
