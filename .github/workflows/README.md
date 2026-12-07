@@ -422,7 +422,8 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 `terraform-test-sandbox.yaml` の `test-sandbox-state-backend` は、検証の器の env（sandbox）で use case の実環境テストの
 複製（ADR-0401 決定14）を作り、照らし、消す。手順は `make ci-test-sandbox-state-backend`（`ci-test-<env>-<use-case>`）が
 持ち、検証の fixture（`usecases/state-backend/tests/integration/replica`）を検証の driver（`scripts/replica-test`）が
-apply し、destroy し、残りを期待残存の宣言と照らす。
+apply し、destroy し、残りを期待残存の宣言と照らす。apply と destroy の間に、use case の検証の中身
+（`scripts/replica-probe-state-backend`）が、宣言の `probes` の段を実行する。
 
 sandbox の apply の job と分けるのは、複製の作成と破棄が env への apply ではないからである。sandbox の apply は
 Pull Request の木を env の state へ当て、検証は複製を local の state で作って消す。複製を作り消す権限は apply 系の role に

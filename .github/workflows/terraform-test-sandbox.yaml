@@ -302,7 +302,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # go: tf-local と replica-test は scripts/ からビルドする。
+      # go: tf-local・replica-test・replica-probe-state-backend は scripts/ からビルドする。
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:

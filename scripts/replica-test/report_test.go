@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/testenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,19 +21,19 @@ func reportArgs(out string) []string {
 }
 
 // sandboxCallerResponses は、呼び出し元が sandbox（account alias が `tabp-sandbox-111111111111`）である応答。
-func sandboxCallerResponses(r map[string]result) map[string]result {
-	r["sts get-caller-identity"] = result{out: `{"Account":"111111111111","Arn":"arn:aws:sts::111111111111:assumed-role/owner/x","UserId":"AROA:x"}`}
-	r["iam list-account-aliases"] = result{out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`}
+func sandboxCallerResponses(r map[string]replicatest.Result) map[string]replicatest.Result {
+	r["sts get-caller-identity"] = replicatest.Result{Out: `{"Account":"111111111111","Arn":"arn:aws:sts::111111111111:assumed-role/owner/x","UserId":"AROA:x"}`}
+	r["iam list-account-aliases"] = replicatest.Result{Out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`}
 
 	return r
 }
 
 // reportHarness は、ファイルの操作を実物の一時ディレクトリで行い、呼び出し元が sandbox である harness。
-func reportHarness(t *testing.T, responses map[string]result) (*harness, string) {
+func reportHarness(t *testing.T, responses map[string]replicatest.Result) (*harness, string) {
 	t.Helper()
 
 	if responses == nil {
-		responses = map[string]result{}
+		responses = map[string]replicatest.Result{}
 	}
 
 	h := newHarness(t, sandboxCallerResponses(responses))
@@ -123,7 +126,7 @@ func Test_job_leftoversReport(t *testing.T) {
 
 		var out bytes.Buffer
 		assert.Equal(t, 2, execute(reportArgs(dir), &out, h.d))
-		assert.Empty(t, h.aws.calls)
+		assert.Empty(t, h.aws.Calls)
 		assert.NoDirExists(t, dir)
 		assert.Contains(t, out.String(), "AWS_PROFILE が無い")
 	})
@@ -132,7 +135,7 @@ func Test_job_leftoversReport(t *testing.T) {
 		t.Parallel()
 
 		r := stranded(t)
-		r["kms list-keys"] = result{err: errAWS}
+		r["kms list-keys"] = replicatest.Result{Err: replica.ErrAWS}
 		h, dir := reportHarness(t, r)
 
 		var out bytes.Buffer
@@ -178,12 +181,14 @@ func Test_job_leftoversReport(t *testing.T) {
 		require.ErrorIs(t, err, errUsage)
 	})
 
-	invalidate := map[string]func(r map[string]result, h *harness){
-		"列挙が失敗した": func(r map[string]result, _ *harness) { r["kms list-keys"] = result{err: errAWS} },
-		"呼び出し元が sandbox でない": func(r map[string]result, _ *harness) {
-			r["iam list-account-aliases"] = result{out: `{"AccountAliases":["tabp-prd-111111111111"]}`}
+	invalidate := map[string]func(r map[string]replicatest.Result, h *harness){
+		"列挙が失敗した": func(r map[string]replicatest.Result, _ *harness) {
+			r["kms list-keys"] = replicatest.Result{Err: replica.ErrAWS}
 		},
-		"報告を書けない": func(_ map[string]result, h *harness) {
+		"呼び出し元が sandbox でない": func(r map[string]replicatest.Result, _ *harness) {
+			r["iam list-account-aliases"] = replicatest.Result{Out: `{"AccountAliases":["tabp-prd-111111111111"]}`}
+		},
+		"報告を書けない": func(_ map[string]replicatest.Result, h *harness) {
 			h.d.writeFile = func(string, []byte, os.FileMode) error { return os.ErrPermission }
 		},
 	}
@@ -217,7 +222,7 @@ func Test_job_leftoversReport(t *testing.T) {
 
 		var out bytes.Buffer
 		assert.Equal(t, 2, execute(reportArgs(dir), &out, h.d))
-		assert.Empty(t, h.aws.calls)
+		assert.Empty(t, h.aws.Calls)
 		assert.Contains(t, out.String(), "前の報告を消せません")
 	})
 
@@ -247,22 +252,22 @@ func Test_job_leftoversReport(t *testing.T) {
 func Test_job_sandboxCaller(t *testing.T) {
 	t.Parallel()
 
-	check := func(t *testing.T, caller, aliases result) (*fakeAWS, error) {
+	check := func(t *testing.T, caller, aliases replicatest.Result) (*replicatest.FakeAWS, error) {
 		t.Helper()
 
-		h := newHarness(t, map[string]result{"sts get-caller-identity": caller, "iam list-account-aliases": aliases})
+		h := newHarness(t, map[string]replicatest.Result{"sts get-caller-identity": caller, "iam list-account-aliases": aliases})
 
 		return h.aws, (&job{o: options{resident: residentName}, d: h.d}).sandboxCaller()
 	}
 
-	identity := result{out: `{"Account":"111111111111"}`}
+	identity := replicatest.Result{Out: `{"Account":"111111111111"}`}
 
 	t.Run("alias が <-resident>-sandbox-<呼び出し元のアカウント> の1つだけなら通る", func(t *testing.T) {
 		t.Parallel()
 
-		fa, err := check(t, identity, result{out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`})
+		fa, err := check(t, identity, replicatest.Result{Out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`})
 		require.NoError(t, err)
-		assert.Equal(t, []string{"sts get-caller-identity --output json", "iam list-account-aliases --output json"}, fa.calls)
+		assert.Equal(t, []string{"sts get-caller-identity --output json", "iam list-account-aliases --output json"}, fa.Calls)
 	})
 
 	for name, aliases := range map[string]string{
@@ -273,34 +278,34 @@ func Test_job_sandboxCaller(t *testing.T) {
 		"別の project の alias":  `{"AccountAliases":["other-sandbox-111111111111"]}`,
 		"接尾辞の付いた alias":       `{"AccountAliases":["tabp-sandbox-111111111111-x"]}`,
 	} {
-		t.Run(name+"なら errPrecondition", func(t *testing.T) {
+		t.Run(name+"なら replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := check(t, identity, result{out: aliases})
-			require.ErrorIs(t, err, errPrecondition)
+			_, err := check(t, identity, replicatest.Result{Out: aliases})
+			require.ErrorIs(t, err, replica.ErrPrecondition)
 		})
 	}
 
-	for name, c := range map[string][2]result{
-		"Account が無い":         {{out: `{}`}, {out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`}},
-		"Account が12桁でない":     {{out: `{"Account":"11111111111"}`}, {out: `{"AccountAliases":["tabp-sandbox-11111111111"]}`}},
-		"AccountAliases が無い":  {identity, {out: `{}`}},
-		"alias の応答が JSON でない": {identity, {out: `x`}},
+	for name, c := range map[string][2]replicatest.Result{
+		"Account が無い":         {{Out: `{}`}, {Out: `{"AccountAliases":["tabp-sandbox-111111111111"]}`}},
+		"Account が12桁でない":     {{Out: `{"Account":"11111111111"}`}, {Out: `{"AccountAliases":["tabp-sandbox-11111111111"]}`}},
+		"AccountAliases が無い":  {identity, {Out: `{}`}},
+		"alias の応答が JSON でない": {identity, {Out: `x`}},
 	} {
-		t.Run(name+"なら errResponse", func(t *testing.T) {
+		t.Run(name+"なら replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
 
 			_, err := check(t, c[0], c[1])
-			require.ErrorIs(t, err, errResponse)
+			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
 
 	t.Run("要求の失敗を返し、alias を読まない", func(t *testing.T) {
 		t.Parallel()
 
-		fa, err := check(t, result{err: errAWS}, result{})
-		require.ErrorIs(t, err, errAWS)
-		assert.Len(t, fa.calls, 1)
+		fa, err := check(t, replicatest.Result{Err: replica.ErrAWS}, replicatest.Result{})
+		require.ErrorIs(t, err, replica.ErrAWS)
+		assert.Len(t, fa.Calls, 1)
 	})
 }
 
@@ -340,18 +345,18 @@ func Test_job_privateDir(t *testing.T) {
 			_ = os.WriteFile(dir, nil, 0o600)
 		},
 	} {
-		t.Run(name+"なら errPrecondition", func(t *testing.T) {
+		t.Run(name+"なら replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
 
-			require.ErrorIs(t, privateDir(t, setup), errPrecondition)
+			require.ErrorIs(t, privateDir(t, setup), replica.ErrPrecondition)
 		})
 	}
 
-	t.Run("作れなければ errPrecondition", func(t *testing.T) {
+	t.Run("作れなければ replica.ErrPrecondition", func(t *testing.T) {
 		t.Parallel()
 
 		h, dir := reportHarness(t, nil)
 		h.d.mkdirAll = func(string, os.FileMode) error { return os.ErrPermission }
-		require.ErrorIs(t, (&job{d: h.d}).privateDir(dir), errPrecondition)
+		require.ErrorIs(t, (&job{d: h.d}).privateDir(dir), replica.ErrPrecondition)
 	})
 }
