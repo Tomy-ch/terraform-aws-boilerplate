@@ -26,6 +26,9 @@ const (
 // schedulable は、予約してよい鍵の状態。ほかの状態（作成中・取り込み待ち・複製の削除待ちなど）の鍵は予約しない。
 var schedulable = []string{"Enabled", "Disabled"}
 
+// keyKind は、鍵の種類の公開の語（余剰の作業ファイルの deletable の key）。
+const keyKind = "kms-key"
+
 var (
 	errSchedule = xerrors.New("❌ 鍵の削除の予約を判定できません")
 	errKeyTags  = xerrors.New("❌ 鍵の tag が、照合が所有の根拠にした tag と合わない（予約しない）")
@@ -71,12 +74,13 @@ func (j *job) scheduleKeys() error {
 
 	j.o.region = g.Region
 
-	if len(s.Keys) == 0 {
+	if len(s.IDs(keyKind)) == 0 {
 		j.r.ok("削除を予約する余剰の鍵が0件", keyFields("", 0)...)
 
 		return nil
 	}
 
+	// 鍵を使いうる種類（種類の表の UsesKey）は Bucket だけ。その種類を足すときは、ここと下の残りの確かめを広げる。
 	if n := s.Undeletable["s3-bucket"]; n > 0 {
 		j.r.fail("照合が消さない余剰とした Bucket が在る（その Bucket が鍵を使いうるので、鍵を予約しない）", publicdiag.Field{Name: "kind", Value: "residue"},
 			publicdiag.Field{Name: "resource", Value: "s3-bucket"}, publicdiag.Field{Name: "count", Value: strconv.Itoa(n)})
@@ -99,7 +103,7 @@ func (j *job) scheduleKeys() error {
 	counts := map[int]int{}
 	undecided := 0
 
-	for _, id := range s.Keys {
+	for _, id := range s.IDs(keyKind) {
 		outcome, err := j.scheduleKey(g, s.Tags, id)
 
 		var ae *awsError

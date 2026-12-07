@@ -220,7 +220,7 @@ func (j *job) apply() error {
 		return err
 	}
 
-	rec, err := recordFromOutputs(out, j.o.run)
+	rec, err := recordFromOutputs(out, j.o.run, j.decl)
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func (j *job) requireRecord() (record, error) {
 
 // optionalRecord は、記録を読みます。記録が無ければ false を返し、-region があれば記録の region と比べる。
 func (j *job) optionalRecord() (record, bool, error) {
-	rec, found, err := readRecord(j.d.readFile, j.o.work, j.o.run)
+	rec, found, err := readRecord(j.d.readFile, j.o.work, j.o.run, j.decl)
 	if err != nil || !found {
 		return record{}, false, err
 	}
@@ -307,8 +307,8 @@ func (j *job) backendWrite() error {
 
 	init := []string{
 		"init", "-input=false", "-lockfile=readonly", "-no-color", "-reconfigure",
-		"-backend-config=bucket=" + rec.StateBucket, "-backend-config=key=" + workloadStateKey, "-backend-config=region=" + rec.Region,
-		"-backend-config=kms_key_id=" + rec.StateKeyARN, "-backend-config=use_lockfile=true", "-backend-config=encrypt=true",
+		"-backend-config=bucket=" + rec.Outputs["state_bucket_name"], "-backend-config=key=" + workloadStateKey, "-backend-config=region=" + rec.Region,
+		"-backend-config=kms_key_id=" + rec.Outputs["state_key_arn"], "-backend-config=use_lockfile=true", "-backend-config=encrypt=true",
 	}
 	if _, err := j.tf(j.o.fixture, backendWriteData, false, init...); err != nil {
 		return err

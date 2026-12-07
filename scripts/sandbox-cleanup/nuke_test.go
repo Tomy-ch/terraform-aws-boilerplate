@@ -264,7 +264,7 @@ func Test_job_nuke(t *testing.T) {
 		t.Parallel()
 
 		s := validSet()
-		s.Buckets = []string{}
+		s.Deletable["s3-bucket"] = []string{}
 		run := dryRun(item("IAMRole", globalRegion, resRole, "filtered"), item("KMSAlias", region, resAlias, "filtered"),
 			item("IAMRole", globalRegion, role, "new"), item("KMSAlias", region, aliasName, "new"), residentLockDeny())
 		code, out, _, work := nukeCase(t, s, nukeResult{stdout: []byte(run)})
@@ -447,7 +447,7 @@ func Test_job_nuke(t *testing.T) {
 		"guard の後に余剰が差し替えられた（SHA-256 が違う）": func(t *testing.T, _ *deps, work string) {
 			t.Helper()
 			s := validSet()
-			s.Roles = append(s.Roles, "itsb1a2b3c4d1-sandbox-ci-apply-identity")
+			s.Deletable["iam-role"] = append(s.Deletable["iam-role"], "itsb1a2b3c4d1-sandbox-ci-apply-identity")
 			writeLeftovers(t, work, s)
 		},
 		"照合の結果が無い": func(t *testing.T, _ *deps, work string) {
@@ -562,7 +562,7 @@ func Test_job_nuke(t *testing.T) {
 		t.Parallel()
 
 		s := emptySet()
-		s.Keys = []string{keyID}
+		s.Deletable["kms-key"] = []string{keyID}
 
 		code, out, fn, work := removeCase(t, s, nukeResult{}, nil)
 		assert.Equal(t, 0, code, out)
@@ -630,7 +630,7 @@ func Test_job_nuke(t *testing.T) {
 		t.Parallel()
 
 		s := emptySet()
-		s.Keys = []string{keyID}
+		s.Deletable["kms-key"] = []string{keyID}
 
 		code, out, fn, work := removeCase(t, s, nukeResult{}, func(t *testing.T, _ *deps, work string) {
 			t.Helper()
@@ -769,7 +769,7 @@ func Test_nukeTargets(t *testing.T) {
 		assert.Equal(t, 4, nukeTargets(validSet()))
 
 		s := emptySet()
-		s.Keys = []string{keyID}
+		s.Deletable["kms-key"] = []string{keyID}
 		assert.Equal(t, 0, nukeTargets(s))
 	})
 }
@@ -915,7 +915,7 @@ func Test_job_compare(t *testing.T) {
 
 		var out bytes.Buffer
 		j := &job{r: &report{out: &out}}
-		j.compare(nukeOutput{listed: map[string]int{"S3Bucket": 5, "IAMRole": 1, "KMSAlias": 2}, remove: remove}, validSet())
+		j.compare(nukeOutput{types: nukeTypes, listed: map[string]int{"S3Bucket": 5, "IAMRole": 1, "KMSAlias": 2}, remove: remove}, validSet())
 
 		return out.String(), j.r.ng
 	}

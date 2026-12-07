@@ -107,6 +107,7 @@ type denial struct {
 }
 
 type nukeOutput struct {
+	types     []nukeType          // 起動した includes の型
 	listed    map[string]int      // 型ごとの、資源の行（消す・残す）の数
 	remove    map[string][]string // 型ごとの、消すとした識別子
 	removes   int
@@ -140,8 +141,9 @@ func splitLines(raw []byte) []string {
 
 // parseNukeOutput は、aws-nuke の出力の行を読みます。空の行のほかは、どれもこの driver が知る文に当たらなければ読めない行と
 // 数える（知らない行を読み飛ばさない）。削除の段の行は removing のときだけ読み、dry-run の出力では読めない行にする。
-func parseNukeOutput(lines []string, region string, removing bool) nukeOutput {
+func parseNukeOutput(lines []string, region string, removing bool, types []nukeType) nukeOutput {
 	out := nukeOutput{
+		types:  types,
 		listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{},
 		removing: removing, states: map[string]map[string]string{},
 	}
@@ -192,7 +194,7 @@ func (o *nukeOutput) read(l nukeLine, region string) bool {
 		o.versions++
 	case l.Level == "info" && slices.Contains(msgBenign, l.Msg):
 	case l.Level == "error" && (strings.HasPrefix(l.Msg, msgListFailed) || l.Msg == msgNoLister):
-		resource, ok := typeResource(l.ResourceType)
+		resource, ok := typeResource(o.types, l.ResourceType)
 		if !ok {
 			return false
 		}
@@ -280,7 +282,7 @@ func (o *nukeOutput) readTail(l nukeLine, region string) bool {
 // 食い違うか、dry-run の状態（消す・残す）でなく、削除の mode の削除の段の状態（removeStates）でもなければ false を
 // 返す。識別子は prop:Name で、name はその型の接頭辞を付けた形でなければならない。
 func (o *nukeOutput) readItem(l nukeLine, region string) bool {
-	t, ok := findType(l.Type)
+	t, ok := findType(o.types, l.Type)
 	if !ok || l.Level != "info" || l.PropName == "" || l.Name != t.display+l.PropName || l.Owner != t.owner(region) {
 		return false
 	}
@@ -328,17 +330,19 @@ func (t nukeType) owner(region string) string {
 	return region
 }
 
-func findType(name string) (nukeType, bool) {
-	i := slices.IndexFunc(nukeTypes, func(t nukeType) bool { return t.name == name })
+// findType は、起動した includes の型 types から、名前が name の型を返します。includes の外の型（nukeTypes に在っても、
+// この usecase で起動しなかった型）は false —— その型の行は、読めない行として判定できない（2）になる。
+func findType(types []nukeType, name string) (nukeType, bool) {
+	i := slices.IndexFunc(types, func(t nukeType) bool { return t.name == name })
 	if i < 0 {
 		return nukeType{}, false
 	}
 
-	return nukeTypes[i], true
+	return types[i], true
 }
 
-func typeResource(name string) (string, bool) {
-	t, ok := findType(name)
+func typeResource(types []nukeType, name string) (string, bool) {
+	t, ok := findType(types, name)
 
 	return t.resource, ok
 }
@@ -422,7 +426,7 @@ func (o nukeOutput) report(r *report, s leftover.Set) bool {
 		findings = append(findings, finding{text: "dry-run の終わりの行が、消すとした行の有無と合わない"})
 	}
 
-	for _, t := range nukeTypes {
+	for _, t := range o.types {
 		resource := []publicdiag.Field{{Name: "resource", Value: t.resource}}
 
 		switch {

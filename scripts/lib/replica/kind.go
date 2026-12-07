@@ -51,6 +51,8 @@ type Kind struct {
 	Empty   EmptyList
 	// UsesKey は、この種類の資源が複製の鍵を使いうるか（鍵の削除の予約の前に、残りが無いことを確かめる種類）。
 	UsesKey bool
+	// lead は、名前で見分ける種類の、名前の頭の固定の字面（alias の `alias/`）。
+	lead string
 	// form は、名前で見分ける種類の、1つの名前の正規表現（^ と $ を除く）。引数はどれも正規表現の断片。
 	form func(project, names, region string) string
 }
@@ -62,9 +64,9 @@ var kinds = []Kind{
 			return project + `-` + names + `-[0-9]{12}-` + region + `-an`
 		},
 	},
-	{Name: "kms-key", Identity: ByID, Deletes: []string{DeleteSchedule}, Empty: MustNotBeEmpty},
+	{Name: "kms-key", Identity: ByID, Deletes: []string{DeleteSchedule, DeleteNone}, Empty: MustNotBeEmpty},
 	{
-		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, Empty: MustNotBeEmpty,
+		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, Empty: MustNotBeEmpty, lead: "alias/",
 		form: func(project, names, _ string) string { return `alias/` + project + `-` + names },
 	},
 	{
@@ -101,4 +103,10 @@ func (k Kind) Form(projectPattern string, names []string, region string) *regexp
 	}
 
 	return regexp.MustCompile(`^` + k.form(projectPattern, `(?:`+strings.Join(quoted, "|")+`)`, regexp.QuoteMeta(region)) + `$`)
+}
+
+// Lead は、名前で見分ける種類の、project に当たる語で始まる名前の頭（alias は `alias/<project>`、ほかは `<project>`）を
+// 返します。project には、複製の接頭辞か、1つの run の project を渡す。
+func (k Kind) Lead(project string) string {
+	return k.lead + project
 }

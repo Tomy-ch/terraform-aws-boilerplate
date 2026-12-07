@@ -76,7 +76,7 @@ func TestLookupKind(t *testing.T) {
 		k, ok := LookupKind("kms-key")
 		require.True(t, ok)
 		assert.Equal(t, ByID, k.Identity)
-		assert.Equal(t, []string{DeleteSchedule}, k.Deletes)
+		assert.Equal(t, []string{DeleteSchedule, DeleteNone}, k.Deletes)
 	})
 
 	t.Run("表に無い語は false", func(t *testing.T) {
@@ -169,4 +169,27 @@ func regexpMatch(t *testing.T, pattern, s string) bool {
 	require.NoError(t, err)
 
 	return re.MatchString(s)
+}
+
+func TestKind_Lead(t *testing.T) {
+	t.Parallel()
+
+	alias, _ := LookupKind("kms-alias")
+	bucket, _ := LookupKind("s3-bucket")
+
+	assert.Equal(t, "alias/itsb", alias.Lead("itsb"))
+	assert.Equal(t, "itsbabc1", bucket.Lead("itsbabc1"))
+
+	t.Run("名前の形は、頭の字面で始まる名前だけを受ける", func(t *testing.T) {
+		t.Parallel()
+
+		for _, k := range Kinds() {
+			if k.Identity != ByName {
+				continue
+			}
+
+			re := k.Form("itsbabc1", []string{"x"}, "ap-northeast-1")
+			assert.Contains(t, re.String(), "^"+regexp.QuoteMeta(k.Lead("itsbabc1"))+"-", k.Name)
+		}
+	})
 }

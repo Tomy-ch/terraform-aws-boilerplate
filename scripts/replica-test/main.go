@@ -16,7 +16,7 @@
 //	replica-test leftovers -decl <宣言> -region <region> -work <作業>
 //	replica-test postcheck -decl <宣言> -region <region> -work <作業>
 //	replica-test leftovers-report -decl <宣言> -region <region> -out <報告の置き場> -resident <常駐の project>
-//	replica-test verdict -work <作業>
+//	replica-test verdict -decl <宣言> -work <作業>
 //
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
 // （`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。使い回した作業ディレクトリに前の run の結果が残っていても、
@@ -97,7 +97,7 @@ var modeFlags = map[string][]string{
 	"leftovers":        {"decl", "region", "work"},
 	"postcheck":        {"decl", "region", "work"},
 	"leftovers-report": {"decl", "region", "out", "resident"},
-	"verdict":          {"work"},
+	"verdict":          {"decl", "work"},
 }
 
 // awsFunc は aws を起動し、stdout を返します。要求の失敗は *awsError で返す。
@@ -141,6 +141,8 @@ type options struct {
 	runID      string
 	runAttempt string
 	out        string
+	// skipped は、宣言がこの段を持たないので、何も起動せず結果も書かずに終えたこと。
+	skipped bool
 }
 
 func main() {
@@ -300,7 +302,14 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	}
 
 	if o.mode == "verdict" {
-		return o, verdict(d, o.work, out)
+		decl, err := readDeclaration(d.readFile, o.decl)
+		if err != nil {
+			fmt.Fprintln(out, err)
+
+			return o, verdictWithoutDeclaration(d, o.work, out)
+		}
+
+		return o, verdict(d, o.work, decl.Steps(), out)
 	}
 
 	if o.mode == "leftovers" {
@@ -320,7 +329,7 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 			return o, err
 		}
 
-		if err := resetResults(d, o.work); err != nil {
+		if err := resetResults(d, o.work, decl.Steps()); err != nil {
 			return o, err
 		}
 
@@ -345,12 +354,21 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, j.r.result()
 	}
 
-	if !decl.runPattern().MatchString(o.run) {
+	if !decl.RunPattern().MatchString(o.run) {
 		return o, xerrors.Wrap(errUsage, "-run が宣言の接頭辞の複製の名前の形に当たりません")
 	}
 
 	if strings.HasPrefix(o.resident, decl.NamePrefix) {
 		return o, xerrors.Wrap(errUsage, "-resident が複製の接頭辞で始まります")
+	}
+
+	if !decl.DestroysVersions() && (o.mode == "empty-versions" || (o.mode == "destroy" && o.expect == expectNotEmpty)) {
+		// verdict はこの段を期待しないので、結果を書くと「段の名前でない結果」になる。
+		o.skipped = true
+
+		fmt.Fprintln(out, "⚠️ 宣言の destroy がこの段を持たないので、何も起動しない")
+
+		return o, nil
 	}
 
 	j := &job{o: o, decl: decl, d: d, r: &report{out: out}}

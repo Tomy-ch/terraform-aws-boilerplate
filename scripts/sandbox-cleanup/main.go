@@ -87,6 +87,7 @@ var (
 	errResponse     = xerrors.New("❌ aws の応答を読めません")
 	errNuke         = xerrors.New("❌ aws-nuke を起動できません")
 	errNukeOutput   = xerrors.New("❌ aws-nuke の結果から判定できません")
+	errNoNukeTypes  = xerrors.New("❌ aws-nuke に消させる種類が無いので、設定を組みません")
 	errNG           = xerrors.New("❌ 期待と合わない結果があります")
 	errPrecondition = xerrors.New("❌ 前提が無いので、この目的の道具を起動しません")
 )

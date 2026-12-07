@@ -111,7 +111,7 @@ func scheduleCase(t *testing.T, s leftover.Set, remove string, responses map[str
 
 func twoKeys() leftover.Set {
 	s := validSet()
-	s.Keys = []string{keyID, otherKeyID}
+	s.Deletable["kms-key"] = []string{keyID, otherKeyID}
 
 	return s
 }
@@ -358,7 +358,7 @@ func Test_job_scheduleKeys(t *testing.T) {
 		t.Parallel()
 
 		s := twoKeys()
-		s.Buckets = []string{}
+		s.Deletable["s3-bucket"] = []string{}
 		r := scheduleResponses(keyID, otherKeyID)
 		r["s3api list-buckets"] = result{err: errAWS}
 

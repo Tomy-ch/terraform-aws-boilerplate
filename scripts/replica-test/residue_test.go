@@ -331,13 +331,13 @@ func Test_inWindow(t *testing.T) {
 	}
 }
 
-func Test_keyTags(t *testing.T) {
+func Test_readKeyTags(t *testing.T) {
 	t.Parallel()
 
 	t.Run("tag を key から value への表で返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := keyTags(newFakeAWS(t, map[string]result{
+		got, err := readKeyTags(newFakeAWS(t, map[string]result{
 			"kms list-resource-tags " + ownKey: {out: `{"Tags":[{"TagKey":"tabp:run","TagValue":"` + thisRun + `"}]}`},
 		}).aws, region, ownKey)
 		require.NoError(t, err)
@@ -347,7 +347,7 @@ func Test_keyTags(t *testing.T) {
 	t.Run("値が空文字の tag は、空文字の値として返す", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := keyTags(newFakeAWS(t, map[string]result{
+		got, err := readKeyTags(newFakeAWS(t, map[string]result{
 			"kms list-resource-tags " + ownKey: {out: `{"Tags":[{"TagKey":"tabp:run","TagValue":""}],"Truncated":false}`},
 		}).aws, region, ownKey)
 		require.NoError(t, err)
@@ -367,7 +367,7 @@ func Test_keyTags(t *testing.T) {
 		t.Run(name+"なら errResponse", func(t *testing.T) {
 			t.Parallel()
 
-			_, err := keyTags(newFakeAWS(t, map[string]result{"kms list-resource-tags " + ownKey: {out: body}}).aws, region, ownKey)
+			_, err := readKeyTags(newFakeAWS(t, map[string]result{"kms list-resource-tags " + ownKey: {out: body}}).aws, region, ownKey)
 			require.ErrorIs(t, err, errResponse)
 		})
 	}
@@ -375,7 +375,7 @@ func Test_keyTags(t *testing.T) {
 	t.Run("aws の失敗はそのまま返す", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := keyTags(newFakeAWS(t, map[string]result{"kms list-resource-tags " + ownKey: {err: errAWS}}).aws, region, ownKey)
+		_, err := readKeyTags(newFakeAWS(t, map[string]result{"kms list-resource-tags " + ownKey: {err: errAWS}}).aws, region, ownKey)
 		require.ErrorIs(t, err, errAWS)
 	})
 }
@@ -431,7 +431,7 @@ func Test_checkPresent(t *testing.T) {
 		t.Parallel()
 
 		d := testDecl(t)
-		d.Present = map[string]int{"kms-alias": 2, "iam-role": 1}
+		d = withCounts(t, d, map[string]int{"kms-alias": 2, "iam-role": 1})
 		inv := applied()
 		inv.aliases = append(inv.aliases, "alias/"+thisRun+"0-sandbox-tfstate")
 		inv.roles = []string{thisRun + "-sandbox-ci-plan", thisRun + "0-sandbox-ci-plan"}
@@ -457,7 +457,7 @@ func Test_checkPresent(t *testing.T) {
 		t.Parallel()
 
 		d := testDecl(t)
-		d.Present = map[string]int{"kms-key": 2}
+		d = withCounts(t, d, map[string]int{"kms-key": 2})
 
 		out, err := runCheck(t, func(r *report) { checkPresent(r, d, applied(), thisRun) })
 		require.NoError(t, err)
@@ -512,7 +512,7 @@ func Test_checkPresent(t *testing.T) {
 		t.Parallel()
 
 		d := testDecl(t)
-		d.Present = map[string]int{"iam-role": 2}
+		d = withCounts(t, d, map[string]int{"iam-role": 2})
 		inv := inventory{roles: []string{thisRun + "-sandbox-ci-plan", thisRun + "-sandbox-ci-apply", pastRun + "-sandbox-ci-plan"}}
 
 		out, err := runCheck(t, func(r *report) { checkPresent(r, d, inv, thisRun) })
@@ -748,8 +748,8 @@ func Test_checkOwnKey(t *testing.T) {
 		t.Helper()
 
 		d := testDecl(t)
-		d.ResidueKey.ToleranceHours = 1
-		d.ResidueKey.DeletionAfterDays = 7
+		d.Residue[0].ToleranceHours = 1
+		d.Residue[0].DeletionAfterDays = 7
 		at := now.Add(7*24*time.Hour + offset)
 
 		_, err := runCheck(t, func(r *report) {
@@ -860,7 +860,7 @@ func Test_residueFields(t *testing.T) {
 	t.Run("照合が数えるどの種類も、診断の行で伏せずに出せる", func(t *testing.T) {
 		t.Parallel()
 
-		for _, rt := range resourceTypes {
+		for _, rt := range declaredKinds(testDecl(t)) {
 			out, err := runCheck(t, func(r *report) { r.ok("x", residueFields(rt, "PendingDeletion", 1)...) })
 			require.NoError(t, err)
 			assert.Contains(t, out, "resource="+rt+";", rt)
@@ -902,8 +902,8 @@ func Test_checkRecorded(t *testing.T) {
 
 		return inventory{
 			buckets: append(rec.buckets(), pastRun+"-sandbox-tfstate-x"),
-			aliases: rec.aliases(),
-			roles:   rec.EmptyRoleNames,
+			aliases: rec.Resources["kms-alias"],
+			roles:   rec.Resources["iam-role"],
 			keys:    []replicaKey{{id: ownKey, run: thisRun, state: "Enabled"}, {id: outputKey, run: thisRun, state: "Enabled"}},
 		}
 	}
@@ -911,7 +911,7 @@ func Test_checkRecorded(t *testing.T) {
 	t.Run("記録した名前と鍵がすべて見えれば、その数を出して通す", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := runCheck(t, func(r *report) { checkRecorded(r, testRecord(), recorded(), thisRun) })
+		out, err := runCheck(t, func(r *report) { checkRecorded(r, testDecl(t), testRecord(), recorded(), thisRun) })
 		require.NoError(t, err)
 		assert.Equal(t, "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=11\n", out)
 	})
@@ -936,7 +936,7 @@ func Test_checkRecorded(t *testing.T) {
 			inv := recorded()
 			c.edit(&inv)
 
-			out, err := runCheck(t, func(r *report) { checkRecorded(r, testRecord(), inv, thisRun) })
+			out, err := runCheck(t, func(r *report) { checkRecorded(r, testDecl(t), testRecord(), inv, thisRun) })
 			require.ErrorIs(t, err, errNG)
 			assert.Equal(t, "❌ 記録した資源が、この run の資源として見えない\n診断: kind=residue; resource="+c.resource+"; count=1\n", out)
 		})
@@ -945,7 +945,7 @@ func Test_checkRecorded(t *testing.T) {
 	t.Run("何も見えなければ、すべての種類を NG にする", func(t *testing.T) {
 		t.Parallel()
 
-		out, err := runCheck(t, func(r *report) { checkRecorded(r, testRecord(), inventory{}, thisRun) })
+		out, err := runCheck(t, func(r *report) { checkRecorded(r, testDecl(t), testRecord(), inventory{}, thisRun) })
 		require.ErrorIs(t, err, errNG)
 		assert.Equal(t, 4, strings.Count(out, "❌"))
 		assert.Contains(t, out, "resource=s3-bucket; count=3")
@@ -984,8 +984,8 @@ func Test_job_present(t *testing.T) {
 		rec := testRecord()
 		r := destroyed(t)
 		r["s3api list-buckets"] = names(t, "Buckets", "Name", rec.buckets()...)
-		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.aliases()...)
-		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.EmptyRoleNames...)
+		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.Resources["kms-alias"]...)
+		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.Resources["iam-role"]...)
 		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
 		key(t, r, outputKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
 
@@ -1060,7 +1060,7 @@ func Test_job_residue(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
-		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		withStateKey(&rec, otherKey)
 
 		_, err, res := runJob(t, newHarness(t, destroyed(t)).withRecord(t, rec), awsOpts("residue"), (*job).residue)
 		require.NoError(t, err)

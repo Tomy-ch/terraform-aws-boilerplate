@@ -10,27 +10,27 @@ import (
 )
 
 const validJSON = `{
-  "usecase": "state-backend",
-  "name_prefix": "itsb",
-  "project_max_length": 16,
-  "kinds": {
-    "s3-bucket": {"names": [
-      {"name": "sandbox-tfstate", "output": "state_bucket_name"},
-      {"name": "sandbox-tfplan", "output": "plan_output_bucket_name"},
-      {"name": "sandbox-tfapply", "output": "apply_output_bucket_name"}], "delete": "nuke"},
-    "kms-alias": {"names": [
-      {"name": "sandbox-tfstate", "output": "state_key_alias_name"},
-      {"name": "sandbox-tfoutput", "output": "output_key_alias_name"}], "delete": "nuke"},
-    "iam-role": {"names_output": "empty_role_names", "names": [
-      {"name": "sandbox-ci-plan"}, {"name": "sandbox-ci-apply-identity"},
-      {"name": "sandbox-ci-unlock-identity"}, {"name": "sandbox-ci-unlock"}], "delete": "nuke"},
-    "kms-key": {"keys": [
-      {"arn_output": "state_key_arn", "id_output": "state_key_id"},
-      {"arn_output": "output_key_arn", "id_output": "output_key_id"}], "delete": "schedule"}
-  },
-  "residue": [{"kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24}],
-  "probes": ["backend-write", "e2e", "deny"],
-  "destroy": ["not-empty", "empty-versions", "clean"]
+"usecase": "state-backend",
+"name_prefix": "itsb",
+"project_max_length": 16,
+"kinds": {
+"s3-bucket": {"names": [
+{"name": "sandbox-tfstate", "output": "state_bucket_name"},
+{"name": "sandbox-tfplan", "output": "plan_output_bucket_name"},
+{"name": "sandbox-tfapply", "output": "apply_output_bucket_name"}], "delete": "nuke"},
+"kms-alias": {"names": [
+{"name": "sandbox-tfstate", "output": "state_key_alias_name"},
+{"name": "sandbox-tfoutput", "output": "output_key_alias_name"}], "delete": "nuke"},
+"iam-role": {"names_output": "empty_role_names", "names": [
+{"name": "sandbox-ci-plan"}, {"name": "sandbox-ci-apply-identity"},
+{"name": "sandbox-ci-unlock-identity"}, {"name": "sandbox-ci-unlock"}], "delete": "nuke"},
+"kms-key": {"keys": [
+{"arn_output": "state_key_arn", "id_output": "state_key_id"},
+{"arn_output": "output_key_arn", "id_output": "output_key_id"}], "delete": "schedule"}
+},
+"residue": [{"kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24}],
+"probes": ["backend-write", "e2e", "deny"],
+"destroy": ["not-empty", "empty-versions", "clean"]
 }`
 
 func read(t *testing.T, raw string) (Declaration, error) {

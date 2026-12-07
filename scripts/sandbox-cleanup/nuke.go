@@ -48,22 +48,33 @@ type nukeType struct {
 	dropOnDeny string
 	display    string
 	silentDrop string
-	ids        func(leftover.Set) []string
 }
 
-// nukeTypes は、includes の型。空にしない（空の includes は aws-nuke の全型になる）。鍵（KMSKey）は入れない —— aws-nuke は
-// 削除の待機を7日に固定するので、鍵の削除の予約は掃除の driver が別の目的で行う。
-var nukeTypes = []nukeType{
-	{name: "S3Bucket", resource: "s3-bucket", display: "s3://", silentDrop: "GetObjectLockConfiguration", ids: func(s leftover.Set) []string { return s.Buckets }},
-	{name: "IAMRole", resource: "iam-role", global: true, dropOnDeny: "GetRole", ids: func(s leftover.Set) []string { return s.Roles }},
-	{name: "KMSAlias", resource: "kms-alias", ids: func(s leftover.Set) []string {
-		names := make([]string, 0, len(s.Aliases))
-		for _, a := range s.Aliases {
-			names = append(names, a.Name)
-		}
+// ids は、余剰 s の、この型の消してよい識別子を返します。
+func (t nukeType) ids(s leftover.Set) []string {
+	return s.IDs(t.resource)
+}
 
-		return names
-	}},
+// nukeTypes は、aws-nuke に消させられる型。resource の集合は、種類の表（replica.Kinds）で消し方に nuke を持つ種類と
+// 同じ。鍵（KMSKey）は入れない —— aws-nuke は削除の待機を7日に固定するので、鍵の削除の予約は掃除の driver が別の目的で行う。
+var nukeTypes = []nukeType{
+	{name: "S3Bucket", resource: "s3-bucket", display: "s3://", silentDrop: "GetObjectLockConfiguration"},
+	{name: "IAMRole", resource: "iam-role", global: true, dropOnDeny: "GetRole"},
+	{name: "KMSAlias", resource: "kms-alias"},
+}
+
+// includedTypes は、余剰 s の usecase で aws-nuke に消させる型（照合が消す側に list を置いた種類）を、nukeTypes の順で
+// 返します。宣言に無い種類と、消し方が none の種類の型は入らない。
+func includedTypes(s leftover.Set) []nukeType {
+	var types []nukeType
+
+	for _, t := range nukeTypes {
+		if t.ids(s) != nil {
+			types = append(types, t)
+		}
+	}
+
+	return types
 }
 
 // nukeConfig は、aws-nuke（ekristen 版 v3.69.1）の設定の、この driver が書く欄だけ。
@@ -93,12 +104,18 @@ type nukeFilter struct {
 }
 
 // buildConfig は、確認の記録と余剰から aws-nuke の設定を組みます。型ごとの filter は、余剰の識別子の完全一致の外を
-// すべて残す。
+// すべて残す。消させる型が無ければ errNoNukeTypes にする —— 空の includes は aws-nuke の全型になるので、その設定を
+// どの経路でも書かない。
 func buildConfig(g guardRecord, s leftover.Set) ([]byte, error) {
-	filters := map[string][]nukeFilter{}
-	includes := make([]string, 0, len(nukeTypes))
+	types := includedTypes(s)
+	if len(types) == 0 {
+		return nil, errNoNukeTypes
+	}
 
-	for _, t := range nukeTypes {
+	filters := map[string][]nukeFilter{}
+	includes := make([]string, 0, len(types))
+
+	for _, t := range types {
 		includes = append(includes, t.name)
 		filters[t.name] = []nukeFilter{{Property: "Name", Type: "In", Values: append([]string{}, t.ids(s)...), Invert: true}}
 	}
@@ -199,12 +216,25 @@ func (j *job) nuke() error {
 		return err
 	}
 
+	remove := j.o.nukeMode == modeRemove
+	types := includedTypes(s)
+
+	if len(types) == 0 {
+		if remove {
+			if err := j.precedingPassed(); err != nil {
+				return err
+			}
+		}
+
+		j.r.ok("aws-nuke に消させる種類が無い usecase なので、aws-nuke を起動しない", publicdiag.Field{Name: "count", Value: "0"})
+
+		return nil
+	}
+
 	config, err := buildConfig(g, s)
 	if err != nil {
 		return err
 	}
-
-	remove := j.o.nukeMode == modeRemove
 
 	if remove {
 		if err := j.removable(config); err != nil {
@@ -228,13 +258,13 @@ func (j *job) nuke() error {
 		return err
 	}
 
-	j.r.ok(fmt.Sprintf("aws-nuke を %s で起動した（型 %d・リージョン %d）", j.o.nukeMode, len(nukeTypes), len(nukeRegions(s))))
+	j.r.ok(fmt.Sprintf("aws-nuke を %s で起動した（型 %d・リージョン %d）", j.o.nukeMode, len(types), len(nukeRegions(s))))
 
 	if err := j.writePrivate(filepath.Join(j.o.work, logFile(j.o.nukeMode)), append(append([]byte{}, res.stdout...), res.stderr...)); err != nil {
 		return err
 	}
 
-	out := parseNukeOutput(append(splitLines(res.stdout), splitLines(res.stderr)...), s.Region, remove)
+	out := parseNukeOutput(append(splitLines(res.stdout), splitLines(res.stderr)...), s.Region, remove, types)
 
 	if remove {
 		return j.judgeRemoval(out, s, res.code)
@@ -261,10 +291,8 @@ func (j *job) nuke() error {
 // 設定）が dry-run の設定のファイルとバイト列で同じでなければ errPrecondition にする —— 削除は、同じ入力で集合の一致を
 // 確かめた dry-run の後にだけ起動する。
 func (j *job) removable(config []byte) error {
-	for _, step := range []string{stepGuard, stepDryRun} {
-		if err := requireResult(j.d.readFile, j.o.work, step, 0); err != nil {
-			return err
-		}
+	if err := j.precedingPassed(); err != nil {
+		return err
 	}
 
 	dryRun, err := j.d.readFile(filepath.Join(j.o.work, configFile(modeDryRun)))
@@ -279,10 +307,21 @@ func (j *job) removable(config []byte) error {
 	return nil
 }
 
+// precedingPassed は、guard と dry-run の結果が 0 であることを確かめます。どちらかが 0 でなければ errPrecondition にする。
+func (j *job) precedingPassed() error {
+	for _, step := range []string{stepGuard, stepDryRun} {
+		if err := requireResult(j.d.readFile, j.o.work, step, 0); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // nukeTargets は、aws-nuke に消させる余剰（includes の型の識別子）の件数。鍵は数えない。
 func nukeTargets(s leftover.Set) int {
 	n := 0
-	for _, t := range nukeTypes {
+	for _, t := range includedTypes(s) {
 		n += len(t.ids(s))
 	}
 
@@ -291,7 +330,7 @@ func nukeTargets(s leftover.Set) int {
 
 // compare は、型ごとに dry-run が消すとした識別子の集合を、余剰の集合と照らした行を出します。
 func (j *job) compare(out nukeOutput, s leftover.Set) {
-	for _, t := range nukeTypes {
+	for _, t := range includedTypes(s) {
 		want := t.ids(s)
 		got := out.remove[t.name]
 

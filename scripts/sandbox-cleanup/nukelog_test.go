@@ -13,11 +13,11 @@ import (
 )
 
 func parseLines(text string) nukeOutput {
-	return parseNukeOutput(splitLines([]byte(text)), region, false)
+	return parseNukeOutput(splitLines([]byte(text)), region, false, nukeTypes)
 }
 
 func parseRemove(text string) nukeOutput {
-	return parseNukeOutput(splitLines([]byte(text)), region, true)
+	return parseNukeOutput(splitLines([]byte(text)), region, true, nukeTypes)
 }
 
 func Test_splitLines(t *testing.T) {
@@ -113,7 +113,7 @@ func Test_nukeOutput_read(t *testing.T) {
 	t.Parallel()
 
 	read := func(line string) (nukeOutput, bool) {
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}}
 
 		var l nukeLine
 		if err := jsonUnmarshal(line, &l); err != nil {
@@ -232,7 +232,7 @@ func Test_nukeOutput_read(t *testing.T) {
 			_, ok := read(line)
 			assert.False(t, ok)
 
-			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
+			out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
 
 			var l nukeLine
 			require.NoError(t, jsonUnmarshal(line, &l))
@@ -244,7 +244,7 @@ func Test_nukeOutput_read(t *testing.T) {
 	t.Run("削除の mode では、列挙が消すとした Bucket の中身の削除の進みの行だけを読む", func(t *testing.T) {
 		t.Parallel()
 
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{"S3Bucket": {bucket}}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{"S3Bucket": {bucket}}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
 		progress := func(name string) nukeLine {
 			var l nukeLine
 			require.NoError(t, jsonUnmarshal(info("S3Bucket: "+name+" - empty bucket operation in progress, this could take a while, please be patient", nil), &l))
@@ -266,7 +266,7 @@ func Test_nukeOutput_read(t *testing.T) {
 		t.Run("削除の mode でも、"+name+"は読めない", func(t *testing.T) {
 			t.Parallel()
 
-			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
+			out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
 
 			var l nukeLine
 			require.NoError(t, jsonUnmarshal(line, &l))
@@ -278,7 +278,7 @@ func Test_nukeOutput_read(t *testing.T) {
 		t.Parallel()
 
 		parse := func(line string, removing bool) (nukeOutput, bool) {
-			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: removing, states: map[string]map[string]string{}}
+			out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: removing, states: map[string]map[string]string{}}
 
 			var l nukeLine
 			require.NoError(t, jsonUnmarshal(line, &l))
@@ -303,7 +303,7 @@ func Test_nukeOutput_read(t *testing.T) {
 	t.Run("失敗の行の前置きの後は readTail で読む（型を持たない error の行を理由にする）", func(t *testing.T) {
 		t.Parallel()
 
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}, markers: 1}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}, markers: 1}
 
 		var l nukeLine
 		require.NoError(t, jsonUnmarshal(logLine("error", "Failed to get listed role", nil), &l))
@@ -317,7 +317,7 @@ func Test_nukeOutput_readTail(t *testing.T) {
 	t.Parallel()
 
 	read := func(line string) (nukeOutput, bool) {
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}, markers: 1}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}, markers: 1}
 
 		var l nukeLine
 		if err := jsonUnmarshal(line, &l); err != nil {
@@ -378,7 +378,7 @@ func Test_nukeOutput_readItem(t *testing.T) {
 	t.Parallel()
 
 	read := func(line string) (nukeOutput, bool) {
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}}
 
 		var l nukeLine
 		if err := jsonUnmarshal(line, &l); err != nil {
@@ -412,7 +412,7 @@ func Test_nukeOutput_readItem(t *testing.T) {
 	t.Run("同じ識別子を2回消すとすれば重なりを数える", func(t *testing.T) {
 		t.Parallel()
 
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}}
 
 		var l nukeLine
 		require.NoError(t, jsonUnmarshal(item("S3Bucket", region, bucket, "new"), &l))
@@ -424,7 +424,7 @@ func Test_nukeOutput_readItem(t *testing.T) {
 	t.Run("削除の mode では、削除の段の状態を識別子ごとの最後の状態として控え、列挙の数に入れない", func(t *testing.T) {
 		t.Parallel()
 
-		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}}
+		out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}}
 
 		for _, state := range []string{"pending", "waiting", "failed", "finished"} {
 			var l nukeLine
@@ -444,7 +444,7 @@ func Test_nukeOutput_readItem(t *testing.T) {
 		t.Run("削除の mode でも、"+name+"なら読めない", func(t *testing.T) {
 			t.Parallel()
 
-			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}}
+			out := nukeOutput{types: nukeTypes, listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}}
 
 			var l nukeLine
 			require.NoError(t, jsonUnmarshal(line, &l))
@@ -490,7 +490,7 @@ func Test_findType(t *testing.T) {
 	t.Run("includes の型を名前で引く", func(t *testing.T) {
 		t.Parallel()
 
-		typ, ok := findType("IAMRole")
+		typ, ok := findType(nukeTypes, "IAMRole")
 		assert.True(t, ok)
 		assert.Equal(t, "iam-role", typ.resource)
 		assert.True(t, typ.global)
@@ -499,7 +499,7 @@ func Test_findType(t *testing.T) {
 	t.Run("includes に無い型は false", func(t *testing.T) {
 		t.Parallel()
 
-		_, ok := findType("KMSKey")
+		_, ok := findType(nukeTypes, "KMSKey")
 		assert.False(t, ok)
 	})
 }
@@ -511,7 +511,7 @@ func Test_typeResource(t *testing.T) {
 		t.Parallel()
 
 		for typ, want := range map[string]string{"S3Bucket": "s3-bucket", "IAMRole": "iam-role", "KMSAlias": "kms-alias"} {
-			got, ok := typeResource(typ)
+			got, ok := typeResource(nukeTypes, typ)
 			assert.True(t, ok)
 			assert.Equal(t, want, got)
 		}
@@ -520,7 +520,7 @@ func Test_typeResource(t *testing.T) {
 	t.Run("includes に無い型は false", func(t *testing.T) {
 		t.Parallel()
 
-		_, ok := typeResource("")
+		_, ok := typeResource(nukeTypes, "")
 		assert.False(t, ok)
 	})
 }
@@ -776,7 +776,7 @@ func Test_nukeOutput_report(t *testing.T) {
 		t.Parallel()
 
 		s := emptySet()
-		s.Buckets = []string{bucket}
+		s.Deletable["s3-bucket"] = []string{bucket}
 		out, undecided := reportWith(dryRun(append(noBuckets, residentLockDeny())...), s)
 		assert.True(t, undecided)
 		assert.Contains(t, out, "❌ 列挙された資源が0件の型がある（列挙の退化）\n診断: resource=s3-bucket\n")

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -30,9 +31,6 @@ const (
 	resultsDir = "results"
 )
 
-// resourceTypes は、Set.Undeletable の key が取れる値 —— 照合の資源の語彙（publicdiag の resource の欄）。
-var resourceTypes = []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}
-
 var (
 	regionPattern = regexp.MustCompile(`^[a-z]{2}(?:-gov|-iso[a-z]?)?-[a-z]+-[0-9]$`)
 	bucketPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
@@ -45,6 +43,9 @@ var (
 	usecasePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 	prefixPattern  = regexp.MustCompile(`^[a-z]{2,8}$`)
 
+	// idPatterns は、種類ごとの、消してよい識別子の形。key の集合は種類の表（replica.Kinds）と同じ。
+	idPatterns = map[string]*regexp.Regexp{"s3-bucket": bucketPattern, "kms-key": keyIDPattern, "kms-alias": aliasPattern, "iam-role": rolePattern}
+
 	// ErrShape は、作業ファイルが読めないか、形が崩れていることを表します。
 	ErrShape = xerrors.New("❌ 余剰の作業ファイルの形が違います")
 	// ErrNotDone は、照合の結果が無いか、作業ファイルを書き終えた値（0 か 1）でないことを表します。
@@ -52,12 +53,6 @@ var (
 	// ErrStale は、照合が余剰を分けた時刻が TTL より古いか、先の時刻であることを表します。
 	ErrStale = xerrors.New("❌ 余剰の作業ファイルがこの job のものでない（古いか、時刻が先）")
 )
-
-// Alias は、消してよい alias と、その参照先の鍵の ID です。参照先は、所有の根拠（余剰の鍵か）を確かめた後のもの。
-type Alias struct {
-	Name   string `json:"name"`
-	Target string `json:"target"`
-}
 
 // Tags は、照合が鍵の所有の根拠にした tag の key と値の形です。照合が期待残存の宣言から写し、掃除の driver が鍵の削除の
 // 予約の直前に、鍵の tag を読み直して照らす。run の tag の値は `<RunPrefix>` に [0-9a-z] を2文字から
@@ -90,14 +85,23 @@ func (t Tags) invalid() bool {
 // それを分けた時刻（UTC）と、鍵の所有の根拠の tag です。各欄は空でもよいが、欠けてはならない（欠けた欄を「余剰が無い」と
 // 読まない）。時刻は Read が古さの確認に読む。
 type Set struct {
-	GeneratedAt time.Time      `json:"generated_at"`
-	Region      string         `json:"region"`
-	Buckets     []string       `json:"buckets"`
-	Roles       []string       `json:"roles"`
-	Aliases     []Alias        `json:"aliases"`
-	Keys        []string       `json:"keys"`
-	Undeletable map[string]int `json:"undeletable"`
-	Tags        Tags           `json:"tags"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Region      string    `json:"region"`
+	// Kinds は、照合が列挙した種類と、その消し方（期待残存の宣言の写し）。
+	Kinds map[string]string `json:"kinds"`
+	// Deletable は、種類ごとの消してよい識別子。key の集合は、Kinds のうち消し方が none でない種類とちょうど同じ ——
+	// 欠けた種類を「余剰が無い」と読まず、消さない種類が消す側に混ざらない。
+	Deletable map[string][]string `json:"deletable"`
+	// AliasTargets は、消してよい alias の名前ごとの、参照先の鍵の ID（所有の根拠を確かめた後のもの）。key の集合は
+	// Deletable の kms-alias と同じ。
+	AliasTargets map[string]string `json:"alias_targets"`
+	Undeletable  map[string]int    `json:"undeletable"`
+	Tags         Tags              `json:"tags"`
+}
+
+// IDs は、kind の種類の消してよい識別子を返します。照合が消す側に入れなかった種類（宣言に無いか、消し方が none）は nil。
+func (s Set) IDs(kind string) []string {
+	return s.Deletable[kind]
 }
 
 // Marshal は、s の形を確かめてから JSON に組みます。形が崩れていれば ErrShape を返す。
@@ -168,7 +172,12 @@ func Read(readFile func(string) ([]byte, error), work string, now time.Time) (Se
 
 // Count は、消してよい識別子の件数です。
 func (s Set) Count() int {
-	return len(s.Buckets) + len(s.Roles) + len(s.Aliases) + len(s.Keys)
+	n := 0
+	for _, ids := range s.Deletable {
+		n += len(ids)
+	}
+
+	return n
 }
 
 // invalid は、s が形に当たらない理由を返します。理由は欄の名前だけで、ファイルの値を含めない（呼び出し側の error は
@@ -179,34 +188,54 @@ func (s Set) invalid() string {
 		return "generated_at"
 	case !regionPattern.MatchString(s.Region):
 		return "region"
-	case s.Buckets == nil || s.Roles == nil || s.Aliases == nil || s.Keys == nil || s.Undeletable == nil:
+	case s.Kinds == nil || s.Deletable == nil || s.AliasTargets == nil || s.Undeletable == nil:
 		return "欠けた欄があります"
-	case !all(s.Buckets, bucketPattern):
-		return "buckets"
-	case !all(s.Roles, rolePattern):
-		return "roles"
-	case !all(s.Keys, keyIDPattern):
-		return "keys"
+	case len(s.Kinds) == 0:
+		return "kinds"
 	case s.Tags.invalid():
 		return "tags"
 	}
 
-	names := make([]string, 0, len(s.Aliases))
+	deleted := 0
 
-	for _, a := range s.Aliases {
-		if !aliasPattern.MatchString(a.Name) || !keyIDPattern.MatchString(a.Target) {
-			return "aliases"
+	for name, how := range s.Kinds {
+		k, ok := replica.LookupKind(name)
+		if !ok || !slices.Contains(k.Deletes, how) {
+			return "kinds"
 		}
 
-		names = append(names, a.Name)
+		ids, listed := s.Deletable[name]
+
+		switch {
+		case how == replica.DeleteNone && listed:
+			return "deletable（消さない種類が在ります）"
+		case how == replica.DeleteNone:
+			continue
+		case ids == nil:
+			return "deletable（欠けた種類が在ります）"
+		case !all(ids, idPatterns[name]):
+			return "deletable の " + name
+		}
+
+		deleted++
 	}
 
-	if duplicated(names) {
-		return "aliases"
+	if deleted != len(s.Deletable) {
+		return "deletable（宣言に無い種類が在ります）"
+	}
+
+	if len(s.AliasTargets) != len(s.Deletable["kms-alias"]) {
+		return "alias_targets"
+	}
+
+	for _, name := range s.Deletable["kms-alias"] {
+		if !keyIDPattern.MatchString(s.AliasTargets[name]) {
+			return "alias_targets"
+		}
 	}
 
 	for k, n := range s.Undeletable {
-		if !slices.Contains(resourceTypes, k) || n < 1 {
+		if _, declared := s.Kinds[k]; !declared || n < 1 {
 			return "undeletable"
 		}
 	}

@@ -53,7 +53,7 @@ func Test_execute(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
-		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		withStateKey(&rec, otherKey)
 		h := newHarness(t, destroyed(t)).withRecord(t, rec)
 
 		var out bytes.Buffer
@@ -129,7 +129,7 @@ func Test_execute(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
-		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		withStateKey(&rec, otherKey)
 		h := newHarness(t, destroyed(t)).withRecord(t, rec)
 
 		assert.Equal(t, 1, execute(residueArgs(), &bytes.Buffer{}, h.d))
@@ -174,7 +174,7 @@ func Test_execute(t *testing.T) {
 		h := newHarness(t, nil)
 		allResults(h, "0")
 
-		assert.Equal(t, 0, execute([]string{"verdict", "-work", work}, &bytes.Buffer{}, h.d))
+		assert.Equal(t, 0, execute([]string{"verdict", "-decl", "decl.json", "-work", work}, &bytes.Buffer{}, h.d))
 		assert.Empty(t, h.fs.dirs)
 	})
 
@@ -186,7 +186,7 @@ func Test_execute(t *testing.T) {
 
 		assert.Equal(t, 0, execute(projectArgs(), &bytes.Buffer{}, h.d))
 
-		for _, s := range steps {
+		for _, s := range testSteps {
 			args := []string{s, "-work", work}
 			if mode, expect, _ := strings.Cut(s, "-"); mode == "destroy" {
 				args = []string{mode, "-work", work, "-expect", expect}
@@ -197,7 +197,7 @@ func Test_execute(t *testing.T) {
 
 		var out bytes.Buffer
 
-		assert.Equal(t, 2, execute([]string{"verdict", "-work", work}, &out, h.d))
+		assert.Equal(t, 2, execute([]string{"verdict", "-decl", "decl.json", "-work", work}, &out, h.d))
 		assert.NotContains(t, out.String(), "✅")
 	})
 
@@ -210,7 +210,7 @@ func Test_execute(t *testing.T) {
 
 		var out bytes.Buffer
 
-		assert.Equal(t, 2, execute([]string{"verdict", "-work", work}, &out, h.d))
+		assert.Equal(t, 2, execute([]string{"verdict", "-decl", "decl.json", "-work", work}, &out, h.d))
 		assert.Contains(t, out.String(), errUndecided.Error())
 	})
 }
@@ -347,7 +347,7 @@ func Test_parseArgs(t *testing.T) {
 			options{mode: "empty-versions", decl: "d", region: region, run: thisRun, work: work},
 		},
 		"residue": {residueArgs(), options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}},
-		"verdict": {[]string{"verdict", "-work", work}, options{mode: "verdict", work: work}},
+		"verdict": {[]string{"verdict", "-decl", "d", "-work", work}, options{mode: "verdict", decl: "d", work: work}},
 	} {
 		t.Run(name+" の引数を読む", func(t *testing.T) {
 			t.Parallel()
@@ -400,7 +400,7 @@ func Test_parseArgs(t *testing.T) {
 		"region の形でない":           {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
 		"destroy に -expect が無い":  {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 		"apply に -region が無い":    {"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
-		"verdict に -decl":        {"verdict", "-decl", "d", "-work", work},
+		"verdict に -decl が無い":    {"verdict", "-work", work},
 	} {
 		t.Run(name+"は errUsage", func(t *testing.T) {
 			t.Parallel()
@@ -471,7 +471,7 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, "itsb5o6aqt11\n", out.String())
 		assert.Empty(t, h.aws.calls)
 
-		for _, s := range steps {
+		for _, s := range testSteps {
 			assert.Equal(t, "2\n", string(h.fs.files[resultPath(s)]), s)
 		}
 	})
@@ -585,8 +585,8 @@ func Test_run(t *testing.T) {
 		r := destroyed(t)
 		rec := testRecord()
 		r["s3api list-buckets"] = names(t, "Buckets", "Name", rec.buckets()...)
-		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.aliases()...)
-		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.EmptyRoleNames...)
+		r["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.Resources["kms-alias"]...)
+		r["iam list-roles"] = names(t, "Roles", "RoleName", rec.Resources["iam-role"]...)
 		key(t, r, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
 		key(t, r, outputKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
 		h := newHarness(t, r).withRecord(t, rec)
@@ -619,7 +619,7 @@ func Test_run(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
-		rec.StateKeyID, rec.StateKeyARN = otherKey, "arn:aws:kms:ap-northeast-1:111111111111:key/"+otherKey
+		withStateKey(&rec, otherKey)
 		h := newHarness(t, destroyed(t)).withRecord(t, rec)
 
 		var out bytes.Buffer
@@ -678,19 +678,64 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, options{}, o)
 	})
 
-	t.Run("verdict は宣言を読まずに段の結果を照らす", func(t *testing.T) {
+	t.Run("verdict は、宣言の段の一覧で段の結果を照らす", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		for _, s := range testSteps {
+			h.fs.files[filepath.Join(work, resultsDir, s)] = []byte("0\n")
+		}
+
+		var out bytes.Buffer
+
+		require.NoError(t, runErr([]string{"verdict", "-decl", "decl.json", "-work", work}, &out, h.d))
+		assert.Empty(t, h.aws.calls)
+		assert.Equal(t, "✅ apply: 0\n✅ present: 0\n✅ drift: 0\n✅ backend-write: 0\n✅ e2e: 0\n✅ deny: 0\n"+
+			"✅ destroy-not-empty: 0\n✅ empty-versions: 0\n✅ destroy-clean: 0\n✅ residue: 0\n", out.String())
+	})
+
+	// 段の一覧は宣言から読むので、宣言を読めなければ、どの段が何を返したかを出してから判定できない（2）にする。
+	t.Run("verdict は、宣言を読めなければ、置き場の結果の行を出して errUndecided", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
 		delete(h.fs.files, "decl.json")
 
-		for _, s := range steps {
+		for _, s := range testSteps {
 			h.fs.files[filepath.Join(work, resultsDir, s)] = []byte("0\n")
 		}
 
-		require.NoError(t, runErr([]string{"verdict", "-work", work}, &bytes.Buffer{}, h.d))
+		h.fs.files[filepath.Join(work, resultsDir, "residue")] = []byte("1\n")
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, runErr([]string{"verdict", "-decl", "decl.json", "-work", work}, &out, h.d), errUndecided)
+		assert.Contains(t, out.String(), "❌ 期待残存の宣言を読めないので、段の一覧が無い（2 と読む）\n")
+		assert.Equal(t, 9, strings.Count(out.String(), ": 0\n"))
+		assert.Contains(t, out.String(), "❌ residue: 1\n")
 		assert.Empty(t, h.aws.calls)
 	})
+
+	for _, args := range [][]string{
+		{"empty-versions", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work},
+		{"destroy", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", "not-empty"},
+	} {
+		t.Run("destroy が clean だけの宣言では、"+args[0]+" は何も起動せず、結果も書かずに0", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.fs.files["decl.json"] = []byte(strings.Replace(declJSON, `"destroy":["not-empty","empty-versions","clean"]`, `"destroy":["clean"]`, 1))
+			before := len(h.fs.files)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, 0, execute(args, &out, h.d))
+			assert.Equal(t, "⚠️ 宣言の destroy がこの段を持たないので、何も起動しない\n", out.String())
+			assert.Empty(t, h.aws.calls)
+			assert.Len(t, h.fs.files, before, "結果を書くと、verdict が段の名前でない結果として 2 にする")
+		})
+	}
 
 	t.Run("列挙が読めなければ確認の行を出さない", func(t *testing.T) {
 		t.Parallel()
