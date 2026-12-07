@@ -939,6 +939,8 @@ test_violation_detection_project_mismatch if {
 # 例外を欠く文は security の CI の apply も拒むので、決定の形ではない。
 test_violation_detection_statement_without_exception if {
 	detection_has(detection_with(6, object.remove(detection_statements[6], ["Condition"])), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について拒んでいません")
+	other := with_key(detection_statements[6], "Condition", {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/x"}})
+	detection_has(detection_with(6, other), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について拒んでいません")
 }
 
 test_violation_detection_no_exception_at_all if {
