@@ -318,8 +318,8 @@ type pendingUsecase struct {
 
 // readPending は、IAM の文を組む表に在って、期待残存の宣言がまだ無い usecase の名指しの一覧（pendingFile）を読みます。
 // 一覧は等式の検査を迂回する宣言なので、名前ごとに期限を持つ（ADR-0702 決定18）。権限を足す変更が1件を足し、その usecase の
-// 宣言を足す変更が消す。file が無いか、`{"usecase","expires"}` の配列でないか、知らない欄・欠けた欄・日付でない期限・
-// 2つ目の値・同じ名前の重なりが在れば replica.ErrPrecondition にする。
+// 宣言を足す変更が消す。file が無いか、`{"usecase","expires"}` の配列でないか、知らない欄・欠けた欄・重なった欄・日付でない
+// 期限・2つ目の値・同じ名前の重なりが在れば replica.ErrPrecondition にする。
 func (j *job) readPending() ([]pendingUsecase, error) {
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, pendingFile))
 	if err != nil {
@@ -327,9 +327,8 @@ func (j *job) readPending() ([]pendingUsecase, error) {
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 
-	var entries []*pendingUsecase
+	var entries []json.RawMessage
 	if err := dec.Decode(&entries); err != nil || entries == nil {
 		return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase と expires の組の配列でない")
 	}
@@ -341,8 +340,13 @@ func (j *job) readPending() ([]pendingUsecase, error) {
 	pending := make([]pendingUsecase, 0, len(entries))
 	seen := map[string]bool{}
 
-	for _, e := range entries {
-		if e == nil || e.Usecase == "" || seen[e.Usecase] {
+	for _, entry := range entries {
+		e, ok := decodePending(entry)
+		if !ok {
+			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" が、usecase と expires の組の配列でない")
+		}
+
+		if e.Usecase == "" || seen[e.Usecase] {
 			return nil, xerrors.Wrap(replica.ErrPrecondition, pendingFile+" に、usecase の欠けか重なりが在る")
 		}
 
@@ -351,10 +355,53 @@ func (j *job) readPending() ([]pendingUsecase, error) {
 		}
 
 		seen[e.Usecase] = true
-		pending = append(pending, *e)
+		pending = append(pending, e)
 	}
 
 	return pending, nil
+}
+
+// decodePending は、一覧の1件を読みます。object で、キーが字面の usecase と expires の1つずつで、値がどちらも文字列のときだけ
+// true を返す。encoding/json の構造体への読み取りは、キーの大文字小文字を区別せず、重なったキーは後の値を黙って採るので、
+// token を順に読む（期限の過ぎた expires の後ろに、先の expires を書いた1件を受けない）。
+func decodePending(raw json.RawMessage) (pendingUsecase, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return pendingUsecase{}, false
+	}
+
+	fields := map[string]string{}
+
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return pendingUsecase{}, false
+		}
+
+		name, _ := key.(string)
+		if _, seen := fields[name]; seen || (name != "usecase" && name != "expires") {
+			return pendingUsecase{}, false
+		}
+
+		value, err := dec.Token()
+		if err != nil {
+			return pendingUsecase{}, false
+		}
+
+		text, ok := value.(string)
+		if !ok {
+			return pendingUsecase{}, false
+		}
+
+		fields[name] = text
+	}
+
+	if len(fields) != 2 {
+		return pendingUsecase{}, false
+	}
+
+	return pendingUsecase{Usecase: fields["usecase"], Expires: fields["expires"]}, true
 }
 
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを

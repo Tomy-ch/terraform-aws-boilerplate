@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
@@ -160,7 +162,9 @@ func Test_job_declarations(t *testing.T) {
 
 		h := declarationsRepo(t)
 		h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
-		h.fs.Files[filepath.Join(repo, pendingFile)] = []byte(`[{"usecase":"other","expires":"2026-12-05"}]`)
+		// 置き場は、scripts/README.md と CI の対象の宣言（.github/settings/checks.json）が字面で名指す。
+		delete(h.fs.Files, filepath.Join(repo, pendingFile))
+		h.fs.Files[filepath.Join(repo, "scripts/replica-test/pending-usecases.json")] = []byte(`[{"usecase":"other","expires":"2026-12-05"}]`)
 
 		code, out := runDeclarations(h)
 		assert.Equal(t, 0, code, out)
@@ -656,8 +660,32 @@ func Test_job_checkPolicyPrefixes_pending(t *testing.T) {
 			t.Parallel()
 
 			out, result := check(t, c.policy, c.pending, own)
+			require.NoError(t, result)
 			assert.Empty(t, out)
-			assert.NoError(t, result)
+		})
+	}
+
+	// 現地では 5月6日でも、UTC では 5月5日。3か月は暦で数える（5月5日から 8月5日までは 92 日）。
+	local := time.Date(2027, 5, 6, 0, 30, 0, 0, time.FixedZone("JST", 9*60*60))
+
+	for expires, want := range map[string]string{
+		"2027-05-05": "",
+		"2027-05-04": "❌ " + pendingFile + " の期限が過ぎた: other\n" + mismatch,
+		"2027-08-05": "",
+		"2027-08-06": "❌ " + pendingFile + " の期限が、今日から3か月より先: other\n" + mismatch,
+	} {
+		t.Run("今日は UTC の日付で、上限は暦の3か月: 期限 "+expires, func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			h.d.now = func() time.Time { return local }
+			h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(both)
+			h.fs.Files[filepath.Join(repo, pendingFile)] = []byte(`[{"usecase":"other","expires":"` + expires + `"}]`)
+
+			var out bytes.Buffer
+
+			require.NoError(t, (&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkPolicyPrefixes(own))
+			assert.Equal(t, want, out.String())
 		})
 	}
 
@@ -687,14 +715,18 @@ func Test_job_checkPolicyPrefixes_pending(t *testing.T) {
 			both, `[{"usecase":"other","expires":"2026-12-05"},{"usecase":"more","expires":"2026-12-05"}]`, own,
 			"❌ " + pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: more\n",
 		},
+		"一覧の1つ目の usecase だけが表に無い（2つ目は受ける）": {
+			both, `[{"usecase":"more","expires":"2026-12-05"},{"usecase":"other","expires":"2026-12-05"}]`, own,
+			"❌ " + pendingFile + " に、" + policyDeclFile + " の deployment_identity.replica_usecases に無い usecase が在る: more\n",
+		},
 		"一覧に在っても、宣言の在る usecase の接頭辞が違う": {both, other, map[string]string{"state-backend": "itzz"}, mismatch},
 	} {
 		t.Run(name+"なら、その NG の行だけを出し、Report が NG を持つ", func(t *testing.T) {
 			t.Parallel()
 
 			out, result := check(t, c.policy, c.pending, c.prefixes)
+			require.ErrorIs(t, result, replica.ErrNG)
 			assert.Equal(t, c.want, out)
-			assert.ErrorIs(t, result, replica.ErrNG)
 		})
 	}
 
@@ -757,6 +789,15 @@ func Test_job_readPending(t *testing.T) {
 		"知らない欄":          put(`[{"usecase":"other","expires":"2026-12-05","reason":"x"}]`),
 		"配列の後に配列":        put(`[] []`),
 		"配列の後に object":   put(`[] {}`),
+		"配列の後の値が途中で終わる":  put(`[] [`),
+		"数の要素":           put(`[1]`),
+		"usecase が数":     put(`[{"usecase":1,"expires":"2026-12-05"}]`),
+		"expires が数":     put(`[{"usecase":"other","expires":20261205}]`),
+		"expires が null": put(`[{"usecase":"other","expires":null}]`),
+		"expires が2つ":    put(`[{"usecase":"other","expires":"2026-12-04","expires":"2026-12-05"}]`),
+		"usecase が2つ":    put(`[{"usecase":"more","usecase":"other","expires":"2026-12-05"}]`),
+		"キーの大文字小文字が違う":   put(`[{"Usecase":"other","expires":"2026-12-05"}]`),
+		"要素が配列":          put(`[["other","2026-12-05"]]`),
 		"同じ usecase が2つ": put(`[{"usecase":"other","expires":"2026-12-05"},{"usecase":"more","expires":"2026-12-05"},{"usecase":"other","expires":"2026-12-06"}]`),
 	} {
 		t.Run(name+"なら replica.ErrPrecondition", func(t *testing.T) {
@@ -765,6 +806,39 @@ func Test_job_readPending(t *testing.T) {
 			got, err := read(t, edit)
 			require.ErrorIs(t, err, replica.ErrPrecondition)
 			assert.Nil(t, got)
+		})
+	}
+}
+
+func Test_decodePending(t *testing.T) {
+	t.Parallel()
+
+	t.Run("usecase と expires の文字列の組を返す（欄の順は問わない）", func(t *testing.T) {
+		t.Parallel()
+
+		for _, raw := range []string{`{"usecase":"other","expires":"2026-12-05"}`, `{ "expires": "2026-12-05", "usecase": "other" }`} {
+			got, ok := decodePending(json.RawMessage(raw))
+			require.True(t, ok, raw)
+			assert.Equal(t, pendingUsecase{Usecase: "other", Expires: "2026-12-05"}, got)
+		}
+	})
+
+	for name, raw := range map[string]string{
+		"null": `null`, "文字列": `"other"`, "配列": `["other","2026-12-05"]`, "空の object": `{}`,
+		"usecase だけ": `{"usecase":"other"}`, "expires だけ": `{"expires":"2026-12-05"}`,
+		"知らない欄":         `{"usecase":"other","expires":"2026-12-05","reason":"x"}`,
+		"値が数":           `{"usecase":"other","expires":1}`,
+		"値が object":     `{"usecase":{"name":"other"},"expires":"2026-12-05"}`,
+		"重なった欄（同じ値）":    `{"usecase":"other","usecase":"other","expires":"2026-12-05"}`,
+		"重なった欄（後が先の期限）": `{"usecase":"other","expires":"2026-12-04","expires":"2026-12-05"}`,
+		"字面の違うキー":       `{"usecase":"other","Expires":"2026-12-05"}`,
+	} {
+		t.Run(name+"は受けない", func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := decodePending(json.RawMessage(raw))
+			require.False(t, ok)
+			assert.Equal(t, pendingUsecase{}, got)
 		})
 	}
 }
