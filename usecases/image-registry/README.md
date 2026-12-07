@@ -88,7 +88,7 @@ unsupported:
 - 外部: GitHub Actions の OIDC（発火側のリポジトリと environment）
 - 判断 Issue: #94（ECR を各環境アカウントに置く）、#95（digest の供給経路。[ADR-0601](../../docs/adr/0601-change-delivery-path.md) 決定20-23）
 - sandbox の掃除 CI は、照合が余剰とした state-backend の複製だけを、識別子の一致で消す。照合は、候補を、Bucket・role・alias は複製に固有の名前の形で、鍵は実行の識別子と usecase の2つの tag で絞り、型は S3 の Bucket・IAM の role・KMS の鍵と alias に限る。消すかどうかは、そのうえで alias の参照先の鍵と、鍵の状態も見て決める。このユースケースの repository は、その型に無い。鍵と push の role は、複製の名前の形と tag を持たない
-- workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ必要がある。鍵の grant の作成と廃止は Key Policy が許す。IAM の側にも `kms:RetireGrant` が要るか（Amazon ECR User Guide は作成者の IAM policy に要るとする）は確かめていない。その列挙は workload root の apply の経路（#222）が持つ
+- workload root の apply の role（`deployment-identity`）が、ECR・IAM・KMS の作成と設定の権限を持つ。ECR の repository と push の role の分は `<project>-<env>-ci-apply-image-registry` と `-image-registry-read` が、鍵の分は共有の workload の policy が持つ（[deployment-identity/ADR-0201](../deployment-identity/docs/adr/0201-enumerated-permissions.md) 決定13）。鍵の grant の作成と廃止は Key Policy が許し、IAM の側には grant の Action を与えていない。IAM の側にも `kms:RetireGrant` が要るか（Amazon ECR User Guide は作成者の IAM policy に要るとする）は確かめていない
 
 ## 検証方法
 

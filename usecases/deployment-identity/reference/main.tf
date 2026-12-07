@@ -118,3 +118,88 @@ module "deployment_identity_sandbox" {
   break_glass_arns        = ["arn:aws:iam::333333333333:role/break-glass/tabp-break-glass"]
   management_account_id   = "123456789012"
 }
+
+# image-registry の policy と boundary は dev・stg・prd・sandbox にだけ在る（deployment-identity/ADR-0201 決定13・15・17）。
+provider "aws" {
+  alias  = "dev"
+  region = "ap-northeast-1"
+}
+
+module "deployment_identity_dev" {
+  source = "../"
+  providers = {
+    aws = aws.dev
+  }
+
+  project = "tabp"
+  env     = "dev"
+  github = {
+    owner         = "Tomy-ch"
+    owner_id      = "182787471"
+    repository    = "terraform-aws-boilerplate"
+    repository_id = "1370808564"
+  }
+  state_bucket_arn        = "arn:aws:s3:::tabp-dev-tfstate-444444444444-ap-northeast-1-an"
+  state_key_arn           = "arn:aws:kms:ap-northeast-1:444444444444:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:444444444444:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  plan_output_bucket_arn  = "arn:aws:s3:::tabp-dev-tfplan-444444444444-ap-northeast-1-an"
+  apply_output_bucket_arn = "arn:aws:s3:::tabp-dev-tfapply-444444444444-ap-northeast-1-an"
+  break_glass_arns        = ["arn:aws:iam::444444444444:role/break-glass/tabp-break-glass"]
+  management_account_id   = "123456789012"
+}
+
+provider "aws" {
+  alias  = "stg"
+  region = "ap-northeast-1"
+}
+
+module "deployment_identity_stg" {
+  source = "../"
+  providers = {
+    aws = aws.stg
+  }
+
+  project = "tabp"
+  env     = "stg"
+  github = {
+    owner         = "Tomy-ch"
+    owner_id      = "182787471"
+    repository    = "terraform-aws-boilerplate"
+    repository_id = "1370808564"
+  }
+  state_bucket_arn        = "arn:aws:s3:::tabp-stg-tfstate-555555555555-ap-northeast-1-an"
+  state_key_arn           = "arn:aws:kms:ap-northeast-1:555555555555:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:555555555555:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  plan_output_bucket_arn  = "arn:aws:s3:::tabp-stg-tfplan-555555555555-ap-northeast-1-an"
+  apply_output_bucket_arn = "arn:aws:s3:::tabp-stg-tfapply-555555555555-ap-northeast-1-an"
+  break_glass_arns        = ["arn:aws:iam::555555555555:role/break-glass/tabp-break-glass"]
+  management_account_id   = "123456789012"
+}
+
+provider "aws" {
+  alias  = "prd"
+  region = "ap-northeast-1"
+}
+
+module "deployment_identity_prd" {
+  source = "../"
+  providers = {
+    aws = aws.prd
+  }
+
+  project = "tabp"
+  env     = "prd"
+  github = {
+    owner         = "Tomy-ch"
+    owner_id      = "182787471"
+    repository    = "terraform-aws-boilerplate"
+    repository_id = "1370808564"
+  }
+  state_bucket_arn        = "arn:aws:s3:::tabp-prd-tfstate-666666666666-ap-northeast-1-an"
+  state_key_arn           = "arn:aws:kms:ap-northeast-1:666666666666:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  output_key_arn          = "arn:aws:kms:ap-northeast-1:666666666666:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  plan_output_bucket_arn  = "arn:aws:s3:::tabp-prd-tfplan-666666666666-ap-northeast-1-an"
+  apply_output_bucket_arn = "arn:aws:s3:::tabp-prd-tfapply-666666666666-ap-northeast-1-an"
+  break_glass_arns        = ["arn:aws:iam::666666666666:role/break-glass/tabp-break-glass"]
+  management_account_id   = "123456789012"
+}

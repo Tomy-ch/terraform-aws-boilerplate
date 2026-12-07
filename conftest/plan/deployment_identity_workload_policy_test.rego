@@ -35,6 +35,12 @@ audit_evidence_address := sprintf("%saws_iam_policy.audit_evidence[0]", [g])
 
 audit_boundary_address := sprintf("%saws_iam_policy.boundary[\"audit-evidence\"]", [g])
 
+image_registry_address := sprintf("%saws_iam_policy.image_registry[0]", [g])
+
+image_registry_read_address := sprintf("%saws_iam_policy.image_registry_read[0]", [g])
+
+ecr_boundary_address := sprintf("%saws_iam_policy.boundary[\"image-registry\"]", [g])
+
 apply_address := sprintf("%saws_iam_role_policy.this[\"apply\"]", [g])
 
 pb := {"StringEquals": {"iam:PermissionsBoundary": [boundary_arn]}}
@@ -162,6 +168,37 @@ audit_world(audit_evidence) := array.concat(valid_world, [audit_evidence_rc(audi
 
 valid_audit_world := audit_world(valid_audit_evidence)
 
+# env dev・stg・prd・sandbox の instance だけに在る image-registry の policy と boundary（decl の env_only_policies）。role を
+# どのサービスにも渡さない。
+ecr_boundary_arn := sprintf("%s:policy/tabp-admin-ci-boundary-image-registry", [iam])
+
+ecr_pb := {"StringEquals": {"iam:PermissionsBoundary": [ecr_boundary_arn]}}
+
+ecr_roles := sprintf("%s:role/tabp-admin-ecr-*", [iam])
+
+ecr_repositories := "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-admin/*"
+
+valid_image_registry := [
+	{"Effect": "Allow", "Action": ["ecr:CreateRepository", "ecr:PutLifecyclePolicy"], "Resource": ecr_repositories},
+	{"Effect": "Allow", "Action": ["iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRole"], "Resource": [ecr_roles], "Condition": ecr_pb},
+]
+
+valid_image_registry_read := [{"Effect": "Allow", "Action": ["ecr:DescribeRepositories", "ecr:GetLifecyclePolicy"], "Resource": ecr_repositories}]
+
+ecr_boundary_allow := [{"Effect": "Allow", "Action": ["ecr:PutImage", "ecr:UploadLayerPart"], "Resource": ecr_repositories}]
+
+image_registry_rc(statements) := res("aws_iam_policy", image_registry_address, {"name": "tabp-admin-ci-apply-image-registry", "arn": sprintf("%s:policy/tabp-admin-ci-apply-image-registry", [iam]), "policy": json.marshal({"Statement": statements})})
+
+image_registry_read_rc(statements) := res("aws_iam_policy", image_registry_read_address, {"name": "tabp-admin-ci-apply-image-registry-read", "arn": sprintf("%s:policy/tabp-admin-ci-apply-image-registry-read", [iam]), "policy": json.marshal({"Statement": statements})})
+
+ecr_boundary_rc(boundary) := res("aws_iam_policy", ecr_boundary_address, {"name": "tabp-admin-ci-boundary-image-registry", "arn": ecr_boundary_arn, "policy": json.marshal({"Statement": boundary})})
+
+image_world(image_registry) := array.concat(valid_world, [image_registry_rc(image_registry), image_registry_read_rc(valid_image_registry_read), ecr_boundary_rc(array.concat(ecr_boundary_allow, bootstrap_denies))])
+
+valid_image_world := image_world(valid_image_registry)
+
+image_registry_envs := ["dev", "stg", "prd", "sandbox"]
+
 decl := {
 	"apply_role": {"policy": apply_address},
 	"workload": {
@@ -173,11 +210,14 @@ decl := {
 		"security_tooling": security_tooling_address,
 		"security_tooling_read": security_tooling_read_address,
 		"audit_evidence": audit_evidence_address,
-		"boundaries": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address, "audit-evidence": audit_boundary_address},
+		"image_registry": image_registry_address,
+		"image_registry_read": image_registry_read_address,
+		"boundaries": {"ops-notification": boundary_address, "security-tooling": sec_boundary_address, "audit-evidence": audit_boundary_address, "image-registry": ecr_boundary_address},
 		"usecases": {
 			"ops-notification": {"prefix": "ops-", "passed_to_services": ["chatbot.amazonaws.com", "scheduler.amazonaws.com"]},
 			"security-tooling": {"prefix": "sec-", "passed_to_services": ["cloudtrail.amazonaws.com"]},
 			"audit-evidence": {"prefix": "audit-", "passed_to_services": ["s3.amazonaws.com"]},
+			"image-registry": {"prefix": "ecr-", "passed_to_services": []},
 		},
 		"service_linked_roles": ["config.amazonaws.com", "management.chatbot.amazonaws.com"],
 		"account_iam_writes": ["iam:UpdateAccountPasswordPolicy"],
@@ -187,6 +227,10 @@ decl := {
 	"env_only_policies": {
 		"security": [sec_boundary_address, security_tooling_address, security_tooling_read_address],
 		"log-archive": [audit_boundary_address, audit_evidence_address],
+		"dev": [ecr_boundary_address, image_registry_address, image_registry_read_address],
+		"stg": [ecr_boundary_address, image_registry_address, image_registry_read_address],
+		"prd": [ecr_boundary_address, image_registry_address, image_registry_read_address],
+		"sandbox": [ecr_boundary_address, image_registry_address, image_registry_read_address],
 	},
 }
 
@@ -209,6 +253,13 @@ audit_messages_for(rcs, d) := msgs if {
 }
 
 audit_messages(audit_evidence) := audit_messages_for(audit_world(audit_evidence), decl)
+
+# env dev の instance の評価。
+image_messages_for(rcs, d) := msgs if {
+	msgs := messages_for(rcs, d) with data.plan.lib.instance_env as "dev"
+}
+
+image_messages(image_registry) := image_messages_for(image_world(image_registry), decl)
 
 replace(xs, i, x) := array.concat(array.concat(array.slice(xs, 0, i), [x]), array.slice(xs, i + 1, count(xs)))
 
@@ -242,7 +293,6 @@ test_violation_declaration_malformed if {
 		[{"op": "remove", "path": "/workload/usecases/ops-notification/prefix"}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/prefix", "value": "ops-"}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/prefix", "value": "ops-x-"}],
-		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": []}],
 		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": "chatbot.amazonaws.com"}],
 		[{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": [""]}],
 		[{"op": "remove", "path": "/workload/usecases/ops-notification/passed_to_services"}],
@@ -267,6 +317,16 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/audit_evidence", "value": security_tooling_address}],
 		[{"op": "replace", "path": "/workload/usecases/audit-evidence/prefix", "value": "audit"}],
 		[{"op": "remove", "path": "/workload/usecases/audit-evidence"}],
+		[{"op": "remove", "path": "/workload/image_registry"}],
+		[{"op": "replace", "path": "/workload/image_registry", "value": ""}],
+		[{"op": "replace", "path": "/workload/image_registry", "value": image_registry_read_address}],
+		[{"op": "remove", "path": "/workload/image_registry_read"}],
+		[{"op": "replace", "path": "/workload/image_registry_read", "value": read_address}],
+		[{"op": "remove", "path": "/workload/usecases/image-registry"}],
+		[{"op": "remove", "path": "/workload/usecases/image-registry/passed_to_services"}],
+		[{"op": "replace", "path": "/workload/usecases/image-registry/passed_to_services", "value": null}],
+		[{"op": "replace", "path": "/workload/usecases/image-registry/passed_to_services", "value": [""]}],
+		[{"op": "replace", "path": "/workload/usecases/image-registry/prefix", "value": "ops-ecr-"}],
 		[{"op": "remove", "path": "/workload/apply_only_denies"}],
 		[{"op": "replace", "path": "/workload/apply_only_denies", "value": [1]}],
 		[{"op": "replace", "path": "/workload/service_linked_roles", "value": "x"}],
@@ -314,6 +374,9 @@ test_violation_input_missing if {
 	}
 	every address in [workload_address, audit_evidence_address, audit_boundary_address, boundary_address] {
 		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), audit_messages_for(without(valid_audit_world, address), decl))
+	}
+	every address in [workload_address, image_registry_address, image_registry_read_address, ecr_boundary_address, boundary_address] {
+		fixture.has(sprintf("[PLAN-AWP-00] %s が入力にありません", [address]), image_messages_for(without(valid_image_world, address), decl))
 	}
 }
 
@@ -763,8 +826,8 @@ test_violation_attach_other_usecase_policy if {
 
 # env を限った policy が無い env の instance では、正規の instance と同じに評価する。
 test_pass_member_instance_of_other_env if {
-	count(messages_for(valid_world, decl)) == 0 with data.plan.lib.instance_env as "dev"
-	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_security_world, decl)) with data.plan.lib.instance_env as "dev"
+	count(messages_for(valid_world, decl)) == 0 with data.plan.lib.instance_env as "other"
+	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_security_world, decl)) with data.plan.lib.instance_env as "other"
 }
 
 # env_only_policies が無いか空なら、どの policy と boundary も正規の instance に在ることを求める（fail-closed）。
@@ -856,4 +919,77 @@ test_violation_alias_write_in_sandbox_outside_declaration if {
 	d := json.patch(decl, [{"op": "replace", "path": "/workload/sandbox_account_iam_writes", "value": []}])
 	msgs := messages_for(array.concat(without(valid_world, policy_2_address), [policy_2_rc(array.concat(valid_policy_2, alias_writes))]), d) with data.plan.lib.instance_env as "sandbox"
 	fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:createaccountalias を * に許しています", [policy_2_address]), msgs)
+}
+
+# --- image-registry（env dev・stg・prd・sandbox の instance。role を渡さない usecase） ---
+
+test_pass_image_registry_instances if {
+	every env in image_registry_envs {
+		msgs := messages_for(valid_image_world, decl) with data.plan.lib.instance_env as env
+		count(msgs) == 0
+	}
+}
+
+# 正規の instance と env の違う instance には、image-registry の boundary が無く、その接頭辞へ書けない。
+test_violation_image_registry_outside_its_envs if {
+	fixture.has("[PLAN-AWP-00] plan の boundary の instance", messages_for(valid_image_world, decl))
+	every env in [null, "security", "log-archive", "other"] {
+		msgs := messages_for(valid_image_world, decl) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-AWP-01] p.json: %s の Allow が iam:createrole を %s に許しています", [image_registry_address, ecr_roles]), msgs)
+	}
+}
+
+test_violation_image_registry_policy_name if {
+	bad := res("aws_iam_policy", image_registry_address, {"name": "tabp-admin-ci-apply-workload-4", "arn": sprintf("%s:policy/tabp-admin-ci-apply-workload-4", [iam]), "policy": json.marshal({"Statement": valid_image_registry})})
+	fixture.has(sprintf("[PLAN-AWP-00] %s の名前", [image_registry_address]), image_messages_for(array.concat(without(valid_image_world, image_registry_address), [bad]), decl))
+	bad_read := res("aws_iam_policy", image_registry_read_address, {"name": "tabp-admin-ci-apply-image-registry", "arn": sprintf("%s:policy/tabp-admin-ci-apply-image-registry", [iam]), "policy": json.marshal({"Statement": valid_image_registry_read})})
+	fixture.has(sprintf("[PLAN-AWP-00] %s の名前", [image_registry_read_address]), image_messages_for(array.concat(without(valid_image_world, image_registry_read_address), [bad_read]), decl))
+}
+
+test_violation_image_registry_role_write_with_other_boundary if {
+	s := {"Effect": "Allow", "Action": "iam:CreateRole", "Resource": [ecr_roles], "Condition": pb}
+	fixture.has(awp02_usecase(image_registry_address, "image-registry", ecr_roles), image_messages(replace(valid_image_registry, 1, s)))
+}
+
+test_violation_image_registry_role_write_without_boundary if {
+	s := {"Effect": "Allow", "Action": "iam:CreateRole", "Resource": [ecr_roles]}
+	fixture.has(sprintf("[PLAN-AWP-02] p.json: %s の Allow が iam:createrole を、条件 StringEquals の iam:PermissionsBoundary を宣言した boundary", [image_registry_address]), image_messages(replace(valid_image_registry, 1, s)))
+}
+
+# 渡し先が空の usecase の role は、ほかの usecase の渡し先へも、条件なしでも渡せない。
+test_violation_image_registry_pass_role if {
+	every svc in ["chatbot.amazonaws.com", "scheduler.amazonaws.com", "ecs-tasks.amazonaws.com"] {
+		s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [ecr_roles], "Condition": {"StringEquals": {"iam:PassedToService": [svc]}}}
+		fixture.has(awp03_usecase(image_registry_address, "image-registry", ecr_roles), image_messages(array.concat(valid_image_registry, [s])))
+	}
+	bare := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [ecr_roles]}
+	fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の Allow が iam:PassRole を、条件 StringEquals の iam:PassedToService を宣言したサービス", [image_registry_address]), image_messages(array.concat(valid_image_registry, [bare])))
+	shared := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [ecr_roles], "Condition": {"StringEquals": {"iam:PassedToService": ["scheduler.amazonaws.com"]}}}
+	msgs := image_messages_for(array.concat(without(valid_image_world, workload_address), [workload_rc(array.concat(valid_workload, [shared]))]), decl)
+	fixture.has(awp03_usecase(workload_address, "image-registry", ecr_roles), msgs)
+}
+
+# 渡し先を空にした usecase は、既に在る PassRole の文が落ちる。空を受けても、渡し先の保証は外れない。
+test_violation_emptied_passed_to_services if {
+	d := json.patch(decl, [{"op": "replace", "path": "/workload/usecases/ops-notification/passed_to_services", "value": []}])
+	fixture.has(awp03_usecase(workload_address, "ops-notification", ops_roles), messages_for(valid_world, d))
+}
+
+# 実の宣言で、role を渡す usecase の渡し先が空になっていない。空を受けるのは image-registry だけ。
+test_real_declaration_passed_to_services if {
+	us := data.policy_plan.deployment_identity.workload.usecases
+	{k | some k, u in us; count(u.passed_to_services) == 0} == {"image-registry"}
+	object.keys(us) == {"ops-notification", "security-tooling", "audit-evidence", "image-registry"}
+}
+
+test_violation_image_registry_attach_or_manage_policy if {
+	attach := {"Effect": "Allow", "Action": "iam:AttachRolePolicy", "Resource": [ecr_roles], "Condition": ecr_pb}
+	fixture.has(sprintf("[PLAN-AWP-04] p.json: %s の Allow が iam:AttachRolePolicy を", [image_registry_address]), image_messages(array.concat(valid_image_registry, [attach])))
+}
+
+ecr_awp05 := sprintf("[PLAN-AWP-05] p.json: %s の Deny が、apply の role %s の Deny", [ecr_boundary_address, apply_address])
+
+test_violation_image_registry_boundary_deny_differs if {
+	msgs := image_messages_for(array.concat(without(valid_image_world, ecr_boundary_address), [ecr_boundary_rc(array.concat(ecr_boundary_allow, [bootstrap_denies[0]]))]), decl)
+	fixture.has(ecr_awp05, msgs)
 }

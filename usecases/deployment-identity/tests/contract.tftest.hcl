@@ -190,16 +190,16 @@ run "wiring" {
   }
 
   assert {
-    condition     = output.permissions_boundary_arns == { "ops-notification" = "arn:aws:iam::123456789012:policy/t4bp-dev-ci-boundary-ops-notification" }
+    condition     = output.permissions_boundary_arns == { "image-registry" = "arn:aws:iam::123456789012:policy/t4bp-dev-ci-boundary-image-registry", "ops-notification" = "arn:aws:iam::123456789012:policy/t4bp-dev-ci-boundary-ops-notification" }
     error_message = "permissions_boundary_arns の boundary の名前が、project と env から組まれていません。"
   }
 
   # run "outputs" と同じ理由で、key と ARN の形を固定する。
   assert {
-    condition = keys(output.permissions_boundary_arns) == ["ops-notification"] && alltrue([
+    condition = keys(output.permissions_boundary_arns) == ["image-registry", "ops-notification"] && alltrue([
       for k, v in output.permissions_boundary_arns : can(regex("^arn:aws:iam::123456789012:policy/${var.project}-${var.env}-ci-boundary-${k}$", v))
     ])
-    error_message = "permissions_boundary_arns の key が usecase の名前（ops-notification）でないか、値が arn:<partition>:iam::<account>:policy/<project>-<env>-ci-boundary-<usecase> の形ではありません。"
+    error_message = "permissions_boundary_arns の key が usecase の名前（dev では image-registry と ops-notification）でないか、値が arn:<partition>:iam::<account>:policy/<project>-<env>-ci-boundary-<usecase> の形ではありません。"
   }
 
   assert {
@@ -394,8 +394,9 @@ run "no_audit_evidence_boundary_in_sandbox" {
 
   assert {
     condition = output.permissions_boundary_arns == {
+      "image-registry"   = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-image-registry"
       "ops-notification" = "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"
     }
-    error_message = "env が sandbox の permissions_boundary_arns が、ops-notification の boundary の ARN だけを返していません（audit-evidence の boundary は log-archive にだけ置く）。"
+    error_message = "env が sandbox の permissions_boundary_arns が、image-registry と ops-notification の boundary の ARN だけを返していません（audit-evidence の boundary は log-archive にだけ置く）。"
   }
 }

@@ -43,7 +43,7 @@ workload_decl := object.get(di_decl, "workload", {})
 
 # env を限ってよい address（deployment-identity/ADR-0201 決定13・15・17・23）。
 env_limitable := ({a |
-	some k in ["security_tooling", "security_tooling_read", "audit_evidence"]
+	some k in ["security_tooling", "security_tooling_read", "audit_evidence", "image_registry", "image_registry_read"]
 	a := object.get(workload_decl, k, null)
 	is_string(a)
 } | {a | some _, a in object.get(workload_decl, "boundaries", {}); is_string(a)}) | {a |
@@ -102,7 +102,7 @@ deny contains msg if {
 deny contains msg if {
 	"env_only_policies" in object.keys(object.get(data.policy_plan, "deployment_identity", {}))
 	not well_formed_env_only
-	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・boundaries の値のどれかで、management_only_policies に無い）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
+	msg := "[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、小文字の env の token を key にした、deployment_identity.module の下の aws_iam_policy の address（workload の security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries の値のどれかで、management_only_policies に無い）の重複のない空でない配列の、空でない object ではありません。env を限った policy が無いなら、キーごと外してください"
 }
 
 deny contains msg if {
