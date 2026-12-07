@@ -318,7 +318,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
 
 ### 3.15 EC2 の declarative policy を付ける前に account status report を見る
 
-`ec2-defaults`（EC2 の declarative policy）の付け先を広げる変更の前に、広げる先ごとに行う（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）。report は組織で同時に1つしか走らず、数時間かかりうるので、広げる先が複数なら1つずつ順に行う。前提は、3.9 で `ec2.amazonaws.com` の信頼アクセスが有効であることと、`env/admin/identity` の apply が report の Bucket・鍵・role を作り終えていること（[organization-baseline/ADR-0102](../../usecases/organization-baseline/docs/adr/0102-ec2-account-status-report.md)）である。profile は上の「account status report の role の profile」を使う。
+`ec2-defaults`（EC2 の declarative policy）の付け先を広げる変更の前に、広げる先ごとに行う（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）。新しい組織の立ち上げでは、段4 の apply が付け先のアカウントを作るのと同じ変更で `ec2-defaults` を付けるので、付けた後に行う（同 決定7。作ったアカウントは resource を持たない）。report は組織で同時に1つしか走らず、数時間かかりうるので、広げる先が複数なら1つずつ順に行う。前提は、3.9 で `ec2.amazonaws.com` の信頼アクセスが有効であることと、`env/admin/identity` の apply が report の Bucket・鍵・role を作り終えていること（[organization-baseline/ADR-0102](../../usecases/organization-baseline/docs/adr/0102-ec2-account-status-report.md)）である。profile は上の「account status report の role の profile」を使う。
 
 1. report を始める。対象は、メンバーアカウントの env（`MEMBER_ENV`）か、Root の直下の OU の名前（`OU`）のちょうど1つである。入口は、資格情報が管理アカウントの report の role のセッションであること、`ec2.amazonaws.com` の信頼アクセスが有効であること、走っている report が組織に無いことを確かめ、対象と出力先の Bucket を示し、project の名前の入力を受けてから始める。始めた report の `ReportId` を出す
 
