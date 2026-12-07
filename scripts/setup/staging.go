@@ -669,12 +669,13 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return reportNothingStaged(w, profile, decl, plan, s)
 	}
 
-	if !s.role {
-		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
-	}
-
+	// 読めなかった失敗を、前提の不成立（終了コード 1）に化けさせない。
 	if s.accountErr != nil {
 		return s.accountErr
+	}
+
+	if !s.role {
+		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
 	}
 
 	if !s.account {

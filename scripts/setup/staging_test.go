@@ -1472,6 +1472,19 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		assert.NotContains(t, err.Error(), "alice")
 	})
 
+	t.Run("role が違い、アカウントの情報も読めなければ、前提の不成立ではなく読み取りの失敗で終わる", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"sts get-caller-identity":         ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`),
+			"account get-account-information": fail(t, "An error occurred (AccessDenied) when calling the GetAccountInformation operation: denied"),
+		})
+		err := requireSandboxBreakGlass(stagingOptions(stagingPoliciesTF), fixturePlan, stagingClient(f), "p", &bytes.Buffer{})
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.NotErrorIs(t, err, errPrecondition)
+		assert.Empty(t, f.writes())
+	})
+
 	cases := map[string]struct {
 		caller, account string
 	}{
