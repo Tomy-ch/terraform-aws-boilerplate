@@ -115,6 +115,11 @@ variable "replica_prefixes" {
     error_message = "replica_prefixes は空にせず、key は usecase の名前、値は英小文字2〜8文字の接頭辞にしてください。"
   }
 
+  validation {
+    condition     = contains(keys(var.replica_prefixes), "state-backend")
+    error_message = "replica_prefixes は、state-backend の接頭辞を持たせてください。検証の role と掃除の role の文は、その複製の名前から組みます。"
+  }
+
   # 同じ接頭辞と、片方が他方の前方一致になる接頭辞は、usecase の名前の空間を重ねる。
   validation {
     condition     = alltrue([for ka, a in var.replica_prefixes : alltrue([for kb, b in var.replica_prefixes : ka == kb || !startswith(a, b)])])

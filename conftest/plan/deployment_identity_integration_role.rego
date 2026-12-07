@@ -423,6 +423,18 @@ usecase_expected("state-backend", prefix) := {
 
 expected := common_expected | {s | some u, c in usecases; some s in usecase_expected(u, c.prefix)}
 
+# not の中に関数の呼び出しを直に書くと、呼び出しが未定義のときに規則ごと未定義になる。
+has_expected(u, prefix) if count(usecase_expected(u, prefix)) > 0
+
+# usecase の表（listed_usecases）に在って文の一覧（usecase_expected）を持たない usecase は、その複製の文を 07 が一覧の外と
+# 読むだけで、08 が欠けを見ない。
+deny contains msg if {
+	expected_known
+	some u, c in usecases
+	not has_expected(u, c.prefix)
+	msg := sprintf("[PLAN-INTEG-00] %s: usecase %s の、決定23 の文の一覧がありません。その usecase の文の欠けを見られません", [cfg.policy, u])
+}
+
 present := {normalized(s) | some s in allows}
 
 deny contains msg if {

@@ -121,6 +121,20 @@ messages_for(inp) := msgs if {
 	msgs := p.deny with input as inp with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as "sandbox"
 }
 
+messages_with_decl(inp, d) := msgs if {
+	msgs := p.deny with input as inp with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+}
+
+resident_message(kind) := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前", [policy_address, kind])
+
+# 欠けた Deny の種類だけを名指す。
+only_resident_missing(msgs, kind) if {
+	fixture.has(resident_message(kind), msgs)
+	every other in {"S3", "IAM"} - {kind} {
+		not fixture.has(resident_message(other), msgs)
+	}
+}
+
 test_pass_reference_shape if {
 	count(messages_for(input_with(valid))) == 0
 }
@@ -212,27 +226,27 @@ test_violation_policy_document_unparsable if {
 }
 
 test_violation_s3_deny_missing if {
-	fixture.has("[PLAN-INTEG-01]", messages_for(input_with(without(valid, "DenyResidentBuckets"))))
+	only_resident_missing(messages_for(input_with(without(valid, "DenyResidentBuckets"))), "S3")
 }
 
 test_violation_s3_deny_conditioned if {
 	x := object.union(s3_denial, {"Condition": {"Bool": {"aws:SecureTransport": "false"}}})
-	fixture.has("[PLAN-INTEG-01]", messages_for(input_with(replaced(valid, "DenyResidentBuckets", x))))
+	only_resident_missing(messages_for(input_with(replaced(valid, "DenyResidentBuckets", x))), "S3")
 }
 
 test_violation_s3_deny_without_objects if {
 	x := object.union(s3_denial, {"Resource": ["arn:aws:s3:::tabp-*"]})
-	fixture.has("[PLAN-INTEG-01]", messages_for(input_with(replaced(valid, "DenyResidentBuckets", x))))
+	only_resident_missing(messages_for(input_with(replaced(valid, "DenyResidentBuckets", x))), "S3")
 }
 
 test_violation_iam_deny_limited_actions if {
 	x := object.union(iam_denial, {"Action": "iam:*"})
-	fixture.has("[PLAN-INTEG-01]", messages_for(input_with(replaced(valid, "DenyResidentIam", x))))
+	only_resident_missing(messages_for(input_with(replaced(valid, "DenyResidentIam", x))), "IAM")
 }
 
 test_violation_iam_deny_without_policies if {
 	x := object.union(iam_denial, {"Resource": ["arn:aws:iam::111111111111:role/tabp-*"]})
-	fixture.has("[PLAN-INTEG-01]", messages_for(input_with(replaced(valid, "DenyResidentIam", x))))
+	only_resident_missing(messages_for(input_with(replaced(valid, "DenyResidentIam", x))), "IAM")
 }
 
 test_violation_alias_deny_missing if {
@@ -356,7 +370,9 @@ test_violation_create_role_boundary_arn_unknown if {
 
 test_violation_create_role_other_boundary if {
 	x := object.union(create_role, {"Condition": {"StringEquals": {"iam:PermissionsBoundary": "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-boundary-ops-notification"}}})
-	fixture.has(create_role_message, messages_for(input_with(replaced(valid, "CreateReplicaRoles", x))))
+	msgs := messages_for(input_with(replaced(valid, "CreateReplicaRoles", x)))
+	fixture.has(create_role_message, msgs)
+	fixture.has(sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid CreateReplicaRoles）が", [policy_address]), msgs)
 }
 
 # --- 07・08 ---
@@ -397,7 +413,9 @@ test_violation_extra_statement if {
 }
 
 test_violation_listed_statement_missing if {
-	every sid in ["CreateReplicaBuckets", "ManageReplicaBuckets", "ManageReplicaObjects", "ListAllMyBuckets", "CreateReplicaKeys", "ManageReplicaKeys", "ManageReplicaKeyAliases", "ReadKeys", "ListKeys", "ListKeyAliases", "ManageReplicaRoles", "IamListRoles"] {
+	allow_sids := [s.Sid | some s in valid; s.Effect == "Allow"]
+	count(allow_sids) == 13
+	every sid in allow_sids {
 		msgs := messages_for(input_with(without(valid, sid)))
 		fixture.has(missing_message_08, msgs)
 		not fixture.has("[PLAN-INTEG-07]", msgs)
@@ -419,8 +437,7 @@ test_pass_order_and_sid_ignored if {
 }
 
 test_violation_prefix_follows_declaration if {
-	d := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itzz"}}})
-	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}}))
 	fixture.has(listed_message("ManageReplicaBuckets"), msgs)
 	fixture.has(missing_message_08, msgs)
 }
@@ -432,15 +449,92 @@ expected_message := sprintf("[PLAN-INTEG-00] %s: 検証の role の文の一覧�
 test_violation_expected_unknown if {
 	no_region := fixture.plan([role, policy(valid), boundary([blanket_denial])])
 	two_regions := fixture.plan([role, policy(valid), boundary([blanket_denial]), plan_policy_with(["arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab", "arn:aws:kms:us-east-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])])
-	every inp in [no_region, two_regions] {
+	no_boundary_arn := fixture.plan([role, policy(valid), change(boundary_address, "aws_iam_policy", {"name": "tabp-sandbox-ci-integration-boundary", "policy": json.marshal({"Statement": [blanket_denial]})}), plan_policy])
+	every inp in [no_region, two_regions, no_boundary_arn] {
 		msgs := messages_for(inp)
 		fixture.has(expected_message, msgs)
 		not fixture.has("[PLAN-INTEG-07]", msgs)
 		not fixture.has("[PLAN-INTEG-08]", msgs)
 	}
-	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}] {
-		d := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u})
-		msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox"
+	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}, {"state-backend": {}}, {"state-backend": {"prefix": 1}}] {
+		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(expected_message, msgs)
+		not fixture.has("[PLAN-INTEG-07]", msgs)
+		not fixture.has("[PLAN-INTEG-08]", msgs)
 	}
+}
+
+with_usecases(u) := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u})
+
+state_bucket := "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"
+
+state_key := "arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+
+to_region(x, r) := json.unmarshal(replace(json.marshal(x), "ap-northeast-1", r))
+
+in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:", sprintf("arn:%s:", [partition])))
+
+input_with_plan_policy(pp) := fixture.plan([role, policy(valid), boundary([blanket_denial]), pp])
+
+test_pass_region_from_either_state_arn if {
+	every resources in [[state_bucket], [state_key]] {
+		count(messages_for(input_with_plan_policy(plan_policy_with(resources)))) == 0
+	}
+}
+
+test_violation_region_unknown if {
+	every resources in [
+		# state の鍵と Bucket を名指さない。
+		["arn:aws:kms:ap-northeast-1:111111111111:key/*", "arn:aws:s3:::other-sandbox-tfstate-111111111111-ap-northeast-1-an"],
+		# state の鍵と Bucket の region が違う。
+		[to_region(state_bucket, "us-east-1"), state_key],
+		# 別のアカウントの鍵と Bucket は数えない。
+		[replace(state_bucket, "111111111111", "222222222222"), replace(state_key, "111111111111", "222222222222")],
+		# ほかの env の state の Bucket は数えない。
+		[replace(state_bucket, "-sandbox-", "-log-archive-")],
+	] {
+		msgs := messages_for(input_with_plan_policy(plan_policy_with(resources)))
+		fixture.has(expected_message, msgs)
+		not fixture.has("[PLAN-INTEG-07]", msgs)
+		not fixture.has("[PLAN-INTEG-08]", msgs)
+	}
+}
+
+test_violation_region_unknown_without_plan_role_decl if {
+	msgs := messages_with_decl(input_with(valid), object.remove(decl, ["plan_role"]))
+	fixture.has(expected_message, msgs)
+	not fixture.has("[PLAN-INTEG-07]", msgs)
+}
+
+test_pass_instance_in_other_region if {
+	count(messages_for(fixture.plan([role, policy(to_region(valid, "us-east-1")), boundary([blanket_denial]), to_region(plan_policy, "us-east-1")]))) == 0
+}
+
+# 文書の region が揃ってほかの region を指しても、state の region と違えば一覧の文と違う。
+test_violation_policy_in_other_region_than_state if {
+	msgs := messages_for(input_with(to_region(valid, "us-east-1")))
+	fixture.has(listed_message("ManageReplicaBuckets"), msgs)
+	fixture.has(missing_message_08, msgs)
+}
+
+test_pass_other_partition if {
+	every partition in ["aws-cn", "aws-us-gov"] {
+		count(messages_for(in_partition(input_with(valid), partition))) == 0
+	}
+}
+
+usecase_message(u) := sprintf("[PLAN-INTEG-00] %s: usecase %s の、決定23 の文の一覧がありません", [policy_address, u])
+
+# usecase の表に足した usecase が文の一覧を持たなければ、08 が黙る代わりに 00 で落ちる。
+test_violation_listed_usecase_without_statements if {
+	d := with_usecases({"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}})
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with p.listed_usecases as {"state-backend", "other"}
+	fixture.has(usecase_message("other"), msgs)
+	not fixture.has(usecase_message("state-backend"), msgs)
+	not fixture.has(expected_message, msgs)
+}
+
+# 検証の role と掃除の role の usecase の表は、同じ集合を持つ。
+test_pass_usecase_tables_agree if {
+	p.listed_usecases == object.keys(data.plan.deployment_identity_cleanup_role.usecase_names)
 }

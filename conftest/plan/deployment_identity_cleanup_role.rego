@@ -475,7 +475,7 @@ normalized(s) := {
 
 statement(action_names, resource_names, c) := {"actions": {lower(a) | some a in action_names}, "resources": {r | some r in resource_names}, "condition": c}
 
-# 共有の parameter の読み取りは、instance が parameter を持つときだけ在るので、ここに入れない（03 が形を見る）。
+# 共有の account の ID の parameter の読み取りは、掃除の driver の guard がアカウントの取り違えの確かめに使う。
 common_required := {
 	statement(["s3:ListAllMyBuckets"], ["*"], {}),
 	statement(["kms:DescribeKey", "kms:ListResourceTags"], [key_arn], {}),
@@ -485,6 +485,7 @@ common_required := {
 	statement(["ec2:DescribeRegions"], ["*"], {}),
 	statement(["iam:ListAccountAliases"], ["*"], {}),
 	statement(["organizations:DescribeOrganization"], ["*"], {}),
+	statement(["ssm:GetParameter"], [sprintf("arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids", [partition, region, management, project])], {}),
 } if forms_known
 
 usecase_tag_condition(u, prefix) := {
@@ -505,6 +506,17 @@ usecase_required("state-backend", prefix) := {
 }
 
 required := common_required | {s | some u, c in usecases; some s in usecase_required(u, c.prefix)}
+
+# not の中に関数の呼び出しを直に書くと、呼び出しが未定義のときに規則ごと未定義になる。
+has_required(u, prefix) if count(usecase_required(u, prefix)) > 0
+
+# usecase の表（usecase_names）に在って文の一覧（usecase_required）を持たない usecase は、07 が何も求めないまま通る。
+deny contains msg if {
+	forms_known
+	some u, c in usecases
+	not has_required(u, c.prefix)
+	msg := sprintf("[PLAN-CLEAN-00] %s: usecase %s の、決定24 の文の一覧がありません。その usecase の文の欠けを見られません", [cfg.policy, u])
+}
 
 present := {normalized(s) | some s in allows}
 
