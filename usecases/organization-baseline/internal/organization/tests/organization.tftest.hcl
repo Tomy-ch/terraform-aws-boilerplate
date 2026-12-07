@@ -427,45 +427,148 @@ run "attachments" {
   }
 }
 
+# 中身の正本は account-baseline/ADR-0201。
 run "baseline_scps" {
-  command = plan
+  command = apply
+  # 前の run の state のアカウント（ID は mock の既定）を引き継がず、sandbox の ID だけを別にして作る。
+  state_key = "baseline_scps"
 
-  assert {
-    condition = jsondecode(aws_organizations_policy.this["deny-baseline-stop"].content).Statement[0].Action == [
-      "access-analyzer:CreateArchiveRule",
-      "access-analyzer:DeleteAnalyzer",
-      "access-analyzer:UpdateArchiveRule",
-      "config:DeleteConfigurationRecorder",
-      "config:DeleteDeliveryChannel",
-      "config:DeleteRetentionConfiguration",
-      "config:PutConfigurationRecorder",
-      "config:PutDeliveryChannel",
-      "config:PutRetentionConfiguration",
-      "config:StopConfigurationRecorder",
-      "ec2:CreateVpcBlockPublicAccessExclusion",
-      "ec2:DisableEbsEncryptionByDefault",
-      "ec2:ModifyVpcBlockPublicAccessExclusion",
-      "ec2:ModifyVpcBlockPublicAccessOptions",
-      "elasticmapreduce:PutBlockPublicAccessConfiguration",
-      "iam:CreateAccountAlias",
-      "iam:DeleteAccountAlias",
-      "s3:PutAccountPublicAccessBlock",
-      "ssm:ResetServiceSetting",
-      "ssm:UpdateServiceSetting",
-    ]
-    error_message = "deny-baseline-stop が拒む Action が、account-baseline/ADR-0201 の一覧と違います。"
+  override_resource {
+    target = aws_organizations_account.this["sandbox"]
+    values = { id = "444444444444" }
   }
 
   assert {
-    condition = jsondecode(aws_organizations_policy.this["deny-baseline-stop"].content).Statement[0].Condition == {
-      ArnNotLike = { "aws:PrincipalArn" = [for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : "arn:aws:iam::*:role/tabp-${env}-ci-apply"] }
-    }
-    error_message = "deny-baseline-stop の例外が、メンバーの CI の apply の role だけになっていません（break-glass は例外にしない。PLAN-ORG-05）。"
+    condition = jsondecode(aws_organizations_policy.this["deny-baseline-stop"].content).Statement == [
+      {
+        Sid    = "DenyBaselineStop"
+        Effect = "Deny"
+        Action = [
+          "access-analyzer:CreateArchiveRule",
+          "access-analyzer:DeleteAnalyzer",
+          "access-analyzer:UpdateArchiveRule",
+          "ec2:CreateVpcBlockPublicAccessExclusion",
+          "ec2:DisableEbsEncryptionByDefault",
+          "ec2:ModifyVpcBlockPublicAccessExclusion",
+          "ec2:ModifyVpcBlockPublicAccessOptions",
+          "elasticmapreduce:PutBlockPublicAccessConfiguration",
+          "iam:CreateAccountAlias",
+          "iam:DeleteAccountAlias",
+          "s3:PutAccountPublicAccessBlock",
+          "ssm:ResetServiceSetting",
+          "ssm:UpdateServiceSetting",
+        ]
+        Resource = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+          "arn:aws:iam::*:role/tabp-security-ci-apply",
+          "arn:aws:iam::*:role/tabp-log-archive-ci-apply",
+          "arn:aws:iam::*:role/tabp-sandbox-ci-apply",
+          "arn:aws:iam::*:role/tabp-dev-ci-apply",
+          "arn:aws:iam::*:role/tabp-stg-ci-apply",
+          "arn:aws:iam::*:role/tabp-prd-ci-apply",
+        ] } }
+      },
+      {
+        Sid    = "DenyBaselineConfigStop"
+        Effect = "Deny"
+        Action = [
+          "config:DeleteConfigurationRecorder",
+          "config:DeleteDeliveryChannel",
+          "config:DeleteRetentionConfiguration",
+          "config:PutConfigurationRecorder",
+          "config:PutDeliveryChannel",
+          "config:PutRetentionConfiguration",
+          "config:StopConfigurationRecorder",
+        ]
+        Resource = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+          "arn:aws:iam::*:role/tabp-security-ci-apply",
+          "arn:aws:iam::*:role/tabp-log-archive-ci-apply",
+          "arn:aws:iam::*:role/tabp-sandbox-ci-apply",
+          "arn:aws:iam::*:role/tabp-dev-ci-apply",
+          "arn:aws:iam::*:role/tabp-stg-ci-apply",
+          "arn:aws:iam::*:role/tabp-prd-ci-apply",
+          "arn:aws:iam::444444444444:role/tabp-sandbox-ci-integration-config",
+        ] } }
+      },
+    ]
+    error_message = "deny-baseline-stop が、そのほかの Action の文（例外は CI の apply の role）と Config の Action の文（例外に sandbox の Config の検証の role を足す）の2つになっていません（account-baseline/ADR-0201。break-glass は例外にしない。PLAN-ORG-05）。"
   }
 
   assert {
     condition     = jsondecode(aws_organizations_policy.this["deny-enable-region"].content).Statement == [{ Sid = "DenyEnableRegion", Effect = "Deny", Action = "account:EnableRegion", Resource = "*" }]
     error_message = "deny-enable-region が、例外なしに account:EnableRegion だけを拒む形になっていません。"
+  }
+}
+
+run "baseline_scps_project" {
+  command   = apply
+  state_key = "baseline_scps_project"
+
+  variables {
+    project = "other"
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["sandbox"]
+    values = { id = "555555555555" }
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["deny-baseline-stop"].content).Statement == [
+      {
+        Sid    = "DenyBaselineStop"
+        Effect = "Deny"
+        Action = [
+          "access-analyzer:CreateArchiveRule",
+          "access-analyzer:DeleteAnalyzer",
+          "access-analyzer:UpdateArchiveRule",
+          "ec2:CreateVpcBlockPublicAccessExclusion",
+          "ec2:DisableEbsEncryptionByDefault",
+          "ec2:ModifyVpcBlockPublicAccessExclusion",
+          "ec2:ModifyVpcBlockPublicAccessOptions",
+          "elasticmapreduce:PutBlockPublicAccessConfiguration",
+          "iam:CreateAccountAlias",
+          "iam:DeleteAccountAlias",
+          "s3:PutAccountPublicAccessBlock",
+          "ssm:ResetServiceSetting",
+          "ssm:UpdateServiceSetting",
+        ]
+        Resource = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+          "arn:aws:iam::*:role/other-security-ci-apply",
+          "arn:aws:iam::*:role/other-log-archive-ci-apply",
+          "arn:aws:iam::*:role/other-sandbox-ci-apply",
+          "arn:aws:iam::*:role/other-dev-ci-apply",
+          "arn:aws:iam::*:role/other-stg-ci-apply",
+          "arn:aws:iam::*:role/other-prd-ci-apply",
+        ] } }
+      },
+      {
+        Sid    = "DenyBaselineConfigStop"
+        Effect = "Deny"
+        Action = [
+          "config:DeleteConfigurationRecorder",
+          "config:DeleteDeliveryChannel",
+          "config:DeleteRetentionConfiguration",
+          "config:PutConfigurationRecorder",
+          "config:PutDeliveryChannel",
+          "config:PutRetentionConfiguration",
+          "config:StopConfigurationRecorder",
+        ]
+        Resource = "*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = [
+          "arn:aws:iam::*:role/other-security-ci-apply",
+          "arn:aws:iam::*:role/other-log-archive-ci-apply",
+          "arn:aws:iam::*:role/other-sandbox-ci-apply",
+          "arn:aws:iam::*:role/other-dev-ci-apply",
+          "arn:aws:iam::*:role/other-stg-ci-apply",
+          "arn:aws:iam::*:role/other-prd-ci-apply",
+          "arn:aws:iam::555555555555:role/other-sandbox-ci-integration-config",
+        ] } }
+      },
+    ]
+    error_message = "deny-baseline-stop の例外が、project と sandbox のアカウントの ID から組まれていません。"
   }
 }
 
@@ -716,7 +819,7 @@ run "member_accounts" {
       dev           = ["tabp-dev", "dev@example.com", "ou-exam-nonprodx"]
       stg           = ["tabp-stg", "stg@example.com", "ou-exam-nonprodx"]
       prd           = ["tabp-prd", "prd@example.com", "ou-exam-prodprod"]
-      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-stagingx"]
+      sandbox       = ["tabp-sandbox", "sandbox@example.com", "ou-exam-sandboxx"]
     }
     error_message = "メンバーアカウントの名前・メール・所属の OU が、対応表と parameter から組まれていません。"
   }

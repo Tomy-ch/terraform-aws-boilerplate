@@ -100,6 +100,13 @@ override_resource {
   values          = { id = "333333333333" }
 }
 
+# deny-baseline-stop の Config の文が、sandbox のアカウントの ID で検証の role を名指す（PLAN-ORG-09）。
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_account.this["sandbox"]
+  override_during = plan
+  values          = { id = "444444444444" }
+}
+
 override_resource {
   target          = module.organization_baseline.module.access[0].aws_ssoadmin_permission_set.this["read_only"]
   override_during = plan

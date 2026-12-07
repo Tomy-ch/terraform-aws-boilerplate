@@ -13,7 +13,11 @@ import (
 )
 
 func parseLines(text string) nukeOutput {
-	return parseNukeOutput(splitLines([]byte(text)), region)
+	return parseNukeOutput(splitLines([]byte(text)), region, false)
+}
+
+func parseRemove(text string) nukeOutput {
+	return parseNukeOutput(splitLines([]byte(text)), region, true)
 }
 
 func Test_splitLines(t *testing.T) {
@@ -49,6 +53,42 @@ func Test_parseNukeOutput(t *testing.T) {
 
 		assert.Zero(t, parseLines("\n  \n").unparsed)
 	})
+
+	t.Run("削除の mode の出力から、削除の段の識別子ごとの最後の状態と終わりの行を読む", func(t *testing.T) {
+		t.Parallel()
+
+		out := parseRemove(removedRun())
+		assert.Zero(t, out.unparsed)
+		assert.Equal(t, map[string]map[string]string{
+			"S3Bucket": {bucket: "finished", bucket2: "finished"}, "IAMRole": {role: "finished"}, "KMSAlias": {aliasName: "finished"},
+		}, out.states)
+		assert.Len(t, out.requests, 3)
+		assert.Len(t, out.completes, 1)
+		assert.Zero(t, out.markers)
+		assert.Empty(t, out.ends)
+	})
+
+	t.Run("削除の mode の失敗の出力から、失敗の行の後の資源・理由・fatal を読む", func(t *testing.T) {
+		t.Parallel()
+
+		out := parseRemove(failedRun("DeleteConflict: x"))
+		assert.Zero(t, out.unparsed)
+		assert.Equal(t, "failed", out.states["IAMRole"][role])
+		assert.Equal(t, 1, out.markers)
+		assert.Equal(t, 1, out.tail)
+		assert.Equal(t, [][]publicdiag.Field{{{Name: "kind", Value: "api-error"}, {Name: "code", Value: "DeleteConflict"}}}, out.reasons)
+		assert.Equal(t, 1, out.fatal)
+	})
+
+	for name, text := range map[string]string{"すべて消えた": removedRun(), "消せないものが残った": failedRun("x")} {
+		t.Run("dry-run として読めば、削除の mode の"+name+"出力の削除の段の行は読めない", func(t *testing.T) {
+			t.Parallel()
+
+			out := parseLines(text)
+			assert.Positive(t, out.unparsed)
+			assert.Empty(t, out.states)
+		})
+	}
 
 	for name, line := range map[string]string{
 		"JSON でない行":           "aws-nuke - 3.69.1",
@@ -177,6 +217,161 @@ func Test_nukeOutput_read(t *testing.T) {
 		_, ok := read(info("Failed to get listed role", nil))
 		assert.False(t, ok)
 	})
+
+	removeLines := map[string]string{
+		"Removal requested": info("Removal requested: 0 waiting, 0 failed, 4 skipped, 4 finished\n\n", map[string]any{"waiting": 0, "failed": 0, "skipped": 4, "finished": 4}),
+		"Nuke complete":     completeLine(0, 4, 4),
+		"失敗の行の前置き":          logLine("error", msgFailedMarker, nil),
+		"fatal の failed":    logLine("fatal", "failed", nil),
+	}
+
+	for name, line := range removeLines {
+		t.Run("削除の mode では "+name+" を読み、dry-run では読めない", func(t *testing.T) {
+			t.Parallel()
+
+			_, ok := read(line)
+			assert.False(t, ok)
+
+			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
+
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(line, &l))
+			assert.True(t, out.read(l, region))
+			assert.Equal(t, 1, len(out.requests)+len(out.completes)+out.markers+out.fatal)
+		})
+	}
+
+	t.Run("削除の mode では、列挙が消すとした Bucket の中身の削除の進みの行だけを読む", func(t *testing.T) {
+		t.Parallel()
+
+		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{"S3Bucket": {bucket}}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
+		progress := func(name string) nukeLine {
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(info("S3Bucket: "+name+" - empty bucket operation in progress, this could take a while, please be patient", nil), &l))
+
+			return l
+		}
+
+		assert.True(t, out.read(progress(bucket), region))
+		assert.False(t, out.read(progress(resBucket), region), "列挙が消すとしていない Bucket")
+
+		_, ok := read(info("S3Bucket: "+bucket+" - empty bucket operation in progress, this could take a while, please be patient", nil))
+		assert.False(t, ok, "dry-run では読めない")
+	})
+
+	for name, line := range map[string]string{
+		"件数の欄の無い Removal requested": info("Removal requested: x", map[string]any{"waiting": 0}),
+		"件数の欄の無い Nuke complete":     info("Nuke complete: x", map[string]any{"failed": 0}),
+	} {
+		t.Run("削除の mode でも、"+name+"は読めない", func(t *testing.T) {
+			t.Parallel()
+
+			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}}
+
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(line, &l))
+			assert.False(t, out.read(l, region))
+		})
+	}
+
+	t.Run("削除の mode では、待ちの周の上限を超えた fatal を判定できないことにし、上限の違う文と dry-run では読めない", func(t *testing.T) {
+		t.Parallel()
+
+		parse := func(line string, removing bool) (nukeOutput, bool) {
+			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: removing, states: map[string]map[string]string{}}
+
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(line, &l))
+
+			return out, out.read(l, region)
+		}
+
+		out, ok := parse(logLine("fatal", "max wait retries of 36 exceeded", nil), true)
+		assert.True(t, ok)
+		require.Len(t, out.findings, 1)
+		assert.Equal(t, "aws-nuke が、消えるのを待つ周の上限（36 周）を超えて止まった", out.findings[0].text)
+
+		for _, line := range []string{logLine("fatal", "max wait retries of 35 exceeded", nil), logLine("fatal", "max wait retries of 0 exceeded", nil), logLine("error", "max wait retries of 36 exceeded", nil)} {
+			_, ok := parse(line, true)
+			assert.False(t, ok, line)
+		}
+
+		_, ok = parse(logLine("fatal", "max wait retries of 36 exceeded", nil), false)
+		assert.False(t, ok)
+	})
+
+	t.Run("失敗の行の前置きの後は readTail で読む（型を持たない error の行を理由にする）", func(t *testing.T) {
+		t.Parallel()
+
+		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, denials: map[string]*denial{}, denied: map[[2]string]int{}, removing: true, states: map[string]map[string]string{}, markers: 1}
+
+		var l nukeLine
+		require.NoError(t, jsonUnmarshal(logLine("error", "Failed to get listed role", nil), &l))
+		assert.True(t, out.read(l, region))
+		assert.Len(t, out.reasons, 1)
+		assert.Empty(t, out.denied)
+	})
+}
+
+func Test_nukeOutput_readTail(t *testing.T) {
+	t.Parallel()
+
+	read := func(line string) (nukeOutput, bool) {
+		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}, markers: 1}
+
+		var l nukeLine
+		if err := jsonUnmarshal(line, &l); err != nil {
+			panic(err)
+		}
+
+		ok := out.readTail(l, region)
+
+		return out, ok
+	}
+
+	t.Run("失敗した資源の行を数える", func(t *testing.T) {
+		t.Parallel()
+
+		out, ok := read(stateItem("IAMRole", globalRegion, role, "failed"))
+		assert.True(t, ok)
+		assert.Equal(t, 1, out.tail)
+		assert.Equal(t, "failed", out.states["IAMRole"][role])
+	})
+
+	t.Run("型を持たない error の行は理由として、文から許可の欄だけを取る", func(t *testing.T) {
+		t.Parallel()
+
+		out, ok := read(logLine("error", "operation error S3: DeleteBucket, https response error StatusCode: 409, RequestID: R, HostID: H, api error BucketNotEmpty: "+bucket, nil))
+		assert.True(t, ok)
+		require.Len(t, out.reasons, 1)
+		line, _ := publicdiag.Format(out.reasons[0]...)
+		assert.NotContains(t, line, bucket)
+		assert.Contains(t, line, "code=BucketNotEmpty")
+	})
+
+	t.Run("fatal の failed を数える", func(t *testing.T) {
+		t.Parallel()
+
+		out, ok := read(logLine("fatal", "failed", nil))
+		assert.True(t, ok)
+		assert.Equal(t, 1, out.fatal)
+	})
+
+	for name, line := range map[string]string{
+		"失敗でない資源の行":   stateItem("IAMRole", globalRegion, role, "finished"),
+		"消すとした資源の行":   item("IAMRole", globalRegion, role, "new"),
+		"info の行":     info("Removal requested: x", map[string]any{"waiting": 0, "failed": 1, "skipped": 0, "finished": 0}),
+		"別の fatal の文": logLine("fatal", "max wait retries of 3 exceeded", nil),
+		"warning の行":  logLine("warning", "x", nil),
+		"型の読めない失敗の行":  stateItem("EC2Instance", region, "i-1", "failed"),
+	} {
+		t.Run(name+"は読めない", func(t *testing.T) {
+			t.Parallel()
+
+			_, ok := read(line)
+			assert.False(t, ok)
+		})
+	}
 }
 
 func Test_nukeOutput_readItem(t *testing.T) {
@@ -225,6 +420,37 @@ func Test_nukeOutput_readItem(t *testing.T) {
 		assert.True(t, out.readItem(l, region))
 		assert.Equal(t, 1, out.duplicate)
 	})
+
+	t.Run("削除の mode では、削除の段の状態を識別子ごとの最後の状態として控え、列挙の数に入れない", func(t *testing.T) {
+		t.Parallel()
+
+		out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}}
+
+		for _, state := range []string{"pending", "waiting", "failed", "finished"} {
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(stateItem("S3Bucket", region, bucket, state), &l))
+			assert.True(t, out.readItem(l, region), state)
+			assert.Equal(t, state, out.states["S3Bucket"][bucket])
+		}
+
+		assert.Zero(t, out.listed["S3Bucket"])
+		assert.Empty(t, out.remove)
+	})
+
+	for name, line := range map[string]string{
+		"削除の mode の状態と文が合わない":            strings.Replace(stateItem("S3Bucket", region, bucket, "finished"), `"msg":"removed"`, `"msg":"failed"`, 1),
+		"includes の型の Remove が返さない hold": strings.Replace(stateItem("S3Bucket", region, bucket, "pending"), `"state":"pending"`, `"state":"hold"`, 1),
+	} {
+		t.Run("削除の mode でも、"+name+"なら読めない", func(t *testing.T) {
+			t.Parallel()
+
+			out := nukeOutput{listed: map[string]int{}, remove: map[string][]string{}, removing: true, states: map[string]map[string]string{}}
+
+			var l nukeLine
+			require.NoError(t, jsonUnmarshal(line, &l))
+			assert.False(t, out.readItem(l, region))
+		})
+	}
 
 	for name, line := range map[string]string{
 		"IAM を region で列挙した":       item("IAMRole", region, role, "new"),
@@ -395,6 +621,25 @@ func Test_nukeOutput_report(t *testing.T) {
 
 		out, undecided := reportWith(dryRun(append(residents(), residentLockDeny())...), emptySet())
 		assert.False(t, undecided, out)
+	})
+
+	t.Run("削除の mode の出力は、dry-run の終わりの行を求めない（終わりの形は judgeRemoval が見る）", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.False(t, parseRemove(removedRun()).report(&report{out: &out}, validSet()), out.String())
+		assert.NotContains(t, out.String(), "❌")
+	})
+
+	t.Run("削除の mode の出力でも、版の行が無ければ判定できない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		text := strings.Replace(removedRun(), info("aws-nuke - v3.69.1 - 0123abc", nil)+"\n", "", 1)
+		assert.True(t, parseRemove(text).report(&report{out: &out}, validSet()))
+		assert.Contains(t, out.String(), "❌ aws-nuke の版の行が")
 	})
 
 	cases := map[string]struct {

@@ -72,10 +72,10 @@ unsupported:
 - Static Analysis（`make layer-check`・`make infra-code-gate`）: 層の規則と、resource の型の分類を、HCL のソースで確かめる
 - 実環境テストの形: scope.md 第11.1節の区分「破棄できるが、仕様で残るものがある」に当たる。sandbox では常駐の実体と AWS managed monitor の枠を共有して複製を作れないので、[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定14 の既定（作成して破棄する）を常駐の実体で行い、destroy して作り直す。残存は決定16 の期待残存と照合する
 
-管理・security・log-archive の workload root（`env/admin`・`env/security`・`env/log-archive`）が呼ぶ。dev・stg・prd・sandbox の workload root（`env/<env>/`）は finops を呼ばず（dev・stg・prd の配線は #815）、sandbox の掃除 CI は無い。いずれも配線された後に遡って検証する。その間に検出できない故障モード（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定17）:
+管理・security・log-archive・dev・stg・prd の workload root（`env/admin`・`env/security`・`env/log-archive`・`env/dev`・`env/stg`・`env/prd`）が呼ぶ。sandbox の workload root（`env/sandbox/`）は finops を呼ばず、sandbox での finops の実環境の検証の入口も無い。sandbox の掃除 CI が照合するのは state-backend の複製だけで、finops の資源を照合・削除の対象にしない。次の故障モードは、sandbox の実環境テストでは見ていない（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定17）。このうち API の拒否のように apply が失敗する形のものは、finops を呼ぶ root の CI の apply で現れる:
 
 - 通知が Topic に届くこと。Budgets が暗号化した Topic へ送るための鍵の policy の文例を AWS は示していない。Budgets は課金データの反映を、Cost Anomaly Detection は検知までの最大24時間と10日の履歴を待つので、apply の後の検証の時間内には観測できない
-- API が名前・Topic の region・AWS managed monitor の枠で拒むこと。メンバーアカウントに手で作った AWS services monitor が在ると、apply が枠で落ちる
+- API が名前・Topic の region・AWS managed monitor の枠で拒むこと。メンバーアカウントに手で作った AWS services monitor が在ると、apply が枠で落ちる。枠については、配線の前の人の確認（`make setup-finops-anomaly-preflight-check`。[`docs/setup/finops.md`](../../docs/setup/finops.md) の 3.1）が、そのアカウントに anomaly monitor と subscription が無いことを見る
 - `limit_amount` の読み戻しと、期間を書かない予算の読み戻しで、plan が毎回差分を出すこと
 - 管理アカウントの予算と `LINKED_ACCOUNT` の monitor が、管理アカウント自身の費用を含むこと
 - 管理アカウントで Cost Explorer の「linked account access」を外したとき、メンバーアカウントの予算と monitor が費用を見られること
