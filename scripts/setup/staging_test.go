@@ -114,7 +114,7 @@ const (
 				{ Sid = "DenyTrailKeyChange", Action = ["kms:DisableKey"], Resource = "arn:aws:kms:*:*:key/*" },
 				{ Sid = "DenyTrailAliasChange", Action = ["kms:DeleteAlias"], Resource = "arn:aws:kms:*:*:alias/${local.detection_prefix}*" },
 				{ Sid = "DenyTrailRoleChange", Action = ["iam:DeleteRolePolicy"], Resource = "arn:aws:iam::*:role/${local.detection_prefix}*" },
-				{ Sid = "DenyGuardDutyNotificationChange", Action = ["iam:DeleteRolePolicy"], Resource = ["arn:aws:iam::*:role/${local.guardduty_notification}-fwd"] },
+				{ Sid = "DenyGuardDutyNotificationChange", Action = ["iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy"], Resource = ["arn:aws:iam::*:role/${local.guardduty_notification}-fwd"] },
 			]
 		}
 	}
@@ -206,6 +206,18 @@ const (
 	stagingDetectionNm = "tabp-security-sec-cloudtrail-logs-staging-probe"
 )
 
+// stagingBoundaryPre は、通知の文の2つ目の要求（permissions boundary の削除）の前提の key。
+const stagingBoundaryPre = "DenyGuardDutyNotificationChange/boundary"
+
+// preKey は、stagingPres を引く key。通知の文は要求を2つ持つので、2つ目を Action で分ける。
+func preKey(p stagingProbe) string {
+	if p.action == "iam:DeleteRolePermissionsBoundary" {
+		return stagingBoundaryPre
+	}
+
+	return p.sid
+}
+
 // stagingPres は、Sid ごとの前提の読み取り。前提の読み取りは完全な引数列で引くので、読む対象の名前を誤れば想定外の呼び出しで
 // 落ちる。
 func stagingPres(t *testing.T) map[string]stagingPre {
@@ -241,6 +253,8 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 			"role " + stagingDetectionNm + " が inline policy tabp-staging-probe を持つ"},
 		"DenyGuardDutyNotificationChange": {"iam list-role-policies --role-name tabp-security-sec-guardduty-fwd", roleHas,
 			notFound(noSuchEntity, "ListRolePolicies"), "role tabp-security-sec-guardduty-fwd が inline policy tabp-staging-probe を持つ"},
+		stagingBoundaryPre: {"iam get-role --role-name tabp-security-sec-guardduty-fwd", ok(`{"Role":{}}`),
+			notFound(noSuchEntity, "GetRole"), "role tabp-security-sec-guardduty-fwd が在る"},
 	}
 }
 
@@ -911,6 +925,16 @@ func Test_findingAggregatorARN(t *testing.T) {
 	})
 }
 
+func Test_forwardRole(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言の guardduty_notification に転送の role の末尾を付ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "tabp-security-sec-guardduty-fwd", forwardRole(stagingNamesOf(t)))
+	})
+}
+
 func Test_deleteRolePolicyProbe(t *testing.T) {
 	t.Parallel()
 
@@ -1184,7 +1208,7 @@ func Test_stagingProbes(t *testing.T) {
 
 		for _, p := range stagingProbes {
 			if !isRead(p.args(n)) {
-				sids = append(sids, p.sid)
+				sids = append(sids, preKey(p))
 			}
 		}
 
@@ -1207,9 +1231,10 @@ func Test_stagingProbes(t *testing.T) {
 			continue
 		}
 
-		c := pres[p.sid]
+		c := pres[preKey(p)]
+		name := preKey(p)
 
-		t.Run(p.sid+" の前提は、対象が在れば理由を添えて試さない", func(t *testing.T) {
+		t.Run(name+" の前提は、対象が在れば理由を添えて試さない", func(t *testing.T) {
 			t.Parallel()
 
 			skip, err := p.pre(testClient(newFakeAWS(t, map[string]awsResult{c.args: c.present})), n)
@@ -1217,7 +1242,7 @@ func Test_stagingProbes(t *testing.T) {
 			assert.Equal(t, c.skip, skip)
 		})
 
-		t.Run(p.sid+" の前提は、対象が無ければ試す", func(t *testing.T) {
+		t.Run(name+" の前提は、対象が無ければ試す", func(t *testing.T) {
 			t.Parallel()
 
 			skip, err := p.pre(testClient(newFakeAWS(t, map[string]awsResult{c.args: c.missing})), n)
@@ -1225,7 +1250,7 @@ func Test_stagingProbes(t *testing.T) {
 			assert.Empty(t, skip)
 		})
 
-		t.Run(p.sid+" の前提は、読み取りが拒まれればその失敗を返す", func(t *testing.T) {
+		t.Run(name+" の前提は、読み取りが拒まれればその失敗を返す", func(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeAWS(t, map[string]awsResult{c.args: fail(t, "An error occurred (AccessDenied) when calling the X operation: x")})
@@ -1235,7 +1260,7 @@ func Test_stagingProbes(t *testing.T) {
 		})
 
 		// 要求と前提の読み取りは同じ資源を見るので、aws CLI のサービス名も同じである。要求のサービス名の綴りの誤りを捕まえる。
-		t.Run(p.sid+" の前提は、要求と同じ aws CLI のサービスを読む", func(t *testing.T) {
+		t.Run(name+" の前提は、要求と同じ aws CLI のサービスを読む", func(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeAWS(t, map[string]awsResult{c.args: c.missing})
@@ -1250,7 +1275,7 @@ func Test_stagingProbes(t *testing.T) {
 		})
 
 		// 試さない理由は端末に出るので、ARN とアカウントの ID を載せない。
-		t.Run(p.sid+" の試さない理由は、ARN とアカウントの ID を載せない", func(t *testing.T) {
+		t.Run(name+" の試さない理由は、ARN とアカウントの ID を載せない", func(t *testing.T) {
 			t.Parallel()
 
 			assert.NotContains(t, c.skip, "arn:")
@@ -1349,11 +1374,12 @@ func Test_stagingProbes(t *testing.T) {
 			"DenyTrailAlarmChange":            {"cloudwatch:DeleteAlarms", "DeleteAlarms"},
 			"DenyTrailRoleChange":             {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
 			"DenyGuardDutyNotificationChange": {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
+			stagingBoundaryPre:                {"iam:DeleteRolePermissionsBoundary", "DeleteRolePermissionsBoundary"},
 		}
 
 		got := map[string][2]string{}
 		for _, p := range stagingProbes {
-			got[p.sid] = [2]string{p.action, p.operation}
+			got[preKey(p)] = [2]string{p.action, p.operation}
 		}
 
 		assert.Equal(t, want, got)
@@ -1380,6 +1406,7 @@ func Test_stagingProbes(t *testing.T) {
 			"cloudwatch delete-alarms --alarm-names " + stagingDetectionNm,
 			"iam delete-role-policy --role-name " + stagingDetectionNm + " --policy-name tabp-staging-probe",
 			"iam delete-role-policy --role-name tabp-security-sec-guardduty-fwd --policy-name tabp-staging-probe",
+			"iam delete-role-permissions-boundary --role-name tabp-security-sec-guardduty-fwd",
 		}
 
 		got := make([]string, 0, len(stagingProbes))

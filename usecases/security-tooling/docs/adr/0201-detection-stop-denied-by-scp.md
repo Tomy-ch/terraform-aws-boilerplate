@@ -36,7 +36,7 @@ AWS の仕様のうち、この決定が依る事実は次である。
    | `DenyTrailKeyChange` | `kms:DisableKey`・`kms:PutKeyPolicy`・`kms:ScheduleKeyDeletion` | `arn:aws:kms:*:*:key/*`。`kms:ResourceAliases` を `alias/<p>*` に限る | Log Group の鍵 | 在る |
    | `DenyTrailAliasChange` | `kms:DeleteAlias`・`kms:UpdateAlias` | `arn:aws:kms:*:*:alias/<p>*` | 鍵の alias（文 `DenyTrailKeyChange` の条件が依る） | 在る |
    | `DenyTrailRoleChange` | `iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePermissionsBoundary`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePermissionsBoundary`・`PutRolePolicy`・`UpdateAssumeRolePolicy` | `arn:aws:iam::*:role/<p>*` | CloudTrail が Log Group へ書くために引き受ける role | 在る |
-   | `DenyGuardDutyNotificationChange` | `cloudwatch:DeleteAlarms`・`cloudwatch:DisableAlarmActions`・`cloudwatch:PutAlarmMuteRule`・`cloudwatch:PutMetricAlarm`、`events:DeleteRule`・`events:DisableRule`・`events:PutRule`・`events:PutTargets`・`events:RemoveTargets`、`iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePolicy`・`UpdateAssumeRolePolicy` | `arn:aws:cloudwatch:*:*:alarm:<project>-security-sec-guardduty-failed`、`arn:aws:events:*:*:rule/<project>-security-sec-guardduty`、`arn:aws:iam::*:role/<project>-security-sec-guardduty-fwd` | GuardDuty の finding の通知の rule・target と、リージョンを越えて転送する role と、通知の失敗の alarm | まだ無い。GuardDuty を置く変更が、この名前で置く |
+   | `DenyGuardDutyNotificationChange` | `cloudwatch:DeleteAlarms`・`cloudwatch:DisableAlarmActions`・`cloudwatch:PutAlarmMuteRule`・`cloudwatch:PutMetricAlarm`、`events:DeleteRule`・`events:DisableRule`・`events:PutRule`・`events:PutTargets`・`events:RemoveTargets`、`iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePermissionsBoundary`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePermissionsBoundary`・`PutRolePolicy`・`UpdateAssumeRolePolicy` | `arn:aws:cloudwatch:*:*:alarm:<project>-security-sec-guardduty-failed`、`arn:aws:events:*:*:rule/<project>-security-sec-guardduty`、`arn:aws:iam::*:role/<project>-security-sec-guardduty-fwd` | GuardDuty の finding の通知の rule・target と、リージョンを越えて転送する role と、通知の失敗の alarm | まだ無い。GuardDuty を置く変更が、この名前で置く |
 
    `<p>` は `<project>-security-sec-cloudtrail-logs` である。名前はこのユースケースの README の固定の名前に揃える。GuardDuty の通知の構成物はまだ無いので、その名前（`<project>-security-sec-guardduty`・`-fwd`・`-failed`）はこの表が先に決め、構成物を置く変更がこの名前で作る。
 
@@ -108,7 +108,7 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 
 ## 未確認
 
-Service Authorization Reference（2026-12-06 に取得）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、文ごとに1つの Action（`DenyTrailAlarmChange` は `cloudwatch:DeleteAlarms`、`DenyGuardDutyNotificationChange` は `iam:DeleteRolePolicy`）だけを打つので、下の mute rule と `events:*` は試しでは分からず、Policy Test が文書の形だけを見る。
+Service Authorization Reference（2026-12-06 に取得）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、文ごとに1つか2つの Action（`DenyTrailAlarmChange` は `cloudwatch:DeleteAlarms`、`DenyGuardDutyNotificationChange` は `iam:DeleteRolePolicy` と `iam:DeleteRolePermissionsBoundary`）だけを打つので、下の mute rule と `events:*` は試しでは分からず、Policy Test が文書の形だけを見る。
 
 - `cloudwatch:PutAlarmMuteRule` の必須の resource 型は `alarm-mute-rule` で、`alarm` は必須でない。mute rule の要求が alarm の ARN を評価に載せないなら、`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は mute rule による通知の抑止を拒まない
 - `kms:DeleteAlias`・`kms:UpdateAlias` は alias と key の両方を必須の resource 型に持つ。存在しない alias への要求は鍵の ARN を持たないので、`DenyTrailAliasChange` は PolicyStaging では試さない

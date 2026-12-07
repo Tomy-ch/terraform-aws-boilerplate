@@ -683,9 +683,23 @@ var stagingProbes = []stagingProbe{
 		},
 	},
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
-	deleteRolePolicyProbe("deny-detection-stop", "DenyGuardDutyNotificationChange", func(n stagingNames) string {
-		return n.decl.guardDutyNotification + "-fwd"
-	}),
+	deleteRolePolicyProbe("deny-detection-stop", "DenyGuardDutyNotificationChange", forwardRole),
+	// permissions boundary の削除は、role が在れば、拒まれなかったときに boundary を外す。role が無いことを読んでから打つ。
+	absentProbe(stagingProbe{
+		policy: "deny-detection-stop", sid: "DenyGuardDutyNotificationChange",
+		action: "iam:DeleteRolePermissionsBoundary", operation: "DeleteRolePermissionsBoundary",
+		resource: func(n stagingNames) string { return n.arn("iam", "", "role/"+forwardRole(n)) },
+		args: func(n stagingNames) []string {
+			return []string{"iam", "delete-role-permissions-boundary", "--role-name", forwardRole(n)}
+		},
+	}, noSuchEntity, func(n stagingNames) []string {
+		return []string{"iam", "get-role", "--role-name", forwardRole(n)}
+	}, func(n stagingNames) string { return "role " + forwardRole(n) }),
+}
+
+// forwardRole は、GuardDuty の通知の転送の role の名前。sandbox には無いはずである。
+func forwardRole(n stagingNames) string {
+	return n.decl.guardDutyNotification + "-fwd"
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。

@@ -864,8 +864,10 @@ run "detection_scp" {
           "events:RemoveTargets",
           "iam:AttachRolePolicy",
           "iam:DeleteRole",
+          "iam:DeleteRolePermissionsBoundary",
           "iam:DeleteRolePolicy",
           "iam:DetachRolePolicy",
+          "iam:PutRolePermissionsBoundary",
           "iam:PutRolePolicy",
           "iam:UpdateAssumeRolePolicy",
         ]

@@ -761,8 +761,8 @@ detection_required contains [a, "notification-alarm"] if {
 
 detection_required contains [a, "notification-role"] if {
 	some a in {
-		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepolicy", "iam:detachrolepolicy", "iam:putrolepolicy",
-		"iam:updateassumerolepolicy",
+		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy", "iam:detachrolepolicy",
+		"iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
 	}
 }
 
