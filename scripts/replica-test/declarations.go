@@ -23,8 +23,9 @@ const (
 	versionsUsecase = "state-backend"
 )
 
-// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行。段を1つだけ呼び、失敗を `|| true;` で受ける形に限る。
-var probeLinePattern = regexp.MustCompile("^\\s*\\$\\$pb ([a-z][a-z0-9-]*) [^;|&`]* \\|\\| true;(?: \\\\)?$")
+// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、引数は make とシェルの変数・
+// make の関数・flag の字だけを持ち（付け替え・連結・コメントの字を持たない）、失敗を `|| true;` で受ける形に限る。
+var probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*) [A-Za-z0-9_$(){}"/., -]* \|\| true;$`)
 
 // kindPin は、1つの種類の、資源の数と消し方。
 type kindPin struct {
@@ -170,36 +171,52 @@ func (j *job) checkProbeLines(d declaration) {
 }
 
 // probeCalls は、ci.mk の中身 mk から、usecase の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
-// 本文のどの行も probeLinePattern に当たり、コマンドの置き換えを持たなければ true を返す。make は同じ名前の後の定義を使うので、
-// 名前を持つ行は、コメントのほかは define の行だけにする。
+// 本文の最後の行のほかは継続の `\` で終わり、どの行も probeLinePattern に当たり、コマンドの置き換えを持たなければ true を返す。
+// make は同じ名前の後の定義を使うので、名前を持つ行は、コメントのほかは define の行だけにする。
 func probeCalls(mk, usecase string) ([]string, bool) {
+	const continued = " \\"
+
 	name := "CI_TEST_PROBES_" + usecase
 	mention := regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
 
-	var called []string
+	var body []string
 
 	defs, in := 0, false
 
 	for line := range strings.SplitSeq(mk, "\n") {
+		code, _, _ := strings.Cut(line, "#")
+
 		switch {
 		case in && line == "endef":
 			in = false
 		case in:
-			m := probeLinePattern.FindStringSubmatch(line)
-			if m == nil || strings.Contains(line, "$$(") {
-				return nil, false
-			}
-
-			called = append(called, m[1])
+			body = append(body, line)
 		case line == "define "+name:
 			defs++
 			in = true
-		case mention.MatchString(line) && !strings.HasPrefix(strings.TrimSpace(line), "#"):
+		case mention.MatchString(code):
 			return nil, false
 		}
 	}
 
-	return called, defs == 1 && !in
+	if defs != 1 || in {
+		return nil, false
+	}
+
+	called := make([]string, 0, len(body))
+
+	for i, line := range body {
+		call, more := strings.CutSuffix(line, continued)
+
+		m := probeLinePattern.FindStringSubmatch(call)
+		if m == nil || more != (i < len(body)-1) || strings.Contains(call, "$$(") {
+			return nil, false
+		}
+
+		called = append(called, m[1])
+	}
+
+	return called, true
 }
 
 // checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
