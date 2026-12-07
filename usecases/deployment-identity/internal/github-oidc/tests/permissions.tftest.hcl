@@ -3928,22 +3928,27 @@ run "storage_permissions_in_sandbox" {
         [for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
         [aws_iam_role_policy.this["apply"].policy],
         ) : [
-        for st in jsondecode(doc).Statement : anytrue([for a in flatten([st.Action]) : contains(["s3:putbucketobjectlockconfiguration", "s3:*", "*"], lower(a))]) if st.Effect == "Allow"
+        for st in jsondecode(doc).Statement : anytrue([for a in flatten([st.Action]) : can(regex("^${replace(replace(lower(a), "*", ".*"), "?", ".")}$", "s3:putbucketobjectlockconfiguration"))]) if st.Effect == "Allow"
       ]
     ]))
     error_message = "sandbox の apply の role の inline policy か、付ける customer managed policy のどれかが、s3:PutBucketObjectLockConfiguration を許しています。"
   }
 
   assert {
-    condition     = one([for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : s.Condition if s.Sid == "AttachApplyWorkloadPolicy"]) == { ArnEquals = { "iam:PolicyARN" = [for n in ["workload", "workload-read", "workload-2", "workload-read-2", "workload-3"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-${n}"] } }
-    error_message = "sandbox で apply-identity が apply の role に付けてよい policy が、workload の5つだけになっていません。"
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : [s.Sid, lookup(s, "Condition", null)]
+      if s.Effect == "Allow" &&
+      anytrue([for a in flatten([lookup(s, "Action", [])]) : can(regex("^${replace(replace(lower(a), "*", ".*"), "?", ".")}$", "iam:attachrolepolicy"))]) &&
+      anytrue([for r in flatten([lookup(s, "Resource", [])]) : can(regex("^${replace(replace(r, "*", ".*"), "?", ".")}$", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply"))])
+    ] == [["AttachApplyWorkloadPolicy", { ArnEquals = { "iam:PolicyARN" = [for n in ["workload", "workload-read", "workload-2", "workload-read-2", "workload-3"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-${n}"] } }]]
+    error_message = "sandbox で apply の role への iam:AttachRolePolicy を許す apply-identity の文が、workload の5つの policy に限る1文だけになっていません。"
   }
 
   assert {
     condition = !anytrue([
       for doc in concat(
         [for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
-        [aws_iam_role_policy.this["apply"].policy, aws_iam_role_policy.apply_identity.policy],
+        [aws_iam_role_policy.this["apply"].policy, aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
       ) : strcontains(doc, "tabp-sandbox-audit-")
     ])
     error_message = "sandbox の apply か apply-identity の role の文書が、audit-evidence の role の名前（tabp-sandbox-audit-）を名指しています。"

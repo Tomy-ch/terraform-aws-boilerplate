@@ -436,6 +436,22 @@ run "replica_prefix_follows_input" {
   }
 
   assert {
+    condition = alltrue([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : toset(flatten([
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : r if strcontains(r, "itzz")
+        ] if st.Effect == "Allow"
+        ])) == toset(concat(
+        [for n in ["tfstate", "tfplan", "tfapply"] : "arn:aws:s3:::itzz*-sandbox-${n}-111111111111-ap-northeast-1-an"],
+        [for n in ["tfstate", "tfplan", "tfapply"] : "arn:aws:s3:::itzz*-sandbox-${n}-111111111111-ap-northeast-1-an/*"],
+        [for n in ["tfstate", "tfoutput"] : "arn:aws:kms:ap-northeast-1:111111111111:alias/itzz*-sandbox-${n}"],
+        ["arn:aws:iam::111111111111:role/itzz*-sandbox-ci-*"],
+      ))
+    ])
+    error_message = "検証の role か掃除の role の Allow の、入力の接頭辞を持つ Resource が、複製の3つの Bucket・その object・2つの alias・role の9つの ARN とちょうど同じではありません。"
+  }
+
+  assert {
     condition = [
       for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
     ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itzz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]

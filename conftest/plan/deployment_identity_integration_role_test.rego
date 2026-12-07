@@ -133,6 +133,8 @@ only_resident_missing(msgs, kind) if {
 	every other in {"S3", "IAM"} - {kind} {
 		not fixture.has(resident_message(other), msgs)
 	}
+	not fixture.has("[PLAN-INTEG-02]", msgs)
+	not fixture.has("[PLAN-INTEG-03]", msgs)
 }
 
 test_pass_reference_shape if {
@@ -450,7 +452,8 @@ test_violation_expected_unknown if {
 	no_region := fixture.plan([role, policy(valid), boundary([blanket_denial])])
 	two_regions := fixture.plan([role, policy(valid), boundary([blanket_denial]), plan_policy_with(["arn:aws:kms:ap-northeast-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab", "arn:aws:kms:us-east-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])])
 	no_boundary_arn := fixture.plan([role, policy(valid), change(boundary_address, "aws_iam_policy", {"name": "tabp-sandbox-ci-integration-boundary", "policy": json.marshal({"Statement": [blanket_denial]})}), plan_policy])
-	every inp in [no_region, two_regions, no_boundary_arn] {
+	boundary_arn_not_string := fixture.plan([role, policy(valid), change(boundary_address, "aws_iam_policy", {"name": "tabp-sandbox-ci-integration-boundary", "arn": 1, "policy": json.marshal({"Statement": [blanket_denial]})}), plan_policy])
+	every inp in [no_region, two_regions, no_boundary_arn, boundary_arn_not_string] {
 		msgs := messages_for(inp)
 		fixture.has(expected_message, msgs)
 		not fixture.has("[PLAN-INTEG-07]", msgs)

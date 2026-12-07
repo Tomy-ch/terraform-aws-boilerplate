@@ -492,7 +492,9 @@ test_violation_resource_outside_form if {
 	] {
 		x := object.union(c[1], {"Resource": c[2]})
 		msgs := messages_for(input_with(replaced(valid, c[0], x)))
-		every a in p.actions(x) {
+		named := [a | some a in array.concat([a | is_string(c[1].Action); a := c[1].Action], [a | is_array(c[1].Action); some a in c[1].Action])]
+		count(named) > 0
+		every a in named {
 			fixture.has(resource_message(a, c[2]), msgs)
 		}
 	}
@@ -640,6 +642,13 @@ test_violation_required_statement_missing if {
 		not fixture.has("[PLAN-CLEAN-02]", msgs)
 		not fixture.has("[PLAN-CLEAN-03]", msgs)
 	}
+}
+
+# 共有の parameter の文のアカウントは、渡された管理アカウントの ID で読む。
+test_pass_parameter_follows_management_account if {
+	other := replaced(valid, "ReadAccountIdsParameter", object.union(read_parameter, {"Resource": "arn:aws:ssm:ap-northeast-1:333333333333:parameter/tabp/organization-baseline/account-ids"}))
+	count(p.deny) == 0 with input as input_with(other) with data.policy_plan as with_decl(decl) with data.plan.lib.instance_env as "sandbox" with data.plan.lib.instance_management_account as "333333333333"
+	fixture.has(required_message, messages_for(input_with(other)))
 }
 
 # 一覧の文がすべて在る文書は、07 を出さない（違反の側の対照）。
