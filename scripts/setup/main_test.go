@@ -98,6 +98,7 @@ func Test_entries(t *testing.T) {
 			"ec2-report-check":                  nil,
 			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
 			"ec2-impact":                        nil,
+			"ec2-defaults-check":                nil,
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -119,7 +120,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 24, checks)
+		assert.Equal(t, 25, checks)
 	})
 
 	runs := map[string]struct {
@@ -306,6 +307,9 @@ func Test_entries(t *testing.T) {
 		"ec2-impact": {[]string{"-usecase", testUsecase, "-env", "security", "-org-profile", ec2OrgProfile}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, ec2ImpactCleanWorld())
 		}, "", "account get-account-information"},
+		"ec2-defaults-check": {[]string{"-usecase", testUsecase, "-env", "security", "-org-profile", ec2OrgProfile}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, ec2DefaultsFlatWorld())
+		}, "", "ec2 get-instance-metadata-defaults"},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -316,7 +320,7 @@ func Test_entries(t *testing.T) {
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
-		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(),
+		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
@@ -363,7 +367,7 @@ func Test_entries(t *testing.T) {
 			assert.Contains(t, append(f.joined(), f.writes()...), tc.want)
 
 			switch {
-			case name == "ec2-impact":
+			case name == "ec2-impact" || name == "ec2-defaults-check":
 				// 組織の ID を report の role の profile で引いてから、資格情報のアカウントを読む。
 				assert.Equal(t, []string{"organizations list-accounts --profile " + ec2OrgProfile, "sts get-caller-identity"}, f.joined()[:2])
 			case len(entries[name].writes) > 0:
@@ -671,6 +675,11 @@ func Test_parseArgs(t *testing.T) {
 		"ec2-impact に -ou":                          {[]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-ou", "Sandbox"}, "-ou は"},
 		"ec2-impact に -org-profile が無い":             {[]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-org-profile は"},
 		"ec2-impact の -org-profile が空文字":            {[]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", ""}, "-org-profile は"},
+		"ec2-defaults-check に -env が無い":             {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-org-profile", "o"}, "-env は"},
+		"ec2-defaults-check に -usecase が無い":         {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-env", "dev", "-org-profile", "o"}, "-usecase は"},
+		"ec2-defaults-check に -org-profile が無い":     {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-org-profile は"},
+		"ec2-defaults-check に -ou":                  {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ou", "Sandbox"}, "-ou は"},
+		"ec2-defaults-check に -ids":                 {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ids"}, "-ids は"},
 		"ほかの入口に -org-profile":                       {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-report-id", "x", "-org-profile", "o"}, "-org-profile は"},
 	}
 	for name, tc := range bad {
@@ -706,6 +715,16 @@ func Test_parseArgs(t *testing.T) {
 		o, e, err := parseArgs([]string{"ec2-impact", "-project", "p", "-region", "r", "-usecase", "u", "-env", "sandbox", "-org-profile", "o", "-ids"})
 		require.NoError(t, err)
 		assert.Equal(t, options{entry: "ec2-impact", project: "p", region: "r", usecase: "u", env: "sandbox", orgProfile: "o", showIDs: true}, o)
+		assert.Empty(t, e.writes)
+		assert.False(t, e.ec2Report)
+	})
+
+	t.Run("ec2-defaults-check は -usecase・-env・-org-profile を受け、書き込みの前提を持たない", func(t *testing.T) {
+		t.Parallel()
+
+		o, e, err := parseArgs([]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "u", "-env", "sandbox", "-org-profile", "o"})
+		require.NoError(t, err)
+		assert.Equal(t, options{entry: "ec2-defaults-check", project: "p", region: "r", usecase: "u", env: "sandbox", orgProfile: "o"}, o)
 		assert.Empty(t, e.writes)
 		assert.False(t, e.ec2Report)
 	})
