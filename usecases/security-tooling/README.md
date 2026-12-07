@@ -118,7 +118,7 @@ mock では検出できない故障モード:
 - break-glass の user のサインインの失敗。失敗の `ConsoleLogin` は `userIdentity.arn` を持たないので、filter に当たらない
 - break-glass の role でない role へのコンソールの切り替えと引き受け。通知は path `/break-glass/` の role に限る
 - trail が配信先へ実際に届くこと（実環境の観測）
-- 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
+- 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ、trail の Log Group の鍵の rotation の無効化と grant の作成、GuardDuty の finding の export 先の作成・変更・削除。この usecase は export を持たない）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）

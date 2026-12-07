@@ -93,6 +93,8 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 - 保証しないこと: アカウント単位の CloudWatch Logs の policy（`logs:PutAccountPolicy`。transformer・data protection・subscription filter）。Resource で trail の Log Group に限れず、拒むと Workloads・Sandbox のアカウント単位の設定をすべて止める。Log Group 単位の transformer は、アカウント単位のものに優先する（CloudWatch Logs User Guide）
 - 保証しないこと: subscription filter（`logs:PutSubscriptionFilter`）。事象の写しを別の宛先へ送るだけで、Log Group の事象と metric filter を変えない
 - 保証しないこと: `DenyTrailKeyChange` が実環境で鍵の要求を拒むこと。鍵の ARN は作成まで決まらず、alias の付いた仮の鍵を作る要求は何かを変える（repository-wide/ADR-0702 決定27）ので、PolicyStaging でも広げた後も実環境では試さず、Policy Test と Unit Test の文の一致だけが見る。`DenyTrailAliasChange` が実環境で alias の要求を拒むことも同じである。その要求は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない
+- 保証しないこと: 組織の trail の Log Group の鍵の、rotation の無効化（`kms:DisableKeyRotation`）と grant の作成（`kms:CreateGrant`）。どちらも、trail の配送と Log Group の事象と alarm を止めず、隠さない。`DenyTrailKeyChange` が拒むのは、鍵を使えなくする操作（`kms:DisableKey`・`kms:PutKeyPolicy`・`kms:ScheduleKeyDeletion`）だけである
+- 保証しないこと: GuardDuty の finding の export 先の作成・変更・削除（`guardduty:CreatePublishingDestination`・`UpdatePublishingDestination`・`DeletePublishingDestination`）。この usecase は export を持たない。export 先の保護は、export を持つ決定が持つ
 - 保証しないこと: GuardDuty の finding の個別の archive と更新、Security Hub の finding の更新、alarm の状態の変更（`cloudwatch:SetAlarmState`）。人の triage と通知の経路の確認の操作である
 - 保証しないこと: `ops-notification` の Topic の変更。Topic は `ops-notification` の持ち物である
 - 保証しないこと: 例外の経路（security の CI の apply が決定1 の Action を呼んで通ること）。確かめる検査は無く、広げた後の security の CI の apply の結果で分かる。決定1 の「構成物の実装」が「まだ無い」の行は、その構成物を置く変更の apply まで分からない
