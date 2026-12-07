@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -182,8 +183,42 @@ func Test_job_apply(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.Error(t, emptyOK(t, h, &out).apply())
+		require.ErrorIs(t, emptyOK(t, h, &out).apply(), replica.ErrTerraform)
 		assert.Equal(t, "2\n", string(h.fs.Files[presentResult]))
+	})
+
+	t.Run("空の一覧を受ける種類を宣言する usecase の apply が通っても、正の対照の結果は 2 のままで、この run の記録を書く", func(t *testing.T) {
+		t.Parallel()
+
+		bucket, logs := noDeleteRun+"-sandbox-audit-111111111111-ap-northeast-1-an", noDeleteRun+"-sandbox-audit-access-log"
+		alarm, trail := noDeleteRun+"-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", noDeleteRun+"-sandbox-audit-it"
+
+		outputs := map[string]any{}
+		for name, value := range map[string]string{
+			"region": region, "bucket_name": bucket, "log_group_name": logs, "source_name": logs, "destination_name": logs,
+			"alarm_name": alarm, "trail_name": trail,
+		} {
+			outputs[name] = map[string]any{"sensitive": false, "type": "string", "value": value}
+		}
+
+		vars := []string{"-var=project=" + noDeleteRun, "-var=integration_role_arn=" + roleARN, "-var=permissions_boundary_arn=" + boundaryARN}
+		h := setup(t,
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"init", "-input=false", "-lockfile=readonly", "-no-color"}},
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: append([]string{"apply", "-auto-approve", "-input=false", "-json", statePathFlag}, vars...)},
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"output", "-json", statePathFlag}, Out: toJSON(t, outputs)},
+		)
+		h.fs.Files[presentResult] = []byte("0\n")
+
+		var out bytes.Buffer
+
+		require.NoError(t, emptyOK(t, h, &out).apply())
+		assert.Equal(t, "2\n", string(h.fs.Files[presentResult]))
+
+		var rec replica.Record
+		require.NoError(t, json.Unmarshal(h.fs.Files[recordPath], &rec))
+		assert.Equal(t, noDeleteRun, rec.Project)
+		assert.Equal(t, []string{alarm}, rec.Resources["metric-alarm"])
+		assert.Equal(t, []string{trail}, rec.Resources["cloudtrail-trail"])
 	})
 
 	t.Run("空の一覧を受ける種類を宣言する usecase は、正の対照の結果を置き直せなければ、terraform を起動せず replica.ErrPrecondition", func(t *testing.T) {
