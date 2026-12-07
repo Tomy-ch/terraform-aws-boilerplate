@@ -46,6 +46,7 @@
 //	                       instance と IMDSv1 の利用）を読む。資格情報のアカウントは、-org-profile（管理アカウントの report の
 //	                       role の profile）で組織から引いた <project>-<env> の ID と比べる（-usecase・-env・-org-profile。-ids で ID も出す）
 //	ec2-defaults-check     3.15 手順5: ec2-defaults を付けた後に、-env のメンバーアカウントの資格情報で、使えるすべてのリージョンの、
+//	output-read-check          3.12 手順9: env のアカウントで、plan と apply の出力の全文を、読み手の permission set の role が読め、-deny-profiles の permission set の role（read-only。管理アカウントでは organization_admin も）が AccessDenied で読めず、読み手が identity root の state を読めない（-env はそのアカウントの env、-region はその identity root の provider の region）
 //	                       ec2-defaults が値を課す項目のそれぞれが、課した値であり declarative policy の管理であることを確かめる。
 //	                       資格情報のアカウントは ec2-impact と同じく比べる（-usecase・-env・-org-profile）
 //	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
@@ -126,7 +127,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>,...] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -159,6 +160,9 @@ type options struct {
 	// orgProfile は、組織の管理アカウントの report の role の profile。orgAWS は、その profile で aws を起動する client。
 	orgProfile string
 	orgAWS     *client
+	// denyProfiles は、全文を読めないことを確かめる相手の profile（コンマ区切り）。denyAWS は、その profile ごとの client。
+	denyProfiles string
+	denyAWS      []*client
 
 	environments string
 	repo         string
@@ -190,6 +194,8 @@ type entry struct {
 	ids bool
 	// needsOrgProfile は、-org-profile を必ず受けるか。
 	needsOrgProfile bool
+	// needsDenyProfiles は、-deny-profiles を必ず受けるか。
+	needsDenyProfiles bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
 	bootstrap bool
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
@@ -435,6 +441,12 @@ var entries = map[string]entry{
 			return checkEc2Defaults(o, c, t.out, org)
 		},
 	},
+	"output-read-check": {
+		terraform: true, needsEnv: true, needsDenyProfiles: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkOutputRead(o, c, t.out)
+		},
+	},
 	"account-baseline-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
@@ -638,6 +650,7 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.ou, "ou", "", "")
 	fs.StringVar(&o.reportID, "report-id", "", "")
 	fs.StringVar(&o.orgProfile, "org-profile", "", "")
+	fs.StringVar(&o.denyProfiles, "deny-profiles", "", "")
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
@@ -653,13 +666,15 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsTarget && (o.env == "") == (o.ou == ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
 	case !e.needsTarget && e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns-・ec2-report・ec2-impact・ec2-defaults-check の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・dns-・ec2-report・ec2-impact・ec2-defaults-check・output-read-check の入口にだけ渡します")
 	case !e.needsTarget && o.ou != "":
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
 	case e.needsReportID != (o.reportID != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
 	case e.needsOrgProfile != (o.orgProfile != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact と ec2-defaults-check にだけ必ず渡します")
+	case e.needsDenyProfiles != (o.denyProfiles != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-deny-profiles は output-read-check にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-user は identity-center-user-check にだけ渡します")
 	case e.needsPrincipals != (o.users != ""), o.groups != "" && !e.needsPrincipals:
@@ -701,6 +716,12 @@ func run(args []string, out io.Writer, d deps) error {
 	c := &client{aws: d.aws, region: o.region, writes: e.writes}
 	if e.needsOrgProfile {
 		o.orgAWS = &client{aws: d.aws, region: o.region, profile: o.orgProfile}
+	}
+
+	if e.needsDenyProfiles {
+		if o.denyAWS, err = denyClients(d.aws, o.region, profile, o.denyProfiles); err != nil {
+			return err
+		}
 	}
 
 	t := newTerminal(d.stdin, out, d.isTTY)

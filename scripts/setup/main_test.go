@@ -95,6 +95,7 @@ func Test_entries(t *testing.T) {
 			"ec2-report-cancel":                    {"ec2 cancel-declarative-policies-report"},
 			"ec2-impact":                           nil,
 			"ec2-defaults-check":                   nil,
+			"output-read-check":                    nil,
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -116,7 +117,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 25, checks)
+		assert.Equal(t, 26, checks)
 	})
 
 	runs := map[string]struct {
@@ -306,6 +307,9 @@ func Test_entries(t *testing.T) {
 		"ec2-defaults-check": {[]string{"-usecase", testUsecase, "-env", "security", "-org-profile", ec2OrgProfile}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, ec2DefaultsFlatWorld())
 		}, "", "ec2 get-instance-metadata-defaults"},
+		"output-read-check": {[]string{"-usecase", testUsecase, "-env", "dev", "-deny-profiles", orReadOnly}, func(t *testing.T) *fakeAWS {
+			return orWorld(t, nil)
+		}, "", orGet(orState, orStateKey)},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -317,6 +321,7 @@ func Test_entries(t *testing.T) {
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
+		"output-read-check": orFiles(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
@@ -325,7 +330,7 @@ func Test_entries(t *testing.T) {
 
 	// ec2-report-check と staging-probe は書き込まないが、資格情報が report の role・sandbox の break-glass の role の
 	// セッションであることを前提にする。
-	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "ec2-report-check": true, "staging-probe": true}
+	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
 		t.Parallel()
@@ -676,6 +681,11 @@ func Test_parseArgs(t *testing.T) {
 		"ec2-defaults-check に -usecase が無い":         {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-env", "dev", "-org-profile", "o"}, "-usecase は"},
 		"ec2-defaults-check に -org-profile が無い":     {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-org-profile は"},
 		"ec2-defaults-check に -ou":                  {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ou", "Sandbox"}, "-ou は"},
+		"output-read-check に -deny-profiles が無い":    {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-deny-profiles は"},
+		"output-read-check に -env が無い":              {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "ec2-defaults-check・output-read-check の入口"},
+		"output-read-check に -usecase が無い":          {[]string{"output-read-check", "-project", "p", "-region", "r", "-env", "dev", "-deny-profiles", "x"}, "-usecase は"},
+		"output-read-check に -ids":                  {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-deny-profiles", "x", "-ids"}, "-ids は"},
+		"ほかの入口に -deny-profiles":                     {[]string{"member-emails-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "-deny-profiles は"},
 		"ec2-defaults-check に -ids":                 {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ids"}, "-ids は"},
 		"ほかの入口に -org-profile":                       {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-report-id", "x", "-org-profile", "o"}, "-org-profile は"},
 	}
