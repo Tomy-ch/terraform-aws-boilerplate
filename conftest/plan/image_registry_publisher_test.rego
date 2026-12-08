@@ -185,7 +185,16 @@ test_violation_boundary_undecided if {
 	}
 }
 
-# repository の名前が plan で決まらないと、name_prefix を取れない。
+# repository の名前が plan で決まらないか、<name_prefix>/<論理名> の形でないと、name_prefix を取れない。
 test_violation_boundary_without_repository_name if {
-	count(pub05_of(named(null, valid_publisher))) == 1
+	every repo in [null, "tabp-dev", "tabp-dev/api/v2"] {
+		count(pub05_of(named(repo, valid_publisher))) == 1
+	}
+}
+
+# 管理から外す role（forget）は変更後の値を持たない。同じ形でも、作る role は落とす。
+test_pass_forgotten_publisher if {
+	forgotten := json.patch(publisher(null), [{"op": "replace", "path": "/change/actions", "value": ["forget"]}])
+	count(pub05_of(fixture.plan([base[0], forgotten]))) == 0
+	count(pub05_of(fixture.plan([base[0], publisher(null)]))) == 1
 }
