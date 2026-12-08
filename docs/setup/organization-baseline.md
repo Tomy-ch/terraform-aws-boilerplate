@@ -19,7 +19,7 @@
 ## 2. 設定完了後の状態
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
-- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、最終の付け先へ広げた policy（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`）はその付け先に、ほかの policy は PolicyStaging に付いている。広げた policy のうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている
+- Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。ただし `ec2-defaults` は、同 決定7 の最終の付け先のうち Sandbox にだけ付いていて（`local.final_targets` が持つ）、Security・Workloads には、3.15 で影響を見た後に `local.final_targets` へ足す変更が付ける。付いている policy のうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` だけである
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -162,9 +162,15 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 45日より短い間隔で行い、Identity Center の `organization_admin` の割当を作った後にも1回行う。CIS AWS Foundations Benchmark は、45日使われていない資格情報を無効にするよう求める。試験を忘れていないかは、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` で確かめる。break-glass の user の最後のサインインか、管理アカウントの break-glass の role の最後の引き受けが45日以上前か、記録が無ければ `❌` を出す（Security Hub の IAM.22 と同じ境界）。メンバーアカウントの role は見ない。
 
 1. break-glass の user でコンソールにサインインし、MFA を使う
-2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、そのうち1つの同じ名前の role へも切り替える
-3. security のアカウントの `ops-notification` の Slack の channel に、サインインと role の切り替えの alarm（`<project>-security-sec-cloudtrail-logs-break-glass-sign-in`・`-break-glass-switch-role`）の ALARM が届き、数分後に OK が届くことを確かめる。CloudTrail から CloudWatch Logs への配送の遅れで、届くまで5分から10分ほどかかる。CLI で role を引き受けたときは `-break-glass-assume-role` が鳴る。通知は事象の種類だけを持つので、誰がどのアカウントで使ったかは CloudTrail（security のアカウントの Log Group `<project>-security-sec-cloudtrail-logs`）で読む。届かなければ手順4 の記録に書く
-4. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
+2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、security のアカウントの同じ名前の role へも切り替える（手順4 が、その role を使う）。ほかのメンバーアカウントの role へ切り替える手順も、同じである
+3. security のアカウントの `ops-notification` の Slack の channel に、サインインと role の切り替えの alarm（`<project>-security-sec-cloudtrail-logs-break-glass-sign-in`・`-break-glass-switch-role`）の ALARM が届き、数分後に OK が届くことを確かめる。CloudTrail から CloudWatch Logs への配送の遅れで、届くまで5分から10分ほどかかる。CLI で role を引き受けたときは `-break-glass-assume-role` が鳴る。通知は事象の種類だけを持つので、誰がどのアカウントで使ったかは CloudTrail（security のアカウントの Log Group `<project>-security-sec-cloudtrail-logs`）で読む。届かなければ手順5 の記録に書く
+4. security のアカウントの break-glass の role の profile で、GuardDuty の sample finding を1つ作り、手順3 と同じ channel に finding の通知が1通届くことを確かめる（[`security-tooling.md`](security-tooling.md) の 3.2）。profile は、3.7 の手順2 と同じ形で、break-glass の user の profile を `source_profile` に、security のアカウントの break-glass の role を `role_arn` に持つ。入口は、資格情報のアカウントが ACTIVE の security のアカウントでなければ作らずに止まり、project の名前の入力を求めてから、型を1つだけ名指して作る。コンソールの「Generate sample findings」は使わない（全部の型を作り、そのすべてが通知される）。届かなければ、`make setup-security-tooling-notification-check PROFILE=<security の profile>` で rule・dead-letter queue・alarm を読み、手順5 の記録に書く
+
+   ```sh
+   make setup-security-tooling-sample-findings PROFILE=<security の break-glass の role の profile>
+   ```
+
+5. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
 
 ### 3.7 policy を広げる前に PolicyStaging で試す
 
@@ -178,9 +184,10 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 
 2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
    - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
-   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。deny-detection-stop の文は、sandbox に無い名前の detector の filter・Inspector の filter・Security Hub の集約・Config の集約・trail・Log Group・alarm・role を名指す。`DenyProdResources` は prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter（3.11）から読むので、profile の region はその parameter の region に揃える。読めなければ、prd を名指す要求だけを打たずに `❌` を出す。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。deny-detection-stop の文は、sandbox に無い名前の detector の filter・Inspector の filter・Security Hub の集約・Config の集約・trail・Log Group・alarm・role を名指す）である。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
    - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
    - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
+   - PolicyStaging で試している SCP の文が無いとき（どの文も試さない理由を持つか、PolicyStaging に SCP が付かないとき）は、要求を1つも打たず、資格情報が sandbox の break-glass の role のセッションであることの `✅`・`❌` の行と、試さない文と policy の一覧を出し、「PolicyStaging の SCP の拒否を試す要求はありません」で 2 で終わる。前提の行と一覧は、3 と 5 に使う。前提が `❌` のときも 2 で終わり、最後の行に前提が成り立たないことを添える。アカウントの情報を読めなければ、その行を `❌` にし、読み取りの失敗を最後の行に出して 2 で終わる
 
    ```sh
    make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile>
@@ -189,13 +196,10 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の `sandbox-apply` が緑になることで確かめる（[member-bootstrap 手順書](member-bootstrap.md) の 3.3）
 4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
 5. 1 と 2 の `✅`・`❌` の行、2 が出す試さない文と policy の一覧、3 の結果を、付け先を広げる Pull Request に書く
-6. protect-log-vault を Security へ広げる変更では、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、log-archive の read-only の profile で、書き手の配信が保管庫へ届き続けていること（[audit-evidence 手順書](audit-evidence.md) 3節。配信の途絶の alarm が OK）を確かめる。入口が読む組織の trail の object は広げる前から在るものなので、広げた後の trail の配信はその alarm の行で見る。Config の配信と複製の到達は、広げた時刻を `SINCE` に UTC で渡し、配信元ごとにその時刻以後の object と replica が在る行と、複製の失敗と滞りの alarm が ALARM でない行（Config の配信元が在るとき）で見る。Config の履歴は6時間ごとに、変更の在った resource の型にだけ届く。「Config（`<env>`）が … 以後に受けの Bucket に配信した object が在る」の行の `❌` は、入口が読む範囲（audit-evidence 手順書 3節。key の日の段が `SINCE` の前日以後）に、`LastModified` がその時刻以後の object が見つからなかったことだけを示す。記録する変更が無かった配信元には何も届かないので、この行だけの `❌` は取り外しの根拠にせず、時間を置いて実行し直す。audit-evidence 手順書 2節の確認は alarm が ALARM（書き手の前）であることを求めるので、ここでは使わない。ほかの行に `❌` があるか alarm が鳴れば、protect-log-vault を外す変更を昇格する
 
-   ```sh
-   make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile> SINCE=<広げた時刻。例: 2026-12-07T15:00:00Z>
-   ```
+resource を持つアカウントの組織の path で別の OU の resource を拒む SCP の文（`data-perimeter-prod-resources`）は、PolicyStaging では試さない。最終の付け先へ広げた後に、付け先を変えた apply の後に走った dev・stg の CI の plan と apply と、sandbox の `sandbox-apply` が成功することを確かめ、通らなければ外す変更を昇格する。確かめた run を付け先を広げた Pull Request に書く。付け先を変えた apply の後にそれらの run が無いうちは、確かめは済んでいない（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。state Bucket の object の書き込みを拒む SCP の文（`deny-state-write`）も、例外が試しの主体を含むので PolicyStaging では試さない。最終の付け先へ広げた後に、付け先を変えた apply の後に走った security・log-archive・dev・stg・prd の CI の apply と、sandbox の `sandbox-apply` が成功することを確かめ、通らなければ外す変更を昇格する。確かめた run を付け先を広げた Pull Request に書く。付け先を変えた apply の後にそれらの run が無いうちは、確かめは済んでいない（同 決定11）。`sandbox-apply` が state の書き込みで落ち、外す変更の昇格がその `sandbox-apply` に塞がれたときに限り、最後の手段として、管理アカウントの人が、付いているすべての付け先（Security・Workloads・Sandbox・PolicyStaging）から `deny-state-write` を手で外す（管理アカウントの主体は SCP を受けない）。外す変更の Pull Request を先に開いておき、手で外してからその昇格の apply までの間に、ほかの変更を管理アカウントへ昇格しない（宣言が付け直す）。外した後、何をどの付け先から外したかを CloudTrail の記録（`DetachPolicy`。Organizations の記録は us-east-1 に在る）で確かめて Pull Request に書き、外す変更を昇格して宣言を揃える。deny-detection-stop の鍵と alias の文（`DenyTrailKeyChange`・`DenyTrailAliasChange`・`DenyGuardDutyNotificationKeyChange`・`DenyGuardDutyNotificationAliasChange`）も PolicyStaging では試さない。鍵の文は alias の付いた仮の鍵が要り、alias の文は鍵の ARN を持つ要求にだけ当たるからである。dead-letter queue の文（`DenyGuardDutyNotificationQueueChange`）も試さない。PolicyStaging に居るアカウントには queue が無く、存在しない queue への要求が SCP の評価まで届くことを確かめていないからである。これらの文の拒否は広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）が文書を見る（[security-tooling/ADR-0201](../../usecases/security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。広げた policy の付け先を外す変更では、その policy の PolicyStaging の付けが、変更の前後で在るかを見る。最終の付け先に Sandbox を含む policy は、広げた後も PolicyStaging に `<policy>/policy-staging-sandbox` の key で付いている。その policy を `local.final_targets` から消して PolicyStaging で試す一覧へ戻すと、同じ付けの key が `<policy>/policy-staging` に変わる。このときは、広げたときの `moved`（`<policy>/policy-staging` から `<policy>/policy-staging-sandbox` へ）が在ればそれを消し、逆向きの `moved`（`<policy>/policy-staging-sandbox` から `<policy>/policy-staging` へ）を置いて、付けを壊して作り直さずに移す。両方の向きを同時に置かない。最終の付け先に Sandbox を残して、ほかの付け先だけを外す変更では、key は変わらないので `moved` を足さない。最終の付け先から Sandbox だけを外す変更では、PolicyStaging の付けは削除になる。最終の付け先に Sandbox を含まない policy を試す一覧へ戻す変更では、PolicyStaging の付けは作成になる。どちらも `moved` を足さない。どの変更でも、plan で、同じ policy の PolicyStaging の付けに、作成と削除が対で出ないことを確かめる。
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、PolicyStaging では試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。deny-detection-stop の鍵と alias の文（`DenyTrailKeyChange`・`DenyTrailAliasChange`）も PolicyStaging では試さない。鍵の文は alias の付いた仮の鍵が要り、alias の文は鍵の ARN を持つ要求にだけ当たるからである。dead-letter queue の文（`DenyGuardDutyNotificationQueueChange`）も試さない。守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていないからである。これらの文の拒否は広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）が文書を見る（[security-tooling/ADR-0201](../../usecases/security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+`protect-log-vault` の付け先を広げる変更の後は、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、広げた時刻を `SINCE` に UTC で渡して、[audit-evidence 手順書](audit-evidence.md) 3節の書き手の後の確認を行う。その時刻以後の Config の object か replica がまだ無いことだけを示す `❌` は、取り外しの根拠にせず、時間を置いて実行し直す（同 3節。Config の履歴は6時間ごとに届く）。ほかの行に `❌` があるか alarm が鳴れば、`protect-log-vault` を外す変更を昇格する（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。
 
 ### 3.8 メンバーアカウントを作る
 
@@ -314,7 +318,7 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 1. break-glass の role でコンソールに入る（3.6 の手順1・2）
 2. IAM Identity Center の「ユーザー」→ その user →「MFA デバイス」で、失った装置を削除する
 3. user が次のサインインで MFA の装置を登録し直す（3.3 の手順3 の「サインイン時に MFA デバイスの登録を求める」）
-4. break-glass を使ったことを記録し、3.6 の手順4 の出力と一緒に残す
+4. break-glass を使ったことを記録し、3.6 の手順5 の出力と一緒に残す
 
 ### 3.14 管理アカウントと security・log-archive の root と dev・stg・prd の identity root を手元から apply する <!-- v1.0.0 で削除: #141 -->
 
@@ -334,14 +338,14 @@ v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`�
 6. 表示を読み、当ててよければ `make local-apply-<env>-identity`（workload root は `make local-apply-<env>-workload`）を実行する。5 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 5 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
 7. apply が途中で落ちて lock が残ったら、`LOCK_ID` を、端末に出た全文の置き場（`tmp/local/apply/` の下）の Lock Info から ID だけ拾い、`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=<root の dir> force-unlock <LOCK_ID>` を実行する（root の dir は identity root が `env/<env>/identity`、workload root が `env/<env>`。5 の init が残した backend の設定を使う）。その後に 5 からやり直す <!-- v1.0.0 で削除: #141 -->
 8. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
-9. 使った日・アカウント・目的を記録し、3.6 の手順4 の出力と一緒に残す。break-glass の user のサインインと role の引き受けは、security の Slack の channel に通知される（3.6 の手順3） <!-- v1.0.0 で削除: #141 -->
+9. 使った日・アカウント・目的を記録し、3.6 の手順5 の出力と一緒に残す。break-glass の user のサインインと role の引き受けは、security の Slack の channel に通知される（3.6 の手順3） <!-- v1.0.0 で削除: #141 -->
 10. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->
 
 SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付いた後は、break-glass の role によるそれらの resource の変更は拒まれる（AccessDenied）。その変更は CI の経路で当てる。 <!-- v1.0.0 で削除: #141 -->
 
 ### 3.15 EC2 の declarative policy を付ける前に account status report を見る
 
-`ec2-defaults`（EC2 の declarative policy）の付け先を広げる変更の前に、広げる先ごとに行う（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）。report は組織で同時に1つしか走らず、数時間かかりうるので、広げる先が複数なら1つずつ順に行う。前提は、3.9 で `ec2.amazonaws.com` の信頼アクセスが有効であることと、`env/admin/identity` の apply が report の Bucket・鍵・role を作り終えていること（[organization-baseline/ADR-0102](../../usecases/organization-baseline/docs/adr/0102-ec2-account-status-report.md)）である。profile は上の「account status report の role の profile」を使う。
+`ec2-defaults`（EC2 の declarative policy）の付け先を広げる変更の前に、広げる先ごとに行う（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定7）。新しい組織の立ち上げでは、段4 の apply が付け先のアカウントを作るのと同じ変更で `ec2-defaults` を付けるので、付けた後に行う（同 決定7。作ったアカウントは resource を持たない）。report は組織で同時に1つしか走らず、数時間かかりうるので、広げる先が複数なら1つずつ順に行う。前提は、3.9 で `ec2.amazonaws.com` の信頼アクセスが有効であることと、`env/admin/identity` の apply が report の Bucket・鍵・role を作り終えていること（[organization-baseline/ADR-0102](../../usecases/organization-baseline/docs/adr/0102-ec2-account-status-report.md)）である。profile は上の「account status report の role の profile」を使う。
 
 1. report を始める。対象は、メンバーアカウントの env（`MEMBER_ENV`）か、Root の直下の OU の名前（`OU`）のちょうど1つである。入口は、資格情報が管理アカウントの report の role のセッションであること、`ec2.amazonaws.com` の信頼アクセスが有効であること、走っている report が組織に無いことを確かめ、対象と出力先の Bucket を示し、project の名前の入力を受けてから始める。始めた report の `ReportId` を出す
 
@@ -413,6 +417,7 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
    項目の `❌` と、判定できずに止まったことは、終了コードではなく出力で見分ける。`make` は、入口が 0 以外で終われば、どちらも同じ終了コードで終わる。`# 判定した組` の行が在れば項目の `❌` で、無ければ判定できずに止まっている。
 
    応答の field の名前（2 の表の key と `ManagedBy`、IMDS の `AccountLevel`）と `ManagedBy` の値（`account`・`declarative-policy`）は、EC2 API Reference の応答の element を CLI が出す PascalCase の名前で読むという仮説で、実環境の応答とはまだ照らしていない。既定を持たないことを表す値は `ModifyInstanceMetadataDefaults` の要求の値で、`GetInstanceMetadataDefaults` の応答がその値を返すかも照らしていない。policy が効く前の `AccountLevel` が、課した項目の field そのものを持たないときは、入口は項目の `❌` にせず、判定できずに止まる。止まった行の field の名前が実際の応答と合わなければ、`scripts/setup` の対応を直す Pull Request を出す。出力（ID を持たない）は、付け先を広げた Pull Request に書く
+6. 付け先を広げた後に、付け先を変えた apply の後に走った、広げた先のアカウントの CI の apply（sandbox は `sandbox-apply`）が、`ec2-defaults` の課す設定の変更で落ちていないことを見る。変更の無い apply の成功は、何も示さない。課した値は 5 の入口で見る。落ちた run が在れば、付け先を広げた Pull Request に書き、付け先を外す変更を昇格する（PolicyStaging の付けの扱いは 3.7 の末尾）
 
 走っている report を止めるときは、確認の入力の後に止める入口を使う。止めた report は 2 で `❌` になる。
 

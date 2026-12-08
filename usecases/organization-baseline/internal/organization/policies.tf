@@ -266,26 +266,11 @@ locals {
             "events:PutRule",
             "events:PutTargets",
             "events:RemoveTargets",
-            "iam:AttachRolePolicy",
-            "iam:DeleteRole",
-            "iam:DeleteRolePermissionsBoundary",
-            "iam:DeleteRolePolicy",
-            "iam:DetachRolePolicy",
-            "iam:PutRolePermissionsBoundary",
-            "iam:PutRolePolicy",
-            "iam:UpdateAssumeRolePolicy",
-            "scheduler:DeleteSchedule",
-            "scheduler:DeleteScheduleGroup",
-            "scheduler:UpdateSchedule",
           ]
           Resource = [
             "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}-*",
-            "arn:aws:iam::*:role/${local.guardduty_notification}-fwd",
-            "arn:aws:iam::*:role/${local.guardduty_notification}-hb",
-            "arn:aws:scheduler:*:*:schedule-group/${local.guardduty_notification}-*",
-            "arn:aws:scheduler:*:*:schedule/${local.guardduty_notification}-*/*",
           ]
           Condition = local.detection_exception
         },
@@ -304,6 +289,20 @@ locals {
           Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*"
           # sts:AssumeRoot の root のセッションの回復（queue policy の解除）は拒まない（organization-baseline/ADR-0101 決定8、PLAN-ORG-04）。
           Condition = merge(local.detection_exception, { Null = { "aws:AssumedRoot" = "true" } })
+        },
+        {
+          Sid       = "DenyGuardDutyNotificationKeyChange"
+          Effect    = "Deny"
+          Action    = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+          Resource  = "arn:aws:kms:*:*:key/*"
+          Condition = merge(local.detection_exception, { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.guardduty_notification}-*" } })
+        },
+        {
+          Sid       = "DenyGuardDutyNotificationAliasChange"
+          Effect    = "Deny"
+          Action    = ["kms:DeleteAlias", "kms:UpdateAlias"]
+          Resource  = "arn:aws:kms:*:*:alias/${local.guardduty_notification}-*"
+          Condition = local.detection_exception
         },
       ]
     }
@@ -620,6 +619,7 @@ locals {
   # 最終の付け先へ広げた policy と、その OU（organization-baseline/ADR-0101 決定5〜7）。広げた policy は、最終の付け先に
   # Sandbox を含むものだけを PolicyStaging にも付けたままにする（同 決定4。試しの間の sandbox に Sandbox の policy を効かせる）。
   final_targets = {
+    deny-state-write               = ["Security", "Workloads", "Sandbox"]
     protect-governance-roles       = ["Security", "Workloads", "Sandbox"]
     deny-root-user                 = ["Security", "Workloads", "Sandbox"]
     deny-iam-user                  = ["Security", "Workloads"]
@@ -629,6 +629,8 @@ locals {
     deny-enable-region             = ["Security", "Workloads", "Sandbox"]
     data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
     data-perimeter-prod-principals = ["Prod"]
+    data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
+    ec2-defaults                   = ["Sandbox"]
   }
 
   ou_ids = merge(
@@ -640,9 +642,6 @@ locals {
   attachments = merge(
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
-      "deny-state-write",
-      "data-perimeter-prod-resources",
-      "ec2-defaults",
       "deny-detection-stop",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
@@ -697,4 +696,19 @@ moved {
 moved {
   from = aws_organizations_policy_attachment.this["deny-enable-region/policy-staging"]
   to   = aws_organizations_policy_attachment.this["deny-enable-region/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["deny-state-write/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["deny-state-write/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["ec2-defaults/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["ec2-defaults/policy-staging-sandbox"]
 }

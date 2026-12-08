@@ -1976,7 +1976,11 @@
           ]
         },
         "optional": false,
-        "parent_arguments": {},
+        "parent_arguments": {
+          "aws_sqs_queue": {
+            "policy": null
+          }
+        },
         "whole_document": true
       },
       "aws_sqs_queue_redrive_allow_policy": {
@@ -1986,7 +1990,11 @@
           ]
         },
         "optional": false,
-        "parent_arguments": {},
+        "parent_arguments": {
+          "aws_sqs_queue": {
+            "redrive_allow_policy": null
+          }
+        },
         "whole_document": true
       },
       "aws_sqs_queue_redrive_policy": {
@@ -1996,7 +2004,11 @@
           ]
         },
         "optional": false,
-        "parent_arguments": {},
+        "parent_arguments": {
+          "aws_sqs_queue": {
+            "redrive_policy": null
+          }
+        },
         "whole_document": true
       },
       "aws_ssoadmin_account_assignment": {
