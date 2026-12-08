@@ -115,6 +115,7 @@ const (
 				{ Sid = "DenyTrailAliasChange", Action = ["kms:DeleteAlias"], Resource = "arn:aws:kms:*:*:alias/${local.detection_prefix}*" },
 				{ Sid = "DenyTrailRoleChange", Action = ["iam:DeleteRolePolicy"], Resource = "arn:aws:iam::*:role/${local.detection_prefix}*" },
 				{ Sid = "DenyGuardDutyNotificationChange", Action = ["iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy"], Resource = ["arn:aws:iam::*:role/${local.guardduty_notification}-fwd"] },
+				{ Sid = "DenyGuardDutyNotificationQueueChange", Action = ["sqs:DeleteQueue"], Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*" },
 			]
 		}
 	}
