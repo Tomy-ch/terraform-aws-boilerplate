@@ -1508,9 +1508,11 @@ test_violation_detection_root_session_spared_elsewhere if {
 test_violation_detection_extra_statement_with_root_session_condition if {
 	rule := {"Sid": "X", "Effect": "Deny", "Action": ["events:PutRule"], "Resource": [notification_rule], "Condition": queue_exception}
 	detection_has(array.concat(detection_statements, [rule]), "[PLAN-ORG-12] deny-detection-stop の文が events:putrule を notification-rule について、決定の条件の演算子")
-	every c in [{"Null": {"aws:AssumedRoot": "true"}}, detection_exception, queue_exception] {
-		stop := {"Sid": "Y", "Effect": "Deny", "Action": ["cloudtrail:StopLogging"], "Resource": detection_statements[4].Resource, "Condition": c}
-		detection_has(array.concat(detection_statements, [stop]), "[PLAN-ORG-12] deny-detection-stop の文が cloudtrail:stoplogging を trail について、条件つきで拒みます")
+	every a in ["cloudtrail:StopLogging", "cloudtrail:DeleteTrail"] {
+		every c in [{"Null": {"aws:AssumedRoot": "true"}}, detection_exception, queue_exception, {}, null] {
+			stop := {"Sid": "Y", "Effect": "Deny", "Action": [a], "Resource": detection_statements[4].Resource, "Condition": c}
+			detection_has(array.concat(detection_statements, [stop]), sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を trail について、条件つきで拒みます", [lower(a)]))
+		}
 	}
 	value := {"Sid": "Z", "Effect": "Deny", "Action": ["sqs:DeleteQueue"], "Resource": [notification_queue], "Condition": object.union(detection_exception, {"Null": {"aws:AssumedRoot": "false"}})}
 	detection_has(array.concat(detection_statements, [value]), "[PLAN-ORG-12] deny-detection-stop の条件 Null")
@@ -1544,6 +1546,9 @@ test_violation_detection_notification_schedule_any_group if {
 	narrow := "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/heartbeat"
 	detection_has(notification_replacing(notification_schedule, [narrow]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [narrow]))
 	detection_has(notification_replacing(notification_schedule, [narrow]), "[PLAN-ORG-12] deny-detection-stop が scheduler:deleteschedule を notification-schedule について拒んでいません")
+	one_group := "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-hb/*"
+	detection_has(notification_replacing(notification_schedule, [one_group]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [one_group]))
+	detection_has(notification_replacing(notification_schedule, [one_group]), "[PLAN-ORG-12] deny-detection-stop が scheduler:deleteschedule を notification-schedule について拒んでいません")
 	narrow_group := "arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-hb"
 	detection_has(notification_replacing(notification_schedule_group, [narrow_group]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [narrow_group]))
 	detection_has(notification_replacing(notification_schedule_group, [narrow_group]), "[PLAN-ORG-12] deny-detection-stop が scheduler:deleteschedulegroup を notification-schedule-group について拒んでいません")

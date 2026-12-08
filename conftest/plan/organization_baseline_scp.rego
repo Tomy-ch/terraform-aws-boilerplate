@@ -1022,7 +1022,7 @@ deny contains msg if {
 	some pair in detection_unconditional
 	pair[0] in lib.lower_all(object.get(s, "Action", []))
 	detection_statement_resource(s, pair[1])
-	count(object.keys(object.get(s, "Condition", {}))) > 0
+	"Condition" in object.keys(s)
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を %s について、条件つきで拒みます", pair)
 }
 
