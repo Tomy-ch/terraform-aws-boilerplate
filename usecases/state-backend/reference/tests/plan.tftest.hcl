@@ -52,6 +52,48 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "dev"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "stg"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "555555555555" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "prd"
+
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "666666666666" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 run "reference_bucket_name" {
   command = plan
 
