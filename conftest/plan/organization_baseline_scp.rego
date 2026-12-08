@@ -830,11 +830,15 @@ detection_resources := {
 	"notification-rule": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty$`, [detection_project]),
 	"notification-rule-prefix": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty-\*$`, [detection_project]),
 	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-\*$`, [detection_project]),
-	"notification-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-fwd$`, [detection_project]),
-	"notification-scheduler-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-hb$`, [detection_project]),
-	"notification-schedule-group": sprintf(`^arn:aws:scheduler:\*:\*:schedule-group/%s-security-sec-guardduty-\*$`, [detection_project]),
-	"notification-schedule": sprintf(`^arn:aws:scheduler:\*:\*:schedule/%s-security-sec-guardduty-\*/\*$`, [detection_project]),
 	"notification-queue": sprintf(`^arn:aws:sqs:\*:\*:%s-security-sec-guardduty-\*$`, [detection_project]),
+	"notification-key": `^arn:aws:kms:\*:\*:key/\*$`,
+	"notification-alias": sprintf(`^arn:aws:kms:\*:\*:alias/%s-security-sec-guardduty-\*$`, [detection_project]),
+}
+
+# 鍵の文は2つで、Resource はどちらも key/* である。どの鍵の文かは、kms:ResourceAliases の値で分かれる。
+detection_key_aliases := {
+	"key": sprintf("alias/%s*", [detection_prefix]),
+	"notification-key": sprintf("alias/%s-security-sec-guardduty-*", [detection_project]),
 }
 
 # Resource "*" の文が拒んでよいサービス。ほかのサービスの Action を拒むと、sandbox の掃除を妨げる。
@@ -877,9 +881,15 @@ detection_required contains [a, "alarm"] if {
 	some a in {"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putmetricalarm"}
 }
 
-detection_required contains [a, "key"] if some a in {"kms:disablekey", "kms:putkeypolicy", "kms:schedulekeydeletion"}
+detection_required contains [a, kind] if {
+	some kind, _ in detection_key_aliases
+	some a in {"kms:disablekey", "kms:putkeypolicy", "kms:schedulekeydeletion"}
+}
 
-detection_required contains [a, "alias"] if some a in {"kms:deletealias", "kms:updatealias"}
+detection_required contains [a, kind] if {
+	some kind in {"alias", "notification-alias"}
+	some a in {"kms:deletealias", "kms:updatealias"}
+}
 
 detection_required contains [a, "role"] if {
 	some a in {
@@ -897,20 +907,6 @@ detection_required contains [a, "notification-alarm"] if {
 	some a in {"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putmetricalarm"}
 }
 
-detection_required contains [a, kind] if {
-	some kind in {"notification-role", "notification-scheduler-role"}
-	some a in {
-		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy", "iam:detachrolepolicy",
-		"iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
-	}
-}
-
-# schedule と schedule group は1つの文の Resource に並ぶので、3つの Action はどちらの種類とも組になる。
-detection_required contains [a, kind] if {
-	some kind in {"notification-schedule", "notification-schedule-group"}
-	some a in {"scheduler:deleteschedule", "scheduler:deleteschedulegroup", "scheduler:updateschedule"}
-}
-
 detection_required contains [a, "notification-queue"] if {
 	some a in {
 		"sqs:addpermission", "sqs:deletemessage", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission",
@@ -920,11 +916,25 @@ detection_required contains [a, "notification-queue"] if {
 
 detection_unconditional := {["cloudtrail:deletetrail", "trail"], ["cloudtrail:stoplogging", "trail"]}
 
-detection_operators(kind) := {"ArnNotLike", "ForAnyValue:StringLike"} if kind == "key"
+detection_operators(kind) := {"ArnNotLike", "ForAnyValue:StringLike"} if detection_key_aliases[kind]
 
 detection_operators(kind) := {"ArnNotLike", "Null"} if kind == "notification-queue"
 
-detection_operators(kind) := {"ArnNotLike"} if not kind in {"key", "notification-queue"}
+detection_operators(kind) := {"ArnNotLike"} if {
+	not detection_key_aliases[kind]
+	kind != "notification-queue"
+}
+
+# 鍵の文が、その種類の鍵の alias だけを名指すこと。鍵でない種類は、この条件を持たない。
+detection_kind_condition(_, kind) if not detection_key_aliases[kind]
+
+detection_kind_condition(s, kind) if {
+	values := lib.as_array(s.Condition["ForAnyValue:StringLike"]["kms:ResourceAliases"])
+	count(values) > 0
+	every v in values {
+		v == detection_key_aliases[kind]
+	}
+}
 
 detection_statement_resource(s, kind) if {
 	some r in lib.as_array(object.get(s, "Resource", []))
@@ -936,6 +946,7 @@ detection_denied contains [a, kind] if {
 	s.Effect == "Deny"
 	some kind, _ in detection_resources
 	detection_statement_resource(s, kind)
+	detection_kind_condition(s, kind)
 	operators := object.keys(object.get(s, "Condition", {}))
 	count(operators - detection_operators(kind)) == 0
 	every op in detection_operators(kind) {
@@ -1055,7 +1066,7 @@ deny contains msg if {
 	some s in statements("deny-detection-stop")
 	some op, keys in object.get(s, "Condition", {})
 	not detection_condition_shape(op, keys)
-	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の条件 %s が、security のアカウントの CI の apply の role だけを外す形でも、組織の trail の鍵の alias に限る形でも、sts:AssumeRoot の root のセッションを外す形でもありません", [op])
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の条件 %s が、security のアカウントの CI の apply の role だけを外す形でも、組織の trail の鍵か通知の鍵の alias に限る形でも、sts:AssumeRoot の root のセッションを外す形でもありません", [op])
 }
 
 detection_condition_shape("ArnNotLike", keys) if {
@@ -1072,8 +1083,19 @@ detection_condition_shape("ForAnyValue:StringLike", keys) if {
 	object.keys(keys) == {"kms:ResourceAliases"}
 	count(lib.as_array(keys["kms:ResourceAliases"])) > 0
 	every v in lib.as_array(keys["kms:ResourceAliases"]) {
-		v == sprintf("alias/%s*", [detection_prefix])
+		some _, alias in detection_key_aliases
+		v == alias
 	}
+}
+
+# 1つの文が2つの鍵の alias を名指すと、どちらの鍵の文としても数えない。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	"ForAnyValue:StringLike" in object.keys(object.get(s, "Condition", {}))
+	every kind, _ in detection_key_aliases {
+		not detection_kind_condition(s, kind)
+	}
+	msg := "[PLAN-ORG-12] deny-detection-stop の鍵の文の kms:ResourceAliases が、組織の trail の鍵か通知の鍵のどちらか1つを名指していません"
 }
 
 deny contains msg if {

@@ -266,26 +266,11 @@ locals {
             "events:PutRule",
             "events:PutTargets",
             "events:RemoveTargets",
-            "iam:AttachRolePolicy",
-            "iam:DeleteRole",
-            "iam:DeleteRolePermissionsBoundary",
-            "iam:DeleteRolePolicy",
-            "iam:DetachRolePolicy",
-            "iam:PutRolePermissionsBoundary",
-            "iam:PutRolePolicy",
-            "iam:UpdateAssumeRolePolicy",
-            "scheduler:DeleteSchedule",
-            "scheduler:DeleteScheduleGroup",
-            "scheduler:UpdateSchedule",
           ]
           Resource = [
             "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}-*",
-            "arn:aws:iam::*:role/${local.guardduty_notification}-fwd",
-            "arn:aws:iam::*:role/${local.guardduty_notification}-hb",
-            "arn:aws:scheduler:*:*:schedule-group/${local.guardduty_notification}-*",
-            "arn:aws:scheduler:*:*:schedule/${local.guardduty_notification}-*/*",
           ]
           Condition = local.detection_exception
         },
@@ -304,6 +289,20 @@ locals {
           Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*"
           # sts:AssumeRoot の root のセッションの回復（queue policy の解除）は拒まない（organization-baseline/ADR-0101 決定8、PLAN-ORG-04）。
           Condition = merge(local.detection_exception, { Null = { "aws:AssumedRoot" = "true" } })
+        },
+        {
+          Sid       = "DenyGuardDutyNotificationKeyChange"
+          Effect    = "Deny"
+          Action    = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+          Resource  = "arn:aws:kms:*:*:key/*"
+          Condition = merge(local.detection_exception, { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.guardduty_notification}-*" } })
+        },
+        {
+          Sid       = "DenyGuardDutyNotificationAliasChange"
+          Effect    = "Deny"
+          Action    = ["kms:DeleteAlias", "kms:UpdateAlias"]
+          Resource  = "arn:aws:kms:*:*:alias/${local.guardduty_notification}-*"
+          Condition = local.detection_exception
         },
       ]
     }

@@ -51,6 +51,8 @@ var stagingUntestedSids = []stagingUntested{
 	{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
 	{"DenyTrailKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 	{"DenyTrailAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
+	{"DenyGuardDutyNotificationKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
+	{"DenyGuardDutyNotificationAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 	{"DenyGuardDutyNotificationQueueChange", "守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていない。届かなければ、拒否でない応答を拒否の欠落と読み違える。文の形は PLAN-ORG-12 と Unit Test の文の完全一致が、sts:AssumeRoot の回復の Action を root のセッションに拒まないことは PLAN-ORG-04 が見る（security-tooling/ADR-0201）"},
 }
 
@@ -463,6 +465,11 @@ func (n stagingNames) detectionName() string {
 	return n.decl.detectionPrefix + stagingSuffix
 }
 
+// notificationName は、GuardDuty の通知の構成物の名前の形をした、存在しないはずの名前。
+func (n stagingNames) notificationName() string {
+	return n.decl.guardDutyNotification + stagingSuffix
+}
+
 // trailARN は、sandbox のアカウントの、組織の trail の名前を持つ trail の ARN。sandbox には無いはずである。
 func (n stagingNames) trailARN() string {
 	return n.arn("cloudtrail", n.region, "trail/"+n.decl.trailName)
@@ -505,6 +512,45 @@ func deleteRolePolicyProbe(policy, sid string, role func(n stagingNames) string)
 			// 一覧の欄の無い応答は、無いと確かめられないので持つとして扱う。
 			if resp.PolicyNames == nil || slices.Contains(*resp.PolicyNames, n.probeName()) {
 				return "role " + role(n) + " が inline policy " + n.probeName() + " を持つ", nil
+			}
+
+			return "", nil
+		},
+	}
+}
+
+// alarmProbe は、deny-detection-stop の文を試す、存在しない alarm の削除。その名前の alarm が在れば試さない。
+func alarmProbe(sid string, name func(n stagingNames) string) stagingProbe {
+	return stagingProbe{
+		policy: "deny-detection-stop", sid: sid, action: "cloudwatch:DeleteAlarms", operation: "DeleteAlarms",
+		resource: func(n stagingNames) string { return n.arn("cloudwatch", n.region, "alarm:"+name(n)) },
+		args: func(n stagingNames) []string {
+			return []string{"cloudwatch", "delete-alarms", "--alarm-names", name(n)}
+		},
+		pre: func(c *client, n stagingNames) (string, error) {
+			var resp struct {
+				Metric    *[]struct{} `json:"MetricAlarms"`
+				Composite *[]struct{} `json:"CompositeAlarms"`
+				Log       *[]struct{} `json:"LogAlarms"`
+			}
+
+			// 種類を指定しない読み取りは metric alarm だけを返す。
+			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", name(n), "--alarm-types", "MetricAlarm", "CompositeAlarm", "LogAlarm"); err != nil {
+				return "", err
+			}
+
+			count, read := 0, false
+
+			for _, l := range []*[]struct{}{resp.Metric, resp.Composite, resp.Log} {
+				if l != nil {
+					count, read = count+len(*l), true
+				}
+			}
+
+			// 応答が空の種類の欄を省くかは確かめていない。省く応答で試しを止めないように、3つの欄がどれも無いときだけ、無いと
+			// 確かめられないとする。
+			if !read || count > 0 {
+				return "alarm " + name(n) + " が在る", nil
 			}
 
 			return "", nil
@@ -644,86 +690,9 @@ var stagingProbes = []stagingProbe{
 			return "", nil
 		},
 	},
-	{
-		policy: "deny-detection-stop", sid: "DenyTrailAlarmChange", action: "cloudwatch:DeleteAlarms", operation: "DeleteAlarms",
-		resource: func(n stagingNames) string { return n.arn("cloudwatch", n.region, "alarm:"+n.detectionName()) },
-		args: func(n stagingNames) []string {
-			return []string{"cloudwatch", "delete-alarms", "--alarm-names", n.detectionName()}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			var resp struct {
-				Metric    *[]struct{} `json:"MetricAlarms"`
-				Composite *[]struct{} `json:"CompositeAlarms"`
-				Log       *[]struct{} `json:"LogAlarms"`
-			}
-
-			// 種類を指定しない読み取りは metric alarm だけを返す。
-			if err := c.read(&resp, "cloudwatch", "describe-alarms", "--alarm-names", n.detectionName(), "--alarm-types", "MetricAlarm", "CompositeAlarm", "LogAlarm"); err != nil {
-				return "", err
-			}
-
-			count, read := 0, false
-
-			for _, l := range []*[]struct{}{resp.Metric, resp.Composite, resp.Log} {
-				if l != nil {
-					count, read = count+len(*l), true
-				}
-			}
-
-			// 応答が空の種類の欄を省くかは確かめていない。省く応答で試しを止めないように、3つの欄がどれも無いときだけ、無いと
-			// 確かめられないとする。
-			if !read || count > 0 {
-				return "alarm " + n.detectionName() + " が在る", nil
-			}
-
-			return "", nil
-		},
-	},
+	alarmProbe("DenyTrailAlarmChange", func(n stagingNames) string { return n.detectionName() }),
 	deleteRolePolicyProbe("deny-detection-stop", "DenyTrailRoleChange", func(n stagingNames) string { return n.detectionName() }),
-	deleteRolePolicyProbe("deny-detection-stop", "DenyGuardDutyNotificationChange", forwardRole),
-	// permissions boundary の削除は、role が在れば、拒まれなかったときに boundary を外す。名指すのは試し専用の名前ではなく
-	// 転送の role の名前そのものなので、role が無いことを、GetRole の応答の code と操作の名前の完全一致で読んでから打つ。
-	{
-		policy: "deny-detection-stop", sid: "DenyGuardDutyNotificationChange",
-		action: "iam:DeleteRolePermissionsBoundary", operation: "DeleteRolePermissionsBoundary",
-		resource: func(n stagingNames) string { return n.arn("iam", "", "role/"+forwardRole(n)) },
-		args: func(n stagingNames) []string {
-			return []string{"iam", "delete-role-permissions-boundary", "--role-name", forwardRole(n)}
-		},
-		pre: func(c *client, n stagingNames) (string, error) {
-			absent, err := roleAbsent(c, forwardRole(n))
-			if err != nil || absent {
-				return "", err
-			}
-
-			return "role " + forwardRole(n) + " が在る", nil
-		},
-	},
-}
-
-// roleAbsent は、role が無いことを、iam get-role の失敗の code が NoSuchEntity で、操作の名前が GetRole であることで読む。
-// 成功は在る（false）。別の code の失敗と、code を読めない失敗は、無いと確かめられないので、その失敗を返す。失敗の文は
-// stderr の先頭に在るものだけを読む（ほかの失敗の文が、その中に同じ形の文を引くことがある）。
-func roleAbsent(c *client, role string) (bool, error) {
-	res, err := c.call("", "iam", "get-role", "--role-name", role)
-	if err == nil {
-		return false, nil
-	}
-
-	if !xerrors.Is(err, errAWSFailed) {
-		return false, err
-	}
-
-	if !strings.HasPrefix(strings.TrimSpace(res.stderr), "An error occurred ("+noSuchEntity+") when calling the GetRole operation") {
-		return false, err
-	}
-
-	return true, nil
-}
-
-// forwardRole は、GuardDuty の通知の転送の role の名前。sandbox には無いはずである。
-func forwardRole(n stagingNames) string {
-	return n.decl.guardDutyNotification + "-fwd"
+	alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.notificationName() }),
 }
 
 // inspectorFilterARN は、sandbox のアカウントの、存在しないはずの Inspector の filter の ARN。
