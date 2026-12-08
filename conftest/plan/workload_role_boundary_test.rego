@@ -119,7 +119,7 @@ test_pass_nested_module_prefix if {
 test_real_declaration_modules_in_security_root if {
 	rcs := [
 		role("module.ops_notification.module.heartbeat.aws_iam_role.this", "tabp-security-ops-heartbeat", null),
-		role("module.security_tooling.module.trail.aws_iam_role.this", "tabp-security-sec-trail", null),
+		role("module.security_tooling.module.cloudtrail_logs.aws_iam_role.this", "tabp-security-sec-trail", null),
 	]
 	msgs := p.deny with input as fixture.plan(rcs)
 	count({m | some m in msgs; startswith(m, "[PLAN-WRB-00]")}) == 0

@@ -109,21 +109,28 @@ exclusive(path, inst, role_name) if {
 deny contains msg if {
 	some c in lib.changes
 	lib.strip_index(c.rc.address) == cfg.publisher.role
-	is_object(c.rc.change.after)
-	not bounded(c.rc.change.after)
-	msg := sprintf("[PLAN-PUB-05] %s: %s の permissions_boundary %v が、同じアカウントの <name_prefix>-ci-boundary-image-registry ではないか、role の名前が <name_prefix>-ecr- で始まりません（deployment-identity/ADR-0201 決定14・15）", [c.path, c.rc.address, object.get(c.rc.change.after, "permissions_boundary", null)])
+	not bounded(c)
+	got := [b | b := c.rc.change.after.permissions_boundary]
+	msg := sprintf("[PLAN-PUB-05] %s: %s の permissions_boundary %v が、同じ partition とアカウントの <name_prefix>-ci-boundary-image-registry ではないか、role の名前が <name_prefix>-ecr- で始まりません（<name_prefix> は同じ instance の repository の名前の / の前。deployment-identity/ADR-0201 決定14・15）", [c.path, c.rc.address, got])
 }
 
-bounded(after) if {
-	b := object.get(after, "permissions_boundary", null)
-	is_string(b)
-	parts := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):policy/(.+)-ci-boundary-image-registry$`, b, 1)
+# name_prefix は repository の名前（<name_prefix>/<論理名>）から取る。boundary の名前から取ると、論理名に -ecr- を含む role で、
+# 別の名前の boundary が通る。
+bounded(c) if {
+	after := c.rc.change.after
+	prefix := split(repository_name(c.path, instance(c.rc.address)), "/")[0]
+	parts := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/(.+)$`, after.permissions_boundary, 1)
 	count(parts) == 1
-	startswith(object.get(after, "name", ""), sprintf("%s-ecr-", [parts[0][2]]))
-	same_account(after, parts[0][1])
+	parts[0][3] == sprintf("%s-ci-boundary-image-registry", [prefix])
+	startswith(after.name, sprintf("%s-ecr-", [prefix]))
+	same_owner(after, parts[0][1], parts[0][2])
 }
 
-# role の ARN が plan で決まらないときは、アカウントの一致を見ない。
-same_account(after, _) if not is_string(object.get(after, "arn", null))
+# role の ARN が plan で決まらないときは、partition とアカウントの一致を見ない。
+same_owner(after, _, _) if not is_string(object.get(after, "arn", null))
 
-same_account(after, account) if split(after.arn, ":")[4] == account
+same_owner(after, partition, account) if {
+	a := split(after.arn, ":")
+	a[1] == partition
+	a[4] == account
+}

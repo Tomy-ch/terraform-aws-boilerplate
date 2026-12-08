@@ -128,9 +128,24 @@ test_violation_publish_on_two_resources if {
 
 with_publisher(after) := fixture.plan(array.concat([base[0], publisher(after)], array.concat(array.slice(base, 2, 4), [policy([publish, login])])))
 
-# role の ARN が plan で決まらないときは、アカウントの一致を見ない。
+# role の ARN が plan で決まらないときは、partition とアカウントの一致を見ない。
 test_pass_boundary_with_unknown_role_arn if {
 	count(p.deny) == 0 with input as with_publisher(object.remove(valid_publisher, ["arn"]))
+}
+
+pub05 := sprintf("[PLAN-PUB-05] p.json: %s.aws_iam_role.publisher の permissions_boundary", [prefix])
+
+named(repo, after) := fixture.plan([rc("aws_ecr_repository", "this", {"name": repo}), publisher(after)])
+
+pub05_of(rcs) := msgs if {
+	deny := p.deny with input as rcs
+	msgs := {m | some m in deny; startswith(m, "[PLAN-PUB-05]")}
+}
+
+# - を含む name_prefix と、aws でない partition。
+test_pass_boundary_with_hyphenated_prefix_in_other_partition if {
+	after := {"name": "my-app-dev-ecr-publish-api", "arn": "arn:aws-us-gov:iam::123456789012:role/my-app-dev-ecr-publish-api", "permissions_boundary": "arn:aws-us-gov:iam::123456789012:policy/my-app-dev-ci-boundary-image-registry"}
+	count(pub05_of(named("my-app-dev/api", after))) == 0
 }
 
 test_violation_boundary if {
@@ -138,15 +153,39 @@ test_violation_boundary if {
 		null,
 		"arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-ops-notification",
 		"arn:aws:iam::210987654321:policy/tabp-dev-ci-boundary-image-registry",
+		"arn:aws-us-gov:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry",
 		"arn:aws:iam::123456789012:policy/tabp-stg-ci-boundary-image-registry",
+		"arn:aws:iam::123456789012:policy/path/tabp-dev-ci-boundary-image-registry",
 		"arn:aws:iam::aws:policy/AdministratorAccess",
 	] {
 		msgs := p.deny with input as with_publisher(object.union(valid_publisher, {"permissions_boundary": b}))
-		fixture.has(sprintf("[PLAN-PUB-05] p.json: %s.aws_iam_role.publisher の permissions_boundary", [prefix]), msgs)
+		fixture.has(pub05, msgs)
 	}
 }
 
 test_violation_boundary_absent if {
 	msgs := p.deny with input as with_publisher(object.remove(valid_publisher, ["permissions_boundary"]))
-	fixture.has("[PLAN-PUB-05]", msgs)
+	fixture.has(pub05, msgs)
+}
+
+# 論理名に -ecr- を含む role。boundary の名前から name_prefix を取る判定は、この boundary を通す。
+test_violation_boundary_named_after_role_prefix if {
+	after := {"name": "tabp-dev-ecr-publish-foo-ecr-bar", "permissions_boundary": "arn:aws:iam::123456789012:policy/tabp-dev-ecr-publish-foo-ci-boundary-image-registry"}
+	count(pub05_of(named("tabp-dev/foo-ecr-bar", after))) == 1
+	count(pub05_of(named("tabp-dev/foo-ecr-bar", object.union(after, {"permissions_boundary": boundary})))) == 0
+}
+
+test_violation_boundary_undecided if {
+	every after in [
+		object.remove(valid_publisher, ["name"]),
+		object.union(valid_publisher, {"name": "tabp-stg-ecr-publish-api"}),
+		null,
+	] {
+		count(pub05_of(with_publisher(after))) == 1
+	}
+}
+
+# repository の名前が plan で決まらないと、name_prefix を取れない。
+test_violation_boundary_without_repository_name if {
+	count(pub05_of(named(null, valid_publisher))) == 1
 }
