@@ -415,6 +415,11 @@ run "replica_policy_length" {
   }
 
   assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Resource if s.Sid == "CloudwatchDescribeAlarms"] == ["arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:*"]
+    error_message = "alarm の列挙の文の Resource が、入力の partition・リージョン・アカウントの alarm:* ではありません。"
+  }
+
+  assert {
     condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 2
     error_message = "検証の role の managed policy が、器の2枚ではありません（決定21 の上限は 10 枚）。"
   }

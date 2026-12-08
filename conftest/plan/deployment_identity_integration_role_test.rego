@@ -950,6 +950,9 @@ test_violation_alarm_listing_widened if {
 		[{"Resource": "arn:aws:cloudwatch:*:111111111111:alarm:*"}, "arn:aws:cloudwatch:*:111111111111:alarm:*"],
 		[{"Resource": "arn:aws:cloudwatch:us-east-1:111111111111:alarm:*"}, "arn:aws:cloudwatch:us-east-1:111111111111:alarm:*"],
 		[{"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:*"}, "arn:aws:cloudwatch:ap-northeast-1:111111111111:*"],
+		[{"Resource": "arn:aws:cloudwatch:ap-northeast-1:222222222222:alarm:*"}, "arn:aws:cloudwatch:ap-northeast-1:222222222222:alarm:*"],
+		[{"Resource": "arn:aws-cn:cloudwatch:ap-northeast-1:111111111111:alarm:*"}, "arn:aws-cn:cloudwatch:ap-northeast-1:111111111111:alarm:*"],
+		[{"Resource": [listing, listing]}, listing],
 	] {
 		changed := [x | some s in page_2; x := set(s, [{}, c[0]][to_number(s.Sid == "CloudwatchDescribeAlarms")])]
 		msgs := messages_for(with_pages(array.concat([page(0, page_1), page(1, changed)], attachments_ok)))
