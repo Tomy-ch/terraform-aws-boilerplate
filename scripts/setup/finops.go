@@ -99,10 +99,10 @@ func isJSONNull(raw json.RawMessage) bool {
 }
 
 // budgetsQuery は、describe-budgets の応答から、一覧と続きの token を値を変えずに取り出す aws CLI の --query。
-// Budgets の API は、予算の無いアカウントに field の無い応答を返し、aws CLI はそのとき何も出力しない。--query を渡すと、
-// aws CLI は応答を受けたときに必ず2つの key を持つ object を出し、応答に無い field は null になる。入口は、この null を
-// 0件として読み、何も出力されなかったときは失敗にする。field の無い応答が、予算が無いからなのか、aws CLI が知らない形の
-// 応答だからなのかは、aws CLI の出力からは分けられない。
+// 予算の無いアカウントでは、aws CLI は --query が無いと何も出力しない（終了コード 0）。--query を渡すと、aws CLI は
+// 射影まで済んだときに2つの key を持つ object を出し、応答に無い field は null になる。入口は、この null を0件として
+// 読み、何も出力されなかったときは失敗にする。aws CLI は、知らない field だけの応答と JSON として読めない本文でも
+// 同じ null を出すので、それらを予算が無い応答から分けることは、aws CLI の出力からはできない。
 const budgetsQuery = "{Budgets: Budgets, NextToken: NextToken}"
 
 // budgetCount は、account の予算の数を返す。aws CLI の続き読みは止め、続きの頁は token で読む。

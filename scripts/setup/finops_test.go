@@ -21,8 +21,10 @@ const (
 	finopsSubscriptionARN = "arn:aws:ce::111111111111:anomalysubscription/9e8d7c6b-marker-subscription"
 	noMonitors            = `{"AnomalyMonitors":[]}`
 	noSubscriptions       = `{"AnomalySubscriptions":[]}`
-	getBudgets            = "budgets describe-budgets --account-id 111111111111 --no-paginate --query " + budgetsQuery
-	noBudgets             = `{"Budgets":null,"NextToken":null}`
+	// 式は、実装の定数を参照せずに字面で持つ（式を変えると、偽の aws が応答を引けずにテストが落ちる）。
+	wantBudgetsQuery = "{Budgets: Budgets, NextToken: NextToken}"
+	getBudgets       = "budgets describe-budgets --account-id 111111111111 --no-paginate --query " + wantBudgetsQuery
+	noBudgets        = `{"Budgets":null,"NextToken":null}`
 )
 
 func topicAttributes(arn string) awsResult {
@@ -177,6 +179,7 @@ func Test_checkFinopsPreflight(t *testing.T) {
 		err := checkFinopsPreflight(opsOptions(opsFiles()), testClient(f), &out)
 		require.ErrorIs(t, err, errAWSResponse)
 		assert.Empty(t, out.String())
+		assert.Equal(t, []string{getBudgets, getBudgets + " --next-token t1"}, f.joined()[4:])
 	})
 
 	denied := func(operation string) string {
@@ -483,7 +486,7 @@ func Test_pagedItems(t *testing.T) {
 	t.Parallel()
 
 	budgets := pagedList{
-		args:  []string{"budgets", "describe-budgets", "--account-id", "111111111111", "--no-paginate", "--query", budgetsQuery},
+		args:  []string{"budgets", "describe-budgets", "--account-id", "111111111111", "--no-paginate", "--query", wantBudgetsQuery},
 		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken", nullable: true,
 	}
 	strict := budgets
@@ -606,7 +609,7 @@ func Test_budgetCount(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{
-			"budgets describe-budgets --account-id 222222222222 --no-paginate --query " + budgetsQuery: ok(`{"Budgets":[` + budgetJSON() + `,` + budgetJSON() + `]}`),
+			"budgets describe-budgets --account-id 222222222222 --no-paginate --query " + wantBudgetsQuery: ok(`{"Budgets":[` + budgetJSON() + `,` + budgetJSON() + `]}`),
 		})
 		n, err := budgetCount(testClient(f), "222222222222")
 		require.NoError(t, err)
