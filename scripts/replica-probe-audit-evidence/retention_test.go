@@ -58,8 +58,22 @@ func Test_retention(t *testing.T) {
 			"s3api put-object --bucket " + landingBucket + " --key " + probeKey + " --body " + filepath.Join(work, probeFile) + tail,
 		}, h.aws.Calls)
 		assert.Equal(t, "replica-test probe\n", string(h.fs.Files[filepath.Join(work, probeFile)]))
-		assert.Equal(t, []string{"s3api", "list-objects-v2", "--bucket", vaultBucket, "--max-keys", "1", "--endpoint-url", httpEndpoint, "--region", region, "--output", "json"}, h.aws.CallArgs[2])
-		assert.Equal(t, []string{"s3api", "put-object", "--bucket", landingBucket, "--key", probeKey, "--body", filepath.Join(work, probeFile), "--region", region, "--output", "json"}, h.aws.CallArgs[7])
+		end := []string{"--region", region, "--output", "json"}
+		want := [][]string{
+			{"s3api", "get-object-lock-configuration", "--bucket", vaultBucket},
+			{"s3api", "get-object-lock-configuration", "--bucket", landingBucket},
+			{"s3api", "list-objects-v2", "--bucket", vaultBucket, "--max-keys", "1", "--endpoint-url", httpEndpoint},
+			{"s3api", "list-objects-v2", "--bucket", vaultBucket, "--max-keys", "1"},
+			{"s3api", "list-objects-v2", "--bucket", landingBucket, "--max-keys", "1", "--endpoint-url", httpEndpoint},
+			{"s3api", "list-objects-v2", "--bucket", landingBucket, "--max-keys", "1"},
+			{"s3api", "put-object", "--bucket", vaultBucket, "--key", probeKey, "--body", filepath.Join(work, probeFile)},
+			{"s3api", "put-object", "--bucket", landingBucket, "--key", probeKey, "--body", filepath.Join(work, probeFile)},
+		}
+		for i := range want {
+			want[i] = append(want[i], end...)
+		}
+
+		assert.Equal(t, want, h.aws.CallArgs)
 	})
 
 	for name, c := range map[string]struct {
