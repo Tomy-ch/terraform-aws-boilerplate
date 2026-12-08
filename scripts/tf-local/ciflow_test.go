@@ -24,6 +24,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun/tooltest"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -2361,6 +2362,28 @@ func Test_ciOutputBucketKind(t *testing.T) {
 		assert.Equal(t, "tfplan", ciOutputBucketKind(ciModePlan, "workload"))
 		assert.Equal(t, "tfplan", ciOutputBucketKind(ciModeApply, "identity"))
 		assert.Equal(t, "tfapply", ciOutputBucketKind(ciModeApply, "workload"))
+	})
+
+	t.Run("全文を置く種別と root のどの組でも、lib/tfoutput の置く先と同じ Bucket の種類と key の接頭辞になる", func(t *testing.T) {
+		t.Parallel()
+
+		keys := map[string]func(root string) (string, error){
+			ciModePlan:  func(root string) (string, error) { return planKey("1", "", "2", "3", root) },
+			ciModeDrift: func(root string) (string, error) { return planKey("", "admin", "2", "3", root) },
+			ciModeApply: func(root string) (string, error) { return applyKey("2", "3", root) },
+		}
+
+		for mode, key := range keys {
+			for _, root := range []cientry.Root{cientry.RootIdentity, cientry.RootWorkload} {
+				want, ok := tfoutput.LocationOf(mode, root)
+				require.True(t, ok, mode)
+				assert.Equal(t, want.BucketKind, ciOutputBucketKind(mode, string(root)), mode+" "+string(root))
+
+				got, err := key("admin-" + string(root))
+				require.NoError(t, err)
+				assert.True(t, strings.HasPrefix(got, want.Prefix), got)
+			}
+		}
 	})
 }
 

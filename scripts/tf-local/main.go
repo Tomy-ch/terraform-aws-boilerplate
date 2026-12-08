@@ -50,16 +50,10 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
-
-// bucketFormat は、`<name>-<account_id>-<region>-an` に、usecases/state-backend の Bucket の name
-// （`<project>-<env>-<種類>`）を入れた形。
-const bucketFormat = "%s-%s-%s-%s-%s-an"
-
-// bucketKinds は、usecases/state-backend の Bucket の name の末尾。state・plan の出力・apply の出力の順。
-var bucketKinds = []string{"tfstate", "tfplan", "tfapply"}
 
 const gitTimeout = 30 * time.Second
 
@@ -355,7 +349,7 @@ func bucketName(project, env, kind, account, region string) (string, error) {
 		return "", xerrors.Wrap(errToken, fmt.Sprintf("project=%q env=%q", project, env))
 	}
 
-	if !slices.Contains(bucketKinds, kind) {
+	if !slices.Contains(tfoutput.BucketKinds(), kind) {
 		return "", xerrors.Wrap(errBucketKind, fmt.Sprintf("%q", kind))
 	}
 
@@ -363,7 +357,7 @@ func bucketName(project, env, kind, account, region string) (string, error) {
 		return "", xerrors.Wrap(errRegionMalformed, region)
 	}
 
-	return fmt.Sprintf(bucketFormat, project, env, kind, account, region), nil
+	return tfoutput.BucketName(project, env, kind, account, region), nil
 }
 
 // envUnset は、environ のうち外す変数を `-u <名前>` の並びで返します。外す変数が無ければ空文字を返す。
