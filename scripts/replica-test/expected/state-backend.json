@@ -2,6 +2,7 @@
   "usecase": "state-backend",
   "name_prefix": "itsb",
   "project_max_length": 16,
+  "fixture_vars": ["integration_role_arn", "permissions_boundary_arn"],
   "kinds": {
     "s3-bucket": {
       "names": [
