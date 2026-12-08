@@ -134,6 +134,7 @@ mock では検出できない故障モードと、それを見るもの:
 - sandbox の複製のテストが、Config の配信、受けの Bucket から保管庫への複製の流れ、複製の metrics、Batch Replication、組織の prefix への配信、COMPLIANCE の保持を確かめること。複製は Config を置かず、組織の trail を作れず、sandbox の保持は GOVERNANCE・1日である。log-archive の実環境の読み取りが持つ
 - `object_lock_enabled` を変えたときに Bucket が置換になるか、`PutRequests` が replica を数えるか、lifecycle が保持の後に版と delete marker を消すこと、サーバーアクセスログが Log Group に届くこと。どのテストも見ない
 - 複製のテストの、配送（delivery）そのものと Log Group の resource policy の残りの照合。期待残存の照合は、配送元・配送先・Log Group を数え、配送と resource policy を数えない
+- 複製のテストの複製が在る間（1回の実行で長くて1時間）、sandbox のアカウントで Security Hub の CloudTrail.5（trail と CloudWatch Logs の統合）が FAILED にならないこと。fixture の trail は書き手のためだけに置き、CloudWatch Logs と統合しない
 - 複製のテストが落ちた後の片付け。打ち切りや destroy の失敗で残った複製は、掃除の job が消さない。次の run の残存の照合が余剰として赤にし、人が消す。記録中の trail が残ると、消すまで保管庫への配信が続くことがある
 - 複製のテストの、別の mode の拒否の確かめが、通ってしまったときに何も残さないこと。保管庫の Bucket Policy がその拒否を欠いていると、確かめの要求が配信された版を COMPLIANCE（期限は、その版のいまの期限のまま）に変え、その run の destroy が落ちる。確かめは、ほかの4つの拒否が効いているときだけ、最後に送る
 - `PLAN-KMS-05` が、鍵の外のどのアカウントを受けてよいかを限ること。受けるアカウントは入力の値で、Policy は値の形だけを見る
