@@ -40,7 +40,13 @@ const (
 	// ByMembership は、fixture が output を持たない種類。宣言の数（count）と、記録の VPC への所属と、usecase と run の tag で
 	// 見分ける。記録は ID を持たない。
 	ByMembership
+	// ByParent は、名前も tag も持たず、親（Kind.Parent の種類）の名前で見分ける種類（サービスが作る SNS の購読）。宣言は、親の
+	// 1つあたりの数（count）を持つ。記録は識別子を持たない。
+	ByParent
 )
+
+// ExtraRegion は、宣言の要素の region に書ける、ただ1つの値（run の region のほかに資源を置く region。repository-wide/ADR-0208）。
+const ExtraRegion = "us-east-1"
 
 // Kind は、複製の資源の種類です。
 type Kind struct {
@@ -62,6 +68,13 @@ type Kind struct {
 	Member bool
 	// idLead は、ID で見分ける種類（ByTaggedID・ByMembership）の、ID の頭の固定の字面（`vpc-` など）。
 	idLead string
+	// PerRegion は、宣言の要素（names・keys の1件）が region を書ける種類。書いた要素は ExtraRegion に、書かない要素は run の
+	// region に在る。
+	PerRegion bool
+	// Place は、資源の置き場が run の region に依らず決まっている種類の、その region。宣言の要素は region を書けない。
+	Place string
+	// Parent は、親の名前で見分ける種類（ByParent）の、親の種類の公開の語。
+	Parent string
 }
 
 var kinds = []Kind{
@@ -71,9 +84,9 @@ var kinds = []Kind{
 			return project + `-` + names + `-[0-9]{12}-` + region + `-an`
 		},
 	},
-	{Name: "kms-key", Identity: ByKey, Deletes: []string{DeleteSchedule, DeleteNone}},
+	{Name: "kms-key", Identity: ByKey, Deletes: []string{DeleteSchedule, DeleteNone}, PerRegion: true},
 	{
-		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, lead: "alias/",
+		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, lead: "alias/", PerRegion: true,
 		form: func(project, names, _ string) string { return `alias/` + project + `-` + names },
 	},
 	{
@@ -90,8 +103,16 @@ var kinds = []Kind{
 	{Name: "route-table", Identity: ByTaggedID, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "rtb-"},
 	{Name: "security-group", Identity: ByTaggedID, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "sg-"},
 	{Name: "vpc-endpoint", Identity: ByMembership, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "vpce-"},
-	{Name: "sns-topic", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},
+	{Name: topicKind, Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
+	{Name: "iam-policy", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},
+	{Name: "scheduler-schedule-group", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
+	{Name: "scheduler-schedule", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, PerRegion: true},
+	{Name: "chatbot-slack-channel", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern, Place: "us-west-2"},
+	{Name: "sns-subscription", Identity: ByParent, Deletes: []string{DeleteNone}, EmptyOK: true, Parent: topicKind},
 }
+
+// topicKind は、SNS の topic の種類の公開の語。購読（ByParent）の親。
+const topicKind = "sns-topic"
 
 // vpcKind は、所属で列挙する種類（Kind.Member）の所属先の種類の公開の語。
 const vpcKind = "vpc"

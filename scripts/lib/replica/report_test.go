@@ -646,3 +646,132 @@ func TestReport_Absorb(t *testing.T) {
 		require.ErrorIs(t, replica.NewReport(failingWriter{}).Absorb(inner, &buf), replica.ErrPrecondition)
 	})
 }
+
+func TestReport_Scope(t *testing.T) {
+	t.Parallel()
+
+	east := publicdiag.Field{Name: "region", Value: "us-east-1"}
+
+	t.Run("確かめの行に、診断の欄が無くても、Scope の欄を添える", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			r.Scope(east)
+			r.OK("確かめた")
+			r.Fail("合わない", residueFields("kms-key", "", 1)...)
+		})
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Equal(t, "✅ 確かめた\n診断: region=us-east-1\n❌ 合わない\n診断: kind=residue; resource=kms-key; region=us-east-1; count=1\n", out)
+	})
+
+	t.Run("Line は、診断の欄を持つ行にだけ添え、Note には添えない", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			r.Scope(east)
+			r.Line("⚠️ 数えない", residueFields("sns-topic", "", 0))
+			r.Line("⚠️ 欄の無い行", nil)
+			r.Note("省いた")
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "⚠️ 数えない\n診断: kind=residue; resource=sns-topic; region=us-east-1; count=0\n⚠️ 欄の無い行\n⚠️ 省いた\n", out)
+	})
+
+	t.Run("引数なしで外す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			r.Scope(east)
+			r.Scope()
+			r.OK("確かめた", residueFields("kms-key", "", 1)...)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "✅ 確かめた\n診断: kind=residue; resource=kms-key; count=1\n", out)
+	})
+
+	t.Run("呼び出し元の欄の配列を書き換えない", func(t *testing.T) {
+		t.Parallel()
+
+		fields := make([]publicdiag.Field, 1, 4)
+		fields[0] = publicdiag.Field{Name: "kind", Value: "residue"}
+
+		_, err := runCheck(t, func(r *replica.Report) {
+			r.Scope(east)
+			r.OK("確かめた", fields...)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []publicdiag.Field{{}, {}, {}}, fields[1:4])
+	})
+
+	t.Run("文法に当たらない Scope の値は伏せ、件数を出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, _ := runCheck(t, func(r *replica.Report) {
+			r.Scope(publicdiag.Field{Name: "region", Value: "nowhere"})
+			r.OK("確かめた")
+		})
+		assert.Equal(t, "✅ 確かめた\n診断: masked=1\n", out)
+	})
+}
+
+func TestReport_scoped(t *testing.T) {
+	t.Parallel()
+
+	east := publicdiag.Field{Name: "region", Value: "us-east-1"}
+	kind := publicdiag.Field{Name: "kind", Value: "residue"}
+
+	t.Run("Scope の欄を、渡された欄の後ろに足した、別の配列を返す", func(t *testing.T) {
+		t.Parallel()
+
+		r := replica.NewReport(&bytes.Buffer{})
+		r.Scope(east)
+
+		fields := make([]publicdiag.Field, 1, 2)
+		fields[0] = kind
+
+		assert.Equal(t, []publicdiag.Field{kind, east}, r.Scoped(fields))
+		assert.Equal(t, publicdiag.Field{}, fields[:2][1], "渡された配列の余りに書かない")
+		assert.Equal(t, []publicdiag.Field{east}, r.Scoped(nil))
+	})
+
+	t.Run("Scope が無ければ、渡された欄と同じ", func(t *testing.T) {
+		t.Parallel()
+
+		r := replica.NewReport(&bytes.Buffer{})
+
+		assert.Equal(t, []publicdiag.Field{kind}, r.Scoped([]publicdiag.Field{kind}))
+		assert.Empty(t, r.Scoped(nil))
+	})
+}
+
+func TestReport_line(t *testing.T) {
+	t.Parallel()
+
+	t.Run("渡された欄だけを出し、Scope の欄を足さない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		r.Scope(publicdiag.Field{Name: "region", Value: "us-east-1"})
+		r.RawLine("⚠️ 行", residueFields("kms-key", "", 1))
+		r.RawLine("", residueFields("kms-key", "", 2))
+		r.RawLine("⚠️ 欄なし", nil)
+
+		assert.Equal(t, "⚠️ 行\n診断: kind=residue; resource=kms-key; count=1\n診断: kind=residue; resource=kms-key; count=2\n⚠️ 欄なし\n", out.String())
+		require.NoError(t, r.Result())
+		assert.Zero(t, r.Checks())
+	})
+
+	t.Run("形に当たる文は固定の文に置き換え、診断の行を出さず、行を伏せたことにする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		r.RawLine(roleARN+" の行", residueFields("kms-key", "", 1))
+
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+}
