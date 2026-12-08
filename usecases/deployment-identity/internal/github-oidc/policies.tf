@@ -507,6 +507,9 @@ locals {
   # GuardDuty の finding の通知（決定13）。名前は security-tooling/ADR-0201 決定1 が決める。
   finding_notification_rule_arn  = "arn:${data.aws_partition.current.partition}:events:${local.regional_arn_suffix}:rule/${var.name_prefix}-sec-guardduty"
   finding_notification_queue_arn = "arn:${data.aws_partition.current.partition}:sqs:${local.regional_arn_suffix}:${var.name_prefix}-sec-guardduty-dlq"
+  # Config の組織の aggregator（決定13・14・18）。ARN の末尾は AWS が振る ID で、名前で名指せない（Service Authorization Reference）。
+  config_aggregator_arn      = "arn:${data.aws_partition.current.partition}:config:${local.regional_arn_suffix}:config-aggregator/*"
+  config_aggregator_role_arn = "${local.iam_arn_prefix}:role/${local.usecase_iam_all["security-tooling"].prefix}config-org"
   # trail の削除・logging の停止・selector と tag の書き込みは与えない（決定18）。CloudTrail が引き受ける role は inline policy
   # だけを持つので、customer managed policy の書き込みを置かない。
   security_tooling_manage_statements = concat(
@@ -531,6 +534,16 @@ locals {
       },
       # message の読み・削除・消去・移動・送信は与えない（security-tooling/ADR-0201 決定1）。
       { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = local.finding_notification_queue_arn },
+      # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
+      { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
+      # PassWorkloadRoles の渡し先に足すと、接頭辞のどの role も Config へ渡せるので、role を1つ名指す文に分ける（決定14）。
+      {
+        Sid       = "PassConfigAggregatorRole"
+        Effect    = "Allow"
+        Action    = "iam:PassRole"
+        Resource  = local.config_aggregator_role_arn
+        Condition = { StringEquals = { "iam:PassedToService" = ["config.amazonaws.com"] } }
+      },
     ],
   )
   security_tooling_read_statements = [
@@ -538,6 +551,9 @@ locals {
     { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
     { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = local.finding_notification_rule_arn },
     { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
+    # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。
+    { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*" },
+    { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = local.config_aggregator_arn },
   ]
 
   # Config の受けの Bucket の複製のルール（決定13）。受けの Bucket と複製の role の名前は audit-evidence/ADR-0106 決定1・4 が決める。
@@ -685,6 +701,14 @@ locals {
         Action    = ["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey", "kms:GenerateDataKeyPair", "kms:GenerateDataKeyPairWithoutPlaintext", "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom", "kms:ReEncryptTo"]
         Resource  = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
         Condition = { StringEquals = { "kms:ViaService" = "logs.${data.aws_region.current.region}.amazonaws.com" } }
+      },
+      # Config が引き受ける role の、組織の読み取りの上限（決定15）。AWS の managed policy AWSConfigRoleForOrganizations の
+      # 4つで、どれも resource-level 権限を持たない。
+      {
+        Sid      = "ReadOrganizationForConfig"
+        Effect   = "Allow"
+        Action   = ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"]
+        Resource = "*"
       },
     ]
     # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
