@@ -151,8 +151,8 @@ func (r *Report) ExpectAllowed(aws AWSFunc, what string, args ...string) ([]byte
 }
 
 // Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と、行を伏せたことと、確かめの数を引き継ぎます。写す行は、
-// 自分の形の検査（Guard の run を含む）に通し、当たった行は Withheld に置き換える。診断の行（publicdiag.Prefix で始まる行）は
-// 検査しない。
+// 診断の行も含めて1行ずつ、自分の形の検査（Guard の run を含む）に通し、当たった行は Withheld に置き換えて、行を伏せたことに
+// する。lines を読めないか、出力を書けなければ ErrPrecondition。
 func (r *Report) Absorb(other *Report, lines io.Reader) error {
 	raw, err := io.ReadAll(lines)
 	if err != nil {
@@ -160,13 +160,10 @@ func (r *Report) Absorb(other *Report, lines io.Reader) error {
 	}
 
 	for line := range strings.Lines(string(raw)) {
-		// 診断の行は、接頭辞ではなく許可の文法（publicdiag.Valid）で見分ける。接頭辞を名乗るだけの自由な文は、ほかの行と同じ検査に通す。
-		if bare := strings.TrimSuffix(line, "\n"); !publicdiag.Valid(bare) {
-			text, ok := PublicLine(bare, r.run)
-			if !ok {
-				r.withheld = true
-				line = text + "\n"
-			}
+		// 診断の行も同じ検査に通す。許可の文法の欄の値（operation・file ほか）は、run の字面や資源の ID の形を書ける。
+		if text, ok := PublicLine(strings.TrimSuffix(line, "\n"), r.run); !ok {
+			r.withheld = true
+			line = text + "\n"
 		}
 
 		if _, err := io.WriteString(r.out, line); err != nil {

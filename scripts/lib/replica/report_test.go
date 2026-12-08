@@ -564,6 +564,25 @@ func TestReport_Absorb(t *testing.T) {
 		require.NoError(t, r.Result())
 	})
 
+	for name, diag := range map[string]string{
+		"operation の欄に run の字面": publicdiag.Prefix + "operation=" + thisRun,
+		"file の欄に資源の ID の形":     publicdiag.Prefix + "file=vpc-deadbeef.tf",
+	} {
+		t.Run("許可の文法に当たる診断の行でも、"+name+"を持てば伏せる", func(t *testing.T) {
+			t.Parallel()
+
+			require.True(t, publicdiag.Valid(diag), "この入力は、文法には当たる行でなければ、接頭辞の偽物の確かめと同じになる")
+
+			var out bytes.Buffer
+
+			r := replica.NewReport(&out).Guard(thisRun)
+
+			require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader("合う\n"+diag+"\n")))
+			assert.Equal(t, "合う\n"+replica.Withheld+"\n", out.String())
+			require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		})
+	}
+
 	t.Run("診断の行の接頭辞を名乗るだけの文は、ほかの行と同じ検査に通す", func(t *testing.T) {
 		t.Parallel()
 
