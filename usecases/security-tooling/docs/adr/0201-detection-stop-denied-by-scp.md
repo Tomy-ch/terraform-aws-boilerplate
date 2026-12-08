@@ -37,7 +37,7 @@ AWS の仕様のうち、この決定が依る事実は次である。
    | `DenyTrailAliasChange` | `kms:DeleteAlias`・`kms:UpdateAlias` | `arn:aws:kms:*:*:alias/<p>*` | 鍵の alias（文 `DenyTrailKeyChange` の条件が依る） | 在る |
    | `DenyTrailRoleChange` | `iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePermissionsBoundary`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePermissionsBoundary`・`PutRolePolicy`・`UpdateAssumeRolePolicy` | `arn:aws:iam::*:role/<p>*` | CloudTrail が Log Group へ書くために引き受ける role | 在る |
    | `DenyGuardDutyNotificationChange` | `cloudwatch:DeleteAlarms`・`cloudwatch:DisableAlarmActions`・`cloudwatch:PutAlarmMuteRule`・`cloudwatch:PutMetricAlarm`、`events:DeleteRule`・`events:DisableRule`・`events:PutRule`・`events:PutTargets`・`events:RemoveTargets`、`iam:` `AttachRolePolicy`・`DeleteRole`・`DeleteRolePermissionsBoundary`・`DeleteRolePolicy`・`DetachRolePolicy`・`PutRolePermissionsBoundary`・`PutRolePolicy`・`UpdateAssumeRolePolicy`、`scheduler:DeleteSchedule`・`scheduler:DeleteScheduleGroup`・`scheduler:UpdateSchedule` | `arn:aws:cloudwatch:*:*:alarm:<project>-security-sec-guardduty-*`、`arn:aws:events:*:*:rule/<project>-security-sec-guardduty`・`arn:aws:events:*:*:rule/<project>-security-sec-guardduty-*`、`arn:aws:iam::*:role/<project>-security-sec-guardduty-fwd`・`arn:aws:iam::*:role/<project>-security-sec-guardduty-hb`、`arn:aws:scheduler:*:*:schedule-group/<project>-security-sec-guardduty-*`・`arn:aws:scheduler:*:*:schedule/<project>-security-sec-guardduty-*/*` | GuardDuty の finding の通知の rule・target と、リージョンを越えて転送する role と、通知の経路を見る alarm と、経路の心拍を流す EventBridge Scheduler の schedule・schedule group・実行 role | まだ無い。GuardDuty を置く変更が、この接頭辞の名前で置く |
-   | `DenyGuardDutyNotificationQueueChange` | `sqs:AddPermission`・`sqs:DeleteQueue`・`sqs:PurgeQueue`・`sqs:RemovePermission`・`sqs:SetQueueAttributes` | `arn:aws:sqs:*:*:<project>-security-sec-guardduty-*` | 通知の rule の target の dead-letter queue（削除、属性と queue policy の変更、溜まった event の消去） | まだ無い。GuardDuty を置く変更が、この接頭辞の名前で置く |
+   | `DenyGuardDutyNotificationQueueChange` | `sqs:AddPermission`・`sqs:DeleteMessage`・`sqs:DeleteQueue`・`sqs:PurgeQueue`・`sqs:RemovePermission`・`sqs:SetQueueAttributes`・`sqs:StartMessageMoveTask` | `arn:aws:sqs:*:*:<project>-security-sec-guardduty-*` | 通知の rule の target の dead-letter queue（削除、属性と queue policy の変更、溜まった event の消去と、別の queue への移動） | まだ無い。GuardDuty を置く変更が、この接頭辞の名前で置く |
 
    `<p>` は `<project>-security-sec-cloudtrail-logs` である。名前はこのユースケースの README の固定の名前に揃える。GuardDuty の通知の構成物はまだ無いので、その名前はこの表が先に決める。rule は `<project>-security-sec-guardduty` と、接頭辞 `<project>-security-sec-guardduty-` の名前、alarm は同じ接頭辞の名前で、転送の role は `<project>-security-sec-guardduty-fwd` である。dead-letter queue は同じ接頭辞の名前（`<project>-security-sec-guardduty-dlq`）、schedule group は同じ接頭辞の名前（`<project>-security-sec-guardduty-hb`）で、schedule はその group の下に置き、Scheduler の実行 role は `<project>-security-sec-guardduty-hb` である。心拍を置くかどうかは、GuardDuty の通知を置く決定が決める。置かなければ、schedule・schedule group・実行 role の Resource に当たる資源は無い。構成物を置く変更がこの名前で作り、rule は default の event bus に置く。この接頭辞は、このユースケースが通知の経路の rule・alarm・queue・schedule group に使う名前として決める。ほかの rule・alarm・queue・schedule group と、custom の event bus の名前には使わない（名前の約束で、検査は持たない）。文は、Resource に当たる ARN について、表の Action を security の CI の apply のほか（`DenyGuardDutyNotificationQueueChange` は、決定2 の root のセッションも除く）に拒む。rule の接頭辞は、名前がこの接頭辞で始まる custom の event bus の下の rule にも当たる。通知の経路でない資源も、ARN が当たれば対象に入る。要求が評価に載せる ARN が文の Resource に当たる限り、文が付く OU のどのアカウントでも、security の CI の apply のほかは、その資源に表の Action を呼べない。
 
@@ -116,7 +116,7 @@ Service Authorization Reference（2026-12-06 に取得。`sqs:` と `scheduler:`
 - `cloudwatch:PutAlarmMuteRule` の必須の resource 型は `alarm-mute-rule` で、`alarm` は必須でない。mute rule の要求が alarm の ARN を評価に載せないなら、`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は mute rule による通知の抑止を拒まない
 - `kms:DeleteAlias`・`kms:UpdateAlias` は alias と key の両方を必須の resource 型に持つ。存在しない alias への要求は鍵の ARN を持たないので、`DenyTrailAliasChange` は PolicyStaging では試さない
 - `events:*` の5つの Action は、`rule-on-default-event-bus` と `rule-on-custom-event-bus` のどちらも必須の印を持たない。default bus の rule の ARN（`rule/<名前>`）が評価に載ることは、GuardDuty の通知を置く変更の apply までに確かめる
-- `sqs:` の5つの Action は `queue` を必須の resource 型に持つ。存在しない queue への要求が、SCP の評価より先に「queue が無い」で返るかは確かめていない
+- `sqs:` の7つの Action は `queue` を必須の resource 型に持つ。存在しない queue への要求が、SCP の評価より先に「queue が無い」で返るかは確かめていない。`sqs:StartMessageMoveTask` の要求が評価に載せる queue の ARN が、移す元の queue であることも確かめていない
 - `scheduler:DeleteScheduleGroup` の説明は、group の中の schedule が消えるとは書かない。Service Authorization Reference の API の表は、この操作を `scheduler:DeleteSchedule` と `scheduler:DeleteScheduleGroup` の2つの Action に対応させる
 - 各サービスの拒否の応答が、拒んだ policy の種類を載せるか
 
@@ -127,6 +127,7 @@ Service Authorization Reference（2026-12-06 に取得。`sqs:` と `scheduler:`
 - sandbox の掃除の CI の role は例外にしないので、掃除の対象から検知の設定を外す必要がある
 - security の CI の apply の role の名前を変える変更は、この SCP の例外も改める
 - 決定1 の名前を変える変更（このユースケースの固定の名前、GuardDuty の通知の名前）は、この SCP の Resource も改める
+- dead-letter queue に溜まった event は、security の CI の apply のほかは、消すことも別の queue へ移すこともできない。人は読める（`sqs:ReceiveMessage` は拒まない）。読んだ event は queue に残り、queue の保持期間が過ぎたときに消える。溜まったことの知らせは、queue の深さではなく、queue へ送られたことで出す（GuardDuty の通知を置く決定が持つ）
 
 ## 見直し条件
 
