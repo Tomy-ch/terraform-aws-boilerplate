@@ -150,13 +150,17 @@ const (
 
 // emptyStagedTF は、PolicyStaging へ付ける一覧を空にした fixture。
 func emptyStagedTF() string {
-	return strings.Replace(stagingPoliciesTF, "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t\t\"deny-detection-stop\",\n\t\t] :",
-		"{ for k in [] :", 1)
+	const staged = "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t\t\"deny-detection-stop\",\n\t\t] :"
+	if strings.Count(stagingPoliciesTF, staged) != 1 {
+		panic("emptyStagedTF: stagingPoliciesTF に、試す一覧の for 式がちょうど1つ在りません")
+	}
+
+	return strings.Replace(stagingPoliciesTF, staged, "{ for k in [] :", 1)
 }
 
-// detectionStagedTF は、deny-state-write と data-perimeter-prod-resources を最終の付け先へ広げた fixture。PolicyStaging に付く
-// SCP の文は、stagingProbePlan と合う。
-func detectionStagedTF(t *testing.T) string {
+// widenedTF は、deny-state-write と data-perimeter-prod-resources を最終の付け先へ広げた fixture。PolicyStaging で試すのは
+// ec2-defaults と deny-detection-stop。
+func widenedTF(t *testing.T) string {
 	t.Helper()
 
 	s := replaceOnce(t, stagingPoliciesTF, "\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n", "")
@@ -166,11 +170,23 @@ func detectionStagedTF(t *testing.T) string {
 		deny-state-write               = ["Security", "Workloads", "Sandbox"]`)
 }
 
-// nothingStagedTF は、SCP をすべて PolicyStaging の一覧から外し、PolicyStaging で試すのが ec2-defaults だけの fixture。
+// detectionStagedTF は、widenedTF から ec2-defaults も Sandbox へ広げた fixture。PolicyStaging に付く policy は、stagingProbePlan と
+// 合う。
+func detectionStagedTF(t *testing.T) string {
+	t.Helper()
+
+	s := replaceOnce(t, widenedTF(t), "\t\t\t\"ec2-defaults\",\n", "")
+
+	return replaceOnce(t, s, `data-perimeter-prod-principals = ["Prod"]`, `data-perimeter-prod-principals = ["Prod"]
+		ec2-defaults                   = ["Sandbox"]`)
+}
+
+// nothingStagedTF は、widenedTF から deny-detection-stop を PolicyStaging の一覧から外し、PolicyStaging で試すのが ec2-defaults
+// だけの fixture。
 func nothingStagedTF(t *testing.T) string {
 	t.Helper()
 
-	return replaceOnce(t, detectionStagedTF(t), "\t\t\t\"deny-detection-stop\",\n", "")
+	return replaceOnce(t, widenedTF(t), "\t\t\t\"deny-detection-stop\",\n", "")
 }
 
 // replaceOnce は、s にただ1つ在る old を replacement に置き換える。old が無いか2つ以上在れば test を止める。
@@ -202,11 +218,11 @@ var (
 		probes: append([]stagingProbe{fixtureProbe}, stagingProbePlan.probes...),
 		untestedSids: append([]stagingUntested{{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない"}},
 			stagingProbePlan.untestedSids...),
-		untestedPolicies: stagingProbePlan.untestedPolicies,
+		untestedPolicies: []stagingUntested{{"ec2-defaults", "付ける前に影響を見る"}},
 	}
 
-	// nothingPlan は、nothingStagedTF の宣言と合う、試す要求が0件の一覧。
-	nothingPlan = stagingPlan{untestedPolicies: stagingProbePlan.untestedPolicies}
+	// nothingStagedPlan は、nothingStagedTF の宣言と合う、試す要求が無く、SCP でない policy の試さない理由だけを持つ一覧。
+	nothingStagedPlan = stagingPlan{untestedPolicies: fixturePlan.untestedPolicies}
 )
 
 func stagingFiles(policies string) map[string]string {
@@ -1636,7 +1652,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 	t.Run("試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけなら errNothingStaged", func(t *testing.T) {
 		t.Parallel()
 
-		err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF(t)), nothingPlan, n)
+		err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF(t)), nothingStagedPlan, n)
 		require.ErrorIs(t, err, errNothingStaged)
 		assert.NotErrorIs(t, err, errDeclShape)
 	})
@@ -1667,7 +1683,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 	t.Run("試す要求が0件でも、試さない理由を持たない SCP の文が在れば errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
-		err := checkStagingCoverage(n.decl, nothingPlan, n)
+		err := checkStagingCoverage(n.decl, nothingStagedPlan, n)
 		require.ErrorIs(t, err, errDeclShape)
 		assert.NotErrorIs(t, err, errNothingStaged)
 		assert.Contains(t, err.Error(), "文 DenyProdResources が、試す要求と試さない理由のちょうど一方を持たない")
@@ -1688,8 +1704,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		t.Run("試さない policy の理由が"+name+"なら errDeclShape", func(t *testing.T) {
 			t.Parallel()
 
-			plan := nothingPlan
-			plan.untestedPolicies = []stagingUntested{{"ec2-defaults", reason}}
+			plan := stagingPlan{untestedPolicies: []stagingUntested{{"ec2-defaults", reason}}}
 			err := checkStagingCoverage(stagingDeclOf(t, nothingStagedTF(t)), plan, n)
 			require.ErrorIs(t, err, errDeclShape)
 			assert.Contains(t, err.Error(), "試さない policy ec2-defaults の理由が空")
@@ -1699,7 +1714,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 	t.Run("PolicyStaging へ付ける一覧が空でも、試さない理由が付かない policy を名指せば errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
-		err := checkStagingCoverage(stagingDeclOf(t, emptyStagedTF()), nothingPlan, n)
+		err := checkStagingCoverage(stagingDeclOf(t, emptyStagedTF()), nothingStagedPlan, n)
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "試さない policy ec2-defaults が PolicyStaging に付かない")
 	})
@@ -1715,6 +1730,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		d, err := readStagingDecl(os.ReadFile, dir, testProject)
 		require.NoError(t, err)
 		require.NotEmpty(t, d.staged)
+		require.NotEmpty(t, d.mirrored)
 		require.NotEmpty(t, d.statements)
 
 		names := stagingNames{partition: "aws", account: stagingAccount, region: testRegion, project: testProject, decl: d}
@@ -1729,10 +1745,10 @@ func Test_checkStagingCoverage(t *testing.T) {
 
 		d, err := readStagingDecl(os.ReadFile, filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline"), testProject)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"ec2-defaults", "deny-detection-stop"}, d.staged)
+		assert.Equal(t, []string{"deny-detection-stop"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "data-perimeter-prod-resources", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user",
-			"deny-state-write", "protect-governance-roles",
+			"deny-state-write", "ec2-defaults", "protect-governance-roles",
 		}, d.mirrored)
 	})
 
@@ -1833,13 +1849,13 @@ func Test_requireProbes(t *testing.T) {
 	t.Run("試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけなら errNothingStaged", func(t *testing.T) {
 		t.Parallel()
 
-		require.ErrorIs(t, requireProbes(stagingDeclOf(t, nothingStagedTF(t)), nothingPlan), errNothingStaged)
+		require.ErrorIs(t, requireProbes(stagingDeclOf(t, nothingStagedTF(t)), nothingStagedPlan), errNothingStaged)
 	})
 
 	t.Run("試す要求が0件で、試さない理由を持たない SCP の文が在れば errDeclShape", func(t *testing.T) {
 		t.Parallel()
 
-		err := requireProbes(stagingDeclOf(t, stagingPoliciesTF), nothingPlan)
+		err := requireProbes(stagingDeclOf(t, stagingPoliciesTF), nothingStagedPlan)
 		require.ErrorIs(t, err, errDeclShape)
 		assert.NotErrorIs(t, err, errNothingStaged)
 	})
@@ -1930,12 +1946,12 @@ func Test_reportNothingStaged(t *testing.T) {
 
 		var out bytes.Buffer
 
-		err := reportNothingStaged(&out, "p", decl, nothingPlan, sandboxSession{role: true, account: true, want: "tabp-sandbox"})
+		err := reportNothingStaged(&out, "p", decl, nothingStagedPlan, sandboxSession{role: true, account: true, want: "tabp-sandbox"})
 		require.ErrorIs(t, err, errNothingStaged)
 		assert.Equal(t, errNothingStaged.Error(), err.Error())
 		assert.Equal(t, 2, strings.Count(out.String(), "✅"))
 		assert.NotContains(t, out.String(), "❌")
-		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: ")
+		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: "+nothingStagedPlan.untestedPolicies[0].reason+"\n")
 	})
 
 	t.Run("アカウントの情報を読めなければ、role の行と読めない ❌ の行と試さないものを出し、読み取りの失敗をそのまま返す", func(t *testing.T) {
@@ -1944,12 +1960,12 @@ func Test_reportNothingStaged(t *testing.T) {
 		var out bytes.Buffer
 
 		readErr := xerrors.Wrap(errAWSFailed, "aws account get-account-information: AccessDenied（GetAccountInformation）")
-		err := reportNothingStaged(&out, "p", decl, nothingPlan, sandboxSession{role: true, want: "tabp-sandbox", accountErr: readErr})
+		err := reportNothingStaged(&out, "p", decl, nothingStagedPlan, sandboxSession{role: true, want: "tabp-sandbox", accountErr: readErr})
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotErrorIs(t, err, errNothingStaged)
 		assert.Contains(t, out.String(), "✅ profile p の資格情報が break-glass の role tabp-break-glass のセッションである\n")
 		assert.Contains(t, out.String(), "❌ profile p のアカウントが ACTIVE の tabp-sandbox である（読めない: "+readErr.Error()+"）\n")
-		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: ")
+		assert.Contains(t, out.String(), "# 試さないもの\n  ec2-defaults: "+nothingStagedPlan.untestedPolicies[0].reason+"\n")
 	})
 
 	for name, s := range map[string]sandboxSession{
@@ -1961,7 +1977,7 @@ func Test_reportNothingStaged(t *testing.T) {
 
 			var out bytes.Buffer
 
-			err := reportNothingStaged(&out, "p", decl, nothingPlan, s)
+			err := reportNothingStaged(&out, "p", decl, nothingStagedPlan, s)
 			require.ErrorIs(t, err, errNothingStaged)
 			assert.NotErrorIs(t, err, errPrecondition)
 			assert.NotErrorIs(t, err, errNG)
@@ -2104,7 +2120,7 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, nil)
-		err := requireSandboxBreakGlass(stagingOptions(stagingPoliciesTF), nothingPlan, stagingClient(f), "p", &bytes.Buffer{})
+		err := requireSandboxBreakGlass(stagingOptions(stagingPoliciesTF), nothingStagedPlan, stagingClient(f), "p", &bytes.Buffer{})
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Empty(t, f.joined())
 	})
@@ -2116,7 +2132,7 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		policies string
 		plan     stagingPlan
 	}{
-		"試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけ": {nothingStagedTF(t), nothingPlan},
+		"試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけ": {nothingStagedTF(t), nothingStagedPlan},
 		"PolicyStaging へ付ける一覧が空": {emptyStagedTF(), stagingPlan{}},
 	}
 
@@ -2146,7 +2162,7 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 
 		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
 			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: x")})
-		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), nothingPlan, stagingClient(f), "p", &out)
+		err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), nothingStagedPlan, stagingClient(f), "p", &out)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotErrorIs(t, err, errNothingStaged)
 		assert.Equal(t, session, f.joined())
@@ -2169,7 +2185,7 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 			var out bytes.Buffer
 
 			f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(tc.caller), "account get-account-information": ok(tc.account)})
-			err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), nothingPlan, stagingClient(f), "p", &out)
+			err := requireSandboxBreakGlass(stagingOptions(nothingStagedTF(t)), nothingStagedPlan, stagingClient(f), "p", &out)
 			require.ErrorIs(t, err, errNothingStaged)
 			assert.NotErrorIs(t, err, errPrecondition)
 			assert.Contains(t, err.Error(), "前提が成り立ちません")
@@ -2346,7 +2362,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		assert.ElementsMatch(t, entries["staging-probe"].writes, ops)
 		assert.Contains(t, f.joined(), lambda)
 		assert.Contains(t, out, "DenyStateWriteExceptCi: 例外が break-glass の role を含み")
-		assert.Contains(t, out, "ec2-defaults: 付ける前に account status report")
+		assert.Contains(t, out, "ec2-defaults: "+fixturePlan.untestedPolicies[0].reason+"\n")
 	})
 
 	t.Run("1件でも拒まれなければ errNG", func(t *testing.T) {
@@ -2431,7 +2447,7 @@ func Test_probeStagingPolicies(t *testing.T) {
 		policies string
 		plan     stagingPlan
 	}{
-		"試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけ": {nothingStagedTF(t), nothingPlan},
+		"試す要求が0件で、PolicyStaging に付くのが試さない理由を持つ SCP でない policy だけ": {nothingStagedTF(t), nothingStagedPlan},
 		"PolicyStaging へ付ける一覧が空": {emptyStagedTF(), stagingPlan{}},
 	}
 
