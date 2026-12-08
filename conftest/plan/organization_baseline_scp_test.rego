@@ -1263,18 +1263,11 @@ detection_statements := [
 		"Sid": "Notification", "Effect": "Deny", "Action": [
 			"cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm",
 			"events:DeleteRule", "events:DisableRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets",
-			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy", "iam:DetachRolePolicy",
-			"iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy",
-			"scheduler:DeleteSchedule", "scheduler:DeleteScheduleGroup", "scheduler:UpdateSchedule",
 		],
 		"Resource": [
 			"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*",
 			"arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
 			"arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*",
-			"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
-			"arn:aws:iam::*:role/tabp-security-sec-guardduty-hb",
-			"arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-*",
-			"arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/*",
 		],
 		"Condition": detection_exception,
 	},
@@ -1287,7 +1280,21 @@ detection_statements := [
 		"Resource": "arn:aws:sqs:*:*:tabp-security-sec-guardduty-*",
 		"Condition": queue_exception,
 	},
+	{
+		"Sid": "NotificationKey", "Effect": "Deny", "Action": ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"],
+		"Resource": "arn:aws:kms:*:*:key/*", "Condition": notification_key_condition,
+	},
+	{
+		"Sid": "NotificationAlias", "Effect": "Deny", "Action": ["kms:DeleteAlias", "kms:UpdateAlias"],
+		"Resource": notification_alias, "Condition": detection_exception,
+	},
 ]
+
+notification_key_alias := "alias/tabp-security-sec-guardduty-*"
+
+notification_key_condition := object.union(detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": notification_key_alias}})
+
+notification_alias := "arn:aws:kms:*:*:alias/tabp-security-sec-guardduty-*"
 
 queue_exception := object.union(detection_exception, {"Null": {"aws:AssumedRoot": "true"}})
 
@@ -1383,32 +1390,14 @@ test_violation_detection_wildcard_outside_detection_services if {
 test_violation_detection_narrow_resource if {
 	detection_has(detection_with(4, with_key(detection_statements[4], "Resource", "arn:aws:cloudtrail:*:*:trail/tabp-organization-x")), "[PLAN-ORG-12] deny-detection-stop が cloudtrail:deletetrail を trail について条件なしに拒んでいません")
 	detection_has(detection_with(6, with_key(detection_statements[6], "Resource", "arn:aws:logs:*:*:log-group:tabp-security-sec-cloudtrail-logs")), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について")
-	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が iam:deleterole を notification-role について")
+	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が events:putrule を notification-rule-prefix について")
 	detection_has(detection_with(11, with_key(detection_statements[11], "Resource", "arn:aws:events:*:*:rule/tabp-security-sec-guardduty")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を notification-alarm について")
 	detection_has(detection_with(7, with_key(detection_statements[7], "Resource", "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*")), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を alarm について")
 }
 
-notification_resources(alarm, rules) := array.concat(array.concat([alarm], rules), notification_rest)
-
-notification_rest := [
-	"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
-	notification_scheduler_role,
-	notification_schedule_group,
-	notification_schedule,
-]
-
-notification_scheduler_role := "arn:aws:iam::*:role/tabp-security-sec-guardduty-hb"
-
-notification_schedule_group := "arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-*"
-
-notification_schedule := "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/*"
+notification_resources(alarm, rules) := array.concat([alarm], rules)
 
 notification_queue := "arn:aws:sqs:*:*:tabp-security-sec-guardduty-*"
-
-notification_replacing(old, new) := detection_with(11, with_key(detection_statements[11], "Resource", array.concat(
-	[r | some r in detection_statements[11].Resource; r != old],
-	new,
-)))
 
 notification_with(alarm, rules) := detection_with(11, with_key(detection_statements[11], "Resource", notification_resources(alarm, rules)))
 
@@ -1462,13 +1451,6 @@ test_violation_detection_notification_alarm_not_prefix if {
 notification_queue_actions := {
 	"sqs:addpermission", "sqs:deletemessage", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission",
 	"sqs:setqueueattributes", "sqs:startmessagemovetask",
-}
-
-notification_scheduler_actions := {"scheduler:deleteschedule", "scheduler:deleteschedulegroup", "scheduler:updateschedule"}
-
-notification_role_actions := {
-	"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy",
-	"iam:detachrolepolicy", "iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
 }
 
 queue_with(resource) := detection_with(12, with_key(detection_statements[12], "Resource", resource))
@@ -1526,46 +1508,9 @@ test_violation_detection_notification_queue_condition_value if {
 	}
 }
 
-# schedule と schedule group は、ARN の形が違う。片方だけでは、もう片方の種類の ARN を載せる要求を拒まない。
-test_violation_detection_notification_schedule_missing if {
-	every a in notification_scheduler_actions {
-		detection_has(notification_replacing(notification_schedule, []), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-schedule について拒んでいません", [a]))
-		not detection_has(notification_replacing(notification_schedule, []), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-schedule-group について", [a]))
-		detection_has(notification_replacing(notification_schedule_group, []), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-schedule-group について拒んでいません", [a]))
-		not detection_has(notification_replacing(notification_schedule_group, []), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-schedule について", [a]))
-	}
-}
-
-# schedule は group の名前の接頭辞で当てる。group を名指さない形は、ほかの group の schedule にも当たる。
-test_violation_detection_notification_schedule_any_group if {
-	every broad in {"arn:aws:scheduler:*:*:schedule/*/tabp-security-sec-guardduty-*", "arn:aws:scheduler:*:*:schedule/*", "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty*/*"} {
-		detection_has(notification_replacing(notification_schedule, [broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
-	}
-	narrow := "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/heartbeat"
-	detection_has(notification_replacing(notification_schedule, [narrow]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [narrow]))
-	detection_has(notification_replacing(notification_schedule, [narrow]), "[PLAN-ORG-12] deny-detection-stop が scheduler:deleteschedule を notification-schedule について拒んでいません")
-	one_group := "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-hb/*"
-	detection_has(notification_replacing(notification_schedule, [one_group]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [one_group]))
-	detection_has(notification_replacing(notification_schedule, [one_group]), "[PLAN-ORG-12] deny-detection-stop が scheduler:deleteschedule を notification-schedule について拒んでいません")
-	narrow_group := "arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-hb"
-	detection_has(notification_replacing(notification_schedule_group, [narrow_group]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [narrow_group]))
-	detection_has(notification_replacing(notification_schedule_group, [narrow_group]), "[PLAN-ORG-12] deny-detection-stop が scheduler:deleteschedulegroup を notification-schedule-group について拒んでいません")
-	broad_group := "arn:aws:scheduler:*:*:schedule-group/*"
-	detection_has(notification_replacing(notification_schedule_group, [broad_group]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad_group]))
-}
-
-test_violation_detection_notification_scheduler_role_missing if {
-	every a in notification_role_actions {
-		detection_has(notification_replacing(notification_scheduler_role, []), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-scheduler-role について拒んでいません", [a]))
-		not detection_has(notification_replacing(notification_scheduler_role, []), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-role について", [a]))
-	}
-	broad := "arn:aws:iam::*:role/tabp-security-sec-guardduty-*"
-	detection_has(notification_replacing(notification_scheduler_role, [broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
-}
-
 # queue への送信を拒むと、EventBridge が DLQ へ書けない。
 test_violation_detection_notification_undecided_action if {
-	every i, extra in {11: {"scheduler:CreateSchedule", "scheduler:*"}, 12: {"sqs:SendMessage", "sqs:*"}} {
+	every i, extra in {11: {"events:*", "events:PutEvents"}, 12: {"sqs:SendMessage", "sqs:*"}, 13: {"kms:CreateGrant", "kms:*"}, 14: {"kms:CreateAlias"}} {
 		every a in extra {
 			s := detection_statements[i]
 			detection_has(detection_with(i, with_key(s, "Action", array.concat(s.Action, [a]))), sprintf("[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action %s を拒みます", [lower(a)]))
@@ -1578,8 +1523,91 @@ test_violation_detection_notification_queue_without_condition if {
 		queue := {"Sid": "X", "Effect": "Deny", "Action": ["sqs:DeleteQueue"], "Resource": [notification_queue], "Condition": c}
 		detection_has(array.concat(detection_statements, [queue]), "[PLAN-ORG-12] deny-detection-stop の文が sqs:deletequeue を notification-queue について、決定の条件の演算子")
 	}
-	schedule := {"Sid": "Y", "Effect": "Deny", "Action": ["scheduler:DeleteSchedule"], "Resource": [notification_schedule]}
-	detection_has(array.concat(detection_statements, [schedule]), "[PLAN-ORG-12] deny-detection-stop の文が scheduler:deleteschedule を notification-schedule について、決定の条件の演算子")
+}
+
+# 通知の文は、転送の role と Scheduler の構成物を守らない。Resource に戻すと、決定の外を拒む。
+test_violation_detection_notification_resources_outside_decision if {
+	every r in {
+		"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
+		"arn:aws:iam::*:role/tabp-security-sec-guardduty-hb",
+		"arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-*",
+		"arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/*",
+	} {
+		stmts := notification_with(notification_alarm, [notification_rule, notification_rule_prefix, r])
+		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [r]))
+	}
+	s := detection_statements[11]
+	every a in {"iam:DeleteRole", "iam:PutRolePolicy", "scheduler:DeleteSchedule", "scheduler:UpdateSchedule"} {
+		detection_has(detection_with(11, with_key(s, "Action", array.concat(s.Action, [a]))), sprintf("[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action %s を拒みます", [lower(a)]))
+	}
+}
+
+notification_key_actions := {"kms:disablekey", "kms:putkeypolicy", "kms:schedulekeydeletion"}
+
+notification_alias_actions := {"kms:deletealias", "kms:updatealias"}
+
+trail_key_alias := "alias/tabp-security-sec-cloudtrail-logs*"
+
+key_with(i, alias) := detection_with(i, with_key(detection_statements[i], "Condition", object.union(detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": alias}})))
+
+# 2つの鍵の文は Resource が同じ（key/*）で、alias の条件だけで分かれる。条件を取り替えると、片方の鍵を2回拒み、
+# もう片方を拒まない。
+test_violation_detection_key_alias_swapped if {
+	every a in notification_key_actions {
+		detection_has(key_with(13, trail_key_alias), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-key について拒んでいません", [a]))
+		not detection_has(key_with(13, trail_key_alias), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を key について", [a]))
+		detection_has(key_with(8, notification_key_alias), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を key について拒んでいません", [a]))
+		not detection_has(key_with(8, notification_key_alias), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-key について", [a]))
+	}
+}
+
+# 1つの文が2つの alias を名指すと、どちらの鍵の文でもなくなる。
+test_violation_detection_key_alias_mixed if {
+	mixed := [trail_key_alias, notification_key_alias]
+	detection_has(key_with(13, mixed), "[PLAN-ORG-12] deny-detection-stop の鍵の文の kms:ResourceAliases が、組織の trail の鍵か通知の鍵のどちらか1つを名指していません")
+	detection_has(key_with(13, mixed), "[PLAN-ORG-12] deny-detection-stop が kms:disablekey を notification-key について拒んでいません")
+	extra := {"Sid": "X", "Effect": "Deny", "Action": ["kms:DisableKey"], "Resource": "arn:aws:kms:*:*:key/*", "Condition": object.union(detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": mixed}})}
+	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の鍵の文の kms:ResourceAliases が、組織の trail の鍵か通知の鍵のどちらか1つを名指していません")
+}
+
+# alias の接頭辞は `-` で区切る。区切りの無い接頭辞と別の名前は、通知の鍵でない鍵に当たる。
+test_violation_detection_notification_key_alias_value if {
+	every v in {"alias/tabp-security-sec-guardduty*", "alias/*", "alias/zzz-security-sec-guardduty-*", "alias/tabp-security-sec-guardduty-dlq"} {
+		detection_has(key_with(13, v), "[PLAN-ORG-12] deny-detection-stop の条件 ForAnyValue:StringLike")
+		detection_has(key_with(13, v), "[PLAN-ORG-12] deny-detection-stop が kms:disablekey を notification-key について拒んでいません")
+	}
+}
+
+# alias の条件を欠いた鍵の文は、アカウントのすべての鍵に当たる。正しい文に並べて足した形も落とす。
+test_violation_detection_notification_key_without_alias_condition if {
+	detection_has(detection_with(13, with_key(detection_statements[13], "Condition", detection_exception)), "[PLAN-ORG-12] deny-detection-stop の文が kms:disablekey を notification-key について、決定の条件の演算子")
+	every c in [{}, detection_exception, {"ForAnyValue:StringLike": {"kms:ResourceAliases": notification_key_alias}}] {
+		extra := {"Sid": "X", "Effect": "Deny", "Action": ["kms:ScheduleKeyDeletion"], "Resource": "arn:aws:kms:*:*:key/*", "Condition": c}
+		detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が kms:schedulekeydeletion を notification-key について、決定の条件の演算子")
+	}
+}
+
+alias_with(resource) := detection_with(14, with_key(detection_statements[14], "Resource", resource))
+
+test_violation_detection_notification_alias_resource if {
+	every a in notification_alias_actions {
+		detection_has(alias_with("arn:aws:kms:*:*:alias/tabp-security-sec-guardduty-dlq"), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-alias について拒んでいません", [a]))
+		detection_has(alias_with("arn:aws:kms:*:*:alias/tabp-security-sec-cloudtrail-logs*"), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を notification-alias について拒んでいません", [a]))
+		not detection_has(alias_with("arn:aws:kms:*:*:alias/tabp-security-sec-cloudtrail-logs*"), sprintf("[PLAN-ORG-12] deny-detection-stop が %s を alias について", [a]))
+	}
+	every broad in {"arn:aws:kms:*:*:alias/tabp-security-sec-guardduty*", "arn:aws:kms:*:*:alias/*"} {
+		detection_has(alias_with(broad), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
+		detection_has(alias_with([notification_alias, broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
+	}
+	extra := {"Sid": "X", "Effect": "Deny", "Action": ["kms:DeleteAlias"], "Resource": notification_alias}
+	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が kms:deletealias を notification-alias について、決定の条件の演算子")
+}
+
+# 鍵と alias の文は sts:AssumeRoot の回復の Action を含まないので、root のセッションを外さない。
+test_violation_detection_notification_key_spares_root_session if {
+	c := object.union(notification_key_condition, {"Null": {"aws:AssumedRoot": "true"}})
+	detection_has(detection_with(13, with_key(detection_statements[13], "Condition", c)), "[PLAN-ORG-12] deny-detection-stop が kms:disablekey を notification-key について拒んでいません")
+	detection_has(detection_with(14, with_key(detection_statements[14], "Condition", queue_exception)), "[PLAN-ORG-12] deny-detection-stop が kms:deletealias を notification-alias について拒んでいません")
 }
 
 test_pass_detection_notification_helper_shape if {
@@ -1618,16 +1646,16 @@ test_violation_detection_wildcard_in_resource_list if {
 }
 
 # 同じ Action を2つの Resource の種類に求める組は、片方の文から落とすと、その種類の名前で落ちる。
-detection_without_delete_role_policy(i) := detection_with(i, with_key(detection_statements[i], "Action", [a |
+detection_without_delete_alarms(i) := detection_with(i, with_key(detection_statements[i], "Action", [a |
 	some a in detection_statements[i].Action
-	a != "iam:DeleteRolePolicy"
+	a != "cloudwatch:DeleteAlarms"
 ]))
 
 test_violation_detection_action_missing_for_one_kind if {
-	detection_has(detection_without_delete_role_policy(10), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を role について拒んでいません")
-	not detection_has(detection_without_delete_role_policy(10), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を notification-role について")
-	detection_has(detection_without_delete_role_policy(11), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を notification-role について拒んでいません")
-	not detection_has(detection_without_delete_role_policy(11), "[PLAN-ORG-12] deny-detection-stop が iam:deleterolepolicy を role について")
+	detection_has(detection_without_delete_alarms(7), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を alarm について拒んでいません")
+	not detection_has(detection_without_delete_alarms(7), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を notification-alarm について")
+	detection_has(detection_without_delete_alarms(11), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を notification-alarm について拒んでいません")
+	not detection_has(detection_without_delete_alarms(11), "[PLAN-ORG-12] deny-detection-stop が cloudwatch:deletealarms を alarm について")
 }
 
 # 文書の中の project をそろえて書き換えると、例外も守る名前も別の project のものになる。

@@ -114,8 +114,10 @@ const (
 				{ Sid = "DenyTrailKeyChange", Action = ["kms:DisableKey"], Resource = "arn:aws:kms:*:*:key/*" },
 				{ Sid = "DenyTrailAliasChange", Action = ["kms:DeleteAlias"], Resource = "arn:aws:kms:*:*:alias/${local.detection_prefix}*" },
 				{ Sid = "DenyTrailRoleChange", Action = ["iam:DeleteRolePolicy"], Resource = "arn:aws:iam::*:role/${local.detection_prefix}*" },
-				{ Sid = "DenyGuardDutyNotificationChange", Action = ["iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy"], Resource = ["arn:aws:iam::*:role/${local.guardduty_notification}-fwd"] },
+				{ Sid = "DenyGuardDutyNotificationChange", Action = ["cloudwatch:DeleteAlarms"], Resource = ["arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*"] },
 				{ Sid = "DenyGuardDutyNotificationQueueChange", Action = ["sqs:DeleteQueue"], Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*" },
+				{ Sid = "DenyGuardDutyNotificationKeyChange", Action = ["kms:DisableKey"], Resource = "arn:aws:kms:*:*:key/*" },
+				{ Sid = "DenyGuardDutyNotificationAliasChange", Action = ["kms:DeleteAlias"], Resource = "arn:aws:kms:*:*:alias/${local.guardduty_notification}-*" },
 			]
 		}
 	}
@@ -205,19 +207,12 @@ const (
 	stagingFilterARN   = "arn:aws:inspector2:" + testRegion + ":" + stagingAccount + ":owner/" + stagingAccount + "/filter/tabp-staging-probe"
 	stagingAggregator  = "arn:aws:securityhub:" + testRegion + ":" + stagingAccount + ":finding-aggregator/" + stagingAggregatorID
 	stagingDetectionNm = "tabp-security-sec-cloudtrail-logs-staging-probe"
+	// stagingNotificationNm は、fixture の通知の文の alarm の Resource（接頭辞に - を続けた名前）に当たる。
+	stagingNotificationNm = "tabp-security-sec-guardduty-staging-probe"
 )
 
-// stagingBoundaryPre は、通知の文の2つ目の要求（permissions boundary の削除）の前提の key。
-const stagingBoundaryPre = "DenyGuardDutyNotificationChange/boundary"
-
-// preKey は、stagingPres を引く key。通知の文は要求を2つ持つので、2つ目を Action で分ける。
-func preKey(p stagingProbe) string {
-	if p.action == "iam:DeleteRolePermissionsBoundary" {
-		return stagingBoundaryPre
-	}
-
-	return p.sid
-}
+// stagingAlarmSids は、alarm の削除で試す文。
+var stagingAlarmSids = []string{"DenyTrailAlarmChange", "DenyGuardDutyNotificationChange"}
 
 // stagingPres は、Sid ごとの前提の読み取り。前提の読み取りは完全な引数列で引くので、読む対象の名前を誤れば想定外の呼び出しで
 // 落ちる。
@@ -226,6 +221,11 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 
 	notFound := func(code, operation string) awsResult {
 		return fail(t, "An error occurred ("+code+") when calling the "+operation+" operation: x")
+	}
+
+	alarm := func(name string) stagingPre {
+		return stagingPre{"cloudwatch describe-alarms --alarm-names " + name + " --alarm-types MetricAlarm CompositeAlarm LogAlarm",
+			ok(`{"MetricAlarms":[],"CompositeAlarms":[{}],"LogAlarms":[]}`), ok(`{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`), "alarm " + name + " が在る"}
 	}
 
 	roleHas := ok(`{"PolicyNames":["tabp-staging-probe"]}`)
@@ -248,14 +248,10 @@ func stagingPres(t *testing.T) map[string]stagingPre {
 		"DenyTrailLogChange": {"logs describe-log-groups --log-group-name-prefix " + stagingDetectionNm,
 			ok(`{"logGroups":[{"logGroupName":"` + stagingDetectionNm + `"}]}`), ok(`{"logGroups":[{"logGroupName":"` + stagingDetectionNm + `-2"}]}`),
 			"Log Group " + stagingDetectionNm + " が在る"},
-		"DenyTrailAlarmChange": {"cloudwatch describe-alarms --alarm-names " + stagingDetectionNm + " --alarm-types MetricAlarm CompositeAlarm LogAlarm",
-			ok(`{"MetricAlarms":[],"CompositeAlarms":[{}],"LogAlarms":[]}`), ok(`{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`), "alarm " + stagingDetectionNm + " が在る"},
+		"DenyTrailAlarmChange": alarm(stagingDetectionNm),
 		"DenyTrailRoleChange": {"iam list-role-policies --role-name " + stagingDetectionNm, roleHas, roleOther,
 			"role " + stagingDetectionNm + " が inline policy tabp-staging-probe を持つ"},
-		"DenyGuardDutyNotificationChange": {"iam list-role-policies --role-name tabp-security-sec-guardduty-fwd", roleHas,
-			notFound(noSuchEntity, "ListRolePolicies"), "role tabp-security-sec-guardduty-fwd が inline policy tabp-staging-probe を持つ"},
-		stagingBoundaryPre: {"iam get-role --role-name tabp-security-sec-guardduty-fwd", ok(`{"Role":{}}`),
-			notFound(noSuchEntity, "GetRole"), "role tabp-security-sec-guardduty-fwd が在る"},
+		"DenyGuardDutyNotificationChange": alarm(stagingNotificationNm),
 	}
 }
 
@@ -332,7 +328,7 @@ func Test_readStagingDecl(t *testing.T) {
 		assert.Equal(t, "tabp-organization", d.trailName)
 		assert.Equal(t, "tabp-security-sec-cloudtrail-logs", d.detectionPrefix)
 		assert.Equal(t, "tabp-security-sec-guardduty", d.guardDutyNotification)
-		assert.Equal(t, []string{"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd"}, d.statements["DenyGuardDutyNotificationChange"].resources)
+		assert.Equal(t, []string{"arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*"}, d.statements["DenyGuardDutyNotificationChange"].resources)
 	})
 
 	t.Run("policies.tf が無ければ失敗する", func(t *testing.T) {
@@ -896,6 +892,24 @@ func Test_stagingNames_detectionName(t *testing.T) {
 	})
 }
 
+func Test_stagingNames_notificationName(t *testing.T) {
+	t.Parallel()
+
+	t.Run("宣言の guardduty_notification に固定の末尾を付ける", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, stagingNotificationNm, stagingNamesOf(t).notificationName())
+	})
+
+	// 通知の文の Resource は、接頭辞に - を続けた名前にだけ当たる。
+	t.Run("接頭辞に - を続けた名前である", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		assert.True(t, strings.HasPrefix(n.notificationName(), n.decl.guardDutyNotification+"-"), n.notificationName())
+	})
+}
+
 func Test_stagingNames_trailARN(t *testing.T) {
 	t.Parallel()
 
@@ -926,69 +940,73 @@ func Test_findingAggregatorARN(t *testing.T) {
 	})
 }
 
-func Test_roleAbsent(t *testing.T) {
+func Test_alarmProbe(t *testing.T) {
 	t.Parallel()
 
-	get := "iam get-role --role-name r"
-	failed := func(msg string) *fakeAWS { return newFakeAWS(t, map[string]awsResult{get: fail(t, msg)}) }
+	p := alarmProbe("XSid", func(stagingNames) string { return "some-alarm" })
+	describe := "cloudwatch describe-alarms --alarm-names some-alarm --alarm-types MetricAlarm CompositeAlarm LogAlarm"
+	pre := func(t *testing.T, res awsResult) (string, error) {
+		t.Helper()
 
-	t.Run("GetRole が NoSuchEntity で失敗すれば、無い", func(t *testing.T) {
+		return p.pre(testClient(newFakeAWS(t, map[string]awsResult{describe: res})), stagingNamesOf(t))
+	}
+
+	t.Run("存在しない alarm の削除を名指す", func(t *testing.T) {
 		t.Parallel()
 
-		absent, err := roleAbsent(testClient(failed("An error occurred (NoSuchEntity) when calling the GetRole operation: x")), "r")
-		require.NoError(t, err)
-		assert.True(t, absent)
+		n := stagingNamesOf(t)
+		assert.Equal(t, []string{"cloudwatch", "delete-alarms", "--alarm-names", "some-alarm"}, p.args(n))
+		assert.Equal(t, "arn:aws:cloudwatch:"+testRegion+":"+stagingAccount+":alarm:some-alarm", p.resource(n))
+		assert.Equal(t, "cloudwatch:DeleteAlarms", p.action)
+		assert.Equal(t, "DeleteAlarms", p.operation)
+		assert.Equal(t, "deny-detection-stop", p.policy)
+		assert.Equal(t, "XSid", p.sid)
 	})
 
-	// aws CLI は、失敗の文の前に改行を置く。
-	t.Run("失敗の文の前後の空白は読み飛ばす", func(t *testing.T) {
+	t.Run("3つの種類のどれにも alarm が無ければ試す", func(t *testing.T) {
 		t.Parallel()
 
-		absent, err := roleAbsent(testClient(failed("\nAn error occurred (NoSuchEntity) when calling the GetRole operation: x\n")), "r")
+		skip, err := pre(t, ok(`{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`))
 		require.NoError(t, err)
-		assert.True(t, absent)
+		assert.Empty(t, skip)
 	})
 
-	t.Run("role が読めれば、在る", func(t *testing.T) {
-		t.Parallel()
-
-		absent, err := roleAbsent(testClient(newFakeAWS(t, map[string]awsResult{get: ok(`{}`)})), "r")
-		require.NoError(t, err)
-		assert.False(t, absent)
-	})
-
-	// 失敗の文のどこかに NoSuchEntity が在るだけでは、無いと読まない。
-	for name, msg := range map[string]string{
-		"別の code の失敗の文が NoSuchEntity を含む": "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here",
-		"別の操作の NoSuchEntity":              "An error occurred (NoSuchEntity) when calling the GetUser operation: x",
-		"code を読めない失敗":                    "NoSuchEntity",
-		"別の失敗の文が、中に同じ形の文を引く":              "credential helper failed: An error occurred (NoSuchEntity) when calling the GetRole operation: x",
+	for kind, resp := range map[string]string{
+		"metric alarm":    `{"MetricAlarms":[{}],"CompositeAlarms":[],"LogAlarms":[]}`,
+		"composite alarm": `{"MetricAlarms":[],"CompositeAlarms":[{}],"LogAlarms":[]}`,
+		"log alarm":       `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[{}]}`,
 	} {
-		t.Run(name+"は、無いと読まずにその失敗を返す", func(t *testing.T) {
+		t.Run(kind+" だけが在っても試さない", func(t *testing.T) {
 			t.Parallel()
 
-			absent, err := roleAbsent(testClient(failed(msg)), "r")
-			require.ErrorIs(t, err, errAWSFailed)
-			assert.False(t, absent)
+			skip, err := pre(t, ok(resp))
+			require.NoError(t, err)
+			assert.Equal(t, "alarm some-alarm が在る", skip)
 		})
 	}
 
-	t.Run("aws を起動できなければ、その失敗を返す", func(t *testing.T) {
+	t.Run("種類の欄が1つも無い応答は、無いと確かめられないので試さない", func(t *testing.T) {
 		t.Parallel()
 
-		absent, err := roleAbsent(testClient(newFakeAWS(t, map[string]awsResult{get: {err: errAWSStart}})), "r")
-		require.ErrorIs(t, err, errAWSStart)
-		assert.False(t, absent)
+		skip, err := pre(t, ok(`{}`))
+		require.NoError(t, err)
+		assert.Equal(t, "alarm some-alarm が在る", skip)
 	})
-}
 
-func Test_forwardRole(t *testing.T) {
-	t.Parallel()
-
-	t.Run("宣言の guardduty_notification に転送の role の末尾を付ける", func(t *testing.T) {
+	t.Run("空の種類の欄を省いた応答でも試す", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "tabp-security-sec-guardduty-fwd", forwardRole(stagingNamesOf(t)))
+		skip, err := pre(t, ok(`{"MetricAlarms":[]}`))
+		require.NoError(t, err)
+		assert.Empty(t, skip)
+	})
+
+	t.Run("alarm の読み取りが拒まれれば、その失敗を返す", func(t *testing.T) {
+		t.Parallel()
+
+		skip, err := pre(t, fail(t, "An error occurred (AccessDenied) when calling the DescribeAlarms operation: x"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Empty(t, skip)
 	})
 }
 
@@ -1266,7 +1284,7 @@ func Test_stagingProbes(t *testing.T) {
 
 		for _, p := range stagingProbes {
 			if !isRead(p.args(n)) {
-				sids = append(sids, preKey(p))
+				sids = append(sids, p.sid)
 			}
 		}
 
@@ -1289,8 +1307,8 @@ func Test_stagingProbes(t *testing.T) {
 			continue
 		}
 
-		c := pres[preKey(p)]
-		name := preKey(p)
+		c := pres[p.sid]
+		name := p.sid
 
 		t.Run(name+" の前提は、対象が在れば理由を添えて試さない", func(t *testing.T) {
 			t.Parallel()
@@ -1341,19 +1359,23 @@ func Test_stagingProbes(t *testing.T) {
 		})
 	}
 
-	for kind, resp := range map[string]string{
-		"metric alarm": `{"MetricAlarms":[{}],"CompositeAlarms":[],"LogAlarms":[]}`,
-		"log alarm":    `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[{}]}`,
-	} {
-		t.Run(kind+" だけが在っても試さない", func(t *testing.T) {
-			t.Parallel()
+	for _, sid := range stagingAlarmSids {
+		for kind, resp := range map[string]string{
+			"metric alarm": `{"MetricAlarms":[{}],"CompositeAlarms":[],"LogAlarms":[]}`,
+			"log alarm":    `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[{}]}`,
+		} {
+			t.Run(sid+" は、"+kind+" だけが在っても試さない", func(t *testing.T) {
+				t.Parallel()
 
-			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyTrailAlarmChange" })
-			f := newFakeAWS(t, map[string]awsResult{pres["DenyTrailAlarmChange"].args: ok(resp)})
-			skip, err := stagingProbes[i].pre(testClient(f), n)
-			require.NoError(t, err)
-			assert.Equal(t, pres["DenyTrailAlarmChange"].skip, skip)
-		})
+				i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
+				require.GreaterOrEqual(t, i, 0)
+
+				f := newFakeAWS(t, map[string]awsResult{pres[sid].args: ok(resp)})
+				skip, err := stagingProbes[i].pre(testClient(f), n)
+				require.NoError(t, err)
+				assert.Equal(t, pres[sid].skip, skip)
+			})
+		}
 	}
 
 	// 一覧の欄の無い応答は、無いと確かめられないので試さない。
@@ -1361,6 +1383,7 @@ func Test_stagingProbes(t *testing.T) {
 		"detector の一覧":             {"DenyGuardDutyChange", `{}`},
 		"Log Group の一覧":            {"DenyTrailLogChange", `{}`},
 		"alarm の一覧":                {"DenyTrailAlarmChange", `{}`},
+		"通知の alarm の一覧":            {"DenyGuardDutyNotificationChange", `{}`},
 		"role の inline policy の一覧": {"DenyTrailRoleChange", `{}`},
 	} {
 		t.Run(name+"の欄が無い応答は試さない", func(t *testing.T) {
@@ -1392,7 +1415,7 @@ func Test_stagingProbes(t *testing.T) {
 		"DenyTrailLogChange":              `{"logGroups":[]}`,
 		"DenyTrailAlarmChange":            `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
 		"DenyTrailRoleChange":             `{"PolicyNames":[]}`,
-		"DenyGuardDutyNotificationChange": `{"PolicyNames":[]}`,
+		"DenyGuardDutyNotificationChange": `{"MetricAlarms":[],"CompositeAlarms":[],"LogAlarms":[]}`,
 	} {
 		t.Run(sid+" の前提は、空の一覧の応答なら試す", func(t *testing.T) {
 			t.Parallel()
@@ -1406,33 +1429,19 @@ func Test_stagingProbes(t *testing.T) {
 		})
 	}
 
-	// boundary の削除の要求は、転送の role の名前そのものを名指す。前提が、失敗の文の部分一致で「無い」と読む形に戻ると落ちる。
-	t.Run("boundary の削除の前提は、拒否の文が NoSuchEntity を含んでも、無いと読まずにその失敗を返す", func(t *testing.T) {
-		t.Parallel()
+	for _, sid := range stagingAlarmSids {
+		t.Run(sid+" の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
+			t.Parallel()
 
-		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.action == "iam:DeleteRolePermissionsBoundary" })
-		require.GreaterOrEqual(t, i, 0)
+			i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == sid })
+			require.GreaterOrEqual(t, i, 0)
 
-		for _, stderr := range []string{
-			"An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity is mentioned here",
-			"credential helper failed: An error occurred (NoSuchEntity) when calling the GetRole operation: x",
-		} {
-			f := newFakeAWS(t, map[string]awsResult{pres[stagingBoundaryPre].args: fail(t, stderr)})
+			f := newFakeAWS(t, map[string]awsResult{pres[sid].args: ok(`{"MetricAlarms":[]}`)})
 			skip, err := stagingProbes[i].pre(testClient(f), n)
-			require.ErrorIs(t, err, errAWSFailed, stderr)
-			assert.Empty(t, skip, stderr)
-		}
-	})
-
-	t.Run("alarm の前提は、空の種類の欄を省いた応答でも試す", func(t *testing.T) {
-		t.Parallel()
-
-		i := slices.IndexFunc(stagingProbes, func(p stagingProbe) bool { return p.sid == "DenyTrailAlarmChange" })
-		f := newFakeAWS(t, map[string]awsResult{pres["DenyTrailAlarmChange"].args: ok(`{"MetricAlarms":[]}`)})
-		skip, err := stagingProbes[i].pre(testClient(f), n)
-		require.NoError(t, err)
-		assert.Empty(t, skip)
-	})
+			require.NoError(t, err)
+			assert.Empty(t, skip)
+		})
+	}
 
 	// classifyProbe は応答の operation と Action を要求のものと比べるので、綴りを誤ると実環境でだけ ❌ になる。
 	t.Run("要求の Action と operation は固定の値である", func(t *testing.T) {
@@ -1449,26 +1458,26 @@ func Test_stagingProbes(t *testing.T) {
 			"DenyTrailLogChange":              {"logs:DeleteRetentionPolicy", "DeleteRetentionPolicy"},
 			"DenyTrailAlarmChange":            {"cloudwatch:DeleteAlarms", "DeleteAlarms"},
 			"DenyTrailRoleChange":             {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
-			"DenyGuardDutyNotificationChange": {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
-			stagingBoundaryPre:                {"iam:DeleteRolePermissionsBoundary", "DeleteRolePermissionsBoundary"},
+			"DenyGuardDutyNotificationChange": {"cloudwatch:DeleteAlarms", "DeleteAlarms"},
 		}
 
 		got := map[string][2]string{}
 		for _, p := range stagingProbes {
-			got[preKey(p)] = [2]string{p.action, p.operation}
+			got[p.sid] = [2]string{p.action, p.operation}
 		}
 
 		assert.Equal(t, want, got)
+		assert.Len(t, stagingProbes, len(want), "1つの文に要求は1つ")
 	})
 
-	// 通知の文の2つの要求は、転送の role の名前そのものを名指す。Sid と、文の Resource に当てる ARN を固定する。
-	t.Run("通知の文の要求は、通知の文の Sid と転送の role の ARN を持つ", func(t *testing.T) {
+	// 通知の文の Resource は、接頭辞に - を続けた名前にだけ当たる。Sid と、文の Resource に当てる ARN を固定する。
+	t.Run("通知の文の要求は、通知の文の Sid と、通知の接頭辞に - を続けた名前の alarm の ARN を持つ", func(t *testing.T) {
 		t.Parallel()
 
 		count := 0
 
 		for _, p := range stagingProbes {
-			if p.args(n)[0] != "iam" || !slices.Contains(p.args(n), "tabp-security-sec-guardduty-fwd") {
+			if !slices.Contains(p.args(n), stagingNotificationNm) {
 				continue
 			}
 
@@ -1476,10 +1485,11 @@ func Test_stagingProbes(t *testing.T) {
 
 			assert.Equal(t, "DenyGuardDutyNotificationChange", p.sid, p.action)
 			assert.Equal(t, "deny-detection-stop", p.policy, p.action)
-			assert.Equal(t, "arn:aws:iam::"+stagingAccount+":role/tabp-security-sec-guardduty-fwd", p.resource(n), p.action)
+			assert.Equal(t, "arn:aws:cloudwatch:"+testRegion+":"+stagingAccount+":alarm:"+stagingNotificationNm, p.resource(n), p.action)
+			assert.True(t, slices.ContainsFunc(n.decl.statements[p.sid].resources, func(r string) bool { return iamGlob(r, p.resource(n), false) }), p.resource(n))
 		}
 
-		assert.Equal(t, 2, count)
+		assert.Equal(t, 1, count)
 	})
 
 	t.Run("試しの要求の操作は、staging-probe の writes とちょうど一致する", func(t *testing.T) {
@@ -1502,8 +1512,7 @@ func Test_stagingProbes(t *testing.T) {
 			"logs delete-retention-policy --log-group-name " + stagingDetectionNm,
 			"cloudwatch delete-alarms --alarm-names " + stagingDetectionNm,
 			"iam delete-role-policy --role-name " + stagingDetectionNm + " --policy-name tabp-staging-probe",
-			"iam delete-role-policy --role-name tabp-security-sec-guardduty-fwd --policy-name tabp-staging-probe",
-			"iam delete-role-permissions-boundary --role-name tabp-security-sec-guardduty-fwd",
+			"cloudwatch delete-alarms --alarm-names " + stagingNotificationNm,
 		}
 
 		got := make([]string, 0, len(stagingProbes))
@@ -1586,6 +1595,40 @@ func Test_checkStagingCoverage(t *testing.T) {
 		err := checkStagingCoverage(d, stagingProbes, stagingNamesOf(t))
 		require.ErrorIs(t, err, errDeclShape)
 		assert.Contains(t, err.Error(), "試さない文 DenyStateWriteExceptCi が PolicyStaging に付く SCP に無い")
+	})
+
+	// 通知の鍵と alias の文は、試す要求を持たない。試さない理由を落とすと、文がどちらも持たなくなる。
+	for _, sid := range []string{"DenyGuardDutyNotificationKeyChange", "DenyGuardDutyNotificationAliasChange"} {
+		t.Run(sid+" は、試さない理由を持つ", func(t *testing.T) {
+			t.Parallel()
+
+			assert.True(t, untested(stagingUntestedSids, sid))
+		})
+
+		t.Run(sid+" が宣言に無ければ errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			d := stagingDeclOf(t, strings.Replace(stagingPoliciesTF, `Sid = "`+sid+`"`, `Sid = "`+sid+`Other"`, 1))
+			err := checkStagingCoverage(d, stagingProbes, stagingNamesOf(t))
+			require.ErrorIs(t, err, errDeclShape)
+			assert.Contains(t, err.Error(), "試さない文 "+sid+" が PolicyStaging に付く SCP に無い")
+			assert.Contains(t, err.Error(), "文 "+sid+"Other が、試す要求と試さない理由のちょうど一方を持たない")
+		})
+	}
+
+	// 通知の文の alarm の Resource は接頭辞に - を続ける。- の無い名前を名指す要求は、文に当たらない。
+	t.Run("通知の文の Resource に当たらない名前の alarm を名指せば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		n := stagingNamesOf(t)
+		probes := slices.Clone(stagingProbes)
+		i := slices.IndexFunc(probes, func(p stagingProbe) bool { return p.sid == "DenyGuardDutyNotificationChange" })
+		require.GreaterOrEqual(t, i, 0)
+
+		probes[i] = alarmProbe("DenyGuardDutyNotificationChange", func(n stagingNames) string { return n.decl.guardDutyNotification + "staging-probe" })
+		err := checkStagingCoverage(n.decl, probes, n)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Contains(t, err.Error(), "試す文 DenyGuardDutyNotificationChange の Resource に、試しの要求の名前が当たらない（cloudwatch:DeleteAlarms）")
 	})
 
 	n := stagingNamesOf(t)
@@ -2043,6 +2086,33 @@ func Test_probeStagingPolicies(t *testing.T) {
 		_, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
 		require.ErrorIs(t, err, errAWSStart)
 		assert.Empty(t, f.writes())
+	})
+
+	notificationDescribe := "cloudwatch describe-alarms --alarm-names " + stagingNotificationNm + " --alarm-types MetricAlarm CompositeAlarm LogAlarm"
+	notificationDelete := "cloudwatch delete-alarms --alarm-names " + stagingNotificationNm
+
+	t.Run("通知の alarm の名前が在れば、その要求だけを打たずに errNG で、理由を出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses[notificationDescribe] = ok(`{"MetricAlarms":[{}],"CompositeAlarms":[],"LogAlarms":[]}`)
+		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, f.joined(), notificationDelete)
+		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms を試していない（alarm "+stagingNotificationNm+" が在る）")
+		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
+	})
+
+	t.Run("通知の alarm の一覧を読めなければ、その要求だけを打たずに errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := stagingWorld(t, scpDenied(t))
+		f.responses[notificationDescribe] = fail(t, "An error occurred (AccessDenied) when calling the DescribeAlarms operation: x")
+		out, err := runProbe(t, f, stagingPoliciesTF, "tabp\n")
+		require.ErrorIs(t, err, errNG)
+		assert.NotContains(t, f.joined(), notificationDelete)
+		assert.Contains(t, out, "❌ deny-detection-stop / DenyGuardDutyNotificationChange: aws cloudwatch delete-alarms を試していない（前提を読めない: ")
+		assert.Equal(t, len(stagingProbes)-1, strings.Count(out, "✅"))
 	})
 
 	t.Run("試しの一覧が宣言と合わなければ、試しの要求を打たない", func(t *testing.T) {
