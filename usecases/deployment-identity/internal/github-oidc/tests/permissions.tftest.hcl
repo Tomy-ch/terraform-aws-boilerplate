@@ -2915,6 +2915,17 @@ run "policy_length_image_registry" {
     error_message = "境界の入力の env で、image-registry の2つの policy と boundary がありません。"
   }
 
+  assert {
+    condition = alltrue([
+      for r in [
+        jsondecode(aws_iam_policy.image_registry[0].policy).Statement[0].Resource,
+        jsondecode(aws_iam_policy.image_registry_read[0].policy).Statement[0].Resource,
+        one([for st in jsondecode(aws_iam_policy.boundary["image-registry"].policy).Statement : st.Resource if st.Sid == "Publish"]),
+      ] : startswith(r, "arn:aws-us-gov:ecr:us-isof-south-1:") && endswith(r, ":repository/${var.name_prefix}/*")
+    ])
+    error_message = "image-registry の repository の ARN が、provider の partition と region と name_prefix から組まれていません。"
+  }
+
   variables {
     log_archive_account_id       = format("%012d", 21)
     env                          = "sandbox"
@@ -4087,8 +4098,6 @@ run "image_registry_in_dev" {
     log_archive_account_id       = "333333333333"
   }
 
-  # repository の削除・tag の書き込み・スキャンの設定・イメージの書き込みと、role の PassRole・customer managed policy の付与と
-  # 書き込みは、文の完全一致で無いことを固定する。Resource は provider の region の repository だけで、us-east-1 と "*" を持たない。
   assert {
     condition = jsondecode(aws_iam_policy.image_registry[0].policy).Statement == [
       {
@@ -4222,8 +4231,10 @@ run "image_registry_in_stg" {
       keys(aws_iam_policy.boundary),
       length(aws_iam_role_policy_attachment.image_registry) + length(aws_iam_role_policy_attachment.image_registry_read) + length(aws_iam_role_policy_attachment.plan_image_registry_read),
       [for st in jsondecode(aws_iam_policy.image_registry[0].policy).Statement : st.Resource],
-    ] == [["tabp-stg-ci-apply-image-registry"], ["tabp-stg-ci-apply-image-registry-read"], ["image-registry", "ops-notification"], 3, ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-stg/*", ["arn:aws:iam::123456789012:role/tabp-stg-ecr-*"]]]
-    error_message = "stg に、image-registry の2つの policy と boundary と3つの付与が無いか、Resource が stg の repository と role の接頭辞になっていません。"
+      [for st in jsondecode(aws_iam_policy.image_registry_read[0].policy).Statement : st.Resource],
+      [for st in jsondecode(aws_iam_policy.boundary["image-registry"].policy).Statement : st.Resource if st.Sid == "Publish"],
+    ] == [["tabp-stg-ci-apply-image-registry"], ["tabp-stg-ci-apply-image-registry-read"], ["image-registry", "ops-notification"], 3, ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-stg/*", ["arn:aws:iam::123456789012:role/tabp-stg-ecr-*"]], ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-stg/*"], ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-stg/*"]]
+    error_message = "stg に、image-registry の2つの policy と boundary と3つの付与が無いか、管理・読み取りの policy と boundary の Resource が stg の repository と role の接頭辞になっていません。"
   }
 }
 
@@ -4246,8 +4257,10 @@ run "image_registry_in_prd" {
       keys(aws_iam_policy.boundary),
       length(aws_iam_role_policy_attachment.image_registry) + length(aws_iam_role_policy_attachment.image_registry_read) + length(aws_iam_role_policy_attachment.plan_image_registry_read),
       [for st in jsondecode(aws_iam_policy.image_registry[0].policy).Statement : st.Resource],
-    ] == [["tabp-prd-ci-apply-image-registry"], ["tabp-prd-ci-apply-image-registry-read"], ["image-registry", "ops-notification"], 3, ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-prd/*", ["arn:aws:iam::123456789012:role/tabp-prd-ecr-*"]]]
-    error_message = "prd に、image-registry の2つの policy と boundary と3つの付与が無いか、Resource が prd の repository と role の接頭辞になっていません。"
+      [for st in jsondecode(aws_iam_policy.image_registry_read[0].policy).Statement : st.Resource],
+      [for st in jsondecode(aws_iam_policy.boundary["image-registry"].policy).Statement : st.Resource if st.Sid == "Publish"],
+    ] == [["tabp-prd-ci-apply-image-registry"], ["tabp-prd-ci-apply-image-registry-read"], ["image-registry", "ops-notification"], 3, ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-prd/*", ["arn:aws:iam::123456789012:role/tabp-prd-ecr-*"]], ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-prd/*"], ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-prd/*"]]
+    error_message = "prd に、image-registry の2つの policy と boundary と3つの付与が無いか、管理・読み取りの policy と boundary の Resource が prd の repository と role の接頭辞になっていません。"
   }
 }
 
@@ -4270,8 +4283,10 @@ run "image_registry_in_sandbox" {
       keys(aws_iam_policy.boundary),
       length(aws_iam_role_policy_attachment.image_registry) + length(aws_iam_role_policy_attachment.image_registry_read) + length(aws_iam_role_policy_attachment.plan_image_registry_read),
       [for st in jsondecode(aws_iam_policy.image_registry[0].policy).Statement : st.Resource],
-    ] == [["tabp-sandbox-ci-apply-image-registry"], ["tabp-sandbox-ci-apply-image-registry-read"], ["image-registry", "ops-notification"], 3, ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-sandbox/*", ["arn:aws:iam::123456789012:role/tabp-sandbox-ecr-*"]]]
-    error_message = "sandbox に、image-registry の2つの policy と boundary と3つの付与が無いか、Resource が sandbox の repository と role の接頭辞になっていません。"
+      [for st in jsondecode(aws_iam_policy.image_registry_read[0].policy).Statement : st.Resource],
+      [for st in jsondecode(aws_iam_policy.boundary["image-registry"].policy).Statement : st.Resource if st.Sid == "Publish"],
+    ] == [["tabp-sandbox-ci-apply-image-registry"], ["tabp-sandbox-ci-apply-image-registry-read"], ["image-registry", "ops-notification"], 3, ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-sandbox/*", ["arn:aws:iam::123456789012:role/tabp-sandbox-ecr-*"]], ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-sandbox/*"], ["arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-sandbox/*"]]
+    error_message = "sandbox に、image-registry の2つの policy と boundary と3つの付与が無いか、管理・読み取りの policy と boundary の Resource が sandbox の repository と role の接頭辞になっていません。"
   }
 }
 

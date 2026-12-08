@@ -205,6 +205,16 @@ run "rejects_aws_managed_boundary" {
   expect_failures = [var.permissions_boundary_arn]
 }
 
+run "rejects_empty_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = ""
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
+}
+
 run "rejects_role_arn_as_boundary" {
   command = plan
 

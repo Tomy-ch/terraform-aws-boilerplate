@@ -61,7 +61,11 @@ test_pass_registry if {
 }
 
 test_violation_declared_address_absent if {
-	fixture.has("[PLAN-ECR-00]", p.deny) with input as registry(array.slice(valid, 0, 2))
+	every i, k in ["repository", "lifecycle_policy", "repository_policy"] {
+		rcs := array.concat(array.slice(valid, 0, i), array.slice(valid, i + 1, count(valid)))
+		msgs := p.deny with input as registry(rcs)
+		fixture.has(sprintf("[PLAN-ECR-00] %s が入力にありません", [data.policy_plan.image_registry[k]]), msgs)
+	}
 }
 
 test_violation_lifecycle_missing if {
@@ -184,4 +188,10 @@ test_pass_two_instances if {
 
 test_violation_write_deny_names_role_of_other_instance if {
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(array.concat(valid, web_rcs("tabp-dev-ecr-publish-api")))
+}
+
+# 層の宣言（conftest/hcl/layer/decl.json の singletons）を差し替えずに読む。registry のスキャンの設定の持ち主が増えるか
+# key が消えると、image-registry の下に置いた設定を層の検査（LY401）が落とさなくなる。
+test_real_declaration_registry_scanning_owner if {
+	data.layer_decl.singletons.aws_ecr_registry_scanning_configuration == ["account-baseline"]
 }

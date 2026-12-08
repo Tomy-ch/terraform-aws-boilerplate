@@ -254,7 +254,6 @@ audit_messages_for(rcs, d) := msgs if {
 
 audit_messages(audit_evidence) := audit_messages_for(audit_world(audit_evidence), decl)
 
-# env dev の instance の評価。
 image_messages_for(rcs, d) := msgs if {
 	msgs := messages_for(rcs, d) with data.plan.lib.instance_env as "dev"
 }
@@ -975,16 +974,18 @@ test_violation_emptied_passed_to_services if {
 	fixture.has(awp03_usecase(workload_address, "ops-notification", ops_roles), messages_for(valid_world, d))
 }
 
-# 実の宣言で、role を渡す usecase の渡し先が空になっていない。空を受けるのは image-registry だけ。
+# 実の宣言で、role を渡す usecase の渡し先が空になっていない。
 test_real_declaration_passed_to_services if {
 	us := data.policy_plan.deployment_identity.workload.usecases
 	{k | some k, u in us; count(u.passed_to_services) == 0} == {"image-registry"}
 	object.keys(us) == {"ops-notification", "security-tooling", "audit-evidence", "image-registry"}
 }
 
-test_violation_image_registry_attach_or_manage_policy if {
+test_violation_image_registry_attach_policy if {
 	attach := {"Effect": "Allow", "Action": "iam:AttachRolePolicy", "Resource": [ecr_roles], "Condition": ecr_pb}
 	fixture.has(sprintf("[PLAN-AWP-04] p.json: %s の Allow が iam:AttachRolePolicy を", [image_registry_address]), image_messages(array.concat(valid_image_registry, [attach])))
+	other := object.union(attach, {"Condition": object.union(ecr_pb, {"ArnLike": {"iam:PolicyARN": [ops_policies]}})})
+	fixture.has(sprintf("[PLAN-AWP-04] p.json: %s の Allow が usecase image-registry の role %s に、ほかの usecase の policy %s を", [image_registry_address, ecr_roles, ops_policies]), image_messages(array.concat(valid_image_registry, [other])))
 }
 
 ecr_awp05 := sprintf("[PLAN-AWP-05] p.json: %s の Deny が、apply の role %s の Deny", [ecr_boundary_address, apply_address])

@@ -97,8 +97,12 @@ run "publisher_trust_is_immutable_environment_sub" {
 run "publisher_has_permissions_boundary" {
   command = plan
 
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-other"
+  }
+
   assert {
-    condition     = aws_iam_role.publisher.permissions_boundary == "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry"
+    condition     = aws_iam_role.publisher.permissions_boundary == "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-other"
     error_message = "push の role に、入力の permissions boundary が付いていません。"
   }
 }
