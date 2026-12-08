@@ -50,7 +50,7 @@ func stringSet(raw json.RawMessage) ([]string, bool) {
 }
 
 // parsePolicy は、endpoint の PolicyDocument（JSON の文字列）の文を、正規化して返します。空の文字列、JSON でないもの、
-// 同じ key の重なり、Statement が無いか空のもの、文字列でも配列でもない Action・Resource、読めない Condition は
+// 同じ key の重なり、Statement が無いか空のもの、文字列でも配列でもない Action・Resource、null か読めない Condition は
 // replica.ErrResponse にする。Statement は、1つの object と配列の両方を受ける。
 func parsePolicy(doc string) ([]statement, error) {
 	unreadable := func(reason string) ([]statement, error) {
@@ -103,8 +103,8 @@ func parsePolicy(doc string) ([]statement, error) {
 
 		if c, ok := raw["Condition"]; ok {
 			var ops map[string]map[string]json.RawMessage
-			if json.Unmarshal(c, &ops) != nil {
-				return unreadable("Condition を読めない")
+			if json.Unmarshal(c, &ops) != nil || ops == nil {
+				return unreadable("Condition が、null か、読めない")
 			}
 
 			st.Condition = map[string]map[string][]string{}

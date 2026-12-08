@@ -254,7 +254,6 @@ jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-workload", "terraform-unlock
 [root."usecases/state-backend/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-state-backend", "terraform-test-sandbox.yaml:cleanup-sandbox-state-backend"]
 
-# 消し方がすべて none の use case は、掃除の job を持たない。
 [root."usecases/private-aws-access/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-private-aws-access"]
 
@@ -994,8 +993,7 @@ extra = [
   "*.s3-control.ap-northeast-1.amazonaws.com",
 ]
 
-# 検証の fixture の state は local で、driver（scripts/replica-test）と検証の中身（scripts/replica-probe-private-aws-access）は
-# aws CLI で STS・EC2・SNS・CloudWatch だけを呼ぶ。S3 の宛先を許す aws-state は持たせない。
+# 検証の fixture の state は local なので、S3 の宛先を許す aws-state は持たせない。
 [job."terraform-test-sandbox.yaml:test-sandbox-private-aws-access"]
 classes = ["terraform"]
 extra = [

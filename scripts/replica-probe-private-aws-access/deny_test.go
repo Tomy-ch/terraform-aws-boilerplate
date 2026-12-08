@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -189,13 +190,13 @@ func Test_expectCode(t *testing.T) {
 func Test_noteResponse(t *testing.T) {
 	t.Parallel()
 
-	call := func(t *testing.T, r replicatest.Result) (string, *replica.Report, error) {
+	call := func(t *testing.T, reject bool, r replicatest.Result) (string, *replica.Report, error) {
 		t.Helper()
 
 		var out bytes.Buffer
 
 		rep := replica.NewReport(&out)
-		err := noteResponse(rep, fake(t, "sns get-topic-attributes", r), "要求", "sns", "get-topic-attributes")
+		err := noteResponse(rep, fake(t, "sns get-topic-attributes", r), "要求", reject, "sns", "get-topic-attributes")
 		assertPublic(t, out.String())
 
 		return out.String(), rep, err
@@ -229,28 +230,57 @@ func Test_noteResponse(t *testing.T) {
 			replicatest.CLIFailure("\nAn error occurred (NotFound) when calling the GetTopicAttributes operation: Topic does not exist\n"),
 			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=NotFound\n",
 		},
+		"stderr を読めない失敗": {replicatest.CLIFailure("x"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
+	} {
+		for _, reject := range []bool{true, false} {
+			t.Run(name+"を、確かめに数えない注記で出す（拒まれなかった応答を NG にするか: "+strconv.FormatBool(reject)+"）", func(t *testing.T) {
+				t.Parallel()
+
+				out, rep, err := call(t, reject, c.r)
+				require.NoError(t, err)
+				require.NoError(t, rep.Result())
+				assert.Equal(t, 0, rep.Checks())
+				assert.Equal(t, c.want, out)
+			})
+		}
+	}
+
+	for name, c := range map[string]struct {
+		r          replicatest.Result
+		note, fail string
+	}{
 		"権限の検査を通った --dry-run": {
 			wouldSucceed("AuthorizeSecurityGroupIngress"),
 			"⚠️ 要求が、権限の検査を通った（判定に使わない）\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
+			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
 		},
-		"失敗で終わらない応答":     {replicatest.Result{Out: `{"MetricAlarms":[]}`}, "⚠️ 要求が、失敗で終わらなかった（判定に使わない）\n"},
-		"stderr を読めない失敗": {replicatest.CLIFailure("x"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
+		"失敗で終わらない応答": {replicatest.Result{Out: `{"MetricAlarms":[]}`}, "⚠️ 要求が、失敗で終わらなかった（判定に使わない）\n", "❌ 要求が、拒まれなかった\n"},
 	} {
-		t.Run(name+"を、確かめに数えない注記で出す", func(t *testing.T) {
+		t.Run(name+"は、拒まれることを求めなければ、確かめに数えない注記で出す", func(t *testing.T) {
 			t.Parallel()
 
-			out, rep, err := call(t, c.r)
+			out, rep, err := call(t, false, c.r)
 			require.NoError(t, err)
 			require.NoError(t, rep.Result())
 			assert.Equal(t, 0, rep.Checks())
-			assert.Equal(t, c.want, out)
+			assert.Equal(t, c.note, out)
+		})
+
+		t.Run(name+"は、拒まれることを求めれば NG", func(t *testing.T) {
+			t.Parallel()
+
+			out, rep, err := call(t, true, c.r)
+			require.NoError(t, err)
+			require.ErrorIs(t, rep.Result(), replica.ErrNG)
+			assert.Equal(t, 1, rep.Checks())
+			assert.Equal(t, c.fail, out)
 		})
 	}
 
 	t.Run("aws を起動できなければ replica.ErrAWS", func(t *testing.T) {
 		t.Parallel()
 
-		_, _, err := call(t, replicatest.Result{Err: replica.ErrAWS})
+		_, _, err := call(t, true, replicatest.Result{Err: replica.ErrAWS})
 		require.ErrorIs(t, err, replica.ErrAWS)
 	})
 }
@@ -346,17 +376,17 @@ func Test_deny(t *testing.T) {
 			kResidentTopic, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AuthorizationError", "GetTopicAttributes", "sns:GetTopicAttributes", "service control")),
 			"⚠️ 常駐の名前の Topic の読み取りの要求が、identity-based でない policy の明示の Deny で拒まれた（判定に使わない）\n",
 		},
-		"常駐の alarm の読み取りが、通る": {
-			kResidentAlarm, replicatest.Result{Out: `{"MetricAlarms":[],"CompositeAlarms":[]}`},
-			"⚠️ 常駐の名前の alarm の読み取りの要求が、失敗で終わらなかった（判定に使わない）\n",
-		},
 		"常駐の alarm の読み取りが、resource-based の明示の Deny": {
 			kResidentAlarm, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "DescribeAlarms", "cloudwatch:DescribeAlarms", "resource-based")),
 			"⚠️ 常駐の名前の alarm の読み取りの要求が、identity-based でない policy の明示の Deny で拒まれた（判定に使わない）\n",
 		},
-		"tag の無い ingress の規則の追加が、権限の検査を通る": {
-			kIngressUntagged, wouldSucceed("AuthorizeSecurityGroupIngress"),
-			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、権限の検査を通った（判定に使わない）\n",
+		"tag の無い ingress の規則の追加が、明示の Deny": {
+			kIngressUntagged, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("UnauthorizedOperation", "AuthorizeSecurityGroupIngress", "ec2:AuthorizeSecurityGroupIngress", "identity-based")),
+			"⚠️ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、identity-based policy の明示の Deny で拒まれた（code は AccessDenied の形でない）（判定に使わない）\n",
+		},
+		"既定の Security Group の egress の削除が、許す文が無い拒否": {
+			kRevokeDefault, unauthorized("RevokeSecurityGroupEgress"),
+			"⚠️ VPC が一緒に作った既定の Security Group の egress の規則の削除の要求が、許す文が無いので拒まれた（判定に使わない）\n",
 		},
 		"既定の Security Group の egress の削除が、権限の検査を通る": {
 			kRevokeDefault, wouldSucceed("RevokeSecurityGroupEgress"),
@@ -374,6 +404,41 @@ func Test_deny(t *testing.T) {
 			require.NoError(t, res)
 			assert.Contains(t, out, c.want)
 			assert.Equal(t, 9, strings.Count(out, "✅"))
+			assert.Equal(t, 4, strings.Count(out, "⚠️"))
+		})
+	}
+
+	for name, c := range map[string]struct {
+		key  string
+		r    replicatest.Result
+		want string
+	}{
+		"常駐の名前の Topic の読み取りが、失敗せずに終わる": {
+			kResidentTopic, replicatest.Result{Out: `{"Attributes":{}}`}, "❌ 常駐の名前の Topic の読み取りの要求が、拒まれなかった\n",
+		},
+		"常駐の名前の alarm の読み取りが、失敗せずに終わる": {
+			kResidentAlarm, replicatest.Result{Out: `{"MetricAlarms":[],"CompositeAlarms":[]}`}, "❌ 常駐の名前の alarm の読み取りの要求が、拒まれなかった\n",
+		},
+		"tag の無い ingress の規則の追加が、権限の検査を通る": {
+			kIngressUntagged, wouldSucceed("AuthorizeSecurityGroupIngress"),
+			"❌ この run の Security Group への、tag を付けない ingress の規則の追加の要求が、拒まれなかった\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
+		},
+	} {
+		t.Run(name+"なら NG で、残りも確かめる", func(t *testing.T) {
+			t.Parallel()
+
+			r := denyResponses(t)
+			r[c.key] = c.r
+			h := newHarness(t, r).withRecord(t, testRecord())
+
+			out, err, res := runStage(t, h, denyArgs(), deny)
+			require.NoError(t, err)
+			require.ErrorIs(t, res, replica.ErrNG)
+			assert.Contains(t, out, c.want)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+			assert.Equal(t, 9, strings.Count(out, "✅"))
+			assert.Equal(t, 3, strings.Count(out, "⚠️"))
+			assert.Len(t, h.aws.Calls, 15)
 		})
 	}
 

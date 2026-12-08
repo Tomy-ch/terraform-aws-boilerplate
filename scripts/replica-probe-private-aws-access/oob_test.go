@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,8 @@ const (
 
 	planPath    = work + "/oob.tfplan"
 	restorePath = work + "/oob-restore.tfplan"
+	targetsPath = work + "/oob-targets.json"
+	targetsJSON = `{"interface":"vpce-0a000000000000003","gateway":"vpce-0a000000000000005"}`
 	logsAddr    = `module.private_aws_access.module.interface_endpoints.aws_vpc_endpoint.this["logs"]`
 	s3Addr      = "module.private_aws_access.module.gateway_endpoint[0].aws_vpc_endpoint.s3"
 )
@@ -49,7 +53,6 @@ func injectResponses(t *testing.T) (map[string]replicatest.Result, replicatest.R
 	return r, before
 }
 
-// sleeper は、呼ばれた待ちを控える。
 type sleeper struct{ slept []time.Duration }
 
 func (s *sleeper) sleep(d time.Duration) { s.slept = append(s.slept, d) }
@@ -94,11 +97,24 @@ func logsChange() map[string]any {
 
 func s3Change() map[string]any {
 	return map[string]any{"address": s3Addr, "type": "aws_vpc_endpoint", "change": map[string]any{
-		"actions":       []string{"update"},
-		"before":        map[string]any{"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{}},
-		"after":         map[string]any{"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{routeTable}},
-		"after_unknown": map[string]any{"route_table_ids": []bool{false}},
+		"actions": []string{"update"},
+		"before": map[string]any{
+			"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{}, "security_group_ids": []string{}, "subnet_ids": []string{},
+		},
+		"after": map[string]any{
+			"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{routeTable}, "security_group_ids": []string{}, "subnet_ids": []string{},
+		},
+		"after_unknown": map[string]any{"route_table_ids": []bool{false}, "security_group_ids": []bool{}, "subnet_ids": []bool{}},
 	}}
+}
+
+// beforeOf・afterOf・unknownOf は、resource_changes の要素 c の、変更の前後の属性と after_unknown。
+func beforeOf(c map[string]any) map[string]any  { return inner(c)["before"].(map[string]any) }
+func afterOf(c map[string]any) map[string]any   { return inner(c)["after"].(map[string]any) }
+func unknownOf(c map[string]any) map[string]any { return inner(c)["after_unknown"].(map[string]any) }
+
+func testTargets() targets {
+	return targets{Interface: endpointIDs["logs"], Gateway: endpointIDs["s3"]}
 }
 
 func noop(address string) map[string]any {
@@ -260,6 +276,53 @@ func Test_inject(t *testing.T) {
 		assert.Empty(t, sl.slept)
 	})
 
+	t.Run("書き込みの対象の ID と、足す Security Group・外す subnet・外す Route Table を、それぞれ独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+
+		_, _, err, _ := run(t, h)
+		require.NoError(t, err)
+		require.Len(t, h.aws.CallArgs, 4)
+		assert.Equal(t, []string{"ec2", "describe-vpc-endpoints", "--filters", "Name=vpc-id,Values=" + vpcID, "--region", region, "--output", "json"}, h.aws.CallArgs[0])
+		assert.Equal(t, []string{
+			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", "vpce-0a000000000000003", "--add-security-group-ids", appSG, "--remove-subnet-ids", subnetC,
+			"--region", region, "--output", "json",
+		}, h.aws.CallArgs[1])
+		assert.Equal(t, []string{
+			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", "vpce-0a000000000000005", "--remove-route-table-ids", routeTable, "--region", region, "--output", "json",
+		}, h.aws.CallArgs[2])
+	})
+
+	t.Run("読み戻した2つの endpoint の ID を、作業ディレクトリの file へ、所有者だけが読める権限で書く", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+
+		_, _, err, res := run(t, h)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
+		assert.Equal(t, os.FileMode(0o600), h.fs.Perms[targetsPath])
+	})
+
+	t.Run("ID の file を書けなければ replica.ErrPrecondition で、確かめを出さない", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+		h.fs.FailWrite[targetsPath] = true
+
+		out, _, err, _ := run(t, h)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Empty(t, out)
+	})
+
 	t.Run("available へ戻るまで、間隔を置いて読み直す", func(t *testing.T) {
 		t.Parallel()
 
@@ -275,8 +338,27 @@ func Test_inject(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Equal(t, 2, strings.Count(out, "✅"))
-		assert.Equal(t, []time.Duration{pollInterval, pollInterval}, sl.slept)
+		assert.Equal(t, []time.Duration{10 * time.Second, 10 * time.Second}, sl.slept)
 		assert.Len(t, h.aws.Calls, 6)
+	})
+
+	t.Run("29回は変えたとおりでなく、30回目の読み直しで初めて変えたとおりなら OK で、10秒の待ちは29回", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		pending := injectedEps(t)
+		pending["s3"]["State"] = "pending"
+
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = append([]replicatest.Result{before}, slices.Repeat([]replicatest.Result{endpointList(t, pending)}, 29)...)
+
+		out, sl, err, res := run(t, h)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, 2, strings.Count(out, "✅"))
+		assert.Equal(t, slices.Repeat([]time.Duration{10 * time.Second}, 29), sl.slept)
+		assert.Len(t, h.aws.Calls, 33)
+		assert.Empty(t, h.aws.Queue[kEndpoints])
 	})
 
 	t.Run("限った回数だけ読み直しても変えたとおりにならなければ NG", func(t *testing.T) {
@@ -295,8 +377,8 @@ func Test_inject(t *testing.T) {
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Contains(t, out, "❌ logs の endpoint が、帯域外に変えたとおりにならない: State が available でない\n")
 		assert.Contains(t, out, "✅ s3 の endpoint は、帯域外に変えたとおりの関連付けで available\n")
-		assert.Len(t, sl.slept, pollAttempts-1)
-		assert.Len(t, h.aws.Calls, 3+pollAttempts)
+		assert.Equal(t, slices.Repeat([]time.Duration{10 * time.Second}, 29), sl.slept)
+		assert.Len(t, h.aws.Calls, 33)
 	})
 
 	second := func(t *testing.T) map[string]any {
@@ -343,6 +425,7 @@ func Test_inject(t *testing.T) {
 			require.ErrorIs(t, err, c.want)
 			assert.Empty(t, out)
 			assert.Equal(t, []string{kEndpoints}, h.aws.Calls)
+			assert.NotContains(t, h.fs.Files, targetsPath)
 		})
 	}
 
@@ -395,6 +478,7 @@ func Test_inject(t *testing.T) {
 			out, _, err, _ := run(t, h)
 			require.ErrorIs(t, err, replica.ErrResponse)
 			assert.NotContains(t, out, "✅")
+			assert.NotContains(t, h.fs.Files, targetsPath)
 		})
 	}
 
@@ -436,33 +520,35 @@ func Test_inject(t *testing.T) {
 	})
 }
 
-func Test_injected(t *testing.T) {
+func Test_passed(t *testing.T) {
 	t.Parallel()
 
-	check := func(t *testing.T, h *harness) error {
+	check := func(t *testing.T, h *harness, step string) error {
 		t.Helper()
 
-		return injected(stageOf(t, h, fixtureArgs("oob-plan"), &bytes.Buffer{}))
+		return passed(stageOf(t, h, fixtureArgs("oob-plan"), &bytes.Buffer{}), step)
 	}
 
-	t.Run("oob-inject の結果が 0 なら nil", func(t *testing.T) {
+	t.Run("名指した段の結果が 0 なら nil", func(t *testing.T) {
 		t.Parallel()
 
-		require.NoError(t, check(t, newHarness(t, nil).withResult("oob-inject", "0\n")))
+		require.NoError(t, check(t, newHarness(t, nil).withResult("oob-inject", "0\n"), "oob-inject"))
+		require.NoError(t, check(t, newHarness(t, nil).withResult("oob-restore", "0\n"), "oob-restore"))
 	})
 
 	for name, code := range map[string]string{"1（合わない）": "1\n", "2（判定できない）": "2\n", "空": "", "改行が無い": "0", "0 で始まる別の値": "01\n"} {
 		t.Run("結果が "+name+" なら replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
 
-			require.ErrorIs(t, check(t, newHarness(t, nil).withResult("oob-inject", code)), replica.ErrPrecondition)
+			require.ErrorIs(t, check(t, newHarness(t, nil).withResult("oob-inject", code), "oob-inject"), replica.ErrPrecondition)
 		})
 	}
 
 	t.Run("結果の file が無ければ replica.ErrPrecondition（ほかの段の 0 を読まない）", func(t *testing.T) {
 		t.Parallel()
 
-		require.ErrorIs(t, check(t, newHarness(t, nil).withResult("oob-plan", "0\n")), replica.ErrPrecondition)
+		require.ErrorIs(t, check(t, newHarness(t, nil).withResult("oob-plan", "0\n"), "oob-inject"), replica.ErrPrecondition)
+		require.ErrorIs(t, check(t, newHarness(t, nil).withResult("oob-inject", "0\n"), "oob-restore"), replica.ErrPrecondition)
 	})
 
 	t.Run("結果を読めなければ replica.ErrPrecondition", func(t *testing.T) {
@@ -471,7 +557,87 @@ func Test_injected(t *testing.T) {
 		h := newHarness(t, nil).withResult("oob-inject", "0\n")
 		h.fs.FailRead[work+"/results/oob-inject"] = true
 
-		require.ErrorIs(t, check(t, h), replica.ErrPrecondition)
+		require.ErrorIs(t, check(t, h, "oob-inject"), replica.ErrPrecondition)
+	})
+}
+
+func Test_writeTargets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("2つの ID を、作業ディレクトリの file へ 0600 で書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), testTargets()))
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
+		assert.Equal(t, os.FileMode(0o600), h.fs.Perms[targetsPath])
+	})
+
+	t.Run("書けなければ replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.FailWrite[targetsPath] = true
+
+		require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), testTargets()), replica.ErrPrecondition)
+	})
+}
+
+func Test_readTargets(t *testing.T) {
+	t.Parallel()
+
+	read := func(t *testing.T, h *harness) (targets, error) {
+		t.Helper()
+
+		return readTargets(stageOf(t, h, fixtureArgs("oob-plan"), &bytes.Buffer{}))
+	}
+
+	t.Run("writeTargets が書いた2つの ID を返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), testTargets()))
+
+		got, err := read(t, h)
+		require.NoError(t, err)
+		assert.Equal(t, testTargets(), got)
+	})
+
+	for name, raw := range map[string]string{
+		"空":                   ``,
+		"JSON でない":            `x`,
+		"null":                `null`,
+		"interface の欠け":       `{"gateway":"vpce-0a000000000000005"}`,
+		"gateway の欠け":         `{"interface":"vpce-0a000000000000003"}`,
+		"interface が ID の形の外": `{"interface":"vpce-xyz","gateway":"vpce-0a000000000000005"}`,
+		"gateway が別の種類の ID":   `{"interface":"vpce-0a000000000000003","gateway":"sg-0a000000000000001"}`,
+		"ID が数":               `{"interface":1,"gateway":"vpce-0a000000000000005"}`,
+		"2つが同じ ID":            `{"interface":"vpce-0a000000000000003","gateway":"vpce-0a000000000000003"}`,
+		"同じ key が2回":          `{"interface":"vpce-0a000000000000009","interface":"vpce-0a000000000000003","gateway":"vpce-0a000000000000005"}`,
+	} {
+		t.Run("file が"+name+"なら replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.fs.Files[targetsPath] = []byte(raw)
+
+			_, err := read(t, h)
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+		})
+	}
+
+	t.Run("file が無いか、読めなければ replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, newHarness(t, nil))
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+
+		h := newHarness(t, nil).withTargets()
+		h.fs.FailRead[targetsPath] = true
+
+		_, err = read(t, h)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
 	})
 }
 
@@ -486,6 +652,7 @@ func Test_parsePlan(t *testing.T) {
 		require.Len(t, got, 2)
 		assert.Equal(t, logsAddr, got[0].Address)
 		assert.Equal(t, []string{"update"}, got[0].Actions)
+		assert.False(t, got[0].Carried)
 		assert.JSONEq(t, `["`+subnetA+`"]`, string(got[0].Before["subnet_ids"]))
 		assert.JSONEq(t, `["`+subnetA+`","`+subnetC+`"]`, string(got[0].After["subnet_ids"]))
 		assert.JSONEq(t, `true`, string(got[0].Unknown["network_interface_ids"]))
@@ -500,17 +667,64 @@ func Test_parsePlan(t *testing.T) {
 		assert.Empty(t, got)
 	})
 
+	for name, edit := range map[string]func(c map[string]any){
+		"取り込み（importing）を伴う":      func(c map[string]any) { inner(c)["importing"] = map[string]any{"id": "x"} },
+		"移動（previous_address）を伴う": func(c map[string]any) { c["previous_address"] = "aws_subnet.old" },
+	} {
+		t.Run("no-op でも、"+name+"要素は、変更に数える", func(t *testing.T) {
+			t.Parallel()
+
+			c := noop("aws_subnet.a")
+			edit(c)
+
+			got, err := parsePlan([]byte(planJSON(t, c, noop("aws_vpc.this"))))
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, "aws_subnet.a", got[0].Address)
+			assert.True(t, got[0].Carried)
+		})
+
+		t.Run("update の要素が"+name+"ことを、変更に控える", func(t *testing.T) {
+			t.Parallel()
+
+			c := logsChange()
+			edit(c)
+
+			got, err := parsePlan([]byte(planJSON(t, c, s3Change())))
+			require.NoError(t, err)
+			require.Len(t, got, 2)
+			assert.True(t, got[0].Carried)
+			assert.False(t, got[1].Carried)
+		})
+	}
+
+	t.Run("importing が null の要素と、previous_address が address と同じ要素は、取り込みにも移動にも数えない", func(t *testing.T) {
+		t.Parallel()
+
+		a, b := noop("aws_subnet.a"), noop("aws_subnet.c")
+		inner(a)["importing"] = nil
+		b["previous_address"] = "aws_subnet.c"
+
+		got, err := parsePlan([]byte(planJSON(t, a, b)))
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
 	for name, raw := range map[string]string{
-		"JSON でない":                `x`,
-		"空の出力":                    ``,
-		"resource_changes が無い":    `{"format_version":"1.2"}`,
-		"resource_changes が null": `{"resource_changes":null}`,
-		"resource_changes が空":     `{"resource_changes":[]}`,
-		"address の欠け":             `{"resource_changes":[{"change":{"actions":["update"]}}]}`,
-		"change の欠け":              `{"resource_changes":[{"address":"a"}]}`,
-		"actions の欠け":             `{"resource_changes":[{"address":"a","change":{}}]}`,
-		"actions が空":              `{"resource_changes":[{"address":"a","change":{"actions":[]}}]}`,
-		"要素が null":                `{"resource_changes":[null]}`,
+		"JSON でない":                  `x`,
+		"空の出力":                      ``,
+		"resource_changes が無い":      `{"format_version":"1.2"}`,
+		"resource_changes が null":   `{"resource_changes":null}`,
+		"resource_changes が空":       `{"resource_changes":[]}`,
+		"address の欠け":               `{"resource_changes":[{"change":{"actions":["update"]}}]}`,
+		"change の欠け":                `{"resource_changes":[{"address":"a"}]}`,
+		"actions の欠け":               `{"resource_changes":[{"address":"a","change":{}}]}`,
+		"actions が空":                `{"resource_changes":[{"address":"a","change":{"actions":[]}}]}`,
+		"要素が null":                  `{"resource_changes":[null]}`,
+		"actions が二重（置換の後に update）": `{"resource_changes":[{"address":"a","change":{"actions":["delete","create"],"actions":["update"]}}]}`,
+		"address が二重":               `{"resource_changes":[{"address":"b","address":"a","change":{"actions":["update"]}}]}`,
+		"resource_changes が二重":      `{"resource_changes":[{"address":"b","change":{"actions":["create"]}}],"resource_changes":[{"address":"a","change":{"actions":["no-op"]}}]}`,
+		"変更の前の属性の key が二重":          `{"resource_changes":[{"address":"a","change":{"actions":["update"],"before":{"id":"x","id":"y"}}}]}`,
 	} {
 		t.Run(name+"は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -525,12 +739,40 @@ func Test_planFaults(t *testing.T) {
 	t.Parallel()
 
 	rec := testRecord()
+	faults := func(t *testing.T, changes ...map[string]any) []string {
+		t.Helper()
 
-	t.Run("2つの endpoint の関連付けを宣言へ戻す update だけなら空（向きを求めても、求めなくても）", func(t *testing.T) {
+		got, err := planFaults(parsed(t, changes...), rec, testTargets())
+		require.NoError(t, err)
+
+		return got
+	}
+
+	t.Run("oob-inject が変えた2つの endpoint の関連付けを、宣言へ戻す update だけなら空（並びと、変わらない資源を見ない）", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Empty(t, planFaults(parsed(t, logsChange(), s3Change()), rec, true))
-		assert.Empty(t, planFaults(parsed(t, s3Change(), noop("aws_vpc.this"), logsChange()), rec, false))
+		assert.Empty(t, faults(t, logsChange(), s3Change()))
+		assert.Empty(t, faults(t, s3Change(), noop("aws_vpc.this"), logsChange()))
+	})
+
+	t.Run("属性の全体が apply の後に決まるなら、その属性の前後を比べない", func(t *testing.T) {
+		t.Parallel()
+
+		l := logsChange()
+		require.Equal(t, true, unknownOf(l)["network_interface_ids"])
+		require.NotContains(t, afterOf(l), "network_interface_ids")
+
+		assert.Empty(t, faults(t, l, s3Change()))
+	})
+
+	t.Run("一部の tag が未知でも、既知の部分が前後で同じなら空", func(t *testing.T) {
+		t.Parallel()
+
+		l := logsChange()
+		beforeOf(l)["tags_all"] = map[string]string{"tabp:run": thisRun, "Name": "x"}
+		unknownOf(l)["tags_all"] = map[string]bool{"Name": true}
+
+		assert.Empty(t, faults(t, l, s3Change()))
 	})
 
 	extra := func() map[string]any {
@@ -540,89 +782,224 @@ func Test_planFaults(t *testing.T) {
 		return c
 	}
 
+	const (
+		count    = "変更が、2つの endpoint ちょうどでない"
+		inPlace  = "in-place の update でない変更が在る"
+		carried  = "取り込み（import）か移動（moved）を伴う変更が在る"
+		others   = "戻す関連付けのほかの属性が変わる"
+		undecide = "関連付けの属性に、apply の後に決まる値が在る"
+		target   = "変更の対象が、oob-inject が書き込んだ endpoint でない"
+		toDecl   = "変更の後の関連付けが、宣言と違う"
+		fromOOB  = "変更の前の関連付けが、帯域外に変えたとおりでない"
+	)
+
 	for name, c := range map[string]struct {
 		changes func() []map[string]any
 		want    []string
 	}{
-		"変更が3つ":           {func() []map[string]any { return []map[string]any{logsChange(), s3Change(), extra()} }, []string{"変更が、2つの endpoint ちょうどでない"}},
-		"変更が1つ":           {func() []map[string]any { return []map[string]any{logsChange(), noop(s3Addr)} }, []string{"変更が、2つの endpoint ちょうどでない"}},
-		"変更が無い":           {func() []map[string]any { return []map[string]any{noop(logsAddr), noop(s3Addr)} }, []string{"変更が、2つの endpoint ちょうどでない"}},
-		"別の endpoint の変更": {func() []map[string]any { return []map[string]any{extra(), s3Change()} }, []string{"変更が、2つの endpoint ちょうどでない"}},
-		"同じ address が2つ":  {func() []map[string]any { return []map[string]any{logsChange(), logsChange()} }, []string{"変更が、2つの endpoint ちょうどでない"}},
+		"変更が3つ":           {func() []map[string]any { return []map[string]any{logsChange(), s3Change(), extra()} }, []string{count}},
+		"変更が1つ":           {func() []map[string]any { return []map[string]any{logsChange(), noop(s3Addr)} }, []string{count}},
+		"変更が無い":           {func() []map[string]any { return []map[string]any{noop(logsAddr), noop(s3Addr)} }, []string{count}},
+		"別の endpoint の変更": {func() []map[string]any { return []map[string]any{extra(), s3Change()} }, []string{count}},
+		"同じ address が2つ":  {func() []map[string]any { return []map[string]any{logsChange(), logsChange()} }, []string{count}},
+		"2つの update に、変わらない資源の取り込みが加わる": {func() []map[string]any {
+			n := noop("aws_subnet.a")
+			inner(n)["importing"] = map[string]any{"id": "x"}
+
+			return []map[string]any{logsChange(), s3Change(), n}
+		}, []string{count}},
+		"2つの update に、変わらない資源の移動が加わる": {func() []map[string]any {
+			n := noop("aws_subnet.a")
+			n["previous_address"] = "aws_subnet.old"
+
+			return []map[string]any{logsChange(), s3Change(), n}
+		}, []string{count}},
 		"置換（delete と create）": {func() []map[string]any {
 			l := logsChange()
 			inner(l)["actions"] = []string{"delete", "create"}
 
 			return []map[string]any{l, s3Change()}
-		}, []string{"in-place の update でない変更が在る"}},
+		}, []string{inPlace}},
 		"作成": {func() []map[string]any {
 			s := s3Change()
 			inner(s)["actions"], inner(s)["before"] = []string{"create"}, nil
 
 			return []map[string]any{logsChange(), s}
-		}, []string{"in-place の update でない変更が在る", "関連付けのほかの属性が変わる"}},
+		}, []string{inPlace, others}},
+		"endpoint の update が取り込みを伴う": {func() []map[string]any {
+			l := logsChange()
+			inner(l)["importing"] = map[string]any{"id": "x"}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{carried}},
+		"endpoint の update が移動を伴う": {func() []map[string]any {
+			s := s3Change()
+			s["previous_address"] = "aws_vpc_endpoint.old"
+
+			return []map[string]any{logsChange(), s}
+		}, []string{carried}},
 		"policy も変わる": {func() []map[string]any {
 			l := logsChange()
-			inner(l)["after"].(map[string]any)["policy"] = "q"
+			afterOf(l)["policy"] = "q"
 
 			return []map[string]any{l, s3Change()}
-		}, []string{"関連付けのほかの属性が変わる"}},
+		}, []string{others}},
 		"変更の後にだけ在る属性": {func() []map[string]any {
 			s := s3Change()
-			inner(s)["after"].(map[string]any)["private_dns_enabled"] = true
+			afterOf(s)["private_dns_enabled"] = true
 
 			return []map[string]any{logsChange(), s}
-		}, []string{"関連付けのほかの属性が変わる"}},
+		}, []string{others}},
+		"一部の tag が未知で、既知の run の tag が変わる": {func() []map[string]any {
+			l := logsChange()
+			afterOf(l)["tags_all"] = map[string]string{"tabp:run": pastRun}
+			unknownOf(l)["tags_all"] = map[string]bool{"Name": true}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{others}},
+		"logs の endpoint に Route Table が増える": {func() []map[string]any {
+			l := logsChange()
+			afterOf(l)["route_table_ids"] = []string{routeTable}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{others}},
+		"S3 の endpoint に Security Group が増える": {func() []map[string]any {
+			s := s3Change()
+			afterOf(s)["security_group_ids"] = []string{appSG}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{others}},
+		"S3 の endpoint に subnet が増える": {func() []map[string]any {
+			s := s3Change()
+			afterOf(s)["subnet_ids"] = []string{subnetA}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{others}},
+		"変更の後の subnet の全体が未知": {func() []map[string]any {
+			l := logsChange()
+			delete(afterOf(l), "subnet_ids")
+			unknownOf(l)["subnet_ids"] = true
+
+			return []map[string]any{l, s3Change()}
+		}, []string{undecide}},
+		"変更の後の Security Group の一部が未知": {func() []map[string]any {
+			l := logsChange()
+			unknownOf(l)["security_group_ids"] = []bool{true}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{undecide}},
+		"変更の後の Route Table の一部が未知": {func() []map[string]any {
+			s := s3Change()
+			unknownOf(s)["route_table_ids"] = []bool{true}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{undecide}},
+		"S3 の endpoint の、変わらない Security Group の欄が未知": {func() []map[string]any {
+			s := s3Change()
+			unknownOf(s)["security_group_ids"] = true
+
+			return []map[string]any{logsChange(), s}
+		}, []string{undecide}},
 		"変更の後の Security Group が、宣言より多い": {func() []map[string]any {
 			l := logsChange()
-			inner(l)["after"].(map[string]any)["security_group_ids"] = []string{logWriteSG, appSG}
+			afterOf(l)["security_group_ids"] = []string{logWriteSG, appSG}
 
 			return []map[string]any{l, s3Change()}
-		}, []string{"変更の後の関連付けが、宣言と違う"}},
-		"変更の後の subnet が未知": {func() []map[string]any {
-			l := logsChange()
-			delete(inner(l)["after"].(map[string]any), "subnet_ids")
-			inner(l)["after_unknown"].(map[string]any)["subnet_ids"] = true
-
-			return []map[string]any{l, s3Change()}
-		}, []string{"変更の後の関連付けが、宣言と違う"}},
+		}, []string{toDecl}},
 		"変更の後の Route Table が空": {func() []map[string]any {
 			s := s3Change()
-			inner(s)["after"].(map[string]any)["route_table_ids"] = []string{}
+			afterOf(s)["route_table_ids"] = []string{}
 
 			return []map[string]any{logsChange(), s}
-		}, []string{"変更の後の関連付けが、宣言と違う"}},
+		}, []string{toDecl}},
+		"logs の endpoint が、前後とも Route Table を持つ": {func() []map[string]any {
+			l := logsChange()
+			beforeOf(l)["route_table_ids"], afterOf(l)["route_table_ids"] = []string{routeTable}, []string{routeTable}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{toDecl, fromOOB}},
+		"S3 の endpoint が、前後とも Security Group を持つ": {func() []map[string]any {
+			s := s3Change()
+			beforeOf(s)["security_group_ids"], afterOf(s)["security_group_ids"] = []string{appSG}, []string{appSG}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{toDecl, fromOOB}},
+		"S3 の endpoint が、前後とも subnet を持つ": {func() []map[string]any {
+			s := s3Change()
+			beforeOf(s)["subnet_ids"], afterOf(s)["subnet_ids"] = []string{subnetA}, []string{subnetA}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{toDecl, fromOOB}},
+		"before と after の向きが逆": {func() []map[string]any {
+			l, s := logsChange(), s3Change()
+			delete(beforeOf(l), "network_interface_ids")
+			delete(unknownOf(l), "network_interface_ids")
+			inner(l)["before"], inner(l)["after"] = inner(l)["after"], inner(l)["before"]
+			inner(s)["before"], inner(s)["after"] = inner(s)["after"], inner(s)["before"]
+
+			return []map[string]any{l, s}
+		}, []string{toDecl, fromOOB}},
+		"変更の前に、足した Security Group が無い": {func() []map[string]any {
+			l := logsChange()
+			beforeOf(l)["security_group_ids"] = []string{logWriteSG, batchSG}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{fromOOB}},
+		"変更の前に、外した subnet が在る": {func() []map[string]any {
+			l := logsChange()
+			beforeOf(l)["subnet_ids"] = []string{subnetA, subnetC}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{fromOOB}},
+		"変更の前に、Route Table が在る": {func() []map[string]any {
+			s := s3Change()
+			beforeOf(s)["route_table_ids"] = []string{mainRoute}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{fromOOB}},
+		"logs の変更の対象が、別の endpoint の ID": {func() []map[string]any {
+			l := logsChange()
+			beforeOf(l)["id"], afterOf(l)["id"] = "vpce-0a000000000000009", "vpce-0a000000000000009"
+
+			return []map[string]any{l, s3Change()}
+		}, []string{target}},
+		"2つの変更の対象の ID が、入れ替わっている": {func() []map[string]any {
+			l, s := logsChange(), s3Change()
+			beforeOf(l)["id"], afterOf(l)["id"] = endpointIDs["s3"], endpointIDs["s3"]
+			beforeOf(s)["id"], afterOf(s)["id"] = endpointIDs["logs"], endpointIDs["logs"]
+
+			return []map[string]any{l, s}
+		}, []string{target}},
 	} {
-		t.Run(name+"は、その点を返す（向きを求めなくても）", func(t *testing.T) {
+		t.Run(name+"は、その点を返す", func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, c.want, planFaults(parsed(t, c.changes()...), rec, false))
+			assert.Equal(t, c.want, faults(t, c.changes()...))
 		})
 	}
 
 	for name, edit := range map[string]func(l, s map[string]any){
-		"before と after の向きが逆": func(l, s map[string]any) {
-			inner(l)["before"], inner(l)["after"] = inner(l)["after"], inner(l)["before"]
-			inner(s)["before"], inner(s)["after"] = inner(s)["after"], inner(s)["before"]
+		"S3 の変更の前の Route Table の欄の欠け":        func(_, s map[string]any) { delete(beforeOf(s), "route_table_ids") },
+		"S3 の変更の前の Route Table の欄が null":     func(_, s map[string]any) { beforeOf(s)["route_table_ids"] = nil },
+		"S3 の変更の前の Route Table の欄が数":         func(_, s map[string]any) { beforeOf(s)["route_table_ids"] = 0 },
+		"S3 の変更の前後の subnet の欄の欠け":            func(_, s map[string]any) { delete(beforeOf(s), "subnet_ids"); delete(afterOf(s), "subnet_ids") },
+		"logs の変更の後の Security Group が単一の文字列": func(l, _ map[string]any) { afterOf(l)["security_group_ids"] = logWriteSG },
+		"logs の変更の後の subnet の要素の重なり":         func(l, _ map[string]any) { afterOf(l)["subnet_ids"] = []string{subnetA, subnetC, subnetC} },
+		"logs の変更の前の subnet の要素が null":       func(l, _ map[string]any) { beforeOf(l)["subnet_ids"] = []any{subnetA, nil} },
+		"logs の変更の前後の Route Table の欄が null": func(l, _ map[string]any) {
+			beforeOf(l)["route_table_ids"], afterOf(l)["route_table_ids"] = nil, nil
 		},
-		"変更の前に、足した Security Group が無い": func(l, _ map[string]any) {
-			inner(l)["before"].(map[string]any)["security_group_ids"] = []string{logWriteSG, batchSG}
-		},
-		"変更の前に、外した subnet が在る": func(l, _ map[string]any) {
-			inner(l)["before"].(map[string]any)["subnet_ids"] = []string{subnetA, subnetC}
-		},
-		"変更の前に、Route Table が在る": func(_, s map[string]any) {
-			inner(s)["before"].(map[string]any)["route_table_ids"] = []string{mainRoute}
-		},
+		"変更の前の id の欠け": func(l, _ map[string]any) { delete(beforeOf(l), "id"); delete(afterOf(l), "id") },
+		"変更の前の id が数":  func(_, s map[string]any) { beforeOf(s)["id"], afterOf(s)["id"] = 5, 5 },
 	} {
-		t.Run(name+"なら、向きを求めたときだけ、その点を返す", func(t *testing.T) {
+		t.Run(name+"は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
 
 			l, s := logsChange(), s3Change()
 			edit(l, s)
 
-			assert.Contains(t, planFaults(parsed(t, l, s), rec, true), "変更の前の関連付けが、帯域外に変えたとおりでない")
-			assert.NotContains(t, planFaults(parsed(t, l, s), rec, false), "変更の前の関連付けが、帯域外に変えたとおりでない")
+			_, err := planFaults(parsed(t, l, s), rec, testTargets())
+			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
 }
@@ -657,21 +1034,110 @@ func Test_anyUnknown(t *testing.T) {
 	}
 }
 
-func Test_compact(t *testing.T) {
+func Test_knownEqual(t *testing.T) {
 	t.Parallel()
 
-	t.Run("空白だけが違う JSON を、同じ字面にする", func(t *testing.T) {
+	for name, c := range map[string]struct {
+		before, after, unknown string
+		want                   bool
+	}{
+		"同じ文字列": {`"a"`, `"a"`, ``, true},
+		"違う文字列": {`"a"`, `"b"`, ``, false},
+		"空白と key の並びだけが違う object":          {`{"a":1,"b":[1,2]}`, "{ \"b\": [1, 2],\n\"a\": 1 }", `{}`, true},
+		"全体が未知なら、前後が違っても同じ":                {`["eni-1"]`, ``, `true`, true},
+		"未知が false なら、前後を比べる":              {`"a"`, `"b"`, `false`, false},
+		"object の未知の key を除いて同じ":           {`{"a":"1","b":"2"}`, `{"a":"1"}`, `{"b":true}`, true},
+		"object の未知でない key の値が違う":          {`{"a":"1","b":"2"}`, `{"a":"9"}`, `{"b":true}`, false},
+		"object の未知でない key が消える":           {`{"a":"1","c":"3"}`, `{"a":"1"}`, `{"b":true}`, false},
+		"object の未知でない key が増える":           {`{"a":"1"}`, `{"a":"1","c":"3"}`, `{"b":true}`, false},
+		"入れ子の object の未知を除いて同じ":            {`{"t":{"a":"1","b":"2"}}`, `{"t":{"a":"1"}}`, `{"t":{"b":true}}`, true},
+		"入れ子の object の未知でない値が違う":           {`{"t":{"a":"1","b":"2"}}`, `{"t":{"a":"9"}}`, `{"t":{"b":true}}`, false},
+		"配列の未知の要素を除いて同じ":                   {`["a","b"]`, `["a",null]`, `[false,true]`, true},
+		"配列の未知でない要素が違う":                    {`["a","b"]`, `["x",null]`, `[false,true]`, false},
+		"配列の長さが違う":                         {`["a","b"]`, `["a"]`, `[false]`, false},
+		"null と、無い値は違う":                    {`null`, ``, ``, false},
+		"無い値と、null は違う":                    {``, `null`, ``, false},
+		"object の key の null と、無い key は違う": {`{"a":null}`, `{}`, `{}`, false},
+		"字面の違う数は違う（数を読み替えない）":              {`1`, `1.0`, ``, false},
+		"float64 に収まらない、違う整数は違う":           {`12345678901234567890`, `12345678901234567891`, ``, false},
+		"object と配列は違う":                    {`{}`, `[]`, ``, false},
+		"真偽値の違い":                           {`true`, `false`, ``, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, knownEqual(json.RawMessage(c.before), json.RawMessage(c.after), json.RawMessage(c.unknown)))
+		})
+	}
+}
+
+func Test_idList(t *testing.T) {
+	t.Parallel()
+
+	t.Run("文字列の配列を、そのまま返す。空の配列は、空の集合", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, `["a","b"]`, string(compact(json.RawMessage("[ \"a\",\n\"b\" ]"))))
+		got, ok := idList(json.RawMessage(`["b","a"]`))
+		require.True(t, ok)
+		assert.Equal(t, []string{"b", "a"}, got)
+
+		got, ok = idList(json.RawMessage(`[]`))
+		require.True(t, ok)
+		assert.Empty(t, got)
 	})
 
-	t.Run("JSON でない値と、無い値は、そのまま返す", func(t *testing.T) {
+	for name, raw := range map[string]string{
+		"欄の欠け": ``, "null": `null`, "単一の文字列": `"a"`, "数": `1`, "object": `{}`, "数の要素": `["a",1]`, "null の要素": `["a",null]`,
+		"空文字の要素": `["a",""]`, "重なった要素": `["a","b","a"]`, "入れ子の配列": `[["a"]]`,
+	} {
+		t.Run(name+"は false", func(t *testing.T) {
+			t.Parallel()
+
+			_, ok := idList(json.RawMessage(raw))
+			assert.False(t, ok)
+		})
+	}
+}
+
+func Test_planAssociation(t *testing.T) {
+	t.Parallel()
+
+	attrs := func(routes, groups, subnets string) map[string]json.RawMessage {
+		m := map[string]json.RawMessage{"id": json.RawMessage(`"x"`)}
+
+		for key, raw := range map[string]string{"route_table_ids": routes, "security_group_ids": groups, "subnet_ids": subnets} {
+			if raw != "" {
+				m[key] = json.RawMessage(raw)
+			}
+		}
+
+		return m
+	}
+
+	t.Run("3つの関連付けの欄を、それぞれの集合に読む", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "x", string(compact(json.RawMessage("x"))))
-		assert.Empty(t, compact(nil))
+		got, ok := planAssociation(attrs(`["r"]`, `["g1","g2"]`, `[]`))
+		require.True(t, ok)
+		assert.Equal(t, association{Routes: []string{"r"}, Groups: []string{"g1", "g2"}, Subnets: []string{}}, got)
 	})
+
+	for name, m := range map[string]map[string]json.RawMessage{
+		"Route Table の欄の欠け":      attrs(``, `[]`, `[]`),
+		"Security Group の欄の欠け":   attrs(`[]`, ``, `[]`),
+		"subnet の欄の欠け":           attrs(`[]`, `[]`, ``),
+		"Route Table の欄が null":   attrs(`null`, `[]`, `[]`),
+		"Security Group が単一の文字列": attrs(`[]`, `"g"`, `[]`),
+		"subnet の要素の重なり":         attrs(`[]`, `[]`, `["s","s"]`),
+		"属性が無い（変更の前が null）":      nil,
+	} {
+		t.Run(name+"は false", func(t *testing.T) {
+			t.Parallel()
+
+			_, ok := planAssociation(m)
+			assert.False(t, ok)
+		})
+	}
 }
 
 func Test_planFixture(t *testing.T) {
@@ -756,7 +1222,7 @@ func Test_oobPlan(t *testing.T) {
 	ready := func(t *testing.T, steps ...replicatest.TFStep) *harness {
 		t.Helper()
 
-		return newHarness(t, nil, steps...).withRecord(t, testRecord()).withResult("oob-inject", "0\n")
+		return newHarness(t, nil, steps...).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withTargets()
 	}
 
 	t.Run("帯域外の関連付けが、2つの update として差分に出れば OK", func(t *testing.T) {
@@ -778,6 +1244,7 @@ func Test_oobPlan(t *testing.T) {
 	})
 
 	swappedLogs := logsChange()
+	delete(beforeOf(swappedLogs), "network_interface_ids")
 	inner(swappedLogs)["before"], inner(swappedLogs)["after"] = inner(swappedLogs)["after"], inner(swappedLogs)["before"]
 
 	replaced := logsChange()
@@ -785,6 +1252,9 @@ func Test_oobPlan(t *testing.T) {
 
 	third := logsChange()
 	third["address"] = "aws_security_group.consumer_app"
+
+	otherID := s3Change()
+	beforeOf(otherID)["id"], afterOf(otherID)["id"] = "vpce-0a000000000000009", "vpce-0a000000000000009"
 
 	for name, c := range map[string]struct {
 		plan string
@@ -794,6 +1264,7 @@ func Test_oobPlan(t *testing.T) {
 		"変更が1つだけ":              {planJSON(t, logsChange(), noop(s3Addr)), "変更が、2つの endpoint ちょうどでない"},
 		"update でない action":    {planJSON(t, replaced, s3Change()), "in-place の update でない変更が在る"},
 		"before と after の向きが逆": {planJSON(t, swappedLogs, s3Change()), "変更の前の関連付けが、帯域外に変えたとおりでない"},
+		"変更の対象が、oob-inject の書いた ID と違う": {planJSON(t, logsChange(), otherID), "変更の対象が、oob-inject が書き込んだ endpoint でない"},
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()
@@ -814,6 +1285,37 @@ func Test_oobPlan(t *testing.T) {
 		assert.Empty(t, out)
 	})
 
+	for name, edit := range map[string]func(s map[string]any){
+		"欠ければ":    func(s map[string]any) { delete(beforeOf(s), "route_table_ids") },
+		"null なら": func(s map[string]any) { beforeOf(s)["route_table_ids"] = nil },
+		"数なら":     func(s map[string]any) { beforeOf(s)["route_table_ids"] = 0 },
+	} {
+		t.Run("S3 の変更の前の Route Table の欄が"+name+" replica.ErrResponse（外れた証拠なしに合格にしない）", func(t *testing.T) {
+			t.Parallel()
+
+			s := s3Change()
+			edit(s)
+
+			out, err, _ := runStage(t, ready(t, tfPlan(planPath, 2), tfShow(planPath, planJSON(t, logsChange(), s))), fixtureArgs("oob-plan"), oobPlan)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Empty(t, out)
+		})
+	}
+
+	for name, raw := range map[string]string{"無い": "", "壊れている": `{"interface":"vpce-0a000000000000003"`, "ID の形の外": `{"interface":"x","gateway":"y"}`} {
+		t.Run("oob-inject の書いた ID の file が"+name+"なら、terraform を起動せず replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "0\n")
+			if raw != "" {
+				h.fs.Files[targetsPath] = []byte(raw)
+			}
+
+			_, err, _ := runStage(t, h, fixtureArgs("oob-plan"), oobPlan)
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+		})
+	}
+
 	t.Run("plan が失敗すれば replica.ErrTerraform", func(t *testing.T) {
 		t.Parallel()
 
@@ -823,13 +1325,13 @@ func Test_oobPlan(t *testing.T) {
 
 	for name, h := range map[string]func(t *testing.T) *harness{
 		"oob-inject の結果が 1": func(t *testing.T) *harness {
-			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "1\n")
+			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "1\n").withTargets()
 		},
 		"oob-inject の結果が 2": func(t *testing.T) *harness {
-			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "2\n")
+			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "2\n").withTargets()
 		},
-		"oob-inject の結果が無い": func(t *testing.T) *harness { return newHarness(t, nil).withRecord(t, testRecord()) },
-		"記録が無い":             func(t *testing.T) *harness { return newHarness(t, nil).withResult("oob-inject", "0\n") },
+		"oob-inject の結果が無い": func(t *testing.T) *harness { return newHarness(t, nil).withRecord(t, testRecord()).withTargets() },
+		"記録が無い":             func(t *testing.T) *harness { return newHarness(t, nil).withResult("oob-inject", "0\n").withTargets() },
 	} {
 		t.Run(name+"なら、terraform を起動せず replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
@@ -846,7 +1348,7 @@ func Test_oobRestore(t *testing.T) {
 	ready := func(t *testing.T, steps ...replicatest.TFStep) *harness {
 		t.Helper()
 
-		return newHarness(t, nil, steps...).withRecord(t, testRecord()).withResult("oob-inject", "0\n")
+		return newHarness(t, nil, steps...).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withTargets()
 	}
 
 	t.Run("自分で取り直した plan を確かめてから、その plan だけを apply し、後の plan が差分 0 なら OK（引数列を固定する）", func(t *testing.T) {
@@ -900,7 +1402,38 @@ func Test_oobRestore(t *testing.T) {
 	inner(created)["actions"] = []string{"create"}
 
 	policyToo := logsChange()
-	inner(policyToo)["after"].(map[string]any)["policy"] = "q"
+	afterOf(policyToo)["policy"] = "q"
+
+	knownTag := logsChange()
+	afterOf(knownTag)["tags_all"] = map[string]string{"tabp:run": pastRun}
+	unknownOf(knownTag)["tags_all"] = map[string]bool{"Name": true}
+
+	imported := noop("aws_subnet.a")
+	inner(imported)["importing"] = map[string]any{"id": "x"}
+
+	moved := noop("aws_subnet.a")
+	moved["previous_address"] = "aws_subnet.old"
+
+	logsRoute := logsChange()
+	afterOf(logsRoute)["route_table_ids"] = []string{routeTable}
+
+	s3Group := s3Change()
+	afterOf(s3Group)["security_group_ids"] = []string{appSG}
+
+	s3Subnet := s3Change()
+	beforeOf(s3Subnet)["subnet_ids"], afterOf(s3Subnet)["subnet_ids"] = []string{subnetA}, []string{subnetA}
+
+	unknownGroup := logsChange()
+	unknownOf(unknownGroup)["security_group_ids"] = []bool{true}
+
+	otherID := logsChange()
+	beforeOf(otherID)["id"], afterOf(otherID)["id"] = "vpce-0a000000000000009", "vpce-0a000000000000009"
+
+	extraGroup := logsChange()
+	beforeOf(extraGroup)["security_group_ids"] = []string{appSG, batchSG, logWriteSG}
+
+	keptRoute := s3Change()
+	beforeOf(keptRoute)["route_table_ids"] = []string{mainRoute}
 
 	for name, c := range map[string]struct {
 		plan string
@@ -910,7 +1443,17 @@ func Test_oobRestore(t *testing.T) {
 		"3件目の変更":          {planJSON(t, logsChange(), s3Change(), third), "変更が、2つの endpoint ちょうどでない"},
 		"作成":              {planJSON(t, logsChange(), created), "変更が、2つの endpoint ちょうどでない"},
 		"1つの endpoint だけ": {planJSON(t, logsChange(), noop(s3Addr)), "変更が、2つの endpoint ちょうどでない"},
-		"関連付けのほかの属性":      {planJSON(t, policyToo, s3Change()), "関連付けのほかの属性が変わる"},
+		"関連付けのほかの属性":      {planJSON(t, policyToo, s3Change()), "戻す関連付けのほかの属性が変わる"},
+		"一部の tag が未知で、既知の run の tag の変更":          {planJSON(t, knownTag, s3Change()), "戻す関連付けのほかの属性が変わる"},
+		"変わらない資源の取り込み":                            {planJSON(t, logsChange(), s3Change(), imported), "変更が、2つの endpoint ちょうどでない"},
+		"変わらない資源の移動":                              {planJSON(t, logsChange(), s3Change(), moved), "変更が、2つの endpoint ちょうどでない"},
+		"logs の endpoint に増える Route Table":        {planJSON(t, logsRoute, s3Change()), "戻す関連付けのほかの属性が変わる"},
+		"S3 の endpoint に増える Security Group":       {planJSON(t, logsChange(), s3Group), "戻す関連付けのほかの属性が変わる"},
+		"S3 の endpoint の、宣言に無い subnet":            {planJSON(t, logsChange(), s3Subnet), "変更の後の関連付けが、宣言と違う"},
+		"apply の後に決まる Security Group":             {planJSON(t, unknownGroup, s3Change()), "関連付けの属性に、apply の後に決まる値が在る"},
+		"oob-inject の書いた ID と違う対象":                {planJSON(t, otherID, s3Change()), "変更の対象が、oob-inject が書き込んだ endpoint でない"},
+		"oob-inject が足していない Security Group の取り外し": {planJSON(t, extraGroup, s3Change()), "変更の前の関連付けが、帯域外に変えたとおりでない"},
+		"oob-inject が外していない Route Table の差し替え":    {planJSON(t, logsChange(), keptRoute), "変更の前の関連付けが、帯域外に変えたとおりでない"},
 	} {
 		t.Run("差分が"+name+"を含めば、apply せずに NG", func(t *testing.T) {
 			t.Parallel()
@@ -968,6 +1511,41 @@ func Test_oobRestore(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrResponse)
 	})
 
+	single := logsChange()
+	afterOf(single)["security_group_ids"] = logWriteSG
+
+	doubled := logsChange()
+	afterOf(doubled)["subnet_ids"] = []string{subnetA, subnetC, subnetC}
+
+	twice := strings.Replace(planJSON(t, logsChange(), s3Change()), `"actions":["update"]`, `"actions":["delete","create"],"actions":["update"]`, 1)
+	require.Contains(t, twice, `"actions":["delete","create"],"actions":["update"]`)
+
+	for name, plan := range map[string]string{
+		"復元の後の Security Group が単一の文字列": planJSON(t, single, s3Change()),
+		"復元の後の subnet が重なった配列":         planJSON(t, doubled, s3Change()),
+		"actions が二重の show":            twice,
+	} {
+		t.Run(name+"なら replica.ErrResponse で、apply しない", func(t *testing.T) {
+			t.Parallel()
+
+			h := ready(t, tfPlan(restorePath, 2), tfShow(restorePath, plan))
+
+			out, err, _ := runStage(t, h, fixtureArgs("oob-restore"), oobRestore)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Empty(t, out)
+			assert.Equal(t, 2, h.tf.Used())
+		})
+	}
+
+	t.Run("oob-inject の書いた ID の file が無ければ、terraform を起動せず replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "0\n")
+
+		_, err, _ := runStage(t, h, fixtureArgs("oob-restore"), oobRestore)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+	})
+
 	t.Run("terraform を起動できなければ、その error を返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -986,13 +1564,13 @@ func Test_oobRestore(t *testing.T) {
 
 	for name, h := range map[string]func(t *testing.T) *harness{
 		"oob-inject の結果が 1": func(t *testing.T) *harness {
-			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "1\n")
+			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-inject", "1\n").withTargets()
 		},
-		"oob-inject の結果が無い": func(t *testing.T) *harness { return newHarness(t, nil).withRecord(t, testRecord()) },
+		"oob-inject の結果が無い": func(t *testing.T) *harness { return newHarness(t, nil).withRecord(t, testRecord()).withTargets() },
 		"oob-plan の結果だけが 0（oob-inject は 2）": func(t *testing.T) *harness {
-			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-plan", "0\n").withResult("oob-inject", "2\n")
+			return newHarness(t, nil).withRecord(t, testRecord()).withResult("oob-plan", "0\n").withResult("oob-inject", "2\n").withTargets()
 		},
-		"記録が無い": func(t *testing.T) *harness { return newHarness(t, nil).withResult("oob-inject", "0\n") },
+		"記録が無い": func(t *testing.T) *harness { return newHarness(t, nil).withResult("oob-inject", "0\n").withTargets() },
 	} {
 		t.Run(name+"なら、terraform を起動せず replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
@@ -1006,15 +1584,25 @@ func Test_oobRestore(t *testing.T) {
 func Test_oobVerify(t *testing.T) {
 	t.Parallel()
 
-	t.Run("5つの endpoint が available で、関連付けが宣言とちょうど同じなら OK（読み取りは1回）", func(t *testing.T) {
+	restored := func(t *testing.T, r map[string]replicatest.Result) *harness {
+		t.Helper()
+
+		return newHarness(t, r).withRecord(t, testRecord()).withResult("oob-restore", "0\n")
+	}
+
+	t.Run("5つの service を1回ずつ、available で関連付けが宣言とちょうど同じと報告する（読み取りは1回）", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, responses(t)).withRecord(t, testRecord())
+		h := restored(t, responses(t))
 
 		out, err, res := runStage(t, h, stageArgs("oob-verify"), oobVerify)
 		require.NoError(t, err)
 		require.NoError(t, res)
-		assert.Equal(t, 5, strings.Count(out, "✅"))
+		assert.Equal(t, "✅ ecr.api の endpoint は available で、関連付けは宣言とちょうど同じ\n"+
+			"✅ ecr.dkr の endpoint は available で、関連付けは宣言とちょうど同じ\n"+
+			"✅ logs の endpoint は available で、関連付けは宣言とちょうど同じ\n"+
+			"✅ secretsmanager の endpoint は available で、関連付けは宣言とちょうど同じ\n"+
+			"✅ s3 の endpoint は available で、関連付けは宣言とちょうど同じ\n", out)
 		assert.Equal(t, []string{kEndpoints}, h.aws.Calls)
 	})
 
@@ -1024,7 +1612,7 @@ func Test_oobVerify(t *testing.T) {
 		r := responses(t)
 		r[kEndpoints] = endpointList(t, injectedEps(t))
 
-		out, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("oob-verify"), oobVerify)
+		out, err, res := runStage(t, restored(t, r), stageArgs("oob-verify"), oobVerify)
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Contains(t, out, "❌ logs の endpoint が、宣言と違う: subnet の集合が違う、Security Group の集合が違う\n")
@@ -1037,22 +1625,45 @@ func Test_oobVerify(t *testing.T) {
 
 		r := withEndpoints(t, func(m map[string]map[string]any) { m["logs"]["State"] = "pending" })
 
-		out, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("oob-verify"), oobVerify)
+		out, err, res := runStage(t, restored(t, r), stageArgs("oob-verify"), oobVerify)
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Contains(t, out, "❌ logs の endpoint が、宣言と違う: State が available でない\n")
 	})
 
-	t.Run("endpoint の集合が宣言と違えば NG", func(t *testing.T) {
+	t.Run("S3 の endpoint を欠けば、集合の欠けの1行だけを出して NG", func(t *testing.T) {
 		t.Parallel()
 
 		r := withEndpoints(t, func(m map[string]map[string]any) { delete(m, "s3") })
 
-		out, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("oob-verify"), oobVerify)
+		out, err, res := runStage(t, restored(t, r), stageArgs("oob-verify"), oobVerify)
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
-		assert.NotContains(t, out, "✅")
+		assert.Equal(t, "❌ VPC の endpoint の集合が、宣言の service と違う: 宣言の service の endpoint が欠ける\n", out)
 	})
+
+	for name, h := range map[string]func(t *testing.T) *harness{
+		"oob-restore の結果が 1": func(t *testing.T) *harness {
+			return newHarness(t, responses(t)).withRecord(t, testRecord()).withResult("oob-restore", "1\n")
+		},
+		"oob-restore の結果が 2": func(t *testing.T) *harness {
+			return newHarness(t, responses(t)).withRecord(t, testRecord()).withResult("oob-restore", "2\n")
+		},
+		"oob-restore の結果が無い（oob-inject と oob-plan は 0）": func(t *testing.T) *harness {
+			return newHarness(t, responses(t)).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withResult("oob-plan", "0\n")
+		},
+	} {
+		t.Run(name+"なら、aws を起動せず replica.ErrPrecondition（復元していない run を合格にしない）", func(t *testing.T) {
+			t.Parallel()
+
+			hh := h(t)
+
+			out, err, _ := runStage(t, hh, stageArgs("oob-verify"), oobVerify)
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+			assert.Empty(t, out)
+			assert.Empty(t, hh.aws.Calls)
+		})
+	}
 
 	for name, c := range map[string]struct {
 		r    replicatest.Result
@@ -1071,7 +1682,7 @@ func Test_oobVerify(t *testing.T) {
 			r := responses(t)
 			r[kEndpoints] = c.r
 
-			out, err, _ := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("oob-verify"), oobVerify)
+			out, err, _ := runStage(t, restored(t, r), stageArgs("oob-verify"), oobVerify)
 			require.ErrorIs(t, err, c.want)
 			assert.Empty(t, out)
 		})
@@ -1082,14 +1693,14 @@ func Test_oobVerify(t *testing.T) {
 
 		r := withEndpoints(t, func(m map[string]map[string]any) { delete(m["logs"], "VpcEndpointId") })
 
-		_, err, _ := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("oob-verify"), oobVerify)
+		_, err, _ := runStage(t, restored(t, r), stageArgs("oob-verify"), oobVerify)
 		require.ErrorIs(t, err, replica.ErrResponse)
 	})
 
 	t.Run("記録が無ければ aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
 		t.Parallel()
 
-		h := newHarness(t, nil)
+		h := newHarness(t, nil).withResult("oob-restore", "0\n")
 
 		_, err, _ := runStage(t, h, stageArgs("oob-verify"), oobVerify)
 		require.ErrorIs(t, err, replica.ErrPrecondition)

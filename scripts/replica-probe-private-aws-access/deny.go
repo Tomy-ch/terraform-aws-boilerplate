@@ -82,11 +82,9 @@ func expectCode(r *replica.Report, aws replica.AWSFunc, what, want string, args 
 	return nil
 }
 
-// noteResponse は、要求 args の応答を、判定に使わない注記として出します。AWS の応答の形が実環境で分かるまで、期待を決めない
-// 要求に使う。注記は、失敗で終わらなかったか、--dry-run の権限の検査を通ったか、identity-based policy の明示の Deny か
-// （code が、replica.ExplicitDeny の読む AccessDenied の形か、そうでないかを分ける）、ほかの種類の policy の明示の Deny か、
-// 許す文が無い拒否か、理由を読めない失敗かを分け、応答の欄を続ける。
-func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, args ...string) error {
+// noteResponse は、要求 args が拒まれた形を、判定に使わない注記として出し、応答の欄を続けます。reject が true なら、
+// 拒まれなかった応答（失敗で終わらない応答と、--dry-run の権限の検査を通った応答）を NG にする。false なら、それも注記にする。
+func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bool, args ...string) error {
 	_, rej, err := replica.Try(aws, args...)
 	if err != nil {
 		return err
@@ -95,13 +93,15 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, args ...s
 	var fields []publicdiag.Field
 
 	outcome := "失敗で終わらなかった"
+	refused := false
 
 	if rej != nil {
 		fields = rej.Fields
 		reason := replica.Field(fields, "reason")
+		refused = replica.Field(fields, "code") != codeDryRun
 
 		switch {
-		case replica.Field(fields, "code") == codeDryRun:
+		case !refused:
 			outcome = "権限の検査を通った"
 		case replica.ExplicitDeny(fields, replica.IdentityDeny):
 			outcome = "identity-based policy の明示の Deny で拒まれた（code は AccessDenied の形）"
@@ -116,6 +116,12 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, args ...s
 		}
 	}
 
+	if reject && !refused {
+		r.Fail(what+"が、拒まれなかった", fields...)
+
+		return nil
+	}
+
 	r.Note(what + "が、" + outcome + "（判定に使わない）")
 	r.Line("", fields)
 
@@ -125,9 +131,12 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, args ...s
 // deny は、検証の role の権限の境界（deployment-identity/ADR-0201 決定23 の private-aws-access の項）が、実際の要求で効く
 // ことを確かめます。EC2 は --dry-run の要求だけを打つ。この run の tag の対を付けた VPC の作成が権限の検査を通ること
 // （対照）、tag の無い作成・別の usecase の値・常駐の project の値・3つ目の key を足した作成が拒まれること、既に在る
-// この run の VPC への tag 付けと tag の削除が、正しい tag の対でも拒まれること、この run の Security Group への、tag の
-// 対を付けた ingress の規則の追加が権限の検査を通ること。応答の形が実環境で分かっていない要求（常駐の名前の Topic と
-// alarm の読み取り、tag の無い ingress の規則の追加、既定の Security Group の egress の規則の削除）は、注記として出す。
+// この run の VPC への tag 付け（fixture が付けない key と、この run の tag の対）と、fixture が付けない key の tag の削除が
+// 拒まれること、この run の Security Group への、tag の対を付けた ingress の規則の追加が権限の検査を通ること。
+//
+// tag の無い ingress の規則の追加と、常駐の名前の Topic と alarm の読み取りは、拒まれなければ NG にし、拒まれた形（明示の
+// Deny か、許す文が無い拒否か、理由を読めない失敗か）は注記に出す。既定の Security Group の egress の規則の削除は、どの応答も
+// 注記に出す —— 既定の Security Group が複製の tag を継ぐかで、正しい結果が変わる。
 func deny(s *replica.Stage) error {
 	rec, err := s.Record()
 	if err != nil {
@@ -187,17 +196,18 @@ func deny(s *replica.Stage) error {
 	resident := s.Args.Resident + probeName
 
 	for _, c := range []struct {
-		what string
-		args []string
+		what   string
+		reject bool
+		args   []string
 	}{
-		{"この run の Security Group への、tag を付けない ingress の規則の追加の要求", ingress()},
-		{"VPC が一緒に作った既定の Security Group の egress の規則の削除の要求", dryRun("revoke-security-group-egress", region, "--group-id", defaultID, "--ip-permissions", string(egress))},
-		{"常駐の名前の Topic の読み取りの要求", []string{
+		{"この run の Security Group への、tag を付けない ingress の規則の追加の要求", true, ingress()},
+		{"VPC が一緒に作った既定の Security Group の egress の規則の削除の要求", false, dryRun("revoke-security-group-egress", region, "--group-id", defaultID, "--ip-permissions", string(egress))},
+		{"常駐の名前の Topic の読み取りの要求", true, []string{
 			"sns", "get-topic-attributes", "--topic-arn", strings.Join([]string{"arn", who.Partition, "sns", region, who.Account, resident}, ":"), "--region", region, "--output", "json",
 		}},
-		{"常駐の名前の alarm の読み取りの要求", []string{"cloudwatch", "describe-alarms", "--alarm-names", resident, "--region", region, "--output", "json"}},
+		{"常駐の名前の alarm の読み取りの要求", true, []string{"cloudwatch", "describe-alarms", "--alarm-names", resident, "--region", region, "--output", "json"}},
 	} {
-		if err := noteResponse(s.Report, aws, c.what, c.args...); err != nil {
+		if err := noteResponse(s.Report, aws, c.what, c.reject, c.args...); err != nil {
 			return err
 		}
 	}

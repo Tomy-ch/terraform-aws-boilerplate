@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // policyDecl は、Policy Test の宣言（conftest/plan/decl.json）の private_aws_access の項のうち、probe の表と照らすもの。
@@ -31,6 +33,23 @@ type policyDecl struct {
 
 var groupKey = regexp.MustCompile(`aws_security_group\.this\["([a-z_]+)"\]$`)
 
+var errPolicyDecl = xerrors.New("Policy Test の宣言を読めない")
+
+// parsePolicyDecl は、Policy Test の宣言の JSON から、private_aws_access の項を読む。同じ key が2回在れば（同じ address の
+// endpoint を2回書くと、map への読みが先の行を黙って捨てる）errPolicyDecl にする。
+func parsePolicyDecl(raw []byte) (policyDecl, error) {
+	var body struct {
+		PolicyPlan struct {
+			PrivateAWSAccess policyDecl `json:"private_aws_access"`
+		} `json:"policy_plan"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || replica.DuplicateKey(raw) {
+		return policyDecl{}, errPolicyDecl
+	}
+
+	return body.PolicyPlan.PrivateAWSAccess, nil
+}
+
 // readPolicyDecl は、実物の Policy Test の宣言を読む。写しと正本のずれの検査なので、実物を読む（ADR-0702 決定17 の但し書き）。
 func readPolicyDecl(t *testing.T) policyDecl {
 	t.Helper()
@@ -38,20 +57,35 @@ func readPolicyDecl(t *testing.T) policyDecl {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "conftest", "plan", "decl.json"))
 	require.NoError(t, err)
 
-	var body struct {
-		PolicyPlan struct {
-			PrivateAWSAccess policyDecl `json:"private_aws_access"`
-		} `json:"policy_plan"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &body))
-
-	d := body.PolicyPlan.PrivateAWSAccess
+	d, err := parsePolicyDecl(raw)
+	require.NoError(t, err)
 	require.Len(t, d.Interface, 4, "Policy Test の宣言の interface_endpoints")
 	require.Len(t, d.SecurityGroups, 3, "Policy Test の宣言の security_groups")
 	require.NotEmpty(t, d.Gateway.Address)
 	require.NotEmpty(t, d.Gateway.LayerObjectsARN)
 
 	return d
+}
+
+// consumerEntry は、usecase の reference の ingress_from の、消費者の名前と Security Group の ID。
+var consumerEntry = regexp.MustCompile(`(?m)^\s+([a-z_]+) = \{\n\s+security_group_id\s+= "(sg-[0-9a-f]+)"`)
+
+// consumerNames は、Policy Test の宣言が消費者を名指す Security Group の ID から、消費者の名前を引く map を、実物の
+// reference（Policy Test の plan の入力）から読む。
+func consumerNames(t *testing.T) map[string]string {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "usecases", usecase, "reference", "main.tf"))
+	require.NoError(t, err)
+
+	names := map[string]string{}
+	for _, m := range consumerEntry.FindAllStringSubmatch(string(raw), -1) {
+		names[m[2]] = m[1]
+	}
+
+	require.Equal(t, map[string]string{"sg-0a00000000000000a": "app", "sg-0b00000000000000b": "batch"}, names, "reference の ingress_from の消費者")
+
+	return names
 }
 
 func capabilityOf(t *testing.T, address string) string {
@@ -101,20 +135,41 @@ func Test_interfaceServices(t *testing.T) {
 func Test_capabilities(t *testing.T) {
 	t.Parallel()
 
-	t.Run("機能の集合と、機能ごとの消費者の数が、Policy Test の宣言と同じ", func(t *testing.T) {
+	t.Run("機能の集合と、機能ごとの消費者の名前が、Policy Test の宣言と同じ", func(t *testing.T) {
 		t.Parallel()
 
-		want := map[string]int{}
+		names := consumerNames(t)
+
+		want := map[string][]string{}
+
 		for address, consumers := range readPolicyDecl(t).SecurityGroups {
-			want[capabilityOf(t, address)] = len(consumers)
+			capability := capabilityOf(t, address)
+			want[capability] = []string{}
+
+			for _, id := range consumers {
+				require.Contains(t, names, id, capability)
+				want[capability] = append(want[capability], names[id])
+			}
+
+			slices.Sort(want[capability])
 		}
 
-		got := map[string]int{}
+		outputs := map[string]string{outAppGroup: "app", outBatchGroup: "batch"}
+		got := map[string][]string{}
+
 		for name, c := range capabilities() {
-			got[name] = len(c.Consumers)
+			got[name] = []string{}
+
+			for _, o := range c.Consumers {
+				require.Contains(t, outputs, o, name)
+				got[name] = append(got[name], outputs[o])
+			}
+
+			slices.Sort(got[name])
 		}
 
 		assert.Equal(t, want, got)
+		assert.Equal(t, []string{"app"}, want["secret_read"], "secret_read の唯一の消費者")
 	})
 
 	t.Run("読む output は、実物の宣言が Security Group の ID の output に名指す", func(t *testing.T) {
@@ -185,6 +240,26 @@ func Test_alarmName(t *testing.T) {
 
 func Test_interfaceAddress(t *testing.T) {
 	t.Parallel()
+
+	t.Run("Policy Test の宣言に、同じ endpoint の address が2回在れば、読みが落ちる（先の行を黙って捨てない）", func(t *testing.T) {
+		t.Parallel()
+
+		entry := `"` + strings.ReplaceAll(interfaceAddress("logs"), `"`, `\"`) + `":{"service":"logs","security_groups":["x"],"actions":["logs:PutLogEvents"]}`
+		doc := func(entries ...string) []byte {
+			return []byte(`{"policy_plan":{"private_aws_access":{"region":"ap-northeast-1","interface_endpoints":{` + strings.Join(entries, ",") + `}}}}`)
+		}
+
+		d, err := parsePolicyDecl(doc(entry))
+		require.NoError(t, err)
+		require.Len(t, d.Interface, 1)
+		assert.Equal(t, "logs", d.Interface[interfaceAddress("logs")].Service)
+
+		_, err = parsePolicyDecl(doc(strings.Replace(entry, `"service":"logs"`, `"service":"sts"`, 1), entry))
+		require.ErrorIs(t, err, errPolicyDecl)
+
+		_, err = parsePolicyDecl([]byte(`{`))
+		require.ErrorIs(t, err, errPolicyDecl)
+	})
 
 	t.Run("interface 型と gateway 型の address が、Policy Test の宣言と同じ", func(t *testing.T) {
 		t.Parallel()

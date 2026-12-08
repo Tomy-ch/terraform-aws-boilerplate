@@ -17,7 +17,6 @@ variables {
   project = "itpaab"
 }
 
-# 消費者の役の Security Group は、このユースケースと同じ apply で作る。ID は plan の時点で決まらない。
 run "plans_with_consumer_security_groups_unknown_until_apply" {
   command = plan
 
@@ -42,7 +41,6 @@ run "plans_with_consumer_security_groups_unknown_until_apply" {
   }
 }
 
-# Network Firewall を置かない理由（main.tf の先頭の抑止）は、VPC が外部への経路を持たないことに依る。
 run "route_table_has_no_route_out_of_the_vpc" {
   command = plan
 

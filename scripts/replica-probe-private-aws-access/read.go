@@ -217,13 +217,16 @@ func readRules(aws replica.AWSFunc, region, group string) ([]rule, error) {
 type metricAlarm struct {
 	Name, Namespace, Metric string
 	Dimensions              map[string]string
+	// Enabled は ActionsEnabled（状態が変わったときに action を実行するか）。
+	Enabled bool
 	// Actions は、ALARM・OK・INSUFFICIENT_DATA の順の、状態ごとの action の ARN。
 	Actions [3][]string
 }
 
 // readAlarms は、名前が names の alarm を読み、composite の alarm が応答に在るかを2つ目の値で返します。describe の退化に
-// 加えて、AlarmName が names に無いか重なる要素、Dimensions と3つの action の欄の欠け、名前か値の欠けた次元と同じ名前の
-// 次元、読めない CompositeAlarms は replica.ErrResponse にする。names より少ない件数は、ここでは落とさない（呼び手が数える）。
+// 加えて、AlarmName が names に無いか重なる要素、Dimensions・ActionsEnabled・3つの action の欄の欠け、名前か値の欠けた次元と
+// 同じ名前の次元、null か配列でない CompositeAlarms（欄の欠けと空の配列は、composite の alarm が無いと読む）は
+// replica.ErrResponse にする。1件以上で names より少ない件数は、ここでは落とさない（呼び手が数える）。
 func readAlarms(aws replica.AWSFunc, region string, names []string) ([]metricAlarm, bool, error) {
 	args := slices.Concat([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, names, []string{"--alarm-types", "MetricAlarm", "--region", region, "--output", "json"})
 
@@ -235,6 +238,7 @@ func readAlarms(aws replica.AWSFunc, region string, names []string) ([]metricAla
 			Name  *string `json:"Name"`
 			Value *string `json:"Value"`
 		} `json:"Dimensions"`
+		Enabled      *bool     `json:"ActionsEnabled"`
 		Alarm        *[]string `json:"AlarmActions"`
 		OK           *[]string `json:"OKActions"`
 		Insufficient *[]string `json:"InsufficientDataActions"`
@@ -248,8 +252,8 @@ func readAlarms(aws replica.AWSFunc, region string, names []string) ([]metricAla
 	}
 
 	var composite []json.RawMessage
-	if raw, ok := body["CompositeAlarms"]; ok && json.Unmarshal(raw, &composite) != nil {
-		return unreadable("CompositeAlarms を読めない")
+	if raw, ok := body["CompositeAlarms"]; ok && (json.Unmarshal(raw, &composite) != nil || composite == nil) {
+		return unreadable("CompositeAlarms が、null か、配列でない")
 	}
 
 	seen := map[string]bool{}
@@ -259,13 +263,16 @@ func readAlarms(aws replica.AWSFunc, region string, names []string) ([]metricAla
 		switch {
 		case !slices.Contains(names, it.Name) || seen[it.Name]:
 			return unreadable("AlarmName が、名指した名前でないか、重なっている")
-		case it.Dimensions == nil || it.Alarm == nil || it.OK == nil || it.Insufficient == nil:
-			return unreadable("Dimensions か action の欄がありません")
+		case it.Dimensions == nil || it.Enabled == nil || it.Alarm == nil || it.OK == nil || it.Insufficient == nil:
+			return unreadable("Dimensions か ActionsEnabled か action の欄がありません")
 		}
 
 		seen[it.Name] = true
 
-		a := metricAlarm{Name: it.Name, Namespace: it.Namespace, Metric: it.Metric, Dimensions: map[string]string{}, Actions: [3][]string{*it.Alarm, *it.OK, *it.Insufficient}}
+		a := metricAlarm{
+			Name: it.Name, Namespace: it.Namespace, Metric: it.Metric, Dimensions: map[string]string{},
+			Enabled: *it.Enabled, Actions: [3][]string{*it.Alarm, *it.OK, *it.Insufficient},
+		}
 
 		for _, d := range *it.Dimensions {
 			if d.Name == nil || d.Value == nil {
@@ -290,8 +297,8 @@ type caller struct {
 	Partition, Account string
 }
 
-// readCaller は、sts get-caller-identity から partition とアカウントを読みます。Arn が ARN の形でないか、Account が
-// アカウントの ID の形でないか、Arn のアカウントと違えば replica.ErrResponse にする。
+// readCaller は、sts get-caller-identity から partition とアカウントを読みます。JSON でないもの、同じ key の重なり、ARN の形で
+// ない Arn、アカウントの ID の形でないか Arn のアカウントと違う Account は replica.ErrResponse にする。
 func readCaller(aws replica.AWSFunc, region string) (caller, error) {
 	raw, err := aws("sts", "get-caller-identity", "--region", region, "--output", "json")
 	if err != nil {
@@ -302,7 +309,7 @@ func readCaller(aws replica.AWSFunc, region string) (caller, error) {
 		Account string `json:"Account"`
 		Arn     string `json:"Arn"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil {
+	if err := json.Unmarshal(raw, &body); err != nil || replica.DuplicateKey(raw) {
 		return caller{}, xerrors.Wrap(replica.ErrResponse, "sts get-caller-identity")
 	}
 

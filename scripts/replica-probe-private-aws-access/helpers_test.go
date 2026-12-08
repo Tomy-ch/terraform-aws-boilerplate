@@ -225,7 +225,7 @@ func alarmOf(service string) map[string]any {
 			{"Name": "Endpoint Type", "Value": "Interface"}, {"Name": "Service Name", "Value": "com.amazonaws.ap-northeast-1." + service},
 			{"Name": "VPC Endpoint Id", "Value": endpointIDs[service]}, {"Name": "VPC Id", "Value": vpcID},
 		},
-		"AlarmActions": []string{topicARN}, "OKActions": []string{topicARN}, "InsufficientDataActions": []string{topicARN},
+		"ActionsEnabled": true, "AlarmActions": []string{topicARN}, "OKActions": []string{topicARN}, "InsufficientDataActions": []string{topicARN},
 	}
 }
 
@@ -305,9 +305,15 @@ func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	return h
 }
 
-// withResult は、段 step の結果の file を置く。
 func (h *harness) withResult(step, code string) *harness {
 	h.fs.Files[filepath.Join(work, replica.ResultsDir, step)] = []byte(code)
+
+	return h
+}
+
+// withTargets は、oob-inject が書く、書き込んだ2つの endpoint の ID の file を置く。
+func (h *harness) withTargets() *harness {
+	h.fs.Files[targetsPath] = []byte(targetsJSON)
 
 	return h
 }
@@ -339,6 +345,11 @@ func runStage(t *testing.T, h *harness, args replica.Args, step func(*replica.St
 	s := stageOf(t, h, args, &out)
 	err := step(s)
 	assertPublic(t, out.String())
+
+	// 段が返した error の文は、枠（replica.Main）が公開の出力へ書く。
+	if err != nil {
+		assertPublic(t, err.Error())
+	}
 
 	return out.String(), err, s.Report.Result()
 }

@@ -319,7 +319,7 @@ jobs:
           CI_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
         run: make ci-test-sandbox-state-backend RUNNER_MODE=host
 
-  # 規則は .github/workflows/README.md の「sandbox の検証の job」。消し方がすべて none の use case なので、掃除の job を持たない。
+  # 規則は .github/workflows/README.md の「sandbox の検証の job」。掃除の job を持たない理由は、同じ文書の「掃除」。
   test-sandbox-private-aws-access:
     needs: test-infra-code-gate
     runs-on: ubuntu-24.04

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,12 +26,12 @@ func dims(kv ...string) []map[string]string {
 func Test_declaredAlarm(t *testing.T) {
 	t.Parallel()
 
-	t.Run("endpoint 自身の ID と service を次元に持ち、3つの状態の action は Topic だけ", func(t *testing.T) {
+	t.Run("endpoint 自身の ID と service を次元に持ち、action は有効で、3つの状態の action は Topic だけ", func(t *testing.T) {
 		t.Parallel()
 
 		got := declaredAlarm("n", endpoint{ID: endpointIDs["logs"], Service: "com.amazonaws.ap-northeast-1.logs"}, vpcID, topicARN)
 		assert.Equal(t, metricAlarm{
-			Name: "n", Namespace: "AWS/PrivateLinkEndpoints", Metric: "PacketsDropped",
+			Name: "n", Namespace: "AWS/PrivateLinkEndpoints", Metric: "PacketsDropped", Enabled: true,
 			Dimensions: map[string]string{
 				"Endpoint Type": "Interface", "Service Name": "com.amazonaws.ap-northeast-1.logs", "VPC Endpoint Id": endpointIDs["logs"], "VPC Id": vpcID,
 			},
@@ -66,6 +67,7 @@ func Test_alarmFaults(t *testing.T) {
 		"次元が3つ":                            {func(a *metricAlarm) { delete(a.Dimensions, "VPC Endpoint Id") }, []string{"次元の名前の集合が違う"}},
 		"次元が5つ":                            {func(a *metricAlarm) { a.Dimensions["Subnet Id"] = subnetA }, []string{"次元の名前の集合が違う"}},
 		"次元が無い":                            {func(a *metricAlarm) { a.Dimensions = map[string]string{} }, []string{"次元の名前の集合が違う"}},
+		"action が無効":                       {func(a *metricAlarm) { a.Enabled = false }, []string{"action が有効（ActionsEnabled）でない"}},
 		"ALARM の action が別の Topic":         {func(a *metricAlarm) { a.Actions[0] = []string{topicARN + "-x"} }, []string{"ALARM の action が、通知先の Topic だけでない"}},
 		"OK の action が無い":                  {func(a *metricAlarm) { a.Actions[1] = []string{} }, []string{"OK の action が、通知先の Topic だけでない"}},
 		"INSUFFICIENT_DATA の action が1つ余る": {func(a *metricAlarm) { a.Actions[2] = []string{topicARN, topicARN + "-x"} }, []string{"INSUFFICIENT_DATA の action が、通知先の Topic だけでない"}},
@@ -130,6 +132,9 @@ func Test_alarm(t *testing.T) {
 		"別の metric": {func(m map[string]map[string]any) { m["logs"]["MetricName"] = "ActiveConnections" }, []string{
 			"❌ logs の endpoint の alarm が、宣言と違う: metric が AWS/PrivateLinkEndpoints の PacketsDropped でない\n",
 		}},
+		"action が無効（ActionsEnabled が false）": {func(m map[string]map[string]any) { m["ecr.dkr"]["ActionsEnabled"] = false }, []string{
+			"❌ ecr.dkr の endpoint の alarm が、宣言と違う: action が有効（ActionsEnabled）でない\n",
+		}},
 	} {
 		t.Run(name+"なら NG で、残りも確かめる", func(t *testing.T) {
 			t.Parallel()
@@ -145,6 +150,63 @@ func Test_alarm(t *testing.T) {
 			assert.Equal(t, 5, strings.Count(out, "✅")+strings.Count(out, "❌"))
 		})
 	}
+
+	okLine := func(service string) string {
+		return "✅ " + service + " の endpoint の alarm は、その endpoint 自身を次元に持ち、action は有効で、通知先の Topic だけ\n"
+	}
+
+	// reversed は、alarm の要素 m を、確かめの順（service の表の順）と逆に並べた応答。
+	reversed := func(t *testing.T, m map[string]map[string]any) replicatest.Result {
+		t.Helper()
+
+		list := make([]map[string]any, 0, len(m))
+		for _, service := range []string{"secretsmanager", "logs", "ecr.dkr", "ecr.api"} {
+			list = append(list, m[service])
+		}
+
+		return replicatest.Result{Out: toJSON(t, map[string]any{"MetricAlarms": list, "CompositeAlarms": []map[string]any{}})}
+	}
+
+	t.Run("alarm の一覧が確かめの順と逆でも、service ごとの alarm を名前で引いて OK", func(t *testing.T) {
+		t.Parallel()
+
+		r := responses(t)
+		r[kAlarms()] = reversed(t, alarms())
+
+		out, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("alarm"), alarm)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, okLine("ecr.api")+okLine("ecr.dkr")+okLine("logs")+okLine("secretsmanager")+"✅ 4つの alarm は、互いに違う endpoint を指す\n", out)
+	})
+
+	t.Run("逆順の一覧で logs の alarm だけが宣言と違えば、ほかの3つと「互いに違う」は OK のまま", func(t *testing.T) {
+		t.Parallel()
+
+		m := alarms()
+		m["logs"]["OKActions"] = []string{}
+
+		r := responses(t)
+		r[kAlarms()] = reversed(t, m)
+
+		out, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("alarm"), alarm)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, okLine("ecr.api")+okLine("ecr.dkr")+
+			"❌ logs の endpoint の alarm が、宣言と違う: OK の action が、通知先の Topic だけでない\n"+
+			okLine("secretsmanager")+"✅ 4つの alarm は、互いに違う endpoint を指す\n", out)
+	})
+
+	t.Run("4つの alarm の名前を、それぞれ独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, responses(t)).withRecord(t, testRecord())
+
+		_, err, _ := runStage(t, h, stageArgs("alarm"), alarm)
+		require.NoError(t, err)
+		require.Len(t, h.aws.CallArgs, 3)
+		assert.Equal(t, slices.Concat([]string{"cloudwatch", "describe-alarms", "--alarm-names"}, alarmNames(),
+			[]string{"--alarm-types", "MetricAlarm", "--region", region, "--output", "json"}), h.aws.CallArgs[2])
+	})
 
 	t.Run("2つの alarm が同じ ID を指せば、どちらの alarm の行と別に NG", func(t *testing.T) {
 		t.Parallel()
@@ -218,12 +280,19 @@ func Test_alarm(t *testing.T) {
 		})
 	}
 
-	t.Run("Dimensions の欠けた alarm は replica.ErrResponse", func(t *testing.T) {
-		t.Parallel()
+	for name, edit := range map[string]func(m map[string]map[string]any){
+		"Dimensions の欠けた":      func(m map[string]map[string]any) { delete(m["logs"], "Dimensions") },
+		"ActionsEnabled の欠けた":  func(m map[string]map[string]any) { delete(m["logs"], "ActionsEnabled") },
+		"ActionsEnabled が文字列の": func(m map[string]map[string]any) { m["logs"]["ActionsEnabled"] = "true" },
+	} {
+		t.Run(name+" alarm は replica.ErrResponse（合格にしない）", func(t *testing.T) {
+			t.Parallel()
 
-		_, err, _ := runStage(t, newHarness(t, with(t, func(m map[string]map[string]any) { delete(m["logs"], "Dimensions") })).withRecord(t, testRecord()), stageArgs("alarm"), alarm)
-		require.ErrorIs(t, err, replica.ErrResponse)
-	})
+			out, err, _ := runStage(t, newHarness(t, with(t, edit)).withRecord(t, testRecord()), stageArgs("alarm"), alarm)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.NotContains(t, out, "✅")
+		})
+	}
 
 	t.Run("記録の alarm の名前が、service の alarm の名前と違えば、aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
 		t.Parallel()

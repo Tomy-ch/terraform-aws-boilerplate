@@ -123,6 +123,16 @@ func Test_readEndpoints(t *testing.T) {
 		return readEndpoints(fake(t, kEndpoints, r), region, vpcID)
 	}
 
+	t.Run("VPC の filter の値を、1つの独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, responses(t))
+
+		_, err := readEndpoints(f.Run, region, vpcID)
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{"ec2", "describe-vpc-endpoints", "--filters", "Name=vpc-id,Values=" + vpcID, "--region", region, "--output", "json"}}, f.CallArgs)
+	})
+
 	t.Run("5つの endpoint の、型・状態・関連付け・policy・tag を返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -220,6 +230,18 @@ func Test_readRules(t *testing.T) {
 		return readRules(fake(t, kRules(logWriteSG), r), region, logWriteSG)
 	}
 
+	t.Run("Security Group の filter の値を、1つの独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, responses(t))
+
+		_, err := readRules(f.Run, region, logWriteSG)
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{
+			{"ec2", "describe-security-group-rules", "--filters", "Name=group-id,Values=" + logWriteSG, "--region", region, "--output", "json"},
+		}, f.CallArgs)
+	})
+
 	t.Run("向き・protocol・port・参照先と、CIDR か prefix list を持つかを返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -303,7 +325,7 @@ func Test_readAlarms(t *testing.T) {
 		require.Len(t, got, 4)
 		assert.False(t, composite)
 		assert.Equal(t, metricAlarm{
-			Name: alarmNames()[2], Namespace: "AWS/PrivateLinkEndpoints", Metric: "PacketsDropped",
+			Name: alarmNames()[2], Namespace: "AWS/PrivateLinkEndpoints", Metric: "PacketsDropped", Enabled: true,
 			Dimensions: map[string]string{
 				"Endpoint Type": "Interface", "Service Name": "com.amazonaws.ap-northeast-1.logs", "VPC Endpoint Id": endpointIDs["logs"], "VPC Id": vpcID,
 			},
@@ -322,7 +344,7 @@ func Test_readAlarms(t *testing.T) {
 		assert.Len(t, got, 3)
 	})
 
-	t.Run("composite の alarm が応答に在れば true。CompositeAlarms の欄が無ければ false", func(t *testing.T) {
+	t.Run("composite の alarm が応答に在れば true。CompositeAlarms の欄が無いか、空の配列なら false", func(t *testing.T) {
 		t.Parallel()
 
 		_, composite, err := read(t, alarmList(t, alarms(), map[string]any{"AlarmName": "x"}))
@@ -332,6 +354,39 @@ func Test_readAlarms(t *testing.T) {
 		_, composite, err = read(t, replicatest.Result{Out: toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}})})
 		require.NoError(t, err)
 		assert.False(t, composite)
+
+		_, composite, err = read(t, replicatest.Result{Out: toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}, "CompositeAlarms": []string{}})})
+		require.NoError(t, err)
+		assert.False(t, composite)
+	})
+
+	t.Run("ActionsEnabled が false の alarm を、無効として返す", func(t *testing.T) {
+		t.Parallel()
+
+		m := alarms()
+		m["logs"]["ActionsEnabled"] = false
+
+		got, _, err := read(t, alarmList(t, m))
+		require.NoError(t, err)
+		require.Len(t, got, 4)
+		assert.False(t, got[2].Enabled)
+		assert.True(t, got[0].Enabled)
+	})
+
+	t.Run("4つの alarm の名前を、それぞれ独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, responses(t))
+
+		_, _, err := readAlarms(f.Run, region, alarmNames())
+		require.NoError(t, err)
+		require.Len(t, f.CallArgs, 1)
+		assert.Equal(t, []string{
+			"cloudwatch", "describe-alarms", "--alarm-names",
+			thisRun + "-sandbox-vpce-ecr-api-packets-dropped", thisRun + "-sandbox-vpce-ecr-dkr-packets-dropped",
+			thisRun + "-sandbox-vpce-logs-packets-dropped", thisRun + "-sandbox-vpce-secretsmanager-packets-dropped",
+			"--alarm-types", "MetricAlarm", "--region", region, "--output", "json",
+		}, f.CallArgs[0])
 	})
 
 	for name, edit := range map[string]func(a map[string]any){
@@ -345,6 +400,10 @@ func Test_readAlarms(t *testing.T) {
 		"同じ名前の次元": func(a map[string]any) {
 			a["Dimensions"] = []map[string]string{{"Name": "VPC Id", "Value": vpcID}, {"Name": "VPC Id", "Value": otherVPC}}
 		},
+		"ActionsEnabled の欄の欠け":          func(a map[string]any) { delete(a, "ActionsEnabled") },
+		"ActionsEnabled が null":         func(a map[string]any) { a["ActionsEnabled"] = nil },
+		"ActionsEnabled が文字列":           func(a map[string]any) { a["ActionsEnabled"] = "true" },
+		"ActionsEnabled が数":             func(a map[string]any) { a["ActionsEnabled"] = 1 },
 		"AlarmActions の欄の欠け":            func(a map[string]any) { delete(a, "AlarmActions") },
 		"OKActions の欄の欠け":               func(a map[string]any) { delete(a, "OKActions") },
 		"InsufficientDataActions の欄の欠け": func(a map[string]any) { delete(a, "InsufficientDataActions") },
@@ -361,12 +420,16 @@ func Test_readAlarms(t *testing.T) {
 	}
 
 	for name, out := range map[string]string{
-		"alarm が 0 件":            `{"MetricAlarms":[],"CompositeAlarms":[]}`,
-		"MetricAlarms の欄が無い":     `{"CompositeAlarms":[]}`,
-		"MetricAlarms が null":    `{"MetricAlarms":null}`,
-		"NextToken が残る":          toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}, "NextToken": "t"}),
-		"CompositeAlarms が配列でない": toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}, "CompositeAlarms": "x"}),
-		"parse できない":             `{`,
+		"alarm が 0 件":              `{"MetricAlarms":[],"CompositeAlarms":[]}`,
+		"MetricAlarms の欄が無い":       `{"CompositeAlarms":[]}`,
+		"MetricAlarms が null":      `{"MetricAlarms":null}`,
+		"NextToken が残る":            toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}, "NextToken": "t"}),
+		"CompositeAlarms が配列でない":   toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}, "CompositeAlarms": "x"}),
+		"CompositeAlarms が object": toJSON(t, map[string]any{"MetricAlarms": []map[string]any{alarmOf("logs")}, "CompositeAlarms": map[string]any{}}),
+		"metric の alarm が4つでも CompositeAlarms が null": toJSON(t, map[string]any{
+			"MetricAlarms": []map[string]any{alarmOf("ecr.api"), alarmOf("ecr.dkr"), alarmOf("logs"), alarmOf("secretsmanager")}, "CompositeAlarms": nil,
+		}),
+		"parse できない": `{`,
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -412,14 +475,17 @@ func Test_readCaller(t *testing.T) {
 	})
 
 	for name, r := range map[string]replicatest.Result{
-		"Arn が無い":         identity(t, account, ""),
-		"Arn が ARN の形でない": identity(t, account, "x:aws:sts::"+account+":assumed-role/r/s"),
-		"partition が形の外":  identity(t, account, "arn:AWS:sts::"+account+":assumed-role/r/s"),
-		"Account が無い":     identity(t, "", "arn:aws:sts:::assumed-role/r/s"),
-		"Account が12桁でない": identity(t, "1", "arn:aws:sts::1:assumed-role/r/s"),
-		"Arn のアカウントが違う":   identity(t, account, "arn:aws:sts::222222222222:assumed-role/r/s"),
-		"JSON でない":        {Out: `x`},
-		"空の object":       {Out: `{}`},
+		"Arn が無い":                    identity(t, account, ""),
+		"Arn が ARN の形でない":            identity(t, account, "x:aws:sts::"+account+":assumed-role/r/s"),
+		"partition が形の外":             identity(t, account, "arn:AWS:sts::"+account+":assumed-role/r/s"),
+		"Account が無い":                identity(t, "", "arn:aws:sts:::assumed-role/r/s"),
+		"Account が12桁でない":            identity(t, "1", "arn:aws:sts::1:assumed-role/r/s"),
+		"Arn のアカウントが違う":              identity(t, account, "arn:aws:sts::222222222222:assumed-role/r/s"),
+		"JSON でない":                   {Out: `x`},
+		"空の object":                  {Out: `{}`},
+		"Account が二重（最後の値は Arn と合う）": {Out: `{"Account":"222222222222","Account":"` + account + `","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
+		"Arn が二重（最後の値は Account と合う）": {Out: `{"Account":"` + account + `","Arn":"arn:aws:sts::222222222222:assumed-role/r/s","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
+		"大文字小文字だけが違う key の重なり":       {Out: `{"account":"222222222222","Account":"` + account + `","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -462,6 +528,23 @@ func Test_readImplicit(t *testing.T) {
 		_, got, err = read(t, group(t, map[string]any{"GroupId": defaultSG, "VpcId": vpcID}))
 		require.NoError(t, err)
 		assert.Empty(t, got)
+	})
+
+	t.Run("VPC の filter と、資源を選ぶ filter を、それぞれ独立した引数で渡す", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, responses(t))
+
+		_, _, err := readImplicit(f.Run, region, vpcID, defaultGroup)
+		require.NoError(t, err)
+
+		_, _, err = readImplicit(f.Run, region, vpcID, mainRouteTable)
+		require.NoError(t, err)
+
+		assert.Equal(t, [][]string{
+			{"ec2", "describe-security-groups", "--filters", "Name=vpc-id,Values=" + vpcID, "Name=group-name,Values=default", "--region", region, "--output", "json"},
+			{"ec2", "describe-route-tables", "--filters", "Name=vpc-id,Values=" + vpcID, "Name=association.main,Values=true", "--region", region, "--output", "json"},
+		}, f.CallArgs)
 	})
 
 	t.Run("main の Route Table は、main の関連付けの filter で読む", func(t *testing.T) {

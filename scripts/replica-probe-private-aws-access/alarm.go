@@ -14,10 +14,10 @@ import (
 const alarmKind = "metric-alarm"
 
 // declaredAlarm は、interface 型の endpoint ep の alarm の、宣言どおりの形を返します。次元は endpoint 自身の ID と service を
-// 指し、3つの状態の action は通知先の Topic だけ。
+// 指し、action は有効で、3つの状態の action は通知先の Topic だけ。
 func declaredAlarm(name string, ep endpoint, vpc, topicARN string) metricAlarm {
 	return metricAlarm{
-		Name: name, Namespace: "AWS/PrivateLinkEndpoints", Metric: "PacketsDropped",
+		Name: name, Namespace: "AWS/PrivateLinkEndpoints", Metric: "PacketsDropped", Enabled: true,
 		Dimensions: map[string]string{"Endpoint Type": typeInterface, "Service Name": ep.Service, "VPC Endpoint Id": ep.ID, "VPC Id": vpc},
 		Actions:    [3][]string{{topicARN}, {topicARN}, {topicARN}},
 	}
@@ -41,6 +41,10 @@ func alarmFaults(got, want metricAlarm) []string {
 		}
 	}
 
+	if got.Enabled != want.Enabled {
+		faults = append(faults, "action が有効（ActionsEnabled）でない")
+	}
+
 	for i, state := range []string{"ALARM", "OK", "INSUFFICIENT_DATA"} {
 		if !sameSet(got.Actions[i], want.Actions[i]) {
 			faults = append(faults, state+" の action が、通知先の Topic だけでない")
@@ -51,7 +55,7 @@ func alarmFaults(got, want metricAlarm) []string {
 }
 
 // alarm は、interface 型の endpoint ごとの alarm が4つ在り、どれも、その service の endpoint 自身の ID を次元に持つ
-// PacketsDropped の alarm で、3つの状態の action が通知先の Topic だけであることを確かめます。
+// PacketsDropped の alarm で、action が有効で、3つの状態の action が通知先の Topic だけであることを確かめます。
 func alarm(s *replica.Stage) error {
 	rec, err := s.Record()
 	if err != nil {
@@ -106,7 +110,7 @@ func alarm(s *replica.Stage) error {
 		if faults := alarmFaults(got, declaredAlarm(name, by[svc.Name], rec.Outputs[outVPC], topicARN)); len(faults) > 0 {
 			s.Report.Fail(svc.Name + " の endpoint の alarm が、宣言と違う: " + strings.Join(faults, "、"))
 		} else {
-			s.Report.OK(svc.Name + " の endpoint の alarm は、その endpoint 自身を次元に持ち、action は通知先の Topic だけ")
+			s.Report.OK(svc.Name + " の endpoint の alarm は、その endpoint 自身を次元に持ち、action は有効で、通知先の Topic だけ")
 		}
 	}
 

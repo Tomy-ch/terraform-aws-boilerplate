@@ -131,8 +131,7 @@ $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/b
 	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
 endef
 
-# $(1)=env $(2)=use case。private-aws-access の検証の中身（scripts/replica-probe-private-aws-access）の段。oob-plan と oob-restore は、
-# 複製を作った fixture を、driver の apply が置いた state と data の置き場で plan し直す。
+# $(2)=use case。oob-plan と oob-restore は、複製を作った fixture を、driver の apply が置いた state と TF_DATA_DIR で plan し直す。
 define CI_TEST_PROBES_private-aws-access
 $$pb endpoints $$common -region "$$region" || true; \
 	$$pb policy $$common -region "$$region" || true; \

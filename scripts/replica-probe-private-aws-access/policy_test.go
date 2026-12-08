@@ -122,6 +122,7 @@ func Test_parsePolicy(t *testing.T) {
 		"Action が null":       `{"Statement":[{"Effect":"Allow","Action":null}]}`,
 		"Resource が object":   `{"Statement":[{"Effect":"Allow","Resource":{}}]}`,
 		"Condition が文字列":      `{"Statement":[{"Effect":"Allow","Condition":"x"}]}`,
+		"Condition が null":    `{"Statement":[{"Effect":"Allow","Condition":null}]}`,
 		"Condition の値が数":      `{"Statement":[{"Effect":"Allow","Condition":{"StringEquals":{"k":1}}}]}`,
 		"同じ key が2回":          `{"Statement":[{"Effect":"Deny","Effect":"Allow"}]}`,
 	} {
@@ -324,12 +325,17 @@ func Test_policy(t *testing.T) {
 		assert.NotContains(t, out, "✅")
 	})
 
+	withNull := s3Statement()
+	withNull["Condition"] = nil
+	nullCondition := doc(t, withNull)
+
 	for name, edit := range map[string]func(e map[string]any){
 		"PolicyDocument の欄が無い":     func(e map[string]any) { delete(e, "PolicyDocument") },
 		"PolicyDocument が空":        func(e map[string]any) { e["PolicyDocument"] = "" },
 		"PolicyDocument が壊れた JSON": func(e map[string]any) { e["PolicyDocument"] = `{"Statement":[{` },
 		"Statement が無い":            func(e map[string]any) { e["PolicyDocument"] = `{"Version":"2012-10-17"}` },
 		"Statement が空":             func(e map[string]any) { e["PolicyDocument"] = `{"Statement":[]}` },
+		"S3 の Condition が null":    func(e map[string]any) { e["PolicyDocument"] = nullCondition },
 	} {
 		t.Run(name+"なら replica.ErrResponse（合格にしない）", func(t *testing.T) {
 			t.Parallel()
@@ -340,6 +346,19 @@ func Test_policy(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
+
+	t.Run("S3 の Condition が空の object なら、条件を持たないのと同じで OK", func(t *testing.T) {
+		t.Parallel()
+
+		st := s3Statement()
+		st["Condition"] = map[string]any{}
+
+		r := withEndpoints(t, func(m map[string]map[string]any) { m["s3"]["PolicyDocument"] = doc(t, st) })
+
+		_, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("policy"), policy)
+		require.NoError(t, err)
+		require.NoError(t, res)
+	})
 
 	for name, c := range map[string]struct {
 		key  string

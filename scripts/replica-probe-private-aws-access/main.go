@@ -11,8 +11,9 @@
 //	replica-probe-private-aws-access oob-restore -decl <宣言> -run <複製の project> -work <作業> -fixture <検証の fixture>
 //	replica-probe-private-aws-access oob-verify -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //
-// aws の書き込みは、この run の複製の endpoint の関連付け（oob-inject）と、何も変えない --dry-run の要求（deny）に限る
-// （ADR-0702 決定26・27）。資源を作る操作と消す操作は持たない。
+// 複製を変えるのは、この run の endpoint の関連付けの書き換え（oob-inject）と、それを宣言へ戻す、保存した plan の apply
+// （oob-restore）に限る。deny は、何も変えない --dry-run の要求だけを打つ（ADR-0702 決定26・27）。資源を作る操作と消す操作は
+// 持たない。
 package main
 
 import (
