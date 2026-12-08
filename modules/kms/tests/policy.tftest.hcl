@@ -1030,3 +1030,272 @@ run "permission_set_reader_sub_prefix" {
     error_message = "permission set の読み手の文の object が、object_prefixes の接頭辞の下だけになっていません。"
   }
 }
+
+run "sqs_events_sender" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"] }] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+      },
+    ]
+    error_message = "rules を渡さない SQS の送り手の文が、EventBridge への、アカウントで限った復号と鍵の生成の1つになっていません。"
+  }
+}
+
+run "sqs_events_sender_with_rules" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [
+        { queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty"] },
+        { queue = "tabp-security-other-dlq", senders = ["events"] },
+      ] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+      },
+      {
+        Sid       = "SqsSenderEventsBySource"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "aws:SourceArn" = [
+          "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty",
+          "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq",
+        ] } }
+      },
+    ]
+    error_message = "rules を渡した SQS の送り手の文が、アカウントで限った文と、rules を渡した queue とその rule の ARN で限った文の2つになっていません。"
+  }
+}
+
+run "permission_set_sqs_reader" {
+  command = plan
+
+  variables {
+    users = {
+      services        = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"] }] }
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", sqs = true }]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "PermissionSetsViaSqsRead0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "sqs.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+        }
+      },
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+      },
+    ]
+    error_message = "SQS を経る permission set の読み手の文が、Principal * をアカウントと SQS 経由と permission set の role の名前の pattern で限った復号だけになっていません。"
+  }
+}
+
+run "permission_set_s3_and_sqs_reader" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [
+        { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", sqs = true, object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] },
+        { name = "tabp-read-only", identity_center_region = "us-east-1", sqs = true },
+        { name = "tabp-billing", identity_center_region = "ap-northeast-1", object_prefixes = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "PermissionSetsViaS3Read0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "s3.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike    = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-billing_*" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfapply-123456789012-ap-northeast-1-an/*"] }
+        }
+      },
+      {
+        Sid       = "PermissionSetsViaS3Read1"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "s3.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike    = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*"] }
+        }
+      },
+      {
+        Sid       = "PermissionSetsViaSqsRead0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "sqs.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-read-only_*" }
+        }
+      },
+      {
+        Sid       = "PermissionSetsViaSqsRead1"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "sqs.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+        }
+      },
+    ]
+    error_message = "S3 と SQS の両方を渡した permission set の文が、経由するサービスごとの文になっていないか、S3 だけ・SQS だけの permission set にもう一方の文が出ているか、番号が名前の昇順ではありません。"
+  }
+}
+
+run "sqs_events_sender_sources" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [
+        { queue = "tabp-security-b-dlq", senders = ["events"], rules = ["tabp-security-shared", "tabp-security-b"] },
+        { queue = "tabp-security-a-dlq", senders = ["events"], rules = ["tabp-security-shared", "tabp-security-a"] },
+      ] }
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"] if s.Sid == "SqsSenderEventsBySource"] == [[
+      "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-a",
+      "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-b",
+      "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-shared",
+      "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-a-dlq",
+      "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-b-dlq",
+    ]]
+    error_message = "要求元の ARN が、rules を渡した queue と rule のすべてを、重ねずに昇順で持っていません。"
+  }
+}
+
+run "sqs_statements_follow_partition_region_and_account" {
+  command = plan
+
+  variables {
+    users = {
+      services        = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty"] }] }
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "cn-north-1", sqs = true }]
+    }
+  }
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-cn" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "cn-northwest-1" }
+  }
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "210987654321" }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if s.Sid != "AccountKeyAdministration"] == [
+      {
+        Sid       = "PermissionSetsViaSqsRead0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "210987654321"
+            "kms:ViaService"    = "sqs.cn-northwest-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws-cn:iam::210987654321:role/aws-reserved/sso.amazonaws.com/cn-north-1/AWSReservedSSO_tabp-terraform-plan_*" }
+        }
+      },
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "210987654321" } }
+      },
+      {
+        Sid       = "SqsSenderEventsBySource"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "aws:SourceArn" = [
+          "arn:aws-cn:events:cn-northwest-1:210987654321:rule/tabp-security-sec-guardduty",
+          "arn:aws-cn:sqs:cn-northwest-1:210987654321:tabp-security-sec-guardduty-dlq",
+        ] } }
+      },
+    ]
+    error_message = "SQS の文の ARN と条件の値が、鍵の partition と region とアカウントに従っていません。"
+  }
+}
