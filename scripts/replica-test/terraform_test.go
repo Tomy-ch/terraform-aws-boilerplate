@@ -93,10 +93,45 @@ func Test_job_tf(t *testing.T) {
 func Test_job_tfVars(t *testing.T) {
 	t.Parallel()
 
-	t.Run("project と region と検証の role と、その名前の boundary を渡す", func(t *testing.T) {
+	vars := func(t *testing.T, fixtureVars string) []string {
+		t.Helper()
+
+		j := newHarness(t, nil).job(t, tfOpts("apply"), &bytes.Buffer{})
+		j.decl = declWith(t, `"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, `"fixture_vars":`+fixtureVars)
+
+		return j.tfVars()
+	}
+
+	t.Run("宣言の fixture_vars が2つなら、project と検証の role と、その名前の boundary を渡す", func(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, tfVarFlags, newHarness(t, nil).job(t, tfOpts("apply"), &bytes.Buffer{}).tfVars())
+	})
+
+	t.Run("宣言の fixture_vars が空なら、project だけを渡す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{"-var=project=" + thisRun}, vars(t, `[]`))
+	})
+
+	for name, c := range map[string]struct {
+		fixtureVars string
+		want        []string
+	}{
+		"検証の role だけ": {`["integration_role_arn"]`, []string{"-var=project=" + thisRun, "-var=integration_role_arn=" + roleARN}},
+		"boundary だけ": {`["permissions_boundary_arn"]`, []string{"-var=project=" + thisRun, "-var=permissions_boundary_arn=" + boundaryARN}},
+	} {
+		t.Run("宣言の fixture_vars が"+name+"なら、project とその1つを渡す", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, vars(t, c.fixtureVars))
+		})
+	}
+
+	t.Run("宣言の fixture_vars の順が逆でも、渡す順は変わらない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, tfVarFlags, vars(t, `["permissions_boundary_arn","integration_role_arn"]`))
 	})
 }
 
@@ -201,7 +236,7 @@ func Test_job_apply(t *testing.T) {
 			outputs[name] = map[string]any{"sensitive": false, "type": "string", "value": value}
 		}
 
-		vars := []string{"-var=project=" + noDeleteRun, "-var=integration_role_arn=" + roleARN, "-var=permissions_boundary_arn=" + boundaryARN}
+		vars := []string{"-var=project=" + noDeleteRun}
 		h := setup(t,
 			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"init", "-input=false", "-lockfile=readonly", "-no-color"}},
 			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: append([]string{"apply", "-auto-approve", "-input=false", "-json", statePathFlag}, vars...)},
