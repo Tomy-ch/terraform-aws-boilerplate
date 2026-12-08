@@ -15,6 +15,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -34,7 +35,7 @@ const maxTokenSize = 16 << 10
 
 var (
 	subPattern     = regexp.MustCompile(`^repo:[^\s:]+:environment:[A-Za-z0-9_.-]+$`)
-	counterPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	counterPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`) // lib/tfoutput の ValidCounter と同じ形（Test_planKey が突き合わせる）
 	branchPattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 	rootPattern    = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 	// assumeErrorPattern は、aws CLI が API のエラーを stderr に書く行。行頭の接頭辞は CLI の版で変わるので見ない。
@@ -373,7 +374,7 @@ func planKey(pr, branch, runID, attempt, root string) (string, error) {
 		return "", xerrors.Wrap(errPlanKey, "run・attempt・root のいずれかが不正です")
 	}
 
-	name := fmt.Sprintf("%s-%s-%s.txt", runID, attempt, root)
+	name := tfoutput.ObjectName(runID, attempt, root)
 
 	switch {
 	case pr != "" && branch == "":
@@ -381,13 +382,13 @@ func planKey(pr, branch, runID, attempt, root string) (string, error) {
 			return "", xerrors.Wrap(errPlanKey, "Pull Request の番号が不正です")
 		}
 
-		return "pr/" + pr + "/" + name, nil
+		return tfoutput.PrefixPR + pr + "/" + name, nil
 	case branch != "" && pr == "":
 		if !branchPattern.MatchString(branch) || slices.Contains(strings.Split(branch, "/"), "..") || slices.Contains(strings.Split(branch, "/"), ".") {
 			return "", xerrors.Wrap(errPlanKey, "ブランチ名が不正です")
 		}
 
-		return "branch/" + branch + "/" + name, nil
+		return tfoutput.PrefixBranch + branch + "/" + name, nil
 	default:
 		return "", xerrors.Wrap(errPlanKey, "-pr と -branch のどちらか1つを渡してください")
 	}
@@ -400,7 +401,7 @@ func applyKey(runID, attempt, root string) (string, error) {
 		return "", xerrors.Wrap(errApplyKey, "run・attempt・root のいずれかが不正です")
 	}
 
-	return fmt.Sprintf("apply/%s-%s-%s.txt", runID, attempt, root), nil
+	return tfoutput.PrefixApply + tfoutput.ObjectName(runID, attempt, root), nil
 }
 
 // applyTimedOut は、`timeout` が command を打ち切ったときに返す終了コード（GNU coreutils の timeout）。
