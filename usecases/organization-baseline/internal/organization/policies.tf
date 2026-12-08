@@ -629,6 +629,7 @@ locals {
     deny-enable-region             = ["Security", "Workloads", "Sandbox"]
     data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
     data-perimeter-prod-principals = ["Prod"]
+    data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
   }
 
   ou_ids = merge(
@@ -641,7 +642,6 @@ locals {
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
       "deny-state-write",
-      "data-perimeter-prod-resources",
       "ec2-defaults",
       "deny-detection-stop",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
@@ -697,4 +697,9 @@ moved {
 moved {
   from = aws_organizations_policy_attachment.this["deny-enable-region/policy-staging"]
   to   = aws_organizations_policy_attachment.this["deny-enable-region/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["data-perimeter-prod-resources/policy-staging-sandbox"]
 }
