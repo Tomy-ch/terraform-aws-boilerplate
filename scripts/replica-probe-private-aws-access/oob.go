@@ -65,7 +65,6 @@ func pickTarget(eps []endpoint, region, service, typ string) (endpoint, bool) {
 	return found[0], true
 }
 
-// owned は、tag の map tags が、複製の project が run の、この usecase の複製の tag の対を持つかを返します。
 func owned(tags map[string]string, run string) bool {
 	return tags[replica.RunTagKey] == run && tags[replica.UsecaseTagKey] == usecase
 }
@@ -172,7 +171,8 @@ func oobInject(s *replica.Stage) error {
 // 書き込みの前に、対象を、記録の VPC に属する endpoint の中から service と型でただ1つずつに決め、どちらも、この run の
 // tag の対を持ち、available で、関連付けが宣言どおりであることと、足す予備の subnet と Route Table が、この run の複製で、
 // 足せる AZ に在ること（requireSpares）を確かめる。1つでも欠ければ、書き込まずに replica.ErrPrecondition にする
-// （ADR-0702 決定26）。1つ目の書き込みが通らなければ、2つ目を打たない。
+// （ADR-0702 決定26）。確かめの読み取りが読めない応答なら、書き込まずに replica.ErrResponse にする。1つ目の書き込みが
+// 通らなければ、2つ目を打たない。
 func inject(s *replica.Stage, sleep func(time.Duration), files fileOps) error {
 	rec, err := s.Record()
 	if err != nil {

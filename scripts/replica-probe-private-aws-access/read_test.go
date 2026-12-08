@@ -637,6 +637,17 @@ func Test_readOne(t *testing.T) {
 		})
 	}
 
+	t.Run("subnet でない種類は、AvailabilityZone を読まない（文字列でなくても、ID と tag を返す）", func(t *testing.T) {
+		t.Parallel()
+
+		m := spareRouteItem()
+		m["RouteTableId"], m["AvailabilityZone"] = mainRoute, 1
+
+		got, err := readOne(fake(t, kMainRoute, routeTableList(t, m)), region, vpcID, mainRouteTable)
+		require.NoError(t, err)
+		assert.Equal(t, single{ID: mainRoute, Tags: map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access"}}, got)
+	})
+
 	t.Run("要素が 0 件か2つなら replica.ErrResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -809,10 +820,17 @@ func Test_readServiceZones(t *testing.T) {
 			m["ServiceName"] = "com.amazonaws.ap-northeast-1.s3"
 			m["ServiceType"] = []map[string]string{{"ServiceType": "Gateway"}}
 		})),
-		"ServiceName の欠け":          serviceList(t, with(func(m map[string]any) { delete(m, "ServiceName") })),
-		"interface 型の要素が無い":        serviceList(t, serviceDetail("Gateway", spareZone)),
-		"interface 型の要素が2つ":        serviceList(t, serviceDetail("Interface", spareZone), serviceDetail("Interface", "ap-northeast-1a")),
-		"ServiceType の欠け":          serviceList(t, with(func(m map[string]any) { delete(m, "ServiceType") })),
+		"ServiceName の欠け":                        serviceList(t, with(func(m map[string]any) { delete(m, "ServiceName") })),
+		"interface 型の要素が無い":                      serviceList(t, serviceDetail("Gateway", spareZone)),
+		"interface 型の要素が2つ":                      serviceList(t, serviceDetail("Interface", spareZone), serviceDetail("Interface", "ap-northeast-1a")),
+		"ServiceType の欠け":                        serviceList(t, with(func(m map[string]any) { delete(m, "ServiceType") })),
+		"interface 型の要素と、ServiceType の欠けた要素":     serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { delete(m, "ServiceType") })),
+		"interface 型の要素と、ServiceType が null の要素": serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { m["ServiceType"] = nil })),
+		"interface 型の要素と、ServiceType が空の配列の要素":   serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { m["ServiceType"] = []map[string]string{} })),
+		"interface 型の要素と、型の名前が空文字の要素":            serviceList(t, serviceDetail("Interface", spareZone), serviceDetail("", "ap-northeast-1a")),
+		"1つの要素が interface 型を2回持つ": serviceList(t, with(func(m map[string]any) {
+			m["ServiceType"] = []map[string]string{{"ServiceType": "Interface"}, {"ServiceType": "Interface"}}
+		})),
 		"ServiceType が文字列":         serviceList(t, with(func(m map[string]any) { m["ServiceType"] = "Interface" })),
 		"AvailabilityZones の欠け":    serviceList(t, with(func(m map[string]any) { delete(m, "AvailabilityZones") })),
 		"AvailabilityZones が null": serviceList(t, with(func(m map[string]any) { m["AvailabilityZones"] = nil })),

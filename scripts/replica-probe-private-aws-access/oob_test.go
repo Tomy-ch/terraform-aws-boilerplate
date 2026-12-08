@@ -961,9 +961,8 @@ func Test_inject(t *testing.T) {
 	}
 
 	for name, c := range map[string]struct {
-		key string
-		r   func(t *testing.T) replicatest.Result
-		// calls は、書き込みの前の確かめが、そこで止まるまでに起動する aws の要求。
+		key   string
+		r     func(t *testing.T) replicatest.Result
 		calls []string
 		want  error
 	}{
@@ -1203,43 +1202,50 @@ func Test_requireSpares(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 	})
 
+	// 前提の欠けの文は、公開の面にそのまま出る。応答の値を足す変更を、全文の一致で落とす。
+	const (
+		notOwned = "endpoint へ足す予備の subnet と Route Table を、この run の複製と確かめられない"
+		noZone   = "logs の endpoint service が、予備の subnet の AZ に無い"
+	)
+
 	for name, c := range map[string]struct {
 		edit  func(t *testing.T, r map[string]replicatest.Result)
 		calls []string
+		msg   string
 	}{
 		"予備の subnet が別の run の tag": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(pastRun, "private-aws-access") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の subnet の run の tag が、この run の名前で始まる長い値": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(thisRun+"9", "private-aws-access") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の subnet が別の usecase の tag": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(thisRun, "state-backend") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の subnet の Tags が null": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = nil }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の Route Table が別の run の tag": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(pastRun, "private-aws-access") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の Route Table の run の tag が、この run の名前で始まる長い値": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(thisRun+"9", "private-aws-access") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の Route Table が別の usecase の tag": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(thisRun, "state-backend") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"予備の Route Table の tag の欠け": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { delete(m, "Tags") }))
-		}, []string{kSpareSubnet, kSpareRoute}},
+		}, []string{kSpareSubnet, kSpareRoute}, notOwned},
 		"logs の endpoint service が、予備の subnet の AZ に無い": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kLogsService] = serviceList(t, serviceDetail("Interface", "ap-northeast-1a", "ap-northeast-1c"))
-		}, []string{kSpareSubnet, kSpareRoute, kLogsService}},
+		}, []string{kSpareSubnet, kSpareRoute, kLogsService}, noZone},
 		"logs の endpoint service の AZ が空": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kLogsService] = serviceList(t, serviceDetail("Interface"))
-		}, []string{kSpareSubnet, kSpareRoute, kLogsService}},
+		}, []string{kSpareSubnet, kSpareRoute, kLogsService}, noZone},
 		"endpoint service の AZ が、予備の subnet の AZ で始まる長い名前": {func(t *testing.T, r map[string]replicatest.Result) {
 			r[kLogsService] = serviceList(t, serviceDetail("Interface", spareZone+"x"))
-		}, []string{kSpareSubnet, kSpareRoute, kLogsService}},
+		}, []string{kSpareSubnet, kSpareRoute, kLogsService}, noZone},
 	} {
 		t.Run(name+"なら replica.ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
@@ -1247,6 +1253,7 @@ func Test_requireSpares(t *testing.T) {
 			f, err := check(t, func(r map[string]replicatest.Result) { c.edit(t, r) })
 			require.ErrorIs(t, err, replica.ErrPrecondition)
 			assert.Equal(t, c.calls, f.Calls)
+			assert.Equal(t, c.msg+": "+replica.ErrPrecondition.Error(), err.Error())
 			assertPublic(t, err.Error())
 			assert.False(t, replica.Unpublishable(err.Error(), thisRun))
 		})

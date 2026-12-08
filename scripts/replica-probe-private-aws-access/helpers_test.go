@@ -147,7 +147,6 @@ func tags(run, usecase string) []map[string]string {
 	return []map[string]string{{"Key": "tabp:run", "Value": run}, {"Key": "tabp:usecase", "Value": usecase}}
 }
 
-// spareSubnetItem と spareRouteItem は、この run の、予備の subnet と Route Table の要素。
 func spareSubnetItem() map[string]any {
 	return map[string]any{
 		"SubnetId": subnetSpare, "VpcId": vpcID, "AvailabilityZone": spareZone, "CidrBlock": bodyMark, "Tags": tags(thisRun, "private-aws-access"),
@@ -161,16 +160,24 @@ func spareRouteItem() map[string]any {
 func subnetList(t *testing.T, items ...map[string]any) replicatest.Result {
 	t.Helper()
 
+	if items == nil {
+		items = []map[string]any{}
+	}
+
 	return replicatest.Result{Out: toJSON(t, map[string]any{"Subnets": items})}
 }
 
 func routeTableList(t *testing.T, items ...map[string]any) replicatest.Result {
 	t.Helper()
 
+	if items == nil {
+		items = []map[string]any{}
+	}
+
 	return replicatest.Result{Out: toJSON(t, map[string]any{"RouteTables": items})}
 }
 
-// serviceDetail は、型が typ で、zones の AZ に在る、logs の endpoint service の要素。
+// serviceDetail は、logs の endpoint service の要素。zones を渡さなければ、AZ は null でなく空の配列。
 func serviceDetail(typ string, zones ...string) map[string]any {
 	if zones == nil {
 		zones = []string{}
@@ -184,6 +191,10 @@ func serviceDetail(typ string, zones ...string) map[string]any {
 
 func serviceList(t *testing.T, details ...map[string]any) replicatest.Result {
 	t.Helper()
+
+	if details == nil {
+		details = []map[string]any{}
+	}
 
 	return replicatest.Result{Out: toJSON(t, map[string]any{"ServiceNames": []string{logsService}, "ServiceDetails": details})}
 }

@@ -321,7 +321,8 @@ func readCaller(aws replica.AWSFunc, region string) (caller, error) {
 	return caller{Partition: arn[1], Account: body.Account}, nil
 }
 
-// selector は、VPC の中の資源を1つだけ選ぶ読み取り。kind は種類の公開の語、filter は、その資源だけを選ぶ filter。
+// selector は、VPC の中の資源を1つだけ選ぶ読み取り。kind は種類の公開の語、filter は、VPC の filter と併せて、その資源だけを
+// 選ぶ filter。1つに決まらない応答は、readOne が拒む。
 type selector struct {
 	kind, op, list, id, filter string
 }
@@ -336,12 +337,12 @@ var (
 type single struct {
 	ID   string
 	Tags map[string]string
-	// Zone は AvailabilityZone。欄が無ければ空。
+	// Zone は subnet の AvailabilityZone。ほかの種類と、欄が無いときは空。
 	Zone string
 }
 
 // readOne は、VPC vpc の中から sel が選ぶ資源を読みます。describe の退化に加えて、要素がちょうど1つでない応答、ID の欠けと
-// 形の外、VpcId が vpc と違う要素、文字列でない AvailabilityZone、読めない Tags は replica.ErrResponse にする。
+// 形の外、VpcId が vpc と違う要素、subnet の文字列でない AvailabilityZone、読めない Tags は replica.ErrResponse にする。
 func readOne(aws replica.AWSFunc, region, vpc string, sel selector) (single, error) {
 	items, _, err := describe[map[string]json.RawMessage](aws, sel.list, "ec2", sel.op, "--filters", "Name=vpc-id,Values="+vpc, sel.filter, "--region", region, "--output", "json")
 	if err != nil {
@@ -363,7 +364,7 @@ func readOne(aws replica.AWSFunc, region, vpc string, sel selector) (single, err
 		return single{}, unreadable
 	}
 
-	if raw, ok := items[0]["AvailabilityZone"]; ok && json.Unmarshal(raw, &one.Zone) != nil {
+	if raw, ok := items[0]["AvailabilityZone"]; ok && sel.kind == "subnet" && json.Unmarshal(raw, &one.Zone) != nil {
 		return single{}, unreadable
 	}
 
@@ -379,8 +380,7 @@ func readOne(aws replica.AWSFunc, region, vpc string, sel selector) (single, err
 	return one, nil
 }
 
-// readImplicit は、VPC vpc が一緒に作った資源 im（既定の Security Group か main の Route Table）の ID と tag を読みます
-// （readOne を見よ）。
+// readImplicit は、VPC vpc が一緒に作った資源 im の ID と tag を読みます（readOne を見よ）。
 func readImplicit(aws replica.AWSFunc, region, vpc string, im selector) (string, map[string]string, error) {
 	one, err := readOne(aws, region, vpc, im)
 
@@ -409,8 +409,9 @@ func readSpare(aws replica.AWSFunc, region, vpc, kind, id string) (single, error
 }
 
 // readServiceZones は、region の service の、interface 型の endpoint service が在る AZ の名前を読みます。describe の退化に
-// 加えて、ServiceName が名指した service と違う要素、interface 型の要素がちょうど1つでない応答、その要素の
-// AvailabilityZones の欠け（null を含む）と空文字の要素は replica.ErrResponse にする。空の配列は欠けでない。
+// 加えて、ServiceName が名指した service と違う要素、型を読めない要素（ServiceType の欠け・空・空文字の型）、interface 型を
+// 持つ要素がちょうど1つでない応答、その要素の AvailabilityZones の欠け（null を含む）と空文字の要素は replica.ErrResponse に
+// する。空の配列は欠けでない。
 func readServiceZones(aws replica.AWSFunc, region, service string) ([]string, error) {
 	name := serviceName(region, service)
 
@@ -427,20 +428,23 @@ func readServiceZones(aws replica.AWSFunc, region, service string) ([]string, er
 
 	var (
 		found   []*[]string
-		foreign bool
+		unknown bool
 	)
 
 	for _, it := range items {
-		foreign = foreign || it.Name != name
-
+		types := make([]string, 0, len(it.Types))
 		for _, typ := range it.Types {
-			if typ.Type == typeInterface {
-				found = append(found, it.Zones)
-			}
+			types = append(types, typ.Type)
+		}
+
+		unknown = unknown || it.Name != name || len(types) == 0 || slices.Contains(types, "") || len(slices.Compact(slices.Sorted(slices.Values(types)))) != len(types)
+
+		if slices.Contains(types, typeInterface) {
+			found = append(found, it.Zones)
 		}
 	}
 
-	if foreign || len(found) != 1 || found[0] == nil || slices.Contains(*found[0], "") {
+	if unknown || len(found) != 1 || found[0] == nil || slices.Contains(*found[0], "") {
 		return nil, xerrors.Wrap(replica.ErrResponse, "ec2 describe-vpc-endpoint-services: 名指した service でない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない")
 	}
 

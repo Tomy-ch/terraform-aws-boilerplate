@@ -82,8 +82,8 @@ run "exposes_the_spare_subnet_and_route_table" {
   }
 
   assert {
-    condition     = aws_subnet.spare.availability_zone == "ap-northeast-1d"
-    error_message = "予備の subnet が、ユースケースに渡す subnet と別の、3つ目の AZ に在りません。"
+    condition     = length(distinct([aws_subnet.a.availability_zone, aws_subnet.c.availability_zone, aws_subnet.spare.availability_zone])) == 3
+    error_message = "予備の subnet が、ユースケースに渡す subnet と別の、3つ目の AZ に在りません。endpoint は、1つの AZ に subnet を1つしか持てません。"
   }
 }
 

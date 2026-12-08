@@ -436,7 +436,6 @@ func Test_steps(t *testing.T) {
 
 		return endpointList(t, m)
 	}
-	// straySubnet は、別の VPC に在る、予備の subnet の要素。
 	straySubnet := func(t *testing.T) replicatest.Result {
 		t.Helper()
 
@@ -453,7 +452,6 @@ func Test_steps(t *testing.T) {
 
 		return routeTableList(t, m)
 	}
-	// strayService は、名指していない service の要素。
 	strayService := func(t *testing.T) replicatest.Result {
 		t.Helper()
 
