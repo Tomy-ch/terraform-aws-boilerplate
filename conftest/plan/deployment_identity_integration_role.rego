@@ -15,7 +15,7 @@ usecases := object.get(di, "replica_usecases", null)
 tags := object.get(di, "replica_tags", null)
 
 # 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
-managed_pages := {"audit-evidence": 2}
+managed_pages := {"audit-evidence": 2, "image-registry": 1}
 
 in_module(a) if {
 	is_string(a)
@@ -202,6 +202,27 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
 
+# 常駐の repository は、読み取りの2つを除くすべての Action を拒む（決定23 の image-registry の項）。残存の照合が region の
+# すべての repository を読むので、読み取りは拒まない。NotAction がちょうどこの2つで、Action と NotResource を持たず、Resource が
+# 常駐の名前の pattern の1つだけの、条件の無い文に限る。
+ecr_resident := sprintf("arn:%s:ecr:*:%s:repository/%s-*", [partition, account, project])
+
+ecr_reads := {"ecr:describerepositories", "ecr:listtagsforresource"}
+
+repositories_denied if {
+	some s in denials
+	unconditioned(s)
+	count({"Action", "NotResource"} & object.keys(s)) == 0
+	{lower(a) | some a in lib.as_array(object.get(s, "NotAction", []))} == ecr_reads
+	resources(s) == [ecr_resident]
+}
+
+deny contains msg if {
+	is_string(project)
+	not repositories_denied
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の ECR の名前（%s）への、読み取りの2つ（%v）を除くすべての Action を、NotAction だけを持つ条件の無い Deny で拒んでいません", [cfg.policy, ecr_resident, sort(ecr_reads)])
+}
+
 # --- 02: 常駐の alias の作成・削除・付け替えの、条件の無い Deny（D2） ---
 
 alias_actions := ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"]
@@ -245,6 +266,7 @@ resident_kinds := {
 	"logs": ["log-group:%s-", "delivery-source:%s-", "delivery-destination:%s-"],
 	"cloudwatch": ["alarm:%s-"],
 	"cloudtrail": ["trail/%s-"],
+	"ecr": ["repository/%s-"],
 }
 
 # Resource の pattern の resource の部分が、常駐の名前で始まる文字列のどれかに当たりうるか。* と ? は IAM と同じく任意の文字と読む。
@@ -292,10 +314,21 @@ alarm_listing(s) if {
 	resources(s) == [alarm_listing_arn]
 }
 
+# repository の一覧と tag の読み取り（決定23 の image-registry の項）は、残存の照合が region のすべての repository を読むのに要る。
+# Action がこの2つだけで、Resource が provider のリージョンの repository/* だけの、条件の無い文に限って、届くと読まない。
+repository_listing_arn := sprintf("arn:%s:ecr:%s:%s:repository/*", [partition, region, account])
+
+repository_listing(s) if {
+	{lower(a) | some a in actions(s)} == ecr_reads
+	resources(s) == [repository_listing_arn]
+	unconditioned(s)
+}
+
 deny contains msg if {
 	is_string(project)
 	some s in allows
 	not alarm_listing(s)
+	not repository_listing(s)
 	some r in resources(s)
 	reaches_resident(r)
 	msg := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が、常駐の名前（%s-）に届きます", [cfg.policy, r, project])
@@ -375,7 +408,7 @@ region := r if {
 	some r in state_regions
 }
 
-listed_usecases := {"state-backend", "audit-evidence"}
+listed_usecases := {"state-backend", "audit-evidence", "image-registry"}
 
 expected_known if {
 	is_string(project)
@@ -524,6 +557,26 @@ page_expected("audit-evidence", 1, prefix) := ({
 		sprintf("%s-cfg-replication-failed", [name]),
 		sprintf("%s-cfg-replication-delayed", [name]),
 	]]
+}
+
+# image-registry の複製の頁（決定23 の image-registry の項）。
+page_expected("image-registry", 0, prefix) := {
+	statement(
+		[
+			"ecr:CreateRepository", "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository", "ecr:DeleteRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy",
+			"ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
+		],
+		[repositories], {},
+	),
+	statement(["ecr:DescribeRepositories", "ecr:ListTagsForResource"], [repository_listing_arn], {}),
+	statement(["ecr:BatchDeleteImage", "ecr:PutImage"], [repositories], {}),
+	statement(["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"], [roles], {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}),
+	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], [roles], {}),
+	statement(["kms:CreateAlias", "kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s*-%s-ecr", [partition, region, account, prefix, cfg.env]), key_arn], {}),
+	statement(["kms:ListGrants"], [key_arn], {}),
+} if {
+	repositories := sprintf("arn:%s:ecr:%s:%s:repository/%s*-%s/*", [partition, region, account, prefix, cfg.env])
+	roles := sprintf("arn:%s:iam::%s:role/%s*-%s-ecr-publish-*", [partition, account, prefix, cfg.env])
 }
 
 # inline policy の Allow は、usecase に依らない文と、inline に置く usecase の文とちょうど同じ。頁の文は頁ごとに比べる。全体の和で

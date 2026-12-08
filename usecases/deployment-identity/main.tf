@@ -3,6 +3,7 @@ locals {
   replica_prefixes = {
     state-backend  = "itsb"
     audit-evidence = "itae"
+    image-registry = "itir"
   }
 }
 

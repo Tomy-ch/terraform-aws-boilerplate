@@ -1252,6 +1252,11 @@ locals {
   audit_evidence_replica_log_group   = "${local.audit_evidence_replica_logs_arn}:log-group:${local.audit_evidence_replica_name}-access-log"
   audit_evidence_replica_destination = "${local.audit_evidence_replica_logs_arn}:delivery-destination:${local.audit_evidence_replica_name}-access-log"
   audit_evidence_replica_sources     = [for n in ["access-log", "cfg-access-log"] : "${local.audit_evidence_replica_logs_arn}:delivery-source:${local.audit_evidence_replica_name}-${n}"]
+  # image-registry の複製（決定23 の image-registry の項）。名前は usecases/image-registry の導出（<project>-<env>/<論理名>、
+  # <project>-<env>-ecr-publish-<論理名>、alias/<project>-<env>-ecr）に合わせる。
+  image_registry_replica_repository_arn = "arn:${data.aws_partition.current.partition}:ecr:${local.regional_arn_suffix}:repository/${trimsuffix(local.replica_name_prefix["image-registry"], "-")}/*"
+  image_registry_replica_role_arn       = "${local.iam_arn_prefix}:role/${local.replica_name_prefix["image-registry"]}ecr-publish-*"
+  image_registry_replica_alias_arn      = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.replica_name_prefix["image-registry"]}ecr"
   # CreateDelivery と UpdateDeliveryConfiguration は配送元と配送先の resource type も要するので、Resource に並べる。
   audit_evidence_replica_delivery_arns = concat(local.audit_evidence_replica_sources, [local.audit_evidence_replica_destination, "${local.audit_evidence_replica_logs_arn}:delivery:*"])
   audit_evidence_replica_alarm_arns = [for n in [
@@ -1407,6 +1412,40 @@ locals {
     ),
   ]
 
+  image_registry_integration_pages = [[
+    {
+      Sid    = "ManageImageReplicaRepositories"
+      Effect = "Allow"
+      Action = [
+        "ecr:CreateRepository", "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository", "ecr:DeleteRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy",
+        "ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
+      ]
+      Resource = local.image_registry_replica_repository_arn
+    },
+    # destroy の後の残存の照合は、region のすべての repository を読む。
+    { Sid = "ReadRepositories", Effect = "Allow", Action = ["ecr:DescribeRepositories", "ecr:ListTagsForResource"], Resource = "arn:${data.aws_partition.current.partition}:ecr:${local.regional_arn_suffix}:repository/*" },
+    # 複数の種類の policy が拒むとき、AWS が報せる理由は1つで、どれかは決まっていない。許可が無いと、複製の repository policy の
+    # 明示の Deny が拒んだことを見分けられない。
+    { Sid = "ProbeImageReplicaRepositoryDeny", Effect = "Allow", Action = ["ecr:BatchDeleteImage", "ecr:PutImage"], Resource = local.image_registry_replica_repository_arn },
+    {
+      Sid       = "WriteImageReplicaRoles"
+      Effect    = "Allow"
+      Action    = ["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"]
+      Resource  = local.image_registry_replica_role_arn
+      Condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+    },
+    # iam:TagRole は条件 iam:PermissionsBoundary を受けない。
+    {
+      Sid      = "ReadImageReplicaRoles"
+      Effect   = "Allow"
+      Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+      Resource = local.image_registry_replica_role_arn
+    },
+    { Sid = "ManageImageReplicaKeyAlias", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = [local.image_registry_replica_alias_arn, local.replica_key_arn] },
+    # repository の作成と削除で ECR が鍵の grant を作り、廃止することを読む。kms:CreateGrant と kms:RetireGrant は与えない。
+    { Sid = "ListKeyGrants", Effect = "Allow", Action = "kms:ListGrants", Resource = local.replica_key_arn },
+  ]]
+
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が
   # 足す service の常駐の構成物を守る Deny（2つの role の inline policy に置く）。
   replica_usecases = {
@@ -1481,6 +1520,15 @@ locals {
         { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:cloudtrail:*:${data.aws_caller_identity.current.account_id}:trail/${local.project}-*" },
       ]
     }
+    # 掃除は image-registry の複製を消さない（決定24）。残存の照合が region のすべての repository を読むので、常駐の repository の
+    # Deny は読み取りの2つを拒まない。
+    image-registry = {
+      integration = flatten(local.image_registry_integration_pages)
+      cleanup     = []
+      deny = [
+        { Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = ["ecr:DescribeRepositories", "ecr:ListTagsForResource"], Resource = "arn:${data.aws_partition.current.partition}:ecr:*:${data.aws_caller_identity.current.account_id}:repository/${local.project}-*" },
+      ]
+    }
   }
 
   # usecase に依らない文。鍵は作成の時点で名前を持たないので、鍵の作成と管理と読み取りは usecase の塊に置かない。
@@ -1544,13 +1592,13 @@ locals {
     "CreateReplicaKeys", "ManageReplicaKeys", "ManageReplicaKeyAliases", "ReadKeys", "ListKeys", "ListKeyAliases",
     "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyLockoutSafetyBypass",
     "CreateReplicaRoles", "ManageReplicaRoles", "IamListRoles", "DenyResidentIam",
-    "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails",
+    "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentRepositories",
   ]
   cleanup_sid_order = [
     "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
     "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
     "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
-    "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails",
+    "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails", "DenyResidentRepositories",
     "DescribeRegions", "ListAccountAliases", "DescribeOrganization",
   ]
   # inline policy に文を置く usecase。
@@ -1558,6 +1606,7 @@ locals {
   # inline に置かない usecase の、role ごとの頁（policy 1枚 = 文の list 1つ）。頁を持たない role には器を作らない。
   replica_managed_pages = {
     audit-evidence = { integration = local.audit_evidence_integration_pages, cleanup = [] }
+    image-registry = { integration = local.image_registry_integration_pages, cleanup = [] }
   }
   replica_policies = merge([for u, roles in local.replica_managed_pages : merge([for role, pages in roles : {
     for i, statements in pages : "${role}-${u}${i == 0 ? "" : "-${i + 1}"}" => { role = role, statements = statements }
