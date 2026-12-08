@@ -16,6 +16,7 @@ variables {
   kms_key_arn              = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
   retained_images          = 30
   github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry"
   publisher = {
     owner         = "example"
     owner_id      = "1000001"
@@ -90,6 +91,19 @@ run "publisher_trust_is_immutable_environment_sub" {
   assert {
     condition     = jsondecode(aws_iam_role.publisher.assume_role_policy).Statement[0].Principal == { Federated = var.github_oidc_provider_arn }
     error_message = "push の role の信頼条件の Principal が入力の OIDC provider ではありません。"
+  }
+}
+
+run "publisher_has_permissions_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-other"
+  }
+
+  assert {
+    condition     = aws_iam_role.publisher.permissions_boundary == "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-other"
+    error_message = "push の role に、入力の permissions boundary が付いていません。"
   }
 }
 

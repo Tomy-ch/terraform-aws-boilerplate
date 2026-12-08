@@ -3,6 +3,7 @@ package replica
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -11,17 +12,29 @@ import (
 // ErrNG は、確かめの結果が期待と合わないこと（終了コード 1）を表します。
 var ErrNG = xerrors.New("❌ 期待と合わない結果があります")
 
-// Report は、確認の行を出し、NG の有無と、確かめ（OK か Fail）を出した数を覚えます。出す行は公開の面（run のログ）へ出るので、
-// 固定の文と、許可の文法（scripts/lib/publicdiag）の行だけにする（ADR-0602 決定13）。
+// Report は、公開の面（run のログ）へ確認の行を出し、NG の有無と、OK と Fail の回数を覚えます。
+//
+// OK・Fail・Note・Line には固定の文だけを渡し、外から来た応答や識別子を入れない。診断の欄は、許可の文法（scripts/lib/publicdiag）に
+// 従う（ADR-0602 決定13）。文を伏せるときは、その行の診断の欄も出さず、Result を ErrUnpublishable にする。形の検査は、どの形にも
+// 当たらない秘密を伏せない（Unpublishable を見よ）。
 type Report struct {
-	out    io.Writer
-	ng     bool
-	checks int
+	out      io.Writer
+	run      string
+	ng       bool
+	withheld bool
+	checks   int
 }
 
 // NewReport は、out へ行を出す Report を返します。
 func NewReport(out io.Writer) *Report {
 	return &Report{out: out}
+}
+
+// Guard は、出力に含めない project の字面を run にし、r を返します。空文字は、それまでの run を外す。
+func (r *Report) Guard(run string) *Report {
+	r.run = run
+
+	return r
 }
 
 // OK は、確かめた事項の固定の文を ✅ の行で出し、fields があれば診断の行を続けます。
@@ -42,10 +55,18 @@ func (r *Report) Note(text string) {
 	r.Line("⚠️ "+text, nil)
 }
 
-// Line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます。
+// Line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます。text が Unpublishable なら、Withheld の
+// 行だけを出す。
 func (r *Report) Line(text string, fields []publicdiag.Field) {
 	if text != "" {
-		fmt.Fprintln(r.out, text)
+		line, ok := PublicLine(text, r.run)
+		fmt.Fprintln(r.out, line)
+
+		if !ok {
+			r.withheld = true
+
+			return
+		}
 	}
 
 	if len(fields) == 0 {
@@ -62,16 +83,29 @@ func (r *Report) Line(text string, fields []publicdiag.Field) {
 	}
 }
 
-// Result は、Fail を出していれば ErrNG を返します。
+// Result は、行を伏せていれば ErrUnpublishable を、そうでなく Fail を出していれば ErrNG を返します。
 func (r *Report) Result() error {
-	if r.ng {
+	switch {
+	case r.withheld:
+		return ErrUnpublishable
+	case r.ng:
 		return ErrNG
 	}
 
 	return nil
 }
 
-// Checks は、出した確かめ（OK と Fail）の数を返します。
+// Conclude は、段の中身が返した err と Result から、段の結果を返します。行を伏せていれば、err に依らず ErrUnpublishable
+// （err が ErrNG でも 2 で終える）。そうでなければ、nil でない err、Result の順。
+func (r *Report) Conclude(err error) error {
+	if r.withheld || err == nil {
+		return r.Result()
+	}
+
+	return err
+}
+
+// Checks は、OK と Fail を呼んだ回数を返します。伏せた確かめも数える。
 func (r *Report) Checks() int {
 	return r.checks
 }
@@ -115,13 +149,29 @@ func (r *Report) ExpectAllowed(aws AWSFunc, what string, args ...string) ([]byte
 	return out, true, nil
 }
 
-// Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と確かめの数を引き継ぎます。
+// Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と、行を伏せたことと、確かめの数を引き継ぎます。写す行は、
+// 診断の行も含めて1行ずつ、自分の形の検査（Guard の run を含む）に通し、当たった行は Withheld に置き換えて、行を伏せたことに
+// する。lines を読めないか、出力を書けなければ ErrPrecondition。
 func (r *Report) Absorb(other *Report, lines io.Reader) error {
-	if _, err := io.Copy(r.out, lines); err != nil {
-		return xerrors.Wrap(ErrPrecondition, "出力を書けません")
+	raw, err := io.ReadAll(lines)
+	if err != nil {
+		return xerrors.Wrap(ErrPrecondition, "溜めた行を読めません")
+	}
+
+	for line := range strings.Lines(string(raw)) {
+		// 診断の行も同じ検査に通す。許可の文法の欄の値（operation・file ほか）は、run の字面や資源の ID の形を書ける。
+		if text, ok := PublicLine(strings.TrimSuffix(line, "\n"), r.run); !ok {
+			r.withheld = true
+			line = text + "\n"
+		}
+
+		if _, err := io.WriteString(r.out, line); err != nil {
+			return xerrors.Wrap(ErrPrecondition, "出力を書けません")
+		}
 	}
 
 	r.ng = r.ng || other.ng
+	r.withheld = r.withheld || other.withheld
 	r.checks += other.checks
 
 	return nil

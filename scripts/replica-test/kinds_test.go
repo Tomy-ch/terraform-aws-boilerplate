@@ -121,6 +121,42 @@ func Test_stepLine(t *testing.T) {
 	}
 }
 
+func Test_stepLine_withheld(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		step, raw string
+		want      int
+		line      string
+	}{
+		"名前が形に当たる段は、結果が 0 でも 2": {"vpc-deadbeef", "0\n", 2, replica.Withheld + "\n"},
+		"名前が形に当たる段は、結果が 1 でも 2": {"vpc-deadbeef", "1\n", 2, replica.Withheld + "\n"},
+		"16進が 7 桁の名前は、形に当たらない":  {"vpc-deadbee", "0\n", 0, "✅ vpc-deadbee: 0\n"},
+		"形に当たらない名前の 1 は、そのまま 1": {"vpc-deadbee", "1\n", 1, "❌ vpc-deadbee: 1\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.fs.Files[resultPath(c.step)] = []byte(c.raw)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, c.want, stepLine(h.d, work, c.step, &out))
+			assert.Equal(t, c.line, out.String())
+		})
+	}
+
+	t.Run("名前が形に当たる段は、結果が無くても、名前を出さずに 2", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, stepLine(newHarness(t, nil).d, work, "vpc-deadbeef", &out))
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+	})
+}
+
 func Test_verdictWithoutDeclaration(t *testing.T) {
 	t.Parallel()
 
@@ -262,7 +298,7 @@ func Test_enumerate_declaredKindsOnly(t *testing.T) {
 	d := withCounts(t, testDecl(t), map[string]int{"s3-bucket": 3})
 	f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"s3api list-buckets": names(t, "Buckets", "Name", pastRun+"-sandbox-tfstate-x", "tabp-x")})
 
-	inv, err := enumerate(f.Run, d, region)
+	inv, err := enumerate(f.Run, d, region, nil)
 	require.NoError(t, err)
 	assert.Equal(t, inventory{buckets: []string{pastRun + "-sandbox-tfstate-x"}}, inv)
 	assert.Equal(t, []string{"s3api list-buckets --output json"}, f.Calls)
@@ -304,7 +340,7 @@ func Test_classify_mixedUsecases(t *testing.T) {
 
 		d := testDecl(t)
 
-		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region, nil)
 		require.NoError(t, err)
 
 		set, kept := classify(d, inv, inv.targets, region, now)
@@ -328,7 +364,7 @@ func Test_classify_mixedUsecases(t *testing.T) {
 		d := testDecl(t)
 		d.Usecase, d.NamePrefix = "other", "itzz"
 
-		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region, nil)
 		require.NoError(t, err)
 
 		set, kept := classify(d, inv, inv.targets, region, now)

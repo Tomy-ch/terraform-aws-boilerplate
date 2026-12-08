@@ -274,14 +274,36 @@ locals {
             "iam:PutRolePermissionsBoundary",
             "iam:PutRolePolicy",
             "iam:UpdateAssumeRolePolicy",
+            "scheduler:DeleteSchedule",
+            "scheduler:DeleteScheduleGroup",
+            "scheduler:UpdateSchedule",
           ]
           Resource = [
             "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}",
             "arn:aws:events:*:*:rule/${local.guardduty_notification}-*",
             "arn:aws:iam::*:role/${local.guardduty_notification}-fwd",
+            "arn:aws:iam::*:role/${local.guardduty_notification}-hb",
+            "arn:aws:scheduler:*:*:schedule-group/${local.guardduty_notification}-*",
+            "arn:aws:scheduler:*:*:schedule/${local.guardduty_notification}-*/*",
           ]
           Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenyGuardDutyNotificationQueueChange"
+          Effect = "Deny"
+          Action = [
+            "sqs:AddPermission",
+            "sqs:DeleteMessage",
+            "sqs:DeleteQueue",
+            "sqs:PurgeQueue",
+            "sqs:RemovePermission",
+            "sqs:SetQueueAttributes",
+            "sqs:StartMessageMoveTask",
+          ]
+          Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*"
+          # sts:AssumeRoot の root のセッションの回復（queue policy の解除）は拒まない（organization-baseline/ADR-0101 決定8、PLAN-ORG-04）。
+          Condition = merge(local.detection_exception, { Null = { "aws:AssumedRoot" = "true" } })
         },
       ]
     }

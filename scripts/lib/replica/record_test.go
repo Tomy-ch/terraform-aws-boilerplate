@@ -233,6 +233,7 @@ func TestReadRecord(t *testing.T) {
 		"JSON でない":    {"x", nil},
 		"空":           {"", nil},
 		"知らない欄":       {strings.Replace(toJSON(t, testRecord()), `{`, `{"extra":1,`, 1), nil},
+		"同じ key の重なり": {strings.Replace(toJSON(t, testRecord()), `"region":"`+region+`"`, `"region":"`+region+`","region":"`+region+`"`, 1), nil},
 		"2つ目の値":       {toJSON(t, testRecord()) + "{}", nil},
 		"別の run":      {strings.ReplaceAll(toJSON(t, testRecord()), thisRun, pastRun), nil},
 		"古い形（資源ごとの欄）": {`{"project":"` + thisRun + `","region":"` + region + `","state_bucket":"` + stateBucket + `","empty_role_names":[]}`, nil},

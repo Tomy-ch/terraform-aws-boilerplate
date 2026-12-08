@@ -4,10 +4,10 @@
 // empty-versions・destroy・residue）まで呼び、最後に verdict を呼ぶ。
 //
 //	replica-test project -decl <宣言> -work <作業> [-run-id <run の ID>] [-run-attempt <run の試行>]
-//	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
+//	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> [-role-arn <検証の role>]
 //	replica-test present -decl <宣言> -region <region> -run <複製の project> -work <作業>
-//	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
-//	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
+//	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> [-role-arn <検証の role>]
+//	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> [-role-arn <検証の role>] -expect not-empty|clean
 //	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test leftovers -decl <宣言> -region <region> -work <作業>
@@ -19,12 +19,17 @@
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
 // （`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。使い回した作業ディレクトリに前の run の結果が残っていても、
 // この run で結果を書かなかった段を verdict が通さない。-run-id と -run-attempt を省くと GITHUB_RUN_ID と
-// GITHUB_RUN_ATTEMPT を読む。apply は fixture を作業ディレクトリの local の state で apply し、
+// GITHUB_RUN_ATTEMPT を読む。-role-arn は、宣言の fixture_vars が空の usecase では省ける（渡せば形を見る。空の値では渡せない）。fixture_vars を
+// 持つ usecase で省けば、何も起動せずに2で終える。apply は fixture を作業ディレクトリの local の state で apply し、
 // `terraform output` から記録（作業ディレクトリの record.json）を書く。後の目的は記録を読み、記録が無ければ（apply が
 // 失敗した）、確かめる目的は何も起動せずに2で終え、後片付けの目的は -run から導ける範囲で続け、そのことを出す。
+// ID で見分ける種類（VPC・subnet・Route Table・Security Group・VPC endpoint）を宣言する usecase は、記録の ID と比べるので、
+// 記録が無ければ present と residue は、見つけたものを出してから2で終える。present は、通ったときに、見えた VPC endpoint の
+// ID の一覧（作業ディレクトリの observed.json。非公開）を書き、residue がその ID を1つずつ名指して読む。
 //
 // aws の書き込みと削除は、この run の複製の資源と、拒まれなければ何も変えない否定の確かめの要求に限る（ADR-0702
-// 決定26・27）。出力は公開の面（run のログ）へ出るので、資源の名前・鍵 ID・ARN・run の値と、terraform と aws の出力を
+// 決定26・27）。この driver の書き込みは版を消す段（empty-versions）だけで、対象は記録の Bucket、記録が無ければ名前が
+// `<run>-` で始まる Bucket とする。出力は公開の面（run のログ）へ出るので、資源の名前・鍵 ID・ARN・run の値と、terraform と aws の出力を
 // そのまま出さず、許可の文法（scripts/lib/publicdiag）の行と固定の文だけを出す（ADR-0602 決定13）。project だけは、
 // make が受け取る値として複製の project を出す。終了コードは、0 が期待どおり、1 が期待と違う（余剰・欠け・拒まれる
 // べき要求が通った・差分がある・destroy が期待と違う理由で止まった）、2 が判定できない（引数の誤り、記録が無い、
@@ -81,7 +86,11 @@ var (
 	errUsage = xerrors.New("使い方: replica-test project|apply|present|drift|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict|declarations ...（入口ごとの flag は package の概要）")
 )
 
-// modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
+// roleFlag は、入口の flag のうち、要るかを宣言の fixture_vars が決めるもの。
+const roleFlag = "role-arn"
+
+// modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。roleFlag だけは、欠けを parseArgs が
+// 受け、宣言を読んだ後に run が見る。
 var modeFlags = map[string][]string{
 	"project":          {"decl", "work", "run-id", "run-attempt"},
 	"apply":            {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
@@ -109,7 +118,6 @@ type deps struct {
 	remove    func(string) error
 	getenv    func(string) string
 	sleep     func(time.Duration)
-	// ciEntries は、リポジトリの ci.mk の入口を読む。
 	ciEntries func(repo string) ([]cientry.Entry, error)
 }
 
@@ -130,6 +138,8 @@ type options struct {
 	repo       string
 	// skipped は、宣言がこの段を持たないので、何も起動せず結果も書かずに終えたこと。
 	skipped bool
+	// emptyRole は、-role-arn を空の値で渡したこと（省略と混ぜない。後ろに別の値を重ねても残る）。
+	emptyRole bool
 }
 
 func main() {
@@ -142,12 +152,20 @@ func main() {
 
 // execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。段の入口は、
 // 引数を読めたら終了コードを作業ディレクトリへ書き、書けなければ2で終える。出力を書けなければ、段の結果も2にする。
+//
+// error の文は、公開の面へ出す固定の文だけにする。replica.PublicLine で -run の字面も検査し、文を伏せたときは、error が
+// replica.ErrNG でも2にする。形の検査の限りは、replica.Unpublishable を見よ。
 func execute(args []string, stdout io.Writer, d deps) int {
 	var out bytes.Buffer
 
 	o, err := run(args, &out, d)
+	published := true
+
 	if err != nil {
-		fmt.Fprintln(&out, err)
+		var line string
+
+		line, published = replica.PublicLine(err.Error(), o.run)
+		fmt.Fprintln(&out, line)
 
 		var ae *replica.AWSError
 		if errors.As(err, &ae) {
@@ -158,6 +176,8 @@ func execute(args []string, stdout io.Writer, d deps) int {
 	code := 0
 
 	switch {
+	case !published:
+		code = 2
 	case errors.Is(err, replica.ErrNG):
 		code = 1
 	case err != nil:
@@ -170,7 +190,8 @@ func execute(args []string, stdout io.Writer, d deps) int {
 
 	if step := o.step(); step != "" {
 		if werr := replica.WriteResult(d.files(), o.work, step, code); werr != nil {
-			fmt.Fprintln(stdout, werr)
+			line, _ := replica.PublicLine(werr.Error(), o.run)
+			fmt.Fprintln(stdout, line)
 
 			code = 2
 		}
@@ -179,7 +200,9 @@ func execute(args []string, stdout io.Writer, d deps) int {
 	return code
 }
 
-// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。
+// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。roleFlag を
+// 空の値で1回でも渡した起動は、error にせず options.emptyRole に控える（run が、段の結果を書ける options とともに errUsage に
+// する）。
 // project の -run-id と -run-attempt は、省けば getenv の GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。
 func parseArgs(args []string, getenv func(string) string) (options, error) {
 	if len(args) == 0 {
@@ -202,8 +225,19 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 	}
 
 	for name, p := range values {
+		if name == roleFlag {
+			continue
+		}
+
 		fs.StringVar(p, name, "", "")
 	}
+
+	// 値を受け取るたびに見る。解析の後の値は、最後に渡した1つしか残さない。
+	fs.Func(roleFlag, "", func(v string) error {
+		o.roleARN, o.emptyRole = v, o.emptyRole || v == ""
+
+		return nil
+	})
 
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
 		return options{}, errUsage
@@ -219,8 +253,19 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 		}
 	}
 
+	// 空の値を1回でも受けた roleFlag は、最後の値に依らず、run が使い方の誤りにする。段の結果を書ける options を返すため、
+	// 最後の値の有無と形を、ここでは見ない。
+	if o.emptyRole {
+		o.roleARN = ""
+	}
+
 	for name, p := range values {
-		if (*p != "") != slices.Contains(required, name) {
+		listed := slices.Contains(required, name)
+		if name == roleFlag && (o.emptyRole || (listed && *p == "")) {
+			continue
+		}
+
+		if (*p != "") != listed {
 			return options{}, xerrors.Wrap(errUsage, o.mode+" の -"+name)
 		}
 	}
@@ -259,6 +304,17 @@ type job struct {
 	decl declaration
 	d    deps
 	r    *replica.Report
+	// local は、leftovers-report が報告の path を出す、所有者の端末。ほかの入口は nil。
+	local io.Writer
+}
+
+func newJob(o options, decl declaration, d deps, out io.Writer) *job {
+	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out).Guard(o.run)}
+	if o.mode == "leftovers-report" {
+		j.local = out
+	}
+
+	return j
 }
 
 // run は、入口を実行します。読めた引数の options を返し、引数を読めなければ空の options を返す。
@@ -268,10 +324,21 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return options{}, err
 	}
 
+	if o.emptyRole {
+		err := xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（空の値は渡せません。要らなければ flag ごと省きます）")
+
+		// 宣言が持たない段の結果は作らない（verdict が、段の名前でない結果として赤にする）。
+		if decl, derr := readDeclaration(d.readFile, o.decl); derr == nil && undeclared(decl, o) {
+			return options{}, err
+		}
+
+		return o, err
+	}
+
 	if o.mode == "verdict" {
 		decl, err := readDeclaration(d.readFile, o.decl)
 		if err != nil {
-			fmt.Fprintln(out, err)
+			emit(out, err.Error())
 
 			return o, verdictWithoutDeclaration(d, o.work, out)
 		}
@@ -280,13 +347,9 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	}
 
 	if o.mode == "declarations" {
-		j := &job{o: o, d: d, r: replica.NewReport(out)}
+		j := newJob(o, declaration{}, d, out)
 
-		if err := j.declarations(); err != nil {
-			return o, err
-		}
-
-		return o, j.r.Result()
+		return o, j.r.Conclude(j.declarations())
 	}
 
 	if o.mode == "leftovers" {
@@ -328,13 +391,9 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	if scan, ok := map[string]func(*job) error{
 		"leftovers": (*job).leftovers, "postcheck": (*job).postcheck, "leftovers-report": (*job).leftoversReport,
 	}[o.mode]; ok {
-		j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out)}
+		j := newJob(o, decl, d, out)
 
-		if err := scan(j); err != nil {
-			return o, err
-		}
-
-		return o, j.r.Result()
+		return o, j.r.Conclude(scan(j))
 	}
 
 	if !decl.RunPattern().MatchString(o.run) {
@@ -350,17 +409,17 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, nil
 	}
 
-	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out)}
+	if roleMissing(decl, o) {
+		return o, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（宣言の fixture_vars の値を、検証の role の ARN から組みます）")
+	}
+
+	j := newJob(o, decl, d, out)
 
 	modes := map[string]func() error{
 		"apply": j.apply, "present": j.present, "drift": j.drift, "destroy": j.destroy, "empty-versions": j.emptyVersions, "residue": j.residue,
 	}
 
-	if err := modes[o.mode](); err != nil {
-		return o, err
-	}
-
-	return o, j.r.Result()
+	return o, j.r.Conclude(modes[o.mode]())
 }
 
 // undeclared は、入口 o の段を、宣言 d が持たないか（宣言の destroy が clean だけのときの、版を消す2つの段）を返します。
@@ -372,7 +431,12 @@ func undeclared(d declaration, o options) bool {
 	return false
 }
 
-// files は、結果の書き込みに使う file の操作を返します。
+// roleMissing は、入口 o が fixture へ -var を渡す入口で、宣言 d の fixture_vars が検証の role の ARN から組む値を要るのに、
+// -role-arn が無いかを返します。
+func roleMissing(d declaration, o options) bool {
+	return slices.Contains(modeFlags[o.mode], roleFlag) && len(d.FixtureVars) > 0 && o.roleARN == ""
+}
+
 func (d deps) files() replica.Files {
 	return replica.Files{MkdirAll: d.mkdirAll, WriteFile: d.writeFile}
 }
