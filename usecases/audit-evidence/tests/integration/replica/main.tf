@@ -1,6 +1,6 @@
 # kics-scan disable=17b30f8f-8dfb-4597-adf6-57600b6cf25e,482b7d26-0bdb-4b5f-bf6f-545826c0a3dd,e592a0c5-5bdb-414c-9066-5dba7cdea370
-# 17b30f8f（trail と CloudWatch Logs の統合）: この trail は、保管庫へ配信する object を作るための書き手で、検知に使わない。統合には CloudTrail が引き受ける role と、その role を渡す権限が要り、検証の role は持たない（deployment-identity/ADR-0201 決定23）。撤回: 検証の fixture の trail を検知に使うと決めたとき。
-# 482b7d26（trail の SNS の通知）: 配信ごとの通知は置かない。複製は常駐の通知先を共有せず、検証の role は SNS の権限を持たない（deployment-identity/ADR-0201 決定23）。撤回: 配信ごとの通知が要ると決めたとき。
+# 17b30f8f（trail と CloudWatch Logs の統合）: この trail は、保管庫へ配信する object を作るための書き手で、検知に使わない。統合には CloudTrail が引き受ける role と、その role を渡す権限が要り、検証の role は持たない（deployment-identity/ADR-0201 決定23）。理由の正本は usecases/audit-evidence/README.md の「検証方法」。撤回: 検証の fixture の trail を検知に使うと決めたとき。
+# 482b7d26（trail の SNS の通知）: 配信ごとの通知は置かない。複製は常駐の通知先を共有せず、検証の role は SNS の権限を持たない（deployment-identity/ADR-0201 決定23）。理由の正本は usecases/audit-evidence/README.md の「検証方法」。撤回: 配信ごとの通知が要ると決めたとき。
 # e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持ち、この fixture の resource を親に取らない。撤回: KICS がファイルの外の宣言を数えるようになったとき。
 
 locals {
@@ -40,8 +40,8 @@ module "audit_evidence" {
 # グローバルサービスの event を記録し、log file の検証を有効にする。
 # trail の ARN が、保管庫の Bucket Policy の aws:SourceArn と Key Policy の暗号化コンテキストに一致する。
 resource "aws_cloudtrail" "writer" {
-  #checkov:skip=CKV2_AWS_10:この trail は、保管庫へ配信する object を作るための書き手で、検知に使わない。統合には CloudTrail が引き受ける role と、その role を渡す権限が要り、検証の role は持たない（deployment-identity/ADR-0201 決定23）。撤回: 検証の fixture の trail を検知に使うと決めたとき
-  #checkov:skip=CKV_AWS_252:配信ごとの通知は置かない。複製は常駐の通知先を共有せず、検証の role は SNS の権限を持たない（deployment-identity/ADR-0201 決定23）。撤回: 配信ごとの通知が要ると決めたとき
+  #checkov:skip=CKV2_AWS_10:この trail は、保管庫へ配信する object を作るための書き手で、検知に使わない。統合には CloudTrail が引き受ける role と、その role を渡す権限が要り、検証の role は持たない（deployment-identity/ADR-0201 決定23）。理由の正本は usecases/audit-evidence/README.md の「検証方法」。撤回: 検証の fixture の trail を検知に使うと決めたとき
+  #checkov:skip=CKV_AWS_252:配信ごとの通知は置かない。複製は常駐の通知先を共有せず、検証の role は SNS の権限を持たない（deployment-identity/ADR-0201 決定23）。理由の正本は usecases/audit-evidence/README.md の「検証方法」。撤回: 配信ごとの通知が要ると決めたとき
   name                          = local.trail_name
   s3_bucket_name                = module.audit_evidence.bucket_name
   kms_key_id                    = module.audit_evidence.kms_key_arn
