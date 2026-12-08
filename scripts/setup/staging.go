@@ -547,8 +547,7 @@ func alarmProbe(sid string, name func(n stagingNames) string) stagingProbe {
 				}
 			}
 
-			// 応答が空の種類の欄を省くかは確かめていない。省く応答で試しを止めないように、3つの欄がどれも無いときだけ、無いと
-			// 確かめられないとする。
+			// 空の種類の欄を省く応答は受け入れ、一覧の欄が1つも無い応答は、無いことの根拠にしない。
 			if !read || count > 0 {
 				return "alarm " + name(n) + " が在る", nil
 			}

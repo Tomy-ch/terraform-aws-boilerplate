@@ -203,15 +203,13 @@ type stagingPre struct {
 }
 
 const (
-	stagingTrailARN    = "arn:aws:cloudtrail:" + testRegion + ":" + stagingAccount + ":trail/tabp-organization"
-	stagingFilterARN   = "arn:aws:inspector2:" + testRegion + ":" + stagingAccount + ":owner/" + stagingAccount + "/filter/tabp-staging-probe"
-	stagingAggregator  = "arn:aws:securityhub:" + testRegion + ":" + stagingAccount + ":finding-aggregator/" + stagingAggregatorID
-	stagingDetectionNm = "tabp-security-sec-cloudtrail-logs-staging-probe"
-	// stagingNotificationNm は、fixture の通知の文の alarm の Resource（接頭辞に - を続けた名前）に当たる。
+	stagingTrailARN       = "arn:aws:cloudtrail:" + testRegion + ":" + stagingAccount + ":trail/tabp-organization"
+	stagingFilterARN      = "arn:aws:inspector2:" + testRegion + ":" + stagingAccount + ":owner/" + stagingAccount + "/filter/tabp-staging-probe"
+	stagingAggregator     = "arn:aws:securityhub:" + testRegion + ":" + stagingAccount + ":finding-aggregator/" + stagingAggregatorID
+	stagingDetectionNm    = "tabp-security-sec-cloudtrail-logs-staging-probe"
 	stagingNotificationNm = "tabp-security-sec-guardduty-staging-probe"
 )
 
-// stagingAlarmSids は、alarm の削除で試す文。
 var stagingAlarmSids = []string{"DenyTrailAlarmChange", "DenyGuardDutyNotificationChange"}
 
 // stagingPres は、Sid ごとの前提の読み取り。前提の読み取りは完全な引数列で引くので、読む対象の名前を誤れば想定外の呼び出しで
@@ -901,7 +899,6 @@ func Test_stagingNames_notificationName(t *testing.T) {
 		assert.Equal(t, stagingNotificationNm, stagingNamesOf(t).notificationName())
 	})
 
-	// 通知の文の Resource は、接頭辞に - を続けた名前にだけ当たる。
 	t.Run("接頭辞に - を続けた名前である", func(t *testing.T) {
 		t.Parallel()
 
@@ -1378,7 +1375,6 @@ func Test_stagingProbes(t *testing.T) {
 		}
 	}
 
-	// 一覧の欄の無い応答は、無いと確かめられないので試さない。
 	for name, c := range map[string][2]string{
 		"detector の一覧":             {"DenyGuardDutyChange", `{}`},
 		"Log Group の一覧":            {"DenyTrailLogChange", `{}`},
@@ -1447,7 +1443,6 @@ func Test_stagingProbes(t *testing.T) {
 	t.Run("要求の Action と operation は固定の値である", func(t *testing.T) {
 		t.Parallel()
 
-		// 行は Sid・Action・operation の組。同じ文を2つの要求で試すなら、その Sid の行を足す。
 		want := [][3]string{
 			{"DenyProdResources", "lambda:GetFunction", "GetFunction"},
 			{"DenyGuardDutyChange", "guardduty:UpdateFilter", "UpdateFilter"},
@@ -1470,7 +1465,6 @@ func Test_stagingProbes(t *testing.T) {
 		assert.ElementsMatch(t, want, got)
 	})
 
-	// 通知の文の Resource は、接頭辞に - を続けた名前にだけ当たる。Sid と、文の Resource に当てる ARN を固定する。
 	t.Run("通知の文の要求は、通知の文の Sid と、通知の接頭辞に - を続けた名前の alarm の ARN を持つ", func(t *testing.T) {
 		t.Parallel()
 
@@ -1597,7 +1591,6 @@ func Test_checkStagingCoverage(t *testing.T) {
 		assert.Contains(t, err.Error(), "試さない文 DenyStateWriteExceptCi が PolicyStaging に付く SCP に無い")
 	})
 
-	// 通知の鍵と alias の文は、試す要求を持たない。試さない理由を落とすと、文がどちらも持たなくなる。
 	for _, sid := range []string{"DenyGuardDutyNotificationKeyChange", "DenyGuardDutyNotificationAliasChange"} {
 		t.Run(sid+" は、試さない理由を持つ", func(t *testing.T) {
 			t.Parallel()
@@ -1618,7 +1611,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 		})
 	}
 
-	// 通知の文の alarm の Resource は接頭辞に - を続ける。- の無い名前を名指す要求は、文に当たらない。
+	// 区切りの - を抜くと、同じ接頭辞でも、通知の文が拒む名前を試せない。
 	t.Run("通知の文の Resource に当たらない名前の alarm を名指せば errDeclShape", func(t *testing.T) {
 		t.Parallel()
 

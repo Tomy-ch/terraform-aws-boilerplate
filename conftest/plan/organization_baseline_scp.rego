@@ -925,7 +925,6 @@ detection_operators(kind) := {"ArnNotLike"} if {
 	kind != "notification-queue"
 }
 
-# 鍵の文が、その種類の鍵の alias だけを名指すこと。鍵でない種類は、この条件を持たない。
 detection_kind_condition(_, kind) if not detection_key_aliases[kind]
 
 detection_kind_condition(s, kind) if {
@@ -989,7 +988,7 @@ deny contains msg if {
 
 # 文の Resource は、同じサービスの Action ごとに、決定がその Action に組にした Resource でなければならない。ほかの文の Resource
 # （鍵の ARN など）を並べると、必要な組を残したまま、条件の無い広い Resource でその Action を拒める。サービスの違う組は、
-# 要求が当たらないので見ない（通知の文は3つのサービスの Action と Resource を1つの文に持つ）。
+# 要求が当たらないので見ない（通知の文は2つのサービスの Action と Resource を1つの文に持つ）。
 deny contains msg if {
 	some s in statements("deny-detection-stop")
 	some r in lib.as_array(object.get(s, "Resource", []))
@@ -1088,7 +1087,6 @@ detection_condition_shape("ForAnyValue:StringLike", keys) if {
 	}
 }
 
-# 1つの文が2つの鍵の alias を名指すと、どちらの鍵の文としても数えない。
 deny contains msg if {
 	some s in statements("deny-detection-stop")
 	"ForAnyValue:StringLike" in object.keys(object.get(s, "Condition", {}))

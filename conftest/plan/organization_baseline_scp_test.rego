@@ -1525,7 +1525,7 @@ test_violation_detection_notification_queue_without_condition if {
 	}
 }
 
-# 通知の文は、転送の role と Scheduler の構成物を守らない。Resource に戻すと、決定の外を拒む。
+# 必要な拒否が揃っていても、転送の role や Scheduler の構成物を対象に足した、決定の外の拒否は見逃さない。
 test_violation_detection_notification_resources_outside_decision if {
 	every r in {
 		"arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
@@ -1565,7 +1565,7 @@ test_violation_detection_key_alias_swapped if {
 	}
 }
 
-# 1つの文が2つの alias を名指すと、どちらの鍵の文でもなくなる。
+# 正しい鍵の文が揃っていると、必要な組の欠落の検査だけでは、足された混在の文を見逃す。
 test_violation_detection_key_alias_mixed if {
 	mixed := [trail_key_alias, notification_key_alias]
 	detection_has(key_with(13, mixed), "[PLAN-ORG-12] deny-detection-stop の鍵の文の kms:ResourceAliases が、組織の trail の鍵か通知の鍵のどちらか1つを名指していません")
@@ -1574,7 +1574,7 @@ test_violation_detection_key_alias_mixed if {
 	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の鍵の文の kms:ResourceAliases が、組織の trail の鍵か通知の鍵のどちらか1つを名指していません")
 }
 
-# alias の接頭辞は `-` で区切る。区切りの無い接頭辞と別の名前は、通知の鍵でない鍵に当たる。
+# 区切りを省くと対象の外の鍵も拒み、dead-letter queue の alias の完全一致に狭めると、同じ接頭辞の別の通知の鍵を見逃す。
 test_violation_detection_notification_key_alias_value if {
 	every v in {"alias/tabp-security-sec-guardduty*", "alias/*", "alias/zzz-security-sec-guardduty-*", "alias/tabp-security-sec-guardduty-dlq"} {
 		detection_has(key_with(13, v), "[PLAN-ORG-12] deny-detection-stop の条件 ForAnyValue:StringLike")
@@ -1599,7 +1599,6 @@ test_violation_detection_key_alias_key_missing if {
 	detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop の条件 ForAnyValue:StringLike")
 }
 
-# alias の値は、文字列でも、要素が1つの配列でも同じ意味である。
 test_pass_detection_key_alias_as_array if {
 	trail := detection_with(8, key_alias_as_array(detection_statements[8]))
 	stmts := [x | some j, s in trail; x := {true: key_alias_as_array(detection_statements[13]), false: s}[j == 13]]
