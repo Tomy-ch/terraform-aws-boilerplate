@@ -12,6 +12,9 @@ cfg := object.get(di, "integration_config_role", null)
 # 形は plan.deployment_identity_cleanup_role の 00 が見る。
 usecases := object.get(di, "replica_usecases", null)
 
+# 複製の tag の key（形は plan.deployment_identity_cleanup_role の 00 が見る）。
+tags := object.get(di, "replica_tags", null)
+
 # この role が複製を作る usecase。
 usecase := "account-baseline"
 
@@ -358,13 +361,16 @@ expected_known if {
 	is_string(region)
 	is_string(prefix)
 	count(declared_regions) > 0
+	is_object(tags)
+	is_string(object.get(tags, "run", null))
+	is_string(object.get(tags, "usecase", null))
 }
 
 deny contains msg if {
 	active
 	count(statements) > 0
 	not expected_known
-	msg := sprintf("[PLAN-INTCFG-00] %s: Config の検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、宣言の replica_usecases の %s の接頭辞、宣言の default_regions.aws のどれかが決まっていません", [cfg.policy, usecase])
+	msg := sprintf("[PLAN-INTCFG-00] %s: Config の検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、宣言の replica_usecases の %s の接頭辞、宣言の replica_tags、宣言の default_regions.aws のどれかが決まっていません", [cfg.policy, usecase])
 }
 
 # 文を、Action の集合（小文字）・Resource の集合・Condition に正規化する。Sid と並びは見ない。
@@ -440,7 +446,16 @@ expected := {
 	statement(["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"], [sprintf("%s/*", [bucket])], {"StringEquals": {"s3:ResourceAccount": account}}),
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s-config", [partition, region, account, name]), key_arn], {}),
 	statement(["iam:CreateServiceLinkedRole"], [slr], {"StringEquals": {"iam:AWSServiceName": "config.amazonaws.com"}}),
-	statement(["iam:DeleteServiceLinkedRole", "iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:TagRole"], [slr], {}),
+	statement(["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], [slr], {}),
+	statement(["iam:TagRole"], [slr], {
+		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): usecase},
+		"ForAllValues:StringEquals": {"aws:TagKeys": [tags.run, tags.usecase]},
+	}),
+	statement(["iam:DeleteServiceLinkedRole"], [slr], {
+		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): usecase},
+	}),
 	statement(["iam:PassRole"], [slr], {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}),
 	statement(recorder_actions.read, [recorder], {}),
 	statement(recorder_actions.manage, [recorder], {}),
@@ -470,6 +485,39 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTCFG-08] %s: Config の検証の role の文書に、決定25 の文（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
 }
 
+# --- 12: Deny の文が、決定25 の文の一覧とちょうど同じであること ---
+
+# 01-03・09 は要る Deny が在ることを見る。ここは、要る Deny の欠け（決定1 の鍵の締め出しの Deny を含む）と、一覧に無い Deny
+# （作って消すのに要る Action を塞ぐもの）を見る。リージョンの Deny の Action は、Allow の config: の Action とちょうど同じ。
+expected_denials := {
+	statement(["*"], s3_resident, {}),
+	statement(["*"], iam_resident, {}),
+	statement(alias_actions, [sprintf("arn:%s:kms:*:%s:alias/%s-*", [partition, account, project])], {}),
+	statement(key_actions, [sprintf("arn:%s:kms:*:%s:key/*", [partition, account])], {"ForAnyValue:StringLike": {"kms:ResourceAliases": sprintf("alias/%s-*", [project])}}),
+	statement(["kms:CreateKey", "kms:PutKeyPolicy"], ["*"], {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "true"}}),
+	statement(array.concat(array.concat(config_wildcard_actions, recorder_actions.read), recorder_actions.manage), ["*"], {"StringNotEquals": {"aws:RequestedRegion": region_list}}),
+} if expected_known
+
+deny contains msg if {
+	expected_known
+	some s in denials
+	not normalized(s) in expected_denials
+	msg := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid %v）が、決定25 の文の一覧にありません", [cfg.policy, object.get(s, "Sid", "")])
+}
+
+deny contains msg if {
+	expected_known
+	some e in expected_denials
+	not e in {normalized(s) | some s in denials}
+	msg := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
+}
+
+deny contains msg if {
+	some s in statements
+	not object.get(s, "Effect", null) in {"Allow", "Deny"}
+	msg := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文（Sid %v）の Effect が Allow でも Deny でもありません", [cfg.policy, object.get(s, "Sid", "")])
+}
+
 # --- 09: Config の Action を、宣言のリージョンの集合の外で拒むこと ---
 
 # delivery channel と retention configuration の Action は Resource "*" で、recorder の ARN は region を * にする。どちらも
@@ -490,6 +538,41 @@ deny contains msg if {
 	startswith(lower(a), "config:")
 	not region_denied(a)
 	msg := sprintf("[PLAN-INTCFG-09] %s: Config の検証の role の %s の Allow を、aws:RequestedRegion が宣言の集合（default_regions.aws）の外のとき拒む、Resource \"*\" の Deny がありません", [cfg.policy, a])
+}
+
+# --- 11: 見た inline policy が、この role のただ1つの inline policy であること ---
+
+inline_policies := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy"]
+
+inline_exclusives := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policies_exclusive"]
+
+deny contains msg if {
+	is_string(project)
+	after(cfg.policy)
+	not same_role(object.get(after(cfg.policy), "role", null))
+	msg := sprintf("[PLAN-INTCFG-11] %s の role が、Config の検証の role（%s）ではないか、plan で決まっていません。見た文書が、この role の権限ではありません", [cfg.policy, role_name])
+}
+
+deny contains msg if {
+	is_string(project)
+	some p in inline_policies
+	p.address != cfg.policy
+	same_role(attribute(p, "role"))
+	msg := sprintf("[PLAN-INTCFG-11] %s が、Config の検証の role（%s）に、宣言のほかの inline policy を付けています", [p.address, role_name])
+}
+
+inline_exclusive_matches if {
+	own := [e | some e in inline_exclusives; same_role(attribute(e, "role_name"))]
+	count(own) == 1
+	attribute(own[0], "policy_names") == [object.get(after(cfg.policy), "name", null)]
+}
+
+deny contains msg if {
+	is_string(project)
+	after(cfg.role)
+	after(cfg.policy)
+	not inline_exclusive_matches
+	msg := sprintf("[PLAN-INTCFG-11] Config の検証の role（%s）の aws_iam_role_policies_exclusive が1つではないか、その policy_names が宣言の inline policy の名前だけではありません", [role_name])
 }
 
 # --- 10: managed policy を付けないこと ---

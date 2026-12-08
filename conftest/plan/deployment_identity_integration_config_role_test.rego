@@ -18,6 +18,7 @@ decl := {
 		"role": concat("", [prefix, "aws_iam_role.this[\"integration_config\"]"]),
 		"policy": concat("", [prefix, "aws_iam_role_policy.this[\"integration_config\"]"]),
 	},
+	"replica_tags": {"run": "tabp:run", "usecase": "tabp:usecase"},
 	"replica_usecases": {
 		"state-backend": {"prefix": "itsb"},
 		"audit-evidence": {"prefix": "itae"},
@@ -93,7 +94,9 @@ valid := array.concat(
 		{"Sid": "ManageReplicaObjects", "Effect": "Allow", "Action": ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"], "Resource": sprintf("%s/*", [bucket]), "Condition": {"StringEquals": {"s3:ResourceAccount": "111111111111"}}},
 		{"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itab*-sandbox-config", key]},
 		{"Sid": "CreateConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": slr, "Condition": {"StringEquals": {"iam:AWSServiceName": "config.amazonaws.com"}}},
-		{"Sid": "ManageConfigServiceLinkedRole", "Effect": "Allow", "Action": ["iam:DeleteServiceLinkedRole", "iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:TagRole"], "Resource": slr},
+		{"Sid": "ReadConfigServiceLinkedRole", "Effect": "Allow", "Action": ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], "Resource": slr},
+		{"Sid": "TagConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:TagRole", "Resource": slr, "Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}},
+		{"Sid": "DeleteConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:DeleteServiceLinkedRole", "Resource": slr, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itab*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
 		{"Sid": "PassConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:PassRole", "Resource": slr, "Condition": {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}},
 		{"Sid": "ReadConfigRecorders", "Effect": "Allow", "Action": ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], "Resource": recorder},
 		{"Sid": "ManageConfigRecorders", "Effect": "Allow", "Action": ["config:DeleteConfigurationRecorder", "config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"], "Resource": recorder},
@@ -125,7 +128,7 @@ role_with(after) := change(decl.integration_config_role.role, "aws_iam_role", af
 
 role := role_with(role_after)
 
-policy(statements) := change(decl.integration_config_role.policy, "aws_iam_role_policy", {"name": "integration_config", "policy": json.marshal({"Statement": statements})})
+policy(statements) := change(decl.integration_config_role.policy, "aws_iam_role_policy", {"name": "integration_config", "role": role_name, "policy": json.marshal({"Statement": statements})})
 
 plan_policy_with(resources) := change(decl.plan_role.policy, "aws_iam_role_policy", {"name": "plan", "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": resources}]})})
 
@@ -133,11 +136,16 @@ plan_policy := plan_policy_with(["arn:aws:s3:::tabp-sandbox-tfstate-111111111111
 
 exclusive(name, arns) := change(sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"%s\"]", [prefix, name]), "aws_iam_role_policy_attachments_exclusive", {"role_name": name, "policy_arns": arns})
 
-input_with(statements) := fixture.plan([role, policy(statements), plan_policy, exclusive(role_name, [])])
+inline_exclusive := change(sprintf("%saws_iam_role_policies_exclusive.this[\"integration_config\"]", [prefix]), "aws_iam_role_policies_exclusive", {"role_name": role_name, "policy_names": ["integration_config"]})
+
+input_with(statements) := fixture.plan([role, policy(statements), plan_policy, exclusive(role_name, []), inline_exclusive])
 
 without(statements, sid) := [s | some s in statements; s.Sid != sid]
 
 replaced(statements, sid, x) := array.concat(without(statements, sid), [x])
+
+# object.union は object を再帰で合わせるので、差し替える key は取り除いてから置く。
+swapped(s, c) := object.union(object.remove(s, object.keys(c)), c)
 
 statement(sid) := s if {
 	some s in valid
@@ -214,7 +222,7 @@ test_violation_role_name_or_arn_unknown if {
 
 test_violation_policy_document_empty_or_unparsable if {
 	every doc in [json.marshal({"Statement": []}), "{"] {
-		inp := fixture.plan([role, change(policy_address, "aws_iam_role_policy", {"name": "integration_config", "policy": doc}), plan_policy, exclusive(role_name, [])])
+		inp := fixture.plan([role, change(policy_address, "aws_iam_role_policy", {"name": "integration_config", "role": role_name, "policy": doc}), plan_policy, exclusive(role_name, []), inline_exclusive])
 		fixture.has(sprintf("[PLAN-INTCFG-00] %s の文書が読めないか、文を持ちません", [policy_address]), messages_for(inp))
 	}
 }
@@ -224,8 +232,8 @@ with_account_baseline(c) := object.union(object.remove(decl.replica_usecases, ["
 
 # 文の一覧を組めない入力は、07・08 を黙らせる代わりに 00 で落とす。
 test_violation_expected_unknown if {
-	no_region := fixture.plan([role, policy(valid), exclusive(role_name, [])])
-	two_regions := fixture.plan([role, policy(valid), exclusive(role_name, []), plan_policy_with(["arn:aws:kms:ap-northeast-1:111111111111:key/a", "arn:aws:kms:us-east-1:111111111111:key/b"])])
+	no_region := fixture.plan([role, policy(valid), exclusive(role_name, []), inline_exclusive])
+	two_regions := fixture.plan([role, policy(valid), exclusive(role_name, []), inline_exclusive, plan_policy_with(["arn:aws:kms:ap-northeast-1:111111111111:key/a", "arn:aws:kms:us-east-1:111111111111:key/b"])])
 	every inp in [no_region, two_regions] {
 		msgs := messages_for(inp)
 		fixture.has(expected_message, msgs)
@@ -234,6 +242,12 @@ test_violation_expected_unknown if {
 	every u in [null, {}, object.remove(decl.replica_usecases, ["account-baseline"]), with_account_baseline({}), with_account_baseline("itab"), with_account_baseline({"prefix": 1}), with_account_baseline({"prefix": "ITAB"}), with_account_baseline({"prefix": "itabitabx"})] {
 		msgs := messages_with_decl(input_with(valid), object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": u}))
 		fixture.has(expected_message, msgs)
+	}
+	every tg in [null, {}, {"run": "tabp:run"}, {"run": 1, "usecase": "tabp:usecase"}] {
+		msgs := messages_with_decl(input_with(valid), object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": tg}))
+		fixture.has(expected_message, msgs)
+		not fixture.has("[PLAN-INTCFG-07]", msgs)
+		not fixture.has("[PLAN-INTCFG-12]", msgs)
 	}
 	every r in [null, [], "ap-northeast-1", [1]] {
 		msgs := p.deny with input as input_with(valid) with data.policy_plan as object.union(object.remove(with_decl(decl), ["default_regions"]), {"default_regions": {"aws": r}}) with data.plan.lib.instance_env as "sandbox"
@@ -265,7 +279,7 @@ test_violation_resident_deny_weakened if {
 		["[PLAN-INTCFG-03]", "DenyResidentKeyChange", {"Condition": {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/other-*"}}}],
 		["[PLAN-INTCFG-03]", "DenyResidentKeyChange", {"Condition": {"ForAllValues:StringLike": {"kms:ResourceAliases": "alias/tabp-*"}}}],
 	] {
-		fixture.has(c[0], messages_for(input_with(replaced(valid, c[1], object.union(statement(c[1]), c[2])))))
+		fixture.has(c[0], messages_for(input_with(replaced(valid, c[1], swapped(statement(c[1]), c[2])))))
 	}
 }
 
@@ -277,7 +291,7 @@ test_violation_allow_reaches_resident if {
 		["ManageReplicaBuckets", "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"],
 		["ManageReplicaObjects", "arn:aws:s3:::t*/*"],
 		["ManageReplicaKeyAliases", "arn:aws:kms:ap-northeast-1:111111111111:alias/*"],
-		["ManageConfigServiceLinkedRole", "arn:aws:iam::111111111111:role/*"],
+		["ReadConfigServiceLinkedRole", "arn:aws:iam::111111111111:role/*"],
 		["ManageConfigRecorders", "arn:aws:config:*:111111111111:configuration-recorder/*/*"],
 		["ManageConfigRecorders", "arn:aws:config:*:111111111111:configuration-recorder/tabp-sandbox/*"],
 		["ReadConfigRecorders", "arn:aws:config:*:111111111111:configuration-recorder/t*"],
@@ -302,7 +316,7 @@ trust_message := sprintf("[PLAN-INTCFG-05] %s の信頼条件の sub が、envir
 test_violation_trust_other_environment if {
 	every environment in ["sandbox-integration", "sandbox-integration-config-x", "sandbox-cleanup", "sandbox"] {
 		r := role_with(object.union(role_after, {"assume_role_policy": trust(environment)}))
-		trust_message in messages_for(fixture.plan([r, policy(valid), plan_policy, exclusive(role_name, [])]))
+		trust_message in messages_for(fixture.plan([r, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive]))
 	}
 }
 
@@ -316,7 +330,7 @@ test_violation_trust_sub_not_single_literal if {
 		{"StringEquals": {sub_key: "environment:sandbox-integration-config"}},
 	] {
 		r := role_with(object.union(role_after, {"assume_role_policy": trust_with(cond)}))
-		trust_message in messages_for(fixture.plan([r, policy(valid), plan_policy, exclusive(role_name, [])]))
+		trust_message in messages_for(fixture.plan([r, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive]))
 	}
 }
 
@@ -324,12 +338,12 @@ test_violation_trust_one_of_two_statements if {
 	good := json.unmarshal(trust("sandbox-integration-config")).Statement[0]
 	bad := json.unmarshal(trust("sandbox-integration")).Statement[0]
 	r := role_with(object.union(role_after, {"assume_role_policy": json.marshal({"Statement": [good, bad]})}))
-	trust_message in messages_for(fixture.plan([r, policy(valid), plan_policy, exclusive(role_name, [])]))
+	trust_message in messages_for(fixture.plan([r, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive]))
 }
 
 test_violation_trust_unreadable if {
 	every after in [object.remove(role_after, ["assume_role_policy"]), object.union(role_after, {"assume_role_policy": "{"})] {
-		sprintf("[PLAN-INTCFG-05] %s の信頼条件が読めないか、文を持ちません", [role.address]) in messages_for(fixture.plan([role_with(after), policy(valid), plan_policy, exclusive(role_name, [])]))
+		sprintf("[PLAN-INTCFG-05] %s の信頼条件が読めないか、文を持ちません", [role.address]) in messages_for(fixture.plan([role_with(after), policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive]))
 	}
 }
 
@@ -358,8 +372,16 @@ test_violation_statement_outside_list if {
 		["ManageConfigRecorders", {"Action": ["config:DeleteConfigurationRecorder", "config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder", "config:PutConfigRule"]}],
 		["ManageConfigRecorders", {"Resource": "arn:aws:config:*:111111111111:configuration-recorder/itab*/*"}],
 		["ManageConfigRecorders", {"Resource": "arn:aws:config:*:111111111111:configuration-recorder/itsb*-sandbox/*"}],
-		["ManageConfigServiceLinkedRole", {"Action": ["iam:DeleteServiceLinkedRole", "iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:TagRole", "iam:UntagRole"]}],
-		["ManageConfigServiceLinkedRole", {"Resource": "arn:aws:iam::111111111111:role/aws-service-role/*"}],
+		["ReadConfigServiceLinkedRole", {"Action": ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:ListRoleTags"]}],
+		["ReadConfigServiceLinkedRole", {"Resource": "arn:aws:iam::111111111111:role/aws-service-role/*"}],
+		["TagConfigServiceLinkedRole", {"Action": ["iam:TagRole", "iam:UntagRole"]}],
+		["TagConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}}],
+		["TagConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "state-backend"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}}],
+		["TagConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}}}],
+		["TagConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "other"]}}}],
+		["DeleteConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}}],
+		["DeleteConfigServiceLinkedRole", {"Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}}}],
+		["DeleteConfigServiceLinkedRole", {"Action": ["iam:DeleteServiceLinkedRole", "iam:DeleteRole"]}],
 		["CreateConfigServiceLinkedRole", {"Condition": {"StringEquals": {"iam:AWSServiceName": "guardduty.amazonaws.com"}}}],
 		["PassConfigServiceLinkedRole", {"Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}}],
 		["ManageReplicaObjects", {"Condition": {"StringEquals": {"s3:ResourceAccount": "222222222222"}}}],
@@ -368,14 +390,14 @@ test_violation_statement_outside_list if {
 		["PutDeliveryChannels", {"Action": ["config:PutDeliveryChannel", "config:PutRetentionConfiguration"]}],
 		["PutDeliveryChannels", {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}],
 	] {
-		msgs := messages_for(input_with(replaced(valid, c[0], object.union(statement(c[0]), c[1]))))
+		msgs := messages_for(input_with(replaced(valid, c[0], swapped(statement(c[0]), c[1]))))
 		fixture.has(outside_message(c[0]), msgs)
 	}
 }
 
 # 条件を外した文は、一覧の文と違う。
 test_violation_condition_dropped if {
-	every sid in ["CreateConfigServiceLinkedRole", "PassConfigServiceLinkedRole", "CreateReplicaBuckets", "ManageReplicaObjects", "CreateReplicaKeys"] {
+	every sid in ["CreateConfigServiceLinkedRole", "PassConfigServiceLinkedRole", "TagConfigServiceLinkedRole", "DeleteConfigServiceLinkedRole", "CreateReplicaBuckets", "ManageReplicaObjects", "CreateReplicaKeys"] {
 		msgs := messages_for(input_with(replaced(valid, sid, object.remove(statement(sid), ["Condition"]))))
 		fixture.has(outside_message(sid), msgs)
 	}
@@ -393,7 +415,7 @@ test_violation_extra_statement if {
 
 test_violation_listed_statement_missing if {
 	listed := [s | some s in valid; s.Effect == "Allow"]
-	count(listed) == 22
+	count(listed) == 24
 	every s in listed {
 		msgs := messages_for(input_with(without(valid, s.Sid)))
 		fixture.has(sprintf("[PLAN-INTCFG-08] %s: Config の検証の role の文書に、決定25 の文", [policy_address]), msgs)
@@ -406,7 +428,7 @@ test_violation_prefix_and_region_follow_inputs if {
 	fixture.has(outside_message("ManageConfigRecorders"), other_prefix)
 	fixture.has(outside_message("CreateReplicaBuckets"), other_prefix)
 
-	other_region := messages_for(fixture.plan([role, policy(valid), exclusive(role_name, []), plan_policy_with(["arn:aws:kms:us-west-2:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])]))
+	other_region := messages_for(fixture.plan([role, policy(valid), exclusive(role_name, []), inline_exclusive, plan_policy_with(["arn:aws:kms:us-west-2:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"])]))
 	fixture.has(outside_message("CreateReplicaBuckets"), other_region)
 	fixture.has(outside_message("ManageReplicaKeys"), other_region)
 	not fixture.has(outside_message("ManageConfigRecorders"), other_region)
@@ -442,7 +464,7 @@ test_violation_region_deny_weakened if {
 		{"Condition": {"StringNotEquals": {"aws:RequestedRegion": regions, "aws:PrincipalTag/x": "y"}}},
 		{"Effect": "Allow"},
 	] {
-		msgs := messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", object.union(region_denial, c))))
+		msgs := messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", swapped(region_denial, c))))
 		fixture.has(region_message("config:PutDeliveryChannel"), msgs)
 	}
 }
@@ -458,11 +480,11 @@ managed_arn := "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-aud
 
 test_violation_managed_policy_attached if {
 	a := change(sprintf("%saws_iam_role_policy_attachment.x", [prefix]), "aws_iam_role_policy_attachment", {"role": role_name, "policy_arn": managed_arn})
-	msgs := messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), a]))
+	msgs := messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, a]))
 	fixture.has(sprintf("[PLAN-INTCFG-10] %s が、Config の検証の role", [a.address]), msgs)
 
 	upper_case := change(a.address, "aws_iam_role_policy_attachment", {"role": upper(role_name), "policy_arn": managed_arn})
-	fixture.has(sprintf("[PLAN-INTCFG-10] %s が、Config の検証の role", [a.address]), messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), upper_case])))
+	fixture.has(sprintf("[PLAN-INTCFG-10] %s が、Config の検証の role", [a.address]), messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, upper_case])))
 }
 
 exclusive_message := sprintf("[PLAN-INTCFG-10] Config の検証の role（%s）の aws_iam_role_policy_attachments_exclusive が", [role_name])
@@ -470,17 +492,102 @@ exclusive_message := sprintf("[PLAN-INTCFG-10] Config の検証の role（%s）�
 test_violation_exclusive_missing_or_not_empty if {
 	fixture.has(exclusive_message, messages_for(fixture.plan([role, policy(valid), plan_policy])))
 	fixture.has(exclusive_message, messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, [managed_arn])])))
-	fixture.has(exclusive_message, messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), change(sprintf("%saws_iam_role_policy_attachments_exclusive.other", [prefix]), "aws_iam_role_policy_attachments_exclusive", {"role_name": role_name, "policy_arns": []})])))
+	fixture.has(exclusive_message, messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, change(sprintf("%saws_iam_role_policy_attachments_exclusive.other", [prefix]), "aws_iam_role_policy_attachments_exclusive", {"role_name": role_name, "policy_arns": []})])))
 	fixture.has(exclusive_message, messages_for(fixture.plan([role, policy(valid), plan_policy, change(sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"integration_config\"]", [prefix]), "aws_iam_role_policy_attachments_exclusive", {"role_name": role_name})])))
 }
 
 test_pass_other_roles_attachments if {
 	a := change(sprintf("%saws_iam_role_policy_attachment.x", [prefix]), "aws_iam_role_policy_attachment", {"role": "tabp-sandbox-ci-integration", "policy_arn": managed_arn})
 	e := exclusive("tabp-sandbox-ci-integration", [managed_arn])
-	not fixture.has("[PLAN-INTCFG-10]", messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), a, e])))
+	not fixture.has("[PLAN-INTCFG-10]", messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, a, e])))
 }
 
 test_violation_policy_attachment_roles_name_config_role if {
 	a := change("module.x.aws_iam_policy_attachment.this", "aws_iam_policy_attachment", {"roles": ["other", role_name], "policy_arn": managed_arn})
-	fixture.has(sprintf("[PLAN-INTCFG-10] %s が、roles で Config の検証の role", [a.address]), messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), a])))
+	fixture.has(sprintf("[PLAN-INTCFG-10] %s が、roles で Config の検証の role", [a.address]), messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, a])))
+}
+
+# tag の key は宣言から組む。
+test_violation_tag_keys_follow_declaration if {
+	msgs := messages_with_decl(input_with(valid), object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": {"run": "other:run", "usecase": "other:usecase"}}))
+	fixture.has(outside_message("TagConfigServiceLinkedRole"), msgs)
+	fixture.has(outside_message("DeleteConfigServiceLinkedRole"), msgs)
+	not fixture.has(outside_message("ReadConfigServiceLinkedRole"), msgs)
+}
+
+# --- 11 ---
+
+test_violation_policy_on_other_role if {
+	every after in [
+		{"name": "integration_config", "role": "tabp-sandbox-ci-integration", "policy": json.marshal({"Statement": valid})},
+		{"name": "integration_config", "policy": json.marshal({"Statement": valid})},
+		{"name": "integration_config", "role": 1, "policy": json.marshal({"Statement": valid})},
+	] {
+		inp := fixture.plan([role, change(policy_address, "aws_iam_role_policy", after), plan_policy, exclusive(role_name, []), inline_exclusive])
+		fixture.has(sprintf("[PLAN-INTCFG-11] %s の role が、Config の検証の role", [policy_address]), messages_for(inp))
+	}
+}
+
+test_violation_second_inline_policy if {
+	extra := change(sprintf("%saws_iam_role_policy.extra", [prefix]), "aws_iam_role_policy", {"name": "extra", "role": upper(role_name), "policy": json.marshal({"Statement": [{"Effect": "Allow", "Action": "config:PutConfigRule", "Resource": "*"}]})})
+	msgs := messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, extra]))
+	fixture.has(sprintf("[PLAN-INTCFG-11] %s が、Config の検証の role", [extra.address]), msgs)
+
+	other := change(extra.address, "aws_iam_role_policy", {"name": "extra", "role": "tabp-sandbox-ci-integration", "policy": "{}"})
+	not fixture.has("[PLAN-INTCFG-11]", messages_for(fixture.plan([role, policy(valid), plan_policy, exclusive(role_name, []), inline_exclusive, other])))
+}
+
+inline_exclusive_message := sprintf("[PLAN-INTCFG-11] Config の検証の role（%s）の aws_iam_role_policies_exclusive が", [role_name])
+
+test_violation_inline_exclusive_missing_or_wider if {
+	base := [role, policy(valid), plan_policy, exclusive(role_name, [])]
+	address := inline_exclusive.address
+	fixture.has(inline_exclusive_message, messages_for(fixture.plan(base)))
+	every after in [
+		{"role_name": role_name, "policy_names": ["integration_config", "extra"]},
+		{"role_name": role_name, "policy_names": []},
+		{"role_name": role_name, "policy_names": ["other"]},
+		{"role_name": role_name},
+		{"role_name": "tabp-sandbox-ci-integration", "policy_names": ["integration_config"]},
+	] {
+		fixture.has(inline_exclusive_message, messages_for(fixture.plan(array.concat(base, [change(address, "aws_iam_role_policies_exclusive", after)]))))
+	}
+	two := array.concat(base, [inline_exclusive, change(sprintf("%saws_iam_role_policies_exclusive.other", [prefix]), "aws_iam_role_policies_exclusive", {"role_name": role_name, "policy_names": ["integration_config"]})])
+	fixture.has(inline_exclusive_message, messages_for(fixture.plan(two)))
+}
+
+# --- 12 ---
+
+deny_outside_message(sid) := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid %s）が、決定25 の文の一覧にありません", [policy_address, sid])
+
+deny_missing_message := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny", [policy_address])
+
+test_violation_denial_missing if {
+	listed := [s | some s in valid; s.Effect == "Deny"]
+	count(listed) == 6
+	every s in listed {
+		fixture.has(deny_missing_message, messages_for(input_with(without(valid, s.Sid))))
+	}
+}
+
+# 作って消すのに要る Action を塞ぐ Deny と、条件を変えた Deny は、一覧に無い。
+test_violation_denial_outside_list if {
+	every s in [
+		{"Sid": "Extra", "Effect": "Deny", "Action": "config:StartConfigurationRecorder", "Resource": "*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+		object.union(statement("DenyLockoutSafetyBypass"), {"Sid": "Extra", "Condition": {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "false"}}}),
+	] {
+		fixture.has(deny_outside_message("Extra"), messages_for(input_with(array.concat(valid, [s]))))
+	}
+
+	# リージョンの Deny の Action は、Allow の config: の Action とちょうど同じ。
+	wider := object.union(region_denial, {"Action": array.concat(config_actions, ["config:PutConfigRule"])})
+	fixture.has(deny_outside_message("DenyConfigOutsideRegions"), messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", wider))))
+}
+
+test_violation_effect_neither_allow_nor_deny if {
+	every e in ["allow", "Permit", 1] {
+		s := object.union(statement("ListKeys"), {"Effect": e})
+		fixture.has(sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文（Sid ListKeys）の Effect が", [policy_address]), messages_for(input_with(replaced(valid, "ListKeys", s))))
+	}
 }
