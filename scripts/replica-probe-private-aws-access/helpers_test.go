@@ -83,8 +83,13 @@ func toJSON(t *testing.T, v any) string {
 	return string(raw)
 }
 
+// bodyMark は、偽の応答の本文（公開の行に写さない欄）にだけ置く目印。
+const bodyMark = "zzbodyonly"
+
 // forbidden は、公開の面に出てはならない合成の値。
-var forbidden = []string{account, thisRun, pastRun, "itpa", "vpc-0", "subnet-0", "rtb-0", "sg-0", "vpce-0", "arn:", "tabp-", "/work", "/repo"}
+var forbidden = []string{
+	account, thisRun, pastRun, "itpa", "vpc-0", "subnet-0", "rtb-0", "sg-0", "vpce-0", "eni-", "sgr-", "arn:", "tabp-", "/work", "/repo", "://", bodyMark,
+}
 
 func assertPublic(t *testing.T, out string) {
 	t.Helper()
@@ -160,6 +165,7 @@ func ep(t *testing.T, service string) map[string]any {
 	e := map[string]any{
 		"VpcEndpointId": endpointIDs[service], "VpcId": vpcID, "ServiceName": "com.amazonaws.ap-northeast-1." + service, "State": "available",
 		"PolicyDocument": policyDoc(t, service), "Tags": tags(thisRun, "private-aws-access"),
+		"NetworkInterfaceIds": []string{"eni-0a000000000000001"}, "DnsEntries": []map[string]string{{"DnsName": "https://" + bodyMark + ".example.invalid"}},
 	}
 
 	if service == "s3" {
@@ -219,7 +225,7 @@ func ruleList(t *testing.T, rules ...map[string]any) replicatest.Result {
 // alarmOf は、service の endpoint の、宣言どおりの alarm の要素。
 func alarmOf(service string) map[string]any {
 	return map[string]any{
-		"AlarmName": thisRun + "-sandbox-vpce-" + strings.ReplaceAll(service, ".", "-") + "-packets-dropped",
+		"AlarmName": thisRun + "-sandbox-vpce-" + strings.ReplaceAll(service, ".", "-") + "-packets-dropped", "AlarmDescription": bodyMark,
 		"Namespace": "AWS/PrivateLinkEndpoints", "MetricName": "PacketsDropped",
 		"Dimensions": []map[string]string{
 			{"Name": "Endpoint Type", "Value": "Interface"}, {"Name": "Service Name", "Value": "com.amazonaws.ap-northeast-1." + service},
@@ -266,7 +272,7 @@ func responses(t *testing.T) map[string]replicatest.Result {
 		kRules(secretReadSG): ruleList(t, ingress("5", secretReadSG, appSG)),
 		kAlarms():            alarmList(t, alarms()),
 		kCaller: {Out: toJSON(t, map[string]string{
-			"UserId": "x", "Account": account, "Arn": "arn:aws:sts::" + account + ":assumed-role/tabp-sandbox-ci-integration/x",
+			"UserId": bodyMark, "Account": account, "Arn": "arn:aws:sts::" + account + ":assumed-role/tabp-sandbox-ci-integration/x",
 		})},
 		kDefaultSG: {Out: toJSON(t, map[string]any{"SecurityGroups": []map[string]any{{"GroupId": defaultSG, "GroupName": "default", "VpcId": vpcID}}})},
 		kMainRoute: {Out: toJSON(t, map[string]any{"RouteTables": []map[string]any{{

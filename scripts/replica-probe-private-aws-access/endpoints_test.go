@@ -148,6 +148,18 @@ func Test_endpoints(t *testing.T) {
 		})
 	}
 
+	t.Run("別の Security Group の規則が混ざれば replica.ErrResponse で、error の文に規則の ID を入れない", func(t *testing.T) {
+		t.Parallel()
+
+		r := responses(t)
+		r[kRules(logWriteSG)] = ruleList(t, ingress("3", logWriteSG, appSG), ingress("9", defaultSG, batchSG))
+
+		out, err, _ := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("endpoints"), endpoints)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.NotContains(t, err.Error(), "sgr-")
+		assert.NotContains(t, out, "❌")
+	})
+
 	for _, key := range []string{kEndpoints, kRules(imagePullSG), kDefaultSG, kMainRoute} {
 		t.Run("aws の失敗（"+strings.Fields(key)[1]+"）は replica.ErrAWS で、後の要求を打たない", func(t *testing.T) {
 			t.Parallel()

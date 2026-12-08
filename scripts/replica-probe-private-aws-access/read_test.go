@@ -485,6 +485,8 @@ func Test_readCaller(t *testing.T) {
 		"空の object":                  {Out: `{}`},
 		"Account が二重（最後の値は Arn と合う）": {Out: `{"Account":"222222222222","Account":"` + account + `","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
 		"Arn が二重（最後の値は Account と合う）": {Out: `{"Account":"` + account + `","Arn":"arn:aws:sts::222222222222:assumed-role/r/s","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
+		"同じ正しい Account が二重":          {Out: `{"Account":"` + account + `","Account":"` + account + `","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
+		"同じ正しい Arn が二重":              {Out: `{"Account":"` + account + `","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
 		"大文字小文字だけが違う key の重なり":       {Out: `{"account":"222222222222","Account":"` + account + `","Arn":"arn:aws:sts::` + account + `:assumed-role/r/s"}`},
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {

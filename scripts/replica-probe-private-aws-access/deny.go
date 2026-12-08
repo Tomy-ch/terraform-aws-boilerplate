@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
@@ -82,8 +83,15 @@ func expectCode(r *replica.Report, aws replica.AWSFunc, what, want string, args 
 	return nil
 }
 
-// noteResponse は、要求 args が拒まれた形を、判定に使わない注記として出し、応答の欄を続けます。reject が true なら、
-// 拒まれなかった応答（失敗で終わらない応答と、--dry-run の権限の検査を通った応答）を NG にする。false なら、それも注記にする。
+// refusalCodes は、権限が無いので拒まれた要求の応答の code。SNS の拒否の code は実物で確かめていないので、この閉じた一覧の
+// 外の code を、拒まれたと読まない。
+var refusalCodes = []string{"AccessDenied", "AccessDeniedException", "AuthorizationError", codeUnauthorized}
+
+// noteResponse は、要求 args の応答を、判定に使わない注記として出し、応答の欄を続けます。
+//
+// reject が true（拒まれることを求める要求）なら、注記にするのは、応答の code が refusalCodes のどれかのときだけ。権限の検査を
+// 通った応答（失敗で終わらない、--dry-run の DryRunOperation、対象が無いことを言う NotFound を含む code）は NG にし、ほか
+// （code を読めない失敗、一覧に無い code）は、拒まれたかを読めないので、応答の欄を出して replica.ErrResponse にする。
 func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bool, args ...string) error {
 	_, rej, err := replica.Try(aws, args...)
 	if err != nil {
@@ -93,15 +101,15 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bo
 	var fields []publicdiag.Field
 
 	outcome := "失敗で終わらなかった"
-	refused := false
+	code := ""
 
 	if rej != nil {
 		fields = rej.Fields
+		code = replica.Field(fields, "code")
 		reason := replica.Field(fields, "reason")
-		refused = replica.Field(fields, "code") != codeDryRun
 
 		switch {
-		case !refused:
+		case code == codeDryRun:
 			outcome = "権限の検査を通った"
 		case replica.ExplicitDeny(fields, replica.IdentityDeny):
 			outcome = "identity-based policy の明示の Deny で拒まれた（code は AccessDenied の形）"
@@ -116,14 +124,17 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bo
 		}
 	}
 
-	if reject && !refused {
+	switch {
+	case !reject || slices.Contains(refusalCodes, code):
+		r.Note(what + "が、" + outcome + "（判定に使わない）")
+		r.Line("", fields)
+	case rej == nil || code == codeDryRun || strings.Contains(code, "NotFound"):
 		r.Fail(what+"が、拒まれなかった", fields...)
+	default:
+		r.Line("", fields)
 
-		return nil
+		return xerrors.Wrap(replica.ErrResponse, "拒まれることを求める要求が、拒まれたかを、応答の code から読めない")
 	}
-
-	r.Note(what + "が、" + outcome + "（判定に使わない）")
-	r.Line("", fields)
 
 	return nil
 }
@@ -134,9 +145,9 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bo
 // この run の VPC への tag 付け（fixture が付けない key と、この run の tag の対）と、fixture が付けない key の tag の削除が
 // 拒まれること、この run の Security Group への、tag の対を付けた ingress の規則の追加が権限の検査を通ること。
 //
-// tag の無い ingress の規則の追加と、常駐の名前の Topic と alarm の読み取りは、拒まれなければ NG にし、拒まれた形（明示の
-// Deny か、許す文が無い拒否か、理由を読めない失敗か）は注記に出す。既定の Security Group の egress の規則の削除は、どの応答も
-// 注記に出す —— 既定の Security Group が複製の tag を継ぐかで、正しい結果が変わる。
+// tag の無い ingress の規則の追加と、常駐の名前の Topic と alarm の読み取りは、拒まれることを求める（noteResponse）。既定の
+// Security Group の egress の規則の削除は、どの応答も注記に出す —— 既定の Security Group が複製の tag を継ぐかで、正しい
+// 結果が変わる。
 func deny(s *replica.Stage) error {
 	rec, err := s.Record()
 	if err != nil {

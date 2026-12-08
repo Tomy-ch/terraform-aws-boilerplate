@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -17,7 +20,7 @@ import (
 const (
 	// injectStep は、帯域外の関連付けを作る段の名前。oob-plan と oob-restore は、この段の結果が 0 でなければ terraform を起動しない。
 	injectStep = "oob-inject"
-	// restoreStep は、帯域外の関連付けを宣言へ戻す段の名前。oob-verify は、この段の結果が 0 でなければ aws を起動しない。
+	// restoreStep は、帯域外の関連付けを宣言へ戻す段の名前。oob-verify は、この段の結果が 0 か 1 でなければ aws を起動しない。
 	restoreStep = "oob-restore"
 	// injectService は、帯域外の関連付けを作る interface 型の endpoint の service。
 	injectService = "logs"
@@ -25,7 +28,7 @@ const (
 	// 保存する plan の、作業ディレクトリからの相対の名前。
 	planFile        = "oob.tfplan"
 	restorePlanFile = "oob-restore.tfplan"
-	// targetsFile は、oob-inject が関連付けを書き換えた2つの endpoint の ID を置く、作業ディレクトリからの相対の名前。
+	// targetsFile は、oob-inject が、run の名前と、関連付けを書き換えた2つの endpoint の ID を置く、作業ディレクトリからの相対の名前。
 	targetsFile = "oob-targets.json"
 
 	// 関連付けを変えた endpoint を読み直す回数の上限と、読み直しの間の待ち。
@@ -34,7 +37,8 @@ const (
 )
 
 // associationAttrs は、aws_vpc_endpoint の、関連付けの属性。帯域外の関連付けを戻す update が変えてよいのは、interface 型は
-// interfaceAttrs、gateway 型は gatewayAttrs だけ。
+// interfaceAttrs、gateway 型は gatewayAttrs だけ。型が使わない残りの属性（interface 型の gatewayAttrs と、その逆）は、宣言が
+// 空の集合で、usecase が引数に書かない。
 var (
 	associationAttrs = []string{"route_table_ids", "security_group_ids", "subnet_ids"}
 	interfaceAttrs   = []string{"security_group_ids", "subnet_ids"}
@@ -75,17 +79,18 @@ func injectedForm(rec replica.Record) (association, association) {
 
 // oobInject は、帯域外の関連付けを作ります（inject を見よ）。
 func oobInject(s *replica.Stage) error {
-	return inject(s, time.Sleep)
+	return inject(s, time.Sleep, os.Remove)
 }
 
 // inject は、複製の logs の interface 型の endpoint に消費者の役の Security Group を足して subnet を1つ外し、S3 の gateway 型の
 // endpoint から Route Table を外し、読み直した関連付けが変えたとおりで available であることを確かめます。読み直した2つの
-// endpoint の ID は、確かめを出す前に、作業ディレクトリへ書く（writeTargets）。
+// endpoint の ID は、確かめを出す前に、作業ディレクトリへ書く（writeTargets）。書けなければ、関連付けはもう変わっているので、
+// error でなく NG にする（oob-plan と oob-restore は起動せず、複製は、検証の driver の destroy が消す）。
 //
 // 書き込みの前に、対象を、記録の VPC に属する endpoint の中から service と型でただ1つずつに決め、どちらも、この run の
 // tag の対を持ち、available で、関連付けが宣言どおりであることを確かめる。1つでも欠ければ、書き込まずに
 // replica.ErrPrecondition にする（ADR-0702 決定26）。1つ目の書き込みが通らなければ、2つ目を打たない。
-func inject(s *replica.Stage, sleep func(time.Duration)) error {
+func inject(s *replica.Stage, sleep func(time.Duration), remove func(string) error) error {
 	rec, err := s.Record()
 	if err != nil {
 		return err
@@ -150,8 +155,10 @@ func inject(s *replica.Stage, sleep func(time.Duration)) error {
 			continue
 		}
 
-		if err := writeTargets(s, targets{Interface: gotI.ID, Gateway: gotG.ID}); err != nil {
-			return err
+		if recorded := writeTargets(s, remove, targets{Run: s.Args.Run, Interface: gotI.ID, Gateway: gotG.ID}) == nil; !recorded {
+			s.Report.Fail("関連付けを変えた endpoint の ID を、作業ディレクトリへ記録できなかった")
+
+			return nil
 		}
 
 		for _, c := range []struct {
@@ -169,29 +176,39 @@ func inject(s *replica.Stage, sleep func(time.Duration)) error {
 	}
 }
 
-// passed は、この run の段 step の結果が 0 であることを確かめます。結果が無いか、0 でなければ replica.ErrPrecondition にする
-// —— 前の段が合わなかった複製に対する plan・apply・読み取りは、判定にならない。
-func passed(s *replica.Stage, step string) error {
+// requireResult は、この run の段 step の結果が、accept のどれか（"0" など）であることを確かめます。結果が無いか、読めないか、
+// accept のほかの値なら replica.ErrPrecondition にする —— 前の段がそこまで進んでいない複製に対する plan・apply・読み取りは、
+// 判定にならない。
+func requireResult(s *replica.Stage, step string, accept ...string) error {
 	raw, err := s.Env.ReadFile(filepath.Join(s.Args.Work, replica.ResultsDir, step))
-	if err != nil || string(raw) != "0\n" {
-		return xerrors.Wrap(replica.ErrPrecondition, step+" の結果が 0 でない")
+
+	code, terminated := strings.CutSuffix(string(raw), "\n")
+	if err != nil || !terminated || !slices.Contains(accept, code) {
+		return xerrors.Wrap(replica.ErrPrecondition, step+" の結果が、この段の前提に合わない")
 	}
 
 	return nil
 }
 
-// targets は、oob-inject が関連付けを書き換えた、interface 型と gateway 型の endpoint の ID。
+// targets は、oob-inject が関連付けを書き換えた、interface 型と gateway 型の endpoint の ID と、書いた run の名前。
 type targets struct {
+	Run       string `json:"run"`
 	Interface string `json:"interface"`
 	Gateway   string `json:"gateway"`
 }
 
-// writeTargets は、ids を、作業ディレクトリの targetsFile へ、所有者だけが読める権限で書きます。書けなければ
+// writeTargets は、ids を、作業ディレクトリの targetsFile へ、所有者だけが読める権限で書きます。書く前に、同じ path に在る
+// ものを remove で消す —— 在る file へ書くと、その権限と、symlink ならその先を引き継ぐ。消せないか、書けなければ
 // replica.ErrPrecondition にする。
-func writeTargets(s *replica.Stage, ids targets) error {
+func writeTargets(s *replica.Stage, remove func(string) error, ids targets) error {
 	raw, _ := json.Marshal(ids)
+	path := filepath.Join(s.Args.Work, targetsFile)
 
-	if err := s.Env.WriteFile(filepath.Join(s.Args.Work, targetsFile), raw, 0o600); err != nil {
+	if err := remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return xerrors.Wrap(replica.ErrPrecondition, "前の、書き換えた endpoint の ID の file を消せない")
+	}
+
+	if err := s.Env.WriteFile(path, raw, 0o600); err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, "書き換えた endpoint の ID を、作業ディレクトリへ書けない")
 	}
 
@@ -199,12 +216,12 @@ func writeTargets(s *replica.Stage, ids targets) error {
 }
 
 // readTargets は、writeTargets が書いた ID を読みます。file が無いか読めないもの、JSON でないもの、同じ key の重なり、
-// endpoint の ID の形でない値、2つが同じ値は replica.ErrPrecondition にする。
+// run の名前がこの run（-run）と違うもの、endpoint の ID の形でない値、2つが同じ値は replica.ErrPrecondition にする。
 func readTargets(s *replica.Stage) (targets, error) {
 	var ids targets
 
 	raw, err := s.Env.ReadFile(filepath.Join(s.Args.Work, targetsFile))
-	if err != nil || json.Unmarshal(raw, &ids) != nil || replica.DuplicateKey(raw) {
+	if err != nil || json.Unmarshal(raw, &ids) != nil || replica.DuplicateKey(raw) || ids.Run == "" || ids.Run != s.Args.Run {
 		return targets{}, xerrors.Wrap(replica.ErrPrecondition, injectStep+" が書き換えた endpoint の ID を読めない")
 	}
 
@@ -226,43 +243,111 @@ type change struct {
 }
 
 // parsePlan は、`terraform show -json <plan>` の出力から、変更（no-op でない actions か、取り込みか、移動を持つ要素）を
-// 返します。JSON でないもの、同じ key の重なり、resource_changes が無いか空のもの、address か actions の欠けた要素は
-// replica.ErrResponse にする。
+// 返します。JSON でないもの、同じ key の重なり（sameKeyTwice）、resource_changes が無いか空のもの、address か actions の
+// 欠けた要素、型の違う欄は replica.ErrResponse にする。欄の名前は、字面どおり（大文字小文字を分けて）読む。
 func parsePlan(raw []byte) ([]change, error) {
-	var body struct {
-		Changes []struct {
-			Address  string `json:"address"`
-			Previous string `json:"previous_address"`
-			Change   *struct {
-				Actions   []string                   `json:"actions"`
-				Importing json.RawMessage            `json:"importing"`
-				Before    map[string]json.RawMessage `json:"before"`
-				After     map[string]json.RawMessage `json:"after"`
-				Unknown   map[string]json.RawMessage `json:"after_unknown"`
-			} `json:"change"`
-		} `json:"resource_changes"`
+	unreadable := func(reason string) ([]change, error) {
+		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json: "+reason)
 	}
-	if err := json.Unmarshal(raw, &body); err != nil || replica.DuplicateKey(raw) || len(body.Changes) == 0 {
-		return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json: JSON でないか、同じ key が2回在るか、resource_changes が無いか、空")
+	// field は、欄 raw を dst に読みます。欄が無ければ、読まずに true を返す。
+	field := func(raw json.RawMessage, dst any) bool {
+		return len(raw) == 0 || json.Unmarshal(raw, dst) == nil
+	}
+
+	var (
+		body  map[string]json.RawMessage
+		elems []map[string]json.RawMessage
+	)
+
+	if json.Unmarshal(raw, &body) != nil || sameKeyTwice(raw) || !field(body["resource_changes"], &elems) || len(elems) == 0 {
+		return unreadable("JSON でないか、同じ key が2回在るか、resource_changes が無いか、空")
 	}
 
 	var changes []change
 
-	for _, c := range body.Changes {
-		if c.Address == "" || c.Change == nil || len(c.Change.Actions) == 0 {
-			return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json: address か actions がありません")
+	for _, e := range elems {
+		var (
+			c         change
+			previous  string
+			inner     map[string]json.RawMessage
+			importing any
+		)
+
+		if !field(e["address"], &c.Address) || !field(e["previous_address"], &previous) || !field(e["change"], &inner) {
+			return unreadable("address か previous_address か change の型が違う")
 		}
 
-		carried := (len(c.Change.Importing) > 0 && string(c.Change.Importing) != "null") || (c.Previous != "" && c.Previous != c.Address)
+		if !field(inner["actions"], &c.Actions) || !field(inner["importing"], &importing) ||
+			!field(inner["before"], &c.Before) || !field(inner["after"], &c.After) || !field(inner["after_unknown"], &c.Unknown) {
+			return unreadable("change の欄の型が違う")
+		}
 
-		if carried || !slices.Equal(c.Change.Actions, []string{"no-op"}) {
-			changes = append(changes, change{
-				Address: c.Address, Actions: c.Change.Actions, Carried: carried, Before: c.Change.Before, After: c.Change.After, Unknown: c.Change.Unknown,
-			})
+		if c.Address == "" || inner == nil || len(c.Actions) == 0 {
+			return unreadable("address か actions がありません")
+		}
+
+		c.Carried = importing != nil || (previous != "" && previous != c.Address)
+
+		if c.Carried || !slices.Equal(c.Actions, []string{"no-op"}) {
+			changes = append(changes, c)
 		}
 	}
 
 	return changes, nil
+}
+
+// sameKeyTwice は、JSON の値 raw のどこかの object が、字面の同じ key を2回持つかを返します。replica.DuplicateKey と違い、
+// 大文字小文字を畳まない —— plan の中の tag の map は、Name と name を別の key として持てる。構文を確かめた、1つの JSON の
+// 値に使う。
+func sameKeyTwice(raw []byte) bool {
+	type frame struct {
+		keys    map[string]bool // 配列は nil
+		wantKey bool
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+
+	var stack []frame
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+
+		top := len(stack) - 1
+
+		if top >= 0 && stack[top].keys != nil && stack[top].wantKey {
+			name, ok := tok.(string)
+			if !ok {
+				stack = stack[:top]
+
+				continue
+			}
+
+			if stack[top].keys[name] {
+				return true
+			}
+
+			stack[top].keys[name], stack[top].wantKey = true, false
+
+			continue
+		}
+
+		if top >= 0 && stack[top].keys != nil {
+			stack[top].wantKey = true
+		}
+
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, frame{keys: map[string]bool{}, wantKey: true})
+		case json.Delim('['):
+			stack = append(stack, frame{})
+		case json.Delim(']'):
+			stack = stack[:top]
+		}
+	}
 }
 
 // planFaults は、plan の変更 changes が、「oob-inject が関連付けを書き換えた2つの endpoint（ids）の、帯域外に変えた関連付けを
@@ -270,12 +355,13 @@ func parsePlan(raw []byte) ([]change, error) {
 //
 // 変更はちょうど2つで、address は logs の interface 型と S3 の gateway 型の endpoint、actions は update だけで、取り込みも
 // 移動も伴わない。変更の前後で値が違ってよい属性は、interface 型は interfaceAttrs、gateway 型は gatewayAttrs だけ（全体が
-// apply の後に決まる属性は比べず、一部が決まる属性は、決まっている部分を比べる）。関連付けの3つの属性は、apply の後に決まる
-// 値を持たない。ここまでに外れる点が在れば、それだけを返す。
+// apply の後に決まる属性は比べず、一部が決まる属性は、決まっている部分を比べる。型が使わない関連付けの属性は、前後とも
+// blank なら同じと数える）。関連付けの3つの属性は、apply の後に決まる値を持たない。ここまでに外れる点が在れば、それだけを
+// 返す。
 //
 // 続けて、変更の前の id が ids と同じこと、変更の後の3つの属性が宣言とちょうど同じ集合であること、変更の前の3つの属性が
-// oob-inject の変えたとおり（injectedForm）であることを求める。id か、前後の関連付けの欄を読めなければ（planAssociation）
-// replica.ErrResponse にする。
+// oob-inject の変えたとおり（injectedForm）であることを求める。変更の前の id が空でない文字列でないか、前後の関連付けの欄を
+// 読めなければ（planAssociation。型が使わない属性だけ、blank を空と読む）replica.ErrResponse にする。
 func planFaults(changes []change, rec replica.Record, ids targets) ([]string, error) {
 	by := map[string]change{}
 	for _, c := range changes {
@@ -299,13 +385,14 @@ func planFaults(changes []change, rec replica.Record, ids targets) ([]string, er
 
 	fromI, fromG := injectedForm(rec)
 	pairs := []struct {
-		c        change
-		may      []string
-		id       string
-		from, to association
+		c change
+		// may は変えてよい属性、unused は型が使わない関連付けの属性。
+		may, unused []string
+		id          string
+		from, to    association
 	}{
-		{iface, interfaceAttrs, ids.Interface, fromI, declared(rec, injectService)},
-		{gw, gatewayAttrs, ids.Gateway, fromG, declared(rec, gatewayService)},
+		{iface, interfaceAttrs, gatewayAttrs, ids.Interface, fromI, declared(rec, injectService)},
+		{gw, gatewayAttrs, interfaceAttrs, ids.Gateway, fromG, declared(rec, gatewayService)},
 	}
 
 	for _, p := range pairs {
@@ -317,7 +404,10 @@ func planFaults(changes []change, rec replica.Record, ids targets) ([]string, er
 		}
 
 		for _, key := range slices.Sorted(maps.Keys(merged(p.c.Before, p.c.After))) {
-			add(!slices.Contains(p.may, key) && !knownEqual(p.c.Before[key], p.c.After[key], p.c.Unknown[key]), "戻す関連付けのほかの属性が変わる")
+			before, after := p.c.Before[key], p.c.After[key]
+			kept := slices.Contains(p.may, key) || (slices.Contains(p.unused, key) && blank(before) && blank(after))
+
+			add(!kept && !knownEqual(before, after, p.c.Unknown[key]), "戻す関連付けのほかの属性が変わる")
 		}
 	}
 
@@ -330,16 +420,16 @@ func planFaults(changes []change, rec replica.Record, ids targets) ([]string, er
 	}
 
 	for _, p := range pairs {
-		var id string
+		var id *string
 
-		before, okB := planAssociation(p.c.Before)
-		after, okA := planAssociation(p.c.After)
+		before, okB := planAssociation(p.c.Before, p.unused)
+		after, okA := planAssociation(p.c.After, p.unused)
 
-		if !okB || !okA || json.Unmarshal(p.c.Before["id"], &id) != nil {
+		if !okB || !okA || json.Unmarshal(p.c.Before["id"], &id) != nil || id == nil || *id == "" {
 			return nil, xerrors.Wrap(replica.ErrResponse, "terraform show -json: endpoint の id か、関連付けの欄を読めない")
 		}
 
-		add(id != p.id, "変更の対象が、"+injectStep+" が書き込んだ endpoint でない")
+		add(*id != p.id, "変更の対象が、"+injectStep+" が書き込んだ endpoint でない")
 		add(!same(after, p.to), "変更の後の関連付けが、宣言と違う")
 		add(!same(before, p.from), "変更の前の関連付けが、帯域外に変えたとおりでない")
 	}
@@ -362,12 +452,28 @@ func idList(raw json.RawMessage) ([]string, bool) {
 	return ids, true
 }
 
-// planAssociation は、plan の変更の前か後の属性 attrs から、関連付けの3つの属性を読みます。どれか1つでも idList が
-// 読めなければ false を返す。
-func planAssociation(attrs map[string]json.RawMessage) (association, bool) {
-	subnets, okS := idList(attrs["subnet_ids"])
-	groups, okG := idList(attrs["security_group_ids"])
-	routes, okR := idList(attrs["route_table_ids"])
+// blank は、plan の属性の値 raw が、欄の欠けか、null か、空の配列かを返します。
+func blank(raw json.RawMessage) bool {
+	var list []json.RawMessage
+
+	return len(raw) == 0 || (json.Unmarshal(raw, &list) == nil && len(list) == 0)
+}
+
+// planAssociation は、plan の変更の前か後の属性 attrs から、関連付けの3つの属性を読みます。unused の属性（その型の
+// endpoint が使わず、provider が欠けか null で出しうる欄）は、blank なら空の集合と読む。ほかは idList で読み、どれか1つでも
+// 読めなければ false を返す —— 証拠になる欄（変えた関連付け）は、空でも配列で在ることを求める。
+func planAssociation(attrs map[string]json.RawMessage, unused []string) (association, bool) {
+	read := func(key string) ([]string, bool) {
+		if slices.Contains(unused, key) && blank(attrs[key]) {
+			return []string{}, true
+		}
+
+		return idList(attrs[key])
+	}
+
+	subnets, okS := read("subnet_ids")
+	groups, okG := read("security_group_ids")
+	routes, okR := read("route_table_ids")
 
 	return association{Subnets: subnets, Groups: groups, Routes: routes}, okS && okG && okR
 }
@@ -529,7 +635,7 @@ func oobPlan(s *replica.Stage) error {
 		return err
 	}
 
-	if err := passed(s, injectStep); err != nil {
+	if err := requireResult(s, injectStep, "0"); err != nil {
 		return err
 	}
 
@@ -574,7 +680,7 @@ func oobRestore(s *replica.Stage) error {
 		return err
 	}
 
-	if err := passed(s, injectStep); err != nil {
+	if err := requireResult(s, injectStep, "0"); err != nil {
 		return err
 	}
 
@@ -633,14 +739,15 @@ func oobRestore(s *replica.Stage) error {
 }
 
 // oobVerify は、oob-restore が戻した後の5つの endpoint が available で、関連付けが宣言とちょうど同じ集合であることを、aws の
-// 読み取りで確かめます。oob-restore の結果が 0 でなければ、aws を起動せずに replica.ErrPrecondition にする。
+// 読み取りで確かめます。oob-restore が復元を試みた run（結果が 0 か 1）でだけ読み、ほか（結果が無い・2）は、aws を起動せずに
+// replica.ErrPrecondition にする —— 復元を試みていない複製が宣言どおりでも、戻ったことの確かめにならない。
 func oobVerify(s *replica.Stage) error {
 	rec, err := s.Record()
 	if err != nil {
 		return err
 	}
 
-	if err := passed(s, restoreStep); err != nil {
+	if err := requireResult(s, restoreStep, "0", "1"); err != nil {
 		return err
 	}
 

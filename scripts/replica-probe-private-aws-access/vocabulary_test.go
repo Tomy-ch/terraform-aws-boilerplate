@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -67,8 +69,66 @@ func readPolicyDecl(t *testing.T) policyDecl {
 	return d
 }
 
-// consumerEntry は、usecase の reference の ingress_from の、消費者の名前と Security Group の ID。
-var consumerEntry = regexp.MustCompile(`(?m)^\s+([a-z_]+) = \{\n\s+security_group_id\s+= "(sg-[0-9a-f]+)"`)
+var errReference = xerrors.New("reference の ingress_from を読めない")
+
+// parseConsumers は、usecase の reference の HCL から、module "private_aws_access" の ingress_from の中だけを読み、Security
+// Group の ID から消費者の名前を引く map を返す。module か ingress_from が無いもの、字面の object でないもの、
+// security_group_id を持たない消費者、同じ ID の重なりは errReference。
+func parseConsumers(src []byte) (map[string]string, error) {
+	parsed, diags := hclsyntax.ParseConfig(src, "main.tf", hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, errReference
+	}
+
+	body, ok := parsed.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil, errReference
+	}
+
+	names := map[string]string{}
+	found := 0
+
+	for _, block := range body.Blocks {
+		if block.Type != "module" || !slices.Equal(block.Labels, []string{"private_aws_access"}) {
+			continue
+		}
+
+		attr, ok := block.Body.Attributes["ingress_from"]
+		if !ok {
+			return nil, errReference
+		}
+
+		value, diags := attr.Expr.Value(nil)
+		if diags.HasErrors() || !value.CanIterateElements() || !value.Type().IsObjectType() {
+			return nil, errReference
+		}
+
+		found++
+
+		for name, consumer := range value.AsValueMap() {
+			if !consumer.Type().IsObjectType() || !consumer.Type().HasAttribute("security_group_id") {
+				return nil, errReference
+			}
+
+			id := consumer.GetAttr("security_group_id")
+			if id.IsNull() || id.Type().FriendlyName() != "string" {
+				return nil, errReference
+			}
+
+			if _, dup := names[id.AsString()]; dup {
+				return nil, errReference
+			}
+
+			names[id.AsString()] = name
+		}
+	}
+
+	if found != 1 {
+		return nil, errReference
+	}
+
+	return names, nil
+}
 
 // consumerNames は、Policy Test の宣言が消費者を名指す Security Group の ID から、消費者の名前を引く map を、実物の
 // reference（Policy Test の plan の入力）から読む。
@@ -78,11 +138,8 @@ func consumerNames(t *testing.T) map[string]string {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "usecases", usecase, "reference", "main.tf"))
 	require.NoError(t, err)
 
-	names := map[string]string{}
-	for _, m := range consumerEntry.FindAllStringSubmatch(string(raw), -1) {
-		names[m[2]] = m[1]
-	}
-
+	names, err := parseConsumers(raw)
+	require.NoError(t, err)
 	require.Equal(t, map[string]string{"sg-0a00000000000000a": "app", "sg-0b00000000000000b": "batch"}, names, "reference の ingress_from の消費者")
 
 	return names
@@ -154,7 +211,8 @@ func Test_capabilities(t *testing.T) {
 			slices.Sort(want[capability])
 		}
 
-		outputs := map[string]string{outAppGroup: "app", outBatchGroup: "batch"}
+		// 照らす対象（capabilities）と同じ定数を使わず、fixture の output の名前の字面で持つ。
+		outputs := map[string]string{"consumer_app_security_group_id": "app", "consumer_batch_security_group_id": "batch"}
 		got := map[string][]string{}
 
 		for name, c := range capabilities() {
@@ -170,6 +228,37 @@ func Test_capabilities(t *testing.T) {
 
 		assert.Equal(t, want, got)
 		assert.Equal(t, []string{"app"}, want["secret_read"], "secret_read の唯一の消費者")
+	})
+
+	t.Run("reference の読みは、対象の module の ingress_from の中だけを読む", func(t *testing.T) {
+		t.Parallel()
+
+		const consumers = `{ app = { security_group_id = "sg-0a00000000000000a", uses = ["secret_read"] }, ` +
+			`batch = { security_group_id = "sg-0b00000000000000b", uses = ["image_pull"] } }`
+
+		got, err := parseConsumers([]byte("module \"private_aws_access\" {\n  ingress_from = " + consumers + "\n}\n"))
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{"sg-0a00000000000000a": "app", "sg-0b00000000000000b": "batch"}, got)
+
+		got, err = parseConsumers([]byte("locals {\n  ingress_from = " + consumers + "\n}\nmodule \"other\" {\n  ingress_from = " + consumers +
+			"\n}\nmodule \"private_aws_access\" {\n  ingress_from = {}\n}\n"))
+		require.NoError(t, err)
+		assert.Empty(t, got, "対象の module の ingress_from が空なら、別の場所の app と batch を拾わない")
+
+		for name, src := range map[string]string{
+			"HCL でない":                       "module {",
+			"対象の module が無い":                "locals {\n  ingress_from = " + consumers + "\n}\n",
+			"対象の module に ingress_from が無い": "locals {\n  ingress_from = " + consumers + "\n}\nmodule \"private_aws_access\" {\n  vpc_id = \"x\"\n}\n",
+			"ingress_from が字面でない":           "module \"private_aws_access\" {\n  ingress_from = local.ingress_from\n}\n",
+			"ingress_from が object でない":     "module \"private_aws_access\" {\n  ingress_from = [\"sg-0a00000000000000a\"]\n}\n",
+			"security_group_id の無い消費者":      "module \"private_aws_access\" {\n  ingress_from = { app = { uses = [] } }\n}\n",
+			"security_group_id が文字列でない":     "module \"private_aws_access\" {\n  ingress_from = { app = { security_group_id = 1 } }\n}\n",
+			"同じ ID の消費者が2つ":                 "module \"private_aws_access\" {\n  ingress_from = { app = { security_group_id = \"sg-1\" }, batch = { security_group_id = \"sg-1\" } }\n}\n",
+			"対象の module が2つ":                "module \"private_aws_access\" {\n  ingress_from = {}\n}\nmodule \"private_aws_access\" {\n  ingress_from = {}\n}\n",
+		} {
+			_, err := parseConsumers([]byte(src))
+			require.ErrorIs(t, err, errReference, name)
+		}
 	})
 
 	t.Run("読む output は、実物の宣言が Security Group の ID の output に名指す", func(t *testing.T) {

@@ -355,9 +355,12 @@ func Test_policy(t *testing.T) {
 
 		r := withEndpoints(t, func(m map[string]map[string]any) { m["s3"]["PolicyDocument"] = doc(t, st) })
 
-		_, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("policy"), policy)
+		out, err, res := runStage(t, newHarness(t, r).withRecord(t, testRecord()), stageArgs("policy"), policy)
 		require.NoError(t, err)
 		require.NoError(t, res)
+		assert.Equal(t, 1, strings.Count(out, "✅ s3 の endpoint policy は、宣言の文ちょうど1つ\n"))
+		assert.Equal(t, 5, strings.Count(out, "✅"))
+		assert.Len(t, strings.Split(strings.TrimSuffix(out, "\n"), "\n"), 5)
 	})
 
 	for name, c := range map[string]struct {

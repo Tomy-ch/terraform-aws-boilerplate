@@ -51,6 +51,11 @@ func unauthorized(op string) replicatest.Result {
 		" on resource: arn:aws:ec2:ap-northeast-1:111111111111:vpc/* because no identity-based policy allows the ec2:" + op + " action. Encoded authorization failure message: abc\n")
 }
 
+// notFound は、code の付いた、権限の拒否でない aws CLI の失敗。
+func notFound(code string) replicatest.Result {
+	return replicatest.CLIFailure("\nAn error occurred (" + code + ") when calling the GetTopicAttributes operation: Topic does not exist\n")
+}
+
 // denyResponses は、検証の role の権限の境界が効く sandbox の応答。
 func denyResponses(t *testing.T) map[string]replicatest.Result {
 	t.Helper()
@@ -226,14 +231,13 @@ func Test_noteResponse(t *testing.T) {
 			replicatest.CLIFailure("\nAn error occurred (AuthorizationError) when calling the GetTopicAttributes operation: User is not authorized\n"),
 			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=AuthorizationError\n",
 		},
-		"名前の資源が無いという応答": {
-			replicatest.CLIFailure("\nAn error occurred (NotFound) when calling the GetTopicAttributes operation: Topic does not exist\n"),
-			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=NotFound\n",
+		"理由の付かない AccessDeniedException": {
+			replicatest.CLIFailure("\nAn error occurred (AccessDeniedException) when calling the DescribeAlarms operation: x\n"),
+			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=DescribeAlarms; code=AccessDeniedException\n",
 		},
-		"stderr を読めない失敗": {replicatest.CLIFailure("x"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
 	} {
 		for _, reject := range []bool{true, false} {
-			t.Run(name+"を、確かめに数えない注記で出す（拒まれなかった応答を NG にするか: "+strconv.FormatBool(reject)+"）", func(t *testing.T) {
+			t.Run(name+"を、確かめに数えない注記で出す（拒まれることを求めるか: "+strconv.FormatBool(reject)+"）", func(t *testing.T) {
 				t.Parallel()
 
 				out, rep, err := call(t, reject, c.r)
@@ -255,6 +259,21 @@ func Test_noteResponse(t *testing.T) {
 			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
 		},
 		"失敗で終わらない応答": {replicatest.Result{Out: `{"MetricAlarms":[]}`}, "⚠️ 要求が、失敗で終わらなかった（判定に使わない）\n", "❌ 要求が、拒まれなかった\n"},
+		"対象が無いという応答（NotFound）": {
+			notFound("NotFound"),
+			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=NotFound\n",
+			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=GetTopicAttributes; code=NotFound\n",
+		},
+		"対象が無いという応答（ResourceNotFound）": {
+			notFound("ResourceNotFound"),
+			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=ResourceNotFound\n",
+			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=GetTopicAttributes; code=ResourceNotFound\n",
+		},
+		"対象が無いという応答（ResourceNotFoundException）": {
+			notFound("ResourceNotFoundException"),
+			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=ResourceNotFoundException\n",
+			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=GetTopicAttributes; code=ResourceNotFoundException\n",
+		},
 	} {
 		t.Run(name+"は、拒まれることを求めなければ、確かめに数えない注記で出す", func(t *testing.T) {
 			t.Parallel()
@@ -274,6 +293,39 @@ func Test_noteResponse(t *testing.T) {
 			require.ErrorIs(t, rep.Result(), replica.ErrNG)
 			assert.Equal(t, 1, rep.Checks())
 			assert.Equal(t, c.fail, out)
+		})
+	}
+
+	for name, c := range map[string]struct {
+		r    replicatest.Result
+		note string
+	}{
+		"stderr を読めない失敗":   {replicatest.CLIFailure("x"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
+		"通信の失敗（code が無い）":  {replicatest.CLIFailure("\nCould not connect to the endpoint URL\n"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
+		"権限の拒否の一覧に無い code": {notFound("Throttling"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=Throttling\n"},
+		"引数の誤りの code":      {notFound("InvalidParameter"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=InvalidParameter\n"},
+		"一覧の code を含むだけの別の code": {
+			notFound("NotAccessDeniedYet"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=NotAccessDeniedYet\n",
+		},
+	} {
+		t.Run(name+"は、拒まれることを求めなければ、確かめに数えない注記で出す", func(t *testing.T) {
+			t.Parallel()
+
+			out, rep, err := call(t, false, c.r)
+			require.NoError(t, err)
+			require.NoError(t, rep.Result())
+			assert.Equal(t, 0, rep.Checks())
+			assert.Equal(t, c.note, out)
+		})
+
+		t.Run(name+"は、拒まれることを求めれば replica.ErrResponse（緑にも NG にもしない）", func(t *testing.T) {
+			t.Parallel()
+
+			out, rep, err := call(t, true, c.r)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			require.NoError(t, rep.Result())
+			assert.Equal(t, 0, rep.Checks())
+			assert.NotContains(t, out, "⚠️")
 		})
 	}
 
@@ -368,9 +420,13 @@ func Test_deny(t *testing.T) {
 		r    replicatest.Result
 		want string
 	}{
-		"常駐の Topic の読み取りが、明示の Deny でない理由で失敗": {
-			kResidentTopic, replicatest.CLIFailure("\nAn error occurred (NotFound) when calling the GetTopicAttributes operation: Topic does not exist\n"),
+		"常駐の Topic の読み取りが、理由の付かない権限の拒否": {
+			kResidentTopic, replicatest.CLIFailure("\nAn error occurred (AuthorizationError) when calling the GetTopicAttributes operation: User is not authorized\n"),
 			"⚠️ 常駐の名前の Topic の読み取りの要求が、理由を読めない応答で失敗した（判定に使わない）\n",
+		},
+		"既定の Security Group の egress の削除が、権限の拒否でない code で失敗": {
+			kRevokeDefault, replicatest.CLIFailure("\nAn error occurred (InvalidPermission.NotFound) when calling the RevokeSecurityGroupEgress operation: x\n"),
+			"⚠️ VPC が一緒に作った既定の Security Group の egress の規則の削除の要求が、理由を読めない応答で失敗した（判定に使わない）\n",
 		},
 		"常駐の Topic の読み取りが、別の種類の policy の明示の Deny": {
 			kResidentTopic, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AuthorizationError", "GetTopicAttributes", "sns:GetTopicAttributes", "service control")),
@@ -416,6 +472,10 @@ func Test_deny(t *testing.T) {
 		"常駐の名前の Topic の読み取りが、失敗せずに終わる": {
 			kResidentTopic, replicatest.Result{Out: `{"Attributes":{}}`}, "❌ 常駐の名前の Topic の読み取りの要求が、拒まれなかった\n",
 		},
+		"常駐の名前の Topic の読み取りが、Topic が無いという応答（権限の検査は通った）": {
+			kResidentTopic, notFound("NotFound"),
+			"❌ 常駐の名前の Topic の読み取りの要求が、拒まれなかった\n診断: kind=cli; operation=GetTopicAttributes; code=NotFound\n",
+		},
 		"常駐の名前の alarm の読み取りが、失敗せずに終わる": {
 			kResidentAlarm, replicatest.Result{Out: `{"MetricAlarms":[],"CompositeAlarms":[]}`}, "❌ 常駐の名前の alarm の読み取りの要求が、拒まれなかった\n",
 		},
@@ -439,6 +499,30 @@ func Test_deny(t *testing.T) {
 			assert.Equal(t, 9, strings.Count(out, "✅"))
 			assert.Equal(t, 3, strings.Count(out, "⚠️"))
 			assert.Len(t, h.aws.Calls, 15)
+		})
+	}
+
+	for name, c := range map[string]struct {
+		key string
+		r   replicatest.Result
+	}{
+		"tag の無い ingress の規則の追加が、引数の誤りの code": {kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidParameterValue) when calling the AuthorizeSecurityGroupIngress operation: x\n")},
+		"常駐の名前の Topic の読み取りが、通信の失敗":           {kResidentTopic, replicatest.CLIFailure("\nCould not connect to the endpoint URL\n")},
+		"常駐の名前の Topic の読み取りが、一覧に無い code":      {kResidentTopic, notFound("InternalError")},
+		"常駐の名前の alarm の読み取りが、一覧に無い code":      {kResidentAlarm, notFound("Throttling")},
+	} {
+		t.Run(name+"なら replica.ErrResponse で、後の要求を打たない（緑にも NG にもしない）", func(t *testing.T) {
+			t.Parallel()
+
+			r := denyResponses(t)
+			r[c.key] = c.r
+			h := newHarness(t, r).withRecord(t, testRecord())
+
+			out, err, res := runStage(t, h, denyArgs(), deny)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			require.NoError(t, res)
+			assert.NotContains(t, out, "❌")
+			assert.Equal(t, c.key, h.aws.Calls[len(h.aws.Calls)-1])
 		})
 	}
 
