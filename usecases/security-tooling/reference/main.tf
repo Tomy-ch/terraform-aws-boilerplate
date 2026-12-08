@@ -13,4 +13,6 @@ module "security_tooling" {
   permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling"
   log_retention_days       = 365
   notify_topic_arn         = "arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification"
+
+  dlq_reader_permission_set_name = "tabp-terraform-plan"
 }
