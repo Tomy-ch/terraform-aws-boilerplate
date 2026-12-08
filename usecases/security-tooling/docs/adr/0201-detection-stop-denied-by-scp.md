@@ -111,12 +111,12 @@ Action は約30に減る。しかし抑止の規則や transformer で finding �
 ## 検証方法
 
 - Unit Test: `usecases/organization-baseline/internal/organization/tests/organization.tftest.hcl` の `detection_scp` が、`deny-detection-stop` の文の Action・Resource・条件の完全一致と、例外の ARN が security のアカウントの ID を持つことを固定する。`detection_scp_project` が、Resource と例外が `project` から組まれることを見る。同じファイルの `policies` が、文書の大きさが上限の内であることを見る
-- Policy Test（`make tf-policy`）: `PLAN-ORG-12` が、決定1 の Action と Resource の組のすべてを Deny の文が拒み、例外が plan の security のアカウントの ID を持つ CI の apply の role だけで（queue の文は、それに `Null` の `aws:AssumedRoot` を足した形だけで、ほかの文はこの条件を持たず）、`DenyOrganizationTrailStop` が条件を持たず、鍵の文が `kms:ResourceAliases` で trail の鍵の alias に限り、Resource `*` の文が GuardDuty・Inspector・Security Hub・Config の外の Action を拒まないことを見る。`PLAN-ORG-05` が break-glass を例外にしないことを、`PLAN-ORG-04` が `sts:AssumeRoot` の回復の Action を root のセッションに拒まないことを見る
+- Policy Test（`make tf-policy`）: `PLAN-ORG-12` が、決定1 の Action と Resource の組のすべてを Deny の文が拒み、例外が plan の security のアカウントの ID を持つ CI の apply の role だけで（queue の文は、それに `Null` の `aws:AssumedRoot` を足した形だけで、ほかの文はこの条件を持たず）、`DenyOrganizationTrailStop` が条件を持たず、2つの鍵の文が `kms:ResourceAliases` で、それぞれ trail の鍵の alias と通知の dead-letter queue の鍵の alias のどちらか1つに限り、Resource `*` の文が GuardDuty・Inspector・Security Hub・Config の外の Action を拒まないことを見る。`PLAN-ORG-05` が break-glass を例外にしないことを、`PLAN-ORG-04` が `sts:AssumeRoot` の回復の Action を root のセッションに拒まないことを見る
 - 実環境: PolicyStaging に sandbox を移した間に、`make setup-organization-baseline-staging-probe` が、拒まれなければ何も変えない要求で文ごとの拒否を確かめる。試さない文とその理由は、付け先を広げる Pull Request に書く（organization-baseline/ADR-0101 (organizational-units-and-policies) 決定11）。例外の経路は、広げた後に security の CI の apply が決定1 の Action を呼んで通ることで分かる。拒まれたら CloudTrail で拒否の Action と主体を確かめ、例外を直す変更を先に通す
 
 ## 未確認
 
-Service Authorization Reference（2026-12-06 に取得。`sqs:` は 2026-12-08）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、試す文ごとに1つか2つの Action（`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は `cloudwatch:DeleteAlarms`）だけを打つので、下の mute rule と `events:*`・`sqs:*` は試しでは分からず、Policy Test が文書の形だけを見る。
+Service Authorization Reference（2026-12-06 に取得。`sqs:` は 2026-12-08）で、決定1 の Action がすべて在ることと resource 型を確かめた。次は確かめきれていない。PolicyStaging の試しは、試す文ごとに1つの Action（`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は `cloudwatch:DeleteAlarms`）だけを打つので、下の mute rule と `events:*`・`sqs:*` は試しでは分からず、Policy Test が文書の形だけを見る。
 
 - `cloudwatch:PutAlarmMuteRule` の必須の resource 型は `alarm-mute-rule` で、`alarm` は必須でない。mute rule の要求が alarm の ARN を評価に載せないなら、`DenyTrailAlarmChange` と `DenyGuardDutyNotificationChange` は mute rule による通知の抑止を拒まない
 - `kms:DeleteAlias`・`kms:UpdateAlias` は alias と key の両方を必須の resource 型に持つ。存在しない alias への要求は鍵の ARN を持たないので、`DenyTrailAliasChange` は PolicyStaging では試さない
