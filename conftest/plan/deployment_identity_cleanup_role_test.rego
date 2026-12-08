@@ -27,6 +27,7 @@ decl := {
 	"replica_usecases": {
 		"state-backend": {"prefix": "itsb"},
 		"audit-evidence": {"prefix": "itae", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence\"]"])]},
+		"account-baseline": {"prefix": "itab"},
 	},
 }
 
@@ -243,19 +244,20 @@ test_violation_replica_usecases_malformed if {
 	every u in [
 		{},
 		[],
-		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}},
-		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsb"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}},
-		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}, "account-baseline": {"prefix": "zzab"}},
+		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsb"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
+		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}},
 	] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(usecases_message, msgs)
@@ -266,7 +268,7 @@ test_violation_replica_usecases_malformed if {
 
 # 宣言の接頭辞が変われば、複製の名前の形も tag の条件も、その接頭辞で読む（字面の itsb を持たない）。
 test_violation_prefix_follows_declaration if {
-	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}}))
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}}))
 	not fixture.has(usecases_message, msgs)
 	fixture.has("[PLAN-CLEAN-03]", msgs)
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
@@ -276,7 +278,7 @@ test_violation_prefix_follows_declaration if {
 # 接頭辞の長さの境界（2文字と8文字）は受ける。
 test_pass_prefix_length_bounds if {
 	every prefix in ["it", "itsbitsb"] {
-		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}})))
+		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}, "account-baseline": {"prefix": "zzab"}})))
 	}
 }
 

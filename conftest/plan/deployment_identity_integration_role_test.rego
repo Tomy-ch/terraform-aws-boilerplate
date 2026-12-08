@@ -20,6 +20,7 @@ decl := {
 	"replica_usecases": {
 		"state-backend": {"prefix": "itsb"},
 		"audit-evidence": {"prefix": "itae", "integration_policies": page_addresses},
+		"account-baseline": {"prefix": "itab"},
 	},
 }
 
@@ -561,7 +562,7 @@ test_violation_expected_unknown if {
 		not fixture.has("[PLAN-INTEG-07]", msgs)
 		not fixture.has("[PLAN-INTEG-08]", msgs)
 	}
-	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}, {"state-backend": {}}, {"state-backend": {"prefix": 1}}] {
+	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}, {"state-backend": {}}, {"state-backend": {"prefix": 1}}, object.remove(decl.replica_usecases, ["account-baseline"])] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(expected_message, msgs)
 		not fixture.has("[PLAN-INTEG-07]", msgs)
