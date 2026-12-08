@@ -21,8 +21,8 @@ const (
 	finopsSubscriptionARN = "arn:aws:ce::111111111111:anomalysubscription/9e8d7c6b-marker-subscription"
 	noMonitors            = `{"AnomalyMonitors":[]}`
 	noSubscriptions       = `{"AnomalySubscriptions":[]}`
-	getBudgets            = "budgets describe-budgets --account-id 111111111111 --no-paginate"
-	noBudgets             = `{"Budgets":[]}`
+	getBudgets            = "budgets describe-budgets --account-id 111111111111 --no-paginate --query " + budgetsQuery
+	noBudgets             = `{"Budgets":[],"NextToken":""}`
 )
 
 func topicAttributes(arn string) awsResult {
@@ -148,16 +148,6 @@ func Test_checkFinopsPreflight(t *testing.T) {
 		assertNoIdentifiers(t, out.String(), err)
 	})
 
-	t.Run("予算の応答に Budgets の field が無ければ、0件として通す", func(t *testing.T) {
-		t.Parallel()
-
-		var out bytes.Buffer
-
-		f := finopsWorld(t, map[string]awsResult{getBudgets: ok(`{}`)})
-		require.NoError(t, checkFinopsPreflight(opsOptions(opsFiles()), testClient(f), &out))
-		assert.Contains(t, out.String(), "✅ 予算が無い（今: 0 件）")
-	})
-
 	denied := func(operation string) string {
 		return "An error occurred (AccessDeniedException) when calling the " + operation + " operation: User: arn:aws:sts::111111111111:assumed-role/marker/s is not authorized"
 	}
@@ -192,17 +182,21 @@ func Test_checkFinopsPreflight(t *testing.T) {
 			map[string]awsResult{getSubscriptions: ok(`{"AnomalySubscriptions":[{"SubscriptionName":"marker-name"}]}`)}, errAWSResponse,
 		},
 		"monitor と subscription は空で予算の読みだけ拒まれた": {map[string]awsResult{getBudgets: fail(t, denied("DescribeBudgets"))}, errAWSFailed},
-		"予算の field が null":          {map[string]awsResult{getBudgets: ok(`{"Budgets":null}`)}, errAWSResponse},
-		"予算の field が配列でない":          {map[string]awsResult{getBudgets: ok(`{"Budgets":{}}`)}, errAWSResponse},
-		"予算の応答が別の field だけを持つ":      {map[string]awsResult{getBudgets: ok(`{"Budget":[` + budgetJSON() + `]}`)}, errAWSResponse},
-		"予算の続きの token が null":       {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":null}`)}, errAWSResponse},
-		"monitor の続きの token が null": {map[string]awsResult{getMonitors: ok(`{"AnomalyMonitors":[],"NextPageToken":null}`)}, errAWSResponse},
-		"予算の名前が欠けた項目":               {map[string]awsResult{getBudgets: ok(`{"Budgets":[{"BudgetType":"COST"}]}`)}, errAWSResponse},
-		"予算の続きの token が文字列でない":      {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":7}`)}, errAWSResponse},
+		"予算の応答が空の出力":                            {map[string]awsResult{getBudgets: ok(``)}, errAWSResponse},
+		"予算の応答が空の object":                       {map[string]awsResult{getBudgets: ok(`{}`)}, errAWSResponse},
+		"予算の応答が null":                           {map[string]awsResult{getBudgets: ok(`null`)}, errAWSResponse},
+		"予算の応答が token だけを持つ":                    {map[string]awsResult{getBudgets: ok(`{"NextToken":""}`)}, errAWSResponse},
+		"予算の field が null":                      {map[string]awsResult{getBudgets: ok(`{"Budgets":null}`)}, errAWSResponse},
+		"予算の field が配列でない":                      {map[string]awsResult{getBudgets: ok(`{"Budgets":{}}`)}, errAWSResponse},
+		"予算の応答が別の field だけを持つ":                  {map[string]awsResult{getBudgets: ok(`{"Budget":[` + budgetJSON() + `]}`)}, errAWSResponse},
+		"予算の続きの token が null":                   {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":null}`)}, errAWSResponse},
+		"monitor の続きの token が null":             {map[string]awsResult{getMonitors: ok(`{"AnomalyMonitors":[],"NextPageToken":null}`)}, errAWSResponse},
+		"予算の名前が欠けた項目":                           {map[string]awsResult{getBudgets: ok(`{"Budgets":[{"BudgetType":"COST"}]}`)}, errAWSResponse},
+		"予算の続きの token が文字列でない":                  {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":7}`)}, errAWSResponse},
 		"予算の続きの token が進まない": {
 			map[string]awsResult{
-				getBudgets:                      ok(`{"NextToken":"t1"}`),
-				getBudgets + " --next-token t1": ok(`{"NextToken":"t1"}`),
+				getBudgets:                      ok(`{"Budgets":[],"NextToken":"t1"}`),
+				getBudgets + " --next-token t1": ok(`{"Budgets":[],"NextToken":"t1"}`),
 			}, errAWSResponse,
 		},
 	}
@@ -256,8 +250,8 @@ func Test_checkFinopsPreflight(t *testing.T) {
 		var out bytes.Buffer
 
 		f := finopsWorld(t, map[string]awsResult{
-			getBudgets:                      ok(`{"NextToken":"t1"}`),
-			getBudgets + " --next-token t1": ok(`{"Budgets":[` + budgetJSON() + `]}`),
+			getBudgets:                      ok(`{"Budgets":[],"NextToken":"t1"}`),
+			getBudgets + " --next-token t1": ok(`{"Budgets":[` + budgetJSON() + `],"NextToken":""}`),
 		})
 		err := checkFinopsPreflight(opsOptions(opsFiles()), testClient(f), &out)
 		require.ErrorIs(t, err, errNG)
@@ -457,55 +451,48 @@ func Test_pagedItems(t *testing.T) {
 	t.Parallel()
 
 	budgets := pagedList{
-		args:  []string{"budgets", "describe-budgets", "--account-id", "111111111111", "--no-paginate"},
-		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken", optional: true,
+		args:  []string{"budgets", "describe-budgets", "--account-id", "111111111111", "--no-paginate", "--query", budgetsQuery},
+		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken",
 	}
-	required := budgets
-	required.optional = false
 
-	t.Run("optional の一覧は、field の無い頁を空として読み、続きの頁の項目を集める", func(t *testing.T) {
+	t.Run("args に続きの token を足して次の頁を読み、項目を集め、costRegion で起動する", func(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{
-			getBudgets:                      ok(`{"NextToken":"t1"}`),
-			getBudgets + " --next-token t1": ok(`{"Budgets":[` + budgetJSON() + `]}`),
+			getBudgets:                      ok(`{"Budgets":[],"NextToken":"t1"}`),
+			getBudgets + " --next-token t1": ok(`{"Budgets":[` + budgetJSON() + `],"NextToken":""}`),
 		})
 		got, err := pagedItems(testClient(f), budgets)
 		require.NoError(t, err)
 		assert.Equal(t, []json.RawMessage{json.RawMessage(budgetJSON())}, got)
 		assert.Equal(t, []string{getBudgets, getBudgets + " --next-token t1"}, f.joined())
 		assert.Equal(t, costRegion, lastRegion(f.calls[0]))
+		assert.Equal(t, costRegion, lastRegion(f.calls[1]))
 	})
 
-	t.Run("optional の一覧は、空の object を0件として読む", func(t *testing.T) {
+	t.Run("続きの token の field が無い頁は、最終の頁として読む", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := pagedItems(testClient(newFakeAWS(t, map[string]awsResult{getBudgets: ok(`{}`)})), budgets)
+		got, err := pagedItems(testClient(newFakeAWS(t, map[string]awsResult{getBudgets: ok(`{"Budgets":[` + budgetJSON() + `]}`)})), budgets)
 		require.NoError(t, err)
-		assert.Empty(t, got)
-	})
-
-	t.Run("optional でない一覧は、field の無い応答を errAWSResponse にする", func(t *testing.T) {
-		t.Parallel()
-
-		got, err := pagedItems(testClient(newFakeAWS(t, map[string]awsResult{getBudgets: ok(`{}`)})), required)
-		require.ErrorIs(t, err, errAWSResponse)
-		assert.Empty(t, got)
-		assert.Contains(t, err.Error(), "budgets describe-budgets: Budgets の一覧がありません")
+		assert.Len(t, got, 1)
 	})
 
 	broken := map[string]string{
-		"field が null":                  `{"Budgets":null}`,
-		"field が配列でない":                  `{"Budgets":"x"}`,
-		"token が文字列でない":                 `{"Budgets":[],"NextToken":{}}`,
-		"token が null":                  `{"Budgets":[],"NextToken":null}`,
-		"field が無く、別の field を持つ":        `{"Budget":[]}`,
-		"field が無く、token と別の field を持つ": `{"NextToken":"t1","Other":1}`,
-		"応答が object でない":                `[]`,
+		"空の出力":           ``,
+		"空の object":      `{}`,
+		"null":           `null`,
+		"object でない応答":   `[]`,
+		"token だけを持つ応答":  `{"NextToken":""}`,
+		"別の field を持つ応答": `{"Budget":[]}`,
+		"field が null":   `{"Budgets":null,"NextToken":""}`,
+		"field が配列でない":   `{"Budgets":"x","NextToken":""}`,
+		"token が文字列でない":  `{"Budgets":[],"NextToken":{}}`,
+		"token が null":   `{"Budgets":[],"NextToken":null}`,
 	}
 
 	for name, body := range broken {
-		t.Run("optional の一覧でも、"+name+"なら errAWSResponse", func(t *testing.T) {
+		t.Run(name+"は0件にせず errAWSResponse", func(t *testing.T) {
 			t.Parallel()
 
 			got, err := pagedItems(testClient(newFakeAWS(t, map[string]awsResult{getBudgets: ok(body)})), budgets)
@@ -534,30 +521,28 @@ func Test_budgetCount(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{
-			"budgets describe-budgets --account-id 222222222222 --no-paginate": ok(`{"Budgets":[` + budgetJSON() + `,` + budgetJSON() + `]}`),
+			"budgets describe-budgets --account-id 222222222222 --no-paginate --query " + budgetsQuery: ok(`{"Budgets":[` + budgetJSON() + `,` + budgetJSON() + `]}`),
 		})
 		n, err := budgetCount(testClient(f), "222222222222")
 		require.NoError(t, err)
 		assert.Equal(t, 2, n)
 	})
 
-	zero := map[string]string{"空の配列": noBudgets, "field の無い応答": `{}`}
+	t.Run("空の配列は0件", func(t *testing.T) {
+		t.Parallel()
 
-	for name, body := range zero {
-		t.Run(name+"は0件", func(t *testing.T) {
-			t.Parallel()
-
-			n, err := budgetCount(testClient(newFakeAWS(t, map[string]awsResult{getBudgets: ok(body)})), "111111111111")
-			require.NoError(t, err)
-			assert.Zero(t, n)
-		})
-	}
+		n, err := budgetCount(testClient(newFakeAWS(t, map[string]awsResult{getBudgets: ok(noBudgets)})), "111111111111")
+		require.NoError(t, err)
+		assert.Zero(t, n)
+	})
 
 	broken := map[string]string{
 		"BudgetName の欠けた項目": `{"Budgets":[{"BudgetType":"COST"}]}`,
 		"BudgetName が空の項目":  `{"Budgets":[{"BudgetName":""}]}`,
 		"object でない項目":      `{"Budgets":["x"]}`,
 		"field が null":      `{"Budgets":null}`,
+		"空の出力":              ``,
+		"空の object":         `{}`,
 	}
 
 	for name, body := range broken {
