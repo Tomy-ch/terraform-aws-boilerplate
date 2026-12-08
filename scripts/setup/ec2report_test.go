@@ -53,12 +53,12 @@ const (
 
 // ec2Want は、ec2PoliciesTF の no_preference を除いた期待値。
 var ec2Want = map[string]ec2Expectation{
-	"serial_console_access.status":                           {"serial_console_access", "SerialConsoleAccessEnabled", "false"},
-	"image_block_public_access.state":                        {"image_block_public_access", "ImageBlockPublicAccessState", `"block-new-sharing"`},
-	"snapshot_block_public_access.state":                     {"snapshot_block_public_access", "State", `"block-all-sharing"`},
-	"instance_metadata_defaults.http_tokens":                 {"instance_metadata_defaults", "HttpTokens", `"required"`},
-	"instance_metadata_defaults.http_put_response_hop_limit": {"instance_metadata_defaults", "HttpPutResponseHopLimit", "2"},
-	"instance_metadata_defaults.http_tokens_enforced":        {"instance_metadata_defaults", "HttpTokensEnforced", `"enabled"`},
+	"serial_console_access.status":                           {"serial_console_access", "SerialConsoleAccessEnabled", "false", false},
+	"image_block_public_access.state":                        {"image_block_public_access", "ImageBlockPublicAccessState", `"block-new-sharing"`, false},
+	"snapshot_block_public_access.state":                     {"snapshot_block_public_access", "State", `"block-all-sharing"`, false},
+	"instance_metadata_defaults.http_tokens":                 {"instance_metadata_defaults", "HttpTokens", `"required"`, false},
+	"instance_metadata_defaults.http_put_response_hop_limit": {"instance_metadata_defaults", "HttpPutResponseHopLimit", "2", false},
+	"instance_metadata_defaults.http_tokens_enforced":        {"instance_metadata_defaults", "HttpTokensEnforced", `"enabled"`, true},
 }
 
 // ec2Measured は、sandbox の report の要約の AttributeName と MostFrequentValue の実測。
@@ -1333,6 +1333,30 @@ func Test_ec2SameJSON(t *testing.T) {
 	}
 }
 
+func Test_ec2KeyAbsent(t *testing.T) {
+	t.Parallel()
+
+	e := ec2Expectation{attribute: "instance_metadata_defaults", key: "HttpTokensEnforced", value: `"enabled"`, unreported: true}
+
+	for raw, want := range map[string]bool{
+		`{"HttpTokens":"required","HttpPutResponseHopLimit":2}`: true,
+		`{}`:                               true,
+		` {"HttpTokens":"required"} `:      true,
+		`{"HttpTokensEnforced":"enabled"}`: false,
+		`{"HttpTokensEnforced":null}`:      false,
+		`null`:                             false,
+		`[]`:                               false,
+		`"x"`:                              false,
+		``:                                 false,
+		`{"HttpTokens":`:                   false,
+	} {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, ec2KeyAbsent(e, raw))
+		})
+	}
+}
+
 func Test_judgeEc2Summary(t *testing.T) {
 	t.Parallel()
 
@@ -1356,6 +1380,19 @@ func Test_judgeEc2Summary(t *testing.T) {
 
 	imdsPaths := []string{tokens, hop, enforce}
 
+	const enforcedSkipped = "  判定しない（report の要約が instance_metadata_defaults の HttpTokensEnforced を返さない。アカウントの値は ec2-impact と ec2-defaults-check が直に読む）: " + enforce
+
+	replacedAttr := func(name, attr string) []string {
+		attrs := ec2GoodAttrs()
+		for i, kv := range ec2Good {
+			if kv[0] == name {
+				attrs[i] = attr
+			}
+		}
+
+		return attrs
+	}
+
 	t.Run("実測の要約では、値の違う snapshot と、既定の無い IMDS の3項目が ❌ で、ec2-defaults の属性でない3つを判定しない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1369,7 +1406,7 @@ func Test_judgeEc2Summary(t *testing.T) {
 			`❌ snapshot_block_public_access.state の最も多い値が "block-all-sharing" である（"unblocked"）`,
 			`❌ instance_metadata_defaults.http_tokens の最も多い値の instance_metadata_defaults に HttpTokens が無い（アカウントの既定が無い。付けると値が置かれる）`,
 			`❌ instance_metadata_defaults.http_put_response_hop_limit の最も多い値の instance_metadata_defaults に HttpPutResponseHopLimit が無い（アカウントの既定が無い。付けると値が置かれる）`,
-			`❌ instance_metadata_defaults.http_tokens_enforced の最も多い値の instance_metadata_defaults に HttpTokensEnforced が無い（アカウントの既定が無い。付けると値が置かれる）`,
+			enforcedSkipped,
 		} {
 			assert.Contains(t, lines, l)
 		}
@@ -1391,8 +1428,57 @@ func Test_judgeEc2Summary(t *testing.T) {
 			`vpc_encryption_control = {"State":"default-state","Mode":"unmanaged"}`,
 			`vpc_block_public_access = {"InternetGatewayBlockMode":"block-bidirectional","ExclusionsAllowed":"allowed"}`,
 		}, skipped)
-		assert.Equal(t, 4, strings.Count(out, "❌ "))
+		assert.Equal(t, 3, strings.Count(out, "❌ "))
 		assert.Equal(t, 3+2+len(ec2Want), strings.Count(out, "✅ "))
+	})
+
+	imdsWith := func(value string) string {
+		return ec2SummaryJSON(1, 0, replacedAttr(imds, ec2AttrOf(1, imds, value, 0, 0, 0))...)
+	}
+
+	t.Run("付けた後の実測の要約（HttpTokensEnforced の無い IMDS）では、その項目だけを判定せず、❌ を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := judge(t, imdsWith(`{"HttpTokens":"required","HttpPutResponseHopLimit":2}`), 1)
+		require.NoError(t, err)
+		assert.Contains(t, strings.Split(out, "\n"), enforcedSkipped)
+		assert.NotContains(t, out, enforce+" の最も多い値")
+		assert.Contains(t, out, "✅ "+enforce+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
+		assert.NotContains(t, out, "❌")
+	})
+
+	t.Run("HttpTokensEnforced が要約に在って値が違えば ❌ で、判定しない行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := judge(t, imdsWith(`{"HttpTokens":"required","HttpPutResponseHopLimit":2,"HttpTokensEnforced":"disabled"}`), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, `❌ `+enforce+` の最も多い値が "enabled" である（"disabled"）`)
+		assert.NotContains(t, out, "report の要約が")
+		assert.Equal(t, 1, strings.Count(out, "❌ "))
+	})
+
+	t.Run("ほかの項目は、key が無ければ ❌ のまま", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := judge(t, imdsWith(`{"HttpPutResponseHopLimit":2,"HttpTokensEnforced":"enabled"}`), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ "+tokens+" の最も多い値の instance_metadata_defaults に HttpTokens が無い（アカウントの既定が無い。付けると値が置かれる）")
+		assert.NotContains(t, out, "report の要約が")
+		assert.Equal(t, 1, strings.Count(out, "❌ "))
+
+		out, err = judge(t, ec2SummaryJSON(1, 0, replacedAttr(serial, ec2AttrOf(1, serial, `{}`, 0, 0, 0))...), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ serial_console_access.status の最も多い値の serial_console_access に SerialConsoleAccessEnabled が無い")
+		assert.NotContains(t, out, "report の要約が")
+	})
+
+	t.Run("HttpTokensEnforced の項目でも、object として読めない値は判定しない行にせず ❌", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := judge(t, imdsWith(`null`), 1)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ "+enforce+"（instance_metadata_defaults）の最も多い値を JSON の object として読めない（null）")
+		assert.NotContains(t, out, "report の要約が")
 	})
 
 	t.Run("期待値がすべて揃えば ✅ だけで、ec2-defaults の属性でない属性は判定しないと出す", func(t *testing.T) {
