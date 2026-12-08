@@ -630,6 +630,7 @@ locals {
     data-perimeter-org-principals  = ["Security", "Workloads", "Sandbox"]
     data-perimeter-prod-principals = ["Prod"]
     data-perimeter-prod-resources  = ["NonProd", "Sandbox"]
+    ec2-defaults                   = ["Sandbox"]
   }
 
   ou_ids = merge(
@@ -641,7 +642,6 @@ locals {
   attachments = merge(
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
     { for k in [
-      "ec2-defaults",
       "deny-detection-stop",
     ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
@@ -706,4 +706,9 @@ moved {
 moved {
   from = aws_organizations_policy_attachment.this["deny-state-write/policy-staging"]
   to   = aws_organizations_policy_attachment.this["deny-state-write/policy-staging-sandbox"]
+}
+
+moved {
+  from = aws_organizations_policy_attachment.this["ec2-defaults/policy-staging"]
+  to   = aws_organizations_policy_attachment.this["ec2-defaults/policy-staging-sandbox"]
 }
