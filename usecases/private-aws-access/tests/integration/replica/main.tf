@@ -3,7 +3,8 @@
 # e39f87f5（S3 の通知）: SNS の Topic を持つファイルに aws_s3_bucket_notification が無いことを落とす。この Topic は S3 のイベントの送り先ではなく、S3 の通知は Bucket を持つ usecase が持つ。撤回: KICS がこの query を通知の送り先を持つ Bucket に限ったとき。
 # fd632aaf（Network Firewall 無し）: この fixture の VPC は外部への経路を持たない（Route Table は route = []、Internet Gateway と NAT を置かない）。Network Firewall は、外部 egress の経路を持つ構成が置く（ADR-0301 決定16）。撤回: fixture が外部への経路を持つとき。
 
-# ユースケースの入力が名指す前提（VPC・subnet・Route Table・消費者の Security Group・通知先の Topic）だけを持つ。
+# ユースケースの入力が名指す前提（VPC・subnet・Route Table・消費者の Security Group・通知先の Topic）と、ユースケースに渡さない
+# 予備の subnet と Route Table を持つ。予備は、検証の中身（scripts/replica-probe-private-aws-access）が帯域外に endpoint へ足す。
 # AZ はリテラルで書く。data source で引くと、検証の role に読み取りが1つ増える。
 resource "aws_vpc" "this" {
   cidr_block                       = "10.0.0.0/24"
@@ -27,8 +28,21 @@ resource "aws_subnet" "c" {
   map_public_ip_on_launch = false
 }
 
+resource "aws_subnet" "spare" {
+  vpc_id                  = aws_vpc.this.id
+  cidr_block              = "10.0.0.128/26"
+  availability_zone       = "ap-northeast-1d"
+  map_public_ip_on_launch = false
+}
+
 # 経路を引数で排他に持つ。gateway 型の endpoint が足す経路は、この引数の差分に出ない。
 resource "aws_route_table" "this" {
+  vpc_id           = aws_vpc.this.id
+  route            = []
+  propagating_vgws = []
+}
+
+resource "aws_route_table" "spare" {
   vpc_id           = aws_vpc.this.id
   route            = []
   propagating_vgws = []
