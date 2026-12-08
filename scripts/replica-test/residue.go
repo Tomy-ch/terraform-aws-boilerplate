@@ -702,8 +702,8 @@ func (j *job) present() error {
 
 	observed := checkPresentIDs(j.r, j.decl, rec, inv, j.o.run)
 
-	// 確かめが1つでも落ちた run の一覧を、残存の照合の根拠にしない。
-	if errors.Is(j.r.Result(), replica.ErrNG) {
+	// 確かめが1つでも落ちたか、行を伏せた run の一覧を、残存の照合の根拠にしない。
+	if res := j.r.Result(); errors.Is(res, replica.ErrNG) || errors.Is(res, replica.ErrUnpublishable) {
 		return nil
 	}
 

@@ -139,7 +139,7 @@ func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 func (h *harness) job(t *testing.T, o options, out *bytes.Buffer) *job {
 	t.Helper()
 
-	return &job{o: o, decl: testDecl(t), d: h.d, r: replica.NewReport(out)}
+	return newJob(o, testDecl(t), h.d, out)
 }
 
 func toJSON(t *testing.T, v any) string {

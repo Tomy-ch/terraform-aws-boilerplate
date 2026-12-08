@@ -254,6 +254,9 @@ jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-workload", "terraform-unlock
 [root."usecases/state-backend/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-state-backend", "terraform-test-sandbox.yaml:cleanup-sandbox-state-backend"]
 
+[root."usecases/audit-evidence/tests/integration/replica"]
+jobs = ["terraform-test-sandbox.yaml:test-sandbox-audit-evidence"]
+
 [root."usecases/private-aws-access/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-private-aws-access"]
 
@@ -991,6 +994,19 @@ extra = [
   "iam.amazonaws.com",
   "kms.ap-northeast-1.amazonaws.com",
   "*.s3-control.ap-northeast-1.amazonaws.com",
+]
+
+# audit-evidence の複製は、S3・KMS・IAM のほかに CloudWatch Logs（Log Group と配送）・CloudWatch（metric alarm）・CloudTrail
+# （書き手の trail）を作る。検証の中身（scripts/replica-probe-audit-evidence）の http の要求の宛先は、aws-state が許す S3 の endpoint。
+[job."terraform-test-sandbox.yaml:test-sandbox-audit-evidence"]
+classes = ["terraform", "aws-state"]
+extra = [
+  "iam.amazonaws.com",
+  "kms.ap-northeast-1.amazonaws.com",
+  "*.s3-control.ap-northeast-1.amazonaws.com",
+  "logs.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
+  "cloudtrail.ap-northeast-1.amazonaws.com",
 ]
 
 # 検証の fixture の state は local なので、S3 の宛先を許す aws-state は持たせない。

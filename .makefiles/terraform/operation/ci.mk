@@ -131,6 +131,13 @@ $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/b
 	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
 endef
 
+# $(1)=env $(2)=use case。audit-evidence の検証の中身（scripts/replica-probe-audit-evidence）の段。
+define CI_TEST_PROBES_audit-evidence
+$$pb retention $$common -region "$$region" || true; \
+	$$pb delivery $$common -region "$$region" || true; \
+	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
+endef
+
 # $(2)=use case。oob-plan と oob-restore は、複製を作った fixture を、driver の apply が置いた state と TF_DATA_DIR で plan し直す。
 define CI_TEST_PROBES_private-aws-access
 $$pb endpoints $$common -region "$$region" || true; \
@@ -587,6 +594,11 @@ ci-unlock-sandbox-workload:
 ci-test-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
 ci-test-sandbox-state-backend:
 	@$(call CI_TEST,sandbox,state-backend)
+
+.PHONY: ci-test-sandbox-audit-evidence ## [CI] sandbox アカウントで audit-evidence の実環境テストの複製を作り、照らし、消す
+ci-test-sandbox-audit-evidence: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
+ci-test-sandbox-audit-evidence:
+	@$(call CI_TEST,sandbox,audit-evidence)
 
 .PHONY: ci-test-sandbox-private-aws-access ## [CI] sandbox アカウントで private-aws-access の実環境テストの複製を作り、照らし、消す
 ci-test-sandbox-private-aws-access: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
