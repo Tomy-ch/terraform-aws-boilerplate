@@ -25,8 +25,9 @@ type pagedList struct {
 	optional  bool
 }
 
-// pagedItems は、一覧（応答の field）を、続きの頁まで読んで返す。null・配列でない field と、既に渡した値へ戻る続きの
-// token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。field が無い応答は、optional のときだけ空の頁として読む。
+// pagedItems は、一覧（応答の field）を、続きの頁まで読んで返す。null・配列でない field と、文字列でない・既に渡した値へ
+// 戻る続きの token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。field が無い応答は、optional で、続きの
+// token のほかの field を持たないときだけ、空の頁として読む（別の形の応答を0件にしない）。
 func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 	var (
 		items []json.RawMessage
@@ -48,34 +49,41 @@ func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 			return nil, quietAWS(name, err)
 		}
 
+		rawNext, hasNext := resp[l.nextField]
+
+		others := len(resp)
+		if hasNext {
+			others--
+		}
+
 		var page []json.RawMessage
 
 		raw, ok := resp[l.field]
 
 		switch {
-		case !ok && l.optional:
+		case !ok && l.optional && others == 0:
 		case !ok || json.Unmarshal(raw, &page) != nil || page == nil:
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: %s の一覧がありません", name, l.field)
 		}
 
 		items = append(items, page...)
 
-		var next string
+		var next *string
 
-		if raw, ok := resp[l.nextField]; ok && json.Unmarshal(raw, &next) != nil {
+		if hasNext && (json.Unmarshal(rawNext, &next) != nil || next == nil) {
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: %s を読めません", name, l.nextField)
 		}
 
-		if next == "" {
+		if !hasNext || *next == "" {
 			return items, nil
 		}
 
-		if seen[next] {
+		if seen[*next] {
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: 続きの token が進みません", name)
 		}
 
-		seen[next] = true
-		token = next
+		seen[*next] = true
+		token = *next
 	}
 }
 

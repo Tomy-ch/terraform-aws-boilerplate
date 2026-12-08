@@ -192,10 +192,13 @@ func Test_checkFinopsPreflight(t *testing.T) {
 			map[string]awsResult{getSubscriptions: ok(`{"AnomalySubscriptions":[{"SubscriptionName":"marker-name"}]}`)}, errAWSResponse,
 		},
 		"monitor と subscription は空で予算の読みだけ拒まれた": {map[string]awsResult{getBudgets: fail(t, denied("DescribeBudgets"))}, errAWSFailed},
-		"予算の field が null":     {map[string]awsResult{getBudgets: ok(`{"Budgets":null}`)}, errAWSResponse},
-		"予算の field が配列でない":     {map[string]awsResult{getBudgets: ok(`{"Budgets":{}}`)}, errAWSResponse},
-		"予算の名前が欠けた項目":          {map[string]awsResult{getBudgets: ok(`{"Budgets":[{"BudgetType":"COST"}]}`)}, errAWSResponse},
-		"予算の続きの token が文字列でない": {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":7}`)}, errAWSResponse},
+		"予算の field が null":          {map[string]awsResult{getBudgets: ok(`{"Budgets":null}`)}, errAWSResponse},
+		"予算の field が配列でない":          {map[string]awsResult{getBudgets: ok(`{"Budgets":{}}`)}, errAWSResponse},
+		"予算の応答が別の field だけを持つ":      {map[string]awsResult{getBudgets: ok(`{"Budget":[` + budgetJSON() + `]}`)}, errAWSResponse},
+		"予算の続きの token が null":       {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":null}`)}, errAWSResponse},
+		"monitor の続きの token が null": {map[string]awsResult{getMonitors: ok(`{"AnomalyMonitors":[],"NextPageToken":null}`)}, errAWSResponse},
+		"予算の名前が欠けた項目":               {map[string]awsResult{getBudgets: ok(`{"Budgets":[{"BudgetType":"COST"}]}`)}, errAWSResponse},
+		"予算の続きの token が文字列でない":      {map[string]awsResult{getBudgets: ok(`{"Budgets":[],"NextToken":7}`)}, errAWSResponse},
 		"予算の続きの token が進まない": {
 			map[string]awsResult{
 				getBudgets:                      ok(`{"NextToken":"t1"}`),
@@ -213,9 +216,8 @@ func Test_checkFinopsPreflight(t *testing.T) {
 			err := checkFinopsPreflight(opsOptions(opsFiles()), testClient(finopsWorld(t, tc.over)), &out)
 			require.ErrorIs(t, err, tc.want)
 			require.NotErrorIs(t, err, errNG)
-			assert.NotContains(t, out.String(), "✅")
-			assert.NotContains(t, out.String(), "❌")
-			assertNoIdentifiers(t, out.String(), err)
+			assert.Empty(t, out.String())
+			assertNoIdentifiers(t, "", err)
 		})
 	}
 
@@ -493,10 +495,13 @@ func Test_pagedItems(t *testing.T) {
 	})
 
 	broken := map[string]string{
-		"field が null":   `{"Budgets":null}`,
-		"field が配列でない":   `{"Budgets":"x"}`,
-		"token が文字列でない":  `{"Budgets":[],"NextToken":{}}`,
-		"応答が object でない": `[]`,
+		"field が null":                  `{"Budgets":null}`,
+		"field が配列でない":                  `{"Budgets":"x"}`,
+		"token が文字列でない":                 `{"Budgets":[],"NextToken":{}}`,
+		"token が null":                  `{"Budgets":[],"NextToken":null}`,
+		"field が無く、別の field を持つ":        `{"Budget":[]}`,
+		"field が無く、token と別の field を持つ": `{"NextToken":"t1","Other":1}`,
+		"応答が object でない":                `[]`,
 	}
 
 	for name, body := range broken {
