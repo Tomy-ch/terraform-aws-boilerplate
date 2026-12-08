@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -65,46 +66,61 @@ var (
 	outsideCalls atomic.Int64
 )
 
-// insideRoot は、path の親 directory の実体の path（symlink を辿った先）が、root か、その下に在るかを返す。root は実体の
-// path で渡す。親を辿れなければ（無い、読めない）、外と同じに扱う。root そのものを指す path は、親が外なので外。
-func insideRoot(root, path string) bool {
-	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+// insideRoot は、path を整えた字面（filepath.Clean）と、その親 directory の実体の path（symlink を辿った先）が、root か、その下に
+// 在るかを返す。root は実体の path で渡す。相対の path と、親を辿れない path（無い、読めない）は、外と同じに扱う。root
+// そのものを指す path は、親が外なので外。
+func insideRoot(root, path string) (string, bool) {
+	clean := filepath.Clean(path)
+
+	parent, err := filepath.EvalSymlinks(filepath.Dir(clean))
 	if err != nil || !filepath.IsAbs(path) {
-		return false
+		return clean, false
 	}
 
 	rel, err := filepath.Rel(root, parent)
 
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return clean, err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// guarded は、host の操作を、insideRoot が root の内と言う path に限って通す fileOps を返す。外の path では、host を呼ばずに
-// errOutside を返し、outside を1つ増やす。
+// guarded は、host の操作を、insideRoot が root の内と言う path に限って通す fileOps を返す。host へは、insideRoot が判定に
+// 使った、整えた字面を渡す（`link/..` を、OS に link の先から辿らせない）。外の path では、host を呼ばずに errOutside を返し、
+// outside を1つ増やす。テストの path の取り違えを止めるもので、確かめと操作の間の、並行の差し替えは見ない。
 func guarded(root string, host fileOps, outside *atomic.Int64) fileOps {
-	refuse := func(path string) bool {
-		if insideRoot(root, path) {
-			return false
+	admit := func(path string) (string, error) {
+		clean, ok := insideRoot(root, path)
+		if !ok {
+			outside.Add(1)
+
+			return "", errOutside
 		}
 
-		outside.Add(1)
-
-		return true
+		return clean, nil
 	}
 
 	return fileOps{
-		Unlink: func(path string) error {
-			if refuse(path) {
-				return errOutside
+		Lstat: func(path string) (fs.FileInfo, error) {
+			clean, err := admit(path)
+			if err != nil {
+				return nil, err
 			}
 
-			return host.Unlink(path)
+			return host.Lstat(clean)
+		},
+		Unlink: func(path string) error {
+			clean, err := admit(path)
+			if err != nil {
+				return err
+			}
+
+			return host.Unlink(clean)
 		},
 		Create: func(path string, data []byte) error {
-			if refuse(path) {
-				return errOutside
+			clean, err := admit(path)
+			if err != nil {
+				return err
 			}
 
-			return host.Create(path, data)
+			return host.Create(clean, data)
 		},
 	}
 }

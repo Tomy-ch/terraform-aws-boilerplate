@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -80,6 +81,8 @@ func injectedForm(rec replica.Record) (association, association) {
 
 // fileOps は、writeTargets が、ID の file を置き直すのに使う file の操作。
 type fileOps struct {
+	// Lstat は、path の項目の種類を、symlink を辿らずに読む（os.Lstat）。
+	Lstat func(path string) (fs.FileInfo, error)
 	// Unlink は、path の項目を unlink する（unlink）。
 	Unlink func(path string) error
 	// Create は、path に、data を中身に持つ file を、排他に作る（createFile）。
@@ -87,7 +90,7 @@ type fileOps struct {
 }
 
 // hostFiles は、実物の file の操作。oobInject だけが使う。
-var hostFiles = fileOps{Unlink: unlink, Create: createFile}
+var hostFiles = fileOps{Lstat: os.Lstat, Unlink: unlink, Create: createFile}
 
 // unlink は、path の項目を unlink(2) で消します。項目が無ければ（ENOENT）、成功として返す。unlink は directory を消さない
 // （os.Remove と違い、rmdir を試さない）ので、directory では失敗し、symlink では link そのものだけを消す。
@@ -239,11 +242,23 @@ type targets struct {
 }
 
 // writeTargets は、ids を、作業ディレクトリの targetsFile へ置き直します。同じ path の項目を files.Unlink で消してから、
-// files.Create で排他に作る —— 種類を先に見ない。unlink は directory を消さず、排他の作成は、unlink の後に置かれたものが
-// 在れば（symlink でも、その先へ）書かない。消せないか、作れなければ replica.ErrPrecondition にする。
+// files.Create で排他に作る。unlink は directory を消さず、排他の作成は、unlink の後に置かれたものが在れば（symlink でも、
+// その先へ）書かない。
+//
+// 消す前に、同じ path の項目の種類を files.Lstat で読み、在って、通常の file でも symlink でもなければ（directory・名前付きの
+// pipe・socket・device）、消さない。この確かめは、pipe などを消さないための前置きで、確かめと操作の間の差し替えへの守りは、
+// unlink と排他の作成が持つ。種類を読めないか、消さないか、消せないか、作れなければ replica.ErrPrecondition にする。
 func writeTargets(s *replica.Stage, files fileOps, ids targets) error {
 	raw, _ := json.Marshal(ids)
 	path := filepath.Join(s.Args.Work, targetsFile)
+
+	switch info, err := files.Lstat(path); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return xerrors.Wrap(replica.ErrPrecondition, "書き換えた endpoint の ID の file の置き場に在るものの種類を読めない")
+	case !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0:
+		return xerrors.Wrap(replica.ErrPrecondition, "書き換えた endpoint の ID の file の置き場に、通常の file でも symlink でもないものが在る")
+	}
 
 	if err := files.Unlink(path); err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, "前の、書き換えた endpoint の ID の file を消せない")

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -296,12 +297,40 @@ type harness struct {
 	kinds    map[string]fs.FileMode
 	removed  []string
 	noUnlink bool
+	// lstatErr は、種類の読み取りの失敗。partial は、Create が、先頭の partial byte だけを書いて失敗するか（0 なら、しない）。
+	lstatErr error
+	partial  int
 }
+
+// fakeInfo は、種類だけを持つ fs.FileInfo。
+type fakeInfo fs.FileMode
+
+func (fakeInfo) Name() string        { return "" }
+func (fakeInfo) Size() int64         { return 0 }
+func (i fakeInfo) Mode() fs.FileMode { return fs.FileMode(i) }
+func (fakeInfo) ModTime() time.Time  { return time.Time{} }
+func (i fakeInfo) IsDir() bool       { return fs.FileMode(i).IsDir() }
+func (fakeInfo) Sys() any            { return nil }
 
 // files は、偽の file の上の fileOps。Unlink は、directory を消さずに失敗し、無い項目を成功にする。Create は、同じ名前の
 // ものが在れば失敗する。
 func (h *harness) files() fileOps {
 	return fileOps{
+		Lstat: func(path string) (fs.FileInfo, error) {
+			if h.lstatErr != nil {
+				return nil, h.lstatErr
+			}
+
+			if mode, ok := h.kinds[path]; ok {
+				return fakeInfo(mode), nil
+			}
+
+			if _, ok := h.fs.Files[path]; ok {
+				return fakeInfo(0o644), nil
+			}
+
+			return nil, fs.ErrNotExist
+		},
 		Unlink: func(path string) error {
 			h.removed = append(h.removed, path)
 
@@ -324,6 +353,12 @@ func (h *harness) files() fileOps {
 			_, file := h.fs.Files[path]
 			if _, other := h.kinds[path]; file || other {
 				return fs.ErrExist
+			}
+
+			if h.partial > 0 {
+				h.fs.Files[path] = data[:h.partial]
+
+				return io.ErrShortWrite
 			}
 
 			return h.fs.WriteFile(path, data, 0o600)

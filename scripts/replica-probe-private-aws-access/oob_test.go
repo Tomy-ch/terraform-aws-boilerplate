@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -363,7 +364,7 @@ func Test_unlink(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "f")
 		require.NoError(t, os.WriteFile(file, nil, 0o600))
 
-		require.Error(t, unlink(filepath.Join(file, "child")))
+		require.ErrorIs(t, unlink(filepath.Join(file, "child")), syscall.ENOTDIR)
 		assert.FileExists(t, file)
 	})
 }
@@ -428,65 +429,84 @@ func Test_createFile(t *testing.T) {
 
 		dir := t.TempDir()
 
-		require.Error(t, createFile(dir, []byte("data")))
-		require.Error(t, createFile(filepath.Join(dir, "no-parent", "f"), []byte("data")))
+		require.ErrorIs(t, createFile(dir, []byte("data")), fs.ErrExist)
+		require.ErrorIs(t, createFile(filepath.Join(dir, "no-parent", "f"), []byte("data")), fs.ErrNotExist)
 		assert.NoDirExists(t, filepath.Join(dir, "no-parent"))
 	})
+}
+
+// realTemp は、テストが持つ一時ディレクトリの、実体の path。
+func realTemp(t *testing.T) string {
+	t.Helper()
+
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+
+	return dir
 }
 
 func Test_insideRoot(t *testing.T) {
 	t.Parallel()
 
-	// roots は、テストが持つ2つの一時ディレクトリの、実体の path。
-	roots := func(t *testing.T) (string, string) {
-		t.Helper()
+	inside := func(root, path string) bool {
+		_, ok := insideRoot(root, path)
 
-		a, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err)
-
-		b, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err)
-
-		return a, b
+		return ok
 	}
 
-	t.Run("根の直下と、根の下の directory の中の項目は内（項目そのものは無くてもよい）", func(t *testing.T) {
+	t.Run("根の直下と、根の下の directory の中の項目は内（項目そのものは無くてもよい）で、整えた字面を返す", func(t *testing.T) {
 		t.Parallel()
 
-		a, _ := roots(t)
+		a := realTemp(t)
 		require.NoError(t, os.Mkdir(filepath.Join(a, "sub"), 0o700))
 
-		assert.True(t, insideRoot(a, filepath.Join(a, "f")))
-		assert.True(t, insideRoot(a, filepath.Join(a, "sub", "f")))
-		assert.True(t, insideRoot(a, filepath.Join(a, "sub", "..", "f")))
+		assert.True(t, inside(a, filepath.Join(a, "f")))
+		assert.True(t, inside(a, filepath.Join(a, "sub", "f")))
+
+		clean, ok := insideRoot(a, a+"/sub/../sub/./f")
+		assert.True(t, ok)
+		assert.Equal(t, filepath.Join(a, "sub", "f"), clean)
 	})
 
 	t.Run("根そのもの・根の外・根と接頭辞だけが同じ隣の directory・相対の path・親の無い path は外", func(t *testing.T) {
 		t.Parallel()
 
-		a, b := roots(t)
-		sibling := a + "-sibling"
+		base, b := realTemp(t), realTemp(t)
+		root, sibling := filepath.Join(base, "root"), filepath.Join(base, "root-sibling")
+		require.NoError(t, os.Mkdir(root, 0o700))
 		require.NoError(t, os.Mkdir(sibling, 0o700))
-		t.Cleanup(func() { require.NoError(t, os.Remove(sibling)) })
 
-		assert.False(t, insideRoot(a, a))
-		assert.False(t, insideRoot(a, filepath.Join(b, "f")))
-		assert.False(t, insideRoot(a, filepath.Join(a, "..", "f")))
-		assert.False(t, insideRoot(a, filepath.Join(sibling, "f")))
-		assert.False(t, insideRoot(a, "relative"))
-		assert.False(t, insideRoot(a, filepath.Join(a, "no-parent", "f")))
+		assert.False(t, inside(root, root))
+		assert.False(t, inside(root, filepath.Join(b, "f")))
+		assert.False(t, inside(root, root+"/../f"))
+		assert.False(t, inside(root, filepath.Join(sibling, "f")))
+		assert.False(t, inside(root, "relative"))
+		assert.False(t, inside(root, filepath.Join(root, "no-parent", "f")))
+		assert.True(t, inside(root, filepath.Join(root, "f")), "対照: 根の直下は内")
 	})
 
 	t.Run("親が、根の外を指す symlink なら外。根の中を指す symlink なら内", func(t *testing.T) {
 		t.Parallel()
 
-		a, b := roots(t)
+		a, b := realTemp(t), realTemp(t)
 		require.NoError(t, os.Mkdir(filepath.Join(a, "sub"), 0o700))
 		require.NoError(t, os.Symlink(b, filepath.Join(a, "out")))
 		require.NoError(t, os.Symlink(filepath.Join(a, "sub"), filepath.Join(a, "in")))
 
-		assert.False(t, insideRoot(a, filepath.Join(a, "out", "f")))
-		assert.True(t, insideRoot(a, filepath.Join(a, "in", "f")))
+		assert.False(t, inside(a, filepath.Join(a, "out", "f")))
+		assert.True(t, inside(a, filepath.Join(a, "in", "f")))
+	})
+
+	t.Run("外を指す symlink を通って戻る、整えていない path（link/../f）は、字面を整えた根の中の path として内", func(t *testing.T) {
+		t.Parallel()
+
+		a, b := realTemp(t), realTemp(t)
+		require.NoError(t, os.Mkdir(filepath.Join(b, "inner"), 0o700))
+		require.NoError(t, os.Symlink(filepath.Join(b, "inner"), filepath.Join(a, "link")))
+
+		clean, ok := insideRoot(a, a+"/link/../f")
+		assert.True(t, ok)
+		assert.Equal(t, filepath.Join(a, "f"), clean, "OS が link の先から辿る b/f でなく、根の直下の f")
 	})
 }
 
@@ -497,16 +517,12 @@ func Test_guarded(t *testing.T) {
 	setup := func(t *testing.T) (string, string, fileOps, *atomic.Int64) {
 		t.Helper()
 
-		a, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err)
-
-		b, err := filepath.EvalSymlinks(t.TempDir())
-		require.NoError(t, err)
+		a, b := realTemp(t), realTemp(t)
 		require.NoError(t, os.WriteFile(filepath.Join(b, "f"), []byte("keep"), 0o644))
 
 		var outside atomic.Int64
 
-		return a, b, guarded(a, fileOps{Unlink: unlink, Create: createFile}, &outside), &outside
+		return a, b, guarded(a, fileOps{Lstat: os.Lstat, Unlink: unlink, Create: createFile}, &outside), &outside
 	}
 	kept := func(t *testing.T, b string) {
 		t.Helper()
@@ -516,7 +532,7 @@ func Test_guarded(t *testing.T) {
 		assert.Equal(t, "keep", string(raw))
 	}
 
-	t.Run("根の下では、実物の file を作り、消す（外への呼び出しを数えない）", func(t *testing.T) {
+	t.Run("根の下では、実物の file を作り、種類を読み、消す（外への呼び出しを数えない）", func(t *testing.T) {
 		t.Parallel()
 
 		a, _, files, outside := setup(t)
@@ -524,12 +540,17 @@ func Test_guarded(t *testing.T) {
 
 		require.NoError(t, files.Create(path, []byte("data")))
 		assert.FileExists(t, path)
+
+		info, err := files.Lstat(path)
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+
 		require.NoError(t, files.Unlink(path))
 		assert.NoFileExists(t, path)
 		assert.Equal(t, int64(0), outside.Load())
 	})
 
-	t.Run("根の外の実物の file は、消さず、上書きもせずに errOutside を返し、外への呼び出しを数える", func(t *testing.T) {
+	t.Run("根の外の実物の file は、種類を読まず、消さず、上書きもせずに errOutside を返し、外への呼び出しを数える", func(t *testing.T) {
 		t.Parallel()
 
 		_, b, files, outside := setup(t)
@@ -538,7 +559,10 @@ func Test_guarded(t *testing.T) {
 		assert.Equal(t, int64(1), outside.Load())
 		require.ErrorIs(t, files.Create(filepath.Join(b, "f"), []byte("data")), errOutside)
 		require.ErrorIs(t, files.Create(filepath.Join(b, "new"), []byte("data")), errOutside)
-		assert.Equal(t, int64(3), outside.Load())
+
+		_, err := files.Lstat(filepath.Join(b, "f"))
+		require.ErrorIs(t, err, errOutside)
+		assert.Equal(t, int64(4), outside.Load())
 		kept(t, b)
 		assert.NoFileExists(t, filepath.Join(b, "new"))
 	})
@@ -556,16 +580,96 @@ func Test_guarded(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(b, "new"))
 	})
 
-	t.Run("根そのものと、相対の path は、外と同じに扱う", func(t *testing.T) {
+	t.Run("外を指す symlink を通って戻る、整えていない path（link/../f）は、整えた根の中の path で操作し、外の file に届かせない", func(t *testing.T) {
 		t.Parallel()
 
-		a, _, files, outside := setup(t)
+		a, b, files, outside := setup(t)
+		require.NoError(t, os.Mkdir(filepath.Join(b, "inner"), 0o700))
+		require.NoError(t, os.Symlink(filepath.Join(b, "inner"), filepath.Join(a, "link")))
+
+		// OS は、この字面を、link の先（b/inner）の親の b/f と辿る。
+		raw := a + "/link/../f"
+		direct, err := os.ReadFile(raw)
+		require.NoError(t, err)
+		require.Equal(t, "keep", string(direct))
+
+		require.NoError(t, files.Unlink(raw))
+		kept(t, b)
+
+		require.NoError(t, files.Create(a+"/link/../new", []byte("data")))
+		assert.FileExists(t, filepath.Join(a, "new"))
+		assert.NoFileExists(t, filepath.Join(b, "new"))
+		assert.Equal(t, int64(0), outside.Load())
+	})
+
+	t.Run("host へは、判定に使った、整えた字面を渡す", func(t *testing.T) {
+		t.Parallel()
+
+		a := realTemp(t)
+
+		var got []string
+
+		var outside atomic.Int64
+
+		files := guarded(a, fileOps{
+			Lstat: func(path string) (fs.FileInfo, error) {
+				got = append(got, "lstat "+path)
+
+				return nil, fs.ErrNotExist
+			},
+			Unlink: func(path string) error {
+				got = append(got, "unlink "+path)
+
+				return nil
+			},
+			Create: func(path string, _ []byte) error {
+				got = append(got, "create "+path)
+
+				return nil
+			},
+		}, &outside)
+
+		_, err := files.Lstat(a + "/x/../f")
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		require.NoError(t, files.Unlink(a+"/./f"))
+		require.NoError(t, files.Create(a+"//f", nil))
+		assert.Equal(t, []string{"lstat " + filepath.Join(a, "f"), "unlink " + filepath.Join(a, "f"), "create " + filepath.Join(a, "f")}, got)
+	})
+
+	t.Run("根そのものと、相対の path は、host を1回も呼ばずに errOutside を返す", func(t *testing.T) {
+		t.Parallel()
+
+		a := realTemp(t)
+		calls := 0
+
+		var outside atomic.Int64
+
+		files := guarded(a, fileOps{
+			Lstat: func(string) (fs.FileInfo, error) {
+				calls++
+
+				return nil, nil
+			},
+			Unlink: func(string) error {
+				calls++
+
+				return nil
+			},
+			Create: func(string, []byte) error {
+				calls++
+
+				return nil
+			},
+		}, &outside)
 
 		require.ErrorIs(t, files.Unlink(a), errOutside)
+		require.ErrorIs(t, files.Unlink("relative"), errOutside)
 		require.ErrorIs(t, files.Create("relative", []byte("data")), errOutside)
-		assert.Equal(t, int64(2), outside.Load())
-		assert.DirExists(t, a)
-		assert.NoFileExists(t, "relative")
+
+		_, err := files.Lstat("relative")
+		require.ErrorIs(t, err, errOutside)
+		assert.Equal(t, int64(4), outside.Load())
+		assert.Zero(t, calls)
 	})
 }
 
@@ -646,6 +750,8 @@ func Test_inject(t *testing.T) {
 		"前の file を消せなければ":   func(h *harness) { h.withTargets().fs.FailRemove = true },
 		"置き場が directory なら": func(h *harness) { h.kinds[targetsPath] = fs.ModeDir | 0o700 },
 		"除いた後も同じ名前のものが在れば":  func(h *harness) { h.withTargets().noUnlink = true },
+		"置き場が名前付きの pipe なら": func(h *harness) { h.kinds[targetsPath] = fs.ModeNamedPipe | 0o600 },
+		"置き場の種類を読めなければ":     func(h *harness) { h.lstatErr = fs.ErrPermission },
 	} {
 		t.Run("書き込みと読み直しの後に、ID の file を"+name+"、error でなく NG にする（関連付けは、もう変わっている）", func(t *testing.T) {
 			t.Parallel()
@@ -662,6 +768,24 @@ func Test_inject(t *testing.T) {
 			assert.Equal(t, []string{kEndpoints, kModifyLogs, kModifyS3, kEndpoints}, h.aws.Calls)
 		})
 	}
+
+	t.Run("ID の file を途中まで書いて失敗すれば NG で、残った file を readTargets は replica.ErrPrecondition で拒む", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+		h.partial = 20
+
+		out, _, err, res := run(t, h)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, "❌ 関連付けを変えた endpoint の ID を、作業ディレクトリへ記録できなかった\n", out)
+		assert.Equal(t, targetsJSON[:20], string(h.fs.Files[targetsPath]), "途中までの JSON が残る")
+
+		_, err = readTargets(stageOf(t, h, fixtureArgs("oob-plan"), &bytes.Buffer{}))
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+	})
 
 	t.Run("前の run の ID の file が在れば、消してから書く", func(t *testing.T) {
 		t.Parallel()
@@ -991,11 +1115,50 @@ func Test_writeTargets(t *testing.T) {
 		assert.Equal(t, "old", string(h.fs.Files[targetsPath]))
 	})
 
+	for name, mode := range map[string]fs.FileMode{
+		"directory": fs.ModeDir | 0o700, "名前付きの pipe": fs.ModeNamedPipe | 0o600, "socket": fs.ModeSocket | 0o600,
+		"device": fs.ModeDevice | 0o600, "文字の device": fs.ModeDevice | fs.ModeCharDevice | 0o600, "種類の分からないもの": fs.ModeIrregular | 0o600,
+	} {
+		t.Run("同じ名前の "+name+" は、unlink を呼ばず、作らずに replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.kinds[targetsPath] = mode
+
+			require.ErrorIs(t, write(t, h, testTargets()), replica.ErrPrecondition)
+			assert.Empty(t, h.removed)
+			assert.Contains(t, h.kinds, targetsPath)
+			assert.NotContains(t, h.fs.Files, targetsPath)
+		})
+	}
+
+	t.Run("同じ名前のものの種類を読めなければ（無い、のほかの失敗）、unlink を呼ばず、作らずに replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withTargets()
+		h.lstatErr = fs.ErrPermission
+
+		require.ErrorIs(t, write(t, h, testTargets()), replica.ErrPrecondition)
+		assert.Empty(t, h.removed)
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
+	})
+
+	t.Run("同じ名前のものが無ければ、そのまま進み、unlink の後に作る", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		require.NoError(t, write(t, h, testTargets()))
+		assert.Equal(t, []string{targetsPath}, h.removed)
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
+	})
+
 	t.Run("unlink が失敗すれば、作成を呼ばない", func(t *testing.T) {
 		t.Parallel()
 
 		created := 0
 		files := fileOps{
+			Lstat:  func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
 			Unlink: func(string) error { return fs.ErrPermission },
 			Create: func(string, []byte) error {
 				created++
@@ -1056,7 +1219,7 @@ func Test_writeTargets(t *testing.T) {
 		return &replica.Stage{Args: replica.Args{Step: "oob-inject", Run: thisRun, Work: dir}, Env: replica.Env{ReadFile: os.ReadFile}}, filepath.Join(dir, "oob-targets.json")
 	}
 	// stale は、成功を返して何もしない unlink と、実物の排他の作成の組（unlink と作成の間に、同じ名前のものが置かれた状態）。
-	stale := fileOps{Unlink: func(string) error { return nil }, Create: createFile}
+	stale := fileOps{Lstat: os.Lstat, Unlink: func(string) error { return nil }, Create: createFile}
 
 	t.Run("既に 0644 の file が在っても、書いた後の file は 0600 で、中身は新しい", func(t *testing.T) {
 		t.Parallel()
@@ -1150,6 +1313,19 @@ func Test_writeTargets(t *testing.T) {
 		info, err := os.Lstat(path)
 		require.NoError(t, err)
 		assert.NotZero(t, info.Mode()&fs.ModeSymlink, "link は元のまま")
+	})
+
+	t.Run("同じ名前の実物の名前付きの pipe は消えず、replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		s, path := host(t)
+		require.NoError(t, syscall.Mkfifo(path, 0o600))
+
+		require.ErrorIs(t, writeTargets(s, hostFiles, testTargets()), replica.ErrPrecondition)
+
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&fs.ModeNamedPipe, "pipe は元のまま")
 	})
 
 	t.Run("file が無くても、実物の file を作り、readTargets で読める", func(t *testing.T) {
@@ -1413,8 +1589,8 @@ func Test_miscased(t *testing.T) {
 		"欄の名前に無い語の大文字":       {object("Actions2"), false},
 		"空の object":          {object(), false},
 		"無い object":          {nil, false},
-		"Unicode の畳み込みで欄の名前と同じになる key（長い s）":    {object("actionſ"), true},
-		"Unicode の畳み込みで欄の名前と同じになる key（ケルビンの K）": {map[string]json.RawMessage{"\u212Aey": json.RawMessage(`1`)}, false},
+		"Unicode の畳み込みで欄の名前と同じになる key（長い s）":                           {object("actionſ"), true},
+		"Unicode の畳み込みで key になるが、どの欄の名前とも一致しない key（ケルビンの K の Key）は受ける": {map[string]json.RawMessage{"\u212Aey": json.RawMessage(`1`)}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
