@@ -19,6 +19,7 @@
       "cloudwatch:GetMetricStatistics",
       "cloudwatch:GetMetricWidgetImage",
       "cloudwatch:ListMetrics",
+      "config:DescribeConfigurationAggregators",
       "config:DescribeDeliveryChannels",
       "config:DescribeRetentionConfigurations",
       "config:PutDeliveryChannel",
@@ -490,8 +491,14 @@
           "security-tooling": {
             "prefix": "sec-",
             "passed_to_services": [
-              "cloudtrail.amazonaws.com"
-            ]
+              "cloudtrail.amazonaws.com",
+              "config.amazonaws.com"
+            ],
+            "passed_roles": {
+              "config.amazonaws.com": [
+                "config-org"
+              ]
+            }
           },
           "audit-evidence": {
             "prefix": "audit-",

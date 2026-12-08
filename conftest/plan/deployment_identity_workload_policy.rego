@@ -48,12 +48,30 @@ policy_suffixes := {
 
 # usecase ごとの組: IAM の名前の接頭辞と、その role を渡してよいサービス。boundary は boundaries の同じ key が持つ。
 # どのサービスにも role を渡さない usecase は passed_to_services を空にする。その接頭辞の role の PassRole は、渡し先が
-# その usecase の一覧に無いので PLAN-AWP-03 が落とす。
+# その usecase の一覧に無いので PLAN-AWP-03 が落とす。passed_roles（省ける）は、渡し先のサービスごとに、渡してよい role を
+# 接頭辞の後ろの名前で名指す。名指したサービスへは、その role だけを、wildcard の無い ARN で渡せる。
 well_formed_usecase(u) if {
 	is_object(u)
-	object.keys(u) == {"prefix", "passed_to_services"}
+	object.keys(u) - {"passed_roles"} == {"prefix", "passed_to_services"}
 	well_formed_prefix(u.prefix)
 	nonempty_strings(u.passed_to_services)
+	well_formed_passed_roles(u)
+}
+
+well_formed_passed_roles(u) if not "passed_roles" in object.keys(u)
+
+well_formed_passed_roles(u) if {
+	is_object(u.passed_roles)
+	count(u.passed_roles) > 0
+	every svc, names in u.passed_roles {
+		svc in u.passed_to_services
+		is_array(names)
+		count(names) > 0
+		every n in names {
+			is_string(n)
+			regex.match(`^[a-z0-9][a-z0-9-]*$`, n)
+		}
+	}
 }
 
 # 接頭辞が重なると、名前から usecase を1つに決められない。
@@ -133,7 +151,7 @@ account := parts[0][1] if {
 }
 
 # boundary が在るべき usecase だけが、IAM の書き込みの接頭辞を持つ。
-usecases[k] := {"prefix": sprintf("%s-%s", [name_prefix, u.prefix]), "boundary": after(a).arn, "passed_to_services": u.passed_to_services} if {
+usecases[k] := {"prefix": sprintf("%s-%s", [name_prefix, u.prefix]), "boundary": after(a).arn, "passed_to_services": u.passed_to_services, "passed_roles": object.get(u, "passed_roles", {})} if {
 	some k, a in expected_boundaries
 	u := wl.usecases[k]
 }
@@ -155,7 +173,7 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）と、省ける passed_roles（passed_to_services のサービスを key にした、接頭辞の後ろの role の名前の空でない配列の、空でない object）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {
@@ -378,6 +396,24 @@ deny contains msg if {
 	some v in condition_values(x.s, "StringEquals", "iam:PassedToService")
 	not v in usecases[k].passed_to_services
 	msg := sprintf("[PLAN-AWP-03] %s: %s の Allow が usecase %s の role %s を、その usecase の渡し先 %v でない %v へ渡すことを許しています（deployment-identity/ADR-0201 決定14）", [x.path, x.address, k, r, usecases[k].passed_to_services, v])
+}
+
+# 渡してよい role を名指したサービスへは、その role の ARN だけを渡せる。
+deny contains msg if {
+	some x in workload_allows
+	some a in actions(x.s)
+	matches(a, "iam:passrole")
+	some r in resources(x.s)
+	k := usecase_of(r)
+	some v in condition_values(x.s, "StringEquals", "iam:PassedToService")
+	names := usecases[k].passed_roles[v]
+	not role_name(r) in {concat("", [usecases[k].prefix, n]) | some n in names}
+	msg := sprintf("[PLAN-AWP-03] %s: %s の Allow が usecase %s の role %s を %s へ渡すことを許しています。%s へ渡してよい role は、名指した %v だけです（deployment-identity/ADR-0201 決定14）", [x.path, x.address, k, r, v, v, sort(names)])
+}
+
+role_name(r) := parts[0][1] if {
+	parts := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/(.+)$`, r, 1)
+	count(parts) == 1
 }
 
 # --- PLAN-AWP-04: 作る role に付ける policy ---
