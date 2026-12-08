@@ -43,7 +43,7 @@ const (
 	region      = "ap-northeast-1"
 )
 
-const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,
+const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,"fixture_vars":["integration_role_arn","permissions_boundary_arn"],
 "kinds":{
 "s3-bucket":{"names":[{"name":"sandbox-tfstate","output":"state_bucket_name"},{"name":"sandbox-tfplan","output":"plan_output_bucket_name"},
 {"name":"sandbox-tfapply","output":"apply_output_bucket_name"}],"delete":"nuke"},
@@ -138,7 +138,7 @@ func s3Denied(op, action string) replicatest.Result {
 	return replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", op, action, "resource-based"))
 }
 
-const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_length":16,
+const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_length":16,"fixture_vars":[],
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-other","output":"bucket_name"}],"delete":"none"}},
 "residue":[],"probes":["e2e"],"destroy":["clean"]}`
 
