@@ -1712,11 +1712,23 @@ dlq_policy(address, statements) := fixture.doc("aws_kms_key_policy", address, "p
 
 with_dlq(address, statements) := fixture.plan([key_policy([root, via_s3]), output_policy([root, via_s3, reader]), dlq_policy(address, statements)])
 
-dlq_messages(address, statements) := msgs if {
+# fixture.plan の入力の root の名前は p。
+dlq_declaration := {"dlq_key_policy": dlq_declared, "dlq_key_root": "p", "dlq_reader_permission_set": "tabp-terraform-plan"}
+
+dlq_keys := ["dlq_key_policy", "dlq_key_root", "dlq_reader_permission_set"]
+
+# 下位の object への with は元の値と合わさるので、宣言を消す・替えるときは data.policy_plan の全体を差し替える。
+plan_declaring(decl) := object.union(
+	object.remove(data.policy_plan, ["security_tooling"]),
+	{"security_tooling": object.union(object.remove(object.get(data.policy_plan, "security_tooling", {}), dlq_keys), decl)},
+)
+
+dlq_messages_declaring(address, statements, decl) := msgs if {
 	msgs := p.deny with input as with_dlq(address, statements)
-		with data.policy_plan.security_tooling.dlq_key_policy as dlq_declared
-		with data.policy_plan.security_tooling.dlq_reader_permission_set as "tabp-terraform-plan"
+		with data.policy_plan as plan_declaring(decl)
 }
+
+dlq_messages(address, statements) := dlq_messages_declaring(address, statements, dlq_declaration)
 
 sqs_reader_patched(ops) := json.patch(sqs_reader, ops)
 
@@ -1733,7 +1745,6 @@ test_pass_dlq_key_reader_us_east_1 if {
 
 sso_role := "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"
 
-# 例外の条件を1つずつ外す。どれも 01 が落とす。
 sqs_reader_variants := {
 	"kms:GenerateDataKey も許す": [{"op": "replace", "path": "/Action", "value": ["kms:Decrypt", "kms:GenerateDataKey"]}],
 	"Action が kms:*": [{"op": "replace", "path": "/Action", "value": "kms:*"}],
@@ -1754,6 +1765,8 @@ sqs_reader_variants := {
 	"kms:ViaService が2つ": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": ["sqs.ap-northeast-1.amazonaws.com", "s3.ap-northeast-1.amazonaws.com"]}],
 	"kms:ViaService が要素1つの配列": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": ["sqs.ap-northeast-1.amazonaws.com"]}],
 	"kms:ViaService の region が region の形でない": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.-.amazonaws.com"}],
+	"kms:ViaService の region の末尾が2桁": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.ap-northeast-12.amazonaws.com"}],
+	"role の path の region が region の形でない": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-1/AWSReservedSSO_tabp-terraform-plan_*"}],
 	"kms:ViaService の region が wildcard": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.*.amazonaws.com"}],
 	"kms:ViaService の後ろに続きが在る": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.ap-northeast-1.amazonaws.com.example.com"}],
 	"StringEquals に余分なキー": [{"op": "add", "path": "/Condition/StringEquals/aws:PrincipalAccount", "value": "123456789012"}],
@@ -1779,12 +1792,10 @@ test_violation_dlq_reader_variants if {
 	}
 }
 
-# Sid は例外の条件ではない。
 test_pass_dlq_key_reader_without_sid if {
 	count(dlq_messages(dlq_declared, [root, sqs_sender, object.remove(sqs_reader, ["Sid"])])) == 0
 }
 
-# rules を渡したときの、要求元を ARN で名指す送り手の文も 05 を通る。
 test_pass_dlq_key_sender_by_source if {
 	by_source := {
 		"Sid": "SqsSenderEventsBySource",
@@ -1800,44 +1811,44 @@ test_pass_dlq_key_sender_by_source if {
 	count(dlq_messages(dlq_declared, [root, sqs_sender, by_source, sqs_reader])) == 0
 }
 
-# 例外は宣言した鍵の Key Policy にだけ当たる。
 test_violation_dlq_reader_on_undeclared_key if {
 	other := "module.security_tooling.module.log_key.aws_kms_key_policy.this"
 	fixture.has(sprintf("[PLAN-KMS-01] p.json: %s が Principal \"*\" に許可しています", [other]), dlq_messages(other, [root, sqs_sender, sqs_reader]))
 }
 
-without_dlq_declaration(keys) := object.remove(object.get(data.policy_plan, "security_tooling", {}), keys)
-
-dlq_messages_declaring(decl) := msgs if {
-	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, sqs_reader])
-		with data.policy_plan.security_tooling as decl
+test_pass_dlq_key_reader_in_other_region if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.us-gov-west-1.amazonaws.com"}])
+	count(dlq_messages(dlq_declared, [root, sqs_sender, r])) == 0
 }
 
+dlq_full := [root, sqs_sender, sqs_reader]
+
 test_violation_dlq_reader_without_declaration if {
-	fixture.has(dlq_wildcard, dlq_messages_declaring(without_dlq_declaration(["dlq_key_policy", "dlq_reader_permission_set"])))
+	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, {}))
 }
 
 test_violation_dlq_reader_without_declared_key if {
-	decl := object.union(without_dlq_declaration(["dlq_key_policy"]), {"dlq_reader_permission_set": "tabp-terraform-plan"})
-	fixture.has(dlq_wildcard, dlq_messages_declaring(decl))
+	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.remove(dlq_declaration, ["dlq_key_policy"])))
+}
+
+test_violation_dlq_reader_without_declared_root if {
+	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.remove(dlq_declaration, ["dlq_key_root"])))
 }
 
 test_violation_dlq_reader_without_declared_reader if {
-	decl := object.union(without_dlq_declaration(["dlq_reader_permission_set"]), {"dlq_key_policy": dlq_declared})
-	fixture.has(dlq_wildcard, dlq_messages_declaring(decl))
+	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.remove(dlq_declaration, ["dlq_reader_permission_set"])))
+}
+
+test_violation_dlq_reader_in_other_root if {
+	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.union(dlq_declaration, {"dlq_key_root": "security-workload"})))
 }
 
 # 宣言の名前に wildcard の文字が在ると、名前の形の検査が無ければ regex として文の pattern に当たる。
 test_violation_dlq_reader_with_invalid_declared_name if {
-	decl := object.union(without_dlq_declaration([]), {"dlq_key_policy": dlq_declared, "dlq_reader_permission_set": "tabp-terraform-plan_*"})
-	fixture.has(dlq_wildcard, dlq_messages_declaring(decl))
+	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.union(dlq_declaration, {"dlq_reader_permission_set": "tabp-terraform-plan_*"})))
 }
 
-# dead-letter queue の鍵の読み手は、出力の鍵の読み手の宣言とは別の宣言で決まる。
 test_pass_dlq_reader_differs_from_output_reader if {
 	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}])
-	decl := object.union(without_dlq_declaration([]), {"dlq_key_policy": dlq_declared, "dlq_reader_permission_set": "tabp-read-only"})
-	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, r])
-		with data.policy_plan.security_tooling as decl
-	count(msgs) == 0
+	count(dlq_messages_declaring(dlq_declared, [root, sqs_sender, r], object.union(dlq_declaration, {"dlq_reader_permission_set": "tabp-read-only"}))) == 0
 }

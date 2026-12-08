@@ -299,14 +299,15 @@ permission_set_role_pattern(v, partition, acct, permission_set) if {
 	regex.match(sprintf(`^arn:%s:iam::%s:role/aws-reserved/sso\.amazonaws\.com/([a-z]{2}(-[a-z]+)+-[0-9]/)?AWSReservedSSO_%s_\*$`, [partition, acct, name]), v)
 }
 
-# dead-letter queue の鍵の読み手の文（ADR-0301 決定12）。01 の例外は、宣言したこの鍵の Key Policy の、形がちょうど次の文に限る:
-# Effect Allow、Principal は {"AWS": "*"}、Action は kms:Decrypt だけ、Resource は "*"、Not* 無し、Condition は StringEquals の
-# kms:CallerAccount（委任のアカウント）と kms:ViaService（SQS）、ArnLike の aws:PrincipalArn（委任のアカウントの、宣言した
-# permission set の role の名前の pattern 1つ）だけ。SQS は暗号化コンテキストを文書にしていないので、queue では限らない。
-# 宣言が無いか、形が違えば、例外は1つも当たらない。宣言は構成の中の鍵を address で名指すので、同じ address を持つ root の
-# すべてに当たる（cross_account_describers・named_administrators と同じ）。
+# dead-letter queue の鍵の読み手の文（ADR-0301 決定12）。SQS は暗号化コンテキストを文書にしていないので、queue では限らない。
+# 例外は、宣言した root の、宣言した address の Key Policy にだけ当たる。
 declared_dlq_key_policy := v if {
 	v := object.get(object.get(data.policy_plan, "security_tooling", {}), "dlq_key_policy", null)
+	is_string(v)
+}
+
+declared_dlq_key_root := v if {
+	v := object.get(object.get(data.policy_plan, "security_tooling", {}), "dlq_key_root", null)
 	is_string(v)
 }
 
@@ -318,6 +319,7 @@ declared_dlq_reader := v if {
 
 sqs_permission_set_reader(s, r) if {
 	r.document.address == declared_dlq_key_policy
+	lib.root_name(r.document.path) == declared_dlq_key_root
 	acct := account(r.body)
 	partition := split(roots(r.body)[0], ":")[1]
 	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource", "Condition"}
