@@ -951,7 +951,7 @@ truthy 側へ置く。
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
 | `terraform-test-sandbox.yaml:test-sandbox-audit-evidence` | 55 | 実測できる完了 run が無い（新設）。書き手の trail の配信を30秒おきに40回まで読む（待ちは合わせて19分30秒と、読み取りの時間）。打ち切られると destroy まで届かず複製が残るので、待ちに apply と destroy の分を足し、検証の role の session（3600 秒）より短く置く |
-| `terraform-test-sandbox.yaml:test-sandbox-private-aws-access` | 45 | 完了 run の実測が無い。帯域外の関連付けの段の読み直し（最長5分）と、subnet の取り外しと戻しに伴う ENI の削除と作成の待ちを含む。打ち切られると destroy まで届かず複製が残るので、検証の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:test-sandbox-private-aws-access` | 45 | 完了 run の実測が無い。帯域外の関連付けの段の読み直し（最長5分）と、subnet の追加と取り外し、その戻しに伴う ENI の作成と削除の待ちを含む。打ち切られると destroy まで届かず複製が残るので、検証の role の session（3600 秒）より短く置く |
 | `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 削除を含む完了 run の実測が無い。aws-nuke の削除の待ち（周ごとに5秒、待つ周は 36 周で打ち切り、失敗の打ち切りまで約3周）と削除の後の照合の読み直し（最長 50 秒）を含む。掃除の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |
