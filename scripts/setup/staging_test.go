@@ -196,7 +196,7 @@ var (
 
 	// fixturePlan は、stagingPoliciesTF の宣言と合う一覧。fixtureProbe の後ろに stagingProbePlan の試す要求を並べる。
 	fixturePlan = stagingPlan{
-		probes: append([]stagingProbe{fixtureProbe}, stagingProbes...),
+		probes: append([]stagingProbe{fixtureProbe}, stagingProbePlan.probes...),
 		untestedSids: append([]stagingUntested{{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない"}},
 			stagingProbePlan.untestedSids...),
 		untestedPolicies: stagingProbePlan.untestedPolicies,
@@ -1484,11 +1484,11 @@ func Test_stagingProbes(t *testing.T) {
 		assert.ElementsMatch(t, entries["staging-probe"].writes, stagingProbeWrites(stagingProbePlan.probes, n))
 	})
 
-	t.Run("要求の引数は固定の形である", func(t *testing.T) {
+	// 入口が使う一覧そのものを見る。fixturePlan を見ると、stagingProbePlan から要求が落ちても通る。
+	t.Run("入口が使う一覧の要求の引数は固定の形である", func(t *testing.T) {
 		t.Parallel()
 
 		want := []string{
-			"lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe",
 			"guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe",
 			"inspector2 update-filter --filter-arn " + stagingFilterARN,
 			"securityhub delete-finding-aggregator --finding-aggregator-arn " + stagingAggregator,
@@ -1502,8 +1502,8 @@ func Test_stagingProbes(t *testing.T) {
 			"iam delete-role-permissions-boundary --role-name tabp-security-sec-guardduty-fwd",
 		}
 
-		got := make([]string, 0, len(fixturePlan.probes))
-		for _, p := range fixturePlan.probes {
+		got := make([]string, 0, len(stagingProbePlan.probes))
+		for _, p := range stagingProbePlan.probes {
 			got = append(got, strings.Join(p.args(n), " "))
 		}
 
