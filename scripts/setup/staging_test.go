@@ -1842,19 +1842,39 @@ func Test_readSandboxSession(t *testing.T) {
 			t.Parallel()
 
 			f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": tc.caller, "account get-account-information": tc.account})
-			s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass")
+			s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", true)
 			require.NoError(t, err)
 			assert.Equal(t, sandboxSession{role: tc.role, account: tc.active, want: "tabp-sandbox"}, s)
 			assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
 		})
 	}
 
+	t.Run("anyRole が false で break-glass でない role なら、アカウントを読まずに返す", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": other})
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", false)
+		require.NoError(t, err)
+		assert.Equal(t, sandboxSession{want: "tabp-sandbox"}, s)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("anyRole が false でも、break-glass の role ならアカウントを読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": sandbox})
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", false)
+		require.NoError(t, err)
+		assert.Equal(t, sandboxSession{role: true, account: true, want: "tabp-sandbox"}, s)
+		assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
+	})
+
 	t.Run("資格情報の読み取りが拒まれれば err で返し、失敗の文は code と操作の名前だけにする", func(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": fail(t, "An error occurred (AccessDenied) when calling the GetCallerIdentity operation: User: arn:aws:sts::"+
 			stagingAccount+":assumed-role/r/alice is not authorized")})
-		_, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass")
+		_, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", true)
 		require.ErrorIs(t, err, errAWSFailed)
 		assert.NotContains(t, err.Error(), "alice")
 		assert.NotContains(t, err.Error(), stagingAccount)
@@ -1866,7 +1886,7 @@ func Test_readSandboxSession(t *testing.T) {
 
 		f := newFakeAWS(t, map[string]awsResult{"sts get-caller-identity": ok(stagingCaller), "account get-account-information": fail(t,
 			"An error occurred (AccessDenied) when calling the GetAccountInformation operation: User: arn:aws:sts::"+stagingAccount+":assumed-role/r/alice is not authorized")})
-		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass")
+		s, err := readSandboxSession(testClient(f), testProject, "tabp-break-glass", true)
 		require.NoError(t, err)
 		assert.True(t, s.role)
 		assert.False(t, s.account)
@@ -2157,11 +2177,23 @@ func Test_requireSandboxBreakGlass(t *testing.T) {
 		assert.NotContains(t, err.Error(), "alice")
 	})
 
-	t.Run("role が違い、アカウントの情報も読めなければ、前提の不成立ではなく読み取りの失敗で終わる", func(t *testing.T) {
+	t.Run("role が違えば、アカウントの情報を読まずに errPrecondition で終わる", func(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{
-			"sts get-caller-identity":         ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`),
+			"sts get-caller-identity": ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`),
+		})
+		err := requireSandboxBreakGlass(stagingOptions(stagingPoliciesTF), fixturePlan, stagingClient(f), "p", &bytes.Buffer{})
+		require.ErrorIs(t, err, errPrecondition)
+		assert.NotErrorIs(t, err, errAWSFailed)
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+	})
+
+	t.Run("role が合っていてアカウントの情報を読めなければ、前提の不成立ではなく読み取りの失敗で終わる", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			"sts get-caller-identity":         ok(stagingCaller),
 			"account get-account-information": fail(t, "An error occurred (AccessDenied) when calling the GetAccountInformation operation: denied"),
 		})
 		err := requireSandboxBreakGlass(stagingOptions(stagingPoliciesTF), fixturePlan, stagingClient(f), "p", &bytes.Buffer{})
