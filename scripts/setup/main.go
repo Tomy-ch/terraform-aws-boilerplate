@@ -6,7 +6,7 @@
 // project の名前の打ち込みを受けてから書き込み、読み直して確かめる。
 //
 //	setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-zone <zone>] [-ids]
-//	      [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>]
+//	      [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>[,...]]
 //	      [-users <label>=<user 名>[,...] [-groups <label>=<group 名>[,...]]]
 //	      [-environments <env>[,<env>...] -repo <owner>/<repo> [-replace]]
 //
@@ -35,7 +35,8 @@
 //	staging-placement-check 3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
 //	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
 //	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
-//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る（-usecase）
+//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る。試す文が無ければ要求を
+//	                       打たず、前提と試さない一覧を出して 2 で終わる（-usecase）
 //	ec2-report             3.15 手順1: report の role の資格情報で、EC2 の account status report を始め、ReportId を出す
 //	                       （-usecase。-env か -ou のちょうど1つ）
 //	ec2-report-check       3.15 手順2: ec2-report が出した ReportId の report を、終わるまで待ち、要約を ec2-defaults と突き合わせる
@@ -48,6 +49,11 @@
 //	ec2-defaults-check     3.15 手順5: ec2-defaults を付けた後に、-env のメンバーアカウントの資格情報で、使えるすべてのリージョンの、
 //	                       ec2-defaults が値を課す項目のそれぞれが、課した値であり declarative policy の管理であることを確かめる。
 //	                       資格情報のアカウントは ec2-impact と同じく比べる（-usecase・-env・-org-profile）
+//	output-read-check      3.12 手順9: -env のアカウントで、plan と apply の出力の全文を、読み手の permission set
+//	                       （terraform_plan）の role が取り出せ、-deny-profiles の permission set の role（read_only。
+//	                       管理アカウントでは organization_admin も）が AccessDenied で読めず、読み手が identity root の
+//	                       state を読めないことを確かめる。資格情報のアカウントは、Bucket の名前（env とアカウントを含む）が
+//	                       在ることでだけ確かめる（-usecase・-env・-deny-profiles。-region はその identity root の region）
 //	member-env-secrets     メンバーの立ち上げ: メンバーの environment に secret AWS_ACCOUNT_ID（組織の <project>-<env> のアカウントの ID）を gh で置く（-environments・-repo。在れば -replace のときだけ置き直す）
 //
 // 入口（bootstrap の手順書。資格情報は bootstrap の一時 IAM user）:
@@ -73,7 +79,7 @@
 // 入口（finops の手順書。-env は finops を配線するメンバーアカウントの env、-region はその workload root の provider の
 // region、-usecase は usecases/ops-notification）:
 //
-//	finops-anomaly-preflight-check  配線の前: そのアカウントに env の ops-notification の Topic が在り、anomaly monitor と subscription が無い（admin は対象の外）
+//	finops-preflight-check  配線の前: そのアカウントに env の ops-notification の Topic が在り、anomaly monitor と subscription と予算が無い（admin は対象の外）
 //
 // 入口（dns-zone の手順書。-env は zone を置くアカウントの env、-zone は zone の名前、-usecase は usecases/dns-zone）:
 //
@@ -93,9 +99,11 @@
 //	audit-describe-key-check 書き手の前の確認: 組織の管理アカウントの資格情報で、log-archive の証跡の鍵の DescribeKey が alias の
 //	                         ARN では通り、key の ARN では拒まれる
 //	audit-writer-check       書き手の後の確認: log-archive の資格情報で、組織の trail が配信した object の保持が既定の保持
-//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば受けの Bucket の object の保管庫の replica
-//	                         の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、複製の失敗と
-//	                         滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ）
+//	                         （COMPLIANCE・retention_days の日数）で、Config の配信元が在れば、宣言の配信元と受けの Bucket の
+//	                         Bucket Policy の配信元が一致し、配信元の env ごとに、配信した object が受けの Bucket に在り、保管庫の
+//	                         replica の保持が COMPLIANCE で期限が受けの Bucket での作成から retention_days の日数以上で、複製の
+//	                         失敗と滞りの alarm が ALARM でなく、配信の途絶の alarm が OK（-usecase は audit-vault-check と同じ。
+//	                         -since <UTC の時刻> を渡せば、Config の配信をその時刻以後のものに限る）
 //	audit-config-replication-retry 複製の失敗の後: log-archive の資格情報で、受けの Bucket の複製の状態が FAILED の版を保管庫へ
 //	                         運ぶ S3 Batch Replication の job を作り、その ID を出す
 //	audit-config-replication-retry-check audit-config-replication-retry の後: log-archive の資格情報で、その入口が作った最新の
@@ -110,8 +118,9 @@
 // Root が決まらない、同じ名前のアカウント、使われているメール、在るアカウントのメールの変更、Chatbot の構成や
 // zone や KSK や registrar の状態、String でない代替の連絡先の parameter、Config の受けの Bucket と複製のルールと
 // Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報、ec2-impact・ec2-defaults-check の
-// -env のアカウントでない資格情報、member-email-update・ec2-report・ec2-impact・ec2-defaults-check の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
-// env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
+// -env のアカウントでない資格情報、output-read-check の permission set の role でない資格情報と足りない -deny-profiles、
+// member-email-update・ec2-report・ec2-impact・ec2-defaults-check の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
+// env や zone の名前、Config を置かない env、PolicyStaging で試す SCP の文が無いこと、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
 
@@ -131,7 +140,7 @@ import (
 var (
 	accountPattern = regexp.MustCompile(`[0-9]{12}`)
 
-	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-ids]（入口は scripts/setup/main.go の冒頭）")
+	errUsage = xerrors.New("使い方: setup <入口> -project <project> -region <region> [-usecase <dir>] [-env <env>] [-user <user>] [-users <label>=<名前>,...] [-groups <label>=<名前>,...] [-zone <zone>] [-ou <OU 名>] [-report-id <ReportId>] [-org-profile <profile>] [-deny-profiles <profile>,...] [-ids]（入口は scripts/setup/main.go の冒頭）")
 )
 
 type deps struct {
@@ -164,6 +173,11 @@ type options struct {
 	// orgProfile は、組織の管理アカウントの report の role の profile。orgAWS は、その profile で aws を起動する client。
 	orgProfile string
 	orgAWS     *client
+	// denyProfiles は、全文を読めないことを確かめる相手の profile（コンマ区切り）。denyAWS は、その profile ごとの client。
+	denyProfiles string
+	denyAWS      []*client
+	// since は、audit-writer-check が Config の配信を「この時刻以後」に限る UTC の時刻。空なら限らない。
+	since string
 
 	environments string
 	repo         string
@@ -195,6 +209,10 @@ type entry struct {
 	ids bool
 	// needsOrgProfile は、-org-profile を必ず受けるか。
 	needsOrgProfile bool
+	// needsDenyProfiles は、-deny-profiles を必ず受けるか。
+	needsDenyProfiles bool
+	// since は、その入口が -since（省ける）を受けるか。
+	since bool
 	// bootstrap は、組織より前の bootstrap の手順で、資格情報が一時 IAM user であることを書き込みの前提にするか。
 	bootstrap bool
 	// account は、各アカウントで行う手順で、資格情報の主体とアカウントを出すことだけを書き込みの前提にするか
@@ -379,7 +397,7 @@ var entries = map[string]entry{
 		},
 	},
 	"audit-writer-check": {
-		terraform: true,
+		terraform: true, since: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkAuditWriter(o, c, t.out)
 		},
@@ -411,11 +429,10 @@ var entries = map[string]entry{
 			"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
 			configCLI + " delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
 			"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
-			"iam delete-role-permissions-boundary",
 		},
 		terraform: true, sandbox: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return probeStagingPolicies(o, c, t)
+			return probeStagingPolicies(o, stagingProbePlan, c, t)
 		},
 	},
 	"ec2-report": {
@@ -446,16 +463,22 @@ var entries = map[string]entry{
 			return checkEc2Defaults(o, c, t.out, org)
 		},
 	},
+	"output-read-check": {
+		terraform: true, needsEnv: true, needsDenyProfiles: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkOutputRead(o, c, t.out)
+		},
+	},
 	"account-baseline-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkAccountBaselinePreflight(o, c, t.out)
 		},
 	},
-	"finops-anomaly-preflight-check": {
+	"finops-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return checkFinopsAnomalyPreflight(o, c, t.out)
+			return checkFinopsPreflight(o, c, t.out)
 		},
 	},
 	"account-baseline-security-contact": {
@@ -655,6 +678,8 @@ func parseArgs(args []string) (options, entry, error) {
 	fs.StringVar(&o.ou, "ou", "", "")
 	fs.StringVar(&o.reportID, "report-id", "", "")
 	fs.StringVar(&o.orgProfile, "org-profile", "", "")
+	fs.StringVar(&o.denyProfiles, "deny-profiles", "", "")
+	fs.StringVar(&o.since, "since", "", "")
 
 	if err := fs.Parse(args[1:]); err != nil {
 		return options{}, entry{}, xerrors.Wrap(errUsage, err.Error())
@@ -670,13 +695,15 @@ func parseArgs(args []string) (options, entry, error) {
 	case e.needsTarget && (o.env == "") == (o.ou == ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "ec2-report と ec2-report-check には -env か -ou のちょうど1つを渡します")
 	case !e.needsTarget && e.needsEnv != (o.env != ""):
-		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check の入口にだけ渡します")
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-env は member-email-update と ops-・account-baseline-・finops-・dns-・ec2-report・ec2-impact・ec2-defaults-check・output-read-check の入口にだけ渡します")
 	case !e.needsTarget && o.ou != "":
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ou は ec2-report と ec2-report-check にだけ渡します")
 	case e.needsReportID != (o.reportID != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-report-id は ec2-report-check にだけ必ず渡します")
 	case e.needsOrgProfile != (o.orgProfile != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-org-profile は ec2-impact と ec2-defaults-check にだけ必ず渡します")
+	case e.needsDenyProfiles != (o.denyProfiles != ""):
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-deny-profiles は output-read-check にだけ必ず渡します")
 	case e.needsUser != (o.user != ""):
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-user は identity-center-user-check にだけ渡します")
 	case e.needsPrincipals != (o.users != ""), o.groups != "" && !e.needsPrincipals:
@@ -687,6 +714,8 @@ func parseArgs(args []string) (options, entry, error) {
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-environments と -repo は bootstrap-env-secrets と member-env-secrets にだけ、両方を渡します")
 	case o.replace && !e.needsEnvironments:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-replace は bootstrap-env-secrets と member-env-secrets にだけ渡します")
+	case o.since != "" && !e.since:
+		return options{}, entry{}, xerrors.Wrap(errUsage, "-since は audit-writer-check にだけ渡します")
 	case o.showIDs && !e.ids:
 		return options{}, entry{}, xerrors.Wrap(errUsage, "-ids は member-accounts-check と dns-delegation-values と ec2-report・ec2-impact の入口にだけ渡します")
 	}
@@ -720,6 +749,12 @@ func run(args []string, out io.Writer, d deps) error {
 		o.orgAWS = &client{aws: d.aws, region: o.region, profile: o.orgProfile}
 	}
 
+	if e.needsDenyProfiles {
+		if o.denyAWS, err = denyClients(d.aws, o.region, profile, o.denyProfiles); err != nil {
+			return err
+		}
+	}
+
 	t := newTerminal(d.stdin, out, d.isTTY)
 	t.hidden, t.begin = d.hidden, d.begin
 
@@ -734,7 +769,9 @@ func run(args []string, out io.Writer, d deps) error {
 		case e.account:
 			check = requireAccountCaller
 		case e.sandbox:
-			check = func(c *client, profile string, w io.Writer) error { return requireSandboxBreakGlass(o, c, profile, w) }
+			check = func(c *client, profile string, w io.Writer) error {
+				return requireSandboxBreakGlass(o, stagingProbePlan, c, profile, w)
+			}
 		}
 
 		if err := check(c, profile, out); err != nil {

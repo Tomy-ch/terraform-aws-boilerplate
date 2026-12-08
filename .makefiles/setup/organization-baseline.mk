@@ -8,6 +8,7 @@ SETUP_USECASE = usecases/organization-baseline
 setup-organization-baseline-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
 setup-organization-baseline-%: export SETUP_ORG_PROFILE = $(call literal_value,ORG_PROFILE)
 setup-organization-baseline-%: export SETUP_MEMBER_ENV = $(call literal_value,MEMBER_ENV)
+setup-organization-baseline-%: export SETUP_DENY_PROFILES = $(call literal_value,DENY_PROFILES)
 setup-organization-baseline-%: export SETUP_OU = $(call literal_value,OU)
 setup-organization-baseline-%: export SETUP_REPORT_ID = $(call literal_value,REPORT_ID)
 setup-organization-baseline-%: export SETUP_IDC_USER = $(call literal_value,IDC_USER)
@@ -109,7 +110,7 @@ setup-organization-baseline-member-env-secrets:
 setup-organization-baseline-staging-placement-check:
 	$(call SETUP_RUN,staging-placement-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-staging-probe ## 3.7 手順2: PolicyStaging の SCP の文が拒むべき要求を1つずつ打ち、拒まれたかを出す（PROFILE=<sandbox の break-glass の role の profile>）
+.PHONY: setup-organization-baseline-staging-probe ## 3.7 手順2: PolicyStaging の SCP の文が拒むべき要求を1つずつ打ち、拒まれたかを出す。試す文が無ければ要求を打たず、前提と試さない一覧を出して 2 で終わる（PROFILE=<sandbox の break-glass の role の profile>）
 setup-organization-baseline-staging-probe:
 	$(call SETUP_RUN,staging-probe,-usecase "$(SETUP_USECASE)")
 
@@ -132,3 +133,13 @@ setup-organization-baseline-ec2-impact:
 .PHONY: setup-organization-baseline-ec2-defaults-check ## 3.15 手順5: ec2-defaults を付けた後に、課した値と管理主体を、メンバーアカウントの使えるすべてのリージョンで確かめる（PROFILE=<そのアカウントの read-only の profile>、ORG_PROFILE=<report の role の profile>、MEMBER_ENV=<env>）
 setup-organization-baseline-ec2-defaults-check:
 	$(call SETUP_RUN,ec2-defaults-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -org-profile "$$SETUP_ORG_PROFILE")
+
+# 3.12 の手順9 は MEMBER_ENV のアカウントで行うので、region はそのアカウントの identity root の provider の region にする。
+# $(1)=入口 $(2)=入口に足す引数
+define SETUP_MEMBER_IDENTITY_RUN
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$$SETUP_MEMBER_ENV/identity")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" $(2)
+endef
+
+.PHONY: setup-organization-baseline-output-read-check ## 3.12 手順9: MEMBER_ENV のアカウントで、plan と apply の出力の全文を terraform-plan の role が取り出せ、DENY_PROFILES の role が AccessDenied で読めず、terraform-plan の role が identity root の state を読めない（PROFILE=<terraform-plan の一時の profile>、DENY_PROFILES=<そのアカウントの read-only の profile>[,<管理アカウントでは organization_admin の一時の profile>]、MEMBER_ENV=<env>）
+setup-organization-baseline-output-read-check:
+	$(call SETUP_MEMBER_IDENTITY_RUN,output-read-check,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV" -deny-profiles "$$SETUP_DENY_PROFILES")

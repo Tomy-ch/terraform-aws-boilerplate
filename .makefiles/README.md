@@ -159,14 +159,15 @@ aws の起動は bootstrap-check が持つ。
 `scripts/setup` を起動する。`ops-notification.mk`・`dns-zone.mk`・`account-baseline.mk`・`finops.mk` は各アカウントで行う手順で、region は `ENV` の
 workload root（`env/<ENV>`）の provider の region とし、`ENV` を `-env` にも渡す。`finops.mk` は `-usecase` に、アカウントの確かめに使う Topic の名前を持つ `usecases/ops-notification` を渡す。`audit-evidence.mk` は log-archive の保管庫と Config の受けの Bucket の読み取りだけの確認と、複製に失敗した版を運ぶ job の作成で、
 region と確認の `-usecase` を log-archive の workload root（`env/log-archive`）とし、`PROFILE` を入口ごとに log-archive か管理アカウントの profile にする。
-人が渡す値（organization-baseline の `PROFILE`・`ORG_PROFILE`・`MEMBER_ENV`・`OU`・`REPORT_ID`・`IDC_USER`・`ENVIRONMENTS`・`REPO`、bootstrap の `ENVIRONMENTS`・`REPO`、
-ops-notification・account-baseline・finops の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`）はレシピの本文に埋めず、
+人が渡す値（organization-baseline の `PROFILE`・`ORG_PROFILE`・`DENY_PROFILES`・`MEMBER_ENV`・`OU`・`REPORT_ID`・`IDC_USER`・`ENVIRONMENTS`・`REPO`、bootstrap の `ENVIRONMENTS`・`REPO`、
+ops-notification・account-baseline・finops の `PROFILE`・`ENV`、dns-zone の `PROFILE`・`ENV`・`ZONE`、audit-evidence の `PROFILE`・`SINCE`）はレシピの本文に埋めず、
 `literal_value` で字面のまま環境変数にして渡す。
 organization-baseline の 3.7 の入口は、`staging-placement-check` が管理アカウントの profile、`staging-probe` が sandbox の break-glass の role の profile を受ける。
 3.15 の `ec2-report`・`-check`・`-cancel` は、管理アカウントの account status report の role（`<project>-ec2-report`）の profile を受ける。
 `ec2-report` と `-check` は `MEMBER_ENV` か `OU` のちょうど1つを、`-check` は加えて `ec2-report` が出した ReportId を `REPORT_ID` で受ける。
 3.15 の手順3 の `ec2-impact` は、`MEMBER_ENV` のメンバーアカウントの read-only の permission set の profile を `PROFILE` で、資格情報のアカウントの ID を組織から引く account status report の role の profile を `ORG_PROFILE` で、`MEMBER_ENV` と受ける。
 3.15 の手順5 の `ec2-defaults-check` は、`ec2-impact` と同じ `PROFILE`・`ORG_PROFILE`・`MEMBER_ENV` を受け、`IDS` を受けない。
+3.12 の手順9 の `output-read-check` は、`MEMBER_ENV` のアカウントの `terraform-plan` の permission set の一時の profile を `PROFILE` で、全文を読めないことを確かめる相手の profile をコンマ区切りの `DENY_PROFILES` で受け、region を `MEMBER_ENV` の identity root（`env/<MEMBER_ENV>/identity`）の provider の region にする。
 `IDS` と `REPLACE` は `1` のときだけ効く。書き込みの前の確かめ・差分・確認の入力と aws・gh の起動は `scripts/setup` が持つ
 （0702 決定26・27）。端末からの入力を読むので、ホストで起動する。
 

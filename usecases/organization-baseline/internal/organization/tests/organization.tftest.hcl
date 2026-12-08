@@ -156,6 +156,16 @@ run "policies" {
   }
 
   assert {
+    condition = (
+      length(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement) == 1 &&
+      jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Effect == "Deny" &&
+      keys(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition) == ["ArnNotLike"] &&
+      keys(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition.ArnNotLike) == ["aws:PrincipalArn"]
+    )
+    error_message = "state の書き込みの拒否は、Effect が Deny の文1つで、Condition は ArnNotLike の aws:PrincipalArn だけです。"
+  }
+
+  assert {
     condition = toset(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition.ArnNotLike["aws:PrincipalArn"]) == toset(concat(
       flatten([for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : [
         for suffix in ["apply", "apply-identity", "unlock", "unlock-identity"] : "arn:aws:iam::*:role/tabp-${env}-ci-${suffix}"
@@ -331,7 +341,7 @@ run "attachments" {
       "deny-enable-region",
       "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している ec2-defaults と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
 
   # 試している policy は、PolicyStaging の外に付かない。
@@ -370,31 +380,43 @@ run "attachments" {
   assert {
     condition = {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
-      if contains(["protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region"], split("/", k)[0])
+      if contains(["deny-state-write", "protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region", "data-perimeter-prod-resources"], split("/", k)[0])
       } == {
-      "protect-governance-roles/security"               = "ou-exam-security"
-      "protect-governance-roles/workloads"              = "ou-exam-workload"
-      "protect-governance-roles/sandbox"                = "ou-exam-sandboxx"
-      "protect-governance-roles/policy-staging-sandbox" = "ou-exam-stagingx"
-      "deny-root-user/security"                         = "ou-exam-security"
-      "deny-root-user/workloads"                        = "ou-exam-workload"
-      "deny-root-user/sandbox"                          = "ou-exam-sandboxx"
-      "deny-root-user/policy-staging-sandbox"           = "ou-exam-stagingx"
-      "deny-iam-user/security"                          = "ou-exam-security"
-      "deny-iam-user/workloads"                         = "ou-exam-workload"
-      "deny-guardduty-stop/sandbox"                     = "ou-exam-sandboxx"
-      "deny-guardduty-stop/policy-staging-sandbox"      = "ou-exam-stagingx"
-      "deny-baseline-stop/security"                     = "ou-exam-security"
-      "deny-baseline-stop/workloads"                    = "ou-exam-workload"
-      "deny-baseline-stop/sandbox"                      = "ou-exam-sandboxx"
-      "deny-baseline-stop/policy-staging-sandbox"       = "ou-exam-stagingx"
-      "protect-log-vault/security"                      = "ou-exam-security"
-      "deny-enable-region/security"                     = "ou-exam-security"
-      "deny-enable-region/workloads"                    = "ou-exam-workload"
-      "deny-enable-region/sandbox"                      = "ou-exam-sandboxx"
-      "deny-enable-region/policy-staging-sandbox"       = "ou-exam-stagingx"
+      "deny-state-write/security"                            = "ou-exam-security"
+      "deny-state-write/workloads"                           = "ou-exam-workload"
+      "deny-state-write/sandbox"                             = "ou-exam-sandboxx"
+      "deny-state-write/policy-staging-sandbox"              = "ou-exam-stagingx"
+      "protect-governance-roles/security"                    = "ou-exam-security"
+      "protect-governance-roles/workloads"                   = "ou-exam-workload"
+      "protect-governance-roles/sandbox"                     = "ou-exam-sandboxx"
+      "protect-governance-roles/policy-staging-sandbox"      = "ou-exam-stagingx"
+      "deny-root-user/security"                              = "ou-exam-security"
+      "deny-root-user/workloads"                             = "ou-exam-workload"
+      "deny-root-user/sandbox"                               = "ou-exam-sandboxx"
+      "deny-root-user/policy-staging-sandbox"                = "ou-exam-stagingx"
+      "deny-iam-user/security"                               = "ou-exam-security"
+      "deny-iam-user/workloads"                              = "ou-exam-workload"
+      "deny-guardduty-stop/sandbox"                          = "ou-exam-sandboxx"
+      "deny-guardduty-stop/policy-staging-sandbox"           = "ou-exam-stagingx"
+      "deny-baseline-stop/security"                          = "ou-exam-security"
+      "deny-baseline-stop/workloads"                         = "ou-exam-workload"
+      "deny-baseline-stop/sandbox"                           = "ou-exam-sandboxx"
+      "deny-baseline-stop/policy-staging-sandbox"            = "ou-exam-stagingx"
+      "protect-log-vault/security"                           = "ou-exam-security"
+      "deny-enable-region/security"                          = "ou-exam-security"
+      "deny-enable-region/workloads"                         = "ou-exam-workload"
+      "deny-enable-region/sandbox"                           = "ou-exam-sandboxx"
+      "deny-enable-region/policy-staging-sandbox"            = "ou-exam-stagingx"
+      "data-perimeter-prod-resources/nonprod"                = "ou-exam-nonprodx"
+      "data-perimeter-prod-resources/sandbox"                = "ou-exam-sandboxx"
+      "data-perimeter-prod-resources/policy-staging-sandbox" = "ou-exam-stagingx"
     }
-    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。"
+    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。deny-state-write は、この run の bootstrapping が6つすべてでも OU に付きます（同 決定10）。"
+  }
+
+  assert {
+    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "ec2-defaults/policy-staging"]
+    error_message = "PolicyStaging で試している policy は deny-detection-stop と ec2-defaults だけです。ほかの SCP はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む SCP の写しだけを付けます。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
@@ -965,25 +987,51 @@ run "detection_scp" {
           "events:PutRule",
           "events:PutTargets",
           "events:RemoveTargets",
-          "iam:AttachRolePolicy",
-          "iam:DeleteRole",
-          "iam:DeleteRolePermissionsBoundary",
-          "iam:DeleteRolePolicy",
-          "iam:DetachRolePolicy",
-          "iam:PutRolePermissionsBoundary",
-          "iam:PutRolePolicy",
-          "iam:UpdateAssumeRolePolicy",
         ]
         Resource = [
           "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*",
-          "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
         ]
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
       },
+      {
+        Sid    = "DenyGuardDutyNotificationQueueChange"
+        Effect = "Deny"
+        Action = [
+          "sqs:AddPermission",
+          "sqs:DeleteMessage",
+          "sqs:DeleteQueue",
+          "sqs:PurgeQueue",
+          "sqs:RemovePermission",
+          "sqs:SetQueueAttributes",
+          "sqs:StartMessageMoveTask",
+        ]
+        Resource = "arn:aws:sqs:*:*:tabp-security-sec-guardduty-*"
+        Condition = {
+          ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
+          Null       = { "aws:AssumedRoot" = "true" }
+        }
+      },
+      {
+        Sid      = "DenyGuardDutyNotificationKeyChange"
+        Effect   = "Deny"
+        Action   = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+        Resource = "arn:aws:kms:*:*:key/*"
+        Condition = {
+          ArnNotLike               = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
+          "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-security-sec-guardduty-*" }
+        }
+      },
+      {
+        Sid       = "DenyGuardDutyNotificationAliasChange"
+        Effect    = "Deny"
+        Action    = ["kms:DeleteAlias", "kms:UpdateAlias"]
+        Resource  = "arn:aws:kms:*:*:alias/tabp-security-sec-guardduty-*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
     ]
-    error_message = "deny-detection-stop の文が、security-tooling/ADR-0201 の Action・Resource・例外と違います（例外は security のアカウントの CI の apply の role だけ、trail の停止と削除は例外なし、break-glass は例外にしない。PLAN-ORG-05）。"
+    error_message = "deny-detection-stop の文が、security-tooling/ADR-0201 の Action・Resource・例外と違います（例外は security のアカウントの CI の apply の role だけ、trail の停止と削除は例外なし、dead-letter queue の文は sts:AssumeRoot の root のセッションも除く、break-glass は例外にしない。PLAN-ORG-04・PLAN-ORG-05）。"
   }
 }
 
@@ -1013,7 +1061,10 @@ run "detection_scp_project" {
       "arn:aws:kms:*:*:key/*",
       "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
       "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
-      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd"],
+      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*"],
+      "arn:aws:sqs:*:*:other-security-sec-guardduty-*",
+      "arn:aws:kms:*:*:key/*",
+      "arn:aws:kms:*:*:alias/other-security-sec-guardduty-*",
     ]
     error_message = "deny-detection-stop の Resource が project から組まれていません。"
   }
@@ -1024,8 +1075,21 @@ run "detection_scp_project" {
   }
 
   assert {
+    condition = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition if s.Sid == "DenyGuardDutyNotificationQueueChange"] == [{
+      ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/other-security-ci-apply" }
+      Null       = { "aws:AssumedRoot" = "true" }
+    }]
+    error_message = "DenyGuardDutyNotificationQueueChange の条件が、project から組んだ例外の role と、sts:AssumeRoot の root のセッションの除外の2つではありません。"
+  }
+
+  assert {
     condition     = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition["ForAnyValue:StringLike"] if s.Sid == "DenyTrailKeyChange"] == [{ "kms:ResourceAliases" = "alias/other-security-sec-cloudtrail-logs*" }]
     error_message = "deny-detection-stop の鍵の alias の条件が project から組まれていません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition["ForAnyValue:StringLike"] if s.Sid == "DenyGuardDutyNotificationKeyChange"] == [{ "kms:ResourceAliases" = "alias/other-security-sec-guardduty-*" }]
+    error_message = "deny-detection-stop の通知の鍵の alias の条件が project から組まれていません。"
   }
 }
 
@@ -1104,6 +1168,25 @@ run "bootstrap_member_envs" {
   assert {
     condition     = keys(output.bootstrapping_account_ids) == ["dev", "prd", "stg"]
     error_message = "bootstrapping_account_ids が、立ち上げ中の dev・stg・prd だけを返していません。"
+  }
+}
+
+# 立ち上げ中のアカウントが無い形（env/admin/identity の値）。
+run "bootstrap_closed" {
+  command = apply
+
+  variables {
+    bootstrapping = []
+  }
+
+  assert {
+    condition = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-state-write" } == {
+      "deny-state-write/security"               = "ou-exam-security"
+      "deny-state-write/workloads"              = "ou-exam-workload"
+      "deny-state-write/sandbox"                = "ou-exam-sandboxx"
+      "deny-state-write/policy-staging-sandbox" = "ou-exam-stagingx"
+    }
+    error_message = "deny-state-write は、立ち上げ中のアカウントが無くても Security・Workloads・Sandbox と PolicyStaging の写しに付きます（organization-baseline/ADR-0101 決定10）。"
   }
 }
 

@@ -120,6 +120,24 @@ endef
 CI_TEST_WORK = $(abspath $(CI_PLAN_DIR)/test-$(1)-$(2))
 CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 
+# $(1)=env $(2)=use case。state-backend の検証の中身（scripts/replica-probe-state-backend）の段。CI_TEST が、drift と destroy の
+# 間で呼ぶ。段の名前は、宣言（scripts/replica-test/expected/<use case>.json）の probes と同じ字面で、同じ順に書く。
+# usecase を足すときは、同じ形の CI_TEST_PROBES_<use case> と、binary（scripts/replica-probe-<use case>）を足す。段の行と宣言の probes の
+# 一致は make replica-decl-check が見る（1行に段を1つだけ呼び、$$common に flag・"$$run" と "$$region"・make の変数・abspath・字面の語だけを続け、
+# 失敗を `|| true;` で受ける形のほかは読めない行にする）。binary が無ければ CI_TEST はビルドで止まる。
+define CI_TEST_PROBES_state-backend
+$$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
+	$$pb e2e $$common -region "$$region" || true; \
+	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
+endef
+
+# $(1)=env $(2)=use case。audit-evidence の検証の中身（scripts/replica-probe-audit-evidence）の段。
+define CI_TEST_PROBES_audit-evidence
+$$pb retention $$common -region "$$region" || true; \
+	$$pb delivery $$common -region "$$region" || true; \
+	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
+endef
+
 # $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
@@ -127,23 +145,23 @@ CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 @$(call BUILD_SCRIPT_HOST,replica-test)
+@$(call BUILD_SCRIPT_HOST,replica-probe-$(2))
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
 	run=$$(./$(SCRIPT_BIN)/replica-test project -decl "$(call CI_TEST_DECL,$(2))" -work "$(call CI_TEST_WORK,$(1),$(2))"); \
 	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
+	pb="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-probe-$(2)"; \
 	common="-decl $(call CI_TEST_DECL,$(2)) -run $$run -work $(call CI_TEST_WORK,$(1),$(2))"; \
 	fixture="-fixture $(abspath usecases/$(2)/tests/integration/replica)"; \
 	role="-role-arn arn:aws:iam::$$CI_ACCOUNT_ID:role/$(TF_LOCAL_PROFILE)"; \
 	$$rt apply $$common -region "$$region" $$fixture -lock $(abspath usecases/$(2)/reference/.terraform.lock.hcl) $$role || true; \
 	$$rt present $$common -region "$$region" || true; \
 	$$rt drift $$common -region "$$region" $$fixture $$role || true; \
-	$$rt backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
-	$$rt e2e $$common -region "$$region" || true; \
-	$$rt deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true; \
+	$(call CI_TEST_PROBES_$(2),$(1),$(2)) \
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
 	$$rt empty-versions $$common -region "$$region" || true; \
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
 	$$rt residue $$common -region "$$region" || true; \
-	./$(SCRIPT_BIN)/replica-test verdict -work $(call CI_TEST_WORK,$(1),$(2))
+	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))
 endef
 
 # 掃除の入口の作業の置き場（replica-test leftovers・postcheck と sandbox-cleanup の -work。絶対パス）。検証の入口の置き場とは分ける。
@@ -564,6 +582,11 @@ ci-unlock-sandbox-workload:
 ci-test-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
 ci-test-sandbox-state-backend:
 	@$(call CI_TEST,sandbox,state-backend)
+
+.PHONY: ci-test-sandbox-audit-evidence ## [CI] sandbox アカウントで audit-evidence の実環境テストの複製を作り、照らし、消す
+ci-test-sandbox-audit-evidence: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
+ci-test-sandbox-audit-evidence:
+	@$(call CI_TEST,sandbox,audit-evidence)
 
 .PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
 ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)

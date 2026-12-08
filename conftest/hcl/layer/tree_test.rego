@@ -152,6 +152,7 @@ tree_decl := {
 			}
 		}
 	},
+	"fixture_internals": {},
 	"inline_owned": {
 		"aws_route_table": {
 			"route": "経路を排他に持つ"

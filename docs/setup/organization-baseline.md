@@ -178,9 +178,10 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 
 2. 1 の確認が `✅` になった後に、sandbox の break-glass の role の profile で、PolicyStaging の SCP の文が拒むべき要求を、文ごとに少なくとも1つ打つ。入口は sandbox の配置を見ないので、1 の後に行う。資格情報が ACTIVE の sandbox のアカウントの break-glass の role のセッションでなければ、1つも打たずに止まる
    - profile は、3.6 と同じく break-glass の user の profile を `source_profile` に、sandbox のアカウントの break-glass の role を `role_arn` に持つ。break-glass の使用なので、security の通知が届く。使った日と目的を Pull Request に書く
-   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。deny-detection-stop の文は、sandbox に無い名前の detector の filter・Inspector の filter・Security Hub の集約・Config の集約・trail・Log Group・alarm・role を名指す。`DenyProdResources` は prd のアカウントの存在しない Lambda の関数の読み取り）である。prd のアカウントの ID は、管理アカウントが RAM で組織へ共有するメンバーアカウントの ID の parameter（3.11）から読むので、profile の region はその parameter の region に揃える。読めなければ、prd を名指す要求だけを打たずに `❌` を出す。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
+   - 要求はどれも、拒まれなければ何も変えない形（存在しない名前を名指す要求や読み取り。deny-detection-stop の文は、sandbox に無い名前の detector の filter・Inspector の filter・Security Hub の集約・Config の集約・trail・Log Group・alarm・role を名指す）である。対象の名前が在るなど、その前提が崩れているか読めなければ、打たずに `❌` を出す
    - 拒否の code（`AccessDenied`・`AccessDeniedException`）と操作の名前が一致し、応答が載せる拒まれた Action が要求の Action で、policy の種類が SCP の明示の拒否のときだけ `✅` にする。policy の種類を載せない拒否、拒まれなかった要求、拒否でない失敗は `❌` にする。どの付け先の SCP が拒んだかは応答に無いので、`✅` は 1 の配置と合わせて読む
    - 試さない文と policy を、理由を添えて出す。試す一覧が `policies.tf` の文と合わなければ（PolicyStaging の SCP の文が、試す要求と試さない理由のどちらも持たない、試す要求の Action か名前が文に当たらないなど）、1つも打たずに 2 で終わる
+   - PolicyStaging で試している SCP の文が無いとき（どの文も試さない理由を持つか、PolicyStaging に SCP が付かないとき）は、要求を1つも打たず、資格情報が sandbox の break-glass の role のセッションであることの `✅`・`❌` の行と、試さない文と policy の一覧を出し、「PolicyStaging の SCP の拒否を試す要求はありません」で 2 で終わる。前提の行と一覧は、3 と 5 に使う。前提が `❌` のときも 2 で終わり、最後の行に前提が成り立たないことを添える。アカウントの情報を読めなければ、その行を `❌` にし、読み取りの失敗を最後の行に出して 2 で終わる
 
    ```sh
    make setup-organization-baseline-staging-probe PROFILE=<sandbox の break-glass の role の profile>
@@ -189,13 +190,10 @@ PolicyStaging に付けた policy の付け先を広げる変更の前に行う�
 3. Identity Center の到達は、人が AWS access portal から sandbox の permission set に入って確かめる。break-glass の到達は、2 の入口がその role のセッションで動いたことで確かめる。GitHub の OIDC の到達は、sandbox の identity root の取り込みの後に、昇格の Pull Request の `sandbox-apply` が緑になることで確かめる（[member-bootstrap 手順書](member-bootstrap.md) の 3.3）。見るのは、1 の確認の後から 4 の昇格の apply の前までに走った `sandbox-apply` である。sandbox を移す変更を運ぶ昇格の Pull Request の `sandbox-apply` は、移す apply より前に走るので数えない。4 の変更を運ぶ昇格の Pull Request の `sandbox-apply` は、1 の確認の後に走ったものに限り数える（先に走っていれば、1 の確認の後に走らせ直す）
 4. sandbox のアカウントを Sandbox へ戻す変更を昇格する
 5. 1 と 2 の `✅`・`❌` の行、2 が出す試さない文と policy の一覧、3 の結果を、付け先を広げる Pull Request に書く
-6. protect-log-vault を Security へ広げる変更では、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、log-archive の read-only の profile で、書き手の配信が保管庫へ届き続けていること（[audit-evidence 手順書](audit-evidence.md) 3節。配信の途絶の alarm が OK）を確かめる。入口が読む object は広げる前から在るものなので、広げた後の配信はその alarm の行で見る。audit-evidence 手順書 2節の確認は alarm が ALARM（書き手の前）であることを求めるので、ここでは使わない。複製の到達は、同じ入口の複製の失敗と滞りの alarm が ALARM でない行（Config の配信元が在るとき）で見る。`❌` があるか alarm が鳴れば、protect-log-vault を外す変更を昇格する
 
-   ```sh
-   make setup-audit-evidence-writer-check PROFILE=<log-archive の read-only の profile>
-   ```
+resource を持つアカウントの組織の path で別の OU の resource を拒む SCP の文（`data-perimeter-prod-resources`）は、PolicyStaging では試さない。最終の付け先へ広げた後に、付け先を変えた apply の後に走った dev・stg の CI の plan と apply と、sandbox の `sandbox-apply` が成功することを確かめ、通らなければ外す変更を昇格する。確かめた run を付け先を広げた Pull Request に書く。付け先を変えた apply の後にそれらの run が無いうちは、確かめは済んでいない（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。state Bucket の object の書き込みを拒む SCP の文（`deny-state-write`）も、例外が試しの主体を含むので PolicyStaging では試さない。最終の付け先へ広げた後に、付け先を変えた apply の後に走った security・log-archive・dev・stg・prd の CI の apply と、sandbox の `sandbox-apply` が成功することを確かめ、通らなければ外す変更を昇格する。確かめた run を付け先を広げた Pull Request に書く。付け先を変えた apply の後にそれらの run が無いうちは、確かめは済んでいない（同 決定11）。`sandbox-apply` が state の書き込みで落ち、外す変更の昇格がその `sandbox-apply` に塞がれたときに限り、最後の手段として、管理アカウントの人が、付いているすべての付け先（Security・Workloads・Sandbox・PolicyStaging）から `deny-state-write` を手で外す（管理アカウントの主体は SCP を受けない）。外す変更の Pull Request を先に開いておき、手で外してからその昇格の apply までの間に、ほかの変更を管理アカウントへ昇格しない（宣言が付け直す）。外した後、何をどの付け先から外したかを CloudTrail の記録（`DetachPolicy`。Organizations の記録は us-east-1 に在る）で確かめて Pull Request に書き、外す変更を昇格して宣言を揃える。deny-detection-stop の鍵と alias の文（`DenyTrailKeyChange`・`DenyTrailAliasChange`・`DenyGuardDutyNotificationKeyChange`・`DenyGuardDutyNotificationAliasChange`）も PolicyStaging では試さない。鍵の文は alias の付いた仮の鍵が要り、alias の文は鍵の ARN を持つ要求にだけ当たるからである。dead-letter queue の文（`DenyGuardDutyNotificationQueueChange`）も試さない。守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていないからである。これらの文の拒否は広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）が文書を見る（[security-tooling/ADR-0201](../../usecases/security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
 
-protect-log-vault の Bucket・inventory・鍵・alias の文は、PolicyStaging では試さない。保管庫の名前の仮の resource が在って初めて当たる文で、鍵の alias は PolicyStaging の中では付けられず、仮の鍵を用意できないからである。同じ policy の resource policy の文と複製の role の PassRole の文も試さない（理由は [audit-evidence/ADR-0105](../../usecases/audit-evidence/docs/adr/0105-vault-config-changed-only-by-ci-apply.md) の検証方法）。これらの文の拒否は実環境では試さず、Policy Test（`PLAN-ORG-11`）が文書を見る。deny-detection-stop の鍵と alias の文（`DenyTrailKeyChange`・`DenyTrailAliasChange`）も PolicyStaging では試さない。鍵の文は alias の付いた仮の鍵が要り、alias の文は鍵の ARN を持つ要求にだけ当たるからである。これらの文の拒否は広げた後も実環境では試さず、Policy Test（`PLAN-ORG-12`）が文書を見る（[security-tooling/ADR-0201](../../usecases/security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）。6 は、広げた後に書き手の配信が途絶えていないことを alarm で確かめる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。declarative policy は、付ける前に account status report で影響を見る（3.15。3.9 の EC2 の信頼アクセスが前提）。RCP は PolicyStaging では本番の文を試せないので、付けた直後に読み取りで確かめ、通らなければ外す変更を昇格する。
+`protect-log-vault` の付け先を広げる変更の後は、昇格の apply から配信の途絶の alarm の評価（1時間）を経た後に、広げた時刻を `SINCE` に UTC で渡して、[audit-evidence 手順書](audit-evidence.md) 3節の書き手の後の確認を行う。その時刻以後の Config の object か replica がまだ無いことだけを示す `❌` は、取り外しの根拠にせず、時間を置いて実行し直す（同 3節。Config の履歴は6時間ごとに届く）。ほかの行に `❌` があるか alarm が鳴れば、`protect-log-vault` を外す変更を昇格する（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定11）。
 
 ### 3.8 メンバーアカウントを作る
 
@@ -274,11 +272,30 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 6. 次の CI の plan が変更を示さないことを確かめる
 7. 3.6 の試験を1回行う
 8. `make bootstrap-verify PROFILE=<project>-read-only STAGE=iam-users` が `NG 0 件` を出すことを確かめる（[bootstrap 手順書](bootstrap.md#一時-iam-user-の削除)。CloudTrail を読む暫定の IAM user を作っていたなら、先に消す）
-9. 下の「plan と apply の全文を読む」を、そのアカウントの plan の出力の Bucket の `pr/`・`branch/`・`apply/` と apply の出力の Bucket の object の各1つ（そのアカウントに出力の鍵を当てた後の run が書いたもの。当てる前の版は state の鍵で暗号化されたまま残る）で行い、全文を読めることを確かめる。続けて、同じ object を `<project>-read-only` の profile で読むと `AccessDenied` になること、`<project>-terraform-plan` の profile で state Bucket の `identity/terraform.tfstate` を読むと `AccessDenied` になることを確かめる。管理アカウントでは、`organization_admin` の一時の profile でも出力の object が `AccessDenied` になることを確かめる。結果は env の名前と成否だけを Pull Request に書く
+9. アカウントごとに、次の入口が `✅` だけを出すことを確かめる。先に、下の「plan と apply の全文を読む」の手順2 で、そのアカウントの `<project>-terraform-plan` の一時の profile を置く。管理アカウントでは、[organization_admin の一時の profile](#organization_admin-の一時の-profile) も置き、`DENY_PROFILES` にコンマで続ける
+
+   ```sh
+   # メンバーアカウント
+   make setup-organization-baseline-output-read-check PROFILE=<project>-terraform-plan-temp DENY_PROFILES=<そのアカウントの read-only の profile> MEMBER_ENV=<env>
+   # 管理アカウント
+   make setup-organization-baseline-output-read-check PROFILE=<project>-terraform-plan-temp DENY_PROFILES=<project>-read-only,<project>-org-admin-temp MEMBER_ENV=admin
+   ```
+
+   `PROFILE` と `DENY_PROFILES` は、どれも `MEMBER_ENV` のアカウントの role の profile にする。上の日常の profile（`<project>-read-only`）は管理アカウントのものなので、メンバーアカウントでは、そのアカウントの `<project>-read-only` で作った profile を渡す（3.15 の手順3 と同じ profile。無ければ、日常の profile と同じ `aws configure sso --profile <名前>` で、アカウントにそのメンバーアカウント、role に `<project>-read-only` を選んで作る）
+
+   - 入口は、そのアカウントの CI の入口が全文を置く先（plan の `pr/`、drift の `branch/`、apply の `apply/`。identity root と workload root のそれぞれ）ごとに、最新の全文を選ぶ。sandbox は plan と drift の入口を持たないので、apply の2つだけを見る
+   - 全文を `<project>-terraform-plan` の role が取り出せ、出力の鍵で暗号化されていること。同じ全文を `DENY_PROFILES` の role が読むと `AccessDenied` になること。`<project>-terraform-plan` の role が、state Bucket の identity root の state を読むと `AccessDenied` になること
+   - `PROFILE` が `<project>-terraform-plan` の role でないとき、`DENY_PROFILES` に `<project>-read-only`（管理アカウントでは `<project>-organization-admin` も）の role が無いときは、S3 を読まずに終わる
+   - `object が在る` の行が `❌` なら、その入口の run（出力の鍵を当てた後のもの。当てる前の版は state の鍵で暗号化されたまま残り、`取り出せる` の行が `❌` になる）を待ってやり直す
+   - 最後の行が `❌ 確認に通らない項目があります` なら、確かめは終わっていて、上の `❌` の行が通らなかった項目である。最後の行がそれ以外の `❌` の診断（aws の失敗、読めない応答、宣言の読みの失敗）なら、そこで止まっていて、先に `✅` の行が出ていても確かめは終わっていない（資格情報の期限、profile の名前、網を見てやり直す）
+
+   入口は読み取りだけを行い、全文を手元のファイルに書かない。Bucket の名前・アカウントの ID・key は入口が組み、出力に出さない。入口が見るのは、最新の全文を取り出せることと拒まれることまでで、取り出した中身が、ログが名指す run の全文であることは見ない。資格情報のアカウントは、Bucket の名前（env とアカウントを含む）が在ることでだけ確かめる。終えたら、「plan と apply の全文を読む」の手順5 のとおりに `[<project>-terraform-plan-temp]` を消す。管理アカウントでは、[organization_admin の一時の profile](#organization_admin-の一時の-profile) の手順4・5 のとおりに `[<project>-org-admin-temp]` も消す。結果は env の名前と成否だけを Pull Request に書く
 
 #### plan と apply の全文を読む
 
 CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に名指す `<project>-terraform-plan` の permission set の role で読む（[state-backend/ADR-0201](../../usecases/state-backend/docs/adr/0201-plan-output-bucket.md) 決定10）。Key Policy は role の名前の pattern（`AWSReservedSSO_<project>-terraform-plan_*`）で名指すので、名前が `<project>-terraform-plan_` で始まる別の permission set を作って割り当てれば、その role も読める（同 決定10 の但し書き）。`<project>-terraform-plan` は日常の profile にしない（[organization-baseline/ADR-0204](../../usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md) 決定7）。
+
+特定の run の全文を人が読むときの手順である（失敗の診断、plan の差分の読み直し）。読めることと読めないことの確かめは、上の手順9 の入口で行う。
 
 1. 読む run のログから、`全文: key=<key> sha256=<値>` の行を探す。Bucket は、plan の job（`pr/`・`branch/`・`apply/` の key）なら plan の出力の Bucket（`<project>-<env>-tfplan-<アカウントID>-<region>-an`）、workload root の apply の job なら apply の出力の Bucket（`<project>-<env>-tfapply-<アカウントID>-<region>-an`）である
 2. [organization_admin の一時の profile](#organization_admin-の一時の-profile) の手順1・2 と同じ形で、そのアカウントの `<project>-terraform-plan` の「Access keys」から一時の profile を置く。節の名前は `[<project>-terraform-plan-temp]` にする

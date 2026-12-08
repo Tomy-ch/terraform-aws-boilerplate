@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,12 +15,12 @@ import (
 )
 
 func resultPath(step string) string {
-	return filepath.Join(work, resultsDir, step)
+	return filepath.Join(work, replica.ResultsDir, step)
 }
 
 func allResults(h *harness, code string) {
-	for _, s := range steps {
-		h.fs.files[resultPath(s)] = []byte(code + "\n")
+	for _, s := range testSteps {
+		h.fs.Files[resultPath(s)] = []byte(code + "\n")
 	}
 }
 
@@ -44,7 +47,7 @@ func Test_options_step(t *testing.T) {
 		})
 	}
 
-	t.Run("modeFlags の段の入口が結果を置く段と steps が過不足なく一致する", func(t *testing.T) {
+	t.Run("modeFlags の段の入口が結果を置く段と、検証の driver が名前を持つ段が過不足なく一致する", func(t *testing.T) {
 		t.Parallel()
 
 		var got []string
@@ -63,78 +66,7 @@ func Test_options_step(t *testing.T) {
 			}
 		}
 
-		assert.ElementsMatch(t, steps, got)
-	})
-}
-
-func Test_writeResult(t *testing.T) {
-	t.Parallel()
-
-	t.Run("終了コードを results/<段> へ書く", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-
-		require.NoError(t, writeResult(h.d, work, "e2e", 1))
-		assert.Equal(t, "1\n", string(h.fs.files[resultPath("e2e")]))
-		assert.Equal(t, []string{filepath.Join(work, resultsDir)}, h.fs.dirs)
-	})
-
-	t.Run("apply も、ほかの段の結果を変えない", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		allResults(h, "0")
-
-		require.NoError(t, writeResult(h.d, work, "apply", 1))
-
-		for _, s := range steps[1:] {
-			assert.Equal(t, "0\n", string(h.fs.files[resultPath(s)]), s)
-		}
-	})
-
-	t.Run("置き場を作れなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failMkdir = true
-
-		require.ErrorIs(t, writeResult(h.d, work, "e2e", 0), errPrecondition)
-	})
-
-	t.Run("書けなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failWrite[resultPath("e2e")] = true
-
-		require.ErrorIs(t, writeResult(h.d, work, "e2e", 0), errPrecondition)
-	})
-}
-
-func Test_resetResults(t *testing.T) {
-	t.Parallel()
-
-	t.Run("前の run の結果を、すべての段で2に置き直す", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		allResults(h, "0")
-
-		require.NoError(t, resetResults(h.d, work))
-
-		for _, s := range steps {
-			assert.Equal(t, "2\n", string(h.fs.files[resultPath(s)]), s)
-		}
-	})
-
-	t.Run("1つでも置き直せなければ errPrecondition", func(t *testing.T) {
-		t.Parallel()
-
-		h := newHarness(t, nil)
-		h.fs.failWrite[resultPath("residue")] = true
-
-		require.ErrorIs(t, resetResults(h.d, work), errPrecondition)
+		assert.ElementsMatch(t, replica.CommonSteps(), got)
 	})
 }
 
@@ -149,22 +81,22 @@ func Test_verdict(t *testing.T) {
 
 		var out bytes.Buffer
 
-		require.NoError(t, verdict(h.d, work, &out))
+		require.NoError(t, verdict(h.d, work, testSteps, &out))
 		assert.Equal(t, "✅ apply: 0\n✅ present: 0\n✅ drift: 0\n✅ backend-write: 0\n✅ e2e: 0\n✅ deny: 0\n"+
 			"✅ destroy-not-empty: 0\n✅ empty-versions: 0\n✅ destroy-clean: 0\n✅ residue: 0\n", out.String())
 		assertPublic(t, out.String())
 	})
 
-	t.Run("最も悪い値が1なら errNG", func(t *testing.T) {
+	t.Run("最も悪い値が1なら replica.ErrNG", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		h.fs.files[resultPath("deny")] = []byte("1\n")
+		h.fs.Files[resultPath("deny")] = []byte("1\n")
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errNG)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), replica.ErrNG)
 		assert.Contains(t, out.String(), "❌ deny: 1\n")
 	})
 
@@ -173,11 +105,11 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "1")
-		h.fs.files[resultPath("residue")] = []byte("2\n")
+		h.fs.Files[resultPath("residue")] = []byte("2\n")
 
-		err := verdict(h.d, work, &bytes.Buffer{})
+		err := verdict(h.d, work, testSteps, &bytes.Buffer{})
 		require.ErrorIs(t, err, errUndecided)
-		assert.NotErrorIs(t, err, errNG)
+		assert.NotErrorIs(t, err, replica.ErrNG)
 	})
 
 	t.Run("結果の無い段は2と読む", func(t *testing.T) {
@@ -185,11 +117,11 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		delete(h.fs.files, resultPath("destroy-clean"))
+		delete(h.fs.Files, resultPath("destroy-clean"))
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ destroy-clean: 結果が無い（2 と読む）\n")
 	})
 
@@ -198,11 +130,11 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		h.fs.files[resultPath("destroy")] = []byte("0\n")
+		h.fs.Files[resultPath("destroy")] = []byte("0\n")
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ 段の名前でない結果が 1 個在る（2 と読む）\n")
 		assertPublic(t, out.String())
 	})
@@ -212,18 +144,30 @@ func Test_verdict(t *testing.T) {
 
 		h := newHarness(t, nil)
 		allResults(h, "0")
-		h.fs.failRead[filepath.Join(work, resultsDir)] = true
+		h.fs.FailRead[filepath.Join(work, replica.ResultsDir)] = true
 
 		var out bytes.Buffer
 
-		require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+		require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 		assert.Contains(t, out.String(), "❌ 段の結果の置き場を読めない（2 と読む）\n")
+	})
+
+	t.Run("段の一覧が空なら、置き場が空の directory でも errUndecided", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readDir = func(string) ([]os.DirEntry, error) { return nil, nil }
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, verdict(h.d, work, nil, &out), errUndecided)
+		assert.Equal(t, "❌ 段の一覧が空（2 と読む）\n", out.String())
 	})
 
 	t.Run("結果が1つも無ければ2", func(t *testing.T) {
 		t.Parallel()
 
-		require.ErrorIs(t, verdict(newHarness(t, nil).d, work, &bytes.Buffer{}), errUndecided)
+		require.ErrorIs(t, verdict(newHarness(t, nil).d, work, testSteps, &bytes.Buffer{}), errUndecided)
 	})
 
 	for name, raw := range map[string]string{"範囲の外の値": "3\n", "負の値": "-1\n", "数でない": "ok\n", "空": ""} {
@@ -232,12 +176,42 @@ func Test_verdict(t *testing.T) {
 
 			h := newHarness(t, nil)
 			allResults(h, "0")
-			h.fs.files[resultPath("e2e")] = []byte(raw)
+			h.fs.Files[resultPath("e2e")] = []byte(raw)
 
 			var out bytes.Buffer
 
-			require.ErrorIs(t, verdict(h.d, work, &out), errUndecided)
+			require.ErrorIs(t, verdict(h.d, work, testSteps, &out), errUndecided)
 			assert.Contains(t, out.String(), "❌ e2e: 2\n")
 		})
 	}
+}
+
+func Test_emit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("形に当たらない行は、そのまま出して true", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.True(t, emit(&out, "✅ backend-write: 0"))
+		assert.Equal(t, "✅ backend-write: 0\n", out.String())
+	})
+
+	t.Run("形に当たる行は、固定の文に置き換えて false", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.False(t, emit(&out, "✅ vpc-deadbeef: 0"))
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+	})
+
+	t.Run("run の字面は見ない（verdict は -run を持たない）", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.True(t, emit(&out, "✅ "+thisRun+": 0"))
+	})
 }

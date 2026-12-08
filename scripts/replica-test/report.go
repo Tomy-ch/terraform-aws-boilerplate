@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -22,11 +24,10 @@ type leftoversReport struct {
 }
 
 // leftoversReport は、照合と同じ列挙と分類で、消してよい余剰と消さない余剰の識別子と理由を、-out のディレクトリ
-// （所有者だけが入れる 0700）の reportFile（0600）へ書きます。公開の面（端末）には種類ごとの件数と報告の path だけを出し、
-// 消さない余剰があれば NG にする。aws は読み取りだけを起動する。-out が所有者のほかに開いたディレクトリか、ディレクトリで
-// なければ書かない。置き場を確かめた後、列挙の前に前の報告を消す —— 呼び出し元が sandbox でないか、列挙か書き込みが
-// 失敗した起動は、前の起動の報告を固定の path に残さない。呼び出し元のアカウントが sandbox（account alias が
-// `<-resident>-sandbox-<アカウントの ID>` の1つだけ）でなければ、列挙せずに errPrecondition にする。
+// （privateDir）の reportFile（0600）へ書きます。公開の面（端末）には種類ごとの件数と報告の path だけを出し、消さない余剰が
+// あれば NG にする。aws は読み取りだけを起動する。置き場（privateDir）を確かめた後、呼び出し元のアカウント（sandboxCaller）を
+// 確かめる前に、前の報告を消す —— 呼び出し元の確かめか、列挙か、書き込みが失敗した起動は、前の起動の報告を固定の path に
+// 残さない。
 func (j *job) leftoversReport() error {
 	if err := j.privateDir(j.o.out); err != nil {
 		return err
@@ -34,14 +35,14 @@ func (j *job) leftoversReport() error {
 
 	path := filepath.Join(j.o.out, reportFile)
 	if err := j.d.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return xerrors.Wrap(errPrecondition, "前の報告を消せません")
+		return xerrors.Wrap(replica.ErrPrecondition, "前の報告を消せません")
 	}
 
 	if err := j.sandboxCaller(); err != nil {
 		return err
 	}
 
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region, memberVPCs(nil, ""))
 	if err != nil {
 		return err
 	}
@@ -53,47 +54,66 @@ func (j *job) leftoversReport() error {
 
 	raw, err := json.MarshalIndent(leftoversReport{Leftovers: set, Undeletable: kept}, "", "  ")
 	if err != nil {
-		return xerrors.Wrap(errPrecondition, "報告を組めません")
+		return xerrors.Wrap(replica.ErrPrecondition, "報告を組めません")
 	}
 
 	if err := j.d.writeFile(path, append(raw, '\n'), 0o600); err != nil {
-		return xerrors.Wrap(errPrecondition, "報告を書けません")
+		return xerrors.Wrap(replica.ErrPrecondition, "報告を書けません")
 	}
 
-	counts := map[string]int{"s3-bucket": len(set.Buckets), "iam-role": len(set.Roles), "kms-alias": len(set.Aliases), "kms-key": len(set.Keys)}
-	for _, t := range resourceTypes {
-		j.r.ok("消してよい余剰", residueFields(t, "", counts[t])...)
+	for _, t := range j.decl.DeclaredKinds() {
+		j.r.OK("消してよい余剰", residueFields(t, "", len(set.IDs(t)))...)
 	}
 
-	for _, t := range resourceTypes {
+	for _, t := range j.decl.DeclaredKinds() {
 		if n := set.Undeletable[t]; n > 0 {
-			j.r.fail("消さない余剰（識別子と理由は報告にある）", residueFields(t, "", n)...)
+			j.r.Fail("消さない余剰（識別子と理由は報告にある）", residueFields(t, "", n)...)
 		}
 	}
 
-	fmt.Fprintln(j.r.out, "報告: "+path)
+	// 所有者の端末にだけ出す報告の path なので、公開の面の形の検査に通さない。
+	fmt.Fprintln(j.local, "報告: "+path)
+
+	// 報告は正の対照を持たない。空の一覧を受ける種類の空は、別の region を指した起動や、拒否が黙って空にした列挙と区別できない。
+	unproven := false
+
+	for _, name := range j.decl.DeclaredKinds() {
+		k, _ := replica.LookupKind(name)
+
+		if k.EmptyOK && len(inv.names(k.Name))+len(inv.found(k.Name)) == 0 {
+			j.r.Line("⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）", residueFields(k.Name, "", 0))
+
+			unproven = true
+		}
+	}
+
+	if unproven {
+		j.r.Line("⚠️ 空の列挙は、残っていないことを示さない。検証の run の residue の結果を見る", nil)
+
+		return errUnproven
+	}
 
 	return nil
 }
 
 // privateDir は、dir を 0700 で作り、それが symlink でないディレクトリで、所有者のほかに権限を開いていないことを
-// 確かめます。当たらなければ errPrecondition にする（在るディレクトリの権限は mkdir が変えない）。
+// 確かめます。当たらなければ replica.ErrPrecondition にする（在るディレクトリの権限は mkdir が変えない）。
 func (j *job) privateDir(dir string) error {
 	if err := j.d.mkdirAll(dir, 0o700); err != nil {
-		return xerrors.Wrap(errPrecondition, "報告の置き場を作れません")
+		return xerrors.Wrap(replica.ErrPrecondition, "報告の置き場を作れません")
 	}
 
 	info, err := j.d.lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 {
-		return xerrors.Wrap(errPrecondition, "報告の置き場が、所有者だけが入れるディレクトリ（0700）でない")
+		return xerrors.Wrap(replica.ErrPrecondition, "報告の置き場が、所有者だけが入れるディレクトリ（0700）でない")
 	}
 
 	return nil
 }
 
 // sandboxCaller は、呼び出し元のアカウントの ID（sts get-caller-identity）と account alias（iam list-account-aliases）を
-// 読み、alias がちょうど1つで `<-resident>-sandbox-<その ID>` であることを確かめます。当たらなければ errPrecondition、
-// 読めない応答は errResponse、要求の失敗はそのまま返す。
+// 読み、alias がちょうど1つで `<-resident>-sandbox-<その ID>` であることを確かめます。当たらなければ replica.ErrPrecondition、
+// 読めない応答は replica.ErrResponse、要求の失敗はそのまま返す。
 func (j *job) sandboxCaller() error {
 	raw, err := j.d.aws("sts", "get-caller-identity", "--output", "json")
 	if err != nil {
@@ -103,8 +123,8 @@ func (j *job) sandboxCaller() error {
 	var caller struct {
 		Account string `json:"Account"`
 	}
-	if err := json.Unmarshal(raw, &caller); err != nil || !accountPattern.MatchString(caller.Account) {
-		return xerrors.Wrap(errResponse, "sts get-caller-identity")
+	if err := json.Unmarshal(raw, &caller); err != nil || !replica.AccountPattern.MatchString(caller.Account) {
+		return xerrors.Wrap(replica.ErrResponse, "sts get-caller-identity")
 	}
 
 	raw, err = j.d.aws("iam", "list-account-aliases", "--output", "json")
@@ -116,11 +136,11 @@ func (j *job) sandboxCaller() error {
 		AccountAliases *[]string `json:"AccountAliases"`
 	}
 	if err := json.Unmarshal(raw, &aliases); err != nil || aliases.AccountAliases == nil {
-		return xerrors.Wrap(errResponse, "iam list-account-aliases")
+		return xerrors.Wrap(replica.ErrResponse, "iam list-account-aliases")
 	}
 
 	if want := j.o.resident + "-" + replicaEnv + "-" + caller.Account; len(*aliases.AccountAliases) != 1 || (*aliases.AccountAliases)[0] != want {
-		return xerrors.Wrap(errPrecondition, "呼び出し元のアカウントが検証の器でない（account alias が、-resident・検証の器の env・呼び出し元のアカウントの ID から組んだ1つだけでない）")
+		return xerrors.Wrap(replica.ErrPrecondition, "呼び出し元のアカウントが検証の器でない（account alias が、-resident・検証の器の env・呼び出し元のアカウントの ID から組んだ1つだけでない）")
 	}
 
 	return nil
