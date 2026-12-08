@@ -109,6 +109,9 @@
       "aws_sns_topic_policy": [
         "policy"
       ],
+      "aws_sqs_queue_policy": [
+        "policy"
+      ],
       "aws_cloudwatch_log_resource_policy": [
         "policy_document"
       ],

@@ -94,6 +94,8 @@ n_count_alarm(kind) := rc(nd.alarms[kind], "aws_cloudwatch_metric_alarm", object
 	"threshold": 1,
 	"comparison_operator": "GreaterThanOrEqualToThreshold",
 	"metric_query": [],
+	"unit": null,
+	"extended_statistic": null,
 }))
 
 n_metric(metric_name) := [{"dimensions": {"RuleName": "tabp-security-sec-guardduty"}, "metric_name": metric_name, "namespace": "AWS/Events", "period": 300, "stat": "Sum", "unit": null}]
@@ -114,6 +116,8 @@ n_rate_alarm := rc(nd.alarms["success-rate"], "aws_cloudwatch_metric_alarm", obj
 	"threshold": 100,
 	"comparison_operator": "LessThanThreshold",
 	"metric_query": n_queries,
+	"unit": null,
+	"extended_statistic": null,
 }))
 
 # valid（Log Group・role・その policy・鍵の policy）の後ろに、この順で並べる。
@@ -272,7 +276,8 @@ test_violation_notification_target if {
 	n_only("target", "dead_letter_config", [{"arn": "arn:aws:sqs:us-east-1:123456789012:tabp-security-sec-guardduty-dlq"}], "[PLAN-SECTOOL-10]")
 	n_only("target", "dead_letter_config", [{"arn": "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty2-dlq"}], "[PLAN-SECTOOL-10]")
 	n_only("target", "retry_policy", [], "[PLAN-SECTOOL-10]")
-	n_only("target", "retry_policy", [{"maximum_event_age_in_seconds": 60, "maximum_retry_attempts": 0}], "[PLAN-SECTOOL-10]")
+	n_only("target", "retry_policy", [{"maximum_event_age_in_seconds": 60, "maximum_retry_attempts": 185}], "[PLAN-SECTOOL-10]")
+	n_only("target", "retry_policy", [{"maximum_event_age_in_seconds": 86400, "maximum_retry_attempts": 0}], "[PLAN-SECTOOL-10]")
 }
 
 test_violation_notification_target_of_other_rule if {
@@ -289,6 +294,8 @@ test_violation_notification_second_target if {
 test_pass_notification_target_of_unrelated_rule if {
 	other := rc("aws_cloudwatch_event_target.extra", "aws_cloudwatch_event_target", {"rule": "other", "arn": "arn:aws:sns:ap-northeast-1:123456789012:other"})
 	count(n_msgs(array.concat(n_valid, [other]))) == 0
+	same_name_other_bus := rc("aws_cloudwatch_event_target.extra", "aws_cloudwatch_event_target", {"rule": "tabp-security-sec-guardduty", "event_bus_name": "custom", "arn": "arn:aws:sns:ap-northeast-1:123456789012:other"})
+	count(n_msgs(array.concat(n_valid, [same_name_other_bus]))) == 0
 }
 
 test_violation_notification_queue if {
@@ -346,6 +353,16 @@ test_violation_notification_queue_policy_unreadable if {
 	}
 }
 
+# Statement を持たない文書と、Effect を持たない文は、Allow と Deny のどちらの規則にも当たらずに通りうる。
+test_violation_notification_queue_policy_without_statements if {
+	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
+	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{\"Statement\":{}}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
+	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "[]")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [nd.queue_policy])}
+	n_policy_msgs([]) == {n_allow_msg, n_other_msg}
+	n_policy_msgs([n_sender, n_transport, {}]) == {n_other_msg}
+	n_policy_msgs([n_sender, n_transport, {"Principal": "*", "Action": "sqs:*", "Resource": "*"}]) == {n_other_msg}
+}
+
 test_violation_notification_queue_policy_statement_not_object if {
 	sprintf("[PLAN-SECTOOL-11] %s の文が、オブジェクトではありません", [nd.queue_policy]) in n_policy_msgs([n_sender, n_transport, "x"])
 }
@@ -397,6 +414,10 @@ test_violation_notification_count_alarms if {
 		n_only(kind, "ok_actions", ["arn:aws:sns:us-east-1:123456789012:tabp-security-ops-notification-us-east-1"], "[PLAN-SECTOOL-12]")
 		n_only(kind, "insufficient_data_actions", [n_topic, "arn:aws:sns:ap-northeast-1:123456789012:other"], "[PLAN-SECTOOL-12]")
 		n_only(kind, "alarm_name", "tabp-security-sec-guardduty2-x", "[PLAN-SECTOOL-12]")
+		n_only(kind, "unit", "Bytes", "[PLAN-SECTOOL-12]")
+		n_only(kind, "extended_statistic", "p99", "[PLAN-SECTOOL-12]")
+		n_only(kind, "datapoints_to_alarm", 2, "[PLAN-SECTOOL-12]")
+		n_only(kind, "metric_query", n_queries, "[PLAN-SECTOOL-12]")
 	}
 }
 
@@ -412,6 +433,11 @@ test_violation_notification_rate_alarm if {
 	n_only("success-rate", "treat_missing_data", "breaching", "[PLAN-SECTOOL-12]")
 	n_only("success-rate", "metric_name", "FailedInvocations", "[PLAN-SECTOOL-12]")
 	n_only("success-rate", "alarm_actions", [], "[PLAN-SECTOOL-12]")
+	n_only("success-rate", "namespace", "AWS/Events", "[PLAN-SECTOOL-12]")
+	n_only("success-rate", "statistic", "Sum", "[PLAN-SECTOOL-12]")
+	n_only("success-rate", "period", 300, "[PLAN-SECTOOL-12]")
+	n_only("success-rate", "dimensions", {"RuleName": "tabp-security-sec-guardduty"}, "[PLAN-SECTOOL-12]")
+	n_only("success-rate", "unit", "Percent", "[PLAN-SECTOOL-12]")
 }
 
 n_rate_msg := sprintf("[PLAN-SECTOOL-12] %s の式が、rule tabp-security-sec-guardduty の SuccessfulInvocationAttempts と InvocationAttempts の 300 秒の合計の百分率ではありません", [nd.alarms["success-rate"]])
@@ -427,6 +453,9 @@ test_violation_notification_rate_queries if {
 		json.patch(n_queries, [{"op": "replace", "path": "/2/metric/0/period", "value": 60}]),
 		json.patch(n_queries, [{"op": "replace", "path": "/1/metric/0/stat", "value": "Average"}]),
 		json.patch(n_queries, [{"op": "replace", "path": "/1/return_data", "value": true}]),
+		json.patch(n_queries, [{"op": "replace", "path": "/1/account_id", "value": "210987654321"}]),
+		json.patch(n_queries, [{"op": "replace", "path": "/0/period", "value": 60}]),
+		json.patch(n_queries, [{"op": "replace", "path": "/2/metric/0/unit", "value": "Bytes"}]),
 		array.concat(n_queries, [{"id": "extra", "expression": "attempts", "return_data": false, "metric": []}]),
 	] {
 		n_msgs(n_with({"success-rate": with_after(n_rate_alarm, "metric_query", qs)})) == {n_rate_msg}
@@ -439,6 +468,9 @@ test_violation_notification_undeclared_in_module if {
 		rc(concat("", [nd.module, "aws_sqs_queue.extra"]), "aws_sqs_queue", {"name": "tabp-security-sec-guardduty2-dlq"}),
 		rc(concat("", [nd.module, "aws_cloudwatch_metric_alarm.extra"]), "aws_cloudwatch_metric_alarm", {"alarm_name": "outside"}),
 		rc(concat("", [nd.module, "aws_sqs_queue_policy.extra"]), "aws_sqs_queue_policy", {"policy": "{}"}),
+		rc(concat("", [nd.module, "aws_cloudwatch_event_target.extra"]), "aws_cloudwatch_event_target", {"rule": "other", "arn": "arn:aws:sns:ap-northeast-1:123456789012:other"}),
+		rc(concat("", [nd.module, "aws_sqs_queue_redrive_policy.extra"]), "aws_sqs_queue_redrive_policy", {"redrive_policy": "{}"}),
+		rc(concat("", [nd.module, "aws_sqs_queue_redrive_allow_policy.extra"]), "aws_sqs_queue_redrive_allow_policy", {"redrive_allow_policy": "{}"}),
 	] {
 		n_msgs(array.concat(n_valid, [x])) == {sprintf("[PLAN-SECTOOL-13] %s の下の %s が、宣言 security_tooling.notification にありません", [nd.module, x.address])}
 	}

@@ -174,6 +174,16 @@ run "rejects_dlq_reader_permission_set_name_with_wildcard" {
   expect_failures = [var.dlq_reader_permission_set_name]
 }
 
+run "rejects_dlq_reader_permission_set_name_with_question_mark" {
+  command = plan
+
+  variables {
+    dlq_reader_permission_set_name = "tabp-terraform-pla?"
+  }
+
+  expect_failures = [var.dlq_reader_permission_set_name]
+}
+
 run "rejects_empty_dlq_reader_permission_set_name" {
   command = plan
 

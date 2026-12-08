@@ -222,8 +222,8 @@ run "delivery_alarms_exact" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.count) + 1 == 4
-    error_message = "alarm が4つではありません。"
+    condition     = keys(aws_cloudwatch_metric_alarm.count) == ["dlq-failed", "dlq-sent", "failed"]
+    error_message = "数える alarm が、failed・dlq-sent・dlq-failed の3つではありません（成功の割合の alarm と合わせて4つ）。"
   }
 }
 
@@ -305,6 +305,16 @@ run "key_in_other_region_fails" {
 
   variables {
     kms_key_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_sqs_queue.dlq]
+}
+
+run "key_in_other_account_fails" {
+  command = plan
+
+  variables {
+    kms_key_arn = "arn:aws:kms:ap-northeast-1:210987654321:key/1234abcd-12ab-34cd-56ef-1234567890ab"
   }
 
   expect_failures = [aws_sqs_queue.dlq]

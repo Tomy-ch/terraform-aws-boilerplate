@@ -118,4 +118,9 @@ run "no_reader_by_default" {
     condition     = [for s in jsondecode(module.finding_dlq_key.key_policy).Statement : s.Sid] == ["AccountKeyAdministration", "SqsSenderEvents", "SqsSenderEventsBySource"]
     error_message = "dlq_reader_permission_set_name を渡さないのに、Key Policy が人に復号を許す文を持っています。"
   }
+
+  assert {
+    condition     = [for s in jsondecode(module.finding_dlq_key.key_policy).Statement : s.Principal if s.Sid != "AccountKeyAdministration"] == [{ Service = "events.amazonaws.com" }, { Service = "events.amazonaws.com" }]
+    error_message = "dlq_reader_permission_set_name を渡さないとき、管理の委任のほかの文の主体が EventBridge だけになっていません。"
+  }
 }

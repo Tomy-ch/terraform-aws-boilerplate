@@ -158,7 +158,7 @@ checked := {
 	"key_alias": ["name"],
 }
 
-alarm_checked := ["alarm_name", "namespace", "metric_name", "dimensions", "statistic", "period", "evaluation_periods", "datapoints_to_alarm", "threshold", "comparison_operator", "treat_missing_data", "actions_enabled", "metric_query", "alarm_actions", "ok_actions", "insufficient_data_actions"]
+alarm_checked := ["alarm_name", "namespace", "metric_name", "dimensions", "statistic", "extended_statistic", "unit", "period", "evaluation_periods", "datapoints_to_alarm", "threshold", "comparison_operator", "treat_missing_data", "actions_enabled", "metric_query", "alarm_actions", "ok_actions", "insufficient_data_actions"]
 
 deny contains msg if {
 	some k, attrs in checked
@@ -264,9 +264,19 @@ deny contains msg if {
 
 # rule の target は宣言した1つだけにする。別の target は、別の宛先へ finding を運ぶ。rule の名前が plan で決まらない target は、
 # この rule に付きうるので同じに扱う。
-may_be_on_rule(c) if object.get(c.rc.change.after, "rule", null) == name
+may_be_on_rule(c) if {
+	object.get(c.rc.change.after, "rule", null) == name
+	not other_bus(c)
+}
 
 may_be_on_rule(c) if lib.unknown_value(object.get(object.get(c.rc.change, "after_unknown", {}), "rule", false))
+
+# event bus が plan で決まらない target は、default の event bus に付きうる。
+other_bus(c) if {
+	bus := object.get(c.rc.change.after, "event_bus_name", null)
+	is_string(bus)
+	bus != "default"
+}
 
 deny contains msg if {
 	is_object(decl)
@@ -330,27 +340,46 @@ transport_statement := {
 
 unsid(s) := object.remove(s, ["Sid"])
 
+# Statement を持たない文書は、下の3つの規則のどれにも当たらずに通る。
 deny contains msg if {
-	stmts := lib.statements(queue_policy)
-	not [unsid(s) | some s in stmts; is_object(s); s.Effect == "Allow"] == [sender_statement]
+	is_object(queue_policy)
+	not is_array(object.get(queue_policy, "Statement", null))
+	msg := sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [decl.queue_policy])
+}
+
+deny contains msg if {
+	not is_object(queue_policy)
+	queue_policy != null
+	msg := sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [decl.queue_policy])
+}
+
+queue_statements := queue_policy.Statement if {
+	is_object(queue_policy)
+	is_array(object.get(queue_policy, "Statement", null))
+}
+
+deny contains msg if {
+	stmts := queue_statements
+	not [unsid(s) | some s in stmts; is_object(s); object.get(s, "Effect", null) == "Allow"] == [sender_statement]
 	msg := sprintf("[PLAN-SECTOOL-11] %s の Allow が、rule %s を要求元とする EventBridge の sqs:SendMessage の1つではありません", [decl.queue_policy, rule_arn])
 }
 
 deny contains msg if {
-	stmts := lib.statements(queue_policy)
-	not [unsid(s) | some s in stmts; is_object(s); s.Effect != "Allow"] == [transport_statement]
+	stmts := queue_statements
+	not [unsid(s) | some s in stmts; is_object(s); object.get(s, "Effect", null) != "Allow"] == [transport_statement]
 	msg := sprintf("[PLAN-SECTOOL-11] %s の Allow のほかの文が、TLS でない要求の Deny の1つではありません", [decl.queue_policy])
 }
 
 deny contains msg if {
-	stmts := lib.statements(queue_policy)
+	stmts := queue_statements
 	some s in stmts
 	not is_object(s)
 	msg := sprintf("[PLAN-SECTOOL-11] %s の文が、オブジェクトではありません", [decl.queue_policy])
 }
 
 # queue policy の親。queue の URL は作成の plan で決まらないので、そのときは configuration の queue_url が、同じ module の
-# 宣言した queue の参照であることを見る（repository-wide/ADR-0402 決定11 のただし書き）。
+# 宣言した queue の参照であることを見る（repository-wide/ADR-0402 決定11 のただし書き）。参照の一覧は式の形を持たないので、
+# 関数や文字列の結合で変形した式は、素の参照と見分けられない。
 module_of(address) := regex.replace(address, `\.?[a-z0-9_]+\.[A-Za-z0-9_-]+(\[[^\]]*\])?$`, "")
 
 local_address(address) := trim_prefix(trim_prefix(address, module_of(address)), ".")
@@ -416,6 +445,8 @@ count_alarm_values(kind) := object.union(common_alarm_values, {
 	"threshold": 1,
 	"comparison_operator": "GreaterThanOrEqualToThreshold",
 	"metric_query": [],
+	"unit": null,
+	"extended_statistic": null,
 })
 
 rate_alarm_values := object.union(common_alarm_values, {
@@ -426,6 +457,9 @@ rate_alarm_values := object.union(common_alarm_values, {
 	"period": null,
 	"threshold": 100,
 	"comparison_operator": "LessThanThreshold",
+	"dimensions": null,
+	"unit": null,
+	"extended_statistic": null,
 })
 
 alarm_values(kind) := count_alarm_values(kind) if count_metrics[kind]
@@ -440,19 +474,21 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-12] %s の %s %v が、%v ではありません", [addr, attr, object.get(a, attr, null), want])
 }
 
-rate_metric(metric_name) := [{"namespace": "AWS/Events", "metric_name": metric_name, "dimensions": {"RuleName": name}, "stat": "Sum", "period": 300}]
+rate_metric(metric_name) := [{"namespace": "AWS/Events", "metric_name": metric_name, "dimensions": {"RuleName": name}, "stat": "Sum", "period": 300, "unit": null}]
 
 rate_queries := {
-	"rate": {"expression": "100 * succeeded / attempts", "return_data": true, "metric": []},
-	"succeeded": {"expression": null, "return_data": false, "metric": rate_metric("SuccessfulInvocationAttempts")},
-	"attempts": {"expression": null, "return_data": false, "metric": rate_metric("InvocationAttempts")},
+	"rate": {"expression": "100 * succeeded / attempts", "return_data": true, "account_id": null, "period": null, "metric": []},
+	"succeeded": {"expression": null, "return_data": false, "account_id": null, "period": null, "metric": rate_metric("SuccessfulInvocationAttempts")},
+	"attempts": {"expression": null, "return_data": false, "account_id": null, "period": null, "metric": rate_metric("InvocationAttempts")},
 }
 
-metric_shape(m) := {k: object.get(m, k, null) | some k in ["namespace", "metric_name", "dimensions", "stat", "period"]}
+metric_shape(m) := {k: object.get(m, k, null) | some k in ["namespace", "metric_name", "dimensions", "stat", "period", "unit"]}
 
 query_shape(q) := {
 	"expression": object.get(q, "expression", null),
 	"return_data": object.get(q, "return_data", null),
+	"account_id": object.get(q, "account_id", null),
+	"period": object.get(q, "period", null),
 	"metric": [metric_shape(m) | some m in object.get(q, "metric", [])],
 }
 
@@ -470,9 +506,10 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-12] %s の式が、rule %s の SuccessfulInvocationAttempts と InvocationAttempts の 300 秒の合計の百分率ではありません", [addr, name])
 }
 
-# 宣言した module の下の rule・target・queue・queue policy・alarm は、宣言と同じ集合にする。SCP deny-detection-stop が守る名前
+# 宣言した module の下の rule・target・queue・queue policy・alarm は、宣言と同じ集合にする。queue の redrive の設定は、
+# 置かない（dead-letter queue は消費者を持たない）ので、宣言に無く、在れば落ちる。SCP deny-detection-stop が守る名前
 # （security-tooling/ADR-0201 決定1）は、宣言した resource の名前の完全一致で見ている。宣言の外の resource は、その外に出うる。
-module_types := {"aws_cloudwatch_event_rule", "aws_cloudwatch_event_target", "aws_sqs_queue", "aws_sqs_queue_policy", "aws_cloudwatch_metric_alarm"}
+module_types := {"aws_cloudwatch_event_rule", "aws_cloudwatch_event_target", "aws_sqs_queue", "aws_sqs_queue_policy", "aws_sqs_queue_redrive_policy", "aws_sqs_queue_redrive_allow_policy", "aws_cloudwatch_metric_alarm"}
 
 deny contains msg if {
 	is_object(decl)
