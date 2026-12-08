@@ -995,10 +995,10 @@ run "detection_scp" {
         }
       },
       {
-        Sid       = "DenyGuardDutyNotificationKeyChange"
-        Effect    = "Deny"
-        Action    = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
-        Resource  = "arn:aws:kms:*:*:key/*"
+        Sid      = "DenyGuardDutyNotificationKeyChange"
+        Effect   = "Deny"
+        Action   = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+        Resource = "arn:aws:kms:*:*:key/*"
         Condition = {
           ArnNotLike               = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
           "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-security-sec-guardduty-*" }
