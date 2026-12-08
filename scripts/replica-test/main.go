@@ -23,6 +23,9 @@
 // 持つ usecase で省けば、何も起動せずに2で終える。apply は fixture を作業ディレクトリの local の state で apply し、
 // `terraform output` から記録（作業ディレクトリの record.json）を書く。後の目的は記録を読み、記録が無ければ（apply が
 // 失敗した）、確かめる目的は何も起動せずに2で終え、後片付けの目的は -run から導ける範囲で続け、そのことを出す。
+// ID で見分ける種類（VPC・subnet・Route Table・Security Group・VPC endpoint）を宣言する usecase は、記録の ID と比べるので、
+// 記録が無ければ present と residue は、見つけたものを出してから2で終える。present は、通ったときに、見えた VPC endpoint の
+// ID の一覧（作業ディレクトリの observed.json。非公開）を書き、residue がその ID を1つずつ名指して読む。
 //
 // aws の書き込みと削除は、この run の複製の資源と、拒まれなければ何も変えない否定の確かめの要求に限る（ADR-0702
 // 決定26・27）。出力は公開の面（run のログ）へ出るので、資源の名前・鍵 ID・ARN・run の値と、terraform と aws の出力を

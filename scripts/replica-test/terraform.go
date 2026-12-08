@@ -76,6 +76,13 @@ func (j *job) apply() error {
 		}
 	}
 
+	// 正の対照が見た ID の一覧も、前の run のものを残さない。
+	if slices.ContainsFunc(idKinds(j.decl), func(k replica.Kind) bool { return k.Identity == replica.ByMembership }) {
+		if err := j.d.remove(filepath.Join(j.o.work, replica.ObservedFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return xerrors.Wrap(replica.ErrPrecondition, "前の run の、正の対照が見た ID の一覧を消せません")
+		}
+	}
+
 	if _, err := j.tf(j.o.fixture, false, "init", "-input=false", "-lockfile=readonly", "-no-color"); err != nil {
 		return err
 	}

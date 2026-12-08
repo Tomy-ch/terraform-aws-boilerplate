@@ -2,6 +2,7 @@ package replicatest_test
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -81,6 +82,52 @@ func TestFakeAWS_Run(t *testing.T) {
 		second, _ := f.Run("kms", "list-keys")
 
 		assert.Equal(t, []string{"first", "last"}, []string{string(first), string(second)})
+	})
+
+	t.Run("引数の全部を繋いだ key の応答は、filter・名指しの ID・region まで合う要求にだけ返す", func(t *testing.T) {
+		t.Parallel()
+
+		const tagged = "ec2 describe-subnets --filters Name=tag:tabp:usecase,Values=u --region r --output json"
+
+		rec := &recorder{TB: t}
+		f := replicatest.NewFakeAWS(rec, map[string]replicatest.Result{tagged: {Out: "tagged"}})
+
+		out, err := f.Run(strings.Fields(tagged)...)
+		require.NoError(t, err)
+		assert.Equal(t, "tagged", string(out))
+		assert.False(t, rec.failed)
+
+		for name, args := range map[string]string{
+			"filter の名前が違う": "ec2 describe-subnets --filters Name=vpc-id,Values=u --region r --output json",
+			"filter の値が違う":  "ec2 describe-subnets --filters Name=tag:tabp:usecase,Values=x --region r --output json",
+			"region が違う":    "ec2 describe-subnets --filters Name=tag:tabp:usecase,Values=u --region x --output json",
+			"region が無い":    "ec2 describe-subnets --filters Name=tag:tabp:usecase,Values=u --output json",
+			"名指しの要求":        "ec2 describe-subnets --subnet-ids u --region r --output json",
+		} {
+			miss := &recorder{TB: t}
+
+			_, err := replicatest.NewFakeAWS(miss, map[string]replicatest.Result{tagged: {Out: "tagged"}}).Run(strings.Fields(args)...)
+			require.ErrorIs(t, err, replica.ErrAWS, name)
+			assert.True(t, miss.failed, name)
+		}
+	})
+
+	t.Run("引数の全部の key は、最初の2語の key より先に引き、Queue も同じ順で引く", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"ec2 describe-vpcs": {Out: "short"}, "ec2 describe-vpcs --vpc-ids v": {Out: "whole"}})
+		f.Queue["ec2 describe-vpcs --vpc-ids v"] = []replicatest.Result{{Out: "queued"}}
+
+		var got []string
+
+		for _, args := range [][]string{{"ec2", "describe-vpcs", "--vpc-ids", "v"}, {"ec2", "describe-vpcs", "--vpc-ids", "v"}, {"ec2", "describe-vpcs", "--vpc-ids", "w"}} {
+			out, err := f.Run(args...)
+			require.NoError(t, err)
+
+			got = append(got, string(out))
+		}
+
+		assert.Equal(t, []string{"queued", "whole", "short"}, got)
 	})
 
 	t.Run("要求の失敗は、呼び出しの最初の2語を持つ *replica.AWSError で返す", func(t *testing.T) {

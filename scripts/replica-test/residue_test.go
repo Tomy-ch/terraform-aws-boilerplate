@@ -27,7 +27,7 @@ func Test_enumerate(t *testing.T) {
 		r["iam list-roles"] = names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply", thisRun+"-sandbox-ci-plan")
 		f := replicatest.NewFakeAWS(t, r)
 
-		inv, err := enumerate(f.Run, testDecl(t), region)
+		inv, err := enumerate(f.Run, testDecl(t), region, nil)
 		require.NoError(t, err)
 		assert.Equal(t, []string{thisRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, inv.buckets)
 		assert.Empty(t, inv.aliases)
@@ -61,7 +61,7 @@ func Test_enumerate(t *testing.T) {
 			r := destroyed(t)
 			r[call] = replicatest.Result{Out: `{"` + list + `":[]}`}
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
@@ -73,7 +73,7 @@ func Test_enumerate(t *testing.T) {
 			r := destroyed(t)
 			r[call] = replicatest.Result{Err: replica.ErrAWS}
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrAWS)
 		})
 	}
@@ -1150,7 +1150,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 		r["cloudtrail describe-trails"] = names(t, "trailList", "Name", "tabp-org", noDeleteRun+"-sandbox-audit-it")
 		f := replicatest.NewFakeAWS(t, r)
 
-		inv, err := enumerate(f.Run, noDeleteDecl(t), region)
+		inv, err := enumerate(f.Run, noDeleteDecl(t), region, nil)
 		require.NoError(t, err)
 		assert.Empty(t, inv.buckets)
 		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-access-log", noDeletePast + "-sandbox-audit-access-log"}, inv.logGroups)
@@ -1173,7 +1173,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 	t.Run("足した種類の一覧がどれも空でも、列挙は通る（空の裏づけは residue が持つ）", func(t *testing.T) {
 		t.Parallel()
 
-		inv, err := enumerate(replicatest.NewFakeAWS(t, noDeleteEmpty(t)).Run, noDeleteDecl(t), region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, noDeleteEmpty(t)).Run, noDeleteDecl(t), region, nil)
 		require.NoError(t, err)
 
 		for _, k := range namedKinds(noDeleteDecl(t)) {
@@ -1191,7 +1191,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 			r := noDeleteEmpty(t)
 			r[call] = replicatest.Result{Out: `{}`}
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 
@@ -1201,7 +1201,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 			r := noDeleteEmpty(t)
 			r[call] = replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "Describe", "x:Describe", "identity-based"))
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrAWS)
 		})
 	}
