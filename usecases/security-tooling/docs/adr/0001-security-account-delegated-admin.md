@@ -25,6 +25,7 @@ AWS SRA は、組織の CloudTrail を CloudTrail の委任管理者のアカウ
    - 組織の trail が logging の状態で、`audit-evidence` の Bucket と Log Group の両方に事象が届く
    - security-tooling/ADR-0102 の alarm が、`set-alarm-state` で Slack まで届く
    - 毎月の break-glass の試験（`docs/setup/organization-baseline.md` 3.6）で、サインインと role の引き受けの alarm が鳴る
+   - GuardDuty の sample finding が、provider の region から Slack まで届く（security-tooling/ADR-0103 (guardduty-finding-notification)）
 7. security のアカウントへの配線が、v1.0.0 の版を切るまでに入らないときは、このユースケースを削除する。
 
 ## 検討した代替案

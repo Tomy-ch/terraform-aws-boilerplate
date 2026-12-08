@@ -36,7 +36,7 @@ customer managed key と、その Key Policy・alias を持つ一般 module（AD
 | `alias_name` | 人の手順が鍵を名指す名前（`state-backend` の `state_key_alias_name`）。入力だけから決まるので、鍵より前に参照できる |
 | `key_policy` | 呼び出す usecase のテスト。Key Policy の文書（JSON の文字列）を返し、渡した `users` から組まれた文を確かめるのに使う。権限の配線には使わない |
 
-消費者は alias ではなく `key_arn` で鍵を指す。alias を管理できる主体は、alias の付け替えで暗号化先をすり替えられる（KMS「Default key policy」の Warning）。alias の名前は人の識別と、人の手順と init の運用機構（`scripts/tf-local` の `state-key`）が鍵の ARN を引くことに使う。名前を変える変更は、それを引く消費者の手順の変更を伴う。
+消費者は alias ではなく `key_arn` で鍵を指す（`security-tooling` の GuardDuty の finding の通知の dead-letter queue だけは、alias の名前で指す。理由は security-tooling/ADR-0103 決定4）。alias を管理できる主体は、alias の付け替えで暗号化先をすり替えられる（KMS「Default key policy」の Warning）。alias の名前は人の識別と、人の手順と init の運用機構（`scripts/tf-local` の `state-key`）が鍵の ARN を引くことに使う。名前を変える変更は、それを引く消費者の手順の変更を伴う。
 
 ### Key Policy の文書
 
