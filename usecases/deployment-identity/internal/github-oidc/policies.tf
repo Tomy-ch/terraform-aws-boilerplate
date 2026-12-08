@@ -1481,6 +1481,8 @@ locals {
         { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:cloudtrail:*:${data.aws_caller_identity.current.account_id}:trail/${local.project}-*" },
       ]
     }
+    # account-baseline の複製（Config）は、検証の role と掃除の role に文を持たない。専用の role の inline policy に置く（決定25）。
+    account-baseline = { integration = [], cleanup = [], deny = [] }
   }
 
   # usecase に依らない文。鍵は作成の時点で名前を持たないので、鍵の作成と管理と読み取りは usecase の塊に置かない。
@@ -1555,6 +1557,8 @@ locals {
   ]
   # inline policy に文を置く usecase。
   replica_inline_usecases = ["state-backend"]
+  # 検証の role と掃除の role のどちらにも文を置かない usecase。文は専用の role（決定25）の inline policy に在る。
+  replica_dedicated_usecases = ["account-baseline"]
   # inline に置かない usecase の、role ごとの頁（policy 1枚 = 文の list 1つ）。頁を持たない role には器を作らない。
   replica_managed_pages = {
     audit-evidence = { integration = local.audit_evidence_integration_pages, cleanup = [] }
@@ -1571,6 +1575,68 @@ locals {
   cleanup_statements = concat(
     [for sid in local.cleanup_sid_order : local.cleanup_statement_by_sid[sid]],
     [for a in local.shared_account_ids_parameter_arns : { Sid = "ReadAccountIdsParameter", Effect = "Allow", Action = "ssm:GetParameter", Resource = a }],
+  )
+
+  # Config の検証の role（deployment-identity/ADR-0201 決定25）。account-baseline の検証の fixture が、Config の recorder・delivery channel・
+  # retention configuration・service-linked role と、配信先の Bucket・鍵・alias を作り、消す。
+  config_replica_name         = trimsuffix(local.replica_name_prefix["account-baseline"], "-")
+  config_replica_recorder_arn = "arn:${data.aws_partition.current.partition}:config:${local.baseline_arn_suffix}:configuration-recorder/${local.config_replica_name}/*"
+  config_replica_bucket_arn   = "arn:${data.aws_partition.current.partition}:s3:::${local.config_replica_name}-config-${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"
+  config_replica_alias_arn    = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.config_replica_name}-config"
+  # リージョンごとの文。ARN の region は `*` にして、DenyConfigOutsideRegions で repository-wide/ADR-0209 の集合に限る。
+  # delivery channel と retention configuration の Action と ListConfigurationRecorders は resource type を持たない
+  # （Service Authorization Reference）ので、1つの Action を1つの文にして `"*"` で与える（決定1）。
+  config_replica_regional_statements = [
+    { Sid = "ReadConfigRecorders", Effect = "Allow", Action = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], Resource = local.config_replica_recorder_arn },
+    { Sid = "ManageConfigRecorders", Effect = "Allow", Action = ["config:DeleteConfigurationRecorder", "config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"], Resource = local.config_replica_recorder_arn },
+    # 作る前の確かめは、名前に依らずに recorder の有無を読む。
+    { Sid = "ListConfigRecorders", Effect = "Allow", Action = "config:ListConfigurationRecorders", Resource = "*" },
+    { Sid = "ReadDeliveryChannels", Effect = "Allow", Action = "config:DescribeDeliveryChannels", Resource = "*" },
+    { Sid = "PutDeliveryChannels", Effect = "Allow", Action = "config:PutDeliveryChannel", Resource = "*" },
+    { Sid = "DeleteDeliveryChannels", Effect = "Allow", Action = "config:DeleteDeliveryChannel", Resource = "*" },
+    { Sid = "ReadRetentionConfigurations", Effect = "Allow", Action = "config:DescribeRetentionConfigurations", Resource = "*" },
+    { Sid = "PutRetentionConfigurations", Effect = "Allow", Action = "config:PutRetentionConfiguration", Resource = "*" },
+    { Sid = "DeleteRetentionConfigurations", Effect = "Allow", Action = "config:DeleteRetentionConfiguration", Resource = "*" },
+  ]
+  config_integration_statements = concat(
+    # 検証の role の usecase に依らない文のうち、IAM の role の一覧を除く。この role は複製の role を作らない。
+    [for s in local.integration_common_statements : s if s.Sid != "IamListRoles"],
+    [
+      {
+        Sid       = "CreateReplicaBuckets"
+        Effect    = "Allow"
+        Action    = "s3:CreateBucket"
+        Resource  = local.config_replica_bucket_arn
+        Condition = { StringEquals = { "s3:x-amz-bucket-namespace" = "account-regional" } }
+      },
+      {
+        Sid      = "ManageReplicaBuckets"
+        Effect   = "Allow"
+        Action   = sort(concat(local.bucket_read_actions, local.bucket_configure_actions, ["s3:DeleteBucket", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:PutBucketTagging", "s3:PutLifecycleConfiguration", "s3:TagResource"]))
+        Resource = local.config_replica_bucket_arn
+      },
+      # object の Resource は Bucket の名前の接頭辞に * を含み、ほかの Bucket の同じ形の key にも当たるので、アカウントで限る。
+      {
+        Sid       = "ManageReplicaObjects"
+        Effect    = "Allow"
+        Action    = ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetObject", "s3:GetObjectVersion", "s3:ListMultipartUploadParts", "s3:PutObject"]
+        Resource  = "${local.config_replica_bucket_arn}/*"
+        Condition = { StringEquals = { "s3:ResourceAccount" = data.aws_caller_identity.current.account_id } }
+      },
+      { Sid = "ManageReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = [local.config_replica_alias_arn, local.replica_key_arn] },
+      { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
+      # iam:TagRole は、service-linked role の所有を決める実行の識別子の tag を、作成の後の要求で付けるのに要る。
+      { Sid = "ManageConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:DeleteServiceLinkedRole", "iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:TagRole"], Resource = local.config_slr_arn },
+      { Sid = "PassConfigServiceLinkedRole", Effect = "Allow", Action = "iam:PassRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:PassedToService" = "config.amazonaws.com" } } },
+    ],
+    [for s in local.config_replica_regional_statements : s if local.baseline_supported],
+    [for s in [{
+      Sid       = "DenyConfigOutsideRegions"
+      Effect    = "Deny"
+      Action    = sort(distinct(flatten([for st in local.config_replica_regional_statements : st.Action])))
+      Resource  = "*"
+      Condition = { StringNotEquals = { "aws:RequestedRegion" = local.baseline_regions } }
+    }] : s if local.baseline_supported],
   )
 
   # 決定1。apply-identity と apply の role に同じ文で置く。
@@ -1692,6 +1758,8 @@ locals {
 
     cleanup = local.cleanup_statements
 
+    integration_config = local.config_integration_statements
+
     unlock = [
       { Sid = "ListWorkloadLock", Effect = "Allow", Action = "s3:ListBucket", Resource = var.state_bucket_arn, Condition = { StringEquals = { "s3:prefix" = "workload/terraform.tfstate.tflock" } } },
       { Sid = "RemoveWorkloadLock", Effect = "Allow", Action = ["s3:DeleteObject", "s3:GetObject"], Resource = "${local.workload_state_key}.tflock" },
@@ -1798,10 +1866,11 @@ resource "aws_iam_role_policy" "this" {
     precondition {
       condition = (
         toset(keys(local.replica_usecases)) == toset(keys(var.replica_prefixes)) &&
-        toset(concat(local.replica_inline_usecases, keys(local.replica_managed_pages))) == toset(keys(local.replica_usecases)) &&
-        length(setintersection(local.replica_inline_usecases, keys(local.replica_managed_pages))) == 0
+        toset(concat(local.replica_inline_usecases, keys(local.replica_managed_pages), local.replica_dedicated_usecases)) == toset(keys(local.replica_usecases)) &&
+        length(concat(local.replica_inline_usecases, keys(local.replica_managed_pages), local.replica_dedicated_usecases)) == length(local.replica_usecases) &&
+        alltrue([for u in local.replica_dedicated_usecases : length(concat(local.replica_usecases[u].integration, local.replica_usecases[u].cleanup, local.replica_usecases[u].deny)) == 0])
       )
-      error_message = "複製を作る usecase の塊（replica_usecases）と接頭辞の入力（replica_prefixes）が一致しないか、usecase が inline policy と customer managed policy のちょうど片方に置かれていません。"
+      error_message = "複製を作る usecase の塊（replica_usecases）と接頭辞の入力（replica_prefixes）が一致しないか、usecase が inline policy・customer managed policy・専用の role のちょうど1つに置かれていないか、専用の role に置く usecase が検証の role か掃除の role の文を持っています。"
     }
   }
 }
