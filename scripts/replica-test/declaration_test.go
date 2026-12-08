@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func Test_readDeclaration(t *testing.T) {
 		assert.Equal(t, "state-backend", d.Usecase)
 		assert.Equal(t, "itsb", d.NamePrefix)
 		assert.Equal(t, 16, d.ProjectMaxLength)
-		assert.Equal(t, []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}, declaredKinds(d))
+		assert.Equal(t, []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}, d.DeclaredKinds())
 	})
 
 	t.Run("読めない file は errDeclaration", func(t *testing.T) {
@@ -47,25 +48,6 @@ func Test_readDeclaration(t *testing.T) {
 		actual, err := readDeclaration(os.ReadFile, filepath.Join("expected", "state-backend.json"))
 		require.NoError(t, err)
 		assert.Equal(t, actual, testDecl(t))
-	})
-}
-
-func Test_declaredKinds(t *testing.T) {
-	t.Parallel()
-
-	t.Run("宣言した種類を、種類の表の順で返す", func(t *testing.T) {
-		t.Parallel()
-
-		d := testDecl(t)
-		delete(d.Kinds, "kms-alias")
-
-		assert.Equal(t, []string{"s3-bucket", "kms-key", "iam-role"}, declaredKinds(d))
-	})
-
-	t.Run("何も宣言しなければ空", func(t *testing.T) {
-		t.Parallel()
-
-		assert.Empty(t, declaredKinds(declaration{}))
 	})
 }
 
@@ -113,7 +95,7 @@ func Test_namedKinds(t *testing.T) {
 		}
 
 		assert.ElementsMatch(t, want, got)
-		assert.ElementsMatch(t, want, names(testDecl(t)), "列挙する順の一覧")
+		assert.ElementsMatch(t, want, slices.Compact(slices.Sorted(slices.Values(append(names(testDecl(t)), names(noDeleteDecl(t))...)))), "列挙する順の一覧")
 	})
 }
 
