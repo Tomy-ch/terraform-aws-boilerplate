@@ -34,6 +34,7 @@ decl := {
 		"data-perimeter-prod-resources": ["NonProd", "Sandbox", "PolicyStaging"],
 		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"data-perimeter-prod-principals": ["Prod"],
+		"ec2-defaults": ["Sandbox", "PolicyStaging"],
 		"deny-detection-stop": ["PolicyStaging"],
 	},
 	"assume_root_task_actions": ["s3:DeleteBucketPolicy", "s3:PutBucketPolicy", "sqs:SetQueueAttributes"],
@@ -43,7 +44,7 @@ decl := {
 policy_keys := [
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
-	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
+	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals", "ec2-defaults",
 	"deny-detection-stop",
 ]
 
@@ -161,6 +162,12 @@ base := [
 	change("module.o.aws_organizations_account.this[\"log-archive\"]", "aws_organizations_account", {"id": "222222222222", "parent_id": "ou-exam-staginga"}),
 	change(security_account, "aws_organizations_account", {"id": "123456789012", "parent_id": "ou-exam-security"}),
 	change(sandbox_address, "aws_organizations_account", {"id": "444444444444", "parent_id": "ou-exam-sandboxx"}),
+	# declarative policy の文書は Statement を持たないので、valid_docs に置かない。
+	change("module.o.aws_organizations_policy.this[\"ec2-defaults\"]", "aws_organizations_policy", {
+		"id": "p-ec2-defaults",
+		"type": "DECLARATIVE_POLICY_EC2",
+		"content": json.marshal({"ec2_attributes": {"serial_console_access": {"status": {"@@assign": "disabled"}}}}),
+	}),
 ]
 
 # security のアカウントを自分で置く plan の土台。
@@ -233,6 +240,21 @@ test_violation_state_write_missing_one_ou if {
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
 	fixture.has("[PLAN-ORG-01] policy deny-state-write の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_ec2_defaults_missing_one_ou if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-ec2-defaults", "target_id": target_ids.Sandbox}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, kept)
+	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 最終の付け先へ広げた declarative policy を、PolicyStaging の写しから外せば落とす。
+test_violation_ec2_defaults_missing_policy_staging if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-ec2-defaults", "target_id": target_ids.PolicyStaging}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, kept)
+	fixture.has("[PLAN-ORG-01] policy ec2-defaults の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 # 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。

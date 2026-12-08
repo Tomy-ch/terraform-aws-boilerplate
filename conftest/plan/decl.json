@@ -981,6 +981,7 @@
           "Prod"
         ],
         "ec2-defaults": [
+          "Sandbox",
           "PolicyStaging"
         ]
       },
