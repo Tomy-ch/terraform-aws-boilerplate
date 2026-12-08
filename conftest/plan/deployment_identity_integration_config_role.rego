@@ -340,12 +340,24 @@ prefix := p if {
 	regex.match(`^[a-z]{2,8}$`, p)
 }
 
+region_sets := object.get(data.policy_plan, "default_regions", null)
+
 default region_list := null
 
-region_list := object.get(dr, "aws", null) if {
-	dr := object.get(data.policy_plan, "default_regions", null)
-	is_object(dr)
+# 集合は role の partition で引く。集合を持たない partition では、Terraform はリージョンごとの文と Deny を置かない。
+region_list := object.get(region_sets, partition, null) if is_object(region_sets)
+
+regional if {
+	is_object(region_sets)
+	partition in object.keys(region_sets)
 }
+
+regions_settled if {
+	is_object(region_sets)
+	not partition in object.keys(region_sets)
+}
+
+regions_settled if count(declared_regions) > 0
 
 # 形は plan.deployment_identity_region_deny の 00 が見る。
 declared_regions := {r | some r in region_list} if {
@@ -360,7 +372,7 @@ expected_known if {
 	is_string(project)
 	is_string(region)
 	is_string(prefix)
-	count(declared_regions) > 0
+	regions_settled
 	is_object(tags)
 	is_string(object.get(tags, "run", null))
 	is_string(object.get(tags, "usecase", null))
@@ -370,7 +382,7 @@ deny contains msg if {
 	active
 	count(statements) > 0
 	not expected_known
-	msg := sprintf("[PLAN-INTCFG-00] %s: Config の検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、宣言の replica_usecases の %s の接頭辞、宣言の replica_tags、宣言の default_regions.aws のどれかが決まっていません", [cfg.policy, usecase])
+	msg := sprintf("[PLAN-INTCFG-00] %s: Config の検証の role の文の一覧を組めません。instance の region（同じ instance の plan の role の policy の state の鍵と Bucket の ARN から1つに決める）、宣言の replica_usecases の %s の接頭辞、宣言の replica_tags、宣言の default_regions（role の partition の集合）のどれかが決まっていません", [cfg.policy, usecase])
 }
 
 # 文を、Action の集合（小文字）・Resource の集合・Condition に正規化する。Sid と並びは見ない。
@@ -451,21 +463,27 @@ expected := {
 		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): usecase},
 		"ForAllValues:StringEquals": {"aws:TagKeys": [tags.run, tags.usecase]},
+		"StringLikeIfExists": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+		"StringEqualsIfExists": {sprintf("aws:ResourceTag/%s", [tags.usecase]): usecase},
 	}),
 	statement(["iam:DeleteServiceLinkedRole"], [slr], {
 		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): usecase},
 	}),
 	statement(["iam:PassRole"], [slr], {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}),
-	statement(recorder_actions.read, [recorder], {}),
-	statement(recorder_actions.manage, [recorder], {}),
-} | {statement([a], ["*"], {}) | some a in config_wildcard_actions} if {
+} | regional_allows if {
 	expected_known
-	name := sprintf("%s*-%s", [prefix, cfg.env])
 	key_arn := sprintf("arn:%s:kms:%s:%s:key/*", [partition, region, account])
 	bucket := sprintf("arn:%s:s3:::%s-config-%s-%s-an", [partition, name, account, region])
 	slr := sprintf("arn:%s:iam::%s:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", [partition, account])
+}
+
+name := sprintf("%s*-%s", [prefix, cfg.env])
+
+regional_allows := {s |
+	regional
 	recorder := sprintf("arn:%s:config:*:%s:configuration-recorder/%s/*", [partition, account, name])
+	some s in ({statement(recorder_actions.read, [recorder], {}), statement(recorder_actions.manage, [recorder], {})} | {statement([a], ["*"], {}) | some a in config_wildcard_actions})
 }
 
 present := {normalized(s) | some s in allows}
@@ -489,14 +507,22 @@ deny contains msg if {
 
 # 01-03・09 は要る Deny が在ることを見る。ここは、要る Deny の欠け（決定1 の鍵の締め出しの Deny を含む）と、一覧に無い Deny
 # （作って消すのに要る Action を塞ぐもの）を見る。リージョンの Deny の Action は、Allow の config: の Action とちょうど同じ。
+# 鍵の Allow は provider の region の key/* なので、この role の複製の alias のほかの alias を持つ鍵の変更と、provider の region の
+# 外の鍵の作成を拒む文も要る。
 expected_denials := {
 	statement(["*"], s3_resident, {}),
 	statement(["*"], iam_resident, {}),
 	statement(alias_actions, [sprintf("arn:%s:kms:*:%s:alias/%s-*", [partition, account, project])], {}),
 	statement(key_actions, [sprintf("arn:%s:kms:*:%s:key/*", [partition, account])], {"ForAnyValue:StringLike": {"kms:ResourceAliases": sprintf("alias/%s-*", [project])}}),
 	statement(["kms:CreateKey", "kms:PutKeyPolicy"], ["*"], {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "true"}}),
-	statement(array.concat(array.concat(config_wildcard_actions, recorder_actions.read), recorder_actions.manage), ["*"], {"StringNotEquals": {"aws:RequestedRegion": region_list}}),
-} if expected_known
+	statement(key_actions, [sprintf("arn:%s:kms:*:%s:key/*", [partition, account])], {"ForAnyValue:StringNotLike": {"kms:ResourceAliases": sprintf("alias/%s-config", [name])}}),
+	statement(["kms:CreateKey"], ["*"], {"StringNotEquals": {"aws:RequestedRegion": region}}),
+} | regional_denials if expected_known
+
+regional_denials := {s |
+	regional
+	s := statement(array.concat(array.concat(config_wildcard_actions, recorder_actions.read), recorder_actions.manage), ["*"], {"StringNotEquals": {"aws:RequestedRegion": region_list}})
+}
 
 deny contains msg if {
 	expected_known
@@ -537,7 +563,7 @@ deny contains msg if {
 	some a in actions(s)
 	startswith(lower(a), "config:")
 	not region_denied(a)
-	msg := sprintf("[PLAN-INTCFG-09] %s: Config の検証の role の %s の Allow を、aws:RequestedRegion が宣言の集合（default_regions.aws）の外のとき拒む、Resource \"*\" の Deny がありません", [cfg.policy, a])
+	msg := sprintf("[PLAN-INTCFG-09] %s: Config の検証の role の %s の Allow を、aws:RequestedRegion が宣言の集合（default_regions の、role の partition の集合）の外のとき拒む、Resource \"*\" の Deny がありません", [cfg.policy, a])
 }
 
 # --- 11: 見た inline policy が、この role のただ1つの inline policy であること ---

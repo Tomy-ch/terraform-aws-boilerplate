@@ -144,6 +144,8 @@ run "config_role_in_sandbox" {
             StringLike                  = { "aws:RequestTag/tabp:run" = "itab*" }
             StringEquals                = { "aws:RequestTag/tabp:usecase" = "account-baseline" }
             "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+            StringLikeIfExists          = { "aws:ResourceTag/tabp:run" = "itab*" }
+            StringEqualsIfExists        = { "aws:ResourceTag/tabp:usecase" = "account-baseline" }
           }
         },
         {
@@ -157,6 +159,14 @@ run "config_role_in_sandbox" {
           }
         },
         { Sid = "PassConfigServiceLinkedRole", Effect = "Allow", Action = "iam:PassRole", Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", Condition = { StringEquals = { "iam:PassedToService" = "config.amazonaws.com" } } },
+        {
+          Sid       = "DenyOtherKeyChange"
+          Effect    = "Deny"
+          Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+          Resource  = "arn:aws:kms:*:111111111111:key/*"
+          Condition = { "ForAnyValue:StringNotLike" = { "kms:ResourceAliases" = "alias/itab*-sandbox-config" } }
+        },
+        { Sid = "DenyKeyCreateOutsideRegion", Effect = "Deny", Action = "kms:CreateKey", Resource = "*", Condition = { StringNotEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
         { Sid = "ReadConfigRecorders", Effect = "Allow", Action = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], Resource = "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/*" },
         { Sid = "ManageConfigRecorders", Effect = "Allow", Action = ["config:DeleteConfigurationRecorder", "config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"], Resource = "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/*" },
         { Sid = "ListConfigRecorders", Effect = "Allow", Action = "config:ListConfigurationRecorders", Resource = "*" },
@@ -238,6 +248,15 @@ run "config_role_follows_inputs" {
     error_message = "Config の検証の role の Resource が、入力の接頭辞・project・アカウント・リージョンから組まれていません。"
   }
 
+  # 鍵の2つの Deny は、入力の接頭辞の alias と、provider の region に従う。
+  assert {
+    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => [s.Resource, s.Condition] if contains(["DenyOtherKeyChange", "DenyKeyCreateOutsideRegion"], s.Sid) }) == jsonencode({
+      DenyKeyCreateOutsideRegion = ["*", { StringNotEquals = { "aws:RequestedRegion" = "us-west-2" } }]
+      DenyOtherKeyChange         = ["arn:aws:kms:*:222222222222:key/*", { "ForAnyValue:StringNotLike" = { "kms:ResourceAliases" = "alias/zzcfg*-sandbox-config" } }]
+    })
+    error_message = "ほかの alias を持つ鍵の変更の Deny と、provider の region の外の鍵の作成の Deny が、入力の接頭辞と region になっていません。"
+  }
+
   # tag の key は project に依らない字面（fixture の default_tags の key）で、値の接頭辞と usecase は入力に従う。
   assert {
     condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => s.Condition if contains(["TagConfigServiceLinkedRole", "DeleteConfigServiceLinkedRole"], s.Sid) }) == jsonencode({
@@ -249,6 +268,8 @@ run "config_role_follows_inputs" {
         StringLike                  = { "aws:RequestTag/tabp:run" = "zzcfg*" }
         StringEquals                = { "aws:RequestTag/tabp:usecase" = "account-baseline" }
         "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+        StringLikeIfExists          = { "aws:ResourceTag/tabp:run" = "zzcfg*" }
+        StringEqualsIfExists        = { "aws:ResourceTag/tabp:usecase" = "account-baseline" }
       }
     })
     error_message = "Config の service-linked role の tag の書き込みと削除の条件が、入力の接頭辞と、複製の tag の2つの key になっていません。"

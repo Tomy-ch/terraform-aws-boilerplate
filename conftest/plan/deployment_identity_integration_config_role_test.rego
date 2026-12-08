@@ -52,6 +52,10 @@ key_denial := {
 	"Condition": {"ForAnyValue:StringLike": {"kms:ResourceAliases": "alias/tabp-*"}},
 }
 
+other_key_denial := object.union(object.remove(key_denial, ["Condition"]), {"Sid": "DenyOtherKeyChange", "Condition": {"ForAnyValue:StringNotLike": {"kms:ResourceAliases": "alias/itab*-sandbox-config"}}})
+
+key_create_denial := {"Sid": "DenyKeyCreateOutsideRegion", "Effect": "Deny", "Action": "kms:CreateKey", "Resource": "*", "Condition": {"StringNotEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}
+
 alias_denial := {"Sid": "DenyResidentAliasChange", "Effect": "Deny", "Action": ["kms:CreateAlias", "kms:DeleteAlias", "kms:UpdateAlias"], "Resource": "arn:aws:kms:*:111111111111:alias/tabp-*"}
 
 bucket_actions := ["s3:DeleteBucket", "s3:DeleteBucketPolicy", "s3:GetAccelerateConfiguration", "s3:GetBucketAcl", "s3:GetBucketCORS", "s3:GetBucketLogging", "s3:GetBucketObjectLockConfiguration", "s3:GetBucketOwnershipControls", "s3:GetBucketPolicy", "s3:GetBucketPublicAccessBlock", "s3:GetBucketRequestPayment", "s3:GetBucketTagging", "s3:GetBucketVersioning", "s3:GetBucketWebsite", "s3:GetEncryptionConfiguration", "s3:GetLifecycleConfiguration", "s3:GetReplicationConfiguration", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListBucketVersions", "s3:ListTagsForResource", "s3:PutBucketOwnershipControls", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock", "s3:PutBucketTagging", "s3:PutBucketVersioning", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration", "s3:TagResource"]
@@ -95,9 +99,11 @@ valid := array.concat(
 		{"Sid": "ManageReplicaKeyAliases", "Effect": "Allow", "Action": ["kms:CreateAlias", "kms:DeleteAlias"], "Resource": ["arn:aws:kms:ap-northeast-1:111111111111:alias/itab*-sandbox-config", key]},
 		{"Sid": "CreateConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:CreateServiceLinkedRole", "Resource": slr, "Condition": {"StringEquals": {"iam:AWSServiceName": "config.amazonaws.com"}}},
 		{"Sid": "ReadConfigServiceLinkedRole", "Effect": "Allow", "Action": ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], "Resource": slr},
-		{"Sid": "TagConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:TagRole", "Resource": slr, "Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}}},
+		{"Sid": "TagConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:TagRole", "Resource": slr, "Condition": {"StringLike": {"aws:RequestTag/tabp:run": "itab*"}, "StringEquals": {"aws:RequestTag/tabp:usecase": "account-baseline"}, "ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}, "StringLikeIfExists": {"aws:ResourceTag/tabp:run": "itab*"}, "StringEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
 		{"Sid": "DeleteConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:DeleteServiceLinkedRole", "Resource": slr, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itab*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
 		{"Sid": "PassConfigServiceLinkedRole", "Effect": "Allow", "Action": "iam:PassRole", "Resource": slr, "Condition": {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}},
+		other_key_denial,
+		key_create_denial,
 		{"Sid": "ReadConfigRecorders", "Effect": "Allow", "Action": ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], "Resource": recorder},
 		{"Sid": "ManageConfigRecorders", "Effect": "Allow", "Action": ["config:DeleteConfigurationRecorder", "config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"], "Resource": recorder},
 	],
@@ -449,9 +455,26 @@ test_violation_prefix_and_region_follow_inputs if {
 
 in_partition(x, partition) := json.unmarshal(replace(json.marshal(x), "arn:aws:", sprintf("arn:%s:", [partition])))
 
-test_pass_other_partition if {
-	inp := in_partition(input_with(valid), "aws-us-gov")
+regional_sids := {"ReadConfigRecorders", "ManageConfigRecorders", "DenyConfigOutsideRegions"} | object.keys(wildcard_actions)
+
+# 集合を持たない partition では、リージョンごとの文と Deny が無い形が通り、在る形は一覧の外になる。
+test_pass_partition_without_region_set if {
+	inp := in_partition(input_with([s | some s in valid; not s.Sid in regional_sids]), "aws-cn")
 	count(messages_for(inp)) == 0
+}
+
+test_violation_regional_statements_in_partition_without_region_set if {
+	msgs := messages_for(in_partition(input_with(valid), "aws-cn"))
+	fixture.has(outside_message("ManageConfigRecorders"), msgs)
+	fixture.has(outside_message("PutDeliveryChannels"), msgs)
+	fixture.has(deny_outside_message("DenyConfigOutsideRegions"), msgs)
+}
+
+# 集合を持つ partition で、リージョンごとの文を落とすと欠けになる。
+test_violation_regional_statements_missing if {
+	msgs := messages_for(input_with([s | some s in valid; not s.Sid in regional_sids]))
+	missing_message("[PLAN-INTCFG-08] %s: Config の検証の role の文書に、決定25 の文（Action %v、Resource %v）がありません", statement("ManageConfigRecorders")) in msgs
+	missing_message("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny（Action %v、Resource %v）がありません", region_denial) in msgs
 }
 
 # --- 09 ---
@@ -577,7 +600,7 @@ deny_missing_message := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role �
 
 test_violation_denial_missing if {
 	listed := [s | some s in valid; s.Effect == "Deny"]
-	count(listed) == 6
+	count(listed) == 8
 	every s in listed {
 		msgs := messages_for(input_with(without(valid, s.Sid)))
 		missing_message("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny（Action %v、Resource %v）がありません", s) in msgs
@@ -597,6 +620,45 @@ test_violation_denial_outside_list if {
 	# リージョンの Deny の Action は、Allow の config: の Action とちょうど同じ。
 	wider := object.union(region_denial, {"Action": array.concat(config_actions, ["config:PutConfigRule"])})
 	fixture.has(deny_outside_message("DenyConfigOutsideRegions"), messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", wider))))
+}
+
+# 鍵の2つの Deny は、この role の複製の alias と、instance の region に従う。条件を緩めた形は一覧の外で、要る Deny は欠けになる。
+test_violation_key_denials_weakened if {
+	every c in [
+		{"ForAnyValue:StringNotLike": {"kms:ResourceAliases": "alias/itab*"}},
+		{"ForAnyValue:StringNotLike": {"kms:ResourceAliases": "alias/itsb*-sandbox-config"}},
+		{"ForAllValues:StringNotLike": {"kms:ResourceAliases": "alias/itab*-sandbox-config"}},
+		{"ForAnyValue:StringNotLike": {"kms:ResourceAliases": "alias/itab*-sandbox-config"}, "Bool": {"aws:ViaAWSService": "false"}},
+	] {
+		msgs := messages_for(input_with(replaced(valid, "DenyOtherKeyChange", swapped(other_key_denial, {"Condition": c}))))
+		fixture.has(deny_outside_message("DenyOtherKeyChange"), msgs)
+		fixture.has(deny_missing_message, msgs)
+	}
+
+	narrower := swapped(other_key_denial, {"Resource": key})
+	fixture.has(deny_outside_message("DenyOtherKeyChange"), messages_for(input_with(replaced(valid, "DenyOtherKeyChange", narrower))))
+
+	every c in [
+		{"StringNotEquals": {"aws:RequestedRegion": "us-west-2"}},
+		{"StringNotEquals": {"aws:RequestedRegion": ["ap-northeast-1", "us-west-2"]}},
+		{"StringNotEqualsIfExists": {"aws:RequestedRegion": "ap-northeast-1"}},
+	] {
+		msgs := messages_for(input_with(replaced(valid, "DenyKeyCreateOutsideRegion", swapped(key_create_denial, {"Condition": c}))))
+		fixture.has(deny_outside_message("DenyKeyCreateOutsideRegion"), msgs)
+		fixture.has(deny_missing_message, msgs)
+	}
+}
+
+# tag の書き込みは、tag が無いか複製の tag を持つ role に限る。既に在る tag の条件を落とした形は一覧の外。
+test_violation_tag_role_without_resource_tag_condition if {
+	s := statement("TagConfigServiceLinkedRole")
+	every c in [
+		object.remove(s.Condition, ["StringLikeIfExists"]),
+		object.remove(s.Condition, ["StringEqualsIfExists"]),
+		swapped(s.Condition, {"StringLikeIfExists": {"aws:ResourceTag/tabp:run": "*"}}),
+	] {
+		fixture.has(outside_message("TagConfigServiceLinkedRole"), messages_for(input_with(replaced(valid, "TagConfigServiceLinkedRole", swapped(s, {"Condition": c})))))
+	}
 }
 
 test_violation_effect_neither_allow_nor_deny if {

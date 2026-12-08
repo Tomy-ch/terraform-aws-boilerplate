@@ -1627,7 +1627,8 @@ locals {
       { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
       { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], Resource = local.config_slr_arn },
       # service-linked role の所有は、実行の識別子の tag で決める。IAM は作成で tag を受けないので、作成の後の要求で付ける。
-      # 付けられる tag を複製の2つの key と値に限り、消せるのを、その tag を持つ role に限る。
+      # 付けられる tag を複製の2つの key と値に限り、付けられるのを、tag が無いか複製の tag を持つ role に、消せるのを、その tag を
+      # 持つ role に限る。
       {
         Sid      = "TagConfigServiceLinkedRole"
         Effect   = "Allow"
@@ -1637,10 +1638,23 @@ locals {
           StringLike                  = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["account-baseline"]}*" }
           StringEquals                = { "aws:RequestTag/tabp:usecase" = "account-baseline" }
           "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          StringLikeIfExists          = { "aws:ResourceTag/tabp:run" = "${var.replica_prefixes["account-baseline"]}*" }
+          StringEqualsIfExists        = { "aws:ResourceTag/tabp:usecase" = "account-baseline" }
         }
       },
       { Sid = "DeleteConfigServiceLinkedRole", Effect = "Allow", Action = "iam:DeleteServiceLinkedRole", Resource = local.config_slr_arn, Condition = local.replica_key_tag_condition["account-baseline"] },
       { Sid = "PassConfigServiceLinkedRole", Effect = "Allow", Action = "iam:PassRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:PassedToService" = "config.amazonaws.com" } } },
+      # 鍵の Allow は provider の region の key/* で、ほかの usecase の複製の鍵にも当たる。alias を持たない鍵（作成の直後）と、
+      # この role の複製の alias だけを持つ鍵のほかは、変えさせない。
+      {
+        Sid       = "DenyOtherKeyChange"
+        Effect    = "Deny"
+        Action    = ["kms:CreateAlias", "kms:DeleteAlias", "kms:EnableKeyRotation", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource", "kms:UntagResource"]
+        Resource  = local.resident_key_arn
+        Condition = { "ForAnyValue:StringNotLike" = { "kms:ResourceAliases" = "alias/${local.config_replica_name}-config" } }
+      },
+      # 鍵を消せるのは provider の region だけなので、作れるのもそこに限る。
+      { Sid = "DenyKeyCreateOutsideRegion", Effect = "Deny", Action = "kms:CreateKey", Resource = "*", Condition = { StringNotEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } },
     ],
     [for s in local.config_replica_regional_statements : s if local.baseline_supported],
     [for s in [{
