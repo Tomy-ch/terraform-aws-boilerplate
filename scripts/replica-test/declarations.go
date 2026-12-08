@@ -239,8 +239,13 @@ func (j *job) checkRecipe() {
 		return
 	}
 
-	if !recipeFixed(string(raw)) {
-		j.r.Fail("ci.mk の define CI_TEST の本文が、決まった字面（scripts/replica-test の recipeBody）と違うか、CI_TEST の定義・解除・代入がほかに在る")
+	fixed, stray := recipeFixed(string(raw))
+	if !fixed {
+		j.r.Fail("ci.mk の define CI_TEST が1つでないか、その本文が決まった字面（scripts/replica-test の recipeBody）と違う")
+	}
+
+	for _, line := range stray {
+		j.r.Fail("ci.mk の define CI_TEST の本文の外に、$(call CI_TEST, の呼び出しのほかの CI_TEST が在る: " + line)
 	}
 }
 
@@ -283,8 +288,9 @@ func (j *job) checkPostDefines(decls []declaration) {
 	}
 }
 
-// recipeBody は、ci.mk の `define CI_TEST` の本文。段の順（Declaration.Steps と同じ）と、段の失敗を verdict まで運んで verdict の終了
-// コードで終わる形を、字面ごと固定する。本文を変えるときは、ここも同じ字面に変える。
+// recipeBody は、ci.mk の `define CI_TEST` の本文。段の順（宣言に在る段は Declaration.Steps と同じ順。宣言に無い版を消す段は、driver が
+// 何もせずに戻る）と、段の失敗を verdict まで運んで verdict の終了コードで終わる形を、字面ごと固定する。本文を変えるときは、
+// ここも同じ字面に変える。
 const recipeBody = `@mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 @$(call BUILD_SCRIPT_HOST,replica-test)
 @$(call BUILD_SCRIPT_HOST,replica-probe-$(2))
@@ -309,10 +315,10 @@ const recipeBody = `@mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 // recipeMention は、make の名前 CI_TEST そのもの（CI_TEST_WORK などの、より長い名前でない）に当たる。
 var recipeMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])CI_TEST(?:$|[^A-Za-z0-9_.-])`)
 
-// recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面で、本文の外に CI_TEST の名前が
-// `$(call CI_TEST,` の呼び出しのほかに現れないかを返します。本文の外は、継続の `\` でつないだ1行として読む（make は後の定義・解除・
-// 代入を使う）。
-func recipeFixed(mk string) bool {
+// recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面かを返します。stray は、本文の外で
+// CI_TEST の名前が `$(call CI_TEST,` のほかに現れる行（make は後の定義・解除・代入を使う）。本文の外は、継続の `\` でつないでから
+// コメントを除く。recipe の行（タブで始まる行）の `#` は make のコメントでないので、除かない。
+func recipeFixed(mk string) (fixed bool, stray []string) {
 	var body, outside []string
 
 	defs, in, joined := 0, false, ""
@@ -327,27 +333,31 @@ func recipeFixed(mk string) bool {
 			defs++
 			in = true
 		default:
-			rest, more := strings.CutSuffix(stripMakeComment(line), "\\")
-			joined += rest + " "
+			rest, more := strings.CutSuffix(line, "\\")
+			joined += rest
 
-			if !more {
-				outside = append(outside, joined)
-				joined = ""
+			if more {
+				joined += " "
+
+				continue
 			}
-		}
-	}
 
-	if defs != 1 || in || strings.Join(body, "\n") != recipeBody {
-		return false
+			outside = append(outside, joined)
+			joined = ""
+		}
 	}
 
 	for _, line := range append(outside, joined) {
+		if !strings.HasPrefix(line, "\t") {
+			line = stripMakeComment(line)
+		}
+
 		if recipeMention.MatchString(strings.ReplaceAll(line, "$(call CI_TEST,", "")) {
-			return false
+			stray = append(stray, strings.TrimSpace(line))
 		}
 	}
 
-	return true
+	return defs == 1 && !in && strings.Join(body, "\n") == recipeBody, stray
 }
 
 // mentionPattern は、make の名前 name の直後が、名前の続きの字（英小文字・数字・`-`）でない箇所に当たる形を返します。

@@ -1151,7 +1151,7 @@ test_violation_other_deny_covers_listing if {
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ECR:Describe*", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "NotResource": "arn:aws:s3:::itsb*"},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "repository/tabp-*"},
-		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:sqs:*"},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DeleteRepository", "NotAction": "ecr:DescribeRepositories", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": registry_listing, "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}},
 	] {
@@ -1167,7 +1167,7 @@ test_pass_other_deny_spares_listing if {
 		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:ListTagsForResource", "ECR:DescribeRepositories"], "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sqs:*:111111111111:tabp-*"},
 	] {
-		not fixture.has(listing_denied_message("Extra"), messages_for(input_with(array.concat(valid, [x]))))
+		count(messages_for(input_with(array.concat(valid, [x])))) == 0
 	}
 }
 

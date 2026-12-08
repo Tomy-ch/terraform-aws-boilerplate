@@ -483,7 +483,7 @@ run "image_registry_prefix_follows_input" {
 
   assert {
     condition     = alltrue([for role in ["integration", "cleanup"] : [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{ Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:*:111111111111:repository/tabp-*" }]])
-    error_message = "常駐の repository の Deny の Resource が、複製の接頭辞の入力で変わっています。常駐の名前（<project>-）だけを名指します。"
+    error_message = "接頭辞の入力を変えたとき、常駐の repository の Deny が、常駐の名前（repository/<project>-*）への、一覧を除く Deny の1文ではありません。"
   }
 }
 

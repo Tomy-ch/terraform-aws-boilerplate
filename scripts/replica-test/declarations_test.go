@@ -363,7 +363,7 @@ func Test_job_declarations(t *testing.T) {
 		},
 		"CI_TEST から後の段の呼び出しだけを消す": {
 			strings.Replace(testRecipe, "\t$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \\\n", "", 1) + probeLines("state-backend", "backend-write", "e2e", "deny"),
-			"❌ ci.mk の define CI_TEST の本文が、決まった字面（scripts/replica-test の recipeBody）と違うか、CI_TEST の定義・解除・代入がほかに在る\n",
+			"❌ ci.mk の define CI_TEST が1つでないか、その本文が決まった字面（scripts/replica-test の recipeBody）と違う\n",
 		},
 	} {
 		t.Run(name+"と、その行を出して 1", func(t *testing.T) {
@@ -1525,7 +1525,7 @@ func Test_job_checkPostProbeLines(t *testing.T) {
 func Test_job_checkRecipe(t *testing.T) {
 	t.Parallel()
 
-	const disordered = "❌ ci.mk の define CI_TEST の本文が、決まった字面（scripts/replica-test の recipeBody）と違うか、CI_TEST の定義・解除・代入がほかに在る\n"
+	const disordered = "❌ ci.mk の define CI_TEST が1つでないか、その本文が決まった字面（scripts/replica-test の recipeBody）と違う\n"
 
 	check := func(t *testing.T, mk string) string {
 		t.Helper()
@@ -1550,6 +1550,12 @@ func Test_job_checkRecipe(t *testing.T) {
 		t.Parallel()
 
 		assert.Equal(t, disordered, check(t, "define CI_TEST\n$$rt residue $$common || true;\nendef\n"))
+	})
+
+	t.Run("本文の外の名前は、行ごとに NG", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "❌ ci.mk の define CI_TEST の本文の外に、$(call CI_TEST, の呼び出しのほかの CI_TEST が在る: undefine CI_TEST\n❌ ci.mk の define CI_TEST の本文の外に、$(call CI_TEST, の呼び出しのほかの CI_TEST が在る: CI_TEST := true\n", check(t, testRecipe+"undefine CI_TEST\nCI_TEST := true\n"))
 	})
 
 	t.Run("ci.mk を読めなければ NG", func(t *testing.T) {
@@ -1589,47 +1595,65 @@ func Test_recipeFixed(t *testing.T) {
 		"入口が CI_TEST を呼ぶ": testRecipe + "ci-test-x:\n\t$(call CI_TEST,sandbox,x)\n",
 		"CI_TEST で始まる、より長い名前の定義と代入が在る": testRecipe + "define CI_TEST_PROBES_x\nendef\nCI_TEST_WORK = $(abspath tmp)\nCI_TEST.x := 1\n",
 		"コメントが CI_TEST を名指す":           "# CI_TEST が、drift と destroy の間で呼ぶ。\n" + testRecipe + "X := 1 # undefine CI_TEST\n",
+		"継続したコメントの2行目が CI_TEST を名指す":   testRecipe + "# 説明 \\\nCI_TEST := true\n",
 		"本文の前の行が継続で終わらない":              "X := 1\n" + testRecipe,
 	} {
-		t.Run(name+"なら真", func(t *testing.T) {
+		t.Run(name+"なら、字面は同じで、外の名前は無い", func(t *testing.T) {
 			t.Parallel()
 
-			assert.True(t, recipeFixed(mk))
+			fixed, stray := recipeFixed(mk)
+			assert.True(t, fixed)
+			assert.Empty(t, stray)
 		})
 	}
 
 	for name, mk := range map[string]string{
-		"後の段を destroy-clean の前に呼ぶ":    replaced(clean+post, post+clean),
-		"後の段を residue の後に呼ぶ":          replaced(post+residue, residue+post),
-		"後の段を呼ばない":                    replaced(post, ""),
-		"前の段を呼ばない":                    replaced(probes, ""),
-		"後の段を2回呼ぶ":                    replaced(post, post+post),
-		"後の段の呼び出しの前に条件を置く":            replaced(post, "\ttest -n \"$$x\" && $(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \\\n"),
-		"residue を呼ばない":               replaced(residue, ""),
-		"verdict を呼ばない":               replaced(verdict, "\ttrue\n"),
-		"verdict の失敗を || true で受ける":   replaced(verdict, strings.TrimSuffix(verdict, "\n")+" || true\n"),
-		"verdict の後に、もう1行在る":          replaced(verdict, strings.TrimSuffix(verdict, "\n")+"; \\\n\ttrue\n"),
-		"verdict の行が継続で終わる":           replaced(verdict, strings.TrimSuffix(verdict, "\n")+" \\\n"),
-		"present の行の継続の \\ が欠けている":    replaced(present, strings.TrimSuffix(present, " \\\n")+"\n"),
-		"residue の行末の \\ が2本在る":       replaced(residue, strings.TrimSuffix(residue, "\n")+"\\\n"),
-		"段を $$pb で直に呼ぶ行が在る":           replaced(residue, "\t$$pb after $$common || true; \\\n"+residue),
-		"行の途中で、段を $$pb で直に呼ぶ":         replaced(residue, strings.TrimSuffix(residue, " \\\n")+" $$pb after $$common || true; \\\n"),
-		"正しい定義の後で undefine する":        testRecipe + "undefine CI_TEST\n",
-		"undefine と名前を継続で2行に分ける":      testRecipe + "undefine \\\nCI_TEST\n",
-		"正しい定義の後で override define する": testRecipe + "override define CI_TEST\n@true\nendef\n",
-		"正しい定義の後で、何もしない本体で定義し直す":      testRecipe + "define CI_TEST\n@true\nendef\n",
-		"CI_TEST := で代入している":          testRecipe + "CI_TEST := true\n",
-		"target ごとに CI_TEST へ代入している":  testRecipe + "ci-test-x: CI_TEST = true\n",
-		"CI_TEST を call を経ずに展開している":   testRecipe + "ci-test-x:\n\t$(CI_TEST)\n",
-		"define CI_TEST が無い":          "define CI_TEST_PROBES_x\nendef\n",
-		"define CI_TEST が2つ在る":        testRecipe + testRecipe,
-		"define が endef で閉じていない":      strings.TrimSuffix(testRecipe, "endef\n"),
-		"空の入力":                        "",
+		"後の段を destroy-clean の前に呼ぶ":      replaced(clean+post, post+clean),
+		"後の段を residue の後に呼ぶ":            replaced(post+residue, residue+post),
+		"後の段を呼ばない":                      replaced(post, ""),
+		"前の段を呼ばない":                      replaced(probes, ""),
+		"後の段を2回呼ぶ":                      replaced(post, post+post),
+		"後の段の呼び出しの前に条件を置く":              replaced(post, "\ttest -n \"$$x\" && $(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \\\n"),
+		"residue を呼ばない":                 replaced(residue, ""),
+		"verdict を呼ばない":                 replaced(verdict, "\ttrue\n"),
+		"verdict の失敗を || true で受ける":     replaced(verdict, strings.TrimSuffix(verdict, "\n")+" || true\n"),
+		"verdict の後に、もう1行在る":            replaced(verdict, strings.TrimSuffix(verdict, "\n")+"; \\\n\ttrue\n"),
+		"verdict の行が継続で終わる":             replaced(verdict, strings.TrimSuffix(verdict, "\n")+" \\\n"),
+		"verdict の行末に空白が在る":             replaced(verdict, strings.TrimSuffix(verdict, "\n")+" \n"),
+		"present の行の継続の \\ が欠けている":      replaced(present, strings.TrimSuffix(present, " \\\n")+"\n"),
+		"residue の行末の \\ が2本在る":         replaced(residue, strings.TrimSuffix(residue, "\n")+"\\\n"),
+		"段を $$pb で直に呼ぶ行が在る":             replaced(residue, "\t$$pb after $$common || true; \\\n"+residue),
+		"行の途中で、段を $$pb で直に呼ぶ":           replaced(residue, strings.TrimSuffix(residue, " \\\n")+" $$pb after $$common || true; \\\n"),
+		"正しい定義の後に、本文の無い定義がもう1つ在る":       testRecipe + "define CI_TEST\nendef\n",
+		"正しい本文の define が endef で閉じていない": "define CI_TEST\n" + recipeBody,
+		"define CI_TEST が無い":            "define CI_TEST_PROBES_x\nendef\n",
+		"空の入力":                          "",
 	} {
-		t.Run(name+"なら偽", func(t *testing.T) {
+		t.Run(name+"なら、字面が違う", func(t *testing.T) {
 			t.Parallel()
 
-			assert.False(t, recipeFixed(mk))
+			fixed, stray := recipeFixed(mk)
+			assert.False(t, fixed)
+			assert.Empty(t, stray)
+		})
+	}
+
+	for name, c := range map[string]struct{ tail, want string }{
+		"正しい定義の後で undefine する":            {"undefine CI_TEST\n", "undefine CI_TEST"},
+		"undefine と名前を継続で2行に分ける":          {"undefine \\\nCI_TEST\n", "undefine  CI_TEST"},
+		"継続のまま入力が終わる":                     {"undefine CI_TEST \\", "undefine CI_TEST"},
+		"正しい定義の後で override define する":     {"override define CI_TEST\n@true\nendef\n", "override define CI_TEST"},
+		"CI_TEST := で代入している":              {"CI_TEST := true\n", "CI_TEST := true"},
+		"target ごとに CI_TEST へ代入している":      {"ci-test-x: CI_TEST = true\n", "ci-test-x: CI_TEST = true"},
+		"CI_TEST を call を経ずに展開している":       {"ci-test-x:\n\t$(CI_TEST)\n", "$(CI_TEST)"},
+		"recipe の # の後ろで CI_TEST を展開している": {"ci-test-x:\n\t@echo '# $(origin CI_TEST)'\n", "@echo '# $(origin CI_TEST)'"},
+	} {
+		t.Run(name+"なら、字面は同じで、その行を返す", func(t *testing.T) {
+			t.Parallel()
+
+			fixed, stray := recipeFixed(testRecipe + c.tail)
+			assert.True(t, fixed)
+			assert.Equal(t, []string{c.want}, stray)
 		})
 	}
 }
@@ -1713,10 +1737,27 @@ func Test_job_checkPostDefines(t *testing.T) {
 	t.Run("1行に2つ在る名前と、大文字で始まる名前を、名前ごとに1回ずつ出す", func(t *testing.T) {
 		t.Parallel()
 
-		mk := "X = $(CI_TEST_POST_PROBES_a) $(CI_TEST_POST_PROBES_Image-registry)\ndefine CI_TEST_POST_PROBES_a\nendef\n"
+		mk := "X = $(CI_TEST_POST_PROBES_a) $(CI_TEST_POST_PROBES_Image-registry)\n"
 
 		assert.Equal(t, "❌ ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: Image-registry\n"+
 			"❌ ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: a\n", check(t, testRecipe+mk, testDecl(t)))
+	})
+
+	t.Run("2行に在る同じ名前は1回だけ出す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "❌ ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: a\n",
+			check(t, testRecipe+"X = $(CI_TEST_POST_PROBES_a)\ndefine CI_TEST_POST_PROBES_a\nendef\n", testDecl(t)))
+	})
+
+	t.Run("宣言の在る名前に . や _ を続けた名前は、その全体を出す", func(t *testing.T) {
+		t.Parallel()
+
+		mk := "CI_TEST_POST_PROBES_image-registry.extra = 1\nCI_TEST_POST_PROBES_image-registry_extra = 1\n"
+
+		assert.Equal(t, "❌ ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: image-registry.extra\n"+
+			"❌ ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: image-registry_extra\n",
+			check(t, testRecipe+postProbeLines("image-registry", "grants-retired")+mk, testDecl(t), registryDecl(t)))
 	})
 
 	t.Run("CI_TEST_POST_PROBES_ で終わる、より長い名前は数えない", func(t *testing.T) {
