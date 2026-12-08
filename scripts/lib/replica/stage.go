@@ -145,22 +145,10 @@ func managedFlag(arg string) bool {
 	return slices.Contains(managedFlags, name)
 }
 
-// hasManagedFlag は、args の flag の位置に managedFlags の flag が在るかを返します。`-out` を値と分けて渡した直後の1語は、
-// plan の file の path なので、flag と読まない。
+// hasManagedFlag は、args のどれかが managedFlags の flag かを返します。flag の値の位置かは見ない（terraform の引数の文法を
+// 写さない）ので、`-` で始まる値は `-flag=値` の形で渡す。
 func hasManagedFlag(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-out" || args[i] == "--out" {
-			i++
-
-			continue
-		}
-
-		if managedFlag(args[i]) {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(args, managedFlag)
 }
 
 // fixtureSubcommands は、Stage.FixtureTerraform が起動する terraform のサブコマンド。

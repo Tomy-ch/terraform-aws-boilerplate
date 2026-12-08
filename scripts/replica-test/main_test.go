@@ -373,10 +373,11 @@ func Test_parseArgs_emptyRole(t *testing.T) {
 			o, err := parseArgs(args, none)
 			require.NoError(t, err)
 			assert.True(t, o.emptyRole)
+			assert.Empty(t, o.roleARN)
 			assert.Equal(t, args[0], o.mode)
 			assert.Equal(t, work, o.work)
 
-			_, err = run(args, &bytes.Buffer{}, deps{getenv: none})
+			_, err = run(args, &bytes.Buffer{}, deps{getenv: none, readFile: func(string) ([]byte, error) { return nil, errors.New("x") }})
 			require.ErrorIs(t, err, errUsage)
 		})
 	}
@@ -686,6 +687,26 @@ func Test_run(t *testing.T) {
 			assert.Equal(t, 0, execute(args, &out, h.d))
 			assert.Equal(t, "⚠️ 宣言がこの段を持たないので、何も起動しない\n", out.String())
 			assert.Empty(t, h.aws.Calls)
+			assert.Len(t, h.fs.Files, before, "結果を書くと、verdict が段の名前でない結果として 2 にする")
+		})
+	}
+
+	for _, args := range [][]string{
+		{"empty-versions", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-role-arn=", "-role-arn", roleARN},
+		{"destroy", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-expect", "not-empty"},
+	} {
+		t.Run("destroy が clean だけの宣言では、空の -role-arn= を渡した "+args[0]+" は 2 で終え、宣言に無い段の結果を書かない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.fs.Files["decl.json"] = []byte(strings.Replace(declJSON, `"destroy":["not-empty","empty-versions","clean"]`, `"destroy":["clean"]`, 1))
+			before := len(h.fs.Files)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, 2, execute(args, &out, h.d), out.String())
+			assert.Empty(t, h.aws.Calls)
+			assert.Zero(t, h.tf.Used())
 			assert.Len(t, h.fs.Files, before, "結果を書くと、verdict が段の名前でない結果として 2 にする")
 		})
 	}

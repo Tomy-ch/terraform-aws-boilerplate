@@ -456,11 +456,12 @@ func Test_hasManagedFlag(t *testing.T) {
 	t.Parallel()
 
 	for name, args := range map[string][]string{
-		"flag の位置の -backup":        {"plan", "-out", "/work/x.tfplan", "-backup"},
-		"-out の値の後ろの -var":         {"plan", "-out", "-var", "-var=a=b"},
-		"-out= で結んだ値の後ろの -state":   {"plan", "-out=/work/x.tfplan", "-state=/other"},
-		"-out が最後で、その前の -var-file": {"plan", "-var-file=x.tfvars", "-out"},
-		"--out の値の後ろの --state":     {"plan", "--out", "/work/x.tfplan", "--state", "/other"},
+		"flag の位置の -backup":            {"plan", "-out", "/work/x.tfplan", "-backup"},
+		"-out を値と分けた直後の -backup":       {"plan", "-out", "-backup"},
+		"-out を値と分けた直後の -state=/other": {"apply", "-out", "-state=/other"},
+		"別の flag の値の -out の後ろの -var":   {"plan", "-generate-config-out", "-out", "-var=project=other"},
+		"-out= で結んだ値の後ろの -state":       {"plan", "-out=/work/x.tfplan", "-state=/other"},
+		"--out の値の後ろの --state":         {"plan", "--out", "/work/x.tfplan", "--state", "/other"},
 	} {
 		t.Run(name+"は、口が決める flag を持つ", func(t *testing.T) {
 			t.Parallel()
@@ -470,12 +471,10 @@ func Test_hasManagedFlag(t *testing.T) {
 	}
 
 	for name, args := range map[string][]string{
-		"-out の値が -backup":    {"plan", "-out", "-backup"},
-		"-out の値が -var":       {"plan", "-input=false", "-out", "-var", "-detailed-exitcode"},
-		"--out の値が -state=/x": {"plan", "--out", "-state=/x"},
-		"-out が最後":            {"plan", "-out"},
-		"口が決める flag の無い引数":    {"show", "-json", "/work/x.tfplan"},
-		"引数が無い":               {},
+		"-out= で結んだ、- で始まる値": {"plan", "-input=false", "-out=-backup", "-detailed-exitcode"},
+		"-out が最後":           {"plan", "-out"},
+		"口が決める flag の無い引数":   {"show", "-json", "/work/x.tfplan"},
+		"引数が無い":              {},
 	} {
 		t.Run(name+"は、口が決める flag を持たない", func(t *testing.T) {
 			t.Parallel()

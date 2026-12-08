@@ -302,7 +302,14 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	}
 
 	if o.emptyRole {
-		return o, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（空の値は渡せません。要らなければ flag ごと省きます）")
+		err := xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（空の値は渡せません。要らなければ flag ごと省きます）")
+
+		// 宣言が持たない段の結果は作らない（verdict が、段の名前でない結果として赤にする）。
+		if decl, derr := readDeclaration(d.readFile, o.decl); derr == nil && undeclared(decl, o) {
+			return options{}, err
+		}
+
+		return o, err
 	}
 
 	if o.mode == "verdict" {
