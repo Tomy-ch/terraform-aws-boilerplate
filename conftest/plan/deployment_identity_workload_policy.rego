@@ -150,6 +150,12 @@ account := parts[0][1] if {
 	count(parts) == 1
 }
 
+partition := parts[0][1] if {
+	well_formed
+	parts := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::[0-9]{12}:policy/`, object.get(after(wl.policy), "arn", ""), 1)
+	count(parts) == 1
+}
+
 # boundary が在るべき usecase だけが、IAM の書き込みの接頭辞を持つ。
 usecases[k] := {"prefix": sprintf("%s-%s", [name_prefix, u.prefix]), "boundary": after(a).arn, "passed_to_services": u.passed_to_services, "passed_roles": object.get(u, "passed_roles", {})} if {
 	some k, a in expected_boundaries
@@ -407,13 +413,28 @@ deny contains msg if {
 	k := usecase_of(r)
 	some v in condition_values(x.s, "StringEquals", "iam:PassedToService")
 	names := usecases[k].passed_roles[v]
-	not role_name(r) in {concat("", [usecases[k].prefix, n]) | some n in names}
+	not r in {named_role_arn(k, n) | some n in names}
 	msg := sprintf("[PLAN-AWP-03] %s: %s の Allow が usecase %s の role %s を %s へ渡すことを許しています。%s へ渡してよい role は、名指した %v だけです（deployment-identity/ADR-0201 決定14）", [x.path, x.address, k, r, v, v, sort(names)])
 }
 
-role_name(r) := parts[0][1] if {
-	parts := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/(.+)$`, r, 1)
-	count(parts) == 1
+# 名指した role の ARN。partition とアカウントは workload の policy の ARN から取る。
+named_role_arn(k, n) := sprintf("arn:%s:iam::%s:role/%s%s", [partition, account, usecases[k].prefix, n])
+
+# 名指した role と渡し先の組は、どれかの Allow が実際に使っていなければならない。使わなくなった名指しは、宣言から外す。
+deny contains msg if {
+	some k, u in usecases
+	some v, names in u.passed_roles
+	some n in names
+	not named_pass_used(named_role_arn(k, n), v)
+	msg := sprintf("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.%s.passed_roles の %s を %s へ渡す iam:PassRole の Allow が、入力にありません。使わなくなったなら宣言から外してください（deployment-identity/ADR-0201 決定14）", [k, named_role_arn(k, n), v])
+}
+
+named_pass_used(arn, v) if {
+	some x in workload_allows
+	some a in actions(x.s)
+	a == "iam:passrole"
+	arn in resources(x.s)
+	v in condition_values(x.s, "StringEquals", "iam:PassedToService")
 }
 
 # --- PLAN-AWP-04: 作る role に付ける policy ---

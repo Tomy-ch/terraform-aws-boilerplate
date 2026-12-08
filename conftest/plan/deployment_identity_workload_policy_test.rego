@@ -831,6 +831,7 @@ test_violation_pass_other_role_to_named_service if {
 		sprintf("%s:role/tabp-admin-sec-config-org-2", [iam]),
 		sprintf("%s:role/tabp-admin-sec-config-*", [iam]),
 		sprintf("%s:role/tabp-admin-sec-config-or?", [iam]),
+		"arn:aws-us-gov:iam::123456789012:role/tabp-admin-sec-config-org",
 	] {
 		s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [config_role, r], "Condition": to_config}
 		fixture.has(awp03_named(security_tooling_address, "security-tooling", r, "config.amazonaws.com"), security_messages(replace(valid_security_tooling, 3, s)))
@@ -855,6 +856,25 @@ test_pass_prefix_roles_without_named_declaration if {
 	d := json.patch(decl, [{"op": "remove", "path": "/workload/usecases/security-tooling/passed_roles"}])
 	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": to_config}
 	not fixture.has("[PLAN-AWP-03]", security_messages_for(security_world(replace(valid_security_tooling, 3, s)), d))
+}
+
+# 名指した role と渡し先の組を使う Allow が無ければ落とす。宣言だけが残って、検査が何も見ない状態を作らない。
+test_violation_named_role_unused if {
+	unused := sprintf("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles の %s を config.amazonaws.com へ渡す iam:PassRole の Allow が、入力にありません。", [config_role])
+	without_pass := array.slice(valid_security_tooling, 0, 3)
+	fixture.has(unused, security_messages(without_pass))
+	to_other := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": config_role, "Condition": to_cloudtrail}
+	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, to_other)))
+	denied := {"Effect": "Deny", "Action": "iam:PassRole", "Resource": config_role, "Condition": to_config}
+	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, denied)))
+	d := json.patch(decl, [{"op": "add", "path": "/workload/usecases/security-tooling/passed_roles/config.amazonaws.com/1", "value": "unused-role"}])
+	fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles の arn:aws:iam::123456789012:role/tabp-admin-sec-unused-role を", security_messages_for(valid_security_world, d))
+	not fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles", security_messages(valid_security_tooling))
+}
+
+# env security でない instance には security-tooling の boundary が無く、名指しの組も求めない。
+test_pass_named_role_not_required_outside_security if {
+	not fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles", messages_for(valid_world, decl))
 }
 
 # 実の宣言で、Config へ渡してよい role が1つに名指されている。
