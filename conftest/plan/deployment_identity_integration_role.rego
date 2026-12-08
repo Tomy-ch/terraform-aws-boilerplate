@@ -202,25 +202,70 @@ deny contains msg if {
 	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の %s の名前（%v）へのすべての Action を、条件の無い Deny で拒んでいません", [cfg.policy, kind, required])
 }
 
-# 常駐の repository は、読み取りの2つを除くすべての Action を拒む（決定23 の image-registry の項）。残存の照合が region の
-# すべての repository を読むので、読み取りは拒まない。NotAction がちょうどこの2つで、Action と NotResource を持たず、Resource が
-# 常駐の名前の pattern の1つだけの、条件の無い文に限る。
+# 常駐の repository の Deny は、一覧を拒まない（決定23 の image-registry の項。理由は policies.tf の ListRepositories の文）。
 ecr_resident := sprintf("arn:%s:ecr:*:%s:repository/%s-*", [partition, account, project])
 
-ecr_reads := {"ecr:describerepositories", "ecr:listtagsforresource"}
+ecr_listing := "ecr:describerepositories"
+
+# 要素の数を先に見る。小文字にして集合で比べると、文字列でない要素が黙って落ちる。
+only_listing(xs) if {
+	count(xs) == 1
+	lower(xs[0]) == ecr_listing
+}
+
+resident_repositories_denial(s) if {
+	unconditioned(s)
+	count({"Action", "NotResource"} & object.keys(s)) == 0
+	only_listing(lib.as_array(object.get(s, "NotAction", [])))
+	resources(s) == [ecr_resident]
+}
 
 repositories_denied if {
 	some s in denials
-	unconditioned(s)
-	count({"Action", "NotResource"} & object.keys(s)) == 0
-	{lower(a) | some a in lib.as_array(object.get(s, "NotAction", []))} == ecr_reads
-	resources(s) == [ecr_resident]
+	resident_repositories_denial(s)
 }
 
 deny contains msg if {
 	is_string(project)
 	not repositories_denied
-	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の ECR の名前（%s）への、読み取りの2つ（%v）を除くすべての Action を、NotAction だけを持つ条件の無い Deny で拒んでいません", [cfg.policy, ecr_resident, sort(ecr_reads)])
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の ECR の名前（%s）への、一覧（%s）を除くすべての Action を、NotAction だけを持つ条件の無い Deny で拒んでいません", [cfg.policy, ecr_resident, ecr_listing])
+}
+
+# 常駐の repository の Deny のほかの Deny が一覧を拒むと、残存の照合が repository を読めない。名前を指定しない一覧を AWS が
+# どの Resource で評価するかは決まっていないので、ECR に届く Resource は、どれも拒むと読む。
+denies_listing(s) if covers(s, ecr_listing)
+
+denies_listing(s) if {
+	"NotAction" in object.keys(s)
+	not spares_listing(s)
+}
+
+spares_listing(s) if {
+	some pattern in lib.as_array(s.NotAction)
+	lib.iam_match(lower(pattern), ecr_listing)
+}
+
+reaches_repositories(s) if "NotResource" in object.keys(s)
+
+reaches_repositories(s) if {
+	some r in resources(s)
+	not arn_shaped(split(r, ":"))
+}
+
+reaches_repositories(s) if {
+	some r in resources(s)
+	f := split(r, ":")
+	arn_shaped(f)
+	lib.iam_match(lower(f[2]), "ecr")
+}
+
+deny contains msg if {
+	is_string(project)
+	some s in denials
+	not resident_repositories_denial(s)
+	denies_listing(s)
+	reaches_repositories(s)
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role の Deny（Sid %v）が、repository の一覧（%s）を拒みます。残存の照合が repository を読めません", [cfg.policy, object.get(s, "Sid", null), ecr_listing])
 }
 
 # --- 02: 常駐の alias の作成・削除・付け替えの、条件の無い Deny（D2） ---
@@ -314,12 +359,11 @@ alarm_listing(s) if {
 	resources(s) == [alarm_listing_arn]
 }
 
-# repository の一覧と tag の読み取り（決定23 の image-registry の項）は、残存の照合が region のすべての repository を読むのに要る。
-# Action がこの2つだけで、Resource が provider のリージョンの repository/* だけの、条件の無い文に限って、届くと読まない。
+# policies.tf の ListRepositories の文に限って、届くと読まない。
 repository_listing_arn := sprintf("arn:%s:ecr:%s:%s:repository/*", [partition, region, account])
 
 repository_listing(s) if {
-	{lower(a) | some a in actions(s)} == ecr_reads
+	only_listing(actions(s))
 	resources(s) == [repository_listing_arn]
 	unconditioned(s)
 }
@@ -559,16 +603,15 @@ page_expected("audit-evidence", 1, prefix) := ({
 	]]
 }
 
-# image-registry の複製の頁（決定23 の image-registry の項）。
 page_expected("image-registry", 0, prefix) := {
 	statement(
 		[
 			"ecr:CreateRepository", "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository", "ecr:DeleteRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy",
-			"ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
+			"ecr:ListTagsForResource", "ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
 		],
 		[repositories], {},
 	),
-	statement(["ecr:DescribeRepositories", "ecr:ListTagsForResource"], [repository_listing_arn], {}),
+	statement(["ecr:DescribeRepositories"], [repository_listing_arn], {}),
 	statement(["ecr:BatchDeleteImage", "ecr:PutImage"], [repositories], {}),
 	statement(["iam:CreateRole", "iam:DeleteRole", "iam:DeleteRolePolicy", "iam:PutRolePolicy"], [roles], {"StringEquals": {"iam:PermissionsBoundary": boundary_arn}}),
 	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], [roles], {}),

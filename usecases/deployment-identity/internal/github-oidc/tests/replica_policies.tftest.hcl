@@ -63,11 +63,11 @@ run "replica_policies_in_sandbox" {
           Effect = "Allow"
           Action = [
             "ecr:CreateRepository", "ecr:DeleteLifecyclePolicy", "ecr:DeleteRepository", "ecr:DeleteRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy",
-            "ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
+            "ecr:ListTagsForResource", "ecr:PutImageScanningConfiguration", "ecr:PutImageTagMutability", "ecr:PutLifecyclePolicy", "ecr:SetRepositoryPolicy", "ecr:TagResource",
           ]
           Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*"
         },
-        { Sid = "ReadRepositories", Effect = "Allow", Action = ["ecr:DescribeRepositories", "ecr:ListTagsForResource"], Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" },
+        { Sid = "ListRepositories", Effect = "Allow", Action = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" },
         { Sid = "ProbeImageReplicaRepositoryDeny", Effect = "Allow", Action = ["ecr:BatchDeleteImage", "ecr:PutImage"], Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*" },
         {
           Sid       = "WriteImageReplicaRoles"
@@ -93,10 +93,10 @@ run "replica_policies_in_sandbox" {
     condition = alltrue([for role in ["integration", "cleanup"] : [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{
       Sid       = "DenyResidentRepositories"
       Effect    = "Deny"
-      NotAction = ["ecr:DescribeRepositories", "ecr:ListTagsForResource"]
+      NotAction = "ecr:DescribeRepositories"
       Resource  = "arn:aws:ecr:*:111111111111:repository/tabp-*"
     }]])
-    error_message = "検証の role と掃除の role の inline policy が、常駐の repository への、読み取りの2つを除くすべての Action を拒む文（NotAction、条件なし、すべての region）を、ちょうど1つずつ持っていません。"
+    error_message = "検証の role と掃除の role の inline policy が、常駐の repository への、一覧を除くすべての Action を拒む文（NotAction、条件なし、すべての region）を、ちょうど1つずつ持っていません。"
   }
 
   assert {
@@ -332,8 +332,8 @@ run "replica_policies_in_sandbox" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid if contains(flatten([s.Resource]), "arn:aws:ecr:ap-northeast-1:111111111111:repository/*")] == ["ReadRepositories"]
-    error_message = "region のすべての repository（repository/*）を Resource に持つ文が、読み取りの1文だけではありません。"
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid if contains(flatten([s.Resource]), "arn:aws:ecr:ap-northeast-1:111111111111:repository/*")] == ["ListRepositories"]
+    error_message = "region のすべての repository（repository/*）を Resource に持つ文が、一覧の1文だけではありません。"
   }
 
   assert {
@@ -466,7 +466,7 @@ run "image_registry_prefix_follows_input" {
   assert {
     condition = { for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid => s.Resource } == {
       ManageImageReplicaRepositories  = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
-      ReadRepositories                = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"
+      ListRepositories                = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"
       ProbeImageReplicaRepositoryDeny = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
       WriteImageReplicaRoles          = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
       ReadImageReplicaRoles           = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
@@ -538,7 +538,7 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Resource if s.Sid == "ReadRepositories"] == ["arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"]
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Resource if s.Sid == "ListRepositories"] == ["arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"]
     error_message = "境界の入力で、repository の一覧の文の Resource が、入力の partition・リージョン・アカウントの repository/* ではありません。"
   }
 

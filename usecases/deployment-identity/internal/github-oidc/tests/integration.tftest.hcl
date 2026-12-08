@@ -160,7 +160,7 @@ run "integration_role_in_sandbox" {
         },
         { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudwatch:*:111111111111:alarm:tabp-*" },
         { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudtrail:*:111111111111:trail/tabp-*" },
-        { Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = ["ecr:DescribeRepositories", "ecr:ListTagsForResource"], Resource = "arn:aws:ecr:*:111111111111:repository/tabp-*" },
+        { Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:*:111111111111:repository/tabp-*" },
       ]
     }
     error_message = "検証の role の inline policy が、決定23 の文の並びになっていません。"

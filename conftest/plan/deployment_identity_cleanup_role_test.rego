@@ -79,7 +79,7 @@ alarm_denial := {"Sid": "DenyResidentAlarms", "Effect": "Deny", "Action": "*", "
 
 trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:cloudtrail:*:111111111111:trail/tabp-*"}
 
-ecr_denial := {"Sid": "DenyResidentRepositories", "Effect": "Deny", "NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource"], "Resource": "arn:aws:ecr:*:111111111111:repository/tabp-*"}
+ecr_denial := {"Sid": "DenyResidentRepositories", "Effect": "Deny", "NotAction": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:*:111111111111:repository/tabp-*"}
 
 resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial, ecr_denial]
 
@@ -239,7 +239,7 @@ test_violation_replica_tags_malformed if {
 
 usecases_message := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_usecases が"
 
-# image-registry を名指さない usecase の表には、その接頭辞を足す（表の key の集合を、見たい違いのほかで揃える）。
+# 見たい違いのほかで、表の key の集合を揃える。
 with_usecases(u) := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": with_image_registry(u)})
 
 with_image_registry(u) := object.union({"image-registry": {"prefix": "zzir"}}, u) if {
@@ -842,17 +842,20 @@ test_violation_listed_statement_with_extra_condition if {
 
 # --- image-registry の複製（決定24 の image-registry の項） ---
 
-# 読み取りを拒む形（Action）、読み取りのほかを通す形、条件つき、region を限る形、Resource の余り、NotResource。検証の role の Deny も
-# 同じ文に揃えて、部分集合の検査（同じ文であること）でなく形の検査で落ちることを見る。
+# 検証の role の Deny も同じ文に揃えて、部分集合の検査（同じ文であること）でなく形の検査で落ちることを見る。
 test_violation_ecr_deny_weakened if {
 	every x in [
 		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "ecr:*"}),
 		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "*"}),
-		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource", "ecr:DeleteRepository"]}),
-		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories"]}),
+		object.union(ecr_denial, {"NotAction": []}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource"]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", null]}),
+		object.union(ecr_denial, {"NotAction": "ecr:Describe*"}),
+		object.union(ecr_denial, {"Action": "ecr:DeleteRepository"}),
 		object.union(ecr_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
 		object.union(ecr_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/tabp-*"}),
 		object.union(ecr_denial, {"Resource": ["arn:aws:ecr:*:111111111111:repository/tabp-*", "arn:aws:ecr:*:111111111111:repository/other-*"]}),
+		object.union(ecr_denial, {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
 		object.union(object.remove(ecr_denial, ["Resource"]), {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
 	] {
 		kept := array.concat([s | some s in resident_denials; s.Sid != "DenyResidentRepositories"], [x])
@@ -865,7 +868,6 @@ test_violation_ecr_deny_missing_in_cleanup_only if {
 	only_resident_missing(messages_for(input_with(without(valid, "DenyResidentRepositories"))), "ECR")
 }
 
-# 掃除の role は image-registry の複製に Allow を持たない。読み取りも、削除も、複製の名前を名指す文も落とす。
 test_violation_ecr_allow_on_cleanup_role if {
 	every a in ["ecr:DescribeRepositories", "ecr:ListTagsForResource", "ecr:DeleteRepository", "ecr:BatchDeleteImage"] {
 		x := {"Sid": "Extra", "Effect": "Allow", "Action": a, "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"}

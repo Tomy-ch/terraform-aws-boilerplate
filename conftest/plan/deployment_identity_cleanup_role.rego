@@ -310,21 +310,23 @@ resident_denied(kind) if {
 	has_resources(s, required)
 }
 
-# 常駐の repository は、読み取りの2つを除くすべての Action を拒む（検証の role の 01 と同じ形）。
+# 検証の role の 01 と同じ形。
 ecr_resident := sprintf("arn:%s:ecr:*:%s:repository/%s-*", [partition, account, project])
 
-ecr_reads := {"ecr:describerepositories", "ecr:listtagsforresource"}
+ecr_listing := "ecr:describerepositories"
 
 resident_denied("ECR") if {
 	some s in denials
 	unconditioned(s)
 	count({"Action", "NotResource"} & object.keys(s)) == 0
-	{lower(a) | some a in lib.as_array(object.get(s, "NotAction", []))} == ecr_reads
+	spared := lib.as_array(object.get(s, "NotAction", []))
+	count(spared) == 1
+	lower(spared[0]) == ecr_listing
 	resources(s) == [ecr_resident]
 }
 
 resident_shapes := {
-	"ECR": sprintf("常駐の repository（%s）への、読み取りの2つ（%v）を除くすべての Action の、すべての region での、NotAction だけを持つ条件の無い Deny", [ecr_resident, sort(ecr_reads)]),
+	"ECR": sprintf("常駐の repository（%s）への、一覧（%s）を除くすべての Action の、すべての region での、NotAction だけを持つ条件の無い Deny", [ecr_resident, ecr_listing]),
 	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
 	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),
