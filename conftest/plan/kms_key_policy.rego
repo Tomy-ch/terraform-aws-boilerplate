@@ -303,7 +303,8 @@ permission_set_role_pattern(v, partition, acct, permission_set) if {
 # Effect Allow、Principal は {"AWS": "*"}、Action は kms:Decrypt だけ、Resource は "*"、Not* 無し、Condition は StringEquals の
 # kms:CallerAccount（委任のアカウント）と kms:ViaService（SQS）、ArnLike の aws:PrincipalArn（委任のアカウントの、宣言した
 # permission set の role の名前の pattern 1つ）だけ。SQS は暗号化コンテキストを文書にしていないので、queue では限らない。
-# 宣言が無いか、形が違えば、例外は1つも当たらない。
+# 宣言が無いか、形が違えば、例外は1つも当たらない。宣言は構成の中の鍵を address で名指すので、同じ address を持つ root の
+# すべてに当たる（cross_account_describers・named_administrators と同じ）。
 declared_dlq_key_policy := v if {
 	v := object.get(object.get(data.policy_plan, "security_tooling", {}), "dlq_key_policy", null)
 	is_string(v)
@@ -329,7 +330,7 @@ sqs_permission_set_reader(s, r) if {
 	s.Condition.StringEquals["kms:CallerAccount"] == acct
 	via := s.Condition.StringEquals["kms:ViaService"]
 	is_string(via)
-	regex.match(`^sqs\.[a-z0-9-]+\.amazonaws\.com$`, via)
+	regex.match(`^sqs\.[a-z]{2}(-[a-z]+)+-[0-9]\.amazonaws\.com$`, via)
 	object.keys(s.Condition.ArnLike) == {"aws:PrincipalArn"}
 	permission_set_role_pattern(s.Condition.ArnLike["aws:PrincipalArn"], partition, acct, declared_dlq_reader)
 }
