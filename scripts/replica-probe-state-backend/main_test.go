@@ -49,6 +49,17 @@ func Test_steps(t *testing.T) {
 		assert.Equal(t, map[string][]string{"backend-write": {"fixture"}, "e2e": {"region"}, "deny": {"region", "resident"}}, got)
 	})
 
+	t.Run("段ごとの道具は、段が起動するものと同じ（backend-write は terraform、e2e と deny は aws）", func(t *testing.T) {
+		t.Parallel()
+
+		got := map[string]replica.Tool{}
+		for name, s := range steps() {
+			got[name] = s.Tool
+		}
+
+		assert.Equal(t, map[string]replica.Tool{"backend-write": replica.ToolTerraform, "e2e": replica.ToolAWS, "deny": replica.ToolAWS}, got)
+	})
+
 	t.Run("枠を通して段を呼ぶと、段ごとの最初の起動へ進む", func(t *testing.T) {
 		t.Parallel()
 
