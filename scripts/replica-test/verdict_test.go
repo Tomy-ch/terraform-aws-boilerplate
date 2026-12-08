@@ -185,3 +185,33 @@ func Test_verdict(t *testing.T) {
 		})
 	}
 }
+
+func Test_emit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("形に当たらない行は、そのまま出して true", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.True(t, emit(&out, "✅ backend-write: 0"))
+		assert.Equal(t, "✅ backend-write: 0\n", out.String())
+	})
+
+	t.Run("形に当たる行は、固定の文に置き換えて false", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.False(t, emit(&out, "✅ vpc-deadbeef: 0"))
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+	})
+
+	t.Run("run の字面は見ない（verdict は -run を持たない）", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		assert.True(t, emit(&out, "✅ "+thisRun+": 0"))
+	})
+}
