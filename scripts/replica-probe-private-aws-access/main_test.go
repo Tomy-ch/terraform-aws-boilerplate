@@ -16,14 +16,17 @@ import (
 )
 
 // stepOrder は、make の行（CI_TEST_PROBES_private-aws-access）が段を呼ぶ順。
-var stepOrder = []string{"endpoints", "policy", "alarm", "deny"}
+var stepOrder = []string{"endpoints", "policy", "alarm", "deny", "oob-inject", "oob-plan", "oob-restore", "oob-verify"}
 
 // argv は、make の行が段へ渡す引数。
 func argv(step string) []string {
 	common := []string{step, "-decl", "decl.json", "-run", thisRun, "-work", work}
 
-	if step == "deny" {
+	switch step {
+	case "deny":
 		return append(common, "-region", region, "-resident", residentName)
+	case "oob-plan", "oob-restore":
+		return append(common, "-fixture", fixtureDir)
 	}
 
 	return append(common, "-region", region)
@@ -65,10 +68,11 @@ func Test_steps(t *testing.T) {
 
 		assert.Equal(t, map[string][]string{
 			"endpoints": {"region"}, "policy": {"region"}, "alarm": {"region"}, "deny": {"region", "resident"},
+			"oob-inject": {"region"}, "oob-plan": {"fixture"}, "oob-restore": {"fixture"}, "oob-verify": {"region"},
 		}, got)
 	})
 
-	t.Run("段ごとの道具は、段が起動するものと同じ（どの段も aws）", func(t *testing.T) {
+	t.Run("段ごとの道具は、段が起動するものと同じ（oob-plan と oob-restore は terraform、ほかは aws）", func(t *testing.T) {
 		t.Parallel()
 
 		got := map[string]replica.Tool{}
@@ -78,6 +82,7 @@ func Test_steps(t *testing.T) {
 
 		assert.Equal(t, map[string]replica.Tool{
 			"endpoints": replica.ToolAWS, "policy": replica.ToolAWS, "alarm": replica.ToolAWS, "deny": replica.ToolAWS,
+			"oob-inject": replica.ToolAWS, "oob-plan": replica.ToolTerraform, "oob-restore": replica.ToolTerraform, "oob-verify": replica.ToolAWS,
 		}, got)
 	})
 
@@ -85,7 +90,27 @@ func Test_steps(t *testing.T) {
 		t.Parallel()
 
 		for _, name := range stepOrder {
-			h := newHarness(t, denyResponses(t)).withRecord(t, testRecord())
+			r := denyResponses(t)
+			r[kModifyLogs], r[kModifyS3] = replicatest.Result{Out: `{}`}, replicatest.Result{Out: `{}`}
+
+			var tf []replicatest.TFStep
+
+			switch name {
+			case "oob-plan":
+				tf = []replicatest.TFStep{tfPlan(planPath, 2), tfShow(planPath, restorePlan(t))}
+			case "oob-restore":
+				tf = []replicatest.TFStep{tfPlan(restorePath, 2), tfShow(restorePath, restorePlan(t)), tfApply(restorePath, 0), tfPlan("", 0)}
+			}
+
+			h := newHarness(t, r, tf...).withRecord(t, testRecord())
+
+			switch name {
+			case "oob-inject":
+				h.aws.Queue[kEndpoints] = []replicatest.Result{r[kEndpoints]}
+				h.aws.Responses[kEndpoints] = endpointList(t, injectedEps(t))
+			case "oob-plan", "oob-restore":
+				h.withResult("oob-inject", "0\n")
+			}
 
 			var out bytes.Buffer
 
@@ -100,20 +125,35 @@ func Test_steps(t *testing.T) {
 	t.Run("枠を通して段を呼ぶと、段ごとの最初の起動へ進み、その失敗は 2", func(t *testing.T) {
 		t.Parallel()
 
-		first := map[string]string{"endpoints": kEndpoints, "policy": kCaller, "alarm": kCaller, "deny": kCaller}
+		first := map[string]string{"endpoints": kEndpoints, "policy": kCaller, "alarm": kCaller, "deny": kCaller, "oob-inject": kEndpoints, "oob-verify": kEndpoints}
 
 		for _, name := range stepOrder {
-			h := newHarness(t, nil).withRecord(t, testRecord())
-			h.aws.Responses[first[name]] = replicatest.Result{Err: replica.ErrAWS}
+			var tf []replicatest.TFStep
+
+			want := replica.ErrAWS
+
+			if _, aws := first[name]; !aws {
+				want = replica.ErrTerraform
+				path := map[string]string{"oob-plan": planPath, "oob-restore": restorePath}[name]
+				tf = []replicatest.TFStep{{Dir: fixtureDir, DataDir: dataDir, Args: planArgs(path), Err: replica.ErrTerraform}}
+			}
+
+			h := newHarness(t, nil, tf...).withRecord(t, testRecord()).withResult("oob-inject", "0\n")
+			if key, aws := first[name]; aws {
+				h.aws.Responses[key] = replicatest.Result{Err: replica.ErrAWS}
+			}
 
 			var out bytes.Buffer
 
 			h.env.Stdout = &out
 
 			assert.Equal(t, 2, replica.Main(tool, steps(), argv(name), h.env), name)
-			assert.Contains(t, out.String(), replica.ErrAWS.Error(), name)
+			assert.Contains(t, out.String(), want.Error(), name)
 			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
-			assert.Equal(t, []string{first[name]}, h.aws.Calls, name)
+
+			if key, aws := first[name]; aws {
+				assert.Equal(t, []string{key}, h.aws.Calls, name)
+			}
 		}
 	})
 
@@ -121,7 +161,7 @@ func Test_steps(t *testing.T) {
 		t.Parallel()
 
 		for _, name := range stepOrder {
-			h := newHarness(t, nil)
+			h := newHarness(t, nil).withResult("oob-inject", "0\n")
 
 			var out bytes.Buffer
 

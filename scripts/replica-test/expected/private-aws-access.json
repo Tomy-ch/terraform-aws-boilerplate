@@ -34,6 +34,6 @@
     }
   },
   "residue": [],
-  "probes": ["endpoints", "policy", "alarm", "deny"],
+  "probes": ["endpoints", "policy", "alarm", "deny", "oob-inject", "oob-plan", "oob-restore", "oob-verify"],
   "destroy": ["clean"]
 }

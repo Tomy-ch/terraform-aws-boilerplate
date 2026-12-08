@@ -131,12 +131,17 @@ $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/b
 	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
 endef
 
-# $(1)=env $(2)=use case。private-aws-access の検証の中身（scripts/replica-probe-private-aws-access）の段。
+# $(1)=env $(2)=use case。private-aws-access の検証の中身（scripts/replica-probe-private-aws-access）の段。oob-plan と oob-restore は、
+# 複製を作った fixture を、driver の apply が置いた state と data の置き場で plan し直す。
 define CI_TEST_PROBES_private-aws-access
 $$pb endpoints $$common -region "$$region" || true; \
 	$$pb policy $$common -region "$$region" || true; \
 	$$pb alarm $$common -region "$$region" || true; \
-	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
+	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true; \
+	$$pb oob-inject $$common -region "$$region" || true; \
+	$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true; \
+	$$pb oob-restore $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true; \
+	$$pb oob-verify $$common -region "$$region" || true;
 endef
 
 # $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、

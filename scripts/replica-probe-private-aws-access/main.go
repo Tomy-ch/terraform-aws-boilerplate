@@ -6,8 +6,13 @@
 //	replica-probe-private-aws-access policy -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-private-aws-access alarm -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-private-aws-access deny -decl <宣言> -run <複製の project> -work <作業> -region <region> -resident <常駐の project>
+//	replica-probe-private-aws-access oob-inject -decl <宣言> -run <複製の project> -work <作業> -region <region>
+//	replica-probe-private-aws-access oob-plan -decl <宣言> -run <複製の project> -work <作業> -fixture <検証の fixture>
+//	replica-probe-private-aws-access oob-restore -decl <宣言> -run <複製の project> -work <作業> -fixture <検証の fixture>
+//	replica-probe-private-aws-access oob-verify -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //
-// aws の書き込みは、何も変えない --dry-run の要求（deny）に限る（ADR-0702 決定27）。資源を作る操作と消す操作は持たない。
+// aws の書き込みは、この run の複製の endpoint の関連付け（oob-inject）と、何も変えない --dry-run の要求（deny）に限る
+// （ADR-0702 決定26・27）。資源を作る操作と消す操作は持たない。
 package main
 
 import (
@@ -22,10 +27,14 @@ const tool = "replica-probe-private-aws-access"
 // （違えば、どの段の起動も 2 で終える）。
 func steps() map[string]replica.Step {
 	return map[string]replica.Step{
-		"endpoints": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: endpoints},
-		"policy":    {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: policy},
-		"alarm":     {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: alarm},
-		"deny":      {Flags: []string{"region", "resident"}, Tool: replica.ToolAWS, Run: deny},
+		"endpoints":   {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: endpoints},
+		"policy":      {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: policy},
+		"alarm":       {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: alarm},
+		"deny":        {Flags: []string{"region", "resident"}, Tool: replica.ToolAWS, Run: deny},
+		"oob-inject":  {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: oobInject},
+		"oob-plan":    {Flags: []string{"fixture"}, Tool: replica.ToolTerraform, Run: oobPlan},
+		"oob-restore": {Flags: []string{"fixture"}, Tool: replica.ToolTerraform, Run: oobRestore},
+		"oob-verify":  {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: oobVerify},
 	}
 }
 

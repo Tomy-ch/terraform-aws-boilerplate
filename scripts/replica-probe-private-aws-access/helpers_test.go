@@ -17,6 +17,9 @@ import (
 // 合成の値。アカウント ID は 111111111111 だけを使う。
 const (
 	work         = "/work"
+	fixtureDir   = "/repo/usecases/private-aws-access/tests/integration/replica"
+	dataDir      = work + "/replica"
+	statePath    = work + "/replica.tfstate"
 	region       = "ap-northeast-1"
 	account      = "111111111111"
 	thisRun      = "itpa1a2b3c"
@@ -68,7 +71,7 @@ const declJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","project_
 "metric-alarm":{"names_output":"alarm_names","names":[{"name":"sandbox-vpce-ecr-api-packets-dropped"},{"name":"sandbox-vpce-ecr-dkr-packets-dropped"},
 {"name":"sandbox-vpce-logs-packets-dropped"},{"name":"sandbox-vpce-secretsmanager-packets-dropped"}],"delete":"none"}},
 "residue":[],
-"probes":["endpoints","policy","alarm","deny"],
+"probes":["endpoints","policy","alarm","deny","oob-inject","oob-plan","oob-restore","oob-verify"],
 "destroy":["clean"]}`
 
 func toJSON(t *testing.T, v any) string {
@@ -280,11 +283,11 @@ type harness struct {
 	fs  *replicatest.FakeFS
 }
 
-func newHarness(t *testing.T, r map[string]replicatest.Result) *harness {
+func newHarness(t *testing.T, r map[string]replicatest.Result, steps ...replicatest.TFStep) *harness {
 	t.Helper()
 
 	h := &harness{
-		aws: replicatest.NewFakeAWS(t, r), tf: replicatest.NewFakeTF(t),
+		aws: replicatest.NewFakeAWS(t, r), tf: replicatest.NewFakeTF(t, steps...),
 		fs: replicatest.NewFakeFS(map[string][]byte{"decl.json": []byte(declJSON)}),
 	}
 	h.env = replica.Env{
@@ -302,8 +305,19 @@ func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	return h
 }
 
+// withResult は、段 step の結果の file を置く。
+func (h *harness) withResult(step, code string) *harness {
+	h.fs.Files[filepath.Join(work, replica.ResultsDir, step)] = []byte(code)
+
+	return h
+}
+
 func stageArgs(step string) replica.Args {
 	return replica.Args{Step: step, Decl: "decl.json", Region: region, Run: thisRun, Work: work}
+}
+
+func fixtureArgs(step string) replica.Args {
+	return replica.Args{Step: step, Decl: "decl.json", Fixture: fixtureDir, Run: thisRun, Work: work}
 }
 
 // stageOf は、枠（replica.Main）を通さずに段の中身を呼ぶための Stage。

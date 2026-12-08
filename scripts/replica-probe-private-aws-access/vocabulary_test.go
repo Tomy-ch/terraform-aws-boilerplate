@@ -183,6 +183,30 @@ func Test_alarmName(t *testing.T) {
 	})
 }
 
+func Test_interfaceAddress(t *testing.T) {
+	t.Parallel()
+
+	t.Run("interface 型と gateway 型の address が、Policy Test の宣言と同じ", func(t *testing.T) {
+		t.Parallel()
+
+		d := readPolicyDecl(t)
+
+		var want []string
+		for address := range d.Interface {
+			want = append(want, address)
+		}
+
+		var got []string
+		for _, svc := range interfaceServices() {
+			got = append(got, interfaceAddress(svc.Name))
+		}
+
+		assert.ElementsMatch(t, want, got)
+		assert.Equal(t, d.Gateway.Address, gatewayAddress)
+		assert.Contains(t, want, interfaceAddress(injectService))
+	})
+}
+
 func Test_layerObjectsARN(t *testing.T) {
 	t.Parallel()
 

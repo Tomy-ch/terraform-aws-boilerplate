@@ -10,6 +10,9 @@ const (
 
 	// gatewayService は、gateway 型の endpoint の service。
 	gatewayService = "s3"
+	// gatewayAddress は、fixture の plan の中の、gateway 型の endpoint の address。
+	gatewayAddress = "module.private_aws_access.module.gateway_endpoint[0].aws_vpc_endpoint.s3"
+
 	// fixture（usecases/private-aws-access/tests/integration/replica）の output の名前。
 	outVPC        = "vpc_id"
 	outSubnetA    = "subnet_a_id"
@@ -64,6 +67,11 @@ func serviceName(region, service string) string {
 // alarmName は、複製の project が run のときの、interface 型の service の endpoint の alarm の名前を返します。
 func alarmName(run, service string) string {
 	return run + "-sandbox-vpce-" + strings.ReplaceAll(service, ".", "-") + "-packets-dropped"
+}
+
+// interfaceAddress は、fixture の plan の中の、interface 型の service の endpoint の address を返します。
+func interfaceAddress(service string) string {
+	return `module.private_aws_access.module.interface_endpoints.aws_vpc_endpoint.this["` + service + `"]`
 }
 
 // layerObjectsARN は、ECR が image の layer を置く AWS 所有の Bucket の object の ARN を返します。
