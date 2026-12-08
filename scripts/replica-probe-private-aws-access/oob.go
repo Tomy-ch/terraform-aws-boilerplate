@@ -246,8 +246,9 @@ type targets struct {
 // その先へ）書かない。
 //
 // 消す前に、同じ path の項目の種類を files.Lstat で読み、在って、通常の file でも symlink でもなければ（directory・名前付きの
-// pipe・socket・device）、消さない。この確かめは、pipe などを消さないための前置きで、確かめと操作の間の差し替えへの守りは、
-// unlink と排他の作成が持つ。種類を読めないか、消さないか、消せないか、作れなければ replica.ErrPrecondition にする。
+// pipe・socket・device）、消さない。この確かめは、pipe などを消さないための前置きで、確かめと unlink の間に
+// 置き換わった pipe などは消しうる（作業ディレクトリを並行して書き換える者は居ない前提）。その場合も、unlink は directory を
+// 消さず、排他の作成は symlink の先へ書かない。種類を読めないか、消さないか、消せないか、作れなければ replica.ErrPrecondition にする。
 func writeTargets(s *replica.Stage, files fileOps, ids targets) error {
 	raw, _ := json.Marshal(ids)
 	path := filepath.Join(s.Args.Work, targetsFile)
