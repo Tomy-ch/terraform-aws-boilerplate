@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path"
 	"strings"
@@ -34,12 +35,12 @@ const (
 	listFindingMetrics  = "cloudwatch list-metrics --namespace AWS/Events --dimensions Name=RuleName,Value=" + findingRule
 	getAccountInfo      = "account get-account-information"
 	listDetectors       = "guardduty list-detectors"
-	createSample        = "guardduty create-sample-findings --detector-id d1 --finding-types " + sampleFindingType
+	createSample        = "guardduty create-sample-findings --detector-id d1 --finding-types UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS"
 	receiveDLQ          = "sqs receive-message --queue-url " + findingURL + " --max-number-of-messages 10 --message-attribute-names All --attribute-names SentTimestamp"
 
-	okFindingRule    = `{"Name":"tabp-security-sec-guardduty","State":"ENABLED","EventBusName":"default"}`
+	okFindingRule    = `{"Name":"tabp-security-sec-guardduty","State":"ENABLED","EventBusName":"default","EventPattern":"{\"source\":[\"aws.guardduty\"],\"detail-type\":[\"GuardDuty Finding\"]}"}`
 	okFindingTargets = `{"Targets":[{"Id":"ops-notification","Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`
-	okFindingAttrs   = `{"Attributes":{"KmsMasterKeyId":"alias/tabp-security-sec-guardduty-dlq","ApproximateNumberOfMessages":"2","ApproximateNumberOfMessagesNotVisible":"1","VisibilityTimeout":"30"}}`
+	okFindingAttrs   = `{"Attributes":{"QueueArn":"` + findingDLQ + `","KmsMasterKeyId":"alias/tabp-security-sec-guardduty-dlq","ApproximateNumberOfMessages":"2","ApproximateNumberOfMessagesNotVisible":"1","VisibilityTimeout":"30"}}`
 	okFindingKey     = `{"KeyMetadata":{"KeyState":"Enabled","KeyManager":"CUSTOMER"}}`
 	okSecurityInfo   = `{"AccountName":"tabp-security","AccountState":"ACTIVE"}`
 )
@@ -66,12 +67,31 @@ func testFindingNotification() findingNotification {
 	}
 }
 
-func okFindingAlarms(states ...string) string {
-	n := testFindingNotification()
+const (
+	okAlarmActions = `"AlarmActions":["` + findingTopic + `"],"OKActions":["` + findingTopic + `"],"InsufficientDataActions":["` + findingTopic + `"]`
+	ruleDimensions = `"Dimensions":[{"Name":"RuleName","Value":"tabp-security-sec-guardduty"}]`
+)
 
+func rateMetric(name string) string {
+	return `{"Id":"x","MetricStat":{"Metric":{"Namespace":"AWS/Events","MetricName":"` + name + `",` + ruleDimensions + `}}}`
+}
+
+// okFindingAlarm は、n.alarms の i 番目の alarm の、期待の形の応答。
+func okFindingAlarm(i int, state string) string {
+	n := testFindingNotification()
+	head := `{"AlarmName":"` + n.alarms[i] + `","StateValue":"` + state + `","ActionsEnabled":true,` + okAlarmActions + `,`
+
+	if i == 3 {
+		return head + `"Metrics":[{"Id":"rate","Expression":"100 * succeeded / attempts"},` + rateMetric("SuccessfulInvocationAttempts") + `,` + rateMetric("InvocationAttempts") + `]}`
+	}
+
+	return head + `"Namespace":"AWS/Events","MetricName":"` + []string{"FailedInvocations", "InvocationsSentToDlq", "InvocationsFailedToBeSentToDlq"}[i] + `",` + ruleDimensions + `}`
+}
+
+func okFindingAlarms(states ...string) string {
 	items := []string{}
 	for i, s := range states {
-		items = append(items, `{"AlarmName":"`+n.alarms[i]+`","StateValue":"`+s+`","ActionsEnabled":true}`)
+		items = append(items, okFindingAlarm(i, s))
 	}
 
 	return `{"MetricAlarms":[` + strings.Join(items, ",") + `]}`
@@ -166,6 +186,101 @@ func Test_arnName(t *testing.T) {
 	}
 }
 
+func Test_sameJSON(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, sameJSON(`{"a":[1],"b":"x"}`, `{ "b": "x", "a": [1] }`))
+	assert.False(t, sameJSON(`{"a":[1]}`, `{"a":[1,2]}`))
+	assert.False(t, sameJSON(`{"a":[1]}`, `{"a":[1],"b":1}`))
+	assert.False(t, sameJSON(``, ``))
+	assert.False(t, sameJSON(`not json`, `not json`))
+	assert.True(t, sameJSON(findingEventPattern, `{"source":["aws.guardduty"],"detail-type":["GuardDuty Finding"]}`))
+}
+
+// 実物の module の event pattern と、findingEventPattern が合う。
+func Test_findingEventPattern(t *testing.T) {
+	t.Parallel()
+
+	b, err := os.ReadFile(path.Join(realSectoolDir, "internal/finding-notification/main.tf"))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), `event_pattern = jsonencode({ source = ["aws.guardduty"], "detail-type" = ["GuardDuty Finding"] })`)
+}
+
+func Test_findingTopicARN(t *testing.T) {
+	t.Parallel()
+
+	n := testFindingNotification()
+	assert.Equal(t, findingTopic, findingTopicARN(n, findingDLQ))
+	assert.Equal(t, "arn:aws-cn:sns:cn-north-1:123456789012:tabp-security-ops-notification", findingTopicARN(n, "arn:aws-cn:sqs:cn-north-1:123456789012:q"))
+
+	for _, arn := range []string{"", "x", "arn:aws:sns:ap-northeast-1:123456789012:q", "arn:aws:sqs:ap-northeast-1:123456789012", "arn:aws:sqs:ap-northeast-1:123456789012:q:extra"} {
+		assert.Empty(t, findingTopicARN(n, arn), arn)
+	}
+}
+
+func Test_watchesRule(t *testing.T) {
+	t.Parallel()
+
+	n := testFindingNotification()
+	assert.True(t, watchesRule(n, "AWS/Events", []alarmDimension{{"RuleName", findingRule}}))
+	assert.False(t, watchesRule(n, "AWS/SQS", []alarmDimension{{"RuleName", findingRule}}))
+	assert.False(t, watchesRule(n, "AWS/Events", []alarmDimension{{"RuleName", "other"}}))
+	assert.False(t, watchesRule(n, "AWS/Events", nil))
+	assert.False(t, watchesRule(n, "AWS/Events", []alarmDimension{{"RuleName", findingRule}, {"EventBusName", "default"}}))
+}
+
+func Test_findingAlarmMetricOK(t *testing.T) {
+	t.Parallel()
+
+	n := testFindingNotification()
+	dims := []alarmDimension{{"RuleName", findingRule}}
+
+	t.Run("数える alarm は、名前の後ろに対応する metric を見る", func(t *testing.T) {
+		t.Parallel()
+
+		for suffix, metric := range map[string]string{"-failed": "FailedInvocations", "-dlq-sent": "InvocationsSentToDlq", "-dlq-failed": "InvocationsFailedToBeSentToDlq"} {
+			assert.True(t, findingAlarmMetricOK(n, findingAlarm{AlarmName: findingRule + suffix, Namespace: "AWS/Events", MetricName: metric, Dimensions: dims}), suffix)
+		}
+
+		assert.False(t, findingAlarmMetricOK(n, findingAlarm{AlarmName: findingRule + "-dlq-sent", Namespace: "AWS/Events", MetricName: "FailedInvocations", Dimensions: dims}))
+		assert.False(t, findingAlarmMetricOK(n, findingAlarm{AlarmName: findingRule + "-failed", Namespace: "AWS/Events", MetricName: "FailedInvocations"}))
+	})
+
+	t.Run("成功の割合の alarm は、式の2つの metric を見る", func(t *testing.T) {
+		t.Parallel()
+
+		var resp struct {
+			MetricAlarms []findingAlarm `json:"MetricAlarms"`
+		}
+
+		require.NoError(t, json.Unmarshal([]byte(okFindingAlarms("OK", "OK", "OK", "OK")), &resp))
+		rate := resp.MetricAlarms[3]
+		assert.True(t, findingAlarmMetricOK(n, rate))
+
+		withName := rate
+		withName.MetricName = "FailedInvocations"
+		assert.False(t, findingAlarmMetricOK(n, withName))
+
+		noMetrics := rate
+		noMetrics.Metrics = nil
+		assert.False(t, findingAlarmMetricOK(n, noMetrics))
+
+		count := resp.MetricAlarms[0]
+		count.Metrics = rate.Metrics
+		assert.False(t, findingAlarmMetricOK(n, count))
+	})
+}
+
+func Test_printable(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "a b c", printable("a\nb\tc"))
+	assert.Equal(t, "x y", printable("x\x1by"))
+	assert.Equal(t, "日本語", printable("日本語"))
+	assert.Equal(t, strings.Repeat("あ", 300)+"…", printable(strings.Repeat("あ", 301)))
+	assert.Equal(t, strings.Repeat("a", 300), printable(strings.Repeat("a", 300)))
+}
+
 func Test_checkFindingRule(t *testing.T) {
 	t.Parallel()
 
@@ -175,7 +290,7 @@ func Test_checkFindingRule(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "t")
-		err := checkFindingRule(testClient(newFakeAWS(t, responses)), testFindingNotification(), r)
+		err := checkFindingRule(testClient(newFakeAWS(t, responses)), testFindingNotification(), findingDLQ, r)
 
 		return out.String(), err, r.result()
 	}
@@ -186,7 +301,18 @@ func Test_checkFindingRule(t *testing.T) {
 		out, err, res := run(t, okFindingResponses())
 		require.NoError(t, err)
 		require.NoError(t, res)
-		assert.Equal(t, 7, strings.Count(out, "✅"))
+		assert.Equal(t, 8, strings.Count(out, "✅"))
+	})
+
+	t.Run("queue の ARN が空なら、Topic と dead-letter queue を名前で比べる", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		other := strings.ReplaceAll(okFindingTargets, "123456789012", "210987654321")
+		r := newReport(&out, "t")
+		require.NoError(t, checkFindingRule(testClient(newFakeAWS(t, with(okFindingResponses(), listFindingTargets, ok(other)))), testFindingNotification(), "", r))
+		require.NoError(t, r.result())
 	})
 
 	t.Run("rule が無ければ NG にし、target を読まない", func(t *testing.T) {
@@ -201,15 +327,21 @@ func Test_checkFindingRule(t *testing.T) {
 	for name, tc := range map[string]struct{ key, body, ng string }{
 		"DISABLED の rule":        {describeFindingRule, `{"Name":"x","State":"DISABLED","EventBusName":"default"}`, "❌ rule が ENABLED である（DISABLED）"},
 		"別の event bus の rule":    {describeFindingRule, `{"Name":"x","State":"ENABLED","EventBusName":"custom"}`, "❌ rule が default の event bus に在る（custom）"},
+		"severity で絞る pattern":   {describeFindingRule, `{"Name":"x","State":"ENABLED","EventBusName":"default","EventPattern":"{\"source\":[\"aws.guardduty\"],\"detail-type\":[\"GuardDuty Finding\"],\"detail\":{\"severity\":[8]}}"}`, "❌ rule の event pattern が、GuardDuty の finding のすべてである"},
+		"pattern の無い rule":       {describeFindingRule, `{"Name":"x","State":"ENABLED","EventBusName":"default"}`, "❌ rule の event pattern"},
+		"別のアカウントの同じ名前の Topic":    {listFindingTargets, strings.Replace(okFindingTargets, "sns:ap-northeast-1:123456789012", "sns:ap-northeast-1:210987654321", 1), "❌ target が、このアカウントとリージョンの Topic"},
+		"別のリージョンの同じ名前の queue":    {listFindingTargets, strings.Replace(okFindingTargets, "sqs:ap-northeast-1", "sqs:us-east-1", 1), "❌ target の dead-letter queue が、このアカウントとリージョンの"},
+		"input を持つ target":       {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","Input":"{}","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が role と event の加工を持たない"},
+		"input_path を持つ target":  {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","InputPath":"$.detail","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が role と event の加工を持たない"},
 		"target が無い":             {listFindingTargets, `{"Targets":[]}`, "❌ rule の target がちょうど1つである（0）"},
 		"target が2つ":             {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}},{"Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ rule の target がちょうど1つである（2）"},
-		"別の Topic":               {listFindingTargets, `{"Targets":[{"Arn":"arn:aws:sns:ap-northeast-1:123456789012:other","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が Topic tabp-security-ops-notification である（other）"},
-		"同じ名前の、SNS でない target":   {listFindingTargets, `{"Targets":[{"Arn":"arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-ops-notification","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が Topic"},
+		"別の Topic":               {listFindingTargets, `{"Targets":[{"Arn":"arn:aws:sns:ap-northeast-1:123456789012:other","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が、このアカウントとリージョンの Topic tabp-security-ops-notification である（other）"},
+		"同じ名前の、SNS でない target":   {listFindingTargets, `{"Targets":[{"Arn":"arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-ops-notification","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が、このアカウントとリージョンの Topic"},
 		"role を持つ target":        {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","RoleArn":"arn:aws:iam::123456789012:role/x","DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が role と event の加工を持たない"},
 		"input transformer を持つ":  {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","InputTransformer":{"InputTemplate":"x"},"DeadLetterConfig":{"Arn":"` + findingDLQ + `"}}]}`, "❌ target が role と event の加工を持たない"},
-		"dead-letter queue が無い":  {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `"}]}`, "❌ target の dead-letter queue が " + findingQueue + " である"},
-		"別の dead-letter queue":   {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"arn:aws:sqs:ap-northeast-1:123456789012:other"}}]}`, "❌ target の dead-letter queue が " + findingQueue + " である"},
-		"SQS でない dead-letter の先": {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"arn:aws:sns:ap-northeast-1:123456789012:` + findingQueue + `"}}]}`, "❌ target の dead-letter queue が " + findingQueue + " である"},
+		"dead-letter queue が無い":  {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `"}]}`, "❌ target の dead-letter queue が、このアカウントとリージョンの " + findingQueue + " である"},
+		"別の dead-letter queue":   {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"arn:aws:sqs:ap-northeast-1:123456789012:other"}}]}`, "❌ target の dead-letter queue が、このアカウントとリージョンの " + findingQueue + " である"},
+		"SQS でない dead-letter の先": {listFindingTargets, `{"Targets":[{"Arn":"` + findingTopic + `","DeadLetterConfig":{"Arn":"arn:aws:sns:ap-northeast-1:123456789012:` + findingQueue + `"}}]}`, "❌ target の dead-letter queue が、このアカウントとリージョンの " + findingQueue + " である"},
 	} {
 		t.Run(name+" は NG", func(t *testing.T) {
 			t.Parallel()
@@ -317,13 +449,19 @@ func Test_checkFindingQueue(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "t")
-		err := checkFindingQueue(testClient(newFakeAWS(t, responses)), testFindingNotification(), r, &out)
+		_, err := checkFindingQueue(testClient(newFakeAWS(t, responses)), testFindingNotification(), r, &out)
 
 		return out.String(), err, r.result()
 	}
 
-	t.Run("期待の形なら通し、message の数を出す", func(t *testing.T) {
+	t.Run("期待の形なら通し、message の数を出し、queue の ARN を返す", func(t *testing.T) {
 		t.Parallel()
+
+		var buf bytes.Buffer
+
+		arn, err := checkFindingQueue(testClient(newFakeAWS(t, okFindingResponses())), testFindingNotification(), newReport(&buf, "t"), &buf)
+		require.NoError(t, err)
+		assert.Equal(t, findingDLQ, arn)
 
 		out, err, res := run(t, okFindingResponses())
 		require.NoError(t, err)
@@ -345,8 +483,10 @@ func Test_checkFindingQueue(t *testing.T) {
 		res func(*testing.T) awsResult
 		ng  string
 	}{
-		"SQS の管理の鍵の queue": {getFindingQueueAttr, func(*testing.T) awsResult { return ok(`{"Attributes":{"KmsMasterKeyId":"alias/aws/sqs"}}`) }, "❌ queue が鍵 alias/" + findingQueue + " で暗号化されている（alias/aws/sqs）"},
-		"鍵の指定の無い queue":    {getFindingQueueAttr, func(*testing.T) awsResult { return ok(`{"Attributes":{}}`) }, "❌ queue が鍵"},
+		"SQS の管理の鍵の queue": {getFindingQueueAttr, func(*testing.T) awsResult {
+			return ok(`{"Attributes":{"QueueArn":"` + findingDLQ + `","KmsMasterKeyId":"alias/aws/sqs"}}`)
+		}, "❌ queue が鍵 alias/" + findingQueue + " で暗号化されている（alias/aws/sqs）"},
+		"鍵の指定の無い queue": {getFindingQueueAttr, func(*testing.T) awsResult { return ok(`{"Attributes":{"QueueArn":"` + findingDLQ + `"}}`) }, "❌ queue が鍵"},
 		"alias が無い": {describeFindingKey, func(t *testing.T) awsResult {
 			t.Helper()
 
@@ -364,6 +504,20 @@ func Test_checkFindingQueue(t *testing.T) {
 			require.NoError(t, err)
 			require.ErrorIs(t, res, errNG)
 			assert.Contains(t, out, tc.ng)
+		})
+	}
+
+	for name, body := range map[string]string{
+		"QueueArn の無い属性": `{"Attributes":{"KmsMasterKeyId":"alias/tabp-security-sec-guardduty-dlq"}}`,
+		"別の queue の ARN": `{"Attributes":{"QueueArn":"arn:aws:sqs:ap-northeast-1:123456789012:other"}}`,
+		"SQS でない ARN":    `{"Attributes":{"QueueArn":"arn:aws:sns:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq"}}`,
+		"区切りの足りない ARN":   `{"Attributes":{"QueueArn":"sqs:tabp-security-sec-guardduty-dlq"}}`,
+	} {
+		t.Run(name+" は errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err, _ := run(t, with(okFindingResponses(), getFindingQueueAttr, ok(body)))
+			require.ErrorIs(t, err, errAWSResponse)
 		})
 	}
 
@@ -386,7 +540,7 @@ func Test_checkFindingAlarms(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "t")
-		err := checkFindingAlarms(testClient(newFakeAWS(t, map[string]awsResult{describeFindingAlms: res})), testFindingNotification(), r)
+		err := checkFindingAlarms(testClient(newFakeAWS(t, map[string]awsResult{describeFindingAlms: res})), testFindingNotification(), findingTopic, r)
 
 		return out.String(), err, r.result()
 	}
@@ -397,8 +551,44 @@ func Test_checkFindingAlarms(t *testing.T) {
 		out, err, res := run(t, ok(okFindingAlarms("OK", "OK", "INSUFFICIENT_DATA", "OK")))
 		require.NoError(t, err)
 		require.NoError(t, res)
-		assert.Equal(t, 4, strings.Count(out, "✅"))
+		assert.Equal(t, 12, strings.Count(out, "✅"))
 		assert.Contains(t, out, "alarm "+findingRule+"-dlq-failed が、action が有効で、ALARM でない（INSUFFICIENT_DATA）")
+	})
+
+	for name, tc := range map[string]struct{ old, new, ng string }{
+		"状態の無い alarm":           {`"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK",`, `"AlarmName":"tabp-security-sec-guardduty-failed",`, "-failed が、action が有効で、ALARM でない（）"},
+		"別の metric を見る alarm":   {`"MetricName":"FailedInvocations"`, `"MetricName":"Invocations"`, "-failed が、rule " + findingRule + " の metric を見ている"},
+		"別の namespace の alarm":  {`"Namespace":"AWS/Events","MetricName":"FailedInvocations"`, `"Namespace":"AWS/SQS","MetricName":"FailedInvocations"`, "-failed が、rule"},
+		"別の rule の metric":      {`"MetricName":"FailedInvocations","Dimensions":[{"Name":"RuleName","Value":"tabp-security-sec-guardduty"}]`, `"MetricName":"FailedInvocations","Dimensions":[{"Name":"RuleName","Value":"other"}]`, "-failed が、rule"},
+		"式の metric が1つ足りない":     {`,` + rateMetric("InvocationAttempts"), ``, "-success-rate が、rule"},
+		"式の metric が別の rule":    {rateMetric("InvocationAttempts"), strings.Replace(rateMetric("InvocationAttempts"), `"Value":"tabp-security-sec-guardduty"`, `"Value":"other"`, 1), "-success-rate が、rule"},
+		"action の無い alarm":      {`"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK","ActionsEnabled":true,"AlarmActions":["` + findingTopic + `"]`, `"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK","ActionsEnabled":true,"AlarmActions":[]`, "-failed の3つの action が、Topic"},
+		"OK の action が別の Topic": {`"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK","ActionsEnabled":true,` + okAlarmActions, `"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK","ActionsEnabled":true,` + strings.Replace(okAlarmActions, `"OKActions":["`+findingTopic+`"]`, `"OKActions":["arn:aws:sns:ap-northeast-1:123456789012:other"]`, 1), "-failed の3つの action が、Topic"},
+		"別のアカウントの同じ名前の Topic":   {`"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK","ActionsEnabled":true,` + okAlarmActions, `"AlarmName":"tabp-security-sec-guardduty-failed","StateValue":"OK","ActionsEnabled":true,` + strings.Replace(okAlarmActions, `"InsufficientDataActions":["arn:aws:sns:ap-northeast-1:123456789012`, `"InsufficientDataActions":["arn:aws:sns:ap-northeast-1:210987654321`, 1), "-failed の3つの action が、Topic"},
+	} {
+		t.Run(name+" は NG", func(t *testing.T) {
+			t.Parallel()
+
+			body := okFindingAlarms("OK", "OK", "OK", "OK")
+			require.Equal(t, 1, strings.Count(body, tc.old), tc.old)
+
+			out, err, res := run(t, ok(strings.Replace(body, tc.old, tc.new, 1)))
+			require.NoError(t, err)
+			require.ErrorIs(t, res, errNG)
+			assert.Contains(t, out, "❌ alarm "+findingRule+tc.ng)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+		})
+	}
+
+	t.Run("Topic の ARN が空なら、action を Topic の名前で比べる", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		body := strings.ReplaceAll(okFindingAlarms("OK", "OK", "OK", "OK"), "sns:ap-northeast-1:123456789012", "sns:ap-northeast-1:210987654321")
+		r := newReport(&out, "t")
+		require.NoError(t, checkFindingAlarms(testClient(newFakeAWS(t, map[string]awsResult{describeFindingAlms: ok(body)})), testFindingNotification(), "", r))
+		require.NoError(t, r.result())
 	})
 
 	t.Run("ALARM の alarm は NG", func(t *testing.T) {
@@ -479,7 +669,7 @@ func Test_printFindingMetrics(t *testing.T) {
 
 		out, err := run(t, ok(`{"Metrics":[]}`))
 		require.NoError(t, err)
-		assert.Contains(t, out, "まだ CloudWatch に在りません")
+		assert.Contains(t, out, "CloudWatch の一覧に在りません")
 	})
 
 	t.Run("Metrics が無ければ errAWSResponse", func(t *testing.T) {
@@ -509,7 +699,7 @@ func Test_checkFindingNotification(t *testing.T) {
 		require.NoError(t, checkFindingNotification(sectoolOptions(), testClient(f), &out))
 		assert.Contains(t, out.String(), "# GuardDuty の finding の通知の構成物（region ap-northeast-1）")
 		assert.Empty(t, f.writes())
-		assert.Equal(t, []string{"events describe-rule", "events list-targets-by-rule", "sqs get-queue-url", "sqs get-queue-attributes", "kms describe-key", "cloudwatch describe-alarms", "cloudwatch list-metrics"}, f.ops())
+		assert.Equal(t, []string{"sqs get-queue-url", "sqs get-queue-attributes", "kms describe-key", "events describe-rule", "events list-targets-by-rule", "cloudwatch describe-alarms", "cloudwatch list-metrics"}, f.ops())
 	})
 
 	t.Run("構成物が1つも無ければ errNG", func(t *testing.T) {
@@ -525,6 +715,18 @@ func Test_checkFindingNotification(t *testing.T) {
 		})
 		require.ErrorIs(t, checkFindingNotification(sectoolOptions(), testClient(f), &out), errNG)
 		assert.Equal(t, 6, strings.Count(out.String(), "❌"))
+	})
+
+	t.Run("target と alarm の Topic が、queue と別のアカウントなら errNG", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		m := okFindingResponses()
+		m[listFindingTargets] = ok(strings.Replace(okFindingTargets, "sns:ap-northeast-1:123456789012", "sns:ap-northeast-1:210987654321", 1))
+		m[describeFindingAlms] = ok(strings.ReplaceAll(okFindingAlarms("OK", "OK", "OK", "OK"), "sns:ap-northeast-1:123456789012", "sns:ap-northeast-1:210987654321"))
+		require.ErrorIs(t, checkFindingNotification(sectoolOptions(), testClient(newFakeAWS(t, m)), &out), errNG)
+		assert.Equal(t, 5, strings.Count(out.String(), "❌"))
 	})
 
 	for name, key := range map[string]string{"rule": describeFindingRule, "queue": getFindingQueueURL, "alarm": describeFindingAlms, "metric": listFindingMetrics} {
@@ -601,6 +803,16 @@ func Test_createSampleFinding(t *testing.T) {
 		assert.Contains(t, out.String(), "型 "+sampleFindingType)
 		assert.Contains(t, out.String(), "rule "+findingRule+" に当たり")
 		assert.Contains(t, out.String(), "✅ sample finding を作りました")
+	})
+
+	t.Run("端末でなければ書かない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		f := newFakeAWS(t, responses())
+		require.Error(t, createSampleFinding(sectoolOptions(), testClient(f, "guardduty create-sample-findings"), newTerminal(strings.NewReader(testProject+"\n"), &out, false)))
+		assert.Empty(t, f.writes())
 	})
 
 	t.Run("確認が一致しなければ書かない", func(t *testing.T) {
@@ -682,10 +894,22 @@ func Test_printDLQMessage(t *testing.T) {
 		m.Attributes.SentTimestamp = "1765152000000"
 		m.MessageAttributes = map[string]struct {
 			StringValue string `json:"StringValue"`
-		}{"ERROR_CODE": {"KMS_ACCESS_DENIED"}, "RULE_ARN": {"arn:aws:events:ap-northeast-1:123456789012:rule/x"}, "OTHER": {"hidden"}}
+		}{
+			"ERROR_CODE": {"KMS_ACCESS_DENIED"}, "ERROR_MESSAGE": {"line1\nline2"}, "EXHAUSTED_RETRY_CONDITION": {"EVENT_EXPIRED"}, "RETRY_ATTEMPTS": {"185"},
+			"RULE_ARN": {"arn:aws:events:ap-northeast-1:123456789012:rule/x"}, "TARGET_ARN": {"arn:aws:sns:ap-northeast-1:123456789012:t"}, "OTHER": {"hidden"},
+		}
 		printDLQMessage(&out, m)
 
-		assert.Equal(t, "- message m1（queue に入った時刻 2025-12-08T00:00:00Z）\n    ERROR_CODE: KMS_ACCESS_DENIED\n    RULE_ARN: arn:aws:events:ap-northeast-1:123456789012:rule/x\n    finding: id f1、型 Recon:EC2/Portscan、event の時刻 2026-12-08T00:00:00Z\n", out.String())
+		assert.Equal(t, "- message m1（queue に入った時刻 2025-12-08T00:00:00Z）\n    ERROR_CODE: KMS_ACCESS_DENIED\n    ERROR_MESSAGE: line1 line2\n    EXHAUSTED_RETRY_CONDITION: EVENT_EXPIRED\n    RETRY_ATTEMPTS: 185\n    RULE_ARN: arn:aws:events:ap-northeast-1:123456789012:rule/x\n    TARGET_ARN: arn:aws:sns:ap-northeast-1:123456789012:t\n    finding: id f1、型 Recon:EC2/Portscan、event の時刻 2026-12-08T00:00:00Z\n", out.String())
+	})
+
+	t.Run("finding の欄の改行を空白にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		printDLQMessage(&out, dlqMessage{MessageID: "m1", Body: `{"time":"t","detail":{"id":"f1\n- message forged","type":"T"}}`})
+		assert.Equal(t, 2, strings.Count(out.String(), "\n"))
 	})
 
 	t.Run("時刻が数でなければ、そのまま出す", func(t *testing.T) {
@@ -732,8 +956,7 @@ func Test_readDLQ(t *testing.T) {
 		require.NoError(t, readDLQ(sectoolOptions(), testClient(f, "sqs receive-message"), term))
 		assert.Equal(t, []string{receiveDLQ}, f.writes())
 		assert.Contains(t, out.String(), "message を 10 件まで受け取ります。消しません。受け取った message は、30 秒のあいだ")
-		assert.Contains(t, out.String(), "- message m1")
-		assert.Contains(t, out.String(), "finding: id f1、型 T")
+		assert.Contains(t, out.String(), "- message m1（queue に入った時刻 2025-12-08T00:00:00Z）\n    ERROR_CODE: E\n    finding: id f1、型 T")
 		assert.Contains(t, out.String(), "- message m2")
 		assert.Contains(t, out.String(), "✅ 2 件を受け取りました。message は queue に残っています")
 	})
@@ -768,6 +991,27 @@ func Test_readDLQ(t *testing.T) {
 			assert.NotContains(t, out.String(), "件を受け取りました")
 		})
 	}
+
+	for name, body := range map[string]string{"数の無い属性": `{"Attributes":{}}`, "数でない数": `{"Attributes":{"ApproximateNumberOfMessages":"many"}}`, "負の数": `{"Attributes":{"ApproximateNumberOfMessages":"-1"}}`} {
+		t.Run(name+" は errAWSResponse で、受け取らない", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, with(responses(), getFindingQueueAttr, ok(body)))
+			term, _ := tty(testProject + "\n")
+			require.ErrorIs(t, readDLQ(sectoolOptions(), testClient(f, "sqs receive-message"), term), errAWSResponse)
+			assert.Empty(t, f.writes())
+		})
+	}
+
+	t.Run("端末でなければ、受け取らない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		f := newFakeAWS(t, responses())
+		require.Error(t, readDLQ(sectoolOptions(), testClient(f, "sqs receive-message"), newTerminal(strings.NewReader(testProject+"\n"), &out, false)))
+		assert.Empty(t, f.writes())
+	})
 
 	t.Run("読めない応答は errAWSResponse", func(t *testing.T) {
 		t.Parallel()

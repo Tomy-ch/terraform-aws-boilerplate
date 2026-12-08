@@ -28,14 +28,16 @@ security の workload root の apply の後と、通知が届かないと疑う�
 make setup-security-tooling-notification-check PROFILE=<security の profile>
 ```
 
-- rule が default の event bus に ENABLED で在り、target が `ops-notification` の Topic の1つで、role と event の加工を持たず、dead-letter queue を持つこと
 - dead-letter queue が在り、鍵 `alias/<project>-security-sec-guardduty-dlq` で暗号化され、その alias が有効な顧客管理の鍵を指すこと
-- 配送の alarm 4つ（`-failed`・`-dlq-sent`・`-dlq-failed`・`-success-rate`）が在り、action が有効で、ALARM でないこと
+- rule が default の event bus に ENABLED で在り、event pattern が GuardDuty の finding のすべてで、target が、queue と同じアカウントとリージョンの `ops-notification` の Topic の1つで、role と event の加工を持たず、dead-letter queue がその queue であること
+- 配送の alarm 4つ（`-failed`・`-dlq-sent`・`-dlq-failed`・`-success-rate`）が在り、それぞれがこの rule の metric を見て、3つの action がその Topic の1つで、action が有効で、ALARM でないこと
+
+見ないもの: 鍵の Key Policy と queue policy の中身（EventBridge が実際に書けるか）、alarm の閾値と周期、Topic から先の配送。
 
 どれかが違えば `❌` を出して NG で終わる。合否に数えないものを2つ出す。
 
 - dead-letter queue に入っている message の数。0 でなければ 3.3 で読む
-- CloudWatch に在る rule の metric の名前。alarm が見る名前（`FailedInvocations`・`InvocationsSentToDlq`・`InvocationsFailedToBeSentToDlq`・`SuccessfulInvocationAttempts`・`InvocationAttempts`）と綴りを比べる。metric は値が出るまで在らないので、`InvocationsSentToDlq` と `InvocationsFailedToBeSentToDlq` は、配送に失敗した event が出るまで一覧に現れない。綴りが違う名前が現れたら、その alarm は鳴らない。alarm の metric の名前を直す変更を Pull Request で入れる
+- CloudWatch に在る rule の metric の名前。alarm が見る名前（`FailedInvocations`・`InvocationsSentToDlq`・`InvocationsFailedToBeSentToDlq`・`SuccessfulInvocationAttempts`・`InvocationAttempts`）と綴りを比べる。metric は値が出るまで一覧に現れないので、`InvocationsSentToDlq` と `InvocationsFailedToBeSentToDlq` は、配送に失敗した event が出るまで現れない。alarm が見る名前と綴りだけが違う名前（例: `…ToDLQ`）が現れたら、その alarm は実物の metric を見ていない。alarm の metric の名前を直す変更を Pull Request で入れる
 
 ### 3.2 sample finding で到達を確かめる
 
@@ -61,9 +63,9 @@ make setup-security-tooling-dlq-read PROFILE=<security の terraform_plan の pe
 ```
 
 - 読めるのは、`env/security` が `dlq_reader_permission_set_name` に渡した permission set（`<project>-terraform-plan`）の role だけである。鍵の Key Policy が、その role にだけ SQS を経た復号を許す。profile は、`organization-baseline.md` の 3.12 の一時の profile の手順で作り、読み終えたら消す
-- 入口は、message の数を出し、0 なら受け取らずに終わる。0 でなければ、project の名前の入力を求めてから、10 件まで受け取る
+- 入口は、message の数を出し、0 なら受け取らずに終わる。数を読めなければ、受け取らずに失敗で終わる。0 でなければ、project の名前の入力を求めてから、10 件まで受け取る
 - **消さない。** 受け取った message は、visibility timeout（30 秒）のあいだ、ほかの受け取りから隠れる。続けて打つと、隠れている message は出ない
-- 出すのは、queue に入った時刻、EventBridge が付けた失敗の理由（`ERROR_CODE`・`ERROR_MESSAGE` など）、finding の ID・型・event の時刻である。finding の本文の全部は出さない。finding そのものは、GuardDuty に 90 日残る
+- 出すのは、queue に入った時刻、EventBridge が付けた失敗の理由（`ERROR_CODE`・`ERROR_MESSAGE` など）、finding の ID・型・event の時刻である。値は、制御文字を空白に替え、300 文字で切って出す。finding の本文の全部は出さない。finding そのものは、GuardDuty に 90 日残る
 - 送り直しの経路は無い。経路を直した後に、message の時刻から取りこぼした期間を読み、その期間の finding を GuardDuty のコンソールで見る
 
 ## 4. 確かめていないこと

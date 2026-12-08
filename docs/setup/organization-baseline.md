@@ -162,7 +162,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 45日より短い間隔で行い、Identity Center の `organization_admin` の割当を作った後にも1回行う。CIS AWS Foundations Benchmark は、45日使われていない資格情報を無効にするよう求める。試験を忘れていないかは、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` で確かめる。break-glass の user の最後のサインインか、管理アカウントの break-glass の role の最後の引き受けが45日以上前か、記録が無ければ `❌` を出す（Security Hub の IAM.22 と同じ境界）。メンバーアカウントの role は見ない。
 
 1. break-glass の user でコンソールにサインインし、MFA を使う
-2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、security のアカウントの同じ名前の role へも切り替える（手順4 が、その role を使う）
+2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、security のアカウントの同じ名前の role へも切り替える（手順4 が、その role を使う）。ほかのメンバーアカウントの role へ切り替える手順も、同じである
 3. security のアカウントの `ops-notification` の Slack の channel に、サインインと role の切り替えの alarm（`<project>-security-sec-cloudtrail-logs-break-glass-sign-in`・`-break-glass-switch-role`）の ALARM が届き、数分後に OK が届くことを確かめる。CloudTrail から CloudWatch Logs への配送の遅れで、届くまで5分から10分ほどかかる。CLI で role を引き受けたときは `-break-glass-assume-role` が鳴る。通知は事象の種類だけを持つので、誰がどのアカウントで使ったかは CloudTrail（security のアカウントの Log Group `<project>-security-sec-cloudtrail-logs`）で読む。届かなければ手順5 の記録に書く
 4. security のアカウントの break-glass の role の profile で、GuardDuty の sample finding を1つ作り、手順3 と同じ channel に finding の通知が1通届くことを確かめる（[`security-tooling.md`](security-tooling.md) の 3.2）。profile は、3.7 の手順2 と同じ形で、break-glass の user の profile を `source_profile` に、security のアカウントの break-glass の role を `role_arn` に持つ。入口は、資格情報のアカウントが ACTIVE の security のアカウントでなければ作らずに止まり、project の名前の入力を求めてから、型を1つだけ名指して作る。コンソールの「Generate sample findings」は使わない（全部の型を作り、そのすべてが通知される）。届かなければ、`make setup-security-tooling-notification-check PROFILE=<security の profile>` で rule・dead-letter queue・alarm を読み、手順5 の記録に書く
 
@@ -318,7 +318,7 @@ CI の plan と apply の全文は、出力の鍵の Key Policy が読み手に�
 1. break-glass の role でコンソールに入る（3.6 の手順1・2）
 2. IAM Identity Center の「ユーザー」→ その user →「MFA デバイス」で、失った装置を削除する
 3. user が次のサインインで MFA の装置を登録し直す（3.3 の手順3 の「サインイン時に MFA デバイスの登録を求める」）
-4. break-glass を使ったことを記録し、3.6 の手順4 の出力と一緒に残す
+4. break-glass を使ったことを記録し、3.6 の手順5 の出力と一緒に残す
 
 ### 3.14 管理アカウントと security・log-archive の root と dev・stg・prd の identity root を手元から apply する <!-- v1.0.0 で削除: #141 -->
 
@@ -338,7 +338,7 @@ v1.0.0 まで、所有者は、管理アカウント（`admin`）と `security`�
 6. 表示を読み、当ててよければ `make local-apply-<env>-identity`（workload root は `make local-apply-<env>-workload`）を実行する。5 で保存した plan だけを当てる。commit・作業ツリー・plan のファイルが 5 から変わっていれば当てない。同じ plan は2度当たらない <!-- v1.0.0 で削除: #141 -->
 7. apply が途中で落ちて lock が残ったら、`LOCK_ID` を、端末に出た全文の置き場（`tmp/local/apply/` の下）の Lock Info から ID だけ拾い、`env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN -u TF_DATA_DIR AWS_PROFILE=<project>-<env>-breakglass terraform -chdir=<root の dir> force-unlock <LOCK_ID>` を実行する（root の dir は identity root が `env/<env>/identity`、workload root が `env/<env>`。5 の init が残した backend の設定を使う）。その後に 5 からやり直す <!-- v1.0.0 で削除: #141 -->
 8. `aws logout --profile <break-glass の user の profile>` を実行する <!-- v1.0.0 で削除: #141 -->
-9. 使った日・アカウント・目的を記録し、3.6 の手順4 の出力と一緒に残す。break-glass の user のサインインと role の引き受けは、security の Slack の channel に通知される（3.6 の手順3） <!-- v1.0.0 で削除: #141 -->
+9. 使った日・アカウント・目的を記録し、3.6 の手順5 の出力と一緒に残す。break-glass の user のサインインと role の引き受けは、security の Slack の channel に通知される（3.6 の手順3） <!-- v1.0.0 で削除: #141 -->
 10. 当てた commit を、いつもの昇格でデプロイブランチへ運ぶ。昇格の CI の plan と apply が No changes になることを確かめる <!-- v1.0.0 で削除: #141 -->
 
 SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付いた後は、break-glass の role によるそれらの resource の変更は拒まれる（AccessDenied）。その変更は CI の経路で当てる。 <!-- v1.0.0 で削除: #141 -->

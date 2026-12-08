@@ -880,6 +880,19 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
+	for _, entry := range []string{"sectool-sample-findings", "sectool-dlq-read"} {
+		t.Run(entry+" は、root の資格情報なら、アカウントも読まずに errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, callerResult("111111111111", "arn:aws:iam::111111111111:root"))
+			d := testDeps(f, "tabp\n", nil)
+			d.readFile = readFiles(sectoolFiles())
+
+			require.ErrorIs(t, run([]string{entry, "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &bytes.Buffer{}, d), errPrecondition)
+			assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+		})
+	}
+
 	t.Run("profile が無ければ aws を起動しない", func(t *testing.T) {
 		t.Parallel()
 
