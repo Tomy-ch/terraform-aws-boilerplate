@@ -57,6 +57,8 @@
       "kms:ListAliases",
       "kms:ListKeys",
       "logs:DeleteResourcePolicy",
+      "logs:DescribeDeliveryDestinations",
+      "logs:DescribeDeliverySources",
       "logs:DescribeLogGroups",
       "logs:DescribeResourcePolicies",
       "logs:PutResourcePolicy",
@@ -390,7 +392,9 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.boundary[\"image-registry\"]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
         ]
       },
       "integration_role": {
@@ -403,12 +407,18 @@
         "env": "sandbox",
         "environment": "sandbox-cleanup",
         "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"cleanup\"]",
-        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]",
-        "run_tag": "tabp:run",
-        "usecase_tag": "tabp:usecase"
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]"
       },
+      "replica_tags": { "run": "tabp:run", "usecase": "tabp:usecase" },
       "replica_usecases": {
-        "state-backend": { "prefix": "itsb" }
+        "state-backend": { "prefix": "itsb" },
+        "audit-evidence": {
+          "prefix": "itae",
+          "integration_policies": [
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
+          ]
+        }
       },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
@@ -427,6 +437,7 @@
         "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.manage",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.members",
+        "module.deployment_identity.module.github_oidc.aws_iam_policy.replica",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.security_tooling_read",
         "module.deployment_identity.module.github_oidc.aws_iam_policy.workload",
@@ -895,6 +906,7 @@
         "deny-state-write": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-state-write\"]",
         "protect-governance-roles": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"protect-governance-roles\"]",
         "deny-guardduty-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-guardduty-stop\"]",
+        "deny-detection-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-detection-stop\"]",
         "deny-root-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-root-user\"]",
         "deny-iam-user": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-iam-user\"]",
         "deny-baseline-stop": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-baseline-stop\"]",
@@ -921,6 +933,9 @@
         ],
         "deny-guardduty-stop": [
           "Sandbox",
+          "PolicyStaging"
+        ],
+        "deny-detection-stop": [
           "PolicyStaging"
         ],
         "deny-root-user": [
