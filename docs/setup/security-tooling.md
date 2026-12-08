@@ -1,0 +1,74 @@
+# security-tooling 手順書
+
+## 1. 設定の概要
+
+security のアカウントの GuardDuty の finding を、`ops-notification` の Slack の channel へ届ける経路を、人が確かめる（[`usecases/security-tooling/README.md`](../../usecases/security-tooling/README.md)、[security-tooling/ADR-0103](../../usecases/security-tooling/docs/adr/0103-guardduty-finding-notification.md)）。rule・dead-letter queue・鍵・alarm は、security の workload root を CI が apply して作る。人が行うのは、apply の後の確かめと、毎月の到達の確かめと、通知が届かなかったときの読み取りである。
+
+| 実施者 | 担当 |
+| --- | --- |
+| security のアカウントを読める人（`read_only` の permission set） | 構成物の確認（3.1） |
+| break-glass を使える人 | sample finding による到達の確かめ（3.2） |
+| `terraform_plan` の permission set を持つ人 | dead-letter queue の message の読み取り（3.3） |
+
+この手順書の make の入口は、region を security の workload root（`env/security`）の provider の region から読む。通知の経路は、その1リージョンにだけ在る。ほかのリージョンの finding は通知されない。
+
+## 2. 設定完了後の状態
+
+- security の provider の region に、rule `<project>-security-sec-guardduty` と、その dead-letter queue・鍵・配送の alarm 4つが在る
+- sample finding を作ると、security の Slack の channel に1通届く
+- 配送の alarm は、どれも ALARM でない
+
+## 3. 手順
+
+### 3.1 構成物を確かめる
+
+security の workload root の apply の後と、通知が届かないと疑うときに行う。読み取りだけである。
+
+```sh
+make setup-security-tooling-notification-check PROFILE=<security の profile>
+```
+
+- rule が default の event bus に ENABLED で在り、target が `ops-notification` の Topic の1つで、role と event の加工を持たず、dead-letter queue を持つこと
+- dead-letter queue が在り、鍵 `alias/<project>-security-sec-guardduty-dlq` で暗号化され、その alias が有効な顧客管理の鍵を指すこと
+- 配送の alarm 4つ（`-failed`・`-dlq-sent`・`-dlq-failed`・`-success-rate`）が在り、action が有効で、ALARM でないこと
+
+どれかが違えば `❌` を出して NG で終わる。合否に数えないものを2つ出す。
+
+- dead-letter queue に入っている message の数。0 でなければ 3.3 で読む
+- CloudWatch に在る rule の metric の名前。alarm が見る名前（`FailedInvocations`・`InvocationsSentToDlq`・`InvocationsFailedToBeSentToDlq`・`SuccessfulInvocationAttempts`・`InvocationAttempts`）と綴りを比べる。metric は値が出るまで在らないので、`InvocationsSentToDlq` と `InvocationsFailedToBeSentToDlq` は、配送に失敗した event が出るまで一覧に現れない。綴りが違う名前が現れたら、その alarm は鳴らない。alarm の metric の名前を直す変更を Pull Request で入れる
+
+### 3.2 sample finding で到達を確かめる
+
+経路を置いた直後に1回と、毎月の break-glass の試験（[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順4）で行う。security のアカウントで sample finding を作れる人の主体は、break-glass の role だけである。使った日と目的を記録する。
+
+```sh
+make setup-security-tooling-sample-findings PROFILE=<security の break-glass の role の profile>
+```
+
+- profile は、break-glass の user の profile を `source_profile` に、security のアカウントの break-glass の role を `role_arn` に持つ（`organization-baseline.md` の 3.7 の手順2 と同じ形）
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、作らずに止まる。主体の名前とアカウント ID の末尾を出し、project の名前の入力を求めてから、provider の region の detector に、型を1つだけ名指して作る
+- コンソールの「Generate sample findings」は使わない。全部の型の sample finding を作り、そのすべてが通知される
+- security の Slack の channel に、finding の通知が1通届くことを見る。届かなければ 3.1 を行い、alarm と dead-letter queue の message の数を読む
+- 入口が確かめるのは、作成の要求が成功したことまでである。届いたことは、人が Slack で見る
+- 入口は、資格情報の role が break-glass の role であることは確かめない。出した主体の名前を、打ち込みの前に人が見る
+
+### 3.3 dead-letter queue の message を読む
+
+alarm `<project>-security-sec-guardduty-dlq-sent` が鳴ったときと、3.1 が message の数を 0 でないと出したときに行う。message は、保持の 14 日が過ぎると消える。
+
+```sh
+make setup-security-tooling-dlq-read PROFILE=<security の terraform_plan の permission set の profile>
+```
+
+- 読めるのは、`env/security` が `dlq_reader_permission_set_name` に渡した permission set（`<project>-terraform-plan`）の role だけである。鍵の Key Policy が、その role にだけ SQS を経た復号を許す。profile は、`organization-baseline.md` の 3.12 の一時の profile の手順で作り、読み終えたら消す
+- 入口は、message の数を出し、0 なら受け取らずに終わる。0 でなければ、project の名前の入力を求めてから、10 件まで受け取る
+- **消さない。** 受け取った message は、visibility timeout（30 秒）のあいだ、ほかの受け取りから隠れる。続けて打つと、隠れている message は出ない
+- 出すのは、queue に入った時刻、EventBridge が付けた失敗の理由（`ERROR_CODE`・`ERROR_MESSAGE` など）、finding の ID・型・event の時刻である。finding の本文の全部は出さない。finding そのものは、GuardDuty に 90 日残る
+- 送り直しの経路は無い。経路を直した後に、message の時刻から取りこぼした期間を読み、その期間の finding を GuardDuty のコンソールで見る
+
+## 4. 確かめていないこと
+
+- break-glass の role でない主体が sample finding を作ろうとしたときに、AWS が拒むこと（security に割り当てる permission set は、GuardDuty の書き込みを持たない見込みである）
+
+- EventBridge が、顧客管理の鍵の dead-letter queue へ実際に書けること。書けなければ、配送に失敗した event は queue に残らず、alarm `-dlq-failed` に依る
+- 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）

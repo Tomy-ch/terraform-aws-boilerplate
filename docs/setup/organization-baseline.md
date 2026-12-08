@@ -162,9 +162,15 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 45日より短い間隔で行い、Identity Center の `organization_admin` の割当を作った後にも1回行う。CIS AWS Foundations Benchmark は、45日使われていない資格情報を無効にするよう求める。試験を忘れていないかは、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` で確かめる。break-glass の user の最後のサインインか、管理アカウントの break-glass の role の最後の引き受けが45日以上前か、記録が無ければ `❌` を出す（Security Hub の IAM.22 と同じ境界）。メンバーアカウントの role は見ない。
 
 1. break-glass の user でコンソールにサインインし、MFA を使う
-2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、そのうち1つの同じ名前の role へも切り替える
-3. security のアカウントの `ops-notification` の Slack の channel に、サインインと role の切り替えの alarm（`<project>-security-sec-cloudtrail-logs-break-glass-sign-in`・`-break-glass-switch-role`）の ALARM が届き、数分後に OK が届くことを確かめる。CloudTrail から CloudWatch Logs への配送の遅れで、届くまで5分から10分ほどかかる。CLI で role を引き受けたときは `-break-glass-assume-role` が鳴る。通知は事象の種類だけを持つので、誰がどのアカウントで使ったかは CloudTrail（security のアカウントの Log Group `<project>-security-sec-cloudtrail-logs`）で読む。届かなければ手順4 の記録に書く
-4. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
+2. 管理アカウントの break-glass の role（`/break-glass/<project>-break-glass`）へ切り替えられることを確かめる。メンバーアカウントが在れば、security のアカウントの同じ名前の role へも切り替える（手順4 が、その role を使う）
+3. security のアカウントの `ops-notification` の Slack の channel に、サインインと role の切り替えの alarm（`<project>-security-sec-cloudtrail-logs-break-glass-sign-in`・`-break-glass-switch-role`）の ALARM が届き、数分後に OK が届くことを確かめる。CloudTrail から CloudWatch Logs への配送の遅れで、届くまで5分から10分ほどかかる。CLI で role を引き受けたときは `-break-glass-assume-role` が鳴る。通知は事象の種類だけを持つので、誰がどのアカウントで使ったかは CloudTrail（security のアカウントの Log Group `<project>-security-sec-cloudtrail-logs`）で読む。届かなければ手順5 の記録に書く
+4. security のアカウントの break-glass の role の profile で、GuardDuty の sample finding を1つ作り、手順3 と同じ channel に finding の通知が1通届くことを確かめる（[`security-tooling.md`](security-tooling.md) の 3.2）。profile は、3.7 の手順2 と同じ形で、break-glass の user の profile を `source_profile` に、security のアカウントの break-glass の role を `role_arn` に持つ。入口は、資格情報のアカウントが ACTIVE の security のアカウントでなければ作らずに止まり、project の名前の入力を求めてから、型を1つだけ名指して作る。コンソールの「Generate sample findings」は使わない（全部の型を作り、そのすべてが通知される）。届かなければ、`make setup-security-tooling-notification-check PROFILE=<security の profile>` で rule・dead-letter queue・alarm を読み、手順5 の記録に書く
+
+   ```sh
+   make setup-security-tooling-sample-findings PROFILE=<security の break-glass の role の profile>
+   ```
+
+5. 試した日と結果を、`make setup-organization-baseline-break-glass-usage-check PROFILE=<管理アカウントの profile>` の出力と一緒に記録する
 
 ### 3.7 policy を広げる前に PolicyStaging で試す
 
