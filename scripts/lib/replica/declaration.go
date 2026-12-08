@@ -76,14 +76,28 @@ type Declaration struct {
 	Destroy []string `json:"destroy"`
 }
 
-// KindDecl は、1つの種類の宣言です。名前で見分ける種類（ByName）は Names、鍵（ByKey）は Keys を持つ。
+// KindDecl は、1つの種類の宣言です。名前で見分ける種類（ByName）は Names、鍵（ByKey）は Keys、記録の ID と tag で見分ける
+// 種類（ByTaggedID）は IDOutputs、所属と数で見分ける種類（ByMembership）は Count を持つ。宣言の file では、種類が持たない欄は
+// key ごと書けない（空の配列・0・null でも）。
 type KindDecl struct {
 	Names []Name `json:"names,omitempty"`
 	// NamesOutput は、Names の全部を1つの値（値が文字列の map）で返す fixture の output の名前。
 	// これを書いたときは、Names の要素は output を持たない。
 	NamesOutput string       `json:"names_output,omitempty"`
 	Keys        []KeyOutputs `json:"keys,omitempty"`
-	Delete      string       `json:"delete"`
+	// IDOutputs は、1つずつの資源の ID を返す fixture の output の名前。
+	IDOutputs []string `json:"id_outputs,omitempty"`
+	// Count は、fixture が作る資源の数。
+	Count  int    `json:"count,omitempty"`
+	Delete string `json:"delete"`
+}
+
+// kindFields は、見分け方ごとの、宣言の種類に書ける欄（delete のほか）。required は省けない。
+var kindFields = map[Identity]struct{ required, optional []string }{
+	ByName:       {required: []string{"names"}, optional: []string{"names_output"}},
+	ByKey:        {required: []string{"keys"}},
+	ByTaggedID:   {required: []string{"id_outputs"}},
+	ByMembership: {required: []string{"count"}},
 }
 
 // Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Token の種類は AccountRegionToken を1つ持てる）と、その1つの資源の名前を返す fixture の output の名前です。
@@ -129,7 +143,46 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
 
+	if reason := invalidKindKeys(raw); reason != "" {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
+	}
+
 	return d, nil
+}
+
+// invalidKindKeys は、宣言の file の kinds の種類ごとに、書いた key の集合が、その種類の見分け方の欄（kindFields と delete）に
+// 当たらない理由を返します。値ではなく key の有無で見る —— 種類が持たない欄は、空の配列・0・null でも書けず、どの欄の null も
+// 受けない（省略と空を混ぜない）。当たれば空文字を返す。
+func invalidKindKeys(raw []byte) string {
+	var shape struct {
+		Kinds map[string]map[string]json.RawMessage `json:"kinds"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return "kinds"
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(shape.Kinds)) {
+		k, _ := LookupKind(name)
+		fields := kindFields[k.Identity]
+
+		for _, key := range slices.Sorted(maps.Keys(shape.Kinds[name])) {
+			if key != "delete" && !slices.Contains(fields.required, key) && !slices.Contains(fields.optional, key) {
+				return "kinds の " + name + " に、この種類が持たない欄 " + key + " が在ります（空でも書けません）"
+			}
+
+			if string(bytes.TrimSpace(shape.Kinds[name][key])) == "null" {
+				return "kinds の " + name + " の " + key + " が null です"
+			}
+		}
+
+		for _, key := range fields.required {
+			if _, ok := shape.Kinds[name][key]; !ok {
+				return "kinds の " + name + " に " + key + " がありません"
+			}
+		}
+	}
+
+	return ""
 }
 
 // invalid は、宣言の欄が形と範囲に当たらない理由を返します。当たれば空文字を返す。
@@ -181,6 +234,15 @@ func (d Declaration) invalid() string {
 		}
 	}
 
+	// 所属で列挙する種類は、記録の VPC の ID を所属の入力にする。
+	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+		if k, _ := LookupKind(name); k.Member {
+			if _, vpc := d.Kinds[vpcKind]; !vpc {
+				return "kinds の " + name + " は、" + vpcKind + " の宣言が要ります"
+			}
+		}
+	}
+
 	// 空の一覧を受ける種類（Kind.EmptyOK）は、掃除の job の照合が正の対照を持たないので、消す種類と一緒に宣言できない。
 	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
 		if k, _ := LookupKind(name); k.EmptyOK && d.Deletes() {
@@ -210,8 +272,30 @@ func (d Declaration) Deletes() bool {
 func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	var outputs []string
 
+	if k.Identity == ByTaggedID {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) > 0 || kd.Count != 0 || len(kd.IDOutputs) < 1 || len(kd.IDOutputs) > 99 {
+			return nil, "id_outputs（1 から 99。names・keys・count は書けません）"
+		}
+
+		for _, name := range kd.IDOutputs {
+			if !outputPattern.MatchString(name) {
+				return nil, "id_outputs の output の名前"
+			}
+		}
+
+		return slices.Clone(kd.IDOutputs), ""
+	}
+
+	if k.Identity == ByMembership {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) > 0 || len(kd.IDOutputs) > 0 || kd.Count < 1 || kd.Count > 99 {
+			return nil, "count（1 から 99。names・keys・id_outputs は書けません）"
+		}
+
+		return nil, ""
+	}
+
 	if k.Identity == ByKey {
-		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) < 1 || len(kd.Keys) > 99 {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.IDOutputs) > 0 || kd.Count != 0 || len(kd.Keys) < 1 || len(kd.Keys) > 99 {
 			return nil, "keys（1 から 99。names は書けません）"
 		}
 
@@ -226,7 +310,7 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		return outputs, ""
 	}
 
-	if len(kd.Keys) > 0 || len(kd.Names) < 1 || len(kd.Names) > 99 {
+	if len(kd.Keys) > 0 || len(kd.IDOutputs) > 0 || kd.Count != 0 || len(kd.Names) < 1 || len(kd.Names) > 99 {
 		return nil, "names（1 から 99。keys は書けません）"
 	}
 
@@ -358,10 +442,16 @@ func (d Declaration) DestroysVersions() bool {
 	return len(d.Destroy) == 3
 }
 
-// Count は、宣言が kind の種類に数える資源の数（名前で見分ける種類は名前の数、鍵は keys の数）を返します。
-// 宣言に無い種類は 0。
+// Count は、宣言が kind の種類に期待する資源の数（名前で見分ける種類は名前の数、鍵は keys の数、記録の ID で見分ける種類は
+// id_outputs の数、所属で見分ける種類は count）を返します。宣言に無い種類は 0。
 func (d Declaration) Count(kind string) int {
-	return len(d.Kinds[kind].Names) + len(d.Kinds[kind].Keys)
+	return d.Recorded(kind) + d.Kinds[kind].Count
+}
+
+// Recorded は、apply の記録が kind の種類に持つ識別子の数を返します。所属で見分ける種類（ByMembership）は、記録に識別子を
+// 持たないので 0。宣言に無い種類も 0。
+func (d Declaration) Recorded(kind string) int {
+	return len(d.Kinds[kind].Names) + len(d.Kinds[kind].Keys) + len(d.Kinds[kind].IDOutputs)
 }
 
 // Suffixes は、kind の種類の、複製の名前の `<複製の project>-` の後ろを、宣言の順に返します。

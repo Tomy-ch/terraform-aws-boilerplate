@@ -18,6 +18,10 @@ import (
 // RecordFile は、apply が書く記録の、作業ディレクトリからの相対の名前。
 const RecordFile = "record.json"
 
+// ObservedFile は、正の対照（present）が通ったときに書く、所属で見分ける種類（ByMembership）の見えた ID の一覧の、作業
+// ディレクトリからの相対の名前。非公開（所有者だけが読み書きできる）で、残存の照合（residue）が ID を名指すために読む。
+const ObservedFile = "observed.json"
+
 // keyKind は、鍵（ByKey）の種類の公開の語。記録は、この種類にだけ ARN を持ち、ID を outputs に持つ。
 const keyKind = "kms-key"
 
@@ -32,7 +36,8 @@ var (
 type Record struct {
 	Project string `json:"project"`
 	Region  string `json:"region"`
-	// Resources は、種類ごとの識別子。名前で見分ける種類は宣言の names の順の名前、鍵は宣言の keys の順の ARN。
+	// Resources は、種類ごとの識別子。名前で見分ける種類は宣言の names の順の名前、鍵は宣言の keys の順の ARN、記録の ID で
+	// 見分ける種類は宣言の id_outputs の順の ID。所属で見分ける種類は空の配列。
 	Resources map[string][]string `json:"resources"`
 	// Outputs は、宣言が1つの資源に結んだ fixture の output の値。検証の中身（probe）が名前で読む。
 	Outputs map[string]string `json:"outputs"`
@@ -55,6 +60,11 @@ func (rec Record) KeyIDs() []string {
 	return ids
 }
 
+// IDs は、記録の ID で見分ける種類 kind の、この run の資源の ID を、宣言の id_outputs の順で返します。
+func (rec Record) IDs(kind string) []string {
+	return rec.Resources[kind]
+}
+
 // Count は、記録した資源の数を返します。
 func (rec Record) Count() int {
 	n := 0
@@ -66,8 +76,9 @@ func (rec Record) Count() int {
 }
 
 // invalid は、記録が、宣言 d の run の複製の名前の形に当たらない理由を返します。当たれば空文字を返す。種類の集合は宣言と
-// ちょうど同じで、名前は宣言の names の1つずつに、その順で、この run の形で当たる（state の output が plan の Bucket を
-// 指す記録を受けない）。記録は同じ run の apply が書き、後の目的が読むので、形の違う記録は別の版の driver が書いたか
+// ちょうど同じで（宣言した種類ごとに key が在り、値は null でない配列）、名前は宣言の names の1つずつに、その順で、この run の
+// 形で当たる（state の output が plan の Bucket を指す記録を受けない）。記録の ID で見分ける種類の ID は、種類の ID の形に
+// 当たり、種類の中で重ならず、宣言の id_outputs の output の値と同じ。記録は同じ run の apply が書き、後の目的が読むので、形の違う記録は別の版の driver が書いたか
 // 壊れたものであり、読み替えずに、読めない記録（判定できない）にする。
 func (rec Record) invalid(run string, d Declaration) string {
 	switch {
@@ -84,9 +95,8 @@ func (rec Record) invalid(run string, d Declaration) string {
 	for _, kind := range d.DeclaredKinds() {
 		k, _ := LookupKind(kind)
 		kd := d.Kinds[kind]
-		ids := rec.Resources[kind]
-
-		if len(ids) != d.Count(kind) {
+		ids, ok := rec.Resources[kind]
+		if !ok || ids == nil || len(ids) != d.Recorded(kind) {
 			return kind
 		}
 
@@ -104,12 +114,23 @@ func (rec Record) invalid(run string, d Declaration) string {
 			}
 		}
 
+		seen := map[string]bool{}
+
+		if k.Identity == ByTaggedID {
+			for i, name := range kd.IDOutputs {
+				if !k.IDPattern().MatchString(ids[i]) || seen[ids[i]] || rec.Outputs[name] != ids[i] {
+					return name
+				}
+
+				seen[ids[i]] = true
+				outputs++
+			}
+		}
+
 		// ARN と ID の形と、2つの output の突き合わせは、鍵（ByKey）だけの規則。
 		if k.Identity != ByKey {
 			continue
 		}
-
-		seen := map[string]bool{}
 
 		for i, key := range kd.Keys {
 			id := rec.Outputs[key.IDOutput]
@@ -231,6 +252,18 @@ func RecordFromOutputs(raw []byte, run string, d Declaration) (Record, error) {
 			}
 
 			rec.Resources[kind] = append(rec.Resources[kind], listed[i])
+		}
+
+		if k.Identity == ByTaggedID {
+			for _, name := range kd.IDOutputs {
+				v, ok := str(name)
+				if !ok {
+					return Record{}, xerrors.Wrap(ErrOutputs, name)
+				}
+
+				rec.Outputs[name] = v
+				rec.Resources[kind] = append(rec.Resources[kind], v)
+			}
 		}
 
 		if k.Identity != ByKey {

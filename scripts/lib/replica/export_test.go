@@ -17,3 +17,6 @@ var (
 func (a Args) Invalid() string { return a.invalid() }
 
 func (t Tool) Only(env Env) Env { return t.only(env) }
+
+// NetworkJSON は、ID で見分ける種類を宣言する、テストの宣言。
+const NetworkJSON = networkJSON
