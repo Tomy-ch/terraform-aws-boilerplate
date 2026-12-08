@@ -953,6 +953,13 @@ ec2_weakened_in_both_roles(x) if {
 	not fixture.has(resident_message("topic"), msgs)
 }
 
+# Resource の並びは見ない（集合で比べる）。2つの role に同じ並びを置く。
+test_pass_ec2_denial_resources_reordered_in_both_roles if {
+	x := with_resources(ec2_denial, array.reverse(ec2_denial.Resource))
+	x.Resource != ec2_denial.Resource
+	count(messages_for(with_both(replaced(valid, ec2_denial.Sid, x), replaced(resident_denials, ec2_denial.Sid, x)))) == 0
+}
+
 # EC2 の Deny の 12 の Action のどれを、2つの role から揃って欠いても落ちる。
 test_violation_ec2_denial_action_dropped_in_both_roles if {
 	count(ec2_denial.Action) == 12

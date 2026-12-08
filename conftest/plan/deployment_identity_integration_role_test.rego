@@ -1236,6 +1236,13 @@ test_violation_foreign_ec2_change_deny_resources_widened if {
 	}
 }
 
+# Resource の並びは見ない（集合で比べる）。
+test_pass_foreign_ec2_change_deny_resources_reordered if {
+	x := set(ec2_denial, {"Resource": array.reverse(ec2_denial.Resource)})
+	x.Resource != ec2_denial.Resource
+	count(messages_for(input_with(replaced(valid, "DenyForeignEc2Change", x)))) == 0
+}
+
 # Action は表とちょうど同じ集合。広げた Deny は、新しい資源が資源の tag を持たないので、作成まで拒む。
 test_violation_foreign_ec2_change_deny_actions_widened if {
 	every a in ["ec2:*", "*", "ec2:Delete*", array.concat(ec2_denial.Action, ["ec2:CreateSubnet"]), array.concat(ec2_denial.Action, ["ec2:CreateTags"])] {
@@ -1657,6 +1664,8 @@ test_violation_ec2_endpoint_service_condition if {
 		object.union({"StringLike": {run_key: "itpa*"}, "StringEquals": {usecase_key: "audit-evidence", "ec2:VpceServiceName": endpoint_services}}, tag_keys),
 		object.union({"StringLike": {run_key: "itae*"}, "StringEquals": {usecase_key: "private-aws-access", "ec2:VpceServiceName": endpoint_services}}, tag_keys),
 		{"StringEquals": {"ec2:VpceServiceName": endpoint_services}},
+		# ほかは正しいまま、aws:TagKeys に余分な key を足す。
+		object.union(object.remove(access_endpoint_request, ["ForAllValues:StringEquals"]), {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:env", "tabp:run", "tabp:usecase"]}}),
 	] {
 		shape_rejected(set(create_endpoint, {"Condition": c}))
 	}

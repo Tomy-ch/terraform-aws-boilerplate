@@ -498,11 +498,26 @@ run "audit_evidence_prefix_follows_input" {
   }
 
   assert {
-    condition = [for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid if s.Resource == "*"] == [
+    condition = toset([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid if contains(flatten([s.Resource]), "*")]) == toset([
       "Ec2DescribeNetworkAcls", "Ec2DescribeNetworkInterfaces", "Ec2DescribePrefixLists", "Ec2DescribeRouteTables", "Ec2DescribeSecurityGroupRules",
       "Ec2DescribeSecurityGroups", "Ec2DescribeSubnets", "Ec2DescribeVpcEndpointServices", "Ec2DescribeVpcEndpoints", "Ec2DescribeVpcs", "SnsListTopics",
-    ]
-    error_message = "private-aws-access の器で Resource が \"*\" の文が、resource type を持たない 11 の Action の文とちょうど同じではありません。"
+    ])
+    error_message = "private-aws-access の器で Resource に \"*\" を持つ文が、resource type を持たない 11 の Action の文とちょうど同じではありません。"
+  }
+
+  # 1枚目（EC2）の Resource を、文ごとに見る。上の形の assert は、型の ARN が1つ欠けても、別の型に入れ替わっても通る。
+  assert {
+    condition = { for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Sid => s.Resource } == {
+      PrivateAccessReplicaCreateVpc                     = "arn:aws:ec2:ap-northeast-1:111111111111:vpc/*"
+      PrivateAccessReplicaCreateSubnet                  = "arn:aws:ec2:ap-northeast-1:111111111111:subnet/*"
+      PrivateAccessReplicaCreateRouteTable              = "arn:aws:ec2:ap-northeast-1:111111111111:route-table/*"
+      PrivateAccessReplicaCreateSecurityGroup           = "arn:aws:ec2:ap-northeast-1:111111111111:security-group/*"
+      PrivateAccessReplicaCreateVpcEndpoint             = "arn:aws:ec2:ap-northeast-1:111111111111:vpc-endpoint/*"
+      PrivateAccessReplicaAuthorizeSecurityGroupIngress = "arn:aws:ec2:ap-northeast-1:111111111111:security-group-rule/*"
+      ManagePrivateAccessReplicaNetwork                 = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+      TagPrivateAccessReplicaOnCreate                   = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+    }
+    error_message = "接頭辞の入力を変えたとき、1枚目の EC2 の文の Resource が、文ごとの型の ARN とちょうど同じではありません。"
   }
 
   assert {
@@ -573,16 +588,23 @@ run "replica_policy_length" {
 
   assert {
     condition = alltrue([
-      for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s.Condition == { StringEquals = { "aws:RequestedRegion" = "us-isof-south-1" } } if s.Resource == "*"
-    ]) && length([for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s if s.Resource == "*"]) == 11
-    error_message = "Resource \"*\" の 11 文のリージョンの条件が、provider のリージョン（us-isof-south-1）になっていません。"
+      for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s.Resource == "*" && s.Condition == { StringEquals = { "aws:RequestedRegion" = "us-isof-south-1" } } if contains(flatten([s.Resource]), "*")
+    ]) && length([for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s if contains(flatten([s.Resource]), "*")]) == 11
+    error_message = "Resource に \"*\" を持つ文が 11 個でないか、Resource が \"*\" だけでないか、リージョンの条件が provider のリージョン（us-isof-south-1）になっていません。"
   }
 
   assert {
-    condition = toset(flatten([for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Resource])) == toset([
-      for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"
-    ])
-    error_message = "1枚目の EC2 の Resource が、provider の partition・リージョン・アカウントの6つの型とちょうど同じではありません。"
+    condition = { for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Sid => s.Resource } == {
+      PrivateAccessReplicaCreateVpc                     = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:vpc/*"
+      PrivateAccessReplicaCreateSubnet                  = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:subnet/*"
+      PrivateAccessReplicaCreateRouteTable              = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:route-table/*"
+      PrivateAccessReplicaCreateSecurityGroup           = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:security-group/*"
+      PrivateAccessReplicaCreateVpcEndpoint             = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:vpc-endpoint/*"
+      PrivateAccessReplicaAuthorizeSecurityGroupIngress = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:security-group-rule/*"
+      ManagePrivateAccessReplicaNetwork                 = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"]
+      TagPrivateAccessReplicaOnCreate                   = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"]
+    }
+    error_message = "1枚目の EC2 の文の Resource が、provider の partition・リージョン・アカウントの、文ごとの型の ARN とちょうど同じではありません。"
   }
 
   assert {

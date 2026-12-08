@@ -326,7 +326,7 @@ resident_denied("EC2") if {
 
 resident_shapes := {
 	"topic": sprintf("常駐の Topic（%v）へのすべての Action の、すべての region での条件の無い Deny", [sns_resident]),
-	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む）への、ちょうど %v だけの、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
+	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む。Resource はこの集合とちょうど同じ）への、ちょうど %v だけの、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
 	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
 	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),

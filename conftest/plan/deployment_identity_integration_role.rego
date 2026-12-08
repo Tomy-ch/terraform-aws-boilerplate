@@ -225,7 +225,8 @@ ec2_everywhere := ec2_everywhere_in(partition, account)
 exactly_ec2_changes(s) if {lower(a) | some a in actions(s)} == {lower(a) | some a in ec2_change_actions}
 
 # Resource も、すべての region の親の型とちょうど同じ集合。規則の型まで Deny に入ると、新しい規則（資源の tag をまだ持たない）
-# に当たり、複製の Security Group への規則の追加を拒む。partition かアカウントが決まらなければ未定義で、呼ぶ側の not が落とす。
+# に当たり、複製の Security Group への規則の追加を拒む。partition かアカウントが決まらなければ未定義で、01 は何も出さない
+# （role の ARN が決まらないことは 00 が落とす）。
 exactly_ec2_everywhere(s, p, a) if {r | some r in resources(s)} == {r | some r in ec2_everywhere_in(p, a)}
 
 # 条件は、StringNotEquals の aws:ResourceTag/<usecase の key> だけ。否定の演算子は key が無いときも真になる。
