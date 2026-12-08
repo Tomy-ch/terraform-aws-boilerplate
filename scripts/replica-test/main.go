@@ -152,12 +152,20 @@ func main() {
 
 // execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。段の入口は、
 // 引数を読めたら終了コードを作業ディレクトリへ書き、書けなければ2で終える。出力を書けなければ、段の結果も2にする。
+//
+// error の文は、公開の面へ出す固定の文だけにする。replica.PublicLine で -run の字面も検査し、文を伏せたときは、error が
+// replica.ErrNG でも2にする。形の検査の限りは、replica.Unpublishable を見よ。
 func execute(args []string, stdout io.Writer, d deps) int {
 	var out bytes.Buffer
 
 	o, err := run(args, &out, d)
+	published := true
+
 	if err != nil {
-		fmt.Fprintln(&out, err)
+		var line string
+
+		line, published = replica.PublicLine(err.Error(), o.run)
+		fmt.Fprintln(&out, line)
 
 		var ae *replica.AWSError
 		if errors.As(err, &ae) {
@@ -168,6 +176,8 @@ func execute(args []string, stdout io.Writer, d deps) int {
 	code := 0
 
 	switch {
+	case !published:
+		code = 2
 	case errors.Is(err, replica.ErrNG):
 		code = 1
 	case err != nil:
@@ -180,7 +190,8 @@ func execute(args []string, stdout io.Writer, d deps) int {
 
 	if step := o.step(); step != "" {
 		if werr := replica.WriteResult(d.files(), o.work, step, code); werr != nil {
-			fmt.Fprintln(stdout, werr)
+			line, _ := replica.PublicLine(werr.Error(), o.run)
+			fmt.Fprintln(stdout, line)
 
 			code = 2
 		}
@@ -293,6 +304,17 @@ type job struct {
 	decl declaration
 	d    deps
 	r    *replica.Report
+	// local は、leftovers-report が報告の path を出す、所有者の端末。ほかの入口は nil。
+	local io.Writer
+}
+
+func newJob(o options, decl declaration, d deps, out io.Writer) *job {
+	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out).Guard(o.run)}
+	if o.mode == "leftovers-report" {
+		j.local = out
+	}
+
+	return j
 }
 
 // run は、入口を実行します。読めた引数の options を返し、引数を読めなければ空の options を返す。
@@ -316,7 +338,7 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	if o.mode == "verdict" {
 		decl, err := readDeclaration(d.readFile, o.decl)
 		if err != nil {
-			fmt.Fprintln(out, err)
+			emit(out, err.Error())
 
 			return o, verdictWithoutDeclaration(d, o.work, out)
 		}
@@ -325,13 +347,9 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	}
 
 	if o.mode == "declarations" {
-		j := &job{o: o, d: d, r: replica.NewReport(out)}
+		j := newJob(o, declaration{}, d, out)
 
-		if err := j.declarations(); err != nil {
-			return o, err
-		}
-
-		return o, j.r.Result()
+		return o, j.r.Conclude(j.declarations())
 	}
 
 	if o.mode == "leftovers" {
@@ -373,13 +391,9 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	if scan, ok := map[string]func(*job) error{
 		"leftovers": (*job).leftovers, "postcheck": (*job).postcheck, "leftovers-report": (*job).leftoversReport,
 	}[o.mode]; ok {
-		j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out)}
+		j := newJob(o, decl, d, out)
 
-		if err := scan(j); err != nil {
-			return o, err
-		}
-
-		return o, j.r.Result()
+		return o, j.r.Conclude(scan(j))
 	}
 
 	if !decl.RunPattern().MatchString(o.run) {
@@ -399,17 +413,13 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（宣言の fixture_vars の値を、検証の role の ARN から組みます）")
 	}
 
-	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out)}
+	j := newJob(o, decl, d, out)
 
 	modes := map[string]func() error{
 		"apply": j.apply, "present": j.present, "drift": j.drift, "destroy": j.destroy, "empty-versions": j.emptyVersions, "residue": j.residue,
 	}
 
-	if err := modes[o.mode](); err != nil {
-		return o, err
-	}
-
-	return o, j.r.Result()
+	return o, j.r.Conclude(modes[o.mode]())
 }
 
 // undeclared は、入口 o の段を、宣言 d が持たないか（宣言の destroy が clean だけのときの、版を消す2つの段）を返します。
@@ -427,7 +437,6 @@ func roleMissing(d declaration, o options) bool {
 	return slices.Contains(modeFlags[o.mode], roleFlag) && len(d.FixtureVars) > 0 && o.roleARN == ""
 }
 
-// files は、結果の書き込みに使う file の操作を返します。
 func (d deps) files() replica.Files {
 	return replica.Files{MkdirAll: d.mkdirAll, WriteFile: d.writeFile}
 }

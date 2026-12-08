@@ -147,14 +147,14 @@ func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	return h
 }
 
-// run は、段の中身 step を、枠（replica.Main）を通さずに1回呼ぶ。
+// run は、段の中身 step を、枠（replica.Main）を通さずに1回呼ぶ。Report は、枠と同じく -run の字面を含む文を伏せる。
 func (h *harness) run(t *testing.T, args replica.Args, out *bytes.Buffer, step func(*replica.Stage) error) error {
 	t.Helper()
 
 	decl, err := replica.ReadDeclaration(h.fs.ReadFile, "decl.json")
 	require.NoError(t, err)
 
-	return step(&replica.Stage{Args: args, Decl: decl, Env: h.env, Report: replica.NewReport(out)})
+	return step(&replica.Stage{Args: args, Decl: decl, Env: h.env, Report: replica.NewReport(out).Guard(args.Run)})
 }
 
 func stageArgs(step string) replica.Args {
@@ -170,7 +170,7 @@ func runStage(t *testing.T, h *harness, args replica.Args, step func(*replica.St
 	decl, err := replica.ReadDeclaration(h.fs.ReadFile, "decl.json")
 	require.NoError(t, err)
 
-	s := &replica.Stage{Args: args, Decl: decl, Env: h.env, Report: replica.NewReport(&out)}
+	s := &replica.Stage{Args: args, Decl: decl, Env: h.env, Report: replica.NewReport(&out).Guard(args.Run)}
 	err = step(s)
 	assertPublic(t, out.String())
 
