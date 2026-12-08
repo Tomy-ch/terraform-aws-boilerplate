@@ -89,3 +89,75 @@ module "state_backend_sandbox" {
     unlock          = "arn:aws:iam::333333333333:role/tabp-sandbox-ci-unlock"
   }
 }
+
+provider "aws" {
+  alias  = "dev"
+  region = "ap-northeast-1"
+}
+
+module "state_backend_dev" {
+  source = "../"
+  providers = {
+    aws = aws.dev
+  }
+
+  project                                 = "tabp"
+  env                                     = "dev"
+  state_noncurrent_version_retention_days = 90
+  output_reader_permission_set_name       = "tabp-terraform-plan"
+  ci_role_arns = {
+    plan            = "arn:aws:iam::444444444444:role/tabp-dev-ci-plan"
+    apply           = "arn:aws:iam::444444444444:role/tabp-dev-ci-apply"
+    apply_identity  = "arn:aws:iam::444444444444:role/tabp-dev-ci-apply-identity"
+    unlock_identity = "arn:aws:iam::444444444444:role/tabp-dev-ci-unlock-identity"
+    unlock          = "arn:aws:iam::444444444444:role/tabp-dev-ci-unlock"
+  }
+}
+
+provider "aws" {
+  alias  = "stg"
+  region = "ap-northeast-1"
+}
+
+module "state_backend_stg" {
+  source = "../"
+  providers = {
+    aws = aws.stg
+  }
+
+  project                                 = "tabp"
+  env                                     = "stg"
+  state_noncurrent_version_retention_days = 90
+  output_reader_permission_set_name       = "tabp-terraform-plan"
+  ci_role_arns = {
+    plan            = "arn:aws:iam::555555555555:role/tabp-stg-ci-plan"
+    apply           = "arn:aws:iam::555555555555:role/tabp-stg-ci-apply"
+    apply_identity  = "arn:aws:iam::555555555555:role/tabp-stg-ci-apply-identity"
+    unlock_identity = "arn:aws:iam::555555555555:role/tabp-stg-ci-unlock-identity"
+    unlock          = "arn:aws:iam::555555555555:role/tabp-stg-ci-unlock"
+  }
+}
+
+provider "aws" {
+  alias  = "prd"
+  region = "ap-northeast-1"
+}
+
+module "state_backend_prd" {
+  source = "../"
+  providers = {
+    aws = aws.prd
+  }
+
+  project                                 = "tabp"
+  env                                     = "prd"
+  state_noncurrent_version_retention_days = 90
+  output_reader_permission_set_name       = "tabp-terraform-plan"
+  ci_role_arns = {
+    plan            = "arn:aws:iam::666666666666:role/tabp-prd-ci-plan"
+    apply           = "arn:aws:iam::666666666666:role/tabp-prd-ci-apply"
+    apply_identity  = "arn:aws:iam::666666666666:role/tabp-prd-ci-apply-identity"
+    unlock_identity = "arn:aws:iam::666666666666:role/tabp-prd-ci-unlock-identity"
+    unlock          = "arn:aws:iam::666666666666:role/tabp-prd-ci-unlock"
+  }
+}

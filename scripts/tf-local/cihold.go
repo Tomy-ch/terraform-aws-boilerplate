@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -112,7 +113,7 @@ func ciLockTarget(d deps, work, project, env, root, profile, base string) (lockT
 	if l.account, err = accountOf(strings.TrimSpace(string(identity))); err != nil {
 		return lockTarget{}, err
 	}
-	if l.bucket, err = bucketName(project, env, "tfstate", l.account, region); err != nil {
+	if l.bucket, err = bucketName(project, env, tfoutput.BucketState, l.account, region); err != nil {
 		return lockTarget{}, err
 	}
 
