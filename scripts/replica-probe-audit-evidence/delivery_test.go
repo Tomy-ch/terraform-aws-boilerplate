@@ -328,7 +328,8 @@ func Test_passed(t *testing.T) {
 		"結果が 2 なら合格でない": {ptr("2\n"), false}, "空なら合格でない": {ptr(""), false}, "数でなければ合格でない": {ptr("0x\n"), false},
 		"0 で始まる別の数なら合格でない": {ptr("01\n"), false}, "負の数なら合格でない": {ptr("-1\n"), false},
 		// verdict が合格と読む形は、ここも合格と読む。
-		"改行の無い 0 も合格": {ptr("0"), true}, "前後に空白の在る 0 も合格": {ptr(" 0 \n"), true},
+		"改行の無い 0 も合格": {ptr("0"), true}, "前後に空白の在る 0 も合格": {ptr(" 0 \n"), true}, "符号つきの 0 も合格": {ptr("+0\n"), true},
+		"0 を重ねた形も合格": {ptr("00\n"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -506,6 +507,18 @@ func Test_checkRetention(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, ms.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+	})
+
+	t.Run("文字列の期限は、ミリ秒より下の桁も読んだまま返す", func(t *testing.T) {
+		t.Parallel()
+
+		raw := `{"Retention":{"Mode":"GOVERNANCE","RetainUntilDate":"2026-12-06T00:10:00.1236Z"}}`
+		s, _ := newStage(t, newHarness(t, map[string]replicatest.Result{retentionKey: {Out: raw}}), stageArgs("delivery"))
+
+		until, ok, err := checkRetention(s, vaultBucket, region, v)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, "2026-12-06T00:10:00.1236Z", until.UTC().Format(time.RFC3339Nano))
 	})
 
 	t.Run("期待どおりなら、読んだ期限を、秒未満を落とさずに返す", func(t *testing.T) {

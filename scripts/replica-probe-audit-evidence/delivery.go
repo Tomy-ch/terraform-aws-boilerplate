@@ -199,8 +199,13 @@ func checkRetention(s *replica.Stage, bucket, region string, v deliveredVersion)
 
 	s.Report.OK("配信された版の保持は、GOVERNANCE で最終更新から1日")
 
-	// S3 の時刻の刻み（ミリ秒）に丸める。秒の数で書かれた期限は浮動小数で読むので、ミリ秒より下に誤差が乗る。
-	return until.Round(time.Millisecond), true, nil
+	// 秒の数で書かれた期限は浮動小数で読むので、ミリ秒より下に誤差が乗る。S3 の時刻の刻み（ミリ秒）に丸める。文字列の期限は
+	// 読んだまま返す。
+	if !bytes.HasPrefix(bytes.TrimSpace(body.Retention.RetainUntilDate), []byte(`"`)) {
+		until = until.Round(time.Millisecond)
+	}
+
+	return until, true, nil
 }
 
 // denyWeakening は、版への、保持を弱める・延ばす要求が resource-based policy の明示の Deny で拒まれることを確かめます。
