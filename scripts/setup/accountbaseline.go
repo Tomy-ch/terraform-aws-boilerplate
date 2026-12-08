@@ -95,7 +95,7 @@ func configRecorderModule(body *hclsyntax.Body) (*hclsyntax.Block, error) {
 	return moduleBySource(body, configRecorderSource)
 }
 
-// moduleBySource は、body の module のうち、source が source であるただ1つ。
+// moduleBySource は、source が一致する module がちょうど1つでなければ errDeclShape。
 func moduleBySource(body *hclsyntax.Body, source string) (*hclsyntax.Block, error) {
 	var found []*hclsyntax.Block
 

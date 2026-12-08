@@ -415,7 +415,7 @@ func testClient(f *fakeAWS, writes ...string) *client {
 	return &client{aws: f.fn(), region: testRegion, writes: writes}
 }
 
-// namedClient は、named を名指しの読み取りに持つ client。f も同じ一覧で分類する。
+// namedClient は、f.namedReads も named にする。
 func namedClient(f *fakeAWS, named ...string) *client {
 	f.namedReads = named
 

@@ -68,7 +68,6 @@ func inspectorWorld(t *testing.T) *fakeAWS {
 	})
 }
 
-// calledRegions は、f が operation の操作を起動したリージョンの並び。
 func calledRegions(f *fakeAWS, operation string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -521,7 +520,6 @@ func Test_checkInspectorPreflight(t *testing.T) {
 		f.responses["sts get-caller-identity"] = ok(`{"Account":"111111111111","Arn":"arn:aws-us-gov:iam::111111111111:user/alice"}`)
 		f.responses["organizations list-accounts"] = ok(`{"Accounts":[` + inspectorAccounts + `,{"Id":"333333333333","Name":"tabp-log-archive","State":"ACTIVE"}]}`)
 
-		// 応答は security のアカウントを委任管理者とするので、宣言の委任先（log-archive）とは合わない。
 		out, err := check(t, f, files)
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ Organizations の inspector2.amazonaws.com の委任管理者が tabp-log-archive（333333333333）だけ（今: 222222222222）")

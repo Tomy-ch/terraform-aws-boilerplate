@@ -132,7 +132,6 @@ func Test_entries(t *testing.T) {
 	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
 		t.Parallel()
 
-		// 名指しを持つ入口だけを書く。ここに無い入口は、名指しを持たない。
 		want := map[string][]string{}
 
 		for name, e := range entries {

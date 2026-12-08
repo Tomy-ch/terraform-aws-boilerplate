@@ -74,7 +74,7 @@ setup-organization-baseline-ram-sharing-check:
 setup-organization-baseline-delegated-admin-check:
 	$(call SETUP_RUN,delegated-admin-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-inspector-preflight-check ## 3.9: Inspector を Organizations の policy で配る前提。信頼アクセスが有効で、委任管理者が security のアカウントだけで、管理アカウントに service-linked role が在る（PROFILE=<管理アカウントの profile>）
+.PHONY: setup-organization-baseline-inspector-preflight-check ## 3.9: Inspector を Organizations の policy で配る前提。信頼アクセスが有効で、委任管理者が宣言の委任先のアカウントだけで、管理アカウントに service-linked role が在る（PROFILE=<管理アカウントの profile>）
 setup-organization-baseline-inspector-preflight-check:
 	$(call SETUP_RUN,inspector-preflight-check,-usecase "$(SETUP_USECASE)")
 

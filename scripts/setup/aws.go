@@ -67,14 +67,14 @@ func hostAWS(bin string) awsFunc {
 	}
 }
 
-// client は、aws に --output json と --region を付けて起動する。読み取りの操作（get-・list-・describe- と、namedReads が
-// 名指しした操作）はどれも起動してよく、書き込みの操作は writes に在るものだけを起動する（ADR-0702 決定26・27）。
+// client は、aws に --output json と --region を付けて起動する。読み取りの操作（isRead）はどれも起動してよく、
+// 書き込みの操作は writes に在るものだけを起動する（ADR-0702 決定26・27）。
 type client struct {
 	aws    awsFunc
 	region string
 	writes []string
-	// namedReads は、動詞が get-・list-・describe- でない読み取りの操作（"<service> <operation>"）の、この client の閉じた一覧。
-	// 完全一致で引く。Service Authorization Reference の access level が Read か List の操作に限る。
+	// namedReads は、isRead に渡す、この client の閉じた一覧。Service Authorization Reference の access level が Read か List の
+	// 操作に限る。
 	namedReads []string
 	notify     notifier
 	// profile は、空でなければ make が渡した AWS_PROFILE の代わりに使う profile（--profile）。

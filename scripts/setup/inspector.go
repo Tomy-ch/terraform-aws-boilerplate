@@ -14,13 +14,11 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// organization-baseline の手順書 3.9（Inspector を Organizations の policy で配る前提を読む）の入口。
 const (
 	inspectorPrincipal = "inspector2.amazonaws.com"
 	// inspectorRole は、inspector2.amazonaws.com の service-linked role の名前。
-	inspectorRole          = "AWSServiceRoleForAmazonInspector2"
-	inspectorAdminResource = "aws_inspector2_delegated_admin_account"
-	// inspectorRegionsVariable は、委任管理者の指定を置くリージョンの集合を受ける、internal/organization の variable。
+	inspectorRole            = "AWSServiceRoleForAmazonInspector2"
+	inspectorAdminResource   = "aws_inspector2_delegated_admin_account"
 	inspectorRegionsVariable = "delegated_admin_regions"
 	organizationSource       = "./internal/organization"
 	inspectorPolicyType      = "INSPECTOR_POLICY"
@@ -100,7 +98,6 @@ func isVariableRef(attr *hclsyntax.Attribute, name string) bool {
 	return ok && a.Name == name
 }
 
-// isEachKey は、attr が each.key か。
 func isEachKey(attr *hclsyntax.Attribute) bool {
 	if attr == nil {
 		return false
@@ -226,7 +223,6 @@ func inspectorPolicyTypeStatus(root orgRoot) (string, error) {
 	return status, nil
 }
 
-// inspectorAdmin は、Inspector の委任管理者の指定の1件。
 type inspectorAdmin struct {
 	AccountID string `json:"accountId"`
 	Status    string `json:"status"`

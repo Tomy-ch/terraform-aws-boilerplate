@@ -24,7 +24,7 @@
 //	service-access-check   3.9 の確認
 //	delegated-admin-check  3.9 の昇格の後: サービスの主体のそれぞれで、委任管理者が security のアカウントだけ（-usecase）
 //	inspector-preflight-check 3.9: Inspector を Organizations の policy で配る前提。資格情報が組織の管理アカウントのもので、信頼アクセスが有効で、委任管理者が
-//	                       Organizations でも、宣言のリージョンのそれぞれの Inspector でも security のアカウントだけで、管理アカウントに
+//	                       Organizations でも、宣言のリージョンのそれぞれの Inspector でも宣言の委任先のアカウントだけで、管理アカウントに
 //	                       service-linked role が在る。組織の resource-based policy の有無と INSPECTOR_POLICY の状態は判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする
 //	ram-sharing-check      3.11 の確認
@@ -762,8 +762,8 @@ func parseArgs(args []string) (options, entry, error) {
 	return o, e, nil
 }
 
-// newClients は、入口の client を組む。書き込みの一覧と名指しの読み取りは、make が渡した profile の client にだけ与え、
-// -org-profile の client（o.orgAWS）と -deny-profiles の client（o.denyAWS）には与えない。
+// newClients は、入口の書き込みの一覧と名指しの読み取りを、make が渡した profile の client にだけ与える。-org-profile の
+// client（o.orgAWS）と -deny-profiles の client（o.denyAWS）には与えない。
 func newClients(e entry, o *options, aws awsFunc, profile string) (*client, error) {
 	if e.needsOrgProfile {
 		o.orgAWS = &client{aws: aws, region: o.region, profile: o.orgProfile}
@@ -795,7 +795,8 @@ func run(args []string, out io.Writer, d deps) error {
 	return runEntry(e, o, profile, out, d)
 }
 
-// runEntry は、入口 e を、profile の資格情報の client で走らせる。
+// runEntry は、入口 e を走らせる。主の client は make が渡した AWS_PROFILE を引き継ぎ、profile はその名前（前提の確認の表示と、
+// -deny-profiles との重なりの検査に使う）。
 func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
 	var err error
 
