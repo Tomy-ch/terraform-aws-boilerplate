@@ -20,6 +20,7 @@ decl := {
 	"replica_usecases": {
 		"state-backend": {"prefix": "itsb"},
 		"audit-evidence": {"prefix": "itae", "integration_policies": array.slice(page_addresses, 0, 2)},
+		"account-baseline": {"prefix": "itab"},
 		"image-registry": {"prefix": "itir", "integration_policies": [page_addresses[2]]},
 	},
 }
@@ -615,7 +616,7 @@ test_violation_expected_unknown if {
 		not fixture.has("[PLAN-INTEG-07]", msgs)
 		not fixture.has("[PLAN-INTEG-08]", msgs)
 	}
-	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}, {"state-backend": {}}, {"state-backend": {"prefix": 1}}] {
+	every u in [null, {}, {"other": {"prefix": "itsb"}}, {"state-backend": {"prefix": "itsb"}, "other": {"prefix": "itzz"}}, {"state-backend": "itsb"}, {"state-backend": {}}, {"state-backend": {"prefix": 1}}, object.remove(decl.replica_usecases, ["account-baseline"])] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(expected_message, msgs)
 		not fixture.has("[PLAN-INTEG-07]", msgs)
@@ -790,6 +791,20 @@ test_violation_pages_declaration_degenerate if {
 	}
 	msgs := messages_with_decl(input_with(valid), with_usecases(object.union(decl.replica_usecases, {"state-backend": {"prefix": "itsb", "integration_policies": [page_addresses[0]]}})))
 	fixture.has("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の state-backend は", msgs)
+}
+
+# account-baseline の複製（Config）の文は専用の role に在る（決定25）。検証の role に頁を宣言させず、文も持たせない。
+test_violation_dedicated_usecase_in_integration_role if {
+	paged := messages_with_decl(input_with(valid), with_usecases(object.union(object.remove(decl.replica_usecases, ["account-baseline"]), {"account-baseline": {"prefix": "itab", "integration_policies": [page_addresses[0]]}})))
+	fixture.has("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の account-baseline は", paged)
+
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "config:PutDeliveryChannel", "Resource": "*"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:CreateBucket", "Resource": "arn:aws:s3:::itab*-sandbox-config-111111111111-ap-northeast-1-an"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:PassRole", "Resource": "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", "Condition": {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}},
+	] {
+		fixture.has(sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid Extra）が、決定23 の文の一覧にありません", [policy_address]), messages_for(input_with(array.concat(valid, [x]))))
+	}
 }
 
 test_violation_page_document_degenerate if {
@@ -1294,7 +1309,7 @@ test_violation_ecr_deny_moved_to_page if {
 
 test_real_declaration_replica_usecases if {
 	u := data.policy_plan.deployment_identity.replica_usecases
-	object.keys(u) == {"state-backend", "audit-evidence", "image-registry"}
+	object.keys(u) == {"state-backend", "audit-evidence", "account-baseline", "image-registry"}
 	u["image-registry"].prefix == "itir"
 	u["image-registry"].integration_policies == ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-image-registry\"]"]
 	not "cleanup_policies" in object.keys(u["image-registry"])

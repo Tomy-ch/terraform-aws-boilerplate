@@ -48,6 +48,12 @@ data "aws_kms_key" "archive" {
   key_id = "arn:${data.aws_partition.current.partition}:kms:${data.aws_region.current.region}:${local.log_archive_account_id}:alias/tabp-log-archive-audit"
 }
 
+locals {
+  # GuardDuty の finding の通知の dead-letter queue を読める permission set。env/admin/identity の organization-baseline の
+  # permission_sets.terraform_plan の名前と同じにする（organization-baseline/ADR-0204 決定7）。
+  dlq_reader_permission_set_name = "tabp-terraform-plan"
+}
+
 module "security_tooling" {
   source = "../../usecases/security-tooling"
 
@@ -56,6 +62,8 @@ module "security_tooling" {
   permissions_boundary_arn = local.security_tooling_boundary_arn
   log_retention_days       = 365
   notify_topic_arn         = module.ops_notification.topic_arn
+
+  dlq_reader_permission_set_name = local.dlq_reader_permission_set_name
 }
 
 module "finops" {

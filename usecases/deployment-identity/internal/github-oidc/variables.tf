@@ -106,7 +106,7 @@ variable "log_archive_account_id" {
 }
 
 variable "replica_prefixes" {
-  description = "実環境テストの複製を作る usecase と、その複製の名前の接頭辞の対応（deployment-identity/ADR-0201 決定23）。検証の role と掃除の role の Allow の Resource と、掃除の role の鍵の tag の条件を、この接頭辞から組む。"
+  description = "実環境テストの複製を作る usecase と、その複製の名前の接頭辞の対応（deployment-identity/ADR-0201 決定23）。検証の role と掃除の role と Config の検証の role（同 決定25）の Allow の Resource と、掃除の role の鍵の tag の条件を、この接頭辞から組む。"
   type        = map(string)
   nullable    = false
 
@@ -116,8 +116,8 @@ variable "replica_prefixes" {
   }
 
   validation {
-    condition     = alltrue([for u in ["state-backend", "audit-evidence", "image-registry"] : contains(keys(var.replica_prefixes), u)])
-    error_message = "replica_prefixes は、state-backend・audit-evidence・image-registry の接頭辞を持たせてください。検証の role と掃除の role の文は、その複製の名前から組みます。"
+    condition     = alltrue([for u in ["state-backend", "audit-evidence", "account-baseline", "image-registry"] : contains(keys(var.replica_prefixes), u)])
+    error_message = "replica_prefixes は、state-backend と audit-evidence と account-baseline と image-registry の接頭辞を持たせてください。検証の role と掃除の role と Config の検証の role の文は、その複製の名前から組みます。"
   }
 
   # 同じ接頭辞と、片方が他方の前方一致になる接頭辞は、usecase の名前の空間を重ねる。

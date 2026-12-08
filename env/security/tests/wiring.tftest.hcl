@@ -55,8 +55,8 @@ override_module {
   target = module.account_baseline
 }
 
-# security の ops-notification の Topic の ARN を作成の plan で決める。security-tooling の alarm の precondition が、
-# 渡された Topic が同じリージョンとアカウントであることをこの値で見る（us-east-1 の Topic を渡すと落ちる）。
+# security の ops-notification の Topic の ARN を作成の plan で決める。security-tooling の alarm と、GuardDuty の finding の通知の
+# target の precondition が、渡された Topic が同じリージョンとアカウントであることをこの値で見る（us-east-1 の Topic を渡すと落ちる）。
 override_resource {
   target          = module.ops_notification.module.sns.aws_sns_topic.this
   override_during = plan
@@ -102,6 +102,11 @@ run "security_tooling_wiring" {
   assert {
     condition     = local.archive == { bucket_name = "tabp-log-archive-audit-111111111111-ap-northeast-1-an", kms_key_arn = "arn:aws:kms:ap-northeast-1:111111111111:key/abcdef01-2345-6789-abcd-ef0123456789" }
     error_message = "組織の trail の配信先が、audit-evidence の公開契約の Bucket の名前と、alias から引いた鍵の ARN になっていません。"
+  }
+
+  assert {
+    condition     = local.dlq_reader_permission_set_name == "tabp-terraform-plan"
+    error_message = "dead-letter queue の読み手に渡す permission set の名前が、tabp-terraform-plan ではありません。"
   }
 
   assert {

@@ -17,6 +17,9 @@ tags := object.get(di, "replica_tags", null)
 # 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
 managed_pages := {"audit-evidence": 2, "image-registry": 1}
 
+# 検証の role に文を置かない usecase。文は専用の role に在る（決定25。plan.deployment_identity_integration_config_role が見る）。
+dedicated := {"account-baseline"}
+
 in_module(a) if {
 	is_string(a)
 	startswith(a, lib.di_module)
@@ -455,7 +458,7 @@ region := r if {
 	some r in state_regions
 }
 
-listed_usecases := {"state-backend", "audit-evidence", "image-registry"}
+listed_usecases := {"state-backend", "audit-evidence", "account-baseline", "image-registry"}
 
 expected_known if {
 	is_string(project)
@@ -627,13 +630,15 @@ page_expected("image-registry", 0, prefix) := {
 
 # inline policy の Allow は、usecase に依らない文と、inline に置く usecase の文とちょうど同じ。頁の文は頁ごとに比べる。全体の和で
 # 比べると、文を inline policy と頁の間、頁と頁の間で移しても通る。
-expected := common_expected | {s | some u, c in usecases; not u in object.keys(managed_pages); some s in usecase_expected(u, c.prefix)}
+expected := common_expected | {s | some u, c in usecases; not u in object.keys(managed_pages); not u in dedicated; some s in usecase_expected(u, c.prefix)}
 
 # not の中に関数の呼び出しを直に書くと、呼び出しが未定義のときに規則ごと未定義になる。
 has_expected(u, prefix) if {
 	not u in object.keys(managed_pages)
 	count(usecase_expected(u, prefix)) > 0
 }
+
+has_expected(u, _) if u in dedicated
 
 has_expected(u, prefix) if {
 	n := managed_pages[u]
@@ -719,7 +724,7 @@ deny contains msg if {
 	some u, c in usecases
 	not u in object.keys(managed_pages)
 	"integration_policies" in object.keys(c)
-	msg := sprintf("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の %s は、検証の role の文を inline policy に置く usecase です。integration_policies を宣言しないでください", [u])
+	msg := sprintf("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の %s は、検証の role の文を customer managed policy に置かない usecase です。integration_policies を宣言しないでください", [u])
 }
 
 deny contains msg if {
