@@ -527,6 +527,8 @@ func TestDeclaration_invalidSteps(t *testing.T) {
 		"probes が destroy の段と同じ名前":   {`["backend-write", "e2e", "deny"]`, `["destroy-clean"]`},
 		"post_probes が空の配列":          {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": [],`},
 		"post_probes が null":         {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": null,`},
+		"大文字の POST_PROBES が null":    {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "POST_PROBES": null,`},
+		"Post_Probes が空の配列":          {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "Post_Probes": [],`},
 		"post_probes の重なり":           {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["after", "after"],`},
 		"post_probes が形の外":           {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["After"],`},
 		"post_probes が共通の段と同じ名前":     {`"probes": ["backend-write", "e2e", "deny"],`, `"probes": ["backend-write", "e2e", "deny"], "post_probes": ["residue"],`},
@@ -595,6 +597,17 @@ func TestDeclaration_Steps(t *testing.T) {
 		}, d.Steps())
 	})
 
+	t.Run("clean だけの destroy でも、destroy の後の段を destroy-clean と residue の間に並べる", func(t *testing.T) {
+		t.Parallel()
+
+		d := valid(t)
+		d.Destroy = []string{"clean"}
+		d.Probes = []string{"probe"}
+		d.PostProbes = []string{"after"}
+
+		assert.Equal(t, []string{"apply", "present", "drift", "probe", "destroy-clean", "after", "residue"}, d.Steps())
+	})
+
 	t.Run("返した一覧を書き換えても宣言は変わらない", func(t *testing.T) {
 		t.Parallel()
 
@@ -635,6 +648,7 @@ func Test_emptyPostProbes(t *testing.T) {
 		"欄が無ければ偽":       {`{"probes":["e2e"]}`, nil, false},
 		"段を持つ欄は偽":       {`{"post_probes":["after"]}`, []string{"after"}, false},
 		"空の配列の欄は真":      {`{"post_probes":[]}`, nil, true},
+		"綴りの大小が違う欄も真":   {`{"POST_PROBES":null}`, nil, true},
 		"null の欄は真":     {`{"post_probes":null}`, nil, true},
 		"object でない値は真": {`[]`, nil, true},
 	} {

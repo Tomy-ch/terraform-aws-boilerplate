@@ -36,14 +36,13 @@ const (
 	probeArg   = `(?:-[a-z][a-z-]*(?:=` + probeValue + `)?|` + probeValue + `)`
 )
 
-// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、共通の引数（`$$common`）に
-// probeArg の形の引数だけを続け、失敗を `|| true;` で受ける形に限る。
-// 検証の中身の段を呼ぶ define の名前の頭。usecase の名前を続ける。
 const (
 	probeDefine     = "CI_TEST_PROBES_"
 	postProbeDefine = "CI_TEST_POST_PROBES_"
 )
 
+// probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、共通の引数（`$$common`）に
+// probeArg の形の引数だけを続け、失敗を `|| true;` で受ける形に限る。
 var probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*) \$\$common(?: ` + probeArg + `)* \|\| true;$`)
 
 // kindPin は、1つの種類の、資源の数と消し方。
@@ -132,6 +131,7 @@ func (j *job) declarations() error {
 	}
 
 	j.checkRecipe()
+	j.checkPostDefines(decls)
 
 	if err := j.checkPolicyPrefixes(prefixes); err != nil {
 		return err
@@ -199,7 +199,7 @@ func (j *job) checkProbeLines(d declaration) {
 }
 
 // checkPostProbeLines は、ci.mk の `define CI_TEST_POST_PROBES_<usecase>` が呼ぶ段が、宣言の post_probes と同じ名前で同じ順で
-// あることを確かめます。後の段を持たない usecase は、その名前を ci.mk のどこにも持たない（段を呼ばない define も置かない）。
+// あることを確かめます。後の段を持たない usecase は、コメントのほかに、その名前を ci.mk に持たない（段を呼ばない define も置かない）。
 func (j *job) checkPostProbeLines(d declaration) {
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
 	if err != nil {
@@ -231,7 +231,6 @@ func (j *job) checkPostProbeLines(d declaration) {
 	}
 }
 
-// checkRecipe は、ci.mk の検証の入口の本体（define CI_TEST）が、段を決まった順に呼ぶことを確かめます。
 func (j *job) checkRecipe() {
 	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
 	if err != nil {
@@ -241,29 +240,77 @@ func (j *job) checkRecipe() {
 	}
 
 	if !recipeOrdered(string(raw)) {
-		j.r.Fail("ci.mk の CI_TEST が、段を決まった順（drift・前の段・destroy・後の段・residue）に1回ずつ呼んでいない")
+		j.r.Fail("ci.mk の CI_TEST が、段を決まった順（drift・前の段・destroy・後の段・residue・verdict）に1回ずつ、1つのコマンドとして呼んでいない")
+	}
+}
+
+// postDefineName は、ci.mk の、usecase の名前を続けた後の段の define の名前。CI_TEST の本体の `$(2)` を続けた呼び出しには当たらない。
+var postDefineName = regexp.MustCompile(regexp.QuoteMeta(postProbeDefine) + `([a-z0-9][a-z0-9-]*)`)
+
+// checkPostDefines は、ci.mk が名指す `CI_TEST_POST_PROBES_<usecase>` の usecase が、どれも、後の段を宣言する usecase であることを
+// 確かめます。checkPostProbeLines は宣言の在る usecase しか見ないので、宣言のまだ無い usecase と、綴りの違う名前の define は、
+// ここが落とす。
+func (j *job) checkPostDefines(decls []declaration) {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない")
+
+		return
+	}
+
+	declared := map[string]bool{}
+
+	for _, d := range decls {
+		declared[d.Usecase] = len(d.PostProbes) > 0
+	}
+
+	stray := map[string]bool{}
+
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		for _, m := range postDefineName.FindAllStringSubmatch(stripMakeComment(line), -1) {
+			if !declared[m[1]] {
+				stray[m[1]] = true
+			}
+		}
+	}
+
+	for _, u := range slices.Sorted(maps.Keys(stray)) {
+		if _, known := declared[u]; known {
+			continue // 宣言の在る usecase は、checkPostProbeLines が同じことを usecase ごとに出す。
+		}
+
+		j.r.Fail("ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: " + u)
 	}
 }
 
 var (
 	recipeAssign  = regexp.MustCompile(`(?:^|[\s:])CI_TEST\s*(?::{1,3}|[+?!])?=`)
+	recipeDefine  = regexp.MustCompile(`^\s*(?:override\s+)?(?:define|undefine)\s+CI_TEST\s*$`)
 	recipeDrift   = regexp.MustCompile(`^\$\$rt drift `)
 	recipeDestroy = regexp.MustCompile(`^\$\$rt destroy `)
 	recipeClean   = regexp.MustCompile(`^\$\$rt destroy .* -expect clean `)
 	recipeResidue = regexp.MustCompile(`^\$\$rt residue `)
+	recipeVerdict = regexp.MustCompile(`^\S*/replica-test verdict(?: |$)`)
+	recipeDirect  = regexp.MustCompile(`^\$\$pb(?: |$)`)
 )
 
 // recipeOrdered は、ci.mk の中身 mk の `define CI_TEST` の本文が、drift、usecase の前の段の呼び出し、destroy（最後が -expect clean）、
-// usecase の後の段の呼び出し、residue を、この順に呼ぶかを返します。define はちょうど1つで endef で閉じ、drift・2つの呼び出し・
-// -expect clean の destroy・residue はちょうど1回。前の段を destroy の後に、後の段を destroy の前に呼ぶ入口は、宣言の段の順
-// （Declaration.Steps）と食い違い、消す前の状態を「消した後」として読む。
+// usecase の後の段の呼び出し、residue、verdict を、この順に1回ずつ呼ぶかを返します。make が段を実行する順を、宣言の段の順
+// （Declaration.Steps）に揃える。次の形は偽にする。
+//   - CI_TEST を定義する行・解除する行（override を含む）が、`define CI_TEST` の1行のほかに在るか、代入が在る（make は後の定義を使う）
+//   - drift から verdict の手前までに、継続の `\` で終わらない行が在る（その行から先は別の shell になり、段の変数を引き継がない）
+//   - 段を `$$pb` で直に呼ぶ行が在る（結果は段の名前ごとに1つの file なので、後の呼び出しが前の結果を上書きする）
+//   - 2つの呼び出しの行が、呼び出しだけでない（前に条件を置く形を含む）
 func recipeOrdered(mk string) bool {
 	const (
 		probes = "$(call " + probeDefine + "$(2),$(1),$(2))"
 		post   = "$(call " + postProbeDefine + "$(2),$(1),$(2))"
 	)
 
-	var body []string
+	var (
+		body      []string
+		continued []bool // body の行が継続で終わるか
+	)
 
 	defs, in := 0, false
 
@@ -272,11 +319,13 @@ func recipeOrdered(mk string) bool {
 		case in && line == "endef":
 			in = false
 		case in:
-			body = append(body, strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(line, "\\")), ";"))
+			rest, more := strings.CutSuffix(line, "\\")
+			continued = append(continued, more)
+			body = append(body, strings.TrimSuffix(strings.TrimSpace(rest), ";"))
 		case line == "define CI_TEST":
 			defs++
 			in = true
-		case recipeAssign.MatchString(stripMakeComment(line)):
+		case recipeDefine.MatchString(stripMakeComment(line)), recipeAssign.MatchString(stripMakeComment(line)):
 			return false
 		}
 	}
@@ -310,15 +359,22 @@ func recipeOrdered(mk string) bool {
 	clean, _, cleans := at(func(l string) bool { return recipeClean.MatchString(l + " ") })
 	after, _, afters := at(func(l string) bool { return strings.Contains(l, postProbeDefine) })
 	residue, _, residues := at(recipeResidue.MatchString)
+	verdict, _, verdicts := at(recipeVerdict.MatchString)
+	_, _, direct := at(recipeDirect.MatchString)
 
-	if drifts != 1 || probeN != 1 || cleans != 1 || afters != 1 || residues != 1 || body[probe] != probes || body[after] != post {
+	if drifts != 1 || probeN != 1 || cleans != 1 || afters != 1 || residues != 1 || verdicts != 1 || direct != 0 || body[probe] != probes || body[after] != post {
 		return false
 	}
 
-	return drift < probe && probe < firstDestroy && clean == lastDestroy && clean < after && after < residue
+	if drift >= probe || probe >= firstDestroy || clean != lastDestroy || clean >= after || after >= residue || residue >= verdict || verdict != len(body)-1 {
+		return false
+	}
+
+	// drift から verdict の手前までが、継続でつながった1つのコマンドであること。
+	return !slices.Contains(continued[drift:verdict], false) && !continued[verdict]
 }
 
-// mentionPattern は、make の名前 name を、より長い名前の一部としてでなく持つ行に当たる形を返します。
+// mentionPattern は、make の名前 name の直後が、名前の続きの字（英小文字・数字・`-`）でない箇所に当たる形を返します。
 func mentionPattern(name string) *regexp.Regexp {
 	return regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
 }

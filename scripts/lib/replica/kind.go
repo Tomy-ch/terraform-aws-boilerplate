@@ -91,11 +91,15 @@ var kinds = []Kind{
 	{Name: "security-group", Identity: ByTaggedID, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "sg-"},
 	{Name: "vpc-endpoint", Identity: ByMembership, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "vpce-"},
 	{Name: "sns-topic", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},
-	{Name: "ecr-repository", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
+	{Name: "ecr-repository", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: repositoryNamePattern},
 }
 
 // vpcKind は、所属で列挙する種類（Kind.Member）の所属先の種類の公開の語。
 const vpcKind = "vpc"
+
+// repositoryNamePattern は、repository の宣言の name の形（`<env>/<論理名>`。usecases/image-registry の repository の名前の、
+// `<project>-` の後ろ）。
+var repositoryNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // flatNamePattern は、`/` を持てない名前の種類の、宣言の name の形。
 var flatNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)

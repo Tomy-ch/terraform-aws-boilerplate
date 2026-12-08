@@ -283,6 +283,27 @@ func TestKind_Form_addedKinds(t *testing.T) {
 		assert.False(t, match("itae1a2b-sandbox/"))
 	})
 
+	t.Run("repository の宣言の name は、<env>/<論理名> の形だけを受ける", func(t *testing.T) {
+		t.Parallel()
+
+		decl := func(name string) string {
+			return `{"usecase":"image-registry","name_prefix":"itir","project_max_length":20,"fixture_vars":[],
+"kinds":{"ecr-repository":{"names":[{"name":"` + name + `","output":"repository_name"}],"delete":"none"}},
+"residue":[],"probes":["settings"],"destroy":["clean"]}`
+		}
+
+		for _, name := range []string{"sandbox/api", "sandbox/api-v2", "dev-2/a1"} {
+			_, err := read(t, decl(name))
+			require.NoError(t, err, name)
+		}
+
+		for _, name := range []string{"sandbox-api", "sandbox//api", "sandbox/api/v2", "sandbox/", "/api", "sandbox/-api", "sandbox/api-"} {
+			_, err := read(t, decl(name))
+			require.ErrorIs(t, err, ErrDeclaration, name)
+			assert.ErrorContains(t, err, "kinds の ecr-repository の names の name", name)
+		}
+	})
+
 	t.Run("alarm は、AccountRegionToken の位置に、12桁・region・an の並びだけを受ける", func(t *testing.T) {
 		t.Parallel()
 

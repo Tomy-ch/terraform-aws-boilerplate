@@ -300,7 +300,7 @@ func TestDeclaration_invalid_idKinds(t *testing.T) {
 		t.Parallel()
 
 		for _, k := range Kinds() {
-			if k.Identity != ByName || k.Name == "sns-topic" {
+			if k.Identity != ByName || k.Name == "sns-topic" || k.Name == "ecr-repository" {
 				continue
 			}
 

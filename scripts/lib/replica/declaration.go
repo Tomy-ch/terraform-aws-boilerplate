@@ -71,7 +71,7 @@ type Declaration struct {
 	Residue []Residue           `json:"residue"`
 	// Probes は、この usecase の検証の段。verdict が行を出す順に書く。
 	Probes []string `json:"probes"`
-	// PostProbes は、destroy が終わった後に走る検証の段（消した後の状態を見る段）。持たない usecase は欄を書かない。
+	// PostProbes は、最後の destroy と residue の間に走る検証の段。持たない usecase は欄を書かない。
 	PostProbes []string `json:"post_probes,omitempty"`
 	// Destroy は、destroy の段。版の残る Bucket を持つ usecase は3段、ほかは clean だけ。
 	Destroy []string `json:"destroy"`
@@ -161,14 +161,18 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 }
 
 // emptyPostProbes は、宣言の file raw が post_probes の欄を持つのに、読めた宣言 d の段が0件か（空の配列か null）を返します。
-// 「持たない」の書き方を、欄を書かない1つに限る。
+// 欄の名前は、encoding/json の構造体への読み取りと同じく、大文字小文字を畳んで比べる。
 func emptyPostProbes(raw []byte, d Declaration) bool {
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		return true
 	}
 
-	_, written := keys["post_probes"]
+	written := false
+
+	for k := range keys {
+		written = written || strings.EqualFold(k, "post_probes")
+	}
 
 	return written && len(d.PostProbes) == 0
 }
@@ -535,7 +539,7 @@ func (d Declaration) Steps() []string {
 	return append(append(steps, d.PostProbes...), StepResidue)
 }
 
-// ProbeSteps は、検証の中身の binary が持つ段（probes と post_probes）を返します。
+// ProbeSteps は、宣言の検証の段を、probes、post_probes の順に返します。
 func (d Declaration) ProbeSteps() []string {
 	return slices.Concat(d.Probes, d.PostProbes)
 }

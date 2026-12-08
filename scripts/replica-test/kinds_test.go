@@ -604,7 +604,6 @@ func Test_namedKindsCoverTable(t *testing.T) {
 	}
 }
 
-// registryJSON は、名前に `/` を持つ種類（ecr-repository）を宣言する。
 const registryJSON = `{"usecase":"image-registry","name_prefix":"itir","project_max_length":20,"fixture_vars":[],
 "kinds":{"ecr-repository":{"names":[{"name":"sandbox/api","output":"api_repository_name"},{"name":"sandbox/worker","output":"worker_repository_name"}],"delete":"none"}},
 "residue":[],"probes":["settings"],"post_probes":["grants-retired"],"destroy":["clean"]}`
@@ -666,4 +665,50 @@ func Test_enumerate_repository(t *testing.T) {
 		_, err := enumerate(replicatest.NewFakeAWS(t, map[string]replicatest.Result{call: {Err: errors.New("exit 254")}}).Run, registryDecl(t), region, nil)
 		require.Error(t, err)
 	})
+}
+
+func Test_checkResidue_repository(t *testing.T) {
+	t.Parallel()
+
+	const run = "itir1a2b3c"
+
+	check := func(t *testing.T, inv inventory, proven bool) (string, []string, error) {
+		t.Helper()
+
+		var unproven []string
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			unproven = checkResidue(r, registryDecl(t), inv, run, nil, now, proven)
+		})
+
+		return out, unproven, err
+	}
+
+	t.Run("正の対照が通っていれば、repository の空の一覧を「残っていない」と数える", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, inventory{}, true)
+		require.NoError(t, err)
+		assert.Empty(t, unproven)
+		assert.Equal(t, "✅ 複製の接頭辞の repository は残っていない\n", out)
+	})
+
+	t.Run("正の対照が通っていなければ、repository の空の一覧を数えず、その種類を返す", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, inventory{}, false)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ecr-repository"}, unproven)
+		assert.Equal(t, "⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない\n診断: kind=residue; resource=ecr-repository; count=0\n", out)
+	})
+
+	for name, repo := range map[string]string{"この run": run + "-sandbox/api", "ほかの run": "itir9z8y7x-sandbox/worker"} {
+		t.Run(name+"の repository が残れば NG", func(t *testing.T) {
+			t.Parallel()
+
+			out, _, err := check(t, inventory{repositories: []string{repo}}, true)
+			require.ErrorIs(t, err, replica.ErrNG)
+			assert.Contains(t, out, "❌ 余剰: 複製の接頭辞の資源が destroy の後に残っている\n診断: kind=residue; resource=ecr-repository; count=1\n")
+		})
+	}
 }
