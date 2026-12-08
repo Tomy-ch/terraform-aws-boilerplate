@@ -338,14 +338,16 @@ stacksets_exec_protected if {
 deny contains msg if {
 	content("data-perimeter-prod-resources")
 	not prod_resources_shape
-	msg := sprintf("[PLAN-ORG-07] data-perimeter-prod-resources が Prod の OU の path %s* の resource を拒んでいません", [prod_path])
+	msg := sprintf("[PLAN-ORG-07] data-perimeter-prod-resources に、Action と Resource が * で NotResource が無く、条件が ForAnyValue:StringLike の aws:ResourceOrgPaths = %s* だけの Deny の文がありません", [prod_path])
 }
 
 prod_resources_shape if {
 	some s in statements("data-perimeter-prod-resources")
 	s.Effect == "Deny"
 	s.Action == "*"
-	s.Condition["ForAnyValue:StringLike"]["aws:ResourceOrgPaths"] == sprintf("%s*", [prod_path])
+	s.Resource == "*"
+	not s.NotResource
+	s.Condition == {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": sprintf("%s*", [prod_path])}}
 }
 
 deny contains msg if {
