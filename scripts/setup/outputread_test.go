@@ -1115,7 +1115,7 @@ func Test_localLiteral(t *testing.T) {
 	}
 }
 
-func Test_listObjects(t *testing.T) {
+func Test_listOutputObjects(t *testing.T) {
 	t.Parallel()
 
 	first := orList("b", "p/")
@@ -1128,7 +1128,7 @@ func Test_listObjects(t *testing.T) {
 			first:                              {ok(`{"KeyCount":1,"IsTruncated":true,"NextContinuationToken":"t1","Contents":[{"Key":"p/1","LastModified":"x"}]}`)},
 			first + " --continuation-token t1": {ok(`{"KeyCount":1,"IsTruncated":false,"Contents":[{"Key":"p/2","LastModified":"y"}]}`)},
 		}
-		got, err := listObjects(testClient(f), "b", "p/", orAccount)
+		got, err := listOutputObjects(testClient(f), "b", "p/", orAccount)
 		require.NoError(t, err)
 		assert.Equal(t, []listedObject{{"p/1", "x"}, {"p/2", "y"}}, got)
 	})
@@ -1137,7 +1137,7 @@ func Test_listObjects(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{first: ok(`{"KeyCount":0,"IsTruncated":false}`)})
-		got, err := listObjects(testClient(f), "b", "p/", orAccount)
+		got, err := listOutputObjects(testClient(f), "b", "p/", orAccount)
 		require.NoError(t, err)
 		assert.Empty(t, got)
 	})
@@ -1157,7 +1157,7 @@ func Test_listObjects(t *testing.T) {
 
 			f := newFakeAWS(t, nil)
 			f.seq = map[string][]awsResult{first: pages}
-			got, err := listObjects(testClient(f), "b", "p/", orAccount)
+			got, err := listOutputObjects(testClient(f), "b", "p/", orAccount)
 			require.ErrorIs(t, err, errAWSResponse)
 			assert.Empty(t, got)
 		})
@@ -1176,7 +1176,7 @@ func Test_listObjects(t *testing.T) {
 			first + " --continuation-token t1": {page("t2")},
 			first + " --continuation-token t2": {page("t1")},
 		}
-		_, err := listObjects(testClient(f), "b", "p/", orAccount)
+		_, err := listOutputObjects(testClient(f), "b", "p/", orAccount)
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 
@@ -1184,7 +1184,7 @@ func Test_listObjects(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeAWS(t, map[string]awsResult{first: fail(t, "An error occurred (AccessDenied) when calling the ListObjectsV2 operation: arn:aws:s3:::marker")})
-		_, err := listObjects(testClient(f), "b", "p/", orAccount)
+		_, err := listOutputObjects(testClient(f), "b", "p/", orAccount)
 		require.ErrorIs(t, err, errAWSFailed)
 		assertNoOutputIdentifiers(t, "", err)
 	})

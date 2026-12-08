@@ -412,8 +412,8 @@ type listedObject struct {
 	LastModified string `json:"LastModified"`
 }
 
-// listObjects は、bucket の prefix の下の object を、続きの頁まで読んで返す。
-func listObjects(c *client, bucket, prefix, owner string) ([]listedObject, error) {
+// listOutputObjects は、bucket の prefix の下の object を、続きの頁まで読んで返す。
+func listOutputObjects(c *client, bucket, prefix, owner string) ([]listedObject, error) {
 	var (
 		out   []listedObject
 		token string
@@ -545,7 +545,7 @@ func outputKeyARN(c *client, alias string) (string, error) {
 func checkOutputTarget(r *report, o options, c *client, t outputTarget, reader ssoCaller, keyARN string, denySets []string) error {
 	bucket := tfoutput.BucketName(o.project, o.env, t.bucketKind, reader.account, o.region)
 
-	objs, err := listObjects(c, bucket, t.prefix, reader.account)
+	objs, err := listOutputObjects(c, bucket, t.prefix, reader.account)
 	if err != nil {
 		return err
 	}
@@ -633,7 +633,7 @@ func checkOutputRead(o options, c *client, w io.Writer) error {
 
 	stateBucket := tfoutput.BucketName(o.project, o.env, tfoutput.BucketState, reader.account, o.region)
 
-	objs, err := listObjects(c, stateBucket, d.stateKey, reader.account)
+	objs, err := listOutputObjects(c, stateBucket, d.stateKey, reader.account)
 	if err != nil {
 		return err
 	}

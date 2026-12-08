@@ -82,21 +82,26 @@ func Test_entries(t *testing.T) {
 			"audit-config-replication-retry":       {"s3control create-job"},
 			"audit-config-replication-retry-check": nil,
 			"staging-placement-check":              nil,
-			"staging-probe":                        nil,
-			"account-baseline-preflight-check":     nil,
-			"finops-anomaly-preflight-check":       nil,
-			"account-baseline-security-contact":    {"ssm put-parameter"},
-			"dns-delegation-values":                nil,
-			"dns-signing-check":                    nil,
-			"dns-ksk-activate":                     {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":                     {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":                     {"route53domains associate-delegation-signer-to-domain"},
-			"ec2-report":                           {"ec2 start-declarative-policies-report"},
-			"ec2-report-check":                     nil,
-			"ec2-report-cancel":                    {"ec2 cancel-declarative-policies-report"},
-			"ec2-impact":                           nil,
-			"ec2-defaults-check":                   nil,
-			"output-read-check":                    nil,
+			"staging-probe": {
+				"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
+				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
+				"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
+				"iam delete-role-permissions-boundary",
+			},
+			"account-baseline-preflight-check":  nil,
+			"finops-anomaly-preflight-check":    nil,
+			"account-baseline-security-contact": {"ssm put-parameter"},
+			"dns-delegation-values":             nil,
+			"dns-signing-check":                 nil,
+			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
+			"ec2-report":                        {"ec2 start-declarative-policies-report"},
+			"ec2-report-check":                  nil,
+			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
+			"ec2-impact":                        nil,
+			"ec2-defaults-check":                nil,
+			"output-read-check":                 nil,
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -696,6 +701,7 @@ func Test_parseArgs(t *testing.T) {
 		"output-read-check に -usecase が無い":          {[]string{"output-read-check", "-project", "p", "-region", "r", "-env", "dev", "-deny-profiles", "x"}, "-usecase は"},
 		"output-read-check に -ids":                  {[]string{"output-read-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-deny-profiles", "x", "-ids"}, "-ids は"},
 		"ほかの入口に -deny-profiles":                     {[]string{"member-emails-check", "-project", "p", "-region", "r", "-usecase", "a", "-deny-profiles", "x"}, "-deny-profiles は"},
+		"audit-vault-check に -since":                {[]string{"audit-vault-check", "-project", "p", "-region", "r", "-usecase", "a", "-since", "2026-12-07T15:00:00Z"}, "-since は"},
 		"ec2-defaults-check に -ids":                 {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ids"}, "-ids は"},
 		"ほかの入口に -org-profile":                       {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-report-id", "x", "-org-profile", "o"}, "-org-profile は"},
 	}
@@ -734,6 +740,19 @@ func Test_parseArgs(t *testing.T) {
 		assert.Equal(t, options{entry: "ec2-impact", project: "p", region: "r", usecase: "u", env: "sandbox", orgProfile: "o", showIDs: true}, o)
 		assert.Empty(t, e.writes)
 		assert.False(t, e.ec2Report)
+	})
+
+	t.Run("audit-writer-check は -since を受け、空でも受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, e, err := parseArgs([]string{"audit-writer-check", "-project", "p", "-region", "r", "-usecase", "u", "-since", "2026-12-07T15:00:00Z"})
+		require.NoError(t, err)
+		assert.Equal(t, options{entry: "audit-writer-check", project: "p", region: "r", usecase: "u", since: "2026-12-07T15:00:00Z"}, o)
+		assert.Empty(t, e.writes)
+
+		o, _, err = parseArgs([]string{"audit-writer-check", "-project", "p", "-region", "r", "-usecase", "u", "-since", ""})
+		require.NoError(t, err)
+		assert.Empty(t, o.since)
 	})
 
 	t.Run("ec2-defaults-check は -usecase・-env・-org-profile を受け、書き込みの前提を持たない", func(t *testing.T) {

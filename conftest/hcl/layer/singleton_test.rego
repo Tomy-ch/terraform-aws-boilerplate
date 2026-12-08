@@ -104,3 +104,60 @@ ly001_with_schema(d, sch) := with_id(msgs, "LY001") if {
 test_LY001_allow_singletons if {
 	count(ly001_with(fixture_decl)) == 0
 }
+
+# fixture_internals（ADR-0102 決定12 のただし書き）の宣言の形。
+ly001_fixture_internals(d) := with_id(denies_with(fx("LY206_allow_chain"), listed_of(fx("LY206_allow_chain")), d), "LY001")
+
+u_owner_decl := object.union(fixture_decl, {"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "u"]}})
+
+test_LY001_allow_fixture_internals_of_owner if {
+	count(ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": ["i"]}}))) == 0
+}
+
+test_LY001_allow_fixture_internals_empty if {
+	count(ly001_fixture_internals(fixture_decl)) == 0
+}
+
+test_LY001_deny_fixture_internals_not_object if {
+	every bad in [null, [], "u", ["i"]] {
+		only_with(ly001_fixture_internals(object.union(object.remove(u_owner_decl, ["fixture_internals"]), {"fixture_internals": bad})), "fixture_internals がオブジェクトではありません")
+	}
+}
+
+test_LY001_deny_fixture_internals_missing if {
+	only_with(ly001_fixture_internals(object.remove(u_owner_decl, ["fixture_internals"])), "fixture_internals がオブジェクトではありません")
+}
+
+test_LY001_deny_fixture_internals_names_malformed if {
+	every bad in ["i", [], ["i", "i"], [1], [""], {"k": "i"}, ["a/b"], ["../x"], ["."], [".."], ["a\\b"], ["a\nb"], ["a${b}"], ["a b"]] {
+		msgs := ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": bad}}))
+		count({m | some m in msgs; contains(m, "fixture_internals.u が、internal の module の名前の")}) == 1
+	}
+}
+
+test_LY001_deny_fixture_internals_of_non_owner if {
+	only_with(ly001_fixture_internals(object.union(fixture_decl, {"fixture_internals": {"u": ["i"]}})), "fixture_internals.u は singletons の持ち主ではありません")
+}
+
+test_LY001_deny_fixture_internals_orphan_module if {
+	only_with(ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "gone"]}})), "usecases/u/internal/gone に .tf がありません")
+}
+
+# 入力を読めないときは、実在を判定できないので、module が無いとは言わない（LY004 が落とす）。
+test_LY001_allow_fixture_internals_orphan_check_skipped_on_broken_input if {
+	doc := fx("LY206_allow_chain")
+	d := object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "j"]}})
+	msgs := denies_raw(doc, listed_of(doc), d, parsed_of(doc), {"modules/a/main.tf": 99})
+	count(with_id(msgs, "LY004")) > 0
+	count(with_id(msgs, "LY001")) == 0
+}
+
+# 名前は英数字と . _ - の1段である。形を通った名前が在るかどうかは、実在の検査が見る。
+test_LY001_allow_fixture_internals_name_shapes if {
+	msgs := ly001_fixture_internals(object.union(u_owner_decl, {"fixture_internals": {"u": ["i", "j", "a_b", "A.b", ".hidden"]}}))
+	count(msgs) == 3
+	every n in ["a_b", "A.b", ".hidden"] {
+		some m in msgs
+		contains(m, sprintf("usecases/u/internal/%s に .tf がありません", [n]))
+	}
+}

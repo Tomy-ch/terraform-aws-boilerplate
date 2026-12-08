@@ -16,3 +16,9 @@
 | --- | --- | --- |
 | [0101](0101-organization-trail.md) | 組織の trail を、管理イベントの読み書きを全リージョンで記録し、audit-evidence と CloudWatch Logs へ送る形で置く | Accepted |
 | [0102](0102-break-glass-and-root-usage-alarms.md) | break-glass・root・`sts:AssumeRoot` の使用を、組織の trail の Log Group の metric filter と alarm で通知する | Accepted |
+
+### 02 検知を止める操作の拒否
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0201](0201-detection-stop-denied-by-scp.md) | 組織の検知を止める操作と隠す操作を、security の CI の apply の role の外に SCP で拒む | Accepted |

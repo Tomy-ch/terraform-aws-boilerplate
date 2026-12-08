@@ -287,7 +287,7 @@ func Test_allowed(t *testing.T) {
 	})
 
 	for name, words := range map[string][]string{
-		"resource": {"s3-bucket", "kms-key", "kms-alias", "iam-role"},
+		"resource": {"s3-bucket", "kms-key", "kms-alias", "iam-role", "log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail"},
 		"state":    {"Creating", "Enabled", "Disabled", "PendingDeletion", "PendingImport", "PendingReplicaDeletion", "Unavailable", "Updating"},
 	} {
 		t.Run(name+" は語彙のすべての語を受ける", func(t *testing.T) {

@@ -66,11 +66,11 @@ Config の履歴が、配信から保管庫に複製されるまでの間に WOR
 - Unit Test: `internal/config-landing/tests/` が、Bucket の設定・複製のルール・role の policy・Bucket Policy・alarm を mock の apply で確かめる。`config_source_accounts` が空のとき受けの Bucket が0件であることを確かめる
 - Policy Test: `PLAN-AUDIT-*` に、受けの Bucket が Object Lock を持たないこと、複製のルールの形、Config の突き合わせを受けの Bucket で行うことを足す
 - 実環境: log-archive の workload の昇格の後、受けの Bucket と複製のルールが在ることを、admin の workload の昇格の後、受けの Bucket に Config の object が届き、保管庫に replica が在ること（trust に条件を付けない形と鍵の Action の組で複製が通ること）、replica の retain-until-date の起点と所有、`PutRequests` が replica を数えるかを、人が確かめる
-- 実環境（メンバー）: security と log-archive の workload を当てた後、書き手の後の確認（`make setup-audit-evidence-writer-check`、`docs/setup/audit-evidence.md` の 3）で、受けの Bucket の object の replica が保管庫に在り既定の保持が付くことを確かめる。この入口は受けの Bucket の object を1つだけ読むので、security と log-archive のそれぞれの `AWSLogs/<アカウント>/Config/` に Config の object が届いたことは、人がコンソールで確かめる
+- 実環境（メンバー）: 配信元の workload を当てた後、書き手の後の確認（`make setup-audit-evidence-writer-check`、`docs/setup/audit-evidence.md` の 3）で、宣言した配信元（`config_source_envs`）の env ごとに、受けの Bucket の `AWSLogs/<アカウント>/Config/` の下に Config が配信した object（`ConfigHistory` か `ConfigSnapshot`）が在り、その replica が保管庫に在り既定の保持が付くことを確かめる。入口は、宣言の配信元と、受けの Bucket の Bucket Policy の配信の文の配信元が一致することも見る。`SINCE` を渡さなければ、いつの配信かは見ない
 
 ## 影響
 
-account-baseline の `config_delivery.bucket_name` は受けの Bucket の名前を受ける。deployment-identity は、log-archive と sandbox の apply の role に、複製のルールと複製の role と Batch Replication の role の権限と、このユースケースの boundary を持つ。organization-baseline の `protect-log-vault` は、複製の role への `iam:PassRole` を拒み、Batch Replication の role の受けの Bucket への `s3:PutInventoryConfiguration` を例外にする（audit-evidence/ADR-0105）。このユースケースは入力 `permissions_boundary_arn` を受ける。受けの Bucket の名前の token のため、`project` は ap-northeast-1 で10字までになる。
+account-baseline の `config_delivery.bucket_name` は受けの Bucket の名前を受ける。deployment-identity は、log-archive の apply の role に、複製のルールと複製の role と Batch Replication の role の権限と、このユースケースの boundary を持つ。organization-baseline の `protect-log-vault` は、複製の role への `iam:PassRole` を拒み、Batch Replication の role の受けの Bucket への `s3:PutInventoryConfiguration` を例外にする（audit-evidence/ADR-0105）。このユースケースは入力 `permissions_boundary_arn` を受ける。受けの Bucket の名前の token のため、`project` は ap-northeast-1 で10字までになる。
 
 ## 見直し条件
 
