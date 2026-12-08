@@ -907,6 +907,9 @@ test_violation_topic_and_ec2_denials_weakened_in_both_roles if {
 		msgs := messages_for(with_both(replaced(valid, c[1].Sid, c[1]), weakened))
 		fixture.has(resident_message(c[0]), msgs)
 		not fixture.has(differs_message, msgs)
+		every other in {"topic", "EC2"} - {c[0]} {
+			not fixture.has(resident_message(other), msgs)
+		}
 	}
 }
 
@@ -963,6 +966,18 @@ test_violation_ec2_denial_resource_dropped_in_both_roles if {
 	count(ec2_denial.Resource) == 5
 	every r in ec2_denial.Resource {
 		ec2_weakened_in_both_roles(with_resources(ec2_denial, [q | some q in ec2_denial.Resource; q != r]))
+	}
+}
+
+# Resource は5つの型とちょうど同じ集合。規則の型まで入ると、新しい規則（資源の tag をまだ持たない）に当たる。
+test_violation_ec2_denial_resources_widened_in_both_roles if {
+	every r in [
+		"arn:aws:ec2:*:111111111111:security-group-rule/*",
+		"arn:aws:ec2:*:111111111111:network-interface/*",
+		"*",
+		"arn:aws:ec2:*:222222222222:vpc/*",
+	] {
+		ec2_weakened_in_both_roles(with_resources(ec2_denial, array.concat(ec2_denial.Resource, [r])))
 	}
 }
 

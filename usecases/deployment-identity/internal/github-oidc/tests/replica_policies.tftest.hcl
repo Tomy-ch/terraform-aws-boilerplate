@@ -482,8 +482,27 @@ run "audit_evidence_prefix_follows_input" {
     condition = alltrue([
       for r in flatten([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource]) :
       r == "*" || length(regexall("^arn:aws:ec2:ap-northeast-1:111111111111:[a-z-]+/\\*$", r)) == 1 || strcontains(r, ":zzaccess*-sandbox-vpce-")
-    ]) && length(flatten([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource])) == 38
-    error_message = "接頭辞の入力を変えても、private-aws-access の器の Resource（38 個）が、EC2 の型の全体か、入力の接頭辞の複製の名前になっていません。"
+    ])
+    error_message = "接頭辞の入力を変えても、private-aws-access の器の Resource が、EC2 の型の全体か、入力の接頭辞の複製の名前になっていません。"
+  }
+
+  # 名前で限る文の Resource を、文ごとに字面で見る。上の assert は "*" を受けるので、名前の Resource が "*" に広がっても通る。
+  assert {
+    condition = { for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid => s.Resource if !startswith(s.Sid, "Ec2Describe") && s.Sid != "SnsListTopics" && !strcontains(jsonencode(s.Resource), ":ec2:") } == {
+      CreatePrivateAccessReplicaTopic  = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
+      ManagePrivateAccessReplicaTopic  = "arn:aws:sns:ap-northeast-1:111111111111:zzaccess*-sandbox-vpce-notify"
+      CreatePrivateAccessReplicaAlarms = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
+      ManagePrivateAccessReplicaAlarms = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-api-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-ecr-dkr-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-logs-packets-dropped", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:zzaccess*-sandbox-vpce-secretsmanager-packets-dropped"]
+    }
+    error_message = "接頭辞の入力を変えたとき、Topic と alarm の4文の Resource が、入力の接頭辞の複製の名前の ARN とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = [for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Sid if s.Resource == "*"] == [
+      "Ec2DescribeNetworkAcls", "Ec2DescribeNetworkInterfaces", "Ec2DescribePrefixLists", "Ec2DescribeRouteTables", "Ec2DescribeSecurityGroupRules",
+      "Ec2DescribeSecurityGroups", "Ec2DescribeSubnets", "Ec2DescribeVpcEndpointServices", "Ec2DescribeVpcEndpoints", "Ec2DescribeVpcs", "SnsListTopics",
+    ]
+    error_message = "private-aws-access の器で Resource が \"*\" の文が、resource type を持たない 11 の Action の文とちょうど同じではありません。"
   }
 
   assert {
@@ -542,6 +561,28 @@ run "replica_policy_length" {
   override_resource {
     target = aws_iam_openid_connect_provider.github
     values = { arn = "arn:aws-us-gov:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
+  }
+
+  # endpoint の service の名前と、リージョンの条件と、EC2 の ARN は、provider のリージョンに追う。
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Condition.StringEquals["ec2:VpceServiceName"] if s.Sid == "PrivateAccessReplicaCreateVpcEndpoint"] == [[
+      "com.amazonaws.us-isof-south-1.ecr.api", "com.amazonaws.us-isof-south-1.ecr.dkr", "com.amazonaws.us-isof-south-1.logs", "com.amazonaws.us-isof-south-1.s3", "com.amazonaws.us-isof-south-1.secretsmanager",
+    ]]
+    error_message = "endpoint の作成の文の service の名前が、provider のリージョン（us-isof-south-1）の5つになっていません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s.Condition == { StringEquals = { "aws:RequestedRegion" = "us-isof-south-1" } } if s.Resource == "*"
+    ]) && length([for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access-2"].policy).Statement : s if s.Resource == "*"]) == 11
+    error_message = "Resource \"*\" の 11 文のリージョンの条件が、provider のリージョン（us-isof-south-1）になっていません。"
+  }
+
+  assert {
+    condition = toset(flatten([for s in jsondecode(aws_iam_policy.replica["integration-private-aws-access"].policy).Statement : s.Resource])) == toset([
+      for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"
+    ])
+    error_message = "1枚目の EC2 の Resource が、provider の partition・リージョン・アカウントの6つの型とちょうど同じではありません。"
   }
 
   assert {

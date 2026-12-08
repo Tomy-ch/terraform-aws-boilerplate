@@ -1194,33 +1194,52 @@ ec2_deny_message := sprintf("[PLAN-INTEG-01] %s: 検証の role が、usecase �
 
 # 01: usecase の tag の値が違う（tag の無いものを含む）EC2 の資源への変更の Deny。Action を1つ欠いても落ちる。
 test_violation_foreign_ec2_change_deny_action_dropped if {
-	fixture.has(ec2_deny_message, messages_for(input_with(without(valid, "DenyForeignEc2Change"))))
+	ec2_deny_only(messages_for(input_with(without(valid, "DenyForeignEc2Change"))))
 	count(ec2_denial.Action) == 12
 	every a in ec2_denial.Action {
-		x := set(ec2_denial, {"Action": [b | some b in ec2_denial.Action; b != a]})
-		fixture.has(ec2_deny_message, messages_for(input_with(replaced(valid, "DenyForeignEc2Change", x))))
+		ec2_deny_rejected(set(ec2_denial, {"Action": [b | some b in ec2_denial.Action; b != a]}))
 	}
 }
+
+# EC2 の Deny だけを名指す。変えていない Topic の Deny は落ちない。
+ec2_deny_only(msgs) if {
+	fixture.has(ec2_deny_message, msgs)
+	not fixture.has(resident_message("topic"), msgs)
+}
+
+ec2_deny_rejected(x) if ec2_deny_only(messages_for(input_with(replaced(valid, "DenyForeignEc2Change", x))))
 
 # Resource の型を1つ欠いても、region を限っても落ちる。
 test_violation_foreign_ec2_change_deny_resource_dropped if {
 	count(ec2_denial.Resource) == 5
 	every r in ec2_denial.Resource {
-		x := set(ec2_denial, {"Resource": [q | some q in ec2_denial.Resource; q != r]})
-		fixture.has(ec2_deny_message, messages_for(input_with(replaced(valid, "DenyForeignEc2Change", x))))
+		ec2_deny_rejected(set(ec2_denial, {"Resource": [q | some q in ec2_denial.Resource; q != r]}))
 	}
 	every x in [
 		set(ec2_denial, {"Resource": ec2_parents}),
 		set(ec2_denial, {"Resource": [replace(r, ":ec2:*:", ":ec2:us-east-1:") | some r in ec2_denial.Resource]}),
 	] {
-		fixture.has(ec2_deny_message, messages_for(input_with(replaced(valid, "DenyForeignEc2Change", x))))
+		ec2_deny_rejected(x)
+	}
+}
+
+# Resource は5つの型とちょうど同じ集合。規則の型まで入ると、新しい規則（資源の tag をまだ持たない）に当たり、複製の
+# Security Group への規則の追加を拒む。
+test_violation_foreign_ec2_change_deny_resources_widened if {
+	every r in [
+		"arn:aws:ec2:*:111111111111:security-group-rule/*",
+		"arn:aws:ec2:*:111111111111:network-interface/*",
+		"*",
+		"arn:aws:ec2:*:222222222222:vpc/*",
+	] {
+		ec2_deny_rejected(set(ec2_denial, {"Resource": array.concat(ec2_denial.Resource, [r])}))
 	}
 }
 
 # Action は表とちょうど同じ集合。広げた Deny は、新しい資源が資源の tag を持たないので、作成まで拒む。
 test_violation_foreign_ec2_change_deny_actions_widened if {
 	every a in ["ec2:*", "*", "ec2:Delete*", array.concat(ec2_denial.Action, ["ec2:CreateSubnet"]), array.concat(ec2_denial.Action, ["ec2:CreateTags"])] {
-		fixture.has(ec2_deny_message, messages_for(input_with(replaced(valid, "DenyForeignEc2Change", set(ec2_denial, {"Action": a})))))
+		ec2_deny_rejected(set(ec2_denial, {"Action": a}))
 	}
 }
 
@@ -1239,9 +1258,7 @@ test_violation_foreign_ec2_change_deny_weakened if {
 		set(ec2_denial, {"Condition": {"StringNotEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}, "StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
 		object.remove(ec2_denial, ["Condition"]),
 	] {
-		msgs := messages_for(input_with(replaced(valid, "DenyForeignEc2Change", x)))
-		fixture.has(ec2_deny_message, msgs)
-		not fixture.has(resident_message("topic"), msgs)
+		ec2_deny_rejected(x)
 	}
 }
 
@@ -1251,24 +1268,24 @@ test_violation_foreign_ec2_change_deny_split if {
 		set(ec2_denial, {"Sid": "DenyForeignEc2ChangeA", "Action": array.slice(ec2_denial.Action, 0, 6)}),
 		set(ec2_denial, {"Sid": "DenyForeignEc2ChangeB", "Action": array.slice(ec2_denial.Action, 6, 12)}),
 	]
-	fixture.has(ec2_deny_message, messages_for(input_with(array.concat(without(valid, "DenyForeignEc2Change"), halves))))
+	ec2_deny_only(messages_for(input_with(array.concat(without(valid, "DenyForeignEc2Change"), halves))))
 }
 
 # 頁にだけ置いた Deny は数えない（外せる policy に置くと、policy を外したときに Deny も消える）。頁の側は 09 で落ちる。
 test_violation_foreign_ec2_change_deny_only_in_page if {
 	msgs := messages_for(fixture.plan(array.concat(base(without(valid, "DenyForeignEc2Change")), array.concat([page(0, page_1), page(1, page_2), page(2, array.concat(access_page_1, [ec2_denial])), page(3, access_page_2)], all_attachments))))
-	fixture.has(ec2_deny_message, msgs)
+	ec2_deny_only(msgs)
 	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyForeignEc2Change）", [access_page_addresses[0]]), msgs)
 }
 
 # tag の key は宣言から読む。宣言が無ければ、Deny の条件を確かめられないので落ちる。宣言の key が変われば、文の key も追う。
 test_violation_foreign_ec2_change_deny_follows_declared_tag_key if {
-	fixture.has(ec2_deny_message, messages_with_decl(input_with(valid), object.remove(decl, ["replica_tags"])))
+	ec2_deny_only(messages_with_decl(input_with(valid), object.remove(decl, ["replica_tags"])))
 	every t in [{"run": "tabp:run"}, {"run": "tabp:run", "usecase": 1}, {"run": "tabp:run", "usecase": null}, "tabp:usecase"] {
-		fixture.has(ec2_deny_message, messages_with_decl(input_with(valid), object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": t})))
+		ec2_deny_only(messages_with_decl(input_with(valid), object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": t})))
 	}
 	renamed := object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": {"run": "other:run", "usecase": "other:usecase"}})
-	fixture.has(ec2_deny_message, messages_with_decl(input_with(valid), renamed))
+	ec2_deny_only(messages_with_decl(input_with(valid), renamed))
 	x := set(ec2_denial, {"Condition": {"StringNotEquals": {"aws:ResourceTag/other:usecase": "private-aws-access"}}})
 	not fixture.has(ec2_deny_message, messages_with_decl(input_with(replaced(valid, "DenyForeignEc2Change", x)), renamed))
 }
@@ -1633,6 +1650,13 @@ test_violation_ec2_endpoint_service_condition if {
 		object.union({"StringLike": {run_key: "itpa*", "ec2:VpceServiceName": endpoint_services}, "StringEquals": {usecase_key: "private-aws-access"}}, tag_keys),
 		object.union(access_request_tags, {"ForAnyValue:StringEquals": {"ec2:VpceServiceName": endpoint_services}}),
 		object.union(access_request_tags, {"StringEqualsIfExists": {"ec2:VpceServiceName": endpoint_services}}),
+		# 5つの service は正しいまま、要求の tag の対と aws:TagKeys を欠く・違える。
+		object.union({"StringLike": {run_key: "itpa*"}, "StringEquals": {"ec2:VpceServiceName": endpoint_services}}, tag_keys),
+		object.remove(access_endpoint_request, ["StringLike"]),
+		object.remove(access_endpoint_request, ["ForAllValues:StringEquals"]),
+		object.union({"StringLike": {run_key: "itpa*"}, "StringEquals": {usecase_key: "audit-evidence", "ec2:VpceServiceName": endpoint_services}}, tag_keys),
+		object.union({"StringLike": {run_key: "itae*"}, "StringEquals": {usecase_key: "private-aws-access", "ec2:VpceServiceName": endpoint_services}}, tag_keys),
+		{"StringEquals": {"ec2:VpceServiceName": endpoint_services}},
 	] {
 		shape_rejected(set(create_endpoint, {"Condition": c}))
 	}

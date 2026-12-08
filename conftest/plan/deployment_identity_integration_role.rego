@@ -224,6 +224,10 @@ ec2_everywhere := ec2_everywhere_in(partition, account)
 
 exactly_ec2_changes(s) if {lower(a) | some a in actions(s)} == {lower(a) | some a in ec2_change_actions}
 
+# Resource も、すべての region の親の型とちょうど同じ集合。規則の型まで Deny に入ると、新しい規則（資源の tag をまだ持たない）
+# に当たり、複製の Security Group への規則の追加を拒む。partition かアカウントが決まらなければ未定義で、呼ぶ側の not が落とす。
+exactly_ec2_everywhere(s, p, a) if {r | some r in resources(s)} == {r | some r in ec2_everywhere_in(p, a)}
+
 # 条件は、StringNotEquals の aws:ResourceTag/<usecase の key> だけ。否定の演算子は key が無いときも真になる。
 foreign_ec2_condition(c) if {
 	object.keys(c) == {"StringNotEquals"}
@@ -235,7 +239,7 @@ foreign_ec2_condition(c) if {
 foreign_ec2_change_denied if {
 	some s in denials
 	exactly_ec2_changes(s)
-	has_resources(s, ec2_everywhere)
+	exactly_ec2_everywhere(s, partition, account)
 	foreign_ec2_condition(object.get(s, "Condition", {}))
 }
 
@@ -250,7 +254,7 @@ else := "（宣言の replica_tags に usecase がありません）"
 deny contains msg if {
 	is_string(project)
 	not foreign_ec2_change_denied
-	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、usecase の tag（%s）の値が %v でない EC2 の資源（%v。tag を持たないものを含む）への、ちょうど %v だけを、すべての region で、StringNotEquals の aws:ResourceTag だけを条件にした1つの Deny で拒んでいません", [cfg.policy, usecase_tag_label, sort([u | some u in tag_scoped_usecases]), ec2_everywhere, ec2_change_actions])
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、usecase の tag（%s）の値が %v でない EC2 の資源（%v。tag を持たないものを含む）（Resource はこの集合とちょうど同じ）への、ちょうど %v だけを、すべての region で、StringNotEquals の aws:ResourceTag だけを条件にした1つの Deny で拒んでいません", [cfg.policy, usecase_tag_label, sort([u | some u in tag_scoped_usecases]), ec2_everywhere, ec2_change_actions])
 }
 
 # --- 02: 常駐の alias の作成・削除・付け替えの、条件の無い Deny（D2） ---

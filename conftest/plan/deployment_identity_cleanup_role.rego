@@ -314,13 +314,13 @@ resident_denied(kind) if {
 }
 
 # EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
-# （Action・型・条件の形は検証の role の 01 と同じ表。Action は表とちょうど同じ集合）。
+# （Action・型・条件の形は検証の role の 01 と同じ表。Action と Resource は表とちょうど同じ集合）。
 ec2_everywhere := integration.ec2_everywhere_in(partition, account)
 
 resident_denied("EC2") if {
 	some s in denials
 	integration.exactly_ec2_changes(s)
-	has_resources(s, ec2_everywhere)
+	integration.exactly_ec2_everywhere(s, partition, account)
 	integration.foreign_ec2_condition(object.get(s, "Condition", {}))
 }
 

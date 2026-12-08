@@ -1508,9 +1508,9 @@ locals {
       ]
     }
     # 掃除は private-aws-access の複製を消さない（決定24）。EC2 の資源は名前を持たないので、常駐を名前の Deny で守れない。
-    # usecase の tag の値がこの usecase でない資源（tag を持たない資源を含む。否定の演算子は key が無いと真）への、資源を
-    # 作らない書き込みを拒む。作成の Action は入れない（新しい資源は資源の tag をまだ持たない）。EC2 の複製を作る usecase を
-    # 足すときは、値を並べる。
+    # usecase の tag の値がこの usecase でない資源（tag を持たない資源を含む。否定の演算子は key が無いと真）への、既に在る
+    # 資源への書き込みを拒む。規則の追加（AuthorizeSecurityGroupIngress）のほかの作成の Action は入れない。Resource に規則の型を
+    # 置かない（新しい資源は資源の tag をまだ持たないので、作成を拒む）。EC2 の複製を作る usecase を足すときは、値を並べる。
     private-aws-access = {
       integration = flatten(local.private_access_integration_pages)
       cleanup     = []
