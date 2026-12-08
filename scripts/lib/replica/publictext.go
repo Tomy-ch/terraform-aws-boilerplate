@@ -33,7 +33,6 @@ var unpublishable = func() []*regexp.Regexp {
 	return out
 }()
 
-// unanchored は、全体に当てる形 p から頭の ^ と末尾の $ を外した、文の中で探す形を返します。
 func unanchored(p *regexp.Regexp) string {
 	return strings.TrimSuffix(strings.TrimPrefix(p.String(), "^"), "$")
 }

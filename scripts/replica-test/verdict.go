@@ -16,9 +16,8 @@ import (
 
 var errUndecided = xerrors.New("❌ 判定できない段があります")
 
-// step は、結果を置く段の名前を返します。destroy は -expect で2つの段に分ける。結果を置かない入口（project・
-// leftovers-report・verdict）は空文字を返す。掃除の job の leftovers と postcheck は、掃除の作業ディレクトリへ
-// results/leftovers と results/postcheck を書き、掃除の driver の verdict が読む。
+// step は、結果を置く段の名前を返します。destroy は -expect で分け、結果を書かない入口と、省いた段は空文字にする。
+// leftovers と postcheck の名前は、掃除の driver の verdict が読む結果の名前に合わせる。
 func (o options) step() string {
 	switch o.mode {
 	case "project", "leftovers-report", "verdict", "declarations", "":
@@ -50,10 +49,9 @@ func emit(out io.Writer, text string) bool {
 	return ok
 }
 
-// verdict は、steps（宣言の段の一覧）のすべての段の結果を読み、段ごとの行を出し、最も悪い終了コードに当たる error を
-// 返します。結果が無いか 0・1・2 でない段は2（判定できない）と読む。置き場を読めないか、段の名前でない結果が置き場に
-// 在れば2と読む（steps と書き手の段の名前がずれたことを、通さない）。steps が空なら、どの段も見ないので2と読む。行を伏せた
-// 段（名前が公開できない形に当たる）も2と読む。
+// verdict は、steps（宣言の段の一覧）のすべての段を stepLine で判定し、最も悪い終了コードに当たる error を返します。
+// steps が空か、置き場を読めないか、steps に無い名前の結果が置き場に在れば2と読む（steps と書き手の段の名前がずれたことを、
+// 通さない）。結果が無い段・値が形に当たらない段・行を伏せた段の扱いは、stepLine を見よ。
 func verdict(d deps, work string, steps []string, out io.Writer) error {
 	worst := 0
 

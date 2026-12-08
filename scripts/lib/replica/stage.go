@@ -66,9 +66,7 @@ func (t Tool) only(env Env, breached *atomic.Bool) Env {
 // 中だけ）。ここに無い flag を渡した起動は ErrUsage にする。Tool は、段が起動する道具で、1つの段は terraform か
 // aws のどちらか一方だけを起動する（ADR-0702 決定24）。Run が受ける Stage の Env は、他方の口が塞がっている。
 //
-// Run が返す error の文と、Report に渡す文は、公開の面（run のログ）にそのまま出る。固定の文だけにし、応答の本文・URL・ID・
-// ARN・外から来た文字列を入れない（ADR-0602 決定13）。Main と Report は形の検査（Unpublishable）だけを掛けるので、どの形にも
-// 当たらない秘密は通る。
+// Run が返す error の文と、Report に渡す文は、公開の面へ出す固定の文だけにし、外から来た応答や識別子を入れない（ADR-0602 決定13）。
 type Step struct {
 	Flags []string
 	Tool  Tool
@@ -139,7 +137,6 @@ func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte
 // managedFlags は、Stage.FixtureTerraform が、呼び手の args に受けない flag。state の置き場と fixture の入力は、opts が決める。
 var managedFlags = []string{"-state", "-state-out", "-backup", "-var", "-var-file"}
 
-// flagName は、terraform の引数 arg の `=` より前を、`--` で始まる書き方を `-` に揃えて返します。
 func flagName(arg string) string {
 	name, _, _ := strings.Cut(arg, "=")
 	if strings.HasPrefix(name, "--") {
@@ -149,7 +146,6 @@ func flagName(arg string) string {
 	return name
 }
 
-// managedFlag は、terraform の引数 arg が、managedFlags の flag か（`-flag`・`-flag=値` と、`--` で始まる書き方）を返します。
 func managedFlag(arg string) bool {
 	return slices.Contains(managedFlags, flagName(arg))
 }
@@ -265,9 +261,8 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 // 段の名前でない結果として赤にする）。steps に無い段と、形に当たらない登録は、結果を書かずに 2 で終える（make が呼ぶ段の名前と
 // 宣言の probes の一致は、replica-test declarations が見る）。
 //
-// 段の Run が返した error の文は、公開の面（run のログ）にそのまま出る（Step を見よ）。出す前に形の検査（Unpublishable。-run の
-// 字面も見る）に通し、当たった文は Withheld に置き換えて、error が ErrNG でも 2 にする。Report が行を伏せた段も 2。
-// 保証しないこと: どの形にも当たらない秘密（署名の文字列だけ、など）は通る。
+// error の文は、-run の字面も含めて PublicLine で検査する。文を伏せたときは、error が ErrNG でも 2 にする。Report が行を伏せた段も 2。
+// Run が返す文の条件は、Step を見よ。
 func Main(tool string, steps map[string]Step, argv []string, env Env) int {
 	var out bytes.Buffer
 
@@ -343,7 +338,6 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 
 	err = step.Run(s)
 
-	// 塞いだ口を呼んだ段は、その error を捨てて確かめを出していても、通さない。
 	if breached.Load() {
 		return args, xerrors.Wrap(ErrPrecondition, "段が、塞いだ道具の口を呼びました")
 	}

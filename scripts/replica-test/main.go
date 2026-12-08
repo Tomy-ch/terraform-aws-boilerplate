@@ -153,9 +153,8 @@ func main() {
 // execute は、run の出力を stdout へ書き、終了コードを返します。aws の要求の失敗は、その診断の欄も出す。段の入口は、
 // 引数を読めたら終了コードを作業ディレクトリへ書き、書けなければ2で終える。出力を書けなければ、段の結果も2にする。
 //
-// error の文は公開の面（run のログ）にそのまま出るので、固定の文だけにする。出す前に形の検査（replica.Unpublishable。-run の
-// 字面も見る）に通し、当たった文は replica.Withheld に置き換えて、error が replica.ErrNG でも2にする。どの形にも当たらない
-// 秘密は通る。
+// error の文は、公開の面へ出す固定の文だけにする。replica.PublicLine で -run の字面も検査し、文を伏せたときは、error が
+// replica.ErrNG でも2にする。形の検査の限りは、replica.Unpublishable を見よ。
 func execute(args []string, stdout io.Writer, d deps) int {
 	var out bytes.Buffer
 
@@ -309,8 +308,6 @@ type job struct {
 	local io.Writer
 }
 
-// newJob は、out へ行を出す job を返します。Report は、o の -run の字面を含む文も伏せる（replica.Report.Guard）。local は、
-// leftovers-report の入口だけが持つ。
 func newJob(o options, decl declaration, d deps, out io.Writer) *job {
 	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out).Guard(o.run)}
 	if o.mode == "leftovers-report" {
@@ -440,7 +437,6 @@ func roleMissing(d declaration, o options) bool {
 	return slices.Contains(modeFlags[o.mode], roleFlag) && len(d.FixtureVars) > 0 && o.roleARN == ""
 }
 
-// files は、結果の書き込みに使う file の操作を返します。
 func (d deps) files() replica.Files {
 	return replica.Files{MkdirAll: d.mkdirAll, WriteFile: d.writeFile}
 }

@@ -12,12 +12,11 @@ import (
 // ErrNG は、確かめの結果が期待と合わないこと（終了コード 1）を表します。
 var ErrNG = xerrors.New("❌ 期待と合わない結果があります")
 
-// Report は、確認の行を出し、NG の有無と、確かめ（OK か Fail）を出した数を覚えます。出す行は公開の面（run のログ）へ出るので、
-// 固定の文と、許可の文法（scripts/lib/publicdiag）の行だけにする（ADR-0602 決定13）。
+// Report は、公開の面（run のログ）へ確認の行を出し、NG の有無と、OK と Fail の回数を覚えます。
 //
-// OK・Fail・Note・Line に渡す文は、公開の面にそのまま出る。固定の文だけにし、応答の本文・URL・ID・ARN・外から来た文字列を
-// 入れない。出す前に形の検査（Unpublishable）に通し、当たった行は Withheld に置き換えて、その行の診断の欄も出さず、Result を
-// ErrUnpublishable にする。保証しないこと: どの形にも当たらない秘密（署名の文字列だけ、など）は通る。
+// OK・Fail・Note・Line には固定の文だけを渡し、外から来た応答や識別子を入れない。診断の欄は、許可の文法（scripts/lib/publicdiag）に
+// 従う（ADR-0602 決定13）。文を伏せるときは、その行の診断の欄も出さず、Result を ErrUnpublishable にする。形の検査は、どの形にも
+// 当たらない秘密を伏せない（Unpublishable を見よ）。
 type Report struct {
 	out      io.Writer
 	run      string
@@ -31,7 +30,7 @@ func NewReport(out io.Writer) *Report {
 	return &Report{out: out}
 }
 
-// Guard は、この run の project の字面を含む文も、出さない形に足し、r を返します。空の run は何も足さない。
+// Guard は、出力に含めない project の字面を run にし、r を返します。空文字は、それまでの run を外す。
 func (r *Report) Guard(run string) *Report {
 	r.run = run
 
@@ -106,7 +105,7 @@ func (r *Report) Conclude(err error) error {
 	return err
 }
 
-// Checks は、出した確かめ（OK と Fail）の数を返します。
+// Checks は、OK と Fail を呼んだ回数を返します。伏せた確かめも数える。
 func (r *Report) Checks() int {
 	return r.checks
 }
