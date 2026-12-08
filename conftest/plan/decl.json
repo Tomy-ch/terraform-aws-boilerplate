@@ -24,8 +24,18 @@
       "config:PutDeliveryChannel",
       "config:PutRetentionConfiguration",
       "ec2:DescribeDeclarativePoliciesReports",
+      "ec2:DescribeNetworkAcls",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribePrefixLists",
       "ec2:DescribeRegions",
+      "ec2:DescribeRouteTables",
+      "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSubnets",
       "ec2:DescribeVpcBlockPublicAccessOptions",
+      "ec2:DescribeVpcEndpointServices",
+      "ec2:DescribeVpcEndpoints",
+      "ec2:DescribeVpcs",
       "ec2:EnableEbsEncryptionByDefault",
       "ec2:GetEbsEncryptionByDefault",
       "ec2:ModifyVpcBlockPublicAccessOptions",
@@ -77,6 +87,7 @@
       "s3:GetAccountPublicAccessBlock",
       "s3:ListAllMyBuckets",
       "s3:PutAccountPublicAccessBlock",
+      "sns:ListTopics",
       "ssm:DescribeParameters",
       "sso:ListInstances",
       "sso:PutPermissionsPolicy"
@@ -375,7 +386,9 @@
         "sandbox": [
           "module.deployment_identity.module.github_oidc.aws_iam_policy.integration_boundary[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]"
         ]
       },
       "integration_role": {
@@ -398,6 +411,13 @@
           "integration_policies": [
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
+          ]
+        },
+        "private-aws-access": {
+          "prefix": "itpa",
+          "integration_policies": [
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]"
           ]
         }
       },

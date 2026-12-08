@@ -27,6 +27,7 @@ decl := {
 	"replica_usecases": {
 		"state-backend": {"prefix": "itsb"},
 		"audit-evidence": {"prefix": "itae", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence\"]"])]},
+		"private-aws-access": {"prefix": "itpa", "integration_policies": [concat("", [prefix, "aws_iam_policy.replica[\"integration-private-aws-access\"]"])]},
 	},
 }
 
@@ -78,7 +79,17 @@ alarm_denial := {"Sid": "DenyResidentAlarms", "Effect": "Deny", "Action": "*", "
 
 trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:cloudtrail:*:111111111111:trail/tabp-*"}
 
-resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial]
+topic_denial := {"Sid": "DenyResidentTopics", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sns:*:111111111111:tabp-*"}
+
+ec2_denial := {
+	"Sid": "DenyForeignEc2Change",
+	"Effect": "Deny",
+	"Action": ["ec2:AssociateRouteTable", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints", "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress"],
+	"Resource": ["arn:aws:ec2:*:111111111111:vpc/*", "arn:aws:ec2:*:111111111111:subnet/*", "arn:aws:ec2:*:111111111111:route-table/*", "arn:aws:ec2:*:111111111111:security-group/*", "arn:aws:ec2:*:111111111111:vpc-endpoint/*"],
+	"Condition": {"StringNotEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}},
+}
+
+resident_denials := [s3_denial, iam_denial, d1, d2, logs_denial, alarm_denial, trail_denial, topic_denial, ec2_denial]
 
 # resource type を持たない Action は Resource "*" の文で許す。
 unscoped := [{"Sid": sprintf("Unscoped%d", [i]), "Effect": "Allow", "Action": a, "Resource": "*"} |
@@ -243,19 +254,22 @@ test_violation_replica_usecases_malformed if {
 	every u in [
 		{},
 		[],
-		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "other": {"prefix": "itzz"}},
-		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "it"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}, "other": {"prefix": "itzz"}},
+		{"other": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
 		{"state-backend": {"prefix": "itsb"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}},
-		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}},
-		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}},
-		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "itsbx"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "aeitx"}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-private-aws-access\"]"]}},
+		{"state-backend": {"prefix": "itsb"}, "audit-evidence": {"prefix": "aeit", "cleanup_policies": ["module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"cleanup-audit-evidence\"]"]}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "ITSB"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "i"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb1"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsbitsbx"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": "itsb", "extra": 1}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": "itsb", "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
+		{"state-backend": {"prefix": 1}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}},
 	] {
 		msgs := messages_with_decl(input_with(valid), with_usecases(u))
 		fixture.has(usecases_message, msgs)
@@ -266,7 +280,7 @@ test_violation_replica_usecases_malformed if {
 
 # 宣言の接頭辞が変われば、複製の名前の形も tag の条件も、その接頭辞で読む（字面の itsb を持たない）。
 test_violation_prefix_follows_declaration if {
-	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}}))
+	msgs := messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": "itzz"}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}}))
 	not fixture.has(usecases_message, msgs)
 	fixture.has("[PLAN-CLEAN-03]", msgs)
 	fixture.has(condition_message("kms:ScheduleKeyDeletion"), msgs)
@@ -276,7 +290,7 @@ test_violation_prefix_follows_declaration if {
 # 接頭辞の長さの境界（2文字と8文字）は受ける。
 test_pass_prefix_length_bounds if {
 	every prefix in ["it", "itsbitsb"] {
-		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}})))
+		not fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases({"state-backend": {"prefix": prefix}, "audit-evidence": {"prefix": "aeit"}, "private-aws-access": {"prefix": "paws"}})))
 	}
 }
 
@@ -565,7 +579,7 @@ test_violation_key_deletion_without_tag_condition if {
 # tag の key は宣言の字面で、project（role の名前の接頭辞）から組まない。
 test_violation_tag_condition_keyed_by_project if {
 	other := object.union(role_after, {"name": "other-sandbox-ci-cleanup", "arn": "arn:aws:iam::111111111111:role/other-sandbox-ci-cleanup"})
-	other_denials := json.unmarshal(replace(json.marshal(resident_denials), "tabp", "other"))
+	other_denials := json.unmarshal(replace(json.marshal(resident_denials), "tabp-", "other-"))
 	other_valid := array.concat(
 		[read_buckets, remove_buckets, remove_objects, read_keys, schedule, delete_alias, delete_alias_of_keys, remove_roles, object.union(read_parameter, {"Resource": "arn:aws:ssm:ap-northeast-1:123456789012:parameter/other/organization-baseline/account-ids"})],
 		array.concat(unscoped, other_denials),
@@ -829,4 +843,91 @@ test_violation_listed_statement_with_extra_condition if {
 	msgs := messages_for(input_with(array.concat(valid, [x])))
 	fixture.has(extra_message, msgs)
 	count(msgs) == 1
+}
+
+# --- private-aws-access（01 の Topic と EC2 の Deny、09） ---
+
+# 掃除は private-aws-access の複製を消さない。複製の名前の接頭辞か tag の値を名指す Allow は、usecase を名指して落ちる。
+test_violation_allow_on_private_aws_access_replica if {
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:sns:ap-northeast-1:111111111111:itpa*-sandbox-vpce-notify"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itpa*-sandbox-vpce-logs-packets-dropped"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": "arn:aws:ec2:ap-northeast-1:111111111111:vpc/*", "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": ["private-aws-access"]}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}}},
+	] {
+		msgs := messages_for(input_with(array.concat(valid, [x])))
+		fixture.has(sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase private-aws-access の複製の名前（itpa*）", [policy_address]), msgs)
+		not fixture.has(sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase audit-evidence の", [policy_address]), msgs)
+	}
+}
+
+# EC2 の Action は、決定24 の一覧に無い（掃除の role は EC2 の複製に Allow を持たない）。
+test_violation_ec2_change_action_outside_list if {
+	x := {"Sid": "Extra", "Effect": "Allow", "Action": "ec2:DeleteVpc", "Resource": "arn:aws:ec2:ap-northeast-1:111111111111:vpc/*", "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itpa*"}, "StringEquals": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}}}
+	msgs := messages_for(input_with(array.concat(valid, [x])))
+	fixture.has(action_message("ec2:DeleteVpc"), msgs)
+	fixture.has(extra_message, msgs)
+}
+
+with_both(cleanup_statements, integration_denials) := fixture.plan([role, policy(cleanup_statements), integration_policy(array.concat(integration_denials, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy, exclusive([])])
+
+differs_message := sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny", [policy_address])
+
+# 2つの role から揃って消しても（検証の role の文と同じ、の検査は通る）、Deny の欠けとして落ちる。
+test_violation_topic_and_ec2_denials_absent_in_both_roles if {
+	every c in [["DenyResidentTopics", "topic"], ["DenyForeignEc2Change", "EC2"]] {
+		msgs := messages_for(with_both(without(valid, c[0]), [s | some s in resident_denials; s.Sid != c[0]]))
+		fixture.has(resident_message(c[1]), msgs)
+		not fixture.has(differs_message, msgs)
+		every other in {"topic", "EC2", "alarm"} - {c[1]} {
+			not fixture.has(resident_message(other), msgs)
+		}
+	}
+}
+
+# 2つの role で揃って弱めた Deny は、形の検査が落とす。
+test_violation_topic_and_ec2_denials_weakened_in_both_roles if {
+	every c in [
+		["topic", object.union(topic_denial, {"Resource": "arn:aws:sns:ap-northeast-1:111111111111:tabp-*"})],
+		["topic", object.union(topic_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}})],
+		["topic", object.union(topic_denial, {"Action": "sns:Delete*"})],
+		["EC2", with_condition(ec2_denial, {"Null": {"aws:ResourceTag/tabp:usecase": "true"}})],
+		["EC2", with_condition(ec2_denial, {"StringNotEquals": {"aws:ResourceTag/tabp:usecase": "audit-evidence"}})],
+		["EC2", with_condition(ec2_denial, {"StringNotEqualsIfExists": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}})],
+		["EC2", with_condition(ec2_denial, {"StringNotLike": {"aws:ResourceTag/tabp:usecase": "private-aws-access"}})],
+		["EC2", with_condition(ec2_denial, {"StringNotEquals": {"aws:RequestTag/tabp:usecase": "private-aws-access"}})],
+		["EC2", object.remove(ec2_denial, ["Condition"])],
+		["EC2", object.union(object.remove(ec2_denial, ["Action"]), {"Action": [a | some a in ec2_denial.Action; a != "ec2:ModifyVpcEndpoint"]})],
+		["EC2", object.union(object.remove(ec2_denial, ["Resource"]), {"Resource": [r | some r in ec2_denial.Resource; not endswith(r, ":security-group/*")]})],
+		["EC2", object.union(object.remove(ec2_denial, ["Resource"]), {"Resource": [replace(r, ":ec2:*:", ":ec2:ap-northeast-1:") | some r in ec2_denial.Resource]})],
+	] {
+		weakened := replaced(resident_denials, c[1].Sid, c[1])
+		msgs := messages_for(with_both(replaced(valid, c[1].Sid, c[1]), weakened))
+		fixture.has(resident_message(c[0]), msgs)
+		not fixture.has(differs_message, msgs)
+	}
+}
+
+with_condition(s, c) := object.union(object.remove(s, ["Condition"]), {"Condition": c})
+
+# 掃除の role の Topic と EC2 の Deny は、形が同じでも、検証の role の文と違えば落ちる。
+test_violation_topic_and_ec2_denials_differ_from_integration if {
+	every x in [
+		object.union(topic_denial, {"Sid": "DenyResidentTopicsForCleanup"}),
+		object.union(object.remove(ec2_denial, ["Action"]), {"Action": array.concat(ec2_denial.Action, ["ec2:DeleteTags"])}),
+		with_condition(ec2_denial, {"StringNotEquals": {"aws:ResourceTag/tabp:usecase": ["private-aws-access"]}}),
+	] {
+		sid := [topic_denial.Sid, ec2_denial.Sid][to_number(startswith(x.Sid, "DenyForeign"))]
+		msgs := messages_for(input_with(replaced(valid, sid, x)))
+		fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role の Deny %s が、検証の role の Deny のどれとも同じ文ではありません", [policy_address, json.marshal(x)]), msgs)
+		not fixture.has(sprintf("[PLAN-CLEAN-01] %s: 掃除の role が、常駐の", [policy_address]), msgs)
+	}
+}
+
+# EC2 の Deny の tag の key は宣言から読む。
+test_violation_ec2_denial_follows_declared_tag_key if {
+	renamed := object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": {"run": "other:run", "usecase": "other:usecase"}})
+	fixture.has(resident_message("EC2"), messages_with_decl(input_with(valid), renamed))
+	fixture.has(resident_message("EC2"), messages_with_decl(input_with(valid), object.remove(decl, ["replica_tags"])))
 }
