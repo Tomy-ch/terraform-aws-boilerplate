@@ -25,7 +25,7 @@ decl := {
 	"attachments": {
 		"deny-leave-and-close": ["Root"],
 		"deny-root-user": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
-		"deny-state-write": ["PolicyStaging"],
+		"deny-state-write": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"protect-governance-roles": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-guardduty-stop": ["Sandbox", "PolicyStaging"],
 		"deny-baseline-stop": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
@@ -226,6 +226,13 @@ test_violation_scp_missing_one_target if {
 	count(kept) == count(valid_attachments) - 1
 	inp := plan_with(valid_docs, kept)
 	fixture.has("[PLAN-ORG-01] policy deny-root-user の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_state_write_missing_one_ou if {
+	kept := [a | some a in valid_attachments; a.change.after != {"policy_id": "p-deny-state-write", "target_id": target_ids.Workloads}]
+	count(kept) == count(valid_attachments) - 1
+	inp := plan_with(valid_docs, kept)
+	fixture.has("[PLAN-ORG-01] policy deny-state-write の付け先", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
 }
 
 # 付け先が複数の RCP でも、付け先の集合が宣言と一致しなければ落とす（足す・残す・取り違える）。
@@ -518,6 +525,26 @@ test_violation_role_and_root_condition_does_not_spare_root_session if {
 }
 
 state_write_with(exception) := with_doc("deny-state-write", {"Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [exception, bg_pattern]}}})
+
+test_violation_state_write_extra_operator if {
+	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [bg_pattern]}, "StringNotLike": {"aws:PrincipalArn": "*"}}})
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_state_write_extra_key if {
+	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [bg_pattern], "aws:SourceArn": "*"}}})
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_state_write_no_condition if {
+	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Deny", "Action": ["s3:PutObject*"], "Resource": "*"})
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_state_write_allow if {
+	docs := with_doc("deny-state-write", {"Sid": "S", "Effect": "Allow", "Action": ["s3:PutObject*"], "Resource": "*", "Condition": {"ArnNotLike": {"aws:PrincipalArn": [bg_pattern]}}})
+	fixture.has("[PLAN-ORG-05] deny-state-write の文 S が、条件が ArnNotLike の aws:PrincipalArn だけの Deny ではありません", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
 
 test_violation_state_write_exception_unknown_env if {
 	fixture.has("[PLAN-ORG-05] deny-state-write の例外 arn:aws:iam::*:role/tabp-prod-ci-apply", p.deny) with input as plan_with(state_write_with("arn:aws:iam::*:role/tabp-prod-ci-apply"), valid_attachments) with data.policy_plan as {"organization_baseline": decl}
