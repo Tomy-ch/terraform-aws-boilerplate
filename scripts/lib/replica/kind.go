@@ -91,6 +91,7 @@ var kinds = []Kind{
 	{Name: "security-group", Identity: ByTaggedID, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "sg-"},
 	{Name: "vpc-endpoint", Identity: ByMembership, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "vpce-"},
 	{Name: "sns-topic", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},
+	{Name: "ecr-repository", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
 }
 
 // vpcKind は、所属で列挙する種類（Kind.Member）の所属先の種類の公開の語。

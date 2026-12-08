@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,7 +56,7 @@ func Test_inventory_named(t *testing.T) {
 		var inv inventory
 
 		assert.Nil(t, inv.named("kms-key"))
-		assert.Nil(t, inv.named("ecr-repository"))
+		assert.Nil(t, inv.named("efs-file-system"))
 	})
 }
 
@@ -601,4 +602,68 @@ func Test_namedKindsCoverTable(t *testing.T) {
 	for _, l := range labels {
 		assert.NotEmpty(t, l)
 	}
+}
+
+// registryJSON は、名前に `/` を持つ種類（ecr-repository）を宣言する。
+const registryJSON = `{"usecase":"image-registry","name_prefix":"itir","project_max_length":20,"fixture_vars":[],
+"kinds":{"ecr-repository":{"names":[{"name":"sandbox/api","output":"api_repository_name"},{"name":"sandbox/worker","output":"worker_repository_name"}],"delete":"none"}},
+"residue":[],"probes":["settings"],"post_probes":["grants-retired"],"destroy":["clean"]}`
+
+func registryDecl(t *testing.T) declaration {
+	t.Helper()
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(registryJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	return d
+}
+
+func Test_enumerate_repository(t *testing.T) {
+	t.Parallel()
+
+	const call = "ecr describe-repositories"
+
+	t.Run("repository を、宣言の接頭辞で始まる名前だけ集め、引数列に region を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+			call: names(t, "repositories", "repositoryName", "itir1a2b3c-sandbox/api", "tabp-sandbox/app", "itir9z8y7x-sandbox/worker"),
+		})
+
+		inv, err := enumerate(f.Run, registryDecl(t), region, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"itir1a2b3c-sandbox/api", "itir9z8y7x-sandbox/worker"}, inv.repositories)
+		assert.Equal(t, inv.repositories, inv.names("ecr-repository"))
+		assert.Equal(t, []string{"ecr describe-repositories --region ap-northeast-1 --output json"}, f.Calls)
+	})
+
+	t.Run("常駐の repository が無い一覧（空）でも、列挙は通る（空の裏づけは residue が持つ）", func(t *testing.T) {
+		t.Parallel()
+
+		inv, err := enumerate(replicatest.NewFakeAWS(t, map[string]replicatest.Result{call: {Out: `{"repositories":[]}`}}).Run, registryDecl(t), region, nil)
+		require.NoError(t, err)
+		assert.Empty(t, inv.repositories)
+	})
+
+	for name, out := range map[string]string{
+		"list の欄が無い":    `{}`,
+		"list の欄が null": `{"repositories":null}`,
+		"名前の欄が無い要素":     `{"repositories":[{"repositoryArn":"x"}]}`,
+		"続きの頁が在る":       `{"repositories":[],"nextToken":"t"}`,
+		"JSON でない":      `<html>`,
+	} {
+		t.Run("応答が、"+name+"なら replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := enumerate(replicatest.NewFakeAWS(t, map[string]replicatest.Result{call: {Out: out}}).Run, registryDecl(t), region, nil)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	t.Run("aws が失敗すれば、その error を返す", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := enumerate(replicatest.NewFakeAWS(t, map[string]replicatest.Result{call: {Err: errors.New("exit 254")}}).Run, registryDecl(t), region, nil)
+		require.Error(t, err)
+	})
 }

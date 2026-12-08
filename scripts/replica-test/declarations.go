@@ -38,6 +38,12 @@ const (
 
 // probeLinePattern は、ci.mk の検証の中身の段の呼び出しの1行（継続の `\` を除く）。段を1つだけ呼び、共通の引数（`$$common`）に
 // probeArg の形の引数だけを続け、失敗を `|| true;` で受ける形に限る。
+// 検証の中身の段を呼ぶ define の名前の頭。usecase の名前を続ける。
+const (
+	probeDefine     = "CI_TEST_PROBES_"
+	postProbeDefine = "CI_TEST_POST_PROBES_"
+)
+
 var probeLinePattern = regexp.MustCompile(`^\s*\$\$pb ([a-z][a-z0-9-]*) \$\$common(?: ` + probeArg + `)* \|\| true;$`)
 
 // kindPin は、1つの種類の、資源の数と消し方。
@@ -78,6 +84,8 @@ var stateBackend = struct {
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
 //   - その fixture の variable の集合は、project と、宣言の fixture_vars とちょうど同じ
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
+//   - ci.mk の `CI_TEST_POST_PROBES_<usecase>` が呼ぶ段は、宣言の post_probes と同じ名前で同じ順。後の段を持たない usecase は define を持たない
+//   - ci.mk の `CI_TEST` は、前の段を drift と destroy の間で、後の段を最後の destroy と residue の間で呼ぶ
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
 //   - state-backend の宣言は、stateBackend の値（project の上限、fixture の入力、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
@@ -123,6 +131,8 @@ func (j *job) declarations() error {
 		j.checkDeclaration(d)
 	}
 
+	j.checkRecipe()
+
 	if err := j.checkPolicyPrefixes(prefixes); err != nil {
 		return err
 	}
@@ -142,6 +152,7 @@ func (j *job) declarations() error {
 func (j *job) checkDeclaration(d declaration) {
 	j.checkFixture(d)
 	j.checkProbeLines(d)
+	j.checkPostProbeLines(d)
 
 	if d.Usecase != versionsUsecase {
 		if d.DestroysVersions() {
@@ -177,7 +188,7 @@ func (j *job) checkProbeLines(d declaration) {
 		return
 	}
 
-	called, ok := probeCalls(string(raw), d.Usecase)
+	called, ok := probeCalls(string(raw), probeDefine+d.Usecase)
 
 	switch {
 	case !ok:
@@ -187,14 +198,138 @@ func (j *job) checkProbeLines(d declaration) {
 	}
 }
 
-// probeCalls は、ci.mk の中身 mk から、usecase の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
+// checkPostProbeLines は、ci.mk の `define CI_TEST_POST_PROBES_<usecase>` が呼ぶ段が、宣言の post_probes と同じ名前で同じ順で
+// あることを確かめます。後の段を持たない usecase は、その名前を ci.mk のどこにも持たない（段を呼ばない define も置かない）。
+func (j *job) checkPostProbeLines(d declaration) {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない: " + d.Usecase)
+
+		return
+	}
+
+	const differs = "ci.mk の CI_TEST_POST_PROBES_<usecase> が呼ぶ段が、宣言の post_probes と違う（持たない usecase は define を置かない）: "
+
+	name := postProbeDefine + d.Usecase
+
+	if len(d.PostProbes) == 0 {
+		mention := mentionPattern(name)
+
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			if mention.MatchString(stripMakeComment(line)) {
+				j.r.Fail(differs + d.Usecase)
+
+				return
+			}
+		}
+
+		return
+	}
+
+	if called, ok := probeCalls(string(raw), name); !ok || !slices.Equal(called, d.PostProbes) {
+		j.r.Fail(differs + d.Usecase)
+	}
+}
+
+// checkRecipe は、ci.mk の検証の入口の本体（define CI_TEST）が、段を決まった順に呼ぶことを確かめます。
+func (j *job) checkRecipe() {
+	raw, err := j.d.readFile(filepath.Join(j.o.repo, cientry.Makefile))
+	if err != nil {
+		j.r.Fail("ci.mk を読めない")
+
+		return
+	}
+
+	if !recipeOrdered(string(raw)) {
+		j.r.Fail("ci.mk の CI_TEST が、段を決まった順（drift・前の段・destroy・後の段・residue）に1回ずつ呼んでいない")
+	}
+}
+
+var (
+	recipeAssign  = regexp.MustCompile(`(?:^|[\s:])CI_TEST\s*(?::{1,3}|[+?!])?=`)
+	recipeDrift   = regexp.MustCompile(`^\$\$rt drift `)
+	recipeDestroy = regexp.MustCompile(`^\$\$rt destroy `)
+	recipeClean   = regexp.MustCompile(`^\$\$rt destroy .* -expect clean `)
+	recipeResidue = regexp.MustCompile(`^\$\$rt residue `)
+)
+
+// recipeOrdered は、ci.mk の中身 mk の `define CI_TEST` の本文が、drift、usecase の前の段の呼び出し、destroy（最後が -expect clean）、
+// usecase の後の段の呼び出し、residue を、この順に呼ぶかを返します。define はちょうど1つで endef で閉じ、drift・2つの呼び出し・
+// -expect clean の destroy・residue はちょうど1回。前の段を destroy の後に、後の段を destroy の前に呼ぶ入口は、宣言の段の順
+// （Declaration.Steps）と食い違い、消す前の状態を「消した後」として読む。
+func recipeOrdered(mk string) bool {
+	const (
+		probes = "$(call " + probeDefine + "$(2),$(1),$(2))"
+		post   = "$(call " + postProbeDefine + "$(2),$(1),$(2))"
+	)
+
+	var body []string
+
+	defs, in := 0, false
+
+	for line := range strings.SplitSeq(mk, "\n") {
+		switch {
+		case in && line == "endef":
+			in = false
+		case in:
+			body = append(body, strings.TrimSuffix(strings.TrimSpace(strings.TrimSuffix(line, "\\")), ";"))
+		case line == "define CI_TEST":
+			defs++
+			in = true
+		case recipeAssign.MatchString(stripMakeComment(line)):
+			return false
+		}
+	}
+
+	if defs != 1 || in {
+		return false
+	}
+
+	at := func(match func(string) bool) (first, last, n int) {
+		first, last = -1, -1
+
+		for i, line := range body {
+			if !match(line) {
+				continue
+			}
+
+			if n == 0 {
+				first = i
+			}
+
+			last = i
+			n++
+		}
+
+		return first, last, n
+	}
+
+	drift, _, drifts := at(recipeDrift.MatchString)
+	probe, _, probeN := at(func(l string) bool { return strings.Contains(l, probeDefine) })
+	firstDestroy, lastDestroy, _ := at(recipeDestroy.MatchString)
+	clean, _, cleans := at(func(l string) bool { return recipeClean.MatchString(l + " ") })
+	after, _, afters := at(func(l string) bool { return strings.Contains(l, postProbeDefine) })
+	residue, _, residues := at(recipeResidue.MatchString)
+
+	if drifts != 1 || probeN != 1 || cleans != 1 || afters != 1 || residues != 1 || body[probe] != probes || body[after] != post {
+		return false
+	}
+
+	return drift < probe && probe < firstDestroy && clean == lastDestroy && clean < after && after < residue
+}
+
+// mentionPattern は、make の名前 name を、より長い名前の一部としてでなく持つ行に当たる形を返します。
+func mentionPattern(name string) *regexp.Regexp {
+	return regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
+}
+
+// probeCalls は、ci.mk の中身 mk から、名前 name の define が呼ぶ段を、行の順に返します。define がちょうど1つで endef で閉じ、
 // 本文の最後の行のほかは継続の `\` で終わり、どの行も probeLinePattern に当たれば true を返す。
 // make は同じ名前の後の定義を使うので、名前を持つ行は、コメントのほかは define の行だけにする。
-func probeCalls(mk, usecase string) ([]string, bool) {
+func probeCalls(mk, name string) ([]string, bool) {
 	const continued = " \\"
 
-	name := "CI_TEST_PROBES_" + usecase
-	mention := regexp.MustCompile(regexp.QuoteMeta(name) + `(?:[^a-z0-9-]|$)`)
+	mention := mentionPattern(name)
 
 	var body []string
 

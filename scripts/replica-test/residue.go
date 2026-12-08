@@ -35,6 +35,7 @@ type inventory struct {
 	alarms               []string
 	trails               []string
 	topics               []string
+	repositories         []string
 
 	// tagged と members は、ID で見分ける種類ごとの、tag の列挙（usecase の tag。run を問わない）と、所属の列挙（VPC が一緒に
 	// 作るものを除く前）。
@@ -63,6 +64,8 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.trails
 	case "sns-topic":
 		return &inv.topics
+	case "ecr-repository":
+		return &inv.repositories
 	}
 
 	return nil
@@ -180,6 +183,9 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	},
 	"sns-topic": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listTopics(aws, k.Lead(d.NamePrefix), region)
+	},
+	"ecr-repository": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "repositories", "repositoryName", k.Lead(d.NamePrefix), true, "ecr", "describe-repositories", "--region", region, "--output", "json")
 	},
 }
 
@@ -554,7 +560,7 @@ func inWindow(d declaration, deletion, now time.Time) bool {
 // kindLabels は、名前で見分ける種類の、固定の文に書く呼び名。
 var kindLabels = map[string]string{
 	"s3-bucket": "Bucket", "kms-alias": "alias", "iam-role": "role", "log-group": "Log Group", "log-delivery-source": "配送元",
-	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", "sns-topic": "topic",
+	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", "sns-topic": "topic", "ecr-repository": "repository",
 }
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。

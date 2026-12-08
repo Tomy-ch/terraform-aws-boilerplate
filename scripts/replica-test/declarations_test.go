@@ -85,10 +85,31 @@ func declarationsRepo(t *testing.T) *harness {
 	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"}}}}}`)
 	h.fs.Files[filepath.Join(repo, pendingFile)] = []byte("[]\n")
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend"), nil }
-	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny"))
+	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(testRecipe + probeLines("state-backend", "backend-write", "e2e", "deny"))
 	h.fs.Files[probeMain("state-backend")] = []byte("package main\n")
 
 	return h
+}
+
+// testRecipe は、段を決まった順に呼ぶ、ci.mk の検証の入口の本体。
+const testRecipe = `define CI_TEST
+@set -eu; \
+	$$rt apply $$common || true; \
+	$$rt present $$common || true; \
+	$$rt drift $$common || true; \
+	$(call CI_TEST_PROBES_$(2),$(1),$(2)) \
+	$$rt destroy $$common -expect not-empty || true; \
+	$$rt empty-versions $$common || true; \
+	$$rt destroy $$common -expect clean || true; \
+	$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \
+	$$rt residue $$common || true; \
+	./bin/replica-test verdict
+endef
+`
+
+// postProbeLines は、usecase の destroy の後の段 steps を呼ぶ、ci.mk の define。
+func postProbeLines(usecase string, steps ...string) string {
+	return strings.Replace(probeLines(usecase, steps...), "define CI_TEST_PROBES_", "define CI_TEST_POST_PROBES_", 1)
 }
 
 func probeMain(usecase string) string {
@@ -129,7 +150,7 @@ func withOther(h *harness) {
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) {
 		return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: "other"}), nil
 	}
-	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("other", "check"))
+	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(testRecipe + probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("other", "check"))
 	h.fs.Files[probeMain("other")] = []byte("package main\n")
 }
 
@@ -172,7 +193,7 @@ func withNetwork(h *harness) {
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) {
 		return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: "private-aws-access"}), nil
 	}
-	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("private-aws-access", "endpoints"))
+	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(testRecipe + probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("private-aws-access", "endpoints"))
 	h.fs.Files[probeMain("private-aws-access")] = []byte("package main\n")
 }
 
@@ -350,7 +371,7 @@ func Test_job_declarations(t *testing.T) {
 		t.Parallel()
 
 		h := declarationsRepo(t)
-		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "e2e", "backend-write", "deny"))
+		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(testRecipe + probeLines("state-backend", "e2e", "backend-write", "deny"))
 
 		code, out := runDeclarations(h)
 		assert.Equal(t, 1, code, out)
@@ -1389,7 +1410,7 @@ func Test_probeCalls(t *testing.T) {
 	t.Run("define の本文の段を、行の順に返す", func(t *testing.T) {
 		t.Parallel()
 
-		called, ok := probeCalls(probeLines("state-backend", "backend-write", "e2e", "deny"), "state-backend")
+		called, ok := probeCalls(probeLines("state-backend", "backend-write", "e2e", "deny"), "CI_TEST_PROBES_state-backend")
 		assert.True(t, ok)
 		assert.Equal(t, []string{"backend-write", "e2e", "deny"}, called)
 	})
@@ -1397,7 +1418,7 @@ func Test_probeCalls(t *testing.T) {
 	t.Run("名前が usecase の名前で始まる別の define は数えない", func(t *testing.T) {
 		t.Parallel()
 
-		called, ok := probeCalls(probeLines("state-backend-2", "check")+probeLines("state-backend", "e2e"), "state-backend")
+		called, ok := probeCalls(probeLines("state-backend-2", "check")+probeLines("state-backend", "e2e"), "CI_TEST_PROBES_state-backend")
 		assert.True(t, ok)
 		assert.Equal(t, []string{"e2e"}, called)
 	})
@@ -1405,7 +1426,7 @@ func Test_probeCalls(t *testing.T) {
 	t.Run("段を呼ばない define は、空の列で読める", func(t *testing.T) {
 		t.Parallel()
 
-		called, ok := probeCalls(probeLines("state-backend"), "state-backend")
+		called, ok := probeCalls(probeLines("state-backend"), "CI_TEST_PROBES_state-backend")
 		assert.True(t, ok)
 		assert.Empty(t, called)
 	})
@@ -1413,9 +1434,187 @@ func Test_probeCalls(t *testing.T) {
 	t.Run("define が2つ在れば読めない", func(t *testing.T) {
 		t.Parallel()
 
-		_, ok := probeCalls(probeLines("state-backend", "e2e")+probeLines("state-backend", "e2e"), "state-backend")
+		_, ok := probeCalls(probeLines("state-backend", "e2e")+probeLines("state-backend", "e2e"), "CI_TEST_PROBES_state-backend")
 		assert.False(t, ok)
 	})
+}
+
+func Test_job_checkPostProbeLines(t *testing.T) {
+	t.Parallel()
+
+	const (
+		differs = "❌ ci.mk の CI_TEST_POST_PROBES_<usecase> が呼ぶ段が、宣言の post_probes と違う（持たない usecase は define を置かない）: state-backend\n"
+		base    = "define CI_TEST_PROBES_state-backend\n$$pb e2e $$common || true;\nendef\n"
+	)
+
+	check := func(t *testing.T, mk string, post ...string) string {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		h := declarationsRepo(t)
+		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(mk)
+
+		d := testDecl(t)
+		d.PostProbes = post
+
+		(&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkPostProbeLines(d)
+
+		return out.String()
+	}
+
+	t.Run("後の段を持たない usecase は、define が無ければ何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, check(t, base))
+	})
+
+	t.Run("define の段が宣言の post_probes と同じ名前で同じ順なら何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, check(t, base+postProbeLines("state-backend", "after", "later"), "after", "later"))
+	})
+
+	for name, c := range map[string]struct {
+		mk   string
+		post []string
+	}{
+		"後の段を持たない usecase に define が在る":        {base + postProbeLines("state-backend", "after"), nil},
+		"後の段を持たない usecase に、段を呼ばない define が在る": {base + postProbeLines("state-backend"), nil},
+		"後の段を宣言したのに define が無い":                {base, []string{"after"}},
+		"段の順が違う":                  {base + postProbeLines("state-backend", "later", "after"), []string{"after", "later"}},
+		"段が足りない":                  {base + postProbeLines("state-backend", "after"), []string{"after", "later"}},
+		"define が2つ在る":            {base + postProbeLines("state-backend", "after") + postProbeLines("state-backend", "after"), []string{"after"}},
+		"define の外で名前へ代入している":     {base + "CI_TEST_POST_PROBES_state-backend = true;\n", nil},
+		"前の段の define に、後の段を並べている": {"define CI_TEST_PROBES_state-backend\n$$pb e2e $$common || true; \\\n\t$$pb after $$common || true;\nendef\n", []string{"after"}},
+	} {
+		t.Run(name+"なら NG", func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, differs, check(t, c.mk, c.post...))
+		})
+	}
+
+	t.Run("ci.mk を読めなければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		h := declarationsRepo(t)
+		h.fs.FailRead[filepath.Join(repo, cientry.Makefile)] = true
+
+		(&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkPostProbeLines(testDecl(t))
+
+		assert.Equal(t, "❌ ci.mk を読めない: state-backend\n", out.String())
+	})
+}
+
+func Test_job_checkRecipe(t *testing.T) {
+	t.Parallel()
+
+	const disordered = "❌ ci.mk の CI_TEST が、段を決まった順（drift・前の段・destroy・後の段・residue）に1回ずつ呼んでいない\n"
+
+	check := func(t *testing.T, mk string) string {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		h := declarationsRepo(t)
+		h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(mk)
+
+		(&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkRecipe()
+
+		return out.String()
+	}
+
+	t.Run("決まった順の本体は何も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Empty(t, check(t, testRecipe))
+	})
+
+	t.Run("順が違えば NG", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, disordered, check(t, "define CI_TEST\n$$rt residue $$common || true;\nendef\n"))
+	})
+
+	t.Run("ci.mk を読めなければ NG", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		h := declarationsRepo(t)
+		h.fs.FailRead[filepath.Join(repo, cientry.Makefile)] = true
+
+		(&job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}).checkRecipe()
+
+		assert.Equal(t, "❌ ci.mk を読めない\n", out.String())
+	})
+}
+
+func Test_recipeOrdered(t *testing.T) {
+	t.Parallel()
+
+	const (
+		probes = "\t$(call CI_TEST_PROBES_$(2),$(1),$(2)) \\\n"
+		post   = "\t$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \\\n"
+		clean  = "\t$$rt destroy $$common -expect clean || true; \\\n"
+		drift  = "\t$$rt drift $$common || true; \\\n"
+		first  = "\t$$rt destroy $$common -expect not-empty || true; \\\n"
+		res    = "\t$$rt residue $$common || true; \\\n"
+	)
+
+	moved := func(line, before string) string {
+		require.Equal(t, 1, strings.Count(testRecipe, line), line)
+		require.Equal(t, 1, strings.Count(testRecipe, before), before)
+
+		return strings.Replace(strings.Replace(testRecipe, line, "", 1), before, line+before, 1)
+	}
+
+	t.Run("決まった順は真", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, recipeOrdered(testRecipe))
+	})
+
+	for name, mk := range map[string]string{
+		"後の段を destroy-clean の前に呼ぶ":   moved(post, clean),
+		"後の段を前の段の位置で呼ぶ":              moved(post, first),
+		"後の段を residue の後に呼ぶ":         strings.Replace(strings.Replace(testRecipe, post, "", 1), res, res+post, 1),
+		"前の段を drift の前に呼ぶ":           moved(probes, drift),
+		"前の段を destroy の後に呼ぶ":         moved(probes, clean),
+		"後の段を呼ばない":                   strings.Replace(testRecipe, post, "", 1),
+		"前の段を呼ばない":                   strings.Replace(testRecipe, probes, "", 1),
+		"後の段を2回呼ぶ":                   strings.Replace(testRecipe, post, post+post, 1),
+		"residue を呼ばない":              strings.Replace(testRecipe, res, "", 1),
+		"define CI_TEST が無い":         "define CI_TEST_PROBES_x\nendef\n",
+		"define CI_TEST が2つ在る":       testRecipe + testRecipe,
+		"define が endef で閉じていない":     strings.TrimSuffix(testRecipe, "endef\n"),
+		"define の外で CI_TEST へ代入している": testRecipe + "CI_TEST = true\n",
+	} {
+		t.Run(name+"なら偽", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, recipeOrdered(mk))
+		})
+	}
+}
+
+func Test_mentionPattern(t *testing.T) {
+	t.Parallel()
+
+	p := mentionPattern("CI_TEST_PROBES_x")
+
+	for line, want := range map[string]bool{
+		"define CI_TEST_PROBES_x":      true,
+		"CI_TEST_PROBES_x = 1":         true,
+		"define CI_TEST_PROBES_x-2":    false,
+		"define CI_TEST_PROBES_xy":     false,
+		"define CI_TEST_POST_PROBES_x": false,
+	} {
+		assert.Equal(t, want, p.MatchString(line), line)
+	}
 }
 
 func Test_stripMakeComment(t *testing.T) {

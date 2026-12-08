@@ -71,6 +71,8 @@ type Declaration struct {
 	Residue []Residue           `json:"residue"`
 	// Probes は、この usecase の検証の段。verdict が行を出す順に書く。
 	Probes []string `json:"probes"`
+	// PostProbes は、destroy が終わった後に走る検証の段（消した後の状態を見る段）。持たない usecase は欄を書かない。
+	PostProbes []string `json:"post_probes,omitempty"`
 	// Destroy は、destroy の段。版の残る Bucket を持つ usecase は3段、ほかは clean だけ。
 	Destroy []string `json:"destroy"`
 }
@@ -151,7 +153,24 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
 
+	if emptyPostProbes(raw, d) {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": post_probes（持たない usecase は欄を書かない）")
+	}
+
 	return d, nil
+}
+
+// emptyPostProbes は、宣言の file raw が post_probes の欄を持つのに、読めた宣言 d の段が0件か（空の配列か null）を返します。
+// 「持たない」の書き方を、欄を書かない1つに限る。
+func emptyPostProbes(raw []byte, d Declaration) bool {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		return true
+	}
+
+	_, written := keys["post_probes"]
+
+	return written && len(d.PostProbes) == 0
 }
 
 // DuplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
@@ -485,6 +504,17 @@ func (d Declaration) invalidSteps() string {
 		}
 	}
 
+	// 段の結果は名前ごとに1つの file なので、2つの一覧をまたいで重なりを拒む。
+	if duplicated(slices.Concat(d.Probes, d.PostProbes)) {
+		return "post_probes（重なりなしで、probes とも重ならない）"
+	}
+
+	for _, p := range d.PostProbes {
+		if !probePattern.MatchString(p) || slices.Contains(commonSteps, p) {
+			return "post_probes（形の外か、共通の段と同じ名前）"
+		}
+	}
+
 	if !slices.Equal(d.Destroy, []string{"not-empty", "empty-versions", "clean"}) && !slices.Equal(d.Destroy, []string{"clean"}) {
 		return `destroy は ["not-empty","empty-versions","clean"] か ["clean"]`
 	}
@@ -500,7 +530,14 @@ func (d Declaration) Steps() []string {
 		steps = append(steps, StepDestroyNotEmpty, StepEmptyVersions)
 	}
 
-	return append(steps, StepDestroyClean, StepResidue)
+	steps = append(steps, StepDestroyClean)
+
+	return append(append(steps, d.PostProbes...), StepResidue)
+}
+
+// ProbeSteps は、検証の中身の binary が持つ段（probes と post_probes）を返します。
+func (d Declaration) ProbeSteps() []string {
+	return slices.Concat(d.Probes, d.PostProbes)
 }
 
 // DestroysVersions は、destroy が、版の残る Bucket で止まる段と版を消す段を持つかを返します。

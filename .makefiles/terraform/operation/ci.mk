@@ -125,6 +125,8 @@ CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 # usecase を足すときは、同じ形の CI_TEST_PROBES_<use case> と、binary（scripts/replica-probe-<use case>）を足す。段の行と宣言の probes の
 # 一致は make replica-decl-check が見る（1行に段を1つだけ呼び、$$common に flag・"$$run" と "$$region"・make の変数・abspath・字面の語だけを続け、
 # 失敗を `|| true;` で受ける形のほかは読めない行にする）。binary が無ければ CI_TEST はビルドで止まる。
+# 消した後の状態を見る段を持つ usecase は、同じ形の CI_TEST_POST_PROBES_<use case> を足し、宣言の post_probes と揃える。CI_TEST が、最後の
+# destroy と residue の間で呼ぶ。持たない usecase は define を置かない（make は定義の無い名前を空に展開する）。
 define CI_TEST_PROBES_state-backend
 $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
 	$$pb e2e $$common -region "$$region" || true; \
@@ -160,6 +162,7 @@ define CI_TEST
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
 	$$rt empty-versions $$common -region "$$region" || true; \
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
+	$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \
 	$$rt residue $$common -region "$$region" || true; \
 	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))
 endef
