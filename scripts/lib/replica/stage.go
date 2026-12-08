@@ -65,6 +65,10 @@ func (t Tool) only(env Env, breached *atomic.Bool) Env {
 // Step は、usecase の検証の中身（probe）の1つの段。Flags は、共通の -decl・-run・-work に足す flag の名前（stepFlags の
 // 中だけ）。ここに無い flag を渡した起動は ErrUsage にする。Tool は、段が起動する道具で、1つの段は terraform か
 // aws のどちらか一方だけを起動する（ADR-0702 決定24）。Run が受ける Stage の Env は、他方の口が塞がっている。
+//
+// Run が返す error の文と、Report に渡す文は、公開の面（run のログ）にそのまま出る。固定の文だけにし、応答の本文・URL・ID・
+// ARN・外から来た文字列を入れない（ADR-0602 決定13）。Main と Report は形の検査（Unpublishable）だけを掛けるので、どの形にも
+// 当たらない秘密は通る。
 type Step struct {
 	Flags []string
 	Tool  Tool
@@ -135,14 +139,36 @@ func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte
 // managedFlags は、Stage.FixtureTerraform が、呼び手の args に受けない flag。state の置き場と fixture の入力は、opts が決める。
 var managedFlags = []string{"-state", "-state-out", "-backup", "-var", "-var-file"}
 
-// managedFlag は、terraform の引数 arg が、managedFlags の flag か（`-flag`・`-flag=値` と、`--` で始まる書き方）を返します。
-func managedFlag(arg string) bool {
+// flagName は、terraform の引数 arg の `=` より前を、`--` で始まる書き方を `-` に揃えて返します。
+func flagName(arg string) string {
 	name, _, _ := strings.Cut(arg, "=")
 	if strings.HasPrefix(name, "--") {
 		name = name[1:]
 	}
 
-	return slices.Contains(managedFlags, name)
+	return name
+}
+
+// managedFlag は、terraform の引数 arg が、managedFlags の flag か（`-flag`・`-flag=値` と、`--` で始まる書き方）を返します。
+func managedFlag(arg string) bool {
+	return slices.Contains(managedFlags, flagName(arg))
+}
+
+// savedPlanApply は、apply の引数 args（サブコマンドの後ろ）が、保存した plan を当てる形か（flag でない引数がちょうど1つで、
+// `-auto-approve` が無い）を返します。flag の値の位置かは見ないので、flag の値は `-flag=値` の形で渡す。
+func savedPlanApply(args []string) bool {
+	paths := 0
+
+	for _, a := range args {
+		switch {
+		case !strings.HasPrefix(a, "-"):
+			paths++
+		case flagName(a) == "-auto-approve":
+			return false
+		}
+	}
+
+	return paths == 1
 }
 
 // hasManagedFlag は、args のどれかが managedFlags の flag かを返します。flag の値の位置かは見ない（terraform の引数の文法を
@@ -169,7 +195,8 @@ type FixtureOpts struct {
 // 前提が無く何も起動しなかったとき（ErrPrecondition）だけ。前提は、段が -fixture を宣言していること、args の最初が
 // fixtureSubcommands のサブコマンドであること、args のどれも `-chdir` で始まらず、managedFlags の flag でもないこと（opts に
 // 依らない）、opts.Vars なら宣言の fixture_vars が
-// 空であること（その値は検証の role の ARN から組み、段は ARN を持たない）。
+// 空であること（その値は検証の role の ARN から組み、段は ARN を持たない）、apply なら保存した plan を当てる形であること
+// （flag でない引数が plan の path のちょうど1つで、`-auto-approve` が無い）。
 // 出力は公開の面へ出さない。出す行は、呼び手が TFErrors・DiagFields・ExitFields で組む。
 //
 // `-state` は保存した plan に入らないので、plan を保存する起動と、その plan の apply の両方に State が要る。`show` は
@@ -188,6 +215,8 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "state と入力の flag は渡せない（opts が決める）")
 	case opts.Vars && len(s.Decl.FixtureVars) > 0:
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "宣言の fixture_vars の値を、段は組めない")
+	case args[0] == "apply" && !savedPlanApply(args[1:]):
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "apply は、保存した plan の path を1つだけ渡し、-auto-approve を渡さない")
 	}
 
 	var extra []string
@@ -212,12 +241,21 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 // ディレクトリの results/<段> へ書く。書けなければ 2。steps に在って宣言の probes に無い段も、結果に 2 を書く（verdict が、
 // 段の名前でない結果として赤にする）。steps に無い段と、形に当たらない登録は、結果を書かずに 2 で終える（make が呼ぶ段の名前と
 // 宣言の probes の一致は、replica-test declarations が見る）。
+//
+// 段の Run が返した error の文は、公開の面（run のログ）にそのまま出る（Step を見よ）。出す前に形の検査（Unpublishable。-run の
+// 字面も見る）に通し、当たった文は Withheld に置き換えて、error が ErrNG でも 2 にする。Report が行を伏せた段も 2。
+// 保証しないこと: どの形にも当たらない秘密（署名の文字列だけ、など）は通る。
 func Main(tool string, steps map[string]Step, argv []string, env Env) int {
 	var out bytes.Buffer
 
 	args, err := run(tool, steps, argv, env, &out)
+	published := true
+
 	if err != nil {
-		fmt.Fprintln(&out, err)
+		var line string
+
+		line, published = PublicLine(err.Error(), args.Run)
+		fmt.Fprintln(&out, line)
 
 		var ae *AWSError
 		if errors.As(err, &ae) {
@@ -228,6 +266,8 @@ func Main(tool string, steps map[string]Step, argv []string, env Env) int {
 	code := 0
 
 	switch {
+	case !published:
+		code = 2
 	case errors.Is(err, ErrNG):
 		code = 1
 	case err != nil:
@@ -240,7 +280,8 @@ func Main(tool string, steps map[string]Step, argv []string, env Env) int {
 
 	if args.Step != "" && args.Work != "" {
 		if werr := WriteResult(Files{MkdirAll: env.MkdirAll, WriteFile: env.WriteFile}, args.Work, args.Step, code); werr != nil {
-			fmt.Fprintln(env.Stdout, werr)
+			line, _ := PublicLine(werr.Error(), args.Run)
+			fmt.Fprintln(env.Stdout, line)
 
 			code = 2
 		}
@@ -275,7 +316,7 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 
 	var breached atomic.Bool
 
-	s := &Stage{Args: args, Decl: decl, Env: step.Tool.only(env, &breached), Report: NewReport(out)}
+	s := &Stage{Args: args, Decl: decl, Env: step.Tool.only(env, &breached), Report: NewReport(out).Guard(args.Run)}
 
 	err = step.Run(s)
 
@@ -284,11 +325,7 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 		return args, xerrors.Wrap(ErrPrecondition, "段が、塞いだ道具の口を呼びました")
 	}
 
-	if err != nil {
-		return args, err
-	}
-
-	if err := s.Report.Result(); err != nil {
+	if err := s.Report.Conclude(err); err != nil {
 		return args, err
 	}
 

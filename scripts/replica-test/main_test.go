@@ -12,6 +12,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +113,51 @@ func Test_execute(t *testing.T) {
 			assertPublic(t, out.String())
 		})
 	}
+
+	for name, text := range map[string]string{
+		"ARN": roleARN + " を引き受けられない", "URL": "https://example.invalid/x を読めない", "12 桁の数字": "アカウント 111111111111 が違う",
+		"種類の ID": "vpce-0a1b2c3d が残る", "鍵の ID": "鍵 " + otherKey + " が残る", "run の project": "複製 " + thisRun + " が残る",
+	} {
+		for kind, sentinel := range map[string]error{"replica.ErrNG": replica.ErrNG, "replica.ErrAWS": replica.ErrAWS} {
+			t.Run("形に当たる文（"+name+"）の "+kind+" は、固定の文だけを書いて2で、段の結果も2", func(t *testing.T) {
+				t.Parallel()
+
+				r := destroyed(t)
+				r["kms list-keys"] = replicatest.Result{Err: xerrors.Wrap(sentinel, text)}
+				h := newHarness(t, r).withRecord(t, testRecord())
+
+				var out bytes.Buffer
+
+				assert.Equal(t, 2, execute(residueArgs(), &out, h.d))
+				assert.Equal(t, replica.Withheld+"\n", out.String())
+				assert.Equal(t, "2\n", string(h.fs.Files[resultPath("residue")]))
+			})
+		}
+	}
+
+	t.Run("形に当たらない文の replica.ErrNG は、その文を書いて1（別の run の project は形でない）", func(t *testing.T) {
+		t.Parallel()
+
+		text := "複製 " + pastRun + " が残る"
+		r := destroyed(t)
+		r["kms list-keys"] = replicatest.Result{Err: xerrors.Wrap(replica.ErrNG, text)}
+		h := newHarness(t, r).withRecord(t, testRecord())
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 1, execute(residueArgs(), &out, h.d))
+		assert.Contains(t, out.String(), text)
+		assert.Equal(t, "1\n", string(h.fs.Files[resultPath("residue")]))
+	})
+
+	t.Run("driver のセンチネルの文は、どれも形に当たらない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, err := range []error{errUsage, errUndecided, errUnrecorded, errUnproven, errDeclaration} {
+			require.NotEmpty(t, err.Error())
+			assert.False(t, replica.Unpublishable(err.Error(), thisRun), err.Error())
+		}
+	})
 
 	t.Run("前提が無ければ2", func(t *testing.T) {
 		t.Parallel()
@@ -227,6 +273,52 @@ func Test_execute(t *testing.T) {
 type failWriter struct{}
 
 func (failWriter) Write([]byte) (int, error) { return 0, errors.New("x") }
+
+func Test_newJob(t *testing.T) {
+	t.Parallel()
+
+	t.Run("引数を持ち、Report と端末の行を同じ out へ出す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		o := options{mode: "residue", run: thisRun, work: work}
+
+		var out bytes.Buffer
+
+		j := newJob(o, testDecl(t), h.d, &out)
+		j.r.OK("確かめた")
+
+		assert.Equal(t, o, j.o)
+		assert.Equal(t, "state-backend", j.decl.Usecase)
+		assert.NotNil(t, j.d.aws)
+		assert.Same(t, &out, j.local)
+		assert.Equal(t, "✅ 確かめた\n", out.String())
+	})
+
+	t.Run("Report は、-run の字面を含む文を伏せる", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		j := newJob(options{run: thisRun}, declaration{}, deps{}, &out)
+		j.r.Note("複製 " + thisRun + " が残る")
+		j.r.Note("複製 " + pastRun + " が残る")
+
+		assert.Equal(t, replica.Withheld+"\n⚠️ 複製 "+pastRun+" が残る\n", out.String())
+		require.ErrorIs(t, j.r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("-run を持たない入口の Report は、run の字面を見ない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		j := newJob(options{}, declaration{}, deps{}, &out)
+		j.r.Note("複製 " + thisRun + " が残る")
+
+		require.NoError(t, j.r.Result())
+	})
+}
 
 func Test_parseArgs(t *testing.T) {
 	t.Parallel()

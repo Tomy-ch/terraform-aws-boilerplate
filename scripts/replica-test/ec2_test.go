@@ -294,7 +294,7 @@ func runNet(t *testing.T, h *harness, mode string, step func(j *job) error) (str
 
 	o := awsOpts(mode)
 	o.run = netRun
-	j := &job{o: o, decl: networkDecl(t), d: h.d, r: replica.NewReport(&out)}
+	j := newJob(o, networkDecl(t), h.d, &out)
 	err := step(j)
 	assertNetPublic(t, out.String())
 

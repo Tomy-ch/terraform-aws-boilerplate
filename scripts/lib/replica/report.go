@@ -13,15 +13,28 @@ var ErrNG = xerrors.New("❌ 期待と合わない結果があります")
 
 // Report は、確認の行を出し、NG の有無と、確かめ（OK か Fail）を出した数を覚えます。出す行は公開の面（run のログ）へ出るので、
 // 固定の文と、許可の文法（scripts/lib/publicdiag）の行だけにする（ADR-0602 決定13）。
+//
+// OK・Fail・Note・Line に渡す文は、公開の面にそのまま出る。固定の文だけにし、応答の本文・URL・ID・ARN・外から来た文字列を
+// 入れない。出す前に形の検査（Unpublishable）に通し、当たった行は Withheld に置き換えて、その行の診断の欄も出さず、Result を
+// ErrUnpublishable にする。保証しないこと: どの形にも当たらない秘密（署名の文字列だけ、など）は通る。
 type Report struct {
-	out    io.Writer
-	ng     bool
-	checks int
+	out      io.Writer
+	run      string
+	ng       bool
+	withheld bool
+	checks   int
 }
 
 // NewReport は、out へ行を出す Report を返します。
 func NewReport(out io.Writer) *Report {
 	return &Report{out: out}
+}
+
+// Guard は、この run の project の字面を含む文も、出さない形に足し、r を返します。空の run は何も足さない。
+func (r *Report) Guard(run string) *Report {
+	r.run = run
+
+	return r
 }
 
 // OK は、確かめた事項の固定の文を ✅ の行で出し、fields があれば診断の行を続けます。
@@ -42,10 +55,18 @@ func (r *Report) Note(text string) {
 	r.Line("⚠️ "+text, nil)
 }
 
-// Line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます。
+// Line は、text が空でなければ text の行を出し、fields があれば診断の行を続けます。text が Unpublishable なら、Withheld の
+// 行だけを出す。
 func (r *Report) Line(text string, fields []publicdiag.Field) {
 	if text != "" {
-		fmt.Fprintln(r.out, text)
+		line, ok := PublicLine(text, r.run)
+		fmt.Fprintln(r.out, line)
+
+		if !ok {
+			r.withheld = true
+
+			return
+		}
 	}
 
 	if len(fields) == 0 {
@@ -62,13 +83,26 @@ func (r *Report) Line(text string, fields []publicdiag.Field) {
 	}
 }
 
-// Result は、Fail を出していれば ErrNG を返します。
+// Result は、行を伏せていれば ErrUnpublishable を、そうでなく Fail を出していれば ErrNG を返します。
 func (r *Report) Result() error {
-	if r.ng {
+	switch {
+	case r.withheld:
+		return ErrUnpublishable
+	case r.ng:
 		return ErrNG
 	}
 
 	return nil
+}
+
+// Conclude は、段の中身が返した err と Result から、段の結果を返します。行を伏せていれば、err に依らず ErrUnpublishable
+// （err が ErrNG でも 2 で終える）。そうでなければ、nil でない err、Result の順。
+func (r *Report) Conclude(err error) error {
+	if r.withheld || err == nil {
+		return r.Result()
+	}
+
+	return err
 }
 
 // Checks は、出した確かめ（OK と Fail）の数を返します。
@@ -115,13 +149,14 @@ func (r *Report) ExpectAllowed(aws AWSFunc, what string, args ...string) ([]byte
 	return out, true, nil
 }
 
-// Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と確かめの数を引き継ぎます。
+// Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と、行を伏せたことと、確かめの数を引き継ぎます。
 func (r *Report) Absorb(other *Report, lines io.Reader) error {
 	if _, err := io.Copy(r.out, lines); err != nil {
 		return xerrors.Wrap(ErrPrecondition, "出力を書けません")
 	}
 
 	r.ng = r.ng || other.ng
+	r.withheld = r.withheld || other.withheld
 	r.checks += other.checks
 
 	return nil

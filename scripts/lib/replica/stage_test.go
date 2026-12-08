@@ -14,6 +14,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const tool = "replica-probe-x"
@@ -260,6 +261,10 @@ func TestStage_FixtureTerraform(t *testing.T) {
 			[]string{"plan", state, project, "-detailed-exitcode", "-input=false", "-json", "-out=/work/oob.tfplan"},
 		},
 		"サブコマンドだけの args に State と Vars": {replica.FixtureOpts{State: true, Vars: true}, []string{"plan"}, []string{"plan", state, project}},
+		"State と Vars（保存しない plan）": {
+			replica.FixtureOpts{State: true, Vars: true}, []string{"plan", "-detailed-exitcode", "-input=false", "-json"},
+			[]string{"plan", state, project, "-detailed-exitcode", "-input=false", "-json"},
+		},
 	} {
 		t.Run("足す引数を、サブコマンドの直後に置く: "+name, func(t *testing.T) {
 			t.Parallel()
@@ -400,6 +405,45 @@ func TestStage_FixtureTerraform(t *testing.T) {
 		})
 	}
 
+	for name, args := range map[string][]string{
+		"plan の path が無い":                {"apply"},
+		"flag だけで、plan の path が無い":       {"apply", "-input=false", "-json"},
+		"-auto-approve":                  {"apply", "-auto-approve", "/work/x.tfplan"},
+		"plan の path の後ろに -auto-approve": {"apply", "/work/x.tfplan", "-auto-approve"},
+		"-auto-approve=true":             {"apply", "-auto-approve=true", "/work/x.tfplan"},
+		"--auto-approve":                 {"apply", "--auto-approve", "/work/x.tfplan"},
+		"--auto-approve=true":            {"apply", "--auto-approve=true", "/work/x.tfplan"},
+		"plan の path が2つ":                {"apply", "/work/x.tfplan", "/work/y.tfplan"},
+		"flag の後ろに、値と plan の path（2つに数える）": {"apply", "-lock-timeout", "5s", "/work/x.tfplan"},
+	} {
+		t.Run("apply が保存した plan を当てる形でない（"+name+"）呼び出しは、何も起動せず ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			s := newStage(t, nil)
+
+			for _, opts := range []replica.FixtureOpts{{}, {State: true}} {
+				out, code, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(opts, args...)
+				require.ErrorIs(t, err, replica.ErrPrecondition)
+				assert.Nil(t, out)
+				assert.Zero(t, code)
+			}
+
+			assert.Zero(t, s.tf.Used())
+		})
+	}
+
+	t.Run("plan と show は、flag でない引数の数と -auto-approve を見ない", func(t *testing.T) {
+		t.Parallel()
+
+		for _, args := range [][]string{{"plan"}, {"plan", "-auto-approve"}, {"show", "-json"}, {"show", "/work/x.tfplan", "/work/y.tfplan"}} {
+			s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: dataDir, Args: args})
+
+			_, _, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{}, args...)
+			require.NoError(t, err, args)
+			assert.Equal(t, 1, s.tf.Used(), args)
+		}
+	})
+
 	t.Run("state と入力でない flag と、plan の file の path は通す（名前が似た flag と、値に = と -var を持つ引数も）", func(t *testing.T) {
 		t.Parallel()
 
@@ -450,6 +494,50 @@ func TestStage_FixtureTerraform(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 		assert.Zero(t, s.tf.Used())
 	})
+}
+
+func Test_flagName(t *testing.T) {
+	t.Parallel()
+
+	for arg, want := range map[string]string{
+		"-auto-approve": "-auto-approve", "-auto-approve=true": "-auto-approve", "--auto-approve": "-auto-approve",
+		"--auto-approve=false": "-auto-approve", "-var=a=b": "-var", "/work/x.tfplan": "/work/x.tfplan", "---x": "--x", "": "",
+	} {
+		t.Run("引数 "+strconv.Quote(arg), func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, replica.FlagName(arg))
+		})
+	}
+}
+
+func Test_savedPlanApply(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		args []string
+		want bool
+	}{
+		"plan の path だけ":                {[]string{"/work/x.tfplan"}, true},
+		"flag と、最後に plan の path":        {[]string{"-input=false", "-json", "/work/x.tfplan"}, true},
+		"plan の path の後ろに flag":         {[]string{"/work/x.tfplan", "-json"}, true},
+		"引数が無い":                         {nil, false},
+		"flag だけ":                       {[]string{"-input=false", "-json"}, false},
+		"plan の path が2つ":               {[]string{"/work/x.tfplan", "/work/y.tfplan"}, false},
+		"-auto-approve と plan の path":   {[]string{"-auto-approve", "/work/x.tfplan"}, false},
+		"plan の path と -auto-approve":   {[]string{"/work/x.tfplan", "-auto-approve"}, false},
+		"-auto-approve=false":           {[]string{"-auto-approve=false", "/work/x.tfplan"}, false},
+		"--auto-approve":                {[]string{"--auto-approve", "/work/x.tfplan"}, false},
+		"--auto-approve=true":           {[]string{"--auto-approve=true", "/work/x.tfplan"}, false},
+		"名前が似た flag（-auto-approvex）は通す": {[]string{"-auto-approvex", "/work/x.tfplan"}, true},
+		"値に -auto-approve を持つ flag は通す": {[]string{"-out=-auto-approve", "/work/x.tfplan"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, replica.SavedPlanApply(c.args))
+		})
+	}
 }
 
 func Test_hasManagedFlag(t *testing.T) {
@@ -584,6 +672,85 @@ func Test_Main(t *testing.T) {
 
 		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, broken), commonArgs("e2e"), s.env))
 		assert.Equal(t, "❌ 合わない\n"+replica.ErrResponse.Error()+"\n", s.out.String())
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	for name, text := range map[string]string{
+		"ARN": roleARN + " を引き受けられない", "URL": "https://example.invalid/x を読めない", "12 桁の数字": "アカウント 111111111111 が違う",
+		"種類の ID": "sg-0a1b2c3d が残る", "鍵の ID": "鍵 " + hexKeyID + " が残る", "run の project": "複製 " + thisRun + " が残る",
+	} {
+		for kind, sentinel := range map[string]error{"ErrNG": replica.ErrNG, "ErrResponse": replica.ErrResponse} {
+			t.Run("段が、形に当たる文（"+name+"）の "+kind+" を返せば、固定の文だけを出して 2", func(t *testing.T) {
+				t.Parallel()
+
+				s := newStage(t, nil)
+				leak := func(st *replica.Stage) error {
+					st.Report.OK("確かめた")
+
+					return xerrors.Wrap(sentinel, text)
+				}
+
+				assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, leak), commonArgs("e2e"), s.env))
+				assert.Equal(t, "✅ 確かめた\n"+replica.Withheld+"\n", s.out.String())
+				assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+			})
+		}
+	}
+
+	t.Run("別の run の project を含む error の文は、形でないので、そのまま出す", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		text := "複製 " + pastRun + " が残る"
+
+		assert.Equal(t, 1, replica.Main(tool, probes("e2e", nil, func(*replica.Stage) error { return xerrors.Wrap(replica.ErrNG, text) }), commonArgs("e2e"), s.env))
+		assert.Contains(t, s.out.String(), text)
+		assert.Equal(t, "1\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("Report に、形に当たる文を渡した段は、Fail を出していても、nil を返しても 2 で、字面を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, text := range map[string]string{"鍵の ID": "鍵 " + hexKeyID + " が残る", "run の project": "複製 " + thisRun + " が残る"} {
+			s := newStage(t, nil)
+			leak := func(st *replica.Stage) error {
+				st.Report.Fail("合わない")
+				st.Report.OK(text, replica.ExitFields(1)...)
+
+				return nil
+			}
+
+			assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, leak), commonArgs("e2e"), s.env), name)
+			assert.Equal(t, "❌ 合わない\n"+replica.Withheld+"\n"+replica.ErrUnpublishable.Error()+"\n", s.out.String(), name)
+			assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]), name)
+		}
+	})
+
+	t.Run("Report に、形に当たる文を渡した段は、ErrNG を返しても 2", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		leak := func(st *replica.Stage) error {
+			st.Report.Note("鍵 " + hexKeyID + " が残る")
+
+			return replica.ErrNG
+		}
+
+		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, leak), commonArgs("e2e"), s.env))
+		assert.Equal(t, replica.Withheld+"\n"+replica.ErrUnpublishable.Error()+"\n", s.out.String())
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("形に当たる文の error でも、aws の要求の失敗の診断の欄は出す", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		leak := func(*replica.Stage) error {
+			return &replica.AWSError{Call: "kms describe-key " + hexKeyID, Fields: replica.ExitFields(1)}
+		}
+
+		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, leak), commonArgs("e2e"), s.env))
+		assert.Equal(t, replica.Withheld+"\n診断: kind=core; exit=1\n", s.out.String())
 		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
 	})
 
