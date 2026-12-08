@@ -987,26 +987,11 @@ run "detection_scp" {
           "events:PutRule",
           "events:PutTargets",
           "events:RemoveTargets",
-          "iam:AttachRolePolicy",
-          "iam:DeleteRole",
-          "iam:DeleteRolePermissionsBoundary",
-          "iam:DeleteRolePolicy",
-          "iam:DetachRolePolicy",
-          "iam:PutRolePermissionsBoundary",
-          "iam:PutRolePolicy",
-          "iam:UpdateAssumeRolePolicy",
-          "scheduler:DeleteSchedule",
-          "scheduler:DeleteScheduleGroup",
-          "scheduler:UpdateSchedule",
         ]
         Resource = [
           "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*",
-          "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
-          "arn:aws:iam::*:role/tabp-security-sec-guardduty-hb",
-          "arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-*",
-          "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/*",
         ]
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
       },
@@ -1027,6 +1012,23 @@ run "detection_scp" {
           ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
           Null       = { "aws:AssumedRoot" = "true" }
         }
+      },
+      {
+        Sid      = "DenyGuardDutyNotificationKeyChange"
+        Effect   = "Deny"
+        Action   = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+        Resource = "arn:aws:kms:*:*:key/*"
+        Condition = {
+          ArnNotLike               = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
+          "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/tabp-security-sec-guardduty-*" }
+        }
+      },
+      {
+        Sid       = "DenyGuardDutyNotificationAliasChange"
+        Effect    = "Deny"
+        Action    = ["kms:DeleteAlias", "kms:UpdateAlias"]
+        Resource  = "arn:aws:kms:*:*:alias/tabp-security-sec-guardduty-*"
+        Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
       },
     ]
     error_message = "deny-detection-stop の文が、security-tooling/ADR-0201 の Action・Resource・例外と違います（例外は security のアカウントの CI の apply の role だけ、trail の停止と削除は例外なし、dead-letter queue の文は sts:AssumeRoot の root のセッションも除く、break-glass は例外にしない。PLAN-ORG-04・PLAN-ORG-05）。"
@@ -1059,8 +1061,10 @@ run "detection_scp_project" {
       "arn:aws:kms:*:*:key/*",
       "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
       "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
-      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd", "arn:aws:iam::*:role/other-security-sec-guardduty-hb", "arn:aws:scheduler:*:*:schedule-group/other-security-sec-guardduty-*", "arn:aws:scheduler:*:*:schedule/other-security-sec-guardduty-*/*"],
+      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*"],
       "arn:aws:sqs:*:*:other-security-sec-guardduty-*",
+      "arn:aws:kms:*:*:key/*",
+      "arn:aws:kms:*:*:alias/other-security-sec-guardduty-*",
     ]
     error_message = "deny-detection-stop の Resource が project から組まれていません。"
   }
@@ -1081,6 +1085,11 @@ run "detection_scp_project" {
   assert {
     condition     = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition["ForAnyValue:StringLike"] if s.Sid == "DenyTrailKeyChange"] == [{ "kms:ResourceAliases" = "alias/other-security-sec-cloudtrail-logs*" }]
     error_message = "deny-detection-stop の鍵の alias の条件が project から組まれていません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_organizations_policy.this["deny-detection-stop"].content).Statement : s.Condition["ForAnyValue:StringLike"] if s.Sid == "DenyGuardDutyNotificationKeyChange"] == [{ "kms:ResourceAliases" = "alias/other-security-sec-guardduty-*" }]
+    error_message = "deny-detection-stop の通知の鍵の alias の条件が project から組まれていません。"
   }
 }
 
