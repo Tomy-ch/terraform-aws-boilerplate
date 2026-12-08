@@ -328,7 +328,7 @@ func Test_entries(t *testing.T) {
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"finops-preflight-check":  opsFiles(),
-		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(prodWidenedTF()),
+		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 		"output-read-check": orFiles(),
 	}
@@ -940,7 +940,7 @@ func Test_run(t *testing.T) {
 		f := stagingWorld(t, scpDenied(t))
 		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`)
 		d := testDeps(f, "tabp\n", nil)
-		d.readFile = readFiles(stagingFiles(prodWidenedTF()))
+		d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
 
 		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)

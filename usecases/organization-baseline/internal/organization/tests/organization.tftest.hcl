@@ -156,6 +156,16 @@ run "policies" {
   }
 
   assert {
+    condition = (
+      length(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement) == 1 &&
+      jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Effect == "Deny" &&
+      keys(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition) == ["ArnNotLike"] &&
+      keys(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition.ArnNotLike) == ["aws:PrincipalArn"]
+    )
+    error_message = "state の書き込みの拒否は、Effect が Deny の文1つで、Condition は ArnNotLike の aws:PrincipalArn だけです。"
+  }
+
+  assert {
     condition = toset(jsondecode(aws_organizations_policy.this["deny-state-write"].content).Statement[0].Condition.ArnNotLike["aws:PrincipalArn"]) == toset(concat(
       flatten([for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : [
         for suffix in ["apply", "apply-identity", "unlock", "unlock-identity"] : "arn:aws:iam::*:role/tabp-${env}-ci-${suffix}"
@@ -331,7 +341,7 @@ run "attachments" {
       "deny-enable-region",
       "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している policy のすべてと、最終の付け先に Sandbox を含む policy です。ほかの広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している ec2-defaults と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
 
   # 試している policy は、PolicyStaging の外に付かない。
@@ -370,8 +380,12 @@ run "attachments" {
   assert {
     condition = {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
-      if contains(["protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region", "data-perimeter-prod-resources"], split("/", k)[0])
+      if contains(["deny-state-write", "protect-governance-roles", "deny-root-user", "deny-iam-user", "deny-guardduty-stop", "deny-baseline-stop", "protect-log-vault", "deny-enable-region", "data-perimeter-prod-resources"], split("/", k)[0])
       } == {
+      "deny-state-write/security"                            = "ou-exam-security"
+      "deny-state-write/workloads"                           = "ou-exam-workload"
+      "deny-state-write/sandbox"                             = "ou-exam-sandboxx"
+      "deny-state-write/policy-staging-sandbox"              = "ou-exam-stagingx"
       "protect-governance-roles/security"                    = "ou-exam-security"
       "protect-governance-roles/workloads"                   = "ou-exam-workload"
       "protect-governance-roles/sandbox"                     = "ou-exam-sandboxx"
@@ -397,7 +411,12 @@ run "attachments" {
       "data-perimeter-prod-resources/sandbox"                = "ou-exam-sandboxx"
       "data-perimeter-prod-resources/policy-staging-sandbox" = "ou-exam-stagingx"
     }
-    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。"
+    error_message = "広げた SCP とその付け先が、organization-baseline/ADR-0101 決定5 の表と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。deny-state-write は、この run の bootstrapping が6つすべてでも OU に付きます（同 決定10）。"
+  }
+
+  assert {
+    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "ec2-defaults/policy-staging"]
+    error_message = "PolicyStaging で試している policy は deny-detection-stop と ec2-defaults だけです。ほかの SCP はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む SCP の写しだけを付けます。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
@@ -1149,6 +1168,25 @@ run "bootstrap_member_envs" {
   assert {
     condition     = keys(output.bootstrapping_account_ids) == ["dev", "prd", "stg"]
     error_message = "bootstrapping_account_ids が、立ち上げ中の dev・stg・prd だけを返していません。"
+  }
+}
+
+# 立ち上げ中のアカウントが無い形（env/admin/identity の値）。
+run "bootstrap_closed" {
+  command = apply
+
+  variables {
+    bootstrapping = []
+  }
+
+  assert {
+    condition = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-state-write" } == {
+      "deny-state-write/security"               = "ou-exam-security"
+      "deny-state-write/workloads"              = "ou-exam-workload"
+      "deny-state-write/sandbox"                = "ou-exam-sandboxx"
+      "deny-state-write/policy-staging-sandbox" = "ou-exam-stagingx"
+    }
+    error_message = "deny-state-write は、立ち上げ中のアカウントが無くても Security・Workloads・Sandbox と PolicyStaging の写しに付きます（organization-baseline/ADR-0101 決定10）。"
   }
 }
 
