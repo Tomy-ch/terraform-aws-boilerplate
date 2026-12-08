@@ -24,6 +24,7 @@ required_policies := {
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
+	"deny-detection-stop",
 }
 
 required_ous := {"Workloads", "Prod", "PolicyStaging"}
@@ -777,6 +778,286 @@ vault_condition_shape("StringEquals", keys) if {
 vault_exception_shape(v) if regex.match(`^arn:aws:iam::\*:role/[a-z0-9]+-log-archive-ci-apply$`, v)
 
 vault_exception_shape(v) if v == vault_batch_replication
+
+# 組織の検知を止める操作と隠す操作を拒む SCP（security-tooling/ADR-0201）。例外は security のアカウントの CI の apply の role で、
+# アカウントの ID は plan の security のアカウントから、project は例外の role の名前から読む。
+security_account_id := after(accounts.security.address).id
+
+security_account_id_known if is_string(security_account_id)
+
+deny contains msg if {
+	content("deny-detection-stop")
+	not security_account_id_known
+	msg := "[PLAN-ORG-12] deny-detection-stop の例外に使う security のアカウントの ID が plan で決まりません"
+}
+
+detection_exception_projects contains project if {
+	some s in statements("deny-detection-stop")
+	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
+	m := regex.find_all_string_submatch_n(`^arn:aws:iam::[0-9]{12}:role/([a-z0-9]+)-security-ci-apply$`, v, 1)
+	project := m[0][1]
+}
+
+detection_project := project if {
+	count(detection_exception_projects) == 1
+	some project in detection_exception_projects
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	count(detection_exception_projects) != 1
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の例外の role から project が1つに決まりません（%v）", [detection_exception_projects])
+}
+
+# 文書の中の project は、検査の対象そのものである。plan の policy の名前（<project>-deny-detection-stop）から読んだ project と
+# 一致することを求め、文書の中の project をそろえて書き換えた形を通さない。
+detection_named_project := trim_suffix(name, "-deny-detection-stop") if {
+	name := after(policy_addresses["deny-detection-stop"]).name
+	is_string(name)
+	endswith(name, "-deny-detection-stop")
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	not detection_named_project
+	msg := "[PLAN-ORG-12] deny-detection-stop の名前が plan で決まらないか、<project>-deny-detection-stop の形ではありません"
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	detection_project != detection_named_project
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の例外の role の project %s が、policy の名前の project %s と違います", [detection_project, detection_named_project])
+}
+
+detection_ci_apply := sprintf("arn:aws:iam::%s:role/%s-security-ci-apply", [security_account_id, detection_project]) if is_string(security_account_id)
+
+detection_prefix := sprintf("%s-security-sec-cloudtrail-logs", [detection_project])
+
+detection_resources := {
+	"any": `^\*$`,
+	"trail": sprintf(`^arn:aws:cloudtrail:\*:\*:trail/%s-organization$`, [detection_project]),
+	"log-group": sprintf(`^arn:aws:logs:\*:\*:log-group:%s\*$`, [detection_prefix]),
+	"alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s\*$`, [detection_prefix]),
+	"key": `^arn:aws:kms:\*:\*:key/\*$`,
+	"alias": sprintf(`^arn:aws:kms:\*:\*:alias/%s\*$`, [detection_prefix]),
+	"role": sprintf(`^arn:aws:iam::\*:role/%s\*$`, [detection_prefix]),
+	"notification-rule": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty$`, [detection_project]),
+	"notification-rule-prefix": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty-\*$`, [detection_project]),
+	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-\*$`, [detection_project]),
+	"notification-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-fwd$`, [detection_project]),
+}
+
+# Resource "*" の文が拒んでよいサービス。ほかのサービスの Action を拒むと、sandbox の掃除を妨げる。
+detection_wildcard_services := {"guardduty", "inspector2", "securityhub", "config"}
+
+detection_required contains [a, "any"] if {
+	some a in {
+		"guardduty:createdetector", "guardduty:createfilter", "guardduty:createipset", "guardduty:createtrustedentityset",
+		"guardduty:deletedetector", "guardduty:deletemembers", "guardduty:disassociatefromadministratoraccount",
+		"guardduty:disassociatefrommasteraccount", "guardduty:disassociatemembers", "guardduty:stopmonitoringmembers",
+		"guardduty:updatedetector", "guardduty:updatefilter", "guardduty:updateipset", "guardduty:updatemalwarescansettings",
+		"guardduty:updatememberdetectors", "guardduty:updateorganizationconfiguration", "guardduty:updatetrustedentityset",
+		"inspector2:createfilter", "inspector2:disable", "inspector2:disassociatemember", "inspector2:enable",
+		"inspector2:updateconfiguration", "inspector2:updateec2deepinspectionconfiguration", "inspector2:updatefilter",
+		"inspector2:updateorgec2deepinspectionconfiguration", "inspector2:updateorganizationconfiguration",
+		"securityhub:batchdisablestandards", "securityhub:batchupdateautomationrules",
+		"securityhub:batchupdatestandardscontrolassociations", "securityhub:createautomationrule",
+		"securityhub:createfindingaggregator", "securityhub:deleteconfigurationpolicy", "securityhub:deletefindingaggregator",
+		"securityhub:deletemembers", "securityhub:disableimportfindingsforproduct", "securityhub:disablesecurityhub",
+		"securityhub:disassociatefromadministratoraccount", "securityhub:disassociatefrommasteraccount",
+		"securityhub:disassociatemembers", "securityhub:enablesecurityhub", "securityhub:startconfigurationpolicydisassociation",
+		"securityhub:updateconfigurationpolicy", "securityhub:updatefindingaggregator",
+		"securityhub:updateorganizationconfiguration", "securityhub:updatesecuritycontrol",
+		"securityhub:updatesecurityhubconfiguration", "securityhub:updatestandardscontrol",
+		"config:deleteconfigurationaggregator", "config:putconfigurationaggregator",
+	}
+}
+
+detection_required contains [a, "trail"] if some a in {"cloudtrail:puteventselectors", "cloudtrail:putinsightselectors", "cloudtrail:updatetrail"}
+
+detection_required contains [a, "log-group"] if {
+	some a in {
+		"logs:associatekmskey", "logs:deletedataprotectionpolicy", "logs:deleteloggroup", "logs:deletelogstream",
+		"logs:deletemetricfilter", "logs:deleteretentionpolicy", "logs:disassociatekmskey", "logs:putdataprotectionpolicy",
+		"logs:putloggroupdeletionprotection", "logs:putmetricfilter", "logs:putretentionpolicy", "logs:puttransformer",
+	}
+}
+
+detection_required contains [a, "alarm"] if {
+	some a in {"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putmetricalarm"}
+}
+
+detection_required contains [a, "key"] if some a in {"kms:disablekey", "kms:putkeypolicy", "kms:schedulekeydeletion"}
+
+detection_required contains [a, "alias"] if some a in {"kms:deletealias", "kms:updatealias"}
+
+detection_required contains [a, "role"] if {
+	some a in {
+		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy",
+		"iam:detachrolepolicy", "iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
+	}
+}
+
+detection_required contains [a, kind] if {
+	some kind in {"notification-rule", "notification-rule-prefix"}
+	some a in {"events:deleterule", "events:disablerule", "events:putrule", "events:puttargets", "events:removetargets"}
+}
+
+detection_required contains [a, "notification-alarm"] if {
+	some a in {"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putmetricalarm"}
+}
+
+detection_required contains [a, "notification-role"] if {
+	some a in {
+		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy", "iam:detachrolepolicy",
+		"iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
+	}
+}
+
+detection_unconditional := {["cloudtrail:deletetrail", "trail"], ["cloudtrail:stoplogging", "trail"]}
+
+detection_operators(kind) := {"ArnNotLike", "ForAnyValue:StringLike"} if kind == "key"
+
+detection_operators(kind) := {"ArnNotLike"} if kind != "key"
+
+detection_statement_resource(s, kind) if {
+	some r in lib.as_array(object.get(s, "Resource", []))
+	regex.match(detection_resources[kind], r)
+}
+
+detection_denied contains [a, kind] if {
+	some s in statements("deny-detection-stop")
+	s.Effect == "Deny"
+	some kind, _ in detection_resources
+	detection_statement_resource(s, kind)
+	operators := object.keys(object.get(s, "Condition", {}))
+	count(operators - detection_operators(kind)) == 0
+	every op in detection_operators(kind) {
+		op in operators
+	}
+	every v in lib.as_array(s.Condition.ArnNotLike["aws:PrincipalArn"]) {
+		v == detection_ci_apply
+	}
+	some a in lib.lower_all(object.get(s, "Action", []))
+}
+
+detection_stopped contains [a, kind] if {
+	some s in statements("deny-detection-stop")
+	s.Effect == "Deny"
+	not s.Condition
+	some kind, _ in detection_resources
+	detection_statement_resource(s, kind)
+	some a in lib.lower_all(object.get(s, "Action", []))
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	some pair in (detection_required - detection_denied)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が %s を %s について拒んでいません", pair)
+}
+
+deny contains msg if {
+	content("deny-detection-stop")
+	some pair in (detection_unconditional - detection_stopped)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が %s を %s について条件なしに拒んでいません", pair)
+}
+
+# 決定の Resource に並べて広い Resource を足した文は、必要な組をすべて拒んだまま、決定の外も拒む。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some r in lib.as_array(object.get(s, "Resource", []))
+	not detection_resource_known(r)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [r])
+}
+
+# 文の Resource は、同じサービスの Action ごとに、決定がその Action に組にした Resource でなければならない。ほかの文の Resource
+# （鍵の ARN など）を並べると、必要な組を残したまま、条件の無い広い Resource でその Action を拒める。サービスの違う組は、
+# 要求が当たらないので見ない（通知の文は3つのサービスの Action と Resource を1つの文に持つ）。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some r in lib.as_array(object.get(s, "Resource", []))
+	is_string(r)
+	some a in lib.lower_all(object.get(s, "Action", []))
+	split(r, ":")[2] == split(a, ":")[0]
+	not detection_pair_decided(a, r)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が %s を、決定がその Action に組にしていない Resource %v について拒みます", [a, r])
+}
+
+# 文の Action は、その文の Resource のどれかと、決定の組になっていなければならない。Action に "*" やほかのサービスの
+# Action を足すと、必要な組を残したまま、決定の Resource について決定の外の操作を拒める。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some a in lib.lower_all(object.get(s, "Action", []))
+	not detection_action_decided(s, a)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action %s を拒みます", [a])
+}
+
+detection_action_decided(s, a) if {
+	some r in lib.as_array(object.get(s, "Resource", []))
+	is_string(r)
+	detection_pair_decided(a, r)
+}
+
+# 決定の組を拒む文は、どれも、その種類の条件の演算子をちょうど持たなければならない。正しい文を残したまま、同じ組を
+# 条件なしに（または alias の条件を欠いて）拒む文を足すと、例外の主体も、trail と無関係な鍵も拒める。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some pair in detection_required
+	pair[0] in lib.lower_all(object.get(s, "Action", []))
+	detection_statement_resource(s, pair[1])
+	object.keys(object.get(s, "Condition", {})) != detection_operators(pair[1])
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を %s について、決定の条件の演算子（%v）と違う条件で拒みます", [pair[0], pair[1], detection_operators(pair[1])])
+}
+
+detection_pair_decided(a, r) if {
+	some pair in (detection_required | detection_unconditional)
+	pair[0] == a
+	regex.match(detection_resources[pair[1]], r)
+}
+
+# NotResource は、名指した resource の外をすべて拒むので、Resource の検査を通らずに決定の外を拒める。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	"NotResource" in object.keys(s)
+	msg := "[PLAN-ORG-12] deny-detection-stop の文が NotResource を使っています"
+}
+
+detection_resource_known(r) if {
+	is_string(r)
+	some _, pattern in detection_resources
+	regex.match(pattern, r)
+}
+
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	"*" in lib.as_array(object.get(s, "Resource", []))
+	some a in lib.lower_all(object.get(s, "Action", []))
+	not split(a, ":")[0] in detection_wildcard_services
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の Resource \"*\" の文が、検知のサービスの外の Action %s を拒みます", [a])
+}
+
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some op, keys in object.get(s, "Condition", {})
+	not detection_condition_shape(op, keys)
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の条件 %s が、security のアカウントの CI の apply の role だけを外す形でも、組織の trail の鍵の alias に限る形でもありません", [op])
+}
+
+detection_condition_shape("ArnNotLike", keys) if {
+	object.keys(keys) == {"aws:PrincipalArn"}
+	count(lib.as_array(keys["aws:PrincipalArn"])) > 0
+	every v in lib.as_array(keys["aws:PrincipalArn"]) {
+		v == detection_ci_apply
+	}
+}
+
+detection_condition_shape("ForAnyValue:StringLike", keys) if {
+	object.keys(keys) == {"kms:ResourceAliases"}
+	count(lib.as_array(keys["kms:ResourceAliases"])) > 0
+	every v in lib.as_array(keys["kms:ResourceAliases"]) {
+		v == sprintf("alias/%s*", [detection_prefix])
+	}
+}
 
 deny contains msg if {
 	some env, a in accounts

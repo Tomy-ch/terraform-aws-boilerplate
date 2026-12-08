@@ -16,6 +16,7 @@ mock_provider "aws" {
 }
 
 variables {
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -72,8 +73,8 @@ run "integration_role_in_sandbox" {
       sort(tolist(aws_iam_role_policies_exclusive.this["integration"].policy_names)),
       aws_iam_role_policy_attachments_exclusive.this["integration"].role_name,
       sort(tolist(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns)),
-    ]) == jsonencode(["integration", "tabp-sandbox-ci-integration", ["integration"], "tabp-sandbox-ci-integration", []])
-    error_message = "検証の role が、inline policy の integration だけを持ち、managed policy を持たない排他になっていません。"
+    ]) == jsonencode(["integration", "tabp-sandbox-ci-integration", ["integration"], "tabp-sandbox-ci-integration", ["arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence", "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-integration-audit-evidence-2"]])
+    error_message = "検証の role が、inline policy の integration と、usecase ごとの customer managed policy だけを持つ排他になっていません。"
   }
 
   assert {
@@ -151,6 +152,14 @@ run "integration_role_in_sandbox" {
         },
         { Sid = "IamListRoles", Effect = "Allow", Action = "iam:ListRoles", Resource = "*" },
         { Sid = "DenyResidentIam", Effect = "Deny", Action = "*", Resource = ["arn:aws:iam::111111111111:role/tabp-*", "arn:aws:iam::111111111111:policy/tabp-*"] },
+        {
+          Sid      = "DenyResidentLogs"
+          Effect   = "Deny"
+          Action   = "*"
+          Resource = ["arn:aws:logs:*:111111111111:log-group:tabp-*", "arn:aws:logs:*:111111111111:delivery-source:tabp-*", "arn:aws:logs:*:111111111111:delivery-destination:tabp-*"]
+        },
+        { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudwatch:*:111111111111:alarm:tabp-*" },
+        { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudtrail:*:111111111111:trail/tabp-*" },
       ]
     }
     error_message = "検証の role の inline policy が、決定23 の文の並びになっていません。"
@@ -179,7 +188,7 @@ run "integration_role_in_sandbox" {
     error_message = "検証の role が、role への権限の付与・boundary の付け外し・PassRole・alias の付け替え・暗号操作のどれかを許しています。"
   }
 
-  # 検証の driver が複製へ送る aws の要求（scripts/replica-test/probe.go と residue.go の argv）の Action。常駐への否定の
+  # 検証の driver が複製へ送る aws の要求（scripts/replica-test と scripts/replica-probe-state-backend の argv）の Action。常駐への否定の
   # 確かめの要求（get-bucket-tagging・get-role・常駐の鍵への untag-resource）は Deny が拒むので、ここに入れない。
   assert {
     condition = alltrue([
@@ -203,8 +212,11 @@ run "integration_role_in_sandbox" {
       DenyResidentAliasChange = null
       DenyLockoutSafetyBypass = { Bool = { "kms:BypassPolicyLockoutSafetyCheck" = "true" } }
       DenyResidentIam         = null
+      DenyResidentLogs        = null
+      DenyResidentAlarms      = null
+      DenyResidentTrails      = null
     }
-    error_message = "検証の role の Deny の条件が、S3・IAM・常駐の alias は条件なし、常駐の鍵は kms:ResourceAliases の ForAnyValue:StringLike になっていません。"
+    error_message = "検証の role の Deny の条件が、S3・IAM・Logs・alarm・trail・常駐の alias は条件なし、常駐の鍵は kms:ResourceAliases の ForAnyValue:StringLike になっていません。"
   }
 
   assert {
@@ -397,4 +409,209 @@ run "policy_length_sandbox" {
     condition     = length(aws_iam_policy.integration_boundary[0].policy) <= 6144
     error_message = "境界の入力で、複製の role の boundary が 6,144 文字を超えています。"
   }
+}
+
+# 複製の名前の形と鍵の tag の条件は、入力の接頭辞から組む。字面の itsb を持つ文が残ると、接頭辞を変えた usecase の複製に届かない。
+run "replica_prefix_follows_input" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itzz", audit-evidence = "itae" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : [
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : !strcontains(r, "itsb")
+        ]
+      ]
+    ]))
+    error_message = "接頭辞の入力を変えても、検証の role か掃除の role の文の Resource に itsb が残っています。"
+  }
+
+  assert {
+    condition = length(flatten([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : [
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : r if strcontains(r, "itzz*-sandbox-")
+        ] if st.Effect == "Allow"
+      ]
+    ])) == 25
+    error_message = "検証の role と掃除の role の Allow の、複製の名前の Resource（Bucket・object・alias・role）が、入力の接頭辞で 25 件（検証の role 13、掃除の role 12）になっていません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in [aws_iam_role_policy.this["integration"].policy, aws_iam_role_policy.this["cleanup"].policy] : toset(flatten([
+        for st in jsondecode(doc).Statement : [
+          for r in flatten([st.Resource]) : r if strcontains(r, "itzz")
+        ] if st.Effect == "Allow"
+        ])) == toset(concat(
+        [for n in ["tfstate", "tfplan", "tfapply"] : "arn:aws:s3:::itzz*-sandbox-${n}-111111111111-ap-northeast-1-an"],
+        [for n in ["tfstate", "tfplan", "tfapply"] : "arn:aws:s3:::itzz*-sandbox-${n}-111111111111-ap-northeast-1-an/*"],
+        [for n in ["tfstate", "tfoutput"] : "arn:aws:kms:ap-northeast-1:111111111111:alias/itzz*-sandbox-${n}"],
+        ["arn:aws:iam::111111111111:role/itzz*-sandbox-ci-*"],
+      ))
+    ])
+    error_message = "検証の role か掃除の role の Allow の、入力の接頭辞を持つ Resource が、複製の3つの Bucket・その object・2つの alias・role の9つの ARN とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = [
+      for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itzz*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]
+    error_message = "掃除の role の鍵の2文の run の tag の条件が、入力の接頭辞になっていません。"
+  }
+}
+
+run "rejects_overlapping_replica_prefixes" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsbx" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_equal_replica_prefixes" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itsb" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_malformed_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb1", audit-evidence = "itae" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_one_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "i", audit-evidence = "aeit" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_nine_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsbitsbx", audit-evidence = "itae" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_uppercase_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "ITSB", audit-evidence = "itae" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_malformed_replica_usecase" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", "Other" = "itzz" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_state_backend" {
+  command = plan
+
+  variables {
+    replica_prefixes = { audit-evidence = "itae", other = "itzz" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_audit_evidence" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", other = "itzz" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "accepts_two_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "it", audit-evidence = "aeit" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition     = contains(flatten([for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Resource if st.Sid == "RemoveReplicaRoles"]), "arn:aws:iam::111111111111:role/it*-sandbox-ci-*")
+    error_message = "2文字の接頭辞で、掃除の role の複製の role の Resource を組めていません。"
+  }
+}
+
+run "accepts_eight_letter_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsbitsb", audit-evidence = "itae" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "111111111111" }
+  }
+
+  assert {
+    condition     = contains(flatten([for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Resource if st.Sid == "RemoveReplicaRoles"]), "arn:aws:iam::111111111111:role/itsbitsb*-sandbox-ci-*")
+    error_message = "8文字の接頭辞で、掃除の role の複製の role の Resource を組めていません。"
+  }
+}
+
+run "rejects_replica_prefix_without_statements" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz" }
+  }
+
+  expect_failures = [aws_iam_role_policy.this]
+}
+
+run "rejects_missing_replica_prefix" {
+  command = plan
+
+  variables {
+    replica_prefixes = {}
+  }
+
+  expect_failures = [var.replica_prefixes]
 }

@@ -139,7 +139,7 @@ jobs:
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:
-          tools: aqua:open-policy-agent/conftest go
+          tools: aqua:open-policy-agent/conftest aqua:open-policy-agent/opa go
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Detect infrastructure code
@@ -302,7 +302,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # go: tf-local と replica-test は scripts/ からビルドする。
+      # go: tf-local・replica-test・replica-probe-state-backend は scripts/ からビルドする。
       - name: Setup mise and required tools
         uses: ./.github/actions/setup-mise
         with:

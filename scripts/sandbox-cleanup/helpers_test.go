@@ -172,7 +172,6 @@ func scheduleCLIArgs(work string) []string {
 	return []string{"schedule-keys", "-profile", profile, "-work", work}
 }
 
-// validGuard は、guard が書く形の確認の記録。
 func validGuard() guardRecord {
 	return guardRecord{
 		Region: region, Profile: profile, Project: project, Account: sandbox,
@@ -193,11 +192,17 @@ func writeGuard(t *testing.T, work string, g guardRecord) {
 	require.NoError(t, os.WriteFile(filepath.Join(work, guardFile), raw, 0o600))
 }
 
+func setKinds() map[string]string {
+	return map[string]string{"s3-bucket": "nuke", "kms-key": "schedule", "kms-alias": "nuke", "iam-role": "nuke"}
+}
+
 func validSet() leftover.Set {
 	return leftover.Set{
-		GeneratedAt: now.Add(-time.Minute),
-		Region:      region, Buckets: []string{bucket, bucket2}, Roles: []string{role},
-		Aliases: []leftover.Alias{{Name: aliasName, Target: keyID}}, Keys: []string{keyID}, Undeletable: map[string]int{}, Tags: setTags(),
+		GeneratedAt: now.Add(-time.Minute), Region: region, Kinds: setKinds(),
+		Deletable: map[string][]string{
+			"s3-bucket": {bucket, bucket2}, "iam-role": {role}, "kms-alias": {aliasName}, "kms-key": {keyID},
+		},
+		AliasTargets: map[string]string{aliasName: keyID}, Undeletable: map[string]int{}, Tags: setTags(),
 	}
 }
 
@@ -206,7 +211,11 @@ func setTags() leftover.Tags {
 }
 
 func emptySet() leftover.Set {
-	return leftover.Set{GeneratedAt: now.Add(-time.Minute), Region: region, Buckets: []string{}, Roles: []string{}, Aliases: []leftover.Alias{}, Keys: []string{}, Undeletable: map[string]int{}, Tags: setTags()}
+	return leftover.Set{
+		GeneratedAt: now.Add(-time.Minute), Region: region, Kinds: setKinds(),
+		Deletable:    map[string][]string{"s3-bucket": {}, "iam-role": {}, "kms-alias": {}, "kms-key": {}},
+		AliasTargets: map[string]string{}, Undeletable: map[string]int{}, Tags: setTags(),
+	}
 }
 
 // setDigest は、照合が s を書いた作業ファイルのバイト列の SHA-256（16進）。
@@ -309,7 +318,6 @@ func residentLockDeny() string {
 	})
 }
 
-// residentScan は、常駐の資源の列挙が出す行の全体 —— 残すべき資源の行と、常駐の Bucket の GetObjectLockConfiguration の拒否の行。
 func residentScan() []string {
 	return append(residents(), residentLockDeny())
 }
@@ -491,7 +499,6 @@ func completeLine(failed, skipped, finished int) string {
 	return info("Nuke complete: x\n", map[string]any{"failed": failed, "skipped": skipped, "finished": finished})
 }
 
-// removedRun は、validSet の消してよい識別子をすべて消した、削除の mode の出力の全体。
 func removedRun() string {
 	return removeRun(append(residentScan(), removals()...), removalPhase("pending", "waiting", "finished"), []string{completeLine(0, residentCount(), 4)})
 }

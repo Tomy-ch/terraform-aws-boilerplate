@@ -116,7 +116,7 @@ unsupported:
 - 段2 の突合: 人が実 AWS で `terraform plan` を実行し、取り込んだ resource に変更と破棄が0件で、追加が段1 で作らないものだけであることを確かめる（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定8）。plan の取り込みと追加の一覧は、`make bootstrap-check-plan` が期待値（`docs/setup/scripts/check-plan.expected`）と突き合わせる。期待値が管理アカウントの identity root の HCL の import と追加の address と一致することは、CI の `make check-plan-expected` が mock の plan で見る。期待値が `modules/s3` の resource のうち段1 の CLI が作るもの（既定の暗号化を除く）をすべて覆っていること、`import` block の id が正しいこと、取り込んだ resource に変更が無いことを見る自動の検査は無く、この plan だけが見る
 - 実環境テストの形: [ADR-0401](../../docs/adr/0401-testing-policy.md) 決定14 の「常駐する実体を持つが、同じ構成の複製を作れる」に当たる。実行ごとに sandbox へ複製を作り、apply→検証→destroy して、期待残存との照合で余剰0件を確かめる。複製は常駐する Bucket と backend・名前・鍵を共有しない
 
-複製のテストは、検証の fixture（`tests/integration/replica/`・`backend-write/`）を検証の driver（`scripts/replica-test`）が apply し、確かめ、destroy し、残りを期待残存（`scripts/replica-test/expected/state-backend.json`）と照らす。入口は `make ci-test-sandbox-state-backend` で、workflow `terraform-test-sandbox.yaml` が1日1回の schedule と手動の起動で走らせる。1日1回では削除待ちの鍵が定常で約30本残るが、削除の予定に入った鍵に料金は掛からない（[AWS KMS の料金](https://aws.amazon.com/kms/pricing/)）。
+複製のテストは、検証の fixture `tests/integration/replica/` を検証の driver（`scripts/replica-test`）が apply し、state-backend の検証の中身（`scripts/replica-probe-state-backend`）が、複製の state Bucket を backend に fixture `backend-write/` を apply して確かめ、検証の driver が destroy し、残りを期待残存（`scripts/replica-test/expected/state-backend.json`）と照らす。入口は `make ci-test-sandbox-state-backend` で、workflow `terraform-test-sandbox.yaml` が1日1回の schedule と手動の起動で走らせる。1日1回では削除待ちの鍵が定常で約30本残るが、削除の予定に入った鍵に料金は掛からない（[AWS KMS の料金](https://aws.amazon.com/kms/pricing/)）。
 
 故障モードと、それを見るもの:
 

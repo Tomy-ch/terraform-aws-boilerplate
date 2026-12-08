@@ -169,6 +169,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["deny-detection-stop"]
+  override_during = plan
+  values          = { id = "p-denydetectionstop" }
+}
+
+override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_policy.this["deny-root-user"]
   override_during = plan
   values          = { id = "p-denyrootuser" }
