@@ -109,6 +109,52 @@ func Test_steps(t *testing.T) {
 		}
 	})
 
+	t.Run("枠を通して段を呼ぶと、段の失敗の固定の文を、伏せずに出す", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct {
+			argv []string
+			set  func(t *testing.T) *harness
+			want string
+		}{
+			"e2e": {
+				argv: []string{"e2e", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region},
+				set: func(t *testing.T) *harness {
+					t.Helper()
+
+					h := newHarness(t, e2eResponses(t)).withRecord(t, testRecord())
+					h.fs.FailWrite[probePath] = true
+
+					return h
+				},
+				want: "要求の本文を書けません",
+			},
+			"deny": {
+				argv: []string{"deny", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region, "-resident", residentName},
+				set: func(t *testing.T) *harness {
+					t.Helper()
+
+					r := denyResponses(t)
+					r["kms describe-key alias/tabp-sandbox-tfstate"] = replicatest.Result{Out: toJSON(t, map[string]any{"KeyMetadata": map[string]string{"KeyId": ownKey, "Arn": ownKeyARN}})}
+
+					return newHarness(t, r).withRecord(t, testRecord())
+				},
+				want: "常駐の alias がこの run の鍵を指す",
+			},
+		} {
+			h := c.set(t)
+
+			var out bytes.Buffer
+
+			h.env.Stdout = &out
+
+			assert.Equal(t, 2, replica.Main(tool, steps(), c.argv, h.env), name)
+			assert.Contains(t, out.String(), c.want+": "+replica.ErrPrecondition.Error()+"\n", name)
+			assert.NotContains(t, out.String(), replica.Withheld, name)
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
+		}
+	})
+
 	t.Run("枠を通して段を呼ぶと、前提の無い段は何も起動せず、結果に 2 を置く", func(t *testing.T) {
 		t.Parallel()
 

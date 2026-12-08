@@ -244,6 +244,20 @@ func Test_job_leftoversReport(t *testing.T) {
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	})
 
+	t.Run("-out の directory の名前が、公開できない形に当たっても、報告の path の行を出す（端末の行は検査に通さない）", func(t *testing.T) {
+		t.Parallel()
+
+		h, _ := reportHarness(t, destroyed(t))
+		dir := filepath.Join(t.TempDir(), "vpc-deadbeef")
+		require.True(t, replica.Unpublishable(dir, ""))
+
+		var out bytes.Buffer
+		require.Equal(t, 0, execute(reportArgs(dir), &out, h.d), out.String())
+		assert.Contains(t, out.String(), "報告: "+filepath.Join(dir, reportFile)+"\n")
+		assert.NotContains(t, out.String(), replica.Withheld)
+		assert.FileExists(t, filepath.Join(dir, reportFile))
+	})
+
 	t.Run("入口は -out と -resident を要り、-work を受けない", func(t *testing.T) {
 		t.Parallel()
 
