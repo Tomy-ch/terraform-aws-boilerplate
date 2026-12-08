@@ -27,7 +27,7 @@ func Test_enumerate(t *testing.T) {
 		r["iam list-roles"] = names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply", thisRun+"-sandbox-ci-plan")
 		f := replicatest.NewFakeAWS(t, r)
 
-		inv, err := enumerate(f.Run, testDecl(t), region)
+		inv, err := enumerate(f.Run, testDecl(t), region, nil)
 		require.NoError(t, err)
 		assert.Equal(t, []string{thisRun + "-sandbox-tfstate-111111111111-ap-northeast-1-an"}, inv.buckets)
 		assert.Empty(t, inv.aliases)
@@ -61,7 +61,7 @@ func Test_enumerate(t *testing.T) {
 			r := destroyed(t)
 			r[call] = replicatest.Result{Out: `{"` + list + `":[]}`}
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 	}
@@ -73,7 +73,7 @@ func Test_enumerate(t *testing.T) {
 			r := destroyed(t)
 			r[call] = replicatest.Result{Err: replica.ErrAWS}
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrAWS)
 		})
 	}
@@ -910,6 +910,26 @@ func Test_checkRecorded(t *testing.T) {
 		assert.Equal(t, "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=11\n", out)
 	})
 
+	t.Run("照らす名前と鍵が記録に無ければ（ID で見分ける種類だけの宣言）、通った行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, inv := range map[string]inventory{"VPC が見える": {tagged: map[string][]ec2Item{"vpc": items(netVPC)}}, "VPC が消えた": {}} {
+			out, err := runCheck(t, func(r *replica.Report) { checkRecorded(r, vpcOnlyDecl(t), vpcOnlyRecord(), inv, netRun) })
+			require.NoError(t, err, name)
+			assert.Empty(t, out, name)
+		}
+	})
+
+	t.Run("ID で見分ける種類と名前の種類を持つ宣言は、照らした名前の数だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			checkRecorded(r, networkDecl(t), netRecord(), inventory{topics: []string{netTopic}}, netRun)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=1\n", out)
+	})
+
 	for name, c := range map[string]struct {
 		edit     func(inv *inventory)
 		resource string
@@ -1092,7 +1112,7 @@ func Test_sumValues(t *testing.T) {
 	}
 }
 
-const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,"fixture_vars":[],
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-audit","output":"bucket_name"}],"delete":"none"},
 "log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"},
 "log-delivery-source":{"names":[{"name":"sandbox-audit-access-log","output":"source_name"}],"delete":"none"},
@@ -1102,7 +1122,7 @@ const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_
 "residue":[],"probes":["retention"],"destroy":["clean"]}`
 
 // keyedNoDeleteJSON は、消さない鍵と、空の一覧を受ける種類を一緒に宣言する。
-const keyedNoDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+const keyedNoDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,"fixture_vars":[],
 "kinds":{"kms-key":{"keys":[{"arn_output":"key_arn","id_output":"key_id"}],"delete":"none"},
 "log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"}},
 "residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
@@ -1150,7 +1170,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 		r["cloudtrail describe-trails"] = names(t, "trailList", "Name", "tabp-org", noDeleteRun+"-sandbox-audit-it")
 		f := replicatest.NewFakeAWS(t, r)
 
-		inv, err := enumerate(f.Run, noDeleteDecl(t), region)
+		inv, err := enumerate(f.Run, noDeleteDecl(t), region, nil)
 		require.NoError(t, err)
 		assert.Empty(t, inv.buckets)
 		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-access-log", noDeletePast + "-sandbox-audit-access-log"}, inv.logGroups)
@@ -1173,7 +1193,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 	t.Run("足した種類の一覧がどれも空でも、列挙は通る（空の裏づけは residue が持つ）", func(t *testing.T) {
 		t.Parallel()
 
-		inv, err := enumerate(replicatest.NewFakeAWS(t, noDeleteEmpty(t)).Run, noDeleteDecl(t), region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, noDeleteEmpty(t)).Run, noDeleteDecl(t), region, nil)
 		require.NoError(t, err)
 
 		for _, k := range namedKinds(noDeleteDecl(t)) {
@@ -1191,7 +1211,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 			r := noDeleteEmpty(t)
 			r[call] = replicatest.Result{Out: `{}`}
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrResponse)
 		})
 
@@ -1201,7 +1221,7 @@ func Test_enumerate_addedKinds(t *testing.T) {
 			r := noDeleteEmpty(t)
 			r[call] = replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "Describe", "x:Describe", "identity-based"))
 
-			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region)
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region, nil)
 			require.ErrorIs(t, err, replica.ErrAWS)
 		})
 	}
