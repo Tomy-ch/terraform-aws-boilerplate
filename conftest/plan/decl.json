@@ -923,6 +923,9 @@
         ],
         "deny-bootstrap-role": [],
         "deny-state-write": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ],
         "protect-governance-roles": [
