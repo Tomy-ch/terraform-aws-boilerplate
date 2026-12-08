@@ -23,15 +23,17 @@ type Result struct {
 	Err error
 }
 
-// FakeAWS は、呼び出しを Calls に控え、Responses の key（引数の最初の2語と、keyFlags の値を出てくる順に空白で
-// 繋いだもの）に当たる応答を返す。Queue に同じ key の応答の列があれば、そちらを先頭から返す。当たらない呼び出しは
-// テストを失敗させる。
+// FakeAWS は、呼び出しを Calls（引数を空白で繋いだもの）と CallArgs（引数の列のまま）に控え、Responses の key に当たる応答を
+// 返す。key は2通りで、引数の全部を空白で繋いだもの（filter の名前と値・名指しの flag と ID・region まで合う要求にだけ答える）を
+// 先に引き、無ければ、引数の最初の2語と keyFlags の値を出てくる順に空白で繋いだものを引く。Queue に同じ key の応答の列が
+// あれば、そちらを先頭から返す。当たらない呼び出しはテストを失敗させる。
 type FakeAWS struct {
 	t         testing.TB
 	Responses map[string]Result
 	Queue     map[string][]Result
 	mu        sync.Mutex
 	Calls     []string
+	CallArgs  [][]string
 }
 
 // keyFlags は、FakeAWS の key に値を入れる flag。
@@ -58,14 +60,27 @@ func (f *FakeAWS) Run(args ...string) ([]byte, error) {
 		}
 	}
 
-	key := strings.Join(parts, " ")
+	whole := strings.Join(args, " ")
 
 	f.mu.Lock()
-	f.Calls = append(f.Calls, strings.Join(args, " "))
+	f.Calls = append(f.Calls, whole)
+	f.CallArgs = append(f.CallArgs, slices.Clone(args))
 
-	r, ok := f.Responses[key]
-	if q := f.Queue[key]; len(q) > 0 {
-		r, ok, f.Queue[key] = q[0], true, q[1:]
+	var (
+		r  Result
+		ok bool
+	)
+
+	for _, key := range []string{whole, strings.Join(parts, " ")} {
+		if q := f.Queue[key]; len(q) > 0 {
+			r, ok, f.Queue[key] = q[0], true, q[1:]
+
+			break
+		}
+
+		if r, ok = f.Responses[key]; ok {
+			break
+		}
 	}
 	f.mu.Unlock()
 
