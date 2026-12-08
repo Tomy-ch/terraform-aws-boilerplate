@@ -23,11 +23,10 @@ type leftoversReport struct {
 }
 
 // leftoversReport は、照合と同じ列挙と分類で、消してよい余剰と消さない余剰の識別子と理由を、-out のディレクトリ
-// （所有者だけが入れる 0700）の reportFile（0600）へ書きます。公開の面（端末）には種類ごとの件数と報告の path だけを出し、
-// 消さない余剰があれば NG にする。aws は読み取りだけを起動する。-out が所有者のほかに開いたディレクトリか、ディレクトリで
-// なければ書かない。置き場を確かめた後、列挙の前に前の報告を消す —— 呼び出し元が sandbox でないか、列挙か書き込みが
-// 失敗した起動は、前の起動の報告を固定の path に残さない。呼び出し元のアカウントが sandbox（account alias が
-// `<-resident>-sandbox-<アカウントの ID>` の1つだけ）でなければ、列挙せずに replica.ErrPrecondition にする。
+// （privateDir）の reportFile（0600）へ書きます。公開の面（端末）には種類ごとの件数と報告の path だけを出し、消さない余剰が
+// あれば NG にする。aws は読み取りだけを起動する。置き場（privateDir）を確かめた後、呼び出し元のアカウント（sandboxCaller）を
+// 確かめる前に、前の報告を消す —— 呼び出し元の確かめか、列挙か、書き込みが失敗した起動は、前の起動の報告を固定の path に
+// 残さない。
 func (j *job) leftoversReport() error {
 	if err := j.privateDir(j.o.out); err != nil {
 		return err
@@ -42,7 +41,7 @@ func (j *job) leftoversReport() error {
 		return err
 	}
 
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region, memberVPCs(nil, ""))
 	if err != nil {
 		return err
 	}
@@ -76,8 +75,10 @@ func (j *job) leftoversReport() error {
 	// 報告は正の対照を持たない。空の一覧を受ける種類の空は、別の region を指した起動や、拒否が黙って空にした列挙と区別できない。
 	unproven := false
 
-	for _, k := range namedKinds(j.decl) {
-		if k.EmptyOK && len(inv.names(k.Name)) == 0 {
+	for _, name := range j.decl.DeclaredKinds() {
+		k, _ := replica.LookupKind(name)
+
+		if k.EmptyOK && len(inv.names(k.Name))+len(inv.found(k.Name)) == 0 {
 			j.r.Line("⚠️ 空の列挙を「残っていない」と数えない（この報告は正の対照を持たない）", residueFields(k.Name, "", 0))
 
 			unproven = true

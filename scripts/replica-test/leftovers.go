@@ -85,6 +85,8 @@ type held struct {
 // 問わない —— 掃除は検証の後に同じ workflow の group で直列に走るので、走っている run の複製は無い。
 //
 //   - 宣言の消し方が none の種類: 列挙して数えるが、どれも消さない
+//   - ID で見分ける種類（消し方は none だけ）: tag の列挙と所属の列挙のどちらかに出たものを、同じ ID を1回だけ数え、VPC が
+//     一緒に作るものも除かずに載せる
 //   - Bucket と role: 名前が複製の形に当たれば消してよい。当たらない接頭辞の資源は消さない
 //   - 鍵: usecase の tag を持ち run の tag が複製の形の鍵のうち、宣言の状態（削除待ち）でないものは、削除の予約をしてよい。
 //     削除待ちのうち run ごとに宣言の `kms-key` の本数を超えた分と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）。
@@ -135,6 +137,12 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		}
 
 		slices.Sort(set.Deletable[k.Name])
+	}
+
+	for _, k := range idKinds(d) {
+		for _, it := range inv.found(k.Name) {
+			hold(k.Name, it.id, it.state, heldNoDelete)
+		}
 	}
 
 	owned := map[string]bool{}
@@ -195,7 +203,7 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 // 種類ごとの件数だけを出す。消さない余剰があれば NG（1）にするが、作業ファイルは書く —— 掃除は消せる分を消す。前の起動の
 // 作業ファイルと結果は、run が resetLeftovers で先に消している。
 func (j *job) leftovers() error {
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region, nil)
 	if err != nil {
 		return err
 	}

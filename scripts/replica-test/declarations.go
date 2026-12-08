@@ -51,11 +51,13 @@ type kindPin struct {
 // 照合・検証の段を、赤にせずに減らす。そのため正本をここに持ち、実物の宣言と照らす。
 var stateBackend = struct {
 	projectMaxLength int
+	fixtureVars      []string
 	kinds            map[string]kindPin
 	residue          []replica.Residue
 	probes           []string
 }{
 	projectMaxLength: 16,
+	fixtureVars:      []string{replica.FixtureVarIntegrationRoleARN, replica.FixtureVarPermissionsBoundaryARN},
 	kinds: map[string]kindPin{
 		"s3-bucket": {3, replica.DeleteNuke}, "kms-key": {2, replica.DeleteSchedule},
 		"kms-alias": {2, replica.DeleteNuke}, "iam-role": {4, replica.DeleteNuke},
@@ -74,9 +76,10 @@ var stateBackend = struct {
 //     usecase は、期限つきの名指しの一覧（pendingFile）に在るものだけを受ける
 //   - usecase の集合は、ci.mk の検証の入口の usecase の集合と同じ。消す種類を宣言する usecase の集合は、掃除の入口の usecase の集合と同じ
 //   - usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture がすべて宣言している
+//   - その fixture の variable の集合は、project と、宣言の fixture_vars とちょうど同じ
 //   - ci.mk の `CI_TEST_PROBES_<usecase>` が呼ぶ段は、宣言の probes と同じ名前で同じ順。検証の中身の binary の directory が在る
 //   - 版を消す destroy の3段を宣言できるのは state-backend だけ（記録が無いときに run の接頭辞の Bucket を列挙して消す段）
-//   - state-backend の宣言は、stateBackend の値（project の上限、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
+//   - state-backend の宣言は、stateBackend の値（project の上限、fixture の入力、種類ごとの数と消し方、期待残存、検証の段、destroy の3段）を持つ
 func (j *job) declarations() error {
 	dir := filepath.Join(j.o.repo, declarationsDir)
 
@@ -153,9 +156,9 @@ func (j *job) checkDeclaration(d declaration) {
 		kinds[kind] = kindPin{d.Count(kind), kd.Delete}
 	}
 
-	if d.ProjectMaxLength != stateBackend.projectMaxLength || !maps.Equal(kinds, stateBackend.kinds) ||
+	if d.ProjectMaxLength != stateBackend.projectMaxLength || !sameSet(d.FixtureVars, stateBackend.fixtureVars) || !maps.Equal(kinds, stateBackend.kinds) ||
 		!slices.Equal(d.Residue, stateBackend.residue) || !slices.Equal(d.Probes, stateBackend.probes) || !d.DestroysVersions() {
-		j.r.Fail("state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
+		j.r.Fail("state-backend の宣言が、driver の持つ値（project の上限 16、fixture の入力 2、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う")
 	}
 }
 
@@ -249,8 +252,10 @@ func stripMakeComment(line string) string {
 }
 
 // checkFixture は、usecase の検証の fixture の directory が在り、宣言が名指す output を、その fixture の .tf がすべて宣言している
-// ことを確かめます（宣言の output の名前の誤りを、実環境の apply より前に拾う）。.tf は HCL として解釈し、最上位の output の
-// block だけを数える。解釈できない .tf は NG にする。
+// ことと、fixture の variable の集合が、project と宣言の fixture_vars とちょうど同じことを確かめます（宣言の名前の誤りを、
+// 実環境の apply より前に拾う。driver は、宣言の fixture_vars の -var だけを渡し、渡さない variable は入力を待たずに落ちる）。
+// .tf は HCL として解釈し、最上位の、label が1つの output と variable の block だけを数える。解釈できない .tf は NG にする。
+// 名前が .tf.json で終わる file が在れば NG にする（Terraform は読むが、ここは数えない）。
 func (j *job) checkFixture(d declaration) {
 	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")
 
@@ -261,9 +266,15 @@ func (j *job) checkFixture(d declaration) {
 		return
 	}
 
-	declared := map[string]bool{}
+	declared, variables := map[string]bool{}, []string{}
 
 	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".tf.json") {
+			j.r.Fail("usecase の検証の fixture が .tf.json を持つ（variable と output を数えられない）: " + d.Usecase)
+
+			return
+		}
+
 		if e.IsDir() || !loadedByTerraform(e.Name()) {
 			continue
 		}
@@ -287,6 +298,10 @@ func (j *job) checkFixture(d declaration) {
 			if b.Type == "output" && len(b.Labels) == 1 {
 				declared[b.Labels[0]] = true
 			}
+
+			if b.Type == "variable" && len(b.Labels) == 1 {
+				variables = append(variables, b.Labels[0])
+			}
 		}
 	}
 
@@ -297,6 +312,29 @@ func (j *job) checkFixture(d declaration) {
 			return
 		}
 	}
+
+	wanted := append([]string{"project"}, d.FixtureVars...)
+
+	for _, name := range wanted {
+		if !slices.Contains(variables, name) {
+			j.r.Fail("project か、宣言の fixture_vars の variable を、検証の fixture が宣言していない: " + d.Usecase)
+
+			return
+		}
+	}
+
+	for _, name := range variables {
+		if !slices.Contains(wanted, name) {
+			j.r.Fail("検証の fixture が、project と宣言の fixture_vars のほかの variable を宣言している: " + d.Usecase)
+
+			return
+		}
+	}
+}
+
+// sameSet は、a と b が、順を問わず同じ要素を持つかを返します。
+func sameSet(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // loadedByTerraform は、directory の中の名前 name の file を、Terraform が module の設定として読むかを返します。
@@ -407,9 +445,8 @@ func decodePending(raw json.RawMessage) (pendingUsecase, bool) {
 
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
 // 確かめます。表に在って宣言の無い usecase は、名指しの一覧（readPending）に在るものだけを受け、一覧の名前が、宣言を持つか、
-// 表に無いか、期限を過ぎたか、期限が今日から pendingMonths か月より先なら NG にする（宣言を足した変更と、表から外した変更が、
-// 一覧に名前を残さない。期限の無い迂回にしない）。NG の名前は表から引かない。Policy Test の宣言を読めないか、表が無ければ
-// replica.ErrPrecondition にする。
+// 表に無いか、期限を過ぎたか、期限が今日から pendingMonths か月より先なら NG にする。NG の名前は表から引かない。Policy Test の
+// 宣言を読めないか、表が無ければ replica.ErrPrecondition にする。
 func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	pending, err := j.readPending()
 	if err != nil {
