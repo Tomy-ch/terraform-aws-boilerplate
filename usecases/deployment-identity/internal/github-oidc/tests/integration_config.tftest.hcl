@@ -134,7 +134,28 @@ run "config_role_in_sandbox" {
         },
         { Sid = "ManageReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = ["arn:aws:kms:ap-northeast-1:111111111111:alias/itab*-sandbox-config", "arn:aws:kms:ap-northeast-1:111111111111:key/*"] },
         { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
-        { Sid = "ManageConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:DeleteServiceLinkedRole", "iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:TagRole"], Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig" },
+        { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig" },
+        {
+          Sid      = "TagConfigServiceLinkedRole"
+          Effect   = "Allow"
+          Action   = "iam:TagRole"
+          Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "itab*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "account-baseline" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
+        },
+        {
+          Sid      = "DeleteConfigServiceLinkedRole"
+          Effect   = "Allow"
+          Action   = "iam:DeleteServiceLinkedRole"
+          Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
+          Condition = {
+            StringLike   = { "aws:ResourceTag/tabp:run" = "itab*" }
+            StringEquals = { "aws:ResourceTag/tabp:usecase" = "account-baseline" }
+          }
+        },
         { Sid = "PassConfigServiceLinkedRole", Effect = "Allow", Action = "iam:PassRole", Resource = "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", Condition = { StringEquals = { "iam:PassedToService" = "config.amazonaws.com" } } },
         { Sid = "ReadConfigRecorders", Effect = "Allow", Action = ["config:DescribeConfigurationRecorderStatus", "config:DescribeConfigurationRecorders"], Resource = "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/*" },
         { Sid = "ManageConfigRecorders", Effect = "Allow", Action = ["config:DeleteConfigurationRecorder", "config:PutConfigurationRecorder", "config:StartConfigurationRecorder", "config:StopConfigurationRecorder"], Resource = "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/*" },
@@ -206,19 +227,35 @@ run "config_role_follows_inputs" {
   }
 
   assert {
-    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => s.Resource if contains(["CreateReplicaBuckets", "ManageReplicaObjects", "ManageReplicaKeyAliases", "ManageConfigRecorders", "ManageConfigServiceLinkedRole", "DenyResidentIam"], s.Sid) }) == jsonencode({
-      CreateReplicaBuckets          = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an"
-      DenyResidentIam               = ["arn:aws:iam::222222222222:role/other-*", "arn:aws:iam::222222222222:policy/other-*"]
-      ManageConfigRecorders         = "arn:aws:config:*:222222222222:configuration-recorder/zzcfg*-sandbox/*"
-      ManageConfigServiceLinkedRole = "arn:aws:iam::222222222222:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
-      ManageReplicaKeyAliases       = ["arn:aws:kms:us-west-2:222222222222:alias/zzcfg*-sandbox-config", "arn:aws:kms:us-west-2:222222222222:key/*"]
-      ManageReplicaObjects          = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an/*"
+    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => s.Resource if contains(["CreateReplicaBuckets", "ManageReplicaObjects", "ManageReplicaKeyAliases", "ManageConfigRecorders", "ReadConfigServiceLinkedRole", "DenyResidentIam"], s.Sid) }) == jsonencode({
+      CreateReplicaBuckets        = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an"
+      DenyResidentIam             = ["arn:aws:iam::222222222222:role/other-*", "arn:aws:iam::222222222222:policy/other-*"]
+      ManageConfigRecorders       = "arn:aws:config:*:222222222222:configuration-recorder/zzcfg*-sandbox/*"
+      ManageReplicaKeyAliases     = ["arn:aws:kms:us-west-2:222222222222:alias/zzcfg*-sandbox-config", "arn:aws:kms:us-west-2:222222222222:key/*"]
+      ReadConfigServiceLinkedRole = "arn:aws:iam::222222222222:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
+      ManageReplicaObjects        = "arn:aws:s3:::zzcfg*-sandbox-config-222222222222-us-west-2-an/*"
     })
     error_message = "Config の検証の role の Resource が、入力の接頭辞・project・アカウント・リージョンから組まれていません。"
   }
 
+  # tag の key は project に依らない字面（fixture の default_tags の key）で、値の接頭辞と usecase は入力に従う。
   assert {
-    condition     = !strcontains(aws_iam_role_policy.this["integration_config"].policy, "itab") && !strcontains(aws_iam_role_policy.this["integration_config"].policy, "tabp")
+    condition = jsonencode({ for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s.Sid => s.Condition if contains(["TagConfigServiceLinkedRole", "DeleteConfigServiceLinkedRole"], s.Sid) }) == jsonencode({
+      DeleteConfigServiceLinkedRole = {
+        StringLike   = { "aws:ResourceTag/tabp:run" = "zzcfg*" }
+        StringEquals = { "aws:ResourceTag/tabp:usecase" = "account-baseline" }
+      }
+      TagConfigServiceLinkedRole = {
+        StringLike                  = { "aws:RequestTag/tabp:run" = "zzcfg*" }
+        StringEquals                = { "aws:RequestTag/tabp:usecase" = "account-baseline" }
+        "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+      }
+    })
+    error_message = "Config の service-linked role の tag の書き込みと削除の条件が、入力の接頭辞と、複製の tag の2つの key になっていません。"
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.this["integration_config"].policy, "itab") && !strcontains(aws_iam_role_policy.this["integration_config"].policy, "tabp-")
     error_message = "Config の検証の role の inline policy に、字面の接頭辞か project が残っています。"
   }
 }

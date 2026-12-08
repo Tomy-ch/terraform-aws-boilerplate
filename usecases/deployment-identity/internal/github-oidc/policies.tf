@@ -1625,8 +1625,21 @@ locals {
       },
       { Sid = "ManageReplicaKeyAliases", Effect = "Allow", Action = ["kms:CreateAlias", "kms:DeleteAlias"], Resource = [local.config_replica_alias_arn, local.replica_key_arn] },
       { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
-      # iam:TagRole は、service-linked role の所有を決める実行の識別子の tag を、作成の後の要求で付けるのに要る。
-      { Sid = "ManageConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:DeleteServiceLinkedRole", "iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus", "iam:TagRole"], Resource = local.config_slr_arn },
+      { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], Resource = local.config_slr_arn },
+      # service-linked role の所有は、実行の識別子の tag で決める。IAM は作成で tag を受けないので、作成の後の要求で付ける。
+      # 付けられる tag を複製の2つの key と値に限り、消せるのを、その tag を持つ role に限る。
+      {
+        Sid      = "TagConfigServiceLinkedRole"
+        Effect   = "Allow"
+        Action   = "iam:TagRole"
+        Resource = local.config_slr_arn
+        Condition = {
+          StringLike                  = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["account-baseline"]}*" }
+          StringEquals                = { "aws:RequestTag/tabp:usecase" = "account-baseline" }
+          "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+        }
+      },
+      { Sid = "DeleteConfigServiceLinkedRole", Effect = "Allow", Action = "iam:DeleteServiceLinkedRole", Resource = local.config_slr_arn, Condition = local.replica_key_tag_condition["account-baseline"] },
       { Sid = "PassConfigServiceLinkedRole", Effect = "Allow", Action = "iam:PassRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:PassedToService" = "config.amazonaws.com" } } },
     ],
     [for s in local.config_replica_regional_statements : s if local.baseline_supported],
