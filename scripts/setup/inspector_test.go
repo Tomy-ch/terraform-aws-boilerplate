@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path"
 	"strings"
@@ -37,6 +38,7 @@ module "default_regions" {
 	inspectorAccess      = "organizations list-aws-service-access-for-organization"
 	inspectorAdminJSON   = `{"delegatedAdminAccounts":[{"accountId":"222222222222","status":"ENABLED"}]}`
 	inspectorNoAdminJSON = `{"delegatedAdminAccounts":[]}`
+	inspectorPolicyJSON  = `{"ResourcePolicy":{"ResourcePolicySummary":{"Id":"rp-1"}}}`
 )
 
 func inspectorFiles() map[string]string {
@@ -52,14 +54,15 @@ func inspectorWorld(t *testing.T) *fakeAWS {
 	t.Helper()
 
 	return newFakeAWS(t, map[string]awsResult{
-		"sts get-caller-identity":     ok(`{"Account":"111111111111","Arn":"arn:aws:iam::111111111111:user/alice"}`),
-		"organizations list-accounts": ok(`{"Accounts":[` + inspectorAccounts + `]}`),
-		inspectorAccess:               ok(`{"EnabledServicePrincipals":[{"ServicePrincipal":"inspector2.amazonaws.com"}]}`),
-		inspectorOrgAdmins:            ok(`{"DelegatedAdministrators":[{"Id":"222222222222"}]}`),
-		inspectorListAdmins:           ok(inspectorAdminJSON),
-		inspectorGetRole:              ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`),
-		inspectorGetPolicy:            fail(t, "An error occurred (ResourcePolicyNotFoundException) when calling the DescribeResourcePolicy operation"),
-		listRoots:                     ok(rootsJSON),
+		"sts get-caller-identity":             ok(`{"Account":"111111111111","Arn":"arn:aws:iam::111111111111:user/alice"}`),
+		"organizations describe-organization": ok(`{"Organization":{"MasterAccountId":"111111111111"}}`),
+		"organizations list-accounts":         ok(`{"Accounts":[` + inspectorAccounts + `]}`),
+		inspectorAccess:                       ok(`{"EnabledServicePrincipals":[{"ServicePrincipal":"inspector2.amazonaws.com"}]}`),
+		inspectorOrgAdmins:                    ok(`{"DelegatedAdministrators":[{"Id":"222222222222"}]}`),
+		inspectorListAdmins:                   ok(inspectorAdminJSON),
+		inspectorGetRole:                      ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`),
+		inspectorGetPolicy:                    fail(t, "An error occurred (ResourcePolicyNotFoundException) when calling the DescribeResourcePolicy operation"),
+		listRoots:                             ok(rootsJSON),
 	})
 }
 
@@ -106,6 +109,8 @@ func Test_readInspectorShape(t *testing.T) {
 		"for_each が無ければ":                       replaced(delegated, "for_each = var.delegated_admin_regions", ""),
 		"for_each が別の variable なら":             replaced(delegated, "var.delegated_admin_regions", "var.other_regions"),
 		"for_each が literal の集合なら":             replaced(delegated, "var.delegated_admin_regions", `toset(["us-east-1"])`),
+		"region が無ければ":                         replaced(delegated, "region     = each.key", ""),
+		"region が each.key でなければ":              replaced(delegated, "region     = each.key", `region     = "us-east-1"`),
 		"account_id がアカウントの参照でなければ":            replaced(delegated, `aws_organizations_account.this["security"].id`, `"222222222222"`),
 		"internal/organization の module が無ければ": replaced(usecase, `"./internal/organization"`, `"./internal/other"`),
 		"delegated_admin_regions を渡していなければ":    replaced(usecase, "delegated_admin_regions = module.default_regions.by_partition[data.aws_partition.current.partition]", ""),
@@ -154,6 +159,180 @@ func Test_isVariableRef(t *testing.T) {
 		t.Parallel()
 		assert.False(t, isVariableRef(nil, "regions"))
 	})
+}
+
+func Test_isEachKey(t *testing.T) {
+	t.Parallel()
+
+	for src, want := range map[string]bool{
+		"x = each.key":        true,
+		"x = each.value":      false,
+		"x = each.key.name":   false,
+		"x = var.key":         false,
+		`x = "us-east-1"`:     false,
+		"x = lower(each.key)": false,
+	} {
+		t.Run(src, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, isEachKey(parseBody(t, src).Attributes["x"]))
+		})
+	}
+
+	t.Run("attribute が無ければ false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, isEachKey(nil))
+	})
+}
+
+func Test_managementPartition(t *testing.T) {
+	t.Parallel()
+
+	world := func(t *testing.T, caller, master string) *fakeAWS {
+		t.Helper()
+
+		return newFakeAWS(t, map[string]awsResult{
+			"sts get-caller-identity":             ok(caller),
+			"organizations describe-organization": ok(master),
+		})
+	}
+
+	const mgmt = `{"Organization":{"MasterAccountId":"111111111111"}}`
+
+	t.Run("管理アカウントの資格情報なら、ARN の partition を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := managementPartition(testClient(world(t, `{"Account":"111111111111","Arn":"arn:aws-us-gov:iam::111111111111:user/alice"}`, mgmt)))
+		require.NoError(t, err)
+		assert.Equal(t, "aws-us-gov", got)
+	})
+
+	t.Run("メンバーアカウントの資格情報なら errPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := managementPartition(testClient(world(t, `{"Account":"222222222222","Arn":"arn:aws:sts::222222222222:assumed-role/r/alice"}`, mgmt)))
+		require.ErrorIs(t, err, errPrecondition)
+	})
+
+	for name, caller := range map[string]string{
+		"Account の無い応答は":      `{"Arn":"arn:aws:iam::111111111111:user/alice"}`,
+		"ARN の無い応答は":          `{"Account":"111111111111"}`,
+		"ARN の形でない応答は":        `{"Account":"111111111111","Arn":"alice"}`,
+		"partition の空の ARN は": `{"Account":"111111111111","Arn":"arn::iam::111111111111:user/alice"}`,
+	} {
+		t.Run(name+" errAWSResponse で、組織を読まない", func(t *testing.T) {
+			t.Parallel()
+
+			f := world(t, caller, mgmt)
+			_, err := managementPartition(testClient(f))
+			require.ErrorIs(t, err, errAWSResponse)
+			assert.Equal(t, []string{"sts get-caller-identity"}, f.ops())
+		})
+	}
+
+	t.Run("管理アカウントの ID の無い応答は errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := managementPartition(testClient(world(t, `{"Account":"111111111111","Arn":"arn:aws:iam::111111111111:user/alice"}`, `{"Organization":{}}`)))
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_hasOrgResourcePolicy(t *testing.T) {
+	t.Parallel()
+
+	has := func(t *testing.T, r awsResult) (bool, error) {
+		t.Helper()
+
+		return hasOrgResourcePolicy(testClient(newFakeAWS(t, map[string]awsResult{inspectorGetPolicy: r})))
+	}
+
+	t.Run("policy の Id が在れば true", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, ok(inspectorPolicyJSON))
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
+	t.Run("error code が ResourcePolicyNotFoundException なら false", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, fail(t, "An error occurred (ResourcePolicyNotFoundException) when calling the DescribeResourcePolicy operation: none"))
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	for name, stdout := range map[string]string{
+		"空の object の応答は":     `{}`,
+		"Id の無い policy の応答は": `{"ResourcePolicy":{"ResourcePolicySummary":{}}}`,
+	} {
+		t.Run(name+" errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := has(t, ok(stdout))
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	for name, stderr := range map[string]string{
+		"拒否の文の中に無いことの code が現れても": "An error occurred (AccessDeniedException) when calling the DescribeResourcePolicy operation: ResourcePolicyNotFoundException",
+		"code を読めない失敗は":           "ResourcePolicyNotFoundException",
+		"ほかの code の失敗は":           "An error occurred (ThrottlingException) when calling the DescribeResourcePolicy operation",
+	} {
+		t.Run(name+"、無いと読まずに errAWSFailed", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := has(t, fail(t, stderr))
+			require.ErrorIs(t, err, errAWSFailed)
+			assert.False(t, got)
+		})
+	}
+
+	t.Run("起動の失敗は errAWSStart", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := has(t, awsResult{err: os.ErrNotExist})
+		require.ErrorIs(t, err, errAWSStart)
+	})
+}
+
+func Test_inspectorPolicyTypeStatus(t *testing.T) {
+	t.Parallel()
+
+	root := func(t *testing.T, types string) orgRoot {
+		t.Helper()
+
+		var r orgRoot
+		require.NoError(t, json.Unmarshal([]byte(`{"Id":"r-1","PolicyTypes":[`+types+`]}`), &r))
+
+		return r
+	}
+
+	for name, tc := range map[string]struct{ types, want string }{
+		"型が一覧に無ければ「無い」":   {`{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"}`, "無い"},
+		"一覧が空なら「無い」":      {``, "無い"},
+		"型が在れば、その Status": {`{"Type":"SERVICE_CONTROL_POLICY","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"PENDING_ENABLE"}`, "PENDING_ENABLE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := inspectorPolicyTypeStatus(root(t, tc.types))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	for name, types := range map[string]string{
+		"Status の無い型は": `{"Type":"INSPECTOR_POLICY"}`,
+		"同じ型が2つ在れば":    `{"Type":"INSPECTOR_POLICY","Status":"ENABLED"},{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}`,
+	} {
+		t.Run(name+" errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := inspectorPolicyTypeStatus(root(t, types))
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
 }
 
 func Test_inspectorAdmins(t *testing.T) {
@@ -244,7 +423,7 @@ func Test_checkInspectorPreflight(t *testing.T) {
 		t.Parallel()
 
 		f := inspectorWorld(t)
-		f.responses[inspectorGetPolicy] = ok(`{"ResourcePolicy":{}}`)
+		f.responses[inspectorGetPolicy] = ok(inspectorPolicyJSON)
 		f.responses[listRoots] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`)
 
 		out, err := check(t, f, inspectorFiles())
@@ -323,9 +502,21 @@ func Test_checkInspectorPreflight(t *testing.T) {
 			require.ErrorIs(t, err, errNG)
 			assert.Contains(t, out, "❌ 委任先のアカウント tabp-security が ACTIVE で在る")
 			assert.NotContains(t, out, "✅")
-			assert.Equal(t, []string{"sts get-caller-identity", "organizations list-accounts"}, f.ops())
+			assert.Equal(t, []string{"sts get-caller-identity", "organizations describe-organization", "organizations list-accounts"}, f.ops())
 		})
 	}
+
+	t.Run("資格情報が組織の管理アカウントのものでなければ errPrecondition で、組織も Inspector も IAM も読まない", func(t *testing.T) {
+		t.Parallel()
+
+		f := inspectorWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"222222222222","Arn":"arn:aws:sts::222222222222:assumed-role/r/alice"}`)
+
+		out, err := check(t, f, inspectorFiles())
+		require.ErrorIs(t, err, errPrecondition)
+		assert.Empty(t, out)
+		assert.Equal(t, []string{"sts get-caller-identity", "organizations describe-organization"}, f.ops())
+	})
 
 	t.Run("呼び手の partition にリージョンの集合が無ければ、1つも判定せずに ❌", func(t *testing.T) {
 		t.Parallel()
@@ -377,6 +568,10 @@ func Test_checkInspectorPreflight(t *testing.T) {
 
 			return fail(t, "An error occurred (AccessDeniedException) when calling the DescribeResourcePolicy operation")
 		}, errAWSFailed},
+		"resource-based policy の Id の無い応答は": {inspectorGetPolicy, func(*testing.T) awsResult { return ok(`{}`) }, errAWSResponse},
+		"INSPECTOR_POLICY の Status の無い応答は": {listRoots, func(*testing.T) awsResult {
+			return ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"INSPECTOR_POLICY"}]}]}`)
+		}, errAWSResponse},
 		"Root が2つの応答は": {listRoots, func(*testing.T) awsResult { return ok(`{"Roots":[{"Id":"r-1"},{"Id":"r-2"}]}`) }, errNoRoot},
 	}
 	for name, tc := range stops {

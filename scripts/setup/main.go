@@ -23,7 +23,7 @@
 //	service-access         3.9: サービスの信頼アクセスを有効にする
 //	service-access-check   3.9 の確認
 //	delegated-admin-check  3.9 の昇格の後: サービスの主体のそれぞれで、委任管理者が security のアカウントだけ（-usecase）
-//	inspector-preflight-check 3.9: Inspector を Organizations の policy で配る前提。信頼アクセスが有効で、委任管理者が
+//	inspector-preflight-check 3.9: Inspector を Organizations の policy で配る前提。資格情報が組織の管理アカウントのもので、信頼アクセスが有効で、委任管理者が
 //	                       Organizations でも、宣言のリージョンのそれぞれの Inspector でも security のアカウントだけで、管理アカウントに
 //	                       service-linked role が在る。組織の resource-based policy の有無と INSPECTOR_POLICY の状態は判定せずに出す（-usecase）
 //	ram-sharing            3.11: RAM の組織との共有を有効にする

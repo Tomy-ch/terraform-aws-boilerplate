@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -39,8 +40,8 @@ type inspectorShape struct {
 }
 
 // readInspectorShape は、-usecase の Terraform から、Inspector の委任管理者の指定の委任先の env と、指定を置くリージョンの集合を
-// 読む。指定の for_each が var.delegated_admin_regions でなければ errDeclShape（リージョンを別の所から引く宣言を、
-// 読めたものとして進めない）。
+// 読む。指定の for_each が var.delegated_admin_regions でないか、region が each.key でなければ errDeclShape（指定を置く
+// リージョンが、読んだ集合と違う宣言を、読めたものとして進めない）。
 func readInspectorShape(o options) (inspectorShape, error) {
 	delegated, err := parseFile(o.readFile, path.Join(o.usecase, delegatedFile))
 	if err != nil {
@@ -54,6 +55,10 @@ func readInspectorShape(o options) (inspectorShape, error) {
 
 	if !isVariableRef(res.Body.Attributes["for_each"], inspectorRegionsVariable) {
 		return inspectorShape{}, xerrors.Wrap(errDeclShape, inspectorAdminResource+" の for_each が var."+inspectorRegionsVariable+" ではありません")
+	}
+
+	if !isEachKey(res.Body.Attributes["region"]) {
+		return inspectorShape{}, xerrors.Wrap(errDeclShape, inspectorAdminResource+" の region が each.key ではありません")
 	}
 
 	env, err := accountRefEnv(res.Body.Attributes["account_id"])
@@ -95,6 +100,99 @@ func isVariableRef(attr *hclsyntax.Attribute, name string) bool {
 	return ok && a.Name == name
 }
 
+// isEachKey は、attr が each.key か。
+func isEachKey(attr *hclsyntax.Attribute) bool {
+	if attr == nil {
+		return false
+	}
+
+	ref, ok := attr.Expr.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(ref.Traversal) != 2 || ref.Traversal.RootName() != "each" {
+		return false
+	}
+
+	a, ok := ref.Traversal[1].(hcl.TraverseAttr)
+
+	return ok && a.Name == "key"
+}
+
+// managementPartition は、資格情報のアカウントが組織の管理アカウントであることを確かめ、その partition を返す。
+// 管理アカウントでなければ errPrecondition（メンバーアカウントの role を、管理アカウントの role として判定しない）。
+func managementPartition(c *client) (string, error) {
+	var caller struct {
+		Account string `json:"Account"`
+		Arn     string `json:"Arn"`
+	}
+
+	if err := c.read(&caller, "sts", "get-caller-identity"); err != nil {
+		return "", err
+	}
+
+	p := strings.Split(caller.Arn, ":")
+	if caller.Account == "" || len(p) < 6 || p[0] != "arn" || p[1] == "" {
+		return "", xerrors.Wrap(errAWSResponse, "sts get-caller-identity: Account か、ARN の partition を読めません")
+	}
+
+	master, err := managementAccountID(c)
+	if err != nil {
+		return "", err
+	}
+
+	if caller.Account != master {
+		return "", xerrors.Wrap(errPrecondition, "資格情報は組織の管理アカウントのものではありません")
+	}
+
+	return p[1], nil
+}
+
+// hasOrgResourcePolicy は、組織に resource-based policy が在るか。無いと読むのは、失敗の error code が
+// resourcePolicyNotFound のときだけで、policy の ID の無い応答は errAWSResponse。
+func hasOrgResourcePolicy(c *client) (bool, error) {
+	var resp struct {
+		ResourcePolicy struct {
+			ResourcePolicySummary struct {
+				ID string `json:"Id"`
+			} `json:"ResourcePolicySummary"`
+		} `json:"ResourcePolicy"`
+	}
+
+	err := c.read(&resp, "organizations", "describe-resource-policy")
+	if err == nil {
+		if resp.ResourcePolicy.ResourcePolicySummary.ID == "" {
+			return false, xerrors.Wrap(errAWSResponse, "organizations describe-resource-policy: policy の Id がありません")
+		}
+
+		return true, nil
+	}
+
+	if fields, ok := publicdiag.CLI(err.Error()); ok && xerrors.Is(err, errAWSFailed) && fields[1].Value == resourcePolicyNotFound {
+		return false, nil
+	}
+
+	return false, err
+}
+
+// inspectorPolicyTypeStatus は、root での INSPECTOR_POLICY の状態。型が一覧に無ければ「無い」。Status の欠けた型と、
+// 同じ型の重複は errAWSResponse。
+func inspectorPolicyTypeStatus(root orgRoot) (string, error) {
+	status := "無い"
+	seen := false
+
+	for _, p := range root.PolicyTypes {
+		if p.Type != inspectorPolicyType {
+			continue
+		}
+
+		if p.Status == "" || seen {
+			return "", xerrors.Wrap(errAWSResponse, "organizations list-roots: "+inspectorPolicyType+" の Status が無いか、型が重複しています")
+		}
+
+		status, seen = p.Status, true
+	}
+
+	return status, nil
+}
+
 // inspectorAdmin は、Inspector の委任管理者の指定の1件。
 type inspectorAdmin struct {
 	AccountID string `json:"accountId"`
@@ -127,7 +225,8 @@ func inspectorAdmins(c *client, region string) ([]inspectorAdmin, error) {
 	return *resp.DelegatedAdminAccounts, nil
 }
 
-// checkInspectorPreflight は、Inspector を Organizations の policy で配る前提の確かめ: 信頼アクセスが有効で、委任管理者が
+// checkInspectorPreflight は、Inspector を Organizations の policy で配る前提の確かめ: 資格情報が組織の管理アカウントのもので
+// あることを確かめてから、信頼アクセスが有効で、委任管理者が
 // Organizations でも、宣言のリージョンのそれぞれの Inspector でも宣言の env のアカウントだけで、管理アカウントに
 // service-linked role が在る。組織の resource-based policy の有無と、Root での INSPECTOR_POLICY の状態は、判定せずに出す。
 func checkInspectorPreflight(o options, c *client, w io.Writer) error {
@@ -136,7 +235,7 @@ func checkInspectorPreflight(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	partition, err := callerPartition(c)
+	partition, err := managementPartition(c)
 	if err != nil {
 		return err
 	}
@@ -230,9 +329,7 @@ func checkInspectorPreflight(o options, c *client, w io.Writer) error {
 
 	r.check(hasRole, "管理アカウントに "+inspectorRole+" が在る")
 
-	var policy struct{}
-
-	hasPolicy, err := c.readOptional(resourcePolicyNotFound, &policy, "organizations", "describe-resource-policy")
+	hasPolicy, err := hasOrgResourcePolicy(c)
 	if err != nil {
 		return err
 	}
@@ -242,12 +339,9 @@ func checkInspectorPreflight(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	status := "無い"
-
-	for _, p := range root.PolicyTypes {
-		if p.Type == inspectorPolicyType {
-			status = p.Status
-		}
+	status, err := inspectorPolicyTypeStatus(root)
+	if err != nil {
+		return err
 	}
 
 	fmt.Fprintln(w, "# 判定しない項目")
