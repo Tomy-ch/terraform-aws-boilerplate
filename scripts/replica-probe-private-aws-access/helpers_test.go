@@ -3,12 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -291,44 +291,42 @@ type harness struct {
 	fs  *replicatest.FakeFS
 	// work は、作業ディレクトリ。実物の file の操作（hostFiles）に届く段を通すテストは、in で t.TempDir() の下に替える。
 	work string
-	// kinds は、通常の file でない項目の、path ごとの種類。lstatErr は、種類の読み取りの失敗。removed は、除いた path。
+	// kinds は、通常の file でない項目の、path ごとの種類。removed は、unlink を呼んだ path。noUnlink は、unlink が、成功を
+	// 返して何もしないか（unlink と作成の間に、同じ名前のものが置かれた状態を作る）。
 	kinds    map[string]fs.FileMode
-	lstatErr error
 	removed  []string
+	noUnlink bool
 }
 
-// fakeInfo は、種類だけを持つ fs.FileInfo。
-type fakeInfo fs.FileMode
-
-func (fakeInfo) Name() string        { return "" }
-func (fakeInfo) Size() int64         { return 0 }
-func (i fakeInfo) Mode() fs.FileMode { return fs.FileMode(i) }
-func (fakeInfo) ModTime() time.Time  { return time.Time{} }
-func (i fakeInfo) IsDir() bool       { return fs.FileMode(i).IsDir() }
-func (fakeInfo) Sys() any            { return nil }
-
-// files は、偽の file の上の fileOps。
+// files は、偽の file の上の fileOps。Unlink は、directory を消さずに失敗し、無い項目を成功にする。Create は、同じ名前の
+// ものが在れば失敗する。
 func (h *harness) files() fileOps {
 	return fileOps{
-		Lstat: func(path string) (fs.FileInfo, error) {
-			if h.lstatErr != nil {
-				return nil, h.lstatErr
-			}
-
-			if mode, ok := h.kinds[path]; ok {
-				return fakeInfo(mode), nil
-			}
-
-			if _, ok := h.fs.Files[path]; ok {
-				return fakeInfo(0o644), nil
-			}
-
-			return nil, fs.ErrNotExist
-		},
-		Remove: func(path string) error {
+		Unlink: func(path string) error {
 			h.removed = append(h.removed, path)
 
-			return h.fs.Remove(path)
+			switch mode, other := h.kinds[path]; {
+			case h.noUnlink:
+				return nil
+			case other && mode.IsDir():
+				return fs.ErrPermission
+			case other:
+				delete(h.kinds, path)
+			}
+
+			if err := h.fs.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+
+			return nil
+		},
+		Create: func(path string, data []byte) error {
+			_, file := h.fs.Files[path]
+			if _, other := h.kinds[path]; file || other {
+				return fs.ErrExist
+			}
+
+			return h.fs.WriteFile(path, data, 0o600)
 		},
 	}
 }

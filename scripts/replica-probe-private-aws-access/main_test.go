@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -28,9 +27,9 @@ var stepOrder = []string{"endpoints", "policy", "alarm", "deny", "oob-inject", "
 var probeLine = regexp.MustCompile(`^\t?\$\$pb ([a-z-]+) \$\$common(.*) \|\| true;(?: \\)?$`)
 
 // probeRest は、段の行の $$common の後ろの全体。flag と、その値の対だけを並べる。値は、展開の後も1語のもの —— 引用符で
-// 囲んだ "$$run"・"$$region"、make の変数 $(NAME)、空白を持たない path の $(abspath …) —— に限る（scripts/replica-test の
-// 宣言の検査が段の行に受ける値の形のうち、字面の語を除いたもの）。
-var probeRest = regexp.MustCompile(`^(?: -[a-z]+ (?:"\$\$(?:run|region)"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)))*$`)
+// 囲んだ "$$run"・"$$region"、1語の値を持つ make の変数（実物の行が使う $(TF_LOCAL_PROJECT) だけ）、空白を持たない path の
+// $(abspath …) —— に限る（scripts/replica-test の宣言の検査が段の行に受ける値の形の一部）。
+var probeRest = regexp.MustCompile(`^(?: -[a-z]+ (?:"\$\$(?:run|region)"|\$\(TF_LOCAL_PROJECT\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)))*$`)
 
 // probeFlag は、段の行の、値を取る flag の名前。
 var probeFlag = regexp.MustCompile(`(?:^| )-([a-z]+) `)
@@ -61,47 +60,70 @@ func probeLines(body string) ([]string, map[string][]string, error) {
 }
 
 var (
-	errOutsideTemp = xerrors.New("テストが、一時ディレクトリの外の実物の file に触ろうとした")
-	// outsideCalls は、テストの間に、hostFiles が一時ディレクトリの外の path で呼ばれた回数。
+	errOutside = xerrors.New("テストが、許した根の外の実物の file に触ろうとした")
+	// outsideCalls は、テストの間に、hostFiles が、一時ディレクトリの外の path で呼ばれた回数。
 	outsideCalls atomic.Int64
 )
 
-// TestMain は、実物の file の操作（hostFiles）を、一時ディレクトリの下の path に限って通す囲いに替えてから、テストを走らせる。
-// 外の path（固定の /work など）で呼ばれれば、実物に触らずに errOutsideTemp を返し、1回でも在ればテストを失敗で終える。
-func TestMain(m *testing.M) {
-	root := filepath.Clean(os.TempDir()) + string(filepath.Separator)
-	host := hostFiles
-	inside := func(path string) bool {
-		if filepath.IsAbs(path) && strings.HasPrefix(filepath.Clean(path)+string(filepath.Separator), root) {
-			return true
-		}
-
-		outsideCalls.Add(1)
-
+// insideRoot は、path の親 directory の実体の path（symlink を辿った先）が、root か、その下に在るかを返す。root は実体の
+// path で渡す。親を辿れなければ（無い、読めない）、外と同じに扱う。root そのものを指す path は、親が外なので外。
+func insideRoot(root, path string) bool {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil || !filepath.IsAbs(path) {
 		return false
 	}
 
-	hostFiles = fileOps{
-		Lstat: func(path string) (fs.FileInfo, error) {
-			if !inside(path) {
-				return nil, errOutsideTemp
+	rel, err := filepath.Rel(root, parent)
+
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// guarded は、host の操作を、insideRoot が root の内と言う path に限って通す fileOps を返す。外の path では、host を呼ばずに
+// errOutside を返し、outside を1つ増やす。
+func guarded(root string, host fileOps, outside *atomic.Int64) fileOps {
+	refuse := func(path string) bool {
+		if insideRoot(root, path) {
+			return false
+		}
+
+		outside.Add(1)
+
+		return true
+	}
+
+	return fileOps{
+		Unlink: func(path string) error {
+			if refuse(path) {
+				return errOutside
 			}
 
-			return host.Lstat(path)
+			return host.Unlink(path)
 		},
-		Remove: func(path string) error {
-			if !inside(path) {
-				return errOutsideTemp
+		Create: func(path string, data []byte) error {
+			if refuse(path) {
+				return errOutside
 			}
 
-			return host.Remove(path)
+			return host.Create(path, data)
 		},
 	}
+}
+
+// TestMain は、実物の file の操作（hostFiles）を、一時ディレクトリの実体の path の下に限って通す囲い（guarded）に替えてから、
+// テストを走らせる。外の path で呼ばれれば、実物に触らずに errOutside を返し、1回でも在ればテストを失敗で終える。
+func TestMain(m *testing.M) {
+	root, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "❌ 一時ディレクトリの実体の path を読めない")
+		os.Exit(2)
+	}
+
+	hostFiles = guarded(root, hostFiles, &outsideCalls)
 
 	code := m.Run()
 
 	if n := outsideCalls.Load(); n != 0 {
-		fmt.Fprintf(os.Stderr, "❌ %v: %d 回\n", errOutsideTemp, n)
+		fmt.Fprintf(os.Stderr, "❌ %v: %d 回\n", errOutside, n)
 
 		code = 1
 	}
@@ -209,13 +231,15 @@ func Test_steps(t *testing.T) {
 			"値の無い途中の flag":        "$$pb deny $$common -resident -region \"$$region\" || true;",
 			"値が2語":                "$$pb deny $$common -region \"$$region\" \"$$region\" || true;",
 			"字面の値":                "$$pb deny $$common -region ap-northeast-1 || true;",
-			"$(…) の中に空白を持つ値（展開の後に語が増える）": "$$pb deny $$common -region $(strip ap-northeast-1 extra) || true;",
-			"$(abspath …) が2つの path を取る": "$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/a usecases/$(2)/b) || true;",
-			"関数を呼ぶ $(…)":                 "$$pb deny $$common -region $(shell echo x) || true;",
-			"引用符の無い $$変数":                "$$pb deny $$common -region $$region || true;",
-			"段を呼ばない行":                    "echo done;",
-			"失敗を受けない行":                   "$$pb deny $$common -region \"$$region\";",
-			"空の行":                        "",
+			"$(…) の中に空白を持つ値（展開の後に語が増える）":  "$$pb deny $$common -region $(strip ap-northeast-1 extra) || true;",
+			"$(abspath …) が2つの path を取る":  "$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/a usecases/$(2)/b) || true;",
+			"関数を呼ぶ $(…)":                  "$$pb deny $$common -region $(shell echo x) || true;",
+			"引用符の無い $$変数":                 "$$pb deny $$common -region $$region || true;",
+			"一覧に無い make の変数（複数の語に展開されうる）": "$$pb deny $$common -region \"$$region\" -resident $(POLICY_NAMESPACES_ADMIN_IDENTITY) || true;",
+			"一覧の名前で始まる別の変数":               "$$pb deny $$common -region \"$$region\" -resident $(TF_LOCAL_PROJECT_LIST) || true;",
+			"段を呼ばない行":                     "echo done;",
+			"失敗を受けない行":                    "$$pb deny $$common -region \"$$region\";",
+			"空の行":                         "",
 		} {
 			_, _, err := probeLines(first + "\n" + line)
 			require.ErrorIs(t, err, errProbeLine, name)
@@ -302,7 +326,9 @@ func Test_steps(t *testing.T) {
 			assert.Equal(t, "0\n", string(h.fs.Files[filepath.Join(h.work, replica.ResultsDir, name)]), name)
 
 			if name == "oob-inject" {
-				assert.JSONEq(t, targetsJSON, string(h.fs.Files[h.targets()]))
+				written, err := os.ReadFile(h.targets())
+				require.NoError(t, err)
+				assert.JSONEq(t, targetsJSON, string(written))
 				assert.True(t, strings.HasPrefix(h.work, filepath.Clean(os.TempDir())), "oob-inject の作業ディレクトリは、一時ディレクトリの下")
 			}
 			assertPublic(t, out.String())

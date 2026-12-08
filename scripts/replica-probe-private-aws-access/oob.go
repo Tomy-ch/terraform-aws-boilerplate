@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -78,14 +78,45 @@ func injectedForm(rec replica.Record) (association, association) {
 		association{Subnets: []string{}, Groups: []string{}, Routes: []string{}}
 }
 
-// fileOps は、writeTargets が、同じ名前の項目を除くのに使う file の操作。
+// fileOps は、writeTargets が、ID の file を置き直すのに使う file の操作。
 type fileOps struct {
-	Lstat  func(string) (fs.FileInfo, error)
-	Remove func(string) error
+	// Unlink は、path の項目を unlink する（unlink）。
+	Unlink func(path string) error
+	// Create は、path に、data を中身に持つ file を、排他に作る（createFile）。
+	Create func(path string, data []byte) error
 }
 
 // hostFiles は、実物の file の操作。oobInject だけが使う。
-var hostFiles = fileOps{Lstat: os.Lstat, Remove: os.Remove}
+var hostFiles = fileOps{Unlink: unlink, Create: createFile}
+
+// unlink は、path の項目を unlink(2) で消します。項目が無ければ（ENOENT）、成功として返す。unlink は directory を消さない
+// （os.Remove と違い、rmdir を試さない）ので、directory では失敗し、symlink では link そのものだけを消す。
+func unlink(path string) error {
+	if err := syscall.Unlink(path); err != nil && !errors.Is(err, syscall.ENOENT) {
+		return err
+	}
+
+	return nil
+}
+
+// createFile は、path に、所有者だけが読み書きできる file を排他に作り（O_CREAT|O_EXCL）、data を書いて閉じます。同じ名前の
+// ものが在れば、symlink でも、その先を辿らずに失敗する（在るものの権限と中身を引き継がない）。path の親 directory を
+// os.Root で開き、その直下の名前として作る。作成・書き込み・close のどの失敗も返す。
+func createFile(path string, data []byte) error {
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+
+	f, err := dir.OpenFile(filepath.Base(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.Join(err, dir.Close())
+	}
+
+	_, werr := f.Write(data)
+
+	return errors.Join(werr, f.Close(), dir.Close())
+}
 
 // oobInject は、帯域外の関連付けを作ります（inject を見よ）。
 func oobInject(s *replica.Stage) error {
@@ -207,27 +238,18 @@ type targets struct {
 	Gateway   string `json:"gateway"`
 }
 
-// writeTargets は、ids を、作業ディレクトリの targetsFile へ、所有者だけが読める権限で書きます。書く前に、同じ path に在る
-// 通常の file か symlink を消す —— 在る file へ書くと、その権限と、symlink ならその先を引き継ぐ。同じ path に在るものが
-// ほかの種類（directory など）なら、消さない。種類を読めないか、消さないか、消せないか、書けなければ replica.ErrPrecondition
-// にする。
+// writeTargets は、ids を、作業ディレクトリの targetsFile へ置き直します。同じ path の項目を files.Unlink で消してから、
+// files.Create で排他に作る —— 種類を先に見ない。unlink は directory を消さず、排他の作成は、unlink の後に置かれたものが
+// 在れば（symlink でも、その先へ）書かない。消せないか、作れなければ replica.ErrPrecondition にする。
 func writeTargets(s *replica.Stage, files fileOps, ids targets) error {
 	raw, _ := json.Marshal(ids)
 	path := filepath.Join(s.Args.Work, targetsFile)
 
-	switch info, err := files.Lstat(path); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return xerrors.Wrap(replica.ErrPrecondition, "書き換えた endpoint の ID の file の置き場に在るものの種類を読めない")
-	case !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0:
-		return xerrors.Wrap(replica.ErrPrecondition, "書き換えた endpoint の ID の file の置き場に、通常の file でも symlink でもないものが在る")
-	default:
-		if err := files.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return xerrors.Wrap(replica.ErrPrecondition, "前の、書き換えた endpoint の ID の file を消せない")
-		}
+	if err := files.Unlink(path); err != nil {
+		return xerrors.Wrap(replica.ErrPrecondition, "前の、書き換えた endpoint の ID の file を消せない")
 	}
 
-	if err := s.Env.WriteFile(path, raw, 0o600); err != nil {
+	if err := files.Create(path, raw); err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, "書き換えた endpoint の ID を、作業ディレクトリへ書けない")
 	}
 
@@ -323,11 +345,12 @@ func parsePlan(raw []byte) ([]change, error) {
 	return changes, nil
 }
 
-// miscased は、object m が、欄の名前 names のどれかと、大文字小文字だけが違う key を持つかを返します。構造を表す欄にだけ使う
-// —— terraform は欄の名前を小文字で出すので、違う字面は、読み落とす欄を持つ壊れた出力と数える。
+// miscased は、object m が、欄の名前 names のどれかと、字面は違うが、Unicode の大文字小文字の畳み込み（strings.EqualFold）で
+// 同じになる key を持つかを返します。構造を表す欄にだけ使う —— terraform は欄の名前を小文字で出すので、違う字面は、
+// 読み落とす欄を持つ壊れた出力と数える。
 func miscased(m map[string]json.RawMessage, names ...string) bool {
 	for key := range m {
-		if folded := strings.ToLower(key); folded != key && slices.Contains(names, folded) {
+		if slices.ContainsFunc(names, func(name string) bool { return key != name && strings.EqualFold(key, name) }) {
 			return true
 		}
 	}
