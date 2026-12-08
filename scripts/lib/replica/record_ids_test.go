@@ -192,6 +192,21 @@ func TestRecordFromOutputs_idKinds(t *testing.T) {
 		assert.Contains(t, toJSON(t, rec), `"vpc-endpoint":[]`)
 	})
 
+	t.Run("ID が辞書順でなくても、id_outputs の順のまま記録し、並べ替えない", func(t *testing.T) {
+		t.Parallel()
+
+		out := networkOutputs(t)
+		out["subnet_a_id"], out["subnet_c_id"] = map[string]any{"value": netSubnetC}, map[string]any{"value": netSubnetA}
+		out["app_security_group_id"], out["endpoint_security_group_id"] = map[string]any{"value": netEndSG}, map[string]any{"value": netAppSG}
+
+		rec, err := replica.RecordFromOutputs([]byte(toJSON(t, out)), networkRun, d)
+		require.NoError(t, err)
+		assert.Equal(t, []string{netSubnetC, netSubnetA}, rec.Resources["subnet"])
+		assert.Equal(t, []string{netSubnetC, netSubnetA}, rec.IDs("subnet"))
+		assert.Equal(t, []string{netEndSG, netAppSG}, rec.Resources["security-group"])
+		assert.Contains(t, toJSON(t, rec), `"subnet":["`+netSubnetC+`","`+netSubnetA+`"]`)
+	})
+
 	for name, edit := range map[string]func(out map[string]any){
 		"ID の output が無い":        func(out map[string]any) { delete(out, "subnet_c_id") },
 		"ID の output が文字列でない":    func(out map[string]any) { out["vpc_id"] = map[string]any{"value": []string{netVPC}} },

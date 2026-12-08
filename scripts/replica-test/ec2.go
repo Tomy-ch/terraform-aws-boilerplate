@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -440,8 +441,9 @@ func noteUnrecorded(r *replica.Report, d declaration, inv inventory, run string)
 // 残っていた資源（named）、tag の列挙でこの run の値を持つ資源、所属の列挙の資源（counted の後）、過去の run の値の tag の資源、
 // run の tag が複製の project の形に当たらない資源を、それぞれ余剰の行にする。VPC endpoint は、状態が deleted・deleting でも
 // 残存に数え、数えたうちその2つの状態の件数を注記の行で出す。どれも 0 の種類は、proven（記録が在り、この run の正の対照が
-// 通った）で、名指せた（unnamed に無い）ときだけ「残っていない」と数え、そうでなければ、その種類の公開の語を返す。rec は
-// 記録で、無ければ nil（名指しの読み取りをしていない）。
+// 通った）で、名指せた（unnamed に無い）ときだけ「残っていない」と数え、そうでなければ、その種類の公開の語を返す。記録が
+// 在って名指せなかった種類は、余剰が見えていても、余剰の行を出したうえで、その種類の公開の語を返す。rec は記録で、無ければ
+// nil（名指しの読み取りをしていない）。
 func checkResidueIDs(r *replica.Report, d declaration, rec *replica.Record, inv inventory, named map[string][]ec2Item, unnamed []string, run string, proven bool) []string {
 	pattern := d.RunPattern()
 
@@ -498,6 +500,14 @@ func checkResidueIDs(r *replica.Report, d declaration, rec *replica.Record, inv 
 		}
 
 		if len(remaining) > 0 {
+			// 名指せなかった種類は、見えた余剰のほかに残っていないことを言えない。
+			if rec != nil && slices.Contains(unnamed, k.Name) {
+				r.Line("⚠️ 正の対照が見た ID の一覧が無いので、ID を名指して読んでいない（見えた余剰のほかを判定できない）",
+					[]publicdiag.Field{{Name: "kind", Value: "residue"}, {Name: "resource", Value: k.Name}})
+
+				unproven = append(unproven, k.Name)
+			}
+
 			continue
 		}
 
@@ -549,8 +559,8 @@ func (j *job) writeObserved(seen map[string][]string) error {
 	return nil
 }
 
-// readObserved は、正の対照が書いた ID の一覧を読みます。一覧が無ければ false を返す。読めないか、知らない欄・2つ目の値が
-// 在るか、project が -run と違うか、種類の集合が宣言の所属で見分ける種類とちょうど同じでないか、ID の数が宣言の count と違うか、
+// readObserved は、正の対照が書いた ID の一覧を読みます。一覧が無ければ false を返す。読めないか、知らない欄・2つ目の値・
+// 同じ object の同じ key の重なり（replica.DuplicateKey）が在るか、project が -run と違うか、種類の集合が宣言の所属で見分ける種類とちょうど同じでないか、ID の数が宣言の count と違うか、
 // ID が種類の形の外か重なれば replica.ErrPrecondition にする。
 func (j *job) readObserved() (map[string][]string, bool, error) {
 	raw, err := j.d.readFile(filepath.Join(j.o.work, replica.ObservedFile))
@@ -572,6 +582,10 @@ func (j *job) readObserved() (map[string][]string, bool, error) {
 	}
 
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, false, unreadable
+	}
+
+	if replica.DuplicateKey(raw) {
 		return nil, false, unreadable
 	}
 

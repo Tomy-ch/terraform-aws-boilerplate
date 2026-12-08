@@ -119,7 +119,7 @@ type Residue struct {
 	ToleranceHours    int    `json:"tolerance_hours"`
 }
 
-// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、どの object でも同じ key の重なり（duplicateKey）、欠けた欄と
+// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、どの object でも同じ key の重なり（DuplicateKey）、欠けた欄と
 // 範囲の外の値を ErrDeclaration にする。
 func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declaration, error) {
 	raw, err := readFile(path)
@@ -139,7 +139,7 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 値が2つ以上あります")
 	}
 
-	if duplicateKey(raw) {
+	if DuplicateKey(raw) {
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 同じ object に、同じ key が2回在ります")
 	}
 
@@ -154,10 +154,10 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 	return d, nil
 }
 
-// duplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
+// DuplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
 // 読み取りは、重なった key の後の値を黙って採り、構造体の欄は大文字小文字を区別せずに当てるので、token を順に読み、key は
 // 大文字小文字を畳んで比べる。JSON として読めない raw は false を返す。
-func duplicateKey(raw []byte) bool {
+func DuplicateKey(raw []byte) bool {
 	type frame struct {
 		keys    map[string]bool // 配列は nil
 		wantKey bool

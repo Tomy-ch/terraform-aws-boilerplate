@@ -262,20 +262,20 @@ func TestDeclaration_invalid_idKinds(t *testing.T) {
 		}
 	})
 
-	t.Run("id_outputs の名前は、ほかの種類の output と重なれない", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct{ old, new string }{
+		"種類の中":          {`["subnet_a_id","subnet_c_id"]`, `["subnet_a_id","subnet_a_id"]`},
+		"別の ID の種類":     {`["route_table_id"]`, `["vpc_id"]`},
+		"名前の種類の output": {`["route_table_id"]`, `["notify_topic_name"]`},
+		"region":        {`["route_table_id"]`, `["region"]`},
+	} {
+		t.Run("id_outputs の名前は、ほかの output と重なれない: "+name, func(t *testing.T) {
+			t.Parallel()
 
-		for name, c := range map[string]struct{ old, new string }{
-			"種類の中":          {`["subnet_a_id","subnet_c_id"]`, `["subnet_a_id","subnet_a_id"]`},
-			"別の ID の種類":     {`["route_table_id"]`, `["vpc_id"]`},
-			"名前の種類の output": {`["route_table_id"]`, `["notify_topic_name"]`},
-			"region":        {`["route_table_id"]`, `["region"]`},
-		} {
 			_, err := read(t, networkWith(t, c.old, c.new))
-			require.ErrorIs(t, err, ErrDeclaration, name)
-			assert.ErrorContains(t, err, "kinds の output の名前が重なっています", name)
-		}
-	})
+			require.ErrorIs(t, err, ErrDeclaration)
+			assert.ErrorContains(t, err, "kinds の output の名前が重なっています")
+		})
+	}
 
 	for _, kind := range []string{"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic"} {
 		t.Run(kind+" は、residue に書けず、消し方は none だけ", func(t *testing.T) {

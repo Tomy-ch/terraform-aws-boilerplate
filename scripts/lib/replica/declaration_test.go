@@ -105,7 +105,7 @@ func TestReadDeclaration(t *testing.T) {
 	}
 }
 
-func Test_duplicateKey(t *testing.T) {
+func TestDuplicateKey(t *testing.T) {
 	t.Parallel()
 
 	for name, raw := range map[string]string{
@@ -126,7 +126,7 @@ func Test_duplicateKey(t *testing.T) {
 		t.Run(name+"は、重なりと読む", func(t *testing.T) {
 			t.Parallel()
 
-			assert.True(t, duplicateKey([]byte(raw)))
+			assert.True(t, DuplicateKey([]byte(raw)))
 		})
 	}
 
@@ -147,7 +147,7 @@ func Test_duplicateKey(t *testing.T) {
 		t.Run(name+"は、重なりと読まない", func(t *testing.T) {
 			t.Parallel()
 
-			assert.False(t, duplicateKey([]byte(raw)))
+			assert.False(t, DuplicateKey([]byte(raw)))
 		})
 	}
 }

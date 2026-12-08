@@ -160,6 +160,68 @@ func runDeclarations(h *harness) (int, string) {
 	return code, out.String()
 }
 
+// withNetwork は、ID で見分ける種類を宣言する usecase（private-aws-access）の宣言・fixture・Policy Test の宣言・入口を足す。
+func withNetwork(h *harness) {
+	h.fs.Files[filepath.Join(repo, declarationsDir, "private-aws-access.json")] = []byte(networkJSON)
+	h.fs.Files[fixturePath("private-aws-access")] = outputsTF(
+		"region", "vpc_id", "subnet_a_id", "subnet_c_id", "route_table_id", "app_security_group_id", "endpoint_security_group_id", "notify_topic_name",
+	)
+	h.fs.Files[variablesPath("private-aws-access")] = variablesTF("project")
+	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(
+		`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"private-aws-access":{"prefix":"itpa"}}}}}`)
+	h.d.ciEntries = func(string) ([]cientry.Entry, error) {
+		return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: "private-aws-access"}), nil
+	}
+	h.fs.Files[filepath.Join(repo, cientry.Makefile)] = []byte(probeLines("state-backend", "backend-write", "e2e", "deny") + probeLines("private-aws-access", "endpoints"))
+	h.fs.Files[probeMain("private-aws-access")] = []byte("package main\n")
+}
+
+func Test_job_declarations_idKinds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ID で見分ける種類の宣言と fixture が揃えば 0", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		withNetwork(h)
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 0, code, out)
+		assert.Equal(t, "✅ 期待残存の宣言は、互いにも、IAM の接頭辞の表・ci.mk の入口・fixture とも食い違わない: private-aws-access state-backend\n", out)
+	})
+
+	for _, missing := range []string{"vpc_id", "subnet_c_id", "endpoint_security_group_id"} {
+		t.Run("id_outputs の output（"+missing+"）を fixture が宣言していなければ 1", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			withNetwork(h)
+
+			path := fixturePath("private-aws-access")
+			require.Contains(t, string(h.fs.Files[path]), `output "`+missing+`" {`)
+			h.fs.Files[path] = bytes.Replace(h.fs.Files[path], []byte(`output "`+missing+`" {`), []byte(`output "x" {`), 1)
+
+			code, out := runDeclarations(h)
+			assert.Equal(t, 1, code, out)
+			assert.Contains(t, out, "❌ 宣言が名指す output を、検証の fixture が宣言していない: private-aws-access\n")
+			assert.NotContains(t, out, "✅")
+		})
+	}
+
+	t.Run("fixture に余分な .tf.json が在れば 1", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		withNetwork(h)
+		h.fs.Files[filepath.Join(filepath.Dir(fixturePath("private-aws-access")), "extra.tf.json")] = []byte(`{}`)
+
+		code, out := runDeclarations(h)
+		assert.Equal(t, 1, code, out)
+		assert.Contains(t, out, "❌ usecase の検証の fixture が .tf.json を持つ（variable と output を数えられない）: private-aws-access\n")
+		assert.NotContains(t, out, "✅")
+	})
+}
+
 func Test_job_declarations(t *testing.T) {
 	t.Parallel()
 
@@ -476,7 +538,13 @@ func Test_job_checkFixture(t *testing.T) {
 			h := declarationsRepo(t)
 			h.fs.Files[filepath.Join(filepath.Dir(fixturePath("state-backend")), name)] = []byte(file)
 
-			assert.Equal(t, "❌ usecase の検証の fixture が .tf.json を持つ（variable と output を数えられない）: state-backend\n", check(h, testDecl(t)))
+			var out bytes.Buffer
+
+			j := &job{o: options{repo: repo}, d: h.d, r: replica.NewReport(&out)}
+			j.checkFixture(testDecl(t))
+
+			assert.Equal(t, "❌ usecase の検証の fixture が .tf.json を持つ（variable と output を数えられない）: state-backend\n", out.String())
+			require.ErrorIs(t, j.r.Result(), replica.ErrNG)
 		})
 	}
 

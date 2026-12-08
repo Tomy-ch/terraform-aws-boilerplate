@@ -16,8 +16,9 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// errUnproven は、空の一覧を受ける種類の列挙が空で、同じ run の正の対照が通っていないことを表します。
-var errUnproven = xerrors.New("❌ 正の対照が通っていないので、空の列挙の種類の残存を判定できません")
+// errUnproven は、残存を、同じ run の正の対照で裏づけられない種類が在ることを表します（空の一覧を受ける種類の列挙が空で
+// 正の対照が通っていないか、正の対照が見た ID の一覧が無く、ID を名指して読めていない）。
+var errUnproven = xerrors.New("❌ 正の対照の裏づけが無い種類が在るので、残存を判定できません")
 
 // inventory は、宣言の接頭辞と tag で見つけた資源。宣言に無い種類は列挙せず、その欄は nil のままになる。
 type inventory struct {

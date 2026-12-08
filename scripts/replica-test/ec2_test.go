@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,25 @@ func netDestroyed(t *testing.T) map[string]replicatest.Result {
 	}
 
 	return r
+}
+
+// otherRegion は、ほかのケースの region と違う値（region の決め打ちを見分ける）。
+const otherRegion = "eu-west-1"
+
+// ec2Literals は、種類ごとの、describe の操作・aws CLI が失敗の文に書く操作の名前・ID を名指す引数・「無い」と読む code と、
+// 形に当たる ID。本体の表（ec2Calls）から作らず、字面で持つ。
+var ec2Literals = map[string]struct {
+	op, operation, flag, id string
+	notFound                []string
+}{
+	"vpc":            {"describe-vpcs", "DescribeVpcs", "--vpc-ids", "vpc-0b000000000000007", []string{"InvalidVpcID.NotFound"}},
+	"subnet":         {"describe-subnets", "DescribeSubnets", "--subnet-ids", "subnet-0b000000000000007", []string{"InvalidSubnetID.NotFound", "InvalidSubnetId.NotFound"}},
+	"route-table":    {"describe-route-tables", "DescribeRouteTables", "--route-table-ids", "rtb-0b000000000000007", []string{"InvalidRouteTableID.NotFound"}},
+	"security-group": {"describe-security-groups", "DescribeSecurityGroups", "--group-ids", "sg-0b000000000000007", []string{"InvalidGroup.NotFound"}},
+	"vpc-endpoint": {
+		"describe-vpc-endpoints", "DescribeVpcEndpoints", "--vpc-endpoint-ids", "vpce-0b000000000000007",
+		[]string{"InvalidVpcEndpointId.NotFound", "InvalidVpcEndpoint.NotFound"},
+	},
 }
 
 const vpcOnlyJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","project_max_length":16,"fixture_vars":[],
@@ -580,6 +600,22 @@ func Test_mainAssociation(t *testing.T) {
 func Test_listTagged(t *testing.T) {
 	t.Parallel()
 
+	for kind, lit := range ec2Literals {
+		t.Run(kind+" の tag の列挙は、操作・filter・region を、それぞれ別の引数で渡す", func(t *testing.T) {
+			t.Parallel()
+
+			f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+				"ec2 " + lit.op + " --filters Name=tag:tabp:usecase,Values=private-aws-access --region " + otherRegion + " --output json": netList(t, kind),
+			})
+
+			_, err := listTagged(f.Run, netKind(t, kind), "private-aws-access", otherRegion)
+			require.NoError(t, err)
+			assert.Equal(t, [][]string{
+				{"ec2", lit.op, "--filters", "Name=tag:tabp:usecase,Values=private-aws-access", "--region", otherRegion, "--output", "json"},
+			}, f.CallArgs)
+		})
+	}
+
 	for _, kind := range netKinds {
 		t.Run(kind+" を、usecase の tag の filter と region を持つ引数列で、run を問わずに列挙する", func(t *testing.T) {
 			t.Parallel()
@@ -693,6 +729,46 @@ func Test_listMembers(t *testing.T) {
 		})
 	}
 
+	for name, c := range map[string]struct {
+		second replicatest.Result
+		want   error
+	}{
+		"拒まれれば aws の失敗":                    {rejected("UnauthorizedOperation", "DescribeSubnets"), replica.ErrAWS},
+		"list の欄が無ければ replica.ErrResponse": {replicatest.Result{Out: `{}`}, replica.ErrResponse},
+	} {
+		t.Run("1つ目の VPC に資源が在っても、2つ目の VPC の応答が"+name+"で、1つ目の分を返さない", func(t *testing.T) {
+			t.Parallel()
+
+			f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+				memberKey("subnet", netVPC):      netList(t, "subnet", netElement("subnet", netSubnetA, netRun, nil)),
+				memberKey("subnet", netOtherVPC): c.second,
+			})
+
+			got, err := listMembers(f.Run, netKind(t, "subnet"), []string{netVPC, netOtherVPC}, region)
+			require.ErrorIs(t, err, c.want)
+			assert.Nil(t, got)
+			assert.Equal(t, []string{memberKey("subnet", netVPC), memberKey("subnet", netOtherVPC)}, f.Calls)
+		})
+	}
+
+	for kind, lit := range ec2Literals {
+		if kind == "vpc" {
+			continue
+		}
+
+		t.Run(kind+" の所属の列挙は、操作・filter・region を、それぞれ別の引数で渡す", func(t *testing.T) {
+			t.Parallel()
+
+			f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
+				"ec2 " + lit.op + " --filters Name=vpc-id,Values=vpc-0a000000000000001 --region " + otherRegion + " --output json": netList(t, kind),
+			})
+
+			_, err := listMembers(f.Run, netKind(t, kind), []string{"vpc-0a000000000000001"}, otherRegion)
+			require.NoError(t, err)
+			assert.Equal(t, [][]string{{"ec2", lit.op, "--filters", "Name=vpc-id,Values=vpc-0a000000000000001", "--region", otherRegion, "--output", "json"}}, f.CallArgs)
+		})
+	}
+
 	t.Run("同じ VPC を2回渡して、同じ ID が2つの応答に在れば replica.ErrResponse", func(t *testing.T) {
 		t.Parallel()
 
@@ -705,6 +781,36 @@ func Test_listMembers(t *testing.T) {
 
 func Test_readByID(t *testing.T) {
 	t.Parallel()
+
+	for kind, lit := range ec2Literals {
+		args := []string{"ec2", lit.op, lit.flag, lit.id, "--region", otherRegion, "--output", "json"}
+
+		for _, code := range lit.notFound {
+			t.Run(kind+" は、"+lit.flag+" で名指し、"+lit.operation+" が "+code+" で拒まれれば、無い", func(t *testing.T) {
+				t.Parallel()
+
+				f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{strings.Join(args, " "): rejected(code, lit.operation)})
+
+				_, found, err := readByID(f.Run, netKind(t, kind), lit.id, otherRegion)
+				require.NoError(t, err)
+				assert.False(t, found)
+				assert.Equal(t, [][]string{args}, f.CallArgs)
+			})
+		}
+
+		t.Run(kind+" が「無い」と読む code は、この表のものだけ", func(t *testing.T) {
+			t.Parallel()
+
+			assert.ElementsMatch(t, lit.notFound, ec2Calls[kind].notFound)
+		})
+	}
+
+	t.Run("字面の表は、ID で見分ける種類の全部を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		assert.ElementsMatch(t, netKinds, slices.Collect(maps.Keys(ec2Literals)))
+		assert.Len(t, ec2Calls, len(ec2Literals))
+	})
 
 	for _, kind := range netKinds {
 		id := sampleID(kind)
@@ -1058,6 +1164,30 @@ func Test_checkPresentIDs(t *testing.T) {
 		assert.Equal(t, map[string][]string{"vpc-endpoint": {netEndpointA, netEndpointB}}, observed)
 	})
 
+	t.Run("記録の ID が辞書順でなくても（id_outputs の順のまま）、列挙と同じ集合なら通す", func(t *testing.T) {
+		t.Parallel()
+
+		out, observed, err := check(t, func(_ *inventory, rec *replica.Record) {
+			rec.Resources["subnet"] = []string{netSubnetC, netSubnetA}
+			rec.Resources["security-group"] = []string{netEndSG, netAppSG}
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 8, strings.Count(out, "✅"), out)
+		assert.Equal(t, map[string][]string{"vpc-endpoint": {netEndpointA, netEndpointB}}, observed)
+	})
+
+	t.Run("列挙の順が ID の辞書順でなくても、記録と同じ集合なら通す", func(t *testing.T) {
+		t.Parallel()
+
+		_, observed, err := check(t, func(inv *inventory, _ *replica.Record) {
+			for _, kind := range []string{"subnet", "security-group", "vpc-endpoint"} {
+				slices.Reverse(inv.tagged[kind])
+			}
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string][]string{"vpc-endpoint": {netEndpointA, netEndpointB}}, observed)
+	})
+
 	t.Run("過去の run の tag の資源は、この run の集合に入れない", func(t *testing.T) {
 		t.Parallel()
 
@@ -1344,6 +1474,45 @@ func Test_checkResidueIDs(t *testing.T) {
 		assert.Equal(t, 4, strings.Count(out, "✅"))
 	})
 
+	for _, run := range []string{"itpa12!", "itpa1a2b3c-x", "itpa", "itpa1A2b3c", "itpa1a2b3c4d5e6f7g"} {
+		t.Run("宣言の接頭辞で始まり、後ろが形の外の run の tag（"+run+"）は、過去の run でなく、形の外に数える", func(t *testing.T) {
+			t.Parallel()
+
+			require.False(t, networkDecl(t).RunPattern().MatchString(run))
+
+			out, _, err := check(t, func(in *input) { in.inv.tagged["subnet"] = []ec2Item{tagged("subnet-"+netStray, run)} })
+			require.ErrorIs(t, err, replica.ErrNG)
+			assert.Contains(t, out, "❌ 余剰: usecase の tag を持つが、run の tag が複製の project の形に当たらない資源\n診断: kind=residue; resource=subnet; count=1\n")
+			assert.NotContains(t, out, "過去の run")
+			assert.Equal(t, 1, strings.Count(out, "❌"), out)
+		})
+	}
+
+	t.Run("名指せなかった種類は、余剰が見えていても、余剰の行を出したうえで、その種類を返す", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, func(in *input) {
+			in.unnamed = []string{"vpc-endpoint"}
+			in.inv.members["vpc-endpoint"] = []ec2Item{{id: "vpce-" + netStray, vpc: netVPC, tags: map[string]string{}, state: "available"}}
+		})
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Equal(t, []string{"vpc-endpoint"}, unproven)
+		assert.Contains(t, out, "❌ 余剰: VPC に属する資源が destroy の後に残っている（VPC が一緒に作るものを除く）\n診断: kind=residue; resource=vpc-endpoint; count=1\n")
+		assert.Contains(t, out, "⚠️ 正の対照が見た ID の一覧が無いので、ID を名指して読んでいない（見えた余剰のほかを判定できない）\n診断: kind=residue; resource=vpc-endpoint\n")
+		assert.Equal(t, 4, strings.Count(out, "✅"))
+	})
+
+	t.Run("名指せた種類は、余剰が見えていれば、その種類を返さない", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, func(in *input) {
+			in.inv.members["vpc-endpoint"] = []ec2Item{{id: "vpce-" + netStray, vpc: netVPC, tags: map[string]string{}, state: "available"}}
+		})
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Empty(t, unproven)
+		assert.NotContains(t, out, "名指して読んでいない")
+	})
+
 	t.Run("記録が無ければ、どの種類の空も数えず、tag の列挙で見つけたこの run のものと所属を余剰の行にする", func(t *testing.T) {
 		t.Parallel()
 
@@ -1518,6 +1687,46 @@ func Test_job_readObserved(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrPrecondition)
 			assert.False(t, found)
 			assert.Nil(t, got)
+		})
+	}
+
+	endpointC := "vpce-" + netStray
+
+	for name, raw := range map[string]string{
+		"隣り合わない ID の重なり（数は宣言の count と同じ）": `{"project":"` + netRun + `","resources":{"vpc-endpoint":["` + netEndpointA + `","` + netEndpointB + `","` + netEndpointA + `"]}}`,
+		"隣り合う ID の重なり（数は宣言の count と同じ）":   `{"project":"` + netRun + `","resources":{"vpc-endpoint":["` + netEndpointB + `","` + netEndpointA + `","` + netEndpointA + `"]}}`,
+		"resources の中の、同じ種類の key の重なり": `{"project":"` + netRun + `","resources":{"vpc-endpoint":["` + netEndpointA + `","` + netEndpointB + `","x"],"vpc-endpoint":["` +
+			netEndpointA + `","` + netEndpointB + `","` + endpointC + `"]}}`,
+		"最上位の resources の重なり": `{"project":"` + netRun + `","resources":{"vpc-endpoint":[]},"resources":{"vpc-endpoint":["` +
+			netEndpointA + `","` + netEndpointB + `","` + endpointC + `"]}}`,
+		"最上位の project の重なり": `{"project":"` + netPast + `","project":"` + netRun + `","resources":{"vpc-endpoint":["` +
+			netEndpointA + `","` + netEndpointB + `","` + endpointC + `"]}}`,
+	} {
+		t.Run("宣言の count が 3 のとき、"+name+"の在る一覧は replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := netHarness(t, nil)
+			h.fs.Files[observedPath] = []byte(raw)
+
+			d, err := readDeclaration(func(string) ([]byte, error) {
+				return []byte(strings.Replace(networkJSON, `"count":2`, `"count":3`, 1)), nil
+			}, "decl.json")
+			require.NoError(t, err)
+
+			o := awsOpts("residue")
+			o.run = netRun
+
+			got, found, err := (&job{o: o, decl: d, d: h.d}).readObserved()
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+			assert.False(t, found)
+			assert.Nil(t, got)
+
+			h.fs.Files[observedPath] = []byte(`{"project":"` + netRun + `","resources":{"vpc-endpoint":["` + endpointC + `","` + netEndpointB + `","` + netEndpointA + `"]}}`)
+
+			got, found, err = (&job{o: o, decl: d, d: h.d}).readObserved()
+			require.NoError(t, err, "重なりの無い、同じ数の一覧は読める")
+			assert.True(t, found)
+			assert.Len(t, got["vpc-endpoint"], 3)
 		})
 	}
 
@@ -2095,6 +2304,140 @@ func Test_execute_unrecordedIDs(t *testing.T) {
 			assert.NotContains(t, out.String(), errUnrecorded.Error())
 			assert.NotContains(t, h.fs.Files, observedPath)
 		}
+	})
+}
+
+func Test_execute_idKinds(t *testing.T) {
+	t.Parallel()
+
+	stray := netElement("vpc-endpoint", "vpce-"+netStray, "", nil)
+
+	const memberSurplus = "❌ 余剰: VPC に属する資源が destroy の後に残っている（VPC が一緒に作るものを除く）\n診断: kind=residue; resource=vpc-endpoint; count=1\n"
+
+	t.Run("tag の列挙は空で、所属の列挙にだけ、記録に無い endpoint が残れば、residue は 1", func(t *testing.T) {
+		t.Parallel()
+
+		r := netDestroyed(t)
+		r[memberKey("vpc-endpoint", netVPC)] = netList(t, "vpc-endpoint", stray)
+
+		h := netHarness(t, r).proven(t)
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 1, execute(netArgs("residue"), &out, h.d), out.String())
+		assert.Equal(t, "1\n", string(h.fs.Files[resultPath("residue")]))
+		assert.Contains(t, out.String(), memberSurplus)
+		assert.Equal(t, 1, strings.Count(out.String(), "❌ 余剰"), out.String())
+		assert.Equal(t, 4, strings.Count(out.String(), "✅ 名指しの読み取り・run の tag・VPC の所属のどれにも残っていない\n"))
+		assert.Contains(t, h.aws.Calls, idKey("vpc-endpoint", netEndpointA))
+		assertNetPublic(t, out.String())
+	})
+
+	t.Run("endpoint が、所属の列挙でだけ pending なら、present は 1 で、見た ID の一覧を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		r := netApplied(t)
+		r[memberKey("vpc-endpoint", netVPC)] = netList(t, "vpc-endpoint",
+			netElement("vpc-endpoint", netEndpointA, netRun, map[string]any{"State": "pending"}), netElement("vpc-endpoint", netEndpointB, netRun, nil))
+
+		h := netHarness(t, r)
+		h.fs.Files[netRecordPath] = []byte(toJSON(t, netRecord()))
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 1, execute(netArgs("present"), &out, h.d), out.String())
+		assert.Equal(t, "1\n", string(h.fs.Files[netPresent]))
+		assert.NotContains(t, h.fs.Files, observedPath)
+		assert.Contains(t, out.String(), "❌ 記録の VPC に属する資源に、available でないものが在る\n診断: kind=residue; resource=vpc-endpoint; count=1\n")
+		assertNetPublic(t, out.String())
+	})
+
+	for name, raw := range map[string]string{
+		"同じ種類の key が2つ在る": `{"project":"` + netRun + `","resources":{"vpc-endpoint":["vpce-` + netStray + `","` + netEndpointB + `"],"vpc-endpoint":["` +
+			netEndpointA + `","` + netEndpointB + `"]}}`,
+		"ID が重なる": `{"project":"` + netRun + `","resources":{"vpc-endpoint":["` + netEndpointA + `","` + netEndpointA + `"]}}`,
+	} {
+		t.Run("正の対照が見た ID の一覧に、"+name+"なら、residue は aws を起動せずに 2", func(t *testing.T) {
+			t.Parallel()
+
+			h := netHarness(t, netDestroyed(t)).proven(t)
+			h.fs.Files[observedPath] = []byte(raw)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, 2, execute(netArgs("residue"), &out, h.d), out.String())
+			assert.Equal(t, "2\n", string(h.fs.Files[resultPath("residue")]))
+			assert.Empty(t, h.aws.Calls)
+			assert.Contains(t, out.String(), replica.ErrPrecondition.Error())
+			assertNetPublic(t, out.String())
+		})
+	}
+
+	t.Run("正の対照は 0 で、見た ID の一覧が無く、所属の列挙に endpoint が残れば、residue は余剰を出して 2", func(t *testing.T) {
+		t.Parallel()
+
+		r := netDestroyed(t)
+		r[memberKey("vpc-endpoint", netVPC)] = netList(t, "vpc-endpoint", stray)
+
+		h := netHarness(t, r).proven(t)
+		delete(h.fs.Files, observedPath)
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(netArgs("residue"), &out, h.d), out.String())
+		assert.Equal(t, "2\n", string(h.fs.Files[resultPath("residue")]))
+		assert.Contains(t, out.String(), memberSurplus)
+		assert.Contains(t, out.String(), "⚠️ 正の対照が見た ID の一覧が無いので、ID を名指して読んでいない（見えた余剰のほかを判定できない）\n診断: kind=residue; resource=vpc-endpoint\n")
+		assert.Contains(t, out.String(), errUnproven.Error()+"\n")
+		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "--vpc-endpoint-ids")
+		assert.Contains(t, h.aws.Calls, idKey("vpc", netVPC))
+		assertNetPublic(t, out.String())
+	})
+
+	t.Run("-role-arn を省いた apply が、ID の種類の記録を書き、その記録で present が通る", func(t *testing.T) {
+		t.Parallel()
+
+		const state = "-state=" + work + "/replica.tfstate"
+
+		outputs := map[string]any{"region": map[string]any{"value": region}}
+		for name, value := range netRecord().Outputs {
+			outputs[name] = map[string]any{"value": value}
+		}
+
+		h := netHarness(t, netApplied(t))
+		h.tf = replicatest.NewFakeTF(t,
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"init", "-input=false", "-lockfile=readonly", "-no-color"}},
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"apply", "-auto-approve", "-input=false", "-json", state, "-var=project=" + netRun}},
+			replicatest.TFStep{Dir: fixture, DataDir: replicaDataDir, Args: []string{"output", "-json", state}, Out: toJSON(t, outputs)},
+		)
+		h.d.terraform = h.tf.Run
+		h.fs.Files[lockPath] = []byte("lock")
+		h.fs.Files[netPresent] = []byte("0\n")
+
+		var out bytes.Buffer
+
+		args := []string{"apply", "-decl", "decl.json", "-region", region, "-run", netRun, "-work", work, "-fixture", fixture, "-lock", lockPath}
+
+		require.Equal(t, 0, execute(args, &out, h.d), out.String())
+		assert.Equal(t, "✅ fixture を apply し、複製の名前を記録した\n", out.String())
+		assert.Equal(t, "0\n", string(h.fs.Files[resultPath("apply")]))
+		assert.Equal(t, "2\n", string(h.fs.Files[netPresent]), "apply は、前の run の正の対照の結果を置き直す")
+		assert.Empty(t, h.aws.Calls)
+
+		var rec replica.Record
+		require.NoError(t, json.Unmarshal(h.fs.Files[netRecordPath], &rec))
+		assert.Equal(t, netRecord(), rec)
+		assert.NotNil(t, rec.Resources["vpc-endpoint"])
+		assert.Empty(t, rec.Resources["vpc-endpoint"])
+		assert.Contains(t, string(h.fs.Files[netRecordPath]), `"vpc-endpoint": []`)
+
+		out.Reset()
+
+		require.Equal(t, 0, execute(netArgs("present"), &out, h.d), out.String())
+		assert.Equal(t, "0\n", string(h.fs.Files[netPresent]))
+		assert.JSONEq(t, string(observedJSON(t, netEndpointA, netEndpointB)), string(h.fs.Files[observedPath]))
+		assert.Contains(t, out.String(), "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=1\n")
+		assertNetPublic(t, out.String())
 	})
 }
 
