@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,8 +27,10 @@ var stepOrder = []string{"endpoints", "policy", "alarm", "deny", "oob-inject", "
 // probeLine は、CI_TEST_PROBES_<use case> の、段を1つ呼ぶ行。1つ目は段の名前、2つ目は $$common の後ろ。
 var probeLine = regexp.MustCompile(`^\t?\$\$pb ([a-z-]+) \$\$common(.*) \|\| true;(?: \\)?$`)
 
-// probeRest は、段の行の $$common の後ろの全体。flag と、その値（"$$変数" か、make の $(…) の1語）の対だけを並べる。
-var probeRest = regexp.MustCompile(`^(?: -[a-z]+ (?:"\$\$[a-z]+"|\$\((?:[^()]|\(\d\))*\)))*$`)
+// probeRest は、段の行の $$common の後ろの全体。flag と、その値の対だけを並べる。値は、展開の後も1語のもの —— 引用符で
+// 囲んだ "$$run"・"$$region"、make の変数 $(NAME)、空白を持たない path の $(abspath …) —— に限る（scripts/replica-test の
+// 宣言の検査が段の行に受ける値の形のうち、字面の語を除いたもの）。
+var probeRest = regexp.MustCompile(`^(?: -[a-z]+ (?:"\$\$(?:run|region)"|\$\([A-Z][A-Z0-9_]*\)|\$\(abspath (?:[a-z0-9/.-]|\$\([0-9]\))+\)))*$`)
 
 // probeFlag は、段の行の、値を取る flag の名前。
 var probeFlag = regexp.MustCompile(`(?:^| )-([a-z]+) `)
@@ -55,9 +60,70 @@ func probeLines(body string) ([]string, map[string][]string, error) {
 	return order, flags, nil
 }
 
-// argv は、make の行が段へ渡す引数。
-func argv(step string) []string {
-	common := []string{step, "-decl", "decl.json", "-run", thisRun, "-work", work}
+var (
+	errOutsideTemp = xerrors.New("テストが、一時ディレクトリの外の実物の file に触ろうとした")
+	// outsideCalls は、テストの間に、hostFiles が一時ディレクトリの外の path で呼ばれた回数。
+	outsideCalls atomic.Int64
+)
+
+// TestMain は、実物の file の操作（hostFiles）を、一時ディレクトリの下の path に限って通す囲いに替えてから、テストを走らせる。
+// 外の path（固定の /work など）で呼ばれれば、実物に触らずに errOutsideTemp を返し、1回でも在ればテストを失敗で終える。
+func TestMain(m *testing.M) {
+	root := filepath.Clean(os.TempDir()) + string(filepath.Separator)
+	host := hostFiles
+	inside := func(path string) bool {
+		if filepath.IsAbs(path) && strings.HasPrefix(filepath.Clean(path)+string(filepath.Separator), root) {
+			return true
+		}
+
+		outsideCalls.Add(1)
+
+		return false
+	}
+
+	hostFiles = fileOps{
+		Lstat: func(path string) (fs.FileInfo, error) {
+			if !inside(path) {
+				return nil, errOutsideTemp
+			}
+
+			return host.Lstat(path)
+		},
+		Remove: func(path string) error {
+			if !inside(path) {
+				return errOutsideTemp
+			}
+
+			return host.Remove(path)
+		},
+	}
+
+	code := m.Run()
+
+	if n := outsideCalls.Load(); n != 0 {
+		fmt.Fprintf(os.Stderr, "❌ %v: %d 回\n", errOutsideTemp, n)
+
+		code = 1
+	}
+
+	os.Exit(code)
+}
+
+// workOf は、段 step を枠（replica.Main）で通すテストの作業ディレクトリ。実物の file の操作に届く oob-inject は、ケースごとの
+// t.TempDir() にする。
+func workOf(t *testing.T, step string) string {
+	t.Helper()
+
+	if step == "oob-inject" {
+		return t.TempDir()
+	}
+
+	return work
+}
+
+// argv は、make の行が段へ渡す引数。作業ディレクトリは w。
+func argv(step, w string) []string {
+	common := []string{step, "-decl", "decl.json", "-run", thisRun, "-work", w}
 
 	switch step {
 	case "deny":
@@ -143,9 +209,13 @@ func Test_steps(t *testing.T) {
 			"値の無い途中の flag":        "$$pb deny $$common -resident -region \"$$region\" || true;",
 			"値が2語":                "$$pb deny $$common -region \"$$region\" \"$$region\" || true;",
 			"字面の値":                "$$pb deny $$common -region ap-northeast-1 || true;",
-			"段を呼ばない行":             "echo done;",
-			"失敗を受けない行":            "$$pb deny $$common -region \"$$region\";",
-			"空の行":                 "",
+			"$(…) の中に空白を持つ値（展開の後に語が増える）": "$$pb deny $$common -region $(strip ap-northeast-1 extra) || true;",
+			"$(abspath …) が2つの path を取る": "$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/a usecases/$(2)/b) || true;",
+			"関数を呼ぶ $(…)":                 "$$pb deny $$common -region $(shell echo x) || true;",
+			"引用符の無い $$変数":                "$$pb deny $$common -region $$region || true;",
+			"段を呼ばない行":                    "echo done;",
+			"失敗を受けない行":                   "$$pb deny $$common -region \"$$region\";",
+			"空の行":                        "",
 		} {
 			_, _, err := probeLines(first + "\n" + line)
 			require.ErrorIs(t, err, errProbeLine, name)
@@ -158,7 +228,7 @@ func Test_steps(t *testing.T) {
 		for name, s := range steps() {
 			var got []string
 
-			for _, a := range argv(name)[7:] {
+			for _, a := range argv(name, work)[7:] {
 				if strings.HasPrefix(a, "-") {
 					got = append(got, strings.TrimPrefix(a, "-"))
 				}
@@ -212,7 +282,7 @@ func Test_steps(t *testing.T) {
 				tf = []replicatest.TFStep{tfPlan(restorePath, 2), tfShow(restorePath, restorePlan(t)), tfApply(restorePath, 0), tfPlan("", 0)}
 			}
 
-			h := newHarness(t, r, tf...).withRecord(t, testRecord())
+			h := newHarness(t, r, tf...).in(workOf(t, name)).withRecord(t, testRecord())
 
 			switch name {
 			case "oob-inject":
@@ -228,8 +298,13 @@ func Test_steps(t *testing.T) {
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, 0, replica.Main(tool, steps(), argv(name), h.env), name+": "+out.String())
-			assert.Equal(t, "0\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
+			assert.Equal(t, 0, replica.Main(tool, steps(), argv(name, h.work), h.env), name+": "+out.String())
+			assert.Equal(t, "0\n", string(h.fs.Files[filepath.Join(h.work, replica.ResultsDir, name)]), name)
+
+			if name == "oob-inject" {
+				assert.JSONEq(t, targetsJSON, string(h.fs.Files[h.targets()]))
+				assert.True(t, strings.HasPrefix(h.work, filepath.Clean(os.TempDir())), "oob-inject の作業ディレクトリは、一時ディレクトリの下")
+			}
 			assertPublic(t, out.String())
 		}
 	})
@@ -250,7 +325,7 @@ func Test_steps(t *testing.T) {
 				tf = []replicatest.TFStep{{Dir: fixtureDir, DataDir: dataDir, Args: planArgs(path), Err: replica.ErrTerraform}}
 			}
 
-			h := newHarness(t, nil, tf...).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withTargets().withResult("oob-restore", "0\n")
+			h := newHarness(t, nil, tf...).in(workOf(t, name)).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withTargets().withResult("oob-restore", "0\n")
 			if key, aws := first[name]; aws {
 				h.aws.Responses[key] = replicatest.Result{Err: replica.ErrAWS}
 			}
@@ -259,9 +334,9 @@ func Test_steps(t *testing.T) {
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, 2, replica.Main(tool, steps(), argv(name), h.env), name)
+			assert.Equal(t, 2, replica.Main(tool, steps(), argv(name, h.work), h.env), name)
 			assert.Contains(t, out.String(), want.Error(), name)
-			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(h.work, replica.ResultsDir, name)]), name)
 
 			if key, aws := first[name]; aws {
 				assert.Equal(t, []string{key}, h.aws.Calls, name)
@@ -273,15 +348,15 @@ func Test_steps(t *testing.T) {
 		t.Parallel()
 
 		for _, name := range stepOrder {
-			h := newHarness(t, nil).withResult("oob-inject", "0\n").withTargets().withResult("oob-restore", "0\n")
+			h := newHarness(t, nil).in(workOf(t, name)).withResult("oob-inject", "0\n").withTargets().withResult("oob-restore", "0\n")
 
 			var out bytes.Buffer
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, 2, replica.Main(tool, steps(), argv(name), h.env), name)
+			assert.Equal(t, 2, replica.Main(tool, steps(), argv(name, h.work), h.env), name)
 			assert.Contains(t, out.String(), replica.ErrPrecondition.Error(), name)
-			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(h.work, replica.ResultsDir, name)]), name)
 			assert.Empty(t, h.aws.Calls, name)
 		}
 	})
@@ -299,7 +374,7 @@ func Test_steps(t *testing.T) {
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, want, replica.Main(tool, steps(), argv(name), h.env), name+": "+out.String())
+			assert.Equal(t, want, replica.Main(tool, steps(), argv(name, h.work), h.env), name+": "+out.String())
 			assertPublic(t, out.String())
 		}
 	})
@@ -328,6 +403,38 @@ func Test_steps(t *testing.T) {
 		afterOf(l)["id"] = beforeOf(l)["id"]
 
 		return planJSON(t, l, s3Change())
+	}
+
+	const (
+		wrongVPC    = "ec2 describe-vpc-endpoints: VpcId が、filter に使った VPC と違う: ❌ aws の応答を読めません\n"
+		wrongCaller = "sts get-caller-identity: ❌ aws の応答を読めません\n"
+		noTargets   = "oob-inject が書き換えた endpoint の ID を読めない: ❌ 前提が無いので、この目的の道具を起動しません\n"
+		noPlanID    = "terraform show -json: endpoint の id か、関連付けの欄を読めない: ❌ aws の応答を読めません\n"
+	)
+
+	// wantOut は、ケースごとの、公開の出力の全文（先に出る確かめの行と、最後の固定の文の行）。
+	wantOut := map[string]string{
+		"endpoints: 別の VPC の endpoint": wrongVPC,
+		"endpoints: 別の Security Group の規則": "✅ ecr.api の endpoint は available で、関連付けは宣言とちょうど同じ\n" +
+			"✅ ecr.dkr の endpoint は available で、関連付けは宣言とちょうど同じ\n" +
+			"✅ logs の endpoint は available で、関連付けは宣言とちょうど同じ\n" +
+			"✅ secretsmanager の endpoint は available で、関連付けは宣言とちょうど同じ\n" +
+			"✅ s3 の endpoint は available で、関連付けは宣言とちょうど同じ\n" +
+			"ec2 describe-security-group-rules: SecurityGroupRuleId か IsEgress が無いか、GroupId が filter と違う: ❌ aws の応答を読めません\n",
+		"policy: Arn のアカウントが違う呼び手": wrongCaller,
+		"policy: 壊れた PolicyDocument": "✅ ecr.api の endpoint policy は、宣言の文ちょうど1つ\n" +
+			"✅ ecr.dkr の endpoint policy は、宣言の文ちょうど1つ\n" +
+			"✅ logs の endpoint policy は、宣言の文ちょうど1つ\n" +
+			"✅ secretsmanager の endpoint policy は、宣言の文ちょうど1つ\n" +
+			"PolicyDocument: Resource が、文字列でも文字列の配列でもない: ❌ aws の応答を読めません\n",
+		"alarm: 名指していない名前の alarm":                                "cloudwatch describe-alarms: AlarmName が、名指した名前でないか、重なっている: ❌ aws の応答を読めません\n",
+		"deny: Arn のアカウントが違う呼び手":                                 wrongCaller,
+		"oob-inject: 別の VPC の endpoint":                          wrongVPC,
+		"oob-plan: ID の形の外の値を持つ ID の file（terraform を起動しない）":     noTargets,
+		"oob-restore: 前の run の名前を持つ ID の file（terraform を起動しない）": noTargets,
+		"oob-plan: 変更の前の id が文字列でない show":                        noPlanID,
+		"oob-restore: 変更の前の id が文字列でない show":                     noPlanID,
+		"oob-verify: 別の VPC の endpoint":                          wrongVPC,
 	}
 
 	for name, c := range map[string]struct {
@@ -359,10 +466,10 @@ func Test_steps(t *testing.T) {
 		"deny: Arn のアカウントが違う呼び手":        {"deny", func(_ *testing.T, h *harness) { h.aws.Responses[kCaller] = strayCaller }, nil, []string{kCaller}, replica.ErrResponse},
 		"oob-inject: 別の VPC の endpoint": {"oob-inject", func(t *testing.T, h *harness) { h.aws.Responses[kEndpoints] = strayEps(t) }, nil, []string{kEndpoints}, replica.ErrResponse},
 		"oob-plan: ID の形の外の値を持つ ID の file（terraform を起動しない）": {"oob-plan", func(_ *testing.T, h *harness) {
-			h.fs.Files[targetsPath] = []byte(`{"run":"` + thisRun + `","interface":"` + strayARN + `","gateway":"` + strayEndpoint + `"}`)
+			h.fs.Files[h.targets()] = []byte(`{"run":"` + thisRun + `","interface":"` + strayARN + `","gateway":"` + strayEndpoint + `"}`)
 		}, nil, nil, replica.ErrPrecondition},
 		"oob-restore: 前の run の名前を持つ ID の file（terraform を起動しない）": {"oob-restore", func(_ *testing.T, h *harness) {
-			h.fs.Files[targetsPath] = []byte(strings.Replace(targetsJSON, thisRun, pastRun, 1))
+			h.fs.Files[h.targets()] = []byte(strings.Replace(targetsJSON, thisRun, pastRun, 1))
 		}, nil, nil, replica.ErrPrecondition},
 		"oob-plan: 変更の前の id が文字列でない show": {"oob-plan", nil, func(t *testing.T) []replicatest.TFStep {
 			t.Helper()
@@ -384,7 +491,7 @@ func Test_steps(t *testing.T) {
 				tf = c.tf(t)
 			}
 
-			h := newHarness(t, denyResponses(t), tf...).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withTargets().withResult("oob-restore", "0\n")
+			h := newHarness(t, denyResponses(t), tf...).in(workOf(t, c.step)).withRecord(t, testRecord()).withResult("oob-inject", "0\n").withTargets().withResult("oob-restore", "0\n")
 			if c.prep != nil {
 				c.prep(t, h)
 			}
@@ -393,12 +500,12 @@ func Test_steps(t *testing.T) {
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, 2, replica.Main(tool, steps(), argv(c.step), h.env), out.String())
-			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, c.step)]))
+			assert.Equal(t, 2, replica.Main(tool, steps(), argv(c.step, h.work), h.env), out.String())
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(h.work, replica.ResultsDir, c.step)]))
 			assert.Equal(t, c.calls, h.aws.Calls)
 			assert.Equal(t, len(tf), h.tf.Used())
 			assert.True(t, strings.HasSuffix(out.String(), ": "+c.want.Error()+"\n"), out.String())
-			assert.Equal(t, 1, strings.Count(out.String(), "\n")-strings.Count(out.String(), "✅ "), "先に出た OK の行のほかは、固定の文の1行だけ")
+			assert.Equal(t, wantOut[name], out.String(), "公開の出力の全文")
 			replicatest.AssertPublic(t, out.String(), append([]string{strayAccount, "vpce-0f", "assumed-role"}, forbidden...)...)
 		})
 	}

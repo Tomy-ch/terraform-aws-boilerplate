@@ -87,12 +87,25 @@ func expectCode(r *replica.Report, aws replica.AWSFunc, what, want string, args 
 // 外の code を、拒まれたと読まない。
 var refusalCodes = []string{"AccessDenied", "AccessDeniedException", "AuthorizationError", codeUnauthorized}
 
+// expectation は、noteResponse が、要求の応答に求めること。
+type expectation int
+
+const (
+	// noteAny は、どの応答も注記にする。
+	noteAny expectation = iota
+	// refused は、拒まれることを求める。
+	refused
+	// refusedOrMissing は、拒まれることを求め、対象が無いことを言う code（NotFound を含む code）も、拒まれなかった応答と読む
+	// —— 作られることの無い名前の資源を名指す読み取りで、その code が返るのは、権限の検査を通った後。
+	refusedOrMissing
+)
+
 // noteResponse は、要求 args の応答を、判定に使わない注記として出し、応答の欄を続けます。
 //
-// reject が true（拒まれることを求める要求）なら、注記にするのは、応答の code が refusalCodes のどれかのときだけ。権限の検査を
-// 通った応答（失敗で終わらない、--dry-run の DryRunOperation、対象が無いことを言う NotFound を含む code）は NG にし、ほか
-// （code を読めない失敗、一覧に無い code）は、拒まれたかを読めないので、応答の欄を出して replica.ErrResponse にする。
-func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bool, args ...string) error {
+// want が noteAny でなければ、注記にするのは、応答の code が refusalCodes のどれかのときだけ。権限の検査を通った応答（失敗で
+// 終わらない、--dry-run の DryRunOperation。refusedOrMissing なら、NotFound を含む code も）は NG にし、ほか（code を
+// 読めない失敗、一覧に無い code）は、拒まれたかを読めないので、応答の欄を出して replica.ErrResponse にする。
+func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, want expectation, args ...string) error {
 	_, rej, err := replica.Try(aws, args...)
 	if err != nil {
 		return err
@@ -125,10 +138,10 @@ func noteResponse(r *replica.Report, aws replica.AWSFunc, what string, reject bo
 	}
 
 	switch {
-	case !reject || slices.Contains(refusalCodes, code):
+	case want == noteAny || slices.Contains(refusalCodes, code):
 		r.Note(what + "が、" + outcome + "（判定に使わない）")
 		r.Line("", fields)
-	case rej == nil || code == codeDryRun || strings.Contains(code, "NotFound"):
+	case rej == nil || code == codeDryRun || (want == refusedOrMissing && strings.Contains(code, "NotFound")):
 		r.Fail(what+"が、拒まれなかった", fields...)
 	default:
 		r.Line("", fields)
@@ -207,18 +220,18 @@ func deny(s *replica.Stage) error {
 	resident := s.Args.Resident + probeName
 
 	for _, c := range []struct {
-		what   string
-		reject bool
-		args   []string
+		what string
+		want expectation
+		args []string
 	}{
-		{"この run の Security Group への、tag を付けない ingress の規則の追加の要求", true, ingress()},
-		{"VPC が一緒に作った既定の Security Group の egress の規則の削除の要求", false, dryRun("revoke-security-group-egress", region, "--group-id", defaultID, "--ip-permissions", string(egress))},
-		{"常駐の名前の Topic の読み取りの要求", true, []string{
+		{"この run の Security Group への、tag を付けない ingress の規則の追加の要求", refused, ingress()},
+		{"VPC が一緒に作った既定の Security Group の egress の規則の削除の要求", noteAny, dryRun("revoke-security-group-egress", region, "--group-id", defaultID, "--ip-permissions", string(egress))},
+		{"常駐の名前の Topic の読み取りの要求", refusedOrMissing, []string{
 			"sns", "get-topic-attributes", "--topic-arn", strings.Join([]string{"arn", who.Partition, "sns", region, who.Account, resident}, ":"), "--region", region, "--output", "json",
 		}},
-		{"常駐の名前の alarm の読み取りの要求", true, []string{"cloudwatch", "describe-alarms", "--alarm-names", resident, "--region", region, "--output", "json"}},
+		{"常駐の名前の alarm の読み取りの要求", refused, []string{"cloudwatch", "describe-alarms", "--alarm-names", resident, "--region", region, "--output", "json"}},
 	} {
-		if err := noteResponse(s.Report, aws, c.what, c.reject, c.args...); err != nil {
+		if err := noteResponse(s.Report, aws, c.what, c.want, c.args...); err != nil {
 			return err
 		}
 	}

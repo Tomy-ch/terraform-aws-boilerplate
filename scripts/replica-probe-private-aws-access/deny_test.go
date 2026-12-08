@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -195,17 +194,20 @@ func Test_expectCode(t *testing.T) {
 func Test_noteResponse(t *testing.T) {
 	t.Parallel()
 
-	call := func(t *testing.T, reject bool, r replicatest.Result) (string, *replica.Report, error) {
+	call := func(t *testing.T, want expectation, r replicatest.Result) (string, *replica.Report, error) {
 		t.Helper()
 
 		var out bytes.Buffer
 
 		rep := replica.NewReport(&out)
-		err := noteResponse(rep, fake(t, "sns get-topic-attributes", r), "要求", reject, "sns", "get-topic-attributes")
+		err := noteResponse(rep, fake(t, "sns get-topic-attributes", r), "要求", want, "sns", "get-topic-attributes")
 		assertPublic(t, out.String())
 
 		return out.String(), rep, err
 	}
+
+	kinds := map[string]expectation{"どの応答も注記": noteAny, "拒まれることを求める": refused, "拒まれることを求め、対象が無い応答も拒まれなかったと読む": refusedOrMissing}
+	rejecting := map[string]expectation{"拒まれることを求める": refused, "拒まれることを求め、対象が無い応答も拒まれなかったと読む": refusedOrMissing}
 
 	for name, c := range map[string]struct {
 		r    replicatest.Result
@@ -236,11 +238,11 @@ func Test_noteResponse(t *testing.T) {
 			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=DescribeAlarms; code=AccessDeniedException\n",
 		},
 	} {
-		for _, reject := range []bool{true, false} {
-			t.Run(name+"を、確かめに数えない注記で出す（拒まれることを求めるか: "+strconv.FormatBool(reject)+"）", func(t *testing.T) {
+		for label, want := range kinds {
+			t.Run(name+"を、確かめに数えない注記で出す（"+label+"）", func(t *testing.T) {
 				t.Parallel()
 
-				out, rep, err := call(t, reject, c.r)
+				out, rep, err := call(t, want, c.r)
 				require.NoError(t, err)
 				require.NoError(t, rep.Result())
 				assert.Equal(t, 0, rep.Checks())
@@ -259,6 +261,34 @@ func Test_noteResponse(t *testing.T) {
 			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=AuthorizeSecurityGroupIngress; code=DryRunOperation\n",
 		},
 		"失敗で終わらない応答": {replicatest.Result{Out: `{"MetricAlarms":[]}`}, "⚠️ 要求が、失敗で終わらなかった（判定に使わない）\n", "❌ 要求が、拒まれなかった\n"},
+	} {
+		t.Run(name+"は、拒まれることを求めなければ、確かめに数えない注記で出す", func(t *testing.T) {
+			t.Parallel()
+
+			out, rep, err := call(t, noteAny, c.r)
+			require.NoError(t, err)
+			require.NoError(t, rep.Result())
+			assert.Equal(t, 0, rep.Checks())
+			assert.Equal(t, c.note, out)
+		})
+
+		for label, want := range rejecting {
+			t.Run(name+"は、拒まれることを求めれば NG（"+label+"）", func(t *testing.T) {
+				t.Parallel()
+
+				out, rep, err := call(t, want, c.r)
+				require.NoError(t, err)
+				require.ErrorIs(t, rep.Result(), replica.ErrNG)
+				assert.Equal(t, 1, rep.Checks())
+				assert.Equal(t, c.fail, out)
+			})
+		}
+	}
+
+	for name, c := range map[string]struct {
+		r          replicatest.Result
+		note, fail string
+	}{
 		"対象が無いという応答（NotFound）": {
 			notFound("NotFound"),
 			"⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=NotFound\n",
@@ -275,24 +305,36 @@ func Test_noteResponse(t *testing.T) {
 			"❌ 要求が、拒まれなかった\n診断: kind=cli; operation=GetTopicAttributes; code=ResourceNotFoundException\n",
 		},
 	} {
+		diag := strings.TrimPrefix(c.fail, "❌ 要求が、拒まれなかった\n")
+
 		t.Run(name+"は、拒まれることを求めなければ、確かめに数えない注記で出す", func(t *testing.T) {
 			t.Parallel()
 
-			out, rep, err := call(t, false, c.r)
+			out, rep, err := call(t, noteAny, c.r)
 			require.NoError(t, err)
 			require.NoError(t, rep.Result())
 			assert.Equal(t, 0, rep.Checks())
 			assert.Equal(t, c.note, out)
 		})
 
-		t.Run(name+"は、拒まれることを求めれば NG", func(t *testing.T) {
+		t.Run(name+"は、対象が無い応答も拒まれなかったと読む要求なら NG（権限の検査は通った）", func(t *testing.T) {
 			t.Parallel()
 
-			out, rep, err := call(t, true, c.r)
+			out, rep, err := call(t, refusedOrMissing, c.r)
 			require.NoError(t, err)
 			require.ErrorIs(t, rep.Result(), replica.ErrNG)
 			assert.Equal(t, 1, rep.Checks())
 			assert.Equal(t, c.fail, out)
+		})
+
+		t.Run(name+"は、拒まれることだけを求める要求なら replica.ErrResponse で、応答の欄の行だけを出す", func(t *testing.T) {
+			t.Parallel()
+
+			out, rep, err := call(t, refused, c.r)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			require.NoError(t, rep.Result())
+			assert.Equal(t, 0, rep.Checks())
+			assert.Equal(t, diag, out)
 		})
 	}
 
@@ -300,6 +342,10 @@ func Test_noteResponse(t *testing.T) {
 		r    replicatest.Result
 		note string
 	}{
+		"一覧に無い code に、明示の Deny の理由が付いた応答": {
+			replicatest.CLIFailure(replicatest.ExplicitDenyStderr("InvalidClientTokenId", "GetTopicAttributes", "sns:GetTopicAttributes", "identity-based")),
+			"⚠️ 要求が、identity-based policy の明示の Deny で拒まれた（code は AccessDenied の形でない）（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=InvalidClientTokenId; action=sns:GetTopicAttributes; reason=explicit:identity-based\n",
+		},
 		"stderr を読めない失敗":   {replicatest.CLIFailure("x"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
 		"通信の失敗（code が無い）":  {replicatest.CLIFailure("\nCould not connect to the endpoint URL\n"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n"},
 		"権限の拒否の一覧に無い code": {notFound("Throttling"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=Throttling\n"},
@@ -308,31 +354,36 @@ func Test_noteResponse(t *testing.T) {
 			notFound("NotAccessDeniedYet"), "⚠️ 要求が、理由を読めない応答で失敗した（判定に使わない）\n診断: kind=cli; operation=GetTopicAttributes; code=NotAccessDeniedYet\n",
 		},
 	} {
+		// 応答の欄の行は、注記の行の後ろと同じ。
+		_, diag, _ := strings.Cut(c.note, "\n")
+
 		t.Run(name+"は、拒まれることを求めなければ、確かめに数えない注記で出す", func(t *testing.T) {
 			t.Parallel()
 
-			out, rep, err := call(t, false, c.r)
+			out, rep, err := call(t, noteAny, c.r)
 			require.NoError(t, err)
 			require.NoError(t, rep.Result())
 			assert.Equal(t, 0, rep.Checks())
 			assert.Equal(t, c.note, out)
 		})
 
-		t.Run(name+"は、拒まれることを求めれば replica.ErrResponse（緑にも NG にもしない）", func(t *testing.T) {
-			t.Parallel()
+		for label, want := range rejecting {
+			t.Run(name+"は、拒まれることを求めれば replica.ErrResponse で、応答の欄の行だけを出す（"+label+"）", func(t *testing.T) {
+				t.Parallel()
 
-			out, rep, err := call(t, true, c.r)
-			require.ErrorIs(t, err, replica.ErrResponse)
-			require.NoError(t, rep.Result())
-			assert.Equal(t, 0, rep.Checks())
-			assert.NotContains(t, out, "⚠️")
-		})
+				out, rep, err := call(t, want, c.r)
+				require.ErrorIs(t, err, replica.ErrResponse)
+				require.NoError(t, rep.Result())
+				assert.Equal(t, 0, rep.Checks())
+				assert.Equal(t, diag, out)
+			})
+		}
 	}
 
 	t.Run("aws を起動できなければ replica.ErrAWS", func(t *testing.T) {
 		t.Parallel()
 
-		_, _, err := call(t, true, replicatest.Result{Err: replica.ErrAWS})
+		_, _, err := call(t, refused, replicatest.Result{Err: replica.ErrAWS})
 		require.ErrorIs(t, err, replica.ErrAWS)
 	})
 }
@@ -506,10 +557,17 @@ func Test_deny(t *testing.T) {
 		key string
 		r   replicatest.Result
 	}{
-		"tag の無い ingress の規則の追加が、引数の誤りの code": {kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidParameterValue) when calling the AuthorizeSecurityGroupIngress operation: x\n")},
-		"常駐の名前の Topic の読み取りが、通信の失敗":           {kResidentTopic, replicatest.CLIFailure("\nCould not connect to the endpoint URL\n")},
-		"常駐の名前の Topic の読み取りが、一覧に無い code":      {kResidentTopic, notFound("InternalError")},
-		"常駐の名前の alarm の読み取りが、一覧に無い code":      {kResidentAlarm, notFound("Throttling")},
+		"tag の無い ingress の規則の追加が、引数の誤りの code":                {kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidParameterValue) when calling the AuthorizeSecurityGroupIngress operation: x\n")},
+		"常駐の名前の Topic の読み取りが、通信の失敗":                          {kResidentTopic, replicatest.CLIFailure("\nCould not connect to the endpoint URL\n")},
+		"常駐の名前の Topic の読み取りが、一覧に無い code":                     {kResidentTopic, notFound("InternalError")},
+		"常駐の名前の alarm の読み取りが、一覧に無い code":                     {kResidentAlarm, notFound("Throttling")},
+		"常駐の名前の alarm の読み取りが、対象が無いという code（権限の検査を通ったかを言わない）": {kResidentAlarm, notFound("ResourceNotFound")},
+		"tag の無い ingress の規則の追加が、Security Group が無いという code（権限の検査を通ったかを言わない）": {
+			kIngressUntagged, replicatest.CLIFailure("\nAn error occurred (InvalidGroup.NotFound) when calling the AuthorizeSecurityGroupIngress operation: x\n"),
+		},
+		"常駐の名前の Topic の読み取りが、一覧に無い code に明示の Deny の理由": {
+			kResidentTopic, replicatest.CLIFailure(replicatest.ExplicitDenyStderr("InvalidClientTokenId", "GetTopicAttributes", "sns:GetTopicAttributes", "identity-based")),
+		},
 	} {
 		t.Run(name+"なら replica.ErrResponse で、後の要求を打たない（緑にも NG にもしない）", func(t *testing.T) {
 			t.Parallel()
@@ -522,6 +580,12 @@ func Test_deny(t *testing.T) {
 			require.ErrorIs(t, err, replica.ErrResponse)
 			require.NoError(t, res)
 			assert.NotContains(t, out, "❌")
+			assert.Equal(t, 9, strings.Count(out, "✅"))
+
+			if !strings.Contains(name, "通信の失敗") {
+				lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+				assert.Regexp(t, `^診断: kind=cli; operation=[A-Za-z]+; code=[A-Za-z.]+(; |$)`, lines[len(lines)-1])
+			}
 			assert.Equal(t, c.key, h.aws.Calls[len(h.aws.Calls)-1])
 		})
 	}

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -287,6 +289,60 @@ type harness struct {
 	aws *replicatest.FakeAWS
 	tf  *replicatest.FakeTF
 	fs  *replicatest.FakeFS
+	// work は、作業ディレクトリ。実物の file の操作（hostFiles）に届く段を通すテストは、in で t.TempDir() の下に替える。
+	work string
+	// kinds は、通常の file でない項目の、path ごとの種類。lstatErr は、種類の読み取りの失敗。removed は、除いた path。
+	kinds    map[string]fs.FileMode
+	lstatErr error
+	removed  []string
+}
+
+// fakeInfo は、種類だけを持つ fs.FileInfo。
+type fakeInfo fs.FileMode
+
+func (fakeInfo) Name() string        { return "" }
+func (fakeInfo) Size() int64         { return 0 }
+func (i fakeInfo) Mode() fs.FileMode { return fs.FileMode(i) }
+func (fakeInfo) ModTime() time.Time  { return time.Time{} }
+func (i fakeInfo) IsDir() bool       { return fs.FileMode(i).IsDir() }
+func (fakeInfo) Sys() any            { return nil }
+
+// files は、偽の file の上の fileOps。
+func (h *harness) files() fileOps {
+	return fileOps{
+		Lstat: func(path string) (fs.FileInfo, error) {
+			if h.lstatErr != nil {
+				return nil, h.lstatErr
+			}
+
+			if mode, ok := h.kinds[path]; ok {
+				return fakeInfo(mode), nil
+			}
+
+			if _, ok := h.fs.Files[path]; ok {
+				return fakeInfo(0o644), nil
+			}
+
+			return nil, fs.ErrNotExist
+		},
+		Remove: func(path string) error {
+			h.removed = append(h.removed, path)
+
+			return h.fs.Remove(path)
+		},
+	}
+}
+
+// in は、作業ディレクトリを w に替える。記録・結果・ID の file を置く前に呼ぶ。
+func (h *harness) in(w string) *harness {
+	h.work = w
+
+	return h
+}
+
+// targets は、ID の file の path。
+func (h *harness) targets() string {
+	return filepath.Join(h.work, "oob-targets.json")
 }
 
 func newHarness(t *testing.T, r map[string]replicatest.Result, steps ...replicatest.TFStep) *harness {
@@ -294,7 +350,8 @@ func newHarness(t *testing.T, r map[string]replicatest.Result, steps ...replicat
 
 	h := &harness{
 		aws: replicatest.NewFakeAWS(t, r), tf: replicatest.NewFakeTF(t, steps...),
-		fs: replicatest.NewFakeFS(map[string][]byte{"decl.json": []byte(declJSON)}),
+		fs:   replicatest.NewFakeFS(map[string][]byte{"decl.json": []byte(declJSON)}),
+		work: work, kinds: map[string]fs.FileMode{},
 	}
 	h.env = replica.Env{
 		AWS: h.aws.Run, Terraform: h.tf.Run, ReadFile: h.fs.ReadFile, WriteFile: h.fs.WriteFile, MkdirAll: h.fs.MkdirAll, Stdout: io.Discard,
@@ -306,20 +363,20 @@ func newHarness(t *testing.T, r map[string]replicatest.Result, steps ...replicat
 func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	t.Helper()
 
-	h.fs.Files[filepath.Join(work, replica.RecordFile)] = []byte(toJSON(t, rec))
+	h.fs.Files[filepath.Join(h.work, replica.RecordFile)] = []byte(toJSON(t, rec))
 
 	return h
 }
 
 func (h *harness) withResult(step, code string) *harness {
-	h.fs.Files[filepath.Join(work, replica.ResultsDir, step)] = []byte(code)
+	h.fs.Files[filepath.Join(h.work, replica.ResultsDir, step)] = []byte(code)
 
 	return h
 }
 
 // withTargets は、oob-inject が書く、書き込んだ2つの endpoint の ID の file を置く。
 func (h *harness) withTargets() *harness {
-	h.fs.Files[targetsPath] = []byte(targetsJSON)
+	h.fs.Files[h.targets()] = []byte(targetsJSON)
 
 	return h
 }

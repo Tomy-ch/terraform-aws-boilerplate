@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -227,17 +228,98 @@ func Test_injectedForm(t *testing.T) {
 func Test_oobInject(t *testing.T) {
 	t.Parallel()
 
+	// oobInject は実物の file の操作（hostFiles）を使うので、作業ディレクトリを、ケースごとの t.TempDir() にする。
+	ready := func(t *testing.T) (*harness, replica.Args) {
+		t.Helper()
+
+		r, before := injectResponses(t)
+		h := newHarness(t, r).in(t.TempDir()).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+
+		args := stageArgs("oob-inject")
+		args.Work = h.work
+
+		return h, args
+	}
+
 	t.Run("書き込みが通り、読み直しがすぐ変えたとおりなら、待たずに OK", func(t *testing.T) {
 		t.Parallel()
 
-		r, before := injectResponses(t)
-		h := newHarness(t, r).withRecord(t, testRecord())
-		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+		h, args := ready(t)
 
-		out, err, res := runStage(t, h, stageArgs("oob-inject"), oobInject)
+		out, err, res := runStage(t, h, args, oobInject)
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Equal(t, 2, strings.Count(out, "✅"))
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[h.targets()]))
+	})
+
+	t.Run("作業ディレクトリの直下の、ID の file の名前の、実物の通常の file を除く", func(t *testing.T) {
+		t.Parallel()
+
+		h, args := ready(t)
+		require.NoError(t, os.WriteFile(h.targets(), []byte("old"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(h.work, "other.json"), []byte("keep"), 0o644))
+
+		_, err, res := runStage(t, h, args, oobInject)
+		require.NoError(t, err)
+		require.NoError(t, res)
+
+		_, err = os.Lstat(h.targets())
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		assert.FileExists(t, filepath.Join(h.work, "other.json"))
+	})
+
+	t.Run("ID の file の名前の実物の directory は除かず、NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		h, args := ready(t)
+		require.NoError(t, os.Mkdir(h.targets(), 0o700))
+
+		out, err, res := runStage(t, h, args, oobInject)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, "❌ 関連付けを変えた endpoint の ID を、作業ディレクトリへ記録できなかった\n", out)
+		assert.DirExists(t, h.targets())
+		assert.NotContains(t, h.fs.Files, h.targets())
+	})
+}
+
+func Test_hostFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("テストの間は、一時ディレクトリの外の path の種類を読まず、除かない（TestMain の囲い）", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := hostFiles.Lstat(filepath.Join(os.TempDir(), "..", "x"))
+		require.ErrorIs(t, err, errOutsideTemp)
+		require.ErrorIs(t, hostFiles.Remove("relative"), errOutsideTemp)
+		require.ErrorIs(t, hostFiles.Remove(work+"/oob-targets.json"), errOutsideTemp)
+
+		// 囲いを確かめるために渡した外の path の分を、違反の数から引く。
+		outsideCalls.Add(-3)
+	})
+
+	t.Run("一時ディレクトリの下では、実物の種類を読み、実物の file を除く", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		path := filepath.Join(dir, "f")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+		info, err := hostFiles.Lstat(path)
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+
+		info, err = hostFiles.Lstat(dir)
+		require.NoError(t, err)
+		assert.True(t, info.IsDir())
+
+		require.NoError(t, hostFiles.Remove(path))
+		assert.NoFileExists(t, path)
+
+		_, err = hostFiles.Lstat(path)
+		require.ErrorIs(t, err, fs.ErrNotExist)
 	})
 }
 
@@ -248,7 +330,7 @@ func Test_inject(t *testing.T) {
 		t.Helper()
 
 		sl := &sleeper{}
-		out, err, res := runStage(t, h, stageArgs("oob-inject"), func(s *replica.Stage) error { return inject(s, sl.sleep, h.fs.Remove) })
+		out, err, res := runStage(t, h, stageArgs("oob-inject"), func(s *replica.Stage) error { return inject(s, sl.sleep, h.files()) })
 
 		return out, sl, err, res
 	}
@@ -314,8 +396,10 @@ func Test_inject(t *testing.T) {
 	})
 
 	for name, breakFS := range map[string]func(h *harness){
-		"書けなければ":          func(h *harness) { h.fs.FailWrite[targetsPath] = true },
-		"前の file を消せなければ": func(h *harness) { h.withTargets().fs.FailRemove = true },
+		"書けなければ":            func(h *harness) { h.fs.FailWrite[targetsPath] = true },
+		"前の file を消せなければ":   func(h *harness) { h.withTargets().fs.FailRemove = true },
+		"置き場が directory なら": func(h *harness) { h.kinds[targetsPath] = fs.ModeDir | 0o700 },
+		"置き場の種類を読めなければ":     func(h *harness) { h.lstatErr = fs.ErrPermission },
 	} {
 		t.Run("書き込みと読み直しの後に、ID の file を"+name+"、error でなく NG にする（関連付けは、もう変わっている）", func(t *testing.T) {
 			t.Parallel()
@@ -611,7 +695,7 @@ func Test_writeTargets(t *testing.T) {
 
 		h := newHarness(t, nil)
 
-		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.fs.Remove, testTargets()))
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()))
 		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
 		assert.Equal(t, os.FileMode(0o600), h.fs.Perms[targetsPath])
 	})
@@ -622,7 +706,7 @@ func Test_writeTargets(t *testing.T) {
 		h := newHarness(t, nil)
 		h.fs.FailWrite[targetsPath] = true
 
-		require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.fs.Remove, testTargets()), replica.ErrPrecondition)
+		require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()), replica.ErrPrecondition)
 	})
 
 	t.Run("同じ名前の file を消せなければ replica.ErrPrecondition で、書かない", func(t *testing.T) {
@@ -632,8 +716,80 @@ func Test_writeTargets(t *testing.T) {
 		h.fs.Files[targetsPath] = []byte("old")
 		h.fs.FailRemove = true
 
-		require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.fs.Remove, testTargets()), replica.ErrPrecondition)
+		require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()), replica.ErrPrecondition)
 		assert.Equal(t, "old", string(h.fs.Files[targetsPath]))
+	})
+
+	t.Run("同じ名前の通常の file だけを、作業ディレクトリの直下の固定の名前で除いてから書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withTargets()
+		h.fs.Files[work+"/other.json"] = []byte("keep")
+
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()))
+		assert.Equal(t, []string{work + "/oob-targets.json"}, h.removed)
+		assert.Contains(t, h.fs.Files, work+"/other.json")
+	})
+
+	t.Run("同じ名前のものが無ければ、何も除かずに書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()))
+		assert.Empty(t, h.removed)
+	})
+
+	t.Run("同じ名前の symlink は、除いてから書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withTargets()
+		h.kinds[targetsPath] = fs.ModeSymlink | 0o777
+
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()))
+		assert.Equal(t, []string{targetsPath}, h.removed)
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
+	})
+
+	for name, mode := range map[string]fs.FileMode{"directory": fs.ModeDir | 0o700, "名前付きの pipe": fs.ModeNamedPipe | 0o600, "device": fs.ModeDevice | 0o600, "socket": fs.ModeSocket | 0o600} {
+		t.Run("同じ名前の "+name+" は、除かず、書かずに replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.kinds[targetsPath] = mode
+
+			require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()), replica.ErrPrecondition)
+			assert.Empty(t, h.removed)
+			assert.NotContains(t, h.fs.Files, targetsPath)
+		})
+	}
+
+	t.Run("同じ名前のものの種類を読めなければ、除かず、書かずに replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withTargets()
+		h.lstatErr = fs.ErrPermission
+
+		require.ErrorIs(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()), replica.ErrPrecondition)
+		assert.Empty(t, h.removed)
+		assert.JSONEq(t, targetsJSON, string(h.fs.Files[targetsPath]))
+	})
+
+	t.Run("前の file を除いた後に書けなければ、同じ run の前の ID は残らず、readTargets は replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil).withTargets()
+		h.fs.FailWrite[targetsPath] = true
+		s := stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{})
+
+		_, err := readTargets(s)
+		require.NoError(t, err, "前の ID は、この run のものとして読める")
+
+		require.ErrorIs(t, writeTargets(s, h.files(), targets{Run: thisRun, Interface: "vpce-0a000000000000008", Gateway: "vpce-0a000000000000009"}), replica.ErrPrecondition)
+		assert.NotContains(t, h.fs.Files, targetsPath)
+
+		_, err = readTargets(s)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
 	})
 
 	// 在る file の権限と symlink の先は、os の file でしか表せないので、実物の file の口で確かめる。
@@ -653,7 +809,7 @@ func Test_writeTargets(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte("old"), 0o644))
 		require.NoError(t, os.Chmod(path, 0o644))
 
-		require.NoError(t, writeTargets(s, os.Remove, testTargets()))
+		require.NoError(t, writeTargets(s, hostFiles, testTargets()))
 
 		info, err := os.Lstat(path)
 		require.NoError(t, err)
@@ -672,7 +828,7 @@ func Test_writeTargets(t *testing.T) {
 		require.NoError(t, os.WriteFile(outside, []byte("keep"), 0o644))
 		require.NoError(t, os.Symlink(outside, path))
 
-		require.NoError(t, writeTargets(s, os.Remove, testTargets()))
+		require.NoError(t, writeTargets(s, hostFiles, testTargets()))
 
 		info, err := os.Lstat(path)
 		require.NoError(t, err)
@@ -683,12 +839,22 @@ func Test_writeTargets(t *testing.T) {
 		assert.Equal(t, "keep", string(kept))
 	})
 
+	t.Run("同じ名前の実物の directory は、空でも除かず replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		s, path := host(t)
+		require.NoError(t, os.Mkdir(path, 0o700))
+
+		require.ErrorIs(t, writeTargets(s, hostFiles, testTargets()), replica.ErrPrecondition)
+		assert.DirExists(t, path)
+	})
+
 	t.Run("file が無くても、実物の file の口で書ける", func(t *testing.T) {
 		t.Parallel()
 
 		s, path := host(t)
 
-		require.NoError(t, writeTargets(s, os.Remove, testTargets()))
+		require.NoError(t, writeTargets(s, hostFiles, testTargets()))
 
 		got, err := readTargets(s)
 		require.NoError(t, err)
@@ -710,7 +876,7 @@ func Test_readTargets(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
-		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.fs.Remove, testTargets()))
+		require.NoError(t, writeTargets(stageOf(t, h, stageArgs("oob-inject"), &bytes.Buffer{}), h.files(), testTargets()))
 
 		got, err := read(t, h)
 		require.NoError(t, err)
@@ -829,18 +995,48 @@ func Test_parsePlan(t *testing.T) {
 		assert.JSONEq(t, `{"Name":"a","name":"b"}`, string(got[0].Before["tags_all"]))
 	})
 
-	t.Run("大文字小文字の違う欄の名前（Actions・Importing・Previous_Address）を、欄として読まない", func(t *testing.T) {
+	for name, raw := range map[string]string{
+		"no-op の要素の Previous_Address": `{"resource_changes":[{"address":"a","Previous_Address":"b","change":{"actions":["no-op"]}}]}`,
+		"no-op の要素の Importing":        `{"resource_changes":[{"address":"a","change":{"actions":["no-op"],"Importing":{"id":"x"}}}]}`,
+		"actions と並ぶ Actions":         `{"resource_changes":[{"address":"a","change":{"actions":["no-op"],"Actions":["delete"]}}]}`,
+		"Actions だけ":                  `{"resource_changes":[{"address":"a","change":{"Actions":["update"]}}]}`,
+		"Address":                     `{"resource_changes":[{"address":"a","Address":"b","change":{"actions":["no-op"]}}]}`,
+		"Change":                      `{"resource_changes":[{"address":"a","change":{"actions":["no-op"]},"Change":{"actions":["delete"]}}]}`,
+		"Before":                      `{"resource_changes":[{"address":"a","change":{"actions":["no-op"],"Before":{"id":"x"}}}]}`,
+		"AFTER":                       `{"resource_changes":[{"address":"a","change":{"actions":["no-op"],"AFTER":{"id":"x"}}}]}`,
+		"After_Unknown":               `{"resource_changes":[{"address":"a","change":{"actions":["no-op"],"After_Unknown":{"id":true}}}]}`,
+		"resource_changes と並ぶ Resource_Changes": `{"resource_changes":[{"address":"a","change":{"actions":["no-op"]}}],"Resource_Changes":[]}`,
+		"Resource_Changes だけ":                   `{"Resource_Changes":[{"address":"a","change":{"actions":["update"]}}]}`,
+	} {
+		t.Run("欄の名前と大文字小文字だけが違う key（"+name+"）は replica.ErrResponse（欄を読み落とさない）", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := parsePlan([]byte(raw))
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+
+	t.Run("2つの正しい update に、Previous_Address を持つ no-op の要素が混ざれば replica.ErrResponse", func(t *testing.T) {
 		t.Parallel()
 
-		got, err := parsePlan([]byte(`{"resource_changes":[{"address":"a","Previous_Address":"b","change":{"actions":["no-op"],"Actions":["delete"],"Importing":{"id":"x"}}}]}`))
+		n := noop("aws_subnet.a")
+		n["Previous_Address"] = "aws_subnet.old"
+
+		_, err := parsePlan([]byte(planJSON(t, logsChange(), s3Change(), n)))
+		require.ErrorIs(t, err, replica.ErrResponse)
+	})
+
+	t.Run("属性の中の、欄の名前と大文字小文字だけが違う key（Actions・Before の tag など）は、受ける", func(t *testing.T) {
+		t.Parallel()
+
+		l := logsChange()
+		tags := map[string]string{"Actions": "a", "Before": "b", "Address": "c", "Change": "d"}
+		beforeOf(l)["tags_all"], afterOf(l)["tags_all"] = tags, tags
+		beforeOf(l)["Importing"], afterOf(l)["Importing"] = "x", "x"
+
+		got, err := parsePlan([]byte(planJSON(t, l, s3Change())))
 		require.NoError(t, err)
-		assert.Empty(t, got)
-
-		_, err = parsePlan([]byte(`{"resource_changes":[{"address":"a","change":{"Actions":["update"]}}]}`))
-		require.ErrorIs(t, err, replica.ErrResponse)
-
-		_, err = parsePlan([]byte(`{"Resource_Changes":[{"address":"a","change":{"actions":["update"]}}]}`))
-		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Len(t, got, 2)
 	})
 
 	t.Run("importing が null の要素と、previous_address が address と同じ要素は、取り込みにも移動にも数えない", func(t *testing.T) {
@@ -875,13 +1071,47 @@ func Test_parsePlan(t *testing.T) {
 		"actions が文字列の配列でない":                    `{"resource_changes":[{"address":"a","change":{"actions":"update"}}]}`,
 		"before が object でない":                   `{"resource_changes":[{"address":"a","change":{"actions":["update"],"before":[1]}}]}`,
 		"change が object でない":                   `{"resource_changes":[{"address":"a","change":[]}]}`,
-		"変更の前の属性の key が二重":                      `{"resource_changes":[{"address":"a","change":{"actions":["update"],"before":{"id":"x","id":"y"}}}]}`,
+		"float64 に収まらない数（1e400）の後ろの、同じ key の重なり": `{"resource_changes":[{"address":"a","change":{"actions":["update"],"before":{"n":1e400,"id":"x","id":"y"}}}]}`,
+		"変更の前の属性の key が二重":                       `{"resource_changes":[{"address":"a","change":{"actions":["update"],"before":{"id":"x","id":"y"}}}]}`,
 	} {
 		t.Run(name+"は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
 
 			_, err := parsePlan([]byte(raw))
 			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
+}
+
+func Test_miscased(t *testing.T) {
+	t.Parallel()
+
+	object := func(keys ...string) map[string]json.RawMessage {
+		m := map[string]json.RawMessage{}
+		for _, key := range keys {
+			m[key] = json.RawMessage(`1`)
+		}
+
+		return m
+	}
+
+	for name, c := range map[string]struct {
+		m    map[string]json.RawMessage
+		want bool
+	}{
+		"欄の名前そのもの":           {object("actions", "before"), false},
+		"欄の名前でない、大文字を持つ key": {object("actions", "Name", "Type"), false},
+		"先頭が大文字の欄の名前":        {object("actions", "Before"), true},
+		"全部が大文字の欄の名前":        {object("ACTIONS"), true},
+		"途中が大文字の欄の名前":        {object("after_Unknown"), true},
+		"欄の名前に無い語の大文字":       {object("Actions2"), false},
+		"空の object":          {object(), false},
+		"無い object":          {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, miscased(c.m, "actions", "before", "after_unknown"))
 		})
 	}
 }
@@ -896,6 +1126,9 @@ func Test_sameKeyTwice(t *testing.T) {
 		`[{"a":1,"a":1}]`:                           true,
 		`{"a":{"x":1},"b":[1,2],"a":3}`:             true,
 		`{"a":12345678901234567890,"b":1,"b":2}`:    true,
+		`{"a":1e400,"b":1,"b":2}`:                   true,
+		`{"a":[1e400,-1e999],"b":{"c":1,"c":2}}`:    true,
+		`{"a":1e400,"b":1}`:                         false,
 		`{"Name":"a","name":"b"}`:                   false,
 		`{"a":1,"A":2,"b":{"a":1}}`:                 false,
 		`{"a":{"a":{"a":1}},"b":[{"a":1},{"a":1}]}`: false,
@@ -1086,7 +1319,7 @@ func Test_planFaults(t *testing.T) {
 			inner(s)["actions"], inner(s)["before"] = []string{"create"}, nil
 
 			return []map[string]any{logsChange(), s}
-		}, []string{inPlace, others}},
+		}, []string{inPlace}},
 		"endpoint の update が取り込みを伴う": {func() []map[string]any {
 			l := logsChange()
 			inner(l)["importing"] = map[string]any{"id": "x"}
@@ -1281,6 +1514,18 @@ func Test_planFaults(t *testing.T) {
 		"変更の前後の id が空文字":   func(_, s map[string]any) { beforeOf(s)["id"], afterOf(s)["id"] = "", "" },
 		"変更の前後の id が object": func(l, _ map[string]any) {
 			beforeOf(l)["id"], afterOf(l)["id"] = map[string]string{}, map[string]string{}
+		},
+		"変更の前の id だけが null で、後の id は既知": func(l, _ map[string]any) { beforeOf(l)["id"] = nil },
+		"変更の前の id だけが数で、後の id は既知":      func(_, s map[string]any) { beforeOf(s)["id"] = 5 },
+		"変更の前の id だけが空文字で、後の id は既知":    func(_, s map[string]any) { beforeOf(s)["id"] = "" },
+		"変更の前の id が null で、ほかの属性（policy）も変わる": func(l, _ map[string]any) {
+			beforeOf(l)["id"], afterOf(l)["id"] = nil, nil
+			afterOf(l)["policy"] = "q"
+		},
+		"変更の前の id が無く、関連付けの属性が apply の後に決まる": func(_, s map[string]any) {
+			delete(beforeOf(s), "id")
+			delete(afterOf(s), "id")
+			unknownOf(s)["route_table_ids"] = true
 		},
 		"変更の前の id が null で、後の id が未知": func(_, s map[string]any) {
 			beforeOf(s)["id"] = nil
