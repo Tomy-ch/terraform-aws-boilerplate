@@ -2,8 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,8 +17,9 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// errUnproven は、空の一覧を受ける種類の列挙が空で、同じ run の正の対照が通っていないことを表します。
-var errUnproven = xerrors.New("❌ 正の対照が通っていないので、空の列挙の種類の残存を判定できません")
+// errUnproven は、残存を、同じ run の正の対照で裏づけられない種類が在ることを表します（空の一覧を受ける種類の列挙が空で
+// 正の対照が通っていないか、正の対照が見た ID の一覧が無く、ID を名指して読めていない）。
+var errUnproven = xerrors.New("❌ 正の対照の裏づけが無い種類が在るので、残存を判定できません")
 
 // inventory は、宣言の接頭辞と tag で見つけた資源。宣言に無い種類は列挙せず、その欄は nil のままになる。
 type inventory struct {
@@ -30,6 +34,12 @@ type inventory struct {
 	deliveryDestinations []string
 	alarms               []string
 	trails               []string
+	topics               []string
+
+	// tagged と members は、ID で見分ける種類ごとの、tag の列挙（usecase の tag。run を問わない）と、所属の列挙（VPC が一緒に
+	// 作るものを除く前）。
+	tagged  map[string][]ec2Item
+	members map[string][]ec2Item
 }
 
 // named は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前の欄を返します。名前で見分ける種類でなければ nil。
@@ -51,6 +61,8 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.alarms
 	case "cloudtrail-trail":
 		return &inv.trails
+	case "sns-topic":
+		return &inv.topics
 	}
 
 	return nil
@@ -77,8 +89,9 @@ type replicaKey struct {
 // 読めない応答は error で返し、0件と読まない。Bucket・alias・role・鍵の絞る前の一覧は空にならない —— Bucket と role は sandbox の
 // 常駐のものが在り、alias は KMS が region ごとに用意する alias/aws/ の alias を鍵が無くても返し、鍵は residue の時点でもこの run の
 // 鍵が削除待ちで残る。そのため空なら列挙が壊れているとして replica.ErrResponse にする（「残っていない」を空の列挙で通さない）。
-// replica.Kind.EmptyOK の種類は、空の一覧を受ける。
-func enumerate(aws replica.AWSFunc, d declaration, region string) (inventory, error) {
+// replica.Kind.EmptyOK の種類は、空の一覧を受ける。ID で見分ける種類は、tag の列挙と、vpcs が tag の列挙の VPC から選んだ VPC の
+// 所属の列挙を読む。vpcs が nil か、選んだ VPC が無ければ、所属の列挙を起動しない。
+func enumerate(aws replica.AWSFunc, d declaration, region string, vpcs func(tagged []ec2Item) []string) (inventory, error) {
 	var inv inventory
 
 	for _, k := range namedKinds(d) {
@@ -97,7 +110,42 @@ func enumerate(aws replica.AWSFunc, d declaration, region string) (inventory, er
 		}
 	}
 
+	ids := idKinds(d)
+	if len(ids) == 0 {
+		return inv, nil
+	}
+
+	inv.tagged, inv.members = map[string][]ec2Item{}, map[string][]ec2Item{}
+
+	var parents []string
+
+	for _, k := range ids {
+		tagged, err := listTagged(aws, k, d.Usecase, region)
+		if err != nil {
+			return inventory{}, err
+		}
+
+		inv.tagged[k.Name] = tagged
+
+		if k.Name == vpcKind && vpcs != nil {
+			parents = vpcs(tagged)
+		}
+
+		if !k.Member {
+			continue
+		}
+
+		if inv.members[k.Name], err = listMembers(aws, k, parents, region); err != nil {
+			return inventory{}, err
+		}
+	}
+
 	return inv, nil
+}
+
+// found は、ID で見分ける種類 kind の、tag の列挙と所属の列挙のどちらかに出た資源を、同じ ID を1回だけにして返します。
+func (inv inventory) found(kind string) []ec2Item {
+	return distinct(inv.tagged[kind], inv.members[kind])
 }
 
 var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error){
@@ -130,6 +178,75 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	"cloudtrail-trail": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listNames(aws, "trailList", "Name", k.Lead(d.NamePrefix), true, "cloudtrail", "describe-trails", "--no-include-shadow-trails", "--region", region, "--output", "json")
 	},
+	"sns-topic": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listTopics(aws, k.Lead(d.NamePrefix), region)
+	},
+}
+
+// topicPartitions は、TopicArn の partition の欄に受ける値。
+var topicPartitions = []string{"aws", "aws-cn", "aws-us-gov"}
+
+// topicNamePattern は、topic の名前の文法（英数字・`-`・`_` の 1 から 256 文字。FIFO の topic は末尾が `.fifo` で、それを含めて
+// 256 文字まで）。
+var topicNamePattern = regexp.MustCompile(`^(?:[A-Za-z0-9_-]{1,256}|[A-Za-z0-9_-]{1,251}\.fifo)$`)
+
+// listTopics は、region の topic の名前（TopicArn の最後の `:` の後ろ）のうち、prefix で始まるものを返します。どの object でも
+// 同じ key の重なり（replica.DuplicateKey）、Topics の欄が無いか null、続きの頁の欄（在って null のものも）、TopicArn が `arn:<partition>:sns:<region>:<アカウントの ID>:<名前>` の6欄で
+// ない要素、partition が topicPartitions に無いか名前が topicNamePattern に当たらない要素（prefix で絞る前に見る）、同じ
+// TopicArn の重なりは replica.ErrResponse に、aws の失敗はそのまま返す。
+func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
+	raw, err := aws("sns", "list-topics", "--region", region, "--output", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics")
+	}
+
+	if replica.DuplicateKey(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: 同じ object に、同じ key が2回在る")
+	}
+
+	if truncated(body, true) {
+		return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: 続きの頁が在るか、頁の欄を読めない")
+	}
+
+	var topics []struct {
+		TopicARN *string `json:"TopicArn"`
+	}
+	if err := json.Unmarshal(body["Topics"], &topics); err != nil || topics == nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: Topics がありません")
+	}
+
+	var names []string
+
+	seen := map[string]bool{}
+
+	for _, t := range topics {
+		if t.TopicARN == nil {
+			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: TopicArn がありません")
+		}
+
+		a := strings.Split(*t.TopicARN, ":")
+		if len(a) != 6 || a[0] != "arn" || !slices.Contains(topicPartitions, a[1]) || a[2] != "sns" || a[3] != region ||
+			!replica.AccountPattern.MatchString(a[4]) || !topicNamePattern.MatchString(a[5]) {
+			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: TopicArn が、この region の topic の ARN の形でない")
+		}
+
+		if seen[*t.TopicARN] {
+			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: 同じ TopicArn が重なっている")
+		}
+
+		seen[*t.TopicARN] = true
+
+		if strings.HasPrefix(a[5], prefix) {
+			names = append(names, a[5])
+		}
+	}
+
+	return names, nil
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
@@ -252,8 +369,8 @@ func readKeys(aws replica.AWSFunc, d declaration, region string) ([]replicaKey, 
 	return keys, nil
 }
 
-// checkPresent は、apply の後に、この run の資源が宣言の数だけ見えることを確かめます（正の対照）。鍵は Enabled の
-// ものだけを数える。
+// checkPresent は、apply の後に、名前で見分ける種類と鍵の、この run の資源が宣言の数だけ見えることを確かめます（正の対照）。
+// 鍵は Enabled のものだけを数える。ID で見分ける種類は checkPresentIDs が確かめる。
 func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 	got := map[string]int{}
 
@@ -268,6 +385,10 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 	}
 
 	for _, t := range d.DeclaredKinds() {
+		if _, byID := ec2Calls[t]; byID {
+			continue
+		}
+
 		want := d.Count(t)
 
 		fields := []publicdiag.Field{{Name: "kind", Value: "residue"}, {Name: "resource", Value: t}, {Name: "count", Value: strconv.Itoa(got[t])}}
@@ -433,7 +554,7 @@ func inWindow(d declaration, deletion, now time.Time) bool {
 // kindLabels は、名前で見分ける種類の、固定の文に書く呼び名。
 var kindLabels = map[string]string{
 	"s3-bucket": "Bucket", "kms-alias": "alias", "iam-role": "role", "log-group": "Log Group", "log-delivery-source": "配送元",
-	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail",
+	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", "sns-topic": "topic",
 }
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
@@ -477,7 +598,7 @@ func countPrefix(names []string, prefix string) int {
 
 // checkRecorded は、apply の記録した名前と鍵が、この run の資源として見えることを
 // 確かめます（数だけでなく、記録と列挙の2つの経路の名前を突き合わせる。ADR-0702 決定15）。鍵は Enabled のものだけを
-// 数える。
+// 数える。記録の ID は数えない（checkPresentIDs が照らす）。照らす名前と鍵が記録に1つも無ければ、通った行を出さない。
 func checkRecorded(r *replica.Report, d declaration, rec replica.Record, inv inventory, run string) {
 	missing := map[string]int{}
 
@@ -501,9 +622,14 @@ func checkRecorded(r *replica.Report, d declaration, rec replica.Record, inv inv
 		total += missing[t]
 	}
 
-	if total == 0 {
+	recorded := rec.Count()
+	for _, k := range idKinds(d) {
+		recorded -= len(rec.IDs(k.Name))
+	}
+
+	if total == 0 && recorded > 0 {
 		r.OK("記録した資源が、すべてこの run の資源として見える", publicdiag.Field{Name: "kind", Value: "residue"},
-			publicdiag.Field{Name: "count", Value: strconv.Itoa(rec.Count())})
+			publicdiag.Field{Name: "count", Value: strconv.Itoa(recorded)})
 	}
 }
 
@@ -519,13 +645,39 @@ func countMissing(want, got []string) int {
 	return n
 }
 
+// present は、apply の後の正の対照です。空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase は、何かを読む前に、
+// 結果を 2 で置き直し、前の起動が見た ID の一覧を消す（どちらかに失敗すれば、何も起動せずに replica.ErrPrecondition）。ID で見分ける種類を宣言する usecase は、記録が無ければ、見えたものを出してから
+// errUnrecorded にし、確かめがすべて通れば、所属で見分ける種類の見えた ID の一覧を書く（writeObserved）。
 func (j *job) present() error {
+	// residue は、空の一覧を受ける種類の空を、正の対照の結果と見た ID の一覧で裏づける。列挙の前に、前の起動のものを残さない。
+	if declaresEmptyOK(j.decl) {
+		observed := filepath.Join(j.o.work, replica.ObservedFile)
+
+		if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
+			// 書き直せない結果は、前の値のまま残る。前の成功を後の residue が読まないよう、結果と一覧を消すことを試みる。
+			_ = j.d.remove(filepath.Join(j.o.work, replica.ResultsDir, replica.StepPresent))
+			_ = j.d.remove(observed)
+
+			return err
+		}
+
+		if err := j.d.remove(observed); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
+		}
+	}
+
 	rec, found, err := j.optionalRecord()
 	if err != nil {
 		return err
 	}
 
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	// 記録が無ければ、所属の列挙は比べる相手を持たないので、起動しない。
+	var vpcs func([]ec2Item) []string
+	if found {
+		vpcs = memberVPCs(&rec, j.o.run)
+	}
+
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region, vpcs)
 	if err != nil {
 		return err
 	}
@@ -538,11 +690,29 @@ func (j *job) present() error {
 		j.r.Note("apply の記録が無いので、記録した名前との突き合わせをしない")
 	}
 
-	return nil
+	if len(idKinds(j.decl)) == 0 {
+		return nil
+	}
+
+	if !found {
+		noteUnrecorded(j.r, j.decl, inv, j.o.run)
+
+		return errUnrecorded
+	}
+
+	observed := checkPresentIDs(j.r, j.decl, rec, inv, j.o.run)
+
+	// 確かめが1つでも落ちた run の一覧を、残存の照合の根拠にしない。
+	if errors.Is(j.r.Result(), replica.ErrNG) {
+		return nil
+	}
+
+	return j.writeObserved(observed)
 }
 
-// residue は、destroy の後の照合（checkResidue）を、記録の鍵 ID で行います。記録が無ければ、この run の鍵を run の
-// tag で照らす。
+// residue は、destroy の後の照合（checkResidue・checkResidueIDs）を、記録の鍵 ID と、記録の ID と、正の対照が見た ID で
+// 行います。記録が無ければ、この run の鍵を run の tag で照らす。ID で見分ける種類を宣言する usecase は、記録が無ければ、tag の
+// 列挙で見つけたこの run の VPC の所属まで列挙し、見つけたものを余剰の行に出してから errUnrecorded にする。
 func (j *job) residue() error {
 	rec, found, err := j.optionalRecord()
 	if err != nil {
@@ -553,9 +723,38 @@ func (j *job) residue() error {
 		j.r.Note("apply の記録が無いので、この run の鍵を run の tag で照らす")
 	}
 
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	byID := len(idKinds(j.decl)) > 0
+
+	var (
+		recorded *replica.Record
+		observed map[string][]string
+	)
+
+	if found {
+		recorded = &rec
+	}
+
+	// 所属で見分ける種類を宣言しない usecase は、作業ディレクトリに残った一覧を読まない。
+	if found && slices.ContainsFunc(idKinds(j.decl), func(k replica.Kind) bool { return k.Identity == replica.ByMembership }) {
+		if observed, _, err = j.readObserved(); err != nil {
+			return err
+		}
+	}
+
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region, memberVPCs(recorded, j.o.run))
 	if err != nil {
 		return err
+	}
+
+	var (
+		named   map[string][]ec2Item
+		unnamed []string
+	)
+
+	if found && byID {
+		if named, unnamed, err = j.readNamed(rec, observed); err != nil {
+			return err
+		}
 	}
 
 	var keyIDs []string
@@ -564,7 +763,15 @@ func (j *job) residue() error {
 	}
 
 	// 記録は -run と -region に照らして読み、apply は資源を作る前に正の対照の結果を置き直すので、記録が在れば、結果はこの run のものである。
-	if unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), found && j.presentPassed()); len(unproven) > 0 {
+	proven := found && j.presentPassed()
+
+	unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), proven)
+	unproven = append(unproven, checkResidueIDs(j.r, j.decl, recorded, inv, named, unnamed, j.o.run, proven)...)
+
+	switch {
+	case byID && !found:
+		return errUnrecorded
+	case len(unproven) > 0:
 		return errUnproven
 	}
 
@@ -573,7 +780,13 @@ func (j *job) residue() error {
 
 // declaresEmptyOK は、宣言が、空の一覧を受ける種類（replica.Kind.EmptyOK）を1つでも持つかを返します。
 func declaresEmptyOK(d declaration) bool {
-	return slices.ContainsFunc(namedKinds(d), func(k replica.Kind) bool { return k.EmptyOK })
+	for _, name := range d.DeclaredKinds() {
+		if k, _ := replica.LookupKind(name); k.EmptyOK {
+			return true
+		}
+	}
+
+	return false
 }
 
 // presentPassed は、空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase について、この run の正の対照（present）の

@@ -48,7 +48,7 @@ func (j *job) postcheck() error {
 	}
 
 	for attempt := 1; ; attempt++ {
-		inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+		inv, err := enumerate(j.d.aws, j.decl, j.o.region, nil)
 		if err != nil {
 			return err
 		}
