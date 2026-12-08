@@ -945,7 +945,7 @@ func Test_run(t *testing.T) {
 
 		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
-		assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
+		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
 	for entry, args := range map[string][]string{
