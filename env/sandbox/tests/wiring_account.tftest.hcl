@@ -13,8 +13,7 @@ mock_provider "aws" {
 
 # ops-notification は aws の partition の外では動かない（ops-notification/ADR-0001 決定1）ので、この root の配線だけを見る。
 override_module {
-  target  = module.ops_notification
-  outputs = { topic_arn = "arn:aws-cn:sns:cn-north-1:210987654321:tabp-sandbox-ops-notification" }
+  target = module.ops_notification
 }
 
 # account-baseline の配線は account_baseline_wiring.tftest.hcl が見る。

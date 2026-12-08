@@ -262,7 +262,7 @@ func Test_enumerate_declaredKindsOnly(t *testing.T) {
 	d := withCounts(t, testDecl(t), map[string]int{"s3-bucket": 3})
 	f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"s3api list-buckets": names(t, "Buckets", "Name", pastRun+"-sandbox-tfstate-x", "tabp-x")})
 
-	inv, err := enumerate(f.Run, d, region)
+	inv, err := enumerate(f.Run, d, region, nil)
 	require.NoError(t, err)
 	assert.Equal(t, inventory{buckets: []string{pastRun + "-sandbox-tfstate-x"}}, inv)
 	assert.Equal(t, []string{"s3api list-buckets --output json"}, f.Calls)
@@ -304,7 +304,7 @@ func Test_classify_mixedUsecases(t *testing.T) {
 
 		d := testDecl(t)
 
-		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region, nil)
 		require.NoError(t, err)
 
 		set, kept := classify(d, inv, inv.targets, region, now)
@@ -328,7 +328,7 @@ func Test_classify_mixedUsecases(t *testing.T) {
 		d := testDecl(t)
 		d.Usecase, d.NamePrefix = "other", "itzz"
 
-		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region)
+		inv, err := enumerate(replicatest.NewFakeAWS(t, responses(t)).Run, d, region, nil)
 		require.NoError(t, err)
 
 		set, kept := classify(d, inv, inv.targets, region, now)
