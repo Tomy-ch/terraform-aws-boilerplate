@@ -69,6 +69,60 @@ mock_provider "aws" {
   }
 }
 
+mock_provider "aws" {
+  alias = "dev"
+
+  # 値を与える理由は、上の無名の mock_provider "aws" と同じ。
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::444444444444:policy/mock" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "444444444444" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "stg"
+
+  # 値を与える理由は、上の無名の mock_provider "aws" と同じ。
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::555555555555:policy/mock" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "555555555555" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
+mock_provider "aws" {
+  alias = "prd"
+
+  # 値を与える理由は、上の無名の mock_provider "aws" と同じ。
+  mock_resource "aws_iam_policy" {
+    defaults = { arn = "arn:aws:iam::666666666666:policy/mock" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "666666666666" }
+  }
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-1" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
+  }
+}
+
 # role の ARN は plan では決まらないので、mock の apply で見る。
 run "reference_roles" {
   command = apply

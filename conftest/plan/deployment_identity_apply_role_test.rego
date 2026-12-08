@@ -737,11 +737,20 @@ audit_evidence_address := sprintf("%saws_iam_policy.audit_evidence[0]", [g])
 
 audit_evidence_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-audit-evidence", [account])
 
+image_registry_address := sprintf("%saws_iam_policy.image_registry[0]", [g])
+
+image_registry_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-image-registry", [account])
+
+image_registry_read_address := sprintf("%saws_iam_policy.image_registry_read[0]", [g])
+
+image_registry_read_arn := sprintf("arn:aws:iam::%s:policy/ci-apply-image-registry-read", [account])
+
 # security-tooling の2つの policy は env security の instance にだけ、audit-evidence の policy は env log-archive の
-# instance にだけ在る（deployment_identity.env_only_policies）。
+# instance にだけ、image-registry の2つの policy は env dev・stg・prd・sandbox の instance にだけ在る
+# （deployment_identity.env_only_policies）。
 with_two_workload_decl := json.patch(with_type("aws_iam_policy", {"class": "target"}), [
-	{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "policy_3": policy_3_address, "security_tooling": security_tooling_address, "security_tooling_read": security_tooling_read_address, "audit_evidence": audit_evidence_address, "service_linked_roles": [slr_service]}},
-	{"op": "add", "path": "/deployment_identity/env_only_policies", "value": {"security": [security_tooling_address, security_tooling_read_address], "log-archive": [audit_evidence_address]}},
+	{"op": "add", "path": "/deployment_identity/workload", "value": {"policy": workload_policy_address, "read_policy": read_policy_address, "read_policy_2": read_2_policy_address, "policy_2": policy_2_address, "policy_3": policy_3_address, "security_tooling": security_tooling_address, "security_tooling_read": security_tooling_read_address, "audit_evidence": audit_evidence_address, "image_registry": image_registry_address, "image_registry_read": image_registry_read_address, "service_linked_roles": [slr_service]}},
+	{"op": "add", "path": "/deployment_identity/env_only_policies", "value": {"security": [security_tooling_address, security_tooling_read_address], "log-archive": [audit_evidence_address], "dev": [image_registry_address, image_registry_read_address], "stg": [image_registry_address, image_registry_read_address], "prd": [image_registry_address, image_registry_read_address], "sandbox": [image_registry_address, image_registry_read_address]}},
 ])
 
 all_workload_arns := [workload_policy_arn, read_policy_arn, read_2_policy_arn, policy_2_arn, policy_3_arn]
@@ -785,7 +794,7 @@ test_violation_security_instance_without_security_tooling if {
 
 # 正規の instance と env の違う instance は、security-tooling の policy を apply の role に付けない。
 test_violation_security_tooling_attached_outside_security if {
-	every env in [null, "dev"] {
+	every env in [null, "dev", "log-archive"] {
 		msgs := messages_for(security_world(all_security_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
 		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), msgs)
 	}
@@ -817,8 +826,48 @@ test_violation_log_archive_instance_without_audit_evidence if {
 
 # 正規の instance と env の違う instance は、audit-evidence の policy を apply の role に付けない。
 test_violation_audit_evidence_attached_outside_log_archive if {
-	every env in [null, "security"] {
+	every env in [null, "security", "sandbox"] {
 		msgs := messages_for(audit_world(all_audit_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), msgs)
+	}
+}
+
+all_image_arns := array.concat(all_workload_arns, [image_registry_arn, image_registry_read_arn])
+
+image_world(arns) := array.concat(
+	with_after(world(array.concat(valid_statements, [full_deny(all_image_arns)])), exclusives[1].address, {"role_name": "ci-apply", "policy_arns": arns}),
+	array.concat([r | some r in two_workload_world(all_workload_arns); r.type == "aws_iam_policy"; startswith(r.address, g)], [
+		res("aws_iam_policy", image_registry_address, {"name": "ci-apply-image-registry", "arn": image_registry_arn, "policy": json.marshal({"Statement": []})}),
+		res("aws_iam_policy", image_registry_read_address, {"name": "ci-apply-image-registry-read", "arn": image_registry_read_arn, "policy": json.marshal({"Statement": []})}),
+	]),
+)
+
+image_registry_envs := ["dev", "stg", "prd", "sandbox"]
+
+# env dev・stg・prd・sandbox の instance では、apply の role に image-registry の2つの policy も付く。
+test_pass_image_registry_instances_attach_image_registry if {
+	every env in image_registry_envs {
+		msgs := messages_for(image_world(all_image_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
+		count(msgs) == 0
+	}
+}
+
+test_violation_image_registry_instance_without_image_registry if {
+	every env in image_registry_envs {
+		short := messages_for(image_world(all_workload_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), short)
+		every c in [[image_registry_address, "image_registry"], [image_registry_read_address, "image_registry_read"]] {
+			world := [r | some r in image_world(all_image_arns); r.address != c[0]]
+			msgs := messages_for(world, with_two_workload_decl) with data.plan.lib.instance_env as env
+			fixture.has(sprintf("[PLAN-APPLY-05] data.policy_plan.deployment_identity.workload.%s（", [c[1]]), msgs)
+		}
+	}
+}
+
+# 正規の instance と env の違う instance は、image-registry の policy を apply の role に付けない。
+test_violation_image_registry_attached_outside_its_envs if {
+	every env in [null, "security", "log-archive"] {
+		msgs := messages_for(image_world(all_image_arns), with_two_workload_decl) with data.plan.lib.instance_env as env
 		fixture.has(sprintf("[PLAN-APPLY-05] p.json: %s の policy_arns", [exclusives[1].address]), msgs)
 	}
 }

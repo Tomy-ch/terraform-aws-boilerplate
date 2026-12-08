@@ -35,7 +35,7 @@ roles := {
 	},
 	"apply": {
 		"inline": object.get(object.get(di, "apply_role", {}), "policy", ""),
-		"managed": [p | some k in ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read", "audit_evidence"]; p := object.get(wl, k, ""); p != ""; not p in lib.env_excluded],
+		"managed": [p | some k in ["policy", "read_policy", "read_policy_2", "policy_2", "policy_3", "security_tooling", "security_tooling_read", "audit_evidence", "image_registry", "image_registry_read"]; p := object.get(wl, k, ""); p != ""; not p in lib.env_excluded],
 	},
 }
 
