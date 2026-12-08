@@ -547,17 +547,37 @@ func TestReport_Absorb(t *testing.T) {
 		require.NoError(t, r.Result())
 	})
 
-	t.Run("診断の行は検査せず、そのまま写す（末尾の改行が無い行も）", func(t *testing.T) {
+	t.Run("許可の文法に当たる診断の行は、そのまま写す（末尾の改行が無い行も）", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
 
-		lines := publicdiag.Prefix + "kind=core; note=" + thisRun + "\n合う"
+		diag, masked := publicdiag.Format(publicdiag.Field{Name: "kind", Value: "residue"}, publicdiag.Field{Name: "resource", Value: "vpc"}, publicdiag.Field{Name: "count", Value: "2"})
+		require.Zero(t, masked)
+		require.True(t, publicdiag.Valid(diag))
+
+		lines := "合う\n" + diag
 		r := replica.NewReport(&out).Guard(thisRun)
 
 		require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader(lines)))
 		assert.Equal(t, lines, out.String())
 		require.NoError(t, r.Result())
+	})
+
+	t.Run("診断の行の接頭辞を名乗るだけの文は、ほかの行と同じ検査に通す", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("確かめた\n" + publicdiag.Prefix + thisRun)
+
+		r := replica.NewReport(&out).Guard(thisRun)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "✅ 確かめた\n"+replica.Withheld+"\n", out.String())
+		assert.NotContains(t, out.String(), thisRun)
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
 	})
 
 	t.Run("改行で終わらない最後の行も検査し、当たれば固定の文の行にする", func(t *testing.T) {

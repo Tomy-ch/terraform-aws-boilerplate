@@ -160,8 +160,9 @@ func (r *Report) Absorb(other *Report, lines io.Reader) error {
 	}
 
 	for line := range strings.Lines(string(raw)) {
-		if !strings.HasPrefix(line, publicdiag.Prefix) {
-			text, ok := PublicLine(strings.TrimSuffix(line, "\n"), r.run)
+		// 診断の行は、接頭辞ではなく許可の文法（publicdiag.Valid）で見分ける。接頭辞を名乗るだけの自由な文は、ほかの行と同じ検査に通す。
+		if bare := strings.TrimSuffix(line, "\n"); !publicdiag.Valid(bare) {
+			text, ok := PublicLine(bare, r.run)
 			if !ok {
 				r.withheld = true
 				line = text + "\n"

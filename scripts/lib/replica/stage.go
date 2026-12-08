@@ -154,12 +154,18 @@ func managedFlag(arg string) bool {
 	return slices.Contains(managedFlags, flagName(arg))
 }
 
-// bareApplyFlags は、savedPlanApply が、値を続けない書き方で受ける flag（値を取らないもの）。
-var bareApplyFlags = []string{"-json", "-no-color", "-compact-warnings"}
+// apply が受ける flag。保存した plan を当てる apply に要るものだけで、plan を作り直す flag（-target・-replace・-destroy・
+// -refresh-only ほか）と -auto-approve は、どの書き方でも受けない。
+var (
+	// bareApplyFlags は、値を取らない flag。
+	bareApplyFlags = []string{"-json", "-no-color", "-compact-warnings"}
+	// valuedApplyFlags は、`-名前=値` の形で受ける flag。
+	valuedApplyFlags = []string{"-input", "-lock", "-lock-timeout", "-parallelism"}
+)
 
 // savedPlanApply は、apply の引数 args（サブコマンドの後ろ）が、保存した plan を当てる形かを返します。最後の引数は、空でなく
-// `-` で始まらない1語（plan の path）。その前はどれも flag で、bareApplyFlags の flag か、`-名前=値` の形に限り、`-auto-approve` は
-// どちらの書き方でも受けない。値を別の語で渡す flag は、その値を plan の path と見分けられないので受けない。
+// `-` で始まらない1語（plan の path）。その前はどれも flag で、bareApplyFlags の flag か、valuedApplyFlags の flag の
+// `-名前=値` の形に限る。値を別の語で渡す flag は、その値を plan の path と見分けられないので受けない。
 func savedPlanApply(args []string) bool {
 	if len(args) == 0 {
 		return false
@@ -172,10 +178,15 @@ func savedPlanApply(args []string) bool {
 	for _, a := range args[:len(args)-1] {
 		name := flagName(a)
 
-		switch {
-		case name == "-auto-approve" || len(name) < 2 || name[0] != '-' || name[1] == '-':
-			return false
-		case !strings.Contains(a, "=") && !slices.Contains(bareApplyFlags, name):
+		if strings.Contains(a, "=") {
+			if !slices.Contains(valuedApplyFlags, name) {
+				return false
+			}
+
+			continue
+		}
+
+		if !slices.Contains(bareApplyFlags, name) {
 			return false
 		}
 	}

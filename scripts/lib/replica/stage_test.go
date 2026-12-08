@@ -545,8 +545,15 @@ func Test_savedPlanApply(t *testing.T) {
 		"-auto-approve=false":                {[]string{"-auto-approve=false", "/work/x.tfplan"}, false},
 		"--auto-approve":                     {[]string{"--auto-approve", "/work/x.tfplan"}, false},
 		"--auto-approve=true":                {[]string{"--auto-approve=true", "/work/x.tfplan"}, false},
-		"名前が似た flag（-auto-approvex=1）は通す":    {[]string{"-auto-approvex=1", "/work/x.tfplan"}, true},
-		"値に -auto-approve を持つ flag は通す":      {[]string{"-out=-auto-approve", "/work/x.tfplan"}, true},
+		"名前が似た flag（-auto-approvex=1）は、受ける flag の名前でない": {[]string{"-auto-approvex=1", "/work/x.tfplan"}, false},
+		"受ける flag の値に -auto-approve を持つ":                {[]string{"-lock-timeout=-auto-approve", "/work/x.tfplan"}, true},
+		"-lock=false と -parallelism=5":                  {[]string{"-lock=false", "-parallelism=5", "/work/x.tfplan"}, true},
+		"plan を作り直す flag（-target=）":                     {[]string{"-target=aws_instance.example", "/work/x.tfplan"}, false},
+		"plan を作り直す flag（-replace=）":                    {[]string{"-replace=aws_instance.example", "/work/x.tfplan"}, false},
+		"plan を作り直す flag（-destroy=true）":                {[]string{"-destroy=true", "/work/x.tfplan"}, false},
+		"plan を作り直す flag（-refresh-only=true）":           {[]string{"-refresh-only=true", "/work/x.tfplan"}, false},
+		"-out= は apply の flag でない":                      {[]string{"-out=/work/y.tfplan", "/work/x.tfplan"}, false},
+		"値を取らない flag に値を結ぶ（-json=true）":                 {[]string{"-json=true", "/work/x.tfplan"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
