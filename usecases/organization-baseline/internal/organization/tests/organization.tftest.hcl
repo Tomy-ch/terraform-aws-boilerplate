@@ -973,14 +973,36 @@ run "detection_scp" {
           "iam:PutRolePermissionsBoundary",
           "iam:PutRolePolicy",
           "iam:UpdateAssumeRolePolicy",
+          "scheduler:DeleteSchedule",
+          "scheduler:DeleteScheduleGroup",
+          "scheduler:UpdateSchedule",
         ]
         Resource = [
           "arn:aws:cloudwatch:*:*:alarm:tabp-security-sec-guardduty-*",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty",
           "arn:aws:events:*:*:rule/tabp-security-sec-guardduty-*",
           "arn:aws:iam::*:role/tabp-security-sec-guardduty-fwd",
+          "arn:aws:iam::*:role/tabp-security-sec-guardduty-hb",
+          "arn:aws:scheduler:*:*:schedule-group/tabp-security-sec-guardduty-*",
+          "arn:aws:scheduler:*:*:schedule/tabp-security-sec-guardduty-*/*",
         ]
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
+      },
+      {
+        Sid    = "DenyGuardDutyNotificationQueueChange"
+        Effect = "Deny"
+        Action = [
+          "sqs:AddPermission",
+          "sqs:DeleteQueue",
+          "sqs:PurgeQueue",
+          "sqs:RemovePermission",
+          "sqs:SetQueueAttributes",
+        ]
+        Resource = "arn:aws:sqs:*:*:tabp-security-sec-guardduty-*"
+        Condition = {
+          ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" }
+          Null       = { "aws:AssumedRoot" = "true" }
+        }
       },
     ]
     error_message = "deny-detection-stop の文が、security-tooling/ADR-0201 の Action・Resource・例外と違います（例外は security のアカウントの CI の apply の role だけ、trail の停止と削除は例外なし、break-glass は例外にしない。PLAN-ORG-05）。"
@@ -1013,7 +1035,8 @@ run "detection_scp_project" {
       "arn:aws:kms:*:*:key/*",
       "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
       "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
-      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd"],
+      ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*", "arn:aws:iam::*:role/other-security-sec-guardduty-fwd", "arn:aws:iam::*:role/other-security-sec-guardduty-hb", "arn:aws:scheduler:*:*:schedule-group/other-security-sec-guardduty-*", "arn:aws:scheduler:*:*:schedule/other-security-sec-guardduty-*/*"],
+      "arn:aws:sqs:*:*:other-security-sec-guardduty-*",
     ]
     error_message = "deny-detection-stop の Resource が project から組まれていません。"
   }
