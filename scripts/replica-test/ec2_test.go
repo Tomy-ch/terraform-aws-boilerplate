@@ -1973,6 +1973,27 @@ func Test_job_present_idKinds(t *testing.T) {
 		assert.Len(t, h.aws.Calls, 10, "topic 1・tag の列挙 5・所属の列挙 4")
 	})
 
+	t.Run("行を伏せた Report の present は、確かめがすべて通っても、見た ID の一覧を書かない", func(t *testing.T) {
+		t.Parallel()
+
+		h := recorded(t, netApplied(t))
+		h.fs.Files[observedPath] = []byte("old")
+
+		var out bytes.Buffer
+
+		o := awsOpts("present")
+		o.run = netRun
+		j := newJob(o, networkDecl(t), h.d, &out)
+		j.r.Note("鍵 " + otherKey + " が残る")
+
+		err := j.present()
+		require.NoError(t, err)
+		require.ErrorIs(t, j.r.Conclude(err), replica.ErrUnpublishable)
+		assert.Equal(t, 10, strings.Count(out.String(), "✅"), out.String())
+		assert.NotContains(t, out.String(), "❌")
+		assert.NotContains(t, h.fs.Files, observedPath)
+	})
+
 	t.Run("所属の列挙は、記録の VPC を入力にする（tag の列挙の VPC が違っても）", func(t *testing.T) {
 		t.Parallel()
 

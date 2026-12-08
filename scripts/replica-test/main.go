@@ -305,13 +305,19 @@ type job struct {
 	decl declaration
 	d    deps
 	r    *replica.Report
-	// local は、leftovers-report が報告の path を出す、所有者の端末。ほかの入口は持たない。
+	// local は、leftovers-report が報告の path を出す、所有者の端末。ほかの入口は nil。
 	local io.Writer
 }
 
-// newJob は、out へ行を出す job を返します。Report は、o の -run の字面を含む文も伏せる（replica.Report.Guard）。
+// newJob は、out へ行を出す job を返します。Report は、o の -run の字面を含む文も伏せる（replica.Report.Guard）。local は、
+// leftovers-report の入口だけが持つ。
 func newJob(o options, decl declaration, d deps, out io.Writer) *job {
-	return &job{o: o, decl: decl, d: d, r: replica.NewReport(out).Guard(o.run), local: out}
+	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out).Guard(o.run)}
+	if o.mode == "leftovers-report" {
+		j.local = out
+	}
+
+	return j
 }
 
 // run は、入口を実行します。読めた引数の options を返し、引数を読めなければ空の options を返す。
@@ -335,8 +341,7 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	if o.mode == "verdict" {
 		decl, err := readDeclaration(d.readFile, o.decl)
 		if err != nil {
-			line, _ := replica.PublicLine(err.Error(), o.run)
-			fmt.Fprintln(out, line)
+			emit(out, err.Error())
 
 			return o, verdictWithoutDeclaration(d, o.work, out)
 		}

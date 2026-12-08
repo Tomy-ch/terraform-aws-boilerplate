@@ -13,10 +13,11 @@ const Withheld = "⚠️ 公開できない形を含む行を伏せました"
 // ErrUnpublishable は、公開できない形を含む行を伏せたので、段を判定できないこと（終了コード 2）を表します。
 var ErrUnpublishable = xerrors.New("❌ 公開できない形を含む行が在るので、判定できません")
 
-// unpublishable は、公開の面（run のログ）へ出す自由な文に在ってはならない形。ARN、URL、アカウントの ID に当たる 12 桁以上の
+// unpublishable は、公開の面（run のログ）へ出す自由な文に在ってはならない形。ARN の頭（`arn:` に、`aws` で始まる partition と
+// `:` が続く。`_arn` で終わる output の名前に区切りの `:` が続く文は当てない）、URL、アカウントの ID に当たる 12 桁以上の
 // 数字の並び、種類の表が ID の形を持つ種類の ID、鍵の ID。この run の project は、値を受ける Unpublishable が見る。
 var unpublishable = func() []*regexp.Regexp {
-	forms := []string{`arn:`, `://`, `[0-9]{12}`, unanchored(KeyIDPattern)}
+	forms := []string{`arn:aws[a-z-]*:`, `://`, `[0-9]{12}`, unanchored(KeyIDPattern)}
 
 	for _, k := range kinds {
 		if p := k.IDPattern(); p != nil {

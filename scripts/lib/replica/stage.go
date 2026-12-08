@@ -154,21 +154,33 @@ func managedFlag(arg string) bool {
 	return slices.Contains(managedFlags, flagName(arg))
 }
 
-// savedPlanApply は、apply の引数 args（サブコマンドの後ろ）が、保存した plan を当てる形か（flag でない引数がちょうど1つで、
-// `-auto-approve` が無い）を返します。flag の値の位置かは見ないので、flag の値は `-flag=値` の形で渡す。
-func savedPlanApply(args []string) bool {
-	paths := 0
+// bareApplyFlags は、savedPlanApply が、値を続けない書き方で受ける flag（値を取らないもの）。
+var bareApplyFlags = []string{"-json", "-no-color", "-compact-warnings"}
 
-	for _, a := range args {
+// savedPlanApply は、apply の引数 args（サブコマンドの後ろ）が、保存した plan を当てる形かを返します。最後の引数は、空でなく
+// `-` で始まらない1語（plan の path）。その前はどれも flag で、bareApplyFlags の flag か、`-名前=値` の形に限り、`-auto-approve` は
+// どちらの書き方でも受けない。値を別の語で渡す flag は、その値を plan の path と見分けられないので受けない。
+func savedPlanApply(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+
+	if path := args[len(args)-1]; path == "" || strings.HasPrefix(path, "-") {
+		return false
+	}
+
+	for _, a := range args[:len(args)-1] {
+		name := flagName(a)
+
 		switch {
-		case !strings.HasPrefix(a, "-"):
-			paths++
-		case flagName(a) == "-auto-approve":
+		case name == "-auto-approve" || len(name) < 2 || name[0] != '-' || name[1] == '-':
+			return false
+		case !strings.Contains(a, "=") && !slices.Contains(bareApplyFlags, name):
 			return false
 		}
 	}
 
-	return paths == 1
+	return true
 }
 
 // hasManagedFlag は、args のどれかが managedFlags の flag かを返します。flag の値の位置かは見ない（terraform の引数の文法を
@@ -196,7 +208,7 @@ type FixtureOpts struct {
 // fixtureSubcommands のサブコマンドであること、args のどれも `-chdir` で始まらず、managedFlags の flag でもないこと（opts に
 // 依らない）、opts.Vars なら宣言の fixture_vars が
 // 空であること（その値は検証の role の ARN から組み、段は ARN を持たない）、apply なら保存した plan を当てる形であること
-// （flag でない引数が plan の path のちょうど1つで、`-auto-approve` が無い）。
+// （savedPlanApply。最後の引数が plan の path で、その前は値を取らない flag か `-名前=値` だけ。`-auto-approve` は無い）。
 // 出力は公開の面へ出さない。出す行は、呼び手が TFErrors・DiagFields・ExitFields で組む。
 //
 // `-state` は保存した plan に入らないので、plan を保存する起動と、その plan の apply の両方に State が要る。`show` は
@@ -216,7 +228,7 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 	case opts.Vars && len(s.Decl.FixtureVars) > 0:
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "宣言の fixture_vars の値を、段は組めない")
 	case args[0] == "apply" && !savedPlanApply(args[1:]):
-		return nil, 0, xerrors.Wrap(ErrPrecondition, "apply は、保存した plan の path を1つだけ渡し、-auto-approve を渡さない")
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "apply は、flag の後ろに保存した plan の path を1つだけ渡し、-auto-approve と、値を別の語で渡す flag を渡さない")
 	}
 
 	var extra []string

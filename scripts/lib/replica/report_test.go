@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 )
@@ -506,6 +509,76 @@ func TestReport_Absorb(t *testing.T) {
 		require.NoError(t, r.Absorb(inner, &buf))
 		assert.Equal(t, "❌ 先の合わない\n"+replica.Withheld+"\n", out.String())
 		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("写す行を、受け手の検査（Guard の run）に通し、当たった行だけを固定の文に置き換える", func(t *testing.T) {
+		t.Parallel()
+
+		const run = "itsb1a2b3c"
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("合う", replica.ExitFields(1)...)
+		inner.OK("複製 " + run + " を確かめた")
+		inner.Note("省いた")
+		require.NoError(t, inner.Result())
+
+		r := replica.NewReport(&out).Guard(run)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "✅ 合う\n診断: kind=core; exit=1\n"+replica.Withheld+"\n⚠️ 省いた\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		assert.Equal(t, 2, r.Checks())
+	})
+
+	t.Run("Guard の無い受け手は、run の字面を含む行をそのまま写す", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("複製 " + thisRun + " を確かめた")
+
+		r := replica.NewReport(&out)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "✅ 複製 "+thisRun+" を確かめた\n", out.String())
+		require.NoError(t, r.Result())
+	})
+
+	t.Run("診断の行は検査せず、そのまま写す（末尾の改行が無い行も）", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		lines := publicdiag.Prefix + "kind=core; note=" + thisRun + "\n合う"
+		r := replica.NewReport(&out).Guard(thisRun)
+
+		require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader(lines)))
+		assert.Equal(t, lines, out.String())
+		require.NoError(t, r.Result())
+	})
+
+	t.Run("改行で終わらない最後の行も検査し、当たれば固定の文の行にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+
+		require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader("合う\n鍵 "+hexKeyID)))
+		assert.Equal(t, "合う\n"+replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("溜めた行を読めなければ ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, replica.NewReport(&out).Absorb(replica.NewReport(&bytes.Buffer{}), iotest.ErrReader(os.ErrClosed)), replica.ErrPrecondition)
+		assert.Empty(t, out.String())
 	})
 
 	t.Run("行を伏せていない Report を足しても、先に伏せたことを保つ", func(t *testing.T) {

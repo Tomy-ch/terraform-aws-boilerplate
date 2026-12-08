@@ -414,7 +414,10 @@ func TestStage_FixtureTerraform(t *testing.T) {
 		"--auto-approve":                 {"apply", "--auto-approve", "/work/x.tfplan"},
 		"--auto-approve=true":            {"apply", "--auto-approve=true", "/work/x.tfplan"},
 		"plan の path が2つ":                {"apply", "/work/x.tfplan", "/work/y.tfplan"},
-		"flag の後ろに、値と plan の path（2つに数える）": {"apply", "-lock-timeout", "5s", "/work/x.tfplan"},
+		"値を別の語で渡す flag と plan の path":    {"apply", "-lock-timeout", "5s", "/work/x.tfplan"},
+		"値を別の語で渡す flag で終わる（path が無い）":   {"apply", "-input=false", "-lock-timeout", "5s"},
+		"空文字の引数":                         {"apply", ""},
+		"plan の path が最後でない":             {"apply", "/work/x.tfplan", "-json"},
 	} {
 		t.Run("apply が保存した plan を当てる形でない（"+name+"）呼び出しは、何も起動せず ErrPrecondition", func(t *testing.T) {
 			t.Parallel()
@@ -518,19 +521,32 @@ func Test_savedPlanApply(t *testing.T) {
 		args []string
 		want bool
 	}{
-		"plan の path だけ":                {[]string{"/work/x.tfplan"}, true},
-		"flag と、最後に plan の path":        {[]string{"-input=false", "-json", "/work/x.tfplan"}, true},
-		"plan の path の後ろに flag":         {[]string{"/work/x.tfplan", "-json"}, true},
-		"引数が無い":                         {nil, false},
-		"flag だけ":                       {[]string{"-input=false", "-json"}, false},
-		"plan の path が2つ":               {[]string{"/work/x.tfplan", "/work/y.tfplan"}, false},
-		"-auto-approve と plan の path":   {[]string{"-auto-approve", "/work/x.tfplan"}, false},
-		"plan の path と -auto-approve":   {[]string{"/work/x.tfplan", "-auto-approve"}, false},
-		"-auto-approve=false":           {[]string{"-auto-approve=false", "/work/x.tfplan"}, false},
-		"--auto-approve":                {[]string{"--auto-approve", "/work/x.tfplan"}, false},
-		"--auto-approve=true":           {[]string{"--auto-approve=true", "/work/x.tfplan"}, false},
-		"名前が似た flag（-auto-approvex）は通す": {[]string{"-auto-approvex", "/work/x.tfplan"}, true},
-		"値に -auto-approve を持つ flag は通す": {[]string{"-out=-auto-approve", "/work/x.tfplan"}, true},
+		"plan の path だけ":                     {[]string{"/work/x.tfplan"}, true},
+		"flag と、最後に plan の path":             {[]string{"-input=false", "-json", "/work/x.tfplan"}, true},
+		"plan の path の後ろに flag（path が最後でない）": {[]string{"/work/x.tfplan", "-json"}, false},
+		"値を取らない flag の全部と plan の path":       {[]string{"-json", "-no-color", "-compact-warnings", "/work/x.tfplan"}, true},
+		"-- で始まる、値を取らない flag":                {[]string{"--json", "--no-color", "/work/x.tfplan"}, true},
+		"-- で始まる -名前=値":                      {[]string{"--input=false", "/work/x.tfplan"}, true},
+		"値を別の語で渡す flag と plan の path":        {[]string{"-lock-timeout", "5s", "/work/x.tfplan"}, false},
+		"値を別の語で渡す flag で終わる（path が無い）":       {[]string{"-input=false", "-lock-timeout", "5s"}, false},
+		"-- で始まる、値を別の語で渡す flag":              {[]string{"--lock-timeout", "5s", "/work/x.tfplan"}, false},
+		"値を続けない、知らない flag":                   {[]string{"-lock-timeout", "/work/x.tfplan"}, false},
+		"空文字の引数だけ":                           {[]string{""}, false},
+		"flag の後ろに空文字":                       {[]string{"-json", ""}, false},
+		"flag の前に空文字":                        {[]string{"", "-json", "/work/x.tfplan"}, false},
+		"名前の無い flag（-=値）":                    {[]string{"-=x", "/work/x.tfplan"}, false},
+		"- が3つで始まる flag":                     {[]string{"---json=x", "/work/x.tfplan"}, false},
+		"- だけの引数が最後":                         {[]string{"-json", "-"}, false},
+		"引数が無い":                              {nil, false},
+		"flag だけ":                            {[]string{"-input=false", "-json"}, false},
+		"plan の path が2つ":                    {[]string{"/work/x.tfplan", "/work/y.tfplan"}, false},
+		"-auto-approve と plan の path":        {[]string{"-auto-approve", "/work/x.tfplan"}, false},
+		"plan の path と -auto-approve":        {[]string{"/work/x.tfplan", "-auto-approve"}, false},
+		"-auto-approve=false":                {[]string{"-auto-approve=false", "/work/x.tfplan"}, false},
+		"--auto-approve":                     {[]string{"--auto-approve", "/work/x.tfplan"}, false},
+		"--auto-approve=true":                {[]string{"--auto-approve=true", "/work/x.tfplan"}, false},
+		"名前が似た flag（-auto-approvex=1）は通す":    {[]string{"-auto-approvex=1", "/work/x.tfplan"}, true},
+		"値に -auto-approve を持つ flag は通す":      {[]string{"-out=-auto-approve", "/work/x.tfplan"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

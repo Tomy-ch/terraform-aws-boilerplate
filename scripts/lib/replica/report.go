@@ -3,6 +3,7 @@ package replica
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -149,10 +150,27 @@ func (r *Report) ExpectAllowed(aws AWSFunc, what string, args ...string) ([]byte
 	return out, true, nil
 }
 
-// Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と、行を伏せたことと、確かめの数を引き継ぎます。
+// Absorb は、別の Report が溜めた行 lines を自分の出力へ写し、その NG と、行を伏せたことと、確かめの数を引き継ぎます。写す行は、
+// 自分の形の検査（Guard の run を含む）に通し、当たった行は Withheld に置き換える。診断の行（publicdiag.Prefix で始まる行）は
+// 検査しない。
 func (r *Report) Absorb(other *Report, lines io.Reader) error {
-	if _, err := io.Copy(r.out, lines); err != nil {
-		return xerrors.Wrap(ErrPrecondition, "出力を書けません")
+	raw, err := io.ReadAll(lines)
+	if err != nil {
+		return xerrors.Wrap(ErrPrecondition, "溜めた行を読めません")
+	}
+
+	for line := range strings.Lines(string(raw)) {
+		if !strings.HasPrefix(line, publicdiag.Prefix) {
+			text, ok := PublicLine(strings.TrimSuffix(line, "\n"), r.run)
+			if !ok {
+				r.withheld = true
+				line = text + "\n"
+			}
+		}
+
+		if _, err := io.WriteString(r.out, line); err != nil {
+			return xerrors.Wrap(ErrPrecondition, "出力を書けません")
+		}
 	}
 
 	r.ng = r.ng || other.ng

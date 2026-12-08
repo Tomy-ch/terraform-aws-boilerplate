@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"path/filepath"
@@ -150,6 +151,132 @@ func Test_execute(t *testing.T) {
 		assert.Equal(t, "1\n", string(h.fs.Files[resultPath("residue")]))
 	})
 
+	applyArgs := func() []string {
+		return []string{"apply", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN}
+	}
+
+	t.Run("output が1つ欠けた apply は、その output の名前（_arn で終わる）を含む文をそのまま書いて2", func(t *testing.T) {
+		t.Parallel()
+
+		var outputs map[string]any
+		require.NoError(t, json.Unmarshal([]byte(outputsJSON(t)), &outputs))
+		require.Contains(t, outputs, "state_key_arn")
+		delete(outputs, "state_key_arn")
+
+		steps := applySteps(t)
+		steps[2].Out = toJSON(t, outputs)
+		h := newHarness(t, nil, steps...)
+		h.fs.Files[lockPath] = []byte("lock")
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(applyArgs(), &out, h.d))
+		assert.Equal(t, "state_key_arn: "+replica.ErrOutputs.Error()+"\n", out.String())
+		assert.Equal(t, "2\n", string(h.fs.Files[resultPath("apply")]))
+	})
+
+	for name, c := range map[string]struct {
+		edit func(h *harness)
+		want string
+	}{
+		"正本の lock を読めない":       {func(h *harness) { delete(h.fs.Files, lockPath) }, "provider の版の正本の lock を読めません"},
+		"fixture へ lock を写せない": {func(h *harness) { h.fs.FailWrite[fixture+"/.terraform.lock.hcl"] = true }, "fixture へ lock を写せません"},
+		"作業ディレクトリを作れない":        {func(h *harness) { h.fs.FailMkdir = true }, "作業ディレクトリを作れません"},
+	} {
+		t.Run("apply の失敗（"+name+"）は、固定の文を伏せずに書いて2", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			h.fs.Files[lockPath] = []byte("lock")
+			c.edit(h)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, 2, execute(applyArgs(), &out, h.d))
+			assert.Contains(t, out.String(), c.want+": "+replica.ErrPrecondition.Error()+"\n")
+			assert.NotContains(t, out.String(), replica.Withheld)
+			assert.Zero(t, h.tf.Used())
+		})
+	}
+
+	for name, c := range map[string]struct {
+		role []string
+		want string
+	}{
+		"形に当たらない値": {[]string{"-role-arn", "x"}, "-role-arn が path を持たない <project>-sandbox-ci-integration の ARN の形に当たりません"},
+		"空の値":      {[]string{"-role-arn", ""}, "apply の -role-arn（空の値は渡せません。要らなければ flag ごと省きます）"},
+		"省略":       {nil, "apply の -role-arn（宣言の fixture_vars の値を、検証の role の ARN から組みます）"},
+	} {
+		t.Run("-role-arn の使い方の誤り（"+name+"）の文は、伏せずに書いて2", func(t *testing.T) {
+			t.Parallel()
+
+			args := applyArgs()
+			args = append(args[:len(args)-2], c.role...)
+			h := newHarness(t, nil)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, 2, execute(args, &out, h.d))
+			assert.Contains(t, out.String(), c.want+": "+errUsage.Error()+"\n")
+			assert.NotContains(t, out.String(), replica.Withheld)
+		})
+	}
+
+	t.Run("verdict は、名前が形に当たる段の行を伏せ、すべての結果が0でも2", func(t *testing.T) {
+		t.Parallel()
+
+		const probe = "vpc-deadbeef"
+
+		h := newHarness(t, nil)
+		h.fs.Files["decl.json"] = []byte(strings.Replace(declJSON, `"probes":["backend-write","e2e","deny"]`, `"probes":["backend-write","`+probe+`"]`, 1))
+
+		decl, err := readDeclaration(h.d.readFile, "decl.json")
+		require.NoError(t, err)
+		require.Contains(t, decl.Steps(), probe)
+
+		for _, s := range decl.Steps() {
+			h.fs.Files[resultPath(s)] = []byte("0\n")
+		}
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute([]string{"verdict", "-decl", "decl.json", "-work", work}, &out, h.d))
+		assert.NotContains(t, out.String(), probe)
+		assert.Equal(t, 1, strings.Count(out.String(), replica.Withheld+"\n"))
+		assert.Contains(t, out.String(), "✅ backend-write: 0\n")
+		assert.Contains(t, out.String(), "✅ residue: 0\n")
+		assert.Contains(t, out.String(), errUndecided.Error())
+	})
+
+	t.Run("verdict は、読めない宣言の path が形に当たれば、path を伏せ、読めた段の行を残して2", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.Files[resultPath("apply")] = []byte("0\n")
+		h.fs.Files[resultPath("drift")] = []byte("1\n")
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute([]string{"verdict", "-decl", "/work/111111111111.json", "-work", work}, &out, h.d))
+		assert.True(t, strings.HasPrefix(out.String(), replica.Withheld+"\n"), out.String())
+		assert.NotContains(t, out.String(), "111111111111")
+		assert.Contains(t, out.String(), "✅ apply: 0\n")
+		assert.Contains(t, out.String(), "❌ drift: 1\n")
+		assert.Contains(t, out.String(), errUndecided.Error())
+	})
+
+	t.Run("verdict は、読めない宣言の path が形に当たらなければ、その path の文をそのまま書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute([]string{"verdict", "-decl", "absent.json", "-work", work}, &out, h.d))
+		assert.True(t, strings.HasPrefix(out.String(), "absent.json: "+errDeclaration.Error()+"\n"), out.String())
+		assert.NotContains(t, out.String(), replica.Withheld)
+	})
+
 	t.Run("driver のセンチネルの文は、どれも形に当たらない", func(t *testing.T) {
 		t.Parallel()
 
@@ -277,7 +404,7 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("x") }
 func Test_newJob(t *testing.T) {
 	t.Parallel()
 
-	t.Run("引数を持ち、Report と端末の行を同じ out へ出す", func(t *testing.T) {
+	t.Run("引数を持ち、Report の行を out へ出し、leftovers-report でない入口は端末の writer を持たない", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
@@ -291,8 +418,24 @@ func Test_newJob(t *testing.T) {
 		assert.Equal(t, o, j.o)
 		assert.Equal(t, "state-backend", j.decl.Usecase)
 		assert.NotNil(t, j.d.aws)
-		assert.Same(t, &out, j.local)
+		assert.Nil(t, j.local)
 		assert.Equal(t, "✅ 確かめた\n", out.String())
+	})
+
+	t.Run("端末の writer は、leftovers-report の入口だけが持つ", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		for mode := range modeFlags {
+			j := newJob(options{mode: mode}, declaration{}, deps{}, &out)
+
+			if mode == "leftovers-report" {
+				assert.Same(t, &out, j.local, mode)
+			} else {
+				assert.Nil(t, j.local, mode)
+			}
+		}
 	})
 
 	t.Run("Report は、-run の字面を含む文を伏せる", func(t *testing.T) {
