@@ -1280,7 +1280,10 @@ detection_statements := [
 	},
 	{
 		"Sid": "NotificationQueue", "Effect": "Deny",
-		"Action": ["sqs:AddPermission", "sqs:DeleteQueue", "sqs:PurgeQueue", "sqs:RemovePermission", "sqs:SetQueueAttributes"],
+		"Action": [
+			"sqs:AddPermission", "sqs:DeleteMessage", "sqs:DeleteQueue", "sqs:PurgeQueue", "sqs:RemovePermission",
+			"sqs:SetQueueAttributes", "sqs:StartMessageMoveTask",
+		],
 		"Resource": "arn:aws:sqs:*:*:tabp-security-sec-guardduty-*",
 		"Condition": queue_exception,
 	},
@@ -1456,7 +1459,10 @@ test_violation_detection_notification_alarm_not_prefix if {
 	detection_has(notification_with(broad, [notification_rule, notification_rule_prefix]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
 }
 
-notification_queue_actions := {"sqs:addpermission", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission", "sqs:setqueueattributes"}
+notification_queue_actions := {
+	"sqs:addpermission", "sqs:deletemessage", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission",
+	"sqs:setqueueattributes", "sqs:startmessagemovetask",
+}
 
 notification_scheduler_actions := {"scheduler:deleteschedule", "scheduler:deleteschedulegroup", "scheduler:updateschedule"}
 

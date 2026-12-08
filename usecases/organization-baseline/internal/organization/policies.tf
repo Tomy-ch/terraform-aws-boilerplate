@@ -294,10 +294,12 @@ locals {
           Effect = "Deny"
           Action = [
             "sqs:AddPermission",
+            "sqs:DeleteMessage",
             "sqs:DeleteQueue",
             "sqs:PurgeQueue",
             "sqs:RemovePermission",
             "sqs:SetQueueAttributes",
+            "sqs:StartMessageMoveTask",
           ]
           Resource = "arn:aws:sqs:*:*:${local.guardduty_notification}-*"
           # sts:AssumeRoot の root のセッションの回復（queue policy の解除）は拒まない（organization-baseline/ADR-0101 決定8、PLAN-ORG-04）。

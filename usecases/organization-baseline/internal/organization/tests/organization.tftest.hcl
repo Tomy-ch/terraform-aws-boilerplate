@@ -993,10 +993,12 @@ run "detection_scp" {
         Effect = "Deny"
         Action = [
           "sqs:AddPermission",
+          "sqs:DeleteMessage",
           "sqs:DeleteQueue",
           "sqs:PurgeQueue",
           "sqs:RemovePermission",
           "sqs:SetQueueAttributes",
+          "sqs:StartMessageMoveTask",
         ]
         Resource = "arn:aws:sqs:*:*:tabp-security-sec-guardduty-*"
         Condition = {

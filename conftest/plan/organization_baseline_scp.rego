@@ -912,7 +912,10 @@ detection_required contains [a, kind] if {
 }
 
 detection_required contains [a, "notification-queue"] if {
-	some a in {"sqs:addpermission", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission", "sqs:setqueueattributes"}
+	some a in {
+		"sqs:addpermission", "sqs:deletemessage", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission",
+		"sqs:setqueueattributes", "sqs:startmessagemovetask",
+	}
 }
 
 detection_unconditional := {["cloudtrail:deletetrail", "trail"], ["cloudtrail:stoplogging", "trail"]}
