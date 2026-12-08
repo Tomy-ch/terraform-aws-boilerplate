@@ -59,7 +59,6 @@ type stagingPlan struct {
 var stagingProbePlan = stagingPlan{
 	probes: stagingProbes,
 	untestedSids: []stagingUntested{
-		{"DenyStateWriteExceptCi", "例外が break-glass の role を含み、試しの主体では拒否を見られない（広げるのは立ち上げの後。organization-baseline/ADR-0101 決定10）"},
 		{"DenyTrailKeyChange", "kms:ResourceAliases の条件に当たる alias の付いた鍵が要り、仮の鍵を作る要求は何かを変える。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyTrailAliasChange", "kms:DeleteAlias と kms:UpdateAlias は alias と鍵の両方の resource を要し、存在しない alias への要求は鍵の ARN を持たない。広げた後も実環境では確かめず、PLAN-ORG-12 と Unit Test の文の完全一致だけが見る（security-tooling/ADR-0201）"},
 		{"DenyGuardDutyNotificationQueueChange", "守る queue はまだ無く、存在しない queue への要求が SCP の評価まで届くことを確かめていない。届かなければ、拒否でない応答を拒否の欠落と読み違える。文の形は PLAN-ORG-12 と Unit Test の文の完全一致が、sts:AssumeRoot の回復の Action を root のセッションに拒まないことは PLAN-ORG-04 が見る（security-tooling/ADR-0201）"},
