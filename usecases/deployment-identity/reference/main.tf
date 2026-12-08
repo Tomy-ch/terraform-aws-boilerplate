@@ -119,7 +119,6 @@ module "deployment_identity_sandbox" {
   management_account_id   = "123456789012"
 }
 
-# image-registry の policy と boundary は dev・stg・prd・sandbox にだけ在る（deployment-identity/ADR-0201 決定13・15・17）。
 provider "aws" {
   alias  = "dev"
   region = "ap-northeast-1"
