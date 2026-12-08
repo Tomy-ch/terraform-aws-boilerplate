@@ -945,6 +945,7 @@ test_violation_alarm_listing_widened if {
 	every c in [
 		[{"Action": ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]}, listing],
 		[{"Action": "cloudwatch:*"}, listing],
+		[{"Action": ["cloudwatch:DescribeAlarms", "cloudwatch:DescribeAlarms"]}, listing],
 		[{"Action": "cloudwatch:DeleteAlarms"}, listing],
 		[{"Resource": [listing, "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:tabp-*"]}, listing],
 		[{"Resource": "arn:aws:cloudwatch:*:111111111111:alarm:*"}, "arn:aws:cloudwatch:*:111111111111:alarm:*"],
