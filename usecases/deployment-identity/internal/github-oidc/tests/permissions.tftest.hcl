@@ -3758,11 +3758,17 @@ run "finding_notification_in_us_east_1" {
   }
 
   assert {
-    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [st.Sid, st.Resource] if strcontains(st.Sid, "ConfigAggregator")]] == [
-      [["PutConfigAggregator", "arn:aws:config:us-east-1:123456789012:config-aggregator/*"], ["PassConfigAggregatorRole", "arn:aws:iam::123456789012:role/tabp-security-sec-config-org"]],
-      [["ReadConfigAggregatorTags", "arn:aws:config:us-east-1:123456789012:config-aggregator/*"]],
+    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [st.Sid, st.Resource, try(st.Condition, null)] if strcontains(st.Sid, "ConfigAggregator") || strcontains(st.Sid, "ConfigurationAggregators")]] == [
+      [
+        ["PutConfigAggregator", "arn:aws:config:us-east-1:123456789012:config-aggregator/*", null],
+        ["PassConfigAggregatorRole", "arn:aws:iam::123456789012:role/tabp-security-sec-config-org", { StringEquals = { "iam:PassedToService" = ["config.amazonaws.com"] } }],
+      ],
+      [
+        ["ConfigDescribeConfigurationAggregators", "*", { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }],
+        ["ReadConfigAggregatorTags", "arn:aws:config:us-east-1:123456789012:config-aggregator/*", null],
+      ],
     ]
-    error_message = "provider の region が us-east-1 のとき、aggregator の文の Resource が、us-east-1 の aggregator と、Config が引き受ける role の1つになっていません。"
+    error_message = "provider の region が us-east-1 のとき、aggregator の4つの文の Resource と条件が、us-east-1 の aggregator と、Config が引き受ける role の1つと、us-east-1 の endpoint への一覧になっていません。"
   }
 }
 
@@ -3871,7 +3877,7 @@ run "security_tooling_in_security" {
       { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
       { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty" },
       { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq" },
-      { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*" },
+      { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
       { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/*" },
     ] && aws_iam_policy.security_tooling_read[0].name == "tabp-security-ci-apply-security-tooling-read"
     error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りと、aggregator の一覧と tag の読み取りになっていません。"
@@ -3947,18 +3953,16 @@ run "security_tooling_in_security" {
             Resource  = "arn:aws:kms:ap-northeast-1:123456789012:key/*"
             Condition = { StringEquals = { "kms:ViaService" = "logs.ap-northeast-1.amazonaws.com" } }
           },
-          {
-            Sid      = "ReadOrganizationForConfig"
-            Effect   = "Allow"
-            Action   = ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"]
-            Resource = "*"
-          },
+          { Sid = "DescribeOrganization", Effect = "Allow", Action = "organizations:DescribeOrganization", Resource = "*" },
+          { Sid = "ListAWSServiceAccessForOrganization", Effect = "Allow", Action = "organizations:ListAWSServiceAccessForOrganization", Resource = "*" },
+          { Sid = "ListAccounts", Effect = "Allow", Action = "organizations:ListAccounts", Resource = "*" },
+          { Sid = "ListDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
         ],
         [for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st if st.Effect == "Deny"],
       ) &&
       output.permissions_boundary_arns == { "ops-notification" = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-ops-notification", "security-tooling" = "arn:aws:iam::123456789012:policy/tabp-security-ci-boundary-security-tooling" }
     )
-    error_message = "security の security-tooling の boundary が、provider の region の security-tooling の Log Group への配送と、CloudWatch Logs を経た鍵の利用と、組織の4つの読み取りと、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
+    error_message = "security の security-tooling の boundary が、provider の region の security-tooling の Log Group への配送と、CloudWatch Logs を経た鍵の利用と、組織の4つの読み取り（Action ごとの文）と、ops-notification と同じ Deny になっていないか、出力に2つの boundary がありません。"
   }
 
   assert {

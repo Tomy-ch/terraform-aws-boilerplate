@@ -551,8 +551,9 @@ locals {
     { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
     { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = local.finding_notification_rule_arn },
     { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
-    # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。
-    { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*" },
+    # DescribeConfigurationAggregators は resource-level 権限を持たない（Service Authorization Reference）。aggregator を置く
+    # provider の region の endpoint への要求に限る。
+    { Sid = "ConfigDescribeConfigurationAggregators", Effect = "Allow", Action = "config:DescribeConfigurationAggregators", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } } },
     { Sid = "ReadConfigAggregatorTags", Effect = "Allow", Action = "config:ListTagsForResource", Resource = local.config_aggregator_arn },
   ]
 
@@ -686,7 +687,7 @@ locals {
       [for a in ["cloudwatch:DescribeAlarmsForMetric", "cloudwatch:GetMetricData", "cloudwatch:GetMetricStatistics", "cloudwatch:GetMetricWidgetImage", "cloudwatch:ListMetrics"] : { Sid = title(split(":", a)[1]), Effect = "Allow", Action = a, Resource = "*" }],
     )
     # CloudTrail が引き受ける role の、provider の region の自分の Log Group への配送（security-tooling/ADR-0101 決定5）。
-    "security-tooling" = [
+    "security-tooling" = concat([
       {
         Sid      = "WriteTrailLogs"
         Effect   = "Allow"
@@ -702,15 +703,11 @@ locals {
         Resource  = "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:key/*"
         Condition = { StringEquals = { "kms:ViaService" = "logs.${data.aws_region.current.region}.amazonaws.com" } }
       },
+      ],
       # Config が引き受ける role の、組織の読み取りの上限（決定15）。AWS の managed policy AWSConfigRoleForOrganizations の
-      # 4つで、どれも resource-level 権限を持たない。
-      {
-        Sid      = "ReadOrganizationForConfig"
-        Effect   = "Allow"
-        Action   = ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"]
-        Resource = "*"
-      },
-    ]
+      # 4つで、どれも resource-level 権限を持たないので、Action ごとの文にする。
+      [for a in ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"] : { Sid = title(split(":", a)[1]), Effect = "Allow", Action = a, Resource = "*" }],
+    )
     # Config の受けの Bucket から保管庫への複製の role と、Batch Replication の role（audit-evidence/ADR-0106 決定4・8）。
     # 保管庫の名前は受けの Bucket と違い、接頭辞の直後にアカウントの ID を置く。
     "audit-evidence" = [
