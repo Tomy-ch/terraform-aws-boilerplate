@@ -1683,3 +1683,108 @@ test_violation_member_output_key_without_reader if {
 	msgs := p.deny with data.policy_plan.state_backend.instances as member_instances with input as member_output_input([root, via_s3])
 	msgs == {sprintf("[PLAN-KMS-15] input/admin-identity.json: %s が permission set の読み手の文を 0 件持ちます（1件を期待）", [security_output_key_policy_address])}
 }
+
+# modules/kms/tests/policy.tftest.hcl の permission_set_sqs_reader の期待値と同じ文。
+sqs_reader := {
+	"Sid": "PermissionSetsViaSqsRead0",
+	"Effect": "Allow",
+	"Principal": {"AWS": "*"},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:CallerAccount": "123456789012", "kms:ViaService": "sqs.ap-northeast-1.amazonaws.com"},
+		"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"},
+	},
+}
+
+sqs_sender := {
+	"Sid": "SqsSenderEvents",
+	"Effect": "Allow",
+	"Principal": {"Service": "events.amazonaws.com"},
+	"Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+	"Resource": "*",
+	"Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}},
+}
+
+dlq_declared := "module.security_tooling.module.notification_key.aws_kms_key_policy.this"
+
+dlq_policy(address, statements) := fixture.doc("aws_kms_key_policy", address, "policy", {"Version": "2012-10-17", "Statement": statements})
+
+with_dlq(address, statements) := fixture.plan([key_policy([root, via_s3]), output_policy([root, via_s3, reader]), dlq_policy(address, statements)])
+
+dlq_messages(address, statements) := msgs if {
+	msgs := p.deny with input as with_dlq(address, statements)
+		with data.policy_plan.security_tooling.dlq_key_policy as dlq_declared
+		with data.policy_plan.security_tooling.dlq_reader_permission_set as "tabp-terraform-plan"
+}
+
+sqs_reader_patched(ops) := json.patch(sqs_reader, ops)
+
+dlq_wildcard := sprintf("[PLAN-KMS-01] p.json: %s が Principal \"*\" に許可しています", [dlq_declared])
+
+test_pass_dlq_key_reader if {
+	count(dlq_messages(dlq_declared, [root, sqs_sender, sqs_reader])) == 0
+}
+
+test_pass_dlq_key_reader_us_east_1 if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*"}])
+	count(dlq_messages(dlq_declared, [root, sqs_sender, r])) == 0
+}
+
+test_violation_dlq_reader_extra_action if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Action", "value": ["kms:Decrypt", "kms:GenerateDataKey"]}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_via_s3 if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.ap-northeast-1.amazonaws.com"}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_via_service_list if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": ["sqs.ap-northeast-1.amazonaws.com", "s3.ap-northeast-1.amazonaws.com"]}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_without_caller_account if {
+	r := sqs_reader_patched([{"op": "remove", "path": "/Condition/StringEquals/kms:CallerAccount"}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_other_account if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:CallerAccount", "value": "999999999999"}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_other_permission_set if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_any_principal if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "*"}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+test_violation_dlq_reader_extra_condition if {
+	r := sqs_reader_patched([{"op": "add", "path": "/Condition/Bool", "value": {"aws:SecureTransport": "true"}}])
+	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+}
+
+# 例外は宣言した鍵の Key Policy にだけ当たる。
+test_violation_dlq_reader_on_undeclared_key if {
+	other := "module.security_tooling.module.log_key.aws_kms_key_policy.this"
+	fixture.has(sprintf("[PLAN-KMS-01] p.json: %s が Principal \"*\" に許可しています", [other]), dlq_messages(other, [root, sqs_sender, sqs_reader]))
+}
+
+test_violation_dlq_reader_without_declaration if {
+	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, sqs_reader])
+	fixture.has(dlq_wildcard, msgs)
+}
+
+test_violation_dlq_reader_with_invalid_declared_name if {
+	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, sqs_reader])
+		with data.policy_plan.security_tooling.dlq_key_policy as dlq_declared
+		with data.policy_plan.security_tooling.dlq_reader_permission_set as "tabp-*"
+	fixture.has(dlq_wildcard, msgs)
+}
