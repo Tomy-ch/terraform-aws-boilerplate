@@ -404,6 +404,15 @@ deny contains msg if {
 	msg := sprintf("[PLAN-AWP-03] %s: %s の Allow が usecase %s の role %s を、その usecase の渡し先 %v でない %v へ渡すことを許しています（deployment-identity/ADR-0201 決定14）", [x.path, x.address, k, r, usecases[k].passed_to_services, v])
 }
 
+# Resource を持たない PassRole の Allow は、どの role を渡すのかを見られない。
+deny contains msg if {
+	some x in workload_allows
+	some a in actions(x.s)
+	matches(a, "iam:passrole")
+	count(resources(x.s)) == 0
+	msg := sprintf("[PLAN-AWP-03] %s: %s の iam:PassRole の Allow が Resource を持ちません（deployment-identity/ADR-0201 決定14）", [x.path, x.address])
+}
+
 # 渡してよい role を名指したサービスへは、その role の ARN だけを渡せる。
 deny contains msg if {
 	some x in workload_allows

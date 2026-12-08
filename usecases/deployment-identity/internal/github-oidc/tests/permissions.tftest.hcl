@@ -167,9 +167,9 @@ run "policies" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   assert {
@@ -2618,6 +2618,20 @@ run "policy_length_security" {
     error_message = "境界の入力の env で、security-tooling の2つの policy と boundary か、workload-read-2 の DescribeOrganization の文がありません。"
   }
 
+  # 文字数を測る文書が、aggregator の文を含むこと。ARN は、境界の入力の partition・region・name_prefix に従う。
+  assert {
+    condition = [
+      [for st in jsondecode(aws_iam_policy.security_tooling[0].policy).Statement : [st.Sid, st.Resource] if contains(["PutConfigAggregator", "PassConfigAggregatorRole"], st.Sid)],
+      [for st in jsondecode(aws_iam_policy.security_tooling_read[0].policy).Statement : [st.Sid, st.Resource, try(st.Condition, null)] if contains(["ConfigDescribeConfigurationAggregators", "ReadConfigAggregatorTags"], st.Sid)],
+      [for st in jsondecode(aws_iam_policy.boundary["security-tooling"].policy).Statement : st.Action if st.Effect == "Allow" && st.Resource == "*"],
+      ] == [
+      [["PutConfigAggregator", "arn:aws-us-gov:config:us-isof-south-1:123456789012:config-aggregator/*"], ["PassConfigAggregatorRole", "arn:aws-us-gov:iam::123456789012:role/abcdefghijklmnopqrstuvwxyz0123456789-security-sec-config-org"]],
+      [["ConfigDescribeConfigurationAggregators", "*", { StringEquals = { "aws:RequestedRegion" = "us-isof-south-1" } }], ["ReadConfigAggregatorTags", "arn:aws-us-gov:config:us-isof-south-1:123456789012:config-aggregator/*", null]],
+      ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"],
+    ]
+    error_message = "境界の入力で、文字数を測る security-tooling の2つの policy と boundary が aggregator の文を含まないか、ARN が入力の partition・region・name_prefix に従っていません。"
+  }
+
   variables {
     log_archive_account_id       = format("%012d", 21)
     env                          = "security"
@@ -3566,9 +3580,9 @@ run "no_governance_in_dev" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   assert {
@@ -3758,14 +3772,14 @@ run "finding_notification_in_us_east_1" {
   }
 
   assert {
-    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [st.Sid, st.Resource, try(st.Condition, null)] if strcontains(st.Sid, "ConfigAggregator") || strcontains(st.Sid, "ConfigurationAggregators")]] == [
+    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [st.Sid, st.Effect, flatten([st.Action]), st.Resource, try(st.Condition, null)] if strcontains(st.Sid, "ConfigAggregator") || strcontains(st.Sid, "ConfigurationAggregators")]] == [
       [
-        ["PutConfigAggregator", "arn:aws:config:us-east-1:123456789012:config-aggregator/*", null],
-        ["PassConfigAggregatorRole", "arn:aws:iam::123456789012:role/tabp-security-sec-config-org", { StringEquals = { "iam:PassedToService" = ["config.amazonaws.com"] } }],
+        ["PutConfigAggregator", "Allow", ["config:PutConfigurationAggregator"], "arn:aws:config:us-east-1:123456789012:config-aggregator/*", null],
+        ["PassConfigAggregatorRole", "Allow", ["iam:PassRole"], "arn:aws:iam::123456789012:role/tabp-security-sec-config-org", { StringEquals = { "iam:PassedToService" = ["config.amazonaws.com"] } }],
       ],
       [
-        ["ConfigDescribeConfigurationAggregators", "*", { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }],
-        ["ReadConfigAggregatorTags", "arn:aws:config:us-east-1:123456789012:config-aggregator/*", null],
+        ["ConfigDescribeConfigurationAggregators", "Allow", ["config:DescribeConfigurationAggregators"], "*", { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }],
+        ["ReadConfigAggregatorTags", "Allow", ["config:ListTagsForResource"], "arn:aws:config:us-east-1:123456789012:config-aggregator/*", null],
       ],
     ]
     error_message = "provider の region が us-east-1 のとき、aggregator の4つの文の Resource と条件が、us-east-1 の aggregator と、Config が引き受ける role の1つと、us-east-1 の endpoint への一覧になっていません。"
@@ -3883,8 +3897,8 @@ run "security_tooling_in_security" {
     error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りと、aggregator の一覧と tag の読み取りになっていません。"
   }
 
-  # aggregator の Action は、security-tooling の2つの policy のほかに置かない。ほかの policy が Config へ渡せる role は、
-  # Config の service-linked role だけである（account-baseline の recorder）。
+  # aggregator と、Config が引き受ける role を指す文は、security-tooling の2つの policy のほかに置かない。ほかの policy で、条件に
+  # Config を持つ PassRole は、Config の service-linked role を渡す1つの形だけである（account-baseline の recorder）。
   assert {
     condition = alltrue([
       for d in concat(
@@ -3894,9 +3908,11 @@ run "security_tooling_in_security" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : st.Effect != "Allow" || (alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !strcontains(lower(a), "aggregat")]) && (!contains(flatten([try(st.Condition.StringEquals["iam:PassedToService"], [])]), "config.amazonaws.com") || flatten([st.Resource]) == ["arn:aws:iam::123456789012:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"]))])
+        ) : !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org") && alltrue([
+          for st in jsondecode(d).Statement : !strcontains(lower(jsonencode(try(st.Condition, {}))), "config.amazonaws.com") || !contains([for a in flatten([try(st.Action, [])]) : lower(a)], "iam:passrole") || [st.Effect, flatten([st.Resource]), st.Condition] == ["Allow", ["arn:aws:iam::123456789012:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"], { StringEquals = { "iam:PassedToService" = "config.amazonaws.com" } }]
+      ])
     ])
-    error_message = "security で、security-tooling の2つの policy のほかの policy の Allow に、aggregator の Action が在るか、Config の service-linked role のほかの role を Config へ渡す PassRole が在ります。"
+    error_message = "security で、security-tooling の2つの policy のほかの policy に、aggregator か Config が引き受ける role を指す文が在るか、条件に Config を持つ PassRole が、service-linked role を StringEquals で Config へ渡す形ではありません。"
   }
 
   # 削除と tag の書き込みと、source の状態の読み取りは与えない。sort は list を返すので、右辺の型を揃える。
@@ -4029,9 +4045,9 @@ run "no_governance_in_log_archive" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   # メンバーは管理アカウントが共有する account-ids の parameter を、完全な ARN で読む（repository-wide/ADR-0605 決定5）。
@@ -4417,9 +4433,9 @@ run "image_registry_in_stg" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   assert {
@@ -4457,9 +4473,9 @@ run "image_registry_in_prd" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   assert {
@@ -4705,9 +4721,9 @@ run "storage_permissions_in_sandbox" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   assert {
@@ -6111,9 +6127,9 @@ run "ec2_report_with_identity_center" {
         aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
         [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
         [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
-      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:") && !strcontains(lower(a), "aggregat")])])
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])]) && !strcontains(lower(d), "aggregat") && !strcontains(lower(d), "sec-config-org")
     ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
-    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs か aggregator の Action がどれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action か、aggregator か Config が引き受ける role を指す文が、どれかの policy に在ります（finding の通知と aggregator の権限は security にだけ置く）。"
   }
 
   assert {

@@ -306,6 +306,7 @@ test_violation_declaration_malformed if {
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": null}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": []}}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": "config-org"}}],
+		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": {"x": "config-org"}}}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": ["config-*"]}}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": [""]}}],
 		[{"op": "replace", "path": "/workload/usecases/security-tooling/passed_roles", "value": {"config.amazonaws.com": ["Config-Org"]}}],
@@ -838,6 +839,28 @@ test_violation_pass_other_role_to_named_service if {
 	}
 }
 
+# 正しい文を残したまま足した文も、Resource が文字列でも、Action の大文字と wildcard でも落とす。
+test_violation_pass_other_role_to_named_service_in_added_statement if {
+	every s in [
+		{"Effect": "Allow", "Action": "IAM:PASSROLE", "Resource": sec_roles, "Condition": to_config},
+		{"Effect": "Allow", "Action": "iam:Pass*", "Resource": sec_roles, "Condition": to_config},
+		{"Effect": "Allow", "Action": ["iam:GetRole", "iam:PassRole"], "Resource": sec_roles, "Condition": to_config},
+	] {
+		fixture.has(awp03_named(security_tooling_address, "security-tooling", sec_roles, "config.amazonaws.com"), security_messages(array.concat(valid_security_tooling, [s])))
+	}
+}
+
+# Resource が空か無い PassRole の Allow は、渡す role を見られないので落とす。
+test_violation_pass_role_without_resource if {
+	every s in [
+		{"Effect": "Allow", "Action": "iam:PassRole", "Resource": [], "Condition": to_config},
+		{"Effect": "Allow", "Action": "iam:PassRole", "Condition": to_config},
+	] {
+		fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の iam:PassRole の Allow が Resource を持ちません", [security_tooling_address]), security_messages(array.concat(valid_security_tooling, [s])))
+	}
+	not fixture.has(sprintf("[PLAN-AWP-03] p.json: %s の iam:PassRole の Allow が Resource を持ちません", [security_tooling_address]), security_messages(valid_security_tooling))
+}
+
 # 名指したサービスとほかの渡し先を1つの文に並べると、接頭辞の role が名指したサービスへも渡る。
 test_violation_pass_prefix_roles_to_named_and_other_service if {
 	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": {"StringEquals": {"iam:PassedToService": ["cloudtrail.amazonaws.com", "config.amazonaws.com"]}}}
@@ -855,7 +878,7 @@ test_pass_named_role_and_prefix_roles if {
 test_pass_prefix_roles_without_named_declaration if {
 	d := json.patch(decl, [{"op": "remove", "path": "/workload/usecases/security-tooling/passed_roles"}])
 	s := {"Effect": "Allow", "Action": "iam:PassRole", "Resource": [sec_roles], "Condition": to_config}
-	not fixture.has("[PLAN-AWP-03]", security_messages_for(security_world(replace(valid_security_tooling, 3, s)), d))
+	count(security_messages_for(security_world(replace(valid_security_tooling, 3, s)), d)) == 0
 }
 
 # 名指した role と渡し先の組を使う Allow が無ければ落とす。宣言だけが残って、検査が何も見ない状態を作らない。
@@ -867,6 +890,8 @@ test_violation_named_role_unused if {
 	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, to_other)))
 	denied := {"Effect": "Deny", "Action": "iam:PassRole", "Resource": config_role, "Condition": to_config}
 	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, denied)))
+	read_only := {"Effect": "Allow", "Action": "iam:GetRole", "Resource": config_role, "Condition": to_config}
+	fixture.has(unused, security_messages(replace(valid_security_tooling, 3, read_only)))
 	d := json.patch(decl, [{"op": "add", "path": "/workload/usecases/security-tooling/passed_roles/config.amazonaws.com/1", "value": "unused-role"}])
 	fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles の arn:aws:iam::123456789012:role/tabp-admin-sec-unused-role を", security_messages_for(valid_security_world, d))
 	not fixture.has("[PLAN-AWP-03] 宣言 deployment_identity.workload.usecases.security-tooling.passed_roles", security_messages(valid_security_tooling))
