@@ -44,7 +44,7 @@ func Test_steps(t *testing.T) {
 		assert.Equal(t, actual, copied)
 	})
 
-	t.Run("段ごとの flag は、make の行が渡すものと同じ", func(t *testing.T) {
+	t.Run("段ごとの flag の登録", func(t *testing.T) {
 		t.Parallel()
 
 		got := map[string][]string{}
@@ -61,43 +61,41 @@ func Test_steps(t *testing.T) {
 		"deny":      {"deny", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region, "-resident", residentName},
 	}
 
-	t.Run("枠を通して段を呼ぶと、段ごとの最初の起動へ進む", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct{ key, call string }{
+		"retention": {"s3api get-object-lock-configuration " + vaultBucket, "s3api get-object-lock-configuration --bucket " + vaultBucket + tail},
+		"delivery":  {listKey, listCall},
+		"deny":      {bucketKey, "s3api get-bucket-tagging --bucket " + residentBucket + tail},
+	} {
+		t.Run("枠を通して "+name+" を呼ぶと、最初の起動へ進み、失敗を結果の 2 にする", func(t *testing.T) {
+			t.Parallel()
 
-		for name, c := range map[string]struct{ key, call string }{
-			"retention": {"s3api get-object-lock-configuration " + vaultBucket, "s3api get-object-lock-configuration --bucket " + vaultBucket + tail},
-			"delivery":  {listKey, listCall},
-			"deny":      {bucketKey, "s3api get-bucket-tagging --bucket " + residentBucket + tail},
-		} {
 			h := newHarness(t, map[string]replicatest.Result{c.key: {Err: replica.ErrAWS}}).withRecord(t, testRecord())
 
 			var out bytes.Buffer
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, 2, replica.Main(tool, steps((&fakeClock{}).clock()), argv[name], h.env), name)
-			assert.Contains(t, out.String(), replica.ErrAWS.Error(), name)
-			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
-			assert.Equal(t, []string{c.call}, h.aws.Calls, name)
-		}
-	})
+			assert.Equal(t, 2, replica.Main(tool, steps((&fakeClock{}).clock()), argv[name], h.env))
+			assert.Contains(t, out.String(), replica.ErrAWS.Error())
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
+			assert.Equal(t, []string{c.call}, h.aws.Calls)
+		})
 
-	t.Run("枠を通して段を呼ぶと、前提の無い段は何も起動せず、結果に 2 を置く", func(t *testing.T) {
-		t.Parallel()
+		t.Run("枠を通して "+name+" を呼ぶと、記録が無ければ何も起動せず、結果に 2 を置く", func(t *testing.T) {
+			t.Parallel()
 
-		for name, a := range argv {
 			h := newHarness(t, nil)
 
 			var out bytes.Buffer
 
 			h.env.Stdout = &out
 
-			assert.Equal(t, 2, replica.Main(tool, steps((&fakeClock{}).clock()), a, h.env), name)
-			assert.Contains(t, out.String(), replica.ErrPrecondition.Error(), name)
-			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
-			assert.Empty(t, h.aws.Calls, name)
-		}
-	})
+			assert.Equal(t, 2, replica.Main(tool, steps((&fakeClock{}).clock()), argv[name], h.env))
+			assert.Contains(t, out.String(), replica.ErrPrecondition.Error())
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
+			assert.Empty(t, h.aws.Calls)
+		})
+	}
 
 	t.Run("枠を通した delivery は、配信が届かなければ結果に 2 を置く", func(t *testing.T) {
 		t.Parallel()
@@ -113,22 +111,40 @@ func Test_steps(t *testing.T) {
 		assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, "delivery")]))
 	})
 
-	t.Run("枠を通した retention は、拒否が効いていれば結果に 0 を、効いていなければ 1 を置く", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct {
+		want int
+		edit func(map[string]replicatest.Result)
+	}{
+		"拒否が効いていれば結果に 0 を置く": {0, func(map[string]replicatest.Result) {}},
+		"拒否が効いていなければ結果に 1 を置く": {1, func(r map[string]replicatest.Result) {
+			r["s3api put-object "+vaultBucket+" "+probeKey] = replicatest.Result{Out: "{}"}
+		}},
+	} {
+		t.Run("枠を通した retention は、"+name, func(t *testing.T) {
+			t.Parallel()
 
-		for want, edit := range map[int]func(map[string]replicatest.Result){
-			0: func(map[string]replicatest.Result) {},
-			1: func(r map[string]replicatest.Result) {
-				r["s3api put-object "+vaultBucket+" "+probeKey] = replicatest.Result{Out: "{}"}
-			},
-		} {
 			r := retentionResponses()
-			edit(r)
+			c.edit(r)
 			h := newHarness(t, r).withRecord(t, testRecord())
 
-			assert.Equal(t, want, replica.Main(tool, steps((&fakeClock{}).clock()), argv["retention"], h.env))
-			assert.Equal(t, string(rune('0'+want))+"\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, "retention")]))
+			assert.Equal(t, c.want, replica.Main(tool, steps((&fakeClock{}).clock()), argv["retention"], h.env))
+			assert.Equal(t, string(rune('0'+c.want))+"\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, "retention")]))
+		})
+	}
+
+	t.Run("枠を通した retention が置いた結果を、delivery が読んで、保持を書く要求へ進む", func(t *testing.T) {
+		t.Parallel()
+
+		r := retentionResponses()
+		for k, v := range deliveryResponses(t) {
+			r[k] = v
 		}
+
+		h := newHarness(t, r).withRecord(t, testRecord())
+
+		require.Equal(t, 0, replica.Main(tool, steps((&fakeClock{}).clock()), argv["retention"], h.env))
+		require.Equal(t, 0, replica.Main(tool, steps((&fakeClock{}).clock()), argv["delivery"], h.env))
+		assert.Equal(t, wantDeliveryCalls(), h.aws.Calls[8:])
 	})
 }
 

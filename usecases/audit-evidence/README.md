@@ -117,13 +117,13 @@ unsupported:
 mock では検出できない故障モードと、それを見るもの:
 
 - Object Lock の Bucket の作成が account regional namespace で通ること、`object_lock_enabled` を変えたときに置換になるか —— 作成は複製の apply（Integration）。置換になるかは見ない（module が値を固定する）
-- 組織の trail が Bucket Policy と Key Policy の条件（完全一致の暗号化コンテキストを含む）で配信できること —— 複製は、単独アカウントの trail の作成と、その trail が配信した object の版が保管庫に在ることを見る（Integration。配信を上限20分まで待ち、届かなければ判定できないで終える）。組織の prefix の文は見ない。log-archive で人が `make setup-audit-evidence-writer-check` で
+- 組織の trail が Bucket Policy と Key Policy の条件（完全一致の暗号化コンテキストを含む）で配信できること —— 複製は、単独アカウントの trail の作成と、その trail が配信した object の版が保管庫に在ることを見る（Integration。配信を30秒おきに40回まで読み、届かなければ判定できないで終える）。組織の prefix の文は見ない。log-archive で人が `make setup-audit-evidence-writer-check` で
 - Config がアカウントごとの文で受けの Bucket へ配信できること —— 複製は見ない（Config を置かない）。log-archive で人が同じ入口で
 - 受けの Bucket から保管庫へ複製が届くこと（trust に条件を付けない複製の role と、Key Policy の Action の組で）。replica の retain-until-date の起点と所有、request metrics の `PutRequests` が replica を数えるか —— 複製は、複製のルール・2つの role・その role を名指す Key Policy の作成が通ることだけを見る（Integration）。受けの Bucket に object が流れないので、複製が届くことは見ない。log-archive で人が同じ入口で。`PutRequests` が replica を数えるかは、どこも見ない
 - 複製の metrics が出て、複製の alarm が欠けた data を前の状態のまま読むこと —— 複製は alarm の作成だけを見る（Integration）。metrics と状態は、log-archive で人が同じ入口で
 - S3 Batch Replication の job が、生成した manifest で `FAILED` の版を運ぶこと —— 複製は見ない。人が `make setup-audit-evidence-config-replication-retry-check` で
 - 配信された object に既定の保持（mode と retain-until-date）が付くこと —— 複製は、fixture の trail が配信した版の保持が GOVERNANCE で、期限が最終更新から1日であることを見る（Integration）。COMPLIANCE・365日は、log-archive で人が同じ入口で
-- 削除・サービスでない主体の書き込み・保持の延長・別の mode・hold が実 API で拒まれること —— 複製が、2つの Bucket へのサービスでない主体の書き込みと TLS でない要求（対照は https の同じ要求）、配信された版への legal hold の書き込み・別の mode・保持の延長・版の削除・bypass を付けた版の削除が、resource-based policy の明示の Deny で拒まれることを見る（Integration）。どの文が効いたかは見ない（文の Action と条件は Unit と Policy が持つ）。版を指定しない削除と、`PutObject` に hold の header を載せる経路は試さない
+- 削除・サービスでない主体の書き込み・保持の延長・別の mode・hold が実 API で拒まれること —— 複製が、2つの Bucket へのサービスでない主体の書き込みと TLS でない要求（対照は https の同じ要求）、配信された版への legal hold の書き込み・保持の延長・版の削除・bypass を付けた版の削除・別の mode が、resource-based policy の明示の Deny で拒まれることを見る（Integration）。どの文が効いたかは見ない（文の Action と条件は Unit と Policy が持つ）。版を指定しない削除と、`PutObject` に hold の header を載せる経路は試さない
 - lifecycle の失効が Bucket Policy の Deny に当たらず、保持の後に版と delete marker が消えること —— 見ない。保持と失効に日数が掛かり、実行ごとに作って消す複製と両立しない
 - sandbox で `force_destroy` が GOVERNANCE の object を消せること（destroy する主体が `s3:BypassGovernanceRetention` を要る） —— 複製の destroy が、trail の配信した保持の中の版を残した保管庫を消せること（Integration）
 - サーバーアクセスログが Log Group に届くこと —— 複製は、Log Group・配送元・配送先・配送の作成が通ることだけを見る（Integration）。届くことは、どこも見ない
@@ -134,6 +134,8 @@ mock では検出できない故障モードと、それを見るもの:
 - sandbox の複製のテストが、Config の配信、受けの Bucket から保管庫への複製の流れ、複製の metrics、Batch Replication、組織の prefix への配信、COMPLIANCE の保持を確かめること。複製は Config を置かず、組織の trail を作れず、sandbox の保持は GOVERNANCE・1日である。log-archive の実環境の読み取りが持つ
 - `object_lock_enabled` を変えたときに Bucket が置換になるか、`PutRequests` が replica を数えるか、lifecycle が保持の後に版と delete marker を消すこと、サーバーアクセスログが Log Group に届くこと。どのテストも見ない
 - 複製のテストの、配送（delivery）そのものと Log Group の resource policy の残りの照合。期待残存の照合は、配送元・配送先・Log Group を数え、配送と resource policy を数えない
+- 複製のテストが落ちた後の片付け。打ち切りや destroy の失敗で残った複製は、掃除の job が消さない。次の run の残存の照合が余剰として赤にし、人が消す。残った trail は、消すまで保管庫へ書き続ける
+- 複製のテストの、別の mode の拒否の確かめが、通ってしまったときに何も残さないこと。保管庫の Bucket Policy がその拒否を欠いていると、確かめの要求が配信された版を COMPLIANCE（期限は1日以内）に変え、その run の destroy が落ちる。確かめは、ほかの4つの拒否が効いているときだけ、最後に送る
 - `PLAN-KMS-05` が、鍵の外のどのアカウントを受けてよいかを限ること。受けるアカウントは入力の値で、Policy は値の形だけを見る
 - log-archive の Log Group の削除の保護を、usecase のテストが確かめること。入れ子の module の属性をテストから参照できない
 - trail だけの配信の途絶を知らせること。Config の replica を `PutRequests` が数えるなら、replica が書き込んでいる間は alarm は鳴らない（数えるかは確かめていない）

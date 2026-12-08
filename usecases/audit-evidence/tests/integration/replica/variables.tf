@@ -3,7 +3,8 @@ variable "project" {
   type        = string
   nullable    = false
 
-  # itae + 9文字で受けの Bucket の名前（<project>-sandbox-audit-cfg-<アカウント>-ap-northeast-1-an）が63文字に届く。常駐の project は itae で始まらない。
+  # itae + 9文字で受けの Bucket の名前（<project>-sandbox-audit-cfg-<アカウント>-ap-northeast-1-an）が62文字になる（上限は63文字）。
+  # 常駐の project は itae で始まらない。
   validation {
     condition     = can(regex("^itae[0-9a-z]{2,9}$", var.project))
     error_message = "project は itae で始め、実行の識別子（英小文字・数字の2-9文字）を続けてください。"

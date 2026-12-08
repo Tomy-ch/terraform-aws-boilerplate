@@ -144,3 +144,40 @@ func Test_deny(t *testing.T) {
 		assert.Empty(t, h.aws.Calls)
 	})
 }
+
+func Test_denyResident(t *testing.T) {
+	t.Parallel()
+
+	for name, arn := range map[string]string{"欠ける": "", "アカウントが数字でない": "arn:aws:kms:" + region + ":x:key/" + vaultKey} {
+		t.Run("記録の保管庫の鍵の ARN が"+name+"なら、記録を読めないで、aws を起動しない", func(t *testing.T) {
+			t.Parallel()
+
+			h := denyHarness(t, nil)
+			s, _ := newStage(t, h, denyArgs())
+			rec := testRecord()
+			rec.Outputs["kms_key_arn"] = arn
+
+			require.ErrorIs(t, denyResident(s, rec), replica.ErrRecord)
+			assert.Empty(t, h.aws.Calls)
+			assert.Zero(t, s.Report.Checks())
+		})
+	}
+
+	t.Run("要求の ARN の partition とアカウントは、記録の保管庫の鍵の ARN のものを使う", func(t *testing.T) {
+		t.Parallel()
+
+		h := denyHarness(t, nil)
+		h.aws.Responses["s3api get-bucket-tagging "+residentBucket] = identityDeny("AccessDenied", "GetBucketTagging", "s3:GetBucketTagging")
+		s, _ := newStage(t, h, denyArgs())
+		rec := testRecord()
+		rec.Outputs["kms_key_arn"] = strings.Replace(vaultKeyARN, "arn:aws:", "arn:aws-us-gov:", 1)
+
+		require.NoError(t, denyResident(s, rec))
+		require.Len(t, h.aws.Calls, 8)
+
+		for _, call := range h.aws.Calls[2:] {
+			assert.Contains(t, call, " arn:aws-us-gov:")
+			assert.Contains(t, call, arnBase)
+		}
+	})
+}

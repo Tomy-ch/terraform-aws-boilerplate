@@ -6,8 +6,9 @@
 //	replica-probe-audit-evidence delivery -decl <宣言> -run <複製の project> -work <作業> -region <region>
 //	replica-probe-audit-evidence deny -decl <宣言> -run <複製の project> -work <作業> -region <region> -resident <常駐の project>
 //
-// aws の書き込みは、拒まれなければ何も変えないか、変えても保持を既定より長くしない否定の確かめの要求に限る
-// （ADR-0702 決定26・27）。複製を消す操作は持たない。
+// aws の書き込みは、否定の確かめの要求に限る（ADR-0702 決定26・27）。どれも、拒まれなければ、この run の複製の保管庫の
+// object の版を1つ変える（保持を延ばす・版を消す・mode を変える）。その害と、送る順は delivery.go の denyWeakening が持つ。
+// 複製を消す操作は持たない。
 package main
 
 import (

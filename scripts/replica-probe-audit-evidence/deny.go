@@ -16,6 +16,11 @@ func deny(s *replica.Stage) error {
 		return err
 	}
 
+	return denyResident(s, rec)
+}
+
+// denyResident は、記録 rec の複製を対照にして、deny の確かめを実行します。
+func denyResident(s *replica.Stage, rec replica.Record) error {
 	partition, account, err := arnPrefix(rec)
 	if err != nil {
 		return err

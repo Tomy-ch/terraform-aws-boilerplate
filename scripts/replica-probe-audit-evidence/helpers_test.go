@@ -152,6 +152,13 @@ func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	return h
 }
 
+// withResult は、同じ run の段 step の結果を置く。
+func (h *harness) withResult(step, result string) *harness {
+	h.fs.Files[filepath.Join(work, replica.ResultsDir, step)] = []byte(result)
+
+	return h
+}
+
 func stageArgs(step string) replica.Args {
 	return replica.Args{Step: step, Decl: "decl.json", Region: region, Run: thisRun, Work: work}
 }

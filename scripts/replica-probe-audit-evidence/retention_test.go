@@ -76,6 +76,8 @@ func Test_retention(t *testing.T) {
 		"受けの Bucket への http の要求が identity-based の Deny": {"s3api list-objects-v2 " + landingBucket + " " + httpEndpoint, identityDeny("AccessDenied", "ListObjectsV2", "s3:ListBucket"), "❌ 受けの Bucket への TLS でない（http の endpoint の）list-objects-v2 の要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
 		"保管庫への https の対照が通らない":                          {"s3api list-objects-v2 " + vaultBucket, identityDeny("AccessDenied", "ListObjectsV2", "s3:ListBucket"), "❌ 保管庫への https の list-objects-v2 の要求が、通らなかった（対照）"},
 		"保管庫への書き込みが通る":                                  {"s3api put-object " + vaultBucket + " " + probeKey, replicatest.Result{Out: "{}"}, "❌ 保管庫への、サービスでない主体の put-object の要求が、拒まれなかった"},
+		"受けの Bucket への http の要求が通る":                     {"s3api list-objects-v2 " + landingBucket + " " + httpEndpoint, replicatest.Result{Out: "{}"}, "❌ 受けの Bucket への TLS でない（http の endpoint の）list-objects-v2 の要求が、拒まれなかった"},
+		"受けの Bucket への https の対照が通らない":                  {"s3api list-objects-v2 " + landingBucket, identityDeny("AccessDenied", "ListObjectsV2", "s3:ListBucket"), "❌ 受けの Bucket への https の list-objects-v2 の要求が、通らなかった（対照）"},
 		"受けの Bucket への書き込みが、許可が無いことで拒まれる":               {"s3api put-object " + landingBucket + " " + probeKey, replicatest.CLIFailure("\nAn error occurred (AccessDenied) when calling the PutObject operation: Access Denied\n"), "❌ 受けの Bucket への、サービスでない主体の put-object の要求が、明示の Deny でない理由で失敗した"},
 	} {
 		t.Run(name+"なら NG で、残りも確かめる", func(t *testing.T) {
@@ -156,6 +158,7 @@ func Test_checkDefaultRetention(t *testing.T) {
 		"既定の保持が0日なら NG":           {replicatest.Result{Out: strings.Replace(lockOK, `"Days":1`, `"Days":0`, 1)}, false, 1, nil},
 		"既定の保持が年数だけなら NG":         {replicatest.Result{Out: strings.Replace(lockOK, `"Days":1`, `"Years":1`, 1)}, false, 1, nil},
 		"Rule が無ければ NG":           {replicatest.Result{Out: `{"ObjectLockConfiguration":{"ObjectLockEnabled":"Enabled"}}`}, false, 1, nil},
+		"Rule は在るが既定の保持が無ければ NG":  {replicatest.Result{Out: `{"ObjectLockConfiguration":{"ObjectLockEnabled":"Enabled","Rule":{}}}`}, false, 1, nil},
 		"要求が失敗すれば NG":             {replicatest.CLIFailure(noLockStderr), false, 1, nil},
 		"空の応答は、読めない応答":            {replicatest.Result{Out: ""}, true, 0, replica.ErrResponse},
 		"設定の欄が null の応答は、読めない応答":  {replicatest.Result{Out: `{"ObjectLockConfiguration":null}`}, true, 0, replica.ErrResponse},

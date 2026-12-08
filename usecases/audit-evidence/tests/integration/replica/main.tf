@@ -1,7 +1,7 @@
 locals {
   account = data.aws_caller_identity.current.account_id
   region  = data.aws_region.current.region
-  # usecase の名前の導出（usecases/audit-evidence/main.tf の local.name）と同じ形。食い違えば、検証の driver の present が落とす。
+  # usecase の名前の導出（usecases/audit-evidence/main.tf の local.name）と同じ形。
   name       = "${var.project}-sandbox-audit"
   trail_name = "${local.name}-it"
 }
@@ -41,6 +41,9 @@ resource "aws_cloudtrail" "writer" {
   is_multi_region_trail         = true
   include_global_service_events = true
   enable_log_file_validation    = true
+
+  # 保管庫の Object Lock の既定の保持は、既に在る版に遡らない。既定の保持が入る前に配信が始まらないよう、usecase の全体を待つ。
+  depends_on = [module.audit_evidence]
 }
 
 # アクセスログの鍵は usecase の公開 output に無い。alias から引く。
