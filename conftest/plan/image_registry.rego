@@ -1,4 +1,4 @@
-# image-registry の repository・lifecycle・repository policy・registry のスキャン設定の形（image-registry/ADR-0202・0203・0301）。
+# image-registry の repository・lifecycle・repository policy の形（image-registry/ADR-0202・0203）。
 # 不変タグ・repository 単位の scan on push・CMK・public の policy は Security の道具が見るので、ここで重ねない（ADR-0402 決定3）。
 package plan.image_registry
 
@@ -10,7 +10,7 @@ cfg := data.policy_plan.image_registry
 
 write_actions := {"ecr:completelayerupload", "ecr:initiatelayerupload", "ecr:putimage", "ecr:uploadlayerpart"}
 
-declared_keys := ["repository", "lifecycle_policy", "repository_policy", "registry_scanning"]
+declared_keys := ["repository", "lifecycle_policy", "repository_policy"]
 
 declared := [a | some k in declared_keys; a := cfg[k]]
 
@@ -34,11 +34,6 @@ declared_repositories contains r if {
 	lib.strip_index(r.address) == cfg.repository
 }
 
-scannings contains m if {
-	some m in managed
-	m.rc.type == "aws_ecr_registry_scanning_configuration"
-}
-
 # 宣言が欠けると、それを読む規則が未定義になって黙る。
 deny contains msg if {
 	some k in declared_keys
@@ -59,27 +54,6 @@ deny contains msg if {
 	some address in declared
 	count({c | some c in lib.changes; lib.strip_index(c.rc.address) == address}) == 0
 	msg := sprintf("[PLAN-ECR-00] %s が入力にありません。address が変わったなら data.policy_plan.image_registry を直してください", [address])
-}
-
-# アカウント×リージョンに1つの設定で、2つの書き手は互いに上書きする。
-deny contains msg if {
-	cfg != null
-	some m in scannings
-	lib.strip_index(m.rc.address) != cfg.registry_scanning
-	msg := sprintf("[PLAN-ECR-01] %s: registry のスキャン設定 %s が、宣言した書き手 %s の外にあります", [m.path, m.rc.address, cfg.registry_scanning])
-}
-
-deny contains msg if {
-	some m in scannings
-	lib.strip_index(m.rc.address) == cfg.registry_scanning
-	object.get(m.rc.change.after, "scan_type", null) != "ENHANCED"
-	msg := sprintf("[PLAN-ECR-02] %s: %s の scan_type が ENHANCED ではありません", [m.path, m.rc.address])
-}
-
-deny contains msg if {
-	some r in declared_repositories
-	not continuously_scanned(r)
-	msg := sprintf("[PLAN-ECR-03] %s: repository %s が、同じ入力の CONTINUOUS_SCAN の規則のどの filter にも当たりません", [r.path, r.name])
 }
 
 deny contains msg if {
@@ -134,16 +108,6 @@ repository_policies contains r if {
 	some r in lib.readable
 	r.document.type == "aws_ecr_repository_policy"
 	lib.strip_index(r.document.address) == cfg.repository_policy
-}
-
-continuously_scanned(r) if {
-	some m in scannings
-	m.path == r.path
-	some rule in object.get(m.rc.change.after, "rule", [])
-	rule.scan_frequency == "CONTINUOUS_SCAN"
-	some f in rule.repository_filter
-	f.filter_type == "WILDCARD"
-	lib.iam_match(f.filter, r.name)
 }
 
 count_based(doc) if {

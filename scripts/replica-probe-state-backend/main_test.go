@@ -49,6 +49,17 @@ func Test_steps(t *testing.T) {
 		assert.Equal(t, map[string][]string{"backend-write": {"fixture"}, "e2e": {"region"}, "deny": {"region", "resident"}}, got)
 	})
 
+	t.Run("段ごとの道具は、段が起動するものと同じ（backend-write は terraform、e2e と deny は aws）", func(t *testing.T) {
+		t.Parallel()
+
+		got := map[string]replica.Tool{}
+		for name, s := range steps() {
+			got[name] = s.Tool
+		}
+
+		assert.Equal(t, map[string]replica.Tool{"backend-write": replica.ToolTerraform, "e2e": replica.ToolAWS, "deny": replica.ToolAWS}, got)
+	})
+
 	t.Run("枠を通して段を呼ぶと、段ごとの最初の起動へ進む", func(t *testing.T) {
 		t.Parallel()
 
@@ -95,6 +106,52 @@ func Test_steps(t *testing.T) {
 			if c.aws != "" {
 				assert.Equal(t, []string{c.aws}, h.aws.Calls, name)
 			}
+		}
+	})
+
+	t.Run("枠を通して段を呼ぶと、段の失敗の固定の文を、伏せずに出す", func(t *testing.T) {
+		t.Parallel()
+
+		for name, c := range map[string]struct {
+			argv []string
+			set  func(t *testing.T) *harness
+			want string
+		}{
+			"e2e": {
+				argv: []string{"e2e", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region},
+				set: func(t *testing.T) *harness {
+					t.Helper()
+
+					h := newHarness(t, e2eResponses(t)).withRecord(t, testRecord())
+					h.fs.FailWrite[probePath] = true
+
+					return h
+				},
+				want: "要求の本文を書けません",
+			},
+			"deny": {
+				argv: []string{"deny", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region, "-resident", residentName},
+				set: func(t *testing.T) *harness {
+					t.Helper()
+
+					r := denyResponses(t)
+					r["kms describe-key alias/tabp-sandbox-tfstate"] = replicatest.Result{Out: toJSON(t, map[string]any{"KeyMetadata": map[string]string{"KeyId": ownKey, "Arn": ownKeyARN}})}
+
+					return newHarness(t, r).withRecord(t, testRecord())
+				},
+				want: "常駐の alias がこの run の鍵を指す",
+			},
+		} {
+			h := c.set(t)
+
+			var out bytes.Buffer
+
+			h.env.Stdout = &out
+
+			assert.Equal(t, 2, replica.Main(tool, steps(), c.argv, h.env), name)
+			assert.Contains(t, out.String(), c.want+": "+replica.ErrPrecondition.Error()+"\n", name)
+			assert.NotContains(t, out.String(), replica.Withheld, name)
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]), name)
 		}
 	})
 

@@ -423,7 +423,10 @@ drift 0、lock を残す job 0）と、lock の解除の job だけが `deploy-e
 複製（ADR-0401 決定14）を作り、照らし、消す。手順は `make ci-test-sandbox-state-backend`（`ci-test-<env>-<use-case>`）が
 持ち、検証の fixture（`usecases/state-backend/tests/integration/replica`）を検証の driver（`scripts/replica-test`）が
 apply し、destroy し、残りを期待残存の宣言と照らす。apply と destroy の間に、use case の検証の中身
-（`scripts/replica-probe-state-backend`）が、宣言の `probes` の段を実行する。
+（`scripts/replica-probe-state-backend`）が、宣言の `probes` の段を実行する。`test-sandbox-audit-evidence` は、同じ形で
+audit-evidence の複製（`make ci-test-sandbox-audit-evidence`、`usecases/audit-evidence/tests/integration/replica`、
+`scripts/replica-probe-audit-evidence`）を検証する。掃除の job は持たない。期待残存の宣言が、複製を消す種類を持たないからである。
+打ち切りや失敗で残った audit-evidence の複製は、次の run の残存の照合が余剰として数えて赤にし、人が消す（記録中の trail が残ると、消すまで保管庫への配信が続くことがある）。
 
 sandbox の apply の job と分けるのは、複製の作成と破棄が env への apply ではないからである。sandbox の apply は
 Pull Request の木を env の state へ当て、検証は複製を local の state で作って消す。複製を作り消す権限は apply 系の role に
@@ -942,6 +945,7 @@ truthy 側へ置く。
 | `deploy-gate.yaml` の plan の2 job、`terraform-plan.yaml` の plan の2 job、`terraform-apply.yaml` の apply の2 job、`terraform-drift.yaml` の drift の2 job | 30 | AWS の API を呼ぶ。role の session（3600 秒）より短く置く |
 | `terraform-{plan,apply,unlock,lock-hold}-<env>.yaml`・`deploy-gate.yaml`・`terraform-drift.yaml` のメンバーアカウントの env の job | admin の同じ役割の job と同じ | 同上 |
 | `terraform-test-sandbox.yaml:test-sandbox-state-backend` | 45 | 実測 約4分。打ち切られると destroy まで届かず複製が残るので、式より長く、検証の role の session（3600 秒）より短く置く |
+| `terraform-test-sandbox.yaml:test-sandbox-audit-evidence` | 55 | 実測できる完了 run が無い（新設）。書き手の trail の配信を30秒おきに40回まで読む（待ちは合わせて19分30秒と、読み取りの時間）。打ち切られると destroy まで届かず複製が残るので、待ちに apply と destroy の分を足し、検証の role の session（3600 秒）より短く置く |
 | `terraform-test-sandbox.yaml:cleanup-sandbox-state-backend` | 30 | 削除を含む完了 run の実測が無い。aws-nuke の削除の待ち（周ごとに5秒、待つ周は 36 周で打ち切り、失敗の打ち切りまで約3周）と削除の後の照合の読み直し（最長 50 秒）を含む。掃除の role の session（3600 秒）より短く置く |
 | `terraform-drift.yaml:drift-target-admin`、`terraform-drift.yaml:drift-infra-code-gate-admin`、`terraform-drift.yaml:report`、`terraform-drift.yaml:mark-report` | 15 | 実測できる完了 run が無い（新設） |
 | `sonarcloud.yaml` の2 job、`sample-remove-check.yaml:sample-remove-check` | 15 | 同上（新設） <!-- sample:line --> |

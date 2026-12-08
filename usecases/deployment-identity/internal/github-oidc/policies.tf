@@ -53,12 +53,15 @@ locals {
   workload_policy_arns        = [local.workload_policy_arn, local.workload_read_policy_arn, local.workload_2_policy_arn, local.workload_read_2_policy_arn, local.workload_3_policy_arn]
   # 決定13・14。role を作る usecase ごとの、IAM の名前の先頭に置く小文字の接頭辞と、その role を渡すサービス。IAM の書き込みの
   # Allow は usecase ごとにこの組と決定15 の boundary で書き、ほかの usecase の組と束ねない。passed は渡してよい role の名前の
-  # pattern で、audit-evidence は複製の role だけを渡し、Batch Replication の role を渡さない（決定13）。
-  security = var.env == "security"
+  # pattern で、audit-evidence は複製の role だけを渡し、Batch Replication の role を渡さない（決定13）。image-registry の role は
+  # どのサービスにも渡さない（passed_to が空）ので、pass_roles の文を policy に結ばない。
+  security       = var.env == "security"
+  image_registry = contains(["dev", "stg", "prd", "sandbox"], var.env)
   usecase_iam_all = {
     "ops-notification" = { prefix = "${var.name_prefix}-ops-", passed_to = ["chatbot.amazonaws.com", "scheduler.amazonaws.com"], passed = "*", enabled = true }
     "security-tooling" = { prefix = "${var.name_prefix}-sec-", passed_to = ["cloudtrail.amazonaws.com"], passed = "*", enabled = local.security }
     "audit-evidence"   = { prefix = "${var.name_prefix}-audit-", passed_to = ["s3.amazonaws.com"], passed = "cfg-replication", enabled = local.object_lock_configurable }
+    "image-registry"   = { prefix = "${var.name_prefix}-ecr-", passed_to = [], passed = "*", enabled = local.image_registry }
   }
   usecase_iam           = { for k, u in local.usecase_iam_all : k => u if u.enabled }
   boundary_policy_names = { for k in keys(local.usecase_iam) : k => "${var.name_prefix}-ci-boundary-${k}" }
@@ -71,6 +74,11 @@ locals {
   # audit-evidence の管理（決定13・17）。読み取りは共有の workload の読み取りの policy が持つ。
   audit_evidence_policy_name = "${var.name_prefix}-ci-apply-audit-evidence"
   audit_evidence_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.audit_evidence_policy_name}"] : a if local.object_lock_configurable]
+  # image-registry の管理と読み取り（決定13・17）。
+  image_registry_policy_name      = "${var.name_prefix}-ci-apply-image-registry"
+  image_registry_policy_arns      = [for a in ["${local.iam_arn_prefix}:policy/${local.image_registry_policy_name}"] : a if local.image_registry]
+  image_registry_read_policy_name = "${var.name_prefix}-ci-apply-image-registry-read"
+  image_registry_read_policy_arns = [for a in ["${local.iam_arn_prefix}:policy/${local.image_registry_read_policy_name}"] : a if local.image_registry]
 
   bucket_read_actions = [
     "s3:GetAccelerateConfiguration",
@@ -224,8 +232,8 @@ locals {
 
   managed_policy_arns = {
     apply_identity = concat(local.apply_identity_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_3_policy_arns : [], local.ec2_report ? local.governance_4_policy_arns : [])
-    apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns)
-    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
+    apply          = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns, local.image_registry_policy_arns, local.image_registry_read_policy_arns)
+    plan           = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.image_registry_read_policy_arns, local.governance_read_policy_arns, local.identity_center ? local.governance_read_2_policy_arns : [])
     integration    = local.replica_policy_arns.integration
     cleanup        = local.replica_policy_arns.cleanup
   }
@@ -519,6 +527,34 @@ locals {
     flatten([for k, s in local.usecase_iam_statements : [s.manage_roles, s.pass_roles] if k == "audit-evidence"]),
   )
 
+  # ECR の repository と、その lifecycle policy・repository policy（決定13・18）。置かれるのは provider の region だけ。repository の
+  # 削除と tag の書き込みは与えない。push の role は inline policy だけを持ち、どのサービスにも渡さないので、customer managed
+  # policy の付与と書き込みと PassRole を置かない。
+  image_registry_repository_arn = "arn:${data.aws_partition.current.partition}:ecr:${local.regional_arn_suffix}:repository/${var.name_prefix}/*"
+  image_registry_manage_statements = concat(
+    [{
+      Sid    = "ManageRepositories"
+      Effect = "Allow"
+      Action = [
+        "ecr:CreateRepository",
+        "ecr:DeleteLifecyclePolicy",
+        "ecr:DeleteRepositoryPolicy",
+        "ecr:PutImageScanningConfiguration",
+        "ecr:PutImageTagMutability",
+        "ecr:PutLifecyclePolicy",
+        "ecr:SetRepositoryPolicy",
+      ]
+      Resource = local.image_registry_repository_arn
+    }],
+    [for k, s in local.usecase_iam_statements : s.manage_roles if k == "image-registry"],
+  )
+  image_registry_read_statements = [{
+    Sid      = "ReadRepositories"
+    Effect   = "Allow"
+    Action   = ["ecr:DescribeRepositories", "ecr:GetLifecyclePolicy", "ecr:GetRepositoryPolicy", "ecr:ListTagsForResource"]
+    Resource = local.image_registry_repository_arn
+  }]
+
   # apply の role の workload の管理（決定13・14・18）。鍵と Topic の削除は与えない。
   workload_manage_statements = [
     {
@@ -653,6 +689,26 @@ locals {
         Resource  = local.workload_key_arns
         Condition = { StringEquals = { "kms:ViaService" = [for r in local.workload_regions : "s3.${r}.amazonaws.com"] } }
       },
+    ]
+    # push の role の語彙（image-registry/ADR-0102）。KMS の暗号操作は置かない。push と pull の暗号操作は ECR が作る grant が持つ
+    # （`modules/kms` の `via = "ecr"`）。
+    "image-registry" = [
+      {
+        Sid    = "Publish"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:CompleteLayerUpload",
+          "ecr:DescribeImageScanFindings",
+          "ecr:DescribeImages",
+          "ecr:InitiateLayerUpload",
+          "ecr:PutImage",
+          "ecr:UploadLayerPart",
+        ]
+        Resource = local.image_registry_repository_arn
+      },
+      { Sid = "RegistryLogin", Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
     ]
   }
 
@@ -1084,7 +1140,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.apply
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_policy_arns, local.security_tooling_policy_arns, local.security_tooling_read_policy_arns, local.audit_evidence_policy_arns, local.image_registry_policy_arns, local.image_registry_read_policy_arns) } }
     },
     # plan の role は workload の読み取りを apply の role と、統制の読み取りを apply-identity の role と同じ policy で受ける（決定7・17）。
     {
@@ -1092,7 +1148,7 @@ locals {
       Effect    = "Allow"
       Action    = "iam:AttachRolePolicy"
       Resource  = local.role_arns.plan
-      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.shared_read_policy_arns) } }
+      Condition = { ArnEquals = { "iam:PolicyARN" = concat(local.workload_read_policy_arns, local.security_tooling_read_policy_arns, local.image_registry_read_policy_arns, local.shared_read_policy_arns) } }
     },
     {
       Sid       = "AttachApplyIdentityPolicies"
