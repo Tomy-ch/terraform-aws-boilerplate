@@ -47,7 +47,7 @@ const (
 
 var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 
-const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,
+const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,"fixture_vars":["integration_role_arn","permissions_boundary_arn"],
 "kinds":{
 "s3-bucket":{"names":[{"name":"sandbox-tfstate","output":"state_bucket_name"},{"name":"sandbox-tfplan","output":"plan_output_bucket_name"},
 {"name":"sandbox-tfapply","output":"apply_output_bucket_name"}],"delete":"nuke"},

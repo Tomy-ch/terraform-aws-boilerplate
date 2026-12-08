@@ -95,7 +95,7 @@ func Test_namedKinds(t *testing.T) {
 		}
 
 		assert.ElementsMatch(t, want, got)
-		assert.ElementsMatch(t, want, slices.Compact(slices.Sorted(slices.Values(append(names(testDecl(t)), names(noDeleteDecl(t))...)))), "列挙する順の一覧")
+		assert.ElementsMatch(t, want, slices.Compact(slices.Sorted(slices.Values(slices.Concat(names(testDecl(t)), names(noDeleteDecl(t)), names(networkDecl(t)))))), "列挙する順の一覧")
 	})
 }
 

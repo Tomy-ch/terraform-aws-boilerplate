@@ -25,6 +25,19 @@ const (
 	StepResidue         = "residue"
 )
 
+// 宣言の fixture_vars に書ける、fixture の入力の variable の名前。値は検証の role の ARN から driver が組む。
+const (
+	FixtureVarIntegrationRoleARN     = "integration_role_arn"
+	FixtureVarPermissionsBoundaryARN = "permissions_boundary_arn"
+)
+
+var fixtureVarNames = []string{FixtureVarIntegrationRoleARN, FixtureVarPermissionsBoundaryARN}
+
+// FixtureVarNames は、宣言の fixture_vars に書ける名前を、driver が -var を並べる順で返します。
+func FixtureVarNames() []string {
+	return slices.Clone(fixtureVarNames)
+}
+
 var (
 	usecasePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 	prefixPattern  = regexp.MustCompile(`^[a-z]{2,8}$`)
@@ -47,10 +60,12 @@ func CommonSteps() []string {
 
 // Declaration は、1つの usecase の複製の期待残存の宣言（ADR-0401 決定16 の識別子・状態・期限）です。
 type Declaration struct {
-	Usecase    string `json:"usecase"`
-	NamePrefix string `json:"name_prefix"`
-	// ProjectMaxLength は、複製の project の長さの上限。
-	ProjectMaxLength int `json:"project_max_length"`
+	Usecase          string `json:"usecase"`
+	NamePrefix       string `json:"name_prefix"`
+	ProjectMaxLength int    `json:"project_max_length"`
+	// FixtureVars は、fixture が project のほかに受ける variable の名前（FixtureVarNames の部分集合）。欄は省けず、
+	// 受けない usecase は空の配列を書く。nil は、欄の欠けか null を表す（空の配列と混ぜない）。
+	FixtureVars []string `json:"fixture_vars"`
 	// Kinds は、fixture が作る資源の種類。宣言した種類は、正の対照・残存の照合・掃除の照合のすべてが数える。
 	Kinds   map[string]KindDecl `json:"kinds"`
 	Residue []Residue           `json:"residue"`
@@ -60,17 +75,31 @@ type Declaration struct {
 	Destroy []string `json:"destroy"`
 }
 
-// KindDecl は、1つの種類の宣言です。名前で見分ける種類は Names、ID で見分ける種類は Keys を持つ。
+// KindDecl は、1つの種類の宣言です。名前で見分ける種類（ByName）は Names、鍵（ByKey）は Keys、記録の ID と tag で見分ける
+// 種類（ByTaggedID）は IDOutputs、所属と数で見分ける種類（ByMembership）は Count を持つ。宣言の file では、種類が持たない欄は
+// key ごと書けない（空の配列・0・null でも）。
 type KindDecl struct {
 	Names []Name `json:"names,omitempty"`
 	// NamesOutput は、Names の全部を1つの値（値が文字列の map）で返す fixture の output の名前。
 	// これを書いたときは、Names の要素は output を持たない。
 	NamesOutput string       `json:"names_output,omitempty"`
 	Keys        []KeyOutputs `json:"keys,omitempty"`
-	Delete      string       `json:"delete"`
+	// IDOutputs は、1つずつの資源の ID を返す fixture の output の名前。
+	IDOutputs []string `json:"id_outputs,omitempty"`
+	Count     int      `json:"count,omitempty"`
+	Delete    string   `json:"delete"`
 }
 
-// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Token の種類は AccountRegionToken を1つ持てる）と、その1つの資源の名前を返す fixture の output の名前です。
+// kindFields は、見分け方ごとの、宣言の種類に書ける欄（delete のほか）。required は省けない。
+var kindFields = map[Identity]struct{ required, optional []string }{
+	ByName:       {required: []string{"names"}, optional: []string{"names_output"}},
+	ByKey:        {required: []string{"keys"}},
+	ByTaggedID:   {required: []string{"id_outputs"}},
+	ByMembership: {required: []string{"count"}},
+}
+
+// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Kind.Token の種類だけが、AccountRegionToken を1つ持てる）と、その1つの資源の名前を
+// 返す fixture の output の名前です。
 type Name struct {
 	Name   string `json:"name"`
 	Output string `json:"output,omitempty"`
@@ -90,7 +119,8 @@ type Residue struct {
 	ToleranceHours    int    `json:"tolerance_hours"`
 }
 
-// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、欠けた欄と範囲の外の値を ErrDeclaration にする。
+// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、どの object でも同じ key の重なり（DuplicateKey）、欠けた欄と
+// 範囲の外の値を ErrDeclaration にする。
 func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declaration, error) {
 	raw, err := readFile(path)
 	if err != nil {
@@ -109,11 +139,111 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 値が2つ以上あります")
 	}
 
+	if DuplicateKey(raw) {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 同じ object に、同じ key が2回在ります")
+	}
+
 	if reason := d.invalid(); reason != "" {
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
 
+	if reason := invalidKindKeys(raw); reason != "" {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
+	}
+
 	return d, nil
+}
+
+// DuplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
+// 読み取りは、重なった key の後の値を黙って採り、構造体の欄は大文字小文字を区別せずに当てるので、token を順に読み、key は
+// 大文字小文字を畳んで比べる。構文を確かめた、1つの JSON の値に使う —— 読めない所に当たれば、そこまでに見た重なりだけを返す
+// （その手前に重なりが在れば true、無ければ false）。
+func DuplicateKey(raw []byte) bool {
+	type frame struct {
+		keys    map[string]bool // 配列は nil
+		wantKey bool
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	// 数は読み替えない（float64 に収まらない数の手前で走査が止まり、その後ろの重なりを見落とす）。
+	dec.UseNumber()
+
+	var stack []frame
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+
+		top := len(stack) - 1
+
+		if top >= 0 && stack[top].keys != nil && stack[top].wantKey {
+			name, ok := tok.(string)
+			if !ok {
+				stack = stack[:top]
+
+				continue
+			}
+
+			name = strings.ToLower(strings.ToUpper(name))
+			if stack[top].keys[name] {
+				return true
+			}
+
+			stack[top].keys[name], stack[top].wantKey = true, false
+
+			continue
+		}
+
+		if top >= 0 && stack[top].keys != nil {
+			stack[top].wantKey = true
+		}
+
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, frame{keys: map[string]bool{}, wantKey: true})
+		case json.Delim('['):
+			stack = append(stack, frame{})
+		case json.Delim(']'):
+			stack = stack[:top]
+		}
+	}
+}
+
+// invalidKindKeys は、宣言の file の kinds の種類ごとに、書いた key の集合が、その種類の見分け方の欄（kindFields と delete）に
+// 当たらない理由を返します。値ではなく key の有無で見る —— 種類が持たない欄は、空の配列・0・null でも書けず、どの欄の null も
+// 受けない（省略と空を混ぜない）。当たれば空文字を返す。
+func invalidKindKeys(raw []byte) string {
+	var shape struct {
+		Kinds map[string]map[string]json.RawMessage `json:"kinds"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return "kinds"
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(shape.Kinds)) {
+		k, _ := LookupKind(name)
+		fields := kindFields[k.Identity]
+
+		for _, key := range slices.Sorted(maps.Keys(shape.Kinds[name])) {
+			if key != "delete" && !slices.Contains(fields.required, key) && !slices.Contains(fields.optional, key) {
+				return "kinds の " + name + " に、この種類が持たない欄 " + key + " が在ります（空でも書けません）"
+			}
+
+			if string(bytes.TrimSpace(shape.Kinds[name][key])) == "null" {
+				return "kinds の " + name + " の " + key + " が null です"
+			}
+		}
+
+		for _, key := range fields.required {
+			if _, ok := shape.Kinds[name][key]; !ok {
+				return "kinds の " + name + " に " + key + " がありません"
+			}
+		}
+	}
+
+	return ""
 }
 
 // invalid は、宣言の欄が形と範囲に当たらない理由を返します。当たれば空文字を返す。
@@ -127,6 +257,10 @@ func (d Declaration) invalid() string {
 		return "project_max_length は、接頭辞の長さ + 2 から 64"
 	case len(d.Kinds) == 0:
 		return "kinds が空です（正の対照が何も見ません）"
+	}
+
+	if reason := d.invalidFixtureVars(); reason != "" {
+		return reason
 	}
 
 	outputs := []string{"region"}
@@ -161,6 +295,15 @@ func (d Declaration) invalid() string {
 		}
 	}
 
+	// 所属で列挙する種類は、記録の VPC の ID を所属の入力にする。
+	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+		if k, _ := LookupKind(name); k.Member {
+			if _, vpc := d.Kinds[vpcKind]; !vpc {
+				return "kinds の " + name + " は、" + vpcKind + " の宣言が要ります"
+			}
+		}
+	}
+
 	// 空の一覧を受ける種類（Kind.EmptyOK）は、掃除の job の照合が正の対照を持たないので、消す種類と一緒に宣言できない。
 	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
 		if k, _ := LookupKind(name); k.EmptyOK && d.Deletes() {
@@ -190,8 +333,30 @@ func (d Declaration) Deletes() bool {
 func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	var outputs []string
 
-	if k.Identity == ByID {
-		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) < 1 || len(kd.Keys) > 99 {
+	if k.Identity == ByTaggedID {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) > 0 || kd.Count != 0 || len(kd.IDOutputs) < 1 || len(kd.IDOutputs) > 99 {
+			return nil, "id_outputs（1 から 99。names・keys・count は書けません）"
+		}
+
+		for _, name := range kd.IDOutputs {
+			if !outputPattern.MatchString(name) {
+				return nil, "id_outputs の output の名前"
+			}
+		}
+
+		return slices.Clone(kd.IDOutputs), ""
+	}
+
+	if k.Identity == ByMembership {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) > 0 || len(kd.IDOutputs) > 0 || kd.Count < 1 || kd.Count > 99 {
+			return nil, "count（1 から 99。names・keys・id_outputs は書けません）"
+		}
+
+		return nil, ""
+	}
+
+	if k.Identity == ByKey {
+		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.IDOutputs) > 0 || kd.Count != 0 || len(kd.Keys) < 1 || len(kd.Keys) > 99 {
 			return nil, "keys（1 から 99。names は書けません）"
 		}
 
@@ -206,11 +371,16 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		return outputs, ""
 	}
 
-	if len(kd.Keys) > 0 || len(kd.Names) < 1 || len(kd.Names) > 99 {
+	if len(kd.Keys) > 0 || len(kd.IDOutputs) > 0 || kd.Count != 0 || len(kd.Names) < 1 || len(kd.Names) > 99 {
 		return nil, "names（1 から 99。keys は書けません）"
 	}
 
 	names := make([]string, 0, len(kd.Names))
+
+	pattern := namePattern
+	if k.name != nil {
+		pattern = k.name
+	}
 
 	for _, n := range kd.Names {
 		literal := n.Name
@@ -219,7 +389,7 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		}
 
 		// 語の当たる並び（12桁の数字で始まる）を字面で書いた name は、語を持つ name と同じ実物の名前に当たりうる。
-		if !namePattern.MatchString(literal) || (k.Token && accountPattern.MatchString(n.Name)) {
+		if !pattern.MatchString(literal) || (k.Token && accountPattern.MatchString(n.Name)) {
 			return nil, "names の name"
 		}
 
@@ -250,6 +420,25 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	return outputs, ""
 }
 
+// invalidFixtureVars は、fixture_vars が、欠けるか、FixtureVarNames の外の名前か重なりを持つ理由を返します。
+func (d Declaration) invalidFixtureVars() string {
+	if d.FixtureVars == nil {
+		return "fixture_vars がありません（fixture が project だけを受けるなら、空の配列を書きます）"
+	}
+
+	for _, name := range d.FixtureVars {
+		if !slices.Contains(fixtureVarNames, name) {
+			return "fixture_vars に、書ける名前でないものが在ります"
+		}
+	}
+
+	if duplicated(d.FixtureVars) {
+		return "fixture_vars（重なり）"
+	}
+
+	return ""
+}
+
 func (d Declaration) invalidResidue() string {
 	seen := map[string]bool{}
 
@@ -257,7 +446,7 @@ func (d Declaration) invalidResidue() string {
 		k, _ := LookupKind(r.Kind)
 
 		switch {
-		case k.Identity != ByID || seen[r.Kind]:
+		case k.Identity != ByKey || seen[r.Kind]:
 			return "residue の kind（宣言した、ID で見分ける種類を1つずつ）"
 		case r.State != "PendingDeletion":
 			// destroy の後の鍵が取れる状態は削除待ちだけで、ほかの状態を期待残存にすると、消えていない鍵を通す。
@@ -275,9 +464,9 @@ func (d Declaration) invalidResidue() string {
 		seen[r.Kind] = true
 	}
 
-	// ID で見分ける種類は、destroy の後の期待残存を、消し方に依らず宣言する（残存の照合が、その状態と窓で照らす）。
+	// 鍵（ByKey）は、destroy の後の期待残存を、消し方に依らず宣言する（残存の照合が、その状態と窓で照らす）。
 	for _, k := range Kinds() {
-		if _, declared := d.Kinds[k.Name]; declared && k.Identity == ByID && !seen[k.Name] {
+		if _, declared := d.Kinds[k.Name]; declared && k.Identity == ByKey && !seen[k.Name] {
 			return "residue に " + k.Name + " がありません"
 		}
 	}
@@ -319,10 +508,16 @@ func (d Declaration) DestroysVersions() bool {
 	return len(d.Destroy) == 3
 }
 
-// Count は、宣言が kind の種類に数える資源の数（名前で見分ける種類は名前の数、ID で見分ける種類は鍵の数）を返します。
-// 宣言に無い種類は 0。
+// Count は、宣言が kind の種類に期待する資源の数（名前で見分ける種類は名前の数、鍵は keys の数、記録の ID で見分ける種類は
+// id_outputs の数、所属で見分ける種類は count）を返します。宣言に無い種類は 0。
 func (d Declaration) Count(kind string) int {
-	return len(d.Kinds[kind].Names) + len(d.Kinds[kind].Keys)
+	return d.Recorded(kind) + d.Kinds[kind].Count
+}
+
+// Recorded は、apply の記録が kind の種類に持つ識別子の数を返します。所属で見分ける種類（ByMembership）は、記録に識別子を
+// 持たないので 0。宣言に無い種類も 0。
+func (d Declaration) Recorded(kind string) int {
+	return len(d.Kinds[kind].Names) + len(d.Kinds[kind].Keys) + len(d.Kinds[kind].IDOutputs)
 }
 
 // Suffixes は、kind の種類の、複製の名前の `<複製の project>-` の後ろを、宣言の順に返します。
@@ -370,7 +565,7 @@ func (d Declaration) RunPattern() *regexp.Regexp {
 	return regexp.MustCompile(`^` + d.ProjectPattern() + `$`)
 }
 
-// Form は、kind の種類の、どの run のものでもよい複製の名前の形を返します。宣言に無いか、ID で見分ける種類なら nil。
+// Form は、kind の種類の、どの run のものでもよい複製の名前の形を返します。宣言に無いか、名前で見分けない種類なら nil。
 func (d Declaration) Form(kind, region string) *regexp.Regexp {
 	k, _ := LookupKind(kind)
 
