@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,9 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
+// errUnproven は、空の一覧を受ける種類の列挙が空で、同じ run の正の対照が通っていないことを表します。
+var errUnproven = xerrors.New("❌ 正の対照が通っていないので、空の列挙の種類の残存を判定できません")
+
 // inventory は、宣言の接頭辞と tag で見つけた資源。宣言に無い種類は列挙せず、その欄は nil のままになる。
 type inventory struct {
 	buckets []string
@@ -20,6 +24,12 @@ type inventory struct {
 	targets map[string]string // aliases の名前ごとの参照先の鍵の ID（aliases と同じ応答から読む）
 	roles   []string
 	keys    []replicaKey
+
+	logGroups            []string
+	deliverySources      []string
+	deliveryDestinations []string
+	alarms               []string
+	trails               []string
 }
 
 // named は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前の欄を返します。名前で見分ける種類でなければ nil。
@@ -31,6 +41,16 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.aliases
 	case "iam-role":
 		return &inv.roles
+	case "log-group":
+		return &inv.logGroups
+	case "log-delivery-source":
+		return &inv.deliverySources
+	case "log-delivery-destination":
+		return &inv.deliveryDestinations
+	case "metric-alarm":
+		return &inv.alarms
+	case "cloudtrail-trail":
+		return &inv.trails
 	}
 
 	return nil
@@ -53,10 +73,11 @@ type replicaKey struct {
 	deletion time.Time
 }
 
-// enumerate は、宣言した種類について、宣言の接頭辞で始まる Bucket・alias・role と、readKeys が選ぶ鍵を列挙します。aws の失敗と読めない
-// 応答は error で返し、0件と読まない。絞る前の一覧は空にならない —— Bucket と role は sandbox の常駐のものが在り、
-// alias は KMS が region ごとに用意する alias/aws/ の alias を鍵が無くても返し、鍵は residue の時点でもこの run の鍵が
-// 削除待ちで残る。そのため空なら列挙が壊れているとして replica.ErrResponse にする（「残っていない」を空の列挙で通さない）。
+// enumerate は、宣言した種類について、宣言の接頭辞で始まる名前（名前で見分ける種類）と、readKeys が選ぶ鍵を列挙します。aws の失敗と
+// 読めない応答は error で返し、0件と読まない。Bucket・alias・role・鍵の絞る前の一覧は空にならない —— Bucket と role は sandbox の
+// 常駐のものが在り、alias は KMS が region ごとに用意する alias/aws/ の alias を鍵が無くても返し、鍵は residue の時点でもこの run の
+// 鍵が削除待ちで残る。そのため空なら列挙が壊れているとして replica.ErrResponse にする（「残っていない」を空の列挙で通さない）。
+// replica.Kind.EmptyOK の種類は、空の一覧を受ける。
 func enumerate(aws replica.AWSFunc, d declaration, region string) (inventory, error) {
 	var inv inventory
 
@@ -79,10 +100,9 @@ func enumerate(aws replica.AWSFunc, d declaration, region string) (inventory, er
 	return inv, nil
 }
 
-// listers は、名前で見分ける種類ごとの列挙。
 var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error){
 	"s3-bucket": func(aws replica.AWSFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
-		return listNames(aws, "Buckets", "Name", k.Lead(d.NamePrefix), "s3api", "list-buckets", "--output", "json")
+		return listNames(aws, "Buckets", "Name", k.Lead(d.NamePrefix), false, "s3api", "list-buckets", "--output", "json")
 	},
 	"kms-alias": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, inv *inventory) ([]string, error) {
 		names, targets, err := listAliases(aws, k.Lead(d.NamePrefix), region)
@@ -91,13 +111,31 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 		return names, err
 	},
 	"iam-role": func(aws replica.AWSFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
-		return listNames(aws, "Roles", "RoleName", k.Lead(d.NamePrefix), "iam", "list-roles", "--output", "json")
+		return listNames(aws, "Roles", "RoleName", k.Lead(d.NamePrefix), false, "iam", "list-roles", "--output", "json")
+	},
+	"log-group": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "logGroups", "logGroupName", k.Lead(d.NamePrefix), true,
+			"logs", "describe-log-groups", "--log-group-name-prefix", k.Lead(d.NamePrefix), "--region", region, "--output", "json")
+	},
+	"log-delivery-source": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "deliverySources", "name", k.Lead(d.NamePrefix), true, "logs", "describe-delivery-sources", "--region", region, "--output", "json")
+	},
+	"log-delivery-destination": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "deliveryDestinations", "name", k.Lead(d.NamePrefix), true, "logs", "describe-delivery-destinations", "--region", region, "--output", "json")
+	},
+	"metric-alarm": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "MetricAlarms", "AlarmName", k.Lead(d.NamePrefix), true,
+			"cloudwatch", "describe-alarms", "--alarm-types", "MetricAlarm", "--alarm-name-prefix", k.Lead(d.NamePrefix), "--region", region, "--output", "json")
+	},
+	"cloudtrail-trail": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "trailList", "Name", k.Lead(d.NamePrefix), true, "cloudtrail", "describe-trails", "--no-include-shadow-trails", "--region", region, "--output", "json")
 	},
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
-// 無いか空の応答と、name の欄が文字列でないか空の要素と、続きの頁が在る応答（truncated）は replica.ErrResponse にする。
-func listNames(aws replica.AWSFunc, list, name, prefix string, args ...string) ([]string, error) {
+// 無い応答と、name の欄が文字列でないか空の要素と、続きの頁が在る応答（truncated）は replica.ErrResponse にする。list の欄が
+// 空の応答は、emptyOK でなければ replica.ErrResponse にする。
+func listNames(aws replica.AWSFunc, list, name, prefix string, emptyOK bool, args ...string) ([]string, error) {
 	raw, err := aws(args...)
 	if err != nil {
 		return nil, err
@@ -108,8 +146,8 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, args ...string) (
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1])
 	}
 
-	if truncated(body) {
-		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 続きの頁が在る")
+	if truncated(body, emptyOK) {
+		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 続きの頁が在るか、頁の欄を読めない")
 	}
 
 	var items []map[string]any
@@ -117,7 +155,7 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, args ...string) (
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": "+list+" がありません")
 	}
 
-	if len(items) == 0 {
+	if len(items) == 0 && !emptyOK {
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": "+list+" が1件も無い")
 	}
 
@@ -138,19 +176,19 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, args ...string) (
 }
 
 // truncated は、aws の一覧の応答が続きの頁を示すか（IsTruncated・Truncated が true か、Marker・NextMarker・
-// ContinuationToken・NextToken が空でない）を返します。aws CLI v2 は既定で頁を繋ぐので、続きが残る応答は想定の外であり、
+// ContinuationToken・NextToken・nextToken が空でないか、型が違う）を返します。strict なら、欄が在って null のものも、読めない応答として true にする（空の一覧を受ける種類の列挙。空の一覧を、頁の欄を読めないまま「残っていない」へ進めない）。aws CLI v2 は既定で頁を繋ぐので、続きが残る応答は想定の外であり、
 // 残りの頁の資源を見ないまま照合を通さない。
-func truncated(body map[string]json.RawMessage) bool {
+func truncated(body map[string]json.RawMessage, strict bool) bool {
 	for _, k := range []string{"IsTruncated", "Truncated"} {
-		var b bool
-		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &b) != nil || b) {
+		var b *bool
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &b) != nil || (b == nil && strict) || (b != nil && *b)) {
 			return true
 		}
 	}
 
-	for _, k := range []string{"Marker", "NextMarker", "ContinuationToken", "NextToken"} {
-		var s string
-		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &s) != nil || s != "") {
+	for _, k := range []string{"Marker", "NextMarker", "ContinuationToken", "NextToken", "nextToken"} {
+		var s *string
+		if raw, ok := body[k]; ok && (json.Unmarshal(raw, &s) != nil || (s == nil && strict) || (s != nil && *s != "")) {
 			return true
 		}
 	}
@@ -176,8 +214,8 @@ func readKeys(aws replica.AWSFunc, d declaration, region string) ([]replicaKey, 
 	}
 
 	var page map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &page); err != nil || truncated(page) {
-		return nil, xerrors.Wrap(replica.ErrResponse, "kms list-keys: 続きの頁が在る")
+	if err := json.Unmarshal(raw, &page); err != nil || truncated(page, false) {
+		return nil, xerrors.Wrap(replica.ErrResponse, "kms list-keys: 続きの頁が在るか、頁の欄を読めない")
 	}
 
 	pattern := d.RunPattern()
@@ -245,24 +283,36 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 // checkResidue は、destroy の後に、宣言した名前で見分ける種類の資源が残っていないこと、この run の鍵（checkOwnKey）、
 // 過去の run の鍵が run ごとに削除待ちの宣言の本数以下で、予定日を過ぎていないことを確かめます。過去の run の記録は
 // 読めない（作業ディレクトリは run ごとに作り直す）ので、run ごとの上限は記録の本数ではなく宣言の本数にする。
-// keyIDs は記録した鍵で、記録が無ければ空。
-func checkResidue(r *replica.Report, d declaration, inv inventory, run string, keyIDs []string, now time.Time) {
+// keyIDs は記録した鍵で、記録が無ければ空。proven は、この run の正の対照が通ったか（presentPassed）。通っていなければ、
+// replica.Kind.EmptyOK の種類の空は数えず、その種類の公開の語を返す（呼び出し元が、判定できないとして終える）。
+func checkResidue(r *replica.Report, d declaration, inv inventory, run string, keyIDs []string, now time.Time, proven bool) []string {
 	remaining := 0
 
-	for _, t := range d.DeclaredKinds() {
-		if n := len(inv.names(t)); n > 0 {
-			r.Fail("余剰: 複製の接頭辞の資源が destroy の後に残っている", residueFields(t, "", n)...)
+	var unproven, labels []string
+
+	for _, k := range namedKinds(d) {
+		n := len(inv.names(k.Name))
+
+		switch {
+		case n > 0:
+			r.Fail("余剰: 複製の接頭辞の資源が destroy の後に残っている", residueFields(k.Name, "", n)...)
 
 			remaining += n
+		case k.EmptyOK && !proven:
+			r.Line("⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない", residueFields(k.Name, "", 0))
+
+			unproven = append(unproven, k.Name)
+		default:
+			labels = append(labels, kindLabels[k.Name])
 		}
 	}
 
-	if labels := namedLabels(d); remaining == 0 && len(labels) > 0 {
+	if remaining == 0 && len(labels) > 0 {
 		r.OK("複製の接頭辞の " + strings.Join(labels, "・") + " は残っていない")
 	}
 
 	if _, ok := d.Kinds[keyKind]; !ok {
-		return
+		return unproven
 	}
 
 	var own []replicaKey
@@ -310,6 +360,8 @@ func checkResidue(r *replica.Report, d declaration, inv inventory, run string, k
 	if len(surplus) == 0 && expired == 0 && len(unparsed) == 0 {
 		r.OK("過去の run の鍵は、run ごとに削除待ちの宣言の本数以下で、予定日の前", residueFields("kms-key", keyResidue(d).State, sumValues(pending))...)
 	}
+
+	return unproven
 }
 
 // checkOwnKey は、この run の鍵が keyIDs の鍵だけで、どれも宣言の状態にあり、削除の予定日が now から宣言の日数の後の
@@ -378,15 +430,19 @@ func inWindow(d declaration, deletion, now time.Time) bool {
 	return !deletion.Before(due.Add(-tolerance)) && !deletion.After(due.Add(tolerance))
 }
 
+// kindLabels は、名前で見分ける種類の、固定の文に書く呼び名。
+var kindLabels = map[string]string{
+	"s3-bucket": "Bucket", "kms-alias": "alias", "iam-role": "role", "log-group": "Log Group", "log-delivery-source": "配送元",
+	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail",
+}
+
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
 func namedLabels(d declaration) []string {
-	labels := map[string]string{"s3-bucket": "Bucket", "kms-alias": "alias", "iam-role": "role"}
-
 	named := namedKinds(d)
 	out := make([]string, 0, len(named))
 
 	for _, k := range named {
-		out = append(out, labels[k.Name])
+		out = append(out, kindLabels[k.Name])
 	}
 
 	return out
@@ -398,7 +454,6 @@ func residueFields(resource, state string, n int) []publicdiag.Field {
 	}
 }
 
-// sumValues は、run ごとの鍵の本数の和（過去の run の削除待ちの鍵の本数）。
 func sumValues(m map[string]int) int {
 	n := 0
 	for _, v := range m {
@@ -508,7 +563,27 @@ func (j *job) residue() error {
 		keyIDs = rec.KeyIDs()
 	}
 
-	checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now())
+	// 記録は -run と -region に照らして読み、apply は資源を作る前に正の対照の結果を置き直すので、記録が在れば、結果はこの run のものである。
+	if unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), found && j.presentPassed()); len(unproven) > 0 {
+		return errUnproven
+	}
 
 	return nil
+}
+
+// declaresEmptyOK は、宣言が、空の一覧を受ける種類（replica.Kind.EmptyOK）を1つでも持つかを返します。
+func declaresEmptyOK(d declaration) bool {
+	return slices.ContainsFunc(namedKinds(d), func(k replica.Kind) bool { return k.EmptyOK })
+}
+
+// presentPassed は、空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase について、この run の正の対照（present）の
+// 結果が 0 かを返します。結果が無いか、読めないか、0 でなければ false。そういう種類を宣言しない usecase は、結果を読まずに true。
+func (j *job) presentPassed() bool {
+	if !declaresEmptyOK(j.decl) {
+		return true
+	}
+
+	raw, err := j.d.readFile(filepath.Join(j.o.work, replica.ResultsDir, replica.StepPresent))
+
+	return err == nil && strings.TrimSpace(string(raw)) == "0"
 }
