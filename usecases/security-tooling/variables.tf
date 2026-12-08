@@ -52,12 +52,23 @@ variable "log_retention_days" {
 }
 
 variable "notify_topic_arn" {
-  description = "break-glass・root・sts:AssumeRoot の使用の alarm の通知先。security のアカウントの ops-notification の出力 topic_arn の値。"
+  description = "break-glass・root・sts:AssumeRoot の使用の alarm と、GuardDuty の finding と、その配送の alarm の通知先。security のアカウントの ops-notification の出力 topic_arn の値。"
   type        = string
   nullable    = false
 
   validation {
     condition     = can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", var.notify_topic_arn))
     error_message = "notify_topic_arn は SNS の Topic の ARN（arn:<partition>:sns:<region>:<account>:<name>）にしてください。FIFO の Topic は受けません。"
+  }
+}
+
+variable "dlq_reader_permission_set_name" {
+  description = "GuardDuty の finding の通知の dead-letter queue の message を読める、IAM Identity Center の permission set の名前。IAM Identity Center の region は、provider の region と同じとして扱う。null なら、この構成は人に復号の権限を与えない（Key Policy に読み手の文が無い）。"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.dlq_reader_permission_set_name == null || can(regex("^[A-Za-z0-9+=,.@_-]{1,32}$", var.dlq_reader_permission_set_name))
+    error_message = "dlq_reader_permission_set_name は null か、permission set の名前（英数字と +=,.@_- の 1-32 文字）にしてください。"
   }
 }

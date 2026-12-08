@@ -282,6 +282,12 @@
         "resource": "aws_ssoadmin_account_assignment.member",
         "after": "aws_ssoadmin_managed_policy_attachments_exclusive.this",
         "adr": "usecases/organization-baseline/docs/adr/0204-identity-center-permission-sets.md"
+      },
+      {
+        "module": "usecases/security-tooling/internal/finding-notification",
+        "resource": "aws_cloudwatch_event_target.this",
+        "after": "aws_sqs_queue_policy.dlq",
+        "adr": "usecases/security-tooling/docs/adr/0103-guardduty-finding-notification.md"
       }
     ]
   }

@@ -40,11 +40,11 @@ security-tooling/ADR-0101 の multi-region の組織の trail は、すべての
 ## 公式推奨からの逸脱
 
 - 外れる公式推奨: Security Hub の CloudWatch.2 から CloudWatch.14（CIS AWS Foundations Benchmark v1.2.0・v1.4.0 の監視の項目。認可されない API の呼び出し、MFA を使わないサインイン、IAM・CloudTrail・Config・Security Group・Network ACL・route table・VPC などの変更の監視）
-- 外れる理由: repository-wide/ADR-0301 決定19 が通知を義務づけるのは、決定2 の事象だけである。ほかの項目は、組織の検知（GuardDuty・Security Hub）の中で何を通知するかと一緒に決める
+- 外れる理由: repository-wide/ADR-0301 決定19 が通知を義務づけるのは、決定2 の事象だけである。GuardDuty の finding の通知（security-tooling/ADR-0103 (guardduty-finding-notification)）は脅威の検知を運び、これらの項目が見る設定の変更の監視を置き換えない。これらの項目は、Security Hub でどの標準を有効にし、その finding をどう通知するかと一緒に決める
 - ユースケース上の制約: 項目ごとの filter の文字列と、通知の量は、組織の検知のほかの経路と重なりうる。重なりを決める前に置くと、同じ事象が二重に通知される
 - 影響: security は、これらの変更が alarm で通知されない。availability と cost には影響しない
 - 代替案: CIS の全項目を、この ADR で一度に置く
-- 見直し条件: #473 で、GuardDuty と Security Hub の finding の通知を決めるとき
+- 見直し条件: Security Hub で有効にする標準と、その finding の通知を決めるとき
 
 ## 検討した代替案
 
@@ -105,4 +105,4 @@ security-tooling/ADR-0101 の multi-region の組織の trail は、すべての
 
 - 通知の1通ごとに、主体・送信元の IP・時刻を載せることが要件になったとき（案A）
 - 5分より短い遅れが要件になったとき
-- #473 で、CloudWatch.2-14 の扱いを決めるとき（決定5）
+- Security Hub で有効にする標準と、その finding の通知を決めるとき（決定5）
