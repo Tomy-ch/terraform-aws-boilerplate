@@ -7,6 +7,7 @@
 //	replica-probe-state-backend deny -decl <宣言> -run <複製の project> -work <作業> -region <region> -resident <常駐の project>
 //
 // aws の書き込みは、この run の複製の資源と、拒まれなければ何も変えない否定の確かめの要求に限る（ADR-0702 決定26・27）。
+// 対象は、apply の記録の Bucket と鍵の ID から取る。
 // 複製を消す操作は持たない（版を消す段は検証の driver が持つ）。
 package main
 
