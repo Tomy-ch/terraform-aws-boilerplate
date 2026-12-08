@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -70,7 +71,8 @@ func (j *job) leftoversReport() error {
 		}
 	}
 
-	j.r.Line("報告: "+path, nil)
+	// 所有者の端末にだけ出す報告の path なので、公開の面の形の検査に通さない。
+	fmt.Fprintln(j.local, "報告: "+path)
 
 	// 報告は正の対照を持たない。空の一覧を受ける種類の空は、別の region を指した起動や、拒否が黙って空にした列挙と区別できない。
 	unproven := false
