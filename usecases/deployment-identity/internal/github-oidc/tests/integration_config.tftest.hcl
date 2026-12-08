@@ -330,19 +330,20 @@ run "config_role_without_region_set" {
   }
 }
 
-# 専用の role に置く usecase は、検証の role と掃除の role のどちらにも文を持たない。
+# Config の検証の role の inline policy が、入力の境界（33文字の project、8文字の接頭辞、aws の partition の最も長い region）でも、
+# 上限の 90% に収まる。リージョンごとの文と Deny は、集合を持つ partition（aws）でだけ入る。
 run "config_policy_length" {
   command = apply
 
   variables {
     name_prefix             = "abcdefghijklmnopqrstuvwxyz0123456-sandbox"
     replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itabitab" }
-    state_bucket_arn        = format("arn:aws-us-gov:s3:::%063d", 1)
-    state_key_arn           = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-    output_key_arn          = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
-    plan_output_bucket_arn  = format("arn:aws-us-gov:s3:::%063d", 2)
-    apply_output_bucket_arn = format("arn:aws-us-gov:s3:::%063d", 3)
-    break_glass_arns        = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
+    state_bucket_arn        = format("arn:aws:s3:::%063d", 1)
+    state_key_arn           = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn  = format("arn:aws:s3:::%063d", 2)
+    apply_output_bucket_arn = format("arn:aws:s3:::%063d", 3)
+    break_glass_arns        = [for i in range(4) : format("arn:aws:iam::123456789012:group/break-glass/%0128d", i)]
   }
 
   override_data {
@@ -350,16 +351,17 @@ run "config_policy_length" {
     values = { account_id = "123456789012" }
   }
   override_data {
-    target = data.aws_partition.current
-    values = { partition = "aws-us-gov" }
-  }
-  override_data {
     target = data.aws_region.current
-    values = { region = "us-isof-south-1" }
+    values = { region = "ap-southeast-5" }
   }
   override_resource {
     target = aws_iam_openid_connect_provider.github
-    values = { arn = "arn:aws-us-gov:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
+    values = { arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" }
+  }
+
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.this["integration_config"].policy).Statement : s if s.Sid == "DenyConfigOutsideRegions" || s.Sid == "ManageConfigRecorders"]) == 2
+    error_message = "境界の入力の policy に、リージョンごとの文か集合の外の Deny が入っていません。測る対象が欠けています。"
   }
 
   assert {

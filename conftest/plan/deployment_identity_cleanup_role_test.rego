@@ -723,6 +723,21 @@ test_violation_allow_on_uncleaned_usecase if {
 	}
 }
 
+# account-baseline の複製（Config）は専用の role が作り消す（決定25）。掃除の role は、その名前と tag を名指す Allow を持たない。
+test_violation_allow_on_account_baseline_replica if {
+	named := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase account-baseline の複製の名前（itab*）か tag の値を名指しています", [policy_address])
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:DeleteBucket", "Resource": "arn:aws:s3:::itab*-sandbox-config-111111111111-ap-northeast-1-an"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "config:DeleteConfigurationRecorder", "Resource": "arn:aws:config:*:111111111111:configuration-recorder/itab*-sandbox/*"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itab*"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteServiceLinkedRole", "Resource": "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "account-baseline"}}},
+	] {
+		fixture.has(named, messages_for(input_with(array.concat(valid, [x]))))
+		# region が決まらない入力でも黙らない。
+		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
+	}
+}
+
 # 文の一覧を組めない入力（plan の role の policy が無く、region が決まらない）でも、09 は黙らない。
 test_violation_allow_on_uncleaned_usecase_without_region if {
 	x := {"Sid": "Extra", "Effect": "Allow", "Action": "s3:ListBucket", "Resource": "arn:aws:s3:::itae*-sandbox-audit-111111111111-ap-northeast-1-an"}

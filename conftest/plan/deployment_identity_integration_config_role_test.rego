@@ -176,8 +176,14 @@ test_pass_wildcard_actions_are_declared if {
 	msgs := wildcard.deny with input as input_with(valid)
 	not fixture.has("[PLAN-IAM-03]", msgs)
 
-	undeclared := wildcard.deny with input as input_with(valid) with data.policy_plan.resource_wildcard_actions as ["s3:ListAllMyBuckets"]
-	fixture.has("[PLAN-IAM-03]", undeclared)
+	# Config の Action を宣言から1つずつ外すと、その Action を名指して落ちる。
+	every _, a in wildcard_actions {
+		declared := [x | some x in data.policy_plan.resource_wildcard_actions; lower(x) != lower(a)]
+		count(declared) == count(data.policy_plan.resource_wildcard_actions) - 1
+		undeclared := wildcard.deny with input as input_with(valid) with data.policy_plan.resource_wildcard_actions as declared
+		sprintf("[PLAN-IAM-03] p.json: %s の policy が Resource \"*\" で %s を許可しています。resource-level 権限を持たない Action は data.policy_plan.resource_wildcard_actions に宣言してください", [policy_address, lower(a)]) in undeclared
+	}
+	count(wildcard_actions) == 7
 }
 
 # 文の並びと Sid は見ない。
@@ -418,9 +424,16 @@ test_violation_listed_statement_missing if {
 	count(listed) == 24
 	every s in listed {
 		msgs := messages_for(input_with(without(valid, s.Sid)))
-		fixture.has(sprintf("[PLAN-INTCFG-08] %s: Config の検証の role の文書に、決定25 の文", [policy_address]), msgs)
+		missing_message("[PLAN-INTCFG-08] %s: Config の検証の role の文書に、決定25 の文（Action %v、Resource %v）がありません", s) in msgs
 	}
 }
+
+# 欠けた文を、その Action と Resource で名指す。
+missing_message(format, s) := sprintf(format, [policy_address, sort([lower(a) | some a in as_list(s.Action)]), sort(as_list(s.Resource))])
+
+as_list(x) := x if is_array(x)
+
+as_list(x) := [x] if not is_array(x)
 
 # Resource の接頭辞・env・region は、宣言と plan の role の policy から組む。
 test_violation_prefix_and_region_follow_inputs if {
@@ -566,7 +579,8 @@ test_violation_denial_missing if {
 	listed := [s | some s in valid; s.Effect == "Deny"]
 	count(listed) == 6
 	every s in listed {
-		fixture.has(deny_missing_message, messages_for(input_with(without(valid, s.Sid))))
+		msgs := messages_for(input_with(without(valid, s.Sid)))
+		missing_message("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny（Action %v、Resource %v）がありません", s) in msgs
 	}
 }
 

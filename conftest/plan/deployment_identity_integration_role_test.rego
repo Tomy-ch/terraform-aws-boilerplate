@@ -739,6 +739,20 @@ test_violation_pages_declaration_degenerate if {
 	fixture.has("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の state-backend は", msgs)
 }
 
+# account-baseline の複製（Config）の文は専用の role に在る（決定25）。検証の role に頁を宣言させず、文も持たせない。
+test_violation_dedicated_usecase_in_integration_role if {
+	paged := messages_with_decl(input_with(valid), with_usecases(object.union(object.remove(decl.replica_usecases, ["account-baseline"]), {"account-baseline": {"prefix": "itab", "integration_policies": [page_addresses[0]]}})))
+	fixture.has("[PLAN-INTEG-09] data.policy_plan.deployment_identity.replica_usecases の account-baseline は", paged)
+
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "config:PutDeliveryChannel", "Resource": "*"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "s3:CreateBucket", "Resource": "arn:aws:s3:::itab*-sandbox-config-111111111111-ap-northeast-1-an"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:PassRole", "Resource": "arn:aws:iam::111111111111:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig", "Condition": {"StringEquals": {"iam:PassedToService": "config.amazonaws.com"}}},
+	] {
+		fixture.has(sprintf("[PLAN-INTEG-07] %s: 検証の role の Allow の文（Sid Extra）が、決定23 の文の一覧にありません", [policy_address]), messages_for(input_with(array.concat(valid, [x]))))
+	}
+}
+
 test_violation_page_document_degenerate if {
 	missing := messages_for(with_pages(array.concat([page(0, page_1)], attachments_ok)))
 	fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [page_addresses[1]]), missing)

@@ -179,6 +179,16 @@ test_pass_member_cleanup_role_reads_canonical_management_account if {
 	fixture.has(management_message, p.deny) with input as without_canonical with data.policy_plan as sandbox_decl
 }
 
+# sandbox の instance は、Config の検証の role の規則を、その instance の env（sandbox）で受ける。role と inline policy が無ければ、
+# その instance の違反として報告する。
+test_violation_sandbox_member_without_integration_config_role if {
+	inp := [file("sb.json", []), file("di.json", [sandbox_moved(rc) | some rc in rcs; startswith(rc.address, "module.deployment_identity.")])]
+	msgs := p.deny with input as inp with data.policy_plan as sandbox_decl
+	every a in [data.policy_plan.deployment_identity.integration_config_role.role, data.policy_plan.deployment_identity.integration_config_role.policy] {
+		sprintf("[PLAN-DIM-01] instance s: [PLAN-INTCFG-00] env sandbox の instance に、Config の検証の role の宣言の %s がありません", [a]) in msgs
+	}
+}
+
 test_violation_member_form_requirement_governance_not_declared if {
 	every patch in [
 		{"op": "replace", "path": "/deployment_identity/apply_role/governance/management_policy", "value": "module.deployment_identity.module.github_oidc.aws_iam_policy.manage"},
