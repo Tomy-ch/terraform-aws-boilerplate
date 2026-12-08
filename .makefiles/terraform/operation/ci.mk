@@ -131,6 +131,13 @@ $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/b
 	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
 endef
 
+# $(1)=env $(2)=use case。audit-evidence の検証の中身（scripts/replica-probe-audit-evidence）の段。
+define CI_TEST_PROBES_audit-evidence
+$$pb retention $$common -region "$$region" || true; \
+	$$pb delivery $$common -region "$$region" || true; \
+	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
+endef
+
 # $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
@@ -575,6 +582,11 @@ ci-unlock-sandbox-workload:
 ci-test-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
 ci-test-sandbox-state-backend:
 	@$(call CI_TEST,sandbox,state-backend)
+
+.PHONY: ci-test-sandbox-audit-evidence ## [CI] sandbox アカウントで audit-evidence の実環境テストの複製を作り、照らし、消す
+ci-test-sandbox-audit-evidence: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
+ci-test-sandbox-audit-evidence:
+	@$(call CI_TEST,sandbox,audit-evidence)
 
 .PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
 ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)
