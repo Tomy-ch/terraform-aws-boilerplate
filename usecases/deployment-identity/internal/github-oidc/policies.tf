@@ -1627,8 +1627,8 @@ locals {
       { Sid = "CreateConfigServiceLinkedRole", Effect = "Allow", Action = "iam:CreateServiceLinkedRole", Resource = local.config_slr_arn, Condition = { StringEquals = { "iam:AWSServiceName" = "config.amazonaws.com" } } },
       { Sid = "ReadConfigServiceLinkedRole", Effect = "Allow", Action = ["iam:GetRole", "iam:GetServiceLinkedRoleDeletionStatus"], Resource = local.config_slr_arn },
       # service-linked role の所有は、実行の識別子の tag で決める。IAM は作成で tag を受けないので、作成の後の要求で付ける。
-      # 付けられる tag を複製の2つの key と値に限り、付けられるのを、tag が無いか複製の tag を持つ role に、消せるのを、その tag を
-      # 持つ role に限る。
+      # 付けられる tag を複製の2つの key と値に限り、付けられるのを、2つの tag のそれぞれが無いか複製の値を持つ role に、消せるのを、
+      # その2つの tag を持つ role に限る。
       {
         Sid      = "TagConfigServiceLinkedRole"
         Effect   = "Allow"

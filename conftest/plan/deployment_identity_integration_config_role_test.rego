@@ -649,7 +649,7 @@ test_violation_key_denials_weakened if {
 	}
 }
 
-# tag の書き込みは、tag が無いか複製の tag を持つ role に限る。既に在る tag の条件を落とした形は一覧の外。
+# tag の書き込みは、2つの tag のそれぞれが無いか複製の値を持つ role に限る。既に在る tag の条件を落とした形は一覧の外。
 test_violation_tag_role_without_resource_tag_condition if {
 	s := statement("TagConfigServiceLinkedRole")
 	every c in [
