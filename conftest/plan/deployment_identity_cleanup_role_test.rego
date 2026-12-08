@@ -242,8 +242,9 @@ usecases_message := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replic
 # image-registry を名指さない usecase の表には、その接頭辞を足す（表の key の集合を、見たい違いのほかで揃える）。
 with_usecases(u) := object.union(object.remove(decl, ["replica_usecases"]), {"replica_usecases": with_image_registry(u)})
 
-with_image_registry(u) := object.union({"image-registry": {"prefix": "irit"}}, u) if {
+with_image_registry(u) := object.union({"image-registry": {"prefix": "zzir"}}, u) if {
 	is_object(u)
+	count(u) > 0
 } else := u
 
 test_violation_replica_usecases_malformed if {
@@ -873,7 +874,10 @@ test_violation_ecr_allow_on_cleanup_role if {
 }
 
 test_violation_allow_on_image_registry_replica if {
+	count(messages_for(input_with(valid))) == 0
 	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "itir*"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "image-registry"}}},
 		{"Sid": "Extra", "Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:ap-northeast-1:111111111111:repository/itir*-sandbox/*"},
 		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteRole", "Resource": "arn:aws:iam::111111111111:role/itir*-sandbox-ecr-publish-*"},
 		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:DeleteAlias", "Resource": "arn:aws:kms:ap-northeast-1:111111111111:alias/itir*-sandbox-ecr"},

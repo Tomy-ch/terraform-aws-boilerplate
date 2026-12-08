@@ -464,11 +464,16 @@ run "image_registry_prefix_follows_input" {
   }
 
   assert {
-    condition = alltrue([
-      for r in flatten([for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Resource]) :
-      endswith(r, ":key/*") || endswith(r, ":repository/*") || strcontains(r, "zzimagez*-sandbox")
-    ])
-    error_message = "接頭辞の入力を変えても、image-registry の頁の Resource が入力の接頭辞の複製の名前になっていません。"
+    condition = { for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid => s.Resource } == {
+      ManageImageReplicaRepositories  = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
+      ReadRepositories                = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"
+      ProbeImageReplicaRepositoryDeny = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
+      WriteImageReplicaRoles          = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
+      ReadImageReplicaRoles           = "arn:aws:iam::111111111111:role/zzimagez*-sandbox-ecr-publish-*"
+      ManageImageReplicaKeyAlias      = ["arn:aws:kms:ap-northeast-1:111111111111:alias/zzimagez*-sandbox-ecr", "arn:aws:kms:ap-northeast-1:111111111111:key/*"]
+      ListKeyGrants                   = "arn:aws:kms:ap-northeast-1:111111111111:key/*"
+    }
+    error_message = "接頭辞の入力を変えたとき、image-registry の頁の7文の Resource が、入力の接頭辞の複製の名前（と、region の repository の一覧・region の鍵）とちょうど同じではありません。"
   }
 
   assert {
@@ -522,6 +527,19 @@ run "replica_policy_length" {
   assert {
     condition     = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Resource if s.Sid == "CloudwatchDescribeAlarms"] == ["arn:aws-us-gov:cloudwatch:us-isof-south-1:123456789012:alarm:*"]
     error_message = "alarm の列挙の文の Resource が、入力の partition・リージョン・アカウントの alarm:* ではありません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["integration", "cleanup"] :
+      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s.Resource if s.Sid == "DenyResidentRepositories"] == ["arn:aws-us-gov:ecr:*:123456789012:repository/${split("-", var.name_prefix)[0]}-*"]
+    ])
+    error_message = "境界の入力で、常駐の repository の Deny の Resource が、入力の partition・アカウント・project の repository/<project>-*（region は *）ではありません。"
+  }
+
+  assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Resource if s.Sid == "ReadRepositories"] == ["arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"]
+    error_message = "境界の入力で、repository の一覧の文の Resource が、入力の partition・リージョン・アカウントの repository/* ではありません。"
   }
 
   assert {

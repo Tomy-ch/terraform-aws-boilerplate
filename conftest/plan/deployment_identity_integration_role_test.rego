@@ -970,8 +970,8 @@ test_violation_page_statement_without_effect if {
 # 頁の数の表（managed_pages）に在って文の一覧（page_expected）を持たない頁は、08 が欠けを見ない。00 で落ちる。
 test_violation_declared_page_without_expected_statements if {
 	third := concat("", [prefix, "aws_iam_policy.replica[\"integration-audit-evidence-3\"]"])
-	d := with_audit({"prefix": "itae", "integration_policies": array.concat(page_addresses, [third])})
-	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with p.managed_pages as {"audit-evidence": 3}
+	d := with_audit({"prefix": "itae", "integration_policies": array.concat(array.slice(page_addresses, 0, 2), [third])})
+	msgs := p.deny with input as input_with(valid) with data.policy_plan as with_decl(d) with data.plan.lib.instance_env as "sandbox" with p.managed_pages as {"audit-evidence": 3, "image-registry": 1}
 	fixture.has(usecase_message("audit-evidence"), msgs)
 	not fixture.has(usecase_message("state-backend"), msgs)
 	not fixture.has(usecase_message("audit-evidence"), messages_for(input_with(valid)))
@@ -1199,6 +1199,8 @@ lib_array(x) := x if is_array(x)
 lib_array(x) := [x] if is_string(x)
 
 test_violation_registry_page_statement_missing if {
+	{s.Sid | some s in page_3} == {"ManageImageReplicaRepositories", "ReadRepositories", "ProbeImageReplicaRepositoryDeny", "WriteImageReplicaRoles", "ReadImageReplicaRoles", "ManageImageReplicaKeyAlias", "ListKeyGrants"}
+	count(page_3) == 7
 	every s in page_3 {
 		fixture.has(registry_page_message("08"), messages_for(input_with_registry(without(page_3, s.Sid))))
 	}
@@ -1211,8 +1213,15 @@ test_violation_registry_page_statement_moved_inline if {
 }
 
 test_violation_registry_page_holds_deny if {
-	fixture.has("[PLAN-INTEG-", messages_for(input_with_registry(array.concat(page_3, [ecr_denial]))))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyResidentRepositories）が在ります", [registry_address]), messages_for(input_with_registry(array.concat(page_3, [ecr_denial]))))
 	count(messages_for(input_with_registry(page_3))) == 0
+}
+
+# 常駐の repository の Deny を inline policy から頁へ移すと、頁の Deny（09）と、inline policy に Deny が無いこと（01）の両方で落ちる。
+test_violation_ecr_deny_moved_to_page if {
+	msgs := messages_for(fixture.plan(array.concat(base(without(valid, "DenyResidentRepositories")), [page(0, page_1), page(1, page_2), page(2, array.concat(page_3, [ecr_denial])), attachment(0, integration_name), attachment(1, integration_name), attachment(2, integration_name), exclusive(integration_name, page_arns)])))
+	fixture.has(sprintf("[PLAN-INTEG-09] %s: 頁に Allow でない文（Sid DenyResidentRepositories）が在ります", [registry_address]), msgs)
+	fixture.has(resident_message("ECR"), msgs)
 }
 
 # 実物の宣言（conftest/plan/decl.json）の、複製を作る usecase の集合と接頭辞。

@@ -506,7 +506,7 @@ run "rejects_one_letter_replica_prefix" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "i", audit-evidence = "aeit", image-registry = "irit" }
+    replica_prefixes = { state-backend = "i", audit-evidence = "aeit", image-registry = "zzir" }
   }
 
   expect_failures = [var.replica_prefixes]
