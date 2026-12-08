@@ -2086,7 +2086,11 @@
           ]
         },
         "optional": false,
-        "parent_arguments": {},
+        "parent_arguments": {
+          "aws_vpc_endpoint": {
+            "policy": null
+          }
+        },
         "whole_document": false
       },
       "aws_vpc_endpoint_route_table_association": {
@@ -2351,6 +2355,9 @@
       "aws_vpc_endpoint": "子 resource（自前の identity と lifecycle を持ち、親の設定を書き換えない。ADR-0102 決定18 の attachment に当たらない）",
       "aws_wafv2_web_acl": "親になる resource（自前の identity と lifecycle を持ち、他の resource の設定を書き換えない）"
     },
+    "fixture_internals": {
+      "account-baseline": ["config-recorder"]
+    },
     "singletons": {
       "aws_account_alternate_contact": ["account-baseline"],
       "aws_config_configuration_recorder": ["account-baseline"],
@@ -2378,6 +2385,12 @@
     "inline_owned": {
       "aws_route_table": {
         "route": "経路を inline の空の list で排他に持ち、帯域外で足された経路を plan に出す（network-foundation/ADR-0102 決定2）。同じ設定を書く aws_route は置かない"
+      },
+      "aws_vpc_endpoint": {
+        "policy": "endpoint policy を endpoint の作成と同じ要求で付ける。aws_vpc_endpoint_policy は破棄で既定の全許可へ戻す（private-aws-access/ADR-0201 決定5）",
+        "route_table_ids": "gateway 型の関連付けを排他に持ち、帯域外で足された関連付けを plan に出す（private-aws-access/ADR-0101 決定5）。同じ設定を書く aws_vpc_endpoint_route_table_association は置かない",
+        "security_group_ids": "作成の時点から機能の Security Group だけを付け、VPC の既定の Security Group が付く間を作らない（private-aws-access/ADR-0101 決定5）。同じ設定を書く aws_vpc_endpoint_security_group_association は置かない",
+        "subnet_ids": "ENI を置く subnet を排他に持ち、帯域外で足された subnet を plan に出す（private-aws-access/ADR-0101 決定5）。同じ設定を書く aws_vpc_endpoint_subnet_association は置かない"
       }
     }
   }

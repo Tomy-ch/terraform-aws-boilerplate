@@ -270,3 +270,8 @@ test_violation_crypto_via_service_in_member_boundary_without_its_roots if {
 	rc := member_boundary("module.deployment_identity_m.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"]")
 	fixture.has("[PLAN-IAM-04] p.json: module.deployment_identity_m.module.github_oidc.aws_iam_policy.boundary[\"ops-notification\"] の policy が KMS の暗号操作", p.deny) with input as fixture.plan([rc]) with data.policy_plan as object.union(data.policy_plan, member_boundary_decl) with data.policy_plan.resource_wildcard_actions as []
 }
+
+test_violation_vpc_endpoint_policy if {
+	endpoint := fixture.doc("aws_vpc_endpoint", "module.x.aws_vpc_endpoint.this", "policy", {"Statement": [{"Effect": "Allow", "Principal": "*", "Action": "ecr:*", "Resource": "*"}]})
+	fixture.has("[PLAN-IAM-01]", p.deny) with input as fixture.plan([endpoint])
+}

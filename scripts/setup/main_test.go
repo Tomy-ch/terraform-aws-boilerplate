@@ -82,20 +82,25 @@ func Test_entries(t *testing.T) {
 			"audit-config-replication-retry":       {"s3control create-job"},
 			"audit-config-replication-retry-check": nil,
 			"staging-placement-check":              nil,
-			"staging-probe":                        nil,
-			"account-baseline-preflight-check":     nil,
-			"finops-anomaly-preflight-check":       nil,
-			"account-baseline-security-contact":    {"ssm put-parameter"},
-			"dns-delegation-values":                nil,
-			"dns-signing-check":                    nil,
-			"dns-ksk-activate":                     {"route53 activate-key-signing-key"},
-			"dns-registrar-ns":                     {"route53domains update-domain-nameservers"},
-			"dns-registrar-ds":                     {"route53domains associate-delegation-signer-to-domain"},
-			"ec2-report":                           {"ec2 start-declarative-policies-report"},
-			"ec2-report-check":                     nil,
-			"ec2-report-cancel":                    {"ec2 cancel-declarative-policies-report"},
-			"ec2-impact":                           nil,
-			"ec2-defaults-check":                   nil,
+			"staging-probe": {
+				"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
+				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
+				"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
+				"iam delete-role-permissions-boundary",
+			},
+			"account-baseline-preflight-check":  nil,
+			"finops-anomaly-preflight-check":    nil,
+			"account-baseline-security-contact": {"ssm put-parameter"},
+			"dns-delegation-values":             nil,
+			"dns-signing-check":                 nil,
+			"dns-ksk-activate":                  {"route53 activate-key-signing-key"},
+			"dns-registrar-ns":                  {"route53domains update-domain-nameservers"},
+			"dns-registrar-ds":                  {"route53domains associate-delegation-signer-to-domain"},
+			"ec2-report":                        {"ec2 start-declarative-policies-report"},
+			"ec2-report-check":                  nil,
+			"ec2-report-cancel":                 {"ec2 cancel-declarative-policies-report"},
+			"ec2-impact":                        nil,
+			"ec2-defaults-check":                nil,
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -235,6 +240,9 @@ func Test_entries(t *testing.T) {
 		"staging-placement-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
 		}, "", "organizations list-parents --child-id " + stagingAccount},
+		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return stagingWorld(t, scpDenied(t))
+		}, "tabp\n", "guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe"},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -317,21 +325,21 @@ func Test_entries(t *testing.T) {
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"finops-anomaly-preflight-check": opsFiles(),
-		"staging-placement-check":        stagingFiles(stagingPoliciesTF),
-		"ec2-report":                     ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
+		"staging-placement-check":        stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
+		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
 
-	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。
-	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "finops-anomaly-preflight-check": true, "ec2-report-check": true}
+	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。staging-probe は、試しの
+	// 要求の前に、sandbox の break-glass の role のセッションであることを読む。
+	readsCaller := map[string]bool{"account-baseline-preflight-check": true, "finops-anomaly-preflight-check": true, "ec2-report-check": true, "staging-probe": true}
 
-	// staging-probe は stagingProbePlan に試す要求が無いので完了しない。止まり方は Test_run が見る。
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, slices.DeleteFunc(slices.Sorted(maps.Keys(entries)), func(k string) bool { return k == "staging-probe" }), slices.Sorted(maps.Keys(runs)))
+		assert.Equal(t, slices.Sorted(maps.Keys(entries)), slices.Sorted(maps.Keys(runs)))
 	})
 
 	for name, tc := range runs {
@@ -420,40 +428,6 @@ func Test_execute(t *testing.T) {
 		code := execute([]string{"member-accounts-check", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, testDeps(f, "", nil))
 		assert.Equal(t, 1, code)
 		assert.True(t, strings.HasSuffix(out.String(), "❌ "+errNG.Error()+"\n"))
-	})
-
-	staging := func(t *testing.T, caller string) (int, string) {
-		t.Helper()
-
-		f := stagingWorld(t, scpDenied(t))
-		f.responses["sts get-caller-identity"] = ok(caller)
-		d := testDeps(f, "", nil)
-		d.readFile = readFiles(stagingFiles(nothingStagedTF(t)))
-
-		var out bytes.Buffer
-
-		code := execute([]string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &out, d)
-		assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
-
-		return code, out.String()
-	}
-
-	t.Run("PolicyStaging で試す SCP の文が無ければ、前提が ✅ でも 2 で、試す要求が無いと最後の行に出す", func(t *testing.T) {
-		t.Parallel()
-
-		code, out := staging(t, stagingCaller)
-		assert.Equal(t, 2, code)
-		assert.NotContains(t, out, "❌ profile")
-		assert.True(t, strings.HasSuffix(out, "\n❌ PolicyStaging の SCP の拒否を試す要求はありません\n"))
-	})
-
-	t.Run("PolicyStaging で試す SCP の文が無く、前提が ❌ なら 2 で、前提が成り立たないことを最後の行に添える", func(t *testing.T) {
-		t.Parallel()
-
-		code, out := staging(t, `{"Account":"`+stagingAccount+`","Arn":"arn:aws:sts::`+stagingAccount+`:assumed-role/other/alice"}`)
-		assert.Equal(t, 2, code)
-		assert.Contains(t, out, "❌ profile ")
-		assert.True(t, strings.HasSuffix(out, "\n❌ sandbox の break-glass の role のセッションの前提が成り立ちません: PolicyStaging の SCP の拒否を試す要求はありません\n"))
 	})
 
 	digitsArgs := []string{"dns-delegation-values", "-project", testProject, "-region", testRegion, "-usecase", testUsecase, "-env", "dev", "-zone", devZone}
@@ -716,6 +690,7 @@ func Test_parseArgs(t *testing.T) {
 		"ec2-defaults-check に -usecase が無い":         {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-env", "dev", "-org-profile", "o"}, "-usecase は"},
 		"ec2-defaults-check に -org-profile が無い":     {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev"}, "-org-profile は"},
 		"ec2-defaults-check に -ou":                  {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ou", "Sandbox"}, "-ou は"},
+		"audit-vault-check に -since":                {[]string{"audit-vault-check", "-project", "p", "-region", "r", "-usecase", "a", "-since", "2026-12-07T15:00:00Z"}, "-since は"},
 		"ec2-defaults-check に -ids":                 {[]string{"ec2-defaults-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-org-profile", "o", "-ids"}, "-ids は"},
 		"ほかの入口に -org-profile":                       {[]string{"ec2-report-check", "-project", "p", "-region", "r", "-usecase", "a", "-env", "dev", "-report-id", "x", "-org-profile", "o"}, "-org-profile は"},
 	}
@@ -754,6 +729,19 @@ func Test_parseArgs(t *testing.T) {
 		assert.Equal(t, options{entry: "ec2-impact", project: "p", region: "r", usecase: "u", env: "sandbox", orgProfile: "o", showIDs: true}, o)
 		assert.Empty(t, e.writes)
 		assert.False(t, e.ec2Report)
+	})
+
+	t.Run("audit-writer-check は -since を受け、空でも受ける", func(t *testing.T) {
+		t.Parallel()
+
+		o, e, err := parseArgs([]string{"audit-writer-check", "-project", "p", "-region", "r", "-usecase", "u", "-since", "2026-12-07T15:00:00Z"})
+		require.NoError(t, err)
+		assert.Equal(t, options{entry: "audit-writer-check", project: "p", region: "r", usecase: "u", since: "2026-12-07T15:00:00Z"}, o)
+		assert.Empty(t, e.writes)
+
+		o, _, err = parseArgs([]string{"audit-writer-check", "-project", "p", "-region", "r", "-usecase", "u", "-since", ""})
+		require.NoError(t, err)
+		assert.Empty(t, o.since)
 	})
 
 	t.Run("ec2-defaults-check は -usecase・-env・-org-profile を受け、書き込みの前提を持たない", func(t *testing.T) {
@@ -935,15 +923,16 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
-	t.Run("staging-probe は、PolicyStaging で試す SCP の文が無ければ、前提の読み取り2つだけを起動して errNothingStaged", func(t *testing.T) {
+	t.Run("staging-probe は、sandbox の break-glass の role のセッションでなければ、試しの要求を打たずに errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
 		f := stagingWorld(t, scpDenied(t))
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`)
 		d := testDeps(f, "tabp\n", nil)
-		d.readFile = readFiles(stagingFiles(nothingStagedTF(t)))
+		d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
 
 		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
-		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errNothingStaged)
+		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)
 		assert.Equal(t, []string{"sts get-caller-identity", "account get-account-information"}, f.joined())
 	})
 

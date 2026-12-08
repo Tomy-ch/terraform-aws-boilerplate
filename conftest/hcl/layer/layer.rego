@@ -16,6 +16,8 @@ not_attachments := object.get(decl, "not_attachments", null)
 
 singletons := object.get(decl, "singletons", null)
 
+fixture_internals := object.get(decl, "fixture_internals", null)
+
 default listed := set()
 
 listed := {p | some p in data.layer_files} if is_array(data.layer_files)
@@ -377,6 +379,94 @@ allowed(d, t) if {
 allowed(d, t) if {
 	layer(d) in {"reference", "fixture"}
 	t == concat("/", ["usecases", usecase_of(d)])
+}
+
+# アカウントかリージョンに1つしか置けない設定を常駐させるユースケースの fixture は、root の代わりに、宣言
+# （fixture_internals）が名指す自分の internal を呼べる（ADR-0102 決定12 のただし書き）。root を呼ぶと、常駐の設定とぶつかる。
+allowed(d, t) if {
+	layer(d) == "fixture"
+	layer(t) == "internal"
+	usecase_of(t) == usecase_of(d)
+	usecase_of(d) in singleton_owners
+	is_object(fixture_internals)
+	names := fixture_internals[usecase_of(d)]
+	well_formed_names(names)
+	split(t, "/")[3] in names
+}
+
+singleton_owners := {o |
+	is_object(singletons)
+	some _, owners in singletons
+	well_formed_owners(owners)
+	some o in owners
+}
+
+deny contains msg if {
+	some d in dirs
+	layer(d) == "fixture"
+	n := count([c | some c in calls; c.dir == d])
+	n > 1
+	msg := sprintf("LY207 [fixture の呼び出しの数] %s（fixture）が module を %d つ呼びます。検証の fixture が呼ぶ module は1つまでです（ADR-0102 決定12）", [d, n])
+}
+
+# 名指した module が呼ぶ internal も、fixture が apply する。宣言に無い internal を後から呼び足すと、宣言を変えないまま
+# 常駐の設定が fixture の apply に入る。
+deny contains msg if {
+	is_object(fixture_internals)
+	some u, names in fixture_internals
+	well_formed_names(names)
+	some n in names
+	d := concat("/", ["usecases", u, "internal", n])
+	some t in graph.reachable(module_graph, {d})
+	t != d
+	layer(t) == "internal"
+	usecase_of(t) == u
+	not split(t, "/")[3] in names
+	msg := sprintf("LY208 [fixture から届く internal] %s は fixture_internals.%s が名指す module ですが、宣言に無い %s に届きます → 届く internal が検証の器に常駐させない設定だけを持つことを確かめ、宣言に足す（ADR-0102 決定12）", [d, u, t])
+}
+
+# --- 宣言の形: fixture_internals（ADR-0102 決定12 のただし書き） ---
+
+well_formed_names(names) if {
+	is_array(names)
+	count(names) > 0
+	count({n | some n in names}) == count(names)
+	every n in names {
+		is_string(n)
+		regex.match(`^[A-Za-z0-9._-]+$`, n)
+		not n in {".", ".."}
+	}
+}
+
+deny contains msg if {
+	not is_object(fixture_internals)
+	msg := "LY001 [宣言の形] data.layer_decl.fixture_internals がオブジェクトではありません"
+}
+
+deny contains msg if {
+	is_object(fixture_internals)
+	some u, names in fixture_internals
+	not well_formed_names(names)
+	msg := sprintf("LY001 [宣言の形] fixture_internals.%s が、internal の module の名前の、重複の無い空でない配列ではありません", [u])
+}
+
+deny contains msg if {
+	is_object(fixture_internals)
+	some u, _ in fixture_internals
+	not u in singleton_owners
+	msg := sprintf("LY001 [宣言の形] fixture_internals.%s は singletons の持ち主ではありません。fixture が internal を呼べるのは、アカウントかリージョンに1つしか置けない設定を常駐させるユースケースだけです（ADR-0102 決定12）", [u])
+}
+
+# 消えた module を名指す項目は、次に同じ名前で作られた module への許可として残る。
+deny contains msg if {
+	is_object(fixture_internals)
+	some u, names in fixture_internals
+	is_array(names)
+	some n in names
+	is_string(n)
+	is_object(hcl.doc)
+	not concat("/", ["usecases", u, "internal", n]) in dirs
+	msg := sprintf("LY001 [宣言の形] fixture_internals.%s の %s に当たる usecases/%s/internal/%s に .tf がありません → 項目を外す", [u, n, u, n])
 }
 
 deny contains msg if {
