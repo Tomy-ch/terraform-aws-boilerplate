@@ -1281,7 +1281,24 @@
           "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"assume-root\"]",
           "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"assume-root\"]"
         }
-      }
+      },
+      "notification": {
+        "module": "module.security_tooling.module.finding_notification.",
+        "rule": "module.security_tooling.module.finding_notification.aws_cloudwatch_event_rule.this",
+        "target": "module.security_tooling.module.finding_notification.aws_cloudwatch_event_target.this",
+        "queue": "module.security_tooling.module.finding_notification.aws_sqs_queue.dlq",
+        "queue_policy": "module.security_tooling.module.finding_notification.aws_sqs_queue_policy.dlq",
+        "key_alias": "module.security_tooling.module.finding_dlq_key.aws_kms_alias.this",
+        "alarms": {
+          "failed": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.count[\"failed\"]",
+          "dlq-sent": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.count[\"dlq-sent\"]",
+          "dlq-failed": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.count[\"dlq-failed\"]",
+          "success-rate": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.success_rate"
+        }
+      },
+      "dlq_key_policy": "module.security_tooling.module.finding_dlq_key.aws_kms_key_policy.this",
+      "dlq_key_root": "security-tooling",
+      "dlq_reader_permission_set": "tabp-terraform-plan"
     },
     "log_group": {
       "log_groups": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_group.this"],
