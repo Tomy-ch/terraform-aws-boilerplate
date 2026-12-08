@@ -70,6 +70,16 @@
 //	ops-subscriptions-check  3.4 手順1: 2つの Topic のそれぞれに Chatbot の購読がちょうど1つ在る（-usecase）
 //	ops-resubscribe          3.4 手順2: 購読の無い Topic を Chatbot の構成から外して保存し、足し直して保存する（-usecase）
 //
+// 入口（security-tooling の手順書。資格情報は security のアカウントのもの、-region はその workload root の provider の region、
+// -usecase は usecases/security-tooling）:
+//
+//	sectool-notification-check  GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm が在り、alarm が ALARM でない
+//	                            ことを読み、queue の message の数と、CloudWatch に在る rule の metric の名前を出す（-usecase）
+//	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
+//	                            1つ作る。届くことは人が Slack で見る（-usecase）
+//	sectool-dlq-read            読み手の permission set の role の資格情報で、dead-letter queue の message を受け取り、失敗の理由と
+//	                            finding の ID を出す。消さない（-usecase）
+//
 // 入口（account-baseline の手順書。-env はそのアカウントの env、-region はその workload root の provider の region、
 // -usecase は usecases/account-baseline）:
 //
@@ -388,6 +398,24 @@ var entries = map[string]entry{
 		writes: []string{"chatbot update-slack-channel-configuration"}, terraform: true, needsEnv: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return resubscribeChatbot(o, c, t)
+		},
+	},
+	"sectool-notification-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkFindingNotification(o, c, t.out)
+		},
+	},
+	"sectool-sample-findings": {
+		writes: []string{"guardduty create-sample-findings"}, terraform: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return createSampleFinding(o, c, t)
+		},
+	},
+	"sectool-dlq-read": {
+		writes: []string{"sqs receive-message"}, terraform: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return readDLQ(o, c, t)
 		},
 	},
 	"audit-vault-check": {

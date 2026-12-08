@@ -8,6 +8,7 @@
 
 - CloudTrail の event history は90日で消える。組織の trail が無いと、それより古い監査の記録が組織のどこにも残らない。
 - break-glass の user のサインイン、break-glass の role の引き受け、root の使用、`sts:AssumeRoot` の呼び出しは、必ず通知すると決まっている（[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定19）。その通知の経路が無い。
+- GuardDuty の finding は、人がコンソールを開くまで誰にも知らされない。委任管理者の security のアカウントで、finding を人が読む場所へ送る経路が無い。
 
 ## 持つもの
 
@@ -15,14 +16,16 @@
 | --- | --- | --- |
 | 組織の trail と、CloudWatch Logs への配送（Log Group・その鍵・CloudTrail が引き受ける role） | [security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) | 在る |
 | break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm（組織の trail の Log Group に置き、`ops-notification` の Topic へ送る） | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | 在る |
+| GuardDuty の finding の通知（provider の region の EventBridge の rule が `ops-notification` の Topic へ送る。dead-letter queue・その鍵・配送の alarm 4つ） | [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) | 在る |
 | 組織の検知を止める操作と隠す操作の拒否の中身（`organization-baseline` の SCP `deny-detection-stop`。付け先は `organization-baseline` が持つ） | [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) | 在る |
 
-GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、構成物を置く決定はまだ無い（#473）。これらを止める操作と隠す操作の拒否だけは、[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) が決めている。
+GuardDuty の有効化と組織の設定、Config の集約、Access Analyzer（組織）、Inspector、Security Hub は、このユースケースが持つ予定の範囲で、構成物を置く決定はまだ無い（#473）。GuardDuty の finding の通知は、GuardDuty の有効化を決めず、前提にもしない（detector が無ければ、rule に当たる event が無い）。これらを止める操作と隠す操作の拒否だけは、[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) が決めている。
 
 ## 実行形態とネットワーク境界
 
 - AWS の上で動く処理は無い。CloudTrail が、AWS のサービスとして log-archive の Bucket と security の Log Group へ書く
 - 外への egress は無い。配信先は `audit-evidence` の Bucket（log-archive のアカウント）と、このユースケースの Log Group（security のアカウント）だけである。alarm は CloudWatch が、同じアカウントの `ops-notification` の Topic へ送る
+- GuardDuty の finding は、EventBridge が、同じアカウント・同じリージョンの `ops-notification` の Topic へ加工せずに送る。role は使わない。配送できなかった event を、EventBridge が同じリージョンの dead-letter queue へ書く構成である（実際に書けることは確かめていない。「mock では検出できない故障モード」）。event はリージョンを越えない
 - 組織の trail は、委任管理者の security のアカウントから作っても、所有者は管理アカウントになる（CloudTrail User Guide）。trail の ARN は管理アカウントの ID を持つ
 
 ## 公開契約
@@ -33,9 +36,10 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 | `archive` | `object({ bucket_name, kms_key_arn })` | 組織の trail の配信先。`audit-evidence` の出力 `bucket_name` と `kms_key_arn` の値。`kms_key_arn` は key の ARN だけを受ける（CloudTrail は key の ARN を返すので、alias の ARN を渡すと plan に差分が残り続ける） |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | このユースケースが作る role に付ける permissions boundary（`deployment-identity` の `permissions_boundary_arns["security-tooling"]`）。同じアカウントの policy でなければ plan で落ちる |
 | `log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | 組織の trail を受ける Log Group の保持日数 |
-| `notify_topic_arn` | `string`（SNS の標準の Topic の ARN） | break-glass・root・`sts:AssumeRoot` の使用の alarm の通知先。security のアカウントの `ops-notification` の出力 `topic_arn`。Log Group と同じリージョン・アカウントの Topic でなければ plan で落ちる |
+| `notify_topic_arn` | `string`（SNS の標準の Topic の ARN） | break-glass・root・`sts:AssumeRoot` の使用の alarm と、GuardDuty の finding と、その配送の alarm の通知先。security のアカウントの `ops-notification` の出力 `topic_arn`。Log Group と同じリージョン・アカウントの Topic でなければ plan で落ちる |
+| `dlq_reader_permission_set_name` | `string`（permission set の名前。英数字と `+=,.@_-` の 1-32 文字）。既定は `null` | GuardDuty の finding の通知の dead-letter queue の message を読める、IAM Identity Center の permission set の名前。その permission set の role に、SQS を経た復号だけを Key Policy で許す。`null` なら、この構成は人に復号の権限を与えない |
 
-すべての入力は既定値を持たない。`env` は持たない（security のアカウントだけが呼ぶ。[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定1）。
+`dlq_reader_permission_set_name` のほかの入力は既定値を持たない。`env` は持たない（security のアカウントだけが呼ぶ。[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定1）。
 
 固定の名前。ほかのユースケースと権限が名前から組んで指すので、変えるとその参照が切れる。
 
@@ -43,6 +47,7 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 | --- | --- | --- |
 | 組織の trail の名前 | `<project>-organization` | `audit-evidence` の `writers.cloudtrail_organization_trail.trail_name`（Bucket Policy と Key Policy の `aws:SourceArn`）、`deployment-identity` の security の apply の role の trail の Resource、`organization-baseline` の SCP `deny-detection-stop` の trail の Resource |
 | Log Group・鍵の alias・role の名前、metric filter と alarm の名前の接頭辞 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける。filter と alarm は `-<事象>` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る。`organization-baseline` の SCP `deny-detection-stop` が、この接頭辞の Log Group・alarm・鍵の alias・role の変更を拒む |
+| GuardDuty の finding の通知の rule の名前と、dead-letter queue・鍵の alias・alarm の名前の接頭辞 | `<project>-security-sec-guardduty`（queue は `-dlq`、alias は `alias/` と `-dlq`、alarm は `-failed`・`-dlq-sent`・`-dlq-failed`・`-success-rate` を付ける） | `organization-baseline` の SCP `deny-detection-stop` が、この名前と接頭辞の rule・alarm・queue・alias と、その alias の鍵の変更を拒む（[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定1）。`deployment-identity` の security の apply の role が、rule と queue の書き込みをこの名前に限る（deployment-identity/ADR-0201 決定13） |
 
 | 出力 | 使う側 |
 | --- | --- |
@@ -51,6 +56,7 @@ GuardDuty、Config の集約、Access Analyzer（組織）、Inspector、Securit
 
 - ログの所在: 組織のすべてのアカウントの管理イベントは、`log_group_arn` の Log Group と、`audit-evidence` の Bucket が持つ
 - 基盤系アラームの通知先 Topic ARN: `notify_topic_arn` で受ける
+- `dlq_reader_permission_set_name` に渡す permission set の名前を変える変更は、渡す側（`env/security`）を同じ変更で直す。直さなければ、読み手が誰にも当たらない（organization-baseline/ADR-0204 決定7）
 
 ## supported / unsupported
 
@@ -59,6 +65,7 @@ supported:
 - security のアカウントの workload root（`env/security/`）から1回だけ呼ぶ構成
 - 管理イベントの読みと書きを全リージョンで記録する、組織の trail 1本（global の事象と log file validation を含む）
 - `audit-evidence` の Bucket と鍵への配信と、このユースケースの鍵で暗号化した Log Group への配送
+- provider の region の GuardDuty の finding のすべて（severity で絞らない）を、同じリージョンの `ops-notification` の Topic へ送る rule 1つと、その dead-letter queue（[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md)）
 
 unsupported:
 
@@ -68,6 +75,11 @@ unsupported:
 - CloudTrail Insights と、trail の SNS の通知。security の apply の role が持たない Action（`PutInsightSelectors`・SNS の通知の設定）を呼ぶ
 - trail と Log Group の tag。security の apply の role は `cloudtrail:AddTags` を持たない
 - Log Group の鍵を、ほかの Log Group と共有すること（CloudWatch Logs は Log Group ごとに別の鍵を勧める）
+- provider の region のほかのリージョンの GuardDuty の finding の通知（[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」）。別のリージョンの Topic と、`ops-notification` の us-east-1 の metric の alarm のための Topic（`us_east_1_topic_arn`）を通知先にすること
+- GuardDuty の finding を severity や型で絞ること、event を加工して送ること（input transformer）
+- dead-letter queue の message の送り直しと削除。人の入口は受け取るだけである（同 決定6）
+- IAM Identity Center の region が provider の region と違う組織で、dead-letter queue の読み手を渡すこと。読み手の role の名前の pattern を provider の region で組むので、読み手が誰にも当たらない
+- GuardDuty の有効化と組織の設定（この usecase はまだ持たない）
 
 ## 所有者
 
@@ -75,23 +87,26 @@ unsupported:
 - 委任管理者の指定は `organization-baseline` が持つ。CloudTrail の信頼アクセスは、人の手順で有効にする（organization-baseline/ADR-0001 決定5）
 - 証跡の保管庫（Bucket と鍵）は `audit-evidence` が持つ
 - 通知の Topic は、security のアカウントの `ops-notification` が持つ
+- dead-letter queue の message を読むのは、入力 `dlq_reader_permission_set_name` の permission set の人である。CI の role は message を読む・消す・移す Action を持たない（deployment-identity/ADR-0201 決定13）
 - 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は管理アカウントの主体が消す（`deny-detection-stop` は、Security の OU に付いている間、security の break-glass の role にも trail の削除を拒む。[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定3）。Log Group は削除の保護を外す変更の後に消せる。鍵は、`deny-detection-stop` が Security の OU に付いているなら、その鍵の文を外す変更を昇格してから、人が予定削除する（同 決定5）。付け先は [organization-baseline/ADR-0101](../organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5 と `usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets` が持つ。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
 
 ## 依存するユースケースと apply の順序
 
 - ユースケース: `audit-evidence`（log-archive のアカウント）、`ops-notification`（security のアカウント）、`organization-baseline`（委任管理者の指定、アカウントの ID の一覧の共有）、`deployment-identity`（security のアカウントの apply の role と permissions boundary）
-- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す）、CloudTrail の信頼アクセス（人の手順 3.9）
+- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、GuardDuty の finding の通知の rule と queue の権限、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す）、CloudTrail の信頼アクセス（人の手順 3.9）
 - 判断 Issue: #473（このユースケース）、#610（break-glass と root の通知）
 
 ## 検証方法
 
 | 層 | 見るもの |
 | --- | --- |
-| Unit | `tests/composition.tftest.hcl`: Log Group と鍵の名前、名前から組んだ Log Group の ARN が作られた Log Group の arn と一致すること、Key Policy の CloudWatch Logs と role の文が Log Group に限ること、5つの事象の alarm の宛先が入力 `notify_topic_arn` の Topic だけであること。`internal/cloudtrail-logs/tests/`: role の信頼と boundary、inline policy の完全一致。`internal/organization-trail/tests/`: trail の引数（組織・multi-region・global の事象・log file validation・配信先・`:*` 付きの Log Group）、selector・SNS・接頭辞・tag が無いこと。`tests/trail.tftest.hcl`: trail の名前 `<project>-organization` と `trail_arn`。`tests/validation.tftest.hcl`: 入力の境界と、alias の ARN を拒むこと。`internal/trail-log-group/tests/`: Log Group の値、5つの metric filter の文字列（root の使用は Security Hub の CloudWatch.1 と一致）と metric、alarm の閾値・周期・`treat_missing_data`・3つの action、別のアカウント・リージョン・partition の Topic と鍵、alias の ARN の鍵、規則に合わない名前を拒むこと |
-| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.security_tooling_alarms`（`PLAN-SECTOOL-07`）が、宣言した metric filter と alarm が在り、filter が宣言した Log Group に置かれ、alarm がその metric を見ること、その Log Group に宣言の外の filter が無いことを、`plan.metric_alarm_actions`（`PLAN-ALARM-01`）が alarm の3つの action が同じ Topic 1つだけを指すことを見る。`plan.workload_role_boundary` が role の boundary を見る。`plan.kms_key_policy` は Key Policy の形を reference の plan でだけ見る（security の workload の実 plan には掛けない。作成の plan で role の ARN が決まらないため） |
+| Unit | `tests/composition.tftest.hcl`: Log Group と鍵の名前、名前から組んだ Log Group の ARN が作られた Log Group の arn と一致すること、Key Policy の CloudWatch Logs と role の文が Log Group に限ること、5つの事象の alarm の宛先が入力 `notify_topic_arn` の Topic だけであること。`internal/cloudtrail-logs/tests/`: role の信頼と boundary、inline policy の完全一致。`internal/organization-trail/tests/`: trail の引数（組織・multi-region・global の事象・log file validation・配信先・`:*` 付きの Log Group）、selector・SNS・接頭辞・tag が無いこと。`tests/trail.tftest.hcl`: trail の名前 `<project>-organization` と `trail_arn`。`tests/validation.tftest.hcl`: 入力の境界と、alias の ARN を拒むこと。`internal/trail-log-group/tests/`: Log Group の値、5つの metric filter の文字列（root の使用は Security Hub の CloudWatch.1 と一致）と metric、alarm の閾値・周期・`treat_missing_data`・3つの action、別のアカウント・リージョン・partition の Topic と鍵、alias の ARN の鍵、規則に合わない名前を拒むこと。`internal/finding-notification/tests/`: rule（名前・default の event bus・event pattern の完全一致）、target（Topic・再試行・dead-letter queue の ARN、role と加工が無いこと）、queue（標準・保持 14 日・alias の鍵）と queue policy の文書の完全一致、alarm 4つの値と式、ARN が provider の region に従うこと、Topic が別の partition・リージョン・アカウントなら、鍵が別のリージョン・アカウントなら plan で落ちること。queue policy がこの queue に付くこと。`tests/notification.tftest.hcl`・`tests/notification_us_east_1.tftest.hcl`: 名前、dead-letter queue の鍵の Key Policy の、管理の委任のほかの文の完全一致（読み手を渡したとき。env が渡す名前と別の名前で見る）と、読み手を渡さないときの文の Sid と主体、provider の region が us-east-1 のときの形。`tests/validation.tftest.hcl` は `dlq_reader_permission_set_name` の既定と境界も見る |
+| Policy | `plan.security_tooling`（`PLAN-SECTOOL-*`）が reference の plan と security の workload の実 plan で、宣言した Log Group・role・trail の存在と値を見る。`plan.security_tooling_alarms`（`PLAN-SECTOOL-07`）が、宣言した metric filter と alarm が在り、filter が宣言した Log Group に置かれ、alarm がその metric を見ること、その Log Group に宣言の外の filter が無いことを、`plan.metric_alarm_actions`（`PLAN-ALARM-01`）が alarm の3つの action が同じ Topic 1つだけを指すことを見る。`plan.security_tooling_notification`（`PLAN-SECTOOL-08`-`14`）が、宣言した rule・target・dead-letter queue・queue policy・鍵の alias・alarm 4つが在り、値が決定のとおりで、target の dead-letter queue と queue policy の要求元が名前から組んだ ARN と一致し、宣言した module の下に宣言の外の rule・target・queue・alarm が無いことと、dead-letter queue の鍵の Key Policy が、暗号操作を持たないアカウントへの委任1つのほかに、宣言した読み手の permission set の文・EventBridge をアカウントで限る文・この rule と queue の ARN で限る文の3つだけを持つこと（`PLAN-SECTOOL-14`。root が読み手の名前を渡し忘れた実 plan は、ここで落ちる）を見る。期待の partition・リージョン・アカウントと project は、通知の module の外の値（CloudTrail が引き受ける role の inline policy と Log Group の名前）から取る。`plan.workload_role_boundary` が role の boundary を見る。`plan.kms_key_policy` は Key Policy の形を reference の plan でだけ見る（security の workload の実 plan には掛けない。作成の plan で role の ARN が決まらないため）。dead-letter queue の鍵の読み手の文（Principal が `"*"`）は、宣言した root のこの鍵に限って `PLAN-KMS-01` が受ける |
 | Static | `conftest/hcl/root` の規則が、このユースケースを呼ぶ root を `env/security/` に限る |
-| env | `env/security/tests/`: boundary の ARN の規則と送り側との一致、アカウントの ID の一覧の parameter の ARN、`audit-evidence` の鍵の alias の ARN。`ops-notification` の Topic の ARN を plan で決め、alarm の precondition（同じ partition・リージョン・アカウントの Topic）を通ること。us-east-1 の Topic へ配線を変えると、この plan が precondition で落ちる |
-| 実環境 | 昇格の条件（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定6）。apply の後に人が、trail が logging で、配信と Log Group への配送の誤りが無く（`get-trail-status` の `LatestDeliveryError`・`LatestCloudWatchLogsDeliveryError`）、Bucket に object が在ることを確かめる。alarm は、`set-alarm-state` で security の Slack の channel まで届くことと、毎月の break-glass の試験（`docs/setup/organization-baseline.md` 3.6）でサインイン・引き受け・切り替えの alarm が鳴ることを、人が確かめる |
+| env | `env/security/tests/`: boundary の ARN の規則と送り側との一致、アカウントの ID の一覧の parameter の ARN、`audit-evidence` の鍵の alias の ARN。`ops-notification` の Topic の ARN を plan で決め、alarm の precondition（同じ partition・リージョン・アカウントの Topic）を通ること。us-east-1 の Topic へ配線を変えると、この plan が precondition で落ちる。dead-letter queue の読み手に渡す permission set の名前は、root の local の値だけを見る（usecase に渡していることは、Policy の `PLAN-SECTOOL-14` が実 plan で見る） |
+| 実環境 | 昇格の条件（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md) 決定6）。apply の後に人が、trail が logging で、配信と Log Group への配送の誤りが無く（`get-trail-status` の `LatestDeliveryError`・`LatestCloudWatchLogsDeliveryError`）、Bucket に object が在ることを確かめる。alarm は、`set-alarm-state` で security の Slack の channel まで届くことと、毎月の break-glass の試験（`docs/setup/organization-baseline.md` 3.6）でサインイン・引き受け・切り替えの alarm が鳴ることを、人が確かめる。GuardDuty の finding の通知は、経路を置いた後と毎月の break-glass の試験で、人が security の break-glass の role から sample finding を打ち（`make setup-security-tooling-sample-findings`）、Slack に届くことを見る（[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) 決定7、`docs/setup/security-tooling.md` の 3.2）。入口が dead-letter queue の message を受け取るだけで消さないことと、入口ごとの書き込みの一覧は、`scripts/setup` の Go のテストが見る |
+
+GuardDuty の finding の通知の実環境テスト（Integration Test）は置いていない。通知の経路は複製を作れる構成で、[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定14 が定める、実行ごとに複製を作成・破棄する形を採っていない。費用と、検出できなくなる故障モードは [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の検証方法が持つ。
 
 mock では検出できない故障モード:
 
@@ -100,6 +115,11 @@ mock では検出できない故障モード:
 - 委任管理者の配置で CloudTrail が付ける log stream の名前と、role を引き受けるときの `aws:SourceArn` の値
 - `DescribeTrails` が返す Log Group の ARN の形（`:*` の有無）で、plan に差分が残るか
 - metric filter が実際の事象に当たること。5つの文字列は、管理アカウントの event history から取った事象の形（break-glass の user の `userIdentity.arn`・`requestParameters.roleArn`・`additionalEventData.SwitchTo` が path `/break-glass/` を含む）に合わせ、CloudWatch Logs の `TestMetricFilter` で、その形の事象にだけ当たることを確かめた（2026-12-03）。CloudTrail の事象の形が変わると、filter は黙って当たらなくなる
+- EventBridge が Topic へ publish できること、Topic から Slack まで届くこと（人の確かめだけが見る）
+- EventBridge が、顧客管理の鍵の dead-letter queue へ書けること。EventBridge がその要求に載せる要求元のキーは公式の文書で決まらず、確かめる手段を持たない（[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「保証しないこと」）
+- dead-letter queue の2つの metric の名前の綴り（`Dlq` か `DLQ` か）と、finding の無い周期の成功の割合の式の値
+- 読み手の permission set の role が、実際に message を読めること
+- queue が、鍵の alias と Key Policy の後に作られること（queue の precondition が鍵の ARN を参照することに依る。検査は無い）
 
 ## 失敗の表
 
@@ -109,6 +129,8 @@ mock では検出できない故障モード:
 | import で戻す変更の Read が落ちる | trail は state の外のまま logging を続ける | 外したままの状態へ戻し、CloudTrail の event history で拒否を確かめる。権限なら identity root で足してやり直す。権限でなく読めないなら、人が管理アカウントの主体で trail を消し、作成をやり直す（書かれた object は残る） |
 | CreateTrail が `InsufficientDependencyServiceAccessPermissionException` などの権限で落ちる | trail は作られない | CloudTrail の event history で不足を確かめ、identity root で足して再実行する |
 | apply は緑だが、`LatestCloudWatchLogsDeliveryError` が出る | Log Group へ届かない（Bucket には届く） | role の鍵の権限（Key Policy の `RolesViaLogs0` と boundary の `UseKeysViaLogs`）と、Log Group の鍵を確かめる |
+| alarm `<project>-security-sec-guardduty-dlq-sent` が鳴る | この rule で、Topic へ配送できずに dead-letter queue へ送られた event が、その周期に1件以上在る（どの finding かは、alarm からは分からない） | 読み手の permission set の profile で `make setup-security-tooling-dlq-read` を打ち、message の属性（失敗の理由）と時刻を読む（[`docs/setup/security-tooling.md`](../../docs/setup/security-tooling.md) の 3.3）。message は消さない。経路を直した後、その期間の finding を GuardDuty で見る（送り直しの経路は持たない） |
+| alarm `-failed` か `-success-rate` が鳴り、`-dlq-sent` が鳴らない | 配送に失敗し、event が dead-letter queue に残っていない場合が在る（再試行で届いたか、dead-letter queue へ書けなかった） | `make setup-security-tooling-notification-check` で、rule・target・queue の構成と、queue の message の数を読む（同 3.1）。`-dlq-failed` も鳴っていれば、dead-letter queue への書き込みが失敗している（原因は alarm からは分からない。Key Policy・queue policy・queue と鍵の有無を確かめる）。その期間の finding を GuardDuty で見る |
 | 人がコンソールで selector を足す | 次の Read が `GetEventSelectors` の AccessDenied で落ち、drift の検出が赤になる | selector を外す。足すなら、権限と selector を足す変更を Pull Request で入れる |
 
 ## 保証しないもの
@@ -119,6 +141,7 @@ mock では検出できない故障モード:
 - break-glass の role でない role へのコンソールの切り替えと引き受け。通知は path `/break-glass/` の role に限る
 - trail が配信先へ実際に届くこと（実環境の観測）
 - 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ、trail の Log Group の鍵の rotation の無効化と grant の作成、GuardDuty の finding の export 先の作成・変更・削除。この usecase は export を持たない）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
+- GuardDuty の finding の通知について: GuardDuty が有効であること、provider の region のほかのリージョンの finding の通知、EventBridge が dead-letter queue へ書けること、alarm の通知が人に届くこと（alarm は finding と同じ Topic に依る）、Topic が受け取った後の配送、経路が壊れていた間の通知の送り直し、通知がちょうど1回届くこと。一覧は [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
@@ -127,6 +150,7 @@ mock では検出できない故障モード:
 
 - 参照した一次資料: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)、CloudTrail User Guide（[Organization trails](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-trail-organization.html)、[Prepare for creating a trail for your organization](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/creating-an-organizational-trail-prepare.html)、[Delegated administrator](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-delegated-administrator.html)、[Role policy document for CloudTrail to use CloudWatch Logs](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-required-policy-for-cloudwatch-logs.html)、[Concepts](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-concepts.html)、[AWS console sign-in events](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-aws-console-sign-in-events.html)）、[CloudWatch Logs User Guide の KMS による暗号化](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html)、[IAM User Guide の CloudTrail との統合](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html)、Amazon EventBridge User Guide（[CloudTrail の事象](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-service-event-cloudtrail.html)、[リージョン越え](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-cross-region.html)）、[Amazon SNS の鍵の管理](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html)、[Security Hub の CloudTrail の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html)・[CloudWatch の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html)、[Service Authorization Reference の AWS KMS](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awskeymanagementservice.html)、hashicorp/terraform-provider-aws#51505
 - AWS Provider 6.73.0（このリポジトリの lock の版）の `aws_cloudtrail` の schema と `internal/service/cloudtrail/trail.go`（作成・読み取り・更新で呼ぶ API）
+- GuardDuty の finding の通知（参照日: 2026-12-08）: GuardDuty User Guide（[Processing GuardDuty findings with Amazon EventBridge](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings_eventbridge.html)、[Getting started with GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_settingup.html)）、Amazon EventBridge User Guide（[Using dead-letter queues to process undelivered events](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html)、[Troubleshooting Amazon EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html)、[Monitoring Amazon EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-monitoring.html)）、Amazon SQS Developer Guide（[Key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html)）。AWS Provider 6.73.0 の `aws_cloudwatch_event_rule`・`aws_cloudwatch_event_target`・`aws_sqs_queue`・`aws_sqs_queue_policy`・`aws_cloudwatch_metric_alarm` の schema（`terraform validate` で引数の名前を確かめた）
 
 採用した知見:
 
@@ -136,11 +160,17 @@ mock では検出できない故障モード:
 - 組織の trail を作る主体の最小権限のうち、組織と CloudTrail の service-linked role の読み（CloudTrail User Guide「Prepare for creating a trail for your organization」）
 - Log Group ごとに別の鍵（CloudWatch Logs User Guide）
 - root の使用の metric filter と alarm（Security Hub CloudWatch.1。#610）
+- GuardDuty の finding を EventBridge の rule で SNS の Topic へ送る形と、event pattern（`source` と `detail-type`）（GuardDuty User Guide）
+- target の dead-letter queue を、rule と同じリージョンの標準の queue に置き、queue policy で要求元を rule の ARN に限る（EventBridge User Guide）
+- 暗号化した queue には顧客管理の鍵を使い、EventBridge に `kms:Decrypt`・`kms:GenerateDataKey` を許す（EventBridge User Guide「Troubleshooting」）。サービスの主体の文を `aws:SourceArn` か `aws:SourceAccount` で限る（SQS Developer Guide）
 
 採用しなかった知見と理由:
 
 - Amazon EventBridge の rule による通知: リージョンごとの rule と role と、`ops-notification` の鍵の契約の変更が要り、opt-in のリージョンが漏れる（[security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md)）
 - Security Hub CloudWatch.2-14 の metric filter と alarm: [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) の「公式推奨からの逸脱」
+- GuardDuty の finding の通知を、見張るリージョンごとに置くこと: [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」
+- EventBridge の鍵の文の例（Condition を持たない）: 要求元を限らない Allow は `PLAN-KMS-05` が拒む。アカウントで限る文と、rule と queue の ARN で限る文の2つを置く。EventBridge がどちらのキーを載せるかは文書で決まらない
+- dead-letter queue の送り直し（Lambda か SQS の消費者）: どちらも message を消す。SCP と CI の role の権限が、message の削除を持たない
 - CloudTrail の role の例の log stream の名前（`<account>_CloudTrail_<region>*` と `<o-id>_*`）: 委任管理者の配置での名前が文書に無い。Log Group 1つの `log-stream:*` に限る。名前が分かったら、その形に狭める
 - CloudTrail が引き受ける role の信頼の `aws:SourceArn`・`aws:SourceAccount` の条件: 公式の role の例と SRA は条件を持たず、委任管理者の配置で渡る値が文書に無い。ほかの service role（`ops-notification` の心拍、`modules/vpc` の flow logs）は条件を持つ。値が分かったら足す
 - trail の `kms_key_id` に alias の ARN を渡すこと（API は受ける）: CloudTrail は key の ARN を返すので、plan に差分が残り続ける
@@ -154,3 +184,5 @@ mock では検出できない故障モード:
 - 影響: tag による費用の配分と、tag を条件にする権限の制御ができない。security と availability への影響は無い
 - 代替案: このユースケースに tag の入力を足す案。共通の単一入力の外で tag を付けることになり、採らない
 - 見直し条件: tag の単一入力が配線されたとき
+
+GuardDuty の finding の通知を、provider の region の1リージョンにだけ置くこと（GuardDuty User Guide は、通知の設定を、見張るリージョンごとに繰り返すと書く）の記録は、[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」が持つ。

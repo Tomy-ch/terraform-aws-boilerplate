@@ -1,0 +1,23 @@
+## docs/setup/security-tooling.md の入口（.makefiles/README.md の `setup/`、ADR-0702 決定26・27）。
+## 端末からの入力を読むので、ホストで起動する（ADR-0504 決定1・3）。
+
+SETUP_SECTOOL_USECASE = usecases/security-tooling
+
+# region は security の workload root（env/security）の provider の region。
+setup-security-tooling-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
+
+define SETUP_SECTOOL_RUN
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/security")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" -usecase "$(SETUP_SECTOOL_USECASE)"
+endef
+
+.PHONY: setup-security-tooling-notification-check ## 3.1: GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm の構成を、読み取りで確かめる（PROFILE=<security の profile>）
+setup-security-tooling-notification-check:
+	$(call SETUP_SECTOOL_RUN,sectool-notification-check)
+
+.PHONY: setup-security-tooling-sample-findings ## 3.2: sample finding を1つ作り、Slack に届くことを人が見る（PROFILE=<security の break-glass の role の profile>）
+setup-security-tooling-sample-findings:
+	$(call SETUP_SECTOOL_RUN,sectool-sample-findings)
+
+.PHONY: setup-security-tooling-dlq-read ## 3.3: dead-letter queue の message を受け取り、失敗の理由と finding の ID を出す。消さない（PROFILE=<読み手の permission set の profile>）
+setup-security-tooling-dlq-read:
+	$(call SETUP_SECTOOL_RUN,sectool-dlq-read)
