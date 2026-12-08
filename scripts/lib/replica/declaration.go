@@ -98,7 +98,7 @@ var kindFields = map[Identity]struct{ required, optional []string }{
 	ByMembership: {required: []string{"count"}},
 }
 
-// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。AccountRegionToken を含められる）と、その1つの資源の名前を
+// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Kind.Token の種類だけが、AccountRegionToken を1つ持てる）と、その1つの資源の名前を
 // 返す fixture の output の名前です。
 type Name struct {
 	Name   string `json:"name"`
@@ -156,7 +156,8 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 
 // DuplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
 // 読み取りは、重なった key の後の値を黙って採り、構造体の欄は大文字小文字を区別せずに当てるので、token を順に読み、key は
-// 大文字小文字を畳んで比べる。JSON として読めない raw は false を返す。
+// 大文字小文字を畳んで比べる。構文を確かめた、1つの JSON の値に使う —— 読めない所に当たれば、そこまでに見た重なりだけを返す
+// （その手前に重なりが在れば true、無ければ false）。
 func DuplicateKey(raw []byte) bool {
 	type frame struct {
 		keys    map[string]bool // 配列は nil

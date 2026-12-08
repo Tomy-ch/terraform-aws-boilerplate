@@ -332,12 +332,6 @@ func Test_parseArgs(t *testing.T) {
 		"region の形でない":             {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
 		"present に -role-arn":      {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn", roleARN},
 		"apply の -role-arn が形の外":   {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply"},
-		"apply に空の -role-arn=":     {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn="},
-		"apply に空の値の -role-arn":    {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", ""},
-		"drift に空の -role-arn=":     {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn="},
-		"destroy に空の -role-arn=":   {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-expect", "clean"},
-		"present に空の -role-arn=":   {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn="},
-		"値の後ろに空の -role-arn= を重ねる":  {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn="},
 		"apply に -lock が無い":        {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 		"destroy に -expect が無い":    {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 		"apply に -region が無い":      {"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
@@ -351,6 +345,50 @@ func Test_parseArgs(t *testing.T) {
 
 			_, err := parseArgs(args, none)
 			require.ErrorIs(t, err, errUsage)
+		})
+	}
+}
+
+func Test_parseArgs_emptyRole(t *testing.T) {
+	t.Parallel()
+
+	none := func(string) string { return "" }
+
+	for name, args := range map[string][]string{
+		"apply に空の -role-arn=":    {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn="},
+		"apply に空の値の -role-arn":   {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", ""},
+		"drift に空の -role-arn=":    {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn="},
+		"destroy に空の -role-arn=":  {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-expect", "clean"},
+		"present に空の -role-arn=":  {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn="},
+		"値の後ろに空の -role-arn= を重ねる": {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn="},
+		"空の -role-arn= の後ろに値を重ねる": {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-role-arn", roleARN},
+		"値・空・値の順に重ねる":             {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn=", "-role-arn", roleARN},
+	} {
+		t.Run(name+"と、error にせず emptyRole に控え、段と -work を返す", func(t *testing.T) {
+			t.Parallel()
+
+			o, err := parseArgs(args, none)
+			require.NoError(t, err)
+			assert.True(t, o.emptyRole)
+			assert.Equal(t, args[0], o.mode)
+			assert.Equal(t, work, o.work)
+
+			_, err = run(args, &bytes.Buffer{}, deps{getenv: none})
+			require.ErrorIs(t, err, errUsage)
+		})
+	}
+
+	for name, args := range map[string][]string{
+		"-role-arn を省く":     {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture},
+		"-role-arn に値を渡す":   {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
+		"-role-arn に値を2回渡す": {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn=" + roleARN},
+	} {
+		t.Run(name+"と、emptyRole は false", func(t *testing.T) {
+			t.Parallel()
+
+			o, err := parseArgs(args, none)
+			require.NoError(t, err)
+			assert.False(t, o.emptyRole)
 		})
 	}
 }
@@ -790,6 +828,37 @@ func Test_run_roleARN(t *testing.T) {
 			assert.Zero(t, h.tf.Used())
 			assert.NotContains(t, h.fs.Files, fixture+"/.terraform.lock.hcl")
 		})
+
+		for name, extra := range map[string][]string{
+			"空だけ":       {"-role-arn="},
+			"空が先で、値が後ろ": {"-role-arn=", "-role-arn", roleARN},
+			"値が先で、空が後ろ": {"-role-arn", roleARN, "-role-arn="},
+		} {
+			t.Run(mode+" は、空の値の -role-arn=（"+name+"）で、terraform を起動せず 2 で終え、前の結果 0 を 2 に置き直す", func(t *testing.T) {
+				t.Parallel()
+
+				step := mode
+				if mode == "destroy" {
+					step = replica.StepDestroyClean
+				}
+
+				for _, decl := range []string{declJSON, strings.Replace(declJSON, `"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, noVars, 1)} {
+					h := newHarness(t, nil).withRecord(t, testRecord())
+					files(h)
+					h.fs.Files["decl.json"] = []byte(decl)
+					h.fs.Files[resultPath(step)] = []byte("0\n")
+
+					var out bytes.Buffer
+
+					assert.Equal(t, 2, execute(append(slices.Clone(args[mode]), extra...), &out, h.d))
+					assert.Equal(t, "2\n", string(h.fs.Files[resultPath(step)]))
+					assert.Contains(t, out.String(), mode+" の -role-arn")
+					assert.Zero(t, h.tf.Used())
+					assert.Empty(t, h.aws.Calls)
+					assert.NotContains(t, h.fs.Files, fixture+"/.terraform.lock.hcl")
+				}
+			})
+		}
 	}
 
 	t.Run("destroy が clean だけの宣言の1回目の destroy は、-role-arn が無くても、段を持たないことを先に見る", func(t *testing.T) {

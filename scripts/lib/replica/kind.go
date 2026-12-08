@@ -120,7 +120,7 @@ func LookupKind(name string) (Kind, bool) {
 }
 
 // Form は、名前で見分ける種類の、複製の名前の形を返します。projectPattern は複製の project の正規表現の断片、names は
-// `<複製の project>-` の後ろ（字面。AccountRegionToken を含められる）、region は字面。names が空か、名前で見分けない種類なら
+// `<複製の project>-` の後ろ（字面。Kind.Token の種類だけが、AccountRegionToken を1つ持てる）、region は字面。names が空か、名前で見分けない種類なら
 // nil を返す。
 func (k Kind) Form(projectPattern string, names []string, region string) *regexp.Regexp {
 	if k.form == nil || len(names) == 0 {

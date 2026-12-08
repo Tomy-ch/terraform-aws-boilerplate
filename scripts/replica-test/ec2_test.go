@@ -605,13 +605,13 @@ func Test_listTagged(t *testing.T) {
 			t.Parallel()
 
 			f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{
-				"ec2 " + lit.op + " --filters Name=tag:tabp:usecase,Values=private-aws-access --region " + otherRegion + " --output json": netList(t, kind),
+				"ec2 " + lit.op + " --filters Name=tag:tabp:usecase,Values=other-usecase --region " + otherRegion + " --output json": netList(t, kind),
 			})
 
-			_, err := listTagged(f.Run, netKind(t, kind), "private-aws-access", otherRegion)
+			_, err := listTagged(f.Run, netKind(t, kind), "other-usecase", otherRegion)
 			require.NoError(t, err)
 			assert.Equal(t, [][]string{
-				{"ec2", lit.op, "--filters", "Name=tag:tabp:usecase,Values=private-aws-access", "--region", otherRegion, "--output", "json"},
+				{"ec2", lit.op, "--filters", "Name=tag:tabp:usecase,Values=other-usecase", "--region", otherRegion, "--output", "json"},
 			}, f.CallArgs)
 		})
 	}
@@ -959,6 +959,7 @@ func Test_listTopics(t *testing.T) {
 		"名前に . が在る":                   arn("arn:aws:sns:ap-northeast-1:111111111111:x." + netTopic),
 		"名前に / が在る":                   arn("arn:aws:sns:ap-northeast-1:111111111111:x/" + netTopic),
 		"接頭辞の外の名前に、文法の外の字":            arn("arn:aws:sns:ap-northeast-1:111111111111:tabp+notify"),
+		"fifo の前が . でない字（itpa+fifo）":  arn("arn:aws:sns:ap-northeast-1:111111111111:itpa+fifo"),
 		"名前が .fifo だけ":                arn("arn:aws:sns:ap-northeast-1:111111111111:.fifo"),
 		"名前が .fifo を2つ持つ":             arn("arn:aws:sns:ap-northeast-1:111111111111:" + netTopic + ".fifo.fifo"),
 		"名前が 257 文字":                  arn("arn:aws:sns:ap-northeast-1:111111111111:" + strings.Repeat("a", 257)),
@@ -1005,7 +1006,7 @@ func Test_listTopics(t *testing.T) {
 		})
 	}
 
-	for name, topic := range map[string]string{"FIFO の": "tabp-notify.fifo", "1 文字の": "i"} {
+	for name, topic := range map[string]string{"FIFO の": "tabp-notify.fifo", "1 文字の": "i", ".fifo の前が 1 文字の": "a.fifo"} {
 		t.Run("接頭辞の外の、"+name+" topic が在っても読める", func(t *testing.T) {
 			t.Parallel()
 

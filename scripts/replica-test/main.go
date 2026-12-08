@@ -137,6 +137,8 @@ type options struct {
 	repo       string
 	// skipped は、宣言がこの段を持たないので、何も起動せず結果も書かずに終えたこと。
 	skipped bool
+	// emptyRole は、-role-arn を空の値で渡したこと（省略と混ぜない。後ろに別の値を重ねても残る）。
+	emptyRole bool
 }
 
 func main() {
@@ -186,8 +188,9 @@ func execute(args []string, stdout io.Writer, d deps) int {
 	return code
 }
 
-// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。roleFlag は
-// 省けるが、空の値で渡した起動は errUsage にする（省略と、空の値を混ぜない）。
+// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。roleFlag を
+// 空の値で1回でも渡した起動は、error にせず options.emptyRole に控える（run が、段の結果を書ける options とともに errUsage に
+// する）。
 // project の -run-id と -run-attempt は、省けば getenv の GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。
 func parseArgs(args []string, getenv func(string) string) (options, error) {
 	if len(args) == 0 {
@@ -210,21 +213,22 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 	}
 
 	for name, p := range values {
+		if name == roleFlag {
+			continue
+		}
+
 		fs.StringVar(p, name, "", "")
 	}
 
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
-		return options{}, errUsage
-	}
+	// 値を受け取るたびに見る。解析の後の値は、最後に渡した1つしか残さない。
+	fs.Func(roleFlag, "", func(v string) error {
+		o.roleARN, o.emptyRole = v, o.emptyRole || v == ""
 
-	explicitEmptyRole := false
-
-	fs.Visit(func(f *flag.Flag) {
-		explicitEmptyRole = explicitEmptyRole || (f.Name == roleFlag && f.Value.String() == "")
+		return nil
 	})
 
-	if explicitEmptyRole {
-		return options{}, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（空の値は渡せません。要らなければ flag ごと省きます）")
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
+		return options{}, errUsage
 	}
 
 	if o.mode == "project" {
@@ -289,6 +293,10 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 	o, err := parseArgs(args, d.getenv)
 	if err != nil {
 		return options{}, err
+	}
+
+	if o.emptyRole {
+		return o, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（空の値は渡せません。要らなければ flag ごと省きます）")
 	}
 
 	if o.mode == "verdict" {
