@@ -223,17 +223,19 @@ func Test_checkInspectorPreflight(t *testing.T) {
 		f := inspectorWorld(t)
 		out, err := check(t, f, inspectorFiles())
 		require.NoError(t, err)
-		assert.Equal(t, `# Inspector を Organizations の policy で配る前提（3.9）
-✅ inspector2.amazonaws.com の信頼アクセスが有効である
-✅ Organizations の inspector2.amazonaws.com の委任管理者が tabp-security（222222222222）だけ（今: 222222222222）
-# 委任管理者の指定を読むリージョン: 2（ap-northeast-1・us-east-1）
-✅ ap-northeast-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: 222222222222 ENABLED）
-✅ us-east-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: 222222222222 ENABLED）
-✅ 管理アカウントに AWSServiceRoleForAmazonInspector2 が在る
-# 判定しない項目
-  組織の resource-based policy: 無い
-  Root での INSPECTOR_POLICY の状態: 無い
-`, out)
+		assert.Equal(t, strings.Join([]string{
+			"# Inspector を Organizations の policy で配る前提（3.9）",
+			"✅ inspector2.amazonaws.com の信頼アクセスが有効である",
+			"✅ Organizations の inspector2.amazonaws.com の委任管理者が tabp-security（222222222222）だけ（今: 222222222222）",
+			"# 委任管理者の指定を読むリージョン: 2（ap-northeast-1・us-east-1）",
+			"✅ ap-northeast-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: 222222222222 ENABLED）",
+			"✅ us-east-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: 222222222222 ENABLED）",
+			"✅ 管理アカウントに AWSServiceRoleForAmazonInspector2 が在る",
+			"# 判定しない項目",
+			"  組織の resource-based policy: 無い",
+			"  Root での INSPECTOR_POLICY の状態: 無い",
+			"",
+		}, "\n"), out)
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, calledRegions(f, inspectorListAdmins))
 		assert.Empty(t, f.writes())
 	})
