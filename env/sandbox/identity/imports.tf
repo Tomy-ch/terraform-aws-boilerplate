@@ -23,12 +23,9 @@ locals {
     workload_2      = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-2"
     workload_read_2 = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-read-2"
     workload_3      = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-workload-3"
-    # Object Lock を置ける env だけに在る（deployment-identity の object_lock_configurable）。
-    audit_evidence = "${local.iam_arn}:policy/${local.name_prefix}-ci-apply-audit-evidence"
   }
   boundary_policy_arns = {
     "ops-notification" = "${local.iam_arn}:policy/${local.name_prefix}-ci-boundary-ops-notification"
-    "audit-evidence"   = "${local.iam_arn}:policy/${local.name_prefix}-ci-boundary-audit-evidence"
   }
   attachments = {
     manage               = "${local.role_names.apply_identity}/${local.policy_arns.manage}"
@@ -39,7 +36,6 @@ locals {
     workload_3           = "${local.role_names.apply}/${local.policy_arns.workload_3}"
     plan_workload_read   = "${local.role_names.plan}/${local.policy_arns.workload_read}"
     plan_workload_read_2 = "${local.role_names.plan}/${local.policy_arns.workload_read_2}"
-    audit_evidence       = "${local.role_names.apply}/${local.policy_arns.audit_evidence}"
   }
   # count の index は数なので、ARN を key に、index を値に持つ。aws のほかの partition では role を作らない。
   chatbot_slr = data.aws_partition.current.partition == "aws" ? { "${local.iam_arn}:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot" = 0 } : {}
@@ -308,14 +304,4 @@ import {
   for_each = local.chatbot_slr
   to       = module.deployment_identity.module.service_linked_roles.aws_iam_service_linked_role.chatbot[each.value]
   id       = each.key
-}
-
-import {
-  to = module.deployment_identity.module.github_oidc.aws_iam_policy.audit_evidence[0]
-  id = local.policy_arns.audit_evidence
-}
-
-import {
-  to = module.deployment_identity.module.github_oidc.aws_iam_role_policy_attachment.audit_evidence[0]
-  id = local.attachments.audit_evidence
 }

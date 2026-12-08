@@ -328,6 +328,7 @@ fixture_cases := {
 	"LY203_deny_env_to_reference",
 	"LY203_deny_env_to_repository_root",
 	"LY203_deny_fixture_extra_call",
+	"LY203_deny_fixture_to_internal_declared_for_other_usecase",
 	"LY203_deny_fixture_to_module",
 	"LY203_deny_fixture_to_other_fixture",
 	"LY203_deny_fixture_to_other_usecase",

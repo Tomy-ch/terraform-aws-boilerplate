@@ -45,7 +45,7 @@ symlink は実体のファイルで書く）。
 | `LY204` | `source` が指すディレクトリに `.tf` が無い | 先を直す |
 | `LY205` | module を呼ぶディレクトリが、どの層の置き場（決定12）でもない | 層の置き場へ移す |
 | `LY206` | module の呼び出しが循環する | 循環を断つ |
-| `LY207` | 検証の fixture が module を2つ以上呼ぶ（決定12） | fixture が呼ぶ module を1つにする |
+| `LY207` | 検証の fixture が module を2つ以上呼ぶ（決定12） | fixture が呼ぶ module を1つまでにする |
 | `LY208` | 宣言の `fixture_internals` が名指す module から、宣言に無い同じ usecase の `internal/` に届く（決定12） | 届く module が検証の器に常駐させない設定だけを持つことを確かめ、宣言に足す |
 | `LY301` | attachment 型の resource の親を指す引数が、同じ module の、宣言した親の型の resource だけを参照していない（決定18） | 親の resource と同じ module に置き、親を参照する |
 | `LY302` | `optional` でない attachment 型の resource が、宣言したどの親の引数も持たない | Provider が引数の名前を変えたなら宣言を直す |
@@ -148,7 +148,7 @@ symlink は実体のファイルで書く）。
   求め、recorder の持ち主に縛られるので、`singletons` に載せない
 - `fixture_internals`: usecase の名前から、その usecase の検証の fixture が root の代わりに呼んでよい `internal/` の module の
   名前の配列へ（`LY203`。ADR-0102 決定12 のただし書き）。usecase は `singletons` の持ち主に限り、名指す module は
-  実在しなければならない（`LY001`）。名指した module から届く同じ usecase の `internal/` も、ここに在ることを求める（`LY208`）。足すときは、その module が検証の器（sandbox）に常駐させない設定だけを持つことを
+  実在しなければならない（`LY001`）。名前は英数字と `.`・`_`・`-` だけの1段で書く。名指した module から届く同じ usecase の `internal/` も、ここに在ることを求める（`LY208`）。足すときは、その module が検証の器（sandbox）に常駐させない設定だけを持つことを
   確かめる。常駐の設定を持つ module を fixture が呼ぶと、常駐の設定を別の state から上書きし、destroy が外す
 - Policy Test は、保護の対象の型について `parent_arguments` と `unrelated_deprecated_arguments` から ADR-0402 決定17 の
   宣言を導く（`conftest/plan/README.md` の「宣言」）

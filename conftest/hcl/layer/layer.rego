@@ -433,7 +433,7 @@ well_formed_names(names) if {
 	count({n | some n in names}) == count(names)
 	every n in names {
 		is_string(n)
-		regex.match(`^[^/]+$`, n)
+		regex.match(`^[A-Za-z0-9._-]+$`, n)
 		not n in {".", ".."}
 	}
 }

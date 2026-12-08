@@ -289,8 +289,10 @@ test_LY203_deny_singleton_owner_fixture_to_internal_declared_for_other_usecase i
 		"singletons": {"aws_s3_account_public_access_block": ["account-baseline", "u", "v"]},
 		"fixture_internals": {"u": ["j"], "v": ["i"]},
 	})
-	doc := fx("LY203_deny_fixture_to_own_internal")
-	only_with(with_id(denies_with(doc, listed_of(doc), d), "LY203"), to_own_internal)
+	doc := fx("LY203_deny_fixture_to_internal_declared_for_other_usecase")
+	msgs := denies_with(doc, listed_of(doc), d)
+	only_with(with_id(msgs, "LY203"), to_own_internal)
+	count(with_id(msgs, "LY001")) == 0
 }
 
 # 形の崩れた型の持ち主は数えないが、ほかの型の正しい持ち主は数える。
@@ -301,6 +303,15 @@ test_LY203_allow_owner_of_well_formed_type_beside_malformed_type if {
 	})
 	doc := fx("LY203_deny_fixture_to_own_internal")
 	count(with_id(denies_with(doc, listed_of(doc), d), "LY203")) == 0
+}
+
+test_LY203_deny_owner_only_of_malformed_type if {
+	d := object.union(object.remove(u_owns_singleton, ["singletons"]), {
+		"singletons": {"aws_s3_account_public_access_block": ["u", 1], "aws_vpc": ["v"]},
+		"not_attachments": {"aws_vpc": "アカウントの単位で設定する"},
+	})
+	doc := fx("LY203_deny_fixture_to_own_internal")
+	only_with(with_id(denies_with(doc, listed_of(doc), d), "LY203"), to_own_internal)
 }
 
 # 宣言の形が崩れているとき、例外は開かない。

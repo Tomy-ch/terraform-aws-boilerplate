@@ -276,3 +276,54 @@ test_violation_audit_evidence_policy_absent_in_its_env if {
 	msgs := messages_for(valid_world, audit_di, regions) with data.plan.lib.instance_env as "log-archive"
 	fixture.has(sprintf("[PLAN-REGION-03] apply の role の policy %q が入力に無いか", [audit_evidence_address]), msgs)
 }
+
+image_registry_address := "module.x.aws_iam_policy.image_registry[0]"
+
+image_registry_read_address := "module.x.aws_iam_policy.image_registry_read[0]"
+
+image_registry_envs := ["dev", "stg", "prd", "sandbox"]
+
+image_di := json.patch(di, [
+	{"op": "add", "path": "/plan_role/managed_policies/-", "value": image_registry_read_address},
+	{"op": "add", "path": "/workload/image_registry", "value": image_registry_address},
+	{"op": "add", "path": "/workload/image_registry_read", "value": image_registry_read_address},
+	{"op": "add", "path": "/env_only_policies", "value": {env: [image_registry_address, image_registry_read_address] | some env in image_registry_envs}},
+])
+
+repositories := "arn:aws:ecr:*:*:repository/tabp-dev/*"
+
+image_world(apply_actions) := array.concat(
+	world(
+		[region_deny(["config:DescribeConfigurationRecorders", "ecr:DescribeRepositories"], regions)],
+		[region_deny(array.concat(["config:DescribeConfigurationRecorders", "config:PutConfigurationRecorder", "ecr:DescribeRepositories"], apply_actions), regions)],
+	),
+	[
+		fixture.doc("aws_iam_policy", image_registry_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ecr:CreateRepository", "Resource": repositories}]}),
+		fixture.doc("aws_iam_policy", image_registry_read_address, "policy", {"Statement": [{"Effect": "Allow", "Action": "ecr:DescribeRepositories", "Resource": repositories}]}),
+	],
+)
+
+test_pass_image_registry_policies if {
+	every env in image_registry_envs {
+		msgs := messages_for(image_world(["ecr:CreateRepository"]), image_di, regions) with data.plan.lib.instance_env as env
+		count(msgs) == 0
+	}
+	count(messages_for(valid_world, image_di, regions)) == 0
+}
+
+# env dev・stg・prd・sandbox の instance では、image-registry の policy の region の * も apply の role の Deny で覆う。
+test_violation_image_registry_policy_not_covered if {
+	every env in image_registry_envs {
+		msgs := messages_for(image_world([]), image_di, regions) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-REGION-01] p.json: %s の Allow が、ARN の region を * にして ecr:createrepository を許していますが、apply の role", [image_registry_address]), msgs)
+	}
+}
+
+test_violation_image_registry_policy_absent_in_its_env if {
+	every env in image_registry_envs {
+		msgs := messages_for(valid_world, image_di, regions) with data.plan.lib.instance_env as env
+		fixture.has(sprintf("[PLAN-REGION-03] plan の role の policy %q が入力に無いか", [image_registry_read_address]), msgs)
+		fixture.has(sprintf("[PLAN-REGION-03] apply の role の policy %q が入力に無いか", [image_registry_address]), msgs)
+		fixture.has(sprintf("[PLAN-REGION-03] apply の role の policy %q が入力に無いか", [image_registry_read_address]), msgs)
+	}
+}
