@@ -348,8 +348,8 @@ deny contains msg if {
 }
 
 deny contains msg if {
+	json.is_valid(after_of(decl.queue_policy).policy)
 	not is_object(queue_policy)
-	queue_policy != null
 	msg := sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [decl.queue_policy])
 }
 
@@ -375,6 +375,98 @@ deny contains msg if {
 	some s in stmts
 	not is_object(s)
 	msg := sprintf("[PLAN-SECTOOL-11] %s の文が、オブジェクトではありません", [decl.queue_policy])
+}
+
+# dead-letter queue の鍵の Key Policy（決定4）。文の形は plan.kms_key_policy が reference の plan で見るが、security の workload の
+# 実 plan には掛からない。root が読み手の名前を渡し忘れると、読み手の文が消える。ここでは、宣言した読み手の文が1つ在ることと、
+# EventBridge の要求元の文が、この rule と queue の ARN だけを名指すことを、実 plan でも見る。
+st_decl := object.get(data.policy_plan, "security_tooling", {})
+
+key_policy_address := v if {
+	v := object.get(st_decl, "dlq_key_policy", null)
+	nonempty_string(v)
+}
+
+reader_name := v if {
+	v := object.get(st_decl, "dlq_reader_permission_set", null)
+	is_string(v)
+	regex.match(`^[A-Za-z0-9+=,.@_-]{1,32}$`, v)
+}
+
+deny contains msg if {
+	is_object(decl)
+	not key_policy_address
+	msg := "[PLAN-SECTOOL-14] 宣言 security_tooling.dlq_key_policy が無いか、空でない文字列ではありません"
+}
+
+deny contains msg if {
+	is_object(decl)
+	not reader_name
+	msg := "[PLAN-SECTOOL-14] 宣言 security_tooling.dlq_reader_permission_set が無いか、permission set の名前ではありません"
+}
+
+deny contains msg if {
+	not after_of(key_policy_address)
+	msg := sprintf("[PLAN-SECTOOL-14] 宣言した dlq_key_policy の %s が入力にありません", [key_policy_address])
+}
+
+key_statements := body.Statement if {
+	raw := object.get(after_of(key_policy_address), "policy", null)
+	is_string(raw)
+	json.is_valid(raw)
+	body := json.unmarshal(raw)
+	is_object(body)
+	is_array(object.get(body, "Statement", null))
+}
+
+deny contains msg if {
+	after_of(key_policy_address)
+	not key_statements
+	msg := sprintf("[PLAN-SECTOOL-14] %s の policy が plan で決まらないか、Statement の配列を持つ JSON として読めません", [key_policy_address])
+}
+
+reader_pattern := sprintf(`^arn:%s:iam::%s:role/aws-reserved/sso\.amazonaws\.com/([a-z]{2}(-[a-z]+)+-[0-9]/)?AWSReservedSSO_%s_\*$`, [base[0], base[2], replace(replace(replace(reader_name, ".", `\.`), "+", `\+`), "=", `\=`)])
+
+principal_arn_conditions(s) := [v |
+	is_object(s)
+	some op, kv in object.get(s, "Condition", {})
+	is_object(kv)
+	some k, v in kv
+	lower(k) == "aws:principalarn"
+]
+
+reader_statements := [s |
+	some s in key_statements
+	some v in principal_arn_conditions(s)
+	is_string(v)
+	regex.match(reader_pattern, v)
+]
+
+deny contains msg if {
+	key_statements
+	not count(reader_statements) == 1
+	msg := sprintf("[PLAN-SECTOOL-14] %s が、permission set %s の role を名指す文をちょうど1つ持ちません（%d 件）。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [key_policy_address, reader_name, count(reader_statements)])
+}
+
+# 人の主体を aws:PrincipalArn で名指す文は、宣言した読み手の1つだけにする。
+deny contains msg if {
+	some s in key_statements
+	count(principal_arn_conditions(s)) > 0
+	not s in reader_statements
+	msg := sprintf("[PLAN-SECTOOL-14] %s が、宣言した読み手のほかの aws:PrincipalArn を名指す文を持っています", [key_policy_address])
+}
+
+source_arn_sets := [{a | some a in lib.as_array(s.Condition.ArnEquals["aws:SourceArn"])} |
+	some s in key_statements
+	is_object(s)
+	object.get(s, "Principal", null) == {"Service": "events.amazonaws.com"}
+	object.get(s, ["Condition", "ArnEquals", "aws:SourceArn"], null) != null
+]
+
+deny contains msg if {
+	key_statements
+	not source_arn_sets == [{rule_arn, queue_arn}]
+	msg := sprintf("[PLAN-SECTOOL-14] %s の、EventBridge を aws:SourceArn で限る文が、%s と %s を名指す1つではありません", [key_policy_address, rule_arn, queue_arn])
 }
 
 # queue policy の親。queue の URL は作成の plan で決まらないので、そのときは configuration の queue_url が、同じ module の
@@ -405,10 +497,12 @@ parent_refs := refs if {
 
 queue_policy_parent_ok if object.get(after_of(decl.queue_policy), "queue_url", null) == queue_url
 
+# 参照は、宣言した queue とその url だけにする。ほかの queue の参照が混じる式と、url でない属性の参照は受けない。
 queue_policy_parent_ok if {
 	unknown(decl.queue_policy, "queue_url")
 	module_of(decl.queue_policy) == module_of(decl.queue)
-	local_address(decl.queue) in parent_refs
+	q := local_address(decl.queue)
+	{r | some r in parent_refs} == {q, concat(".", [q, "url"])}
 }
 
 deny contains msg if {
@@ -509,7 +603,7 @@ deny contains msg if {
 # 宣言した module の下の rule・target・queue・queue policy・alarm は、宣言と同じ集合にする。queue の redrive の設定は、
 # 置かない（dead-letter queue は消費者を持たない）ので、宣言に無く、在れば落ちる。SCP deny-detection-stop が守る名前
 # （security-tooling/ADR-0201 決定1）は、宣言した resource の名前の完全一致で見ている。宣言の外の resource は、その外に出うる。
-module_types := {"aws_cloudwatch_event_rule", "aws_cloudwatch_event_target", "aws_sqs_queue", "aws_sqs_queue_policy", "aws_sqs_queue_redrive_policy", "aws_sqs_queue_redrive_allow_policy", "aws_cloudwatch_metric_alarm"}
+module_types := {"aws_cloudwatch_event_rule", "aws_cloudwatch_event_target", "aws_sqs_queue", "aws_sqs_queue_policy", "aws_sqs_queue_redrive_policy", "aws_sqs_queue_redrive_allow_policy", "aws_cloudwatch_metric_alarm", "aws_cloudwatch_composite_alarm"}
 
 deny contains msg if {
 	is_object(decl)

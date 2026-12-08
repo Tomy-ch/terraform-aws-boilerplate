@@ -1,3 +1,4 @@
+# 読み手の名前は、env が渡す名前（<project>-terraform-plan）と別の値を渡す。名前を固定した実装を落とす。
 # GuardDuty の finding の通知の配線（security-tooling/ADR-0103 決定4・8）。rule・queue・alarm の値は internal/finding-notification の、
 # Key Policy の文の形は modules/kms の Unit Test が見る。
 mock_provider "aws" {
@@ -38,7 +39,7 @@ variables {
   permissions_boundary_arn       = "arn:aws:iam::123456789012:policy/t4bp-security-ci-boundary-security-tooling"
   log_retention_days             = 400
   notify_topic_arn               = "arn:aws:sns:ap-northeast-1:123456789012:t4bp-security-ops-notification"
-  dlq_reader_permission_set_name = "t4bp-terraform-plan"
+  dlq_reader_permission_set_name = "t4bp-dlq-readers"
 }
 
 run "notification_wired" {
@@ -80,7 +81,7 @@ run "notification_wired" {
         Resource  = "*"
         Condition = {
           StringEquals = { "kms:CallerAccount" = "123456789012", "kms:ViaService" = "sqs.ap-northeast-1.amazonaws.com" }
-          ArnLike      = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_t4bp-terraform-plan_*" }
+          ArnLike      = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_t4bp-dlq-readers_*" }
         }
       },
       {

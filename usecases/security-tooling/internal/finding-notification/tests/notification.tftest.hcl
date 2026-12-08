@@ -310,6 +310,26 @@ run "key_in_other_region_fails" {
   expect_failures = [aws_sqs_queue.dlq]
 }
 
+run "key_in_other_partition_fails" {
+  command = plan
+
+  variables {
+    kms_key_arn = "arn:aws-cn:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  expect_failures = [aws_sqs_queue.dlq]
+}
+
+# queue policy が、この queue に付くこと。queue の URL は作成の後に決まる。
+run "queue_policy_on_this_queue" {
+  command = apply
+
+  assert {
+    condition     = aws_sqs_queue_policy.dlq.queue_url == aws_sqs_queue.dlq.url
+    error_message = "queue policy の queue_url が、この dead-letter queue の URL ではありません。"
+  }
+}
+
 run "key_in_other_account_fails" {
   command = plan
 

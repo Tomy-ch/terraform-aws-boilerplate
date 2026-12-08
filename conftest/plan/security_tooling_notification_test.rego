@@ -70,6 +70,28 @@ n_queue_policy_with(statements) := rc(nd.queue_policy, "aws_sqs_queue_policy", {
 
 n_queue_policy := n_queue_policy_with([n_sender, n_transport])
 
+n_reader := {
+	"Sid": "PermissionSetsViaSqsRead0",
+	"Effect": "Allow",
+	"Principal": {"AWS": "*"},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:CallerAccount": "123456789012", "kms:ViaService": "sqs.ap-northeast-1.amazonaws.com"},
+		"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"},
+	},
+}
+
+n_key_sender := {"Sid": "SqsSenderEvents", "Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"}, "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Resource": "*", "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}}
+
+n_key_by_source := {"Sid": "SqsSenderEventsBySource", "Effect": "Allow", "Principal": {"Service": "events.amazonaws.com"}, "Action": ["kms:Decrypt", "kms:GenerateDataKey"], "Resource": "*", "Condition": {"ArnEquals": {"aws:SourceArn": [n_rule_arn, n_queue_arn]}}}
+
+n_key_admin := {"Sid": "AccountKeyAdministration", "Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::123456789012:root"}, "Action": ["kms:DescribeKey"], "Resource": "*"}
+
+n_key_policy_with(statements) := rc(d.dlq_key_policy, "aws_kms_key_policy", {"policy": json.marshal({"Version": "2012-10-17", "Statement": statements})})
+
+n_key_policy := n_key_policy_with([n_key_admin, n_reader, n_key_sender, n_key_by_source])
+
 n_alias := rc(nd.key_alias, "aws_kms_alias", {"name": "alias/tabp-security-sec-guardduty-dlq"})
 
 n_count_metrics := {"failed": "FailedInvocations", "dlq-sent": "InvocationsSentToDlq", "dlq-failed": "InvocationsFailedToBeSentToDlq"}
@@ -127,13 +149,14 @@ n_parts := {
 	"queue": n_queue,
 	"queue_policy": n_queue_policy,
 	"key_alias": n_alias,
+	"key_policy": n_key_policy,
 	"failed": n_count_alarm("failed"),
 	"dlq-sent": n_count_alarm("dlq-sent"),
 	"dlq-failed": n_count_alarm("dlq-failed"),
 	"success-rate": n_rate_alarm,
 }
 
-n_order := ["rule", "target", "queue", "queue_policy", "key_alias", "failed", "dlq-sent", "dlq-failed", "success-rate"]
+n_order := ["rule", "target", "queue", "queue_policy", "key_alias", "key_policy", "failed", "dlq-sent", "dlq-failed", "success-rate"]
 
 n_with(overrides) := array.concat(valid, [object.get(overrides, k, n_parts[k]) | some k in n_order])
 
@@ -194,18 +217,71 @@ test_violation_notification_declaration_duplicate_address if {
 	sprintf("[PLAN-SECTOOL-08] 宣言 security_tooling.notification の [\"alarms.dlq-sent\", \"alarms.failed\"] が、同じ address %s を指しています", [nd.alarms.failed]) in got
 }
 
-# 対象が1件も無い入力は、宣言した 9 つのすべてを名指して落ちる。
+# 対象が1件も無い入力は、宣言した 9 つと、鍵の Key Policy を名指して落ちる。
 test_violation_notification_absent if {
 	got := n_msgs(valid)
-	count(got) == 9
-	every m in got { startswith(m, "[PLAN-SECTOOL-08] 宣言した ") }
+	count({m | some m in got; startswith(m, "[PLAN-SECTOOL-08] 宣言した ")}) == 9
+	got - {m | some m in got; startswith(m, "[PLAN-SECTOOL-08] 宣言した ")} == {sprintf("[PLAN-SECTOOL-14] 宣言した dlq_key_policy の %s が入力にありません", [d.dlq_key_policy])}
 }
 
 test_violation_notification_one_missing if {
 	every k in n_order {
 		some m in n_msgs(n_without(k))
-		startswith(m, "[PLAN-SECTOOL-08] 宣言した ")
 		endswith(m, " が入力にありません")
+	}
+}
+
+n_key_msgs(statements) := n_msgs(n_with({"key_policy": n_key_policy_with(statements)}))
+
+n_reader_msg(n) := sprintf("[PLAN-SECTOOL-14] %s が、permission set tabp-terraform-plan の role を名指す文をちょうど1つ持ちません（%d 件）。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [d.dlq_key_policy, n])
+
+n_other_reader_msg := sprintf("[PLAN-SECTOOL-14] %s が、宣言した読み手のほかの aws:PrincipalArn を名指す文を持っています", [d.dlq_key_policy])
+
+n_source_msg := sprintf("[PLAN-SECTOOL-14] %s の、EventBridge を aws:SourceArn で限る文が、%s と %s を名指す1つではありません", [d.dlq_key_policy, n_rule_arn, n_queue_arn])
+
+n_reader_as(arn) := json.patch(n_reader, [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": arn}])
+
+# root が読み手の名前を渡し忘れた形（読み手の文が無い）を落とす。
+test_violation_notification_key_policy_reader if {
+	n_key_msgs([n_key_admin, n_key_sender, n_key_by_source]) == {n_reader_msg(0)}
+	n_key_msgs([n_key_admin, n_reader, n_reader, n_key_sender, n_key_by_source]) == {n_reader_msg(2)}
+	every arn in [
+		"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*",
+		"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan2_*",
+		"arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*",
+		"arn:aws:iam::123456789012:role/*",
+		"*",
+	] {
+		n_key_msgs([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source]) == {n_reader_msg(0), n_other_reader_msg}
+	}
+	n_key_msgs([n_key_admin, n_reader, n_reader_as("arn:aws:iam::123456789012:role/other"), n_key_sender, n_key_by_source]) == {n_other_reader_msg}
+}
+
+test_pass_notification_key_policy_reader_without_region_path if {
+	arn := "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*"
+	count(n_key_msgs([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source])) == 0
+}
+
+test_violation_notification_key_policy_sources if {
+	n_key_msgs([n_key_admin, n_reader, n_key_sender]) == {n_source_msg}
+	every arns in [[n_rule_arn], [n_rule_arn, n_queue_arn, "arn:aws:events:ap-northeast-1:123456789012:rule/other"], ["arn:aws:events:ap-northeast-1:123456789012:rule/*", n_queue_arn], "*"] {
+		s := json.patch(n_key_by_source, [{"op": "replace", "path": "/Condition/ArnEquals/aws:SourceArn", "value": arns}])
+		n_key_msgs([n_key_admin, n_reader, n_key_sender, s]) == {n_source_msg}
+	}
+	n_key_msgs([n_key_admin, n_reader, n_key_sender, n_key_by_source, n_key_by_source]) == {n_source_msg}
+}
+
+test_violation_notification_key_policy_unreadable if {
+	every v in ["not json", "{}", "[]", null] {
+		n_msgs(n_with({"key_policy": with_after(n_key_policy, "policy", v)})) == {sprintf("[PLAN-SECTOOL-14] %s の policy が plan で決まらないか、Statement の配列を持つ JSON として読めません", [d.dlq_key_policy])}
+	}
+}
+
+test_violation_notification_key_policy_declaration if {
+	got := pn.deny with input as fixture.plan(n_valid) with data.policy_plan as declaration(object.remove(d, ["dlq_key_policy", "dlq_reader_permission_set"]))
+	got == {
+		"[PLAN-SECTOOL-14] 宣言 security_tooling.dlq_key_policy が無いか、空でない文字列ではありません",
+		"[PLAN-SECTOOL-14] 宣言 security_tooling.dlq_reader_permission_set が無いか、permission set の名前ではありません",
 	}
 }
 
@@ -357,7 +433,9 @@ test_violation_notification_queue_policy_unreadable if {
 test_violation_notification_queue_policy_without_statements if {
 	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
 	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{\"Statement\":{}}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
-	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "[]")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [nd.queue_policy])}
+	every v in ["[]", "null", "1"] {
+		n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", v)})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [nd.queue_policy])}
+	}
 	n_policy_msgs([]) == {n_allow_msg, n_other_msg}
 	n_policy_msgs([n_sender, n_transport, {}]) == {n_other_msg}
 	n_policy_msgs([n_sender, n_transport, {"Principal": "*", "Action": "sqs:*", "Resource": "*"}]) == {n_other_msg}
@@ -395,6 +473,9 @@ test_violation_notification_queue_policy_parent_unknown if {
 	n_parent_msg in n_creating_msgs({})
 	n_parent_msg in n_creating_msgs({"configuration": n_config(["aws_sqs_queue.other.url", "aws_sqs_queue.other"])})
 	n_parent_msg in n_creating_msgs({"configuration": n_config([])})
+	n_parent_msg in n_creating_msgs({"configuration": n_config(["aws_sqs_queue.dlq.url", "aws_sqs_queue.dlq", "aws_sqs_queue.other.url", "aws_sqs_queue.other"])})
+	n_parent_msg in n_creating_msgs({"configuration": n_config(["aws_sqs_queue.dlq.arn", "aws_sqs_queue.dlq"])})
+	n_parent_msg in n_creating_msgs({"configuration": n_config(["aws_sqs_queue.dlq"])})
 }
 
 test_violation_notification_count_alarms if {
@@ -471,6 +552,7 @@ test_violation_notification_undeclared_in_module if {
 		rc(concat("", [nd.module, "aws_cloudwatch_event_target.extra"]), "aws_cloudwatch_event_target", {"rule": "other", "arn": "arn:aws:sns:ap-northeast-1:123456789012:other"}),
 		rc(concat("", [nd.module, "aws_sqs_queue_redrive_policy.extra"]), "aws_sqs_queue_redrive_policy", {"redrive_policy": "{}"}),
 		rc(concat("", [nd.module, "aws_sqs_queue_redrive_allow_policy.extra"]), "aws_sqs_queue_redrive_allow_policy", {"redrive_allow_policy": "{}"}),
+		rc(concat("", [nd.module, "aws_cloudwatch_composite_alarm.extra"]), "aws_cloudwatch_composite_alarm", {"alarm_name": "x"}),
 	] {
 		n_msgs(array.concat(n_valid, [x])) == {sprintf("[PLAN-SECTOOL-13] %s の下の %s が、宣言 security_tooling.notification にありません", [nd.module, x.address])}
 	}
