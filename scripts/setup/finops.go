@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,18 +17,19 @@ const (
 	monitorCustom  = "CUSTOM"
 )
 
-// pagedList は、続きの頁を token で読む一覧の読み方。optional は、空の一覧の応答が field を持たないサービスのためのもの。
+// pagedList は、続きの頁を token で読む一覧の読み方。nullable は、field と続きの token の null を、空の頁と最終の頁として
+// 読む（aws CLI の --query の射影が、応答に無い field を null で出す一覧のためのもの）。
 type pagedList struct {
 	args      []string
 	field     string
 	nextFlag  string
 	nextField string
-	optional  bool
+	nullable  bool
 }
 
 // pagedItems は、一覧（応答の field）を、続きの頁まで読んで返す。null・配列でない field と、文字列でない・既に渡した値へ
-// 戻る続きの token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。field が無い応答は、optional で、続きの
-// token のほかの field を持たないときだけ、空の頁として読む（別の形の応答を0件にしない）。
+// 戻る続きの token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。field の無い応答も errAWSResponse。
+// nullable の一覧だけは、field の null を空の頁、続きの token の null を最終の頁として読む。
 func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 	var (
 		items []json.RawMessage
@@ -51,17 +53,12 @@ func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 
 		rawNext, hasNext := resp[l.nextField]
 
-		others := len(resp)
-		if hasNext {
-			others--
-		}
-
 		var page []json.RawMessage
 
 		raw, ok := resp[l.field]
 
 		switch {
-		case !ok && l.optional && others == 0:
+		case ok && l.nullable && isJSONNull(raw):
 		case !ok || json.Unmarshal(raw, &page) != nil || page == nil:
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: %s の一覧がありません", name, l.field)
 		}
@@ -69,6 +66,10 @@ func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 		items = append(items, page...)
 
 		var next *string
+
+		if hasNext && l.nullable && isJSONNull(rawNext) {
+			hasNext = false
+		}
 
 		if hasNext && (json.Unmarshal(rawNext, &next) != nil || next == nil) {
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: %s を読めません", name, l.nextField)
@@ -92,12 +93,23 @@ func anomalyItems(c *client, operation, field string) ([]json.RawMessage, error)
 	return pagedItems(c, pagedList{args: []string{"ce", operation}, field: field, nextFlag: "--next-page-token", nextField: "NextPageToken"})
 }
 
-// budgetCount は、account の予算の数を返す。Budgets の API は、予算が無いアカウントに Budgets の field の無い応答を返しうる
-// ので、field の無い応答を0件として読む。aws CLI の続き読みは止め、続きの頁は token で読む。
+// isJSONNull は、raw が JSON の null か。
+func isJSONNull(raw json.RawMessage) bool {
+	return string(bytes.TrimSpace(raw)) == "null"
+}
+
+// budgetsQuery は、describe-budgets の応答から、一覧と続きの token を値を変えずに取り出す aws CLI の --query。
+// 予算の無いアカウントでは、aws CLI は --query が無いと何も出力しない（終了コード 0）。--query を渡すと、aws CLI は
+// 射影まで済んだときに2つの key を持つ object を出し、応答に無い field は null になる。入口は、この null を0件として
+// 読み、何も出力されなかったときは失敗にする。aws CLI は、知らない field だけの応答と JSON として読めない本文でも
+// 同じ null を出すので、それらを予算が無い応答から分けることは、aws CLI の出力からはできない。
+const budgetsQuery = "{Budgets: Budgets, NextToken: NextToken}"
+
+// budgetCount は、account の予算の数を返す。aws CLI の続き読みは止め、続きの頁は token で読む。
 func budgetCount(c *client, account string) (int, error) {
 	items, err := pagedItems(c, pagedList{
-		args:  []string{"budgets", "describe-budgets", "--account-id", account, "--no-paginate"},
-		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken", optional: true,
+		args:  []string{"budgets", "describe-budgets", "--account-id", account, "--no-paginate", "--query", budgetsQuery},
+		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken", nullable: true,
 	})
 	if err != nil {
 		return 0, err
