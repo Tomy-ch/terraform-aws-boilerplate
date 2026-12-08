@@ -205,18 +205,24 @@ deny contains msg if {
 }
 
 # EC2 の資源は ARN が ID で、常駐を名前の Deny で守れない。tag で限る usecase（tag_scoped_usecases）の値を usecase の tag に
-# 持たない資源（tag の無いものを含む）への、資源を作らない書き込みを拒む Deny を求める。作成の Action は入らない（新しい資源は
-# 資源の tag をまだ持たない）。
+# 持たない資源（tag の無いものを含む）への、既に在る資源への書き込みを拒む Deny を求める。Action は表とちょうど同じ集合で、
+# 1つの文に在ること。広げた Deny（ec2:*、ほかの作成の Action）は、新しい資源が資源の tag をまだ持たないので、作成まで拒む。
+# ec2:AuthorizeSecurityGroupIngress は新しい規則も作るが、Deny の Resource は規則の型を含まない。
 ec2_parent_types := ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"]
 
 ec2_types := array.concat(ec2_parent_types, ["security-group-rule"])
 
 ec2_change_actions := [
-	"ec2:AssociateRouteTable", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints",
-	"ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
+	"ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc",
+	"ec2:DeleteVpcEndpoints", "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
 ]
 
-ec2_everywhere := [sprintf("arn:%s:ec2:*:%s:%s/*", [partition, account, t]) | some t in ec2_parent_types]
+# 掃除の role の 01 も、同じ表と同じ形を、自分の role の partition とアカウントで読む。
+ec2_everywhere_in(p, a) := [sprintf("arn:%s:ec2:*:%s:%s/*", [p, a, t]) | some t in ec2_parent_types]
+
+ec2_everywhere := ec2_everywhere_in(partition, account)
+
+exactly_ec2_changes(s) if {lower(a) | some a in actions(s)} == {lower(a) | some a in ec2_change_actions}
 
 # 条件は、StringNotEquals の aws:ResourceTag/<usecase の key> だけ。否定の演算子は key が無いときも真になる。
 foreign_ec2_condition(c) if {
@@ -228,7 +234,7 @@ foreign_ec2_condition(c) if {
 
 foreign_ec2_change_denied if {
 	some s in denials
-	covers_all(s, ec2_change_actions)
+	exactly_ec2_changes(s)
 	has_resources(s, ec2_everywhere)
 	foreign_ec2_condition(object.get(s, "Condition", {}))
 }
@@ -244,7 +250,7 @@ else := "（宣言の replica_tags に usecase がありません）"
 deny contains msg if {
 	is_string(project)
 	not foreign_ec2_change_denied
-	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、usecase の tag（%s）の値が %v でない EC2 の資源（%v。tag を持たないものを含む）への %v を、すべての region で、StringNotEquals の aws:ResourceTag だけを条件にした Deny で拒んでいません", [cfg.policy, usecase_tag_label, sort([u | some u in tag_scoped_usecases]), ec2_everywhere, ec2_change_actions])
+	msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、usecase の tag（%s）の値が %v でない EC2 の資源（%v。tag を持たないものを含む）への、ちょうど %v だけを、すべての region で、StringNotEquals の aws:ResourceTag だけを条件にした1つの Deny で拒んでいません", [cfg.policy, usecase_tag_label, sort([u | some u in tag_scoped_usecases]), ec2_everywhere, ec2_change_actions])
 }
 
 # --- 02: 常駐の alias の作成・削除・付け替えの、条件の無い Deny（D2） ---
@@ -425,16 +431,32 @@ resource_tag_condition(u, prefix) := {
 	is_string(prefix)
 }
 
+# endpoint の接続先に許す service（usecase が置く interface 型の4つと、S3 の gateway 型）。region は instance の region。
+ec2_endpoint_services := [sprintf("com.amazonaws.%s.%s", [region, n]) | some n in ["ecr.api", "ecr.dkr", "logs", "s3", "secretsmanager"]]
+
+# 作成の Condition。ec2:CreateVpcEndpoint は、REQ の StringEquals に ec2:VpceServiceName（値の集合が表とちょうど同じ）を
+# 足したもの。ほかの作成の Action は REQ とちょうど同じ（この key を持てば落ちる）。
+create_condition_matches(a, c, req) if {
+	a != "ec2:CreateVpcEndpoint"
+	c == req
+}
+
+create_condition_matches("ec2:CreateVpcEndpoint", c, req) if {
+	object.keys(c) == object.keys(req)
+	object.remove(c, ["StringEquals"]) == object.remove(req, ["StringEquals"])
+	object.remove(c.StringEquals, ["ec2:VpceServiceName"]) == req.StringEquals
+	{x | some x in lib.as_array(c.StringEquals["ec2:VpceServiceName"])} == {x | some x in ec2_endpoint_services}
+}
+
 # 作成: Action 1つと、その Action が作る型1つだけ。親の型を同じ文に置くと、tag を付けた資源をどの親にも作れる。
 ec2_shape(n, u, prefix) if {
-	count(n.actions) == 1
 	some a, t in ec2_create_types
 	n.actions == {lower(a)}
 	n.resources == {ec2_arn(t)}
-	n.condition == request_tag_condition(u, prefix)
+	create_condition_matches(a, n.condition, request_tag_condition(u, prefix))
 }
 
-# 変更: 閉じた Action の集合の内、親の型の内（規則の型を含まない）。
+# 変更: 閉じた Action の集合の内、親の型の内（規則の型を含まない）。空の集合は、どの集合の内にも在るので、形に入れない。
 ec2_shape(n, u, prefix) if {
 	count(n.actions) > 0
 	count(n.actions - {lower(a) | some a in ec2_resource_tag_actions}) == 0
@@ -471,7 +493,7 @@ deny contains msg if {
 	some s in allows
 	names_ec2(s)
 	not ec2_statement_shaped(s)
-	msg := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の文（Sid %v）が、EC2 の資源を Resource に持ち、tag で限る usecase（%v）の作成・変更・tag の3つの形のどれにもちょうど当たりません。作成は、作成の Action 1つと、それが作る型1つと、要求の tag の対と aws:TagKeys の条件。変更は、表の Action と親の型と、資源の tag の対の条件。tag は、ec2:CreateTags と、作成の条件に StringEquals の ec2:CreateAction（%v）を足した条件です", [cfg.policy, object.get(s, "Sid", ""), sort([u | some u in tag_scoped_usecases]), sort([a | some a in ec2_create_names])])
+	msg := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の文（Sid %v）が、EC2 の資源を Resource に持ち、tag で限る usecase（%v）の作成・変更・tag の3つの形のどれにもちょうど当たりません。作成は、作成の Action 1つと、それが作る型1つと、要求の tag の対と aws:TagKeys の条件（ec2:CreateVpcEndpoint だけは、StringEquals の ec2:VpceServiceName を表の service に限る条件を足す）。変更は、表の Action と親の型と、資源の tag の対の条件。tag は、ec2:CreateTags と、作成の条件に StringEquals の ec2:CreateAction（%v）を足した条件です", [cfg.policy, object.get(s, "Sid", ""), sort([u | some u in tag_scoped_usecases]), sort([a | some a in ec2_create_names])])
 }
 
 # --- 05: 複製の role の boundary が全拒否で、検証の role の role の作成がその boundary に限られること ---
@@ -692,12 +714,16 @@ page_expected("audit-evidence", 1, prefix) := ({
 }
 
 # private-aws-access の複製の頁（決定23 の private-aws-access の項。頁の割り方は policies.tf の private_access_integration_pages）。
-page_expected("private-aws-access", 0, prefix) := {statement([a], [ec2_arn(t)], req) | some a, t in ec2_create_types} | {
+page_expected("private-aws-access", 0, prefix) := {statement([a], [ec2_arn(t)], create_condition(a, req)) | some a, t in ec2_create_types} | {
 	statement(ec2_resource_tag_actions, ec2_arns(ec2_parent_types), resource_tag_condition("private-aws-access", prefix)),
 	statement(["ec2:CreateTags"], ec2_arns(ec2_types), object.union(req, {"StringEquals": object.union(req.StringEquals, {"ec2:CreateAction": sort([a | some a in ec2_create_names])})})),
 } if {
 	req := request_tag_condition("private-aws-access", prefix)
 }
+
+create_condition(a, req) := req if a != "ec2:CreateVpcEndpoint"
+
+create_condition("ec2:CreateVpcEndpoint", req) := object.union(req, {"StringEquals": object.union(req.StringEquals, {"ec2:VpceServiceName": ec2_endpoint_services})})
 
 page_expected("private-aws-access", 1, prefix) := {
 	statement(["sns:CreateTopic", "sns:TagResource"], [topic], req),

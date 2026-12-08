@@ -165,8 +165,8 @@ run "integration_role_in_sandbox" {
           Sid    = "DenyForeignEc2Change"
           Effect = "Deny"
           Action = [
-            "ec2:AssociateRouteTable", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints",
-            "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
+            "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc",
+            "ec2:DeleteVpcEndpoints", "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
           ]
           Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:*:111111111111:${t}/*"]
           Condition = { StringNotEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
@@ -567,7 +567,17 @@ run "rejects_replica_prefixes_without_audit_evidence" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", other = "itzz" }
+    replica_prefixes = { state-backend = "itsb", private-aws-access = "itpa", other = "itzz" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_private_aws_access" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz" }
   }
 
   expect_failures = [var.replica_prefixes]

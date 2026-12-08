@@ -257,6 +257,28 @@ test_violation_replica_pages_without_declaration if {
 	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, no_usecases, null))
 }
 
+# 2つめの usecase の頁も同じ。env に載せた頁を、その usecase が宣言していなければ 00 で落ちる。
+test_violation_replica_pages_without_declaration_of_second_usecase if {
+	access := [sprintf("%saws_iam_policy.replica[\"integration-private-aws-access\"]", [g]), sprintf("%saws_iam_policy.replica[\"integration-private-aws-access-2\"]", [g])]
+	limited := replica_pages_decl(object.union(env_only, {"sandbox": array.concat(replica_page_addresses, access)}))
+	audit := {"prefix": "itae", "integration_policies": replica_page_addresses}
+	every c in [
+		{"prefix": "itpa"},
+		{"prefix": "itpa", "integration_policies": [access[0]]},
+		{"prefix": "itpa", "integration_policies": access[0]},
+		{"prefix": "itpa", "integration_policies": []},
+		"itpa",
+	] {
+		d := object.union(object.remove(limited, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": audit, "private-aws-access": c}})
+		fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, d, null))
+	}
+	absent := object.union(object.remove(limited, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": audit}})
+	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, absent, null))
+
+	declared := object.union(object.remove(limited, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": audit, "private-aws-access": {"prefix": "itpa", "integration_policies": access}}})
+	not fixture.has("[PLAN-CMP-00]", env_messages(valid, declared, null))
+}
+
 page_env_message(a) := sprintf("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、検証の role の頁 %s を、検証の role の env（integration_role.env）にだけ載せていません", [a])
 
 # 頁を、検証の role の env のほかにも載せる・片方だけ載せる・ほかの env にだけ載せる。

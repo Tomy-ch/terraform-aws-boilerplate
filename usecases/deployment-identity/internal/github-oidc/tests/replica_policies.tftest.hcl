@@ -232,7 +232,7 @@ run "replica_policies_in_sandbox" {
         { Sid = "PrivateAccessReplicaCreateSubnet", Effect = "Allow", Action = "ec2:CreateSubnet", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:subnet/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
         { Sid = "PrivateAccessReplicaCreateRouteTable", Effect = "Allow", Action = "ec2:CreateRouteTable", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:route-table/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
         { Sid = "PrivateAccessReplicaCreateSecurityGroup", Effect = "Allow", Action = "ec2:CreateSecurityGroup", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:security-group/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
-        { Sid = "PrivateAccessReplicaCreateVpcEndpoint", Effect = "Allow", Action = "ec2:CreateVpcEndpoint", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:vpc-endpoint/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
+        { Sid = "PrivateAccessReplicaCreateVpcEndpoint", Effect = "Allow", Action = "ec2:CreateVpcEndpoint", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:vpc-endpoint/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access", "ec2:VpceServiceName" = ["com.amazonaws.ap-northeast-1.ecr.api", "com.amazonaws.ap-northeast-1.ecr.dkr", "com.amazonaws.ap-northeast-1.logs", "com.amazonaws.ap-northeast-1.s3", "com.amazonaws.ap-northeast-1.secretsmanager"] }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
         { Sid = "PrivateAccessReplicaAuthorizeSecurityGroupIngress", Effect = "Allow", Action = "ec2:AuthorizeSecurityGroupIngress", Resource = "arn:aws:ec2:ap-northeast-1:111111111111:security-group-rule/*", Condition = { StringLike = { "aws:RequestTag/tabp:run" = "itpa*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "private-aws-access" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] } } },
         {
           Sid    = "ManagePrivateAccessReplicaNetwork"
@@ -407,8 +407,8 @@ run "resident_denies_stay_inline" {
           Sid    = "DenyForeignEc2Change"
           Effect = "Deny"
           Action = [
-            "ec2:AssociateRouteTable", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints",
-            "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
+            "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc",
+            "ec2:DeleteVpcEndpoints", "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
           ]
           Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:*:111111111111:${t}/*"]
           Condition = { StringNotEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
@@ -472,10 +472,18 @@ run "audit_evidence_prefix_follows_input" {
 
   assert {
     condition = alltrue([
-      for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
-      r == "*" || endswith(r, ":key/*") || endswith(r, ":delivery:*") || strcontains(r, "zzauditz*-sandbox-audit") || strcontains(r, ":ec2:") || strcontains(r, "zzaccess*-sandbox-vpce-")
+      for r in flatten([for s in flatten([for k in ["integration-audit-evidence", "integration-audit-evidence-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource]) :
+      r == "*" || endswith(r, ":key/*") || endswith(r, ":delivery:*") || strcontains(r, "zzauditz*-sandbox-audit")
     ])
-    error_message = "接頭辞の入力を変えても、器の Resource が入力の接頭辞の複製の名前になっていません。"
+    error_message = "接頭辞の入力を変えても、audit-evidence の器の Resource が入力の接頭辞の複製の名前になっていません。"
+  }
+
+  assert {
+    condition = alltrue([
+      for r in flatten([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource]) :
+      r == "*" || length(regexall("^arn:aws:ec2:ap-northeast-1:111111111111:[a-z-]+/\\*$", r)) == 1 || strcontains(r, ":zzaccess*-sandbox-vpce-")
+    ]) && length(flatten([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s.Resource])) == 38
+    error_message = "接頭辞の入力を変えても、private-aws-access の器の Resource（38 個）が、EC2 の型の全体か、入力の接頭辞の複製の名前になっていません。"
   }
 
   assert {
@@ -487,7 +495,6 @@ run "audit_evidence_prefix_follows_input" {
   }
 }
 
-# 決定21 の上限（1枚は 6,144 文字の 90%、role あたりの managed policy は 10 枚）。入力は policy_length_sandbox と同じ境界。
 run "private_aws_access_tag_conditions_follow_input" {
   command = plan
 
@@ -505,6 +512,7 @@ run "private_aws_access_tag_conditions_follow_input" {
   }
 }
 
+# 決定21 の上限（1枚は 6,144 文字の 90%、role あたりの managed policy は 10 枚）。入力は policy_length_sandbox と同じ境界。
 run "replica_policy_length" {
   command = apply
 

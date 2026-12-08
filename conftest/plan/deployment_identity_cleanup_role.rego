@@ -313,20 +313,20 @@ resident_denied(kind) if {
 	has_resources(s, required)
 }
 
-# EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、資源を作らない書き込みを拒む
-# （Action・型・条件の形は検証の role の 01 と同じ表）。
-ec2_everywhere := [sprintf("arn:%s:ec2:*:%s:%s/*", [partition, account, t]) | some t in integration.ec2_parent_types]
+# EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
+# （Action・型・条件の形は検証の role の 01 と同じ表。Action は表とちょうど同じ集合）。
+ec2_everywhere := integration.ec2_everywhere_in(partition, account)
 
 resident_denied("EC2") if {
 	some s in denials
-	covers_all(s, integration.ec2_change_actions)
+	integration.exactly_ec2_changes(s)
 	has_resources(s, ec2_everywhere)
 	integration.foreign_ec2_condition(object.get(s, "Condition", {}))
 }
 
 resident_shapes := {
 	"topic": sprintf("常駐の Topic（%v）へのすべての Action の、すべての region での条件の無い Deny", [sns_resident]),
-	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む）への %v の、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
+	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む）への、ちょうど %v だけの、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
 	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
 	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),

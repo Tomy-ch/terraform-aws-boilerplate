@@ -1351,12 +1351,22 @@ locals {
     CreateVpcEndpoint             = "vpc-endpoint"
     AuthorizeSecurityGroupIngress = "security-group-rule"
   }
-  # 資源を作らない EC2 の書き込み。usecase の tag の値が違う資源への要求を、Deny でも拒む（DenyForeignEc2Change）。
+  # 既に在る資源への EC2 の書き込み。usecase の tag の値が違う資源への要求を、Deny でも拒む（DenyForeignEc2Change）。
+  # AuthorizeSecurityGroupIngress は新しい規則も作るが、Deny の Resource は Security Group の型で、規則の型に当たらない。
+  # ほかの作成の Action は入れない。新しい資源が Deny の Resource の型に当たり、資源の tag をまだ持たないので、作成を拒む。
   private_access_replica_ec2_changes = [
-    "ec2:AssociateRouteTable", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints",
+    "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints",
     "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
   ]
   private_access_replica_region_condition = { StringEquals = { "aws:RequestedRegion" = data.aws_region.current.region } }
+  # endpoint の接続先を、ユースケースが置く service（interface 型の4つと S3 の gateway 型）に限る。条件 key を受けるのは作成の
+  # Action だけ（変更の Action は受けない）。
+  private_access_replica_endpoint_services = [for s in ["ecr.api", "ecr.dkr", "logs", "s3", "secretsmanager"] :
+  "com.amazonaws.${data.aws_region.current.region}.${s}"]
+  private_access_replica_create_conditions = { for a, t in local.private_access_replica_ec2_creates : a => merge(
+    local.private_access_replica_request_condition,
+    try({ CreateVpcEndpoint = { StringEquals = merge(local.private_access_replica_request_condition.StringEquals, { "ec2:VpceServiceName" = local.private_access_replica_endpoint_services }) } }[a], {}),
+  ) }
 
   # 1枚目は EC2 の作成・変更・tag、2枚目は読み取りと SNS・CloudWatch。
   private_access_integration_pages = [
@@ -1367,7 +1377,7 @@ locals {
         Effect    = "Allow"
         Action    = "ec2:${a}"
         Resource  = local.private_access_replica_ec2_arns[local.private_access_replica_ec2_creates[a]]
-        Condition = local.private_access_replica_request_condition
+        Condition = local.private_access_replica_create_conditions[a]
       }],
       [
         # 作成の Action の親（既に在る資源）と、変更と破棄。DescribeVpcAttribute は VPC の resource type を持つ。
@@ -1376,11 +1386,11 @@ locals {
         {
           Sid    = "ManagePrivateAccessReplicaNetwork"
           Effect = "Allow"
-          Action = sort(concat(
+          Action = sort(distinct(concat(
             local.private_access_replica_ec2_changes,
             [for a, t in local.private_access_replica_ec2_creates : "ec2:${a}" if a != "CreateVpc"],
             ["ec2:DescribeVpcAttribute"],
-          ))
+          )))
           Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : local.private_access_replica_ec2_arns[t]]
           Condition = local.replica_key_tag_condition["private-aws-access"]
         },
