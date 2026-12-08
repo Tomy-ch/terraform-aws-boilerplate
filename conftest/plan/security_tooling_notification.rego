@@ -424,48 +424,79 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-14] %s の policy が plan で決まらないか、Statement の配列を持つ JSON として読めません", [key_policy_address])
 }
 
-reader_pattern := sprintf(`^arn:%s:iam::%s:role/aws-reserved/sso\.amazonaws\.com/([a-z]{2}(-[a-z]+)+-[0-9]/)?AWSReservedSSO_%s_\*$`, [base[0], base[2], replace(replace(replace(reader_name, ".", `\.`), "+", `\+`), "=", `\=`)])
+# us-east-1 の IAM Identity Center の role は、path にリージョンを持たない（modules/kms）。
+reader_role_path := "aws-reserved/sso.amazonaws.com" if base[1] == "us-east-1"
 
-principal_arn_conditions(s) := [v |
+reader_role_path := sprintf("aws-reserved/sso.amazonaws.com/%s", [base[1]]) if base[1] != "us-east-1"
+
+key_reader_statement := {
+	"Effect": "Allow",
+	"Principal": {"AWS": "*"},
+	"Action": "kms:Decrypt",
+	"Resource": "*",
+	"Condition": {
+		"StringEquals": {"kms:CallerAccount": base[2], "kms:ViaService": sprintf("sqs.%s.amazonaws.com", [base[1]])},
+		"ArnLike": {"aws:PrincipalArn": sprintf("arn:%s:iam::%s:role/%s/AWSReservedSSO_%s_*", [base[0], base[2], reader_role_path, reader_name])},
+	},
+}
+
+key_sender_statement(condition) := {
+	"Effect": "Allow",
+	"Principal": {"Service": "events.amazonaws.com"},
+	"Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+	"Resource": "*",
+	"Condition": condition,
+}
+
+key_user_statements := {
+	key_reader_statement,
+	key_sender_statement({"StringEquals": {"aws:SourceAccount": base[2]}}),
+	key_sender_statement({"ArnEquals": {"aws:SourceArn": sort([rule_arn, queue_arn])}}),
+}
+
+account_root := sprintf("arn:%s:iam::%s:root", [base[0], base[2]])
+
+delegation(s) if {
 	is_object(s)
-	some op, kv in object.get(s, "Condition", {})
-	is_object(kv)
-	some k, v in kv
-	lower(k) == "aws:principalarn"
-]
+	object.get(s, "Principal", null) == {"AWS": account_root}
+}
 
-reader_statements := [s |
-	some s in key_statements
-	some v in principal_arn_conditions(s)
-	is_string(v)
-	regex.match(reader_pattern, v)
-]
+# アカウントへの委任のほかの文は、読み手の文と、EventBridge の2つの文の3つだけにする。
+deny contains msg if {
+	key_statements
+	users := [unsid(s) | some s in key_statements; not delegation(s)]
+	not users_match(users)
+	msg := sprintf("[PLAN-SECTOOL-14] %s の、アカウントへの委任のほかの文（%d 件）が、permission set %s の読み手の文と、EventBridge をアカウントで限る文と、rule と queue の ARN で限る文の3つではありません。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [key_policy_address, count(users), reader_name])
+}
+
+users_match(users) if {
+	count(users) == 3
+	{u | some u in users} == key_user_statements
+}
+
+# 委任は1つで、暗号操作を持たない（repository-wide/ADR-0301 決定12）。
+delegations := [s | some s in key_statements; delegation(s)]
+
+delegation_ok(s) if {
+	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource"}
+	s.Effect == "Allow"
+	every a in lib.lower_all(s.Action) {
+		startswith(a, "kms:")
+		not contains(a, "*")
+		not a in {lower(c) | some c in lib.crypto_actions}
+		a != "kms:creategrant"
+	}
+}
 
 deny contains msg if {
 	key_statements
-	not count(reader_statements) == 1
-	msg := sprintf("[PLAN-SECTOOL-14] %s が、permission set %s の role を名指す文をちょうど1つ持ちません（%d 件）。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [key_policy_address, reader_name, count(reader_statements)])
+	not delegations_ok
+	msg := sprintf("[PLAN-SECTOOL-14] %s の、アカウントへの委任の文が、暗号操作と wildcard を持たない Allow の1つではありません", [key_policy_address])
 }
 
-# 宣言した読み手の文のほかに、aws:PrincipalArn を条件に持つ文を置かない。
-deny contains msg if {
-	some s in key_statements
-	count(principal_arn_conditions(s)) > 0
-	not s in reader_statements
-	msg := sprintf("[PLAN-SECTOOL-14] %s が、宣言した読み手のほかの aws:PrincipalArn を名指す文を持っています", [key_policy_address])
-}
-
-source_arn_sets := [{a | some a in lib.as_array(s.Condition.ArnEquals["aws:SourceArn"])} |
-	some s in key_statements
-	is_object(s)
-	object.get(s, "Principal", null) == {"Service": "events.amazonaws.com"}
-	object.get(s, ["Condition", "ArnEquals", "aws:SourceArn"], null) != null
-]
-
-deny contains msg if {
-	key_statements
-	not source_arn_sets == [{rule_arn, queue_arn}]
-	msg := sprintf("[PLAN-SECTOOL-14] %s の、EventBridge を aws:SourceArn で限る文が、%s と %s を名指す1つではありません", [key_policy_address, rule_arn, queue_arn])
+delegations_ok if {
+	count(delegations) == 1
+	delegation_ok(delegations[0])
 }
 
 # queue policy の親。queue の URL は作成の plan で決まらないので、そのときは configuration の queue_url が、同じ module の

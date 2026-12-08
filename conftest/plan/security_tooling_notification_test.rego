@@ -230,42 +230,91 @@ test_violation_notification_one_missing if {
 
 n_key_msgs(statements) := n_msgs(n_with({"key_policy": n_key_policy_with(statements)}))
 
-n_reader_msg(n) := sprintf("[PLAN-SECTOOL-14] %s が、permission set tabp-terraform-plan の role を名指す文をちょうど1つ持ちません（%d 件）。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [d.dlq_key_policy, n])
+n_users_msg(n) := sprintf("[PLAN-SECTOOL-14] %s の、アカウントへの委任のほかの文（%d 件）が、permission set tabp-terraform-plan の読み手の文と、EventBridge をアカウントで限る文と、rule と queue の ARN で限る文の3つではありません。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [d.dlq_key_policy, n])
 
-n_other_reader_msg := sprintf("[PLAN-SECTOOL-14] %s が、宣言した読み手のほかの aws:PrincipalArn を名指す文を持っています", [d.dlq_key_policy])
+n_delegation_msg := sprintf("[PLAN-SECTOOL-14] %s の、アカウントへの委任の文が、暗号操作と wildcard を持たない Allow の1つではありません", [d.dlq_key_policy])
 
-n_source_msg := sprintf("[PLAN-SECTOOL-14] %s の、EventBridge を aws:SourceArn で限る文が、%s と %s を名指す1つではありません", [d.dlq_key_policy, n_rule_arn, n_queue_arn])
+n_reader_with(ops) := json.patch(n_reader, ops)
 
-n_reader_as(arn) := json.patch(n_reader, [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": arn}])
+n_reader_as(arn) := n_reader_with([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": arn}])
 
 # root が読み手の名前を渡し忘れた形（読み手の文が無い）を落とす。
 test_violation_notification_key_policy_reader if {
-	n_key_msgs([n_key_admin, n_key_sender, n_key_by_source]) == {n_reader_msg(0)}
-	n_key_msgs([n_key_admin, n_reader, n_reader, n_key_sender, n_key_by_source]) == {n_reader_msg(2)}
+	n_key_msgs([n_key_admin, n_key_sender, n_key_by_source]) == {n_users_msg(2)}
+	n_key_msgs([n_key_admin, n_reader, n_reader, n_key_sender, n_key_by_source]) == {n_users_msg(4)}
 	every arn in [
 		"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*",
 		"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan2_*",
 		"arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*",
+		"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/eu-west-1/AWSReservedSSO_tabp-terraform-plan_*",
+		"arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*",
+		["arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*", "arn:aws:iam::123456789012:role/other"],
 		"arn:aws:iam::123456789012:role/*",
 		"*",
 	] {
-		n_key_msgs([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source]) == {n_reader_msg(0), n_other_reader_msg}
+		n_key_msgs([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source]) == {n_users_msg(3)}
 	}
-	n_key_msgs([n_key_admin, n_reader, n_reader_as("arn:aws:iam::123456789012:role/other"), n_key_sender, n_key_by_source]) == {n_other_reader_msg}
 }
 
-test_pass_notification_key_policy_reader_without_region_path if {
-	arn := "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*"
-	count(n_key_msgs([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source])) == 0
+# 読み手の ARN が現れるだけの文（Deny、否定の演算子、広い Action、条件の欠け）を、読み手の文に数えない。
+test_violation_notification_key_policy_reader_shape if {
+	every ops in [
+		[{"op": "replace", "path": "/Effect", "value": "Deny"}],
+		[{"op": "replace", "path": "/Action", "value": ["kms:Decrypt", "kms:GenerateDataKey"]}],
+		[{"op": "replace", "path": "/Action", "value": "kms:*"}],
+		[{"op": "remove", "path": "/Condition/StringEquals/kms:ViaService"}],
+		[{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.ap-northeast-1.amazonaws.com"}],
+		[{"op": "remove", "path": "/Condition/StringEquals/kms:CallerAccount"}],
+		[{"op": "move", "from": "/Condition/ArnLike", "path": "/Condition/ArnNotLike"}],
+		[{"op": "add", "path": "/Condition/StringLike", "value": {"aws:PrincipalArn": "*"}}],
+		[{"op": "add", "path": "/NotResource", "value": "x"}],
+	] {
+		n_key_msgs([n_key_admin, n_reader_with(ops), n_key_sender, n_key_by_source]) == {n_users_msg(3)}
+	}
 }
 
-test_violation_notification_key_policy_sources if {
-	n_key_msgs([n_key_admin, n_reader, n_key_sender]) == {n_source_msg}
-	every arns in [[n_rule_arn], [n_rule_arn, n_queue_arn, "arn:aws:events:ap-northeast-1:123456789012:rule/other"], ["arn:aws:events:ap-northeast-1:123456789012:rule/*", n_queue_arn], "*"] {
+# 宣言の読み手の名前を、期待の文に使っていること。
+test_pass_notification_key_policy_reader_follows_declaration if {
+	arn := "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_other-readers_*"
+	rcs := n_with({"key_policy": n_key_policy_with([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source])})
+	got := pn.deny with input as fixture.plan(rcs) with data.policy_plan as declaration(object.union(d, {"dlq_reader_permission_set": "other-readers"}))
+	count(got) == 0
+}
+
+test_violation_notification_key_policy_senders if {
+	n_key_msgs([n_key_admin, n_reader, n_key_sender]) == {n_users_msg(2)}
+	n_key_msgs([n_key_admin, n_reader, n_key_by_source]) == {n_users_msg(2)}
+	every arns in [[n_rule_arn], [n_queue_arn, n_rule_arn], [n_rule_arn, n_queue_arn, "arn:aws:events:ap-northeast-1:123456789012:rule/other"], ["arn:aws:events:ap-northeast-1:123456789012:rule/*", n_queue_arn], "*"] {
 		s := json.patch(n_key_by_source, [{"op": "replace", "path": "/Condition/ArnEquals/aws:SourceArn", "value": arns}])
-		n_key_msgs([n_key_admin, n_reader, n_key_sender, s]) == {n_source_msg}
+		n_key_msgs([n_key_admin, n_reader, n_key_sender, s]) == {n_users_msg(3)}
 	}
-	n_key_msgs([n_key_admin, n_reader, n_key_sender, n_key_by_source, n_key_by_source]) == {n_source_msg}
+	extra := json.patch(n_key_by_source, [{"op": "replace", "path": "/Condition", "value": {"ArnLike": {"aws:SourceArn": "arn:aws:events:*:123456789012:rule/*"}}}])
+	n_key_msgs([n_key_admin, n_reader, n_key_sender, n_key_by_source, extra]) == {n_users_msg(4)}
+	every s in [
+		object.union(n_key_sender, {"Effect": "Deny"}),
+		object.remove(n_key_sender, ["Condition"]),
+		object.union(n_key_sender, {"Condition": {"StringEquals": {"aws:SourceAccount": "210987654321"}}}),
+		object.union(n_key_sender, {"Principal": {"Service": ["events.amazonaws.com", "sns.amazonaws.com"]}}),
+		object.union(n_key_sender, {"Action": "kms:*"}),
+	] {
+		n_key_msgs([n_key_admin, n_reader, s, n_key_by_source]) == {n_users_msg(3)}
+	}
+}
+
+test_violation_notification_key_policy_delegation if {
+	n_key_msgs([n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+	n_key_msgs([n_key_admin, n_key_admin, n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+	every action in [["kms:DescribeKey", "kms:Decrypt"], "kms:*", ["kms:CreateGrant"], "kms:Describe*", "s3:GetObject"] {
+		n_key_msgs([object.union(n_key_admin, {"Action": action}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+	}
+	n_key_msgs([object.union(n_key_admin, {"Effect": "Deny"}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+	n_key_msgs([object.union(n_key_admin, {"Condition": {}}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+}
+
+# 別のアカウントの root への文は、委任ではなく、3つの文の外の文として落ちる。
+test_violation_notification_key_policy_foreign_root if {
+	foreign := object.union(n_key_admin, {"Principal": {"AWS": "arn:aws:iam::210987654321:root"}})
+	n_key_msgs([n_key_admin, foreign, n_reader, n_key_sender, n_key_by_source]) == {n_users_msg(4)}
 }
 
 test_violation_notification_key_policy_unreadable if {
