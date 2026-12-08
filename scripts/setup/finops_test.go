@@ -76,7 +76,7 @@ func assertNoIdentifiers(t *testing.T, out string, err error) {
 func Test_checkFinopsPreflight(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Topic が在り、monitor も subscription も予算も空の配列なら通し、Cost Explorer と Budgets を us-east-1 で読む", func(t *testing.T) {
+	t.Run("Topic が在り、monitor も subscription も予算も無ければ通し、Cost Explorer と Budgets を us-east-1 で読む", func(t *testing.T) {
 		t.Parallel()
 
 		var out bytes.Buffer
@@ -507,6 +507,19 @@ func Test_pagedItems(t *testing.T) {
 		assert.Equal(t, costRegion, lastRegion(f.calls[1]))
 	})
 
+	t.Run("nullable の一覧は、最後の頁の field と token が null でも、先の頁の項目を保つ", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{
+			getBudgets:                      ok(`{"Budgets":[` + budgetJSON() + `],"NextToken":"t1"}`),
+			getBudgets + " --next-token t1": ok(`{"Budgets":null,"NextToken":null}`),
+		})
+		got, err := pagedItems(testClient(f), budgets)
+		require.NoError(t, err)
+		assert.Equal(t, []json.RawMessage{json.RawMessage(budgetJSON())}, got)
+		assert.Equal(t, []string{getBudgets, getBudgets + " --next-token t1"}, f.joined())
+	})
+
 	t.Run("nullable の一覧は、field と token がともに null の頁を、0件の最終の頁として読む", func(t *testing.T) {
 		t.Parallel()
 
@@ -614,6 +627,8 @@ func Test_budgetCount(t *testing.T) {
 		n, err := budgetCount(testClient(f), "222222222222")
 		require.NoError(t, err)
 		assert.Equal(t, 2, n)
+		require.Len(t, f.calls, 1)
+		assert.Equal(t, []string{"budgets", "describe-budgets", "--account-id", "222222222222", "--no-paginate", "--query", wantBudgetsQuery}, f.calls[0][:7])
 	})
 
 	zero := map[string]string{"射影が null にした一覧": noBudgets, "空の配列": `{"Budgets":[],"NextToken":null}`}
