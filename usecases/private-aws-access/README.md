@@ -131,7 +131,7 @@ endpoint は、どれかの消費者が使う機能の分だけ作る。service 
 - IAM User Guide の「AWS global condition context keys」
 - AWS Provider v6.73.0 の `aws_vpc_endpoint`・`aws_vpc_endpoint_policy`・3つの association 型・`aws_vpc_security_group_ingress_rule`・`aws_vpc_endpoint_service` の文書と、`internal/service/ec2/` の `vpc_endpoint.go`・`vpc_endpoint_policy.go`・`vpc_route_table.go`
 - aws-samples の `data-perimeter-policy-examples` の `vpc_endpoint_policies/`（単独の根拠にしていない）
-- 検証の fixture（`tests/integration/replica/`）: AWS Security Hub の EC2.15・SNS.1
+- 検証の fixture（`tests/integration/replica/`）: AWS Security Hub の EC2.2・EC2.6・EC2.15・SNS.1
 
 AWS が publisher の Terraform Registry の module の endpoint の実装は、参照していない。
 
@@ -154,10 +154,13 @@ AWS が publisher の Terraform Registry の module の endpoint の実装は、
 - data perimeter の例の、AWS の service の主体（`aws:PrincipalIsAWSService`）と AWS 所有の Bucket の一覧の文: それを要る呼び出しを VPC の中から行う消費者が居ない
 - `aws_vpc_endpoint_policy` と3つの association 型: [private-aws-access/ADR-0101](docs/adr/0101-endpoints-derived-from-consumer-capabilities.md) 案D、[ADR-0201](docs/adr/0201-endpoint-policy-boundary.md) 決定5
 - Security Hub の EC2.10・EC2.57・EC2.58・EC2.60: 下の逸脱
+- Security Hub の EC2.2・EC2.6（検証の fixture の VPC）: 下の逸脱
 
 ## 公式推奨からの逸脱（[ADR-0207](../../docs/adr/0207-default-value-policy.md) 決定11）
 
 AWS Security Hub の EC2.10・EC2.57・EC2.58・EC2.60 に従わない。`image_pull` を使う消費者が居ない VPC では、EC2.55・EC2.56 にも従わない。その service を VPC の中から呼ぶ消費者が居ない endpoint を、コントロールを満たすためだけに置かない。記録は [private-aws-access/ADR-0101](docs/adr/0101-endpoints-derived-from-consumer-capabilities.md) 決定8 が持つ。
+
+検証の fixture（`tests/integration/replica/`）の VPC は、AWS Security Hub の EC2.2・EC2.6 に従わない。既定の Security Group を Terraform の管理下に置かず、Flow Logs を置かない。この VPC は1回の run の間だけ在り、ENI を持つ計算資源を載せない。記録は [private-aws-access/ADR-0301](docs/adr/0301-disposable-fixture-vpc-deviations.md) が持つ。
 
 alarm の閾値は、AWS の推奨値が無いので、このリポジトリの判断である（[private-aws-access/ADR-0202](docs/adr/0202-endpoint-alarm.md) 決定3）。
 
