@@ -36,7 +36,7 @@ sandbox の apply は、昇格の Pull Request を開いた時点で走る。san
 
    アカウントの確かめは、その env の名前の Topic が資格情報のアカウントに在ることまでである。同じ project と env の名前の Topic を持つ別のアカウント（作り直す前の古いアカウントなど）の profile を渡した取り違えは、入口では見分けられない。
 
-   入口は読み取りだけを行う。Topic の名前は、入口が `usecases/ops-notification` の Terraform から毎回読む。出力は件数と monitor の種類だけで、アカウントの ID・ARN・名前を出さない。予算の無いアカウントでは、aws CLI は予算の一覧を何も出力しないので、入口は `--query` で一覧と続きの token を必ず出させ、何も出力されなかったときは0件にせず失敗にする。
+   入口は読み取りだけを行う。Topic の名前は、入口が `usecases/ops-notification` の Terraform から毎回読む。出力は件数と monitor の種類だけで、アカウントの ID・ARN・名前を出さない。予算の無いアカウントでは、Budgets の API は一覧の field の無い応答を返し、aws CLI は何も出力しない。入口は `--query` で一覧と続きの token の2つを必ず出させ、応答に無い一覧（aws CLI が `null` で出す）を0件として読む。何も出力されなかったときは、0件にせず失敗にする。予算が無いための field の無い応答と、aws CLI が読み取れなかった形の応答は、aws CLI の出力からは分けられない。
 
 2. 見出しの行（`# env <env> のアカウントの…`）と項目の行が出ず、入口が `❌` で始まる診断の1行だけを出して終わったときは、確かめられていない。`ENV` に管理アカウント（`admin`）を渡したときは、診断が対象の外と述べる。workload root（`env/<ENV>`）の無い名前を渡したときは、入口は region を読めずに、その root の `backend.tf` が無いという診断で止まる。一覧を読めないか解釈できないときは、資格情報の期限、読み取りの権限（`sns:GetTopicAttributes`・`ce:GetAnomalyMonitors`・`ce:GetAnomalySubscriptions`・`budgets:ViewBudget`）、そのアカウントで Cost Explorer を使えることを見てから、1 をやり直す
 

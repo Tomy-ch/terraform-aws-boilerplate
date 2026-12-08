@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,16 +17,19 @@ const (
 	monitorCustom  = "CUSTOM"
 )
 
-// pagedList は、続きの頁を token で読む一覧の読み方。
+// pagedList は、続きの頁を token で読む一覧の読み方。nullable は、field と続きの token の null を、空の頁と最終の頁として
+// 読む（aws CLI の --query の射影が、応答に無い field を null で出す一覧のためのもの）。
 type pagedList struct {
 	args      []string
 	field     string
 	nextFlag  string
 	nextField string
+	nullable  bool
 }
 
 // pagedItems は、一覧（応答の field）を、続きの頁まで読んで返す。null・配列でない field と、文字列でない・既に渡した値へ
 // 戻る続きの token は errAWSResponse（空の一覧と、読めなかった一覧を分ける）。field の無い応答も errAWSResponse。
+// nullable の一覧だけは、field の null を空の頁、続きの token の null を最終の頁として読む。
 func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 	var (
 		items []json.RawMessage
@@ -53,13 +57,19 @@ func pagedItems(c *client, l pagedList) ([]json.RawMessage, error) {
 
 		raw, ok := resp[l.field]
 
-		if !ok || json.Unmarshal(raw, &page) != nil || page == nil {
+		switch {
+		case ok && l.nullable && isJSONNull(raw):
+		case !ok || json.Unmarshal(raw, &page) != nil || page == nil:
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: %s の一覧がありません", name, l.field)
 		}
 
 		items = append(items, page...)
 
 		var next *string
+
+		if hasNext && l.nullable && isJSONNull(rawNext) {
+			hasNext = false
+		}
 
 		if hasNext && (json.Unmarshal(rawNext, &next) != nil || next == nil) {
 			return nil, xerrors.Wrapf(errAWSResponse, "%s: %s を読めません", name, l.nextField)
@@ -83,16 +93,23 @@ func anomalyItems(c *client, operation, field string) ([]json.RawMessage, error)
 	return pagedItems(c, pagedList{args: []string{"ce", operation}, field: field, nextFlag: "--next-page-token", nextField: "NextPageToken"})
 }
 
-// budgetsQuery は、describe-budgets の応答から、一覧と続きの token を、どちらも欠かさずに取り出す aws CLI の --query。
+// isJSONNull は、raw が JSON の null か。
+func isJSONNull(raw json.RawMessage) bool {
+	return string(bytes.TrimSpace(raw)) == "null"
+}
+
+// budgetsQuery は、describe-budgets の応答から、一覧と続きの token を値を変えずに取り出す aws CLI の --query。
 // Budgets の API は、予算の無いアカウントに field の無い応答を返し、aws CLI はそのとき何も出力しない。--query を渡すと、
-// aws CLI は応答を受けたときに必ずこの形の object を出すので、空の出力（読めなかった）と0件を分けられる。
-const budgetsQuery = "{Budgets: Budgets || `[]`, NextToken: NextToken || ''}"
+// aws CLI は応答を受けたときに必ず2つの key を持つ object を出し、応答に無い field は null になる。入口は、この null を
+// 0件として読み、何も出力されなかったときは失敗にする。field の無い応答が、予算が無いからなのか、aws CLI が知らない形の
+// 応答だからなのかは、aws CLI の出力からは分けられない。
+const budgetsQuery = "{Budgets: Budgets, NextToken: NextToken}"
 
 // budgetCount は、account の予算の数を返す。aws CLI の続き読みは止め、続きの頁は token で読む。
 func budgetCount(c *client, account string) (int, error) {
 	items, err := pagedItems(c, pagedList{
 		args:  []string{"budgets", "describe-budgets", "--account-id", account, "--no-paginate", "--query", budgetsQuery},
-		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken",
+		field: "Budgets", nextFlag: "--next-token", nextField: "NextToken", nullable: true,
 	})
 	if err != nil {
 		return 0, err
