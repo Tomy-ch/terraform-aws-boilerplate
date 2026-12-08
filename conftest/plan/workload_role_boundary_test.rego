@@ -113,3 +113,15 @@ test_pass_nested_module_prefix if {
 	rcs := [role("module.workload.module.ops_notification.module.heartbeat.aws_iam_role.this", "tabp-sandbox-ops-heartbeat", boundary)]
 	count(messages_for(rcs, d)) == 0
 }
+
+# 宣言（decl.json）を差し替えずに読む。この package を掛ける root は security の workload だけで、入力はその root の plan
+# だけになる。その root が呼ばない usecase の module を宣言に足すと、reference の plan をまとめた入力では通り、ここが落ちる。
+test_real_declaration_modules_in_security_root if {
+	rcs := [
+		role("module.ops_notification.module.heartbeat.aws_iam_role.this", "tabp-security-ops-heartbeat", null),
+		role("module.security_tooling.module.cloudtrail_logs.aws_iam_role.this", "tabp-security-sec-trail", null),
+	]
+	msgs := p.deny with input as fixture.plan(rcs)
+	count({m | some m in msgs; startswith(m, "[PLAN-WRB-00]")}) == 0
+	count({m | some m in msgs; startswith(m, "[PLAN-WRB-01]")}) == 2
+}

@@ -16,6 +16,7 @@ variables {
   kms_key_arn              = "arn:aws:kms:ap-northeast-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
   retained_images          = 30
   github_oidc_provider_arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"
+  permissions_boundary_arn = "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry"
   publisher = {
     owner         = "example"
     owner_id      = "1000001"
@@ -192,4 +193,54 @@ run "accepts_role_name_at_limit" {
     condition     = length(var.publisher_role_name) == 64
     error_message = "64 文字の role 名が通りません。"
   }
+}
+
+run "rejects_aws_managed_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
+}
+
+run "rejects_empty_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = ""
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
+}
+
+run "rejects_role_arn_as_boundary" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::123456789012:role/tabp-dev-ci-apply"
+  }
+
+  expect_failures = [var.permissions_boundary_arn]
+}
+
+run "rejects_boundary_of_other_account" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::210987654321:policy/tabp-dev-ci-boundary-image-registry"
+  }
+
+  expect_failures = [aws_iam_role.publisher]
+}
+
+run "rejects_boundary_of_other_partition" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws-cn:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry"
+  }
+
+  expect_failures = [aws_iam_role.publisher]
 }
