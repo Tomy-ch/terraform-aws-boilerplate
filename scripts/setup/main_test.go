@@ -101,6 +101,9 @@ func Test_entries(t *testing.T) {
 			"ec2-impact":                        nil,
 			"ec2-defaults-check":                nil,
 			"output-read-check":                 nil,
+			"sectool-notification-check":        nil,
+			"sectool-sample-findings":           {"guardduty create-sample-findings"},
+			"sectool-dlq-read":                  {"sqs receive-message"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -122,7 +125,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 27, checks)
+		assert.Equal(t, 28, checks)
 	})
 
 	runs := map[string]struct {
@@ -318,6 +321,24 @@ func Test_entries(t *testing.T) {
 		"output-read-check": {[]string{"-usecase", testUsecase, "-env", "dev", "-deny-profiles", orReadOnly}, func(t *testing.T) *fakeAWS {
 			return orWorld(t, nil)
 		}, "", orGet(orState, orStateKey)},
+		"sectool-notification-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, okFindingResponses())
+		}, "", describeFindingRule},
+		"sectool-sample-findings": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), listDetectors: ok(`{"DetectorIds":["d1"]}`), createSample: ok(`{}`)})
+			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
+
+			return f
+		}, "tabp\n", createSample},
+		"sectool-dlq-read": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			f := newFakeAWS(t, map[string]awsResult{
+				getAccountInfo: ok(okSecurityInfo), getFindingQueueURL: ok(`{"QueueUrl":"` + findingURL + `"}`),
+				getFindingQueueAttr: ok(okFindingAttrs), receiveDLQ: ok(`{"Messages":[]}`),
+			})
+			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
+
+			return f
+		}, "tabp\n", receiveDLQ},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -330,7 +351,8 @@ func Test_entries(t *testing.T) {
 		"finops-preflight-check":  opsFiles(),
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
-		"output-read-check": orFiles(),
+		"output-read-check":          orFiles(),
+		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
