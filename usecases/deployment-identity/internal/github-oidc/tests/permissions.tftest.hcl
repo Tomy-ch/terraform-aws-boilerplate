@@ -158,7 +158,6 @@ run "policies" {
     values = { arn = "arn:aws:iam::123456789012:policy/tabp-admin-ci-apply-identity-manage" }
   }
 
-  # finding の通知の権限（events と sqs）は、security にだけ置く。
   assert {
     condition = alltrue([
       for d in concat(
@@ -3558,7 +3557,6 @@ run "no_governance_in_dev" {
     log_archive_account_id       = "333333333333"
   }
 
-  # finding の通知の権限（events と sqs）は、security にだけ置く。
   assert {
     condition = alltrue([
       for d in concat(
@@ -3717,8 +3715,6 @@ run "no_governance_in_dev" {
 
 # security だけが security-tooling の policy と boundary を持ち、共有の workload の policy の文書は env で変えない
 # （deployment-identity/ADR-0201 決定13・14・15・17・18）。
-# finding の通知の権限は、provider の region の1リージョンに限る。us-east-1 が provider の region のときも、Topic は
-# `-us-east-1` の付かない名前の1つである（security-tooling/ADR-0201 決定1）。
 run "finding_notification_in_us_east_1" {
   command   = apply
   state_key = "finding_notification_in_us_east_1"
@@ -3751,6 +3747,14 @@ run "finding_notification_in_us_east_1" {
       ],
     ]
     error_message = "provider の region が us-east-1 のとき、events と sqs の Action を持つ文が、us-east-1 の rule・dead-letter queue・Topic を名指す5つの文のちょうどではありません。"
+  }
+
+  assert {
+    condition = [for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : st.Sid]] == [
+      ["ManageOrganizationTrail", "OrganizationsListAccounts", "OrganizationsListAWSServiceAccessForOrganization", "ReadCloudTrailServiceLinkedRole", "ManageBoundedRoles", "PassWorkloadRoles", "ManageFindingNotificationRule", "PutFindingNotificationTarget", "ManageFindingNotificationQueue"],
+      ["ReadOrganizationTrail", "CloudtrailDescribeTrails", "ReadFindingNotificationRule", "ReadFindingNotificationQueue"],
+    ]
+    error_message = "provider の region が us-east-1 のとき、security-tooling の2つの policy の文の一覧が、provider の region が ap-northeast-1 のときと違います。"
   }
 }
 
@@ -3855,7 +3859,7 @@ run "security_tooling_in_security" {
     error_message = "security-tooling の読み取りの policy が、組織の trail の状態と tag の読み取りと DescribeTrails と、finding の通知の rule と dead-letter queue の読み取りになっていません。"
   }
 
-  # events と sqs の Action は、security-tooling の2つの policy のほかに置かない。Action は大文字と小文字を区別しない。
+  # IAM は Action の大文字と小文字を区別しないので、小文字にそろえて比べる。
   assert {
     condition = alltrue([
       for d in concat(
@@ -3870,8 +3874,7 @@ run "security_tooling_in_security" {
     error_message = "security で、events か sqs の Action が、security-tooling の2つの policy のほかの policy に在ります。"
   }
 
-  # dead-letter queue の message を読む・消す・移す・送る Action と、queue の権限と tag の書き込みは、CI のどの role にも与えない
-  # （security-tooling/ADR-0201 決定1）。sort は list を返すので、右辺の型を揃える。
+  # sort は list を返すので、右辺の型を揃える。
   assert {
     condition = sort(distinct(flatten([for p in [aws_iam_policy.security_tooling[0], aws_iam_policy.security_tooling_read[0]] : [for st in jsondecode(p.policy).Statement : [for a in flatten([st.Action]) : a if startswith(a, "events:") || startswith(a, "sqs:")]]]))) == tolist([
       "events:DeleteRule", "events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule", "events:PutRule", "events:PutTargets", "events:RemoveTargets",
@@ -3956,8 +3959,6 @@ run "no_governance_in_log_archive" {
     management_account_id        = "444444444444"
   }
 
-  # メンバーは管理アカウントが共有する account-ids の parameter を、完全な ARN で読む（repository-wide/ADR-0605 決定5）。
-  # finding の通知の権限（events と sqs）は、security にだけ置く。
   assert {
     condition = alltrue([
       for d in concat(
@@ -3972,6 +3973,7 @@ run "no_governance_in_log_archive" {
     error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
+  # メンバーは管理アカウントが共有する account-ids の parameter を、完全な ARN で読む（repository-wide/ADR-0605 決定5）。
   assert {
     condition = [
       [for s in jsondecode(aws_iam_policy.workload_read_2.policy).Statement : s if contains(["ReadSecurityContactParameter", "ReadAccountIdsParameterForWorkload", "DescribeLogArchiveKeys", "DescribeOrganization"], s.Sid)],
@@ -4345,7 +4347,6 @@ run "image_registry_in_stg" {
     log_archive_account_id       = "333333333333"
   }
 
-  # finding の通知の権限（events と sqs）は、security にだけ置く。
   assert {
     condition = alltrue([
       for d in concat(
@@ -4386,7 +4387,6 @@ run "image_registry_in_prd" {
     log_archive_account_id       = "333333333333"
   }
 
-  # finding の通知の権限（events と sqs）は、security にだけ置く。
   assert {
     condition = alltrue([
       for d in concat(
@@ -4635,7 +4635,6 @@ run "storage_permissions_in_sandbox" {
     values = { account_id = "111111111111" }
   }
 
-  # finding の通知の権限（events と sqs）は、security にだけ置く。
   assert {
     condition = alltrue([
       for d in concat(
@@ -6040,6 +6039,20 @@ run "ec2_report_with_identity_center" {
       role_arn       = "arn:aws:iam::123456789012:role/ec2-report/tabp-ec2-report"
       key_alias_name = "alias/tabp-ec2-report"
     }
+  }
+
+  assert {
+    condition = alltrue([
+      for d in concat(
+        [for p in [aws_iam_policy.manage, aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        aws_iam_policy.governance[*].policy, aws_iam_policy.governance_2[*].policy, aws_iam_policy.governance_3[*].policy, aws_iam_policy.governance_4[*].policy,
+        aws_iam_policy.governance_read[*].policy, aws_iam_policy.governance_read_2[*].policy, aws_iam_policy.members[*].policy,
+        aws_iam_policy.audit_evidence[*].policy, aws_iam_policy.image_registry[*].policy, aws_iam_policy.image_registry_read[*].policy, aws_iam_policy.integration_boundary[*].policy,
+        [for p in values(aws_iam_policy.replica) : p.policy], [for p in values(aws_iam_policy.boundary) : p.policy],
+        [for r in values(aws_iam_role_policy.this) : r.policy], [aws_iam_role_policy.apply_identity.policy],
+      ) : alltrue([for st in jsondecode(d).Statement : alltrue([for a in flatten([try(st.Action, []), try(st.NotAction, [])]) : !startswith(lower(a), "events:") && !startswith(lower(a), "sqs:")])])
+    ]) && length(aws_iam_policy.security_tooling) + length(aws_iam_policy.security_tooling_read) == 0
+    error_message = "security でない env で、security-tooling の policy が在るか、events か sqs の Action がどれかの policy に在ります（finding の通知の権限は security にだけ置く）。"
   }
 
   assert {
