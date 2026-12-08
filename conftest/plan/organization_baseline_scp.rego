@@ -922,7 +922,6 @@ detection_unconditional := {["cloudtrail:deletetrail", "trail"], ["cloudtrail:st
 
 detection_operators(kind) := {"ArnNotLike", "ForAnyValue:StringLike"} if kind == "key"
 
-# queue の属性の変更は sts:AssumeRoot の回復の Action なので、root のセッションを外す（organization-baseline/ADR-0101 決定8）。
 detection_operators(kind) := {"ArnNotLike", "Null"} if kind == "notification-queue"
 
 detection_operators(kind) := {"ArnNotLike"} if not kind in {"key", "notification-queue"}
@@ -1016,7 +1015,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を %s について、決定の条件の演算子（%v）と違う条件で拒みます", [pair[0], pair[1], detection_operators(pair[1])])
 }
 
-# 条件なしに拒むと決めた組は、どの文でも条件を持たない。正しい文を残したまま、同じ組を条件つきで拒む文を足した形を落とす。
 deny contains msg if {
 	some s in statements("deny-detection-stop")
 	some pair in detection_unconditional

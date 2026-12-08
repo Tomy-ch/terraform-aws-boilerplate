@@ -1497,14 +1497,12 @@ test_violation_detection_notification_queue_denies_root_session if {
 	detection_has(stmts, "[PLAN-ORG-04] SCP deny-detection-stop が、sts:AssumeRoot の回復の Action sqs:setqueueattributes を root のセッションに拒みます")
 }
 
-# root のセッションを外すのは queue の文だけである。ほかの文に足すと、その文は決定の条件ではなくなる。
 test_violation_detection_root_session_spared_elsewhere if {
 	detection_has(detection_with(11, with_key(detection_statements[11], "Condition", queue_exception)), "[PLAN-ORG-12] deny-detection-stop が events:putrule を notification-rule について拒んでいません")
 	detection_has(detection_with(6, with_key(detection_statements[6], "Condition", queue_exception)), "[PLAN-ORG-12] deny-detection-stop が logs:deleteloggroup を log-group について拒んでいません")
 }
 
-# 正しい文を残したまま足した文も、その種類の条件でなければならない。root のセッションの除外は queue の文だけのもので、
-# trail の停止と削除の文は条件を持たない。
+# 必要な Action と Resource の組がそろっているかだけを見ても、正しい文に紛れた、条件の違う文は見逃す。
 test_violation_detection_extra_statement_with_root_session_condition if {
 	rule := {"Sid": "X", "Effect": "Deny", "Action": ["events:PutRule"], "Resource": [notification_rule], "Condition": queue_exception}
 	detection_has(array.concat(detection_statements, [rule]), "[PLAN-ORG-12] deny-detection-stop の文が events:putrule を notification-rule について、決定の条件の演算子")
@@ -1565,7 +1563,7 @@ test_violation_detection_notification_scheduler_role_missing if {
 	detection_has(notification_replacing(notification_scheduler_role, [broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
 }
 
-# 決定に無い Action は、守る資源について、決定の外の操作を拒む。queue への送信を拒むと、EventBridge が DLQ へ書けない。
+# queue への送信を拒むと、EventBridge が DLQ へ書けない。
 test_violation_detection_notification_undecided_action if {
 	every i, extra in {11: {"scheduler:CreateSchedule", "scheduler:*"}, 12: {"sqs:SendMessage", "sqs:*"}} {
 		every a in extra {
