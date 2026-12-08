@@ -190,8 +190,9 @@ test_violation_write_deny_names_role_of_other_instance if {
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(array.concat(valid, web_rcs("tabp-dev-ecr-publish-api")))
 }
 
-# 層の宣言（conftest/hcl/layer/decl.json の singletons）を差し替えずに読む。registry のスキャンの設定の持ち主が増えるか
-# key が消えると、image-registry の下に置いた設定を層の検査（LY401）が落とさなくなる。
+# 層の宣言（conftest/hcl/layer/decl.json の singletons）を差し替えずに読む。registry のスキャンの設定の持ち主が
+# account-baseline だけであることを固定する。image-registry が持ち主に入るか key が消えると、その下に置いた設定を層の検査
+# （LY401）が落とさなくなる。
 test_real_declaration_registry_scanning_owner if {
 	data.layer_decl.singletons.aws_ecr_registry_scanning_configuration == ["account-baseline"]
 }

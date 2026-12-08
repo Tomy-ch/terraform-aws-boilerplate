@@ -2921,7 +2921,7 @@ run "policy_length_image_registry" {
         jsondecode(aws_iam_policy.image_registry[0].policy).Statement[0].Resource,
         jsondecode(aws_iam_policy.image_registry_read[0].policy).Statement[0].Resource,
         one([for st in jsondecode(aws_iam_policy.boundary["image-registry"].policy).Statement : st.Resource if st.Sid == "Publish"]),
-      ] : startswith(r, "arn:aws-us-gov:ecr:us-isof-south-1:") && endswith(r, ":repository/${var.name_prefix}/*")
+      ] : r == "arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/${var.name_prefix}/*"
     ])
     error_message = "image-registry の repository の ARN が、provider の partition と region と name_prefix から組まれていません。"
   }

@@ -25,9 +25,15 @@ policy(statements) := object.union(
 	{"change": {"actions": ["create"], "after": {"name": "publish", "policy": json.marshal({"Statement": statements})}, "after_unknown": {}}},
 )
 
+boundary := "arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-image-registry"
+
+publisher(after) := rc("aws_iam_role", "publisher", after)
+
+valid_publisher := {"name": "tabp-dev-ecr-publish-api", "arn": "arn:aws:iam::123456789012:role/tabp-dev-ecr-publish-api", "permissions_boundary": boundary}
+
 base := [
 	rc("aws_ecr_repository", "this", {"name": "tabp-dev/api"}),
-	rc("aws_iam_role", "publisher", {"name": "tabp-dev-ecr-publish-api"}),
+	publisher(valid_publisher),
 	rc("aws_iam_role_policies_exclusive", "publisher", {"role_name": "tabp-dev-ecr-publish-api", "policy_names": ["publish"]}),
 	rc("aws_iam_role_policy_attachments_exclusive", "publisher", {"role_name": "tabp-dev-ecr-publish-api", "policy_arns": []}),
 ]
@@ -118,4 +124,29 @@ test_violation_exclusive_names_other_role if {
 test_violation_publish_on_two_resources if {
 	s := object.union(publish, {"Resource": [repo_arn, "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"]})
 	fixture.has("[PLAN-PUB-02]", p.deny) with input as with_policy([s, login])
+}
+
+with_publisher(after) := fixture.plan(array.concat([base[0], publisher(after)], array.concat(array.slice(base, 2, 4), [policy([publish, login])])))
+
+# role の ARN が plan で決まらないときは、アカウントの一致を見ない。
+test_pass_boundary_with_unknown_role_arn if {
+	count(p.deny) == 0 with input as with_publisher(object.remove(valid_publisher, ["arn"]))
+}
+
+test_violation_boundary if {
+	every b in [
+		null,
+		"arn:aws:iam::123456789012:policy/tabp-dev-ci-boundary-ops-notification",
+		"arn:aws:iam::210987654321:policy/tabp-dev-ci-boundary-image-registry",
+		"arn:aws:iam::123456789012:policy/tabp-stg-ci-boundary-image-registry",
+		"arn:aws:iam::aws:policy/AdministratorAccess",
+	] {
+		msgs := p.deny with input as with_publisher(object.union(valid_publisher, {"permissions_boundary": b}))
+		fixture.has(sprintf("[PLAN-PUB-05] p.json: %s.aws_iam_role.publisher の permissions_boundary", [prefix]), msgs)
+	}
+}
+
+test_violation_boundary_absent if {
+	msgs := p.deny with input as with_publisher(object.remove(valid_publisher, ["permissions_boundary"]))
+	fixture.has("[PLAN-PUB-05]", msgs)
 }
