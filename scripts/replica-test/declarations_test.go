@@ -469,6 +469,35 @@ func Test_job_checkFixture(t *testing.T) {
 		assert.Contains(t, check(h, testDecl(t)), "❌ 宣言が名指す output を、検証の fixture が宣言していない")
 	})
 
+	for name, file := range map[string]string{"outputs.tf.json": `{"output":{"x":{"value":1}}}`, "extra.tf.json": `{"variable":{"extra":{}}}`, "empty.tf.json": `{}`} {
+		t.Run("fixture が "+name+" を持てば、.tf が宣言を満たしていても NG", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			h.fs.Files[filepath.Join(filepath.Dir(fixturePath("state-backend")), name)] = []byte(file)
+
+			assert.Equal(t, "❌ usecase の検証の fixture が .tf.json を持つ（variable と output を数えられない）: state-backend\n", check(h, testDecl(t)))
+		})
+	}
+
+	t.Run("名前が .tf.json で終わる directory と、.tf.json で終わらない file は NG にしない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		dir := filepath.Dir(fixturePath("state-backend"))
+		h.fs.Files[filepath.Join(dir, "outputs.tf.json.bak")] = []byte(`{}`)
+		h.fs.Files[filepath.Join(dir, "tf.json")] = []byte(`{}`)
+
+		readDir := h.d.readDir
+		h.d.readDir = func(path string) ([]os.DirEntry, error) {
+			entries, err := readDir(path)
+
+			return append(entries, subdirEntry{"modules.tf.json"}), err
+		}
+
+		assert.Empty(t, check(h, testDecl(t)))
+	})
+
 	t.Run("字下げした最上位の output は数える", func(t *testing.T) {
 		t.Parallel()
 

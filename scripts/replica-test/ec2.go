@@ -19,25 +19,33 @@ const vpcKind = "vpc"
 // errUnrecorded は、ID で見分ける種類を宣言する usecase の run に apply の記録が無く、記録の ID と比べられないことを表します。
 var errUnrecorded = xerrors.New("❌ apply の記録が無いので、ID で見分ける種類を判定できません")
 
-// ec2Call は、ID で見分ける種類の、ec2 の describe の操作・応答の list の欄・ID の欄・ID を名指す引数と、名指した資源が
-// 無いときの error の code。
+// ec2Call は、ID で見分ける種類の、ec2 の describe の操作・aws CLI が失敗の文に書くその操作の名前・応答の list の欄・ID の欄・
+// ID を名指す引数と、名指した資源が無いときの error の code。
 type ec2Call struct {
-	op, list, id, flag string
-	notFound           []string
+	op, operation, list, id, flag string
+	notFound                      []string
 }
 
 var ec2Calls = map[string]ec2Call{
-	vpcKind:          {"describe-vpcs", "Vpcs", "VpcId", "--vpc-ids", []string{"InvalidVpcID.NotFound"}},
-	"subnet":         {"describe-subnets", "Subnets", "SubnetId", "--subnet-ids", []string{"InvalidSubnetID.NotFound", "InvalidSubnetId.NotFound"}},
-	"route-table":    {"describe-route-tables", "RouteTables", "RouteTableId", "--route-table-ids", []string{"InvalidRouteTableID.NotFound"}},
-	"security-group": {"describe-security-groups", "SecurityGroups", "GroupId", "--group-ids", []string{"InvalidGroup.NotFound"}},
+	vpcKind: {"describe-vpcs", "DescribeVpcs", "Vpcs", "VpcId", "--vpc-ids", []string{"InvalidVpcID.NotFound"}},
+	"subnet": {
+		"describe-subnets", "DescribeSubnets", "Subnets", "SubnetId", "--subnet-ids",
+		[]string{"InvalidSubnetID.NotFound", "InvalidSubnetId.NotFound"},
+	},
+	"route-table": {
+		"describe-route-tables", "DescribeRouteTables", "RouteTables", "RouteTableId", "--route-table-ids",
+		[]string{"InvalidRouteTableID.NotFound"},
+	},
+	"security-group": {
+		"describe-security-groups", "DescribeSecurityGroups", "SecurityGroups", "GroupId", "--group-ids",
+		[]string{"InvalidGroup.NotFound"},
+	},
 	"vpc-endpoint": {
-		"describe-vpc-endpoints", "VpcEndpoints", "VpcEndpointId", "--vpc-endpoint-ids",
+		"describe-vpc-endpoints", "DescribeVpcEndpoints", "VpcEndpoints", "VpcEndpointId", "--vpc-endpoint-ids",
 		[]string{"InvalidVpcEndpointId.NotFound", "InvalidVpcEndpoint.NotFound"},
 	},
 }
 
-// ec2Item は、describe の応答の1つの資源。
 type ec2Item struct {
 	id   string
 	vpc  string // 属する VPC の ID（VPC は自身の ID）
@@ -259,16 +267,16 @@ func listMembers(aws replica.AWSFunc, k replica.Kind, vpcs []string, region stri
 	return members, nil
 }
 
-// readByID は、region の種類 k の資源を ID で名指して読みます。資源が無い（その種類の NotFound の code で拒まれた）なら false を
-// 返す。ほかの拒否と aws の失敗はそのまま返し、成功した応答が、名指した ID の資源のちょうど1つでなければ replica.ErrResponse に
-// する（空の成功を「無い」と読まない）。
+// readByID は、region の種類 k の資源を ID で名指して読みます。資源が無い（その種類の describe の操作が、その種類の NotFound の
+// code で拒まれた）なら false を返す。ほかの拒否（code が NotFound でも、操作の名前が違うものを含む）と aws の失敗はそのまま
+// 返し、成功した応答が、名指した ID の資源のちょうど1つでなければ replica.ErrResponse にする（空の成功を「無い」と読まない）。
 func readByID(aws replica.AWSFunc, k replica.Kind, id, region string) (ec2Item, bool, error) {
 	call := ec2Calls[k.Name]
 
 	raw, err := aws("ec2", call.op, call.flag, id, "--region", region, "--output", "json")
 
 	var ae *replica.AWSError
-	if errors.As(err, &ae) && slices.Contains(call.notFound, replica.Field(ae.Fields, "code")) {
+	if errors.As(err, &ae) && slices.Contains(call.notFound, replica.Field(ae.Fields, "code")) && replica.Field(ae.Fields, "operation") == call.operation {
 		return ec2Item{}, false, nil
 	}
 
@@ -322,7 +330,6 @@ func counted(members []ec2Item, recorded []string) []ec2Item {
 	return out
 }
 
-// sortedIDs は、items の ID を、並べて返します。
 func sortedIDs(items []ec2Item) []string {
 	ids := make([]string, 0, len(items))
 	for _, it := range items {
@@ -334,7 +341,6 @@ func sortedIDs(items []ec2Item) []string {
 	return ids
 }
 
-// ofRun は、items のうち、run の tag が run のものを返します。
 func ofRun(items []ec2Item, run string) []ec2Item {
 	var out []ec2Item
 
@@ -363,8 +369,8 @@ func distinct(lists ...[]ec2Item) []ec2Item {
 // checkPresentIDs は、apply の後に、ID で見分ける種類のこの run の資源が、記録 rec と同じ集合で見えることを確かめます（正の
 // 対照）。記録の ID で見分ける種類は、tag の列挙でこの run の値を持つ ID の集合と、所属で列挙する種類なら記録の VPC の所属の
 // 列挙の ID の集合（counted の後）が、どちらも記録の ID の集合と同じこと。所属で見分ける種類は、所属の列挙の ID の集合が tag の
-// 列挙でこの run の値の ID の集合と同じで、数が宣言の count で、どれも available であること。所属で見分ける種類のうち通った
-// ものの、見えた ID を種類ごとに返す。
+// 列挙でこの run の値の ID の集合と同じで、数が宣言の count で、2つの列挙のどちらの要素も available であること。所属で
+// 見分ける種類のうち通ったものの、見えた ID を種類ごとに返す。
 func checkPresentIDs(r *replica.Report, d declaration, rec replica.Record, inv inventory, run string) map[string][]string {
 	observed := map[string][]string{}
 
@@ -395,11 +401,13 @@ func checkPresentIDs(r *replica.Report, d declaration, rec replica.Record, inv i
 		}
 
 		members := sortedIDs(inv.members[k.Name])
-		unavailable := 0
 
-		for _, it := range distinct(inv.members[k.Name], own) {
+		// 同じ ID の状態が2つの列挙で食い違いうるので、ID をまとめる前の要素で見る。
+		unavailable := map[string]bool{}
+
+		for _, it := range slices.Concat(inv.members[k.Name], own) {
 			if it.state != "available" {
-				unavailable++
+				unavailable[it.id] = true
 			}
 		}
 
@@ -408,8 +416,8 @@ func checkPresentIDs(r *replica.Report, d declaration, rec replica.Record, inv i
 			r.Fail("記録の VPC に属する資源の ID の集合が、この run の tag を持つ資源の ID の集合と違う", residueFields(k.Name, "", len(members))...)
 		case len(members) != d.Count(k.Name):
 			r.Fail("記録の VPC に属する資源の数が宣言と違う", residueFields(k.Name, "", len(members))...)
-		case unavailable > 0:
-			r.Fail("記録の VPC に属する資源に、available でないものが在る", residueFields(k.Name, "", unavailable)...)
+		case len(unavailable) > 0:
+			r.Fail("記録の VPC に属する資源に、available でないものが在る", residueFields(k.Name, "", len(unavailable))...)
 		default:
 			r.OK("記録の VPC に属する資源が、この run の tag を持つ資源と同じ集合で、宣言の数だけ在り、どれも available", residueFields(k.Name, "", len(members))...)
 
@@ -517,7 +525,8 @@ type observedFile struct {
 }
 
 // writeObserved は、正の対照が見た、所属で見分ける種類の ID の一覧 seen を、作業ディレクトリの replica.ObservedFile（所有者
-// だけが読み書きできる）へ書きます。宣言がその種類を持たなければ書かない。書けなければ replica.ErrPrecondition。
+// だけが読み書きできる）へ書きます。宣言がその種類を持たなければ書かない。書く前に、同じ path に在るものを消す —— 在る file へ
+// 書くと、その権限と、symlink ならその先を引き継ぐ。消せないか、書けなければ replica.ErrPrecondition。
 func (j *job) writeObserved(seen map[string][]string) error {
 	if len(seen) == 0 {
 		return nil
@@ -528,7 +537,12 @@ func (j *job) writeObserved(seen map[string][]string) error {
 		return xerrors.Wrap(replica.ErrPrecondition, "正の対照が見た ID の一覧を組めません")
 	}
 
-	if err := j.d.writeFile(filepath.Join(j.o.work, replica.ObservedFile), append(raw, '\n'), 0o600); err != nil {
+	path := filepath.Join(j.o.work, replica.ObservedFile)
+	if err := j.d.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
+	}
+
+	if err := j.d.writeFile(path, append(raw, '\n'), 0o600); err != nil {
 		return xerrors.Wrap(replica.ErrPrecondition, "正の対照が見た ID の一覧を書けません")
 	}
 

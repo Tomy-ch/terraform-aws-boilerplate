@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// networkJSON は、ID で見分ける種類（VPC・subnet・Route Table・Security Group・VPC endpoint）と topic を宣言する。
 const networkJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","project_max_length":16,"fixture_vars":[],
 "kinds":{
 "vpc":{"id_outputs":["vpc_id"],"delete":"none"},
@@ -19,7 +18,6 @@ const networkJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","proje
 "sns-topic":{"names":[{"name":"sandbox-notify","output":"notify_topic_name"}],"delete":"none"}},
 "residue":[],"probes":["endpoints"],"destroy":["clean"]}`
 
-// networkWith は、networkJSON の old を1か所だけ replacement に置き換える。
 func networkWith(t *testing.T, old, replacement string) string {
 	t.Helper()
 	require.Equal(t, 1, strings.Count(networkJSON, old), old)
@@ -58,6 +56,10 @@ func TestReadDeclaration_idKinds(t *testing.T) {
 			`"sns-topic":{`, `"sns-topic":{"names_output":null,`, "kinds の sns-topic の names_output が null",
 		},
 		"delete が null": {`"vpc-endpoint":{"count":2,"delete":"none"}`, `"vpc-endpoint":{"count":2,"delete":null}`, "delete"},
+		"所属の種類の count の重なり（後ろが小さい）":  {`"count":2`, `"count":2,"count":1`, "同じ key が2回"},
+		"所属の種類の count の重なり（前が null）": {`"count":2`, `"count":null,"count":1`, "同じ key が2回"},
+		"所属の種類の count の、同じ値の重なり":     {`"count":2`, `"count":2,"count":2`, "同じ key が2回"},
+		"ID の種類の id_outputs の重なり":    {`"id_outputs":["route_table_id"]`, `"id_outputs":["x"],"id_outputs":["route_table_id"]`, "同じ key が2回"},
 	} {
 		t.Run(name+"は誤り", func(t *testing.T) {
 			t.Parallel()

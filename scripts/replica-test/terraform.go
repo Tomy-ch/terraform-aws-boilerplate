@@ -24,7 +24,6 @@ const (
 	expectClean    = "clean"
 )
 
-// tf は、fixture の TF_DATA_DIR（replica.FixtureData）で terraform を起動します。
 func (j *job) tf(dir string, stream bool, args ...string) ([]byte, error) {
 	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, replica.FixtureData, stream, args...)
 }

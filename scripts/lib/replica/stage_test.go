@@ -246,7 +246,7 @@ func TestStage_FixtureTerraform(t *testing.T) {
 			replica.FixtureOpts{State: true}, []string{"apply", "-input=false", "-json", "/work/oob.tfplan"},
 			[]string{"apply", state, "-input=false", "-json", "/work/oob.tfplan"},
 		},
-		"Vars だけ": {replica.FixtureOpts{Vars: true}, []string{"validate", "-json"}, []string{"validate", project, "-json"}},
+		"Vars だけ": {replica.FixtureOpts{Vars: true}, []string{"plan", "-json"}, []string{"plan", project, "-json"}},
 		"State と Vars（plan）": {
 			replica.FixtureOpts{State: true, Vars: true}, []string{"plan", "-detailed-exitcode", "-input=false", "-json", "-out=/work/oob.tfplan"},
 			[]string{"plan", state, project, "-detailed-exitcode", "-input=false", "-json", "-out=/work/oob.tfplan"},
@@ -338,6 +338,37 @@ func TestStage_FixtureTerraform(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 		assert.Zero(t, s.tf.Used())
 	})
+
+	for name, args := range map[string][]string{
+		"サブコマンドが destroy":          {"destroy", "-auto-approve"},
+		"サブコマンドが init":             {"init"},
+		"サブコマンドが validate":         {"validate", "-json"},
+		"サブコマンドが output":           {"output", "-json"},
+		"サブコマンドが state":            {"state", "rm", "x"},
+		"サブコマンドが空文字":               {""},
+		"サブコマンドが大文字の Plan":         {"Plan"},
+		"サブコマンドの前に flag":           {"-json", "plan"},
+		"サブコマンドの位置に -chdir":        {"-chdir=/tmp", "plan"},
+		"plan の後ろに -chdir=<dir>":   {"plan", "-chdir=/tmp"},
+		"apply の後ろに -chdir と値":     {"apply", "-chdir", "/tmp", "/work/oob.tfplan"},
+		"show の最後に -chdir":         {"show", "-json", "/work/oob.tfplan", "-chdir=/tmp"},
+		"plan の後ろに -chdir で始まる別の語": {"plan", "-chdirx"},
+	} {
+		t.Run(name+"の呼び出しは、何も起動せず ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			s := newStage(t, nil)
+
+			for _, opts := range []replica.FixtureOpts{{}, {State: true, Vars: true}} {
+				out, code, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(opts, args...)
+				require.ErrorIs(t, err, replica.ErrPrecondition)
+				assert.Nil(t, out)
+				assert.Zero(t, code)
+			}
+
+			assert.Zero(t, s.tf.Used())
+		})
+	}
 
 	t.Run("fixture_vars の在る宣言で Vars を指定すれば、何も起動せず ErrPrecondition", func(t *testing.T) {
 		t.Parallel()

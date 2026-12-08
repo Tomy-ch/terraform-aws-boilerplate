@@ -60,10 +60,9 @@ func CommonSteps() []string {
 
 // Declaration は、1つの usecase の複製の期待残存の宣言（ADR-0401 決定16 の識別子・状態・期限）です。
 type Declaration struct {
-	Usecase    string `json:"usecase"`
-	NamePrefix string `json:"name_prefix"`
-	// ProjectMaxLength は、複製の project の長さの上限。
-	ProjectMaxLength int `json:"project_max_length"`
+	Usecase          string `json:"usecase"`
+	NamePrefix       string `json:"name_prefix"`
+	ProjectMaxLength int    `json:"project_max_length"`
 	// FixtureVars は、fixture が project のほかに受ける variable の名前（FixtureVarNames の部分集合）。欄は省けず、
 	// 受けない usecase は空の配列を書く。nil は、欄の欠けか null を表す（空の配列と混ぜない）。
 	FixtureVars []string `json:"fixture_vars"`
@@ -87,9 +86,8 @@ type KindDecl struct {
 	Keys        []KeyOutputs `json:"keys,omitempty"`
 	// IDOutputs は、1つずつの資源の ID を返す fixture の output の名前。
 	IDOutputs []string `json:"id_outputs,omitempty"`
-	// Count は、fixture が作る資源の数。
-	Count  int    `json:"count,omitempty"`
-	Delete string `json:"delete"`
+	Count     int      `json:"count,omitempty"`
+	Delete    string   `json:"delete"`
 }
 
 // kindFields は、見分け方ごとの、宣言の種類に書ける欄（delete のほか）。required は省けない。
@@ -100,7 +98,8 @@ var kindFields = map[Identity]struct{ required, optional []string }{
 	ByMembership: {required: []string{"count"}},
 }
 
-// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Token の種類は AccountRegionToken を1つ持てる）と、その1つの資源の名前を返す fixture の output の名前です。
+// Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。AccountRegionToken を含められる）と、その1つの資源の名前を
+// 返す fixture の output の名前です。
 type Name struct {
 	Name   string `json:"name"`
 	Output string `json:"output,omitempty"`
@@ -120,7 +119,8 @@ type Residue struct {
 	ToleranceHours    int    `json:"tolerance_hours"`
 }
 
-// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、欠けた欄と範囲の外の値を ErrDeclaration にする。
+// ReadDeclaration は、path の宣言を読みます。知らない欄、2つ目の値、どの object でも同じ key の重なり（duplicateKey）、欠けた欄と
+// 範囲の外の値を ErrDeclaration にする。
 func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declaration, error) {
 	raw, err := readFile(path)
 	if err != nil {
@@ -139,6 +139,10 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 値が2つ以上あります")
 	}
 
+	if duplicateKey(raw) {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 同じ object に、同じ key が2回在ります")
+	}
+
 	if reason := d.invalid(); reason != "" {
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
@@ -148,6 +152,60 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 	}
 
 	return d, nil
+}
+
+// duplicateKey は、JSON の値 raw のどこかの object が、同じ key を2回持つかを返します。encoding/json の構造体と map への
+// 読み取りは、重なった key の後の値を黙って採り、構造体の欄は大文字小文字を区別せずに当てるので、token を順に読み、key は
+// 大文字小文字を畳んで比べる。JSON として読めない raw は false を返す。
+func duplicateKey(raw []byte) bool {
+	type frame struct {
+		keys    map[string]bool // 配列は nil
+		wantKey bool
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+
+	var stack []frame
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+
+		top := len(stack) - 1
+
+		if top >= 0 && stack[top].keys != nil && stack[top].wantKey {
+			name, ok := tok.(string)
+			if !ok {
+				stack = stack[:top]
+
+				continue
+			}
+
+			name = strings.ToLower(strings.ToUpper(name))
+			if stack[top].keys[name] {
+				return true
+			}
+
+			stack[top].keys[name], stack[top].wantKey = true, false
+
+			continue
+		}
+
+		if top >= 0 && stack[top].keys != nil {
+			stack[top].wantKey = true
+		}
+
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, frame{keys: map[string]bool{}, wantKey: true})
+		case json.Delim('['):
+			stack = append(stack, frame{})
+		case json.Delim(']'):
+			stack = stack[:top]
+		}
+	}
 }
 
 // invalidKindKeys は、宣言の file の kinds の種類ごとに、書いた key の集合が、その種類の見分け方の欄（kindFields と delete）に

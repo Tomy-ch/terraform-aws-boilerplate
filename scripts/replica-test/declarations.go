@@ -255,6 +255,7 @@ func stripMakeComment(line string) string {
 // ことと、fixture の variable の集合が、project と宣言の fixture_vars とちょうど同じことを確かめます（宣言の名前の誤りを、
 // 実環境の apply より前に拾う。driver は、宣言の fixture_vars の -var だけを渡し、渡さない variable は入力を待たずに落ちる）。
 // .tf は HCL として解釈し、最上位の、label が1つの output と variable の block だけを数える。解釈できない .tf は NG にする。
+// 名前が .tf.json で終わる file が在れば NG にする（Terraform は読むが、ここは数えない）。
 func (j *job) checkFixture(d declaration) {
 	dir := filepath.Join(j.o.repo, "usecases", d.Usecase, "tests", "integration", "replica")
 
@@ -268,6 +269,12 @@ func (j *job) checkFixture(d declaration) {
 	declared, variables := map[string]bool{}, []string{}
 
 	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".tf.json") {
+			j.r.Fail("usecase の検証の fixture が .tf.json を持つ（variable と output を数えられない）: " + d.Usecase)
+
+			return
+		}
+
 		if e.IsDir() || !loadedByTerraform(e.Name()) {
 			continue
 		}
@@ -438,9 +445,8 @@ func decodePending(raw json.RawMessage) (pendingUsecase, bool) {
 
 // checkPolicyPrefixes は、宣言の usecase ごとの接頭辞が、Policy Test の宣言（IAM の文を組む表の写し）と同じことを
 // 確かめます。表に在って宣言の無い usecase は、名指しの一覧（readPending）に在るものだけを受け、一覧の名前が、宣言を持つか、
-// 表に無いか、期限を過ぎたか、期限が今日から pendingMonths か月より先なら NG にする（宣言を足した変更と、表から外した変更が、
-// 一覧に名前を残さない。期限の無い迂回にしない）。NG の名前は表から引かない。Policy Test の宣言を読めないか、表が無ければ
-// replica.ErrPrecondition にする。
+// 表に無いか、期限を過ぎたか、期限が今日から pendingMonths か月より先なら NG にする。NG の名前は表から引かない。Policy Test の
+// 宣言を読めないか、表が無ければ replica.ErrPrecondition にする。
 func (j *job) checkPolicyPrefixes(prefixes map[string]string) error {
 	pending, err := j.readPending()
 	if err != nil {

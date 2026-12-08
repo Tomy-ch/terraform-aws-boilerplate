@@ -127,7 +127,6 @@ func (rec Record) invalid(run string, d Declaration) string {
 			}
 		}
 
-		// ARN と ID の形と、2つの output の突き合わせは、鍵（ByKey）だけの規則。
 		if k.Identity != ByKey {
 			continue
 		}

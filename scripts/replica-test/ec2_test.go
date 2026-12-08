@@ -17,7 +17,6 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 )
 
-// networkJSON は、ID で見分ける種類（VPC・subnet・Route Table・Security Group・VPC endpoint）と topic を宣言する。
 const networkJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","project_max_length":16,"fixture_vars":[],
 "kinds":{
 "vpc":{"id_outputs":["vpc_id"],"delete":"none"},
@@ -210,11 +209,30 @@ func netDestroyed(t *testing.T) map[string]replicatest.Result {
 		"vpc-endpoint": {netEndpointA, netEndpointB},
 	} {
 		for _, id := range ids {
-			r[idKey(kind, id)] = rejected(ec2Calls[kind].notFound[0], "Describe")
+			r[idKey(kind, id)] = rejected(ec2Calls[kind].notFound[0], ec2Calls[kind].operation)
 		}
 	}
 
 	return r
+}
+
+const vpcOnlyJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","project_max_length":16,"fixture_vars":[],
+"kinds":{"vpc":{"id_outputs":["vpc_id"],"delete":"none"}},
+"residue":[],"probes":["endpoints"],"destroy":["clean"]}`
+
+func vpcOnlyDecl(t *testing.T) declaration {
+	t.Helper()
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(vpcOnlyJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	return d
+}
+
+func vpcOnlyRecord() replica.Record {
+	return replica.Record{
+		Project: netRun, Region: region, Resources: map[string][]string{"vpc": {netVPC}}, Outputs: map[string]string{"vpc_id": netVPC},
+	}
 }
 
 func observedJSON(t *testing.T, ids ...string) []byte {
@@ -229,7 +247,6 @@ var (
 	netPresent    = filepath.Join(work, replica.ResultsDir, replica.StepPresent)
 )
 
-// netHarness は、宣言が networkJSON の harness。
 func netHarness(t *testing.T, responses map[string]replicatest.Result) *harness {
 	t.Helper()
 
@@ -284,7 +301,6 @@ func items(ids ...string) []ec2Item {
 	return out
 }
 
-// appliedInventory は、netApplied の応答を列挙した在庫。
 func appliedInventory() inventory {
 	untagged := func(id string) ec2Item {
 		return ec2Item{id: id, vpc: netVPC, tags: map[string]string{}, implicit: true}
@@ -479,7 +495,6 @@ func Test_parseEC2(t *testing.T) {
 	})
 }
 
-// sampleID は、種類 kind の、形に当たる ID。
 func sampleID(kind string) string {
 	return map[string]string{"vpc": netVPC, "subnet": netSubnetA, "route-table": netRoutes, "security-group": netAppSG, "vpc-endpoint": netEndpointA}[kind]
 }
@@ -708,13 +723,32 @@ func Test_readByID(t *testing.T) {
 		})
 
 		for _, code := range ec2Calls[kind].notFound {
-			t.Run(kind+" が "+code+" で拒まれれば、無い", func(t *testing.T) {
+			t.Run(kind+" の describe の操作が "+code+" で拒まれれば、無い", func(t *testing.T) {
 				t.Parallel()
 
-				_, found, err := readByID(replicatest.NewFakeAWS(t, map[string]replicatest.Result{idKey(kind, id): rejected(code, "Describe")}).Run, k, id, region)
+				result := rejected(code, ec2Calls[kind].operation)
+
+				_, found, err := readByID(replicatest.NewFakeAWS(t, map[string]replicatest.Result{idKey(kind, id): result}).Run, k, id, region)
 				require.NoError(t, err)
 				assert.False(t, found)
 			})
+
+			another := "DescribeVpcs"
+			if kind == "vpc" {
+				another = "DescribeSubnets"
+			}
+
+			for _, operation := range []string{another, "Describe", strings.ToLower(ec2Calls[kind].operation), ec2Calls[kind].operation + "x"} {
+				t.Run(kind+" の "+code+" でも、操作の名前が "+operation+" なら、無いと読まずに aws の失敗を返す", func(t *testing.T) {
+					t.Parallel()
+
+					result := rejected(code, operation)
+
+					_, found, err := readByID(replicatest.NewFakeAWS(t, map[string]replicatest.Result{idKey(kind, id): result}).Run, k, id, region)
+					require.ErrorIs(t, err, replica.ErrAWS)
+					assert.False(t, found)
+				})
+			}
 		}
 
 		wrong := "InvalidVpcID.NotFound"
@@ -726,7 +760,9 @@ func Test_readByID(t *testing.T) {
 			t.Run(kind+" が "+code+" で拒まれれば、無いと読まずに aws の失敗を返す", func(t *testing.T) {
 				t.Parallel()
 
-				_, found, err := readByID(replicatest.NewFakeAWS(t, map[string]replicatest.Result{idKey(kind, id): rejected(code, "Describe")}).Run, k, id, region)
+				result := rejected(code, ec2Calls[kind].operation)
+
+				_, found, err := readByID(replicatest.NewFakeAWS(t, map[string]replicatest.Result{idKey(kind, id): result}).Run, k, id, region)
 				require.ErrorIs(t, err, replica.ErrAWS)
 				assert.False(t, found)
 			})
@@ -791,24 +827,43 @@ func Test_listTopics(t *testing.T) {
 	arn := func(s string) string { return `{"Topics":[{"TopicArn":"` + s + `"}]}` }
 
 	for name, body := range map[string]string{
-		"JSON でない":            `x`,
-		"空の stdout":           ``,
-		"Topics が無い":          `{}`,
-		"Topics が null":       `{"Topics":null}`,
-		"Topics が配列でない":       `{"Topics":"x"}`,
-		"NextToken が空でない":     `{"Topics":[],"NextToken":"x"}`,
-		"NextToken が在って null": `{"Topics":[],"NextToken":null}`,
-		"TopicArn が無い":        `{"Topics":[{}]}`,
-		"TopicArn が null":     `{"Topics":[{"TopicArn":null}]}`,
-		"TopicArn が5欄":        arn("arn:aws:sns:ap-northeast-1:" + netTopic),
-		"TopicArn が7欄":        arn("arn:aws:sns:ap-northeast-1:111111111111:" + netTopic + ":x"),
-		"TopicArn が名前だけ":      arn(netTopic),
-		"service が sns でない":   arn("arn:aws:sqs:ap-northeast-1:111111111111:" + netTopic),
-		"別の region":           arn("arn:aws:sns:us-east-1:111111111111:" + netTopic),
-		"アカウントが11桁":           arn("arn:aws:sns:ap-northeast-1:11111111111:" + netTopic),
-		"名前が空":                arn("arn:aws:sns:ap-northeast-1:111111111111:"),
-		"partition が空":        arn("arn::sns:ap-northeast-1:111111111111:" + netTopic),
-		"arn で始まらない":          arn("urn:aws:sns:ap-northeast-1:111111111111:" + netTopic),
+		"JSON でない":                `x`,
+		"空の stdout":               ``,
+		"Topics が無い":              `{}`,
+		"Topics が null":           `{"Topics":null}`,
+		"Topics が配列でない":           `{"Topics":"x"}`,
+		"NextToken が空でない":         `{"Topics":[],"NextToken":"x"}`,
+		"NextToken が在って null":     `{"Topics":[],"NextToken":null}`,
+		"TopicArn が無い":            `{"Topics":[{}]}`,
+		"TopicArn が null":         `{"Topics":[{"TopicArn":null}]}`,
+		"TopicArn が5欄":            arn("arn:aws:sns:ap-northeast-1:" + netTopic),
+		"TopicArn が7欄":            arn("arn:aws:sns:ap-northeast-1:111111111111:" + netTopic + ":x"),
+		"TopicArn が名前だけ":          arn(netTopic),
+		"service が sns でない":       arn("arn:aws:sqs:ap-northeast-1:111111111111:" + netTopic),
+		"別の region":               arn("arn:aws:sns:us-east-1:111111111111:" + netTopic),
+		"アカウントが11桁":               arn("arn:aws:sns:ap-northeast-1:11111111111:" + netTopic),
+		"名前が空":                    arn("arn:aws:sns:ap-northeast-1:111111111111:"),
+		"partition が空":            arn("arn::sns:ap-northeast-1:111111111111:" + netTopic),
+		"arn で始まらない":              arn("urn:aws:sns:ap-northeast-1:111111111111:" + netTopic),
+		"partition が表に無い":         arn("arn:aws-x:sns:ap-northeast-1:111111111111:" + netTopic),
+		"partition が大文字":          arn("arn:AWS:sns:ap-northeast-1:111111111111:" + netTopic),
+		"partition が aws で始まる別の語": arn("arn:awsx:sns:ap-northeast-1:111111111111:" + netTopic),
+		"名前の頭に空白（接頭辞の外へ落ちる）":          arn("arn:aws:sns:ap-northeast-1:111111111111: " + netTopic),
+		"名前の末尾に空白":                    arn("arn:aws:sns:ap-northeast-1:111111111111:" + netTopic + " "),
+		"名前に . が在る":                   arn("arn:aws:sns:ap-northeast-1:111111111111:x." + netTopic),
+		"名前に / が在る":                   arn("arn:aws:sns:ap-northeast-1:111111111111:x/" + netTopic),
+		"接頭辞の外の名前に、文法の外の字":            arn("arn:aws:sns:ap-northeast-1:111111111111:tabp+notify"),
+		"名前が .fifo だけ":                arn("arn:aws:sns:ap-northeast-1:111111111111:.fifo"),
+		"名前が .fifo を2つ持つ":             arn("arn:aws:sns:ap-northeast-1:111111111111:" + netTopic + ".fifo.fifo"),
+		"名前が 257 文字":                  arn("arn:aws:sns:ap-northeast-1:111111111111:" + strings.Repeat("a", 257)),
+		"FIFO の名前が、.fifo を含めて 257 文字": arn("arn:aws:sns:ap-northeast-1:111111111111:" + strings.Repeat("a", 252) + ".fifo"),
+		"同じ TopicArn の重なり（接頭辞の内）": toJSON(t, map[string]any{"Topics": []map[string]string{
+			{"TopicArn": "arn:aws:sns:ap-northeast-1:111111111111:" + netTopic}, {"TopicArn": "arn:aws:sns:ap-northeast-1:111111111111:" + netTopic},
+		}}),
+		"同じ TopicArn の重なり（接頭辞の外）": toJSON(t, map[string]any{"Topics": []map[string]string{
+			{"TopicArn": "arn:aws:sns:ap-northeast-1:111111111111:tabp-notify"}, {"TopicArn": "arn:aws:sns:ap-northeast-1:111111111111:" + netTopic},
+			{"TopicArn": "arn:aws:sns:ap-northeast-1:111111111111:tabp-notify"},
+		}}),
 	} {
 		t.Run(name+"応答は replica.ErrResponse", func(t *testing.T) {
 			t.Parallel()
@@ -818,6 +873,51 @@ func Test_listTopics(t *testing.T) {
 			assert.Nil(t, got)
 		})
 	}
+
+	for _, partition := range []string{"aws", "aws-cn", "aws-us-gov"} {
+		t.Run("partition が "+partition+" の TopicArn を読む", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := list(t, arn("arn:"+partition+":sns:ap-northeast-1:111111111111:"+netTopic))
+			require.NoError(t, err)
+			assert.Equal(t, []string{netTopic}, got)
+		})
+	}
+
+	for name, topic := range map[string]string{
+		"大文字・数字・- と _": "itpa-A_9",
+		"256 文字":       "itpa" + strings.Repeat("a", 252),
+		"FIFO":         "itpa-notify.fifo",
+		"FIFO で、.fifo を含めて 256 文字": "itpa" + strings.Repeat("a", 247) + ".fifo",
+	} {
+		t.Run("名前が"+name+"の topic を読む", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := list(t, arn("arn:aws:sns:ap-northeast-1:111111111111:"+topic))
+			require.NoError(t, err)
+			assert.Equal(t, []string{topic}, got)
+		})
+	}
+
+	for name, topic := range map[string]string{"FIFO の": "tabp-notify.fifo", "1 文字の": "i"} {
+		t.Run("接頭辞の外の、"+name+" topic が在っても読める", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := list(t, arn("arn:aws:sns:ap-northeast-1:111111111111:"+topic))
+			require.NoError(t, err)
+			assert.Empty(t, got)
+		})
+	}
+
+	t.Run("同じ名前でも、アカウントの違う TopicArn は重なりと読まない", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := list(t, toJSON(t, map[string]any{"Topics": []map[string]string{
+			{"TopicArn": "arn:aws:sns:ap-northeast-1:111111111111:" + netTopic}, {"TopicArn": "arn:aws:sns:ap-northeast-1:222222222222:" + netTopic},
+		}}))
+		require.NoError(t, err)
+		assert.Equal(t, []string{netTopic, netTopic}, got)
+	})
 
 	t.Run("拒まれれば、空と読まずに aws の失敗を返す", func(t *testing.T) {
 		t.Parallel()
@@ -1030,6 +1130,15 @@ func Test_checkPresentIDs(t *testing.T) {
 		"endpoint の1つが deleting": {func(inv *inventory, _ *replica.Record) {
 			inv.members["vpc-endpoint"][1].state, inv.tagged["vpc-endpoint"][1].state = "deleting", "deleting"
 		}, "❌ 記録の VPC に属する資源に、available でないものが在る\n診断: kind=residue; resource=vpc-endpoint; count=1\n"},
+		"endpoint の1つが、所属の列挙では available で、tag の列挙では pending": {func(inv *inventory, _ *replica.Record) {
+			inv.tagged["vpc-endpoint"][1].state = "pending"
+		}, "❌ 記録の VPC に属する資源に、available でないものが在る\n診断: kind=residue; resource=vpc-endpoint; count=1\n"},
+		"endpoint の1つが、tag の列挙では available で、所属の列挙では pending": {func(inv *inventory, _ *replica.Record) {
+			inv.members["vpc-endpoint"][0].state = "pending"
+		}, "❌ 記録の VPC に属する資源に、available でないものが在る\n診断: kind=residue; resource=vpc-endpoint; count=1\n"},
+		"endpoint の2つが、片方ずつの列挙で available でない": {func(inv *inventory, _ *replica.Record) {
+			inv.members["vpc-endpoint"][0].state, inv.tagged["vpc-endpoint"][1].state = "failed", "deleting"
+		}, "❌ 記録の VPC に属する資源に、available でないものが在る\n診断: kind=residue; resource=vpc-endpoint; count=2\n"},
 		"endpoint の1つが pending": {func(inv *inventory, _ *replica.Record) {
 			inv.members["vpc-endpoint"][1].state, inv.tagged["vpc-endpoint"][1].state = "pending", "pending"
 		}, "❌ 記録の VPC に属する資源に、available でないものが在る\n診断: kind=residue; resource=vpc-endpoint; count=1\n"},
@@ -1286,6 +1395,61 @@ func Test_job_writeObserved(t *testing.T) {
 			require.NoError(t, write(t, h, seen))
 			assert.NotContains(t, h.fs.Files, observedPath)
 		}
+	})
+
+	t.Run("同じ path に在るものを先に消してから、新しく書く", func(t *testing.T) {
+		t.Parallel()
+
+		h := netHarness(t, nil)
+		h.fs.Files[observedPath], h.fs.Perms[observedPath] = []byte("old"), 0o644
+
+		var ops []string
+
+		h.d.remove = func(path string) error {
+			ops = append(ops, "remove "+path)
+
+			return h.fs.Remove(path)
+		}
+		h.d.writeFile = func(path string, data []byte, perm os.FileMode) error {
+			_, exists := h.fs.Files[path]
+			assert.False(t, exists, "書く時点で、前の file が残っている")
+
+			ops = append(ops, "write "+path)
+
+			return h.fs.WriteFile(path, data, perm)
+		}
+
+		require.NoError(t, write(t, h, map[string][]string{"vpc-endpoint": {netEndpointA, netEndpointB}}))
+		assert.Equal(t, []string{"remove " + observedPath, "write " + observedPath}, ops)
+		assert.JSONEq(t, string(observedJSON(t, netEndpointA, netEndpointB)), string(h.fs.Files[observedPath]))
+		assert.Equal(t, os.FileMode(0o600), h.fs.Perms[observedPath])
+	})
+
+	t.Run("前の file を消せなければ、書かずに replica.ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		h := netHarness(t, nil)
+		h.fs.Files[observedPath], h.fs.Perms[observedPath] = []byte("old"), 0o644
+		h.fs.FailRemove = true
+		h.d.writeFile = func(string, []byte, os.FileMode) error {
+			t.Error("消せなかった path へ書いている")
+
+			return nil
+		}
+
+		require.ErrorIs(t, write(t, h, map[string][]string{"vpc-endpoint": {netEndpointA, netEndpointB}}), replica.ErrPrecondition)
+		assert.Equal(t, "old", string(h.fs.Files[observedPath]))
+		assert.Equal(t, os.FileMode(0o644), h.fs.Perms[observedPath])
+	})
+
+	t.Run("見た種類が無ければ、前の file も消さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := netHarness(t, nil)
+		h.fs.Files[observedPath] = []byte("old")
+
+		require.NoError(t, write(t, h, nil))
+		assert.Equal(t, "old", string(h.fs.Files[observedPath]))
 	})
 
 	t.Run("書けなければ replica.ErrPrecondition", func(t *testing.T) {
@@ -1711,6 +1875,11 @@ func Test_job_residue_idKinds(t *testing.T) {
 
 			r[idKey("subnet", netSubnetA)] = rejected("InvalidVpcID.NotFound", "DescribeSubnets")
 		}, replica.ErrAWS},
+		"記録の VPC の名指しが、その種類の NotFound の code で、別の操作の名前で拒まれる": {func(t *testing.T, r map[string]replicatest.Result) {
+			t.Helper()
+
+			r[idKey("vpc", netVPC)] = rejected("InvalidVpcID.NotFound", "DescribeSubnets")
+		}, replica.ErrAWS},
 		"記録の ID の名指しが、NotFound でない理由で拒まれる": {func(t *testing.T, r map[string]replicatest.Result) {
 			t.Helper()
 
@@ -1757,6 +1926,45 @@ func Test_job_residue_idKinds(t *testing.T) {
 		assert.True(t, strings.HasSuffix(out, "⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない\n診断: kind=residue; resource=vpc-endpoint; count=0\n"), out)
 		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "--vpc-endpoint-ids")
 	})
+
+	for name, stale := range map[string]func(h *harness){
+		"前の run の一覧": func(h *harness) {
+			h.fs.Files[observedPath] = []byte(strings.Replace(string(observedJSON(t, netEndpointA, netEndpointB)), netRun, netPast, 1))
+		},
+		"この run の値の一覧": func(h *harness) { h.fs.Files[observedPath] = observedJSON(t, netEndpointA, netEndpointB) },
+		"読めない一覧":       func(h *harness) { h.fs.FailRead[observedPath] = true },
+		"JSON でない一覧":   func(h *harness) { h.fs.Files[observedPath] = []byte("x") },
+	} {
+		t.Run("所属で見分ける種類を宣言しない usecase は、作業ディレクトリに"+name+"が残っていても、読まずに照合する", func(t *testing.T) {
+			t.Parallel()
+
+			h := netHarness(t, map[string]replicatest.Result{
+				tagKey("vpc"): netList(t, "vpc"), idKey("vpc", netVPC): rejected(ec2Calls["vpc"].notFound[0], ec2Calls["vpc"].operation),
+			})
+			h.fs.Files[netRecordPath] = []byte(toJSON(t, vpcOnlyRecord()))
+			h.fs.Files[netPresent] = []byte("0\n")
+			stale(h)
+
+			readFile := h.d.readFile
+			h.d.readFile = func(path string) ([]byte, error) {
+				assert.NotEqual(t, observedPath, path)
+
+				return readFile(path)
+			}
+
+			var out bytes.Buffer
+
+			o := awsOpts("residue")
+			o.run = netRun
+			j := &job{o: o, decl: vpcOnlyDecl(t), d: h.d, r: replica.NewReport(&out)}
+
+			require.NoError(t, j.residue())
+			require.NoError(t, j.r.Result())
+			assertNetPublic(t, out.String())
+			assert.Equal(t, "✅ 名指しの読み取り・run の tag・VPC の所属のどれにも残っていない\n診断: kind=residue; resource=vpc; count=0\n", out.String())
+			assert.Equal(t, []string{tagKey("vpc"), idKey("vpc", netVPC)}, h.aws.Calls)
+		})
+	}
 
 	t.Run("正の対照が見た ID の一覧を読めなければ、aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
 		t.Parallel()

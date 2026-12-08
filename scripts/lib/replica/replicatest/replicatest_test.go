@@ -60,6 +60,24 @@ func TestFakeAWS_Run(t *testing.T) {
 		assert.Equal(t, []string{"s3api head-object --bucket b --key k --region r"}, f.Calls)
 	})
 
+	t.Run("引数の列を、境界を保ったまま CallArgs に控え、呼び出し元の slice の書き換えに引きずられない", func(t *testing.T) {
+		t.Parallel()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"s3api head-object b": {Out: "x"}, "kms list-keys": {Out: "y"}})
+
+		first := []string{"s3api", "head-object", "--bucket", "b", "--query", "a b", ""}
+		_, err := f.Run(first...)
+		require.NoError(t, err)
+
+		first[3] = "changed"
+
+		_, err = f.Run("kms", "list-keys")
+		require.NoError(t, err)
+
+		assert.Equal(t, [][]string{{"s3api", "head-object", "--bucket", "b", "--query", "a b", ""}, {"kms", "list-keys"}}, f.CallArgs)
+		assert.Equal(t, []string{"s3api head-object --bucket b --query a b ", "kms list-keys"}, f.Calls)
+	})
+
 	t.Run("key の flag は、どれも値を key に入れる", func(t *testing.T) {
 		t.Parallel()
 

@@ -910,6 +910,26 @@ func Test_checkRecorded(t *testing.T) {
 		assert.Equal(t, "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=11\n", out)
 	})
 
+	t.Run("照らす名前と鍵が記録に無ければ（ID で見分ける種類だけの宣言）、通った行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, inv := range map[string]inventory{"VPC が見える": {tagged: map[string][]ec2Item{"vpc": items(netVPC)}}, "VPC が消えた": {}} {
+			out, err := runCheck(t, func(r *replica.Report) { checkRecorded(r, vpcOnlyDecl(t), vpcOnlyRecord(), inv, netRun) })
+			require.NoError(t, err, name)
+			assert.Empty(t, out, name)
+		}
+	})
+
+	t.Run("ID で見分ける種類と名前の種類を持つ宣言は、照らした名前の数だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			checkRecorded(r, networkDecl(t), netRecord(), inventory{topics: []string{netTopic}}, netRun)
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "✅ 記録した資源が、すべてこの run の資源として見える\n診断: kind=residue; count=1\n", out)
+	})
+
 	for name, c := range map[string]struct {
 		edit     func(inv *inventory)
 		resource string

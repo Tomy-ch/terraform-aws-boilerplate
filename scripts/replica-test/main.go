@@ -19,7 +19,7 @@
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
 // （`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。使い回した作業ディレクトリに前の run の結果が残っていても、
 // この run で結果を書かなかった段を verdict が通さない。-run-id と -run-attempt を省くと GITHUB_RUN_ID と
-// GITHUB_RUN_ATTEMPT を読む。-role-arn は、宣言の fixture_vars が空の usecase では省ける（渡せば形を見る）。fixture_vars を
+// GITHUB_RUN_ATTEMPT を読む。-role-arn は、宣言の fixture_vars が空の usecase では省ける（渡せば形を見る。空の値では渡せない）。fixture_vars を
 // 持つ usecase で省けば、何も起動せずに2で終える。apply は fixture を作業ディレクトリの local の state で apply し、
 // `terraform output` から記録（作業ディレクトリの record.json）を書く。後の目的は記録を読み、記録が無ければ（apply が
 // 失敗した）、確かめる目的は何も起動せずに2で終え、後片付けの目的は -run から導ける範囲で続け、そのことを出す。
@@ -117,7 +117,6 @@ type deps struct {
 	remove    func(string) error
 	getenv    func(string) string
 	sleep     func(time.Duration)
-	// ciEntries は、リポジトリの ci.mk の入口を読む。
 	ciEntries func(repo string) ([]cientry.Entry, error)
 }
 
@@ -187,7 +186,8 @@ func execute(args []string, stdout io.Writer, d deps) int {
 	return code
 }
 
-// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。
+// parseArgs は、入口と flag を読みます。入口の flag は modeFlags のものに限り、どれも空でないことと形を確かめる。roleFlag は
+// 省けるが、空の値で渡した起動は errUsage にする（省略と、空の値を混ぜない）。
 // project の -run-id と -run-attempt は、省けば getenv の GITHUB_RUN_ID と GITHUB_RUN_ATTEMPT を読む。
 func parseArgs(args []string, getenv func(string) string) (options, error) {
 	if len(args) == 0 {
@@ -215,6 +215,16 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() > 0 {
 		return options{}, errUsage
+	}
+
+	explicitEmptyRole := false
+
+	fs.Visit(func(f *flag.Flag) {
+		explicitEmptyRole = explicitEmptyRole || (f.Name == roleFlag && f.Value.String() == "")
+	})
+
+	if explicitEmptyRole {
+		return options{}, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（空の値は渡せません。要らなければ flag ごと省きます）")
 	}
 
 	if o.mode == "project" {

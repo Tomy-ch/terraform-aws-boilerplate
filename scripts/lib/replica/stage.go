@@ -27,7 +27,7 @@ var (
 	ErrNoChecks = xerrors.New("❌ 段が、確かめを1つも出さずに終えました")
 )
 
-// stepFlags は、段が足せる flag（共通の -decl・-run・-work のほか）。
+// stepFlags は、段が足せる flag（共通の -decl・-run・-work のほか）。Step.Flags はこの中だけを書ける。
 var stepFlags = []string{"region", "resident", "fixture"}
 
 // Tool は、1つの段が起動する道具。
@@ -57,8 +57,8 @@ func (t Tool) only(env Env) Env {
 	return env
 }
 
-// Step は、usecase の検証の中身（probe）の1つの段。Flags は、共通の -decl・-run・-work に足す flag の名前（region・
-// resident・fixture）。ここに無い flag を渡した起動は ErrUsage にする。Tool は、段が起動する道具で、1つの段は terraform か
+// Step は、usecase の検証の中身（probe）の1つの段。Flags は、共通の -decl・-run・-work に足す flag の名前（stepFlags の
+// 中だけ）。ここに無い flag を渡した起動は ErrUsage にする。Tool は、段が起動する道具で、1つの段は terraform か
 // aws のどちらか一方だけを起動する（ADR-0702 決定24）。Run が受ける Stage の Env は、他方の口が塞がっている。
 type Step struct {
 	Flags []string
@@ -127,6 +127,9 @@ func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte
 	return Terraform(s.Env.Terraform, s.Report, s.Args.Work, dir, data, stream, args...)
 }
 
+// fixtureSubcommands は、Stage.FixtureTerraform が起動する terraform のサブコマンド。
+var fixtureSubcommands = []string{"plan", "show", "apply"}
+
 // FixtureOpts は、Stage.FixtureTerraform が、サブコマンドの直後に足す引数の指定。
 type FixtureOpts struct {
 	// State は、`-state=<作業ディレクトリ>/<FixtureState>` を足す。
@@ -139,8 +142,9 @@ type FixtureOpts struct {
 // FixtureData）で terraform を起動し、stdout と終了コードを返します。args の最初はサブコマンドで、opts の引数をその直後に足す。
 //
 // 0 でない終了を error にしない（`plan -detailed-exitcode` の 2 は呼び手が読む）。error を返すのは、起動できなかったときと、
-// 前提が無く何も起動しなかったとき（ErrPrecondition）だけ。前提は、段が -fixture を宣言していること、args がサブコマンドを
-// 持つこと、opts.Vars なら宣言の fixture_vars が空であること（その値は検証の role の ARN から組み、段は ARN を持たない）。
+// 前提が無く何も起動しなかったとき（ErrPrecondition）だけ。前提は、段が -fixture を宣言していること、args の最初が
+// fixtureSubcommands のサブコマンドであること、args のどれも `-chdir` で始まらないこと、opts.Vars なら宣言の fixture_vars が
+// 空であること（その値は検証の role の ARN から組み、段は ARN を持たない）。
 // 出力は公開の面へ出さない。出す行は、呼び手が TFErrors・DiagFields・ExitFields で組む。
 //
 // `-state` は保存した plan に入らないので、plan を保存する起動と、その plan の apply の両方に State が要る。`show` は
@@ -151,6 +155,10 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "段が -fixture を宣言していない")
 	case len(args) == 0:
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "terraform のサブコマンドが無い")
+	case !slices.Contains(fixtureSubcommands, args[0]):
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "terraform のサブコマンドが plan・show・apply のどれでもない")
+	case slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-chdir") }):
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "-chdir は渡せない（terraform は段の -fixture で起動する）")
 	case opts.Vars && len(s.Decl.FixtureVars) > 0:
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "宣言の fixture_vars の値を、段は組めない")
 	}

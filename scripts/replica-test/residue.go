@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -180,9 +181,17 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	},
 }
 
+// topicPartitions は、TopicArn の partition の欄に受ける値。
+var topicPartitions = []string{"aws", "aws-cn", "aws-us-gov"}
+
+// topicNamePattern は、topic の名前の文法（英数字・`-`・`_` の 1 から 256 文字。FIFO の topic は末尾が `.fifo` で、それを含めて
+// 256 文字まで）。
+var topicNamePattern = regexp.MustCompile(`^(?:[A-Za-z0-9_-]{1,256}|[A-Za-z0-9_-]{1,251}\.fifo)$`)
+
 // listTopics は、region の topic の名前（TopicArn の最後の `:` の後ろ）のうち、prefix で始まるものを返します。Topics の欄が
 // 無いか null、続きの頁の欄（在って null のものも）、TopicArn が `arn:<partition>:sns:<region>:<アカウントの ID>:<名前>` の6欄で
-// ない要素は replica.ErrResponse に、aws の失敗はそのまま返す。
+// ない要素、partition が topicPartitions に無いか名前が topicNamePattern に当たらない要素（prefix で絞る前に見る）、同じ
+// TopicArn の重なりは replica.ErrResponse に、aws の失敗はそのまま返す。
 func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
 	raw, err := aws("sns", "list-topics", "--region", region, "--output", "json")
 	if err != nil {
@@ -207,15 +216,24 @@ func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
 
 	var names []string
 
+	seen := map[string]bool{}
+
 	for _, t := range topics {
 		if t.TopicARN == nil {
 			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: TopicArn がありません")
 		}
 
 		a := strings.Split(*t.TopicARN, ":")
-		if len(a) != 6 || a[0] != "arn" || a[1] == "" || a[2] != "sns" || a[3] != region || !replica.AccountPattern.MatchString(a[4]) || a[5] == "" {
+		if len(a) != 6 || a[0] != "arn" || !slices.Contains(topicPartitions, a[1]) || a[2] != "sns" || a[3] != region ||
+			!replica.AccountPattern.MatchString(a[4]) || !topicNamePattern.MatchString(a[5]) {
 			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: TopicArn が、この region の topic の ARN の形でない")
 		}
+
+		if seen[*t.TopicARN] {
+			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: 同じ TopicArn が重なっている")
+		}
+
+		seen[*t.TopicARN] = true
 
 		if strings.HasPrefix(a[5], prefix) {
 			names = append(names, a[5])
@@ -574,7 +592,7 @@ func countPrefix(names []string, prefix string) int {
 
 // checkRecorded は、apply の記録した名前と鍵が、この run の資源として見えることを
 // 確かめます（数だけでなく、記録と列挙の2つの経路の名前を突き合わせる。ADR-0702 決定15）。鍵は Enabled のものだけを
-// 数える。記録の ID は数えない（checkPresentIDs が照らす）。
+// 数える。記録の ID は数えない（checkPresentIDs が照らす）。照らす名前と鍵が記録に1つも無ければ、通った行を出さない。
 func checkRecorded(r *replica.Report, d declaration, rec replica.Record, inv inventory, run string) {
 	missing := map[string]int{}
 
@@ -598,12 +616,12 @@ func checkRecorded(r *replica.Report, d declaration, rec replica.Record, inv inv
 		total += missing[t]
 	}
 
-	if total == 0 {
-		recorded := rec.Count()
-		for _, k := range idKinds(d) {
-			recorded -= len(rec.IDs(k.Name))
-		}
+	recorded := rec.Count()
+	for _, k := range idKinds(d) {
+		recorded -= len(rec.IDs(k.Name))
+	}
 
+	if total == 0 && recorded > 0 {
 		r.OK("記録した資源が、すべてこの run の資源として見える", publicdiag.Field{Name: "kind", Value: "residue"},
 			publicdiag.Field{Name: "count", Value: strconv.Itoa(recorded)})
 	}
@@ -692,7 +710,8 @@ func (j *job) residue() error {
 		recorded = &rec
 	}
 
-	if found && byID {
+	// 所属で見分ける種類を宣言しない usecase は、作業ディレクトリに残った一覧を読まない。
+	if found && slices.ContainsFunc(idKinds(j.decl), func(k replica.Kind) bool { return k.Identity == replica.ByMembership }) {
 		if observed, _, err = j.readObserved(); err != nil {
 			return err
 		}

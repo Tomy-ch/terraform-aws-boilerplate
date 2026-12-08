@@ -80,18 +80,74 @@ func TestReadDeclaration(t *testing.T) {
 	})
 
 	for name, raw := range map[string]string{
-		"JSON でない":          `{`,
-		"空の本文":              ``,
-		"知らない欄":             replaced(t, `"usecase": "state-backend",`, `"usecase": "state-backend", "extra": 1,`),
-		"古い形（present）":      `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase","present":{"s3-bucket":3},"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`,
-		"2つ目の値":             validJSON + `{}`,
-		"形に当たらない値（usecase）": replaced(t, `"usecase": "state-backend"`, `"usecase": "State"`),
+		"JSON でない":               `{`,
+		"空の本文":                   ``,
+		"知らない欄":                  replaced(t, `"usecase": "state-backend",`, `"usecase": "state-backend", "extra": 1,`),
+		"古い形（present）":           `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase","present":{"s3-bucket":3},"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`,
+		"2つ目の値":                  validJSON + `{}`,
+		"形に当たらない値（usecase）":      replaced(t, `"usecase": "state-backend"`, `"usecase": "State"`),
+		"最上位の fixture_vars の重なり": replaced(t, `"fixture_vars": [`, `"fixture_vars": [], "fixture_vars": [`),
+		"最上位の usecase の、同じ値の重なり": replaced(t, `"usecase": "state-backend",`, `"usecase": "state-backend", "usecase": "state-backend",`),
+		"names の要素の name の重なり": replaced(t, `{"name": "sandbox-tfstate", "output": "state_bucket_name"}`,
+			`{"name": "sandbox-x", "name": "sandbox-tfstate", "output": "state_bucket_name"}`),
+		"keys の要素の id_output の重なり": replaced(t, `"id_output": "state_key_id"}`, `"id_output": "x", "id_output": "state_key_id"}`),
+		"種類の delete の重なり":          replaced(t, `"delete": "schedule"`, `"delete": "none", "delete": "schedule"`),
+		"kinds の同じ種類の重なり":          replaced(t, `"kms-key": {`, `"kms-key": {"keys": [{"arn_output": "a", "id_output": "b"}], "delete": "none"}, "kms-key": {`),
+		"residue の要素の state の重なり":  replaced(t, `"state": "PendingDeletion",`, `"state": "Enabled", "state": "PendingDeletion",`),
+		"大文字小文字だけが違う key の重なり":     replaced(t, `"fixture_vars": [`, `"Fixture_Vars": [], "fixture_vars": [`),
 	} {
 		t.Run(name+"は誤り", func(t *testing.T) {
 			t.Parallel()
 
 			_, err := read(t, raw)
 			require.ErrorIs(t, err, ErrDeclaration)
+		})
+	}
+}
+
+func Test_duplicateKey(t *testing.T) {
+	t.Parallel()
+
+	for name, raw := range map[string]string{
+		"最上位の object":          `{"a":1,"a":2}`,
+		"同じ値の重なり":              `{"a":1,"a":1}`,
+		"null の後ろの重なり":         `{"a":null,"a":1}`,
+		"間に別の key を挟む重なり":      `{"a":1,"b":2,"a":3}`,
+		"入れ子の object":          `{"a":{"b":1,"b":2}}`,
+		"配列の要素の object":        `{"a":[{"b":1},{"c":1,"c":2}]}`,
+		"配列の中の配列の object":      `[[{"a":1,"a":2}]]`,
+		"値が object の key の重なり": `{"a":{"x":1},"a":{"y":1}}`,
+		"値が配列の key の重なり":       `{"a":[1],"a":[2]}`,
+		"入れ子の後ろに続く key の重なり":   `{"a":{"x":[{}]},"b":1,"b":2}`,
+		"エスケープで書いた同じ key":      `{"a":1,"\u0061":2}`,
+		"大文字小文字だけが違う key":      `{"count":2,"Count":1}`,
+		"2つ目の値の中の重なり":          `{"a":1}{"b":1,"b":2}`,
+	} {
+		t.Run(name+"は、重なりと読む", func(t *testing.T) {
+			t.Parallel()
+
+			assert.True(t, duplicateKey([]byte(raw)))
+		})
+	}
+
+	for name, raw := range map[string]string{
+		"重なりの無い object":         `{"a":1,"b":2}`,
+		"別の object の同じ key":     `{"a":{"x":1},"b":{"x":1}}`,
+		"配列の別の要素の同じ key":        `[{"a":1},{"a":2}]`,
+		"親と子の同じ key":            `{"a":{"a":{"a":1}}}`,
+		"key と同じ文字列の値":          `{"a":"b","b":"a"}`,
+		"配列の中の、key と同じ文字列の繰り返し": `{"a":["a","a"],"b":["a"]}`,
+		"空の object と配列":         `{"a":{},"b":[],"c":{}}`,
+		"object でない値":           `"a"`,
+		"JSON でない":              `{"a":1,`,
+		"空":                     ``,
+		"形に当たる宣言":               validJSON,
+		"入れ子を閉じた後の、子と同じ名前の key": `{"a":{"b":1},"b":2}`,
+	} {
+		t.Run(name+"は、重なりと読まない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, duplicateKey([]byte(raw)))
 		})
 	}
 }
