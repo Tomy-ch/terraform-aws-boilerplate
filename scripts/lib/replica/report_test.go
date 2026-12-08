@@ -2,12 +2,16 @@ package replica_test
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 )
@@ -22,6 +26,19 @@ func TestReport_OK(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "✅ 確かめた\n診断: kind=residue; resource=kms-key; state=PendingDeletion; count=1\n", out)
 	})
+
+	t.Run("形に当たる文は固定の文に置き換え、診断の行を出さず、確かめに数える", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		r.OK(roleARN+" を確かめた", residueFields("kms-key", "PendingDeletion", 1)...)
+
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		assert.Equal(t, 1, r.Checks())
+	})
 }
 
 func TestReport_Fail(t *testing.T) {
@@ -34,6 +51,20 @@ func TestReport_Fail(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrNG)
 		assert.Equal(t, "❌ 合わない\n", out)
 	})
+
+	t.Run("形に当たる文は固定の文に置き換え、診断の行を出さず、ErrNG でなく ErrUnpublishable にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		r.Fail("111111111111 が合わない", residueFields("kms-key", "PendingDeletion", 1)...)
+
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		require.NotErrorIs(t, r.Result(), replica.ErrNG)
+		assert.Equal(t, 1, r.Checks())
+	})
 }
 
 func TestReport_Note(t *testing.T) {
@@ -45,6 +76,19 @@ func TestReport_Note(t *testing.T) {
 		out, err := runCheck(t, func(r *replica.Report) { r.Note("省いた") })
 		require.NoError(t, err)
 		assert.Equal(t, "⚠️ 省いた\n", out)
+	})
+
+	t.Run("形に当たる文は固定の文に置き換え、ErrUnpublishable にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		r.Note("https://example.invalid/x を省いた")
+
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		assert.Zero(t, r.Checks())
 	})
 }
 
@@ -87,6 +131,48 @@ func TestReport_Line(t *testing.T) {
 		(replica.NewReport(&out)).Line("x", residueFields("s3-object", "", 0)[1:2])
 		assert.Equal(t, "x\n診断: masked=1\n", out.String())
 	})
+
+	for name, text := range map[string]string{
+		"ARN": "❌ " + roleARN + " が拒まれた", "URL": "応答 https://example.invalid/x", "12 桁の数字": "アカウント 111111111111",
+		"種類の ID": "残った vpc-0a1b2c3d", "鍵の ID": "鍵 " + hexKeyID,
+	} {
+		t.Run("形に当たる文（"+name+"）は固定の文に置き換え、字面も診断の行も出さない", func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+
+			r := replica.NewReport(&out)
+			r.Line(text, residueFields("kms-key", "PendingDeletion", 1))
+
+			assert.Equal(t, replica.Withheld+"\n", out.String())
+			require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		})
+	}
+
+	t.Run("伏せた行の後の、当たらない行は、そのまま出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		r.Line("鍵 "+hexKeyID, nil)
+		r.Line("x", replica.ExitFields(1))
+
+		assert.Equal(t, replica.Withheld+"\nx\n診断: kind=core; exit=1\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("文が空の診断の行は、形の検査に通さず、Result を変えない", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out).Guard(thisRun)
+		r.Line("", replica.ExitFields(1))
+
+		assert.Equal(t, "診断: kind=core; exit=1\n", out.String())
+		require.NoError(t, r.Result())
+	})
 }
 
 func TestReport_Result(t *testing.T) {
@@ -109,6 +195,113 @@ func TestReport_Result(t *testing.T) {
 		r.OK("c")
 		require.ErrorIs(t, r.Result(), replica.ErrNG)
 	})
+
+	t.Run("伏せた行が1つでもあれば、Fail を出していても、後に ✅ が続いても ErrUnpublishable", func(t *testing.T) {
+		t.Parallel()
+
+		for name, emit := range map[string]func(r *replica.Report){
+			"Fail の後に伏せる": func(r *replica.Report) { r.Fail("b"); r.Note("鍵 " + hexKeyID); r.OK("c") },
+			"伏せた後に Fail":  func(r *replica.Report) { r.Note("鍵 " + hexKeyID); r.Fail("b") },
+			"伏せるだけ":       func(r *replica.Report) { r.OK("a"); r.Note("鍵 " + hexKeyID) },
+		} {
+			r := replica.NewReport(&bytes.Buffer{})
+			emit(r)
+
+			require.ErrorIs(t, r.Result(), replica.ErrUnpublishable, name)
+			require.NotErrorIs(t, r.Result(), replica.ErrNG, name)
+		}
+	})
+}
+
+func TestReport_Guard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("run の字面を含む文を伏せ、同じ Report を返す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+		require.Same(t, r, r.Guard(thisRun))
+
+		r.OK("複製 " + thisRun + " を確かめた")
+
+		assert.Equal(t, replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("run の字面を含まない文は、そのまま出す", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out).Guard(thisRun)
+		r.OK("複製を確かめた")
+
+		assert.Equal(t, "✅ 複製を確かめた\n", out.String())
+		require.NoError(t, r.Result())
+	})
+
+	t.Run("run を渡していない Report と、空の run を渡した Report は、run の字面を伏せず、ほかの形は伏せる", func(t *testing.T) {
+		t.Parallel()
+
+		for name, guard := range map[string]func(*replica.Report) *replica.Report{
+			"渡していない": func(r *replica.Report) *replica.Report { return r },
+			"空の run": func(r *replica.Report) *replica.Report { return r.Guard("") },
+		} {
+			var out bytes.Buffer
+
+			r := guard(replica.NewReport(&out))
+			r.OK("複製 " + thisRun + " を確かめた")
+			require.NoError(t, r.Result(), name)
+
+			r.Note("鍵 " + hexKeyID)
+			assert.Equal(t, "✅ 複製 "+thisRun+" を確かめた\n"+replica.Withheld+"\n", out.String(), name)
+			require.ErrorIs(t, r.Result(), replica.ErrUnpublishable, name)
+		}
+	})
+}
+
+func TestReport_Conclude(t *testing.T) {
+	t.Parallel()
+
+	withheld := func(r *replica.Report) { r.Note("鍵 " + hexKeyID) }
+	failed := func(r *replica.Report) { r.Fail("合わない") }
+	passed := func(r *replica.Report) { r.OK("合う") }
+
+	for name, c := range map[string]struct {
+		emit func(r *replica.Report)
+		err  error
+		want error
+	}{
+		"error が無く、Fail も無ければ nil":                   {passed, nil, nil},
+		"error が無く、Fail が在れば ErrNG":                  {failed, nil, replica.ErrNG},
+		"error が在れば、Fail が在ってもその error":              {failed, replica.ErrResponse, replica.ErrResponse},
+		"error が在れば、Fail が無くてもその error":              {passed, replica.ErrNG, replica.ErrNG},
+		"伏せた行が在れば、error が無くても ErrUnpublishable":      {withheld, nil, replica.ErrUnpublishable},
+		"伏せた行が在れば、error が ErrNG でも ErrUnpublishable": {withheld, replica.ErrNG, replica.ErrUnpublishable},
+		"伏せた行が在れば、別の error でも ErrUnpublishable":      {withheld, replica.ErrResponse, replica.ErrUnpublishable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := replica.NewReport(&bytes.Buffer{})
+			c.emit(r)
+
+			got := r.Conclude(c.err)
+			if c.want == nil {
+				require.NoError(t, got)
+
+				return
+			}
+
+			require.ErrorIs(t, got, c.want)
+
+			if c.err != nil && !errors.Is(c.want, c.err) {
+				require.NotErrorIs(t, got, c.err)
+			}
+		})
+	}
 }
 
 func TestReport_ExpectDenied(t *testing.T) {
@@ -300,6 +493,146 @@ func TestReport_Absorb(t *testing.T) {
 
 		require.NoError(t, r.Absorb(inner, &buf))
 		require.NoError(t, r.Result())
+	})
+
+	t.Run("行を伏せた Report を足せば、自分が Fail を出していても ErrUnpublishable", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.Note("鍵 " + hexKeyID)
+
+		r := replica.NewReport(&out)
+		r.Fail("先の合わない")
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "❌ 先の合わない\n"+replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("写す行を、受け手の検査（Guard の run）に通し、当たった行だけを固定の文に置き換える", func(t *testing.T) {
+		t.Parallel()
+
+		const run = "itsb1a2b3c"
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("合う", replica.ExitFields(1)...)
+		inner.OK("複製 " + run + " を確かめた")
+		inner.Note("省いた")
+		require.NoError(t, inner.Result())
+
+		r := replica.NewReport(&out).Guard(run)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "✅ 合う\n診断: kind=core; exit=1\n"+replica.Withheld+"\n⚠️ 省いた\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		assert.Equal(t, 2, r.Checks())
+	})
+
+	t.Run("Guard の無い受け手は、run の字面を含む行をそのまま写す", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("複製 " + thisRun + " を確かめた")
+
+		r := replica.NewReport(&out)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "✅ 複製 "+thisRun+" を確かめた\n", out.String())
+		require.NoError(t, r.Result())
+	})
+
+	t.Run("許可の文法に当たる診断の行は、そのまま写す（末尾の改行が無い行も）", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		diag, masked := publicdiag.Format(publicdiag.Field{Name: "kind", Value: "residue"}, publicdiag.Field{Name: "resource", Value: "vpc"}, publicdiag.Field{Name: "count", Value: "2"})
+		require.Zero(t, masked)
+		require.True(t, publicdiag.Valid(diag))
+
+		lines := "合う\n" + diag
+		r := replica.NewReport(&out).Guard(thisRun)
+
+		require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader(lines)))
+		assert.Equal(t, lines, out.String())
+		require.NoError(t, r.Result())
+	})
+
+	for name, diag := range map[string]string{
+		"operation の欄に run の字面": publicdiag.Prefix + "operation=" + thisRun,
+		"file の欄に資源の ID の形":     publicdiag.Prefix + "file=vpc-deadbeef.tf",
+	} {
+		t.Run("許可の文法に当たる診断の行でも、"+name+"を持てば伏せる", func(t *testing.T) {
+			t.Parallel()
+
+			require.True(t, publicdiag.Valid(diag), "この入力は、文法には当たる行でなければ、接頭辞の偽物の確かめと同じになる")
+
+			var out bytes.Buffer
+
+			r := replica.NewReport(&out).Guard(thisRun)
+
+			require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader("合う\n"+diag+"\n")))
+			assert.Equal(t, "合う\n"+replica.Withheld+"\n", out.String())
+			require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+		})
+	}
+
+	t.Run("診断の行の接頭辞を名乗るだけの文は、ほかの行と同じ検査に通す", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("確かめた\n" + publicdiag.Prefix + thisRun)
+
+		r := replica.NewReport(&out).Guard(thisRun)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		assert.Equal(t, "✅ 確かめた\n"+replica.Withheld+"\n", out.String())
+		assert.NotContains(t, out.String(), thisRun)
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("改行で終わらない最後の行も検査し、当たれば固定の文の行にする", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		r := replica.NewReport(&out)
+
+		require.NoError(t, r.Absorb(replica.NewReport(&bytes.Buffer{}), strings.NewReader("合う\n鍵 "+hexKeyID)))
+		assert.Equal(t, "合う\n"+replica.Withheld+"\n", out.String())
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
+	})
+
+	t.Run("溜めた行を読めなければ ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		var out bytes.Buffer
+
+		require.ErrorIs(t, replica.NewReport(&out).Absorb(replica.NewReport(&bytes.Buffer{}), iotest.ErrReader(os.ErrClosed)), replica.ErrPrecondition)
+		assert.Empty(t, out.String())
+	})
+
+	t.Run("行を伏せていない Report を足しても、先に伏せたことを保つ", func(t *testing.T) {
+		t.Parallel()
+
+		var out, buf bytes.Buffer
+
+		inner := replica.NewReport(&buf)
+		inner.OK("合う")
+
+		r := replica.NewReport(&out)
+		r.Note("鍵 " + hexKeyID)
+
+		require.NoError(t, r.Absorb(inner, &buf))
+		require.ErrorIs(t, r.Result(), replica.ErrUnpublishable)
 	})
 
 	t.Run("出力を書けなければ ErrPrecondition", func(t *testing.T) {

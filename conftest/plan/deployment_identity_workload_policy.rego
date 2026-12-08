@@ -42,15 +42,18 @@ policy_suffixes := {
 	"security_tooling": "-ci-apply-security-tooling",
 	"security_tooling_read": "-ci-apply-security-tooling-read",
 	"audit_evidence": "-ci-apply-audit-evidence",
+	"image_registry": "-ci-apply-image-registry",
+	"image_registry_read": "-ci-apply-image-registry-read",
 }
 
 # usecase ごとの組: IAM の名前の接頭辞と、その role を渡してよいサービス。boundary は boundaries の同じ key が持つ。
+# どのサービスにも role を渡さない usecase は passed_to_services を空にする。その接頭辞の role の PassRole は、渡し先が
+# その usecase の一覧に無いので PLAN-AWP-03 が落とす。
 well_formed_usecase(u) if {
 	is_object(u)
 	object.keys(u) == {"prefix", "passed_to_services"}
 	well_formed_prefix(u.prefix)
 	nonempty_strings(u.passed_to_services)
-	count(u.passed_to_services) > 0
 }
 
 # 接頭辞が重なると、名前から usecase を1つに決められない。
@@ -152,7 +155,7 @@ boundary_instances := {c.rc.address |
 
 deny contains msg if {
 	not well_formed
-	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の空でない配列）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
+	msg := "[PLAN-AWP-00] data.policy_plan.deployment_identity.workload が無いか、互いに異なる policy・read_policy・read_policy_2・policy_2・policy_3・security_tooling・security_tooling_read・audit_evidence・image_registry・image_registry_read・boundaries（usecase を key にした address の空でない object）・usecases（boundaries と同じ key の、prefix（小文字で - で終わり、ci- で始まらず、互いに重ならない接頭辞）と passed_to_services（空でない文字列の配列。role を渡さない usecase は空）だけを持つ object）・service_linked_roles（空でない）・account_iam_writes（アカウントの password policy の作成・更新・削除の iam: の Action の配列）・sandbox_account_iam_writes（account alias の作成・削除の iam: の Action の配列。env が sandbox の instance にだけ許す）・apply_only_denies（空でない文字列の配列）だけを持つ形を満たしていないか、deployment_identity.apply_role.policy がありません"
 }
 
 deny contains msg if {

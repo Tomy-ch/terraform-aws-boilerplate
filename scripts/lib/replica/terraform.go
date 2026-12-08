@@ -14,6 +14,15 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
+// fixture の、作業ディレクトリからの相対の名前。driver（scripts/replica-test）と、fixture に terraform を起動する段
+// （Stage.FixtureTerraform）が、同じ state と同じ TF_DATA_DIR を使う。どちらも作業ディレクトリに置き、リポジトリの木へ書かない。
+const (
+	// FixtureState は、fixture の local の state。
+	FixtureState = "replica.tfstate"
+	// FixtureData は、fixture の TF_DATA_DIR。
+	FixtureData = "replica"
+)
+
 // ErrTerraform は、terraform を起動できないか、0 でない終了で終えたことを表します。
 var ErrTerraform = xerrors.New("❌ terraform が失敗しました")
 

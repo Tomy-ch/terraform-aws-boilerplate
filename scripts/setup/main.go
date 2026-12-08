@@ -79,7 +79,7 @@
 // 入口（finops の手順書。-env は finops を配線するメンバーアカウントの env、-region はその workload root の provider の
 // region、-usecase は usecases/ops-notification）:
 //
-//	finops-anomaly-preflight-check  配線の前: そのアカウントに env の ops-notification の Topic が在り、anomaly monitor と subscription が無い（admin は対象の外）
+//	finops-preflight-check  配線の前: そのアカウントに env の ops-notification の Topic が在り、anomaly monitor と subscription と予算が無い（admin は対象の外）
 //
 // 入口（dns-zone の手順書。-env は zone を置くアカウントの env、-zone は zone の名前、-usecase は usecases/dns-zone）:
 //
@@ -476,10 +476,10 @@ var entries = map[string]entry{
 			return checkAccountBaselinePreflight(o, c, t.out)
 		},
 	},
-	"finops-anomaly-preflight-check": {
+	"finops-preflight-check": {
 		terraform: true, needsEnv: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return checkFinopsAnomalyPreflight(o, c, t.out)
+			return checkFinopsPreflight(o, c, t.out)
 		},
 	},
 	"account-baseline-security-contact": {
