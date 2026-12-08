@@ -15,7 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab" }
   name_prefix                  = "tabp-admin"
   env                          = "admin"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -2945,7 +2945,7 @@ run "policy_length_image_registry" {
     env                          = "sandbox"
     bootstrap_read_role          = null
     bootstrap_member_account_ids = {}
-    name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456789a-sandbox"
+    name_prefix                  = "abcdefghijklmnopqrstuvwxyz01234567-sandbox"
     state_bucket_arn             = format("arn:aws-us-gov:s3:::%063d", 1)
     state_key_arn                = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     output_key_arn               = "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
@@ -3008,8 +3008,8 @@ run "policy_length_image_registry" {
   }
 
   assert {
-    condition     = length(aws_iam_role.this["unlock_identity"].name) == 64
-    error_message = "境界の入力で、最も長い role 名が IAM の上限の 64 文字になっていません。"
+    condition     = length(aws_iam_role.this["integration_config"].name) == 64 && alltrue([for r in values(aws_iam_role.this) : length(r.name) <= 64])
+    error_message = "境界の入力で、sandbox の最も長い role 名（Config の検証の role）が IAM の上限の 64 文字になっていません。"
   }
 
   assert {
@@ -3018,8 +3018,8 @@ run "policy_length_image_registry" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.this) == 6
-    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role を含む）の inline policy の数が6つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_role_policy.this) == 7
+    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role と Config の検証の role を含む）の inline policy の数が7つではありません。測る policy を見直してください。"
   }
 
   assert {
@@ -3089,7 +3089,7 @@ run "policy_length_image_registry_aws" {
     env                          = "sandbox"
     bootstrap_read_role          = null
     bootstrap_member_account_ids = {}
-    name_prefix                  = "abcdefghijklmnopqrstuvwxyz0123456789a-sandbox"
+    name_prefix                  = "abcdefghijklmnopqrstuvwxyz01234567-sandbox"
     state_bucket_arn             = format("arn:aws:s3:::%063d", 1)
     state_key_arn                = "arn:aws:kms:ap-southeast-5:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     output_key_arn               = "arn:aws:kms:ap-southeast-5:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab"
@@ -3151,8 +3151,8 @@ run "policy_length_image_registry_aws" {
   }
 
   assert {
-    condition     = length(aws_iam_role.this["unlock_identity"].name) == 64
-    error_message = "境界の入力で、最も長い role 名が IAM の上限の 64 文字になっていません。"
+    condition     = length(aws_iam_role.this["integration_config"].name) == 64 && alltrue([for r in values(aws_iam_role.this) : length(r.name) <= 64])
+    error_message = "境界の入力で、sandbox の最も長い role 名（Config の検証の role）が IAM の上限の 64 文字になっていません。"
   }
 
   assert {
@@ -3161,8 +3161,8 @@ run "policy_length_image_registry_aws" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.this) == 6
-    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role を含む）の inline policy の数が6つではありません。測る policy を見直してください。"
+    condition     = length(aws_iam_role_policy.this) == 7
+    error_message = "sandbox の apply-identity 以外の role（検証と掃除の role と Config の検証の role を含む）の inline policy の数が7つではありません。測る policy を見直してください。"
   }
 
   assert {
@@ -3186,7 +3186,7 @@ run "policy_length_image_registry_aws" {
   }
 
   assert {
-    condition     = one([for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st.Resource if st.Sid == "PublishTopics"]) == ["arn:aws:sns:ap-southeast-5:123456789012:abcdefghijklmnopqrstuvwxyz0123456789a-sandbox-ops-*", "arn:aws:sns:us-east-1:123456789012:abcdefghijklmnopqrstuvwxyz0123456789a-sandbox-ops-*"]
+    condition     = one([for st in jsondecode(aws_iam_policy.boundary["ops-notification"].policy).Statement : st.Resource if st.Sid == "PublishTopics"]) == ["arn:aws:sns:ap-southeast-5:123456789012:abcdefghijklmnopqrstuvwxyz01234567-sandbox-ops-*", "arn:aws:sns:us-east-1:123456789012:abcdefghijklmnopqrstuvwxyz01234567-sandbox-ops-*"]
     error_message = "aws の partition の境界の入力で、us-east-1 の ARN が足されていません。"
   }
 
