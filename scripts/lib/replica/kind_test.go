@@ -12,7 +12,7 @@ import (
 func TestKinds(t *testing.T) {
 	t.Parallel()
 
-	t.Run("公開の行に並べる順で4種類を返す", func(t *testing.T) {
+	t.Run("公開の行に並べる順で9種類を返す", func(t *testing.T) {
 		t.Parallel()
 
 		var names []string
@@ -20,7 +20,41 @@ func TestKinds(t *testing.T) {
 			names = append(names, k.Name)
 		}
 
-		assert.Equal(t, []string{"s3-bucket", "kms-key", "kms-alias", "iam-role"}, names)
+		assert.Equal(t, []string{
+			"s3-bucket", "kms-key", "kms-alias", "iam-role",
+			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
+		}, names)
+	})
+
+	t.Run("空の一覧を受ける種類は、消し方に none だけを持つ（掃除の照合は正の対照を持たない）", func(t *testing.T) {
+		t.Parallel()
+
+		var emptyOK []string
+
+		for _, k := range Kinds() {
+			if k.EmptyOK {
+				emptyOK = append(emptyOK, k.Name)
+
+				assert.Equal(t, []string{DeleteNone}, k.Deletes, k.Name)
+				assert.Equal(t, ByName, k.Identity, k.Name)
+			}
+		}
+
+		assert.Equal(t, []string{"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail"}, emptyOK)
+	})
+
+	t.Run("AccountRegionToken を書けるのは alarm だけ", func(t *testing.T) {
+		t.Parallel()
+
+		var token []string
+
+		for _, k := range Kinds() {
+			if k.Token {
+				token = append(token, k.Name)
+			}
+		}
+
+		assert.Equal(t, []string{"metric-alarm"}, token)
 	})
 
 	t.Run("どの行も、見分け方と消し方を持つ", func(t *testing.T) {
@@ -162,6 +196,60 @@ func regexpMatch(t *testing.T, pattern, s string) bool {
 	require.NoError(t, err)
 
 	return re.MatchString(s)
+}
+
+func TestKind_Form_addedKinds(t *testing.T) {
+	t.Parallel()
+
+	const project = `itae[0-9a-z]{2,12}`
+
+	form := func(t *testing.T, kind string, names ...string) func(string) bool {
+		t.Helper()
+
+		k, ok := LookupKind(kind)
+		require.True(t, ok)
+
+		re := k.Form(project, names, "ap-northeast-1")
+		require.NotNil(t, re)
+
+		return re.MatchString
+	}
+
+	for _, kind := range []string{"log-group", "log-delivery-source", "log-delivery-destination", "cloudtrail-trail"} {
+		t.Run(kind+" は project と後ろの形だけを受け、AccountRegionToken を字面として読む", func(t *testing.T) {
+			t.Parallel()
+
+			match := form(t, kind, "sandbox-audit", "sandbox-{account-region}-x")
+
+			assert.True(t, match("itae1a2b-sandbox-audit"))
+			assert.False(t, match("itae1a2b-sandbox-audit-x"))
+			assert.False(t, match("x-itae1a2b-sandbox-audit"))
+			assert.False(t, match("itsb1a2b-sandbox-audit"))
+			assert.False(t, match("itae1a2b-sandbox-111111111111-ap-northeast-1-an-x"))
+		})
+	}
+
+	t.Run("alarm は、AccountRegionToken の位置に、12桁・region・an の並びだけを受ける", func(t *testing.T) {
+		t.Parallel()
+
+		match := form(t, "metric-alarm", "sandbox-audit-{account-region}-delivery-stalled", "sandbox-audit-cfg-replication-failed")
+
+		assert.True(t, match("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"))
+		assert.True(t, match("itae1a2b-sandbox-audit-cfg-replication-failed"))
+		assert.False(t, match("itae1a2b-sandbox-audit-11111111111-ap-northeast-1-an-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-1111111111111-ap-northeast-1-an-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-11111111111a-ap-northeast-1-an-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-111111111111-us-east-1-an-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-{account-region}-delivery-stalled"))
+		assert.False(t, match("itae1a2b-sandbox-audit-111111111111-apXnortheast-1-an-delivery-stalled"))
+	})
+}
+
+func Test_plainForm(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "p-n", plainForm("p", "n", "r"))
 }
 
 func TestKind_Lead(t *testing.T) {
