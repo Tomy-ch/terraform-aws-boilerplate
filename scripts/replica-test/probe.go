@@ -29,7 +29,7 @@ func (j *job) emptyVersions() error {
 	if !found {
 		j.r.Note("apply の記録が無いので、-run の接頭辞の Bucket を列挙して消す")
 
-		if buckets, err = listNames(j.d.aws, "Buckets", "Name", j.o.run+"-", "s3api", "list-buckets", "--output", "json"); err != nil {
+		if buckets, err = listNames(j.d.aws, "Buckets", "Name", j.o.run+"-", false, "s3api", "list-buckets", "--output", "json"); err != nil {
 			return err
 		}
 	}
