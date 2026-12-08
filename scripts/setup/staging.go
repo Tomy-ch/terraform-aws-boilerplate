@@ -945,7 +945,8 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return nothing
 	}
 
-	s, err := readSandboxSession(c, o.project, decl.breakGlassRole)
+	// 試す要求が在るときは、role が違えばアカウントを読まない。試す要求が無いときは、前提の行を2つとも出すので読む。
+	s, err := readSandboxSession(c, o.project, decl.breakGlassRole, nothing != nil)
 	if err != nil {
 		return err
 	}
@@ -954,13 +955,13 @@ func requireSandboxBreakGlass(o options, plan stagingPlan, c *client, profile st
 		return reportNothingStaged(w, profile, decl, plan, s)
 	}
 
-	// 読めなかった失敗を、前提の不成立（終了コード 1）に化けさせない。
-	if s.accountErr != nil {
-		return s.accountErr
-	}
-
 	if !s.role {
 		return xerrors.Wrap(errPrecondition, "profile "+profile+" の資格情報は break-glass の role "+decl.breakGlassRole+" のセッションではありません")
+	}
+
+	// role が合っていてアカウントの情報を読めなかった失敗を、前提の不成立（終了コード 1）に化けさせない。
+	if s.accountErr != nil {
+		return s.accountErr
 	}
 
 	if !s.account {
@@ -981,8 +982,8 @@ type sandboxSession struct {
 }
 
 // readSandboxSession は、sts get-caller-identity と account get-account-information を読む。sts の失敗は err で、account
-// の失敗は accountErr で返す。
-func readSandboxSession(c *client, project, role string) (sandboxSession, error) {
+// の失敗は accountErr で返す。anyRole が false なら、role が違うと分かった時点で、アカウントを読まずに返す（account は false）。
+func readSandboxSession(c *client, project, role string, anyRole bool) (sandboxSession, error) {
 	s := sandboxSession{want: accountName(project, stagingEnv)}
 
 	var caller struct {
@@ -995,6 +996,10 @@ func readSandboxSession(c *client, project, role string) (sandboxSession, error)
 
 	m := assumedRoleARN.FindStringSubmatch(caller.Arn)
 	s.role = m != nil && m[1] == role
+
+	if !s.role && !anyRole {
+		return s, nil
+	}
 
 	var account struct {
 		Name  string `json:"AccountName"`
