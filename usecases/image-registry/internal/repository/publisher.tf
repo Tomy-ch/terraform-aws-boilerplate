@@ -58,7 +58,15 @@ resource "aws_iam_role" "publisher" {
   #checkov:skip=CKV_AWS_393:Checkov は immutable 形式の sub（repo:<owner>@<id>/<repo>@<id>）を repo の形と認めない。同じ不変条件は conftest/plan の PLAN-PUBTRUST-06・08 が見る。撤回: Checkov がその形を認めたとき
   name                 = var.publisher_role_name
   max_session_duration = 3600
+  permissions_boundary = var.permissions_boundary_arn
   assume_role_policy   = local.publisher_trust
+
+  lifecycle {
+    precondition {
+      condition     = startswith(var.permissions_boundary_arn, "arn:${local.partition}:iam::${local.account}:policy/")
+      error_message = "permissions_boundary_arn が、この module と同じアカウントと partition の policy ではありません。"
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "publisher" {

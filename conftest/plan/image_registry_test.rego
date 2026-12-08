@@ -50,15 +50,9 @@ valid_repository_policy := repository_policy([writes_denial, deletion_denial])
 
 role := rc(sprintf("%s.aws_iam_role.publisher", [prefix]), "aws_iam_role", {"name": "tabp-dev-ecr-publish-api"})
 
-scanning(after) := rc("module.image_registry.module.registry_scanning.aws_ecr_registry_scanning_configuration.this", "aws_ecr_registry_scanning_configuration", after)
-
-continuous(filter) := {"scan_type": "ENHANCED", "rule": [{"scan_frequency": "CONTINUOUS_SCAN", "repository_filter": [{"filter": filter, "filter_type": "WILDCARD"}]}]}
-
-valid_scanning := scanning(continuous("tabp-dev/*"))
-
 registry(rcs) := fixture.plan(rcs)
 
-valid := [valid_repository, valid_lifecycle, valid_repository_policy, role, valid_scanning]
+valid := [valid_repository, valid_lifecycle, valid_repository_policy, role]
 
 replace(i, x) := array.concat(array.concat(array.slice(valid, 0, i), [x]), array.slice(valid, i + 1, count(valid)))
 
@@ -67,25 +61,11 @@ test_pass_registry if {
 }
 
 test_violation_declared_address_absent if {
-	fixture.has("[PLAN-ECR-00]", p.deny) with input as registry(array.slice(valid, 0, 4))
-}
-
-test_violation_second_scanning_writer if {
-	other := rc("module.account_baseline.aws_ecr_registry_scanning_configuration.this", "aws_ecr_registry_scanning_configuration", continuous("*"))
-	fixture.has("[PLAN-ECR-01]", p.deny) with input as registry(array.concat(valid, [other]))
-}
-
-test_violation_basic_scanning if {
-	fixture.has("[PLAN-ECR-02]", p.deny) with input as registry(replace(4, scanning(object.union(continuous("tabp-dev/*"), {"scan_type": "BASIC"}))))
-}
-
-test_violation_repository_outside_filter if {
-	fixture.has("[PLAN-ECR-03]", p.deny) with input as registry(replace(4, scanning(continuous("other/*"))))
-}
-
-test_violation_scan_on_push_only if {
-	s := scanning({"scan_type": "ENHANCED", "rule": [{"scan_frequency": "SCAN_ON_PUSH", "repository_filter": [{"filter": "tabp-dev/*", "filter_type": "WILDCARD"}]}]})
-	fixture.has("[PLAN-ECR-03]", p.deny) with input as registry(replace(4, s))
+	every i, k in ["repository", "lifecycle_policy", "repository_policy"] {
+		rcs := array.concat(array.slice(valid, 0, i), array.slice(valid, i + 1, count(valid)))
+		msgs := p.deny with input as registry(rcs)
+		fixture.has(sprintf("[PLAN-ECR-00] %s が入力にありません", [data.policy_plan.image_registry[k]]), msgs)
+	}
 }
 
 test_violation_lifecycle_missing if {
@@ -168,10 +148,6 @@ test_violation_archive_action if {
 	fixture.has("[PLAN-ECR-05]", p.deny) with input as registry(replace(1, lifecycle(lifecycle_doc([r]))))
 }
 
-test_violation_scan_type_unknown if {
-	fixture.has("[PLAN-ECR-02]", p.deny) with input as registry(replace(4, scanning(object.remove(continuous("tabp-dev/*"), ["scan_type"]))))
-}
-
 test_violation_write_deny_on_other_repository if {
 	s := object.union(writes_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"})
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(replace(2, repository_policy([s, deletion_denial])))
@@ -212,4 +188,11 @@ test_pass_two_instances if {
 
 test_violation_write_deny_names_role_of_other_instance if {
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as registry(array.concat(valid, web_rcs("tabp-dev-ecr-publish-api")))
+}
+
+# 層の宣言（conftest/hcl/layer/decl.json の singletons）を差し替えずに読む。registry のスキャンの設定の持ち主が
+# account-baseline だけであることを固定する。image-registry が持ち主に入るか key が消えると、その下に置いた設定を層の検査
+# （LY401）が落とさなくなる。
+test_real_declaration_registry_scanning_owner if {
+	data.layer_decl.singletons.aws_ecr_registry_scanning_configuration == ["account-baseline"]
 }
