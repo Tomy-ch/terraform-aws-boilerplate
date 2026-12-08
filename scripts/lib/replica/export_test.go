@@ -16,6 +16,9 @@ var (
 	Registered     = registered
 	ManagedFlag    = managedFlag
 	HasManagedFlag = hasManagedFlag
+	FlagName       = flagName
+	SavedPlanApply = savedPlanApply
+	Unanchored     = unanchored
 )
 
 func (a Args) Invalid() string { return a.invalid() }
