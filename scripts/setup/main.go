@@ -35,7 +35,8 @@
 //	staging-placement-check 3.7 手順1 の後: 組織の管理アカウントの資格情報で、sandbox のアカウントの親が PolicyStaging で、
 //	                       PolicyStaging に直接付く policy が宣言の一覧と一致する（-usecase）
 //	staging-probe          3.7 手順2: sandbox の break-glass の role の資格情報で、PolicyStaging の SCP の文が拒むべき要求を
-//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る（-usecase）
+//	                       1つずつ打ち、拒まれたかを出す。要求は拒まれなければ何も変えない形に限る。試す文が無ければ要求を
+//	                       打たず、前提と試さない一覧を出して 2 で終わる（-usecase）
 //	ec2-report             3.15 手順1: report の role の資格情報で、EC2 の account status report を始め、ReportId を出す
 //	                       （-usecase。-env か -ou のちょうど1つ）
 //	ec2-report-check       3.15 手順2: ec2-report が出した ReportId の report を、終わるまで待ち、要約を ec2-defaults と突き合わせる
@@ -119,7 +120,7 @@
 // Batch Replication の role の状態、sandbox の break-glass の role のセッションでない資格情報、ec2-impact・ec2-defaults-check の
 // -env のアカウントでない資格情報、output-read-check の permission set の role でない資格情報と足りない -deny-profiles、
 // member-email-update・ec2-report・ec2-impact・ec2-defaults-check の対応表に無い env）、2 がそれ以外（引数の誤り、ほかの入口の宣言に無い
-// env や zone の名前、Config を置かない env、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
+// env や zone の名前、Config を置かない env、PolicyStaging で試す SCP の文が無いこと、入力したメールや連絡先や確認コードの形の誤り、伏せた2回の入力の
 // 不一致、確認の入力の不一致、aws の失敗、読めない応答）。-ids を付けない限り、12桁の数字（アカウント ID）は伏せる。
 package main
 
@@ -432,7 +433,7 @@ var entries = map[string]entry{
 		},
 		terraform: true, sandbox: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
-			return probeStagingPolicies(o, c, t)
+			return probeStagingPolicies(o, stagingProbePlan, c, t)
 		},
 	},
 	"ec2-report": {
@@ -769,7 +770,9 @@ func run(args []string, out io.Writer, d deps) error {
 		case e.account:
 			check = requireAccountCaller
 		case e.sandbox:
-			check = func(c *client, profile string, w io.Writer) error { return requireSandboxBreakGlass(o, c, profile, w) }
+			check = func(c *client, profile string, w io.Writer) error {
+				return requireSandboxBreakGlass(o, stagingProbePlan, c, profile, w)
+			}
 		}
 
 		if err := check(c, profile, out); err != nil {
