@@ -110,7 +110,7 @@ setup-organization-baseline-member-env-secrets:
 setup-organization-baseline-staging-placement-check:
 	$(call SETUP_RUN,staging-placement-check,-usecase "$(SETUP_USECASE)")
 
-.PHONY: setup-organization-baseline-staging-probe ## 3.7 手順2: PolicyStaging の SCP の文が拒むべき要求を1つずつ打ち、拒まれたかを出す（PROFILE=<sandbox の break-glass の role の profile>）
+.PHONY: setup-organization-baseline-staging-probe ## 3.7 手順2: PolicyStaging の SCP の文が拒むべき要求を1つずつ打ち、拒まれたかを出す。試す文が無ければ要求を打たず、前提と試さない一覧を出して 2 で終わる（PROFILE=<sandbox の break-glass の role の profile>）
 setup-organization-baseline-staging-probe:
 	$(call SETUP_RUN,staging-probe,-usecase "$(SETUP_USECASE)")
 
