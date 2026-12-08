@@ -1,9 +1,9 @@
 package plan.security_tooling_test
 
 import data.plan.fixture
-import data.plan.security_tooling_notification as pn
+import data.plan.security_tooling_notification as notif
 
-nd := d.notification
+ndecl := d.notification
 
 n_topic := "arn:aws:sns:ap-northeast-1:123456789012:tabp-security-ops-notification"
 
@@ -14,7 +14,7 @@ n_rule_arn := "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec
 n_queue_url := "https://sqs.ap-northeast-1.amazonaws.com/123456789012/tabp-security-sec-guardduty-dlq"
 
 # usecases/security-tooling/reference の plan と同じ値。
-n_rule := rc(nd.rule, "aws_cloudwatch_event_rule", {
+n_rule := rc(ndecl.rule, "aws_cloudwatch_event_rule", {
 	"name": "tabp-security-sec-guardduty",
 	"event_bus_name": null,
 	"event_pattern": "{\"detail-type\":[\"GuardDuty Finding\"],\"source\":[\"aws.guardduty\"]}",
@@ -23,7 +23,7 @@ n_rule := rc(nd.rule, "aws_cloudwatch_event_rule", {
 	"role_arn": null,
 })
 
-n_target := rc(nd.target, "aws_cloudwatch_event_target", {
+n_target := rc(ndecl.target, "aws_cloudwatch_event_target", {
 	"rule": "tabp-security-sec-guardduty",
 	"target_id": "ops-notification",
 	"arn": n_topic,
@@ -36,7 +36,7 @@ n_target := rc(nd.target, "aws_cloudwatch_event_target", {
 	"retry_policy": [{"maximum_event_age_in_seconds": 86400, "maximum_retry_attempts": 185}],
 })
 
-n_queue := rc(nd.queue, "aws_sqs_queue", {
+n_queue := rc(ndecl.queue, "aws_sqs_queue", {
 	"name": "tabp-security-sec-guardduty-dlq",
 	"fifo_queue": false,
 	"message_retention_seconds": 1209600,
@@ -63,7 +63,7 @@ n_transport := {
 	"Condition": {"Bool": {"aws:SecureTransport": "false"}},
 }
 
-n_queue_policy_with(statements) := rc(nd.queue_policy, "aws_sqs_queue_policy", {
+n_queue_policy_with(statements) := rc(ndecl.queue_policy, "aws_sqs_queue_policy", {
 	"queue_url": n_queue_url,
 	"policy": json.marshal({"Version": "2012-10-17", "Statement": statements}),
 })
@@ -92,7 +92,7 @@ n_key_policy_with(statements) := rc(d.dlq_key_policy, "aws_kms_key_policy", {"po
 
 n_key_policy := n_key_policy_with([n_key_admin, n_reader, n_key_sender, n_key_by_source])
 
-n_alias := rc(nd.key_alias, "aws_kms_alias", {"name": "alias/tabp-security-sec-guardduty-dlq"})
+n_alias := rc(ndecl.key_alias, "aws_kms_alias", {"name": "alias/tabp-security-sec-guardduty-dlq"})
 
 n_count_metrics := {"failed": "FailedInvocations", "dlq-sent": "InvocationsSentToDlq", "dlq-failed": "InvocationsFailedToBeSentToDlq"}
 
@@ -106,7 +106,7 @@ n_common := {
 	"insufficient_data_actions": [n_topic],
 }
 
-n_count_alarm(kind) := rc(nd.alarms[kind], "aws_cloudwatch_metric_alarm", object.union(n_common, {
+n_count_alarm(kind) := rc(ndecl.alarms[kind], "aws_cloudwatch_metric_alarm", object.union(n_common, {
 	"alarm_name": sprintf("tabp-security-sec-guardduty-%s", [kind]),
 	"namespace": "AWS/Events",
 	"metric_name": n_count_metrics[kind],
@@ -128,7 +128,7 @@ n_queries := [
 	{"account_id": null, "expression": null, "id": "succeeded", "label": null, "metric": n_metric("SuccessfulInvocationAttempts"), "period": null, "return_data": false},
 ]
 
-n_rate_alarm := rc(nd.alarms["success-rate"], "aws_cloudwatch_metric_alarm", object.union(n_common, {
+n_rate_alarm := rc(ndecl.alarms["success-rate"], "aws_cloudwatch_metric_alarm", object.union(n_common, {
 	"alarm_name": "tabp-security-sec-guardduty-success-rate",
 	"namespace": null,
 	"metric_name": null,
@@ -164,7 +164,7 @@ n_without(key) := array.concat(valid, [n_parts[k] | some k in n_order; k != key]
 n_valid := n_with({})
 
 n_msgs(rcs) := got if {
-	got := pn.deny with input as fixture.plan(rcs)
+	got := notif.deny with input as fixture.plan(rcs)
 }
 
 n_ids(rcs) := {regex.find_n(`^\[PLAN-SECTOOL-[0-9]+\]`, m, 1)[0] | some m in n_msgs(rcs)}
@@ -172,7 +172,7 @@ n_ids(rcs) := {regex.find_n(`^\[PLAN-SECTOOL-[0-9]+\]`, m, 1)[0] | some m in n_m
 n_declaring(x) := declaration(object.union(object.remove(d, ["notification"]), x))
 
 n_decl_msgs(x) := got if {
-	got := pn.deny with input as fixture.plan(n_valid) with data.policy_plan as n_declaring(x)
+	got := notif.deny with input as fixture.plan(n_valid) with data.policy_plan as n_declaring(x)
 }
 
 n_only(key, attr, value, id) if {
@@ -182,7 +182,7 @@ n_only(key, attr, value, id) if {
 }
 
 test_declared_alarm_kinds if {
-	object.keys(nd.alarms) == {"failed", "dlq-sent", "dlq-failed", "success-rate"}
+	object.keys(ndecl.alarms) == {"failed", "dlq-sent", "dlq-failed", "success-rate"}
 }
 
 test_pass_notification_reference_shape if {
@@ -201,18 +201,18 @@ test_violation_notification_declaration_malformed if {
 }
 
 test_violation_notification_declaration_alarm_kinds if {
-	got := n_decl_msgs({"notification": json.patch(nd, [{"op": "remove", "path": "/alarms/success-rate"}])})
+	got := n_decl_msgs({"notification": json.patch(ndecl, [{"op": "remove", "path": "/alarms/success-rate"}])})
 	"[PLAN-SECTOOL-08] 宣言 security_tooling.notification.alarms の種類が、[\"failed\", \"dlq-sent\", \"dlq-failed\", \"success-rate\"] ではありません" in got
 }
 
 test_violation_notification_declaration_alarm_not_string if {
-	got := n_decl_msgs({"notification": json.patch(nd, [{"op": "replace", "path": "/alarms/failed", "value": ""}])})
+	got := n_decl_msgs({"notification": json.patch(ndecl, [{"op": "replace", "path": "/alarms/failed", "value": ""}])})
 	"[PLAN-SECTOOL-08] 宣言 security_tooling.notification.alarms.failed が、空でない文字列ではありません" in got
 }
 
 test_violation_notification_declaration_duplicate_address if {
-	got := n_decl_msgs({"notification": json.patch(nd, [{"op": "replace", "path": "/alarms/dlq-sent", "value": nd.alarms.failed}])})
-	sprintf("[PLAN-SECTOOL-08] 宣言 security_tooling.notification の [\"alarms.dlq-sent\", \"alarms.failed\"] が、同じ address %s を指しています", [nd.alarms.failed]) in got
+	got := n_decl_msgs({"notification": json.patch(ndecl, [{"op": "replace", "path": "/alarms/dlq-sent", "value": ndecl.alarms.failed}])})
+	sprintf("[PLAN-SECTOOL-08] 宣言 security_tooling.notification の [\"alarms.dlq-sent\", \"alarms.failed\"] が、同じ address %s を指しています", [ndecl.alarms.failed]) in got
 }
 
 test_violation_notification_absent if {
@@ -281,7 +281,7 @@ test_violation_notification_key_policy_reader_shape if {
 test_pass_notification_key_policy_reader_follows_declaration if {
 	arn := "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_other-readers_*"
 	rcs := n_with({"key_policy": n_key_policy_with([n_key_admin, n_reader_as(arn), n_key_sender, n_key_by_source])})
-	got := pn.deny with input as fixture.plan(rcs) with data.policy_plan as declaration(object.union(d, {"dlq_reader_permission_set": "other-readers"}))
+	got := notif.deny with input as fixture.plan(rcs) with data.policy_plan as declaration(object.union(d, {"dlq_reader_permission_set": "other-readers"}))
 	count(got) == 0
 }
 
@@ -310,7 +310,7 @@ test_violation_notification_key_policy_senders if {
 test_violation_notification_key_policy_delegation if {
 	n_key_msgs([n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
 	n_key_msgs([n_key_admin, n_key_admin, n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
-	every action in [["kms:DescribeKey", "kms:Decrypt"], "kms:*", ["kms:CreateGrant"], "kms:Describe*", "kms:Decryp?", "s3:GetObject", [], [null]] {
+	every action in [["kms:DescribeKey", "kms:Decrypt"], "kms:*", ["kms:CreateGrant"], "kms:Describe*", "kms:ListKey?", "s3:GetObject", [], [null]] {
 		n_key_msgs([object.union(n_key_admin, {"Action": action}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
 	}
 	n_key_msgs([object.union(n_key_admin, {"Effect": "Deny"}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
@@ -352,7 +352,7 @@ n_us_east_1_msgs(reader_arn) := got if {
 	key := n_key_policy_with([n_key_admin, reader, json.unmarshal(n_use1(json.marshal(n_key_sender))), json.unmarshal(n_use1(json.marshal(n_key_by_source)))])
 	moved := json.unmarshal(n_use1(json.marshal(n_with({"key_policy": key}))))
 	rcs := [x | some i, x0 in moved; x := n_keep_key(i, x0, key)]
-	got := pn.deny with input as fixture.plan(rcs)
+	got := notif.deny with input as fixture.plan(rcs)
 }
 
 # 鍵の Key Policy だけは、リージョンの置き換えの前の文書（読み手の ARN を引数どおりに持つ）を使う。
@@ -373,7 +373,7 @@ test_violation_notification_key_policy_unreadable if {
 }
 
 test_violation_notification_key_policy_declaration if {
-	got := pn.deny with input as fixture.plan(n_valid) with data.policy_plan as declaration(object.remove(d, ["dlq_key_policy", "dlq_reader_permission_set"]))
+	got := notif.deny with input as fixture.plan(n_valid) with data.policy_plan as declaration(object.remove(d, ["dlq_key_policy", "dlq_reader_permission_set"]))
 	got == {
 		"[PLAN-SECTOOL-14] 宣言 security_tooling.dlq_key_policy が無いか、空でない文字列ではありません",
 		"[PLAN-SECTOOL-14] 宣言 security_tooling.dlq_reader_permission_set が無いか、permission set の名前ではありません",
@@ -402,7 +402,7 @@ test_violation_notification_unknown_values if {
 
 test_violation_notification_unknown_in_block if {
 	t := patch(n_target, [{"op": "add", "path": "/change/after_unknown/dead_letter_config", "value": [{"arn": true}]}])
-	sprintf("[PLAN-SECTOOL-08] %s の dead_letter_config が plan で決まりません", [nd.target]) in n_msgs(n_with({"target": t}))
+	sprintf("[PLAN-SECTOOL-08] %s の dead_letter_config が plan で決まりません", [ndecl.target]) in n_msgs(n_with({"target": t}))
 }
 
 test_violation_notification_rule if {
@@ -414,7 +414,7 @@ test_violation_notification_rule if {
 }
 
 test_violation_notification_rule_name if {
-	sprintf("[PLAN-SECTOOL-09] %s の name tabp-security-sec-guardduty2 が、tabp-security-sec-guardduty ではありません", [nd.rule]) in n_msgs(n_with({"rule": with_after(n_rule, "name", "tabp-security-sec-guardduty2")}))
+	sprintf("[PLAN-SECTOOL-09] %s の name tabp-security-sec-guardduty2 が、tabp-security-sec-guardduty ではありません", [ndecl.rule]) in n_msgs(n_with({"rule": with_after(n_rule, "name", "tabp-security-sec-guardduty2")}))
 }
 
 test_violation_notification_rule_pattern if {
@@ -450,7 +450,7 @@ test_violation_notification_target if {
 }
 
 test_violation_notification_target_of_other_rule if {
-	sprintf("[PLAN-SECTOOL-10] %s が、rule tabp-security-sec-guardduty の target ではありません", [nd.target]) in n_msgs(n_with({"target": with_after(n_target, "rule", "other")}))
+	sprintf("[PLAN-SECTOOL-10] %s が、rule tabp-security-sec-guardduty の target ではありません", [ndecl.target]) in n_msgs(n_with({"target": with_after(n_target, "rule", "other")}))
 }
 
 test_violation_notification_second_target if {
@@ -478,14 +478,14 @@ test_violation_notification_queue if {
 }
 
 test_violation_notification_queue_name if {
-	sprintf("[PLAN-SECTOOL-11] %s の name tabp-security-sec-guardduty2-dlq が、tabp-security-sec-guardduty-dlq ではありません", [nd.queue]) in n_msgs(n_with({"queue": with_after(n_queue, "name", "tabp-security-sec-guardduty2-dlq")}))
+	sprintf("[PLAN-SECTOOL-11] %s の name tabp-security-sec-guardduty2-dlq が、tabp-security-sec-guardduty-dlq ではありません", [ndecl.queue]) in n_msgs(n_with({"queue": with_after(n_queue, "name", "tabp-security-sec-guardduty2-dlq")}))
 }
 
 n_policy_msgs(statements) := n_msgs(n_with({"queue_policy": n_queue_policy_with(statements)}))
 
-n_allow_msg := sprintf("[PLAN-SECTOOL-11] %s の Allow が、rule %s を要求元とする EventBridge の sqs:SendMessage の1つではありません", [nd.queue_policy, n_rule_arn])
+n_allow_msg := sprintf("[PLAN-SECTOOL-11] %s の Allow が、rule %s を要求元とする EventBridge の sqs:SendMessage の1つではありません", [ndecl.queue_policy, n_rule_arn])
 
-n_other_msg := sprintf("[PLAN-SECTOOL-11] %s の Allow のほかの文が、TLS でない要求の Deny の1つではありません", [nd.queue_policy])
+n_other_msg := sprintf("[PLAN-SECTOOL-11] %s の Allow のほかの文が、TLS でない要求の Deny の1つではありません", [ndecl.queue_policy])
 
 test_violation_notification_queue_policy_allow if {
 	every s in [
@@ -518,15 +518,15 @@ test_violation_notification_queue_policy_transport if {
 test_violation_notification_queue_policy_unreadable if {
 	every v in ["not json", null] {
 		got := n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", v)}))
-		got == {sprintf("[PLAN-SECTOOL-11] %s の policy が plan で決まらないか、JSON として読めません", [nd.queue_policy])}
+		got == {sprintf("[PLAN-SECTOOL-11] %s の policy が plan で決まらないか、JSON として読めません", [ndecl.queue_policy])}
 	}
 }
 
 test_violation_notification_queue_policy_without_statements if {
-	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
-	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{\"Statement\":{}}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
+	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [ndecl.queue_policy])}
+	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{\"Statement\":{}}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [ndecl.queue_policy])}
 	every v in ["[]", "null", "1"] {
-		n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", v)})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [nd.queue_policy])}
+		n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", v)})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、オブジェクトではありません", [ndecl.queue_policy])}
 	}
 	n_policy_msgs([]) == {n_allow_msg, n_other_msg}
 	n_policy_msgs([n_sender, n_transport, {}]) == {n_other_msg}
@@ -534,10 +534,10 @@ test_violation_notification_queue_policy_without_statements if {
 }
 
 test_violation_notification_queue_policy_statement_not_object if {
-	sprintf("[PLAN-SECTOOL-11] %s の文が、オブジェクトではありません", [nd.queue_policy]) in n_policy_msgs([n_sender, n_transport, "x"])
+	sprintf("[PLAN-SECTOOL-11] %s の文が、オブジェクトではありません", [ndecl.queue_policy]) in n_policy_msgs([n_sender, n_transport, "x"])
 }
 
-n_parent_msg := sprintf("[PLAN-SECTOOL-11] %s が、%s の queue policy であることを、queue_url の値（%s）でも configuration の参照でも確かめられません", [nd.queue_policy, nd.queue, n_queue_url])
+n_parent_msg := sprintf("[PLAN-SECTOOL-11] %s が、%s の queue policy であることを、queue_url の値（%s）でも configuration の参照でも確かめられません", [ndecl.queue_policy, ndecl.queue, n_queue_url])
 
 # 作成の plan。queue の URL は決まらず、configuration の参照で親を見る。
 n_config(refs) := {"root_module": {"module_calls": {"security_tooling": {"module": {"module_calls": {"finding_notification": {"module": {"resources": [
@@ -548,7 +548,7 @@ n_config(refs) := {"root_module": {"module_calls": {"security_tooling": {"module
 n_creating := n_with({"queue_policy": unknown_after(n_queue_policy, "queue_url")})
 
 n_creating_msgs(contents) := got if {
-	got := pn.deny with input as [{"path": "p.json", "contents": object.union({"plan_format_version": "1.2", "resource_changes": n_creating}, contents)}]
+	got := notif.deny with input as [{"path": "p.json", "contents": object.union({"plan_format_version": "1.2", "resource_changes": n_creating}, contents)}]
 }
 
 test_pass_notification_queue_policy_parent_by_configuration if {
@@ -595,7 +595,7 @@ test_violation_notification_count_alarms if {
 
 test_violation_notification_alarms_same_metric if {
 	got := n_msgs(n_with({"dlq-sent": with_after(n_count_alarm("dlq-sent"), "metric_name", "FailedInvocations")}))
-	got == {sprintf("[PLAN-SECTOOL-12] %s の metric_name FailedInvocations が、InvocationsSentToDlq ではありません", [nd.alarms["dlq-sent"]])}
+	got == {sprintf("[PLAN-SECTOOL-12] %s の metric_name FailedInvocations が、InvocationsSentToDlq ではありません", [ndecl.alarms["dlq-sent"]])}
 }
 
 test_violation_notification_rate_alarm if {
@@ -611,7 +611,32 @@ test_violation_notification_rate_alarm if {
 	n_only("success-rate", "unit", "Percent", "[PLAN-SECTOOL-12]")
 }
 
-n_rate_msg := sprintf("[PLAN-SECTOOL-12] %s の式が、rule tabp-security-sec-guardduty の SuccessfulInvocationAttempts と InvocationAttempts の 300 秒の合計の百分率ではありません", [nd.alarms["success-rate"]])
+# 実の Provider の plan は、metric_query の要素の、書かない文字列の欄を空の文字列で出す（reference の mock の plan は null）。
+n_queries_real := [
+	{"account_id": "", "expression": "", "id": "attempts", "label": "", "metric": [object.union(n_metric("InvocationAttempts")[0], {"unit": ""})], "period": null, "return_data": false},
+	{"account_id": "", "expression": "", "id": "succeeded", "label": "", "metric": [object.union(n_metric("SuccessfulInvocationAttempts")[0], {"unit": ""})], "period": null, "return_data": false},
+	{"account_id": "", "expression": "100 * succeeded / attempts", "id": "rate", "label": "成功した試行の割合", "metric": [], "period": null, "return_data": true},
+]
+
+test_pass_notification_rate_queries_in_real_provider_shape if {
+	count(n_msgs(n_with({"success-rate": with_after(n_rate_alarm, "metric_query", n_queries_real)}))) == 0
+}
+
+# 空の文字列を「書いていない」と読むのは、その欄だけである。値の在る欄と、文字列でない欄は、実の形でも落ちる。
+test_violation_notification_rate_queries_in_real_provider_shape if {
+	every qs in [
+		json.patch(n_queries_real, [{"op": "replace", "path": "/0/account_id", "value": "210987654321"}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/0/expression", "value": "attempts"}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/1/metric/0/unit", "value": "Bytes"}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/2/expression", "value": ""}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/0/period", "value": 0}]),
+		json.patch(n_queries_real, [{"op": "replace", "path": "/1/metric/0/stat", "value": ""}]),
+	] {
+		n_msgs(n_with({"success-rate": with_after(n_rate_alarm, "metric_query", qs)})) == {n_rate_msg}
+	}
+}
+
+n_rate_msg := sprintf("[PLAN-SECTOOL-12] %s の式が、rule tabp-security-sec-guardduty の SuccessfulInvocationAttempts と InvocationAttempts の 300 秒の合計の百分率ではありません", [ndecl.alarms["success-rate"]])
 
 test_violation_notification_rate_queries if {
 	every qs in [
@@ -635,25 +660,25 @@ test_violation_notification_rate_queries if {
 
 test_violation_notification_undeclared_in_module if {
 	every x in [
-		rc(concat("", [nd.module, "aws_cloudwatch_event_rule.extra"]), "aws_cloudwatch_event_rule", {"name": "tabp-security-sec-guardduty2"}),
-		rc(concat("", [nd.module, "aws_sqs_queue.extra"]), "aws_sqs_queue", {"name": "tabp-security-sec-guardduty2-dlq"}),
-		rc(concat("", [nd.module, "aws_cloudwatch_metric_alarm.extra"]), "aws_cloudwatch_metric_alarm", {"alarm_name": "outside"}),
-		rc(concat("", [nd.module, "aws_sqs_queue_policy.extra"]), "aws_sqs_queue_policy", {"policy": "{}"}),
-		rc(concat("", [nd.module, "aws_cloudwatch_event_target.extra"]), "aws_cloudwatch_event_target", {"rule": "other", "arn": "arn:aws:sns:ap-northeast-1:123456789012:other"}),
-		rc(concat("", [nd.module, "aws_sqs_queue_redrive_policy.extra"]), "aws_sqs_queue_redrive_policy", {"redrive_policy": "{}"}),
-		rc(concat("", [nd.module, "aws_sqs_queue_redrive_allow_policy.extra"]), "aws_sqs_queue_redrive_allow_policy", {"redrive_allow_policy": "{}"}),
-		rc(concat("", [nd.module, "aws_cloudwatch_composite_alarm.extra"]), "aws_cloudwatch_composite_alarm", {"alarm_name": "x"}),
+		rc(concat("", [ndecl.module, "aws_cloudwatch_event_rule.extra"]), "aws_cloudwatch_event_rule", {"name": "tabp-security-sec-guardduty2"}),
+		rc(concat("", [ndecl.module, "aws_sqs_queue.extra"]), "aws_sqs_queue", {"name": "tabp-security-sec-guardduty2-dlq"}),
+		rc(concat("", [ndecl.module, "aws_cloudwatch_metric_alarm.extra"]), "aws_cloudwatch_metric_alarm", {"alarm_name": "outside"}),
+		rc(concat("", [ndecl.module, "aws_sqs_queue_policy.extra"]), "aws_sqs_queue_policy", {"policy": "{}"}),
+		rc(concat("", [ndecl.module, "aws_cloudwatch_event_target.extra"]), "aws_cloudwatch_event_target", {"rule": "other", "arn": "arn:aws:sns:ap-northeast-1:123456789012:other"}),
+		rc(concat("", [ndecl.module, "aws_sqs_queue_redrive_policy.extra"]), "aws_sqs_queue_redrive_policy", {"redrive_policy": "{}"}),
+		rc(concat("", [ndecl.module, "aws_sqs_queue_redrive_allow_policy.extra"]), "aws_sqs_queue_redrive_allow_policy", {"redrive_allow_policy": "{}"}),
+		rc(concat("", [ndecl.module, "aws_cloudwatch_composite_alarm.extra"]), "aws_cloudwatch_composite_alarm", {"alarm_name": "x"}),
 	] {
-		n_msgs(array.concat(n_valid, [x])) == {sprintf("[PLAN-SECTOOL-13] %s の下の %s が、宣言 security_tooling.notification にありません", [nd.module, x.address])}
+		n_msgs(array.concat(n_valid, [x])) == {sprintf("[PLAN-SECTOOL-13] %s の下の %s が、宣言 security_tooling.notification にありません", [ndecl.module, x.address])}
 	}
 }
 
 test_violation_notification_declared_outside_module if {
-	got := n_decl_msgs({"notification": object.union(nd, {"module": "module.other."})})
+	got := n_decl_msgs({"notification": object.union(ndecl, {"module": "module.other."})})
 	count({m | some m in got; startswith(m, "[PLAN-SECTOOL-13] 宣言した ")}) == 8
 }
 
 test_pass_notification_other_types_in_module if {
-	x := rc(concat("", [nd.module, "aws_cloudwatch_log_group.extra"]), "aws_cloudwatch_log_group", {"name": "x"})
+	x := rc(concat("", [ndecl.module, "aws_cloudwatch_log_group.extra"]), "aws_cloudwatch_log_group", {"name": "x"})
 	count(n_msgs(array.concat(n_valid, [x]))) == 0
 }

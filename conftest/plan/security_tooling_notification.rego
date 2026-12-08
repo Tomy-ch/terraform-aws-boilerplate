@@ -615,12 +615,18 @@ rate_queries := {
 	"attempts": {"expression": null, "return_data": false, "account_id": null, "period": null, "metric": rate_metric("InvocationAttempts")},
 }
 
-metric_shape(m) := {k: object.get(m, k, null) | some k in ["namespace", "metric_name", "dimensions", "stat", "period", "unit"]}
+# metric_query の要素の、書かない文字列の欄（account_id・expression・unit）は、実の Provider の plan では空の文字列で、mock の
+# plan では null で出る。どちらも「書いていない」として比べる。
+unset(v) := null if v == ""
+
+unset(v) := v if v != ""
+
+metric_shape(m) := object.union({k: object.get(m, k, null) | some k in ["namespace", "metric_name", "dimensions", "stat", "period"]}, {"unit": unset(object.get(m, "unit", null))})
 
 query_shape(q) := {
-	"expression": object.get(q, "expression", null),
+	"expression": unset(object.get(q, "expression", null)),
 	"return_data": object.get(q, "return_data", null),
-	"account_id": object.get(q, "account_id", null),
+	"account_id": unset(object.get(q, "account_id", null)),
 	"period": object.get(q, "period", null),
 	"metric": [metric_shape(m) | some m in object.get(q, "metric", [])],
 }
