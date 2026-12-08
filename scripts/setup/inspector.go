@@ -165,7 +165,39 @@ func hasOrgResourcePolicy(c *client) (bool, error) {
 		return true, nil
 	}
 
-	if fields, ok := publicdiag.CLI(err.Error()); ok && xerrors.Is(err, errAWSFailed) && fields[1].Value == resourcePolicyNotFound {
+	if failedWithCode(err, resourcePolicyNotFound) {
+		return false, nil
+	}
+
+	return false, err
+}
+
+// failedWithCode は、err が aws の失敗で、その error code が code か。失敗の文の中に code の語が現れるだけでは true にしない。
+func failedWithCode(err error, code string) bool {
+	fields, ok := publicdiag.CLI(err.Error())
+
+	return ok && xerrors.Is(err, errAWSFailed) && fields[1].Value == code
+}
+
+// hasInspectorRole は、資格情報のアカウントに Inspector の service-linked role が在るか。無いと読むのは、失敗の error code が
+// NoSuchEntity のときだけで、RoleName の違う応答は errAWSResponse。
+func hasInspectorRole(c *client) (bool, error) {
+	var role struct {
+		Role struct {
+			RoleName string `json:"RoleName"`
+		} `json:"Role"`
+	}
+
+	err := c.read(&role, "iam", "get-role", "--role-name", inspectorRole)
+	if err == nil {
+		if role.Role.RoleName != inspectorRole {
+			return false, xerrors.Wrap(errAWSResponse, "iam get-role: "+inspectorRole+" の RoleName がありません")
+		}
+
+		return true, nil
+	}
+
+	if failedWithCode(err, noSuchEntity) {
 		return false, nil
 	}
 
@@ -312,19 +344,9 @@ func checkInspectorPreflight(o options, c *client, w io.Writer) error {
 		r.check(same, fmt.Sprintf("%s の Inspector の委任管理者が %s（%s）だけで ENABLED（今: %s）", region, name, admin.ID, joinOrNone(now)))
 	}
 
-	var role struct {
-		Role struct {
-			RoleName string `json:"RoleName"`
-		} `json:"Role"`
-	}
-
-	hasRole, err := c.readOptional(noSuchEntity, &role, "iam", "get-role", "--role-name", inspectorRole)
+	hasRole, err := hasInspectorRole(c)
 	if err != nil {
 		return err
-	}
-
-	if hasRole && role.Role.RoleName != inspectorRole {
-		return xerrors.Wrap(errAWSResponse, "iam get-role: "+inspectorRole+" の RoleName がありません")
 	}
 
 	r.check(hasRole, "管理アカウントに "+inspectorRole+" が在る")

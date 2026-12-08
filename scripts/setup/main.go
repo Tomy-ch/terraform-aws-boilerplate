@@ -792,6 +792,13 @@ func run(args []string, out io.Writer, d deps) error {
 		return err
 	}
 
+	return runEntry(e, o, profile, out, d)
+}
+
+// runEntry は、入口 e を、profile の資格情報の client で走らせる。
+func runEntry(e entry, o options, profile string, out io.Writer, d deps) error {
+	var err error
+
 	o.readFile, o.getenv, o.gh, o.now, o.sleep = d.readFile, d.getenv, d.gh, d.now, d.sleep
 
 	var org organization

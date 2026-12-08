@@ -1548,6 +1548,14 @@ func Test_stagingProbeWrites(t *testing.T) {
 	write := probe("iam", "delete-role-policy", "--role-name", "a")
 	again := probe("iam", "delete-role-policy", "--role-name", "b")
 
+	t.Run("名指しした読み取りの要求は書き込みに数えず、名指しが無ければ数える", func(t *testing.T) {
+		t.Parallel()
+
+		named := probe("inspector2", "batch-get-account-status", "--account-ids", "x")
+		assert.Equal(t, []string{"iam delete-role-policy"}, stagingProbeWrites([]string{"inspector2 batch-get-account-status"}, []stagingProbe{named, write}, stagingNamesOf(t)))
+		assert.Equal(t, []string{"inspector2 batch-get-account-status", "iam delete-role-policy"}, stagingProbeWrites(nil, []stagingProbe{named, write}, stagingNamesOf(t)))
+	})
+
 	t.Run("読み取りの要求は書き込みに数えない", func(t *testing.T) {
 		t.Parallel()
 

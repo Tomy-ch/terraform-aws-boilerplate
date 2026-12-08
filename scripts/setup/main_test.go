@@ -934,6 +934,50 @@ func Test_newClients(t *testing.T) {
 	})
 }
 
+func Test_runEntry(t *testing.T) {
+	t.Parallel()
+
+	const named = "inspector2 batch-get-account-status"
+
+	reads := func(_ options, c *client, _ *terminal, _ organization) error {
+		var v struct{}
+
+		return c.read(&v, "inspector2", "batch-get-account-status")
+	}
+
+	t.Run("入口の名指しの読み取りが client まで届き、入口がその操作を起動できる", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{named: ok(`{}`)})
+		f.namedReads = []string{named}
+
+		require.NoError(t, runEntry(entry{namedReads: []string{named}, run: reads}, testOptions(), "p", &bytes.Buffer{}, testDeps(f, "", nil)))
+		assert.Equal(t, []string{named}, f.ops())
+	})
+
+	t.Run("名指しを持たない入口は、同じ操作を起動せずに errNotAllowed", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		require.ErrorIs(t, runEntry(entry{run: reads}, testOptions(), "p", &bytes.Buffer{}, testDeps(f, "", nil)), errNotAllowed)
+		assert.Empty(t, f.calls)
+	})
+
+	t.Run("書き込みを持つ入口は、管理アカウントを確かめてから走らせる", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, managementWorld("222222222222", "111111111111"))
+		ran := false
+		e := entry{writes: []string{"ssm put-parameter"}, run: func(options, *client, *terminal, organization) error {
+			ran = true
+
+			return nil
+		}}
+		require.ErrorIs(t, runEntry(e, testOptions(), "p", &bytes.Buffer{}, testDeps(f, "", nil)), errPrecondition)
+		assert.False(t, ran)
+	})
+}
+
 func Test_run(t *testing.T) {
 	t.Parallel()
 

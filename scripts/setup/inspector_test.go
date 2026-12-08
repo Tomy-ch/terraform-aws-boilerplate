@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 const (
@@ -296,6 +298,85 @@ func Test_hasOrgResourcePolicy(t *testing.T) {
 	})
 }
 
+func Test_failedWithCode(t *testing.T) {
+	t.Parallel()
+
+	failed := func(t *testing.T, stderr string) error {
+		t.Helper()
+
+		_, err := testClient(newFakeAWS(t, map[string]awsResult{inspectorGetRole: fail(t, stderr)})).call("", strings.Fields(inspectorGetRole)...)
+		require.ErrorIs(t, err, errAWSFailed)
+
+		return err
+	}
+
+	t.Run("失敗の error code が一致すれば true", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, failedWithCode(failed(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity"))
+	})
+
+	t.Run("失敗の文の中に語が現れるだけなら false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, failedWithCode(failed(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity"), "NoSuchEntity"))
+	})
+
+	t.Run("code を読めない失敗は false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, failedWithCode(failed(t, "NoSuchEntity"), "NoSuchEntity"))
+	})
+
+	t.Run("aws の失敗でない error は、文が同じ形でも false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, failedWithCode(xerrors.New("An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity"))
+	})
+}
+
+func Test_hasInspectorRole(t *testing.T) {
+	t.Parallel()
+
+	has := func(t *testing.T, r awsResult) (bool, error) {
+		t.Helper()
+
+		return hasInspectorRole(testClient(newFakeAWS(t, map[string]awsResult{inspectorGetRole: r})))
+	}
+
+	t.Run("role が在れば true", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`))
+		require.NoError(t, err)
+		assert.True(t, got)
+	})
+
+	t.Run("error code が NoSuchEntity なら false", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: not found"))
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("拒否の詳細に NoSuchEntity が現れても、無いと読まずに errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := has(t, fail(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity"))
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.False(t, got)
+	})
+
+	for name, stdout := range map[string]string{
+		"RoleName の無い応答は": `{"Role":{}}`,
+		"別の role の応答は":    `{"Role":{"RoleName":"AWSServiceRoleForConfig"}}`,
+	} {
+		t.Run(name+" errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := has(t, ok(stdout))
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+}
+
 func Test_inspectorPolicyTypeStatus(t *testing.T) {
 	t.Parallel()
 
@@ -417,6 +498,39 @@ func Test_checkInspectorPreflight(t *testing.T) {
 		}, "\n"), out)
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, calledRegions(f, inspectorListAdmins))
 		assert.Empty(t, f.writes())
+	})
+
+	t.Run("宣言の委任先と、呼び手の partition のリージョンの集合で照合する", func(t *testing.T) {
+		t.Parallel()
+
+		files := inspectorFiles()
+		files[path.Join(testUsecase, delegatedFile)] = strings.Replace(inspectorDelegatedTF, `this["security"]`, `this["log-archive"]`, 1)
+		files[abRegionsPath] = strings.Replace(abRegionsTF, "aws = toset(", `aws-us-gov = toset(["us-gov-west-1", "us-gov-east-1", "us-gov-west-2"])`+"\n\t\taws = toset(", 1)
+
+		f := inspectorWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"111111111111","Arn":"arn:aws-us-gov:iam::111111111111:user/alice"}`)
+		f.responses["organizations list-accounts"] = ok(`{"Accounts":[` + inspectorAccounts + `,{"Id":"333333333333","Name":"tabp-log-archive","State":"ACTIVE"}]}`)
+
+		// 応答は security のアカウントを委任管理者とするので、宣言の委任先（log-archive）とは合わない。
+		out, err := check(t, f, files)
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ Organizations の inspector2.amazonaws.com の委任管理者が tabp-log-archive（333333333333）だけ（今: 222222222222）")
+		assert.Contains(t, out, "# 委任管理者の指定を読むリージョン: 3（us-gov-west-1・us-gov-east-1・us-gov-west-2）")
+
+		for _, region := range []string{"us-gov-west-1", "us-gov-east-1", "us-gov-west-2"} {
+			assert.Contains(t, out, "❌ "+region+" の Inspector の委任管理者が tabp-log-archive（333333333333）だけで ENABLED（今: 222222222222 ENABLED）")
+		}
+
+		assert.Equal(t, []string{"us-gov-west-1", "us-gov-east-1", "us-gov-west-2"}, calledRegions(f, inspectorListAdmins))
+		assert.Equal(t, 4, strings.Count(out, "❌"))
+
+		f.responses[inspectorOrgAdmins] = ok(`{"DelegatedAdministrators":[{"Id":"333333333333"}]}`)
+		f.responses[inspectorListAdmins] = ok(`{"delegatedAdminAccounts":[{"accountId":"333333333333","status":"ENABLED"}]}`)
+
+		out, err = check(t, f, files)
+		require.NoError(t, err)
+		assert.NotContains(t, out, "❌")
+		assert.Equal(t, 6, strings.Count(out, "✅"))
 	})
 
 	t.Run("resource-based policy が在り、型が有効でも、判定せずに出す", func(t *testing.T) {
@@ -558,10 +672,10 @@ func Test_checkInspectorPreflight(t *testing.T) {
 			return fail(t, "An error occurred (AccessDeniedException) when calling the ListDelegatedAdminAccounts operation")
 		}, errAWSFailed},
 		"role の RoleName の無い応答は": {inspectorGetRole, func(*testing.T) awsResult { return ok(`{"Role":{}}`) }, errAWSResponse},
-		"role の読み取りが NoSuchEntity のほかで落ちれば": {inspectorGetRole, func(t *testing.T) awsResult {
+		"role の読み取りが拒まれれば、詳細に NoSuchEntity が現れても": {inspectorGetRole, func(t *testing.T) awsResult {
 			t.Helper()
 
-			return fail(t, "An error occurred (AccessDenied) when calling the GetRole operation")
+			return fail(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity")
 		}, errAWSFailed},
 		"resource-based policy の読み取りが、無いことのほかで落ちれば": {inspectorGetPolicy, func(t *testing.T) awsResult {
 			t.Helper()

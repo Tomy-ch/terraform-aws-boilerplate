@@ -169,6 +169,30 @@ func Test_client_namedReads(t *testing.T) {
 		assert.Empty(t, f.writes())
 	})
 
+	t.Run("偽の aws は、名指しした読み取りを書き込みとして扱わず、書き込みの後の応答へ進めない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{named: ok(`{}`), "ssm get-parameter": ok(`{"v":"before"}`)})
+		f.onWrite(named, map[string]awsResult{"ssm get-parameter": ok(`{"v":"after"}`)})
+
+		c := namedClient(f, named)
+
+		var v struct{ V string }
+		require.NoError(t, c.read(&v, args...))
+		require.NoError(t, c.read(&v, "ssm", "get-parameter"))
+		assert.Equal(t, "before", v.V)
+		assert.Empty(t, f.writes())
+
+		// 名指しが無ければ、同じ操作は書き込みとして数えられ、応答が進む。
+		g := newFakeAWS(t, map[string]awsResult{named: ok(`{}`), "ssm get-parameter": ok(`{"v":"before"}`)})
+		g.onWrite(named, map[string]awsResult{"ssm get-parameter": ok(`{"v":"after"}`)})
+		_, err := testClient(g, named).call("", args...)
+		require.NoError(t, err)
+		require.NoError(t, testClient(g).read(&v, "ssm", "get-parameter"))
+		assert.Equal(t, "after", v.V)
+		assert.Equal(t, []string{named}, g.writes())
+	})
+
 	t.Run("名指しした client は、call からも起動する", func(t *testing.T) {
 		t.Parallel()
 
