@@ -25,6 +25,7 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/requiredchecks"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -255,10 +256,10 @@ func ciStatePaths(state string) (string, string, string) {
 // Bucket、ほかの root の apply の全文は apply の出力の Bucket に置く（.github/workflows/README.md の「apply の job」）。
 func ciOutputBucketKind(mode, root string) string {
 	if mode == ciModeApply && root == "workload" {
-		return "tfapply"
+		return tfoutput.BucketApply
 	}
 
-	return "tfplan"
+	return tfoutput.BucketPlan
 }
 
 // ciPrepareStep は ci-prepare です。値を決められなければ state を書かず、apply の入口なら failure に prepare を書く。
@@ -385,7 +386,7 @@ func ciPrepareState(d deps, stdout io.Writer, mode, project, env, root, profile,
 	if err != nil {
 		return s, err
 	}
-	bucket, err := bucketName(project, env, "tfstate", s.Account, s.Region)
+	bucket, err := bucketName(project, env, tfoutput.BucketState, s.Account, s.Region)
 	if err != nil {
 		return s, err
 	}
