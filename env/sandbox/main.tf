@@ -20,6 +20,16 @@ module "ops_notification" {
   permissions_boundary_arn = local.ops_notification_boundary_arn
 }
 
+module "finops" {
+  source = "../../usecases/finops"
+
+  project                = "tabp"
+  env                    = local.env
+  notification_topic_arn = module.ops_notification.topic_arn
+  monthly_budget_usd     = 65
+  anomaly_threshold_usd  = 65
+}
+
 # 代替の連絡先は個人の情報なので、人が置く parameter にだけ持つ（docs/setup/account-baseline.md）。
 data "aws_ssm_parameter" "security_contact" {
   name = "/tabp/account-baseline/security-contact"

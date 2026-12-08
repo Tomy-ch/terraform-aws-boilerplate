@@ -23,6 +23,13 @@ locals {
   vault_prefix    = "${var.project}-log-archive-audit"
   vault_exception = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::*:role/${var.project}-log-archive-ci-apply" } }
 
+  # security-tooling の構成物の名前。security-tooling の README の固定の名前と security-tooling/ADR-0201 決定1 の名前に揃える。
+  organization_trail_name = "${var.project}-organization"
+  detection_prefix        = "${var.project}-security-sec-cloudtrail-logs"
+  guardduty_notification  = "${var.project}-security-sec-guardduty"
+  # 例外は名前だけでなく security のアカウントの ID で限る（security-tooling/ADR-0201 決定2）。
+  detection_exception = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::${aws_organizations_account.this["security"].id}:role/${var.project}-security-ci-apply" } }
+
   service_control_policies = {
     deny-leave-and-close = {
       description = "メンバーが組織から離脱することと、アカウントを閉じることを拒む。"
@@ -92,6 +99,191 @@ locals {
         ]
         Resource = "*"
       }]
+    }
+    # 中身は security-tooling が決める（security-tooling/ADR-0201）。
+    deny-detection-stop = {
+      description = "組織の検知を止めることと隠すことを、security の CI の apply の role の外に拒む。"
+      statements = [
+        {
+          Sid    = "DenyGuardDutyChange"
+          Effect = "Deny"
+          Action = [
+            "guardduty:CreateDetector",
+            "guardduty:CreateFilter",
+            "guardduty:CreateIPSet",
+            "guardduty:CreateTrustedEntitySet",
+            "guardduty:DeleteDetector",
+            "guardduty:DeleteMembers",
+            "guardduty:DisassociateFromAdministratorAccount",
+            "guardduty:DisassociateFromMasterAccount",
+            "guardduty:DisassociateMembers",
+            "guardduty:StopMonitoringMembers",
+            "guardduty:UpdateDetector",
+            "guardduty:UpdateFilter",
+            "guardduty:UpdateIPSet",
+            "guardduty:UpdateMalwareScanSettings",
+            "guardduty:UpdateMemberDetectors",
+            "guardduty:UpdateOrganizationConfiguration",
+            "guardduty:UpdateTrustedEntitySet",
+          ]
+          Resource  = "*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenyInspectorChange"
+          Effect = "Deny"
+          Action = [
+            "inspector2:CreateFilter",
+            "inspector2:Disable",
+            "inspector2:DisassociateMember",
+            "inspector2:Enable",
+            "inspector2:UpdateConfiguration",
+            "inspector2:UpdateEc2DeepInspectionConfiguration",
+            "inspector2:UpdateFilter",
+            "inspector2:UpdateOrgEc2DeepInspectionConfiguration",
+            "inspector2:UpdateOrganizationConfiguration",
+          ]
+          Resource  = "*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenySecurityHubChange"
+          Effect = "Deny"
+          Action = [
+            "securityhub:BatchDisableStandards",
+            "securityhub:BatchUpdateAutomationRules",
+            "securityhub:BatchUpdateStandardsControlAssociations",
+            "securityhub:CreateAutomationRule",
+            "securityhub:CreateFindingAggregator",
+            "securityhub:DeleteConfigurationPolicy",
+            "securityhub:DeleteFindingAggregator",
+            "securityhub:DeleteMembers",
+            "securityhub:DisableImportFindingsForProduct",
+            "securityhub:DisableSecurityHub",
+            "securityhub:DisassociateFromAdministratorAccount",
+            "securityhub:DisassociateFromMasterAccount",
+            "securityhub:DisassociateMembers",
+            "securityhub:EnableSecurityHub",
+            "securityhub:StartConfigurationPolicyDisassociation",
+            "securityhub:UpdateConfigurationPolicy",
+            "securityhub:UpdateFindingAggregator",
+            "securityhub:UpdateOrganizationConfiguration",
+            "securityhub:UpdateSecurityControl",
+            "securityhub:UpdateSecurityHubConfiguration",
+            "securityhub:UpdateStandardsControl",
+          ]
+          Resource  = "*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid       = "DenyConfigAggregatorChange"
+          Effect    = "Deny"
+          Action    = ["config:DeleteConfigurationAggregator", "config:PutConfigurationAggregator"]
+          Resource  = "*"
+          Condition = local.detection_exception
+        },
+        {
+          # 例外を置かない（security-tooling/ADR-0201 決定3）。
+          Sid      = "DenyOrganizationTrailStop"
+          Effect   = "Deny"
+          Action   = ["cloudtrail:DeleteTrail", "cloudtrail:StopLogging"]
+          Resource = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}"
+        },
+        {
+          Sid       = "DenyOrganizationTrailChange"
+          Effect    = "Deny"
+          Action    = ["cloudtrail:PutEventSelectors", "cloudtrail:PutInsightSelectors", "cloudtrail:UpdateTrail"]
+          Resource  = "arn:aws:cloudtrail:*:*:trail/${local.organization_trail_name}"
+          Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenyTrailLogChange"
+          Effect = "Deny"
+          Action = [
+            "logs:AssociateKmsKey",
+            "logs:DeleteDataProtectionPolicy",
+            "logs:DeleteLogGroup",
+            "logs:DeleteLogStream",
+            "logs:DeleteMetricFilter",
+            "logs:DeleteRetentionPolicy",
+            "logs:DisassociateKmsKey",
+            "logs:PutDataProtectionPolicy",
+            "logs:PutLogGroupDeletionProtection",
+            "logs:PutMetricFilter",
+            "logs:PutRetentionPolicy",
+            "logs:PutTransformer",
+          ]
+          Resource  = "arn:aws:logs:*:*:log-group:${local.detection_prefix}*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid       = "DenyTrailAlarmChange"
+          Effect    = "Deny"
+          Action    = ["cloudwatch:DeleteAlarms", "cloudwatch:DisableAlarmActions", "cloudwatch:PutAlarmMuteRule", "cloudwatch:PutMetricAlarm"]
+          Resource  = "arn:aws:cloudwatch:*:*:alarm:${local.detection_prefix}*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid       = "DenyTrailKeyChange"
+          Effect    = "Deny"
+          Action    = ["kms:DisableKey", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion"]
+          Resource  = "arn:aws:kms:*:*:key/*"
+          Condition = merge(local.detection_exception, { "ForAnyValue:StringLike" = { "kms:ResourceAliases" = "alias/${local.detection_prefix}*" } })
+        },
+        {
+          Sid       = "DenyTrailAliasChange"
+          Effect    = "Deny"
+          Action    = ["kms:DeleteAlias", "kms:UpdateAlias"]
+          Resource  = "arn:aws:kms:*:*:alias/${local.detection_prefix}*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenyTrailRoleChange"
+          Effect = "Deny"
+          Action = [
+            "iam:AttachRolePolicy",
+            "iam:DeleteRole",
+            "iam:DeleteRolePermissionsBoundary",
+            "iam:DeleteRolePolicy",
+            "iam:DetachRolePolicy",
+            "iam:PutRolePermissionsBoundary",
+            "iam:PutRolePolicy",
+            "iam:UpdateAssumeRolePolicy",
+          ]
+          Resource  = "arn:aws:iam::*:role/${local.detection_prefix}*"
+          Condition = local.detection_exception
+        },
+        {
+          Sid    = "DenyGuardDutyNotificationChange"
+          Effect = "Deny"
+          Action = [
+            "cloudwatch:DeleteAlarms",
+            "cloudwatch:DisableAlarmActions",
+            "cloudwatch:PutAlarmMuteRule",
+            "cloudwatch:PutMetricAlarm",
+            "events:DeleteRule",
+            "events:DisableRule",
+            "events:PutRule",
+            "events:PutTargets",
+            "events:RemoveTargets",
+            "iam:AttachRolePolicy",
+            "iam:DeleteRole",
+            "iam:DeleteRolePermissionsBoundary",
+            "iam:DeleteRolePolicy",
+            "iam:DetachRolePolicy",
+            "iam:PutRolePermissionsBoundary",
+            "iam:PutRolePolicy",
+            "iam:UpdateAssumeRolePolicy",
+          ]
+          Resource = [
+            "arn:aws:cloudwatch:*:*:alarm:${local.guardduty_notification}-*",
+            "arn:aws:events:*:*:rule/${local.guardduty_notification}",
+            "arn:aws:events:*:*:rule/${local.guardduty_notification}-*",
+            "arn:aws:iam::*:role/${local.guardduty_notification}-fwd",
+          ]
+          Condition = local.detection_exception
+        },
+      ]
     }
     # 中身は account-baseline が決める（account-baseline/ADR-0201）。
     deny-baseline-stop = {
@@ -428,7 +620,9 @@ locals {
   # 付け先。新しい policy は PolicyStaging で試してから広げる（organization-baseline/ADR-0101）。
   attachments = merge(
     { "deny-leave-and-close/root" = { policy = "deny-leave-and-close", target_id = local.root_id } },
-    { for k in [] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
+    { for k in [
+      "deny-detection-stop",
+    ] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
     { for a in flatten([for p, ous in local.final_targets : [for ou in ous : { policy = p, ou = ou }]]) :
     "${a.policy}/${lower(a.ou)}" => { policy = a.policy, target_id = local.ou_ids[a.ou] } },
     { for p, ous in local.final_targets :
