@@ -145,6 +145,24 @@ func managedFlag(arg string) bool {
 	return slices.Contains(managedFlags, name)
 }
 
+// hasManagedFlag は、args の flag の位置に managedFlags の flag が在るかを返します。`-out` を値と分けて渡した直後の1語は、
+// plan の file の path なので、flag と読まない。
+func hasManagedFlag(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-out" || args[i] == "--out" {
+			i++
+
+			continue
+		}
+
+		if managedFlag(args[i]) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // fixtureSubcommands は、Stage.FixtureTerraform が起動する terraform のサブコマンド。
 var fixtureSubcommands = []string{"plan", "show", "apply"}
 
@@ -178,7 +196,7 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "terraform のサブコマンドが plan・show・apply のどれでもない")
 	case slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-chdir") }):
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "-chdir は渡せない（terraform は段の -fixture で起動する）")
-	case slices.ContainsFunc(args, managedFlag):
+	case hasManagedFlag(args):
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "state と入力の flag は渡せない（opts が決める）")
 	case opts.Vars && len(s.Decl.FixtureVars) > 0:
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "宣言の fixture_vars の値を、段は組めない")

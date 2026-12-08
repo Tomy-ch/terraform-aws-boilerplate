@@ -110,6 +110,7 @@ func TestDuplicateKey(t *testing.T) {
 
 	for name, raw := range map[string]string{
 		"最上位の object":             `{"a":1,"a":2}`,
+		"float64 に収まらない数の後ろの重なり":  `{"n":1e400,"a":[1],"a":[]}`,
 		"同じ値の重なり":                 `{"a":1,"a":1}`,
 		"null の後ろの重なり":            `{"a":null,"a":1}`,
 		"間に別の key を挟む重なり":         `{"a":1,"b":2,"a":3}`,

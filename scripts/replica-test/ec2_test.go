@@ -2524,6 +2524,20 @@ func Test_execute_idKinds(t *testing.T) {
 		})
 	}
 
+	t.Run("present は、結果を置き直せなければ、前の結果の 0 と前の一覧を消してから止まる", func(t *testing.T) {
+		t.Parallel()
+
+		h := netHarness(t, netApplied(t)).proven(t)
+		h.fs.Files[observedPath] = []byte(`{}`)
+		h.fs.FailWrite[netPresent] = true
+
+		_, err, _ := runNet(t, h, "present", (*job).present)
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.NotContains(t, h.fs.Files, netPresent)
+		assert.NotContains(t, h.fs.Files, observedPath)
+		assert.Empty(t, h.aws.Calls)
+	})
+
 	t.Run("空の一覧を受ける種類を持たない宣言（state-backend）の present は、結果も一覧も置き直さない", func(t *testing.T) {
 		t.Parallel()
 

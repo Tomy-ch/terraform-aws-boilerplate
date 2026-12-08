@@ -165,6 +165,8 @@ func DuplicateKey(raw []byte) bool {
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
+	// 数は読み替えない（float64 に収まらない数の手前で走査が止まり、その後ろの重なりを見落とす）。
+	dec.UseNumber()
 
 	var stack []frame
 

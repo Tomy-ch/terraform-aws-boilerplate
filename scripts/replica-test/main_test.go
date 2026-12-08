@@ -355,14 +355,17 @@ func Test_parseArgs_emptyRole(t *testing.T) {
 	none := func(string) string { return "" }
 
 	for name, args := range map[string][]string{
-		"apply に空の -role-arn=":    {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn="},
-		"apply に空の値の -role-arn":   {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", ""},
-		"drift に空の -role-arn=":    {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn="},
-		"destroy に空の -role-arn=":  {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-expect", "clean"},
-		"present に空の -role-arn=":  {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn="},
-		"値の後ろに空の -role-arn= を重ねる": {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn="},
-		"空の -role-arn= の後ろに値を重ねる": {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-role-arn", roleARN},
-		"値・空・値の順に重ねる":             {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn=", "-role-arn", roleARN},
+		"apply に空の -role-arn=":                   {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn="},
+		"apply に空の値の -role-arn":                  {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", ""},
+		"drift に空の -role-arn=":                   {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn="},
+		"destroy に空の -role-arn=":                 {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-expect", "clean"},
+		"present に空の -role-arn=":                 {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn="},
+		"値の後ろに空の -role-arn= を重ねる":                {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn="},
+		"空の -role-arn= の後ろに値を重ねる":                {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-role-arn", roleARN},
+		"値・空・値の順に重ねる":                            {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-role-arn=", "-role-arn", roleARN},
+		"-role-arn を持たない入口（present）に、空の後ろに値を重ねる": {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn=", "-role-arn", roleARN},
+		"-role-arn を持たない入口（present）に、値の後ろに空を重ねる": {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn", roleARN, "-role-arn="},
+		"空の後ろに、形の外の値を重ねる":                        {"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn=", "-role-arn", "x"},
 	} {
 		t.Run(name+"と、error にせず emptyRole に控え、段と -work を返す", func(t *testing.T) {
 			t.Parallel()

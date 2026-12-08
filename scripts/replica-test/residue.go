@@ -651,11 +651,17 @@ func countMissing(want, got []string) int {
 func (j *job) present() error {
 	// residue は、空の一覧を受ける種類の空を、正の対照の結果と見た ID の一覧で裏づける。列挙の前に、前の起動のものを残さない。
 	if declaresEmptyOK(j.decl) {
+		observed := filepath.Join(j.o.work, replica.ObservedFile)
+
 		if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
+			// 書き直せない結果は、前の値のまま残る。前の成功を後の residue が読まないよう、結果と一覧を消すことを試みる。
+			_ = j.d.remove(filepath.Join(j.o.work, replica.ResultsDir, replica.StepPresent))
+			_ = j.d.remove(observed)
+
 			return err
 		}
 
-		if err := j.d.remove(filepath.Join(j.o.work, replica.ObservedFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := j.d.remove(observed); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
 		}
 	}

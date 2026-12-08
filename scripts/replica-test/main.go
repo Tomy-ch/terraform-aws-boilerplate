@@ -241,9 +241,15 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 		}
 	}
 
+	// 空の値を1回でも受けた roleFlag は、最後の値に依らず、run が使い方の誤りにする。段の結果を書ける options を返すため、
+	// 最後の値の有無と形を、ここでは見ない。
+	if o.emptyRole {
+		o.roleARN = ""
+	}
+
 	for name, p := range values {
 		listed := slices.Contains(required, name)
-		if name == roleFlag && listed && *p == "" {
+		if name == roleFlag && (o.emptyRole || (listed && *p == "")) {
 			continue
 		}
 
