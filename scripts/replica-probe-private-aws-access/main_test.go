@@ -436,6 +436,32 @@ func Test_steps(t *testing.T) {
 
 		return endpointList(t, m)
 	}
+	// straySubnet は、別の VPC に在る、予備の subnet の要素。
+	straySubnet := func(t *testing.T) replicatest.Result {
+		t.Helper()
+
+		m := spareSubnetItem()
+		m["VpcId"], m["SubnetArn"] = otherVPC, strayARN
+
+		return subnetList(t, m)
+	}
+	strayRoute := func(t *testing.T) replicatest.Result {
+		t.Helper()
+
+		m := spareRouteItem()
+		m["VpcId"], m["OwnerId"] = otherVPC, strayAccount
+
+		return routeTableList(t, m)
+	}
+	// strayService は、名指していない service の要素。
+	strayService := func(t *testing.T) replicatest.Result {
+		t.Helper()
+
+		m := serviceDetail("Interface", spareZone)
+		m["ServiceName"], m["ServiceId"], m["Owner"] = "com.amazonaws.vpce.ap-northeast-1.vpce-svc-0f00000000000000f", strayEndpoint, strayAccount
+
+		return serviceList(t, m)
+	}
 	strayCaller := replicatest.Result{Out: `{"Account":"` + account + `","Arn":"` + strayARN + `"}`}
 	strayPlan := func(t *testing.T) string {
 		t.Helper()
@@ -452,6 +478,9 @@ func Test_steps(t *testing.T) {
 		wrongCaller = "sts get-caller-identity: ❌ aws の応答を読めません\n"
 		noTargets   = "oob-inject が書き換えた endpoint の ID を読めない: ❌ 前提が無いので、この目的の道具を起動しません\n"
 		noPlanID    = "terraform show -json: endpoint の id か、関連付けの欄を読めない: ❌ aws の応答を読めません\n"
+		wrongSubnet = "ec2 describe-subnets: ❌ aws の応答を読めません\n"
+		wrongRoute  = "ec2 describe-route-tables: ❌ aws の応答を読めません\n"
+		wrongZones  = "ec2 describe-vpc-endpoint-services: 名指した service でない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない: ❌ aws の応答を読めません\n"
 	)
 
 	// wantOut は、ケースごとの、公開の出力の全文（先に出る確かめの行と、最後の固定の文の行）。
@@ -472,6 +501,9 @@ func Test_steps(t *testing.T) {
 		"alarm: 名指していない名前の alarm":                                "cloudwatch describe-alarms: AlarmName が、名指した名前でないか、重なっている: ❌ aws の応答を読めません\n",
 		"deny: Arn のアカウントが違う呼び手":                                 wrongCaller,
 		"oob-inject: 別の VPC の endpoint":                          wrongVPC,
+		"oob-inject: 別の VPC の予備の subnet":                         wrongSubnet,
+		"oob-inject: 別の VPC の予備の Route Table":                    wrongRoute,
+		"oob-inject: 名指していない endpoint service":                   wrongZones,
 		"oob-plan: ID の形の外の値を持つ ID の file（terraform を起動しない）":     noTargets,
 		"oob-restore: 前の run の名前を持つ ID の file（terraform を起動しない）": noTargets,
 		"oob-plan: 変更の前の id が文字列でない show":                        noPlanID,
@@ -505,8 +537,11 @@ func Test_steps(t *testing.T) {
 			m["logs"]["AlarmName"] = pastRun + "-sandbox-vpce-logs-packets-dropped"
 			h.aws.Responses[kAlarms()] = alarmList(t, m)
 		}, nil, []string{kCaller, kEndpoints, kAlarms()}, replica.ErrResponse},
-		"deny: Arn のアカウントが違う呼び手":        {"deny", func(_ *testing.T, h *harness) { h.aws.Responses[kCaller] = strayCaller }, nil, []string{kCaller}, replica.ErrResponse},
-		"oob-inject: 別の VPC の endpoint": {"oob-inject", func(t *testing.T, h *harness) { h.aws.Responses[kEndpoints] = strayEps(t) }, nil, []string{kEndpoints}, replica.ErrResponse},
+		"deny: Arn のアカウントが違う呼び手":               {"deny", func(_ *testing.T, h *harness) { h.aws.Responses[kCaller] = strayCaller }, nil, []string{kCaller}, replica.ErrResponse},
+		"oob-inject: 別の VPC の endpoint":        {"oob-inject", func(t *testing.T, h *harness) { h.aws.Responses[kEndpoints] = strayEps(t) }, nil, []string{kEndpoints}, replica.ErrResponse},
+		"oob-inject: 別の VPC の予備の subnet":       {"oob-inject", func(t *testing.T, h *harness) { h.aws.Responses[kSpareSubnet] = straySubnet(t) }, nil, []string{kEndpoints, kSpareSubnet}, replica.ErrResponse},
+		"oob-inject: 別の VPC の予備の Route Table":  {"oob-inject", func(t *testing.T, h *harness) { h.aws.Responses[kSpareRoute] = strayRoute(t) }, nil, []string{kEndpoints, kSpareSubnet, kSpareRoute}, replica.ErrResponse},
+		"oob-inject: 名指していない endpoint service": {"oob-inject", func(t *testing.T, h *harness) { h.aws.Responses[kLogsService] = strayService(t) }, nil, []string{kEndpoints, kSpareSubnet, kSpareRoute, kLogsService}, replica.ErrResponse},
 		"oob-plan: ID の形の外の値を持つ ID の file（terraform を起動しない）": {"oob-plan", func(_ *testing.T, h *harness) {
 			h.fs.Files[h.targets()] = []byte(`{"run":"` + thisRun + `","interface":"` + strayARN + `","gateway":"` + strayEndpoint + `"}`)
 		}, nil, nil, replica.ErrPrecondition},

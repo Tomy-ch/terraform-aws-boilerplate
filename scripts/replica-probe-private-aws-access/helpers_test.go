@@ -34,7 +34,10 @@ const (
 	otherVPC     = "vpc-0a000000000000002"
 	subnetA      = "subnet-0a000000000000001"
 	subnetC      = "subnet-0a000000000000002"
+	subnetSpare  = "subnet-0a000000000000003"
+	spareZone    = "ap-northeast-1d"
 	routeTable   = "rtb-0a000000000000001"
+	routeSpare   = "rtb-0a000000000000002"
 	mainRoute    = "rtb-0d000000000000001"
 	appSG        = "sg-0a000000000000001"
 	batchSG      = "sg-0a000000000000002"
@@ -52,6 +55,11 @@ const (
 	kCaller    = "sts get-caller-identity" + tail
 	kDefaultSG = "ec2 describe-security-groups --filters Name=vpc-id,Values=" + vpcID + " Name=group-name,Values=default" + tail
 	kMainRoute = "ec2 describe-route-tables --filters Name=vpc-id,Values=" + vpcID + " Name=association.main,Values=true" + tail
+
+	kSpareSubnet = "ec2 describe-subnets --filters Name=vpc-id,Values=" + vpcID + " Name=subnet-id,Values=" + subnetSpare + tail
+	kSpareRoute  = "ec2 describe-route-tables --filters Name=vpc-id,Values=" + vpcID + " Name=route-table-id,Values=" + routeSpare + tail
+	logsService  = "com.amazonaws.ap-northeast-1.logs"
+	kLogsService = "ec2 describe-vpc-endpoint-services --service-names " + logsService + tail
 )
 
 // endpointIDs は、service ごとの endpoint の ID。
@@ -66,8 +74,8 @@ var groupOf = map[string]string{"ecr.api": imagePullSG, "ecr.dkr": imagePullSG, 
 const declJSON = `{"usecase":"private-aws-access","name_prefix":"itpa","project_max_length":16,"fixture_vars":[],
 "kinds":{
 "vpc":{"id_outputs":["vpc_id"],"delete":"none"},
-"subnet":{"id_outputs":["subnet_a_id","subnet_c_id"],"delete":"none"},
-"route-table":{"id_outputs":["route_table_id"],"delete":"none"},
+"subnet":{"id_outputs":["subnet_a_id","subnet_c_id","subnet_spare_id"],"delete":"none"},
+"route-table":{"id_outputs":["route_table_id","route_table_spare_id"],"delete":"none"},
 "security-group":{"id_outputs":["consumer_app_security_group_id","consumer_batch_security_group_id","endpoint_image_pull_security_group_id",
 "endpoint_log_write_security_group_id","endpoint_secret_read_security_group_id"],"delete":"none"},
 "vpc-endpoint":{"count":5,"delete":"none"},
@@ -121,12 +129,13 @@ func testRecord() replica.Record {
 	return replica.Record{
 		Project: thisRun, Region: region,
 		Resources: map[string][]string{
-			"vpc": {vpcID}, "subnet": {subnetA, subnetC}, "route-table": {routeTable},
+			"vpc": {vpcID}, "subnet": {subnetA, subnetC, subnetSpare}, "route-table": {routeTable, routeSpare},
 			"security-group": {appSG, batchSG, imagePullSG, logWriteSG, secretReadSG},
 			"vpc-endpoint":   {}, "sns-topic": {topicName}, "metric-alarm": alarmNames(),
 		},
 		Outputs: map[string]string{
 			"vpc_id": vpcID, "subnet_a_id": subnetA, "subnet_c_id": subnetC, "route_table_id": routeTable,
+			"subnet_spare_id": subnetSpare, "route_table_spare_id": routeSpare,
 			"consumer_app_security_group_id": appSG, "consumer_batch_security_group_id": batchSG,
 			"endpoint_image_pull_security_group_id": imagePullSG, "endpoint_log_write_security_group_id": logWriteSG,
 			"endpoint_secret_read_security_group_id": secretReadSG, "notify_topic_name": topicName,
@@ -136,6 +145,47 @@ func testRecord() replica.Record {
 
 func tags(run, usecase string) []map[string]string {
 	return []map[string]string{{"Key": "tabp:run", "Value": run}, {"Key": "tabp:usecase", "Value": usecase}}
+}
+
+// spareSubnetItem と spareRouteItem は、この run の、予備の subnet と Route Table の要素。
+func spareSubnetItem() map[string]any {
+	return map[string]any{
+		"SubnetId": subnetSpare, "VpcId": vpcID, "AvailabilityZone": spareZone, "CidrBlock": bodyMark, "Tags": tags(thisRun, "private-aws-access"),
+	}
+}
+
+func spareRouteItem() map[string]any {
+	return map[string]any{"RouteTableId": routeSpare, "VpcId": vpcID, "Associations": []map[string]any{}, "Tags": tags(thisRun, "private-aws-access")}
+}
+
+func subnetList(t *testing.T, items ...map[string]any) replicatest.Result {
+	t.Helper()
+
+	return replicatest.Result{Out: toJSON(t, map[string]any{"Subnets": items})}
+}
+
+func routeTableList(t *testing.T, items ...map[string]any) replicatest.Result {
+	t.Helper()
+
+	return replicatest.Result{Out: toJSON(t, map[string]any{"RouteTables": items})}
+}
+
+// serviceDetail は、型が typ で、zones の AZ に在る、logs の endpoint service の要素。
+func serviceDetail(typ string, zones ...string) map[string]any {
+	if zones == nil {
+		zones = []string{}
+	}
+
+	return map[string]any{
+		"ServiceName": logsService, "ServiceType": []map[string]string{{"ServiceType": typ}}, "AvailabilityZones": zones,
+		"BaseEndpointDnsNames": []string{bodyMark + ".example.invalid"},
+	}
+}
+
+func serviceList(t *testing.T, details ...map[string]any) replicatest.Result {
+	t.Helper()
+
+	return replicatest.Result{Out: toJSON(t, map[string]any{"ServiceNames": []string{logsService}, "ServiceDetails": details})}
 }
 
 // policyDoc は、service の endpoint の、宣言どおりの PolicyDocument。
@@ -282,6 +332,9 @@ func responses(t *testing.T) map[string]replicatest.Result {
 		kMainRoute: {Out: toJSON(t, map[string]any{"RouteTables": []map[string]any{{
 			"RouteTableId": mainRoute, "VpcId": vpcID, "Associations": []map[string]any{{"Main": true}}, "Tags": tags(thisRun, "private-aws-access"),
 		}}})},
+		kSpareSubnet: subnetList(t, spareSubnetItem()),
+		kSpareRoute:  routeTableList(t, spareRouteItem()),
+		kLogsService: serviceList(t, serviceDetail("Interface", "ap-northeast-1a", "ap-northeast-1c", spareZone)),
 	}
 }
 

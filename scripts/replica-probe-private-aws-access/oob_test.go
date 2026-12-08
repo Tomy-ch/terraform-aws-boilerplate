@@ -21,8 +21,10 @@ import (
 )
 
 const (
-	kModifyLogs = "ec2 modify-vpc-endpoint --vpc-endpoint-id vpce-0a000000000000003 --add-security-group-ids " + appSG + " --remove-subnet-ids " + subnetC + tail
-	kModifyS3   = "ec2 modify-vpc-endpoint --vpc-endpoint-id vpce-0a000000000000005 --remove-route-table-ids " + routeTable + tail
+	kModifyLogs = "ec2 modify-vpc-endpoint --vpc-endpoint-id vpce-0a000000000000003 --add-security-group-ids " + appSG +
+		" --add-subnet-ids " + subnetSpare + " --remove-subnet-ids " + subnetC + tail
+	kModifyS3 = "ec2 modify-vpc-endpoint --vpc-endpoint-id vpce-0a000000000000005 --add-route-table-ids " + routeSpare +
+		" --remove-route-table-ids " + routeTable + tail
 
 	planPath    = work + "/oob.tfplan"
 	restorePath = work + "/oob-restore.tfplan"
@@ -38,10 +40,15 @@ func injectedEps(t *testing.T) map[string]map[string]any {
 
 	m := eps(t)
 	m["logs"]["Groups"] = []map[string]string{{"GroupId": logWriteSG}, {"GroupId": appSG}}
-	m["logs"]["SubnetIds"] = []string{subnetA}
-	m["s3"]["RouteTableIds"] = []string{}
+	m["logs"]["SubnetIds"] = []string{subnetA, subnetSpare}
+	m["s3"]["RouteTableIds"] = []string{routeSpare}
 
 	return m
+}
+
+// injectCalls は、oob-inject が、書き込みが通り、最初の読み直しで終えるまでに起動する aws の要求。
+func injectCalls() []string {
+	return []string{kEndpoints, kSpareSubnet, kSpareRoute, kLogsService, kModifyLogs, kModifyS3, kEndpoints}
 }
 
 // injectResponses は、書き込みが通り、読み直すと変えたとおりになっている応答。最初の読み取りは宣言どおり。
@@ -88,7 +95,7 @@ func logsChange() map[string]any {
 	return map[string]any{"address": logsAddr, "type": "aws_vpc_endpoint", "change": map[string]any{
 		"actions": []string{"update"},
 		"before": map[string]any{
-			"id": "vpce-0a000000000000003", "policy": "p", "security_group_ids": []string{appSG, logWriteSG}, "subnet_ids": []string{subnetA},
+			"id": "vpce-0a000000000000003", "policy": "p", "security_group_ids": []string{appSG, logWriteSG}, "subnet_ids": []string{subnetSpare, subnetA},
 			"route_table_ids": []string{}, "network_interface_ids": []string{"eni-1"}, "tags_all": map[string]string{"tabp:run": thisRun},
 			"dns_entry": []map[string]string{{"dns_name": "https://" + bodyMark + ".example.invalid"}},
 		},
@@ -105,7 +112,7 @@ func s3Change() map[string]any {
 	return map[string]any{"address": s3Addr, "type": "aws_vpc_endpoint", "change": map[string]any{
 		"actions": []string{"update"},
 		"before": map[string]any{
-			"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{}, "security_group_ids": []string{}, "subnet_ids": []string{},
+			"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{routeSpare}, "security_group_ids": []string{}, "subnet_ids": []string{},
 		},
 		"after": map[string]any{
 			"id": "vpce-0a000000000000005", "policy": "p", "route_table_ids": []string{routeTable}, "security_group_ids": []string{}, "subnet_ids": []string{},
@@ -198,17 +205,19 @@ func Test_owned(t *testing.T) {
 		tags map[string]string
 		want bool
 	}{
-		"この run の tag の対":   {map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access", "Name": "x"}, true},
-		"別の run の tag":      {map[string]string{"tabp:run": pastRun, "tabp:usecase": "private-aws-access"}, false},
-		"別の usecase の tag":  {map[string]string{"tabp:run": thisRun, "tabp:usecase": "state-backend"}, false},
-		"run の tag の欠け":     {map[string]string{"tabp:usecase": "private-aws-access"}, false},
-		"usecase の tag の欠け": {map[string]string{"tabp:run": thisRun}, false},
-		"tag が無い":           {nil, false},
+		"この run の tag の対":             {map[string]string{"tabp:run": thisRun, "tabp:usecase": "private-aws-access", "Name": "x"}, true},
+		"別の run の tag":                {map[string]string{"tabp:run": pastRun, "tabp:usecase": "private-aws-access"}, false},
+		"この run の名前で始まる、長い run の tag": {map[string]string{"tabp:run": thisRun + "9", "tabp:usecase": "private-aws-access"}, false},
+		"この run の名前の先頭だけの run の tag":  {map[string]string{"tabp:run": thisRun[:len(thisRun)-1], "tabp:usecase": "private-aws-access"}, false},
+		"別の usecase の tag":            {map[string]string{"tabp:run": thisRun, "tabp:usecase": "state-backend"}, false},
+		"run の tag の欠け":               {map[string]string{"tabp:usecase": "private-aws-access"}, false},
+		"usecase の tag の欠け":           {map[string]string{"tabp:run": thisRun}, false},
+		"tag が無い":                     {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			assert.Equal(t, c.want, owned(endpoint{Tags: c.tags}, thisRun))
+			assert.Equal(t, c.want, owned(c.tags, thisRun))
 		})
 	}
 }
@@ -216,14 +225,15 @@ func Test_owned(t *testing.T) {
 func Test_injectedForm(t *testing.T) {
 	t.Parallel()
 
-	t.Run("interface 型は Security Group を1つ足して subnet を1つ外し、gateway 型は Route Table を外す", func(t *testing.T) {
+	t.Run("interface 型は Security Group と予備の subnet を足して2つ目の AZ の subnet を外し、gateway 型は予備の Route Table を足して元の Route Table を外す", func(t *testing.T) {
 		t.Parallel()
 
 		rec := testRecord()
 		iface, gw := injectedForm(rec)
-		assert.Equal(t, association{Subnets: []string{subnetA}, Groups: []string{logWriteSG, appSG}, Routes: []string{}}, iface)
-		assert.Equal(t, association{Subnets: []string{}, Groups: []string{}, Routes: []string{}}, gw)
-		assert.Equal(t, []string{logWriteSG}, declared(rec, "logs").Groups, "宣言の形を書き換えない")
+		assert.Equal(t, association{Subnets: []string{subnetA, subnetSpare}, Groups: []string{logWriteSG, appSG}, Routes: []string{}}, iface)
+		assert.Equal(t, association{Subnets: []string{}, Groups: []string{}, Routes: []string{routeSpare}}, gw)
+		assert.Equal(t, association{Subnets: []string{subnetA, subnetC}, Groups: []string{logWriteSG}, Routes: []string{}}, declared(rec, "logs"), "宣言の形を書き換えない")
+		assert.Equal(t, association{Subnets: []string{}, Groups: []string{}, Routes: []string{routeTable}}, declared(rec, "s3"), "宣言の形を書き換えない")
 	})
 }
 
@@ -707,11 +717,11 @@ func Test_inject(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, res)
 		assert.Equal(t, "✅ logs の endpoint は、帯域外に変えたとおりの関連付けで available\n✅ s3 の endpoint は、帯域外に変えたとおりの関連付けで available\n", out)
-		assert.Equal(t, []string{kEndpoints, kModifyLogs, kModifyS3, kEndpoints}, h.aws.Calls)
+		assert.Equal(t, injectCalls(), h.aws.Calls)
 		assert.Empty(t, sl.slept)
 	})
 
-	t.Run("書き込みの対象の ID と、足す Security Group・外す subnet・外す Route Table を、それぞれ独立した引数で渡す", func(t *testing.T) {
+	t.Run("書き込みの対象の ID と、足す Security Group・足す subnet・外す subnet・足す Route Table・外す Route Table を、それぞれ独立した引数で渡す", func(t *testing.T) {
 		t.Parallel()
 
 		r, before := injectResponses(t)
@@ -720,15 +730,16 @@ func Test_inject(t *testing.T) {
 
 		_, _, err, _ := run(t, h)
 		require.NoError(t, err)
-		require.Len(t, h.aws.CallArgs, 4)
+		require.Len(t, h.aws.CallArgs, 7)
 		assert.Equal(t, []string{"ec2", "describe-vpc-endpoints", "--filters", "Name=vpc-id,Values=" + vpcID, "--region", region, "--output", "json"}, h.aws.CallArgs[0])
 		assert.Equal(t, []string{
-			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", "vpce-0a000000000000003", "--add-security-group-ids", appSG, "--remove-subnet-ids", subnetC,
-			"--region", region, "--output", "json",
-		}, h.aws.CallArgs[1])
+			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", "vpce-0a000000000000003", "--add-security-group-ids", appSG,
+			"--add-subnet-ids", subnetSpare, "--remove-subnet-ids", subnetC, "--region", region, "--output", "json",
+		}, h.aws.CallArgs[4])
 		assert.Equal(t, []string{
-			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", "vpce-0a000000000000005", "--remove-route-table-ids", routeTable, "--region", region, "--output", "json",
-		}, h.aws.CallArgs[2])
+			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", "vpce-0a000000000000005", "--add-route-table-ids", routeSpare,
+			"--remove-route-table-ids", routeTable, "--region", region, "--output", "json",
+		}, h.aws.CallArgs[5])
 	})
 
 	t.Run("読み戻した2つの endpoint の ID を、作業ディレクトリの file へ、所有者だけが読める権限で書く", func(t *testing.T) {
@@ -765,7 +776,7 @@ func Test_inject(t *testing.T) {
 			require.NoError(t, err)
 			require.ErrorIs(t, res, replica.ErrNG)
 			assert.Equal(t, "❌ 関連付けを変えた endpoint の ID を、作業ディレクトリへ記録できなかった\n", out)
-			assert.Equal(t, []string{kEndpoints, kModifyLogs, kModifyS3, kEndpoints}, h.aws.Calls)
+			assert.Equal(t, injectCalls(), h.aws.Calls)
 		})
 	}
 
@@ -819,7 +830,7 @@ func Test_inject(t *testing.T) {
 		require.NoError(t, res)
 		assert.Equal(t, 2, strings.Count(out, "✅"))
 		assert.Equal(t, []time.Duration{10 * time.Second, 10 * time.Second}, sl.slept)
-		assert.Len(t, h.aws.Calls, 6)
+		assert.Len(t, h.aws.Calls, 9)
 	})
 
 	t.Run("29回は変えたとおりでなく、30回目の読み直しで初めて変えたとおりなら OK で、10秒の待ちは29回", func(t *testing.T) {
@@ -837,7 +848,7 @@ func Test_inject(t *testing.T) {
 		require.NoError(t, res)
 		assert.Equal(t, 2, strings.Count(out, "✅"))
 		assert.Equal(t, slices.Repeat([]time.Duration{10 * time.Second}, 29), sl.slept)
-		assert.Len(t, h.aws.Calls, 33)
+		assert.Len(t, h.aws.Calls, 36)
 		assert.Empty(t, h.aws.Queue[kEndpoints])
 	})
 
@@ -858,7 +869,41 @@ func Test_inject(t *testing.T) {
 		assert.Contains(t, out, "❌ logs の endpoint が、帯域外に変えたとおりにならない: State が available でない\n")
 		assert.Contains(t, out, "✅ s3 の endpoint は、帯域外に変えたとおりの関連付けで available\n")
 		assert.Equal(t, slices.Repeat([]time.Duration{10 * time.Second}, 29), sl.slept)
-		assert.Len(t, h.aws.Calls, 33)
+		assert.Len(t, h.aws.Calls, 36)
+	})
+
+	t.Run("読み直しで、予備の subnet と Route Table が足されておらず、元の取り外しだけが済んでいれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		removed := injectedEps(t)
+		removed["logs"]["SubnetIds"], removed["s3"]["RouteTableIds"] = []string{subnetA}, []string{}
+		r[kEndpoints] = endpointList(t, removed)
+
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+
+		out, _, err, res := run(t, h)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, "❌ logs の endpoint が、帯域外に変えたとおりにならない: subnet の集合が違う\n❌ s3 の endpoint が、帯域外に変えたとおりにならない: Route Table の集合が違う\n", out)
+	})
+
+	t.Run("読み直しで、予備は足されたが、元の subnet と Route Table も残っていれば NG", func(t *testing.T) {
+		t.Parallel()
+
+		r, before := injectResponses(t)
+		kept := injectedEps(t)
+		kept["logs"]["SubnetIds"], kept["s3"]["RouteTableIds"] = []string{subnetA, subnetC, subnetSpare}, []string{routeTable, routeSpare}
+		r[kEndpoints] = endpointList(t, kept)
+
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+
+		out, _, err, res := run(t, h)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Equal(t, "❌ logs の endpoint が、帯域外に変えたとおりにならない: subnet の集合が違う\n❌ s3 の endpoint が、帯域外に変えたとおりにならない: Route Table の集合が違う\n", out)
 	})
 
 	second := func(t *testing.T) map[string]any {
@@ -909,6 +954,114 @@ func Test_inject(t *testing.T) {
 		})
 	}
 
+	item := func(base map[string]any, edit func(m map[string]any)) map[string]any {
+		edit(base)
+
+		return base
+	}
+
+	for name, c := range map[string]struct {
+		key string
+		r   func(t *testing.T) replicatest.Result
+		// calls は、書き込みの前の確かめが、そこで止まるまでに起動する aws の要求。
+		calls []string
+		want  error
+	}{
+		"予備の subnet が別の run の tag": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(pastRun, "private-aws-access") }))
+		}, injectCalls()[:3], replica.ErrPrecondition},
+		"予備の subnet の run の tag が、この run の名前で始まる長い値": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(thisRun+"9", "private-aws-access") }))
+		}, injectCalls()[:3], replica.ErrPrecondition},
+		"予備の subnet が別の usecase の tag": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(thisRun, "state-backend") }))
+		}, injectCalls()[:3], replica.ErrPrecondition},
+		"予備の subnet の tag の欠け": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { delete(m, "Tags") }))
+		}, injectCalls()[:3], replica.ErrPrecondition},
+		"予備の Route Table が別の run の tag": {kSpareRoute, func(t *testing.T) replicatest.Result {
+			return routeTableList(t, item(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(pastRun, "private-aws-access") }))
+		}, injectCalls()[:3], replica.ErrPrecondition},
+		"予備の Route Table の usecase の tag の欠け": {kSpareRoute, func(t *testing.T) replicatest.Result {
+			return routeTableList(t, item(spareRouteItem(), func(m map[string]any) { m["Tags"] = []map[string]string{{"Key": "tabp:run", "Value": thisRun}} }))
+		}, injectCalls()[:3], replica.ErrPrecondition},
+		"logs の endpoint service が、予備の subnet の AZ に無い": {kLogsService, func(t *testing.T) replicatest.Result {
+			return serviceList(t, serviceDetail("Interface", "ap-northeast-1a", "ap-northeast-1c"))
+		}, injectCalls()[:4], replica.ErrPrecondition},
+		"logs の endpoint service の AZ が空": {kLogsService, func(t *testing.T) replicatest.Result {
+			return serviceList(t, serviceDetail("Interface"))
+		}, injectCalls()[:4], replica.ErrPrecondition},
+		"予備の subnet の AZ が、endpoint service の AZ と大文字小文字だけ違う": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = strings.ToUpper(spareZone) }))
+		}, injectCalls()[:4], replica.ErrPrecondition},
+		"予備の subnet が別の VPC": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { m["VpcId"] = otherVPC }))
+		}, injectCalls()[:2], replica.ErrResponse},
+		"予備の subnet が 0 件": {kSpareSubnet, func(t *testing.T) replicatest.Result { return subnetList(t) }, injectCalls()[:2], replica.ErrResponse},
+		"予備の subnet の応答が、名指した ID と違う要素": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { m["SubnetId"] = subnetC }))
+		}, injectCalls()[:2], replica.ErrResponse},
+		"予備の subnet の AZ の欠け": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, item(spareSubnetItem(), func(m map[string]any) { delete(m, "AvailabilityZone") }))
+		}, injectCalls()[:2], replica.ErrResponse},
+		"予備の Route Table が別の VPC": {kSpareRoute, func(t *testing.T) replicatest.Result {
+			return routeTableList(t, item(spareRouteItem(), func(m map[string]any) { m["VpcId"] = otherVPC }))
+		}, injectCalls()[:3], replica.ErrResponse},
+		"予備の Route Table の応答に NextToken が残る": {kSpareRoute, func(t *testing.T) replicatest.Result {
+			return replicatest.Result{Out: toJSON(t, map[string]any{"RouteTables": []map[string]any{spareRouteItem()}, "NextToken": "t"})}
+		}, injectCalls()[:3], replica.ErrResponse},
+		"logs の endpoint service の応答の AvailabilityZones が null": {kLogsService, func(t *testing.T) replicatest.Result {
+			return serviceList(t, item(serviceDetail("Interface"), func(m map[string]any) { m["AvailabilityZones"] = nil }))
+		}, injectCalls()[:4], replica.ErrResponse},
+		"logs の endpoint service が 0 件":   {kLogsService, func(t *testing.T) replicatest.Result { return serviceList(t) }, injectCalls()[:4], replica.ErrResponse},
+		"予備の subnet の読み取りが aws の失敗":       {kSpareSubnet, func(*testing.T) replicatest.Result { return replicatest.Result{Err: replica.ErrAWS} }, injectCalls()[:2], replica.ErrAWS},
+		"予備の Route Table の読み取りが aws の失敗":  {kSpareRoute, func(*testing.T) replicatest.Result { return replicatest.Result{Err: replica.ErrAWS} }, injectCalls()[:3], replica.ErrAWS},
+		"endpoint service の読み取りが aws の失敗": {kLogsService, func(*testing.T) replicatest.Result { return replicatest.Result{Err: replica.ErrAWS} }, injectCalls()[:4], replica.ErrAWS},
+	} {
+		t.Run(name+"なら、書き込まない", func(t *testing.T) {
+			t.Parallel()
+
+			r, before := injectResponses(t)
+			r[c.key] = c.r(t)
+			h := newHarness(t, r).withRecord(t, testRecord())
+			h.aws.Queue[kEndpoints] = []replicatest.Result{before}
+
+			out, _, err, _ := run(t, h)
+			require.ErrorIs(t, err, c.want)
+			assert.Empty(t, out)
+			assert.Equal(t, c.calls, h.aws.Calls)
+			assert.Empty(t, writes(h))
+			assert.NotContains(t, h.fs.Files, targetsPath)
+		})
+	}
+
+	for name, drop := range map[string]func(rec *replica.Record){
+		"予備の subnet の ID": func(rec *replica.Record) {
+			delete(rec.Outputs, "subnet_spare_id")
+			rec.Resources["subnet"] = []string{subnetA, subnetC}
+		},
+		"予備の Route Table の ID": func(rec *replica.Record) {
+			delete(rec.Outputs, "route_table_spare_id")
+			rec.Resources["route-table"] = []string{routeTable}
+		},
+		"予備の subnet の output（資源の一覧には在る）": func(rec *replica.Record) { delete(rec.Outputs, "subnet_spare_id") },
+	} {
+		t.Run("記録は在って、"+name+"が欠ければ、aws を起動せず replica.ErrRecord", func(t *testing.T) {
+			t.Parallel()
+
+			rec := testRecord()
+			drop(&rec)
+
+			r, _ := injectResponses(t)
+			h := newHarness(t, r).withRecord(t, rec)
+
+			out, _, err, _ := run(t, h)
+			require.ErrorIs(t, err, replica.ErrRecord)
+			assert.Empty(t, out)
+			assert.Empty(t, h.aws.Calls)
+		})
+	}
+
 	t.Run("1つ目の書き込みが通らなければ NG で、2つ目を打たない", func(t *testing.T) {
 		t.Parallel()
 
@@ -922,7 +1075,7 @@ func Test_inject(t *testing.T) {
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Contains(t, out, "❌ logs の endpoint の関連付けの書き換えの要求が、通らなかった\n診断: kind=cli; operation=ModifyVpcEndpoint; code=UnauthorizedOperation")
 		assert.Equal(t, []string{kModifyLogs}, writes(h))
-		assert.Len(t, h.aws.Calls, 2)
+		assert.Equal(t, injectCalls()[:5], h.aws.Calls)
 	})
 
 	t.Run("2つ目の書き込みが通らなければ NG で、読み直さない", func(t *testing.T) {
@@ -936,8 +1089,8 @@ func Test_inject(t *testing.T) {
 		out, _, err, res := run(t, h)
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
-		assert.Contains(t, out, "❌ s3 の endpoint の Route Table の取り外しの要求が、通らなかった\n")
-		assert.Equal(t, []string{kEndpoints, kModifyLogs, kModifyS3}, h.aws.Calls)
+		assert.Contains(t, out, "❌ s3 の endpoint の関連付けの書き換えの要求が、通らなかった\n")
+		assert.Equal(t, injectCalls()[:6], h.aws.Calls)
 	})
 
 	for name, edit := range map[string]func(m map[string]map[string]any){
@@ -989,7 +1142,7 @@ func Test_inject(t *testing.T) {
 		assert.Empty(t, writes(h))
 	})
 
-	t.Run("記録が無ければ aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
+	t.Run("記録の file が無ければ aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, nil)
@@ -998,6 +1151,137 @@ func Test_inject(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 		assert.Empty(t, h.aws.Calls)
 	})
+}
+
+func Test_requireSpares(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, edit func(r map[string]replicatest.Result)) (*replicatest.FakeAWS, error) {
+		t.Helper()
+
+		r := responses(t)
+		if edit != nil {
+			edit(r)
+		}
+
+		f := replicatest.NewFakeAWS(t, r)
+
+		return f, requireSpares(f.Run, region, thisRun, testRecord())
+	}
+	edited := func(base map[string]any, edit func(m map[string]any)) map[string]any {
+		edit(base)
+
+		return base
+	}
+
+	t.Run("予備の2つがこの run の tag の対を持ち、予備の subnet の AZ に logs の endpoint service が在れば nil で、読み取りは3回", func(t *testing.T) {
+		t.Parallel()
+
+		f, err := check(t, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{kSpareSubnet, kSpareRoute, kLogsService}, f.Calls)
+	})
+
+	t.Run("AZ は、固定の名前でなく、予備の subnet の応答の AZ で照らす", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := check(t, func(r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = "ap-northeast-1c" }))
+			r[kLogsService] = serviceList(t, serviceDetail("Interface", "ap-northeast-1c"))
+		})
+		require.NoError(t, err)
+
+		_, err = check(t, func(r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = "ap-northeast-1c" }))
+		})
+		require.NoError(t, err, "既定の応答の endpoint service は 1c にも在る")
+
+		_, err = check(t, func(r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["AvailabilityZone"] = "ap-northeast-1c" }))
+			r[kLogsService] = serviceList(t, serviceDetail("Interface", spareZone))
+		})
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+	})
+
+	for name, c := range map[string]struct {
+		edit  func(t *testing.T, r map[string]replicatest.Result)
+		calls []string
+	}{
+		"予備の subnet が別の run の tag": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(pastRun, "private-aws-access") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の subnet の run の tag が、この run の名前で始まる長い値": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(thisRun+"9", "private-aws-access") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の subnet が別の usecase の tag": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = tags(thisRun, "state-backend") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の subnet の Tags が null": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareSubnet] = subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["Tags"] = nil }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の Route Table が別の run の tag": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(pastRun, "private-aws-access") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の Route Table の run の tag が、この run の名前で始まる長い値": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(thisRun+"9", "private-aws-access") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の Route Table が別の usecase の tag": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["Tags"] = tags(thisRun, "state-backend") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"予備の Route Table の tag の欠け": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kSpareRoute] = routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { delete(m, "Tags") }))
+		}, []string{kSpareSubnet, kSpareRoute}},
+		"logs の endpoint service が、予備の subnet の AZ に無い": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kLogsService] = serviceList(t, serviceDetail("Interface", "ap-northeast-1a", "ap-northeast-1c"))
+		}, []string{kSpareSubnet, kSpareRoute, kLogsService}},
+		"logs の endpoint service の AZ が空": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kLogsService] = serviceList(t, serviceDetail("Interface"))
+		}, []string{kSpareSubnet, kSpareRoute, kLogsService}},
+		"endpoint service の AZ が、予備の subnet の AZ で始まる長い名前": {func(t *testing.T, r map[string]replicatest.Result) {
+			r[kLogsService] = serviceList(t, serviceDetail("Interface", spareZone+"x"))
+		}, []string{kSpareSubnet, kSpareRoute, kLogsService}},
+	} {
+		t.Run(name+"なら replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			f, err := check(t, func(r map[string]replicatest.Result) { c.edit(t, r) })
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+			assert.Equal(t, c.calls, f.Calls)
+			assertPublic(t, err.Error())
+			assert.False(t, replica.Unpublishable(err.Error(), thisRun))
+		})
+	}
+
+	for name, c := range map[string]struct {
+		key   string
+		r     func(t *testing.T) replicatest.Result
+		calls []string
+		want  error
+	}{
+		"予備の subnet が別の VPC": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { m["VpcId"] = otherVPC }))
+		}, []string{kSpareSubnet}, replica.ErrResponse},
+		"予備の subnet の AZ の欠け": {kSpareSubnet, func(t *testing.T) replicatest.Result {
+			return subnetList(t, edited(spareSubnetItem(), func(m map[string]any) { delete(m, "AvailabilityZone") }))
+		}, []string{kSpareSubnet}, replica.ErrResponse},
+		"予備の Route Table が 0 件": {kSpareRoute, func(t *testing.T) replicatest.Result { return routeTableList(t) }, []string{kSpareSubnet, kSpareRoute}, replica.ErrResponse},
+		"予備の Route Table が別の VPC": {kSpareRoute, func(t *testing.T) replicatest.Result {
+			return routeTableList(t, edited(spareRouteItem(), func(m map[string]any) { m["VpcId"] = otherVPC }))
+		}, []string{kSpareSubnet, kSpareRoute}, replica.ErrResponse},
+		"endpoint service の応答の ServiceDetails が無い": {kLogsService, func(*testing.T) replicatest.Result { return replicatest.Result{Out: `{}`} }, []string{kSpareSubnet, kSpareRoute, kLogsService}, replica.ErrResponse},
+		"予備の subnet の読み取りが aws の失敗":                {kSpareSubnet, func(*testing.T) replicatest.Result { return replicatest.Result{Err: replica.ErrAWS} }, []string{kSpareSubnet}, replica.ErrAWS},
+		"予備の Route Table の読み取りが aws の失敗":           {kSpareRoute, func(*testing.T) replicatest.Result { return replicatest.Result{Err: replica.ErrAWS} }, []string{kSpareSubnet, kSpareRoute}, replica.ErrAWS},
+		"endpoint service の読み取りが aws の失敗":          {kLogsService, func(*testing.T) replicatest.Result { return replicatest.Result{Err: replica.ErrAWS} }, []string{kSpareSubnet, kSpareRoute, kLogsService}, replica.ErrAWS},
+	} {
+		t.Run(name+"なら、その error で返す（前提の欠けにしない）", func(t *testing.T) {
+			t.Parallel()
+
+			f, err := check(t, func(r map[string]replicatest.Result) { r[c.key] = c.r(t) })
+			require.ErrorIs(t, err, c.want)
+			require.NotErrorIs(t, err, replica.ErrPrecondition)
+			assert.Equal(t, c.calls, f.Calls)
+		})
+	}
 }
 
 func Test_requireResult(t *testing.T) {
@@ -1415,7 +1699,7 @@ func Test_parsePlan(t *testing.T) {
 		assert.Equal(t, logsAddr, got[0].Address)
 		assert.Equal(t, []string{"update"}, got[0].Actions)
 		assert.False(t, got[0].Carried)
-		assert.JSONEq(t, `["`+subnetA+`"]`, string(got[0].Before["subnet_ids"]))
+		assert.JSONEq(t, `["`+subnetSpare+`","`+subnetA+`"]`, string(got[0].Before["subnet_ids"]))
 		assert.JSONEq(t, `["`+subnetA+`","`+subnetC+`"]`, string(got[0].After["subnet_ids"]))
 		assert.JSONEq(t, `true`, string(got[0].Unknown["network_interface_ids"]))
 		assert.Equal(t, s3Addr, got[1].Address)
@@ -1923,18 +2207,62 @@ func Test_planFaults(t *testing.T) {
 
 			return []map[string]any{l, s3Change()}
 		}, []string{fromOOB}},
-		"変更の前に、外した subnet が在る": {func() []map[string]any {
+		"変更の前の subnet が宣言どおり（予備が無く、外した subnet が在る）": {func() []map[string]any {
 			l := logsChange()
 			beforeOf(l)["subnet_ids"] = []string{subnetA, subnetC}
 
 			return []map[string]any{l, s3Change()}
 		}, []string{fromOOB}},
-		"変更の前に、Route Table が在る": {func() []map[string]any {
+		"変更の前に、予備の subnet は在るが、外した subnet も残る": {func() []map[string]any {
+			l := logsChange()
+			beforeOf(l)["subnet_ids"] = []string{subnetA, subnetC, subnetSpare}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{fromOOB}},
+		"変更の前に、予備の subnet が無い（取り外しだけ）": {func() []map[string]any {
+			l := logsChange()
+			beforeOf(l)["subnet_ids"] = []string{subnetA}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{fromOOB}},
+		"変更の前の Route Table が、予備でない別の表": {func() []map[string]any {
 			s := s3Change()
 			beforeOf(s)["route_table_ids"] = []string{mainRoute}
 
 			return []map[string]any{logsChange(), s}
 		}, []string{fromOOB}},
+		"変更の前に、予備の Route Table は在るが、元の Route Table も残る": {func() []map[string]any {
+			s := s3Change()
+			beforeOf(s)["route_table_ids"] = []string{routeTable, routeSpare}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{fromOOB}},
+		"変更の前に、予備の Route Table が無い（取り外しだけ）": {func() []map[string]any {
+			s := s3Change()
+			beforeOf(s)["route_table_ids"] = []string{}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{fromOOB}},
+		"変更の後に、予備の subnet が残る": {func() []map[string]any {
+			l := logsChange()
+			afterOf(l)["subnet_ids"] = []string{subnetA, subnetC, subnetSpare}
+			unknownOf(l)["subnet_ids"] = []bool{false, false, false}
+
+			return []map[string]any{l, s3Change()}
+		}, []string{toDecl}},
+		"変更の後に、予備の Route Table が残る": {func() []map[string]any {
+			s := s3Change()
+			afterOf(s)["route_table_ids"] = []string{routeTable, routeSpare}
+			unknownOf(s)["route_table_ids"] = []bool{false, false}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{toDecl}},
+		"変更の後の Route Table が、予備だけ": {func() []map[string]any {
+			s := s3Change()
+			afterOf(s)["route_table_ids"] = []string{routeSpare}
+
+			return []map[string]any{logsChange(), s}
+		}, []string{toDecl}},
 		"logs の変更の対象が、別の endpoint の ID": {func() []map[string]any {
 			l := logsChange()
 			beforeOf(l)["id"], afterOf(l)["id"] = "vpce-0a000000000000009", "vpce-0a000000000000009"
@@ -2667,6 +2995,22 @@ func Test_oobVerify(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
 		assert.Contains(t, out, "❌ logs の endpoint が、宣言と違う: subnet の集合が違う、Security Group の集合が違う\n")
+		assert.Contains(t, out, "❌ s3 の endpoint が、宣言と違う: Route Table の集合が違う\n")
+		assert.Equal(t, 3, strings.Count(out, "✅"))
+	})
+
+	t.Run("元の subnet と Route Table は戻ったが、予備の subnet と Route Table が残っていれば、2つの endpoint が NG", func(t *testing.T) {
+		t.Parallel()
+
+		r := withEndpoints(t, func(m map[string]map[string]any) {
+			m["logs"]["SubnetIds"] = []string{subnetA, subnetC, subnetSpare}
+			m["s3"]["RouteTableIds"] = []string{routeTable, routeSpare}
+		})
+
+		out, err, res := runStage(t, restored(t, r), stageArgs("oob-verify"), oobVerify)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, "❌ logs の endpoint が、宣言と違う: subnet の集合が違う\n")
 		assert.Contains(t, out, "❌ s3 の endpoint が、宣言と違う: Route Table の集合が違う\n")
 		assert.Equal(t, 3, strings.Count(out, "✅"))
 	})
