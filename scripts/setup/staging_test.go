@@ -1634,7 +1634,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 	})
 
 	// ADR-0702 決定17 の但し書き: 試しの一覧は policies.tf の SCP の文の写しなので、そのずれを見る検査は実物を読む。
-	t.Run("実際の organization-baseline の宣言では、試す要求が無いので errNothingStaged", func(t *testing.T) {
+	t.Run("試しの一覧は、実際の organization-baseline の宣言と合う", func(t *testing.T) {
 		t.Parallel()
 
 		_, self, _, ok := runtime.Caller(0)
