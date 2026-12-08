@@ -128,7 +128,7 @@ Service Authorization Reference（2026-12-06 に取得。`sqs:` と `scheduler:`
 - sandbox の掃除の CI の role は例外にしないので、掃除の対象から検知の設定を外す必要がある
 - security の CI の apply の role の名前を変える変更は、この SCP の例外も改める
 - 決定1 の名前を変える変更（このユースケースの固定の名前、GuardDuty の通知の名前）は、この SCP の Resource も改める
-- dead-letter queue に溜まった event は、security の CI の apply のほかは、消すことも別の queue へ移すこともできない。人は読める（`sqs:ReceiveMessage` は拒まない）。読んだ event は queue に残り、queue の保持期間が過ぎたときに消える。溜まったことの知らせは、queue の深さではなく、queue へ送られたことで出す（GuardDuty の通知を置く決定が持つ）
+- dead-letter queue に溜まった event を消す操作と、別の queue へ移す操作は、決定2 の例外のほかの主体について、この SCP が拒む（実環境で拒むことは、保証範囲と未確認のとおり、確かめていない）。この SCP は `sqs:ReceiveMessage` を拒まない。人が読むには、別に権限が要る。読んだ event は queue に残り、queue の保持期間が過ぎたときに消える。溜まったことの知らせは、queue の深さではなく、queue へ送られたことで出す（GuardDuty の通知を置く決定が持つ）
 
 ## 見直し条件
 
