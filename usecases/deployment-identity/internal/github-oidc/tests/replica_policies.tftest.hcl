@@ -162,7 +162,7 @@ run "replica_policies_in_sandbox" {
         {
           Sid      = "ManageAuditReplicaDeliveryEnds"
           Effect   = "Allow"
-          Action   = ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"]
+          Action   = ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource", "logs:TagResource"]
           Resource = ["arn:aws:logs:ap-northeast-1:111111111111:delivery-source:itae*-sandbox-audit-access-log", "arn:aws:logs:ap-northeast-1:111111111111:delivery-source:itae*-sandbox-audit-cfg-access-log", "arn:aws:logs:ap-northeast-1:111111111111:delivery-destination:itae*-sandbox-audit-access-log"]
         },
         {
@@ -191,10 +191,11 @@ run "replica_policies_in_sandbox" {
         { Sid = "LogsDeleteResourcePolicy", Effect = "Allow", Action = "logs:DeleteResourcePolicy", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
         { Sid = "LogsDescribeDeliverySources", Effect = "Allow", Action = "logs:DescribeDeliverySources", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
         { Sid = "LogsDescribeDeliveryDestinations", Effect = "Allow", Action = "logs:DescribeDeliveryDestinations", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = "ap-northeast-1" } } },
+        { Sid = "CloudwatchDescribeAlarms", Effect = "Allow", Action = "cloudwatch:DescribeAlarms", Resource = "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*" },
         {
           Sid      = "ManageAuditReplicaAlarms"
           Effect   = "Allow"
-          Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
+          Action   = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"]
           Resource = ["arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-failed", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-cfg-replication-delayed"]
         },
         {
@@ -261,9 +262,16 @@ run "replica_policies_in_sandbox" {
   assert {
     condition = alltrue([
       for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
-      r == "*" || r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:logs:ap-northeast-1:111111111111:delivery:*" || length(regexall("^arn:aws:(s3:::|iam::111111111111:role/|kms:ap-northeast-1:111111111111:alias/|logs:ap-northeast-1:111111111111:(log-group|delivery-source|delivery-destination):|cloudwatch:ap-northeast-1:111111111111:alarm:|cloudtrail:ap-northeast-1:111111111111:trail/)itae\\*-sandbox-audit(-[a-z0-9-]+)?(/\\*|:\\*)?$", r)) == 1
+      r == "*" || r == "arn:aws:kms:ap-northeast-1:111111111111:key/*" || r == "arn:aws:logs:ap-northeast-1:111111111111:delivery:*" || r == "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*" || length(regexall("^arn:aws:(s3:::|iam::111111111111:role/|kms:ap-northeast-1:111111111111:alias/|logs:ap-northeast-1:111111111111:(log-group|delivery-source|delivery-destination):|cloudwatch:ap-northeast-1:111111111111:alarm:|cloudtrail:ap-northeast-1:111111111111:trail/)itae\\*-sandbox-audit(-[a-z0-9-]+)?(/\\*|:\\*)?$", r)) == 1
     ])
-    error_message = "器の Allow の Resource に、複製の名前（itae*-sandbox-audit…）で始まらないものが在ります（\"*\"・region の鍵・delivery を除く）。"
+    error_message = "器の Allow の Resource に、複製の名前（itae*-sandbox-audit…）で始まらないものが在ります（\"*\"・region の鍵・delivery・alarm の列挙を除く）。"
+  }
+
+  assert {
+    condition = [
+      for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : [s.Action, s.Resource] if contains(flatten([s.Resource]), "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*")
+    ] == [["cloudwatch:DescribeAlarms", "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:*"]]
+    error_message = "このリージョンの alarm のすべて（alarm:*）を Resource に取る文が、cloudwatch:DescribeAlarms だけの1つの文ではありません。"
   }
 
   assert {
@@ -350,7 +358,7 @@ run "audit_evidence_prefix_follows_input" {
   assert {
     condition = alltrue([
       for r in flatten([for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s.Resource]) :
-      r == "*" || endswith(r, ":key/*") || endswith(r, ":delivery:*") || strcontains(r, "zzauditz*-sandbox-audit")
+      r == "*" || endswith(r, ":key/*") || endswith(r, ":delivery:*") || endswith(r, ":alarm:*") || strcontains(r, "zzauditz*-sandbox-audit")
     ])
     error_message = "接頭辞の入力を変えても、器の Resource が入力の接頭辞の複製の名前になっていません。"
   }
