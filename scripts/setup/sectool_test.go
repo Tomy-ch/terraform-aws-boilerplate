@@ -293,7 +293,14 @@ func Test_printable(t *testing.T) {
 	assert.Equal(t, "a b c d", printable("a\u2028b\u202ec\u200bd"))
 	assert.Equal(t, "arn:aws:sqs:r:<account>:q", printable("arn:aws:sqs:r:123456789012:q"))
 	// 切る位置をまたぐ12桁を、切る前に伏せる。
-	assert.NotRegexp(t, `[0-9]{4}`, printable(strings.Repeat("a", 294)+"123456789012"))
+	for n := 286; n <= 300; n++ {
+		assert.NotRegexp(t, `[0-9]`, printable(strings.Repeat("a", n)+"123456789012"), n)
+	}
+
+	// 13桁以上の並びは、端数を残さずに伏せる。
+	assert.Equal(t, "x<account>y", printable("x1234567890123y"))
+	assert.Equal(t, "<account>", printable(strings.Repeat("1", 25)))
+	assert.Equal(t, "12345678901", printable("12345678901"))
 	assert.Equal(t, "x y", printable("x\x1by"))
 	assert.Equal(t, "日本語", printable("日本語"))
 	assert.Equal(t, strings.Repeat("あ", 300)+"…", printable(strings.Repeat("あ", 301)))
@@ -417,6 +424,7 @@ func Test_findingQueueURL(t *testing.T) {
 	for _, stderr := range []string{
 		"AccessDenied",
 		"An error occurred (AccessDenied) when calling the GetQueueUrl operation: not (QueueDoesNotExist)",
+		"An error occurred (AccessDenied) when calling the GetQueueUrl operation: An error occurred (QueueDoesNotExist)",
 		"An error occurred (AccessDenied) when calling the GetQueueUrl operation: QueueDoesNotExist",
 		"An error occurred (NonExistentQueue) when calling the GetQueueUrl operation: x",
 	} {
@@ -592,6 +600,7 @@ func Test_checkFindingAlarms(t *testing.T) {
 		"式の metric が別の rule":    {rateMetric(rateAttempts, "InvocationAttempts"), strings.Replace(rateMetric(rateAttempts, "InvocationAttempts"), `"Value":"tabp-security-sec-guardduty"`, `"Value":"other"`, 1), "-success-rate が、rule"},
 		"分子と分母を取り違えた式":          {`"Expression":"100 * succeeded / attempts"`, `"Expression":"100 * attempts / succeeded"`, "-success-rate が、rule"},
 		"式が値を返さない":              {rateExpression, strings.Replace(rateExpression, `"ReturnData":true`, `"ReturnData":false`, 1), "-success-rate が、rule"},
+		"入力の metric が式も持つ":      {rateMetric(rateAttempts, "InvocationAttempts"), strings.Replace(rateMetric(rateAttempts, "InvocationAttempts"), `"ReturnData":false`, `"ReturnData":false,"Expression":"1"`, 1), "-success-rate が、rule"},
 		"式の変数が別の metric を指す":    {rateMetric(rateSucceeded, "SuccessfulInvocationAttempts"), rateMetric(rateSucceeded, "InvocationAttempts"), "-success-rate が、rule"},
 		"式の変数の名前を取り違えた":         {rateMetric(rateSucceeded, "SuccessfulInvocationAttempts"), rateMetric("other", "SuccessfulInvocationAttempts"), "-success-rate が、rule"},
 		"metric が値を返す":          {rateMetric(rateAttempts, "InvocationAttempts"), strings.Replace(rateMetric(rateAttempts, "InvocationAttempts"), `"ReturnData":false`, `"ReturnData":true`, 1), "-success-rate が、rule"},

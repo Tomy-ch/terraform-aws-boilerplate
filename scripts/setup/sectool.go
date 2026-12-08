@@ -195,8 +195,10 @@ func findingQueueURL(c *client, n findingNotification) (string, bool, error) {
 
 	err := c.read(&q, "sqs", "get-queue-url", "--queue-name", n.queue)
 	if err != nil {
-		// aws CLI は「An error occurred (<code>) when calling …」の形で error code を出す。
-		if xerrors.Is(err, errAWSFailed) && slices.ContainsFunc(queueNotFoundCodes, func(code string) bool { return strings.Contains(err.Error(), "An error occurred ("+code+")") }) {
+		// aws CLI は「An error occurred (<code>) when calling the <操作> operation: <説明>」の形で error code を出す。
+		if xerrors.Is(err, errAWSFailed) && slices.ContainsFunc(queueNotFoundCodes, func(code string) bool {
+			return strings.Contains(err.Error(), "An error occurred ("+code+") when calling the GetQueueUrl operation")
+		}) {
 			return "", false, nil
 		}
 
@@ -326,7 +328,7 @@ func findingAlarmMetricOK(n findingNotification, a findingAlarm) bool {
 			}
 
 			expressions++
-		case returns || !watchesRule(n, m.MetricStat.Metric.Namespace, m.MetricStat.Metric.Dimensions):
+		case returns || m.Expression != "" || !watchesRule(n, m.MetricStat.Metric.Namespace, m.MetricStat.Metric.Dimensions):
 			return false
 		default:
 			inputs[m.ID] = m.MetricStat.Metric.MetricName
@@ -525,10 +527,13 @@ type dlqMessage struct {
 // dlqAttributeNames は、EventBridge が dead-letter queue の message に付ける属性のうち、出すもの。
 var dlqAttributeNames = []string{"ERROR_CODE", "ERROR_MESSAGE", "EXHAUSTED_RETRY_CONDITION", "RETRY_ATTEMPTS", "RULE_ARN", "TARGET_ARN"}
 
-// printable は、端末に出す値の、表示できない文字（改行・制御文字・書字方向の制御）を空白に替え、12桁の数字を伏せてから、
+// longDigits は、12桁以上続く数字。12桁ごとに伏せると、13桁以上の並びの端数が残る。
+var longDigits = regexp.MustCompile(`[0-9]{12,}`)
+
+// printable は、端末に出す値の、表示できない文字（改行・制御文字・書字方向の制御）を空白に替え、12桁以上続く数字を伏せてから、
 // dlqValueMax 文字を残して省略の印を付ける。伏せるのを先にするのは、切った後では12桁が揃わず、出力の層が伏せないため。
 func printable(s string) string {
-	r := []rune(accountPattern.ReplaceAllString(strings.Map(func(c rune) rune {
+	r := []rune(longDigits.ReplaceAllString(strings.Map(func(c rune) rune {
 		if !unicode.IsPrint(c) {
 			return ' '
 		}
