@@ -297,7 +297,7 @@ func TestKind_Form_addedKinds(t *testing.T) {
 			require.NoError(t, err, name)
 		}
 
-		for _, name := range []string{"sandbox-api", "sandbox//api", "sandbox/api/v2", "sandbox/", "/api", "sandbox/-api", "sandbox/api-"} {
+		for _, name := range []string{"sandbox-api", "sandbox//api", "sandbox/api/v2", "sandbox/", "/api", "sandbox/-api", "sandbox/api-", "-dev/api", "dev-/api", "dev--2/api", "Dev/api"} {
 			_, err := read(t, decl(name))
 			require.ErrorIs(t, err, ErrDeclaration, name)
 			assert.ErrorContains(t, err, "kinds の ecr-repository の names の name", name)

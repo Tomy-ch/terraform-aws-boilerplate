@@ -239,13 +239,13 @@ func (j *job) checkRecipe() {
 		return
 	}
 
-	if !recipeOrdered(string(raw)) {
-		j.r.Fail("ci.mk の CI_TEST が、段を決まった順（drift・前の段・destroy・後の段・residue・verdict）に1回ずつ、1つのコマンドとして呼んでいない")
+	if !recipeFixed(string(raw)) {
+		j.r.Fail("ci.mk の define CI_TEST の本文が、決まった字面（scripts/replica-test の recipeBody）と違うか、CI_TEST の定義・解除・代入がほかに在る")
 	}
 }
 
 // postDefineName は、ci.mk の、usecase の名前を続けた後の段の define の名前。CI_TEST の本体の `$(2)` を続けた呼び出しには当たらない。
-var postDefineName = regexp.MustCompile(regexp.QuoteMeta(postProbeDefine) + `([a-z0-9][a-z0-9-]*)`)
+var postDefineName = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])` + regexp.QuoteMeta(postProbeDefine) + `([A-Za-z0-9_.-]+)`)
 
 // checkPostDefines は、ci.mk が名指す `CI_TEST_POST_PROBES_<usecase>` の usecase が、どれも、後の段を宣言する usecase であることを
 // 確かめます。checkPostProbeLines は宣言の在る usecase しか見ないので、宣言のまだ無い usecase と、綴りの違う名前の define は、
@@ -283,95 +283,71 @@ func (j *job) checkPostDefines(decls []declaration) {
 	}
 }
 
-var (
-	recipeAssign  = regexp.MustCompile(`(?:^|[\s:])CI_TEST\s*(?::{1,3}|[+?!])?=`)
-	recipeDefine  = regexp.MustCompile(`^\s*(?:override\s+)?(?:define|undefine)\s+CI_TEST\s*$`)
-	recipeDrift   = regexp.MustCompile(`^\$\$rt drift `)
-	recipeDestroy = regexp.MustCompile(`^\$\$rt destroy `)
-	recipeClean   = regexp.MustCompile(`^\$\$rt destroy .* -expect clean `)
-	recipeResidue = regexp.MustCompile(`^\$\$rt residue `)
-	recipeVerdict = regexp.MustCompile(`^\S*/replica-test verdict(?: |$)`)
-	recipeDirect  = regexp.MustCompile(`^\$\$pb(?: |$)`)
-)
+// recipeBody は、ci.mk の `define CI_TEST` の本文。段の順（Declaration.Steps と同じ）と、段の失敗を verdict まで運んで verdict の終了
+// コードで終わる形を、字面ごと固定する。本文を変えるときは、ここも同じ字面に変える。
+const recipeBody = `@mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
+@$(call BUILD_SCRIPT_HOST,replica-test)
+@$(call BUILD_SCRIPT_HOST,replica-probe-$(2))
+@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/$(1)")); \
+	run=$$(./$(SCRIPT_BIN)/replica-test project -decl "$(call CI_TEST_DECL,$(2))" -work "$(call CI_TEST_WORK,$(1),$(2))"); \
+	rt="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-test"; \
+	pb="env $$unset_env AWS_PROFILE=$(TF_LOCAL_PROFILE) AWS_EC2_METADATA_DISABLED=true ./$(SCRIPT_BIN)/replica-probe-$(2)"; \
+	common="-decl $(call CI_TEST_DECL,$(2)) -run $$run -work $(call CI_TEST_WORK,$(1),$(2))"; \
+	fixture="-fixture $(abspath usecases/$(2)/tests/integration/replica)"; \
+	role="-role-arn arn:aws:iam::$$CI_ACCOUNT_ID:role/$(TF_LOCAL_PROFILE)"; \
+	$$rt apply $$common -region "$$region" $$fixture -lock $(abspath usecases/$(2)/reference/.terraform.lock.hcl) $$role || true; \
+	$$rt present $$common -region "$$region" || true; \
+	$$rt drift $$common -region "$$region" $$fixture $$role || true; \
+	$(call CI_TEST_PROBES_$(2),$(1),$(2)) \
+	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
+	$$rt empty-versions $$common -region "$$region" || true; \
+	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
+	$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \
+	$$rt residue $$common -region "$$region" || true; \
+	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))`
 
-// recipeOrdered は、ci.mk の中身 mk の `define CI_TEST` の本文が、drift、usecase の前の段の呼び出し、destroy（最後が -expect clean）、
-// usecase の後の段の呼び出し、residue、verdict を、この順に1回ずつ呼ぶかを返します。make が段を実行する順を、宣言の段の順
-// （Declaration.Steps）に揃える。次の形は偽にする。
-//   - CI_TEST を定義する行・解除する行（override を含む）が、`define CI_TEST` の1行のほかに在るか、代入が在る（make は後の定義を使う）
-//   - drift から verdict の手前までに、継続の `\` で終わらない行が在る（その行から先は別の shell になり、段の変数を引き継がない）
-//   - 段を `$$pb` で直に呼ぶ行が在る（結果は段の名前ごとに1つの file なので、後の呼び出しが前の結果を上書きする）
-//   - 2つの呼び出しの行が、呼び出しだけでない（前に条件を置く形を含む）
-func recipeOrdered(mk string) bool {
-	const (
-		probes = "$(call " + probeDefine + "$(2),$(1),$(2))"
-		post   = "$(call " + postProbeDefine + "$(2),$(1),$(2))"
-	)
+// recipeMention は、make の名前 CI_TEST そのもの（CI_TEST_WORK などの、より長い名前でない）に当たる。
+var recipeMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])CI_TEST(?:$|[^A-Za-z0-9_.-])`)
 
-	var (
-		body      []string
-		continued []bool // body の行が継続で終わるか
-	)
+// recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面で、本文の外に CI_TEST の名前が
+// `$(call CI_TEST,` の呼び出しのほかに現れないかを返します。本文の外は、継続の `\` でつないだ1行として読む（make は後の定義・解除・
+// 代入を使う）。
+func recipeFixed(mk string) bool {
+	var body, outside []string
 
-	defs, in := 0, false
+	defs, in, joined := 0, false, ""
 
 	for line := range strings.SplitSeq(mk, "\n") {
 		switch {
 		case in && line == "endef":
 			in = false
 		case in:
-			rest, more := strings.CutSuffix(line, "\\")
-			continued = append(continued, more)
-			body = append(body, strings.TrimSuffix(strings.TrimSpace(rest), ";"))
-		case line == "define CI_TEST":
+			body = append(body, line)
+		case joined == "" && line == "define CI_TEST":
 			defs++
 			in = true
-		case recipeDefine.MatchString(stripMakeComment(line)), recipeAssign.MatchString(stripMakeComment(line)):
+		default:
+			rest, more := strings.CutSuffix(stripMakeComment(line), "\\")
+			joined += rest + " "
+
+			if !more {
+				outside = append(outside, joined)
+				joined = ""
+			}
+		}
+	}
+
+	if defs != 1 || in || strings.Join(body, "\n") != recipeBody {
+		return false
+	}
+
+	for _, line := range append(outside, joined) {
+		if recipeMention.MatchString(strings.ReplaceAll(line, "$(call CI_TEST,", "")) {
 			return false
 		}
 	}
 
-	if defs != 1 || in {
-		return false
-	}
-
-	at := func(match func(string) bool) (first, last, n int) {
-		first, last = -1, -1
-
-		for i, line := range body {
-			if !match(line) {
-				continue
-			}
-
-			if n == 0 {
-				first = i
-			}
-
-			last = i
-			n++
-		}
-
-		return first, last, n
-	}
-
-	drift, _, drifts := at(recipeDrift.MatchString)
-	probe, _, probeN := at(func(l string) bool { return strings.Contains(l, probeDefine) })
-	firstDestroy, lastDestroy, _ := at(recipeDestroy.MatchString)
-	clean, _, cleans := at(func(l string) bool { return recipeClean.MatchString(l + " ") })
-	after, _, afters := at(func(l string) bool { return strings.Contains(l, postProbeDefine) })
-	residue, _, residues := at(recipeResidue.MatchString)
-	verdict, _, verdicts := at(recipeVerdict.MatchString)
-	_, _, direct := at(recipeDirect.MatchString)
-
-	if drifts != 1 || probeN != 1 || cleans != 1 || afters != 1 || residues != 1 || verdicts != 1 || direct != 0 || body[probe] != probes || body[after] != post {
-		return false
-	}
-
-	if drift >= probe || probe >= firstDestroy || clean != lastDestroy || clean >= after || after >= residue || residue >= verdict || verdict != len(body)-1 {
-		return false
-	}
-
-	// drift から verdict の手前までが、継続でつながった1つのコマンドであること。
-	return !slices.Contains(continued[drift:verdict], false) && !continued[verdict]
+	return true
 }
 
 // mentionPattern は、make の名前 name の直後が、名前の続きの字（英小文字・数字・`-`）でない箇所に当たる形を返します。

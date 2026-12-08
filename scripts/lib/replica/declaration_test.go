@@ -553,6 +553,22 @@ func TestDeclaration_invalidSteps(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("欄の名前の大文字小文字が違っても、空の post_probes だけを、その理由で拒む", func(t *testing.T) {
+		t.Parallel()
+
+		const probes = `"probes": ["backend-write", "e2e", "deny"],`
+
+		for _, field := range []string{`"post_probes": []`, `"POST_PROBES": null`, `"Post_Probes": []`} {
+			_, err := read(t, replaced(t, probes, probes+" "+field+","))
+			require.ErrorIs(t, err, ErrDeclaration, field)
+			assert.ErrorContains(t, err, "post_probes（持たない usecase は欄を書かない）", field)
+		}
+
+		d, err := read(t, replaced(t, probes, probes+` "Post_Probes": ["after"],`))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"after"}, d.PostProbes)
+	})
+
 	t.Run("destroy の後の段（post_probes）を受け、欄が無ければ持たない", func(t *testing.T) {
 		t.Parallel()
 

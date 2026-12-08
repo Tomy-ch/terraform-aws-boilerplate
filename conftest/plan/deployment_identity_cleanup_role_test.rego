@@ -850,6 +850,7 @@ test_violation_ecr_deny_weakened if {
 		object.union(ecr_denial, {"NotAction": []}),
 		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource"]}),
 		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", null]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:DescribeRepositories"]}),
 		object.union(ecr_denial, {"NotAction": "ecr:Describe*"}),
 		object.union(ecr_denial, {"Action": "ecr:DeleteRepository"}),
 		object.union(ecr_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
@@ -861,6 +862,16 @@ test_violation_ecr_deny_weakened if {
 		kept := array.concat([s | some s in resident_denials; s.Sid != "DenyResidentRepositories"], [x])
 		both := fixture.plan([role, policy(replaced(valid, "DenyResidentRepositories", x)), integration_policy(array.concat(kept, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy, exclusive([])])
 		fixture.has(resident_message("ECR"), messages_for(both))
+	}
+}
+
+# 2つの role の Deny を同じ表記に揃えて、1要素の配列と大文字小文字の違いを受けることを見る。
+test_pass_ecr_deny_case_and_array if {
+	every spared in [["ecr:DescribeRepositories"], "ECR:describeREPOSITORIES", ["ECR:DESCRIBEREPOSITORIES"]] {
+		x := object.union(ecr_denial, {"NotAction": spared})
+		kept := array.concat([s | some s in resident_denials; s.Sid != "DenyResidentRepositories"], [x])
+		both := fixture.plan([role, policy(replaced(valid, "DenyResidentRepositories", x)), integration_policy(array.concat(kept, [{"Effect": "Allow", "Action": "s3:ListAllMyBuckets", "Resource": "*"}])), plan_policy, exclusive([])])
+		count(messages_for(both)) == 0
 	}
 }
 

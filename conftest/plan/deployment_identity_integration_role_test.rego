@@ -1090,10 +1090,10 @@ test_violation_ecr_deny_missing if {
 
 test_violation_ecr_deny_shape if {
 	every x in [
-		object.union(ecr_denial, {"Action": "ecr:DeleteRepository"}),
 		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:ListTagsForResource"]}),
 		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:DeleteRepository"]}),
 		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", null]}),
+		object.union(ecr_denial, {"NotAction": ["ecr:DescribeRepositories", "ecr:DescribeRepositories"]}),
 		object.union(ecr_denial, {"NotAction": "ecr:Describe*"}),
 		object.union(ecr_denial, {"NotResource": "arn:aws:ecr:*:111111111111:repository/itir*"}),
 		object.union(ecr_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}),
@@ -1117,6 +1117,7 @@ test_violation_ecr_deny_covers_listing if {
 		object.union(object.remove(ecr_denial, ["NotAction"]), {"Action": "*"}),
 		object.union(ecr_denial, {"NotAction": []}),
 		object.union(ecr_denial, {"NotAction": "ecr:ListTagsForResource"}),
+		object.union(ecr_denial, {"Action": "ecr:DeleteRepository"}),
 	] {
 		msgs := messages_for(input_with(replaced(valid, "DenyResidentRepositories", x)))
 		only_resident_missing(msgs, "ECR")
@@ -1149,6 +1150,9 @@ test_violation_other_deny_covers_listing if {
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ECR:Describe*", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "NotResource": "arn:aws:s3:::itsb*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "repository/tabp-*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": "arn:aws:ecr:*"},
+		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DeleteRepository", "NotAction": "ecr:DescribeRepositories", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DescribeRepositories", "Resource": registry_listing, "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}},
 	] {
 		msgs := messages_for(input_with(array.concat(valid, [x])))
@@ -1160,9 +1164,10 @@ test_pass_other_deny_spares_listing if {
 	every x in [
 		{"Sid": "Extra", "Effect": "Deny", "Action": "ecr:DeleteRepository", "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:Describe*", "ecr:ListTagsForResource"], "Resource": registry_listing},
+		{"Sid": "Extra", "Effect": "Deny", "NotAction": ["ecr:ListTagsForResource", "ECR:DescribeRepositories"], "Resource": registry_listing},
 		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sqs:*:111111111111:tabp-*"},
 	] {
-		not fixture.has("repository の一覧（ecr:describerepositories）を拒みます", messages_for(input_with(array.concat(valid, [x]))))
+		not fixture.has(listing_denied_message("Extra"), messages_for(input_with(array.concat(valid, [x]))))
 	}
 }
 
@@ -1177,7 +1182,7 @@ test_pass_repository_listing_is_not_resident_reach if {
 }
 
 test_violation_repository_listing_with_extra_action if {
-	every extra in ["ecr:ListTagsForResource", "ecr:BatchGetImage", "ecr:DeleteRepository", "ecr:PutImage", null] {
+	every extra in ["ecr:ListTagsForResource", "ecr:BatchGetImage", "ecr:DeleteRepository", "ecr:PutImage", "ecr:DescribeRepositories", null] {
 		x := object.union(list_repositories, {"Action": ["ecr:DescribeRepositories", extra]})
 		fixture.has(registry_resource_message(registry_listing), messages_for(input_with_registry(replaced(page_3, "ListRepositories", x))))
 	}

@@ -464,6 +464,11 @@ run "image_registry_prefix_follows_input" {
   }
 
   assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s if s.Sid == "ListRepositories"] == [{ Sid = "ListRepositories", Effect = "Allow", Action = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*" }]
+    error_message = "接頭辞の入力を変えたとき、repository の一覧の文が、region の repository/* への ecr:DescribeRepositories の1文ではありません。"
+  }
+
+  assert {
     condition = { for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Sid => s.Resource } == {
       ManageImageReplicaRepositories  = "arn:aws:ecr:ap-northeast-1:111111111111:repository/zzimagez*-sandbox/*"
       ListRepositories                = "arn:aws:ecr:ap-northeast-1:111111111111:repository/*"
@@ -477,7 +482,7 @@ run "image_registry_prefix_follows_input" {
   }
 
   assert {
-    condition     = alltrue([for role in ["integration", "cleanup"] : [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s.Resource if s.Sid == "DenyResidentRepositories"] == ["arn:aws:ecr:*:111111111111:repository/tabp-*"]])
+    condition     = alltrue([for role in ["integration", "cleanup"] : [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{ Sid = "DenyResidentRepositories", Effect = "Deny", NotAction = "ecr:DescribeRepositories", Resource = "arn:aws:ecr:*:111111111111:repository/tabp-*" }]])
     error_message = "常駐の repository の Deny の Resource が、複製の接頭辞の入力で変わっています。常駐の名前（<project>-）だけを名指します。"
   }
 }
@@ -532,14 +537,24 @@ run "replica_policy_length" {
   assert {
     condition = alltrue([
       for role in ["integration", "cleanup"] :
-      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s.Resource if s.Sid == "DenyResidentRepositories"] == ["arn:aws-us-gov:ecr:*:123456789012:repository/${split("-", var.name_prefix)[0]}-*"]
+      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if s.Sid == "DenyResidentRepositories"] == [{
+        Sid       = "DenyResidentRepositories"
+        Effect    = "Deny"
+        NotAction = "ecr:DescribeRepositories"
+        Resource  = "arn:aws-us-gov:ecr:*:123456789012:repository/${split("-", var.name_prefix)[0]}-*"
+      }]
     ])
-    error_message = "境界の入力で、常駐の repository の Deny の Resource が、入力の partition・アカウント・project の repository/<project>-*（region は *）ではありません。"
+    error_message = "境界の入力で、常駐の repository の Deny が、入力の partition・アカウント・project の repository/<project>-*（region は *）への、一覧を除く Deny の1文ではありません。"
   }
 
   assert {
-    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s.Resource if s.Sid == "ListRepositories"] == ["arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"]
-    error_message = "境界の入力で、repository の一覧の文の Resource が、入力の partition・リージョン・アカウントの repository/* ではありません。"
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s if s.Sid == "ListRepositories"] == [{
+      Sid      = "ListRepositories"
+      Effect   = "Allow"
+      Action   = "ecr:DescribeRepositories"
+      Resource = "arn:aws-us-gov:ecr:us-isof-south-1:123456789012:repository/*"
+    }]
+    error_message = "境界の入力で、repository の一覧の文が、入力の partition・リージョン・アカウントの repository/* への ecr:DescribeRepositories の1文ではありません。"
   }
 
   assert {

@@ -143,6 +143,7 @@ endef
 # $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
+# 本文は make replica-decl-check が字面ごと照らす。変えるときは scripts/replica-test の recipeBody も同じ字面に変える。
 # 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"

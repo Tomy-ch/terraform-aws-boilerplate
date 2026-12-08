@@ -240,6 +240,9 @@ denies_listing(s) if {
 	not spares_listing(s)
 }
 
+# Action と NotAction の両方を持つ文は、どちらで読むかが決まらないので、拒むと読む。
+denies_listing(s) if count({"Action", "NotAction"} & object.keys(s)) == 2
+
 spares_listing(s) if {
 	some pattern in lib.as_array(s.NotAction)
 	lib.iam_match(lower(pattern), ecr_listing)
