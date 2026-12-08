@@ -86,7 +86,6 @@ func Test_entries(t *testing.T) {
 				"guardduty update-filter", "inspector2 update-filter", "securityhub delete-finding-aggregator",
 				"configservice delete-configuration-aggregator", "cloudtrail stop-logging", "cloudtrail update-trail",
 				"logs delete-retention-policy", "cloudwatch delete-alarms", "iam delete-role-policy",
-				"iam delete-role-permissions-boundary",
 			},
 			"account-baseline-preflight-check":  nil,
 			"finops-preflight-check":            nil,
@@ -102,6 +101,9 @@ func Test_entries(t *testing.T) {
 			"ec2-impact":                        nil,
 			"ec2-defaults-check":                nil,
 			"output-read-check":                 nil,
+			"sectool-notification-check":        nil,
+			"sectool-sample-findings":           {"guardduty create-sample-findings"},
+			"sectool-dlq-read":                  {"sqs receive-message"},
 		}
 		require.Equal(t, slices.Sorted(maps.Keys(want)), slices.Sorted(maps.Keys(entries)))
 
@@ -123,7 +125,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 27, checks)
+		assert.Equal(t, 28, checks)
 	})
 
 	runs := map[string]struct {
@@ -243,7 +245,7 @@ func Test_entries(t *testing.T) {
 		}, "", "organizations list-parents --child-id " + stagingAccount},
 		"staging-probe": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return stagingWorld(t, scpDenied(t))
-		}, "tabp\n", "lambda get-function --function-name arn:aws:lambda:" + testRegion + ":" + stagingProdAccount + ":function:tabp-staging-probe"},
+		}, "tabp\n", "guardduty update-filter --detector-id " + stagingDetectorID + " --filter-name tabp-staging-probe"},
 		"ops-chatbot-role-check": {[]string{"-env", "dev"}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, map[string]awsResult{getChatRole: ok(`{"Role":{"RoleName":"AWSServiceRoleForAWSChatbot"}}`)})
 		}, "", getChatRole},
@@ -319,6 +321,24 @@ func Test_entries(t *testing.T) {
 		"output-read-check": {[]string{"-usecase", testUsecase, "-env", "dev", "-deny-profiles", orReadOnly}, func(t *testing.T) *fakeAWS {
 			return orWorld(t, nil)
 		}, "", orGet(orState, orStateKey)},
+		"sectool-notification-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, okFindingResponses())
+		}, "", describeFindingRule},
+		"sectool-sample-findings": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), listDetectors: ok(`{"DetectorIds":["d1"]}`), createSample: ok(`{}`)})
+			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
+
+			return f
+		}, "tabp\n", createSample},
+		"sectool-dlq-read": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			f := newFakeAWS(t, map[string]awsResult{
+				getAccountInfo: ok(okSecurityInfo), getFindingQueueURL: ok(`{"QueueUrl":"` + findingURL + `"}`),
+				getFindingQueueAttr: ok(okFindingAttrs), receiveDLQ: ok(`{"Messages":[]}`),
+			})
+			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
+
+			return f
+		}, "tabp\n", receiveDLQ},
 	}
 
 	runFiles := map[string]map[string]string{
@@ -329,17 +349,18 @@ func Test_entries(t *testing.T) {
 		"audit-writer-check":               auditFiles(auditRootTF, auditPolicyTF),
 		"account-baseline-preflight-check": abFiles(), "account-baseline-security-contact": abFiles(),
 		"finops-preflight-check":  opsFiles(),
-		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(stagingPoliciesTF),
+		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
-		"output-read-check": orFiles(),
+		"output-read-check":          orFiles(),
+		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
 		"account-baseline-security-contact": contactHidden(contactValues()...),
 	}
 
-	// ec2-report-check と staging-probe は書き込まないが、資格情報が report の role・sandbox の break-glass の role の
-	// セッションであることを前提にする。
+	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。staging-probe は、試しの
+	// 要求の前に、sandbox の break-glass の role のセッションであることを読む。
 	readsCaller := map[string]bool{
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true,
 	}
@@ -543,6 +564,7 @@ func Test_exitCode(t *testing.T) {
 		"伏せて読めなければ 2":       {errNoHidden, 2},
 		"中断は 2":             {errInterrupted, 2},
 		"宣言を解釈できなければ 2":     {errDeclShape, 2},
+		"試す文が無ければ 2":        {errNothingStaged, 2},
 		"宣言に無い env は 2":     {xerrors.Wrap(errEnvName, "x"), 2},
 		"宣言の形でない zone は 2":  {xerrors.Wrap(errZoneName, "x"), 2},
 		"その env で行わない入口は 2": {xerrors.Wrap(errEnvNotApplicable, "x"), 2},
@@ -858,6 +880,19 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
+	for _, entry := range []string{"sectool-sample-findings", "sectool-dlq-read"} {
+		t.Run(entry+" は、root の資格情報なら、アカウントも読まずに errPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeAWS(t, callerResult("111111111111", "arn:aws:iam::111111111111:root"))
+			d := testDeps(f, "tabp\n", nil)
+			d.readFile = readFiles(sectoolFiles())
+
+			require.ErrorIs(t, run([]string{entry, "-project", testProject, "-region", testRegion, "-usecase", testUsecase}, &bytes.Buffer{}, d), errPrecondition)
+			assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
+		})
+	}
+
 	t.Run("profile が無ければ aws を起動しない", func(t *testing.T) {
 		t.Parallel()
 
@@ -934,13 +969,13 @@ func Test_run(t *testing.T) {
 		assert.Equal(t, []string{"sts get-caller-identity"}, f.joined())
 	})
 
-	t.Run("staging-probe は、書き込まなくても、sandbox の break-glass の role のセッションでなければ試しの要求を打たずに errPrecondition", func(t *testing.T) {
+	t.Run("staging-probe は、sandbox の break-glass の role のセッションでなければ、試しの要求を打たずに errPrecondition", func(t *testing.T) {
 		t.Parallel()
 
 		f := stagingWorld(t, scpDenied(t))
 		f.responses["sts get-caller-identity"] = ok(`{"Account":"` + stagingAccount + `","Arn":"arn:aws:sts::` + stagingAccount + `:assumed-role/other/alice"}`)
 		d := testDeps(f, "tabp\n", nil)
-		d.readFile = readFiles(stagingFiles(stagingPoliciesTF))
+		d.readFile = readFiles(stagingFiles(detectionStagedTF(t)))
 
 		args := []string{"staging-probe", "-project", testProject, "-region", testRegion, "-usecase", testUsecase}
 		require.ErrorIs(t, run(args, &bytes.Buffer{}, d), errPrecondition)

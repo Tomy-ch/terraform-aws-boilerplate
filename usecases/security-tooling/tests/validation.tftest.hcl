@@ -136,3 +136,60 @@ run "rejects_empty_notify_topic" {
 
   expect_failures = [var.notify_topic_arn]
 }
+
+run "accepts_dlq_reader_permission_set_name" {
+  command = plan
+
+  variables {
+    dlq_reader_permission_set_name = "Ab0+=,.@_-Ab0+=,.@_-Ab0+=,.@_-Ab"
+  }
+}
+
+run "dlq_reader_permission_set_name_defaults_to_null" {
+  command = plan
+
+  assert {
+    condition     = var.dlq_reader_permission_set_name == null
+    error_message = "dlq_reader_permission_set_name の既定が null ではありません。"
+  }
+}
+
+run "rejects_dlq_reader_permission_set_name_33_chars" {
+  command = plan
+
+  variables {
+    dlq_reader_permission_set_name = "abcdefghijklmnopqrstuvwxyz0123456"
+  }
+
+  expect_failures = [var.dlq_reader_permission_set_name]
+}
+
+run "rejects_dlq_reader_permission_set_name_with_wildcard" {
+  command = plan
+
+  variables {
+    dlq_reader_permission_set_name = "tabp-*"
+  }
+
+  expect_failures = [var.dlq_reader_permission_set_name]
+}
+
+run "rejects_dlq_reader_permission_set_name_with_question_mark" {
+  command = plan
+
+  variables {
+    dlq_reader_permission_set_name = "tabp-terraform-pla?"
+  }
+
+  expect_failures = [var.dlq_reader_permission_set_name]
+}
+
+run "rejects_empty_dlq_reader_permission_set_name" {
+  command = plan
+
+  variables {
+    dlq_reader_permission_set_name = ""
+  }
+
+  expect_failures = [var.dlq_reader_permission_set_name]
+}
