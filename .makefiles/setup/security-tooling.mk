@@ -1,18 +1,16 @@
-## security-tooling の手順書（docs/setup/security-tooling.md）の、人が実行する確認と手順の実行
-## （.makefiles/README.md の `setup/`、ADR-0702 決定26・27）。security のアカウントの profile で行う。
+## docs/setup/security-tooling.md の入口（.makefiles/README.md の `setup/`、ADR-0702 決定26・27）。
 ## 端末からの入力を読むので、ホストで起動する（ADR-0504 決定1・3）。
 
 SETUP_SECTOOL_USECASE = usecases/security-tooling
 
-# PROFILE は人が渡す値（.makefiles/README.md の `setup/`）。region は security の workload root（env/security）の provider の region。
+# region は security の workload root（env/security）の provider の region。
 setup-security-tooling-%: export SETUP_PROFILE = $(call literal_value,PROFILE)
 
-# $(1)=入口
 define SETUP_SECTOOL_RUN
 @set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); region=$$($(call TF_LOCAL,region "$(TF_BASE)/env/security")); env $$unset_env AWS_PROFILE="$$SETUP_PROFILE" AWS_EC2_METADATA_DISABLED=true $(call RUN_SCRIPT_HOST_ARGS,setup) $(1) -project $(TF_LOCAL_PROJECT) -region "$$region" -usecase "$(SETUP_SECTOOL_USECASE)"
 endef
 
-.PHONY: setup-security-tooling-notification-check ## 3.1: GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm が在り、alarm が ALARM でない（PROFILE=<security の profile>）
+.PHONY: setup-security-tooling-notification-check ## 3.1: GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm の構成を、読み取りで確かめる（PROFILE=<security の profile>）
 setup-security-tooling-notification-check:
 	$(call SETUP_SECTOOL_RUN,sectool-notification-check)
 

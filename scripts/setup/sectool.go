@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,36 +19,38 @@ import (
 )
 
 const (
-	// sectoolNotificationFile は、-usecase（usecases/security-tooling）の中で、finding の通知の名前の locals を持つファイル。
 	sectoolNotificationFile = "notification.tf"
 	securityEnv             = "security"
-	// opsTopicSuffix は、ops-notification の provider の region の Topic の名前の、<project>-<env> の後ろ。
+	// ops-notification の provider の region の Topic の名前の、<project>-<env> の後ろ（usecases/ops-notification/main.tf）。
 	opsTopicSuffix = "-ops-notification"
-	// sampleFindingType は、sample finding として作る型。1つだけ作る（コンソールの「Generate sample findings」は全部の型を作る）。
+	// 型を名指さない作成は全部の型を作り、event pattern は絞らないので、そのすべてが通知される。
 	sampleFindingType = "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS"
 	// dlqReceiveMax は、receive-message の1回で受け取る message の上限（SQS の上限）。
 	dlqReceiveMax = "10"
-	// dlqValueMax は、message の属性と finding の欄の値を出すときの、文字数の上限。
+	// 出す値のうち、残す文字数（rune）。超えた分は省略の印に替える。
 	dlqValueMax = 300
-	// findingEventPattern は、rule の event pattern（usecases/security-tooling/internal/finding-notification）。
+	// usecases/security-tooling/internal/finding-notification/main.tf の event_pattern と同じ値。
 	findingEventPattern = `{"detail-type":["GuardDuty Finding"],"source":["aws.guardduty"]}`
 	eventsNamespace     = "AWS/Events"
 )
 
 // queueNotFoundCodes は、queue が無いときの SQS の error code。protocol（query と JSON）で名前が違う。
-var queueNotFoundCodes = []string{"(AWS.SimpleQueueService.NonExistentQueue)", "(QueueDoesNotExist)"}
+var queueNotFoundCodes = []string{"AWS.SimpleQueueService.NonExistentQueue", "QueueDoesNotExist"}
 
-// findingCountMetrics は、数える alarm の名前の後ろから、その alarm が見る metric の名前へ。
+// 下の4つは、usecases/security-tooling/internal/finding-notification/main.tf の alarm と同じ値。
 var findingCountMetrics = map[string]string{
 	"-failed":     "FailedInvocations",
 	"-dlq-sent":   "InvocationsSentToDlq",
 	"-dlq-failed": "InvocationsFailedToBeSentToDlq",
 }
 
-// findingRateMetrics は、成功の割合の alarm の式が使う metric の名前（昇順）。
-var findingRateMetrics = []string{"InvocationAttempts", "SuccessfulInvocationAttempts"}
+// findingRateMetrics は、成功の割合の alarm の式の変数から、その metric の名前へ。
+var findingRateMetrics = map[string]string{"succeeded": "SuccessfulInvocationAttempts", "attempts": "InvocationAttempts"}
 
-// findingAlarmSuffixes は、配送の alarm の名前の、rule の名前の後ろ（usecases/security-tooling/internal/finding-notification）。
+const findingRateExpression = "100 * succeeded / attempts"
+
+var queueARNPattern = regexp.MustCompile(`^arn:[a-z-]+:sqs:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$`)
+
 var findingAlarmSuffixes = []string{"-failed", "-dlq-sent", "-dlq-failed", "-success-rate"}
 
 // findingNotification は、security-tooling の Terraform から読む、finding の通知の構成物の名前。
@@ -58,8 +62,8 @@ type findingNotification struct {
 	alarms []string
 }
 
-// readFindingNotification は、-usecase の Terraform から rule と dead-letter queue の名前を読み、鍵の alias・Topic・alarm の
-// 名前を組む。
+// readFindingNotification は、-usecase の Terraform から rule と dead-letter queue の名前だけを読む。鍵の alias・Topic・alarm の
+// 名前は、その2つと project から組む。
 func readFindingNotification(o options) (findingNotification, error) {
 	body, err := parseFile(o.readFile, path.Join(o.usecase, sectoolNotificationFile))
 	if err != nil {
@@ -84,7 +88,6 @@ func readFindingNotification(o options) (findingNotification, error) {
 	return n, nil
 }
 
-// arnName は、ARN の最後の区切り（: か /）の後ろ。
 func arnName(arn string) string {
 	return arn[strings.LastIndexAny(arn, ":/")+1:]
 }
@@ -102,7 +105,7 @@ type eventTarget struct {
 	} `json:"DeadLetterConfig"`
 }
 
-// sameJSON は、2つの JSON の文書が、値として等しいか。
+// sameJSON は、2つの文字列が、どちらも JSON として読めて、値が等しいか。
 func sameJSON(a, b string) bool {
 	var x, y any
 
@@ -111,7 +114,8 @@ func sameJSON(a, b string) bool {
 
 // checkFindingRule は、rule が default の event bus に有効で在り、event pattern が finding のすべてで、target が Topic の
 // 1つで、dead-letter queue を持つことを見る。queueARN（実際の queue の ARN）が空でなければ、target の Topic と
-// dead-letter queue を、その ARN と同じ partition・リージョン・アカウントの完全な ARN で比べる。空なら名前だけで比べる。
+// dead-letter queue を、その ARN と同じ partition・リージョン・アカウントの完全な ARN で比べる。空なら名前だけで比べ、
+// アカウントとリージョンを確かめていないことを行に書く。
 func checkFindingRule(c *client, n findingNotification, queueARN string, r *report) error {
 	var rule struct {
 		Name         string `json:"Name"`
@@ -158,21 +162,27 @@ func checkFindingRule(c *client, n findingNotification, queueARN string, r *repo
 			dlqOK = t.DeadLetterConfig != nil && t.DeadLetterConfig.Arn == queueARN
 		}
 
-		r.check(topicOK, "target が、このアカウントとリージョンの Topic "+n.topic+" である（"+arnName(t.Arn)+"）")
+		scope := "このアカウントとリージョンの "
+		if queueARN == "" {
+			scope = "（queue が無いので名前だけを比べる。アカウントとリージョンは確かめていない）"
+		}
+
+		r.check(topicOK, "target が、"+scope+"Topic "+n.topic+" である（"+arnName(t.Arn)+"）")
 		r.check(t.RoleArn == "" && t.Input == "" && t.InputPath == "" && t.InputTransformer == nil, "target が role と event の加工を持たない")
-		r.check(dlqOK, "target の dead-letter queue が、このアカウントとリージョンの "+n.queue+" である")
+		r.check(dlqOK, "target の dead-letter queue が、"+scope+n.queue+" である")
 	}
 
 	return nil
 }
 
-// findingTopicARN は、queueARN（arn:<partition>:sqs:<region>:<account>:<queue>）と同じ partition・リージョン・アカウントの、
-// 通知の Topic の ARN。queueARN がその形でなければ空。
+// findingTopicARN は、queueARN（SQS の queue の ARN）と同じ partition・リージョン・アカウントの、通知の Topic の ARN。
+// queueARN が SQS の queue の ARN の形でなければ空。
 func findingTopicARN(n findingNotification, queueARN string) string {
-	p := strings.Split(queueARN, ":")
-	if len(p) != 6 || p[2] != "sqs" {
+	if !queueARNPattern.MatchString(queueARN) {
 		return ""
 	}
+
+	p := strings.Split(queueARN, ":")
 
 	return strings.Join([]string{p[0], p[1], "sns", p[3], p[4], n.topic}, ":")
 }
@@ -185,7 +195,8 @@ func findingQueueURL(c *client, n findingNotification) (string, bool, error) {
 
 	err := c.read(&q, "sqs", "get-queue-url", "--queue-name", n.queue)
 	if err != nil {
-		if xerrors.Is(err, errAWSFailed) && slices.ContainsFunc(queueNotFoundCodes, func(code string) bool { return strings.Contains(err.Error(), code) }) {
+		// aws CLI は「An error occurred (<code>) when calling …」の形で error code を出す。
+		if xerrors.Is(err, errAWSFailed) && slices.ContainsFunc(queueNotFoundCodes, func(code string) bool { return strings.Contains(err.Error(), "An error occurred ("+code+")") }) {
 			return "", false, nil
 		}
 
@@ -199,7 +210,6 @@ func findingQueueURL(c *client, n findingNotification) (string, bool, error) {
 	return q.QueueURL, true, nil
 }
 
-// findingQueueAttributes は、dead-letter queue の属性。
 func findingQueueAttributes(c *client, url string) (map[string]string, error) {
 	var resp struct {
 		Attributes map[string]string `json:"Attributes"`
@@ -235,7 +245,7 @@ func checkFindingQueue(c *client, n findingNotification, r *report, w io.Writer)
 		return "", err
 	}
 
-	if arnName(attrs["QueueArn"]) != n.queue || findingTopicARN(n, attrs["QueueArn"]) == "" {
+	if !queueARNPattern.MatchString(attrs["QueueArn"]) || arnName(attrs["QueueArn"]) != n.queue {
 		return "", xerrors.Wrap(errAWSResponse, "sqs get-queue-attributes: QueueArn が "+n.queue+" の ARN ではありません")
 	}
 
@@ -276,6 +286,9 @@ type findingAlarm struct {
 	MetricName              string           `json:"MetricName"`
 	Dimensions              []alarmDimension `json:"Dimensions"`
 	Metrics                 []struct {
+		ID         string `json:"Id"`
+		Expression string `json:"Expression"`
+		ReturnData *bool  `json:"ReturnData"`
 		MetricStat *struct {
 			Metric struct {
 				Namespace  string           `json:"Namespace"`
@@ -286,38 +299,46 @@ type findingAlarm struct {
 	} `json:"Metrics"`
 }
 
-// watchesRule は、namespace と dimension が、この rule の AWS/Events の metric のものか。
 func watchesRule(n findingNotification, namespace string, dims []alarmDimension) bool {
 	return namespace == eventsNamespace && slices.Equal(dims, []alarmDimension{{"RuleName", n.rule}})
 }
 
-// findingAlarmMetricOK は、alarm が、名前の後ろに対応する、この rule の metric を見ているか。
+// findingAlarmMetricOK は、数える alarm が、名前の後ろに対応するこの rule の metric を見ているか。成功の割合の alarm は、
+// 値を返す要素が findingRateExpression の式の1つで、式の変数がこの rule の2つの metric であるか。
 func findingAlarmMetricOK(n findingNotification, a findingAlarm) bool {
 	if want, ok := findingCountMetrics[strings.TrimPrefix(a.AlarmName, n.rule)]; ok {
 		return a.MetricName == want && watchesRule(n, a.Namespace, a.Dimensions) && len(a.Metrics) == 0
 	}
 
-	names := []string{}
-
-	for _, m := range a.Metrics {
-		if m.MetricStat == nil {
-			continue
-		}
-
-		if !watchesRule(n, m.MetricStat.Metric.Namespace, m.MetricStat.Metric.Dimensions) {
-			return false
-		}
-
-		names = append(names, m.MetricStat.Metric.MetricName)
+	if a.MetricName != "" || len(a.Metrics) != len(findingRateMetrics)+1 {
+		return false
 	}
 
-	sort.Strings(names)
+	inputs, expressions := map[string]string{}, 0
 
-	return a.MetricName == "" && slices.Equal(names, findingRateMetrics)
+	for _, m := range a.Metrics {
+		returns := m.ReturnData == nil || *m.ReturnData
+
+		switch {
+		case m.MetricStat == nil:
+			if m.Expression != findingRateExpression || !returns {
+				return false
+			}
+
+			expressions++
+		case returns || !watchesRule(n, m.MetricStat.Metric.Namespace, m.MetricStat.Metric.Dimensions):
+			return false
+		default:
+			inputs[m.ID] = m.MetricStat.Metric.MetricName
+		}
+	}
+
+	return expressions == 1 && maps.Equal(inputs, findingRateMetrics)
 }
 
-// checkFindingAlarms は、配送の alarm が4つ在り、それぞれがこの rule の metric を見て、3つの action が topicARN の1つで
-// 有効で、どれも ALARM でないことを見る。topicARN が空なら、action は Topic の名前だけで比べる。
+// checkFindingAlarms は、配送の alarm が4つ在り、それぞれがこの rule の metric（成功の割合は式も）を見て、ALARM・OK・
+// INSUFFICIENT_DATA の action がそれぞれ topicARN の1件で、action が有効で、どれも ALARM でないことを見る。topicARN が
+// 空なら、action は Topic の名前だけで比べ、アカウントとリージョンを確かめていないことを行に書く。
 func checkFindingAlarms(c *client, n findingNotification, topicARN string, r *report) error {
 	var resp struct {
 		MetricAlarms *[]findingAlarm `json:"MetricAlarms"`
@@ -341,7 +362,7 @@ func checkFindingAlarms(c *client, n findingNotification, topicARN string, r *re
 
 		a := (*resp.MetricAlarms)[i]
 		r.check(a.ActionsEnabled && a.StateValue != "" && a.StateValue != "ALARM", "alarm "+name+" が、action が有効で、ALARM でない（"+a.StateValue+"）")
-		r.check(findingAlarmMetricOK(n, a), "alarm "+name+" が、rule "+n.rule+" の metric を見ている")
+		r.check(findingAlarmMetricOK(n, a), "alarm "+name+" が、rule "+n.rule+" の metric と、決めた式を見ている")
 
 		actionsOK := true
 
@@ -351,14 +372,19 @@ func checkFindingAlarms(c *client, n findingNotification, topicARN string, r *re
 			}
 		}
 
-		r.check(actionsOK, "alarm "+name+" の3つの action が、Topic "+n.topic+" の1つである")
+		scope := ""
+		if topicARN == "" {
+			scope = "（queue が無いので名前だけを比べる）"
+		}
+
+		r.check(actionsOK, "alarm "+name+" の3つの action が、それぞれ Topic "+n.topic+" の1件である"+scope)
 	}
 
 	return nil
 }
 
-// printFindingMetrics は、rule の AWS/Events の metric のうち、CloudWatch に在るものの名前を出す。metric は値が出るまで
-// 在らないので、確認の合否には数えない。
+// printFindingMetrics は、rule の AWS/Events の metric のうち、CloudWatch の一覧に在るものの名前を出す。一覧の中身は
+// 確認の合否に数えない（metric は値が出るまで現れない）。一覧を読めなければ失敗で返す。
 func printFindingMetrics(c *client, n findingNotification, w io.Writer) error {
 	var resp struct {
 		Metrics *[]struct {
@@ -393,7 +419,8 @@ func printFindingMetrics(c *client, n findingNotification, w io.Writer) error {
 	return nil
 }
 
-// checkFindingNotification は、security のアカウントの finding の通知の構成物が、期待の形で在ることを読み取りで確かめる。
+// checkFindingNotification は、渡された profile と region の finding の通知の構成物が、期待の形で在ることを読み取りで
+// 確かめる。資格情報が security のアカウントのものかは見ない（構成物が無ければ NG になる）。
 func checkFindingNotification(o options, c *client, w io.Writer) error {
 	n, err := readFindingNotification(o)
 	if err != nil {
@@ -441,8 +468,8 @@ func requireSecurityAccount(o options, c *client) error {
 	return nil
 }
 
-// createSampleFinding は、security のアカウントの provider の region の detector に、sample finding を1つ作る。
-// 届くことは、人が Slack の channel で見る。
+// createSampleFinding は、資格情報のアカウントが ACTIVE の <project>-security で、client の region の detector が1つのとき、
+// project の名前の打ち込みを受けてから、sample finding を1つ作る。届くことは、人が Slack の channel で見る。
 func createSampleFinding(o options, c *client, t *terminal) error {
 	n, err := readFindingNotification(o)
 	if err != nil {
@@ -498,15 +525,16 @@ type dlqMessage struct {
 // dlqAttributeNames は、EventBridge が dead-letter queue の message に付ける属性のうち、出すもの。
 var dlqAttributeNames = []string{"ERROR_CODE", "ERROR_MESSAGE", "EXHAUSTED_RETRY_CONDITION", "RETRY_ATTEMPTS", "RULE_ARN", "TARGET_ARN"}
 
-// printable は、端末に出す値から制御文字（改行を含む）を空白に替え、dlqValueMax 文字で切る。
+// printable は、端末に出す値の、表示できない文字（改行・制御文字・書字方向の制御）を空白に替え、12桁の数字を伏せてから、
+// dlqValueMax 文字を残して省略の印を付ける。伏せるのを先にするのは、切った後では12桁が揃わず、出力の層が伏せないため。
 func printable(s string) string {
-	r := []rune(strings.Map(func(c rune) rune {
-		if unicode.IsControl(c) {
+	r := []rune(accountPattern.ReplaceAllString(strings.Map(func(c rune) rune {
+		if !unicode.IsPrint(c) {
 			return ' '
 		}
 
 		return c
-	}, s))
+	}, s), "<account>"))
 	if len(r) > dlqValueMax {
 		return string(r[:dlqValueMax]) + "…"
 	}
@@ -514,7 +542,8 @@ func printable(s string) string {
 	return string(r)
 }
 
-// printDLQMessage は、message の送られた時刻と、失敗の理由の属性と、本文の finding の ID・型・時刻を出す。本文の全部は出さない。
+// printDLQMessage は、message の ID と queue に入った時刻、失敗の理由の属性、本文を event として読めたときの detail の
+// id・type と time を出す。本文の全部は出さない。本文が GuardDuty のものかは確かめない。
 func printDLQMessage(w io.Writer, m dlqMessage) {
 	sent := m.Attributes.SentTimestamp
 
@@ -548,8 +577,9 @@ func printDLQMessage(w io.Writer, m dlqMessage) {
 	fmt.Fprintf(w, "    finding: id %s、型 %s、event の時刻 %s\n", printable(event.Detail.ID), printable(event.Detail.Type), printable(event.Time))
 }
 
-// readDLQ は、dead-letter queue の message を受け取って、失敗の理由と finding の ID を出す。message は消さない。
-// 受け取った message は、visibility timeout のあいだ、ほかの受け取りから隠れる。
+// readDLQ は、資格情報のアカウントが ACTIVE の <project>-security で、受け取れる message の数が 0 でないとき、project の名前の
+// 打ち込みを受けてから message を受け取り、失敗の理由と finding の ID を出す。message は消さない。受け取った message は、
+// visibility timeout のあいだ、ほかの受け取りから隠れる。
 func readDLQ(o options, c *client, t *terminal) error {
 	n, err := readFindingNotification(o)
 	if err != nil {
@@ -576,12 +606,12 @@ func readDLQ(o options, c *client, t *terminal) error {
 
 	fmt.Fprintf(t.out, "dead-letter queue %s に入っている message: %s（受け取られて隠れているもの: %s）\n", n.queue, attrs["ApproximateNumberOfMessages"], attrs["ApproximateNumberOfMessagesNotVisible"])
 
-	// 数を読めないときは、現状が分からないので受け取らない。
-	if _, err := strconv.ParseUint(attrs["ApproximateNumberOfMessages"], 10, 64); err != nil {
+	visible, err := strconv.ParseUint(attrs["ApproximateNumberOfMessages"], 10, 64)
+	if err != nil {
 		return xerrors.Wrap(errAWSResponse, "sqs get-queue-attributes: ApproximateNumberOfMessages が数ではありません")
 	}
 
-	if attrs["ApproximateNumberOfMessages"] == "0" {
+	if visible == 0 {
 		fmt.Fprintln(t.out, "✅ 受け取れる message はありません。受け取りません")
 
 		return nil
@@ -602,7 +632,7 @@ func readDLQ(o options, c *client, t *terminal) error {
 		Messages []dlqMessage `json:"Messages"`
 	}
 
-	// message が無いとき、aws は何も出さない。
+	// 空の出力も、message が0件として読む。
 	if b := strings.TrimSpace(string(res.stdout)); b != "" {
 		if err := json.Unmarshal([]byte(b), &resp); err != nil {
 			return xerrors.Join(errAWSResponse, xerrors.Wrap(err, "aws sqs receive-message"))
