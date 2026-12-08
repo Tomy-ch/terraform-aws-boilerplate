@@ -52,7 +52,7 @@ CI の権限については循環の性質が異なる。backend さえあれば
    bootstrap とは別に、**統制の構成物**を「CI と人の到達と権限を、組織として縛る仕組み」と定義し、対象を次に限る。統制の構成物は管理アカウントにだけ在る。
 
    - AWS Organizations の組織、OU、メンバーアカウントとその OU への配置
-   - SCP とその付け先
+   - AWS Organizations の policy（SCP、RCP、declarative policy、サービスの有効化の policy）とその付け先
    - root の資格情報の中央管理
    - break-glass の IAM user と role（ADR-0301 決定19）
    - IAM Identity Center の permission set とその割当
