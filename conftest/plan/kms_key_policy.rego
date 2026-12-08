@@ -309,6 +309,7 @@ declared_dlq_key_policy := v if {
 declared_dlq_key_root := v if {
 	v := object.get(object.get(data.policy_plan, "security_tooling", {}), "dlq_key_root", null)
 	is_string(v)
+	v != ""
 }
 
 declared_dlq_reader := v if {

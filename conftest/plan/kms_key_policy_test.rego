@@ -1839,6 +1839,23 @@ test_violation_dlq_reader_without_declared_reader if {
 	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.remove(dlq_declaration, ["dlq_reader_permission_set"])))
 }
 
+test_violation_dlq_reader_with_empty_declared_root if {
+	msgs := p.deny with input as [{"path": ".json", "contents": {"plan_format_version": "1.2", "resource_changes": [key_policy([root, via_s3]), output_policy([root, via_s3, reader]), dlq_policy(dlq_declared, dlq_full)]}}]
+		with data.policy_plan as plan_declaring(object.union(dlq_declaration, {"dlq_key_root": ""}))
+	fixture.has(sprintf("[PLAN-KMS-01] .json: %s が Principal \"*\" に許可しています", [dlq_declared]), msgs)
+}
+
+# 宣言した root が入力に在っても、同じ address を持つ別の root の鍵には当たらない。
+test_violation_dlq_reader_in_second_root if {
+	files := array.concat(
+		with_dlq(dlq_declared, dlq_full),
+		[{"path": "q.json", "contents": {"plan_format_version": "1.2", "resource_changes": [dlq_policy(dlq_declared, dlq_full)]}}],
+	)
+	msgs := p.deny with input as files with data.policy_plan as plan_declaring(dlq_declaration)
+	fixture.has(sprintf("[PLAN-KMS-01] q.json: %s が Principal \"*\" に許可しています", [dlq_declared]), msgs)
+	not fixture.has(dlq_wildcard, msgs)
+}
+
 test_violation_dlq_reader_in_other_root if {
 	fixture.has(dlq_wildcard, dlq_messages_declaring(dlq_declared, dlq_full, object.union(dlq_declaration, {"dlq_key_root": "security-workload"})))
 }

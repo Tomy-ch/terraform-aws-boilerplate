@@ -1261,10 +1261,40 @@ run "sqs_statements_follow_partition_region_and_account" {
   }
 
   assert {
-    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : [s.Sid, try(s.Condition.StringEquals, null), try(s.Condition.ArnLike["aws:PrincipalArn"], null), try(s.Condition.ArnEquals["aws:SourceArn"], null)] if s.Sid != "AccountKeyAdministration"] == [
-      ["PermissionSetsViaSqsRead0", { "kms:CallerAccount" = "210987654321", "kms:ViaService" = "sqs.cn-northwest-1.amazonaws.com" }, "arn:aws-cn:iam::210987654321:role/aws-reserved/sso.amazonaws.com/cn-north-1/AWSReservedSSO_tabp-terraform-plan_*", null],
-      ["SqsSenderEvents", { "aws:SourceAccount" = "210987654321" }, null, null],
-      ["SqsSenderEventsBySource", null, null, ["arn:aws-cn:events:cn-northwest-1:210987654321:rule/tabp-security-sec-guardduty", "arn:aws-cn:sqs:cn-northwest-1:210987654321:tabp-security-sec-guardduty-dlq"]],
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s if s.Sid != "AccountKeyAdministration"] == [
+      {
+        Sid       = "PermissionSetsViaSqsRead0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "210987654321"
+            "kms:ViaService"    = "sqs.cn-northwest-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws-cn:iam::210987654321:role/aws-reserved/sso.amazonaws.com/cn-north-1/AWSReservedSSO_tabp-terraform-plan_*" }
+        }
+      },
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "210987654321" } }
+      },
+      {
+        Sid       = "SqsSenderEventsBySource"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "aws:SourceArn" = [
+          "arn:aws-cn:events:cn-northwest-1:210987654321:rule/tabp-security-sec-guardduty",
+          "arn:aws-cn:sqs:cn-northwest-1:210987654321:tabp-security-sec-guardduty-dlq",
+        ] } }
+      },
     ]
     error_message = "SQS の文の ARN と条件の値が、鍵の partition と region とアカウントに従っていません。"
   }
