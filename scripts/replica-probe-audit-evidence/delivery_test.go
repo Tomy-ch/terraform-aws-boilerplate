@@ -116,9 +116,10 @@ func Test_delivery(t *testing.T) {
 		assert.Equal(t, 7, strings.Count(out, "✅"))
 		assert.NotContains(t, out, "⚠️")
 		assert.Equal(t, wantCalls, h.aws.Calls)
-		assert.Equal(t, []string{"s3api", "list-object-versions", "--bucket", vaultBucket, "--prefix", prefix, "--max-items", "10", "--region", region, "--output", "json"}, h.aws.CallArgs[0])
-		assert.Equal(t, []string{"s3api", "get-object-retention", "--bucket", vaultBucket, "--key", objectKey, "--version-id", versionID, "--region", region, "--output", "json"}, h.aws.CallArgs[1])
-		assert.Equal(t, wantWeakeningArgs(), h.aws.CallArgs[2:])
+		assert.Equal(t, append([][]string{
+			{"s3api", "list-object-versions", "--bucket", vaultBucket, "--prefix", prefix, "--max-items", "10", "--region", region, "--output", "json"},
+			{"s3api", "get-object-retention", "--bucket", vaultBucket, "--key", objectKey, "--version-id", versionID, "--region", region, "--output", "json"},
+		}, wantWeakeningArgs()...), h.aws.CallArgs)
 		assert.Empty(t, c.slept)
 	})
 
