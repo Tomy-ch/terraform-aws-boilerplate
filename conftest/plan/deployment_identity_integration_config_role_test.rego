@@ -467,7 +467,7 @@ test_violation_regional_statements_in_partition_without_region_set if {
 	msgs := messages_for(in_partition(input_with(valid), "aws-cn"))
 	fixture.has(outside_message("ManageConfigRecorders"), msgs)
 	fixture.has(outside_message("PutDeliveryChannels"), msgs)
-	fixture.has(deny_outside_message("DenyConfigOutsideRegions"), msgs)
+	fixture.has(denial_outside_message("DenyConfigOutsideRegions"), msgs)
 }
 
 # 集合を持つ partition で、リージョンごとの文を落とすと欠けになる。
@@ -594,9 +594,9 @@ test_violation_inline_exclusive_missing_or_wider if {
 
 # --- 12 ---
 
-deny_outside_message(sid) := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid %s）が、決定25 の文の一覧にありません", [policy_address, sid])
+denial_outside_message(sid) := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の Deny の文（Sid %s）が、決定25 の文の一覧にありません", [policy_address, sid])
 
-deny_missing_message := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny", [policy_address])
+denial_missing_message := sprintf("[PLAN-INTCFG-12] %s: Config の検証の role の文書に、決定25 の Deny", [policy_address])
 
 test_violation_denial_missing if {
 	listed := [s | some s in valid; s.Effect == "Deny"]
@@ -614,12 +614,12 @@ test_violation_denial_outside_list if {
 		{"Sid": "Extra", "Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
 		object.union(statement("DenyLockoutSafetyBypass"), {"Sid": "Extra", "Condition": {"Bool": {"kms:BypassPolicyLockoutSafetyCheck": "false"}}}),
 	] {
-		fixture.has(deny_outside_message("Extra"), messages_for(input_with(array.concat(valid, [s]))))
+		fixture.has(denial_outside_message("Extra"), messages_for(input_with(array.concat(valid, [s]))))
 	}
 
 	# リージョンの Deny の Action は、Allow の config: の Action とちょうど同じ。
 	wider := object.union(region_denial, {"Action": array.concat(config_actions, ["config:PutConfigRule"])})
-	fixture.has(deny_outside_message("DenyConfigOutsideRegions"), messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", wider))))
+	fixture.has(denial_outside_message("DenyConfigOutsideRegions"), messages_for(input_with(replaced(valid, "DenyConfigOutsideRegions", wider))))
 }
 
 # 鍵の2つの Deny は、この role の複製の alias と、instance の region に従う。条件を緩めた形は一覧の外で、要る Deny は欠けになる。
@@ -631,12 +631,12 @@ test_violation_key_denials_weakened if {
 		{"ForAnyValue:StringNotLike": {"kms:ResourceAliases": "alias/itab*-sandbox-config"}, "Bool": {"aws:ViaAWSService": "false"}},
 	] {
 		msgs := messages_for(input_with(replaced(valid, "DenyOtherKeyChange", swapped(other_key_denial, {"Condition": c}))))
-		fixture.has(deny_outside_message("DenyOtherKeyChange"), msgs)
-		fixture.has(deny_missing_message, msgs)
+		fixture.has(denial_outside_message("DenyOtherKeyChange"), msgs)
+		fixture.has(denial_missing_message, msgs)
 	}
 
 	narrower := swapped(other_key_denial, {"Resource": key})
-	fixture.has(deny_outside_message("DenyOtherKeyChange"), messages_for(input_with(replaced(valid, "DenyOtherKeyChange", narrower))))
+	fixture.has(denial_outside_message("DenyOtherKeyChange"), messages_for(input_with(replaced(valid, "DenyOtherKeyChange", narrower))))
 
 	every c in [
 		{"StringNotEquals": {"aws:RequestedRegion": "us-west-2"}},
@@ -644,8 +644,8 @@ test_violation_key_denials_weakened if {
 		{"StringNotEqualsIfExists": {"aws:RequestedRegion": "ap-northeast-1"}},
 	] {
 		msgs := messages_for(input_with(replaced(valid, "DenyKeyCreateOutsideRegion", swapped(key_create_denial, {"Condition": c}))))
-		fixture.has(deny_outside_message("DenyKeyCreateOutsideRegion"), msgs)
-		fixture.has(deny_missing_message, msgs)
+		fixture.has(denial_outside_message("DenyKeyCreateOutsideRegion"), msgs)
+		fixture.has(denial_missing_message, msgs)
 	}
 }
 
