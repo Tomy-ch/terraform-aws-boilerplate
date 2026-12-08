@@ -519,6 +519,38 @@ func sampleID(kind string) string {
 	return map[string]string{"vpc": netVPC, "subnet": netSubnetA, "route-table": netRoutes, "security-group": netAppSG, "vpc-endpoint": netEndpointA}[kind]
 }
 
+func Test_parseEC2_duplicateKeys(t *testing.T) {
+	t.Parallel()
+
+	const vpc = `{"VpcId":"` + netVPC + `"}`
+
+	for name, body := range map[string]string{
+		"Vpcs が、資源入りの配列と空の配列の2回": `{"Vpcs":[` + vpc + `],"Vpcs":[]}`,
+		"Vpcs が、空の配列と資源入りの配列の2回": `{"Vpcs":[],"Vpcs":[` + vpc + `]}`,
+		"要素の中の VpcId が2回":        `{"Vpcs":[{"VpcId":"` + netOtherVPC + `","VpcId":"` + netVPC + `"}]}`,
+		"要素の中の Tags が2回":         `{"Vpcs":[{"VpcId":"` + netVPC + `","Tags":[{"Key":"tabp:run","Value":"x"}],"Tags":[]}]}`,
+		"tag の中の Value が2回":      `{"Vpcs":[{"VpcId":"` + netVPC + `","Tags":[{"Key":"tabp:run","Value":"x","Value":"y"}]}]}`,
+		"NextToken が2回（後ろが空）":    `{"Vpcs":[` + vpc + `],"NextToken":"x","NextToken":""}`,
+	} {
+		t.Run(name+"在る応答は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := parseEC2([]byte(body), netKind(t, "vpc"))
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Nil(t, got)
+		})
+	}
+
+	t.Run("重なりの無い同じ形の応答は読める", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := parseEC2([]byte(`{"Vpcs":[`+vpc+`]}`), netKind(t, "vpc"))
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, netVPC, got[0].id)
+	})
+}
+
 func Test_stringField(t *testing.T) {
 	t.Parallel()
 
@@ -1025,6 +1057,23 @@ func Test_listTopics(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{netTopic, netTopic}, got)
 	})
+
+	const topicARN = `{"TopicArn":"arn:aws:sns:ap-northeast-1:111111111111:` + netTopic + `"}`
+
+	for name, body := range map[string]string{
+		"Topics が、資源入りの配列と空の配列の2回": `{"Topics":[` + topicARN + `],"Topics":[]}`,
+		"Topics が、空の配列と資源入りの配列の2回": `{"Topics":[],"Topics":[` + topicARN + `]}`,
+		"要素の中の TopicArn が2回":       `{"Topics":[{"TopicArn":"arn:aws:sns:ap-northeast-1:111111111111:tabp-notify","TopicArn":"arn:aws:sns:ap-northeast-1:111111111111:` + netTopic + `"}]}`,
+		"NextToken が2回（後ろが空）":      `{"Topics":[],"NextToken":"x","NextToken":""}`,
+	} {
+		t.Run(name+"在る応答は replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			got, err := list(t, body)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Nil(t, got)
+		})
+	}
 
 	t.Run("拒まれれば、空と読まずに aws の失敗を返す", func(t *testing.T) {
 		t.Parallel()
@@ -2393,6 +2442,110 @@ func Test_execute_idKinds(t *testing.T) {
 		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "--vpc-endpoint-ids")
 		assert.Contains(t, h.aws.Calls, idKey("vpc", netVPC))
 		assertNetPublic(t, out.String())
+	})
+
+	t.Run("tag の列挙の応答が、資源入りの list と空の list を同じ key で持てば、residue は 2", func(t *testing.T) {
+		t.Parallel()
+
+		r := netDestroyed(t)
+		r[tagKey("subnet")] = replicatest.Result{Out: `{"Subnets":[` + toJSON(t, netElement("subnet", "subnet-"+netStray, netRun, nil)) + `],"Subnets":[]}`}
+
+		h := netHarness(t, r).proven(t)
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(netArgs("residue"), &out, h.d), out.String())
+		assert.Equal(t, "2\n", string(h.fs.Files[resultPath("residue")]))
+		assert.Contains(t, out.String(), replica.ErrResponse.Error())
+		assert.NotContains(t, out.String(), "✅")
+		assertNetPublic(t, out.String())
+	})
+
+	t.Run("topic の一覧の応答が、資源入りの Topics と空の Topics を持てば、present は 2", func(t *testing.T) {
+		t.Parallel()
+
+		r := netApplied(t)
+		r[topicsKey] = replicatest.Result{Out: `{"Topics":[{"TopicArn":"arn:aws:sns:ap-northeast-1:111111111111:` + netTopic + `"}],"Topics":[]}`}
+
+		h := netHarness(t, r)
+		h.fs.Files[netRecordPath] = []byte(toJSON(t, netRecord()))
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(netArgs("present"), &out, h.d), out.String())
+		assert.Equal(t, "2\n", string(h.fs.Files[netPresent]))
+		assert.NotContains(t, h.fs.Files, observedPath)
+	})
+
+	t.Run("present は、列挙の前に、前の結果を 2 で置き直し、前の一覧を消す（列挙が失敗し、終わりの結果の書き込みも失敗しても、前の 0 と一覧が残らない）", func(t *testing.T) {
+		t.Parallel()
+
+		r := netApplied(t)
+		r[tagKey("subnet")] = rejected("UnauthorizedOperation", "DescribeSubnets")
+
+		h := netHarness(t, r).proven(t)
+
+		writes := 0
+		h.d.writeFile = func(path string, data []byte, perm os.FileMode) error {
+			if path == netPresent {
+				if writes++; writes > 1 {
+					return os.ErrPermission
+				}
+
+				assert.Empty(t, h.aws.Calls, "置き直しは、列挙の前")
+			}
+
+			return h.fs.WriteFile(path, data, perm)
+		}
+
+		var out bytes.Buffer
+
+		assert.Equal(t, 2, execute(netArgs("present"), &out, h.d), out.String())
+		assert.Equal(t, "2\n", string(h.fs.Files[netPresent]))
+		assert.NotContains(t, h.fs.Files, observedPath)
+		assert.NotEmpty(t, h.aws.Calls)
+	})
+
+	for name, fail := range map[string]func(h *harness){
+		"結果の置き直しの書き込み": func(h *harness) { h.fs.FailWrite[netPresent] = true },
+		"結果の置き場の作成":    func(h *harness) { h.fs.FailMkdir = true },
+		"前の一覧の削除":      func(h *harness) { h.fs.FailRemove = true },
+	} {
+		t.Run("present は、"+name+"に失敗すれば、aws を起動せず replica.ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			h := netHarness(t, netApplied(t)).proven(t)
+			fail(h)
+
+			out, err, _ := runNet(t, h, "present", (*job).present)
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+			assert.Empty(t, out)
+			assert.Empty(t, h.aws.Calls)
+		})
+	}
+
+	t.Run("空の一覧を受ける種類を持たない宣言（state-backend）の present は、結果も一覧も置き直さない", func(t *testing.T) {
+		t.Parallel()
+
+		applied := destroyed(t)
+		rec := testRecord()
+		applied["s3api list-buckets"] = names(t, "Buckets", "Name", rec.Buckets()...)
+		applied["kms list-aliases"] = names(t, "Aliases", "AliasName", rec.Resources["kms-alias"]...)
+		applied["iam list-roles"] = names(t, "Roles", "RoleName", rec.Resources["iam-role"]...)
+		key(t, applied, ownKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
+		key(t, applied, outputKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(thisRun))
+
+		h := newHarness(t, applied).withRecord(t, rec)
+		h.fs.Files[observedPath] = []byte("x")
+		h.fs.FailRemove, h.fs.FailMkdir = true, true
+		h.fs.FailWrite[resultPath("present")] = true
+
+		out, err, res := runJob(t, h, awsOpts("present"), (*job).present)
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "✅ 記録した資源が、すべてこの run の資源として見える")
+		assert.Equal(t, "x", string(h.fs.Files[observedPath]))
+		assert.NotContains(t, h.fs.Files, resultPath("present"))
 	})
 
 	t.Run("-role-arn を省いた apply が、ID の種類の記録を書き、その記録で present が通る", func(t *testing.T) {

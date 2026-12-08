@@ -56,6 +56,8 @@ type Kind struct {
 	lead string
 	// form は、名前で見分ける種類の、1つの名前の正規表現（^ と $ を除く）。引数はどれも正規表現の断片。
 	form func(project, names, region string) string
+	// name は、名前で見分ける種類の、宣言の name の形。nil なら、種類に共通の形（namePattern）。
+	name *regexp.Regexp
 	// Member は、VPC への所属（vpc-id の filter）でも列挙する種類。宣言は vpc の宣言を要る。
 	Member bool
 	// idLead は、ID で見分ける種類（ByTaggedID・ByMembership）の、ID の頭の固定の字面（`vpc-` など）。
@@ -88,11 +90,14 @@ var kinds = []Kind{
 	{Name: "route-table", Identity: ByTaggedID, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "rtb-"},
 	{Name: "security-group", Identity: ByTaggedID, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "sg-"},
 	{Name: "vpc-endpoint", Identity: ByMembership, Deletes: []string{DeleteNone}, EmptyOK: true, Member: true, idLead: "vpce-"},
-	{Name: "sns-topic", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
+	{Name: "sns-topic", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm, name: flatNamePattern},
 }
 
 // vpcKind は、所属で列挙する種類（Kind.Member）の所属先の種類の公開の語。
 const vpcKind = "vpc"
+
+// flatNamePattern は、`/` を持てない名前の種類の、宣言の name の形。
+var flatNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
 func plainForm(project, names, _ string) string { return project + `-` + names }
 

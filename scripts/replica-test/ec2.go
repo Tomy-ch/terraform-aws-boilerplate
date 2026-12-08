@@ -71,7 +71,8 @@ func idKinds(d declaration) []replica.Kind {
 	return out
 }
 
-// parseEC2 は、種類 k の describe の応答を読みます。list の欄が無いか null、続きの頁の欄（在って null のものも）、ID・VpcId の
+// parseEC2 は、種類 k の describe の応答を読みます。どの object でも同じ key の重なり（replica.DuplicateKey）、list の欄が
+// 無いか null、続きの頁の欄（在って null のものも）、ID・VpcId の
 // 欠けと形の外、同じ ID の重なり、Tags の key か値の欠けと同じ key の重なり、Security Group の GroupName の欠け、Route Table の
 // 関連付けの Main の欠け、VPC endpoint の State の欠けは replica.ErrResponse にする。Tags の欄が無い資源は tag を持たない。
 func parseEC2(raw []byte, k replica.Kind) ([]ec2Item, error) {
@@ -83,6 +84,10 @@ func parseEC2(raw []byte, k replica.Kind) ([]ec2Item, error) {
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return unreadable("JSON でない")
+	}
+
+	if replica.DuplicateKey(raw) {
+		return unreadable("同じ object に、同じ key が2回在る")
 	}
 
 	if truncated(body, true) {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"regexp"
@@ -189,8 +190,8 @@ var topicPartitions = []string{"aws", "aws-cn", "aws-us-gov"}
 // 256 文字まで）。
 var topicNamePattern = regexp.MustCompile(`^(?:[A-Za-z0-9_-]{1,256}|[A-Za-z0-9_-]{1,251}\.fifo)$`)
 
-// listTopics は、region の topic の名前（TopicArn の最後の `:` の後ろ）のうち、prefix で始まるものを返します。Topics の欄が
-// 無いか null、続きの頁の欄（在って null のものも）、TopicArn が `arn:<partition>:sns:<region>:<アカウントの ID>:<名前>` の6欄で
+// listTopics は、region の topic の名前（TopicArn の最後の `:` の後ろ）のうち、prefix で始まるものを返します。どの object でも
+// 同じ key の重なり（replica.DuplicateKey）、Topics の欄が無いか null、続きの頁の欄（在って null のものも）、TopicArn が `arn:<partition>:sns:<region>:<アカウントの ID>:<名前>` の6欄で
 // ない要素、partition が topicPartitions に無いか名前が topicNamePattern に当たらない要素（prefix で絞る前に見る）、同じ
 // TopicArn の重なりは replica.ErrResponse に、aws の失敗はそのまま返す。
 func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
@@ -202,6 +203,10 @@ func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics")
+	}
+
+	if replica.DuplicateKey(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: 同じ object に、同じ key が2回在る")
 	}
 
 	if truncated(body, true) {
@@ -640,9 +645,21 @@ func countMissing(want, got []string) int {
 	return n
 }
 
-// present は、apply の後の正の対照です。ID で見分ける種類を宣言する usecase は、記録が無ければ、見えたものを出してから
+// present は、apply の後の正の対照です。空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase は、何かを読む前に、
+// 結果を 2 で置き直し、前の起動が見た ID の一覧を消す（どちらかに失敗すれば、何も起動せずに replica.ErrPrecondition）。ID で見分ける種類を宣言する usecase は、記録が無ければ、見えたものを出してから
 // errUnrecorded にし、確かめがすべて通れば、所属で見分ける種類の見えた ID の一覧を書く（writeObserved）。
 func (j *job) present() error {
+	// residue は、空の一覧を受ける種類の空を、正の対照の結果と見た ID の一覧で裏づける。列挙の前に、前の起動のものを残さない。
+	if declaresEmptyOK(j.decl) {
+		if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
+			return err
+		}
+
+		if err := j.d.remove(filepath.Join(j.o.work, replica.ObservedFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
+		}
+	}
+
 	rec, found, err := j.optionalRecord()
 	if err != nil {
 		return err

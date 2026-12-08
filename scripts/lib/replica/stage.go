@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
@@ -40,16 +41,20 @@ const (
 )
 
 // only は、env の、t でない道具の口を、何も起動せずに ErrPrecondition を返すものに差し替えて返します。t が2つの値の
-// どちらでもなければ、両方の口を塞ぐ。
-func (t Tool) only(env Env) Env {
+// どちらでもなければ、両方の口を塞ぐ。塞いだ口が呼ばれたら、breached を true にする。
+func (t Tool) only(env Env, breached *atomic.Bool) Env {
 	if t != ToolAWS {
 		env.AWS = func(...string) ([]byte, error) {
+			breached.Store(true)
+
 			return nil, xerrors.Wrap(ErrPrecondition, "この段の道具は aws でない")
 		}
 	}
 
 	if t != ToolTerraform {
 		env.Terraform = func(string, string, ...string) ([]byte, int, error) {
+			breached.Store(true)
+
 			return nil, 0, xerrors.Wrap(ErrPrecondition, "この段の道具は terraform でない")
 		}
 	}
@@ -127,6 +132,19 @@ func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte
 	return Terraform(s.Env.Terraform, s.Report, s.Args.Work, dir, data, stream, args...)
 }
 
+// managedFlags は、Stage.FixtureTerraform が、呼び手の args に受けない flag。state の置き場と fixture の入力は、opts が決める。
+var managedFlags = []string{"-state", "-state-out", "-backup", "-var", "-var-file"}
+
+// managedFlag は、terraform の引数 arg が、managedFlags の flag か（`-flag`・`-flag=値` と、`--` で始まる書き方）を返します。
+func managedFlag(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	if strings.HasPrefix(name, "--") {
+		name = name[1:]
+	}
+
+	return slices.Contains(managedFlags, name)
+}
+
 // fixtureSubcommands は、Stage.FixtureTerraform が起動する terraform のサブコマンド。
 var fixtureSubcommands = []string{"plan", "show", "apply"}
 
@@ -143,7 +161,8 @@ type FixtureOpts struct {
 //
 // 0 でない終了を error にしない（`plan -detailed-exitcode` の 2 は呼び手が読む）。error を返すのは、起動できなかったときと、
 // 前提が無く何も起動しなかったとき（ErrPrecondition）だけ。前提は、段が -fixture を宣言していること、args の最初が
-// fixtureSubcommands のサブコマンドであること、args のどれも `-chdir` で始まらないこと、opts.Vars なら宣言の fixture_vars が
+// fixtureSubcommands のサブコマンドであること、args のどれも `-chdir` で始まらず、managedFlags の flag でもないこと（opts に
+// 依らない）、opts.Vars なら宣言の fixture_vars が
 // 空であること（その値は検証の role の ARN から組み、段は ARN を持たない）。
 // 出力は公開の面へ出さない。出す行は、呼び手が TFErrors・DiagFields・ExitFields で組む。
 //
@@ -159,6 +178,8 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "terraform のサブコマンドが plan・show・apply のどれでもない")
 	case slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-chdir") }):
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "-chdir は渡せない（terraform は段の -fixture で起動する）")
+	case slices.ContainsFunc(args, managedFlag):
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "state と入力の flag は渡せない（opts が決める）")
 	case opts.Vars && len(s.Decl.FixtureVars) > 0:
 		return nil, 0, xerrors.Wrap(ErrPrecondition, "宣言の fixture_vars の値を、段は組めない")
 	}
@@ -179,7 +200,8 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 // Main は、argv の段を1つ実行し、終了コード（0 合う・1 合わない・2 判定できない）を返します。
 //
 // 引数を読み、宣言を読み、steps の段の集合が宣言の probes とちょうど同じこと、-run が宣言の複製の project の形に当たること、
-// -resident が複製の接頭辞で始まらないことを確かめてから、段の Run を呼ぶ。Run が nil を返しても、Report が Fail を
+// -resident が複製の接頭辞で始まらないことを確かめてから、段の Run を呼ぶ。段が塞いだ道具の口（Tool.only）を1回でも呼べば、
+// Run の戻り値と Report に依らず 2 にする。Run が nil を返しても、Report が Fail を
 // 出していれば 1、確かめを1つも出していなければ 2 にする。出力を env.Stdout へ書き、-work を読めたら、終了コードを作業
 // ディレクトリの results/<段> へ書く。書けなければ 2。steps に在って宣言の probes に無い段も、結果に 2 を書く（verdict が、
 // 段の名前でない結果として赤にする）。steps に無い段と、形に当たらない登録は、結果を書かずに 2 で終える（make が呼ぶ段の名前と
@@ -245,9 +267,18 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 		return args, xerrors.Wrap(ErrUsage, "-resident が複製の接頭辞で始まります")
 	}
 
-	s := &Stage{Args: args, Decl: decl, Env: step.Tool.only(env), Report: NewReport(out)}
+	var breached atomic.Bool
 
-	if err := step.Run(s); err != nil {
+	s := &Stage{Args: args, Decl: decl, Env: step.Tool.only(env, &breached), Report: NewReport(out)}
+
+	err = step.Run(s)
+
+	// 塞いだ口を呼んだ段は、その error を捨てて確かめを出していても、通さない。
+	if breached.Load() {
+		return args, xerrors.Wrap(ErrPrecondition, "段が、塞いだ道具の口を呼びました")
+	}
+
+	if err != nil {
 		return args, err
 	}
 

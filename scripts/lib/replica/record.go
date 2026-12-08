@@ -186,6 +186,10 @@ func ReadRecord(readFile func(string) ([]byte, error), work, run string, d Decla
 		return Record{}, false, xerrors.Wrap(ErrRecord, "値が2つ以上あります")
 	}
 
+	if DuplicateKey(raw) {
+		return Record{}, false, xerrors.Wrap(ErrRecord, "同じ object に、同じ key が2回在ります")
+	}
+
 	if reason := rec.invalid(run, d); reason != "" {
 		return Record{}, false, xerrors.Wrap(ErrRecord, reason)
 	}

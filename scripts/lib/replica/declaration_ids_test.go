@@ -277,6 +277,49 @@ func TestDeclaration_invalid_idKinds(t *testing.T) {
 		})
 	}
 
+	for _, name := range []string{"sandbox/notify", "sandbox_notify", "sandbox-notify.fifo", "Sandbox-notify", "-notify", "/notify", "sandbox-{account-region}"} {
+		t.Run("sns-topic の name は "+name+" を受けない", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, networkWith(t, `{"name":"sandbox-notify",`, `{"name":"`+name+`",`))
+			require.ErrorIs(t, err, ErrDeclaration)
+			assert.ErrorContains(t, err, "kinds の sns-topic の names の name")
+		})
+	}
+
+	for _, name := range []string{"sandbox-notify", "0", "a-1-b"} {
+		t.Run("sns-topic の name は "+name+" を受ける", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, networkWith(t, `{"name":"sandbox-notify",`, `{"name":"`+name+`",`))
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("ほかの名前で見分ける種類の name の形は変わらない（/ を受け、_ と . を受けない）", func(t *testing.T) {
+		t.Parallel()
+
+		for _, k := range Kinds() {
+			if k.Identity != ByName || k.Name == "sns-topic" {
+				continue
+			}
+
+			decl := func(name string) KindDecl {
+				return KindDecl{Names: []Name{{Name: name, Output: "a_name"}}, Delete: DeleteNone}
+			}
+
+			for _, name := range []string{"sandbox/a", "a/b/c", "sandbox-a", "0"} {
+				_, reason := decl(name).invalid(k)
+				assert.Empty(t, reason, k.Name+" "+name)
+			}
+
+			for _, name := range []string{"sandbox_a", "sandbox.fifo", "/a", "A"} {
+				_, reason := decl(name).invalid(k)
+				assert.Equal(t, "names の name", reason, k.Name+" "+name)
+			}
+		}
+	})
+
 	for _, kind := range []string{"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic"} {
 		t.Run(kind+" は、residue に書けず、消し方は none だけ", func(t *testing.T) {
 			t.Parallel()

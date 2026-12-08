@@ -160,9 +160,13 @@ func TestReadRecord_idKinds(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct{ old, new string }{
-		"ID を持たない種類が null":      {`"vpc-endpoint":[]`, `"vpc-endpoint":null`},
-		"ID を持たない種類の key が別の名前": {`"vpc-endpoint":[]`, `"vpc-endpoints":[]`},
-		"ID を持たない種類が無い":         {`,"vpc-endpoint":[]`, ``},
+		"resources の中の、同じ種類の key が2回（後ろが正しい）": {`"vpc":["` + netVPC + `"]`, `"vpc":["vpc-0f000000000000009"],"vpc":["` + netVPC + `"]`},
+		"outputs の中の、同じ名前が2回（後ろが正しい）":         {`"vpc_id":"` + netVPC + `"`, `"vpc_id":"vpc-0f000000000000009","vpc_id":"` + netVPC + `"`},
+		"最上位の project が2回（後ろが正しい）":            {`"project":"` + networkRun + `"`, `"project":"itpa9z8y7x","project":"` + networkRun + `"`},
+		"最上位の resources が2回（前が空）":             {`"resources":{`, `"resources":{},"resources":{`},
+		"ID を持たない種類が null":                    {`"vpc-endpoint":[]`, `"vpc-endpoint":null`},
+		"ID を持たない種類の key が別の名前":               {`"vpc-endpoint":[]`, `"vpc-endpoints":[]`},
+		"ID を持たない種類が無い":                       {`,"vpc-endpoint":[]`, ``},
 	} {
 		t.Run(name+"記録は replica.ErrRecord", func(t *testing.T) {
 			t.Parallel()

@@ -375,6 +375,11 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 
 	names := make([]string, 0, len(kd.Names))
 
+	pattern := namePattern
+	if k.name != nil {
+		pattern = k.name
+	}
+
 	for _, n := range kd.Names {
 		literal := n.Name
 		if k.Token {
@@ -382,7 +387,7 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		}
 
 		// 語の当たる並び（12桁の数字で始まる）を字面で書いた name は、語を持つ name と同じ実物の名前に当たりうる。
-		if !namePattern.MatchString(literal) || (k.Token && accountPattern.MatchString(n.Name)) {
+		if !pattern.MatchString(literal) || (k.Token && accountPattern.MatchString(n.Name)) {
 			return nil, "names の name"
 		}
 

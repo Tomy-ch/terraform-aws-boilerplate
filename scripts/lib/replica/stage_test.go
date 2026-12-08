@@ -148,10 +148,12 @@ func TestTool_only(t *testing.T) {
 
 		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}},
 			replicatest.TFStep{Dir: fixture, DataDir: work + "/replica", Args: []string{"show"}, Out: "o", Code: 2})
-		env := replica.ToolTerraform.Only(s.env)
+		env, breached := replica.ToolTerraform.Only(s.env)
+		require.False(t, breached())
 
 		out, err := env.AWS("sts", "get-caller-identity")
 		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.True(t, breached())
 		assert.Nil(t, out)
 		assert.Empty(t, s.aws.Calls)
 
@@ -165,10 +167,11 @@ func TestTool_only(t *testing.T) {
 		t.Parallel()
 
 		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}})
-		env := replica.ToolAWS.Only(s.env)
+		env, breached := replica.ToolAWS.Only(s.env)
 
 		out, code, err := env.Terraform(fixture, work+"/replica", "apply", "-auto-approve")
 		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.True(t, breached())
 		assert.Nil(t, out)
 		assert.Zero(t, code)
 		assert.Zero(t, s.tf.Used())
@@ -184,7 +187,7 @@ func TestTool_only(t *testing.T) {
 			t.Parallel()
 
 			s := newStage(t, nil)
-			env := tool.Only(s.env)
+			env, _ := tool.Only(s.env)
 
 			_, err := env.AWS("sts", "get-caller-identity")
 			require.ErrorIs(t, err, replica.ErrPrecondition)
@@ -200,8 +203,9 @@ func TestTool_only(t *testing.T) {
 	t.Run("道具でない口と、渡した Env は変えない", func(t *testing.T) {
 		t.Parallel()
 
-		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}})
-		env := replica.ToolTerraform.Only(s.env)
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}},
+			replicatest.TFStep{Dir: fixture, DataDir: work + "/replica", Args: []string{"show"}})
+		env, breached := replica.ToolTerraform.Only(s.env)
 
 		assert.Equal(t, s.out, env.Stdout)
 		assert.NotNil(t, env.ReadFile)
@@ -210,6 +214,10 @@ func TestTool_only(t *testing.T) {
 
 		_, err := s.env.AWS("sts", "get-caller-identity")
 		require.NoError(t, err)
+
+		_, _, err = env.Terraform(fixture, work+"/replica", "show")
+		require.NoError(t, err)
+		assert.False(t, breached(), "段の道具の口の呼び出しは、控えない")
 	})
 }
 
@@ -370,6 +378,44 @@ func TestStage_FixtureTerraform(t *testing.T) {
 		})
 	}
 
+	for _, flag := range []string{
+		"-state", "-state=/x.tfstate", "-state-out", "-state-out=/x.tfstate", "-backup", "-backup=-", "-var", "-var=project=other", "-var-file", "-var-file=x.tfvars",
+		"--state=/x.tfstate", "--state-out=/x.tfstate", "--backup=-", "--var=project=other", "--var-file=x.tfvars", "--var",
+	} {
+		t.Run("args に "+flag+" が在れば、指定（opts）に依らず、何も起動せず ErrPrecondition", func(t *testing.T) {
+			t.Parallel()
+
+			s := newStage(t, nil)
+
+			for _, opts := range []replica.FixtureOpts{{}, {State: true}, {Vars: true}, {State: true, Vars: true}} {
+				for _, args := range [][]string{{"plan", flag}, {"apply", "-input=false", flag, "/work/oob.tfplan"}, {"plan", "-json", flag, "x"}} {
+					out, code, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(opts, args...)
+					require.ErrorIs(t, err, replica.ErrPrecondition)
+					assert.Nil(t, out)
+					assert.Zero(t, code)
+				}
+			}
+
+			assert.Zero(t, s.tf.Used())
+		})
+	}
+
+	t.Run("state と入力でない flag と、plan の file の path は通す（名前が似た flag と、値に = と -var を持つ引数も）", func(t *testing.T) {
+		t.Parallel()
+
+		args := []string{"plan", "-detailed-exitcode", "-input=false", "-json", "-out=/work/-var.tfplan", "-statex", "-variable=1", "-target=a.b=-state"}
+		s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: dataDir, Args: append([]string{"plan", state, project}, args[1:]...), Code: 2})
+
+		_, code, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{State: true, Vars: true}, args...)
+		require.NoError(t, err)
+		assert.Equal(t, 2, code)
+
+		s = newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: dataDir, Args: []string{"apply", state, "-input=false", "-json", "/work/state/var.tfplan"}})
+
+		_, _, err = stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{State: true}, "apply", "-input=false", "-json", "/work/state/var.tfplan")
+		require.NoError(t, err)
+	})
+
 	t.Run("fixture_vars の在る宣言で Vars を指定すれば、何も起動せず ErrPrecondition", func(t *testing.T) {
 		t.Parallel()
 
@@ -398,12 +444,38 @@ func TestStage_FixtureTerraform(t *testing.T) {
 
 		s := newStage(t, nil)
 		st := stageOf(s, noVars(t), &bytes.Buffer{})
-		st.Env = replica.ToolAWS.Only(s.env)
+		st.Env, _ = replica.ToolAWS.Only(s.env)
 
 		_, _, err := st.FixtureTerraform(replica.FixtureOpts{State: true, Vars: true}, "plan")
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 		assert.Zero(t, s.tf.Used())
 	})
+}
+
+func Test_managedFlag(t *testing.T) {
+	t.Parallel()
+
+	for _, arg := range []string{
+		"-state", "-state=/x", "--state", "--state=/x", "-state-out", "-state-out=/x", "--state-out=/x", "-backup", "-backup=-", "--backup",
+		"-var", "-var=a=b", "--var=a=b", "-var-file", "-var-file=x.tfvars", "--var-file", "-state=", "-var=",
+	} {
+		t.Run(arg+" は、口が決める flag", func(t *testing.T) {
+			t.Parallel()
+
+			assert.True(t, replica.ManagedFlag(arg))
+		})
+	}
+
+	for _, arg := range []string{
+		"-out=/work/x.tfplan", "-detailed-exitcode", "-json", "-input=false", "/work/state/var.tfplan", "-statex", "-states=1", "-variable=1", "-var-files=x",
+		"-target=a=-var", "state", "var=1", "---var=1", "-State=/x", "",
+	} {
+		t.Run(arg+" は、口が決める flag でない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, replica.ManagedFlag(arg))
+		})
+	}
 }
 
 func TestStage_Terraform(t *testing.T) {
@@ -545,6 +617,63 @@ func Test_Main(t *testing.T) {
 			"診断: kind=cli; operation=GetRole; code=AccessDenied; action=iam:GetRole; reason=explicit:resource-based\n", s.out.String())
 		assertPublic(t, s.out.String())
 		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+	})
+
+	t.Run("aws の段が terraform の口を呼び、その error を捨てて確かめを出して nil を返しても 2 で、結果に 2 を書く", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+
+		steps := toolProbes("backend-write", []string{"fixture"}, replica.ToolAWS, func(st *replica.Stage) error {
+			_, _, _ = st.Env.Terraform(st.Args.Fixture, work+"/probe", "init")
+			st.Report.OK("確かめた")
+
+			return nil
+		})
+
+		assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("backend-write", "-fixture", fixture), s.env))
+		assert.Contains(t, s.out.String(), replica.ErrPrecondition.Error())
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("backend-write")]))
+		assert.Zero(t, s.tf.Used())
+		assertPublic(t, s.out.String())
+	})
+
+	t.Run("terraform の段が aws の口を呼び、その error を捨てて確かめを出して nil を返しても 2 で、結果に 2 を書く", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}})
+
+		steps := toolProbes("e2e", nil, replica.ToolTerraform, func(st *replica.Stage) error {
+			_, _ = st.Env.AWS("sts", "get-caller-identity")
+			st.Report.OK("確かめた")
+
+			return nil
+		})
+
+		assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("e2e"), s.env))
+		assert.Contains(t, s.out.String(), replica.ErrPrecondition.Error())
+		assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]))
+		assert.Empty(t, s.aws.Calls)
+	})
+
+	t.Run("塞いだ口を呼んだ段は、Fail を出していても、別の error を返していても 2", func(t *testing.T) {
+		t.Parallel()
+
+		for name, finish := range map[string]func(st *replica.Stage) error{
+			"Fail を出す":     func(st *replica.Stage) error { st.Report.Fail("合わない"); return nil },
+			"別の error を返す": func(*replica.Stage) error { return replica.ErrNG },
+		} {
+			s := newStage(t, nil)
+
+			steps := toolProbes("e2e", nil, replica.ToolAWS, func(st *replica.Stage) error {
+				_, _, _ = st.Env.Terraform(fixture, work+"/probe", "init")
+
+				return finish(st)
+			})
+
+			assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("e2e"), s.env), name)
+			assert.Equal(t, "2\n", string(s.fs.Files[resultPath("e2e")]), name)
+		}
 	})
 
 	t.Run("引数を読めなければ 2 で、結果を置かない", func(t *testing.T) {
