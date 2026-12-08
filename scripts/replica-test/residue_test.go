@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -83,7 +85,7 @@ func Test_listNames(t *testing.T) {
 	call := func(t *testing.T, r replicatest.Result) ([]string, error) {
 		t.Helper()
 
-		return listNames(replicatest.NewFakeAWS(t, map[string]replicatest.Result{"s3api list-buckets": r}).Run, "Buckets", "Name", "itsb", "s3api", "list-buckets")
+		return listNames(replicatest.NewFakeAWS(t, map[string]replicatest.Result{"s3api list-buckets": r}).Run, "Buckets", "Name", "itsb", false, "s3api", "list-buckets")
 	}
 
 	t.Run("接頭辞で始まる名前だけを返す", func(t *testing.T) {
@@ -108,6 +110,46 @@ func Test_listNames(t *testing.T) {
 		_, err := call(t, replicatest.Result{Out: `{"Buckets":[]}`})
 		require.ErrorIs(t, err, replica.ErrResponse)
 	})
+
+	t.Run("emptyOK でない一覧は、null の続きの頁の欄を、続きが無いと読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := call(t, replicatest.Result{Out: `{"Buckets":[{"Name":"itsbx-a"}],"ContinuationToken":null,"IsTruncated":null}`})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"itsbx-a"}, got)
+	})
+
+	lenient := func(t *testing.T, body string) ([]string, error) {
+		t.Helper()
+
+		f := replicatest.NewFakeAWS(t, map[string]replicatest.Result{"logs describe-log-groups": {Out: body}})
+
+		return listNames(f.Run, "logGroups", "logGroupName", "itae", true, "logs", "describe-log-groups")
+	}
+
+	t.Run("emptyOK なら、空の list を0件として返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := lenient(t, `{"logGroups":[]}`)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	for name, body := range map[string]string{
+		"list の欄が無い":       `{}`,
+		"list の欄が null":    `{"logGroups":null}`,
+		"続きの頁（nextToken）":  `{"logGroups":[],"nextToken":"t"}`,
+		"nextToken が null": `{"logGroups":[],"nextToken":null}`,
+		"name の欄が無い要素":     `{"logGroups":[{"arn":"x"}]}`,
+		"空の出力":             ``,
+	} {
+		t.Run("emptyOK でも、"+name+"なら replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := lenient(t, body)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+	}
 
 	for name, body := range map[string]string{
 		"list の欄が無い":              `{}`,
@@ -156,6 +198,11 @@ func Test_truncated(t *testing.T) {
 		"NextMarker が在る":                    {`{"NextMarker":"m"}`, true},
 		"ContinuationToken が在る":             {`{"ContinuationToken":"t"}`, true},
 		"NextToken が在る":                     {`{"NextToken":"t"}`, true},
+		"nextToken が在る（logs の応答の綴り）":        {`{"nextToken":"t"}`, true},
+		"nextToken が空":                      {`{"logGroups":[],"nextToken":""}`, false},
+		"nextToken が null":                  {`{"logGroups":[],"nextToken":null}`, true},
+		"NextMarker が null":                 {`{"NextMarker":null}`, true},
+		"IsTruncated が null":                {`{"IsTruncated":null}`, true},
 		"IsTruncated が真偽値でない":               {`{"IsTruncated":"no"}`, true},
 		"Marker が文字列でない":                    {`{"Marker":1}`, true},
 	} {
@@ -164,7 +211,33 @@ func Test_truncated(t *testing.T) {
 
 			var body map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal([]byte(c.body), &body))
-			assert.Equal(t, c.want, truncated(body))
+			assert.Equal(t, c.want, truncated(body, true))
+		})
+	}
+}
+
+func Test_truncated_lenient(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		body string
+		want bool
+	}{
+		"IsTruncated が null":       {`{"IsTruncated":null}`, false},
+		"NextMarker が null":        {`{"NextMarker":null}`, false},
+		"NextToken が null":         {`{"Buckets":[],"NextToken":null}`, false},
+		"IsTruncated が true":       {`{"IsTruncated":true}`, true},
+		"Marker が在る":               {`{"Marker":"m"}`, true},
+		"Marker が文字列でない":           {`{"Marker":1}`, true},
+		"IsTruncated が真偽値でない":      {`{"IsTruncated":"no"}`, true},
+		"IsTruncated が false で空の欄": {`{"IsTruncated":false,"Marker":""}`, false},
+	} {
+		t.Run("strict でなければ、"+name, func(t *testing.T) {
+			t.Parallel()
+
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(c.body), &body))
+			assert.Equal(t, c.want, truncated(body, false))
 		})
 	}
 }
@@ -185,6 +258,17 @@ func Test_readKeys(t *testing.T) {
 		require.Len(t, got, 2)
 		assert.Equal(t, replicaKey{id: otherKey, run: "", state: "Enabled"}, got[0])
 		assert.Equal(t, replicaKey{id: pastKey, run: pastRun, state: "Enabled"}, got[1])
+	})
+
+	t.Run("鍵の一覧の続きの頁の欄が null でも、続きが無いと読む", func(t *testing.T) {
+		t.Parallel()
+
+		r := map[string]replicatest.Result{"kms list-keys": {Out: `{"Keys":[{"KeyId":"` + pastKey + `"}],"Truncated":null,"NextMarker":null}`}}
+		key(t, r, pastKey, "CUSTOMER", "Enabled", time.Time{}, replicaTags(pastRun))
+
+		got, err := readKeys(replicatest.NewFakeAWS(t, r).Run, testDecl(t), region)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
 	})
 
 	t.Run("run の tag が無い鍵も run を空にして返す", func(t *testing.T) {
@@ -443,7 +527,9 @@ func Test_checkResidue(t *testing.T) {
 	check := func(t *testing.T, inv inventory) (string, error) {
 		t.Helper()
 
-		return runCheck(t, func(r *replica.Report) { checkResidue(r, testDecl(t), inv, thisRun, []string{ownKey, outputKey}, now) })
+		return runCheck(t, func(r *replica.Report) {
+			checkResidue(r, testDecl(t), inv, thisRun, []string{ownKey, outputKey}, now, true)
+		})
 	}
 
 	t.Run("期待残存だけなら通す", func(t *testing.T) {
@@ -1004,4 +1090,349 @@ func Test_sumValues(t *testing.T) {
 			assert.Equal(t, tc.want, sumValues(tc.m))
 		})
 	}
+}
+
+const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+"kinds":{"s3-bucket":{"names":[{"name":"sandbox-audit","output":"bucket_name"}],"delete":"none"},
+"log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"},
+"log-delivery-source":{"names":[{"name":"sandbox-audit-access-log","output":"source_name"}],"delete":"none"},
+"log-delivery-destination":{"names":[{"name":"sandbox-audit-access-log","output":"destination_name"}],"delete":"none"},
+"metric-alarm":{"names":[{"name":"sandbox-audit-{account-region}-delivery-stalled","output":"alarm_name"}],"delete":"none"},
+"cloudtrail-trail":{"names":[{"name":"sandbox-audit-it","output":"trail_name"}],"delete":"none"}},
+"residue":[],"probes":["retention"],"destroy":["clean"]}`
+
+// keyedNoDeleteJSON は、消さない鍵と、空の一覧を受ける種類を一緒に宣言する。
+const keyedNoDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+"kinds":{"kms-key":{"keys":[{"arn_output":"key_arn","id_output":"key_id"}],"delete":"none"},
+"log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"}},
+"residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
+"probes":["retention"],"destroy":["clean"]}`
+
+const (
+	noDeleteRun  = "itae1a2b3c"
+	noDeletePast = "itae9z8y7x"
+)
+
+func noDeleteDecl(t *testing.T) declaration {
+	t.Helper()
+
+	d, err := readDeclaration(func(string) ([]byte, error) { return []byte(noDeleteJSON), nil }, "decl.json")
+	require.NoError(t, err)
+
+	return d
+}
+
+// noDeleteEmpty の Bucket だけが空でないのは、sandbox に常駐のものが在るため。
+func noDeleteEmpty(t *testing.T) map[string]replicatest.Result {
+	t.Helper()
+
+	return map[string]replicatest.Result{
+		"s3api list-buckets":                  names(t, "Buckets", "Name", "tabp-sandbox-audit-111111111111-ap-northeast-1-an"),
+		"logs describe-log-groups":            {Out: `{"logGroups":[]}`},
+		"logs describe-delivery-sources":      {Out: `{"deliverySources":[]}`},
+		"logs describe-delivery-destinations": {Out: `{"deliveryDestinations":[]}`},
+		"cloudwatch describe-alarms":          {Out: `{"MetricAlarms":[]}`},
+		"cloudtrail describe-trails":          {Out: `{"trailList":[]}`},
+	}
+}
+
+func Test_enumerate_addedKinds(t *testing.T) {
+	t.Parallel()
+
+	t.Run("足した種類を、宣言の接頭辞で始まる名前だけ集め、引数列に region と接頭辞を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		r := noDeleteEmpty(t)
+		r["logs describe-log-groups"] = names(t, "logGroups", "logGroupName", noDeleteRun+"-sandbox-audit-access-log", noDeletePast+"-sandbox-audit-access-log")
+		r["logs describe-delivery-sources"] = names(t, "deliverySources", "name", "tabp-sandbox-audit-access-log", noDeleteRun+"-sandbox-audit-access-log")
+		r["logs describe-delivery-destinations"] = names(t, "deliveryDestinations", "name", noDeleteRun+"-sandbox-audit-access-log", "tabp-x")
+		r["cloudwatch describe-alarms"] = names(t, "MetricAlarms", "AlarmName", noDeleteRun+"-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled")
+		r["cloudtrail describe-trails"] = names(t, "trailList", "Name", "tabp-org", noDeleteRun+"-sandbox-audit-it")
+		f := replicatest.NewFakeAWS(t, r)
+
+		inv, err := enumerate(f.Run, noDeleteDecl(t), region)
+		require.NoError(t, err)
+		assert.Empty(t, inv.buckets)
+		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-access-log", noDeletePast + "-sandbox-audit-access-log"}, inv.logGroups)
+		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-access-log"}, inv.deliverySources)
+		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-access-log"}, inv.deliveryDestinations)
+		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"}, inv.alarms)
+		assert.Equal(t, []string{noDeleteRun + "-sandbox-audit-it"}, inv.trails)
+		assert.Nil(t, inv.keys)
+		// 引数列そのものを固定する。--region が落ちれば別の region の空を読み、接頭辞が落ちれば常駐の名前まで読む。
+		assert.Equal(t, []string{
+			"s3api list-buckets --output json",
+			"logs describe-log-groups --log-group-name-prefix itae --region ap-northeast-1 --output json",
+			"logs describe-delivery-sources --region ap-northeast-1 --output json",
+			"logs describe-delivery-destinations --region ap-northeast-1 --output json",
+			"cloudwatch describe-alarms --alarm-types MetricAlarm --alarm-name-prefix itae --region ap-northeast-1 --output json",
+			"cloudtrail describe-trails --no-include-shadow-trails --region ap-northeast-1 --output json",
+		}, f.Calls)
+	})
+
+	t.Run("足した種類の一覧がどれも空でも、列挙は通る（空の裏づけは residue が持つ）", func(t *testing.T) {
+		t.Parallel()
+
+		inv, err := enumerate(replicatest.NewFakeAWS(t, noDeleteEmpty(t)).Run, noDeleteDecl(t), region)
+		require.NoError(t, err)
+
+		for _, k := range namedKinds(noDeleteDecl(t)) {
+			assert.Empty(t, inv.names(k.Name), k.Name)
+		}
+	})
+
+	for _, call := range []string{
+		"logs describe-log-groups", "logs describe-delivery-sources", "logs describe-delivery-destinations",
+		"cloudwatch describe-alarms", "cloudtrail describe-trails",
+	} {
+		t.Run(call+" の応答が list の欄を持たなければ replica.ErrResponse", func(t *testing.T) {
+			t.Parallel()
+
+			r := noDeleteEmpty(t)
+			r[call] = replicatest.Result{Out: `{}`}
+
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region)
+			require.ErrorIs(t, err, replica.ErrResponse)
+		})
+
+		t.Run(call+" が拒まれれば、空と読まずに aws の失敗を返す", func(t *testing.T) {
+			t.Parallel()
+
+			r := noDeleteEmpty(t)
+			r[call] = replicatest.CLIFailure(replicatest.ExplicitDenyStderr("AccessDenied", "Describe", "x:Describe", "identity-based"))
+
+			_, err := enumerate(replicatest.NewFakeAWS(t, r).Run, noDeleteDecl(t), region)
+			require.ErrorIs(t, err, replica.ErrAWS)
+		})
+	}
+}
+
+func Test_checkResidue_addedKinds(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, inv inventory, proven bool) (string, []string, error) {
+		t.Helper()
+
+		var unproven []string
+
+		out, err := runCheck(t, func(r *replica.Report) {
+			unproven = checkResidue(r, noDeleteDecl(t), inv, noDeleteRun, nil, now, proven)
+		})
+
+		return out, unproven, err
+	}
+
+	added := []string{"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail"}
+
+	t.Run("正の対照が通っていれば、空の一覧を「残っていない」と数える", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, inventory{}, true)
+		require.NoError(t, err)
+		assert.Empty(t, unproven)
+		assert.Equal(t, "✅ 複製の接頭辞の Bucket・Log Group・配送元・配送先・alarm・trail は残っていない\n", out)
+	})
+
+	t.Run("正の対照が通っていなければ、空の一覧を受ける種類を数えず、その種類を返す", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, inventory{}, false)
+		require.NoError(t, err)
+		assert.Equal(t, added, unproven)
+		assert.Equal(t, 5, strings.Count(out, "⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない\n"))
+		assert.Contains(t, out, "✅ 複製の接頭辞の Bucket は残っていない\n")
+		assert.NotContains(t, out, "Log Group")
+	})
+
+	t.Run("正の対照が通っていなくても、残っている資源は余剰にする", func(t *testing.T) {
+		t.Parallel()
+
+		out, unproven, err := check(t, inventory{trails: []string{noDeletePast + "-sandbox-audit-it"}}, false)
+		require.ErrorIs(t, err, replica.ErrNG)
+		assert.Equal(t, added[:4], unproven)
+		assert.Contains(t, out, "❌ 余剰: 複製の接頭辞の資源が destroy の後に残っている\n診断: kind=residue; resource=cloudtrail-trail; count=1\n")
+		assert.NotContains(t, out, "✅")
+	})
+
+	t.Run("空の一覧を受ける種類だけの宣言で、正の対照が通っていなければ、「残っていない」の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		d := withCounts(t, noDeleteDecl(t), map[string]int{"log-group": 1})
+
+		var unproven []string
+
+		out, err := runCheck(t, func(r *replica.Report) { unproven = checkResidue(r, d, inventory{}, noDeleteRun, nil, now, false) })
+		require.NoError(t, err)
+		assert.Equal(t, []string{"log-group"}, unproven)
+		assert.NotContains(t, out, "✅")
+	})
+
+	t.Run("鍵と一緒に宣言しても、正の対照が通っていなければ、空の一覧を受ける種類を返す", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := readDeclaration(func(string) ([]byte, error) { return []byte(keyedNoDeleteJSON), nil }, "decl.json")
+		require.NoError(t, err)
+
+		var unproven []string
+
+		_, err = runCheck(t, func(r *replica.Report) { unproven = checkResidue(r, d, inventory{}, noDeleteRun, nil, now, false) })
+		require.NoError(t, err)
+		assert.Equal(t, []string{"log-group"}, unproven)
+	})
+
+	for kind, set := range map[string]func(*inventory){
+		"log-group":                func(inv *inventory) { inv.logGroups = []string{noDeletePast + "-x"} },
+		"log-delivery-source":      func(inv *inventory) { inv.deliverySources = []string{noDeletePast + "-x"} },
+		"log-delivery-destination": func(inv *inventory) { inv.deliveryDestinations = []string{noDeletePast + "-x"} },
+		"metric-alarm":             func(inv *inventory) { inv.alarms = []string{noDeletePast + "-x"} },
+		"cloudtrail-trail":         func(inv *inventory) { inv.trails = []string{noDeletePast + "-x"} },
+	} {
+		t.Run("どの run の "+kind+" が残っても NG", func(t *testing.T) {
+			t.Parallel()
+
+			var inv inventory
+
+			set(&inv)
+
+			out, _, err := check(t, inv, true)
+			require.ErrorIs(t, err, replica.ErrNG)
+			assert.Contains(t, out, "resource="+kind+"; count=1")
+		})
+	}
+}
+
+func Test_job_presentPassed(t *testing.T) {
+	t.Parallel()
+
+	presentResult := filepath.Join(work, replica.ResultsDir, replica.StepPresent)
+
+	passed := func(t *testing.T, d declaration, edit func(h *harness)) bool {
+		t.Helper()
+
+		h := newHarness(t, nil)
+		edit(h)
+
+		return (&job{o: awsOpts("residue"), decl: d, d: h.d}).presentPassed()
+	}
+
+	t.Run("空の一覧を受ける種類を宣言しない usecase は、結果を読まずに true", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readFile = func(path string) ([]byte, error) {
+			t.Errorf("結果を読んだ: %s", path)
+
+			return nil, os.ErrNotExist
+		}
+
+		assert.True(t, (&job{o: awsOpts("residue"), decl: testDecl(t), d: h.d}).presentPassed())
+	})
+
+	t.Run("読み取りが、0 の中身と一緒に失敗を返しても false", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.d.readFile = func(string) ([]byte, error) { return []byte("0\n"), os.ErrPermission }
+
+		assert.False(t, (&job{o: awsOpts("residue"), decl: noDeleteDecl(t), d: h.d}).presentPassed())
+	})
+
+	t.Run("present の結果が 0 なら true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, passed(t, noDeleteDecl(t), func(h *harness) { h.fs.Files[presentResult] = []byte("0\n") }))
+	})
+
+	for name, edit := range map[string]func(h *harness){
+		"結果の file が無い": func(*harness) {},
+		"結果を読めない": func(h *harness) {
+			h.fs.Files[presentResult] = []byte("0\n")
+			h.fs.FailRead[presentResult] = true
+		},
+		"結果が 1": func(h *harness) { h.fs.Files[presentResult] = []byte("1\n") },
+		"結果が 2（project が置き直した値）": func(h *harness) { h.fs.Files[presentResult] = []byte("2\n") },
+		"結果が空":    func(h *harness) { h.fs.Files[presentResult] = []byte("") },
+		"結果が数でない": func(h *harness) { h.fs.Files[presentResult] = []byte("00\n") },
+	} {
+		t.Run(name+"なら false", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, passed(t, noDeleteDecl(t), edit))
+		})
+	}
+}
+
+func Test_job_residue_addedKinds(t *testing.T) {
+	t.Parallel()
+
+	presentResult := filepath.Join(work, replica.ResultsDir, replica.StepPresent)
+
+	record := replica.Record{
+		Project: noDeleteRun, Region: region,
+		Resources: map[string][]string{
+			"s3-bucket":                {noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an"},
+			"log-group":                {noDeleteRun + "-sandbox-audit-access-log"},
+			"log-delivery-source":      {noDeleteRun + "-sandbox-audit-access-log"},
+			"log-delivery-destination": {noDeleteRun + "-sandbox-audit-access-log"},
+			"metric-alarm":             {noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"},
+			"cloudtrail-trail":         {noDeleteRun + "-sandbox-audit-it"},
+		},
+		Outputs: map[string]string{
+			"bucket_name": noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an", "log_group_name": noDeleteRun + "-sandbox-audit-access-log",
+			"source_name": noDeleteRun + "-sandbox-audit-access-log", "destination_name": noDeleteRun + "-sandbox-audit-access-log",
+			"alarm_name": noDeleteRun + "-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled", "trail_name": noDeleteRun + "-sandbox-audit-it",
+		},
+	}
+
+	run := func(t *testing.T, edit func(h *harness)) (string, error, error) {
+		t.Helper()
+
+		h := newHarness(t, noDeleteEmpty(t)).withRecord(t, record)
+		edit(h)
+
+		var out bytes.Buffer
+
+		j := &job{o: awsOpts("residue"), decl: noDeleteDecl(t), d: h.d, r: replica.NewReport(&out)}
+		j.o.run = noDeleteRun
+		err := j.residue()
+		assertPublic(t, out.String())
+
+		return out.String(), err, j.r.Result()
+	}
+
+	t.Run("present が 0 で、どの種類も空なら通る", func(t *testing.T) {
+		t.Parallel()
+
+		out, err, res := run(t, func(h *harness) { h.fs.Files[presentResult] = []byte("0\n") })
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Contains(t, out, "✅ 複製の接頭辞の Bucket・Log Group・配送元・配送先・alarm・trail は残っていない\n")
+	})
+
+	for name, edit := range map[string]func(h *harness){
+		"present の結果が無い":   func(*harness) {},
+		"present の結果が 1":   func(h *harness) { h.fs.Files[presentResult] = []byte("1\n") },
+		"present の結果を読めない": func(h *harness) { h.fs.FailRead[presentResult] = true },
+		"present の結果は 0 だが、この run の記録が無い（別の run の結果かもしれない）": func(h *harness) {
+			h.fs.Files[presentResult] = []byte("0\n")
+			delete(h.fs.Files, filepath.Join(work, replica.RecordFile))
+		},
+	} {
+		t.Run(name+"なら、空の列挙を通さず errUnproven", func(t *testing.T) {
+			t.Parallel()
+
+			out, err, _ := run(t, edit)
+			require.ErrorIs(t, err, errUnproven)
+			assert.Contains(t, out, "⚠️ 正の対照が通っていないので、空の列挙を「残っていない」と数えない\n診断: kind=residue; resource=metric-alarm; count=0\n")
+		})
+	}
+}
+
+func Test_declaresEmptyOK(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, declaresEmptyOK(testDecl(t)))
+	assert.True(t, declaresEmptyOK(noDeleteDecl(t)))
+	assert.True(t, declaresEmptyOK(withCounts(t, noDeleteDecl(t), map[string]int{"cloudtrail-trail": 1})))
+	assert.False(t, declaresEmptyOK(withCounts(t, noDeleteDecl(t), map[string]int{"s3-bucket": 1})))
 }

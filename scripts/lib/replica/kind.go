@@ -21,6 +21,10 @@ const (
 	DeleteNone     = "none"     // 列挙して数えるが、消さない
 )
 
+// AccountRegionToken は、宣言の name に1つだけ書ける語。名前の中の `<アカウントの ID>-<region>-an`（Bucket の名前の後ろと同じ
+// 並び）に当たる。書けるのは、種類の表が受ける種類（metric-alarm）だけ。
+const AccountRegionToken = "{account-region}"
+
 // Identity は、複製の資源をこの run のものと見分ける方法。
 type Identity int
 
@@ -38,6 +42,11 @@ type Kind struct {
 	Identity Identity
 	// Deletes は、宣言の delete に書ける消し方。
 	Deletes []string
+	// EmptyOK は、宣言の接頭辞で絞る前の一覧が空でありうる種類（sandbox に常駐の資源が在るとは言えない）。空の一覧を
+	// 「残っていない」と数えてよいのは、同じ run の正の対照が、同じ列挙で宣言の数を見たときだけ。
+	EmptyOK bool
+	// Token は、宣言の name に AccountRegionToken を書ける種類。
+	Token bool
 	// lead は、名前で見分ける種類の、名前の頭の固定の字面（alias の `alias/`）。
 	lead string
 	// form は、名前で見分ける種類の、1つの名前の正規表現（^ と $ を除く）。引数はどれも正規表現の断片。
@@ -60,7 +69,14 @@ var kinds = []Kind{
 		Name: "iam-role", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone},
 		form: func(project, names, _ string) string { return project + `-` + names },
 	},
+	{Name: "log-group", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
+	{Name: "log-delivery-source", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
+	{Name: "log-delivery-destination", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
+	{Name: "metric-alarm", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, Token: true, form: plainForm},
+	{Name: "cloudtrail-trail", Identity: ByName, Deletes: []string{DeleteNone}, EmptyOK: true, form: plainForm},
 }
+
+func plainForm(project, names, _ string) string { return project + `-` + names }
 
 // Kinds は、種類の表を、公開の行に並べる順で返します。返り値を書き換えても表は変わりません。
 func Kinds() []Kind {
@@ -86,7 +102,7 @@ func LookupKind(name string) (Kind, bool) {
 }
 
 // Form は、名前で見分ける種類の、複製の名前の形を返します。projectPattern は複製の project の正規表現の断片、names は
-// `<複製の project>-` の後ろ（字面）、region は字面。names が空か、ID で見分ける種類なら nil を返す。
+// `<複製の project>-` の後ろ（字面。Token の種類は AccountRegionToken を1つ持てる）、region は字面。names が空か、ID で見分ける種類なら nil を返す。
 func (k Kind) Form(projectPattern string, names []string, region string) *regexp.Regexp {
 	if k.form == nil || len(names) == 0 {
 		return nil
@@ -94,7 +110,12 @@ func (k Kind) Form(projectPattern string, names []string, region string) *regexp
 
 	quoted := make([]string, 0, len(names))
 	for _, n := range names {
-		quoted = append(quoted, regexp.QuoteMeta(n))
+		q := regexp.QuoteMeta(n)
+		if k.Token {
+			q = strings.Replace(q, regexp.QuoteMeta(AccountRegionToken), `[0-9]{12}-`+regexp.QuoteMeta(region)+`-an`, 1)
+		}
+
+		quoted = append(quoted, q)
 	}
 
 	return regexp.MustCompile(`^` + k.form(projectPattern, `(?:`+strings.Join(quoted, "|")+`)`, regexp.QuoteMeta(region)) + `$`)
