@@ -1537,7 +1537,11 @@ test_violation_detection_notification_resources_outside_decision if {
 		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [r]))
 	}
 	s := detection_statements[11]
-	every a in {"iam:DeleteRole", "iam:PutRolePolicy", "scheduler:DeleteSchedule", "scheduler:UpdateSchedule"} {
+	every a in {
+		"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy", "iam:DetachRolePolicy",
+		"iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy",
+		"scheduler:DeleteSchedule", "scheduler:DeleteScheduleGroup", "scheduler:UpdateSchedule",
+	} {
 		detection_has(detection_with(11, with_key(s, "Action", array.concat(s.Action, [a]))), sprintf("[PLAN-ORG-12] deny-detection-stop が、その文の Resource について決定に無い Action %s を拒みます", [lower(a)]))
 	}
 }
@@ -1587,6 +1591,23 @@ test_violation_detection_notification_key_without_alias_condition if {
 	}
 }
 
+# 演算子は在るが kms:ResourceAliases のキーが無い鍵の文は、演算子の集合の検査を通る。どちらの鍵の文でもないことで落とす。
+test_violation_detection_key_alias_key_missing if {
+	extra := {"Sid": "X", "Effect": "Deny", "Action": ["kms:DisableKey"], "Resource": "arn:aws:kms:*:*:key/*", "Condition": object.union(detection_exception, {"ForAnyValue:StringLike": {}})}
+	stmts := array.concat(detection_statements, [extra])
+	detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop の鍵の文の kms:ResourceAliases が、組織の trail の鍵か通知の鍵のどちらか1つを名指していません")
+	detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop の条件 ForAnyValue:StringLike")
+}
+
+# alias の値は、文字列でも、要素が1つの配列でも同じ意味である。
+test_pass_detection_key_alias_as_array if {
+	trail := detection_with(8, key_alias_as_array(detection_statements[8]))
+	stmts := [x | some j, s in trail; x := {true: key_alias_as_array(detection_statements[13]), false: s}[j == 13]]
+	count(p.deny) == 0 with input as detection_plan_with(stmts, "123456789012") with data.policy_plan as {"organization_baseline": detection_decl}
+}
+
+key_alias_as_array(s) := with_key(s, "Condition", object.union(s.Condition, {"ForAnyValue:StringLike": {"kms:ResourceAliases": [s.Condition["ForAnyValue:StringLike"]["kms:ResourceAliases"]]}}))
+
 alias_with(resource) := detection_with(14, with_key(detection_statements[14], "Resource", resource))
 
 test_violation_detection_notification_alias_resource if {
@@ -1599,6 +1620,8 @@ test_violation_detection_notification_alias_resource if {
 		detection_has(alias_with(broad), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
 		detection_has(alias_with([notification_alias, broad]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [broad]))
 	}
+	narrow := "arn:aws:kms:*:*:alias/tabp-security-sec-guardduty-dlq"
+	detection_has(alias_with([notification_alias, narrow]), sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %v が、決定の Resource のどれでもありません", [narrow]))
 	extra := {"Sid": "X", "Effect": "Deny", "Action": ["kms:DeleteAlias"], "Resource": notification_alias}
 	detection_has(array.concat(detection_statements, [extra]), "[PLAN-ORG-12] deny-detection-stop の文が kms:deletealias を notification-alias について、決定の条件の演算子")
 }

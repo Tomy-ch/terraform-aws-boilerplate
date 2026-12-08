@@ -1447,27 +1447,27 @@ func Test_stagingProbes(t *testing.T) {
 	t.Run("要求の Action と operation は固定の値である", func(t *testing.T) {
 		t.Parallel()
 
-		want := map[string][2]string{
-			"DenyProdResources":               {"lambda:GetFunction", "GetFunction"},
-			"DenyGuardDutyChange":             {"guardduty:UpdateFilter", "UpdateFilter"},
-			"DenyInspectorChange":             {"inspector2:UpdateFilter", "UpdateFilter"},
-			"DenySecurityHubChange":           {"securityhub:DeleteFindingAggregator", "DeleteFindingAggregator"},
-			"DenyConfigAggregatorChange":      {"config:DeleteConfigurationAggregator", "DeleteConfigurationAggregator"},
-			"DenyOrganizationTrailStop":       {"cloudtrail:StopLogging", "StopLogging"},
-			"DenyOrganizationTrailChange":     {"cloudtrail:UpdateTrail", "UpdateTrail"},
-			"DenyTrailLogChange":              {"logs:DeleteRetentionPolicy", "DeleteRetentionPolicy"},
-			"DenyTrailAlarmChange":            {"cloudwatch:DeleteAlarms", "DeleteAlarms"},
-			"DenyTrailRoleChange":             {"iam:DeleteRolePolicy", "DeleteRolePolicy"},
-			"DenyGuardDutyNotificationChange": {"cloudwatch:DeleteAlarms", "DeleteAlarms"},
+		// 行は Sid・Action・operation の組。同じ文を2つの要求で試すなら、その Sid の行を足す。
+		want := [][3]string{
+			{"DenyProdResources", "lambda:GetFunction", "GetFunction"},
+			{"DenyGuardDutyChange", "guardduty:UpdateFilter", "UpdateFilter"},
+			{"DenyInspectorChange", "inspector2:UpdateFilter", "UpdateFilter"},
+			{"DenySecurityHubChange", "securityhub:DeleteFindingAggregator", "DeleteFindingAggregator"},
+			{"DenyConfigAggregatorChange", "config:DeleteConfigurationAggregator", "DeleteConfigurationAggregator"},
+			{"DenyOrganizationTrailStop", "cloudtrail:StopLogging", "StopLogging"},
+			{"DenyOrganizationTrailChange", "cloudtrail:UpdateTrail", "UpdateTrail"},
+			{"DenyTrailLogChange", "logs:DeleteRetentionPolicy", "DeleteRetentionPolicy"},
+			{"DenyTrailAlarmChange", "cloudwatch:DeleteAlarms", "DeleteAlarms"},
+			{"DenyTrailRoleChange", "iam:DeleteRolePolicy", "DeleteRolePolicy"},
+			{"DenyGuardDutyNotificationChange", "cloudwatch:DeleteAlarms", "DeleteAlarms"},
 		}
 
-		got := map[string][2]string{}
+		got := make([][3]string, 0, len(stagingProbes))
 		for _, p := range stagingProbes {
-			got[p.sid] = [2]string{p.action, p.operation}
+			got = append(got, [3]string{p.sid, p.action, p.operation})
 		}
 
-		assert.Equal(t, want, got)
-		assert.Len(t, stagingProbes, len(want), "1つの文に要求は1つ")
+		assert.ElementsMatch(t, want, got)
 	})
 
 	// 通知の文の Resource は、接頭辞に - を続けた名前にだけ当たる。Sid と、文の Resource に当てる ARN を固定する。
@@ -1602,7 +1602,9 @@ func Test_checkStagingCoverage(t *testing.T) {
 		t.Run(sid+" は、試さない理由を持つ", func(t *testing.T) {
 			t.Parallel()
 
-			assert.True(t, untested(stagingUntestedSids, sid))
+			i := slices.IndexFunc(stagingUntestedSids, func(u stagingUntested) bool { return u.name == sid })
+			require.GreaterOrEqual(t, i, 0)
+			assert.NotEmpty(t, strings.TrimSpace(stagingUntestedSids[i].reason), "理由は入口の出力にそのまま出る")
 		})
 
 		t.Run(sid+" が宣言に無ければ errDeclShape", func(t *testing.T) {
