@@ -831,6 +831,10 @@ detection_resources := {
 	"notification-rule-prefix": sprintf(`^arn:aws:events:\*:\*:rule/%s-security-sec-guardduty-\*$`, [detection_project]),
 	"notification-alarm": sprintf(`^arn:aws:cloudwatch:\*:\*:alarm:%s-security-sec-guardduty-\*$`, [detection_project]),
 	"notification-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-fwd$`, [detection_project]),
+	"notification-scheduler-role": sprintf(`^arn:aws:iam::\*:role/%s-security-sec-guardduty-hb$`, [detection_project]),
+	"notification-schedule-group": sprintf(`^arn:aws:scheduler:\*:\*:schedule-group/%s-security-sec-guardduty-\*$`, [detection_project]),
+	"notification-schedule": sprintf(`^arn:aws:scheduler:\*:\*:schedule/%s-security-sec-guardduty-\*/\*$`, [detection_project]),
+	"notification-queue": sprintf(`^arn:aws:sqs:\*:\*:%s-security-sec-guardduty-\*$`, [detection_project]),
 }
 
 # Resource "*" の文が拒んでよいサービス。ほかのサービスの Action を拒むと、sandbox の掃除を妨げる。
@@ -893,18 +897,32 @@ detection_required contains [a, "notification-alarm"] if {
 	some a in {"cloudwatch:deletealarms", "cloudwatch:disablealarmactions", "cloudwatch:putalarmmuterule", "cloudwatch:putmetricalarm"}
 }
 
-detection_required contains [a, "notification-role"] if {
+detection_required contains [a, kind] if {
+	some kind in {"notification-role", "notification-scheduler-role"}
 	some a in {
 		"iam:attachrolepolicy", "iam:deleterole", "iam:deleterolepermissionsboundary", "iam:deleterolepolicy", "iam:detachrolepolicy",
 		"iam:putrolepermissionsboundary", "iam:putrolepolicy", "iam:updateassumerolepolicy",
 	}
 }
 
+# schedule と schedule group は1つの文の Resource に並ぶので、3つの Action はどちらの種類とも組になる。
+detection_required contains [a, kind] if {
+	some kind in {"notification-schedule", "notification-schedule-group"}
+	some a in {"scheduler:deleteschedule", "scheduler:deleteschedulegroup", "scheduler:updateschedule"}
+}
+
+detection_required contains [a, "notification-queue"] if {
+	some a in {"sqs:addpermission", "sqs:deletequeue", "sqs:purgequeue", "sqs:removepermission", "sqs:setqueueattributes"}
+}
+
 detection_unconditional := {["cloudtrail:deletetrail", "trail"], ["cloudtrail:stoplogging", "trail"]}
 
 detection_operators(kind) := {"ArnNotLike", "ForAnyValue:StringLike"} if kind == "key"
 
-detection_operators(kind) := {"ArnNotLike"} if kind != "key"
+# queue の属性の変更は sts:AssumeRoot の回復の Action なので、root のセッションを外す（organization-baseline/ADR-0101 決定8）。
+detection_operators(kind) := {"ArnNotLike", "Null"} if kind == "notification-queue"
+
+detection_operators(kind) := {"ArnNotLike"} if not kind in {"key", "notification-queue"}
 
 detection_statement_resource(s, kind) if {
 	some r in lib.as_array(object.get(s, "Resource", []))
@@ -1026,7 +1044,7 @@ deny contains msg if {
 	some s in statements("deny-detection-stop")
 	some op, keys in object.get(s, "Condition", {})
 	not detection_condition_shape(op, keys)
-	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の条件 %s が、security のアカウントの CI の apply の role だけを外す形でも、組織の trail の鍵の alias に限る形でもありません", [op])
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の条件 %s が、security のアカウントの CI の apply の role だけを外す形でも、組織の trail の鍵の alias に限る形でも、sts:AssumeRoot の root のセッションを外す形でもありません", [op])
 }
 
 detection_condition_shape("ArnNotLike", keys) if {
@@ -1036,6 +1054,8 @@ detection_condition_shape("ArnNotLike", keys) if {
 		v == detection_ci_apply
 	}
 }
+
+detection_condition_shape("Null", keys) if keys == {"aws:AssumedRoot": "true"}
 
 detection_condition_shape("ForAnyValue:StringLike", keys) if {
 	object.keys(keys) == {"kms:ResourceAliases"}
