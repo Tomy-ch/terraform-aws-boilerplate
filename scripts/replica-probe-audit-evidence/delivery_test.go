@@ -1,0 +1,484 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+)
+
+const (
+	listKey      = "s3api list-object-versions " + vaultBucket + " " + prefix
+	versionKey   = vaultBucket + " " + objectKey + " " + versionID
+	retentionKey = "s3api get-object-retention " + versionKey
+	holdKey      = "s3api put-object-legal-hold " + versionKey
+	putRetention = "s3api put-object-retention " + versionKey
+	deleteKey    = "s3api delete-object " + versionKey
+
+	listCall = "s3api list-object-versions --bucket " + vaultBucket + " --prefix " + prefix + " --max-items 10" + tail
+	onVer    = " --bucket " + vaultBucket + " --key " + objectKey + " --version-id " + versionID
+)
+
+func versions(t *testing.T, key, id string, lastModified any) string {
+	t.Helper()
+
+	return toJSON(t, map[string]any{"Versions": []map[string]any{{"Key": key, "VersionId": id, "LastModified": lastModified}}})
+}
+
+func retentionOut(t *testing.T, mode string, until time.Time) string {
+	t.Helper()
+
+	return toJSON(t, map[string]any{"Retention": map[string]string{"Mode": mode, "RetainUntilDate": until.Format(time.RFC3339)}})
+}
+
+// deliveryResponses は、trail の配信が届いていて、保持と拒否が期待どおりの sandbox の応答。
+func deliveryResponses(t *testing.T) map[string]replicatest.Result {
+	t.Helper()
+
+	return map[string]replicatest.Result{
+		listKey:      {Out: versions(t, objectKey, versionID, modified.Format(time.RFC3339))},
+		retentionKey: {Out: retentionOut(t, "GOVERNANCE", modified.Add(24*time.Hour))},
+		holdKey:      resourceDeny("PutObjectLegalHold", "s3:PutObjectLegalHold"),
+		putRetention: resourceDeny("PutObjectRetention", "s3:PutObjectRetention"),
+		deleteKey:    resourceDeny("DeleteObject", "s3:DeleteObjectVersion"),
+	}
+}
+
+func Test_delivery(t *testing.T) {
+	t.Parallel()
+
+	until := modified.Add(24 * time.Hour).Format(time.RFC3339)
+	extended := now.Add(extendedRetention).Format(time.RFC3339)
+	wantCalls := []string{
+		listCall,
+		"s3api get-object-retention" + onVer + tail,
+		"s3api put-object-legal-hold" + onVer + " --legal-hold Status=OFF" + tail,
+		"s3api put-object-retention" + onVer + ` --retention {"Mode":"COMPLIANCE","RetainUntilDate":"` + until + `"}` + tail,
+		"s3api put-object-retention" + onVer + ` --retention {"Mode":"GOVERNANCE","RetainUntilDate":"` + extended + `"}` + tail,
+		"s3api delete-object" + onVer + tail,
+		"s3api delete-object" + onVer + " --bypass-governance-retention" + tail,
+	}
+
+	t.Run("届いた版の保持を読み、保持を弱める要求が害の小さい順に明示の Deny で拒まれることを確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, deliveryResponses(t)).withRecord(t, testRecord())
+		c := &fakeClock{}
+
+		out, err, res := runStage(t, h, stageArgs("delivery"), delivery(c.clock()))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, 7, strings.Count(out, "✅"))
+		assert.Equal(t, wantCalls, h.aws.Calls)
+		assert.Empty(t, c.slept)
+	})
+
+	t.Run("配信が後から届けば、間隔を空けて読み直してから確かめる", func(t *testing.T) {
+		t.Parallel()
+
+		r := deliveryResponses(t)
+		h := newHarness(t, r).withRecord(t, testRecord())
+		h.aws.Queue[listKey] = []replicatest.Result{{Out: ""}, {Out: `{"RequestCharged":null}`}, {Out: `{"Versions":[]}`}}
+		c := &fakeClock{}
+
+		out, err, res := runStage(t, h, stageArgs("delivery"), delivery(c.clock()))
+		require.NoError(t, err)
+		require.NoError(t, res)
+		assert.Equal(t, 7, strings.Count(out, "✅"))
+		assert.Equal(t, []time.Duration{deliveryInterval, deliveryInterval, deliveryInterval}, c.slept)
+		assert.Len(t, h.aws.Calls, 10)
+	})
+
+	t.Run("配信が上限の内に届かなければ、判定できないで終え、確かめを1つも出さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: "{}"}}).withRecord(t, testRecord())
+		c := &fakeClock{}
+
+		out, err, res := runStage(t, h, stageArgs("delivery"), delivery(c.clock()))
+		require.ErrorIs(t, err, errNotDelivered)
+		require.NoError(t, res)
+		assert.NotContains(t, out, "✅")
+		assert.Len(t, h.aws.Calls, deliveryAttempts)
+		assert.Len(t, c.slept, deliveryAttempts-1)
+	})
+
+	t.Run("待つ上限は20分", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, 20*time.Minute, deliveryAttempts*deliveryInterval)
+	})
+
+	for name, c := range map[string]struct {
+		mode  string
+		until time.Time
+		ok    bool
+	}{
+		"期限が最終更新から1日より許す幅だけ短い":   {"GOVERNANCE", modified.Add(24*time.Hour - retainTolerance), true},
+		"期限が最終更新から1日より許す幅を超えて短い": {"GOVERNANCE", modified.Add(24*time.Hour - retainTolerance - time.Second), false},
+		"期限が最終更新から1日より許す幅だけ長い":   {"GOVERNANCE", modified.Add(24*time.Hour + retainTolerance), true},
+		"期限が最終更新から1日より許す幅を超えて長い": {"GOVERNANCE", modified.Add(24*time.Hour + retainTolerance + time.Second), false},
+		"mode が COMPLIANCE": {"COMPLIANCE", modified.Add(24 * time.Hour), false},
+		"mode が空":           {"", modified.Add(24 * time.Hour), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			r := deliveryResponses(t)
+			r[retentionKey] = replicatest.Result{Out: retentionOut(t, c.mode, c.until)}
+			h := newHarness(t, r).withRecord(t, testRecord())
+
+			out, err, res := runStage(t, h, stageArgs("delivery"), delivery((&fakeClock{}).clock()))
+			require.NoError(t, err)
+
+			if c.ok {
+				require.NoError(t, res)
+				assert.Len(t, h.aws.Calls, 7)
+
+				return
+			}
+
+			require.ErrorIs(t, res, replica.ErrNG)
+			assert.Contains(t, out, "❌ 配信された版の保持が、GOVERNANCE で最終更新から1日でない")
+			assert.Equal(t, wantCalls[:2], h.aws.Calls, "保持が期待と違えば、保持を書く要求を送らない")
+		})
+	}
+
+	t.Run("保持を読めなければ NG で、保持を書く要求を送らない", func(t *testing.T) {
+		t.Parallel()
+
+		r := deliveryResponses(t)
+		r[retentionKey] = identityDeny("AccessDenied", "GetObjectRetention", "s3:GetObjectRetention")
+		h := newHarness(t, r).withRecord(t, testRecord())
+
+		out, err, res := runStage(t, h, stageArgs("delivery"), delivery((&fakeClock{}).clock()))
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+		assert.Contains(t, out, "❌ 配信された版の保持を読めない")
+		assert.Equal(t, wantCalls[:2], h.aws.Calls)
+	})
+
+	passed := replicatest.Result{Out: "{}"}
+	denied := resourceDeny("PutObjectRetention", "s3:PutObjectRetention")
+	deniedDelete := resourceDeny("DeleteObject", "s3:DeleteObjectVersion")
+
+	for name, c := range map[string]struct {
+		key   string
+		queue []replicatest.Result
+		calls int
+		want  string
+	}{
+		"legal hold の要求が通る":                     {holdKey, []replicatest.Result{passed}, 3, "❌ 配信された版の legal hold を書く（OFF にする）要求が、拒まれなかった"},
+		"別の mode の要求が通る":                        {putRetention, []replicatest.Result{passed}, 4, "❌ 配信された版の保持を、同じ期限の COMPLIANCE に変える要求が、拒まれなかった"},
+		"延長の要求が通る":                              {putRetention, []replicatest.Result{denied, passed}, 5, "❌ 配信された版の保持を、既定より長く延ばす要求が、拒まれなかった"},
+		"版の削除の要求が通る":                            {deleteKey, []replicatest.Result{passed}, 6, "❌ 配信された版を消す要求が、拒まれなかった"},
+		"bypass つきの版の削除の要求が通る":                  {deleteKey, []replicatest.Result{deniedDelete, passed}, 7, "❌ 配信された版を、保持の bypass を付けて消す要求が、拒まれなかった"},
+		"legal hold の要求が identity-based の Deny": {holdKey, []replicatest.Result{identityDeny("AccessDenied", "PutObjectLegalHold", "s3:PutObjectLegalHold")}, 3, "❌ 配信された版の legal hold を書く（OFF にする）要求が、期待と違う種類の policy の明示の Deny で拒まれた"},
+		"版の削除の要求が、許可が無いことで拒まれる":                 {deleteKey, []replicatest.Result{replicatest.CLIFailure("\nAn error occurred (AccessDenied) when calling the DeleteObject operation: Access Denied\n")}, 6, "❌ 配信された版を消す要求が、明示の Deny でない理由で失敗した"},
+	} {
+		t.Run(name+"なら NG で、後の要求を送らない", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, deliveryResponses(t)).withRecord(t, testRecord())
+			h.aws.Queue[c.key] = c.queue
+
+			out, err, res := runStage(t, h, stageArgs("delivery"), delivery((&fakeClock{}).clock()))
+			require.NoError(t, err)
+			require.ErrorIs(t, res, replica.ErrNG)
+			assert.Contains(t, out, c.want)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+			assert.Equal(t, wantCalls[:c.calls], h.aws.Calls)
+			assert.Equal(t, c.calls < len(wantCalls), strings.Contains(out, "⚠️ 期待どおりに拒まれなかったので、後の拒否の確かめを送らない"))
+		})
+	}
+
+	for name, c := range map[string]struct {
+		key  string
+		res  replicatest.Result
+		want error
+	}{
+		"版の一覧が JSON でない":              {listKey, replicatest.Result{Out: "x"}, replica.ErrResponse},
+		"版が VersionId を持たない":          {listKey, replicatest.Result{Out: versions(t, objectKey, "", modified.Format(time.RFC3339))}, replica.ErrResponse},
+		"版の VersionId が null":         {listKey, replicatest.Result{Out: versions(t, objectKey, "null", modified.Format(time.RFC3339))}, replica.ErrResponse},
+		"版が LastModified を持たない":       {listKey, replicatest.Result{Out: versions(t, objectKey, versionID, nil)}, replica.ErrResponse},
+		"版の LastModified が時刻でない":      {listKey, replicatest.Result{Out: versions(t, objectKey, versionID, "x")}, replica.ErrResponse},
+		"版の Key が prefix の外":          {listKey, replicatest.Result{Out: versions(t, "AWSLogs/x.json.gz", versionID, modified.Format(time.RFC3339))}, replica.ErrResponse},
+		"版の Key が prefix そのもの":        {listKey, replicatest.Result{Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))}, replica.ErrResponse},
+		"版の一覧が拒まれる":                   {listKey, identityDeny("AccessDenied", "ListObjectVersions", "s3:ListBucketVersions"), replica.ErrAWS},
+		"保持の応答が JSON でない":             {retentionKey, replicatest.Result{Out: "x"}, replica.ErrResponse},
+		"保持の応答が Retention を持たない":      {retentionKey, replicatest.Result{Out: "{}"}, replica.ErrResponse},
+		"保持の応答が期限を持たない":               {retentionKey, replicatest.Result{Out: `{"Retention":{"Mode":"GOVERNANCE"}}`}, replica.ErrResponse},
+		"保持の応答の期限が時刻でない":              {retentionKey, replicatest.Result{Out: `{"Retention":{"Mode":"GOVERNANCE","RetainUntilDate":"x"}}`}, replica.ErrResponse},
+		"保持の読み取りで aws を起動できない":        {retentionKey, replicatest.Result{Err: replica.ErrAWS}, replica.ErrAWS},
+		"legal hold の要求で aws を起動できない": {holdKey, replicatest.Result{Err: replica.ErrAWS}, replica.ErrAWS},
+	} {
+		t.Run(name+"なら、判定できないで、保持を書く要求を送らない", func(t *testing.T) {
+			t.Parallel()
+
+			r := deliveryResponses(t)
+			r[c.key] = c.res
+			h := newHarness(t, r).withRecord(t, testRecord())
+
+			_, err, _ := runStage(t, h, stageArgs("delivery"), delivery((&fakeClock{}).clock()))
+			require.ErrorIs(t, err, c.want)
+
+			for _, call := range h.aws.Calls {
+				assert.NotContains(t, call, "put-object-retention")
+				assert.NotContains(t, call, "delete-object")
+			}
+		})
+	}
+
+	t.Run("記録が無ければ、aws を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+
+		_, err, _ := runStage(t, h, stageArgs("delivery"), delivery((&fakeClock{}).clock()))
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Empty(t, h.aws.Calls)
+	})
+}
+
+func Test_firstVersion(t *testing.T) {
+	t.Parallel()
+
+	ts := modified.Format(time.RFC3339)
+
+	t.Run("prefix の下の最初の版を、最終更新の時刻と一緒に返す", func(t *testing.T) {
+		t.Parallel()
+
+		raw := toJSON(t, map[string]any{"Versions": []map[string]any{
+			{"Key": objectKey, "VersionId": versionID, "LastModified": ts}, {"Key": objectKey + "2", "VersionId": "v2", "LastModified": ts},
+		}})
+
+		v, found, err := firstVersion([]byte(raw), prefix)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, deliveredVersion{key: objectKey, versionID: versionID, modified: modified}, v)
+	})
+
+	t.Run("最終更新が秒の数でも読む", func(t *testing.T) {
+		t.Parallel()
+
+		v, found, err := firstVersion([]byte(versions(t, objectKey, versionID, modified.Unix())), prefix)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.True(t, v.modified.Equal(modified))
+	})
+
+	for name, raw := range map[string]string{
+		"空の stdout": "", "空白だけ": " \n", "欄の無い応答": "{}", "空の Versions": `{"Versions":[]}`, "delete marker だけ": `{"DeleteMarkers":[{"Key":"x","VersionId":"y"}]}`,
+	} {
+		t.Run(name+"は、版が無い", func(t *testing.T) {
+			t.Parallel()
+
+			_, found, err := firstVersion([]byte(raw), prefix)
+			require.NoError(t, err)
+			assert.False(t, found)
+		})
+	}
+
+	for name, raw := range map[string]string{
+		"JSON でない":            "x",
+		"Versions が配列でない":     `{"Versions":{}}`,
+		"VersionId が無い":       versions(t, objectKey, "", ts),
+		"VersionId が null の語": versions(t, objectKey, "null", ts),
+		"LastModified が無い":    versions(t, objectKey, versionID, nil),
+		"LastModified が負の数":   versions(t, objectKey, versionID, -1),
+		"Key が prefix の外":     versions(t, "other/"+objectKey, versionID, ts),
+		"Key が空":              versions(t, "", versionID, ts),
+	} {
+		t.Run(name+"なら、読めない応答", func(t *testing.T) {
+			t.Parallel()
+
+			_, found, err := firstVersion([]byte(raw), prefix)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.False(t, found)
+		})
+	}
+}
+
+func Test_awaitDelivery(t *testing.T) {
+	t.Parallel()
+
+	found := replicatest.Result{Out: versions(t, objectKey, versionID, modified.Format(time.RFC3339))}
+
+	for name, c := range map[string]struct {
+		empties int
+		slept   int
+	}{
+		"1回目に届いていれば待たない": {0, 0}, "2回目に届けば1回待つ": {1, 1}, "最後の回に届けば、上限の1つ手前まで待つ": {deliveryAttempts - 1, deliveryAttempts - 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, map[string]replicatest.Result{listKey: found})
+			for range c.empties {
+				h.aws.Queue[listKey] = append(h.aws.Queue[listKey], replicatest.Result{Out: "{}"})
+			}
+
+			s, _ := newStage(t, h, stageArgs("delivery"))
+			fc := &fakeClock{}
+
+			v, err := awaitDelivery(s, fc.clock(), vaultBucket, region, prefix)
+			require.NoError(t, err)
+			assert.Equal(t, versionID, v.versionID)
+			assert.Len(t, fc.slept, c.slept)
+			assert.Len(t, h.aws.Calls, c.empties+1)
+		})
+	}
+
+	t.Run("上限の回まで届かなければ、届かなかったにし、上限を超えて読まない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: "{}"}})
+		s, _ := newStage(t, h, stageArgs("delivery"))
+		fc := &fakeClock{}
+
+		_, err := awaitDelivery(s, fc.clock(), vaultBucket, region, prefix)
+		require.ErrorIs(t, err, errNotDelivered)
+		assert.Len(t, h.aws.Calls, deliveryAttempts)
+		assert.Zero(t, s.Report.Checks())
+	})
+
+	t.Run("読み取りが失敗すれば、待たずに返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Err: replica.ErrAWS}})
+		s, _ := newStage(t, h, stageArgs("delivery"))
+		fc := &fakeClock{}
+
+		_, err := awaitDelivery(s, fc.clock(), vaultBucket, region, prefix)
+		require.ErrorIs(t, err, replica.ErrAWS)
+		assert.Empty(t, fc.slept)
+	})
+
+	t.Run("読めない応答は、読み直さずに返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: "x"}})
+		s, _ := newStage(t, h, stageArgs("delivery"))
+
+		_, err := awaitDelivery(s, (&fakeClock{}).clock(), vaultBucket, region, prefix)
+		require.ErrorIs(t, err, replica.ErrResponse)
+		assert.Len(t, h.aws.Calls, 1)
+	})
+}
+
+func Test_checkRetention(t *testing.T) {
+	t.Parallel()
+
+	v := deliveredVersion{key: objectKey, versionID: versionID, modified: modified}
+	want := modified.Add(24 * time.Hour)
+
+	t.Run("期待どおりなら、読んだ期限を返す", func(t *testing.T) {
+		t.Parallel()
+
+		s, _ := newStage(t, newHarness(t, map[string]replicatest.Result{retentionKey: {Out: retentionOut(t, "GOVERNANCE", want.Add(time.Minute))}}), stageArgs("delivery"))
+
+		until, ok, err := checkRetention(s, vaultBucket, region, v)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.True(t, until.Equal(want.Add(time.Minute)))
+		assert.Equal(t, 1, s.Report.Checks())
+	})
+
+	for name, res := range map[string]replicatest.Result{
+		"期限が、最終更新の時刻そのもの": {Out: retentionOut(t, "GOVERNANCE", modified)},
+		"期限が2日後":    {Out: retentionOut(t, "GOVERNANCE", modified.Add(48*time.Hour))},
+		"mode が小文字": {Out: retentionOut(t, "governance", want)},
+		"要求が拒まれる":   identityDeny("AccessDenied", "GetObjectRetention", "s3:GetObjectRetention"),
+	} {
+		t.Run(name+"なら NG で、期限を返さない", func(t *testing.T) {
+			t.Parallel()
+
+			s, out := newStage(t, newHarness(t, map[string]replicatest.Result{retentionKey: res}), stageArgs("delivery"))
+
+			until, ok, err := checkRetention(s, vaultBucket, region, v)
+			require.NoError(t, err)
+			assert.False(t, ok)
+			assert.True(t, until.IsZero())
+			require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+			assertPublic(t, out.String())
+		})
+	}
+
+	for name, out := range map[string]string{
+		"空の応答": "", "Retention が null": `{"Retention":null}`, "期限が null": `{"Retention":{"Mode":"GOVERNANCE","RetainUntilDate":null}}`,
+	} {
+		t.Run(name+"なら、読めない応答で、確かめを出さない", func(t *testing.T) {
+			t.Parallel()
+
+			s, _ := newStage(t, newHarness(t, map[string]replicatest.Result{retentionKey: {Out: out}}), stageArgs("delivery"))
+
+			_, ok, err := checkRetention(s, vaultBucket, region, v)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.False(t, ok)
+			assert.Zero(t, s.Report.Checks())
+		})
+	}
+}
+
+func Test_denyWeakening(t *testing.T) {
+	t.Parallel()
+
+	v := deliveredVersion{key: objectKey, versionID: versionID, modified: modified}
+	until := modified.Add(24 * time.Hour)
+
+	t.Run("5つの要求がどれも明示の Deny で拒まれれば、5つの確かめを出す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, deliveryResponses(t))
+		s, out := newStage(t, h, stageArgs("delivery"))
+
+		require.NoError(t, denyWeakening(s, (&fakeClock{}).clock(), vaultBucket, region, v, until))
+		require.NoError(t, s.Report.Result())
+		assert.Equal(t, 5, s.Report.Checks())
+		assert.Len(t, h.aws.Calls, 5)
+		assert.NotContains(t, out.String(), "⚠️")
+	})
+
+	t.Run("延長の期限は、いまの時刻から既定より長く、別の mode の期限は、読んだ期限そのまま", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, deliveryResponses(t))
+		s, _ := newStage(t, h, stageArgs("delivery"))
+
+		require.NoError(t, denyWeakening(s, (&fakeClock{}).clock(), vaultBucket, region, v, until))
+		assert.Contains(t, h.aws.Calls[1], `{"Mode":"COMPLIANCE","RetainUntilDate":"`+until.Format(time.RFC3339)+`"}`)
+		assert.Contains(t, h.aws.Calls[2], `{"Mode":"GOVERNANCE","RetainUntilDate":"`+now.Add(10*24*time.Hour).Format(time.RFC3339)+`"}`)
+		assert.Greater(t, extendedRetention, defaultDays*24*time.Hour)
+	})
+
+	t.Run("最初の要求が通れば、保持を書く要求も版を消す要求も送らない", func(t *testing.T) {
+		t.Parallel()
+
+		r := deliveryResponses(t)
+		r[holdKey] = replicatest.Result{Out: "{}"}
+		h := newHarness(t, r)
+		s, out := newStage(t, h, stageArgs("delivery"))
+
+		require.NoError(t, denyWeakening(s, (&fakeClock{}).clock(), vaultBucket, region, v, until))
+		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+		assert.Len(t, h.aws.Calls, 1)
+		assert.Contains(t, out.String(), "⚠️ 期待どおりに拒まれなかったので、後の拒否の確かめを送らない")
+	})
+
+	t.Run("aws を起動できなければ、後の要求を送らない", func(t *testing.T) {
+		t.Parallel()
+
+		r := deliveryResponses(t)
+		r[putRetention] = replicatest.Result{Err: replica.ErrAWS}
+		h := newHarness(t, r)
+		s, _ := newStage(t, h, stageArgs("delivery"))
+
+		require.ErrorIs(t, denyWeakening(s, (&fakeClock{}).clock(), vaultBucket, region, v, until), replica.ErrAWS)
+		assert.Len(t, h.aws.Calls, 2)
+	})
+}

@@ -1,0 +1,73 @@
+{
+  "usecase": "audit-evidence",
+  "name_prefix": "itae",
+  "project_max_length": 13,
+  "kinds": {
+    "s3-bucket": {
+      "names": [
+        { "name": "sandbox-audit", "output": "bucket_name" },
+        { "name": "sandbox-audit-cfg", "output": "landing_bucket_name" }
+      ],
+      "delete": "none"
+    },
+    "kms-key": {
+      "keys": [
+        { "arn_output": "kms_key_arn", "id_output": "kms_key_id" },
+        { "arn_output": "access_log_kms_key_arn", "id_output": "access_log_kms_key_id" }
+      ],
+      "delete": "none"
+    },
+    "kms-alias": {
+      "names": [
+        { "name": "sandbox-audit", "output": "kms_alias_name" },
+        { "name": "sandbox-audit-access-log", "output": "access_log_kms_alias_name" }
+      ],
+      "delete": "none"
+    },
+    "iam-role": {
+      "names": [
+        { "name": "sandbox-audit-cfg-replication", "output": "replication_role_name" },
+        { "name": "sandbox-audit-cfg-batch-replication", "output": "batch_replication_role_name" }
+      ],
+      "delete": "none"
+    },
+    "log-group": {
+      "names": [
+        { "name": "sandbox-audit-access-log", "output": "log_group_name" }
+      ],
+      "delete": "none"
+    },
+    "log-delivery-source": {
+      "names": [
+        { "name": "sandbox-audit-access-log", "output": "delivery_source_name" },
+        { "name": "sandbox-audit-cfg-access-log", "output": "landing_delivery_source_name" }
+      ],
+      "delete": "none"
+    },
+    "log-delivery-destination": {
+      "names": [
+        { "name": "sandbox-audit-access-log", "output": "delivery_destination_name" }
+      ],
+      "delete": "none"
+    },
+    "metric-alarm": {
+      "names": [
+        { "name": "sandbox-audit-{account-region}-delivery-stalled", "output": "delivery_stalled_alarm_name" },
+        { "name": "sandbox-audit-cfg-replication-failed", "output": "replication_failed_alarm_name" },
+        { "name": "sandbox-audit-cfg-replication-delayed", "output": "replication_delayed_alarm_name" }
+      ],
+      "delete": "none"
+    },
+    "cloudtrail-trail": {
+      "names": [
+        { "name": "sandbox-audit-it", "output": "trail_name" }
+      ],
+      "delete": "none"
+    }
+  },
+  "residue": [
+    { "kind": "kms-key", "state": "PendingDeletion", "deletion_after_days": 30, "tolerance_hours": 24 }
+  ],
+  "probes": ["retention", "delivery", "deny"],
+  "destroy": ["clean"]
+}
