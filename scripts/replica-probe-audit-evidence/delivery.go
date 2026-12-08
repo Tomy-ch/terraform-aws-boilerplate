@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,10 +85,17 @@ func deliverTo(s *replica.Stage, c clock, rec replica.Record) error {
 }
 
 // passed は、同じ run の段 step の結果が 0（合う）かを返します。結果が無いか、読めないか、0 でなければ false を返す。
+// 読み方は、検証の driver の verdict と同じ（前後の空白を除いた整数）にする。違えば、verdict が合格と読む結果を、ここが
+// 不合格と読んで、確かめを省いたまま全体が合格になる。
 func passed(s *replica.Stage, step string) bool {
 	raw, err := s.Env.ReadFile(filepath.Join(s.Args.Work, replica.ResultsDir, step))
+	if err != nil {
+		return false
+	}
 
-	return err == nil && string(raw) == "0\n"
+	code, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+
+	return err == nil && code == 0
 }
 
 // awaitDelivery は、保管庫の prefix の下の版を、deliveryInterval を空けて deliveryAttempts 回まで読み、最初に見つけた
@@ -191,7 +199,8 @@ func checkRetention(s *replica.Stage, bucket, region string, v deliveredVersion)
 
 	s.Report.OK("配信された版の保持は、GOVERNANCE で最終更新から1日")
 
-	return until, true, nil
+	// S3 の時刻の刻み（ミリ秒）に丸める。秒の数で書かれた期限は浮動小数で読むので、ミリ秒より下に誤差が乗る。
+	return until.Round(time.Millisecond), true, nil
 }
 
 // denyWeakening は、版への、保持を弱める・延ばす要求が resource-based policy の明示の Deny で拒まれることを確かめます。

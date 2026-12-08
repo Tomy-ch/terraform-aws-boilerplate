@@ -426,7 +426,7 @@ apply し、destroy し、残りを期待残存の宣言と照らす。apply と
 （`scripts/replica-probe-state-backend`）が、宣言の `probes` の段を実行する。`test-sandbox-audit-evidence` は、同じ形で
 audit-evidence の複製（`make ci-test-sandbox-audit-evidence`、`usecases/audit-evidence/tests/integration/replica`、
 `scripts/replica-probe-audit-evidence`）を検証する。掃除の job は持たない。期待残存の宣言が、複製を消す種類を持たないからである。
-打ち切りや失敗で残った audit-evidence の複製は、次の run の残存の照合が余剰として数えて赤にし、人が消す（残った trail は、消すまで保管庫へ書き続ける）。
+打ち切りや失敗で残った audit-evidence の複製は、次の run の残存の照合が余剰として数えて赤にし、人が消す（記録中の trail が残ると、消すまで保管庫への配信が続くことがある）。
 
 sandbox の apply の job と分けるのは、複製の作成と破棄が env への apply ではないからである。sandbox の apply は
 Pull Request の木を env の state へ当て、検証は複製を local の state で作って消す。複製を作り消す権限は apply 系の role に

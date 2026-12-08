@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func Test_delivery(t *testing.T) {
 	})
 
 	for name, result := range map[string]*string{
-		"結果が無い": nil, "結果が 1": ptr("1\n"), "結果が 2": ptr("2\n"), "結果が空": ptr(""), "結果が改行の無い 0": ptr("0"), "結果が 0 で始まる別の値": ptr("01\n"),
+		"結果が無い": nil, "結果が 1": ptr("1\n"), "結果が 2": ptr("2\n"), "結果が空": ptr(""), "結果が数でない": ptr("0x\n"), "結果が 0 で始まる別の値": ptr("01\n"),
 	} {
 		t.Run("retention の段の"+name+"なら、保持を読むまでで止め、保持を書く要求を送らない", func(t *testing.T) {
 			t.Parallel()
@@ -324,7 +325,10 @@ func Test_passed(t *testing.T) {
 		want   bool
 	}{
 		"結果が 0 なら合格": {ptr("0\n"), true}, "結果が無ければ合格でない": {nil, false}, "結果が 1 なら合格でない": {ptr("1\n"), false},
-		"結果が 2 なら合格でない": {ptr("2\n"), false}, "空なら合格でない": {ptr(""), false}, "前に余分が在れば合格でない": {ptr(" 0\n"), false},
+		"結果が 2 なら合格でない": {ptr("2\n"), false}, "空なら合格でない": {ptr(""), false}, "数でなければ合格でない": {ptr("0x\n"), false},
+		"0 で始まる別の数なら合格でない": {ptr("01\n"), false}, "負の数なら合格でない": {ptr("-1\n"), false},
+		// verdict が合格と読む形は、ここも合格と読む。
+		"改行の無い 0 も合格": {ptr("0"), true}, "前後に空白の在る 0 も合格": {ptr(" 0 \n"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -490,6 +494,19 @@ func Test_checkRetention(t *testing.T) {
 
 	v := deliveredVersion{key: objectKey, versionID: versionID, modified: modified}
 	want := modified.Add(24 * time.Hour)
+
+	t.Run("秒の数で書かれた期限は、ミリ秒に丸めて返す（浮動小数の誤差を要求へ運ばない）", func(t *testing.T) {
+		t.Parallel()
+
+		ms := modified.Add(24*time.Hour + time.Millisecond)
+		raw := `{"Retention":{"Mode":"GOVERNANCE","RetainUntilDate":` + strconv.FormatInt(ms.Unix(), 10) + `.001}}`
+		s, _ := newStage(t, newHarness(t, map[string]replicatest.Result{retentionKey: {Out: raw}}), stageArgs("delivery"))
+
+		until, ok, err := checkRetention(s, vaultBucket, region, v)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, ms.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+	})
 
 	t.Run("期待どおりなら、読んだ期限を、秒未満を落とさずに返す", func(t *testing.T) {
 		t.Parallel()
