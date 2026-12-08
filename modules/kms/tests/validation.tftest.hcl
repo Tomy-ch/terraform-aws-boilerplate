@@ -2041,3 +2041,13 @@ run "users_rejects_sqs_rule_with_policy_variable" {
 
   expect_failures = [var.users]
 }
+
+run "users_accepts_sqs_names_of_one_character" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "q", senders = ["events"], rules = ["r"] }] }
+    }
+  }
+}

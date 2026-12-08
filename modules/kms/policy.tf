@@ -54,7 +54,6 @@ locals {
   permission_set_sqs_readers = sort([for p in var.users.permission_sets : p.name if p.sqs])
 
   sqs_event_queues = [for q in var.users.services.sqs : q if contains(q.senders, "events")]
-  # 要求元に名指すのは、rules を渡した queue と、その rule だけ。
   sqs_event_sources = sort(distinct(flatten([for q in local.sqs_event_queues : concat(
     [for r in q.rules : "arn:${local.partition}:events:${local.region}:${local.account}:rule/${r}"],
     ["arn:${local.partition}:sqs:${local.region}:${local.account}:${q.queue}"],
