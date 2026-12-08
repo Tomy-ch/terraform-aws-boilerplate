@@ -244,6 +244,7 @@ deny contains msg if {
 	some s in allows(r.body)
 	wildcard_principal(s)
 	not permission_set_reader(s, r)
+	not sqs_permission_set_reader(s, r)
 	msg := sprintf("[PLAN-KMS-01] %s: %s が Principal \"*\" に許可しています", [r.document.path, r.document.address])
 }
 
@@ -290,10 +291,47 @@ permission_set_reader(s, r) if {
 
 # region の段は IAM Identity Center の region で、us-east-1 では無い（IAM Identity Center User Guide「Referencing permission sets
 # in resource policies」）。名前の後ろの _* だけを wildcard に受ける。
-reader_principal(v, partition, acct) if {
+reader_principal(v, partition, acct) if permission_set_role_pattern(v, partition, acct, declared_output_reader)
+
+permission_set_role_pattern(v, partition, acct, permission_set) if {
 	is_string(v)
-	name := replace(replace(replace(declared_output_reader, ".", `\.`), "+", `\+`), "=", `\=`)
+	name := replace(replace(replace(permission_set, ".", `\.`), "+", `\+`), "=", `\=`)
 	regex.match(sprintf(`^arn:%s:iam::%s:role/aws-reserved/sso\.amazonaws\.com/([a-z]{2}(-[a-z]+)+-[0-9]/)?AWSReservedSSO_%s_\*$`, [partition, acct, name]), v)
+}
+
+# dead-letter queue の鍵の読み手の文（ADR-0301 決定12）。01 の例外は、宣言したこの鍵の Key Policy の、形がちょうど次の文に限る:
+# Effect Allow、Principal は {"AWS": "*"}、Action は kms:Decrypt だけ、Resource は "*"、Not* 無し、Condition は StringEquals の
+# kms:CallerAccount（委任のアカウント）と kms:ViaService（SQS）、ArnLike の aws:PrincipalArn（委任のアカウントの、宣言した
+# permission set の role の名前の pattern 1つ）だけ。SQS は暗号化コンテキストを文書にしていないので、queue では限らない。
+# 宣言が無いか、形が違えば、例外は1つも当たらない。
+declared_dlq_key_policy := v if {
+	v := object.get(object.get(data.policy_plan, "security_tooling", {}), "dlq_key_policy", null)
+	is_string(v)
+}
+
+declared_dlq_reader := v if {
+	v := object.get(object.get(data.policy_plan, "security_tooling", {}), "dlq_reader_permission_set", null)
+	is_string(v)
+	regex.match(`^[A-Za-z0-9+=,.@_-]{1,32}$`, v)
+}
+
+sqs_permission_set_reader(s, r) if {
+	r.document.address == declared_dlq_key_policy
+	acct := account(r.body)
+	partition := split(roots(r.body)[0], ":")[1]
+	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource", "Condition"}
+	s.Effect == "Allow"
+	s.Principal == {"AWS": "*"}
+	lib.as_array(s.Action) == ["kms:Decrypt"]
+	s.Resource == "*"
+	object.keys(s.Condition) == {"StringEquals", "ArnLike"}
+	object.keys(s.Condition.StringEquals) == {"kms:CallerAccount", "kms:ViaService"}
+	s.Condition.StringEquals["kms:CallerAccount"] == acct
+	via := s.Condition.StringEquals["kms:ViaService"]
+	is_string(via)
+	regex.match(`^sqs\.[a-z0-9-]+\.amazonaws\.com$`, via)
+	object.keys(s.Condition.ArnLike) == {"aws:PrincipalArn"}
+	permission_set_role_pattern(s.Condition.ArnLike["aws:PrincipalArn"], partition, acct, declared_dlq_reader)
 }
 
 deny contains msg if {
