@@ -61,6 +61,7 @@ func Test_entries(t *testing.T) {
 			"ram-sharing":                          {"ram enable-sharing-with-aws-organization"},
 			"ram-sharing-check":                    nil,
 			"delegated-admin-check":                nil,
+			"inspector-preflight-check":            nil,
 			"organization-check":                   nil,
 			"identity-center-check":                nil,
 			"identity-center-user-check":           nil,
@@ -125,7 +126,34 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 28, checks)
+		assert.Equal(t, 29, checks)
+	})
+
+	t.Run("入口ごとの名指しの読み取りは、この一覧に閉じている", func(t *testing.T) {
+		t.Parallel()
+
+		// 名指しを持つ入口だけを書く。ここに無い入口は、名指しを持たない。
+		want := map[string][]string{}
+
+		for name, e := range entries {
+			assert.Equal(t, want[name], e.namedReads, name)
+		}
+
+		for name := range want {
+			assert.Contains(t, entries, name)
+		}
+	})
+
+	t.Run("名指しの読み取りは、動詞の形の読み取りでも、その入口の書き込みでもない", func(t *testing.T) {
+		t.Parallel()
+
+		for name, e := range entries {
+			for _, n := range e.namedReads {
+				assert.Len(t, strings.Fields(n), 2, name+": "+n)
+				assert.False(t, isRead(nil, strings.Fields(n)), name+": "+n)
+				assert.NotContains(t, e.writes, n, name)
+			}
+		}
 	})
 
 	runs := map[string]struct {
@@ -189,6 +217,7 @@ func Test_entries(t *testing.T) {
 			return delegatedWorld(t, `{"Id":"222222222222","Name":"tabp-security","State":"ACTIVE"}`,
 				map[string]string{"cloudtrail.amazonaws.com": `{"Id":"222222222222"}`, "config.amazonaws.com": `{"Id":"222222222222"}`})
 		}, "", "organizations list-delegated-administrators --service-principal config.amazonaws.com"},
+		"inspector-preflight-check": {[]string{"-usecase", testUsecase}, inspectorWorld, "", inspectorListAdmins},
 		"organization-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return orgWorld(t, nil)
 		}, "", topOUsCall},
@@ -352,6 +381,7 @@ func Test_entries(t *testing.T) {
 		"staging-placement-check": stagingFiles(stagingPoliciesTF), "staging-probe": stagingFiles(detectionStagedTF(t)),
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 		"output-read-check":          orFiles(),
+		"inspector-preflight-check":  inspectorFiles(),
 		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
 	}
 
@@ -360,8 +390,10 @@ func Test_entries(t *testing.T) {
 	}
 
 	// ec2-report-check は書き込まないが、資格情報が report の role のセッションであることを前提にする。staging-probe は、試しの
-	// 要求の前に、sandbox の break-glass の role のセッションであることを読む。
+	// 要求の前に、sandbox の break-glass の role のセッションであることを読む。inspector-preflight-check は、リージョンの集合を
+	// 引く partition を資格情報から読む。
 	readsCaller := map[string]bool{
+		"inspector-preflight-check":        true,
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true,
 	}
 
@@ -806,6 +838,99 @@ func Test_parseArgs(t *testing.T) {
 		assert.Equal(t, "x/y", o.repo)
 		assert.True(t, o.replace)
 		assert.True(t, e.needsEnvironments)
+	})
+}
+
+func Test_newClients(t *testing.T) {
+	t.Parallel()
+
+	const named = "inspector2 batch-get-account-status"
+
+	args := []string{"inspector2", "batch-get-account-status"}
+	e := entry{writes: []string{"ssm put-parameter"}, namedReads: []string{named}, needsOrgProfile: true, needsDenyProfiles: true}
+
+	build := func(t *testing.T, f *fakeAWS) (*client, options) {
+		t.Helper()
+
+		o := testOptions()
+		o.orgProfile, o.denyProfiles = "org", "deny-a,deny-b"
+
+		c, err := newClients(e, &o, f.fn(), "p")
+		require.NoError(t, err)
+
+		return c, o
+	}
+
+	t.Run("make が渡した profile の client に、入口の書き込みの一覧と名指しの読み取りを与える", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{named: ok(`{}`)})
+		f.namedReads = e.namedReads
+
+		c, _ := build(t, f)
+		assert.Equal(t, e.writes, c.writes)
+		assert.Equal(t, e.namedReads, c.namedReads)
+		assert.Empty(t, c.profile)
+		assert.Equal(t, testRegion, c.region)
+
+		var v struct{}
+		require.NoError(t, c.read(&v, args...))
+		assert.Equal(t, []string{named}, f.ops())
+	})
+
+	t.Run("-org-profile の client は、名指しの読み取りも書き込みも持たず、名指しした操作を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		_, o := build(t, f)
+		require.NotNil(t, o.orgAWS)
+		assert.Equal(t, "org", o.orgAWS.profile)
+		assert.Empty(t, o.orgAWS.namedReads)
+		assert.Empty(t, o.orgAWS.writes)
+
+		var v struct{}
+		require.ErrorIs(t, o.orgAWS.read(&v, args...), errNotAllowed)
+		assert.Empty(t, f.calls)
+	})
+
+	t.Run("-deny-profiles の client は、名指しの読み取りも書き込みも持たず、名指しした操作を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, nil)
+		_, o := build(t, f)
+		require.Len(t, o.denyAWS, 2)
+
+		for _, d := range o.denyAWS {
+			assert.Empty(t, d.namedReads)
+			assert.Empty(t, d.writes)
+
+			var v struct{}
+			require.ErrorIs(t, d.read(&v, args...), errNotAllowed)
+		}
+
+		assert.Empty(t, f.calls)
+	})
+
+	t.Run("-org-profile も -deny-profiles も受けない入口は、その client を組まない", func(t *testing.T) {
+		t.Parallel()
+
+		o := testOptions()
+		c, err := newClients(entry{}, &o, newFakeAWS(t, nil).fn(), "p")
+		require.NoError(t, err)
+		assert.Nil(t, o.orgAWS)
+		assert.Empty(t, o.denyAWS)
+		assert.Empty(t, c.namedReads)
+		assert.Empty(t, c.writes)
+	})
+
+	t.Run("-deny-profiles が make の profile と重なれば errUsage", func(t *testing.T) {
+		t.Parallel()
+
+		o := testOptions()
+		o.orgProfile, o.denyProfiles = "org", "p"
+
+		_, err := newClients(e, &o, newFakeAWS(t, nil).fn(), "p")
+		require.ErrorIs(t, err, errUsage)
 	})
 }
 

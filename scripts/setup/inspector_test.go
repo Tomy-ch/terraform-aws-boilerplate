@@ -1,0 +1,406 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	inspectorDelegatedTF = `resource "aws_inspector2_delegated_admin_account" "this" {
+	for_each = var.delegated_admin_regions
+
+	region     = each.key
+	account_id = aws_organizations_account.this["security"].id
+}
+`
+	inspectorUsecaseTF = `module "organization" {
+	source = "./internal/organization"
+
+	delegated_admin_regions = module.default_regions.by_partition[data.aws_partition.current.partition]
+}
+
+module "default_regions" {
+	source = "../../modules/default-regions"
+}
+`
+	inspectorAccounts    = `{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"},{"Id":"222222222222","Name":"tabp-security","State":"ACTIVE"}`
+	inspectorListAdmins  = "inspector2 list-delegated-admin-accounts"
+	inspectorOrgAdmins   = "organizations list-delegated-administrators --service-principal inspector2.amazonaws.com"
+	inspectorGetRole     = "iam get-role --role-name AWSServiceRoleForAmazonInspector2"
+	inspectorGetPolicy   = "organizations describe-resource-policy"
+	inspectorAccess      = "organizations list-aws-service-access-for-organization"
+	inspectorAdminJSON   = `{"delegatedAdminAccounts":[{"accountId":"222222222222","status":"ENABLED"}]}`
+	inspectorNoAdminJSON = `{"delegatedAdminAccounts":[]}`
+)
+
+func inspectorFiles() map[string]string {
+	return map[string]string{
+		path.Join(testUsecase, delegatedFile): inspectorDelegatedTF,
+		path.Join(testUsecase, usecaseFile):   inspectorUsecaseTF,
+		abRegionsPath:                         abRegionsTF,
+	}
+}
+
+// inspectorWorld は、前提がすべて成り立つ世界。委任管理者の指定は、どのリージョンでも security のアカウントだけで ENABLED。
+func inspectorWorld(t *testing.T) *fakeAWS {
+	t.Helper()
+
+	return newFakeAWS(t, map[string]awsResult{
+		"sts get-caller-identity":     ok(`{"Account":"111111111111","Arn":"arn:aws:iam::111111111111:user/alice"}`),
+		"organizations list-accounts": ok(`{"Accounts":[` + inspectorAccounts + `]}`),
+		inspectorAccess:               ok(`{"EnabledServicePrincipals":[{"ServicePrincipal":"inspector2.amazonaws.com"}]}`),
+		inspectorOrgAdmins:            ok(`{"DelegatedAdministrators":[{"Id":"222222222222"}]}`),
+		inspectorListAdmins:           ok(inspectorAdminJSON),
+		inspectorGetRole:              ok(`{"Role":{"RoleName":"AWSServiceRoleForAmazonInspector2"}}`),
+		inspectorGetPolicy:            fail(t, "An error occurred (ResourcePolicyNotFoundException) when calling the DescribeResourcePolicy operation"),
+		listRoots:                     ok(rootsJSON),
+	})
+}
+
+// calledRegions は、f が operation の操作を起動したリージョンの並び。
+func calledRegions(f *fakeAWS, operation string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var out []string
+
+	for _, c := range f.calls {
+		if op(c) == operation {
+			out = append(out, c[len(c)-1])
+		}
+	}
+
+	return out
+}
+
+func Test_readInspectorShape(t *testing.T) {
+	t.Parallel()
+
+	t.Run("委任先の env と、指定を置くリージョンの集合を読む", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := readInspectorShape(testOptionsUC(inspectorFiles()))
+		require.NoError(t, err)
+		assert.Equal(t, inspectorShape{env: "security", regions: map[string][]string{"aws": {"ap-northeast-1", "us-east-1"}}}, got)
+	})
+
+	replaced := func(name, old, repl string) map[string]string {
+		files := inspectorFiles()
+		require.Contains(t, files[name], old)
+		files[name] = strings.Replace(files[name], old, repl, 1)
+
+		return files
+	}
+
+	delegated, usecase := path.Join(testUsecase, delegatedFile), path.Join(testUsecase, usecaseFile)
+
+	for name, files := range map[string]map[string]string{
+		"指定の resource が無ければ":                   replaced(delegated, "aws_inspector2_delegated_admin_account", "aws_guardduty_organization_admin_account"),
+		"指定の resource が2つなら":                   replaced(delegated, inspectorDelegatedTF, inspectorDelegatedTF+strings.Replace(inspectorDelegatedTF, `"this"`, `"other"`, 1)),
+		"for_each が無ければ":                       replaced(delegated, "for_each = var.delegated_admin_regions", ""),
+		"for_each が別の variable なら":             replaced(delegated, "var.delegated_admin_regions", "var.other_regions"),
+		"for_each が literal の集合なら":             replaced(delegated, "var.delegated_admin_regions", `toset(["us-east-1"])`),
+		"account_id がアカウントの参照でなければ":            replaced(delegated, `aws_organizations_account.this["security"].id`, `"222222222222"`),
+		"internal/organization の module が無ければ": replaced(usecase, `"./internal/organization"`, `"./internal/other"`),
+		"delegated_admin_regions を渡していなければ":    replaced(usecase, "delegated_admin_regions = module.default_regions.by_partition[data.aws_partition.current.partition]", ""),
+		"delegated_admin_regions が literal なら": replaced(usecase, "module.default_regions.by_partition[data.aws_partition.current.partition]", `toset(["us-east-1"])`),
+		"リージョンの集合が空なら":                         replaced(abRegionsPath, `toset(["ap-northeast-1", "us-east-1"])`, "toset([])"),
+	} {
+		t.Run(name+" errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := readInspectorShape(testOptionsUC(files))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
+	for _, name := range []string{delegated, usecase, abRegionsPath} {
+		t.Run(name+" を読めなければ errHCL", func(t *testing.T) {
+			t.Parallel()
+
+			files := inspectorFiles()
+			delete(files, name)
+			_, err := readInspectorShape(testOptionsUC(files))
+			require.ErrorIs(t, err, errHCL)
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+func Test_isVariableRef(t *testing.T) {
+	t.Parallel()
+
+	for src, want := range map[string]bool{
+		"x = var.regions":          true,
+		"x = var.other":            false,
+		"x = var.regions.aws":      false,
+		"x = local.regions":        false,
+		"x = var.regions[0]":       false,
+		`x = toset(["us-east-1"])`: false,
+	} {
+		t.Run(src, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, want, isVariableRef(parseBody(t, src).Attributes["x"], "regions"))
+		})
+	}
+
+	t.Run("attribute が無ければ false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, isVariableRef(nil, "regions"))
+	})
+}
+
+func Test_inspectorAdmins(t *testing.T) {
+	t.Parallel()
+
+	t.Run("渡した region の指定の一覧を読む", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{inspectorListAdmins: ok(inspectorAdminJSON)})
+		got, err := inspectorAdmins(testClient(f), "us-east-1")
+		require.NoError(t, err)
+		assert.Equal(t, []inspectorAdmin{{AccountID: "222222222222", Status: "ENABLED"}}, got)
+		assert.Equal(t, []string{"us-east-1"}, calledRegions(f, inspectorListAdmins))
+	})
+
+	t.Run("指定が0件なら、空の一覧を返す", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := inspectorAdmins(testClient(newFakeAWS(t, map[string]awsResult{inspectorListAdmins: ok(inspectorNoAdminJSON)})), "us-east-1")
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	for name, stdout := range map[string]string{
+		"一覧の無い応答は":          `{}`,
+		"一覧が null の応答は":     `{"delegatedAdminAccounts":null}`,
+		"accountId の欠けた指定は": `{"delegatedAdminAccounts":[{"status":"ENABLED"}]}`,
+		"status の欠けた指定は":    `{"delegatedAdminAccounts":[{"accountId":"222222222222"}]}`,
+		"知らない status は":     `{"delegatedAdminAccounts":[{"accountId":"222222222222","status":"CREATING"}]}`,
+	} {
+		t.Run(name+" errAWSResponse", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := inspectorAdmins(testClient(newFakeAWS(t, map[string]awsResult{inspectorListAdmins: ok(stdout)})), "us-east-1")
+			require.ErrorIs(t, err, errAWSResponse)
+		})
+	}
+
+	t.Run("失敗は、code と操作の名前だけの errAWSFailed", func(t *testing.T) {
+		t.Parallel()
+
+		f := newFakeAWS(t, map[string]awsResult{inspectorListAdmins: fail(t, "An error occurred (AccessDeniedException) when calling the ListDelegatedAdminAccounts operation: User: arn:aws:iam::111111111111:user/alice is not authorized")})
+		_, err := inspectorAdmins(testClient(f), "us-east-1")
+		require.ErrorIs(t, err, errAWSFailed)
+		assert.Contains(t, err.Error(), "us-east-1")
+		assert.Contains(t, err.Error(), "AccessDeniedException")
+		assert.NotContains(t, err.Error(), "111111111111")
+	})
+}
+
+func Test_checkInspectorPreflight(t *testing.T) {
+	t.Parallel()
+
+	check := func(t *testing.T, f *fakeAWS, files map[string]string) (string, error) {
+		t.Helper()
+
+		var out bytes.Buffer
+
+		err := checkInspectorPreflight(testOptionsUC(files), testClient(f), &out)
+
+		return out.String(), err
+	}
+
+	t.Run("前提がすべて成り立てば、宣言のリージョンのそれぞれを読んで ✅ だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := inspectorWorld(t)
+		out, err := check(t, f, inspectorFiles())
+		require.NoError(t, err)
+		assert.Equal(t, `# Inspector を Organizations の policy で配る前提（3.9）
+✅ inspector2.amazonaws.com の信頼アクセスが有効である
+✅ Organizations の inspector2.amazonaws.com の委任管理者が tabp-security（222222222222）だけ（今: 222222222222）
+# 委任管理者の指定を読むリージョン: 2（ap-northeast-1・us-east-1）
+✅ ap-northeast-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: 222222222222 ENABLED）
+✅ us-east-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: 222222222222 ENABLED）
+✅ 管理アカウントに AWSServiceRoleForAmazonInspector2 が在る
+# 判定しない項目
+  組織の resource-based policy: 無い
+  Root での INSPECTOR_POLICY の状態: 無い
+`, out)
+		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, calledRegions(f, inspectorListAdmins))
+		assert.Empty(t, f.writes())
+	})
+
+	t.Run("resource-based policy が在り、型が有効でも、判定せずに出す", func(t *testing.T) {
+		t.Parallel()
+
+		f := inspectorWorld(t)
+		f.responses[inspectorGetPolicy] = ok(`{"ResourcePolicy":{}}`)
+		f.responses[listRoots] = ok(`{"Roots":[{"Id":"r-1","PolicyTypes":[{"Type":"INSPECTOR_POLICY","Status":"ENABLED"}]}]}`)
+
+		out, err := check(t, f, inspectorFiles())
+		require.NoError(t, err)
+		assert.Contains(t, out, "  組織の resource-based policy: 在る\n")
+		assert.Contains(t, out, "  Root での INSPECTOR_POLICY の状態: ENABLED\n")
+		assert.Equal(t, 5, strings.Count(out, "✅"))
+	})
+
+	ngs := map[string]struct {
+		key, stdout, want string
+	}{
+		"信頼アクセスが無ければ":                    {inspectorAccess, `{"EnabledServicePrincipals":[{"ServicePrincipal":"config.amazonaws.com"}]}`, "❌ inspector2.amazonaws.com の信頼アクセスが有効である"},
+		"Organizations の委任管理者が無ければ":      {inspectorOrgAdmins, `{"DelegatedAdministrators":[]}`, "❌ Organizations の inspector2.amazonaws.com の委任管理者が tabp-security（222222222222）だけ（今: なし）"},
+		"Organizations の委任管理者が別のアカウントなら": {inspectorOrgAdmins, `{"DelegatedAdministrators":[{"Id":"111111111111"}]}`, "（今: 111111111111）"},
+		"Organizations の委任管理者がほかにも在れば":   {inspectorOrgAdmins, `{"DelegatedAdministrators":[{"Id":"222222222222"},{"Id":"111111111111"}]}`, "（今: 222222222222・111111111111）"},
+	}
+	for name, tc := range ngs {
+		t.Run(name+" その行だけ ❌", func(t *testing.T) {
+			t.Parallel()
+
+			f := inspectorWorld(t)
+			f.responses[tc.key] = ok(tc.stdout)
+
+			out, err := check(t, f, inspectorFiles())
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, tc.want)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+			assert.Equal(t, 4, strings.Count(out, "✅"))
+		})
+	}
+
+	for name, tc := range map[string]struct{ stdout, now string }{
+		"指定が無ければ":          {inspectorNoAdminJSON, "なし"},
+		"指定が別のアカウントなら":     {`{"delegatedAdminAccounts":[{"accountId":"111111111111","status":"ENABLED"}]}`, "111111111111 ENABLED"},
+		"指定が外している途中なら":     {`{"delegatedAdminAccounts":[{"accountId":"222222222222","status":"DISABLE_IN_PROGRESS"}]}`, "222222222222 DISABLE_IN_PROGRESS"},
+		"指定がほかのアカウントにも在れば": {`{"delegatedAdminAccounts":[{"accountId":"222222222222","status":"ENABLED"},{"accountId":"111111111111","status":"ENABLED"}]}`, "222222222222 ENABLED・111111111111 ENABLED"},
+	} {
+		t.Run("最後のリージョンだけ"+name+"、そのリージョンの行だけ ❌", func(t *testing.T) {
+			t.Parallel()
+
+			f := inspectorWorld(t)
+			f.seq = map[string][]awsResult{inspectorListAdmins: {ok(inspectorAdminJSON), ok(tc.stdout)}}
+
+			out, err := check(t, f, inspectorFiles())
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "✅ ap-northeast-1 の Inspector の委任管理者")
+			assert.Contains(t, out, "❌ us-east-1 の Inspector の委任管理者が tabp-security（222222222222）だけで ENABLED（今: "+tc.now+"）")
+			assert.Equal(t, 1, strings.Count(out, "❌"))
+		})
+	}
+
+	t.Run("service-linked role が無ければ、その行だけ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		f := inspectorWorld(t)
+		f.responses[inspectorGetRole] = fail(t, "An error occurred (NoSuchEntity) when calling the GetRole operation")
+
+		out, err := check(t, f, inspectorFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ 管理アカウントに AWSServiceRoleForAmazonInspector2 が在る")
+		assert.Equal(t, 1, strings.Count(out, "❌"))
+	})
+
+	for name, accounts := range map[string]string{
+		"委任先のアカウントが無ければ":          `{"Id":"111111111111","Name":"tabp-admin","State":"ACTIVE"}`,
+		"委任先のアカウントが ACTIVE でなければ": `{"Id":"222222222222","Name":"tabp-security","State":"SUSPENDED"}`,
+	} {
+		t.Run(name+"、Inspector も IAM も読まずに ❌", func(t *testing.T) {
+			t.Parallel()
+
+			f := inspectorWorld(t)
+			f.responses["organizations list-accounts"] = ok(`{"Accounts":[` + accounts + `]}`)
+
+			out, err := check(t, f, inspectorFiles())
+			require.ErrorIs(t, err, errNG)
+			assert.Contains(t, out, "❌ 委任先のアカウント tabp-security が ACTIVE で在る")
+			assert.NotContains(t, out, "✅")
+			assert.Equal(t, []string{"sts get-caller-identity", "organizations list-accounts"}, f.ops())
+		})
+	}
+
+	t.Run("呼び手の partition にリージョンの集合が無ければ、1つも判定せずに ❌", func(t *testing.T) {
+		t.Parallel()
+
+		f := inspectorWorld(t)
+		f.responses["sts get-caller-identity"] = ok(`{"Account":"111111111111","Arn":"arn:aws-cn:iam::111111111111:user/alice"}`)
+
+		out, err := check(t, f, inspectorFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ partition aws-cn に、委任管理者の指定を置くリージョンの集合が在る")
+		assert.NotContains(t, out, "✅")
+		assert.NotContains(t, f.ops(), inspectorListAdmins)
+	})
+
+	t.Run("宣言を読めなければ errDeclShape で、aws を1つも起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		files := inspectorFiles()
+		files[path.Join(testUsecase, delegatedFile)] = strings.Replace(inspectorDelegatedTF, "var.delegated_admin_regions", `toset(["us-east-1"])`, 1)
+
+		f := inspectorWorld(t)
+		out, err := check(t, f, files)
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.calls)
+		assert.Empty(t, out)
+	})
+
+	stops := map[string]struct {
+		key    string
+		result func(t *testing.T) awsResult
+		want   error
+	}{
+		"信頼アクセスの一覧の無い応答は":               {inspectorAccess, func(*testing.T) awsResult { return ok(`{}`) }, errAWSResponse},
+		"Organizations の委任管理者の一覧の無い応答は": {inspectorOrgAdmins, func(*testing.T) awsResult { return ok(`{}`) }, errAWSResponse},
+		"Inspector の指定の一覧の無い応答は":        {inspectorListAdmins, func(*testing.T) awsResult { return ok(`{}`) }, errAWSResponse},
+		"Inspector の指定の読み取りが拒まれれば": {inspectorListAdmins, func(t *testing.T) awsResult {
+			t.Helper()
+
+			return fail(t, "An error occurred (AccessDeniedException) when calling the ListDelegatedAdminAccounts operation")
+		}, errAWSFailed},
+		"role の RoleName の無い応答は": {inspectorGetRole, func(*testing.T) awsResult { return ok(`{"Role":{}}`) }, errAWSResponse},
+		"role の読み取りが NoSuchEntity のほかで落ちれば": {inspectorGetRole, func(t *testing.T) awsResult {
+			t.Helper()
+
+			return fail(t, "An error occurred (AccessDenied) when calling the GetRole operation")
+		}, errAWSFailed},
+		"resource-based policy の読み取りが、無いことのほかで落ちれば": {inspectorGetPolicy, func(t *testing.T) awsResult {
+			t.Helper()
+
+			return fail(t, "An error occurred (AccessDeniedException) when calling the DescribeResourcePolicy operation")
+		}, errAWSFailed},
+		"Root が2つの応答は": {listRoots, func(*testing.T) awsResult { return ok(`{"Roots":[{"Id":"r-1"},{"Id":"r-2"}]}`) }, errNoRoot},
+	}
+	for name, tc := range stops {
+		t.Run(name+"、❌ にせずに止まる", func(t *testing.T) {
+			t.Parallel()
+
+			f := inspectorWorld(t)
+			f.responses[tc.key] = tc.result(t)
+
+			out, err := check(t, f, inspectorFiles())
+			require.ErrorIs(t, err, tc.want)
+			require.NotErrorIs(t, err, errNG)
+			assert.NotContains(t, out, "❌")
+			assert.NotContains(t, out, "判定しない項目")
+		})
+	}
+
+	t.Run("読み取りのほかの操作を起動しない", func(t *testing.T) {
+		t.Parallel()
+
+		f := inspectorWorld(t)
+		_, err := check(t, f, inspectorFiles())
+		require.NoError(t, err)
+
+		for _, o := range f.ops() {
+			assert.True(t, isRead(nil, strings.Fields(o)), o)
+		}
+	})
+}

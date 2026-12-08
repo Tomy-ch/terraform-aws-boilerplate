@@ -1294,7 +1294,7 @@ func Test_stagingProbes(t *testing.T) {
 		var sids []string
 
 		for _, p := range stagingProbes {
-			if !isRead(p.args(n)) {
+			if !isRead(entries["staging-probe"].namedReads, p.args(n)) {
 				sids = append(sids, p.sid)
 			}
 		}
@@ -1304,7 +1304,7 @@ func Test_stagingProbes(t *testing.T) {
 
 	for _, p := range fixturePlan.probes {
 		// 読み取りの要求は、拒まれなくても何も変えないので、前提を読まない。
-		if isRead(p.args(n)) {
+		if isRead(entries["staging-probe"].namedReads, p.args(n)) {
 			t.Run(p.sid+" は読み取りなので、前提で aws を起動しない", func(t *testing.T) {
 				t.Parallel()
 
@@ -1502,7 +1502,7 @@ func Test_stagingProbes(t *testing.T) {
 	t.Run("試しの要求の操作は、staging-probe の writes とちょうど一致する", func(t *testing.T) {
 		t.Parallel()
 
-		assert.ElementsMatch(t, entries["staging-probe"].writes, stagingProbeWrites(stagingProbePlan.probes, n))
+		assert.ElementsMatch(t, entries["staging-probe"].writes, stagingProbeWrites(entries["staging-probe"].namedReads, stagingProbePlan.probes, n))
 	})
 
 	// 入口が使う一覧そのものを見る。fixturePlan を見ると、stagingProbePlan から要求が落ちても通る。
@@ -1551,19 +1551,19 @@ func Test_stagingProbeWrites(t *testing.T) {
 	t.Run("読み取りの要求は書き込みに数えない", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Empty(t, stagingProbeWrites([]stagingProbe{read}, stagingNamesOf(t)))
+		assert.Empty(t, stagingProbeWrites(nil, []stagingProbe{read}, stagingNamesOf(t)))
 	})
 
 	t.Run("読み取りと書き込みが混ざれば、書き込みだけを返す", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, []string{"iam delete-role-policy"}, stagingProbeWrites([]stagingProbe{read, write}, stagingNamesOf(t)))
+		assert.Equal(t, []string{"iam delete-role-policy"}, stagingProbeWrites(nil, []stagingProbe{read, write}, stagingNamesOf(t)))
 	})
 
 	t.Run("同じ操作は1つにまとめる", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, []string{"iam delete-role-policy"}, stagingProbeWrites([]stagingProbe{write, again}, stagingNamesOf(t)))
+		assert.Equal(t, []string{"iam delete-role-policy"}, stagingProbeWrites(nil, []stagingProbe{write, again}, stagingNamesOf(t)))
 	})
 }
 
