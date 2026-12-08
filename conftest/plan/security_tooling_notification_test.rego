@@ -264,6 +264,10 @@ test_violation_notification_key_policy_reader_shape if {
 		[{"op": "replace", "path": "/Action", "value": "kms:*"}],
 		[{"op": "remove", "path": "/Condition/StringEquals/kms:ViaService"}],
 		[{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.ap-northeast-1.amazonaws.com"}],
+		[{"op": "replace", "path": "/Condition/StringEquals/kms:CallerAccount", "value": "210987654321"}],
+		[{"op": "replace", "path": "/Principal", "value": {"AWS": "arn:aws:iam::123456789012:role/x"}}],
+		[{"op": "replace", "path": "/Resource", "value": "arn:aws:kms:ap-northeast-1:123456789012:key/x"}],
+		[{"op": "move", "from": "/Action", "path": "/NotAction"}],
 		[{"op": "remove", "path": "/Condition/StringEquals/kms:CallerAccount"}],
 		[{"op": "move", "from": "/Condition/ArnLike", "path": "/Condition/ArnNotLike"}],
 		[{"op": "add", "path": "/Condition/StringLike", "value": {"aws:PrincipalArn": "*"}}],
@@ -288,6 +292,8 @@ test_violation_notification_key_policy_senders if {
 		s := json.patch(n_key_by_source, [{"op": "replace", "path": "/Condition/ArnEquals/aws:SourceArn", "value": arns}])
 		n_key_msgs([n_key_admin, n_reader, n_key_sender, s]) == {n_users_msg(3)}
 	}
+	like := json.patch(n_key_by_source, [{"op": "move", "from": "/Condition/ArnEquals", "path": "/Condition/ArnLike"}])
+	n_key_msgs([n_key_admin, n_reader, n_key_sender, like]) == {n_users_msg(3)}
 	extra := json.patch(n_key_by_source, [{"op": "replace", "path": "/Condition", "value": {"ArnLike": {"aws:SourceArn": "arn:aws:events:*:123456789012:rule/*"}}}])
 	n_key_msgs([n_key_admin, n_reader, n_key_sender, n_key_by_source, extra]) == {n_users_msg(4)}
 	every s in [
@@ -304,12 +310,55 @@ test_violation_notification_key_policy_senders if {
 test_violation_notification_key_policy_delegation if {
 	n_key_msgs([n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
 	n_key_msgs([n_key_admin, n_key_admin, n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
-	every action in [["kms:DescribeKey", "kms:Decrypt"], "kms:*", ["kms:CreateGrant"], "kms:Describe*", "s3:GetObject"] {
+	every action in [["kms:DescribeKey", "kms:Decrypt"], "kms:*", ["kms:CreateGrant"], "kms:Describe*", "kms:Decryp?", "s3:GetObject", [], [null]] {
 		n_key_msgs([object.union(n_key_admin, {"Action": action}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
 	}
 	n_key_msgs([object.union(n_key_admin, {"Effect": "Deny"}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
 	n_key_msgs([object.union(n_key_admin, {"Condition": {}}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+	n_key_msgs([object.union(n_key_admin, {"Resource": null}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
+	n_key_msgs([object.union(object.remove(n_key_admin, ["Action"]), {"NotAction": "kms:Decrypt"}), n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg}
 }
+
+# root を配列で持つ文は委任に数えず、3つの文の外の文として落ちる。委任は無くなる。
+test_violation_notification_key_policy_delegation_principal_shape if {
+	s := object.union(n_key_admin, {"Principal": {"AWS": ["arn:aws:iam::123456789012:root"]}})
+	n_key_msgs([s, n_reader, n_key_sender, n_key_by_source]) == {n_delegation_msg, n_users_msg(4)}
+}
+
+test_violation_notification_key_policy_statement_not_object if {
+	sprintf("[PLAN-SECTOOL-14] %s の文が、オブジェクトではありません", [d.dlq_key_policy]) in n_key_msgs([n_key_admin, n_reader, n_key_sender, n_key_by_source, null])
+}
+
+test_pass_notification_key_policy_without_sids_in_any_order if {
+	count(n_key_msgs([object.remove(n_key_by_source, ["Sid"]), object.remove(n_reader, ["Sid"]), n_key_admin, n_key_sender])) == 0
+}
+
+# us-east-1 の読み手の role は、path にリージョンを持たない。
+test_pass_notification_key_policy_reader_in_us_east_1 if {
+	count(n_us_east_1_msgs("arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-terraform-plan_*")) == 0
+}
+
+test_violation_notification_key_policy_reader_in_us_east_1_with_region_path if {
+	got := n_us_east_1_msgs("arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/us-east-1/AWSReservedSSO_tabp-terraform-plan_*")
+	count(got) == 1
+	every m in got { startswith(m, "[PLAN-SECTOOL-14] ") }
+}
+
+n_use1(x) := strings.replace_n({"ap-northeast-1": "us-east-1"}, x)
+
+# 通知の一式と、期待の基準（role の policy の Resource）を us-east-1 に置いた入力。読み手の ARN だけを引数で受ける。
+n_us_east_1_msgs(reader_arn) := got if {
+	reader := json.patch(json.unmarshal(n_use1(json.marshal(n_reader))), [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": reader_arn}])
+	key := n_key_policy_with([n_key_admin, reader, json.unmarshal(n_use1(json.marshal(n_key_sender))), json.unmarshal(n_use1(json.marshal(n_key_by_source)))])
+	moved := json.unmarshal(n_use1(json.marshal(n_with({"key_policy": key}))))
+	rcs := [x | some i, x0 in moved; x := n_keep_key(i, x0, key)]
+	got := pn.deny with input as fixture.plan(rcs)
+}
+
+# 鍵の Key Policy だけは、リージョンの置き換えの前の文書（読み手の ARN を引数どおりに持つ）を使う。
+n_keep_key(_, x, key) := key if x.address == d.dlq_key_policy
+
+n_keep_key(_, x, _) := x if x.address != d.dlq_key_policy
 
 # 別のアカウントの root への文は、委任ではなく、3つの文の外の文として落ちる。
 test_violation_notification_key_policy_foreign_root if {

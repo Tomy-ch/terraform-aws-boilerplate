@@ -464,7 +464,7 @@ delegation(s) if {
 # アカウントへの委任のほかの文は、読み手の文と、EventBridge の2つの文の3つだけにする。
 deny contains msg if {
 	key_statements
-	users := [unsid(s) | some s in key_statements; not delegation(s)]
+	users := [unsid(s) | some s in key_statements; is_object(s); not delegation(s)]
 	not users_match(users)
 	msg := sprintf("[PLAN-SECTOOL-14] %s の、アカウントへの委任のほかの文（%d 件）が、permission set %s の読み手の文と、EventBridge をアカウントで限る文と、rule と queue の ARN で限る文の3つではありません。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [key_policy_address, count(users), reader_name])
 }
@@ -480,12 +480,22 @@ delegations := [s | some s in key_statements; delegation(s)]
 delegation_ok(s) if {
 	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Resource"}
 	s.Effect == "Allow"
-	every a in lib.lower_all(s.Action) {
+	s.Resource == "*"
+	actions := lib.as_array(s.Action)
+	count(actions) > 0
+	every a in actions { is_string(a) }
+	every a in lib.lower_all(actions) {
 		startswith(a, "kms:")
-		not contains(a, "*")
+		not lib.iam_wildcard(a)
 		not a in {lower(c) | some c in lib.crypto_actions}
 		a != "kms:creategrant"
 	}
+}
+
+deny contains msg if {
+	some s in key_statements
+	not is_object(s)
+	msg := sprintf("[PLAN-SECTOOL-14] %s の文が、オブジェクトではありません", [key_policy_address])
 }
 
 deny contains msg if {
