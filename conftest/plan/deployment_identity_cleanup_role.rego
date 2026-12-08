@@ -4,6 +4,7 @@
 # ID は、付け替える前の正規の instance から plan.deployment_identity_instances が lib.instance_management_account で渡す。
 package plan.deployment_identity_cleanup_role
 
+import data.plan.deployment_identity_integration_role as integration
 import data.plan.lib
 
 di := object.get(data.policy_plan, "deployment_identity", {})
@@ -12,12 +13,22 @@ cfg := object.get(di, "cleanup_role", null)
 
 usecases := object.get(di, "replica_usecases", null)
 
-# usecase ごとの、複製の名前の後ろの形（決定24 の列挙）。
-usecase_names := {"state-backend": {
-	"bucket": `tf(state|plan|apply)`,
-	"role": `ci-\*`,
-	"alias": `(tfstate|tfoutput)`,
-}}
+# 複製の tag の key。検証の role の tag の条件の文（plan.deployment_identity_integration_role）も同じ宣言を読む。
+tags := object.get(di, "replica_tags", null)
+
+# usecase ごとの、複製の名前の後ろの形（決定24 の列挙）。掃除が消さない usecase は形を持たない。
+usecase_names := {
+	"state-backend": {
+		"bucket": `tf(state|plan|apply)`,
+		"role": `ci-\*`,
+		"alias": `(tfstate|tfoutput)`,
+	},
+	"audit-evidence": {},
+	"private-aws-access": {},
+}
+
+# 決定24 の audit-evidence の項と private-aws-access の項。
+uncleaned := {"audit-evidence", "private-aws-access"}
 
 in_module(a) if {
 	is_string(a)
@@ -55,7 +66,7 @@ usecases_well_formed if {
 	every u, c in usecases {
 		token(u)
 		is_object(c)
-		object.keys(c) == {"prefix"}
+		object.keys(c) - {"integration_policies"} == {"prefix"}
 		prefix_shaped(c.prefix)
 	}
 	every u1, c1 in usecases {
@@ -67,14 +78,19 @@ usecases_well_formed if {
 
 well_formed if {
 	is_object(cfg)
-	object.keys(cfg) == {"env", "environment", "role", "policy", "run_tag", "usecase_tag"}
+	object.keys(cfg) == {"env", "environment", "role", "policy"}
 	token(cfg.env)
 	token(cfg.environment)
 	in_module(cfg.role)
 	in_module(cfg.policy)
-	tag_key(cfg.run_tag)
-	tag_key(cfg.usecase_tag)
-	cfg.run_tag != cfg.usecase_tag
+}
+
+tags_well_formed if {
+	is_object(tags)
+	object.keys(tags) == {"run", "usecase"}
+	tag_key(tags.run)
+	tag_key(tags.usecase)
+	tags.run != tags.usecase
 }
 
 active if {
@@ -167,7 +183,12 @@ unconditioned(s) if not "Condition" in object.keys(s)
 
 deny contains msg if {
 	not usecases_well_formed
-	msg := sprintf("[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_usecases が、複製を作る usecase（%v）ごとに接頭辞（prefix。英小文字2〜8文字で、互いの前方一致でない）だけを持つ object ではありません", [sort([u | some u, _ in usecase_names])])
+	msg := sprintf("[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_usecases が、複製を作る usecase（%v）ごとに接頭辞（prefix。英小文字2〜8文字で、互いの前方一致でない）と、検証の role の customer managed policy（integration_policies。在れば）だけを持つ object ではありません。掃除の role の customer managed policy は宣言できません", [sort([u | some u, _ in usecase_names])])
+}
+
+deny contains msg if {
+	not tags_well_formed
+	msg := "[PLAN-CLEAN-00] data.policy_plan.deployment_identity.replica_tags が、複製の tag の key（run・usecase。<名前空間>:<名前> の形で、互いに違う）だけを持つ object ではありません"
 }
 
 deny contains msg if {
@@ -275,7 +296,40 @@ resident_denied("key") if {
 	s.Condition == {"ForAnyValue:StringLike": {"kms:ResourceAliases": sprintf("alias/%s-*", [project])}}
 }
 
+logs_resident := [sprintf("arn:%s:logs:*:%s:%s:%s-*", [partition, account, t, project]) | some t in ["log-group", "delivery-source", "delivery-destination"]]
+
+alarm_resident := [sprintf("arn:%s:cloudwatch:*:%s:alarm:%s-*", [partition, account, project])]
+
+trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, account, project])]
+
+sns_resident := [sprintf("arn:%s:sns:*:%s:%s-*", [partition, account, project])]
+
+resident_denied(kind) if {
+	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident, "topic": sns_resident}
+	k == kind
+	some s in denials
+	unconditioned(s)
+	covers(s, "*")
+	has_resources(s, required)
+}
+
+# EC2 の資源は名前を持たない。tag で限る usecase の値を usecase の tag に持たない資源への、既に在る資源への書き込みを拒む
+# （Action・型・条件の形は検証の role の 01 と同じ表。Action と Resource は表とちょうど同じ集合）。
+ec2_everywhere := integration.ec2_everywhere_in(partition, account)
+
+resident_denied("EC2") if {
+	some s in denials
+	integration.exactly_ec2_changes(s)
+	integration.exactly_ec2_everywhere(s, partition, account)
+	integration.foreign_ec2_condition(object.get(s, "Condition", {}))
+}
+
 resident_shapes := {
+	"topic": sprintf("常駐の Topic（%v）へのすべての Action の、すべての region での条件の無い Deny", [sns_resident]),
+	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む。Resource はこの集合とちょうど同じ）への、ちょうど %v だけの、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
+	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
+	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
+	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),
 	"S3": sprintf("常駐の Bucket とその object（%v）へのすべての Action の、条件の無い Deny", [s3_resident]),
 	"IAM": sprintf("常駐の role と policy（%v）へのすべての Action の、条件の無い Deny", [iam_resident]),
 	"alias": sprintf("常駐の alias（alias/%s-*）の %v の、すべての region での条件の無い Deny", [project, alias_actions]),
@@ -290,7 +344,7 @@ deny contains msg if {
 }
 
 # 掃除の role の Deny は、同じ instance の検証の role の Deny のどれかと同じ文である（決定24 の Deny）。
-integration_denials := data.plan.deployment_identity_integration_role.denials
+integration_denials := integration.denials
 
 deny contains msg if {
 	names_known
@@ -377,6 +431,7 @@ region_known if is_string(region)
 
 forms_known if {
 	usecases_well_formed
+	tags_well_formed
 	names_known
 	region_known
 	management_known
@@ -384,11 +439,11 @@ forms_known if {
 
 # region は instance の region に限るので * もほかの region も受けない。共有の parameter は管理アカウントのもの。
 form_regexes := {
-	"bucket": [sprintf(`^arn:%s:s3:::%s\*-%s-%s-%s-%s-an$`, [partition, c.prefix, cfg.env, usecase_names[u].bucket, account, region]) | some u, c in usecases],
-	"object": [sprintf(`^arn:%s:s3:::%s\*-%s-%s-%s-%s-an/\*$`, [partition, c.prefix, cfg.env, usecase_names[u].bucket, account, region]) | some u, c in usecases],
-	"role": [sprintf(`^arn:%s:iam::%s:role/%s\*-%s-%s$`, [partition, account, c.prefix, cfg.env, usecase_names[u].role]) | some u, c in usecases],
+	"bucket": [sprintf(`^arn:%s:s3:::%s\*-%s-%s-%s-%s-an$`, [partition, c.prefix, cfg.env, usecase_names[u].bucket, account, region]) | some u, c in usecases; not u in uncleaned],
+	"object": [sprintf(`^arn:%s:s3:::%s\*-%s-%s-%s-%s-an/\*$`, [partition, c.prefix, cfg.env, usecase_names[u].bucket, account, region]) | some u, c in usecases; not u in uncleaned],
+	"role": [sprintf(`^arn:%s:iam::%s:role/%s\*-%s-%s$`, [partition, account, c.prefix, cfg.env, usecase_names[u].role]) | some u, c in usecases; not u in uncleaned],
 	"key": [sprintf(`^arn:%s:kms:%s:%s:key/\*$`, [partition, region, account])],
-	"alias": [sprintf(`^arn:%s:kms:%s:%s:alias/%s\*-%s-%s$`, [partition, region, account, c.prefix, cfg.env, usecase_names[u].alias]) | some u, c in usecases],
+	"alias": [sprintf(`^arn:%s:kms:%s:%s:alias/%s\*-%s-%s$`, [partition, region, account, c.prefix, cfg.env, usecase_names[u].alias]) | some u, c in usecases; not u in uncleaned],
 	"parameter": [sprintf(`^arn:%s:ssm:%s:%s:parameter/%s/organization-baseline/account-ids$`, [partition, region, management, project])],
 	"any": [`^\*$`],
 } if forms_known
@@ -416,14 +471,12 @@ some_form(r, forms) if {
 
 # --- 04: 鍵の削除の予約と鍵の側の alias の削除が、usecase ごとの run と usecase の tag の条件に限られること ---
 
-# tag の key は宣言（cleanup_role の run_tag・usecase_tag）の字面で、project から組まない。run の接頭辞と usecase の値は、
+# tag の key は宣言（replica_tags の run・usecase）の字面で、project から組まない。run の接頭辞と usecase の値は、
 # 同じ usecase の対でだけ受ける。
 tag_conditions := {c |
 	some u, uc in usecases
-	c := {
-		"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): sprintf("%s*", [uc.prefix])},
-		"StringEquals": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): u},
-	}
+	not u in uncleaned
+	c := usecase_tag_condition(u, uc.prefix)
 }
 
 deny contains msg if {
@@ -489,8 +542,8 @@ common_required := {
 } if forms_known
 
 usecase_tag_condition(u, prefix) := {
-	"StringLike": {sprintf("aws:ResourceTag/%s", [cfg.run_tag]): sprintf("%s*", [prefix])},
-	"StringEquals": {sprintf("aws:ResourceTag/%s", [cfg.usecase_tag]): u},
+	"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
+	"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): u},
 }
 
 usecase_required("state-backend", prefix) := {
@@ -514,6 +567,7 @@ has_required(u, prefix) if count(usecase_required(u, prefix)) > 0
 deny contains msg if {
 	forms_known
 	some u, c in usecases
+	not u in uncleaned
 	not has_required(u, c.prefix)
 	msg := sprintf("[PLAN-CLEAN-00] %s: usecase %s の、決定24 の文の一覧がありません。その usecase の文の欠けを見られません", [cfg.policy, u])
 }
@@ -525,4 +579,80 @@ deny contains msg if {
 	some e in required
 	not e in present
 	msg := sprintf("[PLAN-CLEAN-07] %s: 掃除の role の文書に、決定24 の文（Action %v、Resource %v）がありません", [cfg.policy, sort([a | some a in e.actions]), sort([r | some r in e.resources])])
+}
+
+# --- 08: Allow の文が、決定24 の文の一覧のほかに無いこと ---
+
+# 02〜04 は Action ごとの形を見るので、一覧に在る Action と形の、一覧に無い組み合わせの文を通す。
+deny contains msg if {
+	forms_known
+	some s in allows
+	not normalized(s) in required
+	msg := sprintf("[PLAN-CLEAN-08] %s: 掃除の role の Allow の文（Sid %v）が、決定24 の文の一覧にありません。Action・Resource・Condition のどれかが一覧の文と違います", [cfg.policy, object.get(s, "Sid", "")])
+}
+
+# --- 09: 掃除が消さない usecase の複製に、Allow が届かないこと ---
+
+# 文の一覧（08）を組めない入力でも効くように、複製の名前の接頭辞と tag の値を字面で見る。
+names_uncleaned(s, u, prefix) if {
+	some r in resources(s)
+	is_string(r)
+	regex.match(sprintf(`[:/]%s\*`, [prefix]), r)
+}
+
+names_uncleaned(s, u, prefix) if {
+	some _, pairs in object.get(s, "Condition", {})
+	some _, v in pairs
+	some x in lib.as_array(v)
+	x in {u, sprintf("%s*", [prefix])}
+}
+
+deny contains msg if {
+	usecases_well_formed
+	some u, c in usecases
+	u in uncleaned
+	some s in allows
+	names_uncleaned(s, u, c.prefix)
+	msg := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid %v）が、usecase %s の複製の名前（%s*）か tag の値を名指しています。掃除の role は、この usecase の複製に Allow を持ちません", [cfg.policy, object.get(s, "Sid", ""), u, c.prefix])
+}
+
+# --- 10: 掃除の role に managed policy が付かないこと ---
+
+# 08・09 は inline policy の文だけを読む。掃除の文を持つ usecase の customer managed policy（決定7）は、いまは無い。
+attribute(rc, k) := object.get(rc.change.after, k, null)
+
+# IAM の role の名前は大文字と小文字を区別しない。
+same_role(x) if {
+	is_string(x)
+	lower(x) == lower(role_name)
+}
+
+deny contains msg if {
+	names_known
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	some r in lib.as_array(attribute(c.rc, "roles"))
+	same_role(r)
+	msg := sprintf("[PLAN-CLEAN-10] %s が、roles で掃除の role（%s）に managed policy を付けています。掃除の role の権限は inline policy だけです", [c.rc.address, role_name])
+}
+
+deny contains msg if {
+	names_known
+	some c in lib.changes
+	c.rc.type == "aws_iam_role_policy_attachment"
+	same_role(attribute(c.rc, "role"))
+	msg := sprintf("[PLAN-CLEAN-10] %s が、掃除の role（%s）に managed policy（%v）を付けています。掃除の role の権限は inline policy だけです", [c.rc.address, role_name, attribute(c.rc, "policy_arn")])
+}
+
+exclusive_empty if {
+	own := [c.rc | some c in lib.changes; c.rc.type == "aws_iam_role_policy_attachments_exclusive"; same_role(attribute(c.rc, "role_name"))]
+	count(own) == 1
+	attribute(own[0], "policy_arns") == []
+}
+
+deny contains msg if {
+	names_known
+	after(cfg.role)
+	not exclusive_empty
+	msg := sprintf("[PLAN-CLEAN-10] 掃除の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか、その policy_arns が空ではありません", [role_name])
 }

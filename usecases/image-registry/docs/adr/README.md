@@ -23,4 +23,4 @@
 
 | ID | タイトル | Status |
 | --- | --- | --- |
-| [0301](0301-registry-enhanced-scanning.md) | registry のスキャンを ENHANCED の継続スキャンとし、このユースケースだけが設定を持つ | Accepted |
+| [0301](0301-registry-scanning-owned-by-account-baseline.md) | registry のスキャンの設定を持たず、repository 単位の scan on push だけを置く | Accepted |

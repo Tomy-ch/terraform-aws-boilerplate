@@ -26,7 +26,7 @@ resource "aws_ecr_repository" "this" {
     kms_key         = var.kms_key_arn
   }
 
-  # スキャンの正は registry 単位の設定（internal/registry-scanning）。repository 単位の値は同じ向きに揃える。
+  # registry 単位のスキャンの設定はこのユースケースが持たない（image-registry/ADR-0301）。
   image_scanning_configuration {
     scan_on_push = true
   }

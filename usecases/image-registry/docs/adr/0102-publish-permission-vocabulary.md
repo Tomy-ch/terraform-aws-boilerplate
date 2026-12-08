@@ -34,7 +34,7 @@ repository ごとに role を分ける意味が無くなる。
 
 ## 検証方法
 
-- Policy Test（`plan.image_registry_publisher`）: Allow の Action の集合の完全一致（`PLAN-PUB-01`）、push の Action の Resource が同じ instance の repository の ARN だけであること（`PLAN-PUB-02`）、Resource `"*"` の文が `ecr:GetAuthorizationToken` だけであること（`PLAN-PUB-03`）、排他の resource（`PLAN-PUB-04`）
+- Policy Test（`plan.image_registry_publisher`）: Allow の Action の集合の完全一致（`PLAN-PUB-01`）、push の Action の Resource が同じ instance の repository の ARN だけであること（`PLAN-PUB-02`）、Resource `"*"` の文が `ecr:GetAuthorizationToken` だけであること（`PLAN-PUB-03`）、排他の resource（`PLAN-PUB-04`）、push の role の permissions boundary が同じ instance の `<name_prefix>-ci-boundary-image-registry` で、role の名前が `<name_prefix>-ecr-` で始まること（`PLAN-PUB-05`。deployment-identity/ADR-0201 決定14・15）
 - Policy Test（`plan.iam_action_wildcard`）: `ecr:GetAuthorizationToken` は `conftest/plan/decl.json` の `resource_wildcard_actions` に宣言する（`PLAN-IAM-03`）
 - Integration（sandbox）: 実 push で語彙が足りること。未実施（`README.md` の検出できない故障モード）
 

@@ -1,16 +1,15 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
@@ -25,169 +24,32 @@ const (
 	expectClean    = "clean"
 )
 
-// 目的ごとの TF_DATA_DIR の、作業ディレクトリからの相対の名前。
-const (
-	replicaData      = "replica"
-	backendWriteData = "backend-write"
-)
-
-const workloadStateKey = "workload/terraform.tfstate"
-
-var errTerraform = xerrors.New("❌ terraform が失敗しました")
-
-// terraformFunc は、dir で terraform を TF_DATA_DIR を dataDir にして起動し、stdout と終了コードを返します。起動
-// できなかったときだけ error を返す。
-type terraformFunc func(dir, dataDir string, args ...string) ([]byte, int, error)
-
-// hostTerraform は、bin を子プロセスとして起動する terraformFunc を返します。資格情報は呼び出し元の環境（検証の
-// role）のものを渡す。stderr は読まない（公開の面へ写されうる）。
-func hostTerraform(bin string) terraformFunc {
-	return func(dir, dataDir string, args ...string) ([]byte, int, error) {
-		path, err := exec.LookPath(bin)
-		if err != nil {
-			return nil, 0, xerrors.Wrap(errTerraform, "terraform が見つかりません")
-		}
-
-		var stdout bytes.Buffer
-
-		cmd := &exec.Cmd{
-			Path: path, Args: append([]string{bin}, args...), Dir: dir, Stdout: &stdout,
-			Env: append(os.Environ(), "TF_DATA_DIR="+dataDir, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "CHECKPOINT_DISABLE=1"),
-		}
-
-		var exit *exec.ExitError
-
-		switch err := cmd.Run(); {
-		case errors.As(err, &exit):
-			return stdout.Bytes(), exit.ExitCode(), nil
-		case err != nil:
-			return nil, 0, xerrors.Wrap(errTerraform, "terraform を起動できません")
-		}
-
-		return stdout.Bytes(), 0, nil
-	}
+func (j *job) tf(dir string, stream bool, args ...string) ([]byte, error) {
+	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, replica.FixtureData, stream, args...)
 }
 
-// tfDiagnostic は、`-json` の出力の diagnostic の行の欄のうち、公開の行を組むのに読むもの。
-type tfDiagnostic struct {
-	Severity string `json:"severity"`
-	Summary  string `json:"summary"`
-	Detail   string `json:"detail"`
-	Address  string `json:"address"`
-}
-
-// tfErrors は、`-json` の出力の各行から error の diagnostic を返します。JSON でない行は errResponse にする。
-func tfErrors(out []byte) ([]tfDiagnostic, error) {
-	var diags []tfDiagnostic
-
-	s := bufio.NewScanner(bytes.NewReader(out))
-	s.Buffer(nil, 1<<24)
-
-	for s.Scan() {
-		if len(bytes.TrimSpace(s.Bytes())) == 0 {
-			continue
-		}
-
-		var l struct {
-			Type       string        `json:"type"`
-			Diagnostic *tfDiagnostic `json:"diagnostic"`
-		}
-		if err := json.Unmarshal(s.Bytes(), &l); err != nil || l.Type == "" {
-			return nil, xerrors.Wrap(errResponse, "terraform の -json の行")
-		}
-
-		if l.Type == "diagnostic" && l.Diagnostic != nil && l.Diagnostic.Severity == "error" {
-			diags = append(diags, *l.Diagnostic)
-		}
-	}
-
-	if s.Err() != nil {
-		return nil, xerrors.Wrap(errResponse, "terraform の -json の行")
-	}
-
-	return diags, nil
-}
-
-// diagFields は、error の diagnostic の公開の欄と、版の残る Bucket の削除の失敗（S3 の DeleteBucket の BucketNotEmpty）
-// かを返します。summary と detail の固定の位置から AWS の error を取り、取れなければ kind=unparsed と、文法に当たる
-// ときだけ summary を出す。address の key は伏せる。
-func diagFields(d tfDiagnostic) ([]publicdiag.Field, bool) {
-	fields, ok := publicdiag.SDK(d.Summary)
-	if !ok {
-		fields, ok = publicdiag.SDK(d.Detail)
-	}
-
-	notEmpty := ok && field(fields, "service") == "S3" && field(fields, "operation") == "DeleteBucket" && field(fields, "code") == "BucketNotEmpty"
-
-	if !ok {
-		fields = []publicdiag.Field{{Name: "kind", Value: "unparsed"}, {Name: "summary", Value: d.Summary}}
-	}
-
-	if d.Address != "" {
-		fields = append(fields, publicdiag.Field{Name: "address", Value: publicdiag.MaskAddress(d.Address, func(string) bool { return false })})
-	}
-
-	return fields, notEmpty
-}
-
-func field(fields []publicdiag.Field, name string) string {
-	for _, f := range fields {
-		if f.Name == name {
-			return f.Value
-		}
-	}
-
-	return ""
-}
-
-func exitFields(code int) []publicdiag.Field {
-	return []publicdiag.Field{{Name: "kind", Value: "core"}, {Name: "exit", Value: strconv.Itoa(code)}}
-}
-
-// tf は、terraform を起動し、0 でない終了なら tfFailed にします。stream は args が -json の行を出す起動か。
-func (j *job) tf(dir, data string, stream bool, args ...string) ([]byte, error) {
-	out, code, err := j.d.terraform(dir, tfexec.DataDir(j.o.work, data), args...)
-	if err != nil {
-		return nil, err
-	}
-
-	if code == 0 {
-		return out, nil
-	}
-
-	if !stream {
-		out = nil
-	}
-
-	return nil, j.tfFailed(out, code, args[0])
-}
-
-// tfFailed は、out の error の diagnostic と終了コードを診断の行で出し、errTerraform を返します。out が -json の
-// 行でなければ diagnostic の行を出さない。
-func (j *job) tfFailed(out []byte, code int, step string) error {
-	if diags, err := tfErrors(out); err == nil {
-		for _, d := range diags {
-			fields, _ := diagFields(d)
-			j.r.line("", fields)
-		}
-	}
-
-	j.r.line("", exitFields(code))
-
-	return xerrors.Wrap(errTerraform, "terraform "+step)
-}
-
-// tfVars は、fixture の入力。boundary は検証の role の名前に -boundary を続けた customer managed policy。
+// tfVars は、fixture の入力。project と、宣言の fixture_vars が名指す variable だけを、replica.FixtureVarNames の順で渡す
+// （fixture が宣言しない variable の -var は、terraform が error にする）。boundary は検証の role の名前に -boundary を
+// 続けた customer managed policy。
 func (j *job) tfVars() []string {
-	boundary := strings.Replace(j.o.roleARN, ":role/", ":policy/", 1) + "-boundary"
-
-	return []string{
-		"-var=project=" + j.o.run, "-var=integration_role_arn=" + j.o.roleARN, "-var=permissions_boundary_arn=" + boundary,
+	values := map[string]string{
+		replica.FixtureVarIntegrationRoleARN:     j.o.roleARN,
+		replica.FixtureVarPermissionsBoundaryARN: strings.Replace(j.o.roleARN, ":role/", ":policy/", 1) + "-boundary",
 	}
+
+	vars := []string{"-var=project=" + j.o.run}
+
+	for _, name := range replica.FixtureVarNames() {
+		if slices.Contains(j.decl.FixtureVars, name) {
+			vars = append(vars, "-var="+name+"="+values[name])
+		}
+	}
+
+	return vars
 }
 
 func (j *job) statePath() string {
-	return filepath.Join(j.o.work, stateFile)
+	return filepath.Join(j.o.work, replica.FixtureState)
 }
 
 // apply は、正本の lock を fixture へ写し、fixture を作業ディレクトリの local の state で init・apply し、output から
@@ -195,78 +57,92 @@ func (j *job) statePath() string {
 func (j *job) apply() error {
 	lock, err := j.d.readFile(j.o.lock)
 	if err != nil {
-		return xerrors.Wrap(errPrecondition, "provider の版の正本の lock を読めません")
+		return xerrors.Wrap(replica.ErrPrecondition, "provider の版の正本の lock を読めません")
 	}
 
 	if err := j.d.writeFile(filepath.Join(j.o.fixture, tflock.LockFile), lock, 0o644); err != nil {
-		return xerrors.Wrap(errPrecondition, "fixture へ lock を写せません")
+		return xerrors.Wrap(replica.ErrPrecondition, "fixture へ lock を写せません")
 	}
 
 	if err := j.d.mkdirAll(j.o.work, 0o700); err != nil {
-		return xerrors.Wrap(errPrecondition, "作業ディレクトリを作れません")
+		return xerrors.Wrap(replica.ErrPrecondition, "作業ディレクトリを作れません")
 	}
 
-	if _, err := j.tf(j.o.fixture, replicaData, false, "init", "-input=false", "-lockfile=readonly", "-no-color"); err != nil {
+	// residue は、空の一覧を受ける種類の空を、記録と正の対照の結果で裏づける。資源を作る前に、前の記録の run の結果を残さない。
+	if declaresEmptyOK(j.decl) {
+		if err := replica.WriteResult(j.d.files(), j.o.work, replica.StepPresent, 2); err != nil {
+			return err
+		}
+	}
+
+	// 正の対照が見た ID の一覧も、前の run のものを残さない。
+	if slices.ContainsFunc(idKinds(j.decl), func(k replica.Kind) bool { return k.Identity == replica.ByMembership }) {
+		if err := j.d.remove(filepath.Join(j.o.work, replica.ObservedFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return xerrors.Wrap(replica.ErrPrecondition, "前の run の、正の対照が見た ID の一覧を消せません")
+		}
+	}
+
+	if _, err := j.tf(j.o.fixture, false, "init", "-input=false", "-lockfile=readonly", "-no-color"); err != nil {
 		return err
 	}
 
 	args := append([]string{"apply", "-auto-approve", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
-	if _, err := j.tf(j.o.fixture, replicaData, true, args...); err != nil {
+	if _, err := j.tf(j.o.fixture, true, args...); err != nil {
 		return err
 	}
 
-	out, err := j.tf(j.o.fixture, replicaData, false, "output", "-json", "-state="+j.statePath())
+	out, err := j.tf(j.o.fixture, false, "output", "-json", "-state="+j.statePath())
 	if err != nil {
 		return err
 	}
 
-	rec, err := recordFromOutputs(out, j.o.run)
+	rec, err := replica.RecordFromOutputs(out, j.o.run, j.decl)
 	if err != nil {
 		return err
 	}
 
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
-		return xerrors.Wrap(errRecord, "記録を組めません")
+		return xerrors.Wrap(replica.ErrRecord, "記録を組めません")
 	}
 
-	if err := j.d.writeFile(filepath.Join(j.o.work, recordFile), append(raw, '\n'), 0o600); err != nil {
-		return xerrors.Wrap(errRecord, "記録を書けません")
+	if err := j.d.writeFile(filepath.Join(j.o.work, replica.RecordFile), append(raw, '\n'), 0o600); err != nil {
+		return xerrors.Wrap(replica.ErrRecord, "記録を書けません")
 	}
 
 	// 記録は後の段が消すために書いてから、fixture のリテラルの region と -region の食い違いで落とす。
 	if rec.Region != j.o.region {
-		return xerrors.Wrap(errRecord, "fixture の region が -region と違う")
+		return xerrors.Wrap(replica.ErrRecord, "fixture の region が -region と違う")
 	}
 
-	j.r.ok("fixture を apply し、複製の名前を記録した")
+	j.r.OK("fixture を apply し、複製の名前を記録した")
 
 	return nil
 }
 
-// requireRecord は、記録を読みます。記録が無ければ errPrecondition にし、-region があれば記録の region と比べる。
-func (j *job) requireRecord() (record, error) {
+// requireRecord は、記録を読みます。記録が無ければ replica.ErrPrecondition にし、-region があれば記録の region と比べる。
+func (j *job) requireRecord() (replica.Record, error) {
 	rec, found, err := j.optionalRecord()
 	if err != nil {
-		return record{}, err
+		return replica.Record{}, err
 	}
 
 	if !found {
-		return record{}, xerrors.Wrap(errPrecondition, "apply の記録が無い")
+		return replica.Record{}, xerrors.Wrap(replica.ErrPrecondition, "apply の記録が無い")
 	}
 
 	return rec, nil
 }
 
 // optionalRecord は、記録を読みます。記録が無ければ false を返し、-region があれば記録の region と比べる。
-func (j *job) optionalRecord() (record, bool, error) {
-	rec, found, err := readRecord(j.d.readFile, j.o.work, j.o.run)
+func (j *job) optionalRecord() (replica.Record, bool, error) {
+	rec, found, err := replica.ReadRecord(j.d.readFile, j.o.work, j.o.run, j.decl)
 	if err != nil || !found {
-		return record{}, false, err
+		return replica.Record{}, false, err
 	}
 
 	if j.o.region != "" && rec.Region != j.o.region {
-		return record{}, false, xerrors.Wrap(errRecord, "記録の region が -region と違う")
+		return replica.Record{}, false, xerrors.Wrap(replica.ErrRecord, "記録の region が -region と違う")
 	}
 
 	return rec, true, nil
@@ -280,45 +156,19 @@ func (j *job) drift() error {
 
 	args := append([]string{"plan", "-detailed-exitcode", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
 
-	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replicaData), args...)
+	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replica.FixtureData), args...)
 	if err != nil {
 		return err
 	}
 
 	switch code {
 	case 0:
-		j.r.ok("apply の直後の plan に差分が無い", exitFields(code)...)
+		j.r.OK("apply の直後の plan に差分が無い", replica.ExitFields(code)...)
 	case 2:
-		j.r.fail("apply の直後の plan に差分がある（読み戻しが宣言と違う）", exitFields(code)...)
+		j.r.Fail("apply の直後の plan に差分がある（読み戻しが宣言と違う）", replica.ExitFields(code)...)
 	default:
-		return j.tfFailed(out, code, "plan")
+		return replica.TerraformFailed(j.r, out, code, "plan")
 	}
-
-	return nil
-}
-
-// backendWrite は、backend-write の構成を、複製の state Bucket の workload の key と複製の state の鍵と lock file で
-// init・apply し、state と lock file を書きます。書いたものの暗号化は e2e が読み直す。
-func (j *job) backendWrite() error {
-	rec, err := j.requireRecord()
-	if err != nil {
-		return err
-	}
-
-	init := []string{
-		"init", "-input=false", "-lockfile=readonly", "-no-color", "-reconfigure",
-		"-backend-config=bucket=" + rec.StateBucket, "-backend-config=key=" + workloadStateKey, "-backend-config=region=" + rec.Region,
-		"-backend-config=kms_key_id=" + rec.StateKeyARN, "-backend-config=use_lockfile=true", "-backend-config=encrypt=true",
-	}
-	if _, err := j.tf(j.o.fixture, backendWriteData, false, init...); err != nil {
-		return err
-	}
-
-	if _, err := j.tf(j.o.fixture, backendWriteData, true, "apply", "-auto-approve", "-input=false", "-json"); err != nil {
-		return err
-	}
-
-	j.r.ok("backend-write の state を、複製の state Bucket の workload の key へ書いた")
 
 	return nil
 }
@@ -328,28 +178,28 @@ func (j *job) backendWrite() error {
 func (j *job) destroy() error {
 	if _, err := j.d.readFile(j.statePath()); err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			return xerrors.Wrap(errPrecondition, "fixture の state を読めません")
+			return xerrors.Wrap(replica.ErrPrecondition, "fixture の state を読めません")
 		}
 
 		if j.o.expect == expectNotEmpty {
-			return xerrors.Wrap(errPrecondition, "fixture の state が無い（apply が何も作っていない）")
+			return xerrors.Wrap(replica.ErrPrecondition, "fixture の state が無い（apply が何も作っていない）")
 		}
 
-		j.r.note("fixture の state が無いので destroy を起動しない（作られた資源は residue が照らす）")
+		j.r.Note("fixture の state が無いので destroy を起動しない（作られた資源は residue が照らす）")
 
 		return nil
 	}
 
 	args := append([]string{"destroy", "-auto-approve", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
 
-	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replicaData), args...)
+	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replica.FixtureData), args...)
 	if err != nil {
 		return err
 	}
 
-	diags, err := tfErrors(out)
+	diags, err := replica.TFErrors(out)
 	if err != nil {
-		j.r.line("", exitFields(code))
+		j.r.Line("", replica.ExitFields(code))
 
 		return err
 	}
@@ -361,19 +211,19 @@ func (j *job) destroy() error {
 
 // checkDestroy は、destroy の終了コードと error の diagnostic を -expect と照らします。not-empty は、失敗し、error が
 // すべて版の残る Bucket の削除の BucketNotEmpty であることを、clean は通ったことを期待する。
-func checkDestroy(r *report, expect string, code int, diags []tfDiagnostic) {
+func checkDestroy(r *replica.Report, expect string, code int, diags []replica.TFDiagnostic) {
 	if code == 0 {
 		if expect == expectClean {
-			r.ok("destroy が通った", exitFields(code)...)
+			r.OK("destroy が通った", replica.ExitFields(code)...)
 		} else {
-			r.fail("1回目の destroy が通った（版の残る Bucket の削除を force_destroy = false が止めていない）", exitFields(code)...)
+			r.Fail("1回目の destroy が通った（版の残る Bucket の削除を force_destroy = false が止めていない）", replica.ExitFields(code)...)
 		}
 
 		return
 	}
 
 	if len(diags) == 0 {
-		r.fail("destroy が失敗し、error の diagnostic が無い", exitFields(code)...)
+		r.Fail("destroy が失敗し、error の diagnostic が無い", replica.ExitFields(code)...)
 
 		return
 	}
@@ -381,19 +231,19 @@ func checkDestroy(r *report, expect string, code int, diags []tfDiagnostic) {
 	notEmpty := 0
 
 	for _, d := range diags {
-		fields, ok := diagFields(d)
+		fields, ok := replica.DiagFields(d)
 		switch {
 		case ok && expect == expectNotEmpty:
 			notEmpty++
 		case expect == expectNotEmpty:
-			r.fail("1回目の destroy が、版の残る Bucket の BucketNotEmpty のほかの理由で失敗した", fields...)
+			r.Fail("1回目の destroy が、版の残る Bucket の BucketNotEmpty のほかの理由で失敗した", fields...)
 		default:
-			r.fail("destroy が失敗した", fields...)
+			r.Fail("destroy が失敗した", fields...)
 		}
 	}
 
 	if notEmpty == len(diags) {
-		r.ok("1回目の destroy は、版の残る Bucket の削除の BucketNotEmpty だけで止まった",
+		r.OK("1回目の destroy は、版の残る Bucket の削除の BucketNotEmpty だけで止まった",
 			publicdiag.Field{Name: "kind", Value: "api-error"}, publicdiag.Field{Name: "code", Value: "BucketNotEmpty"},
 			publicdiag.Field{Name: "count", Value: strconv.Itoa(notEmpty)})
 	}
