@@ -1731,44 +1731,73 @@ test_pass_dlq_key_reader_us_east_1 if {
 	count(dlq_messages(dlq_declared, [root, sqs_sender, r])) == 0
 }
 
-test_violation_dlq_reader_extra_action if {
-	r := sqs_reader_patched([{"op": "replace", "path": "/Action", "value": ["kms:Decrypt", "kms:GenerateDataKey"]}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+sso_role := "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"
+
+# 例外の条件を1つずつ外す。どれも 01 が落とす。
+sqs_reader_variants := {
+	"kms:GenerateDataKey も許す": [{"op": "replace", "path": "/Action", "value": ["kms:Decrypt", "kms:GenerateDataKey"]}],
+	"Action が kms:*": [{"op": "replace", "path": "/Action", "value": "kms:*"}],
+	"Action の大文字と小文字が違う": [{"op": "replace", "path": "/Action", "value": "KMS:Decrypt"}],
+	"NotAction を持つ": [{"op": "add", "path": "/NotAction", "value": "kms:Encrypt"}],
+	"NotResource を持つ": [{"op": "add", "path": "/NotResource", "value": "arn:aws:kms:*"}],
+	"NotPrincipal を持つ": [{"op": "add", "path": "/NotPrincipal", "value": {"AWS": "arn:aws:iam::123456789012:root"}}],
+	"Resource が * でない": [{"op": "replace", "path": "/Resource", "value": "arn:aws:kms:ap-northeast-1:123456789012:key/x"}],
+	"Resource が配列の *": [{"op": "replace", "path": "/Resource", "value": ["*"]}],
+	"Principal が文字列の *": [{"op": "replace", "path": "/Principal", "value": "*"}],
+	"Principal が配列の *": [{"op": "replace", "path": "/Principal", "value": {"AWS": ["*"]}}],
+	"Principal に Service が増える": [{"op": "add", "path": "/Principal/Service", "value": "sqs.amazonaws.com"}],
+	"kms:CallerAccount が無い": [{"op": "remove", "path": "/Condition/StringEquals/kms:CallerAccount"}],
+	"kms:CallerAccount が別のアカウント": [{"op": "replace", "path": "/Condition/StringEquals/kms:CallerAccount", "value": "210987654321"}],
+	"kms:CallerAccount が配列": [{"op": "replace", "path": "/Condition/StringEquals/kms:CallerAccount", "value": ["123456789012"]}],
+	"kms:ViaService が無い": [{"op": "remove", "path": "/Condition/StringEquals/kms:ViaService"}],
+	"kms:ViaService が S3": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.ap-northeast-1.amazonaws.com"}],
+	"kms:ViaService が2つ": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": ["sqs.ap-northeast-1.amazonaws.com", "s3.ap-northeast-1.amazonaws.com"]}],
+	"kms:ViaService が要素1つの配列": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": ["sqs.ap-northeast-1.amazonaws.com"]}],
+	"kms:ViaService の region が region の形でない": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.-.amazonaws.com"}],
+	"kms:ViaService の region が wildcard": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.*.amazonaws.com"}],
+	"kms:ViaService の後ろに続きが在る": [{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "sqs.ap-northeast-1.amazonaws.com.example.com"}],
+	"StringEquals に余分なキー": [{"op": "add", "path": "/Condition/StringEquals/aws:PrincipalAccount", "value": "123456789012"}],
+	"演算子が IfExists": [{"op": "remove", "path": "/Condition/StringEquals"}, {"op": "add", "path": "/Condition/StringEqualsIfExists", "value": {"kms:CallerAccount": "123456789012", "kms:ViaService": "sqs.ap-northeast-1.amazonaws.com"}}],
+	"演算子が StringLike": [{"op": "remove", "path": "/Condition/StringEquals"}, {"op": "add", "path": "/Condition/StringLike", "value": {"kms:CallerAccount": "123456789012", "kms:ViaService": "sqs.ap-northeast-1.amazonaws.com"}}],
+	"条件の演算子が増える": [{"op": "add", "path": "/Condition/Bool", "value": {"aws:SecureTransport": "true"}}],
+	"ArnLike が無い": [{"op": "remove", "path": "/Condition/ArnLike"}],
+	"ArnLike に余分なキー": [{"op": "add", "path": "/Condition/ArnLike/aws:SourceArn", "value": "arn:aws:sqs:ap-northeast-1:123456789012:x"}],
+	"aws:PrincipalArn が要素1つの配列": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": [sso_role]}],
+	"aws:PrincipalArn が *": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "*"}],
+	"宣言の外の permission set": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}],
+	"名前の前に wildcard": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"名前の後ろの _ が無い": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan*"}],
+	"別のアカウントの role": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::210987654321:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"partition が違う role": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws-cn:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"aws-reserved の外の path": [{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/AWSReservedSSO_tabp-terraform-plan_*"}],
+	"S3 の暗号化コンテキストの条件を持つ": [{"op": "add", "path": "/Condition/StringLike", "value": {"kms:EncryptionContext:aws:s3:arn": ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*"]}}],
 }
 
-test_violation_dlq_reader_via_s3 if {
-	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": "s3.ap-northeast-1.amazonaws.com"}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+test_violation_dlq_reader_variants if {
+	every _, ops in sqs_reader_variants {
+		fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, sqs_reader_patched(ops)]))
+	}
 }
 
-test_violation_dlq_reader_via_service_list if {
-	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:ViaService", "value": ["sqs.ap-northeast-1.amazonaws.com", "s3.ap-northeast-1.amazonaws.com"]}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+# Sid は例外の条件ではない。
+test_pass_dlq_key_reader_without_sid if {
+	count(dlq_messages(dlq_declared, [root, sqs_sender, object.remove(sqs_reader, ["Sid"])])) == 0
 }
 
-test_violation_dlq_reader_without_caller_account if {
-	r := sqs_reader_patched([{"op": "remove", "path": "/Condition/StringEquals/kms:CallerAccount"}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
-}
-
-test_violation_dlq_reader_other_account if {
-	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/StringEquals/kms:CallerAccount", "value": "999999999999"}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
-}
-
-test_violation_dlq_reader_other_permission_set if {
-	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
-}
-
-test_violation_dlq_reader_any_principal if {
-	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "*"}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
-}
-
-test_violation_dlq_reader_extra_condition if {
-	r := sqs_reader_patched([{"op": "add", "path": "/Condition/Bool", "value": {"aws:SecureTransport": "true"}}])
-	fixture.has(dlq_wildcard, dlq_messages(dlq_declared, [root, sqs_sender, r]))
+# rules を渡したときの、要求元を ARN で名指す送り手の文も 05 を通る。
+test_pass_dlq_key_sender_by_source if {
+	by_source := {
+		"Sid": "SqsSenderEventsBySource",
+		"Effect": "Allow",
+		"Principal": {"Service": "events.amazonaws.com"},
+		"Action": ["kms:Decrypt", "kms:GenerateDataKey"],
+		"Resource": "*",
+		"Condition": {"ArnEquals": {"aws:SourceArn": [
+			"arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty",
+			"arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq",
+		]}},
+	}
+	count(dlq_messages(dlq_declared, [root, sqs_sender, by_source, sqs_reader])) == 0
 }
 
 # 例外は宣言した鍵の Key Policy にだけ当たる。
@@ -1777,14 +1806,38 @@ test_violation_dlq_reader_on_undeclared_key if {
 	fixture.has(sprintf("[PLAN-KMS-01] p.json: %s が Principal \"*\" に許可しています", [other]), dlq_messages(other, [root, sqs_sender, sqs_reader]))
 }
 
-test_violation_dlq_reader_without_declaration if {
+without_dlq_declaration(keys) := object.remove(object.get(data.policy_plan, "security_tooling", {}), keys)
+
+dlq_messages_declaring(decl) := msgs if {
 	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, sqs_reader])
-	fixture.has(dlq_wildcard, msgs)
+		with data.policy_plan.security_tooling as decl
 }
 
+test_violation_dlq_reader_without_declaration if {
+	fixture.has(dlq_wildcard, dlq_messages_declaring(without_dlq_declaration(["dlq_key_policy", "dlq_reader_permission_set"])))
+}
+
+test_violation_dlq_reader_without_declared_key if {
+	decl := object.union(without_dlq_declaration(["dlq_key_policy"]), {"dlq_reader_permission_set": "tabp-terraform-plan"})
+	fixture.has(dlq_wildcard, dlq_messages_declaring(decl))
+}
+
+test_violation_dlq_reader_without_declared_reader if {
+	decl := object.union(without_dlq_declaration(["dlq_reader_permission_set"]), {"dlq_key_policy": dlq_declared})
+	fixture.has(dlq_wildcard, dlq_messages_declaring(decl))
+}
+
+# 宣言の名前に wildcard の文字が在ると、名前の形の検査が無ければ regex として文の pattern に当たる。
 test_violation_dlq_reader_with_invalid_declared_name if {
-	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, sqs_reader])
-		with data.policy_plan.security_tooling.dlq_key_policy as dlq_declared
-		with data.policy_plan.security_tooling.dlq_reader_permission_set as "tabp-*"
-	fixture.has(dlq_wildcard, msgs)
+	decl := object.union(without_dlq_declaration([]), {"dlq_key_policy": dlq_declared, "dlq_reader_permission_set": "tabp-terraform-plan_*"})
+	fixture.has(dlq_wildcard, dlq_messages_declaring(decl))
+}
+
+# dead-letter queue の鍵の読み手は、出力の鍵の読み手の宣言とは別の宣言で決まる。
+test_pass_dlq_reader_differs_from_output_reader if {
+	r := sqs_reader_patched([{"op": "replace", "path": "/Condition/ArnLike/aws:PrincipalArn", "value": "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-read-only_*"}])
+	decl := object.union(without_dlq_declaration([]), {"dlq_key_policy": dlq_declared, "dlq_reader_permission_set": "tabp-read-only"})
+	msgs := p.deny with input as with_dlq(dlq_declared, [root, sqs_sender, r])
+		with data.policy_plan.security_tooling as decl
+	count(msgs) == 0
 }

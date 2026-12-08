@@ -1135,31 +1135,119 @@ run "permission_set_sqs_reader" {
   }
 }
 
-# S3 の object と SQS の両方を渡した permission set は、経由するサービスごとに文を分ける。
+# S3 の object と SQS の両方を渡した permission set は、経由するサービスごとに文を分ける。番号は名前の昇順で、渡した順に依らない。
 run "permission_set_s3_and_sqs_reader" {
   command = plan
 
   variables {
     users = {
       permission_sets = [
-        { name = "tabp-read-only", identity_center_region = "us-east-1", sqs = true },
         { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", sqs = true, object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] },
+        { name = "tabp-read-only", identity_center_region = "us-east-1", sqs = true },
       ]
     }
   }
 
   assert {
-    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : [s.Sid, try(s.Condition.StringEquals["kms:ViaService"], null), try(s.Condition.ArnLike["aws:PrincipalArn"], null)]] == [
-      ["AccountKeyAdministration", null, null],
-      ["PermissionSetsViaS3Read0", "s3.ap-northeast-1.amazonaws.com", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"],
-      ["PermissionSetsViaSqsRead0", "sqs.ap-northeast-1.amazonaws.com", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-read-only_*"],
-      ["PermissionSetsViaSqsRead1", "sqs.ap-northeast-1.amazonaws.com", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"],
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "PermissionSetsViaS3Read0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "s3.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike    = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+          StringLike = { "kms:EncryptionContext:aws:s3:arn" = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/*"] }
+        }
+      },
+      {
+        Sid       = "PermissionSetsViaSqsRead0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "sqs.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-read-only_*" }
+        }
+      },
+      {
+        Sid       = "PermissionSetsViaSqsRead1"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "sqs.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+        }
+      },
     ]
-    error_message = "S3 と SQS の両方を渡した permission set の文が、経由するサービスごとに分かれていないか、SQS だけの permission set に S3 の文が出ています。"
+    error_message = "S3 と SQS の両方を渡した permission set の文が、経由するサービスごとの文になっていないか、SQS だけの permission set に S3 の文が出ているか、番号が名前の昇順ではありません。"
+  }
+}
+
+# 要求元の ARN は、rules を渡した queue のすべてと、その rule のすべてを、重ねずに昇順で持つ。
+run "sqs_events_sender_sources" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [
+        { queue = "tabp-security-b-dlq", senders = ["events"], rules = ["tabp-security-shared", "tabp-security-b"] },
+        { queue = "tabp-security-a-dlq", senders = ["events"], rules = ["tabp-security-shared", "tabp-security-a"] },
+      ] }
+    }
   }
 
   assert {
-    condition     = alltrue([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : !can(s.Condition.StringLike) if startswith(s.Sid, "PermissionSetsViaSqsRead")])
-    error_message = "SQS を経る読み手の文に、S3 の暗号化コンテキストの条件が付いています。"
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition.ArnEquals["aws:SourceArn"] if s.Sid == "SqsSenderEventsBySource"] == [[
+      "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-a",
+      "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-b",
+      "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-shared",
+      "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-a-dlq",
+      "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-b-dlq",
+    ]]
+    error_message = "要求元の ARN が、rules を渡した queue と rule のすべてを、重ねずに昇順で持っていません。"
+  }
+}
+
+run "sqs_statements_follow_partition_and_region" {
+  command = plan
+
+  variables {
+    users = {
+      services        = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty"] }] }
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "cn-north-1", sqs = true }]
+    }
+  }
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-cn" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "cn-northwest-1" }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : [s.Sid, try(s.Condition.StringEquals["kms:ViaService"], null), try(s.Condition.ArnLike["aws:PrincipalArn"], null), try(s.Condition.ArnEquals["aws:SourceArn"], null)] if s.Sid != "AccountKeyAdministration"] == [
+      ["PermissionSetsViaSqsRead0", "sqs.cn-northwest-1.amazonaws.com", "arn:aws-cn:iam::123456789012:role/aws-reserved/sso.amazonaws.com/cn-north-1/AWSReservedSSO_tabp-terraform-plan_*", null],
+      ["SqsSenderEvents", null, null, null],
+      ["SqsSenderEventsBySource", null, null, ["arn:aws-cn:events:cn-northwest-1:123456789012:rule/tabp-security-sec-guardduty", "arn:aws-cn:sqs:cn-northwest-1:123456789012:tabp-security-sec-guardduty-dlq"]],
+    ]
+    error_message = "SQS の文の ARN と kms:ViaService が、鍵の partition と region に従っていません。"
   }
 }
