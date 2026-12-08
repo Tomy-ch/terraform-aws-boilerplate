@@ -1030,3 +1030,136 @@ run "permission_set_reader_sub_prefix" {
     error_message = "permission set の読み手の文の object が、object_prefixes の接頭辞の下だけになっていません。"
   }
 }
+
+run "sqs_events_sender" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"] }] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+      },
+    ]
+    error_message = "rules を渡さない SQS の送り手の文が、EventBridge への、アカウントで限った復号と鍵の生成の1つになっていません。"
+  }
+}
+
+run "sqs_events_sender_with_rules" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [
+        { queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty"] },
+        { queue = "tabp-security-other-dlq", senders = ["events"] },
+      ] }
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+      },
+      {
+        Sid       = "SqsSenderEventsBySource"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "aws:SourceArn" = [
+          "arn:aws:events:ap-northeast-1:123456789012:rule/tabp-security-sec-guardduty",
+          "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq",
+        ] } }
+      },
+    ]
+    error_message = "rules を渡した SQS の送り手の文が、アカウントで限った文と、rules を渡した queue とその rule の ARN で限った文の2つになっていません。"
+  }
+}
+
+run "permission_set_sqs_reader" {
+  command = plan
+
+  variables {
+    users = {
+      services        = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"] }] }
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", sqs = true }]
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_kms_key_policy.this.policy).Statement == [
+      var.administration,
+      {
+        Sid       = "PermissionSetsViaSqsRead0"
+        Effect    = "Allow"
+        Principal = { AWS = "*" }
+        Action    = "kms:Decrypt"
+        Resource  = "*"
+        Condition = {
+          StringEquals = {
+            "kms:CallerAccount" = "123456789012"
+            "kms:ViaService"    = "sqs.ap-northeast-1.amazonaws.com"
+          }
+          ArnLike = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*" }
+        }
+      },
+      {
+        Sid       = "SqsSenderEvents"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
+      },
+    ]
+    error_message = "SQS を経る permission set の読み手の文が、Principal * をアカウントと SQS 経由と permission set の role の名前の pattern で限った復号だけになっていません。"
+  }
+}
+
+# S3 の object と SQS の両方を渡した permission set は、経由するサービスごとに文を分ける。
+run "permission_set_s3_and_sqs_reader" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [
+        { name = "tabp-read-only", identity_center_region = "us-east-1", sqs = true },
+        { name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", sqs = true, object_prefixes = ["arn:aws:s3:::tabp-admin-tfplan-123456789012-ap-northeast-1-an/"] },
+      ]
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : [s.Sid, try(s.Condition.StringEquals["kms:ViaService"], null), try(s.Condition.ArnLike["aws:PrincipalArn"], null)]] == [
+      ["AccountKeyAdministration", null, null],
+      ["PermissionSetsViaS3Read0", "s3.ap-northeast-1.amazonaws.com", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"],
+      ["PermissionSetsViaSqsRead0", "sqs.ap-northeast-1.amazonaws.com", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_tabp-read-only_*"],
+      ["PermissionSetsViaSqsRead1", "sqs.ap-northeast-1.amazonaws.com", "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/ap-northeast-1/AWSReservedSSO_tabp-terraform-plan_*"],
+    ]
+    error_message = "S3 と SQS の両方を渡した permission set の文が、経由するサービスごとに分かれていないか、SQS だけの permission set に S3 の文が出ています。"
+  }
+
+  assert {
+    condition     = alltrue([for s in jsondecode(aws_kms_key_policy.this.policy).Statement : !can(s.Condition.StringLike) if startswith(s.Sid, "PermissionSetsViaSqsRead")])
+    error_message = "SQS を経る読み手の文に、S3 の暗号化コンテキストの条件が付いています。"
+  }
+}
