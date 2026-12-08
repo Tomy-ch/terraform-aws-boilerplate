@@ -1,4 +1,3 @@
 [
-  { "usecase": "audit-evidence", "expires": "2027-01-31" },
   { "usecase": "private-aws-access", "expires": "2027-02-28" }
 ]

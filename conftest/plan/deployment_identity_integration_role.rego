@@ -348,9 +348,19 @@ arn_shaped(f) if {
 	f[0] == "arn"
 }
 
+# alarm の接頭辞の列挙（決定23 の audit-evidence の項）は、名前の ARN の Resource では通らない。Action がこの1つだけで、
+# Resource が provider のリージョンの alarm:* だけの文に限って、届くと読まない。
+alarm_listing_arn := sprintf("arn:%s:cloudwatch:%s:%s:alarm:*", [partition, region, account])
+
+alarm_listing(s) if {
+	actions(s) == ["cloudwatch:DescribeAlarms"]
+	resources(s) == [alarm_listing_arn]
+}
+
 deny contains msg if {
 	is_string(project)
 	some s in allows
+	not alarm_listing(s)
 	some r in resources(s)
 	reaches_resident(r)
 	msg := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が、常駐の名前（%s-）に届きます", [cfg.policy, r, project])
@@ -691,7 +701,7 @@ page_expected("audit-evidence", 1, prefix) := ({
 		"Null": {"logs:LogGeneratingResourceArns": "false"},
 	}),
 	statement(["logs:PutDeliveryDestination"], [destination], {"ArnLike": {"logs:DeliveryDestinationResourceArn": log_group}}),
-	statement(["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource"], ends, {}),
+	statement(["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource", "logs:TagResource"], ends, {}),
 	statement(["logs:CreateDelivery"], deliveries, {
 		"StringLike": {sprintf("aws:RequestTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:RequestTag/%s", [tags.usecase]): "audit-evidence"},
@@ -700,7 +710,8 @@ page_expected("audit-evidence", 1, prefix) := ({
 		"StringLike": {sprintf("aws:ResourceTag/%s", [tags.run]): sprintf("%s*", [prefix])},
 		"StringEquals": {sprintf("aws:ResourceTag/%s", [tags.usecase]): "audit-evidence"},
 	}),
-	statement(["cloudwatch:DeleteAlarms", "cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, {}),
+	statement(["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], alarms, {}),
+	statement(["cloudwatch:DescribeAlarms"], [alarm_listing_arn], {}),
 	statement(["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"], [sprintf("arn:%s:cloudtrail:%s:%s:trail/%s-it", [partition, region, account, name])], {}),
 } | {statement([a], ["*"], {}) | some a in ["logs:DescribeLogGroups", "logs:DescribeResourcePolicies", "cloudtrail:DescribeTrails"]}) | {statement([a], ["*"], {"StringEquals": {"aws:RequestedRegion": region}}) | some a in ["logs:PutResourcePolicy", "logs:DeleteResourcePolicy", "logs:DescribeDeliverySources", "logs:DescribeDeliveryDestinations"]} if {
 	name := sprintf("%s*-%s-audit", [prefix, cfg.env])

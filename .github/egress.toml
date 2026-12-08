@@ -160,14 +160,16 @@ hosts = [
   "monitoring.ap-northeast-1.amazonaws.com",
 ]
 
-# security の workload root の組織の trail と、それを受ける Log Group（security-tooling）の型の宛先。identity root の job には
-# 持たせない。
+# security の workload root の組織の trail と、それを受ける Log Group と、GuardDuty の finding の通知の rule と dead-letter queue
+# （security-tooling）の型の宛先。identity root の job には持たせない。
 [class.aws-trail]
 includes = ["aws"]
 hosts = [
   "logs.ap-northeast-1.amazonaws.com",
   "monitoring.ap-northeast-1.amazonaws.com",
   "cloudtrail.ap-northeast-1.amazonaws.com",
+  "events.ap-northeast-1.amazonaws.com",
+  "sqs.ap-northeast-1.amazonaws.com",
 ]
 
 # 管理アカウントの identity root の、委任管理者の指定と IAM Identity Center（organization-baseline）の型の宛先。workload root の
@@ -254,6 +256,9 @@ jobs = ["terraform-apply-sandbox.yaml:apply-sandbox-workload", "terraform-unlock
 [root."usecases/state-backend/tests/integration/replica"]
 jobs = ["terraform-test-sandbox.yaml:test-sandbox-state-backend", "terraform-test-sandbox.yaml:cleanup-sandbox-state-backend"]
 
+[root."usecases/audit-evidence/tests/integration/replica"]
+jobs = ["terraform-test-sandbox.yaml:test-sandbox-audit-evidence"]
+
 # resource / data source の型が呼ぶ宛先。名前の形と当たり方は scripts/README.md の egress/ の行（make egress-check が拒む）。
 # API を呼ばない型は、型名そのもので hosts を空にする。
 [type.aws_chatbot_]
@@ -278,6 +283,10 @@ hosts = ["cloudtrail.ap-northeast-1.amazonaws.com"]
 # CloudWatch Logs（Log Group・配送・resource policy）と metric alarm。
 [type.aws_cloudwatch_]
 hosts = ["logs.ap-northeast-1.amazonaws.com", "monitoring.ap-northeast-1.amazonaws.com"]
+
+# aws_cloudwatch_ より長い接頭辞なので、こちらが当たる。
+[type.aws_cloudwatch_event_]
+hosts = ["events.ap-northeast-1.amazonaws.com"]
 
 [type.aws_cloudformation_]
 hosts = ["cloudformation.ap-northeast-1.amazonaws.com"]
@@ -328,6 +337,9 @@ hosts = ["sso.ap-northeast-1.amazonaws.com"]
 
 [type.aws_sns_]
 hosts = ["sns.ap-northeast-1.amazonaws.com", "sns.us-east-1.amazonaws.com"]
+
+[type.aws_sqs_]
+hosts = ["sqs.ap-northeast-1.amazonaws.com"]
 
 [type.aws_accessanalyzer_]
 hosts = ["access-analyzer.{default-regions}.amazonaws.com"]
@@ -969,6 +981,19 @@ extra = [
   "iam.amazonaws.com",
   "kms.ap-northeast-1.amazonaws.com",
   "*.s3-control.ap-northeast-1.amazonaws.com",
+]
+
+# audit-evidence の複製は、S3・KMS・IAM のほかに CloudWatch Logs（Log Group と配送）・CloudWatch（metric alarm）・CloudTrail
+# （書き手の trail）を作る。検証の中身（scripts/replica-probe-audit-evidence）の http の要求の宛先は、aws-state が許す S3 の endpoint。
+[job."terraform-test-sandbox.yaml:test-sandbox-audit-evidence"]
+classes = ["terraform", "aws-state"]
+extra = [
+  "iam.amazonaws.com",
+  "kms.ap-northeast-1.amazonaws.com",
+  "*.s3-control.ap-northeast-1.amazonaws.com",
+  "logs.ap-northeast-1.amazonaws.com",
+  "monitoring.ap-northeast-1.amazonaws.com",
+  "cloudtrail.ap-northeast-1.amazonaws.com",
 ]
 
 # 照合（replica-test leftovers）と削除の後の照合（postcheck）は aws CLI で S3・KMS・IAM を読む。掃除の driver
