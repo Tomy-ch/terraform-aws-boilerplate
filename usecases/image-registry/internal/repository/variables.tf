@@ -79,3 +79,14 @@ variable "github_oidc_provider_arn" {
     error_message = "github_oidc_provider_arn は GitHub Actions の OIDC provider の ARN にしてください。"
   }
 }
+
+variable "permissions_boundary_arn" {
+  description = "push の role に付ける permissions boundary の customer managed policy の ARN。この module と同じアカウントの policy にする。"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_/-]+$", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn は customer managed policy の ARN（arn:<partition>:iam::<account>:policy/<name>）にしてください。AWS managed policy は受けません。"
+  }
+}

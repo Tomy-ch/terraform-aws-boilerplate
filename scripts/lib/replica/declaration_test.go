@@ -13,6 +13,7 @@ const validJSON = `{
 "usecase": "state-backend",
 "name_prefix": "itsb",
 "project_max_length": 16,
+"fixture_vars": ["integration_role_arn", "permissions_boundary_arn"],
 "kinds": {
 "s3-bucket": {"names": [
 {"name": "sandbox-tfstate", "output": "state_bucket_name"},
@@ -79,18 +80,77 @@ func TestReadDeclaration(t *testing.T) {
 	})
 
 	for name, raw := range map[string]string{
-		"JSON でない":          `{`,
-		"空の本文":              ``,
-		"知らない欄":             replaced(t, `"usecase": "state-backend",`, `"usecase": "state-backend", "extra": 1,`),
-		"古い形（present）":      `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase","present":{"s3-bucket":3},"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`,
-		"2つ目の値":             validJSON + `{}`,
-		"形に当たらない値（usecase）": replaced(t, `"usecase": "state-backend"`, `"usecase": "State"`),
+		"JSON でない":               `{`,
+		"空の本文":                   ``,
+		"知らない欄":                  replaced(t, `"usecase": "state-backend",`, `"usecase": "state-backend", "extra": 1,`),
+		"古い形（present）":           `{"usecase":"state-backend","name_prefix":"itsb","run_tag":"tabp:run","usecase_tag":"tabp:usecase","present":{"s3-bucket":3},"residue_key":{"state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}}`,
+		"2つ目の値":                  validJSON + `{}`,
+		"形に当たらない値（usecase）":      replaced(t, `"usecase": "state-backend"`, `"usecase": "State"`),
+		"最上位の fixture_vars の重なり": replaced(t, `"fixture_vars": [`, `"fixture_vars": [], "fixture_vars": [`),
+		"最上位の usecase の、同じ値の重なり": replaced(t, `"usecase": "state-backend",`, `"usecase": "state-backend", "usecase": "state-backend",`),
+		"names の要素の name の重なり": replaced(t, `{"name": "sandbox-tfstate", "output": "state_bucket_name"}`,
+			`{"name": "sandbox-x", "name": "sandbox-tfstate", "output": "state_bucket_name"}`),
+		"keys の要素の id_output の重なり": replaced(t, `"id_output": "state_key_id"}`, `"id_output": "x", "id_output": "state_key_id"}`),
+		"種類の delete の重なり":          replaced(t, `"delete": "schedule"`, `"delete": "none", "delete": "schedule"`),
+		"kinds の同じ種類の重なり":          replaced(t, `"kms-key": {`, `"kms-key": {"keys": [{"arn_output": "a", "id_output": "b"}], "delete": "none"}, "kms-key": {`),
+		"residue の要素の state の重なり":  replaced(t, `"state": "PendingDeletion",`, `"state": "Enabled", "state": "PendingDeletion",`),
+		"大文字小文字だけが違う key の重なり":     replaced(t, `"fixture_vars": [`, `"Fixture_Vars": [], "fixture_vars": [`),
 	} {
 		t.Run(name+"は誤り", func(t *testing.T) {
 			t.Parallel()
 
 			_, err := read(t, raw)
 			require.ErrorIs(t, err, ErrDeclaration)
+		})
+	}
+}
+
+func TestDuplicateKey(t *testing.T) {
+	t.Parallel()
+
+	for name, raw := range map[string]string{
+		"最上位の object":             `{"a":1,"a":2}`,
+		"float64 に収まらない数の後ろの重なり":  `{"n":1e400,"a":[1],"a":[]}`,
+		"同じ値の重なり":                 `{"a":1,"a":1}`,
+		"null の後ろの重なり":            `{"a":null,"a":1}`,
+		"間に別の key を挟む重なり":         `{"a":1,"b":2,"a":3}`,
+		"入れ子の object":             `{"a":{"b":1,"b":2}}`,
+		"配列の要素の object":           `{"a":[{"b":1},{"c":1,"c":2}]}`,
+		"配列の中の配列の object":         `[[{"a":1,"a":2}]]`,
+		"値が object の key の重なり":    `{"a":{"x":1},"a":{"y":1}}`,
+		"値が配列の key の重なり":          `{"a":[1],"a":[2]}`,
+		"入れ子の後ろに続く key の重なり":      `{"a":{"x":[{}]},"b":1,"b":2}`,
+		"エスケープで書いた同じ key":         `{"a":1,"\u0061":2}`,
+		"大文字小文字だけが違う key":         `{"count":2,"Count":1}`,
+		"重なりの後ろで切れた値（そこまでに見た重なり）": `{"a":1,"a":`,
+		"重なりの後ろに、読めない字が続く値":       `{"a":1,"a":2,x`,
+	} {
+		t.Run(name+"は、重なりと読む", func(t *testing.T) {
+			t.Parallel()
+
+			assert.True(t, DuplicateKey([]byte(raw)))
+		})
+	}
+
+	for name, raw := range map[string]string{
+		"重なりの無い object":         `{"a":1,"b":2}`,
+		"別の object の同じ key":     `{"a":{"x":1},"b":{"x":1}}`,
+		"配列の別の要素の同じ key":        `[{"a":1},{"a":2}]`,
+		"親と子の同じ key":            `{"a":{"a":{"a":1}}}`,
+		"key と同じ文字列の値":          `{"a":"b","b":"a"}`,
+		"配列の中の、key と同じ文字列の繰り返し": `{"a":["a","a"],"b":["a"]}`,
+		"空の object と配列":         `{"a":{},"b":[],"c":{}}`,
+		"object でない値":           `"a"`,
+		"重なりを見る前に切れた値":          `{"a":1,`,
+		"重なりの手前に、読めない字が在る値":     `{"a":1,x,"a":2}`,
+		"空":       ``,
+		"形に当たる宣言": validJSON,
+		"入れ子を閉じた後の、子と同じ名前の key": `{"a":{"b":1},"b":2}`,
+	} {
+		t.Run(name+"は、重なりと読まない", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, DuplicateKey([]byte(raw)))
 		})
 	}
 }
@@ -220,6 +280,85 @@ func TestDeclaration_invalid(t *testing.T) {
 		d.Kinds = map[string]KindDecl{}
 
 		assert.Contains(t, d.invalid(), "kinds が空")
+	})
+}
+
+func TestFixtureVarNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("書ける名前を、driver が -var を並べる順で返す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{"integration_role_arn", "permissions_boundary_arn"}, FixtureVarNames())
+	})
+
+	t.Run("返り値を書き換えても、書ける名前は変わらない", func(t *testing.T) {
+		t.Parallel()
+
+		FixtureVarNames()[0] = "x"
+
+		assert.Equal(t, FixtureVarIntegrationRoleARN, FixtureVarNames()[0])
+	})
+}
+
+func TestDeclaration_invalidFixtureVars(t *testing.T) {
+	t.Parallel()
+
+	const vars = `"fixture_vars": ["integration_role_arn", "permissions_boundary_arn"],`
+
+	for name, c := range map[string]struct {
+		field string
+		want  []string
+	}{
+		"空の配列": {`"fixture_vars": [],`, []string{}},
+		"1つだけ": {`"fixture_vars": ["permissions_boundary_arn"],`, []string{"permissions_boundary_arn"}},
+		"2つ":   {vars, []string{"integration_role_arn", "permissions_boundary_arn"}},
+		"書ける名前の順と逆の2つ": {
+			`"fixture_vars": ["permissions_boundary_arn", "integration_role_arn"],`, []string{"permissions_boundary_arn", "integration_role_arn"},
+		},
+	} {
+		t.Run(name+"を受ける", func(t *testing.T) {
+			t.Parallel()
+
+			d, err := read(t, replaced(t, vars, c.field))
+			require.NoError(t, err)
+			assert.Equal(t, c.want, d.FixtureVars)
+			assert.NotNil(t, d.FixtureVars)
+		})
+	}
+
+	for name, c := range map[string]struct{ field, reason string }{
+		"欄の欠け":     {``, "fixture_vars がありません"},
+		"null":     {`"fixture_vars": null,`, "fixture_vars がありません"},
+		"集合の外の名前":  {`"fixture_vars": ["integration_role_arn", "project"],`, "書ける名前でないもの"},
+		"空文字の名前":   {`"fixture_vars": [""],`, "書ける名前でないもの"},
+		"重なり":      {`"fixture_vars": ["integration_role_arn", "integration_role_arn"],`, "fixture_vars（重なり）"},
+		"配列でない値":   {`"fixture_vars": "integration_role_arn",`, ""},
+		"文字列でない要素": {`"fixture_vars": [1],`, ""},
+		"要素が null": {`"fixture_vars": [null],`, "書ける名前でないもの"},
+	} {
+		t.Run(name+"なら ErrDeclaration", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, replaced(t, vars, c.field))
+			require.ErrorIs(t, err, ErrDeclaration)
+			assert.ErrorContains(t, err, c.reason)
+		})
+	}
+
+	t.Run("集合の外の名前を、理由に写さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replaced(t, vars, `"fixture_vars": ["secret_name"],`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.NotContains(t, err.Error(), "secret")
+	})
+
+	t.Run("零値の宣言は、欄の欠けと同じ理由", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Contains(t, Declaration{}.invalidFixtureVars(), "fixture_vars がありません")
+		assert.Empty(t, Declaration{FixtureVars: []string{}}.invalidFixtureVars())
 	})
 }
 
@@ -640,5 +779,83 @@ func Test_duplicated(t *testing.T) {
 		duplicated(values)
 
 		assert.Equal(t, []string{"b", "a"}, values)
+	})
+}
+
+const noDeleteJSON = `{
+"usecase": "audit-evidence",
+"name_prefix": "itae",
+"project_max_length": 16,
+"fixture_vars": [],
+"kinds": {
+"s3-bucket": {"names": [{"name": "sandbox-audit", "output": "bucket_name"}], "delete": "none"},
+"log-group": {"names": [{"name": "sandbox-audit-access-log", "output": "log_group_name"}], "delete": "none"},
+"metric-alarm": {"names": [
+{"name": "sandbox-audit-{account-region}-delivery-stalled", "output": "stalled_alarm_name"},
+{"name": "sandbox-audit-cfg-replication-failed", "output": "failed_alarm_name"}], "delete": "none"}
+},
+"residue": [],
+"probes": ["retention"],
+"destroy": ["clean"]
+}`
+
+func TestDeclaration_invalid_addedKinds(t *testing.T) {
+	t.Parallel()
+
+	swap := func(t *testing.T, old, replacement string) string {
+		t.Helper()
+		require.Equal(t, 1, strings.Count(noDeleteJSON, old), old)
+
+		return strings.Replace(noDeleteJSON, old, replacement, 1)
+	}
+
+	t.Run("消し方が全部 none で、alarm の name に AccountRegionToken を1つ持つ宣言を読む", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, noDeleteJSON)
+		require.NoError(t, err)
+		assert.Equal(t, 2, d.Count("metric-alarm"))
+		assert.True(t, d.Form("metric-alarm", "ap-northeast-1").MatchString("itae1a2b-sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"))
+	})
+
+	t.Run("語に隣り合う11桁の数字は、12桁の字面と数えない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-12345678901{account-region}-x"))
+		require.NoError(t, err)
+	})
+
+	for name, raw := range map[string]string{
+		"AccountRegionToken を2つ持つ name":          swap(t, "sandbox-audit-{account-region}-delivery-stalled", "sandbox-{account-region}-{account-region}-x"),
+		"AccountRegionToken を書けない種類の name が語を持つ": swap(t, "sandbox-audit-access-log", "sandbox-{account-region}-access-log"),
+		"語を書ける種類の name が、12桁の数字を字面で持つ（語を持つ name と同じ実物の名前に当たりうる）": swap(t, "sandbox-audit-cfg-replication-failed", "sandbox-audit-111111111111-ap-northeast-1-an-delivery-stalled"),
+		"知らない語を持つ name":                        swap(t, "{account-region}", "{region}"),
+		"空の一覧を受ける種類に none のほかの delete":         swap(t, `"output": "log_group_name"}], "delete": "none"`, `"output": "log_group_name"}], "delete": "nuke"`),
+		"空の一覧を受ける種類を宣言して、ほかの種類の delete が nuke": swap(t, `"output": "bucket_name"}], "delete": "none"`, `"output": "bucket_name"}], "delete": "nuke"`),
+	} {
+		t.Run(name+"なら ErrDeclaration", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, raw)
+			require.ErrorIs(t, err, ErrDeclaration)
+		})
+	}
+}
+
+func TestDeclaration_Deletes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("消す種類を1つでも持てば true", func(t *testing.T) {
+		t.Parallel()
+
+		assert.True(t, valid(t).Deletes())
+	})
+
+	t.Run("消し方が全部 none なら false", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := read(t, noDeleteJSON)
+		require.NoError(t, err)
+		assert.False(t, d.Deletes())
 	})
 }

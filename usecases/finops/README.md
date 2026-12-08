@@ -75,7 +75,7 @@ unsupported:
 7つのアカウントの workload root（`env/admin`・`env/security`・`env/log-archive`・`env/dev`・`env/stg`・`env/prd`・`env/sandbox`）が呼ぶ。sandbox の掃除 CI が照合するのは state-backend の複製だけで、finops の資源を照合・削除の対象にしない。sandbox での destroy と作り直しは、`env/sandbox/` から finops の呼び出しを外す変更と戻す変更を、CI の apply の経路で昇格させて行う。CI は destroy の後の残存を読み直さない。anomaly monitor と subscription の残存は、人が `make setup-finops-anomaly-preflight-check` で読む。予算の残存を読む入口は無い。次の故障モードは、sandbox の実環境テストでは見ていない（[ADR-0401](../../docs/adr/0401-testing-policy.md) 決定17）。このうち API の拒否のように apply が失敗する形のものは、finops を呼ぶ root の CI の apply で現れる:
 
 - 通知が Topic に届くこと。Budgets が暗号化した Topic へ送るための鍵の policy の文例を AWS は示していない。Budgets は課金データの反映を、Cost Anomaly Detection は検知までの最大24時間と10日の履歴を待つので、apply の後の検証の時間内には観測できない
-- API が名前・Topic の region・AWS managed monitor の枠で拒むこと。メンバーアカウントに手で作った AWS services monitor が在ると、apply が枠で落ちる。枠については、配線の前の人の確認（`make setup-finops-anomaly-preflight-check`。[`docs/setup/finops.md`](../../docs/setup/finops.md) の 3.1）が、そのアカウントに anomaly monitor と subscription が無いことを見る
+- API が名前・Topic の region・AWS managed monitor の枠で拒むこと。メンバーアカウントに手で作った AWS services monitor が在ると、apply が枠で落ちる。枠と名前については、配線の前の人の確認（`make setup-finops-preflight-check`。[`docs/setup/finops.md`](../../docs/setup/finops.md) の 3.1）が、そのアカウントに anomaly monitor と subscription と予算が無いことを見る
 - `limit_amount` の読み戻しと、期間を書かない予算の読み戻しで、plan が毎回差分を出すこと
 - 管理アカウントの予算と `LINKED_ACCOUNT` の monitor が、管理アカウント自身の費用を含むこと
 - 管理アカウントで Cost Explorer の「linked account access」を外したとき、メンバーアカウントの予算と monitor が費用を見られること

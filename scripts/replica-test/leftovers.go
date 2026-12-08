@@ -21,8 +21,8 @@ const replicaEnv = "sandbox"
 // listAliases は、region の alias を1回の kms list-aliases で読み、宣言の接頭辞で始まる alias の名前と、その参照先の鍵の
 // ID を同じ応答から返します（参照先を持たない alias は空文字）。名前と参照先を別の要求で読むと、2つの応答の間で alias が
 // 変わりうる。Aliases の欄が無いか null か0件の応答（KMS は region ごとに alias/aws/ の alias を返す）、名前の欠けたか
-// 空の要素、続きの頁（Truncated か NextMarker）は errResponse に、aws の失敗はそのまま返す。lead は `alias/<宣言の接頭辞>`。
-func listAliases(aws awsFunc, lead, region string) ([]string, map[string]string, error) {
+// 空の要素、続きの頁（Truncated か NextMarker）は replica.ErrResponse に、aws の失敗はそのまま返す。lead は `alias/<宣言の接頭辞>`。
+func listAliases(aws replica.AWSFunc, lead, region string) ([]string, map[string]string, error) {
 	raw, err := aws("kms", "list-aliases", "--region", region, "--output", "json")
 	if err != nil {
 		return nil, nil, err
@@ -39,9 +39,9 @@ func listAliases(aws awsFunc, lead, region string) ([]string, map[string]string,
 
 	switch {
 	case json.Unmarshal(raw, &body) != nil || body.Aliases == nil || len(*body.Aliases) == 0:
-		return nil, nil, xerrors.Wrap(errResponse, "kms list-aliases")
+		return nil, nil, xerrors.Wrap(replica.ErrResponse, "kms list-aliases")
 	case body.Truncated || body.NextMarker != "":
-		return nil, nil, xerrors.Wrap(errResponse, "kms list-aliases: 続きの頁が在る")
+		return nil, nil, xerrors.Wrap(replica.ErrResponse, "kms list-aliases: 続きの頁が在る")
 	}
 
 	var names []string
@@ -50,7 +50,7 @@ func listAliases(aws awsFunc, lead, region string) ([]string, map[string]string,
 
 	for _, a := range *body.Aliases {
 		if a.AliasName == nil || strings.TrimSpace(*a.AliasName) == "" {
-			return nil, nil, xerrors.Wrap(errResponse, "kms list-aliases: AliasName がありません")
+			return nil, nil, xerrors.Wrap(replica.ErrResponse, "kms list-aliases: AliasName がありません")
 		}
 
 		if strings.HasPrefix(*a.AliasName, lead) {
@@ -85,6 +85,8 @@ type held struct {
 // 問わない —— 掃除は検証の後に同じ workflow の group で直列に走るので、走っている run の複製は無い。
 //
 //   - 宣言の消し方が none の種類: 列挙して数えるが、どれも消さない
+//   - ID で見分ける種類（消し方は none だけ）: tag の列挙と所属の列挙のどちらかに出たものを、同じ ID を1回だけ数え、VPC が
+//     一緒に作るものも除かずに載せる
 //   - Bucket と role: 名前が複製の形に当たれば消してよい。当たらない接頭辞の資源は消さない
 //   - 鍵: usecase の tag を持ち run の tag が複製の形の鍵のうち、宣言の状態（削除待ち）でないものは、削除の予約をしてよい。
 //     削除待ちのうち run ごとに宣言の `kms-key` の本数を超えた分と、予定日を過ぎたものと、run の tag が形に当たらないものは消さない（予約し直せない）。
@@ -135,6 +137,12 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		}
 
 		slices.Sort(set.Deletable[k.Name])
+	}
+
+	for _, k := range idKinds(d) {
+		for _, it := range inv.found(k.Name) {
+			hold(k.Name, it.id, it.state, heldNoDelete)
+		}
 	}
 
 	owned := map[string]bool{}
@@ -195,7 +203,7 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 // 種類ごとの件数だけを出す。消さない余剰があれば NG（1）にするが、作業ファイルは書く —— 掃除は消せる分を消す。前の起動の
 // 作業ファイルと結果は、run が resetLeftovers で先に消している。
 func (j *job) leftovers() error {
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region)
+	inv, err := enumerate(j.d.aws, j.decl, j.o.region, nil)
 	if err != nil {
 		return err
 	}
@@ -208,24 +216,24 @@ func (j *job) leftovers() error {
 	}
 
 	if err := j.d.mkdirAll(j.o.work, 0o700); err != nil {
-		return xerrors.Wrap(errPrecondition, "作業ディレクトリを作れません")
+		return xerrors.Wrap(replica.ErrPrecondition, "作業ディレクトリを作れません")
 	}
 
 	if err := j.d.writeFile(filepath.Join(j.o.work, leftover.File), raw, 0o600); err != nil {
-		return xerrors.Wrap(errPrecondition, "余剰の作業ファイルを書けません")
+		return xerrors.Wrap(replica.ErrPrecondition, "余剰の作業ファイルを書けません")
 	}
 
-	for _, t := range declaredKinds(j.decl) {
-		j.r.ok("消してよい余剰", residueFields(t, "", len(set.IDs(t)))...)
+	for _, t := range j.decl.DeclaredKinds() {
+		j.r.OK("消してよい余剰", residueFields(t, "", len(set.IDs(t)))...)
 	}
 
-	for _, t := range declaredKinds(j.decl) {
+	for _, t := range j.decl.DeclaredKinds() {
 		if n := set.Undeletable[t]; n > 0 {
-			j.r.fail("余剰: 所有の根拠を確かめられないか、消せない状態の資源が残っている（人が確かめる）", residueFields(t, "", n)...)
+			j.r.Fail("余剰: 所有の根拠を確かめられないか、消せない状態の資源が残っている（人が確かめる）", residueFields(t, "", n)...)
 		}
 	}
 
-	return j.r.result()
+	return j.r.Result()
 }
 
 // resetLeftovers は、前の起動の余剰の作業ファイルを消し、results/leftovers と削除の後の照合の results/postcheck を2
@@ -233,11 +241,11 @@ func (j *job) leftovers() error {
 // 余剰を読まず、verdict が前の起動の削除の後の照合の結果を読まない。
 func resetLeftovers(d deps, work string) error {
 	if err := d.remove(filepath.Join(work, leftover.File)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return xerrors.Wrap(errPrecondition, "前の余剰の作業ファイルを消せません")
+		return xerrors.Wrap(replica.ErrPrecondition, "前の余剰の作業ファイルを消せません")
 	}
 
 	for _, step := range []string{leftover.Step, leftover.PostcheckStep} {
-		if err := writeResult(d, work, step, 2); err != nil {
+		if err := replica.WriteResult(d.files(), work, step, 2); err != nil {
 			return err
 		}
 	}

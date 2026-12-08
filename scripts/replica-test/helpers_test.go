@@ -3,21 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
+
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/leftover"
-	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -50,7 +47,7 @@ const (
 
 var now = time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 
-const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,
+const declJSON = `{"usecase":"state-backend","name_prefix":"itsb","project_max_length":16,"fixture_vars":["integration_role_arn","permissions_boundary_arn"],
 "kinds":{
 "s3-bucket":{"names":[{"name":"sandbox-tfstate","output":"state_bucket_name"},{"name":"sandbox-tfplan","output":"plan_output_bucket_name"},
 {"name":"sandbox-tfapply","output":"apply_output_bucket_name"}],"delete":"nuke"},
@@ -104,264 +101,37 @@ func testDecl(t *testing.T) declaration {
 	return d
 }
 
-// result は、偽の aws の1回の応答。err が nil でなければ out を返さない。
-type result struct {
-	out string
-	err error
-}
-
-// fakeAWS は、呼び出しを calls に控え、responses の key（引数の最初の2語と、keyFlags の値を出てくる順に空白で
-// 繋いだもの）に当たる応答を返す。queue に同じ key の応答の列があれば、そちらを先頭から返す。当たらない呼び出しは
-// テストを失敗させる。
-type fakeAWS struct {
-	t         *testing.T
-	responses map[string]result
-	queue     map[string][]result
-	mu        sync.Mutex
-	calls     []string
-}
-
-// keyFlags は、fakeAWS の key に値を入れる flag。
-var keyFlags = []string{"--key-id", "--bucket", "--key", "--version-id", "--prefix", "--endpoint-url", "--role-name"}
-
-func newFakeAWS(t *testing.T, responses map[string]result) *fakeAWS {
-	t.Helper()
-
-	if responses == nil {
-		responses = map[string]result{}
-	}
-
-	return &fakeAWS{t: t, responses: responses, queue: map[string][]result{}}
-}
-
-func (f *fakeAWS) aws(args ...string) ([]byte, error) {
-	parts := slices.Clone(args[:2])
-
-	for i := 2; i+1 < len(args); i++ {
-		if slices.Contains(keyFlags, args[i]) {
-			parts = append(parts, args[i+1])
-		}
-	}
-
-	key := strings.Join(parts, " ")
-
-	f.mu.Lock()
-	f.calls = append(f.calls, strings.Join(args, " "))
-
-	r, ok := f.responses[key]
-	if q := f.queue[key]; len(q) > 0 {
-		r, ok, f.queue[key] = q[0], true, q[1:]
-	}
-	f.mu.Unlock()
-
-	if !ok {
-		f.t.Errorf("想定しない aws の呼び出し: %s", strings.Join(args, " "))
-
-		return nil, errAWS
-	}
-
-	var ae *awsError
-	if errors.As(r.err, &ae) {
-		return nil, &awsError{call: strings.Join(args[:2], " "), fields: ae.fields}
-	}
-
-	if r.err != nil {
-		return nil, r.err
-	}
-
-	return []byte(r.out), nil
-}
-
-// cliFailure は、aws CLI が stderr に stderr を書いて失敗したときの応答。call は fakeAWS が hostAWS と同じく呼び出しの
-// 最初の2語で埋める。
-func cliFailure(stderr string) result {
-	fields, _ := publicdiag.CLI(stderr)
-
-	return result{err: &awsError{fields: fields}}
-}
-
-// explicitDenyStderr は、operation が action の明示の Deny（policy の種類は kind）で拒まれた aws CLI の stderr。
-func explicitDenyStderr(code, operation, action, kind string) string {
-	return "\nAn error occurred (" + code + ") when calling the " + operation + " operation: User: arn:aws:sts::111111111111:assumed-role/" +
-		"tabp-sandbox-ci-integration/x is not authorized to perform: " + action + " on resource: \"arn:aws:s3:::tabp-x\" with an explicit deny in " +
-		"a " + kind + " policy\n"
-}
-
-// fakeTF は、terraform の起動を steps の順に受け、dir・TF_DATA_DIR・引数列が一致することを確かめて応答する。
-type fakeTF struct {
-	t     *testing.T
-	mu    sync.Mutex
-	steps []tfStep
-	n     int
-}
-
-type tfStep struct {
-	dir, dataDir string
-	args         []string
-	out          string
-	code         int
-	err          error
-}
-
-func (f *fakeTF) terraform(dir, dataDir string, args ...string) ([]byte, int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if f.n >= len(f.steps) {
-		f.t.Errorf("想定しない terraform の起動: %s", strings.Join(args, " "))
-
-		return nil, 0, errTerraform
-	}
-
-	s := f.steps[f.n]
-	f.n++
-
-	assert.Equal(f.t, s.dir, dir)
-	assert.Equal(f.t, s.dataDir, dataDir)
-	assert.Equal(f.t, s.args, args)
-
-	return []byte(s.out), s.code, s.err
-}
-
-// fakeFS は、readFile・writeFile・mkdirAll を map で持つ。failRead・failWrite の path と failMkdir は失敗させる。
-type fakeFS struct {
-	mu         sync.Mutex
-	files      map[string][]byte
-	perms      map[string]os.FileMode
-	failRead   map[string]bool
-	failWrite  map[string]bool
-	failMkdir  bool
-	failRemove bool
-	dirs       []string
-}
-
-func (f *fakeFS) readFile(path string) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if f.failRead[path] {
-		return nil, os.ErrPermission
-	}
-
-	b, ok := f.files[path]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-
-	return b, nil
-}
-
-// readDir は、files のうち path の直下に在るものを名前の順に返す。1つも無ければ os.ErrNotExist にする。
-func (f *fakeFS) readDir(path string) ([]os.DirEntry, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if f.failRead[path] {
-		return nil, os.ErrPermission
-	}
-
-	var entries []os.DirEntry
-
-	for p := range f.files {
-		if filepath.Dir(p) == path {
-			entries = append(entries, fakeDirEntry(filepath.Base(p)))
-		}
-	}
-
-	if len(entries) == 0 {
-		return nil, os.ErrNotExist
-	}
-
-	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-
-	return entries, nil
-}
-
-// fakeDirEntry は、名前だけを持つ通常のファイルの os.DirEntry。
-type fakeDirEntry string
-
-func (e fakeDirEntry) Name() string             { return string(e) }
-func (fakeDirEntry) IsDir() bool                { return false }
-func (fakeDirEntry) Type() os.FileMode          { return 0 }
-func (fakeDirEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
-
-func (f *fakeFS) writeFile(path string, data []byte, perm os.FileMode) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if f.failWrite[path] {
-		return os.ErrPermission
-	}
-
-	f.files[path] = data
-	f.perms[path] = perm
-
-	return nil
-}
-
-func (f *fakeFS) remove(path string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if f.failRemove {
-		return os.ErrPermission
-	}
-
-	if _, ok := f.files[path]; !ok {
-		return os.ErrNotExist
-	}
-
-	delete(f.files, path)
-
-	return nil
-}
-
-func (f *fakeFS) mkdirAll(path string, _ os.FileMode) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	if f.failMkdir {
-		return os.ErrPermission
-	}
-
-	f.dirs = append(f.dirs, path)
-
-	return nil
-}
-
 // harness は、偽の aws・terraform・ファイルを持つ deps。宣言は decl.json に置く。
 type harness struct {
 	d   deps
-	aws *fakeAWS
-	tf  *fakeTF
-	fs  *fakeFS
+	aws *replicatest.FakeAWS
+	tf  *replicatest.FakeTF
+	fs  *replicatest.FakeFS
 }
 
-func newHarness(t *testing.T, responses map[string]result, steps ...tfStep) *harness {
+func newHarness(t *testing.T, responses map[string]replicatest.Result, steps ...replicatest.TFStep) *harness {
 	t.Helper()
 
 	h := &harness{
-		aws: newFakeAWS(t, responses),
-		tf:  &fakeTF{t: t, steps: steps},
-		fs:  &fakeFS{files: map[string][]byte{"decl.json": []byte(declJSON)}, perms: map[string]os.FileMode{}, failRead: map[string]bool{}, failWrite: map[string]bool{}},
+		aws: replicatest.NewFakeAWS(t, responses),
+		tf:  replicatest.NewFakeTF(t, steps...),
+		fs:  replicatest.NewFakeFS(map[string][]byte{"decl.json": []byte(declJSON)}),
 	}
 	h.d = deps{
-		aws: h.aws.aws, terraform: h.tf.terraform, now: func() time.Time { return now },
-		readFile: h.fs.readFile, readDir: h.fs.readDir, writeFile: h.fs.writeFile, mkdirAll: h.fs.mkdirAll, remove: h.fs.remove,
+		aws: h.aws.Run, terraform: h.tf.Run, now: func() time.Time { return now },
+		readFile: h.fs.ReadFile, readDir: h.fs.ReadDir, writeFile: h.fs.WriteFile, mkdirAll: h.fs.MkdirAll, remove: h.fs.Remove,
 		lstat:  func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
 		getenv: func(string) string { return "" },
 		sleep:  func(time.Duration) { t.Error("想定しない sleep") },
 	}
 
-	t.Cleanup(func() { assert.Equal(t, len(h.tf.steps), h.tf.n, "terraform の起動の数") })
-
 	return h
 }
 
-func (h *harness) withRecord(t *testing.T, rec record) *harness {
+func (h *harness) withRecord(t *testing.T, rec replica.Record) *harness {
 	t.Helper()
 
-	h.fs.files[filepath.Join(work, recordFile)] = []byte(toJSON(t, rec))
+	h.fs.Files[filepath.Join(work, replica.RecordFile)] = []byte(toJSON(t, rec))
 
 	return h
 }
@@ -369,7 +139,7 @@ func (h *harness) withRecord(t *testing.T, rec record) *harness {
 func (h *harness) job(t *testing.T, o options, out *bytes.Buffer) *job {
 	t.Helper()
 
-	return &job{o: o, decl: testDecl(t), d: h.d, r: &report{out: out}}
+	return &job{o: o, decl: testDecl(t), d: h.d, r: replica.NewReport(out)}
 }
 
 func toJSON(t *testing.T, v any) string {
@@ -381,7 +151,7 @@ func toJSON(t *testing.T, v any) string {
 	return string(raw)
 }
 
-func names(t *testing.T, list, name string, values ...string) result {
+func names(t *testing.T, list, name string, values ...string) replicatest.Result {
 	t.Helper()
 
 	items := []map[string]string{}
@@ -389,12 +159,12 @@ func names(t *testing.T, list, name string, values ...string) result {
 		items = append(items, map[string]string{name: v})
 	}
 
-	return result{out: toJSON(t, map[string]any{list: items})}
+	return replicatest.Result{Out: toJSON(t, map[string]any{list: items})}
 }
 
 // key は、1本の鍵の describe-key と list-resource-tags の応答を responses へ足す。deletion が零値なら DeletionDate を
 // 持たない。
-func key(t *testing.T, responses map[string]result, id, manager, state string, deletion time.Time, tags map[string]string) {
+func key(t *testing.T, responses map[string]replicatest.Result, id, manager, state string, deletion time.Time, tags map[string]string) {
 	t.Helper()
 
 	meta := map[string]any{"KeyId": id, "KeyManager": manager, "KeyState": state, "MultiRegion": false}
@@ -402,21 +172,21 @@ func key(t *testing.T, responses map[string]result, id, manager, state string, d
 		meta["DeletionDate"] = deletion.Format(time.RFC3339)
 	}
 
-	responses["kms describe-key "+id] = result{out: toJSON(t, map[string]any{"KeyMetadata": meta})}
+	responses["kms describe-key "+id] = replicatest.Result{Out: toJSON(t, map[string]any{"KeyMetadata": meta})}
 
 	list := []map[string]string{}
 	for k, v := range tags {
 		list = append(list, map[string]string{"TagKey": k, "TagValue": v})
 	}
 
-	responses["kms list-resource-tags "+id] = result{out: toJSON(t, map[string]any{"Tags": list})}
+	responses["kms list-resource-tags "+id] = replicatest.Result{Out: toJSON(t, map[string]any{"Tags": list})}
 }
 
 func replicaTags(run string) map[string]string {
 	return map[string]string{"tabp:run": run, "tabp:usecase": "state-backend"}
 }
 
-func listKeys(t *testing.T, ids ...string) result {
+func listKeys(t *testing.T, ids ...string) replicatest.Result {
 	t.Helper()
 
 	return names(t, "Keys", "KeyId", ids...)
@@ -424,10 +194,10 @@ func listKeys(t *testing.T, ids ...string) result {
 
 // destroyed は、destroy の直後の宣言どおりの応答: 接頭辞の資源は無く、この run の2本の鍵が30日後に消える削除待ちで、
 // 過去の run の鍵が1本、常駐の鍵と AWS 管理の鍵が在る。
-func destroyed(t *testing.T) map[string]result {
+func destroyed(t *testing.T) map[string]replicatest.Result {
 	t.Helper()
 
-	r := map[string]result{
+	r := map[string]replicatest.Result{
 		"s3api list-buckets": names(t, "Buckets", "Name", "tabp-sandbox-tfstate-111111111111-ap-northeast-1-an"),
 		"kms list-aliases":   names(t, "Aliases", "AliasName", "alias/tabp-sandbox-tfstate", "alias/aws/s3"),
 		"iam list-roles":     names(t, "Roles", "RoleName", "tabp-sandbox-ci-apply"),
@@ -443,27 +213,20 @@ func destroyed(t *testing.T) map[string]result {
 	return r
 }
 
-// assertPublic は、出力の診断の行が許可の文法に当たり、出力のどこにも資源の名前・鍵 ID・run の値・アカウント ID が
-// 無いことを確かめる。
+// forbidden は、公開の面に出てはならない合成の値。
+var forbidden = []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"}
+
 func assertPublic(t *testing.T, out string) {
 	t.Helper()
 
-	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
-		if strings.HasPrefix(line, publicdiag.Prefix) {
-			assert.True(t, publicdiag.Valid(line), line)
-		}
-	}
-
-	for _, s := range []string{"111111111111", ownKey, outputKey, mrkKey, otherKey, pastKey, residentKey, awsKey, thisRun, pastRun, "itsb", "sandbox", "tfstate", "tfoutput", "alias/", "arn:", "tabp-", "/work", "/repo"} {
-		assert.NotContains(t, out, s)
-	}
+	replicatest.AssertPublic(t, out, forbidden...)
 }
 
 // testRecord は、宣言の順（Bucket は state・plan・apply、role は plan・apply-identity・unlock-identity・unlock）の記録。
-func testRecord() record {
+func testRecord() replica.Record {
 	stateAlias, outputAlias := "alias/"+thisRun+"-sandbox-tfstate", "alias/"+thisRun+"-sandbox-tfoutput"
 
-	return record{
+	return replica.Record{
 		Project: thisRun, Region: region,
 		Resources: map[string][]string{
 			"s3-bucket": {stateBucket, planBucket, applyBucket},
@@ -505,7 +268,7 @@ func withCounts(t *testing.T, d declaration, counts map[string]int) declaration 
 }
 
 // withStateKey は、記録の state の鍵を id の鍵に差し替える。
-func withStateKey(rec *record, id string) {
+func withStateKey(rec *replica.Record, id string) {
 	arn := "arn:aws:kms:ap-northeast-1:111111111111:key/" + id
 	rec.Resources["kms-key"][0], rec.Outputs["state_key_arn"], rec.Outputs["state_key_id"] = arn, arn, id
 }
