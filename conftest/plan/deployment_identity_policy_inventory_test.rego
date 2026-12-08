@@ -352,3 +352,52 @@ test_violation_policy_limited_to_two_envs if {
 	fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"sandbox\", \"security\"] に限った policy です", [env_only.security[0]]), env_messages(security_rcs, env_decl(two), null))
 	fixture.has(sprintf("[PLAN-CMP-02] env sandbox に限った policy %s（deployment_identity.env_only_policies）が、この instance の入力にありません", [env_only.security[0]]), env_messages(valid, env_decl(two), "sandbox"))
 }
+
+image_registry_envs := ["dev", "stg", "prd", "sandbox"]
+
+image_registry_only := [sprintf("%saws_iam_policy.image_registry[0]", [g]), sprintf("%saws_iam_policy.image_registry_read[0]", [g]), sprintf("%saws_iam_policy.boundary[\"image-registry\"]", [g])]
+
+image_decl := object.union(env_decl(object.union(env_only, {env: image_registry_only | some env in image_registry_envs})), {
+	"customer_managed_policies": array.concat(env_declared, [sprintf("%saws_iam_policy.image_registry", [g]), sprintf("%saws_iam_policy.image_registry_read", [g])]),
+	"workload": json.patch(env_workload, [
+		{"op": "add", "path": "/image_registry", "value": image_registry_only[0]},
+		{"op": "add", "path": "/image_registry_read", "value": image_registry_only[1]},
+		{"op": "add", "path": "/boundaries/image-registry", "value": image_registry_only[2]},
+	]),
+})
+
+image_rcs := array.concat(valid, [policy("image_registry[0]"), policy("image_registry_read[0]"), policy("boundary[\"image-registry\"]")])
+
+test_pass_image_registry_policies_only_in_their_envs if {
+	every env in image_registry_envs {
+		count(env_messages(image_rcs, image_decl, env)) == 0
+	}
+	every env in [null, "log-archive"] {
+		count(env_messages(valid, image_decl, env)) == 0
+	}
+	count(env_messages(security_rcs, image_decl, "security")) == 0
+}
+
+test_violation_image_registry_policy_outside_its_envs if {
+	every env in [null, "security", "log-archive"] {
+		msgs := env_messages(image_rcs, image_decl, env)
+		every a in image_registry_only {
+			fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"dev\", \"prd\", \"sandbox\", \"stg\"] に限った policy です", [a]), msgs)
+		}
+	}
+}
+
+test_violation_image_registry_policy_missing_in_its_envs if {
+	every env in image_registry_envs {
+		msgs := env_messages(valid, image_decl, env)
+		every a in image_registry_only {
+			fixture.has(sprintf("[PLAN-CMP-02] env %s に限った policy %s（deployment_identity.env_only_policies）が、この instance の入力にありません", [env, a]), msgs)
+		}
+	}
+}
+
+# image-registry の key を env を限ってよい address に数えないと、env_only_policies の宣言が形の誤りになる。
+test_violation_image_registry_env_only_without_workload_key if {
+	d := json.patch(image_decl, [{"op": "remove", "path": "/workload/image_registry_read"}])
+	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(image_rcs, d, "dev"))
+}
