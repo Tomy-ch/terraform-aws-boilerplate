@@ -1478,6 +1478,8 @@ jobs:
             logs.ap-northeast-1.amazonaws.com
             monitoring.ap-northeast-1.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            events.ap-northeast-1.amazonaws.com
+            sqs.ap-northeast-1.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com
@@ -1651,6 +1653,8 @@ jobs:
             logs.ap-northeast-1.amazonaws.com
             monitoring.ap-northeast-1.amazonaws.com
             cloudtrail.ap-northeast-1.amazonaws.com
+            events.ap-northeast-1.amazonaws.com
+            sqs.ap-northeast-1.amazonaws.com
             budgets.amazonaws.com
             ce.us-east-1.amazonaws.com
             access-analyzer.ap-northeast-1.amazonaws.com

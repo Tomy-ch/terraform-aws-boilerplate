@@ -95,6 +95,6 @@ job を作るには、log-archive のアカウントで `s3:CreateJob` と、Bat
    make setup-audit-evidence-config-replication-retry-check PROFILE=<log-archive の read-only の profile>
    ```
 
-4. 作った日と job の ID、3 の `✅`・`❌` の行と件数を issue か Pull Request に記録する。break-glass の使用として、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順4 の出力と一緒に残す
+4. 作った日と job の ID、3 の `✅`・`❌` の行と件数を issue か Pull Request に記録する。break-glass の使用として、[`organization-baseline.md`](organization-baseline.md) の 3.6 の手順5 の出力と一緒に残す
 
 job は完了の report を保存しないので、版ごとの失敗の理由は残らない。失敗した task が在れば、原因を CloudTrail と複製の metrics から探し、直してから 2 からやり直す。job の ID の12桁の数字の並びは出力で伏せられうる。

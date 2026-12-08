@@ -17,6 +17,11 @@ override_resource {
 }
 
 override_resource {
+  target = module.finding_dlq_key.aws_kms_key.this
+  values = { arn = "arn:aws:kms:ap-northeast-1:123456789012:key/5678abcd-12ab-34cd-56ef-1234567890ab" }
+}
+
+override_resource {
   target = module.cloudtrail_logs.aws_iam_role.this
   values = { arn = "arn:aws:iam::123456789012:role/t4bp-security-sec-cloudtrail-logs" }
 }
