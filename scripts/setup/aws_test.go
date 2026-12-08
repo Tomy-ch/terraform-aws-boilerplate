@@ -181,6 +181,9 @@ func Test_client_namedReads(t *testing.T) {
 		require.NoError(t, c.read(&v, args...))
 		require.NoError(t, c.read(&v, "ssm", "get-parameter"))
 		assert.Equal(t, "before", v.V)
+
+		// 読み取りは、引数が違っても "<service> <operation>" で応答を引ける。名指しした操作も同じに引く。
+		require.NoError(t, c.read(&v, append(append([]string{}, args...), "--account-ids", "x")...))
 		assert.Empty(t, f.writes())
 
 		// 名指しが無ければ、同じ操作は書き込みとして数えられ、応答が進む。

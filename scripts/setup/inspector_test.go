@@ -312,22 +312,32 @@ func Test_failedWithCode(t *testing.T) {
 
 	t.Run("失敗の error code が一致すれば true", func(t *testing.T) {
 		t.Parallel()
-		assert.True(t, failedWithCode(failed(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity"))
+		assert.True(t, failedWithCode(failed(t, "An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity", "GetRole"))
 	})
 
 	t.Run("失敗の文の中に語が現れるだけなら false", func(t *testing.T) {
 		t.Parallel()
-		assert.False(t, failedWithCode(failed(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity"), "NoSuchEntity"))
+		assert.False(t, failedWithCode(failed(t, "An error occurred (AccessDenied) when calling the GetRole operation: NoSuchEntity"), "NoSuchEntity", "GetRole"))
 	})
 
 	t.Run("code を読めない失敗は false", func(t *testing.T) {
 		t.Parallel()
-		assert.False(t, failedWithCode(failed(t, "NoSuchEntity"), "NoSuchEntity"))
+		assert.False(t, failedWithCode(failed(t, "NoSuchEntity"), "NoSuchEntity", "GetRole"))
+	})
+
+	t.Run("code が一致しても、別の操作の失敗なら false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, failedWithCode(failed(t, "An error occurred (NoSuchEntity) when calling the AssumeRole operation: x"), "NoSuchEntity", "GetRole"))
+	})
+
+	t.Run("最初の失敗が別の code なら、後ろに同じ形の文が続いても false", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, failedWithCode(failed(t, "An error occurred (AccessDenied) when calling the GetRole operation: An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity", "GetRole"))
 	})
 
 	t.Run("aws の失敗でない error は、文が同じ形でも false", func(t *testing.T) {
 		t.Parallel()
-		assert.False(t, failedWithCode(xerrors.New("An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity"))
+		assert.False(t, failedWithCode(xerrors.New("An error occurred (NoSuchEntity) when calling the GetRole operation: x"), "NoSuchEntity", "GetRole"))
 	})
 }
 

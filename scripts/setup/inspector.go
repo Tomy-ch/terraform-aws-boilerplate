@@ -165,18 +165,19 @@ func hasOrgResourcePolicy(c *client) (bool, error) {
 		return true, nil
 	}
 
-	if failedWithCode(err, resourcePolicyNotFound) {
+	if failedWithCode(err, resourcePolicyNotFound, "DescribeResourcePolicy") {
 		return false, nil
 	}
 
 	return false, err
 }
 
-// failedWithCode は、err が aws の失敗で、その error code が code か。失敗の文の中に code の語が現れるだけでは true にしない。
-func failedWithCode(err error, code string) bool {
+// failedWithCode は、err が aws の失敗で、aws CLI の失敗の文の最初の error code が code、操作の名前が operation か。
+// 失敗の文の中に code の語が現れるだけでは true にしない。
+func failedWithCode(err error, code, operation string) bool {
 	fields, ok := publicdiag.CLI(err.Error())
 
-	return ok && xerrors.Is(err, errAWSFailed) && fields[1].Value == code
+	return ok && xerrors.Is(err, errAWSFailed) && fields[1].Value == code && fields[2].Value == operation
 }
 
 // hasInspectorRole は、資格情報のアカウントに Inspector の service-linked role が在るか。無いと読むのは、失敗の error code が
@@ -197,7 +198,7 @@ func hasInspectorRole(c *client) (bool, error) {
 		return true, nil
 	}
 
-	if failedWithCode(err, noSuchEntity) {
+	if failedWithCode(err, noSuchEntity, "GetRole") {
 		return false, nil
 	}
 
