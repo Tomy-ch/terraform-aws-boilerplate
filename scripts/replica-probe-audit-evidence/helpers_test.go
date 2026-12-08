@@ -47,7 +47,7 @@ var (
 	modified = time.Date(2026, 12, 5, 0, 10, 0, 0, time.UTC)
 )
 
-const declJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":13,
+const declJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":13,"fixture_vars":["permissions_boundary_arn"],
 "kinds":{
 "s3-bucket":{"names":[{"name":"sandbox-audit","output":"bucket_name"},{"name":"sandbox-audit-cfg","output":"landing_bucket_name"}],"delete":"none"},
 "kms-key":{"keys":[{"arn_output":"kms_key_arn","id_output":"kms_key_id"},{"arn_output":"access_log_kms_key_arn","id_output":"access_log_kms_key_id"}],"delete":"none"},

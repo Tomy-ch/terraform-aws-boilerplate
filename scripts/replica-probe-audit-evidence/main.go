@@ -32,9 +32,9 @@ type clock struct {
 // （違えば、どの段の起動も 2 で終える）。
 func steps(c clock) map[string]replica.Step {
 	return map[string]replica.Step{
-		"retention": {Flags: []string{"region"}, Run: retention},
-		"delivery":  {Flags: []string{"region"}, Run: delivery(c)},
-		"deny":      {Flags: []string{"region", "resident"}, Run: deny},
+		"retention": {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: retention},
+		"delivery":  {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: delivery(c)},
+		"deny":      {Flags: []string{"region", "resident"}, Tool: replica.ToolAWS, Run: deny},
 	}
 }
 

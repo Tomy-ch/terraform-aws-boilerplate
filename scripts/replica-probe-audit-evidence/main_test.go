@@ -55,6 +55,17 @@ func Test_steps(t *testing.T) {
 		assert.Equal(t, map[string][]string{"retention": {"region"}, "delivery": {"region"}, "deny": {"region", "resident"}}, got)
 	})
 
+	t.Run("どの段も aws だけを起動する段として登録する", func(t *testing.T) {
+		t.Parallel()
+
+		got := map[string]replica.Tool{}
+		for name, s := range registered {
+			got[name] = s.Tool
+		}
+
+		assert.Equal(t, map[string]replica.Tool{"retention": replica.ToolAWS, "delivery": replica.ToolAWS, "deny": replica.ToolAWS}, got)
+	})
+
 	argv := map[string][]string{
 		"retention": {"retention", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region},
 		"delivery":  {"delivery", "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", region},

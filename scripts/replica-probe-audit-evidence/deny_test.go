@@ -76,6 +76,8 @@ func Test_deny(t *testing.T) {
 			"cloudtrail get-trail-status --region " + region + " --name arn:aws:cloudtrail" + arnBase + "trail/tabp-sandbox-replica-probe --output json",
 			"cloudtrail get-trail-status --region " + region + " --name arn:aws:cloudtrail" + arnBase + "trail/" + trailName + " --output json",
 		}, h.aws.Calls)
+		assert.Equal(t, []string{"logs", "list-tags-for-resource", "--region", region, "--resource-arn", "arn:aws:logs" + arnBase + "log-group:tabp-sandbox-replica-probe", "--output", "json"}, h.aws.CallArgs[2])
+		assert.Equal(t, []string{"cloudtrail", "get-trail-status", "--region", region, "--name", "arn:aws:cloudtrail" + arnBase + "trail/" + trailName, "--output", "json"}, h.aws.CallArgs[7])
 	})
 
 	passed := replicatest.Result{Out: "{}"}

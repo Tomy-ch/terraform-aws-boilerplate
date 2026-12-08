@@ -58,6 +58,8 @@ func Test_retention(t *testing.T) {
 			"s3api put-object --bucket " + landingBucket + " --key " + probeKey + " --body " + filepath.Join(work, probeFile) + tail,
 		}, h.aws.Calls)
 		assert.Equal(t, "replica-test probe\n", string(h.fs.Files[filepath.Join(work, probeFile)]))
+		assert.Equal(t, []string{"s3api", "list-objects-v2", "--bucket", vaultBucket, "--max-keys", "1", "--endpoint-url", httpEndpoint, "--region", region, "--output", "json"}, h.aws.CallArgs[2])
+		assert.Equal(t, []string{"s3api", "put-object", "--bucket", landingBucket, "--key", probeKey, "--body", filepath.Join(work, probeFile), "--region", region, "--output", "json"}, h.aws.CallArgs[7])
 	})
 
 	for name, c := range map[string]struct {

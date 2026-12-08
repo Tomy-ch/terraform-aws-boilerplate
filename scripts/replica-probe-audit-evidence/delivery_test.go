@@ -80,6 +80,25 @@ func wantDeliveryCalls() []string {
 	}
 }
 
+// wantWeakeningArgs は、保持を弱める5つの要求の、引数の列（境界つき）。
+func wantWeakeningArgs() [][]string {
+	on := []string{"--bucket", vaultBucket, "--key", objectKey, "--version-id", versionID}
+	end := []string{"--region", region, "--output", "json"}
+	call := func(op string, extra ...string) []string {
+		args := append([]string{"s3api", op}, on...)
+
+		return append(append(args, extra...), end...)
+	}
+
+	return [][]string{
+		call("put-object-legal-hold", "--legal-hold", "Status=OFF"),
+		call("put-object-retention", "--retention", `{"Mode":"GOVERNANCE","RetainUntilDate":"`+extendedUntil+`"}`),
+		call("delete-object"),
+		call("delete-object", "--bypass-governance-retention"),
+		call("put-object-retention", "--retention", `{"Mode":"COMPLIANCE","RetainUntilDate":"`+readUntilUTC+`"}`),
+	}
+}
+
 func Test_delivery(t *testing.T) {
 	t.Parallel()
 
@@ -97,6 +116,9 @@ func Test_delivery(t *testing.T) {
 		assert.Equal(t, 7, strings.Count(out, "✅"))
 		assert.NotContains(t, out, "⚠️")
 		assert.Equal(t, wantCalls, h.aws.Calls)
+		assert.Equal(t, []string{"s3api", "list-object-versions", "--bucket", vaultBucket, "--prefix", prefix, "--max-items", "10", "--region", region, "--output", "json"}, h.aws.CallArgs[0])
+		assert.Equal(t, []string{"s3api", "get-object-retention", "--bucket", vaultBucket, "--key", objectKey, "--version-id", versionID, "--region", region, "--output", "json"}, h.aws.CallArgs[1])
+		assert.Equal(t, wantWeakeningArgs(), h.aws.CallArgs[2:])
 		assert.Empty(t, c.slept)
 	})
 
@@ -584,6 +606,7 @@ func Test_denyWeakening(t *testing.T) {
 		require.NoError(t, s.Report.Result())
 		assert.Equal(t, 5, s.Report.Checks())
 		assert.Equal(t, wantDeliveryCalls()[2:], h.aws.Calls)
+		assert.Equal(t, wantWeakeningArgs(), h.aws.CallArgs)
 		assert.NotContains(t, out.String(), "⚠️")
 	})
 

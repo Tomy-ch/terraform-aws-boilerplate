@@ -2,6 +2,7 @@
   "usecase": "audit-evidence",
   "name_prefix": "itae",
   "project_max_length": 13,
+  "fixture_vars": ["permissions_boundary_arn"],
   "kinds": {
     "s3-bucket": {
       "names": [
