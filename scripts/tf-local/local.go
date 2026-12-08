@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/toolrun"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/workdir"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
@@ -269,7 +270,7 @@ func localPrepare(args []string, d deps, stderr io.Writer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	bucket, err := bucketName(*project, *env, "tfstate", account, region)
+	bucket, err := bucketName(*project, *env, tfoutput.BucketState, account, region)
 	if err != nil {
 		return "", err
 	}
