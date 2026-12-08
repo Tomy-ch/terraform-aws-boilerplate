@@ -504,6 +504,9 @@ locals {
   # 組織の trail（決定13・18）。trail は管理アカウントが所有し、委任管理者の要求で評価される ARN のアカウントが公式の文書に無いので、
   # アカウントの位置だけを `*` にする。名前は audit-evidence の公開契約。
   organization_trail_arn = "arn:${data.aws_partition.current.partition}:cloudtrail:${data.aws_region.current.region}:*:trail/${trimsuffix(var.name_prefix, "-${var.env}")}-organization"
+  # GuardDuty の finding の通知（決定13）。provider の region の1リージョンに置き、名前は security-tooling/ADR-0201 決定1 が決める。
+  finding_notification_rule_arn  = "arn:${data.aws_partition.current.partition}:events:${local.regional_arn_suffix}:rule/${var.name_prefix}-sec-guardduty"
+  finding_notification_queue_arn = "arn:${data.aws_partition.current.partition}:sqs:${local.regional_arn_suffix}:${var.name_prefix}-sec-guardduty-dlq"
   # trail の削除・logging の停止・selector と tag の書き込みは与えない（決定18）。CloudTrail が引き受ける role は inline policy
   # だけを持つので、customer managed policy の書き込みを置かない。
   security_tooling_manage_statements = concat(
@@ -513,10 +516,29 @@ locals {
     [for a in ["organizations:ListAccounts", "organizations:ListAWSServiceAccessForOrganization"] : { Sid = replace(title(replace(a, ":", " ")), " ", ""), Effect = "Allow", Action = a, Resource = "*" }],
     [{ Sid = "ReadCloudTrailServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "${local.iam_arn_prefix}:role/aws-service-role/cloudtrail.amazonaws.com/AWSServiceRoleForCloudTrail" }],
     flatten([for k, s in local.usecase_iam_statements : [s.manage_roles, s.pass_roles] if k == "security-tooling"]),
+    [
+      { Sid = "ManageFindingNotificationRule", Effect = "Allow", Action = ["events:DeleteRule", "events:PutRule", "events:RemoveTargets"], Resource = local.finding_notification_rule_arn },
+      # events:TargetArn は ARN の配列で、dead-letter queue の ARN を含まない（Service Authorization Reference）。target を
+      # Topic の1つに限り、キーの無い要求を許さない。
+      {
+        Sid      = "PutFindingNotificationTarget"
+        Effect   = "Allow"
+        Action   = "events:PutTargets"
+        Resource = local.finding_notification_rule_arn
+        Condition = {
+          "ForAllValues:ArnEquals" = { "events:TargetArn" = ["arn:${data.aws_partition.current.partition}:sns:${local.regional_arn_suffix}:${var.name_prefix}-ops-notification"] }
+          Null                     = { "events:TargetArn" = "false" }
+        }
+      },
+      # message の読み・削除・移動・送信と、queue の権限と tag の書き込みは与えない（security-tooling/ADR-0201 決定1）。
+      { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = local.finding_notification_queue_arn },
+    ],
   )
   security_tooling_read_statements = [
     { Sid = "ReadOrganizationTrail", Effect = "Allow", Action = ["cloudtrail:GetTrailStatus", "cloudtrail:ListTags"], Resource = local.organization_trail_arn },
     { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
+    { Sid = "ReadFindingNotificationRule", Effect = "Allow", Action = ["events:DescribeRule", "events:ListTagsForResource", "events:ListTargetsByRule"], Resource = local.finding_notification_rule_arn },
+    { Sid = "ReadFindingNotificationQueue", Effect = "Allow", Action = ["sqs:GetQueueAttributes", "sqs:ListQueueTags"], Resource = local.finding_notification_queue_arn },
   ]
 
   # Config の受けの Bucket の複製のルール（決定13）。受けの Bucket と複製の role の名前は audit-evidence/ADR-0106 決定1・4 が決める。
