@@ -31,8 +31,9 @@ type Identity int
 const (
 	// ByName は、名前の形で見分ける種類。
 	ByName Identity = iota + 1
-	// ByID は、作成の時点で ID が決まる種類。usecase と run の tag と、記録の ID で見分ける。
-	ByID
+	// ByKey は、KMS の鍵。作成の時点で ID が決まり、usecase と run の tag と、記録の ARN と ID で見分ける。宣言は keys を
+	// 持ち、destroy の後の期待残存（削除待ちの状態と予定日の窓）を residue に書く。この3つは鍵だけの規則で、ほかの見分け方に広げない。
+	ByKey
 )
 
 // Kind は、複製の資源の種類です。
@@ -60,7 +61,7 @@ var kinds = []Kind{
 			return project + `-` + names + `-[0-9]{12}-` + region + `-an`
 		},
 	},
-	{Name: "kms-key", Identity: ByID, Deletes: []string{DeleteSchedule, DeleteNone}},
+	{Name: "kms-key", Identity: ByKey, Deletes: []string{DeleteSchedule, DeleteNone}},
 	{
 		Name: "kms-alias", Identity: ByName, Deletes: []string{DeleteNuke, DeleteNone}, lead: "alias/",
 		form: func(project, names, _ string) string { return `alias/` + project + `-` + names },
@@ -102,7 +103,7 @@ func LookupKind(name string) (Kind, bool) {
 }
 
 // Form は、名前で見分ける種類の、複製の名前の形を返します。projectPattern は複製の project の正規表現の断片、names は
-// `<複製の project>-` の後ろ（字面。Token の種類は AccountRegionToken を1つ持てる）、region は字面。names が空か、ID で見分ける種類なら nil を返す。
+// `<複製の project>-` の後ろ（字面。Token の種類は AccountRegionToken を1つ持てる）、region は字面。names が空か、名前で見分けない種類なら nil を返す。
 func (k Kind) Form(projectPattern string, names []string, region string) *regexp.Regexp {
 	if k.form == nil || len(names) == 0 {
 		return nil

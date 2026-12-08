@@ -21,12 +21,27 @@ import (
 const repo = "/repo"
 
 // otherDeclJSON は、接頭辞 itzz の、Bucket 1つだけを作る usecase の宣言。
-const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_length":16,
+const otherDeclJSON = `{"usecase":"other","name_prefix":"itzz","project_max_length":16,"fixture_vars":[],
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-other","output":"bucket_name"}],"delete":"none"}},
 "residue":[],"probes":["check"],"destroy":["clean"]}`
 
 func fixturePath(usecase string) string {
 	return filepath.Join(repo, "usecases", usecase, "tests", "integration", "replica", "outputs.tf")
+}
+
+func variablesPath(usecase string) string {
+	return filepath.Join(filepath.Dir(fixturePath(usecase)), "variables.tf")
+}
+
+// variablesTF は、names の variable を宣言する fixture の .tf。
+func variablesTF(names ...string) []byte {
+	var b strings.Builder
+
+	for _, n := range names {
+		b.WriteString("variable \"" + n + "\" {\n  type = string\n}\n\n")
+	}
+
+	return []byte(b.String())
 }
 
 // outputsTF は、names の output を宣言する fixture の .tf。
@@ -66,6 +81,7 @@ func declarationsRepo(t *testing.T) *harness {
 	h := newHarness(t, nil)
 	h.fs.Files[filepath.Join(repo, declarationsDir, "state-backend.json")] = []byte(declJSON)
 	h.fs.Files[fixturePath("state-backend")] = stateBackendOutputs()
+	h.fs.Files[variablesPath("state-backend")] = variablesTF("project", "integration_role_arn", "permissions_boundary_arn")
 	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"}}}}}`)
 	h.fs.Files[filepath.Join(repo, pendingFile)] = []byte("[]\n")
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend"), nil }
@@ -108,6 +124,7 @@ func probeLines(usecase string, steps ...string) string {
 func withOther(h *harness) {
 	h.fs.Files[filepath.Join(repo, declarationsDir, "other.json")] = []byte(otherDeclJSON)
 	h.fs.Files[fixturePath("other")] = outputsTF("region", "bucket_name")
+	h.fs.Files[variablesPath("other")] = variablesTF("project")
 	h.fs.Files[filepath.Join(repo, policyDeclFile)] = []byte(`{"policy_plan":{"deployment_identity":{"replica_usecases":{"state-backend":{"prefix":"itsb"},"other":{"prefix":"itzz"}}}}}`)
 	h.d.ciEntries = func(string) ([]cientry.Entry, error) {
 		return append(entries("state-backend"), cientry.Entry{Kind: cientry.Kind{Name: cientry.Test}, Env: "sandbox", Usecase: "other"}), nil
@@ -116,7 +133,7 @@ func withOther(h *harness) {
 	h.fs.Files[probeMain("other")] = []byte("package main\n")
 }
 
-const pinned = "❌ state-backend の宣言が、driver の持つ値（project の上限 16、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う\n"
+const pinned = "❌ state-backend の宣言が、driver の持つ値（project の上限 16、fixture の入力 2、Bucket 3・鍵 2・alias 2・role 4 とその消し方、鍵の期待残存、検証の3段、destroy の3段）と違う\n"
 
 // emptyDir は、dir を、在るが file を持たない directory として読ませる。
 func emptyDir(h *harness, dir string) {
@@ -290,6 +307,8 @@ func Test_job_declarations(t *testing.T) {
 		"期待残存の窓を 72 時間にした":      swap(`"tolerance_hours":24`, `"tolerance_hours":72`),
 		"期待残存の日数を 7 にした":        swap(`"deletion_after_days":30`, `"deletion_after_days":7`),
 		"role を5つにした":           swap(`{"name":"sandbox-ci-unlock"}]`, `{"name":"sandbox-ci-unlock"},{"name":"sandbox-ci-apply"}]`),
+		"fixture の入力を空にした":      swap(`"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, `"fixture_vars":[]`),
+		"fixture の入力を1つにした":     swap(`"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, `"fixture_vars":["integration_role_arn"]`),
 	} {
 		t.Run("state-backend の宣言の"+name+"なら、その行を出して 1", func(t *testing.T) {
 			t.Parallel()
@@ -314,6 +333,12 @@ func Test_job_declarations(t *testing.T) {
 		"fixture が region の output を宣言していない": {func(h *harness) {
 			h.fs.Files[fixturePath("state-backend")] = bytes.Replace(stateBackendOutputs(), []byte(`output "region" {`), []byte(`output "aws_region" {`), 1)
 		}, "❌ 宣言が名指す output を、検証の fixture が宣言していない: state-backend\n"},
+		"fixture が、宣言の fixture_vars に無い variable を宣言している": {func(h *harness) {
+			h.fs.Files[variablesPath("state-backend")] = variablesTF("project", "integration_role_arn", "permissions_boundary_arn", "env")
+		}, "❌ 検証の fixture が、project と宣言の fixture_vars のほかの variable を宣言している: state-backend\n"},
+		"fixture が、宣言の fixture_vars の variable を1つ宣言していない": {func(h *harness) {
+			h.fs.Files[variablesPath("state-backend")] = variablesTF("project", "integration_role_arn")
+		}, "❌ project か、宣言の fixture_vars の variable を、検証の fixture が宣言していない: state-backend\n"},
 		"fixture の .tf を読めない": {func(h *harness) { h.fs.FailRead[fixturePath("state-backend")] = true },
 			"❌ usecase の検証の fixture の .tf を読めない: state-backend\n"},
 		"掃除の入口だけが余る": {func(h *harness) {
@@ -361,7 +386,10 @@ func Test_job_declarations(t *testing.T) {
 		"宣言の無い usecase の入口": {func(h *harness) {
 			h.d.ciEntries = func(string) ([]cientry.Entry, error) { return entries("state-backend", "other"), nil }
 		}, "❌ 宣言の usecase の集合が、ci.mk の ci-test-<env>-<usecase> の入口の usecase と違う\n"},
-		"fixture の無い usecase": {func(h *harness) { delete(h.fs.Files, fixturePath("state-backend")) },
+		"fixture の無い usecase": {func(h *harness) {
+			delete(h.fs.Files, fixturePath("state-backend"))
+			delete(h.fs.Files, variablesPath("state-backend"))
+		},
 			"❌ usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い: state-backend\n"},
 		"state-backend のほかの usecase が、版を消す3段を宣言": {func(h *harness) {
 			withOther(h)
@@ -511,6 +539,79 @@ func Test_job_checkFixture(t *testing.T) {
 		})
 	}
 
+	const (
+		surplus = "❌ 検証の fixture が、project と宣言の fixture_vars のほかの variable を宣言している: state-backend\n"
+		missing = "❌ project か、宣言の fixture_vars の variable を、検証の fixture が宣言していない: state-backend\n"
+	)
+
+	for name, c := range map[string]struct {
+		variables []string
+		want      string
+	}{
+		"1つ多い": {[]string{"project", "integration_role_arn", "permissions_boundary_arn", "env"}, surplus},
+		"宣言の fixture_vars の1つが少ない": {[]string{"project", "permissions_boundary_arn"}, missing},
+		"project が無い":              {[]string{"integration_role_arn", "permissions_boundary_arn"}, missing},
+		"1つも無い":                    {nil, missing},
+		"1つ少なく、別の1つが多い":            {[]string{"project", "integration_role_arn", "env"}, missing},
+	} {
+		t.Run("fixture の variable が"+name+"なら NG", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			h.fs.Files[variablesPath("state-backend")] = variablesTF(c.variables...)
+
+			assert.Equal(t, c.want, check(h, testDecl(t)))
+		})
+	}
+
+	t.Run("fixture_vars が空の宣言は、project だけの fixture を受け、ほかの variable を持つ fixture を NG にする", func(t *testing.T) {
+		t.Parallel()
+
+		d, err := readDeclaration(func(string) ([]byte, error) { return []byte(otherDeclJSON), nil }, "other.json")
+		require.NoError(t, err)
+
+		h := declarationsRepo(t)
+		withOther(h)
+		assert.Empty(t, check(h, d))
+
+		h.fs.Files[variablesPath("other")] = variablesTF("project", "integration_role_arn")
+		assert.Equal(t, "❌ 検証の fixture が、project と宣言の fixture_vars のほかの variable を宣言している: other\n", check(h, d))
+	})
+
+	t.Run("variable は、複数の .tf に分かれていてもよい", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.Files[variablesPath("state-backend")] = variablesTF("project")
+		h.fs.Files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "main.tf")] = variablesTF("integration_role_arn", "permissions_boundary_arn")
+
+		assert.Empty(t, check(h, testDecl(t)))
+	})
+
+	for name, block := range map[string]string{
+		"入れ子の variable":       "locals {}\nmodule \"m\" {\n  variable \"env\" {\n  }\n}\n",
+		"label が2つの variable": "variable \"env\" \"x\" {\n}\n",
+		"コメントの中の variable":    "# variable \"env\" {\n# }\n",
+	} {
+		t.Run(name+"は数えない", func(t *testing.T) {
+			t.Parallel()
+
+			h := declarationsRepo(t)
+			h.fs.Files[variablesPath("state-backend")] = append(variablesTF("project", "integration_role_arn", "permissions_boundary_arn"), []byte(block)...)
+
+			assert.Empty(t, check(h, testDecl(t)))
+		})
+	}
+
+	t.Run("Terraform が読まない file の variable は数えない", func(t *testing.T) {
+		t.Parallel()
+
+		h := declarationsRepo(t)
+		h.fs.Files[filepath.Join(filepath.Dir(fixturePath("state-backend")), "variables.tf.bak")] = variablesTF("env")
+
+		assert.Empty(t, check(h, testDecl(t)))
+	})
+
 	t.Run("解釈できない .tf が在れば NG", func(t *testing.T) {
 		t.Parallel()
 
@@ -525,6 +626,7 @@ func Test_job_checkFixture(t *testing.T) {
 
 		h := declarationsRepo(t)
 		delete(h.fs.Files, fixturePath("state-backend"))
+		delete(h.fs.Files, variablesPath("state-backend"))
 
 		assert.Contains(t, check(h, testDecl(t)), "❌ usecase の検証の fixture（usecases/<usecase>/tests/integration/replica）が無い")
 	})
@@ -577,6 +679,37 @@ func Test_job_checkDeclaration(t *testing.T) {
 		d.ProjectMaxLength = 64
 
 		assert.Empty(t, check(h, d))
+	})
+}
+
+func Test_sameSet(t *testing.T) {
+	t.Parallel()
+
+	for name, c := range map[string]struct {
+		a, b []string
+		want bool
+	}{
+		"同じ順":       {[]string{"a", "b"}, []string{"a", "b"}, true},
+		"逆の順":       {[]string{"a", "b"}, []string{"b", "a"}, true},
+		"両方が空":      {[]string{}, nil, true},
+		"片方が1つ少ない":  {[]string{"a", "b"}, []string{"a"}, false},
+		"同じ数で1つが違う": {[]string{"a", "b"}, []string{"a", "c"}, false},
+		"片方が空":      {[]string{"a"}, []string{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, sameSet(c.a, c.b))
+		})
+	}
+
+	t.Run("引数の順を変えない", func(t *testing.T) {
+		t.Parallel()
+
+		a := []string{"b", "a"}
+		sameSet(a, []string{"a", "b"})
+
+		assert.Equal(t, []string{"b", "a"}, a)
 	})
 }
 
@@ -942,7 +1075,7 @@ func Test_job_checkEntries(t *testing.T) {
 		t.Helper()
 
 		d, err := readDeclaration(func(string) ([]byte, error) {
-			return []byte(`{"usecase":"keyed","name_prefix":"itky","project_max_length":16,
+			return []byte(`{"usecase":"keyed","name_prefix":"itky","project_max_length":16,"fixture_vars":[],
 "kinds":{"kms-key":{"keys":[{"arn_output":"key_arn","id_output":"key_id"}],"delete":"schedule"}},
 "residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],
 "probes":["check"],"destroy":["clean"]}`), nil

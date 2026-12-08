@@ -25,6 +25,19 @@ const (
 	StepResidue         = "residue"
 )
 
+// 宣言の fixture_vars に書ける、fixture の入力の variable の名前。値は検証の role の ARN から driver が組む。
+const (
+	FixtureVarIntegrationRoleARN     = "integration_role_arn"
+	FixtureVarPermissionsBoundaryARN = "permissions_boundary_arn"
+)
+
+var fixtureVarNames = []string{FixtureVarIntegrationRoleARN, FixtureVarPermissionsBoundaryARN}
+
+// FixtureVarNames は、宣言の fixture_vars に書ける名前を、driver が -var を並べる順で返します。
+func FixtureVarNames() []string {
+	return slices.Clone(fixtureVarNames)
+}
+
 var (
 	usecasePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 	prefixPattern  = regexp.MustCompile(`^[a-z]{2,8}$`)
@@ -51,6 +64,9 @@ type Declaration struct {
 	NamePrefix string `json:"name_prefix"`
 	// ProjectMaxLength は、複製の project の長さの上限。
 	ProjectMaxLength int `json:"project_max_length"`
+	// FixtureVars は、fixture が project のほかに受ける variable の名前（FixtureVarNames の部分集合）。欄は省けず、
+	// 受けない usecase は空の配列を書く。nil は、欄の欠けか null を表す（空の配列と混ぜない）。
+	FixtureVars []string `json:"fixture_vars"`
 	// Kinds は、fixture が作る資源の種類。宣言した種類は、正の対照・残存の照合・掃除の照合のすべてが数える。
 	Kinds   map[string]KindDecl `json:"kinds"`
 	Residue []Residue           `json:"residue"`
@@ -60,7 +76,7 @@ type Declaration struct {
 	Destroy []string `json:"destroy"`
 }
 
-// KindDecl は、1つの種類の宣言です。名前で見分ける種類は Names、ID で見分ける種類は Keys を持つ。
+// KindDecl は、1つの種類の宣言です。名前で見分ける種類（ByName）は Names、鍵（ByKey）は Keys を持つ。
 type KindDecl struct {
 	Names []Name `json:"names,omitempty"`
 	// NamesOutput は、Names の全部を1つの値（値が文字列の map）で返す fixture の output の名前。
@@ -129,6 +145,10 @@ func (d Declaration) invalid() string {
 		return "kinds が空です（正の対照が何も見ません）"
 	}
 
+	if reason := d.invalidFixtureVars(); reason != "" {
+		return reason
+	}
+
 	outputs := []string{"region"}
 
 	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
@@ -190,7 +210,7 @@ func (d Declaration) Deletes() bool {
 func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	var outputs []string
 
-	if k.Identity == ByID {
+	if k.Identity == ByKey {
 		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) < 1 || len(kd.Keys) > 99 {
 			return nil, "keys（1 から 99。names は書けません）"
 		}
@@ -250,6 +270,25 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	return outputs, ""
 }
 
+// invalidFixtureVars は、fixture_vars が、欠けるか、FixtureVarNames の外の名前か重なりを持つ理由を返します。
+func (d Declaration) invalidFixtureVars() string {
+	if d.FixtureVars == nil {
+		return "fixture_vars がありません（fixture が project だけを受けるなら、空の配列を書きます）"
+	}
+
+	for _, name := range d.FixtureVars {
+		if !slices.Contains(fixtureVarNames, name) {
+			return "fixture_vars に、書ける名前でないものが在ります"
+		}
+	}
+
+	if duplicated(d.FixtureVars) {
+		return "fixture_vars（重なり）"
+	}
+
+	return ""
+}
+
 func (d Declaration) invalidResidue() string {
 	seen := map[string]bool{}
 
@@ -257,7 +296,7 @@ func (d Declaration) invalidResidue() string {
 		k, _ := LookupKind(r.Kind)
 
 		switch {
-		case k.Identity != ByID || seen[r.Kind]:
+		case k.Identity != ByKey || seen[r.Kind]:
 			return "residue の kind（宣言した、ID で見分ける種類を1つずつ）"
 		case r.State != "PendingDeletion":
 			// destroy の後の鍵が取れる状態は削除待ちだけで、ほかの状態を期待残存にすると、消えていない鍵を通す。
@@ -275,9 +314,9 @@ func (d Declaration) invalidResidue() string {
 		seen[r.Kind] = true
 	}
 
-	// ID で見分ける種類は、destroy の後の期待残存を、消し方に依らず宣言する（残存の照合が、その状態と窓で照らす）。
+	// 鍵（ByKey）は、destroy の後の期待残存を、消し方に依らず宣言する（残存の照合が、その状態と窓で照らす）。
 	for _, k := range Kinds() {
-		if _, declared := d.Kinds[k.Name]; declared && k.Identity == ByID && !seen[k.Name] {
+		if _, declared := d.Kinds[k.Name]; declared && k.Identity == ByKey && !seen[k.Name] {
 			return "residue に " + k.Name + " がありません"
 		}
 	}
@@ -319,7 +358,7 @@ func (d Declaration) DestroysVersions() bool {
 	return len(d.Destroy) == 3
 }
 
-// Count は、宣言が kind の種類に数える資源の数（名前で見分ける種類は名前の数、ID で見分ける種類は鍵の数）を返します。
+// Count は、宣言が kind の種類に数える資源の数（名前で見分ける種類は名前の数、鍵は keys の数）を返します。
 // 宣言に無い種類は 0。
 func (d Declaration) Count(kind string) int {
 	return len(d.Kinds[kind].Names) + len(d.Kinds[kind].Keys)
@@ -370,7 +409,7 @@ func (d Declaration) RunPattern() *regexp.Regexp {
 	return regexp.MustCompile(`^` + d.ProjectPattern() + `$`)
 }
 
-// Form は、kind の種類の、どの run のものでもよい複製の名前の形を返します。宣言に無いか、ID で見分ける種類なら nil。
+// Form は、kind の種類の、どの run のものでもよい複製の名前の形を返します。宣言に無いか、名前で見分けない種類なら nil。
 func (d Declaration) Form(kind, region string) *regexp.Regexp {
 	k, _ := LookupKind(kind)
 

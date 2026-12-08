@@ -13,6 +13,7 @@ const validJSON = `{
 "usecase": "state-backend",
 "name_prefix": "itsb",
 "project_max_length": 16,
+"fixture_vars": ["integration_role_arn", "permissions_boundary_arn"],
 "kinds": {
 "s3-bucket": {"names": [
 {"name": "sandbox-tfstate", "output": "state_bucket_name"},
@@ -220,6 +221,85 @@ func TestDeclaration_invalid(t *testing.T) {
 		d.Kinds = map[string]KindDecl{}
 
 		assert.Contains(t, d.invalid(), "kinds が空")
+	})
+}
+
+func TestFixtureVarNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("書ける名前を、driver が -var を並べる順で返す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, []string{"integration_role_arn", "permissions_boundary_arn"}, FixtureVarNames())
+	})
+
+	t.Run("返り値を書き換えても、書ける名前は変わらない", func(t *testing.T) {
+		t.Parallel()
+
+		FixtureVarNames()[0] = "x"
+
+		assert.Equal(t, FixtureVarIntegrationRoleARN, FixtureVarNames()[0])
+	})
+}
+
+func TestDeclaration_invalidFixtureVars(t *testing.T) {
+	t.Parallel()
+
+	const vars = `"fixture_vars": ["integration_role_arn", "permissions_boundary_arn"],`
+
+	for name, c := range map[string]struct {
+		field string
+		want  []string
+	}{
+		"空の配列": {`"fixture_vars": [],`, []string{}},
+		"1つだけ": {`"fixture_vars": ["permissions_boundary_arn"],`, []string{"permissions_boundary_arn"}},
+		"2つ":   {vars, []string{"integration_role_arn", "permissions_boundary_arn"}},
+		"書ける名前の順と逆の2つ": {
+			`"fixture_vars": ["permissions_boundary_arn", "integration_role_arn"],`, []string{"permissions_boundary_arn", "integration_role_arn"},
+		},
+	} {
+		t.Run(name+"を受ける", func(t *testing.T) {
+			t.Parallel()
+
+			d, err := read(t, replaced(t, vars, c.field))
+			require.NoError(t, err)
+			assert.Equal(t, c.want, d.FixtureVars)
+			assert.NotNil(t, d.FixtureVars)
+		})
+	}
+
+	for name, c := range map[string]struct{ field, reason string }{
+		"欄の欠け":     {``, "fixture_vars がありません"},
+		"null":     {`"fixture_vars": null,`, "fixture_vars がありません"},
+		"集合の外の名前":  {`"fixture_vars": ["integration_role_arn", "project"],`, "書ける名前でないもの"},
+		"空文字の名前":   {`"fixture_vars": [""],`, "書ける名前でないもの"},
+		"重なり":      {`"fixture_vars": ["integration_role_arn", "integration_role_arn"],`, "fixture_vars（重なり）"},
+		"配列でない値":   {`"fixture_vars": "integration_role_arn",`, ""},
+		"文字列でない要素": {`"fixture_vars": [1],`, ""},
+		"要素が null": {`"fixture_vars": [null],`, "書ける名前でないもの"},
+	} {
+		t.Run(name+"なら ErrDeclaration", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := read(t, replaced(t, vars, c.field))
+			require.ErrorIs(t, err, ErrDeclaration)
+			assert.ErrorContains(t, err, c.reason)
+		})
+	}
+
+	t.Run("集合の外の名前を、理由に写さない", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := read(t, replaced(t, vars, `"fixture_vars": ["secret_name"],`))
+		require.ErrorIs(t, err, ErrDeclaration)
+		assert.NotContains(t, err.Error(), "secret")
+	})
+
+	t.Run("零値の宣言は、欄の欠けと同じ理由", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Contains(t, Declaration{}.invalidFixtureVars(), "fixture_vars がありません")
+		assert.Empty(t, Declaration{FixtureVars: []string{}}.invalidFixtureVars())
 	})
 }
 
@@ -647,6 +727,7 @@ const noDeleteJSON = `{
 "usecase": "audit-evidence",
 "name_prefix": "itae",
 "project_max_length": 16,
+"fixture_vars": [],
 "kinds": {
 "s3-bucket": {"names": [{"name": "sandbox-audit", "output": "bucket_name"}], "delete": "none"},
 "log-group": {"names": [{"name": "sandbox-audit-access-log", "output": "log_group_name"}], "delete": "none"},

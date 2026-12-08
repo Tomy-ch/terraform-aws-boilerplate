@@ -15,3 +15,5 @@ var (
 )
 
 func (a Args) Invalid() string { return a.invalid() }
+
+func (t Tool) Only(env Env) Env { return t.only(env) }

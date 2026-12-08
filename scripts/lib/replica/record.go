@@ -18,6 +18,7 @@ import (
 // RecordFile は、apply が書く記録の、作業ディレクトリからの相対の名前。
 const RecordFile = "record.json"
 
+// keyKind は、鍵（ByKey）の種類の公開の語。記録は、この種類にだけ ARN を持ち、ID を outputs に持つ。
 const keyKind = "kms-key"
 
 var (
@@ -101,6 +102,11 @@ func (rec Record) invalid(run string, d Declaration) string {
 
 				outputs++
 			}
+		}
+
+		// ARN と ID の形と、2つの output の突き合わせは、鍵（ByKey）だけの規則。
+		if k.Identity != ByKey {
+			continue
 		}
 
 		seen := map[string]bool{}
@@ -225,6 +231,10 @@ func RecordFromOutputs(raw []byte, run string, d Declaration) (Record, error) {
 			}
 
 			rec.Resources[kind] = append(rec.Resources[kind], listed[i])
+		}
+
+		if k.Identity != ByKey {
+			continue
 		}
 
 		for _, key := range kd.Keys {

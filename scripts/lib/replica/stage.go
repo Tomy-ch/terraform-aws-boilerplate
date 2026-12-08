@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfexec"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -29,10 +30,39 @@ var (
 // stepFlags は、段が足せる flag（共通の -decl・-run・-work のほか）。
 var stepFlags = []string{"region", "resident", "fixture"}
 
+// Tool は、1つの段が起動する道具。
+type Tool string
+
+// Step.Tool に書ける値。
+const (
+	ToolTerraform Tool = "terraform"
+	ToolAWS       Tool = "aws"
+)
+
+// only は、env の、t でない道具の口を、何も起動せずに ErrPrecondition を返すものに差し替えて返します。t が2つの値の
+// どちらでもなければ、両方の口を塞ぐ。
+func (t Tool) only(env Env) Env {
+	if t != ToolAWS {
+		env.AWS = func(...string) ([]byte, error) {
+			return nil, xerrors.Wrap(ErrPrecondition, "この段の道具は aws でない")
+		}
+	}
+
+	if t != ToolTerraform {
+		env.Terraform = func(string, string, ...string) ([]byte, int, error) {
+			return nil, 0, xerrors.Wrap(ErrPrecondition, "この段の道具は terraform でない")
+		}
+	}
+
+	return env
+}
+
 // Step は、usecase の検証の中身（probe）の1つの段。Flags は、共通の -decl・-run・-work に足す flag の名前（region・
-// resident・fixture）。ここに無い flag を渡した起動は ErrUsage にする。
+// resident・fixture）。ここに無い flag を渡した起動は ErrUsage にする。Tool は、段が起動する道具で、1つの段は terraform か
+// aws のどちらか一方だけを起動する（ADR-0702 決定24）。Run が受ける Stage の Env は、他方の口が塞がっている。
 type Step struct {
 	Flags []string
+	Tool  Tool
 	Run   func(*Stage) error
 }
 
@@ -95,6 +125,47 @@ func (s *Stage) Record() (Record, error) {
 // Terraform は、terraform を dir で、TF_DATA_DIR を作業ディレクトリの下の data にして起動します（Terraform を見よ）。
 func (s *Stage) Terraform(dir, data string, stream bool, args ...string) ([]byte, error) {
 	return Terraform(s.Env.Terraform, s.Report, s.Args.Work, dir, data, stream, args...)
+}
+
+// FixtureOpts は、Stage.FixtureTerraform が、サブコマンドの直後に足す引数の指定。
+type FixtureOpts struct {
+	// State は、`-state=<作業ディレクトリ>/<FixtureState>` を足す。
+	State bool
+	// Vars は、driver が fixture へ渡すのと同じ `-var` を足す。
+	Vars bool
+}
+
+// FixtureTerraform は、検証の fixture（段の -fixture）で、driver の apply と同じ TF_DATA_DIR（作業ディレクトリの下の
+// FixtureData）で terraform を起動し、stdout と終了コードを返します。args の最初はサブコマンドで、opts の引数をその直後に足す。
+//
+// 0 でない終了を error にしない（`plan -detailed-exitcode` の 2 は呼び手が読む）。error を返すのは、起動できなかったときと、
+// 前提が無く何も起動しなかったとき（ErrPrecondition）だけ。前提は、段が -fixture を宣言していること、args がサブコマンドを
+// 持つこと、opts.Vars なら宣言の fixture_vars が空であること（その値は検証の role の ARN から組み、段は ARN を持たない）。
+// 出力は公開の面へ出さない。出す行は、呼び手が TFErrors・DiagFields・ExitFields で組む。
+//
+// `-state` は保存した plan に入らないので、plan を保存する起動と、その plan の apply の両方に State が要る。`show` は
+// `-state` を受けない。
+func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int, error) {
+	switch {
+	case s.Args.Fixture == "":
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "段が -fixture を宣言していない")
+	case len(args) == 0:
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "terraform のサブコマンドが無い")
+	case opts.Vars && len(s.Decl.FixtureVars) > 0:
+		return nil, 0, xerrors.Wrap(ErrPrecondition, "宣言の fixture_vars の値を、段は組めない")
+	}
+
+	var extra []string
+
+	if opts.State {
+		extra = append(extra, "-state="+filepath.Join(s.Args.Work, FixtureState))
+	}
+
+	if opts.Vars {
+		extra = append(extra, "-var=project="+s.Args.Run)
+	}
+
+	return s.Env.Terraform(s.Args.Fixture, tfexec.DataDir(s.Args.Work, FixtureData), slices.Concat(args[:1], extra, args[1:])...)
 }
 
 // Main は、argv の段を1つ実行し、終了コード（0 合う・1 合わない・2 判定できない）を返します。
@@ -166,7 +237,7 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 		return args, xerrors.Wrap(ErrUsage, "-resident が複製の接頭辞で始まります")
 	}
 
-	s := &Stage{Args: args, Decl: decl, Env: env, Report: NewReport(out)}
+	s := &Stage{Args: args, Decl: decl, Env: step.Tool.only(env), Report: NewReport(out)}
 
 	if err := step.Run(s); err != nil {
 		return args, err
@@ -187,7 +258,7 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 // 形に当たらなければ（registered）、どの段も読まない。
 func parseArgs(tool string, steps map[string]Step, argv []string) (Args, Step, error) {
 	if !registered(steps) {
-		return Args{}, Step{}, xerrors.Wrap(ErrUsage, tool+" の段の登録が、段の名前か flag の形に当たりません")
+		return Args{}, Step{}, xerrors.Wrap(ErrUsage, tool+" の段の登録が、段の名前か flag か道具の形に当たりません")
 	}
 
 	if len(argv) == 0 {
@@ -230,10 +301,15 @@ func parseArgs(tool string, steps map[string]Step, argv []string) (Args, Step, e
 }
 
 // registered は、binary の段の登録が形に当たるかを返します。段の名前は宣言の probes と同じ形で（結果の file の名前に使う）、
-// どの use case も名前の決まっている段と重ならず、Run を持ち、Flags は stepFlags の名前だけを持つ。
+// どの use case も名前の決まっている段と重ならず、Run を持ち、Tool は ToolTerraform か ToolAWS で、Flags は stepFlags の
+// 名前だけを持つ。
 func registered(steps map[string]Step) bool {
 	for name, s := range steps {
 		if !probePattern.MatchString(name) || slices.Contains(commonSteps, name) || s.Run == nil {
+			return false
+		}
+
+		if s.Tool != ToolTerraform && s.Tool != ToolAWS {
 			return false
 		}
 

@@ -102,7 +102,7 @@ func TestLookupKind(t *testing.T) {
 
 		k, ok := LookupKind("kms-key")
 		require.True(t, ok)
-		assert.Equal(t, ByID, k.Identity)
+		assert.Equal(t, ByKey, k.Identity)
 		assert.Equal(t, []string{DeleteSchedule, DeleteNone}, k.Deletes)
 	})
 

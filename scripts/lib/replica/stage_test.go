@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -37,19 +39,24 @@ func newStage(t *testing.T, responses map[string]replicatest.Result, steps ...re
 	return s
 }
 
-// probes は、テストの宣言の probes と同じ集合の段。名前 name の段だけが run を呼ぶ。
+// probes は、テストの宣言の probes と同じ集合の、aws の段。名前 name の段だけが run を呼ぶ。
 func probes(name string, flags []string, run func(*replica.Stage) error) map[string]replica.Step {
+	return toolProbes(name, flags, replica.ToolAWS, run)
+}
+
+// toolProbes は、probes の、名前 name の段の道具を tool にしたもの。
+func toolProbes(name string, flags []string, tool replica.Tool, run func(*replica.Stage) error) map[string]replica.Step {
 	steps := map[string]replica.Step{}
 
 	for _, n := range []string{"backend-write", "e2e", "deny"} {
-		steps[n] = replica.Step{Run: func(s *replica.Stage) error {
+		steps[n] = replica.Step{Tool: replica.ToolAWS, Run: func(s *replica.Stage) error {
 			s.Report.OK("確かめた")
 
 			return nil
 		}}
 	}
 
-	steps[name] = replica.Step{Flags: flags, Run: run}
+	steps[name] = replica.Step{Flags: flags, Tool: tool, Run: run}
 
 	return steps
 }
@@ -130,6 +137,241 @@ func TestStage_Record(t *testing.T) {
 
 		_, err = (&replica.Stage{Args: replica.Args{Run: thisRun, Work: work}, Decl: decl, Env: s.env}).Record()
 		require.NoError(t, err)
+	})
+}
+
+func TestTool_only(t *testing.T) {
+	t.Parallel()
+
+	t.Run("terraform の段は、aws の口を呼ぶと、何も起動せず ErrPrecondition で、terraform の口は元のまま", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}},
+			replicatest.TFStep{Dir: fixture, DataDir: work + "/replica", Args: []string{"show"}, Out: "o", Code: 2})
+		env := replica.ToolTerraform.Only(s.env)
+
+		out, err := env.AWS("sts", "get-caller-identity")
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Nil(t, out)
+		assert.Empty(t, s.aws.Calls)
+
+		got, code, err := env.Terraform(fixture, work+"/replica", "show")
+		require.NoError(t, err)
+		assert.Equal(t, "o", string(got))
+		assert.Equal(t, 2, code)
+	})
+
+	t.Run("aws の段は、terraform の口を呼ぶと、何も起動せず ErrPrecondition で、aws の口は元のまま", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}})
+		env := replica.ToolAWS.Only(s.env)
+
+		out, code, err := env.Terraform(fixture, work+"/replica", "apply", "-auto-approve")
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Nil(t, out)
+		assert.Zero(t, code)
+		assert.Zero(t, s.tf.Used())
+
+		got, err := env.AWS("sts", "get-caller-identity")
+		require.NoError(t, err)
+		assert.Equal(t, "{}", string(got))
+		assert.Equal(t, []string{"sts get-caller-identity"}, s.aws.Calls)
+	})
+
+	for _, tool := range []replica.Tool{"", "AWS", "terraform,aws"} {
+		t.Run("2つの値のどちらでもない道具（"+string(tool)+"）は、両方の口を塞ぐ", func(t *testing.T) {
+			t.Parallel()
+
+			s := newStage(t, nil)
+			env := tool.Only(s.env)
+
+			_, err := env.AWS("sts", "get-caller-identity")
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+
+			_, _, err = env.Terraform(fixture, work+"/replica", "show")
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+
+			assert.Empty(t, s.aws.Calls)
+			assert.Zero(t, s.tf.Used())
+		})
+	}
+
+	t.Run("道具でない口と、渡した Env は変えない", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}})
+		env := replica.ToolTerraform.Only(s.env)
+
+		assert.Equal(t, s.out, env.Stdout)
+		assert.NotNil(t, env.ReadFile)
+		assert.NotNil(t, env.WriteFile)
+		assert.NotNil(t, env.MkdirAll)
+
+		_, err := s.env.AWS("sts", "get-caller-identity")
+		require.NoError(t, err)
+	})
+}
+
+func TestStage_FixtureTerraform(t *testing.T) {
+	t.Parallel()
+
+	const (
+		dataDir = work + "/replica"
+		state   = "-state=" + work + "/replica.tfstate"
+		project = "-var=project=" + thisRun
+	)
+
+	noVars := func(t *testing.T) replica.Declaration {
+		t.Helper()
+
+		d, err := replica.ReadDeclaration(func(string) ([]byte, error) { return []byte(otherDeclJSON), nil }, "decl.json")
+		require.NoError(t, err)
+		require.Empty(t, d.FixtureVars)
+
+		return d
+	}
+
+	stageOf := func(s *stage, d replica.Declaration, out *bytes.Buffer) *replica.Stage {
+		return &replica.Stage{Args: replica.Args{Run: thisRun, Work: work, Fixture: fixture}, Decl: d, Env: s.env, Report: replica.NewReport(out)}
+	}
+
+	for name, c := range map[string]struct {
+		opts replica.FixtureOpts
+		args []string
+		want []string
+	}{
+		"どちらも無し（show）": {replica.FixtureOpts{}, []string{"show", "-json", "/work/oob.tfplan"}, []string{"show", "-json", "/work/oob.tfplan"}},
+		"State だけ（保存した plan の apply）": {
+			replica.FixtureOpts{State: true}, []string{"apply", "-input=false", "-json", "/work/oob.tfplan"},
+			[]string{"apply", state, "-input=false", "-json", "/work/oob.tfplan"},
+		},
+		"Vars だけ": {replica.FixtureOpts{Vars: true}, []string{"validate", "-json"}, []string{"validate", project, "-json"}},
+		"State と Vars（plan）": {
+			replica.FixtureOpts{State: true, Vars: true}, []string{"plan", "-detailed-exitcode", "-input=false", "-json", "-out=/work/oob.tfplan"},
+			[]string{"plan", state, project, "-detailed-exitcode", "-input=false", "-json", "-out=/work/oob.tfplan"},
+		},
+		"サブコマンドだけの args に State と Vars": {replica.FixtureOpts{State: true, Vars: true}, []string{"plan"}, []string{"plan", state, project}},
+	} {
+		t.Run("足す引数を、サブコマンドの直後に置く: "+name, func(t *testing.T) {
+			t.Parallel()
+
+			s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: dataDir, Args: c.want, Out: "o"})
+			args := slices.Clone(c.args)
+
+			var out bytes.Buffer
+
+			got, code, err := stageOf(s, noVars(t), &out).FixtureTerraform(c.opts, args...)
+			require.NoError(t, err)
+			assert.Equal(t, "o", string(got))
+			assert.Zero(t, code)
+			assert.Equal(t, 1, s.tf.Used())
+			assert.Equal(t, c.args, args, "呼び手の args を書き換えない")
+			assert.Empty(t, out.String())
+		})
+	}
+
+	t.Run("作業 directory は段の -fixture、TF_DATA_DIR は driver の fixture と同じ名前", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: filepath.Join(work, replica.FixtureData), Args: []string{"plan", "-state=" + filepath.Join(work, replica.FixtureState)}})
+
+		_, _, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{State: true}, "plan")
+		require.NoError(t, err)
+		assert.Equal(t, 1, s.tf.Used())
+		assert.Equal(t, "replica.tfstate", replica.FixtureState)
+		assert.Equal(t, "replica", replica.FixtureData)
+	})
+
+	for _, code := range []int{1, 2} {
+		t.Run("0 でない終了（"+strconv.Itoa(code)+"）を error にせず、stdout と終了コードを返し、公開の面へ何も出さない", func(t *testing.T) {
+			t.Parallel()
+
+			line := diagLine(t, "Error acquiring the state lock", "x", "")
+			s := newStage(t, nil, replicatest.TFStep{
+				Dir: fixture, DataDir: dataDir, Args: []string{"plan", state, project, "-detailed-exitcode"}, Out: line, Code: code,
+			})
+
+			var out bytes.Buffer
+
+			st := stageOf(s, noVars(t), &out)
+
+			got, exit, err := st.FixtureTerraform(replica.FixtureOpts{State: true, Vars: true}, "plan", "-detailed-exitcode")
+			require.NoError(t, err)
+			assert.Equal(t, line, string(got))
+			assert.Equal(t, code, exit)
+			assert.Empty(t, out.String())
+			assert.Zero(t, st.Report.Checks())
+		})
+	}
+
+	t.Run("起動できなければ、その error を返す", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: dataDir, Args: []string{"show"}, Err: replica.ErrTerraform})
+
+		_, _, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{}, "show")
+		require.ErrorIs(t, err, replica.ErrTerraform)
+	})
+
+	t.Run("-fixture を宣言していない段は、何も起動せず ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		st := stageOf(s, noVars(t), &bytes.Buffer{})
+		st.Args.Fixture = ""
+
+		for _, opts := range []replica.FixtureOpts{{}, {State: true, Vars: true}} {
+			_, _, err := st.FixtureTerraform(opts, "show")
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+		}
+
+		assert.Zero(t, s.tf.Used())
+	})
+
+	t.Run("サブコマンドの無い呼び出しは、何も起動せず ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+
+		_, _, err := stageOf(s, noVars(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{State: true})
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Zero(t, s.tf.Used())
+	})
+
+	t.Run("fixture_vars の在る宣言で Vars を指定すれば、何も起動せず ErrPrecondition", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+
+		for _, opts := range []replica.FixtureOpts{{Vars: true}, {State: true, Vars: true}} {
+			_, _, err := stageOf(s, testDecl(t), &bytes.Buffer{}).FixtureTerraform(opts, "plan")
+			require.ErrorIs(t, err, replica.ErrPrecondition)
+		}
+
+		assert.Zero(t, s.tf.Used())
+	})
+
+	t.Run("fixture_vars の在る宣言でも、Vars を指定しなければ起動する", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil, replicatest.TFStep{Dir: fixture, DataDir: dataDir, Args: []string{"apply", state, "/work/oob.tfplan"}})
+
+		_, _, err := stageOf(s, testDecl(t), &bytes.Buffer{}).FixtureTerraform(replica.FixtureOpts{State: true}, "apply", "/work/oob.tfplan")
+		require.NoError(t, err)
+		assert.Equal(t, 1, s.tf.Used())
+	})
+
+	t.Run("aws の段が呼ぶと、塞いだ口が、何も起動せず ErrPrecondition を返す", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+		st := stageOf(s, noVars(t), &bytes.Buffer{})
+		st.Env = replica.ToolAWS.Only(s.env)
+
+		_, _, err := st.FixtureTerraform(replica.FixtureOpts{State: true, Vars: true}, "plan")
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Zero(t, s.tf.Used())
 	})
 }
 
@@ -298,7 +540,7 @@ func Test_Main(t *testing.T) {
 
 		s := newStage(t, nil)
 		steps := probes("e2e", nil, ok)
-		steps["extra"] = replica.Step{Run: ok}
+		steps["extra"] = replica.Step{Tool: replica.ToolAWS, Run: ok}
 
 		for _, step := range []string{"extra", "e2e"} {
 			assert.Equal(t, 2, replica.Main(tool, steps, commonArgs(step), s.env), step)
@@ -319,7 +561,7 @@ func Test_Main(t *testing.T) {
 			return ok(st)
 		})
 		delete(steps, "deny")
-		steps["denial"] = replica.Step{Run: ok}
+		steps["denial"] = replica.Step{Tool: replica.ToolAWS, Run: ok}
 
 		assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("e2e"), s.env))
 		assert.Contains(t, s.out.String(), replica.ErrDeclaration.Error())
@@ -331,17 +573,18 @@ func Test_Main(t *testing.T) {
 		t.Parallel()
 
 		for name, extra := range map[string]replica.Step{
-			"../x":  {Run: ok},
-			"apply": {Run: ok},
-			"typo":  {Flags: []string{"zone"}, Run: ok},
-			"norun": {},
+			"../x":  {Tool: replica.ToolAWS, Run: ok},
+			"apply": {Tool: replica.ToolAWS, Run: ok},
+			"typo":  {Flags: []string{"zone"}, Tool: replica.ToolAWS, Run: ok},
+			"norun": {Tool: replica.ToolAWS},
+			"plain": {Run: ok},
 		} {
 			s := newStage(t, nil)
 			steps := probes("e2e", nil, ok)
 			steps[name] = extra
 
 			assert.Equal(t, 2, replica.Main(tool, steps, commonArgs("e2e"), s.env), name)
-			assert.Contains(t, s.out.String(), "段の登録が、段の名前か flag の形に当たりません", name)
+			assert.Contains(t, s.out.String(), "段の登録が、段の名前か flag か道具の形に当たりません", name)
 			assert.NotContains(t, s.out.String(), "✅", name)
 			assert.Empty(t, s.fs.Dirs, name)
 		}
@@ -444,6 +687,63 @@ func Test_run(t *testing.T) {
 		assert.Empty(t, s.out.String())
 	})
 
+	t.Run("aws の段が terraform の口を呼ぶと、何も起動せず ErrPrecondition で、偽の道具の呼び出しの列は空", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, nil)
+
+		_, err := call(t, s, toolProbes("backend-write", []string{"fixture"}, replica.ToolAWS, func(st *replica.Stage) error {
+			_, err := st.Terraform(st.Args.Fixture, "probe", false, "init")
+
+			return err
+		}), commonArgs("backend-write", "-fixture", fixture))
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Zero(t, s.tf.Used())
+		assert.Empty(t, s.aws.Calls)
+	})
+
+	t.Run("terraform の段が aws の口を呼ぶと、何も起動せず ErrPrecondition で、偽の道具の呼び出しの列は空", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}})
+
+		_, err := call(t, s, toolProbes("e2e", nil, replica.ToolTerraform, func(st *replica.Stage) error {
+			_, err := st.Env.AWS("sts", "get-caller-identity")
+
+			return err
+		}), commonArgs("e2e"))
+		require.ErrorIs(t, err, replica.ErrPrecondition)
+		assert.Empty(t, s.aws.Calls)
+		assert.Zero(t, s.tf.Used())
+	})
+
+	t.Run("段は、自分の道具の口を呼べる", func(t *testing.T) {
+		t.Parallel()
+
+		s := newStage(t, map[string]replicatest.Result{"sts get-caller-identity": {Out: "{}"}},
+			replicatest.TFStep{Dir: fixture, DataDir: work + "/probe", Args: []string{"init"}})
+
+		_, err := call(t, s, toolProbes("backend-write", []string{"fixture"}, replica.ToolTerraform, func(st *replica.Stage) error {
+			if _, err := st.Terraform(st.Args.Fixture, "probe", false, "init"); err != nil {
+				return err
+			}
+
+			return ok(st)
+		}), commonArgs("backend-write", "-fixture", fixture))
+		require.NoError(t, err)
+		assert.Equal(t, 1, s.tf.Used())
+
+		_, err = call(t, s, toolProbes("e2e", nil, replica.ToolAWS, func(st *replica.Stage) error {
+			if _, err := st.Env.AWS("sts", "get-caller-identity"); err != nil {
+				return err
+			}
+
+			return ok(st)
+		}), commonArgs("e2e"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sts get-caller-identity"}, s.aws.Calls)
+	})
+
 	t.Run("段の error は、そのまま返す", func(t *testing.T) {
 		t.Parallel()
 
@@ -494,24 +794,31 @@ func Test_parseArgs(t *testing.T) {
 func Test_registered(t *testing.T) {
 	t.Parallel()
 
-	t.Run("名前が宣言の probes の形で、Run を持ち、flag が region・resident・fixture だけなら true", func(t *testing.T) {
+	const aws, terraform = replica.ToolAWS, replica.ToolTerraform
+
+	t.Run("名前が宣言の probes の形で、Run を持ち、道具が terraform か aws で、flag が region・resident・fixture だけなら true", func(t *testing.T) {
 		t.Parallel()
 
 		assert.True(t, replica.Registered(map[string]replica.Step{
-			"backend-write": {Flags: []string{"fixture"}, Run: ok}, "deny": {Flags: []string{"region", "resident"}, Run: ok}, "e2e": {Run: ok},
+			"backend-write": {Flags: []string{"fixture"}, Tool: terraform, Run: ok},
+			"deny":          {Flags: []string{"region", "resident"}, Tool: aws, Run: ok}, "e2e": {Tool: aws, Run: ok},
 		}))
 		assert.True(t, replica.Registered(nil))
 	})
 
 	for name, steps := range map[string]map[string]replica.Step{
-		"path の区切りを含む名前":       {"../x": {Run: ok}},
-		"大文字の名前":               {"E2E": {Run: ok}},
-		"空の名前":                 {"": {Run: ok}},
-		"検証の driver の段と同じ名前":   {"residue": {Run: ok}},
-		"Run が無い":              {"e2e": {}},
-		"知らない flag":            {"e2e": {Flags: []string{"zone"}, Run: ok}},
-		"共通の flag を Flags に書く": {"e2e": {Flags: []string{"work"}, Run: ok}},
-		"正しい段と、形の外の段":          {"e2e": {Run: ok}, "x/y": {Run: ok}},
+		"path の区切りを含む名前":       {"../x": {Tool: aws, Run: ok}},
+		"大文字の名前":               {"E2E": {Tool: aws, Run: ok}},
+		"空の名前":                 {"": {Tool: aws, Run: ok}},
+		"検証の driver の段と同じ名前":   {"residue": {Tool: aws, Run: ok}},
+		"Run が無い":              {"e2e": {Tool: aws}},
+		"知らない flag":            {"e2e": {Flags: []string{"zone"}, Tool: aws, Run: ok}},
+		"共通の flag を Flags に書く": {"e2e": {Flags: []string{"work"}, Tool: aws, Run: ok}},
+		"正しい段と、形の外の段":          {"e2e": {Tool: aws, Run: ok}, "x/y": {Tool: aws, Run: ok}},
+		"道具が無い":                {"e2e": {Run: ok}},
+		"道具が2つの値のどちらでもない":      {"e2e": {Tool: "terraform,aws", Run: ok}},
+		"道具が大文字":               {"e2e": {Tool: "AWS", Run: ok}},
+		"正しい段と、道具の無い段":         {"e2e": {Tool: terraform, Run: ok}, "deny": {Run: ok}},
 	} {
 		t.Run(name+"は false", func(t *testing.T) {
 			t.Parallel()

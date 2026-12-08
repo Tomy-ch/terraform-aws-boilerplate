@@ -1092,7 +1092,7 @@ func Test_sumValues(t *testing.T) {
 	}
 }
 
-const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,"fixture_vars":[],
 "kinds":{"s3-bucket":{"names":[{"name":"sandbox-audit","output":"bucket_name"}],"delete":"none"},
 "log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"},
 "log-delivery-source":{"names":[{"name":"sandbox-audit-access-log","output":"source_name"}],"delete":"none"},
@@ -1102,7 +1102,7 @@ const noDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_
 "residue":[],"probes":["retention"],"destroy":["clean"]}`
 
 // keyedNoDeleteJSON は、消さない鍵と、空の一覧を受ける種類を一緒に宣言する。
-const keyedNoDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,
+const keyedNoDeleteJSON = `{"usecase":"audit-evidence","name_prefix":"itae","project_max_length":16,"fixture_vars":[],
 "kinds":{"kms-key":{"keys":[{"arn_output":"key_arn","id_output":"key_id"}],"delete":"none"},
 "log-group":{"names":[{"name":"sandbox-audit-access-log","output":"log_group_name"}],"delete":"none"}},
 "residue":[{"kind":"kms-key","state":"PendingDeletion","deletion_after_days":30,"tolerance_hours":24}],

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,25 +24,33 @@ const (
 	expectClean    = "clean"
 )
 
-// replicaData は、fixture の TF_DATA_DIR の、作業ディレクトリからの相対の名前。
-const replicaData = "replica"
-
-// tf は、fixture の TF_DATA_DIR（replicaData）で terraform を起動します。
+// tf は、fixture の TF_DATA_DIR（replica.FixtureData）で terraform を起動します。
 func (j *job) tf(dir string, stream bool, args ...string) ([]byte, error) {
-	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, replicaData, stream, args...)
+	return replica.Terraform(j.d.terraform, j.r, j.o.work, dir, replica.FixtureData, stream, args...)
 }
 
-// tfVars は、fixture の入力。boundary は検証の role の名前に -boundary を続けた customer managed policy。
+// tfVars は、fixture の入力。project と、宣言の fixture_vars が名指す variable だけを、replica.FixtureVarNames の順で渡す
+// （fixture が宣言しない variable の -var は、terraform が error にする）。boundary は検証の role の名前に -boundary を
+// 続けた customer managed policy。
 func (j *job) tfVars() []string {
-	boundary := strings.Replace(j.o.roleARN, ":role/", ":policy/", 1) + "-boundary"
-
-	return []string{
-		"-var=project=" + j.o.run, "-var=integration_role_arn=" + j.o.roleARN, "-var=permissions_boundary_arn=" + boundary,
+	values := map[string]string{
+		replica.FixtureVarIntegrationRoleARN:     j.o.roleARN,
+		replica.FixtureVarPermissionsBoundaryARN: strings.Replace(j.o.roleARN, ":role/", ":policy/", 1) + "-boundary",
 	}
+
+	vars := []string{"-var=project=" + j.o.run}
+
+	for _, name := range replica.FixtureVarNames() {
+		if slices.Contains(j.decl.FixtureVars, name) {
+			vars = append(vars, "-var="+name+"="+values[name])
+		}
+	}
+
+	return vars
 }
 
 func (j *job) statePath() string {
-	return filepath.Join(j.o.work, stateFile)
+	return filepath.Join(j.o.work, replica.FixtureState)
 }
 
 // apply は、正本の lock を fixture へ写し、fixture を作業ディレクトリの local の state で init・apply し、output から
@@ -141,7 +150,7 @@ func (j *job) drift() error {
 
 	args := append([]string{"plan", "-detailed-exitcode", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
 
-	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replicaData), args...)
+	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replica.FixtureData), args...)
 	if err != nil {
 		return err
 	}
@@ -177,7 +186,7 @@ func (j *job) destroy() error {
 
 	args := append([]string{"destroy", "-auto-approve", "-input=false", "-json", "-state=" + j.statePath()}, j.tfVars()...)
 
-	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replicaData), args...)
+	out, code, err := j.d.terraform(j.o.fixture, tfexec.DataDir(j.o.work, replica.FixtureData), args...)
 	if err != nil {
 		return err
 	}

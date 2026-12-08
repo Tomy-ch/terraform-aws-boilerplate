@@ -262,6 +262,18 @@ func Test_parseArgs(t *testing.T) {
 			[]string{"empty-versions", "-decl", "d", "-region", region, "-run", thisRun, "-work", work},
 			options{mode: "empty-versions", decl: "d", region: region, run: thisRun, work: work},
 		},
+		"-role-arn を省いた apply": {
+			[]string{"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath},
+			options{mode: "apply", decl: "d", region: region, run: thisRun, work: work, fixture: fixture, lock: lockPath},
+		},
+		"-role-arn を省いた drift": {
+			[]string{"drift", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture},
+			options{mode: "drift", decl: "d", region: region, run: thisRun, work: work, fixture: fixture},
+		},
+		"-role-arn を省いた destroy": {
+			[]string{"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-expect", "clean"},
+			options{mode: "destroy", decl: "d", region: region, run: thisRun, work: work, fixture: fixture, expect: "clean"},
+		},
 		"residue":      {residueArgs(), options{mode: "residue", decl: "decl.json", region: region, run: thisRun, work: work}},
 		"verdict":      {[]string{"verdict", "-decl", "d", "-work", work}, options{mode: "verdict", decl: "d", work: work}},
 		"declarations": {[]string{"declarations", "-repo", "/repo"}, options{mode: "declarations", repo: "/repo"}},
@@ -318,6 +330,9 @@ func Test_parseArgs(t *testing.T) {
 		"余分な引数":                    append(residueArgs(), "x"),
 		"知らない flag":                append(residueArgs(), "-force"),
 		"region の形でない":             {"present", "-decl", "d", "-region", "tokyo", "-run", thisRun, "-work", work},
+		"present に -role-arn":      {"present", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-role-arn", roleARN},
+		"apply の -role-arn が形の外":   {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply"},
+		"apply に -lock が無い":        {"apply", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 		"destroy に -expect が無い":    {"destroy", "-decl", "d", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN},
 		"apply に -region が無い":      {"apply", "-decl", "d", "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath, "-role-arn", roleARN},
 		"verdict に -decl が無い":      {"verdict", "-work", work},
@@ -445,7 +460,7 @@ func Test_run(t *testing.T) {
 		},
 		"destroy は fixture の destroy から": {
 			args:  []string{"destroy", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-role-arn", roleARN, "-expect", expectClean},
-			files: map[string]string{filepath.Join(work, stateFile): "{}"},
+			files: map[string]string{filepath.Join(work, replica.FixtureState): "{}"},
 			tf: []replicatest.TFStep{{
 				Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
 				Args: withVars("destroy", "-auto-approve", "-input=false", "-json", statePathFlag),
@@ -639,6 +654,132 @@ func Test_run(t *testing.T) {
 
 		require.ErrorIs(t, runErr(residueArgs(), &out, h.d), replica.ErrResponse)
 		assert.Empty(t, out.String())
+	})
+}
+
+func Test_roleMissing(t *testing.T) {
+	t.Parallel()
+
+	noVars := func(t *testing.T) declaration {
+		t.Helper()
+
+		return declWith(t, `"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, `"fixture_vars":[]`)
+	}
+
+	for _, mode := range []string{"apply", "drift", "destroy"} {
+		t.Run(mode+" は、宣言の fixture_vars が在って -role-arn が無ければ true", func(t *testing.T) {
+			t.Parallel()
+
+			assert.True(t, roleMissing(testDecl(t), options{mode: mode}))
+			assert.True(t, roleMissing(declWith(t, `["integration_role_arn","permissions_boundary_arn"]`, `["permissions_boundary_arn"]`), options{mode: mode}))
+		})
+
+		t.Run(mode+" は、-role-arn が在るか、宣言の fixture_vars が空なら false", func(t *testing.T) {
+			t.Parallel()
+
+			assert.False(t, roleMissing(testDecl(t), options{mode: mode, roleARN: roleARN}))
+			assert.False(t, roleMissing(noVars(t), options{mode: mode}))
+		})
+	}
+
+	t.Run("fixture へ -var を渡さない入口は false", func(t *testing.T) {
+		t.Parallel()
+
+		for _, mode := range []string{"present", "empty-versions", "residue", "leftovers", "verdict"} {
+			assert.False(t, roleMissing(testDecl(t), options{mode: mode}), mode)
+		}
+	})
+}
+
+func Test_run_roleARN(t *testing.T) {
+	t.Parallel()
+
+	const noVars = `"fixture_vars":[]`
+
+	args := map[string][]string{
+		"apply":   {"apply", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-lock", lockPath},
+		"drift":   {"drift", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture},
+		"destroy": {"destroy", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-expect", expectClean},
+	}
+
+	steps := map[string]replicatest.TFStep{
+		"apply": {Dir: fixture, DataDir: replicaDataDir, Args: []string{"init", "-input=false", "-lockfile=readonly", "-no-color"}, Err: replica.ErrTerraform},
+		"drift": {
+			Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
+			Args: []string{"plan", "-detailed-exitcode", "-input=false", "-json", statePathFlag, "-var=project=" + thisRun},
+		},
+		"destroy": {
+			Dir: fixture, DataDir: replicaDataDir, Err: replica.ErrTerraform,
+			Args: []string{"destroy", "-auto-approve", "-input=false", "-json", statePathFlag, "-var=project=" + thisRun},
+		},
+	}
+
+	files := func(h *harness) {
+		h.fs.Files[lockPath] = []byte("lock")
+		h.fs.Files[filepath.Join(work, "replica.tfstate")] = []byte("{}")
+	}
+
+	for mode := range args {
+		t.Run(mode+" は、宣言の fixture_vars が在って -role-arn が無ければ、何も起動せず 2 で、結果に 2 を書く", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil).withRecord(t, testRecord())
+			files(h)
+
+			var out bytes.Buffer
+
+			assert.Equal(t, 2, execute(args[mode], &out, h.d))
+			assert.Contains(t, out.String(), errUsage.Error())
+			assert.Contains(t, out.String(), mode+" の -role-arn")
+			assert.Zero(t, h.tf.Used())
+			assert.Empty(t, h.aws.Calls)
+
+			step := mode
+			if mode == "destroy" {
+				step = replica.StepDestroyClean
+			}
+
+			assert.Equal(t, "2\n", string(h.fs.Files[resultPath(step)]))
+			assert.NotContains(t, h.fs.Files, fixture+"/.terraform.lock.hcl")
+		})
+
+		t.Run(mode+" は、宣言の fixture_vars が空なら、-role-arn が無くても terraform を起動し、project だけを渡す", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil, steps[mode]).withRecord(t, testRecord())
+			files(h)
+			h.fs.Files["decl.json"] = []byte(strings.Replace(declJSON, `"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, noVars, 1))
+
+			require.ErrorIs(t, runErr(args[mode], &bytes.Buffer{}, h.d), replica.ErrTerraform)
+			assert.Equal(t, 1, h.tf.Used())
+		})
+
+		t.Run(mode+" は、宣言の fixture_vars が空でも、渡された -role-arn の形を見る", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, nil)
+			files(h)
+			h.fs.Files["decl.json"] = []byte(strings.Replace(declJSON, `"fixture_vars":["integration_role_arn","permissions_boundary_arn"]`, noVars, 1))
+
+			bad := append(slices.Clone(args[mode]), "-role-arn", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply")
+
+			require.ErrorIs(t, runErr(bad, &bytes.Buffer{}, h.d), errUsage)
+			assert.Zero(t, h.tf.Used())
+		})
+	}
+
+	t.Run("destroy が clean だけの宣言の1回目の destroy は、-role-arn が無くても、段を持たないことを先に見る", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, nil)
+		h.fs.Files["decl.json"] = []byte(strings.Replace(declJSON, `"destroy":["not-empty","empty-versions","clean"]`, `"destroy":["clean"]`, 1))
+
+		var out bytes.Buffer
+
+		notEmpty := []string{"destroy", "-decl", "decl.json", "-region", region, "-run", thisRun, "-work", work, "-fixture", fixture, "-expect", expectNotEmpty}
+
+		assert.Equal(t, 0, execute(notEmpty, &out, h.d))
+		assert.Equal(t, "⚠️ 宣言がこの段を持たないので、何も起動しない\n", out.String())
 	})
 }
 

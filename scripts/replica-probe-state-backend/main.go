@@ -22,9 +22,9 @@ const tool = "replica-probe-state-backend"
 // （違えば、どの段の起動も 2 で終える）。
 func steps() map[string]replica.Step {
 	return map[string]replica.Step{
-		"backend-write": {Flags: []string{"fixture"}, Run: backendWrite},
-		"e2e":           {Flags: []string{"region"}, Run: e2e},
-		"deny":          {Flags: []string{"region", "resident"}, Run: deny},
+		"backend-write": {Flags: []string{"fixture"}, Tool: replica.ToolTerraform, Run: backendWrite},
+		"e2e":           {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: e2e},
+		"deny":          {Flags: []string{"region", "resident"}, Tool: replica.ToolAWS, Run: deny},
 	}
 }
 

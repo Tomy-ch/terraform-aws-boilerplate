@@ -4,10 +4,10 @@
 // empty-versions・destroy・residue）まで呼び、最後に verdict を呼ぶ。
 //
 //	replica-test project -decl <宣言> -work <作業> [-run-id <run の ID>] [-run-attempt <run の試行>]
-//	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> -role-arn <検証の role>
+//	replica-test apply -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -lock <正本の lock> [-role-arn <検証の role>]
 //	replica-test present -decl <宣言> -region <region> -run <複製の project> -work <作業>
-//	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role>
-//	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> -role-arn <検証の role> -expect not-empty|clean
+//	replica-test drift -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> [-role-arn <検証の role>]
+//	replica-test destroy -decl <宣言> -region <region> -run <複製の project> -work <作業> -fixture <fixture> [-role-arn <検証の role>] -expect not-empty|clean
 //	replica-test empty-versions -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test residue -decl <宣言> -region <region> -run <複製の project> -work <作業>
 //	replica-test leftovers -decl <宣言> -region <region> -work <作業>
@@ -19,7 +19,8 @@
 // project は run の最初の段で、作業ディレクトリのすべての段の結果を2（判定できない）で置き直してから、複製の project
 // （`<宣言の接頭辞><run の ID の36進><試行の1桁>`）だけを出す。使い回した作業ディレクトリに前の run の結果が残っていても、
 // この run で結果を書かなかった段を verdict が通さない。-run-id と -run-attempt を省くと GITHUB_RUN_ID と
-// GITHUB_RUN_ATTEMPT を読む。apply は fixture を作業ディレクトリの local の state で apply し、
+// GITHUB_RUN_ATTEMPT を読む。-role-arn は、宣言の fixture_vars が空の usecase では省ける（渡せば形を見る）。fixture_vars を
+// 持つ usecase で省けば、何も起動せずに2で終える。apply は fixture を作業ディレクトリの local の state で apply し、
 // `terraform output` から記録（作業ディレクトリの record.json）を書く。後の目的は記録を読み、記録が無ければ（apply が
 // 失敗した）、確かめる目的は何も起動せずに2で終え、後片付けの目的は -run から導ける範囲で続け、そのことを出す。
 //
@@ -81,7 +82,11 @@ var (
 	errUsage = xerrors.New("使い方: replica-test project|apply|present|drift|destroy|empty-versions|residue|leftovers|postcheck|leftovers-report|verdict|declarations ...（入口ごとの flag は package の概要）")
 )
 
-// modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。
+// roleFlag は、入口の flag のうち、要るかを宣言の fixture_vars が決めるもの。
+const roleFlag = "role-arn"
+
+// modeFlags は、入口ごとに要る flag。ここに無い flag を渡した起動は errUsage にする。roleFlag だけは、欠けを parseArgs が
+// 受け、宣言を読んだ後に run が見る。
 var modeFlags = map[string][]string{
 	"project":          {"decl", "work", "run-id", "run-attempt"},
 	"apply":            {"decl", "region", "run", "work", "fixture", "lock", "role-arn"},
@@ -220,7 +225,12 @@ func parseArgs(args []string, getenv func(string) string) (options, error) {
 	}
 
 	for name, p := range values {
-		if (*p != "") != slices.Contains(required, name) {
+		listed := slices.Contains(required, name)
+		if name == roleFlag && listed && *p == "" {
+			continue
+		}
+
+		if (*p != "") != listed {
 			return options{}, xerrors.Wrap(errUsage, o.mode+" の -"+name)
 		}
 	}
@@ -350,6 +360,10 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, nil
 	}
 
+	if roleMissing(decl, o) {
+		return o, xerrors.Wrap(errUsage, o.mode+" の -"+roleFlag+"（宣言の fixture_vars の値を、検証の role の ARN から組みます）")
+	}
+
 	j := &job{o: o, decl: decl, d: d, r: replica.NewReport(out)}
 
 	modes := map[string]func() error{
@@ -370,6 +384,12 @@ func undeclared(d declaration, o options) bool {
 	}
 
 	return false
+}
+
+// roleMissing は、入口 o が fixture へ -var を渡す入口で、宣言 d の fixture_vars が検証の role の ARN から組む値を要るのに、
+// -role-arn が無いかを返します。
+func roleMissing(d declaration, o options) bool {
+	return slices.Contains(modeFlags[o.mode], roleFlag) && len(d.FixtureVars) > 0 && o.roleARN == ""
 }
 
 // files は、結果の書き込みに使う file の操作を返します。
