@@ -14,6 +14,7 @@ decl := {
 		"Sandbox": "module.o.aws_organizations_organizational_unit.top[\"Sandbox\"]",
 		"PolicyStaging": "module.o.aws_organizations_organizational_unit.top[\"PolicyStaging\"]",
 		"Prod": "module.o.aws_organizations_organizational_unit.workloads[\"Prod\"]",
+		"NonProd": "module.o.aws_organizations_organizational_unit.workloads[\"NonProd\"]",
 	},
 	"accounts": {
 		"log-archive": {"address": "module.o.aws_organizations_account.this[\"log-archive\"]", "ou": "PolicyStaging"},
@@ -30,7 +31,7 @@ decl := {
 		"deny-baseline-stop": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"deny-enable-region": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"protect-log-vault": ["Security"],
-		"data-perimeter-prod-resources": ["PolicyStaging"],
+		"data-perimeter-prod-resources": ["NonProd", "Sandbox", "PolicyStaging"],
 		"data-perimeter-org-principals": ["Security", "Workloads", "Sandbox", "PolicyStaging"],
 		"data-perimeter-prod-principals": ["Prod"],
 		"deny-detection-stop": ["PolicyStaging"],
@@ -155,6 +156,7 @@ base := [
 	ou("Sandbox", "top", "ou-exam-sandboxx"),
 	ou("PolicyStaging", "top", "ou-exam-staginga"),
 	ou("Prod", "workloads", "ou-exam-prodprod"),
+	ou("NonProd", "workloads", "ou-exam-nonprodx"),
 	change("module.b.aws_iam_role.this", "aws_iam_role", {"name": "tabp-break-glass", "path": "/break-glass/"}),
 	change("module.o.aws_organizations_account.this[\"log-archive\"]", "aws_organizations_account", {"id": "222222222222", "parent_id": "ou-exam-staginga"}),
 	change(security_account, "aws_organizations_account", {"id": "123456789012", "parent_id": "ou-exam-security"}),
@@ -340,7 +342,35 @@ test_violation_governance_roles_extra_condition if {
 
 test_violation_prod_resources_wrong_path if {
 	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": "o-exampleorg1/*"}}})
-	fixture.has("[PLAN-ORG-07]", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_prod_resources_narrowed_resource if {
+	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "arn:aws:s3:::example", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}})
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_prod_resources_extra_condition if {
+	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}, "StringEquals": {"aws:RequestedRegion": "us-east-1"}}})
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_prod_resources_not_resource_with_resource if {
+	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "NotResource": "arn:aws:s3:::example", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}})
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_prod_resources_wrong_operator if {
+	docs := with_doc("data-perimeter-prod-resources", {"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAllValues:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}}})
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+}
+
+test_violation_prod_resources_statement_split if {
+	docs := object.union(valid_docs, {"data-perimeter-prod-resources": {"Type": "SERVICE_CONTROL_POLICY", "Statement": [
+		{"Effect": "Deny", "Action": "*", "Resource": "*"},
+		{"Effect": "Deny", "Action": "*", "Resource": "*", "Condition": {"ForAnyValue:StringLike": {"aws:ResourceOrgPaths": concat("", [prod_path, "*"])}, "StringEquals": {"aws:RequestedRegion": "us-east-1"}}},
+	]}})
+	fixture.has("[PLAN-ORG-07] data-perimeter-prod-resources", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
 }
 
 test_violation_rcp_blocks_web_identity if {
