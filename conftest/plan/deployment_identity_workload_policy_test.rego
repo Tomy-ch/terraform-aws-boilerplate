@@ -795,7 +795,7 @@ test_violation_security_boundary_deny_differs if {
 	not fixture.has(sec_awp05, security_boundary_messages(array.concat(sec_boundary_allow, bootstrap_denies)))
 }
 
-# --- audit-evidence（log-archive と sandbox。deployment-identity/ADR-0201 決定13-17）---
+# --- audit-evidence（log-archive。deployment-identity/ADR-0201 決定13-17）---
 
 test_pass_log_archive_instance if {
 	count(audit_messages(valid_audit_evidence)) == 0

@@ -32,7 +32,7 @@ symlink は実体のファイルで書く）。
 
 | ID | 意味 | 直し方 |
 | --- | --- | --- |
-| `LY001` | 宣言（`decl.json`）の形が違う。`attachments` が空でないオブジェクトでない、項目が `parents`・`optional`・`parent_arguments`・`whole_document` だけを持たない、`parent_arguments` の親の型がその項目の `parents` に無い、`whole_document` が `true` なのに親の引数が1つでない、`not_attachments` の理由が空、同じ型が両方の区分に在る、`singletons` が空でないオブジェクトでないか、型の値が持ち主の usecase の名前の重複の無い空でない配列でないか、型が `not_attachments` に無いか Provider の schema（`data.layer_schema`。読めないときは `LY306`）に無い、`unrelated_deprecated_arguments`・`inline_owned` の形が違うか親の型でない型を持つ、同じ引数が `parent_arguments` と `unrelated_deprecated_arguments` の両方に在る、`inline_owned` の引数がどの `parent_arguments` にも無い、同じ引数の書かないときの値が項目の間で食い違う | 宣言を直す |
+| `LY001` | 宣言（`decl.json`）の形が違う。`attachments` が空でないオブジェクトでない、項目が `parents`・`optional`・`parent_arguments`・`whole_document` だけを持たない、`parent_arguments` の親の型がその項目の `parents` に無い、`whole_document` が `true` なのに親の引数が1つでない、`not_attachments` の理由が空、同じ型が両方の区分に在る、`singletons` が空でないオブジェクトでないか、型の値が持ち主の usecase の名前の重複の無い空でない配列でないか、型が `not_attachments` に無いか Provider の schema（`data.layer_schema`。読めないときは `LY306`）に無い、`fixture_internals` がオブジェクトでないか、値が module の名前の重複の無い空でない配列でないか、usecase が `singletons` の持ち主でないか、名指す module に `.tf` が無い、`unrelated_deprecated_arguments`・`inline_owned` の形が違うか親の型でない型を持つ、同じ引数が `parent_arguments` と `unrelated_deprecated_arguments` の両方に在る、`inline_owned` の引数がどの `parent_arguments` にも無い、同じ引数の書かないときの値が項目の間で食い違う | 宣言を直す |
 | `LY002` | 走査の root に `.tf` も `.tf.json` も無い。または入力（hcl-input）が読んだ `.tf` と `.tf.json` の集合と、構成ファイルの `hcl-tally` の一覧が違う | 一覧の差のファイルを実体のファイルにするか、走査の root から外す |
 | `LY003` | 走査の root に JSON の構成（`.tf.json`）が在る。検査はそれを解釈しない（ADR-0501 決定5、ADR-0103 決定11） | HCL（`.tf`）で書く |
 | `LY004` | 入力の形が違う（`lib.hcl_input` の読む形。block・属性・式・参照・段の形、添字の段の式の種類、`within` が添字の段を指すこと、`filter` が真偽値であること）か、構文として読んだファイルの集合が `hcl-tally` の一覧と、ファイルごとのトップレベルの block の数が行頭の数えと違うか、その独立の数えが渡されていない。このときは `LY004` だけで落ち、入力を読むほかの規則を評価しない | `make layer-check` から起動する。`scripts/hcl-input` の出力の形と `conftest/hcl/lib/hcl_input.rego` の読む形を揃える |
@@ -45,6 +45,8 @@ symlink は実体のファイルで書く）。
 | `LY204` | `source` が指すディレクトリに `.tf` が無い | 先を直す |
 | `LY205` | module を呼ぶディレクトリが、どの層の置き場（決定12）でもない | 層の置き場へ移す |
 | `LY206` | module の呼び出しが循環する | 循環を断つ |
+| `LY207` | 検証の fixture が module を2つ以上呼ぶ（決定12） | fixture が呼ぶ module を1つまでにする |
+| `LY208` | 宣言の `fixture_internals` が名指す module から、宣言に無い同じ usecase の `internal/` に届く（決定12） | 届く module が検証の器に常駐させない設定だけを持つことを確かめ、宣言に足す |
 | `LY301` | attachment 型の resource の親を指す引数が、同じ module の、宣言した親の型の resource だけを参照していない（決定18） | 親の resource と同じ module に置き、親を参照する |
 | `LY302` | `optional` でない attachment 型の resource が、宣言したどの親の引数も持たない | Provider が引数の名前を変えたなら宣言を直す |
 | `LY304` | 親の型の resource が、attachment 型と同じ設定を書くと宣言した引数（`parent_arguments`）を書いている。値を問わない（`null`・`[]`・空の block・`dynamic` も書いたと数える）（決定18） | attachment 型の resource で書く |
@@ -61,7 +63,10 @@ symlink は実体のファイルで書く）。
 層はディレクトリの位置で決める（決定12）。`env/` の下のディレクトリは env、`usecases/<use-case>` は usecase、
 `usecases/<use-case>/internal/<module>` は usecase の module、`usecases/<use-case>/reference` は reference、
 `modules/<module>` は一般 module、`usecases/<use-case>/tests/integration/<名前>` は検証の fixture である。fixture は
-それを持つユースケースの root（`usecases/<use-case>`）だけを呼び、どの層からも呼ばれない（`LY203`）。その上下の深さの
+それを持つユースケースの root（`usecases/<use-case>`）だけを呼び、どの層からも呼ばれない（`LY203`）。宣言の `singletons` に
+持ち主として在るユースケースの fixture は、root の代わりに、宣言の `fixture_internals` が名指す自分の `internal/<module>` を
+呼べる。fixture が呼ぶ module は1つまでで（`LY207`）、module を呼ばない fixture（backend への書き込みや入力の検査だけを
+確かめるもの）は数の検査に当たらない。その上下の深さの
 ディレクトリは層の置き場でない（`LY205`）。`source` はディレクトリと結んで `.` と `..` を字面で解いた後のパスで判定し、
 先の実在は読んだ `.tf` のディレクトリの集合で判定する。
 
@@ -141,6 +146,10 @@ symlink は実体のファイルで書く）。
   リージョンに1つしか置けない、または2つ目の宣言が1つ目を上書きすると明言することを確かめる。
   `aws_config_configuration_recorder_status` は attachment 型で、親の recorder を同じ module に置くことを `LY301` が
   求め、recorder の持ち主に縛られるので、`singletons` に載せない
+- `fixture_internals`: usecase の名前から、その usecase の検証の fixture が root の代わりに呼んでよい `internal/` の module の
+  名前の配列へ（`LY203`。ADR-0102 決定12 のただし書き）。usecase は `singletons` の持ち主に限り、名指す module は
+  実在しなければならない（`LY001`）。名前は英数字と `.`・`_`・`-` だけの1段で書く。名指した module から届く同じ usecase の `internal/` も、ここに在ることを求める（`LY208`）。足すときは、その module が検証の器（sandbox）に常駐させない設定だけを持つことを
+  確かめる。常駐の設定を持つ module を fixture が呼ぶと、常駐の設定を別の state から上書きし、destroy が外す
 - Policy Test は、保護の対象の型について `parent_arguments` と `unrelated_deprecated_arguments` から ADR-0402 決定17 の
   宣言を導く（`conftest/plan/README.md` の「宣言」）
 
@@ -179,6 +188,9 @@ resource である。親と引数の組で同一性が決まり、自前の名�
 - module の呼び出しが無い、層の置き場でないディレクトリの resource は `LY101` に当たらない。attachment 型であれば
   `LY301` が見る
 - `singletons` に無い単一の型。型を使い始める Pull Request が宣言に足すことは、レビューで見る
+- `fixture_internals` が名指す module が、検証の器に常駐させない設定だけを持つこと。宣言に足す Pull Request のレビューで見る。
+  名指した後に、その module へ常駐の設定の resource を直に足す変更も、この検査は見ない
+- module を呼ばない fixture が、確かめる対象を持つこと。呼び出しを消した fixture と、もともと呼ばない fixture を区別しない
 - `singletons` は型の単位で持ち主を決める。設定の key ごとに1つの型（代替の連絡先の種類、SSM のサービス設定の ID）も、
   key を分けて別の usecase に持たせることはできない
 - `.tftest.hcl` の `run` の `module` の `source`

@@ -15,6 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
   name_prefix                  = "tabp-admin"
   env                          = "admin"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -2046,6 +2047,7 @@ run "policy_length" {
         audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
         integration_boundary  = aws_iam_policy.integration_boundary
+        replica               = values(aws_iam_policy.replica)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2187,6 +2189,7 @@ run "policy_length_outside_admin" {
         audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
         integration_boundary  = aws_iam_policy.integration_boundary
+        replica               = values(aws_iam_policy.replica)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2388,6 +2391,7 @@ run "policy_length_aws" {
         audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
         integration_boundary  = aws_iam_policy.integration_boundary
+        replica               = values(aws_iam_policy.replica)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2552,6 +2556,7 @@ run "policy_length_outside_admin_aws" {
         audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
         integration_boundary  = aws_iam_policy.integration_boundary
+        replica               = values(aws_iam_policy.replica)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2703,6 +2708,7 @@ run "policy_length_security" {
         audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
         integration_boundary  = aws_iam_policy.integration_boundary
+        replica               = values(aws_iam_policy.replica)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -2857,6 +2863,7 @@ run "policy_length_security_aws" {
         audit_evidence        = aws_iam_policy.audit_evidence
         boundary              = values(aws_iam_policy.boundary)
         integration_boundary  = aws_iam_policy.integration_boundary
+        replica               = values(aws_iam_policy.replica)
       }] :
       length(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies) == length(toset(jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies)) &&
       toset(keys(m)) == toset([for a in jsondecode(file("../../../../conftest/plan/decl.json")).policy_plan.deployment_identity.customer_managed_policies : trimprefix(a, "module.deployment_identity.module.github_oidc.aws_iam_policy.")]) &&
@@ -3614,7 +3621,7 @@ run "no_governance_in_log_archive" {
   }
 }
 
-# log-archive と sandbox だけが audit-evidence の policy と boundary を持つ（deployment-identity/ADR-0201 決定13-17、
+# log-archive だけが audit-evidence の policy と boundary を持つ（deployment-identity/ADR-0201 決定13-17、
 # audit-evidence/ADR-0106 決定4・8）。
 run "audit_evidence_in_log_archive" {
   command = apply
@@ -3712,7 +3719,7 @@ run "audit_evidence_in_log_archive" {
 }
 
 # S3 の Bucket・CloudWatch Logs（metric filter を含む）・metric alarm の権限（deployment-identity/ADR-0201 決定13・17・18）。Object Lock の既定の保持の
-# 書き込みは log-archive と sandbox だけに置く。
+# 書き込みは log-archive だけに置く。
 run "storage_permissions_in_log_archive" {
   command = plan
 
@@ -3906,13 +3913,51 @@ run "storage_permissions_in_sandbox" {
   }
 
   assert {
-    condition     = [for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid] == ["CreateWorkloadBuckets", "ConfigureWorkloadBuckets", "PutWorkloadObjectLock", "ManageWorkloadLogGroups", "ManageWorkloadLogDeliveries", "PutLogResourcePolicies", "DeleteLogResourcePolicies", "ManageWorkloadAlarms"]
-    error_message = "sandbox の workload-3 の文が、Object Lock の既定の保持の書き込みを含む S3 の Bucket・CloudWatch Logs・metric alarm の管理になっていません。"
+    condition     = [for st in jsondecode(aws_iam_policy.workload_3.policy).Statement : st.Sid] == ["CreateWorkloadBuckets", "ConfigureWorkloadBuckets", "ManageWorkloadLogGroups", "ManageWorkloadLogDeliveries", "PutLogResourcePolicies", "DeleteLogResourcePolicies", "ManageWorkloadAlarms"]
+    error_message = "sandbox の workload-3 の文が、Object Lock の既定の保持の書き込みを含まない S3 の Bucket・CloudWatch Logs・metric alarm の管理になっていません。"
+  }
+
+  # sandbox の workload root は audit-evidence を呼ばないので、これらを持たない（決定13・14・15）。
+  assert {
+    condition     = length(aws_iam_policy.audit_evidence) == 0 && { for k, p in aws_iam_policy.boundary : k => p.name } == { "ops-notification" = "tabp-sandbox-ci-boundary-ops-notification" }
+    error_message = "sandbox に、audit-evidence の管理の policy か boundary が在ります。"
   }
 
   assert {
-    condition     = aws_iam_policy.audit_evidence[0].name == "tabp-sandbox-ci-apply-audit-evidence" && { for k, p in aws_iam_policy.boundary : k => p.name } == { "audit-evidence" = "tabp-sandbox-ci-boundary-audit-evidence", "ops-notification" = "tabp-sandbox-ci-boundary-ops-notification" }
-    error_message = "sandbox に、audit-evidence の管理の policy と boundary がありません。"
+    condition     = length(aws_iam_role_policy_attachment.audit_evidence) == 0 && !contains(aws_iam_role_policy_attachments_exclusive.this["apply"].policy_arns, "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-audit-evidence")
+    error_message = "sandbox の apply の role に、audit-evidence の管理の policy が付いています。"
+  }
+
+  assert {
+    condition = !anytrue(flatten([
+      for doc in concat(
+        [for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        [aws_iam_role_policy.this["apply"].policy],
+        ) : [
+        for st in jsondecode(doc).Statement : anytrue([for a in flatten([st.Action]) : can(regex("^${replace(replace(lower(a), "*", ".*"), "?", ".")}$", "s3:putbucketobjectlockconfiguration"))]) if st.Effect == "Allow"
+      ]
+    ]))
+    error_message = "sandbox の apply の role の inline policy か、付ける customer managed policy のどれかが、s3:PutBucketObjectLockConfiguration を許しています。"
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.apply_identity.policy).Statement : [s.Sid, lookup(s, "Condition", null)]
+      if s.Effect == "Allow" &&
+      anytrue([for a in flatten([lookup(s, "Action", [])]) : can(regex("^${replace(replace(lower(a), "*", ".*"), "?", ".")}$", "iam:attachrolepolicy"))]) &&
+      anytrue([for r in flatten([lookup(s, "Resource", [])]) : can(regex("^${replace(replace(r, "*", ".*"), "?", ".")}$", "arn:aws:iam::111111111111:role/tabp-sandbox-ci-apply"))])
+    ] == [["AttachApplyWorkloadPolicy", { ArnEquals = { "iam:PolicyARN" = [for n in ["workload", "workload-read", "workload-2", "workload-read-2", "workload-3"] : "arn:aws:iam::111111111111:policy/tabp-sandbox-ci-apply-${n}"] } }]]
+    error_message = "sandbox で apply の role への iam:AttachRolePolicy を許す apply-identity の文が、workload の5つの policy に限る1文だけになっていません。"
+  }
+
+  assert {
+    condition = !anytrue([
+      for doc in concat(
+        [for p in [aws_iam_policy.workload, aws_iam_policy.workload_2, aws_iam_policy.workload_3, aws_iam_policy.workload_read, aws_iam_policy.workload_read_2] : p.policy],
+        [aws_iam_role_policy.this["apply"].policy, aws_iam_role_policy.apply_identity.policy, aws_iam_policy.manage.policy],
+      ) : strcontains(doc, "tabp-sandbox-audit-")
+    ])
+    error_message = "sandbox の apply か apply-identity の role の文書が、audit-evidence の role の名前（tabp-sandbox-audit-）を名指しています。"
   }
 }
 

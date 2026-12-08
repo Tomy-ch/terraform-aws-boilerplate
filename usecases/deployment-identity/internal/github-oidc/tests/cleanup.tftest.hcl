@@ -15,6 +15,7 @@ mock_provider "aws" {
 }
 
 variables {
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -47,6 +48,7 @@ run "cleanup_role_in_sandbox" {
       "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
       "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
       "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
+      "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails",
       "DescribeRegions", "ListAccountAliases", "DescribeOrganization", "ReadAccountIdsParameter",
     ]
     error_message = "掃除の role の文が、決定24 の並びになっていません。"
@@ -83,8 +85,8 @@ run "cleanup_role_in_sandbox" {
     condition = [
       for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition
       if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
-    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }]
-    error_message = "鍵の削除の予約と鍵の側の alias の削除の2文が無いか、run と usecase の tag の条件で限られていません。"
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]
+    error_message = "鍵の削除の予約と鍵の側の alias の削除の2文が無いか、run の接頭辞と usecase の値の tag の条件で限られていません。"
   }
 
   assert {
@@ -127,7 +129,7 @@ run "tag_condition_independent_of_project" {
     condition = [
       for st in jsondecode(aws_iam_role_policy.this["cleanup"].policy).Statement : st.Condition
       if contains(["ScheduleReplicaKeyDeletion", "DeleteReplicaAliasesOfKeys"], st.Sid)
-    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, Null = { "aws:ResourceTag/tabp:usecase" = "false" } }]
+    ] == [for _ in range(2) : { StringLike = { "aws:ResourceTag/tabp:run" = "itsb*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "state-backend" } }]
     error_message = "project が tabp でないとき、鍵の tag の条件の key が fixture の tabp:run・tabp:usecase でなくなっています。"
   }
 }

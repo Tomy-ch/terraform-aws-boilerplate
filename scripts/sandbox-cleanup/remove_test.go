@@ -324,7 +324,7 @@ func Test_job_judgeRemoval(t *testing.T) {
 	// 余剰に Bucket が無いときだけである。
 	noBuckets := func() leftover.Set {
 		s := validSet()
-		s.Buckets = []string{}
+		s.Deletable["s3-bucket"] = []string{}
 
 		return s
 	}
