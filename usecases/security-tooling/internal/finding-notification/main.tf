@@ -82,7 +82,7 @@ resource "aws_cloudwatch_event_target" "this" {
     maximum_retry_attempts       = 185
   }
 
-  # dead_letter_config の ARN は名前から組むので、queue への参照を持たない。
+  # dead_letter_config の ARN は名前から組むので、queue と queue policy への暗黙の依存が無い。
   depends_on = [aws_sqs_queue_policy.dlq]
 
   lifecycle {

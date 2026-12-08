@@ -186,7 +186,6 @@ run "delivery_alarms_exact" {
     error_message = "成功の割合の alarm が、式の値を、1 回・100 未満・欠測は鳴らさない形で見ていません。"
   }
 
-  # 式の alarm は、alarm の側に metric を持たない。
   assert {
     condition = alltrue([
       aws_cloudwatch_metric_alarm.success_rate.namespace == null,
@@ -227,7 +226,6 @@ run "delivery_alarms_exact" {
   }
 }
 
-# リージョンを literal にした実装を落とす。
 run "follows_provider_region" {
   command = plan
 
@@ -255,7 +253,6 @@ run "follows_provider_region" {
   }
 }
 
-# rule の名前の上限は 64 文字。project の上限（35 文字）で、固定部を足した名前が収まること。
 run "names_fit_longest_project" {
   command = plan
 
@@ -320,7 +317,7 @@ run "key_in_other_partition_fails" {
   expect_failures = [aws_sqs_queue.dlq]
 }
 
-# queue policy が、この queue に付くこと。queue の URL は作成の後に決まる。
+# queue の URL は作成の後に決まるので、apply で見る。
 run "queue_policy_on_this_queue" {
   command = apply
 

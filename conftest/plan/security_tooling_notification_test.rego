@@ -142,7 +142,6 @@ n_rate_alarm := rc(nd.alarms["success-rate"], "aws_cloudwatch_metric_alarm", obj
 	"extended_statistic": null,
 }))
 
-# valid（Log Group・role・その policy・鍵の policy）の後ろに、この順で並べる。
 n_parts := {
 	"rule": n_rule,
 	"target": n_target,
@@ -176,7 +175,6 @@ n_decl_msgs(x) := got if {
 	got := pn.deny with input as fixture.plan(n_valid) with data.policy_plan as n_declaring(x)
 }
 
-# 1つの欄を変えたとき、その ID の違反が1つだけ出る。
 n_only(key, attr, value, id) if {
 	got := n_msgs(n_with({key: with_after(n_parts[key], attr, value)}))
 	count(got) == 1
@@ -217,7 +215,6 @@ test_violation_notification_declaration_duplicate_address if {
 	sprintf("[PLAN-SECTOOL-08] 宣言 security_tooling.notification の [\"alarms.dlq-sent\", \"alarms.failed\"] が、同じ address %s を指しています", [nd.alarms.failed]) in got
 }
 
-# 対象が1件も無い入力は、宣言した 9 つと、鍵の Key Policy を名指して落ちる。
 test_violation_notification_absent if {
 	got := n_msgs(valid)
 	count({m | some m in got; startswith(m, "[PLAN-SECTOOL-08] 宣言した ")}) == 9
@@ -285,7 +282,6 @@ test_violation_notification_key_policy_declaration if {
 	}
 }
 
-# 期待の基準（role の policy の Resource と Log Group の名前）が決まらなければ、比べずに落とす。
 test_violation_notification_base_undetermined if {
 	other := {"Effect": "Allow", "Action": ["logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs:log-stream:*"}
 	rcs := replace(n_valid, 2, role_policy_with([deliver, other]))
@@ -297,7 +293,6 @@ test_violation_notification_project_undetermined if {
 	sprintf("[PLAN-SECTOOL-08] 期待の project を、%s の名前から決められません", [d.log_group]) in n_msgs(rcs)
 }
 
-# 決まらない値は、取り違えと別の文で落とす。
 test_violation_notification_unknown_values if {
 	every pair in [["rule", "event_pattern"], ["target", "arn"], ["target", "dead_letter_config"], ["queue", "kms_master_key_id"], ["queue_policy", "policy"], ["key_alias", "name"], ["failed", "metric_name"], ["success-rate", "metric_query"]] {
 		got := n_msgs(n_with({pair[0]: unknown_after(n_parts[pair[0]], pair[1])}))
@@ -429,7 +424,6 @@ test_violation_notification_queue_policy_unreadable if {
 	}
 }
 
-# Statement を持たない文書と、Effect を持たない文は、Allow と Deny のどちらの規則にも当たらずに通りうる。
 test_violation_notification_queue_policy_without_statements if {
 	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
 	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "policy", "{\"Statement\":{}}")})) == {sprintf("[PLAN-SECTOOL-11] %s の policy が、Statement の配列を持ちません", [nd.queue_policy])}
@@ -468,7 +462,6 @@ test_violation_notification_queue_policy_parent if {
 	n_msgs(n_with({"queue_policy": with_after(n_queue_policy, "queue_url", "https://sqs.us-east-1.amazonaws.com/123456789012/tabp-security-sec-guardduty-dlq")})) == {n_parent_msg}
 }
 
-# configuration を持たない入力と、別の queue を参照する configuration では、親が決まらない。
 test_violation_notification_queue_policy_parent_unknown if {
 	n_parent_msg in n_creating_msgs({})
 	n_parent_msg in n_creating_msgs({"configuration": n_config(["aws_sqs_queue.other.url", "aws_sqs_queue.other"])})
@@ -502,7 +495,6 @@ test_violation_notification_count_alarms if {
 	}
 }
 
-# 2つの alarm が同じ metric を見る形は、取り違えた側の metric_name で落ちる。
 test_violation_notification_alarms_same_metric if {
 	got := n_msgs(n_with({"dlq-sent": with_after(n_count_alarm("dlq-sent"), "metric_name", "FailedInvocations")}))
 	got == {sprintf("[PLAN-SECTOOL-12] %s の metric_name FailedInvocations が、InvocationsSentToDlq ではありません", [nd.alarms["dlq-sent"]])}

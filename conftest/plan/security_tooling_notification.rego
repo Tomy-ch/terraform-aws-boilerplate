@@ -1,7 +1,7 @@
 # GuardDuty の finding の通知の rule・target・dead-letter queue・alarm の不変条件（security-tooling/ADR-0103 決定1-5・8）。
 # 期待の partition・リージョン・アカウントと project は、通知の module の外の値（CloudTrail が引き受ける role の inline policy の
 # Resource と、Log Group の名前。security_tooling.rego）から取る。通知の module が組んだ値を、同じ module の値と比べない。
-# alarm の3つの action が同じ Topic 1つであることは plan.metric_alarm_actions（PLAN-ALARM-01）が見る。
+# alarm の3つの action が1件ずつで同じ Topic であることは、plan.metric_alarm_actions（PLAN-ALARM-01）も見る。
 package plan.security_tooling_notification
 
 import data.plan.lib
@@ -59,7 +59,6 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-08] 宣言 security_tooling.notification.alarms.%s が、空でない文字列ではありません", [kind])
 }
 
-# 宣言した address の一覧（[宣言の鍵, address]）。
 declared contains [k, decl[k]] if {
 	is_object(decl)
 	some k in single_keys
@@ -340,7 +339,7 @@ transport_statement := {
 
 unsid(s) := object.remove(s, ["Sid"])
 
-# Statement を持たない文書は、下の3つの規則のどれにも当たらずに通る。
+# 文の形を見る規則は、Statement の配列を前提にする。
 deny contains msg if {
 	is_object(queue_policy)
 	not is_array(object.get(queue_policy, "Statement", null))
@@ -448,7 +447,7 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-14] %s が、permission set %s の role を名指す文をちょうど1つ持ちません（%d 件）。root が dlq_reader_permission_set_name を渡していないと、読み手の文が消えます", [key_policy_address, reader_name, count(reader_statements)])
 }
 
-# 人の主体を aws:PrincipalArn で名指す文は、宣言した読み手の1つだけにする。
+# 宣言した読み手の文のほかに、aws:PrincipalArn を条件に持つ文を置かない。
 deny contains msg if {
 	some s in key_statements
 	count(principal_arn_conditions(s)) > 0
@@ -497,7 +496,6 @@ parent_refs := refs if {
 
 queue_policy_parent_ok if object.get(after_of(decl.queue_policy), "queue_url", null) == queue_url
 
-# 参照は、宣言した queue とその url だけにする。ほかの queue の参照が混じる式と、url でない属性の参照は受けない。
 queue_policy_parent_ok if {
 	unknown(decl.queue_policy, "queue_url")
 	module_of(decl.queue_policy) == module_of(decl.queue)

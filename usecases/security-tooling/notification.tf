@@ -7,7 +7,7 @@ locals {
 
 data "aws_region" "current" {}
 
-# dead-letter queue の鍵。EventBridge の文は、アカウントで限る文と、rule と queue の ARN で限る文の2つを持つ（同 決定4）。
+# dead-letter queue の鍵。EventBridge の文は、アカウントで限る文と、rule と queue の ARN で限る文の2つを持つ（security-tooling/ADR-0103 決定4）。
 module "finding_dlq_key" {
   source = "../../modules/kms"
 

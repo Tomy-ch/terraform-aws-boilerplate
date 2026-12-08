@@ -43,7 +43,7 @@ override_resource {
   values          = { arn = "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs" }
 }
 
-# queue policy の親は queue の URL で見る（plan.security_tooling_notification）。
+# reference の plan は configuration を持たないので、queue policy の親を queue の URL で見せる（plan.security_tooling_notification）。
 override_resource {
   target          = module.security_tooling.module.finding_notification.aws_sqs_queue.dlq
   override_during = plan

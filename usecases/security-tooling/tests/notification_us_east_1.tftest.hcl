@@ -1,4 +1,4 @@
-# provider の region が us-east-1 でも、通知の組は1つで、入力の Topic を向く（security-tooling/ADR-0103 決定1）。
+# provider の region が us-east-1 のとき、target が入力の Topic を向き、dead-letter queue の ARN と読み手の文が us-east-1 に従う。
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }

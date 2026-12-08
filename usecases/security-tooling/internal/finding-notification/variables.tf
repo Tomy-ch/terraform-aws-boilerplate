@@ -3,7 +3,6 @@ variable "name" {
   type        = string
   nullable    = false
 
-  # rule の名前は 64 文字まで。
   validation {
     condition     = can(regex("^[A-Za-z0-9_.-]{1,64}$", var.name))
     error_message = "name は英数字・_・.・- だけの 1-64 文字にしてください。"
