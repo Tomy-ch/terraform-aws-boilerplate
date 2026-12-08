@@ -828,6 +828,9 @@ func Test_readServiceZones(t *testing.T) {
 		"interface 型の要素と、ServiceType が null の要素": serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { m["ServiceType"] = nil })),
 		"interface 型の要素と、ServiceType が空の配列の要素":   serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) { m["ServiceType"] = []map[string]string{} })),
 		"interface 型の要素と、型の名前が空文字の要素":            serviceList(t, serviceDetail("Interface", spareZone), serviceDetail("", "ap-northeast-1a")),
+		"interface 型の要素と、gateway 型を2回持つ要素": serviceList(t, serviceDetail("Interface", spareZone), with(func(m map[string]any) {
+			m["ServiceType"] = []map[string]string{{"ServiceType": "Gateway"}, {"ServiceType": "Gateway"}}
+		})),
 		"1つの要素が interface 型を2回持つ": serviceList(t, with(func(m map[string]any) {
 			m["ServiceType"] = []map[string]string{{"ServiceType": "Interface"}, {"ServiceType": "Interface"}}
 		})),

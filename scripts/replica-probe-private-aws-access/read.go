@@ -409,7 +409,7 @@ func readSpare(aws replica.AWSFunc, region, vpc, kind, id string) (single, error
 }
 
 // readServiceZones は、region の service の、interface 型の endpoint service が在る AZ の名前を読みます。describe の退化に
-// 加えて、ServiceName が名指した service と違う要素、型を読めない要素（ServiceType の欠け・空・空文字の型）、interface 型を
+// 加えて、ServiceName が名指した service と違う要素、型を読めない要素（ServiceType の欠け・空・空文字の型・同じ型の重なり）、interface 型を
 // 持つ要素がちょうど1つでない応答、その要素の AvailabilityZones の欠け（null を含む）と空文字の要素は replica.ErrResponse に
 // する。空の配列は欠けでない。
 func readServiceZones(aws replica.AWSFunc, region, service string) ([]string, error) {
@@ -445,7 +445,7 @@ func readServiceZones(aws replica.AWSFunc, region, service string) ([]string, er
 	}
 
 	if unknown || len(found) != 1 || found[0] == nil || slices.Contains(*found[0], "") {
-		return nil, xerrors.Wrap(replica.ErrResponse, "ec2 describe-vpc-endpoint-services: 名指した service でない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない")
+		return nil, xerrors.Wrap(replica.ErrResponse, "ec2 describe-vpc-endpoint-services: 名指した service でない要素か、型を読めない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない")
 	}
 
 	return *found[0], nil

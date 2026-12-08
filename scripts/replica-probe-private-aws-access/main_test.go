@@ -478,7 +478,7 @@ func Test_steps(t *testing.T) {
 		noPlanID    = "terraform show -json: endpoint の id か、関連付けの欄を読めない: ❌ aws の応答を読めません\n"
 		wrongSubnet = "ec2 describe-subnets: ❌ aws の応答を読めません\n"
 		wrongRoute  = "ec2 describe-route-tables: ❌ aws の応答を読めません\n"
-		wrongZones  = "ec2 describe-vpc-endpoint-services: 名指した service でない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない: ❌ aws の応答を読めません\n"
+		wrongZones  = "ec2 describe-vpc-endpoint-services: 名指した service でない要素か、型を読めない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない: ❌ aws の応答を読めません\n"
 	)
 
 	// wantOut は、ケースごとの、公開の出力の全文（先に出る確かめの行と、最後の固定の文の行）。
