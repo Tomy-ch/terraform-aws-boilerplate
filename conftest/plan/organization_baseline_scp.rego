@@ -1016,6 +1016,16 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を %s について、決定の条件の演算子（%v）と違う条件で拒みます", [pair[0], pair[1], detection_operators(pair[1])])
 }
 
+# 条件なしに拒むと決めた組は、どの文でも条件を持たない。正しい文を残したまま、同じ組を条件つきで拒む文を足した形を落とす。
+deny contains msg if {
+	some s in statements("deny-detection-stop")
+	some pair in detection_unconditional
+	pair[0] in lib.lower_all(object.get(s, "Action", []))
+	detection_statement_resource(s, pair[1])
+	count(object.keys(object.get(s, "Condition", {}))) > 0
+	msg := sprintf("[PLAN-ORG-12] deny-detection-stop の文が %s を %s について、条件つきで拒みます", pair)
+}
+
 detection_pair_decided(a, r) if {
 	some pair in (detection_required | detection_unconditional)
 	pair[0] == a
