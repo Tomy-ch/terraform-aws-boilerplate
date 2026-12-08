@@ -1,7 +1,9 @@
-# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370,e39f87f5-0abf-488b-864c-63ee1f588140,fd632aaf-b8a1-424d-a4d1-0de22fd3247a
+# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370,e39f87f5-0abf-488b-864c-63ee1f588140,fd632aaf-b8a1-424d-a4d1-0de22fd3247a,f83121ea-03da-434f-9277-9cd247ab3047,b1a72f66-2236-4f3b-87ba-0da1b366956f
 # e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持ち、この fixture の resource を親に取らない。撤回: KICS がファイルの外の宣言を数えるようになったとき。
 # e39f87f5（S3 の通知）: SNS の Topic を持つファイルに aws_s3_bucket_notification が無いことを落とす。この Topic は S3 のイベントの送り先ではなく、S3 の通知は Bucket を持つ usecase が持つ。撤回: KICS がこの query を通知の送り先を持つ Bucket に限ったとき。
 # fd632aaf（Network Firewall 無し）: この fixture の VPC は外部への経路を持たない（Route Table は route = []、Internet Gateway と NAT を置かない）。Network Firewall は、外部 egress の経路を持つ構成が置く（ADR-0301 決定16）。撤回: fixture が外部への経路を持つとき。
+# f83121ea（VPC の Flow Logs 無し）: この fixture の VPC は1回の run の間だけ在り、ENI を持つ計算資源を置かない。Flow Logs とその宛先は、ユースケースの入力が名指す前提に当たらない（ADR-0102 決定12）。記録は private-aws-access/ADR-0301。撤回: fixture が計算資源か外部への経路を持つとき。
+# b1a72f66（SNS の Topic が AWS 管理鍵）: この Topic は alarm の通知先の ARN を与える代役で、購読者を持たず、どの検査も発行を見ない。AWS 管理鍵の Topic へ alarm の通知は届かない見込みで、届くことを fixture は求めない。顧客管理の鍵は、ユースケースの入力が名指す前提に当たらず（ADR-0102 決定12）、検証の role に鍵の作成と Key Policy の権限が要る。撤回: 実環境テストが Topic への通知の配送を見るとき。
 
 # ユースケースの入力が名指す前提（VPC・subnet・Route Table・消費者の Security Group・通知先の Topic）だけを持つ。
 # AZ はリテラルで書く。data source で引くと、検証の role に読み取りが1つ増える。
