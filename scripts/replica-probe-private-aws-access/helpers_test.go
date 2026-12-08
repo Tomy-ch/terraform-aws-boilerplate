@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -441,10 +442,13 @@ func runStage(t *testing.T, h *harness, args replica.Args, step func(*replica.St
 	s := stageOf(t, h, args, &out)
 	err := step(s)
 	assertPublic(t, out.String())
+	// 固定の文に、枠が伏せる形（ID・ARN・URL・run の名前）が紛れていれば、行が伏せられる。
+	assert.NotContains(t, out.String(), replica.Withheld)
 
 	// 段が返した error の文は、枠（replica.Main）が公開の出力へ書く。
 	if err != nil {
 		assertPublic(t, err.Error())
+		assert.False(t, replica.Unpublishable(err.Error(), args.Run), "段の error の文が、枠の伏せる形を含む")
 	}
 
 	return out.String(), err, s.Report.Result()
