@@ -14,7 +14,7 @@ variable "name" {
 }
 
 variable "users" {
-  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。via が s3-replication の role は S3 の複製の role で、access が read なら objects と object_prefixes の下の複製元の object の復号だけを、read-write なら複製先の object の暗号化と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。permission_sets は IAM Identity Center の permission set の名前と、IAM Identity Center の region と、S3 の object の接頭辞で、鍵のアカウントのその permission set の role に、接頭辞の下の object の S3 を経た復号だけを許す。合わせて1件以上。"
+  description = "鍵の暗号操作を許す相手。roles は経由するサービスごとの IAM role と、その利用の範囲。via が s3 の role は、access が read なら objects に名指した S3 の object の復号だけを、read-write なら objects の object と object_prefixes の接頭辞の下の object の復号と鍵の生成だけを許す。via が s3-replication の role は S3 の複製の role で、access が read なら objects と object_prefixes の下の複製元の object の復号だけを、read-write なら複製先の object の暗号化と鍵の生成だけを許す。同じ role に read と read-write を併せて渡せる。via が sns の role は topics に名指した SNS の Topic へ publish するときだけ鍵を使える。via が ecr の role は access を grant とし、ECR が repository の暗号化に使う grant の作成と廃止だけを許す。via が logs の role は access を read-write とし、log_groups に名指した CloudWatch Logs の Log Group へ CloudWatch Logs を経て読み書きするときだけ鍵を使える。services.logs は CloudWatch Logs の Log Group の名前。services.sns は SNS の Topic の名前と、その Topic へ publish する AWS のサービス（budgets・cloudwatch・costalerts・events）。services.cloudtrail は鍵で暗号化して配信する CloudTrail の trail の ARN、services.config は鍵で暗号化して配信する AWS Config のアカウントの ID。trail と Config のアカウントは鍵の外のアカウントでもよい。permission_sets は IAM Identity Center の permission set の名前と、IAM Identity Center の region と、S3 の object の接頭辞で、鍵のアカウントのその permission set の role に、接頭辞の下の object の S3 を経た復号だけを許す。合わせて1件以上。 services.sqs は、この鍵で暗号化した SQS の標準の queue へ書く AWS のサービス。senders が events の queue は、EventBridge に、このアカウントの要求に限って復号と鍵の生成を許す。rules に default の event bus の rule の名前を渡すと、その rule と queue の ARN を要求元（aws:SourceArn）に名指す文を足す。permission_sets[*].sqs を true にすると、その permission set の role に、SQS を経た復号だけを許す。SQS は暗号化コンテキストを文書にしていないので、この文は queue では限らない（鍵で暗号化したすべての queue の message に及ぶ）。"
   type = object({
     roles = optional(list(object({
       arn             = string
@@ -33,19 +33,25 @@ variable "users" {
       })), [])
       cloudtrail = optional(list(string), [])
       config     = optional(list(string), [])
+      sqs = optional(list(object({
+        queue   = string
+        senders = set(string)
+        rules   = optional(list(string), [])
+      })), [])
     }), {})
     permission_sets = optional(list(object({
       name                   = string
       identity_center_region = string
-      object_prefixes        = list(string)
+      object_prefixes        = optional(list(string), [])
+      sqs                    = optional(bool, false)
     })), [])
   })
   nullable = false
 
   # 誰も暗号操作できない鍵は作る意味が無い。管理の委任は暗号操作を含まない。
   validation {
-    condition     = length(var.users.roles) + length(var.users.services.logs) + length(var.users.services.sns) + length(var.users.services.cloudtrail) + length(var.users.services.config) + length(var.users.permission_sets) > 0
-    error_message = "users に roles・services.logs・services.sns・services.cloudtrail・services.config・permission_sets のいずれかを1件以上渡してください。"
+    condition     = length(var.users.roles) + length(var.users.services.logs) + length(var.users.services.sns) + length(var.users.services.cloudtrail) + length(var.users.services.config) + length(var.users.services.sqs) + length(var.users.permission_sets) > 0
+    error_message = "users に roles・services.logs・services.sns・services.cloudtrail・services.config・services.sqs・permission_sets のいずれかを1件以上渡してください。"
   }
 
   validation {
@@ -197,10 +203,32 @@ variable "users" {
   }
 
   validation {
-    condition = alltrue([for p in var.users.permission_sets : length(p.object_prefixes) > 0 && length(distinct(p.object_prefixes)) == length(p.object_prefixes) && alltrue([
+    condition = alltrue([for p in var.users.permission_sets : (length(p.object_prefixes) > 0 || p.sqs) && length(distinct(p.object_prefixes)) == length(p.object_prefixes) && alltrue([
       for o in p.object_prefixes : can(regex("^arn:aws[a-z-]*:s3:::[a-z0-9][a-z0-9.-]*[a-z0-9]/([^/*?\\$\\{\\}]+/)*$", o))
     ])])
-    error_message = "users.permission_sets[*].object_prefixes は1件以上の重ならない値で、S3 の Bucket の ARN に / と、空か / で終わる key の接頭辞を続けた値（arn:<partition>:s3:::<bucket>/<prefix>）にしてください。* と ? と $ と { と } を含めないでください。"
+    error_message = "users.permission_sets[*] は、object_prefixes を1件以上渡すか、sqs を true にしてください。object_prefixes は重ならない値で、S3 の Bucket の ARN に / と、空か / で終わる key の接頭辞を続けた値（arn:<partition>:s3:::<bucket>/<prefix>）にしてください。* と ? と $ と { と } を含めないでください。"
+  }
+
+  # 名前は Key Policy の ArnEquals の ARN に置かれるので、* と ? と IAM の policy 変数の文字を閉じる。EventBridge の dead-letter queue は
+  # 標準の queue だけ（EventBridge User Guide「Using dead-letter queues to process undelivered events」）。
+  validation {
+    condition     = alltrue([for q in var.users.services.sqs : can(regex("^[A-Za-z0-9_-]{1,80}$", q.queue))])
+    error_message = "users.services.sqs[*].queue は SQS の標準の queue の名前（ARN ではない。英数字・_・- の 1-80 文字。FIFO の queue は受けません）にしてください。"
+  }
+
+  validation {
+    condition     = length(distinct([for q in var.users.services.sqs : q.queue])) == length(var.users.services.sqs)
+    error_message = "users.services.sqs に同じ queue を重ねないでください。"
+  }
+
+  validation {
+    condition     = alltrue([for q in var.users.services.sqs : q.senders != null && length(q.senders) > 0 && length(setsubtract(q.senders, ["events"])) == 0])
+    error_message = "users.services.sqs[*].senders は events の1つにしてください。"
+  }
+
+  validation {
+    condition     = alltrue([for q in var.users.services.sqs : length(distinct(q.rules)) == length(q.rules) && alltrue([for r in q.rules : can(regex("^[A-Za-z0-9._-]{1,64}$", r))])])
+    error_message = "users.services.sqs[*].rules は、default の event bus の rule の名前（ARN ではない。英数字・.・_・- の 1-64 文字）の重ならない値にしてください。"
   }
 }
 

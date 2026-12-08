@@ -44,10 +44,21 @@ locals {
   describers          = sort(tolist(var.describe_key_accounts))
   # permission set の role の ARN の接尾辞は割当の作り直しで変わるので、名前の pattern で名指す。identity source が us-east-1 のとき
   # path に region の段は無い（IAM Identity Center User Guide「Referencing permission sets in resource policies」）。
+  permission_set_principals = { for p in var.users.permission_sets : p.name =>
+    "arn:${local.partition}:iam::${local.account}:role/aws-reserved/sso.amazonaws.com/${p.identity_center_region == "us-east-1" ? "" : "${p.identity_center_region}/"}AWSReservedSSO_${p.name}_*"
+  }
   permission_set_readers = { for p in var.users.permission_sets : p.name => {
-    principal = "arn:${local.partition}:iam::${local.account}:role/aws-reserved/sso.amazonaws.com/${p.identity_center_region == "us-east-1" ? "" : "${p.identity_center_region}/"}AWSReservedSSO_${p.name}_*"
+    principal = local.permission_set_principals[p.name]
     objects   = sort([for o in p.object_prefixes : "${o}*"])
-  } }
+  } if length(p.object_prefixes) > 0 }
+  permission_set_sqs_readers = sort([for p in var.users.permission_sets : p.name if p.sqs])
+
+  sqs_event_queues = [for q in var.users.services.sqs : q if contains(q.senders, "events")]
+  # 要求元に名指すのは、rules を渡した queue と、その rule だけ。
+  sqs_event_sources = sort(distinct(flatten([for q in local.sqs_event_queues : concat(
+    [for r in q.rules : "arn:${local.partition}:events:${local.region}:${local.account}:rule/${r}"],
+    ["arn:${local.partition}:sqs:${local.region}:${local.account}:${q.queue}"],
+  ) if length(q.rules) > 0])))
 
   sns_roles      = { for r in var.users.roles : r.arn => sort(r.topics) if r.via == "sns" }
   logs_roles     = { for r in var.users.roles : r.arn => sort(r.log_groups) if r.via == "logs" }
@@ -100,6 +111,21 @@ locals {
         }
         ArnLike    = { "aws:PrincipalArn" = local.permission_set_readers[name].principal }
         StringLike = { "kms:EncryptionContext:aws:s3:arn" = local.permission_set_readers[name].objects }
+      }
+    }],
+    # SQS は暗号化コンテキストを文書にしていないので、queue では限らない（README「Key Policy の文書」）。
+    [for i, name in local.permission_set_sqs_readers : {
+      Sid       = "PermissionSetsViaSqsRead${i}"
+      Effect    = "Allow"
+      Principal = { AWS = "*" }
+      Action    = "kms:Decrypt"
+      Resource  = "*"
+      Condition = {
+        StringEquals = {
+          "kms:CallerAccount" = local.account
+          "kms:ViaService"    = "sqs.${local.region}.amazonaws.com"
+        }
+        ArnLike = { "aws:PrincipalArn" = local.permission_set_principals[name] }
       }
     }],
     [for i, arn in sort(keys(local.replication_readers)) : {
@@ -200,6 +226,24 @@ locals {
       Condition = { StringEquals = {
         "kms:EncryptionContext:aws:sns:topicArn" = [for t in local.sns_publishers.events : "${local.topic_arn}:${t}"]
       } }
+    }],
+    # EventBridge が dead-letter queue へ書くときに載せる要求元のキーは公式の文書で決まらないので、アカウントで限る文と、
+    # rule と queue の ARN で限る文を分ける（README「Key Policy の文書」）。
+    length(local.sqs_event_queues) == 0 ? [] : [{
+      Sid       = "SqsSenderEvents"
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = { StringEquals = { "aws:SourceAccount" = local.account } }
+    }],
+    length(local.sqs_event_sources) == 0 ? [] : [{
+      Sid       = "SqsSenderEventsBySource"
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = ["kms:Decrypt", "kms:GenerateDataKey"]
+      Resource  = "*"
+      Condition = { ArnEquals = { "aws:SourceArn" = local.sqs_event_sources } }
     }],
     # aws:SourceAccount を足さない。組織の trail では管理アカウントを指し、trail を限らない（README「Key Policy の文書」）。
     length(local.trails) == 0 ? [] : [
