@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,7 +95,7 @@ func Test_namedKinds(t *testing.T) {
 		}
 
 		assert.ElementsMatch(t, want, got)
-		assert.ElementsMatch(t, want, names(testDecl(t)), "列挙する順の一覧")
+		assert.ElementsMatch(t, want, slices.Compact(slices.Sorted(slices.Values(append(names(testDecl(t)), names(noDeleteDecl(t))...)))), "列挙する順の一覧")
 	})
 }
 

@@ -315,13 +315,18 @@ func TestSet_invalid(t *testing.T) {
 		assert.Empty(t, s.invalid())
 	})
 
-	t.Run("識別子の形の表は、種類の表と同じ種類を持つ", func(t *testing.T) {
+	t.Run("識別子の形の表は、種類の表の、消し方に none のほかを持つ種類と同じ種類を持つ", func(t *testing.T) {
 		t.Parallel()
 
 		var names []string
+
 		for _, k := range replica.Kinds() {
-			names = append(names, k.Name)
+			if slices.ContainsFunc(k.Deletes, func(how string) bool { return how != replica.DeleteNone }) {
+				names = append(names, k.Name)
+			}
 		}
+
+		require.Len(t, names, 4)
 
 		assert.ElementsMatch(t, names, slices.Collect(maps.Keys(idPatterns)))
 	})

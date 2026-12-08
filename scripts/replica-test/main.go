@@ -319,6 +319,12 @@ func run(args []string, out io.Writer, d deps) (options, error) {
 		return o, xerrors.Wrap(replica.ErrPrecondition, "AWS_PROFILE が無いので、aws を起動しません（make の PROFILE= で渡す）")
 	}
 
+	// 掃除の job の照合は正の対照を持たない。消す種類を宣言しない usecase は掃除の入口を持たず（declarations の検査）、直に
+	// 起動されても列挙しない。
+	if (o.mode == "leftovers" || o.mode == "postcheck") && !decl.Deletes() {
+		return o, xerrors.Wrap(replica.ErrPrecondition, "消す種類を宣言しない usecase は、掃除の照合を持ちません")
+	}
+
 	if scan, ok := map[string]func(*job) error{
 		"leftovers": (*job).leftovers, "postcheck": (*job).postcheck, "leftovers-report": (*job).leftoversReport,
 	}[o.mode]; ok {

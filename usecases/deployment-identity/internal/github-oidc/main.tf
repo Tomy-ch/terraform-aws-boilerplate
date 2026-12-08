@@ -283,6 +283,19 @@ resource "aws_iam_policy" "audit_evidence" {
   depends_on = [aws_iam_role_policy.apply_identity]
 }
 
+# 検証の role と掃除の role の、usecase ごとの文（deployment-identity/ADR-0201 決定7・21・23・24）。
+resource "aws_iam_policy" "replica" {
+  for_each = { for k, p in local.replica_policies : k => p if local.integration }
+
+  name = "${var.name_prefix}-ci-${each.key}"
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = each.value.statements
+  })
+
+  depends_on = [aws_iam_role_policy.apply_identity]
+}
+
 # apply の role が作る role の permissions boundary。role を作る usecase ごとに1つ（deployment-identity/ADR-0201 決定15）。
 resource "aws_iam_policy" "boundary" {
   for_each = local.boundary_policy_names
@@ -422,6 +435,16 @@ resource "aws_iam_role_policy_attachment" "plan_governance_read_2" {
   policy_arn = aws_iam_policy.governance_read_2[0].arn
 }
 
+# 常駐を守る Deny（inline policy）が入ってから、Allow の頁を付ける。
+resource "aws_iam_role_policy_attachment" "replica" {
+  for_each = aws_iam_policy.replica
+
+  role       = aws_iam_role.this[local.replica_policies[each.key].role].name
+  policy_arn = each.value.arn
+
+  depends_on = [aws_iam_role_policy.this]
+}
+
 resource "aws_iam_role_policy_attachments_exclusive" "this" {
   for_each = local.env_roles
 
@@ -449,6 +472,7 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
     aws_iam_role_policy_attachment.plan_security_tooling_read,
     aws_iam_role_policy_attachment.plan_governance_read,
     aws_iam_role_policy_attachment.plan_governance_read_2,
+    aws_iam_role_policy_attachment.replica,
   ]
 }
 
