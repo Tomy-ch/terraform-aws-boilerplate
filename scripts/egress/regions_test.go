@@ -116,6 +116,36 @@ func Test_isEachKey(t *testing.T) {
 	})
 }
 
+// data.aws_region が local・子 module の var・output を経ても文字列1つとして tuple に入り、同じ経路の1要素の集合は入らない。
+func Test_regionEvaluator_eval_scalarThroughModules(t *testing.T) {
+	t.Parallel()
+
+	files := func(arg string) map[string]string {
+		return map[string]string{
+			"r/main.tf": "provider \"aws\" {\n  region = \"eu-west-1\"\n}\ndata \"aws_region\" \"current\" {}\n" +
+				"locals {\n  home = data.aws_region.current.region\n  one = toset([\"eu-west-1\"])\n}\n" +
+				"module \"d\" {\n  source = \"./d\"\n  home = " + arg + "\n}\n",
+			"r/d/main.tf": "output \"used\" {\n  value = { aws = toset([var.home, \"us-east-1\"]) }\n}\n",
+		}
+	}
+
+	t.Run("data.aws_region を local と var と output を経て tuple の要素に置ける", func(t *testing.T) {
+		t.Parallel()
+		ev, sc := evalSetup(t, files("local.home"), "r")
+		got, err := evalSet(t, ev, sc, `module.d.used["aws"]`)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"eu-west-1", "us-east-1"}, got)
+	})
+
+	t.Run("同じ経路の1要素の集合は tuple の要素に置けない", func(t *testing.T) {
+		t.Parallel()
+		ev, sc := evalSetup(t, files("local.one"), "r")
+		_, err := evalSet(t, ev, sc, `module.d.used["aws"]`)
+		require.ErrorIs(t, err, errRegionSet)
+		assert.Contains(t, err.Error(), "region 1 つの文字列に解ける参照ではありません")
+	})
+}
+
 func Test_regionEvaluator_forEachRegions(t *testing.T) {
 	t.Parallel()
 
