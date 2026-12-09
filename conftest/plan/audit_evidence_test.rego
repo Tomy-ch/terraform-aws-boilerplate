@@ -165,7 +165,7 @@ replication_rule := {
 
 replication(rules) := change(decl.replication_configuration, {"role": "arn:aws:iam::111111111111:role/r", "rule": rules})
 
-key_policy(statements) := change(decl.key_policy, {"policy": json.marshal({"Version": "2012-10-17", "Statement": statements})})
+key_policy(statements) := change(decl.key_policy, {"key_id": "k", "policy": json.marshal({"Version": "2012-10-17", "Statement": statements})})
 
 valid := [
 	bucket(true),
@@ -945,4 +945,30 @@ test_violation_guardduty_denies_with_two_detectors if {
 
 test_pass_guardduty_two_detectors if {
 	count(msgs(with_guardduty([detector, other_detector], [detector, other_detector]))) == 0
+}
+
+test_violation_guardduty_allow_with_wildcard_action if {
+	extra := json.patch(guardduty_write([other_detector]), [
+		{"op": "replace", "path": "/Sid", "value": "Extra"},
+		{"op": "replace", "path": "/Action", "value": "s3:Put*"},
+	])
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_location([detector]), guardduty_write([detector]), extra])))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, sprintf("%s の GuardDuty の Allow Extra の Action", [decl.bucket_policy]))
+}
+
+test_violation_guardduty_key_allow_with_other_action if {
+	widened := json.patch(key_guardduty([detector]), [{"op": "replace", "path": "/Action", "value": ["kms:GenerateDataKey", "kms:Decrypt"]}])
+	rcs := replace(
+		replace(valid, guardduty_bucket([detector], [detector])),
+		key_policy([key_admin, key_trail, key_config, widened, describe_key(["222222222222"])]),
+	)
+	said(rcs, sprintf("%s の GuardDuty の Allow GuardDutyEncrypt の Action", [decl.key_policy]))
+}
+
+test_violation_guardduty_deny_names_other_key if {
+	broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition/StringNotEquals/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "arn:aws:kms:ap-northeast-1:111111111111:key/other"}])
+	said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
 }

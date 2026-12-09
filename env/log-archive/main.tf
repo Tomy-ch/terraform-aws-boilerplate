@@ -51,7 +51,7 @@ locals {
     }
     config_source_accounts = [for e in local.config_source_envs : local.account_ids[e]]
     # GuardDuty の委任管理者（security）の detector。ID はほかの値から組めず、detector を作り直すと変わる
-    # （usecases/audit-evidence の README の依存）。
+    # （usecases/audit-evidence の README の依存）。保管庫の鍵を作った apply の後で足す（audit-evidence/ADR-0102 の影響）。
     guardduty = {
       account_id = local.account_ids["security"]
       detectors = {
