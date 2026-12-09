@@ -61,7 +61,7 @@ type aggregatorSource struct {
 
 // expectedAggregation は、集まるはずのアカウントとリージョン。観測とは別に、宣言から導く: アカウントは、account-baseline の
 // variable "env" が許す env のうち、Config の記録を置く env。その ID は、対応表 ids から引く。リージョンは、その記録を置く
-// partition のリージョンの集合。対応表が、記録を置く env の ID を持たないか、2つの env が同じ ID に解ければ errAWSResponse
+// partition のリージョンの集合。対応表が、記録を置く env の ID を持たないか、宣言に無い env を持つか、2つの env が同じ ID に解ければ errAWSResponse
 // （対応表から env が落ちたことを、集まっていないことと取り違えない）。期待が空か、env によってリージョンの集合が違えば errDeclShape。
 func expectedAggregation(o options, ids map[string]string, partition string) ([]aggregatorSource, []string, error) {
 	ab := o
@@ -86,6 +86,13 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 	envs, err := allowedEnvs(variables)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	// 対応表が、宣言に無い key を持つなら、env と ID の対応がずれているかもしれない。key も値も出さずに止める。
+	for env := range ids {
+		if !slices.Contains(envs, env) {
+			return nil, nil, xerrors.Wrap(errAWSResponse, "アカウントの ID の対応表に、account-baseline の宣言に無い env が在ります")
+		}
 	}
 
 	var (
