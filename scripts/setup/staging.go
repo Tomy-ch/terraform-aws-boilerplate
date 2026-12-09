@@ -406,13 +406,12 @@ func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagin
 		return "", s, xerrors.Wrap(errDeclShape, "文の Sid が空でない文字列の literal ではありません")
 	}
 
-	_, actionErr := objectItem(e, "Action")
-	_, notActionErr := objectItem(e, "NotAction")
+	actions, notActions := objectItemCount(e, "Action"), objectItemCount(e, "NotAction")
 
 	switch {
-	case actionErr == nil && notActionErr == nil:
-		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Action と NotAction の両方を持ちます")
-	case notActionErr == nil:
+	case actions+notActions != 1:
+		return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" が Action か NotAction のちょうど一方を1つ持ちません")
+	case notActions == 1:
 		if s.notActions, err = objectItemStrings(e, "NotAction", nil); err != nil || len(s.notActions) == 0 {
 			return "", s, xerrors.Wrap(errDeclShape, "Sid "+sid[0]+" の NotAction が文字列の literal ではありません")
 		}
@@ -427,6 +426,25 @@ func readStatement(e hclsyntax.Expression, ctx *hcl.EvalContext) (string, stagin
 	}
 
 	return sid[0], s, nil
+}
+
+// objectItemCount は、object の式 e が key の項目を持つ数。object の式でなければ 0。
+func objectItemCount(e hclsyntax.Expression, key string) int {
+	obj, ok := e.(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		return 0
+	}
+
+	count := 0
+
+	for _, item := range obj.Items {
+		k, d := item.KeyExpr.Value(nil)
+		if !d.HasErrors() && k.Type() == cty.String && !k.IsNull() && k.AsString() == key {
+			count++
+		}
+	}
+
+	return count
 }
 
 // objectItem は、object の式 e の key の項目の式。ただ1つでなければ errDeclShape。
@@ -540,6 +558,8 @@ type stagingProbe struct {
 	action, operation string
 	resource          func(n stagingNames) string
 	args              func(n stagingNames) []string
+	// region は、要求を打つリージョン。nil なら client のリージョン。args に --region を書かない（client が付ける）。
+	region func(n stagingNames) string
 	// pre は、要求が何も変えないことの前提を読む。空でない文字列は、試さない理由。
 	pre func(c *client, n stagingNames) (string, error)
 }
@@ -732,9 +752,10 @@ var stagingProbes = []stagingProbe{
 		policy: "deny-unused-regions", sid: "DenyUnusedRegions", action: "logs:DescribeLogGroups", operation: "DescribeLogGroups",
 		resource: func(n stagingNames) string { return n.arn("logs", n.unusedRegion(), "log-group:"+n.probeName()) },
 		args: func(n stagingNames) []string {
-			return []string{"logs", "describe-log-groups", "--log-group-name-prefix", n.probeName(), "--region", n.unusedRegion()}
+			return []string{"logs", "describe-log-groups", "--log-group-name-prefix", n.probeName()}
 		},
-		pre: func(*client, stagingNames) (string, error) { return "", nil },
+		region: func(n stagingNames) string { return n.unusedRegion() },
+		pre:    func(*client, stagingNames) (string, error) { return "", nil },
 	},
 }
 
@@ -1089,7 +1110,7 @@ func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) e
 	fmt.Fprintf(t.out, "PolicyStaging の SCP の文が拒むべき要求を %d 件打ちます。どれも、拒まれなければ何も変えない要求です\n", len(plan.probes))
 
 	for _, p := range plan.probes {
-		fmt.Fprintf(t.out, "  %s / %s: aws %s\n", p.policy, p.sid, op(p.args(n)))
+		fmt.Fprintf(t.out, "  %s\n", probeLabel(p, n))
 	}
 
 	if err := t.confirm(o.project); err != nil {
@@ -1109,8 +1130,18 @@ func probeStagingPolicies(o options, plan stagingPlan, c *client, t *terminal) e
 	return r.result()
 }
 
-func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
+// probeLabel は、試しの要求の行の見出し。client のリージョンの外で打つ要求は、そのリージョンを添える。
+func probeLabel(p stagingProbe, n stagingNames) string {
 	label := p.policy + " / " + p.sid + ": aws " + op(p.args(n))
+	if p.region != nil {
+		label += "（" + p.region(n) + "）"
+	}
+
+	return label
+}
+
+func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error {
+	label := probeLabel(p, n)
 
 	skip, err := p.pre(c, n)
 
@@ -1127,7 +1158,12 @@ func runStagingProbe(c *client, r *report, p stagingProbe, n stagingNames) error
 		return nil
 	}
 
-	res, err := c.call("", p.args(n)...)
+	region := ""
+	if p.region != nil {
+		region = p.region(n)
+	}
+
+	res, err := c.call(region, p.args(n)...)
 
 	v, err := classifyProbe(p, res, err)
 	if err != nil {
