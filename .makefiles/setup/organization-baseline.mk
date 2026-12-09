@@ -78,6 +78,18 @@ setup-organization-baseline-delegated-admin-check:
 setup-organization-baseline-inspector-preflight-check:
 	$(call SETUP_RUN,inspector-preflight-check,-usecase "$(SETUP_USECASE)")
 
+.PHONY: setup-organization-baseline-inspector-status ## Inspector の有効化の policy を付ける前と後の観測。関連づけ・scan type ごとの状態・自動の有効化・実効の policy の有無を、判定せずに出す（PROFILE=<security の read-only の profile>、ORG_PROFILE=<管理アカウントの profile>）
+setup-organization-baseline-inspector-status:
+	$(call SETUP_RUN,inspector-status,-usecase "$(SETUP_USECASE)" -org-profile "$$SETUP_ORG_PROFILE")
+
+.PHONY: setup-organization-baseline-inspector-member-status ## Inspector のメンバーの側の観測。service-linked role の有無と、リージョンごとの registry のスキャンの設定を、判定せずに出す（PROFILE=<そのアカウントの read-only の profile>、MEMBER_ENV=<env>）
+setup-organization-baseline-inspector-member-status:
+	$(call SETUP_RUN,inspector-member-status,-usecase "$(SETUP_USECASE)" -env "$$SETUP_MEMBER_ENV")
+
+.PHONY: setup-organization-baseline-inspector-check ## Inspector の有効化の policy を付けた後: 付け先と覆うアカウント、実効の policy、関連づけ、scan type ごとの状態が宣言どおりである（PROFILE=<security の read-only の profile>、ORG_PROFILE=<管理アカウントの profile>）
+setup-organization-baseline-inspector-check:
+	$(call SETUP_RUN,inspector-check,-usecase "$(SETUP_USECASE)" -org-profile "$$SETUP_ORG_PROFILE")
+
 .PHONY: setup-organization-baseline-organization-check ## 3.2: 組織の機能、Root の policy の種類、Root の直下の OU、IAM の組織の機能が宣言どおりである（PROFILE=<profile>）
 setup-organization-baseline-organization-check:
 	$(call SETUP_RUN,organization-check,-usecase "$(SETUP_USECASE)")

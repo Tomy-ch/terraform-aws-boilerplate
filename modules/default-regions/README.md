@@ -6,10 +6,10 @@ partition ごとの、AWS が既定で有効とするリージョン（opt-in �
 
 | 出力 | 値 | 使う側 |
 | --- | --- | --- |
-| `by_partition` | partition を key にした、既定で有効なリージョンの set。`aws` の17だけを持つ | `account-baseline`（`for_each` と `region = each.key`）、`deployment-identity`（CI の role の `aws:RequestedRegion` の Deny と `ec2:Region` の条件）、`organization-baseline`（委任管理者の指定） |
-| `used_by_partition` | partition を key にした、使うリージョン（入力 `home_region` と us-east-1）の set。`home_region` を渡さなければ key を持たない | `organization-baseline`（`deny-unused-regions` の `aws:RequestedRegion`） |
+| `by_partition` | partition を key にした、既定で有効なリージョンの set。`aws` の17だけを持つ | `account-baseline`（`for_each` と `region = each.key`）、`deployment-identity`（CI の role の `aws:RequestedRegion` の Deny と `ec2:Region` の条件）、`organization-baseline`（対応する partition の確かめ）、`audit-evidence`（GuardDuty の書き出しのリージョンが opt-in でないことの確かめ） |
+| `used_by_partition` | partition を key にした、使うリージョン（入力 `home_region` と us-east-1）の set。`aws` だけを持つ | `organization-baseline`（`deny-unused-regions` の `aws:RequestedRegion`、`organization_admin` の Deny、委任管理者の指定） |
 
-入力は `home_region`（呼ぶ側の provider のリージョン。`data.aws_region` の値を渡す）だけで、集合そのものは入力にしない。
+入力は `home_region`（必須。呼ぶ側の provider のリージョン。`data.aws_region` の値を渡す）だけで、集合そのものは入力にしない。`make egress-check` は、`home_region` に渡した `data.aws_region.<name>.region` を root の aws の provider の region として解く
 
 既定で有効なリージョンは、2019年3月20日より前に提供されたもので、無効にできない（AWS Account Management Reference Guide「Enable or disable AWS Regions in your account」）。集合は増えも減りもしないので、literal で持つ。
 

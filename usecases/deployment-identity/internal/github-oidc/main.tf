@@ -529,4 +529,6 @@ resource "aws_iam_role_policy_attachments_exclusive" "this" {
 
 module "default_regions" {
   source = "../../../../modules/default-regions"
+
+  home_region = data.aws_region.current.region
 }
