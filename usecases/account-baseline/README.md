@@ -10,7 +10,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 
 - AWS の上で動く処理は無い。アカウントとリージョンの設定だけを持つ
 - 外への egress は無い。AWS Config は、AWS のサービスとして log-archive のアカウントの `audit-evidence` の Config の受けの Bucket へ配信する
-- リージョンごとの設定は、partition ごとの既定で有効な全リージョン（aws では17）に置く。provider は1つで、resource の `region` 引数で置く（[account-baseline/ADR-0101](docs/adr/0101-default-regions-per-partition.md)）
+- リージョンごとの設定は、partition ごとの既定で有効な全リージョン（aws では17）に置く。provider は1つで、resource の `region` 引数で置く（[account-baseline/ADR-0101](docs/adr/0101-default-regions-per-partition.md)）。Config の記録は、使うリージョン（provider のリージョンと us-east-1）だけに置く（[account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)）
 
 ## 公開契約
 
@@ -40,7 +40,7 @@ Security Hub の AWS Foundational Security Best Practices（FSBP）と CIS AWS F
 | IAM の password policy | アカウント | 長さ14以上、大文字・小文字・数字・記号、再利用の防止24、90日。`organization-baseline` の break-glass と同じ値 | IAM.7・15・16 | `admin` |
 | EBS の既定の暗号化 | リージョン | 有効 | EC2.7 | - |
 | IAM Access Analyzer | リージョン | type `ACCOUNT` の外部アクセスの analyzer | IAM.28 | - |
-| AWS Config の記録 | アカウント（SLR）とリージョン（recorder・delivery channel・status・retention） | すべての resource を `CONTINUOUS` で記録。グローバルな resource は provider のリージョンだけ（[account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)） | Config.1 | `sandbox` |
+| AWS Config の記録 | アカウント（SLR）とリージョン（recorder・delivery channel・status・retention） | 使うリージョン（provider のリージョンと us-east-1。[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) 決定8）だけに置き、すべての resource を `CONTINUOUS` で記録。グローバルな resource は provider のリージョンだけ（[account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)） | Config.1 | `sandbox` |
 | VPC Block Public Access | リージョン | `block-bidirectional` | EC2.172 | - |
 | SSM document の公開共有 | リージョン | `Disable` | SSM.7 | - |
 | SSM Automation のログの出力先 | リージョン | `CloudWatch` | SSM.6 | - |
@@ -124,7 +124,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 | 実 API が読み戻す設定の値が宣言と違う | plan が毎回差分を出す | 配線の後の plan |
 | SSM の `setting_id` を `/ssm/...` の形で書いたのに、実 API が ARN の形で読み戻す（未確認） | plan が毎回差分を出す | 配線の後の plan |
 | 初めて VPC Block Public Access を設定するアカウントとリージョンで、設定の直後の読み取りが `default-state` を返し、provider の待ちが作成を失敗にする（[hashicorp/terraform-provider-aws#49517](https://redirect.github.com/hashicorp/terraform-provider-aws/issues/49517)・[#50832](https://redirect.github.com/hashicorp/terraform-provider-aws/issues/50832)） | 設定は宣言どおりに入るが、resource が taint され、state の region が provider の既定のリージョンになる。replace の削除の側は既定のリージョンの設定を外す（[#50838](https://redirect.github.com/hashicorp/terraform-provider-aws/issues/50838)） | apply の診断の `kind=bpa-default-state`。replace は `PLAN-STATE-*` が止め、state は [`docs/setup/account-baseline.md`](../../docs/setup/account-baseline.md) の 3.3 で取り込み直す。sandbox は手元の入口を持たず、同じ文書の 3.4 で、許可の宣言を足した Pull Request の apply で置き換える。#49517 と #50832 が閉じ、直した版へ provider を上げたら、回復の入口（`make local-bpa-reimport-<env>`）と診断の分類を消す |
-| 別の経路（Security Hub の central configuration、Control Tower など）が先に recorder か delivery channel を作っている | 作成が止まり、apply が落ちる | 配線の前の人の確認（`make setup-account-baseline-preflight-check`。全リージョンの recorder と delivery channel） |
+| 別の経路（Security Hub の central configuration、Control Tower など）が先に recorder か delivery channel を作っている | 作成が止まり、apply が落ちる | 配線の前の人の確認（`make setup-account-baseline-preflight-check`。使うリージョンの recorder と delivery channel） |
 | mock の SLR の ARN は手書きで、実 provider の値の形と一致することを確かめていない | `PLAN-ACB-02` の `role_arn` の検査が、実際の値と違う形を見て通る | 無い。どの層も見ていない |
 | opt-in のリージョンの判定を、mock の `aws_regions` の値でしか確かめていない | 実 provider の `aws_regions` が返す集合が mock と違えば、有効な opt-in のリージョンを見逃す | 無い |
 | 適用の後にアカウントで opt-in のリージョンを有効にする | `aws_regions` の postcondition で、destroy の plan も止まる | plan の失敗 |
@@ -153,7 +153,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 採用した知見:
 
 - アカウント単位の S3 Public Access Block の4項目と、EBS の既定の暗号化を、全アカウント・全リージョンで有効にする（SRA、S3.1、EC2.7）
-- Config を全アカウント・全リージョンで記録し、SLR を使い、グローバルな resource は1つのリージョンでだけ記録する（SRA、Config.1）
+- Config を sandbox の外の全アカウントの使うリージョンで記録し、SLR を使い、グローバルな resource は1つのリージョンでだけ記録する（SRA、Config.1。CIS 3.3 から外れる分は「公式推奨からの逸脱」）
 - 外部アクセスの analyzer をアカウントごとに置く。組織の analyzer は IAM.28 に数えられない（IAM.28）
 - 代替の連絡先（Account.1）、password policy（IAM.7・15・16）、VPC Block Public Access（EC2.172）、document の公開共有の無効化（SSM.7）、Automation のログの CloudWatch Logs への出力（SSM.6）、EMR の block public access（EMR.2）
 - 既定のリージョンは無効にできず、opt-in のリージョンだけが集合を広げる（リージョンの管理の文書）
@@ -170,6 +170,7 @@ KICS の e592a0c5（IAM Access Analyzer）は、analyzer を宣言しない `int
 | 外れる対象 | 記録 |
 | --- | --- |
 | Security Hub の Config.1・CIS AWS Foundations Benchmark 3.3・SRA の Config の有効化（sandbox だけ） | [account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md) |
+| CIS AWS Foundations Benchmark 3.3 の Config の有効化（sandbox の外のアカウントの、使うリージョンの外の 15 リージョン） | [account-baseline/ADR-0102](docs/adr/0102-config-recorder-except-sandbox.md)、[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) |
 
 ## 版
 

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfregion"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
@@ -18,7 +19,9 @@ const (
 	// accountBaselineFromSectool は、-usecase（usecases/security-tooling）から見た account-baseline。Config の記録を置く env と
 	// リージョンは、そこの宣言が決める。
 	accountBaselineFromSectool = "../account-baseline"
-	sandboxEnv                 = "sandbox"
+	// envRootsFromSectool は、-usecase（usecases/security-tooling）から見た、env の root の親。
+	envRootsFromSectool = "../../env"
+	sandboxEnv          = "sandbox"
 	// aggregatorPageMax は、get-aggregate-discovered-resource-counts の1回の頁の上限（AWS の上限）。
 	aggregatorPageMax = "1000"
 	// aggregatorPagesMax は、頁をたどる回数の上限。超えたら、読めない応答とする。
@@ -61,8 +64,8 @@ type aggregatorSource struct {
 
 // expectedAggregation は、集まるはずのアカウントとリージョン。観測とは別に、宣言から導く: アカウントは、account-baseline の
 // variable "env" が許す env のうち、Config の記録を置く env。その ID は、対応表 ids から引く。リージョンは、その記録を置く
-// partition のリージョンの集合。対応表が、記録を置く env の ID を持たないか、宣言に無い env を持つか、2つの env が同じ ID に解ければ errAWSResponse
-// （対応表から env が落ちたことを、集まっていないことと取り違えない）。期待が空か、env によってリージョンの集合が違えば errDeclShape。
+// partition のリージョンの集合で、使うリージョンは各 env の root の provider のリージョンから組む。対応表が、記録を置く env の ID を持たないか、宣言に無い env を持つか、2つの env が同じ ID に解ければ errAWSResponse
+// （対応表から env が落ちたことを、集まっていないことと取り違えない）。期待が空か、env によってリージョンの集合が違うか、env の root の provider のリージョンを読めなければ errDeclShape。
 func expectedAggregation(o options, ids map[string]string, partition string) ([]aggregatorSource, []string, error) {
 	ab := o
 	ab.usecase = path.Join(o.usecase, accountBaselineFromSectool)
@@ -103,13 +106,24 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 	for _, env := range slices.Sorted(slices.Values(envs)) {
 		ab.env = env
 
-		shape, err := readConfigShape(ab)
+		// 記録を置かない env（sandbox）の root は読まない。
+		placed, _, _, err := readConfigPlacement(ab)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		if !shape.placed {
+		if !placed {
 			continue
+		}
+
+		// 使うリージョンは、その env の root の provider のリージョンから組む（repository-wide/ADR-0209 決定8）。
+		if ab.region, err = envProviderRegion(o, env); err != nil {
+			return nil, nil, err
+		}
+
+		shape, err := readConfigShape(ab)
+		if err != nil {
+			return nil, nil, err
 		}
 
 		got := slices.Sorted(slices.Values(shape.regions[partition]))
@@ -135,6 +149,23 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 	}
 
 	return sources, regions, nil
+}
+
+// envProviderRegion は、env の root の providers.tf の provider のリージョン。読めないか、1つに決まらなければ errDeclShape。
+func envProviderRegion(o options, env string) (string, error) {
+	name := path.Join(o.usecase, envRootsFromSectool, env, "providers.tf")
+
+	src, err := o.readFile(name)
+	if err != nil {
+		return "", xerrors.Join(errDeclShape, err)
+	}
+
+	region, err := tfregion.Providers(string(src))
+	if err != nil {
+		return "", xerrors.Join(errDeclShape, xerrors.Wrap(err, name))
+	}
+
+	return region, nil
 }
 
 type aggregatorOrgSource struct {

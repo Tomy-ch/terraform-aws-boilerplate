@@ -7,7 +7,7 @@
 
 ## Context
 
-AWS Config の記録（recorder と配信）は、sandbox のほかのアカウントの、既定で有効な 17 リージョンに `account-baseline` が置く（account-baseline/ADR-0102 (config-recorder-except-sandbox)）。記録した構成と準拠の状態は、アカウントとリージョンごとに在り、1か所で引く手段は、このリポジトリに無い。
+AWS Config の記録（recorder と配信）は、sandbox のほかのアカウントの、使うリージョン（repository-wide/ADR-0209 決定8）に `account-baseline` が置く（account-baseline/ADR-0102 (config-recorder-except-sandbox)）。記録した構成と準拠の状態は、アカウントとリージョンごとに在り、1か所で引く手段は、このリポジトリに無い。
 
 AWS Security Reference Architecture（SRA）の Security Tooling のアカウントの節は "The AWS Config delegated administrator account SHOULD also aggregate resource configuration and compliance data from all member accounts" と書き、SRA の checklist は "AWS Config MUST have an organization aggregator set up. The aggregator includes all Regions." と書く。Config の委任管理者は security のアカウントに指定している（`config.amazonaws.com`）。
 
