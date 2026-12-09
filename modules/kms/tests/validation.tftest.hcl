@@ -1420,6 +1420,50 @@ run "users_rejects_other_partition_guardduty" {
   expect_failures = [aws_kms_key_policy.this]
 }
 
+run "users_rejects_guardduty_empty_detector_id" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/"] } }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_one_character_detector_id" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = ["arn:aws:guardduty:ap-northeast-1:111111111111:detector/a"] } }
+  }
+}
+
+run "users_accepts_same_partition_guardduty_outside_aws" {
+  command = plan
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-cn" }
+  }
+
+  variables {
+    users = { services = { guardduty = ["arn:aws-cn:guardduty:cn-north-1:111111111111:detector/aaaa"] } }
+  }
+}
+
+run "users_rejects_guardduty_with_one_other_partition" {
+  command = plan
+
+  variables {
+    users = { services = { guardduty = [
+      "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+      "arn:aws-cn:guardduty:cn-north-1:111111111111:detector/bbbb",
+    ] } }
+  }
+
+  expect_failures = [aws_kms_key_policy.this]
+}
+
 run "users_accepts_three_character_trail_name" {
   command = plan
 

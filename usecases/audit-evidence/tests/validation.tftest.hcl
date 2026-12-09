@@ -295,3 +295,26 @@ run "rejects_guardduty_null_detectors" {
   }
   expect_failures = [var.writers]
 }
+
+run "accepts_guardduty_300_character_detector" {
+  command = plan
+  variables {
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }, guardduty = { account_id = "444444444444", detectors = { "ap-northeast-1" = join("", [for i in range(300) : "a"]) } } }
+  }
+}
+
+run "rejects_guardduty_301_character_detector" {
+  command = plan
+  variables {
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }, guardduty = { account_id = "444444444444", detectors = { "ap-northeast-1" = join("", [for i in range(301) : "a"]) } } }
+  }
+  expect_failures = [var.writers]
+}
+
+run "rejects_guardduty_empty_detector" {
+  command = plan
+  variables {
+    writers = { cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", creator_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }, guardduty = { account_id = "444444444444", detectors = { "ap-northeast-1" = "" } } }
+  }
+  expect_failures = [var.writers]
+}

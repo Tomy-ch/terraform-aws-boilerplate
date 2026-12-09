@@ -862,3 +862,87 @@ test_violation_guardduty_key_without_bucket if {
 test_violation_guardduty_mismatch if {
 	said(with_guardduty([detector], ["arn:aws:guardduty:us-east-1:444444444444:detector/bbbb"]), "が書き込みを許す GuardDuty の detector")
 }
+
+guardduty_with_denies(denies) := replace(
+	replace(valid, vault_policy(array.concat([trail_write], array.concat(denies, [guardduty_location([detector]), guardduty_write([detector])])))),
+	key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+)
+
+test_violation_guardduty_deny_shape if {
+	every patch in [
+		[{"op": "replace", "path": "/Principal", "value": "*"}],
+		[{"op": "replace", "path": "/Resource", "value": sprintf("%s/AWSLogs/444444444444/GuardDuty/*", [bucket_arn])}],
+		[{"op": "replace", "path": "/Action", "value": ["s3:PutObject", "s3:PutObjectRetention"]}],
+		[{"op": "replace", "path": "/Effect", "value": "Allow"}],
+	] {
+		every k in [0, 1] {
+			broken := json.patch(guardduty_denies[k], patch)
+			rest := [d | some j, d in guardduty_denies; j != k]
+			said(guardduty_with_denies(array.concat(rest, [broken])), sprintf("の Deny %s が", [guardduty_denies[k].Sid]))
+		}
+	}
+}
+
+test_violation_guardduty_deny_condition if {
+	every cond in [
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption": "AES256"}},
+		{"StringNotEqualsIfExists": {"s3:x-amz-server-side-encryption": "aws:kms"}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms", "s3:x-amz-server-side-encryption-aws-kms-key-id": vault_key}},
+	] {
+		broken := json.patch(guardduty_denies[0], [{"op": "replace", "path": "/Condition", "value": cond}])
+		said(guardduty_with_denies([broken, guardduty_denies[1]]), "の Deny DenyGuardDutyUnencryptedObjectUploads が")
+	}
+	every cond in [
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": "arn:aws:kms:ap-northeast-1:111111111111:alias/tabp-log-archive-audit"}},
+		{"StringNotEqualsIfExists": {"s3:x-amz-server-side-encryption-aws-kms-key-id": vault_key}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": [vault_key]}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption": "aws:kms"}},
+		{"StringNotEquals": {"s3:x-amz-server-side-encryption-aws-kms-key-id": vault_key}, "StringLike": {"aws:SourceArn": "*"}},
+	] {
+		broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition", "value": cond}])
+		said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+	}
+}
+
+test_violation_guardduty_location_wider_than_write_alone if {
+	said(with_guardduty_parts([detector, other_detector], [detector], [detector]), "Bucket の位置の読み取りを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_location_missing if {
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_write([detector])])))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, "Bucket の位置の読み取りを許す GuardDuty の detector")
+}
+
+test_violation_guardduty_one_statement_without_source_arn if {
+	bucket_cases := [
+		[no_arn(guardduty_location([detector])), guardduty_write([detector])],
+		[guardduty_location([detector]), no_arn(guardduty_write([detector]))],
+	]
+	every i, allows in bucket_cases {
+		rcs := replace(
+			replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, allows)))),
+			key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+		)
+		said(rcs, sprintf("%s の GuardDuty の Allow %s が、aws:SourceArn", [decl.bucket_policy, allows[i].Sid]))
+	}
+	key_only := replace(
+		replace(valid, guardduty_bucket([detector], [detector])),
+		key_policy([key_admin, key_trail, key_config, no_arn(key_guardduty([detector])), describe_key(["222222222222"])]),
+	)
+	said(key_only, sprintf("%s の GuardDuty の Allow GuardDutyEncrypt が、aws:SourceArn", [decl.key_policy]))
+}
+
+test_violation_guardduty_denies_with_two_detectors if {
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], [guardduty_denies[1], guardduty_location([detector, other_detector]), guardduty_write([detector, other_detector])]))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector, other_detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, "の Deny DenyGuardDutyUnencryptedObjectUploads が")
+}
+
+test_pass_guardduty_two_detectors if {
+	count(msgs(with_guardduty([detector, other_detector], [detector, other_detector]))) == 0
+}

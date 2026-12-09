@@ -682,6 +682,32 @@ run "guardduty_service" {
   }
 }
 
+run "guardduty_source_accounts" {
+  command = plan
+
+  variables {
+    users = {
+      services = { guardduty = [
+        "arn:aws:guardduty:us-east-1:222222222222:detector/cccc",
+        "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+        "arn:aws:guardduty:us-east-1:111111111111:detector/bbbb",
+      ] }
+    }
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_kms_key_policy.this.policy).Statement : s.Condition if s.Sid == "GuardDutyEncrypt"] == [{ StringEquals = {
+      "aws:SourceAccount" = ["111111111111", "222222222222"]
+      "aws:SourceArn" = [
+        "arn:aws:guardduty:ap-northeast-1:111111111111:detector/aaaa",
+        "arn:aws:guardduty:us-east-1:111111111111:detector/bbbb",
+        "arn:aws:guardduty:us-east-1:222222222222:detector/cccc",
+      ]
+    } }]
+    error_message = "detector のアカウントが2つのとき、GuardDuty の文の aws:SourceAccount が両方のアカウントを重ねずに昇順で持っていません。"
+  }
+}
+
 run "guardduty_after_config" {
   command = plan
 

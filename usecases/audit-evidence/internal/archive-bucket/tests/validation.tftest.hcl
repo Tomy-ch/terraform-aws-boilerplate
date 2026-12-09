@@ -289,3 +289,56 @@ run "rejects_guardduty_opt_in_region" {
   }
   expect_failures = [aws_s3_bucket_policy.this]
 }
+
+run "rejects_guardduty_opt_in_region_among_default" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "aaaa", "me-south-1" = "bbbb" } }
+    }
+  }
+  expect_failures = [aws_s3_bucket_policy.this]
+}
+
+run "rejects_guardduty_null_detectors" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = null }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "accepts_guardduty_300_character_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = join("", [for i in range(300) : "a"]) } }
+    }
+  }
+}
+
+run "rejects_guardduty_empty_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "" } }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "accepts_guardduty_one_character_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "a" } }
+    }
+  }
+}
