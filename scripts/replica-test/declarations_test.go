@@ -1562,7 +1562,7 @@ func Test_job_checkRecipe(t *testing.T) {
 
 		const stray = "❌ ci.mk の %d 行目: define CI_TEST の本文の外に、$(call CI_TEST, の字面のほかの CI_TEST の名前が在る（コメントにも書かない）\n"
 
-		assert.Equal(t, fmt.Sprintf(stray, 23)+fmt.Sprintf(stray, 24), check(t, testRecipe+"undefine CI_TEST\nCI_TEST := arn:aws:sqs:ap-northeast-1:111111111111:q\n"))
+		assert.Equal(t, fmt.Sprintf(stray, 23)+fmt.Sprintf(stray, 25), check(t, testRecipe+"undefine CI_TEST\n\nCI_TEST := arn:aws:sqs:ap-northeast-1:111111111111:q\n"))
 	})
 
 	t.Run("本文が違い、外にも名前が在れば、両方 NG", func(t *testing.T) {
@@ -1638,6 +1638,7 @@ func Test_recipeFixed(t *testing.T) {
 		"行の途中で、段を $$pb で直に呼ぶ":           replaced(residue, strings.TrimSuffix(residue, " \\\n")+" $$pb after $$common || true; \\\n"),
 		"正しい定義の後に、本文の無い定義がもう1つ在る":       testRecipe + "define CI_TEST\nendef\n",
 		"正しい本文の define が endef で閉じていない": "define CI_TEST\n" + recipeBody,
+		"定義の行の直前の行が継続で終わる":              "define OTHER # \\\n" + testRecipe,
 		"define CI_TEST が無い":            "define CI_TEST_PROBES_x\nendef\n",
 		"空の入力":                          "",
 	} {
@@ -1667,6 +1668,10 @@ func Test_recipeFixed(t *testing.T) {
 		"; の後ろの recipe の継続の行で CI_TEST へ代入している": {"x: ; @echo '#' \\\n  $(eval CI_TEST := true)\n", []int{24}},
 		"\\ が2本で終わるコメントの次の行で代入している":            {"# 説明 \\\\\nCI_TEST := true\n", []int{24}},
 		"コメントが CI_TEST を名指す":                   {"# CI_TEST が呼ぶ\nX := 1 # undefine CI_TEST\n", []int{23, 24}},
+		"\\ が1本で終わるコメントの次の行で代入している":            {"# 説明 \\\nCI_TEST := true\n", []int{24}},
+		"呼び出しの後ろで CI_TEST を展開している":             {"X := $(call CI_TEST,sandbox,x) $(CI_TEST)\n", []int{23}},
+		"呼び出しの引数の中で CI_TEST を展開している":           {"X = $(call CI_TEST,sandbox,$(CI_TEST))\n", []int{23}},
+		"1行に名前が2つ在る":                           {"CI_TEST := $(CI_TEST)\n", []int{23}},
 		"外の行が2つ在る":                             {"undefine CI_TEST\nX := 1\nCI_TEST := true\n", []int{23, 25}},
 	} {
 		t.Run(name+"なら、字面は同じで、その行の番号を返す", func(t *testing.T) {

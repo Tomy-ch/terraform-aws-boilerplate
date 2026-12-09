@@ -318,11 +318,12 @@ var recipeMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])CI_TEST(?:$|[^A-Za-
 
 // recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面かを返します。stray は、本文の外で
 // CI_TEST の名前が `$(call CI_TEST,` の字面のほかに現れる行の番号（make は後の定義・解除・代入を使う）。make のコメントと継続は
-// 読まず、コメントの中の名前も数える。読み分けると、読み違えた所が見落としになる。
+// 読まず、コメントの中の名前も数える。読み分けると、読み違えた所が見落としになる。定義の行の直前の行が `\` で終われば、make は
+// 定義の行を前の行の続きと読むので、字面が同じでも偽にする。
 func recipeFixed(mk string) (fixed bool, stray []int) {
 	var body []string
 
-	defs, in := 0, false
+	defs, in, continued, prev := 0, false, false, ""
 
 	for i, line := range strings.Split(mk, "\n") {
 		switch {
@@ -333,12 +334,15 @@ func recipeFixed(mk string) (fixed bool, stray []int) {
 		case line == "define CI_TEST":
 			defs++
 			in = true
+			continued = continued || strings.HasSuffix(prev, "\\")
 		case recipeMention.MatchString(strings.ReplaceAll(line, "$(call CI_TEST,", "")):
 			stray = append(stray, i+1)
 		}
+
+		prev = line
 	}
 
-	return defs == 1 && !in && strings.Join(body, "\n") == recipeBody, stray
+	return defs == 1 && !in && !continued && strings.Join(body, "\n") == recipeBody, stray
 }
 
 // mentionPattern は、make の名前 name の直後が、名前の続きの字（英小文字・数字・`-`）でない箇所に当たる形を返します。

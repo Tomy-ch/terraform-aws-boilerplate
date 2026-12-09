@@ -144,7 +144,7 @@ endef
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
 # 本文は make replica-decl-check が字面ごと照らす。変えるときは scripts/replica-test の recipeBody も同じ字面に変える。この define の名前は、
-# 定義の1行と入口の呼び出しのほかに書かない（コメントにも。同じ検査が落とす）。
+# 定義の1行と入口の呼び出しのほかに書かない（本文の外では、コメントを含め、`$(call CI_TEST,` のほかの形で書くと、同じ検査が落とす）。
 # 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
