@@ -173,6 +173,14 @@ CI の権限については循環の性質が異なる。backend さえあれば
     （`<project>-`）を持つ S3 の Bucket と IAM の role と policy への Deny と、その接頭辞の alias を持つ鍵の管理と、
     その alias の付け外しへの Deny で裏打ちする。権限の列挙は当該 use-case の ADR が持つ（決定16）。検証の role は、
     本 ADR が apply の role に課す条件（決定14-16）のうち起動条件を除くものに従い、apply 系の role とは別の environment を持つ。
+    検証の器の env にだけ、アカウントかリージョンに1つしか置けない設定を作って消す検証の role を、上の検証の role とは
+    別に置いてよい。その設定を検証の器に常駐させないと決めた usecase（ADR-0401 決定14）の、作成と破棄を確かめるためである。
+    この role が作り消すのは、その usecase の ADR が列挙した型だけとし、名前を付けられる資源は名前の接頭辞で、付けられない
+    資源は、名前を付けた資源との順か実行の識別子の tag で、その実行のものと決まるものに限る。決まらないものは消さず、検証を
+    失敗で終える。決まらないものを消すのは所有者であり、この role にも掃除の role にも、そのための権限を足さない。組織の
+    ポリシーの例外に入れるときは、アカウントとその設定の Action に限る。権限の列挙は当該 use-case の ADR が持つ（決定16）。
+    上の検証の role と掃除の role には、この設定の権限を与えない。この role は、常駐の構成物への Deny と、決定14 の
+    environment と起動条件について、上の検証の role と同じ条件に従い、上の検証の role とも別の environment を持つ。
     検証の器の env にだけ、掃除の role を apply 系の role と検証の role とは別に置く。実環境テストの複製の期待残存の照合
     （ADR-0401 決定16）が余剰とした resource を消すためである。掃除の role は、削除と、削除の手順が要る設定の変更と、
     鍵の削除の予約と、読み取りと、アカウントの取り違えを防ぐ確認の読み取りだけを持ち、resource の作成、IAM の role と
@@ -321,7 +329,7 @@ plan の role は変更系の権限を一切持たずに済む。ただし plan 
 - Policy Test（apply-identity の role の権限の与え方を持つ use-case の Policy Test。検査の形はその use-case の ADR が持つ）: apply-identity の role の、plan の出力の置き場の object に届く Allow が、plan の role が書けない key への `s3:PutObject` だけであること（決定13）
 - Policy Test（apply の role の権限の与え方を持つ use-case の Policy Test。検査の形はその use-case の ADR が持つ）: reference の plan で、apply の role が、bootstrap の構成物（決定1）のうち state の鍵・出力の鍵とそれぞれの alias を除く resource の ARN ごとに読み取り以外の Action を、state Bucket のすべての object の版の削除を、state の鍵と出力の鍵の Key Policy がアカウントへ委任する Action を、条件なしで拒まれること。bootstrap の構成物を持つ use-case の下の resource が、宣言ですべて分類されていること（決定13）
 - Static Analysis（`make oidc-job-lint`）: 検証の role を assume する job が、apply 系の job と異なる role と `environment` を宣言し、起動が schedule と入力の無い手動の起動だけで、デフォルトブランチ以外からの起動を資格情報を取る前に失敗させること（決定13-14）
-- Policy Test（検証の role の権限の与え方を持つ use-case の Policy Test。検査の形はその use-case の ADR が持つ）: 検証の role が、常駐の名前の接頭辞を持つ S3 の Bucket と IAM の role と policy と、その接頭辞の alias の付け外しを条件なしの Deny で、その alias を持つ鍵の管理を `kms:ResourceAliases` の条件の Deny で拒まれること（決定13）。Deny が実際の要求で効くことは、検証の driver の否定の確認が実物で見る
+- Policy Test（検証の role の権限の与え方を持つ use-case の Policy Test。検査の形はその use-case の ADR が持つ）: 検証の role と、1つしか置けない設定を作って消す検証の role が、常駐の名前の接頭辞を持つ S3 の Bucket と IAM の role と policy と、その接頭辞の alias の付け外しを条件なしの Deny で、その alias を持つ鍵の管理を `kms:ResourceAliases` の条件の Deny で拒まれること（決定13）。Deny が実際の要求で効くことは、検証の role について、検証の driver の否定の確認が実物で見る
 - Static Analysis: apply の role を assume する job の起動条件が、デプロイブランチへの push と手動の起動に限られ、手動の起動が ref や commit を入力に取らないこと。lock を残す job の起動が、入力の無い手動の起動だけであること（決定13-14）
 - Static Analysis: plan の role を assume する job が、fork からの Pull Request で assume の前に失敗する条件を持つこと（決定14）
 - Policy Test: 信頼条件にワイルドカードが存在しないこと（決定15、ADR-0402）

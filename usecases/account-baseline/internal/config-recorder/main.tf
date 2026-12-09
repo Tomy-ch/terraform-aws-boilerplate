@@ -61,4 +61,9 @@ resource "aws_config_retention_configuration" "this" {
 
   region                   = each.key
   retention_period_in_days = var.retention_days
+
+  # retention は名前も tag も持たない。recorder の後に作り先に消す順にして、retention が在るリージョンには
+  # 名前を付けた recorder が在るようにする。検証の driver は、その recorder の名前で retention の持ち主を決める
+  # （deployment-identity/ADR-0201 決定25）。
+  depends_on = [aws_config_configuration_recorder.this]
 }
