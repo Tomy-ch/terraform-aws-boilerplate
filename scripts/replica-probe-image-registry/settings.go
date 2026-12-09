@@ -214,16 +214,15 @@ func readFailure(s *replica.Stage, what string, ae *replica.Rejection, notFound 
 // expectedRepositoryPolicy は、usecase（internal/repository の repository_policy）が repository に置く文を返します。
 func expectedRepositoryPolicy(r replicaSet, repo repository) []map[string]any {
 	principal := map[string]any{"AWS": "arn:" + r.partition + ":iam::" + r.account + ":root"}
-	arn := r.repositoryARN(repo.name)
 
 	return []map[string]any{
 		{
 			"Sid": "DenyWriteExceptPublisher", "Effect": "Deny", "Principal": principal,
 			"Action":    []any{"ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"},
-			"Resource":  arn,
+			"Resource":  "*",
 			"Condition": map[string]any{"ArnNotEquals": map[string]any{"aws:PrincipalArn": r.roleARN(repo.publisher)}},
 		},
-		{"Sid": "DenyImageDeletion", "Effect": "Deny", "Principal": principal, "Action": "ecr:BatchDeleteImage", "Resource": arn},
+		{"Sid": "DenyImageDeletion", "Effect": "Deny", "Principal": principal, "Action": "ecr:BatchDeleteImage", "Resource": "*"},
 	}
 }
 

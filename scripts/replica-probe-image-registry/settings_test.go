@@ -33,11 +33,11 @@ func lifecycleText(count int) string {
 }
 
 // 単一の Action は、AWS が返す形に合わせて文字列にする。
-func policyText(repoARN, role string) string {
+func policyText(role string) string {
 	return `{"Version":"2012-10-17","Statement":[` +
-		`{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::` + account + `:root"},"Action":"ecr:BatchDeleteImage","Resource":"` + repoARN + `"},` +
+		`{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::` + account + `:root"},"Action":"ecr:BatchDeleteImage","Resource":"*"},` +
 		`{"Sid":"DenyWriteExceptPublisher","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::` + account + `:root"},` +
-		`"Action":["ecr:UploadLayerPart","ecr:PutImage","ecr:InitiateLayerUpload","ecr:CompleteLayerUpload"],"Resource":"` + repoARN + `",` +
+		`"Action":["ecr:UploadLayerPart","ecr:PutImage","ecr:InitiateLayerUpload","ecr:CompleteLayerUpload"],"Resource":"*",` +
 		`"Condition":{"ArnNotEquals":{"aws:PrincipalArn":"arn:aws:iam::` + account + `:role/` + role + `"}}}]}`
 }
 
@@ -52,8 +52,8 @@ func settingsHarness(t *testing.T, edit map[string]replicatest.Result) *harness 
 		describeCall:              {Out: `{"repositories":[` + repoJSON(workerRepo) + `,` + repoJSON(apiRepo) + `]}`},
 		lifecycleCall(apiRepo):    {Out: `{"lifecyclePolicyText":` + quoted(lifecycleText(2)) + `}`},
 		lifecycleCall(workerRepo): {Out: `{"lifecyclePolicyText":` + quoted(lifecycleText(2)) + `}`},
-		policyCall(apiRepo):       {Out: `{"policyText":` + quoted(policyText(apiRepoARN, apiRole)) + `}`},
-		policyCall(workerRepo):    {Out: `{"policyText":` + quoted(policyText(workerARN, workerRole)) + `}`},
+		policyCall(apiRepo):       {Out: `{"policyText":` + quoted(policyText(apiRole)) + `}`},
+		policyCall(workerRepo):    {Out: `{"policyText":` + quoted(policyText(workerRole)) + `}`},
 	}
 
 	for k, v := range edit {
@@ -301,24 +301,25 @@ func Test_checkRepositoryPolicy(t *testing.T) {
 	t.Run("2つの Deny だけなら、文の順と Action の順と1要素の表記に依らず OK", func(t *testing.T) {
 		t.Parallel()
 
-		text := strings.Replace(policyText(apiRepoARN, apiRole), `"Action":"ecr:BatchDeleteImage"`, `"Action":["ecr:BatchDeleteImage"]`, 1)
+		text := strings.Replace(policyText(apiRole), `"Action":"ecr:BatchDeleteImage"`, `"Action":["ecr:BatchDeleteImage"]`, 1)
 
 		err, res := run(t, replicatest.Result{Out: `{"policyText":` + quoted(text) + `}`})
 		require.NoError(t, err)
 		require.NoError(t, res)
 	})
 
-	base := policyText(apiRepoARN, apiRole)
+	base := policyText(apiRole)
 
 	for name, text := range map[string]string{
-		"例外が別の run の push の role":   strings.Replace(base, apiRole, workerRole, 1),
-		"削除の Deny が無い":              strings.Replace(base, `{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage","Resource":"`+apiRepoARN+`"},`, "", 1),
-		"Allow の文が足される":             strings.Replace(base, `"Statement":[`, `"Statement":[{"Sid":"Pull","Effect":"Allow","Principal":{"AWS":"*"},"Action":"ecr:BatchGetImage","Resource":"`+apiRepoARN+`"},`, 1),
-		"書き込みの Deny が PutImage を欠く": strings.Replace(base, `"ecr:PutImage",`, "", 1),
-		"Principal が別のアカウント":        strings.Replace(base, `"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage"`, `"arn:aws:iam::222222222222:root"},"Action":"ecr:BatchDeleteImage"`, 1),
-		"Resource が別の repository":   strings.Replace(base, `"Resource":"`+apiRepoARN+`"}`, `"Resource":"`+workerARN+`"}`, 1),
-		"条件の演算子が違う":                 strings.Replace(base, "ArnNotEquals", "ArnNotLike", 1),
-		"削除の Deny が Allow":          strings.Replace(base, `"Sid":"DenyImageDeletion","Effect":"Deny"`, `"Sid":"DenyImageDeletion","Effect":"Allow"`, 1),
+		"例外が別の run の push の role":             strings.Replace(base, apiRole, workerRole, 1),
+		"削除の Deny が無い":                        strings.Replace(base, `{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage","Resource":"*"},`, "", 1),
+		"Allow の文が足される":                       strings.Replace(base, `"Statement":[`, `"Statement":[{"Sid":"Pull","Effect":"Allow","Principal":{"AWS":"*"},"Action":"ecr:BatchGetImage","Resource":"`+apiRepoARN+`"},`, 1),
+		"書き込みの Deny が PutImage を欠く":           strings.Replace(base, `"ecr:PutImage",`, "", 1),
+		"Principal が別のアカウント":                  strings.Replace(base, `"arn:aws:iam::`+account+`:root"},"Action":"ecr:BatchDeleteImage"`, `"arn:aws:iam::222222222222:root"},"Action":"ecr:BatchDeleteImage"`, 1),
+		"削除の文の Resource が repository の ARN":   strings.Replace(base, `"ecr:BatchDeleteImage","Resource":"*"`, `"ecr:BatchDeleteImage","Resource":"`+apiRepoARN+`"`, 1),
+		"書き込みの文の Resource が repository の ARN": strings.Replace(base, `"ecr:CompleteLayerUpload"],"Resource":"*"`, `"ecr:CompleteLayerUpload"],"Resource":"`+apiRepoARN+`"`, 1),
+		"条件の演算子が違う":                           strings.Replace(base, "ArnNotEquals", "ArnNotLike", 1),
+		"削除の Deny が Allow":                    strings.Replace(base, `"Sid":"DenyImageDeletion","Effect":"Deny"`, `"Sid":"DenyImageDeletion","Effect":"Allow"`, 1),
 	} {
 		t.Run(name+"なら NG", func(t *testing.T) {
 			t.Parallel()
@@ -375,10 +376,10 @@ func Test_expectedRepositoryPolicy(t *testing.T) {
 			{
 				"Sid": "DenyWriteExceptPublisher", "Effect": "Deny", "Principal": principal,
 				"Action":    []any{"ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"},
-				"Resource":  workerARN,
+				"Resource":  "*",
 				"Condition": map[string]any{"ArnNotEquals": map[string]any{"aws:PrincipalArn": "arn:aws:iam::" + account + ":role/" + workerRole}},
 			},
-			{"Sid": "DenyImageDeletion", "Effect": "Deny", "Principal": principal, "Action": "ecr:BatchDeleteImage", "Resource": workerARN},
+			{"Sid": "DenyImageDeletion", "Effect": "Deny", "Principal": principal, "Action": "ecr:BatchDeleteImage", "Resource": "*"},
 		}, expectedRepositoryPolicy(r, r.repositories[1]))
 	})
 }

@@ -59,7 +59,7 @@ run "repository_policy_names_this_repository_and_publisher" {
           Effect    = "Deny"
           Principal = { AWS = "arn:aws:iam::123456789012:root" }
           Action    = ["ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"]
-          Resource  = "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"
+          Resource  = "*"
           Condition = { ArnNotEquals = { "aws:PrincipalArn" = "arn:aws:iam::123456789012:role/tabp-dev-ecr-publish-api" } }
         },
         {
@@ -67,11 +67,11 @@ run "repository_policy_names_this_repository_and_publisher" {
           Effect    = "Deny"
           Principal = { AWS = "arn:aws:iam::123456789012:root" }
           Action    = "ecr:BatchDeleteImage"
-          Resource  = "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"
+          Resource  = "*"
         },
       ]
     }
-    error_message = "repository policy が、この repository の ARN と push の role の ARN を名指していません。"
+    error_message = "repository policy が、Resource \"*\" の2つの Deny で、push の role の ARN を名指していません。"
   }
 }
 
