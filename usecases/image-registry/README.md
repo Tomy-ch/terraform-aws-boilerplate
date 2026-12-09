@@ -130,7 +130,7 @@ unsupported:
 
 ## 公式推奨からの逸脱（[ADR-0207](../../docs/adr/0207-default-value-policy.md) 決定11）
 
-無い。Security Hub の ECR.1・ECR.2・ECR.3・ECR.5 に従う。Inspector.2 が見る registry のスキャンの設定と Inspector の有効化は、このユースケースの持ち物の外である。鍵の Key Policy がアカウントへの委任から暗号操作を外すことは、[`modules/kms`](../../modules/kms/README.md) の「公式推奨からの逸脱」が持つ。
+repository policy の文は `Resource` を持たない。ECR User Guide の repository policy の例（どの文も `"Resource": "*"`）から外れる。外れる理由と影響と見直し条件は [image-registry/ADR-0202](docs/adr/0202-repository-write-deny.md) が持つ。Security Hub の ECR.1・ECR.2・ECR.3・ECR.5 に従う。Inspector.2 が見る registry のスキャンの設定と Inspector の有効化は、このユースケースの持ち物の外である。鍵の Key Policy がアカウントへの委任から暗号操作を外すことは、[`modules/kms`](../../modules/kms/README.md) の「公式推奨からの逸脱」が持つ。
 
 Security の道具の抑止（[ADR-0501](../../docs/adr/0501-development-tooling-composition.md) 決定13）:
 

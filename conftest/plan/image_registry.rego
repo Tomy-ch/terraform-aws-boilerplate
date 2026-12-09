@@ -87,13 +87,21 @@ deny contains msg if {
 deny contains msg if {
 	some p in repository_policies
 	not denies_foreign_writes(p)
-	msg := sprintf("[PLAN-ECR-08] %s: %s が、同じ instance の push の role 以外による書き込みを、push の role と同じアカウントの root を Principal に、Resource \"*\" ちょうど（NotResource なし）で、条件の形を崩さずに拒否していません", [p.document.path, p.document.address])
+	msg := sprintf("[PLAN-ECR-08] %s: %s が、同じ instance の push の role 以外による書き込みを、push の role と同じアカウントの root を Principal に、Resource も NotResource も持たずに、条件の形を崩さずに拒否していません", [p.document.path, p.document.address])
 }
 
 deny contains msg if {
 	some p in repository_policies
 	not denies_image_deletion(p)
-	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage を、push の role と同じアカウントの root を Principal に、Resource \"*\" ちょうど（NotResource なし）で、条件なしで拒否していません", [p.document.path, p.document.address])
+	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage を、push の role と同じアカウントの root を Principal に、Resource も NotResource も持たずに、条件なしで拒否していません", [p.document.path, p.document.address])
+}
+
+# 決定2 の2文のほかの文も、Resource と NotResource を持たない（持つ文書は、ECR が受けない。image-registry/ADR-0202 決定4）。
+deny contains msg if {
+	some p in repository_policies
+	some s in lib.statements(p.body)
+	count({"Resource", "NotResource"} & object.keys(s)) > 0
+	msg := sprintf("[PLAN-ECR-11] %s: %s が Resource か NotResource を持つ文を持ちます", [p.document.path, p.document.address])
 }
 
 # repository policy は repository に1つで、後から書いた方が先を置き換える。
@@ -139,10 +147,9 @@ own(p) := {"repository": r, "role": role, "account": [m2[1], m2[2]]} if {
 	m2 := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/.+$`, m.rc.change.after.permissions_boundary, 1)[0]
 }
 
-# 文は repository に付く。Resource は ECR の User Guide の repository policy の例と同じ "*" ちょうど。
+# 文は repository に付く。Resource も NotResource も持たない（持つと、"*" でも ECR が受けない。image-registry/ADR-0202 決定4）。
 repository_scoped(s) if {
-	s.Resource == "*"
-	not "NotResource" in object.keys(s)
+	count({"Resource", "NotResource"} & object.keys(s)) == 0
 }
 
 # account_root は、文の Principal がアカウントの root ちょうどなら、その partition とアカウントを返します。
