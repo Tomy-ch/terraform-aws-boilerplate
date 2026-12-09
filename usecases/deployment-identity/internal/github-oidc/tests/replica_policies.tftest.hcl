@@ -781,6 +781,27 @@ run "replica_policy_length" {
   }
 
   assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification-2"].policy).Statement : [s.Sid, try(s.Condition, null)]] == [
+      ["WriteOpsReplicaRoles", { StringEquals = { "iam:PermissionsBoundary" = "arn:aws-us-gov:iam::123456789012:policy/abcdefghijklmnopqrstuvwxyz0123456-sandbox-ci-integration-boundary" } }],
+      ["WriteOpsReplicaHeartbeatPolicy", { StringEquals = { "iam:PermissionsBoundary" = "arn:aws-us-gov:iam::123456789012:policy/abcdefghijklmnopqrstuvwxyz0123456-sandbox-ci-integration-boundary" } }],
+      ["ReadOpsReplicaRoles", null],
+      ["AttachOpsReplicaChatPolicy", {
+        ArnLike      = { "iam:PolicyARN" = "arn:aws-us-gov:iam::123456789012:policy/iton*-sandbox-ops-chat-read" }
+        StringEquals = { "iam:PermissionsBoundary" = "arn:aws-us-gov:iam::123456789012:policy/abcdefghijklmnopqrstuvwxyz0123456-sandbox-ci-integration-boundary" }
+      }],
+      ["ManageOpsReplicaChatPolicy", null],
+      ["IamListPolicies", null],
+      ["PassOpsReplicaHeartbeatRole", { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } }],
+      ["PassOpsReplicaChatRole", { StringEquals = { "iam:PassedToService" = "chatbot.amazonaws.com" } }],
+      ["ReadChatbotServiceLinkedRole", null],
+      ["ChatbotCreateSlackChannelConfiguration", { StringLike = { "aws:RequestTag/tabp:run" = "iton*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "ops-notification" } }],
+      ["ManageOpsReplicaChatConfiguration", null],
+      ["ChatbotDescribeSlackChannelConfigurations", null],
+    ]
+    error_message = "aws の partition の外の instance の ops-notification の2枚目の、文の並びと条件が、aws の partition のものと同じではありません。"
+  }
+
+  assert {
     condition = alltrue([
       for role in ["integration", "cleanup"] :
       [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s.Resource if contains(["DenyResidentTopics", "DenyResidentSchedules", "DenyResidentChatConfigurations"], s.Sid)] == [
@@ -828,6 +849,17 @@ run "ops_notification_in_aws_cn" {
       ]
     )
     error_message = "aws-cn の instance の ops-notification の頁が、us-east-1 の文か Resource を持つか、頁の集合が違います。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement : [s.Resource, try(s.Condition, null)] if contains(["ManageOpsReplicaTopics", "SnsListTopics", "SnsListSubscriptions", "SchedulerListScheduleGroups", "SchedulerListSchedules"], s.Sid)] == [
+      [["arn:aws-cn:sns:cn-north-1:111111111111:iton*-sandbox-ops-notification"], null],
+      ["*", { StringEquals = { "aws:RequestedRegion" = ["cn-north-1"] } }],
+      ["*", { StringEquals = { "aws:RequestedRegion" = ["cn-north-1"] } }],
+      ["*", { StringEquals = { "aws:RequestedRegion" = ["cn-north-1"] } }],
+      ["*", { StringEquals = { "aws:RequestedRegion" = ["cn-north-1"] } }],
+    ]
+    error_message = "aws-cn の instance の ops-notification の topic の Resource か、4つの一覧の文の region の条件が、provider のリージョンだけではありません。"
   }
 }
 

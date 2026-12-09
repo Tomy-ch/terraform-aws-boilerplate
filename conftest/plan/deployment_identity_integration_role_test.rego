@@ -1353,3 +1353,47 @@ test_violation_ops_schedule_denial_form_dropped if {
 		fixture.has(resident_message("schedule"), messages_for(input_with(replaced(valid, "DenyResidentSchedules", x))))
 	}
 }
+
+# --- ops-notification の頁の、partition と provider のリージョンの組 ---
+
+# aws の外の partition の instance（provider のリージョンもその partition のもの）。first は 1枚目の文。
+ops_outside(partition, r, first, second) := in_partition(to_region(fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, array.concat([ops_page(0, first) | first != null], array.concat([ops_page(1, second) | second != null], [ops_attachment(0), ops_attachment(1)]))))), r), partition)
+
+ops_outside_cases := [["aws-cn", "cn-north-1"], ["aws-us-gov", "us-gov-west-1"]]
+
+test_pass_ops_pages_outside_aws_with_own_region if {
+	every c in ops_outside_cases {
+		count(messages_for(ops_outside(c[0], c[1], ops_without_east(ops_page_1), ops_page_2))) == 0
+	}
+}
+
+# us-east-1 の Resource を、1つの文に1つ足しただけでも、その文を名指して落とす。
+test_violation_ops_single_east_resource_outside_aws if {
+	every c in ops_outside_cases {
+		regional := ops_without_east(ops_page_1)
+		every sid in ["ManageOpsReplicaTopics", "ManageOpsReplicaKeyAliases", "ManageOpsReplicaScheduleGroups", "ManageOpsReplicaSchedules"] {
+			st := [x | some x in regional; x.Sid == sid][0]
+			extra := object.union(st, {"Resource": array.concat(st.Resource, [sprintf("arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-%s", [lower(sid)])])})
+			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
+			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
+		}
+		every sid in ["SnsListTopics", "SnsListSubscriptions", "SchedulerListScheduleGroups", "SchedulerListSchedules"] {
+			st := [x | some x in regional; x.Sid == sid][0]
+			extra := object.union(object.remove(st, ["Condition"]), {"Condition": {"StringEquals": {"aws:RequestedRegion": ["ap-northeast-1", "us-east-1"]}}})
+			msgs := messages_for(ops_outside(c[0], c[1], replaced(regional, sid, extra), ops_page_2))
+			fixture.has(sprintf("%sの Allow の文（Sid %s）が", [ops_page_message("07", 0), sid]), msgs)
+		}
+	}
+}
+
+# 頁は、partition に依らず2枚とも要る。1枚ずつ欠けても、その頁を名指して落とす。
+ops_page_absent(i) := sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [ops_addresses[i]])
+
+test_violation_ops_page_absent if {
+	fixture.has(ops_page_absent(0), messages_for(fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1)])))))
+	fixture.has(ops_page_absent(1), messages_for(fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(0, ops_page_1), ops_attachment(0), ops_attachment(1)])))))
+	every c in ops_outside_cases {
+		fixture.has(ops_page_absent(0), messages_for(ops_outside(c[0], c[1], null, ops_page_2)))
+		fixture.has(ops_page_absent(1), messages_for(ops_outside(c[0], c[1], ops_without_east(ops_page_1), null)))
+	}
+}
