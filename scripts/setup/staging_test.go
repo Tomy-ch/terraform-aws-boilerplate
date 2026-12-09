@@ -1450,6 +1450,9 @@ func Test_findingAggregatorPre(t *testing.T) {
 			"An error occurred (InvalidAccessException) when calling the DescribeHub operation: Account other is not subscribed to AWS Security Hub CSPM",
 			"An error occurred (AccessDeniedException) when calling the DescribeHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
 			"An error occurred (InvalidAccessException) when calling the GetHub operation: Account " + stagingAccount + " is not subscribed to AWS Security Hub CSPM",
+			// 判定は最初の行だけを読む。後ろの行に未購読の文が在っても、最初の行の失敗を見る。
+			"An error occurred (AccessDeniedException) when calling the DescribeHub operation: x\nAn error occurred (InvalidAccessException) when calling the DescribeHub operation: Account " +
+				stagingAccount + " is not subscribed to AWS Security Hub CSPM",
 		} {
 			skip, _, err := pre(t, map[string]awsResult{get: notSubscribed("GetFindingAggregator"), hub: fail(t, line)})
 			require.ErrorIs(t, err, errAWSFailed, line)

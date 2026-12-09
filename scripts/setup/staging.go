@@ -653,8 +653,9 @@ func absentProbe(p stagingProbe, notFound, operation string, read func(n staging
 
 // findingAggregatorPre は、DenySecurityHubChange の要求の前提: sandbox に Security Hub の集約 stagingAggregatorID が無いこと。
 // 集約の読み取りが ResourceNotFoundException なら無い。InvalidAccessException なら describe-hub を読み、その失敗の行が
-// sandbox のアカウントの未購読の文とちょうど一致する（Security Hub が有効でない）なら、集約は在りえないので無いと読む。Security Hub が有効なのに集約を
-// 読めないときと、それ以外の失敗は、集約の読み取りの失敗を返す。
+// sandbox のアカウントの未購読の文とちょうど一致する（Security Hub が有効でない）なら、集約は在りえないので無いと読む。
+// describe-hub が成功すれば集約の読み取りの失敗を、未購読と確かめられない失敗なら describe-hub の失敗を返す。集約の読み取りの
+// それ以外の失敗は、その失敗を返す。
 func findingAggregatorPre(c *client, n stagingNames) (string, error) {
 	err := c.read(&struct{}{}, "securityhub", "get-finding-aggregator", "--finding-aggregator-arn", findingAggregatorARN(n))
 
