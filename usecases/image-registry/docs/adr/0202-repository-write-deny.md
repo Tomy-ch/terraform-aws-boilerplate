@@ -16,6 +16,16 @@ ECR の repository へのアクセスは、同じアカウントの IAM の poli
    - `ecr:CompleteLayerUpload`・`ecr:InitiateLayerUpload`・`ecr:PutImage`・`ecr:UploadLayerPart` を、`aws:PrincipalArn` がその repository の push の role でない主体に拒否する
    - `ecr:BatchDeleteImage` を条件なしに拒否する。イメージを消すのは lifecycle policy だけとする
 3. repository policy は repository に1つで、repository と同じファイルに置く。KICS の 69e7c320 は同じファイルの policy だけを見る。
+4. 決定2 の文は、`Resource` も `NotResource` も持たない。文は repository policy が付く repository にだけ効く。
+
+## 公式推奨から外れる点（ADR-0207 決定11）
+
+- 外れる公式推奨: Amazon ECR User Guide の「Private repository policy examples」の例は、どの文も `"Resource": "*"` を持つ
+- 外れる理由: ECR の SetRepositoryPolicy は、文に `Resource` を持つ repository policy を、値が `"*"` でも、例と同じ形の Allow の文でも、`InvalidParameterException`（Invalid repository policy provided）で受けない。`Resource` を外した同じ文は受ける。sandbox で確かめた
+- ユースケース上の制約: 決定2 の2つの Deny を repository に置くには、SetRepositoryPolicy が受ける文書でなければならない
+- 影響: security・availability・cost のどれも変わらない。repository policy の文は、`Resource` の有無に依らず、その repository にだけ効く
+- 代替案: 例の形の `"Resource": "*"`（ECR が受けない）。repository policy を置かず IAM だけで拒む（案A。同じアカウントの主体の書き込みと削除を止められない）
+- 見直し条件: ECR が repository policy の文の `Resource` を受けるようになったとき（例の形に戻す）
 
 ## 検討した代替案
 
@@ -35,7 +45,7 @@ ECR の repository へのアクセスは、同じアカウントの IAM の poli
 ## 検証方法
 
 - Unit Test: `internal/repository/tests/repository.tftest.hcl` の `repository_policy_names_this_repository_and_publisher`
-- Policy Test（`plan.image_registry`）: Allow の不在（`PLAN-ECR-07`）、書き込みの Deny の Action・Resource・Principal・条件の形（`PLAN-ECR-08`）、削除の Deny（`PLAN-ECR-09`）、repository ごとに1つ（`PLAN-ECR-10`）
+- Policy Test（`plan.image_registry`）: Allow の不在（`PLAN-ECR-07`）、書き込みの Deny の Action・Principal・条件の形（`PLAN-ECR-08`）、削除の Deny（`PLAN-ECR-09`）、どちらの文も `Resource` と `NotResource` を持たないこと（`PLAN-ECR-08`・`09`。決定4）、repository ごとに1つ（`PLAN-ECR-10`）
 - Security: KICS 69e7c320、Trivy AVD-AWS-0032、Checkov CKV_AWS_32
 
 ## 影響
@@ -46,3 +56,4 @@ ECR の repository へのアクセスは、同じアカウントの IAM の poli
 
 - 別のアカウントからの pull を扱うとき（#94 が変わったとき）
 - 実 AWS で、決定2 の Deny が効かないか、lifecycle を止めると分かったとき
+- ECR が repository policy の文の `Resource` を受けるようになったとき（決定4 を外し、公式の例の形に戻す）
