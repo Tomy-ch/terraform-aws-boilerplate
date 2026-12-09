@@ -85,6 +85,7 @@ make setup-security-tooling-retired-regions-disable PROFILE=<security の break-
 - 使うリージョンの外のリージョン（`modules/default-regions` の既定のリージョンから、provider の region と us-east-1 を除いたもの）ごとに、detector と、その finding の数と、Security Hub が有効かを読んで出す。1つでも読めなければ、何も書かずに止まる。どこにも detector も hub も無ければ、打ち込みも書き込みもせずに通る
 - project の名前の入力を求めてから、detector を消す直前にその finding の数を読み直し、0 件のときだけ消す（finding と設定は戻せない。GuardDuty User Guide）。有効な hub は無効にする。**消すのは、確認の前に finding が 0 件だった detector だけで、読み直して 1 件以上か、読み直せなければ消さずに `❌` を出す。** 確認の前に finding の在った detector は、後で 0 件と読めても消さない。 その finding を GuardDuty のコンソールで読んでから、消すかを決める。読み直してから消すまでの間に出た finding は防げない
 - 書き込みが拒まれたリージョンは `❌` を出して、ほかのリージョンへ進む。最後に、止めたリージョンを読み直し、残っていれば `❌` を出す。すべて `✅` になるまで打ち直してよい
+- **finding の在る detector が `❌` で残ったとき。** 入口はその detector を消さないので、3.4 は終わらない。所有者は、そのリージョンの GuardDuty のコンソールで finding を読む。使うリージョンの外では資源も活動も無いはずなので、finding は sample finding か、使うリージョンの外での活動の跡である。活動の跡なら、消す前にインシデントとして扱い、finding を書き出して残す（消すと戻らない）。残す要が無いと決めたら、そのリージョンのコンソールの Settings から GuardDuty を無効にする（入口は finding の在る detector を消さないので、ここだけは人がコンソールで行う）。その後、読み取りだけの入口で `✅` になったことを確かめる
 - 読み取りだけで状態を見るときは、次の入口を使う
 
 ```sh
