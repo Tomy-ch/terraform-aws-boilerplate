@@ -215,6 +215,32 @@ test_pass_replica_pages_only_in_their_env if {
 	}
 }
 
+# 頁を持つ usecase が2つでも、どの頁も検証の role の env にだけ載り、その env の instance にだけ在る。
+test_pass_replica_pages_of_two_usecases if {
+	access := [sprintf("%saws_iam_policy.replica[\"integration-private-aws-access\"]", [g]), sprintf("%saws_iam_policy.replica[\"integration-private-aws-access-2\"]", [g])]
+	all_pages := array.concat(replica_page_addresses, access)
+	d := object.union(object.remove(replica_pages_decl(object.union(env_only, {"sandbox": all_pages})), ["replica_usecases"]), {"replica_usecases": {
+		"state-backend": {"prefix": "itsb"},
+		"audit-evidence": {"prefix": "itae", "integration_policies": replica_page_addresses},
+		"private-aws-access": {"prefix": "itpa", "integration_policies": access},
+	}})
+	rcs := array.concat(replica_page_rcs, [policy("replica[\"integration-private-aws-access\"]"), policy("replica[\"integration-private-aws-access-2\"]")])
+	count(env_messages(array.concat(valid, rcs), d, "sandbox")) == 0
+	count(env_messages(valid, d, null)) == 0
+	every a in all_pages {
+		fixture.has(sprintf("[PLAN-CMP-02] p.json: %s は env [\"sandbox\"] に限った policy です", [a]), env_messages(array.concat(valid, rcs), d, null))
+	}
+
+	# 足した usecase の頁を env の宣言に載せ忘れると、その頁を名指して 00 で落ちる。
+	forgotten := object.union(object.remove(d, ["env_only_policies"]), {"env_only_policies": object.union(env_only, {"sandbox": replica_page_addresses})})
+	every a in access {
+		fixture.has(page_env_message(a), env_messages(valid, forgotten, null))
+	}
+
+	# 片方の頁が instance に無ければ、その頁を名指して 02 で落ちる。
+	fixture.has(sprintf("[PLAN-CMP-02] env sandbox に限った policy %s（deployment_identity.env_only_policies）が、この instance の入力にありません", [access[1]]), env_messages(array.concat(valid, array.slice(rcs, 0, 3)), d, "sandbox"))
+}
+
 # env を限ってよいのは、replica_usecases が宣言した頁だけ。宣言に無い頁、片方だけ宣言した頁は 00 で落ちる。
 test_violation_replica_pages_without_declaration if {
 	limited := object.union(env_only, {"sandbox": replica_page_addresses})
@@ -229,6 +255,28 @@ test_violation_replica_pages_without_declaration if {
 	}
 	no_usecases := object.remove(replica_pages_decl(limited), ["replica_usecases"])
 	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, no_usecases, null))
+}
+
+# 2つめの usecase の頁も同じ。env に載せた頁を、その usecase が宣言していなければ 00 で落ちる。
+test_violation_replica_pages_without_declaration_of_second_usecase if {
+	access := [sprintf("%saws_iam_policy.replica[\"integration-private-aws-access\"]", [g]), sprintf("%saws_iam_policy.replica[\"integration-private-aws-access-2\"]", [g])]
+	limited := replica_pages_decl(object.union(env_only, {"sandbox": array.concat(replica_page_addresses, access)}))
+	audit := {"prefix": "itae", "integration_policies": replica_page_addresses}
+	every c in [
+		{"prefix": "itpa"},
+		{"prefix": "itpa", "integration_policies": [access[0]]},
+		{"prefix": "itpa", "integration_policies": access[0]},
+		{"prefix": "itpa", "integration_policies": []},
+		"itpa",
+	] {
+		d := object.union(object.remove(limited, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": audit, "private-aws-access": c}})
+		fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, d, null))
+	}
+	absent := object.union(object.remove(limited, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": audit}})
+	fixture.has("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が", env_messages(valid, absent, null))
+
+	declared := object.union(object.remove(limited, ["replica_usecases"]), {"replica_usecases": {"state-backend": {"prefix": "itsb"}, "audit-evidence": audit, "private-aws-access": {"prefix": "itpa", "integration_policies": access}}})
+	not fixture.has("[PLAN-CMP-00]", env_messages(valid, declared, null))
 }
 
 page_env_message(a) := sprintf("[PLAN-CMP-00] data.policy_plan.deployment_identity.env_only_policies が、検証の role の頁 %s を、検証の role の env（integration_role.env）にだけ載せていません", [a])
