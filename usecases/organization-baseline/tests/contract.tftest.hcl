@@ -321,6 +321,13 @@ run "inspector_code_regions" {
     error_message = "既定で有効なリージョンのうち Lambda code scanning を提供するリージョンが、security-tooling/ADR-0401 決定2 の10リージョンと違います。"
   }
 
+  # PLAN-ORG-13 が引く写し（conftest/plan/decl.json）が、Terraform の一覧とずれないこと。使うリージョンが提供の在るリージョン
+  # だけのときは、plan の期待が写しのずれで変わらない。
+  assert {
+    condition     = toset(jsondecode(file("${path.module}/../../conftest/plan/decl.json")).policy_plan.organization_baseline.inspector.lambda_code_unavailable_regions) == module.organization.inspector_regions.code_unavailable
+    error_message = "conftest/plan/decl.json の organization_baseline.inspector.lambda_code_unavailable_regions が、policies.tf の inspector_code_unavailable_regions と違います。"
+  }
+
   assert {
     condition     = length(setsubtract(module.organization.inspector_regions.code_unavailable, module.default_regions.by_partition["aws"])) == 0
     error_message = "Lambda code scanning を引くリージョンに、default-regions の集合の外のリージョンが在ります。"

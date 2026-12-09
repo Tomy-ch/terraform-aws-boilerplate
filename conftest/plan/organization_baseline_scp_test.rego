@@ -616,9 +616,16 @@ test_violation_unused_regions_declaration if {
 		"[PLAN-ORG-15] 宣言 unused_regions.used_regions が空です": {"used_regions": [], "not_actions": unused_not_actions},
 		"[PLAN-ORG-15] 宣言 unused_regions.not_actions が空です": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": []},
 		"[PLAN-ORG-15] 宣言 unused_regions.used_regions に us-east-1 がありません": {"used_regions": ["ap-northeast-1"], "not_actions": unused_not_actions},
+		"[PLAN-ORG-15] 宣言 unused_regions.used_regions が、重複の無い文字列の並びで": {"used_regions": ["ap-northeast-1", "us-east-1", "us-east-1"], "not_actions": unused_not_actions},
 	}
 	every want, u in cases {
 		fixture.has(want, p.deny) with input as valid with data.policy_plan as pp(json.patch(decl, [{"op": "replace", "path": "/unused_regions", "value": u}]))
+	}
+}
+
+test_violation_unused_regions_declaration_shape if {
+	every v in ["us-east-1", ["eu-west-1", "us-east-1"], ["us-east-1", 1]] {
+		fixture.has("[PLAN-ORG-15] 宣言 unused_regions.used_regions が、重複の無い文字列の並びで", p.deny) with input as valid with data.policy_plan as pp(json.patch(decl, [{"op": "replace", "path": "/unused_regions/used_regions", "value": v}]))
 	}
 }
 
@@ -2210,11 +2217,11 @@ test_violation_inspector_scan_types if {
 
 test_violation_inspector_region_lists if {
 	every v in [
-		{"enable_in_regions": {"@@assign": default_regions.aws}},
+		{"enable_in_regions": {"@@assign": used_regions}},
 		{"enable_in_regions": {"@@assign": "ap-northeast-1"}, "disable_in_regions": {"@@assign": []}},
-		{"enable_in_regions": {"@@append": default_regions.aws}, "disable_in_regions": {"@@assign": []}},
-		{"enable_in_regions": {"@@assign": default_regions.aws, "@@operators_allowed_for_child_policies": ["@@none"]}, "disable_in_regions": {"@@assign": []}},
-		{"enable_in_regions": {"@@assign": default_regions.aws}, "disable_in_regions": {"@@assign": ["us-west-1"]}},
+		{"enable_in_regions": {"@@append": used_regions}, "disable_in_regions": {"@@assign": []}},
+		{"enable_in_regions": {"@@assign": used_regions, "@@operators_allowed_for_child_policies": ["@@none"]}, "disable_in_regions": {"@@assign": []}},
+		{"enable_in_regions": {"@@assign": used_regions}, "disable_in_regions": {"@@assign": ["us-west-1"]}},
 		inspector_scan(["ALL_SUPPORTED"]),
 		inspector_scan(["af-south-1", "ap-northeast-1", "us-east-1", "us-west-1"]),
 		inspector_scan(["ap-northeast-1"]),
@@ -2233,6 +2240,30 @@ test_violation_inspector_code_regions if {
 	] {
 		only(inspector_msgs(inspector_input(with_code(v)), decl), "[PLAN-ORG-13] inspector-scans の lambda_standard_scanning.lambda_code_scanning")
 	}
+}
+
+# enable_in_regions が正しいときに、disable_in_regions が空でないことだけで落ちる。
+test_violation_inspector_disable_regions_alone if {
+	v := {"enable_in_regions": {"@@assign": used_regions}, "disable_in_regions": {"@@assign": ["us-west-1"]}}
+	msgs := inspector_msgs(inspector_input(with_enablement("ec2_scanning", v)), decl)
+	only(msgs, "[PLAN-ORG-13] inspector-scans の ec2_scanning の disable_in_regions が空ではありません")
+}
+
+# 期待は宣言の used_regions を読む。東京の写しを直書きした実装を、別の使うリージョンの宣言で落とす。us-west-1 は
+# テストの宣言で Lambda code の提供の無いリージョンなので、code は us-east-1 だけになる。
+west_decl := json.patch(decl, [{"op": "replace", "path": "/unused_regions/used_regions", "value": ["us-east-1", "us-west-1"]}])
+
+west_inspector_doc := {"inspector": {"enablement": {
+	"ec2_scanning": inspector_scan(["us-east-1", "us-west-1"]),
+	"ecr_scanning": inspector_scan(["us-east-1", "us-west-1"]),
+	"lambda_standard_scanning": object.union(inspector_scan(["us-east-1", "us-west-1"]), {"lambda_code_scanning": inspector_scan(["us-east-1"])}),
+}}}
+
+org13(msgs) := {m | some m in msgs; startswith(m, "[PLAN-ORG-13]")}
+
+test_pass_inspector_follows_declared_used_regions if {
+	count(org13(inspector_msgs(inspector_input(west_inspector_doc), west_decl))) == 0
+	count(org13(inspector_msgs(inspector_input(valid_inspector_doc), west_decl))) > 0
 }
 
 # 使うリージョンが Lambda code scanning の提供の無いリージョンを含めば、code の scan だけがそれを外す。

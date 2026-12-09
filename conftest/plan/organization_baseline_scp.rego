@@ -1387,6 +1387,24 @@ deny contains msg if {
 	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions に us-east-1 がありません"
 }
 
+# 写しは集合へ畳む前に形を見る。単値・重複・既定で有効な集合の外の値を、畳んだ集合の比較で見逃さない。
+used_region_values := object.get(unused_regions, "used_regions", null)
+
+deny contains msg if {
+	count(declared_used_regions) > 0
+	not well_formed_used_regions
+	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions が、重複の無い文字列の並びで、default_regions.aws の内に在る形ではありません"
+}
+
+well_formed_used_regions if {
+	is_array(used_region_values)
+	every r in used_region_values {
+		is_string(r)
+		r in default_region_list
+	}
+	count({r | some r in used_region_values}) == count(used_region_values)
+}
+
 deny contains msg if {
 	content("deny-unused-regions")
 	count(statements("deny-unused-regions")) != 1
