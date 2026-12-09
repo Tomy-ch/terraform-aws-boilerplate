@@ -64,6 +64,7 @@ repository-wide/ADR-0102 決定12 の書き換えと、Log Group・role・配送
 
 - sandbox の実環境テスト（`endpoints` の段、残存の照合）。
 - KICS の query「VPC FlowLogs Disabled」の抑止（fixture の `main.tf` の先頭。理由と撤回の条件つき）。
+- Checkov の CKV2_AWS_11・CKV2_AWS_12・CKV2_AWS_5 の抑止（fixture の `main.tf` の各 resource）と、Trivy の AWS-0178 の抑止（`.trivyignore.yaml`。paths は fixture の `main.tf` だけ）。どれも理由と撤回の条件つき。
 
 ## 影響
 
