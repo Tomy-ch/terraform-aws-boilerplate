@@ -219,10 +219,9 @@ func expectedRepositoryPolicy(r replicaSet, repo repository) []map[string]any {
 		{
 			"Sid": "DenyWriteExceptPublisher", "Effect": "Deny", "Principal": principal,
 			"Action":    []any{"ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"},
-			"Resource":  "*",
 			"Condition": map[string]any{"ArnNotEquals": map[string]any{"aws:PrincipalArn": r.roleARN(repo.publisher)}},
 		},
-		{"Sid": "DenyImageDeletion", "Effect": "Deny", "Principal": principal, "Action": "ecr:BatchDeleteImage", "Resource": "*"},
+		{"Sid": "DenyImageDeletion", "Effect": "Deny", "Principal": principal, "Action": "ecr:BatchDeleteImage"},
 	}
 }
 
