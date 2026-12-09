@@ -1341,7 +1341,6 @@ func Test_ec2KeyAbsent(t *testing.T) {
 	for raw, want := range map[string]bool{
 		`{"HttpTokens":"required","HttpPutResponseHopLimit":2}`: true,
 		`{}`:                               true,
-		` {"HttpTokens":"required"} `:      true,
 		`{"HttpTokensEnforced":"enabled"}`: false,
 		`{"HttpTokensEnforced":null}`:      false,
 		`null`:                             false,
@@ -1355,6 +1354,10 @@ func Test_ec2KeyAbsent(t *testing.T) {
 			assert.Equal(t, want, ec2KeyAbsent(e, raw))
 		})
 	}
+	t.Run("object の前後の空白は読み飛ばす", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, ec2KeyAbsent(e, "\n {\"HttpTokens\":\"required\"} "))
+	})
 }
 
 func Test_judgeEc2Summary(t *testing.T) {
