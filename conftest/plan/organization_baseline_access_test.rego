@@ -55,7 +55,15 @@ decl := {"deployment_identity": ci_decl, "organization_baseline": {
 		"inline_policy": inline_address,
 		"protected_resources": protected_resources,
 	},
+	"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1"], "not_actions": region_not_actions},
 }}
+
+region_not_actions := ["iam:*", "organizations:*", "sts:*"]
+
+region_statement := {
+	"Sid": "DenyUnusedRegions", "Effect": "Deny", "NotAction": region_not_actions, "Resource": "*",
+	"Condition": {"StringNotEquals": {"aws:RequestedRegion": ["ap-northeast-1", "us-east-1"]}},
+}
 
 change(address, type, after) := {"address": address, "type": type, "change": {"actions": ["create"], "after": after, "after_unknown": {}}}
 
@@ -70,6 +78,7 @@ valid_statements := [
 	{"Sid": "DenyCiIdentityChange", "Effect": "Deny", "NotAction": ["iam:Get*", "iam:List*"], "Resource": ["arn:aws:iam::111111111111:role/tabp-admin-ci-*", "arn:aws:iam::111111111111:policy/tabp-admin-ci-*", "arn:aws:iam::111111111111:oidc-provider/token.actions.githubusercontent.com"]},
 	{"Sid": "DenyBootstrapBucketChange", "Effect": "Deny", "NotAction": ["s3:Get*", "s3:List*"], "Resource": ["arn:aws:s3:::state", "arn:aws:s3:::state/*"]},
 	{"Sid": "DenyStateKeyChange", "Effect": "Deny", "NotAction": ["kms:Describe*", "kms:Get*", "kms:List*"], "Resource": "arn:aws:kms:ap-northeast-1:111111111111:key/k"},
+	region_statement,
 ]
 
 inline_on(address, arn, statements) := change(address, "aws_ssoadmin_permission_set_inline_policy", {"permission_set_arn": arn, "inline_policy": json.marshal({"Version": "2012-10-17", "Statement": statements})})
@@ -722,4 +731,67 @@ test_violation_protected_iam_arn_short_account if {
 	msgs := p.deny with input as fixture.plan(valid_rcs) with data.policy_plan as with_protected(resources)
 	fixture.has(ci_outside_message(ci_plan_role_address, "role/tabp-admin-ci-plan"), msgs)
 	not fixture.has(ci_outside_message(ci_policy_address, "policy/tabp-admin-ci-apply-identity-manage"), msgs)
+}
+
+# 05: 条件と読みの外の NotAction を許すのは DenyUnusedRegions の文だけ（03 の例外）。ほかの Sid の Deny は、同じ形でも 03 が落とす。
+test_violation_condition_and_not_action_outside_region_deny if {
+	other := object.union(region_statement, {"Sid": "DenyOther"})
+	inp := fixture.plan(rcs_with(base_sets, base_exclusives, [inline(array.concat(valid_statements, [other]))], valid_assignments))
+	fixture.has(sprintf("[PLAN-IDC-03] %s の inline policy の Deny DenyOther が条件を持ちます", [inline_address]), p.deny) with input as inp with data.policy_plan as decl
+	fixture.has(sprintf("[PLAN-IDC-03] %s の inline policy の Deny DenyOther の NotAction に、読みの動詞のほかの", [inline_address]), p.deny) with input as inp with data.policy_plan as decl
+}
+
+region_with(patch) := [patched_region(st, patch) | some st in valid_statements]
+
+# 対象の1文だけを変える（ほかの文に json.patch を当てると、そのパスを持たない文が入力から落ちる）。
+patched_region(st, patch) := json.patch(st, patch) if object.get(st, "Sid", "") == "DenyUnusedRegions"
+
+patched_region(st, _) := st if object.get(st, "Sid", "") != "DenyUnusedRegions"
+
+test_violation_region_deny_shape if {
+	cases := [
+		[{"op": "add", "path": "/Principal", "value": "*"}],
+		[{"op": "replace", "path": "/Effect", "value": "Allow"}],
+		[{"op": "replace", "path": "/Resource", "value": "arn:aws:s3:::x"}],
+		[{"op": "replace", "path": "/NotAction", "value": ["iam:*", "sts:*"]}],
+		[{"op": "add", "path": "/NotAction/-", "value": "iam:*"}],
+		[{"op": "replace", "path": "/NotAction/0", "value": "ec2:*"}],
+		[{"op": "replace", "path": "/Condition/StringNotEquals/aws:RequestedRegion", "value": ["ap-northeast-1"]}],
+		[{"op": "add", "path": "/Condition/ArnNotLike", "value": {"aws:PrincipalArn": "x"}}],
+		[{"op": "add", "path": "/Condition/StringNotEquals/aws:PrincipalArn", "value": "x"}],
+	]
+	every patch in cases {
+		count(region_with(patch)) == count(valid_statements)
+		inp := fixture.plan(rcs_with(base_sets, base_exclusives, [inline(region_with(patch))], valid_assignments))
+		some msg in p.deny with input as inp with data.policy_plan as decl
+		startswith(msg, "[PLAN-IDC-05]")
+		contains(msg, "の DenyUnusedRegions が、Sid・Effect")
+	}
+}
+
+test_violation_region_deny_missing if {
+	kept := [st | some st in valid_statements; object.get(st, "Sid", "") != "DenyUnusedRegions"]
+	inp := fixture.plan(rcs_with(base_sets, base_exclusives, [inline(kept)], valid_assignments))
+	fixture.has("[PLAN-IDC-05] AdministratorAccess を付ける permission set", p.deny) with input as inp with data.policy_plan as decl
+}
+
+test_violation_region_deny_twice if {
+	inp := fixture.plan(rcs_with(base_sets, base_exclusives, [inline(array.concat(valid_statements, [region_statement]))], valid_assignments))
+	fixture.has("[PLAN-IDC-05] AdministratorAccess を付ける permission set", p.deny) with input as inp with data.policy_plan as decl
+}
+
+test_violation_region_declaration_empty if {
+	d := json.patch(decl, [{"op": "replace", "path": "/organization_baseline/unused_regions/used_regions", "value": []}])
+	fixture.has("[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.used_regions が空です", p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
+}
+
+test_violation_region_declaration_not_actions_empty if {
+	d := json.patch(decl, [{"op": "replace", "path": "/organization_baseline/unused_regions/not_actions", "value": []}])
+	fixture.has("[PLAN-IDC-05] 宣言 organization_baseline.unused_regions.not_actions が空です", p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
+}
+
+# 宣言だけに重複を入れても落とす。
+test_violation_region_declaration_duplicate if {
+	d := json.patch(decl, [{"op": "add", "path": "/organization_baseline/unused_regions/not_actions/-", "value": "iam:*"}])
+	fixture.has("[PLAN-IDC-05]", p.deny) with input as fixture.plan(valid_rcs) with data.policy_plan as d
 }
