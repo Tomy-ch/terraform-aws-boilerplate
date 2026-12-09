@@ -14,7 +14,8 @@ TF_PLAN_LOG_DIR ?= tmp/plan
 TF_LOCAL_STATE_DIR = tmp/local
 TF_LOCAL_PROJECT := tabp
 TF_BOOTSTRAP_PROFILE := tabp-bootstrap
-# 既定を持たない。段2-4 の入口と ci.mk の CI の入口が、入口ごとに置く。置かない入口は tf-local が -profile の空で拒む。
+# 既定を持たない。段2-4 の入口と ci.mk の CI の入口が、入口ごとに置く（CI の入口の1行は scripts/lib/cientry が強制する）。
+# 置かずに tf-local へ渡すと、tf-local が -profile の空で拒む。
 TF_LOCAL_PROFILE :=
 # state の鍵の alias が無いときに init を失敗させる（fail）か、鍵を渡さずに SSE-S3 で書く（sse-s3）か。
 # sse-s3 は段2-4 で人が明示して選び、Bucket の既定が AES256 のときだけ効く（docs/setup/bootstrap.md）。
