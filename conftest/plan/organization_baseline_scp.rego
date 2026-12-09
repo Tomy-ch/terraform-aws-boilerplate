@@ -1337,12 +1337,14 @@ region_set := {r | some r in default_region_list}
 
 code_unavailable := {r | some r in inspector_decl.lambda_code_unavailable_regions}
 
-wanted_regions(name) := region_set - code_unavailable if name == sprintf("%s.%s", [code_parent, code_key])
+# Inspector の scan を有効にするリージョンは、委任管理者を指定する使うリージョン（security-tooling/ADR-0401 決定2、
+# repository-wide/ADR-0209 決定1・8）。写しは SCP の条件と同じ宣言 unused_regions.used_regions を読む。
+wanted_regions(name) := declared_used_regions - code_unavailable if name == sprintf("%s.%s", [code_parent, code_key])
 
-wanted_regions(name) := region_set if name != sprintf("%s.%s", [code_parent, code_key])
+wanted_regions(name) := declared_used_regions if name != sprintf("%s.%s", [code_parent, code_key])
 
 deny contains msg if {
-	strings_nonempty(default_region_list)
+	count(declared_used_regions) > 0
 	inspector_decl_valid
 	some name, v in scan_entries
 	xs := assigned(v, "enable_in_regions")

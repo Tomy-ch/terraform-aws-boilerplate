@@ -279,24 +279,25 @@ run "identity_center_partition" {
 
 # Inspector の policy が scan を有効にするリージョンは、usecase の root が default-regions から渡す集合で決まる
 # （repository-wide/ADR-0209、security-tooling/ADR-0401 決定2）。集合を差し替え、root が集合を literal で渡す形を見分ける。
-run "inspector_regions_follow_default_regions" {
+run "inspector_regions_follow_used_regions" {
   command = plan
   # 前の run の state（Identity Center の割当）を引き継がない。
   state_key = "inspector"
 
+  # 使うリージョンが Lambda code scanning の提供の無い us-west-1 を含む形で、scan と code の集合を読み分ける。
   override_module {
     target  = module.default_regions
-    outputs = { by_partition = { aws = toset(["us-east-1", "us-west-1"]) }, used_by_partition = { aws = toset(["us-east-1"]) } }
+    outputs = { by_partition = { aws = toset(["ap-northeast-1", "us-east-1", "us-west-1"]) }, used_by_partition = { aws = toset(["us-east-1", "us-west-1"]) } }
   }
 
   assert {
     condition     = alltrue([for k, r in module.organization.inspector_regions.scan : r == toset(["us-east-1", "us-west-1"])]) && length(module.organization.inspector_regions.scan) == 3
-    error_message = "Inspector の policy の EC2・ECR・Lambda standard のリージョンが、default-regions の集合と違います。"
+    error_message = "Inspector の policy の EC2・ECR・Lambda standard のリージョンが、default-regions の使うリージョンと違います。"
   }
 
   assert {
     condition     = module.organization.inspector_regions.code == toset(["us-east-1"])
-    error_message = "Inspector の policy の Lambda code のリージョンが、default-regions の集合から提供の無いリージョンを引いた集合と違います。"
+    error_message = "Inspector の policy の Lambda code のリージョンが、使うリージョンから提供の無いリージョンを引いた集合と違います。"
   }
 }
 
@@ -307,11 +308,17 @@ run "inspector_code_regions" {
   state_key = "inspector"
 
   assert {
-    condition = module.organization.inspector_regions.code == toset([
+    condition     = module.organization.inspector_regions.code == toset(["ap-northeast-1", "us-east-1"])
+    error_message = "Inspector の policy の Lambda code のリージョンが、使うリージョン（provider のリージョンと us-east-1）と違います。"
+  }
+
+  # 使うリージョンは provider のリージョンで変わるので、提供の無いリージョンの一覧そのものは既定で有効な集合と照らす。
+  assert {
+    condition = setsubtract(module.default_regions.by_partition["aws"], module.organization.inspector_regions.code_unavailable) == toset([
       "ap-northeast-1", "ap-southeast-1", "ap-southeast-2", "eu-central-1", "eu-north-1",
       "eu-west-1", "eu-west-2", "us-east-1", "us-east-2", "us-west-2",
     ])
-    error_message = "Inspector の policy の Lambda code のリージョンが、security-tooling/ADR-0401 決定2 の10リージョンと違います。"
+    error_message = "既定で有効なリージョンのうち Lambda code scanning を提供するリージョンが、security-tooling/ADR-0401 決定2 の10リージョンと違います。"
   }
 
   assert {

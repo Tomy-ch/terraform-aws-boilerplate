@@ -64,10 +64,13 @@ inspector_address := "module.o.aws_organizations_policy.this[\"inspector-scans\"
 
 inspector_scan(regions) := {"enable_in_regions": {"@@assign": regions}, "disable_in_regions": {"@@assign": []}}
 
+# Inspector の scan は使うリージョン（宣言の unused_regions.used_regions）で有効にする。
+used_regions := decl.unused_regions.used_regions
+
 valid_inspector_doc := {"inspector": {"enablement": {
-	"ec2_scanning": inspector_scan(default_regions.aws),
-	"ecr_scanning": inspector_scan(default_regions.aws),
-	"lambda_standard_scanning": object.union(inspector_scan(default_regions.aws), {"lambda_code_scanning": inspector_scan(["ap-northeast-1", "us-east-1"])}),
+	"ec2_scanning": inspector_scan(used_regions),
+	"ecr_scanning": inspector_scan(used_regions),
+	"lambda_standard_scanning": object.union(inspector_scan(used_regions), {"lambda_code_scanning": inspector_scan(used_regions)}),
 }}}
 
 inspector_policy(address, doc) := change(address, "aws_organizations_policy", {
@@ -2214,8 +2217,9 @@ test_violation_inspector_region_lists if {
 		{"enable_in_regions": {"@@assign": default_regions.aws}, "disable_in_regions": {"@@assign": ["us-west-1"]}},
 		inspector_scan(["ALL_SUPPORTED"]),
 		inspector_scan(["af-south-1", "ap-northeast-1", "us-east-1", "us-west-1"]),
-		inspector_scan(["ap-northeast-1", "us-east-1"]),
-		inspector_scan(["ap-northeast-1", "us-east-1", "us-west-1", "us-east-1"]),
+		inspector_scan(["ap-northeast-1"]),
+		inspector_scan(default_regions.aws),
+		inspector_scan(["ap-northeast-1", "us-east-1", "us-east-1"]),
 	] {
 		only(inspector_msgs(inspector_input(with_enablement("ec2_scanning", v)), decl), "[PLAN-ORG-13] inspector-scans の ec2_scanning")
 	}
@@ -2229,6 +2233,13 @@ test_violation_inspector_code_regions if {
 	] {
 		only(inspector_msgs(inspector_input(with_code(v)), decl), "[PLAN-ORG-13] inspector-scans の lambda_standard_scanning.lambda_code_scanning")
 	}
+}
+
+# 使うリージョンが Lambda code scanning の提供の無いリージョンを含めば、code の scan だけがそれを外す。
+test_pass_inspector_code_excludes_unavailable_used_region if {
+	d := with_key(decl, "inspector", {"scan_types": decl.inspector.scan_types, "lambda_code_unavailable_regions": ["ap-northeast-1", "us-west-1"]})
+	count(inspector_msgs(inspector_input(with_code(inspector_scan(["us-east-1"]))), d)) == 0
+	only(inspector_msgs(inspector_input(valid_inspector_doc), d), "[PLAN-ORG-13] inspector-scans の lambda_standard_scanning.lambda_code_scanning")
 }
 
 test_violation_inspector_code_missing if {
