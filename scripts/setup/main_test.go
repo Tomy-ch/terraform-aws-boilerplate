@@ -102,6 +102,7 @@ func Test_entries(t *testing.T) {
 			"ec2-defaults-check":                nil,
 			"output-read-check":                 nil,
 			"sectool-notification-check":        nil,
+			"sectool-aggregator-check":          nil,
 			"sectool-sample-findings":           {"guardduty create-sample-findings"},
 			"sectool-dlq-read":                  {"sqs receive-message"},
 		}
@@ -125,7 +126,7 @@ func Test_entries(t *testing.T) {
 			}
 		}
 
-		assert.Equal(t, 28, checks)
+		assert.Equal(t, 29, checks)
 	})
 
 	runs := map[string]struct {
@@ -324,6 +325,9 @@ func Test_entries(t *testing.T) {
 		"sectool-notification-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			return newFakeAWS(t, okFindingResponses())
 		}, "", describeFindingRule},
+		"sectool-aggregator-check": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
+			return newFakeAWS(t, okAggregatorResponses())
+		}, "", describeAggregators},
 		"sectool-sample-findings": {[]string{"-usecase", testUsecase}, func(t *testing.T) *fakeAWS {
 			f := newFakeAWS(t, map[string]awsResult{getAccountInfo: ok(okSecurityInfo), listDetectors: ok(`{"DetectorIds":["d1"]}`), createSample: ok(`{}`)})
 			maps.Copy(f.responses, callerResult("111111111111", roleCaller))
@@ -353,6 +357,7 @@ func Test_entries(t *testing.T) {
 		"ec2-report": ec2Files(), "ec2-report-check": ec2Files(), "ec2-impact": ec2Files(), "ec2-defaults-check": ec2Files(),
 		"output-read-check":          orFiles(),
 		"sectool-notification-check": sectoolFiles(), "sectool-sample-findings": sectoolFiles(), "sectool-dlq-read": sectoolFiles(),
+		"sectool-aggregator-check": aggFiles(),
 	}
 
 	runHidden := map[string]func() ([]byte, error){
@@ -363,6 +368,7 @@ func Test_entries(t *testing.T) {
 	// 要求の前に、sandbox の break-glass の role のセッションであることを読む。
 	readsCaller := map[string]bool{
 		"account-baseline-preflight-check": true, "finops-preflight-check": true, "output-read-check": true, "ec2-report-check": true, "staging-probe": true,
+		"sectool-aggregator-check": true,
 	}
 
 	t.Run("run の表が entries のすべての入口を覆う", func(t *testing.T) {
