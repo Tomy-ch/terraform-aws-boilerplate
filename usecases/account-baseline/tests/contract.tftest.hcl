@@ -46,6 +46,11 @@ run "workload_account" {
   }
 
   assert {
+    condition     = length(module.config_recorder) == 1 && sort(keys(module.config_recorder[0].recorders)) == tolist(["ap-northeast-1", "us-east-1"])
+    error_message = "Config の recorder が、使うリージョン（provider のリージョンと us-east-1）のちょうど2つに置かれていません。"
+  }
+
+  assert {
     condition     = module.config_recorder[0].delivery[0].bucket_name == var.config_delivery.bucket_name && module.config_recorder[0].delivery[0].kms_key_arn == var.config_delivery.kms_key_arn
     error_message = "config_delivery が Config の配信先に渡っていません。"
   }

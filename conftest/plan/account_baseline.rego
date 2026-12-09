@@ -1,6 +1,7 @@
 # account-baseline の安全側の設定の形（account-baseline/ADR-0101・0102、ADR-0402 決定1・2）。リージョンごとの設定が宣言の
-# リージョンの集合のすべてに在り、値が安全側で、password policy の値が持ち主の間で同じであること。アカウントかリージョンに
-# 1つの型を持ち主の外が宣言しないことは、層の検査（conftest/hcl/layer の LY401）が持つ。
+# リージョンの集合のすべてに、Config の記録が宣言の使うリージョンのすべてに在り、値が安全側で、password policy の値が
+# 持ち主の間で同じであること。アカウントかリージョンに1つの型を持ち主の外が宣言しないことは、層の検査
+# （conftest/hcl/layer の LY401）が持つ。
 package plan.account_baseline
 
 import data.plan.lib
@@ -13,6 +14,12 @@ decl := data.policy_plan.account_baseline
 default region_list := null
 
 region_list := data.policy_plan.default_regions.aws
+
+# Config の記録のリージョンは、使うリージョン（account-baseline/ADR-0102 決定1、repository-wide/ADR-0209 決定8）。写しは
+# organization-baseline の SCP の条件と同じもの（data.policy_plan.organization_baseline.unused_regions.used_regions）を読む。
+default used_region_list := null
+
+used_region_list := data.policy_plan.organization_baseline.unused_regions.used_regions
 
 regional_keys := {"ebs_encryption", "analyzer", "emr_block_public_access", "ssm_service_setting", "vpc_block_public_access"}
 
@@ -29,6 +36,11 @@ well_formed_decl if {
 	is_array(region_list)
 	count(region_list) > 0
 	every r in region_list {
+		is_string(r)
+	}
+	is_array(used_region_list)
+	count(used_region_list) > 0
+	every r in used_region_list {
 		is_string(r)
 	}
 	strings_of(decl.regional)
@@ -60,6 +72,8 @@ well_formed_owners if {
 }
 
 regions := {r | some r in region_list}
+
+used_regions := {r | some r in used_region_list}
 
 regional_types := [t | some t in decl.regional]
 
@@ -99,7 +113,7 @@ config_instances contains {"path": c.path, "instance": instance_of(c.rc.address)
 
 deny contains msg if {
 	not well_formed_decl
-	msg := "[PLAN-ACB-00] 宣言 default_regions の aws か、account_baseline の regional・config・public_access_block・password_policy_keys が無いか、形が違います"
+	msg := "[PLAN-ACB-00] 宣言 default_regions の aws か、organization_baseline.unused_regions.used_regions か、account_baseline の regional・config・public_access_block・password_policy_keys が無いか、形が違います"
 }
 
 deny contains msg if {
@@ -176,8 +190,8 @@ deny contains msg if {
 	some i in config_instances
 	some type in config_types
 	got := regions_of(i.path, i.instance, type)
-	got != regions
-	msg := sprintf("[PLAN-ACB-01] %s: %s の %s が、宣言のリージョンの集合に過不足なく在りません（足りない %v、余る %v）", [i.path, i.instance, type, regions - got, got - regions])
+	got != used_regions
+	msg := sprintf("[PLAN-ACB-01] %s: %s の %s が、宣言の使うリージョンの集合に過不足なく在りません（足りない %v、余る %v）", [i.path, i.instance, type, used_regions - got, got - used_regions])
 }
 
 safe(c, "ebs_encryption") if after(c, "enabled") == true

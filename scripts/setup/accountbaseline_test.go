@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -62,13 +61,15 @@ variable "security_contact" {
 `
 	abMainTF = `module "default_regions" {
 	source = "../../modules/default-regions"
+
+	home_region = data.aws_region.current.region
 }
 
 module "config_recorder" {
 	source = "./internal/config-recorder"
 	count  = var.env == "sandbox" ? 0 : 1
 
-	regions = module.default_regions.by_partition[data.aws_partition.current.partition]
+	regions = module.default_regions.used_by_partition[data.aws_partition.current.partition]
 }
 `
 	abRegionsTF = `output "by_partition" {
@@ -230,7 +231,7 @@ func Test_readConfigShape(t *testing.T) {
 	})
 
 	// ADR-0702 決定17 の但し書き: 写しと正本のずれを検出する検査は、実物を読む。
-	t.Run("実際の account-baseline を読め、sandbox だけが Config を置かず、集合が outputs.tf のリージョンのすべて", func(t *testing.T) {
+	t.Run("実際の account-baseline を読め、sandbox だけが Config を置かず、集合が使うリージョン（-region と us-east-1）", func(t *testing.T) {
 		t.Parallel()
 
 		_, self, _, ok := runtime.Caller(0)
@@ -240,24 +241,14 @@ func Test_readConfigShape(t *testing.T) {
 		o := testOptions()
 		o.usecase = filepath.Join(root, "usecases", "account-baseline")
 		o.readFile = os.ReadFile
-
-		src, err := os.ReadFile(filepath.Join(root, "modules", "default-regions", moduleOutputsFile))
-		require.NoError(t, err)
-
-		// 数えるのは by_partition の output の中の literal だけ（ほかの output も us-east-1 を書く）。
-		block := regexp.MustCompile(`(?s)output "by_partition" \{.*?\n\}`).FindString(string(src))
-		require.NotEmpty(t, block)
-
-		literals := regexp.MustCompile(`"[a-z]{2}(-[a-z]+)+-[0-9]+"`).FindAllString(block, -1)
-		require.NotEmpty(t, literals)
+		o.region = "eu-west-1"
 
 		for _, env := range []string{"admin", "security", "log-archive", "sandbox", "dev", "stg", "prd"} {
 			o.env = env
 			got, err := readConfigShape(o)
 			require.NoError(t, err, env)
 			assert.Equal(t, env != "sandbox", got.placed, env)
-			assert.Len(t, got.regions["aws"], len(literals), env)
-			assert.Contains(t, got.regions["aws"], "us-east-1", env)
+			assert.Equal(t, []string{"eu-west-1", "us-east-1"}, got.regions["aws"], env)
 		}
 	})
 }
