@@ -623,6 +623,12 @@ test_violation_unused_regions_declaration if {
 	}
 }
 
+test_violation_unused_regions_not_object if {
+	every v in [null, [], "x"] {
+		fixture.has("[PLAN-ORG-15] 宣言 unused_regions がオブジェクトではありません", p.deny) with input as valid with data.policy_plan as pp(json.patch(decl, [{"op": "replace", "path": "/unused_regions", "value": v}]))
+	}
+}
+
 test_violation_unused_regions_declaration_shape if {
 	every v in ["us-east-1", ["eu-west-1", "us-east-1"], ["us-east-1", 1]] {
 		fixture.has("[PLAN-ORG-15] 宣言 unused_regions.used_regions が、重複の無い文字列の並びで", p.deny) with input as valid with data.policy_plan as pp(json.patch(decl, [{"op": "replace", "path": "/unused_regions/used_regions", "value": v}]))
@@ -2263,7 +2269,25 @@ org13(msgs) := {m | some m in msgs; startswith(m, "[PLAN-ORG-13]")}
 
 test_pass_inspector_follows_declared_used_regions if {
 	count(org13(inspector_msgs(inspector_input(west_inspector_doc), west_decl))) == 0
-	count(org13(inspector_msgs(inspector_input(valid_inspector_doc), west_decl))) > 0
+}
+
+# 正しい文書から scan type ごとに enable_in_regions だけを壊し、その scan type の不一致だけが出ることを見る。
+west_enablement := west_inspector_doc.inspector.enablement
+
+broken_enable(entry) := object.union(entry, {"enable_in_regions": {"@@assign": ["ap-northeast-1", "us-east-1"]}})
+
+test_violation_inspector_each_scan_type_follows_declared_used_regions if {
+	every name, doc in {
+		"ec2_scanning": {"inspector": {"enablement": object.union(west_enablement, {"ec2_scanning": broken_enable(west_enablement.ec2_scanning)})}},
+		"ecr_scanning": {"inspector": {"enablement": object.union(west_enablement, {"ecr_scanning": broken_enable(west_enablement.ecr_scanning)})}},
+		"lambda_standard_scanning": {"inspector": {"enablement": object.union(west_enablement, {"lambda_standard_scanning": broken_enable(west_enablement.lambda_standard_scanning)})}},
+		"lambda_standard_scanning.lambda_code_scanning": {"inspector": {"enablement": object.union(west_enablement, {"lambda_standard_scanning": object.union(west_enablement.lambda_standard_scanning, {"lambda_code_scanning": inspector_scan(["us-east-1", "us-west-1"])})})}},
+	} {
+		msgs := org13(inspector_msgs(inspector_input(doc), west_decl))
+		count(msgs) == 1
+		some m in msgs
+		startswith(m, sprintf("[PLAN-ORG-13] inspector-scans の %s の enable_in_regions が", [name]))
+	}
 }
 
 # 使うリージョンが Lambda code scanning の提供の無いリージョンを含めば、code の scan だけがそれを外す。

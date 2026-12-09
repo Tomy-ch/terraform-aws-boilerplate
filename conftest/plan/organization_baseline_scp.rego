@@ -1372,6 +1372,11 @@ declared_not_actions := {a | some a in lib.as_array(object.get(unused_regions, "
 unused_exception_pattern := `^arn:aws:iam::([0-9]{12}):role/([a-z0-9]+)-(security|log-archive|sandbox|dev|stg|prd)-ci-(plan|apply)$`
 
 deny contains msg if {
+	not is_object(unused_regions)
+	msg := "[PLAN-ORG-15] 宣言 unused_regions がオブジェクトではありません"
+}
+
+deny contains msg if {
 	count(declared_used_regions) == 0
 	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions が空です"
 }
