@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awsenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfoutput"
@@ -438,22 +439,6 @@ func Test_backendRegion(t *testing.T) {
 	})
 }
 
-func Test_unset(t *testing.T) {
-	t.Parallel()
-
-	cases := map[string]bool{
-		"AWS_PROFILE": true, "TF_VAR_x": true, "ACTIONS_ID_TOKEN_REQUEST_URL": true, "ACTIONS_ID_TOKEN_REQUEST_TOKEN": true,
-		"HOME": false, "TF_PLUGIN_CACHE_DIR": false, "ACTIONS_ID_TOKEN_REQUEST_URLX": false,
-	}
-	for name, want := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			assert.Equal(t, want, unset(name))
-		})
-	}
-}
-
 func Test_callerAccount(t *testing.T) {
 	t.Parallel()
 
@@ -571,7 +556,7 @@ func Test_bucketName(t *testing.T) {
 
 			doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "setup", "bootstrap.md"))
 			require.NoError(t, err)
-			want := "grep -oE '^((" + strings.Join(unsetPrefixes, "|") + ")[A-Za-z0-9_]*|" + strings.Join(unsetNames, "|") + ")='"
+			want := "grep -oE '^((" + strings.Join(awsenv.UnsetPrefixes, "|") + ")[A-Za-z0-9_]*|" + strings.Join(awsenv.UnsetNames, "|") + ")='"
 			assert.Contains(t, string(doc), want)
 		})
 
