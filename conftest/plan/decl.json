@@ -976,6 +976,7 @@
         "data-perimeter-org-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-org-principals\"]",
         "data-perimeter-prod-principals": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"data-perimeter-prod-principals\"]",
         "ec2-defaults": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"ec2-defaults\"]",
+        "inspector-scans": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"inspector-scans\"]",
         "deny-unused-regions": "module.organization_baseline.module.organization.aws_organizations_policy.this[\"deny-unused-regions\"]"
       },
       "attachments": {
@@ -1049,6 +1050,26 @@
           "Workloads",
           "Sandbox",
           "PolicyStaging"
+        ],
+        "inspector-scans": [
+          "Sandbox",
+          "PolicyStaging"
+        ]
+      },
+      "inspector": {
+        "scan_types": [
+          "ec2_scanning",
+          "ecr_scanning",
+          "lambda_standard_scanning"
+        ],
+        "lambda_code_unavailable_regions": [
+          "ap-northeast-2",
+          "ap-northeast-3",
+          "ap-south-1",
+          "ca-central-1",
+          "eu-west-3",
+          "sa-east-1",
+          "us-west-1"
         ]
       },
       "unused_regions": {

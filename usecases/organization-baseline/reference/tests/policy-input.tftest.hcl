@@ -248,6 +248,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_policy.this["inspector-scans"]
+  override_during = plan
+  values          = { id = "p-inspectorscans" }
+}
+
+override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_policy.this["deny-unused-regions"]
   override_during = plan
   values          = { id = "p-denyunusedregions" }

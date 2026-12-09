@@ -66,7 +66,7 @@ unsupported:
 - pull through cache と repository creation template。どちらもこのユースケースの外で repository を作り、既定は `MUTABLE`・AES256 である
 - registry のスキャンの設定を、このユースケースが持つこと。設定はアカウント×リージョンに1つで、このユースケースの持ち物にしない（[image-registry/ADR-0301](docs/adr/0301-registry-scanning-owned-by-account-baseline.md)）
 - スキャン結果の通知。所見は Inspector と Security Hub に集まり、その経路は組織の検知（`security-tooling`、#473）が持つ
-- Inspector の有効化。#22 が組織の委任管理者として全アカウントで有効にする
+- Inspector の有効化。scan type とリージョンは [security-tooling/ADR-0401](../security-tooling/docs/adr/0401-inspector-scan-types-by-organizations-policy.md) が決め、有効・無効を配る Organizations の policy は `organization-baseline` が持つ
 - GitHub Actions 以外の発火側
 
 ## 保証しないこと
@@ -76,7 +76,7 @@ unsupported:
 - 発火側の role の信頼条件の形を、宣言した role の外で確かめること。`plan.publisher_trust` は `conftest/plan/decl.json` の `publisher_trust.roles` の role だけを見る。env の root で足された role も見ない
 - 発火側の environment が保護されていること。GitHub の environment の deployment branch policy と承認は、発火側のリポジトリが持つ（[ADR-0602](../../docs/adr/0602-bootstrap-and-ci-authentication.md) 決定19）
 - このユースケースの repository が継続スキャンされること。registry のスキャンの設定と Inspector の有効化による（[image-registry/ADR-0301](docs/adr/0301-registry-scanning-owned-by-account-baseline.md)）
-- Inspector が有効であること（#22）
+- Inspector が有効であること（`organization-baseline` の有効化の policy による）
 
 ## 所有者
 

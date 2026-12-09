@@ -31,3 +31,12 @@ output "management_account_id" {
   description = "組織の管理アカウントの ID。"
   value       = aws_organizations_organization.this.master_account_id
 }
+
+output "inspector_regions" {
+  description = "Inspector の policy の文書が scan を有効にするリージョン（scan は EC2・ECR・Lambda standard、code は Lambda code）と、Lambda code scanning を引くリージョン。usecase の Contract Test が配線を確かめるのに使う。"
+  value = {
+    scan             = { for k in local.inspector_scan_types : k => toset(jsondecode(aws_organizations_policy.this["inspector-scans"].content).inspector.enablement[k].enable_in_regions["@@assign"]) }
+    code             = toset(jsondecode(aws_organizations_policy.this["inspector-scans"].content).inspector.enablement.lambda_standard_scanning.lambda_code_scanning.enable_in_regions["@@assign"])
+    code_unavailable = toset(local.inspector_code_unavailable_regions)
+  }
+}

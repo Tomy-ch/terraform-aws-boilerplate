@@ -12,7 +12,7 @@
 
 [`bootstrap.md`](bootstrap.md) の段5 が終わった後に、3.2 から行う。
 
-確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
+確認と手順の実行は `make setup-organization-baseline-<入口> PROFILE=<管理アカウントの profile>` で行う（入口は `make help`）。3.7 の `staging-probe` だけは、sandbox のアカウントの break-glass の role の profile を渡す。3.15 の `ec2-report`・`-check`・`-cancel` は、account status report の role の profile を、`ec2-impact` と `ec2-defaults-check` は対象のメンバーアカウントの `<project>-read-only` の permission set の profile を `PROFILE` に、account status report の role の profile を `ORG_PROFILE` に渡す。3.16 の `inspector-status` と `inspector-check` は security のアカウントの `<project>-read-only` の profile を `PROFILE` に、管理アカウントの profile を `ORG_PROFILE` に、`inspector-member-status` は対象のメンバーアカウントの `<project>-read-only` の profile を `PROFILE` に渡す。`inspector-status` と `inspector-member-status` は判定の記号を出さない観測である。確認は読み取りだけを行い、項目ごとに `✅`・`❌` を出し、`❌` があれば 0 以外で終わる。書き込む入口は、今の状態と差分を示し、project の名前の入力を受けてから書き込み、確かめ直す。
 
 メンバーアカウントの ID は、`make setup-organization-baseline-member-accounts-check PROFILE=<管理アカウントの profile> IDS=1` で調べる。この出力はアカウントの ID を伏せないので、Pull Request と記録に貼らない。
 
@@ -20,6 +20,7 @@
 
 - 管理アカウントが組織の管理アカウントで、Security・Workloads（Prod・NonProd）・Sandbox・PolicyStaging の OU が在る
 - Root には組織からの離脱とアカウントの閉鎖の拒否だけが付き、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` が直接付き、ほかの policy は、PolicyStaging で試している `deny-detection-stop` と `deny-unused-regions` を除いて、最終の付け先（`usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets`。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5-7）に付いている。そのうち最終の付け先に Sandbox を含むものは、PolicyStaging にも付いている。PolicyStaging で試している policy（同じファイルの `local.attachments` の PolicyStaging の一覧）は `deny-detection-stop` と `deny-unused-regions` である
+- Inspector の有効化の policy（`inspector-scans`。型は `INSPECTOR_POLICY`）が Sandbox に付き（最終の付け先に Sandbox を含むので、PolicyStaging にも付く）、sandbox のアカウントの Inspector の EC2・ECR・Lambda standard・Lambda code の scan が、宣言のリージョンで有効である（3.16）
 - root の資格情報の中央管理が有効で、この後に作るメンバーアカウントは root の資格情報を持たない
 - 管理アカウントに break-glass の IAM user が2つ在り、それぞれにパスワードと FIDO の MFA（セキュリティキーかパスキー）が設定されている
 - 管理アカウントの password policy が、14文字以上・24世代の再利用の禁止・4種の文字を求める
@@ -176,7 +177,7 @@ StackSet か stack instance の作成で昇格の apply が失敗したときは
 
 PolicyStaging に付けた policy の付け先を広げる変更の前に行う。
 
-1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。PolicyStaging で試している policy（`local.attachments` の PolicyStaging の一覧）に EC2 の declarative policy が在るときは、移すと sandbox にその値が新しく置かれるので、昇格の前に sandbox について account status report を見る（3.15）。最終の付け先に Sandbox を含む policy の写しは、sandbox に既に効いているので当たらない。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く SCP・RCP・EC2 の declarative policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
+1. sandbox のアカウントを PolicyStaging へ移す変更を昇格する。PolicyStaging で試している policy（`local.attachments` の PolicyStaging の一覧）に EC2 の declarative policy が在るときは、移すと sandbox にその値が新しく置かれるので、昇格の前に sandbox について account status report を見る（3.15）。最終の付け先に Sandbox を含む policy の写しは、sandbox に既に効いているので当たらない。昇格の後、管理アカウントの profile で、sandbox の親が PolicyStaging で、PolicyStaging に直接付く、組織で有効にした型（`usecases/organization-baseline/internal/organization/main.tf` の `enabled_policy_types`）の policy（AWS の管理の policy を除く）が `usecases/organization-baseline/internal/organization/policies.tf` の `local.attachments` の PolicyStaging の一覧と、`local.final_targets` のうち最終の付け先に Sandbox を含む policy を合わせたものと一致することを確かめる。後者は、移している間の sandbox に Sandbox の OU と同じ policy を効かせるためのもので、2 の入口は試さない
 
    ```sh
    make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
@@ -427,3 +428,39 @@ SCP の `deny-baseline-stop`・`protect-log-vault` が Security の OU に付い
 ```sh
 make setup-organization-baseline-ec2-report-cancel PROFILE=<project>-ec2-report
 ```
+
+### 3.16 Inspector の有効化の policy を付けた後に確かめる
+
+Inspector の有効化の policy（`inspector-scans`）は、サービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox の実効の policy とサービスの側の状態を読み取りで確かめてから、残りの付け先へ広げる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定4・13、[ADR-0401](../adr/0401-testing-policy.md) 決定14）。確かめるのはその時点の状態で、policy が状態を変えたことではない。どの入口も読み取りだけで、AWS の状態を変えない。
+
+下の 1 と 2 は、既存の組織に付ける変更の前に行う。新しい組織を一から立てるときは、組織・メンバー・委任管理者の指定・付けが bootstrap の段4 の同じ apply で作られるので、1 と 2 を挟めない。3.12 で security と sandbox の `<project>-read-only` の permission set の profile が使えるようになってから、4 から行う。5 の待つ上限は、その profile が使えるようになった時から数える。6 に書くものは、4 の出力と、初めて `✅` になった時刻と、付けた後の registry のスキャンの設定だけである。基準の観測が無いので、「前から有効だった組」と「有効に変わった組」は分けず、registry のスキャンの設定の前後も比べない。
+
+1. 付ける変更を昇格する前に、3.9 の `inspector-preflight-check` が `✅` であることを確かめる。信頼アクセス・委任管理者・管理アカウントの service-linked role の行が `✅` でなければ、昇格しない
+2. 付ける変更を昇格する前に、基準を観測する。判定の記号は出ない。出力を、付ける変更の Pull Request に貼る
+
+   ```sh
+   make setup-organization-baseline-inspector-status PROFILE=<security の read-only の profile> ORG_PROFILE=<管理アカウントの profile>
+   make setup-organization-baseline-inspector-member-status PROFILE=<sandbox の read-only の profile> MEMBER_ENV=sandbox
+   ```
+
+   - `inspector-status` は、Root での `INSPECTOR_POLICY` の状態、型が有効ならアカウントごとの実効の policy の有無、委任管理者から読んだリージョンごとの自動の有効化の設定、関連づけと scan type ごとの状態を出す。状態をアカウントごとに読めなかったときは「状態を読めない」と出し、無効とは読まない。自動の有効化に `true` が在れば、誰が置いたかを所有者に訊く
+   - `inspector-member-status` は、`AWSServiceRoleForAmazonInspector2` の有無と、リージョンごとの registry のスキャンの設定の種類と規則の数を出す。資格情報が `MEMBER_ENV` の ACTIVE のアカウントでなければ、何も読まずに止まる
+   - sandbox が既に有効でも止めない。前から有効だった組として記録する。状態を読めなかった組は、「前から有効だった」にも「有効に変わった」にも数えない
+3. 付ける変更を昇格する。admin の identity の apply が権限で落ちたら止め、CloudTrail で拒まれた操作を確かめる。apply の終わりの時刻を記録する
+4. 付けた後に確かめる。`❌` なら時間を置いて打ち直す
+
+   ```sh
+   make setup-organization-baseline-staging-placement-check PROFILE=<管理アカウントの profile>
+   make setup-organization-baseline-inspector-check PROFILE=<security の read-only の profile> ORG_PROFILE=<管理アカウントの profile>
+   make setup-organization-baseline-inspector-member-status PROFILE=<sandbox の read-only の profile> MEMBER_ENV=sandbox
+   ```
+
+   - `staging-placement-check` は、sandbox が PolicyStaging に居ないので配置の行が `❌` になる。見るのは、PolicyStaging に直接付く policy の行に `inspector-scans` の写しが入り、Root で ENABLED の型が宣言の `enabled_policy_types` と一致する行である
+   - `inspector-check` は、宣言（`policies.tf` の `inspector_scan_types`・`inspector_code_unavailable_regions`・`final_targets` と、委任管理者の指定のリージョンの集合）を literal として読めなければ、AWS を1つも呼ばずに止まる。付け先の下に置くメンバーが無ければ、対象 0 件として止まる
+   - `✅` の条件: Root で `INSPECTOR_POLICY` が ENABLED、policy の付け先が宣言（最終の付け先に Sandbox を含むときは PolicyStaging を足す）と一致、policy が覆うアカウントが宣言のメンバーと一致、範囲のアカウントの実効の policy が宣言と一致、範囲の一般のメンバーが宣言のリージョンのすべてで委任管理者に関連づく（委任管理者本人は、リージョンのすべてで委任管理者の指定が本人であることで見る）、範囲の外のアカウントと管理アカウントに実効の Inspector の policy が無い、の行と、コントロールごとの4行（Inspector.1 の EC2、Inspector.2 の ECR、Inspector.4 の Lambda standard、Inspector.3 の Lambda code）。4行は、範囲のアカウントのすべてが、宣言のリージョンのすべて（Lambda code は提供の無いリージョンを引いたもの）で ENABLED のとき `✅` になる。コントロールの名前は、Security Hub のそのコントロールが見る状態を指す。入口は Security Hub の finding を読まない
+   - 判定せずに出すもの: Lambda code の提供の無いリージョンの状態（リージョンの例外の記録。[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) の「公式推奨からの逸脱」）、範囲の外のアカウントの状態
+   - 判定できずに止まる: 範囲のアカウントの状態の欄が無い・知らない値・アカウントごとの失敗、応答が要求したアカウントを欠く、祖先が Root に着かない、読み取りが拒まれた。実効の policy の「無い」は、失敗の error code が `EffectivePolicyNotFoundException` のときだけそう読み、ほかの失敗では止まる
+5. 待つ上限は、付ける変更の apply の終わりから **24 時間**とする。この数に根拠は無い。有効になるまでの時間を AWS の文書は述べず、この組織で測ったのは別の型（`ec2-defaults`）だけである。1日あれば翌日の打ち直しを1回挟める切りのよい長さとして置いた。上限を過ぎても `✅` にならなければ、付け先を広げる変更を保留し、sandbox の CloudTrail で Inspector と IAM の service-linked role の操作を読む。付けは外さない。外しても有効な状態は戻らず、外した後は policy が状態を管理しない
+6. 付け先を広げる Pull Request に書くもの: 2 と 4 の出力（行を落とさずに。ID は出ない）、apply の終わりの時刻と、`inspector-check` が初めて `✅` になった時刻、基準と並べた「無効から有効に変わった組」と「前から有効だった組」、registry のスキャンの設定の前後
+
+メンバーと委任管理者が、policy の持つ scan type を止める操作を拒まれることは試さない。拒まれなければ実際に止まる要求で、何も変えない形にできない（[ADR-0702](../adr/0702-repository-operations-substrate.md) 決定27）。止める操作を SCP が拒むことは、`deny-detection-stop`（[security-tooling/ADR-0201](../../usecases/security-tooling/docs/adr/0201-detection-stop-denied-by-scp.md)）の試しが見る。sandbox には `deny-detection-stop` が付いていないので、この SCP の下で policy がサービスを有効にできるかは、両方が同じアカウントに効いた最初の時点の `inspector-check` で見る。
