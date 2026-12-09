@@ -1,6 +1,10 @@
 package replica
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
+)
 
 // 外の package のテスト（replica_test）から、非公開の関数を呼ぶための口。
 
@@ -8,7 +12,7 @@ var StringValues = stringValues
 
 func (rec Record) Invalid(run string, d Declaration) string { return rec.invalid(run, d) }
 
-func (rec Record) KeyARN(arn, id string) bool { return rec.keyARN(arn, id) }
+func (rec Record) KeyARN(arn, id string) bool { return keyARN(arn, id, rec.Region) }
 
 var (
 	Run            = run
@@ -22,6 +26,10 @@ var (
 )
 
 func (a Args) Invalid() string { return a.invalid() }
+
+func (r *Report) Scoped(fields []publicdiag.Field) []publicdiag.Field { return r.scoped(fields) }
+
+func (r *Report) RawLine(text string, fields []publicdiag.Field) { r.line(text, fields) }
 
 func (t Tool) Only(env Env) (Env, func() bool) {
 	var breached atomic.Bool

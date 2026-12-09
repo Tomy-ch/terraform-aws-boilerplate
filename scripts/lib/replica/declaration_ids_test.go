@@ -190,21 +190,21 @@ func TestKindDecl_invalid_idKinds(t *testing.T) {
 		"id_outputs が 100 件":     {vpc, KindDecl{IDOutputs: outputs(100)}, byTaggedID},
 		"id_outputs の名前が形の外":     {vpc, KindDecl{IDOutputs: []string{"VpcId"}}, "id_outputs の output の名前"},
 		"id_outputs の名前が空":       {vpc, KindDecl{IDOutputs: []string{""}}, "id_outputs の output の名前"},
-		"ID の種類に names":          {vpc, KindDecl{IDOutputs: []string{"a"}, Names: []Name{{"sandbox-a", "a_name"}}}, byTaggedID},
+		"ID の種類に names":          {vpc, KindDecl{IDOutputs: []string{"a"}, Names: []Name{{Name: "sandbox-a", Output: "a_name"}}}, byTaggedID},
 		"ID の種類に names_output":   {vpc, KindDecl{IDOutputs: []string{"a"}, NamesOutput: "all"}, byTaggedID},
-		"ID の種類に keys":           {vpc, KindDecl{IDOutputs: []string{"a"}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byTaggedID},
+		"ID の種類に keys":           {vpc, KindDecl{IDOutputs: []string{"a"}, Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}}, byTaggedID},
 		"ID の種類に count":          {vpc, KindDecl{IDOutputs: []string{"a"}, Count: 1}, byTaggedID},
 		"count が 0":              {endpoint, KindDecl{}, byMembership},
 		"count が 100":            {endpoint, KindDecl{Count: 100}, byMembership},
 		"count が負":               {endpoint, KindDecl{Count: -1}, byMembership},
 		"所属の種類に id_outputs":      {endpoint, KindDecl{Count: 1, IDOutputs: []string{"a"}}, byMembership},
-		"所属の種類に names":           {endpoint, KindDecl{Count: 1, Names: []Name{{"sandbox-a", "a_name"}}}, byMembership},
+		"所属の種類に names":           {endpoint, KindDecl{Count: 1, Names: []Name{{Name: "sandbox-a", Output: "a_name"}}}, byMembership},
 		"所属の種類に names_output":    {endpoint, KindDecl{Count: 1, NamesOutput: "all"}, byMembership},
-		"所属の種類に keys":            {endpoint, KindDecl{Count: 1, Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byMembership},
-		"鍵に id_outputs":          {key, KindDecl{Keys: []KeyOutputs{{"k_arn", "k_id"}}, IDOutputs: []string{"a"}}, "keys（1 から 99。names は書けません）"},
-		"鍵に count":               {key, KindDecl{Keys: []KeyOutputs{{"k_arn", "k_id"}}, Count: 1}, "keys（1 から 99。names は書けません）"},
-		"名前で見分ける種類に id_outputs":  {topic, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, IDOutputs: []string{"a"}}, "names（1 から 99。keys は書けません）"},
-		"名前で見分ける種類に count":       {topic, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Count: 1}, "names（1 から 99。keys は書けません）"},
+		"所属の種類に keys":            {endpoint, KindDecl{Count: 1, Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}}, byMembership},
+		"鍵に id_outputs":          {key, KindDecl{Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}, IDOutputs: []string{"a"}}, "keys（1 から 99。names は書けません）"},
+		"鍵に count":               {key, KindDecl{Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}, Count: 1}, "keys（1 から 99。names は書けません）"},
+		"名前で見分ける種類に id_outputs":  {topic, KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, IDOutputs: []string{"a"}}, "names（1 から 99。keys は書けません）"},
+		"名前で見分ける種類に count":       {topic, KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, Count: 1}, "names（1 から 99。keys は書けません）"},
 		"名前で見分ける種類の names が 0 件": {topic, KindDecl{}, "names（1 から 99。keys は書けません）"},
 	} {
 		t.Run(name+"は、その理由で誤り", func(t *testing.T) {
@@ -296,11 +296,11 @@ func TestDeclaration_invalid_idKinds(t *testing.T) {
 		})
 	}
 
-	t.Run("ほかの名前で見分ける種類の name の形は変わらない（/ を受け、_ と . を受けない）", func(t *testing.T) {
+	t.Run("名前に / を持てる種類の name の形は変わらない（/ を受け、_ と . を受けない）", func(t *testing.T) {
 		t.Parallel()
 
 		for _, k := range Kinds() {
-			if k.Identity != ByName || k.Name == "sns-topic" || k.Name == "ecr-repository" {
+			if k.Identity != ByName || k.name != nil {
 				continue
 			}
 

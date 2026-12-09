@@ -101,7 +101,7 @@ func (rec Record) invalid(run string, d Declaration) string {
 		}
 
 		for i, n := range kd.Names {
-			if !k.Form(regexp.QuoteMeta(run), []string{n.Name}, rec.Region).MatchString(ids[i]) || (kind == "s3-bucket" && len(ids[i]) > 63) {
+			if !k.Form(regexp.QuoteMeta(run), []string{n.Name}, place(n.Region, rec.Region)).MatchString(ids[i]) || (kind == "s3-bucket" && len(ids[i]) > 63) {
 				return kind + " の " + n.Name
 			}
 
@@ -137,7 +137,7 @@ func (rec Record) invalid(run string, d Declaration) string {
 				return key.IDOutput
 			}
 
-			if rec.Outputs[key.ARNOutput] != ids[i] || !rec.keyARN(ids[i], id) {
+			if rec.Outputs[key.ARNOutput] != ids[i] || !keyARN(ids[i], id, place(key.Region, rec.Region)) {
 				return key.ARNOutput
 			}
 
@@ -153,11 +153,45 @@ func (rec Record) invalid(run string, d Declaration) string {
 	return ""
 }
 
-// keyARN は、arn が記録の region の id の鍵の ARN の形に当たるかを返します。
-func (rec Record) keyARN(arn, id string) bool {
+// keyARN は、arn が region の id の鍵の ARN の形に当たるかを返します。
+func keyARN(arn, id, region string) bool {
 	a := strings.Split(arn, ":")
 
-	return len(a) == 6 && a[0] == "arn" && a[2] == "kms" && a[3] == rec.Region && AccountPattern.MatchString(a[4]) && a[5] == "key/"+id
+	return len(a) == 6 && a[0] == "arn" && a[2] == "kms" && a[3] == region && AccountPattern.MatchString(a[4]) && a[5] == "key/"+id
+}
+
+// At は、宣言 d の置き場 at に落ちる資源だけを持つ記録を返します（Declaration.At と同じ分け方。run の region は記録の Region）。
+// 記録は d に照らして読んだもの（ReadRecord）を渡す。Outputs は分けない。
+func (rec Record) At(d Declaration, at string) Record {
+	view := Record{Project: rec.Project, Region: at, Resources: map[string][]string{}, Outputs: rec.Outputs}
+	here := d.At(at, rec.Region)
+
+	for kind := range here.Kinds {
+		kd := d.Kinds[kind]
+
+		// 種類ごと1つの置き場に落ちる種類（置き場の決まった種類と、ID で見分ける種類）は、要素で分けない。
+		if k, _ := LookupKind(kind); k.Place != "" || len(kd.Names)+len(kd.Keys) == 0 {
+			view.Resources[kind] = append([]string{}, rec.Resources[kind]...)
+
+			continue
+		}
+
+		view.Resources[kind] = []string{}
+
+		for i, n := range kd.Names {
+			if place(n.Region, rec.Region) == at {
+				view.Resources[kind] = append(view.Resources[kind], rec.Resources[kind][i])
+			}
+		}
+
+		for i, key := range kd.Keys {
+			if place(key.Region, rec.Region) == at {
+				view.Resources[kind] = append(view.Resources[kind], rec.Resources[kind][i])
+			}
+		}
+	}
+
+	return view
 }
 
 // ReadRecord は、作業ディレクトリの記録を読みます。記録が無ければ false を返す。読めないか、知らない欄・2つ目の値が
@@ -247,7 +281,7 @@ func RecordFromOutputs(raw []byte, run string, d Declaration) (Record, error) {
 				continue
 			}
 
-			form := k.Form(regexp.QuoteMeta(run), []string{n.Name}, rec.Region)
+			form := k.Form(regexp.QuoteMeta(run), []string{n.Name}, place(n.Region, rec.Region))
 
 			i := slices.IndexFunc(listed, form.MatchString)
 			if i < 0 {

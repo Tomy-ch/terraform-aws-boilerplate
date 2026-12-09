@@ -585,6 +585,16 @@ run "rejects_project_with_audit_evidence_replica_prefix" {
   expect_failures = [var.project]
 }
 
+run "rejects_project_with_private_aws_access_replica_prefix" {
+  command = plan
+
+  variables {
+    project = "itpatabp"
+  }
+
+  expect_failures = [var.project]
+}
+
 run "rejects_project_with_image_registry_replica_prefix" {
   command = plan
 

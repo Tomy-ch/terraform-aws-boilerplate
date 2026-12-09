@@ -98,6 +98,7 @@ var kindFields = map[Identity]struct{ required, optional []string }{
 	ByKey:        {required: []string{"keys"}},
 	ByTaggedID:   {required: []string{"id_outputs"}},
 	ByMembership: {required: []string{"count"}},
+	ByParent:     {required: []string{"count"}},
 }
 
 // Name は、複製の名前の `<複製の project>-` の後ろ（env の語も含む。Kind.Token の種類だけが、AccountRegionToken を1つ持てる）と、その1つの資源の名前を
@@ -105,12 +106,25 @@ var kindFields = map[Identity]struct{ required, optional []string }{
 type Name struct {
 	Name   string `json:"name"`
 	Output string `json:"output,omitempty"`
+	// Region は、この資源を run の region のほかに置くときの、その region（ExtraRegion だけ）。Kind.PerRegion の種類だけが書ける。
+	Region string `json:"region,omitempty"`
 }
 
 // KeyOutputs は、1本の鍵の ARN と ID を返す fixture の output の名前です。
 type KeyOutputs struct {
 	ARNOutput string `json:"arn_output"`
 	IDOutput  string `json:"id_output"`
+	// Region は、Name.Region と同じ。
+	Region string `json:"region,omitempty"`
+}
+
+// place は、要素の region（書いていなければ run の region）を返します。
+func place(region, run string) string {
+	if region != "" {
+		return region
+	}
+
+	return run
 }
 
 // Residue は、destroy の後に残ってよい資源の状態と、削除の予定日の窓です。
@@ -143,6 +157,11 @@ func ReadDeclaration(readFile func(string) ([]byte, error), path string) (Declar
 
 	if DuplicateKey(raw) {
 		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": 同じ object に、同じ key が2回在ります")
+	}
+
+	// 構造体は、要素の region の空文字・null を、欄を省いた要素（run の region）と同じに読む。先に、file の字面で見る。
+	if reason := invalidElementRegions(raw); reason != "" {
+		return Declaration{}, xerrors.Wrap(ErrDeclaration, path+": "+reason)
 	}
 
 	if reason := d.invalid(); reason != "" {
@@ -182,6 +201,16 @@ func emptyPostProbes(raw []byte, d Declaration) bool {
 // 大文字小文字を畳んで比べる。構文を確かめた、1つの JSON の値に使う —— 読めない所に当たれば、そこまでに見た重なりだけを返す
 // （その手前に重なりが在れば true、無ければ false）。
 func DuplicateKey(raw []byte) bool {
+	return duplicateKey(raw, true)
+}
+
+// DuplicateKeyExact は、DuplicateKey と同じ走査で、key を大文字小文字を畳まずに比べます。key の字面をそのまま持つ値（map と
+// any）へ読む JSON に使う —— AWS の応答の tag の map は、大文字小文字だけが違う key を持てる。
+func DuplicateKeyExact(raw []byte) bool {
+	return duplicateKey(raw, false)
+}
+
+func duplicateKey(raw []byte, fold bool) bool {
 	type frame struct {
 		keys    map[string]bool // 配列は nil
 		wantKey bool
@@ -209,7 +238,10 @@ func DuplicateKey(raw []byte) bool {
 				continue
 			}
 
-			name = strings.ToLower(strings.ToUpper(name))
+			if fold {
+				name = strings.ToLower(strings.ToUpper(name))
+			}
+
 			if stack[top].keys[name] {
 				return true
 			}
@@ -257,6 +289,11 @@ func invalidKindKeys(raw []byte) string {
 			if string(bytes.TrimSpace(shape.Kinds[name][key])) == "null" {
 				return "kinds の " + name + " の " + key + " が null です"
 			}
+
+			// 構造体は、空文字の names_output を、欄を省いた種類と同じに読む（names の output や region との同居の検査を抜ける）。
+			if key == "names_output" && string(bytes.TrimSpace(shape.Kinds[name][key])) == `""` {
+				return "kinds の " + name + " の names_output が空です"
+			}
 		}
 
 		for _, key := range fields.required {
@@ -267,6 +304,56 @@ func invalidKindKeys(raw []byte) string {
 	}
 
 	return ""
+}
+
+// invalidElementRegions は、宣言の file の kinds の、names と keys の要素の region の欄が、ExtraRegion の文字列でない理由を返します
+// （validElementRegions）。当たれば空文字を返す。
+func invalidElementRegions(raw []byte) string {
+	var shape struct {
+		Kinds map[string]map[string]json.RawMessage `json:"kinds"`
+	}
+	if err := json.Unmarshal(raw, &shape); err != nil {
+		return "kinds"
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(shape.Kinds)) {
+		for _, list := range []string{"names", "keys"} {
+			if !validElementRegions(shape.Kinds[name][list]) {
+				return "kinds の " + name + " の " + list + " の region は、" + ExtraRegion + " だけを書けます（run の region に置く要素は、欄ごと省きます）"
+			}
+		}
+	}
+
+	return ""
+}
+
+// validElementRegions は、宣言の file の names か keys の値 raw の要素が、region の欄を持つなら、その値が ExtraRegion の文字列で
+// あるかを返します。key の有無で見る（空文字・null・数は、欄を省いた要素と混ぜない）。key は、構造体への読み取りと同じく
+// 大文字小文字を区別しない。raw が空（種類がその欄を持たない）なら true。
+func validElementRegions(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return true
+	}
+
+	var elements []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &elements); err != nil {
+		return false
+	}
+
+	for _, e := range elements {
+		for key, value := range e {
+			if !strings.EqualFold(key, "region") {
+				continue
+			}
+
+			var region any
+			if err := json.Unmarshal(value, &region); err != nil || region != ExtraRegion {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // invalid は、宣言の欄が形と範囲に当たらない理由を返します。当たれば空文字を返す。
@@ -327,6 +414,27 @@ func (d Declaration) invalid() string {
 		}
 	}
 
+	// 親の名前で見分ける種類は、宣言の親の名前の形を、見分ける入力にする。
+	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
+		if k, _ := LookupKind(name); k.Parent != "" {
+			if _, parent := d.Kinds[k.Parent]; !parent {
+				return "kinds の " + name + " は、" + k.Parent + " の宣言が要ります"
+			}
+		}
+	}
+
+	// alias の所有の根拠の鍵は、alias と同じ region に在る。
+	for _, n := range d.Kinds["kms-alias"].Names {
+		if !slices.ContainsFunc(d.Kinds["kms-key"].Keys, func(k KeyOutputs) bool { return k.Region == n.Region }) {
+			return "kinds の kms-alias の " + n.Name + " と同じ region の kms-key の宣言が要ります"
+		}
+	}
+
+	// 掃除の道（leftovers・postcheck・sandbox-cleanup）は、置き場が run の region の1つである前提で組まれている。
+	if d.spread() && d.Deletes() {
+		return "run の region のほかに資源を置く usecase（要素の region か、置き場の決まった種類）は、どの種類の delete も none にします"
+	}
+
 	// 空の一覧を受ける種類（Kind.EmptyOK）は、掃除の job の照合が正の対照を持たないので、消す種類と一緒に宣言できない。
 	for _, name := range slices.Sorted(maps.Keys(d.Kinds)) {
 		if k, _ := LookupKind(name); k.EmptyOK && d.Deletes() {
@@ -339,6 +447,106 @@ func (d Declaration) invalid() string {
 	}
 
 	return d.invalidSteps()
+}
+
+// spread は、宣言が、run の region のほかに置きうる資源（region を書いた要素か、Kind.Place の種類）を持つかを返します。
+func (d Declaration) spread() bool {
+	for name, kd := range d.Kinds {
+		if k, _ := LookupKind(name); k.Place != "" {
+			return true
+		}
+
+		if slices.ContainsFunc(kd.Names, func(n Name) bool { return n.Region != "" }) ||
+			slices.ContainsFunc(kd.Keys, func(k KeyOutputs) bool { return k.Region != "" }) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// Places は、宣言の資源の置き場（region）を、run の region を先頭に、重なりなしで返します。資源が1つも落ちない region は返さない。
+func (d Declaration) Places(run string) []string {
+	seen := map[string]bool{}
+
+	for name, kd := range d.Kinds {
+		k, _ := LookupKind(name)
+
+		switch {
+		case k.Place != "":
+			seen[k.Place] = true
+		case k.Identity == ByParent:
+			// 親の要素が落ちる置き場に落ちる（親は必ず宣言されている）。
+		case len(kd.Names)+len(kd.Keys) == 0:
+			seen[run] = true
+		}
+
+		for _, n := range kd.Names {
+			if k.Place == "" {
+				seen[place(n.Region, run)] = true
+			}
+		}
+
+		for _, key := range kd.Keys {
+			seen[place(key.Region, run)] = true
+		}
+	}
+
+	rest := slices.Sorted(maps.Keys(seen))
+	rest = slices.DeleteFunc(rest, func(p string) bool { return p == run })
+
+	if seen[run] {
+		return append([]string{run}, rest...)
+	}
+
+	return rest
+}
+
+// At は、置き場 at に落ちる資源だけを持つ宣言を返します。run は run の region。落ちる資源が無い種類は、種類ごと持たない。
+// 親の名前で見分ける種類は、親の要素が落ちる置き場に落ちる。期待残存（residue）は、その種類を持つ宣言にだけ付く。返り値は、
+// 読んだ宣言の一部で、宣言の形の検査（invalid）を通る形とは限らない。
+func (d Declaration) At(at, run string) Declaration {
+	view := d
+	view.Kinds = map[string]KindDecl{}
+
+	for name, kd := range d.Kinds {
+		k, _ := LookupKind(name)
+
+		if k.Place != "" || k.Identity == ByTaggedID || k.Identity == ByMembership {
+			if place(k.Place, run) == at {
+				view.Kinds[name] = kd
+			}
+
+			continue
+		}
+
+		if k.Identity == ByParent {
+			continue
+		}
+
+		kd.Names = slices.DeleteFunc(slices.Clone(kd.Names), func(n Name) bool { return place(n.Region, run) != at })
+		kd.Keys = slices.DeleteFunc(slices.Clone(kd.Keys), func(key KeyOutputs) bool { return place(key.Region, run) != at })
+
+		if len(kd.Names)+len(kd.Keys) > 0 {
+			view.Kinds[name] = kd
+		}
+	}
+
+	for name, kd := range d.Kinds {
+		if k, _ := LookupKind(name); k.Identity == ByParent {
+			if _, parent := view.Kinds[k.Parent]; parent {
+				view.Kinds[name] = kd
+			}
+		}
+	}
+
+	view.Residue = slices.DeleteFunc(slices.Clone(d.Residue), func(r Residue) bool {
+		_, ok := view.Kinds[r.Kind]
+
+		return !ok
+	})
+
+	return view
 }
 
 // Deletes は、宣言が、消す種類（delete が none でない種類）を1つでも持つかを返します。
@@ -370,7 +578,7 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		return slices.Clone(kd.IDOutputs), ""
 	}
 
-	if k.Identity == ByMembership {
+	if k.Identity == ByMembership || k.Identity == ByParent {
 		if len(kd.Names) > 0 || kd.NamesOutput != "" || len(kd.Keys) > 0 || len(kd.IDOutputs) > 0 || kd.Count < 1 || kd.Count > 99 {
 			return nil, "count（1 から 99。names・keys・id_outputs は書けません）"
 		}
@@ -386,6 +594,10 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		for _, key := range kd.Keys {
 			if !outputPattern.MatchString(key.ARNOutput) || !outputPattern.MatchString(key.IDOutput) {
 				return nil, "keys の output の名前"
+			}
+
+			if !validRegion(k, key.Region) {
+				return nil, "keys の region"
 			}
 
 			outputs = append(outputs, key.ARNOutput, key.IDOutput)
@@ -419,6 +631,10 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 		names = append(names, n.Name)
 
 		switch {
+		case !validRegion(k, n.Region):
+			return nil, "names の region（この種類は書けないか、" + ExtraRegion + " でない）"
+		case kd.NamesOutput != "" && n.Region != "":
+			return nil, "names の region（names_output と一緒には書けません）"
 		case kd.NamesOutput != "" && n.Output != "":
 			return nil, "names の output（names_output と一緒には書けません）"
 		case kd.NamesOutput == "" && !outputPattern.MatchString(n.Output):
@@ -441,6 +657,11 @@ func (kd KindDecl) invalid(k Kind) ([]string, string) {
 	}
 
 	return outputs, ""
+}
+
+// validRegion は、種類 k の要素が region を書けるかを返します。空（run の region）は、どの種類も書ける。
+func validRegion(k Kind, region string) bool {
+	return region == "" || (k.PerRegion && k.Place == "" && region == ExtraRegion)
 }
 
 // invalidFixtureVars は、fixture_vars が、欠けるか、FixtureVarNames の外の名前か重なりを持つ理由を返します。
@@ -550,8 +771,13 @@ func (d Declaration) DestroysVersions() bool {
 }
 
 // Count は、宣言が kind の種類に期待する資源の数（名前で見分ける種類は名前の数、鍵は keys の数、記録の ID で見分ける種類は
-// id_outputs の数、所属で見分ける種類は count）を返します。宣言に無い種類は 0。
+// id_outputs の数、所属で見分ける種類は count、親の名前で見分ける種類は count に親の名前の数を掛けた数）を返します。宣言に
+// 無い種類は 0。
 func (d Declaration) Count(kind string) int {
+	if k, _ := LookupKind(kind); k.Identity == ByParent {
+		return d.Kinds[kind].Count * len(d.Kinds[k.Parent].Names)
+	}
+
 	return d.Recorded(kind) + d.Kinds[kind].Count
 }
 
