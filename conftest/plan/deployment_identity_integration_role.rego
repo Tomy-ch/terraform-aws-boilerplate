@@ -15,7 +15,7 @@ usecases := object.get(di, "replica_usecases", null)
 tags := object.get(di, "replica_tags", null)
 
 # 検証の role の文を customer managed policy に置く usecase と、その頁の数（決定7・21）。ほかの usecase の文は inline policy に置く。
-managed_pages := {"audit-evidence": 2, "image-registry": 1, "private-aws-access": 2}
+managed_pages := {"audit-evidence": 2, "private-aws-access": 2, "image-registry": 1}
 
 # 検証の role に文を置かない usecase。文は専用の role に在る（決定25。plan.deployment_identity_integration_config_role が見る）。
 dedicated := {"account-baseline"}

@@ -891,11 +891,11 @@ test_violation_statement_moved_between_documents if {
 	fixture.has(page_message("08", 1), swapped)
 
 	moved := page_1[10]
-	to_inline := messages_for(fixture.plan(array.concat(base(array.concat(valid, [moved])), array.concat([page(0, without(page_1, moved.Sid)), page(1, page_2)], array.concat(attachments_ok, access_part)))))
+	to_inline := messages_for(fixture.plan(array.concat(base(array.concat(valid, [moved])), array.concat([page(0, without(page_1, moved.Sid)), page(1, page_2)], array.concat(attachments_ok, array.concat(access_part, [page(4, page_3)]))))))
 	fixture.has(listed_message(moved.Sid), to_inline)
 	fixture.has(page_message("08", 0), to_inline)
 
-	to_page := messages_for(fixture.plan(array.concat(base(without(valid, "IamListRoles")), array.concat([page(0, array.concat(page_1, [list_roles])), page(1, page_2)], array.concat(attachments_ok, access_part)))))
+	to_page := messages_for(fixture.plan(array.concat(base(without(valid, "IamListRoles")), array.concat([page(0, array.concat(page_1, [list_roles])), page(1, page_2)], array.concat(attachments_ok, array.concat(access_part, [page(4, page_3)]))))))
 	fixture.has(missing_message_08, to_page)
 	fixture.has(page_message("07", 0), to_page)
 }
@@ -1200,7 +1200,7 @@ test_violation_new_resident_denials if {
 		msg := sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の Logs の名前", [policy_address])
 		fixture.has(msg, messages_for(input_with(replaced(valid, "DenyResidentLogs", x))))
 	}
-	in_page := fixture.plan(array.concat(base(without(valid, "DenyResidentTrails")), array.concat([page(0, array.concat(page_1, [trail_denial])), page(1, page_2)], array.concat(attachments_ok, access_part))))
+	in_page := fixture.plan(array.concat(base(without(valid, "DenyResidentTrails")), array.concat([page(0, array.concat(page_1, [trail_denial])), page(1, page_2)], array.concat(attachments_ok, array.concat(access_part, [page(4, page_3)])))))
 	fixture.has(sprintf("[PLAN-INTEG-01] %s: 検証の role が、常駐の trail の名前", [policy_address]), messages_for(in_page))
 }
 
