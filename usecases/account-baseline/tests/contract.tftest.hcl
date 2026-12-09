@@ -201,7 +201,7 @@ run "recorder_follows_provider_region" {
   }
 
   assert {
-    condition     = sort(keys(module.config_recorder[0].recorders)) == tolist(["eu-west-1", "us-east-1"]) && module.config_recorder[0].recorders["eu-west-1"]
+    condition     = jsonencode(module.config_recorder[0].recorders) == jsonencode({ "eu-west-1" = true, "us-east-1" = false })
     error_message = "provider のリージョンが eu-west-1 のとき、Config の recorder が eu-west-1 と us-east-1 だけに置かれ、グローバルな記録が eu-west-1 に無ければなりません。"
   }
 }

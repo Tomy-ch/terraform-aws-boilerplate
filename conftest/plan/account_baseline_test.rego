@@ -353,7 +353,6 @@ test_violation_used_regions_malformed if {
 		{"unused_regions": {"used_regions": ["ap-northeast-1"]}},
 		{"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1", "us-east-1"]}},
 		{"unused_regions": {"used_regions": ["eu-west-1", "us-east-1"]}},
-		{"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1", "us-west-2"]}},
 	] {
 		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as bad with data.policy_plan.account_baseline as decl
 	}
@@ -404,4 +403,10 @@ test_pass_used_regions_single_when_home_is_us_east_1 if {
 	only_east := {"unused_regions": {"used_regions": ["us-east-1"]}}
 	rcs := array.concat(array.concat(regional("dev", "ap-northeast-1"), regional("dev", "us-east-1")), array.concat(config("dev", "us-east-1", true), [pab("dev"), password_policy("module.dev.module.account_controls", 14)]))
 	count(p.deny) == 0 with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as only_east with data.policy_plan.account_baseline as decl
+}
+
+# 集合の中の、重複の無い、us-east-1 を含む3つは、上限だけで落ちる。
+test_violation_used_regions_more_than_two if {
+	three := {"unused_regions": {"used_regions": ["ap-northeast-1", "eu-west-1", "us-east-1"]}}
+	fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(wide_instance) with data.layer_decl as layer_decl with data.policy_plan.default_regions as wide_regions with data.policy_plan.organization_baseline as three with data.policy_plan.account_baseline as decl
 }
