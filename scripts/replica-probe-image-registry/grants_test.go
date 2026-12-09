@@ -144,9 +144,14 @@ func Test_grantsRetired(t *testing.T) {
 	t.Run("上限の回数まで待っても残れば NG で、最後の一覧の件数と操作と retiring principal の有無を出す", func(t *testing.T) {
 		t.Parallel()
 
+		earlier := replicatest.Result{Out: `{"Grants":[` +
+			`{"Operations":["Encrypt","RetireGrant"],"RetiringPrincipal":"p","Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":"` + workerARN + `"}}},` +
+			`{"Operations":["Encrypt"],"RetiringPrincipal":"p","Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":"` + apiRepoARN + `"}}},` +
+			`{"Operations":["Encrypt"],"RetiringPrincipal":"p","Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":"` + apiRepoARN + `"}}}]}`}
+
 		queue := make([]replicatest.Result, 10)
 		for i := range 9 {
-			queue[i] = grantList(workerARN, apiRepoARN, workerARN)
+			queue[i] = earlier
 		}
 
 		queue[9] = replicatest.Result{Out: `{"Grants":[` +
@@ -159,10 +164,12 @@ func Test_grantsRetired(t *testing.T) {
 		out, err, res := runStage(t, h, stageArgs("grants-retired"), grantsRetired(fc.clock()))
 		require.NoError(t, err)
 		require.ErrorIs(t, res, replica.ErrNG)
-		assert.Contains(t, out, "❌ repository の削除の後、待っても鍵の grant が残っている\n診断: count=2\n")
-		assert.Contains(t, out, "残った grant が許す操作\n診断: operation=Decrypt; count=2\n")
-		assert.Contains(t, out, "残った grant が許す操作\n診断: operation=GenerateDataKey; count=1\n")
-		assert.Contains(t, out, "残った grant のうち、retiring principal の欄を持つもの\n診断: count=1\n")
+		assert.Contains(t, out, "❌ repository の削除の後、待っても鍵の grant が残っている\n診断: count=2\n"+
+			"残った grant が許す操作\n診断: operation=Decrypt; count=2\n"+
+			"残った grant が許す操作\n診断: operation=GenerateDataKey; count=1\n"+
+			"残った grant のうち、retiring principal の欄を持つもの\n診断: count=1\n")
+		assert.NotContains(t, out, "operation=Encrypt")
+		assert.NotContains(t, out, "operation=RetireGrant")
 		assertPublic(t, out)
 		assert.Len(t, h.aws.Calls, 10)
 		assert.Equal(t, slices.Repeat([]time.Duration{15 * time.Second}, 9), fc.slept)
@@ -223,6 +230,20 @@ func Test_listGrants(t *testing.T) {
 		got, err := listGrants(s, r)
 		require.NoError(t, err)
 		assert.Equal(t, []grant{{owner: workerARN, operations: []string{"Encrypt"}, retiring: true}, {owner: apiRepoARN}}, got)
+	})
+
+	t.Run("空の Operations と、空文字か欠けた RetiringPrincipal は、操作なし・欄なしで返す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{grantsKey: {Out: `{"Grants":[` +
+			`{"Operations":[],"RetiringPrincipal":"","Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":"` + workerARN + `"}}},` +
+			`{"Operations":[],"RetiringPrincipal":"p","Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":"` + workerARN + `"}}},` +
+			`{"Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":"` + apiRepoARN + `"}}}]}`}})
+		s, _ := newStage(t, h, stageArgs("grants"))
+
+		got, err := listGrants(s, r)
+		require.NoError(t, err)
+		assert.Equal(t, []grant{{owner: workerARN, operations: []string{}}, {owner: workerARN, operations: []string{}, retiring: true}, {owner: apiRepoARN}}, got)
 	})
 
 	t.Run("完全に読めた空の一覧は、空で返す", func(t *testing.T) {
@@ -324,14 +345,14 @@ func Test_reportRemaining(t *testing.T) {
 		s, out := newStage(t, newHarness(t, nil), stageArgs("grants-retired"))
 
 		reportRemaining(s, []grant{
-			{owner: workerARN, operations: []string{"RetireGrant", "Decrypt"}, retiring: true},
-			{owner: apiRepoARN, operations: []string{"Decrypt"}},
-			{owner: apiRepoARN},
+			{owner: apiRepoARN, operations: []string{"RetireGrant", "Decrypt"}, retiring: true},
+			{owner: apiRepoARN, operations: []string{"RetireGrant"}, retiring: true},
+			{owner: apiRepoARN, operations: []string{}},
 		})
 
-		assert.Equal(t, "残った grant が許す操作\n診断: operation=Decrypt; count=2\n"+
-			"残った grant が許す操作\n診断: operation=RetireGrant; count=1\n"+
-			"残った grant のうち、retiring principal の欄を持つもの\n診断: count=1\n", out.String())
+		assert.Equal(t, "残った grant が許す操作\n診断: operation=Decrypt; count=1\n"+
+			"残った grant が許す操作\n診断: operation=RetireGrant; count=2\n"+
+			"残った grant のうち、retiring principal の欄を持つもの\n診断: count=2\n", out.String())
 	})
 
 	t.Run("語彙に無い操作の名前は出さず、その件数だけを出す", func(t *testing.T) {

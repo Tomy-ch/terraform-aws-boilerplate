@@ -2469,7 +2469,9 @@ test_violation_registry_page_retire_grant_widened if {
 		object.union(retire_grants, {"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}}),
 		object.union(retire_grants, {"Resource": "*"}),
 		object.union(retire_grants, {"Action": ["kms:RetireGrant", "kms:RevokeGrant"]}),
+		object.union(retire_grants, {"Condition": {"StringEquals": {"kms:ViaService": "ecr.us-east-1.amazonaws.com"}}}),
 	] {
-		fixture.has(registry_page_message("07"), messages_for(input_with_registry(replaced(page_3, "RetireImageReplicaKeyGrants", x))))
+		msgs := messages_for(input_with_registry(replaced(page_3, "RetireImageReplicaKeyGrants", x)))
+		fixture.has(sprintf("%sの Allow の文（Sid RetireImageReplicaKeyGrants）", [registry_page_message("07")]), msgs)
 	}
 }

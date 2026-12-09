@@ -271,6 +271,9 @@ test_extra_statement_without_resource_not_ecr_11 if {
 		object.union(writes_denial, {"Sid": "Extra"}),
 	] {
 		msgs := p.deny with input as registry(replace(2, repository_policy([writes_denial, deletion_denial, extra])))
-		not fixture.has("[PLAN-ECR-11]", msgs)
+		count(msgs) == 0
+		with_key := p.deny with input as registry(replace(2, repository_policy([writes_denial, deletion_denial, object.union(extra, {"Resource": "*"})])))
+		{m | some m in with_key; not startswith(m, "[PLAN-ECR-11]")} == set()
+		count(with_key) == 1
 	}
 }

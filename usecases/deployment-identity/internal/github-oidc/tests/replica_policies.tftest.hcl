@@ -874,6 +874,17 @@ run "ops_notification_follows_inputs" {
   }
 
   assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-image-registry"].policy).Statement : s if s.Sid == "RetireImageReplicaKeyGrants"] == [{
+      Sid       = "RetireImageReplicaKeyGrants"
+      Effect    = "Allow"
+      Action    = "kms:RetireGrant"
+      Resource  = "arn:aws:kms:us-east-1:111111111111:key/*"
+      Condition = { StringEquals = { "kms:ViaService" = "ecr.us-east-1.amazonaws.com" } }
+    }]
+    error_message = "provider のリージョンを変えたとき、grant の廃止の文の鍵と、条件の ECR のリージョンが、provider のリージョンに揃っていません。"
+  }
+
+  assert {
     condition = jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement == [
       {
         Sid      = "ManageOpsReplicaTopics"
