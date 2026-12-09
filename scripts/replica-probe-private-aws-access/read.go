@@ -321,47 +321,132 @@ func readCaller(aws replica.AWSFunc, region string) (caller, error) {
 	return caller{Partition: arn[1], Account: body.Account}, nil
 }
 
-// implicit は、VPC が一緒に作る資源の読み取り。kind は種類の公開の語、filter は、その資源だけを選ぶ filter。
-type implicit struct {
+// selector は、VPC の中の資源を1つだけ選ぶ読み取り。kind は種類の公開の語、filter は、VPC の filter と併せて、その資源だけを
+// 選ぶ filter。1つに決まらない応答は、readOne が拒む。
+type selector struct {
 	kind, op, list, id, filter string
 }
 
+// VPC が一緒に作る資源。
 var (
-	defaultGroup   = implicit{"security-group", "describe-security-groups", "SecurityGroups", "GroupId", "Name=group-name,Values=default"}
-	mainRouteTable = implicit{"route-table", "describe-route-tables", "RouteTables", "RouteTableId", "Name=association.main,Values=true"}
+	defaultGroup   = selector{"security-group", "describe-security-groups", "SecurityGroups", "GroupId", "Name=group-name,Values=default"}
+	mainRouteTable = selector{"route-table", "describe-route-tables", "RouteTables", "RouteTableId", "Name=association.main,Values=true"}
 )
 
-// readImplicit は、VPC vpc が一緒に作った資源 im（既定の Security Group か main の Route Table）の ID と tag を読みます。
-// describe の退化に加えて、要素がちょうど1つでない応答、ID の欠けと形の外、VpcId が vpc と違う要素、読めない Tags は
-// replica.ErrResponse にする。
-func readImplicit(aws replica.AWSFunc, region, vpc string, im implicit) (string, map[string]string, error) {
-	items, _, err := describe[map[string]json.RawMessage](aws, im.list, "ec2", im.op, "--filters", "Name=vpc-id,Values="+vpc, im.filter, "--region", region, "--output", "json")
+// single は、selector で1つだけ選んだ資源のうち、段が読むもの。
+type single struct {
+	ID   string
+	Tags map[string]string
+	// Zone は subnet の AvailabilityZone。ほかの種類と、欄が無いときは空。
+	Zone string
+}
+
+// readOne は、VPC vpc の中から sel が選ぶ資源を読みます。describe の退化に加えて、要素がちょうど1つでない応答、ID の欠けと
+// 形の外、VpcId が vpc と違う要素、subnet の文字列でない AvailabilityZone、読めない Tags は replica.ErrResponse にする。
+func readOne(aws replica.AWSFunc, region, vpc string, sel selector) (single, error) {
+	items, _, err := describe[map[string]json.RawMessage](aws, sel.list, "ec2", sel.op, "--filters", "Name=vpc-id,Values="+vpc, sel.filter, "--region", region, "--output", "json")
 	if err != nil {
-		return "", nil, err
+		return single{}, err
 	}
 
-	unreadable := xerrors.Wrap(replica.ErrResponse, "ec2 "+im.op)
+	unreadable := xerrors.Wrap(replica.ErrResponse, "ec2 "+sel.op)
 	if len(items) != 1 {
-		return "", nil, unreadable
+		return single{}, unreadable
 	}
 
 	var (
-		id, owner string
-		tags      []rawTag
+		one   single
+		owner string
+		tags  []rawTag
 	)
 
-	if json.Unmarshal(items[0][im.id], &id) != nil || json.Unmarshal(items[0]["VpcId"], &owner) != nil || !idPattern(im.kind).MatchString(id) || owner != vpc {
-		return "", nil, unreadable
+	if json.Unmarshal(items[0][sel.id], &one.ID) != nil || json.Unmarshal(items[0]["VpcId"], &owner) != nil || !idPattern(sel.kind).MatchString(one.ID) || owner != vpc {
+		return single{}, unreadable
+	}
+
+	if raw, ok := items[0]["AvailabilityZone"]; ok && sel.kind == "subnet" && json.Unmarshal(raw, &one.Zone) != nil {
+		return single{}, unreadable
 	}
 
 	if raw, ok := items[0]["Tags"]; ok && json.Unmarshal(raw, &tags) != nil {
-		return "", nil, unreadable
+		return single{}, unreadable
 	}
 
-	m, ok := tagMap(tags)
-	if !ok {
-		return "", nil, unreadable
+	var ok bool
+	if one.Tags, ok = tagMap(tags); !ok {
+		return single{}, unreadable
 	}
 
-	return id, m, nil
+	return one, nil
+}
+
+// readImplicit は、VPC vpc が一緒に作った資源 im の ID と tag を読みます（readOne を見よ）。
+func readImplicit(aws replica.AWSFunc, region, vpc string, im selector) (string, map[string]string, error) {
+	one, err := readOne(aws, region, vpc, im)
+
+	return one.ID, one.Tags, err
+}
+
+// readSpare は、VPC vpc の中の、ID が id の、fixture が usecase に渡さない予備の資源（kind は subnet か route-table）を読みます。
+// readOne の退化に加えて、ID が id と違う要素と、subnet の AvailabilityZone の欠け（null と空文字を含む）は
+// replica.ErrResponse にする。
+func readSpare(aws replica.AWSFunc, region, vpc, kind, id string) (single, error) {
+	sel := selector{"subnet", "describe-subnets", "Subnets", "SubnetId", "Name=subnet-id,Values=" + id}
+	if kind == "route-table" {
+		sel = selector{"route-table", "describe-route-tables", "RouteTables", "RouteTableId", "Name=route-table-id,Values=" + id}
+	}
+
+	one, err := readOne(aws, region, vpc, sel)
+	if err != nil {
+		return single{}, err
+	}
+
+	if one.ID != id || (kind == "subnet" && one.Zone == "") {
+		return single{}, xerrors.Wrap(replica.ErrResponse, "ec2 "+sel.op)
+	}
+
+	return one, nil
+}
+
+// readServiceZones は、region の service の、interface 型の endpoint service が在る AZ の名前を読みます。describe の退化に
+// 加えて、ServiceName が名指した service と違う要素、型を読めない要素（ServiceType の欠け・空・空文字の型・同じ型の重なり）、interface 型を
+// 持つ要素がちょうど1つでない応答、その要素の AvailabilityZones の欠け（null を含む）と空文字の要素は replica.ErrResponse に
+// する。空の配列は欠けでない。
+func readServiceZones(aws replica.AWSFunc, region, service string) ([]string, error) {
+	name := serviceName(region, service)
+
+	items, _, err := describe[struct {
+		Name  string `json:"ServiceName"`
+		Types []struct {
+			Type string `json:"ServiceType"`
+		} `json:"ServiceType"`
+		Zones *[]string `json:"AvailabilityZones"`
+	}](aws, "ServiceDetails", "ec2", "describe-vpc-endpoint-services", "--service-names", name, "--region", region, "--output", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		found   []*[]string
+		unknown bool
+	)
+
+	for _, it := range items {
+		types := make([]string, 0, len(it.Types))
+		for _, typ := range it.Types {
+			types = append(types, typ.Type)
+		}
+
+		unknown = unknown || it.Name != name || len(types) == 0 || slices.Contains(types, "") || len(slices.Compact(slices.Sorted(slices.Values(types)))) != len(types)
+
+		if slices.Contains(types, typeInterface) {
+			found = append(found, it.Zones)
+		}
+	}
+
+	if unknown || len(found) != 1 || found[0] == nil || slices.Contains(*found[0], "") {
+		return nil, xerrors.Wrap(replica.ErrResponse, "ec2 describe-vpc-endpoint-services: 名指した service でない要素か、型を読めない要素が在るか、interface 型の要素がちょうど1つでないか、AvailabilityZones を読めない")
+	}
+
+	return *found[0], nil
 }

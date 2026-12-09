@@ -5,8 +5,8 @@
   "fixture_vars": [],
   "kinds": {
     "vpc": { "id_outputs": ["vpc_id"], "delete": "none" },
-    "subnet": { "id_outputs": ["subnet_a_id", "subnet_c_id"], "delete": "none" },
-    "route-table": { "id_outputs": ["route_table_id"], "delete": "none" },
+    "subnet": { "id_outputs": ["subnet_a_id", "subnet_c_id", "subnet_spare_id"], "delete": "none" },
+    "route-table": { "id_outputs": ["route_table_id", "route_table_spare_id"], "delete": "none" },
     "security-group": {
       "id_outputs": [
         "consumer_app_security_group_id",
