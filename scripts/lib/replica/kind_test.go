@@ -24,7 +24,7 @@ func TestKinds(t *testing.T) {
 			"s3-bucket", "kms-key", "kms-alias", "iam-role",
 			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
 			"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic",
-			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription",
+			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription", "ecr-repository",
 		}, names)
 	})
 
@@ -45,7 +45,7 @@ func TestKinds(t *testing.T) {
 		assert.Equal(t, []string{
 			"log-group", "log-delivery-source", "log-delivery-destination", "metric-alarm", "cloudtrail-trail",
 			"vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "sns-topic",
-			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription",
+			"iam-policy", "scheduler-schedule-group", "scheduler-schedule", "chatbot-slack-channel", "sns-subscription", "ecr-repository",
 		}, emptyOK)
 	})
 
@@ -152,7 +152,7 @@ func TestLookupKind(t *testing.T) {
 	t.Run("表に無い語は false", func(t *testing.T) {
 		t.Parallel()
 
-		_, ok := LookupKind("ecr-repository")
+		_, ok := LookupKind("efs-file-system")
 		assert.False(t, ok)
 	})
 }
@@ -258,7 +258,7 @@ func TestKind_Form_addedKinds(t *testing.T) {
 		return re.MatchString
 	}
 
-	for _, kind := range []string{"log-group", "log-delivery-source", "log-delivery-destination", "cloudtrail-trail", "sns-topic"} {
+	for _, kind := range []string{"log-group", "log-delivery-source", "log-delivery-destination", "cloudtrail-trail", "sns-topic", "ecr-repository"} {
 		t.Run(kind+" は project と後ろの形だけを受け、AccountRegionToken を字面として読む", func(t *testing.T) {
 			t.Parallel()
 
@@ -271,6 +271,40 @@ func TestKind_Form_addedKinds(t *testing.T) {
 			assert.False(t, match("itae1a2b-sandbox-111111111111-ap-northeast-1-an-x"))
 		})
 	}
+
+	t.Run("repository は、名前の `/` を字面として読む", func(t *testing.T) {
+		t.Parallel()
+
+		match := form(t, "ecr-repository", "sandbox/api", "sandbox/worker")
+
+		assert.True(t, match("itae1a2b-sandbox/api"))
+		assert.True(t, match("itae1a2b-sandbox/worker"))
+		assert.False(t, match("itae1a2b-sandbox/apix"))
+		assert.False(t, match("itae1a2b-sandbox/api/v2"))
+		assert.False(t, match("itae1a2b-sandbox-api"))
+		assert.False(t, match("itae1a2b-sandbox/"))
+	})
+
+	t.Run("repository の宣言の name は、<env>/<論理名> の形だけを受ける", func(t *testing.T) {
+		t.Parallel()
+
+		decl := func(name string) string {
+			return `{"usecase":"image-registry","name_prefix":"itir","project_max_length":20,"fixture_vars":[],
+"kinds":{"ecr-repository":{"names":[{"name":"` + name + `","output":"repository_name"}],"delete":"none"}},
+"residue":[],"probes":["settings"],"destroy":["clean"]}`
+		}
+
+		for _, name := range []string{"sandbox/api", "sandbox/api-v2", "dev-2/a1"} {
+			_, err := read(t, decl(name))
+			require.NoError(t, err, name)
+		}
+
+		for _, name := range []string{"sandbox-api", "sandbox//api", "sandbox/api/v2", "sandbox/", "/api", "sandbox/-api", "sandbox/api-", "-dev/api", "dev-/api", "dev--2/api", "Dev/api"} {
+			_, err := read(t, decl(name))
+			require.ErrorIs(t, err, ErrDeclaration, name)
+			assert.ErrorContains(t, err, "kinds の ecr-repository の names の name", name)
+		}
+	})
 
 	t.Run("alarm は、AccountRegionToken の位置に、12桁・region・an の並びだけを受ける", func(t *testing.T) {
 		t.Parallel()

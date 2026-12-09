@@ -26,10 +26,11 @@ usecase_names := {
 	"audit-evidence": {},
 	"account-baseline": {},
 	"private-aws-access": {},
+	"image-registry": {},
 }
 
-# 決定24 の audit-evidence の項と private-aws-access の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
-uncleaned := {"audit-evidence", "account-baseline", "private-aws-access"}
+# 決定24 の audit-evidence の項と private-aws-access の項と image-registry の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
+uncleaned := {"audit-evidence", "account-baseline", "private-aws-access", "image-registry"}
 
 in_module(a) if {
 	is_string(a)
@@ -325,9 +326,25 @@ resident_denied("EC2") if {
 	integration.foreign_ec2_condition(object.get(s, "Condition", {}))
 }
 
+# 検証の role の 01 と同じ形。
+ecr_resident := sprintf("arn:%s:ecr:*:%s:repository/%s-*", [partition, account, project])
+
+ecr_listing := "ecr:describerepositories"
+
+resident_denied("ECR") if {
+	some s in denials
+	unconditioned(s)
+	count({"Action", "NotResource"} & object.keys(s)) == 0
+	spared := lib.as_array(object.get(s, "NotAction", []))
+	count(spared) == 1
+	lower(spared[0]) == ecr_listing
+	resources(s) == [ecr_resident]
+}
+
 resident_shapes := {
 	"topic": sprintf("常駐の Topic（%v）へのすべての Action の、すべての region での条件の無い Deny", [sns_resident]),
 	"EC2": sprintf("usecase の tag の値が %v でない EC2 の資源（%v。tag を持たないものを含む。Resource はこの集合とちょうど同じ）への、ちょうど %v だけの、すべての region での、StringNotEquals の aws:ResourceTag/<宣言の usecase の key> だけを条件にした Deny", [sort([u | some u in integration.tag_scoped_usecases]), ec2_everywhere, integration.ec2_change_actions]),
+	"ECR": sprintf("常駐の repository（%s）への、一覧（%s）を除くすべての Action の、すべての region での、NotAction だけを持つ条件の無い Deny", [ecr_resident, ecr_listing]),
 	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
 	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),

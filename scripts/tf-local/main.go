@@ -47,6 +47,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/awsenv"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/bootstrapclose"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/cientry"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/policyresult"
@@ -65,13 +66,6 @@ var (
 	tokenPattern   = regexp.MustCompile(`^[a-z0-9]+$`)
 	commitPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	envNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-	// unsetPrefixes と unsetNames は、資格情報・引数・入力・対象の state・provider を変える変数と、
-	// 資格情報を含みうる trace を出す変数と、CI の job の OIDC token を新たに要求できる変数。
-	// TF_PLUGIN_CACHE_DIR は lock の hash で検証されるので残す。
-	unsetPrefixes = []string{"AWS_", "TF_CLI_ARGS", "TF_VAR_", "TF_LOG"}
-	unsetNames    = []string{"TF_WORKSPACE", "TF_DATA_DIR", "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS",
-		"ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"}
 
 	errUsage            = xerrors.New("❌ usage: tf-local env-unset | plan-header | policy-result ... | sso-login -profile <profile> | local-prepare|local-init|local-plan ... | ci-credentials|ci-assume-denied ... | ci-prepare|ci-init|ci-plan|ci-policy|ci-permissions|ci-bootstrap-close|ci-apply|ci-upload|ci-finish ... | ci-unlock ... | ci-hold-absent|ci-hold-plan|ci-hold-verify ... | ci-drift-target|ci-drift-lock|ci-drift|ci-drift-report ...")
 	errBackendMissing   = xerrors.New("❌ backend.tf がありません")
@@ -368,7 +362,7 @@ func envUnset(environ []string) (string, error) {
 
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
-		if !unset(name) {
+		if !awsenv.Unset(name) {
 			continue
 		}
 
@@ -387,10 +381,6 @@ func envUnset(environ []string) (string, error) {
 	}
 
 	return strings.Join(flags, " "), nil
-}
-
-func unset(name string) bool {
-	return slices.Contains(unsetNames, name) || slices.ContainsFunc(unsetPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 }
 
 // planHeader は、どの commit に対する plan かを返します（ADR-0602 決定10 の、その commit に対する plan の

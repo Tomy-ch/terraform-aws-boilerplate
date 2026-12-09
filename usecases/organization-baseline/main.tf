@@ -19,6 +19,7 @@ module "organization" {
 
   # partition は data.aws_partition.current の postcondition が限る。
   delegated_admin_regions = module.default_regions.by_partition[data.aws_partition.current.partition]
+  used_regions            = module.default_regions.used_by_partition[data.aws_partition.current.partition]
 }
 
 module "break_glass" {
@@ -79,7 +80,11 @@ module "ec2_report" {
 # partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。
 module "default_regions" {
   source = "../../modules/default-regions"
+
+  home_region = data.aws_region.current.region
 }
+
+data "aws_region" "current" {}
 
 data "aws_partition" "current" {
   lifecycle {
