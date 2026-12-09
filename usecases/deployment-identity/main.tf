@@ -4,6 +4,7 @@ locals {
     state-backend    = "itsb"
     audit-evidence   = "itae"
     account-baseline = "itab"
+    ops-notification = "iton"
   }
 }
 

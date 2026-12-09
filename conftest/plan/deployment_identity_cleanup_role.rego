@@ -24,10 +24,11 @@ usecase_names := {
 	},
 	"audit-evidence": {},
 	"account-baseline": {},
+	"ops-notification": {},
 }
 
-# 決定24 の audit-evidence の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
-uncleaned := {"audit-evidence", "account-baseline"}
+# 決定24 の audit-evidence の項と ops-notification の項、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
+uncleaned := {"audit-evidence", "account-baseline", "ops-notification"}
 
 in_module(a) if {
 	is_string(a)
@@ -301,8 +302,14 @@ alarm_resident := [sprintf("arn:%s:cloudwatch:*:%s:alarm:%s-*", [partition, acco
 
 trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, account, project])]
 
+topic_resident := [sprintf("arn:%s:sns:*:%s:%s-*", [partition, account, project])]
+
+schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s/%s-*", [partition, account, t, project]) | some t in ["schedule-group", "schedule"]]
+
+chat_resident := [sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [partition, account, project])]
+
 resident_denied(kind) if {
-	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident}
+	some k, required in {"Logs": logs_resident, "alarm": alarm_resident, "trail": trail_resident, "topic": topic_resident, "schedule": schedule_resident, "chat": chat_resident}
 	k == kind
 	some s in denials
 	unconditioned(s)
@@ -314,6 +321,9 @@ resident_shapes := {
 	"Logs": sprintf("常駐の Log Group・delivery source・delivery destination（%v）へのすべての Action の、すべての region での条件の無い Deny", [logs_resident]),
 	"alarm": sprintf("常駐の metric alarm（%v）へのすべての Action の、すべての region での条件の無い Deny", [alarm_resident]),
 	"trail": sprintf("常駐の trail（%v）へのすべての Action の、すべての region での条件の無い Deny", [trail_resident]),
+	"topic": sprintf("常駐の topic（%v）へのすべての Action の、すべての region での条件の無い Deny", [topic_resident]),
+	"schedule": sprintf("常駐の schedule group と schedule（%v）へのすべての Action の、すべての region での条件の無い Deny", [schedule_resident]),
+	"chat": sprintf("常駐の Slack の channel の構成（%v）へのすべての Action の、条件の無い Deny", [chat_resident]),
 	"S3": sprintf("常駐の Bucket とその object（%v）へのすべての Action の、条件の無い Deny", [s3_resident]),
 	"IAM": sprintf("常駐の role と policy（%v）へのすべての Action の、条件の無い Deny", [iam_resident]),
 	"alias": sprintf("常駐の alias（alias/%s-*）の %v の、すべての region での条件の無い Deny", [project, alias_actions]),

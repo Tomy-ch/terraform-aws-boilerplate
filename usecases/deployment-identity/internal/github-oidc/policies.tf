@@ -1407,6 +1407,134 @@ locals {
     ),
   ]
 
+  # ops-notification の複製（決定23 の ops-notification の項）。名前は usecases/ops-notification の導出（<project>-<env>-ops-…）に合わせる。
+  # usecase は、topic・鍵・alias・schedule group・schedule を provider のリージョンと us-east-1 に、Slack の channel の構成を
+  # global に作る（ops-notification/ADR-0001 決定1、repository-wide/ADR-0208）。
+  ops_notification_replica_name          = "${local.replica_name_prefix["ops-notification"]}ops"
+  ops_notification_replica_east_suffix   = "us-east-1:${data.aws_caller_identity.current.account_id}"
+  ops_notification_replica_list_regions  = { StringEquals = { "aws:RequestedRegion" = distinct([data.aws_region.current.region, "us-east-1"]) } }
+  ops_notification_replica_east_key_arn  = "arn:${data.aws_partition.current.partition}:kms:${local.ops_notification_replica_east_suffix}:key/*"
+  ops_notification_replica_heartbeat_arn = "${local.iam_arn_prefix}:role/${local.ops_notification_replica_name}-heartbeat"
+  ops_notification_replica_chat_role_arn = "${local.iam_arn_prefix}:role/${local.ops_notification_replica_name}-chat"
+  ops_notification_replica_role_arns     = [local.ops_notification_replica_heartbeat_arn, local.ops_notification_replica_chat_role_arn]
+  ops_notification_replica_policy_arn    = "${local.iam_arn_prefix}:policy/${local.ops_notification_replica_name}-chat-read"
+  ops_notification_replica_chat_arn      = "arn:${data.aws_partition.current.partition}:chatbot::${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.ops_notification_replica_name}-chat"
+  ops_notification_replica_topic_arns = [
+    "arn:${data.aws_partition.current.partition}:sns:${local.regional_arn_suffix}:${local.ops_notification_replica_name}-notification",
+    "arn:${data.aws_partition.current.partition}:sns:${local.ops_notification_replica_east_suffix}:${local.ops_notification_replica_name}-notification-us-east-1",
+  ]
+  ops_notification_replica_alias_arns = [
+    "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.ops_notification_replica_name}-notification",
+    "arn:${data.aws_partition.current.partition}:kms:${local.ops_notification_replica_east_suffix}:alias/${local.ops_notification_replica_name}-notification-us-east-1",
+  ]
+  ops_notification_replica_group_arns = [
+    "arn:${data.aws_partition.current.partition}:scheduler:${local.regional_arn_suffix}:schedule-group/${local.ops_notification_replica_name}-heartbeat",
+    "arn:${data.aws_partition.current.partition}:scheduler:${local.ops_notification_replica_east_suffix}:schedule-group/${local.ops_notification_replica_name}-us-east-1",
+  ]
+  # schedule は、同じ名前の group の中に在る。tag を持たず、作成を要求の tag で限れないので、名前の形が唯一の境界になる。
+  ops_notification_replica_schedule_arns = [
+    "arn:${data.aws_partition.current.partition}:scheduler:${local.regional_arn_suffix}:schedule/${local.ops_notification_replica_name}-heartbeat/${local.ops_notification_replica_name}-heartbeat",
+    "arn:${data.aws_partition.current.partition}:scheduler:${local.ops_notification_replica_east_suffix}:schedule/${local.ops_notification_replica_name}-us-east-1/${local.ops_notification_replica_name}-us-east-1",
+  ]
+  ops_notification_replica_boundary_condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
+
+  # 1枚の policy に入らないので、頁を手で割る。1枚目は SNS・KMS・Scheduler、2枚目は IAM・Chatbot。
+  # resource type を持たない Action は、1つの Action を1つの文にして "*" で与える（決定1）。
+  ops_notification_integration_pages = [
+    [
+      {
+        Sid      = "ManageOpsReplicaTopics"
+        Effect   = "Allow"
+        Action   = ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]
+        Resource = local.ops_notification_replica_topic_arns
+      },
+      { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = local.ops_notification_replica_list_regions },
+      { Sid = "SnsListSubscriptions", Effect = "Allow", Action = "sns:ListSubscriptions", Resource = "*", Condition = local.ops_notification_replica_list_regions },
+      # provider のリージョンの鍵の管理と読み取り（ManageReplicaKeys・ReadKeys）と同じ形。否定の確認の対照を持たないので kms:UntagResource は
+      # 与えない。常駐の鍵は DenyResidentKeyChange（リージョンを限らない）が守る。
+      {
+        Sid      = "ManageOpsReplicaEastKeys"
+        Effect   = "Allow"
+        Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"]
+        Resource = local.ops_notification_replica_east_key_arn
+      },
+      { Sid = "ReadOpsReplicaEastKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = local.ops_notification_replica_east_key_arn },
+      {
+        Sid      = "ManageOpsReplicaKeyAliases"
+        Effect   = "Allow"
+        Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
+        Resource = concat(local.ops_notification_replica_alias_arns, distinct([local.replica_key_arn, local.ops_notification_replica_east_key_arn]))
+      },
+      {
+        Sid      = "ManageOpsReplicaScheduleGroups"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateScheduleGroup", "scheduler:DeleteScheduleGroup", "scheduler:GetScheduleGroup", "scheduler:ListTagsForResource", "scheduler:TagResource"]
+        Resource = local.ops_notification_replica_group_arns
+      },
+      {
+        Sid      = "ManageOpsReplicaSchedules"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"]
+        Resource = local.ops_notification_replica_schedule_arns
+      },
+      { Sid = "SchedulerListScheduleGroups", Effect = "Allow", Action = "scheduler:ListScheduleGroups", Resource = "*", Condition = local.ops_notification_replica_list_regions },
+      { Sid = "SchedulerListSchedules", Effect = "Allow", Action = "scheduler:ListSchedules", Resource = "*", Condition = local.ops_notification_replica_list_regions },
+    ],
+    [
+      { Sid = "WriteOpsReplicaRoles", Effect = "Allow", Action = ["iam:CreateRole", "iam:DeleteRole"], Resource = local.ops_notification_replica_role_arns, Condition = local.ops_notification_replica_boundary_condition },
+      # inline policy を持つのは心拍の role だけ。
+      { Sid = "WriteOpsReplicaHeartbeatPolicy", Effect = "Allow", Action = ["iam:DeleteRolePolicy", "iam:PutRolePolicy"], Resource = local.ops_notification_replica_heartbeat_arn, Condition = local.ops_notification_replica_boundary_condition },
+      # iam:TagRole は iam:PermissionsBoundary を受けないので、読み取りと同じ条件の無い文で与える。
+      {
+        Sid      = "ReadOpsReplicaRoles"
+        Effect   = "Allow"
+        Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+        Resource = local.ops_notification_replica_role_arns
+      },
+      # 検証の role が managed policy の付与を持つのは、この1組だけ: 付ける先は複製の channel role、付ける policy は複製の読み取りの
+      # policy、role は全拒否の boundary を持つ。
+      {
+        Sid      = "AttachOpsReplicaChatPolicy"
+        Effect   = "Allow"
+        Action   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+        Resource = local.ops_notification_replica_chat_role_arn
+        Condition = {
+          ArnLike      = { "iam:PolicyARN" = local.ops_notification_replica_policy_arn }
+          StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn }
+        }
+      },
+      {
+        Sid      = "ManageOpsReplicaChatPolicy"
+        Effect   = "Allow"
+        Action   = ["iam:CreatePolicy", "iam:DeletePolicy", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:TagPolicy"]
+        Resource = local.ops_notification_replica_policy_arn
+      },
+      { Sid = "IamListPolicies", Effect = "Allow", Action = "iam:ListPolicies", Resource = "*" },
+      { Sid = "PassOpsReplicaHeartbeatRole", Effect = "Allow", Action = "iam:PassRole", Resource = local.ops_notification_replica_heartbeat_arn, Condition = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } } },
+      { Sid = "PassOpsReplicaChatRole", Effect = "Allow", Action = "iam:PassRole", Resource = local.ops_notification_replica_chat_role_arn, Condition = { StringEquals = { "iam:PassedToService" = "chatbot.amazonaws.com" } } },
+      # usecase が data source で読む。
+      { Sid = "ReadChatbotServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "${local.iam_arn_prefix}:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot" },
+      # 作成は resource type を持たないので、要求の tag の対で限る。
+      {
+        Sid      = "ChatbotCreateSlackChannelConfiguration"
+        Effect   = "Allow"
+        Action   = "chatbot:CreateSlackChannelConfiguration"
+        Resource = "*"
+        Condition = {
+          StringLike   = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["ops-notification"]}*" }
+          StringEquals = { "aws:RequestTag/tabp:usecase" = "ops-notification" }
+        }
+      },
+      {
+        Sid      = "ManageOpsReplicaChatConfiguration"
+        Effect   = "Allow"
+        Action   = ["chatbot:DeleteSlackChannelConfiguration", "chatbot:TagResource", "chatbot:UpdateSlackChannelConfiguration"]
+        Resource = local.ops_notification_replica_chat_arn
+      },
+      { Sid = "ChatbotDescribeSlackChannelConfigurations", Effect = "Allow", Action = "chatbot:DescribeSlackChannelConfigurations", Resource = "*" },
+    ],
+  ]
+
   # 複製を作る usecase ごとの塊。integration は検証の role の Allow、cleanup は掃除の role の Allow、deny は、その usecase が
   # 足す service の常駐の構成物を守る Deny（2つの role の inline policy に置く）。
   replica_usecases = {
@@ -1483,6 +1611,16 @@ locals {
     }
     # account-baseline の複製（Config）は、検証の role と掃除の role に文を持たない。専用の role の inline policy に置く（決定25）。
     account-baseline = { integration = [], cleanup = [], deny = [] }
+    # 掃除は ops-notification の複製を消さない（決定24）。常駐を守る Deny は2つの role の両方に置く。
+    ops-notification = {
+      integration = flatten(local.ops_notification_integration_pages)
+      cleanup     = []
+      deny = [
+        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
+        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = [for t in ["schedule-group", "schedule"] : "arn:${data.aws_partition.current.partition}:scheduler:*:${data.aws_caller_identity.current.account_id}:${t}/${local.project}-*"] },
+        { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:chatbot:*:${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.project}-*" },
+      ]
+    }
   }
 
   # usecase に依らない文。鍵は作成の時点で名前を持たないので、鍵の作成と管理と読み取りは usecase の塊に置かない。
@@ -1547,12 +1685,14 @@ locals {
     "DenyResidentKeyChange", "DenyResidentAliasChange", "DenyLockoutSafetyBypass",
     "CreateReplicaRoles", "ManageReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails",
+    "DenyResidentTopics", "DenyResidentSchedules", "DenyResidentChatConfigurations",
   ]
   cleanup_sid_order = [
     "ListAllMyBuckets", "ReadReplicaBuckets", "RemoveReplicaBuckets", "RemoveReplicaObjects", "DenyResidentBuckets",
     "ReadKeys", "ListKeys", "ListKeyAliases", "ScheduleReplicaKeyDeletion", "DeleteReplicaAliases", "DeleteReplicaAliasesOfKeys",
     "DenyResidentKeyChange", "DenyResidentAliasChange", "RemoveReplicaRoles", "IamListRoles", "DenyResidentIam",
     "DenyResidentLogs", "DenyResidentAlarms", "DenyResidentTrails",
+    "DenyResidentTopics", "DenyResidentSchedules", "DenyResidentChatConfigurations",
     "DescribeRegions", "ListAccountAliases", "DescribeOrganization",
   ]
   # inline policy に文を置く usecase。
@@ -1561,7 +1701,8 @@ locals {
   replica_dedicated_usecases = ["account-baseline"]
   # inline に置かない usecase の、role ごとの頁（policy 1枚 = 文の list 1つ）。頁を持たない role には器を作らない。
   replica_managed_pages = {
-    audit-evidence = { integration = local.audit_evidence_integration_pages, cleanup = [] }
+    audit-evidence   = { integration = local.audit_evidence_integration_pages, cleanup = [] }
+    ops-notification = { integration = local.ops_notification_integration_pages, cleanup = [] }
   }
   replica_policies = merge([for u, roles in local.replica_managed_pages : merge([for role, pages in roles : {
     for i, statements in pages : "${role}-${u}${i == 0 ? "" : "-${i + 1}"}" => { role = role, statements = statements }
