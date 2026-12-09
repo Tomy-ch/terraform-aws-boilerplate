@@ -100,6 +100,25 @@ override_resource {
   values          = { id = "333333333333" }
 }
 
+# deny-unused-regions の例外が、env ごとのアカウントの ID で CI の role を名指す（PLAN-ORG-15）。
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_account.this["dev"]
+  override_during = plan
+  values          = { id = "555555555555" }
+}
+
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_account.this["stg"]
+  override_during = plan
+  values          = { id = "666666666666" }
+}
+
+override_resource {
+  target          = module.organization_baseline.module.organization.aws_organizations_account.this["prd"]
+  override_during = plan
+  values          = { id = "777777777777" }
+}
+
 # deny-baseline-stop の Config の文が、sandbox のアカウントの ID で検証の role を名指す（PLAN-ORG-09）。
 override_resource {
   target          = module.organization_baseline.module.organization.aws_organizations_account.this["sandbox"]

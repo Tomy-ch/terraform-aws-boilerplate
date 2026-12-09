@@ -28,9 +28,10 @@ locals {
   detection_prefix        = "${var.project}-security-sec-cloudtrail-logs"
   guardduty_notification  = "${var.project}-security-sec-guardduty"
   # 既定で有効な全リージョンの統制を読み書きする、メンバーの workload の CI の role（repository-wide/ADR-0209）。
+  # 名前だけでなく、その env のアカウントの ID で限る。
   unused_region_exception_patterns = flatten([
     for env in ["security", "log-archive", "sandbox", "dev", "stg", "prd"] : [
-      for suffix in ["plan", "apply"] : "arn:aws:iam::*:role/${var.project}-${env}-ci-${suffix}"
+      for suffix in ["plan", "apply"] : "arn:aws:iam::${aws_organizations_account.this[env].id}:role/${var.project}-${env}-ci-${suffix}"
     ]
   ])
 
