@@ -172,7 +172,7 @@ mock では検出できない故障モード:
 - 組織の trail を作る主体の最小権限のうち、組織と CloudTrail の service-linked role の読み（CloudTrail User Guide「Prepare for creating a trail for your organization」）
 - Log Group ごとに別の鍵（CloudWatch Logs User Guide）
 - root の使用の metric filter と alarm（Security Hub CloudWatch.1。#610）
-- 組織の aggregator を委任管理者（Security Tooling）に置き、すべてのリージョンを集める（SRA と、その checklist）。Config に、組織の読み取りの role を渡す（Config Developer Guide）
+- 組織の aggregator を委任管理者（Security Tooling）に置き、すべてのリージョンを集める（SRA と、その checklist）。Config に、組織の読み取りの role を渡す。権限は、CLI の手順が示す4つの Action（Config Developer Guide）
 - GuardDuty の finding を EventBridge の rule で SNS の Topic へ送る形と、event pattern（`source` と `detail-type`）（GuardDuty User Guide）
 - target の dead-letter queue を、rule と同じリージョンの標準の queue に置き、queue policy で要求元を rule の ARN に限る（EventBridge User Guide）
 - 暗号化した queue には顧客管理の鍵を使い、EventBridge に `kms:Decrypt`・`kms:GenerateDataKey` を許す（EventBridge User Guide「Troubleshooting」）。サービスの主体の文を `aws:SourceArn` か `aws:SourceAccount` で限る（SQS Developer Guide）
@@ -182,7 +182,7 @@ mock では検出できない故障モード:
 - Amazon EventBridge の rule による通知: リージョンごとの rule と role と、`ops-notification` の鍵の契約の変更が要り、opt-in のリージョンが漏れる（[security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md)）
 - Security Hub CloudWatch.2-14 の metric filter と alarm: [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) の「公式推奨からの逸脱」
 - GuardDuty の finding の通知を、見張るリージョンごとに置くこと: [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」
-- aggregator の role に AWS の managed policy `AWSConfigRoleForOrganizations` を付けること（Config Developer Guide）: [security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) の「公式推奨からの逸脱」
+- aggregator の role に AWS の managed policy `AWSConfigRoleForOrganizations` を付けること（Config Developer Guide のコンソールの手順）と、同じ4つの Action の customer managed policy を作って付けること（同 CLI の手順）: 同じ4つの Action を inline policy に持つ。AWS の managed policy は使わず（[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定10）、security の CI の apply の role は policy を付ける権限を持たない（[security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) 決定3）
 - aggregator の role の信頼の例（条件を持たない。Config Developer Guide の CLI の例と、Provider の例）: 信頼を `aws:SourceAccount` でこのアカウントに限る。Config がこのキーを載せることは、文書で決まらない（同 決定2）
 - Provider の文書の「組織の source は管理アカウントでサインインして作る」: AWS の API リファレンスは委任管理者を認める。AWS の文書に従う
 - EventBridge の鍵の文の例（Condition を持たない）: 要求元を限らない Allow は `PLAN-KMS-05` が拒む。アカウントで限る文と、rule と queue の ARN で限る文の2つを置く。EventBridge がどちらのキーを載せるかは文書で決まらない
@@ -202,5 +202,3 @@ mock では検出できない故障モード:
 - 見直し条件: tag の単一入力が配線されたとき
 
 GuardDuty の finding の通知を、provider の region の1リージョンにだけ置くこと（GuardDuty User Guide は、通知の設定を、見張るリージョンごとに繰り返すと書く）の記録は、[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」が持つ。
-
-aggregator の role に AWS の managed policy を付けず、同じ4つの Action を inline policy に列挙すること（Config Developer Guide は、managed policy `AWSConfigRoleForOrganizations` を付けると書く）の記録は、[security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) の「公式推奨からの逸脱」が持つ。
