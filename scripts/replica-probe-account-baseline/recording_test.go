@@ -161,7 +161,27 @@ func Test_checkRegion(t *testing.T) {
 		require.NoError(t, s.Report.Result())
 		assert.Equal(t, 5, strings.Count(out.String(), "✅"))
 		assert.Equal(t, regionCalls(home), h.aws.Calls)
+
+		end := []string{"--region", home, "--output", "json"}
+		assert.Equal(t, [][]string{
+			append([]string{"configservice", "list-configuration-recorders"}, end...),
+			append([]string{"configservice", "describe-configuration-recorders", "--configuration-recorder-names", name}, end...),
+			append([]string{"configservice", "describe-configuration-recorder-status", "--configuration-recorder-names", name}, end...),
+			append([]string{"configservice", "describe-delivery-channels"}, end...),
+			append([]string{"configservice", "describe-retention-configurations"}, end...),
+		}, h.aws.CallArgs)
 		assertPublic(t, out.String())
+	})
+
+	t.Run("home の外で、グローバルな resource を記録しない recorder を合格にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, regionResponses(other, false))
+		s, out := newStage(t, h)
+
+		require.NoError(t, checkRegion(s, testTarget(), other))
+		require.NoError(t, s.Report.Result())
+		assert.Contains(t, out.String(), "✅ recorder は service-linked role を使い、すべての種類を記録し、グローバルな resource を home でだけ記録する")
 	})
 
 	t.Run("home の外で、グローバルな resource を記録する recorder を不合格にする", func(t *testing.T) {
@@ -290,22 +310,43 @@ func Test_checkRecorder(t *testing.T) {
 		"一覧が欄を持たない":                {0, `{}`},
 		"一覧に続きの頁が在る":               {0, `{"ConfigurationRecorderSummaries":[{"name":"` + name + `"}],"NextToken":"t"}`},
 		"recorder が0件":             {1, `{"ConfigurationRecorders":[]}`},
+		"recorder が2件":             {1, `{"ConfigurationRecorders":[` + strings.TrimSuffix(strings.TrimPrefix(recorderBody(true), `{"ConfigurationRecorders":[`), `]}`) + `,{"name":"x"}]}`},
+		"recorder の名前が違う":          {1, strings.Replace(recorderBody(true), `"name":"`+name+`"`, `"name":"default"`, 1)},
 		"recorder が記録の範囲を持たない":     {1, `{"ConfigurationRecorders":[{"name":"` + name + `","roleARN":"` + slrARN + `"}]}`},
+		"グローバルな記録の欄が無い":            {1, strings.Replace(recorderBody(false), `,"includeGlobalResourceTypes":false`, ``, 1)},
+		"すべての種類の欄が null":           {1, strings.Replace(recorderBody(false), `"allSupported":true`, `"allSupported":null`, 1)},
 		"status が recording を持たない": {2, `{"ConfigurationRecordersStatus":[{"name":"` + name + `"}]}`},
+		"status が0件":               {2, `{"ConfigurationRecordersStatus":[]}`},
 		"status が2件":               {2, `{"ConfigurationRecordersStatus":[{"recording":true},{"recording":true}]}`},
+		"status の名前が無い":            {2, `{"ConfigurationRecordersStatus":[{"recording":true}]}`},
 	} {
-		t.Run(name+"なら、読めない応答にする", func(t *testing.T) {
+		t.Run(name+"なら、読めない応答にし、その確かめの行を出さない", func(t *testing.T) {
 			t.Parallel()
 
 			r := regionResponses(home, true)
 			r[calls[c.at]] = replicatest.Result{Out: c.body}
 
 			h := newHarness(t, r)
-			s, _ := newStage(t, h)
+			s, out := newStage(t, h)
 
 			require.ErrorIs(t, checkRecorder(s, testTarget(), home), replica.ErrResponse)
+			assert.Equal(t, c.at, strings.Count(out.String(), "✅"))
+			assert.NotContains(t, out.String(), "❌")
 		})
 	}
+
+	t.Run("home の外でグローバルな記録の欄が無ければ、false と読まずに読めない応答にする", func(t *testing.T) {
+		t.Parallel()
+
+		r := regionResponses(other, false)
+		r[regionCalls(other)[1]] = replicatest.Result{Out: strings.Replace(recorderBody(false), `,"includeGlobalResourceTypes":false`, ``, 1)}
+
+		h := newHarness(t, r)
+		s, out := newStage(t, h)
+
+		require.ErrorIs(t, checkRecorder(s, testTarget(), other), replica.ErrResponse)
+		assert.NotContains(t, out.String(), "✅ recorder は")
+	})
 }
 
 func Test_checkChannel(t *testing.T) {
@@ -395,5 +436,15 @@ func Test_checkRetention(t *testing.T) {
 		s, _ := newStage(t, h)
 
 		require.ErrorIs(t, checkRetention(s, home), replica.ErrResponse)
+	})
+
+	t.Run("保持日数30日の1件でも続きの頁が在れば、合格にせず読めない応答にする", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{call: {Out: `{"RetentionConfigurations":[{"RetentionPeriodInDays":30}],"NextToken":"t"}`}})
+		s, out := newStage(t, h)
+
+		require.ErrorIs(t, checkRetention(s, home), replica.ErrResponse)
+		assert.NotContains(t, out.String(), "✅")
 	})
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
@@ -17,6 +18,11 @@ const (
 	// スナップショットは数時間おきにしか届かず、run の中では待てないので、確かめはこの object までにする。
 	checkFile = "ConfigWritabilityCheckFile"
 )
+
+// listedObject は、list-objects-v2 の応答の object の1つ。
+type listedObject struct {
+	Key string `json:"Key"`
+}
 
 // errNotDelivered は、確かめの object が、待つ上限の内に配信先へ届かなかったことを表します（判定できない）。
 var errNotDelivered = xerrors.New("❌ Config の書き込みの確かめの object が、待つ上限の内に配信先へ届きませんでした")
@@ -77,13 +83,16 @@ func awaitCheckFile(s *replica.Stage, c clock, t target) ([]byte, error) {
 			return nil, err
 		}
 
-		var body struct {
-			Contents []struct {
-				Key string `json:"Key"`
-			} `json:"Contents"`
+		// Contents の無い応答（object が無い）は届いていないと読み、null の応答と key の無い要素は読めない応答にする。
+		var body *struct {
+			Contents []listedObject `json:"Contents"`
 		}
-		if err := json.Unmarshal(raw, &body); err != nil {
+		if err := json.Unmarshal(raw, &body); err != nil || body == nil {
 			return nil, xerrors.Wrap(replica.ErrResponse, "s3api list-objects-v2")
+		}
+
+		if slices.ContainsFunc(body.Contents, func(o listedObject) bool { return o.Key == "" }) {
+			return nil, xerrors.Wrap(replica.ErrResponse, "s3api list-objects-v2: Key がありません")
 		}
 
 		if len(body.Contents) > 0 && body.Contents[0].Key == key {

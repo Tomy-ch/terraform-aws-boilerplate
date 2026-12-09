@@ -148,20 +148,22 @@ func checkRecorder(s *replica.Stage, t target, region string) error {
 
 	var recorders struct {
 		Recorders []struct {
+			Name    string `json:"name"`
 			RoleARN string `json:"roleARN"`
 			Group   *struct {
-				AllSupported  bool `json:"allSupported"`
-				IncludeGlobal bool `json:"includeGlobalResourceTypes"`
+				AllSupported  *bool `json:"allSupported"`
+				IncludeGlobal *bool `json:"includeGlobalResourceTypes"`
 			} `json:"recordingGroup"`
 		} `json:"ConfigurationRecorders"`
 	}
-	if err := json.Unmarshal(raw, &recorders); err != nil || len(recorders.Recorders) != 1 || recorders.Recorders[0].Group == nil {
+	if err := json.Unmarshal(raw, &recorders); err != nil || len(recorders.Recorders) != 1 || recorders.Recorders[0].Name != t.name ||
+		recorders.Recorders[0].Group == nil || recorders.Recorders[0].Group.AllSupported == nil || recorders.Recorders[0].Group.IncludeGlobal == nil {
 		return xerrors.Wrap(replica.ErrResponse, "configservice describe-configuration-recorders")
 	}
 
 	r := recorders.Recorders[0]
 
-	if r.RoleARN == t.slrARN() && r.Group.AllSupported && r.Group.IncludeGlobal == (region == t.home) {
+	if r.RoleARN == t.slrARN() && *r.Group.AllSupported && *r.Group.IncludeGlobal == (region == t.home) {
 		s.Report.OK("recorder は service-linked role を使い、すべての種類を記録し、グローバルな resource を home でだけ記録する")
 	} else {
 		s.Report.Fail("recorder の role・記録の範囲・グローバルな resource の記録が、宣言と違う")
@@ -174,10 +176,11 @@ func checkRecorder(s *replica.Stage, t target, region string) error {
 
 	var status struct {
 		Statuses []struct {
-			Recording *bool `json:"recording"`
+			Name      string `json:"name"`
+			Recording *bool  `json:"recording"`
 		} `json:"ConfigurationRecordersStatus"`
 	}
-	if err := json.Unmarshal(raw, &status); err != nil || len(status.Statuses) != 1 || status.Statuses[0].Recording == nil {
+	if err := json.Unmarshal(raw, &status); err != nil || len(status.Statuses) != 1 || status.Statuses[0].Name != t.name || status.Statuses[0].Recording == nil {
 		return xerrors.Wrap(replica.ErrResponse, "configservice describe-configuration-recorder-status")
 	}
 
@@ -230,9 +233,14 @@ func checkRetention(s *replica.Stage, region string) error {
 		Configurations *[]struct {
 			Days int `json:"RetentionPeriodInDays"`
 		} `json:"RetentionConfigurations"`
+		NextToken string `json:"NextToken"`
 	}
-	if err := json.Unmarshal(raw, &body); err != nil || body.Configurations == nil {
+
+	switch {
+	case json.Unmarshal(raw, &body) != nil || body.Configurations == nil:
 		return xerrors.Wrap(replica.ErrResponse, "configservice describe-retention-configurations")
+	case body.NextToken != "":
+		return xerrors.Wrap(replica.ErrResponse, "configservice describe-retention-configurations: 続きの頁が在る")
 	}
 
 	c := *body.Configurations

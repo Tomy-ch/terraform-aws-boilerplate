@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,7 +80,33 @@ func Test_deliverTo(t *testing.T) {
 			"s3api list-objects-v2 --bucket " + bucket + " --prefix " + objKey + " --max-keys 1 --no-paginate" + s3Tail,
 			"s3api head-object --bucket " + bucket + " --key " + objKey + s3Tail,
 		}, h.aws.Calls)
+
+		end := []string{"--region", home, "--output", "json"}
+		assert.Equal(t, [][]string{
+			append([]string{"s3api", "list-objects-v2", "--bucket", bucket, "--max-keys", "1", "--endpoint-url", httpEndpoint}, end...),
+			append([]string{"s3api", "list-objects-v2", "--bucket", bucket, "--max-keys", "1"}, end...),
+			append([]string{"s3api", "list-objects-v2", "--bucket", bucket, "--prefix", objKey, "--max-keys", "1", "--no-paginate"}, end...),
+			append([]string{"s3api", "head-object", "--bucket", bucket, "--key", objKey}, end...),
+		}, h.aws.CallArgs)
 		assert.Empty(t, clk.slept)
+		assertPublic(t, out.String())
+	})
+
+	t.Run("http の要求が明示の Deny でない理由で拒まれても、配信と暗号化を判定する", func(t *testing.T) {
+		t.Parallel()
+
+		r := deliveryResponses()
+		r[httpKey] = replicatest.CLIFailure("\nAn error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied\n")
+		r[headKey] = replicatest.Result{Out: strings.Replace(encrypted, keyID, "22222222-2222-4222-8222-222222222222", 1)}
+
+		h := newHarness(t, r)
+		s, out := newStage(t, h)
+
+		require.NoError(t, deliverTo(s, (&fakeClock{}).clock(), testTarget()))
+		require.ErrorIs(t, s.Report.Result(), replica.ErrNG)
+		assert.Contains(t, out.String(), "❌ 配信先の Bucket への TLS でない（http の endpoint の）list-objects-v2 の要求が、明示の Deny でない理由で失敗した")
+		assert.Contains(t, out.String(), "❌ Config の書き込みの確かめの object が、この run の配信先の鍵で暗号化されていない")
+		assert.Equal(t, []string{"s3api list-objects-v2", "s3api list-objects-v2", "s3api list-objects-v2", "s3api head-object"}, firstWords(h.aws.CallArgs))
 		assertPublic(t, out.String())
 	})
 
@@ -149,6 +176,33 @@ func Test_deliverTo(t *testing.T) {
 		require.ErrorIs(t, deliverTo(s, (&fakeClock{}).clock(), testTarget()), errNotDelivered)
 		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "head-object")
 	})
+
+	t.Run("配信が届かなくても、TLS の確かめの2行を残し、配信と暗号化の行を出さない", func(t *testing.T) {
+		t.Parallel()
+
+		r := deliveryResponses()
+		r[listKey] = replicatest.Result{Out: "{}"}
+
+		h := newHarness(t, r)
+		s, out := newStage(t, h)
+
+		require.ErrorIs(t, deliverTo(s, (&fakeClock{}).clock(), testTarget()), errNotDelivered)
+		assert.Contains(t, out.String(), "✅ 配信先の Bucket への TLS でない（http の endpoint の）list-objects-v2 の要求が、明示の Deny で拒まれた")
+		assert.Contains(t, out.String(), "✅ 配信先の Bucket への https の list-objects-v2 の要求が、通った（対照）")
+		assert.Equal(t, 2, strings.Count(out.String(), "✅"))
+		assert.NotContains(t, out.String(), "書き込みの確かめの object")
+		assertPublic(t, out.String())
+	})
+}
+
+// firstWords は、呼び出しの引数列ごとの最初の2語。
+func firstWords(calls [][]string) []string {
+	out := make([]string, 0, len(calls))
+	for _, c := range calls {
+		out = append(out, c[0]+" "+c[1])
+	}
+
+	return out
 }
 
 func Test_awaitCheckFile(t *testing.T) {
@@ -180,7 +234,26 @@ func Test_awaitCheckFile(t *testing.T) {
 		assert.NotContains(t, strings.Join(h.aws.Calls, "\n"), "head-object")
 	})
 
-	t.Run("上限の回数まで届かなければ、判定できないことを返す", func(t *testing.T) {
+	t.Run("20回目に届けば、30秒を19回待ってから head-object を読む", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{headKey: {Out: encrypted}})
+		for range 19 {
+			h.aws.Queue[listKey] = append(h.aws.Queue[listKey], replicatest.Result{Out: "{}"})
+		}
+
+		h.aws.Queue[listKey] = append(h.aws.Queue[listKey], replicatest.Result{Out: listed})
+		s, _ := newStage(t, h)
+		clk := &fakeClock{}
+
+		head, err := awaitCheckFile(s, clk.clock(), testTarget())
+		require.NoError(t, err)
+		assert.Equal(t, encrypted, string(head))
+		assert.Equal(t, slices.Repeat([]time.Duration{30 * time.Second}, 19), clk.slept)
+		assert.Equal(t, append(slices.Repeat([]string{"s3api list-objects-v2"}, 20), "s3api head-object"), firstWords(h.aws.CallArgs))
+	})
+
+	t.Run("20回読んで届かなければ、30秒を19回待って判定できないことを返す", func(t *testing.T) {
 		t.Parallel()
 
 		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: "{}"}})
@@ -189,19 +262,28 @@ func Test_awaitCheckFile(t *testing.T) {
 
 		_, err := awaitCheckFile(s, clk.clock(), testTarget())
 		require.ErrorIs(t, err, errNotDelivered)
-		assert.Len(t, h.aws.Calls, deliveryAttempts)
-		assert.Len(t, clk.slept, deliveryAttempts-1)
+		assert.Len(t, h.aws.Calls, 20)
+		assert.Equal(t, slices.Repeat([]time.Duration{30 * time.Second}, 19), clk.slept)
 	})
 
-	t.Run("JSON でない一覧は、読めない応答にする", func(t *testing.T) {
-		t.Parallel()
+	for name, body := range map[string]string{
+		"JSON でない一覧":     "x",
+		"null の一覧":       "null",
+		"Key の無い要素を持つ一覧": `{"Contents":[{"Size":1}]}`,
+	} {
+		t.Run(name+"は、読み直さずに読めない応答にする", func(t *testing.T) {
+			t.Parallel()
 
-		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: "x"}})
-		s, _ := newStage(t, h)
+			h := newHarness(t, map[string]replicatest.Result{listKey: {Out: body}})
+			s, _ := newStage(t, h)
+			clk := &fakeClock{}
 
-		_, err := awaitCheckFile(s, (&fakeClock{}).clock(), testTarget())
-		require.ErrorIs(t, err, replica.ErrResponse)
-	})
+			_, err := awaitCheckFile(s, clk.clock(), testTarget())
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Len(t, h.aws.Calls, 1)
+			assert.Empty(t, clk.slept)
+		})
+	}
 
 	for name, r := range map[string]map[string]replicatest.Result{
 		"一覧":          {listKey: {Err: replica.ErrAWS}},
@@ -233,7 +315,8 @@ func Test_checkEncryption(t *testing.T) {
 	})
 
 	for name, body := range map[string]string{
-		"SSE-S3":   `{"ServerSideEncryption":"AES256"}`,
+		"SSE-S3": `{"ServerSideEncryption":"AES256"}`,
+		"期待の鍵の ARN を持つが SSE-KMS でない": `{"ServerSideEncryption":"AES256","SSEKMSKeyId":"` + keyARN + `"}`,
 		"ほかの鍵":     strings.Replace(encrypted, keyID, "22222222-2222-4222-8222-222222222222", 1),
 		"暗号化の欄が無い": `{}`,
 	} {

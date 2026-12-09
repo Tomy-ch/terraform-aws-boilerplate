@@ -67,6 +67,7 @@ func Test_steps(t *testing.T) {
 			argv := []string{name, "-decl", "decl.json", "-run", thisRun, "-work", work, "-region", home}
 			assert.Equal(t, 2, replica.Main(tool, registered, argv, h.env))
 			assert.Contains(t, out.String(), replica.ErrRecord.Error())
+			assert.Equal(t, "2\n", string(h.fs.Files[filepath.Join(work, replica.ResultsDir, name)]))
 			assert.Empty(t, h.aws.Calls)
 			assertPublic(t, out.String())
 		})
