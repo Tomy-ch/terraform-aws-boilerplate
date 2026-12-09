@@ -28,4 +28,5 @@
 
 | ID | タイトル | Status |
 | --- | --- | --- |
+| [0301](0301-no-organization-config-rules.md) | AWS Config の組織のルールと conformance pack を配らない | Accepted |
 | [0302](0302-organization-config-aggregator.md) | AWS Config の組織の aggregator を、provider の region に1つ置き、すべてのリージョンを集める | Accepted |

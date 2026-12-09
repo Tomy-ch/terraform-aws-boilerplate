@@ -373,7 +373,7 @@ func TestKindDecl_invalid(t *testing.T) {
 	t.Run("名前ごとの output を、宣言の順に返す", func(t *testing.T) {
 		t.Parallel()
 
-		outputs, reason := names(Name{"sandbox-a", "a_name"}, Name{"sandbox-b", "b_name"}).invalid(bucket)
+		outputs, reason := names(Name{Name: "sandbox-a", Output: "a_name"}, Name{Name: "sandbox-b", Output: "b_name"}).invalid(bucket)
 
 		assert.Empty(t, reason)
 		assert.Equal(t, []string{"a_name", "b_name"}, outputs)
@@ -391,7 +391,7 @@ func TestKindDecl_invalid(t *testing.T) {
 	t.Run("鍵は ARN と ID の output を返す", func(t *testing.T) {
 		t.Parallel()
 
-		outputs, reason := KindDecl{Keys: []KeyOutputs{{"k_arn", "k_id"}}}.invalid(key)
+		outputs, reason := KindDecl{Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}}.invalid(key)
 
 		assert.Empty(t, reason)
 		assert.Equal(t, []string{"k_arn", "k_id"}, outputs)
@@ -419,22 +419,22 @@ func TestKindDecl_invalid(t *testing.T) {
 	}{
 		"名前が0件":                    {bucket, names(), byName},
 		"名前が100件":                  {bucket, names(many...), byName},
-		"名前の重なり":                   {bucket, names(Name{"sandbox-a", "a_name"}, Name{"sandbox-a", "b_name"}), "names（重なり）"},
-		"名前が空":                     {bucket, names(Name{"", "a_name"}), "names の name"},
-		"名前に wildcard":             {bucket, names(Name{"sandbox-*", "a_name"}), "names の name"},
-		"名前が大文字":                   {bucket, names(Name{"Sandbox", "a_name"}), "names の name"},
-		"名前が - で始まる":               {bucket, names(Name{"-sandbox", "a_name"}), "names の name"},
+		"名前の重なり":                   {bucket, names(Name{Name: "sandbox-a", Output: "a_name"}, Name{Name: "sandbox-a", Output: "b_name"}), "names（重なり）"},
+		"名前が空":                     {bucket, names(Name{Name: "", Output: "a_name"}), "names の name"},
+		"名前に wildcard":             {bucket, names(Name{Name: "sandbox-*", Output: "a_name"}), "names の name"},
+		"名前が大文字":                   {bucket, names(Name{Name: "Sandbox", Output: "a_name"}), "names の name"},
+		"名前が - で始まる":               {bucket, names(Name{Name: "-sandbox", Output: "a_name"}), "names の name"},
 		"output が無い":               {bucket, names(Name{Name: "sandbox-a"}), "names の output"},
-		"output が形の外":              {bucket, names(Name{"sandbox-a", "A"}), "names の output"},
-		"names_output と名前の output": {bucket, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, NamesOutput: "all_names"}, "names の output（names_output と一緒には書けません）"},
+		"output が形の外":              {bucket, names(Name{Name: "sandbox-a", Output: "A"}), "names の output"},
+		"names_output と名前の output": {bucket, KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, NamesOutput: "all_names"}, "names の output（names_output と一緒には書けません）"},
 		"names_output が形の外":        {bucket, KindDecl{Names: []Name{{Name: "sandbox-a"}}, NamesOutput: "All"}, "names_output"},
-		"名前で見分ける種類に keys":          {bucket, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byName},
+		"名前で見分ける種類に keys":          {bucket, KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}}, byName},
 		"鍵が0本":                     {key, KindDecl{}, byID},
 		"鍵が100本":                   {key, KindDecl{Keys: keys}, byID},
-		"鍵に names":                 {key, KindDecl{Names: []Name{{"sandbox-a", "a_name"}}, Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byID},
-		"鍵に names_output":          {key, KindDecl{NamesOutput: "all_names", Keys: []KeyOutputs{{"k_arn", "k_id"}}}, byID},
-		"鍵の ARN の output が無い":      {key, KindDecl{Keys: []KeyOutputs{{"", "k_id"}}}, "keys の output の名前"},
-		"鍵の ID の output が形の外":      {key, KindDecl{Keys: []KeyOutputs{{"k_arn", "K"}}}, "keys の output の名前"},
+		"鍵に names":                 {key, KindDecl{Names: []Name{{Name: "sandbox-a", Output: "a_name"}}, Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}}, byID},
+		"鍵に names_output":          {key, KindDecl{NamesOutput: "all_names", Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "k_id"}}}, byID},
+		"鍵の ARN の output が無い":      {key, KindDecl{Keys: []KeyOutputs{{ARNOutput: "", IDOutput: "k_id"}}}, "keys の output の名前"},
+		"鍵の ID の output が形の外":      {key, KindDecl{Keys: []KeyOutputs{{ARNOutput: "k_arn", IDOutput: "K"}}}, "keys の output の名前"},
 	} {
 		t.Run(name+"は、その理由で誤り", func(t *testing.T) {
 			t.Parallel()

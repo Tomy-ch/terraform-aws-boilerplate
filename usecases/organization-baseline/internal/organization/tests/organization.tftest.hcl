@@ -419,10 +419,12 @@ run "attachments" {
       for k, a in aws_organizations_policy_attachment.this : k => a.target_id
       if aws_organizations_policy.this[split("/", k)[0]].type == "DECLARATIVE_POLICY_EC2"
       } == {
+      "ec2-defaults/security"               = "ou-exam-security"
+      "ec2-defaults/workloads"              = "ou-exam-workload"
       "ec2-defaults/sandbox"                = "ou-exam-sandboxx"
       "ec2-defaults/policy-staging-sandbox" = "ou-exam-stagingx"
     }
-    error_message = "declarative policy とその付け先が、policies.tf の local.final_targets（ec2-defaults は、organization-baseline/ADR-0101 決定7 の最終の付け先のうち Sandbox だけ）と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。declarative policy を足すなら、この表にも足します。"
+    error_message = "declarative policy とその付け先が、organization-baseline/ADR-0101 決定7（ec2-defaults は Security・Workloads・Sandbox）と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。declarative policy を足すなら、この表にも足します。"
   }
 
   assert {
