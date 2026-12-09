@@ -44,6 +44,9 @@ type ec2Item struct {
 	values         map[string]string
 	unset          string
 	unsetValue     string
+	// unreported は、アカウントに値が在っても、report の要約がこの key を返さないことが在る項目か（実測。2026-12-08 の、
+	// ec2-defaults を付けた後の report）。要約に key が無ければ判定しない。key が在れば、ほかの項目と同じに判定する。
+	unreported bool
 }
 
 // ec2Items は、policy の path（<属性>.<項目>）から、要約の中の場所への対応。MostFrequentValue の key と値は、その設定を読む EC2 API
@@ -76,6 +79,7 @@ var ec2Items = map[string]ec2Item{
 	"instance_metadata_defaults.http_tokens_enforced": {
 		attribute: "instance_metadata_defaults", key: "HttpTokensEnforced",
 		values: map[string]string{"enabled": `"enabled"`, "disabled": `"disabled"`}, unset: ec2NoPreference, unsetValue: `"no-preference"`,
+		unreported: true,
 	},
 }
 
@@ -92,6 +96,8 @@ func ec2IntValues(lo, hi int) map[string]string {
 // ec2Expectation は、policy の1つの項目について、要約に期待するもの。value は key に期待する JSON の値。
 type ec2Expectation struct {
 	attribute, key, value string
+	// unreported は、ec2Item の unreported。
+	unreported bool
 }
 
 // ec2ExpiredCodes は、資格情報の失効を表す error code。
@@ -150,7 +156,7 @@ func ec2ExpectationsOf(flat map[string]string) (map[string]ec2Expectation, error
 			return nil, xerrors.Wrapf(errDeclShape, "ec2-defaults の %s の値 %s は、report の値への対応の表に在りません", p, values[p])
 		}
 
-		want[p] = ec2Expectation{attribute: item.attribute, key: item.key, value: v}
+		want[p] = ec2Expectation{attribute: item.attribute, key: item.key, value: v, unreported: item.unreported}
 	}
 
 	return want, nil
@@ -698,7 +704,12 @@ func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]ec2Ex
 		})
 		matchedAll := a.NumberOfMatchedAccounts != nil && *a.NumberOfMatchedAccounts == accounts
 
-		r.check(judgeEc2Value(p, e, a.MostFrequentValue))
+		if e.unreported && ec2KeyAbsent(e, a.MostFrequentValue) {
+			fmt.Fprintf(w, "  判定しない（report の要約が %s の %s を返さない。付けた後の値は ec2-defaults-check が直に読む）: %s\n", e.attribute, e.key, p)
+		} else {
+			r.check(judgeEc2Value(p, e, a.MostFrequentValue))
+		}
+
 		r.check(zeroCount(a.NumberOfUnmatchedAccounts) && matchedAll && regionsOK, p+" の値が、どのアカウントとリージョンでも最も多い値と揃っている")
 	}
 
@@ -707,6 +718,21 @@ func judgeEc2Summary(r *report, w io.Writer, s ec2Summary, want map[string]ec2Ex
 			fmt.Fprintf(w, "  判定しない（ec2-defaults が値を課さない属性）: %s = %s\n", a.AttributeName, a.MostFrequentValue)
 		}
 	}
+}
+
+// ec2KeyAbsent は、要約の属性の最も多い値 raw が JSON の object として読め、e.key を持たないか。object として読めなければ false
+// （読めない値を、key が無いことと読まない）。
+func ec2KeyAbsent(e ec2Expectation, raw string) bool {
+	var obj map[string]json.RawMessage
+
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") || json.Unmarshal([]byte(trimmed), &obj) != nil || obj == nil {
+		return false
+	}
+
+	_, ok := obj[e.key]
+
+	return !ok
 }
 
 // judgeEc2Value は、要約の属性の最も多い値 raw（JSON の object）の e.key の値が、e.value と JSON の値として（型を含めて）等しいか
