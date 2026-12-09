@@ -80,6 +80,19 @@ func Test_settings(t *testing.T) {
 		}, h.aws.Calls)
 	})
 
+	t.Run("repository が1つ無ければ、どの読み取りも無いと読んで NG", func(t *testing.T) {
+		t.Parallel()
+
+		gone := cliError("RepositoryNotFoundException", "GetLifecyclePolicy")
+		h := settingsHarness(t, map[string]replicatest.Result{
+			describeCall: cliError("RepositoryNotFoundException", "DescribeRepositories"), lifecycleCall(workerRepo): gone, policyCall(workerRepo): gone,
+		})
+
+		_, err, res := runStage(t, h, stageArgs("settings"), settings)
+		require.NoError(t, err)
+		require.ErrorIs(t, res, replica.ErrNG)
+	})
+
 	t.Run("記録が無ければ、aws を起動せずに前提の欠けにする", func(t *testing.T) {
 		t.Parallel()
 
@@ -245,7 +258,7 @@ func Test_checkLifecycle(t *testing.T) {
 		"文書の欄が無い":      `{}`,
 		"文書が JSON でない": `{"lifecyclePolicyText":"x"}`,
 		"文書が規則の欄を持たない": `{"lifecyclePolicyText":"{}"}`,
-		"規則が null":     `{"lifecyclePolicyText":"{\\"rules\\":null}"}`,
+		"規則が null":     `{"lifecyclePolicyText":` + quoted(`{"rules":null}`) + `}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -317,6 +330,7 @@ func Test_checkRepositoryPolicy(t *testing.T) {
 		"文書の欄が無い":      `{}`,
 		"文書が JSON でない": `{"policyText":"x"}`,
 		"文書が文の欄を持たない":  `{"policyText":"{}"}`,
+		"文が null":      `{"policyText":` + quoted(`{"Statement":null}`) + `}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -430,20 +444,22 @@ func Test_readFailure(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, ae)
 
-		err = readFailure(s, "対象", ae, "LifecyclePolicyNotFoundException")
+		err = readFailure(s, "対象", ae, "LifecyclePolicyNotFoundException", "RepositoryNotFoundException")
 
 		return buf.String(), err, s.Report.Result()
 	}
 
-	t.Run("対象が無いと分かる code なら NG にし、code を出す", func(t *testing.T) {
-		t.Parallel()
+	for _, code := range []string{"LifecyclePolicyNotFoundException", "RepositoryNotFoundException"} {
+		t.Run("対象が無いと分かる "+code+" なら NG にし、code を出す", func(t *testing.T) {
+			t.Parallel()
 
-		out, err, res := run(t, cliError("LifecyclePolicyNotFoundException", "GetLifecyclePolicy"))
-		require.NoError(t, err)
-		require.ErrorIs(t, res, replica.ErrNG)
-		assert.Contains(t, out, "❌ 対象が無い")
-		assert.Contains(t, out, "code=LifecyclePolicyNotFoundException")
-	})
+			out, err, res := run(t, cliError(code, "GetLifecyclePolicy"))
+			require.NoError(t, err)
+			require.ErrorIs(t, res, replica.ErrNG)
+			assert.Contains(t, out, "❌ 対象が無い")
+			assert.Contains(t, out, "code="+code)
+		})
+	}
 
 	for name, r := range map[string]replicatest.Result{
 		"拒否":          implicitDeny("AccessDeniedException", "GetLifecyclePolicy", "ecr:GetLifecyclePolicy"),
@@ -453,9 +469,15 @@ func Test_readFailure(t *testing.T) {
 		t.Run(name+"なら、確かめを出さずに判定できない", func(t *testing.T) {
 			t.Parallel()
 
-			out, err, _ := run(t, r)
-			require.ErrorIs(t, err, replica.ErrResponse)
-			assert.NotContains(t, out, "❌")
+			h := newHarness(t, map[string]replicatest.Result{"ecr x": r})
+			s, buf := newStage(t, h, stageArgs("settings"))
+
+			_, ae, err := replica.Try(h.env.AWS, "ecr", "x")
+			require.NoError(t, err)
+
+			require.ErrorIs(t, readFailure(s, "対象", ae, "LifecyclePolicyNotFoundException"), replica.ErrResponse)
+			assert.Zero(t, s.Report.Checks())
+			assert.Contains(t, buf.String(), "対象を読めない")
 		})
 	}
 }

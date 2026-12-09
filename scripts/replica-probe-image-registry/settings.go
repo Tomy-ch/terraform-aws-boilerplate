@@ -117,7 +117,7 @@ func checkLifecycle(s *replica.Stage, r replicaSet, repo repository) error {
 	case err != nil:
 		return err
 	case ae != nil:
-		return readFailure(s, "この run の repository の lifecycle policy", ae, "LifecyclePolicyNotFoundException")
+		return readFailure(s, "この run の repository の lifecycle policy", ae, "LifecyclePolicyNotFoundException", "RepositoryNotFoundException")
 	}
 
 	var body struct {
@@ -171,7 +171,7 @@ func checkRepositoryPolicy(s *replica.Stage, r replicaSet, repo repository) erro
 	case err != nil:
 		return err
 	case ae != nil:
-		return readFailure(s, "この run の repository の repository policy", ae, "RepositoryPolicyNotFoundException")
+		return readFailure(s, "この run の repository の repository policy", ae, "RepositoryPolicyNotFoundException", "RepositoryNotFoundException")
 	}
 
 	var body struct {
@@ -197,10 +197,10 @@ func checkRepositoryPolicy(s *replica.Stage, r replicaSet, repo repository) erro
 	return nil
 }
 
-// readFailure は、what の読み取りの失敗 ae を、code が notFound（対象が無い）なら NG にし、ほかは判定できないとして
-// ErrResponse を返します。
-func readFailure(s *replica.Stage, what string, ae *replica.Rejection, notFound string) error {
-	if replica.Field(ae.Fields, "code") == notFound {
+// readFailure は、what の読み取りの失敗 ae を、code が notFound のどれか（対象が無い）なら NG にし、ほかは判定できない
+// として ErrResponse を返します。
+func readFailure(s *replica.Stage, what string, ae *replica.Rejection, notFound ...string) error {
+	if slices.Contains(notFound, replica.Field(ae.Fields, "code")) {
 		s.Report.Fail(what+"が無い", ae.Fields...)
 
 		return nil

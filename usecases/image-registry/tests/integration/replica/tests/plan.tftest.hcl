@@ -51,13 +51,11 @@ run "outputs_match_the_declaration" {
   }
 
   assert {
-    condition = merge([for kind in ["ecr-repository", "iam-role"] : { for n in var.declaration[kind].names : n.output => "itirab-${n.name}" }]...) == {
-      api_repository_name        = output.api_repository_name
-      worker_repository_name     = output.worker_repository_name
-      api_publisher_role_name    = output.api_publisher_role_name
-      worker_publisher_role_name = output.worker_publisher_role_name
+    condition = { for kind in ["ecr-repository", "iam-role"] : kind => { for n in var.declaration[kind].names : n.output => "itirab-${n.name}" } } == {
+      ecr-repository = { api_repository_name = output.api_repository_name, worker_repository_name = output.worker_repository_name }
+      iam-role       = { api_publisher_role_name = output.api_publisher_role_name, worker_publisher_role_name = output.worker_publisher_role_name }
     }
-    error_message = "期待残存の宣言の repository と role の名前が、同じ名前を返す output に結び付いていません。"
+    error_message = "期待残存の宣言の repository と role の名前が、種類ごとに、同じ名前を返す output に結び付いていません。"
   }
 
   assert {

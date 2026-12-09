@@ -227,15 +227,17 @@ func Test_listGrants(t *testing.T) {
 	})
 
 	for name, out := range map[string]string{
-		"JSON でない":         "x",
-		"Grants の欄が無い":     `{}`,
-		"Grants が null":    `{"Grants":null}`,
-		"Truncated が真":     `{"Grants":[],"Truncated":true}`,
-		"NextMarker が在る":   `{"Grants":[],"NextMarker":"m"}`,
-		"Truncated が真偽でない": `{"Grants":[],"Truncated":"yes"}`,
-		"Constraints が無い":  `{"Grants":[{"GrantId":"g"}]}`,
-		"帰属の key が無い":      `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:other":"x"}}}]}`,
-		"帰属の値が空":           `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":""}}}]}`,
+		"JSON でない":          "x",
+		"Grants の欄が無い":      `{}`,
+		"Grants が null":     `{"Grants":null}`,
+		"Truncated が真":      `{"Grants":[],"Truncated":true}`,
+		"NextMarker が在る":    `{"Grants":[],"NextMarker":"m"}`,
+		"Truncated が真偽でない":  `{"Grants":[],"Truncated":"yes"}`,
+		"Truncated が null":  `{"Grants":[],"Truncated":null}`,
+		"NextMarker が null": `{"Grants":[],"NextMarker":null}`,
+		"Constraints が無い":   `{"Grants":[{"GrantId":"g"}]}`,
+		"帰属の key が無い":       `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:other":"x"}}}]}`,
+		"帰属の値が空":            `{"Grants":[{"Constraints":{"EncryptionContextSubset":{"aws:ecr:arn":""}}}]}`,
 	} {
 		t.Run(name+"なら、判定できない", func(t *testing.T) {
 			t.Parallel()

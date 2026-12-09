@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
@@ -46,6 +47,13 @@ func policyDeny(s *replica.Stage) error {
 	return nil
 }
 
+// accessDenied は、失敗の欄の code が AccessDenied か AccessDeniedException かを返します。
+func accessDenied(fields []publicdiag.Field) bool {
+	code := replica.Field(fields, "code")
+
+	return code == "AccessDenied" || code == "AccessDeniedException"
+}
+
 // expectDenied は、要求が reason（replica.IdentityDeny か ResourceDeny）の policy の明示の Deny で拒まれれば OK、成功・
 // 認可後と分かる失敗・別種の明示の Deny なら NG とします。許す文が無い拒否は、implicitNG なら NG（Deny が効いていない）、
 // そうでなければ判定できない。失敗をこれらに分類できなければ ErrResponse にし、Try の error はそのまま返す。
@@ -63,7 +71,7 @@ func expectDenied(s *replica.Stage, what, reason string, implicitNG bool, args .
 		s.Report.Fail(what+"が、期待と違う種類の policy の明示の Deny で拒まれた", ae.Fields...)
 	case slices.Contains(authorizedCodes, replica.Field(ae.Fields, "code")):
 		s.Report.Fail(what+"が、認可を通った（拒まれなかった）", ae.Fields...)
-	case implicitNG && strings.HasPrefix(replica.Field(ae.Fields, "reason"), "implicit:"):
+	case implicitNG && accessDenied(ae.Fields) && strings.HasPrefix(replica.Field(ae.Fields, "reason"), "implicit:"):
 		s.Report.Fail(what+"が、明示の Deny でなく、許す文が無いことで拒まれた", ae.Fields...)
 	default:
 		s.Report.Line(what+"の失敗の理由を読めない", ae.Fields)

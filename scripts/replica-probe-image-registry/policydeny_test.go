@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/publicdiag"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica/replicatest"
 )
@@ -68,6 +69,26 @@ func Test_policyDeny(t *testing.T) {
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 		assert.Empty(t, h.aws.Calls)
 	})
+
+	for name, c := range map[string]struct {
+		edit  string
+		r     replicatest.Result
+		calls int
+	}{
+		"push の要求": {putCall(apiRepo), implicitDeny("AccessDeniedException", "PutImage", "ecr:PutImage"), 1},
+		"削除の要求":    {deleteCall(apiRepo), implicitDeny("AccessDeniedException", "BatchDeleteImage", "ecr:BatchDeleteImage"), 2},
+	} {
+		t.Run(name+"が許す文の無いことで拒まれれば、Deny の効き目を判定できないので、後の要求を打たずに 2", func(t *testing.T) {
+			t.Parallel()
+
+			h := policyDenyHarness(t, map[string]replicatest.Result{c.edit: c.r})
+
+			out, err, _ := runStage(t, h, stageArgs("policy-deny"), policyDeny)
+			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.NotContains(t, out, "❌")
+			assert.Len(t, h.aws.Calls, c.calls)
+		})
+	}
 
 	t.Run("理由を読めない失敗が在れば、後の要求を打たずに判定できない", func(t *testing.T) {
 		t.Parallel()
@@ -153,11 +174,12 @@ func Test_expectDenied(t *testing.T) {
 		r          replicatest.Result
 		implicitNG bool
 	}{
-		"許す文が無い拒否で、それを NG としない段":      {implicitDeny("AccessDeniedException", "PutImage", "ecr:PutImage"), false},
-		"Action は読めるが理由の無い拒否":         {replicatest.CLIFailure("\nAn error occurred (AccessDeniedException) when calling the PutImage operation: User: x is not authorized to perform: ecr:PutImage on resource: x\n"), true},
-		"理由も Action も無い AccessDenied": {cliError("AccessDeniedException", "PutImage"), true},
-		"AccessDenied でない失敗":          {cliError("ThrottlingException", "PutImage"), true},
-		"CLI の形でない失敗":                 {replicatest.CLIFailure("x"), true},
+		"許す文が無い拒否で、それを NG としない段":        {implicitDeny("AccessDeniedException", "PutImage", "ecr:PutImage"), false},
+		"Action は読めるが理由の無い拒否":           {replicatest.CLIFailure("\nAn error occurred (AccessDeniedException) when calling the PutImage operation: User: x is not authorized to perform: ecr:PutImage on resource: x\n"), true},
+		"理由も Action も無い AccessDenied":   {cliError("AccessDeniedException", "PutImage"), true},
+		"許す文の無い文を伴う、AccessDenied でない失敗": {replicatest.CLIFailure("\nAn error occurred (ThrottlingException) when calling the PutImage operation: User: x is not authorized to perform: ecr:PutImage on resource: x because no identity-based policy allows the ecr:PutImage action\n"), true},
+		"AccessDenied でない失敗":            {cliError("ThrottlingException", "PutImage"), true},
+		"CLI の形でない失敗":                   {replicatest.CLIFailure("x"), true},
 	} {
 		t.Run(name+"なら、確かめを出さずに判定できない", func(t *testing.T) {
 			t.Parallel()
@@ -175,4 +197,16 @@ func Test_expectDenied(t *testing.T) {
 		_, err, _ := run(t, "put-image", replicatest.Result{Err: replica.ErrPrecondition}, replica.ResourceDeny, false)
 		require.ErrorIs(t, err, replica.ErrPrecondition)
 	})
+}
+
+func Test_accessDenied(t *testing.T) {
+	t.Parallel()
+
+	for code, want := range map[string]bool{"AccessDenied": true, "AccessDeniedException": true, "ThrottlingException": false, "": false} {
+		t.Run("code が「"+code+"」なら "+map[bool]string{true: "拒否", false: "拒否でない"}[want], func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, accessDenied([]publicdiag.Field{{Name: "code", Value: code}}))
+		})
+	}
 }
