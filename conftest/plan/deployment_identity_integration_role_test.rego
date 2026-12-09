@@ -824,6 +824,8 @@ test_violation_page_statement_differs if {
 		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(delivery_tag_condition, {"ForAllValues:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase", "Name"]}})}],
 		[1, "TagAuditReplicaDeliveries", {"Resource": deliveries}],
 		[1, "TagAuditReplicaDeliveries", {"Resource": "*"}],
+		[1, "TagAuditReplicaDeliveries", {"Resource": "arn:aws:logs:*:111111111111:delivery:*"}],
+		[1, "TagAuditReplicaDeliveries", {"Condition": object.union(request_tags, {"ForAnyValue:StringEquals": {"aws:TagKeys": ["tabp:run", "tabp:usecase"]}})}],
 		[0, "ManageAuditReplicaTrail", {"Resource": "arn:aws:cloudtrail:ap-northeast-1:111111111111:trail/*"}],
 		[1, "PutAuditReplicaDeliverySources", {"Condition": {"ForAllValues:ArnLike": {"logs:LogGeneratingResourceArns": [vault, landing]}}}],
 		[1, "ManageAuditReplicaAlarms", {"Resource": "arn:aws:cloudwatch:ap-northeast-1:111111111111:alarm:itae*-sandbox-audit-*"}],

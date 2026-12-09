@@ -643,6 +643,11 @@ run "replica_policy_length" {
   }
 
   assert {
+    condition     = [for s in jsondecode(aws_iam_policy.replica["integration-audit-evidence-2"].policy).Statement : s.Resource if s.Sid == "TagAuditReplicaDeliveries"] == ["arn:aws-us-gov:logs:us-isof-south-1:123456789012:delivery:*"]
+    error_message = "delivery の tag の書き込みの Resource が、provider の partition・リージョン・アカウントの delivery:* になっていません。"
+  }
+
+  assert {
     condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 4
     error_message = "検証の role の managed policy が、器の4枚ではありません（決定21 の上限は 10 枚）。"
   }
