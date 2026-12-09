@@ -1,3 +1,6 @@
+# kics-scan disable=e592a0c5-5bdb-414c-9066-5dba7cdea370
+# e592a0c5（IAM Access Analyzer）: KICS はファイルごとに analyzer の宣言を求める。analyzer はアカウント単位の統制で account-baseline が持つ（docs/v1.0-plan/scope.md 第7節）。撤回: KICS がファイルの外の宣言を数えるようになったとき。
+
 data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
@@ -31,7 +34,7 @@ resource "aws_iam_role" "this" {
   }
 }
 
-# AWS の managed policy AWSConfigRoleForOrganizations と同じ4つの Action を列挙して持つ（security-tooling/ADR-0302 決定3）。
+# 公式の CLI の手順が示す4つの Action を、inline policy に列挙して持つ（security-tooling/ADR-0302 決定3）。
 # どれも resource-level 権限を持たないので、Action ごとの文にする（ADR-0301 決定9）。
 resource "aws_iam_role_policy" "this" {
   name = "read-organization"
