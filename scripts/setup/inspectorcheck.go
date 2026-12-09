@@ -650,6 +650,10 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 	}
 
 	for _, a := range world.accounts {
+		if !scopeOK && inScope[a.ID] {
+			continue
+		}
+
 		e, found, err := readInspectorEffective(o.orgAWS, a.ID)
 		if err != nil {
 			return err
@@ -660,10 +664,6 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 		if !inScope[a.ID] {
 			r.check(!found, name+"（範囲の外）に実効の Inspector の policy が無い")
 
-			continue
-		}
-
-		if !scopeOK {
 			continue
 		}
 

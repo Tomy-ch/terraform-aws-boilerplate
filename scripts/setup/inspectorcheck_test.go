@@ -253,7 +253,9 @@ func Test_checkInspector(t *testing.T) {
 		assert.Contains(t, out, "❌ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 dev）")
 		assert.NotContains(t, out, "Inspector.1")
 		assert.NotContains(t, out, "sandbox の実効の Inspector の policy")
+		assert.NotContains(t, out, "委任管理者に関連づく")
 		assert.Contains(t, out, "❌ dev（範囲の外）に実効の Inspector の policy が無い")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy --policy-type INSPECTOR_POLICY --target-id 333333333333")
 	})
 
 	t.Run("宣言のメンバーのアカウントが ACTIVE でなければ、範囲のアカウントの行を判定せずに errNG", func(t *testing.T) {

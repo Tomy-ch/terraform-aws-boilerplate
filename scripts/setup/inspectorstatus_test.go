@@ -89,6 +89,18 @@ func Test_showInspectorStatus(t *testing.T) {
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 
+	t.Run("宣言の scan type の欄が1つでも読めれば成功する", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		state := `{"accountId":"%s","resourceState":{"ec2":{"status":"ENABLED"}}}`
+		f.responses[icStatusCall] = ok(`{"accounts":[` + strings.Replace(state, "%s", "222222222222", 1) + `,` + strings.Replace(state, "%s", "333333333333", 1) +
+			`],"failedAccounts":[{"accountId":"444444444444","errorCode":"ACCESS_DENIED"}]}`)
+		out, err := runShowInspectorStatus(t, f)
+		require.NoError(t, err)
+		assert.Contains(t, out, "  sandbox: 関連づけ ENABLED、ec2=ENABLED ecr=欄が無い")
+	})
+
 	t.Run("宣言の scan type の欄が無く、宣言の外の欄だけなら、errAWSResponse", func(t *testing.T) {
 		t.Parallel()
 

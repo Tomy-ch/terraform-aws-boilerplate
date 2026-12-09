@@ -37,6 +37,10 @@ func Test_readPolicyKinds(t *testing.T) {
 		"policies が無い":           strings.Replace(stagingPoliciesTF, "	policies = merge(", "	x = merge(", 1),
 		"for 式が if で絞る":          strings.Replace(stagingPoliciesTF, `k => { type = "RESOURCE_CONTROL_POLICY" } }`, `k => { type = "RESOURCE_CONTROL_POLICY" } if k != "x" }`, 1),
 		"for 式の key が回す key でない": strings.Replace(stagingPoliciesTF, `{ for k, v in local.resource_control_policies : k =>`, `{ for k, v in local.resource_control_policies : "${k}-x" =>`, 1),
+		"SCP と RCP の local に同じ key が在る": strings.Replace(stagingPoliciesTF, `		data-perimeter-prod-principals = { statements = [] }
+`, `		data-perimeter-prod-principals = { statements = [] }
+		deny-state-write               = { statements = [] }
+`, 1),
 		"同じ key が2つの引数に在る": strings.Replace(stagingPoliciesTF, `			inspector-scans = { type = "INSPECTOR_POLICY" }
 `, `			inspector-scans = { type = "INSPECTOR_POLICY" }
 			deny-state-write = { type = "DECLARATIVE_POLICY_EC2" }
