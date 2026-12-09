@@ -5453,19 +5453,21 @@ func Test_entryCredential(t *testing.T) {
 	for name, c := range map[string]struct {
 		kind, envRoot, env, role string
 	}{
-		"identity root の plan は plan":                {cientry.Plan, "admin-identity", "admin", "plan"},
-		"workload root の plan は plan":                {cientry.Plan, "admin-workload", "admin", "plan"},
-		"identity root の apply は apply-identity":     {cientry.Apply, "admin-identity", "admin", "apply-identity"},
-		"workload root の apply は apply":              {cientry.Apply, "admin-workload", "admin", "apply"},
-		"identity root の lock を残す入口は apply-identity": {cientry.Hold, "admin-identity", "admin", "apply-identity"},
-		"workload root の lock を残す入口は apply":          {cientry.Hold, "admin-workload", "admin", "apply"},
-		"identity root の lock の解除は unlock-identity":  {cientry.Unlock, "admin-identity", "admin", "unlock-identity"},
-		"workload root の lock の解除は unlock":           {cientry.Unlock, "admin-workload", "admin", "unlock"},
-		"ハイフンを含む env も末尾で切る":                         {cientry.Apply, "log-archive-workload", "log-archive", "apply"},
-		"接尾辞は末尾から1回だけ切る":                             {cientry.Apply, "x-identity-workload", "x-identity", "apply"},
-		"検証の入口は対象の env と use case で切り、検証の role":      {cientry.Test, "sandbox-state-backend", "sandbox", "integration"},
-		"検証の入口は identity で終わっても use case として読む":      {cientry.Test, "sandbox-identity", "sandbox", "integration"},
-		"掃除の入口は対象の env と use case で切り、掃除の role":      {cientry.Cleanup, "sandbox-state-backend", "sandbox", "cleanup"},
+		"identity root の plan は plan":                    {cientry.Plan, "admin-identity", "admin", "plan"},
+		"workload root の plan は plan":                    {cientry.Plan, "admin-workload", "admin", "plan"},
+		"identity root の apply は apply-identity":         {cientry.Apply, "admin-identity", "admin", "apply-identity"},
+		"workload root の apply は apply":                  {cientry.Apply, "admin-workload", "admin", "apply"},
+		"identity root の lock を残す入口は apply-identity":     {cientry.Hold, "admin-identity", "admin", "apply-identity"},
+		"workload root の lock を残す入口は apply":              {cientry.Hold, "admin-workload", "admin", "apply"},
+		"identity root の lock の解除は unlock-identity":      {cientry.Unlock, "admin-identity", "admin", "unlock-identity"},
+		"workload root の lock の解除は unlock":               {cientry.Unlock, "admin-workload", "admin", "unlock"},
+		"ハイフンを含む env も末尾で切る":                             {cientry.Apply, "log-archive-workload", "log-archive", "apply"},
+		"接尾辞は末尾から1回だけ切る":                                 {cientry.Apply, "x-identity-workload", "x-identity", "apply"},
+		"検証の入口は対象の env と use case で切り、検証の role":          {cientry.Test, "sandbox-state-backend", "sandbox", "integration"},
+		"検証の入口は identity で終わっても use case として読む":          {cientry.Test, "sandbox-identity", "sandbox", "integration"},
+		"掃除の入口は対象の env と use case で切り、掃除の role":          {cientry.Cleanup, "sandbox-state-backend", "sandbox", "cleanup"},
+		"use case ごとの role を持つ use case の検証の入口は、その role": {cientry.Test, "sandbox-account-baseline", "sandbox", "integration-config"},
+		"use case ごとの role は、掃除の入口には当たらない":               {cientry.Cleanup, "sandbox-account-baseline", "sandbox", "cleanup"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

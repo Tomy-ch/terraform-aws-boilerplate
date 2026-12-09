@@ -19,8 +19,11 @@
       "cloudwatch:GetMetricStatistics",
       "cloudwatch:GetMetricWidgetImage",
       "cloudwatch:ListMetrics",
+      "config:DeleteDeliveryChannel",
+      "config:DeleteRetentionConfiguration",
       "config:DescribeDeliveryChannels",
       "config:DescribeRetentionConfigurations",
+      "config:ListConfigurationRecorders",
       "config:PutDeliveryChannel",
       "config:PutRetentionConfiguration",
       "ec2:DescribeDeclarativePoliciesReports",
@@ -412,6 +415,12 @@
         "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"cleanup\"]",
         "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]"
       },
+      "integration_config_role": {
+        "env": "sandbox",
+        "environment": "sandbox-integration-config",
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"integration_config\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"integration_config\"]"
+      },
       "replica_tags": { "run": "tabp:run", "usecase": "tabp:usecase" },
       "replica_usecases": {
         "state-backend": { "prefix": "itsb" },
@@ -421,7 +430,8 @@
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
           ]
-        }
+        },
+        "account-baseline": { "prefix": "itab" }
       },
       "bootstrap_assume": {
         "apply_identity_policy": "module.deployment_identity.module.github_oidc.aws_iam_policy.members[0]"
