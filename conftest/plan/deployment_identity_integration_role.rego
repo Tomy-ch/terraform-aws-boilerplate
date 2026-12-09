@@ -877,6 +877,7 @@ page_expected("image-registry", 0, prefix) := {
 	statement(["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"], [roles], {}),
 	statement(["kms:CreateAlias", "kms:DeleteAlias"], [sprintf("arn:%s:kms:%s:%s:alias/%s*-%s-ecr", [partition, region, account, prefix, cfg.env]), key_arn], {}),
 	statement(["kms:ListGrants"], [key_arn], {}),
+	statement(["kms:RetireGrant"], [key_arn], {"StringEquals": {"kms:ViaService": sprintf("ecr.%s.amazonaws.com", [region])}}),
 } if {
 	repositories := sprintf("arn:%s:ecr:%s:%s:repository/%s*-%s/*", [partition, region, account, prefix, cfg.env])
 	roles := sprintf("arn:%s:iam::%s:role/%s*-%s-ecr-publish-*", [partition, account, prefix, cfg.env])

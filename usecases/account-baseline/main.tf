@@ -9,7 +9,11 @@ data "aws_caller_identity" "current" {}
 # partition ごとの、既定で有効なリージョン（repository-wide/ADR-0209）。
 module "default_regions" {
   source = "../../modules/default-regions"
+
+  home_region = data.aws_region.current.region
 }
+
+data "aws_region" "current" {}
 
 data "aws_partition" "current" {
   lifecycle {

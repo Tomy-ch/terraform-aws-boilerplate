@@ -19,13 +19,22 @@ task_actions := {lower(a) | some a in object.get(ob, "assume_root_task_actions",
 
 break_glass := object.get(ob, "break_glass", {})
 
-# 規則が名指しで読む policy と OU。宣言から消えると、その規則が黙る。
-required_policies := {
+# 規則が名指しで読む policy と OU。宣言から消えると、その規則が黙るので、必須として列挙する。
+required_policies := statement_policies | {"inspector-scans"}
+
+# 文書が Statement を持つ policy。Inspector の policy の文書は Statement を持たない。
+statement_policies := {
 	"deny-leave-and-close", "deny-root-user", "deny-state-write", "protect-governance-roles", "deny-guardduty-stop",
 	"deny-baseline-stop", "deny-enable-region", "protect-log-vault",
 	"data-perimeter-prod-resources", "data-perimeter-org-principals", "data-perimeter-prod-principals",
 	"deny-detection-stop", "deny-unused-regions",
 }
+
+# Inspector の policy の宣言（organization-baseline/ADR-0101 決定13、security-tooling/ADR-0401 決定2）。
+inspector_decl := object.get(ob, "inspector", null)
+
+# リージョンの集合は repository-wide/ADR-0209 の写し（data.policy_plan.default_regions。正は modules/default-regions）。
+default_region_list := object.get(object.get(data.policy_plan, "default_regions", {}), "aws", null)
 
 required_ous := {"Workloads", "Prod", "PolicyStaging"}
 
@@ -42,7 +51,10 @@ target_names[root_id] := "Root"
 
 root_id_known if is_string(root_id)
 
-attachment_declared(key) if is_array(declared_targets[key])
+attachment_declared(key) if {
+	is_array(declared_targets[key])
+	count(declared_targets[key]) > 0
+}
 
 target_names[id] := name if {
 	some name, address in ou_addresses
@@ -73,7 +85,12 @@ statements(key) := lib.statements(content(key))
 # Statement の無い文書でも件数を数えられる形。statements(key) は Statement が無いと未定義になり、規則ごと黙る。
 statement_count(key) := count(lib.as_array(object.get(content(key), "Statement", [])))
 
-policy_types := {"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2"}
+policy_types := {"SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY", "DECLARATIVE_POLICY_EC2", "INSPECTOR_POLICY"}
+
+policy_changes contains c if {
+	some c in lib.changes
+	c.rc.type == "aws_organizations_policy"
+}
 
 attachment_changes contains c if {
 	some c in lib.changes
@@ -117,14 +134,43 @@ deny contains msg if {
 	is_object(object.get(data.policy_plan, "organization_baseline", null))
 	some key in required_policies
 	not attachment_declared(key)
-	msg := sprintf("[PLAN-ORG-00] 宣言の attachments に %s の付け先の並びがありません", [key])
+	msg := sprintf("[PLAN-ORG-00] 宣言の attachments に %s の付け先の空でない並びがありません", [key])
+}
+
+# 宣言の外の policy も見る。種類の決まらない policy は、種類で絞る規則のどれにも掛からない。
+deny contains msg if {
+	some c in policy_changes
+	not object.get(c.rc.change.after, "type", null) in policy_types
+	msg := sprintf("[PLAN-ORG-00] policy %s の種類が SCP・RCP・EC2 の declarative policy・Inspector の policy のどれでもないか、plan で決まりません", [c.rc.address])
 }
 
 deny contains msg if {
-	some key, address in policy_addresses
-	after(address)
-	not object.get(after(address), "type", null) in policy_types
-	msg := sprintf("[PLAN-ORG-00] policy %s の種類が SCP・RCP・EC2 の declarative policy のどれでもないか、plan で決まりません", [key])
+	is_object(object.get(data.policy_plan, "organization_baseline", null))
+	not inspector_decl_valid
+	msg := "[PLAN-ORG-00] 宣言 organization_baseline.inspector の scan_types（空でない文字列の並び）か lambda_code_unavailable_regions（文字列の並び）が無いか、形が違います"
+}
+
+deny contains msg if {
+	is_object(object.get(data.policy_plan, "organization_baseline", null))
+	not strings_nonempty(default_region_list)
+	msg := "[PLAN-ORG-00] 宣言 default_regions.aws が無いか、空か、文字列の並びではありません"
+}
+
+strings_nonempty(xs) if {
+	strings(xs)
+	count(xs) > 0
+}
+
+strings(xs) if {
+	is_array(xs)
+	every x in xs {
+		is_string(x)
+	}
+}
+
+inspector_decl_valid if {
+	strings_nonempty(inspector_decl.scan_types)
+	strings(inspector_decl.lambda_code_unavailable_regions)
 }
 
 deny contains msg if {
@@ -154,7 +200,7 @@ deny contains msg if {
 }
 
 deny contains msg if {
-	some key in required_policies
+	some key in statement_policies
 	content(key)
 	statement_count(key) == 0
 	msg := sprintf("[PLAN-ORG-00] policy %s が文を持ちません", [key])
@@ -1156,6 +1202,165 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ORG-10] アカウント %s が宣言した OU %s に置かれていないか、置き先が plan で決まりません", [env, a.ou])
 }
 
+# Inspector の有効化の policy（organization-baseline/ADR-0101 決定13。scan type とリージョンは security-tooling/ADR-0401 決定2）。
+inspector_key := "inspector-scans"
+
+inspector_changes := [c | some c in policy_changes; object.get(c.rc.change.after, "type", null) == "INSPECTOR_POLICY"]
+
+# 付けずに作った2個目の Inspector の policy は PLAN-ORG-01 に現れないので、種類で数える。入力のファイルを跨いだ同じ address も数える。
+deny contains msg if {
+	some c in inspector_changes
+	c.rc.address != object.get(policy_addresses, inspector_key, "")
+	msg := sprintf("[PLAN-ORG-13] Inspector の policy %s が、宣言の %s ではありません", [c.rc.address, inspector_key])
+}
+
+deny contains msg if {
+	policy_addresses[inspector_key]
+	count([c | some c in inspector_changes; c.rc.address == policy_addresses[inspector_key]]) != 1
+	msg := sprintf("[PLAN-ORG-13] 宣言の %s が、種類 INSPECTOR_POLICY の policy として入力にちょうど1つありません", [inspector_key])
+}
+
+enabled_policy_types := object.get(organization, "enabled_policy_types", null)
+
+deny contains msg if {
+	organization
+	not strings(enabled_policy_types)
+	msg := "[PLAN-ORG-13] 組織の enabled_policy_types が plan で決まらないか、ありません"
+}
+
+deny contains msg if {
+	strings(enabled_policy_types)
+	some c in policy_changes
+	t := object.get(c.rc.change.after, "type", null)
+	is_string(t)
+	not t in enabled_policy_types
+	msg := sprintf("[PLAN-ORG-13] policy %s の種類 %s が、組織の enabled_policy_types %v に無い", [c.rc.address, t, enabled_policy_types])
+}
+
+region_keys := {"enable_in_regions", "disable_in_regions"}
+
+code_key := "lambda_code_scanning"
+
+code_parent := "lambda_standard_scanning"
+
+inspector_doc := content(inspector_key)
+
+enablement := inspector_doc.inspector.enablement
+
+deny contains msg if {
+	inspector_doc
+	object.keys(inspector_doc) != {"inspector"}
+	msg := sprintf("[PLAN-ORG-13] %s の文書の最上位が inspector だけではありません（%v）", [inspector_key, object.keys(inspector_doc)])
+}
+
+deny contains msg if {
+	inspector_doc
+	object.keys(object.get(inspector_doc, "inspector", {})) != {"enablement"}
+	msg := sprintf("[PLAN-ORG-13] %s の文書の inspector が enablement だけを持ちません", [inspector_key])
+}
+
+deny contains msg if {
+	inspector_decl_valid
+	is_object(enablement)
+	object.keys(enablement) != {k | some k in inspector_decl.scan_types}
+	msg := sprintf("[PLAN-ORG-13] %s の scan type %v が宣言 %v と違います", [inspector_key, object.keys(enablement), inspector_decl.scan_types])
+}
+
+deny contains msg if {
+	inspector_doc
+	not is_object(enablement)
+	msg := sprintf("[PLAN-ORG-13] %s の文書の enablement が object ではありません", [inspector_key])
+}
+
+scan_entries[name] := v if {
+	some name, v in enablement
+}
+
+scan_entries[sprintf("%s.%s", [code_parent, code_key])] := v if {
+	v := enablement[code_parent][code_key]
+}
+
+wanted_keys(name) := region_keys | {code_key} if name == code_parent
+
+wanted_keys(name) := region_keys if name != code_parent
+
+deny contains msg if {
+	some name, v in scan_entries
+	not is_object(v)
+	msg := sprintf("[PLAN-ORG-13] %s の %s が object ではありません", [inspector_key, name])
+}
+
+deny contains msg if {
+	some name, v in scan_entries
+	is_object(v)
+	object.keys(v) != wanted_keys(name)
+	msg := sprintf("[PLAN-ORG-13] %s の %s の key %v が %v と違います", [inspector_key, name, object.keys(v), wanted_keys(name)])
+}
+
+deny contains msg if {
+	is_object(enablement)
+	not enablement[code_parent][code_key]
+	inspector_decl_valid
+	code_parent in inspector_decl.scan_types
+	msg := sprintf("[PLAN-ORG-13] %s に %s.%s がありません", [inspector_key, code_parent, code_key])
+}
+
+assigned(v, k) := v[k]["@@assign"] if {
+	object.keys(v[k]) == {"@@assign"}
+	strings(v[k]["@@assign"])
+}
+
+deny contains msg if {
+	some name, v in scan_entries
+	is_object(v)
+	some k in region_keys
+	not assigned(v, k)
+	msg := sprintf("[PLAN-ORG-13] %s の %s の %s が、@@assign だけの文字列の並びではありません", [inspector_key, name, k])
+}
+
+deny contains msg if {
+	some name, v in scan_entries
+	some k in region_keys
+	xs := assigned(v, k)
+	count(xs) != count({x | some x in xs})
+	msg := sprintf("[PLAN-ORG-13] %s の %s の %s に重複があります", [inspector_key, name, k])
+}
+
+deny contains msg if {
+	some name, v in scan_entries
+	xs := assigned(v, "disable_in_regions")
+	count(xs) > 0
+	msg := sprintf("[PLAN-ORG-13] %s の %s の disable_in_regions が空ではありません（%v）", [inspector_key, name, xs])
+}
+
+region_set := {r | some r in default_region_list}
+
+code_unavailable := {r | some r in inspector_decl.lambda_code_unavailable_regions}
+
+# Inspector の scan を有効にするリージョンは、委任管理者を指定する使うリージョン（security-tooling/ADR-0401 決定2、
+# repository-wide/ADR-0209 決定1・8）。写しは SCP の条件と同じ宣言 unused_regions.used_regions を読む。
+wanted_regions(name) := declared_used_regions - code_unavailable if name == sprintf("%s.%s", [code_parent, code_key])
+
+wanted_regions(name) := declared_used_regions if name != sprintf("%s.%s", [code_parent, code_key])
+
+deny contains msg if {
+	count(declared_used_regions) > 0
+	inspector_decl_valid
+	some name, v in scan_entries
+	xs := assigned(v, "enable_in_regions")
+	got := {x | some x in xs}
+	got != wanted_regions(name)
+	msg := sprintf("[PLAN-ORG-13] %s の %s の enable_in_regions が %v と違います（余分 %v、不足 %v）", [inspector_key, name, wanted_regions(name), got - wanted_regions(name), wanted_regions(name) - got])
+}
+
+deny contains msg if {
+	strings_nonempty(default_region_list)
+	inspector_decl_valid
+	extra := code_unavailable - region_set
+	count(extra) > 0
+	msg := sprintf("[PLAN-ORG-13] 宣言の lambda_code_unavailable_regions に default_regions.aws の外のリージョン %v があります", [extra])
+}
+
 # 使うリージョンの外への要求の拒否（repository-wide/ADR-0209、organization-baseline/ADR-0101）。宣言 unused_regions の
 # not_actions は AWS の例の SCP の NotAction、used_regions は使うリージョン。
 unused_regions := object.get(ob, "unused_regions", {})
@@ -1165,6 +1370,11 @@ declared_used_regions := {r | some r in lib.as_array(object.get(unused_regions, 
 declared_not_actions := {a | some a in lib.as_array(object.get(unused_regions, "not_actions", []))}
 
 unused_exception_pattern := `^arn:aws:iam::([0-9]{12}):role/([a-z0-9]+)-(security|log-archive|sandbox|dev|stg|prd)-ci-(plan|apply)$`
+
+deny contains msg if {
+	not is_object(unused_regions)
+	msg := "[PLAN-ORG-15] 宣言 unused_regions がオブジェクトではありません"
+}
 
 deny contains msg if {
 	count(declared_used_regions) == 0
@@ -1180,6 +1390,24 @@ deny contains msg if {
 	count(declared_used_regions) > 0
 	not "us-east-1" in declared_used_regions
 	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions に us-east-1 がありません"
+}
+
+# 写しは集合へ畳む前に形を見る。単値・重複・既定で有効な集合の外の値を、畳んだ集合の比較で見逃さない。
+used_region_values := object.get(unused_regions, "used_regions", null)
+
+deny contains msg if {
+	count(declared_used_regions) > 0
+	not well_formed_used_regions
+	msg := "[PLAN-ORG-15] 宣言 unused_regions.used_regions が、重複の無い文字列の並びで、default_regions.aws の内に在る形ではありません"
+}
+
+well_formed_used_regions if {
+	is_array(used_region_values)
+	every r in used_region_values {
+		is_string(r)
+		r in default_region_list
+	}
+	count({r | some r in used_region_values}) == count(used_region_values)
 }
 
 deny contains msg if {

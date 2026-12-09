@@ -359,6 +359,108 @@ func Test_moduleCount(t *testing.T) {
 	}
 }
 
+const usedMainTF = "module \"default_regions\" {\n\tsource = \"../../modules/default-regions\"\n\thome_region = data.aws_region.current.region\n}\nmodule \"r\" {\n\tsource = \"./internal/config-recorder\"\n\tregions = module.default_regions.used_by_partition[data.aws_partition.current.partition]\n}\n"
+
+func Test_usedRegions(t *testing.T) {
+	t.Parallel()
+
+	module := func(t *testing.T, src string) *hclsyntax.Block {
+		t.Helper()
+
+		for _, b := range parseBody(t, src).Blocks {
+			if b.Type == "module" && b.Labels[0] == "default_regions" {
+				return b
+			}
+		}
+
+		t.Fatal("default_regions が無い")
+
+		return nil
+	}
+
+	regions := func(region string) options {
+		o := abOptions(abFiles())
+		o.region = region
+
+		return o
+	}
+
+	cases := map[string]struct {
+		region string
+		want   []string
+	}{
+		"provider のリージョンと us-east-1 を返す":       {"ap-northeast-1", []string{"ap-northeast-1", "us-east-1"}},
+		"provider のリージョンが us-east-1 なら1つだけを返す": {"us-east-1", []string{"us-east-1"}},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := usedRegions(regions(c.region), module(t, usedMainTF), parseBody(t, abRegionsTF))
+			require.NoError(t, err)
+			assert.Equal(t, map[string][]string{"aws": c.want}, got)
+		})
+	}
+
+	t.Run("-region が既定で有効なリージョンの集合に無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := usedRegions(regions("eu-west-1"), module(t, usedMainTF), parseBody(t, abRegionsTF))
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	for name, src := range map[string]string{
+		"home_region が無ければ":          strings.Replace(usedMainTF, "\thome_region = data.aws_region.current.region\n", "", 1),
+		"home_region が literal なら":   strings.Replace(usedMainTF, "data.aws_region.current.region", `"ap-northeast-1"`, 1),
+		"home_region が別の data の参照なら": strings.Replace(usedMainTF, "data.aws_region.current.region", "data.aws_partition.current.partition", 1),
+	} {
+		t.Run(name+" errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := usedRegions(regions("ap-northeast-1"), module(t, src), parseBody(t, abRegionsTF))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+
+	for name, outputs := range map[string]string{
+		"by_partition が無ければ":   "output \"other\" {\n\tvalue = {}\n}\n",
+		"by_partition が2つなら":   abRegionsTF + abRegionsTF,
+		"by_partition が読めなければ": "output \"by_partition\" {\n\tvalue = local.x\n}\n",
+	} {
+		t.Run(name+" errDeclShape", func(t *testing.T) {
+			t.Parallel()
+
+			_, err := usedRegions(regions("ap-northeast-1"), module(t, usedMainTF), parseBody(t, outputs))
+			require.ErrorIs(t, err, errDeclShape)
+		})
+	}
+}
+
+func Test_isRegionRef(t *testing.T) {
+	t.Parallel()
+
+	for src, want := range map[string]bool{
+		"x = data.aws_region.current.region":       true,
+		"x = data.aws_region.current.name":         false,
+		"x = data.aws_partition.current.partition": false,
+		"x = var.region":                           false,
+		`x = "ap-northeast-1"`:                     false,
+	} {
+		t.Run(src, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, want, isRegionRef(parseBody(t, src).Attributes["x"]))
+		})
+	}
+
+	t.Run("属性が無ければ false", func(t *testing.T) {
+		t.Parallel()
+
+		assert.False(t, isRegionRef(nil))
+	})
+}
+
 func Test_moduleRegions(t *testing.T) {
 	t.Parallel()
 
@@ -370,6 +472,15 @@ func Test_moduleRegions(t *testing.T) {
 
 		return b
 	}
+
+	t.Run("used_by_partition を引くなら、-region と us-east-1 を返す", func(t *testing.T) {
+		t.Parallel()
+
+		body := parseBody(t, usedMainTF)
+		got, err := moduleRegions(abOptions(abFiles()), body, recorder(t, body), "regions")
+		require.NoError(t, err)
+		assert.Equal(t, map[string][]string{"aws": {"ap-northeast-1", "us-east-1"}}, got)
+	})
 
 	t.Run("regions が引く module の output から読む", func(t *testing.T) {
 		t.Parallel()
