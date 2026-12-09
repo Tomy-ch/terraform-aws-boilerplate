@@ -263,6 +263,7 @@ break-glass の user の `aws login` のセッションから、break-glass の 
 - 手元の端末の日常の profile は `<project>-read-only` の permission set で作る
 - `<project>-organization-admin` は日常の profile にしない。要る作業のときだけ AWS access portal から入り、終えたらサインアウトする
 - `<project>-terraform-plan` の profile を日常の端末に置かない。plan と apply の全文を読むときだけ、下の「plan と apply の全文を読む」の一時の profile を置き、読み終えたら消す
+- 管理アカウントの root（`make aws-login` の `tabp-bootstrap`）を日常に使わない。`make init-admin-identity`・`make plan-admin-identity` は bootstrap の段2-4 の入口で、ほかの profile では動かない。日常に plan を読むときは、CI の plan の全文を下の「plan と apply の全文を読む」で読む
 
 日常の profile は次で作る。値は AWS access portal の設定（「設定」の「AWS access portal URL」と、Identity Center の region）から取る。
 
