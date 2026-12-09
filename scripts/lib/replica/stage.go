@@ -22,6 +22,10 @@ import (
 var (
 	residentPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 
+	// IntegrationRolePattern は、検証の role（ADR-0602 決定13）の ARN の形。検証の driver と検証の入口が、fixture へ渡す前と
+	// 段を起動する前に、同じ形で確かめる。
+	IntegrationRolePattern = regexp.MustCompile(`^arn:aws[a-z-]*:iam::[0-9]{12}:role/[a-z0-9]+-sandbox-ci-integration$`)
+
 	// ErrUsage は、引数が、段の入口の形に当たらないことを表します。
 	ErrUsage = xerrors.New("使い方: <道具> <段> -decl <宣言> -run <複製の project> -work <作業> [段ごとの flag]")
 	// ErrNoChecks は、段が確かめ（OK か Fail）を1つも出さずに終えたことを表します。
@@ -69,8 +73,11 @@ func (t Tool) only(env Env, breached *atomic.Bool) Env {
 // Run が返す error の文と、Report に渡す文は、公開の面へ出す固定の文だけにし、外から来た応答や識別子を入れない（ADR-0602 決定13）。
 type Step struct {
 	Flags []string
-	Tool  Tool
-	Run   func(*Stage) error
+	// Fixture は、段が -fixture に受ける構成の directory の名前（usecases/<usecase>/tests/integration/ の下）。Flags が fixture を
+	// 持つ段だけが書く。段を起動する入口は、この名前から -fixture の値を組む。
+	Fixture string
+	Tool    Tool
+	Run     func(*Stage) error
 }
 
 // Args は、段の入口の引数。段が宣言しない flag は空文字。
@@ -258,12 +265,17 @@ func (s *Stage) FixtureTerraform(opts FixtureOpts, args ...string) ([]byte, int,
 // Run の戻り値と Report に依らず 2 にする。Run が nil を返しても、Report が Fail を
 // 出していれば 1、確かめを1つも出していなければ 2 にする。出力を env.Stdout へ書き、-work を読めたら、終了コードを作業
 // ディレクトリの results/<段> へ書く。書けなければ 2。steps に在って宣言の probes に無い段も、結果に 2 を書く（verdict が、
-// 段の名前でない結果として赤にする）。steps に無い段と、形に当たらない登録は、結果を書かずに 2 で終える（make が呼ぶ段の名前と
-// 宣言の probes の一致は、replica-test declarations が見る）。
+// 段の名前でない結果として赤にする）。steps に無い段と、形に当たらない登録は、結果を書かずに 2 で終える（検証の入口
+// scripts/replica-run は、段の登録（ListCommand）と宣言の一致を確かめてから段を起動する）。ListCommand は段ではなく、登録を
+// JSON で出す目的（listSteps）。
 //
 // error の文は、-run の字面も含めて PublicLine で検査する。文を伏せたときは、error が ErrNG でも 2 にする。Report が行を伏せた段も 2。
 // Run が返す文の条件は、Step を見よ。
 func Main(tool string, steps map[string]Step, argv []string, env Env) int {
+	if len(argv) > 0 && argv[0] == ListCommand {
+		return listSteps(tool, steps, argv[1:], env.Stdout)
+	}
+
 	var out bytes.Buffer
 
 	args, err := run(tool, steps, argv, env, &out)
@@ -320,8 +332,8 @@ func run(tool string, steps map[string]Step, argv []string, env Env, out io.Writ
 		return args, err
 	}
 
-	if registered := slices.Sorted(maps.Keys(steps)); !slices.Equal(registered, slices.Sorted(slices.Values(decl.Probes))) {
-		return args, xerrors.Wrap(ErrDeclaration, "宣言の probes が、"+tool+" の持つ段と違います")
+	if registered := slices.Sorted(maps.Keys(steps)); !slices.Equal(registered, slices.Sorted(slices.Values(decl.ProbeSteps()))) {
+		return args, xerrors.Wrap(ErrDeclaration, "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
 	}
 
 	if !decl.RunPattern().MatchString(args.Run) {
@@ -399,23 +411,16 @@ func parseArgs(tool string, steps map[string]Step, argv []string) (Args, Step, e
 	return a, step, nil
 }
 
-// registered は、binary の段の登録が形に当たるかを返します。段の名前は宣言の probes と同じ形で（結果の file の名前に使う）、
-// どの use case も名前の決まっている段と重ならず、Run を持ち、Tool は ToolTerraform か ToolAWS で、Flags は stepFlags の
-// 名前だけを持つ。
+// registered は、binary の段の登録が形に当たるかを返します。どの段も Run を持ち、Tool は ToolTerraform か ToolAWS で、名前と
+// Flags と Fixture は StepSpec.invalid に当たらない（名前は結果の file の名前に使う）。
 func registered(steps map[string]Step) bool {
 	for name, s := range steps {
-		if !probePattern.MatchString(name) || slices.Contains(commonSteps, name) || s.Run == nil {
+		if s.Run == nil || (s.Tool != ToolTerraform && s.Tool != ToolAWS) {
 			return false
 		}
 
-		if s.Tool != ToolTerraform && s.Tool != ToolAWS {
+		if (StepSpec{Name: name, Flags: s.Flags, Fixture: s.Fixture}).invalid() != "" {
 			return false
-		}
-
-		for _, f := range s.Flags {
-			if !slices.Contains(stepFlags, f) {
-				return false
-			}
 		}
 	}
 

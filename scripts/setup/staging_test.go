@@ -100,6 +100,9 @@ const (
 		data-perimeter-prod-resources = {
 			statements = [{ Sid = "DenyProdResources", Action = "*", Resource = "*" }]
 		}
+		deny-unused-regions = {
+			statements = [{ Sid = "DenyUnusedRegions", NotAction = ["iam:*", "sts:*"], Resource = "*" }]
+		}
 		deny-detection-stop = {
 			statements = [
 				{ Sid = "DenyGuardDutyChange", Action = ["guardduty:UpdateFilter"], Resource = "*" },
@@ -140,6 +143,7 @@ const (
 			"data-perimeter-prod-resources",
 			"ec2-defaults",
 			"deny-detection-stop",
+			"deny-unused-regions",
 		] : "${k}/policy-staging" => { policy = k, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } },
 		{ for p, ous in local.final_targets :
 		"${p}/policy-staging-sandbox" => { policy = p, target_id = aws_organizations_organizational_unit.top["PolicyStaging"].id } if contains(ous, "Sandbox") },
@@ -150,7 +154,7 @@ const (
 
 // emptyStagedTF は、PolicyStaging へ付ける一覧を空にした fixture。
 func emptyStagedTF() string {
-	const staged = "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t\t\"deny-detection-stop\",\n\t\t] :"
+	const staged = "{ for k in [\n\t\t\t\"deny-state-write\",\n\t\t\t\"data-perimeter-prod-resources\",\n\t\t\t\"ec2-defaults\",\n\t\t\t\"deny-detection-stop\",\n\t\t\t\"deny-unused-regions\",\n\t\t] :"
 	if strings.Count(stagingPoliciesTF, staged) != 1 {
 		panic("emptyStagedTF: stagingPoliciesTF に、試す一覧の for 式がちょうど1つ在りません")
 	}
@@ -181,12 +185,12 @@ func detectionStagedTF(t *testing.T) string {
 		ec2-defaults                   = ["Sandbox"]`)
 }
 
-// nothingStagedTF は、widenedTF から deny-detection-stop を PolicyStaging の一覧から外し、PolicyStaging で試すのが ec2-defaults
-// だけの fixture。
+// nothingStagedTF は、widenedTF から deny-detection-stop と deny-unused-regions を PolicyStaging の一覧から外し、PolicyStaging で
+// 試すのが ec2-defaults だけの fixture。
 func nothingStagedTF(t *testing.T) string {
 	t.Helper()
 
-	return replaceOnce(t, widenedTF(t), "\t\t\t\"deny-detection-stop\",\n", "")
+	return replaceOnce(t, widenedTF(t), "\t\t\t\"deny-detection-stop\",\n\t\t\t\"deny-unused-regions\",\n", "")
 }
 
 // replaceOnce は、s にただ1つ在る old を replacement に置き換える。old が無いか2つ以上在れば test を止める。
@@ -379,7 +383,7 @@ func Test_readStagingDecl(t *testing.T) {
 		t.Parallel()
 
 		d := stagingDeclOf(t, stagingPoliciesTF)
-		assert.Equal(t, []string{"deny-state-write", "data-perimeter-prod-resources", "ec2-defaults", "deny-detection-stop"}, d.staged)
+		assert.Equal(t, []string{"deny-state-write", "data-perimeter-prod-resources", "ec2-defaults", "deny-detection-stop", "deny-unused-regions"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user", "protect-governance-roles",
 		}, d.mirrored)
@@ -470,7 +474,7 @@ func Test_readStagingDecl(t *testing.T) {
 		"Sid が literal でない": {func(t *testing.T) string { return sub(t, `Sid = "DenyGuardDutyStop"`, `Sid = local.vault_prefix`) }, "deny-guardduty-stop: 文の Sid が空でない文字列の literal ではありません"},
 		"Sid が空":            {func(t *testing.T) string { return sub(t, `Sid = "DenyGuardDutyStop"`, `Sid = ""`) }, "deny-guardduty-stop: 文の Sid が空でない文字列の literal ではありません"},
 		"Sid が2つの並び":        {func(t *testing.T) string { return sub(t, `Sid = "DenyGuardDutyStop"`, `Sid = ["a", "b"]`) }, "deny-guardduty-stop: 文の Sid が空でない文字列の literal ではありません"},
-		"Action が無い":        {func(t *testing.T) string { return sub(t, `Action = ["guardduty:DeleteDetector"], `, ``) }, "DenyGuardDutyStop の Action"},
+		"Action が無い":        {func(t *testing.T) string { return sub(t, `Action = ["guardduty:DeleteDetector"], `, ``) }, "DenyGuardDutyStop が Action か NotAction"},
 		"Action が空の並び":      {func(t *testing.T) string { return sub(t, `Action = ["guardduty:DeleteDetector"]`, `Action = []`) }, "DenyGuardDutyStop の Action"},
 		"Resource が null": {func(t *testing.T) string {
 			return sub(t, `Action = ["guardduty:DeleteDetector"], Resource = "*"`, `Action = ["guardduty:DeleteDetector"], Resource = null`)
@@ -886,12 +890,20 @@ func Test_readStatement(t *testing.T) {
 	})
 
 	degenerate := map[string]string{
-		"Sid が空":           `{ Sid = "", Action = "a:B", Resource = "*" }`,
-		"Sid が2つの並び":       `{ Sid = ["A", "B"], Action = "a:B", Resource = "*" }`,
-		"Action が空の並び":     `{ Sid = "A", Action = [], Resource = "*" }`,
-		"Resource が空の並び":   `{ Sid = "A", Action = "a:B", Resource = [] }`,
-		"Resource が評価できない": `{ Sid = "A", Action = "a:B", Resource = local.nothing }`,
-		"Sid が2回書かれる":      `{ Sid = "A", Sid = "B", Action = "a:B", Resource = "*" }`,
+		"Sid が空":                    `{ Sid = "", Action = "a:B", Resource = "*" }`,
+		"Sid が2つの並び":                `{ Sid = ["A", "B"], Action = "a:B", Resource = "*" }`,
+		"Action が空の並び":              `{ Sid = "A", Action = [], Resource = "*" }`,
+		"Resource が空の並び":            `{ Sid = "A", Action = "a:B", Resource = [] }`,
+		"Resource が評価できない":          `{ Sid = "A", Action = "a:B", Resource = local.nothing }`,
+		"Sid が2回書かれる":               `{ Sid = "A", Sid = "B", Action = "a:B", Resource = "*" }`,
+		"Action も NotAction も無い":    `{ Sid = "A", Resource = "*" }`,
+		"Action と NotAction の両方を持つ": `{ Sid = "A", Action = "a:B", NotAction = "a:C", Resource = "*" }`,
+		"Action が2回で NotAction が1回": `{ Sid = "A", Action = "a:B", Action = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction が2回で Action が1回": `{ Sid = "A", Action = "a:B", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction に空の文字列":          `{ Sid = "A", NotAction = ["iam:*", ""], Resource = "*" }`,
+		"NotAction が2回":             `{ Sid = "A", NotAction = "a:C", NotAction = "a:D", Resource = "*" }`,
+		"NotAction が空の並び":           `{ Sid = "A", NotAction = [], Resource = "*" }`,
+		"NotAction が literal でない":   `{ Sid = "A", NotAction = local.p, Resource = "*" }`,
 	}
 
 	for name, src := range degenerate {
@@ -903,6 +915,15 @@ func Test_readStatement(t *testing.T) {
 		})
 	}
 
+	t.Run("NotAction の文は、拒まない Action を notActions に持ち、actions を持たない", func(t *testing.T) {
+		t.Parallel()
+
+		sid, s, err := statement(t, `{ Sid = "A", NotAction = ["iam:*", "sts:*"], Resource = "*" }`)
+		require.NoError(t, err)
+		assert.Equal(t, "A", sid)
+		assert.Equal(t, stagingStatement{notActions: []string{"iam:*", "sts:*"}, resources: []string{"*"}}, s)
+	})
+
 	t.Run("Action と Resource は文字列でも並びでも受ける", func(t *testing.T) {
 		t.Parallel()
 
@@ -910,6 +931,30 @@ func Test_readStatement(t *testing.T) {
 		assert.Equal(t, []string{"account:EnableRegion"}, d.statements["DenyEnableRegion"].actions)
 		assert.Equal(t, []string{"*"}, d.statements["DenyEnableRegion"].resources)
 	})
+}
+
+func Test_objectItemCount(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		src  string
+		want int
+	}{
+		"無い":          {`{ A = 1 }`, 0},
+		"1つ":          {`{ A = 1, B = 2 }`, 1},
+		"2つ":          {`{ B = 1, B = 2 }`, 2},
+		"object でない式": {`["B"]`, 0},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			e, d := hclsyntax.ParseExpression([]byte(c.src), "s.tf", hcl.InitialPos)
+			require.False(t, d.HasErrors())
+			assert.Equal(t, c.want, objectItemCount(e, "B"))
+		})
+	}
 }
 
 func Test_objectItem(t *testing.T) {
@@ -981,6 +1026,48 @@ func Test_stringList(t *testing.T) {
 		_, err := readStagingDecl(readFiles(stagingFiles(strings.Replace(stagingPoliciesTF, `Action = "account:EnableRegion"`, `Action = null`, 1))), testUsecase, testProject)
 		require.ErrorIs(t, err, errDeclShape)
 	})
+}
+
+func Test_stagingStatement_covers(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		s      stagingStatement
+		action string
+		want   bool
+	}{
+		"Action の一覧の glob に当たれば拒む":         {stagingStatement{actions: []string{"logs:Delete*"}}, "logs:DeleteRetentionPolicy", true},
+		"Action の一覧は大文字と小文字を区別しない":         {stagingStatement{actions: []string{"LOGS:deleteretentionpolicy"}}, "logs:DeleteRetentionPolicy", true},
+		"Action の一覧に当たらなければ拒まない":           {stagingStatement{actions: []string{"logs:Delete*"}}, "logs:DescribeLogGroups", false},
+		"NotAction の一覧に当たらなければ拒む":          {stagingStatement{notActions: []string{"iam:*", "sts:*"}}, "logs:DescribeLogGroups", true},
+		"NotAction の一覧の glob に当たれば拒まない":    {stagingStatement{notActions: []string{"iam:*", "sts:*"}}, "sts:GetCallerIdentity", false},
+		"NotAction の一覧は大文字と小文字を区別しない":      {stagingStatement{notActions: []string{"IAM:*"}}, "iam:ListRoles", false},
+		"Action も NotAction も持たない文は何も拒まない": {stagingStatement{}, "logs:DescribeLogGroups", false},
+	}
+
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, c.want, c.s.covers(c.action))
+		})
+	}
+}
+
+// 使うリージョンは provider のリージョンと us-east-1 なので、選ぶリージョンはそのどちらでもない。
+func Test_stagingNames_unusedRegion(t *testing.T) {
+	t.Parallel()
+
+	for _, region := range []string{"ap-northeast-1", "us-east-1", "us-west-2", "eu-west-1"} {
+		t.Run(region+" のとき、それとも us-east-1 とも違う既定のリージョンを返す", func(t *testing.T) {
+			t.Parallel()
+
+			got := stagingNames{region: region}.unusedRegion()
+			assert.NotEqual(t, region, got)
+			assert.NotEqual(t, "us-east-1", got)
+			assert.Contains(t, []string{"us-west-2", "us-east-2"}, got)
+		})
+	}
 }
 
 func Test_stagingNames_probeName(t *testing.T) {
@@ -1468,6 +1555,7 @@ func Test_stagingProbes(t *testing.T) {
 			{"DenyTrailAlarmChange", "cloudwatch:DeleteAlarms", "DeleteAlarms"},
 			{"DenyTrailRoleChange", "iam:DeleteRolePolicy", "DeleteRolePolicy"},
 			{"DenyGuardDutyNotificationChange", "cloudwatch:DeleteAlarms", "DeleteAlarms"},
+			{"DenyUnusedRegions", "logs:DescribeLogGroups", "DescribeLogGroups"},
 		}
 
 		got := make([][3]string, 0, len(stagingProbes))
@@ -1520,6 +1608,7 @@ func Test_stagingProbes(t *testing.T) {
 			"cloudwatch delete-alarms --alarm-names " + stagingDetectionNm,
 			"iam delete-role-policy --role-name " + stagingDetectionNm + " --policy-name tabp-staging-probe",
 			"cloudwatch delete-alarms --alarm-names " + stagingNotificationNm,
+			"logs describe-log-groups --log-group-name-prefix tabp-staging-probe",
 		}
 
 		got := make([]string, 0, len(stagingProbePlan.probes))
@@ -1753,7 +1842,7 @@ func Test_checkStagingCoverage(t *testing.T) {
 
 		d, err := readStagingDecl(os.ReadFile, filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline"), testProject)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"deny-detection-stop"}, d.staged)
+		assert.Equal(t, []string{"deny-detection-stop", "deny-unused-regions"}, d.staged)
 		assert.Equal(t, []string{
 			"data-perimeter-org-principals", "data-perimeter-prod-resources", "deny-baseline-stop", "deny-enable-region", "deny-guardduty-stop", "deny-root-user",
 			"deny-state-write", "ec2-defaults", "protect-governance-roles",
@@ -2318,8 +2407,8 @@ func Test_probeStagingPolicies(t *testing.T) {
 
 		n := stagingNamesOf(t)
 		for _, p := range fixturePlan.probes {
-			assert.Contains(t, out, "  "+p.policy+" / "+p.sid+": aws "+op(p.args(n))+"\n")
-			assert.Contains(t, out, "✅ "+p.policy+" / "+p.sid+": aws "+op(p.args(n))+": SCP の明示の拒否で拒まれた\n")
+			assert.Contains(t, out, "  "+probeLabel(p, n)+"\n")
+			assert.Contains(t, out, "✅ "+probeLabel(p, n)+": SCP の明示の拒否で拒まれた\n")
 		}
 
 		_, untestedOut, found := strings.Cut(out, "# 試さないもの\n")
@@ -2473,6 +2562,31 @@ func Test_probeStagingPolicies(t *testing.T) {
 	}
 }
 
+func Test_probeLabel(t *testing.T) {
+	t.Parallel()
+
+	p := stagingProbe{
+		policy: "p", sid: "S",
+		args: func(stagingNames) []string {
+			return []string{"logs", "describe-log-groups", "--log-group-name-prefix", "x"}
+		},
+	}
+
+	t.Run("client のリージョンで打つ要求は、policy・Sid・操作だけを出す", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "p / S: aws logs describe-log-groups", probeLabel(p, stagingNamesOf(t)))
+	})
+
+	t.Run("別のリージョンで打つ要求は、そのリージョンを添える", func(t *testing.T) {
+		t.Parallel()
+
+		rp := p
+		rp.region = func(stagingNames) string { return "us-west-2" }
+		assert.Equal(t, "p / S: aws logs describe-log-groups（us-west-2）", probeLabel(rp, stagingNamesOf(t)))
+	})
+}
+
 func Test_runStagingProbe(t *testing.T) {
 	t.Parallel()
 
@@ -2513,6 +2627,72 @@ func Test_runStagingProbe(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, result)
 		assert.Contains(t, out, "✅ p / S: aws iam delete-role-policy: SCP の明示の拒否で拒まれた")
+	})
+
+	// --region が args と client の両方から付くと、後ろの値が勝って使うリージョンで打つことになる。
+	t.Run("region を持つ要求は、そのリージョンを --region に1回だけ渡して打つ", func(t *testing.T) {
+		t.Parallel()
+
+		rp := p
+		rp.pre = func(*client, stagingNames) (string, error) { return "", nil }
+		rp.region = func(stagingNames) string { return "us-west-2" }
+		f := newFakeAWS(t, map[string]awsResult{"iam delete-role-policy --role-name r": fail(t, deniedBy(p, "service control"))})
+		out, err, result := run(t, f, rp)
+		require.NoError(t, err)
+		require.NoError(t, result)
+		assert.Contains(t, out, "✅ p / S: aws iam delete-role-policy（us-west-2）: SCP の明示の拒否で拒まれた")
+		require.Len(t, f.calls, 1)
+
+		regions := 0
+
+		for i, a := range f.calls[0] {
+			if a == "--region" {
+				regions++
+
+				assert.Equal(t, "us-west-2", f.calls[0][i+1])
+			}
+		}
+
+		assert.Equal(t, 1, regions)
+	})
+
+	// 入口が使う一覧の要求そのものを打つ。region を外す退化は、使うリージョンで打って拒まれずに通る。
+	t.Run("使うリージョンの外の試しの要求は、provider のリージョンでも us-east-1 でもないリージョンで打つ", func(t *testing.T) {
+		t.Parallel()
+
+		i := slices.IndexFunc(stagingProbePlan.probes, func(p stagingProbe) bool { return p.sid == "DenyUnusedRegions" })
+		require.GreaterOrEqual(t, i, 0)
+
+		up := stagingProbePlan.probes[i]
+
+		// provider のリージョンが、要求が選びうるリージョンと同じ場合も見る。
+		for _, home := range []string{testRegion, "us-west-2", "us-east-2", "us-east-1"} {
+			n := stagingNamesOf(t)
+			n.region = home
+			call := strings.Join(up.args(n), " ")
+			f := newFakeAWS(t, map[string]awsResult{call: fail(t, deniedBy(up, "service control"))})
+
+			var out bytes.Buffer
+
+			r := newReport(&out, "t")
+			c := testClient(f, op(up.args(n)))
+			c.region = home
+			require.NoError(t, runStagingProbe(c, r, up, n), home)
+			require.NoError(t, r.result(), home)
+			require.Len(t, f.calls, 1, home)
+
+			var regions []string
+
+			for j, a := range f.calls[0] {
+				if a == "--region" {
+					regions = append(regions, f.calls[0][j+1])
+				}
+			}
+
+			require.Len(t, regions, 1, home)
+			assert.NotEqual(t, home, regions[0], home)
+			assert.NotEqual(t, "us-east-1", regions[0], home)
+		}
 	})
 
 	t.Run("試しの要求の aws を起動できなければ、その失敗を返す", func(t *testing.T) {
@@ -2586,7 +2766,7 @@ func policyJSON(names ...string) string {
 var (
 	// PolicyStaging には、試している SCP と、最終の付け先に Sandbox を含む SCP・RCP の写しが付く。
 	stagedSCPs = policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-protect-governance-roles", "tabp-deny-guardduty-stop",
-		"tabp-deny-root-user", "tabp-deny-baseline-stop", "tabp-deny-enable-region", "tabp-deny-detection-stop") +
+		"tabp-deny-root-user", "tabp-deny-baseline-stop", "tabp-deny-enable-region", "tabp-deny-detection-stop", "tabp-deny-unused-regions") +
 		`,{"Name":"FullAWSAccess","AwsManaged":true}`
 	stagedRCPs = policyJSON("tabp-data-perimeter-org-principals") + `,{"Name":"RCPFullAWSAccess","AwsManaged":true}`
 )
@@ -2694,7 +2874,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		var out bytes.Buffer
 
-		scps := policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-deny-detection-stop") + `,{"Name":"FullAWSAccess","AwsManaged":true}`
+		scps := policyJSON("tabp-deny-state-write", "tabp-data-perimeter-prod-resources", "tabp-deny-detection-stop", "tabp-deny-unused-regions") + `,{"Name":"FullAWSAccess","AwsManaged":true}`
 		err := checkStagingPlacement(stagingOptions(policies), testClient(stagingPlacementWorld(t, "ou-staging", scps, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`)), &out)
 		require.NoError(t, err)
 		assert.Contains(t, out.String(), "最終の付け先に Sandbox を含む 0 個")

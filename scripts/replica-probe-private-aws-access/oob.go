@@ -65,18 +65,54 @@ func pickTarget(eps []endpoint, region, service, typ string) (endpoint, bool) {
 	return found[0], true
 }
 
-// owned は、ep が、複製の project が run の、この usecase の複製の tag の対を持つかを返します。
-func owned(ep endpoint, run string) bool {
-	return ep.Tags[replica.RunTagKey] == run && ep.Tags[replica.UsecaseTagKey] == usecase
+func owned(tags map[string]string, run string) bool {
+	return tags[replica.RunTagKey] == run && tags[replica.UsecaseTagKey] == usecase
+}
+
+// requireSpares は、oob-inject が endpoint へ足す、記録の予備の subnet と Route Table が、記録の VPC に属し、この run の tag の
+// 対を持ち、予備の subnet の AZ に injectService の interface 型の endpoint service が在ることを確かめます。tag の対を
+// 持たないか、その AZ に endpoint service が無ければ replica.ErrPrecondition にする。読めない応答と、別の VPC の要素は、
+// 読み取り（readSpare・readServiceZones）が replica.ErrResponse にする。
+func requireSpares(aws replica.AWSFunc, region, run string, rec replica.Record) error {
+	vpc := rec.Outputs[outVPC]
+
+	subnet, err := readSpare(aws, region, vpc, "subnet", rec.Outputs[outSubnetSpare])
+	if err != nil {
+		return err
+	}
+
+	table, err := readSpare(aws, region, vpc, "route-table", rec.Outputs[outRouteTableSpare])
+	if err != nil {
+		return err
+	}
+
+	if !owned(subnet.Tags, run) || !owned(table.Tags, run) {
+		return xerrors.Wrap(replica.ErrPrecondition, "endpoint へ足す予備の subnet と Route Table を、この run の複製と確かめられない")
+	}
+
+	zones, err := readServiceZones(aws, region, injectService)
+	if err != nil {
+		return err
+	}
+
+	if !slices.Contains(zones, subnet.Zone) {
+		return xerrors.Wrap(replica.ErrPrecondition, injectService+" の endpoint service が、予備の subnet の AZ に無い")
+	}
+
+	return nil
 }
 
 // injectedForm は、oob-inject が変えた後の、interface 型と gateway 型の対象の関連付けを返します。interface 型は、消費者の
-// 役の Security Group を1つ足し、2つ目の AZ の subnet を外す。gateway 型は、Route Table を外す。
+// 役の Security Group と予備の subnet を足し、2つ目の AZ の subnet を外す。gateway 型は、予備の Route Table を足し、宣言の
+// Route Table を外す。
 func injectedForm(rec replica.Record) (association, association) {
 	base := declared(rec, injectService)
 
-	return association{Subnets: []string{rec.Outputs[outSubnetA]}, Groups: append(slices.Clone(base.Groups), rec.Outputs[outAppGroup]), Routes: []string{}},
-		association{Subnets: []string{}, Groups: []string{}, Routes: []string{}}
+	return association{
+			Subnets: []string{rec.Outputs[outSubnetA], rec.Outputs[outSubnetSpare]},
+			Groups:  append(slices.Clone(base.Groups), rec.Outputs[outAppGroup]), Routes: []string{},
+		},
+		association{Subnets: []string{}, Groups: []string{}, Routes: []string{rec.Outputs[outRouteTableSpare]}}
 }
 
 // fileOps は、writeTargets が、ID の file を置き直すのに使う file の操作。
@@ -126,14 +162,17 @@ func oobInject(s *replica.Stage) error {
 	return inject(s, time.Sleep, hostFiles)
 }
 
-// inject は、複製の logs の interface 型の endpoint に消費者の役の Security Group を足して subnet を1つ外し、S3 の gateway 型の
-// endpoint から Route Table を外し、読み直した関連付けが変えたとおりで available であることを確かめます。読み直した2つの
-// endpoint の ID は、確かめを出す前に、作業ディレクトリへ書く（writeTargets）。書けなければ、関連付けはもう変わっているので、
-// error でなく NG にする（oob-plan と oob-restore は起動せず、複製は、検証の driver の destroy が消す）。
+// inject は、複製の logs の interface 型の endpoint に消費者の役の Security Group と予備の subnet を足して subnet を1つ外し、
+// S3 の gateway 型の endpoint に予備の Route Table を足して宣言の Route Table を外し、読み直した関連付けが変えたとおり
+// （injectedForm）で available であることを確かめます。読み直した2つの endpoint の ID は、確かめを出す前に、作業
+// ディレクトリへ書く（writeTargets）。書けなければ、関連付けはもう変わっているので、error でなく NG にする（oob-plan と
+// oob-restore は起動せず、複製は、検証の driver の destroy が消す）。
 //
 // 書き込みの前に、対象を、記録の VPC に属する endpoint の中から service と型でただ1つずつに決め、どちらも、この run の
-// tag の対を持ち、available で、関連付けが宣言どおりであることを確かめる。1つでも欠ければ、書き込まずに
-// replica.ErrPrecondition にする（ADR-0702 決定26）。1つ目の書き込みが通らなければ、2つ目を打たない。
+// tag の対を持ち、available で、関連付けが宣言どおりであることと、足す予備の subnet と Route Table が、この run の複製で、
+// 足せる AZ に在ること（requireSpares）を確かめる。1つでも欠ければ、書き込まずに replica.ErrPrecondition にする
+// （ADR-0702 決定26）。確かめの読み取りが読めない応答なら、書き込まずに replica.ErrResponse にする。1つ目の書き込みが
+// 通らなければ、2つ目を打たない。
 func inject(s *replica.Stage, sleep func(time.Duration), files fileOps) error {
 	rec, err := s.Record()
 	if err != nil {
@@ -150,21 +189,29 @@ func inject(s *replica.Stage, sleep func(time.Duration), files fileOps) error {
 	iface, okI := pickTarget(eps, region, injectService, typeInterface)
 	gw, okG := pickTarget(eps, region, gatewayService, typeGateway)
 
-	if !okI || !okG || !owned(iface, s.Args.Run) || !owned(gw, s.Args.Run) ||
+	if !okI || !okG || !owned(iface.Tags, s.Args.Run) || !owned(gw.Tags, s.Args.Run) ||
 		len(associationFaults(iface, declared(rec, injectService))) > 0 || len(associationFaults(gw, declared(rec, gatewayService))) > 0 {
 		return xerrors.Wrap(replica.ErrPrecondition, "書き込みの対象の endpoint を、この run の宣言どおりの複製と確かめられない")
+	}
+
+	if err := requireSpares(aws, region, s.Args.Run, rec); err != nil {
+		return err
 	}
 
 	tail := []string{"--region", region, "--output", "json"}
 
 	for _, w := range []struct {
-		what string
-		args []string
+		service string
+		args    []string
 	}{
-		{injectService + " の endpoint の関連付けの書き換えの要求", []string{
-			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", iface.ID, "--add-security-group-ids", rec.Outputs[outAppGroup], "--remove-subnet-ids", rec.Outputs[outSubnetC],
+		{injectService, []string{
+			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", iface.ID, "--add-security-group-ids", rec.Outputs[outAppGroup],
+			"--add-subnet-ids", rec.Outputs[outSubnetSpare], "--remove-subnet-ids", rec.Outputs[outSubnetC],
 		}},
-		{gatewayService + " の endpoint の Route Table の取り外しの要求", []string{"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", gw.ID, "--remove-route-table-ids", rec.Outputs[outRouteTable]}},
+		{gatewayService, []string{
+			"ec2", "modify-vpc-endpoint", "--vpc-endpoint-id", gw.ID,
+			"--add-route-table-ids", rec.Outputs[outRouteTableSpare], "--remove-route-table-ids", rec.Outputs[outRouteTable],
+		}},
 	} {
 		_, rej, err := replica.Try(aws, slices.Concat(w.args, tail)...)
 
@@ -172,7 +219,7 @@ func inject(s *replica.Stage, sleep func(time.Duration), files fileOps) error {
 		case err != nil:
 			return err
 		case rej != nil:
-			s.Report.Fail(w.what+"が、通らなかった", rej.Fields...)
+			s.Report.Fail(w.service+" の endpoint の関連付けの書き換えの要求が、通らなかった", rej.Fields...)
 
 			return nil
 		}
