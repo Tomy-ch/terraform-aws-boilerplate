@@ -80,18 +80,22 @@ func Test_settings(t *testing.T) {
 		}, h.aws.Calls)
 	})
 
-	t.Run("repository が1つ無ければ、どの読み取りも無いと読んで NG", func(t *testing.T) {
-		t.Parallel()
+	for name, c := range map[string]struct{ call, want string }{
+		"lifecycle policy":  {lifecycleCall(workerRepo), "❌ この run の repository の lifecycle policyが無い"},
+		"repository policy": {policyCall(workerRepo), "❌ この run の repository の repository policyが無い"},
+	} {
+		t.Run(name+"の読み取りが repository の無いことで失敗すれば、その読み取りの NG にする", func(t *testing.T) {
+			t.Parallel()
 
-		gone := cliError("RepositoryNotFoundException", "GetLifecyclePolicy")
-		h := settingsHarness(t, map[string]replicatest.Result{
-			describeCall: cliError("RepositoryNotFoundException", "DescribeRepositories"), lifecycleCall(workerRepo): gone, policyCall(workerRepo): gone,
+			h := settingsHarness(t, map[string]replicatest.Result{c.call: cliError("RepositoryNotFoundException", "Get")})
+
+			out, err, res := runStage(t, h, stageArgs("settings"), settings)
+			require.NoError(t, err)
+			require.ErrorIs(t, res, replica.ErrNG)
+			assert.Contains(t, out, c.want)
+			assert.Equal(t, 1, strings.Count(out, "❌"))
 		})
-
-		_, err, res := runStage(t, h, stageArgs("settings"), settings)
-		require.NoError(t, err)
-		require.ErrorIs(t, res, replica.ErrNG)
-	})
+	}
 
 	t.Run("記録が無ければ、aws を起動せずに前提の欠けにする", func(t *testing.T) {
 		t.Parallel()
