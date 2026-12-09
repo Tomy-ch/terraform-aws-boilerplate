@@ -23,3 +23,9 @@
 | ID | タイトル | Status |
 | --- | --- | --- |
 | [0201](0201-detection-stop-denied-by-scp.md) | 組織の検知を止める操作と隠す操作を、security の CI の apply の role の外に SCP で拒む | Accepted |
+
+### 03 構成の評価と集約
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0302](0302-organization-config-aggregator.md) | AWS Config の組織の aggregator を、provider の region に1つ置き、すべてのリージョンを集める | Accepted |
