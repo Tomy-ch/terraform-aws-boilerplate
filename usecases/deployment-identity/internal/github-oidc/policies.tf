@@ -268,8 +268,13 @@ locals {
   # 集合を持たない partition では account-baseline を plan できないので、リージョンごとの文と Deny を置かない（account-baseline/ADR-0101 決定2）。
   baseline_regions   = sort(tolist(lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([]))))
   baseline_supported = length(local.baseline_regions) > 0
-  account_arn        = "arn:${data.aws_partition.current.partition}:account::${data.aws_caller_identity.current.account_id}:account"
-  config_slr_arn     = "${local.iam_arn_prefix}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
+  # 使うリージョンの外（Config の記録を消すリージョン）。移行の間だけの権限が使う（#1024）。
+  baseline_retiring_regions = sort(tolist(setsubtract(
+    lookup(module.default_regions.by_partition, data.aws_partition.current.partition, toset([])),
+    lookup(module.default_regions.used_by_partition, data.aws_partition.current.partition, toset([])),
+  )))
+  account_arn    = "arn:${data.aws_partition.current.partition}:account::${data.aws_caller_identity.current.account_id}:account"
+  config_slr_arn = "${local.iam_arn_prefix}:role/aws-service-role/config.amazonaws.com/AWSServiceRoleForConfig"
   # CreateAnalyzer は、Access Analyzer の SLR が無ければ呼び手の権限で作る（Service Authorization Reference の依存の Action）。
   analyzer_slr_arn         = "${local.iam_arn_prefix}:role/aws-service-role/access-analyzer.amazonaws.com/AWSServiceRoleForAccessAnalyzer"
   baseline_arn_suffix      = "*:${data.aws_caller_identity.current.account_id}"
@@ -388,7 +393,7 @@ locals {
       { Sid = "DeleteAccountAlias", Effect = "Allow", Action = "iam:DeleteAccountAlias", Resource = "*" },
     ] : s if var.env == "sandbox"
   ])
-  baseline_regional_manage_statements = [
+  baseline_regional_manage_statements = concat([
     { Sid = "ManageConfigRecorders", Effect = "Allow", Action = ["config:PutConfigurationRecorder", "config:StartConfigurationRecorder"], Resource = local.config_recorder_arn },
     { Sid = "CreateAnalyzers", Effect = "Allow", Action = "access-analyzer:CreateAnalyzer", Resource = local.analyzer_arn },
     { Sid = "UpdateSsmServiceSettings", Effect = "Allow", Action = "ssm:UpdateServiceSetting", Resource = local.ssm_service_setting_arns },
@@ -397,7 +402,25 @@ locals {
     { Sid = "EnableEbsEncryptionByDefault", Effect = "Allow", Action = "ec2:EnableEbsEncryptionByDefault", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "ModifyVpcBlockPublicAccess", Effect = "Allow", Action = "ec2:ModifyVpcBlockPublicAccessOptions", Resource = "*", Condition = local.ec2_region_condition },
     { Sid = "PutEmrBlockPublicAccess", Effect = "Allow", Action = "elasticmapreduce:PutBlockPublicAccessConfiguration", Resource = "*" },
-  ]
+    ], [
+    # 使うリージョンの外の Config の記録を消す移行の間だけ（#1024）。recorder が全 env の state から消えた後に消す。
+    for s in [
+      {
+        Sid       = "RetireConfigRecorders"
+        Effect    = "Allow"
+        Action    = ["config:DeleteConfigurationRecorder", "config:StopConfigurationRecorder"]
+        Resource  = local.config_recorder_arn
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
+      },
+      {
+        Sid       = "RetireConfigDelivery"
+        Effect    = "Allow"
+        Action    = ["config:DeleteDeliveryChannel", "config:DeleteRetentionConfiguration"]
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:RequestedRegion" = local.baseline_retiring_regions } }
+      },
+    ] : s if length(local.baseline_retiring_regions) > 0
+  ])
   baseline_manage_statements = concat(local.baseline_account_manage_statements, [for s in local.baseline_regional_manage_statements : s if local.baseline_supported])
   # aws:RequestedRegion は要求が呼んだ endpoint の region で、常に要求の文脈に在る（IAM User Guide）。StringNotEquals は key が
   # 無い要求も拒む。
