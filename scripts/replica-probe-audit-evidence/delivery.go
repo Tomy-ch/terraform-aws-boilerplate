@@ -99,10 +99,10 @@ func passed(s *replica.Stage, step string) bool {
 }
 
 // awaitDelivery は、保管庫の prefix の下の版を、deliveryInterval を空けて deliveryAttempts 回まで読み、最初に見つけた
-// ログの版を返します。届かなければ errNotDelivered にする。ログの形でない版を飛ばしたときは、そのことを固定の文で出す
-// （飛ばした版しか無いまま上限に達しても、合格にはしない）。
+// ログの版を返します。届かなければ errNotDelivered にする。ログの形でない版を初めて飛ばしたときに、そのことを固定の文で
+// 1回出す（飛ばした版しか無いまま上限に達しても、合格にはしない）。
 func awaitDelivery(s *replica.Stage, c clock, bucket, region, prefix string) (deliveredVersion, error) {
-	skipped := false
+	noted := false
 
 	for i := range deliveryAttempts {
 		if i > 0 {
@@ -114,24 +114,16 @@ func awaitDelivery(s *replica.Stage, c clock, bucket, region, prefix string) (de
 			return deliveredVersion{}, err
 		}
 
-		v, n, found, err := logVersion(raw, prefix)
-		skipped = skipped || n > 0
+		v, skipped, found, err := logVersion(raw, prefix)
+		if skipped > 0 && !noted {
+			s.Report.Note(skippedNote)
 
-		if err != nil {
+			noted = true
+		}
+
+		if err != nil || found {
 			return v, err
 		}
-
-		if found {
-			if skipped {
-				s.Report.Note(skippedNote)
-			}
-
-			return v, nil
-		}
-	}
-
-	if skipped {
-		s.Report.Note(skippedNote)
 	}
 
 	return deliveredVersion{}, errNotDelivered
@@ -145,8 +137,9 @@ const logSuffix = ".json.gz"
 
 // logVersion は、list-object-versions の応答から、prefix の下の最初のログの版と、それより前に飛ばしたログの形でない
 // 版の数を返します。空の stdout と、Versions の欄が無いか空の配列の object は版が無いものとする。key が prefix と同じか
-// logSuffix で終わらない版は飛ばす。object でない応答、配列でない Versions、prefix の外の key、VersionId・LastModified の
-// 欠けたログの版は replica.ErrResponse にし、どれに当たったかを固定の文で添える。
+// logSuffix で終わらない版は、ほかの欄を読まずに飛ばす。object でない応答、配列でない Versions、object でない版、
+// 文字列でないか prefix の外の key、VersionId・LastModified の欠けたログの版は replica.ErrResponse にし、どれに
+// 当たったかを固定の文で添える。
 func logVersion(raw []byte, prefix string) (deliveredVersion, int, bool, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return deliveredVersion{}, 0, false, nil
@@ -162,38 +155,36 @@ func logVersion(raw []byte, prefix string) (deliveredVersion, int, bool, error) 
 		return deliveredVersion{}, 0, false, nil
 	}
 
-	var versions []struct {
-		Key          string          `json:"Key"`
-		VersionID    string          `json:"VersionId"`
-		LastModified json.RawMessage `json:"LastModified"`
-	}
+	var versions []map[string]json.RawMessage
 	if err := json.Unmarshal(list, &versions); err != nil || versions == nil {
-		return deliveredVersion{}, 0, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: Versions")
+		return deliveredVersion{}, 0, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: Versions が版の配列でない")
 	}
 
 	skipped := 0
 
 	for _, v := range versions {
-		if !strings.HasPrefix(v.Key, prefix) {
-			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: 版の Key が prefix の外")
+		var key string
+		if v == nil || json.Unmarshal(v["Key"], &key) != nil || !strings.HasPrefix(key, prefix) {
+			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: 版の Key が無いか prefix の外")
 		}
 
-		if v.Key == prefix || !strings.HasSuffix(v.Key, logSuffix) {
+		if key == prefix || !strings.HasSuffix(key, logSuffix) {
 			skipped++
 
 			continue
 		}
 
-		if v.VersionID == "" || v.VersionID == "null" {
+		var id string
+		if json.Unmarshal(v["VersionId"], &id) != nil || id == "" || id == "null" {
 			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: ログの版の VersionId が無いか null")
 		}
 
-		modified, err := awstime.Parse(v.LastModified)
+		modified, err := awstime.Parse(v["LastModified"])
 		if err != nil || modified.IsZero() {
 			return deliveredVersion{}, skipped, false, xerrors.Wrap(replica.ErrResponse, "s3api list-object-versions: ログの版の LastModified を読めない")
 		}
 
-		return deliveredVersion{key: v.Key, versionID: v.VersionID, modified: modified}, skipped, true, nil
+		return deliveredVersion{key: key, versionID: id, modified: modified}, skipped, true, nil
 	}
 
 	return deliveredVersion{}, skipped, false, nil
