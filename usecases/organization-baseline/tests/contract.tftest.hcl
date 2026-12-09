@@ -110,8 +110,8 @@ run "outputs" {
   }
 
   assert {
-    condition     = module.organization.delegated_admin.regions == module.default_regions.by_partition["aws"] && module.organization.delegated_admin.account_id == output.account_ids["security"]
-    error_message = "セキュリティのサービスの委任管理者が、security のアカウントに、repository-wide/ADR-0209 の集合の各リージョンで指定されていません。"
+    condition     = module.organization.delegated_admin.regions == module.default_regions.used_by_partition["aws"] && module.organization.delegated_admin.account_id == output.account_ids["security"]
+    error_message = "セキュリティのサービスの委任管理者が、security のアカウントに、repository-wide/ADR-0209 の使うリージョンの各リージョンで指定されていません。"
   }
 
   assert {
