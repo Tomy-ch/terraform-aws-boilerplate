@@ -51,7 +51,7 @@ AWS Organizations の組織と OU、SCP・RCP・declarative policy、root の資
 
 - 組織（all features。SCP・RCP・EC2 の declarative policy を有効にする）と、IAM の信頼アクセス、root の資格情報の中央管理（`RootCredentialsManagement`・`RootSessions`）
 - OU の木: Root の直下に Security・Workloads・Sandbox・PolicyStaging、Workloads の下に Prod・NonProd（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md)）
-- SCP 12個・RCP 2つ・EC2 の declarative policy 1つと、その付け先。Root には組織からの離脱とアカウントの閉鎖の拒否だけを付け、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` を直接付け、ほかの policy は、PolicyStaging で試している `deny-detection-stop` を除いて、最終の付け先に付ける。新しい policy は PolicyStaging に付けて試し、確かめた後で最終の付け先へ広げる。広げた policy とその付け先は `internal/organization/policies.tf` の `local.final_targets` が、PolicyStaging で試している policy は同じファイルの `local.attachments` の PolicyStaging の一覧が持ち、試している policy は `deny-detection-stop` だけである。最終の付け先は [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定5-7 が持ち、広げた policy は、最終の付け先に Sandbox を含むもの（試しの間の sandbox に効かせる）を除いて PolicyStaging から外す（同 決定4）。PolicyStaging に直接付く SCP は、外さない既定の `FullAWSAccess` を含めて9で、付け先ごとの上限の10（[AWS Organizations の quota](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html)）まで1つの余地がある（`internal/organization/tests/organization.tftest.hcl` の `attachments` が、すべての付け先の SCP と、外せない `RCPFullAWSAccess` を含めて5の RCP の上限を見る）。最終の付け先に Sandbox を含む SCP（決定5 の表の8つ）は広げても PolicyStaging に残るので、すべてを広げた後も PolicyStaging の SCP は `FullAWSAccess` を含めて9で、同時に試せる SCP は1つまでである
+- SCP 13個・RCP 2つ・EC2 の declarative policy 1つと、その付け先。Root には組織からの離脱とアカウントの閉鎖の拒否だけを付け、立ち上げを終えたメンバーアカウントには `deny-bootstrap-role` を直接付け、ほかの policy は、PolicyStaging で試している `deny-detection-stop` と `deny-unused-regions` を除いて、最終の付け先に付ける。新しい policy は PolicyStaging に付けて試し、確かめた後で最終の付け先へ広げる。広げた policy とその付け先は `internal/organization/policies.tf` の `local.final_targets` が、PolicyStaging で試している policy は同じファイルの `local.attachments` の PolicyStaging の一覧が持ち、試している policy は `deny-detection-stop` と `deny-unused-regions` である。最終の付け先は [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定5-7 が持ち、広げた policy は、最終の付け先に Sandbox を含むもの（試しの間の sandbox に効かせる）を除いて PolicyStaging から外す（同 決定4）。PolicyStaging に直接付く SCP は、外さない既定の `FullAWSAccess` を含めて10で、付け先ごとの上限の10（[AWS Organizations の quota](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_reference_limits.html)）に達している（`internal/organization/tests/organization.tftest.hcl` の `attachments` が、すべての付け先の SCP と、外せない `RCPFullAWSAccess` を含めて5の RCP の上限を見る）。最終の付け先に Sandbox を含む SCP（決定5 の表の8つ）は広げても PolicyStaging に残るので、すべてを広げた後も PolicyStaging の SCP は `FullAWSAccess` を含めて9で、同時に試せる SCP は1つまでである。`deny-unused-regions` は、広げる変更で文を `deny-enable-region` へ移して消すので、この数に入らない
 - 管理アカウントの break-glass の IAM user 2つ、group とその policy、break-glass の role（`AdministratorAccess`）、IAM の password policy（[organization-baseline/ADR-0201](docs/adr/0201-break-glass.md)）
 - group の policy の `aws login` の2文（同じ端末の流れの `oauth2/public-client/localhost` に限る。[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定19 の期間だけ） <!-- v1.0.0 で削除: #141 -->
 - メンバーアカウント security と log-archive（Security OU）、dev と stg（NonProd OU）、prd（Prod OU）、sandbox（Sandbox OU）。env と OU の対応表は `internal/organization/accounts.tf` の1つの local が持つ。`OrganizationAccountAccessRole`・請求情報への IAM の到達・閉じない削除は書かず、AWS と Provider の既定に任せる（Provider の Read はこの3つを state に書かないので、書くと import の後に作り直しの差分が出る）。名前は `<project>-<env>` で変えない
@@ -141,7 +141,7 @@ unsupported:
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
 
-参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08）
+参照日: 2026-11-19（break-glass の role の attachment の項は 2026-11-20、Identity Center の項と `aws login` の項は 2026-11-27、account status report の項は 2026-12-06、`deny-baseline-stop` の文を分ける項と、それが拒む access-analyzer の Action の項は 2026-12-08、`deny-unused-regions` の項は 2026-12-09）
 
 - AWS / HashiCorp が publisher の Registry module: `aws`・`aws-ia`・`hashicorp` の namespace の一覧から引いた。account status report は Registry の検索（`declarative policies`・`declarative policy`・`account status report`）で該当が無かった
 - account status report の一次資料: EC2 API Reference（`StartDeclarativePoliciesReport`・`GetDeclarativePoliciesReportSummary`・`DeclarativePoliciesReport`・`AttributeSummary`・`RegionalSummary`）、AWS Organizations User Guide「Generating the account status report for EC2 policies」、Service Authorization Reference（EC2・Organizations）
@@ -170,6 +170,8 @@ unsupported:
 - `deny-baseline-stop` を1つの SCP のまま2つの文に分け、Config の Action の文にだけ sandbox の Config の検証の role の例外を足す（[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) 決定2）。明示の Deny は1つでも当たれば Deny になるので、同じ Action を両方の文に置かない（IAM User Guide「How AWS enforcement code logic evaluates requests to allow or deny access」）。否定の演算子に並べた値は NOR で評価され、ARN の演算子は ARN を成分ごとに比べるので、アカウントの欄を ID に固定した値は、ほかのアカウントの同じ名前の role に当たらない（同「Conditions with multiple context keys or values」「IAM JSON policy elements: Condition operators」）。`aws:PrincipalArn` には role の ARN を書き、引き受けたセッションの ARN を書かない（同「AWS global condition context keys」）。Config の7つの Action の名前（Service Authorization Reference の AWS Config）。SCP の文の変更は付いているすべてのアカウントに直ちに効き、SCP は権限を与えない（AWS Organizations User Guide「Updating organization policies with AWS Organizations」「Service control policies (SCPs)」）
 - 条件キーの ARN は ID に変換されず、同じ名前で作り直した role にも当たる（IAM User Guide「AWS JSON policy elements: Principal」）。例外が role の在る無しと引き受けられる主体を見ないことを、[account-baseline/ADR-0201](../account-baseline/docs/adr/0201-baseline-settings-changed-only-by-ci-apply.md) の保証しないことに書く
 - `deny-baseline-stop` が拒む `access-analyzer:DeleteAnalyzer`・`access-analyzer:CreateArchiveRule`・`access-analyzer:UpdateArchiveRule` は、IAM の Action として載っている（Service Authorization Reference「Actions, resources, and condition keys for AWS IAM Access Analyzer」の Actions の表。service prefix は `access-analyzer`、どれも Access level は Write）
+- 使うリージョンの外への要求を拒む SCP の形（`Effect: Deny`・`NotAction` で global のサービスを外す・`Resource: "*"`・`StringNotEquals aws:RequestedRegion`・`ArnNotLike aws:PrincipalARN` の例外）と `NotAction` の一覧（aws-samples/service-control-policy-examples の `Region-controls/Deny-access-to-AWS-based-on-the-requested-AWS-region.json`、commit `d6e8a4312360`。42件を原文と照らして一致。AWS Organizations User Guide の SCP の例の頁は、この repository を案内する）。一覧は `config:*`・`kms:*`・`sts:*` を含む。それらを外す理由は原文に無い
+- AWS Control Tower の Region deny の control も、IAM・AWS Organizations などの global のサービスを外す（AWS Control Tower User Guide「Region deny」）
 
 採用しなかった知見と理由:
 
@@ -186,6 +188,8 @@ unsupported:
 - 専用の非常用アカウント（FND05-BP02）: [organization-baseline/ADR-0201](docs/adr/0201-break-glass.md)
 - `force_detach_policies`: role の削除だけに効く。role は `prevent_destroy`
 - `aws-ia/control_tower_account_factory`: AWS Control Tower を前提とする。この usecase は Control Tower を使わない
+- 使うリージョンの外への要求を拒む SCP の例の、条件の形そのまま: `sts:AssumeRoot` の特権のセッションの回復の Action を、使うリージョンの外で拒む（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定8）。`Null aws:AssumedRoot = true` を足し、下の逸脱に書く
+- 同じ例の、特権の role 1つの例外: メンバーの workload の CI の plan と apply の role を例外にする。既定で有効な全リージョンの統制を読み書きする（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md)）。break-glass の role は例外にしない（[organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md) 決定9・11）
 - Registry module を依存として使うこと: [ADR-0205](../../docs/adr/0205-module-dependency-policy.md)
 - `aws-ia/iam-identity-center` の、user と group を `aws_identitystore_*` で持つ形と、managed policy を付与ごとの `aws_ssoadmin_managed_policy_attachment` で割当の後に付ける形: [organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) の案A・案E と決定9
 - 管理アカウント専用の permission set（IAM Identity Center User Guide）: 下の逸脱
@@ -207,6 +211,7 @@ unsupported:
 | IAM Identity Center User Guide: 管理アカウント専用の permission set | [organization-baseline/ADR-0204](docs/adr/0204-identity-center-permission-sets.md) 決定10 |
 | Security Hub S3.9・S3.11・S3.7・S3.15・S3.20: account status report の Bucket のサーバーアクセスログ・イベント通知・リージョン間の複製・Object Lock・MFA delete | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定6 |
 | AWS KMS Developer Guide「Default key policy」: account status report の鍵の Key Policy のアカウントへの委任 | [organization-baseline/ADR-0102](docs/adr/0102-ec2-account-status-report.md) 決定3・6 |
+| aws-samples の SCP の例「Deny access to AWS based on the requested AWS Region」: 条件に `Null aws:AssumedRoot = true` を足し、`sts:AssumeRoot` の特権のセッションを外す | [organization-baseline/ADR-0101](docs/adr/0101-organizational-units-and-policies.md)（`deny-unused-regions` の決定。字面は別の変更） |
 
 ## 版
 
