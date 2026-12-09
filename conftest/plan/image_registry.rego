@@ -135,33 +135,37 @@ own(p) := {"repository": r, "role": role} if {
 	role := m.rc.change.after.name
 }
 
-repository_arn_matches(arn, name) if regex.match(sprintf(`^arn:aws[a-z-]*:ecr:[a-z0-9-]+:([0-9]{12}):repository/%s$`, [regex.replace(name, `[.+()\[\]{}|^$\\*?]`, `\${0}`)]), arn)
+# 文は repository に付く。Resource は ECR の User Guide の repository policy の例と同じ "*" ちょうどで、repository の ARN を
+# 置いた文書は SetRepositoryPolicy が受けない。
+repository_scoped(s) if {
+	s.Resource == "*"
+	not "NotResource" in object.keys(s)
+}
 
-account_of(arn) := split(arn, ":")[4]
-
-partition_of(arn) := split(arn, ":")[1]
-
-account_root(s, arn) if s.Principal == {"AWS": sprintf("arn:%s:iam::%s:root", [partition_of(arn), account_of(arn)])}
+# account_root は、文の Principal がアカウントの root ちょうどなら、その partition とアカウントを返します。
+account_root(s) := [m[1], m[2]] if {
+	object.keys(s.Principal) == {"AWS"}
+	is_string(s.Principal.AWS)
+	m := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):root$`, s.Principal.AWS, 1)[0]
+}
 
 denies_foreign_writes(p) if {
 	o := own(p)
 	some s in lib.statements(p.body)
 	s.Effect == "Deny"
-	is_string(s.Resource)
-	repository_arn_matches(s.Resource, o.repository.name)
-	account_root(s, s.Resource)
+	repository_scoped(s)
+	[partition, account] := account_root(s)
 	{a | some a in lib.lower_all(s.Action)} == write_actions
 	not s.NotAction
-	s.Condition == {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:%s:iam::%s:role/%s", [partition_of(s.Resource), account_of(s.Resource), o.role])}}
+	s.Condition == {"ArnNotEquals": {"aws:PrincipalArn": sprintf("arn:%s:iam::%s:role/%s", [partition, account, o.role])}}
 }
 
 denies_image_deletion(p) if {
-	o := own(p)
+	own(p)
 	some s in lib.statements(p.body)
 	s.Effect == "Deny"
-	is_string(s.Resource)
-	repository_arn_matches(s.Resource, o.repository.name)
-	account_root(s, s.Resource)
+	repository_scoped(s)
+	account_root(s)
 	"ecr:batchdeleteimage" in lib.lower_all(s.Action)
 	not s.NotAction
 	not s.Condition
