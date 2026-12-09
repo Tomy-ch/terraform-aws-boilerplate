@@ -152,6 +152,19 @@ func Test_delivery(t *testing.T) {
 		assert.Len(t, c.slept, deliveryAttempts-1)
 	})
 
+	t.Run("prefix の下にログの形でない版しか無ければ、判定できないで終え、確かめも保持を書く要求も出さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := deliveryHarness(t, map[string]replicatest.Result{listKey: {Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))}})
+
+		out, err, res := runStage(t, h, stageArgs("delivery"), delivery((&fakeClock{}).clock()))
+		require.ErrorIs(t, err, errNotDelivered)
+		require.NoError(t, res)
+		assert.NotContains(t, out, "✅")
+		assert.Contains(t, out, skippedNote)
+		assert.Len(t, h.aws.Calls, deliveryAttempts)
+	})
+
 	for name, c := range map[string]struct {
 		mode  string
 		until time.Time
@@ -277,7 +290,6 @@ func Test_delivery(t *testing.T) {
 		"版が LastModified を持たない":       {listKey, replicatest.Result{Out: versions(t, objectKey, versionID, nil)}, replica.ErrResponse, 1},
 		"版の LastModified が時刻でない":      {listKey, replicatest.Result{Out: versions(t, objectKey, versionID, "x")}, replica.ErrResponse, 1},
 		"版の Key が prefix の外":          {listKey, replicatest.Result{Out: versions(t, "AWSLogs/x.json.gz", versionID, ts)}, replica.ErrResponse, 1},
-		"版の Key が prefix そのもの":        {listKey, replicatest.Result{Out: versions(t, prefix, versionID, ts)}, replica.ErrResponse, 1},
 		"版の一覧が拒まれる":                   {listKey, identityDeny("AccessDenied", "ListObjectVersions", "s3:ListBucketVersions"), replica.ErrAWS, 1},
 		"保持の応答が JSON でない":             {retentionKey, replicatest.Result{Out: "x"}, replica.ErrResponse, 2},
 		"保持の応答が Retention を持たない":      {retentionKey, replicatest.Result{Out: "{}"}, replica.ErrResponse, 2},
@@ -375,31 +387,69 @@ func Test_passed(t *testing.T) {
 	})
 }
 
-func Test_firstVersion(t *testing.T) {
+func Test_logVersion(t *testing.T) {
 	t.Parallel()
 
 	ts := modified.Format(time.RFC3339)
+	entry := func(key, id string, lastModified any) map[string]any {
+		return map[string]any{"Key": key, "VersionId": id, "LastModified": lastModified}
+	}
+	list := func(entries ...map[string]any) string { return toJSON(t, map[string]any{"Versions": entries}) }
 
-	t.Run("prefix の下の最初の版を、最終更新の時刻と一緒に返す", func(t *testing.T) {
+	t.Run("prefix の下の最初のログの版を、最終更新の時刻と一緒に返す", func(t *testing.T) {
 		t.Parallel()
 
-		raw := toJSON(t, map[string]any{"Versions": []map[string]any{
-			{"Key": objectKey, "VersionId": versionID, "LastModified": ts}, {"Key": objectKey + "2", "VersionId": "v2", "LastModified": ts},
-		}})
-
-		v, found, err := firstVersion([]byte(raw), prefix)
+		v, skipped, found, err := logVersion([]byte(list(entry(objectKey, versionID, ts), entry(objectKey+"2.json.gz", "v2", ts))), prefix)
 		require.NoError(t, err)
 		require.True(t, found)
 		assert.Equal(t, deliveredVersion{key: objectKey, versionID: versionID, modified: modified}, v)
+		assert.Zero(t, skipped)
 	})
 
 	t.Run("最終更新が秒の数でも読む", func(t *testing.T) {
 		t.Parallel()
 
-		v, found, err := firstVersion([]byte(versions(t, objectKey, versionID, modified.Unix())), prefix)
+		v, _, found, err := logVersion([]byte(versions(t, objectKey, versionID, modified.Unix())), prefix)
 		require.NoError(t, err)
 		require.True(t, found)
 		assert.True(t, v.modified.Equal(modified))
+	})
+
+	t.Run("ログの形でない版を飛ばし、その後のログの版を返して、飛ばした数を数える", func(t *testing.T) {
+		t.Parallel()
+
+		// 飛ばす版は、VersionId と LastModified が欠けていても読めない応答にしない（ログの版だけを読む）。
+		raw := list(entry(prefix, "null", nil), entry(prefix+region+"/x.json", "", ts), entry(objectKey, versionID, ts))
+
+		v, skipped, found, err := logVersion([]byte(raw), prefix)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, versionID, v.versionID)
+		assert.Equal(t, 2, skipped)
+	})
+
+	t.Run("飛ばす版は、VersionId と LastModified の型が違っても読まない", func(t *testing.T) {
+		t.Parallel()
+
+		raw := `{"Versions":[{"Key":"` + prefix + `","VersionId":123,"LastModified":{}},` + versions(t, objectKey, versionID, ts)[len(`{"Versions":[`):]
+
+		v, skipped, found, err := logVersion([]byte(raw), prefix)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, versionID, v.versionID)
+		assert.Equal(t, 1, skipped)
+	})
+
+	t.Run("どの版もログの形でなければ、版が無いにし、合格の版を返さない", func(t *testing.T) {
+		t.Parallel()
+
+		raw := list(entry(prefix, versionID, ts), entry(prefix+region+"/", versionID, ts), entry(prefix+"x.json.gz.tmp", versionID, ts))
+
+		v, skipped, found, err := logVersion([]byte(raw), prefix)
+		require.NoError(t, err)
+		assert.False(t, found)
+		assert.Equal(t, deliveredVersion{}, v)
+		assert.Equal(t, 3, skipped)
 	})
 
 	for name, raw := range map[string]string{
@@ -408,30 +458,40 @@ func Test_firstVersion(t *testing.T) {
 		t.Run(name+"は、版が無い", func(t *testing.T) {
 			t.Parallel()
 
-			_, found, err := firstVersion([]byte(raw), prefix)
+			_, skipped, found, err := logVersion([]byte(raw), prefix)
 			require.NoError(t, err)
 			assert.False(t, found)
+			assert.Zero(t, skipped)
 		})
 	}
 
-	for name, raw := range map[string]string{
-		"JSON でない":            "x",
-		"null":                "null",
-		"配列":                  "[]",
-		"Versions が null":     `{"Versions":null}`,
-		"Versions が配列でない":     `{"Versions":{}}`,
-		"VersionId が無い":       versions(t, objectKey, "", ts),
-		"VersionId が null の語": versions(t, objectKey, "null", ts),
-		"LastModified が無い":    versions(t, objectKey, versionID, nil),
-		"LastModified が負の数":   versions(t, objectKey, versionID, -1),
-		"Key が prefix の外":     versions(t, "other/"+objectKey, versionID, ts),
-		"Key が空":              versions(t, "", versionID, ts),
+	for name, c := range map[string]struct{ raw, says string }{
+		"JSON でない":            {"x", "s3api list-object-versions"},
+		"null":                {"null", "s3api list-object-versions"},
+		"配列":                  {"[]", "s3api list-object-versions"},
+		"Versions が null":     {`{"Versions":null}`, "Versions"},
+		"Versions が配列でない":     {`{"Versions":{}}`, "Versions"},
+		"ログの版の VersionId が無い": {versions(t, objectKey, "", ts), "VersionId"},
+		"ログの版の VersionId が null の語": {versions(t, objectKey, "null", ts), "VersionId"},
+		"ログの版の LastModified が無い":    {versions(t, objectKey, versionID, nil), "LastModified"},
+		"ログの版の LastModified が負の数":   {versions(t, objectKey, versionID, -1), "LastModified"},
+		"Key が prefix の外":           {versions(t, "other/"+objectKey, versionID, ts), "prefix の外"},
+		"Key が空":                    {versions(t, "", versionID, ts), "prefix の外"},
+		"飛ばした版の後の Key が prefix の外":  {list(entry(prefix, versionID, ts), entry("other/"+objectKey, versionID, ts)), "prefix の外"},
+		"Key が文字列でない":               {`{"Versions":[{"Key":1,"VersionId":"v","LastModified":"2026-12-05T00:00:00Z"}]}`, "prefix の外"},
+		"版が object でない":             {`{"Versions":[1]}`, "Versions"},
+		"版が null":                   {`{"Versions":[null]}`, "prefix の外"},
+		"ログの版の VersionId が文字列でない":   {`{"Versions":[{"Key":"` + objectKey + `","VersionId":1,"LastModified":"2026-12-05T00:00:00Z"}]}`, "VersionId"},
 	} {
-		t.Run(name+"なら、読めない応答", func(t *testing.T) {
+		t.Run(name+"なら、読めない応答で、どの欄かを固定の文で添える", func(t *testing.T) {
 			t.Parallel()
 
-			_, found, err := firstVersion([]byte(raw), prefix)
+			_, _, found, err := logVersion([]byte(c.raw), prefix)
 			require.ErrorIs(t, err, replica.ErrResponse)
+			assert.Contains(t, err.Error(), c.says)
+			assert.NotContains(t, err.Error(), account)
+			assert.NotContains(t, err.Error(), versionID)
+			assert.NotContains(t, err.Error(), "x.json.gz")
 			assert.False(t, found)
 		})
 	}
@@ -485,6 +545,75 @@ func Test_awaitDelivery(t *testing.T) {
 		require.ErrorIs(t, err, errNotDelivered)
 		assert.Len(t, h.aws.Calls, deliveryAttempts)
 		assert.Zero(t, s.Report.Checks())
+	})
+
+	t.Run("ログの形でない版しか無いまま上限の回に達すれば、届かなかったにし、飛ばしたことを出し、確かめを出さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: {Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))}})
+		s, out := newStage(t, h, stageArgs("delivery"))
+		fc := &fakeClock{}
+
+		_, err := awaitDelivery(s, fc.clock(), vaultBucket, region, prefix)
+		require.ErrorIs(t, err, errNotDelivered)
+		assert.Len(t, h.aws.Calls, deliveryAttempts)
+		assert.Zero(t, s.Report.Checks())
+		assert.Equal(t, 1, strings.Count(out.String(), skippedNote))
+		assert.NotContains(t, out.String(), account)
+	})
+
+	t.Run("ログの形でない版を飛ばした後にログの版が届けば、それを返し、飛ばしたことを1回だけ出す", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: found})
+		h.aws.Queue[listKey] = []replicatest.Result{
+			{Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))}, {Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))},
+		}
+		s, out := newStage(t, h, stageArgs("delivery"))
+
+		v, err := awaitDelivery(s, (&fakeClock{}).clock(), vaultBucket, region, prefix)
+		require.NoError(t, err)
+		assert.Equal(t, versionID, v.versionID)
+		assert.Len(t, h.aws.Calls, 3)
+		assert.Equal(t, 1, strings.Count(out.String(), skippedNote))
+	})
+
+	for name, c := range map[string]struct {
+		next  replicatest.Result
+		want  error
+		calls int
+	}{
+		"同じ応答の後ろの版が prefix の外": {replicatest.Result{Out: toJSON(t, map[string]any{"Versions": []any{
+			map[string]any{"Key": prefix, "VersionId": versionID}, map[string]any{"Key": "other/" + objectKey, "VersionId": versionID},
+		}})}, replica.ErrResponse, 1},
+		"同じ応答の後ろの版が object でない": {replicatest.Result{Out: toJSON(t, map[string]any{"Versions": []any{map[string]any{"Key": prefix}, 1}})}, replica.ErrResponse, 1},
+		"次の読み取りが失敗する":           {replicatest.Result{Err: replica.ErrAWS}, replica.ErrAWS, 2},
+	} {
+		t.Run("ログの形でない版を飛ばした後に"+name+"なら、飛ばしたことを出してから、その失敗で返す", func(t *testing.T) {
+			t.Parallel()
+
+			h := newHarness(t, map[string]replicatest.Result{listKey: c.next})
+			if c.calls > 1 {
+				h.aws.Queue[listKey] = []replicatest.Result{{Out: versions(t, prefix, versionID, modified.Format(time.RFC3339))}}
+			}
+			s, out := newStage(t, h, stageArgs("delivery"))
+
+			_, err := awaitDelivery(s, (&fakeClock{}).clock(), vaultBucket, region, prefix)
+			require.ErrorIs(t, err, c.want)
+			assert.Len(t, h.aws.Calls, c.calls)
+			assert.Equal(t, 1, strings.Count(out.String(), skippedNote))
+		})
+	}
+
+	t.Run("ログの形でない版が無ければ、飛ばしたことを出さない", func(t *testing.T) {
+		t.Parallel()
+
+		h := newHarness(t, map[string]replicatest.Result{listKey: found})
+		s, out := newStage(t, h, stageArgs("delivery"))
+
+		_, err := awaitDelivery(s, (&fakeClock{}).clock(), vaultBucket, region, prefix)
+		require.NoError(t, err)
+		assert.NotContains(t, out.String(), skippedNote)
 	})
 
 	t.Run("読み取りが失敗すれば、待たずに返す", func(t *testing.T) {
