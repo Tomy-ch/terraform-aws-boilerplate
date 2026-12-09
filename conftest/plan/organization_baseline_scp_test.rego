@@ -555,7 +555,24 @@ test_violation_unused_regions_exceptions_other_project if {
 test_violation_unused_regions_exception_other_account if {
 	swapped := [replace(v, "818181818181:role/tabp-dev", "444444444444:role/tabp-dev") | some v in unused_exceptions]
 	docs := unused_with([{"op": "replace", "path": "/Condition/ArnNotLike/aws:PrincipalArn", "value": swapped}])
-	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外 arn:aws:iam::444444444444:role/tabp-dev-ci-plan のアカウントが、宣言の dev のアカウントの ID ではない", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	every suffix in ["plan", "apply"] {
+		fixture.has(sprintf("[PLAN-ORG-15] deny-unused-regions の例外 arn:aws:iam::444444444444:role/tabp-dev-ci-%s のアカウントが、宣言の dev のアカウントの ID ではない", [suffix]), p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": decl}
+	}
+}
+
+# 宣言のアカウントの ID が plan で決まらなければ、例外の ARN を照らせないので落とす（黙って通さない）。
+test_violation_unused_regions_exception_account_unknown if {
+	dev := "module.o.aws_organizations_account.this[\"dev\"]"
+	unknown := {"address": dev, "type": "aws_organizations_account", "change": {"actions": ["create"], "after": {"parent_id": "ou-exam-nonprodx"}, "after_unknown": {"id": true}}}
+	inp := fixture.plan(array.concat(array.concat([c | some c in base; c.address != dev], [unknown]), array.concat([policy(k, d) | some k, d in valid_docs], valid_attachments)))
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の例外 arn:aws:iam::818181818181:role/tabp-dev-ci-plan のアカウントが、宣言の dev のアカウントの ID ではないか、その ID が plan で決まりません", p.deny) with input as inp with data.policy_plan as {"organization_baseline": decl}
+}
+
+# 宣言と文の両方に同じ重複を入れても、件数と集合の要素数の違いで落とす。
+test_violation_unused_regions_not_action_duplicate_both if {
+	docs := unused_with([{"op": "add", "path": "/NotAction/-", "value": "iam:*"}])
+	d := json.patch(decl, [{"op": "add", "path": "/unused_regions/not_actions/-", "value": "iam:*"}])
+	fixture.has("[PLAN-ORG-15] deny-unused-regions の NotAction が宣言の一覧と違います", p.deny) with input as plan_with(docs, valid_attachments) with data.policy_plan as {"organization_baseline": d}
 }
 
 test_violation_unused_regions_two_statements if {

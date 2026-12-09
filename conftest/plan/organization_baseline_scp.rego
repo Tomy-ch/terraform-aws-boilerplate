@@ -1211,7 +1211,8 @@ deny contains msg if {
 # 集合の比較は重複を消すので、件数も宣言と同じことを求める。
 unused_not_actions_match(listed, got) if {
 	got == declared_not_actions
-	count(listed) == count(lib.as_array(object.get(unused_regions, "not_actions", [])))
+	count(listed) == count(got)
+	count(lib.as_array(object.get(unused_regions, "not_actions", []))) == count(declared_not_actions)
 }
 
 deny contains msg if {
@@ -1285,12 +1286,15 @@ unused_regions_exceptions(s) if {
 
 declared_account_id(env) := after(accounts[env].address).id
 
+# not の中の関数の呼び出しは not の外へ出されるので、ID が未定義のとき規則ごと黙る。比べは別の規則に置く。
+declared_account_id_is(env, id) if declared_account_id(env) == id
+
 # 例外の ARN のアカウントは、その env の宣言したアカウントの plan の ID でなければならない（名前だけでは、別のアカウントの
 # 同じ名前の role も外す）。
 deny contains msg if {
 	some s in statements("deny-unused-regions")
 	some v in lib.as_array(object.get(object.get(object.get(s, "Condition", {}), "ArnNotLike", {}), "aws:PrincipalArn", []))
 	m := regex.find_all_string_submatch_n(unused_exception_pattern, v, 1)[0]
-	not declared_account_id(m[3]) == m[1]
+	not declared_account_id_is(m[3], m[1])
 	msg := sprintf("[PLAN-ORG-15] deny-unused-regions の例外 %s のアカウントが、宣言の %s のアカウントの ID ではないか、その ID が plan で決まりません", [v, m[3]])
 }
