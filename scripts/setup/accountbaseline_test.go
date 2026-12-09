@@ -244,7 +244,11 @@ func Test_readConfigShape(t *testing.T) {
 		src, err := os.ReadFile(filepath.Join(root, "modules", "default-regions", moduleOutputsFile))
 		require.NoError(t, err)
 
-		literals := regexp.MustCompile(`"[a-z]{2}(-[a-z]+)+-[0-9]+"`).FindAllString(string(src), -1)
+		// 数えるのは by_partition の output の中の literal だけ（ほかの output も us-east-1 を書く）。
+		block := regexp.MustCompile(`(?s)output "by_partition" \{.*?\n\}`).FindString(string(src))
+		require.NotEmpty(t, block)
+
+		literals := regexp.MustCompile(`"[a-z]{2}(-[a-z]+)+-[0-9]+"`).FindAllString(block, -1)
 		require.NotEmpty(t, literals)
 
 		for _, env := range []string{"admin", "security", "log-archive", "sandbox", "dev", "stg", "prd"} {
