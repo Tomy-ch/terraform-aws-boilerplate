@@ -23,3 +23,9 @@
 | ID | タイトル | Status |
 | --- | --- | --- |
 | [0201](0201-detection-stop-denied-by-scp.md) | 組織の検知を止める操作と隠す操作を、security の CI の apply の role の外に SCP で拒む | Accepted |
+
+### 03 構成の評価と集約
+
+| ID | タイトル | Status |
+| --- | --- | --- |
+| [0301](0301-no-organization-config-rules.md) | AWS Config の組織のルールと conformance pack を配らない | Accepted |

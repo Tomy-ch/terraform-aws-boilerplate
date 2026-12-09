@@ -23,10 +23,11 @@ usecase_names := {
 		"alias": `(tfstate|tfoutput)`,
 	},
 	"audit-evidence": {},
+	"account-baseline": {},
 }
 
-# 決定24 の audit-evidence の項。
-uncleaned := {"audit-evidence"}
+# 決定24 の audit-evidence の項と、決定25（掃除の role に Config と account-baseline の複製の権限を与えない）。
+uncleaned := {"audit-evidence", "account-baseline"}
 
 in_module(a) if {
 	is_string(a)
