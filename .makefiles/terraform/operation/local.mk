@@ -14,8 +14,8 @@ TF_PLAN_LOG_DIR ?= tmp/plan
 TF_LOCAL_STATE_DIR = tmp/local
 TF_LOCAL_PROJECT := tabp
 TF_BOOTSTRAP_PROFILE := tabp-bootstrap
-# ci.mk が CI の入口ごとに上書きする。
-TF_LOCAL_PROFILE := $(TF_BOOTSTRAP_PROFILE)
+# 既定を持たない。段2-4 の入口と ci.mk の CI の入口が、入口ごとに置く。置かない入口は tf-local が -profile の空で拒む。
+TF_LOCAL_PROFILE :=
 # state の鍵の alias が無いときに init を失敗させる（fail）か、鍵を渡さずに SSE-S3 で書く（sse-s3）か。
 # sse-s3 は段2-4 で人が明示して選び、Bucket の既定が AES256 のときだけ効く（docs/setup/bootstrap.md）。
 TF_LOCAL_MISSING_STATE_KEY ?= fail
@@ -39,11 +39,13 @@ endef
 aws-login:
 	@set -eu; unset_env=$$($(call TF_LOCAL,env-unset)); env $$unset_env $(AWS_BIN) login --profile $(TF_BOOTSTRAP_PROFILE)
 
-.PHONY: init-admin-identity ## 管理アカウントの identity root を state Bucket の backend で init する（要 make aws-login）
+.PHONY: init-admin-identity ## 段2-4: 管理アカウントの identity root を state Bucket の backend で init する（要 make aws-login）
+init-admin-identity: TF_LOCAL_PROFILE := $(TF_BOOTSTRAP_PROFILE)
 init-admin-identity:
 	$(call TF_LOCAL_INIT,admin,identity)
 
-.PHONY: plan-admin-identity ## 管理アカウントの identity root を lock を取らずに plan し、出力を tmp/plan/ に残す（要 make aws-login）
+.PHONY: plan-admin-identity ## 段2-4: 管理アカウントの identity root を lock を取らずに plan し、出力を tmp/plan/ に残す（要 make aws-login）
+plan-admin-identity: TF_LOCAL_PROFILE := $(TF_BOOTSTRAP_PROFILE)
 plan-admin-identity: init-admin-identity
 	$(call TF_LOCAL_PLAN,admin,identity)
 
