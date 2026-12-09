@@ -36,6 +36,12 @@ override_resource {
 }
 
 override_resource {
+  target          = module.security_tooling.module.config_aggregator.aws_iam_role.this
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/tabp-security-sec-config-org" }
+}
+
+override_resource {
   target          = module.security_tooling.module.log_group.aws_cloudwatch_log_group.this
   override_during = plan
   values          = { arn = "arn:aws:logs:ap-northeast-1:123456789012:log-group:tabp-security-sec-cloudtrail-logs" }

@@ -85,6 +85,7 @@
 // -usecase は usecases/security-tooling）:
 //
 //	sectool-notification-check  GuardDuty の finding の通知の rule・target・dead-letter queue・鍵・alarm が在り、alarm が ALARM でない
+//	sectool-aggregator-check    Config の組織の aggregator が1つ在り、source の状態が成功で、宣言のアカウントのデータが集まっている
 //	                            ことを読み、queue の message の数と、CloudWatch に在る rule の metric の名前を出す（-usecase）
 //	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
@@ -441,6 +442,12 @@ var entries = map[string]entry{
 		terraform: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return checkFindingNotification(o, c, t.out)
+		},
+	},
+	"sectool-aggregator-check": {
+		terraform: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkAggregator(o, c, t.out)
 		},
 	},
 	"sectool-sample-findings": {

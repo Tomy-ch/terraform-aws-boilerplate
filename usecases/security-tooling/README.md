@@ -17,10 +17,11 @@
 | 組織の trail と、CloudWatch Logs への配送（Log Group・その鍵・CloudTrail が引き受ける role） | [security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) | 在る |
 | break-glass・root・`sts:AssumeRoot` の使用の metric filter と alarm（組織の trail の Log Group に置き、`ops-notification` の Topic へ送る） | [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) | 在る |
 | GuardDuty の finding の通知（provider の region の EventBridge の rule が `ops-notification` の Topic へ送る。dead-letter queue・その鍵・配送の alarm 4つ） | [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) | 在る |
+| Config の組織の aggregator（provider の region に1つ。すべてのリージョンを集める）と、Config が引き受ける role | [security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) | 在る |
 | 組織の検知を止める操作と隠す操作の拒否の中身（`organization-baseline` の SCP `deny-detection-stop`。付け先は `organization-baseline` が持つ） | [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) | 在る |
 | Inspector の scan type を、どのリージョンで有効にするかの中身（`organization-baseline` の有効化の policy `inspector-scans`。型・policy・付け先は `organization-baseline` が持つ） | [security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) | 在る（このユースケースに resource は無い） |
 
-GuardDuty の有効化と組織の設定、Config の集約、Access Analyzer（組織）、Security Hub は、このユースケースが持つ予定の範囲で、構成物を置く決定はまだ無い（#473）。Inspector の scan の設定（scan mode、deep inspection の path、ECR の再スキャンの期間、抑止の filter）は既定のままで、このユースケースは resource を置かない（[security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) 決定3）。finding は security のアカウントの Inspector に集まり、finding の通知は置いていない。GuardDuty の finding の通知は、GuardDuty の有効化を決めず、前提にもしない（detector が無ければ、rule に当たる event が無い）。これらを止める操作と隠す操作の拒否だけは、[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) が決めている。
+GuardDuty の有効化と組織の設定、Access Analyzer（組織）、Security Hub は、このユースケースが持つ予定の範囲で、構成物を置く決定はまだ無い（#473）。Inspector の scan の設定（scan mode、deep inspection の path、ECR の再スキャンの期間、抑止の filter）は既定のままで、このユースケースは resource を置かない（[security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) 決定3）。finding は security のアカウントの Inspector に集まり、finding の通知は置いていない。GuardDuty の finding の通知は、GuardDuty の有効化を決めず、前提にもしない（detector が無ければ、rule に当たる event が無い）。これらを止める操作と隠す操作の拒否だけは、[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) が決めている。
 
 ## 実行形態とネットワーク境界
 
@@ -49,6 +50,7 @@ GuardDuty の有効化と組織の設定、Config の集約、Access Analyzer（
 | 組織の trail の名前 | `<project>-organization` | `audit-evidence` の `writers.cloudtrail_organization_trail.trail_name`（Bucket Policy と Key Policy の `aws:SourceArn`）、`deployment-identity` の security の apply の role の trail の Resource、`organization-baseline` の SCP `deny-detection-stop` の trail の Resource |
 | Log Group・鍵の alias・role の名前、metric filter と alarm の名前の接頭辞 | `<project>-security-sec-cloudtrail-logs`（alias は `alias/` を付ける。filter と alarm は `-<事象>` を付ける） | `deployment-identity` の security-tooling の組（接頭辞 `<project>-security-sec-`）が、role の書き込みと boundary の配送の範囲をこの接頭辞で限る。`organization-baseline` の SCP `deny-detection-stop` が、この接頭辞の Log Group・alarm・鍵の alias・role の変更を拒む |
 | GuardDuty の finding の通知の rule の名前と、dead-letter queue・鍵の alias・alarm の名前の接頭辞 | `<project>-security-sec-guardduty`（queue は `-dlq`、alias は `alias/` と `-dlq`、alarm は `-failed`・`-dlq-sent`・`-dlq-failed`・`-success-rate` を付ける） | `organization-baseline` の SCP `deny-detection-stop` が、この名前と接頭辞の rule・alarm・queue・alias と、その alias の鍵の変更を拒む（[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定1）。`deployment-identity` の security の apply の role が、rule と queue の書き込みをこの名前に限る（deployment-identity/ADR-0201 決定13） |
+| Config の aggregator の名前と、Config が引き受ける role の名前 | `<project>-organization`、`<project>-security-sec-config-org` | `deployment-identity` の security の apply の role が、Config へ渡せる role をこの名前の1つに限る。`organization-baseline` の SCP `deny-detection-stop` が、この名前の role の変更を拒む（[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定1）。aggregator の名前を変えると、aggregator は置換になり、`PLAN-STATE-01` で赤になる |
 
 | 出力 | 使う側 |
 | --- | --- |
@@ -67,9 +69,11 @@ supported:
 - 管理イベントの読みと書きを全リージョンで記録する、組織の trail 1本（global の事象と log file validation を含む）
 - `audit-evidence` の Bucket と鍵への配信と、このユースケースの鍵で暗号化した Log Group への配送
 - provider の region の GuardDuty の finding のすべて（severity で絞らない）を、同じリージョンの `ops-notification` の Topic へ送る rule 1つと、その dead-letter queue（[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md)）
+- 組織の aggregator 1つ（provider の region。すべてのリージョンを集める）と、Config が引き受ける role（[security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md)）
 
 unsupported:
 
+- aggregator のリージョンを絞ること、アカウントを列挙する aggregator、aggregator と role の tag、aggregator のデータを読む入力と出力（同）
 - 管理アカウントとほかのメンバーアカウントの root から呼ぶこと（[security-tooling/ADR-0001](docs/adr/0001-security-account-delegated-admin.md)）
 - 組織を作らない構成（`organization-baseline` の unsupported に従う）
 - data events（[security-tooling/ADR-0101](docs/adr/0101-organization-trail.md) 決定2）。足す変更は selector の書き込みの権限も足す
@@ -91,12 +95,14 @@ unsupported:
 - 証跡の保管庫（Bucket と鍵）は `audit-evidence` が持つ
 - 通知の Topic は、security のアカウントの `ops-notification` が持つ
 - dead-letter queue の message を読むのは、入力 `dlq_reader_permission_set_name` の permission set の人である。CI の role は message を読む・消す・移す Action を持たない（deployment-identity/ADR-0201 決定13）
+- Config の委任管理者の指定は `organization-baseline` が持つ。Config の信頼アクセスは、人の手順で有効にする。aggregator のデータを読む人と CI は、まだ無い
+- aggregator を消すとき: CI の apply の role は aggregator の削除を持たない（deployment-identity/ADR-0201 決定18）。人が security の主体で消す。`deny-detection-stop` を Security の OU に付けた後は、security の CI の apply のほかの主体は消せないので、先に SCP の文を改める
 - 消すとき: CI の apply の role は trail の削除・logging の停止と、鍵の予定削除を持たない（deployment-identity/ADR-0201 決定18）。trail は管理アカウントの主体が消す（`deny-detection-stop` は、Security の OU に付いている間、security の break-glass の role にも trail の削除を拒む。[security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) 決定3）。Log Group は削除の保護を外す変更の後に消せる。鍵は、`deny-detection-stop` が Security の OU に付いているなら、その鍵の文を外す変更を昇格してから、人が予定削除する（同 決定5）。付け先は [organization-baseline/ADR-0101](../organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定5 と `usecases/organization-baseline/internal/organization/policies.tf` の `local.final_targets` が持つ。消しても、`audit-evidence` の Bucket に書かれた object は COMPLIANCE の保持の間残る
 
 ## 依存するユースケースと apply の順序
 
 - ユースケース: `audit-evidence`（log-archive のアカウント）、`ops-notification`（security のアカウント）、`organization-baseline`（委任管理者の指定、アカウントの ID の一覧の共有）、`deployment-identity`（security のアカウントの apply の role と permissions boundary）
-- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、GuardDuty の finding の通知の rule と queue の権限、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す）、CloudTrail の信頼アクセス（人の手順 3.9）
+- 先に apply が要るもの: security の identity root（trail と Log Group と role の権限、GuardDuty の finding の通知の rule と queue の権限、Config の aggregator の権限と Config への PassRole、boundary、log-archive の鍵の DescribeKey）、log-archive の workload root（`audit-evidence` の Key Policy が、trail を作る security のアカウントに alias の ARN からの DescribeKey を許す）、CloudTrail と Config の信頼アクセス（人の手順 3.9）と、Config の委任管理者の指定（管理アカウントの identity root）
 - 判断 Issue: #473（このユースケース）、#610（break-glass と root の通知）
 
 ## 検証方法
@@ -122,6 +128,7 @@ mock では検出できない故障モード:
 - EventBridge が、顧客管理の鍵の dead-letter queue へ書けること。EventBridge がその要求に載せる要求元のキーは公式の文書で決まらず、確かめる手段を持たない（[security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「保証しないこと」）
 - dead-letter queue の2つの metric の名前の綴り（`Dlq` か `DLQ` か）と、finding の無い周期の成功の割合の式の値
 - 読み手の permission set の role が、実際に message を読めること
+- 委任管理者から aggregator を作れること、Config が role を引き受けられること（信頼の条件と boundary）、集まるアカウントとリージョンの範囲、recorder の無いアカウントの状態
 - queue が、鍵の alias と Key Policy の後に作られること（queue の precondition が鍵の ARN を参照することに依る。検査は無い）
 
 ## 失敗の表
@@ -135,6 +142,9 @@ mock では検出できない故障モード:
 | alarm `<project>-security-sec-guardduty-dlq-sent` が鳴る | この rule で、Topic へ配送できずに dead-letter queue へ送られた event が、その周期に1件以上在る（どの finding かは、alarm からは分からない） | 読み手の permission set の profile で `make setup-security-tooling-dlq-read` を打ち、message の属性（失敗の理由）と時刻を読む（[`docs/setup/security-tooling.md`](../../docs/setup/security-tooling.md) の 3.3）。message は消さない。経路を直した後、その期間の finding を GuardDuty で見る（送り直しの経路は持たない） |
 | alarm `-failed` か `-success-rate` が鳴り、`-dlq-sent` が鳴らない | 配送に失敗し、event が dead-letter queue に残っていない場合が在る（再試行で届いたか、dead-letter queue へ書けなかった） | `make setup-security-tooling-notification-check` で、rule・target・queue の構成と、queue の message の数を読む（同 3.1）。`-dlq-failed` も鳴っていれば、dead-letter queue への書き込みが失敗している（原因は alarm からは分からない。Key Policy・queue policy・queue と鍵の有無を確かめる）。その期間の finding を GuardDuty で見る |
 | 人がコンソールで selector を足す | 次の Read が `GetEventSelectors` の AccessDenied で落ち、drift の検出が赤になる | selector を外す。足すなら、権限と selector を足す変更を Pull Request で入れる |
+| aggregator の最初の apply で、`PutConfigurationAggregator` が拒まれる（AWS に aggregator が無い） | role と inline policy と排他の一覧は作られ、aggregator だけが無い | CloudTrail の event history で、失敗した操作と主体を確かめる。委任の登録と信頼アクセス（`make setup-organization-baseline-delegated-admin-check`・`-service-access-check`）と、state の5つの address を照らす。IAM の反映の遅れなら、走らせ直す（Provider は Put を再試行しない）。確かめた不足だけを直す。落ちたことを理由に権限を足さない |
+| aggregator の apply で、作成の直後の読み取りが落ちる（AWS に aggregator が在り、state に無いか tainted） | security の workload root の plan は作成か置換になり、置換は `PLAN-STATE-01` で赤になる | CI が push する revert のブランチは使わない。名前・アカウント・リージョン・state を照らす。state に無ければ、名前で import する変更を入れる。tainted なら、aggregator を消さずに state から外す変更を昇格し、次に取り込み直す変更を昇格する。role と inline policy と排他の一覧は、管理から外さない（role を外す plan は、`PLAN-WRB-01` が boundary を読めずに落とす）。外す変更: `internal/config-aggregator` から aggregator の resource と出力 `name` を外し、同じ module に `removed { from = aws_config_configuration_aggregator.this` の `destroy = false` を置く。aggregator を参照するもの（その module と usecase の `aggregator.tftest.hcl` の aggregator の run、`resource_order` の3行、Policy Test の aggregator の分 = 宣言 `security_tooling.aggregator`・package `plan.security_tooling_aggregator` とそのテスト・`.makefiles/terraform/operation/ci.mk` の名前空間・`conftest/plan/README.md` の2行）を、同じ変更で外す。`stateful_protection.allow` の `security-workload` に、address `module.security_tooling.module.config_aggregator.aws_config_configuration_aggregator.this` と理由を置く。戻す変更: 外す変更を revert し、`import`（同じ address へ、aggregator の名前で）を足し、`removed` と allow を消す。この手順は、実際に通したことが無い。外す変更の plan が、aggregator の `forget` の1件だけであることを、昇格の前に見る |
+| apply は緑だが、aggregator の source の状態が失敗か、集まる範囲が足りない | 何も集まらないか、一部だけが集まる。role が7日を超えて無効なら、Config は組織のデータを消す | `make setup-security-tooling-aggregator-check` で、状態と失敗の error code と、集まった範囲を読む（[`docs/setup/security-tooling.md`](../../docs/setup/security-tooling.md) の 3.4）。role の信頼（`aws:SourceAccount` の条件）・inline policy・boundary を確かめる。Config が条件のキーを載せないと分かったら、[security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) 決定2 を改める変更を入れる（決定の変更なので、承認を得てから）。同じ変更で、信頼の文・`PLAN-SECTOOL-15` の信頼の規則・Unit Test と Rego のテストを揃える。担当と、確かめ直す期日を置く。最初の `No changes.` は、集まっていることの証明にならない |
 
 ## 保証しないもの
 
@@ -145,6 +155,7 @@ mock では検出できない故障モード:
 - trail が配信先へ実際に届くこと（実環境の観測）
 - 検知を止める操作の拒否が守らないもの（管理アカウントの主体、service-linked role、security の CI の apply の role の誤用、アカウント単位の CloudWatch Logs の policy、鍵の文の実環境での確かめ、trail の Log Group の鍵の rotation の無効化と grant の作成、GuardDuty の finding の export 先の作成・変更・削除。この usecase は export を持たない）。一覧は [security-tooling/ADR-0201](docs/adr/0201-detection-stop-denied-by-scp.md) の保証範囲が持つ
 - GuardDuty の finding の通知について: GuardDuty が有効であること、provider の region のほかのリージョンの finding の通知、EventBridge が dead-letter queue へ書けること、alarm の通知が人に届くこと（alarm は finding と同じ Topic に依る）、Topic が受け取った後の配送、経路が壊れていた間の通知の送り直し、通知がちょうど1回届くこと。一覧は [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の保証範囲が持つ
+- Config の aggregator について: 委任管理者から、いまの登録のまま作れること、Config が role を引き受けられること、集まるアカウントとリージョンの範囲、集めたデータが残ること、`deny-detection-stop` を Security の OU に付けるまでの間に、security のほかの主体が role と aggregator を変えないこと。一覧は [security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) の保証範囲が持つ
 - `audit-evidence` の trail の名前と、このユースケースの trail の名前の一致。両側を `<project>-organization` に固定するテストはそれぞれに在るが、2つの root の plan を突き合わせる検査は無い
 
 ## 公式実装の参照（[ADR-0206](../../docs/adr/0206-official-implementations-as-reference.md) 決定7・8）
@@ -156,6 +167,7 @@ mock では検出できない故障モード:
 - GuardDuty の finding の通知（参照日: 2026-12-08）: GuardDuty User Guide（[Processing GuardDuty findings with Amazon EventBridge](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings_eventbridge.html)、[Getting started with GuardDuty](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_settingup.html)）、Amazon EventBridge User Guide（[Using dead-letter queues to process undelivered events](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html)、[Troubleshooting Amazon EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html)、[Monitoring Amazon EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-monitoring.html)）、Amazon SQS Developer Guide（[Key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html)）。AWS Provider 6.73.0 の `aws_cloudwatch_event_rule`・`aws_cloudwatch_event_target`・`aws_sqs_queue`・`aws_sqs_queue_policy`・`aws_cloudwatch_metric_alarm` の schema（`terraform validate` で引数の名前を確かめた）
 - AWS Config のルールと conformance pack（参照日: 2026-12-08）: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)と、[その checklist](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/checklist.html)、AWS Config の FAQ
 - Inspector の有効化（参照日: 2026-12-09）: AWS Organizations User Guide（[Amazon Inspector policies](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_inspector.html)、[Amazon Inspector policy syntax and examples](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_inspector_syntax.html)）、Amazon Inspector User Guide（[Managing multiple accounts in Amazon Inspector with AWS Organizations](https://docs.aws.amazon.com/inspector/latest/user/managing-multiple-accounts.html)、[Understanding the delegated administrator account and member account in Amazon Inspector](https://docs.aws.amazon.com/inspector/latest/user/admin-member-relationship.html)、[Regions and endpoints](https://docs.aws.amazon.com/inspector/latest/user/inspector_regions.html)）、[AWS SRA の checklist](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/checklist.html) の Amazon Inspector の行
+- Config の組織の aggregator（参照日: 2026-12-08・09）: [AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)と、[その checklist](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/checklist.html)、AWS Config Developer Guide（[aggregator を作る](https://docs.aws.amazon.com/config/latest/developerguide/aggregated-create.html)、[集約の困ったとき](https://docs.aws.amazon.com/config/latest/developerguide/aggregate-data-troubleshooting.html)）、AWS Config API Reference の `PutConfigurationAggregator`、[AWS managed policy reference の `AWSConfigRoleForOrganizations`](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSConfigRoleForOrganizations.html)、[Service Authorization Reference の AWS Config](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsconfig.html)。AWS Provider 6.73.0 の `aws_config_configuration_aggregator` の文書と `internal/service/configservice/configuration_aggregator.go`（作成と更新は Put の後に Describe。`name` の変更と、source の block を無い状態から足す変更（組織の source とアカウントの source の切り替え）が置換になる。再試行と待ちは無い）
 
 採用した知見:
 
@@ -165,6 +177,7 @@ mock では検出できない故障モード:
 - 組織の trail を作る主体の最小権限のうち、組織と CloudTrail の service-linked role の読み（CloudTrail User Guide「Prepare for creating a trail for your organization」）
 - Log Group ごとに別の鍵（CloudWatch Logs User Guide）
 - root の使用の metric filter と alarm（Security Hub CloudWatch.1。#610）
+- 組織の aggregator を委任管理者（Security Tooling）に置き、すべてのリージョンを集める（SRA と、その checklist）。Config に、組織の読み取りの role を渡す。権限は、CLI の手順が示す4つの Action（Config Developer Guide）
 - GuardDuty の finding を EventBridge の rule で SNS の Topic へ送る形と、event pattern（`source` と `detail-type`）（GuardDuty User Guide）
 - target の dead-letter queue を、rule と同じリージョンの標準の queue に置き、queue policy で要求元を rule の ARN に限る（EventBridge User Guide）
 - 暗号化した queue には顧客管理の鍵を使い、EventBridge に `kms:Decrypt`・`kms:GenerateDataKey` を許す（EventBridge User Guide「Troubleshooting」）。サービスの主体の文を `aws:SourceArn` か `aws:SourceAccount` で限る（SQS Developer Guide）
@@ -176,10 +189,12 @@ mock では検出できない故障モード:
 - Security Hub CloudWatch.2-14 の metric filter と alarm: [security-tooling/ADR-0102](docs/adr/0102-break-glass-and-root-usage-alarms.md) の「公式推奨からの逸脱」
 - GuardDuty の finding の通知を、見張るリージョンごとに置くこと: [security-tooling/ADR-0103](docs/adr/0103-guardduty-finding-notification.md) の「公式推奨からの逸脱」
 - 共通の組織の Config のルールと、conformance pack の一様な配布（SRA と、その checklist）: [security-tooling/ADR-0301](docs/adr/0301-no-organization-config-rules.md) の「公式推奨からの逸脱」
+- aggregator の role に AWS の managed policy `AWSConfigRoleForOrganizations` を付けること（Config Developer Guide のコンソールの手順）と、同じ4つの Action の customer managed policy を作って付けること（同 CLI の手順）: 同じ4つの Action を inline policy に持つ。AWS の managed policy は使わず（[ADR-0301](../../docs/adr/0301-least-privilege-policy.md) 決定10）、security の CI の apply の role は policy を付ける権限を持たない（[security-tooling/ADR-0302](docs/adr/0302-organization-config-aggregator.md) 決定3）
+- aggregator の role の信頼の例（条件を持たない。Config Developer Guide の CLI の例と、Provider の例）: 信頼を `aws:SourceAccount` でこのアカウントに限る。Config がこのキーを載せることは、文書で決まらない（同 決定2）
+- Provider の文書の「組織の source は管理アカウントでサインインして作る」: AWS の API リファレンスは委任管理者を認める。AWS の文書に従う
 - Code Security と AMI の scan、提供の無いリージョンの Lambda code scanning（AWS SRA の checklist）: [security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) の「公式推奨からの逸脱」
 - 委任管理者の組織の設定（新しいアカウントの自動の有効化）だけで有効にする方式: [security-tooling/ADR-0401](docs/adr/0401-inspector-scan-types-by-organizations-policy.md) の案A・案B
 - `ALL_SUPPORTED` で書くこと（syntax の頁）: 委任管理者の指定の無いリージョンと、将来のリージョンまで宣言する（organization-baseline/ADR-0101 決定13）
-
 - EventBridge の鍵の文の例（Condition を持たない）: 要求元を限らない Allow は `PLAN-KMS-05` が拒む。アカウントで限る文と、rule と queue の ARN で限る文の2つを置く。EventBridge がどちらのキーを載せるかは文書で決まらない
 - dead-letter queue の送り直し（Lambda か SQS の消費者）: どちらも message を消す。SCP と CI の role の権限が、message の削除を持たない
 - CloudTrail の role の例の log stream の名前（`<account>_CloudTrail_<region>*` と `<o-id>_*`）: 委任管理者の配置での名前が文書に無い。Log Group 1つの `log-stream:*` に限る。名前が分かったら、その形に狭める

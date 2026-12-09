@@ -27,6 +27,11 @@ override_resource {
   values = { arn = "arn:aws:iam::123456789012:role/t4bp-security-sec-cloudtrail-logs" }
 }
 
+override_resource {
+  target = module.config_aggregator.aws_iam_role.this
+  values = { arn = "arn:aws:iam::123456789012:role/t4bp-security-sec-config-org" }
+}
+
 # 作成後の Log Group の arn は、API が返す形（:* を除く）にする。
 override_resource {
   target = module.log_group.aws_cloudwatch_log_group.this
