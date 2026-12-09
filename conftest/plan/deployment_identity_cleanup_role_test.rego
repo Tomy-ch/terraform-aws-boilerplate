@@ -910,3 +910,11 @@ test_violation_single_usecase_missing if {
 		fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases(object.remove(decl.replica_usecases, [u]))))
 	}
 }
+
+# 常駐の schedule を守る Deny は、3つの形を全部持つ（1つずつ欠かせない）。
+test_violation_ops_schedule_denial_form_dropped if {
+	every dropped in schedule_denial.Resource {
+		x := object.union(schedule_denial, {"Resource": [r | some r in schedule_denial.Resource; r != dropped]})
+		only_ops_resident_missing(messages_for(input_with(replaced(valid, "DenyResidentSchedules", x))), "schedule")
+	}
+}

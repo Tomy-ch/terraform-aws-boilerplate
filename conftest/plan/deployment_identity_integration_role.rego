@@ -83,36 +83,13 @@ denials := [s | some s in statements; s.Effect == "Deny"]
 
 inline_allows := [s | some s in statements; s.Effect == "Allow"]
 
-# us-east-1 に資源を置く usecase。aws の partition の外では、頁を持たない（repository-wide/ADR-0208 決定5）。
-aws_only := {"ops-notification"}
-
-placed(u) if not u in aws_only
-
-placed(u) if {
-	u in aws_only
-	partition == "aws"
-}
-
 # 宣言の頁（usecase・頁の番号・address）。頁は plan の customer managed policy の文書。
-declared := [{"usecase": u, "index": i, "address": a} |
+pages := [{"usecase": u, "index": i, "address": a} |
 	is_object(usecases)
 	some u, c in usecases
 	some i, a in object.get(c, "integration_policies", [])
 	in_module(a)
 ]
-
-# この instance が持つはずの頁。
-pages := [pg | some pg in declared; placed(pg.usecase)]
-
-# aws の partition の外の instance に、us-east-1 に資源を置く usecase の頁が在れば、その partition に無い region の権限を持つ。
-deny contains msg if {
-	active
-	role_arn_shaped
-	some pg in declared
-	not placed(pg.usecase)
-	after(pg.address)
-	msg := sprintf("[PLAN-INTEG-09] %s: usecase %s の頁は、aws の partition の instance にだけ置きます（us-east-1 に資源を置く usecase）。この instance の partition は %s です", [pg.address, pg.usecase, partition])
-}
 
 page_statements(a) := [s | some r in docs(a, "aws_iam_policy"); some s in lib.statements(r.body)]
 
@@ -569,43 +546,52 @@ page_expected("audit-evidence", 1, prefix) := ({
 # usecase は、provider のリージョンと us-east-1 に資源を置く。
 ops_east := "us-east-1"
 
-ops_regions := [region, ops_east] if region != ops_east
+# us-east-1 は aws の partition の region。ほかの partition の instance は、us-east-1 の文と Resource を持たない（repository-wide/ADR-0208 決定5）。
+ops_east_regions := [ops_east] if partition == "aws"
 
-ops_regions := [ops_east] if region == ops_east
+ops_east_regions := [] if partition != "aws"
+
+ops_regions := array.concat([region], [r | some r in ops_east_regions; r != region])
 
 ops_list_regions := {"StringEquals": {"aws:RequestedRegion": ops_regions}}
 
-page_expected("ops-notification", 0, prefix) := {
+# provider のリージョンの ARN と、us-east-1 を持つ partition では us-east-1 の ARN。
+ops_arns(regional, east) := array.concat([regional], [east | some _ in ops_east_regions])
+
+page_expected("ops-notification", 0, prefix) := ({
 	statement(
 		["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"],
-		[sprintf("arn:%s:sns:%s:%s:%s-notification", [partition, region, account, name]), sprintf("arn:%s:sns:%s:%s:%s-notification-us-east-1", [partition, ops_east, account, name])],
+		ops_arns(sprintf("arn:%s:sns:%s:%s:%s-notification", [partition, region, account, name]), sprintf("arn:%s:sns:%s:%s:%s-notification-us-east-1", [partition, ops_east, account, name])),
 		{},
 	),
-	statement(["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"], [east_key], {}),
-	statement(["kms:DescribeKey", "kms:ListResourceTags"], [east_key], {}),
 	statement(
 		["kms:CreateAlias", "kms:DeleteAlias"],
-		[
-			sprintf("arn:%s:kms:%s:%s:alias/%s-notification", [partition, region, account, name]),
-			sprintf("arn:%s:kms:%s:%s:alias/%s-notification-us-east-1", [partition, ops_east, account, name]),
-			key_arn, east_key,
-		],
+		array.concat(
+			ops_arns(sprintf("arn:%s:kms:%s:%s:alias/%s-notification", [partition, region, account, name]), sprintf("arn:%s:kms:%s:%s:alias/%s-notification-us-east-1", [partition, ops_east, account, name])),
+			ops_arns(key_arn, east_key),
+		),
 		{},
 	),
 	statement(
 		["scheduler:CreateScheduleGroup", "scheduler:DeleteScheduleGroup", "scheduler:GetScheduleGroup", "scheduler:ListTagsForResource", "scheduler:TagResource"],
-		[sprintf("arn:%s:scheduler:%s:%s:schedule-group/%s-heartbeat", [partition, region, account, name]), sprintf("arn:%s:scheduler:%s:%s:schedule-group/%s-us-east-1", [partition, ops_east, account, name])],
+		ops_arns(sprintf("arn:%s:scheduler:%s:%s:schedule-group/%s-heartbeat", [partition, region, account, name]), sprintf("arn:%s:scheduler:%s:%s:schedule-group/%s-us-east-1", [partition, ops_east, account, name])),
 		{},
 	),
 	statement(
 		["scheduler:CreateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"],
-		[
+		ops_arns(
 			sprintf("arn:%s:scheduler:%s:%s:schedule/%s-heartbeat/%s-heartbeat", [partition, region, account, name, name]),
 			sprintf("arn:%s:scheduler:%s:%s:schedule/%s-us-east-1/%s-us-east-1", [partition, ops_east, account, name, name]),
-		],
+		),
 		{},
 	),
-} | {statement([a], ["*"], ops_list_regions) | some a in ["sns:ListTopics", "sns:ListSubscriptions", "scheduler:ListScheduleGroups", "scheduler:ListSchedules"]} if {
+} | {statement([a], ["*"], ops_list_regions) | some a in ["sns:ListTopics", "sns:ListSubscriptions", "scheduler:ListScheduleGroups", "scheduler:ListSchedules"]}) | {s |
+	some _ in ops_east_regions
+	some s in [
+		statement(["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"], [east_key], {}),
+		statement(["kms:DescribeKey", "kms:ListResourceTags"], [east_key], {}),
+	]
+} if {
 	name := sprintf("%s*-%s-ops", [prefix, cfg.env])
 	east_key := sprintf("arn:%s:kms:%s:%s:key/*", [partition, ops_east, account])
 }

@@ -701,30 +701,52 @@ test_violation_policy_in_other_region_than_state if {
 	fixture.has(missing_message_08, msgs)
 }
 
-# aws の partition の外の instance は、us-east-1 に資源を置く usecase（ops-notification）の頁を持たない。
-audit_pages_and_attachments := [page(0, page_1), page(1, page_2), attachment(0, integration_name), attachment(1, integration_name), change(sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"%s\"]", [prefix, integration_name]), "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name, "policy_arns": page_arns})]
+# aws の partition の外の instance の ops-notification の頁は、us-east-1 の文と Resource を持たない（repository-wide/ADR-0208 決定5）。
+ops_east_sids := {"ManageOpsReplicaEastKeys", "ReadOpsReplicaEastKeys"}
+
+ops_without_east(statements) := [json.unmarshal(replace(json.marshal(ops_regional(st)), `["ap-northeast-1","us-east-1"]`, `["ap-northeast-1"]`)) |
+	some st in statements
+	not st.Sid in ops_east_sids
+]
+
+ops_regional(st) := object.union(st, {"Resource": [r | some r in st.Resource; not contains(r, ":us-east-1:")]}) if is_array(st.Resource)
+
+ops_regional(st) := st if not is_array(st.Resource)
+
+audit_pages_and_attachments := [page(0, page_1), page(1, page_2), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns)]
+
+outside_aws(first, partition) := in_partition(fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(0, first), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1)]))), partition)
 
 test_pass_other_partition if {
 	every partition in ["aws-cn", "aws-us-gov"] {
-		count(messages_for(in_partition(fixture.plan(array.concat(base(valid), audit_pages_and_attachments)), partition))) == 0
+		count(messages_for(outside_aws(ops_without_east(ops_page_1), partition))) == 0
 	}
 }
 
-test_violation_ops_pages_outside_aws_partition if {
+# aws の外の instance の頁が、us-east-1 の文か Resource を持てば、一覧の文と違う。
+test_violation_ops_east_statements_outside_aws_partition if {
 	every partition in ["aws-cn", "aws-us-gov"] {
-		msgs := messages_for(in_partition(input_with(valid), partition))
-		every a in ops_addresses {
-			fixture.has(sprintf("[PLAN-INTEG-09] %s: usecase ops-notification の頁は、aws の partition の instance にだけ置きます", [a]), msgs)
-		}
+		msgs := messages_for(outside_aws(ops_page_1, partition))
+		fixture.has(ops_page_message("07", 0), msgs)
+		fixture.has(ops_page_message("08", 0), msgs)
 	}
+	# us-east-1 の鍵の文を1つ残しただけでも落ちる。
+	east_key := in_partition([st | some st in ops_page_1; st.Sid == "ReadOpsReplicaEastKeys"], "aws-us-gov")
+	msgs := messages_for(in_partition(fixture.plan(array.concat(base(valid), array.concat(audit_pages_and_attachments, [ops_page(0, array.concat(ops_without_east(ops_page_1), east_key)), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1)]))), "aws-us-gov"))
+	fixture.has(ops_page_message("07", 0), msgs)
 }
 
-# aws の partition の instance は、頁を欠かせない。
-test_violation_ops_pages_missing_in_aws_partition if {
-	msgs := messages_for(fixture.plan(array.concat(base(valid), audit_pages_and_attachments)))
-	every a in ops_addresses {
-		fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [a]), msgs)
-	}
+# aws の外の instance でも、頁の文を inline policy へ置けば、一覧の外の文として落ちる。
+test_violation_ops_statement_inline_outside_aws_partition if {
+	inp := in_partition(fixture.plan(array.concat(base(array.concat(valid, [ops_attach])), array.concat(audit_pages_and_attachments, [ops_page(0, ops_without_east(ops_page_1)), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1)]))), "aws-us-gov")
+	fixture.has(listed_message("AttachOpsReplicaChatPolicy"), messages_for(inp))
+}
+
+# aws の partition の instance は、us-east-1 の文と Resource を欠かせない。
+test_violation_ops_east_statements_missing_in_aws_partition if {
+	msgs := messages_for(ops_input(ops_without_east(ops_page_1), ops_page_2))
+	fixture.has(ops_page_message("07", 0), msgs)
+	fixture.has(ops_page_message("08", 0), msgs)
 }
 
 usecase_message(u) := sprintf("[PLAN-INTEG-00] %s: usecase %s の、決定23 の文の一覧がありません", [policy_address, u])

@@ -710,8 +710,8 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.replica) == 2 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
-    error_message = "境界の入力で、usecase ごとの器が2枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
+    condition     = length(aws_iam_policy.replica) == 4 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
+    error_message = "境界の入力で、usecase ごとの器が4枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
   }
 
   assert {
@@ -725,19 +725,59 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 2
-    error_message = "検証の role の managed policy が、器の2枚ではありません（決定21 の上限は 10 枚）。"
+    condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 4
+    error_message = "検証の role の managed policy が、器の4枚ではありません（決定21 の上限は 10 枚）。"
   }
 
-  # us-east-1 に資源を置くのは aws の partition だけ（repository-wide/ADR-0208 決定5）。ほかの partition には、ops-notification の頁も、
-  # us-east-1 を名指す文も作らない。常駐を守る Deny は、partition に依らず置く。
+  # us-east-1 は aws の partition の region（repository-wide/ADR-0208 決定5）。ほかの partition の instance は、頁の集合は同じで、
+  # us-east-1 の文と Resource を持たない。常駐を守る Deny は、partition に依らず置く。
   assert {
     condition = (
-      toset(keys(aws_iam_policy.replica)) == toset(["integration-audit-evidence", "integration-audit-evidence-2"]) &&
-      alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "us-east-1") && !strcontains(p.policy, "chatbot:") && !strcontains(p.policy, "scheduler:")]) &&
+      alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "us-east-1")]) &&
       alltrue([for role in ["integration", "cleanup"] : !strcontains(aws_iam_role_policy.this[role].policy, "us-east-1")])
     )
-    error_message = "aws の partition の外の instance に、ops-notification の頁か、us-east-1 を名指す文が在ります。"
+    error_message = "aws の partition の外の instance の policy に、us-east-1 を名指す文が在ります。"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement == [
+      {
+        Sid      = "ManageOpsReplicaTopics"
+        Effect   = "Allow"
+        Action   = ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]
+        Resource = ["arn:aws-us-gov:sns:us-isof-south-1:123456789012:iton*-sandbox-ops-notification"]
+      },
+      { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-isof-south-1"] } } },
+      { Sid = "SnsListSubscriptions", Effect = "Allow", Action = "sns:ListSubscriptions", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-isof-south-1"] } } },
+      {
+        Sid      = "ManageOpsReplicaKeyAliases"
+        Effect   = "Allow"
+        Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
+        Resource = ["arn:aws-us-gov:kms:us-isof-south-1:123456789012:alias/iton*-sandbox-ops-notification", "arn:aws-us-gov:kms:us-isof-south-1:123456789012:key/*"]
+      },
+      {
+        Sid      = "ManageOpsReplicaScheduleGroups"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateScheduleGroup", "scheduler:DeleteScheduleGroup", "scheduler:GetScheduleGroup", "scheduler:ListTagsForResource", "scheduler:TagResource"]
+        Resource = ["arn:aws-us-gov:scheduler:us-isof-south-1:123456789012:schedule-group/iton*-sandbox-ops-heartbeat"]
+      },
+      {
+        Sid      = "ManageOpsReplicaSchedules"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"]
+        Resource = ["arn:aws-us-gov:scheduler:us-isof-south-1:123456789012:schedule/iton*-sandbox-ops-heartbeat/iton*-sandbox-ops-heartbeat"]
+      },
+      { Sid = "SchedulerListScheduleGroups", Effect = "Allow", Action = "scheduler:ListScheduleGroups", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-isof-south-1"] } } },
+      { Sid = "SchedulerListSchedules", Effect = "Allow", Action = "scheduler:ListSchedules", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-isof-south-1"] } } },
+    ]
+    error_message = "aws の partition の外の instance の ops-notification の1枚目が、provider のリージョンの文だけ（us-east-1 の鍵の文と Resource を持たない形）ではありません。"
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification-2"].policy).Statement : s.Resource if contains(["AttachOpsReplicaChatPolicy", "ManageOpsReplicaChatPolicy", "ManageOpsReplicaChatConfiguration"], s.Sid)] == [
+      "arn:aws-us-gov:iam::123456789012:role/iton*-sandbox-ops-chat", "arn:aws-us-gov:iam::123456789012:policy/iton*-sandbox-ops-chat-read", "arn:aws-us-gov:chatbot::123456789012:chat-configuration/slack-channel/iton*-sandbox-ops-chat",
+    ]
+    error_message = "ops-notification の2枚目の Resource が、入力の partition とアカウントから組まれていません。"
   }
 
   assert {
@@ -750,6 +790,44 @@ run "replica_policy_length" {
       ]
     ])
     error_message = "常駐の topic・schedule・Slack の channel の構成を守る Deny の Resource が、入力の partition・アカウント・project から組まれていません。"
+  }
+}
+
+# us-east-1 を置くのは aws の partition だけで、ほかのどの partition でも置かない。
+run "ops_notification_in_aws_cn" {
+  command = plan
+
+  variables {
+    state_bucket_arn        = "arn:aws-cn:s3:::tabp-sandbox-tfstate-111111111111-cn-north-1-an"
+    state_key_arn           = "arn:aws-cn:kms:cn-north-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn          = "arn:aws-cn:kms:cn-north-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+    plan_output_bucket_arn  = "arn:aws-cn:s3:::tabp-sandbox-tfplan-111111111111-cn-north-1-an"
+    apply_output_bucket_arn = "arn:aws-cn:s3:::tabp-sandbox-tfapply-111111111111-cn-north-1-an"
+    break_glass_arns        = ["arn:aws-cn:iam::111111111111:role/break-glass/tabp-break-glass"]
+  }
+
+  override_data {
+    target = data.aws_partition.current
+    values = { partition = "aws-cn" }
+  }
+  override_data {
+    target = data.aws_region.current
+    values = { region = "cn-north-1" }
+  }
+  override_resource {
+    target = aws_iam_openid_connect_provider.github
+    values = { arn = "arn:aws-cn:iam::111111111111:oidc-provider/token.actions.githubusercontent.com" }
+  }
+
+  assert {
+    condition = (
+      length(aws_iam_policy.replica) == 4 &&
+      alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "us-east-1")]) &&
+      [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement : s.Sid] == [
+        "ManageOpsReplicaTopics", "SnsListTopics", "SnsListSubscriptions", "ManageOpsReplicaKeyAliases", "ManageOpsReplicaScheduleGroups", "ManageOpsReplicaSchedules", "SchedulerListScheduleGroups", "SchedulerListSchedules",
+      ]
+    )
+    error_message = "aws-cn の instance の ops-notification の頁が、us-east-1 の文か Resource を持つか、頁の集合が違います。"
   }
 }
 

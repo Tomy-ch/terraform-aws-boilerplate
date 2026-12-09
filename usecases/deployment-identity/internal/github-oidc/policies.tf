@@ -1412,35 +1412,38 @@ locals {
   # global に作る（ops-notification/ADR-0001 決定1、repository-wide/ADR-0208）。
   ops_notification_replica_name          = "${local.replica_name_prefix["ops-notification"]}ops"
   ops_notification_replica_east_suffix   = "us-east-1:${data.aws_caller_identity.current.account_id}"
-  ops_notification_replica_list_regions  = { StringEquals = { "aws:RequestedRegion" = distinct([data.aws_region.current.region, "us-east-1"]) } }
+  ops_notification_replica_east          = data.aws_partition.current.partition == "aws"
+  ops_notification_replica_list_regions  = { StringEquals = { "aws:RequestedRegion" = distinct(concat([data.aws_region.current.region], local.ops_notification_replica_east ? ["us-east-1"] : [])) } }
   ops_notification_replica_east_key_arn  = "arn:${data.aws_partition.current.partition}:kms:${local.ops_notification_replica_east_suffix}:key/*"
   ops_notification_replica_heartbeat_arn = "${local.iam_arn_prefix}:role/${local.ops_notification_replica_name}-heartbeat"
   ops_notification_replica_chat_role_arn = "${local.iam_arn_prefix}:role/${local.ops_notification_replica_name}-chat"
   ops_notification_replica_role_arns     = [local.ops_notification_replica_heartbeat_arn, local.ops_notification_replica_chat_role_arn]
   ops_notification_replica_policy_arn    = "${local.iam_arn_prefix}:policy/${local.ops_notification_replica_name}-chat-read"
   ops_notification_replica_chat_arn      = "arn:${data.aws_partition.current.partition}:chatbot::${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.ops_notification_replica_name}-chat"
-  ops_notification_replica_topic_arns = [
+  ops_notification_replica_topic_arns = [for i, arn in [
     "arn:${data.aws_partition.current.partition}:sns:${local.regional_arn_suffix}:${local.ops_notification_replica_name}-notification",
     "arn:${data.aws_partition.current.partition}:sns:${local.ops_notification_replica_east_suffix}:${local.ops_notification_replica_name}-notification-us-east-1",
-  ]
-  ops_notification_replica_alias_arns = [
+  ] : arn if i == 0 || local.ops_notification_replica_east]
+  ops_notification_replica_alias_arns = [for i, arn in [
     "arn:${data.aws_partition.current.partition}:kms:${local.regional_arn_suffix}:alias/${local.ops_notification_replica_name}-notification",
     "arn:${data.aws_partition.current.partition}:kms:${local.ops_notification_replica_east_suffix}:alias/${local.ops_notification_replica_name}-notification-us-east-1",
-  ]
-  ops_notification_replica_group_arns = [
+  ] : arn if i == 0 || local.ops_notification_replica_east]
+  ops_notification_replica_group_arns = [for i, arn in [
     "arn:${data.aws_partition.current.partition}:scheduler:${local.regional_arn_suffix}:schedule-group/${local.ops_notification_replica_name}-heartbeat",
     "arn:${data.aws_partition.current.partition}:scheduler:${local.ops_notification_replica_east_suffix}:schedule-group/${local.ops_notification_replica_name}-us-east-1",
-  ]
+  ] : arn if i == 0 || local.ops_notification_replica_east]
   # schedule は、同じ名前の group の中に在る。tag を持たず、作成を要求の tag で限れないので、名前の形が唯一の境界になる。
-  ops_notification_replica_schedule_arns = [
+  ops_notification_replica_schedule_arns = [for i, arn in [
     "arn:${data.aws_partition.current.partition}:scheduler:${local.regional_arn_suffix}:schedule/${local.ops_notification_replica_name}-heartbeat/${local.ops_notification_replica_name}-heartbeat",
     "arn:${data.aws_partition.current.partition}:scheduler:${local.ops_notification_replica_east_suffix}:schedule/${local.ops_notification_replica_name}-us-east-1/${local.ops_notification_replica_name}-us-east-1",
-  ]
+  ] : arn if i == 0 || local.ops_notification_replica_east]
   ops_notification_replica_boundary_condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
 
-  # us-east-1 に資源を置くのは aws の partition だけなので（repository-wide/ADR-0208 決定5）、ほかの partition には頁を作らない。
-  # usecase も aws の外では plan で落ちる（ops-notification/ADR-0001 決定1）。
-  ops_notification_integration_pages = [for page in local.ops_notification_replica_pages : page if data.aws_partition.current.partition == "aws"]
+  # us-east-1 は aws の partition の region なので、ほかの partition では、us-east-1 の文と Resource を置かない
+  # （repository-wide/ADR-0208 決定5）。頁の集合は partition に依らず同じにする。
+  ops_notification_integration_pages = [for page in local.ops_notification_replica_pages : [
+    for st in page : st if local.ops_notification_replica_east || !contains(["ManageOpsReplicaEastKeys", "ReadOpsReplicaEastKeys"], st.Sid)
+  ]]
   # 1枚の policy に入らないので、頁を手で割る。1枚目は SNS・KMS・Scheduler、2枚目は IAM・Chatbot。
   # resource type を持たない Action は、1つの Action を1つの文にして "*" で与える（決定1）。
   ops_notification_replica_pages = [
@@ -1466,7 +1469,7 @@ locals {
         Sid      = "ManageOpsReplicaKeyAliases"
         Effect   = "Allow"
         Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
-        Resource = concat(local.ops_notification_replica_alias_arns, distinct([local.replica_key_arn, local.ops_notification_replica_east_key_arn]))
+        Resource = concat(local.ops_notification_replica_alias_arns, distinct(concat([local.replica_key_arn], local.ops_notification_replica_east ? [local.ops_notification_replica_east_key_arn] : [])))
       },
       {
         Sid      = "ManageOpsReplicaScheduleGroups"
