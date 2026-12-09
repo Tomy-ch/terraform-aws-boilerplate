@@ -41,9 +41,8 @@ func policyDeny(s *replica.Stage) error {
 	return nil
 }
 
-// expectResourceDeny は、要求が resource-based policy の明示の Deny で拒まれることを確かめます。拒まれなかった（成功か、
-// 認可を通った後の失敗）か、別の種類の policy の明示の Deny なら NG。拒否の理由の種類を取れない・明示でない・認可の
-// 前後を読めない失敗は、判定できないので ErrResponse にする（Report.ExpectDenied は、これらを NG にする）。
+// expectResourceDeny は、resource-based policy の明示の Deny なら OK、成功・認可後と分かる失敗・別種の明示の Deny なら NG と
+// します。失敗をこれらに分類できなければ ErrResponse にし、Try の error はそのまま返す。
 func expectResourceDeny(s *replica.Stage, what string, args ...string) error {
 	_, ae, err := replica.Try(s.Env.AWS, args...)
 

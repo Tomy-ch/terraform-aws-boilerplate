@@ -1034,8 +1034,7 @@ extra = [
   "monitoring.ap-northeast-1.amazonaws.com",
 ]
 
-# 検証の fixture の state は local なので、S3 の宛先を許す aws-state は持たせない。terraform の provider と probe の aws CLI は、
-# IAM・KMS・ECR を読み書きする。
+# fixture の state は local に置くので、S3 の宛先を許す aws-state は持たせない。
 [job."terraform-test-sandbox.yaml:test-sandbox-image-registry"]
 classes = ["terraform"]
 extra = [

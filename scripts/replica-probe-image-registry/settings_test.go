@@ -22,19 +22,17 @@ func policyCall(repo string) string {
 	return "ecr get-repository-policy --repository-name " + repo + tail
 }
 
-// repoJSON は、usecase の決めた設定の repository の、describe-repositories の要素。
 func repoJSON(name string) string {
 	return `{"repositoryName":"` + name + `","imageTagMutability":"IMMUTABLE",` +
 		`"encryptionConfiguration":{"encryptionType":"KMS","kmsKey":"` + keyARN + `"},"imageScanningConfiguration":{"scanOnPush":true}}`
 }
 
-// lifecycleText は、usecase の lifecycle policy の文書（説明の文つき）。
 func lifecycleText(count int) string {
 	return `{"rules":[{"rulePriority":1,"description":"keep the newest tagged images","selection":{"tagStatus":"tagged","tagPatternList":["*"],` +
 		`"countType":"imageCountMoreThan","countNumber":` + strconv.Itoa(count) + `},"action":{"type":"expire"}}]}`
 }
 
-// policyText は、usecase の repository policy の文書。AWS が返す形に寄せ、1要素の Action を配列でなく文字列にする。
+// 単一の Action は、AWS が返す形に合わせて文字列にする。
 func policyText(repoARN, role string) string {
 	return `{"Version":"2012-10-17","Statement":[` +
 		`{"Sid":"DenyImageDeletion","Effect":"Deny","Principal":{"AWS":"arn:aws:iam::` + account + `:root"},"Action":"ecr:BatchDeleteImage","Resource":"` + repoARN + `"},` +
@@ -47,7 +45,6 @@ func quoted(text string) string {
 	return strconv.Quote(text)
 }
 
-// settingsHarness は、usecase の決めた設定を返す sandbox の応答を持つ harness。edit で応答を差し替える。
 func settingsHarness(t *testing.T, edit map[string]replicatest.Result) *harness {
 	t.Helper()
 

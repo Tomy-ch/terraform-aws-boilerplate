@@ -14,7 +14,7 @@ import (
 
 const grantsKey = "kms list-grants " + keyID
 
-// grantList は、repository の ARN ごとに1つの grant を持つ list-grants の応答。
+// grantList は、引数の要素ごとに grant を1つ持つ list-grants の応答。同じ ARN もまとめない。
 func grantList(owners ...string) replicatest.Result {
 	grants := make([]string, 0, len(owners))
 	for _, o := range owners {

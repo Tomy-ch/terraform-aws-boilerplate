@@ -26,13 +26,10 @@ import (
 
 const tool = "replica-probe-image-registry"
 
-// clock は、段が待つ口。
 type clock struct {
 	sleep func(time.Duration)
 }
 
-// steps は、この binary が持つ段。宣言（scripts/replica-test/expected/image-registry.json）の probes と post_probes の和と
-// 同じ集合にする（違えば、どの段の起動も 2 で終える）。
 func steps(c clock) map[string]replica.Step {
 	return map[string]replica.Step{
 		"grants":         {Flags: []string{"region"}, Tool: replica.ToolAWS, Run: grants},
@@ -43,7 +40,6 @@ func steps(c clock) map[string]replica.Step {
 	}
 }
 
-// replicaSet は、記録から読んだ、この run の複製の識別子。
 type replicaSet struct {
 	partition, account, region string
 	keyARN, keyID              string
@@ -81,17 +77,14 @@ func readReplica(rec replica.Record) (replicaSet, error) {
 	return r, nil
 }
 
-// repositoryARN は、この run の repository name の ARN を返します。
 func (r replicaSet) repositoryARN(name string) string {
 	return "arn:" + r.partition + ":ecr:" + r.region + ":" + r.account + ":repository/" + name
 }
 
-// roleARN は、この run のアカウントの role name の ARN を返します。
 func (r replicaSet) roleARN(name string) string {
 	return "arn:" + r.partition + ":iam::" + r.account + ":role/" + name
 }
 
-// replicaOf は、段の記録を読み、この run の複製の識別子を返します。
 func replicaOf(s *replica.Stage) (replicaSet, error) {
 	rec, err := s.Record()
 	if err != nil {

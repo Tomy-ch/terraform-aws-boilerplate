@@ -5,18 +5,17 @@ import (
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
-// residentProbe は、常駐の project の名前に続けて、常駐の構成物の名前の形（<常駐の project>-…）に当たる、実在を
-// 前提にしない名前を作る語。
+// residentProbe は、role 名の接尾辞。名前の条件は deny を参照。
 const residentProbe = "-sandbox-replica-probe"
 
-// residentRepositoryProbe は、常駐の repository の名前の形（<常駐の project>-<env>/<論理名>）に当たる、実在を前提に
-// しない名前の後ろ。
+// residentRepositoryProbe は、repository 名の接尾辞。名前の条件は deny を参照。
 const residentRepositoryProbe = "-sandbox/replica-probe"
 
 // deny は、検証の role の常駐への Deny（deployment-identity/ADR-0201 決定23）が実際の要求で効くことを確かめます。
 // 常駐の名前の形の repository の lifecycle policy の読み取りと role の読み取りが identity-based policy の明示の Deny で
 // 拒まれ、対照としてこの run の repository と push の role への同じ要求が通ること。常駐の Deny が除く一覧
-// （ecr:DescribeRepositories）は、常駐の名前の形にも拒まれないこと。どの要求も読み取り。
+// （ecr:DescribeRepositories）は、常駐の名前の形にも拒まれないこと。どの要求も読み取り。常駐側は、実在を前提にせず、
+// role は <常駐の project>-…、repository は <常駐の project>-<env>/<論理名> の形に組み立てる。
 func deny(s *replica.Stage) error {
 	r, err := replicaOf(s)
 	if err != nil {

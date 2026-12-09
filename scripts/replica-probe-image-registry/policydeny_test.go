@@ -19,7 +19,6 @@ func deleteCall(repo string) string {
 	return "ecr batch-delete-image --repository-name " + repo + " --image-ids imageDigest=" + probeDigest + tail
 }
 
-// policyDenyHarness は、repository policy の2つの Deny が効く sandbox の応答を持つ harness。edit で応答を差し替える。
 func policyDenyHarness(t *testing.T, edit map[string]replicatest.Result) *harness {
 	t.Helper()
 

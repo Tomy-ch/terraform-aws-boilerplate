@@ -17,7 +17,6 @@ const (
 	listCall     = "ecr describe-repositories --repository-names " + residentRepo + tail
 )
 
-// denyHarness は、検証の role の Deny が効く sandbox の応答を持つ harness。edit で応答を差し替える。
 func denyHarness(t *testing.T, edit map[string]replicatest.Result) *harness {
 	t.Helper()
 

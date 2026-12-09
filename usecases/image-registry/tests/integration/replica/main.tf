@@ -1,13 +1,11 @@
-# 複製は、ユースケースの root をそのまま呼ぶ。registry のスキャンの設定は root の外（account-baseline）にあるので、ここでは
-# 作らない。
+# registry 単位のスキャン設定は account-baseline の責務なので、fixture では作らない（../../../README.md の「所有者」）。
 module "image_registry" {
   source = "../../.."
 
   project = var.project
   env     = "sandbox"
 
-  # push の宛先は、このリポジトリの検証の environment に限る。push の role は全拒否の boundary の下に在り、引き受けても
-  # 何もできない（実 push は、この fixture の検証に含めない）。
+  # push の role は全拒否の boundary の下に置く。実 push はこの fixture の検証に含めない。
   repositories = { for k in ["api", "worker"] : k => {
     retained_images = 2
     publisher = {
@@ -25,7 +23,7 @@ module "image_registry" {
   permissions_boundary_arn  = var.permissions_boundary_arn
 }
 
-# 鍵はユースケースの公開 output に無い。alias から引く。
+# ユースケースの公開 output は鍵を返さない。
 data "aws_kms_alias" "ecr" {
   name = "alias/${var.project}-sandbox-ecr"
 

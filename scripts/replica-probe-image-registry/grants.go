@@ -15,7 +15,6 @@ import (
 // ecrContextKey は、ECR が repository の暗号化の grant に付ける暗号化コンテキストの key。値は repository の ARN。
 const ecrContextKey = "aws:ecr:arn"
 
-// 削除の後の grant の廃止を待つ間隔と回数。
 const (
 	retireInterval = 15 * time.Second
 	retireAttempts = 10
