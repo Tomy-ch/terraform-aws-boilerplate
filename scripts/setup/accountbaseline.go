@@ -82,7 +82,7 @@ func readConfigShape(o options) (configShape, error) {
 		return configShape{}, err
 	}
 
-	regions, err := recorderRegions(o, body, recorder)
+	regions, err := moduleRegions(o, body, recorder, "regions")
 	if err != nil {
 		return configShape{}, err
 	}
@@ -92,6 +92,11 @@ func readConfigShape(o options) (configShape, error) {
 
 // configRecorderModule は、body の module のうち、source が configRecorderSource であるただ1つ。
 func configRecorderModule(body *hclsyntax.Body) (*hclsyntax.Block, error) {
+	return moduleBySource(body, configRecorderSource)
+}
+
+// moduleBySource は、source が一致する module がちょうど1つでなければ errDeclShape。
+func moduleBySource(body *hclsyntax.Body, source string) (*hclsyntax.Block, error) {
 	var found []*hclsyntax.Block
 
 	for _, b := range body.Blocks {
@@ -99,13 +104,13 @@ func configRecorderModule(body *hclsyntax.Body) (*hclsyntax.Block, error) {
 			continue
 		}
 
-		if s, err := literalString(b.Body.Attributes["source"]); err == nil && s == configRecorderSource {
+		if s, err := literalString(b.Body.Attributes["source"]); err == nil && s == source {
 			found = append(found, b)
 		}
 	}
 
 	if len(found) != 1 {
-		return nil, xerrors.Wrapf(errDeclShape, "source が %s の module が %d 件", configRecorderSource, len(found))
+		return nil, xerrors.Wrapf(errDeclShape, "source が %s の module が %d 件", source, len(found))
 	}
 
 	return found[0], nil
@@ -136,8 +141,6 @@ func moduleCount(module *hclsyntax.Block, env string) (bool, error) {
 	}
 }
 
-// recorderRegions は、module の regions（module.<name>.<output>[<partition>]）が引く output を、その module の
-// source の outputs.tf から読む。source はリポジトリの中の相対パスに限る。
 // isPartitionRef は、expr が data.aws_partition.<name>.partition か。
 func isPartitionRef(expr hclsyntax.Expression) bool {
 	ref, ok := expr.(*hclsyntax.ScopeTraversalExpr)
@@ -159,32 +162,34 @@ func isPartitionRef(expr hclsyntax.Expression) bool {
 	return names[0] == "aws_partition" && names[2] == "partition"
 }
 
-func recorderRegions(o options, body *hclsyntax.Body, recorder *hclsyntax.Block) (map[string][]string, error) {
-	attr, ok := recorder.Body.Attributes["regions"]
+// moduleRegions は、module の引数 arg（module.<name>.<output>[<partition>]）が引く output を、その module の
+// source の outputs.tf から読む。source はリポジトリの中の相対パスに限る。
+func moduleRegions(o options, body *hclsyntax.Body, module *hclsyntax.Block, arg string) (map[string][]string, error) {
+	attr, ok := module.Body.Attributes[arg]
 	if !ok {
-		return nil, xerrors.Wrap(errDeclShape, "module "+recorder.Labels[0]+" に regions がありません")
+		return nil, xerrors.Wrap(errDeclShape, "module "+module.Labels[0]+" に "+arg+" がありません")
 	}
 
 	index, ok := attr.Expr.(*hclsyntax.IndexExpr)
 	if !ok {
-		return nil, xerrors.Wrap(errDeclShape, "regions が module.<name>.<output>[<partition>] ではありません")
+		return nil, xerrors.Wrap(errDeclShape, arg+" が module.<name>.<output>[<partition>] ではありません")
 	}
 
 	coll, ok := index.Collection.(*hclsyntax.ScopeTraversalExpr)
 	if !ok || len(coll.Traversal) != 3 || coll.Traversal.RootName() != "module" {
-		return nil, xerrors.Wrap(errDeclShape, "regions が module.<name>.<output>[<partition>] ではありません")
+		return nil, xerrors.Wrap(errDeclShape, arg+" が module.<name>.<output>[<partition>] ではありません")
 	}
 
 	// preflight は呼び手の partition で集合を引くので、apply も同じ key で引くことを確かめる。
 	if !isPartitionRef(index.Key) {
-		return nil, xerrors.Wrap(errDeclShape, "regions の添字が data.aws_partition.<name>.partition ではありません")
+		return nil, xerrors.Wrap(errDeclShape, arg+" の添字が data.aws_partition.<name>.partition ではありません")
 	}
 
 	name, ok1 := coll.Traversal[1].(hcl.TraverseAttr)
 	output, ok2 := coll.Traversal[2].(hcl.TraverseAttr)
 
 	if !ok1 || !ok2 {
-		return nil, xerrors.Wrap(errDeclShape, "regions が module.<name>.<output>[<partition>] ではありません")
+		return nil, xerrors.Wrap(errDeclShape, arg+" が module.<name>.<output>[<partition>] ではありません")
 	}
 
 	var found []*hclsyntax.Block
