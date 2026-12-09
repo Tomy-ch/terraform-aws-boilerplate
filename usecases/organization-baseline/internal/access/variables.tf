@@ -54,3 +54,14 @@ variable "manage_role_arn" {
   description = "permission set を作る管理アカウントの CI の role の ARN。permission set の作成をこの値が決まった後に行う。"
   type        = string
 }
+
+variable "used_regions" {
+  description = "使うリージョンの集合（provider のリージョンと us-east-1。repository-wide/ADR-0209）。organization_admin はこの外への要求を拒まれる。"
+  type        = set(string)
+  nullable    = false
+
+  validation {
+    condition     = length(var.used_regions) > 0
+    error_message = "used_regions は空にできません。"
+  }
+}
