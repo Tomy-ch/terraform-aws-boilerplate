@@ -55,7 +55,12 @@ known_string(key, attr) := v if {
 	v != ""
 }
 
+# 「持たない」の読み。書かない引数は、mock の plan では null、在る資源を読み戻した plan では、型によって空の list・空の map・
+# 空文字列になる（Provider 6.73.0 の Read: aggregator の flatten は、source が無ければ nil を、regions は API の値をそのまま
+# 置く。排他の一覧は、0件を空の set にする）。どの形も「無い」と読む。
 empty(x) if x == null
+
+empty("")
 
 empty(x) if {
 	is_array(x)
@@ -147,7 +152,23 @@ source_role_unknown if {
 
 role_name := known_string("role", "name")
 
-# 作成の plan では role の ARN が決まらない。決まらないことは、この module の role を渡していることとして通す。
+# 作成の plan では role の ARN が決まらない。aggregator の role_arn が決まらないことを通すのは、宣言した role の ARN も
+# 決まらない plan に限る。role の ARN が決まっているのに role_arn が決まらない plan は、別の role を指しうる。
+deny contains msg if {
+	source
+	source_role_unknown
+	not role_arn_unknown
+	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn が plan で決まりません（宣言した role %s の ARN が、作成で決まらない plan ではありません）", [address("aggregator"), address("role")])
+}
+
+# role の ARN が、この plan で決まらないと印されている（role を作る plan）。印が無いことと、ARN が無いことは区別する。
+role_arn_unknown if {
+	not known_string("role", "arn")
+	object.get(object.get(change("role"), "after_unknown", {}), "arn", false) == true
+	change("role").actions == ["create"]
+	change("aggregator").actions == ["create"]
+}
+
 deny contains msg if {
 	source
 	not source_role_unknown
@@ -155,17 +176,18 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %v が、宣言した role %s の ARN ではありません", [address("aggregator"), object.get(source, "role_arn", null), address("role")])
 }
 
+# role の ARN が決まらないときは、名前と、boundary の ARN のアカウントで照らす。
 source_role_ok(v) if {
 	is_string(v)
 	suffix := concat("", [":role/", role_name])
 	endswith(v, suffix)
-	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}$`, trim_suffix(v, suffix))
+	trim_suffix(v, suffix) == sprintf("arn:%s:iam::%s", [boundary_partition, boundary_account])
 	matches_role_arn(v)
 }
 
 matches_role_arn(v) if v == known_string("role", "arn")
 
-matches_role_arn(_) if not known_string("role", "arn")
+matches_role_arn(_) if role_arn_unknown
 
 # --- role ---
 
@@ -175,11 +197,15 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s の name が plan で決まりません", [address("role")])
 }
 
-# 期待のアカウントは、role の外の値（boundary の ARN）から取る。
-boundary_account := parts[0][1] if {
-	parts := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):policy/.+$`, known_string("role", "permissions_boundary"), 1)
+# 期待の partition とアカウントは、role の外の値（boundary の ARN）から取る。
+boundary_parts := parts[0] if {
+	parts := regex.find_all_string_submatch_n(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):policy/(?:[A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]+$`, known_string("role", "permissions_boundary"), 1)
 	count(parts) == 1
 }
+
+boundary_partition := boundary_parts[1]
+
+boundary_account := boundary_parts[2]
 
 deny contains msg if {
 	after("role")
@@ -198,15 +224,19 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s の assume_role_policy が plan で決まらないか、JSON として読めません", [address("role")])
 }
 
+# 読み戻した文書は、値が1つの欄を、文字列でも1つの要素の配列でも持ちうる。どちらも同じに読む。
 trust_ok if {
 	ss := lib.statements(trust)
 	count(ss) == 1
 	s := ss[0]
 	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Condition"}
 	s.Effect == "Allow"
-	s.Principal == {"Service": "config.amazonaws.com"}
-	lib.lower_all(s.Action) == ["sts:assumerole"]
-	s.Condition == {"StringEquals": {"aws:SourceAccount": boundary_account}}
+	object.keys(s.Principal) == {"Service"}
+	lib.as_array(s.Principal.Service) == ["config.amazonaws.com"]
+	single_action(s) == "sts:assumerole"
+	object.keys(s.Condition) == {"StringEquals"}
+	object.keys(s.Condition.StringEquals) == {"aws:SourceAccount"}
+	lib.as_array(s.Condition.StringEquals["aws:SourceAccount"]) == [boundary_account]
 }
 
 deny contains msg if {
@@ -243,20 +273,108 @@ deny contains msg if {
 
 read_actions := {"organizations:describeorganization", "organizations:listawsserviceaccessfororganization", "organizations:listaccounts", "organizations:listdelegatedadministrators"}
 
+# Resource "*" の Allow は、Action ごとの文にする（repository-wide/ADR-0301 決定9）。
 read_statement(s) if {
 	s.Effect == "Allow"
 	count({"NotAction", "NotResource", "Condition"} & {k | some k, _ in s}) == 0
-	actions := lib.lower_all(object.get(s, "Action", []))
-	count(actions) > 0
-	every a in actions { a in read_actions }
+	single_action(s) in read_actions
 	lib.as_array(object.get(s, "Resource", [])) == ["*"]
+}
+
+# 文の Action が、文字列1つか、文字列1つの配列のときの、小文字の Action。文字列でない要素を捨てて数えない。
+single_action(s) := lower(a) if {
+	xs := lib.as_array(object.get(s, "Action", []))
+	count(xs) == 1
+	a := xs[0]
+	is_string(a)
 }
 
 deny contains msg if {
 	some s in lib.statements(role_policy)
 	not read_statement(s)
-	msg := sprintf("[PLAN-SECTOOL-15] %s の文 %v が、組織の4つの読み取り %v の Allow だけではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), sort(read_actions)])
+	msg := sprintf("[PLAN-SECTOOL-15] %s の文 %v が、組織の4つの読み取り %v のうちの1つの Action だけの Allow ではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), sort(read_actions)])
 }
+
+granted_actions := {a |
+	some s in lib.statements(role_policy)
+	read_statement(s)
+	a := single_action(s)
+}
+
+deny contains msg if {
+	role_policy
+	missing := read_actions - granted_actions
+	count(missing) > 0
+	msg := sprintf("[PLAN-SECTOOL-15] %s が、組織の4つの読み取りのうち %v を持ちません", [address("role_policy"), sort(missing)])
+}
+
+deny contains msg if {
+	role_policy
+	count(lib.statements(role_policy)) != count(read_actions)
+	msg := sprintf("[PLAN-SECTOOL-15] %s の文の数 %d が、組織の4つの読み取りの Action ごとの %d ではありません", [address("role_policy"), count(lib.statements(role_policy)), count(read_actions)])
+}
+
+# --- 宣言の外の付与 ---
+
+# 排他の一覧が no-op の plan でも、同じ role に別の inline policy や managed policy を付ける resource は、その apply で付く。
+# IAM の role の名前は大文字と小文字を区別しない。
+same_role(x) if {
+	is_string(x)
+	lower(x) == lower(role_name)
+}
+
+attribute(rc, k) := object.get(object.get(rc.change, "after", {}), k, null)
+
+grant_types := {
+	"aws_iam_role_policy": "role",
+	"aws_iam_role_policies_exclusive": "role_name",
+	"aws_iam_role_policy_attachment": "role",
+	"aws_iam_role_policy_attachments_exclusive": "role_name",
+}
+
+# 複数の role に1つの managed policy を付ける型。付け先は role の名前の配列で持つ。
+deny contains msg if {
+	role_name
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	some r in lib.as_array(attribute(c.rc, "roles"))
+	same_role(r)
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s が、宣言した role %s に、宣言のほかの inline policy か managed policy を付けています", [c.path, c.rc.address, address("role")])
+}
+
+declared_grants := {address(k) | some k in ["role_policy", "policies_exclusive", "attachments_exclusive"]}
+
+deny contains msg if {
+	role_name
+	some c in lib.changes
+	attr := grant_types[c.rc.type]
+	not c.rc.address in declared_grants
+	same_role(attribute(c.rc, attr))
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s が、宣言した role %s に、宣言のほかの inline policy か managed policy を付けています", [c.path, c.rc.address, address("role")])
+}
+
+# role の名前が plan で決まらない付与は、宣言した role に付くかを見られない。宣言した module の下に在れば落とす。
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	attr := grant_types[c.rc.type]
+	not c.rc.address in declared_grants
+	startswith(c.rc.address, module_prefix)
+	not is_string(attribute(c.rc, attr))
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s の role の名前が plan で決まらないので、宣言した role への付与かを確かめられません", [c.path, c.rc.address])
+}
+
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	startswith(c.rc.address, module_prefix)
+	lib.unknown_value(object.get(object.get(c.rc.change, "after_unknown", {}), "roles", false))
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s の role の名前が plan で決まらないので、宣言した role への付与かを確かめられません", [c.path, c.rc.address])
+}
+
+# 宣言した role の address の、resource の型より前（module の接頭辞）。
+module_prefix := concat("", [trim_suffix(address("role"), "aws_iam_role.this"), ""]) if endswith(address("role"), "aws_iam_role.this")
 
 # --- 排他の一覧 ---
 
@@ -279,6 +397,6 @@ deny contains msg if {
 
 attachments_exclusive_ok(a) if {
 	a.role_name == role_name
-	is_array(a.policy_arns)
-	count(a.policy_arns) == 0
+	empty(object.get(a, "policy_arns", null))
+	not lib.unknown_value(object.get(object.get(change("attachments_exclusive"), "after_unknown", {}), "policy_arns", false))
 }

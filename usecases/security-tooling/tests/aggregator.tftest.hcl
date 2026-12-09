@@ -39,7 +39,7 @@ run "longest_project" {
   }
 
   assert {
-    condition     = module.config_aggregator.role_name == "abcdefghijklmnopqrstuvwxyz012345678-security-sec-config-org" && length(module.config_aggregator.role_name) == 59
-    error_message = "project が 35 文字のとき、role の名前が 59 文字の <project>-security-sec-config-org になっていません（IAM の上限は 64 文字）。"
+    condition     = module.config_aggregator.role_name == "abcdefghijklmnopqrstuvwxyz012345678-security-sec-config-org" && length(module.config_aggregator.role_name) == 59 && module.config_aggregator.name == "abcdefghijklmnopqrstuvwxyz012345678-organization"
+    error_message = "project が 35 文字のとき、role の名前が 59 文字の <project>-security-sec-config-org（IAM の上限は 64 文字）、aggregator の名前が <project>-organization になっていません。"
   }
 }

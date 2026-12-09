@@ -37,7 +37,7 @@ run "role" {
         }]
       },
     ]
-    error_message = "Config が引き受ける role が、入力の名前と boundary と、このアカウントの要求に限って Config だけを信頼する形になっていません。"
+    error_message = "Config が引き受ける role が、入力の名前と boundary と、セッションの上限 3600 秒と、このアカウントの要求に限って Config だけを信頼する形になっていません。"
   }
 
   assert {
@@ -60,6 +60,25 @@ run "role" {
       aws_iam_role_policy_attachments_exclusive.this.role_name == "t4bp-security-sec-config-org" && length(aws_iam_role_policy_attachments_exclusive.this.policy_arns) == 0
     )
     error_message = "role の inline policy が read-organization だけに、managed policy が無しに固定されていないか、別の role に付いています。"
+  }
+}
+
+# 信頼の条件のアカウントは、provider のアカウントに従う。
+run "role_in_another_account" {
+  command = plan
+
+  variables {
+    permissions_boundary_arn = "arn:aws:iam::222222222222:policy/t4bp-security-ci-boundary-security-tooling"
+  }
+
+  override_data {
+    target = data.aws_caller_identity.current
+    values = { account_id = "222222222222" }
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.this.assume_role_policy).Statement[0].Condition == { StringEquals = { "aws:SourceAccount" = "222222222222" } }
+    error_message = "信頼の条件の aws:SourceAccount が、provider のアカウントになっていません。"
   }
 }
 

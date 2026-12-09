@@ -288,6 +288,24 @@
         "resource": "aws_cloudwatch_event_target.this",
         "after": "aws_sqs_queue_policy.dlq",
         "adr": "usecases/security-tooling/docs/adr/0103-guardduty-finding-notification.md"
+      },
+      {
+        "module": "usecases/security-tooling/internal/config-aggregator",
+        "resource": "aws_config_configuration_aggregator.this",
+        "after": "aws_iam_role_policy.this",
+        "adr": "usecases/security-tooling/docs/adr/0302-organization-config-aggregator.md"
+      },
+      {
+        "module": "usecases/security-tooling/internal/config-aggregator",
+        "resource": "aws_config_configuration_aggregator.this",
+        "after": "aws_iam_role_policies_exclusive.this",
+        "adr": "usecases/security-tooling/docs/adr/0302-organization-config-aggregator.md"
+      },
+      {
+        "module": "usecases/security-tooling/internal/config-aggregator",
+        "resource": "aws_config_configuration_aggregator.this",
+        "after": "aws_iam_role_policy_attachments_exclusive.this",
+        "adr": "usecases/security-tooling/docs/adr/0302-organization-config-aggregator.md"
       }
     ]
   }

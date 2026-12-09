@@ -45,7 +45,7 @@ SCP `deny-detection-stop` は、aggregator の作成・更新と削除を、secu
 
 ### 案B: customer managed policy を作って付ける
 
-公式の CLI の手順の形で、repository-wide/ADR-0301 決定10 の文言（AWS managed のほかは customer managed policy）にも合う。policy の resource と、付ける権限が増える。AWS が Action を足しても追わない点は、採用案と同じである。
+公式の CLI の手順の形で、repository-wide/ADR-0301 (least-privilege-policy) 決定10 の文言（AWS managed のほかは customer managed policy）にも合う。policy の resource と、付ける権限が増える。AWS が Action を足しても追わない点は、採用案と同じである。
 
 ### 案C: aggregator を置かない
 
@@ -72,7 +72,7 @@ SRA の checklist の MUST と、本文の SHOULD から外れる。Security Hub
 
 - 保証すること（どれも、reference と env の plan の上の保証である。Unit Test と Policy Test）
   - aggregator が1つで、source が組織の1つで、`all_regions` が真で、リージョンの列挙・アカウントの source・tag を持たないこと
-  - aggregator が渡す role が、宣言した role であること
+  - aggregator が渡す role が、宣言した role であること（apply の後の plan で。作成の plan では、role の ARN が決まらないので、Unit Test の mock の apply が見る）
   - role の信頼が、`config.amazonaws.com` だけを、このアカウントの要求に限って許す文1つであること
   - role の inline policy が、組織の4つの読み取りだけで、inline policy と managed policy が排他の一覧で固定されていること
   - aggregator の置換と削除の plan が、`plan.stateful_protection` で落ちること
@@ -83,6 +83,7 @@ SRA の checklist の MUST と、本文の SHOULD から外れる。Security Hub
   - 集まるアカウントとリージョンの範囲。recorder の無いアカウント（sandbox）の状態。sandbox の検証の一時の recorder のデータが、いつ現れて、いつ消えるか
   - 集めたデータが残ること。role が7日を超えて無効なら、Config は組織のデータを消す
   - SCP が、security のアカウントで role と aggregator を守ること。`deny-detection-stop` の付け先は、いまは PolicyStaging だけである（security-tooling/ADR-0201 (detection-stop-denied-by-scp) の「保証しないこと」）。広げるまで、security のアカウントのほかの主体が、role の信頼・inline policy・boundary と、aggregator を変えうる
+  - SCP `deny-detection-stop` の `DenyTrailRoleChange` が、Config が引き受ける role への操作を実際に拒むこと。実環境で試していない。PolicyStaging の試しは文（Sid）ごとに1つで、CloudTrail が引き受ける role の名前で見る。Config の role が Resource に在ることは、名前の文字列の一致を Policy Test と Unit Test が見る
   - AWS が aggregator に要る Action を増やしたときに、role がそれを持つこと。role の権限は列挙した4つに固定で、AWS の managed policy の改訂を追わない。足りなくなれば、aggregator の source の状態が失敗になるか、集まる範囲が欠ける。知る手段は、人の確かめだけである
   - security の CI の apply の role が、provider の region のほかの aggregator を作らないこと。その role は、provider の region のどの aggregator も作成・更新できる（deployment-identity/ADR-0201 (enumerated-permissions) 決定13）。宣言の外の aggregator は、Policy Test が plan で落とす
 
@@ -92,10 +93,10 @@ SRA の checklist の MUST と、本文の SHOULD から外れる。Security Hub
 
   | 決定 | Unit Test（`terraform test`、mock の plan） | Policy Test（reference の plan と、security の workload の実 plan） | plan の外 |
   | --- | --- | --- | --- |
-  | 1 | aggregator の名前、組織の source が1つ、`all_regions`、リージョンの列挙・アカウントの source・tag が無いこと。usecase が組む名前（`<project>-organization`） | `PLAN-SECTOOL-15`: 宣言した aggregator の存在、source の形、tag が無いこと、宣言の外の aggregator が入力に無いこと | 実際に集まる範囲は、人の確かめ |
+  | 1 | aggregator の名前、組織の source が1つ、`all_regions`、リージョンの列挙・アカウントの source・tag が無いこと。usecase が組む名前（`<project>-organization`） | `PLAN-SECTOOL-15`: 宣言した aggregator の存在、source の形、tag が無いこと、宣言の外の aggregator が入力に無いこと。aggregator が渡す role の ARN が、宣言した role の名前と、boundary の ARN のアカウントを持つこと（作成の plan で role の ARN が決まらないときは、参照先を見られない） | 実際に集まる範囲は、人の確かめ |
   | 2 | role の名前・boundary・信頼の文書の完全一致。`project` が 35 文字のときの名前。別のアカウントと partition の boundary を拒むこと | `PLAN-SECTOOL-15`: 信頼が `config.amazonaws.com` だけを、boundary の ARN のアカウントに限って許す文1つ。`plan.workload_role_boundary`: role の boundary | Config が引き受けられることは、人の確かめ |
-  | 3 | inline policy の文書の完全一致。排他の一覧の2つ | `PLAN-SECTOOL-15`: inline policy の文が、4つの読み取りの Allow だけ。排他の一覧が、その inline policy の1つと、managed policy 無し | — |
-  | 4 | — | — | `depends_on` の宣言（検査は無い）。実際の AWS での作成の順は、見ない |
+  | 3 | inline policy の文書の完全一致。排他の一覧の2つ | `PLAN-SECTOOL-15`: inline policy が、4つの読み取りのちょうどを、Action ごとの Allow の文で持つ。排他の一覧が、その inline policy の1つと、managed policy 無し。宣言のほかの inline policy と managed policy を、この role に付ける resource が入力に無い | — |
+  | 4 | — | — | `depends_on` の宣言を、HCL の規則（`conftest/hcl/resource_order` の `RO005`）が見る: aggregator が、inline policy と排他の一覧2つを `depends_on` に持つ。実際の AWS での作成の順は、見ない |
   | 5 | — | `plan.stateful_protection` の保護の型の宣言。CI の role が削除を持たないことは、deployment-identity の Unit Test が見る | — |
   | 6 | — | — | — |
 
