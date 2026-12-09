@@ -1438,9 +1438,12 @@ locals {
   ]
   ops_notification_replica_boundary_condition = { StringEquals = { "iam:PermissionsBoundary" = local.integration_boundary_arn } }
 
+  # us-east-1 に資源を置くのは aws の partition だけなので（repository-wide/ADR-0208 決定5）、ほかの partition には頁を作らない。
+  # usecase も aws の外では plan で落ちる（ops-notification/ADR-0001 決定1）。
+  ops_notification_integration_pages = [for page in local.ops_notification_replica_pages : page if data.aws_partition.current.partition == "aws"]
   # 1枚の policy に入らないので、頁を手で割る。1枚目は SNS・KMS・Scheduler、2枚目は IAM・Chatbot。
   # resource type を持たない Action は、1つの Action を1つの文にして "*" で与える（決定1）。
-  ops_notification_integration_pages = [
+  ops_notification_replica_pages = [
     [
       {
         Sid      = "ManageOpsReplicaTopics"
@@ -1617,7 +1620,7 @@ locals {
       cleanup     = []
       deny = [
         { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:sns:*:${data.aws_caller_identity.current.account_id}:${local.project}-*" },
-        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = [for t in ["schedule-group", "schedule"] : "arn:${data.aws_partition.current.partition}:scheduler:*:${data.aws_caller_identity.current.account_id}:${t}/${local.project}-*"] },
+        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = [for t in ["schedule-group/", "schedule/", "schedule/*/"] : "arn:${data.aws_partition.current.partition}:scheduler:*:${data.aws_caller_identity.current.account_id}:${t}${local.project}-*"] },
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:${data.aws_partition.current.partition}:chatbot:*:${data.aws_caller_identity.current.account_id}:chat-configuration/slack-channel/${local.project}-*" },
       ]
     }

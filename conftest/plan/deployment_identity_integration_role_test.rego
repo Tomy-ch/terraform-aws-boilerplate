@@ -98,7 +98,7 @@ trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "
 
 topic_denial := {"Sid": "DenyResidentTopics", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sns:*:111111111111:tabp-*"}
 
-schedule_denial := {"Sid": "DenyResidentSchedules", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*"]}
+schedule_denial := {"Sid": "DenyResidentSchedules", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/*/tabp-*"]}
 
 chat_denial := {"Sid": "DenyResidentChatConfigurations", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-*"}
 
@@ -701,9 +701,29 @@ test_violation_policy_in_other_region_than_state if {
 	fixture.has(missing_message_08, msgs)
 }
 
+# aws の partition の外の instance は、us-east-1 に資源を置く usecase（ops-notification）の頁を持たない。
+audit_pages_and_attachments := [page(0, page_1), page(1, page_2), attachment(0, integration_name), attachment(1, integration_name), change(sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"%s\"]", [prefix, integration_name]), "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name, "policy_arns": page_arns})]
+
 test_pass_other_partition if {
 	every partition in ["aws-cn", "aws-us-gov"] {
-		count(messages_for(in_partition(input_with(valid), partition))) == 0
+		count(messages_for(in_partition(fixture.plan(array.concat(base(valid), audit_pages_and_attachments)), partition))) == 0
+	}
+}
+
+test_violation_ops_pages_outside_aws_partition if {
+	every partition in ["aws-cn", "aws-us-gov"] {
+		msgs := messages_for(in_partition(input_with(valid), partition))
+		every a in ops_addresses {
+			fixture.has(sprintf("[PLAN-INTEG-09] %s: usecase ops-notification の頁は、aws の partition の instance にだけ置きます", [a]), msgs)
+		}
+	}
+}
+
+# aws の partition の instance は、頁を欠かせない。
+test_violation_ops_pages_missing_in_aws_partition if {
+	msgs := messages_for(fixture.plan(array.concat(base(valid), audit_pages_and_attachments)))
+	every a in ops_addresses {
+		fixture.has(sprintf("[PLAN-INTEG-09] env sandbox の instance に、宣言の頁 %s がありません", [a]), msgs)
 	}
 }
 
@@ -1204,4 +1224,110 @@ test_pass_ops_wildcard_actions_declared if {
 
 	undeclared := wildcard.deny with input as fixture.plan([ops_page(0, ops_page_1)]) with data.policy_plan.resource_wildcard_actions as ["sns:ListTopics"]
 	fixture.has("[PLAN-IAM-03]", undeclared)
+}
+
+# PassRole は、心拍の role を EventBridge Scheduler へ、channel role を Chatbot へ渡すときだけ。条件を外しても、入れ替えても、一覧の文と違う。
+ops_statement(sid) := [s | some s in ops_page_2; s.Sid == sid][0]
+
+test_violation_ops_pass_role_widened if {
+	every c in [
+		["PassOpsReplicaHeartbeatRole", object.remove(ops_statement("PassOpsReplicaHeartbeatRole"), ["Condition"])],
+		["PassOpsReplicaChatRole", object.remove(ops_statement("PassOpsReplicaChatRole"), ["Condition"])],
+		["PassOpsReplicaHeartbeatRole", object.union(object.remove(ops_statement("PassOpsReplicaHeartbeatRole"), ["Condition"]), {"Condition": {"StringEquals": {"iam:PassedToService": "chatbot.amazonaws.com"}}})],
+		["PassOpsReplicaChatRole", object.union(object.remove(ops_statement("PassOpsReplicaChatRole"), ["Condition"]), {"Condition": {"StringEquals": {"iam:PassedToService": ["chatbot.amazonaws.com", "lambda.amazonaws.com"]}}})],
+		["PassOpsReplicaChatRole", object.union(ops_statement("PassOpsReplicaChatRole"), {"Resource": "*"})],
+		["PassOpsReplicaHeartbeatRole", object.union(ops_statement("PassOpsReplicaHeartbeatRole"), {"Resource": ops_roles})],
+	] {
+		msgs := messages_for(ops_input(ops_page_1, replaced(ops_page_2, c[0], c[1])))
+		fixture.has(ops_page_message("07", 1), msgs)
+		fixture.has(ops_page_message("08", 1), msgs)
+	}
+}
+
+# 付与の文の boundary の条件に、別の boundary を並べても、一覧の文と違う。
+test_violation_ops_attach_boundary_widened if {
+	x := object.union(ops_attach_unconditioned, {"Condition": {"ArnLike": {"iam:PolicyARN": ops_read_policy}, "StringEquals": {"iam:PermissionsBoundary": [boundary_arn, "arn:aws:iam::111111111111:policy/other"]}}})
+	msgs := messages_for(ops_input(ops_page_1, replaced(ops_page_2, "AttachOpsReplicaChatPolicy", x)))
+	fixture.has(ops_page_message("07", 1), msgs)
+	fixture.has(ops_page_message("08", 1), msgs)
+}
+
+# 頁の文を inline policy へ移しても、頁の欠けと、inline の一覧の外の文として落ちる。
+test_violation_ops_statement_moved_inline if {
+	msgs := messages_for(fixture.plan(array.concat(base(array.concat(valid, [ops_attach])), [page(0, page_1), page(1, page_2), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns), ops_page(0, ops_page_1), ops_page(1, without(ops_page_2, "AttachOpsReplicaChatPolicy")), ops_attachment(0), ops_attachment(1)])))
+	fixture.has(ops_page_message("08", 1), msgs)
+	fixture.has(listed_message("AttachOpsReplicaChatPolicy"), msgs)
+}
+
+# 一覧の文の region の条件は、4つの文のどれか1つを緩めても落ちる。
+test_violation_ops_list_region_condition_dropped if {
+	every sid in ["SnsListTopics", "SnsListSubscriptions", "SchedulerListScheduleGroups", "SchedulerListSchedules"] {
+		s := [x | some x in ops_page_1; x.Sid == sid][0]
+		msgs := messages_for(ops_input(replaced(ops_page_1, sid, object.remove(s, ["Condition"])), ops_page_2))
+		fixture.has(ops_page_message("07", 0), msgs)
+		fixture.has(ops_page_message("08", 0), msgs)
+	}
+}
+
+# ops-notification の頁の文は、宣言の接頭辞から組む。
+ops_with_prefix(x, to) := json.unmarshal(replace(json.marshal(x), "iton", to))
+
+ops_decl(to) := with_usecases(object.union(object.remove(decl.replica_usecases, ["ops-notification"]), {"ops-notification": {"prefix": to, "integration_policies": ops_addresses}}))
+
+test_pass_ops_prefix_follows_declaration if {
+	count(messages_with_decl(ops_input(ops_with_prefix(ops_page_1, "zzon"), ops_with_prefix(ops_page_2, "zzon")), ops_decl("zzon"))) == 0
+}
+
+test_violation_ops_prefix_differs_from_declaration if {
+	msgs := messages_with_decl(ops_input(ops_page_1, ops_page_2), ops_decl("zzon"))
+	every i in [0, 1] {
+		fixture.has(ops_page_message("07", i), msgs)
+		fixture.has(ops_page_message("08", i), msgs)
+	}
+}
+
+# 排他の付与の集合と、頁の付与は、4枚の全部を、補わずに見る。
+raw_exclusive(arns) := change(sprintf("%saws_iam_role_policy_attachments_exclusive.this[\"%s\"]", [prefix, integration_name]), "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name, "policy_arns": arns})
+
+all_pages := [page(0, page_1), page(1, page_2), ops_page(0, ops_page_1), ops_page(1, ops_page_2)]
+
+all_attachments := [attachment(0, integration_name), attachment(1, integration_name), ops_attachment(0), ops_attachment(1)]
+
+all_arns := array.concat(page_arns, ops_arns)
+
+exclusive_message := sprintf("[PLAN-INTEG-10] 検証の role（%s）の aws_iam_role_policy_attachments_exclusive が1つではないか", [integration_name])
+
+raw_input(extra) := fixture.plan(array.concat(base(valid), array.concat(all_pages, extra)))
+
+test_pass_raw_pages_and_attachments if {
+	count(messages_for(raw_input(array.concat(all_attachments, [raw_exclusive(all_arns)])))) == 0
+}
+
+test_violation_exclusive_literally_empty if {
+	fixture.has(exclusive_message, messages_for(raw_input(array.concat(all_attachments, [raw_exclusive([])]))))
+}
+
+test_violation_exclusive_without_one_ops_page if {
+	fixture.has(exclusive_message, messages_for(raw_input(array.concat(all_attachments, [raw_exclusive(array.concat(page_arns, [ops_arns[0]]))]))))
+}
+
+test_violation_two_exclusives_each_complete if {
+	second := change(concat("", [prefix, "aws_iam_role_policy_attachments_exclusive.second"]), "aws_iam_role_policy_attachments_exclusive", {"role_name": integration_name, "policy_arns": all_arns})
+	fixture.has(exclusive_message, messages_for(raw_input(array.concat(all_attachments, [raw_exclusive(all_arns), second]))))
+}
+
+test_violation_no_attachments_at_all if {
+	msgs := messages_for(raw_input([raw_exclusive(all_arns)]))
+	every i in [0, 1] {
+		fixture.has(attach_missing_message(i), msgs)
+		fixture.has(sprintf("[PLAN-INTEG-10] 頁 %s（%s）を検証の role（%s）に付ける aws_iam_role_policy_attachment が、ちょうど1つではありません", [ops_addresses[i], ops_arns[i], integration_name]), msgs)
+	}
+}
+
+# 常駐の schedule を守る Deny は、3つの形（常駐の名前の group・その中の schedule・どの group の中でも常駐の名前の schedule）を全部持つ。
+test_violation_ops_schedule_denial_form_dropped if {
+	every dropped in schedule_denial.Resource {
+		x := object.union(schedule_denial, {"Resource": [r | some r in schedule_denial.Resource; r != dropped]})
+		fixture.has(resident_message("schedule"), messages_for(input_with(replaced(valid, "DenyResidentSchedules", x))))
+	}
 }

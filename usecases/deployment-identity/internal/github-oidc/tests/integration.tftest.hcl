@@ -161,7 +161,7 @@ run "integration_role_in_sandbox" {
         { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudwatch:*:111111111111:alarm:tabp-*" },
         { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudtrail:*:111111111111:trail/tabp-*" },
         { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:aws:sns:*:111111111111:tabp-*" },
-        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*"] },
+        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/*/tabp-*"] },
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-*" },
       ]
     }
@@ -570,7 +570,17 @@ run "rejects_replica_prefixes_without_account_baseline" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", ops-notification = "iton" }
+  }
+
+  expect_failures = [var.replica_prefixes]
+}
+
+run "rejects_replica_prefixes_without_ops_notification" {
+  command = plan
+
+  variables {
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", other = "itzz", account-baseline = "itab" }
   }
 
   expect_failures = [var.replica_prefixes]

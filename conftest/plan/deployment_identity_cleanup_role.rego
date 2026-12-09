@@ -304,7 +304,8 @@ trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, acco
 
 topic_resident := [sprintf("arn:%s:sns:*:%s:%s-*", [partition, account, project])]
 
-schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s/%s-*", [partition, account, t, project]) | some t in ["schedule-group", "schedule"]]
+# schedule の ARN は `schedule/<group の名前>/<schedule の名前>`。常駐の名前の group の中と、どの group の中でも常駐の名前の schedule を守る。
+schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s%s-*", [partition, account, t, project]) | some t in ["schedule-group/", "schedule/", "schedule/*/"]]
 
 chat_resident := [sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [partition, account, project])]
 

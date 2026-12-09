@@ -463,7 +463,7 @@ run "resident_denies_stay_inline" {
         { Sid = "DenyResidentAlarms", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudwatch:*:111111111111:alarm:tabp-*" },
         { Sid = "DenyResidentTrails", Effect = "Deny", Action = "*", Resource = "arn:aws:cloudtrail:*:111111111111:trail/tabp-*" },
         { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:aws:sns:*:111111111111:tabp-*" },
-        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*"] },
+        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/*/tabp-*"] },
         { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-*" },
       ]
     ])
@@ -539,17 +539,20 @@ run "audit_evidence_prefix_follows_input" {
   }
 }
 
-# ops-notification の接頭辞も入力から組む。provider のリージョンが us-east-1 のときは、2つの region の文の region が同じになる。
+# ops-notification の文は、接頭辞・project・provider のリージョンの入力から組む。provider のリージョンが us-east-1 のときは、2つの region の
+# 文の region が同じになり、一覧の文の region は1つの値、alias の文の鍵の Resource は1つになる。付与と PassRole の条件は、入力に依らず残る。
 run "ops_notification_follows_inputs" {
   command = plan
 
   variables {
+    name_prefix             = "other-sandbox"
     replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", ops-notification = "zzopszz" }
-    state_bucket_arn        = "arn:aws:s3:::tabp-sandbox-tfstate-111111111111-us-east-1-an"
+    state_bucket_arn        = "arn:aws:s3:::other-sandbox-tfstate-111111111111-us-east-1-an"
     state_key_arn           = "arn:aws:kms:us-east-1:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
     output_key_arn          = "arn:aws:kms:us-east-1:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
-    plan_output_bucket_arn  = "arn:aws:s3:::tabp-sandbox-tfplan-111111111111-us-east-1-an"
-    apply_output_bucket_arn = "arn:aws:s3:::tabp-sandbox-tfapply-111111111111-us-east-1-an"
+    plan_output_bucket_arn  = "arn:aws:s3:::other-sandbox-tfplan-111111111111-us-east-1-an"
+    apply_output_bucket_arn = "arn:aws:s3:::other-sandbox-tfapply-111111111111-us-east-1-an"
+    break_glass_arns        = ["arn:aws:iam::111111111111:role/break-glass/other-break-glass"]
   }
 
   override_data {
@@ -558,31 +561,119 @@ run "ops_notification_follows_inputs" {
   }
 
   assert {
-    condition     = alltrue([for k, p in aws_iam_policy.replica : !strcontains(p.policy, "iton") if strcontains(k, "ops-notification")])
-    error_message = "接頭辞の入力を変えても、ops-notification の器の文に iton が残っています。"
+    condition = jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement == [
+      {
+        Sid      = "ManageOpsReplicaTopics"
+        Effect   = "Allow"
+        Action   = ["sns:CreateTopic", "sns:DeleteTopic", "sns:GetTopicAttributes", "sns:ListSubscriptionsByTopic", "sns:ListTagsForResource", "sns:SetTopicAttributes", "sns:TagResource"]
+        Resource = ["arn:aws:sns:us-east-1:111111111111:zzopszz*-sandbox-ops-notification", "arn:aws:sns:us-east-1:111111111111:zzopszz*-sandbox-ops-notification-us-east-1"]
+      },
+      { Sid = "SnsListTopics", Effect = "Allow", Action = "sns:ListTopics", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } } },
+      { Sid = "SnsListSubscriptions", Effect = "Allow", Action = "sns:ListSubscriptions", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } } },
+      {
+        Sid      = "ManageOpsReplicaEastKeys"
+        Effect   = "Allow"
+        Action   = ["kms:EnableKeyRotation", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:PutKeyPolicy", "kms:ScheduleKeyDeletion", "kms:TagResource"]
+        Resource = "arn:aws:kms:us-east-1:111111111111:key/*"
+      },
+      { Sid = "ReadOpsReplicaEastKeys", Effect = "Allow", Action = ["kms:DescribeKey", "kms:ListResourceTags"], Resource = "arn:aws:kms:us-east-1:111111111111:key/*" },
+      {
+        Sid      = "ManageOpsReplicaKeyAliases"
+        Effect   = "Allow"
+        Action   = ["kms:CreateAlias", "kms:DeleteAlias"]
+        Resource = ["arn:aws:kms:us-east-1:111111111111:alias/zzopszz*-sandbox-ops-notification", "arn:aws:kms:us-east-1:111111111111:alias/zzopszz*-sandbox-ops-notification-us-east-1", "arn:aws:kms:us-east-1:111111111111:key/*"]
+      },
+      {
+        Sid      = "ManageOpsReplicaScheduleGroups"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateScheduleGroup", "scheduler:DeleteScheduleGroup", "scheduler:GetScheduleGroup", "scheduler:ListTagsForResource", "scheduler:TagResource"]
+        Resource = ["arn:aws:scheduler:us-east-1:111111111111:schedule-group/zzopszz*-sandbox-ops-heartbeat", "arn:aws:scheduler:us-east-1:111111111111:schedule-group/zzopszz*-sandbox-ops-us-east-1"]
+      },
+      {
+        Sid      = "ManageOpsReplicaSchedules"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"]
+        Resource = ["arn:aws:scheduler:us-east-1:111111111111:schedule/zzopszz*-sandbox-ops-heartbeat/zzopszz*-sandbox-ops-heartbeat", "arn:aws:scheduler:us-east-1:111111111111:schedule/zzopszz*-sandbox-ops-us-east-1/zzopszz*-sandbox-ops-us-east-1"]
+      },
+      { Sid = "SchedulerListScheduleGroups", Effect = "Allow", Action = "scheduler:ListScheduleGroups", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } } },
+      { Sid = "SchedulerListSchedules", Effect = "Allow", Action = "scheduler:ListSchedules", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } } },
+    ]
+    error_message = "ops-notification の1枚目が、入力の接頭辞と、us-east-1 の provider のリージョンから組んだ文とちょうど同じではありません。"
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.replica["integration-ops-notification-2"].policy).Statement == [
+      {
+        Sid       = "WriteOpsReplicaRoles"
+        Effect    = "Allow"
+        Action    = ["iam:CreateRole", "iam:DeleteRole"]
+        Resource  = ["arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-heartbeat", "arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-chat"]
+        Condition = { StringEquals = { "iam:PermissionsBoundary" = "arn:aws:iam::111111111111:policy/other-sandbox-ci-integration-boundary" } }
+      },
+      {
+        Sid       = "WriteOpsReplicaHeartbeatPolicy"
+        Effect    = "Allow"
+        Action    = ["iam:DeleteRolePolicy", "iam:PutRolePolicy"]
+        Resource  = "arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-heartbeat"
+        Condition = { StringEquals = { "iam:PermissionsBoundary" = "arn:aws:iam::111111111111:policy/other-sandbox-ci-integration-boundary" } }
+      },
+      {
+        Sid      = "ReadOpsReplicaRoles"
+        Effect   = "Allow"
+        Action   = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListAttachedRolePolicies", "iam:ListInstanceProfilesForRole", "iam:ListRolePolicies", "iam:ListRoleTags", "iam:TagRole"]
+        Resource = ["arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-heartbeat", "arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-chat"]
+      },
+      {
+        Sid      = "AttachOpsReplicaChatPolicy"
+        Effect   = "Allow"
+        Action   = ["iam:AttachRolePolicy", "iam:DetachRolePolicy"]
+        Resource = "arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-chat"
+        Condition = {
+          ArnLike      = { "iam:PolicyARN" = "arn:aws:iam::111111111111:policy/zzopszz*-sandbox-ops-chat-read" }
+          StringEquals = { "iam:PermissionsBoundary" = "arn:aws:iam::111111111111:policy/other-sandbox-ci-integration-boundary" }
+        }
+      },
+      {
+        Sid      = "ManageOpsReplicaChatPolicy"
+        Effect   = "Allow"
+        Action   = ["iam:CreatePolicy", "iam:DeletePolicy", "iam:GetPolicy", "iam:GetPolicyVersion", "iam:ListPolicyVersions", "iam:TagPolicy"]
+        Resource = "arn:aws:iam::111111111111:policy/zzopszz*-sandbox-ops-chat-read"
+      },
+      { Sid = "IamListPolicies", Effect = "Allow", Action = "iam:ListPolicies", Resource = "*" },
+      { Sid = "PassOpsReplicaHeartbeatRole", Effect = "Allow", Action = "iam:PassRole", Resource = "arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-heartbeat", Condition = { StringEquals = { "iam:PassedToService" = "scheduler.amazonaws.com" } } },
+      { Sid = "PassOpsReplicaChatRole", Effect = "Allow", Action = "iam:PassRole", Resource = "arn:aws:iam::111111111111:role/zzopszz*-sandbox-ops-chat", Condition = { StringEquals = { "iam:PassedToService" = "chatbot.amazonaws.com" } } },
+      { Sid = "ReadChatbotServiceLinkedRole", Effect = "Allow", Action = "iam:GetRole", Resource = "arn:aws:iam::111111111111:role/aws-service-role/management.chatbot.amazonaws.com/AWSServiceRoleForAWSChatbot" },
+      {
+        Sid      = "ChatbotCreateSlackChannelConfiguration"
+        Effect   = "Allow"
+        Action   = "chatbot:CreateSlackChannelConfiguration"
+        Resource = "*"
+        Condition = {
+          StringLike   = { "aws:RequestTag/tabp:run" = "zzopszz*" }
+          StringEquals = { "aws:RequestTag/tabp:usecase" = "ops-notification" }
+        }
+      },
+      {
+        Sid      = "ManageOpsReplicaChatConfiguration"
+        Effect   = "Allow"
+        Action   = ["chatbot:DeleteSlackChannelConfiguration", "chatbot:TagResource", "chatbot:UpdateSlackChannelConfiguration"]
+        Resource = "arn:aws:chatbot::111111111111:chat-configuration/slack-channel/zzopszz*-sandbox-ops-chat"
+      },
+      { Sid = "ChatbotDescribeSlackChannelConfigurations", Effect = "Allow", Action = "chatbot:DescribeSlackChannelConfigurations", Resource = "*" },
+    ]
+    error_message = "ops-notification の2枚目が、入力の接頭辞と project から組んだ文とちょうど同じではありません。"
   }
 
   assert {
     condition = alltrue([
-      for r in flatten([for s in flatten([for k, p in aws_iam_policy.replica : jsondecode(p.policy).Statement if strcontains(k, "ops-notification")]) : s.Resource]) :
-      r == "*" || endswith(r, ":key/*") || endswith(r, "/AWSServiceRoleForAWSChatbot") || strcontains(r, "zzopszz*-sandbox-ops-")
+      for role in ["integration", "cleanup"] :
+      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s if contains(["DenyResidentTopics", "DenyResidentSchedules", "DenyResidentChatConfigurations"], s.Sid)] == [
+        { Sid = "DenyResidentTopics", Effect = "Deny", Action = "*", Resource = "arn:aws:sns:*:111111111111:other-*" },
+        { Sid = "DenyResidentSchedules", Effect = "Deny", Action = "*", Resource = ["arn:aws:scheduler:*:111111111111:schedule-group/other-*", "arn:aws:scheduler:*:111111111111:schedule/other-*", "arn:aws:scheduler:*:111111111111:schedule/*/other-*"] },
+        { Sid = "DenyResidentChatConfigurations", Effect = "Deny", Action = "*", Resource = "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/other-*" },
+      ]
     ])
-    error_message = "接頭辞の入力を変えても、ops-notification の器の Resource が入力の接頭辞の複製の名前になっていません。"
-  }
-
-  assert {
-    condition = [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification-2"].policy).Statement : s.Condition if s.Sid == "ChatbotCreateSlackChannelConfiguration"] == [
-      { StringLike = { "aws:RequestTag/tabp:run" = "zzopszz*" }, StringEquals = { "aws:RequestTag/tabp:usecase" = "ops-notification" } },
-    ]
-    error_message = "Slack の channel の構成の作成の文の tag の条件が、入力の接頭辞になっていません。"
-  }
-
-  assert {
-    condition = [for s in jsondecode(aws_iam_policy.replica["integration-ops-notification"].policy).Statement : [s.Resource, try(s.Condition, null)] if contains(["SnsListTopics", "ManageOpsReplicaKeyAliases"], s.Sid)] == [
-      ["*", { StringEquals = { "aws:RequestedRegion" = ["us-east-1"] } }],
-      [["arn:aws:kms:us-east-1:111111111111:alias/zzopszz*-sandbox-ops-notification", "arn:aws:kms:us-east-1:111111111111:alias/zzopszz*-sandbox-ops-notification-us-east-1", "arn:aws:kms:us-east-1:111111111111:key/*"], null],
-    ]
-    error_message = "provider のリージョンが us-east-1 のときに、一覧の文の region か、alias の文の鍵の Resource が重なったままです。"
+    error_message = "常駐の topic・schedule・Slack の channel の構成を守る Deny が、入力の project の名前の、条件の無い、すべての region の文ではありません。"
   }
 }
 
@@ -598,7 +689,7 @@ run "replica_policy_length" {
     plan_output_bucket_arn  = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns        = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
-    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itab", ops-notification = "itonxxxx" }
+    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itab", ops-notification = "iton" }
   }
 
   override_data {
@@ -619,8 +710,8 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = length(aws_iam_policy.replica) == 4 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
-    error_message = "境界の入力で、usecase ごとの器が4枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
+    condition     = length(aws_iam_policy.replica) == 2 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
+    error_message = "境界の入力で、usecase ごとの器が2枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
   }
 
   assert {
@@ -634,7 +725,58 @@ run "replica_policy_length" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 4
-    error_message = "検証の role の managed policy が、器の4枚ではありません（決定21 の上限は 10 枚）。"
+    condition     = length(aws_iam_role_policy_attachments_exclusive.this["integration"].policy_arns) == 2
+    error_message = "検証の role の managed policy が、器の2枚ではありません（決定21 の上限は 10 枚）。"
+  }
+
+  # us-east-1 に資源を置くのは aws の partition だけ（repository-wide/ADR-0208 決定5）。ほかの partition には、ops-notification の頁も、
+  # us-east-1 を名指す文も作らない。常駐を守る Deny は、partition に依らず置く。
+  assert {
+    condition = (
+      toset(keys(aws_iam_policy.replica)) == toset(["integration-audit-evidence", "integration-audit-evidence-2"]) &&
+      alltrue([for p in values(aws_iam_policy.replica) : !strcontains(p.policy, "us-east-1") && !strcontains(p.policy, "chatbot:") && !strcontains(p.policy, "scheduler:")]) &&
+      alltrue([for role in ["integration", "cleanup"] : !strcontains(aws_iam_role_policy.this[role].policy, "us-east-1")])
+    )
+    error_message = "aws の partition の外の instance に、ops-notification の頁か、us-east-1 を名指す文が在ります。"
+  }
+
+  assert {
+    condition = alltrue([
+      for role in ["integration", "cleanup"] :
+      [for s in jsondecode(aws_iam_role_policy.this[role].policy).Statement : s.Resource if contains(["DenyResidentTopics", "DenyResidentSchedules", "DenyResidentChatConfigurations"], s.Sid)] == [
+        "arn:aws-us-gov:sns:*:123456789012:abcdefghijklmnopqrstuvwxyz0123456-*",
+        ["arn:aws-us-gov:scheduler:*:123456789012:schedule-group/abcdefghijklmnopqrstuvwxyz0123456-*", "arn:aws-us-gov:scheduler:*:123456789012:schedule/abcdefghijklmnopqrstuvwxyz0123456-*", "arn:aws-us-gov:scheduler:*:123456789012:schedule/*/abcdefghijklmnopqrstuvwxyz0123456-*"],
+        "arn:aws-us-gov:chatbot:*:123456789012:chat-configuration/slack-channel/abcdefghijklmnopqrstuvwxyz0123456-*",
+      ]
+    ])
+    error_message = "常駐の topic・schedule・Slack の channel の構成を守る Deny の Resource が、入力の partition・アカウント・project から組まれていません。"
+  }
+}
+
+# ops-notification の頁の長さ（aws の partition で、名前と接頭辞が最も長い入力）。
+run "ops_notification_policy_length" {
+  command = plan
+
+  variables {
+    name_prefix      = "abcdefghijklmnopqrstuvwxyz0123456-sandbox"
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", ops-notification = "itonxxxx" }
+    state_bucket_arn = "arn:aws:s3:::abcdefghijklmnopqrstuvwxyz0123456-sandbox-tfstate-111111111111-ap-southeast-4-an"
+    state_key_arn    = "arn:aws:kms:ap-southeast-4:111111111111:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    output_key_arn   = "arn:aws:kms:ap-southeast-4:111111111111:key/5678abcd-12ab-34cd-56ef-1234567890ab"
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "ap-southeast-4" }
+  }
+
+  assert {
+    condition     = length(aws_iam_policy.replica) == 4 && alltrue([for p in values(aws_iam_policy.replica) : length(p.policy) <= 5529 && length(p.name) <= 128])
+    error_message = "境界の入力で、usecase ごとの器が4枚でないか、5,529 文字（6,144 文字の 90%）か、名前の上限を超えています。"
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.this["integration"].policy) <= 9216 && length(aws_iam_role_policy.this["cleanup"].policy) <= 9216
+    error_message = "境界の入力で、検証の role か掃除の role の inline policy が 9,216 文字（10,240 文字の 90%）を超えています。"
   }
 }

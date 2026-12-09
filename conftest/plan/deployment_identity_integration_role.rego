@@ -83,13 +83,36 @@ denials := [s | some s in statements; s.Effect == "Deny"]
 
 inline_allows := [s | some s in statements; s.Effect == "Allow"]
 
+# us-east-1 に資源を置く usecase。aws の partition の外では、頁を持たない（repository-wide/ADR-0208 決定5）。
+aws_only := {"ops-notification"}
+
+placed(u) if not u in aws_only
+
+placed(u) if {
+	u in aws_only
+	partition == "aws"
+}
+
 # 宣言の頁（usecase・頁の番号・address）。頁は plan の customer managed policy の文書。
-pages := [{"usecase": u, "index": i, "address": a} |
+declared := [{"usecase": u, "index": i, "address": a} |
 	is_object(usecases)
 	some u, c in usecases
 	some i, a in object.get(c, "integration_policies", [])
 	in_module(a)
 ]
+
+# この instance が持つはずの頁。
+pages := [pg | some pg in declared; placed(pg.usecase)]
+
+# aws の partition の外の instance に、us-east-1 に資源を置く usecase の頁が在れば、その partition に無い region の権限を持つ。
+deny contains msg if {
+	active
+	role_arn_shaped
+	some pg in declared
+	not placed(pg.usecase)
+	after(pg.address)
+	msg := sprintf("[PLAN-INTEG-09] %s: usecase %s の頁は、aws の partition の instance にだけ置きます（us-east-1 に資源を置く usecase）。この instance の partition は %s です", [pg.address, pg.usecase, partition])
+}
 
 page_statements(a) := [s | some r in docs(a, "aws_iam_policy"); some s in lib.statements(r.body)]
 
@@ -193,7 +216,8 @@ trail_resident := [sprintf("arn:%s:cloudtrail:*:%s:trail/%s-*", [partition, acco
 
 topic_resident := [sprintf("arn:%s:sns:*:%s:%s-*", [partition, account, project])]
 
-schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s/%s-*", [partition, account, t, project]) | some t in ["schedule-group", "schedule"]]
+# schedule の ARN は `schedule/<group の名前>/<schedule の名前>`。常駐の名前の group の中と、どの group の中でも常駐の名前の schedule を守る。
+schedule_resident := [sprintf("arn:%s:scheduler:*:%s:%s%s-*", [partition, account, t, project]) | some t in ["schedule-group/", "schedule/", "schedule/*/"]]
 
 chat_resident := [sprintf("arn:%s:chatbot:*:%s:chat-configuration/slack-channel/%s-*", [partition, account, project])]
 

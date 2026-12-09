@@ -81,7 +81,7 @@ trail_denial := {"Sid": "DenyResidentTrails", "Effect": "Deny", "Action": "*", "
 
 topic_denial := {"Sid": "DenyResidentTopics", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:sns:*:111111111111:tabp-*"}
 
-schedule_denial := {"Sid": "DenyResidentSchedules", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*"]}
+schedule_denial := {"Sid": "DenyResidentSchedules", "Effect": "Deny", "Action": "*", "Resource": ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/*/tabp-*"]}
 
 chat_denial := {"Sid": "DenyResidentChatConfigurations", "Effect": "Deny", "Action": "*", "Resource": "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-*"}
 
@@ -852,4 +852,61 @@ test_violation_listed_statement_with_extra_condition if {
 	msgs := messages_for(input_with(array.concat(valid, [x])))
 	fixture.has(extra_message, msgs)
 	count(msgs) == 1
+}
+
+# --- ops-notification の複製（常駐を守る Deny と、掃除が消さない usecase） ---
+
+ops_resident := {"DenyResidentTopics": "topic", "DenyResidentSchedules": "schedule", "DenyResidentChatConfigurations": "chat"}
+
+# 欠けた種類だけを名指す。
+only_ops_resident_missing(msgs, kind) if {
+	fixture.has(resident_message(kind), msgs)
+	every other in {"topic", "schedule", "chat", "Logs", "alarm", "trail", "S3", "IAM", "alias", "key"} - {kind} {
+		not fixture.has(resident_message(other), msgs)
+	}
+}
+
+test_violation_ops_resident_deny_missing if {
+	every sid, kind in ops_resident {
+		only_ops_resident_missing(messages_for(input_with(without(valid, sid))), kind)
+	}
+}
+
+test_violation_ops_resident_deny_weakened if {
+	every c in [
+		["DenyResidentTopics", object.union(topic_denial, {"Resource": "arn:aws:sns:ap-northeast-1:111111111111:tabp-*"}), "topic"],
+		["DenyResidentTopics", object.union(topic_denial, {"Action": "sns:DeleteTopic"}), "topic"],
+		["DenyResidentTopics", object.union(topic_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "ap-northeast-1"}}}), "topic"],
+		["DenyResidentSchedules", object.union(schedule_denial, {"Resource": ["arn:aws:scheduler:*:111111111111:schedule-group/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/tabp-*"]}), "schedule"],
+		["DenyResidentSchedules", object.union(schedule_denial, {"Resource": ["arn:aws:scheduler:*:111111111111:schedule/tabp-*", "arn:aws:scheduler:*:111111111111:schedule/*/tabp-*"]}), "schedule"],
+		["DenyResidentSchedules", object.union(schedule_denial, {"Action": "scheduler:Delete*"}), "schedule"],
+		["DenyResidentChatConfigurations", object.union(chat_denial, {"Resource": "arn:aws:chatbot:*:111111111111:chat-configuration/slack-channel/tabp-sandbox-ops-chat"}), "chat"],
+		["DenyResidentChatConfigurations", object.union(chat_denial, {"Condition": {"StringEquals": {"aws:RequestedRegion": "us-west-2"}}}), "chat"],
+	] {
+		only_ops_resident_missing(messages_for(input_with(replaced(valid, c[0], c[1]))), c[2])
+	}
+}
+
+# ops-notification の複製は掃除が消さない（決定24）。掃除の role は、その名前と tag を名指す Allow を持たない。
+test_violation_allow_on_ops_notification_replica if {
+	named := sprintf("[PLAN-CLEAN-09] %s: 掃除の role の Allow の文（Sid Extra）が、usecase ops-notification の複製の名前（iton*）か tag の値を名指しています", [policy_address])
+	every x in [
+		{"Sid": "Extra", "Effect": "Allow", "Action": "sns:DeleteTopic", "Resource": "arn:aws:sns:us-east-1:111111111111:iton*-sandbox-ops-notification-us-east-1"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "scheduler:DeleteScheduleGroup", "Resource": "arn:aws:scheduler:ap-northeast-1:111111111111:schedule-group/iton*-sandbox-ops-heartbeat"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "iam:DeleteRole", "Resource": "arn:aws:iam::111111111111:role/iton*-sandbox-ops-chat"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "chatbot:DeleteSlackChannelConfiguration", "Resource": "arn:aws:chatbot::111111111111:chat-configuration/slack-channel/iton*-sandbox-ops-chat"},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringLike": {"aws:ResourceTag/tabp:run": "iton*"}}},
+		{"Sid": "Extra", "Effect": "Allow", "Action": "kms:ScheduleKeyDeletion", "Resource": replica_key, "Condition": {"StringEquals": {"aws:ResourceTag/tabp:usecase": "ops-notification"}}},
+	] {
+		fixture.has(named, messages_for(input_with(array.concat(valid, [x]))))
+		# region が決まらない入力でも黙らない。
+		fixture.has(named, messages_for(fixture.plan([role, policy(array.concat(valid, [x])), integration])))
+	}
+}
+
+# 必須の usecase は、1つずつ欠けても落とす（2つ同時の欠けで代えない）。
+test_violation_single_usecase_missing if {
+	every u in object.keys(decl.replica_usecases) {
+		fixture.has(usecases_message, messages_with_decl(input_with(valid), with_usecases(object.remove(decl.replica_usecases, [u]))))
+	}
 }
