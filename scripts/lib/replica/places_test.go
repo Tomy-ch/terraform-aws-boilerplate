@@ -702,7 +702,6 @@ func TestRecord_At_runInExtraRegion(t *testing.T) {
 	d := spreadDecl(t)
 	p := spreadRun + "-sandbox-ops-"
 
-	// run の region が us-east-1 の記録。region を書いた要素と書かない要素の鍵は、どちらも us-east-1 の ARN。
 	rec := spreadRecord()
 	rec.Region = ExtraRegion
 	homeARN := "arn:aws:kms:" + ExtraRegion + ":111111111111:key/" + spreadKey

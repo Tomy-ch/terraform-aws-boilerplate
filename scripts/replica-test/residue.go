@@ -94,7 +94,6 @@ func (inv inventory) listed(kind string) int {
 	return len(inv.names(kind))
 }
 
-// 親の名前で見分ける種類（購読）と、その親（topic）の公開の語。
 const (
 	subscriptionKind = "sns-subscription"
 	topicKind        = "sns-topic"
@@ -1024,7 +1023,6 @@ func (j *job) residue() error {
 	return nil
 }
 
-// site は、1つの置き場（region）と、そこに落ちる宣言と記録と、そこで列挙した資源。
 type site struct {
 	region string
 	decl   declaration

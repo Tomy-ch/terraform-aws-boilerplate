@@ -145,7 +145,6 @@ func classify(d declaration, inv inventory, targets map[string]string, region st
 		}
 	}
 
-	// 購読は、親の topic の名前で名指す（1件ごと）。
 	for _, topic := range inv.subscriptions {
 		hold(subscriptionKind, topic, "", heldNoDelete)
 	}

@@ -90,7 +90,6 @@ func topicsIn(t *testing.T, r string, names ...string) replicatest.Result {
 	return replicatest.Result{Out: toJSON(t, map[string]any{"Topics": list})}
 }
 
-// subscriptionsIn は、topic の名前の1つずつに1件の購読を持つ応答。
 func subscriptionsIn(t *testing.T, r string, topics ...string) replicatest.Result {
 	t.Helper()
 
@@ -1164,7 +1163,6 @@ func Test_job_survey_keyRegions(t *testing.T) {
 	require.Len(t, sites, 3)
 	assert.Equal(t, []string{region, east, oregon}, []string{sites[0].region, sites[1].region, sites[2].region})
 
-	// 一覧だけでなく、鍵の1本ずつの詳細と tag も、その鍵の置き場の region で読む。
 	want := [][2]string{{region, ownKey}, {region, residentKey}, {east, eastKey}}
 	assert.Equal(t, want, keyReads(h.aws, "kms describe-key"))
 	assert.Equal(t, [][2]string{{region, ownKey}, {region, residentKey}, {east, eastKey}}, keyReads(h.aws, "kms list-resource-tags"))
@@ -1803,7 +1801,6 @@ func Test_job_leftoversReport_exit(t *testing.T) {
 
 	var out bytes.Buffer
 
-	// 消さない余剰が在る報告は、入口の終了コードが 1 になる。
 	args := []string{"leftovers-report", "-decl", "decl.json", "-region", east, "-out", dir, "-resident", residentName}
 	assert.Equal(t, 1, execute(args, &out, h.d), out.String())
 	assert.Contains(t, out.String(), "❌ 消さない余剰（識別子と理由は報告にある）\n診断: kind=residue; resource=sns-subscription; count=1\n")

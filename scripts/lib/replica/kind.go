@@ -111,7 +111,6 @@ var kinds = []Kind{
 	{Name: "sns-subscription", Identity: ByParent, Deletes: []string{DeleteNone}, EmptyOK: true, Parent: topicKind},
 }
 
-// topicKind は、SNS の topic の種類の公開の語。購読（ByParent）の親。
 const topicKind = "sns-topic"
 
 // vpcKind は、所属で列挙する種類（Kind.Member）の所属先の種類の公開の語。
