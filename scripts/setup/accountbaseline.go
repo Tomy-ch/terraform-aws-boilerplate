@@ -252,7 +252,7 @@ func usedOutputShape(outputs *hclsyntax.Body) bool {
 	}
 
 	call, ok := obj.Items[0].ValueExpr.(*hclsyntax.FunctionCallExpr)
-	if !ok || call.Name != "toset" || len(call.Args) != 1 {
+	if !ok || call.Name != "toset" || len(call.Args) != 1 || call.ExpandFinal {
 		return false
 	}
 

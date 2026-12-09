@@ -1717,6 +1717,7 @@ func Test_usedOutputShape(t *testing.T) {
 			`{ aws = [var.home_region, "us-east-1"] }`,
 			`{ aws-us-gov = toset([var.home_region, "us-east-1"]) }`,
 			`{ aws = toset([var.home_region, "us-east-1"]), aws-cn = toset([var.home_region, "us-east-1"]) }`,
+			`{ aws = toset([var.home_region, "us-east-1"]...) }`,
 			`var.used`,
 		} {
 			assert.False(t, usedOutputShape(parseBody(t, output(value))), value)

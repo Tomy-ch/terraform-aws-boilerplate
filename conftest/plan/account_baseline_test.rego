@@ -353,6 +353,7 @@ test_violation_used_regions_malformed if {
 		{"unused_regions": {"used_regions": ["ap-northeast-1"]}},
 		{"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1", "us-east-1"]}},
 		{"unused_regions": {"used_regions": ["eu-west-1", "us-east-1"]}},
+		{"unused_regions": {"used_regions": ["ap-northeast-1", "us-east-1", "us-west-2"]}},
 	] {
 		fixture.has("[PLAN-ACB-00]", p.deny) with input as ab(ok) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as bad with data.policy_plan.account_baseline as decl
 	}
@@ -389,4 +390,18 @@ test_violation_regional_follows_default_regions_not_used if {
 		contains(m, "足りない {\"eu-west-1\"}")
 		not contains(m, "aws_config_")
 	}
+}
+
+# home が東京でないときも、Config は宣言の使うリージョンで照らす。
+test_pass_config_follows_declared_home if {
+	west := {"unused_regions": {"used_regions": ["eu-west-1", "us-east-1"]}}
+	rcs := array.concat(array.concat(array.concat(regional("dev", "ap-northeast-1"), regional("dev", "eu-west-1")), regional("dev", "us-east-1")), array.concat(array.concat(config("dev", "eu-west-1", true), config("dev", "us-east-1", false)), [pab("dev"), password_policy("module.dev.module.account_controls", 14)]))
+	count(p.deny) == 0 with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as wide_regions with data.policy_plan.organization_baseline as west with data.policy_plan.account_baseline as decl
+}
+
+# home が us-east-1 なら、使うリージョンは1つだけになる。
+test_pass_used_regions_single_when_home_is_us_east_1 if {
+	only_east := {"unused_regions": {"used_regions": ["us-east-1"]}}
+	rcs := array.concat(array.concat(regional("dev", "ap-northeast-1"), regional("dev", "us-east-1")), array.concat(config("dev", "us-east-1", true), [pab("dev"), password_policy("module.dev.module.account_controls", 14)]))
+	count(p.deny) == 0 with input as array.concat(ab(rcs), org_baseline) with data.layer_decl as layer_decl with data.policy_plan.default_regions as default_regions with data.policy_plan.organization_baseline as only_east with data.policy_plan.account_baseline as decl
 }
