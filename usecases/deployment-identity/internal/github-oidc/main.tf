@@ -26,9 +26,11 @@ locals {
     unlock          = { name = "${var.name_prefix}-ci-unlock", environment = "${var.env}-unlock" }
     integration     = { name = "${var.name_prefix}-ci-integration", environment = "${var.env}-integration", envs = ["sandbox"] }
     cleanup         = { name = "${var.name_prefix}-ci-cleanup", environment = "${var.env}-cleanup", envs = ["sandbox"] }
+    # Config の検証の role（deployment-identity/ADR-0201 決定25）。
+    integration_config = { name = "${var.name_prefix}-ci-integration-config", environment = "${var.env}-integration-config", envs = ["sandbox"] }
   }
 
-  # envs を持つ役割は、その env でだけ作る（deployment-identity/ADR-0001 決定1、ADR-0201 決定23）。
+  # envs を持つ役割は、その env でだけ作る（deployment-identity/ADR-0001 決定1、ADR-0201 決定23-25）。
   env_roles   = { for k, r in local.roles : k => r if contains(try(r.envs, [var.env]), var.env) }
   integration = contains(keys(local.env_roles), "integration")
 

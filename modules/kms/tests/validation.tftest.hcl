@@ -1788,3 +1788,266 @@ run "permission_set_rejects_other_region_bucket" {
 
   expect_failures = [aws_kms_key_policy.this]
 }
+
+run "users_accepts_sqs_service_only" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty"] }] }
+    }
+  }
+}
+
+run "users_accepts_permission_set_with_sqs_only" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1", sqs = true }]
+    }
+  }
+}
+
+run "users_rejects_permission_set_without_prefixes_and_sqs" {
+  command = plan
+
+  variables {
+    users = {
+      permission_sets = [{ name = "tabp-terraform-plan", identity_center_region = "ap-northeast-1" }]
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_without_senders" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = [] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_unknown_sender" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events", "sns"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_queue_with_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-*", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_fifo_queue" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq.fifo", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_rule_with_wildcard" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-*"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_rule_on_custom_bus" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["bus/tabp-security-sec-guardduty"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_sqs_queues" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [
+        { queue = "tabp-security-sec-guardduty-dlq", senders = ["events"] },
+        { queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty"] },
+      ] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_duplicate_sqs_rules" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardduty", "tabp-security-sec-guardduty"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_sqs_names_at_limit" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{
+        queue   = "q2345678901234567890123456789012345678901234567890123456789012345678901234567890"
+        senders = ["events"]
+        rules   = ["r.345678901234567890123456789012345678901234567890123456789_1234"]
+      }] }
+    }
+  }
+}
+
+run "users_rejects_sqs_queue_too_long" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "q23456789012345678901234567890123456789012345678901234567890123456789012345678901", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_empty_queue" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_queue_with_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dl?", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_queue_with_policy_variable" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-$${aws:username}", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_queue_arn" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "arn:aws:sqs:ap-northeast-1:123456789012:tabp-security-sec-guardduty-dlq", senders = ["events"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_rule_too_long" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["r.345678901234567890123456789012345678901234567890123456789_12345"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_empty_rule" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = [""] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_rule_with_question_mark" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-security-sec-guardd?ty"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_rejects_sqs_rule_with_policy_variable" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "tabp-security-sec-guardduty-dlq", senders = ["events"], rules = ["tabp-$${aws:username}"] }] }
+    }
+  }
+
+  expect_failures = [var.users]
+}
+
+run "users_accepts_sqs_names_of_one_character" {
+  command = plan
+
+  variables {
+    users = {
+      services = { sqs = [{ queue = "q", senders = ["events"], rules = ["r"] }] }
+    }
+  }
+}

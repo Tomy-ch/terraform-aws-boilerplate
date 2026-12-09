@@ -19,13 +19,26 @@
       "cloudwatch:GetMetricStatistics",
       "cloudwatch:GetMetricWidgetImage",
       "cloudwatch:ListMetrics",
+      "config:DeleteDeliveryChannel",
+      "config:DeleteRetentionConfiguration",
       "config:DescribeDeliveryChannels",
       "config:DescribeRetentionConfigurations",
+      "config:ListConfigurationRecorders",
       "config:PutDeliveryChannel",
       "config:PutRetentionConfiguration",
       "ec2:DescribeDeclarativePoliciesReports",
+      "ec2:DescribeNetworkAcls",
+      "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribePrefixLists",
       "ec2:DescribeRegions",
+      "ec2:DescribeRouteTables",
+      "ec2:DescribeSecurityGroupRules",
+      "ec2:DescribeSecurityGroups",
+      "ec2:DescribeSubnets",
       "ec2:DescribeVpcBlockPublicAccessOptions",
+      "ec2:DescribeVpcEndpointServices",
+      "ec2:DescribeVpcEndpoints",
+      "ec2:DescribeVpcs",
       "ec2:EnableEbsEncryptionByDefault",
       "ec2:GetEbsEncryptionByDefault",
       "ec2:ModifyVpcBlockPublicAccessOptions",
@@ -77,6 +90,7 @@
       "s3:GetAccountPublicAccessBlock",
       "s3:ListAllMyBuckets",
       "s3:PutAccountPublicAccessBlock",
+      "sns:ListTopics",
       "ssm:DescribeParameters",
       "sso:ListInstances",
       "sso:PutPermissionsPolicy"
@@ -107,6 +121,9 @@
         "policy"
       ],
       "aws_sns_topic_policy": [
+        "policy"
+      ],
+      "aws_sqs_queue_policy": [
         "policy"
       ],
       "aws_cloudwatch_log_resource_policy": [
@@ -394,7 +411,9 @@
           "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.image_registry_read[0]",
           "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
-          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
+          "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]"
         ]
       },
       "integration_role": {
@@ -409,6 +428,12 @@
         "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"cleanup\"]",
         "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"cleanup\"]"
       },
+      "integration_config_role": {
+        "env": "sandbox",
+        "environment": "sandbox-integration-config",
+        "role": "module.deployment_identity.module.github_oidc.aws_iam_role.this[\"integration_config\"]",
+        "policy": "module.deployment_identity.module.github_oidc.aws_iam_role_policy.this[\"integration_config\"]"
+      },
       "replica_tags": { "run": "tabp:run", "usecase": "tabp:usecase" },
       "replica_usecases": {
         "state-backend": { "prefix": "itsb" },
@@ -417,6 +442,14 @@
           "integration_policies": [
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence\"]",
             "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-audit-evidence-2\"]"
+          ]
+        },
+        "account-baseline": { "prefix": "itab" },
+        "private-aws-access": {
+          "prefix": "itpa",
+          "integration_policies": [
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access\"]",
+            "module.deployment_identity.module.github_oidc.aws_iam_policy.replica[\"integration-private-aws-access-2\"]"
           ]
         }
       },
@@ -981,6 +1014,9 @@
           "Prod"
         ],
         "ec2-defaults": [
+          "Security",
+          "Workloads",
+          "Sandbox",
           "PolicyStaging"
         ]
       },
@@ -1280,7 +1316,24 @@
           "metric_filter": "module.security_tooling.module.log_group.aws_cloudwatch_log_metric_filter.this[\"assume-root\"]",
           "metric_alarm": "module.security_tooling.module.log_group.aws_cloudwatch_metric_alarm.this[\"assume-root\"]"
         }
-      }
+      },
+      "notification": {
+        "module": "module.security_tooling.module.finding_notification.",
+        "rule": "module.security_tooling.module.finding_notification.aws_cloudwatch_event_rule.this",
+        "target": "module.security_tooling.module.finding_notification.aws_cloudwatch_event_target.this",
+        "queue": "module.security_tooling.module.finding_notification.aws_sqs_queue.dlq",
+        "queue_policy": "module.security_tooling.module.finding_notification.aws_sqs_queue_policy.dlq",
+        "key_alias": "module.security_tooling.module.finding_dlq_key.aws_kms_alias.this",
+        "alarms": {
+          "failed": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.count[\"failed\"]",
+          "dlq-sent": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.count[\"dlq-sent\"]",
+          "dlq-failed": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.count[\"dlq-failed\"]",
+          "success-rate": "module.security_tooling.module.finding_notification.aws_cloudwatch_metric_alarm.success_rate"
+        }
+      },
+      "dlq_key_policy": "module.security_tooling.module.finding_dlq_key.aws_kms_key_policy.this",
+      "dlq_key_root": "security-tooling",
+      "dlq_reader_permission_set": "tabp-terraform-plan"
     },
     "log_group": {
       "log_groups": ["module.audit_evidence.module.access_log.aws_cloudwatch_log_group.this"],

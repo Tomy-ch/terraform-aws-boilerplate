@@ -341,7 +341,7 @@ run "attachments" {
       "deny-enable-region",
       "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している ec2-defaults と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している deny-detection-stop と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
 
   # 試している policy は、PolicyStaging の外に付かない。
@@ -415,8 +415,21 @@ run "attachments" {
   }
 
   assert {
-    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "ec2-defaults/policy-staging"]
-    error_message = "PolicyStaging で試している policy は deny-detection-stop と ec2-defaults だけです。ほかの SCP はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む SCP の写しだけを付けます。"
+    condition = {
+      for k, a in aws_organizations_policy_attachment.this : k => a.target_id
+      if aws_organizations_policy.this[split("/", k)[0]].type == "DECLARATIVE_POLICY_EC2"
+      } == {
+      "ec2-defaults/security"               = "ou-exam-security"
+      "ec2-defaults/workloads"              = "ou-exam-workload"
+      "ec2-defaults/sandbox"                = "ou-exam-sandboxx"
+      "ec2-defaults/policy-staging-sandbox" = "ou-exam-stagingx"
+    }
+    error_message = "declarative policy とその付け先が、organization-baseline/ADR-0101 決定7（ec2-defaults は Security・Workloads・Sandbox）と違います。PolicyStaging に残す付けの key は、policies.tf の moved block の宛先です。declarative policy を足すなら、この表にも足します。"
+  }
+
+  assert {
+    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging"]
+    error_message = "PolicyStaging で試している policy は deny-detection-stop だけです。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで

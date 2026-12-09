@@ -11,7 +11,7 @@ mock_provider "aws" {
 }
 
 variables {
-  replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae" }
+  replica_prefixes        = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab", private-aws-access = "itpa" }
   name_prefix             = "tabp-admin"
   env                     = "admin"
   bootstrap_read_role     = { name = "tabp-bootstrap-read", path = "/bootstrap/" }
