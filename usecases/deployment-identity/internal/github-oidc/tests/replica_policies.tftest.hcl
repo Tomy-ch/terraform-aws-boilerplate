@@ -428,7 +428,6 @@ run "replica_policies_in_sandbox" {
     error_message = "器が、boundary の付け替え・policy の版の追加・信頼条件の書き換えを与えています。"
   }
 
-  # managed policy の付け外しは、1組だけ: 付ける先は複製の channel role、付ける policy は複製の読み取りの policy、role は全拒否の boundary を持つ。
   assert {
     condition = [
       for s in flatten([for p in values(aws_iam_policy.replica) : jsondecode(p.policy).Statement]) : s

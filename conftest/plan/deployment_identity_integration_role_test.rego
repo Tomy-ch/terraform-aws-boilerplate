@@ -688,7 +688,6 @@ test_pass_instance_in_other_region if {
 # provider のリージョンが us-east-1 の instance の ops-notification の頁。2つの region の文の region が同じになり、一覧の条件は1つの値を持つ。
 ops_in_east(x) := json.unmarshal(replace(json.marshal(to_region(x, "us-east-1")), `["us-east-1","us-east-1"]`, `["us-east-1"]`))
 
-# 一覧の条件が us-east-1 を2回持つ頁（provider のリージョンを写しただけの形）は、一覧の文と違う。
 test_violation_ops_list_regions_not_deduplicated_in_east if {
 	msgs := messages_for(fixture.plan(array.concat([role, policy(to_region(valid, "us-east-1")), boundary([blanket_denial]), to_region(plan_policy, "us-east-1")], [page(0, to_region(page_1, "us-east-1")), page(1, to_region(page_2, "us-east-1")), attachment(0, integration_name), attachment(1, integration_name), exclusive(integration_name, page_arns), ops_page(0, to_region(ops_page_1, "us-east-1")), ops_page(1, ops_in_east(ops_page_2)), ops_attachment(0), ops_attachment(1)])))
 	fixture.has("[PLAN-INTEG-07]", msgs)
@@ -736,7 +735,6 @@ test_violation_ops_east_statements_outside_aws_partition if {
 	fixture.has(ops_page_message("07", 0), msgs)
 }
 
-# aws の外の instance でも、頁の文を inline policy へ置けば、一覧の外の文として落ちる。
 test_violation_ops_statement_inline_outside_aws_partition if {
 	inp := in_partition(fixture.plan(array.concat(base(array.concat(valid, [ops_attach])), array.concat(audit_pages_and_attachments, [ops_page(0, ops_without_east(ops_page_1)), ops_page(1, ops_page_2), ops_attachment(0), ops_attachment(1)]))), "aws-us-gov")
 	fixture.has(listed_message("AttachOpsReplicaChatPolicy"), messages_for(inp))
@@ -1266,7 +1264,6 @@ test_violation_ops_pass_role_widened if {
 	}
 }
 
-# 付与の文の boundary の条件に、別の boundary を並べても、一覧の文と違う。
 test_violation_ops_attach_boundary_widened if {
 	x := object.union(ops_attach_unconditioned, {"Condition": {"ArnLike": {"iam:PolicyARN": ops_read_policy}, "StringEquals": {"iam:PermissionsBoundary": [boundary_arn, "arn:aws:iam::111111111111:policy/other"]}}})
 	msgs := messages_for(ops_input(ops_page_1, replaced(ops_page_2, "AttachOpsReplicaChatPolicy", x)))
@@ -1281,7 +1278,6 @@ test_violation_ops_statement_moved_inline if {
 	fixture.has(listed_message("AttachOpsReplicaChatPolicy"), msgs)
 }
 
-# 一覧の文の region の条件は、4つの文のどれか1つを緩めても落ちる。
 test_violation_ops_list_region_condition_dropped if {
 	every sid in ["SnsListTopics", "SnsListSubscriptions", "SchedulerListScheduleGroups", "SchedulerListSchedules"] {
 		s := [x | some x in ops_page_1; x.Sid == sid][0]

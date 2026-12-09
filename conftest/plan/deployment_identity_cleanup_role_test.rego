@@ -858,7 +858,6 @@ test_violation_listed_statement_with_extra_condition if {
 
 ops_resident := {"DenyResidentTopics": "topic", "DenyResidentSchedules": "schedule", "DenyResidentChatConfigurations": "chat"}
 
-# 欠けた種類だけを名指す。
 only_ops_resident_missing(msgs, kind) if {
 	fixture.has(resident_message(kind), msgs)
 	every other in {"topic", "schedule", "chat", "Logs", "alarm", "trail", "S3", "IAM", "alias", "key"} - {kind} {
