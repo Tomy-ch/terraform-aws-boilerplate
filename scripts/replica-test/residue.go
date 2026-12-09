@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"path/filepath"
@@ -35,6 +37,13 @@ type inventory struct {
 	alarms               []string
 	trails               []string
 	topics               []string
+	policies             []string
+	scheduleGroups       []string
+	schedules            []string
+	chatConfigurations   []string
+
+	// subscriptions は、宣言の接頭辞で始まる名前の topic への購読の、1件ごとの topic の名前。
+	subscriptions []string
 
 	// tagged と members は、ID で見分ける種類ごとの、tag の列挙（usecase の tag。run を問わない）と、所属の列挙（VPC が一緒に
 	// 作るものを除く前）。
@@ -61,11 +70,46 @@ func (inv *inventory) named(kind string) *[]string {
 		return &inv.alarms
 	case "cloudtrail-trail":
 		return &inv.trails
-	case "sns-topic":
+	case topicKind:
 		return &inv.topics
+	case "iam-policy":
+		return &inv.policies
+	case "scheduler-schedule-group":
+		return &inv.scheduleGroups
+	case "scheduler-schedule":
+		return &inv.schedules
+	case "chatbot-slack-channel":
+		return &inv.chatConfigurations
 	}
 
 	return nil
+}
+
+// listed は、名前か親の名前で見分ける種類 kind の、宣言の接頭辞で見つけた資源の数を返します。
+func (inv inventory) listed(kind string) int {
+	if kind == subscriptionKind {
+		return len(inv.subscriptions)
+	}
+
+	return len(inv.names(kind))
+}
+
+const (
+	subscriptionKind = "sns-subscription"
+	topicKind        = "sns-topic"
+)
+
+// listedKinds は、宣言した種類のうち、名前か親の名前で見分けるものを、種類の表の順で返します。
+func listedKinds(d declaration) []replica.Kind {
+	var out []replica.Kind
+
+	for _, k := range replica.Kinds() {
+		if _, ok := d.Kinds[k.Name]; ok && (k.Identity == replica.ByName || k.Identity == replica.ByParent) {
+			out = append(out, k)
+		}
+	}
+
+	return out
 }
 
 // names は、名前で見分ける種類 kind の、宣言の接頭辞で始まる名前を返します。
@@ -101,6 +145,15 @@ func enumerate(aws replica.AWSFunc, d declaration, region string, vpcs func(tagg
 		}
 
 		*inv.named(k.Name) = names
+	}
+
+	if _, ok := d.Kinds[subscriptionKind]; ok {
+		topic, _ := replica.LookupKind(topicKind)
+
+		var err error
+		if inv.subscriptions, err = listSubscriptions(aws, topic.Lead(d.NamePrefix), region); err != nil {
+			return inventory{}, err
+		}
 	}
 
 	if _, ok := d.Kinds[keyKind]; ok {
@@ -178,9 +231,55 @@ var listers = map[string]func(aws replica.AWSFunc, d declaration, k replica.Kind
 	"cloudtrail-trail": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listNames(aws, "trailList", "Name", k.Lead(d.NamePrefix), true, "cloudtrail", "describe-trails", "--no-include-shadow-trails", "--region", region, "--output", "json")
 	},
-	"sns-topic": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+	topicKind: func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
 		return listTopics(aws, k.Lead(d.NamePrefix), region)
 	},
+	"iam-policy": func(aws replica.AWSFunc, d declaration, k replica.Kind, _ string, _ *inventory) ([]string, error) {
+		return listNames(aws, "Policies", "PolicyName", k.Lead(d.NamePrefix), true, "iam", "list-policies", "--scope", "Local", "--output", "json")
+	},
+	"scheduler-schedule-group": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listScheduleGroups(aws, k.Lead(d.NamePrefix), region)
+	},
+	// schedule は group の中に在る。group を省いた列挙に頼らず、region の全部の group（名前で絞らない。複製の名前の schedule は、
+	// どの group にも置ける）を1つずつ読む。複製の接頭辞で始まらない group の中に在ったものは、`<group>/<名前>` で返す —— 残りには
+	// 数えるが、この run の名前とは読まない（別の group の同じ名前の schedule で、正の対照を通さない）。group の名前は `-` で
+	// 始められるので、flag と1つの引数にして渡す。
+	"scheduler-schedule": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		groups, err := listScheduleGroups(aws, "", region)
+		if err != nil {
+			return nil, err
+		}
+
+		var names []string
+
+		for _, group := range groups {
+			in, err := listNames(aws, "Schedules", "Name", k.Lead(d.NamePrefix), true,
+				"scheduler", "list-schedules", "--group-name="+group, "--region", region, "--output", "json")
+			if err != nil {
+				return nil, err
+			}
+
+			for _, name := range in {
+				if !strings.HasPrefix(group, k.Lead(d.NamePrefix)) {
+					name = group + "/" + name
+				}
+
+				names = append(names, name)
+			}
+		}
+
+		return names, nil
+	},
+	// 置き場は種類が決める（replica.Kind.Place）。region には、その置き場が渡る。
+	"chatbot-slack-channel": func(aws replica.AWSFunc, d declaration, k replica.Kind, region string, _ *inventory) ([]string, error) {
+		return listNames(aws, "SlackChannelConfigurations", "ConfigurationName", k.Lead(d.NamePrefix), true,
+			"chatbot", "describe-slack-channel-configurations", "--region", region, "--output", "json")
+	},
+}
+
+// listScheduleGroups は、region の schedule group の名前のうち、prefix で始まるものを返します（prefix が空なら全部）。
+func listScheduleGroups(aws replica.AWSFunc, prefix, region string) ([]string, error) {
+	return listNames(aws, "ScheduleGroups", "Name", prefix, true, "scheduler", "list-schedule-groups", "--region", region, "--output", "json")
 }
 
 // topicPartitions は、TopicArn の partition の欄に受ける値。
@@ -229,9 +328,8 @@ func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
 			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: TopicArn がありません")
 		}
 
-		a := strings.Split(*t.TopicARN, ":")
-		if len(a) != 6 || a[0] != "arn" || !slices.Contains(topicPartitions, a[1]) || a[2] != "sns" || a[3] != region ||
-			!replica.AccountPattern.MatchString(a[4]) || !topicNamePattern.MatchString(a[5]) {
+		name, ok := topicName(*t.TopicARN, region)
+		if !ok {
 			return nil, xerrors.Wrap(replica.ErrResponse, "sns list-topics: TopicArn が、この region の topic の ARN の形でない")
 		}
 
@@ -241,12 +339,89 @@ func listTopics(aws replica.AWSFunc, prefix, region string) ([]string, error) {
 
 		seen[*t.TopicARN] = true
 
-		if strings.HasPrefix(a[5], prefix) {
-			names = append(names, a[5])
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
 		}
 	}
 
 	return names, nil
+}
+
+// topicName は、arn が `arn:<partition>:sns:<region>:<アカウントの ID>:<名前>` の6欄で、partition が topicPartitions に在り、
+// 名前が topicNamePattern に当たるときに、その名前を返します。
+func topicName(arn, region string) (string, bool) {
+	a := strings.Split(arn, ":")
+	if len(a) != 6 || a[0] != "arn" || !slices.Contains(topicPartitions, a[1]) || a[2] != "sns" || a[3] != region ||
+		!replica.AccountPattern.MatchString(a[4]) || !topicNamePattern.MatchString(a[5]) {
+		return "", false
+	}
+
+	return a[5], true
+}
+
+// listSubscriptions は、region の購読のうち、topic の名前が prefix で始まるものの、1件ごとの topic の名前を返します。購読は
+// state にも tag にも乗らないので、API の一覧から、topic の名前の形で見分ける（ADR-0401 決定16）。topic が消えた後に残った購読も、
+// TopicArn を持つので数に入る。どの object でも同じ key の重なり、Subscriptions の欄が無いか null、続きの頁の欄（在って null の
+// ものも）、SubscriptionArn の欠け、TopicArn がこの region の topic の ARN の形でない要素（prefix で絞る前に見る）は
+// replica.ErrResponse に、aws の失敗はそのまま返す。
+func listSubscriptions(aws replica.AWSFunc, prefix, region string) ([]string, error) {
+	const call = "sns list-subscriptions"
+
+	raw, err := aws("sns", "list-subscriptions", "--region", region, "--output", "json")
+	if err != nil {
+		return nil, err
+	}
+
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, call)
+	}
+
+	if replica.DuplicateKey(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 同じ object に、同じ key が2回在る")
+	}
+
+	if truncated(body, true) {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": 続きの頁が在るか、頁の欄を読めない")
+	}
+
+	var subscriptions []struct {
+		SubscriptionARN *string `json:"SubscriptionArn"`
+		TopicARN        *string `json:"TopicArn"`
+	}
+	if err := json.Unmarshal(body["Subscriptions"], &subscriptions); err != nil || subscriptions == nil {
+		return nil, xerrors.Wrap(replica.ErrResponse, call+": Subscriptions がありません")
+	}
+
+	var topics []string
+
+	seen := map[string]bool{}
+
+	for _, sub := range subscriptions {
+		if sub.SubscriptionARN == nil || *sub.SubscriptionARN == "" || sub.TopicARN == nil {
+			return nil, xerrors.Wrap(replica.ErrResponse, call+": SubscriptionArn か TopicArn がありません")
+		}
+
+		// 確認待ちの購読は、ARN でなく固定の語を持つので、重なってよい。
+		if strings.HasPrefix(*sub.SubscriptionARN, "arn:") {
+			if seen[*sub.SubscriptionARN] {
+				return nil, xerrors.Wrap(replica.ErrResponse, call+": 同じ SubscriptionArn が重なっている")
+			}
+
+			seen[*sub.SubscriptionARN] = true
+		}
+
+		name, ok := topicName(*sub.TopicARN, region)
+		if !ok {
+			return nil, xerrors.Wrap(replica.ErrResponse, call+": TopicArn が、この region の topic の ARN の形でない")
+		}
+
+		if strings.HasPrefix(name, prefix) {
+			topics = append(topics, name)
+		}
+	}
+
+	return topics, nil
 }
 
 // listNames は、aws の応答の list の欄の各要素から name の欄を取り、prefix で始まるものだけを返します。list の欄が
@@ -261,6 +436,11 @@ func listNames(aws replica.AWSFunc, list, name, prefix string, emptyOK bool, arg
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1])
+	}
+
+	// 要素は map へ読むので、key は字面のまま比べる（tag の map は、大文字小文字だけが違う key を持てる）。
+	if replica.DuplicateKeyExact(raw) {
+		return nil, xerrors.Wrap(replica.ErrResponse, args[0]+" "+args[1]+": 同じ object に、同じ key が2回在る")
 	}
 
 	if truncated(body, emptyOK) {
@@ -384,6 +564,35 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 		}
 	}
 
+	// 親の名前で見分ける種類は、宣言したこの run の親の1つずつが、宣言の数だけ持つ。宣言した親は 0 件から数えるので、合計が
+	// 合っていても、偏っているか、宣言に無い親（消えた親を含む）の分で埋まっていれば、どれかの親の数が宣言と違う。宣言に無い親の
+	// 分が余るだけなら、合計が宣言を超える。
+	uneven := map[string]bool{}
+
+	for _, k := range listedKinds(d) {
+		if k.Identity != replica.ByParent {
+			continue
+		}
+
+		parent, _ := replica.LookupKind(k.Parent)
+		per := map[string]int{}
+
+		for _, suffix := range d.Suffixes(k.Parent) {
+			per[parent.Lead(run)+"-"+suffix] = 0
+		}
+
+		for _, name := range inv.subscriptions {
+			if strings.HasPrefix(name, parent.Lead(run)+"-") {
+				per[name]++
+				got[k.Name]++
+			}
+		}
+
+		for _, n := range per {
+			uneven[k.Name] = uneven[k.Name] || n != d.Kinds[k.Name].Count
+		}
+	}
+
 	for _, t := range d.DeclaredKinds() {
 		if _, byID := ec2Calls[t]; byID {
 			continue
@@ -393,7 +602,7 @@ func checkPresent(r *replica.Report, d declaration, inv inventory, run string) {
 
 		fields := []publicdiag.Field{{Name: "kind", Value: "residue"}, {Name: "resource", Value: t}, {Name: "count", Value: strconv.Itoa(got[t])}}
 
-		if got[t] == want {
+		if got[t] == want && !uneven[t] {
 			r.OK("この run の資源が宣言の数だけ見える", fields...)
 		} else {
 			r.Fail("この run の資源の数が宣言と違う（列挙が壊れているか、apply が宣言どおりに作っていない）", fields...)
@@ -411,8 +620,8 @@ func checkResidue(r *replica.Report, d declaration, inv inventory, run string, k
 
 	var unproven, labels []string
 
-	for _, k := range namedKinds(d) {
-		n := len(inv.names(k.Name))
+	for _, k := range listedKinds(d) {
+		n := inv.listed(k.Name)
 
 		switch {
 		case n > 0:
@@ -554,7 +763,9 @@ func inWindow(d declaration, deletion, now time.Time) bool {
 // kindLabels は、名前で見分ける種類の、固定の文に書く呼び名。
 var kindLabels = map[string]string{
 	"s3-bucket": "Bucket", "kms-alias": "alias", "iam-role": "role", "log-group": "Log Group", "log-delivery-source": "配送元",
-	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", "sns-topic": "topic",
+	"log-delivery-destination": "配送先", "metric-alarm": "alarm", "cloudtrail-trail": "trail", topicKind: "topic",
+	"iam-policy": "policy", "scheduler-schedule-group": "schedule group", "scheduler-schedule": "schedule",
+	"chatbot-slack-channel": "chat の構成", subscriptionKind: "購読",
 }
 
 // namedLabels は、宣言した名前で見分ける種類の、固定の文に書く呼び名を、列挙する順で返します。
@@ -664,6 +875,16 @@ func (j *job) present() error {
 		if err := j.d.remove(observed); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見た ID の一覧を消せません")
 		}
+
+		// 結果の 0 は、この宣言と run の region の置き場を見た、という意味でだけ使う。在る file の権限は書き込みが変えないので、消してから書く。
+		proven := filepath.Join(j.o.work, provenFile)
+		if err := j.d.remove(proven); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return xerrors.Wrap(replica.ErrPrecondition, "前の、正の対照が見る宣言の指紋を消せません")
+		}
+
+		if err := j.d.writeFile(proven, []byte(j.fingerprint()+"\n"), 0o600); err != nil {
+			return xerrors.Wrap(replica.ErrPrecondition, "正の対照が見る宣言の指紋を書けません")
+		}
 	}
 
 	rec, found, err := j.optionalRecord()
@@ -677,18 +898,32 @@ func (j *job) present() error {
 		vpcs = memberVPCs(&rec, j.o.run)
 	}
 
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region, vpcs)
+	var recorded *replica.Record
+	if found {
+		recorded = &rec
+	}
+
+	sites, err := j.survey(recorded, vpcs)
 	if err != nil {
 		return err
 	}
 
-	checkPresent(j.r, j.decl, inv, j.o.run)
+	for _, s := range sites {
+		j.scope(s)
+		checkPresent(j.r, s.decl, s.inv, j.o.run)
 
-	if found {
-		checkRecorded(j.r, j.decl, rec, inv, j.o.run)
-	} else {
+		if found {
+			checkRecorded(j.r, s.decl, *s.rec, s.inv, j.o.run)
+		}
+	}
+
+	j.r.Scope()
+
+	if !found {
 		j.r.Note("apply の記録が無いので、記録した名前との突き合わせをしない")
 	}
+
+	inv := home(sites, j.o.region)
 
 	if len(idKinds(j.decl)) == 0 {
 		return nil
@@ -741,10 +976,12 @@ func (j *job) residue() error {
 		}
 	}
 
-	inv, err := enumerate(j.d.aws, j.decl, j.o.region, memberVPCs(recorded, j.o.run))
+	sites, err := j.survey(recorded, memberVPCs(recorded, j.o.run))
 	if err != nil {
 		return err
 	}
+
+	inv := home(sites, j.o.region)
 
 	var (
 		named   map[string][]ec2Item
@@ -757,15 +994,23 @@ func (j *job) residue() error {
 		}
 	}
 
-	var keyIDs []string
-	if found {
-		keyIDs = rec.KeyIDs()
-	}
-
 	// 記録は -run と -region に照らして読み、apply は資源を作る前に正の対照の結果を置き直すので、記録が在れば、結果はこの run のものである。
 	proven := found && j.presentPassed()
 
-	unproven := checkResidue(j.r, j.decl, inv, j.o.run, keyIDs, j.d.now(), proven)
+	var unproven []string
+
+	for _, s := range sites {
+		var keyIDs []string
+		if found {
+			keyIDs = s.rec.KeyIDs()
+		}
+
+		j.scope(s)
+		unproven = append(unproven, checkResidue(j.r, s.decl, s.inv, j.o.run, keyIDs, j.d.now(), proven)...)
+	}
+
+	j.r.Scope()
+
 	unproven = append(unproven, checkResidueIDs(j.r, j.decl, recorded, inv, named, unnamed, j.o.run, proven)...)
 
 	switch {
@@ -776,6 +1021,65 @@ func (j *job) residue() error {
 	}
 
 	return nil
+}
+
+type site struct {
+	region string
+	decl   declaration
+	rec    *replica.Record
+	inv    inventory
+}
+
+// survey は、宣言の置き場（replica.Declaration.Places。run の region が先頭）の1つずつで、そこに落ちる宣言の資源を列挙します。
+// どの置き場の列挙の失敗も error で返し、列挙できた置き場だけで照合へ進まない。rec が nil でなければ、置き場ごとの記録を添える。
+// vpcs は run の region の列挙にだけ渡す（ID で見分ける種類は、run の region にだけ在る）。
+func (j *job) survey(rec *replica.Record, vpcs func([]ec2Item) []string) ([]site, error) {
+	var sites []site
+
+	for _, region := range j.decl.Places(j.o.region) {
+		s := site{region: region, decl: j.decl.At(region, j.o.region)}
+
+		if rec != nil {
+			at := rec.At(j.decl, region)
+			s.rec = &at
+		}
+
+		var parents func([]ec2Item) []string
+		if region == j.o.region {
+			parents = vpcs
+		}
+
+		var err error
+		if s.inv, err = enumerate(j.d.aws, s.decl, region, parents); err != nil {
+			return nil, err
+		}
+
+		sites = append(sites, s)
+	}
+
+	return sites, nil
+}
+
+// scope は、これから出す確かめの行に、run の region でない置き場の region を添えます。run の region の行には添えない。
+func (j *job) scope(s site) {
+	if s.region == j.o.region {
+		j.r.Scope()
+
+		return
+	}
+
+	j.r.Scope(publicdiag.Field{Name: "region", Value: s.region})
+}
+
+// home は、run の region の置き場で列挙した資源を返します。その置き場に落ちる資源が無い宣言は、空の inventory。
+func home(sites []site, region string) inventory {
+	for _, s := range sites {
+		if s.region == region {
+			return s.inv
+		}
+	}
+
+	return inventory{}
 }
 
 // declaresEmptyOK は、宣言が、空の一覧を受ける種類（replica.Kind.EmptyOK）を1つでも持つかを返します。
@@ -789,14 +1093,38 @@ func declaresEmptyOK(d declaration) bool {
 	return false
 }
 
+// provenFile は、正の対照（present）が、資源を読む前に書く、宣言と run の region の指紋の、作業ディレクトリからの相対の名前。
+const provenFile = "present-declaration.sha256"
+
+// fingerprint は、宣言の全部の欄と run の region の指紋を返します。記録の名前の形は要素の region を含まないので、正の対照の
+// 後に要素の region だけを変えた宣言は、記録の検査を通る。残存の照合は、正の対照が同じ宣言と region で列挙したことを、これで照らす。
+func (j *job) fingerprint() string {
+	raw, err := json.Marshal(struct {
+		Declaration declaration
+		Region      string
+	}{j.decl, j.o.region})
+	if err != nil {
+		return ""
+	}
+
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
 // presentPassed は、空の一覧を受ける種類（replica.Kind.EmptyOK）を宣言する usecase について、この run の正の対照（present）の
-// 結果が 0 かを返します。結果が無いか、読めないか、0 でなければ false。そういう種類を宣言しない usecase は、結果を読まずに true。
+// 結果が 0 で、その正の対照が、いまの宣言と run の region で列挙したか（provenFile が fingerprint と同じか）を返します。
+// どちらかが無いか、読めないか、違えば false。そういう種類を宣言しない usecase は、どちらも読まずに true。
 func (j *job) presentPassed() bool {
 	if !declaresEmptyOK(j.decl) {
 		return true
 	}
 
 	raw, err := j.d.readFile(filepath.Join(j.o.work, replica.ResultsDir, replica.StepPresent))
+	if err != nil || strings.TrimSpace(string(raw)) != "0" {
+		return false
+	}
 
-	return err == nil && strings.TrimSpace(string(raw)) == "0"
+	seen, err := j.d.readFile(filepath.Join(j.o.work, provenFile))
+	want := j.fingerprint()
+
+	return err == nil && want != "" && strings.TrimSpace(string(seen)) == want
 }

@@ -282,6 +282,7 @@ func (h *harness) proven(t *testing.T) *harness {
 
 	h.fs.Files[netRecordPath] = []byte(toJSON(t, netRecord()))
 	h.fs.Files[netPresent] = []byte("0\n")
+	h.fs.Files[provenPath] = fingerprintOf(networkDecl(t), region)
 	h.fs.Files[observedPath] = observedJSON(t, netEndpointA, netEndpointB)
 
 	return h
@@ -2223,6 +2224,7 @@ func Test_job_residue_idKinds(t *testing.T) {
 			})
 			h.fs.Files[netRecordPath] = []byte(toJSON(t, vpcOnlyRecord()))
 			h.fs.Files[netPresent] = []byte("0\n")
+			h.fs.Files[provenPath] = fingerprintOf(vpcOnlyDecl(t), region)
 			stale(h)
 
 			readFile := h.d.readFile
@@ -2282,6 +2284,7 @@ func Test_job_residue_idKinds(t *testing.T) {
 
 		h := netHarness(t, netDestroyed(t))
 		h.fs.Files[netPresent] = []byte("0\n")
+		h.fs.Files[provenPath] = fingerprintOf(networkDecl(t), region)
 		h.fs.Files[observedPath] = observedJSON(t, netEndpointA, netEndpointB)
 
 		out, err, res := runNet(t, h, "residue", (*job).residue)
@@ -2832,6 +2835,7 @@ func Test_declaresEmptyOK_idKinds(t *testing.T) {
 		assert.False(t, j.presentPassed())
 
 		h.fs.Files[netPresent] = []byte("0\n")
+		h.fs.Files[provenPath] = fingerprintOf(d, region)
 		assert.True(t, j.presentPassed())
 	})
 }

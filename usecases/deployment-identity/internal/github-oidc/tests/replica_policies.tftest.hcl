@@ -27,7 +27,7 @@ override_resource {
 }
 
 variables {
-  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae" }
+  replica_prefixes             = { state-backend = "itsb", audit-evidence = "itae", account-baseline = "itab" }
   name_prefix                  = "tabp-sandbox"
   env                          = "sandbox"
   github                       = { owner = "octo-org", owner_id = "123456", repository = "octo-repo", repository_id = "456789" }
@@ -347,7 +347,7 @@ run "audit_evidence_prefix_follows_input" {
   command = plan
 
   variables {
-    replica_prefixes = { state-backend = "itsb", audit-evidence = "zzauditz" }
+    replica_prefixes = { state-backend = "itsb", audit-evidence = "zzauditz", account-baseline = "itab" }
   }
 
   assert {
@@ -384,7 +384,7 @@ run "replica_policy_length" {
     plan_output_bucket_arn  = format("arn:aws-us-gov:s3:::%063d", 2)
     apply_output_bucket_arn = format("arn:aws-us-gov:s3:::%063d", 3)
     break_glass_arns        = [for i in range(4) : format("arn:aws-us-gov:iam::123456789012:group/break-glass/%0128d", i)]
-    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae" }
+    replica_prefixes        = { state-backend = "itsbitsb", audit-evidence = "itaeitae", account-baseline = "itab" }
   }
 
   override_data {
