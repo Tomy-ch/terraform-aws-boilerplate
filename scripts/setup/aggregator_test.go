@@ -40,6 +40,15 @@ func aggDev() string      { return aggAccount("4") }
 func aggSandbox() string  { return aggAccount("5") }
 func aggStranger() string { return aggAccount("6") }
 
+// aggPlaced は、fixture の account-baseline が Config の記録を置く env（sandbox のほか）の、env の順のアカウントの ID。
+func aggPlaced() []string {
+	return []string{auditAdmin, aggDev(), aggAccount("7"), aggAccount("9"), aggSecurity(), aggAccount("8")}
+}
+
+func aggRoleARN() string {
+	return "arn:aws:iam::" + aggSecurity() + ":role/" + aggRole
+}
+
 func aggByRegion(account string) string {
 	return aggCountsHead + " --group-by-key AWS_REGION --limit 1000 --filters AccountId=" + account
 }
@@ -64,7 +73,31 @@ func aggOptions() options {
 }
 
 func aggIDs() map[string]string {
-	return map[string]string{"admin": auditAdmin, "security": aggSecurity(), "dev": aggDev(), sandboxEnv: aggSandbox()}
+	return map[string]string{
+		"admin": auditAdmin, "security": aggSecurity(), "dev": aggDev(), sandboxEnv: aggSandbox(),
+		"log-archive": aggAccount("7"), "stg": aggAccount("8"), "prd": aggAccount("9"),
+	}
+}
+
+func aggIDsParam() awsResult {
+	items := []string{}
+
+	for env, id := range aggIDs() {
+		if env != "admin" {
+			items = append(items, `"`+env+`":"`+id+`"`)
+		}
+	}
+
+	return paramResponse(`{` + strings.Join(items, ",") + `}`)
+}
+
+func allPlacedCounts() awsResult {
+	groups := []string{}
+	for _, id := range aggPlaced() {
+		groups = append(groups, group(id, "15"))
+	}
+
+	return counts(groupByAccount, groups...)
 }
 
 func okAggregator(name string) string {
@@ -97,17 +130,18 @@ func bothRegions() awsResult {
 
 func okAggregatorResponses() map[string]awsResult {
 	m := map[string]awsResult{
-		getAccountInfo:             ok(okSecurityInfo),
-		describeOrg:                orgOf(auditOrgID),
-		accountIDsParam:            paramResponse(`{"security":"` + aggSecurity() + `","dev":"` + aggDev() + `","sandbox":"` + aggSandbox() + `"}`),
-		describeAggregators:        aggregators(okAggregator(aggName)),
-		describeAggStatus:          statusRows(statusRow("ap-northeast-1", "SUCCEEDED", ""), statusRow("us-east-1", "SUCCEEDED", "")),
-		aggByRegion(auditAdmin):    bothRegions(),
-		aggByRegion(aggSecurity()): bothRegions(),
-		aggByRegion(aggDev()):      bothRegions(),
-		aggByAccount:               counts(groupByAccount, group(auditAdmin, "15"), group(aggSecurity(), "15"), group(aggDev(), "15")),
+		getAccountInfo:      ok(okSecurityInfo),
+		describeOrg:         orgOf(auditOrgID),
+		accountIDsParam:     aggIDsParam(),
+		describeAggregators: aggregators(okAggregator(aggName)),
+		describeAggStatus:   statusRows(statusRow("ap-northeast-1", "SUCCEEDED", ""), statusRow("us-east-1", "SUCCEEDED", "")),
+		aggByAccount:        allPlacedCounts(),
 	}
 	maps.Copy(m, map[string]awsResult{callerIdentity: callerOf(aggSecurity())})
+
+	for _, id := range aggPlaced() {
+		m[aggByRegion(id)] = bothRegions()
+	}
 
 	return m
 }
@@ -187,7 +221,7 @@ func Test_expectedAggregation(t *testing.T) {
 
 		sources, regions, err := expectedAggregation(aggOptions(), aggIDs(), "aws")
 		require.NoError(t, err)
-		assert.Equal(t, []aggregatorSource{{"admin", auditAdmin}, {"dev", aggDev()}, {"security", aggSecurity()}}, sources)
+		assert.Equal(t, []aggregatorSource{{"admin", auditAdmin}, {"dev", aggDev()}, {"log-archive", aggAccount("7")}, {"prd", aggAccount("9")}, {"security", aggSecurity()}, {"stg", aggAccount("8")}}, sources)
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, regions)
 	})
 
@@ -219,12 +253,39 @@ func Test_expectedAggregation(t *testing.T) {
 		assert.Greater(t, len(regions), 2)
 	})
 
-	t.Run("recorder を置く env が対応表に1つも無ければ errDeclShape", func(t *testing.T) {
+	t.Run("recorder を置く env が対応表から欠けていれば errAWSResponse（欠けた env を、期待から黙って外さない）", func(t *testing.T) {
 		t.Parallel()
 
-		for _, ids := range []map[string]string{{}, {sandboxEnv: aggSandbox()}} {
+		for _, env := range []string{"prd", "admin", "security"} {
+			ids := aggIDs()
+			delete(ids, env)
 			_, _, err := expectedAggregation(aggOptions(), ids, "aws")
-			require.ErrorIs(t, err, errDeclShape)
+			require.ErrorIs(t, err, errAWSResponse, env)
+		}
+
+		_, _, err := expectedAggregation(aggOptions(), map[string]string{}, "aws")
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
+	t.Run("recorder を置かない env（sandbox）は、対応表に無くてもよい", func(t *testing.T) {
+		t.Parallel()
+
+		ids := aggIDs()
+		delete(ids, sandboxEnv)
+		sources, _, err := expectedAggregation(aggOptions(), ids, "aws")
+		require.NoError(t, err)
+		assert.Len(t, sources, 6)
+	})
+
+	t.Run("2つの env が同じアカウントに解ければ errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		for _, pair := range [][2]string{{"prd", "dev"}, {sandboxEnv, "dev"}} {
+			ids := aggIDs()
+			ids[pair[0]] = ids[pair[1]]
+			_, _, err := expectedAggregation(aggOptions(), ids, "aws")
+			require.ErrorIs(t, err, errAWSResponse, pair)
+			assert.NotContains(t, err.Error(), ids[pair[1]])
 		}
 	})
 
@@ -235,13 +296,26 @@ func Test_expectedAggregation(t *testing.T) {
 		require.ErrorIs(t, err, errDeclShape)
 	})
 
-	t.Run("account-baseline が許さない env が対応表に在れば errEnvName", func(t *testing.T) {
+	t.Run("対応表に、account-baseline の宣言に無い env が在っても、期待に足さない", func(t *testing.T) {
 		t.Parallel()
 
 		ids := aggIDs()
 		ids["other"] = aggStranger()
-		_, _, err := expectedAggregation(aggOptions(), ids, "aws")
-		require.ErrorIs(t, err, errEnvName)
+		sources, _, err := expectedAggregation(aggOptions(), ids, "aws")
+		require.NoError(t, err)
+		assert.Len(t, sources, 6)
+	})
+
+	t.Run("Config の記録を置く env が宣言に1つも無ければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		o := aggOptions()
+		files := aggFiles()
+		ab := path.Join(testUsecase, accountBaselineFromSectool)
+		files[path.Join(ab, abVariablesFile)] = strings.Replace(abVariablesTF, `contains(["admin", "security", "log-archive", "sandbox", "dev", "stg", "prd"], var.env)`, `contains(["sandbox"], var.env)`, 1)
+		o.readFile = readFiles(files)
+		_, _, err := expectedAggregation(o, aggIDs(), "aws")
+		require.ErrorIs(t, err, errDeclShape)
 	})
 
 	t.Run("account-baseline の宣言を読めなければ errHCL", func(t *testing.T) {
@@ -263,11 +337,13 @@ func Test_checkAggregator(t *testing.T) {
 		out, _, err := runAggregator(t, okAggregatorResponses())
 		require.NoError(t, err)
 		assert.Equal(t, 0, strings.Count(out, "❌"), out)
-		assert.Equal(t, 10, strings.Count(out, "✅"), out)
+		assert.Equal(t, 14, strings.Count(out, "✅"), out)
 		assert.Contains(t, out, "✅ aggregator "+aggName+" がちょうど1つ在る（1 件）")
 		assert.Contains(t, out, "✅ source の状態が、どの行も SUCCEEDED（SUCCEEDED 2）")
 		assert.Contains(t, out, "✅ admin: データが集まっている（resource 15 件、宣言のリージョン 2/2）")
-		assert.Contains(t, out, "アカウント × リージョンの組のうち、resource が集まっている組: 6/6")
+		assert.Contains(t, out, "アカウント × リージョンの組のうち、resource が集まっている組: 12/12")
+		assert.Contains(t, out, "✅ Config に渡している role が、このアカウントの "+aggRole)
+		assert.Contains(t, out, "✅ アカウントごとの数にも、データの在る宣言のアカウントが現れる（現れない 0 アカウント）")
 		assert.Contains(t, out, "source の種類ごとの行の数: ORGANIZATION 2")
 	})
 
@@ -275,7 +351,7 @@ func Test_checkAggregator(t *testing.T) {
 		t.Parallel()
 
 		responses := with(okAggregatorResponses(), aggByAccount, counts(groupByAccount, group(auditAdmin, "1"), group(aggSandbox(), "2"), group(aggStranger(), "3")))
-		responses[describeAggStatus] = statusRows(statusRow("ap-northeast-1", "FAILED", "AccessDenied for "+aggDev()))
+		responses[describeAggStatus] = statusRows(statusRow("ap-northeast-1", "FAILED", "AccessDenied for "+aggDev()), statusRow("o-abcdefghij", "o-abcdefghij", "o-abcdefghij"))
 		out, _, err := runAggregator(t, responses)
 		require.ErrorIs(t, err, errNG)
 
@@ -336,12 +412,14 @@ func Test_checkAggregator(t *testing.T) {
 		head := `{"ConfigurationAggregatorName":"` + aggName + `",`
 
 		for name, tc := range map[string]struct{ item, line string }{
-			"すべてのリージョンでない":      {head + `"OrganizationAggregationSource":{"AllAwsRegions":false,` + role + `}}`, "❌ source が組織の1つで"},
-			"リージョンを列挙している":      {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"AwsRegions":["us-east-1"],` + role + `}}`, "❌ source が組織の1つで"},
-			"アカウントの source を持つ": {head + `"AccountAggregationSources":[{"AllAwsRegions":true}],"OrganizationAggregationSource":{"AllAwsRegions":true,` + role + `}}`, "❌ source が組織の1つで"},
-			"組織の source が無い":    {head + `"AccountAggregationSources":[{"AllAwsRegions":true}]}`, "❌ source が組織の1つで"},
-			"別の role":           {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"RoleArn":"arn:aws:iam::` + aggSecurity() + `:role/other"}}`, "❌ Config に渡している role が " + aggRole},
-			"role の名前が後ろに続く":    {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"RoleArn":"arn:aws:iam::` + aggSecurity() + `:role/` + aggRole + `-2"}}`, "❌ Config に渡している role が " + aggRole},
+			"すべてのリージョンでない":       {head + `"OrganizationAggregationSource":{"AllAwsRegions":false,` + role + `}}`, "❌ source が組織の1つで"},
+			"リージョンを列挙している":       {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"AwsRegions":["us-east-1"],` + role + `}}`, "❌ source が組織の1つで"},
+			"アカウントの source を持つ":  {head + `"AccountAggregationSources":[{"AllAwsRegions":true}],"OrganizationAggregationSource":{"AllAwsRegions":true,` + role + `}}`, "❌ source が組織の1つで"},
+			"組織の source が無い":     {head + `"AccountAggregationSources":[{"AllAwsRegions":true}]}`, "❌ source が組織の1つで"},
+			"別の role":            {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"RoleArn":"arn:aws:iam::` + aggSecurity() + `:role/other"}}`, "❌ Config に渡している role が、このアカウントの " + aggRole},
+			"role の名前が後ろに続く":     {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"RoleArn":"arn:aws:iam::` + aggSecurity() + `:role/` + aggRole + `-2"}}`, "❌ Config に渡している role が、このアカウントの " + aggRole},
+			"別のアカウントの同じ名前の role": {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"RoleArn":"arn:aws:iam::` + aggStranger() + `:role/` + aggRole + `"}}`, "❌ Config に渡している role が、このアカウントの " + aggRole},
+			"path を持つ role":      {head + `"OrganizationAggregationSource":{"AllAwsRegions":true,"RoleArn":"arn:aws:iam::` + aggSecurity() + `:role/team/` + aggRole + `"}}`, "❌ Config に渡している role が、このアカウントの " + aggRole},
 		} {
 			out, _, err := runAggregator(t, with(okAggregatorResponses(), describeAggregators, aggregators(tc.item)))
 			require.ErrorIs(t, err, errNG, name)
@@ -381,7 +459,7 @@ func Test_checkAggregator(t *testing.T) {
 			require.ErrorIs(t, err, errNG, name)
 			assert.Contains(t, out, "❌ dev: データが集まっている（resource 0 件、宣言のリージョン 0/2）", name)
 			assert.Contains(t, out, "✅ admin: データが集まっている", name)
-			assert.Contains(t, out, "resource が集まっている組: 4/6", name)
+			assert.Contains(t, out, "resource が集まっている組: 10/12", name)
 		}
 	})
 
@@ -391,7 +469,7 @@ func Test_checkAggregator(t *testing.T) {
 		out, _, err := runAggregator(t, with(okAggregatorResponses(), aggByRegion(aggDev()), counts(groupByRegion, group("us-east-1", "3"))))
 		require.NoError(t, err)
 		assert.Contains(t, out, "✅ dev: データが集まっている（resource 3 件、宣言のリージョン 1/2）")
-		assert.Contains(t, out, "resource が集まっている組: 5/6")
+		assert.Contains(t, out, "resource が集まっている組: 11/12")
 	})
 
 	t.Run("宣言の外のリージョンのデータは、行として出し、組に数えない", func(t *testing.T) {
@@ -406,11 +484,14 @@ func Test_checkAggregator(t *testing.T) {
 	t.Run("sandbox のデータは行として出すだけで、宣言の外のアカウントのデータは ❌", func(t *testing.T) {
 		t.Parallel()
 
-		base := []string{group(auditAdmin, "15"), group(aggSecurity(), "15"), group(aggDev(), "15")}
+		base := []string{}
+		for _, id := range aggPlaced() {
+			base = append(base, group(id, "15"))
+		}
 
 		out, _, err := runAggregator(t, with(okAggregatorResponses(), aggByAccount, counts(groupByAccount, append(base, group(aggSandbox(), "2"))...)))
 		require.NoError(t, err)
-		assert.Contains(t, out, "  sandbox: recorder を置かない env のデータが在ります（resource 2 件。検証の一時の recorder の分）")
+		assert.Contains(t, out, "  sandbox: recorder を置かない env のデータが在ります（resource 2 件。由来は、この確認では判定しません）")
 		assert.Contains(t, out, "✅ 宣言の外のアカウントのデータが無い（0 アカウント）")
 
 		out, _, err = runAggregator(t, with(okAggregatorResponses(), aggByAccount, counts(groupByAccount, append(base, group(aggStranger(), "2"))...)))
@@ -420,6 +501,42 @@ func Test_checkAggregator(t *testing.T) {
 		out, _, err = runAggregator(t, with(okAggregatorResponses(), aggByAccount, counts(groupByAccount, append(base, group(aggStranger(), "0"))...)))
 		require.NoError(t, err)
 		assert.Contains(t, out, "✅ 宣言の外のアカウントのデータが無い（0 アカウント）")
+	})
+
+	t.Run("アカウントごとの数に、データの在る宣言のアカウントが現れなければ ❌", func(t *testing.T) {
+		t.Parallel()
+
+		for name, r := range map[string]awsResult{
+			"行が無い":  counts(groupByAccount),
+			"1つ欠ける": counts(groupByAccount, group(auditAdmin, "15"), group(aggSecurity(), "15")),
+			"数が0":   counts(groupByAccount, group(aggDev(), "0")),
+		} {
+			out, _, err := runAggregator(t, with(okAggregatorResponses(), aggByAccount, r))
+			require.ErrorIs(t, err, errNG, name)
+			assert.Contains(t, out, "❌ アカウントごとの数にも、データの在る宣言のアカウントが現れる", name)
+		}
+	})
+
+	t.Run("一覧の続きの token が残る応答は errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := runAggregator(t, with(okAggregatorResponses(), describeAggregators, ok(`{"ConfigurationAggregators":[`+okAggregator(aggName)+`],"NextToken":"t"}`)))
+		require.ErrorIs(t, err, errAWSResponse)
+
+		_, _, err = runAggregator(t, with(okAggregatorResponses(), describeAggStatus, ok(`{"AggregatedSourceStatusList":[`+statusRow("us-east-1", "SUCCEEDED", "")+`],"NextToken":"t"}`)))
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
+	t.Run("対応表から、記録を置く env が欠けていれば、aggregator を読まずに errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		responses := map[string]awsResult{
+			callerIdentity: callerOf(aggSecurity()), getAccountInfo: ok(okSecurityInfo), describeOrg: orgOf(auditOrgID),
+			accountIDsParam: paramResponse(`{"security":"` + aggSecurity() + `"}`),
+		}
+		_, f, err := runAggregator(t, responses)
+		require.ErrorIs(t, err, errAWSResponse)
+		assert.Len(t, f.calls, 4)
 	})
 
 	t.Run("読めない応答は errAWSResponse", func(t *testing.T) {
@@ -505,7 +622,7 @@ func Test_tally(t *testing.T) {
 	t.Run("key の順に並べ、空の key に印を付ける", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "(空) 1、FAILED 2、SUCCEEDED 3", tally(map[string]int{"SUCCEEDED": 3, "": 1, "FAILED": 2}))
+		assert.Equal(t, "(出さない値) 5、(空) 1、FAILED 2、SUCCEEDED 3", tally(map[string]int{"SUCCEEDED": 3, "": 1, "FAILED": 2, "o-abcdefghij": 4, "x y": 1}))
 		assert.Empty(t, tally(map[string]int{}))
 	})
 }
@@ -521,7 +638,7 @@ func Test_checkAggregatorShape(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "t")
-		one, err := checkAggregatorShape(testClient(newFakeAWS(t, map[string]awsResult{describeAggregators: aggregators(okAggregator(aggName))})), d, r, &out)
+		one, err := checkAggregatorShape(testClient(newFakeAWS(t, map[string]awsResult{describeAggregators: aggregators(okAggregator(aggName))})), d, aggRoleARN(), r, &out)
 		require.NoError(t, err)
 		assert.True(t, one)
 		assert.Equal(t, 4, strings.Count(out.String(), "✅"))
@@ -534,7 +651,7 @@ func Test_checkAggregatorShape(t *testing.T) {
 		var out bytes.Buffer
 
 		r := newReport(&out, "t")
-		one, err := checkAggregatorShape(testClient(newFakeAWS(t, map[string]awsResult{describeAggregators: aggregators()})), d, r, &out)
+		one, err := checkAggregatorShape(testClient(newFakeAWS(t, map[string]awsResult{describeAggregators: aggregators()})), d, aggRoleARN(), r, &out)
 		require.NoError(t, err)
 		assert.False(t, one)
 		assert.NotContains(t, out.String(), "source が組織の1つで")
@@ -546,7 +663,7 @@ func Test_checkAggregatorShape(t *testing.T) {
 
 		var out bytes.Buffer
 
-		_, err := checkAggregatorShape(testClient(newFakeAWS(t, map[string]awsResult{describeAggregators: fail(t, "An error occurred (AccessDeniedException)")})), d, newReport(&out, "t"), &out)
+		_, err := checkAggregatorShape(testClient(newFakeAWS(t, map[string]awsResult{describeAggregators: fail(t, "An error occurred (AccessDeniedException)")})), d, aggRoleARN(), newReport(&out, "t"), &out)
 		require.ErrorIs(t, err, errAWSFailed)
 	})
 }
@@ -586,13 +703,16 @@ func Test_checkAggregatorStatus(t *testing.T) {
 		assert.NotContains(t, out, "SUCCEEDED")
 	})
 
-	t.Run("error code の 12 桁の数字を伏せる", func(t *testing.T) {
+	t.Run("状態と error code とリージョンは、形の合う値だけを出す", func(t *testing.T) {
 		t.Parallel()
 
-		out, _, err := run(t, statusRows(statusRow("us-east-1", "FAILED", "Denied "+aggDev())))
+		out, _, err := run(t, statusRows(statusRow("us-east-1", "FAILED", "Denied "+aggDev()), statusRow("o-abcdefghij", "FAILED", "o-abcdefghij"), statusRow("ap-northeast-1", "OUTDATED", "")))
 		require.NoError(t, err)
-		assert.Contains(t, out, "  us-east-1: FAILED Denied ")
+		assert.Contains(t, out, "  us-east-1: FAILED (出さない値)")
+		assert.Contains(t, out, "  (出さない値): FAILED (出さない値)")
+		assert.Contains(t, out, "  ap-northeast-1: OUTDATED (空)")
 		assert.NotContains(t, out, aggDev())
+		assert.NotContains(t, out, "o-abcdefghij")
 	})
 
 	t.Run("状態の欠けた行は errAWSResponse", func(t *testing.T) {
@@ -672,7 +792,7 @@ func Test_checkAggregatorCoverage(t *testing.T) {
 		out, rep, err := run(t, map[string]awsResult{aggByRegion(aggDev()): bothRegions(), aggByAccount: counts(groupByAccount, group(aggDev(), "15"))})
 		require.NoError(t, err)
 		require.NoError(t, rep.result())
-		assert.Equal(t, 2, strings.Count(out, "✅"))
+		assert.Equal(t, 3, strings.Count(out, "✅"))
 		assert.Contains(t, out, "resource が集まっている組: 2/2")
 	})
 
@@ -691,5 +811,23 @@ func Test_checkAggregatorCoverage(t *testing.T) {
 
 		_, _, err := run(t, map[string]awsResult{aggByRegion(aggDev()): ok(`{}`)})
 		require.ErrorIs(t, err, errAWSResponse)
+	})
+}
+
+func Test_shown(t *testing.T) {
+	t.Parallel()
+
+	t.Run("形の合う値はそのまま、合わない値は印、空は空の印", func(t *testing.T) {
+		t.Parallel()
+
+		assert.Equal(t, "SUCCEEDED", shown(statusWord, "SUCCEEDED"))
+		assert.Equal(t, "ap-northeast-1", shown(regionName, "ap-northeast-1"))
+		assert.Equal(t, "us-gov-west-1", shown(regionName, "us-gov-west-1"))
+		assert.Equal(t, "(空)", shown(statusWord, ""))
+
+		for _, v := range []string{"o-abcdefghij", "Access Denied", aggDev(), "a\nb", strings.Repeat("A", 65)} {
+			assert.Equal(t, "(出さない値)", shown(statusWord, v), v)
+			assert.Equal(t, "(出さない値)", shown(regionName, v), v)
+		}
 	})
 }

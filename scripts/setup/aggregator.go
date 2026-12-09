@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,19 +59,40 @@ type aggregatorSource struct {
 	id  string
 }
 
-// expectedAggregation は、集まるはずのアカウントとリージョン。観測とは別に、宣言から導く: アカウントは、ID の対応表 ids の env の
-// うち、account-baseline が Config の記録を置く env。リージョンは、その記録を置く partition のリージョンの集合。
-// どちらかが空か、env によってリージョンの集合が違えば errDeclShape。
+// expectedAggregation は、集まるはずのアカウントとリージョン。観測とは別に、宣言から導く: アカウントは、account-baseline の
+// variable "env" が許す env のうち、Config の記録を置く env。その ID は、対応表 ids から引く。リージョンは、その記録を置く
+// partition のリージョンの集合。対応表が、記録を置く env の ID を持たないか、2つの env が同じ ID に解ければ errAWSResponse
+// （対応表から env が落ちたことを、集まっていないことと取り違えない）。期待が空か、env によってリージョンの集合が違えば errDeclShape。
 func expectedAggregation(o options, ids map[string]string, partition string) ([]aggregatorSource, []string, error) {
 	ab := o
 	ab.usecase = path.Join(o.usecase, accountBaselineFromSectool)
+
+	owners := map[string]string{}
+
+	for _, env := range slices.Sorted(maps.Keys(ids)) {
+		if other, dup := owners[ids[env]]; dup {
+			return nil, nil, xerrors.Wrap(errAWSResponse, "アカウントの ID の対応表で、"+other+" と "+env+" が同じアカウントに解けます")
+		}
+
+		owners[ids[env]] = env
+	}
+
+	variables, err := parseFile(ab.readFile, path.Join(ab.usecase, abVariablesFile))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	envs, err := allowedEnvs(variables)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	var (
 		sources []aggregatorSource
 		regions []string
 	)
 
-	for _, env := range slices.Sorted(maps.Keys(ids)) {
+	for _, env := range slices.Sorted(slices.Values(envs)) {
 		ab.env = env
 
 		shape, err := readConfigShape(ab)
@@ -91,12 +113,17 @@ func expectedAggregation(o options, ids map[string]string, partition string) ([]
 			return nil, nil, xerrors.Wrap(errDeclShape, "account-baseline の Config のリージョンの集合が、env によって違います")
 		}
 
+		id, found := ids[env]
+		if !found {
+			return nil, nil, xerrors.Wrap(errAWSResponse, "Config の記録を置く env "+env+" が、アカウントの ID の対応表にありません")
+		}
+
 		regions = got
-		sources = append(sources, aggregatorSource{env: env, id: ids[env]})
+		sources = append(sources, aggregatorSource{env: env, id: id})
 	}
 
 	if len(sources) == 0 {
-		return nil, nil, xerrors.Wrap(errDeclShape, "Config の記録を置く env が、アカウントの ID の対応表に1つもありません")
+		return nil, nil, xerrors.Wrap(errDeclShape, "account-baseline の宣言に、Config の記録を置く env が1つもありません")
 	}
 
 	return sources, regions, nil
@@ -116,9 +143,10 @@ type configAggregator struct {
 
 // checkAggregatorShape は、宣言の名前の aggregator がちょうど1つ在り、組織の source がすべてのリージョンを集め、宣言の role を
 // 渡していることを確かめる。ちょうど1つでなければ、後の確かめに進めない（false）。
-func checkAggregatorShape(c *client, d aggregatorDecl, r *report, w io.Writer) (bool, error) {
+func checkAggregatorShape(c *client, d aggregatorDecl, roleARN string, r *report, w io.Writer) (bool, error) {
 	var resp struct {
 		Aggregators *[]configAggregator `json:"ConfigurationAggregators"`
+		Next        string              `json:"NextToken"`
 	}
 
 	if err := c.read(&resp, "configservice", "describe-configuration-aggregators"); err != nil {
@@ -127,6 +155,11 @@ func checkAggregatorShape(c *client, d aggregatorDecl, r *report, w io.Writer) (
 
 	if resp.Aggregators == nil {
 		return false, xerrors.Wrap(errAWSResponse, "configservice describe-configuration-aggregators: aggregator の一覧がありません")
+	}
+
+	// aws は頁をたどって1つの応答にまとめる。続きの token が残る応答は、一覧の全部ではない。
+	if resp.Next != "" {
+		return false, xerrors.Wrap(errAWSResponse, "configservice describe-configuration-aggregators: 一覧の続きが残っています")
 	}
 
 	var named []configAggregator
@@ -150,7 +183,7 @@ func checkAggregatorShape(c *client, d aggregatorDecl, r *report, w io.Writer) (
 
 	a := named[0]
 	r.check(a.Org != nil && a.Org.AllAwsRegions && len(a.Org.AwsRegions) == 0 && len(a.Accounts) == 0, "source が組織の1つで、すべてのリージョンを集める（リージョンの列挙と、アカウントの source が無い）")
-	r.check(a.Org != nil && strings.HasSuffix(a.Org.RoleArn, ":role/"+d.role), "Config に渡している role が "+d.role)
+	r.check(a.Org != nil && a.Org.RoleArn == roleARN, "Config に渡している role が、このアカウントの "+d.role)
 
 	fmt.Fprintln(w, "  aggregator は、この region（"+c.region+"）の1つだけを見ています")
 
@@ -170,6 +203,7 @@ type sourceStatus struct {
 func checkAggregatorStatus(c *client, d aggregatorDecl, r *report, w io.Writer) error {
 	var resp struct {
 		Rows *[]sourceStatus `json:"AggregatedSourceStatusList"`
+		Next string          `json:"NextToken"`
 	}
 
 	const operation = "configservice describe-configuration-aggregator-sources-status"
@@ -180,6 +214,10 @@ func checkAggregatorStatus(c *client, d aggregatorDecl, r *report, w io.Writer) 
 
 	if resp.Rows == nil {
 		return xerrors.Wrap(errAWSResponse, operation+": source の状態の一覧がありません")
+	}
+
+	if resp.Next != "" {
+		return xerrors.Wrap(errAWSResponse, operation+": 一覧の続きが残っています")
 	}
 
 	rows := *resp.Rows
@@ -206,24 +244,42 @@ func checkAggregatorStatus(c *client, d aggregatorDecl, r *report, w io.Writer) 
 
 	for _, s := range rows {
 		if s.Status != statusSucceeded {
-			fmt.Fprintf(w, "  %s: %s %s\n", printable(s.Region), printable(s.Status), printable(s.ErrorCode))
+			fmt.Fprintf(w, "  %s: %s %s\n", shown(regionName, s.Region), shown(statusWord, s.Status), shown(statusWord, s.ErrorCode))
 		}
 	}
 
 	return nil
 }
 
-// tally は、数の表を key の順に "<key> <数>" で並べる。
+var (
+	// statusWord は、状態・種類・error code として出してよい値の形（英字と下線だけ）。ID の形の値を出さない。
+	statusWord = regexp.MustCompile(`^[A-Za-z_]{1,64}$`)
+	regionName = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
+)
+
+// shown は、値が形 re に合えばそのまま、合わなければ値を出さずに印を返す。AWS の応答の文字列を、そのまま出さない。
+func shown(re *regexp.Regexp, v string) string {
+	switch {
+	case v == "":
+		return "(空)"
+	case re.MatchString(v):
+		return v
+	default:
+		return "(出さない値)"
+	}
+}
+
+// tally は、数の表を key の順に "<key> <数>" で並べる。形が statusWord でない key は、まとめて印で数える。
 func tally(m map[string]int) string {
-	parts := make([]string, 0, len(m))
+	shownCounts := map[string]int{}
+	for k, n := range m {
+		shownCounts[shown(statusWord, k)] += n
+	}
 
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		name := k
-		if name == "" {
-			name = "(空)"
-		}
+	parts := make([]string, 0, len(shownCounts))
 
-		parts = append(parts, printable(name)+" "+strconv.Itoa(m[k]))
+	for _, k := range slices.Sorted(maps.Keys(shownCounts)) {
+		parts = append(parts, k+" "+strconv.Itoa(shownCounts[k]))
 	}
 
 	return strings.Join(parts, "、")
@@ -303,6 +359,7 @@ func aggregateCounts(c *client, name, key, account string) (map[string]int64, er
 //   - 期待の外のアカウントのデータが無いこと。sandbox（recorder を置かない。検証の一時の recorder が在りうる）は、行として出すだけ。
 func checkAggregatorCoverage(c *client, d aggregatorDecl, sources []aggregatorSource, regions []string, ids map[string]string, r *report, w io.Writer) error {
 	pairs, total := 0, len(sources)*len(regions)
+	seen := map[string]bool{}
 
 	for _, src := range sources {
 		counts, err := aggregateCounts(c, d.name, groupByRegion, src.id)
@@ -331,6 +388,7 @@ func checkAggregatorCoverage(c *client, d aggregatorDecl, sources []aggregatorSo
 		}
 
 		pairs += got
+		seen[src.id] = resources > 0
 
 		r.check(resources > 0, fmt.Sprintf("%s: データが集まっている（resource %d 件、宣言のリージョン %d/%d）", src.env, resources, got, len(regions)))
 
@@ -339,7 +397,7 @@ func checkAggregatorCoverage(c *client, d aggregatorDecl, sources []aggregatorSo
 		}
 	}
 
-	fmt.Fprintf(w, "  アカウント × リージョンの組のうち、resource が集まっている組: %d/%d（resource が0件のリージョンは数えられません）\n", pairs, total)
+	fmt.Fprintf(w, "  アカウント × リージョンの組のうち、resource が集まっている組: %d/%d（数が正の組だけを数えます。欠けた組は合否に使いません）\n", pairs, total)
 
 	accounts, err := aggregateCounts(c, d.name, groupByAccount, "")
 	if err != nil {
@@ -357,12 +415,23 @@ func checkAggregatorCoverage(c *client, d aggregatorDecl, sources []aggregatorSo
 		switch {
 		case n == 0 || expected[id]:
 		case id == ids[sandboxEnv]:
-			fmt.Fprintf(w, "  %s: recorder を置かない env のデータが在ります（resource %d 件。検証の一時の recorder の分）\n", sandboxEnv, n)
+			fmt.Fprintf(w, "  %s: recorder を置かない env のデータが在ります（resource %d 件。由来は、この確認では判定しません）\n", sandboxEnv, n)
 		default:
 			unknown++
 		}
 	}
 
+	// 2つの読み取りは、同じ aggregator の同じ時点を見ているはずである。アカウントごとの数に、リージョンごとの数で
+	// データが在ったアカウントが現れなければ、範囲を確かめられていない。
+	missing := 0
+
+	for _, src := range sources {
+		if seen[src.id] && accounts[src.id] == 0 {
+			missing++
+		}
+	}
+
+	r.check(missing == 0, fmt.Sprintf("アカウントごとの数にも、データの在る宣言のアカウントが現れる（現れない %d アカウント）", missing))
 	r.check(unknown == 0, fmt.Sprintf("宣言の外のアカウントのデータが無い（%d アカウント）", unknown))
 
 	return nil
@@ -376,11 +445,13 @@ func checkAggregator(o options, c *client, w io.Writer) error {
 		return err
 	}
 
-	// アカウントの ID の対応表の parameter の ARN は、資格情報の partition から組む。
-	partition, err := callerPartition(c)
+	// アカウントの ID の対応表の parameter の ARN と、Config に渡す role の ARN は、資格情報の partition とアカウントから組む。
+	caller, err := readCaller(c)
 	if err != nil {
 		return quietAWS("sts get-caller-identity", err)
 	}
+
+	partition := caller.partition
 
 	if err := requireSecurityAccount(o, c); err != nil {
 		return err
@@ -403,7 +474,7 @@ func checkAggregator(o options, c *client, w io.Writer) error {
 
 	r := newReport(w, "Config の組織の aggregator（region "+c.region+"）")
 
-	one, err := checkAggregatorShape(c, d, r, w)
+	one, err := checkAggregatorShape(c, d, "arn:"+partition+":iam::"+caller.account+":role/"+d.role, r, w)
 	if err != nil {
 		return err
 	}
