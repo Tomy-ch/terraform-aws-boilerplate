@@ -263,3 +263,14 @@ test_violation_extra_statement_with_resource if {
 		not fixture.has("[PLAN-ECR-09]", msgs)
 	}
 }
+
+# 対照: 禁止の key を外した同じ3文目では、PLAN-ECR-11 は出ない（3文目そのものを拒む実装と見分ける）。
+test_extra_statement_without_resource_not_ecr_11 if {
+	every extra in [
+		object.union(deletion_denial, {"Sid": "Extra"}),
+		object.union(writes_denial, {"Sid": "Extra"}),
+	] {
+		msgs := p.deny with input as registry(replace(2, repository_policy([writes_denial, deletion_denial, extra])))
+		not fixture.has("[PLAN-ECR-11]", msgs)
+	}
+}
