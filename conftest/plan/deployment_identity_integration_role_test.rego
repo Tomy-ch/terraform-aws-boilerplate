@@ -306,7 +306,15 @@ registry_alias := {"Sid": "ManageImageReplicaKeyAlias", "Effect": "Allow", "Acti
 
 list_grants := {"Sid": "ListKeyGrants", "Effect": "Allow", "Action": "kms:ListGrants", "Resource": replica_key}
 
-page_3 := [manage_repositories, list_repositories, probe_repositories, write_registry_roles, read_registry_roles, registry_alias, list_grants]
+retire_grants := {
+	"Sid": "RetireImageReplicaKeyGrants",
+	"Effect": "Allow",
+	"Action": "kms:RetireGrant",
+	"Resource": replica_key,
+	"Condition": {"StringEquals": {"kms:ViaService": "ecr.ap-northeast-1.amazonaws.com"}},
+}
+
+page_3 := [manage_repositories, list_repositories, probe_repositories, write_registry_roles, read_registry_roles, registry_alias, list_grants, retire_grants]
 
 page_names := ["tabp-sandbox-ci-integration-audit-evidence", "tabp-sandbox-ci-integration-audit-evidence-2", "tabp-sandbox-ci-integration-private-aws-access", "tabp-sandbox-ci-integration-private-aws-access-2", "tabp-sandbox-ci-integration-image-registry"]
 
@@ -1563,8 +1571,8 @@ lib_array(x) := x if is_array(x)
 lib_array(x) := [x] if is_string(x)
 
 test_violation_registry_page_statement_missing if {
-	{s.Sid | some s in page_3} == {"ManageImageReplicaRepositories", "ListRepositories", "ProbeImageReplicaRepositoryDeny", "WriteImageReplicaRoles", "ReadImageReplicaRoles", "ManageImageReplicaKeyAlias", "ListKeyGrants"}
-	count(page_3) == 7
+	{s.Sid | some s in page_3} == {"ManageImageReplicaRepositories", "ListRepositories", "ProbeImageReplicaRepositoryDeny", "WriteImageReplicaRoles", "ReadImageReplicaRoles", "ManageImageReplicaKeyAlias", "ListKeyGrants", "RetireImageReplicaKeyGrants"}
+	count(page_3) == 8
 	every s in page_3 {
 		fixture.has(registry_page_message("08"), messages_for(input_with_registry(without(page_3, s.Sid))))
 	}
@@ -2451,5 +2459,17 @@ test_violation_ops_page_absent if {
 	every c in ops_outside_cases {
 		fixture.has(ops_page_absent(0), messages_for(ops_outside(c[0], c[1], null, ops_page_2)))
 		fixture.has(ops_page_absent(1), messages_for(ops_outside(c[0], c[1], ops_without_east(ops_page_1), null)))
+	}
+}
+
+# grant の廃止は ECR 経由に限る。条件を外すか、ほかの service を名指すか、鍵の外へ広げると落ちる。
+test_violation_registry_page_retire_grant_widened if {
+	every x in [
+		object.remove(retire_grants, ["Condition"]),
+		object.union(retire_grants, {"Condition": {"StringEquals": {"kms:ViaService": "s3.ap-northeast-1.amazonaws.com"}}}),
+		object.union(retire_grants, {"Resource": "*"}),
+		object.union(retire_grants, {"Action": ["kms:RetireGrant", "kms:RevokeGrant"]}),
+	] {
+		fixture.has(registry_page_message("07"), messages_for(input_with_registry(replaced(page_3, "RetireImageReplicaKeyGrants", x))))
 	}
 }
