@@ -157,8 +157,14 @@ role_name := known_string("role", "name")
 deny contains msg if {
 	source
 	source_role_unknown
-	known_string("role", "arn")
-	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn が plan で決まりません（宣言した role %s の ARN は決まっています）", [address("aggregator"), address("role")])
+	not role_arn_unknown
+	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn が plan で決まりません（宣言した role %s の ARN が、作成で決まらない plan ではありません）", [address("aggregator"), address("role")])
+}
+
+# role の ARN が、この plan で決まらないと印されている（role を作る plan）。印が無いことと、ARN が無いことは区別する。
+role_arn_unknown if {
+	not known_string("role", "arn")
+	object.get(object.get(change("role"), "after_unknown", {}), "arn", false) == true
 }
 
 deny contains msg if {
@@ -173,8 +179,7 @@ source_role_ok(v) if {
 	is_string(v)
 	suffix := concat("", [":role/", role_name])
 	endswith(v, suffix)
-	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}$`, trim_suffix(v, suffix))
-	endswith(trim_suffix(v, suffix), concat("", ["::", boundary_account]))
+	trim_suffix(v, suffix) == sprintf("arn:%s:iam::%s", [boundary_partition, boundary_account])
 	matches_role_arn(v)
 }
 
@@ -190,11 +195,15 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s の name が plan で決まりません", [address("role")])
 }
 
-# 期待のアカウントは、role の外の値（boundary の ARN）から取る。
-boundary_account := parts[0][1] if {
-	parts := regex.find_all_string_submatch_n(`^arn:aws[a-z-]*:iam::([0-9]{12}):policy/.+$`, known_string("role", "permissions_boundary"), 1)
+# 期待の partition とアカウントは、role の外の値（boundary の ARN）から取る。
+boundary_parts := parts[0] if {
+	parts := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/.+$`, known_string("role", "permissions_boundary"), 1)
 	count(parts) == 1
 }
+
+boundary_partition := boundary_parts[1]
+
+boundary_account := boundary_parts[2]
 
 deny contains msg if {
 	after("role")
@@ -313,6 +322,16 @@ grant_types := {
 	"aws_iam_role_policies_exclusive": "role_name",
 	"aws_iam_role_policy_attachment": "role",
 	"aws_iam_role_policy_attachments_exclusive": "role_name",
+}
+
+# 複数の role に1つの managed policy を付ける型。付け先は role の名前の配列で持つ。
+deny contains msg if {
+	role_name
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	some r in lib.as_array(attribute(c.rc, "roles"))
+	same_role(r)
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s が、宣言した role %s に、宣言のほかの inline policy か managed policy を付けています", [c.path, c.rc.address, address("role")])
 }
 
 declared_grants := {address(k) | some k in ["role_policy", "policies_exclusive", "attachments_exclusive"]}

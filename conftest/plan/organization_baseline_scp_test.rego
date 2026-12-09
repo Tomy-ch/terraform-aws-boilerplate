@@ -1415,6 +1415,28 @@ test_violation_detection_missing_action if {
 	}
 }
 
+detection_role_resources := detection_statements[10].Resource
+
+# Config が引き受ける role の ARN だけを外すと、role を変える8つの Action のすべてが、その role について拒まれていないと落ちる。
+test_violation_detection_config_role_missing if {
+	detection_role_resources[1] == "arn:aws:iam::*:role/tabp-security-sec-config-org"
+	stmts := detection_with(10, with_key(detection_statements[10], "Resource", detection_role_resources[0]))
+	count(detection_statements[10].Action) == 8
+	every a in detection_statements[10].Action {
+		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop が %s を config-role について拒んでいません", [lower(a)]))
+	}
+	not detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop が iam:deleterole を role について拒んでいません")
+}
+
+# Config の role は、wildcard を付けない完全な名前で名指す。
+test_violation_detection_config_role_wildcard if {
+	every r in ["arn:aws:iam::*:role/tabp-security-sec-config-org*", "arn:aws:iam::*:role/tabp-security-sec-config-org-2", "arn:aws:iam::*:role/zzz-security-sec-config-org"] {
+		stmts := detection_with(10, with_key(detection_statements[10], "Resource", [detection_role_resources[0], r]))
+		detection_has(stmts, "[PLAN-ORG-12] deny-detection-stop が iam:deleterole を config-role について拒んでいません")
+		detection_has(stmts, sprintf("[PLAN-ORG-12] deny-detection-stop の Resource %s が、決定の Resource のどれでもありません", [r]))
+	}
+}
+
 test_violation_detection_trail_stop_with_exception if {
 	detection_has(detection_with(4, object.union(detection_statements[4], {"Condition": detection_exception})), "[PLAN-ORG-12] deny-detection-stop が cloudtrail:stoplogging を trail について条件なしに拒んでいません")
 }

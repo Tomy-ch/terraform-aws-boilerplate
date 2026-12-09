@@ -60,6 +60,15 @@ with_source(k, v) := patch(aggregator, [{"op": "add", "path": sprintf("/change/a
 
 replace(rcs, i, x) := array.concat(array.concat(array.slice(rcs, 0, i), [x]), array.slice(rcs, i + 1, count(rcs)))
 
+moved(statements) := patch(role_with(statements), [
+	{"op": "replace", "path": "/change/after/permissions_boundary", "value": "arn:aws-cn:iam::999999999999:policy/b"},
+	{"op": "replace", "path": "/change/after/arn", "value": "arn:aws-cn:iam::999999999999:role/tabp-security-sec-config-org"},
+])
+
+updated(x) := patch(x, [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+
+marked(v) := patch(with_source("role_arn", v), [{"op": "add", "path": "/change/after_unknown/organization_aggregation_source", "value": [{"role_arn": false}]}])
+
 msgs(rcs) := got if {
 	got := p.deny with input as fixture.plan(rcs)
 }
@@ -255,7 +264,7 @@ test_violation_source_role if {
 		null,
 		1,
 	] {
-		only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn", [d.aggregator]), msgs(replace(valid, 0, with_source("role_arn", v))))
+		msgs(replace(valid, 0, with_source("role_arn", v))) == {sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %v が、宣言した role %s の ARN ではありません", [d.aggregator, v, d.role])}
 	}
 }
 
@@ -263,7 +272,7 @@ test_violation_source_role if {
 test_violation_source_role_with_unknown_role_arn if {
 	every v in ["arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs", "arn:aws:iam::999999999999:role/tabp-security-sec-config-org"] {
 		rcs := [with_source("role_arn", v), created_role, role_policy, policies_exclusive, attachments_exclusive]
-		only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn", [d.aggregator]), msgs(rcs))
+		msgs(rcs) == {sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %s が、宣言した role %s の ARN ではありません", [d.aggregator, v, d.role])}
 	}
 	count(msgs([aggregator, created_role, role_policy, policies_exclusive, attachments_exclusive])) == 0
 }
@@ -299,7 +308,7 @@ test_violation_role_name_unknown if {
 }
 
 test_violation_boundary if {
-	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling"] {
+	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling", "arn:aws:iam::12345678901:policy/b", "arn:aws:iam::1234567890123:policy/b", "arn:aws:iam::123456789012:role/b", "arn:aws:iam::123456789012:policy/"] {
 		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, with_after(role, "permissions_boundary", v))))
 	}
 	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, without_after(role, "permissions_boundary"))))
@@ -336,10 +345,77 @@ test_violation_trust if {
 	}
 }
 
-# 信頼の条件のアカウントは、boundary の ARN のアカウントと比べる。両方を別のアカウントに揃えた入力は通る。
+# 信頼の条件のアカウントと、aggregator が渡す role の ARN は、boundary の ARN の partition とアカウントと比べる。すべてを別の
+# partition とアカウントに揃えた入力は通り、そこから信頼の条件だけを戻すと、信頼の違反の1件になる。
 test_pass_trust_account_follows_boundary if {
-	other := with_after(role_with([object.union(trust_statement, {"Condition": {"StringEquals": {"aws:SourceAccount": "999999999999"}}})]), "permissions_boundary", "arn:aws:iam::999999999999:policy/b")
-	not fixture.has(trust_msg, msgs(replace(valid, 1, other)))
+	other_arn := "arn:aws-cn:iam::999999999999:role/tabp-security-sec-config-org"
+	other_trust := object.union(trust_statement, {"Condition": {"StringEquals": {"aws:SourceAccount": "999999999999"}}})
+	rcs := replace(replace(valid, 0, with_source("role_arn", other_arn)), 1, moved([other_trust]))
+	count(msgs(rcs)) == 0
+	only(trust_msg, msgs(replace(rcs, 1, moved([trust_statement]))))
+}
+
+# role の ARN が決まらない plan で、partition だけが違う、同じアカウントの同じ名前の role を落とす。
+test_violation_source_role_partition if {
+	rcs := [with_source("role_arn", "arn:aws-cn:iam::123456789012:role/tabp-security-sec-config-org"), created_role, role_policy, policies_exclusive, attachments_exclusive]
+	msgs(rcs) == {sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn arn:aws-cn:iam::123456789012:role/tabp-security-sec-config-org が、宣言した role %s の ARN ではありません", [d.aggregator, d.role])}
+}
+
+# role_arn が決まらないことを通すのは、role の ARN に「決まらない」の印が在る plan だけである。印が無い・false・ARN の欄が無い
+# だけの入力と、role の ARN が決まっている入力は落とす。
+test_violation_source_role_unknown_without_role_mark if {
+	unknown := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn が plan で決まりません", [d.aggregator])
+	rest := [role_policy, policies_exclusive, attachments_exclusive]
+	every r in [
+		without_after(role, "arn"),
+		patch(without_after(role, "arn"), [{"op": "add", "path": "/change/after_unknown/arn", "value": false}]),
+		role,
+	] {
+		only(unknown, msgs(array.concat([created_aggregator, r], rest)))
+	}
+	only(unknown, msgs(array.concat([updated(created_aggregator), updated(without_after(role, "arn"))], rest)))
+}
+
+# after_unknown の role_arn が false の入力は、決まった値として、宣言した role の ARN と比べる。
+test_source_role_unknown_false_is_known if {
+	count(msgs(replace(valid, 0, marked(role_arn)))) == 0
+	other := "arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs"
+	msgs(replace(valid, 0, marked(other))) == {sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %s が、宣言した role %s の ARN ではありません", [d.aggregator, other, d.role])}
+}
+
+# 1つの managed policy を複数の role に付ける型も、付け先に宣言した role が在れば落とす。
+test_violation_policy_attachment_with_roles if {
+	x := rc("module.other.aws_iam_policy_attachment.extra", "aws_iam_policy_attachment", {"name": "extra", "roles": ["tabp-security-sec-cloudtrail-logs", "tabp-security-sec-config-org"], "policy_arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"})
+	only(sprintf("[PLAN-SECTOOL-15] p.json: %s が、宣言した role %s に、宣言のほかの", [x.address, d.role]), msgs(array.concat(valid, [x])))
+	count(msgs(array.concat(valid, [with_after(x, "roles", ["tabp-security-sec-cloudtrail-logs"])]))) == 0
+	count(msgs(array.concat(valid, [with_after(x, "roles", null)]))) == 0
+}
+
+# 宣言した role の名前が大文字と小文字の混ざった形でも、小文字で書いた付与を同じ role への付与と読む。
+test_violation_undeclared_grant_on_mixed_case_role if {
+	mixed := "Tabp-Security-Sec-Config-Org"
+	rcs := [
+		with_source("role_arn", sprintf("arn:aws:iam::123456789012:role/%s", [mixed])),
+		patch(role, [{"op": "replace", "path": "/change/after/name", "value": mixed}, {"op": "replace", "path": "/change/after/arn", "value": sprintf("arn:aws:iam::123456789012:role/%s", [mixed])}]),
+		with_after(role_policy, "role", mixed),
+		with_after(policies_exclusive, "role_name", mixed),
+		with_after(attachments_exclusive, "role_name", mixed),
+	]
+	count(msgs(rcs)) == 0
+	x := other_grant("aws_iam_role_policy", "role", "tabp-security-sec-config-org")
+	only(sprintf("[PLAN-SECTOOL-15] p.json: %s が、宣言した role %s に、宣言のほかの", [x.address, d.role]), msgs(array.concat(rcs, [x])))
+}
+
+# 信頼の Action は、1つの要素の配列でも、Sid を持つ文でもよい。
+test_pass_trust_action_array_and_sid if {
+	count(msgs(replace(valid, 1, role_with([object.union(trust_statement, {"Action": ["sts:AssumeRole"]})])))) == 0
+	count(msgs(replace(valid, 1, role_with([object.union(trust_statement, {"Sid": "Config"})])))) == 0
+}
+
+# 更新の plan でも、規則は after の値を見る。
+test_violation_update_plan if {
+	x := patch(with_source("all_regions", false), [{"op": "replace", "path": "/change/actions", "value": ["update"]}])
+	only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の all_regions が true ではありません", [d.aggregator]), msgs(replace(valid, 0, x)))
 }
 
 test_violation_role_policy_unreadable if {
