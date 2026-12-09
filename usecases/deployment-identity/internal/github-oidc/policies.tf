@@ -1504,13 +1504,26 @@ locals {
         {
           Sid    = "ManagePrivateAccessReplicaNetwork"
           Effect = "Allow"
-          Action = sort(distinct(concat(
+          Action = sort(setsubtract(concat(
             local.private_access_replica_ec2_changes,
             [for a, t in local.private_access_replica_ec2_creates : "ec2:${a}" if a != "CreateVpc"],
             ["ec2:DescribeVpcAttribute"],
-          )))
+          ), ["ec2:AuthorizeSecurityGroupIngress"]))
           Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : local.private_access_replica_ec2_arns[t]]
           Condition = local.replica_key_tag_condition["private-aws-access"]
+        },
+        # 規則の追加の親。EC2 は、要求が tag を持たないと規則の型を認可に掛けない（Service Authorization Reference の
+        # AuthorizeSecurityGroupIngress の行）ので、親の Security Group の文が要求の tag の対も持つ。
+        {
+          Sid      = "AuthorizePrivateAccessReplicaSecurityGroupIngress"
+          Effect   = "Allow"
+          Action   = "ec2:AuthorizeSecurityGroupIngress"
+          Resource = local.private_access_replica_ec2_arns["security-group"]
+          Condition = {
+            StringLike                  = merge(local.replica_key_tag_condition["private-aws-access"].StringLike, local.private_access_replica_request_condition.StringLike)
+            StringEquals                = merge(local.replica_key_tag_condition["private-aws-access"].StringEquals, local.private_access_replica_request_condition.StringEquals)
+            "ForAllValues:StringEquals" = local.private_access_replica_request_condition["ForAllValues:StringEquals"]
+          }
         },
         # 作成の要求に tag が在ると、EC2 は ec2:CreateTags も認可する。作成の時のほかの tag 付けと ec2:DeleteTags は与えない。
         {
