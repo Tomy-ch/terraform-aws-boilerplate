@@ -1,3 +1,7 @@
+variables {
+  home_region = "ap-northeast-1"
+}
+
 run "aws_default_regions" {
   command = plan
 
@@ -22,15 +26,6 @@ run "aws_default_regions" {
   }
 }
 
-run "used_regions_without_home" {
-  command = plan
-
-  assert {
-    condition     = length(output.used_by_partition) == 0
-    error_message = "home_region を渡さないのに、使うリージョンの集合が key を持ちます。"
-  }
-}
-
 run "used_regions" {
   command = plan
 
@@ -39,7 +34,7 @@ run "used_regions" {
   }
 
   assert {
-    condition     = keys(output.used_by_partition) == tolist(["aws"]) && output.used_by_partition["aws"] == toset(["ap-northeast-1", "us-east-1"])
+    condition     = toset(keys(output.used_by_partition)) == toset(["aws"]) && output.used_by_partition["aws"] == toset(["ap-northeast-1", "us-east-1"])
     error_message = "使うリージョンの集合が、home_region と us-east-1 ではありません。"
   }
 }
@@ -52,7 +47,7 @@ run "used_regions_home_is_us_east_1" {
   }
 
   assert {
-    condition     = keys(output.used_by_partition) == tolist(["aws"]) && output.used_by_partition["aws"] == toset(["us-east-1"])
+    condition     = toset(keys(output.used_by_partition)) == toset(["aws"]) && output.used_by_partition["aws"] == toset(["us-east-1"])
     error_message = "home_region が us-east-1 のとき、使うリージョンの集合が us-east-1 だけではありません。"
   }
 }

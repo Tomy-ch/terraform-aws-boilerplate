@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,6 +94,23 @@ func Test_readInspectorShape(t *testing.T) {
 		got, err := readInspectorShape(testOptionsUC(inspectorFiles()))
 		require.NoError(t, err)
 		assert.Equal(t, inspectorShape{env: "security", regions: map[string][]string{"aws": {"ap-northeast-1", "us-east-1"}}}, got)
+	})
+
+	// 実際の organization-baseline は、指定を使うリージョン（provider のリージョンと us-east-1）に置く（repository-wide/ADR-0209）。
+	t.Run("実際の organization-baseline から、-region と us-east-1 を読む", func(t *testing.T) {
+		t.Parallel()
+
+		_, self, _, ok := runtime.Caller(0)
+		require.True(t, ok)
+
+		o := testOptions()
+		o.usecase = filepath.Join(filepath.Dir(self), "..", "..", "usecases", "organization-baseline")
+		o.readFile = os.ReadFile
+		o.region = "eu-west-2"
+
+		got, err := readInspectorShape(o)
+		require.NoError(t, err)
+		assert.Equal(t, inspectorShape{env: "security", regions: map[string][]string{"aws": {"eu-west-2", "us-east-1"}}}, got)
 	})
 
 	replaced := func(name, old, repl string) map[string]string {

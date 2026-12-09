@@ -13,6 +13,8 @@ output "by_partition" {
 
 # us-east-1 は、global のサービスの要求が向かうリージョンである（repository-wide/ADR-0209）。
 output "used_by_partition" {
-  description = "partition を key にした、使うリージョン（home_region と us-east-1）の集合。home_region を渡さなければ key を置かない"
-  value       = tomap({ for p in(var.home_region == null ? [] : ["aws"]) : p => toset([var.home_region, "us-east-1"]) })
+  description = "partition を key にした、使うリージョン（home_region と us-east-1）の集合"
+  value = {
+    aws = toset([var.home_region, "us-east-1"])
+  }
 }

@@ -162,6 +162,75 @@ func isPartitionRef(expr hclsyntax.Expression) bool {
 	return names[0] == "aws_partition" && names[2] == "partition"
 }
 
+// usedRegionsOutput は、使うリージョン（呼ぶ側の provider のリージョンと us-east-1。repository-wide/ADR-0209 決定8）の output。
+// 値は provider のリージョンから組むので literal で読めない。
+const usedRegionsOutput = "used_by_partition"
+
+// usedRegions は、module の home_region が data.aws_region.<name>.region であることを確かめ、入口の -region と us-east-1 を
+// 使うリージョンとして返す。-region が outputs.tf の by_partition の aws の集合に無ければ errDeclShape（読む先を誤らない）。
+func usedRegions(o options, module *hclsyntax.Block, outputs *hclsyntax.Body) (map[string][]string, error) {
+	if !isRegionRef(module.Body.Attributes["home_region"]) {
+		return nil, xerrors.Wrap(errDeclShape, "module "+module.Labels[0]+" の home_region が data.aws_region.<name>.region ではありません")
+	}
+
+	var value []*hclsyntax.Attribute
+
+	for _, b := range outputs.Blocks {
+		if b.Type == "output" && len(b.Labels) == 1 && b.Labels[0] == "by_partition" {
+			if a, ok := b.Body.Attributes["value"]; ok {
+				value = append(value, a)
+			}
+		}
+	}
+
+	if len(value) != 1 {
+		return nil, xerrors.Wrapf(errDeclShape, "module %s の output by_partition の value が %d 件", module.Labels[0], len(value))
+	}
+
+	defaults, err := partitionRegionSets(value[0].Expr)
+	if err != nil {
+		return nil, err
+	}
+
+	if !slices.Contains(defaults["aws"], o.region) {
+		return nil, xerrors.Wrap(errDeclShape, "-region "+o.region+" が、aws の既定で有効なリージョンではありません")
+	}
+
+	regions := []string{o.region}
+	if o.region != "us-east-1" {
+		regions = append(regions, "us-east-1")
+	}
+
+	slices.Sort(regions)
+
+	return map[string][]string{"aws": regions}, nil
+}
+
+// isRegionRef は、attr が data.aws_region.<name>.region か。
+func isRegionRef(attr *hclsyntax.Attribute) bool {
+	if attr == nil {
+		return false
+	}
+
+	ref, ok := attr.Expr.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(ref.Traversal) != 4 || ref.Traversal.RootName() != "data" {
+		return false
+	}
+
+	names := make([]string, 0, 3)
+
+	for _, step := range ref.Traversal[1:] {
+		a, ok := step.(hcl.TraverseAttr)
+		if !ok {
+			return false
+		}
+
+		names = append(names, a.Name)
+	}
+
+	return names[0] == "aws_region" && names[2] == "region"
+}
+
 // moduleRegions は、module の引数 arg（module.<name>.<output>[<partition>]）が引く output を、その module の
 // source の outputs.tf から読む。source はリポジトリの中の相対パスに限る。
 func moduleRegions(o options, body *hclsyntax.Body, module *hclsyntax.Block, arg string) (map[string][]string, error) {
@@ -216,6 +285,10 @@ func moduleRegions(o options, body *hclsyntax.Body, module *hclsyntax.Block, arg
 	outputs, err := parseFile(o.readFile, path.Join(o.usecase, source, moduleOutputsFile))
 	if err != nil {
 		return nil, err
+	}
+
+	if output.Name == usedRegionsOutput {
+		return usedRegions(o, found[0], outputs)
 	}
 
 	var value []*hclsyntax.Attribute

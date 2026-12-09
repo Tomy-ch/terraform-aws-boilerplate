@@ -146,7 +146,7 @@ mock では検出できない故障モードと、それを見るもの:
 - replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、複製の遅れの分だけ現行の版が保持の切れる前に delete marker で隠れる。版は消えない
 - `FAILED` の版が自動で保管庫へ届くこと。人が Batch Replication の job を作るまで受けの Bucket に残る。job は完了の report を保存しない
 - Batch Replication の role が保管庫の inventory の設定を書けないこと。`protect-log-vault` は inventory の文でその role を例外にし、その role の IAM の権限と boundary が拒む
-- `writers.guardduty.detectors` のリージョンの集合が、security の側で書き出しを置くリージョンと一致すること。log-archive の root の配線のテストは、集合が既定で有効な 17 リージョンであることまでを見る
+- `writers.guardduty.detectors` のリージョンの集合が、security の側で書き出しを置くリージョンと一致すること。log-archive の root の配線のテストは、集合が使うリージョン（[ADR-0209](../../docs/adr/0209-default-regions-for-regional-controls.md) 決定8）の写しの ap-northeast-1 と us-east-1 とちょうど一致することまでを見る。security の側の委任管理者の指定の集合とは突き合わせない
 - GuardDuty の finding が保管庫に書かれること。書けることは確かめていない（上の故障モード）。書けたかは、security の側の書き出しの設定の状態と、保管庫の object を人が読んで知る
 - 書き手が配信を始める前の静かさ。apply の後、組織の trail か Config が最初に書き込むまで、配信の途絶の alarm は ALARM のままである（遷移で1回通知する）
 - 別のアカウントから alias の ARN で呼んだ `DescribeKey` に `kms:RequestAlias` が載り、Key Policy の文に当たること。どのテストも見ない。管理アカウントからの分は、人が書き手の前に `make setup-audit-evidence-describe-key-check` で確かめる

@@ -830,12 +830,12 @@ run "roles_via_ecr" {
         Sid       = "RolesViaEcr"
         Effect    = "Allow"
         Principal = { AWS = ["arn:aws:iam::123456789012:role/tabp-dev-ci-apply"] }
-        Action    = ["kms:DescribeKey", "kms:RetireGrant"]
+        Action    = "kms:DescribeKey"
         Resource  = "*"
         Condition = { StringEquals = { "kms:ViaService" = "ecr.ap-northeast-1.amazonaws.com" } }
       }]
     }
-    error_message = "via = ecr の role の Key Policy が、管理の委任と、ECR 経由の grant の作成（AWS の resource 向けに限る）と、鍵の参照・grant の廃止の3文になっていません。"
+    error_message = "via = ecr の role の Key Policy が、管理の委任と、ECR 経由の grant の作成（AWS の resource 向けに限る）と、鍵の参照の3文になっていません。"
   }
 }
 
