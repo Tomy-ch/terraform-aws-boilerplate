@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-27
 - Scope: organization-baseline
-- Related: repository-wide/ADR-0207, repository-wide/ADR-0301, repository-wide/ADR-0602, repository-wide/ADR-0604, organization-baseline/ADR-0001, organization-baseline/ADR-0201, deployment-identity/ADR-0201
+- Related: repository-wide/ADR-0207, repository-wide/ADR-0209, repository-wide/ADR-0301, repository-wide/ADR-0602, repository-wide/ADR-0604, organization-baseline/ADR-0001, organization-baseline/ADR-0101, organization-baseline/ADR-0201, deployment-identity/ADR-0201
 
 ## Context
 
@@ -32,7 +32,7 @@ repository-wide/ADR-0301 決定10 は、permission set に AWS managed policy �
 
    relay state・description・tag は書かない。tag は共通の単一入力でだけ付ける（repository-wide/ADR-0204 決定5）。
 2. permission set の名前は `<project>-<キーの _ を - にしたもの>` とする。Identity Center の上限の32文字に最も長い `<project>-organization-admin` を収めるため、`project` を13文字までに限る。この制限は、`identity_center` が null の間も掛ける。`project` はすべての resource の名前に在り、後から Identity Center を有効にするときに変えられないからである。
-3. `organization_admin` の permission set に、Deny だけの inline policy を付ける。拒むのは、`sts:AssumeRoot`（Resource `"*"`、条件なし）と、bootstrap の構成物の書き込みである。bootstrap の構成物は、管理アカウントの CI の role と policy（`<project>-admin-ci-*`）、GitHub の OIDC provider、state・plan の出力・apply の出力の3つの Bucket とその object、state の鍵と出力の鍵とする。構成物への Deny は、対象ごとに `NotAction` に読みの動詞（`Get*`・`List*`・`Describe*`）だけを置く形にし、読みを通して、新しい書き込みの Action も既定で拒む。break-glass の user・group・role は拒まない。break-glass の資格情報の設定（docs/setup/organization-baseline.md 3.4）を `organization_admin` で行うからである。この Deny は誤操作を止めるもので、境界ではない（保証範囲）。
+3. `organization_admin` の permission set に、Deny だけの inline policy を付ける。拒むのは、`sts:AssumeRoot`（Resource `"*"`、条件なし）と、bootstrap の構成物の書き込みである。bootstrap の構成物は、管理アカウントの CI の role と policy（`<project>-admin-ci-*`）、GitHub の OIDC provider、state・plan の出力・apply の出力の3つの Bucket とその object、state の鍵と出力の鍵とする。構成物への Deny は、対象ごとに `NotAction` に読みの動詞（`Get*`・`List*`・`Describe*`）だけを置く形にし、読みを通して、新しい書き込みの Action も既定で拒む。break-glass の user・group・role は拒まない。break-glass の資格情報の設定（docs/setup/organization-baseline.md 3.4）を `organization_admin` で行うからである。使うリージョン（repository-wide/ADR-0209）の外への要求も拒む。管理アカウントには SCP が効かないので、メンバーの SCP（organization-baseline/ADR-0101 決定12）と同じ AWS の例の `NotAction` とリージョンの条件（`StringNotEquals aws:RequestedRegion`）の文1つ（Sid `DenyUnusedRegions`）で書き、SCP の例外の条件（`ArnNotLike`・`Null`）は持たない。条件と、読みの動詞のほかの `NotAction` を持つ Deny は、この文だけとする。Deny を足すのは `organization_admin` だけで、資源を作らない `read_only`・`terraform_plan`・`billing`・`support` には足さない（`billing` と `support` の書き込みは、例の `NotAction` の global のサービスである）。この Deny は誤操作を止めるもので、境界ではない（保証範囲）。
 
    CI の role と policy の Deny は、ARN を列挙せずに `<project>-admin-ci-*` の pattern で書く（repository-wide/ADR-0301 決定11 の但し書き）。その記録は次のとおりである。
    - 覆うべき ARN が pattern に入ることの検査: `plan.organization_baseline_access`（`PLAN-IDC-03`）が、deployment-identity の reference の plan の、宣言 `deployment_identity.module` の下の IAM の role・customer managed policy・OIDC provider のそれぞれの `<種類>/<path><名前>` が、Deny が名指す ARN のどれかに当たることを検査する
@@ -95,8 +95,9 @@ bootstrap の構成物の誤った書き換えを止めない。CI の role の�
 
 ## 保証範囲
 
-- 保証すること: permission set が決定1 の5つで、名前とセッションが決定1・2 のとおりで、各 permission set に決定1 の AWS managed policy だけが排他で付き、ほかの付与の resource が無いこと。`AdministratorAccess` を付ける permission set にだけ inline policy が在り、それが Deny だけで、Resource `"*"`・条件なしの `sts:AssumeRoot` の Deny と、決定3 の構成物の書き込みの Deny を持ち、`NotAction` が読みの動詞だけであること。構成物の書き込みの Deny が、条件も `Action` も持たない形であり、構成物を名指すほかの形の Deny が無いこと。管理アカウントの CI の role・policy・OIDC provider が Deny の ARN に入ること（決定3 の pattern の検査）。`AdministratorAccess` を付ける permission set の割当が管理アカウントの USER だけで、それが1つ以上在り、管理アカウントへの割当が USER だけで、メンバーアカウントへの割当が GROUP だけであること。判定は permission set のキーでなく、付く policy で行う（Unit Test と `plan.organization_baseline_access` の `PLAN-IDC-*`）
+- 保証すること: permission set が決定1 の5つで、名前とセッションが決定1・2 のとおりで、各 permission set に決定1 の AWS managed policy だけが排他で付き、ほかの付与の resource が無いこと。`AdministratorAccess` を付ける permission set にだけ inline policy が在り、それが Deny だけで、Resource `"*"`・条件なしの `sts:AssumeRoot` の Deny と、決定3 の構成物の書き込みの Deny と、使うリージョンの外への要求の Deny（Sid `DenyUnusedRegions`）をちょうど1つ持ち、その文を除く Deny が条件を持たず `NotAction` が読みの動詞だけであること。使うリージョンの外への要求の Deny は、key が Sid・Effect・NotAction・Resource・Condition だけの Resource `"*"` の Deny で、`NotAction` が宣言（AWS の例の一覧。メンバーの SCP と同じ宣言）と件数まで一致し、条件が `aws:RequestedRegion` が宣言の使うリージョンの外のときだけであること。構成物の書き込みの Deny が、条件も `Action` も持たない形であり、構成物を名指すほかの形の Deny が無いこと。管理アカウントの CI の role・policy・OIDC provider が Deny の ARN に入ること（決定3 の pattern の検査）。`AdministratorAccess` を付ける permission set の割当が管理アカウントの USER だけで、それが1つ以上在り、管理アカウントへの割当が USER だけで、メンバーアカウントへの割当が GROUP だけであること。判定は permission set のキーでなく、付く policy で行う（Unit Test と `plan.organization_baseline_access` の `PLAN-IDC-*`）
 - 保証しないこと: `organization_admin` の inline の Deny が、`AdministratorAccess` を持つ人を止めること。その人は新しい IAM の主体を作って許可を与えれば越えられ、管理アカウントには SCP が効かない。管理アカウントで `sts:AssumeRoot` を呼べる主体が break-glass の role だけであり続けることも、同じ理由で保証しない（organization-baseline/ADR-0001 の保証範囲）
+- 保証しないこと: 管理アカウントの break-glass・root・CI の role が使うリージョンの外で動くこと（permission set の外）。`organization_admin` の Deny が、AWS の例の `NotAction` の Action（global のサービスと `config:*`・`kms:*` ほか）を使うリージョンの外で拒むこと。使うリージョンの写し（`decl.json`）が実環境の provider のリージョンと一致すること（Policy Test は reference の plan とだけ照らす）
 - 保証しないこと: `PLAN-IDC-*` が env の実 plan に掛かること。掛かるのは reference の mock の plan の文書の形までである。実 plan では、`plan.stateful_protection` が permission set の削除・置換・管理からの除外を落とす
 - 保証しないこと: `organization_admin` を持つ人が、Identity Center の directory の user・group・membership と、identity source・MFA・セッションの既定の設定を変えること（Terraform の外。drift を plan で見ない）。MFA が「サインインごと」であること（Provider に resource が無い。人の手順）
 - 保証しないこと: 割当の相手。label から ID への対応は parameter `/<project>/organization-baseline/identity-center-principals` が持つので、それを書ける主体が、`organization_admin` を誰に割り当てるかを決める。管理アカウントの CI の role は、この parameter の書き込みの Allow を持たず、apply の role と permissions boundary がその書き込みを Deny で拒む（deployment-identity/ADR-0201）。残る書き手は、管理アカウントの管理者（`organization_admin` と break-glass の role）である。管理アカウントの apply-identity の role も、自分に付く policy の版を書き換えれば書ける（deployment-identity/ADR-0201 決定6）。その変更は、リリース線と昇格の Pull Request のレビューでしか止まらない。parameter の形と label の在ることは postcondition が確かめるが、ID が正しい人を指すことは確かめない
@@ -105,7 +106,7 @@ bootstrap の構成物の誤った書き換えを止めない。CI の role の�
 ## 検証方法
 
 - Unit Test: `internal/access/tests/access.tftest.hcl` が、permission set の一覧と名前とセッション、排他の付与、inline policy の文の完全一致と入力の境界での長さ、割当の種類と対象、インスタンスが1つでないとき・parameter の形が違うとき・`users` と `groups` に同じ label があるとき・label が無いとき・対応表に無いアカウントのとき・管理アカウントへの割当が空のときに plan が落ちることを固定する。`tests/validation.tftest.hcl` が入力の検査（決定1・2・4・6・8）を、`tests/contract.tftest.hcl` が出力 `identity_center_instance_arn` を固定する
-- Policy Test: `conftest/plan/organization_baseline_access.rego`（`PLAN-IDC-*`）。決定6 の保護は `plan.stateful_protection`
+- Policy Test: `conftest/plan/organization_baseline_access.rego`（`PLAN-IDC-*`）。使うリージョンの外への要求の Deny の形は `PLAN-IDC-05` が見る。決定6 の保護は `plan.stateful_protection`
 - 決定9: `conftest/hcl/resource_order/decl.json` が、割当の `depends_on` を HCL のソースで検査する（`make resource-order-check`）
 - 決定7: 機械の検査は無い。手順書（docs/setup/organization-baseline.md の 3.12）の記述が保つ
 - 実環境: 昇格の後に人が、AWS access portal から入れること、`organization_admin` の `sts:AssumeRoot` が拒まれること、次の CI の plan が変更を示さないことを確かめる。手順は docs/setup/organization-baseline.md が持つ
