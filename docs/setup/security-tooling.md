@@ -80,7 +80,7 @@ make setup-security-tooling-aggregator-check PROFILE=<security の profile>
 - provider の region に、aggregator `<project>-organization` がちょうど1つ在り、ほかの aggregator が無いこと
 - その source が組織の1つで、すべてのリージョンを集め、Config に渡している role が、このアカウントの `<project>-security-sec-config-org` であること（ARN の全体を比べる）
 - source の状態の行が1つ以上在り、どの行も `SUCCEEDED` であること。成功でない行は、リージョンと状態と error code を出す。英字と下線だけの1〜64文字の語と、リージョンの名前の形でない値は、出さずに印に替える
-- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、対応表が宣言に無い env を持つか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
+- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き（リージョンは使うリージョンで、各 env の root の provider のリージョンと us-east-1。env によって違うか、root の provider のリージョンを読めなければ、aggregator を読まずに 2 で終わる）、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、対応表が宣言に無い env を持つか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
 - アカウントごとの数にも、データの在る宣言のアカウントが現れること
 - 宣言の外のアカウントのデータが無いこと。sandbox のデータは、行として出すだけである（由来は、この確認では判定しない）
 
@@ -94,6 +94,30 @@ make setup-security-tooling-aggregator-check PROFILE=<security の profile>
 
 aggregator を置いた直後は、まだ集まっていないことが在る。`❌` のときは、時間を置いて打ち直し、それでも `❌` なら、[`usecases/security-tooling/README.md`](../../usecases/security-tooling/README.md) の失敗の表を見る。role が7日を超えて無効だと、Config は組織のデータを消す。
 
+### 3.5 使うリージョンの外の GuardDuty と Security Hub を止める
+
+GuardDuty・Inspector・Security Hub の委任管理者の指定を使うリージョン（provider の region と us-east-1。repository-wide/ADR-0209 決定1・8）へ絞る変更（#1024）の昇格の apply の後に、1回だけ行う。指定を外したリージョンにも、security のアカウントの detector と hub は残るので、人が止める。次の2つの変更の昇格より前に行う。どちらも、Security の OU に付いた後は break-glass の role にも効く。
+
+- `deny-detection-stop` を Security の OU へ広げる変更（GuardDuty と Security Hub を止める操作を拒む。security-tooling/ADR-0201）
+- 使うリージョンの外への要求の拒否を Security の OU へ広げる変更（そのリージョンの読み取りから拒む。organization-baseline/ADR-0101 決定12）
+
+break-glass の role を使うので、使った日と目的を記録する。
+
+```sh
+make setup-security-tooling-retired-regions-disable PROFILE=<security の break-glass の role の profile>
+```
+
+- 入口は、資格情報のアカウントが ACTIVE の `<project>-security` でなければ、何も読まずに止まる。資格情報の role が break-glass の role であることは確かめない。出した主体の名前を、打ち込みの前に人が見る
+- 使うリージョンの外のリージョン（`modules/default-regions` の既定のリージョンから、provider の region と us-east-1 を除いたもの）ごとに、detector と、その finding の数と、Security Hub が有効かを読んで出す。1つでも読めなければ、何も書かずに止まる。どこにも detector も hub も無ければ、打ち込みも書き込みもせずに通る
+- project の名前の入力を求めてから、detector を消す直前にその finding の数を読み直し、0 件のときだけ消す（finding と設定は戻せない。GuardDuty User Guide）。有効な hub は無効にする。**消すのは、確認の前に finding が 0 件だった detector だけで、読み直して 1 件以上か、読み直せなければ消さずに `❌` を出す。** 確認の前に finding の在った detector は、後で 0 件と読めても消さない。 その finding を GuardDuty のコンソールで読んでから、消すかを決める。読み直してから消すまでの間に出た finding は防げない
+- 書き込みが拒まれたリージョンは `❌` を出して、ほかのリージョンへ進む。最後に、止めたリージョンを読み直し、残っていれば `❌` を出す。すべて `✅` になるまで打ち直してよい
+- **finding の在る detector が `❌` で残ったとき。** 入口はその detector を消さないので、3.5 は終わらない。所有者は、そのリージョンの GuardDuty のコンソールで finding を読む。使うリージョンの外では資源も活動も無いはずなので、finding は sample finding か、使うリージョンの外での活動の跡である。活動の跡なら、消す前にインシデントとして扱い、finding を書き出して残す（消すと戻らない）。残す要が無いと決めたら、そのリージョンのコンソールの Settings から GuardDuty を無効にする（入口は finding の在る detector を消さないので、ここだけは人がコンソールで行う）。その後、読み取りだけの入口で `✅` になったことを確かめる
+- 読み取りだけで状態を見るときは、次の入口を使う
+
+```sh
+make setup-security-tooling-retired-regions-check PROFILE=<security の profile>
+```
+
 ## 4. 確かめていないこと
 
 - aggregator の source の状態の行の粒度（組織に1つか、リージョンごとか）と、`SourceId` の中身。3.4 は、行の数を決め打ちにしない
@@ -104,3 +128,6 @@ aggregator を置いた直後は、まだ集まっていないことが在る。
 
 - EventBridge が、顧客管理の鍵の dead-letter queue へ実際に書けること。書けなければ、配送に失敗した event は queue に残らず、alarm `-dlq-failed` に依る
 - 読み手の permission set の role が、実際に message を読めること（3.3 を、message が在るときに1回行うまで）
+
+- 委任管理者の指定を外したリージョンで、security の detector と hub が残ること、Security Hub を指定の解除の後に無効にできること。Security Hub が有効でないリージョンの `describe-hub` が error code `InvalidAccessException` を返すこと（3.5 の入口はこの code とちょうど一致する失敗だけを「有効でない」と読む。違う code なら読み取りの失敗として止まる）
+- `get-findings-statistics` の `COUNT_BY_SEVERITY` が、archived の finding を数えるか（数えなければ、archived の finding だけを持つ detector を 0 件と読んで消す）
