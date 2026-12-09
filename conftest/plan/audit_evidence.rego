@@ -331,9 +331,15 @@ deny contains msg if {
 	some key in ["bucket_policy", "key_policy"]
 	body := {"bucket_policy": bucket_policy, "key_policy": key_policy}[key]
 	some s in guardduty_allows(body)
-	actions := {a | some a in lib.lower_all(object.get(s, "Action", []))}
-	not actions in guardduty_actions[key]
+	raw := lib.as_array(object.get(s, "Action", []))
+	actions := {lower(a) | some a in raw; is_string(a)}
+	not guardduty_action_ok(raw, actions, guardduty_actions[key])
 	msg := sprintf("[PLAN-AUDIT-05] %s の GuardDuty の Allow %v の Action %v が、%v のどれか1つではありません", [address(key), object.get(s, "Sid", ""), actions, guardduty_actions[key]])
+}
+
+guardduty_action_ok(raw, actions, allowed) if {
+	every a in raw { is_string(a) }
+	actions in allowed
 }
 
 deny contains msg if {
@@ -351,17 +357,21 @@ expected_guardduty_denies := {
 	"DenyGuardDutyIncorrectEncryptionHeader": "key",
 }
 
-# 鍵は、宣言の Key Policy が付く鍵（key_id）と同じであること。
+# 鍵は、宣言の Key Policy が付く鍵（key_id）で、Bucket と同じ partition・アカウント・リージョン（Bucket の名前の account
+# regional namespace の接尾辞）のものであること。
 guardduty_deny_condition(want, cond) if {
 	is_string(want)
 	want == "key"
 	object.keys(cond) == {"StringNotEquals"}
 	object.keys(cond.StringNotEquals) == {"s3:x-amz-server-side-encryption-aws-kms-key-id"}
-	value := cond.StringNotEquals["s3:x-amz-server-side-encryption-aws-kms-key-id"]
-	regex.match(`^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`, value)
+	cond.StringNotEquals["s3:x-amz-server-side-encryption-aws-kms-key-id"] == vault_key_arn
+}
+
+vault_key_arn := sprintf("arn:%s:kms:%s:%s:key/%s", [split(bucket_arn, ":")[1], m[2], m[1], key_id]) if {
+	m := regex.find_all_string_submatch_n(`-([0-9]{12})-([a-z0-9-]+)-an$`, bucket_arn, 1)[0]
 	key_id := object.get(after("key_policy"), "key_id", null)
 	is_string(key_id)
-	endswith(value, sprintf(":key/%s", [key_id]))
+	key_id != ""
 }
 
 guardduty_deny_condition(want, cond) if {

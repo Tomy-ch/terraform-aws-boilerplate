@@ -783,7 +783,7 @@ guardduty_location(detectors) := json.patch(guardduty_write(detectors), [
 	{"op": "replace", "path": "/Resource", "value": bucket_arn},
 ])
 
-vault_key := "arn:aws:kms:ap-northeast-1:111111111111:key/k"
+vault_key := "arn:aws:kms:ap-northeast-1:123456789012:key/k"
 
 guardduty_deny(sid, key, value) := {
 	"Sid": sid,
@@ -971,4 +971,18 @@ test_violation_guardduty_key_allow_with_other_action if {
 test_violation_guardduty_deny_names_other_key if {
 	broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition/StringNotEquals/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "arn:aws:kms:ap-northeast-1:111111111111:key/other"}])
 	said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+}
+
+test_violation_guardduty_deny_names_key_in_other_region if {
+	broken := json.patch(guardduty_denies[1], [{"op": "replace", "path": "/Condition/StringNotEquals/s3:x-amz-server-side-encryption-aws-kms-key-id", "value": "arn:aws:kms:us-east-1:123456789012:key/k"}])
+	said(guardduty_with_denies([guardduty_denies[0], broken]), "の Deny DenyGuardDutyIncorrectEncryptionHeader が")
+}
+
+test_violation_guardduty_allow_with_non_string_action if {
+	odd := json.patch(guardduty_write([detector]), [{"op": "replace", "path": "/Action", "value": ["s3:PutObject", 42]}])
+	rcs := replace(
+		replace(valid, vault_policy(array.concat([trail_write], array.concat(guardduty_denies, [guardduty_location([detector]), odd])))),
+		key_policy([key_admin, key_trail, key_config, key_guardduty([detector]), describe_key(["222222222222"])]),
+	)
+	said(rcs, sprintf("%s の GuardDuty の Allow AWSGuardDutyWrite の Action", [decl.bucket_policy]))
 }
