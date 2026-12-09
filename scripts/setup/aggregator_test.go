@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -15,6 +14,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/tfregion"
 )
 
 const (
@@ -58,12 +59,18 @@ func aggByRegion(account string) string {
 func aggFiles() map[string]string {
 	ab := path.Join(testUsecase, accountBaselineFromSectool)
 
-	return map[string]string{
+	files := map[string]string{
 		path.Join(testUsecase, sectoolAggregatorFile):                     aggregatorTF,
 		path.Join(ab, abVariablesFile):                                    abVariablesTF,
 		path.Join(ab, abMainFile):                                         abMainTF,
 		path.Join(ab, "../../modules/default-regions", moduleOutputsFile): abRegionsTF,
 	}
+
+	for _, env := range []string{"admin", "security", "log-archive", sandboxEnv, "dev", "stg", "prd"} {
+		files[path.Join(testUsecase, envRootsFromSectool, env, "providers.tf")] = "provider \"aws\" {\n  region = \"" + testRegion + "\"\n}\n"
+	}
+
+	return files
 }
 
 func aggOptions() options {
@@ -227,7 +234,7 @@ func Test_expectedAggregation(t *testing.T) {
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, regions)
 	})
 
-	t.Run("実物の宣言では、sandbox のほかの6つの env と、既定のリージョンの集合になる", func(t *testing.T) {
+	t.Run("実物の宣言では、sandbox のほかの6つの env と、env の root の provider のリージョンと us-east-1 になる", func(t *testing.T) {
 		t.Parallel()
 
 		_, self, _, ok := runtime.Caller(0)
@@ -251,19 +258,73 @@ func Test_expectedAggregation(t *testing.T) {
 		}
 
 		assert.Equal(t, []string{"admin", "dev", "log-archive", "prd", "security", "stg"}, envs)
-		src, err := os.ReadFile(filepath.Join(root, "modules", "default-regions", moduleOutputsFile))
+
+		src, err := os.ReadFile(filepath.Join(root, "env", "security", "providers.tf"))
 		require.NoError(t, err)
 
-		literals := regexp.MustCompile(`"([a-z]{2}(-[a-z]+)+-[0-9]+)"`).FindAllStringSubmatch(string(src), -1)
-		want := []string{}
+		home, err := tfregion.Providers(string(src))
+		require.NoError(t, err)
 
-		for _, m := range literals {
-			want = append(want, m[1])
+		want := []string{home, "us-east-1"}
+		slices.Sort(want)
+		assert.Equal(t, slices.Compact(want), regions)
+	})
+
+	// -region（security の root のリージョン）ではなく、各 env の root のリージョンから組む。
+	t.Run("リージョンは、-region ではなく各 env の root の provider のリージョンから組む", func(t *testing.T) {
+		t.Parallel()
+
+		files := aggFiles()
+		for _, env := range []string{"admin", "security", "log-archive", sandboxEnv, "dev", "stg", "prd"} {
+			files[path.Join(testUsecase, envRootsFromSectool, env, "providers.tf")] = "provider \"aws\" {\n  region = \"us-east-1\"\n}\n"
 		}
 
-		slices.Sort(want)
-		require.Greater(t, len(want), 2)
-		assert.Equal(t, slices.Compact(want), regions)
+		o := aggOptions()
+		o.readFile = readFiles(files)
+		require.NotEqual(t, "us-east-1", o.region)
+
+		_, regions, err := expectedAggregation(o, aggIDs(), "aws")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"us-east-1"}, regions)
+	})
+
+	t.Run("env の root の provider のリージョンが env によって違えば errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		files := aggFiles()
+		files[path.Join(testUsecase, envRootsFromSectool, "prd", "providers.tf")] = "provider \"aws\" {\n  region = \"us-east-1\"\n}\n"
+
+		o := aggOptions()
+		o.readFile = readFiles(files)
+
+		_, _, err := expectedAggregation(o, aggIDs(), "aws")
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("env の root の providers.tf が無いか、リージョンが1つに決まらなければ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		for name, content := range map[string]string{
+			"無い":   "",
+			"0件":   "provider \"aws\" {}\n",
+			"食い違う": "provider \"aws\" {\n  region = \"ap-northeast-1\"\n}\nprovider \"aws\" {\n  alias  = \"x\"\n  region = \"us-east-1\"\n}\n",
+			"形が違う": "provider \"aws\" {\n  region = \"Tokyo\"\n}\n",
+		} {
+			files := aggFiles()
+			key := path.Join(testUsecase, envRootsFromSectool, "dev", "providers.tf")
+
+			if content == "" {
+				delete(files, key)
+			} else {
+				files[key] = content
+			}
+
+			o := aggOptions()
+			o.readFile = readFiles(files)
+
+			_, _, err := expectedAggregation(o, aggIDs(), "aws")
+			require.ErrorIs(t, err, errDeclShape, name)
+		}
 	})
 
 	t.Run("recorder を置く env が対応表から欠けていれば errAWSResponse（欠けた env を、期待から黙って外さない）", func(t *testing.T) {
@@ -1067,5 +1128,50 @@ func Test_checkAggregator_exitCode(t *testing.T) {
 		}
 
 		assert.Equal(t, 1, lists)
+	})
+}
+
+func Test_envProviderRegion(t *testing.T) {
+	t.Parallel()
+
+	key := path.Join(testUsecase, envRootsFromSectool, "dev", "providers.tf")
+
+	t.Run("env の root の providers.tf の provider のリージョンを返す", func(t *testing.T) {
+		t.Parallel()
+
+		o := aggOptions()
+		o.readFile = readFiles(map[string]string{key: "provider \"aws\" {\n  region = \"eu-west-1\"\n}\n"})
+
+		got, err := envProviderRegion(o, "dev")
+		require.NoError(t, err)
+		assert.Equal(t, "eu-west-1", got)
+	})
+
+	t.Run("providers.tf が無ければ、読み取りの失敗を包んだ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		o := aggOptions()
+		o.readFile = readFiles(map[string]string{})
+
+		_, err := envProviderRegion(o, "dev")
+		require.ErrorIs(t, err, errDeclShape)
+	})
+
+	t.Run("リージョンが1つに決まらないか形が違えば、理由を包んだ errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		for content, want := range map[string]error{
+			"provider \"aws\" {}\n": tfregion.ErrNotOne,
+			"provider \"aws\" {\n  region = \"ap-northeast-1\"\n}\nprovider \"aws\" {\n  alias  = \"x\"\n  region = \"us-east-1\"\n}\n": tfregion.ErrNotOne,
+			"provider \"aws\" {\n  region = \"Tokyo\"\n}\n": tfregion.ErrMalformed,
+		} {
+			o := aggOptions()
+			o.readFile = readFiles(map[string]string{key: content})
+
+			_, err := envProviderRegion(o, "dev")
+			require.ErrorIs(t, err, errDeclShape, content)
+			require.ErrorIs(t, err, want, content)
+			assert.Contains(t, err.Error(), key, content)
+		}
 	})
 }
