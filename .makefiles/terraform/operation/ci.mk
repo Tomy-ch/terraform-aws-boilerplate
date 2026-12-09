@@ -138,6 +138,18 @@ $$pb retention $$common -region "$$region" || true; \
 	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true;
 endef
 
+# $(2)=use case。oob-plan と oob-restore は、複製を作った fixture を、driver の apply が置いた state と TF_DATA_DIR で plan し直す。
+define CI_TEST_PROBES_private-aws-access
+$$pb endpoints $$common -region "$$region" || true; \
+	$$pb policy $$common -region "$$region" || true; \
+	$$pb alarm $$common -region "$$region" || true; \
+	$$pb deny $$common -region "$$region" -resident $(TF_LOCAL_PROJECT) || true; \
+	$$pb oob-inject $$common -region "$$region" || true; \
+	$$pb oob-plan $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true; \
+	$$pb oob-restore $$common -fixture $(abspath usecases/$(2)/tests/integration/replica) || true; \
+	$$pb oob-verify $$common -region "$$region" || true;
+endef
+
 # $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
@@ -587,6 +599,11 @@ ci-test-sandbox-state-backend:
 ci-test-sandbox-audit-evidence: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
 ci-test-sandbox-audit-evidence:
 	@$(call CI_TEST,sandbox,audit-evidence)
+
+.PHONY: ci-test-sandbox-private-aws-access ## [CI] sandbox アカウントで private-aws-access の実環境テストの複製を作り、照らし、消す
+ci-test-sandbox-private-aws-access: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,integration)
+ci-test-sandbox-private-aws-access:
+	@$(call CI_TEST,sandbox,private-aws-access)
 
 .PHONY: ci-cleanup-sandbox-state-backend ## [CI] sandbox アカウントで、state-backend の期待残存の照合が余剰とした複製を aws-nuke の dry-run に照らしてから消し、鍵の削除を予約し、残りを照らし直す
 ci-cleanup-sandbox-state-backend: TF_LOCAL_PROFILE := $(call CI_PROFILE,sandbox,cleanup)

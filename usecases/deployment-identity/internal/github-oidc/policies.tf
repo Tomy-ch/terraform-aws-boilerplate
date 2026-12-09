@@ -1283,7 +1283,7 @@ locals {
   # object の Resource は Bucket の名前の接頭辞に * を含み、ほかの Bucket の同じ形の key にも当たるので、アカウントで限る。
   audit_evidence_replica_account_condition = { StringEquals = { "s3:ResourceAccount" = data.aws_caller_identity.current.account_id } }
 
-  # 1枚の policy に入らないので、頁を手で割る。1枚目は S3・KMS の alias・IAM、2枚目は CloudWatch Logs・CloudWatch・CloudTrail。
+  # 1枚の policy に入らないので、頁を手で割る。1枚目は S3・KMS の alias・IAM・CloudTrail、2枚目は CloudWatch Logs・CloudWatch。
   audit_evidence_integration_pages = [
     [
       {
@@ -1352,6 +1352,14 @@ locals {
         Resource  = local.audit_evidence_replica_role_arns[0]
         Condition = { StringEquals = { "iam:PassedToService" = "s3.amazonaws.com" } }
       },
+      # fixture の書き手の trail（決定23 の audit-evidence の項）。
+      {
+        Sid      = "ManageAuditReplicaTrail"
+        Effect   = "Allow"
+        Action   = ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"]
+        Resource = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.regional_arn_suffix}:trail/${local.audit_evidence_replica_name}-it"
+      },
+      { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
     ],
     concat(
       [
@@ -1387,7 +1395,6 @@ locals {
           Action   = ["logs:DeleteDeliveryDestination", "logs:DeleteDeliverySource", "logs:GetDeliveryDestination", "logs:GetDeliverySource", "logs:ListTagsForResource", "logs:TagResource"]
           Resource = concat(local.audit_evidence_replica_sources, [local.audit_evidence_replica_destination])
         },
-        # delivery（delivery:*）には logs:TagResource を与えない。常駐の delivery に tag を付けて、下の tag の条件の内へ取り込めるからである。
         {
           Sid      = "CreateAuditReplicaDeliveries"
           Effect   = "Allow"
@@ -1396,6 +1403,19 @@ locals {
           Condition = {
             StringLike   = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["audit-evidence"]}*" }
             StringEquals = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }
+          }
+        },
+        # logs:TagResource は tag を伴う CreateDelivery が要する。delivery は名前を持たないので、このリージョンの常駐の delivery にも
+        # 複製の tag の対を付けて、下の資源の tag の条件の内へ取り込める。
+        {
+          Sid      = "TagAuditReplicaDeliveries"
+          Effect   = "Allow"
+          Action   = "logs:TagResource"
+          Resource = "${local.audit_evidence_replica_logs_arn}:delivery:*"
+          Condition = {
+            StringLike                  = { "aws:RequestTag/tabp:run" = "${var.replica_prefixes["audit-evidence"]}*" }
+            StringEquals                = { "aws:RequestTag/tabp:usecase" = "audit-evidence" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
           }
         },
         {
@@ -1416,14 +1436,6 @@ locals {
       [{ Sid = "CloudwatchDescribeAlarms", Effect = "Allow", Action = "cloudwatch:DescribeAlarms", Resource = "arn:${data.aws_partition.current.partition}:cloudwatch:${local.regional_arn_suffix}:alarm:*" }],
       [
         { Sid = "ManageAuditReplicaAlarms", Effect = "Allow", Action = ["cloudwatch:DeleteAlarms", "cloudwatch:ListTagsForResource", "cloudwatch:PutMetricAlarm", "cloudwatch:TagResource"], Resource = local.audit_evidence_replica_alarm_arns },
-        # fixture の書き手の trail（決定23 の audit-evidence の項）。
-        {
-          Sid      = "ManageAuditReplicaTrail"
-          Effect   = "Allow"
-          Action   = ["cloudtrail:AddTags", "cloudtrail:CreateTrail", "cloudtrail:DeleteTrail", "cloudtrail:GetTrailStatus", "cloudtrail:ListTags", "cloudtrail:StartLogging"]
-          Resource = "arn:${data.aws_partition.current.partition}:cloudtrail:${local.regional_arn_suffix}:trail/${local.audit_evidence_replica_name}-it"
-        },
-        { Sid = "CloudtrailDescribeTrails", Effect = "Allow", Action = "cloudtrail:DescribeTrails", Resource = "*" },
       ],
     ),
   ]
