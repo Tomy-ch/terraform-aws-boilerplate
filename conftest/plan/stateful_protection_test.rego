@@ -877,3 +877,15 @@ test_violation_dns_zone_types_under_real_declaration if {
 	])
 	count({m | some m in msgs; contains(m, "[PLAN-STATE-01]")}) == 3
 }
+
+# 実の宣言で、Config の aggregator が保護の型である（security-tooling/ADR-0302 決定5）。
+test_real_declaration_protects_config_aggregator if {
+	"aws_config_configuration_aggregator" in data.policy_plan.stateful_protection.protected_types
+	a := "module.security_tooling.module.config_aggregator.aws_config_configuration_aggregator.this"
+	every actions in [["delete"], ["delete", "create"], ["create", "delete"], ["forget"]] {
+		msgs := stateful_protection.deny with input as fixture.plan([change(a, "aws_config_configuration_aggregator", actions)])
+		some m in msgs
+		startswith(m, "[PLAN-STATE-01]")
+	}
+	count(stateful_protection.deny) == 0 with input as fixture.plan([change(a, "aws_config_configuration_aggregator", ["create"])])
+}

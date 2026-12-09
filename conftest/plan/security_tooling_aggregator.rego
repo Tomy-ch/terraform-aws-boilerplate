@@ -147,7 +147,15 @@ source_role_unknown if {
 
 role_name := known_string("role", "name")
 
-# 作成の plan では role の ARN が決まらない。決まらないことは、この module の role を渡していることとして通す。
+# 作成の plan では role の ARN が決まらない。aggregator の role_arn が決まらないことを通すのは、宣言した role の ARN も
+# 決まらない plan に限る。role の ARN が決まっているのに role_arn が決まらない plan は、別の role を指しうる。
+deny contains msg if {
+	source
+	source_role_unknown
+	known_string("role", "arn")
+	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn が plan で決まりません（宣言した role %s の ARN は決まっています）", [address("aggregator"), address("role")])
+}
+
 deny contains msg if {
 	source
 	not source_role_unknown
@@ -155,11 +163,13 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %v が、宣言した role %s の ARN ではありません", [address("aggregator"), object.get(source, "role_arn", null), address("role")])
 }
 
+# role の ARN が決まらないときは、名前と、boundary の ARN のアカウントで照らす。
 source_role_ok(v) if {
 	is_string(v)
 	suffix := concat("", [":role/", role_name])
 	endswith(v, suffix)
 	regex.match(`^arn:aws[a-z-]*:iam::[0-9]{12}$`, trim_suffix(v, suffix))
+	endswith(trim_suffix(v, suffix), concat("", ["::", boundary_account]))
 	matches_role_arn(v)
 }
 
@@ -243,20 +253,83 @@ deny contains msg if {
 
 read_actions := {"organizations:describeorganization", "organizations:listawsserviceaccessfororganization", "organizations:listaccounts", "organizations:listdelegatedadministrators"}
 
+# Resource "*" の Allow は、Action ごとの文にする（repository-wide/ADR-0301 決定9）。
 read_statement(s) if {
 	s.Effect == "Allow"
 	count({"NotAction", "NotResource", "Condition"} & {k | some k, _ in s}) == 0
 	actions := lib.lower_all(object.get(s, "Action", []))
-	count(actions) > 0
-	every a in actions { a in read_actions }
+	count(actions) == 1
+	actions[0] in read_actions
 	lib.as_array(object.get(s, "Resource", [])) == ["*"]
 }
 
 deny contains msg if {
 	some s in lib.statements(role_policy)
 	not read_statement(s)
-	msg := sprintf("[PLAN-SECTOOL-15] %s の文 %v が、組織の4つの読み取り %v の Allow だけではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), sort(read_actions)])
+	msg := sprintf("[PLAN-SECTOOL-15] %s の文 %v が、組織の4つの読み取り %v のうちの1つの Action だけの Allow ではありません（NotAction・NotResource・Condition を持たない）", [address("role_policy"), object.get(s, "Sid", "(Sid なし)"), sort(read_actions)])
 }
+
+granted_actions := {a |
+	some s in lib.statements(role_policy)
+	read_statement(s)
+	some a in lib.lower_all(s.Action)
+}
+
+deny contains msg if {
+	role_policy
+	missing := read_actions - granted_actions
+	count(missing) > 0
+	msg := sprintf("[PLAN-SECTOOL-15] %s が、組織の4つの読み取りのうち %v を持ちません", [address("role_policy"), sort(missing)])
+}
+
+deny contains msg if {
+	role_policy
+	count(lib.statements(role_policy)) != count(read_actions)
+	msg := sprintf("[PLAN-SECTOOL-15] %s の文の数 %d が、組織の4つの読み取りの Action ごとの %d ではありません", [address("role_policy"), count(lib.statements(role_policy)), count(read_actions)])
+}
+
+# --- 宣言の外の付与 ---
+
+# 排他の一覧が no-op の plan でも、同じ role に別の inline policy や managed policy を付ける resource は、その apply で付く。
+# IAM の role の名前は大文字と小文字を区別しない。
+same_role(x) if {
+	is_string(x)
+	lower(x) == lower(role_name)
+}
+
+attribute(rc, k) := object.get(object.get(rc.change, "after", {}), k, null)
+
+grant_types := {
+	"aws_iam_role_policy": "role",
+	"aws_iam_role_policies_exclusive": "role_name",
+	"aws_iam_role_policy_attachment": "role",
+	"aws_iam_role_policy_attachments_exclusive": "role_name",
+}
+
+declared_grants := {address(k) | some k in ["role_policy", "policies_exclusive", "attachments_exclusive"]}
+
+deny contains msg if {
+	role_name
+	some c in lib.changes
+	attr := grant_types[c.rc.type]
+	not c.rc.address in declared_grants
+	same_role(attribute(c.rc, attr))
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s が、宣言した role %s に、宣言のほかの inline policy か managed policy を付けています", [c.path, c.rc.address, address("role")])
+}
+
+# role の名前が plan で決まらない付与は、宣言した role に付くかを見られない。宣言した module の下に在れば落とす。
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	attr := grant_types[c.rc.type]
+	not c.rc.address in declared_grants
+	startswith(c.rc.address, module_prefix)
+	not is_string(attribute(c.rc, attr))
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s の role の名前が plan で決まらないので、宣言した role への付与かを確かめられません", [c.path, c.rc.address])
+}
+
+# 宣言した role の address の、resource の型より前（module の接頭辞）。
+module_prefix := concat("", [trim_suffix(address("role"), "aws_iam_role.this"), ""]) if endswith(address("role"), "aws_iam_role.this")
 
 # --- 排他の一覧 ---
 

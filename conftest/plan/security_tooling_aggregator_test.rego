@@ -22,7 +22,11 @@ role_with(statements) := rc(d.role, "aws_iam_role", {
 
 role := role_with([trust_statement])
 
-read := {"Effect": "Allow", "Action": ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"], "Resource": "*"}
+read_action_names := ["organizations:DescribeOrganization", "organizations:ListAWSServiceAccessForOrganization", "organizations:ListAccounts", "organizations:ListDelegatedAdministrators"]
+
+reads := [{"Sid": split(a, ":")[1], "Effect": "Allow", "Action": a, "Resource": "*"} | some a in read_action_names]
+
+read := reads[0]
 
 role_policy_with(statements) := rc(d.role_policy, "aws_iam_role_policy", {
 	"name": "read-organization",
@@ -30,7 +34,7 @@ role_policy_with(statements) := rc(d.role_policy, "aws_iam_role_policy", {
 	"policy": json.marshal({"Version": "2012-10-17", "Statement": statements}),
 })
 
-role_policy := role_policy_with([read])
+role_policy := role_policy_with(reads)
 
 policies_exclusive := rc(d.policies_exclusive, "aws_iam_role_policies_exclusive", {"role_name": "tabp-security-sec-config-org", "policy_names": ["read-organization"]})
 
@@ -176,6 +180,7 @@ test_violation_source_role if {
 	every v in [
 		"arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs",
 		"arn:aws:iam::999999999999:role/tabp-security-sec-config-org",
+		"arn:aws-cn:iam::999999999999:role/tabp-security-sec-config-org",
 		"arn:aws:iam::123456789012:role/x/tabp-security-sec-config-org",
 		"arn:aws:iam::123456789012:role/tabp-security-sec-config-org-2",
 		"tabp-security-sec-config-org",
@@ -187,11 +192,39 @@ test_violation_source_role if {
 	}
 }
 
-# role の ARN が決まらない plan でも、aggregator の側が決まった値で別の role を指していれば落とす。
+# role の ARN が決まらない plan でも、aggregator の側が決まった値で別の role か、別のアカウントの同じ名前の role を指していれば落とす。
 test_violation_source_role_with_unknown_role_arn if {
-	rcs := [with_source("role_arn", "arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs"), created_role, role_policy, policies_exclusive, attachments_exclusive]
-	only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn", [d.aggregator]), msgs(rcs))
-	count(msgs(replace(rcs, 0, aggregator))) == 0
+	every v in ["arn:aws:iam::123456789012:role/tabp-security-sec-cloudtrail-logs", "arn:aws:iam::999999999999:role/tabp-security-sec-config-org"] {
+		rcs := [with_source("role_arn", v), created_role, role_policy, policies_exclusive, attachments_exclusive]
+		only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn", [d.aggregator]), msgs(rcs))
+	}
+	count(msgs([aggregator, created_role, role_policy, policies_exclusive, attachments_exclusive])) == 0
+}
+
+# role の ARN が決まっている plan で、aggregator の role_arn だけが決まらない形（別の、作成中の role を指す更新）を落とす。
+test_violation_source_role_unknown_with_known_role_arn if {
+	only(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn が plan で決まりません", [d.aggregator]), msgs(replace(valid, 0, created_aggregator)))
+}
+
+other_grant(type, attr, name) := rc(sprintf("module.other.%s.extra", [type]), type, {attr: name, "name": "extra", "policy": "{}", "policy_arn": "arn:aws:iam::aws:policy/ReadOnlyAccess", "policy_names": ["extra"], "policy_arns": []})
+
+# 排他の一覧が正しくても、同じ role に付く宣言の外の inline policy と managed policy を落とす。
+test_violation_undeclared_grant_on_role if {
+	every g in [["aws_iam_role_policy", "role"], ["aws_iam_role_policies_exclusive", "role_name"], ["aws_iam_role_policy_attachment", "role"], ["aws_iam_role_policy_attachments_exclusive", "role_name"]] {
+		every name in ["tabp-security-sec-config-org", "TABP-Security-Sec-Config-Org"] {
+			x := other_grant(g[0], g[1], name)
+			only(sprintf("[PLAN-SECTOOL-15] p.json: %s が、宣言した role %s に、宣言のほかの", [x.address, d.role]), msgs(array.concat(valid, [x])))
+		}
+		count(msgs(array.concat(valid, [other_grant(g[0], g[1], "tabp-security-sec-cloudtrail-logs")]))) == 0
+	}
+}
+
+# role の名前が plan で決まらない付与は、宣言した module の下に在れば落とす。ほかの module の下のものは、この規則の外である。
+test_violation_grant_with_unknown_role_in_module if {
+	inside := rc("module.security_tooling.module.config_aggregator.aws_iam_role_policy.extra", "aws_iam_role_policy", {"name": "extra", "policy": "{}"})
+	only(sprintf("[PLAN-SECTOOL-15] p.json: %s の role の名前が plan で決まらないので、", [inside.address]), msgs(array.concat(valid, [inside])))
+	outside := rc("module.other.aws_iam_role_policy.extra", "aws_iam_role_policy", {"name": "extra", "policy": "{}"})
+	count(msgs(array.concat(valid, [outside]))) == 0
 }
 
 test_violation_role_name_unknown if {
@@ -200,9 +233,9 @@ test_violation_role_name_unknown if {
 
 test_violation_boundary if {
 	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling"] {
-		only(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, with_after(role, "permissions_boundary", v))))
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, with_after(role, "permissions_boundary", v))))
 	}
-	only(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, without_after(role, "permissions_boundary"))))
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, without_after(role, "permissions_boundary"))))
 }
 
 test_violation_trust_unreadable if {
@@ -253,7 +286,7 @@ test_violation_role_policy_on_other_role if {
 }
 
 test_violation_role_policy_empty if {
-	only(sprintf("[PLAN-SECTOOL-15] %s が文を持ちません", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([]))))
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s が文を持ちません", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([]))))
 }
 
 test_violation_role_policy_statement if {
@@ -270,14 +303,28 @@ test_violation_role_policy_statement if {
 		object.union(object.remove(read, ["Action"]), {"NotAction": "iam:*"}),
 		object.union(object.remove(read, ["Resource"]), {"NotResource": "arn:aws:s3:::b"}),
 	] {
-		only(sprintf("[PLAN-SECTOOL-15] %s の文 ", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([s]))))
-		only(sprintf("[PLAN-SECTOOL-15] %s の文 ", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([read, s]))))
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の文 %s が、", [d.role_policy, read.Sid]), msgs(replace(valid, 2, role_policy_with(replace(reads, 0, s)))))
 	}
 }
 
-# IAM は Action の大文字と小文字を区別しない。4つのうちの一部だけの文も通す。
-test_pass_role_policy_action_case_and_subset if {
-	count(msgs(replace(valid, 2, role_policy_with([object.union(read, {"Action": "ORGANIZATIONS:listaccounts"})])))) == 0
+# 4つの Action を1つの文にまとめた形と、一部だけの形と、余る文を落とす。
+test_violation_role_policy_action_set if {
+	merged := {"Effect": "Allow", "Action": read_action_names, "Resource": "*"}
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の文 (Sid なし) が、", [d.role_policy]), msgs(replace(valid, 2, role_policy_with([merged]))))
+	every n in [1, 2, 3] {
+		got := msgs(replace(valid, 2, role_policy_with(array.slice(reads, 0, n))))
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s が、組織の4つの読み取りのうち ", [d.role_policy]), got)
+		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の文の数 %d が、", [d.role_policy, n]), got)
+	}
+	only(sprintf("[PLAN-SECTOOL-15] %s の文の数 5 が、", [d.role_policy]), msgs(replace(valid, 2, role_policy_with(array.concat(reads, [reads[0]])))))
+	same := [object.union(r, {"Action": read_action_names[0]}) | some r in reads]
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s が、組織の4つの読み取りのうち ", [d.role_policy]), msgs(replace(valid, 2, role_policy_with(same))))
+}
+
+# IAM は Action の大文字と小文字を区別しない。Action は、文字列でも、1つの要素の配列でもよい。
+test_pass_role_policy_action_case_and_array if {
+	count(msgs(replace(valid, 2, role_policy_with(replace(reads, 0, object.union(read, {"Action": "ORGANIZATIONS:describeorganization"})))))) == 0
+	count(msgs(replace(valid, 2, role_policy_with(replace(reads, 0, object.union(read, {"Action": [read_action_names[0]]})))))) == 0
 }
 
 test_violation_policies_exclusive if {
