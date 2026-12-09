@@ -83,14 +83,16 @@ func showInspectorStatus(o options, c *client, w io.Writer, org organization) er
 				continue
 			}
 
-			read++
+			if len(s.status) > 0 {
+				read++
+			}
 
 			fmt.Fprintf(w, "  %s: 関連づけ %s、%s\n", world.names[a.ID], relation, formatStatus(d, s))
 		}
 	}
 
 	if read == 0 {
-		return xerrors.Wrap(errAWSResponse, "inspector2 batch-get-account-status: どのリージョンのどのアカウントの状態も読めませんでした")
+		return xerrors.Wrap(errAWSResponse, "inspector2 batch-get-account-status: どのリージョンのどのアカウントの scan type の状態も読めませんでした")
 	}
 
 	return nil

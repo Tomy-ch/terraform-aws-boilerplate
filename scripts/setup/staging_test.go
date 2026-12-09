@@ -121,6 +121,20 @@ const (
 		}
 	}
 
+	resource_control_policies = {
+		data-perimeter-org-principals  = { statements = [] }
+		data-perimeter-prod-principals = { statements = [] }
+	}
+
+	policies = merge(
+		{ for k, v in local.service_control_policies : k => { type = "SERVICE_CONTROL_POLICY" } },
+		{ for k, v in local.resource_control_policies : k => { type = "RESOURCE_CONTROL_POLICY" } },
+		{
+			ec2-defaults    = { type = "DECLARATIVE_POLICY_EC2" }
+			inspector-scans = { type = "INSPECTOR_POLICY" }
+		},
+	)
+
 	final_targets = {
 		protect-governance-roles       = ["Security", "Workloads", "Sandbox"]
 		deny-root-user                 = ["Security", "Workloads", "Sandbox"]
@@ -2676,7 +2690,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs))
 		require.NoError(t, err)
-		assert.Equal(t, 5, strings.Count(out, "✅"))
+		assert.Equal(t, 4, strings.Count(out, "✅"))
 		assert.NotContains(t, out, "❌")
 	})
 
@@ -2696,7 +2710,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", scps, stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-deny-root-user")
+		assert.Contains(t, out, "付いていない: SERVICE_CONTROL_POLICY/tabp-deny-root-user")
 	})
 
 	t.Run("最終の付け先に Sandbox を含まない policy が PolicyStaging に付けば errNG で、宣言に無いと出す", func(t *testing.T) {
@@ -2704,7 +2718,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, policyJSON("tabp-data-perimeter-prod-principals")+","+stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "宣言に無い: tabp-data-perimeter-prod-principals")
+		assert.Contains(t, out, "宣言に無い: RESOURCE_CONTROL_POLICY/tabp-data-perimeter-prod-principals")
 	})
 
 	t.Run("最終の付け先に Sandbox を含む policy が無ければ、試している policy だけと突き合わせる", func(t *testing.T) {
@@ -2746,8 +2760,8 @@ func Test_checkStagingPlacement(t *testing.T) {
 		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
 		err := checkStagingPlacement(stagingOptions(emptyStagedTF()), testClient(f), &out)
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out.String(), "宣言に無い: tabp-deny-state-write")
-		assert.Contains(t, out.String(), "宣言に無い: tabp-ec2-defaults")
+		assert.Contains(t, out.String(), "宣言に無い: SERVICE_CONTROL_POLICY/tabp-deny-state-write")
+		assert.Contains(t, out.String(), "宣言に無い: DECLARATIVE_POLICY_EC2/tabp-ec2-defaults")
 	})
 
 	t.Run("最終の付け先に Sandbox を含む policy の写しが PolicyStaging に無ければ errNG で、付いていないと出す", func(t *testing.T) {
@@ -2755,7 +2769,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs, `{"Name":"RCPFullAWSAccess","AwsManaged":true}`))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-data-perimeter-org-principals")
+		assert.Contains(t, out, "付いていない: RESOURCE_CONTROL_POLICY/tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("宣言に無い policy が付けば errNG で、それを出す", func(t *testing.T) {
@@ -2763,7 +2777,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 
 		out, err := runPlacement(t, stagingPlacementWorld(t, "ou-staging", stagedSCPs+","+policyJSON("tabp-hand-made"), stagedRCPs))
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "宣言に無い: tabp-hand-made")
+		assert.Contains(t, out, "宣言に無い: SERVICE_CONTROL_POLICY/tabp-hand-made")
 	})
 
 	t.Run("AWS の管理の policy は比べない", func(t *testing.T) {
@@ -2795,7 +2809,7 @@ func Test_checkStagingPlacement(t *testing.T) {
 		f.responses["organizations list-policies-for-target --target-id ou-staging --filter RESOURCE_CONTROL_POLICY"] = ok(`{"Policies":[]}`)
 		out, err := runPlacement(t, f)
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "付いていない: tabp-data-perimeter-org-principals")
+		assert.Contains(t, out, "付いていない: RESOURCE_CONTROL_POLICY/tabp-data-perimeter-org-principals")
 	})
 
 	t.Run("名前の無い policy は errAWSResponse", func(t *testing.T) {
@@ -2863,15 +2877,29 @@ func Test_checkStagingPlacement_types(t *testing.T) {
 		assert.NotContains(t, f.joined(), "--filter TAG_POLICY")
 	})
 
-	t.Run("同じ名前の policy が2つの種類で付けば errNG で、その名前を出す", func(t *testing.T) {
+	t.Run("Inspector の写しが別の種類で付けば errNG で、種類と名前の組で出す", func(t *testing.T) {
 		t.Parallel()
 
 		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
-		f.responses[inspectorStagingCall] = ok(`{"Policies":[{"Name":"tabp-inspector-scans","AwsManaged":false},{"Name":"tabp-ec2-defaults","AwsManaged":false}]}`)
+		f.responses[inspectorStagingCall] = ok(`{"Policies":[]}`)
+		f.responses["organizations list-policies-for-target --target-id ou-staging --filter DECLARATIVE_POLICY_EC2"] =
+			ok(`{"Policies":[{"Name":"tabp-ec2-defaults","AwsManaged":false},{"Name":"tabp-inspector-scans","AwsManaged":false}]}`)
 		out, err := runPlacement(t, f)
 		require.ErrorIs(t, err, errNG)
-		assert.Contains(t, out, "❌ PolicyStaging に、同じ名前の policy が2つの種類で付いていない")
-		assert.Contains(t, out, "  2つの種類で付いている: tabp-ec2-defaults")
+		assert.Contains(t, out, "  付いていない: INSPECTOR_POLICY/tabp-inspector-scans")
+		assert.Contains(t, out, "  宣言に無い: DECLARATIVE_POLICY_EC2/tabp-inspector-scans")
+	})
+
+	t.Run("宣言の policies から種類を読めなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {
+		t.Parallel()
+
+		policies := strings.Replace(stagingPoliciesTF, `inspector-scans = { type = "INSPECTOR_POLICY" }`, `inspector-scans = { type = var.t }`, 1)
+		require.NotEqual(t, stagingPoliciesTF, policies)
+
+		f := stagingPlacementWorld(t, "ou-staging", stagedSCPs, stagedRCPs)
+		err := checkStagingPlacement(stagingOptions(policies), testClient(f), &bytes.Buffer{})
+		require.ErrorIs(t, err, errDeclShape)
+		assert.Empty(t, f.joined())
 	})
 
 	t.Run("enabled_policy_types が literal でなければ、AWS を呼ばずに errDeclShape", func(t *testing.T) {

@@ -79,6 +79,16 @@ func Test_showInspectorStatus(t *testing.T) {
 		require.ErrorIs(t, err, errAWSResponse)
 	})
 
+	t.Run("どのアカウントの scan type の状態の欄も無ければ、errAWSResponse", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses[icStatusCall] = ok(`{"accounts":[{"accountId":"222222222222","resourceState":{}},{"accountId":"333333333333","resourceState":{}},` +
+			`{"accountId":"444444444444","resourceState":{}}]}`)
+		_, err := runShowInspectorStatus(t, f)
+		require.ErrorIs(t, err, errAWSResponse)
+	})
+
 	t.Run("宣言が読めなければ、AWS を呼ばずに失敗する", func(t *testing.T) {
 		t.Parallel()
 

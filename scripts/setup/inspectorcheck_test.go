@@ -236,6 +236,30 @@ func Test_checkInspector(t *testing.T) {
 		out, err := runCheckInspector(t, f, icFiles())
 		require.ErrorIs(t, err, errNG)
 		assert.Contains(t, out, "❌ policy が覆うアカウントが、宣言の sandbox（不足 なし、余分 dev）")
+		assert.NotContains(t, out, "Inspector.1")
+		assert.NotContains(t, strings.Join(f.joined(), "\n"), "describe-effective-policy")
+	})
+
+	t.Run("宣言のメンバーのアカウントが ACTIVE でなければ、範囲のアカウントの行を判定せずに errNG", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-accounts"+icOrg] = ok(strings.Replace(icAccountsJSON, `"Name":"tabp-sandbox","State":"ACTIVE"`, `"Name":"tabp-sandbox","State":"SUSPENDED"`, 1))
+		f.responses[icStatusCall] = ok(`{"accounts":[` + icState("222222222222", "ENABLED") + `,` + icState("444444444444", "ENABLED") + `]}`)
+		out, err := runCheckInspector(t, f, icFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "❌ policy が覆うアカウントが、宣言の sandbox（不足 sandbox、余分 なし）")
+		assert.NotContains(t, out, "✅ Inspector.")
+	})
+
+	t.Run("宣言のメンバーの名前でないアカウントを env と取り違えない", func(t *testing.T) {
+		t.Parallel()
+
+		f := icWorld(t)
+		f.responses["organizations list-accounts"+icOrg] = ok(strings.Replace(icAccountsJSON, `"Name":"tabp-sandbox"`, `"Name":"sandbox"`, 1))
+		out, err := runCheckInspector(t, f, icFiles())
+		require.ErrorIs(t, err, errNG)
+		assert.Contains(t, out, "（不足 sandbox、余分 宣言に無いアカウント sandbox）")
 	})
 
 	t.Run("祖先が Root に着かなければ errAWSResponse", func(t *testing.T) {
@@ -427,6 +451,20 @@ func Test_readInspectorEffective(t *testing.T) {
 		assert.Equal(t, []string{"ap-northeast-1"}, e.enable[codeScanKey])
 		assert.Equal(t, []string{"ap-northeast-1", "us-east-1"}, e.enable["ec2_scanning"])
 		assert.Empty(t, e.disable["ecr_scanning"])
+	})
+
+	t.Run("lambda_code_scanning が lambda_standard_scanning の外に在れば、別の scan type として読む", func(t *testing.T) {
+		t.Parallel()
+
+		content := `{"inspector":{"enablement":{"ec2_scanning":{"enable_in_regions":[],"disable_in_regions":[],"lambda_code_scanning":{"enable_in_regions":["a"],"disable_in_regions":[]}}}}}`
+		resp, err := json.Marshal(map[string]any{"EffectivePolicy": map[string]any{"PolicyContent": content}})
+		require.NoError(t, err)
+
+		f := newFakeAWS(t, map[string]awsResult{call: ok(string(resp))})
+		e, _, err := readInspectorEffective(testClient(f), "333333333333")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, e.enable["ec2_scanning.lambda_code_scanning"])
+		assert.NotContains(t, e.enable, codeScanKey)
 	})
 
 	t.Run("EffectivePolicyNotFoundException なら無いと読む", func(t *testing.T) {

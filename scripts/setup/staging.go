@@ -1113,6 +1113,11 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 		return err
 	}
 
+	kinds, err := readPolicyKinds(o.readFile, o.usecase)
+	if err != nil {
+		return err
+	}
+
 	accounts, err := listAccounts(c)
 	if err != nil {
 		return err
@@ -1188,28 +1193,19 @@ func checkStagingPlacement(o options, c *client, w io.Writer) error {
 			}
 
 			if !p.AwsManaged {
-				attached = append(attached, p.Name)
+				attached = append(attached, kind+"/"+p.Name)
 			}
 		}
 	}
 
 	want := make([]string, 0, len(decl.staged)+len(decl.mirrored))
 	for _, k := range slices.Concat(decl.staged, decl.mirrored) {
-		want = append(want, o.project+"-"+k)
-	}
-
-	var twice []string
-
-	for i, a := range attached {
-		if slices.Contains(attached[:i], a) && !slices.Contains(twice, a) {
-			twice = append(twice, a)
+		kind, ok := kinds[k]
+		if !ok {
+			return xerrors.Wrap(errDeclShape, "locals の policies から、PolicyStaging に付く "+k+" の種類を読めません")
 		}
-	}
 
-	r.check(len(twice) == 0, stagingOU+" に、同じ名前の policy が2つの種類で付いていない")
-
-	for _, d := range twice {
-		fmt.Fprintf(w, "  2つの種類で付いている: %s\n", d)
+		want = append(want, kind+"/"+o.project+"-"+k)
 	}
 
 	missing, extra := setDiff(want, attached)

@@ -432,6 +432,8 @@ make setup-organization-baseline-ec2-report-cancel PROFILE=<project>-ec2-report
 
 Inspector の有効化の policy（`inspector-scans`）は、サービスの有効な状態を配る policy で、PolicyStaging では試さない。最終の付け先のうち Sandbox に先に付け、sandbox の実効の policy とサービスの側の状態を読み取りで確かめてから、残りの付け先へ広げる（[organization-baseline/ADR-0101](../../usecases/organization-baseline/docs/adr/0101-organizational-units-and-policies.md) 決定4・12、[ADR-0401](../adr/0401-testing-policy.md) 決定14）。確かめるのはその時点の状態で、policy が状態を変えたことではない。どの入口も読み取りだけで、AWS の状態を変えない。
 
+下の 1 と 2 は、既存の組織に付ける変更の前に行う。新しい組織を一から立てるときは、組織・メンバー・委任管理者の指定・付けが bootstrap の段4 の同じ apply で作られるので、1 と 2 を挟めない。その apply の後（[bootstrap 手順書](bootstrap.md) の段5 の後）に、3 の時刻を段4 の apply の終わりとして、4 から行う。基準の観測が無いので、「前から有効だった組」と「有効に変わった組」は分けない。
+
 1. 付ける変更を昇格する前に、3.9 の `inspector-preflight-check` が `✅` であることを確かめる。信頼アクセス・委任管理者・管理アカウントの service-linked role の行が `✅` でなければ、昇格しない
 2. 付ける変更を昇格する前に、基準を観測する。判定の記号は出ない。出力を、付ける変更の Pull Request に貼る
 

@@ -183,13 +183,16 @@ func readInspectorEffective(c *client, target string) (inspectorEffective, bool,
 		}
 
 		if code, ok := scan["lambda_code_scanning"]; ok {
+			// 親の key を付けて数える。lambda_standard_scanning の外に在れば、宣言の Lambda code と別の scan type になる。
+			codeKey := key + ".lambda_code_scanning"
+
 			var inner map[string]json.RawMessage
 			if err := json.Unmarshal(code, &inner); err != nil {
-				return inspectorEffective{}, false, xerrors.Wrap(errAWSResponse, what+codeScanKey+" が object ではありません")
+				return inspectorEffective{}, false, xerrors.Wrap(errAWSResponse, what+codeKey+" が object ではありません")
 			}
 
-			if err := e.add(codeScanKey, inner); err != nil {
-				return inspectorEffective{}, false, xerrors.Wrap(err, what+codeScanKey)
+			if err := e.add(codeKey, inner); err != nil {
+				return inspectorEffective{}, false, xerrors.Wrap(err, what+codeKey)
 			}
 		}
 	}
@@ -388,8 +391,9 @@ func readInspectorWorld(o options, c *client, d inspectorDecl, org organization)
 			continue
 		}
 
+		// 宣言のメンバーに当たらないアカウントは、名前を env と取り違えないよう、印を付けて出す。
 		w.accounts = append(w.accounts, a)
-		w.names[a.ID] = a.Name
+		w.names[a.ID] = "宣言に無いアカウント " + a.Name
 
 		for _, m := range org.members {
 			if a.Name == accountName(o.project, m.env) {
@@ -635,6 +639,11 @@ func checkInspector(o options, c *client, w io.Writer, org organization) error {
 
 	missing, extra := setDiff(want, got)
 	r.check(len(missing) == 0 && len(extra) == 0, fmt.Sprintf("policy が覆うアカウントが、宣言の %s（不足 %s、余分 %s）", strings.Join(want, "・"), joinOrNone(missing), joinOrNone(extra)))
+
+	// 範囲が宣言と違えば、範囲のアカウントの行は、見るべきアカウントを欠いたまま ✅ になりうるので、判定しない。
+	if len(missing) > 0 || len(extra) > 0 {
+		return r.result()
+	}
 
 	inScope := map[string]bool{}
 	for _, a := range world.accounts {
