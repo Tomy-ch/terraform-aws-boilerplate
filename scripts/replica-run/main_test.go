@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/fakeexec"
 	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/replica"
+	"github.com/Tomy-ch/terraform-aws-boilerplate/scripts/lib/xerrors"
 )
 
 // 合成の値。アカウント ID は 111111111111 だけを使う。
@@ -416,7 +416,7 @@ func Test_publish(t *testing.T) {
 
 		var out bytes.Buffer
 
-		publish(&out, fmt.Errorf("%s: %w", thisRun, errLaunch), thisRun)
+		publish(&out, xerrors.Wrap(errLaunch, thisRun), thisRun)
 		assert.Equal(t, replica.Withheld+"\n"+errLaunch.Error()+"\n", out.String())
 	})
 }
