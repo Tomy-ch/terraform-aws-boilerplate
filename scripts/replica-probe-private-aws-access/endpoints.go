@@ -211,7 +211,7 @@ func ruleFaults(rules []rule, sources []string) []string {
 func implicitNotes(s *replica.Stage, vpc string) error {
 	for _, c := range []struct {
 		what string
-		im   implicit
+		im   selector
 	}{{"VPC の既定の Security Group", defaultGroup}, {"VPC の main の Route Table", mainRouteTable}} {
 		_, tags, err := readImplicit(s.Env.AWS, s.Args.Region, vpc, c.im)
 		if err != nil {

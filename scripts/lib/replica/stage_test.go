@@ -929,7 +929,28 @@ func Test_Main(t *testing.T) {
 			assert.Equal(t, "2\n", string(s.fs.Files[resultPath(step)]), step)
 		}
 
-		assert.Contains(t, s.out.String(), "宣言の probes が、"+tool+" の持つ段と違います")
+		assert.Contains(t, s.out.String(), "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+	})
+
+	t.Run("destroy の後の段を宣言する usecase の binary は、probes と post_probes の和の段を持つ", func(t *testing.T) {
+		t.Parallel()
+
+		withPost := strings.Replace(declJSON, `"probes":["backend-write","e2e","deny"],`, `"probes":["backend-write","e2e","deny"],"post_probes":["after"],`, 1)
+		require.NotEqual(t, declJSON, withPost)
+
+		s := newStage(t, nil)
+		s.fs.Files["decl.json"] = []byte(withPost)
+
+		assert.Equal(t, 2, replica.Main(tool, probes("e2e", nil, ok), commonArgs("e2e"), s.env), "後の段を持たない binary")
+		assert.Contains(t, s.out.String(), "宣言の probes と post_probes が、"+tool+" の持つ段と違います")
+
+		steps := probes("e2e", nil, ok)
+		steps["after"] = replica.Step{Tool: replica.ToolAWS, Run: ok}
+
+		for _, step := range []string{"e2e", "after"} {
+			assert.Equal(t, 0, replica.Main(tool, steps, commonArgs(step), s.env), step)
+			assert.Equal(t, "0\n", string(s.fs.Files[resultPath(step)]), step)
+		}
 	})
 
 	t.Run("段の数が同じでも名前が違う binary は、段を一度も呼ばず、結果に 2 を置いて 2", func(t *testing.T) {

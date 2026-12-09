@@ -120,11 +120,13 @@ endef
 CI_TEST_WORK = $(abspath $(CI_PLAN_DIR)/test-$(1)-$(2))
 CI_TEST_DECL = scripts/replica-test/expected/$(1).json
 
-# $(1)=env $(2)=use case。state-backend の検証の中身（scripts/replica-probe-state-backend）の段。CI_TEST が、drift と destroy の
+# $(1)=env $(2)=use case。state-backend の検証の中身（scripts/replica-probe-state-backend）の段。検証の入口の本体が、drift と destroy の
 # 間で呼ぶ。段の名前は、宣言（scripts/replica-test/expected/<use case>.json）の probes と同じ字面で、同じ順に書く。
 # usecase を足すときは、同じ形の CI_TEST_PROBES_<use case> と、binary（scripts/replica-probe-<use case>）を足す。段の行と宣言の probes の
 # 一致は make replica-decl-check が見る（1行に段を1つだけ呼び、$$common に flag・"$$run" と "$$region"・make の変数・abspath・字面の語だけを続け、
-# 失敗を `|| true;` で受ける形のほかは読めない行にする）。binary が無ければ CI_TEST はビルドで止まる。
+# 失敗を `|| true;` で受ける形のほかは読めない行にする）。binary が無ければ、検証の入口の本体はビルドで止まる。
+# 消した後の状態を見る段は、同じ形の CI_TEST_POST_PROBES_<use case> に置く。持たない usecase は define を置かない（make は定義の無い名前を
+# 空に展開する）。
 define CI_TEST_PROBES_state-backend
 $$pb backend-write $$common -fixture $(abspath usecases/$(2)/tests/integration/backend-write) || true; \
 	$$pb e2e $$common -region "$$region" || true; \
@@ -153,6 +155,8 @@ endef
 # $(1)=env $(2)=use case。project は前の run の段の結果を置き直し、落ちれば何も作らずに止める。apply 以降はどの段が落ちても destroy と residue まで走らせ、
 # 段ごとの終了コード（各段が作業の置き場へ書く）の判定は verdict が持つ。
 # 段は AWS_* を外した環境で、入口の profile だけを使う（ADR-0702 決定24・26）。
+# 本文は make replica-decl-check が字面ごと照らす。変えるときは scripts/replica-test の recipeBody も同じ字面に変える。この define の名前は、
+# 定義の1行と入口の呼び出しのほかに書かない（本文の外では、コメントを含め、`$(call CI_TEST,` のほかの形で書くと、同じ検査が落とす）。
 # 検証の role の ARN は、profile の名前が role の名前と同じであることから組む（tf-local ci-credentials と同じ形）。
 define CI_TEST
 @mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
@@ -172,6 +176,7 @@ define CI_TEST
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect not-empty || true; \
 	$$rt empty-versions $$common -region "$$region" || true; \
 	$$rt destroy $$common -region "$$region" $$fixture $$role -expect clean || true; \
+	$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \
 	$$rt residue $$common -region "$$region" || true; \
 	./$(SCRIPT_BIN)/replica-test verdict -decl "$(call CI_TEST_DECL,$(2))" -work $(call CI_TEST_WORK,$(1),$(2))
 endef
