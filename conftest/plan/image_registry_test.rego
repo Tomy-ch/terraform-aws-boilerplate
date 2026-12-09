@@ -152,6 +152,7 @@ test_violation_write_deny_resource_shapes if {
 		{"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"},
 		{"Resource": ["*"]},
 		{"Resource": "*"},
+		{"Resource": null},
 		{"NotResource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"},
 	] {
 		s := object.union(writes_denial, patch)
@@ -188,6 +189,7 @@ test_violation_delete_deny_resource_shapes if {
 		object.union(deletion_denial, {"Resource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/api"}),
 		object.union(deletion_denial, {"NotResource": "arn:aws:ecr:ap-northeast-1:123456789012:repository/tabp-dev/other"}),
 		object.union(deletion_denial, {"Resource": "*"}),
+		object.union(deletion_denial, {"Resource": null}),
 		object.union(deletion_denial, {"Principal": "*"}),
 		object.union(deletion_denial, {"Principal": {"AWS": "arn:aws:iam::123456789012:role/example"}}),
 		object.union(deletion_denial, {"Principal": {"AWS": "arn:aws:iam::210987654321:root"}}),
@@ -246,4 +248,18 @@ test_violation_principal_of_other_account_than_boundary if {
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([writes_denial, gov_deletion])
 	fixture.has("[PLAN-ECR-09]", p.deny) with input as gov([gov_writes, deletion_denial])
 	fixture.has("[PLAN-ECR-08]", p.deny) with input as gov([object.union(gov_writes, {"Condition": writes_denial.Condition}), gov_deletion])
+}
+
+# 正しい2文が揃っていても、ほかの文が Resource か NotResource を持てば、ECR が文書ごと受けない。
+test_violation_extra_statement_with_resource if {
+	every extra in [
+		object.union(deletion_denial, {"Sid": "Extra", "Resource": "*"}),
+		object.union(deletion_denial, {"Sid": "Extra", "NotResource": "*"}),
+		object.union(writes_denial, {"Sid": "Extra", "Resource": null}),
+	] {
+		msgs := p.deny with input as registry(replace(2, repository_policy([writes_denial, deletion_denial, extra])))
+		fixture.has("[PLAN-ECR-11]", msgs)
+		not fixture.has("[PLAN-ECR-08]", msgs)
+		not fixture.has("[PLAN-ECR-09]", msgs)
+	}
 }

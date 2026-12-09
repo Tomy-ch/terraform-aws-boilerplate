@@ -96,6 +96,14 @@ deny contains msg if {
 	msg := sprintf("[PLAN-ECR-09] %s: %s が ecr:BatchDeleteImage を、push の role と同じアカウントの root を Principal に、Resource も NotResource も持たずに、条件なしで拒否していません", [p.document.path, p.document.address])
 }
 
+# 決定2 の2文のほかの文も、Resource と NotResource を持たない（持つ文書は、ECR が受けない。image-registry/ADR-0202 決定4）。
+deny contains msg if {
+	some p in repository_policies
+	some s in lib.statements(p.body)
+	count({"Resource", "NotResource"} & object.keys(s)) > 0
+	msg := sprintf("[PLAN-ECR-11] %s: %s が Resource か NotResource を持つ文を持ちます", [p.document.path, p.document.address])
+}
+
 # repository policy は repository に1つで、後から書いた方が先を置き換える。
 deny contains msg if {
 	some r in declared_repositories
