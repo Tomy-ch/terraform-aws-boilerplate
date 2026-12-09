@@ -308,7 +308,7 @@ test_violation_role_name_unknown if {
 }
 
 test_violation_boundary if {
-	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling", "arn:aws:iam::12345678901:policy/b", "arn:aws:iam::1234567890123:policy/b", "arn:aws:iam::123456789012:role/b", "arn:aws:iam::123456789012:policy/"] {
+	every v in [null, "", "arn:aws:iam::aws:policy/ReadOnlyAccess", "tabp-security-ci-boundary-security-tooling", "arn:aws:iam::12345678901:policy/b", "arn:aws:iam::1234567890123:policy/b", "arn:aws:iam::123456789012:role/b", "arn:aws:iam::123456789012:policy/", "arn:aws:iam::123456789012:policy/ ", "arn:aws-:iam::123456789012:policy/b"] {
 		fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, with_after(role, "permissions_boundary", v))))
 	}
 	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の permissions_boundary が、", [d.role]), msgs(replace(valid, 1, without_after(role, "permissions_boundary"))))
@@ -374,6 +374,40 @@ test_violation_source_role_unknown_without_role_mark if {
 		only(unknown, msgs(array.concat([created_aggregator, r], rest)))
 	}
 	only(unknown, msgs(array.concat([updated(created_aggregator), updated(without_after(role, "arn"))], rest)))
+
+	# 印が在っても、作成でない plan（更新）では通さない。片方だけが作成でも通さない。
+	only(unknown, msgs(array.concat([updated(created_aggregator), updated(created_role)], rest)))
+	only(unknown, msgs(array.concat([created_aggregator, updated(created_role)], rest)))
+	only(unknown, msgs(array.concat([updated(created_aggregator), created_role], rest)))
+}
+
+# aggregator の role_arn が決まっていて、role の ARN が、印も無く欠けている入力は、名前とアカウントが合っていても落とす。
+test_violation_known_source_role_without_role_arn if {
+	rcs := replace(valid, 1, without_after(role, "arn"))
+	msgs(rcs) == {sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の role_arn %s が、宣言した role %s の ARN ではありません", [d.aggregator, role_arn, d.role])}
+}
+
+# 排他の一覧の policy_arns が plan で決まらない形は、空と読まない。
+test_violation_attachments_exclusive_unknown if {
+	x := patch(with_after(attachments_exclusive, "policy_arns", null), [{"op": "add", "path": "/change/after_unknown/policy_arns", "value": true}])
+	only(sprintf("[PLAN-SECTOOL-15] %s が、role %s の managed policy を無しに", [d.attachments_exclusive, d.role]), msgs(replace(valid, 4, x)))
+}
+
+# 宣言した module の下の aws_iam_policy_attachment は、roles が決まらない形（全体と、要素）を落とす。印の無い null は通す。
+test_violation_policy_attachment_with_unknown_roles_in_module if {
+	base := rc("module.security_tooling.module.config_aggregator.aws_iam_policy_attachment.extra", "aws_iam_policy_attachment", {"name": "extra", "roles": null, "policy_arn": "arn:aws:iam::aws:policy/ReadOnlyAccess"})
+	every u in [true, [true], [false, true]] {
+		x := patch(base, [{"op": "add", "path": "/change/after_unknown/roles", "value": u}])
+		only(sprintf("[PLAN-SECTOOL-15] p.json: %s の role の名前が plan で決まらないので、", [x.address]), msgs(array.concat(valid, [x])))
+	}
+	count(msgs(array.concat(valid, [base]))) == 0
+	count(msgs(array.concat(valid, [patch(base, [{"op": "add", "path": "/change/after_unknown/roles", "value": [false]}])]))) == 0
+}
+
+# Action の配列に、文字列でない要素が混ざった文書は、文字列だけを数えて通さない。
+test_violation_action_with_non_string_element if {
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の文 %s が、", [d.role_policy, read.Sid]), msgs(replace(valid, 2, role_policy_with(replace(reads, 0, object.union(read, {"Action": [read_action_names[0], 1]}))))))
+	fixture.has(trust_msg, msgs(replace(valid, 1, role_with([object.union(trust_statement, {"Action": ["sts:AssumeRole", 1]})]))))
 }
 
 # after_unknown の role_arn が false の入力は、決まった値として、宣言した role の ARN と比べる。

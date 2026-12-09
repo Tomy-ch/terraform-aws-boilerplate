@@ -165,6 +165,8 @@ deny contains msg if {
 role_arn_unknown if {
 	not known_string("role", "arn")
 	object.get(object.get(change("role"), "after_unknown", {}), "arn", false) == true
+	change("role").actions == ["create"]
+	change("aggregator").actions == ["create"]
 }
 
 deny contains msg if {
@@ -185,7 +187,7 @@ source_role_ok(v) if {
 
 matches_role_arn(v) if v == known_string("role", "arn")
 
-matches_role_arn(_) if not known_string("role", "arn")
+matches_role_arn(_) if role_arn_unknown
 
 # --- role ---
 
@@ -197,7 +199,7 @@ deny contains msg if {
 
 # 期待の partition とアカウントは、role の外の値（boundary の ARN）から取る。
 boundary_parts := parts[0] if {
-	parts := regex.find_all_string_submatch_n(`^arn:(aws[a-z-]*):iam::([0-9]{12}):policy/.+$`, known_string("role", "permissions_boundary"), 1)
+	parts := regex.find_all_string_submatch_n(`^arn:(aws(?:-[a-z]+)*):iam::([0-9]{12}):policy/[A-Za-z0-9+=,.@_/-]+$`, known_string("role", "permissions_boundary"), 1)
 	count(parts) == 1
 }
 
@@ -231,7 +233,7 @@ trust_ok if {
 	s.Effect == "Allow"
 	object.keys(s.Principal) == {"Service"}
 	lib.as_array(s.Principal.Service) == ["config.amazonaws.com"]
-	lib.lower_all(s.Action) == ["sts:assumerole"]
+	single_action(s) == "sts:assumerole"
 	object.keys(s.Condition) == {"StringEquals"}
 	object.keys(s.Condition.StringEquals) == {"aws:SourceAccount"}
 	lib.as_array(s.Condition.StringEquals["aws:SourceAccount"]) == [boundary_account]
@@ -275,10 +277,16 @@ read_actions := {"organizations:describeorganization", "organizations:listawsser
 read_statement(s) if {
 	s.Effect == "Allow"
 	count({"NotAction", "NotResource", "Condition"} & {k | some k, _ in s}) == 0
-	actions := lib.lower_all(object.get(s, "Action", []))
-	count(actions) == 1
-	actions[0] in read_actions
+	single_action(s) in read_actions
 	lib.as_array(object.get(s, "Resource", [])) == ["*"]
+}
+
+# 文の Action が、文字列1つか、文字列1つの配列のときの、小文字の Action。文字列でない要素を捨てて数えない。
+single_action(s) := lower(a) if {
+	xs := lib.as_array(object.get(s, "Action", []))
+	count(xs) == 1
+	a := xs[0]
+	is_string(a)
 }
 
 deny contains msg if {
@@ -290,7 +298,7 @@ deny contains msg if {
 granted_actions := {a |
 	some s in lib.statements(role_policy)
 	read_statement(s)
-	some a in lib.lower_all(s.Action)
+	a := single_action(s)
 }
 
 deny contains msg if {
@@ -356,6 +364,15 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s: %s の role の名前が plan で決まらないので、宣言した role への付与かを確かめられません", [c.path, c.rc.address])
 }
 
+deny contains msg if {
+	well_formed
+	some c in lib.changes
+	c.rc.type == "aws_iam_policy_attachment"
+	startswith(c.rc.address, module_prefix)
+	lib.unknown_value(object.get(object.get(c.rc.change, "after_unknown", {}), "roles", false))
+	msg := sprintf("[PLAN-SECTOOL-15] %s: %s の role の名前が plan で決まらないので、宣言した role への付与かを確かめられません", [c.path, c.rc.address])
+}
+
 # 宣言した role の address の、resource の型より前（module の接頭辞）。
 module_prefix := concat("", [trim_suffix(address("role"), "aws_iam_role.this"), ""]) if endswith(address("role"), "aws_iam_role.this")
 
@@ -381,4 +398,5 @@ deny contains msg if {
 attachments_exclusive_ok(a) if {
 	a.role_name == role_name
 	empty(object.get(a, "policy_arns", null))
+	not lib.unknown_value(object.get(object.get(change("attachments_exclusive"), "after_unknown", {}), "policy_arns", false))
 }
