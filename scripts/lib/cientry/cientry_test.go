@@ -37,7 +37,7 @@ func fixture(entries ...[3]string) string {
 		if k, ok := Lookup(e[0]); ok {
 			role = k.Role(Root(e[2]))
 			if k.Usecase() {
-				role = k.UsecaseRole
+				role = k.UsecaseRoleFor(e[2])
 			}
 		}
 		b.WriteString(".PHONY: " + target + " ## [CI] x\n" +
@@ -87,7 +87,7 @@ func TestKinds(t *testing.T) {
 				{Name: Unlock, Terraform: false, Lock: LockRemove, Events: []string{EventWorkflowDispatch}, IdentityRole: "unlock-identity", WorkloadRole: "unlock"},
 				{Name: Hold, Terraform: true, Lock: LockKeep, Events: []string{EventWorkflowDispatch}, IdentityRole: "apply-identity", WorkloadRole: "apply"},
 				{Name: Drift, Terraform: true, Lock: LockSkip, Events: []string{EventSchedule, EventWorkflowDispatch}, Daily: true, IdentityRole: "plan", WorkloadRole: "plan"},
-				{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true, UsecaseRole: "integration", Envs: []string{"sandbox"}},
+				{Name: Test, Terraform: true, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true, UsecaseRole: "integration", UsecaseRoles: map[string]string{"account-baseline": "integration-config"}, Envs: []string{"sandbox"}},
 				{Name: Cleanup, Terraform: false, Lock: LockSkip, Events: []string{EventWorkflowDispatch, EventSchedule}, Daily: true, UsecaseRole: "cleanup", Envs: []string{"sandbox"}},
 			}, Kinds())
 		})
@@ -172,7 +172,7 @@ func TestRoles(t *testing.T) {
 
 		t.Run("種別の順に、対象の env を問わず role を重複なく返す", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration", "cleanup"}, Roles())
+			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration", "integration-config", "cleanup"}, Roles())
 		})
 	})
 }
@@ -185,7 +185,7 @@ func TestRolesFor(t *testing.T) {
 
 		t.Run("検証の器の env は、env を限る test と cleanup の role を含む", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration", "cleanup"}, RolesFor("sandbox"))
+			assert.Equal(t, []string{"plan", "apply-identity", "apply", "unlock-identity", "unlock", "integration", "integration-config", "cleanup"}, RolesFor("sandbox"))
 		})
 
 		t.Run("ほかの env は、env を限る test と cleanup の role を含まない", func(t *testing.T) {
@@ -246,7 +246,7 @@ func TestDeniedRoles(t *testing.T) {
 
 		t.Run("検証の器の env では、検証の role と掃除の role も拒否の対象に入る", func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, []string{"apply-identity", "apply", "unlock-identity", "unlock", "integration", "cleanup"}, DeniedRoles("sandbox"))
+			assert.Equal(t, []string{"apply-identity", "apply", "unlock-identity", "unlock", "integration", "integration-config", "cleanup"}, DeniedRoles("sandbox"))
 		})
 
 		t.Run("pull_request で起動しない drift が plan の role を取っても、plan の role は拒否の対象に入らない", func(t *testing.T) {
@@ -474,12 +474,56 @@ func TestKind_Roles(t *testing.T) {
 		"identity、workload の順":                {Kind{IdentityRole: "a-identity", WorkloadRole: "a"}, []string{"a-identity", "a"}},
 		"identity と workload が同じなら1つ":         {Kind{IdentityRole: "plan", WorkloadRole: "plan"}, []string{"plan"}},
 		"use case を対象とすれば use case の role だけ": {Kind{UsecaseRole: "u", Envs: []string{"x"}}, []string{"u"}},
+		"use case ごとの role は、use case の role の後に use case の名前の順": {
+			Kind{UsecaseRole: "u", UsecaseRoles: map[string]string{"b": "u-x", "a": "u-y", "c": "u-x"}}, []string{"u", "u-y", "u-x"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, c.want, c.kind.Roles())
 		})
 	}
+}
+
+func TestKind_UsecaseRoleFor(t *testing.T) {
+	t.Parallel()
+
+	k := Kind{UsecaseRole: "u", UsecaseRoles: map[string]string{"a": "u-a"}}
+
+	t.Run("正常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("use case ごとの role を持つ use case は、その role", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, "u-a", k.UsecaseRoleFor("a"))
+		})
+
+		t.Run("持たない use case は、種別の use case の role", func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, "u", k.UsecaseRoleFor("b"))
+			assert.Equal(t, "u", Kind{UsecaseRole: "u"}.UsecaseRoleFor("a"))
+		})
+
+		t.Run("登録簿の test は、account-baseline にだけ Config の検証の role を取らせる", func(t *testing.T) {
+			t.Parallel()
+			test, ok := Lookup(Test)
+			require.True(t, ok)
+			assert.Equal(t, "integration-config", test.UsecaseRoleFor("account-baseline"))
+			assert.Equal(t, "integration", test.UsecaseRoleFor("state-backend"))
+			cleanup, ok := Lookup(Cleanup)
+			require.True(t, ok)
+			assert.Equal(t, "cleanup", cleanup.UsecaseRoleFor("account-baseline"))
+		})
+	})
+
+	t.Run("異常系", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("root の種類の role を持つ種別は空", func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, Kind{IdentityRole: "a-identity", WorkloadRole: "a"}.UsecaseRoleFor("a"))
+		})
+	})
 }
 
 func TestKind_clone(t *testing.T) {
@@ -490,11 +534,12 @@ func TestKind_clone(t *testing.T) {
 
 		t.Run("Events と Envs を複製する", func(t *testing.T) {
 			t.Parallel()
-			k := Kind{Name: "a", Events: []string{EventPush}, Envs: []string{"x"}}
+			k := Kind{Name: "a", Events: []string{EventPush}, Envs: []string{"x"}, UsecaseRoles: map[string]string{"u": "r"}}
 			c := k.clone()
-			c.Events[0], c.Envs[0] = "y", "y"
+			c.Events[0], c.Envs[0], c.UsecaseRoles["u"] = "y", "y", "y"
 			assert.Equal(t, []string{EventPush}, k.Events)
 			assert.Equal(t, []string{"x"}, k.Envs)
+			assert.Equal(t, map[string]string{"u": "r"}, k.UsecaseRoles)
 		})
 	})
 
@@ -625,6 +670,15 @@ func TestParse(t *testing.T) {
 			assert.Equal(t, "integration", got[0].Role)
 		})
 
+		t.Run("use case ごとの role を持つ use case の入口は、その role を持つ", func(t *testing.T) {
+			t.Parallel()
+			got, err := Parse(fixture([3]string{Test, "sandbox", "account-baseline"}))
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Equal(t, "account-baseline", got[0].Usecase)
+			assert.Equal(t, "integration-config", got[0].Role)
+		})
+
 		t.Run("drift の入口でないターゲット（ci-target-drift・ci-report-drift）を入口として読まない", func(t *testing.T) {
 			t.Parallel()
 			extra := ".PHONY: ci-target-drift ## x\nci-target-drift:\n\t@$(call TF_LOCAL,ci-drift-target -env $(CI_ENV))\n" +
@@ -680,6 +734,12 @@ func TestParse(t *testing.T) {
 			"use case の入口の TF_LOCAL_PROFILE の role が登録簿と違う": {func(t *testing.T) string {
 				return replaced(t, fixture([3]string{Test, "sandbox", "state-backend"}), "$(call CI_PROFILE,sandbox,integration)", "$(call CI_PROFILE,sandbox,apply)")
 			}, ErrRole, "role apply（登録簿は integration）"},
+			"use case ごとの role を持つ use case の入口が、種別の use case の role を取る": {func(t *testing.T) string {
+				return replaced(t, fixture([3]string{Test, "sandbox", "account-baseline"}), "$(call CI_PROFILE,sandbox,integration-config)", "$(call CI_PROFILE,sandbox,integration)")
+			}, ErrRole, "role integration（登録簿は integration-config）"},
+			"use case ごとの role を持たない use case の入口が、ほかの use case の role を取る": {func(t *testing.T) string {
+				return replaced(t, fixture([3]string{Test, "sandbox", "state-backend"}), "$(call CI_PROFILE,sandbox,integration)", "$(call CI_PROFILE,sandbox,integration-config)")
+			}, ErrRole, "role integration-config（登録簿は integration）"},
 			"種別が登録簿に無い": {func(*testing.T) string { return fixture([3]string{"import", "t", "identity"}) }, ErrKindUnknown, "ci-import-t-identity（種別 import）"},
 			"種別の名前が1語でない": {func(*testing.T) string {
 				return "ci-force-unlock-t-identity:\n\t@$(call CI_FORCE_UNLOCK,t,identity)\n"
@@ -900,6 +960,17 @@ func Test_newRegistry(t *testing.T) {
 			assert.Equal(t, []string{"sandbox", "dev"}, r[1].Envs)
 		})
 
+		t.Run("use case ごとの role を持つ種別を持ち、UsecaseRoles を複製する", func(t *testing.T) {
+			t.Parallel()
+			roles := map[string]string{"a": "u-b"}
+			u := Kind{Name: "u", Lock: LockSkip, Events: []string{EventSchedule}, UsecaseRole: "u", UsecaseRoles: roles}
+			r, err := newRegistry(valid(), u)
+			require.NoError(t, err)
+			roles["a"] = "x"
+			assert.Equal(t, map[string]string{"a": "u-b"}, r[1].UsecaseRoles)
+			assert.Equal(t, []string{"a-identity", "a", "u", "u-b"}, r.roles())
+		})
+
 		t.Run("root の種類の種別も対象の env を限れる", func(t *testing.T) {
 			t.Parallel()
 			k := valid()
@@ -929,9 +1000,19 @@ func Test_newRegistry(t *testing.T) {
 			"root の種類の role と use case の role の両方を持つ": func(k *Kind) { k.UsecaseRole = "u" },
 			"root の種類の role も use case の role も無い":    func(k *Kind) { k.IdentityRole, k.WorkloadRole = "", "" },
 			"use case の role の形が違う":                   func(k *Kind) { k.IdentityRole, k.WorkloadRole, k.UsecaseRole = "", "", "U" },
-			"対象の env の形が違う":                           func(k *Kind) { k.Envs = []string{"Sandbox"} },
-			"対象の env が空文字":                            func(k *Kind) { k.Envs = []string{""} },
-			"対象の env が重複する":                           func(k *Kind) { k.Envs = []string{"sandbox", "sandbox"} },
+			"root の種類の role を持つ種別が use case ごとの role を持つ": func(k *Kind) { k.UsecaseRoles = map[string]string{"u": "a-u"} },
+			"use case ごとの role の use case の形が違う": func(k *Kind) {
+				k.IdentityRole, k.WorkloadRole, k.UsecaseRole, k.UsecaseRoles = "", "", "u", map[string]string{"U": "u-x"}
+			},
+			"use case ごとの role が種別の use case の role と同じ": func(k *Kind) {
+				k.IdentityRole, k.WorkloadRole, k.UsecaseRole, k.UsecaseRoles = "", "", "u", map[string]string{"a": "u"}
+			},
+			"use case ごとの role の形が違う": func(k *Kind) {
+				k.IdentityRole, k.WorkloadRole, k.UsecaseRole, k.UsecaseRoles = "", "", "u", map[string]string{"a": "U_x"}
+			},
+			"対象の env の形が違う": func(k *Kind) { k.Envs = []string{"Sandbox"} },
+			"対象の env が空文字":  func(k *Kind) { k.Envs = []string{""} },
+			"対象の env が重複する": func(k *Kind) { k.Envs = []string{"sandbox", "sandbox"} },
 		} {
 			t.Run(name+"なら弾く", func(t *testing.T) {
 				t.Parallel()
