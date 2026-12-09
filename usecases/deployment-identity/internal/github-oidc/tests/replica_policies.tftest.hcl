@@ -250,12 +250,23 @@ run "replica_policies_in_sandbox" {
           Sid    = "ManagePrivateAccessReplicaNetwork"
           Effect = "Allow"
           Action = [
-            "ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
+            "ec2:AssociateRouteTable", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
             "ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints", "ec2:DescribeVpcAttribute",
             "ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
           ]
           Resource  = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
           Condition = { StringLike = { "aws:ResourceTag/tabp:run" = "itpa*" }, StringEquals = { "aws:ResourceTag/tabp:usecase" = "private-aws-access" } }
+        },
+        {
+          Sid      = "AuthorizePrivateAccessReplicaSecurityGroupIngress"
+          Effect   = "Allow"
+          Action   = "ec2:AuthorizeSecurityGroupIngress"
+          Resource = "arn:aws:ec2:ap-northeast-1:111111111111:security-group/*"
+          Condition = {
+            StringLike                  = { "aws:ResourceTag/tabp:run" = "itpa*", "aws:RequestTag/tabp:run" = "itpa*" }
+            StringEquals                = { "aws:ResourceTag/tabp:usecase" = "private-aws-access", "aws:RequestTag/tabp:usecase" = "private-aws-access" }
+            "ForAllValues:StringEquals" = { "aws:TagKeys" = ["tabp:run", "tabp:usecase"] }
+          }
         },
         {
           Sid      = "TagPrivateAccessReplicaOnCreate"
@@ -534,6 +545,7 @@ run "audit_evidence_prefix_follows_input" {
       PrivateAccessReplicaCreateVpcEndpoint             = "arn:aws:ec2:ap-northeast-1:111111111111:vpc-endpoint/*"
       PrivateAccessReplicaAuthorizeSecurityGroupIngress = "arn:aws:ec2:ap-northeast-1:111111111111:security-group-rule/*"
       ManagePrivateAccessReplicaNetwork                 = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
+      AuthorizePrivateAccessReplicaSecurityGroupIngress = "arn:aws:ec2:ap-northeast-1:111111111111:security-group/*"
       TagPrivateAccessReplicaOnCreate                   = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws:ec2:ap-northeast-1:111111111111:${t}/*"]
     }
     error_message = "接頭辞の入力を変えたとき、1枚目の EC2 の文の Resource が、文ごとの型の ARN とちょうど同じではありません。"
@@ -559,10 +571,10 @@ run "private_aws_access_tag_conditions_follow_input" {
   assert {
     condition = alltrue([
       for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) :
-      try(s.Condition.StringLike["aws:RequestTag/tabp:run"], try(s.Condition.StringLike["aws:ResourceTag/tabp:run"], "")) == "zzaccess*"
+      length(s.Condition.StringLike) > 0 && alltrue([for v in values(s.Condition.StringLike) : v == "zzaccess*"])
       if can(s.Condition.StringLike)
-    ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 10
-    error_message = "private-aws-access の tag の条件を持つ 10 文の、実行の識別子の値が、入力の接頭辞になっていません。"
+    ]) && length([for s in flatten([for k in ["integration-private-aws-access", "integration-private-aws-access-2"] : jsondecode(aws_iam_policy.replica[k].policy).Statement]) : s if can(s.Condition.StringLike)]) == 11
+    error_message = "private-aws-access の tag の条件を持つ 11 文の、実行の識別子の値（要求の tag と資源の tag のどちらも）が、入力の接頭辞になっていません。"
   }
 }
 
@@ -622,6 +634,7 @@ run "replica_policy_length" {
       PrivateAccessReplicaCreateVpcEndpoint             = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:vpc-endpoint/*"
       PrivateAccessReplicaAuthorizeSecurityGroupIngress = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:security-group-rule/*"
       ManagePrivateAccessReplicaNetwork                 = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"]
+      AuthorizePrivateAccessReplicaSecurityGroupIngress = "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:security-group/*"
       TagPrivateAccessReplicaOnCreate                   = [for t in ["vpc", "subnet", "route-table", "security-group", "vpc-endpoint", "security-group-rule"] : "arn:aws-us-gov:ec2:us-isof-south-1:123456789012:${t}/*"]
     }
     error_message = "1枚目の EC2 の文の Resource が、provider の partition・リージョン・アカウントの、文ごとの型の ARN とちょうど同じではありません。"

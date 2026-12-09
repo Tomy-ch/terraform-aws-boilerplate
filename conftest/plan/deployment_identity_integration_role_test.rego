@@ -204,12 +204,21 @@ manage_network := {
 	"Sid": "ManagePrivateAccessReplicaNetwork",
 	"Effect": "Allow",
 	"Action": [
-		"ec2:AssociateRouteTable", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
+		"ec2:AssociateRouteTable", "ec2:CreateRouteTable", "ec2:CreateSecurityGroup", "ec2:CreateSubnet", "ec2:CreateVpcEndpoint",
 		"ec2:DeleteRouteTable", "ec2:DeleteSecurityGroup", "ec2:DeleteSubnet", "ec2:DeleteVpc", "ec2:DeleteVpcEndpoints", "ec2:DescribeVpcAttribute",
 		"ec2:DisassociateRouteTable", "ec2:ModifyVpcAttribute", "ec2:ModifyVpcEndpoint", "ec2:RevokeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress",
 	],
 	"Resource": ec2_parents,
 	"Condition": access_resource_tags,
+}
+
+# 規則の追加の親は、資源の tag の対と要求の tag の対の両方を持つ。
+rule_parent := {
+	"Sid": "AuthorizePrivateAccessReplicaSecurityGroupIngress",
+	"Effect": "Allow",
+	"Action": "ec2:AuthorizeSecurityGroupIngress",
+	"Resource": ec2_arn("security-group"),
+	"Condition": object.union(access_resource_tags, access_request_tags),
 }
 
 endpoint_services := ["com.amazonaws.ap-northeast-1.ecr.api", "com.amazonaws.ap-northeast-1.ecr.dkr", "com.amazonaws.ap-northeast-1.logs", "com.amazonaws.ap-northeast-1.s3", "com.amazonaws.ap-northeast-1.secretsmanager"]
@@ -231,6 +240,7 @@ access_page_1 := array.concat(
 	],
 	[
 		manage_network,
+		rule_parent,
 		{"Sid": "TagPrivateAccessReplicaOnCreate", "Effect": "Allow", "Action": "ec2:CreateTags", "Resource": ec2_all, "Condition": tag_on_create_condition},
 	],
 )
@@ -1224,7 +1234,7 @@ create_subnet := by_sid(access_page_1, "PrivateAccessReplicaCreateSubnet")
 tag_on_create := by_sid(access_page_1, "TagPrivateAccessReplicaOnCreate")
 
 test_pass_access_pages_have_reference_statements if {
-	count(access_page_1) == 8
+	count(access_page_1) == 9
 	count(access_page_2) == 15
 	count(messages_for(access_input(access_page_1, access_page_2))) == 0
 }
@@ -1361,7 +1371,7 @@ ec2_resource_message(r) := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow
 
 service_message(r) := sprintf("[PLAN-INTEG-04] %s: 検証の role の Allow の Resource %s が、常駐の名前の形の表", [policy_address, r])
 
-# 1枚目の同じ Sid の文を x に差し替えると、04 が、その文を3つの形のどれでもないと名指す。
+# 1枚目の同じ Sid の文を x に差し替えると、04 が、その文を4つの形のどれでもないと名指す。
 shape_rejected(x) if fixture.has(ec2_shape_message(x.Sid), messages_for(access_input(swapped(access_page_1, x), access_page_2)))
 
 run_key := "aws:RequestTag/tabp:run"
@@ -1436,6 +1446,38 @@ test_violation_ec2_tag_condition if {
 	shape_rejected(object.remove(tag_on_create, ["Condition"]))
 }
 
+# 規則の追加の親の Condition は、資源の tag の対と要求の tag の対と aws:TagKeys の和にちょうど同じ。資源の tag の対だけなら、
+# tag を付けない規則の追加が親の Security Group の認可だけで通る。
+test_violation_ec2_rule_parent_condition if {
+	every c in [
+		access_resource_tags,
+		access_request_tags,
+		object.remove(rule_parent.Condition, ["ForAllValues:StringEquals"]),
+		object.union(access_resource_tags, object.union(access_request_tags, {"StringLike": {run_key: "itae*"}})),
+		object.union(access_resource_tags, object.union(access_request_tags, {"StringEquals": {usecase_key: "audit-evidence"}})),
+		object.union(object.union(access_resource_tags, access_request_tags), {"StringLike": {"aws:ResourceTag/tabp:run": "itsb*"}}),
+		object.union(object.union(access_resource_tags, access_request_tags), {"Null": {run_key: "false"}}),
+		{},
+	] {
+		shape_rejected(set(rule_parent, {"Condition": c}))
+	}
+	shape_rejected(object.remove(rule_parent, ["Condition"]))
+}
+
+# 規則の追加の親は ec2:AuthorizeSecurityGroupIngress と security-group の型だけ。変更の文には置けない。
+test_violation_ec2_rule_parent_actions_and_resources if {
+	every x in [
+		set(manage_network, {"Action": array.concat(manage_network.Action, ["ec2:AuthorizeSecurityGroupIngress"])}),
+		set(rule_parent, {"Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress"]}),
+		set(rule_parent, {"Action": "ec2:AuthorizeSecurityGroupEgress"}),
+		set(rule_parent, {"Resource": ec2_arn("security-group-rule")}),
+		set(rule_parent, {"Resource": [ec2_arn("security-group"), ec2_arn("security-group-rule")]}),
+		set(rule_parent, {"Resource": [ec2_arn("security-group"), ec2_arn("vpc")]}),
+	] {
+		shape_rejected(x)
+	}
+}
+
 # 作成は Action 1つと新しい型1つ。
 test_violation_ec2_create_actions_and_resources if {
 	every x in [
@@ -1479,7 +1521,7 @@ test_violation_ec2_change_and_tag_actions_and_resources if {
 	}
 }
 
-# EC2 の Resource は、instance の region の、6つの型の全体の字面だけ。文も3つの形から外れる。
+# EC2 の Resource は、instance の region の、6つの型の全体の字面だけ。文も4つの形から外れる。
 test_violation_ec2_resource_not_literal if {
 	every r in not_literal {
 		ec2_resource_rejected([r], r)
@@ -1541,9 +1583,9 @@ test_violation_resource_of_unlisted_service_mixed_with_ec2 if {
 	}
 }
 
-# 3つの形は、宣言の tag の key と、宣言の同じ usecase の接頭辞から組む。組めなければ、EC2 の文をどれも受けない。
+# 4つの形は、宣言の tag の key と、宣言の同じ usecase の接頭辞から組む。組めなければ、EC2 の文をどれも受けない。
 test_violation_ec2_shapes_follow_declaration if {
-	ec2_sids := ["PrivateAccessReplicaCreateVpc", "PrivateAccessReplicaAuthorizeSecurityGroupIngress", "ManagePrivateAccessReplicaNetwork", "TagPrivateAccessReplicaOnCreate"]
+	ec2_sids := ["PrivateAccessReplicaCreateVpc", "PrivateAccessReplicaAuthorizeSecurityGroupIngress", "ManagePrivateAccessReplicaNetwork", "AuthorizePrivateAccessReplicaSecurityGroupIngress", "TagPrivateAccessReplicaOnCreate"]
 	every d in [
 		object.remove(decl, ["replica_tags"]),
 		object.union(object.remove(decl, ["replica_tags"]), {"replica_tags": {"run": "tabp:run"}}),
@@ -1738,9 +1780,9 @@ test_violation_ec2_endpoint_service_condition if {
 	fixture.has(access_page_message("08", 0), reordered)
 }
 
-# 3つの形（と endpoint の作成）のどれも、正しい Condition に key を1つ足しただけの文を受けない。
+# 4つの形（と endpoint の作成）のどれも、正しい Condition に key を1つ足しただけの文を受けない。
 test_violation_ec2_condition_with_extra_key if {
-	every x in [create_vpc, create_endpoint, manage_network, tag_on_create] {
+	every x in [create_vpc, create_endpoint, manage_network, rule_parent, tag_on_create] {
 		equals := object.union(x.Condition.StringEquals, {"aws:PrincipalAccount": "111111111111"})
 		shape_rejected(set(x, {"Condition": object.union(object.remove(x.Condition, ["StringEquals"]), {"StringEquals": equals})}))
 		shape_rejected(set(x, {"Condition": object.union(x.Condition, {"Bool": {"aws:SecureTransport": "true"}})}))
