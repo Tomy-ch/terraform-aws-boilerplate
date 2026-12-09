@@ -60,11 +60,11 @@ run "audit_evidence_writers" {
 
   # detector の ID は値で持つので、リージョンの集合を modules/default-regions の 17 と固定する（security の書き出しの集合）。
   assert {
-    condition = local.audit_evidence_writers.guardduty.account_id == "333333333333" && sort(keys(local.audit_evidence_writers.guardduty.detectors)) == [
+    condition = local.audit_evidence_writers.guardduty.account_id == "333333333333" && sort(keys(local.audit_evidence_writers.guardduty.detectors)) == tolist([
       "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-south-1", "ap-southeast-1", "ap-southeast-2",
       "ca-central-1", "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", "sa-east-1",
       "us-east-1", "us-east-2", "us-west-1", "us-west-2",
-    ]
+    ])
     error_message = "audit-evidence の GuardDuty の書き手が、共有のアカウントの ID の一覧の security と、既定で有効な 17 リージョンの detector になっていません。"
   }
 
