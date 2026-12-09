@@ -23,6 +23,7 @@ variables {
   bootstrap_read_role_path = "/bootstrap/"
   bootstrapping            = ["security", "log-archive", "dev", "stg", "prd", "sandbox"]
   delegated_admin_regions  = ["ap-northeast-1"]
+  used_regions             = ["ap-northeast-1", "us-east-1"]
 }
 
 override_resource {
@@ -123,6 +124,7 @@ run "policies" {
       deny-iam-user                  = "SERVICE_CONTROL_POLICY"
       deny-baseline-stop             = "SERVICE_CONTROL_POLICY"
       deny-enable-region             = "SERVICE_CONTROL_POLICY"
+      deny-unused-regions            = "SERVICE_CONTROL_POLICY"
       protect-log-vault              = "SERVICE_CONTROL_POLICY"
       data-perimeter-prod-resources  = "SERVICE_CONTROL_POLICY"
       data-perimeter-org-principals  = "RESOURCE_CONTROL_POLICY"
@@ -334,6 +336,7 @@ run "attachments" {
       "data-perimeter-prod-resources",
       "ec2-defaults",
       "deny-detection-stop",
+      "deny-unused-regions",
       "protect-governance-roles",
       "deny-root-user",
       "deny-guardduty-stop",
@@ -341,13 +344,18 @@ run "attachments" {
       "deny-enable-region",
       "data-perimeter-org-principals",
     ])
-    error_message = "PolicyStaging に付けるのは、試している deny-detection-stop と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
+    error_message = "PolicyStaging に付けるのは、試している deny-detection-stop・deny-unused-regions と、最終の付け先に Sandbox を含む policy の写しです。ほかの広げた policy は外します。"
   }
 
   # 試している policy は、PolicyStaging の外に付かない。
   assert {
     condition     = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-detection-stop" || a.policy_id == aws_organizations_policy.this["deny-detection-stop"].id } == { "deny-detection-stop/policy-staging" = "ou-exam-stagingx" } && aws_organizations_policy_attachment.this["deny-detection-stop/policy-staging"].policy_id == aws_organizations_policy.this["deny-detection-stop"].id
     error_message = "deny-detection-stop は、試している間は PolicyStaging にだけ付けます（organization-baseline/ADR-0101 決定4）。"
+  }
+
+  assert {
+    condition     = { for k, a in aws_organizations_policy_attachment.this : k => a.target_id if split("/", k)[0] == "deny-unused-regions" || a.policy_id == aws_organizations_policy.this["deny-unused-regions"].id } == { "deny-unused-regions/policy-staging" = "ou-exam-stagingx" } && aws_organizations_policy_attachment.this["deny-unused-regions/policy-staging"].policy_id == aws_organizations_policy.this["deny-unused-regions"].id
+    error_message = "deny-unused-regions は、試している間は PolicyStaging にだけ付けます（organization-baseline/ADR-0101 決定4）。"
   }
 
   # 試しの間の sandbox に Sandbox の policy を効かせるため、最終の付け先に Sandbox を含む policy は PolicyStaging にも付く
@@ -428,8 +436,8 @@ run "attachments" {
   }
 
   assert {
-    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging"]
-    error_message = "PolicyStaging で試している policy は deny-detection-stop だけです。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
+    condition     = [for k, a in aws_organizations_policy_attachment.this : k if endswith(k, "/policy-staging")] == ["deny-detection-stop/policy-staging", "deny-unused-regions/policy-staging"]
+    error_message = "PolicyStaging で試している policy は deny-detection-stop と deny-unused-regions です。ほかの policy はすべて最終の付け先へ広げ、PolicyStaging には最終の付け先に Sandbox を含む policy の写しだけを付けます。試す policy を足すなら、この assert にも足します。"
   }
 
   # 付け先ごとに直接付く SCP は外さない FullAWSAccess を含めて10まで、RCP は RCPFullAWSAccess を含めて5まで
@@ -1276,4 +1284,90 @@ run "delegated_admin_regions_not_empty" {
   }
 
   expect_failures = [var.delegated_admin_regions]
+}
+
+# 使うリージョンの外への要求の拒否（repository-wide/ADR-0209、organization-baseline/ADR-0101）。
+# NotAction は AWS の例の SCP（aws-samples/service-control-policy-examples の Region-controls）の一覧との完全一致。
+run "unused_regions_scp" {
+  command = apply
+  # 前の run の state のアカウント（ID は mock の既定）を引き継がず、env ごとに別の ID で作る。
+  state_key = "unused_regions_scp"
+
+  variables {
+    used_regions = ["us-east-1", "eu-west-1"]
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["security"]
+    values = { id = "333333333333" }
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["log-archive"]
+    values = { id = "222222222222" }
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["sandbox"]
+    values = { id = "444444444444" }
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["dev"]
+    values = { id = "555555555555" }
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["stg"]
+    values = { id = "666666666666" }
+  }
+
+  override_resource {
+    target = aws_organizations_account.this["prd"]
+    values = { id = "777777777777" }
+  }
+
+  assert {
+    condition = jsondecode(aws_organizations_policy.this["deny-unused-regions"].content) == {
+      Version = "2012-10-17"
+      Statement = [{
+        Sid    = "DenyUnusedRegions"
+        Effect = "Deny"
+        NotAction = [
+          "a4b:*", "acm:*", "aws-marketplace-management:*", "aws-marketplace:*", "aws-portal:*", "budgets:*", "ce:*",
+          "chime:*", "cloudfront:*", "config:*", "cur:*", "directconnect:*", "ec2:DescribeRegions",
+          "ec2:DescribeTransitGateways", "ec2:DescribeVpnGateways", "fms:*", "globalaccelerator:*", "health:*", "iam:*",
+          "importexport:*", "kms:*", "mobileanalytics:*", "networkmanager:*", "organizations:*", "pricing:*", "route53:*",
+          "route53domains:*", "route53-recovery-cluster:*", "route53-recovery-control-config:*",
+          "route53-recovery-readiness:*", "s3:GetAccountPublic*", "s3:ListAllMyBuckets", "s3:ListMultiRegionAccessPoints",
+          "s3:PutAccountPublic*", "shield:*", "sts:*", "support:*", "trustedadvisor:*", "waf-regional:*", "waf:*",
+          "wafv2:*", "wellarchitected:*",
+        ]
+        Resource = "*"
+        Condition = {
+          StringNotEquals = { "aws:RequestedRegion" = ["eu-west-1", "us-east-1"] }
+          ArnNotLike = { "aws:PrincipalArn" = [
+            "arn:aws:iam::333333333333:role/tabp-security-ci-plan", "arn:aws:iam::333333333333:role/tabp-security-ci-apply",
+            "arn:aws:iam::222222222222:role/tabp-log-archive-ci-plan", "arn:aws:iam::222222222222:role/tabp-log-archive-ci-apply",
+            "arn:aws:iam::444444444444:role/tabp-sandbox-ci-plan", "arn:aws:iam::444444444444:role/tabp-sandbox-ci-apply",
+            "arn:aws:iam::555555555555:role/tabp-dev-ci-plan", "arn:aws:iam::555555555555:role/tabp-dev-ci-apply",
+            "arn:aws:iam::666666666666:role/tabp-stg-ci-plan", "arn:aws:iam::666666666666:role/tabp-stg-ci-apply",
+            "arn:aws:iam::777777777777:role/tabp-prd-ci-plan", "arn:aws:iam::777777777777:role/tabp-prd-ci-apply",
+          ] }
+          Null = { "aws:AssumedRoot" = "true" }
+        }
+      }]
+    }
+    error_message = "deny-unused-regions の文が、AWS の例の形（NotAction の一覧、使うリージョンの外の要求、メンバーの workload の CI の plan・apply の role の例外）と違います。例外は env ごとのアカウントの ID で限ります。break-glass の role は例外にしません（organization-baseline/ADR-0101 決定9・11）。sts:AssumeRoot の特権のセッションは外します（同 決定8）。"
+  }
+}
+
+run "used_regions_not_empty" {
+  command = plan
+
+  variables {
+    used_regions = []
+  }
+
+  expect_failures = [var.used_regions]
 }
