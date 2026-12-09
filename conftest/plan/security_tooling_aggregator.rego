@@ -55,7 +55,12 @@ known_string(key, attr) := v if {
 	v != ""
 }
 
+# 「持たない」の読み。書かない引数は、mock の plan では null、在る資源を読み戻した plan では、型によって空の list・空の map・
+# 空文字列になる（Provider 6.73.0 の Read: aggregator の flatten は、source が無ければ nil を、regions は API の値をそのまま
+# 置く。排他の一覧は、0件を空の set にする）。どの形も「無い」と読む。
 empty(x) if x == null
+
+empty("")
 
 empty(x) if {
 	is_array(x)
@@ -208,15 +213,19 @@ deny contains msg if {
 	msg := sprintf("[PLAN-SECTOOL-15] %s の assume_role_policy が plan で決まらないか、JSON として読めません", [address("role")])
 }
 
+# 読み戻した文書は、値が1つの欄を、文字列でも1つの要素の配列でも持ちうる。どちらも同じに読む。
 trust_ok if {
 	ss := lib.statements(trust)
 	count(ss) == 1
 	s := ss[0]
 	object.keys(s) - {"Sid"} == {"Effect", "Principal", "Action", "Condition"}
 	s.Effect == "Allow"
-	s.Principal == {"Service": "config.amazonaws.com"}
+	object.keys(s.Principal) == {"Service"}
+	lib.as_array(s.Principal.Service) == ["config.amazonaws.com"]
 	lib.lower_all(s.Action) == ["sts:assumerole"]
-	s.Condition == {"StringEquals": {"aws:SourceAccount": boundary_account}}
+	object.keys(s.Condition) == {"StringEquals"}
+	object.keys(s.Condition.StringEquals) == {"aws:SourceAccount"}
+	lib.as_array(s.Condition.StringEquals["aws:SourceAccount"]) == [boundary_account]
 }
 
 deny contains msg if {
@@ -352,6 +361,5 @@ deny contains msg if {
 
 attachments_exclusive_ok(a) if {
 	a.role_name == role_name
-	is_array(a.policy_arns)
-	count(a.policy_arns) == 0
+	empty(object.get(a, "policy_arns", null))
 }

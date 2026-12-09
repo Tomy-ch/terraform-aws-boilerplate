@@ -88,6 +88,73 @@ test_pass_create_plan_shape if {
 	count(msgs([created_aggregator, created_role, role_policy, policies_exclusive, attachments_exclusive])) == 0
 }
 
+# 入力の形は3つ在る。mock の plan（書かない引数が null）、作成の実の plan（ARN が決まらない）、在る資源の plan（state から
+# 読み戻した形。書かない引数が、空の list・空の map になる）。「持たない」を見る欄は、どの形でも「無い」と読む。
+mock_aggregator := rc(d.aggregator, "aws_config_configuration_aggregator", {
+	"name": "tabp-organization",
+	"account_aggregation_source": null,
+	"organization_aggregation_source": [{"all_regions": true, "regions": null, "role_arn": role_arn}],
+	"tags": null,
+	"tags_all": null,
+})
+
+readback_aggregator := rc(d.aggregator, "aws_config_configuration_aggregator", {
+	"arn": "arn:aws:config:ap-northeast-1:123456789012:config-aggregator/config-aggregator-abcd1234",
+	"id": "tabp-organization",
+	"name": "tabp-organization",
+	"account_aggregation_source": [],
+	"organization_aggregation_source": [{"all_regions": true, "regions": [], "role_arn": role_arn}],
+	"region": "ap-northeast-1",
+	"tags": {},
+	"tags_all": {},
+})
+
+readback_trust := {"Sid": "", "Effect": "Allow", "Principal": {"Service": ["config.amazonaws.com"]}, "Action": ["sts:AssumeRole"], "Condition": {"StringEquals": {"aws:SourceAccount": ["123456789012"]}}}
+
+no_op(x) := patch(x, [{"op": "replace", "path": "/change/actions", "value": ["no-op"]}])
+
+readback_valid := [no_op(x) | some x in [readback_aggregator, role_with([readback_trust]), role_policy, policies_exclusive, attachments_exclusive]]
+
+test_pass_mock_plan_shape if {
+	count(msgs(replace(valid, 0, mock_aggregator))) == 0
+	count(msgs(replace(replace(valid, 0, mock_aggregator), 4, with_after(attachments_exclusive, "policy_arns", null)))) == 0
+}
+
+test_pass_readback_shape if {
+	count(msgs(readback_valid)) == 0
+	every v in [null, [], ""] {
+		count(msgs(replace(readback_valid, 0, patch(no_op(readback_aggregator), [{"op": "replace", "path": "/change/after/organization_aggregation_source/0/regions", "value": v}])))) == 0
+		count(msgs(replace(readback_valid, 0, with_after(no_op(readback_aggregator), "account_aggregation_source", v)))) == 0
+	}
+	every v in [null, {}] {
+		count(msgs(replace(readback_valid, 0, with_after(no_op(readback_aggregator), "tags", v)))) == 0
+	}
+	every v in [null, []] {
+		count(msgs(replace(readback_valid, 4, with_after(no_op(attachments_exclusive), "policy_arns", v)))) == 0
+	}
+}
+
+# 作成の実の plan の after_unknown は、決まらない欄だけを持つ形でも来る。
+test_pass_create_plan_shape_with_sparse_unknown if {
+	x := patch(aggregator, [
+		{"op": "remove", "path": "/change/after/organization_aggregation_source/0/role_arn"},
+		{"op": "add", "path": "/change/after_unknown/organization_aggregation_source", "value": [{"role_arn": true}]},
+		{"op": "add", "path": "/change/after_unknown/account_aggregation_source", "value": []},
+		{"op": "add", "path": "/change/after_unknown/tags_all", "value": true},
+	])
+	count(msgs([x, created_role, role_policy, policies_exclusive, attachments_exclusive])) == 0
+}
+
+# 読み替えの後も、値を期待する欄は期待と比べる。読み戻しの形でも、違反は落ちる。
+test_violation_readback_shape if {
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source の all_regions が true ではありません", [d.aggregator]), msgs(replace(readback_valid, 0, patch(no_op(readback_aggregator), [{"op": "replace", "path": "/change/after/organization_aggregation_source/0/all_regions", "value": false}]))))
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s の organization_aggregation_source が regions を書いています", [d.aggregator]), msgs(replace(readback_valid, 0, patch(no_op(readback_aggregator), [{"op": "replace", "path": "/change/after/organization_aggregation_source/0/regions", "value": ["us-east-1"]}]))))
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s が tags を書いています", [d.aggregator]), msgs(replace(readback_valid, 0, with_after(no_op(readback_aggregator), "tags", {"k": "v"}))))
+	fixture.has(sprintf("[PLAN-SECTOOL-15] %s が、role %s の managed policy を無しに", [d.attachments_exclusive, d.role]), msgs(replace(readback_valid, 4, with_after(no_op(attachments_exclusive), "policy_arns", ["arn:aws:iam::aws:policy/ReadOnlyAccess"]))))
+	fixture.has(trust_msg, msgs(replace(readback_valid, 1, no_op(role_with([object.union(readback_trust, {"Condition": {"StringEquals": {"aws:SourceAccount": ["123456789012", "999999999999"]}}})])))))
+	fixture.has(trust_msg, msgs(replace(readback_valid, 1, no_op(role_with([object.union(readback_trust, {"Principal": {"Service": ["config.amazonaws.com", "cloudtrail.amazonaws.com"]}})])))))
+}
+
 test_real_declaration if {
 	object.keys(d) == {"aggregator", "role", "role_policy", "policies_exclusive", "attachments_exclusive"}
 	every _, a in d {
@@ -343,8 +410,8 @@ test_violation_attachments_exclusive if {
 	every x in [
 		with_after(attachments_exclusive, "role_name", "tabp-security-sec-cloudtrail-logs"),
 		with_after(attachments_exclusive, "policy_arns", ["arn:aws:iam::aws:policy/service-role/AWSConfigRoleForOrganizations"]),
-		with_after(attachments_exclusive, "policy_arns", null),
-		without_after(attachments_exclusive, "policy_arns"),
+		with_after(attachments_exclusive, "policy_arns", ["arn:aws:iam::aws:policy/ReadOnlyAccess", "arn:aws:iam::aws:policy/SecurityAudit"]),
+		with_after(attachments_exclusive, "policy_arns", "arn:aws:iam::aws:policy/ReadOnlyAccess"),
 	] {
 		only(sprintf("[PLAN-SECTOOL-15] %s が、role %s の managed policy を無しに", [d.attachments_exclusive, d.role]), msgs(replace(valid, 4, x)))
 	}
