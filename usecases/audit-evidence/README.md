@@ -1,6 +1,6 @@
 # audit-evidence
 
-組織の監査の証跡（組織の trail と AWS Config の配信）を、改変できない形で保管するユースケース。ログ保管（log-archive）のアカウントに、Object Lock を掛けた S3 Bucket（保管庫）と、証跡を暗号化する鍵と、Bucket の S3 サーバーアクセスログの受け口を1組だけ持つ。Config の配信は、Object Lock を持たない受けの Bucket で受け、同じリージョンの複製で保管庫へ運ぶ（[audit-evidence/ADR-0001](docs/adr/0001-log-archive-placement.md)・[ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)）。**experimental** であり、昇格と削除の条件は同 ADR が持つ。
+組織の監査の証跡（組織の trail と AWS Config の配信と GuardDuty の finding の書き出し）を、改変できない形で保管するユースケース。ログ保管（log-archive）のアカウントに、Object Lock を掛けた S3 Bucket（保管庫）と、証跡を暗号化する鍵と、Bucket の S3 サーバーアクセスログの受け口を1組だけ持つ。Config の配信は、Object Lock を持たない受けの Bucket で受け、同じリージョンの複製で保管庫へ運ぶ（[audit-evidence/ADR-0001](docs/adr/0001-log-archive-placement.md)・[ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)）。**experimental** であり、昇格と削除の条件は同 ADR が持つ。
 
 ## 解決する問題
 
@@ -8,7 +8,7 @@
 
 ## 実行形態とネットワーク境界
 
-- AWS の上で動く処理は無い。組織の trail は AWS のサービスとして保管庫に書き、Config は受けの Bucket に書く。受けの Bucket から保管庫へは S3 の複製が、このユースケースの複製の role で書く
+- AWS の上で動く処理は無い。組織の trail と GuardDuty は AWS のサービスとして保管庫に書き、Config は受けの Bucket に書く。受けの Bucket から保管庫へは S3 の複製が、このユースケースの複製の role で書く
 - 外への egress は無い。Bucket は Public Access Block の4項目をすべて有効にし、ACL を無効にする（`BucketOwnerEnforced`）
 - TLS でない要求は、Bucket Policy の Deny で拒否する
 - サーバーアクセスログは CloudWatch Logs の配送で同じアカウントの Log Group へ送る（[audit-evidence/ADR-0104](docs/adr/0104-server-access-logs-to-cloudwatch.md)）
@@ -20,12 +20,12 @@
 | `project` | `string`（英小文字と数字） | 名前の先頭に置くプロジェクトの token |
 | `env` | `log-archive` / `sandbox` | 置くアカウントの env の token。log-archive は保持を COMPLIANCE で、sandbox は GOVERNANCE の1日で掛け、sandbox だけ destroy で object を消す（[audit-evidence/ADR-0101](docs/adr/0101-object-lock-retention.md)） |
 | `retention_days` | `number`（365 以上 3653 以下の整数、既定値なし） | 証跡の各版をロックし、その後に失効させるまでの日数。log-archive では誰も短縮できない。sandbox では使わない |
-| `writers` | `object({ cloudtrail_organization_trail = object({ trail_name, owner_account_id, creator_account_id, organization_id, region }), config_source_accounts = optional(set(string), []) })` | 書き手。`cloudtrail_organization_trail` は組織の trail の名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョンである。`creator_account_id` は trail を作るアカウント（委任管理者から作るときは委任管理者のアカウント）。そのアカウントの root に alias の ARN からの DescribeKey を許す。`config_source_accounts` は Config が配信するアカウントの ID で、1件以上のとき受けの Bucket と複製を置く。Bucket Policy と鍵の Key Policy の文は module が組む（[audit-evidence/ADR-0102](docs/adr/0102-archive-bucket-policy.md)・[ADR-0201](docs/adr/0201-archive-key-cross-account-services.md)） |
+| `writers` | `object({ cloudtrail_organization_trail = object({ trail_name, owner_account_id, creator_account_id, organization_id, region }), config_source_accounts = optional(set(string), []), guardduty = optional(object({ account_id, detectors = map(string) })) })` | 書き手。`cloudtrail_organization_trail` は組織の trail の名前・所有する管理アカウントの ID・trail を作るアカウントの ID・組織の ID・リージョンである。`creator_account_id` は trail を作るアカウント（委任管理者から作るときは委任管理者のアカウント）。そのアカウントの root に alias の ARN からの DescribeKey を許す。`config_source_accounts` は Config が配信するアカウントの ID で、1件以上のとき受けの Bucket と複製を置く。`guardduty` は finding を書き出す GuardDuty の委任管理者のアカウントの ID と、リージョンの名前から detector の ID への1件以上の map で、渡すと保管庫の `AWSLogs/<account_id>/GuardDuty/` への書き込みと鍵の暗号化を、その detector の ARN の完全一致で許し、GuardDuty の書き込みを保管庫の鍵の SSE-KMS に限る。リージョンは既定で有効なもの（`modules/default-regions`）だけを受け、opt-in のリージョンは plan で落ちる（GuardDuty User Guide「Exporting generated findings to Amazon S3」は、opt-in のリージョンの GuardDuty の文の principal を Regional の endpoint にすると書き、module はそれを組まない）。保管庫の鍵の ARN が Bucket Policy に入るので、鍵を作る apply より後で渡す（鍵と同じ plan では Bucket Policy が plan で決まらず、`PLAN-AUDIT-03` が落ちる）。Bucket Policy と鍵の Key Policy の文は module が組む（[audit-evidence/ADR-0102](docs/adr/0102-archive-bucket-policy.md)・[ADR-0201](docs/adr/0201-archive-key-cross-account-services.md)） |
 | `access_log_retention_days` | `number`（365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653） | サーバーアクセスログの Log Group の保持日数 |
 | `notify_topic_arn` | `string`（SNS の Topic の ARN） | 配信の途絶の alarm と複製の alarm の通知先（`ops-notification` の Topic）。Bucket と同じアカウントとリージョンでなければ plan で落ちる（[audit-evidence/ADR-0301](docs/adr/0301-delivery-stall-alarm.md)・[audit-evidence/ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)） |
 | `permissions_boundary_arn` | `string`（customer managed policy の ARN） | 複製の role と Batch Replication の role に付ける permissions boundary。`deployment-identity` の `permissions_boundary_arns["audit-evidence"]`（`env` が `log-archive` の identity root だけが返す）。同じアカウントの policy でなければ plan で落ちる |
 
-すべての入力は既定値を持たない（`config_source_accounts` を除く）。
+すべての入力は既定値を持たない（`writers` の `config_source_accounts` と `guardduty` を除く）。
 
 固定の名前。次の3つは公開契約であり、ほかのアカウントの root が名前から組んで指すので、変えるとその参照が切れる。どちらも入力と provider のアカウント・region だけから決まり、作成の plan で読める（`tests/contract.tftest.hcl`・`tests/naming.tftest.hcl`）。
 
@@ -56,6 +56,7 @@ supported:
 
 - 組織の trail（管理アカウントが所有する1本）の配信の保管
 - AWS Config の配信の保管（受けの Bucket で受け、アカウントごとの prefix で保管庫へ複製する）
+- GuardDuty の finding の書き出しの保管（委任管理者のリージョンごとの detector が、保管庫の `AWSLogs/<委任管理者のアカウント>/GuardDuty/` へ書く）
 - 複製に失敗した Config の版を、人が S3 Batch Replication の job で保管庫へ運ぶこと（`make setup-audit-evidence-config-replication-retry`。[`docs/setup/audit-evidence.md`](../../docs/setup/audit-evidence.md)）
 - log-archive での COMPLIANCE の保持と、sandbox での GOVERNANCE の1日の保持
 - Bucket の S3 サーバーアクセスログの CloudWatch Logs への配送
@@ -79,7 +80,6 @@ unsupported:
 未決:
 
 - 証跡を読む経路。`docs/v1.0-plan/scope.md` 第10.1節は、security の調査用の role からの読み取りを許す。その role への Key Policy の文と Bucket の読み取りの許可は、後から足す。それまでは Key Policy に読み手が居ないので、誰も証跡を復号できない
-- GuardDuty の finding の書き出しの書き手。形を一次資料で確かめた後に `writers` へ足す
 
 ## 所有者
 
@@ -94,20 +94,20 @@ unsupported:
 
 ## 依存するユースケースと判断 Issue
 
-- 書き手: 組織の trail（#473、`security-tooling`）、Config（#22）。trail の所有者と置き場が変わると `writers` の値が変わる
+- 書き手: 組織の trail（#473、`security-tooling`）、Config（#22）、GuardDuty の finding の書き出し（#361、`security-tooling`）。trail の所有者と置き場が変わると `writers` の値が変わる
+- GuardDuty の detector の ID は、ほかの値から組めないので `writers.guardduty.detectors` に値で渡す。detector が作り直されると ID が変わり、値を直して log-archive へ当てるまで、そのリージョンの書き出しは Bucket Policy と Key Policy に当たらず落ちる
 - 組織の trail の名前は `<project>-organization` とする（env の token を持たず、trail を作る root が管理アカウントでも security でも変わらない）。#473 はこの名前で作る。所有は管理アカウントで、`writers.cloudtrail_organization_trail` にこの名前と管理アカウントの ID を渡す。別の名前で作ると、Bucket Policy と Key Policy の `aws:SourceArn` に当たらず、直すまで trail の配信が落ちる
 - 鍵を引く側（Config の配信元のアカウントと、組織の trail を作るアカウント）: その IAM は `kms:DescribeKey` を、log-archive のアカウントの provider の region の鍵の ARN の pattern（`arn:<partition>:kms:<region>:<log-archive のアカウント>:key/*`）に許し、alias の ARN（`kms_alias_name` から組む）で呼ぶ。Key Policy は `kms:RequestAlias` で alias を介した呼び出しに限るので、key ARN での呼び出しは拒まれる。alias は1つの鍵を指し続ける。鍵の置換は `PLAN-STATE-*` が CI の plan で止める
 - 通知の Topic: `ops-notification`（#25）
 - アカウント: log-archive のアカウント。log-archive の workload root（`env/log-archive/`）が呼ぶ
-- GuardDuty の finding の書き出し（#361）
 
 ## 検証方法
 
 | 層 | 何を確かめるか | 道具 |
 | --- | --- | --- |
-| Unit | env からの mode・日数・`force_destroy` の導出、Bucket の不変条件、Bucket Policy と lifecycle の文書の完全一致、delivery と alarm の値、入力の検査、受けの Bucket の設定・複製のルール・2つの role の policy・Bucket Policy・複製の alarm、Config の配信元が無いとき受けの Bucket が0件であること | `make tf-test`（`tests/`、`internal/archive-bucket/tests/`、`internal/config-landing/tests/`、`modules/kms/tests/`） |
+| Unit | env からの mode・日数・`force_destroy` の導出、Bucket の不変条件、Bucket Policy と lifecycle の文書の完全一致、delivery と alarm の値、入力の検査、受けの Bucket の設定・複製のルール・2つの role の policy・Bucket Policy・複製の alarm、Config の配信元が無いとき受けの Bucket が0件であること、GuardDuty の書き出しの Bucket Policy の4文と Key Policy の文、`writers.guardduty` を渡さないときにその文が無いこと、opt-in のリージョンの detector を受けないこと | `make tf-test`（`tests/`、`internal/archive-bucket/tests/`、`internal/config-landing/tests/`、`modules/kms/tests/`） |
 | Contract | 7つの output の値と配線、固定の名前（alias と Bucket の名前の規則）が plan で決まること | `tests/contract.tftest.hcl` |
-| Policy | `PLAN-AUDIT-00`-`06`（宣言した address と alarm、既定の保持と Bucket 全体に掛かる失効の一致、Allow の形、Deny の Action・Resource・Condition と例外の不在、Object Lock、trail と Config のアカウントの一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで、受けの Bucket が Object Lock を持たないこと、保管庫が Config の Allow を持たず Config の prefix の外の複製を拒むこと、受けの Bucket Policy の Allow の形、複製のルールの形）、`PLAN-ALARM-01`、`PLAN-KMS-*`（宣言した鍵の外のアカウントの要求元と、`PLAN-KMS-13` の外のアカウントの DescribeKey の文の形を含む）、`PLAN-STATE-*`（Bucket・lifecycle・Object Lock の設定・鍵の削除と置換、lifecycle の失効の日数の短縮。保持の日数は失効と同じ入力から決まるので、保持の短縮はこの短縮として現れる。Object Lock の既定の保持だけを縮める変更は見ない）、`PLAN-ORG-11`（`protect-log-vault` の Action・Resource・例外。organization-baseline の reference の plan） | `make tf-policy`（reference の root の plan）。CI では log-archive の workload root の plan と apply に `plan.audit_evidence`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`・`plan.metric_alarm_actions`・`plan.log_group` を掛ける |
+| Policy | `PLAN-AUDIT-00`-`06`（宣言した address と alarm、既定の保持と Bucket 全体に掛かる失効の一致、Allow の形、Deny の Action・Resource・Condition と例外の不在、Object Lock、trail と Config のアカウントの一致、GuardDuty の detector が Bucket の位置の読み取り・書き込み・鍵の生成で一致し、どの GuardDuty の Allow も `aws:SourceArn` を持ち、Action が読み取り・書き込み・鍵の生成のどれか1つで、書き込みを許すときに保管庫の鍵の SSE-KMS でない書き込みを拒む Deny 2文を持つこと、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで、受けの Bucket が Object Lock を持たないこと、保管庫が Config の Allow を持たず Config の prefix の外の複製を拒むこと、受けの Bucket Policy の Allow の形、複製のルールの形）、`PLAN-ALARM-01`、`PLAN-KMS-*`（宣言した鍵の外のアカウントの要求元と、`PLAN-KMS-13` の外のアカウントの DescribeKey の文の形を含む）、`PLAN-STATE-*`（Bucket・lifecycle・Object Lock の設定・鍵の削除と置換、lifecycle の失効の日数の短縮。保持の日数は失効と同じ入力から決まるので、保持の短縮はこの短縮として現れる。Object Lock の既定の保持だけを縮める変更は見ない）、`PLAN-ORG-11`（`protect-log-vault` の Action・Resource・例外。organization-baseline の reference の plan） | `make tf-policy`（reference の root の plan）。CI では log-archive の workload root の plan と apply に `plan.audit_evidence`・`plan.kms_key_policy`・`plan.resource_policy_exclusive`・`plan.metric_alarm_actions`・`plan.log_group` を掛ける |
 | Static | 層の規則、型の分類 | `make layer-check`、`make infra-code-gate` |
 | 実環境の読み取り（log-archive） | 書き手の前: 保管庫の Object Lock の既定の保持、Bucket Policy の文の Sid と Effect、alarm の ALARM と3つの通知先、delivery。受けの Bucket の Object Lock の不在、Bucket Policy の文の Sid と Effect と Config の配信元ごとの文の数、複製のルール、複製の alarm の通知先。複製に失敗した版を運ぶ job の結果（`make setup-audit-evidence-config-replication-retry-check`）。管理アカウントからの alias の ARN の `DescribeKey` が通り、key の ARN では拒まれること。書き手の後: 組織の trail が配信した object の保持の mode と期限、宣言の配信元と受けの Bucket の Bucket Policy の配信の文の配信元の一致、配信元の env ごとの、Config が受けの Bucket に配信した object の在ることと、その保管庫の replica の在ることと保持の mode と期限の下限（`SINCE` を渡せば、その時刻以後の配信に限る）、複製の失敗と滞りの alarm が ALARM でないこと、配信の途絶の alarm の OK | 人が [`docs/setup/audit-evidence.md`](../../docs/setup/audit-evidence.md) の `make setup-audit-evidence-*` で行う |
 | Integration（sandbox） | 下の故障モードのうち、複製が見ると書いたもの | `make ci-test-sandbox-audit-evidence`（workflow `terraform-test-sandbox.yaml` が1日1回の schedule と手動の起動で走らせる） |
@@ -128,6 +128,8 @@ mock では検出できない故障モードと、それを見るもの:
 - sandbox で `force_destroy` が GOVERNANCE の object を消せること（destroy する主体が `s3:BypassGovernanceRetention` を要る） —— 複製の destroy が、trail の配信した保持の中の版を残した保管庫を消せること（Integration）
 - サーバーアクセスログが Log Group に届くこと —— 複製は、Log Group・配送元・配送先・配送の作成が通ることだけを見る（Integration）。届くことは、どこも見ない
 - request metrics が出て、alarm が OK になること —— 複製は見ない。log-archive で人が同じ入口で
+- detector が作り直されて ID が変わったとき、そのリージョンの GuardDuty の書き出しが止まること（`aws:SourceArn` を detector の ARN の完全一致で限る代償）—— どこも見ない。security の側の書き出しの設定の状態を人が読んで知り、`writers.guardduty.detectors` を直して log-archive へ当てる
+- GuardDuty が、Object Lock の既定の保持を持つ保管庫へ、folder を先に作らずに書けること —— どこも見ない。GuardDuty User Guide は Object Lock に触れず、書き出しの前に `AWSLogs/<account>/GuardDuty/<Region>` の folder を作ると書くが、保管庫はサービスでない主体の書き込みを拒む。Config は Object Lock の既定の保持を持つ Bucket へ配信できなかった（[audit-evidence/ADR-0106](docs/adr/0106-config-landing-bucket-and-replication.md)）
 
 ## 保証しないもの
 
@@ -144,6 +146,8 @@ mock では検出できない故障モードと、それを見るもの:
 - replica の保持の起点が source の作成の時刻であること。起点が複製の時刻なら、複製の遅れの分だけ現行の版が保持の切れる前に delete marker で隠れる。版は消えない
 - `FAILED` の版が自動で保管庫へ届くこと。人が Batch Replication の job を作るまで受けの Bucket に残る。job は完了の report を保存しない
 - Batch Replication の role が保管庫の inventory の設定を書けないこと。`protect-log-vault` は inventory の文でその role を例外にし、その role の IAM の権限と boundary が拒む
+- `writers.guardduty.detectors` のリージョンの集合が、security の側で書き出しを置くリージョンと一致すること。log-archive の root の配線のテストは、集合が既定で有効な 17 リージョンであることまでを見る
+- GuardDuty の finding が保管庫に書かれること。書けることは確かめていない（上の故障モード）。書けたかは、security の側の書き出しの設定の状態と、保管庫の object を人が読んで知る
 - 書き手が配信を始める前の静かさ。apply の後、組織の trail か Config が最初に書き込むまで、配信の途絶の alarm は ALARM のままである（遷移で1回通知する）
 - 別のアカウントから alias の ARN で呼んだ `DescribeKey` に `kms:RequestAlias` が載り、Key Policy の文に当たること。どのテストも見ない。管理アカウントからの分は、人が書き手の前に `make setup-audit-evidence-describe-key-check` で確かめる
 
@@ -154,12 +158,14 @@ mock では検出できない故障モードと、それを見るもの:
 - AWS / HashiCorp が publisher の Registry module は見つからなかった（`https://registry.terraform.io/v1/modules/search` を `q` = `object-lock` / `cloudtrail` / `log-archive` / `audit`、`provider=aws` で引いた結果に、namespace `aws-ia`・`hashicorp`・`aws`・`aws-samples` が無い）
 - 参照した一次資料: Amazon S3 User Guide の [Requirements and considerations for replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-requirements.html)・[What is replicated](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-what-is-isnot-replicated.html)・[Setting up permissions for live replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/setting-repl-config-perm-overview.html)・[S3 Lifecycle and S3 Replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-and-other-bucket-config.html)・[Troubleshooting replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-troubleshoot.html)・[Metrics and dimensions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/metrics-dimensions.html)・[Configuring an IAM role for S3 Batch Replication](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-batch-replication-policies.html)、AWS Config Developer Guide の「Working with the delivery channel」（Object Lock の既定の保持を持つ Bucket へ配信しない）、AWS Provider 6.73.0 の `aws_s3_bucket_replication_configuration` の schema
 - 参照した一次資料: [AWS SRA の Log Archive のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/log-archive.html)、Amazon S3 User Guide（[Locking objects with Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)、[Object Lock considerations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)、[Enabling server access logging](https://docs.aws.amazon.com/AmazonS3/latest/userguide/enable-server-access-logging.html)）、[Service Authorization Reference の S3](https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json)（`s3:object-lock-*` の条件キー）、CloudTrail User Guide（[S3 bucket policy for CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-s3-bucket-policy-for-cloudtrail.html)、[KMS key policies for CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/create-kms-key-policy-for-cloudtrail.html)）、AWS Config Developer Guide の S3 Bucket と KMS key の権限、AWS KMS API Reference の [DescribeKey](https://docs.aws.amazon.com/kms/latest/APIReference/API_DescribeKey.html)（別のアカウントの鍵は key ARN か alias ARN で指す。2026-12-02）、CloudWatch Logs API Reference の [PutDeliverySource](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutDeliverySource.html)、[Security Hub の S3 の control](https://docs.aws.amazon.com/securityhub/latest/userguide/s3-controls.html)・[CloudTrail の control](https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html)、AWS Provider 6.70.0 の `aws_s3_bucket`・`aws_s3_bucket_object_lock_configuration`・`aws_cloudwatch_log_delivery_source` の schema
+- 参照した一次資料（GuardDuty の finding の書き出し。参照日: 2026-12-09）: GuardDuty User Guide の [Exporting generated findings to Amazon S3](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_exportfindings.html)、[AWS SRA の Security Tooling のアカウント](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/security-tooling.html)、GuardDuty API Reference の [GetDetector](https://docs.aws.amazon.com/guardduty/latest/APIReference/API_GetDetector.html)
 
 採用した知見:
 
 - 専用のアカウントに改変できない保管を置く（SRA）。COMPLIANCE の既定の保持（Security Hub S3.15）
 - customer managed key による SSE-KMS（SRA、Security Hub CloudTrail.2・S3.17）
 - 組織の trail の書き込みの3文と、`aws:SourceArn` を管理アカウントの trail の ARN にすること（CloudTrail User Guide）
+- GuardDuty の finding の書き出しを Log Archive のアカウントの中央の Bucket へ、customer managed key で暗号化して置くこと（SRA の Security Tooling のアカウント）。Bucket Policy の Allow 2文（`s3:GetBucketLocation` と `s3:PutObject`）と Key Policy の `kms:GenerateDataKey` の文を、`aws:SourceAccount` と detector の ARN の `aws:SourceArn` の完全一致で置くこと、GuardDuty の書き込みを SSE-KMS と保管庫の鍵に限る Deny 2文（Principal は GuardDuty だけなので、CloudTrail の digest の配信に当たらない）を置くこと（GuardDuty User Guide「Exporting generated findings to Amazon S3」）
 - 既定の保持の変更と、保持の上限は Bucket Policy の Deny で縛る（S3 User Guide「Object Lock considerations」の例）
 - 複製は複製元と複製先の版管理を要り、複製先の既定の保持が保持を持たない replica に掛かる（S3 User Guide「Requirements and considerations for replication」「What is replicated」）。複製の失敗は Batch Replication でしか運べず、未複製の版は lifecycle が失効させない
 - Bucket Policy の TLS の要求（Security Hub S3.5）、Public Access Block と ACL の無効化（S3.2・S3.3・S3.8・S3.12）、版管理（S3.14）、lifecycle（S3.10・S3.13）

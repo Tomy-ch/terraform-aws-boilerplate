@@ -1,4 +1,4 @@
-# ADR-0201: 証跡の鍵をこのユースケースが持ち、鍵の外のアカウントの trail と Config に型付きで暗号化を許す
+# ADR-0201: 証跡の鍵をこのユースケースが持ち、鍵の外のアカウントの trail と Config と GuardDuty に型付きで暗号化を許す
 
 - Status: Accepted
 - Date: 2026-11-19
@@ -7,9 +7,9 @@
 
 ## Context
 
-組織の trail は管理アカウントが所有し、Config は各アカウントで動く。どちらも log-archive のアカウントの鍵で証跡を暗号化する（Security Hub の CloudTrail.2・S3.17、AWS SRA「All security log S3 buckets SHOULD use SSE-KMS with customer managed keys」）。鍵を記録される側が持つと、鍵を止めて記録を読めなくできる。
+組織の trail は管理アカウントが所有し、Config は各アカウントで動き、GuardDuty の finding は委任管理者のアカウントの detector が書き出す。どれも log-archive のアカウントの鍵で証跡を暗号化する（Security Hub の CloudTrail.2・S3.17、AWS SRA「All security log S3 buckets SHOULD use SSE-KMS with customer managed keys」、[AWS SRA best practices checklist](https://docs.aws.amazon.com/prescriptive-guidance/latest/security-reference-architecture/checklist.html)「GuardDuty findings MUST be exported to a central S3 bucket in the Log Archive account for retention and encrypted with a customer managed KMS key.」）。鍵を記録される側が持つと、鍵を止めて記録を読めなくできる。
 
-CloudTrail の鍵の文は `kms:GenerateDataKey*` を `aws:SourceArn` と `kms:EncryptionContext:aws:cloudtrail:arn` で、`kms:DescribeKey` を `aws:SourceArn` で限る。組織の trail では `aws:SourceAccount` は管理アカウントを指し、trail を限らない（CloudTrail User Guide「Configure AWS KMS key policies for CloudTrail」）。Config の鍵の文は `aws:SourceAccount` で限る（AWS Config Developer Guide「Permissions for the KMS Key」）。
+CloudTrail の鍵の文は `kms:GenerateDataKey*` を `aws:SourceArn` と `kms:EncryptionContext:aws:cloudtrail:arn` で、`kms:DescribeKey` を `aws:SourceArn` で限る。組織の trail では `aws:SourceAccount` は管理アカウントを指し、trail を限らない（CloudTrail User Guide「Configure AWS KMS key policies for CloudTrail」）。Config の鍵の文は `aws:SourceAccount` で限る（AWS Config Developer Guide「Permissions for the KMS Key」）。GuardDuty の鍵の文は `kms:GenerateDataKey` を `aws:SourceAccount` と detector の ARN の `aws:SourceArn` で限る。鍵と Bucket は同じリージョンに置き、どのリージョンの finding も同じ鍵と Bucket で書き出せる（GuardDuty User Guide「Exporting generated findings to Amazon S3」）。
 
 `conftest/plan` の `PLAN-KMS-05` は、サービス principal の要求元が鍵のアカウントの外を指すことを拒む。repository-wide/ADR-0301 (least-privilege-policy) 決定18 は、アカウントをまたぐ許可を、明示的なユースケースとして設計し、条件を型付きの契約で受けるときに許す。決定3 は、これをこのユースケースに当てたものである。
 
@@ -19,7 +19,7 @@ AWS KMS API Reference の DescribeKey は「To specify a KMS key in a different 
 
 ## Decision
 
-1. 証跡の鍵はこのユースケースが `modules/kms` で持つ。Key Policy の CloudTrail の文と Config の文は `modules/kms` の `users.services.cloudtrail`（trail の ARN）と `users.services.config`（アカウントの ID）が組む。Config の複製の role（audit-evidence/ADR-0106 決定4）の文は `users.roles` の `via = "s3-replication"` が組み、`kms:ViaService` を S3 に限る。復号の `kms:Decrypt` は暗号化コンテキスト `kms:EncryptionContext:aws:s3:arn` を受けの Bucket の `AWSLogs/` の下に、暗号化の `kms:Encrypt`・`kms:GenerateDataKey` は保管庫の `AWSLogs/<Config のアカウント>/Config/` の下に限る。Action の組は Amazon S3 User Guide「Troubleshooting replication」に依る。
+1. 証跡の鍵はこのユースケースが `modules/kms` で持つ。Key Policy の CloudTrail の文と Config の文と GuardDuty の文は `modules/kms` の `users.services.cloudtrail`（trail の ARN）と `users.services.config`（アカウントの ID）と `users.services.guardduty`（detector の ARN）が組む。Config の複製の role（audit-evidence/ADR-0106 決定4）の文は `users.roles` の `via = "s3-replication"` が組み、`kms:ViaService` を S3 に限る。復号の `kms:Decrypt` は暗号化コンテキスト `kms:EncryptionContext:aws:s3:arn` を受けの Bucket の `AWSLogs/` の下に、暗号化の `kms:Encrypt`・`kms:GenerateDataKey` は保管庫の `AWSLogs/<Config のアカウント>/Config/` の下に限る。Action の組は Amazon S3 User Guide「Troubleshooting replication」に依る。
 2. CloudTrail の暗号化コンテキストの条件は、trail の ARN の完全一致にする。CloudTrail の文書の例（アカウント単位の wildcard）より狭い。
 3. `conftest/plan/decl.json` の `kms_key_policy.cross_account_sources` に、鍵の外のアカウントの要求元を受ける Key Policy の address と、受けるサービスを宣言する。`PLAN-KMS-05` は、宣言した Key Policy の、宣言したサービスだけを principal に持つ文に限って、固定の値（repository-wide/ADR-0402 決定20）の、アカウントの ID か、アカウントの欄を持つ同じ partition の ARN を受ける。
 4. アクセスログの Log Group は、証跡の鍵と別の鍵で暗号化する。
@@ -57,14 +57,14 @@ Policy で、どの外のアカウントを受けてよいかを限ること。�
 
 ## 保証範囲
 
-- 保証すること: 証跡の鍵の Key Policy の CloudTrail の文と Config の文が、入力の trail とアカウントだけを要求元にすること。宣言の外の Key Policy と、宣言の外のサービスを並べた文が、鍵の外のアカウントを受けないこと。Bucket Policy と Key Policy が名指す trail が一致すること。DescribeKey を許すアカウントが、`config_source_accounts` と `cloudtrail_organization_trail.creator_account_id` の和から鍵のアカウントを除いたものと一致すること（Unit Test）。Config のアカウントをすべて含み、ほかは1つまでであること（`PLAN-AUDIT-05`）
+- 保証すること: 証跡の鍵の Key Policy の CloudTrail の文と Config の文と GuardDuty の文が、入力の trail とアカウントと detector だけを要求元にすること。宣言の外の Key Policy と、宣言の外のサービスを並べた文が、鍵の外のアカウントを受けないこと。Bucket Policy と Key Policy が名指す trail と GuardDuty の detector が一致すること。DescribeKey を許すアカウントが、`config_source_accounts` と `cloudtrail_organization_trail.creator_account_id` の和から鍵のアカウントを除いたものと一致すること（Unit Test）。Config のアカウントをすべて含み、ほかは1つまでであること（`PLAN-AUDIT-05`）
 - 保証しないこと: 完全一致の暗号化コンテキストで組織の trail の配信が通ること。鍵の削除と無効化を防ぐこと（組織の SCP が持つ）
 
 ## 検証方法
 
-- Unit Test: `modules/kms/tests/policy.tftest.hcl` の `cloudtrail_service`・`config_service` が文書の完全一致を、`validation.tftest.hcl` が値の形を確かめる
-- Policy Test: `PLAN-KMS-05` の `test_pass_declared_cross_account_sources`・`test_violation_cross_account_sources_not_declared`・`test_violation_declared_cross_account_sources_not_typed`・`test_violation_declared_cross_account_mixed_principal`、`PLAN-AUDIT-05`（trail と Config のアカウントの一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで）
-- Policy Test: `PLAN-KMS-13`（宣言した Key Policy の外のアカウントの DescribeKey の文の形）、`PLAN-AUDIT-05`（trail と Config のアカウントの一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで）
+- Unit Test: `modules/kms/tests/policy.tftest.hcl` の `cloudtrail_service`・`config_service`・`guardduty_service` が文書の完全一致を、`validation.tftest.hcl` が値の形を確かめる
+- Policy Test: `PLAN-KMS-05` の `test_pass_declared_cross_account_sources`・`test_violation_cross_account_sources_not_declared`・`test_violation_declared_cross_account_sources_not_typed`・`test_violation_declared_cross_account_mixed_principal`、`PLAN-AUDIT-05`（trail と Config のアカウントと GuardDuty の detector の一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで）
+- Policy Test: `PLAN-KMS-13`（宣言した Key Policy の外のアカウントの DescribeKey の文の形）、`PLAN-AUDIT-05`（trail と Config のアカウントと GuardDuty の detector の一致、DescribeKey を許すアカウントが Config のアカウントを含み、ほかは1つまで）
 - 配信が通ることは実環境で確かめる。どのテストも見ない
 
 ## 影響
@@ -74,6 +74,5 @@ log-archive のアカウントで鍵の管理の権限を持つ主体は、組�
 ## 見直し条件
 
 - 完全一致の暗号化コンテキストで配信が落ちたとき（文書の例の形へ戻し、`PLAN-KMS-05` の値の形を見直す）
-- GuardDuty の finding の書き出しを足すとき（宣言のサービスに足す）
 - Config の配信元が鍵の ARN を alias で受けられるようになったとき（決定5 の文を外す）
 - 決定3 の宣言の様式を共有する二つ目のユースケースが現れたとき（root への昇格を見直す。repository-wide/ADR-0001 (adr-process-and-placement) 決定20）

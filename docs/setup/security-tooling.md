@@ -68,7 +68,37 @@ make setup-security-tooling-dlq-read PROFILE=<security の terraform_plan の pe
 - 出すのは、queue に入った時刻、EventBridge が付けた失敗の理由（`ERROR_CODE`・`ERROR_MESSAGE` など）、finding の ID・型・event の時刻である。message から出す値は、表示できない文字を空白に替え、12 桁の数字を伏せ、300 文字で切って出す。finding の本文の全部は出さない。finding そのものは、GuardDuty に 90 日残る
 - 送り直しの経路は無い。経路を直した後に、message の時刻から取りこぼした期間を読み、その期間の finding を GuardDuty のコンソールで見る
 
+### 3.4 Config の aggregator を確かめる
+
+security の workload root に aggregator を置いた apply の後と、集まっていないと疑うときに行う。読み取りだけである。
+
+```sh
+make setup-security-tooling-aggregator-check PROFILE=<security の profile>
+```
+
+- 資格情報が ACTIVE の `<project>-security` のものでなければ、aggregator を読まずに止まる
+- provider の region に、aggregator `<project>-organization` がちょうど1つ在り、ほかの aggregator が無いこと
+- その source が組織の1つで、すべてのリージョンを集め、Config に渡している role が、このアカウントの `<project>-security-sec-config-org` であること（ARN の全体を比べる）
+- source の状態の行が1つ以上在り、どの行も `SUCCEEDED` であること。成功でない行は、リージョンと状態と error code を出す。英字と下線だけの1〜64文字の語と、リージョンの名前の形でない値は、出さずに印に替える
+- Config の記録を置く env（`account-baseline` の宣言で、sandbox のほか）のアカウントごとに、resource が1件以上集まっていること。期待の env とリージョンは `account-baseline` の宣言から導き、env のアカウントの ID は、組織が共有する対応表から引く。記録を置く env が対応表に無いか、対応表が宣言に無い env を持つか、2つの env が同じアカウントに解ければ、aggregator を読まずに 2 で終わる
+- アカウントごとの数にも、データの在る宣言のアカウントが現れること
+- 宣言の外のアカウントのデータが無いこと。sandbox のデータは、行として出すだけである（由来は、この確認では判定しない）
+
+どれかが違えば `❌` を出して NG で終わる。合否に数えないものを3つ出す。
+
+- source の種類（`ORGANIZATION`・`ACCOUNT`）ごとの、状態の行の数。行の粒度は AWS が決める
+- アカウント × リージョンの組のうち、resource の数が正の組の数。欠けた組は合否に使わない（resource が0件のリージョンを AWS がどう返すかは、確かめていない）
+- 宣言の外のリージョンのデータが在るアカウント
+
+見ないもの: role の信頼と inline policy の中身（Policy Test が plan で見る）、集まった構成の中身と鮮度、準拠の状態、リージョンごとの記録の状態（`account-baseline` の確かめが見る）。アカウントの ID は出さない。
+
+aggregator を置いた直後は、まだ集まっていないことが在る。`❌` のときは、時間を置いて打ち直し、それでも `❌` なら、[`usecases/security-tooling/README.md`](../../usecases/security-tooling/README.md) の失敗の表を見る。role が7日を超えて無効だと、Config は組織のデータを消す。
+
 ## 4. 確かめていないこと
+
+- aggregator の source の状態の行の粒度（組織に1つか、リージョンごとか）と、`SourceId` の中身。3.4 は、行の数を決め打ちにしない
+- recorder の無いアカウント（sandbox）が、aggregator の状態や結果にどう現れるか
+- aggregator を置いてから、データが集まるまでの時間
 
 - break-glass の role でない主体が sample finding を作ろうとしたときに、AWS が拒むこと（security に割り当てる permission set は、GuardDuty の書き込みを持たない見込みである）
 

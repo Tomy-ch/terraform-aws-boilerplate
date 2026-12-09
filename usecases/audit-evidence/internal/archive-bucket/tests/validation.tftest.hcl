@@ -212,3 +212,133 @@ run "rejects_129_character_trail_name" {
   }
   expect_failures = [var.writers]
 }
+
+run "accepts_guardduty_writer" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "0123456789abcdef0123456789abcdef" } }
+    }
+  }
+}
+
+run "rejects_bad_guardduty_account" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "*", detectors = { "ap-northeast-1" = "aaaa" } }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "rejects_guardduty_without_detectors" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = {} }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "rejects_guardduty_wildcard_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "*" } }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "rejects_guardduty_bad_region" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "*" = "aaaa" } }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "rejects_guardduty_301_character_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = join("", [for i in range(301) : "a"]) } }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+# opt-in のリージョンの GuardDuty は Regional の service principal で書く（GuardDuty User Guide「Exporting generated findings to Amazon S3」）。
+run "rejects_guardduty_opt_in_region" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "me-south-1" = "aaaa" } }
+    }
+  }
+  expect_failures = [aws_s3_bucket_policy.this]
+}
+
+run "rejects_guardduty_opt_in_region_among_default" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "aaaa", "me-south-1" = "bbbb" } }
+    }
+  }
+  expect_failures = [aws_s3_bucket_policy.this]
+}
+
+run "rejects_guardduty_null_detectors" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = null }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "accepts_guardduty_300_character_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = join("", [for i in range(300) : "a"]) } }
+    }
+  }
+}
+
+run "rejects_guardduty_empty_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "" } }
+    }
+  }
+  expect_failures = [var.writers]
+}
+
+run "accepts_guardduty_one_character_detector" {
+  command = plan
+  variables {
+    writers = {
+      cloudtrail_organization_trail = { trail_name = "tabp-org", owner_account_id = "111111111111", organization_id = "o-abcdefghij", region = "ap-northeast-1" }
+      guardduty                     = { account_id = "444444444444", detectors = { "ap-northeast-1" = "a" } }
+    }
+  }
+}
