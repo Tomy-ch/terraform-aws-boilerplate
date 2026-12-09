@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"path/filepath"
@@ -244,8 +245,8 @@ func (j *job) checkRecipe() {
 		j.r.Fail("ci.mk の define CI_TEST が1つでないか、その本文が決まった字面（scripts/replica-test の recipeBody）と違う")
 	}
 
-	for _, line := range stray {
-		j.r.Fail("ci.mk の define CI_TEST の本文の外に、$(call CI_TEST, の呼び出しのほかの CI_TEST が在る: " + line)
+	for _, n := range stray {
+		j.r.Fail(fmt.Sprintf("ci.mk の %d 行目: define CI_TEST の本文の外に、$(call CI_TEST, の字面のほかの CI_TEST の名前が在る（コメントにも書かない）", n))
 	}
 }
 
@@ -316,44 +317,24 @@ const recipeBody = `@mkdir -p "$(call CI_TEST_WORK,$(1),$(2))"
 var recipeMention = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.-])CI_TEST(?:$|[^A-Za-z0-9_.-])`)
 
 // recipeFixed は、ci.mk の中身 mk の `define CI_TEST` が1つだけで、その本文が recipeBody と同じ字面かを返します。stray は、本文の外で
-// CI_TEST の名前が `$(call CI_TEST,` のほかに現れる行（make は後の定義・解除・代入を使う）。本文の外は、継続の `\` でつないでから
-// コメントを除く。recipe の行（タブで始まる行）の `#` は make のコメントでないので、除かない。
-func recipeFixed(mk string) (fixed bool, stray []string) {
-	var body, outside []string
+// CI_TEST の名前が `$(call CI_TEST,` の字面のほかに現れる行の番号（make は後の定義・解除・代入を使う）。make のコメントと継続は
+// 読まず、コメントの中の名前も数える。読み分けると、読み違えた所が見落としになる。
+func recipeFixed(mk string) (fixed bool, stray []int) {
+	var body []string
 
-	defs, in, joined := 0, false, ""
+	defs, in := 0, false
 
-	for line := range strings.SplitSeq(mk, "\n") {
+	for i, line := range strings.Split(mk, "\n") {
 		switch {
 		case in && line == "endef":
 			in = false
 		case in:
 			body = append(body, line)
-		case joined == "" && line == "define CI_TEST":
+		case line == "define CI_TEST":
 			defs++
 			in = true
-		default:
-			rest, more := strings.CutSuffix(line, "\\")
-			joined += rest
-
-			if more {
-				joined += " "
-
-				continue
-			}
-
-			outside = append(outside, joined)
-			joined = ""
-		}
-	}
-
-	for _, line := range append(outside, joined) {
-		if !strings.HasPrefix(line, "\t") {
-			line = stripMakeComment(line)
-		}
-
-		if recipeMention.MatchString(strings.ReplaceAll(line, "$(call CI_TEST,", "")) {
-			stray = append(stray, strings.TrimSpace(line))
+		case recipeMention.MatchString(strings.ReplaceAll(line, "$(call CI_TEST,", "")):
+			stray = append(stray, i+1)
 		}
 	}
 

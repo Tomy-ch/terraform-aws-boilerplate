@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -360,6 +361,10 @@ func Test_job_declarations(t *testing.T) {
 		"宣言の無い usecase の後の段の define だけを足す": {
 			testRecipe + probeLines("state-backend", "backend-write", "e2e", "deny") + postProbeLines("image-registry", "after"),
 			"❌ ci.mk に、後の段を宣言しない usecase の CI_TEST_POST_PROBES_<usecase> が在る: image-registry\n",
+		},
+		"CI_TEST の定義の後で undefine する": {
+			testRecipe + probeLines("state-backend", "backend-write", "e2e", "deny") + "undefine CI_TEST\n",
+			"❌ ci.mk の 29 行目: define CI_TEST の本文の外に、$(call CI_TEST, の字面のほかの CI_TEST の名前が在る（コメントにも書かない）\n",
 		},
 		"CI_TEST から後の段の呼び出しだけを消す": {
 			strings.Replace(testRecipe, "\t$(call CI_TEST_POST_PROBES_$(2),$(1),$(2)) \\\n", "", 1) + probeLines("state-backend", "backend-write", "e2e", "deny"),
@@ -1552,10 +1557,19 @@ func Test_job_checkRecipe(t *testing.T) {
 		assert.Equal(t, disordered, check(t, "define CI_TEST\n$$rt residue $$common || true;\nendef\n"))
 	})
 
-	t.Run("本文の外の名前は、行ごとに NG", func(t *testing.T) {
+	t.Run("本文の外の名前は、行の中身を出さずに、行ごとに NG", func(t *testing.T) {
 		t.Parallel()
 
-		assert.Equal(t, "❌ ci.mk の define CI_TEST の本文の外に、$(call CI_TEST, の呼び出しのほかの CI_TEST が在る: undefine CI_TEST\n❌ ci.mk の define CI_TEST の本文の外に、$(call CI_TEST, の呼び出しのほかの CI_TEST が在る: CI_TEST := true\n", check(t, testRecipe+"undefine CI_TEST\nCI_TEST := true\n"))
+		const stray = "❌ ci.mk の %d 行目: define CI_TEST の本文の外に、$(call CI_TEST, の字面のほかの CI_TEST の名前が在る（コメントにも書かない）\n"
+
+		assert.Equal(t, fmt.Sprintf(stray, 23)+fmt.Sprintf(stray, 24), check(t, testRecipe+"undefine CI_TEST\nCI_TEST := arn:aws:sqs:ap-northeast-1:111111111111:q\n"))
+	})
+
+	t.Run("本文が違い、外にも名前が在れば、両方 NG", func(t *testing.T) {
+		t.Parallel()
+
+		out := check(t, strings.Replace(testRecipe, "@set -eu;", "@set -e;", 1)+"undefine CI_TEST\n")
+		assert.Equal(t, disordered+"❌ ci.mk の 23 行目: define CI_TEST の本文の外に、$(call CI_TEST, の字面のほかの CI_TEST の名前が在る（コメントにも書かない）\n", out)
 	})
 
 	t.Run("ci.mk を読めなければ NG", func(t *testing.T) {
@@ -1594,9 +1608,7 @@ func Test_recipeFixed(t *testing.T) {
 		"決まった字面だけ":        testRecipe,
 		"入口が CI_TEST を呼ぶ": testRecipe + "ci-test-x:\n\t$(call CI_TEST,sandbox,x)\n",
 		"CI_TEST で始まる、より長い名前の定義と代入が在る": testRecipe + "define CI_TEST_PROBES_x\nendef\nCI_TEST_WORK = $(abspath tmp)\nCI_TEST.x := 1\n",
-		"コメントが CI_TEST を名指す":           "# CI_TEST が、drift と destroy の間で呼ぶ。\n" + testRecipe + "X := 1 # undefine CI_TEST\n",
-		"継続したコメントの2行目が CI_TEST を名指す":   testRecipe + "# 説明 \\\nCI_TEST := true\n",
-		"本文の前の行が継続で終わらない":              "X := 1\n" + testRecipe,
+		"本文の前に、ほかの行が在る":                "X := 1\n" + testRecipe,
 	} {
 		t.Run(name+"なら、字面は同じで、外の名前は無い", func(t *testing.T) {
 			t.Parallel()
@@ -1638,24 +1650,49 @@ func Test_recipeFixed(t *testing.T) {
 		})
 	}
 
-	for name, c := range map[string]struct{ tail, want string }{
-		"正しい定義の後で undefine する":            {"undefine CI_TEST\n", "undefine CI_TEST"},
-		"undefine と名前を継続で2行に分ける":          {"undefine \\\nCI_TEST\n", "undefine  CI_TEST"},
-		"継続のまま入力が終わる":                     {"undefine CI_TEST \\", "undefine CI_TEST"},
-		"正しい定義の後で override define する":     {"override define CI_TEST\n@true\nendef\n", "override define CI_TEST"},
-		"CI_TEST := で代入している":              {"CI_TEST := true\n", "CI_TEST := true"},
-		"target ごとに CI_TEST へ代入している":      {"ci-test-x: CI_TEST = true\n", "ci-test-x: CI_TEST = true"},
-		"CI_TEST を call を経ずに展開している":       {"ci-test-x:\n\t$(CI_TEST)\n", "$(CI_TEST)"},
-		"recipe の # の後ろで CI_TEST を展開している": {"ci-test-x:\n\t@echo '# $(origin CI_TEST)'\n", "@echo '# $(origin CI_TEST)'"},
+	// testRecipe は 22 行。続けた行は 23 行目から。
+	for name, c := range map[string]struct {
+		tail string
+		want []int
+	}{
+		"正しい定義の後で undefine する":                 {"undefine CI_TEST\n", []int{23}},
+		"undefine と名前を継続で2行に分ける":               {"undefine \\\nCI_TEST\n", []int{24}},
+		"改行の無いまま入力が終わる":                        {"undefine CI_TEST", []int{23}},
+		"正しい定義の後で override define する":          {"override define CI_TEST\n@true\nendef\n", []int{23}},
+		"CI_TEST := で代入している":                   {"CI_TEST := true\n", []int{23}},
+		"target ごとに CI_TEST へ代入している":           {"ci-test-x: CI_TEST = true\n", []int{23}},
+		"呼び出しと同じ行で CI_TEST へ代入している":            {"CI_TEST := $(call CI_TEST,sandbox,x)\n", []int{23}},
+		"CI_TEST を call を経ずに展開している":            {"ci-test-x:\n\t$(CI_TEST)\n", []int{24}},
+		"recipe の # の後ろで CI_TEST を展開している":      {"ci-test-x:\n\t@echo '# $(origin CI_TEST)'\n", []int{24}},
+		"; の後ろの recipe の継続の行で CI_TEST へ代入している": {"x: ; @echo '#' \\\n  $(eval CI_TEST := true)\n", []int{24}},
+		"\\ が2本で終わるコメントの次の行で代入している":            {"# 説明 \\\\\nCI_TEST := true\n", []int{24}},
+		"コメントが CI_TEST を名指す":                   {"# CI_TEST が呼ぶ\nX := 1 # undefine CI_TEST\n", []int{23, 24}},
+		"外の行が2つ在る":                             {"undefine CI_TEST\nX := 1\nCI_TEST := true\n", []int{23, 25}},
 	} {
-		t.Run(name+"なら、字面は同じで、その行を返す", func(t *testing.T) {
+		t.Run(name+"なら、字面は同じで、その行の番号を返す", func(t *testing.T) {
 			t.Parallel()
 
 			fixed, stray := recipeFixed(testRecipe + c.tail)
 			assert.True(t, fixed)
-			assert.Equal(t, []string{c.want}, stray)
+			assert.Equal(t, c.want, stray)
 		})
 	}
+
+	t.Run("本文が違い、外にも名前が在れば、両方を返す", func(t *testing.T) {
+		t.Parallel()
+
+		fixed, stray := recipeFixed(replaced(post, "") + "CI_TEST := true\n")
+		assert.False(t, fixed)
+		assert.Equal(t, []int{22}, stray)
+	})
+
+	t.Run("本文の前の行の名前は、その行の番号で返す", func(t *testing.T) {
+		t.Parallel()
+
+		fixed, stray := recipeFixed("CI_TEST := true\n" + testRecipe)
+		assert.True(t, fixed)
+		assert.Equal(t, []int{1}, stray)
+	})
 }
 
 func Test_mentionPattern(t *testing.T) {
