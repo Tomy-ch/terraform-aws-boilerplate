@@ -89,6 +89,10 @@
 //	                            ことを読み、queue の message の数と、CloudWatch に在る rule の metric の名前を出す（-usecase）
 //	sectool-sample-findings     security の break-glass の role の資格情報で、provider の region の detector に sample finding を
 //	                            1つ作る。届くことは人が Slack で見る（-usecase）
+//	sectool-retired-regions-check   security の資格情報で、使うリージョン（-region と us-east-1）の外の各リージョンに GuardDuty の
+//	                            detector と Security Hub が無いことを、読み取りだけで確かめる
+//	sectool-retired-regions-disable security の break-glass の role の資格情報で、使うリージョンの外の各リージョンの finding の無い
+//	                            detector を消し、Security Hub を無効にする。finding の在る detector は消さない
 //	sectool-dlq-read            読み手の permission set の role の資格情報で、dead-letter queue の message を受け取り、失敗の理由と
 //	                            finding の ID を出す。消さない（-usecase）
 //
@@ -454,6 +458,18 @@ var entries = map[string]entry{
 		writes: []string{"guardduty create-sample-findings"}, terraform: true, account: true,
 		run: func(o options, c *client, t *terminal, _ organization) error {
 			return createSampleFinding(o, c, t)
+		},
+	},
+	"sectool-retired-regions-check": {
+		terraform: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return checkRetiredRegions(o, c, t.out)
+		},
+	},
+	"sectool-retired-regions-disable": {
+		writes: []string{"guardduty delete-detector", "securityhub disable-security-hub"}, terraform: true, account: true,
+		run: func(o options, c *client, t *terminal, _ organization) error {
+			return disableRetiredRegions(o, c, t)
 		},
 	},
 	"sectool-dlq-read": {
