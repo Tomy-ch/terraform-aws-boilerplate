@@ -536,6 +536,9 @@ locals {
       { Sid = "ManageFindingNotificationQueue", Effect = "Allow", Action = ["sqs:CreateQueue", "sqs:DeleteQueue", "sqs:SetQueueAttributes"], Resource = local.finding_notification_queue_arn },
       # aggregator の削除と tag の書き込みは与えない（決定18）。削除は、集めたデータも消す。
       { Sid = "PutConfigAggregator", Effect = "Allow", Action = "config:PutConfigurationAggregator", Resource = local.config_aggregator_arn },
+      # 委任管理者が Put を呼ぶと、Config が呼び手の資格情報で ListDelegatedAdministrators を呼び、委任を確かめる（AWS Config API
+      # Reference の PutConfigurationAggregator）。resource 型を持たない（Service Authorization Reference）。
+      { Sid = "ListConfigDelegatedAdministrators", Effect = "Allow", Action = "organizations:ListDelegatedAdministrators", Resource = "*" },
       # PassWorkloadRoles の渡し先に足すと、接頭辞のどの role も Config へ渡せるので、role を1つ名指す文に分ける（決定14）。
       {
         Sid       = "PassConfigAggregatorRole"
