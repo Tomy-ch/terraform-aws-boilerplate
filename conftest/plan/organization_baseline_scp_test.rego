@@ -1336,7 +1336,7 @@ detection_statements := [
 			"iam:AttachRolePolicy", "iam:DeleteRole", "iam:DeleteRolePermissionsBoundary", "iam:DeleteRolePolicy",
 			"iam:DetachRolePolicy", "iam:PutRolePermissionsBoundary", "iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy",
 		],
-		"Resource": sprintf("arn:aws:iam::*:role/%s*", [detection_prefix]), "Condition": detection_exception,
+		"Resource": [sprintf("arn:aws:iam::*:role/%s*", [detection_prefix]), "arn:aws:iam::*:role/tabp-security-sec-config-org"], "Condition": detection_exception,
 	},
 	{
 		"Sid": "Notification", "Effect": "Deny", "Action": [

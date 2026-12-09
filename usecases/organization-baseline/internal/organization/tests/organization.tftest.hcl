@@ -982,7 +982,7 @@ run "detection_scp" {
           "iam:PutRolePolicy",
           "iam:UpdateAssumeRolePolicy",
         ]
-        Resource  = "arn:aws:iam::*:role/tabp-security-sec-cloudtrail-logs*"
+        Resource  = ["arn:aws:iam::*:role/tabp-security-sec-cloudtrail-logs*", "arn:aws:iam::*:role/tabp-security-sec-config-org"]
         Condition = { ArnNotLike = { "aws:PrincipalArn" = "arn:aws:iam::333333333333:role/tabp-security-ci-apply" } }
       },
       {
@@ -1071,7 +1071,7 @@ run "detection_scp_project" {
       "arn:aws:cloudwatch:*:*:alarm:other-security-sec-cloudtrail-logs*",
       "arn:aws:kms:*:*:key/*",
       "arn:aws:kms:*:*:alias/other-security-sec-cloudtrail-logs*",
-      "arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*",
+      ["arn:aws:iam::*:role/other-security-sec-cloudtrail-logs*", "arn:aws:iam::*:role/other-security-sec-config-org"],
       ["arn:aws:cloudwatch:*:*:alarm:other-security-sec-guardduty-*", "arn:aws:events:*:*:rule/other-security-sec-guardduty", "arn:aws:events:*:*:rule/other-security-sec-guardduty-*"],
       "arn:aws:sqs:*:*:other-security-sec-guardduty-*",
       "arn:aws:kms:*:*:key/*",

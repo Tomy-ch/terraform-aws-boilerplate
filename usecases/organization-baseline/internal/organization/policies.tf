@@ -250,7 +250,7 @@ locals {
             "iam:PutRolePolicy",
             "iam:UpdateAssumeRolePolicy",
           ]
-          Resource  = "arn:aws:iam::*:role/${local.detection_prefix}*"
+          Resource  = ["arn:aws:iam::*:role/${local.detection_prefix}*", "arn:aws:iam::*:role/${var.project}-security-sec-config-org"]
           Condition = local.detection_exception
         },
         {
